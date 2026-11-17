@@ -3,7 +3,8 @@
 
 docs/05 5.8의 규칙을 옮겨 작은 범위에서 상태 공간을 너비 우선으로 탐색한다.
   old: v0.1.2의 규칙(검사 반영 기록 없음, 불확실을 실패로 처리, 정정 과업 잠금 없음)
-  new: v0.1.5의 규칙(09 §9.14의 M-1~M-3, Z 지적, §9.15의 본 보관소 내용 충돌과 A-5, §9.16의 알 수 없는 보관 내용 반영)
+  new: v0.1.6의 규칙(09 §9.14의 M-1~M-3, Z 지적, §9.15의 본 보관소 내용 충돌과 A-5, §9.16의 알 수 없는 보관 내용,
+       §9.17의 조회의 분류와 원본이 남은 철회됨의 폐기 반영)
 범위: 검사 하나, 작업 둘(도착 순서 고정, 헤더 환자 1·2), 오더 하나. 사건의 횟수는 옵션으로 묶는다.
 외부 효과의 응답: 성공, 실패(반영 안 됨), 불확실(반영됨·안 됨·늦게 도착), 본 보관소의 내용 충돌 가운데 아무것이나 고른다.
 --foreign=N이면 다른 시스템이 같은 UID의 객체(FOREIGN)를 본 보관소의 빈 자리에 쓰는 사건이 N번까지 일어난다.
@@ -19,6 +20,8 @@ docs/05 5.8의 규칙을 옮겨 작은 범위에서 상태 공간을 너비 우�
   P-6a 정정 결정이 효력을 가진 동안, 시스템이 더 할 일이 없는데 과업이 닫히지 않은 막다른 상태가 없다(P-6의 일부, new만)
   P-7 사람이 폐기하지 않은 영상은 격리 저장소의 원본으로, 또는 본 보관소의 그 원본에서 나온 내용으로 적어도 한 곳에 있다(new만)
   P-8 정정 과업이 닫힐 때 FHIR 기록은 정정 결정의 결과와 같다(new만)
+  P-9 본 보관소 기록에 알 수 없는 내용이 든 작업은 보관을 착수하지 않는다(new만, §9.17)
+  P-10 철회됨·보관 불가로 끝난 작업에 원본이 남았으면, 사람이 그 원본을 폐기할 수 있다(new만, §9.17)
 사용: python3 -I gwmodel.py old|new [--merge] [--oc=N --rs=N --hm=N --dl=N --infl=N --fu=N --foreign=N] [--mut=규칙] [--cap=N]
 """
 import sys
@@ -220,7 +223,12 @@ def t_claim_archive(s, j):
         if c != 'ok':
             return [('claimA-study-' + c, hold(s, j, 'C'), None)]
     if NEW and jb.fx and 'noknown' not in MUT:
-        return [('claimA-foreign', hold(s, j, 'F'), None)]   # 알 수 없는 내용과 충돌한 작업은 어느 결정으로도 보관하지 않는다
+        # 알 수 없는 내용과 충돌한 작업은 어느 결정으로도 보관하지 않는다. 정정 결정을 따르던 작업을 붙잡으면
+        # 그 결정이 효력을 잃는다(보관 내용 충돌과 같다, 09 §9.17). 'nofxlose'는 그것을 빼는 변형이다
+        s2 = s
+        if is_task_decision(s, j) and 'nofxlose' not in MUT:
+            s2 = s._replace(task=(0, None, 0))
+        return [('claimA-foreign', hold(s2, j, 'F'), None)]
     v = None
     if NEW and s.task is not None and not is_task_decision(s, j):
         v = 'P-4: 정정 과업이 열린 검사에서 자동 착수(보관)'
@@ -498,7 +506,11 @@ def t_queries(s):
         if len(poss) > 1 and s.jobs[k].st != AR:
             pres, cur = s.earch[k]
             if pres:
-                out.append(('queryA', set_larch(s, k, (frozenset([cur]), acc)), None))
+                s2 = set_larch(s, k, (frozenset([cur]), acc))
+                if cur == FOREIGN and 'noknown' not in MUT and 'noqfx' not in MUT:
+                    # 보관 내용 충돌과 같이 분류한다. 이 원본의 보관본이 아니다(09 §9.17의 U1). 'noqfx'는 그것을 빼는 변형이다
+                    s2 = set_job(s2, k, s2.jobs[k]._replace(fx=True))
+                out.append(('queryA', s2, None))
             elif not any(r[0] == 'A' and r[1] == k for r in s.infl):
                 # 진행 중인 쓰기가 없음이 확인될 때만 "없음"을 확정한다(05 5.8)
                 out.append(('queryA-none', set_larch(s, k, (frozenset([0]), acc)), None))
@@ -546,10 +558,15 @@ def t_merge(s):
 
 
 def t_discard(s):
-    """사람의 명시적인 폐기. 보관 불가로 끝난 작업의 원본을 지운다."""
+    """사람의 명시적인 폐기. 보관 불가와 철회됨으로 끝났는데 원본이 남은 작업의 원본을 지운다(09 §9.17의 U2, A-10).
+    'nowddiscard'는 §9.16 판의 조건(보관 불가와, 알 수 없는 내용과 충돌한 철회됨만)으로 되돌리는 변형이다."""
     out = []
     for k, jb in enumerate(s.jobs):
-        if jb.orig and (jb.st == FX or (jb.st == WD and jb.fx)):
+        if 'nowddiscard' in MUT:
+            ok = jb.st == FX or (jb.st == WD and jb.fx)
+        else:
+            ok = jb.st in (FX, WD)
+        if jb.orig and ok:
             out.append(('discard%d' % k, set_job(s, k, jb._replace(st=END, orig=False)), None))
     return out
 
@@ -674,6 +691,21 @@ def check_state(s):
         pres, cur = s.earch[k]
         if jb.st not in (N, END) and not jb.orig and not (pres and cur != FOREIGN):
             return 'P-7: 폐기하지 않은 영상의 원본이 격리 저장소에 없고, 본 보관소에도 그 원본에서 나온 내용이 없다'
+    # P-9: 알 수 없는 내용이 기록에 든 작업은 어느 결정으로도 보관하지 않는다
+    for k, jb in enumerate(s.jobs):
+        if jb.st == AR and FOREIGN in s.larch[k][0]:
+            return 'P-9: 본 보관소 기록에 알 수 없는 내용이 든 작업이 보관을 착수했다'
+    return None
+
+
+def check_orphan(s, succ):
+    """P-10: 철회됨·보관 불가로 끝난 작업에 원본이 남았으면, 사람이 그 원본을 폐기할 수 있다."""
+    if not NEW:
+        return None
+    labs = set(lab for (lab, _ns, _v) in succ)
+    for k, jb in enumerate(s.jobs):
+        if jb.st in (WD, FX) and jb.orig and ('discard%d' % k) not in labs:
+            return 'P-10: 끝난 작업(철회됨·보관 불가)의 원본이 남았는데 폐기할 수 없다'
     return None
 
 
@@ -764,9 +796,9 @@ def main():
     while q:
         s = q.popleft()
         succ = successors(s)
-        stuck = check_stuck(s, succ)
-        if stuck and stuck not in found:
-            found[stuck] = trace(parent, s) + ['(막힘)']
+        for chk, tail in ((check_stuck(s, succ), '(막힘)'), (check_orphan(s, succ), '(폐기할 수 없음)')):
+            if chk and chk not in found:
+                found[chk] = trace(parent, s) + [tail]
         for lab, ns, v in succ:
             if v is None:
                 v = check_state(ns)

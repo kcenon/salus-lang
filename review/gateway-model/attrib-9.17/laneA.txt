@@ -1,0 +1,52 @@
+### new --oc=1 --rs=0 --hm=1 --dl=0 --infl=1 --fu=2 --mut=nowddiscard
+mut=nowddiscard
+mode=new states=654545 (전수)
+가지치기하거나 지나친 위반: 없음
+elapsed=20s
+### new --oc=1 --rs=1 --hm=1 --dl=0 --infl=1 --fu=1 --mut=nowddiscard
+mut=nowddiscard
+mode=new states=1166353 (전수)
+가지치기하거나 지나친 위반: 없음
+elapsed=40s
+### new --oc=1 --rs=0 --hm=1 --dl=1 --infl=1 --fu=1 --mut=nowddiscard
+mut=nowddiscard
+mode=new states=2921089 (전수)
+가지치기하거나 지나친 위반: 없음
+elapsed=92s
+### new --oc=2 --rs=1 --hm=1 --dl=0 --infl=1 --fu=1 --mut=nowddiscard
+mut=nowddiscard
+mode=new states=5823523 (전수)
+가지치기하거나 지나친 위반: 없음
+elapsed=405s
+### new --oc=1 --rs=0 --hm=1 --dl=0 --infl=2 --fu=2 --mut=nowddiscard
+mut=nowddiscard
+mode=new states=1383297 (전수)
+가지치기하거나 지나친 위반: 없음
+elapsed=53s
+### new --oc=1 --rs=0 --hm=1 --dl=0 --infl=1 --fu=1 --merge --mut=nowddiscard
+mut=nowddiscard
+mode=new states=3098844 (전수)
+가지치기하거나 지나친 위반: 없음
+elapsed=111s
+### new --oc=2 --rs=0 --hm=2 --dl=0 --infl=1 --fu=1 --mut=nowddiscard
+mut=nowddiscard
+mode=new states=6961417 (전수)
+가지치기하거나 지나친 위반: 없음
+elapsed=789s
+BASE-DONE
+### new --oc=1 --rs=0 --hm=1 --dl=1 --infl=1 --fu=1 --foreign=1 --mut=noqfx --mut=nofxlose
+mut=nofxlose,noqfx
+mode=new states=7746309 (전수)
+가지치기하거나 지나친 위반: P-9
+elapsed=467s
+### new --oc=1 --rs=0 --hm=1 --dl=1 --infl=1 --fu=1 --foreign=1 --mut=nowddiscard
+mut=nowddiscard
+mode=new states=5757327 (전수)
+가지치기하거나 지나친 위반: 없음
+elapsed=270s
+### new --oc=1 --rs=0 --hm=1 --dl=1 --infl=1 --fu=1 --foreign=1 --mut=noqfx --mut=nofxlose --mut=nowddiscard
+mut=nofxlose,noqfx,nowddiscard
+mode=new states=7638955 (전수)
+가지치기하거나 지나친 위반: P-9
+elapsed=467s
+ALL-DONE

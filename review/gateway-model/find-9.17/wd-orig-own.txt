@@ -1,0 +1,4 @@
+찾음(12걸음, 상태 45171개 탐색): arrive0-h1 decide-link claimA sendA-U-applied resA-U queryA order->2 decide-mismatch human-W0 claimF sendF-S resF-S
+  job0: st=WD orig=True fx=False archived=False dorg=W larch=(frozenset({1}), -1) earch=(True, 1)
+  task=None lfhir=frozenset({('wd', 0, 2)}) efhir=('wd', 0, 1, 'W', 2)
+  폐기 전이: 없음

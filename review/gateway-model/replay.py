@@ -29,4 +29,6 @@ print('끝 상태:')
 for k in ('larch', 'earch', 'lfhir', 'efhir', 'task'):
     print('  %s = %r' % (k, getattr(s, k)))
 for j, jb in enumerate(s.jobs):
-    print('  job%d: st=%s h=%s dpat=%s dorg=%s archived=%s' % (j, jb.st, jb.h, jb.dpat, jb.dorg, jb.archived))
+    print('  job%d: st=%s h=%s dpat=%s dorg=%s archived=%s orig=%s fx=%s' % (
+        j, jb.st, jb.h, jb.dpat, jb.dorg, jb.archived, jb.orig, jb.fx))
+print('  폐기 전이:', [l for (l, _, _) in g.successors(s) if l.startswith('discard')] or '없음')
