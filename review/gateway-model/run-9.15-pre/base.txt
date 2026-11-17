@@ -1,0 +1,55 @@
+### old --oc=1 --rs=0 --hm=0 --dl=0 --infl=0
+mut=-
+mode=old merge=False bounds(oc=1 rs=0 hm=0 dl=0 infl=0 fu=2) states=6143 (전수)
+위반: P-1: 자동 보관이 검사에 다른 생존 환자를 더했다
+  최단 경로(9걸음): arrive0-h1 → arrive1-h2 → decide-link → claimA → sendA-S → order->2 → decide-link → claimA → sendA-S
+위반: P-1: 자동 쓰기가 FHIR 대상을 다른 생존 환자로 바꿨다
+  최단 경로(17걸음): arrive0-h1 → decide-link → claimA → sendA-S → resA-S → claimF → arrive1-h2 → sendF-S → resF-S → order->2 → decide-link → claimA → decide-mismatch → sendA-S → resA-S → claimF → sendF-S
+elapsed=0s
+### new --oc=1 --rs=0 --hm=1 --dl=0 --infl=1 --fu=2
+mut=-
+mode=new merge=False bounds(oc=1 rs=0 hm=1 dl=0 infl=1 fu=2) states=661417 (전수)
+위반 없음
+elapsed=19s
+### new --oc=1 --rs=1 --hm=1 --dl=1 --infl=1 --fu=1
+mut=-
+mode=new merge=False bounds(oc=1 rs=1 hm=1 dl=1 infl=1 fu=1) states=9000000 (상한에서 멈춤, 큐에 400481개 남음)
+위반 없음
+elapsed=364s
+### new --oc=1 --rs=1 --hm=1 --dl=0 --infl=1 --fu=1
+mut=-
+mode=new merge=False bounds(oc=1 rs=1 hm=1 dl=0 infl=1 fu=1) states=1176313 (전수)
+위반 없음
+elapsed=35s
+### new --oc=1 --rs=0 --hm=1 --dl=1 --infl=1 --fu=1
+mut=-
+mode=new merge=False bounds(oc=1 rs=0 hm=1 dl=1 infl=1 fu=1) states=2920233 (전수)
+위반 없음
+elapsed=81s
+### new --oc=2 --rs=1 --hm=1 --dl=0 --infl=1 --fu=1
+mut=-
+mode=new merge=False bounds(oc=2 rs=1 hm=1 dl=0 infl=1 fu=1) states=5862815 (전수)
+위반 없음
+elapsed=203s
+### new --oc=1 --rs=0 --hm=1 --dl=0 --infl=2 --fu=2
+mut=-
+mode=new merge=False bounds(oc=1 rs=0 hm=1 dl=0 infl=2 fu=2) states=1395297 (전수)
+위반 없음
+elapsed=48s
+### new --oc=1 --rs=1 --hm=1 --dl=0 --infl=1 --fu=1 --merge
+mut=-
+mode=new merge=True bounds(oc=1 rs=1 hm=1 dl=0 infl=1 fu=1) states=9000000 (상한에서 멈춤, 큐에 269805개 남음)
+위반 없음
+elapsed=364s
+### new --oc=1 --rs=0 --hm=1 --dl=0 --infl=1 --fu=1 --merge
+mut=-
+mode=new merge=True bounds(oc=1 rs=0 hm=1 dl=0 infl=1 fu=1) states=3116940 (전수)
+위반 없음
+elapsed=88s
+### new --oc=2 --rs=0 --hm=2 --dl=0 --infl=1 --fu=1
+mut=-
+mode=new merge=False bounds(oc=2 rs=0 hm=2 dl=0 infl=1 fu=1) states=6975903 (전수)
+위반: P-6a: 정정 결정이 효력을 가진 채 더 할 일이 없는데 과업이 닫히지 않는다
+  최단 경로(15걸음): arrive0-h1 → decide-link → claimA → sendA-U-lost → resA-U → order->2 → decide-mismatch → human-W0 → queryA-none → claimF → sendF-U-lost → resF-U → order->1 → human-W0 → (막힘)
+elapsed=220s
+ALL-DONE
