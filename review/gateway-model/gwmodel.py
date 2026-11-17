@@ -3,10 +3,11 @@
 
 docs/05 5.8의 규칙을 옮겨 작은 범위에서 상태 공간을 너비 우선으로 탐색한다.
   old: v0.1.2의 규칙(검사 반영 기록 없음, 불확실을 실패로 처리, 정정 과업 잠금 없음)
-  new: v0.1.4의 규칙(09 §9.14의 M-1~M-3, Z 지적, §9.15의 본 보관소 내용 충돌 반영)
+  new: v0.1.5의 규칙(09 §9.14의 M-1~M-3, Z 지적, §9.15의 본 보관소 내용 충돌과 A-5, §9.16의 알 수 없는 보관 내용 반영)
 범위: 검사 하나, 작업 둘(도착 순서 고정, 헤더 환자 1·2), 오더 하나. 사건의 횟수는 옵션으로 묶는다.
 외부 효과의 응답: 성공, 실패(반영 안 됨), 불확실(반영됨·안 됨·늦게 도착), 본 보관소의 내용 충돌 가운데 아무것이나 고른다.
-§9.14 판(커밋 0a49604)과 다른 점은 09 §9.15에 있다.
+--foreign=N이면 다른 시스템이 같은 UID의 객체(FOREIGN)를 본 보관소의 빈 자리에 쓰는 사건이 N번까지 일어난다.
+§9.14 판(커밋 0a49604)에서 바뀐 점은 09 §9.15·§9.16에 있다.
 
 검사하는 성질(spec/gateway-transitions.md 6절)
   P-1 자동 처리는 바깥(본 보관소, FHIR)에서 한 검사를 다른 생존 환자와 새로 잇지 않는다
@@ -16,9 +17,9 @@ docs/05 5.8의 규칙을 옮겨 작은 범위에서 상태 공간을 너비 우�
   P-4 정정 과업이 열린 검사에서는 그 과업의 정정 결정만 착수한다(new만)
   P-5 연결·등록 대기·등록됨의 결정은 오더의 현재 판이다. 진행 중이면서 판이 다르면 다시 결정할 표시가 있다
   P-6a 정정 결정이 효력을 가진 동안, 시스템이 더 할 일이 없는데 과업이 닫히지 않은 막다른 상태가 없다(P-6의 일부, new만)
-  P-7 사람이 폐기하지 않은 영상은 본 보관소나 격리 저장소 가운데 적어도 한 곳에 있다(new만)
+  P-7 사람이 폐기하지 않은 영상은 격리 저장소의 원본으로, 또는 본 보관소의 그 원본에서 나온 내용으로 적어도 한 곳에 있다(new만)
   P-8 정정 과업이 닫힐 때 FHIR 기록은 정정 결정의 결과와 같다(new만)
-사용: python3 -I gwmodel.py old|new [--merge] [--oc=N --rs=N --hm=N --dl=N --infl=N --fu=N] [--mut=규칙] [--cap=N]
+사용: python3 -I gwmodel.py old|new [--merge] [--oc=N --rs=N --hm=N --dl=N --infl=N --fu=N --foreign=N] [--mut=규칙] [--cap=N]
 """
 import sys
 from collections import namedtuple, deque
@@ -40,10 +41,12 @@ NJOBS = 2
 MAX_INFL = _opt('infl', 1)
 OC, RS, HM, DLB = _opt('oc', 1), _opt('rs', 1), _opt('hm', 1), _opt('dl', 1)
 FU = _opt('fu', 2)
+FW = _opt('foreign', 0)
+FOREIGN = 9      # 게이트웨이가 보낸 적 없는 내용(같은 UID의 다른 객체)
 CAP = _opt('cap', 3000000)
 
-N, R, Q, L, AR, RP, SD, RG, NC, WD, DL, END = (
-    'N', 'R', 'Q', 'L', 'AR', 'RP', 'SD', 'RG', 'NC', 'WD', 'DL', 'END')
+N, R, Q, L, AR, RP, SD, RG, NC, WD, DL, END, FX = (
+    'N', 'R', 'Q', 'L', 'AR', 'RP', 'SD', 'RG', 'NC', 'WD', 'DL', 'END', 'FX')
 DECIDED = (L, AR, RP, SD, RG)
 
 # st: 상태, h: 헤더의 환자, drev/dpat/dorg: 결정(판, 생존 환자, A 자동·H 사람·W 철회),
@@ -51,14 +54,14 @@ DECIDED = (L, AR, RP, SD, RG)
 # qr: 격리 사유(C 검사, O 그 밖), resp: 보관 응답, apre: 착수 전의 본 보관소 기록(되돌리기용),
 # dlf: 사장 큐에서 재처리할 때 돌아갈 상태, cep: 착수할 때의 정정 과업 번호, did: 결정 ID, hp: 사람이 정한 환자,
 # sto: 이번 보관 착수가 쓰는 내용(내용 ID = 헤더에 담기는 환자), orig: 격리 저장소에 원본이 있음
-Job = namedtuple('Job', 'st h drev dpat dorg mark started archived qr resp apre dlf cep did hp sto orig')
+Job = namedtuple('Job', 'st h drev dpat dorg mark started archived qr resp apre dlf cep did hp sto orig fx')
 # larch: 작업마다 (가능한 본 보관소 상태의 집합(0 없음, p 내용 p로 있음), 받아들인 환자(0 없음, -1 철회로 받아들임))
 # lfhir: FHIR에 가능한 값의 집합, fpre: 착수 전의 lfhir,
 # batch: (작업 비트, 종류, 환자, 출처, 응답, 착수할 때의 과업 번호, 결정 ID, 조건 버전, 성공한 버전)
 # task: 정정 과업 (묶인 작업 비트, 결정 종류 또는 None, 환자), tep: 과업 번호
 # earch: 바깥 본 보관소 (있음, 저장된 내용 ID), efhir: 바깥 FHIR (상태, 환자, 버전, 출처, 결정 ID)
 # infl: 늦게 도착할 요청, lreq: 보낸 FHIR 시도와 조건 버전, fu: 남은 FHIR 불확실 응답 횟수
-St = namedtuple('St', 'orev opat merged jobs larch lfhir fpre batch task earch efhir infl oc rs hm mg dl tep dseq lreq fu')
+St = namedtuple('St', 'orev opat merged jobs larch lfhir fpre batch task earch efhir infl oc rs hm mg dl tep dseq lreq fu fw')
 
 
 def surv(s, p):
@@ -110,7 +113,10 @@ def arch_confirmed(s, j):
 
 
 def arch_present_confirmed(s, j):
+    """본 보관소에 그 원본에서 나온 내용이 있음이 확정되었다. 알 수 없는 내용은 들지 않는다(§9.16)."""
     poss, _acc = s.larch[j]
+    if FOREIGN in poss and 'noknown' not in MUT:
+        return False
     return len(poss) == 1 and 0 not in poss
 
 
@@ -120,8 +126,8 @@ def ext_assocs(s, exclude_j=None, include_fhir=True):
     for j, (pres, c) in enumerate(s.earch):
         if pres and j != exclude_j:
             acc = s.larch[j][1]
-            if acc == -1:
-                continue
+            if acc == -1 or c == FOREIGN:
+                continue      # 외부 내용은 게이트웨이가 만든 연결이 아니다
             a.add(surv(s, acc if acc else c))
     if include_fhir and s.efhir[0] == 'yes':
         a.add(surv(s, s.efhir[1]))
@@ -133,8 +139,8 @@ def ledger_assocs(s):
     wd = False
     for (poss, acc) in s.larch:
         for c in poss:
-            if c == 0:
-                continue
+            if c == 0 or acc == -2:
+                continue      # -2: 사람이 보관 불가로 다룬 알 수 없는 내용
             if acc == -1:
                 wd = True
                 continue
@@ -213,6 +219,8 @@ def t_claim_archive(s, j):
         c = study_check(s, j, jb.dpat)
         if c != 'ok':
             return [('claimA-study-' + c, hold(s, j, 'C'), None)]
+    if NEW and jb.fx and 'noknown' not in MUT:
+        return [('claimA-foreign', hold(s, j, 'F'), None)]   # 알 수 없는 내용과 충돌한 작업은 어느 결정으로도 보관하지 않는다
     v = None
     if NEW and s.task is not None and not is_task_decision(s, j):
         v = 'P-4: 정정 과업이 열린 검사에서 자동 착수(보관)'
@@ -290,7 +298,10 @@ def t_result_archive(s, j):
         # 내용 충돌: 이번 쓰기는 반영되지 않았고, 있는 내용이 확인되었다. 기록은 그 내용으로 확정된다
         _pres, cur = s.earch[j]
         s2 = set_larch(s, j, (frozenset([cur]), acc))
-        s2 = set_job(s2, j, jb._replace(archived=True, resp=None))
+        if cur == FOREIGN and 'noknown' not in MUT:
+            s2 = set_job(s2, j, jb._replace(fx=True, resp=None))   # 알 수 없는 내용: 이 원본의 보관본이 아니다
+        else:
+            s2 = set_job(s2, j, jb._replace(archived=True, resp=None))
         if jb.mark:
             s2 = set_job(s2, j, s2.jobs[j]._replace(st=R, mark=False, dorg=''))
             return [('resA-conflict', s2, None)]
@@ -532,6 +543,24 @@ def t_merge(s):
     return [('merge1->3', s2, None)]
 
 
+def t_discard(s):
+    """사람의 명시적인 폐기. 보관 불가로 끝난 작업의 원본을 지운다."""
+    out = []
+    for k, jb in enumerate(s.jobs):
+        if jb.orig and (jb.st == FX or (jb.st == WD and jb.fx)):
+            out.append(('discard%d' % k, set_job(s, k, jb._replace(st=END, orig=False)), None))
+    return out
+
+
+def t_foreign(s):
+    """다른 시스템이 같은 SOP Instance UID로 다른 객체를 본 보관소의 빈 자리에 쓴다."""
+    out = []
+    for k, (pres, _c) in enumerate(s.earch):
+        if not pres and s.jobs[k].st != N:
+            out.append(('foreign%d' % k, set_earch(s, k, (True, FOREIGN))._replace(fw=s.fw - 1), None))
+    return out
+
+
 def t_restart(s):
     jobs = list(s.jobs)
     for k, jb in enumerate(jobs):
@@ -556,6 +585,10 @@ def t_human(s, kind, p):
             continue
         listed |= 1 << k
         poss = s.larch[k][0]
+        if jb.fx and 'noknown' not in MUT and not (kind == 'W' and fhir_pending):
+            # 알 수 없는 내용과 충돌한 작업은 보관 불가로 끝난다. 원본은 명시적인 폐기까지 둔다
+            s2 = set_job(s2, k, jb._replace(st=FX, mark=False, qr='', resp=None, did=did))
+            continue
         if kind == 'Y':
             s2 = set_job(s2, k, jb._replace(st=L, drev=s.orev, dpat=p, dorg='H', mark=False, qr='', resp=None, did=did, hp=p))
         elif jb.archived or any(c != 0 for c in poss) or fhir_pending:
@@ -573,7 +606,7 @@ def normalize(s):
         return s
     listed, kind, p = s.task
     for k in range(NJOBS):
-        if (listed >> k) & 1 and s.jobs[k].st not in (RG, WD, END):
+        if (listed >> k) & 1 and s.jobs[k].st not in (RG, WD, END, FX):
             return s
     if NEW:
         if len(set(conn(s, v) for v in s.lfhir)) != 1:
@@ -587,6 +620,8 @@ def normalize(s):
         if (listed >> k) & 1 and arch_present_confirmed(s2, k):
             poss, _acc = s2.larch[k]
             s2 = set_larch(s2, k, (poss, p if kind == 'Y' else -1))
+        elif (listed >> k) & 1 and FOREIGN in s2.larch[k][0] and 'noknown' not in MUT:
+            s2 = set_larch(s2, k, (s2.larch[k][0], -2))   # 사람이 다뤘다. 그 객체는 기관의 PACS 절차로 넘어간다
     return s2
 
 
@@ -600,7 +635,12 @@ def check_closure(s, ns, lab):
         kind, p = lab[6], int(lab[7:])
     else:
         return None
-    ok = [{('yes', surv(ns, p))}] if kind == 'Y' else [{('wd', 0)}, {('none', 0)}]
+    if kind == 'Y':
+        ok = [{('yes', surv(ns, p))}]
+        if not any(jb.st == RG for jb in ns.jobs):
+            ok.append({('none', 0)})   # 그 결정으로 등록된 작업이 없으면(모두 보관 불가 등) 확정된 없음도 맞다(§9.16)
+    else:
+        ok = [{('wd', 0)}, {('none', 0)}]
     if set(conn(ns, x) for x in ns.lfhir) not in ok:
         return 'P-8: 정정 과업이 닫혔는데 FHIR 기록이 정정 결정과 다르다'
     return None
@@ -623,14 +663,15 @@ def check_state(s):
             return 'P-2: 늦게 도착해 반영될 수 있는 FHIR 요청의 연결이 검사 반영 기록에 없다'
     for k, (poss, _acc) in enumerate(s.larch):
         pres, cur = s.earch[k]
-        if (cur if pres else 0) not in poss:
+        if (cur if pres else 0) not in poss and not (pres and cur == FOREIGN):
             return 'P-2: 본 보관소의 실제 상태(있는지와 내용)가 검사 반영 기록에 없다'
         if not pres and any(r[0] == 'A' and r[1] == k and r[2] not in poss for r in s.infl):
             return 'P-2: 늦게 도착해 보관될 수 있는 내용이 검사 반영 기록에 없다'
     # P-7: 원본의 수명
     for k, jb in enumerate(s.jobs):
-        if jb.st not in (N, END) and not jb.orig and not s.earch[k][0]:
-            return 'P-7: 폐기하지 않은 영상이 본 보관소에도 격리 저장소에도 없다'
+        pres, cur = s.earch[k]
+        if jb.st not in (N, END) and not jb.orig and not (pres and cur != FOREIGN):
+            return 'P-7: 폐기하지 않은 영상의 원본이 격리 저장소에 없고, 본 보관소에도 그 원본에서 나온 내용이 없다'
     return None
 
 
@@ -679,6 +720,10 @@ def successors(s):
         out += t_merge(s)
     if s.rs > 0:
         out += t_restart(s)
+    if s.fw > 0:
+        out += t_foreign(s)
+    if NEW:
+        out += t_discard(s)
     if (s.task is not None and s.task[1] is None and s.hm > 0 and s.batch is None
             and not any(jb.st in (AR, SD) for jb in s.jobs)):
         for p in ((1, 2, 3) if s.merged else (1, 2)):
@@ -692,11 +737,11 @@ def successors(s):
 
 
 def initial():
-    job = Job(N, 0, -1, 0, '', False, False, False, '', None, None, None, 0, 0, 0, 0, False)
+    job = Job(N, 0, -1, 0, '', False, False, False, '', None, None, None, 0, 0, 0, 0, False, False)
     return St(orev=0, opat=1, merged=False, jobs=(job,) * NJOBS, larch=((frozenset([0]), 0),) * NJOBS,
               lfhir=frozenset([('none', 0, 0)]), fpre=None, batch=None, task=None,
               earch=((False, 0),) * NJOBS, efhir=('none', 0, 0, '', 0), infl=(),
-              oc=OC, rs=RS, hm=HM, mg=(1 if MERGE else 0), dl=DLB, tep=0, dseq=0, lreq=(), fu=FU)
+              oc=OC, rs=RS, hm=HM, mg=(1 if MERGE else 0), dl=DLB, tep=0, dseq=0, lreq=(), fu=FU, fw=FW)
 
 
 def trace(parent, s):
