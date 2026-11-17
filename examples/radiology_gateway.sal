@@ -1,0 +1,592 @@
+// doc: requires borrowck-2
+// 영상 게이트웨이
+//  - HL7 ORM^O01로 들어온 오더를 오더 대장에 반영한다(신규·변경·취소).
+//    ORM^O01은 v2.3.1 시절부터 널리 쓰인 메시지다. IHE SWF.b(v2.5.1)는 OMI^O23을 쓴다.
+//  - 모달리티의 C-STORE를 받는다. 원본을 격리 저장소에 쓰고 작업을 작업 저널에 커밋한 뒤에야 성공으로 응답한다.
+//    대조, 보관, FHIR 등록은 그 뒤에 작업 저널이 단계마다 커밋하며 진행한다(docs/05 5.8).
+//    · 대조에 성공하면 결정 감사를 남기고 본 보관소에 넣는다. FHIR 등록은 아웃박스가 검사 단위로 처리한다.
+//    · 대조에 실패하면 거부하지 않고 격리한다. 거부하면 모달리티가 재전송을 포기하거나 원본을 지워
+//      영상이 사라질 수 있다. 응급 검사처럼 오더 없이 찍는 경우도 있다(Accession Number는 Type 2).
+//      격리한 영상은 조정(reconciliation) 작업 큐에 올리고 기술 경보로 담당자에게 알린다(IHE PIR 참고).
+//      담당자는 조정 API·CLI로 오더를 배정하거나 해제·폐기한다(docs/08 8.14).
+//  - 오더가 바뀌면(변경·취소, ADT A08·A40) 그 오더에 걸린 작업을 같은 트랜잭션에서 다시 결정할 작업으로 되돌린다.
+//    늦게 온 오더로 격리가 풀리는 일, 등록 전의 무효화, 등록 뒤의 정정이 모두 이 한 경로를 지난다(docs/05 5.8).
+//  - 외부 효과(본 보관소 쓰기, FHIR 등록)는 착수한 뒤에만 보낸다. 착수 트랜잭션은 오더의 판과 검사 단위의 일관성을 확인한다.
+//    한 검사는 자동 처리로는 한 연결(같은 오더, 같은 생존 환자)에만 반영된다. 비교는 작업의 상태가 아니라 검사 반영 기록
+//    (바깥에 반영되었거나 반영되었을 수 있는 연결)으로 한다. 상태와 사건마다의 기대 결과는 spec/gateway-transitions.md에 있다.
+//  - 외부 효과의 결과는 성공, 실패(반영 안 됨이 확인됨), 불확실(반영되었는지 모름)로 나눠 기록한다. 불확실을 실패로 적지 않는다.
+//  - 실패는 작업 하나에 국한된다. 태스크가 죽으면 감독자가 다시 띄우고, 작업자는 시작할 때 진행 중 상태를 되돌린다.
+//  - 작업의 상태를 바꾸는 med.workflow 호출은 전이 기록(작업, 이전 판과 새 판, 원인)을 감사 아웃박스에 스스로 적는다.
+//
+// 실행
+//   salus run gateway.sal --trace=net,phi      (인터프리터: 실시간 추적)
+//   salus test --engines=both                  (두 엔진의 결과 비교)
+//   salus build --release                      (네이티브: 디버깅·추적 수단을 싣지 않음)
+//
+// 등급 B는 예시다. 영상이 다른 환자에게 연결되면 중대한 위해로 이어질 수 있다. B로 두려면
+// 외부 위험 통제(판독할 때의 환자 확인, RIS 조정 절차)를 근거로 위험 분석에서 정해야 한다.
+#![safety_class(B)]
+module radiology.gateway;
+
+import std.env;
+import std.diag;
+import std.net.Tls;
+import std.sync.Arc;
+import std.task.{Supervisor, Strategy, Restart};
+import med.audit;
+import med.audit.{Event, Decision, Outcome};
+import med.alert;
+import med.alert.Alert;
+import med.dicom.{tag, AccessionNo, PatientId};
+import med.pacs.{Scp, StoreRequest, sop, ts};
+import med.pacs.store.{Archive, Quarantine};
+import med.hl7.v2.{mllp, Message, Ack, OrderControl};
+import med.hl7.v2.v251 as v251;
+import med.fhir.{Client, Smart, Version};
+import med.fhir.r4.ImagingStudy;
+// Order는 환자 식별자(값과 발급 기관의 쌍)와 절차 코드를 담는다. 키인 AccessionNo는 발급 기관을 포함한다.
+// MatchKeys는 수신할 때 영상에서 뽑아 작업에 적는 대조 키다(검사 번호, 환자 식별자, Study Instance UID)
+import med.workflow.{WorkflowDb, Tx, Job, Stage, Claim, Claimed, Batch, StudyKey, StudyCheck, OrderRef, Order, MatchKeys};
+
+/// 태스크들이 공유하는 실행 문맥. 모든 필드가 Send + Sync여서 태스크 사이에 안전하게 넘길 수 있다.
+#[derive(Clone)]
+struct Ctx {
+    db:         Arc<WorkflowDb>;    // 오더 대장, 작업 저널, 격리 색인, 아웃박스, 감사 아웃박스. 한 트랜잭션으로 함께 바꾼다(docs/05 5.8)
+    quarantine: Arc<Quarantine>;    // 본 보관소와 분리한 격리 저장소. 원본은 보관을 커밋할 때까지, 또는 조정이 끝날 때까지 여기 있다
+    archive:    Arc<Archive>;
+    fhir:       Arc<Client>;
+    tls:        Tls;
+}
+
+/// 대조가 맞지 않은 사유. 격리 기록과 감사에 남는다.
+/// 뒤의 둘은 검사 단위의 비교에서 나온다. 그 검사에 정정 과업이 열려 있거나(StudyUnderCorrection),
+/// 검사가 바깥에 다른 연결로 반영되었거나 반영되었을 수 있다(StudyConflict)
+#[derive(Copy, Clone, Debug)]
+enum Reason { InvalidKey, MultipleOrders, NoAccession, UnknownOrder, NoPatientId, PatientMismatch, StudyUnderCorrection, StudyConflict }
+
+enum Reconcile {
+    // order는 대조할 때 읽은 그 판이고, patient는 A40 병합 기록을 따라간 생존 환자다. 둘 다 결정 감사와 작업에 적힌다
+    Matched { order: OrderRef, patient: PatientId },
+    Mismatch(Reason),
+}
+
+export async fn main() -> Result<void> {
+    let ctx = Ctx {
+        // 오래된 오더는 만료되어 새 영상의 대조에 쓰이지 않는다. 이미 연결한 작업의 다시 결정에는 계속 쓰인다
+        db:         Arc::new(WorkflowDb::open(env::var("WORKFLOW_DB")?, expire_after: 30[d])?),
+        quarantine: Arc::new(Quarantine::open(env::var("QUARANTINE_DIR")?)?),
+        archive:    Arc::new(Archive::open(env::var("ARCHIVE_DIR")?)?),
+        fhir:       Arc::new(Client::connect(env::var("FHIR_URL")?, auth: Smart::from_env()?)?),  // 서버 간 접근: Backend Services
+        tls:        Tls::from_env()?,
+    };
+    let policy = Restart::Permanent { max: 5, within: 60[s] };   // 60초 안에 5번까지 재시작. Restart는 Copy 타입이다
+
+    Supervisor::new(strategy: Strategy::OneForOne)
+        .child("hl7-orders",     ctx.clone(), orders_listener, restart: policy)
+        .child("dicom-scp",      ctx.clone(), dicom_receiver,  restart: policy)
+        .child("journal",        ctx.clone(), journal_worker,  restart: policy)
+        .child("fhir-outbox",    ctx.clone(), outbox_worker,   restart: policy)
+        .child("audit-recovery", ctx.clone(), audit_recovery,  restart: policy)
+        .on_give_up(|cause| raise_alert(Alert::technical("gateway.child_gave_up").detail(cause.code())))   // 재시작 한도를 넘으면 기술 경보를 낸다(확인될 때까지 유지)
+        .run()
+        .await
+}
+
+/// HL7 ORM^O01을 받아 오더 대장에 반영한다. ORC-1(오더 제어)로 신규·변경·취소를 구분한다.
+/// ADT A08·A40 수신부는 예제를 짧게 하려고 생략했다. P3b의 영상 게이트웨이는 ADT 리스너를 두고, 갱신·병합을
+/// 반영하는 트랜잭션에서 tx.patients()를 부른다. A40과, 대조에 쓰는 값을 바꾸는 A08은 그 환자의 오더 판을 올린다(docs/05 5.8).
+#[req("SRS-GW-003")]
+#[risk_control("RC-013", hazard = "HAZ-004")]        // 대조 뒤에 오더가 바뀌었는데 이전 환자로 보관·등록되는 위험
+async fn orders_listener(ctx: Ctx) -> Result<void> {
+    mllp::Server::bind("0.0.0.0:2575", tls: ctx.tls.clone())?
+        .on_message(async |msg: Message| {             // ctx를 대여하므로 서버와 같은 스레드에서 병행으로 돈다(docs/02 2.10)
+            let v251::Message::OrmO01(orm) = msg.typed::<v251::Message>()? else {
+                return Ok(Ack::reject(&msg, "이 인터페이스는 ORM^O01만 처리한다"));   // AR
+            };
+            // ORM^O01에서 PATIENT 그룹(PID)은 선택 항목이다. PID가 없으면 오더를 환자와 대조할 수 없다
+            let Some(patient) = &orm.patient else {
+                return Ok(Ack::error(&msg, "PID 세그먼트가 없다"));                      // AE
+            };
+            // PID-3은 반복 필드다. 인터페이스 설정에서 정한 ID 유형(예: MR)과 발급 기관(CX.4)의 반복을 고른다
+            let pid = patient.pid.patient_id()?;
+
+            // 메시지 하나에 담긴 오더 변경은 트랜잭션 하나로 반영한다. 커밋하기 전에 반환하면(오류, AR)
+            // 트랜잭션의 소멸자가 되돌린다(RAII). 그래서 일부만 반영된 채 응답하는 일이 없다.
+            // 오더를 바꾸는 호출은 오더의 판을 올리고, 같은 트랜잭션에서 그 오더에 걸린 작업을 다시 결정할 작업으로 되돌린다.
+            // 보관 중이거나 보내는 중인 작업에는 다시 결정할 표시를 남기고, 그 외부 효과가 끝나면 다시 결정한다
+            var tx = ctx.db.begin().await?;
+            for o in orm.orders() {
+                let acc = o.accession_no()?;          // 검사 번호가 담기는 필드(OBR-18 등)는 인터페이스 설정으로 정한다
+                match o.control()? {                  // ORC-1
+                    OrderControl::New => tx.orders().insert(acc, Order {
+                        patient_id: pid.clone(),
+                        procedure:  o.procedure_code()?.to_string(),   // Result를 전파한 뒤 메서드 호출(docs/02 2.8)
+                    })?,
+                    OrderControl::Change => tx.orders().replace(acc, Order {
+                        patient_id: pid.clone(),
+                        procedure:  o.procedure_code()?.to_string(),
+                    })?,
+                    OrderControl::Cancel | OrderControl::Discontinue => tx.orders().cancel(&acc)?,
+                    other => return Ok(Ack::reject(&msg, f"지원하지 않는 ORC-1 {other}")),   // AR
+                }
+            }
+            tx.commit().await?;                        // 다시 결정할 작업은 커밋과 함께 작업 저널에 나타난다
+            Ok(Ack::accept(&msg))                      // AA
+        })
+        .serve()
+        .await
+}
+
+/// 모달리티의 C-STORE를 받는다. 요청마다 독립 태스크에서 ingest를 실행한다.
+#[req("SRS-GW-001")]
+async fn dicom_receiver(ctx: Ctx) -> Result<void> {
+    Scp::bind("0.0.0.0:11112", ae: "SALUS_GW", tls: ctx.tls.clone())?
+        .accept([sop::CT_IMAGE_STORAGE, sop::ENHANCED_CT_IMAGE_STORAGE, sop::MR_IMAGE_STORAGE])
+        .accept_transfer_syntaxes(ts::PREFERRED_LOSSLESS)
+        .allow_callers(["CT01", "CT02", "MR01"])       // AE 허용 목록은 인증이 아니다. 인증은 mTLS가 맡는다
+        .on_store(async |req: StoreRequest| ingest(&ctx, req).await)
+        .serve()
+        .await
+}
+
+/// 원본을 격리 저장소에 쓰고 작업을 작업 저널에 커밋한다. 이 두 걸음이 끝나야 성공으로 응답한다.
+/// 대조와 보관은 작업 저널이 이어 간다(journal_worker). 그래서 C-STORE 응답은 FHIR·감사 장애와 상관이 없다.
+#[risk_control("RC-014", hazard = "HAZ-005")]        // 영상 유실(응답 전의 내구성 기록, 단계별 커밋과 재시작 복구)
+async fn ingest(ctx: &Ctx, req: StoreRequest) -> Result<void> {
+    let (inst, issues) = req.dataset().parse_lenient()?;   // 파싱할 수 없을 만큼 깨진 데이터만 거부한다
+    diag::count("dicom.nonconformant", issues.len());      // 표준 위반은 진단 지표로 남기고 받아 둔다(PHI 없음)
+    let stored = ctx.quarantine.put(&inst).await?;         // 원본부터 쓴다. fsync까지 하고, SOP Instance UID와 내용 해시 기준으로 멱등이다
+    // 대조 키를 지금 뽑아 작업에 적는다. 다시 결정은 이 키로 하므로 원본을 다시 읽지 않는다.
+    // 값과 발급 기관의 쌍이며, DICOM 규칙대로 앞뒤 공백을 정규화한다(LO 값의 패딩). 빈 값은 None이다(Type 2).
+    // 키를 뽑는 일은 실패하지 않는다. 형식이 틀린 값은 잘못된 키로 적히고, 대조에서 격리 사유가 된다(영상을 거부하지 않는다)
+    let keys = MatchKeys::of(&inst);
+    // 수신 대기 작업과 수신 감사를 한 트랜잭션으로 커밋한다. 감사는 커밋한 뒤 감사 아웃박스가 보내고,
+    // 감사가 장애이면 보류 감사 기록으로 보낸다(수신 예외, docs/03 3.7). 같은 인스턴스를 다시 받으면 같은 작업이다.
+    // 같은 SOP Instance UID인데 내용이 다르면 앞의 것을 덮어쓰지 않고, 새 것을 "내용 충돌"로 따로 격리하고 경보를 낸다
+    ctx.db.receive(&stored, keys, audit: Event::InstanceReceived { instance: stored.key(), source: req.calling_ae() }).await?;
+    // 끝에 도달하면 Ok(())이고, DIMSE Success(0000)로 응답한다. 이 뒤에 멈춰도 작업 저널에서 이어진다(docs/05 5.8)
+}
+
+/// 작업 저널을 처리한다.
+#[req("SRS-GW-002")]
+async fn journal_worker(ctx: Ctx) -> Result<void> {
+    // 시작할 때(프로세스 시작과 감독자의 재시작 모두) 진행 중 상태를 되돌린다. 보관 중은 연결로(다시 결정할 표시가
+    // 있으면 수신 대기로) 돌린다. 작업 없는 원본은 수신 대기 작업으로 올리고, 보관을 마친 작업의 남은 원본은 지운다
+    ctx.db.recover_journal(&ctx.quarantine).await?;
+    for await job in ctx.db.pending() {                // 수신 대기·연결 상태의 작업
+        if let Err(e) = step_job(&ctx, &job).await {
+            // 결과 API를 거치지 못한 오류다(DB 오류 등). 실패는 이 작업에만 머문다. 보관 중이었으면 결과를 커밋하지 못한
+            // 것이므로 연결로(다시 결정할 표시가 있으면 수신 대기로) 되돌리고 결과를 불확실로 적는다. 백오프 뒤 다시 시도하고,
+            // 한도를 넘으면 사장 큐로 가며 기술 경보가 난다(docs/05 5.8)
+            diag::count("journal.step_failed", 1);
+            ctx.db.retry_later(&job, e.code()).await?;
+        }
+    }
+}
+
+/// 작업 하나를 한 걸음 진행한다. 단계마다 커밋하므로 어디서 멈춰도 마지막 커밋 상태에서 다시 시작한다
+#[risk_control("RC-014", hazard = "HAZ-005")]
+async fn step_job(ctx: &Ctx, job: &Job) -> Result<void> {
+    match job.stage() {
+        Stage::Received => decide(ctx, job).await,
+        Stage::Linked   => store_linked(ctx, job).await,
+        _               => Ok(()),                     // 다른 상태는 아웃박스나 사람의 조정이 맡는다
+    }
+}
+
+/// 대조하고 결정한다. 처음 결정과 다시 결정이 같은 함수다.
+#[risk_control("RC-012", hazard = "HAZ-004")]        // 영상이 다른 환자의 오더에 연결되는 위험
+async fn decide(ctx: &Ctx, job: &Job) -> Result<void> {
+    // 대조에 쓰는 오더와 그 판을 이 트랜잭션에서 읽는다. 커밋 전에 오더가 바뀌면 커밋이 실패하고, 다시 결정한다
+    var tx = ctx.db.begin().await?;
+    match reconcile(&tx, job).await? {
+        Reconcile::Matched { order, patient } => {
+            // 결정 감사: 이 작업을, 이 작업 판에서, 이 오더의 이 판으로, 이 (생존) 환자에게 연결한다는 기록이다(docs/05 5.8)
+            let decision = Decision::Link { job: job.id(), version: job.version(), order: order.key(), patient: patient.clone() };
+            match audit::decide(decision) {
+                // DecisionRef는 audit::decide만 만들고 복사되지 않는다. link가 소비하고, 작업에는 결정 ID가 적힌다.
+                // 내용(작업과 작업 판, 환자, 오더의 판)이 다르면 Err다. 그래서 결정을 남긴 뒤 작업이 바뀌었으면 반영되지 않는다.
+                // 결정 반영의 전이 기록도 이 호출이 같은 트랜잭션에 적는다. 이 뒤의 보관·등록은 이 결정을 따른다
+                Ok(d) => tx.jobs().link(job, &order, patient, d)?,
+                // 대조는 맞았지만 결정 감사를 남길 수 없다. 정정 필요로 보내지 않고 감사 대기로 두며, 감사가 복구되면 다시 결정한다.
+                // 원본은 격리 저장소에 그대로 있고, 이미 보관한 작업이면 더 보내지 않는다(수신 예외, docs/03 3.7).
+                // 감사 대기의 전이 기록은 감사가 장애이므로 보류 감사 기록으로 간다.
+                // 대조가 맞지 않으면(아래 팔) 연결을 만들지 않으므로 결정 감사가 필요 없다
+                Err(_) => tx.jobs().await_audit(job)?,
+            }
+            tx.commit().await?;
+        }
+        Reconcile::Mismatch(reason) => hold(tx, job, reason).await?,
+    }
+}
+
+/// 대조나 검사 단위의 비교에 걸린 작업을 붙잡아 둔다. 착수한 적이 없으면 격리, 있으면 정정 필요다(docs/05 5.8)
+async fn hold(var tx: Tx, job: &Job, reason: Reason) -> Result<void> {
+    let correction = job.effects_started();          // 착수를 커밋할 때 남긴 표지. 바깥에 실제로 반영되었는지와 상관없다
+    if correction {
+        // 더 보내지 않는다. 본 보관소와 FHIR에서 자동으로 빼지도 않는다. 그 검사의 정정 과업이 열린다(열려 있으면 거기에 묶인다)
+        tx.jobs().needs_correction(job, reason)?;
+    } else {
+        // 본 보관소와 FHIR에는 들어가지 않는다. 조정 큐에 오른다. 사유가 검사 정정 중이면 정정 과업에 묶이고,
+        // 검사 정정 중·검사 충돌이면 그 검사의 정정 과업이 닫힐 때 다시 결정된다
+        tx.jobs().quarantine(job, reason)?;
+    }
+    // 보류의 전이 기록(작업, 이전 판과 새 판, 사유)은 위의 호출이 같은 트랜잭션에서 적고, 커밋한 뒤 감사로 보낸다
+    tx.commit().await?;
+    // 같은 사유·같은 검사는 경보 하나로 묶고 횟수를 센다. 확인 뒤의 새 검사는 다시 알린다. 상세는 조정 화면에서 본다.
+    // study_key는 게이트웨이가 붙인 내부 ID로, PHI가 아니다
+    let code = if correction { "gateway.needs_correction" } else { "gateway.quarantined" };
+    raise_alert(Alert::technical(code).group(reason).item(job.study_key()));
+}
+
+/// 연결한 작업을 본 보관소에 넣고 등록 대기로 넘긴다
+async fn store_linked(ctx: &Ctx, job: &Job) -> Result<void> {
+    // 보관 직전 확인(착수): 작업에 적힌 결정의 판이 오더의 현재 판과 같고, 검사 단위의 비교를 통과할 때만 보관 중으로 바꾼다.
+    // 착수 표지, 착수 기록, 착수 기한을 남기고, 검사 반영 기록에 이 인스턴스를 '반영되었을 수 있음'으로 적는다.
+    // 판이 다르면 다시 결정할 작업으로 되돌리고, 비교에 걸리면 붙잡는다
+    let Claim::Ready(claimed) = ctx.db.claim_archive(job).await? else { return Ok(()); };
+    let result = archive_instance(ctx, &claimed).await;   // 착수한 효과다. 오류도 결과로 받아 아래에서 기록한다
+    var tx = ctx.db.begin().await?;
+    // 결과 API가 세 갈래로 분류해 반영한다(docs/05 5.8). 성공: 보관 중 → 등록 대기, 아웃박스 항목이 생긴다.
+    // 실패(반영 안 됨이 확인됨): 연결로 되돌린다. 불확실(보낸 뒤의 타임아웃 등): 연결로 되돌리고 검사 반영 기록은
+    // '반영되었을 수 있음'으로 둔다. 다시 결정할 표시가 있으면 어느 결과든 수신 대기로 간다.
+    // 결과 기록, 백오프, 한도를 넘은 작업의 사장 큐도 이 호출이 같은 트랜잭션에서 처리한다
+    tx.jobs().archive_finished(&claimed, &result)?;
+    tx.commit().await?;
+    if result.is_ok() {
+        // 원본의 수명: 본 보관소 반영이 확정된 뒤(여기서는 보관 성공을 커밋한 뒤)에만 지운다. 실패·불확실이면 원본을 둔다.
+        // 지우기 전에 멈추면 작업자가 시작할 때 지운다
+        ctx.quarantine.remove(claimed.instance()).await?;
+    }
+}
+
+/// 착수한 보관을 실행한다. 요청 직전에 착수 기한을 확인하고, 지났으면 보내지 않는다(실패: 반영 안 됨)
+async fn archive_instance(ctx: &Ctx, claimed: &Claimed) -> Result<void> {
+    claimed.check_deadline()?;
+    if claimed.archived_before() {
+        // 보관을 마친 뒤 다시 연결한 작업이다(자동 정정, 사람의 재배정). 원본은 이미 지웠으므로 본 보관소에 있는지만 확인한다.
+        // 없으면 Err이고, 재시도 한도를 넘으면 사장 큐로 간다
+        ctx.archive.ensure_present(claimed.instance()).await
+    } else {
+        // 결정의 환자가 헤더와 다르면(사람의 배정·정정) 환자·오더 속성을 결정에 맞춘다(속성 강제). 원래 값은
+        // Original Attributes Sequence에 남는다. 그래서 본 보관소의 헤더는 이 결정과 같다(docs/05 5.8)
+        let inst = claimed.coerce(ctx.quarantine.load(claimed.instance()).await?)?;
+        ctx.archive.put(&inst).await                   // SOP Instance UID와 강제한 뒤의 내용 해시 기준으로 멱등이다
+    }
+}
+
+/// 작업의 대조 키로 오더와 대조한다.
+/// - 환자 식별자는 값과 발급 기관을 함께 비교한다. 시스템마다 발급 기관의 표기가 다르면 매핑 표가 필요하다(IHE PIX 참고).
+/// - 이름·생년월일 같은 2차 식별자를 함께 대조하는 정책은 RC-012의 통제 내용으로 문서화한다.
+async fn reconcile(tx: &Tx, job: &Job) -> Result<Reconcile> {
+    let keys = job.keys();
+    if keys.has_invalid() {                            // 형식이 틀린 키(문자셋, 발급 기관 형식 등)
+        return Ok(Reconcile::Mismatch(Reason::InvalidKey));
+    }
+    if keys.multiple_requests() {                      // 그룹 케이스: 한 검사가 여러 오더를 채운다. v1은 사람이 배정한다(docs/05 5.8)
+        return Ok(Reconcile::Mismatch(Reason::MultipleOrders));
+    }
+    let Some(acc) = &keys.accession else {             // Accession Number + 발급 기관. Type 2라 비어 있을 수 있다
+        return Ok(Reconcile::Mismatch(Reason::NoAccession));
+    };
+    // 취소·중단된 오더는 찾을 수 없다. 만료된 오더는 이 작업이 그 오더에 연결한 적이 있을 때만 돌려준다. 찾으면 판도 함께 읽는다
+    let Some(order) = tx.orders().lookup(acc, for_job: job).await? else {
+        return Ok(Reconcile::Mismatch(Reason::UnknownOrder));
+    };
+    // 사람이 정한 연결(배정, 해제, 재배정·대상 변경·유지)이 있으면 헤더 대신 그 환자로 대조한다(docs/05 5.8).
+    // 그래서 사람이 정정한 검사가 그 뒤의 판 올림마다 다시 정정 과업에 들어가지 않는다
+    let pid = match (job.human_patient(), &keys.patient_id) {
+        (Some(p), _)    => p,
+        (None, Some(p)) => p,                          // Patient ID (0010,0020) + Issuer of Patient ID (0010,0021)
+        (None, None)    => return Ok(Reconcile::Mismatch(Reason::NoPatientId)),
+    };
+    // A40 병합 기록을 따라가 두 식별자가 같은 생존 환자에 이르는지 본다. 이르면 그 생존 환자를 돌려준다.
+    // PHI 타입끼리는 비교할 수 있지만 출력할 수는 없다
+    let Some(patient) = tx.patients().same_survivor(&order.value().patient_id, pid).await? else {
+        return Ok(Reconcile::Mismatch(Reason::PatientMismatch));
+    };
+    // 검사 단위의 비교(docs/05 5.8). 작업의 상태가 아니라 검사 반영 기록(바깥에 반영되었거나 반영되었을 수 있는 연결)과
+    // 결정된 다른 작업의 결정을 본다. 그래서 정정 필요나 사장 큐로 간 작업이 바깥에 남긴 연결도 비교에 든다.
+    // 보관 직전 확인과 등록 직전 확인도 같은 비교를 다시 한다
+    match tx.studies().check(job.study_key(), &order, &patient).await? {
+        StudyCheck::Consistent      => {}
+        StudyCheck::UnderCorrection => return Ok(Reconcile::Mismatch(Reason::StudyUnderCorrection)),   // 정정 과업이 열려 있다. 사람이 다룬다
+        StudyCheck::Conflict        => return Ok(Reconcile::Mismatch(Reason::StudyConflict)),          // 다른 연결로 반영되었거나 반영되었을 수 있다
+    }
+    Ok(Reconcile::Matched { order, patient })
+}
+
+/// 아웃박스를 비운다. FHIR 등록은 검사(study) 단위로 모아 한 번에 하고, 버전을 확인하며 갱신한다.
+/// 인스턴스마다 ImagingStudy를 덮어쓰면, 동시에 도착한 인스턴스끼리 서로의 갱신을 지운다.
+#[req("SRS-GW-004")]
+async fn outbox_worker(ctx: Ctx) -> Result<void> {
+    // 시작할 때(프로세스 시작과 감독자의 재시작 모두) 보내는 중을 등록 대기로 되돌린다(다시 결정할 표시가 있으면 수신 대기로).
+    // 그래서 멈추기 전에 보낸 요청이 서버에 닿았는지 몰라도, 다시 보내기 전에 등록 직전 확인을 거친다
+    ctx.db.recover_sending().await?;
+    for await study in ctx.db.ready_studies() {        // 일정 시간 새 인스턴스가 없는 검사를 '준비됨'으로 본다
+        if let Err(e) = step_study(&ctx, &study).await {
+            // 결과 API를 거치지 못한 오류다(DB 오류 등). 실패는 이 검사에만 머문다. 보내는 중이었으면 결과를 커밋하지 못한 것이므로
+            // 등록 대기로(표시가 있으면 수신 대기로) 되돌리고 결과를 불확실로 적는다
+            diag::count("outbox.step_failed", 1);
+            ctx.db.retry_study_later(&study, e.code()).await?;
+        }
+    }
+}
+
+/// 검사 하나를 등록한다.
+async fn step_study(ctx: &Ctx, study: &StudyKey) -> Result<void> {
+    // 등록 직전 확인(착수, docs/05 5.8): 작업마다 적힌 결정의 판이 오더의 현재 판과 같고, 검사 단위의 비교를 통과할 때만
+    // 보내는 중으로 바꾼다. 결정이 진행 중인 작업(수신 대기, 연결, 보관 중)이나 보내는 중인 배치가 있으면 기다린다.
+    // 정정 과업이 열린 검사는 그 과업의 정정 결정을 따르는 작업만 보낸다. 판이 다른 작업은 다시 결정할 작업으로 되돌린다.
+    // 착수 기록과 착수 기한을 남기고, 검사 반영 기록에 보낼 연결을 더한다('반영되었을 수 있음').
+    // 착수한 뒤에 오더가 바뀌면 오더 반영 쪽이 다시 결정할 표시를 남긴다. 이미 착수한 요청은 멈추지 않는다
+    let Claim::Ready(batch) = ctx.db.claim(study).await? else { return Ok(()); };
+    let result = register(ctx, &batch).await;
+    var tx = ctx.db.begin().await?;
+    // 결과 API가 세 갈래로 반영한다. 성공: 보내는 중 → 등록됨(표시가 있으면 등록한 판을 적고 다시 결정할 작업으로).
+    // 실패(반영 안 됨이 확인됨): 등록 대기로, 영구 오류면 사장 큐로. 불확실(보낸 뒤의 타임아웃 등): 등록 대기로 되돌리되
+    // 실패로 적지 않고, 검사 반영 기록은 '반영되었을 수 있음'으로 둔다. 같은 결정으로 다시 보내 성공하면 풀린다.
+    // 결과 기록, 백오프, 한도를 넘은 배치의 사장 큐도 이 호출이 처리한다
+    tx.jobs().registration_finished(&batch, &result)?;
+    tx.commit().await?;
+}
+
+/// 검사 하나를 FHIR ImagingStudy로 등록한다. 등록 직전 확인에서 읽은 결정과 오더의 판으로 만든다.
+async fn register(ctx: &Ctx, batch: &Batch) -> Result<Version> {
+    let order = batch.order();                         // 배치의 작업은 모두 이 오더의 이 판으로 결정되었다
+    let subject = ctx.fhir.resolve_patient(batch.patient()).await?;    // 결정에 적힌 생존 환자. 읽기이므로 이 오류는 실패(반영 안 됨)다
+    let study = ImagingStudy::from_instances(batch.instances())         // status(1..1)도 여기서 채운다
+        .subject(subject)                              // R4의 subject는 1..1이다
+        .accession(batch.accession())                  // identifier, 유형 ACSN
+        .procedure_code(&order.procedure)              // R4 ImagingStudy.procedureCode(basedOn은 ServiceRequest 참조용)
+        .decision_marker(batch.decision_id());         // 결정 ID(PHI가 아닌 내부 ID). 다른 결정의 쓰기가 언제나 새 버전을 만들게 한다
+    batch.check_deadline()?;                           // 착수 기한. 지났으면 보내지 않는다(실패: 반영 안 됨)
+    // 조건부 쓰기다. 지금 리소스를 읽어 이 배치의 내용을 얹고, 읽은 버전(If-Match)을 조건으로 보낸다. 리소스가 없으면
+    // '아직 없음'을 조건으로 만든다. 그래서 늦게 도착한 이전 요청이 그 뒤의 쓰기를 덮어쓰지 못한다. 보내기 직전에 시도와
+    // 조건 버전을 검사 반영 기록에 적는다. 읽은 리소스의 대상이 다른 생존 환자이거나 entered-in-error이면 쓰지 않고
+    // 실패(내용 충돌)로 끝낸다. 버전이 충돌하면 쓰지 않고 실패로 끝낸다. 클라이언트 안에서 다시 읽어 쓰지 않으며,
+    // 다시 보낼 때는 착수 확인부터 다시 거친다. 같은 결정으로 이미 등록한 내용이면 갱신하지 않는다
+    ctx.fhir.upsert_versioned(study, record_attempt: batch.attempt_log()).await
+}
+
+/// 감사가 복구되면(보류 감사 기록을 감사에 합친 뒤) 감사 대기인 작업을 다시 결정할 작업으로 되돌린다
+async fn audit_recovery(ctx: Ctx) -> Result<void> {
+    for await _ in audit::recoveries() {
+        var tx = ctx.db.begin().await?;
+        tx.jobs().reopen_awaiting_audit()?;
+        tx.commit().await?;
+    }
+}
+
+/// 기술 경보를 낸다. 경보를 저장하지 못하면 진단 지표로 남긴다(med.alert는 보안 이벤트도 남긴다).
+/// 체류 경보처럼 주기적으로 다시 평가하는 경보가 일시적인 실패를 보완한다
+fn raise_alert(a: Alert) {
+    match alert::raise(a) {
+        Ok(()) => {}
+        Err(_) => diag::count("alert.raise_failed", 1),
+    }
+}
+
+#[test_only]
+impl Ctx {
+    /// 메모리 안에서만 동작하는 테스트용 문맥. test 프로필에서만 컴파일되고, 릴리스 바이너리에는 들어가지 않는다
+    fn in_memory_for_test() -> Ctx {
+        Ctx {
+            db:         Arc::new(WorkflowDb::in_memory()),
+            quarantine: Arc::new(Quarantine::in_memory()),
+            archive:    Arc::new(Archive::in_memory()),
+            fhir:       Arc::new(Client::mock()),           // 이것들도 #[test_only] API다
+            tls:        Tls::self_signed_for_test(),
+        }
+    }
+
+    /// 오더를 넣거나 바꾼다. 시험용 upsert이며, ORC-1의 신규·변경처럼 판을 올리고 걸린 작업을 다시 결정할 작업으로 되돌린다
+    async fn put_order_for_test(&self, acc: AccessionNo, patient: PatientId) -> Result<void> {
+        var tx = self.db.begin().await?;
+        tx.orders().upsert(acc, Order { patient_id: patient, procedure: "CT CHEST".into() })?;
+        tx.commit().await
+    }
+
+    /// ADT A40을 반영한다. P3b의 ADT 리스너와 같은 경로여서, 그 환자의 오더 판을 올리고 걸린 작업을 다시 결정할 작업으로 되돌린다
+    async fn merge_for_test(&self, prior: PatientId, surviving: PatientId) -> Result<void> {
+        var tx = self.db.begin().await?;
+        tx.patients().merge(prior, surviving)?;
+        tx.commit().await
+    }
+
+    /// 작업 저널과 아웃박스를 할 일이 없는 정지 상태까지 돌린다. 동등성 규칙의 비교 시점과 같다(docs/08 8.6)
+    async fn settle(&self) -> Result<void> {
+        loop {
+            if let Some(job) = self.db.next_pending_for_test().await? {
+                step_job(self, &job).await?;
+            } else if let Some(study) = self.db.next_ready_for_test().await? {
+                step_study(self, &study).await?;
+            } else {
+                return Ok(());
+            }
+        }
+    }
+
+    /// 같은 저장소로 프로세스를 다시 띄운 것처럼 한다. 커밋하지 않은 것은 사라지고, 작업자가 시작할 때의 복구를 다시 한다
+    async fn restart_for_test(&self) -> Result<Ctx> {
+        let ctx = Ctx { db: Arc::new(self.db.reopen_for_test()?), ..self.clone() };
+        ctx.db.recover_journal(&ctx.quarantine).await?;
+        ctx.db.recover_sending().await?;
+        Ok(ctx)
+    }
+}
+
+#[test]
+#[verifies("SRS-GW-002", "RC-012")]
+async fn quarantines_image_for_other_patient() -> Result<void> {
+    let ctx = Ctx::in_memory_for_test();
+    ctx.put_order_for_test(AccessionNo::test("A100", issuer: "HOSP-A"), PatientId::test("P-1", issuer: "HOSP-A")).await?;
+    let req = StoreRequest::fixture("ct_slice.dcm")
+        .with(tag::AccessionNumber, "A100")
+        .with(tag::PatientID, "P-2")                    // 오더와 다른 환자
+        .with(tag::IssuerOfPatientID, "HOSP-A");
+
+    let r = ingest(&ctx, req).await;
+    assert(r.is_ok());                                  // 영상을 거부하지 않는다(잃지 않는다)
+    ctx.settle().await?;
+    assert(ctx.archive.is_empty());                     // 본 보관소에는 들어가지 않는다
+    assert(ctx.db.count_for_test(Stage::Quarantined) == 1);   // 격리된다
+    assert(ctx.fhir.registered_count() == 0);           // FHIR에도 등록하지 않는다
+}
+
+#[test]
+#[verifies("RC-012")]
+async fn same_id_from_other_issuer_is_not_a_match() -> Result<void> {
+    let ctx = Ctx::in_memory_for_test();
+    ctx.put_order_for_test(AccessionNo::test("A200", issuer: "HOSP-A"), PatientId::test("P-1", issuer: "HOSP-A")).await?;
+    let req = StoreRequest::fixture("ct_slice.dcm")
+        .with(tag::AccessionNumber, "A200")
+        .with(tag::PatientID, "P-1")                    // ID 문자열은 같지만
+        .with(tag::IssuerOfPatientID, "HOSP-B");        // 발급 기관이 다르므로 다른 환자일 수 있다
+
+    ingest(&ctx, req).await?;
+    ctx.settle().await?;
+    assert(ctx.archive.is_empty());
+    assert(ctx.db.count_for_test(Stage::Quarantined) == 1);
+}
+
+#[test]
+#[verifies("SRS-GW-003", "RC-013")]
+async fn order_moved_to_other_patient_is_not_registered() -> Result<void> {
+    let ctx = Ctx::in_memory_for_test();
+    let acc = AccessionNo::test("A300", issuer: "HOSP-A");
+    ctx.put_order_for_test(acc.clone(), PatientId::test("P-1", issuer: "HOSP-A")).await?;
+    ingest(&ctx, StoreRequest::fixture("ct_slice.dcm")
+        .with(tag::AccessionNumber, "A300")
+        .with(tag::PatientID, "P-1")
+        .with(tag::IssuerOfPatientID, "HOSP-A")).await?;
+    ctx.fhir.refuse_connections_for_test(true);         // FHIR 서버가 연결을 받지 않는다. 보내기 전의 실패이므로 반영 안 됨이 확인된다
+    ctx.settle().await?;                                // 작업은 보관까지 가고 등록 대기에 남는다
+    ctx.put_order_for_test(acc, PatientId::test("P-3", issuer: "HOSP-A")).await?;   // 오더가 다른 환자로 바뀐다
+    ctx.fhir.refuse_connections_for_test(false);
+    ctx.settle().await?;
+    assert(ctx.fhir.registered_count() == 0);           // 이전 판으로 결정한 작업은 보내지 않는다
+    assert(ctx.db.count_for_test(Stage::NeedsCorrection) == 1);   // 보관을 시작했으므로 격리가 아니라 정정 필요다
+}
+
+#[test]
+#[verifies("SRS-GW-003", "RC-013")]
+async fn merge_after_registration_relinks_without_original() -> Result<void> {
+    let ctx = Ctx::in_memory_for_test();
+    ctx.put_order_for_test(AccessionNo::test("A600", issuer: "HOSP-A"), PatientId::test("P-1", issuer: "HOSP-A")).await?;
+    ingest(&ctx, StoreRequest::fixture("ct_slice.dcm")
+        .with(tag::AccessionNumber, "A600")
+        .with(tag::PatientID, "P-1")
+        .with(tag::IssuerOfPatientID, "HOSP-A")).await?;
+    ctx.settle().await?;                                // 등록까지 간다. 보관을 커밋했으므로 격리 저장소의 원본은 지워졌다
+    assert(ctx.quarantine.is_empty());
+    // ADT A40: P-1을 P-9로 병합한다. 병합 기록으로 같은 사람임이 확정되므로 자동 정정이다
+    ctx.merge_for_test(PatientId::test("P-1", issuer: "HOSP-A"), PatientId::test("P-9", issuer: "HOSP-A")).await?;
+    ctx.settle().await?;                                // 다시 결정하고, 보관 단계는 본 보관소에 있는지만 확인한 뒤 다시 등록한다
+    assert(ctx.fhir.subject_of_for_test("A600")? == PatientId::test("P-9", issuer: "HOSP-A"));   // FHIR의 대상이 생존 환자로 바뀐다
+    assert(ctx.db.count_for_test(Stage::Registered) == 1);
+    assert(ctx.archive.len() == 1);                     // 본 보관소의 인스턴스는 그대로 하나다
+}
+
+#[test]
+#[verifies("SRS-GW-002", "RC-014")]
+async fn crash_between_archive_and_outbox_is_recovered() -> Result<void> {
+    let ctx = Ctx::in_memory_for_test();
+    ctx.put_order_for_test(AccessionNo::test("A400", issuer: "HOSP-A"), PatientId::test("P-1", issuer: "HOSP-A")).await?;
+    ingest(&ctx, StoreRequest::fixture("ct_slice.dcm")
+        .with(tag::AccessionNumber, "A400")
+        .with(tag::PatientID, "P-1")
+        .with(tag::IssuerOfPatientID, "HOSP-A")).await?;
+    ctx.db.crash_at_for_test("archived");               // 본 보관소에 쓴 뒤, 등록 대기를 커밋하기 직전에 멈춘 것처럼 한다
+    let _ = ctx.settle().await;                         // 멈춘 실행의 결과는 일부러 버린다
+    let ctx = ctx.restart_for_test().await?;            // 보관 중을 연결로 되돌린다
+    ctx.settle().await?;                                // 보관 직전 확인을 다시 거쳐 보관하고 등록한다
+    assert(ctx.archive.len() == 1);                     // 다시 써도 한 번만 보관된다(멱등)
+    assert(ctx.fhir.registered_count() == 1);           // 재시작 뒤 이어서 등록한다
+    assert(ctx.quarantine.is_empty());                  // 보관을 커밋한 뒤 원본을 지웠다
+}
+
+#[test]
+#[verifies("SRS-GW-003", "RC-013")]
+async fn image_for_study_under_correction_is_held() -> Result<void> {
+    // 외부 검토의 반례(spec/gateway-transitions.md의 R-01). 정정 필요로 간 작업도 검사 반영 기록으로 비교에 든다
+    let ctx = Ctx::in_memory_for_test();
+    let acc = AccessionNo::test("A800", issuer: "HOSP-A");
+    ctx.put_order_for_test(acc.clone(), PatientId::test("P-1", issuer: "HOSP-A")).await?;
+    ingest(&ctx, StoreRequest::fixture("ct_slice.dcm")
+        .with(tag::AccessionNumber, "A800")
+        .with(tag::PatientID, "P-1")
+        .with(tag::IssuerOfPatientID, "HOSP-A")).await?;
+    ctx.settle().await?;                                // 검사를 P-1로 등록한다
+    ctx.put_order_for_test(acc, PatientId::test("P-2", issuer: "HOSP-A")).await?;   // 오더의 환자가 P-2로 바뀐다
+    ctx.settle().await?;                                // 기존 작업은 정정 필요가 되고, 그 검사의 정정 과업이 열린다
+    ingest(&ctx, StoreRequest::fixture("ct_slice_2.dcm")   // 같은 검사(Study Instance UID가 같은 고정 파일)의 다음 영상이 P-2로 온다
+        .with(tag::AccessionNumber, "A800")
+        .with(tag::PatientID, "P-2")
+        .with(tag::IssuerOfPatientID, "HOSP-A")).await?;
+    ctx.settle().await?;
+    assert(ctx.fhir.subject_of_for_test("A800")? == PatientId::test("P-1", issuer: "HOSP-A"));   // 사람이 정정하기 전에는 대상이 바뀌지 않는다
+    assert(ctx.db.count_for_test(Stage::NeedsCorrection) == 1);
+    assert(ctx.db.count_for_test(Stage::Quarantined) == 1);   // 새 영상은 붙잡혀 정정 과업에 묶인다(사유: 검사 정정 중)
+    assert(ctx.archive.len() == 1);                     // 새 영상은 본 보관소에도 들어가지 않는다
+}
+
+#[test]
+#[verifies("SRS-GW-004", "RC-014")]
+async fn lost_response_is_recorded_as_uncertain() -> Result<void> {
+    // 외부 검토의 반례(R-02). 서버에 반영된 뒤 응답이 사라지면 실패가 아니라 불확실이다
+    let ctx = Ctx::in_memory_for_test();
+    ctx.put_order_for_test(AccessionNo::test("A700", issuer: "HOSP-A"), PatientId::test("P-1", issuer: "HOSP-A")).await?;
+    ingest(&ctx, StoreRequest::fixture("ct_slice.dcm")
+        .with(tag::AccessionNumber, "A700")
+        .with(tag::PatientID, "P-1")
+        .with(tag::IssuerOfPatientID, "HOSP-A")).await?;
+    ctx.fhir.apply_then_lose_next_response_for_test();  // 서버는 반영하지만 응답이 사라진다(보낸 뒤의 타임아웃)
+    ctx.settle().await?;                                // 불확실로 되돌린 뒤, 같은 결정으로 다시 보내 성공한다
+    assert(audit::results_for_test(Outcome::UNCERTAIN) == 1);   // 실패가 아니라 불확실로 남는다
+    assert(audit::results_for_test(Outcome::FAILED) == 0);
+    assert(ctx.fhir.registered_count() == 1);           // 다시 보내도 한 번만 등록된다(조건부 쓰기, 같은 결정)
+    assert(ctx.db.count_for_test(Stage::Registered) == 1);
+}
+
+#[test]
+#[verifies("SRS-GW-002")]
+async fn audit_outage_holds_image_until_recovery() -> Result<void> {
+    let ctx = Ctx::in_memory_for_test();
+    ctx.put_order_for_test(AccessionNo::test("A500", issuer: "HOSP-A"), PatientId::test("P-1", issuer: "HOSP-A")).await?;
+    audit::fail_for_test(true);                         // 감사 버퍼 장애
+    let r = ingest(&ctx, StoreRequest::fixture("ct_slice.dcm")
+        .with(tag::AccessionNumber, "A500")
+        .with(tag::PatientID, "P-1")
+        .with(tag::IssuerOfPatientID, "HOSP-A")).await;
+    assert(r.is_ok());                                  // 수신은 거부하지 않는다. 수신 감사는 보류 감사 기록으로 간다
+    ctx.settle().await?;
+    assert(ctx.archive.is_empty());                     // 결정 감사 없이는 연결하지 않는다
+    assert(ctx.db.count_for_test(Stage::AwaitingAudit) == 1);
+    audit::fail_for_test(false);
+    var tx = ctx.db.begin().await?;                     // audit_recovery 태스크가 하는 일
+    tx.jobs().reopen_awaiting_audit()?;
+    tx.commit().await?;
+    ctx.settle().await?;
+    assert(ctx.fhir.registered_count() == 1);
+}

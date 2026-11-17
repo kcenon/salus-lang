@@ -1,0 +1,256 @@
+(* ============================================================================
+   Salus 핵심 문법 초안 v0.1 (ISO EBNF 표기)
+     { x }  0회 이상     [ x ]  선택     a | b  선택지     "..."  단말 기호
+   - 이 문법은 P0 문법 실험의 기준이다. 제품 파서는 재귀 하강 + Pratt 방식으로 구현한다.
+   - 대문자 이름(IDENT, INT 등)은 7절의 어휘 규칙이다.
+   - v0.1.1(2026-11-17): docs/09-conservative-review.md의 C3·C8·C9·C15·C19·C26~C29·C34를 반영했다.
+   - v0.1.2(2026-11-17): 튜플 구조체(뉴타입)를 더했다(09 §9.13의 X5).
+   ============================================================================ *)
+
+(* ───────────── 1. 파일과 모듈 ───────────── *)
+file            = { inner_attr } module_decl { import_decl } { item } ;
+inner_attr      = "#![" attr "]" ;                       (* 예: #![safety_class(C)] *)
+module_decl     = "module" module_path ";" ;
+module_path     = IDENT { "." IDENT } ;                  (* 모듈 경로는 '.', 코드 안 한정 이름은 '::' *)
+
+import_decl     = "import" module_path [ "." import_tail ] [ "as" IDENT ] ";"
+                | "import" "cpp" STRING "as" IDENT ";" ;  (* C++ 헤더 상호운용(전부 unsafe). 장기 로드맵(08 8.13): 파서는 받아들이지만 v1의 sema는 진단으로 거부한다 *)
+import_tail     = "*" | "{" import_item { "," import_item } [ "," ] "}" ;
+import_item     = IDENT [ "as" IDENT ] ;
+(* 주의: module_path 뒤의 ".{" 와 ".*" 는 토큰 하나를 더 미리 보고(LL(2)) 구분한다.
+   경로의 마지막 세그먼트가 모듈이면 그 모듈을, 아니면 바로 앞 모듈의 항목을 가져온다. 둘 다 해당하면 오류다. *)
+
+(* ───────────── 2. 항목 ───────────── *)
+item            = { outer_attr } [ "export" ] item_body ;
+outer_attr      = "#[" attr "]" ;
+attr            = path [ "(" [ attr_arg { "," attr_arg } ] ")" ] ;
+attr_arg        = IDENT "=" expr | expr ;                (* #[risk_control("RC-031", hazard = "HAZ-007")] *)
+item_body       = fn_decl | struct_decl | enum_decl | concept_decl | impl_decl
+                | const_decl | static_decl | type_decl | union_decl | extern_block ;
+
+(* 함수: 계약(pre/post)은 시그니처와 본문 사이에 둔다(C++26 표기) *)
+fn_decl         = { fn_qualifier } "fn" IDENT [ generics ] "(" [ params ] ")"
+                  [ "->" type ] [ where_clause ] { contract } ( block | ";" ) ;
+fn_qualifier    = "async" | "constexpr" | "unsafe" ;
+params          = param { "," param } [ "," ] ;
+param           = self_param | pattern ":" type [ "=" expr ] ;   (* 기본값 허용 *)
+self_param      = [ "&" [ "mut" ] ] "self" ;
+contract        = "pre" "(" expr ")"
+                | "post" "(" [ IDENT ":" ] expr ")" ;    (* post(r: r >= 0.0[mg/mL]) *)
+
+(* 구조체: 필드는 ';'로 끝난다. 메서드·소멸자를 안에 둔다(C++ 계승). 생성자 문법은 없다 *)
+struct_decl     = "struct" IDENT [ generics ] [ where_clause ]
+                  ( "{" { struct_member } "}" | ";" )    (* 'struct Lps;' 같은 마커 타입 *)
+                | "struct" IDENT [ generics ] "(" tuple_fields ")" [ where_clause ] ";" ;
+                  (* 튜플 구조체. 'struct AbsorbedDose(f64[Gy]);' 같은 뉴타입에 쓴다. 필드는 .0, .1로 읽고,
+                     값은 호출 식 AbsorbedDose(x)로 만들고, 패턴 AbsorbedDose(d)로 분해한다. 메서드는 impl에 둔다 *)
+tuple_fields    = tuple_field { "," tuple_field } [ "," ] ;
+tuple_field     = { outer_attr } [ "export" ] type ;
+struct_member   = { outer_attr } [ "export" ] ( field | fn_decl | dtor_decl ) ;
+field           = IDENT ":" type [ "=" expr ] ";" ;
+dtor_decl       = "~" IDENT "(" ")" block ;              (* 이동된 값에는 호출되지 않는다 *)
+
+(* 열거형(대수적 데이터 타입) *)
+enum_decl       = "enum" IDENT [ generics ] "{" [ variant { "," variant } [ "," ] ] "}" ;
+variant         = { outer_attr } IDENT [ "(" type_list ")" | "{" named_fields "}" ] ;
+named_fields    = IDENT ":" type { "," IDENT ":" type } [ "," ] ;
+
+(* 컨셉과 구현: 컨셉은 명시적 impl로만 만족된다(구조적 만족 없음) *)
+concept_decl    = [ "unsafe" ] "concept" IDENT [ generics ] [ ":" bounds ]
+                  "{" { fn_decl | assoc_type } "}" ;
+assoc_type      = "type" IDENT [ ":" bounds ] ";" ;
+impl_decl       = [ "unsafe" ] "impl" [ generics ] path [ generic_args ] "for" type
+                  [ where_clause ] "{" { impl_member } "}"
+                | "impl" [ generics ] type [ where_clause ] "{" { impl_member } "}" ;   (* 고유 impl: 구조체 밖의 메서드 *)
+impl_member     = { outer_attr } ( fn_decl | "type" IDENT "=" type ";" ) ;          (* #[test_only] 등 *)
+
+const_decl      = "const" IDENT ":" type "=" expr ";" ;
+static_decl     = "static" [ "mut" ] IDENT ":" type "=" expr ";" ;   (* static mut 접근은 unsafe *)
+union_decl      = "union" IDENT [ generics ] "{" { field } "}" ;     (* 필드 접근은 unsafe(C 상호운용용) *)
+type_decl       = "type" IDENT [ generics ] "=" type [ "in" range_expr ] ";" ;  (* 범위 타입 *)
+extern_block    = "extern" STRING "{" { fn_decl } "}" ;                        (* extern "C" { ... } *)
+
+(* ───────────── 3. 제네릭 ───────────── *)
+(* 타입 문맥에서 '>>', '>>>', '>=', '>>='는 '>' 단위로 쪼개 읽는다: Arc<Mutex<Map<K, V>>> *)
+generics        = "<" generic_param { "," generic_param } [ "," ] ">" ;
+generic_param   = LIFETIME | IDENT [ ":" bounds ] | "const" IDENT ":" type ;
+bounds          = bound { "+" bound } ;
+bound           = path [ generic_args ] | LIFETIME ;
+where_clause    = "where" where_pred { "," where_pred } ;
+where_pred      = type ":" bounds ;
+generic_args    = "<" generic_arg { "," generic_arg } [ "," ] ">" ;
+generic_arg     = type | LIFETIME | block | literal ;    (* 상수 인자는 리터럴이나 블록으로 *)
+
+(* ───────────── 4. 타입 ───────────── *)
+type            = base_type [ unit_annot ] { "?" } ;     (* f64[mg], Patient?, f64[mL/h]? *)
+base_type       = prim_type
+                | path [ generic_args ]
+                | "&" [ LIFETIME ] [ "mut" ] type        (* 공유 대여 / 배타 대여 *)
+                | "*" ( "const" | "mut" ) type           (* 원시 포인터: 역참조는 unsafe에서만 *)
+                | "[" type [ ";" expr ] "]"              (* [T; N] 배열, [T] 슬라이스 *)
+                | "(" [ type_list ] ")"                  (* 튜플. '()'는 void와 같다 *)
+                | "fn" "(" [ type_list ] ")" [ "->" type ]
+                | "dyn" bounds
+                | "void" ;
+type_list       = type { "," type } [ "," ] ;
+prim_type       = "i8" | "i16" | "i32" | "i64" | "i128" | "isize"
+                | "u8" | "u16" | "u32" | "u64" | "u128" | "usize"
+                | "f32" | "f64" | "bool" | "char" | "str" ;      (* 예약어 *)
+path            = [ "::" ] path_seg { "::" path_seg } ;
+path_seg        = IDENT | "self" | "Self" | prim_type ;    (* f64::NAN, u8::try_from *)
+
+(* 단위 주석(UCUM). '[' 안은 UCUM 전용 하위 렉서가 토큰화한다.
+   하위 렉서로 전환할지는 렉서가 아니라 파서가 정한다.
+     - 타입 위치: 타입 바로 뒤의 '['. 타입 뒤에 '['가 오는 다른 문법이 없으므로 별칭·제네릭에도 똑같이 적용된다
+     - 식 위치: 숫자 리터럴 바로 뒤의 '['. 이름 뒤의 '['는 언제나 인덱싱이다(변수에 단위를 붙일 때는 as를 쓴다)
+   별칭은 닫힌 목록(mcg, mmHg, HU 등)만 허용한다. U·IU·cc처럼 ISMP가 금지한 약어는 오류다
+   (UCUM의 U는 효소 단위 µmol/min이다). *)
+unit_annot      = "[" [ "/" ] unit_expr "]" ;
+unit_expr       = unit_comp { ( "." | "/" ) unit_comp } ;   (* UCUM: '.' 곱, '/' 나눗셈 *)
+unit_comp       = unit_atom [ UNIT_EXP ] [ UNIT_ANNOT ]
+                | UNIT_ANNOT | UNIT_FACTOR | "(" unit_expr ")" ;
+unit_atom       = UNIT_SYM [ "[" UNIT_SYM "]" ]              (* mg, kg, mm[Hg] *)
+                | "[" UNIT_SYM "]"                           (* [iU], [hnsf'U], [arb'U] *)
+                | "%" | "10*" | "10^" ;                      (* 10*3/uL의 10* *)
+UNIT_EXP        = [ "+" | "-" ] DIGIT { DIGIT } ;            (* m2, s-1, 10*-3 *)
+UNIT_FACTOR     = DIGIT { DIGIT } ;                          (* 1, 100 *)
+UNIT_ANNOT      = "{" ? '}'를 제외한 ASCII 문자열 ? "}" ;      (* {cells}, {1.73_m2}: 차원에 영향이 없다 *)
+(* 예: [mg/kg/h]  [ug/mL]  [kg/m2]  [mm[Hg]]  [Cel]  [10*3/uL]  [mL/min/{1.73_m2}] *)
+
+(* ───────────── 5. 문장 ───────────── *)
+block           = "{" { stmt } [ { outer_attr } expr ] "}" ;   (* 마지막 식이 블록의 값 *)
+                  (* 블록이 block_like_expr 문장으로 끝나면 그 값이 블록의 값이다 *)
+stmt            = let_stmt | item | expr_stmt | ";" ;
+expr_stmt       = { outer_attr } ( expr ";" | block_like_expr ) ;   (* #[safety("…")] unsafe { … } *)
+                  (* 문장 앞의 어트리뷰트는 그 문장 전체에 붙는다. #[safety]는 바로 뒤의 unsafe 블록에 붙는다 *)
+let_stmt        = { outer_attr } ( "let" | "var" ) pattern [ ":" type ]
+                  [ "=" expr [ "else" block ] ] ";" ;      (* #[allow(plaintext, …)] let … *)
+                  (* let-else의 초기식은 cond_expr 규칙을 따르며 '}'로 끝날 수 없다. if·match 식은 괄호로 감싼다 *)
+block_like_expr = block | if_expr | match_expr | while_expr | for_expr | loop_expr
+                | "unsafe" block | "async" [ "move" ] block ;
+
+(* ───────────── 6. 식 ─────────────
+   Pratt 우선순위(위로 갈수록 강하다)
+    1  후위      f(x)  a[i]  a.b  a?.b  a?  a.await          좌결합
+    2  전위      -  !  &  &mut  *
+    3  as        x as T
+    4  곱셈      *  /  %
+    5  덧셈      +  -
+    6  시프트    <<  >>
+    7  비트 AND  &
+    8  비트 XOR  ^
+    9  비트 OR   |
+   10  병합      ??                                          우결합(Swift처럼 비교보다 강하다)
+   11  비교      ==  !=  <  >  <=  >=                        비결합
+   12  논리 AND  &&
+   13  논리 OR   ||
+   14  범위      ..  ..=                                     비결합
+   15  파이프    |>      (x |> f(a) 는 f(x, a))               좌결합
+   16  대입      =  +=  -=  *=  /=  %=  &=  |=  ^=  <<=  >>=   우결합, 값은 void
+   - '|'가 전위 위치에 오면 클로저, 중위 위치에 오면 비트 OR다.
+   - 식 위치의 제네릭 인자는 '::<'(터보피시)로 쓴다: msg.parse::<AdtA01>(), Cursor3D::<Lps>::new()
+   - if/while/match의 조건식과 for의 반복 대상 식에는 괄호 없이 구조체 리터럴을 쓸 수 없다(블록과의 모호성 제거).
+   - '?'와 '?.'의 뜻(렉서는 '?.'를 토큰 하나로 읽는다):
+       a?      a가 Result일 때만 쓴다. Err이면 함수에서 즉시 반환한다
+       a?.b    a가 Result면 전파한 뒤 b에 접근한다. a가 T?면 None일 때 식 전체가 None이 된다(식 단위 단락)
+     옵셔널 체이닝의 단락은 그 뒤에 이어지는 후위 연산 전체에 걸린다: p?.a.b.c()는 p가 None이면 전체가 None이다.
+     T?에서 값을 꺼낼 때는 ??, let-else, match를 쓴다. *)
+expr            = assign_expr ;
+assign_expr     = pipe_expr [ assign_op assign_expr ] ;
+assign_op       = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ;
+pipe_expr       = range_expr { "|>" pipe_target } ;
+pipe_target     = postfix_expr ;          (* 호출 식으로 끝나야 한다: x |> f(a)는 f(x, a). x |> f(a) + 1은 오류 *)
+range_expr      = or_expr [ ( ".." | "..=" ) or_expr ] ;
+or_expr         = and_expr { "||" and_expr } ;
+and_expr        = cmp_expr { "&&" cmp_expr } ;
+cmp_expr        = coalesce_expr [ cmp_op coalesce_expr ] ;
+cmp_op          = "==" | "!=" | "<" | ">" | "<=" | ">=" ;
+coalesce_expr   = bitor_expr [ "??" coalesce_expr ] ;
+bitor_expr      = bitxor_expr { "|" bitxor_expr } ;
+bitxor_expr     = bitand_expr { "^" bitand_expr } ;
+bitand_expr     = shift_expr { "&" shift_expr } ;
+shift_expr      = add_expr { ( "<<" | ">>" ) add_expr } ;
+add_expr        = mul_expr { ( "+" | "-" ) mul_expr } ;
+mul_expr        = cast_expr { ( "*" | "/" | "%" ) cast_expr } ;
+cast_expr       = unary_expr { "as" cast_type } ;
+cast_type       = base_type [ unit_annot ] ;   (* '?' 접미사는 쓸 수 없다: x as T?는 (x as T)?로 읽는다 *)
+unary_expr      = ( "-" | "!" | "*" | "&" [ "mut" ] ) unary_expr | postfix_expr ;
+postfix_expr    = primary { call_args | "[" expr "]" | "." IDENT [ turbofish ]
+                          | "?." IDENT [ turbofish ] | "?" | "." "await" | "." INT } ;
+turbofish       = "::" generic_args ;
+call_args       = "(" [ arg { "," arg } [ "," ] ] ")" ;
+arg             = IDENT ":" expr | expr ;                (* 이름 있는 인자는 위치 인자 뒤에 *)
+
+path_expr       = [ "::" ] path_seg [ turbofish ] { "::" path_seg [ turbofish ] } ;
+                  (* Affine::<Ras, Lps>::flip_xy(), Vec::<u8>::new() *)
+primary         = literal | path_expr | macro_call
+                | "(" [ expr { "," expr } [ "," ] ] ")"              (* 괄호식, 튜플, () *)
+                | "[" [ expr { "," expr } [ "," ] | expr ";" expr ] "]"
+                | struct_lit | closure | block_like_expr
+                | "return" [ expr ] | "break" [ expr ] | "continue" ;
+macro_call      = path "!" "(" { TOKEN } ")" ;           (* loinc!("2345-7"), fhirpath!(...) *)
+struct_lit      = path_expr "{" [ field_init { "," field_init } [ "," ] ] [ ".." expr ] "}" ;   (* Point3::<Lps> { … } *)
+field_init      = IDENT [ ":" expr ] ;                   (* 'path'만 쓰면 'path: path' *)
+closure         = [ "async" ] [ "move" ] ( "||" | "|" [ closure_param { "," closure_param } ] "|" )
+                  ( [ "->" type ] block | expr ) ;
+closure_param   = pattern_alt [ ":" type ] ;              (* 최상위 '|' 대안은 괄호로 감싼다 *)
+
+cond_expr       = expr ;   (* 단, 최상위에 괄호 없는 struct_lit가 올 수 없다. if·while·match·for의 머리와 let-else의 우변에 쓴다 *)
+if_expr         = "if" ( cond_expr | "let" pattern "=" cond_expr ) block [ "else" ( if_expr | block ) ] ;
+match_expr      = "match" cond_expr "{" { match_arm } "}" ;
+match_arm       = pattern [ "if" expr ] "=>" ( block [ "," ] | expr [ "," ] ) ;
+                  (* 식으로 된 팔 뒤의 쉼표는 마지막 팔에서만 생략할 수 있다 *)
+while_expr      = "while" ( cond_expr | "let" pattern "=" cond_expr ) block ;
+for_expr        = "for" [ "await" ] pattern "in" cond_expr block ;
+loop_expr       = "loop" block ;
+
+pattern         = pattern_alt { "|" pattern_alt } ;
+pattern_alt     = "_" | ".." | literal | literal ( ".." | "..=" ) literal
+                | [ "ref" ] [ "var" ] IDENT [ "@" pattern_alt ]
+                | path [ "(" [ pattern { "," pattern } ] ")" | "{" field_pats "}" ]
+                | "(" [ pattern { "," pattern } ] ")" | "[" [ pattern { "," pattern } ] "]"
+                | "&" pattern_alt ;
+field_pats      = [ ".." | field_pat { "," field_pat } [ "," [ ".." ] ] ] ;   (* { .. }, { a, .. }, { a, b } *)
+field_pat       = IDENT [ ":" pattern ] ;
+
+literal         = INT [ unit_annot ] | FLOAT [ unit_annot ]          (* 5.0[mg], 30[s] *)
+                | STRING | FSTRING | CHAR | "true" | "false" ;
+
+(* ───────────── 7. 어휘 ───────────── *)
+IDENT           = ( XID_START | "_" ) { XID_CONTINUE } ;  (* 유니코드 식별자. 키워드는 제외 *)
+LIFETIME        = "'" IDENT ;
+INT             = DIGIT { DIGIT | "_" } | "0x" HEX { HEX | "_" } | "0b" BIN { BIN | "_" } ;
+FLOAT           = DIGITS "." DIGITS [ EXPONENT ] | DIGITS EXPONENT ;          (* 0.5, 1.0e3, 1e-9 *)
+DIGITS          = DIGIT { DIGIT | "_" } ;
+EXPONENT        = ( "e" | "E" ) [ "+" | "-" ] DIGIT { DIGIT } ;
+STRING          = '"' { ESCAPE | ? '"'와 '\'를 제외한 모든 문자 ? } '"' ;
+FSTRING         = 'f"' { ESCAPE | "{{" | "}}" | "{" expr [ ":" FORMAT_SPEC ] "}"
+                       | ? '"', '\', '{', '}'를 제외한 모든 문자 ? } '"' ;
+                  (* 삽입하는 식의 타입은 Display를 구현해야 한다. 그래서 Phi<T>를 삽입하면 컴파일 오류 *)
+CHAR            = "'" ( ESCAPE | ? 문자 하나 ? ) "'" ;
+COMMENT         = "//" ? 줄 끝까지 ? | "/*" ? 중첩을 허용하는 블록 주석 ? "*/" ;
+DOC_COMMENT     = "///" ? 줄 끝까지 ? ;
+DIGIT           = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
+HEX             = DIGIT | "a" | "b" | "c" | "d" | "e" | "f" | "A" | "B" | "C" | "D" | "E" | "F" ;
+BIN             = "0" | "1" ;
+XID_START       = ? Unicode UAX #31의 XID_Start ? ;
+XID_CONTINUE    = ? Unicode UAX #31의 XID_Continue ? ;
+ESCAPE          = "\" ( "n" | "r" | "t" | "\" | '"' | "'" | "0" | "u{" HEX { HEX } "}" ) ;
+FORMAT_SPEC     = [ [ ? 채움 문자 하나 ? ] ( "<" | ">" | "^" ) ] [ "+" | "-" ]
+                  [ DIGITS ] [ "." DIGITS ] [ IDENT ] ;     (* {p:.1}, {x:>8}, {v:e} *)
+UNIT_SYM        = ? UCUM 단위 기호. 공백과 '[' ']' '{' '}' '(' ')' '.' '/'를 뺀 출력 가능 ASCII로 이루어지고
+                    숫자는 포함하지 않는다(10*, 10^는 unit_atom이 따로 다룬다) ? ;
+TOKEN           = ? 괄호의 짝이 맞는 임의의 토큰 ? ;
+(* 토큰 분할
+   - 타입 문맥의 '>>', '>>>', '>=', '>>='는 '>' 단위로 쪼갠다.
+   - 전위 위치의 '&&'는 '&' 두 개다(&&x).
+   - 튜플 인덱스(pair.0)의 숫자는 리터럴이 아니므로, 그 뒤의 '['는 단위 주석이 아니라 인덱싱이다. *)
+
+(* 예약 키워드 *)
+KEYWORDS = "as" | "async" | "await" | "break" | "concept" | "const" | "constexpr"
+         | "continue" | "dyn" | "else" | "enum" | "export" | "extern" | "false"
+         | "fn" | "for" | "if" | "impl" | "import" | "in" | "let" | "loop" | "match"
+         | "module" | "move" | "mut" | "ref" | "return" | "self" | "Self" | "static"
+         | "struct" | "true" | "type" | "union" | "unsafe" | "var" | "void" | "where"
+         | "while" | prim_type ;                  (* 기본 타입 이름도 예약어다(단위 주석 판단용) *)
+(* 문맥 키워드(특정 위치에서만 키워드, 다른 곳에서는 식별자): pre, post, cpp *)

@@ -1,0 +1,110 @@
+# Salus 언어 설계안 (v0.1 초안)
+
+> **Salus**(라틴어): *건강*이자 *안전*.
+> 설계 표어: **Primum non nocere**(먼저, 해를 끼치지 말라)
+
+Salus는 의료 시스템(Network, PACS, 3D View Rendering, HL7)을 1차 대상으로 삼는 **안전 우선 시스템 프로그래밍 언어**다.
+
+- **뼈대**: Modern C++의 실행 모델(제로 비용 추상화, RAII, 값 의미론, 템플릿·컨셉)을 쓴다.
+- **안전장치**: Rust의 소유권·대여·`Result` 체계로 safe 코드에서 정의되지 않은 동작(UB)을 없앤다 [CL-05] [CL-25]. `unsafe`와 FFI 구간은 따로 격리하고 근거를 남긴다.
+- **개발할 때**: **인터프리터**로 돌리며 실시간으로 디버깅하고 추적한다.
+- **배포할 때**: **네이티브 기계어로 컴파일**한다. 이 바이너리에는 언어가 제공하는 디버깅·추적 수단이 처음부터 없다 [CL-01]. 외부 도구로 관찰하는 것까지 막을 수는 없고, 그 비용을 높일 뿐이다.
+
+설계는 마츠모토 유키히로의 『まつもとゆきひろ 言語のしくみ』(日経BP, 2016)를 참고했다. 요청에 나온 『마츠모토 유키히로의 프로그래밍 언어 만들기』를 이 책의 한국어판으로 보았지만, 한국어판의 서지는 확인하지 못했다. 원서 1장 「さあ、どんな言語を作ろう」와 2장 「新言語『Streem』の設計と実装」의 구성을 바탕으로, Salus는 다음 순서로 진행한다.
+
+1. 무엇을 만들지 정한다(컨셉).
+2. 문법을 설계한다.
+3. 처리계를 구현한다(구문 트리, 인터프리터, VM).
+4. 라이브러리로 넓힌다.
+
+## 1. 요구사항과 설계 대응
+
+| 요구사항 | Salus의 답 | 문서 |
+|---|---|---|
+| 인터프리터 구동, 실시간 디버깅·트래킹 | 정적 검사를 통과한 **MIR(중간 표현)을 직접 실행**한다. 중단점·스텝 디버깅, 소유권·PHI 흐름 추적, HL7/DICOM 프로토콜 디코딩 트레이스, DAP 연동을 제공한다. 시간 여행 디버깅과 PHI 동적 추적은 정밀 모드의 기능이며, 정밀 모드는 장기 로드맵에 있다 | [04](docs/04-dual-execution.md) |
+| 최종 컴파일 후 구동, 디버깅·트래킹 불가 | 같은 MIR을 LLVM으로 기계어까지 내린다. 디버그 정보와 트레이스 훅은 **꺼 두는 게 아니라 아예 생성하지 않는다**(언어가 보장) [CL-01]. 심볼 제거와 하드닝은 보안 기본값이다. 디버거 부착 차단과 자가 검증은 위험 분석을 거쳐 켜는 선택 사항이다. 관리자 권한과 분석 도구가 있으면 기계어도 관찰할 수 있다는 한계는 남는다 | [04](docs/04-dual-execution.md) |
+| Modern C++ 기반 | `module`/`import`/`export`, 구조체 안 메서드, `~T()` 소멸자(RAII), `concept`, `constexpr`, C++26식 `pre`/`post` 계약, 단형화 제네릭, C ABI 상호운용(C++ 헤더 상호운용은 장기 로드맵). 선언 문법은 Carbon·Cpp2처럼 "이름: 타입"을 쓴다 | [02](docs/02-syntax.md) |
+| Rust 형식으로 보안·안전성 강화 | 소유권·대여(`&`/`&mut`), null 없음(`T?`), 예외 없음(`Result` + `?`), 전수 `match` [CL-19], `unsafe` 격리, 데이터 경쟁 금지 [CL-07]. 오버플로 검사는 **릴리스에서도 켜 둔다** [CL-06] | [03](docs/03-safety.md) |
+| 의료: Network | TLS 1.3 우선(1.2 허용, TLS는 검증된 구현 사용), 연결·쓰기·읽기에 타임아웃 의무(유휴 연결은 별도 규칙) [CL-09], mTLS 노드 인증, MLLP·DICOM UL·HTTP 프레이밍 내장 | [05](docs/05-network-hl7.md) |
+| 의료: HL7 | v2.x 파서(식별·오더 필드는 엄격하게 검사 [CL-21])·버전별 타입 세그먼트·MLLP·ACK(AE와 AR 구분), FHIR R4/R5 타입 리소스(modifierExtension 확인 [CL-22])·REST·SMART on FHIR. v1은 HL7 v2(ADT·ORM)와 FHIR R4 클라이언트까지이고, FHIR R5와 CDA는 v1 밖이다 | [05](docs/05-network-hl7.md) |
+| 의료: PACS | 컴파일 타임 DICOM 사전(대부분 태그가 반환 타입을 결정하고, 다중 VR·사설 태그는 따로 다룬다), DIMSE SCU/SCP, DICOMweb, PS3.15 비식별화(가명·익명 구분), 한글 문자셋(`ISO 2022 IR 149`, `ISO_IR 192`). v1은 영상 게이트웨이의 수신(C-ECHO·C-STORE SCP)까지이고, 조회·전송(SCU), 미니 PACS(색인과 C-FIND SCP), DICOMweb, 비식별화는 v1 다음 단계(P4)다 | [06](docs/06-pacs-3d.md) |
+| 의료: 3D View Rendering | **장기 로드맵**([08](docs/08-roadmap.md) 8.13). 설계: 좌표계 타입(Voxel/LPS/RAS), 볼륨 구성 검증, MPR·MIP·볼륨 레이캐스팅, WebGPU API 하나로 통일(데스크톱은 검증된 WebGPU 구현 위, 웹은 wasm). 좌표계 타입은 DICOM 코어와 함께 v1에 들어간다 | [06](docs/06-pacs-3d.md) |
+| (요구사항 밖) GUI | v1 제품의 화면은 Salus 밖(웹 UI나 기존 툴킷)에서 만든다. Salus는 화면과 맞닿는 경계를 맡는다. 운영자 API(PHI 표시 정책, 인증·세션, 자동 잠금), 단위 표시·입력 정책, 기술 경보가 여기에 해당한다. GUI 기반(창, 입력, 접근성)은 장기 로드맵이다 | [08](docs/08-roadmap.md) 8.14 |
+
+## 2. 맛보기
+
+```salus
+// doc: requires borrowck-2
+module radiology.gateway;
+
+import std.env;
+import std.net.Tls;
+import med.pacs.{Scp, sop};
+import med.pacs.store.Quarantine;
+import med.audit.Event;
+import med.workflow.{WorkflowDb, MatchKeys};
+
+// CT/MR 영상을 받아 두고, 오더와 대조해 보관한 뒤, 검사 단위로 모아 FHIR 서버에 ImagingStudy로 등록한다.
+// 대조, 격리, 보관, 등록은 작업 저널이 단계마다 커밋하며 진행한다. 전체 예제는 examples/radiology_gateway.sal에 있다.
+export async fn main() -> Result<void> {
+    let quarantine = Quarantine::open(env::var("QUARANTINE_DIR")?)?;   // 본 보관소와 분리한 저장소. 보관할 때까지(격리되면 조정이 끝날 때까지) 원본을 둔다
+    let journal    = WorkflowDb::open(env::var("WORKFLOW_DB")?)?;      // 작업 저널. 재시작하면 끝나지 않은 작업부터 이어 간다
+
+    Scp::bind("0.0.0.0:11112", ae: "SALUS_GW", tls: Tls::from_env()?)?
+        .accept([sop::CT_IMAGE_STORAGE, sop::MR_IMAGE_STORAGE])
+        .on_store(async |req| {                          // 요청마다 태스크 하나. 지역 값을 대여하므로 서버와 같은 스레드에서 병행으로 돈다 [CL-15]
+            let (inst, _issues) = req.dataset().parse_lenient()?;   // 파싱할 수 없는 데이터만 거부한다
+            let stored = quarantine.put(&inst).await?;   // 원본부터 쓴다. fsync까지 하고, 같은 인스턴스를 다시 받아도 한 번만 남는다
+            let keys = MatchKeys::of(&inst);             // 대조 키(검사 번호, 환자 식별자). 실패하지 않고, 형식이 틀린 값은 격리 사유가 된다
+            // 작업과 수신 감사를 한 트랜잭션으로 커밋한다. 이 뒤에 멈춰도 재시작하면 이어진다 [CL-29]
+            journal.receive(&stored, keys, audit: Event::InstanceReceived { instance: stored.key(), source: req.calling_ae() }).await?;
+            // Ok이면 Success(0000)로 응답한다. 대조와 등록은 별도 태스크가 작업 저널에서 이어 간다.
+            // Err이면 오류 종류에 맞는 DIMSE 실패 상태로 그 요청에만 응답한다.
+        })
+        .serve()
+        .await
+}
+```
+
+```text
+$ salus run   gateway.sal --trace=net,phi      # 인터프리터: 실시간 추적, 중단점 사용 가능
+$ salus test  --engines=both                   # 인터프리터와 네이티브의 결과가 같은지 비교
+$ salus build --release                        # 네이티브: 서명된 바이너리, 디버깅·추적 수단을 싣지 않음 [CL-01]
+```
+
+## 3. 언어 차원의 의료 안전장치 다섯 가지
+
+1. **단위 타입**: `5.0[mg]`, `f64[mL/h]`. 차원이 다른 양을 더하거나 비교하거나 대입하면 컴파일 오류가 난다(UCUM 기반) [CL-03]. 컴파일 후에는 단위 정보가 사라져 비용이 없다 [CL-17].
+2. **PHI 타입**: `Phi<T>`를 실수로 출력하거나 로그에 쓰거나 평문으로 보내는 코드는 컴파일되지 않는다 [CL-04]. 열람(`reveal`)하면 감사 로그에 자동으로 기록된다 [CL-10]. 막는 대상은 명시적인 흐름의 실수이며, 악의적인 유출까지 막지는 못한다.
+3. **좌표계 타입**: `Point3<Lps>`와 `Point3<Ras>`를 섞으면 컴파일 오류가 난다 [CL-11]. 좌표계를 섞어서 생기는 좌우 반전을 막는다. 헤더 값이 잘못됐거나 표시 단계에서 뒤집히는 경우까지 막지는 못한다.
+4. **범위·코드 체계 타입**: `type HeartRate = u16 in 0..=350;`처럼 값의 범위를 타입에 담는다. 범위는 장치가 낼 수 있는 값의 범위로 정하고, 임상 정상 범위로 정하지 않는다. `Code<Loinc>`와 `Code<Snomed>`는 서로 다른 타입이다 [CL-12].
+5. **안전 등급 프로파일**: `#![safety_class(B)]`처럼 모듈의 등급을 선언하면, 등급별 코딩 규칙 가운데 컴파일러가 검사하는 것을 어긴 코드는 컴파일되지 않는다 [CL-13]. 예를 들어 Class C 프로파일은 승인된 HAL 밖의 unsafe, 명시적 패닉(`unwrap` 등), 초기화 이후의 동적 할당을 금지한다 [CL-18]. IEC 62304 개발을 돕기 위한 Salus의 규칙이며, 규격이 이런 코딩 규칙을 요구하지는 않는다. v1은 Class A/B 프로파일까지 다루고, Class C 프로파일은 장기 로드맵이다.
+
+## 4. 문서 지도
+
+| 문서 | 내용 |
+|---|---|
+| [01-concept](docs/01-concept.md) | 왜 만드는가, 설계 원칙과 우선순위, 책에서 가져온 것 |
+| [02-syntax](docs/02-syntax.md) | 문법 투어, C++/Rust 대응표 |
+| [03-safety](docs/03-safety.md) | 소유권, UB 제거, 계약, 단위·범위·PHI 타입, 실패 모델 |
+| [04-dual-execution](docs/04-dual-execution.md) | 공통 MIR, 인터프리터·디버거·트레이서, 네이티브 컴파일·하드닝, 의미 일치 |
+| [05-network-hl7](docs/05-network-hl7.md) | `std.net`, HL7 v2, FHIR, 감사 로그 |
+| [06-pacs-3d](docs/06-pacs-3d.md) | DICOM/PACS, 볼륨 구성, MPR·볼륨 렌더링 |
+| [07-regulatory](docs/07-regulatory.md) | 안전 등급 프로파일, 추적성, SOUP/SBOM, 증거 패키지 |
+| [08-roadmap](docs/08-roadmap.md) | 구현 계획: 원칙, 두 트랙과 관문(G0~G4, G3b), 단계와 구성 요소 배정, 검증 전략, v1 범위, 장기 로드맵, GUI 지원 계획, 리스크, MVP |
+| [09-conservative-review](docs/09-conservative-review.md) | 보수적 재검토: 발견 사항, 심각도, 결정, 반영 내역, 다시 세운 계획의 재검증(9.12) |
+| [spec/grammar.ebnf](spec/grammar.ebnf) | 핵심 문법(EBNF) 초안 |
+| [spec/claims.md](spec/claims.md) | 주장 대장: 보장 문장, 조건과 한계, 검증 수단, 상태 |
+| [spec/gateway-transitions.md](spec/gateway-transitions.md) | 영상 게이트웨이 전이표: 상태 × 사건, 검사 반영 기록, 고정한 반례와 기대 결과 |
+| [examples/](examples/) | 영상 게이트웨이, 4-패널 뷰어(장기 로드맵), 주입 속도 계산(Class C, 설계 시연) |
+
+## 5. 툴체인
+
+```text
+salus new | run | repl | debug | replay | test [--engines=both] | build [--release]
+      fmt | lint | doc | trace | sbom | audit | evidence
+```
+
+## 6. 상태
+
+설계 초안(v0.1.3)이다. 2026-11-17에 보수적 재검토를 거쳐 과장된 보장과 문서 사이의 모순을 고쳤다([09](docs/09-conservative-review.md)). 같은 날 그 결과로 계획을 다시 세우고, AI 검토 에이전트로 사전 검증했다([08](docs/08-roadmap.md), 09 §9.12). 이어서 외부 검토의 지적(대조 뒤의 오더 변경, 중간 크래시 복구, 감사의 적용 시점, 원점이 다른 단위의 환산, 문서 코드와 문법의 불일치)을 반영했다(09 §9.13). 두 번째 외부 검토의 반례(정정 중인 검사의 새 영상, 응답 유실, 착수 시점, 감사 전달 지연)는 영상 게이트웨이의 전이표([spec/gateway-transitions.md](spec/gateway-transitions.md))로 고정했다(09 §9.14). 사람인 독립 검토자의 재검토는 관문 G0 전에 한다. 보장 문장은 조건과 검증 수단을 붙여 주장 대장([spec/claims.md](spec/claims.md))에 모았다. 아직 구현은 없고, 다음 단계는 착수 관문 G0이다. 이름(상표 검토 전)과 문법은 가칭이며, P0(문법 실험) 단계에서 예제 코드를 직접 써 보며 다듬는다.

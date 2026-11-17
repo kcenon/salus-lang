@@ -1,0 +1,26 @@
+### new --oc=1 --rs=1 --hm=1 --dl=1 --infl=1 --fu=1
+mut=-
+mode=new merge=False bounds(oc=1 rs=1 hm=1 dl=1 infl=1 fu=1) states=9000001 (상한에서 멈춤)
+위반 없음
+elapsed=247s
+### new --oc=2 --rs=1 --hm=1 --dl=0 --infl=1 --fu=1
+mut=-
+mode=new merge=False bounds(oc=2 rs=1 hm=1 dl=0 infl=1 fu=1) states=5868183 (전수)
+위반 없음
+elapsed=159s
+### new --oc=1 --rs=0 --hm=1 --dl=0 --infl=2 --fu=2
+mut=-
+mode=new merge=False bounds(oc=1 rs=0 hm=1 dl=0 infl=2 fu=2) states=1444924 (전수)
+위반 없음
+elapsed=42s
+### new --oc=1 --rs=1 --hm=1 --dl=0 --infl=1 --fu=1 --merge
+mut=-
+mode=new merge=True bounds(oc=1 rs=1 hm=1 dl=0 infl=1 fu=1) states=9000000 (상한에서 멈춤)
+위반 없음
+elapsed=249s
+### new --oc=2 --rs=0 --hm=2 --dl=0 --infl=1 --fu=1
+mut=-
+mode=new merge=False bounds(oc=2 rs=0 hm=2 dl=0 infl=1 fu=1) states=6358606 (전수)
+위반 없음
+elapsed=175s
+ALL-DONE

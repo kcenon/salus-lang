@@ -1,0 +1,109 @@
+// 주입 속도 계산(IEC 62304 Class C 예시)
+// 단위 타입, 범위 타입, 계약, 추적성 어트리뷰트를 함께 쓰는 모습을 보여 준다.
+// 외부 입력은 범위 타입(Result)으로 거르고, 계약은 내부 불변식에만 쓴다(docs/07 7.2).
+// 설계 시연용이다. Class C 기기 제어는 v1의 제품 적용 대상이 아니다(docs/01 1.6).
+//
+// 실행
+//   salus test infusion_rate.sal --engines=both   (인터프리터·네이티브 결과 비교 + MC/DC 커버리지)
+#![safety_class(C)]
+module pump.dosing;
+
+import med.units.*;          // Class C에서 쓰려면 med.units가 Class C 자격을 갖춰야 한다(장기 로드맵, docs/08 8.13). 설계 시연을 위한 가정이다
+
+/// 처방 용량의 하드 범위(숫자는 예시). NaN·Inf·음수는 값을 만드는 단계에서 거부된다.
+/// 상한은 이 시스템이 처방으로 받아들일 수 있는 값의 한계(장치상 한계)다. 약물마다 다른 한계는
+/// 타입이 아니라 약물 라이브러리(DERS)의 소프트·하드 한계가 맡는다
+export type Dose = f64[mg/kg/h] in 0.0..=50.0;
+/// 체중의 하드 범위. 물리적으로 있을 수 없는 값만 막는다(숫자는 예시).
+/// 300 g 미만으로 태어나 생존한 사례도 있다. 임상에서 기대하는 범위로 막으면 실제 환자의 계산이 거부되고,
+/// 사람이 손으로 계산하게 되어 오히려 위험하다. 사용 목적에 따른 범위는 약물 라이브러리의
+/// 소프트 한계(확인 후 진행)로 다룬다. 이 범위는 임상 정상 범위가 아니다.
+export type Weight = f64[kg] in 0.1..=700.0;
+/// 약물 농도의 허용 범위. 하한이 0보다 크므로 0으로 나누기가 일어날 수 없다
+export type Concentration = f64[mg/mL] in 0.001..=100.0;
+
+/// 펌프의 기계적 상한
+export const MAX_RATE: f64[mL/h] = 999.9[mL/h];
+/// 펌프가 낼 수 있는 속도. Class C 공개 함수가 내보내는 실수는 Finite이거나 범위 타입이어야 한다
+export type PumpRate = f64[mL/h] in 0.0..=999.9;
+
+#[derive(Debug, Error)]                           // 테스트의 ?가 기본 Error로 바꿀 수 있게 한다
+export enum DoseError {
+    InvalidDose,                                  // 처방 값이 Dose 범위 밖이다(NaN·Inf·음수 포함)
+    RateAboveLimit { requested: f64[mL/h] },
+}
+
+/// 체중 기반 지속 주입: 처방(mg/kg/h) × 체중 ÷ 농도 = 주입 속도(mL/h)
+/// 이 함수가 막는 것은 펌프의 기계 한계를 넘는 속도뿐이다. 10배 처방 같은 오류는 기계 한계 안에 들어오므로
+/// 약물 라이브러리의 소프트·하드 한계(DERS)와 확인 절차로 따로 통제한다.
+#[req("SRS-PUMP-010")]
+#[risk_control("RC-030", hazard = "HAZ-007")]          // 과주입 위험의 부분 통제: 펌프의 기계 한계
+export fn infusion_rate(dose: Dose, weight: Weight, conc: Concentration) -> Result<PumpRate, DoseError> {
+    let rate = raw_rate(dose, weight, conc);
+    // 범위 타입으로 바꾸는 순간 상한이 검사된다
+    PumpRate::new(rate).map_err(|_| DoseError::RateAboveLimit { requested: rate })
+}
+
+/// 내부 계산. 입력은 이미 검증된 타입이므로, 계약은 계산 자체의 불변식만 본다
+fn raw_rate(dose: Dose, weight: Weight, conc: Concentration) -> f64[mL/h]
+    post(r: r.is_finite() && r >= 0.0[mL/h])         // 어기면 계산의 결함이다(계약 위반 → 안전 상태 전이)
+{
+    // 차원 계산: (mg/kg/h) · kg / (mg/mL) = mL/h. 같은 기호(kg, mg)끼리만 약분된다. 틀리면 컴파일되지 않는다
+    dose.get() * weight.get() / conc.get()
+}
+
+/// 마이크로그램 처방(ug/kg/min)을 처리한다. Class C에서는 배율 환산을 as로 명시해야 한다.
+#[req("SRS-PUMP-011")]
+#[risk_control("RC-032", hazard = "HAZ-008")]          // 단위(ug↔mg) 혼동의 통제: 환산을 as로 명시하고 시험으로 검증한다
+export fn infusion_rate_ug(dose: f64[ug/kg/min], weight: Weight, conc: Concentration)
+    -> Result<PumpRate, DoseError>
+{
+    // 계수 0.06(= 60/1000)은 컴파일 타임에 정확한 유리수로 구하고, 실행할 때 곱셈 한 번(반올림 한 번)으로 적용한다
+    let dose = Dose::new(dose as f64[mg/kg/h]).map_err(|_| DoseError::InvalidDose)?;
+    infusion_rate(dose, weight, conc)
+}
+
+// 컴파일러가 거부하는 코드:
+//   infusion_rate(dose_ug, w, c)          ❌ 타입 불일치: Dose가 필요하다(ug 처방은 as로 환산한 뒤 Dose::new로 검증)
+//   Dose::new(5.0[mg/h])                  ❌ 차원 불일치: mg/h ≠ mg/kg/h
+//   Weight::new(raw).unwrap()             ❌ Class C: unwrap 금지. Result를 처리할 것
+//   history.push(rate)                    ❌ Class C: 초기화 이후 동적 할당 금지(#[init] 구간 밖의 Vec 확장)
+//   export fn raw(..) -> f64[mL/h]        ❌ Class C: 공개 함수가 내보내는 실수는 Finite이거나 범위 타입이어야 한다
+
+#[test]
+#[verifies("SRS-PUMP-010")]
+fn typical_adult_rate() -> Result<void> {
+    let r = infusion_rate(Dose::new(0.1[mg/kg/h])?, Weight::new(70.0[kg])?, Concentration::new(1.0[mg/mL])?)?;
+    assert(r.get().approx_eq(7.0[mL/h], tol: 1e-9[mL/h]));
+}
+
+#[test]
+#[verifies("SRS-PUMP-010", "RC-030")]
+fn rejects_rate_above_pump_limit() -> Result<void> {
+    // 20 mg/kg/h × 100 kg ÷ 1 mg/mL = 2000 mL/h > 999.9 mL/h
+    let r = infusion_rate(Dose::new(20.0[mg/kg/h])?, Weight::new(100.0[kg])?, Concentration::new(1.0[mg/mL])?);
+    assert(matches!(r, Err(DoseError::RateAboveLimit { .. })));
+}
+
+#[test]
+#[verifies("RC-030")]
+fn invalid_dose_is_rejected_at_input() {             // 위험 통제는 비정상값으로도 검증한다
+    assert(Dose::new(f64::NAN as f64[mg/kg/h]).is_err());
+    assert(Dose::new(f64::INFINITY as f64[mg/kg/h]).is_err());
+    assert(Dose::new(-0.1[mg/kg/h]).is_err());
+}
+
+#[test]
+#[verifies("SRS-PUMP-011", "RC-032")]
+fn microgram_prescription_is_scaled_exactly() -> Result<void> {
+    // 5 ug/kg/min = 0.3 mg/kg/h → 0.3 × 60 kg ÷ 0.5 mg/mL = 36 mL/h
+    let r = infusion_rate_ug(5.0[ug/kg/min], Weight::new(60.0[kg])?, Concentration::new(0.5[mg/mL])?)?;
+    assert(r.get().approx_eq(36.0[mL/h], tol: 1e-9[mL/h]));
+}
+
+#[test]
+fn weight_out_of_range_is_rejected() {
+    assert(Weight::new(0.05[kg]).is_err());     // 범위 타입: 물리적으로 있을 수 없는 값은 생성할 수 없다
+    assert(Weight::new(800.0[kg]).is_err());
+    assert(Weight::new(0.26[kg]).is_ok());      // 초미숙아의 체중도 계산할 수 있어야 한다
+}
