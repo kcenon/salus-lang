@@ -1,0 +1,4 @@
+찾음(10걸음, 상태 7442개 탐색): arrive0-h1 decide-link claimA sendA-U-lost resA-U foreign0 queryA claimA-study-conf human-Y1 claimA
+  job0: st=AR orig=True fx=False archived=False dorg=H larch=(frozenset({9, 1}), 0) earch=(True, 9)
+  task=(1, 'Y', 1) lfhir=frozenset({('none', 0, 0)}) efhir=('none', 0, 0, '', 0)
+  폐기 전이: 없음
