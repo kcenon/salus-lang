@@ -1,0 +1,127 @@
+### new --oc=1 --rs=0 --hm=1 --dl=0 --infl=1 --fu=2 --foreign=1
+mut=-
+mode=new merge=False bounds(oc=1 rs=0 hm=1 dl=0 infl=1 fu=2) states=1928425 (전수)
+위반 없음
+elapsed=55s
+### new --oc=1 --rs=0 --hm=1 --dl=1 --infl=1 --fu=1 --foreign=1
+mut=-
+mode=new merge=False bounds(oc=1 rs=0 hm=1 dl=1 infl=1 fu=1) states=7638955 (전수)
+위반 없음
+elapsed=363s
+### new --oc=1 --rs=1 --hm=1 --dl=0 --infl=1 --fu=1 --foreign=1
+mut=-
+mode=new merge=False bounds(oc=1 rs=1 hm=1 dl=0 infl=1 fu=1) states=3510109 (전수)
+위반 없음
+elapsed=122s
+### new --oc=1 --rs=0 --hm=2 --dl=0 --infl=1 --fu=1 --foreign=1
+mut=-
+mode=new merge=False bounds(oc=1 rs=0 hm=2 dl=0 infl=1 fu=1) states=5149529 (전수)
+위반 없음
+elapsed=181s
+### new --oc=1 --rs=0 --hm=1 --dl=0 --infl=1 --fu=1 --merge --foreign=1
+mut=-
+mode=new merge=True bounds(oc=1 rs=0 hm=1 dl=0 infl=1 fu=1) states=9000001 (상한에서 멈춤, 큐에 297142개 남음)
+위반 없음
+elapsed=828s
+FOREIGN-DONE
+### new --oc=1 --rs=0 --hm=1 --dl=1 --infl=1 --fu=1 --mut=nolock
+mut=nolock
+mode=new merge=False bounds(oc=1 rs=0 hm=1 dl=1 infl=1 fu=1) states=1790650 (전수)
+위반: P-4: 정정 과업이 열린 검사에서 자동 착수(보관)
+  최단 경로(10걸음): arrive0-h1 → arrive1-h2 → decide-link → claimA → sendA-F → resA-F → order->2 → decide-mismatch → decide-link → claimA
+위반: P-6a: 정정 결정이 효력을 가진 채 더 할 일이 없는데 과업이 닫히지 않는다
+  최단 경로(10걸음): arrive0-h1 → decide-link → claimA → sendA-S → resA-S → order->2 → decide-mismatch → human-Y2 → claimA-study-conf → (막힘)
+elapsed=57s
+### new --oc=1 --rs=0 --hm=1 --dl=1 --infl=1 --fu=1 --mut=noledger
+mut=noledger
+mode=new merge=False bounds(oc=1 rs=0 hm=1 dl=1 infl=1 fu=1) states=3551436 (전수)
+위반: P-1: 자동 보관이 검사에 다른 생존 환자를 더했다
+  최단 경로(10걸음): arrive0-h1 → arrive1-h2 → decide-link → claimA → sendA-S → resA-S → order->2 → decide-link → claimA → sendA-S
+elapsed=101s
+### new --oc=1 --rs=0 --hm=1 --dl=1 --infl=1 --fu=1 --mut=ufail
+mut=ufail
+mode=new merge=False bounds(oc=1 rs=0 hm=1 dl=1 infl=1 fu=1) states=96926 (전수)
+위반: P-2: 본 보관소의 실제 상태(있는지와 내용)가 검사 반영 기록에 없다
+  최단 경로(5걸음): arrive0-h1 → decide-link → claimA → sendA-U-applied → resA-U
+위반: P-2: 늦게 도착해 보관될 수 있는 내용이 검사 반영 기록에 없다
+  최단 경로(5걸음): arrive0-h1 → decide-link → claimA → sendA-U-inflight → resA-U
+위반: P-2: FHIR의 실제 연결이 검사 반영 기록에 없다
+  최단 경로(8걸음): arrive0-h1 → decide-link → claimA → sendA-S → resA-S → claimF → sendF-U-applied → resF-U
+위반: P-2: 늦게 도착해 반영될 수 있는 FHIR 요청의 연결이 검사 반영 기록에 없다
+  최단 경로(8걸음): arrive0-h1 → decide-link → claimA → sendA-S → resA-S → claimF → sendF-U-inflight → resF-U
+elapsed=2s
+### new --oc=1 --rs=0 --hm=1 --dl=1 --infl=1 --fu=1 --mut=nofence
+mut=nofence
+mode=new merge=False bounds(oc=1 rs=0 hm=1 dl=1 infl=1 fu=1) states=2945591 (전수)
+위반: P-1: 자동 쓰기가 철회된 검사를 되살렸다
+  최단 경로(15걸음): arrive0-h1 → decide-link → claimA → sendA-S → resA-S → claimF → sendF-U-inflight → resF-U → order->2 → decide-mismatch → human-W0 → claimF → sendF-S → resF-S → landF
+위반: P-2: FHIR의 실제 연결이 검사 반영 기록에 없다
+  최단 경로(15걸음): arrive0-h1 → decide-link → claimA → sendA-S → resA-S → claimF → sendF-U-inflight → resF-U → order->2 → decide-mismatch → human-W0 → claimF → sendF-S → landF → resF-S
+위반: P-1: 자동 쓰기가 FHIR 대상을 다른 생존 환자로 바꿨다
+  최단 경로(18걸음): arrive0-h1 → decide-link → claimA → sendA-S → resA-S → claimF → sendF-U-inflight → resF-U → order->2 → decide-mismatch → human-Y2 → claimA → sendA-ensure-S → resA-S → claimF → sendF-S → resF-S → landF
+elapsed=85s
+### new --oc=1 --rs=0 --hm=1 --dl=1 --infl=1 --fu=1 --mut=noreproc
+mut=noreproc
+mode=new merge=False bounds(oc=1 rs=0 hm=1 dl=1 infl=1 fu=1) states=2905141 (전수)
+위반: P-5: 연결·등록 대기·등록됨인데 결정의 판이 오더의 판과 다르다
+  최단 경로(7걸음): arrive0-h1 → decide-link → claimA → sendA-F → resA-F-DL → order->2 → reprocess
+elapsed=92s
+### new --oc=1 --rs=0 --hm=1 --dl=1 --infl=1 --fu=1 --mut=noqprec
+mut=noqprec
+mode=new merge=False bounds(oc=1 rs=0 hm=1 dl=1 infl=1 fu=1) states=3253798 (전수)
+위반: P-2: 늦게 도착해 반영될 수 있는 FHIR 요청의 연결이 검사 반영 기록에 없다
+  최단 경로(9걸음): arrive0-h1 → decide-link → claimA → sendA-S → resA-S → claimF → sendF-U-inflight → resF-U → queryF
+elapsed=107s
+### new --oc=1 --rs=0 --hm=1 --dl=1 --infl=1 --fu=1 --mut=noconflict
+mut=noconflict
+mode=new merge=False bounds(oc=1 rs=0 hm=1 dl=1 infl=1 fu=1) states=2892701 (전수)
+위반: P-2: 본 보관소의 실제 상태(있는지와 내용)가 검사 반영 기록에 없다
+  최단 경로(11걸음): arrive0-h1 → decide-link → claimA → sendA-U-applied → resA-U → order->2 → decide-mismatch → human-Y2 → claimA → sendA-S → resA-S
+elapsed=91s
+### new --oc=1 --rs=0 --hm=1 --dl=1 --infl=1 --fu=1 --mut=overwrite
+mut=overwrite
+mode=new merge=False bounds(oc=1 rs=0 hm=1 dl=1 infl=1 fu=1) states=2328317 (전수)
+위반: P-2: 본 보관소의 실제 상태(있는지와 내용)가 검사 반영 기록에 없다
+  최단 경로(9걸음): arrive0-h1 → decide-link → claimA → sendA-U-applied → resA-U → order->2 → decide-mismatch → human-Y2 → claimA
+위반: P-2: 늦게 도착해 보관될 수 있는 내용이 검사 반영 기록에 없다
+  최단 경로(9걸음): arrive0-h1 → decide-link → claimA → sendA-U-inflight → resA-U → order->2 → decide-mismatch → human-Y2 → claimA
+elapsed=80s
+### new --oc=1 --rs=0 --hm=1 --dl=1 --infl=1 --fu=1 --mut=noexempt
+mut=noexempt
+mode=new merge=False bounds(oc=1 rs=0 hm=1 dl=1 infl=1 fu=1) states=1790191 (전수)
+위반: P-6a: 정정 결정이 효력을 가진 채 더 할 일이 없는데 과업이 닫히지 않는다
+  최단 경로(10걸음): arrive0-h1 → decide-link → claimA → sendA-S → resA-S → order->2 → decide-mismatch → human-Y2 → claimA-study-conf → (막힘)
+elapsed=57s
+### new --oc=2 --rs=0 --hm=2 --dl=0 --infl=1 --fu=1 --mut=nodid
+mut=nodid
+mode=new merge=False bounds(oc=2 rs=0 hm=2 dl=0 infl=1 fu=1) states=6613704 (전수)
+위반: P-6a: 정정 결정이 효력을 가진 채 더 할 일이 없는데 과업이 닫히지 않는다
+  최단 경로(23걸음): arrive0-h1 → decide-link → claimA → sendA-S → resA-S → claimF → sendF-S → resF-S → order->2 → decide-mismatch → human-W0 → claimF → sendF-U-lost → resF-U → order->1 → human-Y1 → claimA → sendA-ensure-S → resA-S → claimF → sendF-same-S → resF-S → (막힘)
+위반: P-8: 정정 과업이 닫혔는데 FHIR 기록이 정정 결정과 다르다
+  최단 경로(24걸음): arrive0-h1 → decide-link → claimA → sendA-S → resA-S → claimF → sendF-S → resF-S → order->2 → decide-mismatch → human-W0 → claimF → sendF-U-inflight → resF-U → order->1 → human-Y1 → claimA → sendA-ensure-S → resA-S → claimF → sendF-same-S → resF-S → landF → queryF
+elapsed=258s
+### new --oc=2 --rs=0 --hm=2 --dl=0 --infl=1 --fu=1 --mut=noa5
+mut=noa5
+mode=new merge=False bounds(oc=2 rs=0 hm=2 dl=0 infl=1 fu=1) states=7008971 (전수)
+위반: P-6a: 정정 결정이 효력을 가진 채 더 할 일이 없는데 과업이 닫히지 않는다
+  최단 경로(15걸음): arrive0-h1 → decide-link → claimA → sendA-U-lost → resA-U → order->2 → decide-mismatch → human-W0 → queryA-none → claimF → sendF-U-lost → resF-U → order->1 → human-W0 → (막힘)
+elapsed=262s
+### new --oc=1 --rs=0 --hm=1 --dl=0 --infl=1 --fu=2 --foreign=1 --mut=noknown
+mut=noknown
+mode=new merge=False bounds(oc=1 rs=0 hm=1 dl=0 infl=1 fu=2) states=1452997 (전수)
+위반: P-7: 폐기하지 않은 영상의 원본이 격리 저장소에 없고, 본 보관소에도 그 원본에서 나온 내용이 없다
+  최단 경로(10걸음): arrive0-h1 → decide-link → claimA → foreign0 → sendA-conflict → resA-conflict → human-Y1 → claimA → sendA-ensure-S → resA-S
+elapsed=46s
+### new --oc=2 --rs=0 --hm=1 --dl=1 --infl=1 --fu=1 --mut=nodlbump
+mut=nodlbump
+mode=new merge=False bounds(oc=2 rs=0 hm=1 dl=1 infl=1 fu=1) states=9000000 (상한에서 멈춤, 큐에 1211596개 남음)
+위반: P-6a: 정정 결정이 효력을 가진 채 더 할 일이 없는데 과업이 닫히지 않는다
+  최단 경로(15걸음): arrive0-h1 → decide-link → claimA → sendA-S → resA-S → order->2 → decide-mismatch → human-Y1 → claimA → sendA-ensure-F → resA-F-DL → order->1 → reprocess-stale → decide-study-corr → (막힘)
+elapsed=281s
+### new --oc=1 --rs=0 --hm=1 --dl=1 --infl=1 --fu=1 --foreign=1 --mut=nodlbump
+mut=nodlbump
+mode=new merge=False bounds(oc=1 rs=0 hm=1 dl=1 infl=1 fu=1) states=7674399 (전수)
+위반: P-6a: 정정 결정이 효력을 가진 채 더 할 일이 없는데 과업이 닫히지 않는다
+  최단 경로(15걸음): arrive0-h1 → arrive1-h1 → decide-link → claimA → foreign0 → sendA-conflict → resA-conflict → human-Y1 → claimA → sendA-F → resA-F-DL → order->2 → reprocess-stale → decide-mismatch → (막힘)
+elapsed=249s
+ALL-DONE

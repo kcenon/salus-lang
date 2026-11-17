@@ -252,7 +252,9 @@ async fn store_linked(ctx: &Ctx, job: &Job) -> Result<void> {
     // 결과 API가 세 갈래로 분류해 반영한다(docs/05 5.8). 성공: 보관 중 → 등록 대기, 아웃박스 항목이 생긴다.
     // 실패(반영 안 됨이 확인됨): 연결로 되돌린다. 불확실(보낸 뒤의 타임아웃 등): 연결로 되돌리고 검사 반영 기록은
     // '반영되었을 수 있음'으로 둔다. 보관 내용 충돌(같은 인스턴스가 다른 내용으로 이미 있음): 기록을 있는 내용으로 확정하고
-    // 작업을 붙잡는다. 정정 결정을 따르던 작업이면 그 결정이 효력을 잃는다. 다시 결정할 표시가 있으면 어느 결과든 수신 대기로 간다.
+    // 작업을 붙잡는다. 있는 내용의 해시가 이 원본에서 나온 시도의 것이 아니면 알 수 없는 보관 내용이어서, 그 작업은 어느 결정으로도
+    // 보관하지 않고 원본은 사람의 명시적인 폐기까지 둔다. 정정 결정을 따르던 작업이면 그 결정이 효력을 잃는다.
+    // 다시 결정할 표시가 있으면 어느 결과든 수신 대기로 간다.
     // 결과 기록, 백오프, 한도를 넘은 작업의 사장 큐도 이 호출이 같은 트랜잭션에서 처리한다
     tx.jobs().archive_finished(&claimed, &result)?;
     tx.commit().await?;
@@ -267,9 +269,11 @@ async fn store_linked(ctx: &Ctx, job: &Job) -> Result<void> {
 async fn archive_instance(ctx: &Ctx, claimed: &Claimed) -> Result<void> {
     claimed.check_deadline()?;
     if claimed.present_confirmed() {
-        // 본 보관소에 있음이 확정된 작업이다(보관 완료 표지, 또는 보관 내용 충돌·조회로 확인). 자동 정정이나 사람의 재배정으로
-        // 다시 연결되었다. 본 보관소는 덮어쓰지 않으므로 있는지만 확인한다. 없으면 Err이고, 재시도 한도를 넘으면 사장 큐로 간다
-        ctx.archive.ensure_present(claimed.instance()).await
+        // 본 보관소에 이 원본에서 나온 내용이 있음이 확정된 작업이다(보관 완료 표지, 또는 보관 내용 충돌·조회에서 해시가
+        // 이 원본의 시도와 맞음). 자동 정정이나 사람의 재배정으로 다시 연결되었다. 본 보관소는 덮어쓰지 않으므로 다시 쓰지 않고,
+        // 있는지와 해시가 기록의 내용과 같은지만 확인한다. 없으면 Err이고, 해시가 다르면 알 수 없는 보관 내용이다(docs/05 5.8).
+        // 알 수 없는 내용과 충돌한 작업은 claim_archive가 착수하지 않는다(보관 불가, 원본 보존)
+        ctx.archive.ensure_same(claimed.instance(), claimed.confirmed_hash()).await
     } else {
         // 결정의 환자가 헤더와 다르면(사람의 배정·정정) 환자·오더 속성을 결정에 맞춘다(속성 강제). 원래 값은
         // Original Attributes Sequence에 남는다. 그래서 본 보관소의 헤더는 이 결정과 같다(docs/05 5.8)
@@ -380,15 +384,26 @@ async fn step_study(ctx: &Ctx, study: &StudyKey) -> Result<void> {
     tx.commit().await?;
 }
 
-/// 검사 하나를 FHIR ImagingStudy로 등록한다. 등록 직전 확인에서 읽은 결정과 오더의 판으로 만든다.
+/// 검사 하나를 FHIR ImagingStudy로 등록하거나 철회한다. 등록 직전 확인에서 읽은 결정과 오더의 판으로 만든다.
+/// 배치의 작업은 모두 같은 결정의 연결(오더 묶음과 환자)이다. 묶음은 자동 대조면 하나, 그룹 배정이면 여럿, 해제면 비어 있다(docs/05 5.8)
 async fn register(ctx: &Ctx, batch: &Batch) -> Result<Version> {
-    let order = batch.order();                         // 배치의 작업은 모두 이 오더의 이 판으로 결정되었다
+    if batch.is_withdrawal() {
+        // 철회 결정의 배치다. ImagingStudy를 entered-in-error로 조건부 갱신한다. 리소스가 없을 수 있으면(첫 등록이 불확실)
+        // entered-in-error 리소스를 조건부로 만들어 자리를 차지한다(docs/05 5.8)
+        batch.check_deadline()?;
+        return ctx.fhir.withdraw_versioned(batch.study_uid(), marker: batch.decision_id(), record_attempt: batch.attempt_log()).await;
+    }
     let subject = ctx.fhir.resolve_patient(batch.patient()).await?;    // 결정에 적힌 생존 환자. 읽기이므로 이 오류는 실패(반영 안 됨)다
-    let study = ImagingStudy::from_instances(batch.instances())         // status(1..1)도 여기서 채운다
+    var study = ImagingStudy::from_instances(batch.instances())         // status(1..1)도 여기서 채운다
         .subject(subject)                              // R4의 subject는 1..1이다
-        .accession(batch.accession())                  // identifier, 유형 ACSN
-        .procedure_code(&order.procedure)              // R4 ImagingStudy.procedureCode(basedOn은 ServiceRequest 참조용)
         .decision_marker(batch.decision_id());         // 결정 ID(PHI가 아닌 내부 ID). 다른 결정의 쓰기가 언제나 새 버전을 만들게 한다
+    // 묶음의 오더마다 검사 번호와 절차 코드를 담는다. R4 ImagingStudy의 identifier와 procedureCode는 0..*이므로
+    // 해제(오더 없음)면 둘 다 없이 등록한다. 갱신할 때는 이전 결정이 담은 검사 번호와 절차 코드를 이번 결정의 것으로 바꾼다
+    for order in batch.orders() {
+        study = study
+            .accession(order.key())                    // identifier, 유형 ACSN
+            .procedure_code(&order.value().procedure); // R4 ImagingStudy.procedureCode(basedOn은 ServiceRequest 참조용)
+    }
     batch.check_deadline()?;                           // 착수 기한. 지났으면 보내지 않는다(실패: 반영 안 됨)
     // 조건부 쓰기다. 지금 리소스를 읽어 이 배치의 내용을 얹고, 읽은 버전(If-Match)을 조건으로 보낸다. 리소스가 없으면
     // '아직 없음'을 조건으로 만든다. 그래서 늦게 도착한 이전 요청이 그 뒤의 쓰기를 덮어쓰지 못한다. 보내기 직전에 시도와
@@ -443,9 +458,28 @@ impl Ctx {
         tx.commit().await
     }
 
-    /// 조정 담당의 그룹 배정을 흉내 낸다. 조정 API(med.ops)와 같은 경로여서, 결정 감사를 남기고 그 검사의 격리 작업들을
-    /// 결정 하나(같은 환자, 여러 오더)로 연결한다
-    async fn assign_group_for_test(&self, study: &StudyKey, orders: [AccessionNo], patient: PatientId) -> Result<void> {
+    /// 정정 과업의 대상 변경(재배정)을 흉내 낸다. 조정 API(med.ops)와 같은 경로다
+    async fn correct_for_test(&self, study: &StudyKey, retarget: PatientId) -> Result<void> {
+        var tx = self.db.begin().await?;
+        let task = tx.corrections().open_for(study)?;
+        let d = audit::decide(Decision::Retarget { jobs: task.job_versions(), patient: retarget.clone(), actor: "test" })?;
+        tx.corrections().apply(&task, retarget, d)?;
+        tx.commit().await
+    }
+
+    /// 사람의 명시적인 폐기를 흉내 낸다. 보관 불가로 끝난 작업의 원본은 이 결정으로만 지운다
+    async fn discard_for_test(&self, study: &StudyKey) -> Result<void> {
+        var tx = self.db.begin().await?;
+        let jobs = tx.jobs().archive_blocked_in(study)?;
+        let d = audit::decide(Decision::Discard { jobs: jobs.ids(), actor: "test" })?;
+        tx.jobs().discard(&jobs, d)?;
+        tx.commit().await?;
+        self.db.purge_discarded_for_test(&self.quarantine).await   // 폐기를 커밋한 뒤 원본을 지운다
+    }
+
+    /// 조정 담당의 배정을 흉내 낸다. 조정 API(med.ops)와 같은 경로여서, 결정 감사를 남기고 그 검사의 격리 작업들을
+    /// 결정 하나로 연결한다. 오더가 여럿이면 그룹 배정이고, 비어 있으면 해제(오더 없이 환자에게만 잇기)다
+    async fn assign_for_test(&self, study: &StudyKey, orders: [AccessionNo], patient: PatientId) -> Result<void> {
         var tx = self.db.begin().await?;
         let jobs = tx.jobs().quarantined_in(study)?;
         let d = audit::decide(Decision::Assign { jobs: jobs.ids(), orders: orders.clone(), patient: patient.clone(), actor: "test" })?;
@@ -624,14 +658,69 @@ async fn group_assignment_survives_order_change() -> Result<void> {
     ctx.settle().await?;
     assert(ctx.db.count_for_test(Stage::Quarantined) == 1);   // 자동 대조 대상이 아니므로 격리된다(사유: 여러 오더)
     let study = ctx.db.only_study_for_test()?;
-    ctx.assign_group_for_test(&study, [a.clone(), b], p1.clone()).await?;   // 조정 담당이 두 오더와 P-1로 배정한다
+    ctx.assign_for_test(&study, [a.clone(), b.clone()], p1.clone()).await?;   // 조정 담당이 두 오더와 P-1로 배정한다
     ctx.settle().await?;
     assert(ctx.db.count_for_test(Stage::Registered) == 1);
-    ctx.put_order_for_test(a, p1.clone()).await?;      // 묶음의 한 오더가 같은 환자로 바뀐다(판 올림)
+    let s = ctx.fhir.study_for_test(&study)?;          // 등록된 ImagingStudy 하나
+    assert(s.subject() == p1);
+    assert(s.accessions() == [a.clone(), b.clone()]);  // 두 오더의 검사 번호가 모두 담긴다
+    assert(s.procedure_codes().len() == 2);            // 오더마다 절차 코드 하나
+    ctx.put_order_for_test(a.clone(), p1.clone()).await?;   // 묶음의 한 오더가 같은 환자로 바뀐다(판 올림)
     ctx.settle().await?;                                // 다시 결정은 사람이 정한 오더 묶음과 환자로 대조한다
     assert(ctx.db.count_for_test(Stage::NeedsCorrection) == 0);   // 헤더의 여러 오더 때문에 다시 걸리지 않는다
     assert(ctx.db.count_for_test(Stage::Registered) == 1);
-    assert(ctx.fhir.subject_of_for_test("A900")? == p1);
+    let s = ctx.fhir.study_for_test(&study)?;
+    assert(s.subject() == p1);
+    assert(s.accessions() == [a, b]);                  // 다시 결정한 뒤에도 두 오더가 그대로 담긴다
+    assert(s.procedure_codes().len() == 2);
+}
+
+#[test]
+#[verifies("SRS-GW-003", "RC-012")]
+async fn release_registers_without_accession() -> Result<void> {
+    // 반례 R-24. 해제(오더 없이 환자에게만 잇기)는 검사 번호와 절차 코드 없이 등록한다
+    let ctx = Ctx::in_memory_for_test();
+    let p1 = PatientId::test("P-1", issuer: "HOSP-A");
+    ingest(&ctx, StoreRequest::fixture("ct_slice.dcm")  // 응급 검사처럼 오더 없이 찍었다. Accession Number는 비어 있다(Type 2)
+        .with(tag::PatientID, "P-1")
+        .with(tag::IssuerOfPatientID, "HOSP-A")).await?;
+    ctx.settle().await?;
+    assert(ctx.db.count_for_test(Stage::Quarantined) == 1);   // 사유: 검사 번호 없음
+    let study = ctx.db.only_study_for_test()?;
+    ctx.assign_for_test(&study, [], p1.clone()).await?;   // 조정 담당이 오더 없이 P-1로 해제한다
+    ctx.settle().await?;
+    let s = ctx.fhir.study_for_test(&study)?;
+    assert(s.subject() == p1);
+    assert(s.accessions().is_empty());                 // 검사 번호가 없다(R4 identifier는 0..*)
+    assert(s.procedure_codes().is_empty());            // 절차 코드도 없다(R4 procedureCode는 0..*)
+    ctx.merge_for_test(p1, PatientId::test("P-9", issuer: "HOSP-A")).await?;   // A40: 해제의 연결은 생존 환자로 바뀐다
+    ctx.settle().await?;
+    assert(ctx.fhir.study_for_test(&study)?.subject() == PatientId::test("P-9", issuer: "HOSP-A"));
+    assert(ctx.db.count_for_test(Stage::NeedsCorrection) == 0);
+}
+
+#[test]
+#[verifies("SRS-GW-002", "RC-014")]
+async fn unknown_archived_object_keeps_original() -> Result<void> {
+    // 반례 R-23. 같은 SOP Instance UID의 알 수 없는 객체가 본 보관소에 있으면, 그것을 수신 원본의 보관본으로 보지 않는다
+    let ctx = Ctx::in_memory_for_test();
+    let p1 = PatientId::test("P-1", issuer: "HOSP-A");
+    ctx.put_order_for_test(AccessionNo::test("A950", issuer: "HOSP-A"), p1.clone()).await?;
+    ctx.archive.put_foreign_for_test("ct_slice.dcm", pixel_seed: 7)?;   // 같은 UID, 다른 픽셀 데이터. 게이트웨이가 보낸 적 없는 객체다
+    ingest(&ctx, StoreRequest::fixture("ct_slice.dcm")
+        .with(tag::AccessionNumber, "A950")
+        .with(tag::PatientID, "P-1")
+        .with(tag::IssuerOfPatientID, "HOSP-A")).await?;
+    ctx.settle().await?;                                // 보관 내용 충돌. 해시가 이 원본의 시도와 맞지 않으므로 알 수 없는 보관 내용이다
+    assert(ctx.db.count_for_test(Stage::NeedsCorrection) == 1);
+    let study = ctx.db.only_study_for_test()?;
+    ctx.correct_for_test(&study, retarget: p1).await?;   // 사람이 재배정해도
+    ctx.settle().await?;
+    assert(ctx.db.count_for_test(Stage::ArchiveBlocked) == 1);   // 보관 불가로 끝난다
+    assert(ctx.quarantine.len() == 1);                  // 원본은 지우지 않는다(본 보관소의 객체는 이 원본에서 나온 것이 아니다)
+    assert(ctx.fhir.registered_count() == 0);           // 알 수 없는 객체를 가리키는 등록을 하지 않는다
+    ctx.discard_for_test(&study).await?;                // 사람의 명시적인 폐기 결정
+    assert(ctx.quarantine.is_empty());                  // 그때만 원본을 지운다
 }
 
 #[test]

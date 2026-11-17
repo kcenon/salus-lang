@@ -24,6 +24,7 @@ lane1() {
   run new --oc=1 --rs=1 --hm=1 --dl=0 --infl=1 --fu=1 --merge
   run new --oc=1 --rs=0 --hm=1 --dl=0 --infl=1 --fu=1 --merge
   run new --oc=2 --rs=0 --hm=2 --dl=0 --infl=1 --fu=1
+  run new --oc=2 --rs=0 --hm=1 --dl=1 --infl=1 --fu=1
   echo ALL-DONE
 }
 lane2() {
@@ -39,6 +40,8 @@ lane2() {
   run new --oc=2 --rs=0 --hm=2 --dl=0 --infl=1 --fu=1 --mut=nodid
   run new --oc=2 --rs=0 --hm=2 --dl=0 --infl=1 --fu=1 --mut=noa5
   run new --oc=1 --rs=0 --hm=1 --dl=0 --infl=1 --fu=2 --foreign=1 --mut=noknown
+  run new --oc=2 --rs=0 --hm=1 --dl=1 --infl=1 --fu=1 --mut=nodlbump
+  run new --oc=1 --rs=0 --hm=1 --dl=1 --infl=1 --fu=1 --foreign=1 --mut=nodlbump
   echo ALL-DONE
 }
 lane1 > $OUT/base.txt 2>&1 &

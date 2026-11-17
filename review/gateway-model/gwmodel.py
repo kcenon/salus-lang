@@ -527,7 +527,9 @@ def bump(s):
             jobs[k] = jb._replace(st=R, qr='')
     if task is not None and task[1] is not None:
         listed = task[0]
-        if any((listed >> k) & 1 and s.jobs[k].st in (L, AR, RP, SD, RG) for k in range(NJOBS)):
+        # 효과가 끝나지 않은 작업에는 사장 큐에 있는 작업도 든다(09 §9.16의 A-9). 'nodlbump'는 그것을 빼는 변형이다
+        unfinished = (L, AR, RP, SD, RG) if 'nodlbump' in MUT else (L, AR, RP, SD, RG, DL)
+        if any((listed >> k) & 1 and s.jobs[k].st in unfinished for k in range(NJOBS)):
             task = (0, None, 0)      # 정정 결정이 효력을 잃는다. 과업은 다시 사람을 기다린다
     return s._replace(jobs=tuple(jobs), orev=s.orev + 1, task=task)
 
