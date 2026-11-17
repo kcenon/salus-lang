@@ -435,6 +435,12 @@ def t_result_fhir(s):
         return st_
     if resp == 'S':
         s2 = move(s, lambda jb: R if jb.mark else (WD if kind == 'W' else RG))
+        if kind == 'W':
+            # 철회를 나르기만 한 작업(본 보관소에 아무것도 없음이 확정됨)은 폐기로 끝나고 원본을 지운다
+            for k in jobs_in:
+                jb = s2.jobs[k]
+                if jb.st == WD and not jb.archived and s2.larch[k][0] == frozenset([0]):
+                    s2 = set_job(s2, k, jb._replace(st=END, orig=False))
         rest = tuple(x for x in remove_one(s.lreq, mine) if x[1] >= lv)   # 조건이 이 버전보다 앞선 요청은 더는 반영될 수 없다
         nl = frozenset([content] + [x[0] for x in rest if x[1] == lv])
         s2 = s2._replace(batch=None, fpre=None, lfhir=nl if NEW else s2.lfhir, lreq=rest)
@@ -543,6 +549,8 @@ def t_human(s, kind, p):
     listed = 0
     s2 = s._replace(dseq=s.dseq + 1)
     did = s2.dseq
+    # 그 검사의 FHIR 기록이 확정된 없음이 아니면, 철회는 FHIR 쓰기로 해야 한다(09 §9.15의 A-5). 'noa5'는 그 규칙을 뺀다
+    fhir_pending = any(conn(s, v) != ('none', 0) for v in s.lfhir) and 'noa5' not in MUT
     for k, jb in enumerate(s.jobs):
         if jb.st in (N, END):
             continue
@@ -550,10 +558,11 @@ def t_human(s, kind, p):
         poss = s.larch[k][0]
         if kind == 'Y':
             s2 = set_job(s2, k, jb._replace(st=L, drev=s.orev, dpat=p, dorg='H', mark=False, qr='', resp=None, did=did, hp=p))
-        elif jb.archived or any(c != 0 for c in poss):
+        elif jb.archived or any(c != 0 for c in poss) or fhir_pending:
+            # 철회 배치에 묶는다. 본 보관소에 아무것도 없는 작업도 FHIR 철회를 나르려고 묶인다
             s2 = set_job(s2, k, jb._replace(st=RP, drev=s.orev, dpat=0, dorg='W', mark=False, qr='', resp=None, did=did))
         else:
-            # 바깥에 아무것도 남기지 않은 작업의 철회는 그 인스턴스의 폐기와 같다(원본을 지운다)
+            # 바깥(본 보관소와 FHIR)에 아무것도 남기지 않은 작업의 철회는 그 인스턴스의 폐기와 같다(원본을 지운다)
             s2 = set_job(s2, k, jb._replace(st=END, orig=False))
     return [('human-%s%d' % (kind, p), s2._replace(task=(listed, kind, p), hm=s.hm - 1), None)]
 

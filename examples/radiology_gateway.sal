@@ -46,7 +46,7 @@ import med.fhir.{Client, Smart, Version};
 import med.fhir.r4.ImagingStudy;
 // Order는 환자 식별자(값과 발급 기관의 쌍)와 절차 코드를 담는다. 키인 AccessionNo는 발급 기관을 포함한다.
 // MatchKeys는 수신할 때 영상에서 뽑아 작업에 적는 대조 키다(검사 번호, 환자 식별자, Study Instance UID)
-import med.workflow.{WorkflowDb, Tx, Job, Stage, Claim, Claimed, Batch, StudyKey, StudyCheck, OrderRef, Order, MatchKeys};
+import med.workflow.{WorkflowDb, Tx, Job, Stage, Claim, Claimed, Batch, StudyKey, StudyCheck, OrderRef, Order, MatchKeys, HumanLink};
 
 /// 태스크들이 공유하는 실행 문맥. 모든 필드가 Send + Sync여서 태스크 사이에 안전하게 넘길 수 있다.
 #[derive(Clone)]
@@ -65,8 +65,9 @@ struct Ctx {
 enum Reason { InvalidKey, MultipleOrders, NoAccession, UnknownOrder, NoPatientId, PatientMismatch, StudyUnderCorrection, StudyConflict }
 
 enum Reconcile {
-    // order는 대조할 때 읽은 그 판이고, patient는 A40 병합 기록을 따라간 생존 환자다. 둘 다 결정 감사와 작업에 적힌다
-    Matched { order: OrderRef, patient: PatientId },
+    // orders는 대조할 때 읽은 오더와 그 판이다. 자동 대조는 하나이고, 사람이 정한 그룹 배정은 여럿, 해제는 없다.
+    // patient는 A40 병합 기록을 따라간 생존 환자다. 둘 다 결정 감사와 작업에 적힌다
+    Matched { orders: Vec<OrderRef>, patient: PatientId },
     Mismatch(Reason),
 }
 
@@ -200,14 +201,15 @@ async fn decide(ctx: &Ctx, job: &Job) -> Result<void> {
     // 대조에 쓰는 오더와 그 판을 이 트랜잭션에서 읽는다. 커밋 전에 오더가 바뀌면 커밋이 실패하고, 다시 결정한다
     var tx = ctx.db.begin().await?;
     match reconcile(&tx, job).await? {
-        Reconcile::Matched { order, patient } => {
-            // 결정 감사: 이 작업을, 이 작업 판에서, 이 오더의 이 판으로, 이 (생존) 환자에게 연결한다는 기록이다(docs/05 5.8)
-            let decision = Decision::Link { job: job.id(), version: job.version(), order: order.key(), patient: patient.clone() };
+        Reconcile::Matched { orders, patient } => {
+            // 결정 감사: 이 작업을, 이 작업 판에서, 이 오더들의 이 판으로, 이 (생존) 환자에게 연결한다는 기록이다(docs/05 5.8)
+            let keys = orders.iter().map(|o| o.key()).collect();   // 오더마다 키와 판
+            let decision = Decision::Link { job: job.id(), version: job.version(), orders: keys, patient: patient.clone() };
             match audit::decide(decision) {
                 // DecisionRef는 audit::decide만 만들고 복사되지 않는다. link가 소비하고, 작업에는 결정 ID가 적힌다.
                 // 내용(작업과 작업 판, 환자, 오더의 판)이 다르면 Err다. 그래서 결정을 남긴 뒤 작업이 바뀌었으면 반영되지 않는다.
                 // 결정 반영의 전이 기록도 이 호출이 같은 트랜잭션에 적는다. 이 뒤의 보관·등록은 이 결정을 따른다
-                Ok(d) => tx.jobs().link(job, &order, patient, d)?,
+                Ok(d) => tx.jobs().link(job, &orders, patient, d)?,
                 // 대조는 맞았지만 결정 감사를 남길 수 없다. 정정 필요로 보내지 않고 감사 대기로 두며, 감사가 복구되면 다시 결정한다.
                 // 원본은 격리 저장소에 그대로 있고, 이미 보관한 작업이면 더 보내지 않는다(수신 예외, docs/03 3.7).
                 // 감사 대기의 전이 기록은 감사가 장애이므로 보류 감사 기록으로 간다.
@@ -249,12 +251,13 @@ async fn store_linked(ctx: &Ctx, job: &Job) -> Result<void> {
     var tx = ctx.db.begin().await?;
     // 결과 API가 세 갈래로 분류해 반영한다(docs/05 5.8). 성공: 보관 중 → 등록 대기, 아웃박스 항목이 생긴다.
     // 실패(반영 안 됨이 확인됨): 연결로 되돌린다. 불확실(보낸 뒤의 타임아웃 등): 연결로 되돌리고 검사 반영 기록은
-    // '반영되었을 수 있음'으로 둔다. 다시 결정할 표시가 있으면 어느 결과든 수신 대기로 간다.
+    // '반영되었을 수 있음'으로 둔다. 보관 내용 충돌(같은 인스턴스가 다른 내용으로 이미 있음): 기록을 있는 내용으로 확정하고
+    // 작업을 붙잡는다. 정정 결정을 따르던 작업이면 그 결정이 효력을 잃는다. 다시 결정할 표시가 있으면 어느 결과든 수신 대기로 간다.
     // 결과 기록, 백오프, 한도를 넘은 작업의 사장 큐도 이 호출이 같은 트랜잭션에서 처리한다
     tx.jobs().archive_finished(&claimed, &result)?;
     tx.commit().await?;
     if result.is_ok() {
-        // 원본의 수명: 본 보관소 반영이 확정된 뒤(여기서는 보관 성공을 커밋한 뒤)에만 지운다. 실패·불확실이면 원본을 둔다.
+        // 원본의 수명: 보관 단계가 성공으로 끝난 뒤(보관 성공이나 있음의 확인을 커밋한 뒤)에만 지운다. 실패·불확실·내용 충돌이면 원본을 둔다.
         // 지우기 전에 멈추면 작업자가 시작할 때 지운다
         ctx.quarantine.remove(claimed.instance()).await?;
     }
@@ -263,15 +266,17 @@ async fn store_linked(ctx: &Ctx, job: &Job) -> Result<void> {
 /// 착수한 보관을 실행한다. 요청 직전에 착수 기한을 확인하고, 지났으면 보내지 않는다(실패: 반영 안 됨)
 async fn archive_instance(ctx: &Ctx, claimed: &Claimed) -> Result<void> {
     claimed.check_deadline()?;
-    if claimed.archived_before() {
-        // 보관을 마친 뒤 다시 연결한 작업이다(자동 정정, 사람의 재배정). 원본은 이미 지웠으므로 본 보관소에 있는지만 확인한다.
-        // 없으면 Err이고, 재시도 한도를 넘으면 사장 큐로 간다
+    if claimed.present_confirmed() {
+        // 본 보관소에 있음이 확정된 작업이다(보관 완료 표지, 또는 보관 내용 충돌·조회로 확인). 자동 정정이나 사람의 재배정으로
+        // 다시 연결되었다. 본 보관소는 덮어쓰지 않으므로 있는지만 확인한다. 없으면 Err이고, 재시도 한도를 넘으면 사장 큐로 간다
         ctx.archive.ensure_present(claimed.instance()).await
     } else {
         // 결정의 환자가 헤더와 다르면(사람의 배정·정정) 환자·오더 속성을 결정에 맞춘다(속성 강제). 원래 값은
         // Original Attributes Sequence에 남는다. 그래서 본 보관소의 헤더는 이 결정과 같다(docs/05 5.8)
         let inst = claimed.coerce(ctx.quarantine.load(claimed.instance()).await?)?;
-        ctx.archive.put(&inst).await                   // SOP Instance UID와 강제한 뒤의 내용 해시 기준으로 멱등이다
+        // 덮어쓰지 않는 쓰기다. 같은 인스턴스가 같은 내용으로 있으면 성공(멱등), 다른 내용으로 있으면 보관 내용 충돌이다.
+        // 보낸 내용의 해시는 착수할 때 검사 반영 기록에 시도로 적혀 있다
+        ctx.archive.put_if_absent(&inst).await
     }
 }
 
@@ -279,6 +284,11 @@ async fn archive_instance(ctx: &Ctx, claimed: &Claimed) -> Result<void> {
 /// - 환자 식별자는 값과 발급 기관을 함께 비교한다. 시스템마다 발급 기관의 표기가 다르면 매핑 표가 필요하다(IHE PIX 참고).
 /// - 이름·생년월일 같은 2차 식별자를 함께 대조하는 정책은 RC-012의 통제 내용으로 문서화한다.
 async fn reconcile(tx: &Tx, job: &Job) -> Result<Reconcile> {
+    // 사람이 정한 연결(배정, 해제, 재배정·대상 변경·유지, 그룹 배정)이 있으면 헤더의 대조 키를 보지 않고 그 연결로 대조한다.
+    // 잘못된 키나 여러 오더 때문에 사람이 다룬 영상이 판 올림 뒤에 같은 사유로 다시 걸리지 않게 하기 위해서다(docs/05 5.8)
+    if let Some(link) = job.human_link() {
+        return reconcile_human(tx, job, link).await;
+    }
     let keys = job.keys();
     if keys.has_invalid() {                            // 형식이 틀린 키(문자셋, 발급 기관 형식 등)
         return Ok(Reconcile::Mismatch(Reason::InvalidKey));
@@ -293,27 +303,46 @@ async fn reconcile(tx: &Tx, job: &Job) -> Result<Reconcile> {
     let Some(order) = tx.orders().lookup(acc, for_job: job).await? else {
         return Ok(Reconcile::Mismatch(Reason::UnknownOrder));
     };
-    // 사람이 정한 연결(배정, 해제, 재배정·대상 변경·유지)이 있으면 헤더 대신 그 환자로 대조한다(docs/05 5.8).
-    // 그래서 사람이 정정한 검사가 그 뒤의 판 올림마다 다시 정정 과업에 들어가지 않는다
-    let pid = match (job.human_patient(), &keys.patient_id) {
-        (Some(p), _)    => p,
-        (None, Some(p)) => p,                          // Patient ID (0010,0020) + Issuer of Patient ID (0010,0021)
-        (None, None)    => return Ok(Reconcile::Mismatch(Reason::NoPatientId)),
+    let Some(pid) = &keys.patient_id else {            // Patient ID (0010,0020) + Issuer of Patient ID (0010,0021)
+        return Ok(Reconcile::Mismatch(Reason::NoPatientId));
     };
     // A40 병합 기록을 따라가 두 식별자가 같은 생존 환자에 이르는지 본다. 이르면 그 생존 환자를 돌려준다.
     // PHI 타입끼리는 비교할 수 있지만 출력할 수는 없다
     let Some(patient) = tx.patients().same_survivor(&order.value().patient_id, pid).await? else {
         return Ok(Reconcile::Mismatch(Reason::PatientMismatch));
     };
-    // 검사 단위의 비교(docs/05 5.8). 작업의 상태가 아니라 검사 반영 기록(바깥에 반영되었거나 반영되었을 수 있는 연결)과
-    // 결정된 다른 작업의 결정을 본다. 그래서 정정 필요나 사장 큐로 간 작업이 바깥에 남긴 연결도 비교에 든다.
-    // 보관 직전 확인과 등록 직전 확인도 같은 비교를 다시 한다
-    match tx.studies().check(job.study_key(), &order, &patient).await? {
-        StudyCheck::Consistent      => {}
-        StudyCheck::UnderCorrection => return Ok(Reconcile::Mismatch(Reason::StudyUnderCorrection)),   // 정정 과업이 열려 있다. 사람이 다룬다
-        StudyCheck::Conflict        => return Ok(Reconcile::Mismatch(Reason::StudyConflict)),          // 다른 연결로 반영되었거나 반영되었을 수 있다
+    study_consistency(tx, job, [order].into_iter().collect(), patient).await
+}
+
+/// 사람이 정한 연결로 다시 대조한다. 헤더의 검사 번호와 환자 식별자는 보지 않는다(docs/05 5.8).
+/// 묶음의 오더가 모두 살아 있고, 각 오더의 환자와 사람이 정한 환자가 같은 생존 환자에 이르면 맞는다
+async fn reconcile_human(tx: &Tx, job: &Job, link: &HumanLink) -> Result<Reconcile> {
+    // 해제(오더 없음)는 사람이 정한 환자의 생존 환자로 잇는다. A40이 그 환자를 병합했으면 생존 환자로 바뀐다
+    var patient = tx.patients().survivor_of(link.patient()).await?;
+    var orders = Vec::new();
+    for key in link.orders() {                         // 그룹 배정이면 여럿, 해제면 비어 있다
+        // 묶음의 오더 하나라도 취소·중단되었으면 맞지 않는다. 만료는 이 작업이 연결한 오더이므로 걸리지 않는다
+        let Some(order) = tx.orders().lookup(key, for_job: job).await? else {
+            return Ok(Reconcile::Mismatch(Reason::UnknownOrder));
+        };
+        let Some(p) = tx.patients().same_survivor(&order.value().patient_id, link.patient()).await? else {
+            return Ok(Reconcile::Mismatch(Reason::PatientMismatch));   // 묶음의 한 오더라도 다른 환자로 바뀌었다
+        };
+        patient = p;
+        orders.push(order);
     }
-    Ok(Reconcile::Matched { order, patient })
+    study_consistency(tx, job, orders, patient).await
+}
+
+/// 검사 단위의 비교(docs/05 5.8). 작업의 상태가 아니라 검사 반영 기록(바깥에 반영되었거나 반영되었을 수 있는 연결)과
+/// 결정된 다른 작업의 결정을 본다. 그래서 정정 필요나 사장 큐로 간 작업이 바깥에 남긴 연결도 비교에 든다.
+/// 보관 직전 확인과 등록 직전 확인도 같은 비교를 다시 한다
+async fn study_consistency(tx: &Tx, job: &Job, orders: Vec<OrderRef>, patient: PatientId) -> Result<Reconcile> {
+    match tx.studies().check(job.study_key(), &orders, &patient).await? {
+        StudyCheck::Consistent      => Ok(Reconcile::Matched { orders, patient }),
+        StudyCheck::UnderCorrection => Ok(Reconcile::Mismatch(Reason::StudyUnderCorrection)),   // 정정 과업이 열려 있다. 사람이 다룬다
+        StudyCheck::Conflict        => Ok(Reconcile::Mismatch(Reason::StudyConflict)),          // 다른 연결로 반영되었거나 반영되었을 수 있다
+    }
 }
 
 /// 아웃박스를 비운다. FHIR 등록은 검사(study) 단위로 모아 한 번에 하고, 버전을 확인하며 갱신한다.
@@ -411,6 +440,16 @@ impl Ctx {
     async fn merge_for_test(&self, prior: PatientId, surviving: PatientId) -> Result<void> {
         var tx = self.db.begin().await?;
         tx.patients().merge(prior, surviving)?;
+        tx.commit().await
+    }
+
+    /// 조정 담당의 그룹 배정을 흉내 낸다. 조정 API(med.ops)와 같은 경로여서, 결정 감사를 남기고 그 검사의 격리 작업들을
+    /// 결정 하나(같은 환자, 여러 오더)로 연결한다
+    async fn assign_group_for_test(&self, study: &StudyKey, orders: [AccessionNo], patient: PatientId) -> Result<void> {
+        var tx = self.db.begin().await?;
+        let jobs = tx.jobs().quarantined_in(study)?;
+        let d = audit::decide(Decision::Assign { jobs: jobs.ids(), orders: orders.clone(), patient: patient.clone(), actor: "test" })?;
+        tx.jobs().assign(&jobs, &orders, patient, d)?;
         tx.commit().await
     }
 
@@ -567,6 +606,32 @@ async fn lost_response_is_recorded_as_uncertain() -> Result<void> {
     assert(audit::results_for_test(Outcome::FAILED) == 0);
     assert(ctx.fhir.registered_count() == 1);           // 다시 보내도 한 번만 등록된다(조건부 쓰기, 같은 결정)
     assert(ctx.db.count_for_test(Stage::Registered) == 1);
+}
+
+#[test]
+#[verifies("SRS-GW-003", "RC-012")]
+async fn group_assignment_survives_order_change() -> Result<void> {
+    // 외부 검토의 반례(spec/gateway-transitions.md의 R-21). 사람이 정한 그룹 배정은 다시 결정할 때 헤더의 여러 오더에 걸리지 않는다
+    let ctx = Ctx::in_memory_for_test();
+    let p1 = PatientId::test("P-1", issuer: "HOSP-A");
+    let (a, b) = (AccessionNo::test("A900", issuer: "HOSP-A"), AccessionNo::test("A901", issuer: "HOSP-A"));
+    ctx.put_order_for_test(a.clone(), p1.clone()).await?;
+    ctx.put_order_for_test(b.clone(), p1.clone()).await?;
+    ingest(&ctx, StoreRequest::fixture("ct_slice.dcm")
+        .with_requests(["A900", "A901"], issuer: "HOSP-A")   // Request Attribute Sequence에 검사 번호가 둘이다(그룹 케이스)
+        .with(tag::PatientID, "P-1")
+        .with(tag::IssuerOfPatientID, "HOSP-A")).await?;
+    ctx.settle().await?;
+    assert(ctx.db.count_for_test(Stage::Quarantined) == 1);   // 자동 대조 대상이 아니므로 격리된다(사유: 여러 오더)
+    let study = ctx.db.only_study_for_test()?;
+    ctx.assign_group_for_test(&study, [a.clone(), b], p1.clone()).await?;   // 조정 담당이 두 오더와 P-1로 배정한다
+    ctx.settle().await?;
+    assert(ctx.db.count_for_test(Stage::Registered) == 1);
+    ctx.put_order_for_test(a, p1.clone()).await?;      // 묶음의 한 오더가 같은 환자로 바뀐다(판 올림)
+    ctx.settle().await?;                                // 다시 결정은 사람이 정한 오더 묶음과 환자로 대조한다
+    assert(ctx.db.count_for_test(Stage::NeedsCorrection) == 0);   // 헤더의 여러 오더 때문에 다시 걸리지 않는다
+    assert(ctx.db.count_for_test(Stage::Registered) == 1);
+    assert(ctx.fhir.subject_of_for_test("A900")? == p1);
 }
 
 #[test]
