@@ -1,0 +1,12 @@
+module probe.integer_division;
+
+fn divide(value: i32, divisor: i32) -> i32 {
+    return value / divisor;
+}
+
+fn main() {
+    io::println("first");
+    io::println("second");
+    let result = divide(7, 0);
+    io::println("after");
+}

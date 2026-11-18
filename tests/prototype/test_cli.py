@@ -1,6 +1,7 @@
 """Run the Salus prototype through its public CLI against independent expectations."""
 import itertools
 from fractions import Fraction
+import operator
 from pathlib import Path
 import re
 import subprocess
@@ -48,6 +49,14 @@ class PrototypeCLI(unittest.TestCase):
             self.assertNotIn("PRIVATE-SENTINEL", result.stderr)
         return result.stderr
 
+    def runtime_error(self, source, before, line, column, reason):
+        self.write(source)
+        checked = invoke("check", self.source)
+        self.assertEqual((checked.returncode, checked.stdout, checked.stderr), (0, "", ""))
+        run = invoke("run", self.source)
+        self.assertEqual((run.returncode, run.stdout, run.stderr),
+                         (1, before, f"{self.source}:{line}:{column}: [E_RUNTIME] {reason}\n"))
+
     def test_public_example(self):
         self.valid((ROOT / "examples/prototype.sal").read_text(encoding="utf-8"), "1 g\n0 mm\naccepted\n")
 
@@ -65,6 +74,88 @@ class PrototypeCLI(unittest.TestCase):
     def test_forward_calls_precedence_and_return(self):
         self.valid('module app.math;\nfn main() { let x = twice(1 + 2 * 3); io::println(-x + 2); }\n'
                    'fn twice(x: f64) -> f64 { return x * 2; }\n', "-12\n")
+
+    def test_i32_literal_context_in_bindings_calls_returns_and_both_operands(self):
+        self.valid(
+            program('let n: i32 = 10;\nlet half = 7 / 2;\nio::println(half);\n'
+                    'io::println(n + (7 / 2));\nio::println((7 / 2) + n);\n'
+                    'let neg: i32 = -(7 / 2) * 2;\nio::println(neg);\n'
+                    'io::println(next(7 / 2));\nio::println(quotient());\n'
+                    'io::println((9 / 2) * next(1));\nio::println((7 / 2) as i32);\n'
+                    'io::println(-2147483648 + n);\nio::println(n + -2147483648);')
+            + 'fn next(x: i32) -> i32 { x + 1 }\nfn quotient() -> i32 { return -7 / 2; }\n',
+            "3.5\n13\n13\n-6\n4\n-3\n8\n3\n-2147483638\n-2147483638\n",
+        )
+
+    def test_i32_extremes_format_and_exact_widening(self):
+        self.valid(program('let low: i32 = -2147483648;\nlet high: i32 = 2147483647;\n'
+                           'log::info(f"{low} to {high}");\nio::println(low as f64);\n'
+                           'io::println(high as f64[mg]);\nio::println(high as i32);\n'
+                           'let thousand:i32=1000;\nio::println((thousand as f64[mg]) as f64[g]);\n'
+                           'let zero: i32 = -0;\nio::println(zero);\n'
+                           'let padded: i32 = -' + "0" * 120 + '2147483648;\nio::println(padded);'),
+                   "-2147483648 to 2147483647\n-2147483648\n2147483647 mg\n2147483647\n1 g\n0\n-2147483648\n")
+
+    def test_i32_binary_operations_against_unbounded_integer_oracle(self):
+        values = (-2147483648, -46341, -1, 0, 1, 46341, 2147483647)
+
+        def truncate(a, b):
+            magnitude = abs(a) // abs(b)
+            return -magnitude if (a < 0) != (b < 0) else magnitude
+
+        for op, calculate in (("+", operator.add), ("-", operator.sub),
+                              ("*", operator.mul), ("/", truncate)):
+            prefix = f"module oracle;\nfn apply(a: i32, b: i32) -> i32 {{\n    return a {op} b;\n}}\n"
+            calls, output = [], []
+            for a, b in itertools.product(values, repeat=2):
+                call = f"io::println(apply({a}, {b}));"
+                if op == "/" and b == 0:
+                    reason = "i32 division by zero"
+                else:
+                    exact = calculate(a, b)
+                    if -(2**31) <= exact < 2**31:
+                        calls.append(call)
+                        output.append(str(exact))
+                        continue
+                    reason = f"i32 overflow in `{op}`"
+                with self.subTest(a=a, op=op, b=b):
+                    self.runtime_error(prefix + 'fn main() { io::println("before"); ' + call
+                                       + ' io::println("after"); }\n', "before\n", 3, 14, reason)
+            with self.subTest(op=op):
+                self.valid(prefix + "fn main() {\n" + "\n".join(calls) + "\n}\n", "\n".join(output) + "\n")
+
+    def test_i32_rejects_out_of_range_literals_and_implicit_conversion(self):
+        for expr in ("2147483648", "-2147483649", "9" * 90, "1.0", "1e0", "1[mg]", "1[1]"):
+            with self.subTest(expr=expr):
+                self.reject(program(f"let n: i32 = {expr};"), "E_TYPE")
+        for body in ("let f=3; let n:i32=f;", "let f=3; let n=f as i32;",
+                     "let n=1.0 as i32;", "let n=1[1] as i32;",
+                     "let n:i32=1; let f:f64=n;", "let n:i32=1; let f=2; let sum=f+n;",
+                     "let n:i32=1; let sum=n+2.0;", "let n:i32=1; let sum=2[mg]*n;"):
+            with self.subTest(body=body):
+                self.reject(program(body), "E_TYPE")
+        self.reject(program('io::println("early");') + 'fn unused() -> i32 { 1.0 }\n', "E_TYPE")
+        self.reject(program('let n:i32=1; let mass=(n as f64[1]) as f64[kg];'), "E_UNIT")
+        message = self.reject(program("let mass: i32[mg] = 1;"), "E_SYNTAX")
+        self.assertIn("f64[unit]", message)
+        self.reject(program('let n:i32=1; let secret=Phi::new("PRIVATE-SENTINEL"); let sum=n+secret;'),
+                    "E_PHI")
+
+    def test_i32_negation_and_intermediate_overflow_only_when_reached(self):
+        for expr, symbol in (("--2147483648", "-"), ("-low", "-"), ("(2147483647 + 1) - 1", "+")):
+            with self.subTest(expr=expr):
+                line = "let result: i32 = " + expr + ";"
+                self.runtime_error(program('let low:i32=-2147483648;\nio::println("before");\n'
+                                           + line + '\nio::println("after");'),
+                                   "before\n", 5, line.index(symbol) + 1, f"i32 overflow in `{symbol}`")
+        self.valid(program('io::println("ok");') + 'fn unused() -> i32 { 1 / 0 }\n', "ok\n")
+
+    def test_i32_preserves_operand_effects_before_overflow(self):
+        line = "    let value = left() + right();"
+        source = ('module effects;\nfn left() -> i32 { io::println("left"); 2147483647 }\n'
+                  'fn right() -> i32 { io::println("right"); 1 }\nfn main() {\n'
+                  + line + '\n    io::println("after");\n}\n')
+        self.runtime_error(source, "left\nright\n", 5, line.index("+") + 1, "i32 overflow in `+`")
 
     def test_unit_conversions_against_known_scales(self):
         # Independent tables use mg, seconds, mm and mL as base units.

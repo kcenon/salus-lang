@@ -12,7 +12,7 @@
 //               | 'return' [ expr ] ';'
 //               | expr ';'
 //   tail       := expr                      (last item of a block, no ';')
-//   type       := 'f64' [ unit ] | '&' 'str' | 'str' | 'String' | 'void'
+//   type       := 'i32' | 'f64' [ unit ] | '&' 'str' | 'str' | 'String' | 'void'
 //               | 'PatientId' | 'Point3' '<' frame [ ',' ] '>'
 //               | 'Phi' '<' 'str' [ ',' ] '>'
 //               | 'Affine' '<' frame ',' frame [ ',' ] '>'
@@ -675,9 +675,13 @@ private:
             advance();
             type.name = "f64";
             if (is_punct("[")) type.name += "[" + parse_unit() + "]";
-        } else if (name == "str" || name == "String" || name == "void" || name == "PatientId") {
+        } else if (name == "i32" || name == "str" || name == "String" ||
+                   name == "void" || name == "PatientId") {
             advance();
             type.name = name;
+            if (name == "i32" && is_punct("[")) {
+                syntax_error(cur_.pos, "unit annotations in this prototype require f64[unit]");
+            }
         } else if (name == "Point3") {
             advance();
             expect_punct("<", "after Point3 (write Point3<Lps> or Point3<Ras>)");
@@ -703,9 +707,9 @@ private:
             expect_punct(">", "to close the Affine frame arguments");
             type.name = "Affine<" + from + "," + to + ">";
         } else {
-            syntax_error(type.pos, "unsupported type '" + name + "'; supported types are f64, "
+            syntax_error(type.pos, "unsupported type '" + name + "'; supported types are i32, f64, "
                                    "f64[unit], &str, str, String, void, PatientId, "
-                                   "Point3<Lps>, Point3<Ras> and Phi<str>");
+                                   "Point3<Lps|Ras>, Affine<From,To> and Phi<str>");
         }
         return type;
     }

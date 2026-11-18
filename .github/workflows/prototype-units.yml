@@ -15,11 +15,16 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Build Salus prototype
-        run: make -C compiler/prototype
+      - name: Build Salus prototype and test the CLI
+        run: make -C compiler/prototype test
 
       - name: Test the oracle and compare the prototype
         run: python3 -IB -m unittest discover -s tests/m1 -p 'test_*.py' -v
 
       - name: Check G2 coverage rehearsal and prototype observations
         run: python3 -IB -m unittest discover -s tests/g2 -p 'test_*.py' -v
+
+      - name: Run prototype CLI tests with ASan and UBSan
+        run: >-
+          make -C compiler/prototype BUILD_DIR=build-sanitize
+          CXXFLAGS='-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all' test

@@ -1,0 +1,10 @@
+module probe.integer_overflow;
+
+fn increment(value: i32) -> i32 {
+    return value + 1;
+}
+
+fn main() {
+    let result = increment(2147483647);
+    io::println("after");
+}

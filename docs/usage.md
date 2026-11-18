@@ -62,6 +62,30 @@ echo "$?"
 compiler/prototype/build/salus run "$salus_work/mass.sal"
 ```
 
+## 부호 있는 32비트 정수로 계산하기
+
+함수의 매개변수와 반환 타입, 또는 `let`의 타입에 `i32`를 쓰면 10진 정수 리터럴과 사칙연산을 정수로 계산한다. 아래 파일을 앞에서 만든 실습 디렉터리에 `integers.sal`로 저장한다.
+
+```salus
+module integers;
+fn half(n: i32) -> i32 { n / 2 }
+fn main() {
+    io::println(half(-7));
+    io::println(-7 / 2);
+}
+```
+
+`compiler/prototype/build/salus run "$salus_work/integers.sal"`을 실행하면 첫 줄은 `-3`, 둘째 줄은 `-3.5`다. 정수 나눗셈은 0 방향으로 절삭한다. 정수 타입을 지정하지 않은 숫자끼리의 식은 기존 시제품처럼 `f64`로 계산한다.
+
+이미 `i32`인 피연산자가 있으면 반대쪽 정수 리터럴 식도 같은 타입을 취한다. `let n: i32 = 10;` 뒤의 `(7 / 2) + n`은 `13`이다. `n as f64`는 값을 정확히 보존하고 `n as f64[mg]`는 그 값에 mg을 붙인다. 소수점 또는 지수가 있는 리터럴과 이미 `f64`로 바인딩한 값을 `i32`에 대입하면 `E_TYPE`이 나온다.
+
+`i32`의 범위는 −2,147,483,648부터 2,147,483,647까지다. 범위를 벗어난 정수 리터럴은 `check`에서 거부한다. 유효한 피연산자로 계산하다 범위를 넘거나 0으로 나누면 `run`이 해당 연산자에서 `E_RUNTIME`으로 종료한다. 아래 사례는 검사에 성공하고, 실행하면 `first`와 `second` 뒤에 4행 18열의 오류를 보고한다. [두 정수 패닉의 소스와 기대 결과](prereg/g2-coverage.md#정수-패닉-두-사례의-시제품-검증)
+
+```sh
+compiler/prototype/build/salus check review/g2-coverage/sources/div-zero.sal
+compiler/prototype/build/salus run review/g2-coverage/sources/div-zero.sal
+```
+
 ## 진단의 위치를 읽고 예제 고치기
 
 진단은 표준 오류에 `파일:행:열: [진단 ID] 설명` 형식으로 나온다. 종료 코드 0은 성공, 1은 언어 진단이나 실행 오류, 2는 명령 인수나 파일 읽기 오류다. [진단 ID와 구현 범위](../spec/diagnostics.md)

@@ -58,6 +58,28 @@ class PrototypeObservations(unittest.TestCase):
         self.assertEqual(run.stdout.splitlines(),
                          ["first", "second", f"{self.source}:5:17: [E_RUNTIME] division by zero"])
 
+    def test_registered_integer_panic_sites(self):
+        cases = {case["id"]: case for case in json.loads(PLAN.read_bytes())["cases"]}
+        probes = (
+            ("div-zero", "integer-div-zero", "divide", "/", "i32 division by zero"),
+            ("overflow-add", "overflow", "checked-add", "+", "i32 overflow in `+`"),
+        )
+        for case_id, code, site, symbol, diagnostic in probes:
+            with self.subTest(case=case_id):
+                self.source = PLAN.parent / "sources" / (case_id + ".sal")
+                self.assertEqual(self.source.read_text(encoding="utf-8").splitlines()[3][17], symbol)
+                self.assertEqual(cases[case_id]["outcome"], {"panic": {"code": code, "site": site}})
+                checked = self.run_salus("check")
+                self.assertEqual((checked.returncode, checked.stdout, checked.stderr), (0, "", ""))
+                run = self.run_salus("run")
+                self.assertEqual(run.returncode, 1)
+                self.assertEqual(run.stderr, f"{self.source}:4:18: [E_RUNTIME] {diagnostic}\n")
+                effects = cases[case_id]["effects"]
+                self.assertTrue(all(effect.startswith("stdout:") for effect in effects))
+                self.assertEqual(run.stdout, "".join(effect.removeprefix("stdout:") + "\n" for effect in effects))
+                combined = self.run_salus("run", combine=True)
+                self.assertEqual((combined.returncode, combined.stdout), (1, run.stdout + run.stderr))
+
 
 if __name__ == "__main__":
     unittest.main()

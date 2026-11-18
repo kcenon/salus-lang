@@ -14,6 +14,7 @@
 // Diagnostics never contain source lines, string literal contents or values of
 // protected data; they only mention types, units, frames and identifiers.
 
+#include "i32.hpp"
 #include "syntax.hpp"
 #include "units.hpp"
 
@@ -21,6 +22,7 @@
 #include <cctype>
 #include <clocale>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <iomanip>
 #include <locale>
@@ -135,7 +137,9 @@ bool split_generic(const std::string& spelling, std::string& base,
 
 enum class Frame { Lps, Ras };
 
-enum class Kind { Void, Number, Text, Point, Affine, Phi, PatientId };
+// Int32 is a plain signed 32-bit integer; it never carries a unit and never
+// converts implicitly to or from f64.
+enum class Kind { Void, Number, Int32, Text, Point, Affine, Phi, PatientId };
 
 struct Type {
     Kind kind = Kind::Void;
@@ -212,6 +216,8 @@ std::string type_text(const Type& t) {
             return "f64";
         }
         return "f64[" + unit_text(t.unit) + "]";
+    case Kind::Int32:
+        return "i32";
     case Kind::Text:
         return "str";
     case Kind::Point:
@@ -261,6 +267,9 @@ Type parse_type(std::string_view raw, Position pos) {
     if (s == "f64") {
         return number_type(Unit{}, false);
     }
+    if (s == "i32") {
+        return simple_type(Kind::Int32);
+    }
     if (s == "&str" || s == "str" || s == "String") {
         return simple_type(Kind::Text);
     }
@@ -296,7 +305,7 @@ Type parse_type(std::string_view raw, Position pos) {
     }
     fail(pos, "E_TYPE",
          "unsupported type `" + s +
-             "`; supported types are f64, f64[unit], str, &str, String, void, "
+             "`; supported types are f64, f64[unit], i32 (without a unit), str, &str, String, void, "
              "Point3<Lps>, Point3<Ras>, Affine<From,To>, Phi<str> and PatientId");
 }
 
@@ -381,7 +390,25 @@ struct ExprInfo {
     Builtin builtin = Builtin::None;  // Resolved builtin of a Call.
     const Function* callee = nullptr; // Resolved user function of a Call.
     Method method = Method::None;     // Resolved method of a Method expression.
+    std::optional<std::int32_t> i32_literal; // Includes the sign of an immediate negative literal.
 };
+
+// An untagged, digits-only numeric literal.
+bool is_bare_integer(const Expr& e) {
+    return e.kind == Expr::Kind::Number && e.unit.empty() && is_decimal_integer(e.text);
+}
+
+// Called on a checked left operand only when the right operand supplies i32.
+// Arithmetic over literals can take that type. A name, call or cast fixes its own type.
+bool is_integer_literal_tree(const Expr& e) {
+    if (e.kind == Expr::Kind::Unary) {
+        return e.text == "-" && is_integer_literal_tree(e.args.front());
+    }
+    if (e.kind == Expr::Kind::Binary) {
+        return is_integer_literal_tree(e.args[0]) && is_integer_literal_tree(e.args[1]);
+    }
+    return is_bare_integer(e);
+}
 
 struct Signature {
     std::vector<Type> params;
@@ -536,7 +563,7 @@ private:
                  "`" + st.name + "` is already declared in `" + fn.name +
                      "`; bindings are immutable and cannot be redeclared, choose a new name");
         }
-        const Type actual = check_expr(value, scope);
+        const Type actual = check_expr(value, scope, st.annotation.name == "i32");
         if (actual.kind == Kind::Void) {
             fail(value.pos, "E_TYPE",
                  "`let " + st.name + "` cannot bind a void value; the expression produces no result");
@@ -555,7 +582,7 @@ private:
 
     void check_returned(const Function& fn, const Signature& sig, const Expr& value,
                         const Scope& scope) {
-        const Type actual = check_expr(value, scope);
+        const Type actual = check_expr(value, scope, sig.result.kind == Kind::Int32);
         if (sig.result.kind == Kind::Void) {
             if (actual.kind != Kind::Void) {
                 fail(value.pos, "E_TYPE",
@@ -657,10 +684,20 @@ private:
         return record(e, std::move(info));
     }
 
-    Type check_expr(const Expr& e, const Scope& scope) {
+    Type record_i32_literal(const Expr& e, std::string_view digits, bool negative) {
+        ExprInfo info;
+        info.type = simple_type(Kind::Int32);
+        info.i32_literal = parse_i32_literal(digits, negative, e.pos);
+        return record(e, std::move(info));
+    }
+
+    // `want_i32` is the integer context: when set, untagged decimal-integer
+    // literals (and literal-only arithmetic over them) are typed i32. Every
+    // other expression keeps its own resolved type.
+    Type check_expr(const Expr& e, const Scope& scope, bool want_i32 = false) {
         switch (e.kind) {
         case Expr::Kind::Number:
-            return check_number(e);
+            return check_number(e, want_i32);
         case Expr::Kind::String:
             return record(e, simple_type(Kind::Text));
         case Expr::Kind::Name:
@@ -672,16 +709,19 @@ private:
         case Expr::Kind::Method:
             return check_method(e, scope);
         case Expr::Kind::Unary:
-            return check_unary(e, scope);
+            return check_unary(e, scope, want_i32);
         case Expr::Kind::Binary:
-            return check_binary(e, scope);
+            return check_binary(e, scope, want_i32);
         case Expr::Kind::Cast:
             return check_cast(e, scope);
         }
         fail(e.pos, "E_TYPE", "unsupported expression");
     }
 
-    Type check_number(const Expr& e) {
+    Type check_number(const Expr& e, bool want_i32) {
+        if (want_i32 && is_bare_integer(e)) {
+            return record_i32_literal(e, e.text, false);
+        }
         const std::optional<double> value = parse_number(e.text);
         if (!value) {
             fail(e.pos, "E_TYPE", "malformed numeric literal; use a decimal such as 1.5 or 2e3");
@@ -830,7 +870,7 @@ private:
         const Signature& sig = analysis_.signatures.at(&fn);
         require_arity(e, path, sig.params.size(), e.args.size());
         for (std::size_t i = 0; i < e.args.size(); ++i) {
-            const Type t = check_expr(e.args[i], scope);
+            const Type t = check_expr(e.args[i], scope, sig.params[i].kind == Kind::Int32);
             require_assignable(sig.params[i], t, e.args[i].pos,
                                "argument " + std::to_string(i + 1) + " (`" + fn.params[i].name +
                                    "`) of `" + fn.name + "`");
@@ -896,12 +936,19 @@ private:
         fail(e.pos, "E_NAME", type_text(receiver) + " has no method `." + name + "()`");
     }
 
-    Type check_unary(const Expr& e, const Scope& scope) {
+    Type check_unary(const Expr& e, const Scope& scope, bool want_i32) {
         const std::string op = compact(e.text);
         if (e.args.size() != 1) {
             fail(e.pos, "E_TYPE", "malformed unary expression");
         }
-        const Type t = check_expr(e.args[0], scope);
+        const Expr& operand = e.args[0];
+        // Only unary minus forwards integer context to a literal operand.
+        const bool negate = op == "-";
+        if (negate && want_i32 && is_bare_integer(operand)) {
+            // The unsigned magnitude of INT32_MIN is not itself an i32 value.
+            return record_i32_literal(e, operand.text, true);
+        }
+        const Type t = check_expr(operand, scope, negate && want_i32);
         if (op != "-" && op != "+") {
             fail(e.pos, "E_TYPE", "unsupported unary operator `" + op + "`");
         }
@@ -910,19 +957,29 @@ private:
             fail(e.pos, "E_PHI",
                  "arithmetic on protected " + type_text(t) + " is not allowed; patient data must stay opaque");
         }
-        if (t.kind != Kind::Number) {
-            fail(e.pos, "E_TYPE", "unary `" + op + "` requires an f64 operand but got " + type_text(t));
+        if (t.kind != Kind::Number && t.kind != Kind::Int32) {
+            fail(e.pos, "E_TYPE",
+                 "unary `" + op + "` requires an f64 or i32 operand but got " + type_text(t));
         }
         return record(e, t);
     }
 
-    Type check_binary(const Expr& e, const Scope& scope) {
+    Type check_binary(const Expr& e, const Scope& scope, bool want_i32) {
         if (e.args.size() != 2) {
             fail(e.pos, "E_TYPE", "malformed binary expression");
         }
         const std::string op = compact(e.text);
-        const Type left = check_expr(e.args[0], scope);
-        const Type right = check_expr(e.args[1], scope);
+        const Expr& lhs = e.args[0];
+        const Expr& rhs = e.args[1];
+        Type left = check_expr(lhs, scope, want_i32);
+        const Type right = check_expr(rhs, scope, want_i32 || left.kind == Kind::Int32);
+        if (!want_i32 && left.kind == Kind::Number && right.kind == Kind::Int32 &&
+            is_integer_literal_tree(lhs)) {
+            // A literal-only left operand takes i32 from a typed right operand.
+            // Re-checking it in context is linear and never cascades: the
+            // re-check is itself in integer context.
+            left = check_expr(lhs, scope, true);
+        }
         if (op != "+" && op != "-" && op != "*" && op != "/") {
             fail(e.pos, "E_TYPE", "unsupported operator `" + op + "`");
         }
@@ -933,6 +990,15 @@ private:
             fail(e.pos, "E_PHI",
                  "operator `" + op + "` cannot be applied to protected " + type_text(p) +
                      "; patient data must stay opaque, remove it from the computation");
+        }
+
+        if (left.kind == Kind::Int32 || right.kind == Kind::Int32) {
+            if (left.kind != right.kind) {
+                fail(e.pos, "E_TYPE",
+                     "operator `" + op + "` needs two i32 operands for integer arithmetic, got " +
+                         type_text(left) + " and " + type_text(right));
+            }
+            return record(e, simple_type(Kind::Int32));
         }
 
         if (left.kind == Kind::Affine) {
@@ -994,7 +1060,8 @@ private:
         if (e.args.size() != 1) {
             fail(e.pos, "E_TYPE", "malformed cast expression");
         }
-        const Type source = check_expr(e.args[0], scope);
+        // `as i32` supplies integer context to literal arithmetic.
+        const Type source = check_expr(e.args[0], scope, e.text == "i32");
         const Type target = parse_type(e.text, e.pos);
         if (target.kind == Kind::Void) {
             fail(e.pos, "E_TYPE", "cannot cast to void");
@@ -1021,6 +1088,23 @@ private:
             fail(e.pos, "E_TYPE",
                  "a cast cannot create protected data from " + type_text(source) +
                      "; construct it with `Phi::new(...)`");
+        }
+
+        if (target.kind == Kind::Int32) {
+            if (source.kind == Kind::Int32) {
+                return record(e, std::move(info)); // Identity.
+            }
+            fail(e.pos, "E_TYPE",
+                 "cannot cast " + type_text(source) +
+                     " to i32; only integer literals and i32 values can be used as i32, "
+                     "f64 values and quantities are never narrowed");
+        }
+        if (source.kind == Kind::Int32) {
+            if (target.kind == Kind::Number) {
+                // Exact widening; f64[unit] then attaches the indicated unit.
+                return record(e, std::move(info));
+            }
+            fail(e.pos, "E_TYPE", "cannot cast i32 to " + type_text(target));
         }
 
         if (source.kind == Kind::Point && target.kind == Kind::Point) {
@@ -1071,6 +1155,7 @@ private:
 
 struct Value {
     double number = 0.0;
+    std::int32_t integer = 0; // i32 values; never routed through double.
     std::string text; // Plain text, or the (never displayed) contents of protected data.
     std::array<double, 3> xyz{};
 };
@@ -1084,6 +1169,8 @@ std::string display(const Value& value, const Type& type) {
         }
         return s;
     }
+    case Kind::Int32:
+        return std::to_string(value.integer);
     case Kind::Text:
         return value.text;
     case Kind::Point:
@@ -1152,6 +1239,11 @@ private:
 
     Value eval(const Expr& e, Env& env) {
         const ExprInfo& meta = info(e);
+        if (meta.i32_literal) {
+            Value v;
+            v.integer = *meta.i32_literal;
+            return v;
+        }
         switch (e.kind) {
         case Expr::Kind::Number: {
             Value v;
@@ -1183,7 +1275,11 @@ private:
         case Expr::Kind::Unary: {
             Value v = eval(e.args[0], env);
             if (compact(e.text) == "-") {
-                v.number = -v.number;
+                if (meta.type.kind == Kind::Int32) {
+                    v.integer = eval_i32('-', 0, v.integer, e.pos);
+                } else {
+                    v.number = -v.number;
+                }
             }
             return v;
         }
@@ -1191,6 +1287,12 @@ private:
             return eval_binary(e, env);
         case Expr::Kind::Cast: {
             Value v = eval(e.args[0], env);
+            if (info(e.args[0]).type.kind == Kind::Int32) {
+                if (meta.type.kind == Kind::Number) {
+                    v.number = static_cast<double>(v.integer); // Exact for every i32.
+                }
+                return v;
+            }
             if (meta.type.kind == Kind::Number) {
                 v.number = finite(v.number * meta.number, e.pos, "the unit conversion result");
             }
@@ -1265,6 +1367,10 @@ private:
         }
 
         Value v;
+        if (info(e).type.kind == Kind::Int32) {
+            v.integer = eval_i32(op.front(), left.integer, right.integer, e.pos);
+            return v;
+        }
         if (op == "+") {
             v.number = left.number + right.number;
         } else if (op == "-") {
