@@ -19,6 +19,7 @@ python3 tools/verify.py
 | 가드 해제 | 정상 종료와 단언 실패 모두 `body` 출력 뒤 안쪽 가드, 바깥 가드 순으로 감사 기록이 남는다. 단언 실패 예제는 그 뒤 13행 9열의 오류로 끝난다. |
 | 채널 수신 | 같은 예제가 두 스케줄에서 각각 `7`을 한 번 출력한다. 부모의 첫 수신은 송신자 우선에서 즉시 완료되고 수신자 우선에서 대기한다. |
 | 스코프 타임아웃 | 3틱에 자식의 가드가 `audit:drop-child`를 기록한 뒤 부모가 `timeout`을 출력한다. 가상 시계가 5틱에 도달할 때까지 관찰되는 효과는 이 두 줄뿐이다. |
+| 원자적 저장과 읽기 | 두 태스크가 공유하는 셀의 초깃값은 0이다. 저장을 먼저 실행하면 `main`이 1을, 읽기를 먼저 실행하면 0을 반환한다. 두 실행 모두 표준 출력과 감사 기록은 비어 있다. |
 | 정적 거부와 런타임 오류 | `2147483648`을 `i32`에 대입하면 `check`와 `run`이 모두 `E_TYPE`을 낸다. 0 나눗셈과 덧셈 오버플로는 `check`를 통과한 뒤 `run`에서 멈춘다. 출력과 진단을 한 스트림으로도 받아 패닉 직전의 순서를 확인한다. |
 | 단위·좌표계·환자 식별자 | 원본의 오류 위치와 `E_UNIT`, `E_SPACE`, `E_PHI`를 확인한다. 임시 복사본에 문서의 수정을 적용하면 각각 `250 mg/s`, `0 mm`, `accepted`가 출력된다. |
 
@@ -237,6 +238,25 @@ timeout
 추적을 켜면 `clock tick=3`과 취소가 먼저 나오고, 부모가 `timeout`을 출력한 뒤 `clock tick=5`가 나온다. `time::now()`는 현재 틱을 `i32`로 읽는다. `time::sleep_until(t).await`와 `task::timeout_at(t, ...)`에 주는 값은 실행 시작을 0으로 한 절대 틱이다. 같은 프로그램을 다시 실행하면 시계도 0부터 시작한다.
 
 실행할 태스크가 모두 대기하면 스케줄러가 다음 기한이나 깨울 시각까지 가상 시계를 진행한다. 같은 틱에서는 기한 만료를 먼저 처리한다. `deadline-first`는 자식 생성 때 부모가 계속 실행하는 타임아웃 검증용 스케줄이다. 이미 지난 시각에 대한 수면은 즉시 끝나고, 기한이 이미 지난 스코프는 본문을 실행하기 전에 `false`를 반환한다. 음수 틱은 실행 오류다.
+
+## 원자적 읽기의 반환값 확인하기
+
+`AtomicI32::new(0)`으로 셀을 만들고 핸들을 두 자식에게 넘긴다. 작성자는 `cell.store(1)`을 한 번 호출하고, 독자는 `cell.load()`로 한 번 읽은 값을 채널로 부모에게 전달한다. `main() -> i32`는 그 값을 반환한다. 셀의 핸들을 복사하면 같은 저장소를 공유한다. [실행할 소스](../examples/atomic.sal)
+
+```sh
+make -C compiler/prototype
+compiler/prototype/build/salus run --schedule store-first --trace-tasks --trace-result examples/atomic.sal
+compiler/prototype/build/salus run --schedule load-first --trace-tasks --trace-result examples/atomic.sal
+```
+
+| 스케줄 | 추적에 나타나는 연산 순서 | 마지막 줄 |
+|---|---|---|
+| `store-first` | `task=1 seqcst-store` 뒤에 `task=2 seqcst-load` | `result i32:1` |
+| `load-first` | `task=2 seqcst-load` 뒤에 `task=1 seqcst-store` | `result i32:0` |
+
+두 스케줄 모두 자식을 등록한 부모가 합류할 때까지 계속 실행한다. 이 예제는 작성자부터 등록한다. `store-first`에서는 새 자식을 대기열 뒤에, `load-first`에서는 앞에 넣으므로 생성 순서가 같아도 서로 다른 태스크가 먼저 실행된다. 시제품의 안전한 원자 연산은 순차 일관성(SeqCst)을 사용한다. [메모리 순서 설계](03-safety.md)
+
+`--trace-result`는 성공한 `main`의 반환값을 표준 오류에 쓴다. 반환 타입이 `void`이면 `result unit`이다. 예제의 두 실행 모두 프로세스 종료 코드는 0이고, 추적을 끄면 출력이 없다.
 
 ## 진단의 위치를 읽고 예제 고치기
 

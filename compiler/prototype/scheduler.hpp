@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
@@ -23,6 +24,14 @@ struct Halt {
 
 struct Waiter;       // parked leaf operation (defined in scheduler.cpp)
 struct YieldAwaiter; // child-first spawn yield
+
+class AtomicI32 {
+public:
+    explicit AtomicI32(std::int32_t initial) : value_(initial) {}
+private:
+    friend struct Scheduler;
+    std::atomic<std::int32_t> value_;
+};
 
 // Bounded FIFO channel. Invariants: receivers waiting => buffer empty; senders waiting => buffer full.
 struct Channel {
@@ -49,16 +58,18 @@ struct Cancelled {
 };
 
 struct Scheduler {
-    Scheduler(bool child_first, std::ostream* optional_trace);
+    Scheduler(bool child_first, std::ostream* optional_trace, bool newest_first = false);
     ~Scheduler();
     Scheduler(const Scheduler&) = delete;
     Scheduler& operator=(const Scheduler&) = delete;
 
-    void run(Routine<int> main, Position main_pos);
+    int run(Routine<int> main, Position main_pos);
     Routine<int> spawn(std::shared_ptr<Group> group, Routine<int> child, Position pos);
     Routine<int> join(std::shared_ptr<Group> group, Position pos);
     Routine<int> send(std::shared_ptr<Channel> channel, std::int32_t value, Position pos);
     Routine<int> receive(std::shared_ptr<Channel> channel, Position pos);
+    std::int32_t load(AtomicI32& cell);
+    void store(AtomicI32& cell, std::int32_t value);
 
     // Virtual time and structured timeouts.
     std::shared_ptr<Group> open_scope(std::optional<std::int32_t> deadline, Position pos);
@@ -90,7 +101,7 @@ private:
     void emit(TaskId id, const std::string& event);
     void wake(Waiter* waiter);
     Task* add_task(Routine<int> root, std::shared_ptr<Group> group);
-    void finish(Task* t);
+    void finish(Task* t, int& main_result);
     void retire(TaskId id);
     void begin_abort(std::exception_ptr error);
     void deadlock();
@@ -100,6 +111,7 @@ private:
     void expire(const std::shared_ptr<Group>& group);
 
     bool child_first_;
+    bool newest_first_;
     std::ostream* trace_;
     bool running_ = false;
     bool aborting_ = false;

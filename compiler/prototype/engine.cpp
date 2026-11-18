@@ -150,8 +150,12 @@ constexpr int max_array_rank = 256;
 // converts implicitly to or from f64.
 // Channel is an opaque, shareable handle of a bounded Channel<i32>. TaskScope
 // is the type of a task::scope binder; no type spelling names it.
+// Atomic is an opaque, Copy handle of a shared sequentially consistent i32
+// cell (AtomicI32); copies and clones share the same cell.
 enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId, Array, Struct,
-                  Channel, TaskScope };
+                  Channel, TaskScope, Atomic };
+
+constexpr const char* atomic_name = "AtomicI32";
 
 struct StructInfo;
 
@@ -319,6 +323,8 @@ std::string type_text(const Type& t) {
         return "Channel<i32>";
     case Kind::TaskScope:
         return "task scope";
+    case Kind::Atomic:
+        return atomic_name;
     }
     return "?";
 }
@@ -397,7 +403,9 @@ Type parse_type(std::string_view raw, Position pos, const StructTable& structure
     if (s == "Channel") {
         fail(pos, "E_TYPE", "`Channel` needs its element type; write Channel<i32>");
     }
-
+    if (s == atomic_name) {
+        return simple_type(Kind::Atomic);
+    }
     std::string base;
     std::string rest;
     std::vector<std::string> params;
@@ -427,7 +435,7 @@ Type parse_type(std::string_view raw, Position pos, const StructTable& structure
     fail(pos, "E_TYPE",
          "unsupported type `" + s +
              "`; supported types are f64, f64[unit], i32 (without a unit), bool, str, &str, String, void, "
-             "Point3<Lps>, Point3<Ras>, Affine<From,To>, Phi<str>, PatientId, Channel<i32>, arrays [T;N] and declared structs");
+             "Point3<Lps>, Point3<Ras>, Affine<From,To>, Phi<str>, PatientId, Channel<i32>, AtomicI32, arrays [T;N] and declared structs");
 }
 
 // Parses a numeric literal spelling into a double. Returns std::nullopt for a
@@ -504,11 +512,12 @@ std::string format_number(double value) {
 // SleepUntil (time::sleep_until(i32) => void) is always the operand of an
 // Await; ClockNow (time::now() => i32) is a synchronous clock read.
 enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNew, AffineFlip,
-                     ChannelBounded, SleepUntil, ClockNow };
+                     ChannelBounded, SleepUntil, ClockNow, AtomicNew };
 
 // ChannelSend / ChannelRecv are always the operand of an Await. Spawn's single
-// argument is a user Call whose ExprInfo holds the async callee.
-enum class Method { None, Clone, Distance, Len, ChannelSend, ChannelRecv, Spawn };
+// argument is a user Call whose ExprInfo holds the async callee. AtomicLoad /
+// AtomicStore are synchronous sequentially consistent operations.
+enum class Method { None, Clone, Distance, Len, ChannelSend, ChannelRecv, Spawn, AtomicLoad, AtomicStore };
 
 struct ExprInfo {
     Type type;
@@ -647,7 +656,8 @@ private:
 
     void collect_structures() {
         static const std::unordered_set<std::string> builtin_names = {
-            "void", "f64", "i32", "bool", "str", "String", "PatientId", "Point3", "Affine", "Phi"
+            "void", "f64", "i32", "bool", "str", "String", "PatientId", "Point3", "Affine", "Phi",
+            atomic_name
         };
         for (const Structure& decl : program_.structures) {
             if (builtin_names.contains(decl.name)) {
@@ -731,10 +741,10 @@ private:
                  "`main` must take no parameters but declares " + plural_arguments(fn.params.size()) +
                      "; declare it as `fn main()`");
         }
-        if (sig.result.kind != Kind::Void) {
+        if (sig.result.kind != Kind::Void && sig.result.kind != Kind::Int32) {
             fail(fn.result.pos, "E_TYPE",
-                 "`main` must return void but is declared to return " + type_text(sig.result) +
-                     "; remove the `-> " + type_text(sig.result) + "` annotation");
+                 "`main` must return void or i32 but is declared to return " + type_text(sig.result) +
+                     "; remove the `-> " + type_text(sig.result) + "` annotation or declare `-> i32`");
         }
         analysis_.main = &fn;
     }
@@ -809,7 +819,7 @@ private:
             if (tasks.contains(callee)) {
                 fail(pos, "E_TYPE",
                      "contract predicate calls `" + callee->name +
-                         "`, which can create channels, run tasks or read the clock");
+                         "`, which can run tasks, create channels, access atomics or read the clock");
             }
         }
     }
@@ -1015,6 +1025,10 @@ private:
 
     static void require_displayable(const Type& t, Position pos, const std::string& what) {
         if (t.kind == Kind::Struct) fail(pos, "E_TYPE", what + " needs a displayable field of " + type_text(t));
+        if (t.kind == Kind::Atomic) {
+            fail(pos, "E_TYPE",
+                 what + " cannot display opaque " + type_text(t) + "; display its value with `.load()`");
+        }
         if (t.kind == Kind::Channel || t.kind == Kind::TaskScope) {
             fail(pos, "E_TYPE", what + " cannot display opaque " + type_text(t));
         }
@@ -1363,6 +1377,16 @@ private:
             return record(e, std::move(info));
         }
 
+        if (path == "AtomicI32::new") {
+            require_arity(e, path, 1, e.args.size());
+            const Type i32 = simple_type(Kind::Int32);
+            const Type t = check_expected(e.args[0], scope, i32);
+            require_assignable(i32, t, e.args[0].pos, "initial value of `AtomicI32::new`");
+            note_atomic_effect(e.pos, "create an AtomicI32");
+            info.builtin = Builtin::AtomicNew;
+            info.type = simple_type(Kind::Atomic);
+            return record(e, std::move(info));
+        }
         if (path == "Phi::new") {
             check_protect_constructor(e, path, scope);
             info.builtin = Builtin::PhiNew;
@@ -1428,7 +1452,7 @@ private:
                      "unknown function `" + path +
                          "`; available builtins are io::println, log::info, Phi::new, "
                          "Point3::<Frame>::new, Affine::<From,To>::flip_xy, channel::bounded, "
-                         "time::now and time::sleep_until");
+                         "AtomicI32::new, time::now and time::sleep_until");
             }
             fail(e.pos, "E_NAME",
                  "unknown function `" + path + "`; define it with `fn " + path +
@@ -1451,6 +1475,33 @@ private:
         info.callee = &fn;
         note_call(fn, e.pos);
         info.type = sig.result;
+        return record(e, std::move(info));
+    }
+
+    // Atomic operations are synchronous but observable, so they are impure.
+    void note_atomic_effect(Position pos, const std::string& what) {
+        if (in_contract_) fail(pos, "E_TYPE", "a contract or assert predicate cannot " + what);
+        task_effects_.insert(current_function_);
+    }
+
+    // `.load()` => i32 and `.store(i32)` => void; both sequentially consistent.
+    Type check_atomic_method(const Expr& e, const Scope& scope) {
+        const std::string& name = e.text;
+        ExprInfo info;
+        if (name == "load") {
+            require_arity(e, ".load", 0, e.args.size() - 1);
+            note_atomic_effect(e.pos, "load an AtomicI32");
+            info.method = Method::AtomicLoad;
+            info.type = simple_type(Kind::Int32);
+        } else {
+            require_arity(e, ".store", 1, e.args.size() - 1);
+            const Type i32 = simple_type(Kind::Int32);
+            const Type t = check_expected(e.args[1], scope, i32);
+            require_assignable(i32, t, e.args[1].pos, "value stored in AtomicI32");
+            note_atomic_effect(e.pos, "store an AtomicI32");
+            info.method = Method::AtomicStore;
+            info.type = void_type();
+        }
         return record(e, std::move(info));
     }
 
@@ -1483,6 +1534,9 @@ private:
         const std::string& name = e.text;
         if (receiver.kind == Kind::Channel && (name == "send" || name == "recv")) {
             return check_channel_method(e, scope);
+        }
+        if (receiver.kind == Kind::Atomic && (name == "load" || name == "store")) {
+            return check_atomic_method(e, scope);
         }
         const std::vector<Type> args = check_args(e, 1, scope);
         ExprInfo info;
@@ -1966,6 +2020,11 @@ private:
                  "a cast cannot create protected data from " + type_text(source) +
                      "; construct it with `Phi::new(...)`");
         }
+        if ((source.kind == Kind::Atomic) != (target.kind == Kind::Atomic)) {
+            fail(e.pos, "E_TYPE",
+                 "cannot cast " + type_text(source) + " to " + type_text(target) +
+                     "; AtomicI32 is opaque, use `AtomicI32::new(value)` and `.load()`");
+        }
 
         if (source.kind == Kind::Array || target.kind == Kind::Array ||
             source.kind == Kind::Struct || target.kind == Kind::Struct) {
@@ -2033,7 +2092,7 @@ private:
     bool in_contract_ = false;
     std::unordered_map<const Function*, std::vector<const Function*>> callers_;
     std::unordered_set<const Function*> writes_output_;
-    std::unordered_set<const Function*> task_effects_; // Create channels, perform task operations or read the clock.
+    std::unordered_set<const Function*> task_effects_; // Observable operations on tasks, channels, atomics or the clock.
     std::vector<std::pair<Position, const Function*>> contract_calls_;
     const Expr* immediate_ = nullptr; // Operand being consumed by `.await` or `.spawn(...)`.
     int scope_depth_ = 0;             // Enclosing task::scope bodies of the current function.
@@ -2064,6 +2123,7 @@ struct Value {
     // Copyable task handles; shared so every holder keeps the target alive.
     std::shared_ptr<coop::Channel> channel;
     std::shared_ptr<coop::Group> group;
+    std::shared_ptr<coop::AtomicI32> atomic; // Copies and clones share the cell.
 };
 
 struct Object {
@@ -2149,9 +2209,10 @@ public:
                                    coop::Scheduler& scheduler, const Function& fn,
                                    std::vector<Value> args, Position pos) {
         Interpreter interpreter(analysis, out, audit, scheduler);
-        co_await interpreter.call(fn, std::move(args), pos);
+        const Value result = co_await interpreter.call(fn, std::move(args), pos);
         interpreter.drain(0);
-        co_return 0;
+        // i32 results are returned as is; void (spawned children included) yields zero.
+        co_return result.integer;
     }
 
 private:
@@ -2741,6 +2802,12 @@ private:
             tick.integer = scheduler_.now();
             co_return tick;
         }
+        case Builtin::AtomicNew: {
+            const Value initial = co_await eval(e.args.front(), env);
+            Value v;
+            v.atomic = std::make_shared<coop::AtomicI32>(initial.integer);
+            co_return v;
+        }
         case Builtin::None:
             break;
         }
@@ -2789,6 +2856,15 @@ private:
             Value v;
             v.integer = co_await scheduler_.receive(receiver.channel, e.pos);
             co_return v;
+        }
+        case Method::AtomicLoad: {
+            Value v;
+            v.integer = scheduler_.load(*receiver.atomic);
+            co_return v;
+        }
+        case Method::AtomicStore: {
+            scheduler_.store(*receiver.atomic, args.at(0).integer);
+            co_return Value{};
         }
         case Method::Clone:
         case Method::None:
@@ -2874,9 +2950,16 @@ void check(const Program& program) {
 void execute(const Program& checked_program, std::ostream& out, std::ostream& audit,
              RunOptions options) {
     const Analysis analysis = Checker(checked_program).run();
-    coop::Scheduler scheduler(options.child_first, options.task_trace);
+    coop::Scheduler scheduler(options.child_first, options.task_trace, options.newest_first);
     const Function& main = *analysis.main;
-    scheduler.run(Interpreter::task(analysis, out, audit, scheduler, main, {}, main.pos), main.pos);
+    const int result =
+        scheduler.run(Interpreter::task(analysis, out, audit, scheduler, main, {}, main.pos), main.pos);
+    if (options.result_trace != nullptr) {
+        out.flush(); // Program output comes first.
+        const bool returns_i32 = analysis.signatures.at(&main).result.kind == Kind::Int32;
+        *options.result_trace << (returns_i32 ? "result i32:" + std::to_string(result) + "\n" : "result unit\n");
+        options.result_trace->flush();
+    }
 }
 
 void execute(const Program& checked_program, std::ostream& out, std::ostream& audit) {

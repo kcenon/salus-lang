@@ -1,0 +1,19 @@
+module experiment.atomic;
+
+async fn write(cell: AtomicI32) {
+    cell.store(1);
+}
+
+async fn read(cell: AtomicI32, result: Channel<i32>) {
+    result.send(cell.load()).await;
+}
+
+export async fn main() -> i32 {
+    let cell = AtomicI32::new(0);
+    let result = channel::bounded(1);
+    task::scope(async |s| {
+        s.spawn(write(cell));
+        s.spawn(read(cell, result));
+    }).await;
+    result.recv().await
+}

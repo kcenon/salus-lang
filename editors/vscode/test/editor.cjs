@@ -113,6 +113,13 @@ async function run() {
   assert.ok(doc.lineAt(deadline.line).text.slice(deadline.character).startsWith("true"));
   await replace(timeout);
   await until("valid timed scope", () => diagnostics().length === 0);
+  const atomic = fs.readFileSync(path.join(repo, "examples/atomic.sal"), "utf8");
+  await replace(atomic.replace("cell.store(1)", "cell.store(true)"));
+  await until("invalid atomic store", () => has("E_TYPE"));
+  const stored = diagnostics()[0].range.start;
+  assert.ok(doc.lineAt(stored.line).text.slice(stored.character).startsWith("true"));
+  await replace(atomic);
+  await until("valid atomic program and i32 entry result", () => diagnostics().length === 0);
   await replace(original);
   assert.ok(await doc.save());
   await until("E_UNIT on save", () => has("E_UNIT"));

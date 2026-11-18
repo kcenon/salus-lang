@@ -160,8 +160,8 @@ Channel::Channel(std::int32_t positive_capacity) : capacity(positive_capacity) {
     if (positive_capacity <= 0) throw std::invalid_argument("channel capacity must be positive");
 }
 
-Scheduler::Scheduler(bool child_first, std::ostream* optional_trace)
-    : child_first_(child_first), trace_(optional_trace) {}
+Scheduler::Scheduler(bool child_first, std::ostream* optional_trace, bool newest_first)
+    : child_first_(child_first), newest_first_(newest_first), trace_(optional_trace) {}
 
 Scheduler::~Scheduler() {
     clear_tasks();
@@ -215,12 +215,9 @@ Routine<int> Scheduler::spawn(std::shared_ptr<Group> group, Routine<int> child, 
     if (!group || !child) throw std::logic_error("spawn requires a group and a routine");
     Task* t = add_task(std::move(child), std::move(group));
     emit(parent->id, "spawn child=" + std::to_string(t->id));
-    if (child_first_) {
-        ready_.push_front(t->id);
-        co_await YieldAwaiter{this, parent};
-    } else {
-        ready_.push_back(t->id);
-    }
+    if (child_first_ || newest_first_) ready_.push_front(t->id);
+    else ready_.push_back(t->id);
+    if (child_first_) co_await YieldAwaiter{this, parent};
     co_return 0;
 }
 
@@ -243,6 +240,19 @@ Routine<int> Scheduler::receive(std::shared_ptr<Channel> channel, Position pos) 
 }
 
 std::int32_t Scheduler::now() const { return now_; }
+
+std::int32_t Scheduler::load(AtomicI32& cell) {
+    if (!current_) throw std::logic_error("atomic load outside a running task");
+    const auto value = cell.value_.load(std::memory_order_seq_cst);
+    emit(current_->id, "seqcst-load");
+    return value;
+}
+
+void Scheduler::store(AtomicI32& cell, std::int32_t value) {
+    if (!current_) throw std::logic_error("atomic store outside a running task");
+    cell.value_.store(value, std::memory_order_seq_cst);
+    emit(current_->id, "seqcst-store");
+}
 
 Routine<int> Scheduler::sleep_until(std::int32_t tick, Position pos) {
     if (tick < 0) throw Diagnostic{pos, "E_RUNTIME", "timer tick must be nonnegative"};
@@ -304,9 +314,10 @@ void Scheduler::retire(TaskId id) {
     }
 }
 
-void Scheduler::finish(Task* t) {
+void Scheduler::finish(Task* t, int& main_result) {
     try {
-        (void)t->root.result();
+        const int result = t->root.result();
+        if (t->id == 0) main_result = result;
     } catch (const Halt& halt) {
         first_error_ = std::make_exception_ptr(halt.diagnostic);
         clear_tasks();
@@ -433,7 +444,7 @@ void Scheduler::expire(const std::shared_ptr<Group>& g) {
     }
 }
 
-void Scheduler::run(Routine<int> main, Position main_pos) {
+int Scheduler::run(Routine<int> main, Position main_pos) {
     if (running_) throw std::logic_error("scheduler is already running");
     if (!main) throw std::logic_error("run requires a routine");
     running_ = true;
@@ -446,6 +457,7 @@ void Scheduler::run(Routine<int> main, Position main_pos) {
     timers_.clear();
     main_pos_ = main_pos;
     ready_.push_back(add_task(std::move(main), nullptr)->id);
+    int main_result = 0;
 
     while (!tasks_.empty()) {
         if (ready_.empty()) {
@@ -466,7 +478,7 @@ void Scheduler::run(Routine<int> main, Position main_pos) {
         std::exchange(t->resume, {}).resume();
         current_ = nullptr;
         if (t->root.done()) {
-            finish(t);
+            finish(t, main_result);
         } else if (t->state == Task::State::Running) {
             retire(id);
             begin_abort(std::make_exception_ptr(
@@ -477,6 +489,7 @@ void Scheduler::run(Routine<int> main, Position main_pos) {
     timers_.clear();
     running_ = false;
     if (first_error_) std::rethrow_exception(first_error_);
+    return main_result;
 }
 
 } // namespace salus::coop

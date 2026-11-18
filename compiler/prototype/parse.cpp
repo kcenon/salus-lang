@@ -980,7 +980,7 @@ private:
         } else if (is_reserved(name) || is_unsupported_primitive(name)) {
             syntax_error(type.pos, "unsupported type '" + name + "'; supported types are i32, f64, "
                                    "f64[unit], &str, str, String, void, bool, PatientId, "
-                                   "Point3<Lps|Ras>, Affine<From,To>, Phi<str>, Channel<i32>, [T; N] and "
+                                   "Point3<Lps|Ras>, Affine<From,To>, Phi<str>, Channel<i32>, AtomicI32, [T; N] and "
                                    "struct names");
         } else {
             // A user-defined struct name; the checker resolves it.

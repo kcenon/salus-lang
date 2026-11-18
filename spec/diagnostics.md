@@ -24,3 +24,5 @@
 `Channel<i32>`에 다른 타입의 값을 보내면 `check`에서 `E_TYPE`을 보고한다. 용량이 0 이하이거나 채널을 기다리는 태스크를 깨울 실행이 남지 않으면 `run`에서 `E_RUNTIME`을 보고한다. [채널 예제](../docs/usage.md#채널의-수신-순서-확인하기)
 
 `time::sleep_until`과 `task::timeout_at`은 절대 틱을 `i32`로 받는다. 타입이 다르면 `check`에서 `E_TYPE`을, 실행 시 값이 음수이면 해당 호출 위치에서 `E_RUNTIME`을 보고한다. 기한이 정상적으로 만료된 스코프는 `false`를 반환한다. [타임아웃 예제](../docs/usage.md#가상-시계로-타임아웃-재현하기)
+
+`AtomicI32`에 `bool`을 저장하거나 계약 조건에서 원자적 읽기·쓰기를 수행하면 `check`에서 `E_TYPE`을 보고한다. 생성자나 `.store()`에 보호된 `Phi<str>`를 넘기면 `E_PHI`를 보고한다. [원자 연산 예제](../docs/usage.md#원자적-읽기의-반환값-확인하기)

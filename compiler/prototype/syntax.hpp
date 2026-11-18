@@ -110,6 +110,8 @@ inline bool is_comparison(std::string_view op) {
 struct RunOptions {
     bool child_first = false;            // Run a spawned child before resuming its parent.
     std::ostream* task_trace = nullptr;  // Optional scheduler trace sink.
+    bool newest_first = false;           // Enqueue a newly spawned child ahead of older ready tasks.
+    std::ostream* result_trace = nullptr; // Optional successful entry-point result.
 };
 
 Program parse(std::string_view source);

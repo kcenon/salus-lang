@@ -82,6 +82,96 @@ class PrototypeCLI(unittest.TestCase):
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.assertEqual((merged.returncode, merged.stdout), (run.returncode, ordered + diagnostic))
 
+    def test_atomic_handles_share_identity_and_independent_cells_keep_their_values(self):
+        self.valid('''module aliases;
+struct Owner { cell: AtomicI32; }
+struct Atomic_i32 { n: i32; }
+fn atomicI32(n: i32) -> i32 { n }
+fn set(cell: AtomicI32, n: i32) { cell.store(n); }
+fn alias(cell: AtomicI32) -> AtomicI32 { cell.clone() }
+fn main() {
+    let initial = Atomic_i32 { n: atomicI32(-4) };
+    let a = AtomicI32::new(initial.n);
+    let cells = [alias(a), AtomicI32::new(3)];
+    let owner = Owner { cell: cells[0] };
+    io::println(owner.cell.load());
+    set(owner.cell, -2147483648);
+    io::println(a.load()); io::println(cells[1].load());
+    cells[1].store(2147483647); io::println(cells[1].load()); io::println(cells[0].load());
+}''', "-4\n-2147483648\n3\n2147483647\n-2147483648\n")
+
+    def test_atomic_receiver_and_argument_are_evaluated_once_in_order(self):
+        self.effects('''module once;
+fn receiver(c: AtomicI32) -> AtomicI32 { trace::audit("cell"); c }
+fn argument() -> i32 { trace::audit("value"); 12 }
+struct OnExit { cell: AtomicI32; ~OnExit() { self.cell.store(17); } }
+fn main() {
+    let c = AtomicI32::new(1);
+    receiver(c).store(argument());
+    { let g = OnExit { cell: c }; io::println(c.load()); }
+    io::println(c.load());
+}''', ["audit:cell", "audit:value", "stdout:12", "stdout:17"])
+
+    def test_safe_atomics_reject_bad_payloads_orderings_and_observation_in_contracts(self):
+        for body, code in (("c.store(true);", "E_TYPE"), ("c.store();", "E_TYPE"),
+                           ("c.store(1, 0);", "E_TYPE"), ("c.load(0);", "E_TYPE"),
+                           ("c.store_relaxed(1);", "E_NAME"), ("AtomicI32::new(1.5);", "E_TYPE"),
+                           ("AtomicI32::new(2147483648);", "E_TYPE"),
+                           ('c.store(Phi::new("PRIVATE-SENTINEL"));', "E_PHI"),
+                           ('AtomicI32::new(Phi::new("PRIVATE-SENTINEL"));', "E_PHI"),
+                           ("io::println(c);", "E_TYPE"), ('log::info(f"{c}");', "E_TYPE"),
+                           ("let n = c as i32;", "E_TYPE"), ("let yes = c == c;", "E_TYPE"),
+                           ("assert(c.load() == 0);", "E_TYPE"), ("assert({ c.store(2); true });", "E_TYPE")):
+            with self.subTest(body=body):
+                self.reject("module atomic; fn main() { let c = AtomicI32::new(0); " + body + " }", code)
+        for helper in ("fn active(c: AtomicI32) -> bool { c.load() == 1 }",
+                       "fn active(c: AtomicI32) -> bool { c.store(1); true }",
+                       "fn active(c: AtomicI32) -> bool { let other = AtomicI32::new(3); true }",
+                       "struct G { c: AtomicI32; ~G() { self.c.store(2); } } "
+                       "fn active(c: AtomicI32) -> bool { let g = G { c }; true }"):
+            with self.subTest(helper=helper):
+                self.reject("module ax; " + helper + " fn test(c: AtomicI32) pre(active(c)) {} fn main() {}", "E_TYPE")
+
+    def test_fixed_atomic_schedules_choose_runnable_tasks_instead_of_inspecting_function_names(self):
+        source = (ROOT / "examples/atomic.sal").read_text(encoding="utf-8")
+        first, second = "s.spawn(write(cell));", "s.spawn(read(cell, result));"
+        self.assertEqual((source.count(first), source.count(second)), (1, 1))
+        self.write(source.replace(first, "SWAP").replace(second, first).replace("SWAP", second))
+        for schedule, value in (("store-first", 0), ("load-first", 1)):
+            run = invoke("run", "--trace-result", "--schedule", schedule, self.source)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "", f"result i32:{value}\n"))
+
+    def test_i32_entry_return_is_separate_from_exit_status_and_effects(self):
+        for ret in ("-2147483648", "1", "2147483647"):
+            self.write("module result; fn main() -> i32 { io::println(\"body\"); return " + ret + "; }")
+            plain = invoke("run", self.source)
+            self.assertEqual((plain.returncode, plain.stdout, plain.stderr), (0, "body\n", ""))
+            traced = invoke("run", "--trace-result", self.source)
+            self.assertEqual((traced.returncode, traced.stdout, traced.stderr), (0, "body\n", f"result i32:{ret}\n"))
+        self.write("module unit; fn main() {}")
+        self.assertEqual(invoke("run", "--trace-result", self.source).stderr, "result unit\n")
+        self.write("module result; async fn main() -> i32 { io::println(\"before\"); assert(false); 5 }")
+        failed = invoke("run", "--trace-result", self.source)
+        self.assertEqual((failed.returncode, failed.stdout), (1, "before\n"))
+        self.assertIn("[E_RUNTIME]", failed.stderr)
+        self.assertNotIn("result i32:", failed.stderr)
+        self.reject("module result; fn main() -> bool { true }", "E_TYPE")
+
+    def test_ordered_atomic_operations_before_and_after_a_channel_wait(self):
+        self.valid('''module across;
+async fn writer(a: AtomicI32, b: AtomicI32, sent: Channel<i32>, ack: Channel<i32>) {
+    a.store(3); sent.send(0).await; ack.recv().await; b.store(7);
+}
+async fn reader(a: AtomicI32, b: AtomicI32, sent: Channel<i32>, ack: Channel<i32>) {
+    sent.recv().await; io::println(a.load()); io::println(b.load()); ack.send(0).await;
+}
+async fn main() {
+    let a = AtomicI32::new(0); let b = AtomicI32::new(0);
+    let sent = channel::bounded(1); let ack = channel::bounded(1);
+    task::scope(async |s| { s.spawn(writer(a, b, sent, ack)); s.spawn(reader(a, b, sent, ack)); }).await;
+    io::println(b.load());
+}''', "3\n0\n7\n")
+
     def test_virtual_clock_starts_at_zero_and_never_moves_backwards(self):
         self.valid('''module clock;
 fn stamp() -> i32 { time::now() }
@@ -432,7 +522,8 @@ async fn main() {
     def test_unknown_runtime_options_are_usage_errors(self):
         self.write(program(""))
         for args in (("run", "--schedule", "unknown"), ("run", "--schedule"),
-                     ("run", "--trace-tasks", "--trace-tasks"), ("check", "--trace-tasks")):
+                     ("run", "--trace-tasks", "--trace-tasks"), ("run", "--trace-result", "--trace-result"),
+                     ("check", "--trace-tasks"), ("check", "--trace-result")):
             self.assertEqual(invoke(*args, self.source).returncode, 2)
 
     def test_double_panic_in_a_parked_task_stops_other_cleanup(self):

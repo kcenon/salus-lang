@@ -28,6 +28,13 @@ class PrototypeObservations(unittest.TestCase):
         check = self.run_salus("check")
         self.assertEqual((check.returncode, check.stdout, check.stderr), (0, "", ""))
 
+    def assert_registered_return(self, case, *options):
+        stdout = "".join(e.removeprefix("stdout:") + "\n" for e in case["effects"] if e.startswith("stdout:"))
+        audit = "".join(e + "\n" for e in case["effects"] if e.startswith("audit:"))
+        observed = self.run_salus("run", *options, "--trace-result")
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, stdout, audit + "result " + case["outcome"]["return"] + "\n"))
+
     def test_planned_source_programs(self):
         expected = {
             "argument-order": ["left", "right", "23"],
@@ -45,6 +52,7 @@ class PrototypeObservations(unittest.TestCase):
                 run = self.run_salus("run")
                 self.assertEqual((run.returncode, run.stdout, run.stderr),
                                  (0, "\n".join(lines) + "\n", ""))
+                self.assert_registered_return(case)
 
     def test_prototype_runtime_error_preserves_prior_effects_and_location(self):
         # This prototype-specific f64 probe is outside G2's integer panic corpus.
@@ -102,6 +110,8 @@ class PrototypeObservations(unittest.TestCase):
                 self.assertEqual((run.returncode, run.stdout, run.stderr), (int(panic), stdout, audit + diagnostic))
                 merged = self.run_salus("run", combine=True)
                 self.assertEqual((merged.returncode, merged.stdout), (int(panic), ordered + diagnostic))
+                if not panic:
+                    self.assert_registered_return(case)
 
     def test_registered_channel_schedules(self):
         cases = {case["id"]: case for case in json.loads(PLAN.read_bytes())["cases"]}
@@ -119,6 +129,7 @@ class PrototypeObservations(unittest.TestCase):
                 plain = self.run_salus("run", *opts)
                 self.assertEqual((plain.returncode, plain.stderr), (0, ""))
                 self.assertEqual(["stdout:" + s for s in plain.stdout.splitlines()], case["effects"])
+                self.assert_registered_return(case, *opts)
                 traced = self.run_salus("run", *opts, "--trace-tasks", combine=True)
                 self.assertEqual(traced.returncode, 0, traced.stdout)
                 events = traced.stdout.splitlines()
@@ -155,6 +166,7 @@ class PrototypeObservations(unittest.TestCase):
         opts = ("--schedule", case["schedule"])
         run = self.run_salus("run", *opts)
         self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "timeout\n", "audit:drop-child\n"))
+        self.assert_registered_return(case, *opts)
         merged = self.run_salus("run", *opts, combine=True)
         effects = [x if x.startswith("audit:") else "stdout:" + x for x in merged.stdout.splitlines()]
         self.assertEqual((merged.returncode, effects), (0, case["effects"]))
@@ -171,6 +183,30 @@ class PrototypeObservations(unittest.TestCase):
         self.assertEqual(indices, sorted(indices), lines)
         self.assertFalse(any(line.startswith("task=1 ") for line in lines[lines.index("clock tick=5")+1:]))
         self.assertNotIn("late", lines)
+
+    def test_registered_seqcst_orders_and_actual_return_value(self):
+        cases = {case["id"]: case for case in json.loads(PLAN.read_bytes())["cases"]}
+        self.source = ROOT / "examples/atomic.sal"
+        checked = self.run_salus("check")
+        self.assertEqual((checked.returncode, checked.stdout, checked.stderr), (0, "", ""))
+        for case_id in ("atomic-before", "atomic-after"):
+            with self.subTest(case=case_id):
+                case = cases[case_id]
+                opts = ("--schedule", case["schedule"])
+                self.assertEqual(case["effects"], [])
+                plain = self.run_salus("run", *opts)
+                self.assertEqual((plain.returncode, plain.stdout, plain.stderr), (0, "", ""))
+                self.assert_registered_return(case, *opts)
+                expected = "result " + case["outcome"]["return"]
+
+                traced = self.run_salus("run", *opts, "--trace-tasks", "--trace-result")
+                self.assertEqual((traced.returncode, traced.stdout), (0, ""))
+                lines = traced.stderr.splitlines()
+                operations = [line for line in lines if " seqcst-" in line]
+                self.assertEqual(sorted("task." + line.split()[1] for line in operations), sorted(case["points"]))
+                store, load = "task=1 seqcst-store", "task=2 seqcst-load"
+                self.assertEqual(operations, [store, load] if case_id == "atomic-before" else [load, store])
+                self.assertEqual(lines[-2:], ["task=0 finish", expected])
 
     def assert_registered_panics(self, probes):
         cases = {case["id"]: case for case in json.loads(PLAN.read_bytes())["cases"]}
@@ -193,21 +229,17 @@ class PrototypeObservations(unittest.TestCase):
 
     def test_registered_branch_edges_and_return_values(self):
         cases = {case["id"]: case for case in json.loads(PLAN.read_bytes())["cases"]}
-        # The probe prints the return value after the branch's own effects. main returns void.
-        self.check_source((ROOT / "examples/branches.sal").read_text(encoding="utf-8"))
-        run = self.run_salus("run")
-        self.assertEqual((run.returncode, run.stderr), (0, ""))
-        self.assertEqual(run.stdout, "then\nreturn=1\nelse\nreturn=-1\n")
-        observations = iter(run.stdout.splitlines())
-        for edge in ("true", "false"):
+        # Run the example's sign function once per registered input. Its own
+        # output remains the only program effect; the CLI observes the return.
+        source = (ROOT / "examples/branches.sal").read_text(encoding="utf-8")
+        functions, separator, _ = source.partition("\nfn main()")
+        self.assertTrue(separator)
+        for edge, argument in (("true", 1), ("false", 0)):
             with self.subTest(edge=edge):
                 case = cases["branch-" + edge]
                 self.assertEqual(case["points"], ["mir.branch." + edge])
-                self.assertEqual(["stdout:" + next(observations)], case["effects"])
-                result = next(observations)
-                self.assertTrue(result.startswith("return="))
-                self.assertEqual({"return": "i32:" + result.removeprefix("return=")}, case["outcome"])
-        self.assertEqual(list(observations), [])
+                self.check_source(functions + f"\nfn main() -> i32 {{ sign({argument}) }}\n")
+                self.assert_registered_return(case)
 
 
 if __name__ == "__main__":

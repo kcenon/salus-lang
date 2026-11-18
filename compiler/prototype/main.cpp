@@ -2,7 +2,7 @@
 //
 //   salus check FILE   parse and verify FILE; silent on success
 //   salus check --stdin NAME   verify standard input, using NAME in diagnostics
-//   salus run [--schedule ORDER] [--trace-tasks] FILE
+//   salus run [--schedule ORDER] [--trace-tasks] [--trace-result] FILE
 //
 // Exit status:
 //   0  success (including -h / --help)
@@ -29,15 +29,17 @@ constexpr int exit_usage = 2;
 constexpr std::string_view usage_text =
     "usage: salus check FILE\n"
     "       salus check --stdin NAME\n"
-    "       salus run [--schedule ORDER] [--trace-tasks] FILE\n"
+    "       salus run [--schedule ORDER] [--trace-tasks] [--trace-result] FILE\n"
     "       salus -h | --help\n"
     "\n"
     "  check  parse and verify FILE without running it\n"
     "         --stdin NAME reads the source from standard input and labels diagnostics with NAME\n"
     "  run    verify FILE, then execute its main function\n"
-    "         --schedule receiver-first (default), sender-first, or deadline-first\n"
+    "         --schedule receiver-first (default), sender-first, deadline-first, store-first or load-first\n"
     "         deadline-first keeps the parent running at spawn and expires deadlines on ties\n"
-    "         --trace-tasks writes scheduler events to standard error\n";
+    "         store-first queues children in order, load-first queues the newest child first\n"
+    "         --trace-tasks writes scheduler events to standard error\n"
+    "         --trace-result writes the successful return value of main to standard error\n";
 
 int usage_error(std::string_view problem) {
     std::cerr << "salus: " << problem << '\n' << usage_text;
@@ -131,11 +133,15 @@ int main(int argc, char** argv) {
             const std::string_view arg = argv[i];
             if (arg == "--trace-tasks" && !options.task_trace) {
                 options.task_trace = &std::cerr;
+            } else if (arg == "--trace-result" && !options.result_trace) {
+                options.result_trace = &std::cerr;
             } else if (arg == "--schedule" && !schedule_set && i + 1 < argc - 1) {
                 const std::string_view order = argv[++i];
-                if (order != "receiver-first" && order != "sender-first" && order != "deadline-first")
-                    return usage_error("--schedule expects receiver-first, sender-first or deadline-first");
+                if (order != "receiver-first" && order != "sender-first" && order != "deadline-first" &&
+                    order != "store-first" && order != "load-first")
+                    return usage_error("unknown scheduling order '" + std::string(order) + "'");
                 options.child_first = order == "sender-first";
+                options.newest_first = order == "load-first";
                 schedule_set = true;
             } else {
                 return usage_error("unknown, incomplete or repeated run option '" + std::string(arg) + "'");
