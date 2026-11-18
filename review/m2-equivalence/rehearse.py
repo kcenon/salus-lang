@@ -61,7 +61,11 @@ def parse_ack(frame, request):
     return ack
 
 
-async def exchange(command, directory, messages, tcp=False):
+TCP_FAILURE = {3: "fhir_unavailable", 4: "not_quiescent", 5: "journal_in_use",
+               6: "journal_mismatch", 7: "journal_invalid", 8: "fhir_state_mismatch"}
+
+
+async def exchange(command, directory, messages, tcp=False, crash=False):
     try:
         proc = await asyncio.create_subprocess_exec(
             *map(str, command), cwd=directory, stdin=asyncio.subprocess.PIPE,
@@ -76,8 +80,8 @@ async def exchange(command, directory, messages, tcp=False):
         if tcp:
             ready = await proc.stdout.readline()
             if not re.fullmatch(rb"READY [0-9]{1,5}\n", ready):
-                if not ready and await proc.wait() == 3:
-                    raise compare.Incomparable("fhir_unavailable")
+                if not ready:
+                    raise compare.Incomparable(TCP_FAILURE.get(await proc.wait(), "processor_failed"))
                 raise compare.Incomparable("processor_failed")
             reader, tcp_writer = await asyncio.open_connection("127.0.0.1", int(ready.split()[1]), limit=1 << 20)
             writer = tcp_writer
@@ -86,6 +90,18 @@ async def exchange(command, directory, messages, tcp=False):
             await writer.drain()
             frame = await reader.readuntil(END)
             acks.append(parse_ack(frame, message))
+        if crash:
+            # Leave the TCP connection and control pipe open until SIGKILL.
+            # This process cannot publish observations or run shutdown hooks.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                raise compare.Incomparable("processor_failed") from None
+            await proc.communicate()
+            if proc.returncode != -signal.SIGKILL:
+                raise compare.Incomparable("processor_failed")
+            finished = True
+            return acks
         writer.write_eof()
         if await reader.read(1):
             raise compare.Incomparable("extra_ack")
@@ -94,12 +110,8 @@ async def exchange(command, directory, messages, tcp=False):
             if await proc.stdout.read(1):
                 raise compare.Incomparable("processor_failed")
         status = await proc.wait()
-        if tcp and status == 3:
-            raise compare.Incomparable("fhir_unavailable")
-        if tcp and status == 4:
-            raise compare.Incomparable("not_quiescent")
         if status:
-            raise compare.Incomparable("processor_failed")
+            raise compare.Incomparable(TCP_FAILURE.get(status, "processor_failed") if tcp else "processor_failed")
         finished = True
         return acks
     except asyncio.IncompleteReadError as exc:
@@ -167,7 +179,20 @@ def processor_command(engine, args, work, sinks):
     else:
         worker = salus_worker(engine, args.salus.absolute(), work)
     if args.fhir_base is not None:
-        return [sys.executable, "-IB", HERE / "tcp_transport.py", sinks, args.fhir_base, str(args.timeout), *worker]
+        from tcp_transport import worker_identity
+        journal = work / "receiver.sqlite3"
+        if args.state_dir is not None:
+            state_dir = args.state_dir.absolute()
+            directory = state_dir / args.case
+            try:
+                state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                directory.mkdir(mode=0o700, exist_ok=True)
+            except OSError:
+                raise compare.Incomparable("journal_invalid") from None
+            journal = directory / (engine + ".sqlite3")
+        scope = worker_identity([engine, HERE / "examples" / CASES[args.case]])
+        return [sys.executable, "-IB", HERE / "tcp_transport.py", "--journal", journal, "--scope", scope,
+                sinks, args.fhir_base, str(args.timeout), *worker]
     return [sys.executable, "-IB", HERE / "salus_transport.py", sinks, *worker]
 
 
@@ -190,6 +215,14 @@ def salus_worker(engine, compiler, work):
     return [compiler, "run", "--engine", engine, source]
 
 
+async def exchange_scenario(command, sinks, messages, args):
+    if args.restart_after is None:
+        return await exchange(command, sinks, messages, args.fhir_base is not None)
+    split = args.restart_after
+    first = await exchange(command, sinks, messages[:split], tcp=True, crash=True)
+    return first + await exchange(command, sinks, messages[split:], tcp=True)
+
+
 def observe(engine, args, root, expected, expected_path):
     work = root / engine
     sinks = work / "observations"
@@ -197,7 +230,7 @@ def observe(engine, args, root, expected, expected_path):
     command = processor_command(engine, args, work, sinks)
     messages = expected["inputs"]
     try:
-        acks = asyncio.run(asyncio.wait_for(exchange(command, sinks, messages, args.fhir_base is not None), args.timeout))
+        acks = asyncio.run(asyncio.wait_for(exchange_scenario(command, sinks, messages, args), args.timeout))
     except asyncio.TimeoutError:
         raise compare.Incomparable("processor_timeout") from None
     if not all((sinks / name).is_file() for name in ("patients.json", "audit.json")):
@@ -241,6 +274,8 @@ def rehearse(args):
     compare.analyze(expected)
     if expected["scenario"] != args.case:
         raise compare.Incomparable("scenario_mismatch")
+    if args.restart_after is not None and not 1 <= args.restart_after <= len(expected["inputs"]):
+        raise compare.Incomparable("invalid_restart")
     engines = ENGINES if args.engine == "all" else (args.engine,)
     with tempfile.TemporaryDirectory(dir=args.output.parent if args.output else None) as scratch:
         root = Path(scratch).resolve()
@@ -280,11 +315,17 @@ def main():
     parser.add_argument("--processor", type=Path, help="use this Rust executable (TCP mode invokes it with --worker)")
     parser.add_argument("--fhir-base", metavar="LOOPBACK_URL",
                         help="use a TCP MLLP listener and a dedicated local FHIR R4 test server")
+    parser.add_argument("--state-dir", type=Path,
+                        help="keep separate SQLite journals for each TCP scenario and engine across invocations")
+    parser.add_argument("--restart-after", type=int, metavar="N",
+                        help="kill the TCP receiver after the Nth ACK, then resume its journal in a fresh process")
     parser.add_argument("--output", type=Path, help="new capture file, or a new directory of four captures with --engine all")
     parser.add_argument("--timeout", type=float, default=10, help="maximum seconds for the complete scenario, including EOF")
     args = parser.parse_args()
     if args.processor and args.engine not in ("rust", "all"):
         parser.error("--processor selects the Rust/reference executable for --engine rust or all")
+    if (args.state_dir is not None or args.restart_after is not None) and args.fhir_base is None:
+        parser.error("--state-dir and --restart-after use TCP and require --fhir-base")
     if not (math.isfinite(args.timeout) and args.timeout > 0):
         parser.error("--timeout must be a finite positive number")
     try:

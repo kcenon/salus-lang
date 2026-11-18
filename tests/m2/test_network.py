@@ -48,8 +48,11 @@ class Fixture:
                 self.send_response(status)
                 self.send_header("Content-Type", "application/fhir+json")
                 self.send_header("Content-Length", str(len(raw)))
-                self.end_headers()
-                self.wfile.write(raw)
+                try:
+                    self.end_headers()
+                    self.wfile.write(raw)
+                except ConnectionError:
+                    pass  # an abrupt receiver stop may close a waiting HTTP connection
 
             def do_GET(self):
                 url = urlsplit(self.path)
@@ -68,6 +71,11 @@ class Fixture:
                                          "url": store.next_override or store.base + "?_offset=" + str(offset + 1)}]
                     return self.reply(200, page)
                 rid = url.path.removeprefix("/fhir/Patient/")
+                if store.action == "before_lookup":
+                    store.action = None
+                    store.entered.set()
+                    if not store.release.wait(10):
+                        return self.reply(503, None)
                 if rid not in store.rows:
                     return self.reply(404, {"resourceType": "OperationOutcome"})
                 obj = copy.deepcopy(store.rows[rid])
@@ -103,6 +111,10 @@ class Fixture:
                 meta.update(versionId=str(version), lastUpdated="2026-11-19T10:00:00+09:00")
                 store.rows[rid] = resource
                 store.puts.append(rid)
+                if action == "after_store":
+                    store.entered.set()
+                    if not store.release.wait(10):
+                        return self.reply(503, None)
                 if action == "lost_response":
                     self.connection.shutdown(socket.SHUT_RDWR)
                     return

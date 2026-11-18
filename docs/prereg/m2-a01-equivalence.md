@@ -69,7 +69,7 @@ Salus는 세그먼트와 필드를 해석하고, 송신처·원본 ID로 재전�
 
 `--fhir-base`를 지정하면 수집기가 루프백에 MLLP 수신기를 열고 실제 TCP 연결로 같은 합성 메시지를 보낸다. 수신기는 서버의 `CapabilityStatement.fhirVersion`을 확인하고 R4의 Patient 조회, 검색, 클라이언트가 정한 ID로 생성·갱신하는 `PUT`을 사용한다. 서버에는 시험 리소스가 남는다. 다른 작성자가 동시에 접근하지 않는 합성 데이터 전용 서버를 사용한다. 주소는 `http://127.0.0.1` 또는 `http://[::1]`로 시작한다. [FHIR R4 REST API](https://hl7.org/fhir/R4/http.html)
 
-다음 명령은 Docker와 curl로 전용 HAPI FHIR 서버를 시작하고 종료한다. 두 관측 디렉터리는 종료 후에도 남는다. 이미 전용 서버가 실행 중이라면 그 서버의 기본 URL을 `--fhir-base`에 지정해 두 Python 명령을 실행할 수 있다. [HAPI FHIR JPA Starter](https://github.com/hapifhir/hapi-fhir-jpaserver-starter)
+다음 명령은 Docker와 curl로 전용 HAPI FHIR 서버를 시작한다. 같은 터미널에서 재시작 실습과 서버 종료까지 이어서 실행할 수 있다. 관측 디렉터리는 서버를 종료한 뒤에도 남는다. 이미 전용 서버가 실행 중이라면 그 서버의 기본 URL을 `--fhir-base`에 지정해 두 Python 명령을 실행할 수 있다. [HAPI FHIR JPA Starter](https://github.com/hapifhir/hapi-fhir-jpaserver-starter)
 
 ```sh
 make -C compiler/prototype
@@ -83,14 +83,46 @@ python3 -IB review/m2-equivalence/rehearse.py --engine all --fhir-base "$m2_base
   --timeout 30 --case training-admission --output "$m2_dir/admission"
 python3 -IB review/m2-equivalence/rehearse.py --engine all --fhir-base "$m2_base" \
   --timeout 30 --case retry-and-rejection --output "$m2_dir/retries"
+```
+
+수신기는 원문·예정 ACK·Patient·감사를 SQLite에 먼저 기록한다. FHIR 저장 성공을 확인하면 재전송 영수증과 감사 기록을 한 트랜잭션에서 확정하고 `AA`를 보낸다. ACK가 유실되면 같은 원문에 저장해 둔 ACK를 다시 보낸다. FHIR 요청이 실패하면 상관 ID를 보존한 `AR`를 보낸다. 응답이 유실된 PUT은 환자 ID를 보관해 두고 재전송 때 같은 ID를 조회한다. 서버에 같은 내용이 있으면 기존 버전을 사용한다. PUT 결과가 미확정인 채 입력이 닫히면 종료 코드 2와 `not_quiescent`를 반환한다. 서버 조회나 버전 확인 실패는 `fhir_unavailable`이다.
+
+수집기는 각 실행 전후의 Patient ID를 검색하고 모든 결과 페이지를 따라간다. 새 ID와 해당 저널에서 이전에 확정한 ID마다 `GET Patient/{id}`로 전체 리소스를 읽는다. 서버의 버전과 갱신 시각도 관측에 들어간다. 검색에는 `Cache-Control: no-cache`를 보내 방금 저장된 Patient가 검색 캐시에 가려지는 일을 막는다. 감사는 수신기가 전달한 순서대로 대조한다. TCP 모드에서 `--processor PATH`를 쓰려면 실행 파일이 `PATH --worker`로 한 건의 원문과 일련번호를 읽고 해당 건의 ACK와 저장 요청을 출력해야 한다. [HAPI 검색 캐시](https://hapifhir.io/hapi-fhir/docs/server_jpa/configuration.html) · [기준 처리기](../../review/m2-equivalence/processor.rs)
+
+`python3 -IB tests/m2/test_network.py`는 Docker 없이 로컬 시험 서버로 저장 지연, TCP 연결 중단, HTTP 503, 저장 직후 응답 유실과 재전송을 재현한다. 기본 TCP 리허설은 임시 저널을 사용한다. 수신기 복구 시험은 아래 절차로 재현할 수 있으며 독립 작성자의 M2 구현 비교는 후속 검증 범위다. [TCP 수신기](../../review/m2-equivalence/tcp_transport.py) · [장애 회귀 시험](../../tests/m2/test_network.py)
+
+## 수신기 재시작과 재전송
+
+위에서 시작한 합성 데이터 전용 HAPI 서버에 재전송·거부 시나리오를 두 번 실행한다. `--restart-after 1`은 첫 ACK를 받은 직후 TCP 연결을 열어 둔 상태로 수신기에 `SIGKILL`을 보내고, 새 프로세스에서 두 번째 메시지부터 이어 간다. 지정할 수 있는 번호는 1부터 시나리오 메시지 수까지다. 마지막 ACK 뒤에서 종료하면 새 수신기가 입력 없이 최종 상태를 수집한다.
+
+```sh
+m2_state="$m2_dir/state"
+python3 -IB review/m2-equivalence/rehearse.py --engine all --fhir-base "$m2_base" \
+  --state-dir "$m2_state" --restart-after 1 --timeout 40 --output "$m2_dir/first-run"
+python3 -IB review/m2-equivalence/rehearse.py --engine all --fhir-base "$m2_base" \
+  --state-dir "$m2_state" --restart-after 8 --timeout 40 --output "$m2_dir/replayed"
+python3 -IB review/m2-equivalence/compare.py "$m2_dir/first-run/rust.json" "$m2_dir/replayed/rust.json"
+```
+
+두 번째 실행은 같은 원문 8건을 처음부터 보낸다. 앞서 수락한 네 요청의 ACK(중복 재전송 포함), Patient 3건과 등록 감사 3건은 두 관측에서 각각 일치한다. 각 실행기는 `$m2_state/<시나리오>/<실행기>.sqlite3`를 사용한다. `--state-dir`를 생략하면 한 명령 안에서만 저널이 유지된다. 저널은 원문과 ACK를 그대로 보관하므로 합성 입력으로 재현한다. 새 상태 디렉터리는 별도 실험을 시작한다. 이미 예약한 송신처·제어 ID로 다른 원문이 들어오면 그 TCP 연결을 닫고 원래 요청을 유지한다.
+
+수신기는 시작할 때 FHIR 서버를 확인하고 저장해 둔 미완료 요청을 순서대로 처리한 뒤 TCP 연결을 받는다. 첫 PUT 직전에 시도한 리소스 ID를 디스크에 기록한다. 재시작 때 그 ID의 Patient가 요청 내용과 일치하면 기존 버전을 사용한다. 영수증·감사·Patient 소유 기록·미완료 요청 제거는 한 SQLite 트랜잭션에서 확정한다. FHIR 장애가 계속되면 미완료 요청이 다음 재시작까지 남는다. [저널 구현](../../review/m2-equivalence/a01_journal.py) · [SQLite의 원자적 커밋](https://www.sqlite.org/atomiccommit.html)
+
+| 강제 종료 지점 | 재시작 후 확인하는 결과 |
+|---|---|
+| 요청 기록 후 첫 FHIR 조회 도중 | 송신자가 재전송하기 전에 원래 ID로 Patient를 한 번 저장한다. |
+| FHIR 저장 후 HTTP 응답 전 | 서버를 다시 읽고 기존 버전으로 영수증과 감사를 확정한다. |
+| 영수증과 감사의 SQLite COMMIT 실행 직전 | 원자적으로 미완료 상태를 복구하고 감사 한 건을 확정한다. |
+| 로컬 COMMIT 후 TCP ACK 전 | 같은 원문에 이미 확정한 ACK를 바이트 단위로 재전송한다. |
+
+`python3 -IB tests/m2/test_restart.py`는 로컬 시험 서버로 이 네 지점을 재현한다. 같은 검사에서 실제 HAPI의 `Patient/{id}/_history`까지 읽으려면 아래 명령을 사용한다. 공개 종료 코드 2에서 `journal_in_use`는 같은 저널을 사용하는 수신기가 실행 중임을, `journal_mismatch`는 서버 주소나 실행기 등 저널에 연결된 조건이 달라졌음을 뜻한다. `journal_invalid`는 저널을 읽거나 확정할 수 없는 경우이고 `fhir_state_mismatch`는 이전에 관측한 Patient가 서버에서 사라진 경우다. [재시작 회귀 시험](../../tests/m2/test_restart.py)
+
+```sh
+python3 -IB tests/m2/test_restart.py --fhir-base "$m2_base"
 docker stop "$m2_hapi"
 ```
 
-수신기는 저장 성공을 확인한 뒤 처리기의 재전송 영수증과 감사를 반영하고 `AA`를 보낸다. ACK가 유실되면 같은 원문에 저장해 둔 ACK를 다시 보낸다. FHIR 요청이 실패하면 상관 ID를 보존한 `AR`를 보낸다. 응답이 유실된 PUT은 환자 ID를 보관해 두고 재전송 때 같은 ID를 조회한다. 서버에 같은 내용이 있으면 기존 버전을 사용한다. PUT 결과가 미확정인 채 입력이 닫히면 종료 코드 2와 `not_quiescent`를 반환한다. 서버 조회나 버전 확인 실패는 `fhir_unavailable`이다.
-
-수집기는 각 실행 전후의 Patient ID를 검색하고, 모든 결과 페이지를 따라가며, 새 ID마다 `GET Patient/{id}`로 전체 리소스를 읽는다. 서버의 버전과 갱신 시각도 관측에 들어간다. 검색에는 `Cache-Control: no-cache`를 보내 방금 저장된 Patient가 검색 캐시에 가려지는 일을 막는다. 감사는 수신기가 전달한 순서대로 대조한다. TCP 모드에서 `--processor PATH`를 쓰려면 실행 파일이 `PATH --worker`로 한 건의 원문과 일련번호를 읽고 해당 건의 ACK와 저장 요청을 출력해야 한다. [HAPI 검색 캐시](https://hapifhir.io/hapi-fhir/docs/server_jpa/configuration.html) · [기준 처리기](../../review/m2-equivalence/processor.rs)
-
-`python3 -IB tests/m2/test_network.py`는 Docker 없이 로컬 시험 서버로 저장 지연, TCP 연결 중단, HTTP 503, 저장 직후 응답 유실과 재전송을 재현한다. 영수증과 감사는 수신기 메모리에 유지된다. 수신기 재시작 뒤 복구와 독립 작성자의 M2 구현 비교는 후속 검증 범위다. [TCP 수신기](../../review/m2-equivalence/tcp_transport.py) · [장애 회귀 시험](../../tests/m2/test_network.py)
+시험은 같은 FHIR 데이터베이스와 로컬 저널을 유지한 상태에서 수신기 프로세스를 재시작한다. 호스트 전원 차단, 디스크 손실 및 FHIR 데이터베이스 자체의 재해 복구는 별도 검증 대상이다.
 
 ## 관측 파일
 
@@ -141,3 +173,11 @@ HAPI FHIR JPA Starter 8.12.0(이미지 `v8.12.0-2`, FHIR 4.0.1)을 전용 로컬
 Rust와 네이티브 Salus 앞에서는 로컬 HTTP 중계기로 503, HAPI 저장 직후 HTTP 응답 유실, HAPI 응답을 지연하는 동안의 TCP 송신자 연결 종료를 각각 재현했다. 재전송 후 여섯 경우 모두 HAPI의 `Patient/{id}/_history`에 버전 1개, 수신기에 등록 감사 1건이 있었다. 별도 회귀 시험에서 최종 GET의 `active`만 바꾸면 네 실행끼리는 일치해도 고정 기대값 대조 네 개가 모두 `patients` 차이를 보고한다. [재현 절차](#tcp와-fhir-r4로-재현하기)
 
 Claude Opus(`claude-opus-5-5`)에 Rust 처리기의 단건 실행과 FHIR HTTP 클라이언트 초안을 각각 맡겼다. 두 호출은 각각 1분 55초와 1분 45초가 걸렸다. 실측 입력은 69,155토큰(일반 12, 캐시 쓰기 42,090, 캐시 읽기 27,053), 출력은 24,289토큰이다. 이 수치는 두 단위 작업의 호출 기록에 한정된다.
+
+## 2026-11-19 수신기 재시작 검증
+
+macOS arm64와 Ubuntu 24.04 x86-64(Rosetta)에서 HAPI FHIR 8.12.0(R4 4.0.1)을 사용했다. Rust와 Salus AST·MIR·네이티브마다 첫 FHIR 조회 도중, FHIR 저장 후 응답 전, SQLite COMMIT 실행 직전, 로컬 COMMIT 후 ACK 전의 네 지점에서 수신기 프로세스를 강제 종료했다. 운영체제당 16번의 종료에서 재시작 뒤 송신자의 추가 입력 없이 Patient와 감사를 확인했다. 같은 원문을 다시 보내면 예정된 ACK가 바이트 단위로 일치했고 HAPI의 Patient 버전 이력과 감사 기록은 각각 한 건이었다. [강제 종료 시험과 실행 명령](#수신기-재시작과-재전송)
+
+공개 명령으로 단일 입원과 재전송·거부 시나리오를 각각 같은 저널로 두 번 실행해 운영체제 간 관측 파일 16쌍을 대조했다. 두 번째 실행에서 수락 영수증과 감사가 재사용됐고 Patient 버전도 유지됐다. 별도 시험에서는 감사 쓰기를 실패시켜 영수증까지 롤백되는지, 응답이 유실된 뒤 다른 내용의 Patient를 발견하면 덮어쓰기를 막는지, 기존 영수증을 가리키는 Patient가 사라지면 TCP 수신을 시작하기 전에 감지하는지를 확인했다. [재시작 회귀 시험](../../tests/m2/test_restart.py)
+
+Claude Opus(`claude-opus-5-5`)에 SQLite 저널과 프로세스 강제 종료 시험의 초안을 각각 맡겼다. 두 호출은 2분 39초와 4분 2초가 걸렸다. 해당 호출의 실측 입력은 116,673토큰(일반 14, 캐시 쓰기 58,561, 캐시 읽기 58,098), 출력은 41,586토큰이다.

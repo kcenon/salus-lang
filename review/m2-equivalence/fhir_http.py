@@ -30,6 +30,10 @@ class UnconfirmedWrite(FhirError):
     """A PUT was sent but the client could not confirm its completion."""
 
 
+class PreexistingPatient(FhirError):
+    """The read found an existing Patient before this receiver tried to create it."""
+
+
 def _parse_json(raw, limit):
     if not isinstance(raw, (bytes, bytearray)) or len(raw) > limit:
         raise FhirError("invalid_json")
@@ -114,8 +118,7 @@ class Patients:
         self._port = port
         self._path = path.rstrip("/")
         self._timeout = timeout
-        self._attempted = set()
-        self._owned = set()
+        self._ownership = {}
 
     def _request(self, method, target, body=None, headers=None):
         all_headers = {"Accept": FHIR_JSON, "Connection": "close"}
@@ -228,8 +231,15 @@ class Patients:
             return
         if len(resources) != 1:
             raise FhirError("multiple_patients")
-        # Validate everything before any network traffic.
         ((patient_id, raw),) = resources.items()
+        self.put_patient(patient_id, raw, self._ownership.get(patient_id, "new"), self._mark_attempt)
+        self._ownership[patient_id] = "owned"
+
+    def _mark_attempt(self, patient_id):
+        self._ownership.setdefault(patient_id, "attempted")
+
+    def put_patient(self, patient_id, raw, ownership, mark_attempt):
+        """Confirm one synchronous Patient write. Persist the claim before the first outbound PUT."""
         if not compare.is_fhir_id(patient_id):
             raise FhirError("invalid_id")
         desired = _strip_server_meta(
@@ -243,12 +253,11 @@ class Patients:
         headers = {"Content-Type": FHIR_JSON + "; charset=utf-8", "Prefer": "return=representation"}
         existing = self.read(patient_id)
         if existing is not None:
-            if patient_id not in self._attempted:
-                raise FhirError("preexisting_id")
+            if ownership == "new":
+                raise PreexistingPatient("preexisting_id")
             if compare.canon(_strip_server_meta(existing)) == compare.canon(desired):
-                self._owned.add(patient_id)
                 return
-            if patient_id not in self._owned:
+            if ownership != "owned":
                 raise FhirError("unconfirmed_id")
             version = existing.get("meta", {}).get("versionId")
             if version is None:
@@ -258,7 +267,7 @@ class Patients:
             headers["If-None-Match"] = "*"
 
         # Record the attempt before sending: a lost response may still have written.
-        self._attempted.add(patient_id)
+        mark_attempt(patient_id)
         try:
             status, ctype, data = self._request("PUT", target, body=body, headers=headers)
             if status not in (200, 201):
@@ -271,4 +280,3 @@ class Patients:
                 raise FhirError("write_content")
         except FhirError as exc:
             raise UnconfirmedWrite(str(exc)) from None
-        self._owned.add(patient_id)

@@ -66,6 +66,9 @@ class Stores:
         self.patients = {}
         self.audit = []
 
+    def lookup(self, key):
+        return self.values.get(key, b"")
+
     def dispatch(self, command, request, ordinal):
         writes, patients, audit = {}, {}, []
         ack = None
@@ -81,7 +84,7 @@ class Stores:
                     if op == b"GET":
                         if not data or b"\t" in data:
                             raise ValueError("invalid store key")
-                        value = writes.get(data, self.values.get(data, b""))
+                        value = writes[data] if data in writes else self.lookup(data)
                         proc.stdin.write(value + b"\n")
                         proc.stdin.flush()
                     elif op == b"PUT":

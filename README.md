@@ -136,7 +136,7 @@ python3 tests/prototype/test_comparison.py
 
 진단 비교 파일럿에서는 두 언어로 결함을 고치는 과제를 실행하고, 수정 시간과 결과를 로컬에 기록할 수 있다. 리허설을 재현하려면 저장소 루트에서 `python3 tests/prototype/test_pilot.py`를 실행한다. [진행 절차](docs/prereg/prototype-diagnostics-pilot.md) · [참가자용 안내](review/prototype-pilot/participant.md)
 
-M2의 A01 리허설은 `make -C compiler/prototype` 후 `python3 -IB review/m2-equivalence/rehearse.py --engine all`로 실행한다. 같은 합성 메시지 8건을 Rust와 Salus의 AST·MIR·네이티브 처리기에 보내고, 실제 ACK·최종 FHIR Patient·감사 기록을 기대값과 대조한다. 로컬 FHIR R4 서버 주소를 `--fhir-base`로 지정하면 실제 TCP로 메시지를 보내고 서버에서 Patient를 다시 읽는다. [실행 방법과 종료 코드](docs/prereg/m2-a01-equivalence.md#rust와-salus의-실행-비교) · [HAPI FHIR로 재현하기](docs/prereg/m2-a01-equivalence.md#tcp와-fhir-r4로-재현하기)
+M2의 A01 리허설은 `make -C compiler/prototype` 후 `python3 -IB review/m2-equivalence/rehearse.py --engine all`로 실행한다. 같은 합성 메시지 8건을 Rust와 Salus의 AST·MIR·네이티브 처리기에 보내고, 실제 ACK·최종 FHIR Patient·감사 기록을 기대값과 대조한다. 로컬 FHIR R4 서버 주소를 `--fhir-base`로 지정하면 실제 TCP로 메시지를 보내고 서버에서 Patient를 다시 읽는다. [실행 방법과 종료 코드](docs/prereg/m2-a01-equivalence.md#rust와-salus의-실행-비교) · [HAPI FHIR로 재현하기](docs/prereg/m2-a01-equivalence.md#tcp와-fhir-r4로-재현하기) · [수신기 재시작과 재전송](docs/prereg/m2-a01-equivalence.md#수신기-재시작과-재전송)
 
 G2 계획의 관측 지점별 사례 수는 `python3 -B review/g2-coverage/audit.py plan review/g2-coverage/plan.json`으로 확인한다. 시제품은 함수 호출·분기, 정수·계약·배열 경계 오류, 자원 해제와 동시성 사례를 실행한다. 채널 수신과 원자적 읽기는 같은 소스에서 스케줄만 바꿔 비교할 수 있다. [채널 실행과 추적](docs/usage.md#채널의-수신-순서-확인하기) · [가상 시계와 타임아웃](docs/usage.md#가상-시계로-타임아웃-재현하기) · [원자 연산과 반환값](docs/usage.md#원자적-읽기의-반환값-확인하기) · [G2 실행 기록](docs/prereg/g2-coverage.md)
 
