@@ -117,6 +117,14 @@ struct RunOptions {
     std::ostream* result_trace = nullptr; // Optional successful entry-point result.
 };
 
+inline bool select_schedule(std::string_view order, RunOptions& options) {
+    if (order != "receiver-first" && order != "sender-first" && order != "deadline-first" &&
+        order != "store-first" && order != "load-first") return false;
+    options.child_first = order == "sender-first";
+    options.newest_first = order == "load-first";
+    return true;
+}
+
 Program parse(std::string_view source);
 void check(const Program& program);
 void execute(const Program& program, std::ostream& out); // Check all functions before running main.

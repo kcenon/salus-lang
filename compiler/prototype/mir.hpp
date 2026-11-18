@@ -16,7 +16,7 @@ using Index = std::size_t;
 inline constexpr Index none = std::numeric_limits<Index>::max();
 
 struct Type {
-    enum Kind { Unit, I32, F64, Bool, Text, Phi, PatientId, Array, Struct };
+    enum Kind { Unit, I32, F64, Bool, Text, Phi, PatientId, Array, Struct, Channel, TaskScope };
     Kind kind;
     Index shape; // Array or nominal struct layout index, none for a scalar.
     constexpr Type(Kind k = Unit, Index s = none) : kind(k), shape(s) {}
@@ -36,6 +36,7 @@ struct StructShape {
 enum class Op {
     Integer, Float, Boolean, String, Copy, Bind, Unary, Binary, ToFloat,
     Scale, Protect, MakeArray, RepeatArray, IndexArray, MakeStruct, Field, TakeField, Drop,
+    ChannelNew, Send, Receive, ScopeOpen, ScopeJoin, Spawn,
     Call, Print, Audit, Guard, Branch, Jump, Return
 };
 
@@ -44,6 +45,8 @@ enum class Op {
 // Copy and Bind transfer move-only values and clear the source. MakeStruct
 // receives fields in declaration order after their expressions have run.
 // Field and IndexArray borrow owned children, TakeField removes a field.
+// Spawn's first argument is the scope, followed by the target function's captured arguments.
+// ScopeJoin waits for the group and closes the scope. Send, ScopeJoin and Spawn have no result.
 // Drop lists the owning slots to clear and destroy, in execution order.
 struct Instruction {
     Op op;
@@ -71,6 +74,7 @@ struct Function {
 struct Module {
     std::vector<Function> functions;
     Index entry = none;
+    bool tasks = false; // Route the entry point through the cooperative scheduler.
     std::vector<ArrayShape> arrays;
     std::vector<StructShape> structures;
 
@@ -82,10 +86,10 @@ struct Module {
 
 Module lower(const salus::Program& program); // Runs the common whole-program checker first.
 void run(const Module& module, std::ostream& out, std::ostream& audit,
-         std::ostream* hits, std::ostream* result);
+         std::ostream* hits, const RunOptions& options);
 void emit_llvm(const Module& module, const std::string& source, std::ostream& ir,
-               bool hits, bool result);
+               bool hits, const RunOptions& options);
 void build_native(const Module& module, const std::string& source, const std::string& output,
-                  const std::string& driver, bool hits, bool result);
+                  const std::string& driver, bool hits, const RunOptions& options);
 
 } // namespace salus::mir

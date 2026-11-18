@@ -36,6 +36,8 @@ public:
         case Kind::Phi: return Type::Phi;
         case Kind::PatientId: return Type::PatientId;
         case Kind::Number: return Type::F64;
+        case Kind::Channel: module_.tasks = true; return Type::Channel;
+        case Kind::TaskScope: return Type::TaskScope;
         case Kind::Array: {
             const Type element = lower(*type.element, pos);
             const auto [it, added] = shapes_.try_emplace({element, type.length}, module_.arrays.size());
@@ -263,6 +265,15 @@ private:
             return statements(e.body, local, type, e.pos);
         }
         case K::If: return branch(e, scope, type);
+        case K::Await: return expression(e.args.front(), scope);
+        case K::Scope: {
+            const Index group = slot(Type::TaskScope);
+            append(Op::ScopeOpen, e.pos, group);
+            Scope local{&scope, {{e.text, group}}};
+            expression(e.args.front(), local);
+            if (live_) append(Op::ScopeJoin, e.pos, none, {group});
+            return none;
+        }
         case K::Name: {
             const Index* local = scope.find(e.text);
             if (!local) throw std::logic_error("checked local missing during MIR lowering");
@@ -290,6 +301,17 @@ private:
         // Complete one operand before lowering the next, including any early
         // return nested inside an argument or a block expression.
         std::vector<Index> args;
+        if (meta.method == detail::Method::Spawn) {
+            args.push_back(expression(e.args.front(), scope, true));
+            const Expr& call = e.args.at(1);
+            for (const auto& arg : call.args) {
+                args.push_back(expression(arg, scope));
+                if (!live_) return none;
+            }
+            const Index at = append(Op::Spawn, e.pos, none, std::move(args));
+            fn_.code[at].target = ids_.at(analysis_.exprs.at(&call).callee);
+            return none;
+        }
         for (Index n = 0; n < e.args.size(); ++n) {
             const bool receiver = n == 0 && (e.kind == K::Field || e.kind == K::Index || e.kind == K::Method);
             args.push_back(expression(e.args[n], scope, receiver));
@@ -319,15 +341,22 @@ private:
                 op = Op::ToFloat; // Exact i32 -> f64, including attaching a unit.
             }
         } else if (e.kind == K::Method) {
-            if (meta.method == detail::Method::Clone) return args.front();
-            if (meta.method != detail::Method::Len) unsupported(e.pos, "this method");
-            op = Op::Integer; // Receiver and its effects have already been evaluated.
-            args.clear();
+            switch (meta.method) {
+            case detail::Method::Clone: return args.front();
+            case detail::Method::ChannelSend: op = Op::Send; break;
+            case detail::Method::ChannelRecv: op = Op::Receive; break;
+            case detail::Method::Len:
+                op = Op::Integer; // Receiver and its effects have already been evaluated.
+                args.clear();
+                break;
+            default: unsupported(e.pos, "this method");
+            }
         } else {
             switch (meta.builtin) {
             case B::Println: case B::LogInfo: op = Op::Print; break;
             case B::TraceAudit: op = Op::Audit; break;
             case B::Assert: op = Op::Guard; break;
+            case B::ChannelBounded: op = Op::ChannelNew; break;
             case B::PhiNew: op = Op::Protect; break;
             case B::None: op = Op::Call; break;
             default: unsupported(e.pos, "this built-in function");
@@ -376,7 +405,7 @@ Module lower(const salus::Program& program) {
     // through fields. Unused struct declarations need no generated code.
     for (Index n = 0; n < declarations.size(); ++n) {
         const auto& f = *declarations[n];
-        if (f.is_async) unsupported(f.pos, "async functions");
+        if (f.is_async) module.tasks = true;
         const auto& sig = analysis.signatures.at(&f);
         Function fn{f.name, f.pos, types.lower(sig.result, f.result.pos), f.params.size(), {}, {}, {}, none};
         for (Index i = 0; i < f.params.size(); ++i) {

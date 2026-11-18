@@ -7,7 +7,7 @@
 // Keep the portable checker, VM and LLVM emitter available on hosts that
 // don't provide the POSIX linker driver used by this prototype.
 namespace salus::mir {
-void build_native(const Module&, const std::string&, const std::string&, const std::string&, bool, bool) {
+void build_native(const Module&, const std::string&, const std::string&, const std::string&, bool, const RunOptions&) {
     throw std::runtime_error("use emit-llvm and link the .ll file with libsalus_rt.a using clang++ on Windows");
 }
 } // namespace salus::mir
@@ -66,7 +66,7 @@ public:
 void link(const fs::path& ll, const fs::path& archive, const fs::path& output) {
     const char* configured = std::getenv("SALUS_CLANGXX");
     std::vector<std::string> words{configured && *configured ? configured : "clang++",
-        "-O2", "-Wno-override-module", ll.string(), archive.string(), "-o", output.string()};
+        "-O2", "-pthread", "-Wno-override-module", ll.string(), archive.string(), "-o", output.string()};
     std::vector<char*> argv;
     for (std::string& word : words) argv.push_back(word.data());
     argv.push_back(nullptr);
@@ -83,7 +83,7 @@ void link(const fs::path& ll, const fs::path& archive, const fs::path& output) {
 } // namespace
 
 void build_native(const Module& module, const std::string& source, const std::string& output,
-                  const std::string& driver, bool hits, bool result) {
+                  const std::string& driver, bool hits, const RunOptions& options) {
     const fs::path dest = fs::absolute(output);
     const fs::path compiler = compiler_path(driver);
     const fs::path archive = compiler.parent_path() / "libsalus_rt.a";
@@ -97,7 +97,7 @@ void build_native(const Module& module, const std::string& source, const std::st
         std::ofstream ir;
         ir.exceptions(std::ios::badbit | std::ios::failbit);
         ir.open(ll);
-        emit_llvm(module, source, ir, hits, result);
+        emit_llvm(module, source, ir, hits, options);
         ir.close();
     }
     link(ll, archive, bin);

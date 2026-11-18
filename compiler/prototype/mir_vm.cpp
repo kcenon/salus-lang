@@ -2,6 +2,7 @@
 
 #include "i32.hpp"
 #include "scalar_io.hpp"
+#include "task_runtime.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -59,10 +60,9 @@ struct Frame {
     Index result_slot = none; // Caller slot receiving the return value.
 };
 
-// A panic raised while already unwinding: bypasses every further cleanup.
-struct Halt {
-    Diagnostic diagnostic;
-};
+// A panic raised while already unwinding bypasses every further cleanup and,
+// through the shared coop::Halt, halts every cooperative task immediately.
+using Halt = coop::Halt;
 
 constexpr int destructor_call_limit = call_limit + cleanup_call_reserve;
 
@@ -71,7 +71,8 @@ public:
     Machine(const Module& module, std::ostream& out, std::ostream& audit, std::ostream* hits)
         : module_(module), out_(out), audit_(audit), hits_(hits) {}
 
-    Value run();
+    // Runs `function_index` as a fresh task root with the given arguments.
+    Value run_task(Index function_index, std::vector<Value> arguments);
 
 private:
     const Module& module_;
@@ -518,6 +519,43 @@ private:
         throw std::logic_error("mir::run: unknown guard kind " + inst.text);
     }
 
+    // -- Tasks ---------------------------------------------------------------
+
+    // Captures the child's arguments eagerly, left to right, then hands a
+    // fresh task Machine to the scheduler. The child body references only
+    // whole-run objects (module and streams), never this Machine or frame.
+    void spawn(Frame& frame, const Instruction& inst) {
+        if (inst.args.empty()) {
+            throw std::logic_error("mir::run: spawn lacks a scope operand");
+        }
+        if (inst.target >= module_.functions.size()) {
+            throw std::logic_error("mir::run: spawn target out of range");
+        }
+        const Function& callee = module_.functions[inst.target];
+        if (inst.args.size() - 1 != callee.parameters || callee.parameters > callee.slots.size()) {
+            throw std::logic_error("mir::run: spawn arity mismatch for `" + callee.name + "`");
+        }
+        const std::int32_t scope = as<std::int32_t>(arg(frame, inst, 0));
+        std::vector<Value> captured;
+        captured.reserve(inst.args.size() - 1);
+        for (std::size_t i = 1; i < inst.args.size(); ++i) {
+            captured.push_back(transfer(frame, inst.args[i]));
+        }
+        const Module& module = module_;
+        std::ostream& out = out_;
+        std::ostream& audit = audit_;
+        std::ostream* hits = hits_;
+        const Index target = inst.target;
+        coop::StackTasks::spawn(
+            scope,
+            [&module, &out, &audit, hits, target, arguments = std::move(captured)]() mutable {
+                Machine child(module, out, audit, hits);
+                child.run_task(target, std::move(arguments));
+                return 0;
+            },
+            inst.pos);
+    }
+
     void step();
 };
 
@@ -591,6 +629,32 @@ void Machine::step() {
         // Clear each slot immediately before dropping its value.
         cleanup(inst.args.size(), [&](std::size_t i) { drop_value(take(frame, inst.args[i])); });
         break;
+    case Op::ChannelNew: {
+        const std::int32_t capacity = as<std::int32_t>(arg(frame, inst, 0));
+        store(frame, inst.dst, coop::StackTasks::channel(capacity, inst.pos));
+        break;
+    }
+    case Op::Send: {
+        const std::int32_t channel = as<std::int32_t>(arg(frame, inst, 0));
+        const std::int32_t value = as<std::int32_t>(arg(frame, inst, 1));
+        coop::StackTasks::send(channel, value, inst.pos);
+        break;
+    }
+    case Op::Receive: {
+        const std::int32_t channel = as<std::int32_t>(arg(frame, inst, 0));
+        const std::int32_t value = coop::StackTasks::receive(channel, inst.pos);
+        store(frame, inst.dst, value);
+        break;
+    }
+    case Op::ScopeOpen:
+        store(frame, inst.dst, coop::StackTasks::open(inst.pos));
+        break;
+    case Op::ScopeJoin:
+        coop::StackTasks::join(as<std::int32_t>(arg(frame, inst, 0)), inst.pos);
+        break;
+    case Op::Spawn:
+        spawn(frame, inst);
+        break;
     case Op::Call: {
         hit("mir.call", inst.pos);
         if (inst.target >= module_.functions.size()) {
@@ -658,34 +722,50 @@ void Machine::step() {
     frame.pc = next;
 }
 
-Value Machine::run() {
-    if (module_.entry >= module_.functions.size()) {
-        throw std::logic_error("mir::run: module has no entry function");
+Value Machine::run_task(Index function_index, std::vector<Value> arguments) {
+    push_frame(function_index, none);
+    Frame& root = frames_.back();
+    if (arguments.size() != root.function->parameters) {
+        throw std::logic_error("mir::run: task arity mismatch for `" + root.function->name + "`");
     }
-    push_frame(module_.entry, none);
-    try {
-        run_frames(0);
-    } catch (const Halt& halted) {
-        out_.flush();
-        throw halted.diagnostic;
+    for (std::size_t i = 0; i < arguments.size(); ++i) {
+        root.slots[i] = std::move(arguments[i]);
     }
+    run_frames(0);
     return std::move(final_result_);
 }
 
 } // namespace
 
 void run(const Module& module, std::ostream& out, std::ostream& audit,
-         std::ostream* hits, std::ostream* result) {
-    Machine machine(module, out, audit, hits);
-    const Value value = machine.run();
-    out.flush();
-    if (result != nullptr) {
-        if (const auto* i = std::get_if<std::int32_t>(&value)) {
-            *result << "result i32:" << *i << '\n';
+         std::ostream* hits, const RunOptions& options) {
+    const auto& entry = module.functions.at(module.entry);
+    auto main = [&] {
+        Machine machine(module, out, audit, hits);
+        Value value = machine.run_task(module.entry, {});
+        return entry.result == Type::I32 ? std::get<std::int32_t>(value) : 0;
+    };
+    int value;
+    try {
+        if (module.tasks) {
+            coop::TaskHit observe;
+            if (hits) observe = [&](const char* name, Position pos) {
+                out.flush();
+                *hits << "hit " << name << ' ' << pos.line << ':' << pos.column << '\n';
+                hits->flush();
+            };
+            value = coop::StackTasks::run(options, std::move(observe), entry.pos, main);
         } else {
-            *result << "result unit\n";
+            value = main();
         }
-        result->flush();
+    } catch (const coop::Halt& halted) {
+        throw halted.diagnostic;
+    }
+    out.flush();
+    if (options.result_trace) {
+        if (entry.result == Type::I32) *options.result_trace << "result i32:" << value << '\n';
+        else *options.result_trace << "result unit\n";
+        options.result_trace->flush();
     }
 }
 

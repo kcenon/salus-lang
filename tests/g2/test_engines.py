@@ -52,7 +52,7 @@ class DualEngines(unittest.TestCase):
         self.assertEqual((vm.returncode, vm.stdout, other), expected)
         return vm.stderr
 
-    def check_effects(self, source, effects, panic=None):
+    def check_effects(self, source, effects, panic=None, schedule=None):
         self.src.write_text(source, encoding="utf-8")
         self.build(*TRACE)
         if panic:
@@ -64,8 +64,9 @@ class DualEngines(unittest.TestCase):
         else:
             terminal = "result unit"
         traces = []
-        for command in ([SALUS, "run", "--trace-result", self.src],
-                        [SALUS, "run", "--engine", "mir", *TRACE, self.src], [self.bin]):
+        order = ["--schedule", schedule] if schedule else []
+        for command in ([SALUS, "run", "--trace-result", *order, self.src],
+                        [SALUS, "run", "--engine", "mir", *TRACE, *order, self.src], [self.bin, *order]):
             run = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  text=True, cwd=self.dir, timeout=60)
             lines = run.stdout.splitlines()
@@ -75,11 +76,11 @@ class DualEngines(unittest.TestCase):
         self.assertEqual(traces[1], traces[2])
         return traces[1]
 
-    def test_registered_measurement_executes_eleven_sources_and_identifies_the_remaining_cases(self):
+    def test_registered_measurement_executes_thirteen_cases_and_identifies_the_rest(self):
         proc = self.run_command(sys.executable, "-IB", ROOT / "review/g2-coverage/measure.py", "--salus", SALUS)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         report = json.loads(proc.stdout)
-        self.assertEqual((report["status"], report["planned"], report["measured"]), ("scalar-match", 16, 11))
+        self.assertEqual((report["status"], report["planned"], report["measured"]), ("scalar-match", 16, 13))
         rows = {r["id"]: r for r in report["runs"]}
         self.assertEqual(set(rows), measure.CASES)
         plan_hash, _, cases = measure.audit.load_plan(measure.HERE / "plan.json")
@@ -90,6 +91,14 @@ class DualEngines(unittest.TestCase):
             self.assertEqual(r["source_sha256"], hashlib.sha256(measure.source_for(cases[name]).encode()).hexdigest())
             self.assertRegex(r["native_sha256"], "^[0-9a-f]{64}$")
             self.assertEqual(r["engines"]["mir"], r["engines"]["native"])
+        ready, parked = (rows[k] for k in ("channel-ready", "channel-suspend"))
+        self.assertEqual(ready["source_sha256"], parked["source_sha256"])
+        self.assertEqual(ready["native_sha256"], parked["native_sha256"])
+        for row, edge in ((ready, "task.await-ready"), (parked, "task.await-suspend")):
+            observed = row["engines"]["mir"]
+            self.assertEqual([h for h in observed["trace"] if h[0].startswith("task.await-")
+                              and h[1:] == [11, 27]], [[edge, 11, 27]])
+            self.assertEqual(observed["timeline"].count("task=0 wake op=receive"), int(row is parked))
         trace = rows["div-zero"]["engines"]["mir"]["timeline"]
         self.assertEqual(trace[:2], ["stdout:first", "stdout:second"])
         self.assertEqual(trace[-3:], ["hit mir.arithmetic 4:18", "hit panic.integer-div-zero 4:18",
@@ -103,6 +112,121 @@ class DualEngines(unittest.TestCase):
             self.assertEqual(row["effects"], ["stdout:body", "audit:drop-inner", "audit:drop-outer"])
             self.assertEqual([h for h in row["trace"] if h[0].startswith("mir.drop.")],
                              [[f"mir.drop.{mode}", 11, 21], [f"mir.drop.{mode}", 9, 17]])
+
+    def test_native_channel_defaults_and_runtime_override_after_source_removal(self):
+        self.src.write_bytes((ROOT / "examples/channel.sal").read_bytes())
+        self.build("--schedule", "sender-first", "--trace-tasks")
+        self.src.unlink()
+        for args, edge, wakes in (([], "ready", 0), (["--schedule", "receiver-first"], "suspend", 1)):
+            run = self.run_command(self.bin, *args)
+            self.assertEqual((run.returncode, run.stdout), (0, "7\n"), run.stderr)
+            self.assertIn("task=0 await-" + edge + " op=receive\n", run.stderr)
+            self.assertEqual(run.stderr.count("task=0 wake op=receive\n"), wakes)
+        bad = self.run_command(self.bin, "--schedule", "unknown")
+        self.assertEqual((bad.returncode, bad.stdout), (2, ""))
+        self.assertIn("usage:", bad.stderr)
+        symbols = self.run_command("nm", self.bin)
+        self.assertEqual(symbols.returncode, 0, symbols.stderr)
+        self.assertNotRegex(symbols.stdout, r"\b_?salus_(?:hit|result_)")
+
+    def test_channel_backpressure_fifo_and_nested_await_preserve_owners(self):
+        source = GUARDS + '''
+fn argument(n: i32) -> i32 { trace::audit("arg"); n }
+async fn put(ch: Channel<i32>, n: i32) { ch.send(n).await; }
+async fn add(ch: Channel<i32>, g: Guard) -> i32 {
+    let n: i32 = 10;
+    n + ch.recv().await
+}
+async fn main() {
+    let ch = channel::bounded(1);
+    ch.send(0).await;
+    task::scope(async |s| {
+        s.spawn(put(ch, argument(9))); s.spawn(put(ch, argument(8)));
+        task::scope(async |inner| {
+            io::println(add(ch, make("call")).await);
+            io::println(ch.recv().await); io::println(ch.recv().await);
+        }).await;
+    }).await;
+}'''
+        for order in ("sender-first", "receiver-first"):
+            with self.subTest(order=order):
+                trace = self.check_effects(source, ["audit:arg", "audit:arg", "audit:call", "10", "9", "8"],
+                                           schedule=order)
+                self.assertEqual(trace.count("hit task.send 6:45"), 2)
+                if order == "sender-first":
+                    self.assertEqual(trace.count("hit task.await-suspend 6:45"), 2)
+
+    def test_channel_panics_unwind_started_tasks_and_discard_queued_work(self):
+        for n in (0, -3):
+            self.check_effects(f"module ch; fn main() {{ let c = channel::bounded({n}); }}", [],
+                               ("channel::bounded", "channel capacity must be positive"))
+        deadlock = GUARDS + '''
+async fn main() {
+    let g = make("main"); let ch = channel::bounded(2);
+    ch.recv().await;
+}'''
+        self.check_effects(deadlock, ["audit:main"], ("recv()", "task deadlock: task 0 blocked on receive (1 task(s) blocked)"))
+        source = GUARDS + '''
+async fn wait(ch: Channel<i32>) { let g = make("waiting"); ch.recv().await; }
+async fn fail() { assert(false); }
+async fn late() { io::println("late"); }
+async fn main() {
+    let ch = channel::bounded(2); let g = make("parent");
+    task::scope(async |s| {
+        s.spawn(wait(ch)); s.spawn(fail()); s.spawn(late());
+        ch.recv().await;
+    }).await;
+}'''
+        for order in ("sender-first", "receiver-first"):
+            self.check_effects(source, ["audit:parent", "audit:waiting"], ("assert(false)", "assertion failed"), order)
+        bomb = GUARDS + '''
+struct Bomb { ~Bomb() { trace::audit("secondary"); assert(false); } }
+async fn first(ch: Channel<i32>) { let b = Bomb {}; ch.recv().await; }
+async fn second(ch: Channel<i32>) { let g = make("after-halt"); ch.recv().await; }
+async fn fail() { assert(false); }
+async fn main() {
+    let ch = channel::bounded(1);
+    task::scope(async |s| { s.spawn(first(ch)); s.spawn(second(ch)); s.spawn(fail()); }).await;
+}'''
+        for order in ("sender-first", "receiver-first"):
+            self.check_effects(bomb, ["audit:secondary"], ("assert(false); } }", "double panic while unwinding: assertion failed"), order)
+
+    def test_task_capture_lifetime_on_join_and_abort(self):
+        source = '''module captures;
+async fn worker(gate: Channel<i32>, rows: [[str; 2]; 2], flag: bool, dose: f64[mg], n: i32) {
+    let row = rows[1];
+    let value = gate.recv().await;
+    assert(row[0] == "child"); assert(flag); assert(dose == 3[mg]); assert(n == value);
+}
+async fn main() -> i32 {
+    let ch = channel::bounded(2);
+    task::scope(async |s| {
+        { let row = ["child", "k"]; s.spawn(worker(ch, [row; 2], true, 3[mg], 7)); }
+        BODY
+    }).await;
+    19
+}'''
+        for body in ("ch.send(7).await;", "assert(false);"):
+            with self.subTest(body=body):
+                program = source.replace("BODY", body)
+                diagnostic = None if body.startswith("ch.") else f"{self.src}:11:9: [E_RUNTIME] assertion failed"
+                self.compare(program, "", "i32:19", diagnostic)
+                self.check_native_lifetime(diagnostic, tasks=True)
+                if diagnostic:
+                    # The same abort now unwinds a started child parked with its captured array.
+                    self.check_native_lifetime(diagnostic, tasks=True, schedule="sender-first")
+
+    def test_measurement_rejects_same_output_from_wrong_channel_schedule_or_site(self):
+        _, points, cases = measure.audit.load_plan(measure.HERE / "plan.json")
+        case = cases["channel-ready"]
+        for before, after in (("i32 %argc, ptr %argv, ptr @", "i32 1, ptr null, ptr @"),
+                              ("i32 11, i32 27", "i32 11, i32 28")):
+            with self.subTest(before=before), self.mutate_native_ir(before, after):
+                row = measure.measure_case(case, measure.source_for(case), SALUS, self.dir, points)
+                self.assertEqual(row["engines"]["native"]["effects"], ["stdout:7"])
+                self.assertEqual(row["engines"]["native"]["outcome"], {"return": "unit"})
+                self.assertIn("MIR and native execution records differ", row["failures"])
+                self.assertTrue(any("channel poll, wake" in e for e in row["failures"]))
 
     def test_guard_moves_borrows_and_reverse_declaration_order(self):
         self.check_effects((ROOT / "examples/guards.sal").read_text(),
@@ -247,11 +371,17 @@ fn main() {
                 self.compare(program, "", "unit", diagnostic if is_panic else None)
                 self.check_native_lifetime(diagnostic if is_panic else None)
 
-    def check_native_lifetime(self, diagnostic=None):
-        ir = self.run_command(SALUS, "emit-llvm", self.src)
+    def check_native_lifetime(self, diagnostic=None, tasks=False, schedule=None):
+        order = ["--schedule", schedule] if schedule else []
+        ir = self.run_command(SALUS, "emit-llvm", *order, self.src)
         self.assertEqual((ir.returncode, ir.stderr), (0, ""))
-        self.assertEqual(ir.stdout.count("define i32 @main()"), 1)
-        module = ir.stdout.replace("define i32 @main()", "define i32 @salus_program()")
+        if tasks:
+            self.assertEqual(ir.stdout.count("define i32 @main(i32 %argc, ptr %argv)"), 1)
+            module = ir.stdout.replace("define i32 @main(", "define i32 @task_main(")
+            module += "\ndefine i32 @salus_program() {\n  %status = call i32 @task_main(i32 1, ptr null)\n  ret i32 %status\n}\n"
+        else:
+            self.assertEqual(ir.stdout.count("define i32 @main()"), 1)
+            module = ir.stdout.replace("define i32 @main()", "define i32 @salus_program()")
         ll = self.dir / "lifetime.ll"
         proto = ROOT / "compiler/prototype"
         runtime = [SALUS.parent / "libsalus_rt.a"]
@@ -264,8 +394,10 @@ fn main() {
             flags = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"]
             runtime = [proto / name for name in ("native_arrays.cpp", "native_owned.cpp",
                                                  "native_runtime.cpp", "scalar_io.cpp")]
+            if tasks:
+                runtime.extend(proto / name for name in ("native_tasks.cpp", "task_runtime.cpp", "scheduler.cpp"))
         ll.write_text(module)
-        build = self.run_command(os.environ.get("SALUS_CLANGXX") or "clang++", "-std=c++20", "-O1",
+        build = self.run_command(os.environ.get("SALUS_CLANGXX") or "clang++", "-std=c++20", "-O1", "-pthread",
                                  "-Wno-override-module", *flags, ll, ROOT / "tests/g2/array_lifetime.cpp",
                                  *runtime, "-o", self.bin)
         self.assertEqual(build.returncode, 0, build.stderr)
@@ -375,7 +507,9 @@ fn main() {
         self.bin.write_bytes(b"old artifact")
         for body, code in [('fn main() { let p = Point3::<Ras>::new(0[mm],0[mm],0[mm]); }', "E_MIR"),
                            ('struct T; fn main() { let x = T {}; let y = x; x; }', "E_MOVE"),
-                           ('async fn main() { io::println("not run"); }', "E_MIR"),
+                           ('async fn main() { time::sleep_until(1).await; }', "E_MIR"),
+                           ('async fn main() { task::timeout_at(2, async |s| {}).await; }', "E_MIR"),
+                           ('fn main() { let a = AtomicI32::new(3); }', "E_MIR"),
                            ('fn main() { io::println(f"v={1}"); }', "E_MIR"),
                            ('fn main() { let a: [f64[s]; 1] = [1[mg]]; }', "E_UNIT"),
                            ('fn main() { let a = [[Phi::new("PRIVATE-SENTINEL")]]; log::info(a[0][0]); }', "E_PHI"),
@@ -395,8 +529,8 @@ fn main() {
         collision = self.run_command(SALUS, "build", "-o", self.src, self.src)
         self.assertEqual((collision.returncode, self.src.read_text()), (2, "module ok; fn main() {}"))
         self.assertEqual(list(self.dir.glob(".salus-build-*")), [])
-        for options in (["run", "--trace-mir"], ["run", "--engine", "mir", "--trace-tasks"],
-                        ["run", "--engine", "mir", "--schedule", "load-first"], ["emit-llvm", "-o", self.bin],
+        for options in (["run", "--trace-mir"], ["build", "--trace-tasks", "--trace-tasks", "-o", self.bin],
+                        ["run", "--engine", "mir", "--schedule", "unknown"], ["emit-llvm", "-o", self.bin],
                         ["run", "--engine", "unknown"], ["build"]):
             self.assertEqual(self.run_command(SALUS, *options, self.src).returncode, 2)
 

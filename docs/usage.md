@@ -23,7 +23,7 @@ python3 tools/verify.py
 | 정적 거부와 런타임 오류 | `2147483648`을 `i32`에 대입하면 `check`와 `run`이 모두 `E_TYPE`을 낸다. 0 나눗셈과 덧셈 오버플로는 `check`를 통과한 뒤 `run`에서 멈춘다. 출력과 진단을 한 스트림으로도 받아 패닉 직전의 순서를 확인한다. |
 | 단위·좌표계·환자 식별자 | 원본의 오류 위치와 `E_UNIT`, `E_SPACE`, `E_PHI`를 확인한다. 임시 복사본에 문서의 수정을 적용하면 각각 `250 mg/s`, `0 mm`, `accepted`가 출력된다. |
 
-전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러와 `clang++`, `PATH`에 있는 Cargo·rustc가 필요하다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있다. `--full`은 기본 검수에 이어 CLI·문서·M1·M2·G2 시험, 새니타이저를 적용한 Salus 컴파일러의 CLI·두 엔진 시험, Rust 비교판, 자동 파일럿 리허설, 검증 스크립트 자체 시험을 실행한다. 배열과 가드의 수명 시험에서는 생성한 네이티브 프로그램과 런타임도 새니타이저로 빌드해 정상 반환과 패닉 뒤의 할당 수를 검사한다.
+전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러와 `clang++`, `PATH`에 있는 Cargo·rustc가 필요하다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있다. `--full`은 기본 검수에 이어 CLI·문서·M1·M2·G2 시험, 새니타이저를 적용한 Salus 컴파일러의 CLI·두 엔진 시험, Rust 비교판, 자동 파일럿 리허설, 검증 스크립트 자체 시험을 실행한다. 배열, 가드, 자식 태스크에 전달한 인수의 수명 시험에서는 생성한 네이티브 프로그램과 런타임도 새니타이저로 빌드해 정상 반환과 패닉 뒤의 할당 수를 검사한다.
 
 ```sh
 python3 tools/verify.py --full
@@ -68,7 +68,7 @@ workdir=$(mktemp -d)
 "$workdir/contracts"
 ```
 
-`run --engine mir`와 `build`는 동기 함수의 호출·분기·계약, `i32`, `f64`, 단위가 있는 수량, `bool`, 문자열, 보호 값, 고정 길이 배열과 구조체를 지원한다. 구조체를 인수나 반환값으로 이동할 수 있으며, 소멸자는 스코프를 벗어날 때 실행된다. 좌표 변환, 태스크, 문자열 보간 예제는 기본 `salus run`으로 실행한다. 공통 검사를 통과한 소스가 MIR 구현 범위를 벗어나면 해당 위치에 `E_MIR`가 표시된다. [진단 목록](../spec/diagnostics.md)
+`run --engine mir`와 `build`는 동기 함수의 호출·분기·계약, `i32`, `f64`, 단위가 있는 수량, `bool`, 문자열, 보호 값, 고정 길이 배열과 구조체를 지원한다. 구조체를 인수나 반환값으로 이동할 수 있으며, 소멸자는 스코프를 벗어날 때 실행된다. 비동기 함수 호출, `task::scope`와 `Channel<i32>`의 송수신도 두 엔진에서 실행할 수 있다. 좌표 변환, 가상 시계·타임아웃, 원자적 연산, 문자열 보간 예제는 기본 `salus run`으로 실행한다. 공통 검사를 통과한 소스가 MIR 구현 범위를 벗어나면 해당 위치에 `E_MIR`가 표시된다. [진단 목록](../spec/diagnostics.md)
 
 실행이 통과한 지점과 원래 소스의 행·열을 보려면 `--trace-mir`를 사용한다. `--trace-result`는 성공한 `main`의 반환값을 표준 오류에 기록한다. 네이티브는 빌드할 때 두 옵션을 선택한다. `emit-llvm`으로 같은 MIR에서 생성한 LLVM IR을 볼 수도 있다.
 
@@ -80,7 +80,7 @@ workdir=$(mktemp -d)
 python3 -IB review/g2-coverage/measure.py
 ```
 
-마지막 명령은 사전 등록된 직렬 사례를 두 엔진에서 실행한다. JSON의 `runs`에는 각 엔진의 효과·반환값 또는 패닉·실행 순서가, `unmeasured`에는 아직 두 엔진에서 실행할 수 없는 사례가 나온다. 기존 보고서와의 호환을 위해 성공 상태는 배열 사례를 포함해 `scalar-match`로 표시한다. 종료 코드 0은 이번 사례의 일치, 1은 불일치, 2는 도구나 입력 오류다. [측정 범위와 판독법](prereg/g2-coverage.md#mir과-네이티브에서-실측한-직렬-사례)
+마지막 명령은 사전 등록된 직렬 11건과 채널 수신 2건을 두 엔진에서 실행한다. JSON의 `runs`에는 각 엔진의 효과·반환값 또는 패닉·실행 순서가, `unmeasured`에는 아직 두 엔진에서 실행할 수 없는 사례가 나온다. 기존 보고서와의 호환을 위해 성공 상태는 `scalar-match`로 표시한다. 종료 코드 0은 이번 사례의 일치, 1은 불일치, 2는 도구나 입력 오류다. [측정 범위와 판독법](prereg/g2-coverage.md#mir과-네이티브에서-실측한-직렬-사례) · [두 채널 스케줄의 실측](prereg/g2-coverage.md#같은-실행-파일에서-채널의-두-수신-경로-대조)
 
 ## 첫 파일에서 단위 오류 고치기
 
@@ -248,12 +248,17 @@ src=review/g2-coverage/sources/unwind-assert.sal
 
 ```sh
 make -C compiler/prototype
-compiler/prototype/build/salus check examples/channel.sal
-compiler/prototype/build/salus run --schedule sender-first --trace-tasks examples/channel.sal
-compiler/prototype/build/salus run --schedule receiver-first --trace-tasks examples/channel.sal
+salus=compiler/prototype/build/salus
+workdir=$(mktemp -d)
+"$salus" check examples/channel.sal
+"$salus" run --engine mir --schedule sender-first --trace-tasks examples/channel.sal
+"$salus" run --engine mir --schedule receiver-first --trace-tasks examples/channel.sal
+"$salus" build --trace-tasks --trace-mir -o "$workdir/channel" examples/channel.sal
+"$workdir/channel" --schedule sender-first
+"$workdir/channel" --schedule receiver-first
 ```
 
-두 번 모두 표준 출력은 `7` 한 줄이다. `--trace-tasks`를 주면 표준 오류에 태스크 번호와 동작이 함께 나온다.
+모든 실행이 표준 출력에 `7`을 한 번 쓴다. 표준 오류의 `task=0`은 부모, `task=1`은 자식이다. 네이티브 실행 파일은 한 번 빌드한 뒤 실행 시 `--schedule`로 순서를 바꿀 수 있다. 인수를 생략하면 빌드 시 선택한 스케줄을 쓰며 기본값은 `receiver-first`다. `--trace-mir`로 빌드한 예제에서는 `ch.recv()`가 있는 11행 27열의 실행 지점도 함께 나온다.
 
 | 스케줄 | 부모(`task=0`)의 첫 수신 | 추적에서 확인할 순서 |
 |---|---|---|

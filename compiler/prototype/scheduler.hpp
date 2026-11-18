@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <deque>
 #include <exception>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -57,8 +58,10 @@ struct Cancelled {
     std::shared_ptr<Group> group;
 };
 
+using TaskHit = std::function<void(const char*, Position)>;
+
 struct Scheduler {
-    Scheduler(bool child_first, std::ostream* optional_trace, bool newest_first = false);
+    Scheduler(bool child_first, std::ostream* optional_trace, bool newest_first = false, TaskHit hit = {});
     ~Scheduler();
     Scheduler(const Scheduler&) = delete;
     Scheduler& operator=(const Scheduler&) = delete;
@@ -98,7 +101,7 @@ private:
 
     Task* enter();
     [[noreturn]] void throw_abort() const;
-    void emit(TaskId id, const std::string& event);
+    void emit(TaskId id, const std::string& event, const char* point = nullptr, Position pos = {});
     void wake(Waiter* waiter);
     Task* add_task(Routine<int> root, std::shared_ptr<Group> group);
     void finish(Task* t, int& main_result);
@@ -113,6 +116,7 @@ private:
     bool child_first_;
     bool newest_first_;
     std::ostream* trace_;
+    TaskHit hit_;
     bool running_ = false;
     bool aborting_ = false;
     TaskId next_id_ = 0;

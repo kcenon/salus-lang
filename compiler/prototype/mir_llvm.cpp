@@ -21,15 +21,25 @@
 // edge reaches one shared cleanup landing pad that drops live owners in
 // reverse allocation order (protected result last), releases copy arrays and
 // resumes. Scalar-only modules keep the original salus_fail fast path.
+//
+// Modules using the cooperative scheduler (module.tasks) also take the
+// exception-based panic path. Channels and task scopes are session-scoped
+// opaque i32 handles managed by the C ABI runtime. Each spawn target gets one
+// callback `void (ptr box)` that unpacks the typed arguments stored by the
+// parent and calls the lowered target at depth 1. The native entry point then
+// hands a parameterless root thunk to salus_tasks_main, which owns the
+// schedule, the task hit hook and the final result hook.
 
 #include "mir.hpp"
 
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
 #include <map>
 #include <ostream>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -46,6 +56,7 @@ constexpr std::string_view kHexDigits = "0123456789ABCDEF";
 constexpr std::string_view kDropHit = "@salus.drop_hit";
 constexpr std::string_view kEntryThunk = "@salus.entry";
 constexpr std::string_view kPersonality = "@__gxx_personality_v0";
+constexpr std::string_view kResultUnitShim = "@salus.result_unit";
 
 [[noreturn]] void invalid(const std::string& what) {
     throw std::logic_error("emit_llvm: " + what);
@@ -62,12 +73,18 @@ std::string llvm_type(Type type) {
     case Type::PatientId: return std::string(kTextType);
     case Type::Array: return "ptr";
     case Type::Struct: return "ptr";
+    case Type::Channel:
+    case Type::TaskScope: return "i32";
     }
     invalid("unknown type");
 }
 
 bool is_array(Type type) {
     return type.kind == Type::Array;
+}
+
+std::string task_symbol(std::size_t index) {
+    return "@salus.task." + std::to_string(index);
 }
 
 // Bytes inside an LLVM c"..." literal: printable ASCII except quote and
@@ -186,6 +203,16 @@ struct RuntimeUse {
     bool check_call = false;
     bool try_main = false;
     bool personality = false;
+    bool channel_new = false;
+    bool scope_open = false;
+    bool scope_join = false;
+    bool channel_send = false;
+    bool channel_receive = false;
+    bool args_new = false;
+    bool args_cell = false;
+    bool args_keep_array = false;
+    bool task_spawn = false;
+    bool tasks_main = false;
 
     void emit(std::ostream& out) const {
         const std::pair<bool, std::string_view> declarations[] = {
@@ -213,6 +240,16 @@ struct RuntimeUse {
             {check_call, "declare void @salus_check_call(i32, ptr, ptr, i32, i32)"},
             {try_main, "declare i32 @salus_try_main(ptr)"},
             {personality, "declare i32 @__gxx_personality_v0(...)"},
+            {channel_new, "declare i32 @salus_channel_new(i32, i32, i32)"},
+            {scope_open, "declare i32 @salus_scope_open(i32, i32)"},
+            {scope_join, "declare void @salus_scope_join(i32, i32, i32)"},
+            {channel_send, "declare void @salus_channel_send(i32, i32, i32, i32)"},
+            {channel_receive, "declare i32 @salus_channel_receive(i32, i32, i32)"},
+            {args_new, "declare ptr @salus_args_new(i32)"},
+            {args_cell, "declare ptr @salus_args_cell(ptr, i32)"},
+            {args_keep_array, "declare void @salus_args_keep_array(ptr, i32, ptr)"},
+            {task_spawn, "declare void @salus_task_spawn(i32, ptr, ptr, i32, i32)"},
+            {tasks_main, "declare i32 @salus_tasks_main(i32, ptr, ptr, ptr, i32, i32, i32, i32, ptr, ptr)"},
         };
         bool any = false;
         for (const auto& [used, text] : declarations) {
@@ -231,7 +268,7 @@ struct Context {
     const Module& module;
     std::string_view source;
     bool hits;
-    bool owning; // The module declares structures: exception-based panics and owned objects.
+    bool owning; // Structures or tasks: exception-based panics (and owned objects when declared).
     ConstantPool& pool;
     RuntimeUse& runtime;
 };
@@ -633,6 +670,29 @@ private:
         case Op::Drop:
             drop(ins);
             return;
+        case Op::ChannelNew:
+            ctx_.runtime.channel_new = true;
+            task_call(ins, "@salus_channel_new", Type::Channel, {Type::I32});
+            return;
+        case Op::Send:
+            ctx_.runtime.channel_send = true;
+            task_call(ins, "@salus_channel_send", Type::Unit, {Type::Channel, Type::I32});
+            return;
+        case Op::Receive:
+            ctx_.runtime.channel_receive = true;
+            task_call(ins, "@salus_channel_receive", Type::I32, {Type::Channel});
+            return;
+        case Op::ScopeOpen:
+            ctx_.runtime.scope_open = true;
+            task_call(ins, "@salus_scope_open", Type::TaskScope, {});
+            return;
+        case Op::ScopeJoin:
+            ctx_.runtime.scope_join = true;
+            task_call(ins, "@salus_scope_join", Type::Unit, {Type::TaskScope});
+            return;
+        case Op::Spawn:
+            spawn(ins);
+            return;
         case Op::Call:
             call(ins);
             return;
@@ -844,6 +904,9 @@ private:
         case Type::Array:
         case Type::Struct:
             invalid("comparison of protected or aggregate values");
+        case Type::Channel:
+        case Type::TaskScope:
+            invalid("comparison of task handles");
         case Type::Unit:
             invalid("comparison of unit values");
         }
@@ -1024,6 +1087,63 @@ private:
         }
     }
 
+    // ---- Cooperative tasks: channels, scopes and spawns -------------------
+
+    void task_call(const Instruction& ins, const char* callee, Type result,
+                   std::initializer_list<Type> parameters) {
+        if (!ctx_.module.tasks || ins.args.size() != parameters.size()) invalid("invalid task operation");
+        std::string args;
+        Index index = 0;
+        for (Type type : parameters) {
+            const Index slot = arg(ins, index++);
+            if (slot_type(slot) != type) invalid("task argument type mismatch");
+            args += llvm_type(type) + ' ' + load(slot) + ", ";
+        }
+        args += position_args(ins.pos);
+        store(ins.dst, result, throwing_call(llvm_type(result), callee, args));
+    }
+
+    // Packs the evaluated arguments into a runtime-owned box and submits the
+    // target's callback. Copy arrays are stored and retained by the runtime.
+    void spawn(const Instruction& ins) {
+        if (!ctx_.module.tasks) invalid("task operation in a module without tasks");
+        if (ins.dst != none) invalid("spawn has no result");
+        if (ins.target >= ctx_.module.functions.size()) invalid("spawn target out of range");
+        const Function& callee = ctx_.module.functions[ins.target];
+        if (ins.args.empty() || ins.args.size() - 1 != callee.parameters ||
+            callee.parameters > callee.slots.size()) {
+            invalid("spawn argument count mismatch");
+        }
+        const Index scope = arg(ins, 0);
+        if (slot_type(scope) != Type::TaskScope) invalid("expected a spawn scope");
+        for (std::size_t k = 0; k < callee.parameters; ++k) {
+            const Type type = callee.slots[k];
+            if (slot_type(arg(ins, k + 1)) != type) invalid("spawn argument type mismatch");
+            if (owns_type(type)) invalid("move-only spawn parameter");
+        }
+        const std::string scope_value = load(scope);
+        ctx_.runtime.args_new = true;
+        const std::string box = throwing_call("ptr", "@salus_args_new", "i32 " + std::to_string(callee.parameters));
+        for (std::size_t k = 0; k < callee.parameters; ++k) {
+            const Type type = callee.slots[k];
+            const std::string value = load(ins.args[k + 1]);
+            const std::string index = std::to_string(k);
+            if (is_copy_array(type)) {
+                ctx_.runtime.args_keep_array = true;
+                line("call void @salus_args_keep_array(ptr " + box + ", i32 " + index + ", ptr " + value + ")");
+            } else {
+                ctx_.runtime.args_cell = true;
+                const std::string cell = temp();
+                line(cell + " = call ptr @salus_args_cell(ptr " + box + ", i32 " + index + ")");
+                line("store " + llvm_type(type) + ' ' + value + ", ptr " + cell);
+            }
+        }
+        ctx_.runtime.task_spawn = true;
+        throwing_call("void", "@salus_task_spawn",
+                      "i32 " + scope_value + ", ptr " + task_symbol(ins.target) + ", ptr " + box + ", " +
+                          position_args(ins.pos));
+    }
+
     void call(const Instruction& ins) {
         if (ins.target >= ctx_.module.functions.size()) {
             invalid("call target out of range");
@@ -1122,6 +1242,9 @@ private:
             invalid("print of array value");
         case Type::Struct:
             invalid("print of struct value");
+        case Type::Channel:
+        case Type::TaskScope:
+            invalid("print of task handle");
         case Type::Unit:
             break;
         }
@@ -1325,9 +1448,89 @@ void emit_main(const Module& module, bool result, RuntimeUse& runtime, std::ostr
     out << "  ret i32 %status\n}\n";
 }
 
+// Task entry for one spawn target: unpacks the typed argument cells of the
+// runtime-owned box and runs the lowered target as a fresh root frame. The
+// callee prologue retains its copy-array parameters; the box keeps its own.
+void emit_task_callback(const Context& ctx, Index function, std::ostream& out) {
+    if (function >= ctx.module.functions.size()) invalid("spawn target out of range");
+    const Function& target = ctx.module.functions[function];
+    if (target.parameters > target.slots.size()) invalid("function has more parameters than slots");
+    out << "define internal void " << task_symbol(function) << "(ptr %args) {\nentry:\n";
+    std::string list = "i32 1";
+    for (Index p = 0; p < target.parameters; ++p) {
+        const Type type = target.slots[p];
+        if (type == Type::Unit) invalid("unit parameter");
+        if (ctx.module.owns(type)) invalid("move-only spawn parameter");
+        ctx.runtime.args_cell = true;
+        const std::string index = std::to_string(p);
+        out << "  %c" << index << " = call ptr @salus_args_cell(ptr %args, i32 " << index << ")\n";
+        out << "  %v" << index << " = load " << llvm_type(type) << ", ptr %c" << index << '\n';
+        list += ", " + llvm_type(type) + " %v" + index;
+    }
+    if (target.result != Type::Unit) invalid("a spawned function must return unit");
+    out << "  call void " << function_symbol(function) << '(' << list << ")\n";
+    out << "  ret void\n}\n\n";
+}
+
+// Scheduler-driven native entry: a parameterless root thunk, an optional
+// result hook run only after a successful schedule, and @main forwarding the
+// process arguments and scheduling options to salus_tasks_main.
+void emit_tasks_main(const Context& ctx, const RunOptions& options, std::ostream& out) {
+    const Module& module = ctx.module;
+    const Function& entry = module.functions[module.entry];
+    RuntimeUse& runtime = ctx.runtime;
+
+    std::string result_hook = "null";
+    if (options.result_trace != nullptr) {
+        if (entry.result == Type::Unit) {
+            runtime.result_unit = true;
+            result_hook = std::string(kResultUnitShim);
+        } else if (entry.result == Type::I32) {
+            runtime.result_i32 = true;
+            result_hook = "@salus_result_i32";
+        } else {
+            invalid("entry result must be unit or i32 to be traced");
+        }
+    }
+
+    out << "define internal i32 " << kEntryThunk << "() {\nentry:\n";
+    const std::string invocation = "call " + llvm_type(entry.result) + ' ' + function_symbol(module.entry) + "(i32 1)";
+    if (entry.result == Type::Unit) {
+        out << "  " << invocation << '\n';
+        out << "  ret i32 0\n";
+    } else if (entry.result == Type::I32) {
+        out << "  %result = " << invocation << '\n';
+        out << "  ret i32 %result\n";
+    } else {
+        invalid("a task entry must return unit or i32");
+    }
+    out << "}\n\n";
+
+    if (options.result_trace != nullptr && entry.result == Type::Unit) {
+        out << "define internal void " << kResultUnitShim << "(i32 %ignored) {\nentry:\n";
+        out << "  call void @salus_result_unit()\n";
+        out << "  ret void\n}\n\n";
+    }
+
+    std::string hit_hook = "null";
+    if (ctx.hits) {
+        runtime.hit = true;
+        hit_hook = "@salus_hit";
+    }
+    const int order = options.child_first ? 1 : options.newest_first ? 2 : 0;
+    const int trace = options.task_trace != nullptr ? 1 : 0;
+    runtime.tasks_main = true;
+    out << "define i32 @main(i32 %argc, ptr %argv) {\nentry:\n";
+    out << "  %status = call i32 @salus_tasks_main(i32 %argc, ptr %argv, ptr " << kEntryThunk << ", ptr "
+        << ctx.pool.c_string(ctx.source) << ", " << position_args(entry.pos) << ", i32 " << order << ", i32 "
+        << trace << ", ptr " << hit_hook << ", ptr " << result_hook << ")\n";
+    out << "  ret i32 %status\n}\n";
+}
+
 } // namespace
 
-void emit_llvm(const Module& module, const std::string& source, std::ostream& ir, bool hits, bool result) {
+void emit_llvm(const Module& module, const std::string& source, std::ostream& ir, bool hits,
+               const RunOptions& options) {
     if (module.entry >= module.functions.size()) {
         invalid("module has no entry function");
     }
@@ -1337,8 +1540,15 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
 
     ConstantPool pool;
     RuntimeUse runtime;
-    const bool owning = !module.structures.empty();
+    const bool owning = !module.structures.empty() || module.tasks;
     const Context context{module, source, hits, owning, pool, runtime};
+
+    std::set<Index> spawn_targets;
+    for (const Function& function : module.functions) {
+        for (const Instruction& ins : function.code) {
+            if (ins.op == Op::Spawn) spawn_targets.insert(ins.target);
+        }
+    }
 
     std::ostringstream body;
     for (Index index = 0; index < module.functions.size(); ++index) {
@@ -1351,7 +1561,14 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
         has_destructor = true;
     }
     if (hits && has_destructor) emit_drop_hit(context, body);
-    emit_main(module, result, runtime, body);
+    for (Index target : spawn_targets) {
+        emit_task_callback(context, target, body);
+    }
+    if (module.tasks) {
+        emit_tasks_main(context, options, body);
+    } else {
+        emit_main(module, options.result_trace != nullptr, runtime, body);
+    }
 
     ir << "; Salus MIR module\n\n";
     pool.emit(ir);

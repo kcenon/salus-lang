@@ -1,5 +1,5 @@
 #include "native_cell.hpp"
-#include "syntax.hpp"
+#include "native_error.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -9,8 +9,6 @@
 #include <string>
 #include <utility>
 #include <vector>
-
-extern "C" void salus_report_error(const char*, std::int32_t, std::int32_t, const char*);
 
 namespace {
 
@@ -30,11 +28,7 @@ struct Object {
     salus::Position created;
 };
 
-struct Panic {
-    const char* source;
-    salus::Position pos;
-    std::string message;
-};
+using salus::native::Panic;
 
 thread_local unsigned destructor_depth = 0;
 thread_local unsigned child_unwind_depth = 0;

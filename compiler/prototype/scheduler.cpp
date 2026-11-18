@@ -91,28 +91,29 @@ struct Waiter {
         else if (op == Op::Receive) ready = !ch->buffer.empty();
         else if (op == Op::Sleep) ready = value <= s->now_;
         else ready = group->live == 0;
-        s->emit(task->id, std::string(ready ? "await-ready op=" : "await-suspend op=") + op_name(op));
+        s->emit(task->id, std::string(ready ? "await-ready op=" : "await-suspend op=") + op_name(op),
+                ready ? "task.await-ready" : "task.await-suspend", pos);
         if (!ready) return false;
         if (op == Op::Send) {
             if (!ch->receivers.empty()) { // direct handoff to the oldest receiver
                 Waiter* r = ch->receivers.front();
                 ch->receivers.pop_front();
                 r->value = value;
-                s->emit(task->id, "send");
+                s->emit(task->id, "send", "task.send", pos);
                 s->wake(r);
             } else {
                 ch->buffer.push_back(value);
-                s->emit(task->id, "send");
+                s->emit(task->id, "send", "task.send", pos);
             }
         } else if (op == Op::Receive) {
             value = ch->buffer.front();
             ch->buffer.pop_front();
-            s->emit(task->id, "receive");
+            s->emit(task->id, "receive", "task.receive", pos);
             if (!ch->senders.empty()) { // admit the oldest blocked sender's value, in order
                 Waiter* w = ch->senders.front();
                 ch->senders.pop_front();
                 ch->buffer.push_back(w->value);
-                s->emit(w->task->id, "send");
+                s->emit(w->task->id, "send", "task.send", w->pos);
                 s->wake(w);
             }
         }
@@ -137,7 +138,8 @@ struct Waiter {
 
     std::int32_t await_resume() {
         s->enter(); // Check again even if a different operation already woke this task.
-        if (op == Op::Join || (op == Op::Receive && suspended)) s->emit(task->id, op_name(op));
+        if (op == Op::Join) s->emit(task->id, "join", "task.scope-join", pos);
+        if (op == Op::Receive && suspended) s->emit(task->id, "receive", "task.receive", pos);
         return value;
     }
 };
@@ -160,8 +162,8 @@ Channel::Channel(std::int32_t positive_capacity) : capacity(positive_capacity) {
     if (positive_capacity <= 0) throw std::invalid_argument("channel capacity must be positive");
 }
 
-Scheduler::Scheduler(bool child_first, std::ostream* optional_trace, bool newest_first)
-    : child_first_(child_first), newest_first_(newest_first), trace_(optional_trace) {}
+Scheduler::Scheduler(bool child_first, std::ostream* optional_trace, bool newest_first, TaskHit hit)
+    : child_first_(child_first), newest_first_(newest_first), trace_(optional_trace), hit_(std::move(hit)) {}
 
 Scheduler::~Scheduler() {
     clear_tasks();
@@ -183,7 +185,8 @@ void Scheduler::throw_abort() const {
     std::rethrow_exception(first_error_);
 }
 
-void Scheduler::emit(TaskId id, const std::string& event) {
+void Scheduler::emit(TaskId id, const std::string& event, const char* point, Position pos) {
+    if (hit_ && point) hit_(point, pos);
     if (trace_) *trace_ << ("task=" + std::to_string(id) + " " + event + "\n");
 }
 
@@ -210,11 +213,10 @@ Scheduler::Task* Scheduler::add_task(Routine<int> root, std::shared_ptr<Group> g
 }
 
 Routine<int> Scheduler::spawn(std::shared_ptr<Group> group, Routine<int> child, Position pos) {
-    (void)pos;
     Task* parent = enter();
     if (!group || !child) throw std::logic_error("spawn requires a group and a routine");
     Task* t = add_task(std::move(child), std::move(group));
-    emit(parent->id, "spawn child=" + std::to_string(t->id));
+    emit(parent->id, "spawn child=" + std::to_string(t->id), "task.spawn", pos);
     if (child_first_ || newest_first_) ready_.push_front(t->id);
     else ready_.push_back(t->id);
     if (child_first_) co_await YieldAwaiter{this, parent};

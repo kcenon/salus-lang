@@ -25,4 +25,5 @@ union Cell {
 struct Array;
 } // namespace salus::native
 
+extern "C" void salus_array_retain(salus::native::Array* array);
 extern "C" void salus_array_release(salus::native::Array* array);

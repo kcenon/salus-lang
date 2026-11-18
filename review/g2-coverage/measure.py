@@ -1,4 +1,4 @@
-"""Execute the supported serial G2 sources on the MIR VM and host native backend."""
+"""Execute the supported G2 sources and schedules on the MIR VM and host native backend."""
 import argparse
 import hashlib
 import json
@@ -33,7 +33,8 @@ PANICS = {
     "panic.post": ("post", "postcondition failed in `positive`"),
 }
 BRANCH_INPUTS = {"branch-true": 1, "branch-false": 0}
-CASES = {"argument-order", "nested-call", "drop-normal", *BRANCH_INPUTS, *SITES}
+CHANNEL_CASES = {"channel-ready", "channel-suspend"}
+CASES = {*CHANNEL_CASES, "argument-order", "nested-call", "drop-normal", *BRANCH_INPUTS, *SITES}
 HIT = re.compile(r"hit ([a-z.-]+) ([1-9][0-9]*):([1-9][0-9]*)")
 RESULT = re.compile(r"result (unit|i32:(?:0|-?[1-9][0-9]*))")
 
@@ -42,6 +43,8 @@ def source_for(case):
     name = case["id"]
     if case["form"] == "salus":
         return case["input"]
+    if name in CHANNEL_CASES:
+        return (ROOT / "examples/channel.sal").read_text(encoding="utf-8")
     if name in BRANCH_INPUTS:
         example = (ROOT / "examples/branches.sal").read_text(encoding="utf-8")
         functions, main, _ = example.partition("\nfn main()")
@@ -54,6 +57,43 @@ def source_for(case):
 def run(args, cwd, merge=False):
     return subprocess.run(args, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT if merge else subprocess.PIPE, encoding="utf-8", timeout=60)
+
+
+def channel_schedule(name, source, events, errors):
+    # Anchor each point to the actual operation in the shared example. A send
+    # or join may itself be ready even when the receiving task has to park.
+    sites = {"spawn": (10, 11, "spawn("), "send": (4, 8, "send("),
+             "receive": (11, 27, "recv("), "join": (9, 5, "task::scope(")}
+    lines = source.splitlines()
+    for row, col, token in sites.values():
+        if row > len(lines) or not lines[row - 1].startswith(token, col - 1):
+            errors.append("channel operation site differs from the registered example")
+
+    def step(task, event, point, site):
+        row, col, _ = sites[site]
+        return [f"hit task.{point} {row}:{col}", f"task={task} {event}"]
+
+    ready = name == "channel-ready"
+    edge = "await-ready" if ready else "await-suspend"
+    spawn = step(0, "spawn child=1", "spawn", "spawn")
+    send = step(1, "await-ready op=send", "await-ready", "send") + step(1, "send", "send", "send")
+    poll = step(0, edge + " op=receive", edge, "receive")
+    if ready:
+        expected = spawn + send + ["task=1 finish"] + poll
+    else:
+        expected = spawn + poll + send + ["task=0 wake op=receive", "task=1 finish"]
+    expected += step(0, "receive", "receive", "receive") + ["stdout:7"]
+    expected += step(0, "await-ready op=join", "await-ready", "join")
+    expected += step(0, "join", "scope-join", "join") + ["task=0 finish"]
+    actual = [e for e in events if e.startswith(("task=", "hit task.", "stdout:", "audit:"))]
+    if actual != expected:
+        errors.append("channel poll, wake, transfer, output or join differs from the registered schedule")
+    polls = [e for e in actual if e.startswith("task=0 await-") and e.endswith(" op=receive")]
+    if polls == ["task=0 await-ready op=receive"]:
+        return "sender-first"
+    if polls == ["task=0 await-suspend op=receive"]:
+        return "receiver-first"
+    return "unknown"
 
 
 def observe(case, source, process, points, events):
@@ -84,6 +124,8 @@ def observe(case, source, process, points, events):
             trace.append([point, *loc])
             if point.startswith("panic.") and panic is None:
                 panic = (point, loc)
+        elif name in CHANNEL_CASES and line.startswith("task="):
+            continue  # Checked in order with the hit sites and stdout below.
         elif line.startswith("audit:"):
             continue  # Its position relative to stdout is recorded by the merged run.
         elif result and i == len(lines) - 1 and process.returncode == 0 and panic is None:
@@ -121,7 +163,8 @@ def observe(case, source, process, points, events):
         if mode == "unwind" and "hit panic.assert 13:9" in events:
             if events[events.index("hit panic.assert 13:9") + 1:-1] != cleanup:
                 errors.append("execution after the assertion differs from the two destructor bodies")
-    return {"schedule": "serial", "hits": hits, "trace": trace, "effects": effects,
+    schedule = channel_schedule(name, source, events, errors) if name in CHANNEL_CASES else "serial"
+    return {"schedule": schedule, "hits": hits, "trace": trace, "effects": effects,
             "outcome": outcome, "timeline": events}, errors
 
 
@@ -129,7 +172,7 @@ def timeline(separate, merged):
     stdout, stderr = separate.stdout.splitlines(), separate.stderr.splitlines()
     output = set(stdout)
     events = merged.stdout.splitlines()
-    # The registered serial cases have distinct program and trace lines.
+    # The registered cases have distinct program and trace lines.
     # Compare both streams again in one pipe to check their actual interleaving.
     if (output.intersection(stderr) or merged.returncode != separate.returncode or
             [line for line in events if line in output] != stdout or
@@ -139,26 +182,38 @@ def timeline(separate, merged):
     return [("stdout:" + line) if line in output else line for line in events], []
 
 
-def measure_case(case, source, salus, directory, points):
+def measure_case(case, source, salus, directory, points, builds=None):
     name = case["id"]
-    path = directory / (name + ".sal")
+    channel = name in CHANNEL_CASES
+    stem = "channel" if channel else name
+    path = directory / (stem + ".sal")
     data = source.encode("utf-8")
-    path.write_bytes(data)
-    native = directory / (name + ".out")
+    native = directory / (stem + ".out")
     flags = ["--trace-mir", "--trace-result"]
+    schedule = ["--schedule", case["schedule"]] if channel else []
+    if channel:
+        flags.append("--trace-tasks")
     result = {"id": name, "source_sha256": hashlib.sha256(data).hexdigest(), "engines": {}, "failures": []}
-    built = run([salus, "build", "-o", native.name, *flags, path.name], directory)
+    # The channel scenarios execute one binary twice with different runtime arguments.
+    key = (path, data, tuple(flags))
+    if builds is not None and key in builds:
+        built = builds[key]
+    else:
+        path.write_bytes(data)
+        built = run([salus, "build", "-o", native.name, *flags, path.name], directory)
+        if builds is not None:
+            builds[key] = built
     if built.returncode == 2:
         raise OSError(built.stderr.strip() or "native toolchain unavailable")
     for engine in ("mir", "native"):
         if engine == "mir":
-            command = [salus, "run", "--engine", "mir", *flags, path.name]
+            command = [salus, "run", "--engine", "mir", *flags, *schedule, path.name]
         elif built.returncode != 0 or built.stdout or built.stderr:
             result["failures"].append("native build: " + (built.stderr or built.stdout or str(built.returncode)))
             continue
         else:
             result["native_sha256"] = hashlib.sha256(native.read_bytes()).hexdigest()
-            command = [str(native)]
+            command = [str(native), *schedule]
         separate = run(command, directory)
         events, ordering = timeline(separate, run(command, directory, merge=True))
         row, errors = observe(case, source, separate, points, events)
@@ -182,7 +237,8 @@ def measure(salus):
         raise ValueError("a measured case is missing from the registered plan")
     salus = salus.resolve()
     with tempfile.TemporaryDirectory(prefix="salus-mir-g2-") as tmp:
-        rows = [measure_case(c, source_for(c), salus, Path(tmp), points)
+        builds = {}
+        rows = [measure_case(c, source_for(c), salus, Path(tmp), points, builds)
                 for name, c in cases.items() if name in CASES]
     return {"status": "scalar-match" if all(not r["failures"] for r in rows) else "mismatch",
             "plan_sha256": plan_sha, "compiler_sha256": hashlib.sha256(salus.read_bytes()).hexdigest(),
