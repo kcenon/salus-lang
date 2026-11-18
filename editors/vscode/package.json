@@ -1,0 +1,42 @@
+{
+  "name": "salus",
+  "displayName": "Salus",
+  "description": "Salus (.sal) syntax highlighting, editing configuration and snippets.",
+  "version": "0.1.0",
+  "publisher": "salus-lang",
+  "private": true,
+  "engines": {
+    "vscode": "^1.74.0"
+  },
+  "categories": ["Programming Languages", "Snippets"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "salus",
+        "aliases": ["Salus", "salus"],
+        "extensions": [".sal"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "salus",
+        "scopeName": "source.salus",
+        "embeddedLanguages": { "meta.embedded.line.salus": "salus" },
+        "path": "./syntaxes/salus.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      { "language": "salus", "path": "./snippets/salus.json" }
+    ]
+  },
+  "files": ["README.md", "language-configuration.json", "syntaxes/", "snippets/"],
+  "scripts": {
+    "test": "node --test test/grammar.test.cjs",
+    "package": "npm exec --yes --package=@vscode/vsce@4.1.1 -- vsce package --no-dependencies --allow-missing-repository --skip-license"
+  },
+  "devDependencies": {
+    "vscode-oniguruma": "2.0.1",
+    "vscode-textmate": "9.3.2"
+  }
+}

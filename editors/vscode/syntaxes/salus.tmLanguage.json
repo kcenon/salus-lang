@@ -1,0 +1,550 @@
+{
+  "name": "Salus",
+  "scopeName": "source.salus",
+  "fileTypes": ["sal"],
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#attributes" },
+    { "include": "#module-declaration" },
+    { "include": "#import-declaration" },
+    { "include": "#expression" }
+  ],
+  "repository": {
+    "expression": {
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#attributes" },
+        { "include": "#strings" },
+        { "include": "#char-literal" },
+        { "include": "#lifetime" },
+        { "include": "#function-definition" },
+        { "include": "#type-definition" },
+        { "include": "#keywords" },
+        { "include": "#booleans" },
+        { "include": "#self" },
+        { "include": "#primitive-type-with-unit" },
+        { "include": "#primitive-type" },
+        { "include": "#tuple-index" },
+        { "include": "#numeric-literal-with-unit" },
+        { "include": "#numeric-literal" },
+        { "include": "#macro-call" },
+        { "include": "#function-call" },
+        { "include": "#namespace" },
+        { "include": "#type-name" },
+        { "include": "#member-access" },
+        { "include": "#operators" },
+        { "include": "#punctuation" }
+      ]
+    },
+
+    "comments": {
+      "patterns": [
+        { "include": "#doc-comment" },
+        { "include": "#line-comment" },
+        { "include": "#block-comment" }
+      ]
+    },
+    "doc-comment": {
+      "name": "comment.line.documentation.salus",
+      "match": "(///)(?!/).*$",
+      "captures": {
+        "1": { "name": "punctuation.definition.comment.documentation.salus" }
+      }
+    },
+    "line-comment": {
+      "name": "comment.line.double-slash.salus",
+      "match": "(//).*$",
+      "captures": {
+        "1": { "name": "punctuation.definition.comment.salus" }
+      }
+    },
+    "block-comment": {
+      "name": "comment.block.salus",
+      "begin": "/\\*",
+      "end": "\\*/",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.comment.begin.salus" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.comment.end.salus" }
+      },
+      "patterns": [
+        { "include": "#block-comment" }
+      ]
+    },
+
+    "attributes": {
+      "patterns": [
+        { "include": "#inner-attribute" },
+        { "include": "#outer-attribute" }
+      ]
+    },
+    "inner-attribute": {
+      "name": "meta.attribute.inner.salus",
+      "begin": "(#)(!)(\\[)\\s*((?:::)?[\\p{XID_Start}_]\\p{XID_Continue}*(?:::[\\p{XID_Start}_]\\p{XID_Continue}*)*)?",
+      "end": "\\]",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.attribute.salus" },
+        "2": { "name": "punctuation.definition.attribute.inner.salus" },
+        "3": { "name": "punctuation.section.attribute.begin.salus" },
+        "4": { "name": "entity.name.function.attribute.salus" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.section.attribute.end.salus" }
+      },
+      "patterns": [
+        { "include": "#attribute-arguments" }
+      ]
+    },
+    "outer-attribute": {
+      "name": "meta.attribute.outer.salus",
+      "begin": "(#)(\\[)\\s*((?:::)?[\\p{XID_Start}_]\\p{XID_Continue}*(?:::[\\p{XID_Start}_]\\p{XID_Continue}*)*)?",
+      "end": "\\]",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.attribute.salus" },
+        "2": { "name": "punctuation.section.attribute.begin.salus" },
+        "3": { "name": "entity.name.function.attribute.salus" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.section.attribute.end.salus" }
+      },
+      "patterns": [
+        { "include": "#attribute-arguments" }
+      ]
+    },
+    "attribute-arguments": {
+      "patterns": [
+        {
+          "match": "(?<!\\p{XID_Continue})([\\p{XID_Start}_]\\p{XID_Continue}*)\\s*(=)(?![=>])",
+          "captures": {
+            "1": { "name": "variable.parameter.attribute.salus" },
+            "2": { "name": "keyword.operator.assignment.salus" }
+          }
+        },
+        { "include": "#attribute-brackets" },
+        { "include": "#expression" }
+      ]
+    },
+    "attribute-brackets": {
+      "begin": "\\[",
+      "end": "\\]",
+      "beginCaptures": {
+        "0": { "name": "punctuation.section.brackets.begin.salus" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.section.brackets.end.salus" }
+      },
+      "patterns": [
+        { "include": "#attribute-arguments" }
+      ]
+    },
+
+    "module-declaration": {
+      "name": "meta.module.declaration.salus",
+      "begin": "\\b(module)\\b",
+      "end": "(;)|$",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.module.salus" }
+      },
+      "endCaptures": {
+        "1": { "name": "punctuation.terminator.statement.salus" }
+      },
+      "patterns": [
+        { "include": "#comments" },
+        { "match": "\\.", "name": "punctuation.accessor.salus" },
+        { "match": "[\\p{XID_Start}_]\\p{XID_Continue}*", "name": "entity.name.namespace.salus" }
+      ]
+    },
+    "import-declaration": {
+      "name": "meta.import.declaration.salus",
+      "begin": "\\b(import)\\b",
+      "end": "(;)|$",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.import.salus" }
+      },
+      "endCaptures": {
+        "1": { "name": "punctuation.terminator.statement.salus" }
+      },
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#string-literal" },
+        { "match": "\\bcpp\\b", "name": "keyword.other.import.cpp.salus" },
+        { "include": "#import-alias" },
+        { "include": "#import-item-list" },
+        { "match": "\\*", "name": "keyword.operator.wildcard.salus" },
+        { "match": "\\.", "name": "punctuation.accessor.salus" },
+        { "match": "[\\p{XID_Start}_]\\p{XID_Continue}*", "name": "entity.name.namespace.salus" }
+      ]
+    },
+    "import-alias": {
+      "match": "\\b(as)\\s+([\\p{XID_Start}_]\\p{XID_Continue}*)",
+      "captures": {
+        "1": { "name": "keyword.control.import.alias.salus" },
+        "2": { "name": "entity.name.namespace.alias.salus" }
+      }
+    },
+    "import-item-list": {
+      "name": "meta.import.items.salus",
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": {
+        "0": { "name": "punctuation.section.braces.begin.salus" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.section.braces.end.salus" }
+      },
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#import-alias" },
+        { "match": ",", "name": "punctuation.separator.comma.salus" },
+        { "match": "[\\p{XID_Start}_]\\p{XID_Continue}*", "name": "variable.other.import.salus" }
+      ]
+    },
+
+    "strings": {
+      "patterns": [
+        { "include": "#format-string" },
+        { "include": "#string-literal" }
+      ]
+    },
+    "string-escapes": {
+      "patterns": [
+        { "match": "\\\\u\\{[0-9A-Fa-f]+\\}", "name": "constant.character.escape.unicode.salus" },
+        { "match": "\\\\[nrt\\\\\"'0]", "name": "constant.character.escape.salus" },
+        { "match": "\\\\.", "name": "invalid.illegal.escape.salus" }
+      ]
+    },
+    "string-literal": {
+      "name": "string.quoted.double.salus",
+      "begin": "\"",
+      "end": "\"",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.string.begin.salus" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.string.end.salus" }
+      },
+      "patterns": [
+        { "include": "#string-escapes" }
+      ]
+    },
+    "format-string": {
+      "name": "string.quoted.double.format.salus",
+      "begin": "(?<!\\p{XID_Continue})(f)(\")",
+      "end": "\"",
+      "beginCaptures": {
+        "1": { "name": "storage.type.string.format.salus" },
+        "2": { "name": "punctuation.definition.string.begin.salus" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.string.end.salus" }
+      },
+      "patterns": [
+        { "include": "#string-escapes" },
+        { "match": "\\{\\{|\\}\\}", "name": "constant.character.escape.brace.salus" },
+        { "include": "#interpolation" },
+        { "match": "\\}", "name": "invalid.illegal.unmatched-brace.salus" }
+      ]
+    },
+    "interpolation": {
+      "name": "meta.interpolation.salus",
+      "contentName": "meta.embedded.line.salus",
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": {
+        "0": { "name": "punctuation.section.interpolation.begin.salus" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.section.interpolation.end.salus" }
+      },
+      "patterns": [
+        { "include": "#format-spec" },
+        { "include": "#interpolation-braces" },
+        { "include": "#expression" }
+      ]
+    },
+    "interpolation-braces": {
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": {
+        "0": { "name": "punctuation.section.braces.begin.salus" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.section.braces.end.salus" }
+      },
+      "patterns": [
+        { "include": "#interpolation-braces" },
+        { "include": "#expression" }
+      ]
+    },
+    "format-spec": {
+      "match": "(?<!:)(:)(?!:)([^{}\"'()\\[\\]:]*)(?=\\})",
+      "captures": {
+        "1": { "name": "punctuation.separator.format-spec.salus" },
+        "2": { "name": "constant.other.format-spec.salus" }
+      }
+    },
+
+    "char-literal": {
+      "name": "string.quoted.single.char.salus",
+      "match": "(')(?:(\\\\u\\{[0-9A-Fa-f]+\\}|\\\\[nrt\\\\\"'0])|([^'\\\\\\n]))(')",
+      "captures": {
+        "1": { "name": "punctuation.definition.char.begin.salus" },
+        "2": { "name": "constant.character.escape.salus" },
+        "4": { "name": "punctuation.definition.char.end.salus" }
+      }
+    },
+    "lifetime": {
+      "match": "(')([\\p{XID_Start}_]\\p{XID_Continue}*)(?![\\p{XID_Continue}'])",
+      "captures": {
+        "1": { "name": "punctuation.definition.lifetime.salus" },
+        "2": { "name": "storage.modifier.lifetime.salus" }
+      }
+    },
+
+    "function-definition": {
+      "patterns": [
+        {
+          "name": "meta.function.definition.salus",
+          "match": "\\b(fn)\\s+([\\p{XID_Start}_]\\p{XID_Continue}*)",
+          "captures": {
+            "1": { "name": "storage.type.function.salus" },
+            "2": { "name": "entity.name.function.salus" }
+          }
+        },
+        {
+          "name": "meta.function.destructor.salus",
+          "match": "(~)([\\p{XID_Start}_]\\p{XID_Continue}*)(?=\\s*\\()",
+          "captures": {
+            "1": { "name": "punctuation.definition.destructor.salus" },
+            "2": { "name": "entity.name.function.destructor.salus" }
+          }
+        },
+        { "match": "\\bfn\\b", "name": "storage.type.function.salus" }
+      ]
+    },
+    "type-definition": {
+      "patterns": [
+        {
+          "name": "meta.type.definition.salus",
+          "match": "\\b(?:(struct)|(enum)|(union)|(concept)|(type))\\s+([\\p{XID_Start}_]\\p{XID_Continue}*)",
+          "captures": {
+            "1": { "name": "storage.type.struct.salus" },
+            "2": { "name": "storage.type.enum.salus" },
+            "3": { "name": "storage.type.union.salus" },
+            "4": { "name": "storage.type.concept.salus" },
+            "5": { "name": "storage.type.alias.salus" },
+            "6": { "name": "entity.name.type.salus" }
+          }
+        },
+        { "match": "\\bstruct\\b", "name": "storage.type.struct.salus" },
+        { "match": "\\benum\\b", "name": "storage.type.enum.salus" },
+        { "match": "\\bunion\\b", "name": "storage.type.union.salus" },
+        { "match": "\\bconcept\\b", "name": "storage.type.concept.salus" },
+        { "match": "\\btype\\b", "name": "storage.type.alias.salus" },
+        { "match": "\\bimpl\\b", "name": "storage.type.impl.salus" }
+      ]
+    },
+
+    "keywords": {
+      "patterns": [
+        { "match": "\\b(?:module)\\b", "name": "keyword.control.module.salus" },
+        { "match": "\\b(?:import)\\b", "name": "keyword.control.import.salus" },
+        { "match": "\\b(?:export)\\b", "name": "keyword.control.export.salus" },
+        { "match": "\\b(?:if|else|match|while|for|loop|in)\\b", "name": "keyword.control.salus" },
+        { "match": "\\b(?:return|break|continue)\\b", "name": "keyword.control.flow.salus" },
+        { "match": "\\b(?:await)\\b", "name": "keyword.control.await.salus" },
+        { "match": "\\b(?:let|var)\\b", "name": "storage.type.variable.salus" },
+        { "match": "\\b(?:const|static|mut|ref|unsafe|async|constexpr|extern|move|dyn)\\b", "name": "storage.modifier.salus" },
+        { "match": "\\b(?:where)\\b", "name": "keyword.other.where.salus" },
+        { "match": "\\b(?:as)\\b", "name": "keyword.operator.cast.salus" },
+        { "match": "\\b(?:pre|post)\\b(?=\\s*\\()", "name": "keyword.other.contract.salus" }
+      ]
+    },
+    "booleans": {
+      "match": "\\b(?:true|false)\\b",
+      "name": "constant.language.boolean.salus"
+    },
+    "self": {
+      "patterns": [
+        { "match": "\\bself\\b", "name": "variable.language.self.salus" },
+        { "match": "\\bSelf\\b", "name": "entity.name.type.self.salus" }
+      ]
+    },
+
+    "primitive-type-with-unit": {
+      "name": "meta.type.unit-annotated.salus",
+      "contentName": "meta.unit-annotation.salus",
+      "begin": "\\b(i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize|f32|f64)(\\[)",
+      "end": "\\]",
+      "beginCaptures": {
+        "1": { "name": "storage.type.primitive.salus" },
+        "2": { "name": "punctuation.definition.unit.begin.salus" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.unit.end.salus" }
+      },
+      "patterns": [
+        { "include": "#unit-annotation-contents" }
+      ]
+    },
+    "primitive-type": {
+      "match": "\\b(?:i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize|f32|f64|bool|char|str|void)\\b",
+      "name": "storage.type.primitive.salus"
+    },
+
+    "numeric-literal-with-unit": {
+      "name": "meta.literal.quantity.salus",
+      "contentName": "meta.unit-annotation.salus",
+      "begin": "(?:(?<![\\p{XID_Continue}.])|(?<=\\.\\.))(?:(0x[0-9A-Fa-f][0-9A-Fa-f_]*)|(0b[01][01_]*)|([0-9][0-9_]*(?:\\.[0-9][0-9_]*(?:[eE][+-]?[0-9]+)?|[eE][+-]?[0-9]+))|([0-9][0-9_]*))(\\[)",
+      "end": "\\]",
+      "beginCaptures": {
+        "1": { "name": "constant.numeric.hex.salus" },
+        "2": { "name": "constant.numeric.binary.salus" },
+        "3": { "name": "constant.numeric.float.salus" },
+        "4": { "name": "constant.numeric.integer.decimal.salus" },
+        "5": { "name": "punctuation.definition.unit.begin.salus" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.unit.end.salus" }
+      },
+      "patterns": [
+        { "include": "#unit-annotation-contents" }
+      ]
+    },
+    "numeric-literal": {
+      "patterns": [
+        {
+          "match": "(?:(?<![\\p{XID_Continue}.])|(?<=\\.\\.))0x[0-9A-Fa-f][0-9A-Fa-f_]*(?!\\p{XID_Continue})",
+          "name": "constant.numeric.hex.salus"
+        },
+        {
+          "match": "(?:(?<![\\p{XID_Continue}.])|(?<=\\.\\.))0b[01][01_]*(?!\\p{XID_Continue})",
+          "name": "constant.numeric.binary.salus"
+        },
+        {
+          "match": "(?:(?<![\\p{XID_Continue}.])|(?<=\\.\\.))[0-9][0-9_]*(?:\\.[0-9][0-9_]*(?:[eE][+-]?[0-9]+)?|[eE][+-]?[0-9]+)(?!\\p{XID_Continue})",
+          "name": "constant.numeric.float.salus"
+        },
+        {
+          "match": "(?:(?<![\\p{XID_Continue}.])|(?<=\\.\\.))[0-9][0-9_]*(?!\\p{XID_Continue})",
+          "name": "constant.numeric.integer.decimal.salus"
+        }
+      ]
+    },
+
+    "unit-annotation-contents": {
+      "patterns": [
+        { "include": "#unit-bracketed-atom" },
+        { "include": "#unit-group" },
+        {
+          "match": "(\\{)([^{}]*)(\\})",
+          "captures": {
+            "1": { "name": "punctuation.definition.unit-annotation.begin.salus" },
+            "2": { "name": "string.unquoted.unit-annotation.salus" },
+            "3": { "name": "punctuation.definition.unit-annotation.end.salus" }
+          }
+        },
+        { "match": "10[*^]", "name": "constant.numeric.unit-base.salus" },
+        { "match": "[+-]?[0-9]+", "name": "constant.numeric.unit.salus" },
+        { "match": "[./]", "name": "keyword.operator.unit.salus" },
+        { "match": "[^\\s\\[\\]{}()./0-9+\\-]+", "name": "support.type.unit.salus" }
+      ]
+    },
+    "unit-bracketed-atom": {
+      "name": "meta.unit.bracketed-atom.salus",
+      "begin": "\\[",
+      "end": "\\]",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.unit.atom.begin.salus" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.unit.atom.end.salus" }
+      },
+      "patterns": [
+        { "include": "#unit-annotation-contents" }
+      ]
+    },
+    "unit-group": {
+      "begin": "\\(",
+      "end": "\\)",
+      "beginCaptures": {
+        "0": { "name": "punctuation.section.group.unit.begin.salus" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.section.group.unit.end.salus" }
+      },
+      "patterns": [
+        { "include": "#unit-annotation-contents" }
+      ]
+    },
+
+    "tuple-index": {
+      "match": "(?<=\\.)(?<!\\.\\.)[0-9]+(?!\\p{XID_Continue})",
+      "name": "variable.other.member.tuple-index.salus"
+    },
+    "macro-call": {
+      "name": "meta.macro-call.salus",
+      "match": "(?<!\\p{XID_Continue})([\\p{XID_Start}_]\\p{XID_Continue}*)(!)(?=\\s*\\()",
+      "captures": {
+        "1": { "name": "entity.name.function.macro.salus" },
+        "2": { "name": "punctuation.definition.macro.salus" }
+      }
+    },
+    "function-call": {
+      "name": "meta.function-call.salus",
+      "match": "(?<!\\p{XID_Continue})([\\p{XID_Start}_]\\p{XID_Continue}*)(?=\\s*(?:::\\s*<[^()]*>\\s*)?\\()",
+      "captures": {
+        "1": { "name": "entity.name.function.salus" }
+      }
+    },
+    "namespace": {
+      "match": "(?<!\\p{XID_Continue})([\\p{Ll}_]\\p{XID_Continue}*)(?=\\s*::)",
+      "captures": {
+        "1": { "name": "entity.name.namespace.salus" }
+      }
+    },
+    "type-name": {
+      "match": "(?<!\\p{XID_Continue})\\p{Lu}\\p{XID_Continue}*",
+      "name": "entity.name.type.salus"
+    },
+    "member-access": {
+      "match": "(?<=\\.)(?<!\\.\\.)[\\p{XID_Start}_]\\p{XID_Continue}*",
+      "name": "variable.other.member.salus"
+    },
+
+    "operators": {
+      "patterns": [
+        { "match": "::", "name": "keyword.operator.namespace.salus" },
+        { "match": "->", "name": "keyword.operator.arrow.salus" },
+        { "match": "=>", "name": "keyword.operator.arrow.fat.salus" },
+        { "match": "\\|>", "name": "keyword.operator.pipe.salus" },
+        { "match": "\\.\\.=?", "name": "keyword.operator.range.salus" },
+        { "match": "\\?\\?", "name": "keyword.operator.coalesce.salus" },
+        { "match": "\\?\\.", "name": "keyword.operator.optional-chain.salus" },
+        { "match": "\\?", "name": "keyword.operator.try.salus" },
+        { "match": "<<=|>>=|\\+=|-=|\\*=|/=|%=|&=|\\|=|\\^=", "name": "keyword.operator.assignment.compound.salus" },
+        { "match": "==|!=|<=|>=", "name": "keyword.operator.comparison.salus" },
+        { "match": "&&|\\|\\|", "name": "keyword.operator.logical.salus" },
+        { "match": "<<|>>", "name": "keyword.operator.bitwise.shift.salus" },
+        { "match": "!", "name": "keyword.operator.logical.not.salus" },
+        { "match": "[<>]", "name": "keyword.operator.comparison.salus" },
+        { "match": "=", "name": "keyword.operator.assignment.salus" },
+        { "match": "[+\\-*/%]", "name": "keyword.operator.arithmetic.salus" },
+        { "match": "[&|^]", "name": "keyword.operator.bitwise.salus" },
+        { "match": "@", "name": "keyword.operator.binding.salus" }
+      ]
+    },
+    "punctuation": {
+      "patterns": [
+        { "match": ";", "name": "punctuation.terminator.statement.salus" },
+        { "match": ",", "name": "punctuation.separator.comma.salus" },
+        { "match": ":", "name": "punctuation.separator.colon.salus" },
+        { "match": "\\.", "name": "punctuation.accessor.salus" },
+        { "match": "[{}]", "name": "punctuation.section.braces.salus" },
+        { "match": "[()]", "name": "punctuation.section.parens.salus" },
+        { "match": "[\\[\\]]", "name": "punctuation.section.brackets.salus" }
+      ]
+    }
+  }
+}

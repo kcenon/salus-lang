@@ -29,6 +29,8 @@ python3 tools/verify.py --json > /tmp/salus-verify.json
 
 ## 빌드하고 예제 실행하기
 
+VS Code용 **Salus** 확장을 설치하면 `.sal` 파일이 Salus 언어 모드로 열린다. `sal-main`으로 새 프로그램을 시작하고, `sal-fn`으로 함수를 추가할 수 있다. 이미 만들어진 예제를 보려면 `examples/prototype.sal`을 연다. [확장 설치와 패키징 방법](../editors/vscode/README.md)
+
 ```sh
 make -C compiler/prototype
 compiler/prototype/build/salus --help

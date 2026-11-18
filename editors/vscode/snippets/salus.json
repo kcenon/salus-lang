@@ -1,0 +1,24 @@
+{
+  "Salus main program": {
+    "prefix": "sal-main",
+    "description": "실행 가능한 Salus 모듈과 main 함수를 삽입합니다.",
+    "body": [
+      "module ${1:demo};",
+      "import std.io;",
+      "",
+      "export fn main() {",
+      "\tio::println(\"${2:ready}\");",
+      "}",
+      "$0"
+    ]
+  },
+  "Salus function": {
+    "prefix": "sal-fn",
+    "description": "인자와 반환 타입이 있는 함수를 삽입합니다.",
+    "body": [
+      "fn ${1:identity}(${2:value}: ${3:i32}) -> ${3} {",
+      "\t${2}$0",
+      "}"
+    ]
+  }
+}
