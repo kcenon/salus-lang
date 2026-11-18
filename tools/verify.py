@@ -2,6 +2,7 @@
 """Build the Salus prototype and verify its public CLI against review examples."""
 import argparse
 from contextlib import closing
+from datetime import date
 import json
 import os
 import re
@@ -14,6 +15,8 @@ from pathlib import Path
 from typing import NamedTuple, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
+REVIEWED_COMMIT = "3ed62fa20107e3dda9dbbc94f19318c78c005592"
+REVIEW_RECORD = f"review/prototype-pilot/technical-review-{REVIEWED_COMMIT[:7]}.json"
 PROTO_REL = "compiler/prototype"
 PROTO = ROOT / PROTO_REL
 PROBE_TIMEOUT = 12
@@ -103,6 +106,20 @@ def git_head():
     except Infra:
         return None
     return (head.strip() or None) if rc == 0 else None
+
+
+def recorded_technical_review():
+    """Read the decision about the archived run independently of the current test result."""
+    try:
+        review = json.loads((ROOT / REVIEW_RECORD).read_text(encoding="utf-8"))["review"]
+        summary = {key: review[key] for key in ("status", "scope", "reviewed_commit", "reviewed_on")}
+        reviewed_on = date.fromisoformat(summary["reviewed_on"]).isoformat()
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return None
+    if (summary["status"] != "approved" or summary["scope"] != "prototype_test_results"
+            or summary["reviewed_commit"] != REVIEWED_COMMIT or summary["reviewed_on"] != reviewed_on):
+        return None
+    return {**summary, "record": REVIEW_RECORD}
 
 
 def block(text, pad="    ", mark="│"):
@@ -297,7 +314,11 @@ def print_console(rep):
                     print(block(obs["run"][stream]))
     passed = sum(c["status"] == "passed" for c in rep["cases"])
     print(f"\n자동 검증 {LABEL[rep['status']]} · 검수 사례 {passed}/{len(CASES)}건 통과")
-    print("사람 검토 대기 · 정수 계산의 직관성, 진단으로 수정할 수 있는지, Rust 비교 조건의 공정성")
+    review = rep["recorded_technical_review"]
+    if review:
+        print(f"시니어 승인 · {review['reviewed_commit'][:7]}의 시제품 시험 결과 "
+              f"({review['reviewed_on']}) · {review['record']}")
+    print("사람 판단 대기 · 정수 계산의 직관성, 진단의 이해도, 파일럿 비교 조건의 공정성")
 
 
 def main(argv=None):
@@ -314,7 +335,8 @@ def main(argv=None):
             print(message, file=sys.stderr, flush=True)
 
     rep = {"mode": "full" if args.full else "quick", "status": "passed",
-           "git_head": git_head(), "human_review": "pending", "cases": [], "stages": []}
+           "git_head": git_head(), "human_review": "pending",
+           "recorded_technical_review": recorded_technical_review(), "cases": [], "stages": []}
 
     progress("시제품 빌드 중")
     build_argv, binary = make("build")

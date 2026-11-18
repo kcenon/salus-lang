@@ -23,7 +23,9 @@ python3 tools/verify.py --full
 python3 tools/verify.py --json > /tmp/salus-verify.json
 ```
 
-`--json`은 `--full`과 함께 쓸 수 있다. 종료 코드 0은 요청한 자동 검증 통과, 1은 기대값 불일치 또는 회귀 명령 실패, 2는 인수·도구·빌드·입력 등 실행기가 확인한 검증 환경 오류다. 보고서의 `cases`에는 사례별 종료 코드와 출력, `stages`에는 실행한 단계, 시험 건수 또는 실패 사유가 담긴다. `git_head`는 체크아웃의 기준 커밋이며 Git 정보를 얻을 수 없으면 `null`이다. `human_review`는 `pending`으로 기록한다. 독립 검토자는 진단의 이해도, 비교 과제의 공정성, 수용·수정 이유를 검토 기록에 남긴다. [사람 대상 파일럿의 검토 절차](prereg/prototype-diagnostics-pilot.md#진행자-실행-방법)
+`--json`은 `--full`과 함께 쓸 수 있다. 종료 코드 0은 요청한 자동 검증 통과, 1은 기대값 불일치 또는 회귀 명령 실패, 2는 인수·도구·빌드·입력 등 실행기가 확인한 검증 환경 오류다. 보고서의 `cases`에는 사례별 종료 코드와 출력, `stages`에는 실행한 단계, 시험 건수 또는 실패 사유가 담긴다. `git_head`는 체크아웃의 기준 커밋이며 Git 정보를 얻을 수 없으면 `null`이다.
+
+`recorded_technical_review`에는 시니어가 이미 승인한 시험의 대상 커밋(`reviewed_commit`), 날짜, 기록 경로가 표시된다. 해당 기록을 읽을 수 없으면 값은 `null`이다. 2026-11-18 승인은 `3ed62fa`의 결과에 적용한다. 새 실행의 `status`는 그 실행의 시험 결과로 정하며, 진단의 이해도와 파일럿 비교 조건에 대한 사람 판단은 `human_review: pending`으로 표시한다. [기술 검증 승인 기록](prereg/prototype-diagnostics-pilot.md#2026-11-18-시제품-기술-검증-승인)
 
 ## 빌드하고 예제 실행하기
 

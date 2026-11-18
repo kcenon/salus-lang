@@ -64,3 +64,11 @@ macOS arm64에서 Python 3.9.6, Apple Clang 21, rustc 1.88.0과 `uom` 0.38.0을 
 python3 tests/prototype/test_pilot.py --rehearse-in review/prototype-pilot/local/run-02
 python3 review/prototype-pilot/pilot.py report review/prototype-pilot/local/run-02
 ```
+
+## 2026-11-18 시제품 기술 검증 승인
+
+사용자가 시니어 독립 검토자로서 커밋 `3ed62fa`의 **시제품 시험 결과를 승인했다.** 기본 검수 10건에서 정수 계산값, 패닉 전 출력 순서, 세 진단의 위치와 수정 후 출력을 확인했다. 회귀 시험 135건이 통과했고, 그중 CLI 시험 27건은 ASan·UBSan 빌드에서도 다시 통과했다. 사용자는 이 실행 결과를 해당 버전의 기술 검증 근거로 수용했다. [승인과 전체 시험 결과](../../review/prototype-pilot/technical-review-3ed62fa.json)
+
+승인 기록의 `review`에는 결정과 대상 커밋이, `evidence`에는 시험한 Git 트리와 당시 보고서가 들어 있다. 당시에는 Git 메타데이터를 제외한 사본에서 실행했으므로 보고서의 `git_head`는 `null`이다. 같은 커밋을 별도로 체크아웃해 다시 실행한 결과 모든 사례의 출력·진단과 단계별 판정·건수가 일치했다.
+
+파일럿 사전 리뷰에서는 두 언어의 풀이가 관용적인지, A·B 과제의 단서와 난이도가 비교에 적합한지를 판단한다. 6인 파일럿의 수정 시간과 오수정률은 실제 참여 후에 집계한다.

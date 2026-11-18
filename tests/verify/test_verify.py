@@ -11,6 +11,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 REAL_BINARY = ROOT / "compiler/prototype/build/salus"
+REVIEW_PATH = Path("review/prototype-pilot/technical-review-3ed62fa.json")
 SOURCES = (
     "examples/integers.sal",
     "tests/prototype/cases/i32-range.sal",
@@ -64,6 +65,7 @@ class VerificationCLI(unittest.TestCase):
         result = self.report()
         self.assertEqual(result["mode"], "quick")
         self.assertIsNone(result["git_head"])
+        self.assertIsNone(result["recorded_technical_review"])
         cases = {case["id"]: case for case in result["cases"]}
         expected = {"integer-context", "literal-range", "div-zero", "overflow-add",
                     "unit", "frame", "phi", "unit-fixed", "frame-fixed", "phi-fixed"}
@@ -86,6 +88,37 @@ class VerificationCLI(unittest.TestCase):
         self.assertIn("div-zero.sal:4:18: [E_RUNTIME]", combined["stdout"])
         for name in SOURCES:
             self.assertEqual((self.project / name).read_bytes(), (ROOT / name).read_bytes())
+
+    def test_previous_approval_identifies_its_evidence_even_if_this_run_fails(self):
+        path = self.project / REVIEW_PATH
+        path.parent.mkdir(parents=True)
+        shutil.copyfile(ROOT / REVIEW_PATH, path)
+        record = json.loads(path.read_text(encoding="utf-8"))
+        report = record["evidence"]["report"]
+        self.assertEqual((report["mode"], report["status"], len(report["cases"])),
+                         ("full", "passed", 10))
+        self.assertTrue(all(row["status"] == "passed" for row in report["cases"] + report["stages"]))
+        counts = {s["id"]: s["tests"] for s in report["stages"] if "tests" in s}
+        self.assertEqual(counts.pop("sanitizer-cli"), 27)
+        self.assertEqual(sum(counts.values()), 135)
+
+        self.replace("examples/integers.sal", "i32 = 10", "i32 = 11")
+        current = self.report(code=1)
+        self.assertIsNone(current["git_head"])
+        self.assertEqual(current["recorded_technical_review"], {
+            "scope": "prototype_test_results", "status": "approved", "reviewed_on": "2026-11-18",
+            "reviewed_commit": "3ed62fa20107e3dda9dbbc94f19318c78c005592", "record": str(REVIEW_PATH),
+        })
+
+    def test_invalid_review_record_cannot_supply_an_approval(self):
+        path = self.project / REVIEW_PATH
+        path.parent.mkdir(parents=True)
+        saved = json.loads((ROOT / REVIEW_PATH).read_text(encoding="utf-8"))["review"]
+        for contents in ("{", "[]", json.dumps({"review": {**saved, "reviewed_commit": "0" * 40}}),
+                         json.dumps({"review": {**saved, "scope": "pilot"}})):
+            with self.subTest(contents=contents):
+                path.write_text(contents, encoding="utf-8")
+                self.assertIsNone(self.report()["recorded_technical_review"])
 
     def test_multiple_mismatches_remain_visible(self):
         self.replace("examples/integers.sal", "i32 = 10", "i32 = 11")
