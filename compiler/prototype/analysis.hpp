@@ -54,7 +54,13 @@ using StructTable = std::map<std::string, StructInfo>;
 // SleepUntil (time::sleep_until(i32) => void) is always the operand of an
 // Await; ClockNow (time::now() => i32) is a synchronous clock read.
 enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNew, AffineFlip,
-                     ChannelBounded, SleepUntil, ClockNow, AtomicNew };
+                     ChannelBounded, SleepUntil, ClockNow, AtomicNew,
+                     // io::read_line() => str: impure blocking read of one UTF-8 input line.
+                     ReadLine,
+                     // Pure operations on unprotected text: text::field(str, str, i32) => str,
+                     // text::field_count(str, str) => i32, text::byte_len(str) => i32 and
+                     // text::contains_only(str, str) => bool.
+                     TextField, TextFieldCount, TextByteLen, TextContainsOnly };
 
 // ChannelSend / ChannelRecv are always the operand of an Await. Spawn's single
 // argument is a user Call whose ExprInfo holds the async callee. AtomicLoad /

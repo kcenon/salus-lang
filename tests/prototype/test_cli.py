@@ -82,6 +82,28 @@ class PrototypeCLI(unittest.TestCase):
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.assertEqual((merged.returncode, merged.stdout), (run.returncode, ordered + diagnostic))
 
+    def test_text_operations_keep_protected_types_and_input_out_of_predicates(self):
+        for action, code in (
+            ('text::field(Phi::new("PRIVATE-SENTINEL"), "|", 0);', "E_PHI"),
+            ('text::field("a", Phi::new("PRIVATE-SENTINEL"), 0);', "E_PHI"),
+            ('text::field_count(Phi::new("PRIVATE-SENTINEL"), "|");', "E_PHI"),
+            ('text::byte_len(Phi::new("PRIVATE-SENTINEL"));', "E_PHI"),
+            ('text::contains_only("x", Phi::new("PRIVATE-SENTINEL"));', "E_PHI"),
+            ('text::field("a", "|", 1.5);', "E_TYPE"),
+            ('text::field("a", "|");', "E_TYPE"),
+            ('text::field_count("a", true);', "E_TYPE"),
+            ('io::read_line("extra");', "E_TYPE"),
+            ('assert(io::read_line() == "");', "E_TYPE"),
+        ):
+            with self.subTest(action=action):
+                self.reject(program(action), code)
+        for clause in ("pre(via())", "post(via())"):
+            self.reject('module predicate; fn f() ' + clause + ' {} '
+                        'fn via() -> bool { reads() } fn reads() -> bool { io::read_line() == "" } fn main() {}',
+                        "E_TYPE")
+        self.valid('module pure; fn middle(x: str) -> str post(r: text::byte_len(r) == 1) '
+                   '{ text::field(x, "|", 1) } fn main(){ io::println(middle("a|b")); }', "b\n")
+
     def test_atomic_handles_share_identity_and_independent_cells_keep_their_values(self):
         self.valid('''module aliases;
 struct Owner { cell: AtomicI32; }

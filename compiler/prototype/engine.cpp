@@ -687,15 +687,19 @@ private:
         }
     }
 
-    // Work backwards from output operations. This also finds indirect effects in
+    // Work backwards from observable operations. This also finds indirect effects in
     // mutually recursive and forward-declared predicate helpers.
     void check_contract_calls() {
         if (contract_calls_.empty()) return;
         const auto output = reaching(writes_output_);
         const auto tasks = reaching(task_effects_);
+        const auto input = reaching(reads_input_);
         for (const auto& [pos, callee] : contract_calls_) {
             if (output.contains(callee)) {
                 fail(pos, "E_TYPE", "contract predicate calls `" + callee->name + "`, which can write output");
+            }
+            if (input.contains(callee)) {
+                fail(pos, "E_TYPE", "contract predicate calls `" + callee->name + "`, which can read input");
             }
             if (tasks.contains(callee)) {
                 fail(pos, "E_TYPE",
@@ -1258,6 +1262,23 @@ private:
             return record(e, std::move(info));
         }
 
+        if (path == "io::read_line") {
+            require_arity(e, path, 0, e.args.size());
+            if (in_contract_) {
+                fail(e.pos, "E_TYPE",
+                     "a contract or assert predicate cannot read input with `io::read_line()`");
+            }
+            reads_input_.insert(current_function_);
+            info.builtin = Builtin::ReadLine;
+            info.type = simple_type(Kind::Text);
+            return record(e, std::move(info));
+        }
+
+        if (path == "text::field" || path == "text::field_count" || path == "text::byte_len" ||
+            path == "text::contains_only") {
+            return check_text_call(e, path, scope);
+        }
+
         if (path == "AtomicI32::new") {
             require_arity(e, path, 1, e.args.size());
             const Type i32 = simple_type(Kind::Int32);
@@ -1331,7 +1352,8 @@ private:
             if (path.find("::") != std::string::npos) {
                 fail(e.pos, "E_NAME",
                      "unknown function `" + path +
-                         "`; available builtins are io::println, log::info, Phi::new, "
+                         "`; available builtins include io::println, io::read_line, text::field, text::field_count, "
+                         "text::byte_len, text::contains_only, log::info, Phi::new, "
                          "Point3::<Frame>::new, Affine::<From,To>::flip_xy, channel::bounded, "
                          "AtomicI32::new, time::now and time::sleep_until");
             }
@@ -1356,6 +1378,40 @@ private:
         info.callee = &fn;
         note_call(fn, e.pos);
         info.type = sig.result;
+        return record(e, std::move(info));
+    }
+
+    // Pure text builtins. Every argument is checked in order against its
+    // parameter type (the field index in i32 context), so protected data is
+    // rejected with E_PHI and an early-returning argument makes the call never.
+    Type check_text_call(const Expr& e, const std::string& path, const Scope& scope) {
+        const Type str = simple_type(Kind::Text);
+        const Type i32 = simple_type(Kind::Int32);
+        ExprInfo info;
+        std::vector<Type> params;
+        if (path == "text::field") {
+            params = {str, str, i32};
+            info.builtin = Builtin::TextField;
+            info.type = str;
+        } else if (path == "text::field_count") {
+            params = {str, str};
+            info.builtin = Builtin::TextFieldCount;
+            info.type = i32;
+        } else if (path == "text::byte_len") {
+            params = {str};
+            info.builtin = Builtin::TextByteLen;
+            info.type = i32;
+        } else {
+            params = {str, str};
+            info.builtin = Builtin::TextContainsOnly;
+            info.type = simple_type(Kind::Bool);
+        }
+        require_arity(e, path, params.size(), e.args.size());
+        for (std::size_t i = 0; i < params.size(); ++i) {
+            const Type t = check_expected(e.args[i], scope, params[i]);
+            require_assignable(params[i], t, e.args[i].pos,
+                               "argument " + std::to_string(i + 1) + " of `" + path + "`");
+        }
         return record(e, std::move(info));
     }
 
@@ -1973,6 +2029,7 @@ private:
     bool in_contract_ = false;
     std::unordered_map<const Function*, std::vector<const Function*>> callers_;
     std::unordered_set<const Function*> writes_output_;
+    std::unordered_set<const Function*> reads_input_; // Functions that call io::read_line directly.
     std::unordered_set<const Function*> task_effects_; // Observable operations on tasks, channels, atomics or the clock.
     std::vector<std::pair<Position, const Function*>> contract_calls_;
     const Expr* immediate_ = nullptr; // Operand being consumed by `.await` or `.spawn(...)`.
@@ -2651,6 +2708,42 @@ private:
             const Value initial = co_await eval(e.args.front(), env);
             Value v;
             v.atomic = std::make_shared<coop::AtomicI32>(initial.integer);
+            co_return v;
+        }
+        case Builtin::ReadLine: {
+            out_.flush(); // Make prompts visible before blocking.
+            Value v;
+            if (!read_text_line(std::cin, v.text)) {
+                fail(e.pos, "E_RUNTIME", "cannot read a UTF-8 input line");
+            }
+            co_return v;
+        }
+        case Builtin::TextField: {
+            const Value value = co_await eval(e.args[0], env);
+            const Value separator = co_await eval(e.args[1], env);
+            const Value index = co_await eval(e.args[2], env);
+            Value v;
+            v.text = std::string(text_field(value.text, separator.text, index.integer));
+            co_return v;
+        }
+        case Builtin::TextFieldCount: {
+            const Value value = co_await eval(e.args[0], env);
+            const Value separator = co_await eval(e.args[1], env);
+            Value v;
+            v.integer = text_field_count(value.text, separator.text);
+            co_return v;
+        }
+        case Builtin::TextByteLen: {
+            const Value value = co_await eval(e.args[0], env);
+            Value v;
+            v.integer = text_byte_len(value.text);
+            co_return v;
+        }
+        case Builtin::TextContainsOnly: {
+            const Value value = co_await eval(e.args[0], env);
+            const Value alphabet = co_await eval(e.args[1], env);
+            Value v;
+            v.boolean = text_contains_only(value.text, alphabet.text);
             co_return v;
         }
         case Builtin::None:

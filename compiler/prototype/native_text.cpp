@@ -4,8 +4,10 @@
 #include <array>
 #include <cstdlib>
 #include <cstring>
+#include <iostream>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace {
 
@@ -16,6 +18,7 @@ using salus::native::Text;
 struct Builder : Text {
     std::string storage;
     Builder() : Text{1, nullptr, 0} { sync(); }
+    explicit Builder(std::string text) : Text{1, nullptr, 0}, storage(std::move(text)) { sync(); }
     void sync() {
         bytes = storage.data();
         size = static_cast<std::int64_t>(storage.size());
@@ -29,6 +32,15 @@ T read_slot(const void* address) {
     T value;
     std::memcpy(&value, address, sizeof(value));
     return value;
+}
+
+// A borrowed view of a text header. An empty text never yields a view over a
+// possibly null pointer; a nonempty one must have bytes.
+std::string_view view(const Text* text) {
+    if (!text || text->size < 0) std::abort();
+    if (text->size == 0) return {};
+    if (!text->bytes) std::abort();
+    return std::string_view(text->bytes, static_cast<std::size_t>(text->size));
 }
 
 } // namespace
@@ -54,8 +66,7 @@ void salus_format_append(Text* output, std::int32_t kind, const void* source_slo
     std::string& result = builder->storage;
     switch (static_cast<FormatKind>(kind)) {
     case FormatKind::Text: {
-        const Text& source = *read_slot<const Text*>(source_slot);
-        result.append(source.bytes, static_cast<std::size_t>(source.size));
+        result += view(read_slot<const Text*>(source_slot));
         break;
     }
     case FormatKind::I32:
@@ -81,6 +92,37 @@ void salus_format_append(Text* output, std::int32_t kind, const void* source_slo
         std::abort();
     }
     builder->sync();
+}
+
+Text* salus_read_line() {
+    // Make pending prompts visible before blocking on input.
+    std::cout.flush();
+    std::string line;
+    if (!salus::read_text_line(std::cin, line)) return nullptr; // The call site raises a Salus panic.
+    return new Builder(std::move(line));
+}
+
+Text* salus_text_field(const Text* value, const Text* separator, std::int32_t index) {
+    const std::string_view source = view(value);
+    const std::string_view split = view(separator);
+    // Copy before returning: the field views the borrowed argument bytes.
+    return new Builder(std::string(salus::text_field(source, split, index)));
+}
+
+std::int32_t salus_text_field_count(const Text* value, const Text* separator) {
+    const std::string_view source = view(value);
+    const std::string_view split = view(separator);
+    return salus::text_field_count(source, split);
+}
+
+std::int32_t salus_text_byte_len(const Text* value) {
+    return salus::text_byte_len(view(value));
+}
+
+std::int32_t salus_text_contains_only(const Text* value, const Text* alphabet) {
+    const std::string_view source = view(value);
+    const std::string_view allowed = view(alphabet);
+    return salus::text_contains_only(source, allowed) ? 1 : 0;
 }
 
 } // extern "C"

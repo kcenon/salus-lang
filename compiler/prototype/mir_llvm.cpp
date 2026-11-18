@@ -52,6 +52,12 @@
 // A format builds its result through salus_format_new/salus_format_append,
 // passing the address of each checked operand slot with its static display
 // kind; the builder is parked in a frame slot so unwinding releases it.
+//
+// The text builtins io::read_line and text::field also produce owned dynamic
+// text, so they enable the same counted-text discipline as Op::Format. Their
+// operands are exactly str slots (protected text is never accepted), loaded
+// left to right and borrowed for the duration of the C ABI call. read_line
+// returns null on failure and the call site raises the runtime panic.
 
 #include "mir.hpp"
 #include "native_cell.hpp"
@@ -280,6 +286,11 @@ struct RuntimeUse {
     bool format_new = false;
     bool format_append = false;
     bool args_keep_text = false;
+    bool read_line = false;
+    bool text_field = false;
+    bool text_field_count = false;
+    bool text_byte_len = false;
+    bool text_contains_only = false;
 
     void emit(std::ostream& out) const {
         const std::pair<bool, std::string_view> declarations[] = {
@@ -333,6 +344,11 @@ struct RuntimeUse {
             {format_new, "declare ptr @salus_format_new()"},
             {format_append, "declare void @salus_format_append(ptr, i32, ptr, ptr, i64)"},
             {args_keep_text, "declare void @salus_args_keep_text(ptr, i32, ptr)"},
+            {read_line, "declare ptr @salus_read_line()"},
+            {text_field, "declare ptr @salus_text_field(ptr, ptr, i32)"},
+            {text_field_count, "declare i32 @salus_text_field_count(ptr, ptr)"},
+            {text_byte_len, "declare i32 @salus_text_byte_len(ptr)"},
+            {text_contains_only, "declare i32 @salus_text_contains_only(ptr, ptr)"},
         };
         bool any = false;
         for (const auto& [used, text] : declarations) {
@@ -507,7 +523,7 @@ private:
 
     bool is_copy_array(Type type) const { return is_array(type) && !owns_type(type); }
 
-    // Dynamic text only exists in modules using Op::Format.
+    // Dynamic text only exists in modules using Op::Format, Op::ReadLine or Op::TextField.
     bool is_counted_text(Type type) const { return ctx_.dynamic_text && is_text_like(type); }
 
     // Frame values holding one counted runtime reference (or null).
@@ -741,6 +757,21 @@ private:
             return;
         case Op::Format:
             format(ins);
+            return;
+        case Op::ReadLine:
+            text_call(ins, "@salus_read_line", ctx_.runtime.read_line, Type::Text, {});
+            return;
+        case Op::TextField:
+            text_call(ins, "@salus_text_field", ctx_.runtime.text_field, Type::Text, {Type::Text, Type::Text, Type::I32});
+            return;
+        case Op::TextFieldCount:
+            text_call(ins, "@salus_text_field_count", ctx_.runtime.text_field_count, Type::I32, {Type::Text, Type::Text});
+            return;
+        case Op::TextByteLen:
+            text_call(ins, "@salus_text_byte_len", ctx_.runtime.text_byte_len, Type::I32, {Type::Text});
+            return;
+        case Op::TextContainsOnly:
+            text_call(ins, "@salus_text_contains_only", ctx_.runtime.text_contains_only, Type::Bool, {Type::Text, Type::Text});
             return;
         case Op::Copy:
         case Op::Bind:
@@ -1552,6 +1583,40 @@ private:
         assign(ins.dst, Type::Text, builder, true);
     }
 
+    // Text operands are borrowed through the call. Text results carry one new reference.
+    void text_call(const Instruction& ins, const char* callee, bool& used, Type result,
+                   std::initializer_list<Type> parameters) {
+        if (ins.args.size() != parameters.size()) invalid("text operation arity mismatch");
+        used = true;
+        std::string args;
+        Index index = 0;
+        for (Type parameter : parameters) {
+            const Index slot = arg(ins, index++);
+            if (slot_type(slot) != parameter) invalid("text operand type mismatch");
+            if (!args.empty()) args += ", ";
+            args += llvm_type(parameter) + ' ' + load(slot);
+        }
+        if (result == Type::Text) {
+            const std::string output = throwing_call("ptr", callee, args);
+            if (ins.op == Op::ReadLine) {
+                const std::string ok = temp();
+                line(ok + " = icmp ne ptr " + output + ", null");
+                check(ok, ins.pos, "", "cannot read a UTF-8 input line");
+            }
+            assign(ins.dst, result, output, true);
+            return;
+        }
+        const std::string scalar = temp();
+        line(scalar + " = call i32 " + callee + "(" + args + ")");
+        if (result == Type::Bool) {
+            const std::string flag = temp();
+            line(flag + " = icmp ne i32 " + scalar + ", 0");
+            store(ins.dst, result, flag);
+        } else {
+            store(ins.dst, result, scalar);
+        }
+    }
+
     // ---- Spatial values: inline [3 x double] points, i1 affine markers ----
 
     using PointParts = std::array<std::string, 3>;
@@ -1964,7 +2029,8 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     for (const Function& function : module.functions) {
         for (const Instruction& ins : function.code) {
             if (ins.op == Op::Spawn) spawn_targets.insert(ins.target);
-            if (ins.op == Op::Format) dynamic_text = true;
+            // Every producer of owned dynamic text enables counted text slots.
+            if (ins.op == Op::Format || ins.op == Op::ReadLine || ins.op == Op::TextField) dynamic_text = true;
         }
     }
     const bool owning = !module.structures.empty() || module.tasks || dynamic_text;

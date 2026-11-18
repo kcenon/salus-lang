@@ -449,6 +449,11 @@ private:
             case B::AtomicNew: op = Op::AtomicNew; break;
             case B::PointNew: op = Op::MakePoint; break;
             case B::AffineFlip: op = Op::AffineFlip; break;
+            case B::ReadLine: op = Op::ReadLine; break;
+            case B::TextField: op = Op::TextField; break;
+            case B::TextFieldCount: op = Op::TextFieldCount; break;
+            case B::TextByteLen: op = Op::TextByteLen; break;
+            case B::TextContainsOnly: op = Op::TextContainsOnly; break;
             case B::None: op = Op::Call; break;
             default: unsupported(e.pos, "this built-in function");
             }

@@ -54,7 +54,8 @@ enum class Op {
     MakeArray, RepeatArray, IndexArray, MakeStruct, Field, TakeField, Drop,
     ChannelNew, Send, Receive, ScopeOpen, TimedOpen, ScopeJoin, ScopeClose, Spawn,
     ClockNow, SleepUntil, AtomicNew, AtomicLoad, AtomicStore, JumpExpired, JumpCancelled, CancelReturn,
-    Call, Print, Format, Audit, Guard, Branch, Jump, Return
+    Call, Print, Format, Audit, Guard, Branch, Jump, Return,
+    ReadLine, TextField, TextFieldCount, TextByteLen, TextContainsOnly
 };
 
 // Each operand is a typed frame slot. A Unit result has no slot. Branches
@@ -70,6 +71,10 @@ enum class Op {
 // Drop lists the owning slots to clear and destroy, in execution order.
 // Format concatenates the display text of its already evaluated operands, in
 // order, into a Text result; format_units[i] is the unit suffix of args[i].
+// ReadLine has no operands and a Text result; it flushes program output, then
+// reads one line from standard input. TextField(value, separator, index) => Text,
+// TextFieldCount(value, separator) => I32, TextByteLen(value) => I32 and
+// TextContainsOnly(value, alphabet) => Bool take already evaluated operands.
 struct Instruction {
     Op op;
     Position pos;

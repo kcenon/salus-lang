@@ -1,6 +1,6 @@
 # M2 동등성 비교 초안 · ADT A01
 
-G0에서 검토할 첫 비교 사례는 같은 합성 입원 메시지(ADT A01)를 순서대로 처리한 두 실행이다. 각 실행에서 수집한 ACK, 최종 FHIR Patient, 감사를 비교한다. 수기 관측 파일로 비교 규칙을 시험하고, 로컬 Rust 처리기에 같은 입력을 보내 실제 관측을 사례별 기대값과 대조한다. G0에서 독립 검토자가 비교 규칙을 확정하고, M2와 Salus MVP가 준비되면 각 구현의 수집기가 같은 형식으로 관측을 내보낸다. [로드맵 8.6](../08-roadmap.md#86-검증-전략)
+G0에서 검토할 첫 비교 사례는 같은 합성 입원 메시지(ADT A01)를 순서대로 처리한 두 실행이다. 각 실행에서 수집한 ACK, 최종 FHIR Patient, 감사를 비교한다. 수기 관측 파일로 비교 규칙을 시험하고, 로컬 Rust와 Salus의 세 실행기에 같은 입력을 보내 실제 관측을 사례별 기대값과 대조한다. G0에서 독립 검토자가 비교 규칙을 확정하고, M2와 Salus MVP가 준비되면 각 구현의 수집기가 같은 형식으로 관측을 내보낸다. [로드맵 8.6](../08-roadmap.md#86-검증-전략)
 
 ## 실행과 판독
 
@@ -30,7 +30,7 @@ python3 -IB review/m2-equivalence/rehearse.py
 m2_dir=$(mktemp -d)
 python3 -IB review/m2-equivalence/rehearse.py --case training-admission --output "$m2_dir/observed.json"
 python3 -IB review/m2-equivalence/compare.py review/m2-equivalence/examples/reference.json "$m2_dir/observed.json"
-python3 -IB -m unittest discover -s tests/m2 -p 'test_*.py'
+python3 -IB tests/m2/test_rehearsal.py
 ```
 
 | 사례 | 주입 순서와 기대 결과 |
@@ -47,6 +47,23 @@ python3 -IB -m unittest discover -s tests/m2 -p 'test_*.py'
 종료 코드는 위 비교기와 같다. `different`이면 저장한 관측에서 해당 영역을 확인한다. `incomparable`의 `rustc_unavailable`은 빌드 도구 경로, `ack_route`는 응답 수신처와 송신처, `processor_timeout`은 입력 종료를 포함한 사례 전체의 제한 시간(기본 10초), `output_exists`는 결과 파일 경로를 가리킨다. `--timeout`으로 로컬 실행의 제한 시간을 조정할 수 있다.
 
 리허설은 합성 식별자 하나를 쓰는 순차 A01, 프로세스 안의 Patient 상태와 감사 전달을 다룬다. 재전송 키는 (송신 앱, 송신 시설, 원본 메시지 ID)다. 이미 승인한 키로 다른 원문을 받으면 실행을 종료하고 완결된 관측을 발행하지 않는다. TCP 전송, FHIR 서버의 영속화·장애 복구, 독립 작성자의 M2와 Salus 간 대조는 후속 검증 범위다. [Rust 처리기](../../review/m2-equivalence/processor.rs) · [실행 수집기](../../review/m2-equivalence/rehearse.py)
+
+## Rust와 Salus의 실행 비교
+
+저장소 루트에서 Python 3.9 이상, C++20 컴파일러, LLVM 16 이상을 지원하는 `clang++`와 `rustc`로 재현한다. `--engine all`은 한 시나리오를 Rust, Salus AST, MIR, 네이티브에 각각 독립된 저장소로 실행한다. `--engine ast`, `mir`, `native` 중 하나를 지정하면 해당 실행과 고정 기대값을 대조한다. 다른 위치의 Salus 컴파일러는 `--salus PATH`, 이미 빌드한 기준 실행 파일은 `--processor PATH`로 지정한다. Salus 단독 실행에는 Rust 도구 체인이 필요하지 않다.
+
+```sh
+make -C compiler/prototype
+m2_dir=$(mktemp -d)
+python3 -IB review/m2-equivalence/rehearse.py --engine all --case training-admission
+python3 -IB review/m2-equivalence/rehearse.py --engine all --output "$m2_dir/captures"
+python3 -IB review/m2-equivalence/compare.py "$m2_dir/captures/rust.json" "$m2_dir/captures/native.json"
+python3 -IB -m unittest discover -s tests/m2 -p 'test_*.py'
+```
+
+보고서의 `expected`에는 네 실행과 고정 기대값의 대조 결과가, `against_rust`에는 Rust와 각 Salus 실행 사이의 대조 결과가 들어간다. 일곱 대조가 모두 일치하면 종료 코드는 0이다. 어느 한 대조에서 차이가 나면 1이고, 한 실행이라도 관측이 불완전하면 2다. 네 실행이 같은 잘못된 ACK를 반환하면 `against_rust`의 세 항목이 일치해도 `expected`에서 차이가 검출된다. `--output`은 단일 실행에서는 새 관측 파일, 전체 비교에서는 `rust.json`, `ast.json`, `mir.json`, `native.json`을 담을 새 디렉터리 경로다. [실행기별 검증 시험](../../tests/m2/test_salus.py)
+
+Salus는 세그먼트와 필드를 해석하고, 송신처·원본 ID로 재전송 여부를 판정하고, ACK 원문과 FHIR Patient·감사 JSON을 직접 만든다. Python 어댑터는 원문 한 건마다 같은 Salus 프로그램을 호출한다. 조회와 쓰기는 키·값으로 주고받고, 어댑터는 처리기가 마지막 ACK를 출력하고 정상 종료한 뒤 쓰기와 감사 전달을 함께 반영한다. 처리 중 실패하면 해당 ACK를 보내지 않는다. 이 비교는 동기식 로컬 저장소 기술 리허설이며 독립 작성자 M2, TCP·FHIR 서버 연동과 내구성 검증은 로드맵의 후속 단계다. [Salus 처리기](../../review/m2-equivalence/admission.sal) · [전송·저장 어댑터](../../review/m2-equivalence/salus_transport.py)
 
 ## 관측 파일
 
@@ -81,3 +98,11 @@ macOS에서 독립 명령줄 시험 17개가 통과했다. 두 실행이 같은 
 macOS arm64(Rust 1.88, Python 3.9)와 Ubuntu 24.04 x86-64(Rosetta, Rust 1.75, Python 3.12)에서 관측 파일 비교 시험 17개와 실제 프로세스 시험 12개가 각각 통과했다. 두 환경에서 저장한 관측도 시나리오별로 서로 일치했다. 재전송과 두 송신처 구분, 거부 뒤의 빈 저장소, 잘못된 원본 ID와 감사 참조, 미완성 프레임, ACK 전후 시간 초과를 공개 명령으로 확인했다. [실제 처리기 회귀 시험](../../tests/m2/test_rehearsal.py)
 
 Rust 처리기 초안을 작성한 Claude Opus(`claude-opus-5-5`) 1회의 경과 시간은 1분 46초였다. 입력은 22,868토큰(일반 6, 캐시 쓰기 13,056, 캐시 읽기 9,806), 출력은 11,512토큰이었다. 통합 과정에서 첫 프레임으로 MSH 필드 위치 오류를 재현하고 수정했다. 수집기 작성과 검증 시간은 별도로 집계하지 않았다.
+
+## 2026-11-19 Salus 처리기 차등 리허설
+
+macOS arm64와 Ubuntu 24.04 x86-64(Rosetta)에서 M2 회귀 시험 36개가 각각 통과했다. 단일 입원 1건과 재전송·거부 8건을 Rust 및 세 Salus 실행기에 각각 보냈다. 시나리오마다 고정 기대값 대조 4개와 Rust 기준 대조 3개가 일치했다. 실행기별로 두 운영체제에서 수집한 관측 파일 8쌍도 같은 규칙으로 대조했다. PID 세그먼트 전체 누락에서 초안의 `AR`를 재현해 `AE` 및 ERR 코드 101로 수정했고, 기대 파일에 없는 식별자도 원문으로부터 등록되는지 검증했다. [Salus 처리기와 회귀 시험](../../tests/m2/test_salus.py)
+
+네 실행이 모두 같은 잘못된 원본 메시지 ID를 반환하도록 한 시험에서는 세 쌍의 실행 결과가 일치하고 네 기대값 대조가 모두 `acks`에서 실패했다. 표준 입력에서는 CR·LF와 마지막 개행의 유무를 보존했고, 잘못된 UTF-8은 읽기 위치에서 멈춘 뒤 이미 만든 자원을 해제했다. 네이티브 할당 수는 정상 종료와 패닉을 각각 20회 반복해 확인했다. [입력과 네이티브 수명 시험](../../tests/g2/test_engines.py)
+
+독립된 작업 디렉터리에서 Claude Opus(`claude-opus-5-5`)로 컴파일러 전단·MIR, LLVM·네이티브 런타임, Salus 처리기 초안을 각각 작성했다. 세 호출의 첫 시작부터 마지막 종료까지 2분 22초, 개별 실행 시간 합계는 6분 48초였다. 기록된 입력 1,024,874토큰은 일반 42, 캐시 쓰기 163,597, 캐시 읽기 861,235이며 출력은 37,814토큰이다. 이 수치는 세 Opus 호출에서 측정했다.

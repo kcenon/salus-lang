@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <deque>
+#include <iostream>
 #include <memory>
 #include <optional>
 #include <ostream>
@@ -792,6 +793,40 @@ void Machine::step() {
         audit_ << salus::audit_line(as<std::string>(arg(frame, inst, 0)));
         audit_.flush();
         break;
+    case Op::ReadLine: {
+        out_.flush(); // Make prompts visible before blocking.
+        std::string line;
+        if (!salus::read_text_line(std::cin, line)) {
+            fail(inst.pos, "cannot read a UTF-8 input line");
+        }
+        store(frame, inst.dst, std::move(line));
+        break;
+    }
+    case Op::TextField: {
+        // Copy the view into an owned string before storing over any slot.
+        std::string field(salus::text_field(as<std::string>(arg(frame, inst, 0)),
+                                            as<std::string>(arg(frame, inst, 1)),
+                                            as<std::int32_t>(arg(frame, inst, 2))));
+        store(frame, inst.dst, std::move(field));
+        break;
+    }
+    case Op::TextFieldCount: {
+        const std::int32_t count = salus::text_field_count(as<std::string>(arg(frame, inst, 0)),
+                                                           as<std::string>(arg(frame, inst, 1)));
+        store(frame, inst.dst, count);
+        break;
+    }
+    case Op::TextByteLen: {
+        const std::int32_t length = salus::text_byte_len(as<std::string>(arg(frame, inst, 0)));
+        store(frame, inst.dst, length);
+        break;
+    }
+    case Op::TextContainsOnly: {
+        const bool only = salus::text_contains_only(as<std::string>(arg(frame, inst, 0)),
+                                                    as<std::string>(arg(frame, inst, 1)));
+        store(frame, inst.dst, only);
+        break;
+    }
     case Op::Guard:
         guard(inst, frame);
         break;

@@ -62,10 +62,10 @@ def parse_ack(frame, request):
     return ack
 
 
-async def exchange(processor, directory, messages):
+async def exchange(command, directory, messages):
     try:
         proc = await asyncio.create_subprocess_exec(
-            str(processor), str(directory), cwd=directory, stdin=asyncio.subprocess.PIPE,
+            *map(str, command), cwd=directory, stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True, limit=1 << 20)
     except OSError:
         raise compare.Incomparable("processor_unavailable") from None
@@ -147,9 +147,82 @@ def build_processor(directory):
                                capture_output=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired):
         raise compare.Incomparable("build_failed") from None
-    if build.returncode:
+    if build.returncode or not binary.is_file() or not os.access(binary, os.X_OK):
         raise compare.Incomparable("build_failed")
     return binary
+
+
+ENGINES = ("rust", "ast", "mir", "native")
+
+
+def processor_command(engine, args, work, sinks):
+    if engine == "rust":
+        processor = args.processor.absolute() if args.processor else build_processor(work)
+        return [processor, sinks]
+    compiler = args.salus.absolute()
+    source = HERE / "admission.sal"
+    if engine == "native":
+        binary = work / "admission"
+        try:
+            build = subprocess.run([compiler, "build", "-o", binary, source],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        except OSError:
+            raise compare.Incomparable("salus_unavailable") from None
+        except subprocess.TimeoutExpired:
+            raise compare.Incomparable("build_failed") from None
+        if build.returncode or not binary.is_file() or not os.access(binary, os.X_OK):
+            raise compare.Incomparable("build_failed")
+        worker = [binary]
+    else:
+        if not compiler.is_file() or not os.access(compiler, os.X_OK):
+            raise compare.Incomparable("salus_unavailable")
+        worker = [compiler, "run", "--engine", engine, source]
+    return [sys.executable, "-IB", HERE / "salus_transport.py", sinks, *worker]
+
+
+def observe(engine, args, root, expected, expected_path):
+    work = root / engine
+    sinks = work / "observations"
+    sinks.mkdir(parents=True)
+    command = processor_command(engine, args, work, sinks)
+    messages = expected["inputs"]
+    try:
+        acks = asyncio.run(asyncio.wait_for(exchange(command, sinks, messages), args.timeout))
+    except asyncio.TimeoutError:
+        raise compare.Incomparable("processor_timeout") from None
+    if not all((sinks / name).is_file() for name in ("patients.json", "audit.json")):
+        raise compare.Incomparable("invalid_input")
+    patients = patient_table(compare.load_capture(sinks / "patients.json"))
+    audit = compare.load_capture(sinks / "audit.json")
+    # EOF, a closed ACK stream, successful process exit and both final stores
+    # establish the observation boundary for these synchronous processors.
+    capture = {"format": compare.FORMAT, "scenario": args.case, "inputs": messages,
+               "boundary": {"input_closed": True, "in_flight": 0, "pending": {"work": 0, "fhir": 0, "audit": 0}},
+               "acks": acks, "patients": patients, "audit": audit}
+    actual = root / (engine + ".json")
+    actual.write_text(exact_json(capture) + "\n", encoding="utf-8")
+    return compare.compare(expected_path, actual)
+
+
+def publish(output, root, engines):
+    try:
+        if len(engines) == 1:
+            os.link(root / (engines[0] + ".json"), output)
+            return
+        output.mkdir(mode=0o700)
+    except FileExistsError:
+        raise compare.Incomparable("output_exists") from None
+    created = []
+    try:
+        for engine in engines:
+            name = engine + ".json"
+            os.link(root / name, output / name)
+            created.append(output / name)
+    except OSError:
+        for path in created:
+            path.unlink()
+        output.rmdir()
+        raise
 
 
 def rehearse(args):
@@ -158,44 +231,48 @@ def rehearse(args):
     compare.analyze(expected)
     if expected["scenario"] != args.case:
         raise compare.Incomparable("scenario_mismatch")
-    # Stage on the destination filesystem so an optional capture can be published atomically.
+    engines = ENGINES if args.engine == "all" else (args.engine,)
     with tempfile.TemporaryDirectory(dir=args.output.parent if args.output else None) as scratch:
-        work = Path(scratch).resolve()
-        processor = args.processor.absolute() if args.processor else build_processor(work)
-        sinks = work / "observations"
-        sinks.mkdir()
-        messages = expected["inputs"]
-        try:
-            acks = asyncio.run(asyncio.wait_for(exchange(processor, sinks, messages), args.timeout))
-        except asyncio.TimeoutError:
-            raise compare.Incomparable("processor_timeout") from None
-        if not all((sinks / name).is_file() for name in ("patients.json", "audit.json")):
-            raise compare.Incomparable("invalid_input")
-        patients = patient_table(compare.load_capture(sinks / "patients.json"))
-        audit = compare.load_capture(sinks / "audit.json")
-        # The synchronous process has consumed EOF, closed ACK output, exited successfully
-        # and published both final sinks. No worker or queue survives this boundary.
-        capture = {"format": compare.FORMAT, "scenario": args.case, "inputs": messages,
-                   "boundary": {"input_closed": True, "in_flight": 0, "pending": {"work": 0, "fhir": 0, "audit": 0}},
-                   "acks": acks, "patients": patients, "audit": audit}
-        actual = work / "observed.json"
-        actual.write_text(exact_json(capture) + "\n", encoding="utf-8")
-        code, report = compare.compare(expected_path, actual)
-        if args.output and code in (0, 1):
+        root = Path(scratch).resolve()
+        results = {}
+        for engine in engines:
             try:
-                os.link(actual, args.output)
-            except FileExistsError:
-                raise compare.Incomparable("output_exists") from None
+                results[engine] = observe(engine, args, root, expected, expected_path)
+            except compare.Incomparable as exc:
+                results[engine] = 2, {"status": "incomparable", "reason": exc.reason}
+            except (OSError, RecursionError):
+                results[engine] = 2, {"status": "incomparable", "reason": "invalid_input"}
+        code, report = results[engines[0]]
+        if args.engine == "all":
+            code = max(result[0] for result in results.values())
+            pairs = {}
+            for engine in ENGINES[1:]:
+                if results["rust"][0] == 2 or results[engine][0] == 2:
+                    pairs[engine] = {"status": "incomparable", "reason": "capture_unavailable"}
+                else:
+                    pair_code, pairs[engine] = compare.compare(root / "rust.json", root / (engine + ".json"))
+                    code = max(code, pair_code)
+            report = {"status": ("equivalent", "different", "incomparable")[code],
+                      "expected": {engine: result[1] for engine, result in results.items()},
+                      "against_rust": pairs}
+        if args.output and code != 2:
+            publish(args.output, root, engines)
         return code, report
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", choices=tuple(CASES), default="retry-and-rejection")
+    parser.add_argument("--engine", choices=(*ENGINES, "all"), default="rust",
+                        help="run Rust, a Salus engine, or all four with differential comparison")
+    parser.add_argument("--salus", type=Path, default=HERE.parents[1] / "compiler/prototype/build/salus",
+                        help="path to the Salus compiler for the AST, MIR and native engines")
     parser.add_argument("--processor", type=Path, help="use this executable in place of the bundled Rust processor")
-    parser.add_argument("--output", type=Path, help="write the complete observed capture to a new file")
+    parser.add_argument("--output", type=Path, help="new capture file, or a new directory of four captures with --engine all")
     parser.add_argument("--timeout", type=float, default=10, help="maximum seconds for the complete scenario, including EOF")
     args = parser.parse_args()
+    if args.processor and args.engine not in ("rust", "all"):
+        parser.error("--processor selects the Rust/reference executable for --engine rust or all")
     if not (math.isfinite(args.timeout) and args.timeout > 0):
         parser.error("--timeout must be a finite positive number")
     try:

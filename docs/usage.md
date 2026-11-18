@@ -23,7 +23,7 @@ python3 tools/verify.py
 | 정적 거부와 런타임 오류 | `2147483648`을 `i32`에 대입하면 `check`와 `run`이 모두 `E_TYPE`을 낸다. 0 나눗셈과 덧셈 오버플로는 `check`를 통과한 뒤 `run`에서 멈춘다. 출력과 진단을 한 스트림으로도 받아 패닉 직전의 순서를 확인한다. |
 | 단위·좌표계·환자 식별자 | 원본의 오류 위치와 `E_UNIT`, `E_SPACE`, `E_PHI`를 확인한다. 임시 복사본에 문서의 수정을 적용하면 각각 `250 mg/s`, `0 mm`, `accepted`가 출력된다. |
 
-전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러와 `clang++`, `PATH`에 있는 Cargo·rustc가 필요하다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있다. `--full`은 기본 검수에 이어 CLI·문서·M1·M2·G2 시험, 새니타이저를 적용한 Salus 컴파일러의 CLI·두 엔진 시험, Rust 비교판, 자동 파일럿 리허설, 검증 스크립트 자체 시험을 실행한다. M1에서는 247건의 단위 환산과 거부 진단을 MIR과 네이티브 양쪽에서 오라클과 대조한다. M2의 `m2-live` 단계는 로컬 Rust 처리기에 단일 입원과 재전송·거부 시나리오를 보내고 실제 ACK와 저장 결과를 대조한다. G2에서는 16건을 일반 빌드와 네이티브 새니타이저 빌드로 각각 실행하고, 별도 수명 시험에서 정상 반환·패닉 뒤의 할당 수도 검사한다. [A01 단독 재현과 관측 파일 저장](prereg/m2-a01-equivalence.md#실제-처리기로-a01-재현하기)
+전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러와 `clang++`, `PATH`에 있는 Cargo·rustc가 필요하다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있다. `--full`은 기본 검수에 이어 CLI·문서·M1·M2·G2 시험, 새니타이저를 적용한 Salus 컴파일러의 CLI·두 엔진 시험, Rust 비교판, 자동 파일럿 리허설, 검증 스크립트 자체 시험을 실행한다. M1에서는 247건의 단위 환산과 거부 진단을 MIR과 네이티브 양쪽에서 오라클과 대조한다. M2의 `m2-live`와 `m2-salus` 단계는 로컬 Rust와 Salus의 세 실행기에 단일 입원 및 재전송·거부 시나리오를 보내고 실제 ACK와 저장 결과를 대조한다. G2에서는 16건을 일반 빌드와 네이티브 새니타이저 빌드로 각각 실행하고, 별도 수명 시험에서 정상 반환·패닉 뒤의 할당 수도 검사한다. [A01 단독 재현과 관측 파일 저장](prereg/m2-a01-equivalence.md#rust와-salus의-실행-비교)
 
 ```sh
 python3 tools/verify.py --full
@@ -54,6 +54,34 @@ accepted
 ```
 
 첫 줄은 250 mg과 750 mg을 더해 그램으로 환산한 값이다. 둘째 줄은 RAS 점을 LPS 좌표계로 변환해 같은 위치의 두 점 사이에서 잰 거리다. 마지막 줄은 보호된 식별자를 담지 않은 로그 메시지다. [예제 소스](../examples/prototype.sal)
+
+## 실행 중 표준 입력에서 읽기
+
+`io::read_line()`은 대기 전에 표준 출력을 비우고 UTF-8 한 줄을 동기적으로 읽는다. 읽은 LF와 그 앞의 CR을 문자열에 보존한다. 빈 줄은 `"\n"`, 마지막 개행이 없는 줄은 읽은 내용, 더 읽을 바이트가 없는 EOF는 `""`를 반환한다. 잘못된 UTF-8이나 읽기 오류는 호출 위치의 `E_RUNTIME`이다. 계약과 `assert`의 조건식에서 직접 또는 함수를 거쳐 입력을 읽으면 `E_TYPE`이 발생한다. [UTF-8 유효 범위](https://datatracker.ietf.org/doc/html/rfc3629#section-4)
+
+아래 프로그램은 입력의 첫 필드인 `검체`를 출력한다. 저장소 루트에서 실행한다.
+
+```sh
+make -C compiler/prototype
+workdir=$(mktemp -d)
+cat > "$workdir/field.sal" <<'SAL'
+module sample;
+fn main() {
+    let line = io::read_line();
+    io::println(text::field(line, "|", 0));
+}
+SAL
+printf '검체|A01\n' | compiler/prototype/build/salus run --engine mir "$workdir/field.sal"
+```
+
+| 연산 | 결과 |
+|---|---|
+| `text::field(value, separator, index)` | 리터럴 구분자로 나눈 0부터 시작하는 필드다. 빈 필드와 마지막 빈 필드를 보존한다. 음수 또는 범위 밖의 첨자는 빈 문자열을 반환한다. |
+| `text::field_count(value, separator)` | 같은 분할의 필드 개수다. 빈 원문도 필드 하나이고 빈 구분자를 주면 원문 전체가 필드 하나다. |
+| `text::byte_len(value)` | UTF-8 바이트 수다. 길이와 필드 수는 `i32` 최댓값에서 멈춘다. |
+| `text::contains_only(value, alphabet)` | 원문의 유니코드 스칼라 각각이 허용 문자 집합에 있으면 참이다. 빈 원문은 참이다. |
+
+문자열 연산에 보호된 `Phi<str>`나 `PatientId`를 넘기면 `E_PHI`가 발생한다. 같은 입력을 읽는 실제 프로그램으로는 합성 A01의 메시지 유형과 환자 식별자를 검사하고 ACK를 작성하는 Salus 처리기가 있다. [A01 소스](../review/m2-equivalence/admission.sal) · [네 실행 비교 방법](prereg/m2-a01-equivalence.md#rust와-salus의-실행-비교)
 
 ## 같은 소스를 MIR과 네이티브로 실행하기
 

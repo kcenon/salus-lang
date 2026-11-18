@@ -111,6 +111,61 @@ class DualEngines(unittest.TestCase):
         self.assertEqual(traces[1], traces[2])
         return traces[1]
 
+    def test_utf8_input_preserves_line_terminators_and_exact_field_boundaries(self):
+        self.src.write_text(r'''module input;
+fn middle(line: str) -> str { text::field(line, "||", 1) }
+fn main() {
+    let first = io::read_line();
+    let fields = [middle(first), text::field(first, "||", 2)];
+    io::println(text::byte_len(first)); io::println(fields[0]); io::println(fields[1]);
+    let empty = io::read_line(); io::println(text::byte_len(empty));
+    let tail = io::read_line(); io::println(tail);
+    io::println(text::byte_len(io::read_line()));
+    io::println(text::field_count("::::", "::")); io::println(text::field("a::b", "::", -1));
+    io::println(text::field_count("", ",")); io::println(text::field("그대로", "", 0));
+    io::println(text::field("끝", "", 1));
+    io::println(text::contains_only("가🙂가", "🙂가")); io::println(text::contains_only("갂", "가각"));
+    io::println(text::contains_only("\0", "x\0")); io::println(text::contains_only("", ""));
+}''', encoding="utf-8")
+        self.build()
+        data = "한||🙂||끝\r\n".encode() + b"\nlast\x00field"
+        expected = (str(len("한||🙂||끝\r\n".encode())) + "\n🙂\n끝\r\n\n1\nlast\x00field\n"
+                    "0\n3\n\n1\n그대로\n\ntrue\nfalse\ntrue\ntrue\n").encode()
+        for cmd in ([SALUS, "run", self.src], [SALUS, "run", "--engine", "mir", self.src], [self.bin]):
+            run = subprocess.run(cmd, input=data, capture_output=True, timeout=20)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, b""))
+
+    def test_invalid_utf8_input_panics_at_read_and_unwinds_live_resources(self):
+        self.src.write_text('''module input;
+struct Guard { label: str; ~Guard(){ trace::audit(self.label); } }
+fn main() {
+    let first = io::read_line();
+    let g = Guard { label: text::field(first, "|", 0) };
+    let bad = io::read_line();
+    io::println(bad);
+}''')
+        self.build()
+        error = f"audit:cleanup\n{self.src}:6:15: [E_RUNTIME] cannot read a UTF-8 input line\n".encode()
+        for bad in (b"\x80", b"\xc0\xaf", b"\xe0\x80\x80", b"\xed\xa0\x80", b"\xf4\x90\x80\x80", b"\xf0\x9f"):
+            for cmd in ([SALUS, "run", self.src], [SALUS, "run", "--engine", "mir", self.src], [self.bin]):
+                run = subprocess.run(cmd, input=b"cleanup|ok\n" + bad, capture_output=True, timeout=20)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (1, b"", error))
+
+    def test_input_and_split_text_are_released_without_a_format_operation(self):
+        template = '''module lifetime;
+struct Bag { fields: [str; 2]; }
+fn main() {
+    let line = io::read_line();
+    let piece = text::field("a|long dynamically owned text", "|", 1);
+    let bag = Bag { fields: [line, piece] };
+    text::field(bag.fields[1], " ", 0);
+    ASSERTION
+}'''
+        for condition in ("true", "false"):
+            self.src.write_text(template.replace("ASSERTION", f"assert({condition});"))
+            error = f"{self.src}:8:5: [E_RUNTIME] assertion failed" if condition == "false" else None
+            self.check_native_lifetime(error, stdin="")
+
     def test_registered_measurement_executes_all_cases_and_meets_the_point_floors(self):
         sanitize = ["--sanitize-native"] if SANITIZE_NATIVE else []
         proc = self.run_command(sys.executable, "-IB", ROOT / "review/g2-coverage/measure.py",
@@ -833,7 +888,7 @@ fn main() {
                 self.compare(program, "", "unit", diagnostic if is_panic else None)
                 self.check_native_lifetime(diagnostic if is_panic else None)
 
-    def check_native_lifetime(self, diagnostic=None, tasks=False, schedule=None):
+    def check_native_lifetime(self, diagnostic=None, tasks=False, schedule=None, stdin=None):
         order = ["--schedule", schedule] if schedule else []
         sanitize = ["--sanitize-native"] if SANITIZE_NATIVE else []
         ir = self.run_command(SALUS, "emit-llvm", *sanitize, *order, self.src)
@@ -859,7 +914,7 @@ fn main() {
                                  runtime, "-o", self.bin)
         self.assertEqual(build.returncode, 0, build.stderr)
         options = ["--expect-panic"] if diagnostic else []
-        result = self.run_command(self.bin, *options)
+        result = self.run_command(self.bin, *options, input=stdin)
         self.assertEqual((result.returncode, result.stdout, result.stderr),
                          (0, "", (diagnostic + "\n") * 20 if diagnostic else ""))
 
