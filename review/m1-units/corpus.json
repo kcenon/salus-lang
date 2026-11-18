@@ -1,0 +1,33 @@
+{
+  "families": {
+    "dimensionless": ["1", "%"],
+    "mass": ["ug", "mg", "g", "kg"],
+    "time": ["ms", "s", "min", "h"],
+    "length": ["mm", "cm", "m"],
+    "volume": ["mL", "L"]
+  },
+  "extra": [
+    {"id": "litre-cubic-metre", "value": "1", "from": "L", "to": "m.m.m", "outcome": "convert", "exact": "1/1000"},
+    {"id": "cubic-centimetre", "value": "1", "from": "cm.cm.cm", "to": "mL", "outcome": "convert", "exact": "1"},
+    {"id": "cubic-millimetre", "value": "-2", "from": "mL", "to": "mm.mm.mm", "outcome": "convert", "exact": "-2000"},
+    {"id": "mass-rate", "value": "1", "from": "g/h", "to": "mg/s", "outcome": "convert", "exact": "5/18"},
+    {"id": "reverse-mass-rate", "value": "2", "from": "mg/s", "to": "g/h", "outcome": "convert", "exact": "36/5"},
+    {"id": "volume-rate", "value": "0.5", "from": "mL/min", "to": "L/h", "outcome": "convert", "exact": "3/100"},
+    {"id": "reverse-volume-rate", "value": "-1", "from": "L/h", "to": "mL/min", "outcome": "convert", "exact": "-50/3"},
+    {"id": "chained-division", "value": "1", "from": "mg/kg/h", "to": "ug/g/min", "outcome": "convert", "exact": "1/60"},
+    {"id": "volume-ratio-percent", "value": "0.5", "from": "mL/L", "to": "%", "outcome": "convert", "exact": "1/20"},
+    {"id": "leading-reciprocal", "value": "1", "from": "/h", "to": "1/min", "outcome": "convert", "exact": "1/60"},
+    {"id": "left-to-right", "value": "1", "from": "m/s.s", "to": "cm", "outcome": "convert", "exact": "100"},
+    {"id": "mass-ratio-scalar", "value": "1", "from": "g/kg", "to": "1", "outcome": "convert", "exact": "1/1000"},
+    {"id": "zero-rate", "value": "0", "from": "mL/h", "to": "L/min", "outcome": "convert", "exact": "0"},
+    {"id": "five-mass-factors", "value": "1", "from": "mg.mg.mg.mg.mg", "to": "g.g.g.g.g", "outcome": "convert", "exact": "1/1000000000000000"},
+    {"id": "volume-versus-area", "value": "1", "from": "mL", "to": "cm.cm", "outcome": "dimension"},
+    {"id": "reciprocal-versus-time", "value": "1", "from": "1/h", "to": "min", "outcome": "dimension"},
+    {"id": "rate-versus-volume", "value": "1", "from": "mL/h", "to": "L", "outcome": "dimension"},
+    {"id": "mass-rate-versus-speed", "value": "1", "from": "g/s", "to": "m/s", "outcome": "dimension"},
+    {"id": "left-to-right-mismatch", "value": "1", "from": "m/s.s", "to": "m/s/s", "outcome": "dimension"},
+    {"id": "zero-has-dimension", "value": "0", "from": "mg/h", "to": "1", "outcome": "dimension"},
+    {"id": "small-factor-limit", "value": "1", "from": "mg.mg.mg.mg.mg.mg", "to": "g.g.g.g.g.g", "outcome": "precision", "exact": "1/1000000000000000000"},
+    {"id": "large-factor-limit", "value": "1", "from": "g.g.g.g.g.g", "to": "mg.mg.mg.mg.mg.mg", "outcome": "precision", "exact": "1000000000000000000"}
+  ]
+}

@@ -1,0 +1,22 @@
+name: prototype-units
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  conversions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Build Salus prototype
+        run: make -C compiler/prototype
+
+      - name: Test the oracle and compare the prototype
+        run: python3 -IB -m unittest discover -s tests/m1 -p 'test_*.py' -v
