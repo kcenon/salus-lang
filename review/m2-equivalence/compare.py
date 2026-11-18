@@ -82,21 +82,43 @@ def _check_unicode(value):
 def load_capture(path):
     try:
         with open(path, "rb") as handle:
-            raw = handle.read()
-        text = raw.decode("utf-8", errors="strict")
+            return parse_json(handle.read())
+    except OSError:
+        raise Incomparable(INVALID_INPUT) from None
+
+
+def parse_json(raw):
+    try:
         data = json.loads(
-            text,
+            raw.decode("utf-8", errors="strict"),
             object_pairs_hook=_pairs_hook,
             parse_float=Decimal,
             parse_int=int,
             parse_constant=_reject_constant,
         )
-    except Incomparable:
-        raise
-    except (OSError, UnicodeError, ValueError, InvalidOperation, RecursionError):
+    except (UnicodeError, ValueError, InvalidOperation, RecursionError):
         raise Incomparable(INVALID_INPUT) from None
     _check_unicode(data)
     return data
+
+
+def exact_json(value, depth=0):
+    """Format a human-readable capture without rounding numbers from external sinks."""
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, dict):
+        opening, closing = "{", "}"
+        fields = [json.dumps(key) + ": " + exact_json(item, depth + 1) for key, item in value.items()]
+    elif isinstance(value, list):
+        opening, closing = "[", "]"
+        fields = [exact_json(item, depth + 1) for item in value]
+    else:
+        return json.dumps(value, ensure_ascii=False, allow_nan=False)
+    if not fields:
+        return opening + closing
+    indent = "\n" + "  " * depth
+    child_indent = indent + "  "
+    return opening + child_indent + ("," + child_indent).join(fields) + indent + closing
 
 
 def is_nonempty_str(value):

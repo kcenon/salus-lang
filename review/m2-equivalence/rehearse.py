@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Send the registered synthetic messages to a local process and verify its observations."""
+"""Verify the registered synthetic A01 messages over local pipes or TCP and FHIR R4."""
 
 import argparse
 import asyncio
 import datetime
-from decimal import Decimal
 import json
 import math
 import os
@@ -62,7 +61,7 @@ def parse_ack(frame, request):
     return ack
 
 
-async def exchange(command, directory, messages):
+async def exchange(command, directory, messages, tcp=False):
     try:
         proc = await asyncio.create_subprocess_exec(
             *map(str, command), cwd=directory, stdin=asyncio.subprocess.PIPE,
@@ -70,17 +69,36 @@ async def exchange(command, directory, messages):
     except OSError:
         raise compare.Incomparable("processor_unavailable") from None
     finished = False
+    tcp_writer = None
     try:
         acks = []
+        reader, writer = proc.stdout, proc.stdin
+        if tcp:
+            ready = await proc.stdout.readline()
+            if not re.fullmatch(rb"READY [0-9]{1,5}\n", ready):
+                if not ready and await proc.wait() == 3:
+                    raise compare.Incomparable("fhir_unavailable")
+                raise compare.Incomparable("processor_failed")
+            reader, tcp_writer = await asyncio.open_connection("127.0.0.1", int(ready.split()[1]), limit=1 << 20)
+            writer = tcp_writer
         for message in messages:
-            proc.stdin.write(START + message.encode("utf-8") + END)
-            await proc.stdin.drain()
-            frame = await proc.stdout.readuntil(END)
+            writer.write(START + message.encode("utf-8") + END)
+            await writer.drain()
+            frame = await reader.readuntil(END)
             acks.append(parse_ack(frame, message))
-        proc.stdin.close()
-        if await proc.stdout.read(1):
+        writer.write_eof()
+        if await reader.read(1):
             raise compare.Incomparable("extra_ack")
-        if await proc.wait() != 0:
+        if tcp:
+            proc.stdin.close()  # close the control pipe after the TCP listener finished the connection
+            if await proc.stdout.read(1):
+                raise compare.Incomparable("processor_failed")
+        status = await proc.wait()
+        if tcp and status == 3:
+            raise compare.Incomparable("fhir_unavailable")
+        if tcp and status == 4:
+            raise compare.Incomparable("not_quiescent")
+        if status:
             raise compare.Incomparable("processor_failed")
         finished = True
         return acks
@@ -91,6 +109,8 @@ async def exchange(command, directory, messages):
     except (BrokenPipeError, ConnectionResetError):
         raise compare.Incomparable("processor_failed") from None
     finally:
+        if tcp_writer is not None:
+            tcp_writer.close()
         if not finished:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
@@ -118,25 +138,6 @@ def patient_table(resources):
     return result
 
 
-def exact_json(value, depth=0):
-    """Format a human-readable capture without rounding numbers from external sinks."""
-    if isinstance(value, Decimal):
-        return str(value)
-    if isinstance(value, dict):
-        opening, closing = "{", "}"
-        fields = [json.dumps(key) + ": " + exact_json(item, depth + 1) for key, item in value.items()]
-    elif isinstance(value, list):
-        opening, closing = "[", "]"
-        fields = [exact_json(item, depth + 1) for item in value]
-    else:
-        return json.dumps(value, ensure_ascii=False, allow_nan=False)
-    if not fields:
-        return opening + closing
-    indent = "\n" + "  " * depth
-    child_indent = indent + "  "
-    return opening + child_indent + ("," + child_indent).join(fields) + indent + closing
-
-
 def build_processor(directory):
     compiler = shutil.which("rustc")
     if not compiler:
@@ -158,8 +159,19 @@ ENGINES = ("rust", "ast", "mir", "native")
 def processor_command(engine, args, work, sinks):
     if engine == "rust":
         processor = args.processor.absolute() if args.processor else build_processor(work)
-        return [processor, sinks]
-    compiler = args.salus.absolute()
+        if not processor.is_file() or not os.access(processor, os.X_OK):
+            raise compare.Incomparable("processor_unavailable")
+        if args.fhir_base is None:
+            return [processor, sinks]
+        worker = [processor, "--worker"]
+    else:
+        worker = salus_worker(engine, args.salus.absolute(), work)
+    if args.fhir_base is not None:
+        return [sys.executable, "-IB", HERE / "tcp_transport.py", sinks, args.fhir_base, str(args.timeout), *worker]
+    return [sys.executable, "-IB", HERE / "salus_transport.py", sinks, *worker]
+
+
+def salus_worker(engine, compiler, work):
     source = HERE / "admission.sal"
     if engine == "native":
         binary = work / "admission"
@@ -172,12 +184,10 @@ def processor_command(engine, args, work, sinks):
             raise compare.Incomparable("build_failed") from None
         if build.returncode or not binary.is_file() or not os.access(binary, os.X_OK):
             raise compare.Incomparable("build_failed")
-        worker = [binary]
-    else:
-        if not compiler.is_file() or not os.access(compiler, os.X_OK):
-            raise compare.Incomparable("salus_unavailable")
-        worker = [compiler, "run", "--engine", engine, source]
-    return [sys.executable, "-IB", HERE / "salus_transport.py", sinks, *worker]
+        return [binary]
+    if not compiler.is_file() or not os.access(compiler, os.X_OK):
+        raise compare.Incomparable("salus_unavailable")
+    return [compiler, "run", "--engine", engine, source]
 
 
 def observe(engine, args, root, expected, expected_path):
@@ -187,7 +197,7 @@ def observe(engine, args, root, expected, expected_path):
     command = processor_command(engine, args, work, sinks)
     messages = expected["inputs"]
     try:
-        acks = asyncio.run(asyncio.wait_for(exchange(command, sinks, messages), args.timeout))
+        acks = asyncio.run(asyncio.wait_for(exchange(command, sinks, messages, args.fhir_base is not None), args.timeout))
     except asyncio.TimeoutError:
         raise compare.Incomparable("processor_timeout") from None
     if not all((sinks / name).is_file() for name in ("patients.json", "audit.json")):
@@ -200,7 +210,7 @@ def observe(engine, args, root, expected, expected_path):
                "boundary": {"input_closed": True, "in_flight": 0, "pending": {"work": 0, "fhir": 0, "audit": 0}},
                "acks": acks, "patients": patients, "audit": audit}
     actual = root / (engine + ".json")
-    actual.write_text(exact_json(capture) + "\n", encoding="utf-8")
+    actual.write_text(compare.exact_json(capture) + "\n", encoding="utf-8")
     return compare.compare(expected_path, actual)
 
 
@@ -267,7 +277,9 @@ def main():
                         help="run Rust, a Salus engine, or all four with differential comparison")
     parser.add_argument("--salus", type=Path, default=HERE.parents[1] / "compiler/prototype/build/salus",
                         help="path to the Salus compiler for the AST, MIR and native engines")
-    parser.add_argument("--processor", type=Path, help="use this executable in place of the bundled Rust processor")
+    parser.add_argument("--processor", type=Path, help="use this Rust executable (TCP mode invokes it with --worker)")
+    parser.add_argument("--fhir-base", metavar="LOOPBACK_URL",
+                        help="use a TCP MLLP listener and a dedicated local FHIR R4 test server")
     parser.add_argument("--output", type=Path, help="new capture file, or a new directory of four captures with --engine all")
     parser.add_argument("--timeout", type=float, default=10, help="maximum seconds for the complete scenario, including EOF")
     args = parser.parse_args()

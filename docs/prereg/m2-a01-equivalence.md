@@ -40,13 +40,13 @@ python3 -IB tests/m2/test_rehearsal.py
 
 두 사례의 기대 ACK, Patient와 감사는 저장소의 고정 JSON에 있다. 수집기는 원문만 처리기에 전달한다. 각 메시지의 실제 응답을 받은 뒤 다음 메시지를 보내고, 마지막 ACK를 받으면 입력을 닫는다. 처리기가 정상 종료하고 출력이 닫힌 뒤 최종 저장소 두 개를 읽어 정지 시점을 판정한다. `equivalent`는 해당 실행이 사례의 기대값과 일치했다는 뜻이다. 두 실행이 똑같이 잘못된 원본 ID를 돌려주는 경우에도 각각 기대값과 대조하면 `different`와 `acks`가 나온다. [단일 입원 기대값](../../review/m2-equivalence/examples/reference.json) · [재전송·거부 기대값](../../review/m2-equivalence/examples/retry-and-rejection.json)
 
-다른 동기식 처리기를 연결하려면 `--processor /path/to/executable`을 지정한다. 실행 파일은 빈 관측 디렉터리 경로 하나를 인수로 받는다. 표준 입력과 표준 출력은 메시지마다 MLLP의 시작 바이트 `0B`, 세그먼트 끝이 CR인 ER7 원문, 끝 바이트 `1C 0D`를 주고받는다. ACK의 송수신처를 확인하고 UTC 오프셋이 있는 MSH-7을 UTC로 변환한다. 이번 사례의 ACK 형식은 MSH·MSA와 선택적 ERR 세그먼트다. [MLLP 블록 형식](https://hl7.eu/refactored/transport01mllp.html) · [저장소의 original ACK 처리 규칙](../05-network-hl7.md)
+기본 파이프 모드에서 다른 동기식 처리기를 연결하려면 `--processor /path/to/executable`을 지정한다. 실행 파일은 빈 관측 디렉터리 경로 하나를 인수로 받는다. 표준 입력과 표준 출력은 메시지마다 MLLP의 시작 바이트 `0B`, 세그먼트 끝이 CR인 ER7 원문, 끝 바이트 `1C 0D`를 주고받는다. ACK의 송수신처를 확인하고 UTC 오프셋이 있는 MSH-7을 UTC로 변환한다. 이번 사례의 ACK 형식은 MSH·MSA와 선택적 ERR 세그먼트다. [MLLP 블록 형식](https://hl7.eu/refactored/transport01mllp.html) · [저장소의 original ACK 처리 규칙](../05-network-hl7.md)
 
 처리기는 입력이 닫히면 최종 Patient 배열을 `patients.json`, 전달 순서의 감사 배열을 `audit.json`에 기록하고 종료한다. 수집기는 `urn:salus:example:patient`의 합성 식별자 `TEST-001`부터 `TEST-004`까지를 시험 키 `case-a`부터 `case-d`에 대응시킨다. 다른 식별자, 중복 환자, 해석할 수 없는 참조는 비교 불가다. 거부한 등록이 시험 키에 나타나면 기대값과의 차이로 드러난다. 새 파일 경로를 `--output`으로 주면 일치하거나 차이가 확인된 실제 관측을 저장한다.
 
 종료 코드는 위 비교기와 같다. `different`이면 저장한 관측에서 해당 영역을 확인한다. `incomparable`의 `rustc_unavailable`은 빌드 도구 경로, `ack_route`는 응답 수신처와 송신처, `processor_timeout`은 입력 종료를 포함한 사례 전체의 제한 시간(기본 10초), `output_exists`는 결과 파일 경로를 가리킨다. `--timeout`으로 로컬 실행의 제한 시간을 조정할 수 있다.
 
-리허설은 합성 식별자 하나를 쓰는 순차 A01, 프로세스 안의 Patient 상태와 감사 전달을 다룬다. 재전송 키는 (송신 앱, 송신 시설, 원본 메시지 ID)다. 이미 승인한 키로 다른 원문을 받으면 실행을 종료하고 완결된 관측을 발행하지 않는다. TCP 전송, FHIR 서버의 영속화·장애 복구, 독립 작성자의 M2와 Salus 간 대조는 후속 검증 범위다. [Rust 처리기](../../review/m2-equivalence/processor.rs) · [실행 수집기](../../review/m2-equivalence/rehearse.py)
+리허설은 합성 식별자 하나를 쓰는 순차 A01, 프로세스 안의 Patient 상태와 감사 전달을 다룬다. 재전송 키는 (송신 앱, 송신 시설, 원본 메시지 ID)다. 이미 승인한 키로 다른 원문을 받으면 실행을 종료하고 완결된 관측을 발행하지 않는다. TCP와 FHIR R4 서버를 쓰는 리허설 절차는 아래에 있다. [Rust 처리기](../../review/m2-equivalence/processor.rs) · [실행 수집기](../../review/m2-equivalence/rehearse.py)
 
 ## Rust와 Salus의 실행 비교
 
@@ -63,7 +63,34 @@ python3 -IB -m unittest discover -s tests/m2 -p 'test_*.py'
 
 보고서의 `expected`에는 네 실행과 고정 기대값의 대조 결과가, `against_rust`에는 Rust와 각 Salus 실행 사이의 대조 결과가 들어간다. 일곱 대조가 모두 일치하면 종료 코드는 0이다. 어느 한 대조에서 차이가 나면 1이고, 한 실행이라도 관측이 불완전하면 2다. 네 실행이 같은 잘못된 ACK를 반환하면 `against_rust`의 세 항목이 일치해도 `expected`에서 차이가 검출된다. `--output`은 단일 실행에서는 새 관측 파일, 전체 비교에서는 `rust.json`, `ast.json`, `mir.json`, `native.json`을 담을 새 디렉터리 경로다. [실행기별 검증 시험](../../tests/m2/test_salus.py)
 
-Salus는 세그먼트와 필드를 해석하고, 송신처·원본 ID로 재전송 여부를 판정하고, ACK 원문과 FHIR Patient·감사 JSON을 직접 만든다. Python 어댑터는 원문 한 건마다 같은 Salus 프로그램을 호출한다. 조회와 쓰기는 키·값으로 주고받고, 어댑터는 처리기가 마지막 ACK를 출력하고 정상 종료한 뒤 쓰기와 감사 전달을 함께 반영한다. 처리 중 실패하면 해당 ACK를 보내지 않는다. 이 비교는 동기식 로컬 저장소 기술 리허설이며 독립 작성자 M2, TCP·FHIR 서버 연동과 내구성 검증은 로드맵의 후속 단계다. [Salus 처리기](../../review/m2-equivalence/admission.sal) · [전송·저장 어댑터](../../review/m2-equivalence/salus_transport.py)
+Salus는 세그먼트와 필드를 해석하고, 송신처·원본 ID로 재전송 여부를 판정하고, ACK 원문과 FHIR Patient·감사 JSON을 직접 만든다. Python 어댑터는 원문 한 건마다 같은 Salus 프로그램을 호출한다. 조회와 쓰기는 키·값으로 주고받고, 어댑터는 처리기가 마지막 ACK를 출력하고 정상 종료한 뒤 쓰기와 감사 전달을 함께 반영한다. 처리 중 실패하면 해당 ACK를 보내지 않는다. 기본 파이프 모드는 해당 프로세스의 최종 파일을 관측한다. [Salus 처리기](../../review/m2-equivalence/admission.sal) · [전송·저장 어댑터](../../review/m2-equivalence/salus_transport.py)
+
+## TCP와 FHIR R4로 재현하기
+
+`--fhir-base`를 지정하면 수집기가 루프백에 MLLP 수신기를 열고 실제 TCP 연결로 같은 합성 메시지를 보낸다. 수신기는 서버의 `CapabilityStatement.fhirVersion`을 확인하고 R4의 Patient 조회, 검색, 클라이언트가 정한 ID로 생성·갱신하는 `PUT`을 사용한다. 서버에는 시험 리소스가 남는다. 다른 작성자가 동시에 접근하지 않는 합성 데이터 전용 서버를 사용한다. 주소는 `http://127.0.0.1` 또는 `http://[::1]`로 시작한다. [FHIR R4 REST API](https://hl7.org/fhir/R4/http.html)
+
+다음 명령은 Docker와 curl로 전용 HAPI FHIR 서버를 시작하고 종료한다. 두 관측 디렉터리는 종료 후에도 남는다. 이미 전용 서버가 실행 중이라면 그 서버의 기본 URL을 `--fhir-base`에 지정해 두 Python 명령을 실행할 수 있다. [HAPI FHIR JPA Starter](https://github.com/hapifhir/hapi-fhir-jpaserver-starter)
+
+```sh
+make -C compiler/prototype
+m2_dir=$(mktemp -d)
+m2_hapi=$(docker run --rm -d -p 127.0.0.1::8080 hapiproject/hapi@sha256:0ff86aac4c7bd13a1ee226444a70263bb46ed1c28ef543c30a44f865b80ca04e)
+m2_port=$(docker port "$m2_hapi" 8080/tcp | cut -d: -f2)
+m2_base="http://127.0.0.1:$m2_port/fhir"
+curl -fsS --retry 45 --retry-all-errors --retry-delay 2 --retry-max-time 120 --max-time 5 \
+  -H 'Accept: application/fhir+json' "$m2_base/metadata" -o /dev/null
+python3 -IB review/m2-equivalence/rehearse.py --engine all --fhir-base "$m2_base" \
+  --timeout 30 --case training-admission --output "$m2_dir/admission"
+python3 -IB review/m2-equivalence/rehearse.py --engine all --fhir-base "$m2_base" \
+  --timeout 30 --case retry-and-rejection --output "$m2_dir/retries"
+docker stop "$m2_hapi"
+```
+
+수신기는 저장 성공을 확인한 뒤 처리기의 재전송 영수증과 감사를 반영하고 `AA`를 보낸다. ACK가 유실되면 같은 원문에 저장해 둔 ACK를 다시 보낸다. FHIR 요청이 실패하면 상관 ID를 보존한 `AR`를 보낸다. 응답이 유실된 PUT은 환자 ID를 보관해 두고 재전송 때 같은 ID를 조회한다. 서버에 같은 내용이 있으면 기존 버전을 사용한다. PUT 결과가 미확정인 채 입력이 닫히면 종료 코드 2와 `not_quiescent`를 반환한다. 서버 조회나 버전 확인 실패는 `fhir_unavailable`이다.
+
+수집기는 각 실행 전후의 Patient ID를 검색하고, 모든 결과 페이지를 따라가며, 새 ID마다 `GET Patient/{id}`로 전체 리소스를 읽는다. 서버의 버전과 갱신 시각도 관측에 들어간다. 검색에는 `Cache-Control: no-cache`를 보내 방금 저장된 Patient가 검색 캐시에 가려지는 일을 막는다. 감사는 수신기가 전달한 순서대로 대조한다. TCP 모드에서 `--processor PATH`를 쓰려면 실행 파일이 `PATH --worker`로 한 건의 원문과 일련번호를 읽고 해당 건의 ACK와 저장 요청을 출력해야 한다. [HAPI 검색 캐시](https://hapifhir.io/hapi-fhir/docs/server_jpa/configuration.html) · [기준 처리기](../../review/m2-equivalence/processor.rs)
+
+`python3 -IB tests/m2/test_network.py`는 Docker 없이 로컬 시험 서버로 저장 지연, TCP 연결 중단, HTTP 503, 저장 직후 응답 유실과 재전송을 재현한다. 영수증과 감사는 수신기 메모리에 유지된다. 수신기 재시작 뒤 복구와 독립 작성자의 M2 구현 비교는 후속 검증 범위다. [TCP 수신기](../../review/m2-equivalence/tcp_transport.py) · [장애 회귀 시험](../../tests/m2/test_network.py)
 
 ## 관측 파일
 
@@ -106,3 +133,11 @@ macOS arm64와 Ubuntu 24.04 x86-64(Rosetta)에서 M2 회귀 시험 36개가 각�
 네 실행이 모두 같은 잘못된 원본 메시지 ID를 반환하도록 한 시험에서는 세 쌍의 실행 결과가 일치하고 네 기대값 대조가 모두 `acks`에서 실패했다. 표준 입력에서는 CR·LF와 마지막 개행의 유무를 보존했고, 잘못된 UTF-8은 읽기 위치에서 멈춘 뒤 이미 만든 자원을 해제했다. 네이티브 할당 수는 정상 종료와 패닉을 각각 20회 반복해 확인했다. [입력과 네이티브 수명 시험](../../tests/g2/test_engines.py)
 
 독립된 작업 디렉터리에서 Claude Opus(`claude-opus-5-5`)로 컴파일러 전단·MIR, LLVM·네이티브 런타임, Salus 처리기 초안을 각각 작성했다. 세 호출의 첫 시작부터 마지막 종료까지 2분 22초, 개별 실행 시간 합계는 6분 48초였다. 기록된 입력 1,024,874토큰은 일반 42, 캐시 쓰기 163,597, 캐시 읽기 861,235이며 출력은 37,814토큰이다. 이 수치는 세 Opus 호출에서 측정했다.
+
+## 2026-11-19 TCP와 HAPI FHIR 기술 리허설
+
+HAPI FHIR JPA Starter 8.12.0(이미지 `v8.12.0-2`, FHIR 4.0.1)을 전용 로컬 서버로 실행했다. macOS arm64와 Ubuntu 24.04 x86-64(Rosetta)에서 두 시나리오를 Rust와 세 Salus 실행기에 주입했다. 환경·시나리오별로 고정 기대값 대조 4개와 Rust 기준 대조 3개가 모두 일치했다. 수집한 관측을 운영체제 간에도 8쌍 대조했다. 첫 시험에서는 HAPI가 저장 직전 검색을 재사용해 감사의 Patient 참조가 풀리지 않았다. 검색 캐시를 갱신한 뒤 각 ID를 다시 읽어 단일 입원에서 1건, 재전송·거부에서 3건을 확인했다.
+
+Rust와 네이티브 Salus 앞에서는 로컬 HTTP 중계기로 503, HAPI 저장 직후 HTTP 응답 유실, HAPI 응답을 지연하는 동안의 TCP 송신자 연결 종료를 각각 재현했다. 재전송 후 여섯 경우 모두 HAPI의 `Patient/{id}/_history`에 버전 1개, 수신기에 등록 감사 1건이 있었다. 별도 회귀 시험에서 최종 GET의 `active`만 바꾸면 네 실행끼리는 일치해도 고정 기대값 대조 네 개가 모두 `patients` 차이를 보고한다. [재현 절차](#tcp와-fhir-r4로-재현하기)
+
+Claude Opus(`claude-opus-5-5`)에 Rust 처리기의 단건 실행과 FHIR HTTP 클라이언트 초안을 각각 맡겼다. 두 호출은 각각 1분 55초와 1분 45초가 걸렸다. 실측 입력은 69,155토큰(일반 12, 캐시 쓰기 42,090, 캐시 읽기 27,053), 출력은 24,289토큰이다. 이 수치는 두 단위 작업의 호출 기록에 한정된다.

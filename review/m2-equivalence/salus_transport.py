@@ -109,6 +109,9 @@ class Stores:
             finally:
                 if proc.poll() is None:
                     proc.kill()
+        return self.commit(request, writes, patients, audit, ack)
+
+    def commit(self, request, writes, patients, audit, ack):
         self.values.update(writes)
         self.patients.update(patients)
         self.audit.extend(audit)

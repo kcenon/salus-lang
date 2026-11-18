@@ -1,5 +1,12 @@
-// Local, synchronous ADT A01 rehearsal. stdin/stdout carry MLLP frames.
-// The sole argument names the fresh directory for the final Patient and audit sinks.
+// Local, synchronous ADT A01 rehearsal.
+//
+// Batch mode: `processor DIRECTORY` reads MLLP frames on stdin, writes MLLP ACK frames
+// on stdout, and finally writes the Patient and audit sinks into the fresh directory.
+//
+// Worker mode: `processor --worker` handles exactly one request using the Salus
+// handler record protocol (see admission.sal / salus_transport.py Stores.dispatch):
+// stdin carries the raw CR-terminated ER7 message + LF, then a decimal ordinal + LF;
+// stdout carries GET/PUT/PATIENT/AUDIT/ACK records, with GET answered by one LF record.
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -9,7 +16,10 @@ use std::process::ExitCode;
 const VT: u8 = 0x0b;
 const FS: u8 = 0x1c;
 const CR: u8 = b'\r';
+const LF: u8 = b'\n';
 const MAX_FRAME: usize = 1 << 20;
+const MAX_ORDINAL: usize = 12;
+const MAX_STORE_VALUE: usize = 3 * MAX_FRAME;
 const HL7_CLOCK: &str = "20261119010000+0000";
 const JSON_CLOCK: &str = "2026-11-19T01:00:00Z";
 
@@ -21,23 +31,37 @@ impl From<io::Error> for Fail {
     }
 }
 
-struct Accepted {
-    request: String,
-    ack: String,
-}
-
-#[derive(Default)]
-struct State {
-    patients: BTreeMap<String, String>, // business identifier -> generated FHIR id
-    audit: Vec<String>,                 // delivered registrations, in order, by FHIR id
-    accepted: HashMap<(String, String, String), Accepted>,
-    ack_seq: usize,
-}
-
 fn is_token(s: &str) -> bool {
     !s.is_empty()
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+/// FHIR id: [A-Za-z0-9\-\.]{1,64}
+fn is_fhir_id(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+}
+
+/// CR-terminated text without other control characters (matches the transport check).
+fn is_wire(s: &str) -> bool {
+    s.ends_with('\r') && !s.chars().any(|c| c.is_control() && c != '\r')
+}
+
+struct Sequence {
+    ack: u64,
+    patient: u64,
+    audit: u64,
+}
+
+trait Backend {
+    fn next(&mut self) -> Sequence;
+    /// Returns the stored value, or an empty string when absent.
+    fn get(&mut self, key: &str) -> Result<String, Fail>;
+    fn put(&mut self, key: &str, value: &str) -> Result<(), Fail>;
+    fn patient(&mut self, identifier: &str, resource: &str) -> Result<(), Fail>;
+    fn audit(&mut self, event: &str) -> Result<(), Fail>;
 }
 
 enum Verdict<'a> {
@@ -91,94 +115,145 @@ fn validate<'a>(msh: &[&str], segments: &[&'a str]) -> Verdict<'a> {
     }
 }
 
-impl State {
-    fn process(&mut self, frame: &[u8]) -> Result<String, Fail> {
-        let text = std::str::from_utf8(frame).map_err(|_| Fail)?;
-        let body = text.strip_suffix('\r').ok_or(Fail)?;
-        if body.chars().any(|c| c.is_control() && c != '\r') {
-            return Err(Fail);
-        }
-        let mut segments = body.split('\r');
-        let msh: Vec<_> = segments.next().ok_or(Fail)?.split('|').collect();
-        if msh.len() < 11 || msh[..2] != ["MSH", "^~\\&"] {
-            return Err(Fail);
-        }
-        let (app, site, receiver, destination) = (msh[2], msh[3], msh[4], msh[5]);
-        let (control, mode) = (msh[9], msh[10]);
-        if ![app, site, receiver, destination, control, mode]
-            .iter()
-            .all(|s| is_token(s))
-        {
-            return Err(Fail);
-        }
-        let kind: Vec<_> = msh[8].split('^').collect();
-        if !(2..=3).contains(&kind.len()) || !kind.iter().all(|s| is_token(s)) {
-            return Err(Fail);
-        }
-        let trigger = kind[1];
-        let key = (app.to_owned(), site.to_owned(), control.to_owned());
-        if let Some(prior) = self.accepted.get(&key) {
-            return if prior.request == text {
-                Ok(prior.ack.clone())
-            } else {
-                Err(Fail)
-            };
-        }
+fn register(store: &mut dyn Backend, value: &str, seq: &Sequence) -> Result<(), Fail> {
+    let key = format!("patient:{value}");
+    let prior = store.get(&key)?;
+    let id = if prior.is_empty() {
+        let fresh = format!("pt-{}", seq.patient);
+        store.put(&key, &fresh)?;
+        fresh
+    } else if is_fhir_id(&prior) {
+        prior
+    } else {
+        return Err(Fail);
+    };
+    // The only input-derived JSON strings are checked tokens / ids / digits.
+    let patient = format!(
+        concat!(
+            r#"{{"resourceType":"Patient","id":"{}","meta":{{"versionId":"1","lastUpdated":"{}","#,
+            r#""tag":[{{"system":"urn:salus:example:kind","code":"synthetic"}}]}},"#,
+            r#""identifier":[{{"system":"urn:salus:example:patient","value":"{}"}}],"active":true}}"#,
+        ),
+        id, JSON_CLOCK, value
+    );
+    let event = format!(
+        concat!(
+            r#"{{"record_id":"rec-{}","recorded_at":"{}","body":{{"event":"patient-registered","#,
+            r#""subject":{{"reference":"Patient/{}"}},"outcome":"success"}}}}"#,
+        ),
+        seq.audit, JSON_CLOCK, id
+    );
+    store.patient(value, &patient)?;
+    store.audit(&event)
+}
 
-        let verdict = validate(&msh, &segments.collect::<Vec<_>>());
-        let code = match verdict {
-            Verdict::Accept(_) => "AA",
-            Verdict::MissingId => "AE",
-            Verdict::Reject => "AR",
+/// Handles one raw request; returns the ACK text or fails without an ACK.
+fn handle(raw: &[u8], store: &mut dyn Backend) -> Result<String, Fail> {
+    let text = std::str::from_utf8(raw).map_err(|_| Fail)?;
+    if !is_wire(text) {
+        return Err(Fail);
+    }
+    let body = &text[..text.len() - 1];
+    let mut segments = body.split('\r');
+    let msh: Vec<_> = segments.next().ok_or(Fail)?.split('|').collect();
+    if msh.len() < 11 || msh[..2] != ["MSH", "^~\\&"] {
+        return Err(Fail);
+    }
+    let (app, site, receiver, destination) = (msh[2], msh[3], msh[4], msh[5]);
+    let (control, mode) = (msh[9], msh[10]);
+    if ![app, site, receiver, destination, control, mode]
+        .iter()
+        .all(|s| is_token(s))
+    {
+        return Err(Fail);
+    }
+    let kind: Vec<_> = msh[8].split('^').collect();
+    if !(2..=3).contains(&kind.len()) || !kind.iter().all(|s| is_token(s)) {
+        return Err(Fail);
+    }
+    let trigger = kind[1];
+
+    // Tokens never contain ':', so the key is unambiguous.
+    let key = format!("msg:{app}:{site}:{control}");
+    let receipt = store.get(&key)?;
+    if !receipt.is_empty() {
+        let (prior, ack) = receipt.split_once('\t').ok_or(Fail)?;
+        return if prior == text && !ack.contains('\t') && is_wire(ack) {
+            Ok(ack.to_owned())
+        } else {
+            Err(Fail)
         };
-        self.ack_seq += 1;
-        let id = self.ack_seq;
-        let mut ack = format!(
-            "MSH|^~\\&|{receiver}|{destination}|{app}|{site}|{HL7_CLOCK}||ACK^{trigger}^ACK|SACK-{id}|{mode}|2.5.1\rMSA|{code}|{control}\r"
-        );
-        if let Verdict::MissingId = verdict {
-            ack.push_str("ERR|||101^Required field missing^HL70357\r");
-        }
-        if let Verdict::Accept(value) = verdict {
-            let next = self.patients.len() + 1;
-            let patient = self
-                .patients
-                .entry(value.to_owned())
-                .or_insert_with(|| format!("pt-{next}"));
-            self.audit.push(patient.clone());
-            self.accepted.insert(
-                key,
-                Accepted {
-                    request: text.to_owned(),
-                    ack: ack.clone(),
-                },
-            );
-        }
-        Ok(ack)
     }
 
-    fn write_sinks(&self, dir: &Path) -> Result<(), Fail> {
-        // The sole input-derived JSON string is an identifier checked by is_token.
-        let patients = self.patients.iter().map(|(value, id)| {
-            format!(concat!(
-                r#"{{"resourceType":"Patient","id":"{}","meta":{{"versionId":"1","lastUpdated":"{}","#,
-                r#""tag":[{{"system":"urn:salus:example:kind","code":"synthetic"}}]}},"#,
-                r#""identifier":[{{"system":"urn:salus:example:patient","value":"{}"}}],"active":true}}"#,
-            ), id, JSON_CLOCK, value)
-        });
-        let audit = self.audit.iter().enumerate().map(|(i, id)| {
-            format!(concat!(
-                r#"{{"record_id":"rec-{}","recorded_at":"{}","body":{{"event":"patient-registered","#,
-                r#""subject":{{"reference":"Patient/{}"}},"outcome":"success"}}}}"#,
-            ), i + 1, JSON_CLOCK, id)
-        });
-        write_array(&dir.join("patients.json"), patients)?;
-        write_array(&dir.join("audit.json"), audit)?;
+    let verdict = validate(&msh, &segments.collect::<Vec<_>>());
+    let code = match verdict {
+        Verdict::Accept(_) => "AA",
+        Verdict::MissingId => "AE",
+        Verdict::Reject => "AR",
+    };
+    let seq = store.next();
+    let mut ack = format!(
+        "MSH|^~\\&|{receiver}|{destination}|{app}|{site}|{HL7_CLOCK}||ACK^{trigger}^ACK|SACK-{}|{mode}|2.5.1\rMSA|{code}|{control}\r", seq.ack
+    );
+    if let Verdict::MissingId = verdict {
+        ack.push_str("ERR|||101^Required field missing^HL70357\r");
+    }
+    if let Verdict::Accept(value) = verdict {
+        register(store, value, &seq)?;
+        store.put(&key, &format!("{text}\t{ack}"))?;
+    }
+    Ok(ack)
+}
+
+#[derive(Default)]
+struct MemoryStore {
+    values: HashMap<String, String>,
+    patients: BTreeMap<String, String>,
+    audit: Vec<String>,
+    ack_seq: u64,
+}
+
+impl Backend for MemoryStore {
+    fn next(&mut self) -> Sequence {
+        self.ack_seq += 1;
+        Sequence {
+            ack: self.ack_seq,
+            patient: self.patients.len() as u64 + 1,
+            audit: self.audit.len() as u64 + 1,
+        }
+    }
+
+    fn get(&mut self, key: &str) -> Result<String, Fail> {
+        Ok(self.values.get(key).cloned().unwrap_or_default())
+    }
+
+    fn put(&mut self, key: &str, value: &str) -> Result<(), Fail> {
+        self.values.insert(key.to_owned(), value.to_owned());
+        Ok(())
+    }
+
+    fn patient(&mut self, identifier: &str, resource: &str) -> Result<(), Fail> {
+        self.patients
+            .insert(identifier.to_owned(), resource.to_owned());
+        Ok(())
+    }
+
+    fn audit(&mut self, event: &str) -> Result<(), Fail> {
+        self.audit.push(event.to_owned());
         Ok(())
     }
 }
 
-fn write_array(path: &Path, rows: impl Iterator<Item = String>) -> io::Result<()> {
+impl MemoryStore {
+    fn write_sinks(&self, dir: &Path) -> Result<(), Fail> {
+        let patients = self.patients.values().map(String::as_str);
+        write_array(&dir.join("patients.json"), patients)?;
+        write_array(&dir.join("audit.json"), self.audit.iter().map(String::as_str))?;
+        Ok(())
+    }
+}
+
+fn write_array<'a>(path: &Path, rows: impl Iterator<Item = &'a str>) -> io::Result<()> {
     let mut output = File::options().write(true).create_new(true).open(path)?;
     write!(output, "[")?;
     for (i, row) in rows.enumerate() {
@@ -190,13 +265,13 @@ fn write_array(path: &Path, rows: impl Iterator<Item = String>) -> io::Result<()
     writeln!(output, "]")
 }
 
-fn run(dir: &Path) -> Result<(), Fail> {
+fn run_batch(dir: &Path) -> Result<(), Fail> {
     if fs::read_dir(dir)?.next().is_some() {
         return Err(Fail);
     }
     let mut input = BufReader::new(io::stdin().lock());
     let mut output = io::stdout().lock();
-    let mut state = State::default();
+    let mut store = MemoryStore::default();
     let mut frame = Vec::new();
     while !input.fill_buf()?.is_empty() {
         let mut byte = [0];
@@ -216,22 +291,112 @@ fn run(dir: &Path) -> Result<(), Fail> {
         if byte != [CR] {
             return Err(Fail);
         }
-        let ack = state.process(&frame)?;
+        let ack = handle(&frame, &mut store)?;
         output.write_all(&[VT])?;
         output.write_all(ack.as_bytes())?;
         output.write_all(&[FS, CR])?;
         output.flush()?;
     }
-    if state.ack_seq == 0 {
+    if store.ack_seq == 0 {
         return Err(Fail);
     }
-    state.write_sinks(dir)
+    store.write_sinks(dir)
+}
+
+struct LineBackend<R, W> {
+    input: R,
+    output: W,
+    ordinal: u64,
+}
+
+fn record(input: &mut impl BufRead, limit: usize) -> Result<Vec<u8>, Fail> {
+    let mut line = Vec::new();
+    input.take(limit as u64 + 1).read_until(LF, &mut line)?;
+    if line.pop() != Some(LF) {
+        return Err(Fail);
+    }
+    Ok(line)
+}
+
+impl<R: BufRead, W: Write> LineBackend<R, W> {
+    fn emit(&mut self, op: &str, fields: &[&str]) -> Result<(), Fail> {
+        if fields.iter().any(|f| f.contains('\n')) {
+            return Err(Fail);
+        }
+        let mut line = String::from(op);
+        for field in fields {
+            line.push('\t');
+            line.push_str(field);
+        }
+        line.push('\n');
+        self.output.write_all(line.as_bytes())?;
+        self.output.flush()?;
+        Ok(())
+    }
+}
+
+impl<R: BufRead, W: Write> Backend for LineBackend<R, W> {
+    fn next(&mut self) -> Sequence {
+        Sequence {
+            ack: self.ordinal,
+            patient: self.ordinal,
+            audit: self.ordinal,
+        }
+    }
+
+    fn get(&mut self, key: &str) -> Result<String, Fail> {
+        if key.is_empty() || key.contains('\t') {
+            return Err(Fail);
+        }
+        self.emit("GET", &[key])?;
+        String::from_utf8(record(&mut self.input, MAX_STORE_VALUE)?).map_err(|_| Fail)
+    }
+
+    fn put(&mut self, key: &str, value: &str) -> Result<(), Fail> {
+        if key.is_empty() || key.contains('\t') {
+            return Err(Fail);
+        }
+        self.emit("PUT", &[key, value])
+    }
+
+    fn patient(&mut self, _id: &str, resource: &str) -> Result<(), Fail> {
+        self.emit("PATIENT", &[resource])
+    }
+
+    fn audit(&mut self, event: &str) -> Result<(), Fail> {
+        self.emit("AUDIT", &[event])
+    }
+}
+
+fn run_worker() -> Result<(), Fail> {
+    let mut input = BufReader::new(io::stdin().lock());
+    let raw = record(&mut input, MAX_FRAME)?;
+    let serial = record(&mut input, MAX_ORDINAL)?;
+    if serial.is_empty() || !serial.iter().all(u8::is_ascii_digit) {
+        return Err(Fail);
+    }
+    let ordinal = std::str::from_utf8(&serial)
+        .map_err(|_| Fail)?
+        .parse()
+        .map_err(|_| Fail)?;
+    let mut backend = LineBackend {
+        input,
+        output: io::stdout().lock(),
+        ordinal,
+    };
+    let ack = handle(&raw, &mut backend)?;
+    backend.emit("ACK", &[&ack])
 }
 
 fn main() -> ExitCode {
     eprintln!("Salus M2 A01 rehearsal (synthetic demo)");
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if args.len() == 1 && run(Path::new(&args[0])).is_ok() {
+    let result = match args.as_slice() {
+        [flag] if flag == "--worker" => run_worker(),
+        [dir] => run_batch(Path::new(dir)),
+        _ => Err(Fail),
+    };
+    if result.is_ok() {
         ExitCode::SUCCESS
     } else {
         eprintln!("Rehearsal processing failed");
