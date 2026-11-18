@@ -38,6 +38,7 @@ class Client {
     this.stdout = "";
     this.stderr = "";
     this.session = new SalusDebugSession({
+      run: options.run,
       send: message => {
         this.history.push(message);
         this.pending.push(message);
@@ -352,13 +353,63 @@ test("the native bridge emits only executable locations and masks both kinds of 
   assert.equal(events.filter(e => e.event === "taskEnd").length, 1);
 });
 
-test("Run Without Debugging completes even with an enabled source breakpoint", async t => {
-  const c = new Client(t, source);
-  await c.start([10], true, true, { noDebug: true });
+test("Run Without Debugging delegates to an ordinary interpreter and ignores breakpoints", async t => {
+  let stdout = "";
+  const c = new Client(t, source, {
+    run({ program, runMode }, { signal, onStart }) {
+      assert.equal(runMode, "mir");
+      return new Promise((resolve, reject) => {
+        const child = spawn(binary, ["run", "--engine", runMode, program], { signal });
+        child.stdout.setEncoding("utf8").on("data", chunk => { stdout += chunk; });
+        child.once("spawn", onStart).once("close", resolve).once("error", reject);
+        child.stdin.end();
+      });
+    }
+  });
+  await c.start([10], true, true, { noDebug: true, runMode: "mir" });
   assert.equal((await c.event("exited")).body.exitCode, 0);
   await c.event("terminated");
-  assert.equal(c.stdout, "6\n");
+  assert.equal(stdout, "6\n");
+  assert.equal(c.child, undefined);
   assert.equal(c.history.some(m => m.event === "stopped"), false);
+});
+
+test("ordinary launch reports a setup failure and preserves a later build exit code", async t => {
+  for (const accepted of [false, true]) {
+    const c = new Client(t, source, { run: async (_args, { onStart }) => {
+      if (accepted) onStart();
+      throw Object.assign(new Error("시험 빌드 오류"), { exitCode: 2 });
+    } });
+    await c.request("initialize", {});
+    const response = await c.raw("launch", { program: c.program, noDebug: true });
+    assert.equal(response.success, accepted);
+    if (accepted) assert.equal((await c.event("exited")).body.exitCode, 2);
+    else assert.equal(response.message, "시험 빌드 오류");
+    await c.event("terminated");
+    assert.equal(c.history.filter(m => m.event === "terminated").length, 1);
+  }
+});
+
+test("stopping an ordinary launch waits for its task to end and answers a pending launch", async t => {
+  for (const accepted of [false, true]) {
+    let finish;
+    let signal;
+    const c = new Client(t, source, { run: (_args, options) => {
+      signal = options.signal;
+      if (accepted) options.onStart();
+      return new Promise(resolve => { finish = resolve; });
+    } });
+    await c.request("initialize", {});
+    const launch = c.raw("launch", { program: c.program, noDebug: true });
+    await c.request("terminate");
+    assert.ok(signal.aborted);
+    assert.ok(!c.history.some(m => m.event === "terminated"));
+    finish(0);
+    assert.equal((await launch).success, accepted);
+    if (accepted) assert.equal((await c.event("exited")).body.exitCode, 130);
+    await c.event("terminated");
+    assert.equal(c.history.filter(m => m.event === "terminated").length, 1);
+  }
 });
 
 test("stepping back to a caller skips a sibling call at the same depth", async t => {

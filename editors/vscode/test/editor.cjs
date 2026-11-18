@@ -91,6 +91,102 @@ async function checkDebugger(vscode, work) {
   }
 }
 
+async function checkRunProfiles(vscode, work, compiler) {
+  const name = "실행 'profile $x'.sal";
+  const file = path.join(work, name);
+  const output = path.join(work, ".salus-build", path.parse(name).name);
+  const uri = vscode.Uri.file(file);
+  const folder = vscode.workspace.getWorkspaceFolder(uri);
+  const config = vscode.workspace.getConfiguration("salus.run", uri);
+  const target = folder ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+  fs.writeFileSync(file, "module profiles; fn main() { assert(false); }\n");
+  const doc = await vscode.workspace.openTextDocument(uri);
+  const edit = async text => {
+    const editor = await vscode.window.showTextDocument(doc);
+    assert.ok(await editor.edit(e => e.replace(new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), text)));
+  };
+  const valid = 'module profiles; fn main() { io::println("프로필 실행"); }\n';
+  const sessions = [], tasks = [];
+  const bp = new vscode.SourceBreakpoint(new vscode.Location(uri, new vscode.Position(0, 0)));
+  const tracker = vscode.debug.registerDebugAdapterTrackerFactory("salus", {
+    createDebugAdapterTracker(session) {
+      const messages = [];
+      sessions.push({ session, messages });
+      return { onDidSendMessage: message => messages.push(message) };
+    }
+  });
+  const listener = vscode.tasks.onDidEndTaskProcess(({ execution, exitCode }) => {
+    const { process, args } = execution.task.execution;
+    tasks.push({ process, args, code: exitCode });
+  });
+  const defaultRun = () => vscode.commands.executeCommand("workbench.action.debug.run");
+  const profile = { type: "salus", request: "launch", name: "Salus 고정 파일", program: file, runMode: "native", stopOnEntry: true };
+  const nativeRun = () => vscode.debug.startDebugging(folder, folder ? profile.name : profile, { noDebug: true });
+  async function exercise(start, code, during) {
+    const firstTask = tasks.length, next = sessions.length;
+    await start();
+    await until("ordinary launch", () => sessions.length > next);
+    const { session, messages } = sessions[next];
+    if (during) await during(session);
+    await until("ordinary session exit", () => messages.some(m => m.event === "terminated"));
+    assert.deepEqual(messages.filter(m => m.event === "exited").map(m => m.body.exitCode), [code]);
+    assert.equal(messages.filter(m => m.event === "terminated").length, 1);
+    assert.ok(!messages.some(m => m.event === "stopped"));
+    return tasks.slice(firstTask);
+  }
+  const build = { process: compiler, args: ["build", "-o", output, file], code: 0 };
+  const native = { process: output, args: [], code: 0 };
+  try {
+    vscode.debug.addBreakpoints([bp]);
+    await edit(valid);
+    await config.update("engine", undefined, target);
+    assert.deepEqual(await exercise(defaultRun, 0), [{ process: compiler, args: ["run", file], code: 0 }]);
+    assert.equal(fs.readFileSync(file, "utf8"), valid);
+    await vscode.window.showTextDocument(doc);
+    await config.update("engine", "mir", target);
+    assert.deepEqual(await exercise(defaultRun, 0), [{ process: compiler, args: ["run", "--engine", "mir", file], code: 0 }]);
+
+    if (folder) {
+      const launch = { ...profile, program: "${workspaceFolder}/" + name };
+      await vscode.workspace.fs.writeFile(vscode.Uri.joinPath(folder.uri, ".vscode", "launch.json"),
+        Buffer.from(JSON.stringify({ version: "0.2.0", configurations: [launch] })));
+      await until("named launch configuration", () => vscode.workspace.getConfiguration("launch", uri)
+        .get("configurations", []).some(c => c.name === profile.name));
+      await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(work, "case.sal"))));
+    }
+    assert.deepEqual(await exercise(nativeRun, 0), [build, native]);
+    assert.equal(execFileSync(output, { encoding: "utf8" }), "프로필 실행\n");
+
+    const next = sessions.length, beforeDebug = tasks.length;
+    assert.ok(await vscode.debug.startDebugging(folder, folder ? profile.name : profile));
+    await until("MIR stop in the same launch profile", () => sessions[next]?.messages.some(m => m.event === "stopped"));
+    const debug = sessions[next].session;
+    const { stackFrames } = await debug.customRequest("stackTrace", { threadId: 1 });
+    assert.equal(fs.realpathSync(stackFrames[0].source.path), fs.realpathSync(file));
+    assert.equal(stackFrames[0].line, 1);
+    await debug.customRequest("continue", { threadId: 1 });
+    await until("MIR debug session exit", () => sessions[next].messages.some(m => m.event === "terminated"));
+    assert.equal(tasks.length, beforeDebug);
+
+    await edit("module profiles; fn main() { let value = unknown; }");
+    assert.deepEqual(await exercise(nativeRun, 1), [{ ...build, code: 1 }]);
+    assert.equal(execFileSync(output, { encoding: "utf8" }), "프로필 실행\n");
+
+    await edit("module profiles; fn main() { let line = io::read_line(); }");
+    const cancelled = await exercise(nativeRun, 130, async session => {
+      await until("interactive native task", () => vscode.tasks.taskExecutions.some(e => e.task.execution.process === output));
+      await vscode.debug.stopDebugging(session);
+    });
+    assert.deepEqual(cancelled.map(t => t.process), [compiler, output]);
+    await edit(valid);
+    assert.deepEqual(await exercise(nativeRun, 0), [build, native]);
+  } finally {
+    vscode.debug.removeBreakpoints([bp]);
+    listener.dispose();
+    tracker.dispose();
+  }
+}
+
 async function checkRunAndBuild(vscode, work, extension) {
   const source = path.join(work, "온도 'sample $x'.sal");
   const uri = vscode.Uri.file(source);
@@ -139,6 +235,9 @@ async function checkRunAndBuild(vscode, work, extension) {
     await replace(changed.replace("saved editor", "new binary"));
     assert.deepEqual(await command("salus.buildAndRunFile", 2), [build, { process: output, args: [], code: 0 }]);
     assert.equal(execFileSync(output, { encoding: "utf8" }), "new binary\n");
+    await config.update("run.engine", "native", target);
+    assert.deepEqual(await command(run, 2), [build, { process: output, args: [], code: 0 }]);
+    await config.update("run.engine", "mir", target);
 
     const linker = path.join(work, "test clang++");
     fs.writeFileSync(linker, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
@@ -188,7 +287,10 @@ async function checkRunAndBuild(vscode, work, extension) {
   } finally {
     events.dispose();
   }
+  await config.update("lint.compilerPath", packaged ? undefined : compiler, target);
+  await config.update("compilerPath", undefined, target);
   await checkDebugger(vscode, work);
+  await checkRunProfiles(vscode, work, compiler);
 }
 
 async function run() {
@@ -344,7 +446,7 @@ if (require.main === module) {
     if (result.error) throw result.error;
     assert.equal(result.status, 0, "VS Code extension host failed");
     assert.equal(fs.readFileSync(path.join(work, "passed"), "utf8"), require("../package.json").version);
-    console.log("Salus lint, AST/MIR execution, native builds and MIR debugging passed in the VS Code extension host.");
+    console.log("Salus lint, AST/MIR execution, native builds, launch profiles and MIR debugging passed in the VS Code extension host.");
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

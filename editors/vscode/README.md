@@ -9,16 +9,37 @@
 VS Code의 **Extensions: Install from VSIX...** 명령에서 사용하는 운영체제와 CPU에 맞는 VSIX를 선택한다. Apple Silicon Mac에서는 터미널에서도 아래처럼 설치할 수 있다. 패키지에는 Salus 인터프리터, 컴파일러와 네이티브 런타임이 들어 있다. [VS Code의 VSIX 설치 안내](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
 
 ```sh
-code --install-extension editors/vscode/salus-darwin-arm64-0.4.0.vsix
+code --install-extension editors/vscode/salus-darwin-arm64-0.5.0.vsix
 ```
 
 ## 편집기에서 실행하고 빌드하기
 
 1. 신뢰한 폴더에 `hello.sal`을 만들고 `sal-main` 스니펫을 삽입한다. 저장소에서는 `examples/prototype.sal`을 바로 열어도 된다.
-2. 편집기 오른쪽 위 **▶ 현재 파일 실행**을 누른다. 편집 내용이 저장되고 통합 터미널에 결과가 나온다. 표준 입력을 읽는 프로그램에는 같은 터미널에서 값을 입력하고 Enter를 누른다. 기본 인터프리터는 AST다. 설정의 `salus.run.engine`을 `mir`로 바꾸면 같은 버튼이 MIR 인터프리터를 사용한다.
+2. 편집기 오른쪽 위 **▶ 현재 파일 실행**을 누른다. **실행 → 디버깅 없이 실행**(**Ctrl+F5**)도 사용할 수 있다. 편집 내용이 저장되고 통합 터미널에 결과가 나온다. 표준 입력을 읽는 프로그램에는 같은 터미널에서 값을 입력하고 Enter를 누른다. 기본값은 AST 인터프리터다. 설정의 `salus.run.engine`에서 `mir`를 선택하면 MIR 인터프리터로, `native`를 선택하면 컴파일한 프로그램으로 실행한다.
 3. **네이티브 빌드**를 누르면 소스 폴더 아래 `.salus-build/`에 실행 파일이 생긴다. 파일만 연 창에서도 이 위치는 같다. `hello.sal`의 결과는 `.salus-build/hello`다. 빌드와 실행을 한 번에 하려면 편집기 **…** 메뉴나 명령 팔레트의 **Salus: 네이티브 빌드 후 실행**을 선택한다. 빌드가 성공한 뒤 새 프로그램을 시작한다.
 
 린트와 두 인터프리터, MIR 디버거는 VSIX에 포함된 실행 파일로 동작한다. 네이티브 빌드에는 확장 호스트의 `PATH`에 LLVM 16 이상을 지원하는 `clang++`가 필요하다. macOS에서는 Xcode Command Line Tools에서 제공한다. 다른 Clang을 쓰려면 설정의 `salus.native.clangPath`에 실행 파일 경로를 입력한다. 원격 작업 공간에서는 해당 호스트의 운영체제와 CPU에 맞는 확장을 설치한다. 컴파일 오류의 위치는 **문제** 패널에서, 링커 출력과 종료 코드는 **터미널**에서 확인한다.
+
+### 프로젝트의 시작 파일과 실행 방식 지정하기
+
+프로젝트를 폴더로 열고 다음 내용을 `.vscode/launch.json`에 저장한다. 아래 예제는 Salus 저장소의 `examples/prototype.sal`을 시작 파일로 지정한다. 다른 프로젝트에서는 `program`을 해당 파일 경로로 바꾼다.
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Salus 예제",
+      "type": "salus",
+      "request": "launch",
+      "program": "${workspaceFolder}/examples/prototype.sal",
+      "runMode": "native"
+    }
+  ]
+}
+```
+
+**실행 및 디버그** 목록에서 **Salus 예제**를 선택하고 **Ctrl+F5**를 누르면 어느 파일을 편집하고 있든 이 예제를 빌드해 실행한다. 터미널에는 `1 g`, `0 mm`, `accepted`가 차례로 표시된다. 빌드 오류나 취소가 발생하면 실행 단계도 중단된다. 같은 구성에서 **F5**를 누르면 MIR 디버거로 예제의 중단점에 멈춘다. `runMode`에는 `ast`, `mir`, `native`를 쓸 수 있고, 생략하면 `salus.run.engine`을 따른다. 현재 편집한 파일을 실행하는 구성에는 `"program": "${file}"`을 사용한다. [VS Code 실행 구성](https://code.visualstudio.com/docs/debugtest/debugging-configuration)
 
 ## 중단점에서 값 확인하기
 
@@ -40,7 +61,7 @@ code --install-extension editors/vscode/salus-darwin-arm64-0.4.0.vsix
 
 | VS Code 설정 | 동작 |
 |---|---|
-| `salus.run.engine` | **현재 파일 실행**에 사용할 `ast` 또는 `mir`를 선택한다. |
+| `salus.run.engine` | **현재 파일 실행** 및 **디버깅 없이 실행**의 기본 방식을 `ast`, `mir`, `native` 중에서 선택한다. |
 | `salus.native.clangPath` | 네이티브 링크에 쓸 `clang++`를 지정한다. 비우면 `SALUS_CLANGXX` 환경 변수와 `PATH` 순으로 찾는다. |
 | `salus.compilerPath` | 검사·실행·디버깅·빌드에 쓸 실행 파일을 지정한다. 절대 경로, 작업 폴더 기준 상대 경로 또는 `PATH`에 있는 명령 이름을 쓸 수 있다. |
 | `salus.lint.compilerPath` | 이전 버전의 설정이다. `salus.compilerPath`가 비어 있으면 기존 값을 사용한다. |
@@ -59,7 +80,7 @@ npm test
 npm run package
 ```
 
-패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.4.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 린트, 저장 전 수정, 두 인터프리터, 표준 입력, 네이티브 빌드, 빌드 실패와 실제 중단점·단계 실행을 시험한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
+패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.5.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 린트, 저장 전 수정, 두 인터프리터, 표준 입력, 네이티브 빌드, 빌드 실패, 실행 방식 선택과 실제 중단점·단계 실행을 시험한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
 
 ```sh
 npm run test:editor -- "/Applications/Visual Studio Code.app/Contents/MacOS/Code"

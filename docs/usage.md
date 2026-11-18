@@ -36,7 +36,11 @@ python3 tools/verify.py --json > /tmp/salus-verify.json
 
 ## 빌드하고 예제 실행하기
 
-VS Code용 **Salus** 확장은 플랫폼별 VSIX에 인터프리터와 컴파일러를 포함한다. 신뢰한 창에서 `examples/prototype.sal`을 열고 오른쪽 위 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 표시된다. **네이티브 빌드**로 실행 파일을 만들거나 **… → 네이티브 빌드 후 실행**을 선택할 수 있다. 저장 전의 오류는 **문제** 패널에서 확인한다. 아래 명령은 소스에서 직접 빌드해 같은 예제를 실행한다. [확장 설치와 실행기 설정](../editors/vscode/README.md)
+VS Code용 **Salus** 확장은 플랫폼별 VSIX에 인터프리터와 컴파일러를 포함한다. 신뢰한 창에서 `examples/prototype.sal`을 열고 오른쪽 위 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 표시된다. **네이티브 빌드**로 실행 파일을 만들거나 **… → 네이티브 빌드 후 실행**을 선택할 수 있다. 저장 전의 오류는 **문제** 패널에서 확인한다. [확장 설치와 실행기 설정](../editors/vscode/README.md)
+
+편집기에서 **Ctrl+F5**는 설정의 `salus.run.engine`에 따라 AST·MIR 인터프리터 또는 네이티브 실행 파일로 프로그램을 시작한다. 팀에서 같은 예제를 반복해 실행할 때는 `.vscode/launch.json`의 `program`과 `runMode`로 시작 파일과 실행 방식을 지정한다. [프로젝트 실행 구성 예제](../editors/vscode/README.md#프로젝트의-시작-파일과-실행-방식-지정하기)
+
+같은 예제를 터미널에서 실행하려면 저장소 루트에서 시제품을 빌드한다.
 
 ```sh
 make -C compiler/prototype

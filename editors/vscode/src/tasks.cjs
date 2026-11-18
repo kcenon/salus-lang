@@ -36,27 +36,47 @@ async function ensureOutput(output) {
   return foldCase ? canonical.toLowerCase() : canonical;
 }
 
-// Resolves true only when this exact task's process reported exit code 0.
-function execute(task) {
+// Return once VS Code accepts the task so an interactive program can receive input.
+// Its completion belongs to this submission, including if it ends before acceptance resolves.
+async function startTask(task, { signal, onStart } = {}) {
+  if (signal?.aborted) throw new Error("실행을 취소했습니다.");
   const id = task.definition.id;
   const mine = event => event.execution.task.definition.type === "salus" && event.execution.task.definition.id === id;
-  return new Promise((resolve, reject) => {
-    let code;
-    let settled = false;
-    const subscriptions = [];
-    const finish = error => {
-      if (settled) return;
-      settled = true;
-      subscriptions.forEach(s => s.dispose());
-      if (error) reject(error);
-      else resolve(code === 0);
-    };
-    subscriptions.push(
-      vscode.tasks.onDidEndTaskProcess(event => { if (mine(event)) code = event.exitCode; }),
-      vscode.tasks.onDidEndTask(event => { if (mine(event)) finish(); })
-    );
-    vscode.tasks.executeTask(task).then(undefined, () => finish(new Error("작업을 시작하지 못했습니다.")));
+  let execution, complete;
+  let code = 1;
+  const done = new Promise(resolve => { complete = resolve; });
+  const cancel = () => execution?.terminate();
+  function cleanup() {
+    processStart.dispose();
+    processEnd.dispose();
+    taskEnd.dispose();
+    signal?.removeEventListener("abort", cancel);
+  }
+  // VS Code can accept a task before its terminal process is registered for termination.
+  const processStart = vscode.tasks.onDidStartTaskProcess(event => {
+    if (!mine(event)) return;
+    execution = event.execution;
+    if (signal?.aborted) cancel();
   });
+  const processEnd = vscode.tasks.onDidEndTaskProcess(event => {
+    if (!mine(event)) return;
+    execution = undefined;
+    if (Number.isInteger(event.exitCode)) code = event.exitCode;
+  });
+  const taskEnd = vscode.tasks.onDidEndTask(event => {
+    if (!mine(event)) return;
+    cleanup();
+    complete(signal?.aborted ? 130 : code);
+  });
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    await vscode.tasks.executeTask(task);
+  } catch {
+    cleanup();
+    throw new Error("Salus 작업을 시작하지 못했습니다.");
+  }
+  if (!signal?.aborted) onStart?.();
+  return { done };
 }
 
 function activateTasks(context) {
@@ -76,7 +96,7 @@ function activateTasks(context) {
   }
 
   // Holds the artifact path until release() so no other build can replace it in between.
-  async function build(target) {
+  async function build(target, options) {
     const clang = await resolveClang(target.uri);
     const output = artifact(target);
     const key = await ensureOutput(output);
@@ -84,9 +104,14 @@ function activateTasks(context) {
     busy.add(key);
     const release = () => busy.delete(key);
     try {
-      const ok = await execute(task(target, "빌드", target.compiler,
-        ["build", "-o", output.file, target.source], { build: true, clang }));
-      if (!ok) throw new Error(`${target.name} 빌드를 완료하지 못했습니다. 작업 터미널을 확인하세요.`);
+      const job = await startTask(task(target, "빌드", target.compiler,
+        ["build", "-o", output.file, target.source], { build: true, clang }), options);
+      const code = await job.done;
+      if (code !== 0) {
+        const error = new Error(`${target.name} 빌드를 완료하지 못했습니다. 작업 터미널을 확인하세요.`);
+        error.exitCode = code;
+        throw error;
+      }
       return { output, release };
     } catch (error) {
       release();
@@ -94,23 +119,31 @@ function activateTasks(context) {
     }
   }
 
+  async function startProgram(target, mode, options) {
+    if (mode === undefined) mode = vscode.workspace.getConfiguration("salus.run", target.uri).get("engine", "ast");
+    if (mode === "ast" || mode === "mir") {
+      const args = mode === "mir" ? ["run", "--engine", "mir", target.source] : ["run", target.source];
+      return startTask(task(target, "실행", target.compiler, args), options);
+    }
+    if (mode !== "native") throw new Error("Salus 실행 방식을 ast, mir, native 중에서 선택하세요.");
+    const { output, release } = await build(target, options);
+    try {
+      const job = await startTask(task(target, "실행", output.file, [], { compiler: false }), options);
+      return { done: job.done.finally(release) };
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
+
   const commands = {
-    async "salus.runFile"(target) {
-      const engine = vscode.workspace.getConfiguration("salus.run", target.uri).get("engine", "ast");
-      const args = engine === "mir" ? ["run", "--engine", "mir", target.source] : ["run", target.source];
-      await vscode.tasks.executeTask(task(target, "실행", target.compiler, args));
-    },
+    "salus.runFile": target => startProgram(target),
     async "salus.buildFile"(target) {
       const { output, release } = await build(target);
       release();
       vscode.window.showInformationMessage(`빌드한 실행 파일은 ${output.file}에 있습니다.`);
     },
-    async "salus.buildAndRunFile"(target) {
-      const { output, release } = await build(target);
-      execute(task(target, "실행", output.file, [], { compiler: false }))
-        .catch(error => vscode.window.showErrorMessage(error.message))
-        .finally(release);
-    }
+    "salus.buildAndRunFile": target => startProgram(target, "native")
   };
 
   for (const [name, handler] of Object.entries(commands)) {
@@ -123,6 +156,13 @@ function activateTasks(context) {
       }
     }));
   }
+
+  return async (uri, mode, options) => {
+    const target = await prepare(uri, context);
+    if (!target) throw new Error("실행을 취소했습니다.");
+    const job = await startProgram(target, mode, options);
+    return job.done;
+  };
 }
 
 module.exports = { activateTasks };

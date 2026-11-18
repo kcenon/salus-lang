@@ -100,8 +100,8 @@ function activate(context) {
       jobs.clear();
     })
   );
-  activateTasks(context);
-  activateDebug(context);
+  const runProgram = activateTasks(context);
+  activateDebug(context, runProgram);
   refresh();
 }
 

@@ -2,7 +2,7 @@
   "name": "salus",
   "displayName": "Salus",
   "description": "Run, debug, build and check Salus programs with the bundled interpreter and native compiler.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "publisher": "salus-lang",
   "private": true,
   "engines": {
@@ -49,7 +49,8 @@
         "launch": {
           "required": ["program"],
           "properties": {
-            "program": { "type": "string", "description": "디버그할 Salus 파일 경로입니다.", "default": "${file}" },
+            "program": { "type": "string", "description": "실행하거나 디버그할 Salus 파일 경로입니다.", "default": "${file}" },
+            "runMode": { "type": "string", "enum": ["ast", "mir", "native"], "description": "디버깅 없이 실행할 때 사용할 방식입니다. 생략하면 salus.run.engine 설정을 따릅니다. F5 디버깅은 MIR을 사용합니다." },
             "stopOnEntry": { "type": "boolean", "default": false, "description": "첫 실행 문장에서 멈춥니다." }
           }
         }
@@ -73,8 +74,9 @@
           "description": "검사·실행·디버깅·빌드에 사용할 Salus 실행 파일입니다. 절대 경로, 작업 폴더 기준 상대 경로 또는 PATH의 명령 이름을 지정할 수 있습니다."
         },
         "salus.run.engine": {
-          "type": "string", "enum": ["ast", "mir"], "default": "ast", "scope": "resource",
-          "description": "현재 파일 실행에 사용할 인터프리터입니다."
+          "type": "string", "enum": ["ast", "mir", "native"], "default": "ast", "scope": "resource",
+          "enumDescriptions": ["AST 인터프리터로 실행합니다.", "MIR 인터프리터로 실행합니다.", "네이티브 실행 파일을 빌드한 뒤 실행합니다."],
+          "description": "현재 파일 실행과 디버깅 없이 실행의 기본 방식입니다."
         },
         "salus.native.clangPath": {
           "type": "string", "default": "", "scope": "machine-overridable",

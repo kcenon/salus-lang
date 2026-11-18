@@ -87,9 +87,11 @@ function exitCode(code, signal) {
 }
 
 class SalusDebugSession {
-  constructor({ send, launch }) {
+  constructor({ send, launch, run }) {
     this.output = send;
     this.spawn = launch;
+    this.run = run;
+    this.runController = null;      // 일반 실행의 빌드와 프로그램은 같은 취소 신호를 받는다.
     this.seq = 0;
     this.held = null;               // 요청을 처리하는 동안 생긴 이벤트는 응답 뒤로 미룬다.
     this.client = null;             // { lines1, columns1 }
@@ -143,6 +145,7 @@ class SalusDebugSession {
     this.requested = true;
     this.stop = this.pending = null;
     clearTimeout(this.exitTimer);
+    this.runController?.abort();
     this.stopChild(false);
   }
 
@@ -191,6 +194,30 @@ class SalusDebugSession {
 
   abortLaunch(message) {
     this.settleLaunch(message);
+    this.finish();
+  }
+
+  // 일반 실행은 VS Code 작업 터미널에서 끝까지 수행한다. MIR 디버그 훅은 열지 않는다.
+  async startRun(args) {
+    const controller = this.runController = new AbortController();
+    let code = 1;
+    let problem;
+    try {
+      code = await this.run(args, {
+        signal: controller.signal,
+        onStart: () => { if (!this.requested) this.settleLaunch(); }
+      });
+    } catch (error) {
+      problem = launchFailure(error);
+      if (Number.isInteger(error?.exitCode)) code = error.exitCode;
+    }
+    this.runController = null;
+    this.exit = true;
+    if (this.launchRequest) this.settleLaunch(this.requested ? CANCELLED : problem);
+    else {
+      if (problem && !this.requested) this.notify(problem);
+      this.event("exited", { exitCode: controller.signal.aborted ? 130 : code });
+    }
     this.finish();
   }
 
@@ -277,7 +304,7 @@ class SalusDebugSession {
     this.bridge = "paused";
     const site = { task, frame, depth, line, column };
     const fresh = this.track(site);
-    const stop = this.noDebug ? undefined : this.decide(site, fresh);
+    const stop = this.decide(site, fresh);
     if (!stop) return this.command("go");
     this.pending = { ...stop, site };
     this.command("stack");
@@ -370,7 +397,8 @@ class SalusDebugSession {
   describe(breakpoint, key) {
     const result = { id: breakpoint.id, verified: false };
     if (Number.isSafeInteger(breakpoint.clientLine)) result.line = breakpoint.clientLine;
-    if (breakpoint.problem) result.message = breakpoint.problem;
+    if (this.noDebug) result.message = "디버깅 없이 실행 중입니다.";
+    else if (breakpoint.problem) result.message = breakpoint.problem;
     else if (this.programKey && key !== this.programKey) result.message = "이 디버그 세션에서 실행하는 파일이 아닙니다.";
     else if (!this.lines) result.message = "프로그램을 준비하는 중입니다.";
     else if (this.lines.has(breakpoint.line)) result.verified = true;
@@ -394,7 +422,8 @@ class SalusDebugSession {
   shutdown() {
     this.requested = true;
     this.stop = this.pending = null;
-    if (this.child) this.stopChild(false);
+    if (this.runController) this.runController.abort();
+    else if (this.child) this.stopChild(false);
     else {
       this.settleLaunch(CANCELLED);
       this.finish(); // A launch that resolves later still owns and stops its child in start().
@@ -485,7 +514,8 @@ const requests = {
     this.noDebug = args.noDebug === true;
     if (args.stopOnEntry === true && !this.noDebug && !this.plan) this.plan = { kind: "entry" };
     this.launchRequest = request;
-    this.start(args);
+    if (this.noDebug) this.startRun(args);
+    else this.start(args);
     return DEFER;
   },
 

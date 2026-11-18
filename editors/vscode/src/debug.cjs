@@ -91,13 +91,13 @@ function launchProgram(compiler, program) {
   }
 }
 
-function activateDebug(context) {
+function activateDebug(context, runProgram) {
   const provider = {
     async resolveDebugConfiguration(folder, config) {
       if (!vscode.workspace.isTrusted) return null;
       if (!config.type && !config.request && !config.name) {
         if (vscode.window.activeTextEditor?.document.languageId !== "salus") return undefined;
-        config = { type: "salus", request: "launch", name: "Salus 파일 디버그" };
+        config = { ...config, type: "salus", request: "launch", name: "Salus 파일 디버그" };
       }
       if (!config.program || config.program === "${file}") {
         const uri = await savedSource();
@@ -121,6 +121,7 @@ function activateDebug(context) {
       const messages = new vscode.EventEmitter();
       const adapter = new SalusDebugSession({
         send: message => messages.fire(message),
+        run: ({ program, runMode }, options) => runProgram(sourceUri(program, debugSession.workspaceFolder), runMode, options),
         async launch({ program }) {
           if (!vscode.workspace.isTrusted) throw new Error("디버깅하려면 작업 공간을 신뢰하세요.");
           const uri = sourceUri(program, debugSession.workspaceFolder);
