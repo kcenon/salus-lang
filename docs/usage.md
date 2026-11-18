@@ -23,7 +23,7 @@ python3 tools/verify.py
 | 정적 거부와 런타임 오류 | `2147483648`을 `i32`에 대입하면 `check`와 `run`이 모두 `E_TYPE`을 낸다. 0 나눗셈과 덧셈 오버플로는 `check`를 통과한 뒤 `run`에서 멈춘다. 출력과 진단을 한 스트림으로도 받아 패닉 직전의 순서를 확인한다. |
 | 단위·좌표계·환자 식별자 | 원본의 오류 위치와 `E_UNIT`, `E_SPACE`, `E_PHI`를 확인한다. 임시 복사본에 문서의 수정을 적용하면 각각 `250 mg/s`, `0 mm`, `accepted`가 출력된다. |
 
-전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러와 `clang++`, `PATH`에 있는 Cargo·rustc가 필요하다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있다. `--full`은 기본 검수에 이어 CLI·문서·M1·M2·G2 시험, 새니타이저를 적용한 Salus 컴파일러의 CLI·두 엔진 시험, Rust 비교판, 자동 파일럿 리허설, 검증 스크립트 자체 시험을 실행한다. M1에서는 397건의 단위 환산과 거부 진단을 MIR과 네이티브 양쪽에서 오라클과 대조한다. M2의 `m2-live`와 `m2-salus` 단계는 로컬 Rust와 Salus의 세 실행기에 단일 입원 및 재전송·거부 시나리오를 보내고 실제 ACK와 저장 결과를 대조한다. `m2-network`는 로컬 TCP 연결과 시험용 HTTP 서버로 저장 지연, 연결 중단, 응답 유실과 재전송을 재현한다. `m2-restart`는 수신기를 강제로 종료하고 같은 SQLite 저널로 재시작해 ACK·Patient·감사를 확인한다. G2에서는 16건을 일반 빌드와 네이티브 새니타이저 빌드로 각각 실행하고, 별도 수명 시험에서 정상 반환·패닉 뒤의 할당 수도 검사한다. [A01 단독 재현과 관측 파일 저장](prereg/m2-a01-equivalence.md#rust와-salus의-실행-비교) · [HAPI FHIR 서버에서 확인하기](prereg/m2-a01-equivalence.md#tcp와-fhir-r4로-재현하기) · [재시작 검증 명령](prereg/m2-a01-equivalence.md#수신기-재시작과-재전송)
+전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러와 `clang++`, `PATH`에 있는 Cargo·rustc와 Node.js 22 이상이 필요하다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있다. `--full`은 기본 검수에 이어 CLI·문서·M1·M2·G2 시험, 새니타이저를 적용한 Salus 컴파일러의 CLI·두 엔진 시험, Rust 비교판, 자동 파일럿 리허설, 실제 MIR을 사용하는 디버거 어댑터와 검증 스크립트 자체 시험을 실행한다. M1에서는 397건의 단위 환산과 거부 진단을 MIR과 네이티브 양쪽에서 오라클과 대조한다. M2의 `m2-live`와 `m2-salus` 단계는 로컬 Rust와 Salus의 세 실행기에 단일 입원 및 재전송·거부 시나리오를 보내고 실제 ACK와 저장 결과를 대조한다. `m2-network`는 로컬 TCP 연결과 시험용 HTTP 서버로 저장 지연, 연결 중단, 응답 유실과 재전송을 재현한다. `m2-restart`는 수신기를 강제로 종료하고 같은 SQLite 저널로 재시작해 ACK·Patient·감사를 확인한다. G2에서는 16건을 일반 빌드와 네이티브 새니타이저 빌드로 각각 실행하고, 별도 수명 시험에서 정상 반환·패닉 뒤의 할당 수도 검사한다. [A01 단독 재현과 관측 파일 저장](prereg/m2-a01-equivalence.md#rust와-salus의-실행-비교) · [HAPI FHIR 서버에서 확인하기](prereg/m2-a01-equivalence.md#tcp와-fhir-r4로-재현하기) · [재시작 검증 명령](prereg/m2-a01-equivalence.md#수신기-재시작과-재전송)
 
 ```sh
 python3 tools/verify.py --full
@@ -54,6 +54,18 @@ accepted
 ```
 
 첫 줄은 250 mg과 750 mg을 더해 그램으로 환산한 값이다. 둘째 줄은 RAS 점을 LPS 좌표계로 변환해 같은 위치의 두 점 사이에서 잰 거리다. 마지막 줄은 보호된 식별자를 담지 않은 로그 메시지다. [예제 소스](../examples/prototype.sal)
+
+## 중단점에서 MIR 실행 살펴보기
+
+VS Code에서 `examples/prototype.sal`의 9행에 중단점을 두고 **F5**를 누른다. **F11**로 `total`에 들어가 두 인수의 값을 확인하고 **Shift+F11**로 `main`으로 돌아온다. [편집기 디버그 사용법](../editors/vscode/README.md#중단점에서-값-확인하기)
+
+터미널에서는 같은 소스를 아래 명령으로 연다.
+
+```sh
+compiler/prototype/build/salus debug examples/prototype.sal
+```
+
+프롬프트에서 `b 9`, `c`를 차례로 입력해 9행에서 멈춘 뒤 `s`를 누르면 `total` 함수로 들어간다. `locals`는 현재 프레임의 지역 변수, `bt`는 호출 스택을 표시한다. `n`으로 다음 문장, `o`로 호출자, `c`로 다음 중단점까지 진행한다. `b 13`으로 13행에 중단점을 설정하고 `d 13`으로 해제한다. 종료 명령은 `q`다. 일반 문자열과 보호된 식별자는 변수 보기에서 가려진다.
 
 ## 실행 중 표준 입력에서 읽기
 

@@ -2,13 +2,16 @@
 
 #include "syntax.hpp"
 
+#include <atomic>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <iosfwd>
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace salus::mir {
@@ -55,7 +58,8 @@ enum class Op {
     ChannelNew, Send, Receive, ScopeOpen, TimedOpen, ScopeJoin, ScopeClose, Spawn,
     ClockNow, SleepUntil, AtomicNew, AtomicLoad, AtomicStore, JumpExpired, JumpCancelled, CancelReturn,
     Call, Print, Format, Audit, Guard, Branch, Jump, Return,
-    ReadLine, TextField, TextFieldCount, TextByteLen, TextContainsOnly
+    ReadLine, TextField, TextFieldCount, TextByteLen, TextContainsOnly,
+    Site
 };
 
 // Each operand is a typed frame slot. A Unit result has no slot. Branches
@@ -75,6 +79,9 @@ enum class Op {
 // reads one line from standard input. TextField(value, separator, index) => Text,
 // TextFieldCount(value, separator) => I32, TextByteLen(value) => I32 and
 // TextContainsOnly(value, alphabet) => Bool take already evaluated operands.
+// Site exists only in debug lowering: it precedes the code of one source
+// statement or contract, has no operands, and its target is the innermost
+// visible Binding of the function (none when nothing is in scope).
 struct Instruction {
     Op op;
     Position pos;
@@ -87,11 +94,22 @@ struct Instruction {
     // Scale computes number * x, then adds offset, as two separately rounded
     // binary64 operations; a factor of 1 or an offset of 0 is skipped.
     double offset = 0;
-    Index target = none;   // Call target, branch/jump destination, or field index.
+    Index target = none;   // Call target, branch/jump destination, field index or Site scope.
     Index otherwise = none;
     // Format only, parallel to args: the canonical unit_text of a quantity
     // operand, or an empty string for every other operand.
     std::vector<std::string> format_units;
+};
+
+// Debug lowering only: a named source binding. Each links the next older
+// binding visible at the same point, so one index names a whole lexical scope,
+// shadowed names included. Parameters come first, in declaration order.
+struct Binding {
+    std::string name;
+    Index slot;       // none for a void binding.
+    Index previous;   // Next older visible binding, or none.
+    std::string type; // Checked source type spelling, e.g. f64[mg].
+    std::string unit; // Display suffix of a quantity, else empty.
 };
 
 struct Function {
@@ -103,6 +121,42 @@ struct Function {
     std::vector<Instruction> code;
     std::vector<Index> owners; // Owning slots in allocation order. Projections and destructor self can borrow.
     Index protected_result = none; // On panic, drop the pending result after the parameters.
+    std::vector<Binding> bindings; // Debug lowering only.
+};
+
+// A debug session observing the interpreter. Hooks arrive from one cooperative
+// task at a time. Values reach a session already rendered for display, with
+// every string masked; aggregates and handles are opaque.
+struct DebugLocal {
+    std::string name, type, value;
+};
+
+struct DebugFrame {
+    std::uint64_t id;
+    std::string name;
+    Position pos; // Current site of the frame (parser position).
+    std::vector<DebugLocal> locals;
+};
+
+struct DebugSite {
+    std::uint64_t task, frame;
+    std::size_t depth;  // Call depth within the task, from one.
+    Position pos;       // Parser position; columns count characters.
+    int previous_line;  // Line of the previous site of the same frame, or 0.
+};
+
+class Debugger {
+public:
+    virtual ~Debugger() = default;
+    virtual std::uint64_t task_started() = 0;
+    virtual void task_finished(std::uint64_t task) noexcept = 0;
+    // Called before a site runs; returns when execution may continue.
+    // `stack` lists the paused task's frames, innermost first.
+    virtual void site(const DebugSite& at, const std::function<std::vector<DebugFrame>()>& stack) = 0;
+    std::uint64_t frame_started() { return ++frames_; }
+
+private:
+    std::atomic<std::uint64_t> frames_{0};
 };
 
 struct Module {
@@ -118,9 +172,20 @@ struct Module {
     }
 };
 
-Module lower(const salus::Program& program); // Runs the common whole-program checker first.
+// Runs the common whole-program checker first. Debug lowering adds a Site
+// before every statement and contract plus the bindings they can observe.
+Module lower(const salus::Program& program, bool debug = false);
 void run(const Module& module, std::ostream& out, std::ostream& audit,
-         std::ostream* hits, const RunOptions& options);
+         std::ostream* hits, const RunOptions& options, Debugger* debugger = nullptr);
+
+// Runs a debug-lowered module under a source debugger: on the terminal
+// (commands from standard input, debugger output on standard error), or as the
+// editor bridge (commands on descriptor 3, JSON events on descriptor 4).
+// Returns normally when the program finishes or the session is ended.
+void debug(const Module& module, const std::string& path, std::string_view source, bool editor,
+           std::ostream& out, std::ostream& audit, std::ostream* hits, const RunOptions& options);
+// True when descriptors 3 (readable) and 4 (writable) are open for --editor.
+bool editor_channels_open();
 void emit_llvm(const Module& module, const std::string& source, std::ostream& ir,
                bool hits, const RunOptions& options, bool sanitize_native);
 void build_native(const Module& module, const std::string& source, const std::string& output,

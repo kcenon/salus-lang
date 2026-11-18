@@ -3011,6 +3011,10 @@ detail::Analysis detail::analyze(const Program& program) {
     return Checker(program).run();
 }
 
+std::string detail::type_spelling(const Type& type) {
+    return type_text(type);
+}
+
 void check(const Program& program) {
     detail::analyze(program);
 }

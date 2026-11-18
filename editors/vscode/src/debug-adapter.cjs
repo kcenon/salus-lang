@@ -1,0 +1,593 @@
+// Salus MIR 디버거의 DAP 세션이다. 네이티브 `salus debug --editor FILE`과는 FD 3(명령)과
+// FD 4(한 줄에 JSON 하나인 이벤트)로만 대화하고, 프로그램의 표준 입출력은 호출자가 연결한 그대로 둔다.
+// vscode 모듈 없이 Node 기본 모듈만 사용한다.
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const THREAD = 1;
+const MASK = "<masked>";
+const DEFER = Symbol("deferred response");
+const GRACE = 2000;
+const identifier = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const textType = /\b(?:str|String|PatientId|Phi)\b/;
+const unsafeText = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+const foldCase = process.platform === "win32";
+// 각 브리지 이벤트를 받을 수 있는 채널 상태
+const expects = { ready: "starting", site: "running", taskEnd: "running", stack: "stacking" };
+
+const STALE = "현재 중단 상태의 프레임이나 변수가 아닙니다.";
+const CANCELLED = "프로그램 시작을 취소했습니다.";
+const NOT_STOPPED = "프로그램이 멈춰 있을 때만 사용할 수 있는 요청입니다.";
+const UNKNOWN_THREAD = "알 수 없는 스레드입니다.";
+
+class RequestError extends Error {}
+
+function fail(message) {
+  throw new RequestError(message);
+}
+
+const positive = value => Number.isSafeInteger(value) && value > 0 && value < 2 ** 31;
+
+function validEvent(message) {
+  switch (message.event) {
+    case "ready": return Array.isArray(message.lines) && message.lines.every(positive);
+    case "site": return ["task", "frame", "depth", "line", "column"].every(key => positive(message[key]));
+    case "taskEnd": return positive(message.task);
+    case "stack": return Array.isArray(message.frames) && message.frames.length > 0 && message.frames.every(frame =>
+      positive(frame?.id) && typeof frame.name === "string" && positive(frame.line) && positive(frame.column) &&
+      Array.isArray(frame.locals) && frame.locals.every(local =>
+        ["name", "type", "value"].every(key => typeof local?.[key] === "string")));
+    default: return false;
+  }
+}
+
+// 브리지가 이미 가렸더라도 제어 문자나 문자열 타입의 값은 DAP로 내보내기 전에 한 번 더 가린다.
+function clean(text, limit = 256) {
+  return typeof text === "string" && text.length > 0 && text.length <= limit && !unsafeText.test(text) ? text : MASK;
+}
+
+function maskLocal(local) {
+  const type = clean(local.type);
+  const scalar = /^(?:i32|bool|f64(?:\[.*\])?|Point3<(?:Lps|Ras)>|Affine<(?:Lps,Ras|Ras,Lps)>)$/.test(type);
+  const placeholder = ["()", "<moved>", "<uninitialized>", "<opaque>"].includes(local.value);
+  const value = type !== MASK && !textType.test(type) && (scalar || placeholder) ? clean(local.value) : MASK;
+  return { name: clean(local.name, 128), type, value };
+}
+
+function pathKey(file) {
+  let resolved = path.resolve(file);
+  try {
+    resolved = fs.realpathSync.native(resolved);
+  } catch {
+    // 아직 없는 파일도 같은 규칙으로 비교한다.
+  }
+  return foldCase ? resolved.toLowerCase() : resolved;
+}
+
+function launchFailure(error) {
+  if (error?.code === "ENOENT") return "Salus 실행 파일을 찾을 수 없습니다. salus.compilerPath 설정을 확인하세요.";
+  if (error?.code === "EACCES") return "Salus 실행 파일을 실행할 권한이 없습니다.";
+  // 시스템 오류가 아닌 호출자의 한 줄 안내만 그대로 보여 준다.
+  const text = error instanceof Error && !error.code ? error.message : "";
+  return text && clean(text, 300) === text ? text : "Salus 디버거를 시작하지 못했습니다.";
+}
+
+function earlyExit(code, signal) {
+  if (code === 1) return "Salus가 프로그램을 시작하기 전에 오류를 보고했습니다. 문제 패널이나 터미널의 진단을 확인하세요.";
+  if (code === 2) {
+    return "이 Salus 실행 파일이 salus debug --editor를 지원하지 않거나 원본 파일을 읽지 못했습니다. " +
+      "디버거를 지원하는 Salus인지 확인하세요.";
+  }
+  return `Salus 디버거가 준비를 마치기 전에 끝났습니다(${signal ? "신호 " + signal : "종료 코드 " + code}).`;
+}
+
+function exitCode(code, signal) {
+  return Number.isInteger(code) ? code : 128 + (os.constants.signals[signal] || 0);
+}
+
+class SalusDebugSession {
+  constructor({ send, launch }) {
+    this.output = send;
+    this.spawn = launch;
+    this.seq = 0;
+    this.held = null;               // 요청을 처리하는 동안 생긴 이벤트는 응답 뒤로 미룬다.
+    this.client = null;             // { lines1, columns1 }
+    this.configured = false;
+    this.launchRequest = null;      // ready 또는 시작 실패까지 응답을 미룬 launch 요청
+    this.program = null;
+    this.programKey = null;
+    this.noDebug = false;
+    this.child = null;
+    this.commands = null;           // FD 3
+    this.events = null;             // FD 4
+    this.buffer = "";
+    this.bridge = "starting";       // starting → ready → running ⇄ paused ⇄ stacking → closed
+    this.lines = null;              // ready가 알려 준 실행 가능한 줄
+    this.breakpoints = new Map();   // 정규화한 경로 → [{ id, line, clientLine, problem }]
+    this.breakpointIds = 0;
+    this.tasks = new Map();         // 작업 → 깊이별 마지막 { frame, line, column }
+    this.plan = null;               // 다음 site에서 멈출 조건
+    this.pending = null;            // stack 응답을 기다리는 중단
+    this.stop = null;               // 현재 중단과 이번 중단에서만 유효한 참조
+    this.handles = 0;
+    this.requested = false;         // 클라이언트가 종료를 요청했거나 세션을 버렸다.
+    this.problem = null;
+    this.channelGone = false;
+    this.exit = false;
+    this.ended = false;
+    this.disposed = false;
+    this.killTimer = undefined;
+    this.exitTimer = undefined;
+  }
+
+  handleMessage(message) {
+    if (this.disposed || !message || message.type !== "request") return;
+    const outer = this.held;
+    const held = this.held = [];
+    let body;
+    let error;
+    try {
+      body = this.dispatch(message);
+    } catch (caught) {
+      error = caught;
+    }
+    this.held = outer;
+    if (body !== DEFER) this.respond(message, error, body);
+    for (const event of held) this.post(event);
+  }
+
+  dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.requested = true;
+    this.stop = this.pending = null;
+    clearTimeout(this.exitTimer);
+    this.stopChild(false);
+  }
+
+  dispatch(message) {
+    const { command } = message;
+    const handler = typeof command === "string" && Object.hasOwn(requests, command) ? requests[command] : undefined;
+    if (!handler) fail("Salus 디버거가 지원하지 않는 요청입니다.");
+    if (!this.client && command !== "initialize" && command !== "disconnect") fail("먼저 initialize 요청을 보내야 합니다.");
+    const args = message.arguments && typeof message.arguments === "object" ? message.arguments : {};
+    return handler.call(this, args, message);
+  }
+
+  respond(request, error, body) {
+    const response = { type: "response", request_seq: request.seq, command: String(request.command), success: !error };
+    if (error) response.message = error instanceof RequestError ? error.message : "Salus 디버거가 요청을 처리하지 못했습니다.";
+    else if (body !== undefined) response.body = body;
+    this.post(response);
+  }
+
+  post(message) {
+    if (this.disposed) return;
+    message.seq = ++this.seq;
+    try {
+      this.output(message);
+    } catch {
+      // 클라이언트가 이미 떠났다.
+    }
+  }
+
+  event(event, body) {
+    const message = body === undefined ? { type: "event", event } : { type: "event", event, body };
+    if (this.held) this.held.push(message);
+    else this.post(message);
+  }
+
+  notify(text, category = "important") {
+    this.event("output", { category, output: text + "\n" });
+  }
+
+  settleLaunch(error) {
+    const request = this.launchRequest;
+    if (!request) return;
+    this.launchRequest = null;
+    this.respond(request, error && new RequestError(error));
+  }
+
+  abortLaunch(message) {
+    this.settleLaunch(message);
+    this.finish();
+  }
+
+  async start(args) {
+    if (this.requested) return this.abortLaunch(CANCELLED);
+    let child;
+    try {
+      child = await this.spawn(args);
+      if (typeof child?.once !== "function" || typeof child.kill !== "function") throw new TypeError();
+    } catch (error) {
+      return this.abortLaunch(this.requested ? CANCELLED : launchFailure(error));
+    }
+    this.attach(child);
+    if (this.requested) this.stopChild(this.disposed);
+  }
+
+  attach(child) {
+    this.child = child;
+    child.once("close", (code, signal) => this.exited(code, signal));
+    // pid가 없으면 실행 자체가 실패했다. 종료 시 kill 실패 같은 다른 오류는 강제 종료 타이머가 처리한다.
+    child.on("error", error => {
+      if (child.pid === undefined) this.exited(null, null, launchFailure(error));
+    });
+    if (child.pid === undefined) {
+      setImmediate(() => this.exited(null, null, "Salus 디버거를 시작하지 못했습니다."));
+      return;
+    }
+    const commands = child.stdio?.[3];
+    const events = child.stdio?.[4];
+    if (typeof commands?.write !== "function" || typeof events?.on !== "function" || typeof events.setEncoding !== "function") {
+      this.problem = "Salus 디버그 채널(FD 3, FD 4)을 열지 못했습니다.";
+      return this.stopChild(true);
+    }
+    this.commands = commands;
+    this.events = events;
+    commands.on("error", () => {}); // EPIPE 뒤에는 곧 종료 이벤트가 온다.
+    events.setEncoding("utf8");
+    events.on("data", chunk => this.receive(chunk));
+    for (const name of ["end", "close", "error"]) events.on(name, () => this.channelClosed());
+    if (typeof child.exitCode === "number" || typeof child.signalCode === "string") {
+      this.exited(child.exitCode, child.signalCode);
+    }
+  }
+
+  receive(chunk) {
+    this.buffer += chunk;
+    let end;
+    while ((end = this.buffer.indexOf("\n")) >= 0) {
+      const line = this.buffer.slice(0, end);
+      this.buffer = this.buffer.slice(end + 1);
+      if (this.exit || this.requested || this.problem) return;
+      let message;
+      try {
+        message = JSON.parse(line);
+      } catch {
+        message = undefined;
+      }
+      this.bridgeEvent(message);
+    }
+  }
+
+  bridgeEvent(message) {
+    const kind = message?.event;
+    if (typeof kind !== "string" || !Object.hasOwn(expects, kind) || this.bridge !== expects[kind] || !validEvent(message)) {
+      return this.broken();
+    }
+    if (kind === "ready") this.onReady(message.lines);
+    else if (kind === "site") this.onSite(message);
+    else if (kind === "taskEnd") this.onTaskEnd(message.task);
+    else this.onStack(message.frames);
+  }
+
+  onReady(lines) {
+    this.lines = new Set(lines);
+    this.bridge = "ready";
+    for (const [key, list] of this.breakpoints) {
+      for (const breakpoint of list) this.event("breakpoint", { reason: "changed", breakpoint: this.describe(breakpoint, key) });
+    }
+    this.settleLaunch();
+    this.maybeGo();
+  }
+
+  onSite({ task, frame, depth, line, column }) {
+    this.bridge = "paused";
+    const site = { task, frame, depth, line, column };
+    const fresh = this.track(site);
+    const stop = this.noDebug ? undefined : this.decide(site, fresh);
+    if (!stop) return this.command("go");
+    this.pending = { ...stop, site };
+    this.command("stack");
+  }
+
+  onTaskEnd(task) {
+    this.tasks.delete(task);
+    // 스텝하던 작업이 끝나면 살아 있는 다음 작업의 첫 site에서 멈춘다.
+    if (this.plan?.task === task) this.plan = { kind: "any" };
+  }
+
+  onStack(frames) {
+    const { reason, hits, site } = this.pending;
+    this.pending = null;
+    this.bridge = "paused";
+    this.plan = null;
+    // 참조 번호는 중단할 때마다 새로 발급하므로 이전 중단의 번호로는 아무것도 찾을 수 없다.
+    this.stop = {
+      site,
+      frames: frames.map(frame => ({
+        id: ++this.handles, ref: ++this.handles, nativeId: frame.id, name: clean(frame.name, 128),
+        line: frame.line, column: frame.column, locals: frame.locals.map(maskLocal)
+      }))
+    };
+    const body = { reason, threadId: THREAD, allThreadsStopped: true };
+    if (hits) body.hitBreakpointIds = hits;
+    this.event("stopped", body);
+  }
+
+  // 작업마다 호출 깊이별 마지막 site를 기억한다. 같은 호출이 같은 줄을 앞으로 계속 실행하면
+  // 같은 줄의 연속 실행이고, 새 호출·다른 줄·같거나 앞선 열(반복)이면 새로 그 줄에 들어온 것이다.
+  track(site) {
+    let stack = this.tasks.get(site.task);
+    if (!stack) this.tasks.set(site.task, stack = []);
+    if (stack.length > site.depth) stack.length = site.depth;
+    const previous = stack[site.depth - 1];
+    stack[site.depth - 1] = { frame: site.frame, line: site.line, column: site.column };
+    return !(previous?.frame === site.frame && previous.line === site.line && site.column > previous.column);
+  }
+
+  decide(site, fresh) {
+    const plan = this.plan;
+    if (plan && !plan.task) return { reason: plan.kind === "any" ? "step" : plan.kind };
+    const hits = fresh ? this.hits(site.line) : [];
+    if (hits.length) return { reason: "breakpoint", hits };
+    if (!plan) return undefined;
+    if (site.task !== plan.task) return undefined;
+    return plan.kind === "in" || plan.frames.has(site.frame) ? { reason: "step" } : undefined;
+  }
+
+  hits(line) {
+    if (!this.lines?.has(line)) return [];
+    return (this.breakpoints.get(this.programKey) || [])
+      .filter(breakpoint => breakpoint.line === line && !breakpoint.problem)
+      .map(breakpoint => breakpoint.id);
+  }
+
+  command(word) {
+    this.bridge = word === "go" ? "running" : "stacking";
+    if (this.commands?.writable) this.commands.write(word + "\n");
+    else this.broken("Salus 디버그 채널이 예기치 않게 닫혔습니다.");
+  }
+
+  maybeGo() {
+    if (this.bridge === "ready" && this.configured) this.command("go");
+  }
+
+  resume(args, kind) {
+    const { site, frames } = this.stopped(args.threadId);
+    this.stop = null;
+    // A second call in the same expression may reuse a depth after the first one returns.
+    // Only the original invocation and its actual callers are step-over destinations.
+    const targets = kind === "out" ? frames.slice(1) : frames;
+    this.plan = kind && { kind, task: site.task, frames: new Set(targets.map(frame => frame.nativeId)) };
+    this.command("go");
+  }
+
+  stopped(threadId) {
+    if (threadId !== THREAD) fail(UNKNOWN_THREAD);
+    if (!this.stop) fail(NOT_STOPPED);
+    return this.stop;
+  }
+
+  frameById(id) {
+    const frame = this.stop?.frames.find(candidate => candidate.id === id);
+    if (!frame) fail(STALE);
+    return frame;
+  }
+
+  describe(breakpoint, key) {
+    const result = { id: breakpoint.id, verified: false };
+    if (Number.isSafeInteger(breakpoint.clientLine)) result.line = breakpoint.clientLine;
+    if (breakpoint.problem) result.message = breakpoint.problem;
+    else if (this.programKey && key !== this.programKey) result.message = "이 디버그 세션에서 실행하는 파일이 아닙니다.";
+    else if (!this.lines) result.message = "프로그램을 준비하는 중입니다.";
+    else if (this.lines.has(breakpoint.line)) result.verified = true;
+    else result.message = "이 줄에는 실행할 문장이 없습니다.";
+    return result;
+  }
+
+  nativeLine(line) {
+    const native = Number.isSafeInteger(line) ? line + (this.client.lines1 ? 0 : 1) : 0;
+    return positive(native) ? native : 0;
+  }
+
+  clientLine(line) {
+    return this.client.lines1 ? line : line - 1;
+  }
+
+  clientColumn(column) {
+    return this.client.columns1 ? column : column - 1;
+  }
+
+  shutdown() {
+    this.requested = true;
+    this.stop = this.pending = null;
+    if (this.child) this.stopChild(false);
+    else {
+      this.settleLaunch(CANCELLED);
+      this.finish(); // A launch that resolves later still owns and stops its child in start().
+    }
+  }
+
+  // SIGTERM 이후에도 프로세스가 살아 있으면 SIGKILL로 끝내고 실제 종료를 기다린다.
+  stopChild(force) {
+    if (!this.child || this.exit || (this.killTimer && !force)) return;
+    this.commands?.destroy();
+    try {
+      this.child.kill(force ? "SIGKILL" : "SIGTERM");
+    } catch {
+      // 이미 끝난 프로세스다.
+    }
+    clearTimeout(this.killTimer);
+    if (!force) {
+      this.killTimer = setTimeout(() => this.stopChild(true), GRACE);
+      this.killTimer.unref?.();
+    }
+  }
+
+  channelClosed() {
+    if (this.channelGone || this.exit || this.requested) return;
+    this.channelGone = true;
+    // 실행 중에 닫혔다면 정상 종료일 수 있으니 잠시 기다린다. 대기 중인 자식은 스스로 닫을 수 없다.
+    if (this.bridge === "running" || this.bridge === "starting") {
+      this.exitTimer = setTimeout(() => this.broken("Salus 디버그 채널이 닫혔지만 프로그램이 끝나지 않아 종료했습니다."), GRACE);
+      this.exitTimer.unref?.();
+    } else {
+      this.broken("Salus 디버그 채널이 예기치 않게 닫혔습니다.");
+    }
+  }
+
+  broken(message = "Salus 디버그 채널에서 잘못된 메시지를 받아 디버깅을 중단했습니다.") {
+    if (this.problem || this.exit) return;
+    this.problem = message;
+    this.stopChild(true);
+  }
+
+  exited(code, signal, failure) {
+    if (this.exit) return;
+    this.exit = true;
+    clearTimeout(this.killTimer);
+    clearTimeout(this.exitTimer);
+    this.commands?.destroy();
+    this.events?.destroy();
+    this.stop = this.pending = this.plan = null;
+    this.buffer = "";
+    this.bridge = "closed";
+    if (this.disposed) return;
+    const problem = failure || this.problem;
+    if (this.launchRequest) {
+      this.settleLaunch(this.requested ? CANCELLED : problem || earlyExit(code, signal));
+    } else if (!this.requested) {
+      if (problem) this.notify(problem);
+      else if (signal) this.notify(`Salus 프로그램이 신호로 종료했습니다(${signal}).`);
+      else if (code) this.notify(`Salus 프로그램이 끝났습니다(종료 코드 ${code}).`, "console");
+    }
+    if (this.lines && !this.ended) this.event("exited", { exitCode: exitCode(code, signal) });
+    this.finish();
+  }
+
+  finish() {
+    if (this.ended) return;
+    this.ended = true;
+    this.event("terminated");
+  }
+}
+
+// 각 처리기는 응답 본문을 돌려주거나 RequestError를 던진다. launch만 응답을 미룬다.
+const requests = {
+  initialize(args) {
+    if (this.client) fail("이미 초기화한 세션입니다.");
+    this.client = { lines1: args.linesStartAt1 !== false, columns1: args.columnsStartAt1 !== false };
+    this.event("initialized");
+    return { supportsConfigurationDoneRequest: true, supportsEvaluateForHovers: true, supportsTerminateRequest: true };
+  },
+
+  launch(args, request) {
+    if (this.program !== null) fail("이 세션은 이미 프로그램을 시작했습니다.");
+    if (this.requested || this.ended) fail("디버그 세션이 이미 끝났습니다.");
+    if (typeof args.program !== "string" || !path.isAbsolute(args.program)) {
+      fail("launch 설정의 program에 Salus 원본 파일의 절대 경로를 지정하세요.");
+    }
+    this.program = args.program;
+    this.programKey = pathKey(args.program);
+    this.noDebug = args.noDebug === true;
+    if (args.stopOnEntry === true && !this.noDebug && !this.plan) this.plan = { kind: "entry" };
+    this.launchRequest = request;
+    this.start(args);
+    return DEFER;
+  },
+
+  // 경로마다 목록을 통째로 바꾼다. ready 전에는 미확인으로 답하고 ready에서 breakpoint 이벤트로 갱신한다.
+  setBreakpoints(args) {
+    const file = args.source?.path;
+    const key = typeof file === "string" && path.isAbsolute(file) ? pathKey(file) : undefined;
+    const specs = Array.isArray(args.breakpoints) ? args.breakpoints
+      : Array.isArray(args.lines) ? args.lines.map(line => ({ line })) : [];
+    const list = specs.map(spec => {
+      const line = this.nativeLine(spec?.line);
+      const problem = !key ? "파일 경로가 없는 원본에는 중단점을 설정할 수 없습니다."
+        : !line ? "줄 번호가 올바르지 않습니다."
+        : spec.condition || spec.hitCondition || spec.logMessage ? "조건부 중단점, 적중 횟수와 로그 지점은 지원하지 않습니다."
+        : undefined;
+      return { id: ++this.breakpointIds, line, clientLine: spec?.line, problem };
+    });
+    if (key && list.length) this.breakpoints.set(key, list);
+    else if (key) this.breakpoints.delete(key);
+    return { breakpoints: list.map(breakpoint => this.describe(breakpoint, key)) };
+  },
+
+  setExceptionBreakpoints() {
+    return { breakpoints: [] };
+  },
+
+  configurationDone() {
+    if (this.configured) fail("이미 구성을 마쳤습니다.");
+    this.configured = true;
+    this.maybeGo();
+  },
+
+  threads() {
+    return { threads: [{ id: THREAD, name: this.stop ? `Salus 작업 ${this.stop.site.task}` : "Salus" }] };
+  },
+
+  stackTrace(args) {
+    const { frames } = this.stopped(args.threadId);
+    const start = Number.isSafeInteger(args.startFrame) && args.startFrame > 0 ? args.startFrame : 0;
+    const end = Number.isSafeInteger(args.levels) && args.levels > 0 ? start + args.levels : frames.length;
+    const source = { name: path.basename(this.program), path: this.program };
+    return {
+      totalFrames: frames.length,
+      stackFrames: frames.slice(start, end).map(frame => ({
+        id: frame.id, name: frame.name, source,
+        line: this.clientLine(frame.line), column: this.clientColumn(frame.column)
+      }))
+    };
+  },
+
+  scopes(args) {
+    const frame = this.frameById(args.frameId);
+    return { scopes: [{ name: "지역 변수", presentationHint: "locals", variablesReference: frame.ref, expensive: false }] };
+  },
+
+  variables(args) {
+    const frame = this.stop?.frames.find(candidate => candidate.ref === args.variablesReference);
+    if (!frame) fail(STALE);
+    return { variables: frame.locals.map(local => ({ ...local, variablesReference: 0 })) };
+  },
+
+  // 마우스 올리기와 조사식은 현재 프레임에 보이는 지역 변수 이름만 받는다. 식은 평가하지 않는다.
+  evaluate(args) {
+    if (!this.stop) fail(NOT_STOPPED);
+    const name = typeof args.expression === "string" ? args.expression.trim() : "";
+    if (!identifier.test(name)) fail("식은 평가하지 않습니다. 현재 프레임의 지역 변수 이름만 입력하세요.");
+    const frame = args.frameId === undefined ? this.stop.frames[0] : this.frameById(args.frameId);
+    const local = frame.locals.find(candidate => candidate.name === name);
+    if (!local) fail("현재 프레임에 없는 지역 변수입니다.");
+    return { result: local.value, type: local.type, variablesReference: 0 };
+  },
+
+  continue(args) {
+    this.resume(args, null);
+    return { allThreadsContinued: true };
+  },
+
+  next(args) {
+    this.resume(args, "next");
+  },
+
+  stepIn(args) {
+    this.resume(args, "in");
+  },
+
+  stepOut(args) {
+    this.resume(args, "out");
+  },
+
+  pause(args) {
+    if (args.threadId !== THREAD) fail(UNKNOWN_THREAD);
+    if (this.noDebug) fail("디버깅 없이 실행하는 중에는 일시 중지할 수 없습니다.");
+    if (!this.stop && !this.pending && !this.exit) this.plan = { kind: "pause" };
+  },
+
+  terminate() {
+    this.shutdown();
+  },
+
+  disconnect() {
+    this.shutdown();
+  }
+};
+
+module.exports = { SalusDebugSession };

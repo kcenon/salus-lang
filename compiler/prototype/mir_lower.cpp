@@ -14,6 +14,12 @@ namespace {
     throw Diagnostic{pos, "E_MIR", "the MIR backend does not yet support " + what};
 }
 
+// Static display suffix of a value: the unit of a quantity, else empty.
+std::string unit_suffix(const detail::Type& type) {
+    if (type.kind == detail::Kind::Number && !type.unit.symbols.empty()) return unit_text(type.unit);
+    return {};
+}
+
 // Both engines receive the same element type and logical length, including
 // when an array is passed to a function or is itself an element. The common
 // checker resolves units; only an explicit conversion or display needs them at run time.
@@ -88,8 +94,8 @@ using FunctionIds = Types::FunctionIds;
 class Lowerer {
 public:
     Lowerer(const detail::Analysis& analysis, const FunctionIds& ids, Types& types, Function& fn,
-            bool cancellable)
-        : analysis_(analysis), ids_(ids), types_(types), fn_(fn), cancellable_(cancellable) {}
+            bool cancellable, bool debug)
+        : analysis_(analysis), ids_(ids), types_(types), fn_(fn), cancellable_(cancellable), debug_(debug) {}
 
     void body(const salus::Function& decl) {
         lower_body(decl);
@@ -106,9 +112,42 @@ public:
     }
 
 private:
+    // -- Debug lowering: source sites and the bindings they observe ----------
+    // Without debug lowering none of these emit code or metadata.
+
+    // Restores the visible bindings when a lexical scope ends.
+    class Visible {
+    public:
+        explicit Visible(Index& head) : head_(head), saved_(head) {}
+        ~Visible() { head_ = saved_; }
+        Visible(const Visible&) = delete;
+        Visible& operator=(const Visible&) = delete;
+
+    private:
+        Index& head_;
+        Index saved_;
+    };
+
+    // Marks the start of a reachable source statement or contract, even one
+    // whose expression lowers to no instruction at all.
+    void site(Position pos) {
+        if (debug_ && live_) fn_.code[append(Op::Site, pos)].target = visible_;
+    }
+
+    // Makes a binding visible to the following sites of its lexical scope.
+    void bind(const std::string& name, Index slot, const detail::Type& type) {
+        if (!debug_) return;
+        fn_.bindings.push_back({name, slot, visible_, detail::type_spelling(type), unit_suffix(type)});
+        visible_ = fn_.bindings.size() - 1;
+    }
+
     void lower_body(const salus::Function& decl) {
+        const detail::Signature& signature = analysis_.signatures.at(&decl);
         Scope params;
-        for (Index i = 0; i < decl.params.size(); ++i) params.locals.emplace(decl.params[i].name, i);
+        for (Index i = 0; i < decl.params.size(); ++i) {
+            params.locals.emplace(decl.params[i].name, i);
+            bind(decl.params[i].name, i, signature.params.at(i));
+        }
         for (const Contract& clause : decl.contracts)
             if (clause.kind == Contract::Kind::Post) has_post_ = true;
         if (has_post_ || types_.owns(fn_.result)) result_ = slot(fn_.result);
@@ -129,8 +168,12 @@ private:
         live_ = true;
         for (const Contract& clause : decl.contracts) {
             if (clause.kind != Contract::Kind::Post) continue;
+            const Visible restore(visible_);
             Scope post{&params, {}};
-            if (!clause.binding.empty()) post.locals.emplace(clause.binding, result_);
+            if (!clause.binding.empty()) {
+                post.locals.emplace(clause.binding, result_);
+                bind(clause.binding, result_, signature.result);
+            }
             guard(clause, post, "post");
         }
         finish_return(decl.pos, result_);
@@ -159,6 +202,10 @@ private:
         std::vector<Index> inner;
         std::vector<Index>* outer = std::exchange(handler_, &inner);
         Scope local{&scope, {{e.text, group}}};
+        const Visible restore(visible_);
+        detail::Type binder;
+        binder.kind = detail::Kind::TaskScope;
+        bind(e.text, group, binder);
         expression(e.args.back(), local);
         if (live_) {
             append(Op::ScopeJoin, e.pos, none, {group});
@@ -217,6 +264,7 @@ private:
     }
 
     void guard(const Contract& clause, Scope& scope, const char* kind) {
+        site(clause.pos);
         const Index mark = active_.size();
         const Index condition = expression(clause.predicate, scope);
         close(mark, clause.pos);
@@ -268,8 +316,10 @@ private:
         // temporaries created by its initializer, even if a destructor panics.
         const Index saved = types_.owns(type) ? slot(type) : none;
         const Index block = active_.size();
+        const Visible restore(visible_);
         Index tail = none;
         for (const Statement& st : stmts) {
+            site(st.pos);
             Index local = none;
             if (st.kind == Statement::Kind::Let) {
                 const auto& init = st.values.front();
@@ -282,6 +332,7 @@ private:
             case Statement::Kind::Let: {
                 append(Op::Bind, st.pos, local, {v});
                 scope.locals.emplace(st.name, local);
+                bind(st.name, local, analysis_.exprs.at(&st.values.front()).type);
                 break;
             }
             case Statement::Kind::Tail: tail = v; break;
@@ -323,9 +374,7 @@ private:
 
     // Static display suffix of a shown value: the unit of a quantity, else empty.
     std::string display_unit(const Expr& shown_expr) const {
-        const auto& shown = analysis_.exprs.at(&shown_expr).type;
-        if (shown.kind == detail::Kind::Number && !shown.unit.symbols.empty()) return unit_text(shown.unit);
-        return {};
+        return unit_suffix(analysis_.exprs.at(&shown_expr).type);
     }
 
     Index expression(const Expr& e, Scope& scope, bool borrow = false) {
@@ -500,11 +549,13 @@ private:
     bool cancellable_; // An async function reachable in a program that uses timeouts.
     std::vector<Index> escape_;         // Cancellation checks leaving the function.
     std::vector<Index>* handler_ = &escape_; // Checks of the innermost enclosing scope.
+    bool debug_;              // Emit sites and bindings for a debug session.
+    Index visible_ = none;    // Innermost visible binding (debug lowering only).
 };
 
 } // namespace
 
-Module lower(const salus::Program& program) {
+Module lower(const salus::Program& program, bool debug) {
     const auto analysis = detail::analyze(program);
     Module module;
     FunctionIds ids;
@@ -526,13 +577,13 @@ Module lower(const salus::Program& program) {
         const auto& f = *declarations[n];
         if (f.is_async) module.tasks = true;
         const auto& sig = analysis.signatures.at(&f);
-        Function fn{f.name, f.pos, types.lower(sig.result, f.result.pos), f.params.size(), {}, {}, {}, none};
+        Function fn{f.name, f.pos, types.lower(sig.result, f.result.pos), f.params.size(), {}, {}, {}, none, {}};
         for (Index i = 0; i < f.params.size(); ++i) {
             const Type type = types.lower(sig.params[i], f.params[i].type.pos);
             fn.slots.push_back(type);
             if (types.owns(type) && !f.name.starts_with('~')) fn.owners.push_back(i);
         }
-        Lowerer(analysis, ids, types, fn, timed && f.is_async).body(f);
+        Lowerer(analysis, ids, types, fn, timed && f.is_async, debug).body(f);
         module.functions.push_back(std::move(fn));
     }
     return module;

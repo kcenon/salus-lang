@@ -1,0 +1,156 @@
+const path = require("node:path");
+const { spawn } = require("node:child_process");
+const vscode = require("vscode");
+const { resolveCompiler, savedSource, programDirectory } = require("./compiler.cjs");
+const { SalusDebugSession } = require("./debug-adapter.cjs");
+
+function sourceUri(program, folder) {
+  const open = vscode.workspace.textDocuments.find(document =>
+    ["file", "vscode-remote"].includes(document.uri.scheme) && document.uri.fsPath === program);
+  if (open) return open.uri;
+  const local = vscode.Uri.file(program);
+  const host = folder?.uri || vscode.workspace.workspaceFolders?.[0]?.uri;
+  return host?.scheme === "vscode-remote" ? host.with({ path: local.path }) : local;
+}
+
+// Program stdin/stdout stay in a terminal. Only the debugger uses the two extra pipes.
+function launchProgram(compiler, program) {
+  const child = spawn(compiler, ["debug", "--editor", program], {
+    cwd: programDirectory(program), stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"], windowsHide: true
+  });
+  const writes = new vscode.EventEmitter();
+  const streams = [child.stdout, child.stderr];
+  let input = [];
+  let opened = false;
+  let ended = false;
+  let status = "";
+  let previousCR = false;
+
+  function endLine() {
+    child.stdin.write(input.join("") + "\n");
+    input = [];
+    writes.fire("\r\n");
+  }
+
+  for (const stream of streams) {
+    let afterCR = false;
+    stream.setEncoding("utf8").pause();
+    stream.on("data", text => {
+      const prefix = afterCR && text.startsWith("\n") ? "\n" : "";
+      writes.fire(prefix + text.slice(prefix.length).replace(/\r?\n/g, "\r\n"));
+      afterCR = text.endsWith("\r");
+    });
+  }
+  child.stdin.on("error", () => {}); // The process may exit during a pending input write.
+  child.once("error", () => { status = "Salus 디버거를 시작하지 못했습니다."; });
+  child.once("close", (code, signal) => {
+    ended = true;
+    status ||= "Salus 종료 (" + (signal || code) + ")";
+    if (opened) writes.fire("\r\n[" + status + "]\r\n");
+  });
+
+  const pty = {
+    onDidWrite: writes.event,
+    open() {
+      opened = true;
+      for (const stream of streams) stream.resume();
+      if (ended) writes.fire("\r\n[" + status + "]\r\n");
+    },
+    close() {
+      opened = false;
+      if (!ended) child.kill();
+      writes.dispose();
+    },
+    handleInput(data) {
+      if (ended || child.stdin.destroyed || child.stdin.writableEnded) return;
+      for (const c of data) {
+        if (c === "\x03") { child.kill(); return; }
+        if (c === "\x04") { child.stdin.end(input.join("")); input = []; return; }
+        if (c === "\r" || c === "\n") {
+          if (!(c === "\n" && previousCR)) endLine();
+          previousCR = c === "\r";
+        } else {
+          previousCR = false;
+          if (c === "\x7f" || c === "\b") {
+            if (input.length) { input.pop(); writes.fire("\b \b"); }
+          } else if (c >= " " || c === "\t") {
+            input.push(c);
+            writes.fire(c);
+          }
+        }
+      }
+    }
+  };
+  try {
+    const terminal = vscode.window.createTerminal({ name: "Salus 디버그 · " + path.basename(program), pty, isTransient: true });
+    terminal.show(true);
+    return child;
+  } catch (error) {
+    pty.close();
+    throw error;
+  }
+}
+
+function activateDebug(context) {
+  const provider = {
+    async resolveDebugConfiguration(folder, config) {
+      if (!vscode.workspace.isTrusted) return null;
+      if (!config.type && !config.request && !config.name) {
+        if (vscode.window.activeTextEditor?.document.languageId !== "salus") return undefined;
+        config = { type: "salus", request: "launch", name: "Salus 파일 디버그" };
+      }
+      if (!config.program || config.program === "${file}") {
+        const uri = await savedSource();
+        if (!uri) return null;
+        return { ...config, program: uri.fsPath };
+      }
+      return config;
+    },
+    async resolveDebugConfigurationWithSubstitutedVariables(folder, config) {
+      if (typeof config.program !== "string" || (!path.isAbsolute(config.program) && !folder)) {
+        throw new Error("디버그할 Salus 파일의 절대 경로를 지정하세요.");
+      }
+      const program = path.resolve(folder?.uri.fsPath || "", config.program);
+      const uri = await savedSource(sourceUri(program, folder));
+      return uri ? { ...config, program: uri.fsPath } : null;
+    }
+  };
+
+  const factory = {
+    createDebugAdapterDescriptor(debugSession) {
+      const messages = new vscode.EventEmitter();
+      const adapter = new SalusDebugSession({
+        send: message => messages.fire(message),
+        async launch({ program }) {
+          if (!vscode.workspace.isTrusted) throw new Error("디버깅하려면 작업 공간을 신뢰하세요.");
+          const uri = sourceUri(program, debugSession.workspaceFolder);
+          const compiler = await resolveCompiler({ uri, isUntitled: false }, context);
+          return launchProgram(compiler, program);
+        }
+      });
+      return new vscode.DebugAdapterInlineImplementation({
+        onDidSendMessage: messages.event,
+        handleMessage: message => adapter.handleMessage(message),
+        dispose() { adapter.dispose(); messages.dispose(); }
+      });
+    }
+  };
+  context.subscriptions.push(
+    vscode.debug.registerDebugConfigurationProvider("salus", provider),
+    vscode.debug.registerDebugAdapterDescriptorFactory("salus", factory),
+    vscode.commands.registerCommand("salus.debugFile", async arg => {
+      try {
+        const uri = await savedSource(arg);
+        if (!uri) return false;
+        return await vscode.debug.startDebugging(vscode.workspace.getWorkspaceFolder(uri), {
+          name: "Salus · " + path.basename(uri.fsPath), type: "salus", request: "launch", program: uri.fsPath
+        });
+      } catch (error) {
+        vscode.window.showErrorMessage(error.message);
+        return false;
+      }
+    })
+  );
+}
+
+module.exports = { activateDebug };

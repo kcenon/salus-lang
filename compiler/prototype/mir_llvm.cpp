@@ -921,6 +921,8 @@ private:
         case Op::Return:
             ret(ins);
             return;
+        case Op::Site: // Normal lowering never emits debug sites.
+            invalid("debug-lowered MIR cannot be compiled");
         }
         invalid("unknown instruction");
     }

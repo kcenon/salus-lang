@@ -9,7 +9,7 @@
 VS Code의 **Extensions: Install from VSIX...** 명령에서 사용하는 운영체제와 CPU에 맞는 VSIX를 선택한다. Apple Silicon Mac에서는 터미널에서도 아래처럼 설치할 수 있다. 패키지에는 Salus 인터프리터, 컴파일러와 네이티브 런타임이 들어 있다. [VS Code의 VSIX 설치 안내](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
 
 ```sh
-code --install-extension editors/vscode/salus-darwin-arm64-0.3.0.vsix
+code --install-extension editors/vscode/salus-darwin-arm64-0.4.0.vsix
 ```
 
 ## 편집기에서 실행하고 빌드하기
@@ -18,7 +18,15 @@ code --install-extension editors/vscode/salus-darwin-arm64-0.3.0.vsix
 2. 편집기 오른쪽 위 **▶ 현재 파일 실행**을 누른다. 편집 내용이 저장되고 통합 터미널에 결과가 나온다. 표준 입력을 읽는 프로그램에는 같은 터미널에서 값을 입력하고 Enter를 누른다. 기본 인터프리터는 AST다. 설정의 `salus.run.engine`을 `mir`로 바꾸면 같은 버튼이 MIR 인터프리터를 사용한다.
 3. **네이티브 빌드**를 누르면 소스 폴더 아래 `.salus-build/`에 실행 파일이 생긴다. 파일만 연 창에서도 이 위치는 같다. `hello.sal`의 결과는 `.salus-build/hello`다. 빌드와 실행을 한 번에 하려면 편집기 **…** 메뉴나 명령 팔레트의 **Salus: 네이티브 빌드 후 실행**을 선택한다. 빌드가 성공한 뒤 새 프로그램을 시작한다.
 
-린트와 인터프리터는 VSIX에 포함된 실행 파일로 동작한다. 네이티브 빌드에는 확장 호스트의 `PATH`에 LLVM 16 이상을 지원하는 `clang++`가 필요하다. macOS에서는 Xcode Command Line Tools에서 제공한다. 다른 Clang을 쓰려면 설정의 `salus.native.clangPath`에 실행 파일 경로를 입력한다. 원격 작업 공간에서는 해당 호스트의 운영체제와 CPU에 맞는 확장을 설치한다. 컴파일 오류의 위치는 **문제** 패널에서, 링커 출력과 종료 코드는 **터미널**에서 확인한다.
+린트와 두 인터프리터, MIR 디버거는 VSIX에 포함된 실행 파일로 동작한다. 네이티브 빌드에는 확장 호스트의 `PATH`에 LLVM 16 이상을 지원하는 `clang++`가 필요하다. macOS에서는 Xcode Command Line Tools에서 제공한다. 다른 Clang을 쓰려면 설정의 `salus.native.clangPath`에 실행 파일 경로를 입력한다. 원격 작업 공간에서는 해당 호스트의 운영체제와 CPU에 맞는 확장을 설치한다. 컴파일 오류의 위치는 **문제** 패널에서, 링커 출력과 종료 코드는 **터미널**에서 확인한다.
+
+## 중단점에서 값 확인하기
+
+1. `examples/prototype.sal`을 열고 9행의 `let mass = total(...)` 왼쪽 여백을 눌러 중단점을 설정한다. **F5** 또는 편집기 **… → 현재 파일 디버그**로 시작한다. 파일 하나만 연 창에서도 사용할 수 있다.
+2. 9행에서 **F11**을 누르면 `total` 함수로 들어간다. **실행 및 디버그 → 변수**에서 `first = 250 mg`와 `second = 750 mg`를 확인하고 **호출 스택**에서 `main`을 선택하면 호출한 위치를 볼 수 있다.
+3. **Shift+F11**로 호출자에게 돌아오면 변수 창에 `mass = 1 g`이 보인다. **F10**은 다음 문장으로, **F5**는 다음 중단점까지 진행한다. **Shift+F5**로 종료한다.
+
+디버거는 MIR 인터프리터를 사용한다. 프로그램의 출력과 키보드 입력은 **Salus 디버그** 터미널에 표시된다. 변수와 감시 창에서는 지역 변수 이름을 조회할 수 있다. 일반 문자열과 `Phi`·`PatientId`의 값은 `<masked>`로 표시한다. `launch.json`에서 `type`을 `salus`, `request`를 `launch`, `program`을 `${file}`로 지정할 수 있다. `stopOnEntry`를 `true`로 설정하면 첫 실행 문장에서 멈춘다. [VS Code 디버거 사용법](https://code.visualstudio.com/docs/debugtest/debugging)
 
 ## 편집 중 오류 확인하기
 
@@ -34,8 +42,8 @@ code --install-extension editors/vscode/salus-darwin-arm64-0.3.0.vsix
 |---|---|
 | `salus.run.engine` | **현재 파일 실행**에 사용할 `ast` 또는 `mir`를 선택한다. |
 | `salus.native.clangPath` | 네이티브 링크에 쓸 `clang++`를 지정한다. 비우면 `SALUS_CLANGXX` 환경 변수와 `PATH` 순으로 찾는다. |
-| `salus.compilerPath` | 검사·실행·빌드에 쓸 실행 파일을 지정한다. 절대 경로, 작업 폴더 기준 상대 경로 또는 `PATH`에 있는 명령 이름을 쓸 수 있다. |
-| `salus.lint.compilerPath` | 이전 버전의 설정이다. `salus.compilerPath`가 비어 있으면 기존 값을 세 작업에 사용한다. |
+| `salus.compilerPath` | 검사·실행·디버깅·빌드에 쓸 실행 파일을 지정한다. 절대 경로, 작업 폴더 기준 상대 경로 또는 `PATH`에 있는 명령 이름을 쓸 수 있다. |
+| `salus.lint.compilerPath` | 이전 버전의 설정이다. `salus.compilerPath`가 비어 있으면 기존 값을 사용한다. |
 | `salus.lint.enabled` | 기본값은 `true`다. 끄면 편집 중 자동 검사와 진단 표시가 멈춘다. 실행·빌드 명령은 계속 쓸 수 있다. |
 
 경로를 따로 지정하지 않으면 문서가 속한 작업 폴더의 `compiler/prototype/build/salus`, 확장에 포함된 도구, `PATH`의 `salus` 순서로 찾는다. 시제품을 직접 개발하는 경우에는 저장소 루트에서 `make -C compiler/prototype`으로 작업 폴더의 실행 파일을 갱신한다. 제한 모드에서는 구문 강조와 스니펫을 쓸 수 있고 작업 공간을 신뢰하면 린트·실행·빌드가 활성화된다. [VS Code 작업 공간 신뢰](https://code.visualstudio.com/docs/editing/workspaces/workspace-trust)
@@ -51,7 +59,7 @@ npm test
 npm run package
 ```
 
-패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.3.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 린트, 저장 전 수정, 두 인터프리터, 표준 입력, 네이티브 빌드와 실패 후 동작을 시험한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
+패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.4.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 린트, 저장 전 수정, 두 인터프리터, 표준 입력, 네이티브 빌드, 빌드 실패와 실제 중단점·단계 실행을 시험한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
 
 ```sh
 npm run test:editor -- "/Applications/Visual Studio Code.app/Contents/MacOS/Code"

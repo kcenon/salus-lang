@@ -115,4 +115,7 @@ struct Bindings {
 
 Analysis analyze(const Program& program);
 
+// The spelling diagnostics use for a checked type, e.g. f64[mg] or Phi<str>.
+std::string type_spelling(const Type& type);
+
 } // namespace salus::detail

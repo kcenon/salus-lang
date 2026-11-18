@@ -1205,6 +1205,41 @@ fn main() {
         self.valid(program("io::println(" + "+".join(["1"]*36) + ");"), "36\n")
         self.reject(program("io::println(" + "+".join(["1"]*1024) + ");"), "E_SYNTAX")
 
+    def test_terminal_debugger_stops_before_execution_and_masks_local_text(self):
+        self.write(program('let label = "TEXT-DEBUG-CANARY";\n'
+                           'let protected = Phi::new("PHI-DEBUG-CANARY");\n'
+                           'let amount: i32 = 4;\n'
+                           'io::println(amount);'))
+        def debug(commands):
+            return subprocess.run([str(BINARY), "debug", str(self.source)], input=commands,
+                                  capture_output=True, text=True, timeout=8)
+        # Line 6 is the print; quitting there must suppress the real program effect.
+        stopped = debug("b 6\nc\nlocals\nbt\nq\n")
+        self.assertEqual(stopped.returncode, 0, stopped)
+        transcript = stopped.stdout + stopped.stderr
+        for name in ("label", "protected", "amount", "main", "<masked>"):
+            self.assertIn(name, transcript)
+        self.assertNotIn("TEXT-DEBUG-CANARY", transcript)
+        self.assertNotIn("PHI-DEBUG-CANARY", transcript)
+        self.assertNotRegex(stopped.stdout, r"(?m)^4$")
+        at_literal = debug("s\nUNLISTED-TEXT-CANARY\nq\n")
+        self.assertEqual(at_literal.returncode, 0, at_literal)
+        self.assertNotRegex(at_literal.stdout + at_literal.stderr, "TEXT-DEBUG-CANARY|UNLISTED-TEXT-CANARY")
+        completed = debug("c\n")
+        self.assertEqual(completed.returncode, 0, completed)
+        self.assertEqual(completed.stdout, "4\n")
+
+    def test_debug_checks_the_whole_file_and_has_no_effect_when_input_closes(self):
+        self.write(program('io::println("EARLY-OUTPUT");\nlet broken = missing;'))
+        result = invoke("debug", self.source)
+        self.assertEqual(result.returncode, 1, result)
+        self.assertIn("E_NAME", result.stderr)
+        self.assertNotIn("EARLY-OUTPUT", result.stdout + result.stderr)
+        self.write(program('io::println("SHOULD-NOT-EXECUTE");'))
+        eof = subprocess.run([str(BINARY), "debug", str(self.source)], input="", capture_output=True,
+                             text=True, timeout=5)
+        self.assertNotIn("SHOULD-NOT-EXECUTE", eof.stdout + eof.stderr)
+
     def test_unicode_column_and_explanation(self):
         body = 'io::println("한글"); io::println(1[mg] + 1[s]);'
         diagnostic = self.reject(program(body), "E_UNIT", 3)

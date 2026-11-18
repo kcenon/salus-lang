@@ -5,9 +5,10 @@
 //   salus run [--engine ast|mir] [options] FILE
 //   salus emit-llvm [--schedule ORDER] [--trace-tasks] [--trace-mir] [--trace-result] FILE
 //   salus build -o OUTPUT [--schedule ORDER] [--trace-tasks] [--trace-mir] [--trace-result] FILE
+//   salus debug [--editor] [--schedule ORDER] [--trace-tasks] [--trace-mir] [--trace-result] FILE
 //
 // Exit status:
-//   0  success (including -h / --help)
+//   0  success (including -h / --help), or a debug session ended by its client
 //   1  a language diagnostic or runtime error was reported
 //   2  usage error or the source file could not be read
 
@@ -35,6 +36,7 @@ constexpr std::string_view usage_text =
     "       salus run [--engine ast|mir] [--schedule ORDER] [--trace-tasks] [--trace-mir] [--trace-result] FILE\n"
     "       salus emit-llvm [--sanitize-native] [--schedule ORDER] [--trace-tasks] [--trace-mir] [--trace-result] FILE\n"
     "       salus build -o OUTPUT [--sanitize-native] [--schedule ORDER] [--trace-tasks] [--trace-mir] [--trace-result] FILE\n"
+    "       salus debug [--editor] [--schedule ORDER] [--trace-tasks] [--trace-mir] [--trace-result] FILE\n"
     "       salus -h | --help\n"
     "\n"
     "  check  parse and verify FILE without running it\n"
@@ -51,7 +53,11 @@ constexpr std::string_view usage_text =
     "  build  compile the same MIR to a host executable using clang++ (SALUS_CLANGXX overrides it)\n"
     "         --sanitize-native marks LLVM functions for ASan and links the ASan/UBSan runtime from make sanitized-runtime\n"
     "         a task executable accepts --schedule ORDER at launch to override the build default\n"
-    "         --trace-mir records executed MIR coverage points and their source locations\n";
+    "         --trace-mir records executed MIR coverage points and their source locations\n"
+    "  debug  verify FILE, then run it in the MIR interpreter under a source debugger\n"
+    "         reads debugger commands from standard input and writes the debugger to standard error\n"
+    "         (type help); program output stays on standard output\n"
+    "         --editor serves an editor instead: commands on descriptor 3, JSON events on descriptor 4\n";
 
 int usage_error(std::string_view problem) {
     std::cerr << "salus: " << problem << '\n' << usage_text;
@@ -92,13 +98,14 @@ void report(const std::string& path, const salus::Diagnostic& diagnostic) {
               << ": [" << diagnostic.code << "] " << message << '\n';
 }
 
-enum class Action { Check, RunAst, RunMir, EmitLlvm, Build };
+enum class Action { Check, RunAst, RunMir, EmitLlvm, Build, Debug };
 
 struct Command {
     Action action = Action::Check;
     salus::RunOptions options;
     bool hits = false;
     bool sanitize_native = false;
+    bool editor = false;
     std::string output;
 };
 
@@ -106,8 +113,8 @@ int compile(const std::string& path, const std::string& source, const Command& c
     try {
         const salus::Program program = salus::parse(source);
         const auto& options = command.options;
-        auto lower = [&] {
-            auto module = salus::mir::lower(program);
+        auto lower = [&](bool debug) {
+            auto module = salus::mir::lower(program, debug);
             if (options.task_trace) module.tasks = true;
             return module;
         };
@@ -119,14 +126,18 @@ int compile(const std::string& path, const std::string& source, const Command& c
             salus::execute(program, std::cout, std::cerr, options);
             break;
         case Action::RunMir:
-            salus::mir::run(lower(), std::cout, std::cerr,
+            salus::mir::run(lower(false), std::cout, std::cerr,
                             command.hits ? &std::cerr : nullptr, options);
             break;
+        case Action::Debug:
+            salus::mir::debug(lower(true), path, source, command.editor, std::cout, std::cerr,
+                              command.hits ? &std::cerr : nullptr, options);
+            break;
         case Action::EmitLlvm:
-            salus::mir::emit_llvm(lower(), path, std::cout, command.hits, options, command.sanitize_native);
+            salus::mir::emit_llvm(lower(false), path, std::cout, command.hits, options, command.sanitize_native);
             break;
         case Action::Build: {
-            const auto module = lower();
+            const auto module = lower(false);
             try {
                 salus::mir::build_native(module, path, command.output, driver, command.hits, options, command.sanitize_native);
             } catch (const std::exception& e) {
@@ -173,8 +184,12 @@ int main(int argc, char** argv) {
     const std::string_view command = argv[1];
     Command settings;
     auto& options = settings.options;
-    if (command == "run" || command == "emit-llvm" || command == "build") {
-        settings.action = command == "run" ? Action::RunAst : command == "build" ? Action::Build : Action::EmitLlvm;
+    if (command == "run" || command == "emit-llvm" || command == "build" || command == "debug") {
+        settings.action = command == "run"     ? Action::RunAst
+                          : command == "build" ? Action::Build
+                          : command == "debug" ? Action::Debug
+                                               : Action::EmitLlvm;
+        const bool native = command == "emit-llvm" || command == "build";
         bool schedule_set = false, engine_set = false;
         for (int i = 2; i < argc - 1; ++i) {
             const std::string_view arg = argv[i];
@@ -185,8 +200,10 @@ int main(int argc, char** argv) {
                 engine_set = true;
             } else if (arg == "-o" && command == "build" && settings.output.empty() && i + 1 < argc - 1) {
                 settings.output = argv[++i];
-            } else if (arg == "--sanitize-native" && command != "run" && !settings.sanitize_native) {
+            } else if (arg == "--sanitize-native" && native && !settings.sanitize_native) {
                 settings.sanitize_native = true;
+            } else if (arg == "--editor" && command == "debug" && !settings.editor) {
+                settings.editor = true;
             } else if (arg == "--trace-mir" && !settings.hits) {
                 settings.hits = true;
             } else if (arg == "--trace-tasks" && !options.task_trace) {
@@ -204,6 +221,8 @@ int main(int argc, char** argv) {
         }
         if (settings.action == Action::RunAst && settings.hits) return usage_error("--trace-mir requires a MIR backend");
         if (settings.action == Action::Build && settings.output.empty()) return usage_error("build requires -o OUTPUT");
+        if (settings.editor && !salus::mir::editor_channels_open())
+            return usage_error("debug --editor requires a readable descriptor 3 and a writable descriptor 4");
     } else if (command == "check") {
         if (argc != 3) return usage_error("expected check FILE or check --stdin NAME");
     } else {

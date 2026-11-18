@@ -66,6 +66,8 @@ struct Frame {
     std::vector<Value> slots;
     Index pc = 0;
     Index result_slot = none; // Caller slot receiving the return value.
+    std::uint64_t debug_id = 0; // Unique per invocation under a debugger.
+    Index site = none;          // Most recent Site of this frame (debug lowering).
 };
 
 // A panic raised while already unwinding bypasses every further cleanup and,
@@ -76,8 +78,9 @@ constexpr int destructor_call_limit = call_limit + cleanup_call_reserve;
 
 class Machine {
 public:
-    Machine(const Module& module, std::ostream& out, std::ostream& audit, std::ostream* hits)
-        : module_(module), out_(out), audit_(audit), hits_(hits) {}
+    Machine(const Module& module, std::ostream& out, std::ostream& audit, std::ostream* hits,
+            Debugger* debugger)
+        : module_(module), out_(out), audit_(audit), hits_(hits), debugger_(debugger) {}
 
     // Runs `function_index` as a fresh task root with the given arguments.
     Value run_task(Index function_index, std::vector<Value> arguments);
@@ -87,6 +90,8 @@ private:
     std::ostream& out_;
     std::ostream& audit_;
     std::ostream* hits_;
+    Debugger* debugger_;       // Null outside a debug session.
+    std::uint64_t task_ = 0;   // Debug task id of this machine.
     std::deque<Frame> frames_; // Stable references across pushes.
     Value final_result_;
     int unwinding_ = 0;
@@ -117,7 +122,75 @@ private:
             throw std::logic_error("mir::run: call target out of range");
         }
         const Function& function = module_.functions[function_index];
-        frames_.push_back(Frame{&function, std::vector<Value>(function.slots.size()), 0, result_slot});
+        frames_.push_back(Frame{&function, std::vector<Value>(function.slots.size()), 0, result_slot,
+                                debugger_ ? debugger_->frame_started() : 0, none});
+    }
+
+    // -- Debugging -------------------------------------------------------------
+
+    // Display text of a binding. Strings of every kind are masked here, before
+    // any session can serialize them; aggregates and task handles are opaque.
+    std::string render(const Frame& frame, const Binding& binding) const {
+        if (binding.slot == none) return "()";
+        const Type type = frame.function->slots.at(binding.slot);
+        const Value& value = slot(frame, binding.slot);
+        if (std::holds_alternative<std::monostate>(value)) {
+            return module_.owns(type) ? "<moved>" : "<uninitialized>";
+        }
+        switch (type.kind) {
+        case Type::Text:
+        case Type::Phi:
+        case Type::PatientId: return "<masked>";
+        case Type::I32:
+        case Type::Bool:
+        case Type::F64:
+        case Type::PointLps:
+        case Type::PointRas:
+        case Type::AffineLpsRas:
+        case Type::AffineRasLps: {
+            std::string text;
+            display(text, type, binding.unit, value);
+            return text;
+        }
+        default: return "<opaque>";
+        }
+    }
+
+    // Frames of this task, innermost first; a caller reports the site it is
+    // suspended in. Only the innermost binding of each visible name is listed,
+    // in declaration order.
+    std::vector<DebugFrame> debug_stack() const {
+        std::vector<DebugFrame> stack;
+        for (auto frame = frames_.rbegin(); frame != frames_.rend(); ++frame) {
+            const Function& fn = *frame->function;
+            DebugFrame entry{frame->debug_id, fn.name, fn.pos, {}};
+            Index scope = fn.parameters > 0 && fn.bindings.size() >= fn.parameters ? fn.parameters - 1 : none;
+            if (frame->site != none) {
+                entry.pos = fn.code.at(frame->site).pos;
+                scope = fn.code.at(frame->site).target;
+            }
+            std::vector<const Binding*> visible;
+            for (Index b = scope; b != none; b = fn.bindings.at(b).previous) {
+                const Binding& binding = fn.bindings.at(b);
+                bool shadowed = false;
+                for (const Binding* inner : visible) shadowed = shadowed || inner->name == binding.name;
+                if (!shadowed) visible.push_back(&binding);
+            }
+            for (auto it = visible.rbegin(); it != visible.rend(); ++it) {
+                entry.locals.push_back({(*it)->name, (*it)->type, render(*frame, **it)});
+            }
+            stack.push_back(std::move(entry));
+        }
+        return stack;
+    }
+
+    void site(Frame& frame, const Instruction& inst) {
+        const int previous = frame.site == none ? 0 : frame.function->code.at(frame.site).pos.line;
+        frame.site = frame.pc;
+        if (!debugger_) return;
+        out_.flush(); // Program output so far precedes the stop.
+        debugger_->site({task_, frame.debug_id, frames_.size(), inst.pos, previous},
+                        [this] { return debug_stack(); });
     }
 
     static const Value& slot(const Frame& frame, Index index) {
@@ -573,11 +646,12 @@ private:
         std::ostream& out = out_;
         std::ostream& audit = audit_;
         std::ostream* hits = hits_;
+        Debugger* debugger = debugger_;
         const Index target = inst.target;
         coop::StackTasks::spawn(
             scope,
-            [&module, &out, &audit, hits, target, arguments = std::move(captured)]() mutable {
-                Machine child(module, out, audit, hits);
+            [&module, &out, &audit, hits, debugger, target, arguments = std::move(captured)]() mutable {
+                Machine child(module, out, audit, hits, debugger);
                 child.run_task(target, std::move(arguments));
                 return 0;
             },
@@ -832,6 +906,9 @@ void Machine::step() {
     case Op::Guard:
         guard(inst, frame);
         break;
+    case Op::Site:
+        site(frame, inst);
+        break;
     case Op::Branch:
         if (as<bool>(arg(frame, inst, 0))) {
             hit("mir.branch.true", inst.pos);
@@ -864,6 +941,16 @@ void Machine::step() {
 }
 
 Value Machine::run_task(Index function_index, std::vector<Value> arguments) {
+    // A debugged task reports its end however it leaves: return, panic or cancellation.
+    struct Finish {
+        Debugger* debugger;
+        std::uint64_t task;
+        ~Finish() {
+            if (debugger) debugger->task_finished(task);
+        }
+    };
+    if (debugger_) task_ = debugger_->task_started();
+    const Finish finish{debugger_, task_};
     push_frame(function_index, none);
     Frame& root = frames_.back();
     if (arguments.size() != root.function->parameters) {
@@ -879,10 +966,10 @@ Value Machine::run_task(Index function_index, std::vector<Value> arguments) {
 } // namespace
 
 void run(const Module& module, std::ostream& out, std::ostream& audit,
-         std::ostream* hits, const RunOptions& options) {
+         std::ostream* hits, const RunOptions& options, Debugger* debugger) {
     const auto& entry = module.functions.at(module.entry);
     auto main = [&] {
-        Machine machine(module, out, audit, hits);
+        Machine machine(module, out, audit, hits, debugger);
         Value value = machine.run_task(module.entry, {});
         if (entry.result != Type::I32 || coop::StackTasks::cancelled()) return 0;
         return std::get<std::int32_t>(value);

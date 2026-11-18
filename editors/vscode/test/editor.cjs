@@ -16,6 +16,81 @@ async function until(label, condition) {
   }
 }
 
+async function checkDebugger(vscode, work) {
+  const file = path.join(work, "실제 debug.sal");
+  const uri = vscode.Uri.file(file);
+  const original = [
+    "module editor_debug;",
+    "fn twice(n: i32) -> i32 {",
+    "    let doubled = n + n;",
+    "    doubled",
+    "}",
+    "fn main() {",
+    '    let id = Phi::new("VS-PRIVATE-CANARY");',
+    "    let amount: i32 = 1;",
+    "    let result = twice(amount);",
+    "    let typed = io::read_line();",
+    '    assert(text::field(typed, "\\n", 0) == "from-terminal");',
+    "    assert(result == 6);",
+    "    io::println(result);",
+    "}"
+  ].join("\n");
+  fs.writeFileSync(file, original);
+  const document = await vscode.workspace.openTextDocument(uri);
+  const editor = await vscode.window.showTextDocument(document);
+  assert.ok(await editor.edit(edit => edit.replace(
+    new vscode.Range(document.positionAt(0), document.positionAt(original.length)), original.replace("= 1;", "= 3;"))));
+  assert.ok(document.isDirty);
+  const bp = new vscode.SourceBreakpoint(new vscode.Location(uri, new vscode.Position(8, 0)));
+  const messages = [];
+  let session;
+  const tracker = vscode.debug.registerDebugAdapterTrackerFactory("salus", {
+    createDebugAdapterTracker(s) {
+      session = s;
+      return { onDidSendMessage: m => messages.push(m) };
+    }
+  });
+  function stopped() { return messages.filter(msg => msg.event === "stopped"); }
+  const stack = async () => (await session.customRequest("stackTrace", { threadId: 1 })).stackFrames;
+  let terminal;
+  try {
+    vscode.debug.addBreakpoints([bp]);
+    if (vscode.workspace.workspaceFolders?.length) {
+      await vscode.commands.executeCommand("workbench.action.debug.start");
+    } else {
+      assert.ok(await vscode.commands.executeCommand("salus.debugFile", uri));
+    }
+    await until("editor source breakpoint", () => stopped().length === 1);
+    assert.equal(stopped()[0].body.reason, "breakpoint");
+    assert.equal(fs.readFileSync(file, "utf8"), document.getText());
+    const [main] = await stack();
+    assert.deepEqual([main.name, main.line], ["main", 9]);
+    const { scopes } = await session.customRequest("scopes", { frameId: main.id });
+    const { variables } = await session.customRequest("variables", { variablesReference: scopes[0].variablesReference });
+    const values = Object.fromEntries(variables.map(v => [v.name, v.value]));
+    assert.equal(values.amount, "3");
+    assert.equal(values.id, "<masked>");
+    await session.customRequest("stepIn", {threadId: 1});
+    await until("editor step into call", () => stopped().length === 2);
+    assert.deepEqual((await stack()).map(f => [f.name, f.line]), [["twice", 3], ["main", 9]]);
+    await session.customRequest("stepOut", {threadId: 1});
+    await until("editor return to caller", () => stopped().length === 3);
+    assert.equal((await stack())[0].line, 10);
+    terminal = vscode.window.terminals.find(t => t.name === "Salus 디버그 · " + path.basename(file));
+    assert.ok(terminal);
+    terminal.sendText("from-terminal");
+    await session.customRequest("continue", {threadId: 1});
+    await until("debug session terminated", () => messages.some(m => m.event === "terminated"));
+    assert.equal(messages.find(m => m.event === "exited").body.exitCode, 0);
+    assert.doesNotMatch(JSON.stringify(messages), /VS-PRIVATE-CANARY|from-terminal/);
+  } finally {
+    if (session && vscode.debug.activeDebugSession?.id === session.id) await vscode.debug.stopDebugging(session);
+    vscode.debug.removeBreakpoints([bp]);
+    terminal?.dispose();
+    tracker.dispose();
+  }
+}
+
 async function checkRunAndBuild(vscode, work, extension) {
   const source = path.join(work, "온도 'sample $x'.sal");
   const uri = vscode.Uri.file(source);
@@ -113,6 +188,7 @@ async function checkRunAndBuild(vscode, work, extension) {
   } finally {
     events.dispose();
   }
+  await checkDebugger(vscode, work);
 }
 
 async function run() {
@@ -268,7 +344,7 @@ if (require.main === module) {
     if (result.error) throw result.error;
     assert.equal(result.status, 0, "VS Code extension host failed");
     assert.equal(fs.readFileSync(path.join(work, "passed"), "utf8"), require("../package.json").version);
-    console.log("Salus lint, AST/MIR execution and native builds passed in the VS Code extension host.");
+    console.log("Salus lint, AST/MIR execution, native builds and MIR debugging passed in the VS Code extension host.");
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

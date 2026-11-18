@@ -18,6 +18,9 @@ jobs:
       - name: Build Salus prototype and test the CLI
         run: make -C compiler/prototype test
 
+      - name: Exercise the debug adapter with the real MIR interpreter
+        run: node --test editors/vscode/test/debug.test.cjs
+
       - name: Run user verification and check its failure reporting
         run: |
           python3 -IB tools/verify.py

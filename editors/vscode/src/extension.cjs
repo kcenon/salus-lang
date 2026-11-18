@@ -1,4 +1,5 @@
 const vscode = require("vscode");
+const { activateDebug } = require("./debug.cjs");
 const { resolveCompiler } = require("./compiler.cjs");
 const { checkSource, diagnosticOffsets } = require("./lint.cjs");
 const { activateTasks } = require("./tasks.cjs");
@@ -100,6 +101,7 @@ function activate(context) {
     })
   );
   activateTasks(context);
+  activateDebug(context);
   refresh();
 }
 

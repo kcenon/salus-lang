@@ -1,0 +1,426 @@
+const assert = require("node:assert/strict");
+const { execFileSync, spawn } = require("node:child_process");
+const { EventEmitter } = require("node:events");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { before, test } = require("node:test");
+const { SalusDebugSession } = require("../src/debug-adapter.cjs");
+
+const compiler = path.resolve(__dirname, "../../../compiler/prototype");
+const binary = process.env.SALUS_TEST_COMPILER || path.join(compiler, "build/salus");
+before(() => { if (!process.env.SALUS_TEST_COMPILER) execFileSync("make", ["-C", compiler, "-j4"]); });
+
+const source = [
+  "module inspect;",
+  "fn twice(n: i32) -> i32 {",
+  "    let doubled = n + n;",
+  "    doubled",
+  "}",
+  "fn main() {",
+  '    let id = Phi::new("DEBUG-PROTECTED-CANARY");',
+  '    let note = "DEBUG-TEXT-CANARY";',
+  "    let amount: i32 = 3;",
+  "    /* 한😀 */ let result = twice(amount);",
+  "    io::println(result);",
+  "}"
+];
+
+class Client {
+  constructor(t, lines, options = {}) {
+    this.directory = fs.mkdtempSync(path.join(os.tmpdir(), "salus debug "));
+    this.program = path.join(this.directory, "시험 'file'.sal");
+    fs.writeFileSync(this.program, "\uFEFF" + lines.join("\r\n") + "\r\n");
+    this.pending = [];
+    this.history = [];
+    this.bus = new EventEmitter();
+    this.seq = 0;
+    this.stdout = "";
+    this.stderr = "";
+    this.session = new SalusDebugSession({
+      send: message => {
+        this.history.push(message);
+        this.pending.push(message);
+        this.bus.emit("message");
+      },
+      launch: ({ program }) => {
+        this.child = spawn(options.binary || binary, ["debug", "--editor", program],
+          { stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"] });
+        this.child.stdout.setEncoding("utf8").on("data", text => { this.stdout += text; });
+        this.child.stderr.setEncoding("utf8").on("data", text => { this.stderr += text; });
+        if (options.input !== null) this.child.stdin.end(options.input || "");
+        return options.launchGate ? options.launchGate.then(() => this.child) : this.child;
+      }
+    });
+    t.after(() => {
+      this.session.dispose();
+      fs.rmSync(this.directory, { recursive: true, force: true });
+    });
+  }
+
+  take(label, match) {
+    return new Promise((resolve, reject) => {
+      const done = () => {
+        const index = this.pending.findIndex(match);
+        if (index < 0) return;
+        clearTimeout(timer);
+        this.bus.off("message", done);
+        resolve(this.pending.splice(index, 1)[0]);
+      };
+      const timer = setTimeout(() => {
+        this.bus.off("message", done);
+        reject(new Error("Timed out waiting for " + label + "; events: " +
+          this.history.map(m => m.event || m.command).join(", ")));
+      }, 7000);
+      this.bus.on("message", done);
+      done();
+    });
+  }
+
+  raw(command, args = {}) {
+    const seq = ++this.seq;
+    const response = this.take(command, m => m.type === "response" && m.request_seq === seq);
+    this.session.handleMessage({ seq, type: "request", command, arguments: args });
+    return response;
+  }
+
+  async request(command, args) {
+    const response = await this.raw(command, args);
+    assert.equal(response.success, true, command + ": " + response.message);
+    return response.body;
+  }
+
+  event(name) { return this.take(name, m => m.type === "event" && m.event === name); }
+
+  async start(lines = [], stopOnEntry = false, oneBased = true, launchOptions = {}) {
+    await this.request("initialize", {
+      adapterID: "salus", linesStartAt1: oneBased, columnsStartAt1: oneBased, pathFormat: "path"
+    });
+    const launch = this.raw("launch", { program: this.program, stopOnEntry, ...launchOptions });
+    await this.event("initialized");
+    const bp = await this.request("setBreakpoints", {
+      source: { path: this.program }, breakpoints: lines.map(line => ({ line }))
+    });
+    await this.request("configurationDone");
+    const response = await launch;
+    assert.equal(response.success, true, response.message);
+    return bp.breakpoints;
+  }
+
+  async stack() {
+    const { stackFrames } = await this.request("stackTrace", { threadId: 1 });
+    return stackFrames;
+  }
+
+  async locals(frame) {
+    const { scopes } = await this.request("scopes", { frameId: frame.id });
+    const ref = scopes[0].variablesReference;
+    const { variables } = await this.request("variables", { variablesReference: ref });
+    return { ref, values: Object.fromEntries(variables.map(v => [v.name, v.value])) };
+  }
+
+  async step(command) {
+    await this.request(command, { threadId: 1 });
+    return (await this.event("stopped")).body;
+  }
+}
+
+test("a real breakpoint stops before I/O, inspects masked lexical locals and steps through a call", async t => {
+  const c = new Client(t, source);
+  await c.start([10, 5]);
+  const stopped = await c.event("stopped");
+  assert.equal(stopped.body.reason, "breakpoint");
+  assert.equal(c.stdout, "");
+  const bound = await c.request("setBreakpoints", { source: { path: c.program }, breakpoints: [{line: 10}, {line: 5}] });
+  assert.deepEqual(bound.breakpoints.map(b => b.verified), [true, false]);
+  const other = await c.request("setBreakpoints", { source: { path: path.join(c.directory, "other.sal") }, breakpoints: [{line: 10}] });
+  assert.equal(other.breakpoints[0].verified, false);
+  const [main] = await c.stack();
+  assert.deepEqual([main.name, main.line, main.column], ["main", 10, source[9].indexOf("let") + 1]);
+  const a = await c.locals(main);
+  assert.equal(a.values.amount, "3");
+  assert.equal(a.values.id, "<masked>");
+  assert.equal(a.values.note, "<masked>");
+  assert.equal(a.values.result, undefined);
+  const watch = await c.request("evaluate", { expression: "note", frameId: main.id, context: "watch" });
+  assert.equal(watch.result, "<masked>");
+  assert.equal((await c.raw("evaluate", { expression: "twice(amount)", frameId: main.id })).success, false);
+  await c.step("stepIn");
+  const [child, caller] = await c.stack();
+  assert.deepEqual([child.name, child.line, caller.name, caller.line], ["twice", 3, "main", 10]);
+  assert.deepEqual((await c.locals(child)).values, {n: "3"});
+  assert.equal((await c.locals(caller)).values.note, "<masked>");
+  const stale = await c.raw("variables", { variablesReference: a.ref });
+  assert.ok(!stale.success || !stale.body.variables.length);
+  await c.step("next");
+  const [tail] = await c.stack();
+  assert.equal(tail.line, 4);
+  assert.equal((await c.locals(tail)).values.doubled, "6");
+  await c.step("stepOut");
+  const [returned] = await c.stack();
+  assert.equal(returned.line, 11);
+  assert.equal((await c.locals(returned)).values.result, "6");
+  await c.request("continue", { threadId: 1 });
+  assert.equal((await c.event("exited")).body.exitCode, 0);
+  await c.event("terminated");
+  assert.equal(c.stdout, "6\n");
+  assert.equal(c.stderr, "");
+  assert.doesNotMatch(JSON.stringify(c.history), /DEBUG-(PROTECTED|TEXT)-CANARY/);
+  assert.equal(c.history.filter(m => m.event === "terminated").length, 1);
+});
+
+test("step over skips recursive callees, accepts zero-based positions and replaces breakpoints", async t => {
+  const c = new Client(t, [
+    "module rec;",
+    "fn count(n: i32) -> i32 {",
+    "    if n > 0 { count(n - 1) } else { 7 }",
+    "}",
+    "fn main() {",
+    "    let result = count(3);",
+    "    io::println(result);",
+    "}"
+  ]);
+  await c.start([], true, false);
+  assert.equal((await c.event("stopped")).body.reason, "entry");
+  const [entry] = await c.stack();
+  assert.deepEqual([entry.line, entry.column], [5, 4]);
+  await c.request("setBreakpoints", {source: {path: c.program}, breakpoints: [{line: 2}]});
+  await c.request("setBreakpoints", {source: {path: c.program}, breakpoints: []});
+  await c.step("next");
+  const [next] = await c.stack();
+  assert.deepEqual([next.name, next.line], ["main", 6]);
+  assert.equal((await c.locals(next)).values.result, "7");
+  await c.request("disconnect");
+  await c.event("terminated");
+  assert.ok(c.child.exitCode !== null || c.child.signalCode !== null);
+  assert.equal(c.stdout, "");
+});
+
+test("cooperative child breakpoints can step out and let the waiting parent complete", async t => {
+  const c = new Client(t, [
+    "module tasks;",
+    "async fn send(ch: Channel<i32>) {",
+    "    let value: i32 = 7;",
+    "    ch.send(value).await;",
+    "}",
+    "async fn main() {",
+    "    let ch = channel::bounded(1);",
+    "    task::scope(async |scope| {",
+    "        scope.spawn(send(ch));",
+    "        let result = ch.recv().await;",
+    "        io::println(result);",
+    "    }).await;",
+    "}"
+  ]);
+  await c.start([4]);
+  assert.equal((await c.event("stopped")).body.reason, "breakpoint");
+  const [child] = await c.stack();
+  assert.equal(child.name, "send");
+  assert.equal((await c.locals(child)).values.value, "7");
+  await c.step("stepOut");
+  const [parent] = await c.stack();
+  assert.equal(parent.name, "main");
+  await c.request("continue", {threadId: 1});
+  assert.equal((await c.event("exited")).body.exitCode, 0);
+  await c.event("terminated");
+  assert.equal(c.stdout, "7\n");
+});
+
+test("program stdin stays separate from debugger commands and a runtime diagnostic retains its exit status", async t => {
+  const c = new Client(t, [
+    "module input;",
+    "fn main() {",
+    "    let item = io::read_line();",
+    '    assert(text::field(item, "\\n", 0) == "keyboard");',
+    "    io::println(42);",
+    "    assert(false);",
+    "}"
+  ], { input: "keyboard\n" });
+  await c.start([4]);
+  await c.event("stopped");
+  assert.equal((await c.locals((await c.stack())[0])).values.item, "<masked>");
+  await c.request("continue", {threadId: 1});
+  assert.equal((await c.event("exited")).body.exitCode, 1);
+  await c.event("terminated");
+  assert.equal(c.stdout, "42\n");
+  assert.match(c.stderr, /E_RUNTIME/);
+  assert.doesNotMatch(JSON.stringify(c.history), /keyboard/);
+});
+
+test("lexical scopes, shadowing and moves reflect the real frame and aggregate text stays private", async t => {
+  const c = new Client(t, [
+    "module scopes;",
+    "struct Box { label: str; }",
+    "fn consume(value: Box) {}",
+    "fn main() {",
+    '    let hidden = Box { label: "AGGREGATE-CANARY" };',
+    '    let tags = ["AGGREGATE-CANARY", "AGGREGATE-CANARY"];',
+    "    let outer: i32 = 1;",
+    "    {",
+    "        let outer: i32 = 2;",
+    "        let local: i32 = 5;",
+    "        consume(hidden);",
+    "        assert(outer == 2);",
+    "    }",
+    "    assert(outer == 1);",
+    "}"
+  ]);
+  await c.start([11, 12, 14]);
+  await c.event("stopped");
+  const before = (await c.locals((await c.stack())[0])).values;
+  assert.deepEqual([before.local, before.outer], ["5", "2"]);
+  assert.ok(before.hidden && before.tags);
+  await c.step("continue");
+  const moved = (await c.locals((await c.stack())[0])).values;
+  assert.notEqual(moved.hidden, before.hidden);
+  await c.step("continue");
+  const after = (await c.locals((await c.stack())[0])).values;
+  assert.equal(after.outer, "1");
+  assert.equal(after.local, undefined);
+  await c.request("continue", {threadId: 1});
+  assert.equal((await c.event("exited")).body.exitCode, 0);
+  await c.event("terminated");
+  assert.doesNotMatch(JSON.stringify(c.history), /AGGREGATE-CANARY/);
+});
+
+test("pause takes effect at the next statement after program stdin is released", async t => {
+  const c = new Client(t, [
+    "module pause;",
+    "fn main() {",
+    "    io::println(17);",
+    "    let input = io::read_line();",
+    "    io::println(18);",
+    "}"
+  ], { input: null });
+  await c.start([4]);
+  await c.event("stopped");
+  assert.equal((await c.stack())[0].line, 4);
+  await c.request("continue", {threadId: 1});
+  await c.request("pause", {threadId: 1});
+  c.child.stdin.end("resume-program-stdin\n");
+  assert.equal((await c.event("stopped")).body.reason, "pause");
+  assert.equal((await c.stack())[0].line, 5);
+  assert.equal(c.stdout, "17\n");
+  await c.request("continue", {threadId: 1});
+  await c.event("terminated");
+  assert.equal(c.stdout, "17\n18\n");
+});
+
+test("a source diagnostic or missing compiler completes launch and terminates exactly once", async t => {
+  for (const tool of [binary, "/nonexistent/salus-debug-test"]) {
+    const c = new Client(t, ["module bad; fn main(){ let value = missing; }"], { binary: tool });
+    await c.request("initialize", {adapterID: "salus", pathFormat: "path"});
+    const launch = c.raw("launch", { program: c.program });
+    const configured = c.raw("configurationDone");
+    const result = await launch;
+    assert.equal(result.success, false);
+    await configured;
+    await c.event("terminated");
+    assert.equal(c.history.filter(m => m.event === "terminated").length, 1);
+    assert.equal(c.history.filter(m => m.event === "stopped").length, 0);
+  }
+});
+
+test("the native bridge emits only executable locations and masks both kinds of text before serializing", { timeout: 8000 }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "salus native debug "));
+  const program = path.join(directory, "scope.sal");
+  fs.writeFileSync(program, source.join("\n"));
+  const child = spawn(binary, ["debug", "--editor", program], {stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"]});
+  const exited = new Promise((resolve, reject) => { child.once("error", reject); child.once("close", resolve); });
+  t.after(() => { child.kill(); fs.rmSync(directory, {recursive: true, force: true}); });
+  child.stdin.end();
+  const events = [];
+  const reader = require("node:readline").createInterface({input: child.stdio[4], crlfDelay: Infinity});
+  for await (const line of reader) {
+    assert.doesNotMatch(line, /DEBUG-(PROTECTED|TEXT)-CANARY/);
+    const msg = JSON.parse(line);
+    events.push(msg);
+    if (msg.event === "ready") {
+      assert.deepEqual(msg.lines, [3, 4, 7, 8, 9, 10, 11]);
+      child.stdio[3].write("go\n");
+    } else if (msg.event === "site") {
+      if (msg.line === 10) assert.equal(msg.column, source[9].indexOf("let") + 1);
+      child.stdio[3].write(msg.line === 10 ? "stack\n" : "go\n");
+    } else if (msg.event === "stack") {
+      const values = Object.fromEntries(msg.frames[0].locals.map(v => [v.name, v.value]));
+      assert.deepEqual([values.id, values.note, values.amount], ["<masked>", "<masked>", "3"]);
+      child.stdio[3].write("go\n");
+    }
+  }
+  assert.equal(await exited, 0);
+  assert.equal(events.filter(e => e.event === "stack").length, 1);
+  assert.equal(events.filter(e => e.event === "taskEnd").length, 1);
+});
+
+test("Run Without Debugging completes even with an enabled source breakpoint", async t => {
+  const c = new Client(t, source);
+  await c.start([10], true, true, { noDebug: true });
+  assert.equal((await c.event("exited")).body.exitCode, 0);
+  await c.event("terminated");
+  assert.equal(c.stdout, "6\n");
+  assert.equal(c.history.some(m => m.event === "stopped"), false);
+});
+
+test("stepping back to a caller skips a sibling call at the same depth", async t => {
+  for (const action of ["stepOut", "next"]) {
+    const c = new Client(t, [
+      "module siblings;",
+      "fn first(n: i32) -> i32 {",
+      "    n + 1",
+      "}",
+      "fn second(n: i32) -> i32 {",
+      "    n + 1",
+      "}",
+      "fn main() {",
+      "    let total = first(1) + second(2);",
+      "    io::println(total);",
+      "}"
+    ]);
+    await c.start([3]);
+    await c.event("stopped");
+    assert.deepEqual((await c.stack()).map(f => f.name), ["first", "main"]);
+    await c.step(action);
+    const [caller] = await c.stack();
+    assert.deepEqual([caller.name, caller.line], ["main", 10]);
+    await c.request("continue", {threadId: 1});
+    await c.event("terminated");
+    assert.equal(c.stdout, "5\n");
+  }
+});
+
+test("closing the editor control pipe at a breakpoint ends the native process before its effect", {timeout: 8000}, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "salus debug close "));
+  const program = path.join(directory, "closing.sal");
+  fs.writeFileSync(program, 'module closing; fn main() { io::println("after stop"); }');
+  const child = spawn(binary, ["debug", "--editor", program], {stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"]});
+  t.after(() => { child.kill(); fs.rmSync(directory, {recursive: true, force: true}); });
+  const exited = new Promise((resolve, reject) => { child.once("error", reject); child.once("close", resolve); });
+  let stdout = "";
+  child.stdout.on("data", data => { stdout += data; });
+  const reader = require("node:readline").createInterface({ input: child.stdio[4] });
+  let paused = false;
+  for await (const line of reader) {
+    const {event} = JSON.parse(line);
+    if (event === "ready") child.stdio[3].write("go\n");
+    if (event === "site") { paused = true; child.stdio[3].end(); }
+  }
+  assert.ok(paused);
+  assert.equal(await exited, 0);
+  assert.equal(stdout, "");
+});
+
+test("disconnect during launch answers immediately and reaps a late process", async t => {
+  let release;
+  const launchGate = new Promise(resolve => { release = resolve; });
+  const c = new Client(t, source, {launchGate});
+  await c.request("initialize", {adapterID: "salus", pathFormat: "path"});
+  const launching = c.raw("launch", {program: c.program});
+  const closed = new Promise(resolve => c.child.once("close", resolve));
+  await c.request("disconnect");
+  assert.equal((await launching).success, false);
+  await c.event("terminated");
+  release();
+  await closed;
+  assert.equal(c.history.filter(m => m.event === "terminated").length, 1);
+  assert.equal(c.stdout, "");
+});

@@ -20,7 +20,13 @@ try {
   const stage = path.join(temp, "extension");
   fs.mkdirSync(path.join(stage, "bin"), { recursive: true });
   for (const file of ["package.json", ...manifest.files.filter(file => file !== "bin/")]) {
-    fs.cpSync(path.join(root, file), path.join(stage, file), { recursive: true });
+    fs.cpSync(path.join(root, file), path.join(stage, file), {
+      recursive: true,
+      filter(source) {
+        const name = path.basename(source);
+        return name !== ".DS_Store" && !name.startsWith("._");
+      }
+    });
   }
   for (const file of ["salus", "libsalus_rt.a"]) {
     fs.copyFileSync(path.join(build, file), path.join(stage, "bin", file));

@@ -281,6 +281,7 @@ def evaluate(case, binary, tmp):
 TEST_SUMMARIES = {
     "unittest": re.compile(r"^Ran (\d+) tests? in [\d.]+s$", re.MULTILINE),
     "cargo": re.compile(r"^test result: ok\. (\d+) passed;", re.MULTILINE),
+    "node": re.compile(r"^# pass (\d+)$", re.MULTILINE),
 }
 
 
@@ -289,6 +290,8 @@ def run_stage(sid, kind, argv, binary=None):
         return {"id": sid, "status": status, **({"detail": detail} if detail else {})}
     if kind == "error":
         return res("error", argv)
+    if kind == "node" and not shutil.which("node"):
+        return res("error", "디버거 검증에 필요한 Node.js 22 이상을 PATH에 추가하세요.")
     if kind == "cargo" and not (shutil.which("cargo") and shutil.which("rustc")):
         return res("error", RUST_GUIDANCE)
     if sid in ("m1", "g2-engines", "sanitizer-engines") and not shutil.which(os.environ.get("SALUS_CLANGXX") or "clang++"):
@@ -352,6 +355,8 @@ def full_stages(binary):
     yield "m2-restart", "unittest", py + ["tests/m2/test_restart.py"], None
     yield "comparison", "unittest", py + ["tests/prototype/test_comparison.py"], None
     yield "pilot", "unittest", py + ["tests/prototype/test_pilot.py"], None
+    yield "debug-adapter", "node", ["node", "--test", "--test-reporter=tap",
+                                    "editors/vscode/test/debug.test.cjs"], None
     yield "verify-tests", "unittest", py + ["tests/verify/test_verify.py"], None
 
 

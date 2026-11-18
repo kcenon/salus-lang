@@ -1,21 +1,21 @@
 {
   "name": "salus",
   "displayName": "Salus",
-  "description": "Run, build and check Salus programs with the bundled interpreter and native compiler.",
-  "version": "0.3.0",
+  "description": "Run, debug, build and check Salus programs with the bundled interpreter and native compiler.",
+  "version": "0.4.0",
   "publisher": "salus-lang",
   "private": true,
   "engines": {
     "vscode": "^1.74.0"
   },
-  "categories": ["Programming Languages", "Linters", "Snippets"],
+  "categories": ["Programming Languages", "Linters", "Snippets", "Debuggers"],
   "main": "./src/extension.cjs",
-  "activationEvents": ["onLanguage:salus"],
+  "activationEvents": ["onLanguage:salus", "onDebugResolve:salus"],
   "extensionKind": ["workspace"],
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "구문 강조와 스니펫을 제공하며, 검사·실행·빌드는 신뢰한 작업 공간에서 사용할 수 있습니다.",
+      "description": "구문 강조와 스니펫을 제공하며, 검사·실행·디버깅·빌드는 신뢰한 작업 공간에서 사용할 수 있습니다.",
       "restrictedConfigurations": ["salus.compilerPath", "salus.lint.compilerPath", "salus.native.clangPath"]
     }
   },
@@ -23,6 +23,7 @@
     "commands": [
       { "command": "salus.lintDocument", "category": "Salus", "title": "현재 파일 검사" },
       { "command": "salus.runFile", "category": "Salus", "title": "현재 파일 실행", "icon": "$(play)", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.debugFile", "category": "Salus", "title": "현재 파일 디버그", "icon": "$(debug-alt)", "enablement": "isWorkspaceTrusted" },
       { "command": "salus.buildFile", "category": "Salus", "title": "네이티브 빌드", "icon": "$(tools)", "enablement": "isWorkspaceTrusted" },
       { "command": "salus.buildAndRunFile", "category": "Salus", "title": "네이티브 빌드 후 실행", "icon": "$(run-all)", "enablement": "isWorkspaceTrusted" }
     ],
@@ -30,15 +31,33 @@
       "commandPalette": [
         { "command": "salus.lintDocument", "when": "editorLangId == salus" },
         { "command": "salus.runFile", "when": "editorLangId == salus" },
+        { "command": "salus.debugFile", "when": "editorLangId == salus" },
         { "command": "salus.buildFile", "when": "editorLangId == salus" },
         { "command": "salus.buildAndRunFile", "when": "editorLangId == salus" }
       ],
       "editor/title": [
         { "command": "salus.runFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "navigation@1" },
         { "command": "salus.buildFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "navigation@2" },
+        { "command": "salus.debugFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@1" },
         { "command": "salus.buildAndRunFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@3" }
       ]
     },
+    "breakpoints": [{ "language": "salus" }],
+    "debuggers": [{
+      "type": "salus", "label": "Salus MIR", "languages": ["salus"],
+      "configurationAttributes": {
+        "launch": {
+          "required": ["program"],
+          "properties": {
+            "program": { "type": "string", "description": "디버그할 Salus 파일 경로입니다.", "default": "${file}" },
+            "stopOnEntry": { "type": "boolean", "default": false, "description": "첫 실행 문장에서 멈춥니다." }
+          }
+        }
+      },
+      "initialConfigurations": [
+        { "type": "salus", "request": "launch", "name": "Salus 파일 디버그", "program": "${file}" }
+      ]
+    }],
     "problemMatchers": [
       {
         "name": "salus-compiler", "label": "Salus", "owner": "salus-task", "source": "Salus",
@@ -51,7 +70,7 @@
       "properties": {
         "salus.compilerPath": {
           "type": "string", "default": "", "scope": "machine-overridable",
-          "description": "검사·실행·빌드에 사용할 Salus 실행 파일입니다. 절대 경로, 작업 폴더 기준 상대 경로 또는 PATH의 명령 이름을 지정할 수 있습니다."
+          "description": "검사·실행·디버깅·빌드에 사용할 Salus 실행 파일입니다. 절대 경로, 작업 폴더 기준 상대 경로 또는 PATH의 명령 이름을 지정할 수 있습니다."
         },
         "salus.run.engine": {
           "type": "string", "enum": ["ast", "mir"], "default": "ast", "scope": "resource",
@@ -67,7 +86,7 @@
         },
         "salus.lint.compilerPath": {
           "type": "string", "default": "", "scope": "machine-overridable",
-          "deprecationMessage": "검사·실행·빌드에 공통으로 적용되는 salus.compilerPath를 사용하세요. 기존 값도 계속 사용할 수 있습니다."
+          "deprecationMessage": "검사·실행·디버깅·빌드에 공통으로 적용되는 salus.compilerPath를 사용하세요. 기존 값도 계속 사용할 수 있습니다."
         }
       }
     },
@@ -93,7 +112,7 @@
   },
   "files": ["README.md", "language-configuration.json", "syntaxes/", "snippets/", "src/", "bin/"],
   "scripts": {
-    "test": "node --test test/grammar.test.cjs test/lint.test.cjs",
+    "test": "node --test test/grammar.test.cjs test/lint.test.cjs test/debug.test.cjs",
     "test:editor": "node test/editor.cjs",
     "package": "node scripts/package.cjs"
   },
