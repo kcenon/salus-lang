@@ -19,6 +19,8 @@ SOURCES = (
     "review/g2-coverage/sources/precondition.sal",
     "review/g2-coverage/sources/postcondition.sal",
     "review/g2-coverage/sources/out-of-bounds.sal",
+    "review/g2-coverage/sources/drop-normal.sal",
+    "review/g2-coverage/sources/unwind-assert.sal",
     "tests/prototype/cases/i32-range.sal",
     "tests/prototype/cases/unit.sal",
     "tests/prototype/cases/frame.sal",
@@ -73,7 +75,7 @@ class VerificationCLI(unittest.TestCase):
         self.assertIsNone(result["recorded_technical_review"])
         cases = {case["id"]: case for case in result["cases"]}
         expected = {"integer-context", "branch-edges", "precondition", "postcondition",
-                    "array-read", "out-of-bounds", "literal-range", "div-zero", "overflow-add",
+                    "array-read", "out-of-bounds", "drop-normal", "unwind-assert", "literal-range", "div-zero", "overflow-add",
                     "unit", "frame", "phi", "unit-fixed", "frame-fixed", "phi-fixed"}
         self.assertEqual((set(cases), len(result["cases"])), (expected, len(expected)))
         for case in cases.values():
@@ -140,7 +142,7 @@ class VerificationCLI(unittest.TestCase):
         self.binary.write_text(
             "#!/usr/bin/env python3\nimport os, subprocess, sys\nfrom pathlib import Path\n"
             f"exe = {str(REAL_BINARY)!r}\ncmd, path = sys.argv[1:]\n"
-            "if Path(path).name == 'div-zero.sal' and cmd == 'run':\n"
+            "if Path(path).name in ('div-zero.sal', 'drop-normal.sal') and cmd == 'run':\n"
             "    r = subprocess.run([exe, cmd, path], capture_output=True)\n"
             "    os.write(2, r.stderr)\n    os.write(1, r.stdout)\n    sys.exit(r.returncode)\n"
             "if Path(path).name == 'phi.sal' and 'cases' in Path(path).parts:\n"
@@ -155,7 +157,7 @@ class VerificationCLI(unittest.TestCase):
         self.binary.chmod(0o755)
         result = self.report(code=1)
         failed = {case["id"] for case in result["cases"] if case["status"] == "failed"}
-        self.assertEqual(failed, {"unit", "phi", "div-zero"})
+        self.assertEqual(failed, {"unit", "phi", "div-zero", "drop-normal"})
         self.assertNotIn("SYNTHETIC-ID", json.dumps(result))
 
     def test_missing_input_and_failed_build_cannot_pass(self):

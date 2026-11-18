@@ -81,7 +81,7 @@ int compile_and_maybe_run(const std::string& path, const std::string& source, bo
     try {
         const salus::Program program = salus::parse(source);
         if (run) {
-            salus::execute(program, std::cout);
+            salus::execute(program, std::cout, std::cerr);
         } else {
             salus::check(program);
         }

@@ -1,0 +1,16 @@
+module probe.unwind;
+
+struct Guard {
+    label: str;
+    ~Guard() { trace::audit(self.label); }
+}
+
+fn main() {
+    let outer = Guard { label: "drop-outer" };
+    {
+        let inner = Guard { label: "drop-inner" };
+        io::println("body");
+        assert(false);
+        io::println("after");
+    }
+}

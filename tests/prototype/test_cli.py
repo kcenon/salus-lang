@@ -12,6 +12,10 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 BINARY = ROOT / "compiler/prototype/build/salus"
+GUARDS = '''module resources;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+fn make(label: str) -> Guard { Guard { label } }
+'''
 
 
 def invoke(*args):
@@ -56,6 +60,152 @@ class PrototypeCLI(unittest.TestCase):
         run = invoke("run", self.source)
         self.assertEqual((run.returncode, run.stdout, run.stderr),
                          (1, before, f"{self.source}:{line}:{column}: [E_RUNTIME] {reason}\n"))
+
+    def effects(self, source, events, panic=None):
+        self.write(source)
+        checked = invoke("check", self.source)
+        self.assertEqual((checked.returncode, checked.stdout, checked.stderr), (0, "", ""))
+        stdout = "".join(e.removeprefix("stdout:") + "\n" for e in events if e.startswith("stdout:"))
+        audit = "".join(e + "\n" for e in events if e.startswith("audit:"))
+        ordered = "".join(e.removeprefix("stdout:") + "\n" for e in events)
+        diagnostic = ""
+        if panic:
+            site, message = panic
+            self.assertEqual(source.count(site), 1)
+            prefix = source[:source.index(site)]
+            line = prefix.count("\n") + 1
+            column = len(prefix.rsplit("\n", 1)[-1]) + 1
+            diagnostic = f"{self.source}:{line}:{column}: [E_RUNTIME] {message}\n"
+        run = invoke("run", self.source)
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (int(bool(panic)), stdout, audit + diagnostic))
+        merged = subprocess.run([str(BINARY), "run", str(self.source)], text=True, timeout=12,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual((merged.returncode, merged.stdout), (run.returncode, ordered + diagnostic))
+
+    def test_struct_move_between_blocks_calls_and_returns(self):
+        self.effects((ROOT / "examples/guards.sal").read_text(encoding="utf-8"),
+                     ["stdout:first", "audit:first", "audit:second", "stdout:done"])
+        self.effects(GUARDS + '''
+fn give(g: Guard) -> Guard post(r: r.label == "result") {
+    { let local = make("local"); return g; }
+}
+fn main() {
+    let result = give(make("result"));
+    io::println(result.label);
+    make("temporary");
+    io::println("end");
+}''', ["audit:local", "stdout:result", "audit:temporary", "stdout:end", "audit:result"])
+
+    def test_fields_and_partial_initialization_drop_in_order(self):
+        decl = GUARDS + '''
+struct Pack {
+    a: Guard; b: Guard; c: Guard;
+    ~Pack() { trace::audit("pack"); }
+}
+fn stop() -> Guard { assert(false); make("late") }
+'''
+        self.effects(decl + 'fn main(){ let p = Pack { b: make("b"), a: make("a"), c: make("c") }; }',
+                     ["audit:pack", "audit:c", "audit:b", "audit:a"])
+        self.effects(decl + 'fn main(){ let p = Pack { b: make("b"), a: make("a"), c: stop() }; }',
+                     ["audit:a", "audit:b"], ("assert(false)", "assertion failed"))
+        self.effects(GUARDS + 'struct Pair { first: Guard; second: Guard; }\n'
+                     'fn main(){ let p = Pair { second: make("b"), first: make("a") }; '
+                     'let a = p.first; io::println(p.second.label); }',
+                     ["stdout:b", "audit:a", "audit:b"])
+
+    def test_owned_arrays_temporaries_and_call_argument_failures(self):
+        self.effects(GUARDS + '''fn main() {
+    let none = [make("zero"); 0];
+    io::println(none.len());
+    let pair = [make("left"), make("right")];
+    io::println(pair[1].label);
+    let one = [make("one"); 1];
+    io::println(one[0].label);
+}''', ["audit:zero", "stdout:0", "stdout:right", "stdout:one", "audit:one", "audit:right", "audit:left"])
+        self.effects(GUARDS + 'fn consume(a: Guard, n: i32) {}\n'
+                     'fn main(){ let outer = make("outer"); consume(make("argument"), 1 / 0); }',
+                     ["audit:argument", "audit:outer"], ("/ 0", "i32 division by zero"))
+
+    def test_guard_cleanup_on_contract_and_destructor_failures(self):
+        self.effects(GUARDS + 'fn entered(g: Guard) pre(false) { io::println("late"); }\n'
+                     'fn main(){ entered(make("parameter")); }', ["audit:parameter"],
+                     ("pre(false)", "precondition failed in `entered`"))
+        self.effects(GUARDS + 'fn result() -> Guard post(r: false) { '
+                     'let local = make("local"); make("result") }\nfn main(){ result(); }',
+                     ["audit:local", "audit:result"], ("post(r: false)", "postcondition failed in `result`"))
+        bomb = 'struct Bomb { ~Bomb() { trace::audit("bomb"); assert(false); } }\n'
+        self.effects(GUARDS + bomb + 'fn main(){ let outer = make("outer"); let bad = Bomb {}; }',
+                     ["audit:bomb", "audit:outer"], ("assert(false)", "assertion failed"))
+        self.write(GUARDS + bomb + 'fn main(){ let outer = make("outer"); let bad = Bomb {}; assert(1 == 0); }')
+        run = invoke("run", self.source)
+        self.assertEqual((run.returncode, run.stdout), (1, ""))
+        self.assertEqual(run.stderr.splitlines()[:-1], ["audit:bomb"])
+        self.assertRegex(run.stderr.splitlines()[-1], r"\[E_RUNTIME\] .*double panic")
+
+    def test_move_errors_and_conditional_paths(self):
+        for statement in (
+            'let second = g; io::println(g.label);',
+            'if true { let inner = g; } io::println(g.label);',
+            'let v = if false { g } else { make("x") }; g;',
+            'let twice = [g, g];', 'let repeated = [g; 2];',
+            'let cloned = g.clone();', 'g; io::println(g.label);',
+            'io::println(({ g }).label); io::println(g.label);',
+            'let a = [g]; let part = a[0];',
+        ):
+            with self.subTest(statement=statement):
+                self.reject(GUARDS + 'fn main(){ let g = make("PRIVATE-SENTINEL"); ' + statement + '}', "E_MOVE")
+        self.effects(GUARDS + 'fn take(b: bool, g: Guard) { if b { let moved = g; return; } '
+                     'io::println(g.label); }\nfn main(){ take(true, make("t")); take(false, make("f")); }',
+                     ["audit:t", "stdout:f", "audit:f"])
+        self.reject(GUARDS + 'struct Held { g: Guard; ~Held() { let moved = self.g; } } fn main() {}', "E_MOVE")
+        self.reject(GUARDS + 'fn take(g: Guard) -> Guard post(g.label == "p") { return g; } fn main() {}',
+                    "E_MOVE")
+        self.reject('module m; struct Token; fn consume(t: Token) -> bool { true } '
+                    'fn main(){ let t = Token {}; assert(consume(t)); }', "E_MOVE")
+
+    def test_struct_types_purity_and_trace_protection(self):
+        self.effects('''module layout;
+export struct Proxy { flag: Flag; }
+struct Flag { enabled: bool; }
+fn ok(x: Proxy) -> bool { x.flag.enabled }
+fn main() {
+    if ok(Proxy { flag: Flag { enabled: true } }) { io::println("ok"); }
+    if (Flag { enabled: true }).enabled { io::println("ok"); }
+}''', ["stdout:ok", "stdout:ok"])
+        for definition, body, code in (
+            ('struct A { key: i32; }', 'let a = A {};', "E_TYPE"),
+            ('struct A { key: i32; }', 'let a = A { key: 1, key: 2 };', "E_NAME"),
+            ('struct A { key: i32; }', 'let a = A { other: 1 };', "E_NAME"),
+            ('struct A { a: A; }', '', "E_TYPE"),
+            ('struct A { b: [B; 2]; } struct B { a: A; }', '', "E_TYPE"),
+            ('struct A { ~B() {} }', '', "E_SYNTAX"),
+            ('struct A { ~A() {} ~A() {} }', '', "E_SYNTAX"),
+            ('struct A; struct B;', 'let x = A {} as B;', "E_TYPE"),
+            ('struct A { patient: Phi<str>; }', 'trace::audit(A {patient: Phi::new("PRIVATE-SENTINEL")});', "E_PHI"),
+            ('struct A { patient: Phi<str>; ~A() { trace::audit(self.patient); } }', '', "E_PHI"),
+            ('', 'trace::audit(1);', "E_TYPE"),
+            ('struct A { ~A() { trace::audit("effect"); } } '
+             'fn probe() -> bool { let a = A {}; true } fn guarded() pre(probe()) {}', '', "E_TYPE"),
+        ):
+            with self.subTest(definition=definition, body=body):
+                self.reject('module checks; ' + definition + ' fn main(){' + body + '}', code)
+
+    def test_audit_labels_stay_on_one_line_and_keep_unicode_text(self):
+        self.effects(program(r'trace::audit("한😀\n\r\t\\\u{7f}\u{85}\u{2028}\u{2029}end");'),
+                     [r"audit:한😀\u000a\u000d\u0009\\\u007f\u0085\u2028\u2029end"])
+
+    def test_recursion_limit_still_runs_each_initialized_guard(self):
+        source = '''module rec;
+struct Guard { ~Guard() { record(); } }
+fn record() { trace::audit("drop"); }
+fn deep() {
+    let current = Guard {};
+    deep(); // recurse
+}
+fn main(){deep();}
+'''
+        self.effects(source, ["audit:drop"] * 255,
+                     ("deep(); // recurse", "recursion limit of 256 nested calls exceeded in `deep`"))
 
     def test_public_example(self):
         self.valid((ROOT / "examples/prototype.sal").read_text(encoding="utf-8"), "1 g\n0 mm\naccepted\n")

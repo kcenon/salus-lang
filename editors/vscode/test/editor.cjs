@@ -92,6 +92,13 @@ async function run() {
   assert.equal(doc.lineAt(index.line).text.slice(index.character), "true]");
   await replace(arrays);
   await until("valid array access", () => diagnostics().length === 0);
+  const guards = fs.readFileSync(path.join(repo, "examples/guards.sal"), "utf8");
+  await replace(guards.replace("io::println(owner.label)", "io::println(first.label)"));
+  await until("use after moving a guard", () => has("E_MOVE"));
+  const moved = diagnostics()[0].range.start;
+  assert.ok(doc.lineAt(moved.line).text.slice(moved.character).startsWith("first.label"));
+  await replace(guards);
+  await until("valid owner", () => diagnostics().length === 0);
   await replace(original);
   assert.ok(await doc.save());
   await until("E_UNIT on save", () => has("E_UNIT"));

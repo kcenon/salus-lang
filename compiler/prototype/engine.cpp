@@ -15,6 +15,7 @@
 // protected data; they only mention types, units, frames and identifiers.
 
 #include "i32.hpp"
+#include "ownership.hpp"
 #include "syntax.hpp"
 #include "units.hpp"
 
@@ -25,6 +26,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iomanip>
+#include <iostream>
+#include <iterator>
 #include <limits>
 #include <locale>
 #include <map>
@@ -144,7 +147,9 @@ constexpr int max_array_rank = 256;
 
 // Int32 is a plain signed 32-bit integer; it never carries a unit and never
 // converts implicitly to or from f64.
-enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId, Array };
+enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId, Array, Struct };
+
+struct StructInfo;
 
 struct Type {
     Kind kind = Kind::Void;
@@ -158,7 +163,37 @@ struct Type {
     std::shared_ptr<const Type> element; // Array only: shared immutable element type.
     std::int32_t length = 0;             // Array only: logical length.
     int rank = 0;                        // Includes array layers inferred across separate let bindings.
+    const StructInfo* structure = nullptr;
 };
+
+struct StructInfo {
+    const Structure* decl = nullptr;
+    std::vector<Type> fields; // Declaration order, independent of initialization order.
+    std::unordered_map<std::string, std::size_t> field_indices;
+    std::vector<const Function*> destructors; // Own and reachable field destructors.
+    bool protected_fields = false;
+    enum class State { New, Resolving, Ready } state = State::New;
+    int depth = 0;
+};
+
+using StructTable = std::map<std::string, StructInfo>;
+
+Type struct_type(const StructInfo& structure) {
+    Type t;
+    t.kind = Kind::Struct;
+    t.structure = &structure;
+    return t;
+}
+
+const Type& leaf_type(const Type& type) {
+    const Type* t = &type;
+    while (t->kind == Kind::Array) t = t->element.get();
+    return *t;
+}
+
+bool is_owned(const Type& type) {
+    return leaf_type(type).kind == Kind::Struct;
+}
 
 Type void_type() { return Type{}; }
 
@@ -219,6 +254,8 @@ bool same_type(const Type& a, const Type& b) {
         return a.frame == b.frame && a.target == b.target;
     case Kind::Array:
         return a.length == b.length && same_type(*a.element, *b.element);
+    case Kind::Struct:
+        return a.structure == b.structure;
     default:
         return true;
     }
@@ -236,10 +273,9 @@ Type join_types(Type a, const Type& b) {
 }
 
 bool is_protected(const Type& t) {
-    if (t.kind == Kind::Array) {
-        return is_protected(*t.element);
-    }
-    return t.kind == Kind::Phi || t.kind == Kind::PatientId;
+    const Type& leaf = leaf_type(t);
+    if (leaf.kind == Kind::Struct) return leaf.structure->protected_fields;
+    return leaf.kind == Kind::Phi || leaf.kind == Kind::PatientId;
 }
 
 std::string frame_name(Frame frame) {
@@ -273,6 +309,8 @@ std::string type_text(const Type& t) {
         return "PatientId";
     case Kind::Array:
         return "[" + type_text(*t.element) + "; " + std::to_string(t.length) + "]";
+    case Kind::Struct:
+        return t.structure->decl->name;
     }
     return "?";
 }
@@ -291,7 +329,7 @@ Frame parse_frame(const std::string& name, Position pos) {
 
 // Parses a type spelling. `void` is returned as Kind::Void; callers decide
 // whether void is permitted in their position.
-Type parse_type(std::string_view raw, Position pos, int rank = 0) {
+Type parse_type(std::string_view raw, Position pos, const StructTable& structures, int rank = 0) {
     if (raw.starts_with('[')) {
         if (rank >= max_array_rank) fail(pos, "E_TYPE", "array type is nested too deeply");
         // The parser spells arrays as [T;N]. The outer separator is always
@@ -300,7 +338,7 @@ Type parse_type(std::string_view raw, Position pos, int rank = 0) {
         if (semi == std::string_view::npos || !raw.ends_with(']')) {
             fail(pos, "E_TYPE", "malformed array type; write `[T;N]`, e.g. `[f64[mg];3]`");
         }
-        Type element = parse_type(raw.substr(1, semi - 1), pos, rank + 1);
+        Type element = parse_type(raw.substr(1, semi - 1), pos, structures, rank + 1);
         if (element.kind == Kind::Void) {
             fail(pos, "E_TYPE", "array elements cannot have type void; use a value type such as f64");
         }
@@ -322,6 +360,8 @@ Type parse_type(std::string_view raw, Position pos, int rank = 0) {
     }
 
     const std::string s = compact(raw);
+    const auto named = structures.find(s);
+    if (named != structures.end()) return struct_type(named->second);
     if (s.empty() || s == "void") {
         return void_type();
     }
@@ -370,7 +410,7 @@ Type parse_type(std::string_view raw, Position pos, int rank = 0) {
     fail(pos, "E_TYPE",
          "unsupported type `" + s +
              "`; supported types are f64, f64[unit], i32 (without a unit), bool, str, &str, String, void, "
-             "Point3<Lps>, Point3<Ras>, Affine<From,To>, Phi<str>, PatientId and arrays [T;N]");
+             "Point3<Lps>, Point3<Ras>, Affine<From,To>, Phi<str>, PatientId, arrays [T;N] and declared structs");
 }
 
 // Parses a numeric literal spelling into a double. Returns std::nullopt for a
@@ -444,7 +484,7 @@ std::string format_number(double value) {
 // Analysis results shared between checker and interpreter
 // ---------------------------------------------------------------------------
 
-enum class Builtin { None, Println, LogInfo, Assert, PhiNew, PointNew, AffineFlip };
+enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNew, AffineFlip };
 
 enum class Method { None, Clone, Distance, Len };
 
@@ -456,6 +496,8 @@ struct ExprInfo {
     Builtin builtin = Builtin::None;  // Resolved builtin of a Call.
     const Function* callee = nullptr; // Resolved user function of a Call.
     Method method = Method::None;     // Resolved method of a Method expression.
+    std::size_t field_index = 0;      // Field projection.
+    std::vector<std::size_t> field_indices; // Initializers in source order.
     std::optional<std::int32_t> i32_literal; // Includes the sign of an immediate negative literal.
 };
 
@@ -488,6 +530,7 @@ struct Signature {
 };
 
 struct Analysis {
+    StructTable structures;
     std::map<std::string, const Function*> functions;
     std::unordered_map<const Function*, Signature> signatures;
     std::unordered_map<const Expr*, ExprInfo> exprs;
@@ -519,10 +562,14 @@ public:
 
     Analysis run() {
         mm_ = parse_unit("mm", Position{});
+        collect_structures();
         collect_signatures();
         check_main();
         for (const Function& fn : program_.functions) {
             check_body(fn);
+        }
+        for (const Structure& structure : program_.structures) {
+            if (structure.destructor) check_body(*structure.destructor);
         }
         check_contract_calls();
         return std::move(analysis_);
@@ -532,6 +579,82 @@ private:
     using Scope = Bindings<Type>;
 
     // -- Declarations -------------------------------------------------------
+
+    Type resolve_type(const TypeRef& ref) const {
+        return parse_type(ref.name, ref.pos, analysis_.structures);
+    }
+
+    const std::vector<const Function*>* destructors_of(const Type& type) const {
+        const Type* t = &type;
+        while (t->kind == Kind::Array) {
+            if (t->length == 0) return nullptr;
+            t = t->element.get();
+        }
+        return t->kind == Kind::Struct ? &t->structure->destructors : nullptr;
+    }
+
+    void resolve_layout(StructInfo& info, int nesting) {
+        if (info.state == StructInfo::State::Ready) return;
+        if (info.state == StructInfo::State::Resolving) {
+            fail(info.decl->pos, "E_TYPE", "recursive by-value field in struct `" + info.decl->name + "`");
+        }
+        if (nesting >= max_array_rank) fail(info.decl->pos, "E_TYPE", "struct fields are nested too deeply");
+        info.state = StructInfo::State::Resolving;
+        info.depth = 1;
+        std::unordered_set<const Function*> seen;
+        if (info.decl->destructor) info.destructors.push_back(&*info.decl->destructor);
+        for (const Type& field : info.fields) {
+            const Type& leaf = leaf_type(field);
+            int levels = field.rank + 1;
+            if (leaf.kind == Kind::Struct) {
+                auto& child = analysis_.structures.at(leaf.structure->decl->name);
+                resolve_layout(child, nesting + 1);
+                levels += child.depth;
+            }
+            if (levels > max_array_rank) fail(info.decl->pos, "E_TYPE", "struct fields are nested too deeply");
+            if (levels > info.depth) info.depth = levels;
+            info.protected_fields |= is_protected(field);
+            if (const auto* targets = destructors_of(field)) {
+                for (const Function* dtor : *targets) {
+                    if (seen.insert(dtor).second) info.destructors.push_back(dtor);
+                }
+            }
+        }
+        info.state = StructInfo::State::Ready;
+    }
+
+    void collect_structures() {
+        static const std::unordered_set<std::string> builtin_names = {
+            "void", "f64", "i32", "bool", "str", "String", "PatientId", "Point3", "Affine", "Phi"
+        };
+        for (const Structure& decl : program_.structures) {
+            if (builtin_names.contains(decl.name)) {
+                fail(decl.pos, "E_NAME", "struct `" + decl.name + "` conflicts with a built-in type");
+            }
+            auto [entry, inserted] = analysis_.structures.try_emplace(decl.name);
+            if (!inserted) fail(decl.pos, "E_NAME", "struct `" + decl.name + "` is declared twice");
+            entry->second.decl = &decl;
+        }
+        for (const Structure& decl : program_.structures) {
+            StructInfo& info = analysis_.structures.at(decl.name);
+            for (const Parameter& field : decl.fields) {
+                if (!info.field_indices.emplace(field.name, info.fields.size()).second) {
+                    fail(field.pos, "E_NAME", "duplicate field `" + field.name + "` in `" + decl.name + "`");
+                }
+                Type type = resolve_type(field.type);
+                if (type.kind == Kind::Void) fail(field.pos, "E_TYPE", "a struct field cannot have type void");
+                info.fields.push_back(std::move(type));
+            }
+        }
+        for (auto& entry : analysis_.structures) {
+            auto& info = entry.second;
+            resolve_layout(info, 0);
+            if (info.decl->destructor) {
+                analysis_.signatures.emplace(&*info.decl->destructor,
+                                             Signature{{struct_type(info)}, void_type()});
+            }
+        }
+    }
 
     void collect_signatures() {
         for (const Function& fn : program_.functions) {
@@ -558,7 +681,7 @@ private:
                     fail(param.pos, "E_TYPE",
                          "parameter `" + param.name + "` of `" + fn.name + "` needs a type");
                 }
-                Type t = parse_type(param.type.name, param.type.pos);
+                Type t = resolve_type(param.type);
                 if (t.kind == Kind::Void) {
                     fail(param.type.pos, "E_TYPE",
                          "parameter `" + param.name + "` of `" + fn.name +
@@ -566,7 +689,7 @@ private:
                 }
                 sig.params.push_back(std::move(t));
             }
-            sig.result = parse_type(fn.result.name, fn.result.pos);
+            sig.result = resolve_type(fn.result);
 
             analysis_.functions.emplace(fn.name, &fn);
             analysis_.signatures.emplace(&fn, std::move(sig));
@@ -609,6 +732,7 @@ private:
         Scope scope;
         for (std::size_t i = 0; i < fn.params.size(); ++i) {
             scope.locals.emplace(fn.params[i].name, sig.params[i]);
+            if (fn.params[i].name != "self") note_drops(sig.params[i], fn.params[i].pos);
         }
         for (const Contract& clause : fn.contracts) {
             Scope predicate_scope{&scope, {}};
@@ -622,6 +746,14 @@ private:
                  "`" + fn.name + "` must return " + type_text(sig.result) +
                      " but can reach the end without a value; add `return value;` or a final expression");
         }
+        if (!analysis_.structures.empty()) {
+            check_moves(fn, [this](const Expr& expr) {
+                if (expr.kind == Expr::Kind::Number) return MoveFacts{false, false, false};
+                const auto& t = analysis_.exprs.at(&expr).type;
+                return MoveFacts{is_owned(t), t.kind == Kind::Struct && t.structure->decl->destructor.has_value(),
+                                 t.kind == Kind::Never};
+            });
+        }
     }
 
     void check_predicate(const Expr& predicate, const Scope& scope) {
@@ -629,6 +761,17 @@ private:
         const Type type = check_expr(predicate, scope);
         in_contract_ = previous;
         require_assignable(simple_type(Kind::Bool), type, predicate.pos, "contract predicate");
+    }
+
+    void note_call(const Function& callee, Position at) {
+        callers_[&callee].push_back(current_function_);
+        if (in_contract_) contract_calls_.emplace_back(at, &callee);
+    }
+
+    void note_drops(const Type& type, Position at) {
+        if (const auto* targets = destructors_of(type)) {
+            for (const Function* dtor : *targets) note_call(*dtor, at);
+        }
     }
 
     // Work backwards from output operations. This also finds indirect effects in
@@ -704,7 +847,7 @@ private:
         }
         std::optional<Type> annotated;
         if (!st.annotation.name.empty()) {
-            annotated = parse_type(st.annotation.name, st.annotation.pos);
+            annotated = resolve_type(st.annotation);
         }
         const Type actual = annotated ? check_expected(value, scope, *annotated) : check_expr(value, scope);
         if (actual.kind == Kind::Void) {
@@ -831,6 +974,7 @@ private:
     }
 
     static void require_displayable(const Type& t, Position pos, const std::string& what) {
+        if (t.kind == Kind::Struct) fail(pos, "E_TYPE", what + " needs a displayable field of " + type_text(t));
         if (t.kind == Kind::Array) {
             fail(pos, "E_TYPE",
                  what + " cannot display " + type_text(t) +
@@ -851,7 +995,8 @@ private:
 
     Type record(const Expr& e, ExprInfo info) {
         // These constructs must finish evaluating every argument before producing a value.
-        if (e.kind == Expr::Kind::Call || e.kind == Expr::Kind::Method || e.kind == Expr::Kind::Format) {
+        if (e.kind == Expr::Kind::Call || e.kind == Expr::Kind::Method ||
+            e.kind == Expr::Kind::Format || e.kind == Expr::Kind::Construct) {
             for (const Expr& arg : e.args) {
                 if (analysis_.exprs.at(&arg).type.kind == Kind::Never) {
                     info.type = simple_type(Kind::Never);
@@ -921,6 +1066,10 @@ private:
             return check_array(e, scope, expect);
         case Expr::Kind::Index:
             return check_index(e, scope);
+        case Expr::Kind::Construct:
+            return check_construct(e, scope);
+        case Expr::Kind::Field:
+            return check_field(e, scope);
         case Expr::Kind::String:
             return record(e, simple_type(Kind::Text));
         case Expr::Kind::Name:
@@ -1005,6 +1154,57 @@ private:
              "unknown name `" + e.text + "`; declare it with `let` or as a parameter before use");
     }
 
+    Type check_construct(const Expr& e, const Scope& scope) {
+        const auto entry = analysis_.structures.find(e.text);
+        if (entry == analysis_.structures.end()) fail(e.pos, "E_NAME", "unknown struct `" + e.text + "`");
+        const StructInfo& structure = entry->second;
+        ExprInfo info;
+        info.type = struct_type(structure);
+        std::vector<bool> initialized(structure.fields.size());
+        for (std::size_t i = 0; i < e.args.size(); ++i) {
+            const FieldName& field = e.fields.at(i);
+            const auto found = structure.field_indices.find(field.name);
+            if (found == structure.field_indices.end()) {
+                fail(field.pos, "E_NAME", "`" + e.text + "` has no field `" + field.name + "`");
+            }
+            const auto index = found->second;
+            if (initialized[index]) fail(field.pos, "E_NAME", "field `" + field.name + "` is initialized twice");
+            initialized[index] = true;
+            const Type& target = structure.fields[index];
+            const Type value = check_expected(e.args[i], scope, target);
+            require_signature_type(target, value, e.args[i].pos, "field `" + field.name + "`");
+            if (target.kind == Kind::Number && value.quantity && !target.quantity) {
+                fail(e.args[i].pos, "E_UNIT", "declare field `" + field.name + "` as f64[1] to retain its unit");
+            }
+            info.field_indices.push_back(index);
+        }
+        for (std::size_t i = 0; i < initialized.size(); ++i) {
+            if (!initialized[i]) {
+                fail(e.pos, "E_TYPE", "missing field `" + structure.decl->fields[i].name + "` in `" + e.text + "`");
+            }
+        }
+        note_drops(info.type, e.pos);
+        return record(e, std::move(info));
+    }
+
+    Type check_field(const Expr& e, const Scope& scope) {
+        const Type receiver = check_expr(e.args.front(), scope);
+        if (receiver.kind == Kind::Never) return record(e, receiver);
+        if (receiver.kind != Kind::Struct) {
+            fail(e.pos, is_protected(receiver) ? "E_PHI" : "E_TYPE",
+                 "field `" + e.text + "` is not available on " + type_text(receiver));
+        }
+        const auto& structure = *receiver.structure;
+        const auto found = structure.field_indices.find(e.text);
+        if (found == structure.field_indices.end()) {
+            fail(e.pos, "E_NAME", "`" + structure.decl->name + "` has no field `" + e.text + "`");
+        }
+        ExprInfo info;
+        info.field_index = found->second;
+        info.type = structure.fields[info.field_index];
+        return record(e, std::move(info));
+    }
+
     Type check_format(const Expr& e, const Scope& scope) {
         for (const Expr& part : e.args) {
             if (part.kind == Expr::Kind::String) {
@@ -1042,7 +1242,7 @@ private:
             info.type = void_type();
             return record(e, std::move(info));
         }
-        if (path == "io::println" || path == "log::info") {
+        if (path == "io::println" || path == "log::info" || path == "trace::audit") {
             require_arity(e, path, 1, e.args.size());
             const Type t = check_expr(e.args[0], scope);
             require_value(t, e.args[0].pos, "`" + path + "`");
@@ -1051,8 +1251,13 @@ private:
                      "`" + path + "` would output protected " + type_text(t) +
                          "; remove the protected value from the output");
             }
-            require_displayable(t, e.args[0].pos, "`" + path + "`");
-            info.builtin = path == "io::println" ? Builtin::Println : Builtin::LogInfo;
+            if (path == "trace::audit") {
+                require_assignable(simple_type(Kind::Text), t, e.args[0].pos, "audit event label");
+                info.builtin = Builtin::TraceAudit;
+            } else {
+                require_displayable(t, e.args[0].pos, "`" + path + "`");
+                info.builtin = path == "io::println" ? Builtin::Println : Builtin::LogInfo;
+            }
             if (in_contract_) fail(e.pos, "E_TYPE", "a contract predicate cannot write output");
             writes_output_.insert(current_function_);
             info.type = void_type();
@@ -1139,8 +1344,7 @@ private:
                                    "`) of `" + fn.name + "`");
         }
         info.callee = &fn;
-        callers_[&fn].push_back(current_function_);
-        if (in_contract_) contract_calls_.emplace_back(e.pos, &fn);
+        note_call(fn, e.pos);
         info.type = sig.result;
         return record(e, std::move(info));
     }
@@ -1173,6 +1377,7 @@ private:
         if (receiver.kind == Kind::Never) return record(e, receiver);
         if (name == "clone") {
             require_arity(e, "." + name, 0, args.size());
+            if (is_owned(receiver)) fail(e.pos, "E_MOVE", "cannot clone move-only " + type_text(receiver));
             info.method = Method::Clone;
             info.type = receiver;
             return record(e, std::move(info));
@@ -1407,6 +1612,9 @@ private:
                                        is_integer_literal_tree(arg);
         }
         if (exits) return record(e, simple_type(Kind::Never));
+        if (e.kind == Expr::Kind::Repeat && length > 1 && is_owned(element)) {
+            fail(e.pos, "E_MOVE", "array repetition would copy move-only " + type_text(element));
+        }
         return record(e, array_type(std::move(element), length, e.pos));
     }
 
@@ -1440,7 +1648,7 @@ private:
         }
         // `as i32` supplies integer context to literal arithmetic, and an
         // array target is the expected-type context of an array literal.
-        const Type target = parse_type(e.text, e.pos);
+        const Type target = parse_type(e.text, e.pos, analysis_.structures);
         const Type source = check_expected(e.args[0], scope, target);
         if (target.kind == Kind::Void) {
             fail(e.pos, "E_TYPE", "cannot cast to void");
@@ -1470,8 +1678,9 @@ private:
                      "; construct it with `Phi::new(...)`");
         }
 
-        if (source.kind == Kind::Array || target.kind == Kind::Array) {
-            require_assignable(target, source, e.pos, "array cast");
+        if (source.kind == Kind::Array || target.kind == Kind::Array ||
+            source.kind == Kind::Struct || target.kind == Kind::Struct) {
+            require_assignable(target, source, e.pos, "aggregate cast");
             info.type = join_types(target, source);
             return record(e, std::move(info));
         }
@@ -1544,16 +1753,75 @@ private:
 // Interpreter
 // ---------------------------------------------------------------------------
 
+struct Object;
+
 struct Value {
     double number = 0.0;
     std::int32_t integer = 0; // i32 values; never routed through double.
     bool boolean = false;
     std::string text; // Plain text, or the (never displayed) contents of protected data.
     std::array<double, 3> xyz{};
-    // Array elements, shared and immutable so copies are shallow. A repeat
-    // `[v; N]` stores the single value v; its logical length is in its type.
+    // Elements of an array without owned elements, shared and immutable so
+    // copies are shallow. A repeat `[v; N]` stores the single value v; its
+    // logical length is in its type.
     std::shared_ptr<const std::vector<Value>> items;
+    // A struct or an array of owned elements. Exactly the owned values carry an
+    // object. Ownership is explicit (Object::owner); the shared pointer only
+    // keeps storage alive for borrows and stale registrations and never drops.
+    std::shared_ptr<Object> object;
 };
+
+struct Object {
+    const StructInfo* structure = nullptr; // Null for an array of owned elements.
+    std::vector<Value> slots;              // Fields in declaration order, or elements.
+    std::uint64_t owner = 0;               // Token of the single current owner.
+    std::uint64_t children = 0;            // Owner token of the objects held in slots.
+    bool released = false;
+};
+
+// One ownership registration. It is stale once the object has a new owner.
+struct Owned {
+    std::shared_ptr<Object> object;
+    std::uint64_t token = 0;
+    bool live() const { return object && object->owner == token && !object->released; }
+};
+
+// A panic raised while another panic unwinds; it stops all language execution.
+struct Halt {
+    Diagnostic diagnostic;
+};
+
+// One audit event per line: backslashes and every control byte are escaped.
+std::string audit_line(std::string_view label) {
+    static constexpr char hex[] = "0123456789abcdef";
+    std::string line = "audit:";
+    for (std::size_t i = 0; i < label.size(); ++i) {
+        const auto rest = label.substr(i);
+        if (rest.starts_with("\xc2\x85")) { // Unicode NEXT LINE.
+            line += "\\u0085";
+            ++i;
+            continue;
+        }
+        if (rest.starts_with("\xe2\x80\xa8") || rest.starts_with("\xe2\x80\xa9")) {
+            line += rest[2] == '\xa8' ? "\\u2028" : "\\u2029";
+            i += 2;
+            continue;
+        }
+        const char c = label[i];
+        const auto byte = static_cast<unsigned char>(c);
+        if (c == '\\') {
+            line += "\\\\";
+        } else if (byte < 0x20 || byte == 0x7f) {
+            line += "\\u00";
+            line += hex[byte >> 4];
+            line += hex[byte & 0xf];
+        } else {
+            line += c;
+        }
+    }
+    line += '\n';
+    return line;
+}
 
 std::string display(const Value& value, const Type& type) {
     switch (type.kind) {
@@ -1583,15 +1851,25 @@ std::string display(const Value& value, const Type& type) {
 
 class Interpreter {
 public:
-    Interpreter(const Analysis& analysis, std::ostream& out) : analysis_(analysis), out_(out) {}
+    Interpreter(const Analysis& analysis, std::ostream& out, std::ostream& audit)
+        : analysis_(analysis), out_(out), audit_(audit) {}
 
-    void run() { call(*analysis_.main, {}, analysis_.main->pos); }
+    void run() {
+        try {
+            call(*analysis_.main, {}, analysis_.main->pos);
+        } catch (const Halt& halt) {
+            throw halt.diagnostic;
+        }
+    }
 
 private:
     using Env = Bindings<Value>;
+    // The owned part of the value is held in returns_ while the exception travels.
     struct FunctionReturn { Value value; };
 
     static constexpr int max_depth = 256;
+    // Reaching the ordinary call limit must still leave room to run cleanup.
+    static constexpr int cleanup_reserve = 32;
 
     const ExprInfo& info(const Expr& e) const { return analysis_.exprs.at(&e); }
 
@@ -1602,61 +1880,286 @@ private:
         return value;
     }
 
-    Value call(const Function& fn, std::vector<Value> args, Position pos) {
-        if (depth_ >= max_depth) {
-            fail(pos, "E_RUNTIME",
-                 "recursion limit of " + std::to_string(max_depth) + " nested calls exceeded in `" +
-                     fn.name + "`");
-        }
-        struct DepthGuard {
-            int& depth;
-            explicit DepthGuard(int& d) : depth(d) { ++depth; }
-            ~DepthGuard() { --depth; }
-        } guard(depth_);
+    // -- Ownership ------------------------------------------------------------
+    //
+    // owned_ is a stack of registrations, oldest first. Every lexical region
+    // (function frame, block, statement) owns the registrations above the mark
+    // taken when it started and drains them newest first when it ends. Owned
+    // values produced by an expression are registered as temporaries; a
+    // consumer (let, call, return, array, struct field) takes ownership by
+    // giving the object a new owner token, which leaves the old registration
+    // stale. Objects stored inside another object are owned by it.
 
-        Env env;
-        for (std::size_t i = 0; i < fn.params.size(); ++i) {
-            env.locals.emplace(fn.params[i].name, std::move(args[i]));
-        }
-        for (const Contract& clause : fn.contracts) {
-            if (clause.kind == Contract::Kind::Pre && !eval(clause.predicate, env).boolean) {
-                fail(clause.pos, "E_RUNTIME", "precondition failed in `" + fn.name + "`");
-            }
-        }
-        Value result;
-        try {
-            Env body{&env, {}};
-            result = eval_statements(fn.body, body);
-        } catch (FunctionReturn& returned) {
-            result = std::move(returned.value);
-        }
-        for (const Contract& clause : fn.contracts) {
-            if (clause.kind != Contract::Kind::Post) continue;
-            Env predicate_scope{&env, {}};
-            if (!clause.binding.empty()) predicate_scope.locals.emplace(clause.binding, result);
-            if (!eval(clause.predicate, predicate_scope).boolean) {
-                fail(clause.pos, "E_RUNTIME", "postcondition failed in `" + fn.name + "`");
-            }
-        }
-        return result;
+    struct ScopedCount {
+        int& count;
+        explicit ScopedCount(int& c) : count(c) { ++count; }
+        ~ScopedCount() { --count; }
+        ScopedCount(const ScopedCount&) = delete;
+        ScopedCount& operator=(const ScopedCount&) = delete;
+    };
+
+    static Halt double_panic(const Diagnostic& secondary) {
+        return Halt{Diagnostic{secondary.pos, "E_RUNTIME",
+                               "double panic while unwinding: " + secondary.message}};
     }
 
-    Value eval_statements(const std::vector<Statement>& statements, Env& env) {
-        for (const Statement& st : statements) {
-            switch (st.kind) {
-            case Statement::Kind::Let:
-                env.locals.emplace(st.name, eval(st.values.front(), env));
-                break;
-            case Statement::Kind::Expression:
-                eval(st.values.front(), env);
-                break;
-            case Statement::Kind::Return:
-                throw FunctionReturn{st.values.empty() ? Value{} : eval(st.values.front(), env)};
-            case Statement::Kind::Tail:
-                return eval(st.values.front(), env);
+    std::uint64_t claim(Object& object) {
+        object.owner = next_token_++;
+        return object.owner;
+    }
+
+    // Registers an owned value as the newest temporary of the current region.
+    void adopt(const Value& v) {
+        if (v.object) owned_.push_back(Owned{v.object, claim(*v.object)});
+    }
+
+    // Registers an owned value at `mark`, below the registrations above it, so
+    // it survives draining those. Only used when no inner region is active.
+    void adopt_at(std::size_t mark, const Value& v) {
+        if (v.object) {
+            owned_.insert(owned_.begin() + static_cast<std::ptrdiff_t>(mark),
+                          Owned{v.object, claim(*v.object)});
+        }
+    }
+
+    // Creates a struct or owned array that takes ownership of its slots.
+    Value own(const StructInfo* structure, std::vector<Value> slots) {
+        auto object = std::make_shared<Object>();
+        object->structure = structure;
+        object->children = next_token_++;
+        for (const Value& slot : slots) {
+            if (slot.object) slot.object->owner = object->children;
+        }
+        object->slots = std::move(slots);
+        Value v;
+        v.object = std::move(object);
+        adopt(v);
+        return v;
+    }
+
+    // Runs each cleanup step once, in order. The first panic outside an
+    // existing panic becomes primary: the remaining steps then unwind, and the
+    // panic propagates. A panic during unwinding halts everything.
+    template<class Step>
+    void cleanup(std::size_t count, Step&& step) {
+        std::optional<Diagnostic> primary;
+        std::optional<ScopedCount> unwinding;
+        for (std::size_t i = 0; i < count; ++i) {
+            try {
+                step(i);
+            } catch (const Diagnostic& d) {
+                if (unwinding_ > 0) throw double_panic(d);
+                primary = d;
+                unwinding.emplace(unwinding_);
             }
         }
-        return Value{};
+        if (primary) {
+            unwinding.reset();
+            throw *primary;
+        }
+    }
+
+    // A struct runs its destructor with a borrowed self, then releases its
+    // owned fields in reverse declaration order; arrays release in reverse.
+    void release(Owned entry) {
+        if (!entry.live()) return;
+        Object& object = *entry.object;
+        object.released = true;
+        object.owner = 0;
+        const Function* destructor = nullptr;
+        if (object.structure && object.structure->decl->destructor) {
+            destructor = &*object.structure->decl->destructor;
+        }
+        const std::size_t n = object.slots.size();
+        cleanup(n + 1, [&](std::size_t i) {
+            if (i == 0) {
+                if (destructor) destroy(*destructor, entry.object);
+                return;
+            }
+            const std::shared_ptr<Object> child = object.slots[n - i].object;
+            if (child) release(Owned{child, object.children});
+        });
+    }
+
+    void release_all(std::vector<Owned> region) {
+        cleanup(region.size(), [&](std::size_t i) { release(region[region.size() - 1 - i]); });
+    }
+
+    void unwind_all(std::vector<Owned> region) {
+        ScopedCount unwinding(unwinding_);
+        release_all(std::move(region));
+    }
+
+    std::vector<Owned> take_from(std::size_t mark) {
+        if (mark >= owned_.size()) return {};
+        std::vector<Owned> region(
+            std::make_move_iterator(owned_.begin() + static_cast<std::ptrdiff_t>(mark)),
+            std::make_move_iterator(owned_.end()));
+        owned_.resize(mark);
+        return region;
+    }
+
+    // Normal end of a region.
+    void drain(std::size_t mark) { release_all(take_from(mark)); }
+
+    // Called from a handler for a panic leaving the region that starts at `mark`.
+    void unwind_scope(const Diagnostic& d, std::size_t mark) {
+        if (unwinding_ > 0) throw double_panic(d);
+        unwind_all(take_from(mark));
+    }
+
+    // -- Calls ----------------------------------------------------------------
+
+    struct Depth {
+        int& depth;
+        Depth(int& d, const Function& fn, Position pos, int limit) : depth(d) {
+            if (depth >= limit) {
+                fail(pos, "E_RUNTIME",
+                     "recursion limit of " + std::to_string(limit) +
+                         " nested calls exceeded in `" + fn.name + "`");
+            }
+            ++depth;
+        }
+        ~Depth() { --depth; }
+        Depth(const Depth&) = delete;
+        Depth& operator=(const Depth&) = delete;
+    };
+
+    // The callee takes ownership of every owned argument.
+    Value call(const Function& fn, std::vector<Value> args, Position pos) {
+        const Depth depth(depth_, fn, pos, cleanup_calls_ ? max_depth + cleanup_reserve : max_depth);
+        const std::size_t frame = owned_.size();
+        Env env;
+        for (std::size_t i = 0; i < fn.params.size(); ++i) {
+            adopt(args[i]);
+            env.locals.emplace(fn.params[i].name, std::move(args[i]));
+        }
+        return invoke(fn, env, frame);
+    }
+
+    // Runs a destructor on a borrowed self.
+    void destroy(const Function& destructor, const std::shared_ptr<Object>& self) {
+        const ScopedCount cleanup_call(cleanup_calls_);
+        const Depth depth(depth_, destructor, destructor.pos, max_depth + cleanup_reserve);
+        const std::size_t frame = owned_.size();
+        Env env;
+        Value borrowed;
+        borrowed.object = self;
+        env.locals.emplace("self", std::move(borrowed));
+        invoke(destructor, env, frame);
+    }
+
+    // The result is protected below the parameters across body cleanup and
+    // postconditions, and is handed to the caller as a temporary only on success.
+    Value invoke(const Function& fn, Env& env, std::size_t frame) {
+        returns_.emplace_back();
+        struct Pop {
+            std::vector<Owned>& returns;
+            ~Pop() { returns.pop_back(); }
+        } pop{returns_};
+        try {
+            for (const Contract& clause : fn.contracts) {
+                if (clause.kind == Contract::Kind::Pre && !condition(clause.predicate, env)) {
+                    fail(clause.pos, "E_RUNTIME", "precondition failed in `" + fn.name + "`");
+                }
+            }
+            Value result;
+            try {
+                Env body{&env, {}};
+                result = eval_block(fn.body, body);
+                adopt_at(frame, result);
+            } catch (FunctionReturn& returned) {
+                result = std::move(returned.value);
+                const Owned pending = std::exchange(returns_.back(), Owned{});
+                if (result.object) {
+                    owned_.insert(owned_.begin() + static_cast<std::ptrdiff_t>(frame), pending);
+                }
+            }
+            for (const Contract& clause : fn.contracts) {
+                if (clause.kind != Contract::Kind::Post) continue;
+                Env predicate_scope{&env, {}};
+                // The binder borrows the protected result.
+                if (!clause.binding.empty()) predicate_scope.locals.emplace(clause.binding, result);
+                if (!condition(clause.predicate, predicate_scope)) {
+                    fail(clause.pos, "E_RUNTIME", "postcondition failed in `" + fn.name + "`");
+                }
+            }
+            drain(frame + (result.object ? 1 : 0));
+            return result;
+        } catch (const Diagnostic& d) {
+            const Owned pending = std::exchange(returns_.back(), Owned{});
+            unwind_scope(d, frame);
+            if (pending.object) unwind_all({pending});
+            throw;
+        }
+    }
+
+    // A contract predicate is evaluated like a statement of its own.
+    bool condition(const Expr& predicate, Env& env) {
+        const std::size_t temps = owned_.size();
+        const bool holds = eval(predicate, env).boolean;
+        drain(temps);
+        return holds;
+    }
+
+    // Statement temporaries drain at the end of each statement, tail
+    // temporaries before the block's locals, and the locals newest first.
+    Value eval_block(const std::vector<Statement>& statements, Env& env) {
+        const std::size_t mark = owned_.size();
+        try {
+            Value result;
+            for (const Statement& st : statements) {
+                const std::size_t temps = owned_.size();
+                switch (st.kind) {
+                case Statement::Kind::Let: {
+                    Value v = eval(st.values.front(), env);
+                    adopt_at(temps, v); // The new local, older than the statement's temporaries.
+                    drain(temps + (v.object ? 1 : 0));
+                    env.locals.emplace(st.name, std::move(v));
+                    break;
+                }
+                case Statement::Kind::Expression:
+                    eval(st.values.front(), env);
+                    drain(temps);
+                    break;
+                case Statement::Kind::Return: {
+                    Value v = st.values.empty() ? Value{} : eval(st.values.front(), env);
+                    if (v.object) returns_.back() = Owned{v.object, claim(*v.object)};
+                    throw FunctionReturn{std::move(v)};
+                }
+                case Statement::Kind::Tail:
+                    result = eval(st.values.front(), env);
+                    break;
+                }
+            }
+            adopt_at(mark, result);
+            drain(mark + (result.object ? 1 : 0));
+            return result;
+        } catch (FunctionReturn&) {
+            drain(mark);
+            throw;
+        } catch (const Diagnostic& d) {
+            unwind_scope(d, mark);
+            throw;
+        }
+    }
+
+    // Evaluates a receiver without taking ownership: bindings, fields and
+    // elements are borrowed in place; other expressions yield temporaries.
+    Value borrow(const Expr& e, Env& env) {
+        switch (e.kind) {
+        case Expr::Kind::Name:
+            if (const Value* value = env.find(e.text)) return *value;
+            fail(e.pos, "E_RUNTIME", "no value for checked binding `" + e.text + "`");
+        case Expr::Kind::Field: {
+            const Value receiver = borrow(e.args[0], env);
+            return receiver.object->slots.at(info(e).field_index);
+        }
+        case Expr::Kind::Index:
+            return eval_index(e, env);
+        default:
+            return eval(e, env);
+        }
     }
 
     Value eval(const Expr& e, Env& env) {
@@ -1677,7 +2180,7 @@ private:
             return e.args.size() == 3 ? eval(e.args[2], env) : Value{};
         case Expr::Kind::Block: {
             Env local{&env, {}};
-            return eval_statements(e.body, local);
+            return eval_block(e.body, local);
         }
         case Expr::Kind::Number: {
             Value v;
@@ -1689,9 +2192,37 @@ private:
             v.text = e.text;
             return v;
         }
-        case Expr::Kind::Name:
-            if (const Value* value = env.find(e.text)) return *value;
-            fail(e.pos, "E_RUNTIME", "no value for checked binding `" + e.text + "`");
+        case Expr::Kind::Name: {
+            Value v = borrow(e, env);
+            adopt(v); // An owned value moves out of its binding.
+            return v;
+        }
+        case Expr::Kind::Field: {
+            const Value receiver = borrow(e.args[0], env);
+            Value& slot = receiver.object->slots.at(meta.field_index);
+            if (!slot.object) return slot;
+            // Moving an owned field out of a plain struct clears its slot.
+            Value moved = std::exchange(slot, Value{});
+            adopt(moved);
+            return moved;
+        }
+        case Expr::Kind::Construct: {
+            // Completed fields stay temporaries until every field is done, so a
+            // panic releases them in reverse initialization order and never
+            // runs the destructor of the incomplete struct.
+            std::vector<Value> values;
+            values.reserve(e.args.size());
+            for (const Expr& arg : e.args) {
+                values.push_back(eval(arg, env)); // Written order, once each.
+            }
+            const StructInfo* structure = meta.type.structure;
+            if (!structure) fail(e.pos, "E_RUNTIME", "missing checked struct layout");
+            std::vector<Value> slots(structure->fields.size());
+            for (std::size_t i = 0; i < values.size(); ++i) {
+                slots.at(meta.field_indices.at(i)) = std::move(values[i]);
+            }
+            return own(structure, std::move(slots));
+        }
         case Expr::Kind::Format: {
             Value v;
             for (const Expr& part : e.args) {
@@ -1738,13 +2269,18 @@ private:
         case Expr::Kind::Array:
         case Expr::Kind::Repeat: {
             // Repeat has one argument to evaluate, even when its length is zero.
-            auto items = std::make_shared<std::vector<Value>>();
-            items->reserve(e.args.size());
+            std::vector<Value> elements;
+            elements.reserve(e.args.size());
             for (const Expr& element : e.args) {
-                items->push_back(eval(element, env)); // Left to right, once each.
+                elements.push_back(eval(element, env)); // Left to right, once each.
+            }
+            if (is_owned(meta.type)) {
+                // [r; 1] moves r in; [r; 0] leaves r a temporary of the statement.
+                if (e.kind == Expr::Kind::Repeat && meta.type.length == 0) elements.clear();
+                return own(nullptr, std::move(elements));
             }
             Value v;
-            v.items = std::move(items);
+            v.items = std::make_shared<const std::vector<Value>>(std::move(elements));
             return v;
         }
         case Expr::Kind::Index:
@@ -1754,12 +2290,13 @@ private:
     }
 
     Value eval_index(const Expr& e, Env& env) {
-        const Value receiver = eval(e.args[0], env);
+        const Value receiver = borrow(e.args[0], env);
         const Value index = eval(e.args[1], env);
         const std::int32_t length = info(e.args[0]).type.length;
         if (index.integer < 0 || index.integer >= length) {
             fail(e.pos, "E_RUNTIME", "array index out of bounds");
         }
+        if (receiver.object) return receiver.object->slots.at(static_cast<std::size_t>(index.integer));
         const std::vector<Value>& items = *receiver.items;
         const std::size_t slot = items.size() == 1 ? 0 : static_cast<std::size_t>(index.integer);
         return items.at(slot);
@@ -1774,6 +2311,13 @@ private:
         case Builtin::LogInfo: {
             const Value v = eval(e.args[0], env);
             out_ << display(v, info(e.args[0]).type) << '\n';
+            return Value{};
+        }
+        case Builtin::TraceAudit: {
+            const Value label = eval(e.args[0], env);
+            out_.flush(); // Earlier output comes first.
+            audit_ << audit_line(label.text);
+            audit_.flush();
             return Value{};
         }
         case Builtin::PhiNew:
@@ -1799,7 +2343,7 @@ private:
     }
 
     Value eval_method(const Expr& e, const ExprInfo& meta, Env& env) {
-        Value receiver = eval(e.args[0], env);
+        Value receiver = borrow(e.args[0], env); // Receivers are borrowed, never moved.
         std::vector<Value> args;
         for (std::size_t i = 1; i < e.args.size(); ++i) {
             args.push_back(eval(e.args[i], env));
@@ -1880,7 +2424,13 @@ private:
 
     const Analysis& analysis_;
     std::ostream& out_;
+    std::ostream& audit_;
     int depth_ = 0;
+    std::vector<Owned> owned_;   // Ownership registrations of all active regions, oldest first.
+    std::vector<Owned> returns_; // Per active call: an owned value being returned.
+    std::uint64_t next_token_ = 1;
+    int unwinding_ = 0;          // Nonzero while a panic unwinds.
+    int cleanup_calls_ = 0;      // Destructors on the current call stack.
 };
 
 } // namespace
@@ -1891,9 +2441,13 @@ void check(const Program& program) {
 
 // Performs the complete static check itself, so callers must not call check()
 // first; an invalid program is rejected before any output is produced.
-void execute(const Program& checked_program, std::ostream& out) {
+void execute(const Program& checked_program, std::ostream& out, std::ostream& audit) {
     const Analysis analysis = Checker(checked_program).run();
-    Interpreter(analysis, out).run();
+    Interpreter(analysis, out, audit).run();
+}
+
+void execute(const Program& checked_program, std::ostream& out) {
+    execute(checked_program, out, std::cerr);
 }
 
 } // namespace salus

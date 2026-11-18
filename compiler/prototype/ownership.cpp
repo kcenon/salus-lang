@@ -1,0 +1,283 @@
+#include "ownership.hpp"
+
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace salus {
+namespace {
+
+using Path = std::vector<std::string>; // Field names below a variable; empty = the whole value.
+
+bool is_prefix(const Path& a, const Path& b) {
+    if (a.size() > b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i)
+        if (a[i] != b[i]) return false;
+    return true;
+}
+
+bool overlaps(const Path& a, const Path& b) { return is_prefix(a, b) || is_prefix(b, a); }
+
+// Flow state: which paths of which bindings may have been moved on some path reaching here.
+struct State {
+    bool live = true;
+    std::map<int, std::set<Path>> moved;
+};
+
+State merge(State a, const State& b) {
+    if (!a.live) return b;
+    if (!b.live) return a;
+    for (const auto& [var, paths] : b.moved) {
+        auto& into = a.moved[var];
+        into.insert(paths.begin(), paths.end());
+    }
+    return a;
+}
+
+// A variable rooted chain of field projections, e.g. `x.a.b`.
+struct Place {
+    int var = -1; // -1 when the root name is not a local binding.
+    std::string root;
+    Path path;
+    std::vector<const Expr*> receivers; // Receiver of each projection, root outward.
+};
+
+enum class Mode { Move, Borrow };
+
+std::string describe(const std::string& root, const Path& path) {
+    std::string s = root;
+    for (const std::string& f : path) s += "." + f;
+    return s;
+}
+
+[[noreturn]] void fail(Position pos, std::string message) {
+    throw Diagnostic{pos, "E_MOVE", std::move(message)};
+}
+
+class MoveChecker {
+public:
+    explicit MoveChecker(const std::function<MoveFacts(const Expr&)>& facts) : facts_(facts) {}
+
+    void run(const Function& fn) {
+        scopes_.push_back({});
+        std::vector<int> params;
+        for (const Parameter& p : fn.params) params.push_back(declare(p.name, p.name == "self"));
+        parameter_count_ = static_cast<int>(borrowed_.size());
+
+        const State initial = state_;
+        block(fn.body);
+        if (state_.live) record_return();
+
+        // Contracts observe the function's resources; they may never move them.
+        in_contract_ = true;
+        for (int id : params) borrowed_[id] = true;
+        for (const Contract& c : fn.contracts) {
+            if (c.kind == Contract::Kind::Pre) {
+                state_ = initial;
+            } else if (returned_) {
+                state_ = *returned_;
+            } else {
+                state_ = State{};
+                state_.live = false; // No normal return: the postcondition is never evaluated.
+            }
+            scopes_.push_back({});
+            if (!c.binding.empty()) declare(c.binding, true);
+            expr(c.predicate, Mode::Borrow);
+            scopes_.pop_back();
+        }
+        scopes_.pop_back();
+    }
+
+private:
+    const std::function<MoveFacts(const Expr&)>& facts_;
+    std::vector<bool> borrowed_;
+    std::vector<std::unordered_map<std::string, int>> scopes_;
+    State state_;
+    std::optional<State> returned_; // Union over all normal returns.
+    bool in_contract_ = false;
+    int parameter_count_ = 0;
+    int borrowed_until_ = 0; // Bindings already in scope at the start of an assert predicate.
+
+    int declare(const std::string& name, bool borrowed_only) {
+        int id = static_cast<int>(borrowed_.size());
+        borrowed_.push_back(borrowed_only);
+        scopes_.back().emplace(name, id);
+        return id;
+    }
+
+    int lookup(const std::string& name) const {
+        for (auto scope = scopes_.rbegin(); scope != scopes_.rend(); ++scope) {
+            auto found = scope->find(name);
+            if (found != scope->end()) return found->second;
+        }
+        return -1;
+    }
+
+    void record_return() {
+        if (in_contract_ || !state_.live) return;
+        if (!returned_) returned_.emplace();
+        for (const auto& [id, paths] : state_.moved) {
+            if (id >= parameter_count_) break;
+            auto& moved = returned_->moved[id];
+            moved.insert(paths.begin(), paths.end());
+        }
+    }
+
+    void block(const std::vector<Statement>& body) {
+        scopes_.push_back({});
+        for (const Statement& s : body) {
+            if (!state_.live) break; // The rest is unreachable.
+            switch (s.kind) {
+            case Statement::Kind::Let:
+                if (!s.values.empty()) expr(s.values[0], Mode::Move);
+                declare(s.name, false); // Declared after its initializer, so `let x = x` sees the outer x.
+                break;
+            case Statement::Kind::Expression:
+                if (!s.values.empty()) expr(s.values[0], Mode::Move);
+                break;
+            case Statement::Kind::Return:
+                if (!s.values.empty()) expr(s.values[0], Mode::Move);
+                record_return();
+                state_.live = false;
+                break;
+            case Statement::Kind::Tail:
+                if (!s.values.empty()) expr(s.values[0], Mode::Move);
+                break;
+            }
+        }
+        for (const auto& entry : scopes_.back()) state_.moved.erase(entry.second);
+        scopes_.pop_back();
+    }
+
+    void expr(const Expr& e, Mode mode) {
+        if (!state_.live) return;
+        using K = Expr::Kind;
+        switch (e.kind) {
+        case K::Number:
+        case K::String:
+        case K::Boolean:
+            return; // Plain literals: no ownership and no facts needed.
+        case K::Name:
+        case K::Field:
+            projection(e, mode);
+            break;
+        case K::Index:
+            if (mode == Mode::Move && facts_(e).owned)
+                fail(e.pos, "cannot move a non-Copy element out of an indexed array; move the whole array instead");
+            expr(e.args[0], Mode::Borrow);
+            expr(e.args[1], Mode::Move);
+            break;
+        case K::Format:
+            for (const Expr& a : e.args) expr(a, Mode::Borrow);
+            break;
+        case K::Method:
+            expr(e.args[0], Mode::Borrow);
+            for (std::size_t i = 1; i < e.args.size(); ++i) expr(e.args[i], Mode::Move);
+            break;
+        case K::Binary:
+            for (const Expr& arg : e.args) expr(arg, is_comparison(e.text) ? Mode::Borrow : Mode::Move);
+            break;
+        case K::If:
+            conditional(e);
+            break;
+        case K::Block:
+            block(e.body);
+            break;
+        case K::Call:
+            if (e.text == "assert") {
+                const int previous = std::exchange(borrowed_until_, static_cast<int>(borrowed_.size()));
+                expr(e.args.front(), Mode::Borrow);
+                borrowed_until_ = previous;
+                break;
+            }
+            [[fallthrough]];
+        case K::Unary:
+        case K::Cast:
+        case K::Array:
+        case K::Repeat:
+        case K::Construct:
+            for (const Expr& a : e.args) expr(a, Mode::Move);
+            break;
+        }
+        if (state_.live && facts_(e).diverges) state_.live = false;
+    }
+
+    void conditional(const Expr& e) {
+        expr(e.args[0], Mode::Move);
+        State before = state_;
+        expr(e.args[1], Mode::Move);
+        State taken = std::move(state_);
+        state_ = std::move(before);
+        if (e.args.size() > 2) expr(e.args[2], Mode::Move);
+        state_ = merge(std::move(taken), state_);
+    }
+
+    std::optional<Place> place_of(const Expr& e) const {
+        if (e.kind == Expr::Kind::Name) return Place{lookup(e.text), e.text, {}, {}};
+        if (e.kind != Expr::Kind::Field) return std::nullopt;
+        auto p = place_of(e.args[0]);
+        if (!p) return std::nullopt;
+        p->receivers.push_back(&e.args[0]);
+        p->path.push_back(e.text);
+        return p;
+    }
+
+    void projection(const Expr& e, Mode mode) {
+        const bool moving = mode == Mode::Move && facts_(e).owned;
+        if (auto p = place_of(e)) {
+            if (moving) move_place(*p, e);
+            else use_place(*p, e);
+            return;
+        }
+        // A field projected from a temporary or an indexed element.
+        if (moving) {
+            const Expr* cur = &e.args[0];
+            while (true) {
+                if (cur->kind == Expr::Kind::Index)
+                    fail(e.pos, "cannot move field '" + e.text + "' out of an indexed array element");
+                if (facts_(*cur).has_destructor)
+                    fail(e.pos, "cannot move field '" + e.text + "' out of a value whose type has a destructor");
+                if (cur->kind != Expr::Kind::Field) break;
+                cur = &cur->args[0];
+            }
+        }
+        expr(e.args[0], Mode::Borrow);
+    }
+
+    void use_place(const Place& p, const Expr& e) const {
+        if (!state_.live || p.var < 0) return;
+        auto it = state_.moved.find(p.var);
+        if (it == state_.moved.end()) return;
+        for (const Path& m : it->second) {
+            if (!overlaps(m, p.path)) continue;
+            if (m.size() > p.path.size())
+                fail(e.pos, "use of partially moved value '" + describe(p.root, p.path) + "': field '" +
+                                describe(p.root, m) + "' was moved");
+            const Position moved_at = m.size() < p.receivers.size() ? p.receivers[m.size()]->pos : e.pos;
+            fail(moved_at, "use of moved value '" + describe(p.root, m) + "'");
+        }
+    }
+
+    void move_place(const Place& p, const Expr& e) {
+        const std::string what = describe(p.root, p.path);
+        if (p.var < 0 || p.var < borrowed_until_ || borrowed_[p.var])
+            fail(e.pos, "cannot move '" + what + "': it is only borrowed here");
+        for (const Expr* r : p.receivers)
+            if (facts_(*r).has_destructor)
+                fail(e.pos, "cannot move field '" + what + "' out of a value whose type has a destructor");
+        use_place(p, e);
+        state_.moved[p.var].insert(p.path);
+    }
+};
+
+} // namespace
+
+void check_moves(const Function& fn, const std::function<MoveFacts(const Expr&)>& facts) {
+    MoveChecker(facts).run(fn);
+}
+
+} // namespace salus

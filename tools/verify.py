@@ -40,6 +40,7 @@ class Case(NamedTuple):
     merge: bool = False
     canary: Optional[str] = None
     fix: Optional[Tuple[str, str]] = None
+    effects: Tuple[str, ...] = ()  # Recorded stdout/audit events in execution order.
 
 
 CASES = (
@@ -55,6 +56,12 @@ CASES = (
          check=(0, "", None), run=(0, "5 mg\n9 mg\n", None)),
     Case("out-of-bounds", "review/g2-coverage/sources/out-of-bounds.sal", merge=True,
          check=(0, "", None), run=(1, "before\n", (5, 11, "E_RUNTIME", "array index out of bounds"))),
+    Case("drop-normal", "review/g2-coverage/sources/drop-normal.sal", merge=True,
+         check=(0, "", None), run=(0, "body\n", None),
+         effects=("stdout:body", "audit:drop-inner", "audit:drop-outer")),
+    Case("unwind-assert", "review/g2-coverage/sources/unwind-assert.sal", merge=True,
+         check=(0, "", None), run=(1, "body\n", (13, 9, "E_RUNTIME", "assertion failed")),
+         effects=("stdout:body", "audit:drop-inner", "audit:drop-outer")),
     Case("literal-range", "tests/prototype/cases/i32-range.sal",
          check=(1, "", (3, 22, "E_TYPE", None)), run=(1, "", (3, 22, "E_TYPE", None))),
     Case("div-zero", "review/g2-coverage/sources/div-zero.sal", merge=True,
@@ -194,16 +201,19 @@ def evaluate(case, binary, tmp):
             target.parent.mkdir()
             target.write_text(text.replace(old, new), encoding="utf-8")
             arg = str(target)
+        audit = "".join(e + "\n" for e in case.effects if e.startswith("audit:"))
         for phase in ("check", "run"):
             rc, out, err = execute([str(binary), phase, arg], PROBE_TIMEOUT)
             obs.append({"phase": phase, "returncode": rc, "stdout": out, "stderr": err})
             exp_rc, exp_out, diag = getattr(case, phase)
             probs += verify(phase, rc, exp_rc,
-                            [("stdout", out, exp_out, None), ("stderr", err, "", diag)], arg)
+                            [("stdout", out, exp_out, None), ("stderr", err, audit if phase == "run" else "", diag)], arg)
         if case.merge:
             rc, out, _ = execute([str(binary), "run", arg], PROBE_TIMEOUT, merge=True)
             obs.append({"phase": "combined", "returncode": rc, "stdout": out, "stderr": ""})
             exp_rc, pre, diag = case.run
+            if case.effects:
+                pre = "".join(e.removeprefix("stdout:") + "\n" for e in case.effects)
             probs += verify("combined", rc, exp_rc, [("stdout+stderr", out, pre, diag)], arg)
     except (Infra, OSError, UnicodeError) as exc:
         status = "error"

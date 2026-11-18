@@ -1,0 +1,18 @@
+module guards;
+
+struct Guard {
+    label: str;
+    ~Guard() { trace::audit(self.label); }
+}
+
+fn hand_off(guard: Guard) -> Guard { guard }
+
+fn main() {
+    let first = Guard { label: "first" };
+    {
+        let second = Guard { label: "second" };
+        let owner = hand_off(first);
+        io::println(owner.label);
+    }
+    io::println("done");
+}

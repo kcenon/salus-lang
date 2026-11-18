@@ -1,6 +1,7 @@
 #pragma once
 
 #include <iosfwd>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -25,6 +26,11 @@ struct TypeRef {
 
 struct Statement;
 
+struct FieldName {
+    Position pos;
+    std::string name;
+};
+
 struct Expr {
     enum class Kind {
         Number, String, Name, Format, Call, Method, Unary, Binary, Cast,
@@ -34,6 +40,8 @@ struct Expr {
         Array,   // [a, b, ...]; args are the elements (possibly none); pos at '['.
         Repeat,  // [value; N]; args = initializer; text = literal length digits; pos at '['.
         Index,   // receiver[index]; args = receiver, index; pos at the opening '['.
+        Construct, // text names the struct; fields and initializer arguments follow source order.
+        Field,     // text names the field; args[0] is the receiver.
     };
     Kind kind;
     Position pos;
@@ -42,6 +50,7 @@ struct Expr {
     std::vector<Expr> args; // Method receiver first. Format contains text segments and holes in order.
     int height = 1; // Tree height (leaf = 1); maintained and bounded by the parser.
     std::vector<Statement> body; // Block statements (Kind::Block only).
+    std::vector<FieldName> fields; // Named initializers (Kind::Construct only).
 };
 
 struct Statement {
@@ -76,8 +85,16 @@ struct Function {
     std::vector<Contract> contracts; // In declaration order.
 };
 
+struct Structure {
+    Position pos;
+    std::string name;
+    std::vector<Parameter> fields;
+    std::optional<Function> destructor; // ~Name, with an implicit self parameter of type Name.
+};
+
 struct Program {
     std::vector<Function> functions;
+    std::vector<Structure> structures;
 };
 
 inline bool is_comparison(std::string_view op) {
@@ -87,5 +104,6 @@ inline bool is_comparison(std::string_view op) {
 Program parse(std::string_view source);
 void check(const Program& program);
 void execute(const Program& program, std::ostream& out); // Check all functions before running main.
+void execute(const Program& program, std::ostream& out, std::ostream& audit);
 
 } // namespace salus

@@ -2,10 +2,16 @@
 //
 // Grammar subset accepted (everything else is rejected with E_SYNTAX):
 //
-//   program    := 'module' dotted ';' { 'import' dotted ';' } function { function }
+//   program    := 'module' dotted ';' { 'import' dotted ';' } decl { decl }
+//   decl       := [ 'export' ] ( function | structure )
 //   dotted     := ident { '.' ident }
-//   function   := [ 'export' ] 'fn' ident '(' [ param { ',' param } [ ',' ] ] ')'
+//   function   := 'fn' ident '(' [ param { ',' param } [ ',' ] ] ')'
 //                 [ '->' type ] { contract } block
+//   structure  := 'struct' ident ';'                         (marker struct)
+//               | 'struct' ident '{' { member } '}'
+//   member     := [ 'export' ] ident ':' type ';'
+//               | '~' ident '(' ')' block       (destructor; ident must be the
+//                                                struct's own name; at most one)
 //   contract   := 'pre' '(' expr ')' | 'post' '(' [ ident ':' ] expr ')'
 //                 ('pre' / 'post' are contextual: identifiers everywhere else)
 //   param      := ident ':' type
@@ -14,8 +20,11 @@
 //               | 'return' [ expr ] ';'
 //               | expr ';'
 //               | ifexpr [ ';' ]            (standalone 'if' needs no ';')
+//               | blockexpr [ ';' ]         (standalone '{ ... }' needs no ';',
+//                                            unless a postfix/operator follows)
 //   tail       := expr                      (last item of a block, no ';')
 //   type       := 'i32' | 'f64' [ unit ] | '&' 'str' | 'str' | 'String' | 'void' | 'bool'
+//               | ident                     (user-defined struct name)
 //               | 'PatientId' | 'Point3' '<' frame [ ',' ] '>'
 //               | 'Phi' '<' 'str' [ ',' ] '>'
 //               | 'Affine' '<' frame ',' frame [ ',' ] '>'
@@ -29,14 +38,23 @@
 //   multiplicative := cast { ('*' | '/') cast }
 //   cast       := unary { 'as' type }
 //   unary      := '-' unary | '!' unary | postfix
-//   postfix    := primary { '.' ident '(' args ')' | '[' expr ']' }
-//                 (a '[' directly after a numeric literal is always its unit;
-//                  a bare numeric literal cannot be indexed)
+//   postfix    := primary { '.' ident '(' args ')' | '.' ident | '[' expr ']' }
+//                 ('.' ident followed by '(' is always a method call; otherwise
+//                  it is a field access.  A '[' directly after a numeric
+//                  literal is always its unit; a bare numeric literal cannot
+//                  be indexed)
 //   args       := [ expr { ',' expr } [ ',' ] ]
 //   primary    := number [ unit ] | string | fstring | path [ '(' args ')' ]
-//               | 'true' | 'false' | ifexpr | '(' expr ')'
+//               | ident '{' [ init { ',' init } [ ',' ] ] '}'   (struct literal)
+//               | 'self' | 'true' | 'false' | ifexpr | blockexpr | '(' expr ')'
 //               | '[' args ']' | '[' expr ';' length ']'
-//   ifexpr     := 'if' expr block [ 'else' ( block | ifexpr ) ]
+//   init       := ident ':' expr | ident    (shorthand: initialised by the
+//                                            variable of the same name)
+//   blockexpr  := block
+//   ifexpr     := 'if' cond block [ 'else' ( block | ifexpr ) ]
+//   cond       := expr, except that a struct literal may not appear in it
+//                 outside parentheses, brackets, argument lists, blocks or
+//                 other struct literals (so 'if flag { ... }' is a block)
 //   path       := ident { '::' ( ident | '<' frame [ ',' frame ] [ ',' ] '>' ) }
 //   unit       := '[' unit-token { unit-token } ']'
 //
@@ -132,6 +150,18 @@ bool is_reserved(std::string_view word) {
     return false;
 }
 
+// Primitive type spellings reserved for later stages of the prototype.
+bool is_unsupported_primitive(std::string_view word) {
+    static constexpr std::string_view kNames[] = {
+        "i8", "i16", "i64", "i128", "isize", "u8", "u16", "u32",
+        "u64", "u128", "usize", "f32", "char",
+    };
+    for (std::string_view n : kNames) {
+        if (n == word) return true;
+    }
+    return false;
+}
+
 // ---------------------------------------------------------------------------
 // Lexer
 // ---------------------------------------------------------------------------
@@ -205,7 +235,7 @@ public:
             bump();
             return token;
         }
-        static constexpr std::string_view kSingle = "(){}[]<>,;:.+-*/&^%=!";
+        static constexpr std::string_view kSingle = "(){}[]<>,;:.+-*/&^%=!~";
         if (kSingle.find(c) != std::string_view::npos) {
             token.text = std::string(1, c);
             bump();
@@ -482,12 +512,37 @@ public:
                                    "('fn name() { ... }')");
         }
         while (cur_.kind != Tok::End) {
-            program.functions.push_back(parse_function());
+            if (is_word("export")) advance();
+            if (is_word("fn")) {
+                program.functions.push_back(parse_function());
+            } else if (is_word("struct")) {
+                program.structures.push_back(parse_structure());
+            } else {
+                unexpected("'fn' or 'struct' to begin a declaration");
+            }
         }
         return program;
     }
 
 private:
+    // Saves, sets and restores whether a struct literal `Name { ... }` may
+    // start at the current nesting level.  Only the unparenthesised condition
+    // of an 'if' forbids them; every delimited sub-expression re-allows them.
+    class LiteralScope {
+    public:
+        LiteralScope(Parser& parser, bool allow)
+            : parser_(parser), saved_(parser.allow_struct_literal_) {
+            parser_.allow_struct_literal_ = allow;
+        }
+        ~LiteralScope() { parser_.allow_struct_literal_ = saved_; }
+        LiteralScope(const LiteralScope&) = delete;
+        LiteralScope& operator=(const LiteralScope&) = delete;
+
+    private:
+        Parser& parser_;
+        bool saved_;
+    };
+
     // RAII nesting counter for recursive expression productions.
     class DepthGuard {
     public:
@@ -602,10 +657,100 @@ private:
 
     // ----- declarations ----------------------------------------------------
 
-    Function parse_function() {
-        if (is_word("export")) advance();
-        if (!is_word("fn")) unexpected("'fn' to begin a function declaration");
+    // Parses `struct Name;` or `struct Name { members }`.  The current token
+    // is the 'struct' keyword (any 'export' has been consumed).
+    Structure parse_structure() {
+        advance();  // 'struct'
+        Structure structure;
+        structure.pos = cur_.pos;
+        if (cur_.kind == Tok::Ident && is_unsupported_primitive(cur_.text)) {
+            syntax_error(cur_.pos, "'" + cur_.text + "' names a primitive type "
+                                   "and cannot be used as a struct name; choose another name");
+        }
+        structure.name = expect_name("a struct name");
+        if (is_punct("<")) {
+            syntax_error(cur_.pos, "generic structs are not supported in this prototype");
+        }
+        if (is_punct(";")) {  // marker struct
+            advance();
+            return structure;
+        }
+        if (is_punct("(")) {
+            syntax_error(cur_.pos, "tuple structs are not supported; declare named fields "
+                                   "as 'struct " + structure.name + " { name: T; }'");
+        }
+        expect_punct("{", "to open the struct body, or ';' for a marker struct");
+
+        while (!is_punct("}")) {
+            if (cur_.kind == Tok::End) {
+                unexpected("'}' to close struct '" + structure.name + "'");
+            }
+            if (is_word("export")) advance();
+            if (is_punct("~")) {
+                parse_destructor(structure);
+                continue;
+            }
+            if (is_word("fn")) {
+                syntax_error(cur_.pos, "methods inside a struct are not supported in this "
+                                       "prototype; declare a top-level function instead");
+            }
+            Parameter field;
+            field.pos = cur_.pos;
+            field.name = expect_name("a field name");
+            expect_punct(":", "after the field name, followed by the field type");
+            field.type = parse_type();
+            if (is_punct("=")) {
+                syntax_error(cur_.pos, "default field values are not supported; initialise "
+                                       "every field in the struct literal");
+            }
+            expect_punct(";", "after the field declaration");
+            structure.fields.push_back(std::move(field));
+        }
+        advance();  // '}'
+        return structure;
+    }
+
+    // Parses `~Name() { ... }` inside struct `structure`.  The current token
+    // is '~'.
+    void parse_destructor(Structure& structure) {
+        const Position pos = cur_.pos;
+        if (structure.destructor) {
+            syntax_error(pos, "struct '" + structure.name + "' already has a destructor; a "
+                              "struct may declare at most one '~" + structure.name + "()'");
+        }
+        advance();  // '~'
+        if (cur_.kind != Tok::Ident) unexpected("the struct name after '~'");
+        if (cur_.text != structure.name) {
+            syntax_error(cur_.pos, "destructor '~" + cur_.text + "' does not match struct '" +
+                                       structure.name + "'; write '~" + structure.name +
+                                       "()'");
+        }
         advance();
+        expect_punct("(", "after the destructor name");
+        if (!is_punct(")")) {
+            syntax_error(cur_.pos, "a destructor takes no parameters; 'self' is implicit");
+        }
+        advance();  // ')'
+        if (is_punct("->")) {
+            syntax_error(cur_.pos, "a destructor cannot declare a result type; it always "
+                                   "returns void");
+        }
+        if (is_word("pre") || is_word("post")) {
+            syntax_error(cur_.pos, "a destructor cannot declare contracts");
+        }
+
+        Function destructor;
+        destructor.pos = pos;
+        destructor.name = "~" + structure.name;
+        destructor.result = TypeRef{pos, "void"};
+        destructor.params.push_back(Parameter{pos, "self", TypeRef{pos, structure.name}});
+        parse_block(destructor.body, "destructor body");
+        structure.destructor = std::move(destructor);
+    }
+
+    // The current token is the 'fn' keyword (any 'export' has been consumed).
+    Function parse_function() {
+        advance();  // 'fn'
 
         Function function;
         function.pos = cur_.pos;
@@ -656,7 +801,10 @@ private:
             contract.binding = expect_name("a postcondition binder name");
             advance();  // ':'
         }
-        contract.predicate = parse_expression();
+        {
+            LiteralScope scope(*this, true);
+            contract.predicate = parse_expression();
+        }
         expect_punct(")", is_post ? "to close the postcondition"
                                   : "to close the precondition");
         return contract;
@@ -672,6 +820,7 @@ private:
     }
 
     void parse_block(std::vector<Statement>& body, std::string_view what) {
+        LiteralScope scope(*this, true);
         expect_punct("{", "to open the " + std::string(what));
         while (!is_punct("}")) {
             if (cur_.kind == Tok::End) {
@@ -717,6 +866,7 @@ private:
         }
 
         const bool starts_with_if = is_word("if");
+        const bool starts_with_brace = is_punct("{");
         stmt.values.push_back(parse_expression());
         if (is_punct(";")) {
             advance();
@@ -729,7 +879,10 @@ private:
             body.push_back(std::move(stmt));
             return true;
         }
-        if (starts_with_if && stmt.values.front().kind == Expr::Kind::If) {
+        // A standalone 'if' or block needs no ';' before the next statement,
+        // but only when nothing (postfix, operator, cast) was applied to it.
+        if ((starts_with_if && stmt.values.front().kind == Expr::Kind::If) ||
+            (starts_with_brace && stmt.values.front().kind == Expr::Kind::Block)) {
             stmt.kind = Statement::Kind::Expression;
             body.push_back(std::move(stmt));
             return false;
@@ -739,7 +892,7 @@ private:
 
     // ----- types -----------------------------------------------------------
 
-    TypeRef parse_type() {
+    TypeRef parse_type(bool in_cast = false) {
         TypeRef type;
         type.pos = cur_.pos;
 
@@ -803,10 +956,27 @@ private:
             skip_trailing_comma();
             expect_close_angle("to close the Affine frame arguments");
             type.name = "Affine<" + from + "," + to + ">";
-        } else {
+        } else if (is_reserved(name) || is_unsupported_primitive(name)) {
             syntax_error(type.pos, "unsupported type '" + name + "'; supported types are i32, f64, "
                                    "f64[unit], &str, str, String, void, bool, PatientId, "
-                                   "Point3<Lps|Ras>, Affine<From,To>, Phi<str> and [T; N]");
+                                   "Point3<Lps|Ras>, Affine<From,To>, Phi<str>, [T; N] and "
+                                   "struct names");
+        } else {
+            // A user-defined struct name; the checker resolves it.
+            advance();
+            type.name = name;
+            if (is_punct("[")) {
+                syntax_error(cur_.pos, "unit annotations in this prototype require f64[unit]");
+            }
+            if (is_punct("::")) {
+                syntax_error(cur_.pos, "qualified type paths are not supported; write the "
+                                       "struct name alone");
+            }
+            // After 'as', a '<' is a comparison operator, not a generic list.
+            if (!in_cast && is_punct("<")) {
+                syntax_error(cur_.pos, "generic type arguments are not supported on struct "
+                                       "type '" + name + "'");
+            }
         }
         return type;
     }
@@ -868,7 +1038,7 @@ private:
 
     // Creates a node without children (height 1).
     static Expr make_node(Expr::Kind kind, Position pos, std::string text) {
-        return Expr{kind, pos, std::move(text), {}, {}, 1, {}};
+        return Expr{kind, pos, std::move(text), {}, {}, 1, {}, {}};
     }
 
     bool is_comparison_op() const {
@@ -893,6 +1063,7 @@ private:
 
     // Parses `{ statements }` as a Block expression positioned at the brace.
     Expr parse_block_expr(std::string_view what) {
+        DepthGuard guard(*this, cur_.pos);
         Expr block = make_node(Expr::Kind::Block, cur_.pos, {});
         parse_block(block.body, what);
         seal(block);
@@ -905,9 +1076,12 @@ private:
         const Position pos = cur_.pos;
         DepthGuard guard(*this, pos);
         advance();  // 'if'
-        if (is_punct("{")) unexpected("a condition after 'if'");
         Expr node = make_node(Expr::Kind::If, pos, {});
-        node.args.push_back(parse_expression());
+        {
+            // `if flag { ... }`: the brace opens the block, not a struct literal.
+            LiteralScope scope(*this, false);
+            node.args.push_back(parse_expression());
+        }
         if (!is_punct("{")) unexpected("'{' to open the if block");
         node.args.push_back(parse_block_expr("if block"));
         if (is_word("else")) {
@@ -981,7 +1155,7 @@ private:
         while (is_word("as")) {
             const Position pos = cur_.pos;
             advance();
-            TypeRef type = parse_type();
+            TypeRef type = parse_type(/*in_cast=*/true);
             Expr cast = make_node(Expr::Kind::Cast, pos, std::move(type.name));
             cast.args.push_back(std::move(value));
             seal(cast);
@@ -1014,8 +1188,11 @@ private:
                 if (is_punct("]")) unexpected("an index expression inside '[ ]'");
                 Expr index = make_node(Expr::Kind::Index, pos, {});
                 index.args.push_back(std::move(receiver));
-                index.args.push_back(parse_expression());
-                expect_punct("]", "to close the index");
+                {
+                    LiteralScope scope(*this, true);
+                    index.args.push_back(parse_expression());
+                    expect_punct("]", "to close the index");
+                }
                 seal(index);
                 receiver = std::move(index);
                 continue;
@@ -1023,11 +1200,15 @@ private:
             if (!is_punct(".")) break;
             advance();
             const Position pos = cur_.pos;
-            std::string method = expect_name("a method name after '.'");
+            std::string member = expect_name("a field or method name after '.'");
             if (!is_punct("(")) {
-                unexpected("'(' to call the method (field access is not supported)");
+                Expr field = make_node(Expr::Kind::Field, pos, std::move(member));
+                field.args.push_back(std::move(receiver));
+                seal(field);
+                receiver = std::move(field);
+                continue;
             }
-            Expr call = make_node(Expr::Kind::Method, pos, std::move(method));
+            Expr call = make_node(Expr::Kind::Method, pos, std::move(member));
             call.args.push_back(std::move(receiver));
             parse_arguments(call.args);
             seal(call);
@@ -1038,6 +1219,7 @@ private:
 
     // Parses `( [expr {, expr} [,]] )`, appending to `args`.
     void parse_arguments(std::vector<Expr>& args) {
+        LiteralScope scope(*this, true);
         expect_punct("(", "to open the argument list");
         if (is_punct(")")) {
             advance();
@@ -1075,6 +1257,16 @@ private:
                     return boolean;
                 }
                 if (cur_.text == "if") return parse_if();
+                if (cur_.text == "self") {
+                    // The checker decides where 'self' is in scope.
+                    Expr self = make_node(Expr::Kind::Name, pos, cur_.text);
+                    advance();
+                    if (is_punct("::") || is_punct("(")) {
+                        syntax_error(cur_.pos, "'self' can only be used as a value, e.g. "
+                                               "self.field");
+                    }
+                    return self;
+                }
                 if (is_reserved(cur_.text)) {
                     syntax_error(pos, "keyword '" + cur_.text + "' cannot start an expression; "
                                       "this construct is not supported in the Salus subset");
@@ -1082,12 +1274,14 @@ private:
                 return parse_path();
             case Tok::Punct:
                 if (is_punct("(")) {
+                    LiteralScope scope(*this, true);
                     advance();
                     Expr inner = parse_expression();
                     expect_punct(")", "to close the parenthesised expression");
                     return inner;
                 }
                 if (is_punct("[")) return parse_array();
+                if (is_punct("{")) return parse_block_expr("block expression");
                 break;
             case Tok::End:
                 break;
@@ -1100,6 +1294,7 @@ private:
     Expr parse_array() {
         const Position pos = cur_.pos;
         DepthGuard guard(*this, pos);
+        LiteralScope scope(*this, true);
         advance();  // '['
         if (is_punct("]")) {
             advance();
@@ -1174,7 +1369,56 @@ private:
             syntax_error(pos, "qualified path '" + path + "' must be called; add an "
                               "argument list such as '()'");
         }
+        if (is_punct("{")) {
+            if (allow_struct_literal_) return parse_construct(pos, std::move(path));
+            if (brace_opens_named_initializer()) {
+                syntax_error(pos, "a struct literal cannot appear directly in an 'if' "
+                                  "condition; wrap it in parentheses, e.g. (" + path +
+                                  " { ... })");
+            }
+        }
         return make_node(Expr::Kind::Name, pos, std::move(path));
+    }
+
+    // With cur_ at '{', reports whether the following tokens are `ident :`
+    // (a named field initialiser, which can never begin a block statement).
+    bool brace_opens_named_initializer() const {
+        Lexer probe = lexer_;
+        const Token first = probe.next();
+        if (first.kind != Tok::Ident || is_reserved(first.text)) return false;
+        const Token second = probe.next();
+        return second.kind == Tok::Punct && second.text == ":";
+    }
+
+    // Parses `Name { field: expr, shorthand, }`.  The current token is the
+    // opening brace; `pos` is the position of the struct name.
+    Expr parse_construct(Position pos, std::string name) {
+        DepthGuard guard(*this, cur_.pos);
+        LiteralScope scope(*this, true);
+        Expr node = make_node(Expr::Kind::Construct, pos, std::move(name));
+        advance();  // '{'
+        while (!is_punct("}")) {
+            if (cur_.kind == Tok::End) unexpected("'}' to close the struct literal");
+            FieldName field;
+            field.pos = cur_.pos;
+            field.name = expect_name("a field name in the struct literal");
+            if (is_punct(":")) {
+                advance();
+                node.args.push_back(parse_expression());
+            } else {
+                // Shorthand: initialised by the variable of the same name.
+                node.args.push_back(make_node(Expr::Kind::Name, field.pos, field.name));
+            }
+            node.fields.push_back(std::move(field));
+            if (is_punct(",")) {
+                advance();
+                continue;
+            }
+            if (!is_punct("}")) unexpected("',' or '}' in the struct literal");
+        }
+        advance();  // '}'
+        seal(node);
+        return node;
     }
 
     // Parses an f"..." literal.  The current token is FormatStart and the
@@ -1204,7 +1448,10 @@ private:
             if (cur_.kind == Tok::End) {
                 syntax_error(pos, "unterminated format string; add a closing '\"'");
             }
-            format.args.push_back(parse_expression());
+            {
+                LiteralScope scope(*this, true);
+                format.args.push_back(parse_expression());
+            }
             if (!is_punct("}")) {
                 if (cur_.kind == Tok::End) {
                     syntax_error(pos, "unterminated format string; add a closing '\"'");
@@ -1219,6 +1466,7 @@ private:
     Lexer lexer_;
     Token cur_;
     int depth_ = 0;
+    bool allow_struct_literal_ = true;  // false only in an unparenthesised if condition
 };
 
 } // namespace

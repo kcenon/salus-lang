@@ -75,6 +75,34 @@ class PrototypeObservations(unittest.TestCase):
             ("out-of-bounds", "bounds", "read-index", 5, 11, "[", "array index out of bounds"),
         ))
 
+    def test_registered_normal_and_unwind_drops(self):
+        cases = {c["id"]: c for c in json.loads(PLAN.read_bytes())["cases"]}
+        for case_id in ("drop-normal", "unwind-assert"):
+            with self.subTest(case=case_id):
+                case = cases[case_id]
+                self.source = PLAN.parent / "sources" / (case_id + ".sal")
+                panic = case_id == "unwind-assert"
+                expected_points = ["mir.drop.unwind", "panic.assert"] if panic else ["mir.drop.normal"]
+                self.assertEqual(case["points"], expected_points)
+                if panic:
+                    self.assertEqual(case["outcome"], {"panic": {"code": "assert", "site": "check-state"}})
+                    line = self.source.read_text(encoding="utf-8").splitlines()[12]
+                    self.assertTrue(line.startswith("assert(false)", 8))
+                else:
+                    self.assertEqual(case["outcome"], {"return": "unit"})
+                checked = self.run_salus("check")
+                self.assertEqual((checked.returncode, checked.stdout, checked.stderr), (0, "", ""))
+                effects = case["effects"]
+                self.assertTrue(all(e.startswith(("stdout:", "audit:")) for e in effects))
+                stdout = "".join(e.removeprefix("stdout:") + "\n" for e in effects if e.startswith("stdout:"))
+                audit = "".join(e + "\n" for e in effects if e.startswith("audit:"))
+                ordered = "".join(e.removeprefix("stdout:") + "\n" for e in effects)
+                diagnostic = f"{self.source}:13:9: [E_RUNTIME] assertion failed\n" if panic else ""
+                run = self.run_salus("run")
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (int(panic), stdout, audit + diagnostic))
+                merged = self.run_salus("run", combine=True)
+                self.assertEqual((merged.returncode, merged.stdout), (int(panic), ordered + diagnostic))
+
     def assert_registered_panics(self, probes):
         cases = {case["id"]: case for case in json.loads(PLAN.read_bytes())["cases"]}
         for case_id, code, site, line, column, symbol, diagnostic in probes:
