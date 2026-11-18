@@ -478,7 +478,7 @@ int Scheduler::run(Routine<int> main, Position main_pos) {
         t->state = Task::State::Running;
         t->started = true;
         current_ = t;
-        std::exchange(t->resume, {}).resume();
+        detail::resume_chain(std::exchange(t->resume, {}));
         current_ = nullptr;
         if (t->root.done()) {
             finish(t, main_result);

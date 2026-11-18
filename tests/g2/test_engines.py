@@ -433,6 +433,24 @@ fn main() { let outer = make("outer"); let bad = Bomb { child: make("child") }; 
         self.check_effects(decl + "assert(1 == 0); }", ["audit:bomb"],
                            ("assert(false)", "double panic while unwinding: assertion failed"))
 
+    def test_nested_contracts_and_recursive_await_resume_at_the_parked_receive(self):
+        source = '''module nested;
+fn positive(n: i32) -> bool pre(n >= 0) { n > 0 }
+fn checked(n: i32) -> i32 pre(positive(n)) post(r: positive(r)) { n }
+async fn send(ch: Channel<i32>) { ch.send(checked(7)).await; }
+async fn receive(ch: Channel<i32>, depth: i32) -> i32 {
+    if depth == 0 { ch.recv().await } else { receive(ch, depth - 1).await }
+}
+async fn main() {
+    let ch = channel::bounded(1);
+    task::scope(async |s| {
+        s.spawn(send(ch));
+        io::println(checked(receive(ch, 32).await));
+    }).await;
+}'''
+        trace = self.check_effects(source, ["7"], schedule="receiver-first")
+        self.assertTrue(any(line.startswith("hit task.await-suspend 6:") for line in trace))
+
     def test_recursion_limit_retains_the_argument_and_allows_cleanup_calls(self):
         source = '''module depth;
 fn note(s: str) { trace::audit(s); }

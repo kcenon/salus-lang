@@ -15,6 +15,26 @@ inline int& sync_depth() noexcept {
     static thread_local int depth = 0;
     return depth;
 }
+
+// Nested sync() calls have their own next handle until they return.
+inline thread_local std::coroutine_handle<>* active_slot = nullptr;
+
+// Return to the driver between resumes so deep Salus calls use bounded native stack space.
+inline std::coroutine_handle<> transfer_to(std::coroutine_handle<> next) noexcept {
+    if (active_slot) {
+        *active_slot = next;
+        return std::noop_coroutine();
+    }
+    return next;
+}
+
+inline void resume_chain(std::coroutine_handle<> next) {
+    struct Registration {
+        std::coroutine_handle<>* saved;
+        ~Registration() { active_slot = saved; }
+    } registration{std::exchange(active_slot, &next)};
+    while (next) std::exchange(next, {}).resume();
+}
 } // namespace detail
 
 template <class T> class Routine;
@@ -32,7 +52,7 @@ struct Promise {
         bool await_ready() noexcept { return false; }
         template <class P>
         std::coroutine_handle<> await_suspend(std::coroutine_handle<P> h) noexcept {
-            return h.promise().continuation; // symmetric transfer to the awaiting frame
+            return transfer_to(h.promise().continuation);
         }
         void await_resume() noexcept {}
     };
@@ -89,7 +109,7 @@ public:
                 Depth() { ++detail::sync_depth(); }
                 ~Depth() { --detail::sync_depth(); }
             } depth;
-            h_.resume();
+            detail::resume_chain(h_);
         }
         if (!h_.done()) {
             reset();
@@ -103,7 +123,7 @@ public:
         bool await_ready() const noexcept { return !h || h.done(); }
         std::coroutine_handle<> await_suspend(std::coroutine_handle<> c) noexcept {
             h.promise().continuation = c;
-            return h;
+            return detail::transfer_to(h);
         }
         T await_resume() {
             if (!h) throw std::logic_error("await on empty routine");

@@ -263,7 +263,8 @@ class VerificationCLI(unittest.TestCase):
         doccheck.parent.mkdir()
         doccheck.write_text('print("ok")\n', encoding="utf-8")
         (self.compiler / "Makefile").write_text(
-            'all:\n\t@test -x "$(BUILD_DIR)/salus" || ln -s "$(CURDIR)/build/salus" "$(BUILD_DIR)/salus"\n',
+            'all:\n\t@test -x "$(BUILD_DIR)/salus" || ln -s "$(CURDIR)/build/salus" "$(BUILD_DIR)/salus"\n'
+            'sanitized-runtime:\n\t@:\n',
             encoding="utf-8",
         )
         commands = self.caller / "commands"
@@ -272,7 +273,7 @@ class VerificationCLI(unittest.TestCase):
             (commands / tool).symlink_to(shutil.which(tool))
         env = dict(os.environ, PATH=str(commands), SALUS_CLANGXX=str(commands / "clang++"))
         missing = self.report("--full", code=2, env=env)["stages"][-1]
-        self.assertEqual((missing["id"], missing["status"]), ("g2-engines", "error"))
+        self.assertEqual((missing["id"], missing["status"]), ("m1", "error"))
         self.assertIn("clang++", missing["detail"])
         (commands / "clang++").symlink_to(shutil.which("true"))
         result = self.report("--full", code=2, env=env)
