@@ -1,0 +1,182 @@
+"""Execute the serial scalar G2 sources on the MIR VM and host native backend."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import platform
+import re
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(HERE))
+import audit
+
+
+# Named scenario sites map to a particular source expression, not just an error code.
+SITES = {
+    "div-zero": (4, 18, "/", "divide"),
+    "overflow-add": (4, 18, "+", "checked-add"),
+    "precondition": (4, 5, "pre(", "positive-input"),
+    "postcondition": (4, 5, "post(", "positive-result"),
+}
+PANICS = {
+    "panic.integer-div-zero": ("integer-div-zero", "i32 division by zero"),
+    "panic.integer-overflow": ("overflow", "i32 overflow in `+`"),
+    "panic.pre": ("pre", "precondition failed in `positive`"),
+    "panic.post": ("post", "postcondition failed in `positive`"),
+}
+BRANCH_INPUTS = {"branch-true": 1, "branch-false": 0}
+CASES = {"argument-order", "nested-call", *BRANCH_INPUTS, *SITES}
+HIT = re.compile(r"hit ([a-z.-]+) ([1-9][0-9]*):([1-9][0-9]*)")
+RESULT = re.compile(r"result (unit|i32:(?:0|-?[1-9][0-9]*))")
+
+
+def source_for(case):
+    name = case["id"]
+    if case["form"] == "salus":
+        return case["input"]
+    if name in BRANCH_INPUTS:
+        example = (ROOT / "examples/branches.sal").read_text(encoding="utf-8")
+        functions, main, _ = example.partition("\nfn main()")
+        if not main:
+            raise ValueError("cannot locate the branch example's entry point")
+        return functions + f"\nfn main() -> i32 {{ sign({BRANCH_INPUTS[name]}) }}\n"
+    return (HERE / "sources" / (name + ".sal")).read_text(encoding="utf-8")
+
+
+def run(args, cwd, merge=False):
+    return subprocess.run(args, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT if merge else subprocess.PIPE, encoding="utf-8", timeout=60)
+
+
+def observe(case, source, process, points):
+    name = case["id"]
+    stdout, stderr = process.stdout, process.stderr
+    errors = []
+    hits, trace = [], []
+    outcome = None
+    effects = ["stdout:" + line for line in stdout.splitlines()]
+    if stdout != "".join(line.removeprefix("stdout:") + "\n" for line in effects):
+        errors.append("stdout contained an incomplete or unexpected line ending")
+    lines = stderr.splitlines()
+    if stderr != "".join(s + "\n" for s in lines):
+        errors.append("stderr contained an incomplete or unexpected line ending")
+    panic = None
+    for i, line in enumerate(lines):
+        hit = HIT.fullmatch(line)
+        result = RESULT.fullmatch(line)
+        if hit:
+            if panic is not None:
+                errors.append("execution continued after a terminal panic hit")
+            point, row, col = hit.groups()
+            loc = (int(row), int(col))
+            if point not in points:
+                errors.append("unknown coverage point " + point)
+            if point not in hits:
+                hits.append(point)
+            trace.append([point, *loc])
+            if point.startswith("panic."):
+                panic = (point, loc)
+        elif result and i == len(lines) - 1 and process.returncode == 0 and panic is None:
+            outcome = {"return": result[1]}
+        elif panic and i == len(lines) - 1 and process.returncode == 1 and name in SITES:
+            row, col, token, site = SITES[name]
+            code, message = PANICS.get(panic[0], (None, None))
+            location = f"{name}.sal:{row}:{col}: [E_RUNTIME] {message}"
+            source_lines = source.splitlines()
+            if (line == location and panic[1] == (row, col) and row <= len(source_lines) and
+                    source_lines[row - 1].startswith(token, col - 1)):
+                outcome = {"panic": {"code": code, "site": site}}
+            else:
+                errors.append("unexpected panic site or diagnostic: " + line)
+        else:
+            errors.append("unexpected stderr: " + line)
+    if outcome is None:
+        errors.append(f"missing final outcome (exit {process.returncode})")
+    return {"schedule": "serial", "hits": hits, "trace": trace, "effects": effects,
+            "outcome": outcome}, errors
+
+
+def timeline(separate, merged):
+    stdout, stderr = separate.stdout.splitlines(), separate.stderr.splitlines()
+    output = set(stdout)
+    events = merged.stdout.splitlines()
+    # The eight registered scalar cases have distinct program and trace lines.
+    # Compare both streams again in one pipe to check their actual interleaving.
+    if (output.intersection(stderr) or merged.returncode != separate.returncode or
+            [line for line in events if line in output] != stdout or
+            [line for line in events if line not in output] != stderr or
+            not stderr or not events or events[-1] != stderr[-1]):
+        return [], ["combined output or terminal event differs from the separate streams"]
+    return [("stdout:" + line) if line in output else line for line in events], []
+
+
+def measure_case(case, source, salus, directory, points):
+    name = case["id"]
+    path = directory / (name + ".sal")
+    data = source.encode("utf-8")
+    path.write_bytes(data)
+    native = directory / (name + ".out")
+    flags = ["--trace-mir", "--trace-result"]
+    result = {"id": name, "source_sha256": hashlib.sha256(data).hexdigest(), "engines": {}, "failures": []}
+    built = run([salus, "build", "-o", native.name, *flags, path.name], directory)
+    if built.returncode == 2:
+        raise OSError(built.stderr.strip() or "native toolchain unavailable")
+    for engine in ("mir", "native"):
+        if engine == "mir":
+            command = [salus, "run", "--engine", "mir", *flags, path.name]
+        elif built.returncode != 0 or built.stdout or built.stderr:
+            result["failures"].append("native build: " + (built.stderr or built.stdout or str(built.returncode)))
+            continue
+        else:
+            result["native_sha256"] = hashlib.sha256(native.read_bytes()).hexdigest()
+            command = [str(native)]
+        separate = run(command, directory)
+        row, errors = observe(case, source, separate, points)
+        row["timeline"], ordering = timeline(separate, run(command, directory, merge=True))
+        errors.extend(ordering)
+        result["engines"][engine] = row
+        result["failures"].extend(f"{engine}: {msg}" for msg in errors)
+        result["failures"].extend(audit.case_row_failures(name, case, engine, row))
+        if name in BRANCH_INPUTS:
+            opposite = "mir.branch.false" if name == "branch-true" else "mir.branch.true"
+            if opposite in row["hits"]:
+                result["failures"].append(f"{engine}: visited both sides of the single branch")
+    engines = result["engines"]
+    if "native" in engines and engines["mir"] != engines["native"]:
+        result["failures"].append("MIR and native execution records differ")
+    return result
+
+
+def measure(salus):
+    plan_sha, points, cases = audit.load_plan(HERE / "plan.json")
+    if not CASES <= cases.keys():
+        raise ValueError("a scalar case is missing from the registered plan")
+    salus = salus.resolve()
+    with tempfile.TemporaryDirectory(prefix="salus-mir-g2-") as tmp:
+        rows = [measure_case(c, source_for(c), salus, Path(tmp), points)
+                for name, c in cases.items() if name in CASES]
+    return {"status": "scalar-match" if all(not r["failures"] for r in rows) else "mismatch",
+            "plan_sha256": plan_sha, "compiler_sha256": hashlib.sha256(salus.read_bytes()).hexdigest(),
+            "host": f"{platform.system()}-{platform.machine()}", "planned": len(cases),
+            "measured": len(rows), "unmeasured": [name for name in cases if name not in CASES], "runs": rows}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--salus", type=Path, default=ROOT / "compiler/prototype/build/salus")
+    args = parser.parse_args()
+    try:
+        report = measure(args.salus)
+    except (OSError, ValueError, subprocess.TimeoutExpired, audit.InvalidInput) as exc:
+        print(json.dumps({"status": "error", "error": str(exc)}, ensure_ascii=False))
+        return 2
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return int(report["status"] != "scalar-match")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

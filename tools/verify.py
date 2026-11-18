@@ -291,6 +291,8 @@ def run_stage(sid, kind, argv, binary=None):
         return res("error", argv)
     if kind == "cargo" and not (shutil.which("cargo") and shutil.which("rustc")):
         return res("error", RUST_GUIDANCE)
+    if sid in ("g2-engines", "sanitizer-engines") and not shutil.which(os.environ.get("SALUS_CLANGXX") or "clang++"):
+        return res("error", "네이티브 비교에는 clang++가 필요합니다. SALUS_CLANGXX로 경로를 지정할 수 있습니다.")
     if kind in ("unittest", "doccheck") and not (ROOT / argv[2]).is_file():
         return res("error", f"검증 파일을 찾을 수 없습니다. {argv[2]}")
     if kind == "cargo" and not (ROOT / argv[-1]).is_file():
@@ -329,7 +331,8 @@ def full_stages(binary):
                       ("m1", "tests/m1/test_unit_oracle.py"),
                       ("m2", "tests/m2/test_equivalence.py"),
                       ("g2-audit", "tests/g2/test_coverage.py"),
-                      ("g2-prototype", "tests/g2/test_prototype.py")):
+                      ("g2-prototype", "tests/g2/test_prototype.py"),
+                      ("g2-engines", "tests/g2/test_engines.py")):
         yield sid, "unittest", py + [path], None
     try:
         asan_dir = tempfile.TemporaryDirectory(prefix="build-verify-", dir=PROTO)
@@ -340,6 +343,7 @@ def full_stages(binary):
         argv, asan = make(Path(tmp).name, SANITIZER_FLAGS)
         yield "sanitizer-build", "build", argv, asan
         yield "sanitizer-cli", "unittest", py + [cli, str(asan)], None
+        yield "sanitizer-engines", "unittest", py + ["tests/g2/test_engines.py", str(asan)], None
     yield "rust", "cargo", ["cargo", "test", "--locked", "--manifest-path",
                             "review/prototype-rust/Cargo.toml"], None
     yield "comparison", "unittest", py + ["tests/prototype/test_comparison.py"], None

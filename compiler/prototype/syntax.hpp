@@ -8,6 +8,8 @@
 
 namespace salus {
 
+inline constexpr int call_limit = 256; // Includes the entry frame in all execution engines.
+
 struct Position {
     int line = 1;
     int column = 1;

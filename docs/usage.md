@@ -23,7 +23,7 @@ python3 tools/verify.py
 | 정적 거부와 런타임 오류 | `2147483648`을 `i32`에 대입하면 `check`와 `run`이 모두 `E_TYPE`을 낸다. 0 나눗셈과 덧셈 오버플로는 `check`를 통과한 뒤 `run`에서 멈춘다. 출력과 진단을 한 스트림으로도 받아 패닉 직전의 순서를 확인한다. |
 | 단위·좌표계·환자 식별자 | 원본의 오류 위치와 `E_UNIT`, `E_SPACE`, `E_PHI`를 확인한다. 임시 복사본에 문서의 수정을 적용하면 각각 `250 mg/s`, `0 mm`, `accepted`가 출력된다. |
 
-전체 회귀 검증에는 ASan·UBSan을 지원하는 컴파일러와 `PATH`에 있는 Cargo·rustc가 필요하다. Cargo는 첫 빌드에서 잠금 파일에 지정된 의존성을 내려받을 수 있다. `--full`은 기본 검수가 모두 통과하면 CLI·문서·M1·M2·G2 시험, 새니타이저 빌드에서의 CLI 시험, Rust 비교판, 자동 파일럿 리허설, 검증 스크립트 자체 시험을 차례로 실행한다. 회귀 단계가 실패하면 해당 단계에서 멈춘다.
+전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러, LLVM IR을 빌드할 `clang++`, `PATH`에 있는 Cargo·rustc가 필요하다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있다. `--full`은 기본 검수에 이어 CLI·문서·M1·M2·G2 시험, 새니타이저를 적용한 Salus 컴파일러의 CLI·두 엔진 시험, Rust 비교판, 자동 파일럿 리허설, 검증 스크립트 자체 시험을 실행한다.
 
 ```sh
 python3 tools/verify.py --full
@@ -54,6 +54,33 @@ accepted
 ```
 
 첫 줄은 250 mg과 750 mg을 더해 그램으로 환산한 값이다. 둘째 줄은 RAS 점을 LPS 좌표계로 변환해 같은 위치의 두 점 사이에서 잰 거리다. 마지막 줄은 보호된 식별자를 담지 않은 로그 메시지다. [예제 소스](../examples/prototype.sal)
+
+## 같은 소스를 MIR과 네이티브로 실행하기
+
+함수 계약 예제는 `7 - 3`의 사전·사후조건을 검사하고 `4`를 출력한다. 아래 두 실행은 공통 타입 검사와 MIR 변환을 거친다. 첫 명령은 MIR 명령을 해석하고, 두 번째는 LLVM으로 현재 컴퓨터에서 실행할 파일을 만든다. 네이티브 빌드에는 opaque pointer를 지원하는 Clang(LLVM 16 이상 권장)이 필요하다. 다른 위치의 컴파일러는 `SALUS_CLANGXX`에 실행 파일 경로를 지정한다. [예제 소스](../examples/contracts.sal)
+
+```sh
+make -C compiler/prototype
+salus=compiler/prototype/build/salus
+workdir=$(mktemp -d)
+"$salus" run --engine mir examples/contracts.sal
+"$salus" build -o "$workdir/contracts" examples/contracts.sal
+"$workdir/contracts"
+```
+
+`run --engine mir`와 `build`는 동기 함수, `i32`, 단위 없는 `f64`, `bool`, 문자열 값, 호출·분기·계약을 지원한다. 이 단계에서 배열·구조체·태스크·수량·문자열 보간이 필요한 예제는 기본 `salus run`으로 실행한다. 공통 검사에 통과한 소스가 MIR 구현 범위를 벗어나면 해당 위치에 `E_MIR`가 표시된다. [진단 목록](../spec/diagnostics.md)
+
+실행이 통과한 지점과 원래 소스의 행·열을 보려면 `--trace-mir`를 사용한다. `--trace-result`는 성공한 `main`의 반환값을 표준 오류에 기록한다. 네이티브는 빌드할 때 두 옵션을 선택한다. `emit-llvm`으로 같은 MIR에서 생성한 LLVM IR을 볼 수도 있다.
+
+```sh
+"$salus" run --engine mir --trace-mir --trace-result examples/contracts.sal
+"$salus" build --trace-mir --trace-result -o "$workdir/contracts-traced" examples/contracts.sal
+"$workdir/contracts-traced"
+"$salus" emit-llvm examples/contracts.sal > "$workdir/contracts.ll"
+python3 -IB review/g2-coverage/measure.py
+```
+
+마지막 명령은 사전 등록된 직렬 사례를 두 엔진에서 실행한다. JSON의 `runs`에는 각 엔진의 효과·반환값 또는 패닉·실행 순서가, `unmeasured`에는 아직 두 엔진에서 실행할 수 없는 사례가 나온다. 종료 코드 0은 이번 사례의 일치, 1은 불일치, 2는 도구나 입력 오류다. [측정 범위와 판독법](prereg/g2-coverage.md#mir과-네이티브에서-실측한-직렬-사례)
 
 ## 첫 파일에서 단위 오류 고치기
 

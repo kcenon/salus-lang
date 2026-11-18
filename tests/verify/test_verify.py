@@ -254,7 +254,8 @@ class VerificationCLI(unittest.TestCase):
                  "    def test_one(self): self.assertTrue(True)\n"
                  "unittest.main(argv=[sys.argv[0]])\n")
         for name in ("tests/prototype/test_cli.py", "tests/doc/test_doccheck.py", "tests/m1/test_unit_oracle.py",
-                     "tests/m2/test_equivalence.py", "tests/g2/test_coverage.py", "tests/g2/test_prototype.py"):
+                     "tests/m2/test_equivalence.py", "tests/g2/test_coverage.py", "tests/g2/test_prototype.py",
+                     "tests/g2/test_engines.py"):
             path = self.project / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(suite, encoding="utf-8")
@@ -269,7 +270,12 @@ class VerificationCLI(unittest.TestCase):
         commands.mkdir()
         for tool in ("make", "ln"):
             (commands / tool).symlink_to(shutil.which(tool))
-        result = self.report("--full", code=2, env=dict(os.environ, PATH=str(commands)))
+        env = dict(os.environ, PATH=str(commands), SALUS_CLANGXX=str(commands / "clang++"))
+        missing = self.report("--full", code=2, env=env)["stages"][-1]
+        self.assertEqual((missing["id"], missing["status"]), ("g2-engines", "error"))
+        self.assertIn("clang++", missing["detail"])
+        (commands / "clang++").symlink_to(shutil.which("true"))
+        result = self.report("--full", code=2, env=env)
         stages = result["stages"]
         self.assertEqual((stages[-1]["id"], stages[-1]["status"]), ("rust", "error"))
         self.assertIn("cargo", stages[-1]["detail"])

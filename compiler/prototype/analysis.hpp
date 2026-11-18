@@ -1,0 +1,107 @@
+#pragma once
+
+#include "syntax.hpp"
+#include "units.hpp"
+
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <optional>
+#include <unordered_map>
+
+namespace salus::detail {
+
+enum class Frame { Lps, Ras };
+
+// Int32 is a plain signed 32-bit integer; it never carries a unit and never
+// converts implicitly to or from f64.
+// Channel is an opaque, shareable handle of a bounded Channel<i32>. TaskScope
+// is the type of a task::scope binder; no type spelling names it.
+// Atomic is an opaque, Copy handle of a shared sequentially consistent i32
+// cell (AtomicI32); copies and clones share the same cell.
+enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId, Array, Struct,
+                  Channel, TaskScope, Atomic };
+
+struct StructInfo;
+
+struct Type {
+    Kind kind = Kind::Void;
+    Unit unit;                  // Number only; empty means dimensionless.
+    // Number only. True for a quantity: written with a unit (f64[1] and 0.25[1]
+    // included) or derived from one. False for a bare, untagged f64, whose
+    // magnitude has no scale and to which `as` may attach any unit verbatim.
+    bool quantity = false;
+    Frame frame = Frame::Lps;   // Point frame, or Affine source frame.
+    Frame target = Frame::Lps;  // Affine destination frame.
+    std::shared_ptr<const Type> element; // Array only: shared immutable element type.
+    std::int32_t length = 0;             // Array only: logical length.
+    int rank = 0;                        // Includes array layers inferred across separate let bindings.
+    const StructInfo* structure = nullptr;
+};
+
+struct StructInfo {
+    const Structure* decl = nullptr;
+    std::vector<Type> fields; // Declaration order, independent of initialization order.
+    std::unordered_map<std::string, std::size_t> field_indices;
+    std::vector<const Function*> destructors; // Own and reachable field destructors.
+    bool protected_fields = false;
+    enum class State { New, Resolving, Ready } state = State::New;
+    int depth = 0;
+};
+
+using StructTable = std::map<std::string, StructInfo>;
+
+// SleepUntil (time::sleep_until(i32) => void) is always the operand of an
+// Await; ClockNow (time::now() => i32) is a synchronous clock read.
+enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNew, AffineFlip,
+                     ChannelBounded, SleepUntil, ClockNow, AtomicNew };
+
+// ChannelSend / ChannelRecv are always the operand of an Await. Spawn's single
+// argument is a user Call whose ExprInfo holds the async callee. AtomicLoad /
+// AtomicStore are synchronous sequentially consistent operations.
+enum class Method { None, Clone, Distance, Len, ChannelSend, ChannelRecv, Spawn, AtomicLoad, AtomicStore };
+
+struct ExprInfo {
+    Type type;
+    bool i32_context = false;
+    bool had_array_context = false;
+    double number = 1.0;              // Literal value, or scale factor of a numeric cast.
+    Builtin builtin = Builtin::None;  // Resolved builtin of a Call.
+    const Function* callee = nullptr; // Resolved user function of a Call.
+    Method method = Method::None;     // Resolved method of a Method expression.
+    std::size_t field_index = 0;      // Field projection.
+    std::vector<std::size_t> field_indices; // Initializers in source order.
+    std::optional<std::int32_t> i32_literal; // Includes the sign of an immediate negative literal.
+};
+
+struct Signature {
+    std::vector<Type> params;
+    Type result;
+};
+
+struct Analysis {
+    StructTable structures;
+    std::map<std::string, const Function*> functions;
+    std::unordered_map<const Function*, Signature> signatures;
+    std::unordered_map<const Expr*, ExprInfo> exprs;
+    const Function* main = nullptr;
+};
+
+// Functions start a fresh scope. A branch sees its parent until the branch ends.
+template<class T>
+struct Bindings {
+    const Bindings* parent = nullptr;
+    std::unordered_map<std::string, T> locals;
+
+    const T* find(const std::string& name) const {
+        for (auto scope = this; scope; scope = scope->parent) {
+            const auto it = scope->locals.find(name);
+            if (it != scope->locals.end()) return &it->second;
+        }
+        return nullptr;
+    }
+};
+
+Analysis analyze(const Program& program);
+
+} // namespace salus::detail

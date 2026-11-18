@@ -2,13 +2,16 @@
 //
 //   salus check FILE   parse and verify FILE; silent on success
 //   salus check --stdin NAME   verify standard input, using NAME in diagnostics
-//   salus run [--schedule ORDER] [--trace-tasks] [--trace-result] FILE
+//   salus run [--engine ast|mir] [options] FILE
+//   salus emit-llvm [--trace-mir] [--trace-result] FILE
+//   salus build -o OUTPUT [--trace-mir] [--trace-result] FILE
 //
 // Exit status:
 //   0  success (including -h / --help)
 //   1  a language diagnostic or runtime error was reported
 //   2  usage error or the source file could not be read
 
+#include "mir.hpp"
 #include "syntax.hpp"
 
 #include <exception>
@@ -29,17 +32,23 @@ constexpr int exit_usage = 2;
 constexpr std::string_view usage_text =
     "usage: salus check FILE\n"
     "       salus check --stdin NAME\n"
-    "       salus run [--schedule ORDER] [--trace-tasks] [--trace-result] FILE\n"
+    "       salus run [--engine ast|mir] [--schedule ORDER] [--trace-tasks|--trace-mir] [--trace-result] FILE\n"
+    "       salus emit-llvm [--trace-mir] [--trace-result] FILE\n"
+    "       salus build -o OUTPUT [--trace-mir] [--trace-result] FILE\n"
     "       salus -h | --help\n"
     "\n"
     "  check  parse and verify FILE without running it\n"
     "         --stdin NAME reads the source from standard input and labels diagnostics with NAME\n"
     "  run    verify FILE, then execute its main function\n"
+    "         ast (default) supports the whole prototype; mir runs the serial scalar subset\n"
     "         --schedule receiver-first (default), sender-first, deadline-first, store-first or load-first\n"
     "         deadline-first keeps the parent running at spawn and expires deadlines on ties\n"
     "         store-first queues children in order, load-first queues the newest child first\n"
     "         --trace-tasks writes scheduler events to standard error\n"
-    "         --trace-result writes the successful return value of main to standard error\n";
+    "         --trace-result writes the successful return value of main to standard error\n"
+    "  emit-llvm  write LLVM IR lowered from checked scalar MIR to standard output\n"
+    "  build  compile the same MIR to a host executable using clang++ (SALUS_CLANGXX overrides it)\n"
+    "         --trace-mir records executed MIR coverage points and their source locations\n";
 
 int usage_error(std::string_view problem) {
     std::cerr << "salus: " << problem << '\n' << usage_text;
@@ -80,16 +89,43 @@ void report(const std::string& path, const salus::Diagnostic& diagnostic) {
               << ": [" << diagnostic.code << "] " << message << '\n';
 }
 
-// `execute` performs the whole-program check before running anything, so
-// `run` does not call `check` separately.
-int compile_and_maybe_run(const std::string& path, const std::string& source, bool run,
-                          salus::RunOptions options = {}) {
+enum class Action { Check, RunAst, RunMir, EmitLlvm, Build };
+
+struct Command {
+    Action action = Action::Check;
+    salus::RunOptions options;
+    bool hits = false;
+    std::string output;
+};
+
+int compile(const std::string& path, const std::string& source, const Command& command, const char* driver) {
     try {
         const salus::Program program = salus::parse(source);
-        if (run) {
-            salus::execute(program, std::cout, std::cerr, options);
-        } else {
+        const auto& options = command.options;
+        switch (command.action) {
+        case Action::Check:
             salus::check(program);
+            break;
+        case Action::RunAst:
+            salus::execute(program, std::cout, std::cerr, options);
+            break;
+        case Action::RunMir:
+            salus::mir::run(salus::mir::lower(program), std::cout, std::cerr,
+                            command.hits ? &std::cerr : nullptr, options.result_trace);
+            break;
+        case Action::EmitLlvm:
+            salus::mir::emit_llvm(salus::mir::lower(program), path, std::cout, command.hits, options.result_trace != nullptr);
+            break;
+        case Action::Build: {
+            const auto module = salus::mir::lower(program);
+            try {
+                salus::mir::build_native(module, path, command.output, driver, command.hits, options.result_trace != nullptr);
+            } catch (const std::exception& e) {
+                std::cerr << "salus: " << e.what() << '\n';
+                return exit_usage;
+            }
+            break;
+        }
         }
         std::cout.flush();
         return exit_ok;
@@ -122,20 +158,31 @@ int main(int argc, char** argv) {
             std::cerr << "salus: cannot read standard input\n";
             return exit_usage;
         }
-        return compile_and_maybe_run(argv[3], *source, false);
+        return compile(argv[3], *source, {}, argv[0]);
     }
     if (argc < 3) return usage_error("expected a command and a source file");
     const std::string_view command = argv[1];
-    salus::RunOptions options;
-    if (command == "run") {
-        bool schedule_set = false;
+    Command settings;
+    auto& options = settings.options;
+    if (command == "run" || command == "emit-llvm" || command == "build") {
+        settings.action = command == "run" ? Action::RunAst : command == "build" ? Action::Build : Action::EmitLlvm;
+        bool schedule_set = false, engine_set = false;
         for (int i = 2; i < argc - 1; ++i) {
             const std::string_view arg = argv[i];
-            if (arg == "--trace-tasks" && !options.task_trace) {
+            if (arg == "--engine" && command == "run" && !engine_set && i + 1 < argc - 1) {
+                const std::string_view engine = argv[++i];
+                if (engine != "ast" && engine != "mir") return usage_error("expected --engine ast or --engine mir");
+                settings.action = engine == "mir" ? Action::RunMir : Action::RunAst;
+                engine_set = true;
+            } else if (arg == "-o" && command == "build" && settings.output.empty() && i + 1 < argc - 1) {
+                settings.output = argv[++i];
+            } else if (arg == "--trace-mir" && !settings.hits) {
+                settings.hits = true;
+            } else if (arg == "--trace-tasks" && command == "run" && !options.task_trace) {
                 options.task_trace = &std::cerr;
             } else if (arg == "--trace-result" && !options.result_trace) {
                 options.result_trace = &std::cerr;
-            } else if (arg == "--schedule" && !schedule_set && i + 1 < argc - 1) {
+            } else if (arg == "--schedule" && command == "run" && !schedule_set && i + 1 < argc - 1) {
                 const std::string_view order = argv[++i];
                 if (order != "receiver-first" && order != "sender-first" && order != "deadline-first" &&
                     order != "store-first" && order != "load-first")
@@ -144,9 +191,13 @@ int main(int argc, char** argv) {
                 options.newest_first = order == "load-first";
                 schedule_set = true;
             } else {
-                return usage_error("unknown, incomplete or repeated run option '" + std::string(arg) + "'");
+                return usage_error("unknown, incomplete or repeated option '" + std::string(arg) + "'");
             }
         }
+        if (settings.action == Action::RunMir && (options.task_trace || schedule_set))
+            return usage_error("scalar MIR supports serial execution only");
+        if (settings.action == Action::RunAst && settings.hits) return usage_error("--trace-mir requires a MIR backend");
+        if (settings.action == Action::Build && settings.output.empty()) return usage_error("build requires -o OUTPUT");
     } else if (command == "check") {
         if (argc != 3) return usage_error("expected check FILE or check --stdin NAME");
     } else {
@@ -160,5 +211,5 @@ int main(int argc, char** argv) {
         return exit_usage;
     }
 
-    return compile_and_maybe_run(path, *source, command == "run", options);
+    return compile(path, *source, settings, argv[0]);
 }

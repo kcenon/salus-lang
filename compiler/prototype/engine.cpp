@@ -14,7 +14,9 @@
 // Diagnostics never contain source lines, string literal contents or values of
 // protected data; they only mention types, units, frames and identifiers.
 
+#include "analysis.hpp"
 #include "i32.hpp"
+#include "scalar_io.hpp"
 #include "ownership.hpp"
 #include "scheduler.hpp"
 #include "syntax.hpp"
@@ -26,16 +28,13 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
-#include <iomanip>
 #include <iostream>
 #include <iterator>
 #include <limits>
-#include <locale>
 #include <map>
 #include <memory>
 #include <optional>
 #include <ostream>
-#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -44,6 +43,8 @@
 
 namespace salus {
 namespace {
+
+using namespace detail;
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -142,49 +143,8 @@ bool split_generic(const std::string& spelling, std::string& base,
 // Types
 // ---------------------------------------------------------------------------
 
-enum class Frame { Lps, Ras };
-
 constexpr int max_array_rank = 256;
-
-// Int32 is a plain signed 32-bit integer; it never carries a unit and never
-// converts implicitly to or from f64.
-// Channel is an opaque, shareable handle of a bounded Channel<i32>. TaskScope
-// is the type of a task::scope binder; no type spelling names it.
-// Atomic is an opaque, Copy handle of a shared sequentially consistent i32
-// cell (AtomicI32); copies and clones share the same cell.
-enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId, Array, Struct,
-                  Channel, TaskScope, Atomic };
-
 constexpr const char* atomic_name = "AtomicI32";
-
-struct StructInfo;
-
-struct Type {
-    Kind kind = Kind::Void;
-    Unit unit;                  // Number only; empty means dimensionless.
-    // Number only. True for a quantity: written with a unit (f64[1] and 0.25[1]
-    // included) or derived from one. False for a bare, untagged f64, whose
-    // magnitude has no scale and to which `as` may attach any unit verbatim.
-    bool quantity = false;
-    Frame frame = Frame::Lps;   // Point frame, or Affine source frame.
-    Frame target = Frame::Lps;  // Affine destination frame.
-    std::shared_ptr<const Type> element; // Array only: shared immutable element type.
-    std::int32_t length = 0;             // Array only: logical length.
-    int rank = 0;                        // Includes array layers inferred across separate let bindings.
-    const StructInfo* structure = nullptr;
-};
-
-struct StructInfo {
-    const Structure* decl = nullptr;
-    std::vector<Type> fields; // Declaration order, independent of initialization order.
-    std::unordered_map<std::string, std::size_t> field_indices;
-    std::vector<const Function*> destructors; // Own and reachable field destructors.
-    bool protected_fields = false;
-    enum class State { New, Resolving, Ready } state = State::New;
-    int depth = 0;
-};
-
-using StructTable = std::map<std::string, StructInfo>;
 
 Type struct_type(const StructInfo& structure) {
     Type t;
@@ -476,61 +436,9 @@ std::optional<double> parse_number(std::string_view spelling) {
     return value;
 }
 
-// Formats a magnitude: exact integers without a fraction, otherwise the
-// shortest general-form representation that round-trips. Locale independent.
-std::string format_number(double value) {
-    if (value == 0.0) {
-        return "0"; // Also normalises negative zero (e.g. from flip_xy).
-    }
-    if (std::fabs(value) < 1e15 && std::trunc(value) == value) {
-        std::ostringstream os;
-        os.imbue(std::locale::classic());
-        os << std::fixed << std::setprecision(0) << value;
-        return os.str();
-    }
-    std::string candidate;
-    for (int precision = 1; precision <= 17; ++precision) {
-        std::ostringstream os;
-        os.imbue(std::locale::classic());
-        os << std::setprecision(precision) << value;
-        candidate = os.str();
-        std::istringstream in(candidate);
-        in.imbue(std::locale::classic());
-        double back = 0.0;
-        in >> back;
-        if (!in.fail() && back == value) {
-            break;
-        }
-    }
-    return candidate;
-}
-
 // ---------------------------------------------------------------------------
 // Analysis results shared between checker and interpreter
 // ---------------------------------------------------------------------------
-
-// SleepUntil (time::sleep_until(i32) => void) is always the operand of an
-// Await; ClockNow (time::now() => i32) is a synchronous clock read.
-enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNew, AffineFlip,
-                     ChannelBounded, SleepUntil, ClockNow, AtomicNew };
-
-// ChannelSend / ChannelRecv are always the operand of an Await. Spawn's single
-// argument is a user Call whose ExprInfo holds the async callee. AtomicLoad /
-// AtomicStore are synchronous sequentially consistent operations.
-enum class Method { None, Clone, Distance, Len, ChannelSend, ChannelRecv, Spawn, AtomicLoad, AtomicStore };
-
-struct ExprInfo {
-    Type type;
-    bool i32_context = false;
-    bool had_array_context = false;
-    double number = 1.0;              // Literal value, or scale factor of a numeric cast.
-    Builtin builtin = Builtin::None;  // Resolved builtin of a Call.
-    const Function* callee = nullptr; // Resolved user function of a Call.
-    Method method = Method::None;     // Resolved method of a Method expression.
-    std::size_t field_index = 0;      // Field projection.
-    std::vector<std::size_t> field_indices; // Initializers in source order.
-    std::optional<std::int32_t> i32_literal; // Includes the sign of an immediate negative literal.
-};
 
 // An untagged, digits-only numeric literal.
 bool is_bare_integer(const Expr& e) {
@@ -554,34 +462,6 @@ bool is_integer_literal_tree(const Expr& e) {
     }
     return is_bare_integer(e);
 }
-
-struct Signature {
-    std::vector<Type> params;
-    Type result;
-};
-
-struct Analysis {
-    StructTable structures;
-    std::map<std::string, const Function*> functions;
-    std::unordered_map<const Function*, Signature> signatures;
-    std::unordered_map<const Expr*, ExprInfo> exprs;
-    const Function* main = nullptr;
-};
-
-// Functions start a fresh scope. A branch sees its parent until the branch ends.
-template<class T>
-struct Bindings {
-    const Bindings* parent = nullptr;
-    std::unordered_map<std::string, T> locals;
-
-    const T* find(const std::string& name) const {
-        for (auto scope = this; scope; scope = scope->parent) {
-            const auto it = scope->locals.find(name);
-            if (it != scope->locals.end()) return &it->second;
-        }
-        return nullptr;
-    }
-};
 
 // ---------------------------------------------------------------------------
 // Checker
@@ -2144,37 +2024,6 @@ struct Owned {
 using coop::Halt;
 
 // One audit event per line: backslashes and every control byte are escaped.
-std::string audit_line(std::string_view label) {
-    static constexpr char hex[] = "0123456789abcdef";
-    std::string line = "audit:";
-    for (std::size_t i = 0; i < label.size(); ++i) {
-        const auto rest = label.substr(i);
-        if (rest.starts_with("\xc2\x85")) { // Unicode NEXT LINE.
-            line += "\\u0085";
-            ++i;
-            continue;
-        }
-        if (rest.starts_with("\xe2\x80\xa8") || rest.starts_with("\xe2\x80\xa9")) {
-            line += rest[2] == '\xa8' ? "\\u2028" : "\\u2029";
-            i += 2;
-            continue;
-        }
-        const char c = label[i];
-        const auto byte = static_cast<unsigned char>(c);
-        if (c == '\\') {
-            line += "\\\\";
-        } else if (byte < 0x20 || byte == 0x7f) {
-            line += "\\u00";
-            line += hex[byte >> 4];
-            line += hex[byte & 0xf];
-        } else {
-            line += c;
-        }
-    }
-    line += '\n';
-    return line;
-}
-
 std::string display(const Value& value, const Type& type) {
     switch (type.kind) {
     case Kind::Number: {
@@ -2223,7 +2072,6 @@ private:
     // The owned part of the value is held in returns_ while the exception travels.
     struct FunctionReturn { Value value; };
 
-    static constexpr int max_depth = 256;
     // Reaching the ordinary call limit must still leave room to run cleanup.
     static constexpr int cleanup_reserve = 32;
 
@@ -2383,7 +2231,7 @@ private:
 
     // The callee takes ownership of every owned argument.
     coop::Routine<Value> call(const Function& fn, std::vector<Value> args, Position pos) {
-        const Depth depth(depth_, fn, pos, cleanup_calls_ ? max_depth + cleanup_reserve : max_depth);
+        const Depth depth(depth_, fn, pos, cleanup_calls_ ? call_limit + cleanup_reserve : call_limit);
         const std::size_t frame = owned_.size();
         Env env;
         for (std::size_t i = 0; i < fn.params.size(); ++i) {
@@ -2396,7 +2244,7 @@ private:
     // Runs a destructor on a borrowed self.
     void destroy(const Function& destructor, const std::shared_ptr<Object>& self) {
         const ScopedCount cleanup_call(cleanup_calls_);
-        const Depth depth(depth_, destructor, destructor.pos, max_depth + cleanup_reserve);
+        const Depth depth(depth_, destructor, destructor.pos, call_limit + cleanup_reserve);
         const std::size_t frame = owned_.size();
         Env env;
         Value borrowed;
@@ -2941,15 +2789,19 @@ private:
 
 } // namespace
 
+detail::Analysis detail::analyze(const Program& program) {
+    return Checker(program).run();
+}
+
 void check(const Program& program) {
-    Checker(program).run();
+    detail::analyze(program);
 }
 
 // Performs the complete static check itself, so callers must not call check()
 // first; an invalid program is rejected before any output is produced.
 void execute(const Program& checked_program, std::ostream& out, std::ostream& audit,
              RunOptions options) {
-    const Analysis analysis = Checker(checked_program).run();
+    const auto analysis = detail::analyze(checked_program);
     coop::Scheduler scheduler(options.child_first, options.task_trace, options.newest_first);
     const Function& main = *analysis.main;
     const int result =

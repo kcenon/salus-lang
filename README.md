@@ -140,6 +140,8 @@ M2 참조 구현과의 결과 비교는 합성 ADT A01 관측 파일 두 개로 
 
 G2 계획의 관측 지점별 사례 수는 `python3 -B review/g2-coverage/audit.py plan review/g2-coverage/plan.json`으로 확인한다. 시제품은 함수 호출·분기, 정수·계약·배열 경계 오류, 자원 해제와 동시성 사례를 실행한다. 채널 수신과 원자적 읽기는 같은 소스에서 스케줄만 바꿔 비교할 수 있다. [채널 실행과 추적](docs/usage.md#채널의-수신-순서-확인하기) · [가상 시계와 타임아웃](docs/usage.md#가상-시계로-타임아웃-재현하기) · [원자 연산과 반환값](docs/usage.md#원자적-읽기의-반환값-확인하기) · [G2 실행 기록](docs/prereg/g2-coverage.md)
 
+동기 함수와 스칼라 타입은 같은 MIR을 인터프리터와 네이티브 실행 파일로 실행할 수 있다. 빌드 후 `python3 -IB review/g2-coverage/measure.py`를 실행하면 직렬 사례 8건의 관측과 미측정 사례가 나온다. [MIR 실행과 네이티브 빌드](docs/usage.md#같은-소스를-mir과-네이티브로-실행하기)
+
 ### 제품 툴체인 설계
 
 ```text
