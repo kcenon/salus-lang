@@ -4,7 +4,8 @@
     "mass": ["ug", "mg", "g", "kg"],
     "time": ["ms", "s", "min", "h"],
     "length": ["mm", "cm", "m"],
-    "volume": ["mL", "L"]
+    "volume": ["mL", "L"],
+    "temperature": ["K", "[degR]", "Cel", "[degF]"]
   },
   "extra": [
     {"id": "litre-cubic-metre", "value": "1", "from": "L", "to": "m.m.m", "outcome": "convert", "exact": "1/1000"},
@@ -28,6 +29,20 @@
     {"id": "left-to-right-mismatch", "value": "1", "from": "m/s.s", "to": "m/s/s", "outcome": "dimension"},
     {"id": "zero-has-dimension", "value": "0", "from": "mg/h", "to": "1", "outcome": "dimension"},
     {"id": "small-factor-limit", "value": "1", "from": "mg.mg.mg.mg.mg.mg", "to": "g.g.g.g.g.g", "outcome": "precision", "exact": "1/1000000000000000000"},
-    {"id": "large-factor-limit", "value": "1", "from": "g.g.g.g.g.g", "to": "mg.mg.mg.mg.mg.mg", "outcome": "precision", "exact": "1000000000000000000"}
+    {"id": "large-factor-limit", "value": "1", "from": "g.g.g.g.g.g", "to": "mg.mg.mg.mg.mg.mg", "outcome": "precision", "exact": "1000000000000000000"},
+    {"id": "fahrenheit-freezing", "value": "32", "from": "[degF]", "to": "Cel", "outcome": "convert", "exact": "0"},
+    {"id": "celsius-boiling", "value": "100", "from": "Cel", "to": "[degF]", "outcome": "convert", "exact": "212"},
+    {"id": "negative-coordinate", "value": "-40", "from": "Cel", "to": "[degF]", "outcome": "convert", "exact": "-40"},
+    {"id": "fahrenheit-absolute-zero", "value": "-459.67", "from": "[degF]", "to": "K", "outcome": "convert", "exact": "0"},
+    {"id": "fahrenheit-separate-rounding", "value": "13", "from": "[degF]", "to": "Cel", "outcome": "convert", "exact": "-95/9"},
+    {"id": "absolute-kelvin-to-celsius", "value": "273.15", "from": "K", "to": "Cel", "via": "from_absolute", "outcome": "convert", "exact": "0"},
+    {"id": "absolute-rankine-to-fahrenheit", "value": "491.67", "from": "[degR]", "to": "[degF]", "via": "from_absolute", "outcome": "convert", "exact": "32"},
+    {"id": "absolute-kelvin-to-fahrenheit", "value": "100", "from": "K", "to": "[degF]", "via": "from_absolute", "outcome": "convert", "exact": "-27967/100"},
+    {"id": "absolute-rankine-to-celsius", "value": "100", "from": "[degR]", "to": "Cel", "via": "from_absolute", "outcome": "convert", "exact": "-39167/180"},
+    {"id": "temperature-rate", "value": "1", "from": "K/h", "to": "[degR]/h", "outcome": "convert", "exact": "9/5"},
+    {"id": "scaled-temperature-origin", "value": "0", "from": "Cel", "to": "K/%", "outcome": "convert", "exact": "5463/2000"},
+    {"id": "absolute-scaled-ratio", "value": "-40", "from": "K.m/cm", "to": "Cel", "via": "from_absolute", "outcome": "convert", "exact": "-85463/20"},
+    {"id": "ratio-expression-needs-constructor", "value": "-40", "from": "K.m/cm", "to": "Cel", "outcome": "absolute-required"},
+    {"id": "temperature-offset-limit", "value": "0", "from": "Cel", "to": "K.s.s.s.s.s/ms/ms/ms/ms/ms", "outcome": "precision", "exact": "5463/20000000000000000"}
   ]
 }

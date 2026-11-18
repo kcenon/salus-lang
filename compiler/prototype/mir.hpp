@@ -83,6 +83,10 @@ struct Instruction {
     std::string text;      // String bytes, operator, output unit suffix, or Guard kind.
     std::int32_t integer = 0; // Integer and Boolean constants.
     double number = 0;     // f64 literal or Scale conversion factor.
+    // Scale only: additive offset of an affine (temperature point) conversion.
+    // Scale computes number * x, then adds offset, as two separately rounded
+    // binary64 operations; a factor of 1 or an offset of 0 is skipped.
+    double offset = 0;
     Index target = none;   // Call target, branch/jump destination, or field index.
     Index otherwise = none;
     // Format only, parallel to args: the canonical unit_text of a quantity

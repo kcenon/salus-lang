@@ -23,7 +23,7 @@ python3 tools/verify.py
 | 정적 거부와 런타임 오류 | `2147483648`을 `i32`에 대입하면 `check`와 `run`이 모두 `E_TYPE`을 낸다. 0 나눗셈과 덧셈 오버플로는 `check`를 통과한 뒤 `run`에서 멈춘다. 출력과 진단을 한 스트림으로도 받아 패닉 직전의 순서를 확인한다. |
 | 단위·좌표계·환자 식별자 | 원본의 오류 위치와 `E_UNIT`, `E_SPACE`, `E_PHI`를 확인한다. 임시 복사본에 문서의 수정을 적용하면 각각 `250 mg/s`, `0 mm`, `accepted`가 출력된다. |
 
-전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러와 `clang++`, `PATH`에 있는 Cargo·rustc가 필요하다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있다. `--full`은 기본 검수에 이어 CLI·문서·M1·M2·G2 시험, 새니타이저를 적용한 Salus 컴파일러의 CLI·두 엔진 시험, Rust 비교판, 자동 파일럿 리허설, 검증 스크립트 자체 시험을 실행한다. M1에서는 247건의 단위 환산과 거부 진단을 MIR과 네이티브 양쪽에서 오라클과 대조한다. M2의 `m2-live`와 `m2-salus` 단계는 로컬 Rust와 Salus의 세 실행기에 단일 입원 및 재전송·거부 시나리오를 보내고 실제 ACK와 저장 결과를 대조한다. `m2-network`는 로컬 TCP 연결과 시험용 HTTP 서버로 저장 지연, 연결 중단, 응답 유실과 재전송을 재현한다. `m2-restart`는 수신기를 강제로 종료하고 같은 SQLite 저널로 재시작해 ACK·Patient·감사를 확인한다. G2에서는 16건을 일반 빌드와 네이티브 새니타이저 빌드로 각각 실행하고, 별도 수명 시험에서 정상 반환·패닉 뒤의 할당 수도 검사한다. [A01 단독 재현과 관측 파일 저장](prereg/m2-a01-equivalence.md#rust와-salus의-실행-비교) · [HAPI FHIR 서버에서 확인하기](prereg/m2-a01-equivalence.md#tcp와-fhir-r4로-재현하기) · [재시작 검증 명령](prereg/m2-a01-equivalence.md#수신기-재시작과-재전송)
+전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러와 `clang++`, `PATH`에 있는 Cargo·rustc가 필요하다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있다. `--full`은 기본 검수에 이어 CLI·문서·M1·M2·G2 시험, 새니타이저를 적용한 Salus 컴파일러의 CLI·두 엔진 시험, Rust 비교판, 자동 파일럿 리허설, 검증 스크립트 자체 시험을 실행한다. M1에서는 397건의 단위 환산과 거부 진단을 MIR과 네이티브 양쪽에서 오라클과 대조한다. M2의 `m2-live`와 `m2-salus` 단계는 로컬 Rust와 Salus의 세 실행기에 단일 입원 및 재전송·거부 시나리오를 보내고 실제 ACK와 저장 결과를 대조한다. `m2-network`는 로컬 TCP 연결과 시험용 HTTP 서버로 저장 지연, 연결 중단, 응답 유실과 재전송을 재현한다. `m2-restart`는 수신기를 강제로 종료하고 같은 SQLite 저널로 재시작해 ACK·Patient·감사를 확인한다. G2에서는 16건을 일반 빌드와 네이티브 새니타이저 빌드로 각각 실행하고, 별도 수명 시험에서 정상 반환·패닉 뒤의 할당 수도 검사한다. [A01 단독 재현과 관측 파일 저장](prereg/m2-a01-equivalence.md#rust와-salus의-실행-비교) · [HAPI FHIR 서버에서 확인하기](prereg/m2-a01-equivalence.md#tcp와-fhir-r4로-재현하기) · [재시작 검증 명령](prereg/m2-a01-equivalence.md#수신기-재시작과-재전송)
 
 ```sh
 python3 tools/verify.py --full
@@ -144,6 +144,16 @@ workdir=$(mktemp -d)
 두 실행 모두 `1 g`, `0 mm`, `accepted`를 한 줄씩 출력한다. `Point3::<Ras>::new(x, y, z)`는 각 축을 `f64[mm]`로 받는다. cm 값은 `1[cm] as f64[mm]`처럼 환산한다. 생성자에 cm를 그대로 전달하면 `E_UNIT`, 서로 다른 좌표계의 점에 `.distance()`를 호출하면 `E_SPACE`와 해당 소스 위치가 표시된다. 점을 배열이나 구조체에 담거나 함수와 태스크에 전달해도 좌표계가 보존된다.
 
 세 실행기는 각 축의 차이를 `f64`로 계산하고, 그 세 값의 유클리드 거리를 가장 가까운 `f64[mm]`로 반올림한다. 정확히 중간이면 유효숫자의 마지막 비트가 짝수인 쪽을 택한다. 축의 차이나 반올림한 거리가 유한한 `f64` 범위를 넘으면 `distance` 위치에 `E_RUNTIME`이 표시된다. [거리 검증 기록](prereg/g2-coverage.md#2026-11-19-좌표-변환과-거리-반올림)
+
+## 절대 온도와 온도 차이 계산하기
+
+섭씨값은 `20[Cel]`, 화씨값은 `68[[degF]]`로 쓴다. 화씨의 안쪽 대괄호는 UCUM 기호의 일부다. 섭씨값 두 개를 빼면 차이의 단위는 `K`이고, 화씨값 두 개를 빼면 `[degR]`이다. 단위가 다른 두 값을 빼려면 먼저 같은 척도로 환산한다.
+
+```sh
+compiler/prototype/build/salus run examples/temperature.sal
+```
+
+예제는 20 °C에 5 K를 더한 뒤 `25 Cel`, `77 [degF]`, `5 K`, `0 Cel`을 출력한다. 절대 온도 두 개를 더하거나 `5[K] as f64[Cel]`을 쓰면 `E_UNIT`이 발생한다. 켈빈값이 절대 온도라는 사실을 알고 있을 때는 `Cel::from_absolute(value)` 또는 `DegF::from_absolute(value)`를 쓴다. 켈빈값을 받는 이 함수에서 절대 온도와 온도 차이의 구분은 호출자가 맡는다. [실행할 예제](../examples/temperature.sal) · [환산과 반올림 검증](prereg/m1-unit-oracle.md#온도-환산과-반올림)
 
 ## 단위 환산과 네이티브 메모리 검사 재현하기
 

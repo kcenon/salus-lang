@@ -1049,15 +1049,42 @@ private:
         store(ins.dst, Type::F64, result);
     }
 
-    // Unit conversion: multiplies by the constant factor, no arithmetic hit.
+    // Unit conversion: multiplies by the constant factor, then adds the affine
+    // offset, no arithmetic hit. A factor of exactly 1 or an offset of exactly 0
+    // is skipped, so a scale-only conversion keeps its single fmul and signed
+    // zeros survive. The fmul and fadd carry no fast-math flags (in particular
+    // no `contract`), and when both are present the rounded product makes a
+    // volatile round trip through the destination slot (an entry-block alloca)
+    // before the fadd. Even a driver forcing -ffp-contract=fast therefore
+    // cannot fuse them into an FMA, matching the AST interpreter and the VM.
     void scale(const Instruction& ins) {
         const Index src = arg(ins, 0);
         if (slot_type(src) != Type::F64) {
             invalid("Scale operand must be f64");
         }
-        const std::string value = load(src);
-        const std::string result = temp();
-        line(result + " = fmul double " + value + ", " + double_bits(ins.number));
+        if (ins.dst == none || slot_type(ins.dst) != Type::F64) {
+            invalid("Scale destination must be f64");
+        }
+        if (!std::isfinite(ins.number) || !std::isfinite(ins.offset)) {
+            invalid("Scale conversion constants must be finite");
+        }
+        std::string result = load(src);
+        if (ins.number != 1.0) {
+            const std::string product = temp();
+            line(product + " = fmul double " + result + ", " + double_bits(ins.number));
+            result = product;
+        }
+        if (ins.offset != 0.0) {
+            if (ins.number != 1.0) {
+                const std::string rounded = temp();
+                line("store volatile double " + result + ", ptr " + slot_name(ins.dst));
+                line(rounded + " = load volatile double, ptr " + slot_name(ins.dst));
+                result = rounded;
+            }
+            const std::string sum = temp();
+            line(sum + " = fadd double " + result + ", " + double_bits(ins.offset));
+            result = sum;
+        }
         require_finite(result, ins.pos, "numeric overflow: the unit conversion result is not a finite f64");
         store(ins.dst, Type::F64, result);
     }

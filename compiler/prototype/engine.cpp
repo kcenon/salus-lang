@@ -829,13 +829,18 @@ private:
                    type_text(want) + "`";
         }
         try {
-            conversion_factor(have.unit, want.unit, pos);
+            static_cast<void>(unit_conversion(have.unit, want.unit, pos));
         } catch (const Diagnostic& d) {
             return d.message;
         }
         return "both measure the same dimension at a different scale and Salus never converts "
                "implicitly; convert explicitly with `as " +
                type_text(want) + "`";
+    }
+
+    // Number with an affine (point) unit: Cel or [degF].
+    static bool is_point_quantity(const Type& t) {
+        return t.kind == Kind::Number && is_affine_unit(t.unit);
     }
 
     void require_assignable(const Type& expected, const Type& actual, Position pos,
@@ -1289,6 +1294,9 @@ private:
             info.type = simple_type(Kind::Atomic);
             return record(e, std::move(info));
         }
+        if (path == "Cel::from_absolute" || path == "DegF::from_absolute") {
+            return check_from_absolute(e, path, scope);
+        }
         if (path == "Phi::new") {
             check_protect_constructor(e, path, scope);
             info.builtin = Builtin::PhiNew;
@@ -1355,7 +1363,8 @@ private:
                          "`; available builtins include io::println, io::read_line, text::field, text::field_count, "
                          "text::byte_len, text::contains_only, log::info, Phi::new, "
                          "Point3::<Frame>::new, Affine::<From,To>::flip_xy, channel::bounded, "
-                         "AtomicI32::new, time::now and time::sleep_until");
+                         "AtomicI32::new, time::now, time::sleep_until, Cel::from_absolute and "
+                         "DegF::from_absolute");
             }
             fail(e.pos, "E_NAME",
                  "unknown function `" + path + "`; define it with `fn " + path +
@@ -1412,6 +1421,42 @@ private:
             require_assignable(params[i], t, e.args[i].pos,
                                "argument " + std::to_string(i + 1) + " of `" + path + "`");
         }
+        return record(e, std::move(info));
+    }
+
+    // `Cel::from_absolute(t)` => f64[Cel] and `DegF::from_absolute(t)` =>
+    // f64[[degF]]: the only way to turn a ratio (absolute) temperature such as
+    // f64[K] or f64[[degR]] into a point. The single argument must be an
+    // unprotected ratio quantity of the temperature dimension; a bare f64, a
+    // point, another dimension or any other type is rejected. The argument is
+    // evaluated once and converted with the exact scale and offset.
+    Type check_from_absolute(const Expr& e, const std::string& path, const Scope& scope) {
+        require_arity(e, path, 1, e.args.size());
+        const Expr& arg = e.args[0];
+        const Type t = check_expr(arg, scope);
+        require_value(t, arg.pos, "`" + path + "`");
+        ExprInfo info;
+        info.builtin = Builtin::FromAbsolute;
+        info.type = number_type(parse_unit(path == "Cel::from_absolute" ? "Cel" : "[degF]", e.pos), true);
+        if (t.kind == Kind::Never) return record(e, std::move(info));
+        if (is_protected(t)) {
+            fail(arg.pos, "E_PHI",
+                 "`" + path + "` expects an unprotected ratio temperature but receives protected " +
+                     type_text(t) + "; patient data must stay opaque");
+        }
+        if (t.kind != Kind::Number) {
+            fail(arg.pos, "E_TYPE",
+                 "`" + path + "` expects a ratio temperature quantity such as f64[K] but receives " +
+                     type_text(t));
+        }
+        if (!t.quantity) {
+            fail(arg.pos, "E_UNIT",
+                 "`" + path + "` expects a ratio temperature quantity but receives a bare f64 without a unit; "
+                 "write the value with its unit, e.g. 310.15[K]");
+        }
+        const UnitConversion conversion = unit_conversion(t.unit, info.type.unit, arg.pos, true);
+        info.number = conversion.scale;
+        info.offset = conversion.offset;
         return record(e, std::move(info));
     }
 
@@ -1725,6 +1770,16 @@ private:
             fail(e.pos, "E_TYPE",
                  "unary `" + op + "` requires an f64 or i32 operand but got " + type_text(t));
         }
+        // A point on an affine scale has no additive inverse: -(10[Cel]) as a
+        // computed value is not -10 °C of anything. Only a negative absolute
+        // literal such as -40[Cel] is written with a minus; `+` is the identity.
+        if (negate && is_point_quantity(t) && operand.kind != Expr::Kind::Number) {
+            fail(e.pos, "E_UNIT",
+                 "unary `-` cannot negate a computed " + type_text(t) +
+                     " temperature point; write a negative point as a literal (e.g. -40[Cel]), "
+                     "or subtract points to get a " + type_text(number_type(difference_unit(t.unit), true)) +
+                     " difference and negate that");
+        }
         return record(e, t);
     }
 
@@ -1815,6 +1870,10 @@ private:
                                              : ""));
         }
 
+        if ((op == "+" || op == "-") && (is_point_quantity(left) || is_point_quantity(right))) {
+            return record(e, check_point_arithmetic(e, op, left, right));
+        }
+
         // The result is a quantity if either operand is, even when the units
         // cancel completely (mg/mg is f64[1], not a bare f64).
         const bool quantity = left.quantity || right.quantity;
@@ -1831,6 +1890,61 @@ private:
         }
         return record(e, number_type(combine_units(left.unit, right.unit, op == "/", e.pos),
                                      quantity));
+    }
+
+    // Arithmetic involving a temperature point (affine unit: Cel or [degF]).
+    // Both operands are numbers and at least one is a point. Allowed are only
+    //   P - P => native interval of P (Cel => K, [degF] => [degR])
+    //   P + D, D + P, P - D => P, where D is exactly P's native interval.
+    // Other point sums and differences are rejected. Values are
+    // combined with the ordinary f64 `+`/`-`, since both sides are on P's scale.
+    static Type check_point_arithmetic(const Expr& e, const std::string& op, const Type& left,
+                                       const Type& right) {
+        const Type& point = is_point_quantity(left) ? left : right;
+        const Type interval = number_type(difference_unit(point.unit), true);
+        const std::string pair = type_text(left) + " and " + type_text(right);
+        const bool left_point = is_point_quantity(left);
+        const bool right_point = is_point_quantity(right);
+        if (left_point && right_point) {
+            if (!(left.unit == right.unit)) {
+                fail(e.pos, "E_UNIT",
+                     "cannot " + std::string(op == "+" ? "add " : "subtract ") + pair +
+                         ": the temperature points are on different scales and Salus never converts "
+                         "implicitly; convert one explicitly with `as " + type_text(left) + "`");
+            }
+            if (op == "+") {
+                fail(e.pos, "E_UNIT",
+                     "cannot add two " + type_text(left) +
+                         " temperature points; subtract them to get a " + type_text(interval) +
+                         " difference, or add a " + type_text(interval) + " difference to one point");
+            }
+            return interval; // P - P
+        }
+        if (right_point && op == "-") {
+            fail(e.pos, "E_UNIT",
+                 "cannot subtract temperature point " + type_text(right) + " from " + type_text(left) +
+                     "; only `point - point` and `point - " + type_text(interval) + "` are defined");
+        }
+        const Type& other = left_point ? right : left;
+        if (!(other.unit == interval.unit) || !other.quantity) {
+            std::string advice;
+            if (!other.quantity) {
+                advice = "a bare f64 carries no unit; write the difference with its unit, e.g. 1.0[" +
+                         unit_text(interval.unit) + "]";
+            } else {
+                try {
+                    static_cast<void>(unit_conversion(other.unit, interval.unit, e.pos));
+                    advice = "a " + type_text(point) + " point only moves by its native " + type_text(interval) +
+                             " difference; convert the difference explicitly with `as " + type_text(interval) +
+                             "`";
+                } catch (const Diagnostic& d) {
+                    advice = d.message;
+                }
+            }
+            fail(e.pos, "E_UNIT",
+                 std::string("cannot ") + (op == "+" ? "add " : "subtract ") + pair + "; " + advice);
+        }
+        return point; // P + D, D + P, P - D
     }
 
     // -- Arrays ---------------------------------------------------------------
@@ -2010,8 +2124,14 @@ private:
             // A bare f64 has no scale, so `as` attaches the target unit verbatim.
             // A quantity (f64[1] included) is converted exactly; the unit library
             // reports a dimension mismatch or an unrepresentable scale factor.
+            // A temperature point (Cel, [degF]) converts to another scale with
+            // an exact scale and offset. A ratio quantity never becomes a point
+            // through `as`, even when the dimensions agree: that needs the
+            // explicit Cel::from_absolute / DegF::from_absolute constructor.
             if (source.quantity && !(source.unit == target.unit)) {
-                info.number = conversion_factor(source.unit, target.unit, e.pos);
+                const UnitConversion conversion = unit_conversion(source.unit, target.unit, e.pos);
+                info.number = conversion.scale;
+                info.offset = conversion.offset;
             }
             info.type.quantity = source.quantity || target.quantity;
             return record(e, std::move(info));
@@ -2561,7 +2681,9 @@ private:
                 co_return v;
             }
             if (meta.type.kind == Kind::Number) {
-                v.number = finite(v.number * meta.number, e.pos, "the unit conversion result");
+                // Separately rounded multiply, then affine offset (never fused).
+                v.number = finite(convert_unit_value(v.number, meta.number, meta.offset), e.pos,
+                                  "the unit conversion result");
             }
             co_return v;
         }
@@ -2744,6 +2866,12 @@ private:
             const Value alphabet = co_await eval(e.args[1], env);
             Value v;
             v.boolean = text_contains_only(value.text, alphabet.text);
+            co_return v;
+        }
+        case Builtin::FromAbsolute: {
+            Value v = co_await eval(e.args.front(), env); // Evaluated exactly once.
+            v.number = finite(convert_unit_value(v.number, meta.number, meta.offset), e.pos,
+                              "the unit conversion result");
             co_return v;
         }
         case Builtin::None:

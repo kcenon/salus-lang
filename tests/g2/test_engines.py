@@ -111,6 +111,20 @@ class DualEngines(unittest.TestCase):
         self.assertEqual(traces[1], traces[2])
         return traces[1]
 
+    def test_temperature_arithmetic_through_calls_arrays_and_constructors(self):
+        self.compare('''module temperatures;
+fn reading() -> f64[K] { io::println("reading"); 273.15[K] }
+fn main() {
+    let p = Cel::from_absolute(reading());
+    let values: [f64[[degF]]; 2] = [32[[degF]], 68[[degF]]];
+    let step: f64[[degR]] = values[1] - values[0];
+    let raised: f64[Cel] = p + (step as f64[K]);
+    io::println(raised); io::println(2[K] + raised); io::println(raised - 3[K]);
+    io::println(values[0] + step); io::println(step / 2[h]); io::println(step as f64[K]);
+    io::println((raised - p) / 2[h]); io::println(raised > -40[Cel]);
+    io::println((13[[degF]]) as f64[Cel]); io::println(DegF::from_absolute(491.67[[degR]]));
+}''', "reading\n20 Cel\n22 Cel\n17 Cel\n68 [degF]\n18 [degR]/h\n20 K\n10 K/h\ntrue\n-10.555555555555557 Cel\n32 [degF]\n", "unit")
+
     def test_utf8_input_preserves_line_terminators_and_exact_field_boundaries(self):
         self.src.write_text(r'''module input;
 fn middle(line: str) -> str { text::field(line, "||", 1) }

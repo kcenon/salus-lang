@@ -19,10 +19,11 @@ CORPUS = os.path.join(HERE, "corpus.json")
 DEFAULT_SALUS = os.path.join(HERE, "..", "..", "compiler", "prototype", "build", "salus")
 TIMEOUT = 5
 BUILD_TIMEOUT = 60
-OUTCOMES = ("convert", "dimension", "precision")
+OUTCOMES = ("convert", "dimension", "precision", "absolute-required")
+POINT_CONSTRUCTORS = {"Cel": "Cel::from_absolute", "[degF]": "DegF::from_absolute"}
 PRECISION_LIMIT = 2 ** 53
 VALUE_RE = re.compile(r"-?[0-9]+(\.[0-9]+)?\Z")
-UNIT_RE = re.compile(r"[A-Za-z0-9%./]+\Z")
+UNIT_RE = re.compile(r"(?:[A-Za-z0-9%./]|\[deg[FR]\])+\Z")
 NUMBER_RE = re.compile(r"-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?\Z")
 MODULE_NAME = "oracle_case.sal"
 SHOWN_PATH = "<case-file>"
@@ -74,7 +75,12 @@ def load_cases(path):
     cases = []
     for src in atoms:
         for dst in atoms:
-            outcome = "convert" if family_of[src] == family_of[dst] else "dimension"
+            if family_of[src] != family_of[dst]:
+                outcome = "dimension"
+            elif dst in POINT_CONSTRUCTORS and src not in POINT_CONSTRUCTORS:
+                outcome = "absolute-required"
+            else:
+                outcome = "convert"
             cases.append({"id": "atom:%s:%s" % (src, dst), "value": "1",
                           "from": src, "to": dst, "outcome": outcome, "exact": None})
 
@@ -86,7 +92,7 @@ def load_cases(path):
         for key in required:
             if not isinstance(row.get(key), str) or not row[key]:
                 raise Infra("%s missing or invalid field %r" % (where, key))
-        unknown = set(row) - set(required) - {"exact"}
+        unknown = set(row) - set(required) - {"exact", "via"}
         if unknown:
             raise Infra("%s has unknown fields %s" % (where, sorted(unknown)), row["id"])
         cid, outcome = row["id"], row["outcome"]
@@ -98,9 +104,12 @@ def load_cases(path):
             if not UNIT_RE.match(row[key]):
                 raise Infra("%s has malformed unit %r" % (where, row[key]), cid)
         exact = None
-        if outcome == "dimension":
+        via = row.get("via", "as")
+        if via not in ("as", "from_absolute") or (via == "from_absolute" and row["to"] not in POINT_CONSTRUCTORS):
+            raise Infra("%s has invalid conversion form %r" % (where, via), cid)
+        if outcome in ("dimension", "absolute-required"):
             if "exact" in row:
-                raise Infra("%s: dimension rows must not have 'exact'" % where, cid)
+                raise Infra("%s: rejected casts must not have 'exact'" % where, cid)
         else:
             if not isinstance(row.get("exact"), str):
                 raise Infra("%s: %s rows require string 'exact'" % (where, outcome), cid)
@@ -109,7 +118,7 @@ def load_cases(path):
             except (ValueError, ZeroDivisionError):
                 raise Infra("%s has malformed exact %r" % (where, row["exact"]), cid)
         cases.append({"id": cid, "value": row["value"], "from": row["from"],
-                      "to": row["to"], "outcome": outcome, "exact": exact})
+                      "to": row["to"], "outcome": outcome, "exact": exact, "via": via})
 
     seen = set()
     for case in cases:
@@ -122,51 +131,64 @@ def load_cases(path):
 
 
 def check_oracle(cases):
-    """Verify every declared outcome and exact value before any compiler runs.
-
-    The outcome is classified from the unit scale factor alone, i.e.
-    convert(1, from, to), never from the case's starting value."""
+    """Check mathematical coefficients, Salus cast policy and binary64 rounding."""
     sys.path.insert(0, HERE)
     try:
-        from oracle import convert, DimensionError
+        from oracle import coefficients, DimensionError, ORIGINS_K
     except Exception as exc:  # noqa: BLE001 - any import failure is infra
         raise Infra("cannot import oracle: %s: %s" % (type(exc).__name__, exc))
     for case in cases:
         cid, declared = case["id"], case["outcome"]
         try:
-            factor = convert(Fraction(1), case["from"], case["to"])
+            scale, offset = coefficients(case["from"], case["to"])
         except DimensionError as exc:
             if declared == "dimension" and type(exc) is DimensionError:
                 continue
             raise Infra("oracle raised %s for %s case" % (type(exc).__name__, declared), cid)
         except Exception as exc:  # noqa: BLE001
             raise Infra("oracle raised %s: %s" % (type(exc).__name__, exc), cid)
-        if declared == "dimension":
-            raise Infra("oracle converted a dimension case (factor %s)" % factor, cid)
-        if type(factor) is not Fraction:
-            raise Infra("oracle returned %s, not Fraction" % type(factor).__name__, cid)
-        if factor <= 0:
-            raise Infra("oracle scale factor %s is not positive" % factor, cid)
-        needs_precision = max(factor.numerator, factor.denominator) > PRECISION_LIMIT
-        if needs_precision != (declared == "precision"):
-            raise Infra("declared outcome %s contradicts scale factor %s (%s)"
-                        % (declared, factor, "precision" if needs_precision else "convert"), cid)
-        result = Fraction(case["value"]) * factor
+        if not all(type(c) is Fraction for c in (scale, offset)) or scale <= 0:
+            raise Infra("oracle returned invalid conversion coefficients", cid)
+        needs_absolute = case["to"] in ORIGINS_K and case["from"] not in ORIGINS_K
+        explicit = case.get("via") == "from_absolute"
+        if explicit and not needs_absolute:
+            raise Infra("from_absolute requires a ratio temperature and a point target", cid)
+        if needs_absolute and not explicit:
+            expected = "absolute-required"
+        elif any(max(abs(c.numerator), c.denominator) > PRECISION_LIMIT for c in (scale, offset)):
+            expected = "precision"
+        else:
+            expected = "convert"
+        if expected != declared:
+            raise Infra("declared outcome %s contradicts %s" % (declared, expected), cid)
+        if expected == "absolute-required":
+            continue
+        result = Fraction(case["value"]) * scale + offset
         if case["exact"] is not None and result != case["exact"]:
             raise Infra("oracle result %s contradicts stored exact %s" % (result, case["exact"]), cid)
         case["exact"] = result
         if declared == "convert":
             try:
-                case["float"] = float(result)
+                # Round the literal, the constants, and each operation separately.
+                magnitude = float(case["value"])
+                if scale != 1:
+                    magnitude = magnitude * float(scale)
+                if offset:
+                    magnitude = magnitude + float(offset)
+                if not math.isfinite(magnitude):
+                    raise OverflowError
+                case["float"] = magnitude
             except OverflowError:
                 raise Infra("exact value %s is not a finite binary64" % result, cid)
 
 
 def source_for(case):
-    return ("module oracle_case;\n"
-            "fn main() {\n"
-            "    io::println((%s[%s]) as f64[%s]);\n"
-            "}\n" % (case["value"], case["from"], case["to"]))
+    argument = "%s[%s]" % (case["value"], case["from"])
+    if case.get("via") == "from_absolute":
+        expression = "%s(%s)" % (POINT_CONSTRUCTORS[case["to"]], argument)
+    else:
+        expression = "(%s) as f64[%s]" % (argument, case["to"])
+    return "module oracle_case;\nfn main() {\n    io::println(%s);\n}\n" % expression
 
 
 def invoke(argv, phase, path, cid):

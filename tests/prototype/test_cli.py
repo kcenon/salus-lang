@@ -82,6 +82,21 @@ class PrototypeCLI(unittest.TestCase):
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.assertEqual((merged.returncode, merged.stdout), (run.returncode, ordered + diagnostic))
 
+    def test_temperature_points_reject_invalid_arithmetic_and_casts_before_output(self):
+        for expression in ("p + p", "p * 1", "1 * p", "1 / p", "p / p", "d - p", "-p",
+                           "p + 1[[degR]]", "p - 1[[degF]]", "p == d", "p == 32[[degF]]",
+                           "1[Cel/1]", "1[1.Cel]", "1[Cel/Cel]", "1[/[degF]]", "1[[degF]/h]",
+                           "Cel::from_absolute(p)", "DegF::from_absolute(3.0)", "Cel::from_absolute(1[mg])"):
+            with self.subTest(expression=expression):
+                self.reject(program('let p = 3[Cel]; let d = 2[K]; io::println("early");\n' + expression + ";"), "E_UNIT", 4)
+        for point, constructor in (("Cel", "Cel"), ("[degF]", "DegF")):
+            msg = self.reject(program(f"let d = 7[Cel] - 2[Cel]; d as f64[{point}];"), "E_UNIT", 3)
+            self.assertIn(constructor + "::from_absolute", msg)
+        self.reject(program('Cel::from_absolute(Phi::new("PRIVATE-SENTINEL"));'), "E_PHI")
+        for bad in ("[ degF]", "[degF ]", "[deg F]"):
+            with self.subTest(bad=bad):
+                self.reject(program(f"io::println(3[{bad}]);"), "E_SYNTAX")
+
     def test_text_operations_keep_protected_types_and_input_out_of_predicates(self):
         for action, code in (
             ('text::field(Phi::new("PRIVATE-SENTINEL"), "|", 0);', "E_PHI"),

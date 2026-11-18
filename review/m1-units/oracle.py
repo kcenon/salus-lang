@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Independent reference oracle for a closed, scale-only UCUM subset.
+"""Independent exact reference for the prototype's UCUM subset.
 
-Facts used (UCUM v2.2): base units gram (g), second (s), meter (m);
+Facts used (UCUM v2.2): base units gram (g), second (s), meter (m), kelvin (K);
 prefixes k=1000, d=1/10, c=1/100, m=1/1000, u=1/1000000;
 min = 60 s, h = 60 min, L = 1 dm^3, mL = 1/1000 L, % = 1/100, '1' = unity.
 
-A unit is represented as (scale, dims) where scale is an exact Fraction
-relative to the base units and dims = (mass, time, length) exponents.
+Degrees Celsius and Fahrenheit have different zero points; one degree
+Rankine is 5/9 K. The mathematical conversion works in either direction.
 
 Usage: python3 oracle.py VALUE FROM TO
 
@@ -33,17 +33,20 @@ CENTI = Fraction(1, 100)
 MILLI = Fraction(1, 1000)
 MICRO = Fraction(1, 1000000)
 
-# Dimension vectors: (mass, time, length).
-NONE = (0, 0, 0)
-MASS = (1, 0, 0)
-TIME = (0, 1, 0)
-LENGTH = (0, 0, 1)
-VOLUME = (0, 0, 3)
+# Dimension vectors: (mass, time, length, temperature).
+NONE = (0, 0, 0, 0)
+MASS = (1, 0, 0, 0)
+TIME = (0, 1, 0, 0)
+LENGTH = (0, 0, 1, 0)
+VOLUME = (0, 0, 3, 0)
+TEMPERATURE = (0, 0, 0, 1)
 
 SECOND = Fraction(1)
 MINUTE = 60 * SECOND
 HOUR = 60 * MINUTE
 LITRE = DECI ** 3  # one cubic decimetre, (1/10 m)^3, in m^3
+RANKINE = Fraction(5, 9)
+ORIGINS_K = {"Cel": Fraction("273.15"), "[degF]": Fraction("459.67") * RANKINE}
 
 ATOMS = {
     "1": (Fraction(1), NONE),
@@ -61,6 +64,10 @@ ATOMS = {
     "m": (Fraction(1), LENGTH),
     "L": (LITRE, VOLUME),
     "mL": (MILLI * LITRE, VOLUME),
+    "K": (Fraction(1), TEMPERATURE),
+    "[degR]": (RANKINE, TEMPERATURE),
+    "Cel": (Fraction(1), TEMPERATURE),
+    "[degF]": (RANKINE, TEMPERATURE),
 }
 
 # Tokens: an operator, or a maximal run of characters that are not
@@ -87,6 +94,8 @@ def parse_unit(text):
         if expect_atom:
             if tok not in ATOMS:
                 raise ValueError("unknown atom or misplaced operator: %r" % tok)
+            if tok in ORIGINS_K and len(tokens) != 1:
+                raise ValueError("a point unit must stand alone")
             a_scale, a_dims = ATOMS[tok]
             if op == ".":
                 scale *= a_scale
@@ -104,15 +113,22 @@ def parse_unit(text):
     return scale, dims
 
 
-def convert(value, source, target):
-    """Convert exact `value` from unit `source` to unit `target`."""
-    if isinstance(value, bool) or not isinstance(value, (Fraction, int)):
-        raise ValueError("value must be a Fraction")
+def coefficients(source, target):
+    """Return exact c, d such that y = c*x + d in the target coordinates."""
     src_scale, src_dims = parse_unit(source)
     dst_scale, dst_dims = parse_unit(target)
     if src_dims != dst_dims:
         raise DimensionError("incompatible dimensions")
-    return Fraction(value) * src_scale / dst_scale
+    displacement = ORIGINS_K.get(source.strip(" \t"), 0) - ORIGINS_K.get(target.strip(" \t"), 0)
+    return src_scale / dst_scale, displacement / dst_scale
+
+
+def convert(value, source, target):
+    """Convert exact `value` from unit `source` to unit `target`."""
+    if isinstance(value, bool) or not isinstance(value, (Fraction, int)):
+        raise ValueError("value must be a Fraction")
+    scale, offset = coefficients(source, target)
+    return value * scale + offset
 
 
 _RATIO = re.compile(r"[+-]?[0-9]+/[0-9]+")

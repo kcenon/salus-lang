@@ -61,6 +61,10 @@
 //                 other struct literals (so 'if flag { ... }' is a block)
 //   path       := ident { '::' ( ident | '<' frame [ ',' frame ] [ ',' ] '>' ) }
 //   unit       := '[' unit-token { unit-token } ']'
+//   unit-token := ident | number | operator | '[' ident ']'
+//                 (the last is a UCUM bracketed atom such as [degF], as in
+//                  f64[[degF]] or 3[[degR]/h]; no whitespace or comments may
+//                  appear inside it.  The checker validates the unit text.)
 //
 // A standalone ';' in a block is an empty statement and is simply skipped.
 //
@@ -1034,6 +1038,44 @@ private:
                 if (previous_was_word && cur_.spaced) text += ' ';
                 text += cur_.text;
                 previous_was_word = true;
+            } else if (is_punct("[")) {
+                // A bracketed UCUM atom such as [degF] inside the unit brackets:
+                // exactly '[' name ']' with no whitespace or comment anywhere
+                // inside, so `[ degF]` or `[deg F]` is never read as [degF].
+                if (previous_was_word && cur_.spaced) text += ' ';
+                advance();  // inner '['
+                if (cur_.kind == Tok::End) {
+                    syntax_error(open, "unterminated unit; close it with ']'");
+                }
+                if (cur_.kind != Tok::Ident) {
+                    syntax_error(cur_.pos, "expected a bracketed UCUM unit name such as "
+                                           "[degF] or [degR] after '['");
+                }
+                if (cur_.spaced) {
+                    syntax_error(cur_.pos, "whitespace is not allowed inside a bracketed "
+                                           "unit name; write it exactly, e.g. [degF]");
+                }
+                const std::string full_name = cur_.text;
+                const std::string name = full_name.substr(0, 24);  // for messages
+                advance();  // name
+                if (cur_.kind == Tok::End) {
+                    syntax_error(open, "unterminated unit; close it with ']'");
+                }
+                if (!is_punct("]")) {
+                    syntax_error(cur_.pos, "expected ']' directly after '[" + name +
+                                               "'; a bracketed unit name is a single "
+                                               "word such as [degF] or [degR]");
+                }
+                if (cur_.spaced) {
+                    syntax_error(cur_.pos, "whitespace is not allowed inside the bracketed "
+                                           "unit name '[" + name + "]'; write it exactly, "
+                                           "e.g. [degF]");
+                }
+                text += '[';
+                text += full_name;
+                text += ']';
+                previous_was_word = true;
+                // The shared advance below consumes the inner ']'.
             } else if (cur_.kind == Tok::Punct &&
                        (cur_.text == "/" || cur_.text == "*" || cur_.text == "^" ||
                         cur_.text == "-" || cur_.text == "(" || cur_.text == ")" ||

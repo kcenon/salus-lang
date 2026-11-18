@@ -418,8 +418,8 @@ private:
             op = e.kind == K::Unary ? Op::Unary : Op::Binary;
         } else if (e.kind == K::Cast) {
             if (fn_.slots.at(args.front()) == type) {
-                if (type != Type::F64 || meta.number == 1.0) return args.front();
-                op = Op::Scale;
+                if (type != Type::F64 || (meta.number == 1.0 && meta.offset == 0.0)) return args.front();
+                op = Op::Scale; // Separately rounded multiply, then affine offset.
             } else {
                 op = Op::ToFloat; // Exact i32 -> f64, including attaching a unit.
             }
@@ -454,6 +454,15 @@ private:
             case B::TextFieldCount: op = Op::TextFieldCount; break;
             case B::TextByteLen: op = Op::TextByteLen; break;
             case B::TextContainsOnly: op = Op::TextContainsOnly; break;
+            case B::FromAbsolute:
+                // The checked ratio quantity has already been evaluated once;
+                // the exact conversion is the same Scale a cast uses.
+                if (fn_.slots.at(args.front()) != Type::F64 || type != Type::F64) {
+                    throw std::logic_error("checked from_absolute operand must be f64");
+                }
+                if (meta.number == 1.0 && meta.offset == 0.0) return args.front();
+                op = Op::Scale;
+                break;
             case B::None: op = Op::Call; break;
             default: unsupported(e.pos, "this built-in function");
             }
@@ -464,7 +473,10 @@ private:
         if (op == Op::Call) i.target = ids_.at(meta.callee);
         if (op == Op::Field || op == Op::TakeField) i.target = meta.field_index;
         if (op == Op::Guard) i.text = "assert";
-        if (op == Op::Scale) i.number = meta.number;
+        if (op == Op::Scale) {
+            i.number = meta.number;
+            i.offset = meta.offset;
+        }
         if (op == Op::Integer) i.integer = analysis_.exprs.at(&e.args.front()).type.length;
         if (op == Op::Print) i.text = display_unit(e.args.front());
         if (op == Op::Format) {

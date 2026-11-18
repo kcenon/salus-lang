@@ -1,0 +1,11 @@
+module temperature;
+
+fn main() {
+    let room = 20[Cel];
+    let warmer = room + 5[K];
+    let change: f64[K] = warmer - room;
+    io::println(warmer);
+    io::println(warmer as f64[[degF]]);
+    io::println(change);
+    io::println(Cel::from_absolute(273.15[K]));
+}

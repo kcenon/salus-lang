@@ -2,6 +2,7 @@
 
 #include "i32.hpp"
 #include "scalar_io.hpp"
+#include "units.hpp"
 #include "spatial.hpp"
 #include "task_runtime.hpp"
 
@@ -626,7 +627,8 @@ void Machine::step() {
         store(frame, inst.dst, static_cast<double>(as<std::int32_t>(arg(frame, inst, 0))));
         break;
     case Op::Scale: {
-        const double r = as<double>(arg(frame, inst, 0)) * inst.number;
+        // Same separately rounded multiply-then-add as the AST interpreter.
+        const double r = convert_unit_value(as<double>(arg(frame, inst, 0)), inst.number, inst.offset);
         if (!std::isfinite(r)) {
             fail(inst.pos, "numeric overflow: the unit conversion result is not a finite f64");
         }

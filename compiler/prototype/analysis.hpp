@@ -60,7 +60,11 @@ enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNe
                      // Pure operations on unprotected text: text::field(str, str, i32) => str,
                      // text::field_count(str, str) => i32, text::byte_len(str) => i32 and
                      // text::contains_only(str, str) => bool.
-                     TextField, TextFieldCount, TextByteLen, TextContainsOnly };
+                     TextField, TextFieldCount, TextByteLen, TextContainsOnly,
+                     // Cel::from_absolute(T) / DegF::from_absolute(T): the only conversion of
+                     // an unprotected ratio temperature quantity (e.g. K, [degR]) into an affine
+                     // point; ExprInfo::number and ::offset hold the exact conversion.
+                     FromAbsolute };
 
 // ChannelSend / ChannelRecv are always the operand of an Await. Spawn's single
 // argument is a user Call whose ExprInfo holds the async callee. AtomicLoad /
@@ -71,7 +75,8 @@ struct ExprInfo {
     Type type;
     bool i32_context = false;
     bool had_array_context = false;
-    double number = 1.0;              // Literal value, or scale factor of a numeric cast.
+    double number = 1.0;              // Literal value, or scale factor of a numeric cast / FromAbsolute.
+    double offset = 0.0;              // Additive offset of a numeric cast / FromAbsolute (affine units).
     Builtin builtin = Builtin::None;  // Resolved builtin of a Call.
     const Function* callee = nullptr; // Resolved user function of a Call.
     Method method = Method::None;     // Resolved method of a Method expression.

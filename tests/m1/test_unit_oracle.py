@@ -41,6 +41,16 @@ class OracleCLI(unittest.TestCase):
             with self.subTest(case=case):
                 self.value(*case)
 
+    def test_absolute_temperature_definitions_and_ratio_rates(self):
+        for case in (("32", "[degF]", "Cel", "0"), ("0", "K", "[degF]", "-45967/100"),
+                     ("-40", "Cel", "[degF]", "-40"), ("0", " [degF] ", "K", "45967/180"),
+                     ("9", "[degR]/h", "K/h", "5"), ("0", "Cel", "K/%", "5463/2000")):
+            with self.subTest(case=case):
+                self.value(*case)
+        for unit in ("[deg F]", "Cel/1", "1.Cel", "/[degF]", "[degF]/[degF]", "Cel/h"):
+            with self.subTest(unit=unit):
+                self.assertEqual(invoke(TOOLS / "oracle.py", "0", unit, "K"), (2, {"error": "invalid_input"}))
+
     def test_numbers_remain_exact_beyond_binary64(self):
         self.value("9007199254740993", "mg", "g", "9007199254740993/1000")
         self.value("1", ".".join(["mg"] * 6), ".".join(["g"] * 6), "1/1000000000000000000")
@@ -107,16 +117,16 @@ class PrototypeComparison(unittest.TestCase):
         self.assertTrue(BINARY.is_file(), "Run make -C compiler/prototype first")
         code, report = self.rehearse()
         self.assertEqual((code, report["status"], report["failures"]), (0, "pass", []))
-        self.assertEqual((report["total"], report["passed"]), (247, 247))
-        self.assertEqual(report["counts"], {"convert": 63, "dimension": 182, "precision": 2})
+        self.assertEqual((report["total"], report["passed"]), (397, 397))
+        self.assertEqual(report["counts"], {"convert": 87, "dimension": 302, "precision": 3, "absolute-required": 5})
         self.assertNotIn("engine_passed", report)
 
     def test_full_corpus_against_mir_and_real_native_programs(self):
         code, report = self.rehearse(both=True)
         self.assertEqual((code, report["failures"]), (0, []))
-        self.assertEqual((report["total"], report["passed"]), (247, 247))
-        self.assertEqual(report["engine_passed"], {"mir": 247, "native": 247})
-        self.assertEqual(report["counts"], {"convert": 63, "dimension": 182, "precision": 2})
+        self.assertEqual((report["total"], report["passed"]), (397, 397))
+        self.assertEqual(report["engine_passed"], {"mir": 397, "native": 397})
+        self.assertEqual(report["counts"], {"convert": 87, "dimension": 302, "precision": 3, "absolute-required": 5})
 
     def compiler_override(self, body):
         wrapper = self.work / "test compiler"
@@ -187,6 +197,12 @@ class PrototypeComparison(unittest.TestCase):
         binary = self.stub((0, "", ""), (0, "1e-3 g\n", ""))
         code, report = self.rehearse("atom:mg:g", "./" + binary.name)
         self.assertEqual((code, report["total"], report["passed"]), (0, 1, 1))
+
+    def test_fused_fahrenheit_result_fails_the_oracle(self):
+        binary = self.stub((0, "", ""), (0, "-10.555555555555555 Cel\n", ""))
+        rc, report = self.rehearse("fahrenheit-separate-rounding", binary)
+        self.assertEqual((rc, report["passed"]), (1, 0))
+        self.assertEqual(report["failures"][0]["expected"]["float"], "-10.555555555555557")
 
     def test_wrong_value_unit_and_extra_output_fail(self):
         for output in ("0.0010000000000000002 g\n", "0.001 mg\n", "0.001\n",
