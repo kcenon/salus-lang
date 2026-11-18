@@ -96,6 +96,13 @@ private:
     const std::function<MoveFacts(const Expr&)>& facts_;
     std::vector<bool> borrowed_;
     std::vector<std::unordered_map<std::string, int>> scopes_;
+    // A timeout may skip its body or stop after any move of a captured value.
+    // Keep its possible outer moves even when a branch never completes.
+    struct TimedFlow {
+        int first_local;
+        State possible;
+    };
+    std::vector<TimedFlow> timeouts_;
     State state_;
     std::optional<State> returned_; // Union over all normal returns.
     bool in_contract_ = false;
@@ -191,13 +198,17 @@ private:
             expr(e.args[0], Mode::Move);
             break;
         case K::Scope:
-            // The task scope binder is only ever borrowed; it shadows outer names
-            // lexically, and the body follows the normal ownership rules.
-            scopes_.push_back({});
-            declare(e.text, true);
-            expr(e.args[0], Mode::Move);
-            scopes_.pop_back();
+            scope_body(e);
             break;
+        case K::Timeout: {
+            expr(e.args.front(), Mode::Move); // The deadline sees the enclosing bindings.
+            if (!state_.live) return;
+            timeouts_.push_back({static_cast<int>(borrowed_.size()), state_});
+            scope_body(e);
+            state_ = merge(std::move(timeouts_.back().possible), state_);
+            timeouts_.pop_back();
+            break;
+        }
         case K::Call:
             if (e.text == "assert") {
                 const int previous = std::exchange(borrowed_until_, static_cast<int>(borrowed_.size()));
@@ -225,6 +236,13 @@ private:
         state_ = std::move(before);
         if (e.args.size() > 2) expr(e.args[2], Mode::Move);
         state_ = merge(std::move(taken), state_);
+    }
+
+    void scope_body(const Expr& e) {
+        scopes_.push_back({});
+        declare(e.text, true); // The scope binder can only be borrowed.
+        expr(e.args.back(), Mode::Move);
+        scopes_.pop_back();
     }
 
     std::optional<Place> place_of(const Expr& e) const {
@@ -282,6 +300,9 @@ private:
                 fail(e.pos, "cannot move field '" + what + "' out of a value whose type has a destructor");
         use_place(p, e);
         state_.moved[p.var].insert(p.path);
+        for (TimedFlow& timeout : timeouts_) {
+            if (p.var < timeout.first_local) timeout.possible.moved[p.var].insert(p.path);
+        }
     }
 };
 

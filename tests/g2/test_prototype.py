@@ -145,6 +145,33 @@ class PrototypeObservations(unittest.TestCase):
                 self.assertEqual(order, sorted(order), events)
                 self.assertLess(finish_child, once(0, "finish"))
 
+    def test_registered_timeout_cancels_child_before_reporting(self):
+        case = next(c for c in json.loads(PLAN.read_bytes())["cases"] if c["id"] == "timeout-cancel")
+        self.assertEqual(case["points"], ["task.timer", "task.cancel"])
+        self.assertEqual(case["outcome"], {"return": "unit"})
+        self.source = ROOT / "examples/timeout.sal"
+        check = self.run_salus("check")
+        self.assertEqual((check.returncode, check.stdout, check.stderr), (0, "", ""))
+        opts = ("--schedule", case["schedule"])
+        run = self.run_salus("run", *opts)
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "timeout\n", "audit:drop-child\n"))
+        merged = self.run_salus("run", *opts, combine=True)
+        effects = [x if x.startswith("audit:") else "stdout:" + x for x in merged.stdout.splitlines()]
+        self.assertEqual((merged.returncode, effects), (0, case["effects"]))
+
+        traced = self.run_salus("run", *opts, "--trace-tasks", combine=True)
+        self.assertEqual(traced.returncode, 0, traced.stdout)
+        lines = traced.stdout.splitlines()
+        expected = ["task=0 timer op=deadline tick=3", "task=1 timer op=sleep tick=5", "clock tick=3",
+                    "task=0 cancel tick=3", "task=1 wake op=sleep reason=cancel", "audit:drop-child",
+                    "timeout", "task=0 timer op=sleep tick=5", "clock tick=5", "task=0 finish"]
+        for event in expected:
+            self.assertEqual(lines.count(event), 1, (event, lines))
+        indices = [lines.index(event) for event in expected]
+        self.assertEqual(indices, sorted(indices), lines)
+        self.assertFalse(any(line.startswith("task=1 ") for line in lines[lines.index("clock tick=5")+1:]))
+        self.assertNotIn("late", lines)
+
     def assert_registered_panics(self, probes):
         cases = {case["id"]: case for case in json.loads(PLAN.read_bytes())["cases"]}
         for case_id, code, site, line, column, symbol, diagnostic in probes:

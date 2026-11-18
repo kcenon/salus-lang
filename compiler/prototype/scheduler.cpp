@@ -7,22 +7,39 @@
 
 namespace salus::coop {
 
-enum class Op { Send, Receive, Join };
+enum class Op { Send, Receive, Join, Sleep };
 
 static const char* op_name(Op op) {
     switch (op) {
     case Op::Send: return "send";
     case Op::Receive: return "receive";
     case Op::Join: return "join";
+    case Op::Sleep: return "sleep";
     }
     return "?";
+}
+
+// True when `outer` is `inner` or one of its enclosing scopes.
+static bool contains(const Group* outer, const Group* inner) noexcept {
+    if (!outer) return false;
+    for (const Group* p = inner; p; p = p->parent.get())
+        if (p == outer) return true;
+    return false;
+}
+
+static bool chain_expired(const Group* g) noexcept {
+    for (const Group* p = g; p; p = p->parent.get())
+        if (p->expired) return true;
+    return false;
 }
 
 struct Scheduler::Task {
     enum class State { Ready, Running, Blocked };
     TaskId id = 0;
     Routine<int> root;               // owns the whole frame chain of the task
-    std::shared_ptr<Group> group;    // null for the root task
+    std::shared_ptr<Group> group;    // spawn group (null for the root task); keeps its chain alive
+    std::shared_ptr<Group> scope;    // innermost active scope (starts at the spawn group)
+    std::shared_ptr<Group> pending;  // undelivered local cancellation target
     std::coroutine_handle<> resume;  // next point to resume (root start, parked leaf or yield)
     State state = State::Ready;
     bool started = false;
@@ -30,15 +47,16 @@ struct Scheduler::Task {
     std::uint64_t block_seq = 0;
 };
 
-// Leaf awaiter living inside the frame of a send/receive/join routine.
+// Leaf awaiter living inside the frame of a send/receive/join/sleep routine.
 struct Waiter {
     Scheduler* s;
     Op op;
     Position pos;
     Channel* ch;
     Group* group;
-    std::int32_t value;
+    std::int32_t value; // payload, or the wake tick for Op::Sleep
     Scheduler::Task* task = nullptr;
+    Scheduler::TimerKey key{};
     bool parked = false;
     bool suspended = false;
 
@@ -56,8 +74,12 @@ struct Waiter {
         return group->joiners;
     }
     void unlink() {
-        auto& l = list();
-        l.erase(std::remove(l.begin(), l.end(), this), l.end());
+        if (op == Op::Sleep) {
+            s->timers_.erase(key);
+        } else {
+            auto& l = list();
+            l.erase(std::remove(l.begin(), l.end(), this), l.end());
+        }
         parked = false;
         if (task && task->blocked == this) task->blocked = nullptr;
     }
@@ -67,6 +89,7 @@ struct Waiter {
         bool ready;
         if (op == Op::Send) ready = ch->buffer.size() < static_cast<std::size_t>(ch->capacity);
         else if (op == Op::Receive) ready = !ch->buffer.empty();
+        else if (op == Op::Sleep) ready = value <= s->now_;
         else ready = group->live == 0;
         s->emit(task->id, std::string(ready ? "await-ready op=" : "await-suspend op=") + op_name(op));
         if (!ready) return false;
@@ -97,7 +120,13 @@ struct Waiter {
     }
 
     void await_suspend(std::coroutine_handle<> h) {
-        list().push_back(this);
+        if (op == Op::Sleep) {
+            key = Scheduler::TimerKey{value, Scheduler::TimerKind::Sleep, ++s->timer_seq_};
+            s->timers_.emplace(key, Scheduler::Timer{{}, this});
+            s->emit(task->id, "timer op=sleep tick=" + std::to_string(value));
+        } else {
+            list().push_back(this);
+        }
         parked = true;
         suspended = true;
         task->resume = h;
@@ -107,7 +136,7 @@ struct Waiter {
     }
 
     std::int32_t await_resume() {
-        if (s->aborting_) s->throw_abort();
+        s->enter(); // Check again even if a different operation already woke this task.
         if (op == Op::Join || (op == Op::Receive && suspended)) s->emit(task->id, op_name(op));
         return value;
     }
@@ -123,7 +152,7 @@ struct YieldAwaiter {
         s->ready_.push_back(task->id);
     }
     void await_resume() {
-        if (s->aborting_) s->throw_abort();
+        s->enter();
     }
 };
 
@@ -134,13 +163,18 @@ Channel::Channel(std::int32_t positive_capacity) : capacity(positive_capacity) {
 Scheduler::Scheduler(bool child_first, std::ostream* optional_trace)
     : child_first_(child_first), trace_(optional_trace) {}
 
-Scheduler::~Scheduler() { clear_tasks(); }
+Scheduler::~Scheduler() {
+    clear_tasks();
+    timers_.clear();
+}
 
+// Every suspension point: global abort outranks a pending local cancellation.
 Scheduler::Task* Scheduler::enter() {
     if (detail::sync_depth() > 0)
         throw std::logic_error("task operation inside synchronous routine");
     if (!current_) throw std::logic_error("task operation outside a running task");
     if (aborting_) throw_abort();
+    if (current_->pending) throw Cancelled{std::exchange(current_->pending, nullptr)};
     return current_;
 }
 
@@ -169,8 +203,9 @@ Scheduler::Task* Scheduler::add_task(Routine<int> root, std::shared_ptr<Group> g
     raw->root = std::move(root);
     raw->resume = raw->root.handle();
     raw->group = std::move(group);
+    raw->scope = raw->group;
     tasks_.emplace(raw->id, std::move(t));
-    if (raw->group) ++raw->group->live;
+    for (Group* g = raw->group.get(); g; g = g->parent.get()) ++g->live;
     return raw;
 }
 
@@ -207,18 +242,64 @@ Routine<int> Scheduler::receive(std::shared_ptr<Channel> channel, Position pos) 
     co_return v;
 }
 
-// Destroy a task's frames (parked waiters unlink themselves), then release its group slot.
+std::int32_t Scheduler::now() const { return now_; }
+
+Routine<int> Scheduler::sleep_until(std::int32_t tick, Position pos) {
+    if (tick < 0) throw Diagnostic{pos, "E_RUNTIME", "timer tick must be nonnegative"};
+    co_await Waiter(this, Op::Sleep, pos, nullptr, nullptr, tick);
+    co_return 0;
+}
+
+std::shared_ptr<Group> Scheduler::open_scope(std::optional<std::int32_t> deadline, Position pos) {
+    if (deadline && *deadline < 0)
+        throw Diagnostic{pos, "E_RUNTIME", "timer tick must be nonnegative"};
+    Task* t = enter();
+    auto g = std::make_shared<Group>();
+    g->parent = t->scope;
+    g->owner = t->id;
+    t->scope = g;
+    if (deadline) {
+        g->deadline = *deadline;
+        emit(t->id, "timer op=deadline tick=" + std::to_string(*deadline));
+        if (*deadline <= now_) { // already due: the body must not run
+            g->expired = true;
+            emit(t->id, "cancel tick=" + std::to_string(now_));
+        } else {
+            g->timer = ++timer_seq_;
+            timers_.emplace(TimerKey{*deadline, TimerKind::Deadline, g->timer}, Timer{g, nullptr});
+        }
+    }
+    return g;
+}
+
+void Scheduler::leave_scope(const std::shared_ptr<Group>& g) noexcept {
+    if (!g) return;
+    if (g->timer) {
+        timers_.erase(TimerKey{g->deadline, TimerKind::Deadline, g->timer});
+        g->timer = 0;
+    }
+    auto it = tasks_.find(g->owner);
+    if (it == tasks_.end()) return;
+    Task* t = it->second.get();
+    if (contains(g.get(), t->scope.get())) t->scope = g->parent;
+}
+
+// Destroy a task's frames (parked waiters unlink themselves), then release its group slots.
 void Scheduler::retire(TaskId id) {
     auto it = tasks_.find(id);
     if (it == tasks_.end()) return;
     std::unique_ptr<Task> t = std::move(it->second);
     tasks_.erase(it);
     t->root.reset();
+    t->scope.reset();
+    t->pending.reset();
     if (std::shared_ptr<Group> g = std::move(t->group)) {
-        if (--g->live == 0 && !aborting_) {
-            std::deque<Waiter*> joiners = std::move(g->joiners);
-            g->joiners.clear();
-            for (Waiter* w : joiners) wake(w);
+        for (Group* p = g.get(); p; p = p->parent.get()) {
+            if (--p->live == 0 && !aborting_) {
+                std::deque<Waiter*> joiners = std::move(p->joiners);
+                p->joiners.clear();
+                for (Waiter* w : joiners) wake(w);
+            }
         }
     }
 }
@@ -229,6 +310,10 @@ void Scheduler::finish(Task* t) {
     } catch (const Halt& halt) {
         first_error_ = std::make_exception_ptr(halt.diagnostic);
         clear_tasks();
+        return;
+    } catch (const Cancelled&) { // local cancellation ends only this task
+        emit(t->id, "finish reason=cancel");
+        retire(t->id);
         return;
     } catch (...) {
         begin_abort(std::current_exception());
@@ -296,6 +381,58 @@ void Scheduler::clear_tasks() {
     while (!tasks_.empty()) retire(std::prev(tasks_.end())->first);
 }
 
+// A sleep is live while registered; a deadline only while its scope is open, not yet expired,
+// not inside an expired scope (outer cancellation wins) and its owner task still exists.
+bool Scheduler::timer_live(const Timer& e) const {
+    if (e.waiter) return true;
+    std::shared_ptr<Group> g = e.group.lock();
+    return g && g->timer && !chain_expired(g.get()) && tasks_.contains(g->owner);
+}
+
+// Queues are empty: jump to the earliest live timer and fire everything due, in key order.
+bool Scheduler::advance_clock() {
+    while (!timers_.empty() && !timer_live(timers_.begin()->second)) timers_.erase(timers_.begin());
+    if (timers_.empty()) return false;
+    const std::int32_t tick = timers_.begin()->first.tick;
+    if (tick > now_) {
+        now_ = tick;
+        if (trace_) *trace_ << ("clock tick=" + std::to_string(now_) + "\n");
+    }
+    while (!timers_.empty() && timers_.begin()->first.tick <= now_) {
+        auto it = timers_.begin();
+        Timer e = it->second;
+        timers_.erase(it);
+        if (!timer_live(e)) continue;
+        if (e.waiter) wake(e.waiter);
+        else expire(e.group.lock());
+    }
+    return true;
+}
+
+// Deadline of `g` fired: cancel every task whose active scope lies inside `g`.
+void Scheduler::expire(const std::shared_ptr<Group>& g) {
+    g->expired = true;
+    g->timer = 0;
+    emit(g->owner, "cancel tick=" + std::to_string(now_));
+    for (auto it = tasks_.begin(); it != tasks_.end();) {
+        Task* t = (it++)->second.get();
+        if (!contains(g.get(), t->scope.get())) continue;
+        if (!t->started) {
+            retire(t->id);
+            continue;
+        }
+        if (!t->pending || !contains(t->pending.get(), g.get())) t->pending = g; // outer wins
+        if (t->state == Task::State::Blocked && t->blocked) {
+            Waiter* w = t->blocked;
+            w->unlink();
+            t->state = Task::State::Ready;
+            ready_.push_back(t->id);
+            emit(t->id, std::string("wake op=") + op_name(w->op) + " reason=cancel");
+        }
+        // Ready tasks receive the pending cancellation as soon as their await resumes.
+    }
+}
+
 void Scheduler::run(Routine<int> main, Position main_pos) {
     if (running_) throw std::logic_error("scheduler is already running");
     if (!main) throw std::logic_error("run requires a routine");
@@ -304,12 +441,16 @@ void Scheduler::run(Routine<int> main, Position main_pos) {
     first_error_ = nullptr;
     next_id_ = 0;
     seq_ = 0;
+    now_ = 0;
+    timer_seq_ = 0;
+    timers_.clear();
     main_pos_ = main_pos;
     ready_.push_back(add_task(std::move(main), nullptr)->id);
 
     while (!tasks_.empty()) {
         if (ready_.empty()) {
             if (aborting_) break; // nothing can block while aborting; defensive
+            if (advance_clock()) continue;
             deadlock();
             continue;
         }
@@ -333,6 +474,7 @@ void Scheduler::run(Routine<int> main, Position main_pos) {
         }
     }
     clear_tasks();
+    timers_.clear();
     running_ = false;
     if (first_error_) std::rethrow_exception(first_error_);
 }

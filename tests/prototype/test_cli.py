@@ -82,6 +82,181 @@ class PrototypeCLI(unittest.TestCase):
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.assertEqual((merged.returncode, merged.stdout), (run.returncode, ordered + diagnostic))
 
+    def test_virtual_clock_starts_at_zero_and_never_moves_backwards(self):
+        self.valid('''module clock;
+fn stamp() -> i32 { time::now() }
+async fn main() {
+    io::println(stamp());
+    time::sleep_until(2147483647).await;
+    time::sleep_until(2).await;
+    let expired = task::timeout_at(2147483647, async |s| { io::println("late"); }).await;
+    io::println(expired);
+    io::println(stamp());
+}''', "0\nfalse\n2147483647\n")
+
+    def test_completed_scope_disarms_its_deadline_and_expired_scope_skips_the_body(self):
+        self.write('''module disarm;
+fn once(x: i32) -> i32 { trace::audit("deadline"); x }
+async fn main() {
+    let s: i32 = 7;
+    let ok = task::timeout_at(once(s), async |s| { time::sleep_until(2).await; }).await;
+    io::println(ok);
+    let expired = task::timeout_at(once(1), async |s| { io::println("late"); }).await;
+    io::println(expired);
+    time::sleep_until(9).await;
+}''')
+        run = invoke("run", "--schedule", "deadline-first", "--trace-tasks", self.source)
+        self.assertEqual((run.returncode, run.stdout), (0, "true\nfalse\n"), run.stderr)
+        lines = run.stderr.splitlines()
+        self.assertEqual(lines.count("audit:deadline"), 2)
+        self.assertEqual([s for s in lines if s.startswith("clock ")], ["clock tick=2", "clock tick=9"])
+
+    def test_outer_timeout_waits_for_nested_descendants_and_spares_peer(self):
+        self.write(GUARDS + '''
+async fn leaf() { let g = make("leaf"); time::sleep_until(7).await; io::println("late leaf"); }
+async fn tree() {
+    let g = make("tree");
+    let inner = task::timeout_at(5, async |s| {
+        task::scope(async |branch| { branch.spawn(leaf()); time::sleep_until(8).await; }).await;
+    }).await;
+    io::println(inner);
+}
+async fn peer() { time::sleep_until(4).await; io::println("peer"); }
+async fn main() {
+    task::scope(async |all| {
+        all.spawn(peer());
+        let done = task::timeout_at(3, async |s| { s.spawn(tree()); }).await;
+        io::println(done);
+        time::sleep_until(7).await;
+    }).await;
+}''')
+        for order in ("receiver-first", "sender-first", "deadline-first"):
+            run = subprocess.run([str(BINARY), "run", "--schedule", order, "--trace-tasks", str(self.source)],
+                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=5)
+            self.assertEqual(run.returncode, 0, run.stdout)
+            lines = run.stdout.splitlines()
+            effects = [s for s in lines if not s.startswith(("clock ", "task="))]
+            self.assertCountEqual(effects[:2], ["audit:tree", "audit:leaf"])
+            self.assertEqual(effects[2:], ["false", "peer"])
+            self.assertEqual([s for s in lines if s.startswith("clock ")],
+                             ["clock tick=3", "clock tick=4", "clock tick=7"])
+
+    def test_inner_timeout_spares_a_task_spawned_into_the_outer_scope(self):
+        self.effects(GUARDS + '''
+async fn outer_work() { time::sleep_until(4).await; io::println("peer"); }
+async fn inner_work() { let g = make("inner"); time::sleep_until(6).await; io::println("late"); }
+async fn main() {
+    let outer_done = task::timeout_at(9, async |outer| {
+        let inner_done = task::timeout_at(3, async |inner| {
+            outer.spawn(outer_work());
+            inner.spawn(inner_work());
+            time::sleep_until(8).await;
+        }).await;
+        io::println(inner_done);
+    }).await;
+    io::println(outer_done);
+    io::println(time::now());
+}''', ["audit:inner", "stdout:false", "stdout:peer", "stdout:true", "stdout:4"])
+
+    def test_deadline_at_the_wake_tick_wins_even_in_nested_scopes(self):
+        self.effects(GUARDS + '''
+async fn main() {
+    let ok = task::timeout_at(3, async |outer| {
+        let inner_ok = task::timeout_at(3, async |inner| {
+            let guard = make("inline");
+            time::sleep_until(3).await;
+            io::println("late");
+        }).await;
+        io::println(inner_ok);
+    }).await;
+    io::println(ok);
+}''', ["audit:inline", "stdout:false"])
+
+    def test_cancelled_channel_waiters_cannot_consume_or_send_later(self):
+        self.valid('''module channels;
+async fn put(ch: Channel<i32>) { ch.send(77).await; io::println("late"); }
+async fn main() {
+    let ch = channel::bounded(1);
+    let received = task::timeout_at(2, async |s| { ch.recv().await; }).await;
+    ch.send(10).await;
+    let sent = task::timeout_at(4, async |s| { s.spawn(put(ch)); }).await;
+    io::println(received); io::println(sent);
+    io::println(ch.recv().await);
+    ch.send(23).await; io::println(ch.recv().await);
+}''', "false\nfalse\n10\n23\n")
+
+    def test_child_wakes_parent_before_the_deadline_and_a_later_receive_can_expire(self):
+        self.valid('''module reply;
+async fn reply(ch: Channel<i32>) { time::sleep_until(2).await; ch.send(17).await; }
+async fn main() {
+    let ch = channel::bounded(1);
+    let first = task::timeout_at(3, async |s| { s.spawn(reply(ch)); io::println(ch.recv().await); }).await;
+    let second = task::timeout_at(4, async |s| { ch.recv().await; }).await;
+    io::println(first); io::println(second); io::println(time::now());
+}''', "17\ntrue\nfalse\n4\n")
+
+    def test_independent_scopes_expire_at_the_same_tick(self):
+        self.valid('''module peers;
+async fn wait(name: str) {
+    let ok = task::timeout_at(3, async |s| { time::sleep_until(3).await; io::println("late"); }).await;
+    io::println(name); io::println(ok);
+}
+async fn main() { task::scope(async |s| { s.spawn(wait("a")); s.spawn(wait("b")); }).await; }
+''', "a\nfalse\nb\nfalse\n")
+
+    def test_timeout_drops_moved_arguments_and_skipped_captures_once(self):
+        template = GUARDS + '''
+async fn hold(g: Guard) { time::sleep_until(10).await; }
+async fn main() {
+    let g = make("resource");
+    let ok = task::timeout_at(TICK, async |s| { hold(g).await; }).await;
+    io::println(ok);
+}'''
+        self.effects(template.replace("TICK", "3"), ["audit:resource", "stdout:false"])
+        self.effects(template.replace("TICK", "0"), ["stdout:false", "audit:resource"])
+        self.reject(template.replace("TICK", "3").replace("io::println(ok)", "io::println(g.label)"), "E_MOVE")
+
+    def test_destructor_panic_during_timeout_is_reported(self):
+        self.effects('''module panic;
+struct Bomb { ~Bomb() { trace::audit("drop"); assert(false); } }
+async fn child() { let b = Bomb {}; time::sleep_until(9).await; }
+async fn main() {
+    let done = task::timeout_at(1, async |s| { s.spawn(child()); }).await;
+    io::println(done);
+}''', ["audit:drop"], ("assert(false)", "assertion failed"))
+
+    def test_child_panic_preempts_a_pending_timeout(self):
+        self.write(GUARDS + '''
+async fn parked() { let g = make("parked"); time::sleep_until(9).await; io::println("late"); }
+async fn fail_soon() { time::sleep_until(1).await; assert(false); }
+async fn main() {
+    let done = task::timeout_at(3, async |s| { s.spawn(parked()); s.spawn(fail_soon()); }).await;
+    io::println(done);
+}''')
+        run = invoke("run", "--schedule", "deadline-first", "--trace-tasks", self.source)
+        self.assertEqual((run.returncode, run.stdout), (1, ""), run.stderr)
+        lines = run.stderr.splitlines()
+        self.assertEqual([s for s in lines if s.startswith("clock ")], ["clock tick=1"])
+        self.assertEqual(lines.count("audit:parked"), 1)
+        self.assertIn("[E_RUNTIME] assertion failed", lines[-1])
+
+    def test_timer_diagnostics_and_pure_predicates(self):
+        for expr, site in (("time::sleep_until(-1).await", "time::sleep_until"),
+                           ("task::timeout_at(-1, async |s| {}).await", "task::timeout_at")):
+            self.effects(f"module clock; async fn main() {{ {expr}; }}", [],
+                         (site, "timer tick must be nonnegative"))
+        for body in ("time::now(1);", "time::sleep_until(true).await;", "time::sleep_until(1);",
+                     "let t = task::timeout_at(2, async |s| {});",
+                     "task::timeout_at(false, async |s| {}).await;",
+                     "task::timeout_at(2, async |s| { 7 }).await;",
+                     "task::timeout_at(2, async |s| { return; }).await;",
+                     "task::timeout_at(2, async |s| { s.spawn(time::sleep_until(1)); }).await;",
+                     "assert(time::now() == 0);"):
+            with self.subTest(body=body):
+                self.reject(f"module clock; async fn main() {{ {body} }}", "E_TYPE")
+        self.reject("module clock; fn main() { time::sleep_until(1).await; }", "E_TYPE")
+        self.reject("module clock; fn now() -> i32 { time::now() } fn main() pre(now() == 0) {}", "E_TYPE")
+
     def test_channel_backpressure_resumes_nested_expressions_once(self):
         self.write(GUARDS + '''
 fn once(n: i32) -> i32 { trace::audit("arg"); n }

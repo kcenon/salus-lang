@@ -17,6 +17,7 @@ SOURCES = (
     "examples/branches.sal",
     "examples/arrays.sal",
     "examples/channel.sal",
+    "examples/timeout.sal",
     "review/g2-coverage/sources/precondition.sal",
     "review/g2-coverage/sources/postcondition.sal",
     "review/g2-coverage/sources/out-of-bounds.sal",
@@ -77,11 +78,15 @@ class VerificationCLI(unittest.TestCase):
         cases = {case["id"]: case for case in result["cases"]}
         expected = {"integer-context", "branch-edges", "precondition", "postcondition",
                     "array-read", "out-of-bounds", "drop-normal", "unwind-assert", "channel-ready",
-                    "channel-suspend", "literal-range", "div-zero", "overflow-add",
+                    "channel-suspend", "timeout-cancel", "literal-range", "div-zero", "overflow-add",
                     "unit", "frame", "phi", "unit-fixed", "frame-fixed", "phi-fixed"}
         self.assertEqual((set(cases), len(result["cases"])), (expected, len(expected)))
         for case in cases.values():
             self.assertEqual(case["status"], "passed", case)
+        timeout = {obs["phase"]: obs for obs in cases["timeout-cancel"]["observations"]}
+        self.assertEqual(timeout["combined"]["stdout"], "audit:drop-child\ntimeout\n")
+        self.assertEqual(timeout["task-trace"]["schedule"], "deadline-first")
+        self.assertIn("clock tick=5\n", timeout["task-trace"]["stderr"])
         for case_id, schedule, event in (("channel-ready", "sender-first", "await-ready"),
                                          ("channel-suspend", "receiver-first", "await-suspend")):
             trace = next(obs for obs in cases[case_id]["observations"] if obs["phase"] == "task-trace")
@@ -188,6 +193,16 @@ class VerificationCLI(unittest.TestCase):
         trace = next(obs for obs in failed[0]["observations"] if obs["phase"] == "task-trace")
         self.assertEqual((trace["returncode"], trace["stdout"]), (0, "7\n"))
         self.assertIn("await-suspend", failed[0]["detail"])
+
+    def test_missing_final_clock_advance_fails_even_with_correct_effects(self):
+        self.replace("examples/timeout.sal", "    time::sleep_until(5).await;\n}",
+                     "    time::sleep_until(4).await;\n}")
+        report = self.report(code=1)
+        failed = [case for case in report["cases"] if case["status"] == "failed"]
+        self.assertEqual([case["id"] for case in failed], ["timeout-cancel"])
+        result = next(obs for obs in failed[0]["observations"] if obs["phase"] == "combined")
+        self.assertEqual((result["returncode"], result["stdout"]), (0, "audit:drop-child\ntimeout\n"))
+        self.assertIn("clock tick=4", failed[0]["detail"])
 
     def test_stale_repair_is_reported(self):
         self.replace("tests/prototype/cases/phi.sal", 'log::info(f"patient {id}");',

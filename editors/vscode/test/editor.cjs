@@ -106,6 +106,13 @@ async function run() {
   assert.ok(doc.lineAt(payload.line).text.slice(payload.character).startsWith("true"));
   await replace(channel);
   await until("valid async channel program", () => diagnostics().length === 0);
+  const timeout = fs.readFileSync(path.join(repo, "examples/timeout.sal"), "utf8");
+  await replace(timeout.replace("timeout_at(3", "timeout_at(true"));
+  await until("invalid timer deadline", () => has("E_TYPE"));
+  const deadline = diagnostics()[0].range.start;
+  assert.ok(doc.lineAt(deadline.line).text.slice(deadline.character).startsWith("true"));
+  await replace(timeout);
+  await until("valid timed scope", () => diagnostics().length === 0);
   await replace(original);
   assert.ok(await doc.save());
   await until("E_UNIT on save", () => has("E_UNIT"));

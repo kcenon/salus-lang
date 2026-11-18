@@ -1,11 +1,13 @@
 #pragma once
 
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <exception>
 #include <map>
 #include <memory>
+#include <optional>
 #include <ostream>
 #include <string>
 
@@ -32,8 +34,18 @@ struct Channel {
 };
 
 struct Group {
-    std::size_t live = 0;          // spawned, not yet finished children
+    std::size_t live = 0;          // unfinished tasks spawned into this group or any nested scope
     std::deque<Waiter*> joiners;  // non-owning
+    bool expired = false;          // the scope's deadline has fired (or was already due on open)
+    std::shared_ptr<Group> parent; // enclosing scope; children own parents, never the reverse
+    std::uint64_t owner = 0;       // task running the inline scope body (not counted in live)
+    std::int32_t deadline = 0;     // valid when timer != 0
+    std::uint64_t timer = 0;       // registry sequence of the pending deadline, 0 = none
+};
+
+// Local cancellation of a scope; not a Diagnostic and never a global failure.
+struct Cancelled {
+    std::shared_ptr<Group> group;
 };
 
 struct Scheduler {
@@ -48,11 +60,30 @@ struct Scheduler {
     Routine<int> send(std::shared_ptr<Channel> channel, std::int32_t value, Position pos);
     Routine<int> receive(std::shared_ptr<Channel> channel, Position pos);
 
+    // Virtual time and structured timeouts.
+    std::shared_ptr<Group> open_scope(std::optional<std::int32_t> deadline, Position pos);
+    void leave_scope(const std::shared_ptr<Group>& group) noexcept;
+    std::int32_t now() const;
+    Routine<int> sleep_until(std::int32_t tick, Position pos);
+
 private:
     friend struct Waiter;
     friend struct YieldAwaiter;
     struct Task;
     using TaskId = std::uint64_t;
+
+    // Equal ticks expire deadlines before waking sleepers, then use registration order.
+    enum class TimerKind { Deadline, Sleep };
+    struct TimerKey {
+        std::int32_t tick = 0;
+        TimerKind kind = TimerKind::Deadline;
+        std::uint64_t seq = 0;
+        auto operator<=>(const TimerKey&) const = default;
+    };
+    struct Timer {
+        std::weak_ptr<Group> group; // deadline entries
+        Waiter* waiter = nullptr;   // sleep entries (the Waiter unlinks itself)
+    };
 
     Task* enter();
     [[noreturn]] void throw_abort() const;
@@ -64,6 +95,9 @@ private:
     void begin_abort(std::exception_ptr error);
     void deadlock();
     void clear_tasks();
+    bool timer_live(const Timer& timer) const;
+    bool advance_clock();
+    void expire(const std::shared_ptr<Group>& group);
 
     bool child_first_;
     std::ostream* trace_;
@@ -76,6 +110,9 @@ private:
     std::deque<TaskId> ready_;
     std::map<TaskId, std::unique_ptr<Task>> tasks_;
     std::exception_ptr first_error_;
+    std::int32_t now_ = 0;
+    std::uint64_t timer_seq_ = 0;
+    std::map<TimerKey, Timer> timers_;
 };
 
 } // namespace salus::coop

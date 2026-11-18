@@ -48,6 +48,7 @@
 //   args       := [ expr { ',' expr } [ ',' ] ]
 //   primary    := number [ unit ] | string | fstring | path [ '(' args ')' ]
 //               | 'task' '::' 'scope' '(' 'async' '|' ident '|' block [ ',' ] ')'
+//               | 'task' '::' 'timeout_at' '(' expr ',' 'async' '|' ident '|' block [ ',' ] ')'
 //               | ident '{' [ init { ',' init } [ ',' ] ] '}'   (struct literal)
 //               | 'self' | 'true' | 'false' | ifexpr | blockexpr | '(' expr ')'
 //               | '[' args ']' | '[' expr ';' length ']'
@@ -1392,7 +1393,7 @@ private:
             unexpected("'::' and a function name after the generic arguments");
         }
         if (is_punct("(")) {
-            if (path == "task::scope") return parse_task_scope(pos);
+            if (path == "task::scope" || path == "task::timeout_at") return parse_task_scope(pos, path);
             Expr call = make_node(Expr::Kind::Call, pos, std::move(path));
             parse_arguments(call.args);
             seal(call);
@@ -1413,27 +1414,26 @@ private:
         return make_node(Expr::Kind::Name, pos, std::move(path));
     }
 
-    // Parses `( async |name| { ... } [,] )` after `task::scope`; the current
-    // token is '(' and `pos` is the position of the path.
-    Expr parse_task_scope(Position pos) {
+    // A timed scope has an ordinary deadline expression before the closure.
+    Expr parse_task_scope(Position pos, const std::string& path) {
         DepthGuard guard(*this, pos);
         LiteralScope literals(*this, true);
-        advance();  // '('
-        if (!is_word("async")) {
-            unexpected("'async |name| { ... }' as the task::scope body");
+        advance(); // '('
+        const bool timed = path == "task::timeout_at";
+        Expr node = make_node(timed ? Expr::Kind::Timeout : Expr::Kind::Scope, pos, {});
+        if (timed) {
+            node.args.push_back(parse_expression());
+            expect_punct(",", "between the deadline and the task scope body");
         }
+        if (!is_word("async")) unexpected("'async |name| { ... }' as the " + path + " body");
         advance();
         expect_punct("|", "to open the task scope binder, e.g. async |scope| { ... }");
-        Expr node = make_node(Expr::Kind::Scope, pos, expect_name("a task scope name"));
+        node.text = expect_name("a task scope name");
         expect_punct("|", "to close the task scope binder");
-        if (is_punct("->")) {
-            syntax_error(cur_.pos, "a task::scope body cannot declare a result type; it "
-                                   "returns void");
-        }
-        if (!is_punct("{")) unexpected("'{' to open the task scope body");
+        if (is_punct("->")) syntax_error(cur_.pos, "the " + path + " body must return void");
         node.args.push_back(parse_block_expr("task scope body"));
         if (is_punct(",")) advance();
-        expect_punct(")", "to close task::scope(...)");
+        expect_punct(")", "to close " + path + "(...)");
         seal(node);
         return node;
     }

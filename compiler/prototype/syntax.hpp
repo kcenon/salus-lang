@@ -44,6 +44,8 @@ struct Expr {
         Field,     // text names the field; args[0] is the receiver.
         Await,     // operand.await; args[0] is the operand; pos at 'await'.
         Scope,     // task::scope(async |text| block); args[0] is the Block; pos at 'task'.
+        Timeout,   // task::timeout_at(deadline, async |text| block); text = binder name,
+                   // args[0] = absolute i32 deadline, args[1] = Block; pos at 'task'.
     };
     Kind kind;
     Position pos;

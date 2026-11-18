@@ -1,0 +1,19 @@
+module experiment.timeout;
+
+struct Guard {
+    ~Guard() { trace::audit("drop-child"); }
+}
+
+async fn delayed() {
+    let guard = Guard {};
+    time::sleep_until(5).await;
+    io::println("late");
+}
+
+export async fn main() {
+    let completed = task::timeout_at(3, async |s| {
+        s.spawn(delayed());
+    }).await;
+    if !completed { io::println("timeout"); }
+    time::sleep_until(5).await;
+}

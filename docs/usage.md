@@ -18,6 +18,7 @@ python3 tools/verify.py
 | 배열 읽기 | 길이 2인 배열의 첨자 0과 1은 각각 `5 mg`, `9 mg`을 반환한다. 범위 오류 예제는 `before` 뒤에 5행 11열에서 멈춘다. |
 | 가드 해제 | 정상 종료와 단언 실패 모두 `body` 출력 뒤 안쪽 가드, 바깥 가드 순으로 감사 기록이 남는다. 단언 실패 예제는 그 뒤 13행 9열의 오류로 끝난다. |
 | 채널 수신 | 같은 예제가 두 스케줄에서 각각 `7`을 한 번 출력한다. 부모의 첫 수신은 송신자 우선에서 즉시 완료되고 수신자 우선에서 대기한다. |
+| 스코프 타임아웃 | 3틱에 자식의 가드가 `audit:drop-child`를 기록한 뒤 부모가 `timeout`을 출력한다. 가상 시계가 5틱에 도달할 때까지 관찰되는 효과는 이 두 줄뿐이다. |
 | 정적 거부와 런타임 오류 | `2147483648`을 `i32`에 대입하면 `check`와 `run`이 모두 `E_TYPE`을 낸다. 0 나눗셈과 덧셈 오버플로는 `check`를 통과한 뒤 `run`에서 멈춘다. 출력과 진단을 한 스트림으로도 받아 패닉 직전의 순서를 확인한다. |
 | 단위·좌표계·환자 식별자 | 원본의 오류 위치와 `E_UNIT`, `E_SPACE`, `E_PHI`를 확인한다. 임시 복사본에 문서의 수정을 적용하면 각각 `250 mg/s`, `0 mm`, `accepted`가 출력된다. |
 
@@ -215,6 +216,27 @@ compiler/prototype/build/salus run --schedule receiver-first --trace-tasks examp
 기본값인 `receiver-first`에서는 자식을 등록한 부모가 계속 실행한다. `sender-first`에서는 생성 직후 자식에게 실행 기회를 먼저 준다. 두 이름은 위 예제에서의 역할을 따르며, 다른 프로그램에서도 우선순위는 태스크를 생성하는 시점에 적용된다. 모든 태스크가 대기하고 깨울 태스크가 없으면 `run`은 대기 위치와 함께 `E_RUNTIME`으로 종료한다.
 
 현재 채널 타입은 `Channel<i32>`이고 용량은 양의 `i32`다. `async fn` 호출은 `.await`로 실행하거나 스코프의 `.spawn(...)`에 바로 넘긴다. `.spawn(...)`에는 반환값이 `void`인 함수와 복사 가능한 인수를 쓴다. 스코프 이름은 본문 안에서 자식을 생성할 때 사용한다. 바깥 함수에서 조기 반환하려면 `return`을 스코프의 `.await` 뒤에 둔다. [문법 설계](02-syntax.md#210-비동기와-구조적-동시성)
+
+## 가상 시계로 타임아웃 재현하기
+
+`task::timeout_at(3, async |s| { ... }).await`는 본문과 그 안에서 생성한 자식이 3틱 전에 끝나면 `true`를 반환한다. 3틱에 아직 작업이 남았으면 그 스코프를 취소하고, 자식의 가드까지 해제한 뒤 `false`를 반환한다. 예제의 자식은 5틱까지 잠들고 부모의 기한은 3틱이다. [실행할 소스](../examples/timeout.sal)
+
+```sh
+make -C compiler/prototype
+compiler/prototype/build/salus run --schedule deadline-first examples/timeout.sal 2>&1
+compiler/prototype/build/salus run --schedule deadline-first --trace-tasks examples/timeout.sal 2>&1
+```
+
+추적을 끈 실행은 다음 두 줄을 남긴다. `2>&1`은 가드가 표준 오류에 남긴 감사 기록과 부모가 표준 출력에 쓴 메시지를 실행 순서대로 보여준다.
+
+```text
+audit:drop-child
+timeout
+```
+
+추적을 켜면 `clock tick=3`과 취소가 먼저 나오고, 부모가 `timeout`을 출력한 뒤 `clock tick=5`가 나온다. `time::now()`는 현재 틱을 `i32`로 읽는다. `time::sleep_until(t).await`와 `task::timeout_at(t, ...)`에 주는 값은 실행 시작을 0으로 한 절대 틱이다. 같은 프로그램을 다시 실행하면 시계도 0부터 시작한다.
+
+실행할 태스크가 모두 대기하면 스케줄러가 다음 기한이나 깨울 시각까지 가상 시계를 진행한다. 같은 틱에서는 기한 만료를 먼저 처리한다. `deadline-first`는 자식 생성 때 부모가 계속 실행하는 타임아웃 검증용 스케줄이다. 이미 지난 시각에 대한 수면은 즉시 끝나고, 기한이 이미 지난 스코프는 본문을 실행하기 전에 `false`를 반환한다. 음수 틱은 실행 오류다.
 
 ## 진단의 위치를 읽고 예제 고치기
 

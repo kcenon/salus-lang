@@ -43,6 +43,7 @@ class Case(NamedTuple):
     effects: Tuple[str, ...] = ()  # Recorded stdout/audit events in execution order.
     schedule: Optional[str] = None
     receive_poll: Optional[str] = None  # First poll of the root task's receive.
+    timer_events: Tuple[str, ...] = ()  # Timer registration, clock advancement and expiry in order.
 
 
 CASES = (
@@ -68,6 +69,10 @@ CASES = (
          schedule="sender-first", receive_poll="await-ready"),
     Case("channel-suspend", "examples/channel.sal", check=(0, "", None), run=(0, "7\n", None),
          schedule="receiver-first", receive_poll="await-suspend"),
+    Case("timeout-cancel", "examples/timeout.sal", check=(0, "", None), run=(0, "timeout\n", None),
+         merge=True, effects=("audit:drop-child", "stdout:timeout"), schedule="deadline-first",
+         timer_events=("task=0 timer op=deadline tick=3", "task=1 timer op=sleep tick=5",
+                       "clock tick=3", "task=0 cancel tick=3", "task=0 timer op=sleep tick=5", "clock tick=5")),
     Case("literal-range", "tests/prototype/cases/i32-range.sal",
          check=(1, "", (3, 22, "E_TYPE", None)), run=(1, "", (3, 22, "E_TYPE", None))),
     Case("div-zero", "review/g2-coverage/sources/div-zero.sal", merge=True,
@@ -223,15 +228,21 @@ def evaluate(case, binary, tmp):
             if case.effects:
                 pre = "".join(e.removeprefix("stdout:") + "\n" for e in case.effects)
             probs += verify("combined", rc, exp_rc, [("stdout+stderr", out, pre, diag)], arg)
-        if case.receive_poll:
+        if case.receive_poll or case.timer_events:
             rc, out, trace = execute([str(binary), "run", *run_options, "--trace-tasks", arg], PROBE_TIMEOUT)
             obs.append({"phase": "task-trace", "schedule": case.schedule,
                         "returncode": rc, "stdout": out, "stderr": trace})
             probs += verify("task-trace", rc, case.run[0], [("stdout", out, case.run[1], None)], arg)
-            polls = [words[1] for line in trace.splitlines() if len(words := line.split()) >= 3
-                     and words[0] == "task=0" and words[1].startswith("await-") and "op=receive" in words]
-            if polls != [case.receive_poll]:
-                probs.append(f"부모 수신의 첫 폴링 기대 {case.receive_poll}, 실제 {polls}")
+            if case.receive_poll:
+                polls = [words[1] for line in trace.splitlines() if len(words := line.split()) >= 3
+                         and words[0] == "task=0" and words[1].startswith("await-") and "op=receive" in words]
+                if polls != [case.receive_poll]:
+                    probs.append(f"부모 수신의 첫 폴링 기대 {case.receive_poll}, 실제 {polls}")
+            if case.timer_events:
+                timers = tuple(line for line in trace.splitlines()
+                               if re.match(r"^(clock |task=\d+ (?:timer|cancel) )", line))
+                if timers != case.timer_events:
+                    probs.append(f"타이머 순서 기대 {case.timer_events}, 실제 {timers}")
     except (Infra, OSError, UnicodeError) as exc:
         status = "error"
         probs.append(str(exc))

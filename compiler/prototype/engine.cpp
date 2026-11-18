@@ -501,8 +501,10 @@ std::string format_number(double value) {
 // Analysis results shared between checker and interpreter
 // ---------------------------------------------------------------------------
 
+// SleepUntil (time::sleep_until(i32) => void) is always the operand of an
+// Await; ClockNow (time::now() => i32) is a synchronous clock read.
 enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNew, AffineFlip,
-                     ChannelBounded };
+                     ChannelBounded, SleepUntil, ClockNow };
 
 // ChannelSend / ChannelRecv are always the operand of an Await. Spawn's single
 // argument is a user Call whose ExprInfo holds the async callee.
@@ -807,7 +809,7 @@ private:
             if (tasks.contains(callee)) {
                 fail(pos, "E_TYPE",
                      "contract predicate calls `" + callee->name +
-                         "`, which can create channels or run tasks");
+                         "`, which can create channels, run tasks or read the clock");
             }
         }
     }
@@ -848,8 +850,8 @@ private:
                 if (in_contract_) fail(st.pos, "E_TYPE", "a contract predicate cannot return from its enclosing function");
                 if (scope_depth_ > 0) {
                     fail(st.pos, "E_TYPE",
-                         "`return` inside a `task::scope` body is not supported; let the body finish "
-                         "and return after the awaited scope");
+                         "`return` inside a `task::scope` or `task::timeout_at` body is not supported; "
+                         "let the body finish and return after the awaited scope");
                 }
                 if (st.values.empty()) {
                     if (sig.result.kind != Kind::Void) {
@@ -1131,6 +1133,8 @@ private:
             return check_await(e, scope);
         case Expr::Kind::Scope:
             return check_scope(e, scope);
+        case Expr::Kind::Timeout:
+            return check_timeout(e, scope);
         }
         fail(e.pos, "E_TYPE", "unsupported expression");
     }
@@ -1327,6 +1331,38 @@ private:
             return record(e, std::move(info));
         }
 
+        if (path == "time::sleep_until") {
+            require_arity(e, path, 1, e.args.size());
+            if (immediate_ != &e) {
+                fail(e.pos, "E_TYPE",
+                     "`time::sleep_until(...)` must be awaited directly in an async function: write "
+                     "`time::sleep_until(deadline).await`; a sleep is not a value and cannot be stored, "
+                     "passed or spawned");
+            }
+            if (in_contract_) fail(e.pos, "E_TYPE", "a contract or assert predicate cannot sleep");
+            const Type i32 = simple_type(Kind::Int32);
+            const Type t = check_expected(e.args[0], scope, i32);
+            require_assignable(i32, t, e.args[0].pos, "deadline of `time::sleep_until`");
+            // A negative deadline is reported when it is evaluated.
+            task_effects_.insert(current_function_);
+            info.builtin = Builtin::SleepUntil;
+            info.type = void_type();
+            return record(e, std::move(info));
+        }
+
+        if (path == "time::now") {
+            require_arity(e, path, 0, e.args.size());
+            // Reading the clock never suspends, but it observes the scheduler.
+            if (in_contract_) {
+                fail(e.pos, "E_TYPE",
+                     "a contract or assert predicate cannot read the clock with `time::now()`");
+            }
+            task_effects_.insert(current_function_);
+            info.builtin = Builtin::ClockNow;
+            info.type = simple_type(Kind::Int32);
+            return record(e, std::move(info));
+        }
+
         if (path == "Phi::new") {
             check_protect_constructor(e, path, scope);
             info.builtin = Builtin::PhiNew;
@@ -1391,7 +1427,8 @@ private:
                 fail(e.pos, "E_NAME",
                      "unknown function `" + path +
                          "`; available builtins are io::println, log::info, Phi::new, "
-                         "Point3::<Frame>::new, Affine::<From,To>::flip_xy and channel::bounded");
+                         "Point3::<Frame>::new, Affine::<From,To>::flip_xy, channel::bounded, "
+                         "time::now and time::sleep_until");
             }
             fail(e.pos, "E_NAME",
                  "unknown function `" + path + "`; define it with `fn " + path +
@@ -1527,13 +1564,19 @@ private:
             const ExprInfo& inner = analysis_.exprs.at(&operand);
             const bool awaitable =
                 (operand.kind == Expr::Kind::Call && inner.callee != nullptr && inner.callee->is_async) ||
+                (operand.kind == Expr::Kind::Call && inner.builtin == Builtin::SleepUntil) ||
                 (operand.kind == Expr::Kind::Method &&
                  (inner.method == Method::ChannelSend || inner.method == Method::ChannelRecv)) ||
-                operand.kind == Expr::Kind::Scope;
+                operand.kind == Expr::Kind::Scope || operand.kind == Expr::Kind::Timeout;
+            if (!awaitable && operand.kind == Expr::Kind::Call && inner.builtin == Builtin::ClockNow) {
+                fail(e.pos, "E_TYPE",
+                     "`time::now()` reads the clock immediately and returns i32; remove the `.await`");
+            }
             if (!awaitable) {
                 fail(e.pos, "E_TYPE",
                      "`.await` applies only to a call of an async function, a channel `.send(value)` or "
-                     "`.recv()`, or `task::scope(...)`");
+                     "`.recv()`, `time::sleep_until(deadline)`, `task::scope(...)` or "
+                     "`task::timeout_at(...)`");
             }
         }
         return record(e, t);
@@ -1549,21 +1592,48 @@ private:
         if (e.args.size() != 1 || e.args[0].kind != Expr::Kind::Block) {
             fail(e.pos, "E_TYPE", "malformed `task::scope` expression");
         }
+        check_scope_body(e, e.args[0], scope, "task::scope");
+        return record(e, void_type());
+    }
+
+    // Checks the body of task::scope or task::timeout_at under a fresh
+    // binder (type TaskScope) that shadows outer names; the body is void.
+    void check_scope_body(const Expr& e, const Expr& block, const Scope& scope, const char* what) {
         Scope binder{&scope, {}};
         binder.locals.emplace(e.text, simple_type(Kind::TaskScope));
         ++scope_depth_;
-        const Type body = check_expr(e.args[0], binder);
+        const Type body = check_expr(block, binder);
         --scope_depth_;
         if (body.kind != Kind::Void && body.kind != Kind::Never) {
-            const Expr& block = e.args[0];
             const Position at = !block.body.empty() && block.body.back().kind == Statement::Kind::Tail
                                     ? single_value(block.body.back()).pos
                                     : block.pos;
             fail(at, "E_TYPE",
-                 "a `task::scope` body returns void but this produces " + type_text(body) +
+                 std::string("a `") + what + "` body returns void but this produces " + type_text(body) +
                      "; end the final expression with `;`");
         }
-        return record(e, void_type());
+    }
+
+    // `task::timeout_at(deadline, async |s| { ... }).await` => bool: true when
+    // the body completed, false when the deadline expired first. The deadline
+    // is an absolute i32 tick checked in the caller's scope, before the binder
+    // exists; its range is validated when it is evaluated.
+    Type check_timeout(const Expr& e, const Scope& scope) {
+        if (immediate_ != &e) {
+            fail(e.pos, "E_TYPE",
+                 "`task::timeout_at(...)` must be awaited directly: write `task::timeout_at(deadline, "
+                 "async |" + e.text + "| { ... }).await`, which yields a bool");
+        }
+        require_task_context(e.pos, "`task::timeout_at`");
+        if (e.args.size() != 2 || e.args[1].kind != Expr::Kind::Block) {
+            fail(e.pos, "E_TYPE", "malformed `task::timeout_at` expression");
+        }
+        const Expr& deadline = e.args[0];
+        const Type i32 = simple_type(Kind::Int32);
+        const Type when = check_expected(deadline, scope, i32);
+        require_assignable(i32, when, deadline.pos, "deadline of `task::timeout_at`");
+        check_scope_body(e, e.args[1], scope, "task::timeout_at");
+        return record(e, when.kind == Kind::Never ? when : simple_type(Kind::Bool));
     }
 
     Type check_channel_method(const Expr& e, const Scope& scope) {
@@ -1963,7 +2033,7 @@ private:
     bool in_contract_ = false;
     std::unordered_map<const Function*, std::vector<const Function*>> callers_;
     std::unordered_set<const Function*> writes_output_;
-    std::unordered_set<const Function*> task_effects_; // Create channels or perform task operations.
+    std::unordered_set<const Function*> task_effects_; // Create channels, perform task operations or read the clock.
     std::vector<std::pair<Position, const Function*>> contract_calls_;
     const Expr* immediate_ = nullptr; // Operand being consumed by `.await` or `.spawn(...)`.
     int scope_depth_ = 0;             // Enclosing task::scope bodies of the current function.
@@ -2312,6 +2382,9 @@ private:
             }
             drain(frame + (result.object ? 1 : 0));
             co_return result;
+        } catch (const coop::Cancelled&) {
+            drain(frame); // Cancellation drops parameters without starting a panic.
+            throw;
         } catch (const Diagnostic& d) {
             const Owned pending = std::exchange(returns_.back(), Owned{});
             unwind_scope(d, frame);
@@ -2365,6 +2438,9 @@ private:
             drain(mark + (result.object ? 1 : 0));
             co_return result;
         } catch (FunctionReturn&) {
+            drain(mark);
+            throw;
+        } catch (const coop::Cancelled&) {
             drain(mark);
             throw;
         } catch (const Diagnostic& d) {
@@ -2457,7 +2533,8 @@ private:
             // path; awaiting it just delegates and resumes with its result.
             co_return co_await eval(e.args.at(0), env);
         }
-        case Expr::Kind::Scope: {
+        case Expr::Kind::Scope:
+        case Expr::Kind::Timeout: {
             co_return co_await eval_scope(e, env);
         }
         case Expr::Kind::Construct: {
@@ -2550,18 +2627,36 @@ private:
         co_return Value{};
     }
 
-    // task::scope |g| { ... }: a fresh group bound for the block. The scope
-    // completes only after the block and every child spawned into the group
-    // finished successfully. On failure the exception propagates (unwinding
-    // the block's lexical values on the way); the scheduler then cancels and
-    // joins every task before execution ends.
+    // The deadline covers the inline body and its descendants, including time
+    // spent joining. A timeout returns to its caller after their cleanup.
     coop::Routine<Value> eval_scope(const Expr& e, Env& env) {
+        std::optional<std::int32_t> deadline;
+        if (e.kind == Expr::Kind::Timeout) {
+            const Value tick = co_await eval(e.args.front(), env);
+            deadline = tick.integer;
+        }
         Value binder;
-        binder.group = std::make_shared<coop::Group>();
-        Env local{&env, {{e.text, binder}}};
-        co_await eval(e.args.front(), local);
-        co_await scheduler_.join(binder.group, e.pos);
-        co_return Value{};
+        binder.group = scheduler_.open_scope(deadline, e.pos);
+        try {
+            if (!binder.group->expired) {
+                Env local{&env, {{e.text, binder}}};
+                co_await eval(e.args.back(), local);
+                co_await scheduler_.join(binder.group, e.pos);
+            }
+        } catch (const coop::Cancelled& cancelled) {
+            if (cancelled.group != binder.group) {
+                scheduler_.leave_scope(binder.group);
+                throw;
+            }
+        } catch (...) {
+            scheduler_.leave_scope(binder.group);
+            throw;
+        }
+        scheduler_.leave_scope(binder.group);
+        if (binder.group->expired) co_await scheduler_.join(binder.group, e.pos);
+        Value result;
+        result.boolean = !binder.group->expired;
+        co_return result;
     }
 
     // The parent evaluates the arguments once in source order. The child
@@ -2635,6 +2730,16 @@ private:
             Value v;
             v.channel = std::make_shared<coop::Channel>(capacity.integer);
             co_return v;
+        }
+        case Builtin::SleepUntil: {
+            const Value tick = co_await eval(e.args.front(), env);
+            co_await scheduler_.sleep_until(tick.integer, e.pos);
+            co_return Value{};
+        }
+        case Builtin::ClockNow: {
+            Value tick;
+            tick.integer = scheduler_.now();
+            co_return tick;
         }
         case Builtin::None:
             break;

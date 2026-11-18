@@ -35,7 +35,8 @@ constexpr std::string_view usage_text =
     "  check  parse and verify FILE without running it\n"
     "         --stdin NAME reads the source from standard input and labels diagnostics with NAME\n"
     "  run    verify FILE, then execute its main function\n"
-    "         --schedule receiver-first (default) or sender-first sets priority at spawn\n"
+    "         --schedule receiver-first (default), sender-first, or deadline-first\n"
+    "         deadline-first keeps the parent running at spawn and expires deadlines on ties\n"
     "         --trace-tasks writes scheduler events to standard error\n";
 
 int usage_error(std::string_view problem) {
@@ -132,8 +133,8 @@ int main(int argc, char** argv) {
                 options.task_trace = &std::cerr;
             } else if (arg == "--schedule" && !schedule_set && i + 1 < argc - 1) {
                 const std::string_view order = argv[++i];
-                if (order != "receiver-first" && order != "sender-first")
-                    return usage_error("--schedule expects receiver-first or sender-first");
+                if (order != "receiver-first" && order != "sender-first" && order != "deadline-first")
+                    return usage_error("--schedule expects receiver-first, sender-first or deadline-first");
                 options.child_first = order == "sender-first";
                 schedule_set = true;
             } else {
