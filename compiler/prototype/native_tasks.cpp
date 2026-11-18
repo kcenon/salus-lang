@@ -14,19 +14,25 @@ namespace {
 
 using salus::coop::StackTasks;
 using salus::native::Array;
+using salus::native::Text;
+
+enum class Retained { None, SharedArray, SharedText };
 
 struct Argument {
     salus::native::Cell value;
-    bool retained_array = false;
+    Retained retained = Retained::None;
 };
 
 // LLVM fills each typed cell before transferring the box into the queued task.
-// A child can outlive its caller's frame or be cancelled before its first poll.
+// A child can outlive its caller's frame or be cancelled before its first poll;
+// the box (and every retained reference) is dropped whenever the task is.
 struct Arguments {
     explicit Arguments(std::int32_t count) : entries(static_cast<std::size_t>(count)) {}
     ~Arguments() {
-        for (const auto& arg : entries)
-            if (arg.retained_array) salus_array_release(static_cast<Array*>(arg.value.handle()));
+        for (const auto& arg : entries) {
+            if (arg.retained == Retained::SharedArray) salus_array_release(static_cast<Array*>(arg.value.handle()));
+            if (arg.retained == Retained::SharedText) salus_text_release(static_cast<Text*>(arg.value.handle()));
+        }
     }
     std::vector<Argument> entries;
 };
@@ -42,8 +48,15 @@ void* salus_args_cell(Arguments* box, std::int32_t index) { return &box->entries
 void salus_args_keep_array(Arguments* box, std::int32_t index, Array* array) {
     auto& arg = box->entries.at(index);
     arg.value.child = array;
-    arg.retained_array = true;
+    arg.retained = Retained::SharedArray;
     salus_array_retain(array);
+}
+
+void salus_args_keep_text(Arguments* box, std::int32_t index, Text* text) {
+    auto& arg = box->entries.at(index);
+    arg.value.text = text;
+    arg.retained = Retained::SharedText;
+    salus_text_retain(text);
 }
 
 void salus_task_spawn(std::int32_t scope, void (*child)(Arguments*), Arguments* captured,

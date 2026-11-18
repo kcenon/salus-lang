@@ -68,7 +68,7 @@ workdir=$(mktemp -d)
 "$workdir/contracts"
 ```
 
-`run --engine mir`와 `build`는 동기 함수의 호출·분기·계약, `i32`, `f64`, 단위가 있는 수량, `bool`, 문자열, 보호 값, 고정 길이 배열과 구조체를 지원한다. 구조체를 인수나 반환값으로 이동할 수 있으며, 소멸자는 스코프를 벗어날 때 실행된다. RAS·LPS 좌표 변환과 거리 계산, 비동기 함수 호출, 범위가 정해진 태스크, 채널 송수신, 가상 시계와 타임아웃, `AtomicI32`의 순차 일관성 읽기·쓰기도 두 엔진에서 실행한다. 문자열 보간을 사용하는 소스는 기본 `salus run`으로 실행한다. 공통 검사를 통과한 소스가 MIR 구현 범위를 벗어나면 해당 위치에 `E_MIR`가 표시된다. [진단 목록](../spec/diagnostics.md)
+`run --engine mir`와 `build`는 동기 함수의 호출·분기·계약, `i32`, `f64`, 단위가 있는 수량, `bool`, 문자열, 보호 값, 고정 길이 배열과 구조체를 지원한다. 구조체를 인수나 반환값으로 이동할 수 있으며, 소멸자는 스코프를 벗어날 때 실행된다. RAS·LPS 좌표 변환과 거리 계산, 문자열 보간, 비동기 함수 호출, 범위가 정해진 태스크, 채널 송수신, 가상 시계와 타임아웃, `AtomicI32`의 순차 일관성 읽기·쓰기도 두 엔진에서 실행한다. 공통 검사를 통과한 소스가 MIR 구현 범위를 벗어나면 해당 위치에 `E_MIR`가 표시된다. [진단 목록](../spec/diagnostics.md)
 
 실행이 통과한 지점과 원래 소스의 행·열을 보려면 `--trace-mir`를 사용한다. `--trace-result`는 성공한 `main`의 반환값을 표준 오류에 기록한다. 네이티브는 빌드할 때 두 옵션을 선택한다. `emit-llvm`으로 같은 MIR에서 생성한 LLVM IR을 볼 수도 있다.
 
@@ -81,6 +81,24 @@ python3 -IB review/g2-coverage/measure.py
 ```
 
 마지막 명령은 사전 등록한 16건을 두 엔진에서 실행한다. JSON의 `runs`에는 엔진별 효과·반환값 또는 패닉·실행 순서가 들어간다. `matched`는 두 엔진 모두 기대값을 충족한 사례 수다. `points`는 24개 지점마다 필요한 사례 또는 스케줄 수와 실측 인정 건수를 보여준다. `unmeasured`는 실행을 시도하지 않은 사례, `floor_failures`는 충족하지 못한 하한이다. 모든 사례와 하한이 일치하면 기존 보고서와 같은 `scalar-match`와 종료 코드 0을 반환한다. 불일치는 1, 도구나 입력 오류는 2다. [측정 결과와 판독법](prereg/g2-coverage.md#가상-시간과-원자-연산까지-포함한-16건-실측)
+
+## 보간한 문자열을 세 실행기에서 출력하기
+
+`f"안녕, {name}!"`은 중괄호 안의 식을 계산해 `str` 값을 만든다. 저장소의 첫 프로그램을 아래처럼 실행하면 세 번 모두 `안녕, Salus!`가 출력된다. [예제 소스](../examples/hello.sal)
+
+```sh
+make -C compiler/prototype
+salus=compiler/prototype/build/salus
+workdir=$(mktemp -d)
+"$salus" run examples/hello.sal
+"$salus" run --engine mir examples/hello.sal
+"$salus" build -o "$workdir/hello" examples/hello.sal
+"$workdir/hello"
+```
+
+문자열, 정수, 실수, 불리언, 단위가 붙은 수량, 점과 좌표 변환을 보간할 수 있다. 예를 들어 `f"투여량 {125[mg] as f64[g]}"`는 `투여량 0.125 g`을 만든다. 중괄호 자체는 `{{`와 `}}`로 쓴다. 보간 결과는 함수에서 반환하거나 배열에 저장하거나 태스크에 전달할 수 있다.
+
+각 식은 왼쪽부터 한 번씩 평가한다. 중간 식에서 함수가 반환되거나 패닉·타임아웃으로 평가가 끝나면 뒤의 식은 실행하지 않는다. `Phi<str>`와 `PatientId`를 보간하면 공통 검사기가 해당 식의 위치에 `E_PHI`를 표시한다. [보호 값 오류 예제](../tests/prototype/cases/phi.sal) · [실행기 회귀 시험](../tests/g2/test_engines.py)
 
 ## RAS와 LPS를 맞춰 거리 계산하기
 
@@ -379,7 +397,7 @@ compiler/prototype/build/salus run "$salus_work/frame.sal"
 
 ## 더 실행해 보기
 
-- 문자열 보간과 함수 선언을 연습하려면 `hello.sal`을 실행해 본다. [문법 안내의 첫 프로그램](02-syntax.md#21-첫-프로그램)
+- 첫 프로그램의 `name` 값을 바꿔 보간 결과를 확인할 수 있다. [세 실행기로 인사말 실행하기](#보간한-문자열을-세-실행기에서-출력하기)
 - 시제품을 변경한 뒤에는 Python 3가 있는 환경에서 `make -C compiler/prototype test`로 명령줄 회귀 시험을 실행한다. Rust 비교와 진단 파일럿의 준비물은 별도 안내에 있다. [회귀 시험](../tests/prototype/test_cli.py) · [파일럿 진행자 안내](prereg/prototype-diagnostics-pilot.md#진행자-실행-방법)
 - 함수 인수의 평가 순서와 런타임 오류 직전 출력을 확인하려면 빌드 후 `python3 -IB tests/g2/test_prototype.py -v`를 실행한다. [G2 사례와 기대 결과](prereg/g2-coverage.md)
 - 영상 게이트웨이·4패널 뷰어·주입 속도 예제와 `salus build --release`는 제품용 언어의 설계를 살펴볼 때 사용한다. [영상 게이트웨이](../examples/radiology_gateway.sal) · [뷰어](../examples/viewer_4panel.sal) · [주입 속도](../examples/infusion_rate.sal) · [제품 툴체인 설계](../README.md#제품-툴체인-설계)

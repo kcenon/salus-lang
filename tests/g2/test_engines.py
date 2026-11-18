@@ -517,6 +517,137 @@ fn main() {
         self.compare(source, "", None, f"{self.src}:2:{line.index('as ') + 1}: [E_RUNTIME] "
                      "numeric overflow: the unit conversion result is not a finite f64")
 
+    def test_interpolation_formats_checked_values_and_preserves_raw_bytes(self):
+        self.compare((ROOT / "examples/hello.sal").read_text(encoding="utf-8"), "안녕, Salus!\n", "unit")
+        source = '''module rendered;
+fn describe(n: i32, v: f64[mg], text: str) -> str {
+    let p = Point3::<Ras>::new(2[mm], -3[mm], 0[mm]);
+    let flip = Affine::<Ras,Lps>::flip_xy();
+    f"{{{n}}}|{v as f64[g]}|{true}|{false}|{p}|{flip}|{f"안녕 {text}"}"
+}
+fn main() {
+    let message = describe(-2, 125[mg], "a\0b");
+    io::println(message);
+    io::println(f"");
+    io::println(f"{message}" == message);
+    io::println(f"{2.5} {25[%]} {1[cm] as f64[mm]}");
+    trace::audit(f"event:{message}");
+}'''
+        message = "{-2}|0.125 g|true|false|Point3<Ras>(2 mm, -3 mm, 0 mm)|Affine<Ras,Lps>::flip_xy|안녕 a\0b"
+        self.check_effects(source, [message, "", "true", "2.5 25 % 10 mm",
+                                    "audit:event:" + message.replace("\0", r"\u0000")])
+
+    def test_interpolation_effects_stop_at_return_or_panic(self):
+        source = '''module order;
+fn mark(tag: str, n: i32) -> i32 { trace::audit(tag); n }
+fn early() -> str {
+    let msg = f"{mark("first", 1)}{if true { return f"early{7}"; } else { 0 }}{mark("late", 9)}";
+    msg
+}
+fn main() {
+    io::println(early());
+    io::println(f"{{{mark("left", 1)}}}{mark("right", 2)}");
+    let zero: i32 = 0;
+    io::println(f"{mark("before", 3)}{4 / zero}{mark("unreached", 5)}");
+}'''
+        self.check_effects(source, ["audit:first", "early7", "audit:left", "audit:right", "{1}2", "audit:before"],
+                           ("/ zero", "i32 division by zero"))
+
+    def test_interpolation_resumes_a_hole_and_skips_later_holes_on_timeout(self):
+        source = '''module suspended;
+fn mark(tag: str) -> str { trace::audit(tag); f"text:{tag}" }
+async fn slow(tick: i32) -> str {
+    let text = f"held-{tick}";
+    time::sleep_until(tick).await;
+    trace::audit("resumed");
+    text
+}
+async fn main() {
+    io::println(f"first {slow(1).await}");
+    let ok = task::timeout_at(3, async |s| {
+        io::println(f"{mark("prefix")}|{slow(9).await}|{mark("late")}");
+    }).await;
+    io::println(ok);
+}'''
+        self.check_effects(source, ["audit:resumed", "first held-1", "audit:prefix", "false"])
+
+    def test_text_only_panic_releases_every_dynamic_string(self):
+        source = '''module plain;
+fn message(n: i32) -> str { f"longer than a short string {n}" }
+fn main() {
+    let text = message(41);
+    assert(text == "longer than a short string 41");
+    assert(false);
+}'''
+        panic = f"{self.src}:6:5: [E_RUNTIME] assertion failed"
+        self.compare(source, "", "unit", panic)
+        self.check_native_lifetime(panic)
+
+    def test_formatted_strings_survive_returns_arrays_fields_and_unwinding(self):
+        template = '''module storage;
+struct Box { label: str; tags: [str; 2]; secret: Phi<str>;
+    ~Box() { assert(self.label == self.tags[1]); }
+}
+fn parts(seed: str, n: i32) -> [str; 2] { ["first", f"{seed}-{n}"] }
+fn choose(items: [str; 2]) -> str post (r: r == "tag-7") {
+    if items[0] == "first" { items[1].clone() } else { "late" }
+}
+fn take(box: Box) -> str { box.label }
+fn main() {
+    let seed = f"ta{"g"}";
+    let items = parts(seed, 7);
+    let label = choose(items);
+    let protected = Phi::new(f"private-{label}");
+    let box = Box { tags: [label; 2], secret: protected, label: label };
+    let aliases = [[box.label, box.tags[0]]; 2];
+    let extracted = take(box);
+    assert(aliases[1][1] == "tag-7"); assert(extracted == aliases[0][0]);
+    assert(OUTCOME);
+}'''
+        for outcome in ("true", "false"):
+            with self.subTest(outcome=outcome):
+                source = template.replace("OUTCOME", outcome)
+                panic = None
+                if outcome == "false":
+                    row = next(i for i, line in enumerate(source.splitlines(), 1) if "assert(false)" in line)
+                    panic = f"{self.src}:{row}:5: [E_RUNTIME] assertion failed"
+                self.compare(source, "", "unit", panic)
+                self.check_native_lifetime(panic)
+
+    def test_task_captures_formatted_strings_across_join_and_cancellation(self):
+        source = '''module messages;
+async fn reader(text: str, tags: [str; 2], tick: i32) {
+    time::sleep_until(tick).await;
+    assert(text == tags[1]); assert(text == "read-7");
+}
+async fn main() {
+    let n: i32 = 7;
+    task::scope(async |s| {
+        { let msg = f"read-{n}"; s.spawn(reader(msg, [msg; 2], 2)); }
+    }).await;
+    let ok = task::timeout_at(4, async |s| {
+        { let msg = f"cancel-{n}"; s.spawn(reader(msg, [msg; 2], 9)); }
+    }).await;
+    assert(!ok);
+}'''
+        self.compare(source, "", "unit")
+        self.check_native_lifetime(tasks=True)
+
+    def test_many_interpolation_holes_keep_all_bytes(self):
+        values = [f"{i}=" + "{" + str(i) + "}" for i in range(512)]
+        source = 'module wide; fn main() { io::println(f"' + "·".join(values) + '"); }'
+        self.compare(source, "·".join(f"{i}={i}" for i in range(512)) + "\n", "unit")
+
+    def test_literal_and_single_text_interpolation_need_no_format_runtime(self):
+        self.compare('''module literals;
+fn echo(s: str) -> str { f"{s}" }
+fn main() { io::println(echo(f"{{hello}}")); io::println(f""); }
+''', "{hello}\n\n", "unit")
+        emitted = self.run_command(SALUS, "emit-llvm", self.src)
+        self.assertEqual((emitted.returncode, emitted.stderr), (0, ""))
+        for symbol in ("@salus_format_", "@salus_text_retain", "@salus_text_release"):
+            self.assertNotIn(symbol, emitted.stdout)
+
     def test_starter_program_and_both_coordinate_transforms(self):
         self.compare((ROOT / "examples/prototype.sal").read_text(encoding="utf-8"), "1 g\n0 mm\naccepted\n", "unit")
         source = '''module coordinates;
@@ -841,15 +972,14 @@ fn main() {
                            ('async fn main() { time::sleep_until(true).await; }', "E_TYPE"),
                            ('async fn main() { task::timeout_at(2, async |s| { return; }).await; }', "E_TYPE"),
                            ('fn main() { let a = AtomicI32::new(3); a.store(true); }', "E_TYPE"),
-                           ('fn main() { io::println(f"v={1}"); }', "E_MIR"),
+                           ('fn main() { let secret = Phi::new("PRIVATE-SENTINEL"); log::info(f"v={secret}"); }', "E_PHI"),
+                           ('fn main() { let xs = [1, 2]; io::println(f"xs={xs}"); }', "E_TYPE"),
                            ('fn main() { let a: [f64[s]; 1] = [1[mg]]; }', "E_UNIT"),
                            ('fn main() { let a = [[Phi::new("PRIVATE-SENTINEL")]]; log::info(a[0][0]); }', "E_PHI"),
                            ('fn main() { let a = [1, 2]; let x = a[true]; }', "E_TYPE"),
                            ('async fn main() {} fn bad() { let n: i32 = true; }', "E_TYPE")]:
             self.src.write_text("module backend; " + body, encoding="utf-8")
-            commands = [["run", "--engine", "mir"], ["emit-llvm"], ["build", "-o", self.bin]]
-            if code != "E_MIR":
-                commands = [["check"], ["run"]] + commands
+            commands = [["check"], ["run"], ["run", "--engine", "mir"], ["emit-llvm"], ["build", "-o", self.bin]]
             diagnostics = []
             for args in commands:
                 with self.subTest(body=body, command=args):

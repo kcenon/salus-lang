@@ -321,6 +321,13 @@ private:
         return result;
     }
 
+    // Static display suffix of a shown value: the unit of a quantity, else empty.
+    std::string display_unit(const Expr& shown_expr) const {
+        const auto& shown = analysis_.exprs.at(&shown_expr).type;
+        if (shown.kind == detail::Kind::Number && !shown.unit.symbols.empty()) return unit_text(shown.unit);
+        return {};
+    }
+
     Index expression(const Expr& e, Scope& scope, bool borrow = false) {
         using K = Expr::Kind;
         using B = detail::Builtin;
@@ -360,7 +367,7 @@ private:
             return dst;
         }
         case K::Unary: case K::Binary: case K::Cast: case K::Call: case K::Method:
-        case K::Array: case K::Repeat: case K::Index: case K::Construct: case K::Field: break;
+        case K::Array: case K::Repeat: case K::Index: case K::Construct: case K::Field: case K::Format: break;
         default: unsupported(e.pos, "this expression");
         }
 
@@ -385,7 +392,11 @@ private:
             if (!live_) return none;
         }
         Op op;
-        if (e.kind == K::Construct) {
+        if (e.kind == K::Format) {
+            // A single text part, including a computed one, already has the right value.
+            if (args.size() == 1 && fn_.slots.at(args.front()) == Type::Text) return args.front();
+            op = args.empty() ? Op::String : Op::Format;
+        } else if (e.kind == K::Construct) {
             op = Op::MakeStruct;
             std::vector<Index> fields(args.size());
             for (Index i = 0; i < args.size(); ++i) fields.at(meta.field_indices.at(i)) = args[i];
@@ -450,9 +461,9 @@ private:
         if (op == Op::Guard) i.text = "assert";
         if (op == Op::Scale) i.number = meta.number;
         if (op == Op::Integer) i.integer = analysis_.exprs.at(&e.args.front()).type.length;
-        if (op == Op::Print) {
-            const auto& shown = analysis_.exprs.at(&e.args.front()).type;
-            if (shown.kind == detail::Kind::Number && !shown.unit.symbols.empty()) i.text = unit_text(shown.unit);
+        if (op == Op::Print) i.text = display_unit(e.args.front());
+        if (op == Op::Format) {
+            for (const Expr& part : e.args) i.format_units.push_back(display_unit(part));
         }
         if (op == Op::Send || op == Op::Receive || op == Op::SleepUntil ||
             (op == Op::Call && meta.callee->is_async))

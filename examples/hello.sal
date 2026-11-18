@@ -1,0 +1,7 @@
+module hello;
+import std.io;
+
+export fn main() {
+    let name = "Salus";
+    io::println(f"안녕, {name}!");
+}

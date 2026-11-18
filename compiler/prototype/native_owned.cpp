@@ -14,11 +14,11 @@ namespace {
 
 using Destructor = void (*)(std::int32_t, void*);
 using DropHit = void (*)(std::int32_t, std::int32_t, std::int32_t);
-enum class Child : std::int32_t { Scalar, Owned, SharedArray };
+using salus::native::OwnedChild;
 
 struct Member {
     salus::native::Cell cell;
-    Child kind = Child::Scalar;
+    OwnedChild kind = OwnedChild::Scalar;
 };
 
 struct Object {
@@ -61,7 +61,7 @@ Object* salus_owned_new(std::int32_t count, Destructor destructor, DropHit hit,
 void* salus_owned_cell(Object* object, std::int32_t i) { return &object->members.at(i).cell; }
 
 void salus_owned_tag(Object* object, std::int32_t i, std::int32_t kind) {
-    object->members.at(i).kind = static_cast<Child>(kind);
+    object->members.at(i).kind = static_cast<OwnedChild>(kind);
 }
 
 void salus_owned_drop(Object* ptr, std::int32_t depth) {
@@ -71,9 +71,11 @@ void salus_owned_drop(Object* ptr, std::int32_t depth) {
     auto drop_children = [&] {
         while (remaining > 0) {
             const Member& field = object->members[--remaining];
-            if (field.kind == Child::Owned) salus_owned_drop(static_cast<Object*>(field.cell.handle()), depth);
-            if (field.kind == Child::SharedArray)
+            if (field.kind == OwnedChild::Owned) salus_owned_drop(static_cast<Object*>(field.cell.handle()), depth);
+            if (field.kind == OwnedChild::SharedArray)
                 salus_array_release(static_cast<salus::native::Array*>(field.cell.handle()));
+            if (field.kind == OwnedChild::SharedText)
+                salus_text_release(static_cast<salus::native::Text*>(field.cell.handle()));
         }
     };
     try {

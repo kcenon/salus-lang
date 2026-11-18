@@ -54,7 +54,7 @@ enum class Op {
     MakeArray, RepeatArray, IndexArray, MakeStruct, Field, TakeField, Drop,
     ChannelNew, Send, Receive, ScopeOpen, TimedOpen, ScopeJoin, ScopeClose, Spawn,
     ClockNow, SleepUntil, AtomicNew, AtomicLoad, AtomicStore, JumpExpired, JumpCancelled, CancelReturn,
-    Call, Print, Audit, Guard, Branch, Jump, Return
+    Call, Print, Format, Audit, Guard, Branch, Jump, Return
 };
 
 // Each operand is a typed frame slot. A Unit result has no slot. Branches
@@ -68,6 +68,8 @@ enum class Op {
 // JumpCancelled branch to target when true, otherwise fall through without source branch hits.
 // CancelReturn propagates cancellation after normal drops, bypassing postconditions.
 // Drop lists the owning slots to clear and destroy, in execution order.
+// Format concatenates the display text of its already evaluated operands, in
+// order, into a Text result; format_units[i] is the unit suffix of args[i].
 struct Instruction {
     Op op;
     Position pos;
@@ -78,6 +80,9 @@ struct Instruction {
     double number = 0;     // f64 literal or Scale conversion factor.
     Index target = none;   // Call target, branch/jump destination, or field index.
     Index otherwise = none;
+    // Format only, parallel to args: the canonical unit_text of a quantity
+    // operand, or an empty string for every other operand.
+    std::vector<std::string> format_units;
 };
 
 struct Function {

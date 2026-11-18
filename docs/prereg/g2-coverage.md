@@ -229,3 +229,18 @@ python3 -IB tests/g2/test_engines.py compiler/prototype/build/salus --sanitize-n
 ```
 
 MIR 변환, MIR 실행기, LLVM 생성, 거리 함수의 단위 구현에 Claude Code `claude-opus-5-5`를 사용했다. 각 호출의 경과 시간은 순서대로 80.3초, 50.2초, 91.1초, 70.5초였다. CLI가 보고한 합계는 입력 455,039토큰(일반 38, 캐시 쓰기 118,290, 캐시 읽기 336,711), 출력 24,421토큰이다. 처음 세 호출은 병렬로 실행했다. 이 수치는 네 번의 구현 호출 실측이며, 통합·검토·빌드·시험 시간은 별도로 소요됐다.
+
+## 2026-11-19 문자열 보간과 값의 수명
+
+구현 전에는 문법 안내의 `f"안녕, {name}!"`에서 MIR 실행과 네이티브 빌드가 `E_MIR`로 중단됐다. 같은 소스를 AST, MIR과 LLVM 네이티브에서 실행해 표준 출력 `안녕, Salus!`를 확인했다. 보간 결과를 함수에서 반환하거나 배열·구조체에 저장하고, 문자열을 캡처한 태스크가 합류하거나 취소되는 경로도 시험했다. [예제 실행 방법](../usage.md#보간한-문자열을-세-실행기에서-출력하기)
+
+회귀 시험은 단위와 좌표계 표기, 한글, 중첩 보간, NUL 바이트, 감사 기록의 이스케이프 처리를 독립적인 기대값과 비교한다. 512개 식을 보간하는 시험은 순서와 출력 바이트를 검사한다. 앞의 식이 함수에서 반환되거나 패닉을 일으키거나 가상 시계의 타임아웃으로 취소되면 뒤의 식이 남겼을 감사 기록이 없어야 한다. 보호 값을 보간한 프로그램은 모든 진입점에서 같은 위치의 `E_PHI`를 반환해야 한다. [실행기 회귀 시험](../../tests/g2/test_engines.py)
+
+네이티브 실행 파일은 문자열 리터럴을 읽기 전용으로 보관하고, 동적으로 만든 문자열의 참조를 프레임·집합 값·태스크 인수에서 관리한다. 정상 반환, 패닉, 취소를 각각 같은 프로세스에서 20회 반복해 매회 실행 전후의 미해제 할당 수를 비교했다. 문자열만 사용하는 패닉 사례의 LLVM IR에서 참조 해제를 생략한 대조 실행은 첫 회에 실패했다. 원본은 같은 위치의 패닉을 20회 확인하며 통과했다. [네이티브 문자열 구현](../../compiler/prototype/native_text.cpp) · [할당 수 검사기](../../tests/g2/array_lifetime.cpp)
+
+```sh
+make -C compiler/prototype all sanitized-runtime
+python3 -IB tests/g2/test_engines.py compiler/prototype/build/salus --sanitize-native DualEngines.test_text_only_panic_releases_every_dynamic_string DualEngines.test_interpolation_resumes_a_hole_and_skips_later_holes_on_timeout
+```
+
+MIR 변환·실행, 네이티브 문자열 런타임, LLVM 생성을 Claude Code `claude-opus-5-5`로 병렬 수행했다. 각 호출의 경과 시간은 순서대로 119.1초, 99.1초, 293.8초였다. CLI가 보고한 합계는 입력 1,089,878토큰(일반 60, 캐시 쓰기 124,967, 캐시 읽기 964,851), 출력 44,271토큰이다. 통합·코드 검토·시험은 별도로 수행했다. 문자열 회귀는 사전 등록된 G2 16건·24개 지점과 별도로 집계한다.

@@ -40,8 +40,21 @@
 // Spatial points are inline `[3 x double]` values (24 bytes, align 8) built
 // and read with insertvalue/extractvalue; affine transforms are stateless i1
 // markers (always false). Distance calls the C ABI salus_hypot3.
+//
+// Text, Phi and PatientId values are `ptr` handles to a runtime text header
+// { i64 references, ptr bytes, i64 size }. Language literals are immortal
+// constant headers (references = 0) over the pooled byte arrays. Modules
+// using checked f-strings (Op::Format) may hold dynamic, reference-counted
+// text: those modules take the exception-based panic path, and every text
+// frame slot is counted exactly like a copy array (null-initialized, retained
+// on borrowed stores, released at exit, cancellation and unwinding). Plain
+// modules keep text as borrowed immortal literals with no retain/release.
+// A format builds its result through salus_format_new/salus_format_append,
+// passing the address of each checked operand slot with its static display
+// kind; the builder is parked in a frame slot so unwinding releases it.
 
 #include "mir.hpp"
+#include "native_cell.hpp"
 
 #include <array>
 #include <bit>
@@ -63,7 +76,8 @@ namespace salus::mir {
 
 namespace {
 
-constexpr std::string_view kTextType = "{ ptr, i64 }";
+constexpr std::string_view kTextHeader = "{ i64, ptr, i64 }"; // references, bytes, size
+constexpr std::string_view kFormatSlot = "%fmt";
 constexpr std::string_view kPointType = "[3 x double]";
 constexpr std::string_view kHexDigits = "0123456789ABCDEF";
 constexpr std::string_view kDropHit = "@salus.drop_hit";
@@ -83,7 +97,7 @@ std::string llvm_type(Type type) {
     case Type::Bool: return "i1";
     case Type::Text:
     case Type::Phi:
-    case Type::PatientId: return std::string(kTextType);
+    case Type::PatientId: return "ptr"; // Text header handle.
     case Type::Array: return "ptr";
     case Type::Struct: return "ptr";
     case Type::Channel:
@@ -99,6 +113,10 @@ std::string llvm_type(Type type) {
 
 bool is_array(Type type) {
     return type.kind == Type::Array;
+}
+
+bool is_text_like(Type type) {
+    return type == Type::Text || type == Type::Phi || type == Type::PatientId;
 }
 
 std::string task_symbol(std::size_t index) {
@@ -161,11 +179,7 @@ std::string position_args(Position pos) {
 class ConstantPool {
 public:
     std::string bytes(const std::string& data) {
-        const auto [it, inserted] = ids_.try_emplace(data, entries_.size());
-        if (inserted) {
-            entries_.push_back(data);
-        }
-        return "@.str." + std::to_string(it->second);
+        return "@.str." + std::to_string(intern(data));
     }
 
     std::string c_string(std::string_view data) {
@@ -174,7 +188,19 @@ public:
         return bytes(terminated);
     }
 
+    // One immortal text header (references = 0) per unique language string,
+    // pointing at the pooled bytes.
+    std::string text(const std::string& data) {
+        const auto index = intern(data);
+        text_headers_.insert(index);
+        return "@.text." + std::to_string(index);
+    }
+
     void emit(std::ostream& out) const {
+        for (const auto i : text_headers_) {
+            out << "@.text." << i << " = private unnamed_addr constant " << kTextHeader << " { i64 0, ptr @.str."
+                << i << ", i64 " << entries_[i].size() << " }\n";
+        }
         for (std::size_t i = 0; i < entries_.size(); ++i) {
             const std::string& data = entries_[i];
             out << "@.str." << i << " = private unnamed_addr constant [" << data.size() << " x i8] ";
@@ -191,8 +217,15 @@ public:
     }
 
 private:
+    std::size_t intern(const std::string& data) {
+        const auto [it, inserted] = ids_.try_emplace(data, entries_.size());
+        if (inserted) entries_.push_back(data);
+        return it->second;
+    }
+
     std::map<std::string, std::size_t> ids_;
     std::vector<std::string> entries_;
+    std::set<std::size_t> text_headers_;
 };
 
 // Which external functions the generated code actually references.
@@ -242,6 +275,11 @@ struct RuntimeUse {
     bool atomic_store = false;
     bool hypot3 = false;
     bool write_point = false;
+    bool text_retain = false;
+    bool text_release = false;
+    bool format_new = false;
+    bool format_append = false;
+    bool args_keep_text = false;
 
     void emit(std::ostream& out) const {
         const std::pair<bool, std::string_view> declarations[] = {
@@ -290,6 +328,11 @@ struct RuntimeUse {
             {atomic_store, "declare void @salus_atomic_store(i32, i32, i32, i32)"},
             {hypot3, "declare double @salus_hypot3(double, double, double)"},
             {write_point, "declare void @salus_write_point(double, double, double, ptr, i64)"},
+            {text_retain, "declare void @salus_text_retain(ptr)"},
+            {text_release, "declare void @salus_text_release(ptr)"},
+            {format_new, "declare ptr @salus_format_new()"},
+            {format_append, "declare void @salus_format_append(ptr, i32, ptr, ptr, i64)"},
+            {args_keep_text, "declare void @salus_args_keep_text(ptr, i32, ptr)"},
         };
         bool any = false;
         for (const auto& [used, text] : declarations) {
@@ -308,7 +351,8 @@ struct Context {
     const Module& module;
     std::string_view source;
     bool hits;
-    bool owning; // Structures or tasks: exception-based panics (and owned objects when declared).
+    bool owning; // Structures, tasks or dynamically formatted text require unwinding.
+    bool dynamic_text;
     ConstantPool& pool;
     RuntimeUse& runtime;
     // LLVM function attributes precede the optional personality clause.
@@ -358,9 +402,13 @@ public:
             structure_of(ctx_.module, fn_.result);
         }
         for (Type type : fn_.slots) {
-            if (is_copy_array(type)) has_array_slots_ = true;
+            if (is_counted(type)) has_counted_slots_ = true;
         }
-        cleanup_ = ctx_.owning && (has_array_slots_ || !fn_.owners.empty());
+        for (const Instruction& ins : fn_.code) {
+            if (ins.op == Op::Format) format_slot_ = true;
+        }
+        if (format_slot_) has_counted_slots_ = true;
+        cleanup_ = ctx_.owning && (has_counted_slots_ || !fn_.owners.empty());
         if (cleanup_) {
             ctx_.runtime.personality = true;
         }
@@ -383,18 +431,24 @@ public:
                 line(slot_name(s) + " = alloca " + llvm_type(fn_.slots[s]));
             }
         }
-        if (has_array_slots_ && fn_.result != Type::Unit) {
+        if (format_slot_) {
+            line(std::string(kFormatSlot) + " = alloca ptr");
+        }
+        if (has_counted_slots_ && fn_.result != Type::Unit) {
             line("%retval = alloca " + llvm_type(fn_.result));
         }
         for (Index s = fn_.parameters; s < fn_.slots.size(); ++s) {
-            if (is_copy_array(fn_.slots[s]) || owns_type(fn_.slots[s])) {
+            if (is_counted(fn_.slots[s]) || owns_type(fn_.slots[s])) {
                 line("store ptr null, ptr " + slot_name(s));
             }
         }
+        if (format_slot_) {
+            line("store ptr null, ptr " + std::string(kFormatSlot));
+        }
         for (Index p = 0; p < fn_.parameters; ++p) {
             const std::string param = "%p" + std::to_string(p);
-            if (is_copy_array(fn_.slots[p])) {
-                retain(param);
+            if (is_counted(fn_.slots[p])) {
+                retain(param, fn_.slots[p]); // Arguments arrive borrowed.
             }
             line("store " + llvm_type(fn_.slots[p]) + ' ' + param + ", ptr " + slot_name(p));
         }
@@ -431,7 +485,8 @@ private:
     unsigned next_temp_ = 0;
     unsigned next_label_ = 0;
     bool open_ = false;
-    bool has_array_slots_ = false;
+    bool has_counted_slots_ = false; // Any counted frame reference (copy arrays, dynamic text, builder).
+    bool format_slot_ = false;     // %fmt parks the format builder under construction.
     bool exit_used_ = false;
     bool cleanup_ = false;   // Throwing calls are invokes unwinding to %lpad.
     bool lpad_used_ = false;
@@ -451,6 +506,12 @@ private:
     bool owns_type(Type type) const { return ctx_.module.owns(type); }
 
     bool is_copy_array(Type type) const { return is_array(type) && !owns_type(type); }
+
+    // Dynamic text only exists in modules using Op::Format.
+    bool is_counted_text(Type type) const { return ctx_.dynamic_text && is_text_like(type); }
+
+    // Frame values holding one counted runtime reference (or null).
+    bool is_counted(Type type) const { return is_copy_array(type) || is_counted_text(type); }
 
     void find_leaders() {
         leader_.assign(fn_.code.size(), false);
@@ -511,12 +572,24 @@ private:
         line("store ptr null, ptr " + slot_name(slot));
     }
 
-    void retain(const std::string& handle) {
+    void retain(const std::string& handle, Type type) {
+        if (is_counted_text(type)) {
+            ctx_.runtime.text_retain = true;
+            line("call void @salus_text_retain(ptr " + handle + ")");
+            return;
+        }
+        if (!is_copy_array(type)) invalid("retain of an uncounted value");
         ctx_.runtime.array_retain = true;
         line("call void @salus_array_retain(ptr " + handle + ")");
     }
 
-    void release(const std::string& handle) {
+    void release(const std::string& handle, Type type) {
+        if (is_counted_text(type)) {
+            ctx_.runtime.text_release = true;
+            line("call void @salus_text_release(ptr " + handle + ")");
+            return;
+        }
+        if (!is_copy_array(type)) invalid("release of an uncounted value");
         ctx_.runtime.array_release = true;
         line("call void @salus_array_release(ptr " + handle + ")");
     }
@@ -555,13 +628,13 @@ private:
     // counted reference: borrowed values are retained first, owned ones
     // transferred, and the previous reference is released afterwards.
     void assign(Index dst, Type type, const std::string& value, bool owned) {
-        if (!is_copy_array(type)) {
+        if (!is_counted(type)) {
             store(dst, type, value);
             return;
         }
         if (dst == none) {
             if (owned) {
-                release(value);
+                release(value, type);
             }
             return;
         }
@@ -569,12 +642,12 @@ private:
             invalid("destination slot type mismatch");
         }
         if (!owned) {
-            retain(value);
+            retain(value, type);
         }
         const std::string old = temp();
         line(old + " = load ptr, ptr " + slot_name(dst));
         line("store ptr " + value + ", ptr " + slot_name(dst));
-        release(old);
+        release(old, type);
     }
 
     // Places a freshly produced owned object into its destination, or drops
@@ -588,10 +661,15 @@ private:
     }
 
     std::pair<std::string, std::string> text_parts(const std::string& text) {
+        const std::string data_field = temp();
         const std::string data = temp();
+        const std::string size_field = temp();
         const std::string size = temp();
-        line(data + " = extractvalue " + std::string(kTextType) + ' ' + text + ", 0");
-        line(size + " = extractvalue " + std::string(kTextType) + ' ' + text + ", 1");
+        const std::string header(kTextHeader);
+        line(data_field + " = getelementptr inbounds " + header + ", ptr " + text + ", i32 0, i32 1");
+        line(data + " = load ptr, ptr " + data_field);
+        line(size_field + " = getelementptr inbounds " + header + ", ptr " + text + ", i32 0, i32 2");
+        line(size + " = load i64, ptr " + size_field);
         return {data, size};
     }
 
@@ -657,12 +735,13 @@ private:
         case Op::Boolean:
             store(ins.dst, Type::Bool, ins.integer != 0 ? "true" : "false");
             return;
-        case Op::String: {
-            const std::string data = ctx_.pool.bytes(ins.text);
-            store(ins.dst, Type::Text,
-                  "{ ptr " + data + ", i64 " + std::to_string(ins.text.size()) + " }");
+        case Op::String:
+            // Immortal literal header: ownership transfer is a no-op.
+            assign(ins.dst, Type::Text, ctx_.pool.text(ins.text), true);
             return;
-        }
+        case Op::Format:
+            format(ins);
+            return;
         case Op::Copy:
         case Op::Bind:
             copy(ins);
@@ -692,7 +771,7 @@ private:
             if (slot_type(src) != Type::Text) {
                 invalid("Protect operand must be text");
             }
-            store(ins.dst, Type::Phi, load(src));
+            assign(ins.dst, Type::Phi, load(src), false); // Shares the borrowed text.
             return;
         }
         case Op::MakeArray:
@@ -1037,17 +1116,23 @@ private:
         if (slot_type(src) != type) invalid("aggregate member type mismatch");
         const std::string value = load(src);
         const std::string cell = owned_cell(object, std::to_string(index));
-        if (is_copy_array(type)) {
-            retain(value);
+        if (is_counted(type)) {
+            retain(value, type); // The cell owns its own reference.
         }
         line("store " + llvm_type(type) + ' ' + value + ", ptr " + cell);
-        if (owns_type(type)) {
+        using salus::native::OwnedChild;
+        const auto tag = [&](OwnedChild kind) {
             ctx_.runtime.owned_tag = true;
-            line("call void @salus_owned_tag(ptr " + object + ", i32 " + std::to_string(index) + ", i32 1)");
+            line("call void @salus_owned_tag(ptr " + object + ", i32 " + std::to_string(index) + ", i32 " +
+                 std::to_string(static_cast<std::int32_t>(kind)) + ")");
+        };
+        if (owns_type(type)) {
+            tag(OwnedChild::Owned);
             clear(src);
         } else if (is_copy_array(type)) {
-            ctx_.runtime.owned_tag = true;
-            line("call void @salus_owned_tag(ptr " + object + ", i32 " + std::to_string(index) + ", i32 2)");
+            tag(OwnedChild::SharedArray);
+        } else if (is_counted_text(type)) {
+            tag(OwnedChild::SharedText);
         }
     }
 
@@ -1075,15 +1160,18 @@ private:
         }
         ctx_.runtime.array_new = true;
         const std::string handle = temp();
-        line(handle + " = call ptr @salus_array_new(i32 " + std::to_string(count) +
-             ", i32 " + (is_array(shape.element) ? "1" : "0") + ")");
+        using salus::native::ArrayElement;
+        const auto element = is_array(shape.element) ? ArrayElement::NestedArray :
+                             is_counted_text(shape.element) ? ArrayElement::SharedText : ArrayElement::Scalar;
+        line(handle + " = call ptr @salus_array_new(i32 " + std::to_string(count) + ", i32 " +
+             std::to_string(static_cast<std::int32_t>(element)) + ")");
         for (std::int32_t i = 0; i < count; ++i) {
             const Index src = arg(ins, i);
             if (slot_type(src) != shape.element) {
                 invalid("array element type mismatch");
             }
             const std::string value = load(src);
-            if (is_array(shape.element)) retain(value); // One owned reference per physical cell.
+            if (is_counted(shape.element)) retain(value, shape.element); // One owned reference per physical cell.
             const std::string cell = array_at(handle, std::to_string(i));
             line("store " + llvm_type(shape.element) + ' ' + value + ", ptr " + cell);
         }
@@ -1240,7 +1328,7 @@ private:
     void cancel_return(const Instruction& ins) {
         if (!ctx_.module.tasks) invalid("task operation in a module without tasks");
         if (ins.dst != none || !ins.args.empty()) invalid("cancel return takes no operands");
-        release_copy_arrays();
+        release_counted_slots();
         if (fn_.result == Type::Unit) {
             line("ret void");
         } else {
@@ -1277,6 +1365,9 @@ private:
             if (is_copy_array(type)) {
                 ctx_.runtime.args_keep_array = true;
                 line("call void @salus_args_keep_array(ptr " + box + ", i32 " + index + ", ptr " + value + ")");
+            } else if (is_counted_text(type)) {
+                ctx_.runtime.args_keep_text = true;
+                line("call void @salus_args_keep_text(ptr " + box + ", i32 " + index + ", ptr " + value + ")");
             } else {
                 ctx_.runtime.args_cell = true;
                 const std::string cell = temp();
@@ -1414,6 +1505,51 @@ private:
             break;
         }
         invalid("print of unit value");
+    }
+
+    // Checked f-string: every operand is validated against its static
+    // display kind before any code is emitted, then a fresh builder receives
+    // one append per operand (the address of the checked frame slot plus its
+    // label). No user code runs between the appends. The builder is parked in
+    // %fmt so an unwinding append releases it; the finished text owns one
+    // reference and is transferred into the destination.
+    void format(const Instruction& ins) {
+        using salus::native::FormatKind;
+        if (ins.format_units.size() != ins.args.size()) invalid("format unit count does not match its operands");
+        if (ins.dst != none && slot_type(ins.dst) != Type::Text) invalid("format result must be text");
+        const std::string parked(kFormatSlot);
+        ctx_.runtime.format_new = true;
+        const std::string builder = throwing_call("ptr", "@salus_format_new", "");
+        line("store ptr " + builder + ", ptr " + parked);
+        for (std::size_t i = 0; i < ins.args.size(); ++i) {
+            const Index slot = arg(ins, i);
+            const Type type = slot_type(slot);
+            std::string label = ins.format_units[i];
+            if (!label.empty() && type != Type::F64) invalid("format unit on a non-f64 operand");
+            FormatKind kind;
+            switch (type.kind) {
+            case Type::Text: kind = FormatKind::Text; break;
+            case Type::I32: kind = FormatKind::I32; break;
+            case Type::F64: kind = FormatKind::F64; break;
+            case Type::Bool: kind = FormatKind::Bool; break;
+            case Type::PointLps: case Type::PointRas:
+                kind = FormatKind::Point;
+                label = spatial_label(type);
+                break;
+            case Type::AffineLpsRas: case Type::AffineRasLps:
+                kind = FormatKind::Affine;
+                label = spatial_label(type);
+                break;
+            default: invalid("format operand cannot be displayed");
+            }
+            const std::string bytes = label.empty() ? "null" : ctx_.pool.bytes(label);
+            ctx_.runtime.format_append = true;
+            throwing_call("void", "@salus_format_append",
+                          "ptr " + builder + ", i32 " + std::to_string(static_cast<std::int32_t>(kind)) +
+                          ", ptr " + slot_name(slot) + ", ptr " + bytes + ", i64 " + std::to_string(label.size()));
+        }
+        line("store ptr null, ptr " + parked); // Ownership leaves the builder slot.
+        assign(ins.dst, Type::Text, builder, true);
     }
 
     // ---- Spatial values: inline [3 x double] points, i1 affine markers ----
@@ -1572,12 +1708,12 @@ private:
             const Index src = arg(ins, 0);
             if (slot_type(src) != fn_.result) invalid("return type mismatch");
             value = load(src);
-            if (is_copy_array(fn_.result)) retain(value); // Transferred to the caller after frame cleanup.
+            if (is_counted(fn_.result)) retain(value, fn_.result); // Transferred to the caller after frame cleanup.
             if (owns_type(fn_.result)) clear(src);       // Moved to the caller.
-            if (has_array_slots_) line("store " + llvm_type(fn_.result) + ' ' + value + ", ptr %retval");
+            if (has_counted_slots_) line("store " + llvm_type(fn_.result) + ' ' + value + ", ptr %retval");
         }
         hit("mir.return", ins.pos);
-        if (has_array_slots_) {
+        if (has_counted_slots_) {
             exit_used_ = true;
             line("br label %exit");
         } else if (fn_.result == Type::Unit) {
@@ -1588,20 +1724,27 @@ private:
         open_ = false;
     }
 
-    void release_copy_arrays() {
+    // Releases every counted frame reference: copy arrays, dynamic text slots
+    // and a pending format builder (null references are no-ops).
+    void release_counted_slots() {
         for (Index s = 0; s < fn_.slots.size(); ++s) {
-            if (is_copy_array(fn_.slots[s])) {
+            if (is_counted(fn_.slots[s])) {
                 const std::string handle = temp();
                 line(handle + " = load ptr, ptr " + slot_name(s));
-                release(handle);
+                release(handle, fn_.slots[s]);
             }
+        }
+        if (format_slot_) {
+            const std::string builder = temp();
+            line(builder + " = load ptr, ptr " + std::string(kFormatSlot));
+            release(builder, Type::Text);
         }
     }
 
-    // Shared normal-return path: drops every frame-owned array reference.
+    // Shared normal-return path for frame-owned references.
     void emit_exit() {
         start_block("exit");
-        release_copy_arrays();
+        release_counted_slots();
         if (fn_.result == Type::Unit) {
             line("ret void");
         } else {
@@ -1621,7 +1764,7 @@ private:
     }
 
     // Exceptional frame cleanup: live owners in reverse allocation order,
-    // the protected result last, then every copy-array reference.
+    // the protected result last, then every shared reference.
     void emit_landing_pad() {
         start_block("lpad");
         line("%lp = landingpad { ptr, i32 } cleanup");
@@ -1633,7 +1776,7 @@ private:
         if (fn_.protected_result != none) {
             unwind_drop(fn_.protected_result);
         }
-        release_copy_arrays();
+        release_counted_slots();
         line("resume { ptr, i32 } %lp");
         open_ = false;
     }
@@ -1693,7 +1836,9 @@ void emit_main(const Context& ctx, bool result, std::ostream& out) {
     const Module& module = ctx.module;
     RuntimeUse& runtime = ctx.runtime;
     const Function& entry = module.functions[module.entry];
-    const bool guarded = !module.structures.empty();
+    // Exception-based modules (structures or dynamic text) catch Salus panics
+    // in salus_try_main after the frames have unwound and released.
+    const bool guarded = ctx.owning;
     if (guarded) out << "define internal i32 " << kEntryThunk;
     else out << "define i32 @main";
     out << "()" << ctx.attributes << " {\nentry:\n";
@@ -1708,6 +1853,9 @@ void emit_main(const Context& ctx, bool result, std::ostream& out) {
         } else if (is_array(entry.result)) {
             runtime.array_release = true;
             out << "  call void @salus_array_release(ptr %result)\n";
+        } else if (ctx.dynamic_text && is_text_like(entry.result)) {
+            runtime.text_release = true;
+            out << "  call void @salus_text_release(ptr %result)\n";
         }
     }
     emit_trace(entry, result, runtime, out);
@@ -1811,15 +1959,17 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
 
     ConstantPool pool;
     RuntimeUse runtime;
-    const bool owning = !module.structures.empty() || module.tasks;
-    const Context context{module, source, hits, owning, pool, runtime, sanitize_native ? " sanitize_address" : ""};
-
+    bool dynamic_text = false;
     std::set<Index> spawn_targets;
     for (const Function& function : module.functions) {
         for (const Instruction& ins : function.code) {
             if (ins.op == Op::Spawn) spawn_targets.insert(ins.target);
+            if (ins.op == Op::Format) dynamic_text = true;
         }
     }
+    const bool owning = !module.structures.empty() || module.tasks || dynamic_text;
+    const Context context{module, source, hits, owning, dynamic_text, pool, runtime,
+                          sanitize_native ? " sanitize_address" : ""};
 
     std::ostringstream body;
     for (Index index = 0; index < module.functions.size(); ++index) {

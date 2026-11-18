@@ -376,38 +376,50 @@ private:
             left);
     }
 
-    void print(const Frame& frame, const Instruction& inst, const Value& value) {
-        if (!inst.text.empty() && !std::holds_alternative<double>(value)) {
-            throw std::logic_error("mir::run: unit suffix on non-f64 print");
+    // The single scalar display used by Print and Format. The checked slot
+    // type selects the rendering; protected bytes, aggregates, handles and
+    // unit values are never rendered. Text bytes are appended verbatim.
+    static void display(std::string& text, Type type, std::string_view unit, const Value& value) {
+        if (!unit.empty() && type != Type::F64) throw std::logic_error("mir::run: unit suffix on non-f64 display");
+        switch (type.kind) {
+        case Type::I32: text += std::to_string(as<std::int32_t>(value)); return;
+        case Type::Bool: text += as<bool>(value) ? "true" : "false"; return;
+        case Type::Text: text += as<std::string>(value); return;
+        case Type::F64:
+            text += salus::format_number(as<double>(value));
+            if (!unit.empty()) {
+                text += ' ';
+                text += unit;
+            }
+            return;
+        case Type::PointRas:
+        case Type::PointLps:
+            text += salus::format_point(spatial_label(type), as<Point>(value));
+            return;
+        case Type::AffineRasLps:
+        case Type::AffineLpsRas:
+            (void)as<Affine>(value);
+            text += spatial_label(type);
+            return;
+        default: throw std::logic_error("mir::run: value cannot be displayed");
         }
-        std::visit(
-            [&](const auto& v) {
-                using T = std::decay_t<decltype(v)>;
-                if constexpr (std::is_same_v<T, std::int32_t>) {
-                    out_ << std::to_string(v);
-                } else if constexpr (std::is_same_v<T, double>) {
-                    out_ << salus::format_number(v);
-                    if (!inst.text.empty()) {
-                        out_ << ' ' << inst.text;
-                    }
-                } else if constexpr (std::is_same_v<T, bool>) {
-                    out_ << (v ? "true" : "false");
-                } else if constexpr (std::is_same_v<T, std::string>) {
-                    out_.write(v.data(), static_cast<std::streamsize>(v.size()));
-                } else if constexpr (std::is_same_v<T, Point>) {
-                    const Type type = frame.function->slots.at(inst.args.at(0));
-                    if (!is_point(type)) throw std::logic_error("mir::run: point value in a non-point slot");
-                    out_ << salus::format_point(spatial_label(type), v);
-                } else if constexpr (std::is_same_v<T, Affine>) {
-                    const Type type = frame.function->slots.at(inst.args.at(0));
-                    if (!is_affine(type)) throw std::logic_error("mir::run: affine value in a non-affine slot");
-                    out_ << spatial_label(type);
-                } else {
-                    throw std::logic_error("mir::run: value cannot be printed");
-                }
-            },
-            value);
-        out_ << '\n';
+    }
+
+    void print(const Frame& frame, const Instruction& inst, const Value& value) {
+        std::string line;
+        display(line, frame.function->slots.at(inst.args.at(0)), inst.text, value);
+        out_ << line << '\n';
+    }
+
+    void format(Frame& frame, const Instruction& inst) {
+        if (inst.format_units.size() != inst.args.size()) {
+            throw std::logic_error("mir::run: format units do not match its operands");
+        }
+        std::string text;
+        for (std::size_t i = 0; i < inst.args.size(); ++i) {
+            display(text, frame.function->slots.at(inst.args[i]), inst.format_units[i], arg(frame, inst, i));
+        }
+        store(frame, inst.dst, std::move(text));
     }
 
     // -- Aggregates ------------------------------------------------------------
@@ -740,6 +752,9 @@ void Machine::step() {
     }
     case Op::Print:
         print(frame, inst, arg(frame, inst, 0));
+        break;
+    case Op::Format:
+        format(frame, inst);
         break;
     case Op::MakePoint: {
         if (inst.args.size() != 3) {

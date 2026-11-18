@@ -19,7 +19,7 @@ DEP_FLAGS   = -MMD -MP
 
 SOURCES := parse.cpp units.cpp i32.cpp scalar_io.cpp spatial.cpp ownership.cpp scheduler.cpp task_runtime.cpp engine.cpp mir_lower.cpp mir_vm.cpp mir_llvm.cpp native_build.cpp main.cpp
 OBJECTS := $(addprefix $(BUILD_DIR)/,$(SOURCES:.cpp=.o))
-RT_SOURCES := native_runtime.cpp native_arrays.cpp native_owned.cpp native_observe.cpp native_tasks.cpp scheduler.cpp task_runtime.cpp scalar_io.cpp spatial.cpp
+RT_SOURCES := native_runtime.cpp native_arrays.cpp native_owned.cpp native_observe.cpp native_tasks.cpp native_text.cpp scheduler.cpp task_runtime.cpp scalar_io.cpp spatial.cpp
 RT_OBJS := $(addprefix $(BUILD_DIR)/rt-,$(RT_SOURCES:.cpp=.o))
 SAN_RT_OBJS := $(addprefix $(BUILD_DIR)/san-rt-,$(RT_SOURCES:.cpp=.o))
 DEPS    := $(OBJECTS:.o=.d) $(RT_OBJS:.o=.d) $(SAN_RT_OBJS:.o=.d)

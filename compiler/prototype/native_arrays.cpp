@@ -7,19 +7,20 @@ namespace salus::native {
 
 struct Array {
     std::size_t references = 1;
-    bool contains_arrays;
+    ArrayElement element;
     std::vector<Cell> cells;
-    Array(std::int32_t count, bool nested) : contains_arrays(nested), cells(count) {}
+    Array(std::int32_t count, ArrayElement kind) : element(kind), cells(static_cast<std::size_t>(count)) {}
 };
 
 } // namespace salus::native
 
 using salus::native::Array;
+using salus::native::ArrayElement;
 
 extern "C" {
 
-Array* salus_array_new(std::int32_t physical_count, std::int32_t nested) {
-    return new Array(physical_count, nested != 0);
+Array* salus_array_new(std::int32_t physical_count, std::int32_t element) {
+    return new Array(physical_count, static_cast<ArrayElement>(element));
 }
 
 void salus_array_retain(Array* array) {
@@ -28,8 +29,12 @@ void salus_array_retain(Array* array) {
 
 void salus_array_release(Array* array) {
     if (!array || --array->references != 0) return;
-    if (array->contains_arrays) {
+    // LLVM retains on insertion, so each stored physical cell owns one reference.
+    if (array->element == ArrayElement::NestedArray) {
         for (const auto& cell : array->cells) salus_array_release(static_cast<Array*>(cell.handle()));
+    } else if (array->element == ArrayElement::SharedText) {
+        for (const auto& cell : array->cells)
+            salus_text_release(static_cast<salus::native::Text*>(cell.handle()));
     }
     delete array;
 }

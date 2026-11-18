@@ -8,12 +8,12 @@ module hello;                 // C++20 모듈처럼 파일 첫 줄에 모듈을 
 import std.io;
 
 export fn main() {
-    let name = "Salus";       // 불변 바인딩, 타입은 &str로 추론
+    let name = "Salus";       // 시제품은 이 불변 바인딩의 타입을 str로 추론한다
     io::println(f"안녕, {name}!");
 }
 ```
 
-위 코드를 저장소 루트에 `hello.sal`로 저장한다. 시제품을 빌드한 뒤 `compiler/prototype/build/salus run hello.sal`을 실행하면 `안녕, Salus!`가 출력된다. [시제품 빌드와 실행 안내](usage.md)
+시제품을 빌드한 뒤 저장소 루트에서 `compiler/prototype/build/salus run examples/hello.sal`을 실행하면 `안녕, Salus!`가 출력된다. 같은 예제를 MIR에서 실행하거나 네이티브 실행 파일로 빌드할 수 있다. [첫 프로그램 소스](../examples/hello.sal) · [세 실행기로 실행하기](usage.md#보간한-문자열을-세-실행기에서-출력하기)
 
 이름 규칙은 C++20 모듈의 관습을 따른다.
 
