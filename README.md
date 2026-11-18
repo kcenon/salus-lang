@@ -122,7 +122,7 @@ compiler/prototype/build/salus check examples/prototype.sal
 compiler/prototype/build/salus run examples/prototype.sal
 ```
 
-예상 출력은 차례로 `1 g`, `0 mm`, `accepted`다. `check`는 성공하면 조용히 끝난다. 진단을 보려면 `compiler/prototype/build/salus check tests/prototype/cases/frame.sal`을 실행한다. 좌표 변환을 생략한 줄에 `E_SPACE`가 나온다. [직접 작성하고 오류 고치기](docs/usage.md) · [정상 예제](examples/prototype.sal) · [세 가지 오류 예제](tests/prototype/cases)
+예상 출력은 차례로 `1 g`, `0 mm`, `accepted`다. 같은 파일을 `run --engine mir` 또는 `build`로도 실행할 수 있다. `check`는 성공하면 조용히 끝난다. 진단을 보려면 `compiler/prototype/build/salus check tests/prototype/cases/frame.sal`을 실행한다. 좌표 변환을 생략한 줄에 `E_SPACE`가 나온다. [MIR과 네이티브에서 좌표 예제 실행하기](docs/usage.md#ras와-lps를-맞춰-거리-계산하기) · [정상 예제](examples/prototype.sal) · [세 가지 오류 예제](tests/prototype/cases)
 
 단위 환산을 검증하려면 빌드 후 `python3 -B review/m1-units/rehearse.py`를 실행한다. UCUM 정의에서 분수로 구한 값과 시제품 출력을 대조하고, 차원이 다른 식에는 예상 진단이 나오는지 확인한다. [환산 사례와 결과 판독](docs/prereg/m1-unit-oracle.md)
 

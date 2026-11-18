@@ -36,9 +36,14 @@
 // to their target when set, else continue in a fresh block. CancelReturn
 // releases the frame's copy arrays and returns a zero value without the
 // normal return hit.
+//
+// Spatial points are inline `[3 x double]` values (24 bytes, align 8) built
+// and read with insertvalue/extractvalue; affine transforms are stateless i1
+// markers (always false). Distance calls the C ABI salus_hypot3.
 
 #include "mir.hpp"
 
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -59,6 +64,7 @@ namespace salus::mir {
 namespace {
 
 constexpr std::string_view kTextType = "{ ptr, i64 }";
+constexpr std::string_view kPointType = "[3 x double]";
 constexpr std::string_view kHexDigits = "0123456789ABCDEF";
 constexpr std::string_view kDropHit = "@salus.drop_hit";
 constexpr std::string_view kEntryThunk = "@salus.entry";
@@ -83,6 +89,10 @@ std::string llvm_type(Type type) {
     case Type::Channel:
     case Type::TaskScope:
     case Type::Atomic: return "i32";
+    case Type::PointLps:
+    case Type::PointRas: return std::string(kPointType);
+    case Type::AffineLpsRas:
+    case Type::AffineRasLps: return "i1";       // Stateless marker, always false.
     }
     invalid("unknown type");
 }
@@ -230,6 +240,8 @@ struct RuntimeUse {
     bool atomic_new = false;
     bool atomic_load = false;
     bool atomic_store = false;
+    bool hypot3 = false;
+    bool write_point = false;
 
     void emit(std::ostream& out) const {
         const std::pair<bool, std::string_view> declarations[] = {
@@ -276,6 +288,8 @@ struct RuntimeUse {
             {atomic_new, "declare i32 @salus_atomic_new(i32, i32, i32)"},
             {atomic_load, "declare i32 @salus_atomic_load(i32, i32, i32)"},
             {atomic_store, "declare void @salus_atomic_store(i32, i32, i32, i32)"},
+            {hypot3, "declare double @salus_hypot3(double, double, double)"},
+            {write_point, "declare void @salus_write_point(double, double, double, ptr, i64)"},
         };
         bool any = false;
         for (const auto& [used, text] : declarations) {
@@ -756,6 +770,18 @@ private:
         case Op::Spawn:
             spawn(ins);
             return;
+        case Op::MakePoint:
+            make_point(ins);
+            return;
+        case Op::AffineFlip:
+            affine_flip(ins);
+            return;
+        case Op::ApplyAffine:
+            apply_affine(ins);
+            return;
+        case Op::Distance:
+            distance(ins);
+            return;
         case Op::Call:
             call(ins);
             return;
@@ -971,6 +997,11 @@ private:
         case Type::TaskScope:
         case Type::Atomic:
             invalid("comparison of task handles");
+        case Type::PointLps:
+        case Type::PointRas:
+        case Type::AffineLpsRas:
+        case Type::AffineRasLps:
+            invalid("comparison of spatial values");
         case Type::Unit:
             invalid("comparison of unit values");
         }
@@ -1361,10 +1392,130 @@ private:
         case Type::TaskScope:
         case Type::Atomic:
             invalid("print of task handle");
+        case Type::PointLps:
+        case Type::PointRas: {
+            const std::string value = load(src);
+            const auto [x, y, z] = point_parts(value);
+            const std::string label = spatial_label(type);
+            ctx_.runtime.write_point = true;
+            line("call void @salus_write_point(double " + x + ", double " + y + ", double " + z + ", ptr " +
+                 ctx_.pool.bytes(label) + ", i64 " + std::to_string(label.size()) + ")");
+            return;
+        }
+        case Type::AffineLpsRas:
+        case Type::AffineRasLps: {
+            const std::string label = spatial_label(type);
+            ctx_.runtime.write_text = true;
+            line("call void @salus_write_text(ptr " + ctx_.pool.bytes(label) + ", i64 " +
+                 std::to_string(label.size()) + ")");
+            return;
+        }
         case Type::Unit:
             break;
         }
         invalid("print of unit value");
+    }
+
+    // ---- Spatial values: inline [3 x double] points, i1 affine markers ----
+
+    using PointParts = std::array<std::string, 3>;
+
+    PointParts point_parts(const std::string& point) {
+        PointParts parts;
+        for (std::size_t axis = 0; axis < parts.size(); ++axis) {
+            parts[axis] = temp();
+            line(parts[axis] + " = extractvalue " + std::string(kPointType) + ' ' + point + ", " + std::to_string(axis));
+        }
+        return parts;
+    }
+
+    std::string make_point_value(const PointParts& parts) {
+        std::string point = "poison";
+        for (std::size_t axis = 0; axis < parts.size(); ++axis) {
+            const std::string next = temp();
+            line(next + " = insertvalue " + std::string(kPointType) + ' ' + point + ", double " +
+                 parts[axis] + ", " + std::to_string(axis));
+            point = next;
+        }
+        return point;
+    }
+
+    void make_point(const Instruction& ins) {
+        if (ins.args.size() != 3) invalid("point constructor takes exactly three operands");
+        PointParts values;
+        for (std::size_t axis = 0; axis < values.size(); ++axis) {
+            const Index coordinate = arg(ins, axis);
+            if (slot_type(coordinate) != Type::F64) invalid("point coordinates must be f64");
+            values[axis] = load(coordinate);
+        }
+        if (ins.dst == none) return;
+        const Type type = slot_type(ins.dst);
+        if (!is_point(type)) invalid("point constructor destination must be a point");
+        store(ins.dst, type, make_point_value(values));
+    }
+
+    void affine_flip(const Instruction& ins) {
+        if (!ins.args.empty()) invalid("affine constructor takes no operands");
+        if (ins.dst == none) return;
+        const Type type = slot_type(ins.dst);
+        if (!is_affine(type)) invalid("affine constructor destination must be an affine");
+        store(ins.dst, type, "false");
+    }
+
+    void apply_affine(const Instruction& ins) {
+        if (ins.args.size() != 2) invalid("affine application takes exactly two operands");
+        const Index transform = arg(ins, 0);
+        const Index point = arg(ins, 1);
+        const Type affine_type = slot_type(transform);
+        const Type point_type = slot_type(point);
+        Type from = Type::Unit;
+        Type to = Type::Unit;
+        if (affine_type == Type::AffineLpsRas) {
+            from = Type::PointLps;
+            to = Type::PointRas;
+        } else if (affine_type == Type::AffineRasLps) {
+            from = Type::PointRas;
+            to = Type::PointLps;
+        } else {
+            invalid("affine application requires an affine operand");
+        }
+        if (point_type != from) invalid("affine application point frame mismatch");
+        if (ins.dst != none && slot_type(ins.dst) != to) invalid("affine application result type mismatch");
+        const std::string value = load(point);
+        hit("mir.arithmetic", ins.pos);
+        const auto [x, y, z] = point_parts(value);
+        const std::string nx = temp();
+        const std::string ny = temp();
+        line(nx + " = fneg double " + x);
+        line(ny + " = fneg double " + y);
+        const std::string result = make_point_value({nx, ny, z});
+        store(ins.dst, to, result);
+    }
+
+    void distance(const Instruction& ins) {
+        if (ins.args.size() != 2) invalid("distance takes exactly two operands");
+        const Index left = arg(ins, 0);
+        const Index right = arg(ins, 1);
+        const Type type = slot_type(left);
+        if (!is_point(type)) invalid("distance requires point operands");
+        if (slot_type(right) != type) invalid("distance operand frames differ");
+        if (ins.dst != none && slot_type(ins.dst) != Type::F64) invalid("distance result must be f64");
+        const std::string a = load(left);
+        const std::string b = load(right);
+        hit("mir.arithmetic", ins.pos);
+        const auto from = point_parts(a);
+        const auto to = point_parts(b);
+        PointParts delta;
+        for (std::size_t axis = 0; axis < delta.size(); ++axis) {
+            delta[axis] = temp();
+            line(delta[axis] + " = fsub double " + from[axis] + ", " + to[axis]);
+        }
+        ctx_.runtime.hypot3 = true;
+        const std::string result = temp();
+        line(result + " = call double @salus_hypot3(double " + delta[0] + ", double " + delta[1] +
+             ", double " + delta[2] + ")");
+        require_finite(result, ins.pos, "numeric overflow: the distance is not a finite f64");
+        store(ins.dst, Type::F64, result);
     }
 
     void guard(const Instruction& ins) {

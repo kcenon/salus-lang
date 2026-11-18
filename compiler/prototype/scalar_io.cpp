@@ -29,11 +29,18 @@ std::string format_number(double value) {
         in.imbue(std::locale::classic());
         double back = 0.0;
         in >> back;
-        if (!in.fail() && back == value) {
+        // libc++ sets failbit on underflow even when it read the right subnormal.
+        // Keep the failure check for overflow, which can clamp to the largest finite value.
+        if (back == value && (!in.fail() || std::fpclassify(back) == FP_SUBNORMAL)) {
             break;
         }
     }
     return candidate;
+}
+
+std::string format_point(std::string_view type_name, const std::array<double, 3>& mm) {
+    return std::string(type_name) + "(" + format_number(mm[0]) + " mm, " +
+           format_number(mm[1]) + " mm, " + format_number(mm[2]) + " mm)";
 }
 
 std::string audit_line(std::string_view label) {

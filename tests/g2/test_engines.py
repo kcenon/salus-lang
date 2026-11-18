@@ -1,9 +1,13 @@
 """Run emitted host machine code and the MIR VM against independent expectations."""
+from fractions import Fraction
 import hashlib
+from itertools import product
 import json
+import math
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -21,6 +25,36 @@ GUARDS = '''module ownership;
 struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
 fn make(label: str) -> Guard { Guard { label: label } }
 '''
+
+def distance_corpus():
+    """Return a Salus program and its input vectors in output order."""
+    tiny = math.ulp(0.0)
+    edges = [(0.0, -0.0, 0.0), (tiny, tiny, 0.0), (-tiny, tiny, tiny),
+             (sys.float_info.min, tiny, -tiny), (sys.float_info.max, 1.0, -tiny),
+             (sys.float_info.max, math.ldexp(1.0, 997), 0.0)]
+    for exponent in (-1074, -1022, -500, -1, 0, 500, 1018):
+        edges.append(tuple(math.ldexp(v, exponent) for v in (-1, 1, 3)))
+    # Both components are exactly representable. The odd hypotenuse 5*k lies
+    # midway between doubles, once with an even lower neighbour and once above.
+    for k in (2**51 - 3, 2**51 - 1):
+        edges.append((3 * k, 4 * k, 0))
+    source = '''module distances;
+fn show(x: f64[mm], y: f64[mm], z: f64[mm]) {
+    let origin = Point3::<Lps>::new(0[mm], 0[mm], 0[mm]);
+    io::println(origin.distance(Point3::<Lps>::new(x, y, z)));
+}
+fn zs(x: i32, y: i32, z: i32) {
+    show(x as f64[mm], y as f64[mm], z as f64[mm]);
+    if z < 9 { zs(x, y, z + 1); }
+}
+fn ys(x: i32, y: i32) { zs(x, y, 1); if y < 9 { ys(x, y + 1); } }
+fn xs(x: i32) { ys(x, 1); if x < 9 { xs(x + 1); } }
+fn main() {
+    xs(1);
+'''
+    for x, y, z in edges:
+        source += f"    show({x!r}[mm], {y!r}[mm], {z!r}[mm]);\n"
+    return source + "}\n", list(product(range(1, 10), repeat=3)) + edges
 
 
 class DualEngines(unittest.TestCase):
@@ -483,6 +517,128 @@ fn main() {
         self.compare(source, "", None, f"{self.src}:2:{line.index('as ') + 1}: [E_RUNTIME] "
                      "numeric overflow: the unit conversion result is not a finite f64")
 
+    def test_starter_program_and_both_coordinate_transforms(self):
+        self.compare((ROOT / "examples/prototype.sal").read_text(encoding="utf-8"), "1 g\n0 mm\naccepted\n", "unit")
+        source = '''module coordinates;
+fn axis(tag: str, n: f64[mm]) -> f64[mm] { trace::audit(tag); n }
+fn transform() -> Affine<Ras,Lps> { trace::audit("map"); Affine::<Ras,Lps>::flip_xy() }
+fn main() {
+    let q = transform() * Point3::<Ras>::new(axis("x", 2.5[mm]), axis("y", -4[mm]), axis("z", 7[mm]));
+    let inverse = Affine::<Lps,Ras>::flip_xy();
+    let b = Point3::<Lps>::new(0.5[mm], 8[mm], 19[mm]);
+    io::println(q);
+    io::println(inverse);
+    io::println(inverse * q.clone());
+    io::println(q.distance(b));
+}'''
+        trace = self.check_effects(source, ["audit:map", "audit:x", "audit:y", "audit:z",
+            "Point3<Lps>(-2.5 mm, 4 mm, 7 mm)", "Affine<Lps,Ras>::flip_xy", "Point3<Ras>(2.5 mm, -4 mm, 7 mm)",
+            "13 mm"])
+        self.assertEqual(sum(line.startswith("hit mir.arithmetic ") for line in trace), 3)
+
+    def test_points_and_affines_survive_aggregate_returns_and_task_capture(self):
+        source = '''module cells;
+struct Pair { first: Point3<Lps>; last: Point3<Lps>; marker: i32; }
+fn collect(a: Point3<Ras>, b: Point3<Ras>) -> [Point3<Ras>; 2] { [a, b] }
+fn pair(points: [Point3<Ras>; 2], transform: Affine<Ras,Lps>, tag: i32) -> Pair {
+    Pair { marker: tag, last: transform * points[1], first: transform * points[0] }
+}
+async fn report(p: Point3<Ras>, transform: Affine<Ras,Lps>, points: [Point3<Ras>; 2], tag: i32) {
+    time::sleep_until(2).await;
+    let v = pair(points, transform, tag);
+    io::println(p); io::println(v.first); io::println(v.last); io::println(v.marker);
+}
+async fn main() {
+    let a = Point3::<Ras>::new(1[cm] as f64[mm], 0[mm], 31[mm]);
+    let b = Point3::<Ras>::new(-17[mm], 19[mm], -41[mm]);
+    let points = collect(a, b);
+    let transforms = [Affine::<Ras,Lps>::flip_xy(); 2];
+    task::scope(async |s| { s.spawn(report(points[1], transforms[1], points, 73)); }).await;
+}'''
+        self.check_effects(source, ["Point3<Ras>(-17 mm, 19 mm, -41 mm)", "Point3<Lps>(-10 mm, 0 mm, 31 mm)",
+                                    "Point3<Lps>(17 mm, -19 mm, -41 mm)", "73"])
+
+    def test_distance_preserves_extreme_magnitudes_and_reports_overflow_before_cleanup(self):
+        self.compare('''module magnitude;
+fn main() {
+    let zero = Point3::<Lps>::new(0[mm], 0[mm], 0[mm]);
+    let large = Point3::<Lps>::new(1e300[mm], 0[mm], 0[mm]);
+    let tiny = Point3::<Lps>::new(0[mm], 1e-300[mm], 0[mm]);
+    io::println(zero.distance(large) == 1e300[mm]);
+    io::println(tiny.distance(zero) == 1e-300[mm]);
+    let subnormal = Point3::<Lps>::new(5e-324[mm], -1e-323[mm], 1.5e-323[mm]);
+    io::println(subnormal);
+    io::println(zero.distance(Point3::<Lps>::new(5e-324[mm], 0[mm], 0[mm])));
+}''', "true\ntrue\nPoint3<Lps>(5e-324 mm, -1e-323 mm, 1.5e-323 mm)\n5e-324 mm\n", "unit")
+        for coordinates in (("1e308", "0", "-1e308"), ("1.3e308", "1.3e308", "0")):
+            with self.subTest(coordinates=coordinates):
+                x, y, other = coordinates
+                source = GUARDS + f'''
+fn main() {{
+    let guard = make("released");
+    let a = Point3::<Ras>::new({x}[mm], {y}[mm], 0[mm]);
+    let b = Point3::<Ras>::new({other}[mm], 0[mm], 0[mm]);
+    io::println("before");
+    a.distance(b);
+    io::println("late");
+}}'''
+                self.check_effects(source, ["before", "audit:released"],
+                                   ("distance(b)", "numeric overflow: the distance is not a finite f64"))
+
+    def test_point_return_and_timeout_at_a_suspended_point_call(self):
+        source = GUARDS + '''
+async fn position(tick: i32) -> Point3<Lps> {
+    let guard = make("release");
+    time::sleep_until(tick).await;
+    trace::audit("ready");
+    Point3::<Lps>::new(2[mm], 3[mm], 5[mm])
+}
+async fn main() {
+    io::println(position(1).await);
+    let ok = task::timeout_at(3, async |s| {
+        let late = position(9).await;
+        io::println(late);
+    }).await;
+    io::println(ok);
+}'''
+        self.check_effects(source, ["audit:ready", "audit:release", "Point3<Lps>(2 mm, 3 mm, 5 mm)",
+                                    "audit:release", "false"])
+
+    def test_spatial_distances_round_to_the_nearest_even_binary64(self):
+        source, vectors = distance_corpus()
+        self.src.write_text(source, encoding="utf-8")
+        self.build()
+        outputs = []
+        for command in ([SALUS, "run", self.src], [SALUS, "run", "--engine", "mir", self.src], [self.bin]):
+            run = self.run_command(*command)
+            self.assertEqual((run.returncode, run.stderr), (0, ""))
+            outputs.append(run.stdout)
+        self.assertEqual(outputs[0], outputs[1])
+        self.assertEqual(outputs[1], outputs[2])
+        lines = outputs[0].splitlines()
+        self.assertEqual(len(lines), len(vectors))
+        for axes, line in zip(vectors, lines):
+            with self.subTest(axes=axes):
+                number, unit = line.split(" ")
+                self.assertEqual(unit, "mm")
+                value = float(number)
+                self.assertTrue(math.isfinite(value) and math.copysign(1, value) > 0)
+                squared = sum(Fraction(x) ** 2 for x in axes)
+                if value == 0:
+                    self.assertEqual(squared, 0)
+                    continue
+                # Test the reported value against its neighbours using exact
+                # rational squares. The oracle never computes a floating sqrt.
+                previous = Fraction(math.nextafter(value, 0.0))
+                following = math.nextafter(value, math.inf)
+                successor = Fraction(following) if math.isfinite(following) else Fraction(2**1024)
+                lower = ((previous + Fraction(value)) / 2) ** 2
+                upper = ((Fraction(value) + successor) / 2) ** 2
+                self.assertLessEqual(lower, squared)
+                self.assertLessEqual(squared, upper)
+                if squared in (lower, upper):
+                    self.assertEqual(struct.pack(">d", value)[-1] & 1, 0)
+
     def test_arrays_preserve_order_and_evaluate_compact_repeat_initializers_once(self):
         self.compare(r'''module order;
 fn item(n: i32) -> i32 { io::println(n); n }
@@ -670,12 +826,17 @@ fn main() {
         self.assertEqual(nm.returncode, 0, nm.stderr)
         self.assertNotRegex(nm.stdout, r"\b_?salus_(?:hit|result_)")
         self.assertNotIn(b"mir.drop.", self.bin.read_bytes())
-        # An unused nominal layout may contain types outside the MIR subset.
+        # An unused nominal layout needs no runtime hooks.
         self.compare("module unused; struct Image { p: Point3<Ras>; } fn main() {}", "", "unit")
 
     def test_failed_build_preserves_existing_output_and_frontend_errors_take_precedence(self):
         self.bin.write_bytes(b"old artifact")
-        for body, code in [('fn main() { let p = Point3::<Ras>::new(0[mm],0[mm],0[mm]); }', "E_MIR"),
+        ras_point = "Point3::<Ras>::new(1[mm], 2[mm], 3[mm])"
+        for body, code in [('fn main() { let p = Point3::<Ras>::new(0[mm],0[cm],0[mm]); }', "E_UNIT"),
+                           (f'fn main() {{ {ras_point} as Point3<Lps>; }}', "E_SPACE"),
+                           (f'fn main() {{ Affine::<Lps,Ras>::flip_xy() * {ras_point}; }}', "E_SPACE"),
+                           (f'fn main() {{ let lps = Point3::<Lps>::new(0[mm],0[mm],0[mm]); lps.distance({ras_point}); }}', "E_SPACE"),
+                           ('fn main() { Affine::<Lps,Lps>::flip_xy(); }', "E_SPACE"),
                            ('struct T; fn main() { let x = T {}; let y = x; x; }', "E_MOVE"),
                            ('async fn main() { time::sleep_until(true).await; }', "E_TYPE"),
                            ('async fn main() { task::timeout_at(2, async |s| { return; }).await; }', "E_TYPE"),
@@ -686,12 +847,20 @@ fn main() {
                            ('fn main() { let a = [1, 2]; let x = a[true]; }', "E_TYPE"),
                            ('async fn main() {} fn bad() { let n: i32 = true; }', "E_TYPE")]:
             self.src.write_text("module backend; " + body, encoding="utf-8")
-            for args in (["run", "--engine", "mir"], ["emit-llvm"], ["build", "-o", self.bin]):
-                run = self.run_command(SALUS, *args, self.src)
-                self.assertEqual((run.returncode, run.stdout), (1, ""), run.stderr)
-                self.assertIn(f"[{code}]", run.stderr)
-                self.assertNotIn("internal error", run.stderr)
-                self.assertNotIn("PRIVATE-SENTINEL", run.stderr)
+            commands = [["run", "--engine", "mir"], ["emit-llvm"], ["build", "-o", self.bin]]
+            if code != "E_MIR":
+                commands = [["check"], ["run"]] + commands
+            diagnostics = []
+            for args in commands:
+                with self.subTest(body=body, command=args):
+                    run = self.run_command(SALUS, *args, self.src)
+                    self.assertEqual((run.returncode, run.stdout), (1, ""), run.stderr)
+                    self.assertIn(f"[{code}]", run.stderr)
+                    self.assertNotIn("internal error", run.stderr)
+                    self.assertNotIn("PRIVATE-SENTINEL", run.stderr)
+                    diagnostics.append(run.stderr)
+            self.assertEqual(len(set(diagnostics)), 1, diagnostics)
+            self.assertEqual(self.bin.read_bytes(), b"old artifact")
         self.src.write_text("module ok; fn main() {}", encoding="utf-8")
         env = dict(os.environ, SALUS_CLANGXX=str(self.dir / "missing clang++"))
         bad = self.run_command(SALUS, "build", "-o", self.bin, self.src, env=env)

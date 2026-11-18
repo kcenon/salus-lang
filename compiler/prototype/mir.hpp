@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <iosfwd>
 #include <limits>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -16,12 +17,26 @@ using Index = std::size_t;
 inline constexpr Index none = std::numeric_limits<Index>::max();
 
 struct Type {
-    enum Kind { Unit, I32, F64, Bool, Text, Phi, PatientId, Array, Struct, Channel, TaskScope, Atomic };
+    enum Kind { Unit, I32, F64, Bool, Text, Phi, PatientId, Array, Struct, Channel, TaskScope, Atomic,
+                PointLps, PointRas, AffineLpsRas, AffineRasLps };
     Kind kind;
     Index shape; // Array or nominal struct layout index, none for a scalar.
     constexpr Type(Kind k = Unit, Index s = none) : kind(k), shape(s) {}
     auto operator<=>(const Type&) const = default;
 };
+
+constexpr bool is_point(Type type) { return type == Type::PointLps || type == Type::PointRas; }
+constexpr bool is_affine(Type type) { return type == Type::AffineLpsRas || type == Type::AffineRasLps; }
+
+constexpr const char* spatial_label(Type type) {
+    switch (type.kind) {
+    case Type::PointLps: return "Point3<Lps>";
+    case Type::PointRas: return "Point3<Ras>";
+    case Type::AffineLpsRas: return "Affine<Lps,Ras>::flip_xy";
+    case Type::AffineRasLps: return "Affine<Ras,Lps>::flip_xy";
+    default: throw std::logic_error("expected a point or affine transform");
+    }
+}
 
 struct ArrayShape {
     Type element;
@@ -35,7 +50,8 @@ struct StructShape {
 
 enum class Op {
     Integer, Float, Boolean, String, Copy, Bind, Unary, Binary, ToFloat,
-    Scale, Protect, MakeArray, RepeatArray, IndexArray, MakeStruct, Field, TakeField, Drop,
+    Scale, Protect, MakePoint, AffineFlip, ApplyAffine, Distance,
+    MakeArray, RepeatArray, IndexArray, MakeStruct, Field, TakeField, Drop,
     ChannelNew, Send, Receive, ScopeOpen, TimedOpen, ScopeJoin, ScopeClose, Spawn,
     ClockNow, SleepUntil, AtomicNew, AtomicLoad, AtomicStore, JumpExpired, JumpCancelled, CancelReturn,
     Call, Print, Audit, Guard, Branch, Jump, Return

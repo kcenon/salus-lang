@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <cstring>
 
@@ -11,6 +12,7 @@ struct Text { const char* bytes; std::int64_t size; };
 union Cell {
     void* child = nullptr;
     Text text;
+    std::array<double, 3> point; // The inline LLVM [3 x double] in arrays, fields and task captures.
     double number;
     std::int32_t integer;
     bool boolean;

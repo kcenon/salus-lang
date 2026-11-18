@@ -2,8 +2,10 @@
 
 #include "i32.hpp"
 #include "scalar_io.hpp"
+#include "spatial.hpp"
 #include "task_runtime.hpp"
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <deque>
@@ -28,6 +30,10 @@ struct Protected {
     std::string bytes;
 };
 
+// The checked slot type carries the frame or the direction of the transform.
+using Point = std::array<double, 3>;
+struct Affine {};
+
 struct ArrayValue;
 using ArrayHandle = std::shared_ptr<const ArrayValue>;
 
@@ -38,7 +44,7 @@ struct Object;
 using ObjectHandle = std::shared_ptr<Object>;
 
 using Value = std::variant<std::monostate, std::int32_t, double, bool, std::string, Protected,
-                           ArrayHandle, ObjectHandle>;
+                           ArrayHandle, ObjectHandle, Point, Affine>;
 
 // Immutable copy array. A repeated array stores at most one physical element
 // regardless of its logical length; a literal array stores every element.
@@ -370,7 +376,7 @@ private:
             left);
     }
 
-    void print(const Instruction& inst, const Value& value) {
+    void print(const Frame& frame, const Instruction& inst, const Value& value) {
         if (!inst.text.empty() && !std::holds_alternative<double>(value)) {
             throw std::logic_error("mir::run: unit suffix on non-f64 print");
         }
@@ -388,6 +394,14 @@ private:
                     out_ << (v ? "true" : "false");
                 } else if constexpr (std::is_same_v<T, std::string>) {
                     out_.write(v.data(), static_cast<std::streamsize>(v.size()));
+                } else if constexpr (std::is_same_v<T, Point>) {
+                    const Type type = frame.function->slots.at(inst.args.at(0));
+                    if (!is_point(type)) throw std::logic_error("mir::run: point value in a non-point slot");
+                    out_ << salus::format_point(spatial_label(type), v);
+                } else if constexpr (std::is_same_v<T, Affine>) {
+                    const Type type = frame.function->slots.at(inst.args.at(0));
+                    if (!is_affine(type)) throw std::logic_error("mir::run: affine value in a non-affine slot");
+                    out_ << spatial_label(type);
                 } else {
                     throw std::logic_error("mir::run: value cannot be printed");
                 }
@@ -725,8 +739,39 @@ void Machine::step() {
         return;
     }
     case Op::Print:
-        print(inst, arg(frame, inst, 0));
+        print(frame, inst, arg(frame, inst, 0));
         break;
+    case Op::MakePoint: {
+        if (inst.args.size() != 3) {
+            throw std::logic_error("mir::run: make_point expects three operands");
+        }
+        Point p{as<double>(arg(frame, inst, 0)), as<double>(arg(frame, inst, 1)),
+                as<double>(arg(frame, inst, 2))};
+        store(frame, inst.dst, p);
+        break;
+    }
+    case Op::AffineFlip:
+        store(frame, inst.dst, Affine{});
+        break;
+    case Op::ApplyAffine: {
+        hit("mir.arithmetic", inst.pos);
+        (void)as<Affine>(arg(frame, inst, 0));
+        const Point& p = as<Point>(arg(frame, inst, 1));
+        Point r{-p[0], -p[1], p[2]};
+        store(frame, inst.dst, r);
+        break;
+    }
+    case Op::Distance: {
+        hit("mir.arithmetic", inst.pos);
+        const Point& a = as<Point>(arg(frame, inst, 0));
+        const Point& b = as<Point>(arg(frame, inst, 1));
+        const double d = salus_hypot3(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+        if (!std::isfinite(d)) {
+            fail(inst.pos, "numeric overflow: the distance is not a finite f64");
+        }
+        store(frame, inst.dst, d);
+        break;
+    }
     case Op::Audit:
         out_.flush();
         audit_ << salus::audit_line(as<std::string>(arg(frame, inst, 0)));

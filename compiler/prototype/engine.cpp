@@ -16,9 +16,10 @@
 
 #include "analysis.hpp"
 #include "i32.hpp"
-#include "scalar_io.hpp"
 #include "ownership.hpp"
+#include "scalar_io.hpp"
 #include "scheduler.hpp"
+#include "spatial.hpp"
 #include "syntax.hpp"
 #include "units.hpp"
 
@@ -2040,8 +2041,7 @@ std::string display(const Value& value, const Type& type) {
     case Kind::Text:
         return value.text;
     case Kind::Point:
-        return "Point3<" + frame_name(type.frame) + ">(" + format_number(value.xyz[0]) + " mm, " +
-               format_number(value.xyz[1]) + " mm, " + format_number(value.xyz[2]) + " mm)";
+        return format_point(type_text(type), value.xyz);
     case Kind::Affine:
         return "Affine<" + frame_name(type.frame) + "," + frame_name(type.target) + ">::flip_xy";
     default:
@@ -2681,9 +2681,9 @@ private:
         case Method::Distance: {
             const Value& other = args.at(0);
             Value d;
-            d.number = finite(std::hypot(receiver.xyz[0] - other.xyz[0],
-                                         receiver.xyz[1] - other.xyz[1],
-                                         receiver.xyz[2] - other.xyz[2]),
+            d.number = finite(salus_hypot3(receiver.xyz[0] - other.xyz[0],
+                                          receiver.xyz[1] - other.xyz[1],
+                                          receiver.xyz[2] - other.xyz[2]),
                               e.pos, "the distance");
             co_return d;
         }

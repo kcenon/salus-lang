@@ -68,7 +68,7 @@ workdir=$(mktemp -d)
 "$workdir/contracts"
 ```
 
-`run --engine mir`와 `build`는 동기 함수의 호출·분기·계약, `i32`, `f64`, 단위가 있는 수량, `bool`, 문자열, 보호 값, 고정 길이 배열과 구조체를 지원한다. 구조체를 인수나 반환값으로 이동할 수 있으며, 소멸자는 스코프를 벗어날 때 실행된다. 비동기 함수 호출, 범위가 정해진 태스크, 채널 송수신, 가상 시계와 타임아웃, `AtomicI32`의 순차 일관성 읽기·쓰기도 두 엔진에서 실행한다. 좌표 변환과 문자열 보간 예제는 기본 `salus run`으로 실행한다. 공통 검사를 통과한 소스가 MIR 구현 범위를 벗어나면 해당 위치에 `E_MIR`가 표시된다. [진단 목록](../spec/diagnostics.md)
+`run --engine mir`와 `build`는 동기 함수의 호출·분기·계약, `i32`, `f64`, 단위가 있는 수량, `bool`, 문자열, 보호 값, 고정 길이 배열과 구조체를 지원한다. 구조체를 인수나 반환값으로 이동할 수 있으며, 소멸자는 스코프를 벗어날 때 실행된다. RAS·LPS 좌표 변환과 거리 계산, 비동기 함수 호출, 범위가 정해진 태스크, 채널 송수신, 가상 시계와 타임아웃, `AtomicI32`의 순차 일관성 읽기·쓰기도 두 엔진에서 실행한다. 문자열 보간을 사용하는 소스는 기본 `salus run`으로 실행한다. 공통 검사를 통과한 소스가 MIR 구현 범위를 벗어나면 해당 위치에 `E_MIR`가 표시된다. [진단 목록](../spec/diagnostics.md)
 
 실행이 통과한 지점과 원래 소스의 행·열을 보려면 `--trace-mir`를 사용한다. `--trace-result`는 성공한 `main`의 반환값을 표준 오류에 기록한다. 네이티브는 빌드할 때 두 옵션을 선택한다. `emit-llvm`으로 같은 MIR에서 생성한 LLVM IR을 볼 수도 있다.
 
@@ -81,6 +81,23 @@ python3 -IB review/g2-coverage/measure.py
 ```
 
 마지막 명령은 사전 등록한 16건을 두 엔진에서 실행한다. JSON의 `runs`에는 엔진별 효과·반환값 또는 패닉·실행 순서가 들어간다. `matched`는 두 엔진 모두 기대값을 충족한 사례 수다. `points`는 24개 지점마다 필요한 사례 또는 스케줄 수와 실측 인정 건수를 보여준다. `unmeasured`는 실행을 시도하지 않은 사례, `floor_failures`는 충족하지 못한 하한이다. 모든 사례와 하한이 일치하면 기존 보고서와 같은 `scalar-match`와 종료 코드 0을 반환한다. 불일치는 1, 도구나 입력 오류는 2다. [측정 결과와 판독법](prereg/g2-coverage.md#가상-시간과-원자-연산까지-포함한-16건-실측)
+
+## RAS와 LPS를 맞춰 거리 계산하기
+
+대표 예제는 LPS의 `(1, 2, 3) mm`와 RAS의 `(-1, -2, 3) mm`가 같은 위치인지 확인한다. `Affine::<Ras, Lps>::flip_xy() * other`가 RAS 점의 x와 y 부호를 바꾸고 z를 보존한다. 변환 결과와 LPS 점 사이의 거리는 `0 mm`다. 반대 방향에는 `Affine::<Lps, Ras>::flip_xy()`를 사용한다. [예제 소스](../examples/prototype.sal)
+
+```sh
+make -C compiler/prototype
+salus=compiler/prototype/build/salus
+workdir=$(mktemp -d)
+"$salus" run --engine mir examples/prototype.sal
+"$salus" build -o "$workdir/prototype" examples/prototype.sal
+"$workdir/prototype"
+```
+
+두 실행 모두 `1 g`, `0 mm`, `accepted`를 한 줄씩 출력한다. `Point3::<Ras>::new(x, y, z)`는 각 축을 `f64[mm]`로 받는다. cm 값은 `1[cm] as f64[mm]`처럼 환산한다. 생성자에 cm를 그대로 전달하면 `E_UNIT`, 서로 다른 좌표계의 점에 `.distance()`를 호출하면 `E_SPACE`와 해당 소스 위치가 표시된다. 점을 배열이나 구조체에 담거나 함수와 태스크에 전달해도 좌표계가 보존된다.
+
+세 실행기는 각 축의 차이를 `f64`로 계산하고, 그 세 값의 유클리드 거리를 가장 가까운 `f64[mm]`로 반올림한다. 정확히 중간이면 유효숫자의 마지막 비트가 짝수인 쪽을 택한다. 축의 차이나 반올림한 거리가 유한한 `f64` 범위를 넘으면 `distance` 위치에 `E_RUNTIME`이 표시된다. [거리 검증 기록](prereg/g2-coverage.md#2026-11-19-좌표-변환과-거리-반올림)
 
 ## 단위 환산과 네이티브 메모리 검사 재현하기
 

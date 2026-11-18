@@ -16,6 +16,9 @@ void salus_write_quantity(double n, const char* unit, std::int64_t size) {
     std::cout.write(unit, size).put('\n');
 }
 void salus_write_bool(std::int32_t yes) { std::cout << (yes ? "true\n" : "false\n"); }
+void salus_write_point(double x, double y, double z, const char* name, std::int64_t size) {
+    std::cout << salus::format_point(std::string_view(name, size), {x, y, z}) << '\n';
+}
 void salus_write_text(const char* text, std::int64_t size) {
     std::cout.write(text, size).put('\n');
 }

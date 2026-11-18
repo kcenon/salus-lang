@@ -39,6 +39,12 @@ public:
         case Kind::Channel: module_.tasks = true; return Type::Channel;
         case Kind::TaskScope: return Type::TaskScope;
         case Kind::Atomic: module_.tasks = true; return Type::Atomic;
+        // Spatial values are plain Copy scalars; the frame is part of the MIR type.
+        case Kind::Point: return type.frame == detail::Frame::Lps ? Type::PointLps : Type::PointRas;
+        case Kind::Affine:
+            // The common checker rejects a transform from a frame onto itself.
+            if (type.frame == type.target) unsupported(pos, "this affine transform type");
+            return type.frame == detail::Frame::Lps ? Type::AffineLpsRas : Type::AffineRasLps;
         case Kind::Array: {
             const Type element = lower(*type.element, pos);
             const auto [it, added] = shapes_.try_emplace({element, type.length}, module_.arrays.size());
@@ -392,6 +398,11 @@ private:
             op = Op::RepeatArray;
         } else if (e.kind == K::Index) {
             op = Op::IndexArray;
+        } else if (e.kind == K::Binary &&
+                   analysis_.exprs.at(&e.args.front()).type.kind == detail::Kind::Affine) {
+            // `transform * point`, chosen by the static left operand type. Both
+            // operands have already been evaluated left to right.
+            op = Op::ApplyAffine;
         } else if (e.kind == K::Unary || e.kind == K::Binary) {
             op = e.kind == K::Unary ? Op::Unary : Op::Binary;
         } else if (e.kind == K::Cast) {
@@ -408,6 +419,7 @@ private:
             case detail::Method::ChannelRecv: op = Op::Receive; break;
             case detail::Method::AtomicLoad: op = Op::AtomicLoad; break;
             case detail::Method::AtomicStore: op = Op::AtomicStore; break;
+            case detail::Method::Distance: op = Op::Distance; break;
             case detail::Method::Len:
                 op = Op::Integer; // Receiver and its effects have already been evaluated.
                 args.clear();
@@ -424,6 +436,8 @@ private:
             case B::SleepUntil: op = Op::SleepUntil; break;
             case B::ClockNow: op = Op::ClockNow; break;
             case B::AtomicNew: op = Op::AtomicNew; break;
+            case B::PointNew: op = Op::MakePoint; break;
+            case B::AffineFlip: op = Op::AffineFlip; break;
             case B::None: op = Op::Call; break;
             default: unsupported(e.pos, "this built-in function");
             }
