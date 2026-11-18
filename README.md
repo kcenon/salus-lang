@@ -136,6 +136,8 @@ python3 tests/prototype/test_comparison.py
 
 M2 참조 구현과의 결과 비교는 합성 ADT A01 관측 파일 두 개로 리허설할 수 있다. 정지 상태에서 ACK, FHIR Patient, 감사 기록을 대조한다. [비교 명령과 종료 코드](docs/prereg/m2-a01-equivalence.md)
 
+G2 시험 계획의 MIR 구문·패닉 지점·동시성 연산별 사례 수는 `python3 -B review/g2-coverage/audit.py plan review/g2-coverage/plan.json`으로 확인한다. 합성 관측 두 개를 대조하는 방법과 실제 시제품에서 호출 순서를 시험하는 방법도 제공한다. [G2 커버리지 하한과 실행 예제](docs/prereg/g2-coverage.md)
+
 ### 제품 툴체인 설계
 
 ```text

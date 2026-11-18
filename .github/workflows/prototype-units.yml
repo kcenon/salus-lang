@@ -20,3 +20,6 @@ jobs:
 
       - name: Test the oracle and compare the prototype
         run: python3 -IB -m unittest discover -s tests/m1 -p 'test_*.py' -v
+
+      - name: Check G2 coverage rehearsal and prototype observations
+        run: python3 -IB -m unittest discover -s tests/g2 -p 'test_*.py' -v

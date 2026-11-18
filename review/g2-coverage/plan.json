@@ -1,0 +1,175 @@
+{
+  "version": 1,
+  "points": [
+    {"id": "mir.bind", "group": "mir", "minimum": 1},
+    {"id": "mir.arithmetic", "group": "mir", "minimum": 2},
+    {"id": "mir.call", "group": "mir", "minimum": 2},
+    {"id": "mir.return", "group": "mir", "minimum": 2},
+    {"id": "mir.branch.true", "group": "mir", "minimum": 1},
+    {"id": "mir.branch.false", "group": "mir", "minimum": 1},
+    {"id": "mir.drop.normal", "group": "mir", "minimum": 1},
+    {"id": "mir.drop.unwind", "group": "mir", "minimum": 1},
+    {"id": "panic.integer-div-zero", "group": "panic", "minimum": 1},
+    {"id": "panic.index", "group": "panic", "minimum": 1},
+    {"id": "panic.integer-overflow", "group": "panic", "minimum": 1},
+    {"id": "panic.pre", "group": "panic", "minimum": 1},
+    {"id": "panic.post", "group": "panic", "minimum": 1},
+    {"id": "panic.assert", "group": "panic", "minimum": 1},
+    {"id": "task.spawn", "group": "concurrency", "minimum": 2},
+    {"id": "task.scope-join", "group": "concurrency", "minimum": 2},
+    {"id": "task.send", "group": "concurrency", "minimum": 2},
+    {"id": "task.receive", "group": "concurrency", "minimum": 2},
+    {"id": "task.await-ready", "group": "concurrency", "minimum": 1},
+    {"id": "task.await-suspend", "group": "concurrency", "minimum": 1},
+    {"id": "task.timer", "group": "concurrency", "minimum": 1},
+    {"id": "task.cancel", "group": "concurrency", "minimum": 1},
+    {"id": "task.seqcst-store", "group": "concurrency", "minimum": 2},
+    {"id": "task.seqcst-load", "group": "concurrency", "minimum": 2}
+  ],
+  "cases": [
+    {
+      "id": "argument-order",
+      "form": "salus",
+      "input": "module probe.order;\nfn mark(label: str, n: f64) -> f64 {\n    io::println(label);\n    return n;\n}\nfn combine(a: f64, b: f64) -> f64 { return a * 10 + b; }\nfn main() {\n    let result = combine(mark(\"left\", 2), mark(\"right\", 3));\n    io::println(result);\n}\n",
+      "schedule": "serial",
+      "points": ["mir.bind", "mir.arithmetic", "mir.call", "mir.return"],
+      "effects": ["stdout:left", "stdout:right", "stdout:23"],
+      "outcome": {"return":"unit"}
+    },
+    {
+      "id": "nested-call",
+      "form": "salus",
+      "input": "module probe.nested;\nfn step(label: str, n: f64) -> f64 {\n    io::println(label);\n    return n * 2 + 1;\n}\nfn main() {\n    io::println(step(\"outer\", step(\"inner\", 1)));\n}\n",
+      "schedule": "serial",
+      "points": ["mir.arithmetic", "mir.call", "mir.return"],
+      "effects": ["stdout:inner", "stdout:outer", "stdout:7"],
+      "outcome": {"return":"unit"}
+    },
+    {
+      "id": "branch-true",
+      "form": "scenario",
+      "input": "부호 분기 함수에 1을 넣는다. 양수면 then을 출력하고 1을, 그 외에는 else를 출력하고 -1을 반환한다.",
+      "schedule": "serial",
+      "points": ["mir.branch.true"],
+      "effects": ["stdout:then"],
+      "outcome": {"return":"i32:1"}
+    },
+    {
+      "id": "branch-false",
+      "form": "scenario",
+      "input": "같은 부호 분기 함수에 0을 넣어 거짓 간선을 실행한다.",
+      "schedule": "serial",
+      "points": ["mir.branch.false"],
+      "effects": ["stdout:else"],
+      "outcome": {"return":"i32:-1"}
+    },
+    {
+      "id": "drop-normal",
+      "form": "scenario",
+      "input": "서로 중첩된 두 블록에서 각각 outer와 inner 가드를 만든다. body를 출력하고 정상 종료한다. 각 가드는 자신의 해제를 감사에 기록한다.",
+      "schedule": "serial",
+      "points": ["mir.drop.normal"],
+      "effects": ["stdout:body", "audit:drop-inner", "audit:drop-outer"],
+      "outcome": {"return":"unit"}
+    },
+    {
+      "id": "div-zero",
+      "form": "scenario",
+      "input": "정수 나눗셈 전에 first와 second를 차례로 출력한다. i32 7을 입력값 0으로 나누는 식 divide에서 패닉이 발생해야 한다. 식 뒤에 after 출력을 둔다.",
+      "schedule": "serial",
+      "points": ["panic.integer-div-zero"],
+      "effects": ["stdout:first", "stdout:second"],
+      "outcome": {"panic":{"code":"integer-div-zero", "site":"divide"}}
+    },
+    {
+      "id": "out-of-bounds",
+      "form": "scenario",
+      "input": "원소가 2개인 배열에서 입력 첨자 2로 읽는 식 read-index 직전에 before를 출력한다.",
+      "schedule": "serial",
+      "points": ["panic.index"],
+      "effects": ["stdout:before"],
+      "outcome": {"panic":{"code":"bounds", "site":"read-index"}}
+    },
+    {
+      "id": "overflow-add",
+      "form": "scenario",
+      "input": "입력 i32 최댓값에 1을 더하는 식 checked-add 다음에 after 출력을 둔다.",
+      "schedule": "serial",
+      "points": ["panic.integer-overflow"],
+      "effects": [],
+      "outcome": {"panic":{"code":"overflow", "site":"checked-add"}}
+    },
+    {
+      "id": "precondition",
+      "form": "scenario",
+      "input": "진입 조건 positive-input이 n > 0인 함수에 0을 넘긴다. 본문의 첫 동작은 body 출력이다.",
+      "schedule": "serial",
+      "points": ["panic.pre"],
+      "effects": [],
+      "outcome": {"panic":{"code":"pre", "site":"positive-input"}}
+    },
+    {
+      "id": "postcondition",
+      "form": "scenario",
+      "input": "본문에서 body를 출력하고 0을 반환한다. 반환 조건 positive-result는 결과가 양수일 것을 요구한다.",
+      "schedule": "serial",
+      "points": ["panic.post"],
+      "effects": ["stdout:body"],
+      "outcome": {"panic":{"code":"post", "site":"positive-result"}}
+    },
+    {
+      "id": "unwind-assert",
+      "form": "scenario",
+      "input": "outer와 inner 가드를 중첩하고 body를 출력한다. check-state에서 거짓을 단언한다. 가드는 해제될 때 감사 기록을 내고 단언 다음에는 after 출력이 있다.",
+      "schedule": "serial",
+      "points": ["mir.drop.unwind", "panic.assert"],
+      "effects": ["stdout:body", "audit:drop-inner", "audit:drop-outer"],
+      "outcome": {"panic":{"code":"assert", "site":"check-state"}}
+    },
+    {
+      "id": "channel-ready",
+      "form": "scenario",
+      "input": "용량 1인 빈 채널과 자식 태스크를 만든다. 자식이 먼저 7을 보내고 끝난 뒤 부모가 수신을 폴링한다. 부모가 값을 출력하고 스코프의 자식을 합류시킨다.",
+      "schedule": "sender-first",
+      "points": ["task.spawn", "task.scope-join", "task.send", "task.receive", "task.await-ready"],
+      "effects": ["stdout:7"],
+      "outcome": {"return":"unit"}
+    },
+    {
+      "id": "channel-suspend",
+      "form": "scenario",
+      "input": "같은 빈 채널에서 부모가 먼저 수신을 폴링해 대기한다. 자식이 7을 보내면 부모가 깨어나 값을 한 번 출력한다. 스코프의 자식을 합류시킨다.",
+      "schedule": "receiver-first",
+      "points": ["task.spawn", "task.scope-join", "task.send", "task.receive", "task.await-suspend"],
+      "effects": ["stdout:7"],
+      "outcome": {"return":"unit"}
+    },
+    {
+      "id": "timeout-cancel",
+      "form": "scenario",
+      "input": "틱 0에 부모의 제한 시간을 3으로 정한다. 자식은 가드를 얻고 틱 5까지 잠든다. 가상 시계를 3까지 진행해 스코프를 취소하고 해제 감사를 받은 뒤 timeout을 출력한다. 틱 5까지 진행해 자식의 late 출력 여부도 확인한다.",
+      "schedule": "deadline-first",
+      "points": ["task.timer", "task.cancel"],
+      "effects": ["audit:drop-child", "stdout:timeout"],
+      "outcome": {"return":"unit"}
+    },
+    {
+      "id": "atomic-before",
+      "form": "scenario",
+      "input": "0으로 초기화한 공유 i32에 작성자가 SeqCst로 1을 저장한 후 독자가 SeqCst로 한 번 읽는다. 읽은 값을 반환한다.",
+      "schedule": "store-first",
+      "points": ["task.seqcst-store", "task.seqcst-load"],
+      "effects": [],
+      "outcome": {"return":"i32:1"}
+    },
+    {
+      "id": "atomic-after",
+      "form": "scenario",
+      "input": "같은 초기값에서 독자가 먼저 SeqCst로 한 번 읽고 작성자가 SeqCst로 1을 저장한다. 앞서 읽은 값을 반환한다.",
+      "schedule": "load-first",
+      "points": ["task.seqcst-store", "task.seqcst-load"],
+      "effects": [],
+      "outcome": {"return":"i32:0"}
+    }
+  ]
+}
