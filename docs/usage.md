@@ -4,7 +4,7 @@
 
 ## 한 번에 검증하기
 
-Python 3.9 이상에서 아래 명령을 실행하면 시제품을 빌드한 뒤 검수 사례 10개의 실제 출력과 진단을 보여준다. 처음 검수할 때는 숫자 결과를 직접 예상해 보고, 세 의료 진단에서 어떤 수정을 해야 할지 읽어 본다. [검증 스크립트](../tools/verify.py)
+Python 3.9 이상에서 아래 명령을 실행하면 시제품을 빌드한 뒤 검수 사례 11개의 실제 출력과 진단을 보여준다. 처음 검수할 때는 숫자 결과를 직접 예상해 보고, 세 의료 진단에서 어떤 수정을 해야 할지 읽어 본다. [검증 스크립트](../tools/verify.py)
 
 ```sh
 python3 tools/verify.py
@@ -13,10 +13,11 @@ python3 tools/verify.py
 | 검수할 동작 | 기대 결과 |
 |---|---|
 | 정수 문맥 | 정수 나눗셈, 타입을 지정하지 않은 나눗셈, 오른쪽 피연산자가 `i32`인 덧셈이 차례로 `-3`, `-3.5`, `13`을 출력한다. |
+| 참·거짓 분기 | 같은 함수에 1과 0을 넣는다. 각각 `then` 한 줄 뒤에 `return=1`, `else` 한 줄 뒤에 `return=-1`이 나온다. |
 | 정적 거부와 런타임 오류 | `2147483648`을 `i32`에 대입하면 `check`와 `run`이 모두 `E_TYPE`을 낸다. 0 나눗셈과 덧셈 오버플로는 `check`를 통과한 뒤 `run`에서 멈춘다. 출력과 진단을 한 스트림으로도 받아 패닉 직전의 순서를 확인한다. |
 | 단위·좌표계·환자 식별자 | 원본의 오류 위치와 `E_UNIT`, `E_SPACE`, `E_PHI`를 확인한다. 임시 복사본에 문서의 수정을 적용하면 각각 `250 mg/s`, `0 mm`, `accepted`가 출력된다. |
 
-전체 회귀 검증에는 ASan·UBSan을 지원하는 컴파일러와 `PATH`에 있는 Cargo·rustc가 필요하다. Cargo는 첫 빌드에서 잠금 파일에 지정된 의존성을 내려받을 수 있다. `--full`은 기본 검수 10건이 모두 통과하면 CLI·문서·M1·M2·G2 시험, 새니타이저 빌드에서의 CLI 시험, Rust 비교판, 자동 파일럿 리허설, 검증 스크립트 자체 시험을 차례로 실행한다. 회귀 단계가 실패하면 해당 단계에서 멈춘다.
+전체 회귀 검증에는 ASan·UBSan을 지원하는 컴파일러와 `PATH`에 있는 Cargo·rustc가 필요하다. Cargo는 첫 빌드에서 잠금 파일에 지정된 의존성을 내려받을 수 있다. `--full`은 기본 검수가 모두 통과하면 CLI·문서·M1·M2·G2 시험, 새니타이저 빌드에서의 CLI 시험, Rust 비교판, 자동 파일럿 리허설, 검증 스크립트 자체 시험을 차례로 실행한다. 회귀 단계가 실패하면 해당 단계에서 멈춘다.
 
 ```sh
 python3 tools/verify.py --full
@@ -114,6 +115,26 @@ fn main() {
 compiler/prototype/build/salus check review/g2-coverage/sources/div-zero.sal
 compiler/prototype/build/salus run review/g2-coverage/sources/div-zero.sal
 ```
+
+## 조건에 따라 다른 값 반환하기
+
+`if`의 조건에는 `bool`을 쓴다. 예제의 `sign(n)`은 `n > 0`이 참이면 `then`을 출력하고 `1`을 반환한다. 거짓이면 `else`를 출력하고 `-1`을 반환한다. `main`에서 같은 함수에 1과 0을 차례로 전달한다. [분기 예제](../examples/branches.sal)
+
+```sh
+compiler/prototype/build/salus check examples/branches.sal
+compiler/prototype/build/salus run examples/branches.sal
+```
+
+```text
+then
+return=1
+else
+return=-1
+```
+
+숫자에는 `==`, `!=`, `<`, `<=`, `>`, `>=`를 쓸 수 있다. 수량을 비교할 때는 양쪽의 단위를 맞춘다. 예를 들어 `500[mg] < (1[g] as f64[mg])`의 결과는 `true`다. 문자열과 불리언에는 `==`, `!=`를 쓰고, 조건을 뒤집을 때는 `!`를 쓴다.
+
+분기를 값으로 쓸 때는 실행을 이어 가는 두 경로가 같은 타입을 내야 한다. `else if`로 조건을 더 연결할 수 있다. 출력만 하거나 함수에서 일찍 `return`하는 분기에는 `else`를 생략할 수 있다. 분기 안의 `let`은 그 블록 안에서만 보인다. `check`와 VS Code 린트는 양쪽 분기를 모두 검사하므로, `if false` 안에 있는 단위 오류나 보호된 식별자 출력도 편집할 때 찾을 수 있다.
 
 ## 진단의 위치를 읽고 예제 고치기
 

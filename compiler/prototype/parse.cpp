@@ -11,21 +11,25 @@
 //   statement  := 'let' ident [ ':' type ] '=' expr ';'
 //               | 'return' [ expr ] ';'
 //               | expr ';'
+//               | ifexpr [ ';' ]            (standalone 'if' needs no ';')
 //   tail       := expr                      (last item of a block, no ';')
-//   type       := 'i32' | 'f64' [ unit ] | '&' 'str' | 'str' | 'String' | 'void'
+//   type       := 'i32' | 'f64' [ unit ] | '&' 'str' | 'str' | 'String' | 'void' | 'bool'
 //               | 'PatientId' | 'Point3' '<' frame [ ',' ] '>'
 //               | 'Phi' '<' 'str' [ ',' ] '>'
 //               | 'Affine' '<' frame ',' frame [ ',' ] '>'
 //   frame      := 'Lps' | 'Ras'
-//   expr       := additive
+//   expr       := comparison
+//   comparison := additive [ cmpop additive ]   (non-associative)
+//   cmpop      := '==' | '!=' | '<' | '>' | '<=' | '>='
 //   additive   := multiplicative { ('+' | '-') multiplicative }
 //   multiplicative := cast { ('*' | '/') cast }
 //   cast       := unary { 'as' type }
-//   unary      := '-' unary | postfix
+//   unary      := '-' unary | '!' unary | postfix
 //   postfix    := primary { '.' ident '(' args ')' }
 //   args       := [ expr { ',' expr } [ ',' ] ]
 //   primary    := number [ unit ] | string | fstring | path [ '(' args ')' ]
-//               | '(' expr ')'
+//               | 'true' | 'false' | ifexpr | '(' expr ')'
+//   ifexpr     := 'if' expr block [ 'else' ( block | ifexpr ) ]
 //   path       := ident { '::' ( ident | '<' frame [ ',' frame ] [ ',' ] '>' ) }
 //   unit       := '[' unit-token { unit-token } ']'
 //
@@ -186,13 +190,14 @@ public:
         }
 
         token.kind = Tok::Punct;
-        if ((c == ':' && peek(1) == ':') || (c == '-' && peek(1) == '>')) {
+        if ((c == ':' && peek(1) == ':') || (c == '-' && peek(1) == '>') ||
+            ((c == '=' || c == '!' || c == '<' || c == '>') && peek(1) == '=')) {
             token.text = std::string(src_.substr(index_, 2));
             bump();
             bump();
             return token;
         }
-        static constexpr std::string_view kSingle = "(){}[]<>,;:.+-*/&^%=";
+        static constexpr std::string_view kSingle = "(){}[]<>,;:.+-*/&^%=!";
         if (kSingle.find(c) != std::string_view::npos) {
             token.text = std::string(1, c);
             bump();
@@ -253,6 +258,15 @@ public:
             piece.text += c;
             bump();
         }
+    }
+
+    // Consumes the very next source character (no trivia skipped) if it is `c`.
+    bool take_char(char c) {
+        if (!at_end() && peek() == c) {
+            bump();
+            return true;
+        }
+        return false;
     }
 
 private:
@@ -549,6 +563,27 @@ private:
         if (is_punct(",")) advance();
     }
 
+    // Requires the '>' closing a generic list.  A '>=' token here is split
+    // into '>' and a following '=' (or '==' when another '=' is adjacent), so
+    // `let p: Phi<str>=x;` keeps working now that '>=' is a single token.
+    void expect_close_angle(std::string_view context) {
+        if (is_punct(">")) {
+            advance();
+            return;
+        }
+        if (is_punct(">=")) {
+            Token rest;
+            rest.kind = Tok::Punct;
+            rest.pos = cur_.pos;
+            rest.pos.column += 1;
+            rest.spaced = false;
+            rest.text = lexer_.take_char('=') ? "==" : "=";
+            cur_ = std::move(rest);
+            return;
+        }
+        unexpected("'>' " + std::string(context));
+    }
+
     void parse_dotted_name(std::string_view what) {
         expect_name(what);
         while (is_punct(".")) {
@@ -591,15 +626,15 @@ private:
             function.result = TypeRef{function.pos, "void"};
         }
 
-        parse_block(function.body);
+        parse_block(function.body, "function body");
         return function;
     }
 
-    void parse_block(std::vector<Statement>& body) {
-        expect_punct("{", "to open the function body");
+    void parse_block(std::vector<Statement>& body, std::string_view what) {
+        expect_punct("{", "to open the " + std::string(what));
         while (!is_punct("}")) {
             if (cur_.kind == Tok::End) {
-                unexpected("'}' to close the function body");
+                unexpected("'}' to close the " + std::string(what));
             }
             if (is_punct(";")) {  // empty statement
                 advance();
@@ -640,6 +675,7 @@ private:
             return false;
         }
 
+        const bool starts_with_if = is_word("if");
         stmt.values.push_back(parse_expression());
         if (is_punct(";")) {
             advance();
@@ -651,6 +687,11 @@ private:
             stmt.kind = Statement::Kind::Tail;
             body.push_back(std::move(stmt));
             return true;
+        }
+        if (starts_with_if && stmt.values.front().kind == Expr::Kind::If) {
+            stmt.kind = Statement::Kind::Expression;
+            body.push_back(std::move(stmt));
+            return false;
         }
         unexpected("';' after the expression, or '}' if it is the final value");
     }
@@ -676,10 +717,10 @@ private:
             type.name = "f64";
             if (is_punct("[")) type.name += "[" + parse_unit() + "]";
         } else if (name == "i32" || name == "str" || name == "String" ||
-                   name == "void" || name == "PatientId") {
+                   name == "void" || name == "PatientId" || name == "bool") {
             advance();
             type.name = name;
-            if (name == "i32" && is_punct("[")) {
+            if ((name == "i32" || name == "bool") && is_punct("[")) {
                 syntax_error(cur_.pos, "unit annotations in this prototype require f64[unit]");
             }
         } else if (name == "Point3") {
@@ -687,7 +728,7 @@ private:
             expect_punct("<", "after Point3 (write Point3<Lps> or Point3<Ras>)");
             const std::string frame = expect_frame();
             skip_trailing_comma();
-            expect_punct(">", "to close the Point3 frame argument");
+            expect_close_angle("to close the Point3 frame argument");
             type.name = "Point3<" + frame + ">";
         } else if (name == "Phi") {
             advance();
@@ -695,7 +736,7 @@ private:
             if (!is_word("str")) unexpected("'str' (only Phi<str> is supported)");
             advance();
             skip_trailing_comma();
-            expect_punct(">", "to close Phi<str>");
+            expect_close_angle("to close Phi<str>");
             type.name = "Phi<str>";
         } else if (name == "Affine") {
             advance();
@@ -704,11 +745,11 @@ private:
             expect_punct(",", "between the Affine frame arguments");
             std::string to = expect_frame();
             skip_trailing_comma();
-            expect_punct(">", "to close the Affine frame arguments");
+            expect_close_angle("to close the Affine frame arguments");
             type.name = "Affine<" + from + "," + to + ">";
         } else {
             syntax_error(type.pos, "unsupported type '" + name + "'; supported types are i32, f64, "
-                                   "f64[unit], &str, str, String, void, PatientId, "
+                                   "f64[unit], &str, str, String, void, bool, PatientId, "
                                    "Point3<Lps|Ras>, Affine<From,To> and Phi<str>");
         }
         return type;
@@ -756,12 +797,65 @@ private:
 
     Expr parse_expression() {
         DepthGuard guard(*this, cur_.pos);
-        return parse_additive();
+        return parse_comparison();
     }
 
     // Creates a node without children (height 1).
     static Expr make_node(Expr::Kind kind, Position pos, std::string text) {
-        return Expr{kind, pos, std::move(text), {}, {}, 1};
+        return Expr{kind, pos, std::move(text), {}, {}, 1, {}};
+    }
+
+    bool is_comparison_op() const {
+        return cur_.kind == Tok::Punct && is_comparison(cur_.text);
+    }
+
+    // Comparisons bind more loosely than arithmetic and are non-associative.
+    Expr parse_comparison() {
+        Expr left = parse_additive();
+        if (!is_comparison_op()) return left;
+        std::string op = cur_.text;
+        const Position pos = cur_.pos;
+        advance();
+        Expr right = parse_additive();
+        left = make_binary(std::move(op), pos, std::move(left), std::move(right));
+        if (is_comparison_op()) {
+            syntax_error(cur_.pos, "comparison operators cannot be chained; add parentheses, "
+                                   "e.g. (a < b) == c");
+        }
+        return left;
+    }
+
+    // Parses `{ statements }` as a Block expression positioned at the brace.
+    Expr parse_block_expr(std::string_view what) {
+        Expr block = make_node(Expr::Kind::Block, cur_.pos, {});
+        parse_block(block.body, what);
+        seal(block);
+        return block;
+    }
+
+    // Parses `if cond { ... } [else { ... } | else if ...]`.  The current
+    // token is the 'if' keyword.  'else' binds to the nearest 'if'.
+    Expr parse_if() {
+        const Position pos = cur_.pos;
+        DepthGuard guard(*this, pos);
+        advance();  // 'if'
+        if (is_punct("{")) unexpected("a condition after 'if'");
+        Expr node = make_node(Expr::Kind::If, pos, {});
+        node.args.push_back(parse_expression());
+        if (!is_punct("{")) unexpected("'{' to open the if block");
+        node.args.push_back(parse_block_expr("if block"));
+        if (is_word("else")) {
+            advance();
+            if (is_word("if")) {
+                node.args.push_back(parse_if());
+            } else if (is_punct("{")) {
+                node.args.push_back(parse_block_expr("else block"));
+            } else {
+                unexpected("'{' or 'if' after 'else'");
+            }
+        }
+        seal(node);
+        return node;
     }
 
     // Records the height of a node whose children are complete and rejects it
@@ -771,6 +865,11 @@ private:
         int child_height = 0;
         for (const Expr& child : expr.args) {
             if (child.height > child_height) child_height = child.height;
+        }
+        for (const Statement& st : expr.body) {
+            for (const Expr& child : st.values) {
+                if (child.height > child_height) child_height = child.height;
+            }
         }
         expr.height = child_height + 1;
         if (expr.height > kMaxTreeHeight) {
@@ -826,12 +925,13 @@ private:
     }
 
     Expr parse_unary() {
-        if (is_punct("-")) {
+        if (is_punct("-") || is_punct("!")) {
             DepthGuard guard(*this, cur_.pos);
             const Position pos = cur_.pos;
+            std::string op = cur_.text;
             advance();
             Expr operand = parse_unary();
-            Expr unary = make_node(Expr::Kind::Unary, pos, "-");
+            Expr unary = make_node(Expr::Kind::Unary, pos, std::move(op));
             unary.args.push_back(std::move(operand));
             seal(unary);
             return unary;
@@ -890,6 +990,12 @@ private:
             case Tok::FormatStart:
                 return parse_format();
             case Tok::Ident:
+                if (cur_.text == "true" || cur_.text == "false") {
+                    Expr boolean = make_node(Expr::Kind::Boolean, pos, cur_.text);
+                    advance();
+                    return boolean;
+                }
+                if (cur_.text == "if") return parse_if();
                 if (is_reserved(cur_.text)) {
                     syntax_error(pos, "keyword '" + cur_.text + "' cannot start an expression; "
                                       "this construct is not supported in the Salus subset");
@@ -933,7 +1039,7 @@ private:
                     generics += "," + expect_frame();
                 }
                 skip_trailing_comma();
-                expect_punct(">", "to close the generic arguments");
+                expect_close_angle("to close the generic arguments");
                 path += "::<" + generics + ">";
                 generic_pending = true;
             } else {

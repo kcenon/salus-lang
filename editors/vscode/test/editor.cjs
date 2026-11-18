@@ -72,6 +72,12 @@ async function run() {
   assert.equal(diagnostics()[0].severity, vscode.DiagnosticSeverity.Warning);
   await config.update("compilerPath", compiler, target);
   await until("checker restored", () => has("E_NAME"));
+  const branches = fs.readFileSync(path.join(repo, "examples/branches.sal"), "utf8");
+  await replace(branches.replace("if n > 0", "if n"));
+  await until("non-boolean if condition", () => has("E_TYPE"));
+  assert.equal(doc.getText(diagnostics()[0].range), "n");
+  await replace(branches);
+  await until("valid branches", () => diagnostics().length === 0);
   await replace(original);
   assert.ok(await doc.save());
   await until("E_UNIT on save", () => has("E_UNIT"));

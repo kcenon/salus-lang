@@ -80,6 +80,24 @@ class PrototypeObservations(unittest.TestCase):
                 combined = self.run_salus("run", combine=True)
                 self.assertEqual((combined.returncode, combined.stdout), (1, run.stdout + run.stderr))
 
+    def test_registered_branch_edges_and_return_values(self):
+        cases = {case["id"]: case for case in json.loads(PLAN.read_bytes())["cases"]}
+        # The probe prints the return value after the branch's own effects. main returns void.
+        self.check_source((ROOT / "examples/branches.sal").read_text(encoding="utf-8"))
+        run = self.run_salus("run")
+        self.assertEqual((run.returncode, run.stderr), (0, ""))
+        self.assertEqual(run.stdout, "then\nreturn=1\nelse\nreturn=-1\n")
+        observations = iter(run.stdout.splitlines())
+        for edge in ("true", "false"):
+            with self.subTest(edge=edge):
+                case = cases["branch-" + edge]
+                self.assertEqual(case["points"], ["mir.branch." + edge])
+                self.assertEqual(["stdout:" + next(observations)], case["effects"])
+                result = next(observations)
+                self.assertTrue(result.startswith("return="))
+                self.assertEqual({"return": "i32:" + result.removeprefix("return=")}, case["outcome"])
+        self.assertEqual(list(observations), [])
+
 
 if __name__ == "__main__":
     unittest.main()

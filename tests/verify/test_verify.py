@@ -14,6 +14,7 @@ REAL_BINARY = ROOT / "compiler/prototype/build/salus"
 REVIEW_PATH = Path("review/prototype-pilot/technical-review-3ed62fa.json")
 SOURCES = (
     "examples/integers.sal",
+    "examples/branches.sal",
     "tests/prototype/cases/i32-range.sal",
     "tests/prototype/cases/unit.sal",
     "tests/prototype/cases/frame.sal",
@@ -67,12 +68,13 @@ class VerificationCLI(unittest.TestCase):
         self.assertIsNone(result["git_head"])
         self.assertIsNone(result["recorded_technical_review"])
         cases = {case["id"]: case for case in result["cases"]}
-        expected = {"integer-context", "literal-range", "div-zero", "overflow-add",
+        expected = {"integer-context", "branch-edges", "literal-range", "div-zero", "overflow-add",
                     "unit", "frame", "phi", "unit-fixed", "frame-fixed", "phi-fixed"}
         self.assertEqual((set(cases), len(result["cases"])), (expected, len(expected)))
         for case in cases.values():
             self.assertEqual(case["status"], "passed", case)
         for case_id, expected_stdout in (("integer-context", "-3\n-3.5\n13\n"),
+                                         ("branch-edges", "then\nreturn=1\nelse\nreturn=-1\n"),
                                          ("unit-fixed", "250 mg/s\n"),
                                          ("frame-fixed", "0 mm\n"), ("phi-fixed", "accepted\n")):
             run = next(obs for obs in cases[case_id]["observations"] if obs["phase"] == "run")

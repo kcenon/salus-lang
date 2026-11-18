@@ -45,6 +45,8 @@ class Case(NamedTuple):
 CASES = (
     Case("integer-context", "examples/integers.sal",
          check=(0, "", None), run=(0, "-3\n-3.5\n13\n", None)),
+    Case("branch-edges", "examples/branches.sal",
+         check=(0, "", None), run=(0, "then\nreturn=1\nelse\nreturn=-1\n", None)),
     Case("literal-range", "tests/prototype/cases/i32-range.sal",
          check=(1, "", (3, 22, "E_TYPE", None)), run=(1, "", (3, 22, "E_TYPE", None))),
     Case("div-zero", "review/g2-coverage/sources/div-zero.sal", merge=True,

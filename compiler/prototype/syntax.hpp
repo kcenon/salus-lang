@@ -23,14 +23,22 @@ struct TypeRef {
     std::string name; // Source spelling without whitespace, e.g. f64[mL/h].
 };
 
+struct Statement;
+
 struct Expr {
-    enum class Kind { Number, String, Name, Format, Call, Method, Unary, Binary, Cast };
+    enum class Kind {
+        Number, String, Name, Format, Call, Method, Unary, Binary, Cast,
+        Boolean, // text is exactly "true" or "false"; pos at the keyword.
+        If,      // args = condition, then Block, optional else (Block or nested If); pos at 'if'.
+        Block,   // statements in body; pos at the opening brace.
+    };
     Kind kind;
     Position pos;
     std::string text; // Number spelling, decoded string, path, method, operator or cast type.
     std::string unit; // For a number with a unit, the contents of the brackets.
     std::vector<Expr> args; // Method receiver first. Format contains text segments and holes in order.
     int height = 1; // Tree height (leaf = 1); maintained and bounded by the parser.
+    std::vector<Statement> body; // Block statements (Kind::Block only).
 };
 
 struct Statement {
@@ -59,6 +67,10 @@ struct Function {
 struct Program {
     std::vector<Function> functions;
 };
+
+inline bool is_comparison(std::string_view op) {
+    return op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">=";
+}
 
 Program parse(std::string_view source);
 void check(const Program& program);

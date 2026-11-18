@@ -1,0 +1,16 @@
+module branches;
+
+fn sign(n: i32) -> i32 {
+    if n > 0 {
+        io::println("then");
+        1
+    } else {
+        io::println("else");
+        -1
+    }
+}
+
+fn main() {
+    io::println(f"return={sign(1)}");
+    io::println(f"return={sign(0)}");
+}

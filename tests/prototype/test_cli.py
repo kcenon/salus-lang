@@ -60,6 +60,85 @@ class PrototypeCLI(unittest.TestCase):
     def test_public_example(self):
         self.valid((ROOT / "examples/prototype.sal").read_text(encoding="utf-8"), "1 g\n0 mm\naccepted\n")
 
+    def test_if_checks_both_branches_and_only_evaluates_the_selected_path(self):
+        self.valid('''module branches;
+fn cond(b: bool) -> bool { io::println("test"); b }
+fn value(b: bool) -> i32 {
+    let n = if cond(b) { io::println("then"); 4 } else { io::println("else"); 6 };
+    if b { return 1; }
+    let x: i32 = if b { 1 / 0 } else { 7 / 2 };
+    return x;
+}
+fn main() { io::println(value(true)); io::println(value(false)); }''',
+                   "test\nthen\n1\ntest\nelse\n3\n")
+        for expression, code in [
+            ("if 1 { }", "E_TYPE"),
+            ("let v = if true { 1 } else { false };", "E_TYPE"),
+            ("if true { 1 }", "E_TYPE"),
+            ("if false { io::println(unknown); }", "E_NAME"),
+            ("if false { io::println(2[mg] < 1[s]); }", "E_UNIT"),
+            ('if false { log::info(Phi::new("PRIVATE-SENTINEL")); }', "E_PHI"),
+            ('if Phi::new("PRIVATE-SENTINEL") {}', "E_PHI"),
+        ]:
+            with self.subTest(expression=expression):
+                self.reject(program('io::println("before");\n' + expression), code, 4)
+
+    def test_branch_scope_else_if_and_returns_in_nested_expressions(self):
+        self.valid('''module scope;
+fn select(n: i32) -> i32 {
+    if n < 0 { return -1; }
+    let k = if n == 0 { 0 } else if n == 1 { let n = n + 10; n } else { n };
+    io::println(n);
+    k
+}
+fn early(b: bool) -> i32 {
+    io::println(if b { return 7; } else { return 8; });
+}
+fn main() {
+    io::println(select(-4)); io::println(select(0)); io::println(select(1)); io::println(select(9));
+    io::println(early(true)); io::println(early(false));
+}''', "-1\n0\n0\n1\n11\n9\n9\n7\n8\n")
+        self.reject(program("if true { let local = 3; } io::println(local);"), "E_NAME")
+        self.reject(program("if true { let v = 1; let v = 2; }"), "E_NAME")
+        self.reject("module m; fn f(b: bool) -> i32 { if b { return 3; } } fn main() {}", "E_TYPE")
+        self.reject("module m; fn f() -> i32 { if false { return false; } 3 } fn main() {}", "E_TYPE")
+
+    def test_boolean_operators_and_numeric_comparison_rules(self):
+        operators = [("<", operator.lt), ("<=", operator.le), (">", operator.gt),
+                     (">=", operator.ge), ("==", operator.eq), ("!=", operator.ne)]
+        for left, right in [(-2147483648, 2147483647), (0, 0), (7, -1)]:
+            body = f"let a: i32 = {left}; let b: i32 = {right};\n"
+            expected = []
+            for token, compare in operators:
+                body += f"io::println(a {token} b);\n"
+                expected.append(str(compare(left, right)).lower())
+            self.valid(program(body), "\n".join(expected) + "\n")
+        self.valid(program('io::println(1 + 2 * 3 >= 7); io::println(!false == true);'
+                           'io::println("b" != "a"); io::println(500[mg] < (1[g] as f64[mg]));'
+                           'let p: Phi<str>=Phi::new("x"); io::println(f"{if 2 > 1 { 7 } else { 0 }}");'),
+                   "true\ntrue\ntrue\ntrue\n7\n")
+        for expr, code in [("1 < 2 < 3", "E_SYNTAX"), ("true < false", "E_TYPE"),
+                           ("2[mg] == 2[g]", "E_UNIT"), ("!2", "E_TYPE"),
+                           ('Phi::new("PRIVATE-SENTINEL") == Phi::new("x")', "E_PHI")]:
+            with self.subTest(expr=expr):
+                self.reject(program("io::println(" + expr + ");"), code)
+        self.reject(program("if true {} " + "else if false {} " * 512 + "else {}"), "E_SYNTAX")
+
+    def test_if_joins_integer_context_units_and_protected_types(self):
+        self.valid(program('let n: i32 = 10;\n'
+                           'let left = if true { let k = if false { 7 / 2 } else { n }; '
+                           'io::println(k); 7 / 2 } else { n }; io::println(left);\n'
+                           'io::println(if false { n } else { 7 / 2 });\n'
+                           'io::println((if true { 7 / 2 } else { 9 }) + n);\n'
+                           'io::println(if true { 7 / 2 } else { 9 });'),
+                   "10\n3\n3\n13\n3.5\n")
+        for then, other in [("1.0", "1.0[1]"), ("1.0[1]", "1.0")]:
+            self.reject(program(f"let x = if true {{ {then} }} else {{ {other} }}; "
+                                "let mass = x as f64[mg];"), "E_UNIT")
+        for then, other in [('Phi::new("PRIVATE-SENTINEL")', '"ok"'),
+                            ('"ok"', 'Phi::new("PRIVATE-SENTINEL")')]:
+            self.reject(program(f"let x = if true {{ {then} }} else {{ {other} }};"), "E_PHI")
+
     def test_check_stdin_validates_the_buffer_without_running_it_or_reading_the_label(self):
         label = str(self.source)
         self.write("not a program")

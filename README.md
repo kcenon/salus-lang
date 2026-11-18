@@ -104,7 +104,7 @@ $ salus build --release
 | [spec/diagnostics.md](spec/diagnostics.md) | 예제에서 기대하는 진단 ID와 각 진단을 구현하는 단계 |
 | [spec/gateway-transitions.md](spec/gateway-transitions.md) | 영상 게이트웨이 전이표: 상태 × 사건, 검사 반영 기록, 고정한 반례와 기대 결과 |
 | [review/gateway-model/](review/gateway-model/README.md) | 전이표의 사전 점검 모델, 실행 스크립트, 원시 출력(시험이 아니다) |
-| [examples/](examples/) | 시제품 실행 예제 `prototype.sal`, 영상 게이트웨이·4-패널 뷰어·주입 속도 계산의 설계 예제 |
+| [examples/](examples/) | 실행 가능한 의료 진단·정수 계산·조건 분기 예제와 영상 게이트웨이·4패널 뷰어·주입 속도 계산의 설계 예제 |
 
 문서를 고친 뒤 저장소 루트에서 `python3 -B tools/doccheck/check.py`를 실행하면 주장 태그·선언 절·Salus 예제 표지를 검사한다. 오류가 있으면 보고서에 표시된 경로와 행을 연다. [보장 후보 검토, 표지 작성과 CI 오류 해결](tools/doccheck/README.md)
 
@@ -112,7 +112,7 @@ $ salus build --release
 
 ### 언어 실험 시제품 실행
 
-검수할 때는 저장소 루트에서 `python3 tools/verify.py`를 실행한다. 정수 문맥, 오류 발생 시점, 의료 진단과 수정 결과를 확인한다. `--full`로 Rust 비교와 자동 파일럿까지 실행할 수 있다. [준비물과 결과 읽는 법](docs/usage.md#한-번에-검증하기)
+검수할 때는 저장소 루트에서 `python3 tools/verify.py`를 실행한다. 정수 문맥, 조건 분기의 출력과 반환값, 오류 발생 시점, 의료 진단과 수정 결과를 확인한다. `--full`로 Rust 비교와 자동 파일럿까지 실행할 수 있다. [준비물과 결과 읽는 법](docs/usage.md#한-번에-검증하기)
 
 C++20 컴파일러와 GNU Make가 있으면 저장소 루트에서 시제품을 빌드할 수 있다. 예제는 질량을 더해 g으로 환산하고, RAS 좌표를 LPS로 변환해 거리를 구한 뒤 일반 로그를 남긴다.
 
@@ -138,7 +138,7 @@ python3 tests/prototype/test_comparison.py
 
 M2 참조 구현과의 결과 비교는 합성 ADT A01 관측 파일 두 개로 리허설할 수 있다. 정지 상태에서 ACK, FHIR Patient, 감사 기록을 대조한다. [비교 명령과 종료 코드](docs/prereg/m2-a01-equivalence.md)
 
-G2 시험 계획의 MIR 구문·패닉 지점·동시성 연산별 사례 수는 `python3 -B review/g2-coverage/audit.py plan review/g2-coverage/plan.json`으로 확인한다. 실제 시제품에서는 함수 호출 순서와 `i32`의 0 나눗셈·오버플로를 실행해 볼 수 있다. [정수 계산 사용법](docs/usage.md#부호-있는-32비트-정수로-계산하기) · [G2 커버리지 하한과 실행 예제](docs/prereg/g2-coverage.md)
+G2 시험 계획의 MIR 구문·패닉 지점·동시성 연산별 사례 수는 `python3 -B review/g2-coverage/audit.py plan review/g2-coverage/plan.json`으로 확인한다. 실제 시제품에서는 함수 호출 순서, 참·거짓 분기, `i32`의 0 나눗셈·오버플로를 실행해 볼 수 있다. [조건 분기 사용법](docs/usage.md#조건에-따라-다른-값-반환하기) · [G2 커버리지 하한과 실행 예제](docs/prereg/g2-coverage.md)
 
 ### 제품 툴체인 설계
 

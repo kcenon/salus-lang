@@ -139,7 +139,7 @@ enum class Frame { Lps, Ras };
 
 // Int32 is a plain signed 32-bit integer; it never carries a unit and never
 // converts implicitly to or from f64.
-enum class Kind { Void, Number, Int32, Text, Point, Affine, Phi, PatientId };
+enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId };
 
 struct Type {
     Kind kind = Kind::Void;
@@ -211,6 +211,8 @@ std::string type_text(const Type& t) {
     switch (t.kind) {
     case Kind::Void:
         return "void";
+    case Kind::Never:
+        return "never"; // Internal type of an expression that returns from its function.
     case Kind::Number:
         if (!t.quantity && t.unit.symbols.empty()) {
             return "f64";
@@ -218,6 +220,8 @@ std::string type_text(const Type& t) {
         return "f64[" + unit_text(t.unit) + "]";
     case Kind::Int32:
         return "i32";
+    case Kind::Bool:
+        return "bool";
     case Kind::Text:
         return "str";
     case Kind::Point:
@@ -270,6 +274,9 @@ Type parse_type(std::string_view raw, Position pos) {
     if (s == "i32") {
         return simple_type(Kind::Int32);
     }
+    if (s == "bool") {
+        return simple_type(Kind::Bool);
+    }
     if (s == "&str" || s == "str" || s == "String") {
         return simple_type(Kind::Text);
     }
@@ -305,7 +312,7 @@ Type parse_type(std::string_view raw, Position pos) {
     }
     fail(pos, "E_TYPE",
          "unsupported type `" + s +
-             "`; supported types are f64, f64[unit], i32 (without a unit), str, &str, String, void, "
+             "`; supported types are f64, f64[unit], i32 (without a unit), bool, str, &str, String, void, "
              "Point3<Lps>, Point3<Ras>, Affine<From,To>, Phi<str> and PatientId");
 }
 
@@ -386,6 +393,7 @@ enum class Method { None, Clone, Distance };
 
 struct ExprInfo {
     Type type;
+    bool i32_context = false;
     double number = 1.0;              // Literal value, or scale factor of a numeric cast.
     Builtin builtin = Builtin::None;  // Resolved builtin of a Call.
     const Function* callee = nullptr; // Resolved user function of a Call.
@@ -398,14 +406,20 @@ bool is_bare_integer(const Expr& e) {
     return e.kind == Expr::Kind::Number && e.unit.empty() && is_decimal_integer(e.text);
 }
 
-// Called on a checked left operand only when the right operand supplies i32.
-// Arithmetic over literals can take that type. A name, call or cast fixes its own type.
+// A literal result can be rechecked in the integer context of its peer.
+// A name, call or cast fixes its own type.
 bool is_integer_literal_tree(const Expr& e) {
     if (e.kind == Expr::Kind::Unary) {
         return e.text == "-" && is_integer_literal_tree(e.args.front());
     }
-    if (e.kind == Expr::Kind::Binary) {
+    if (e.kind == Expr::Kind::Binary && !is_comparison(e.text)) {
         return is_integer_literal_tree(e.args[0]) && is_integer_literal_tree(e.args[1]);
+    }
+    if (e.kind == Expr::Kind::Block && !e.body.empty() && e.body.back().kind == Statement::Kind::Tail) {
+        return is_integer_literal_tree(e.body.back().values.front());
+    }
+    if (e.kind == Expr::Kind::If && e.args.size() == 3) {
+        return is_integer_literal_tree(e.args[1]) && is_integer_literal_tree(e.args[2]);
     }
     return is_bare_integer(e);
 }
@@ -420,6 +434,21 @@ struct Analysis {
     std::unordered_map<const Function*, Signature> signatures;
     std::unordered_map<const Expr*, ExprInfo> exprs;
     const Function* main = nullptr;
+};
+
+// Functions start a fresh scope. A branch sees its parent until the branch ends.
+template<class T>
+struct Bindings {
+    const Bindings* parent = nullptr;
+    std::unordered_map<std::string, T> locals;
+
+    const T* find(const std::string& name) const {
+        for (auto scope = this; scope; scope = scope->parent) {
+            const auto it = scope->locals.find(name);
+            if (it != scope->locals.end()) return &it->second;
+        }
+        return nullptr;
+    }
 };
 
 // ---------------------------------------------------------------------------
@@ -441,7 +470,7 @@ public:
     }
 
 private:
-    using Scope = std::map<std::string, Type>;
+    using Scope = Bindings<Type>;
 
     // -- Declarations -------------------------------------------------------
 
@@ -515,20 +544,34 @@ private:
     }
 
     void check_body(const Function& fn) {
+        current_function_ = &fn;
         const Signature& sig = analysis_.signatures.at(&fn);
         Scope scope;
         for (std::size_t i = 0; i < fn.params.size(); ++i) {
-            scope.emplace(fn.params[i].name, sig.params[i]);
+            scope.locals.emplace(fn.params[i].name, sig.params[i]);
         }
+        const Type result = check_statements(fn.body, scope, sig.result.kind == Kind::Int32, true);
+        if (result.kind == Kind::Void && sig.result.kind != Kind::Void) {
+            fail(fn.pos, "E_TYPE",
+                 "`" + fn.name + "` must return " + type_text(sig.result) +
+                     " but can reach the end without a value; add `return value;` or a final expression");
+        }
+    }
 
-        bool returns = false;
-        for (const Statement& st : fn.body) {
+    Type check_statements(const std::vector<Statement>& statements, Scope& scope,
+                          bool want_i32, bool function_body = false) {
+        const Function& fn = *current_function_;
+        const Signature& sig = analysis_.signatures.at(&fn);
+        bool exits = false;
+        Type tail = void_type();
+        for (const Statement& st : statements) {
+            Type value;
             switch (st.kind) {
             case Statement::Kind::Let:
-                check_let(fn, st, scope);
+                value = check_let(fn, st, scope);
                 break;
             case Statement::Kind::Expression:
-                check_expr(single_value(st), scope);
+                value = check_expr(single_value(st), scope);
                 break;
             case Statement::Kind::Return:
                 if (st.values.empty()) {
@@ -538,27 +581,27 @@ private:
                                  type_text(sig.result) + "; return a value of that type");
                     }
                 } else {
-                    check_returned(fn, sig, single_value(st), scope);
+                    const Expr& expr = single_value(st);
+                    const Type returned = check_expr(expr, scope, sig.result.kind == Kind::Int32);
+                    require_function_result(fn, sig, returned, expr.pos);
                 }
-                returns = true;
+                exits = true;
                 break;
-            case Statement::Kind::Tail:
-                check_returned(fn, sig, single_value(st), scope);
-                returns = true;
+            case Statement::Kind::Tail: {
+                const Expr& expr = single_value(st);
+                tail = check_expr(expr, scope, want_i32);
+                if (function_body) require_function_result(fn, sig, tail, expr.pos);
                 break;
             }
+            }
+            if (value.kind == Kind::Never) exits = true;
         }
-
-        if (!returns && sig.result.kind != Kind::Void) {
-            fail(fn.pos, "E_TYPE",
-                 "`" + fn.name + "` must return " + type_text(sig.result) +
-                     " but never returns a value; add `return value;` or a final expression");
-        }
+        return exits ? simple_type(Kind::Never) : tail;
     }
 
-    void check_let(const Function& fn, const Statement& st, Scope& scope) {
+    Type check_let(const Function& fn, const Statement& st, Scope& scope) {
         const Expr& value = single_value(st);
-        if (scope.count(st.name) != 0) {
+        if (scope.locals.count(st.name) != 0) {
             fail(st.pos, "E_NAME",
                  "`" + st.name + "` is already declared in `" + fn.name +
                      "`; bindings are immutable and cannot be redeclared, choose a new name");
@@ -577,21 +620,22 @@ private:
             }
             require_assignable(bound, actual, value.pos, "binding `" + st.name + "`");
         }
-        scope.emplace(st.name, std::move(bound));
+        scope.locals.emplace(st.name, std::move(bound));
+        return actual;
     }
 
-    void check_returned(const Function& fn, const Signature& sig, const Expr& value,
-                        const Scope& scope) {
-        const Type actual = check_expr(value, scope, sig.result.kind == Kind::Int32);
+    void require_function_result(const Function& fn, const Signature& sig, const Type& actual,
+                                 Position pos) const {
+        if (actual.kind == Kind::Never) return;
         if (sig.result.kind == Kind::Void) {
             if (actual.kind != Kind::Void) {
-                fail(value.pos, "E_TYPE",
+                fail(pos, "E_TYPE",
                      "`" + fn.name + "` returns void but this produces " + type_text(actual) +
                          "; remove the value or declare `-> " + type_text(actual) + "`");
             }
             return;
         }
-        require_assignable(sig.result, actual, value.pos, "return value of `" + fn.name + "`");
+        require_assignable(sig.result, actual, pos, "return value of `" + fn.name + "`");
     }
 
     // -- Compatibility rules --------------------------------------------------
@@ -617,7 +661,7 @@ private:
 
     void require_assignable(const Type& expected, const Type& actual, Position pos,
                             const std::string& what) const {
-        if (same_type(expected, actual)) {
+        if (actual.kind == Kind::Never || same_type(expected, actual)) {
             return;
         }
         if (actual.kind == Kind::Void) {
@@ -673,6 +717,15 @@ private:
     // -- Expressions --------------------------------------------------------
 
     Type record(const Expr& e, ExprInfo info) {
+        // These constructs must finish evaluating every argument before producing a value.
+        if (e.kind == Expr::Kind::Call || e.kind == Expr::Kind::Method || e.kind == Expr::Kind::Format) {
+            for (const Expr& arg : e.args) {
+                if (analysis_.exprs.at(&arg).type.kind == Kind::Never) {
+                    info.type = simple_type(Kind::Never);
+                    break;
+                }
+            }
+        }
         Type t = info.type;
         analysis_.exprs[&e] = std::move(info);
         return t;
@@ -695,9 +748,30 @@ private:
     // literals (and literal-only arithmetic over them) are typed i32. Every
     // other expression keeps its own resolved type.
     Type check_expr(const Expr& e, const Scope& scope, bool want_i32 = false) {
+        // A node always has the same lexical bindings. Revisiting a branch in
+        // integer context only needs to retype results whose context changed.
+        // In particular its condition and its local let initializers stay resolved.
+        const auto known = analysis_.exprs.find(&e);
+        if (known != analysis_.exprs.end() && known->second.i32_context == want_i32) {
+            return known->second.type;
+        }
+        const Type result = resolve_expr(e, scope, want_i32);
+        analysis_.exprs.at(&e).i32_context = want_i32;
+        return result;
+    }
+
+    Type resolve_expr(const Expr& e, const Scope& scope, bool want_i32) {
         switch (e.kind) {
         case Expr::Kind::Number:
             return check_number(e, want_i32);
+        case Expr::Kind::Boolean:
+            return record(e, simple_type(Kind::Bool));
+        case Expr::Kind::If:
+            return check_if(e, scope, want_i32);
+        case Expr::Kind::Block: {
+            Scope local{&scope, {}};
+            return record(e, check_statements(e.body, local, want_i32));
+        }
         case Expr::Kind::String:
             return record(e, simple_type(Kind::Text));
         case Expr::Kind::Name:
@@ -716,6 +790,35 @@ private:
             return check_cast(e, scope);
         }
         fail(e.pos, "E_TYPE", "unsupported expression");
+    }
+
+    Type check_if(const Expr& e, const Scope& scope, bool want_i32) {
+        const Type condition = check_expr(e.args[0], scope);
+        require_assignable(simple_type(Kind::Bool), condition, e.args[0].pos, "`if` condition");
+        const Expr& then_arm = e.args[1];
+        Type first = check_expr(then_arm, scope, want_i32);
+        Type result = void_type();
+        if (e.args.size() == 2) {
+            require_assignable(result, first, then_arm.pos, "`if` without `else`");
+        } else {
+            const Expr& else_arm = e.args[2];
+            const Type second = check_expr(else_arm, scope, want_i32 || first.kind == Kind::Int32);
+            if (!want_i32 && first.kind == Kind::Number && second.kind == Kind::Int32 &&
+                is_integer_literal_tree(then_arm)) {
+                first = check_expr(then_arm, scope, true);
+            }
+            if (first.kind == Kind::Never) {
+                result = second;
+            } else {
+                if (second.kind != Kind::Never && is_protected(first) != is_protected(second)) {
+                    fail(else_arm.pos, "E_PHI", "both branches of an `if` must keep patient data protected");
+                }
+                require_assignable(first, second, else_arm.pos, "`else` branch");
+                result = first;
+                result.quantity = first.quantity || second.quantity;
+            }
+        }
+        return record(e, condition.kind == Kind::Never ? condition : result);
     }
 
     Type check_number(const Expr& e, bool want_i32) {
@@ -741,9 +844,8 @@ private:
     }
 
     Type check_name(const Expr& e, const Scope& scope) {
-        const auto it = scope.find(e.text);
-        if (it != scope.end()) {
-            return record(e, it->second);
+        if (const Type* type = scope.find(e.text)) {
+            return record(e, *type);
         }
         if (analysis_.functions.count(e.text) != 0) {
             fail(e.pos, "E_NAME",
@@ -888,7 +990,7 @@ private:
                  "`" + path + "` expects str but receives already protected " + type_text(t) +
                      "; use `.clone()` to copy a protected value");
         }
-        if (t.kind != Kind::Text) {
+        if (t.kind != Kind::Text && t.kind != Kind::Never) {
             require_value(t, e.args[0].pos, "`" + path + "`");
             fail(e.args[0].pos, "E_TYPE",
                  "`" + path + "` expects str but receives " + type_text(t));
@@ -905,6 +1007,7 @@ private:
         const std::string& name = e.text;
         ExprInfo info;
 
+        if (receiver.kind == Kind::Never) return record(e, receiver);
         if (name == "clone") {
             require_arity(e, "." + name, 0, args.size());
             info.method = Method::Clone;
@@ -949,6 +1052,11 @@ private:
             return record_i32_literal(e, operand.text, true);
         }
         const Type t = check_expr(operand, scope, negate && want_i32);
+        if (t.kind == Kind::Never) return record(e, t);
+        if (op == "!") {
+            require_assignable(simple_type(Kind::Bool), t, e.pos, "unary `!`");
+            return record(e, t);
+        }
         if (op != "-" && op != "+") {
             fail(e.pos, "E_TYPE", "unsupported unary operator `" + op + "`");
         }
@@ -969,18 +1077,20 @@ private:
             fail(e.pos, "E_TYPE", "malformed binary expression");
         }
         const std::string op = compact(e.text);
+        const bool comparison = is_comparison(op);
+        const bool integer_context = want_i32 && !comparison;
         const Expr& lhs = e.args[0];
         const Expr& rhs = e.args[1];
-        Type left = check_expr(lhs, scope, want_i32);
-        const Type right = check_expr(rhs, scope, want_i32 || left.kind == Kind::Int32);
-        if (!want_i32 && left.kind == Kind::Number && right.kind == Kind::Int32 &&
+        Type left = check_expr(lhs, scope, integer_context);
+        const Type right = check_expr(rhs, scope, integer_context || left.kind == Kind::Int32);
+        if (!integer_context && left.kind == Kind::Number && right.kind == Kind::Int32 &&
             is_integer_literal_tree(lhs)) {
             // A literal-only left operand takes i32 from a typed right operand.
             // Re-checking it in context is linear and never cascades: the
             // re-check is itself in integer context.
             left = check_expr(lhs, scope, true);
         }
-        if (op != "+" && op != "-" && op != "*" && op != "/") {
+        if (!comparison && op != "+" && op != "-" && op != "*" && op != "/") {
             fail(e.pos, "E_TYPE", "unsupported operator `" + op + "`");
         }
         require_value(left, e.args[0].pos, "operator `" + op + "`");
@@ -990,6 +1100,17 @@ private:
             fail(e.pos, "E_PHI",
                  "operator `" + op + "` cannot be applied to protected " + type_text(p) +
                      "; patient data must stay opaque, remove it from the computation");
+        }
+        if (left.kind == Kind::Never || right.kind == Kind::Never) return record(e, simple_type(Kind::Never));
+
+        if (comparison) {
+            require_assignable(left, right, e.pos, "comparison `" + op + "`");
+            const bool equality = op == "==" || op == "!=";
+            if (left.kind != Kind::Int32 && left.kind != Kind::Number &&
+                !(equality && (left.kind == Kind::Bool || left.kind == Kind::Text))) {
+                fail(e.pos, "E_TYPE", "comparison `" + op + "` is not defined for " + type_text(left));
+            }
+            return record(e, simple_type(Kind::Bool));
         }
 
         if (left.kind == Kind::Int32 || right.kind == Kind::Int32) {
@@ -1067,6 +1188,7 @@ private:
             fail(e.pos, "E_TYPE", "cannot cast to void");
         }
         require_value(source, e.args[0].pos, "a cast");
+        if (source.kind == Kind::Never) return record(e, source);
 
         ExprInfo info;
         info.type = target;
@@ -1145,6 +1267,7 @@ private:
     }
 
     const Program& program_;
+    const Function* current_function_ = nullptr;
     Analysis analysis_;
     Unit mm_;
 };
@@ -1156,6 +1279,7 @@ private:
 struct Value {
     double number = 0.0;
     std::int32_t integer = 0; // i32 values; never routed through double.
+    bool boolean = false;
     std::string text; // Plain text, or the (never displayed) contents of protected data.
     std::array<double, 3> xyz{};
 };
@@ -1171,6 +1295,8 @@ std::string display(const Value& value, const Type& type) {
     }
     case Kind::Int32:
         return std::to_string(value.integer);
+    case Kind::Bool:
+        return value.boolean ? "true" : "false";
     case Kind::Text:
         return value.text;
     case Kind::Point:
@@ -1191,7 +1317,8 @@ public:
     void run() { call(*analysis_.main, {}, analysis_.main->pos); }
 
 private:
-    using Env = std::unordered_map<std::string, Value>;
+    using Env = Bindings<Value>;
+    struct FunctionReturn { Value value; };
 
     static constexpr int max_depth = 256;
 
@@ -1218,18 +1345,26 @@ private:
 
         Env env;
         for (std::size_t i = 0; i < fn.params.size(); ++i) {
-            env[fn.params[i].name] = std::move(args[i]);
+            env.locals.emplace(fn.params[i].name, std::move(args[i]));
         }
-        for (const Statement& st : fn.body) {
+        try {
+            return eval_statements(fn.body, env);
+        } catch (FunctionReturn& returned) {
+            return std::move(returned.value);
+        }
+    }
+
+    Value eval_statements(const std::vector<Statement>& statements, Env& env) {
+        for (const Statement& st : statements) {
             switch (st.kind) {
             case Statement::Kind::Let:
-                env[st.name] = eval(st.values.front(), env);
+                env.locals.emplace(st.name, eval(st.values.front(), env));
                 break;
             case Statement::Kind::Expression:
                 eval(st.values.front(), env);
                 break;
             case Statement::Kind::Return:
-                return st.values.empty() ? Value{} : eval(st.values.front(), env);
+                throw FunctionReturn{st.values.empty() ? Value{} : eval(st.values.front(), env)};
             case Statement::Kind::Tail:
                 return eval(st.values.front(), env);
             }
@@ -1245,6 +1380,18 @@ private:
             return v;
         }
         switch (e.kind) {
+        case Expr::Kind::Boolean: {
+            Value v;
+            v.boolean = e.text == "true";
+            return v;
+        }
+        case Expr::Kind::If:
+            if (eval(e.args[0], env).boolean) return eval(e.args[1], env);
+            return e.args.size() == 3 ? eval(e.args[2], env) : Value{};
+        case Expr::Kind::Block: {
+            Env local{&env, {}};
+            return eval_statements(e.body, local);
+        }
         case Expr::Kind::Number: {
             Value v;
             v.number = finite(meta.number, e.pos, "the numeric literal");
@@ -1256,7 +1403,8 @@ private:
             return v;
         }
         case Expr::Kind::Name:
-            return env.at(e.text);
+            if (const Value* value = env.find(e.text)) return *value;
+            fail(e.pos, "E_RUNTIME", "no value for checked binding `" + e.text + "`");
         case Expr::Kind::Format: {
             Value v;
             for (const Expr& part : e.args) {
@@ -1274,7 +1422,9 @@ private:
             return eval_method(e, meta, env);
         case Expr::Kind::Unary: {
             Value v = eval(e.args[0], env);
-            if (compact(e.text) == "-") {
+            if (e.text == "!") {
+                v.boolean = !v.boolean;
+            } else if (e.text == "-") {
                 if (meta.type.kind == Kind::Int32) {
                     v.integer = eval_i32('-', 0, v.integer, e.pos);
                 } else {
@@ -1355,18 +1505,38 @@ private:
         return receiver;
     }
 
+    template<class T>
+    static bool compare_numbers(std::string_view op, T left, T right) {
+        if (op == "==") return left == right;
+        if (op == "!=") return left != right;
+        if (op == "<") return left < right;
+        if (op == "<=") return left <= right;
+        if (op == ">") return left > right;
+        return left >= right;
+    }
+
     Value eval_binary(const Expr& e, Env& env) {
         const std::string op = compact(e.text);
         const Value left = eval(e.args[0], env);
         const Value right = eval(e.args[1], env);
 
-        if (info(e.args[0]).type.kind == Kind::Affine) {
+        const Kind operand = info(e.args[0]).type.kind;
+        if (operand == Kind::Affine) {
             Value p;
             p.xyz = {-right.xyz[0], -right.xyz[1], right.xyz[2]};
             return p;
         }
 
         Value v;
+        if (info(e).type.kind == Kind::Bool) {
+            if (operand == Kind::Int32) v.boolean = compare_numbers(op, left.integer, right.integer);
+            else if (operand == Kind::Number) v.boolean = compare_numbers(op, left.number, right.number);
+            else {
+                const bool equal = operand == Kind::Bool ? left.boolean == right.boolean : left.text == right.text;
+                v.boolean = op == "==" ? equal : !equal;
+            }
+            return v;
+        }
         if (info(e).type.kind == Kind::Int32) {
             v.integer = eval_i32(op.front(), left.integer, right.integer, e.pos);
             return v;
