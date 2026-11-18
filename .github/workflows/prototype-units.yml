@@ -23,7 +23,7 @@ jobs:
           python3 -IB tools/verify.py
           python3 -IB tests/verify/test_verify.py
 
-      - name: Test the oracle and compare the prototype
+      - name: Compare the unit oracle with AST, MIR and native execution
         run: python3 -IB -m unittest discover -s tests/m1 -p 'test_*.py' -v
 
       - name: Check G2 coverage rehearsal and prototype observations
@@ -32,7 +32,7 @@ jobs:
       - name: Run prototype CLI tests with ASan and UBSan
         run: >-
           make -C compiler/prototype BUILD_DIR=build-sanitize
-          CXXFLAGS='-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all' test
+          CXXFLAGS='-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all' test sanitized-runtime
 
-      - name: Check both engines and native aggregate lifetimes with sanitizers
+      - name: Measure all registered G2 cases and native lifetimes with sanitizers
         run: python3 -IB tests/g2/test_engines.py compiler/prototype/build-sanitize/salus --sanitize-native

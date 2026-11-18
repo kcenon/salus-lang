@@ -23,7 +23,7 @@ python3 tools/verify.py
 | 정적 거부와 런타임 오류 | `2147483648`을 `i32`에 대입하면 `check`와 `run`이 모두 `E_TYPE`을 낸다. 0 나눗셈과 덧셈 오버플로는 `check`를 통과한 뒤 `run`에서 멈춘다. 출력과 진단을 한 스트림으로도 받아 패닉 직전의 순서를 확인한다. |
 | 단위·좌표계·환자 식별자 | 원본의 오류 위치와 `E_UNIT`, `E_SPACE`, `E_PHI`를 확인한다. 임시 복사본에 문서의 수정을 적용하면 각각 `250 mg/s`, `0 mm`, `accepted`가 출력된다. |
 
-전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러와 `clang++`, `PATH`에 있는 Cargo·rustc가 필요하다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있다. `--full`은 기본 검수에 이어 CLI·문서·M1·M2·G2 시험, 새니타이저를 적용한 Salus 컴파일러의 CLI·두 엔진 시험, Rust 비교판, 자동 파일럿 리허설, 검증 스크립트 자체 시험을 실행한다. 배열, 가드, 자식 태스크에 전달한 인수의 수명 시험에서는 생성한 네이티브 프로그램과 런타임도 새니타이저로 빌드해 정상 반환과 패닉 뒤의 할당 수를 검사한다.
+전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러와 `clang++`, `PATH`에 있는 Cargo·rustc가 필요하다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있다. `--full`은 기본 검수에 이어 CLI·문서·M1·M2·G2 시험, 새니타이저를 적용한 Salus 컴파일러의 CLI·두 엔진 시험, Rust 비교판, 자동 파일럿 리허설, 검증 스크립트 자체 시험을 실행한다. M1에서는 247건의 단위 환산과 거부 진단을 MIR과 네이티브 양쪽에서 오라클과 대조한다. G2에서는 16건을 일반 빌드와 네이티브 새니타이저 빌드로 각각 실행하고, 별도 수명 시험에서 정상 반환·패닉 뒤의 할당 수도 검사한다.
 
 ```sh
 python3 tools/verify.py --full
@@ -81,6 +81,28 @@ python3 -IB review/g2-coverage/measure.py
 ```
 
 마지막 명령은 사전 등록한 16건을 두 엔진에서 실행한다. JSON의 `runs`에는 엔진별 효과·반환값 또는 패닉·실행 순서가 들어간다. `matched`는 두 엔진 모두 기대값을 충족한 사례 수다. `points`는 24개 지점마다 필요한 사례 또는 스케줄 수와 실측 인정 건수를 보여준다. `unmeasured`는 실행을 시도하지 않은 사례, `floor_failures`는 충족하지 못한 하한이다. 모든 사례와 하한이 일치하면 기존 보고서와 같은 `scalar-match`와 종료 코드 0을 반환한다. 불일치는 1, 도구나 입력 오류는 2다. [측정 결과와 판독법](prereg/g2-coverage.md#가상-시간과-원자-연산까지-포함한-16건-실측)
+
+## 단위 환산과 네이티브 메모리 검사 재현하기
+
+macOS 또는 Linux에서 아래 명령을 실행한다. 첫 줄은 컴파일러와 검사 전용 C++ 런타임을 빌드한다. 다른 Clang을 쓸 때는 `SALUS_CLANGXX`에 실행 파일 경로를 지정해 빌드와 측정에 같은 도구를 사용한다.
+
+```sh
+make -C compiler/prototype all sanitized-runtime
+python3 -IB review/m1-units/rehearse.py --engines both
+python3 -IB review/g2-coverage/measure.py --sanitize-native
+```
+
+두 번째 명령의 JSON에서 `passed`는 기대값과 엔진 간 대조를 모두 통과한 사례 수다. `engine_passed`는 MIR과 네이티브가 각각 오라클을 만족한 수다. 한 사례를 재현하려면 같은 명령에 `--case atom:mg:g` 또는 `--case small-factor-limit`를 붙인다. 전자는 1 mg을 g으로 환산하고, 후자는 정밀도 한계에 대한 `E_UNIT` 진단을 검사한다. [오라클과 판정 기준](prereg/m1-unit-oracle.md)
+
+세 번째 명령은 16건에 사용할 네이티브 프로그램을 `salus build --sanitize-native`로 만든다. 보고서의 `native_sanitizers.llvm`에 있는 `address`는 생성한 LLVM 코드의 메모리 접근에 적용한 ASan을 뜻한다. `native_sanitizers.runtime`에는 C++ 런타임에 적용한 `address`와 `undefined`가 표시된다. 측정기는 `nm`으로 런타임의 계측 심볼을 확인하고 `native_runtime_sha256`에 아카이브 해시를 기록한다. 일반 빌드는 두 새니타이저 목록이 비어 있다. `BUILD_DIR`를 바꿨다면 그 디렉터리에 `sanitized-runtime`도 빌드하고, 측정 명령의 `--salus`에 해당 컴파일러 경로를 지정한다. [G2 측정 도구](../review/g2-coverage/measure.py)
+
+예제 하나만 검사할 때는 다음과 같이 실행한다. 배열에서 두 원소를 읽고 `5 mg`과 `9 mg`을 출력한다.
+
+```sh
+salus_dir=$(mktemp -d)
+compiler/prototype/build/salus build --sanitize-native -o "$salus_dir/arrays" examples/arrays.sal
+"$salus_dir/arrays"
+```
 
 ## 첫 파일에서 단위 오류 고치기
 

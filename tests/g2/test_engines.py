@@ -3,7 +3,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -33,10 +32,12 @@ class DualEngines(unittest.TestCase):
         self.bin = self.dir / "native executable"
 
     def run_command(self, *args, **kwargs):
-        return subprocess.run(args, cwd=self.dir, capture_output=True, text=True, timeout=60, **kwargs)
+        kwargs.setdefault("timeout", 60)
+        return subprocess.run(args, cwd=self.dir, capture_output=True, text=True, **kwargs)
 
     def build(self, *flags):
-        built = self.run_command(SALUS, "build", *flags, "-o", self.bin, self.src)
+        sanitize = ["--sanitize-native"] if SANITIZE_NATIVE else []
+        built = self.run_command(SALUS, "build", *sanitize, *flags, "-o", self.bin, self.src)
         self.assertEqual((built.returncode, built.stdout, built.stderr), (0, "", ""))
 
     def compare(self, source, stdout, result, panic=None):
@@ -77,12 +78,20 @@ class DualEngines(unittest.TestCase):
         return traces[1]
 
     def test_registered_measurement_executes_all_cases_and_meets_the_point_floors(self):
-        proc = self.run_command(sys.executable, "-IB", ROOT / "review/g2-coverage/measure.py", "--salus", SALUS)
+        sanitize = ["--sanitize-native"] if SANITIZE_NATIVE else []
+        proc = self.run_command(sys.executable, "-IB", ROOT / "review/g2-coverage/measure.py",
+                                "--salus", SALUS, *sanitize, timeout=240)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         report = json.loads(proc.stdout)
         self.assertEqual((report["status"], report["planned"], report["measured"], report["matched"]),
                          ("scalar-match", 16, 16, 16))
         self.assertEqual((report["unmeasured"], report["floor_failures"]), ([], []))
+        self.assertEqual(report["native_sanitizers"], {"llvm": ["address"] if SANITIZE_NATIVE else [],
+                         "runtime": ["address", "undefined"] if SANITIZE_NATIVE else []})
+        self.assertEqual(report["compiler_sha256"], hashlib.sha256(SALUS.read_bytes()).hexdigest())
+        if SANITIZE_NATIVE:
+            runtime = SALUS.with_name("libsalus_rt_sanitized.a")
+            self.assertEqual(report["native_runtime_sha256"], hashlib.sha256(runtime.read_bytes()).hexdigest())
         self.assertEqual(len(report["points"]), 24)
         for point in report["points"].values():
             self.assertGreaterEqual(point["matched"], point["minimum"])
@@ -521,33 +530,28 @@ fn main() {
 
     def check_native_lifetime(self, diagnostic=None, tasks=False, schedule=None):
         order = ["--schedule", schedule] if schedule else []
-        ir = self.run_command(SALUS, "emit-llvm", *order, self.src)
+        sanitize = ["--sanitize-native"] if SANITIZE_NATIVE else []
+        ir = self.run_command(SALUS, "emit-llvm", *sanitize, *order, self.src)
         self.assertEqual((ir.returncode, ir.stderr), (0, ""))
         if tasks:
             self.assertEqual(ir.stdout.count("define i32 @main(i32 %argc, ptr %argv)"), 1)
             module = ir.stdout.replace("define i32 @main(", "define i32 @task_main(")
-            module += "\ndefine i32 @salus_program() {\n  %status = call i32 @task_main(i32 1, ptr null)\n  ret i32 %status\n}\n"
+            attribute = " sanitize_address" if SANITIZE_NATIVE else ""
+            module += ("\ndefine i32 @salus_program()" + attribute + " {\n"
+                       "  %status = call i32 @task_main(i32 1, ptr null)\n  ret i32 %status\n}\n")
         else:
             self.assertEqual(ir.stdout.count("define i32 @main()"), 1)
             module = ir.stdout.replace("define i32 @main()", "define i32 @salus_program()")
         ll = self.dir / "lifetime.ll"
-        proto = ROOT / "compiler/prototype"
-        runtime = [SALUS.parent / "libsalus_rt.a"]
+        runtime = SALUS.parent / "libsalus_rt.a"
         flags = []
         if SANITIZE_NATIVE:
-            # Clang sets this attribute for C++ inputs. Raw LLVM definitions
-            # need it explicitly for ASan to instrument their cell loads/stores.
-            module = re.sub(r"^(define [^\n]+?\))((?: personality [^\n]+)?) \{$",
-                            r"\1 sanitize_address\2 {", module, flags=re.MULTILINE)
+            runtime = SALUS.parent / "libsalus_rt_sanitized.a"
             flags = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"]
-            runtime = [proto / name for name in ("native_arrays.cpp", "native_owned.cpp",
-                                                 "native_runtime.cpp", "scalar_io.cpp")]
-            if tasks:
-                runtime.extend(proto / name for name in ("native_tasks.cpp", "task_runtime.cpp", "scheduler.cpp"))
         ll.write_text(module)
         build = self.run_command(os.environ.get("SALUS_CLANGXX") or "clang++", "-std=c++20", "-O1", "-pthread",
                                  "-Wno-override-module", *flags, ll, ROOT / "tests/g2/array_lifetime.cpp",
-                                 *runtime, "-o", self.bin)
+                                 runtime, "-o", self.bin)
         self.assertEqual(build.returncode, 0, build.stderr)
         options = ["--expect-panic"] if diagnostic else []
         result = self.run_command(self.bin, *options)
@@ -679,8 +683,80 @@ fn main() {
         self.assertEqual(list(self.dir.glob(".salus-build-*")), [])
         for options in (["run", "--trace-mir"], ["build", "--trace-tasks", "--trace-tasks", "-o", self.bin],
                         ["run", "--engine", "mir", "--schedule", "unknown"], ["emit-llvm", "-o", self.bin],
-                        ["run", "--engine", "unknown"], ["build"]):
+                        ["run", "--engine", "unknown"], ["run", "--sanitize-native"],
+                        ["emit-llvm", "--sanitize-native", "--sanitize-native"], ["build"]):
             self.assertEqual(self.run_command(SALUS, *options, self.src).returncode, 2)
+
+    def test_sanitized_ir_marks_every_definition_and_instruments_array_access(self):
+        for source in ("examples/arrays.sal", "review/g2-coverage/sources/drop-normal.sal", "examples/timeout.sal"):
+            with self.subTest(source=source):
+                self.src.write_bytes((ROOT / source).read_bytes())
+                plain = self.run_command(SALUS, "emit-llvm", *TRACE, self.src)
+                marked = self.run_command(SALUS, "emit-llvm", "--sanitize-native", *TRACE, self.src)
+                self.assertEqual((plain.returncode, plain.stderr, marked.returncode, marked.stderr), (0, "", 0, ""))
+                self.assertEqual(marked.stdout.replace(" sanitize_address", ""), plain.stdout)
+                definitions = [line for line in marked.stdout.splitlines() if line.startswith("define ")]
+                self.assertTrue(definitions)
+                for line in definitions:
+                    self.assertRegex(line, r"\) sanitize_address(?: personality ptr @\w+)? \{$")
+
+                if source == "examples/arrays.sal":
+                    ll, obj = self.dir / "array.ll", self.dir / "array.o"
+                    ll.write_text(marked.stdout, encoding="utf-8")
+                    compiled = self.run_command(os.environ.get("SALUS_CLANGXX") or "clang++", "-O1",
+                                                "-fsanitize=address", "-Wno-override-module", "-c", ll, "-o", obj)
+                    self.assertEqual(compiled.returncode, 0, compiled.stderr)
+                    symbols = self.run_command("nm", "-u", obj)
+                    self.assertEqual(symbols.returncode, 0, symbols.stderr)
+                    self.assertIn("__asan_report_load", symbols.stdout)
+                    self.assertIn("__asan_report_store", symbols.stdout)
+
+    def test_expected_panic_cannot_hide_an_extra_sanitizer_diagnostic(self):
+        _, points, cases = measure.audit.load_plan(measure.HERE / "plan.json")
+        case = cases["div-zero"]
+        source = measure.source_for(case)
+        path = self.dir / "div-zero.sal"
+        path.write_text(source, encoding="utf-8")
+        flags = ["--sanitize-native"] if SANITIZE_NATIVE else []
+        built = self.run_command(SALUS, "build", *flags, *TRACE, "-o", self.bin, path.name)
+        self.assertEqual((built.returncode, built.stderr), (0, ""))
+        native = measure.run([self.bin], self.dir)
+        events, errors = measure.timeline(native, measure.run([self.bin], self.dir, merge=True))
+        self.assertEqual((native.returncode, errors), (1, []))
+        diagnostic = "AddressSanitizer: test diagnostic"
+        native.stderr = diagnostic + "\n" + native.stderr
+        row, errors = measure.observe(case, source, native, points, [diagnostic, *events])
+        self.assertEqual(row["outcome"], case["outcome"])
+        self.assertIn("unexpected stderr: " + diagnostic, errors)
+
+    def test_sanitized_build_requires_its_own_runtime_and_preserves_the_output(self):
+        driver = self.dir / "salus"
+        shutil.copy2(SALUS, driver)
+        release = self.dir / "libsalus_rt.a"
+        release.symlink_to(SALUS.parent / release.name)
+        self.src.write_bytes((ROOT / "examples/arrays.sal").read_bytes())
+        self.bin.write_bytes(b"old artifact")
+        command = [driver, "build", "--sanitize-native", "-o", self.bin, self.src]
+        bad = self.run_command(*command)
+        self.assertEqual((bad.returncode, self.bin.read_bytes()), (2, b"old artifact"))
+        self.assertIn("make sanitized-runtime", bad.stderr)
+        reserved = self.dir / "libsalus_rt_sanitized.a"
+        collision = self.run_command(driver, "build", "-o", reserved, self.src)
+        self.assertEqual(collision.returncode, 2)
+        self.assertFalse(reserved.exists())
+        reserved.symlink_to(release)
+        measurement = self.run_command(sys.executable, "-IB", measure.HERE / "measure.py",
+                                       "--salus", driver, "--sanitize-native")
+        self.assertEqual(measurement.returncode, 2, measurement.stdout)
+        self.assertIn("lacks ASan/UBSan instrumentation", json.loads(measurement.stdout)["error"])
+        reserved.unlink()
+        if SANITIZE_NATIVE:
+            release.unlink()
+            reserved.symlink_to(SALUS.parent / reserved.name)
+            built = self.run_command(*command)
+            self.assertEqual((built.returncode, built.stdout, built.stderr), (0, "", ""))
+            run = self.run_command(self.bin)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "5 mg\n9 mg\n", ""))
 
     def mutate_native_ir(self, before, after, extra_ir=""):
         clang = shutil.which(os.environ.get("SALUS_CLANGXX") or "clang++")

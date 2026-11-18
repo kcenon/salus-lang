@@ -92,8 +92,8 @@ Module lower(const salus::Program& program); // Runs the common whole-program ch
 void run(const Module& module, std::ostream& out, std::ostream& audit,
          std::ostream* hits, const RunOptions& options);
 void emit_llvm(const Module& module, const std::string& source, std::ostream& ir,
-               bool hits, const RunOptions& options);
+               bool hits, const RunOptions& options, bool sanitize_native);
 void build_native(const Module& module, const std::string& source, const std::string& output,
-                  const std::string& driver, bool hits, const RunOptions& options);
+                  const std::string& driver, bool hits, const RunOptions& options, bool sanitize_native);
 
 } // namespace salus::mir

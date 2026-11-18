@@ -13,9 +13,9 @@ TOOLS = ROOT / "review/m1-units"
 BINARY = ROOT / "compiler/prototype/build/salus"
 
 
-def invoke(script, *args, cwd=None):
+def invoke(script, *args, cwd=None, timeout=90):
     result = subprocess.run([sys.executable, "-B", str(script), *map(str, args)],
-                            cwd=cwd, capture_output=True, text=True, timeout=90)
+                            cwd=cwd, capture_output=True, text=True, timeout=timeout)
     if result.stderr or not result.stdout:
         raise AssertionError((result.returncode, result.stdout[:400], result.stderr[:400]))
     return result.returncode, json.loads(result.stdout)
@@ -77,13 +77,16 @@ class PrototypeComparison(unittest.TestCase):
         self.addCleanup(session.cleanup)
         self.work = Path(session.name)
 
-    def rehearse(self, case=None, binary=None, script=None):
+    def rehearse(self, case=None, binary=None, script=None, *, both=False):
         args = []
         if binary is not None:
             args.extend(["--salus", binary])
         if case is not None:
             args.extend(["--case", case])
-        return invoke(script or TOOLS / "rehearse.py", *args, cwd=self.work)
+        if both:
+            args.extend(["--engines", "both"])
+        return invoke(script or TOOLS / "rehearse.py", *args, cwd=self.work,
+                      timeout=300 if both and case is None else 90)
 
     def stub(self, check, run):
         """Write a test executable that returns chosen (code, stdout, stderr) per phase.
@@ -106,6 +109,74 @@ class PrototypeComparison(unittest.TestCase):
         self.assertEqual((code, report["status"], report["failures"]), (0, "pass", []))
         self.assertEqual((report["total"], report["passed"]), (247, 247))
         self.assertEqual(report["counts"], {"convert": 63, "dimension": 182, "precision": 2})
+        self.assertNotIn("engine_passed", report)
+
+    def test_full_corpus_against_mir_and_real_native_programs(self):
+        code, report = self.rehearse(both=True)
+        self.assertEqual((code, report["failures"]), (0, []))
+        self.assertEqual((report["total"], report["passed"]), (247, 247))
+        self.assertEqual(report["engine_passed"], {"mir": 247, "native": 247})
+        self.assertEqual(report["counts"], {"convert": 63, "dimension": 182, "precision": 2})
+
+    def compiler_override(self, body):
+        wrapper = self.work / "test compiler"
+        wrapper.write_text(f"#!{sys.executable}\nimport os, re, subprocess, sys\nfrom pathlib import Path\n"
+                           "command = sys.argv[1]\nsource = Path(sys.argv[-1])\n"
+                           + body + f"\nos.execv({str(BINARY)!r}, [{str(BINARY)!r}, *sys.argv[1:]])\n",
+                           encoding="utf-8")
+        wrapper.chmod(0o700)
+        return wrapper
+
+    def test_one_or_two_incorrect_engines_fail_one_case(self):
+        for commands, mir_passed in ((("build",), 1), (("run", "build"), 0)):
+            with self.subTest(commands=commands):
+                compiler = self.compiler_override(f"if command in {commands!r}:\n"
+                    "    source.write_text(source.read_text().replace('1[mg]', '2[mg]'))")
+                rc, report = self.rehearse("atom:mg:g", compiler, both=True)
+                self.assertEqual((rc, report["total"], report["passed"]), (1, 1, 0))
+                self.assertEqual(report["engine_passed"], {"mir": mir_passed, "native": 0})
+                phases = [f["phase"] for f in report["failures"]]
+                self.assertEqual(phases, (["mir"] if not mir_passed else []) + ["native-run"])
+
+    def test_equivalent_number_or_different_rejection_column_is_a_differential_failure(self):
+        for case, replacement in (("atom:mg:g", "    print('1e-3 g')\n    sys.exit(0)"),
+                                  ("small-factor-limit",
+                                   f"    real = subprocess.run([{str(BINARY)!r}, *sys.argv[1:]], capture_output=True)\n"
+                                   "    sys.stderr.buffer.write(re.sub(rb':3:[0-9]+:', b':3:97:', real.stderr))\n"
+                                   "    sys.exit(real.returncode)")):
+            with self.subTest(case=case):
+                compiler = self.compiler_override(f"if command == 'run':\n{replacement}")
+                rc, report = self.rehearse(case, compiler, both=True)
+                self.assertEqual((rc, report["passed"], report["engine_passed"]),
+                                 (1, 0, {"mir": 1, "native": 1}))
+                self.assertEqual([f["phase"] for f in report["failures"]], ["differential"])
+
+    def test_successful_build_must_produce_a_fresh_executable(self):
+        for action in ("", "    output.touch()\n"):
+            with self.subTest(action=action):
+                compiler = self.compiler_override("if command == 'build':\n"
+                    "    output = Path(sys.argv[sys.argv.index('-o') + 1])\n" + action + "    sys.exit(0)")
+                rc, report = self.rehearse("atom:mg:g", compiler, both=True)
+                self.assertEqual((rc, report["status"], report["case"]), (2, "error", "atom:mg:g"))
+                self.assertIn("not executable", report["reason"])
+
+    def test_second_conversion_cannot_reuse_the_first_executable(self):
+        script, corpus = self.local_tools()
+        corpus.write_text(json.dumps({"families": {"mass": ["mg"]}, "extra": [
+            {"id": "second", "value": "1", "from": "mg", "to": "mg", "outcome": "convert", "exact": "1"}
+        ]}))
+        compiler = self.compiler_override("if command == 'build':\n"
+            "    previous = source.with_suffix('.previous')\n"
+            "    if previous.exists():\n        sys.exit(0)\n    previous.touch()")
+        rc, report = self.rehearse(binary=compiler, script=script, both=True)
+        self.assertEqual((rc, report["status"], report["case"]), (2, "error", "second"))
+
+    def test_rejected_build_must_leave_no_executable(self):
+        compiler = self.compiler_override("if command == 'build':\n"
+            "    Path(sys.argv[sys.argv.index('-o') + 1]).touch()")
+        rc, report = self.rehearse("atom:mg:s", compiler, both=True)
+        self.assertEqual((rc, report["engine_passed"]), (1, {"mir": 1, "native": 0}))
+        self.assertEqual([f["phase"] for f in report["failures"]], ["native-build"])
 
     def test_replay_static_precision_limit_separately(self):
         code, report = self.rehearse("small-factor-limit", BINARY)

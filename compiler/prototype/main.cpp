@@ -33,8 +33,8 @@ constexpr std::string_view usage_text =
     "usage: salus check FILE\n"
     "       salus check --stdin NAME\n"
     "       salus run [--engine ast|mir] [--schedule ORDER] [--trace-tasks] [--trace-mir] [--trace-result] FILE\n"
-    "       salus emit-llvm [--schedule ORDER] [--trace-tasks] [--trace-mir] [--trace-result] FILE\n"
-    "       salus build -o OUTPUT [--schedule ORDER] [--trace-tasks] [--trace-mir] [--trace-result] FILE\n"
+    "       salus emit-llvm [--sanitize-native] [--schedule ORDER] [--trace-tasks] [--trace-mir] [--trace-result] FILE\n"
+    "       salus build -o OUTPUT [--sanitize-native] [--schedule ORDER] [--trace-tasks] [--trace-mir] [--trace-result] FILE\n"
     "       salus -h | --help\n"
     "\n"
     "  check  parse and verify FILE without running it\n"
@@ -48,6 +48,7 @@ constexpr std::string_view usage_text =
     "         --trace-result writes the successful return value of main to standard error\n"
     "  emit-llvm  write LLVM IR lowered from checked MIR to standard output\n"
     "  build  compile the same MIR to a host executable using clang++ (SALUS_CLANGXX overrides it)\n"
+    "         --sanitize-native marks LLVM functions for ASan and links the ASan/UBSan runtime from make sanitized-runtime\n"
     "         a task executable accepts --schedule ORDER at launch to override the build default\n"
     "         --trace-mir records executed MIR coverage points and their source locations\n";
 
@@ -96,6 +97,7 @@ struct Command {
     Action action = Action::Check;
     salus::RunOptions options;
     bool hits = false;
+    bool sanitize_native = false;
     std::string output;
 };
 
@@ -120,12 +122,12 @@ int compile(const std::string& path, const std::string& source, const Command& c
                             command.hits ? &std::cerr : nullptr, options);
             break;
         case Action::EmitLlvm:
-            salus::mir::emit_llvm(lower(), path, std::cout, command.hits, options);
+            salus::mir::emit_llvm(lower(), path, std::cout, command.hits, options, command.sanitize_native);
             break;
         case Action::Build: {
             const auto module = lower();
             try {
-                salus::mir::build_native(module, path, command.output, driver, command.hits, options);
+                salus::mir::build_native(module, path, command.output, driver, command.hits, options, command.sanitize_native);
             } catch (const std::exception& e) {
                 std::cerr << "salus: " << e.what() << '\n';
                 return exit_usage;
@@ -182,6 +184,8 @@ int main(int argc, char** argv) {
                 engine_set = true;
             } else if (arg == "-o" && command == "build" && settings.output.empty() && i + 1 < argc - 1) {
                 settings.output = argv[++i];
+            } else if (arg == "--sanitize-native" && command != "run" && !settings.sanitize_native) {
+                settings.sanitize_native = true;
             } else if (arg == "--trace-mir" && !settings.hits) {
                 settings.hits = true;
             } else if (arg == "--trace-tasks" && !options.task_trace) {

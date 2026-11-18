@@ -297,6 +297,8 @@ struct Context {
     bool owning; // Structures or tasks: exception-based panics (and owned objects when declared).
     ConstantPool& pool;
     RuntimeUse& runtime;
+    // LLVM function attributes precede the optional personality clause.
+    std::string_view attributes;
 };
 
 const ArrayShape& shape_of(const Module& module, Type type) {
@@ -357,7 +359,7 @@ public:
             }
             out_ << ", " << llvm_type(fn_.slots[p]) << " %p" << p;
         }
-        out_ << ')';
+        out_ << ')' << ctx_.attributes;
         if (cleanup_) {
             out_ << " personality ptr " << kPersonality;
         }
@@ -1499,7 +1501,8 @@ void emit_destructor_callback(const Context& ctx, Index function, std::ostream& 
     ctx.runtime.check_call = true;
     const std::string name = ctx.pool.c_string(dtor.name);
     const std::string source = ctx.pool.c_string(ctx.source);
-    out << "define internal void " << destructor_symbol(function) << "(i32 %parent, ptr %self) {\nentry:\n";
+    out << "define internal void " << destructor_symbol(function) << "(i32 %parent, ptr %self)" << ctx.attributes
+        << " {\nentry:\n";
     out << "  call void @salus_check_call(i32 %parent, ptr " << name << ", ptr " << source << ", "
         << position_args(dtor.pos) << ")\n";
     out << "  %depth = add nuw nsw i32 %parent, 1\n";
@@ -1511,7 +1514,8 @@ void emit_drop_hit(const Context& ctx, std::ostream& out) {
     ctx.runtime.hit = true;
     const std::string normal = ctx.pool.c_string("mir.drop.normal");
     const std::string unwind = ctx.pool.c_string("mir.drop.unwind");
-    out << "define internal void " << kDropHit << "(i32 %unwinding, i32 %line, i32 %col) {\nentry:\n";
+    out << "define internal void " << kDropHit << "(i32 %unwinding, i32 %line, i32 %col)" << ctx.attributes
+        << " {\nentry:\n";
     out << "  %unwind = icmp ne i32 %unwinding, 0\n";
     out << "  %point = select i1 %unwind, ptr " << unwind << ", ptr " << normal << '\n';
     out << "  call void @salus_hit(ptr %point, i32 %line, i32 %col)\n";
@@ -1534,12 +1538,14 @@ void emit_trace(const Function& entry, bool result, RuntimeUse& runtime, std::os
     out << "  call void @salus_result_i32(i32 %result)\n";
 }
 
-void emit_main(const Module& module, bool result, RuntimeUse& runtime, std::ostream& out) {
+void emit_main(const Context& ctx, bool result, std::ostream& out) {
+    const Module& module = ctx.module;
+    RuntimeUse& runtime = ctx.runtime;
     const Function& entry = module.functions[module.entry];
     const bool guarded = !module.structures.empty();
     if (guarded) out << "define internal i32 " << kEntryThunk;
     else out << "define i32 @main";
-    out << "() {\nentry:\n";
+    out << "()" << ctx.attributes << " {\nentry:\n";
     const std::string invocation = "call " + llvm_type(entry.result) + ' ' + function_symbol(module.entry) + "(i32 1)";
     if (entry.result == Type::Unit) {
         out << "  " << invocation << '\n';
@@ -1557,7 +1563,7 @@ void emit_main(const Module& module, bool result, RuntimeUse& runtime, std::ostr
     out << "  ret i32 0\n}\n\n";
     if (!guarded) return;
     runtime.try_main = true;
-    out << "define i32 @main() {\nentry:\n";
+    out << "define i32 @main()" << ctx.attributes << " {\nentry:\n";
     out << "  %status = call i32 @salus_try_main(ptr " << kEntryThunk << ")\n";
     out << "  ret i32 %status\n}\n";
 }
@@ -1569,7 +1575,7 @@ void emit_task_callback(const Context& ctx, Index function, std::ostream& out) {
     if (function >= ctx.module.functions.size()) invalid("spawn target out of range");
     const Function& target = ctx.module.functions[function];
     if (target.parameters > target.slots.size()) invalid("function has more parameters than slots");
-    out << "define internal void " << task_symbol(function) << "(ptr %args) {\nentry:\n";
+    out << "define internal void " << task_symbol(function) << "(ptr %args)" << ctx.attributes << " {\nentry:\n";
     std::string list = "i32 1";
     for (Index p = 0; p < target.parameters; ++p) {
         const Type type = target.slots[p];
@@ -1607,7 +1613,7 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, std::ostream
         }
     }
 
-    out << "define internal i32 " << kEntryThunk << "() {\nentry:\n";
+    out << "define internal i32 " << kEntryThunk << "()" << ctx.attributes << " {\nentry:\n";
     const std::string invocation = "call " + llvm_type(entry.result) + ' ' + function_symbol(module.entry) + "(i32 1)";
     if (entry.result == Type::Unit) {
         out << "  " << invocation << '\n';
@@ -1621,7 +1627,7 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, std::ostream
     out << "}\n\n";
 
     if (options.result_trace != nullptr && entry.result == Type::Unit) {
-        out << "define internal void " << kResultUnitShim << "(i32 %ignored) {\nentry:\n";
+        out << "define internal void " << kResultUnitShim << "(i32 %ignored)" << ctx.attributes << " {\nentry:\n";
         out << "  call void @salus_result_unit()\n";
         out << "  ret void\n}\n\n";
     }
@@ -1634,7 +1640,7 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, std::ostream
     const int order = options.child_first ? 1 : options.newest_first ? 2 : 0;
     const int trace = options.task_trace != nullptr ? 1 : 0;
     runtime.tasks_main = true;
-    out << "define i32 @main(i32 %argc, ptr %argv) {\nentry:\n";
+    out << "define i32 @main(i32 %argc, ptr %argv)" << ctx.attributes << " {\nentry:\n";
     out << "  %status = call i32 @salus_tasks_main(i32 %argc, ptr %argv, ptr " << kEntryThunk << ", ptr "
         << ctx.pool.c_string(ctx.source) << ", " << position_args(entry.pos) << ", i32 " << order << ", i32 "
         << trace << ", ptr " << hit_hook << ", ptr " << result_hook << ")\n";
@@ -1644,7 +1650,7 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, std::ostream
 } // namespace
 
 void emit_llvm(const Module& module, const std::string& source, std::ostream& ir, bool hits,
-               const RunOptions& options) {
+               const RunOptions& options, bool sanitize_native) {
     if (module.entry >= module.functions.size()) {
         invalid("module has no entry function");
     }
@@ -1655,7 +1661,7 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     ConstantPool pool;
     RuntimeUse runtime;
     const bool owning = !module.structures.empty() || module.tasks;
-    const Context context{module, source, hits, owning, pool, runtime};
+    const Context context{module, source, hits, owning, pool, runtime, sanitize_native ? " sanitize_address" : ""};
 
     std::set<Index> spawn_targets;
     for (const Function& function : module.functions) {
@@ -1681,7 +1687,7 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     if (module.tasks) {
         emit_tasks_main(context, options, body);
     } else {
-        emit_main(module, options.result_trace != nullptr, runtime, body);
+        emit_main(context, options.result_trace != nullptr, body);
     }
 
     ir << "; Salus MIR module\n\n";

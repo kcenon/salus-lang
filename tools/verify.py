@@ -291,7 +291,7 @@ def run_stage(sid, kind, argv, binary=None):
         return res("error", argv)
     if kind == "cargo" and not (shutil.which("cargo") and shutil.which("rustc")):
         return res("error", RUST_GUIDANCE)
-    if sid in ("g2-engines", "sanitizer-engines") and not shutil.which(os.environ.get("SALUS_CLANGXX") or "clang++"):
+    if sid in ("m1", "g2-engines", "sanitizer-engines") and not shutil.which(os.environ.get("SALUS_CLANGXX") or "clang++"):
         return res("error", "네이티브 비교에는 clang++가 필요합니다. SALUS_CLANGXX로 경로를 지정할 수 있습니다.")
     if kind in ("unittest", "doccheck") and not (ROOT / argv[2]).is_file():
         return res("error", f"검증 파일을 찾을 수 없습니다. {argv[2]}")
@@ -340,7 +340,7 @@ def full_stages(binary):
         yield "sanitizer-build", "error", f"새니타이저 빌드 디렉터리를 만들 수 없음: {exc}", None
         return
     with asan_dir as tmp:
-        argv, asan = make(Path(tmp).name, SANITIZER_FLAGS)
+        argv, asan = make(Path(tmp).name, SANITIZER_FLAGS, "all", "sanitized-runtime")
         yield "sanitizer-build", "build", argv, asan
         yield "sanitizer-cli", "unittest", py + [cli, str(asan)], None
         yield "sanitizer-engines", "unittest", py + ["tests/g2/test_engines.py", str(asan), "--sanitize-native"], None

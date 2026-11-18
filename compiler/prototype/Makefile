@@ -2,12 +2,15 @@
 #
 #   make                         build $(BUILD_DIR)/salus
 #   make test                    run the CLI prototype tests
+#   make sanitized-runtime       build the runtime for salus build --sanitize-native
 #   make BUILD_DIR=build-asan CXXFLAGS="-O1 -g -fsanitize=address,undefined"
 #   make clean
 
 BUILD_DIR ?= build
 CXXFLAGS  ?= -O2 -g
 LDFLAGS   ?=
+# Keep the configured executable path literal, including spaces and dollar signs.
+export SALUS_RT_CXX := $(value SALUS_CLANGXX)
 
 # Always applied, so overriding CXXFLAGS keeps the language level and warnings.
 STD_FLAGS  := -std=c++20 -pthread
@@ -16,12 +19,16 @@ DEP_FLAGS   = -MMD -MP
 
 SOURCES := parse.cpp units.cpp i32.cpp scalar_io.cpp ownership.cpp scheduler.cpp task_runtime.cpp engine.cpp mir_lower.cpp mir_vm.cpp mir_llvm.cpp native_build.cpp main.cpp
 OBJECTS := $(addprefix $(BUILD_DIR)/,$(SOURCES:.cpp=.o))
-RT_OBJS := $(addprefix $(BUILD_DIR)/rt-,native_runtime.o native_arrays.o native_owned.o native_observe.o native_tasks.o scheduler.o task_runtime.o scalar_io.o)
-DEPS    := $(OBJECTS:.o=.d) $(RT_OBJS:.o=.d)
+RT_SOURCES := native_runtime.cpp native_arrays.cpp native_owned.cpp native_observe.cpp native_tasks.cpp scheduler.cpp task_runtime.cpp scalar_io.cpp
+RT_OBJS := $(addprefix $(BUILD_DIR)/rt-,$(RT_SOURCES:.cpp=.o))
+SAN_RT_OBJS := $(addprefix $(BUILD_DIR)/san-rt-,$(RT_SOURCES:.cpp=.o))
+DEPS    := $(OBJECTS:.o=.d) $(RT_OBJS:.o=.d) $(SAN_RT_OBJS:.o=.d)
 BINARY  := $(BUILD_DIR)/salus
 RUNTIME := $(BUILD_DIR)/libsalus_rt.a
+SAN_RUNTIME := $(BUILD_DIR)/libsalus_rt_sanitized.a
+SAN_FLAGS := -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 
-.PHONY: all test clean
+.PHONY: all test sanitized-runtime clean
 
 all: $(BINARY)
 
@@ -41,6 +48,14 @@ $(BUILD_DIR)/rt-%.o: %.cpp | $(BUILD_DIR)
 $(RUNTIME): $(RT_OBJS)
 	$(AR) rcs "$@" $(call quote,$(RT_OBJS))
 
+sanitized-runtime: $(SAN_RUNTIME)
+
+$(BUILD_DIR)/san-rt-%.o: %.cpp Makefile | $(BUILD_DIR)
+	"$${SALUS_RT_CXX:-clang++}" $(STD_FLAGS) $(WARN_FLAGS) $(SAN_FLAGS) $(DEP_FLAGS) -c -o "$@" "$<"
+
+$(SAN_RUNTIME): $(SAN_RT_OBJS)
+	$(AR) rcs "$@" $(call quote,$(SAN_RT_OBJS))
+
 $(BUILD_DIR):
 	mkdir -p "$(BUILD_DIR)"
 
@@ -50,7 +65,7 @@ test: all
 # Removes only the files this Makefile creates; BUILD_DIR itself is removed
 # only if that leaves it empty. Never deletes recursively.
 clean:
-	rm -f -- $(call quote,$(BINARY) $(RUNTIME) $(OBJECTS) $(RT_OBJS) $(DEPS))
+	rm -f -- $(call quote,$(BINARY) $(RUNTIME) $(SAN_RUNTIME) $(OBJECTS) $(RT_OBJS) $(SAN_RT_OBJS) $(DEPS))
 	-rmdir -- "$(BUILD_DIR)" 2>/dev/null || true
 
 -include $(DEPS)

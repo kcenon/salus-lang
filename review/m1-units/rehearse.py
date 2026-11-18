@@ -18,6 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CORPUS = os.path.join(HERE, "corpus.json")
 DEFAULT_SALUS = os.path.join(HERE, "..", "..", "compiler", "prototype", "build", "salus")
 TIMEOUT = 5
+BUILD_TIMEOUT = 60
 OUTCOMES = ("convert", "dimension", "precision")
 PRECISION_LIMIT = 2 ** 53
 VALUE_RE = re.compile(r"-?[0-9]+(\.[0-9]+)?\Z")
@@ -168,15 +169,17 @@ def source_for(case):
             "}\n" % (case["value"], case["from"], case["to"]))
 
 
-def invoke(salus, phase, path, cid):
+def invoke(argv, phase, path, cid):
+    timeout = BUILD_TIMEOUT if phase == "native-build" else TIMEOUT
     try:
-        proc = subprocess.run([salus, phase, path], stdin=subprocess.DEVNULL,
+        proc = subprocess.run(argv, stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              timeout=TIMEOUT, cwd=os.path.dirname(path))
+                              timeout=timeout, cwd=os.path.dirname(path))
     except subprocess.TimeoutExpired:
-        raise Infra("%s timed out after %ss" % (phase, TIMEOUT), cid)
+        raise Infra("%s timed out after %ss" % (phase, timeout), cid)
     except OSError as exc:
-        raise Infra("cannot launch salus for %s: %s" % (phase, exc), cid)
+        what = "native program" if phase == "native-run" else "salus"
+        raise Infra("cannot launch %s for %s: %s" % (what, phase, exc), cid)
     if proc.returncode not in (0, 1):
         if proc.returncode < 0:
             raise Infra("%s killed by signal %d" % (phase, -proc.returncode), cid)
@@ -224,8 +227,8 @@ def judge_positive(case, phase, rc, out, err, path):
         return fail("expected success, got exit %d" % rc)
     if err:
         return fail("unexpected stderr")
-    if phase == "check":
-        return fail("unexpected stdout from check") if out else None
+    if phase in ("check", "native-build"):
+        return fail("unexpected stdout from %s" % phase) if out else None
     line = single_line(out, terminated=True)
     if line is None:
         return fail("expected exactly one output line")
@@ -263,23 +266,61 @@ def judge_negative(case, phase, rc, out, err, path):
     return None
 
 
-def run_case(salus, case, path):
+def run_case(salus, case, path, output=None):
+    """Check one case and return its failures and individual backend verdicts."""
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(source_for(case))
-    judge = judge_positive if case["outcome"] == "convert" else judge_negative
-    for phase in ("check", "run"):
-        rc, out, err = invoke(salus, phase, path, case["id"])
-        failure = judge(case, phase, rc, out, err, path)
-        if failure:
-            return failure
-    return None
+    cid = case["id"]
+    positive = case["outcome"] == "convert"
+    judge = judge_positive if positive else judge_negative
+    check = invoke([salus, "check", path], "check", path, cid)
+    check_fail = judge(case, "check", *check, path)
+    if output is None:
+        if check_fail:
+            return [check_fail], {}
+        ast = invoke([salus, "run", path], "run", path, cid)
+        failure = judge(case, "run", *ast, path)
+        return ([failure] if failure else []), {}
+
+    mir = invoke([salus, "run", "--engine", "mir", path], "mir", path, cid)
+    mir_fail = judge(case, "mir", *mir, path)
+    if os.path.lexists(output):
+        raise Infra("native output path already exists: %s" % output, cid)
+    native = invoke([salus, "build", "-o", output, path], "native-build", path, cid)
+    native_fail = judge(case, "native-build", *native, path)
+    if native_fail is None and positive:
+        if not os.path.isfile(output) or not os.access(output, os.X_OK):
+            raise Infra("native build succeeded but output is missing or not executable", cid)
+        native = invoke([output], "native-run", path, cid)
+        native_fail = judge(case, "native-run", *native, path)
+    elif native_fail is None and os.path.lexists(output):
+        native_fail = {"case": cid, "phase": "native-build",
+                       "reason": "rejected build left an output file",
+                       "expected": {"output": "absent"},
+                       "observed": observed(*native, path)}
+
+    failures = [f for f in (check_fail, mir_fail, native_fail) if f]
+    records = {"mir": mir, "native": native}
+    if not positive:
+        records["check"] = check
+    if not failures and len(set(records.values())) > 1:
+        failures.append({"case": cid, "phase": "differential",
+                         "reason": "observed results differ",
+                         "expected": "identical returncode, stdout and stderr",
+                         "observed": {name: observed(*result, path) for name, result in records.items()}})
+    return failures, {"mir": mir_fail is None, "native": native_fail is None}
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--salus", help="path to the salus executable")
     parser.add_argument("--case", help="run only the case with this ID")
+    parser.add_argument("--engines", choices=("ast", "both"), default="ast",
+                        help="use the AST interpreter (default) or compare MIR and native execution")
     args = parser.parse_args(argv)
+    both = args.engines == "both"
+    engine_passed = {"mir": 0, "native": 0}
+    failed_cases = 0
 
     salus = os.path.abspath(args.salus if args.salus is not None else DEFAULT_SALUS)
     try:
@@ -295,10 +336,13 @@ def main(argv=None):
         try:
             with tempfile.TemporaryDirectory(prefix="salus-rehearse-") as tmp:
                 path = os.path.join(os.path.realpath(tmp), MODULE_NAME)
-                for case in cases:
-                    failure = run_case(salus, case, path)
-                    if failure:
-                        failures.append(failure)
+                for index, case in enumerate(cases):
+                    output = os.path.join(os.path.dirname(path), "native-%d" % index) if both else None
+                    found, engines = run_case(salus, case, path, output)
+                    failures.extend(found)
+                    failed_cases += bool(found)
+                    for engine, passed in engines.items():
+                        engine_passed[engine] += passed
         except OSError as exc:
             raise Infra("temporary case file error: %s" % exc)
     except Infra as exc:
@@ -310,8 +354,11 @@ def main(argv=None):
 
     counts = {k: sum(1 for c in cases if c["outcome"] == k) for k in OUTCOMES}
     report = {"status": "fail" if failures else "pass", "total": len(cases),
-              "passed": len(cases) - len(failures), "counts": counts,
+              "passed": len(cases) - failed_cases, "counts": counts,
               "failures": failures}
+    if both:
+        report["engines"] = "both"
+        report["engine_passed"] = engine_passed
     print(json.dumps(report, indent=2))
     return 1 if failures else 0
 

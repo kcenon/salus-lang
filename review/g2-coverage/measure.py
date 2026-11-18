@@ -237,29 +237,30 @@ def timeline(separate, merged):
     return [("stdout:" + line) if line in output else line for line in events], []
 
 
-def measure_case(case, source, salus, directory, points, builds=None):
+def measure_case(case, source, salus, directory, points, builds=None, *, sanitize_native=False):
     name = case["id"]
     scheduled = name in SCHEDULED
     stem = SCHEDULED.get(name, name)
     path = directory / (stem + ".sal")
     data = source.encode("utf-8")
-    native = directory / (stem + ".out")
+    native = directory / (stem + (".sanitized.out" if sanitize_native else ".out"))
     flags = ["--trace-mir", "--trace-result"]
     schedule = ["--schedule", case["schedule"]] if scheduled else []
     if scheduled:
         flags.append("--trace-tasks")
     result = {"id": name, "source_sha256": hashlib.sha256(data).hexdigest(), "engines": {}, "failures": []}
     # Each pair of schedules executes one binary twice with different runtime arguments.
-    key = (path, data, tuple(flags))
+    key = (native, data, tuple(flags))
     if builds is not None and key in builds:
         built = builds[key]
     else:
         path.write_bytes(data)
-        built = run([salus, "build", "-o", native.name, *flags, path.name], directory)
+        build_flags = ["--sanitize-native"] if sanitize_native else []
+        built = run([salus, "build", "-o", native.name, *build_flags, *flags, path.name], directory)
         if builds is not None:
             builds[key] = built
-    if built.returncode == 2:
-        raise OSError(built.stderr.strip() or "native toolchain unavailable")
+    if built.returncode not in (0, 1):
+        raise OSError(built.stderr.strip() or f"native build exited with code {built.returncode}")
     for engine in ("mir", "native"):
         if engine == "mir":
             command = [salus, "run", "--engine", "mir", *flags, *schedule, path.name]
@@ -286,17 +287,32 @@ def measure_case(case, source, salus, directory, points, builds=None):
     return result
 
 
-def measure(salus):
+def measure(salus, *, sanitize_native=False):
     plan_sha, points, cases = audit.load_plan(HERE / "plan.json")
     if not CASES <= cases.keys():
         raise ValueError("a measured case is missing from the registered plan")
     salus = salus.resolve()
+    runtime_evidence = {}
+    if sanitize_native:
+        archive = salus.with_name("libsalus_rt_sanitized.a")
+        if not archive.is_file():
+            raise OSError(f"missing {archive} (run make sanitized-runtime)")
+        runtime_evidence["native_runtime_sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
+        symbols = run(["nm", "-u", archive], archive.parent)
+        if symbols.returncode != 0:
+            raise OSError(f"cannot inspect {archive}: {symbols.stderr.strip()}")
+        if "__asan_report_" not in symbols.stdout or "__ubsan_handle_" not in symbols.stdout:
+            raise ValueError(f"{archive} lacks ASan/UBSan instrumentation (rebuild with make sanitized-runtime)")
     with tempfile.TemporaryDirectory(prefix="salus-mir-g2-") as tmp:
         builds = {}
-        rows = [measure_case(c, source_for(c), salus, Path(tmp), points, builds)
+        rows = [measure_case(c, source_for(c), salus, Path(tmp), points, builds, sanitize_native=sanitize_native)
                 for name, c in cases.items() if name in CASES]
-    return {**coverage(points, cases, rows), "plan_sha256": plan_sha,
+    if sanitize_native and hashlib.sha256(archive.read_bytes()).hexdigest() != runtime_evidence["native_runtime_sha256"]:
+        raise OSError("native runtime changed during measurement")
+    return {**coverage(points, cases, rows), **runtime_evidence, "plan_sha256": plan_sha,
             "compiler_sha256": hashlib.sha256(salus.read_bytes()).hexdigest(),
+            "native_sanitizers": {"llvm": ["address"] if sanitize_native else [],
+                                  "runtime": ["address", "undefined"] if sanitize_native else []},
             "host": f"{platform.system()}-{platform.machine()}", "runs": rows}
 
 
@@ -316,9 +332,11 @@ def coverage(points, cases, rows):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--salus", type=Path, default=ROOT / "compiler/prototype/build/salus")
+    parser.add_argument("--sanitize-native", action="store_true",
+                        help="instrument generated LLVM with ASan and link the ASan/UBSan Salus runtime")
     args = parser.parse_args()
     try:
-        report = measure(args.salus)
+        report = measure(args.salus, sanitize_native=args.sanitize_native)
     except (OSError, ValueError, subprocess.TimeoutExpired, audit.InvalidInput) as exc:
         print(json.dumps({"status": "error", "error": str(exc)}, ensure_ascii=False))
         return 2
