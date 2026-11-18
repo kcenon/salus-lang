@@ -85,3 +85,7 @@ jobs:
       - name: Run doc tests
         if: success() || failure()
         run: python3 -IB -m unittest discover -s tests/doc -p 'test_*.py'
+
+      - name: Test M2 A01 equivalence rules
+        if: success() || failure()
+        run: python3 -IB -m unittest discover -s tests/m2 -p 'test_*.py'

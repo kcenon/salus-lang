@@ -132,6 +132,8 @@ python3 tests/prototype/test_comparison.py
 
 진단 비교 파일럿에서는 두 언어로 결함을 고치는 과제를 실행하고, 수정 시간과 결과를 로컬에 기록할 수 있다. 리허설을 재현하려면 저장소 루트에서 `python3 tests/prototype/test_pilot.py`를 실행한다. [진행 절차](docs/prereg/prototype-diagnostics-pilot.md) · [참가자용 안내](review/prototype-pilot/participant.md)
 
+M2 참조 구현과의 결과 비교는 합성 ADT A01 관측 파일 두 개로 리허설할 수 있다. 정지 상태에서 ACK, FHIR Patient, 감사 기록을 대조한다. [비교 명령과 종료 코드](docs/prereg/m2-a01-equivalence.md)
+
 ### 제품 툴체인 설계
 
 ```text
