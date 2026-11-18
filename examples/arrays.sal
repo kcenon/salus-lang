@@ -1,0 +1,14 @@
+module arrays;
+
+fn mass_at(samples: [f64[mg]; 2], index: i32) -> f64[mg]
+    pre(index >= 0)
+    pre(index < samples.len())
+{
+    samples[index]
+}
+
+fn main() {
+    let samples = [5[mg], 9[mg]];
+    io::println(mass_at(samples, 0));
+    io::println(mass_at(samples, samples.len() - 1));
+}

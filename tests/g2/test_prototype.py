@@ -70,6 +70,11 @@ class PrototypeObservations(unittest.TestCase):
             ("postcondition", "post", "positive-result", 4, 5, "post(", "postcondition failed in `positive`"),
         ))
 
+    def test_registered_array_bound(self):
+        self.assert_registered_panics((
+            ("out-of-bounds", "bounds", "read-index", 5, 11, "[", "array index out of bounds"),
+        ))
+
     def assert_registered_panics(self, probes):
         cases = {case["id"]: case for case in json.loads(PLAN.read_bytes())["cases"]}
         for case_id, code, site, line, column, symbol, diagnostic in probes:

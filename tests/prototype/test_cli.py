@@ -60,6 +60,112 @@ class PrototypeCLI(unittest.TestCase):
     def test_public_example(self):
         self.valid((ROOT / "examples/prototype.sal").read_text(encoding="utf-8"), "1 g\n0 mm\naccepted\n")
 
+    def test_fixed_arrays_at_bindings_calls_returns_and_branches(self):
+        self.valid((ROOT / "examples/arrays.sal").read_text(encoding="utf-8"), "5 mg\n9 mg\n")
+        self.valid('''module arrays;
+fn row(b: bool) -> [i32; 2] {
+    if b { return [7 / 2, -2,]; }
+    if b { [99; 2] } else { [8, 9] }
+}
+fn cell(grid: [[i32; 2]; 2], i: i32) -> i32 { grid[i][1] }
+fn empty(grid: [[bool; 0]; 2]) -> i32 { grid[1].len() }
+fn main() {
+    let grid: [[i32; 2]; 2] = [row(true), row(false)];
+    io::println(grid[0][0]);
+    io::println(cell(grid.clone(), 1));
+    io::println(empty([[], []]));
+    let a = [7 / 2, 5];
+    io::println(a[0]);
+    io::println(["one", "two"][1]);
+    let n: i32 = 3;
+    io::println([7 / 2, n][0]);
+    io::println([n, 7 / 2][1]);
+}''', "3\n9\n0\n3.5\ntwo\n3\n3\n")
+
+    def test_array_evaluation_order_and_compact_repeats(self):
+        self.valid('''module order;
+fn item(n: i32) -> i32 { io::println(n); n }
+fn array() -> [i32; 2] { io::println("array"); [item(4), item(8)] }
+fn index() -> i32 { io::println("index"); 1 }
+fn main() {
+    io::println(array()[index()]);
+    let empty = [item(0); 0];
+    io::println(empty.len());
+    let many = [item(7); 2147483647];
+    io::println(many.len());
+    io::println(many.clone()[2147483646]);
+}''', "array\n4\n8\nindex\n8\n0\n0\n7\n2147483647\n7\n")
+        self.valid('''module flow;
+fn skip() -> i32 {
+    let xs: [i32; 2] = [if true { return 3; } else { return 4; }, 1 / 0];
+}
+fn main() { io::println(skip()); }''', "3\n")
+
+    def test_array_index_reports_the_opening_bracket_after_prior_output(self):
+        for values, index in (("[3, 7]", "-1"), ("[3, 7]", "2"), ("[3, 7]", "2147483647"),
+                              ("[3; 0]", "0"), ("[3; 2]", "-2147483648")):
+            with self.subTest(values=values, index=index):
+                body = f'let xs = {values}; io::println("before");\nlet x = xs[{index}];\nio::println("after");'
+                self.runtime_error(program(body), "before\n", 4, 11, "array index out of bounds")
+        self.valid(program('let xs: [i32; 2] = [4, 5];\n'
+                           'io::println(if false { xs[2] } else { xs[1] });'), "5\n")
+
+    def test_array_shape_element_and_index_types(self):
+        for body, code in (
+            ("let a = [];", "E_TYPE"), ("let a: [i32; 1] = [];", "E_TYPE"),
+            ("let a: [i32; 2] = [1; 3];", "E_TYPE"),
+            ("let a: [bool; 2] = [false, 1];", "E_TYPE"),
+            ("let a = [1, true];", "E_TYPE"), ("let a = [io::println(1)];", "E_TYPE"),
+            ("let a: [void; 0] = [];", "E_TYPE"),
+            ("let a = [1; 2147483648];", "E_TYPE"), ("let a: [i32; 999999999999999999999] = [];", "E_TYPE"),
+            ("let a = [1, 2]; let x = a[1.0];", "E_TYPE"),
+            ("let a = [1, 2]; let x = a[true];", "E_TYPE"),
+            ("let a = [1]; let float_index = 0; let x = a[float_index];", "E_TYPE"),
+            ("let nums: [i32; 2] = [1, 2]; let x = nums as [i32; 3];", "E_TYPE"),
+            ("let nums: [i32; 1] = [1]; let x = nums as [bool; 1];", "E_TYPE"),
+            ("let a = [1, 2]; io::println(a);", "E_TYPE"),
+            ('let a = [true]; log::info(f"{a}");', "E_TYPE"),
+            ("let a = [1, 2]; let x = a.len(1);", "E_TYPE"),
+            ("let text = \"abc\"; let x = text[1];", "E_TYPE"),
+            ("let a: [i32] = [1];", "E_SYNTAX"), ("let a = [1; -2];", "E_SYNTAX"),
+            ("let a = [1; 2.0];", "E_SYNTAX"), ("let a = [1,]; let x = a[];", "E_SYNTAX"),
+        ):
+            with self.subTest(body=body):
+                self.reject(program(body), code)
+
+    def test_array_elements_keep_units_frames_and_phi_protection(self):
+        self.valid(program('let p = [Phi::new("PRIVATE-SENTINEL")];\n'
+                           'io::println(p.len()); let q: Phi<str> = p.clone()[0];'), "1\n")
+        self.valid('''module ratio;
+fn ratio(a: [f64[1]; 1]) -> [f64[1]; 1] { a }
+fn main() {
+    let a: [f64; 1] = [0.25[1]];
+    io::println(ratio(a)[0] as f64[%]);
+}''', "25 %\n")
+        for source in (
+            'fn read(a: [f64; 1]) { io::println(a[0] as f64[kg]); } fn main() { read([1[1]]); }',
+            'fn read() -> [[f64; 1]; 1] { [[1[1]]] } fn main() { let a = read(); }',
+        ):
+            self.reject("module ratio; " + source, "E_UNIT")
+        for sink in ('io::println(a);', 'log::info(a[0][0]);', 'log::info(f"{a[0]}");',
+                     'let b = a as [[str; 1]; 1];', 'let b: [[str; 1]; 1] = a;'):
+            with self.subTest(sink=sink):
+                self.reject(program('let a = [[Phi::new("PRIVATE-SENTINEL")]]; ' + sink), "E_PHI")
+        for body, code in (
+            ("let a = [1[mg], 1[g]];", "E_UNIT"),
+            ("let a: [f64[s]; 1] = [1[mg]];", "E_UNIT"),
+            ("let a = [1[mg]]; let b: [f64[s]; 1] = a;", "E_UNIT"),
+            ("let a = if true { [[1]] } else { [[1[1]]] }; let x = a[0][0] as f64[kg];", "E_UNIT"),
+            ("let a: [f64; 1] = [1[1]]; let x = a[0] as f64[kg];", "E_UNIT"),
+            ("let p = Point3::<Ras>::new(0[mm], 0[mm], 0[mm]); let a: [Point3<Lps>; 1] = [p];", "E_SPACE"),
+        ):
+            with self.subTest(body=body):
+                self.reject(program(body), code)
+
+    def test_inferred_array_nesting_uses_a_bounded_representation(self):
+        declarations = ["let a0 = 1;"] + [f"let a{i} = [a{i - 1}];" for i in range(1, 300)]
+        self.assertIn("nested too deeply", self.reject(program("\n".join(declarations)), "E_TYPE"))
+
     def test_contracts_run_on_entry_and_every_normal_return(self):
         self.valid((ROOT / "examples/contracts.sal").read_text(encoding="utf-8"), "4\n")
         self.valid('''module contract;

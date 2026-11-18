@@ -85,6 +85,13 @@ async function run() {
   assert.equal(doc.lineAt(predicate.line).text.slice(predicate.character), "result)");
   await replace(contracts);
   await until("valid contracts", () => diagnostics().length === 0);
+  const arrays = fs.readFileSync(path.join(repo, "examples/arrays.sal"), "utf8");
+  await replace(arrays.replace("samples[index]", "samples[true]"));
+  await until("non-integer array index", () => has("E_TYPE"));
+  const index = diagnostics()[0].range.start;
+  assert.equal(doc.lineAt(index.line).text.slice(index.character), "true]");
+  await replace(arrays);
+  await until("valid array access", () => diagnostics().length === 0);
   await replace(original);
   assert.ok(await doc.save());
   await until("E_UNIT on save", () => has("E_UNIT"));

@@ -20,7 +20,7 @@ struct Diagnostic {
 
 struct TypeRef {
     Position pos;
-    std::string name; // Source spelling without whitespace, e.g. f64[mL/h].
+    std::string name; // Normalized spelling, with token boundaries preserved inside unit expressions.
 };
 
 struct Statement;
@@ -31,6 +31,9 @@ struct Expr {
         Boolean, // text is exactly "true" or "false"; pos at the keyword.
         If,      // args = condition, then Block, optional else (Block or nested If); pos at 'if'.
         Block,   // statements in body; pos at the opening brace.
+        Array,   // [a, b, ...]; args are the elements (possibly none); pos at '['.
+        Repeat,  // [value; N]; args = initializer; text = literal length digits; pos at '['.
+        Index,   // receiver[index]; args = receiver, index; pos at the opening '['.
     };
     Kind kind;
     Position pos;

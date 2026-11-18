@@ -25,8 +25,10 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iomanip>
+#include <limits>
 #include <locale>
 #include <map>
+#include <memory>
 #include <optional>
 #include <ostream>
 #include <sstream>
@@ -138,9 +140,11 @@ bool split_generic(const std::string& spelling, std::string& base,
 
 enum class Frame { Lps, Ras };
 
+constexpr int max_array_rank = 256;
+
 // Int32 is a plain signed 32-bit integer; it never carries a unit and never
 // converts implicitly to or from f64.
-enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId };
+enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId, Array };
 
 struct Type {
     Kind kind = Kind::Void;
@@ -151,6 +155,9 @@ struct Type {
     bool quantity = false;
     Frame frame = Frame::Lps;   // Point frame, or Affine source frame.
     Frame target = Frame::Lps;  // Affine destination frame.
+    std::shared_ptr<const Type> element; // Array only: shared immutable element type.
+    std::int32_t length = 0;             // Array only: logical length.
+    int rank = 0;                        // Includes array layers inferred across separate let bindings.
 };
 
 Type void_type() { return Type{}; }
@@ -184,6 +191,21 @@ Type affine_type(Frame from, Frame to) {
     return t;
 }
 
+Type array_type(Type element, std::int32_t length, Position pos) {
+    if (element.rank >= max_array_rank) fail(pos, "E_TYPE", "array type is nested too deeply");
+    Type t;
+    t.kind = Kind::Array;
+    t.rank = element.rank + 1;
+    t.element = std::make_shared<const Type>(std::move(element));
+    t.length = length;
+    return t;
+}
+
+// The expected-type context used for array literals; other types give none.
+const Type* array_context(const Type& t) {
+    return t.kind == Kind::Array ? &t : nullptr;
+}
+
 bool same_type(const Type& a, const Type& b) {
     if (a.kind != b.kind) {
         return false;
@@ -195,12 +217,28 @@ bool same_type(const Type& a, const Type& b) {
         return a.frame == b.frame;
     case Kind::Affine:
         return a.frame == b.frame && a.target == b.target;
+    case Kind::Array:
+        return a.length == b.length && same_type(*a.element, *b.element);
     default:
         return true;
     }
 }
 
+// Combines two types already known to be the same, keeping the quantity flag
+// of every dimensionless number that is a quantity on either side.
+Type join_types(Type a, const Type& b) {
+    if (a.kind != b.kind) return a; // The other branch can return early.
+    if (a.kind == Kind::Number) a.quantity = a.quantity || b.quantity;
+    if (a.kind == Kind::Array && a.element != b.element) {
+        a.element = std::make_shared<const Type>(join_types(*a.element, *b.element));
+    }
+    return a;
+}
+
 bool is_protected(const Type& t) {
+    if (t.kind == Kind::Array) {
+        return is_protected(*t.element);
+    }
     return t.kind == Kind::Phi || t.kind == Kind::PatientId;
 }
 
@@ -233,6 +271,8 @@ std::string type_text(const Type& t) {
         return "Phi<str>";
     case Kind::PatientId:
         return "PatientId";
+    case Kind::Array:
+        return "[" + type_text(*t.element) + "; " + std::to_string(t.length) + "]";
     }
     return "?";
 }
@@ -251,7 +291,23 @@ Frame parse_frame(const std::string& name, Position pos) {
 
 // Parses a type spelling. `void` is returned as Kind::Void; callers decide
 // whether void is permitted in their position.
-Type parse_type(std::string_view raw, Position pos) {
+Type parse_type(std::string_view raw, Position pos, int rank = 0) {
+    if (raw.starts_with('[')) {
+        if (rank >= max_array_rank) fail(pos, "E_TYPE", "array type is nested too deeply");
+        // The parser spells arrays as [T;N]. The outer separator is always
+        // last, even when T is another array or contains a unit expression.
+        const auto semi = raw.rfind(';');
+        if (semi == std::string_view::npos || !raw.ends_with(']')) {
+            fail(pos, "E_TYPE", "malformed array type; write `[T;N]`, e.g. `[f64[mg];3]`");
+        }
+        Type element = parse_type(raw.substr(1, semi - 1), pos, rank + 1);
+        if (element.kind == Kind::Void) {
+            fail(pos, "E_TYPE", "array elements cannot have type void; use a value type such as f64");
+        }
+        const auto length = parse_i32_literal(raw.substr(semi + 1, raw.size() - semi - 2), false, pos);
+        return array_type(std::move(element), length, pos);
+    }
+
     // f64[unit]: the bracket contents go to parse_unit unchanged, so blanks
     // separating two atoms (e.g. `m L`) are diagnosed rather than fused.
     const std::size_t open = raw.find('[');
@@ -314,7 +370,7 @@ Type parse_type(std::string_view raw, Position pos) {
     fail(pos, "E_TYPE",
          "unsupported type `" + s +
              "`; supported types are f64, f64[unit], i32 (without a unit), bool, str, &str, String, void, "
-             "Point3<Lps>, Point3<Ras>, Affine<From,To>, Phi<str> and PatientId");
+             "Point3<Lps>, Point3<Ras>, Affine<From,To>, Phi<str>, PatientId and arrays [T;N]");
 }
 
 // Parses a numeric literal spelling into a double. Returns std::nullopt for a
@@ -390,11 +446,12 @@ std::string format_number(double value) {
 
 enum class Builtin { None, Println, LogInfo, Assert, PhiNew, PointNew, AffineFlip };
 
-enum class Method { None, Clone, Distance };
+enum class Method { None, Clone, Distance, Len };
 
 struct ExprInfo {
     Type type;
     bool i32_context = false;
+    bool had_array_context = false;
     double number = 1.0;              // Literal value, or scale factor of a numeric cast.
     Builtin builtin = Builtin::None;  // Resolved builtin of a Call.
     const Function* callee = nullptr; // Resolved user function of a Call.
@@ -558,7 +615,8 @@ private:
             if (!clause.binding.empty()) predicate_scope.locals.emplace(clause.binding, sig.result);
             check_predicate(clause.predicate, predicate_scope);
         }
-        const Type result = check_statements(fn.body, scope, sig.result.kind == Kind::Int32, true);
+        const Type result = check_statements(fn.body, scope, sig.result.kind == Kind::Int32, true,
+                                             array_context(sig.result));
         if (result.kind == Kind::Void && sig.result.kind != Kind::Void) {
             fail(fn.pos, "E_TYPE",
                  "`" + fn.name + "` must return " + type_text(sig.result) +
@@ -595,7 +653,8 @@ private:
     }
 
     Type check_statements(const std::vector<Statement>& statements, Scope& scope,
-                          bool want_i32, bool function_body = false) {
+                          bool want_i32, bool function_body = false,
+                          const Type* expect = nullptr) {
         const Function& fn = *current_function_;
         const Signature& sig = analysis_.signatures.at(&fn);
         bool exits = false;
@@ -619,14 +678,14 @@ private:
                     }
                 } else {
                     const Expr& expr = single_value(st);
-                    const Type returned = check_expr(expr, scope, sig.result.kind == Kind::Int32);
+                    const Type returned = check_expected(expr, scope, sig.result);
                     require_function_result(fn, sig, returned, expr.pos);
                 }
                 exits = true;
                 break;
             case Statement::Kind::Tail: {
                 const Expr& expr = single_value(st);
-                tail = check_expr(expr, scope, want_i32);
+                tail = check_expr(expr, scope, want_i32, expect);
                 if (function_body) require_function_result(fn, sig, tail, expr.pos);
                 break;
             }
@@ -643,19 +702,24 @@ private:
                  "`" + st.name + "` is already declared in `" + fn.name +
                      "`; bindings are immutable and cannot be redeclared, choose a new name");
         }
-        const Type actual = check_expr(value, scope, st.annotation.name == "i32");
+        std::optional<Type> annotated;
+        if (!st.annotation.name.empty()) {
+            annotated = parse_type(st.annotation.name, st.annotation.pos);
+        }
+        const Type actual = annotated ? check_expected(value, scope, *annotated) : check_expr(value, scope);
         if (actual.kind == Kind::Void) {
             fail(value.pos, "E_TYPE",
                  "`let " + st.name + "` cannot bind a void value; the expression produces no result");
         }
         Type bound = actual;
-        if (!is_blank(st.annotation.name)) {
-            bound = parse_type(st.annotation.name, st.annotation.pos);
+        if (annotated) {
+            bound = *annotated;
             if (bound.kind == Kind::Void) {
                 fail(st.annotation.pos, "E_TYPE",
                      "`let " + st.name + "` cannot be annotated as void; use a value type");
             }
             require_assignable(bound, actual, value.pos, "binding `" + st.name + "`");
+            if (bound.kind == Kind::Array) bound = join_types(bound, actual);
         }
         scope.locals.emplace(st.name, std::move(bound));
         return actual;
@@ -672,7 +736,7 @@ private:
             }
             return;
         }
-        require_assignable(sig.result, actual, pos, "return value of `" + fn.name + "`");
+        require_signature_type(sig.result, actual, pos, "return value of `" + fn.name + "`");
     }
 
     // -- Compatibility rules --------------------------------------------------
@@ -728,6 +792,12 @@ private:
                 fail(pos, "E_SPACE",
                      what + " expects " + type_text(expected) + " but receives " +
                          type_text(actual) + "; use a transform between the intended frames");
+            case Kind::Array:
+                // Equal lengths: the element mismatch decides the diagnostic.
+                if (expected.length == actual.length) {
+                    require_assignable(*expected.element, *actual.element, pos, what + " element");
+                }
+                break;
             default:
                 break;
             }
@@ -739,6 +809,32 @@ private:
     static void require_value(const Type& t, Position pos, const std::string& what) {
         if (t.kind == Kind::Void) {
             fail(pos, "E_TYPE", what + " needs a value, but the expression produces no value (void)");
+        }
+    }
+
+    void require_signature_type(const Type& expected, const Type& actual, Position pos,
+                                const std::string& what) const {
+        require_assignable(expected, actual, pos, what);
+        if (expected.kind != Kind::Array || actual.kind != Kind::Array) return;
+        // A separately checked function sees only its declared element type.
+        // It must retain the distinction between f64[1] and an untagged f64.
+        const Type* want = &expected;
+        const Type* have = &actual;
+        while (want->kind == Kind::Array) {
+            want = want->element.get();
+            have = have->element.get();
+        }
+        if (have->quantity && !want->quantity) {
+            fail(pos, "E_UNIT", what + " would erase the array element's dimensionless unit; "
+                 "declare the element type as f64[1]");
+        }
+    }
+
+    static void require_displayable(const Type& t, Position pos, const std::string& what) {
+        if (t.kind == Kind::Array) {
+            fail(pos, "E_TYPE",
+                 what + " cannot display " + type_text(t) +
+                     " directly; display an element such as `values[0]` or the length `values.len()`");
         }
     }
 
@@ -784,31 +880,47 @@ private:
     // `want_i32` is the integer context: when set, untagged decimal-integer
     // literals (and literal-only arithmetic over them) are typed i32. Every
     // other expression keeps its own resolved type.
-    Type check_expr(const Expr& e, const Scope& scope, bool want_i32 = false) {
+    // `expect` is the expected array type of the value (typed let, argument,
+    // return, branch or block tail, enclosing array); null when there is none.
+    // It only guides array literals and the literals inside them.
+    Type check_expr(const Expr& e, const Scope& scope, bool want_i32 = false,
+                    const Type* expect = nullptr) {
         // A node always has the same lexical bindings. Revisiting a branch in
         // integer context only needs to retype results whose context changed.
         // In particular its condition and its local let initializers stay resolved.
         const auto known = analysis_.exprs.find(&e);
-        if (known != analysis_.exprs.end() && known->second.i32_context == want_i32) {
+        if (known != analysis_.exprs.end() && known->second.i32_context == want_i32 &&
+            expect == nullptr && !known->second.had_array_context) {
             return known->second.type;
         }
-        const Type result = resolve_expr(e, scope, want_i32);
-        analysis_.exprs.at(&e).i32_context = want_i32;
+        const Type result = resolve_expr(e, scope, want_i32, expect);
+        ExprInfo& info = analysis_.exprs.at(&e);
+        info.i32_context = want_i32;
+        info.had_array_context = expect != nullptr;
         return result;
     }
 
-    Type resolve_expr(const Expr& e, const Scope& scope, bool want_i32) {
+    Type check_expected(const Expr& e, const Scope& scope, const Type& expected) {
+        return check_expr(e, scope, expected.kind == Kind::Int32, array_context(expected));
+    }
+
+    Type resolve_expr(const Expr& e, const Scope& scope, bool want_i32, const Type* expect) {
         switch (e.kind) {
         case Expr::Kind::Number:
             return check_number(e, want_i32);
         case Expr::Kind::Boolean:
             return record(e, simple_type(Kind::Bool));
         case Expr::Kind::If:
-            return check_if(e, scope, want_i32);
+            return check_if(e, scope, want_i32, expect);
         case Expr::Kind::Block: {
             Scope local{&scope, {}};
-            return record(e, check_statements(e.body, local, want_i32));
+            return record(e, check_statements(e.body, local, want_i32, false, expect));
         }
+        case Expr::Kind::Array:
+        case Expr::Kind::Repeat:
+            return check_array(e, scope, expect);
+        case Expr::Kind::Index:
+            return check_index(e, scope);
         case Expr::Kind::String:
             return record(e, simple_type(Kind::Text));
         case Expr::Kind::Name:
@@ -829,17 +941,19 @@ private:
         fail(e.pos, "E_TYPE", "unsupported expression");
     }
 
-    Type check_if(const Expr& e, const Scope& scope, bool want_i32) {
+    Type check_if(const Expr& e, const Scope& scope, bool want_i32, const Type* expect) {
         const Type condition = check_expr(e.args[0], scope);
         require_assignable(simple_type(Kind::Bool), condition, e.args[0].pos, "`if` condition");
         const Expr& then_arm = e.args[1];
-        Type first = check_expr(then_arm, scope, want_i32);
+        Type first = check_expr(then_arm, scope, want_i32, expect);
         Type result = void_type();
         if (e.args.size() == 2) {
             require_assignable(result, first, then_arm.pos, "`if` without `else`");
         } else {
             const Expr& else_arm = e.args[2];
-            const Type second = check_expr(else_arm, scope, want_i32 || first.kind == Kind::Int32);
+            // Without an outer context, an array-typed first branch guides the second.
+            const Type second = check_expr(else_arm, scope, want_i32 || first.kind == Kind::Int32,
+                                           expect ? expect : array_context(first));
             if (!want_i32 && first.kind == Kind::Number && second.kind == Kind::Int32 &&
                 is_integer_literal_tree(then_arm)) {
                 first = check_expr(then_arm, scope, true);
@@ -851,8 +965,7 @@ private:
                     fail(else_arm.pos, "E_PHI", "both branches of an `if` must keep patient data protected");
                 }
                 require_assignable(first, second, else_arm.pos, "`else` branch");
-                result = first;
-                result.quantity = first.quantity || second.quantity;
+                result = join_types(first, second);
             }
         }
         return record(e, condition.kind == Kind::Never ? condition : result);
@@ -905,6 +1018,7 @@ private:
                      "f-string placeholder would render protected " + type_text(t) +
                          " as text; remove the protected value from the message");
             }
+            require_displayable(t, part.pos, "an f-string placeholder");
         }
         return record(e, simple_type(Kind::Text));
     }
@@ -937,6 +1051,7 @@ private:
                      "`" + path + "` would output protected " + type_text(t) +
                          "; remove the protected value from the output");
             }
+            require_displayable(t, e.args[0].pos, "`" + path + "`");
             info.builtin = path == "io::println" ? Builtin::Println : Builtin::LogInfo;
             if (in_contract_) fail(e.pos, "E_TYPE", "a contract predicate cannot write output");
             writes_output_.insert(current_function_);
@@ -1018,8 +1133,8 @@ private:
         const Signature& sig = analysis_.signatures.at(&fn);
         require_arity(e, path, sig.params.size(), e.args.size());
         for (std::size_t i = 0; i < e.args.size(); ++i) {
-            const Type t = check_expr(e.args[i], scope, sig.params[i].kind == Kind::Int32);
-            require_assignable(sig.params[i], t, e.args[i].pos,
+            const Type t = check_expected(e.args[i], scope, sig.params[i]);
+            require_signature_type(sig.params[i], t, e.args[i].pos,
                                "argument " + std::to_string(i + 1) + " (`" + fn.params[i].name +
                                    "`) of `" + fn.name + "`");
         }
@@ -1060,6 +1175,14 @@ private:
             require_arity(e, "." + name, 0, args.size());
             info.method = Method::Clone;
             info.type = receiver;
+            return record(e, std::move(info));
+        }
+
+        if (name == "len" && receiver.kind == Kind::Array) {
+            // Reports only the length, so it is allowed for protected elements too.
+            require_arity(e, "." + name, 0, args.size());
+            info.method = Method::Len;
+            info.type = simple_type(Kind::Int32);
             return record(e, std::move(info));
         }
 
@@ -1225,13 +1348,100 @@ private:
                                      quantity));
     }
 
+    // -- Arrays ---------------------------------------------------------------
+
+    // Checks one array element. `want` is the expected element type (from the
+    // context or an earlier element), or null when nothing constrains it.
+    Type check_element(const Expr& arg, const Scope& scope, const Type* want) {
+        const Type t = want ? check_expected(arg, scope, *want) : check_expr(arg, scope);
+        require_value(t, arg.pos, "an array element");
+        return t;
+    }
+
+    Type check_array(const Expr& e, const Scope& scope, const Type* expect) {
+        const Type* want = expect != nullptr ? expect->element.get() : nullptr;
+        if (e.args.size() > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
+            fail(e.pos, "E_TYPE", "array literal has too many elements");
+        }
+        // A repeat has one initializer regardless of its logical length.
+        const auto length = e.kind == Expr::Kind::Repeat ? parse_i32_literal(e.text, false, e.pos)
+                                                        : static_cast<std::int32_t>(e.args.size());
+        if (e.args.empty()) {
+            if (want == nullptr) {
+                fail(e.pos, "E_TYPE",
+                     "cannot infer the element type of the empty array `[]`; give it a type, e.g. "
+                     "`let values: [f64;0] = [];`");
+            }
+            return record(e, array_type(*want, 0, e.pos));
+        }
+        Type element = want ? *want : simple_type(Kind::Never);
+        bool exits = false;
+        bool earlier_integer_literals = true;
+        for (std::size_t i = 0; i < e.args.size(); ++i) {
+            const Expr& arg = e.args[i];
+            const Type* peer = element.kind == Kind::Never ? nullptr : &element;
+            const Type t = check_element(arg, scope, peer);
+            if (t.kind == Kind::Never) {
+                exits = true;
+                continue;
+            }
+            if (element.kind == Kind::Never) {
+                element = t;
+            } else if (!want && earlier_integer_literals &&
+                       element.kind == Kind::Number && t.kind == Kind::Int32) {
+                // A later i32 supplies the same context as an earlier i32 peer.
+                for (std::size_t j = 0; j < i; ++j) {
+                    if (analysis_.exprs.at(&e.args[j]).type.kind == Kind::Number) {
+                        check_expr(e.args[j], scope, true);
+                    }
+                }
+                element = t;
+            } else {
+                if (!want && is_protected(element) != is_protected(t)) {
+                    fail(arg.pos, "E_PHI", "all elements of an array must keep patient data protected");
+                }
+                require_assignable(element, t, arg.pos, "array element");
+                element = join_types(element, t);
+            }
+            earlier_integer_literals = earlier_integer_literals && t.kind == Kind::Number &&
+                                       is_integer_literal_tree(arg);
+        }
+        if (exits) return record(e, simple_type(Kind::Never));
+        return record(e, array_type(std::move(element), length, e.pos));
+    }
+
+    Type check_index(const Expr& e, const Scope& scope) {
+        if (e.args.size() != 2) {
+            fail(e.pos, "E_TYPE", "malformed index expression");
+        }
+        // Both operands are checked even when one of them returns early.
+        const Type receiver = check_expr(e.args[0], scope);
+        const Type index = check_expr(e.args[1], scope, true);
+        require_value(receiver, e.args[0].pos, "indexing");
+        if (receiver.kind != Kind::Never && receiver.kind != Kind::Array) {
+            if (is_protected(receiver)) {
+                fail(e.pos, "E_PHI",
+                     "protected " + type_text(receiver) +
+                         " cannot be indexed; patient data cannot be extracted or inspected");
+            }
+            fail(e.pos, "E_TYPE",
+                 "cannot index " + type_text(receiver) + "; only arrays `[T;N]` can be indexed");
+        }
+        require_assignable(simple_type(Kind::Int32), index, e.args[1].pos, "array index");
+        if (receiver.kind == Kind::Never || index.kind == Kind::Never) {
+            return record(e, simple_type(Kind::Never));
+        }
+        return record(e, *receiver.element);
+    }
+
     Type check_cast(const Expr& e, const Scope& scope) {
         if (e.args.size() != 1) {
             fail(e.pos, "E_TYPE", "malformed cast expression");
         }
-        // `as i32` supplies integer context to literal arithmetic.
-        const Type source = check_expr(e.args[0], scope, e.text == "i32");
+        // `as i32` supplies integer context to literal arithmetic, and an
+        // array target is the expected-type context of an array literal.
         const Type target = parse_type(e.text, e.pos);
+        const Type source = check_expected(e.args[0], scope, target);
         if (target.kind == Kind::Void) {
             fail(e.pos, "E_TYPE", "cannot cast to void");
         }
@@ -1258,6 +1468,12 @@ private:
             fail(e.pos, "E_TYPE",
                  "a cast cannot create protected data from " + type_text(source) +
                      "; construct it with `Phi::new(...)`");
+        }
+
+        if (source.kind == Kind::Array || target.kind == Kind::Array) {
+            require_assignable(target, source, e.pos, "array cast");
+            info.type = join_types(target, source);
+            return record(e, std::move(info));
         }
 
         if (target.kind == Kind::Int32) {
@@ -1334,6 +1550,9 @@ struct Value {
     bool boolean = false;
     std::string text; // Plain text, or the (never displayed) contents of protected data.
     std::array<double, 3> xyz{};
+    // Array elements, shared and immutable so copies are shallow. A repeat
+    // `[v; N]` stores the single value v; its logical length is in its type.
+    std::shared_ptr<const std::vector<Value>> items;
 };
 
 std::string display(const Value& value, const Type& type) {
@@ -1516,8 +1735,34 @@ private:
             }
             return v;
         }
+        case Expr::Kind::Array:
+        case Expr::Kind::Repeat: {
+            // Repeat has one argument to evaluate, even when its length is zero.
+            auto items = std::make_shared<std::vector<Value>>();
+            items->reserve(e.args.size());
+            for (const Expr& element : e.args) {
+                items->push_back(eval(element, env)); // Left to right, once each.
+            }
+            Value v;
+            v.items = std::move(items);
+            return v;
+        }
+        case Expr::Kind::Index:
+            return eval_index(e, env);
         }
         return Value{};
+    }
+
+    Value eval_index(const Expr& e, Env& env) {
+        const Value receiver = eval(e.args[0], env);
+        const Value index = eval(e.args[1], env);
+        const std::int32_t length = info(e.args[0]).type.length;
+        if (index.integer < 0 || index.integer >= length) {
+            fail(e.pos, "E_RUNTIME", "array index out of bounds");
+        }
+        const std::vector<Value>& items = *receiver.items;
+        const std::size_t slot = items.size() == 1 ? 0 : static_cast<std::size_t>(index.integer);
+        return items.at(slot);
     }
 
     Value eval_call(const Expr& e, const ExprInfo& meta, Env& env) {
@@ -1568,6 +1813,11 @@ private:
                                          receiver.xyz[2] - other.xyz[2]),
                               e.pos, "the distance");
             return d;
+        }
+        case Method::Len: {
+            Value n;
+            n.integer = info(e.args[0]).type.length;
+            return n;
         }
         case Method::Clone:
         case Method::None:

@@ -1,0 +1,8 @@
+module probe.bounds;
+
+fn read(values: [i32; 2], index: i32) -> i32 {
+    io::println("before");
+    values[index]
+}
+
+fn main() { io::println(read([10, 20], 2)); }

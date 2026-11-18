@@ -19,6 +19,8 @@
 //               | 'PatientId' | 'Point3' '<' frame [ ',' ] '>'
 //               | 'Phi' '<' 'str' [ ',' ] '>'
 //               | 'Affine' '<' frame ',' frame [ ',' ] '>'
+//               | '[' type ';' length ']'      (fixed array; slices [T] rejected)
+//   length     := decimal-digits               (range is checked by the engine)
 //   frame      := 'Lps' | 'Ras'
 //   expr       := comparison
 //   comparison := additive [ cmpop additive ]   (non-associative)
@@ -27,10 +29,13 @@
 //   multiplicative := cast { ('*' | '/') cast }
 //   cast       := unary { 'as' type }
 //   unary      := '-' unary | '!' unary | postfix
-//   postfix    := primary { '.' ident '(' args ')' }
+//   postfix    := primary { '.' ident '(' args ')' | '[' expr ']' }
+//                 (a '[' directly after a numeric literal is always its unit;
+//                  a bare numeric literal cannot be indexed)
 //   args       := [ expr { ',' expr } [ ',' ] ]
 //   primary    := number [ unit ] | string | fstring | path [ '(' args ')' ]
 //               | 'true' | 'false' | ifexpr | '(' expr ')'
+//               | '[' args ']' | '[' expr ';' length ']'
 //   ifexpr     := 'if' expr block [ 'else' ( block | ifexpr ) ]
 //   path       := ident { '::' ( ident | '<' frame [ ',' frame ] [ ',' ] '>' ) }
 //   unit       := '[' unit-token { unit-token } ']'
@@ -46,6 +51,7 @@
 
 #include "syntax.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -744,6 +750,21 @@ private:
             type.name = "&str";
             return type;
         }
+        if (is_punct("[")) {
+            DepthGuard guard(*this, type.pos);
+            advance();  // '['
+            if (is_punct("]")) unexpected("an element type in the array type [T; N]");
+            TypeRef element = parse_type();
+            if (is_punct("]")) {
+                syntax_error(cur_.pos, "slice types are not supported in this prototype; "
+                                       "write a fixed array type such as [i32; 3]");
+            }
+            expect_punct(";", "between the array element type and its length, e.g. [i32; 3]");
+            std::string length = expect_array_length("array type");
+            expect_punct("]", "to close the array type");
+            type.name = "[" + element.name + ";" + length + "]";
+            return type;
+        }
         if (cur_.kind != Tok::Ident) unexpected("a type");
 
         const std::string name = cur_.text;
@@ -785,9 +806,19 @@ private:
         } else {
             syntax_error(type.pos, "unsupported type '" + name + "'; supported types are i32, f64, "
                                    "f64[unit], &str, str, String, void, bool, PatientId, "
-                                   "Point3<Lps|Ras>, Affine<From,To> and Phi<str>");
+                                   "Point3<Lps|Ras>, Affine<From,To>, Phi<str> and [T; N]");
         }
         return type;
+    }
+
+    // The checker validates the range after parsing.
+    std::string expect_array_length(std::string_view what) {
+        if (cur_.kind != Tok::Number || !std::all_of(cur_.text.begin(), cur_.text.end(), is_digit)) {
+            unexpected("a nonnegative decimal length for the " + std::string(what));
+        }
+        std::string length = cur_.text;
+        advance();
+        return length;
     }
 
     // Parses `[ ... ]` and returns the unit text without whitespace.  Adjacent
@@ -976,7 +1007,20 @@ private:
 
     Expr parse_postfix() {
         Expr receiver = parse_primary();
-        while (is_punct(".")) {
+        for (;;) {
+            if (is_punct("[")) {
+                const Position pos = cur_.pos;
+                advance();  // '['
+                if (is_punct("]")) unexpected("an index expression inside '[ ]'");
+                Expr index = make_node(Expr::Kind::Index, pos, {});
+                index.args.push_back(std::move(receiver));
+                index.args.push_back(parse_expression());
+                expect_punct("]", "to close the index");
+                seal(index);
+                receiver = std::move(index);
+                continue;
+            }
+            if (!is_punct(".")) break;
             advance();
             const Position pos = cur_.pos;
             std::string method = expect_name("a method name after '.'");
@@ -1043,11 +1087,44 @@ private:
                     expect_punct(")", "to close the parenthesised expression");
                     return inner;
                 }
+                if (is_punct("[")) return parse_array();
                 break;
             case Tok::End:
                 break;
         }
         unexpected("an expression");
+    }
+
+    // Parses an array literal `[]`, `[a, b,]` or a repeat `[value; N]`.  The
+    // current token is the opening '['; the node is positioned there.
+    Expr parse_array() {
+        const Position pos = cur_.pos;
+        DepthGuard guard(*this, pos);
+        advance();  // '['
+        if (is_punct("]")) {
+            advance();
+            return make_node(Expr::Kind::Array, pos, {});
+        }
+        Expr first = parse_expression();
+        if (is_punct(";")) {
+            advance();
+            std::string length = expect_array_length("array repeat expression");
+            expect_punct("]", "to close the array repeat expression");
+            Expr repeat = make_node(Expr::Kind::Repeat, pos, std::move(length));
+            repeat.args.push_back(std::move(first));
+            seal(repeat);
+            return repeat;
+        }
+        Expr array = make_node(Expr::Kind::Array, pos, {});
+        array.args.push_back(std::move(first));
+        while (is_punct(",")) {
+            advance();
+            if (is_punct("]")) break;  // optional trailing comma
+            array.args.push_back(parse_expression());
+        }
+        expect_punct("]", "to close the array literal");
+        seal(array);
+        return array;
     }
 
     // Parses a name or a call path such as `io::println` or

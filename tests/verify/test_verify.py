@@ -15,8 +15,10 @@ REVIEW_PATH = Path("review/prototype-pilot/technical-review-3ed62fa.json")
 SOURCES = (
     "examples/integers.sal",
     "examples/branches.sal",
+    "examples/arrays.sal",
     "review/g2-coverage/sources/precondition.sal",
     "review/g2-coverage/sources/postcondition.sal",
+    "review/g2-coverage/sources/out-of-bounds.sal",
     "tests/prototype/cases/i32-range.sal",
     "tests/prototype/cases/unit.sal",
     "tests/prototype/cases/frame.sal",
@@ -70,13 +72,15 @@ class VerificationCLI(unittest.TestCase):
         self.assertIsNone(result["git_head"])
         self.assertIsNone(result["recorded_technical_review"])
         cases = {case["id"]: case for case in result["cases"]}
-        expected = {"integer-context", "branch-edges", "precondition", "postcondition", "literal-range", "div-zero", "overflow-add",
+        expected = {"integer-context", "branch-edges", "precondition", "postcondition",
+                    "array-read", "out-of-bounds", "literal-range", "div-zero", "overflow-add",
                     "unit", "frame", "phi", "unit-fixed", "frame-fixed", "phi-fixed"}
         self.assertEqual((set(cases), len(result["cases"])), (expected, len(expected)))
         for case in cases.values():
             self.assertEqual(case["status"], "passed", case)
         for case_id, expected_stdout in (("integer-context", "-3\n-3.5\n13\n"),
                                          ("branch-edges", "then\nreturn=1\nelse\nreturn=-1\n"),
+                                         ("array-read", "5 mg\n9 mg\n"),
                                          ("unit-fixed", "250 mg/s\n"),
                                          ("frame-fixed", "0 mm\n"), ("phi-fixed", "accepted\n")):
             run = next(obs for obs in cases[case_id]["observations"] if obs["phase"] == "run")

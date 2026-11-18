@@ -15,6 +15,7 @@ python3 tools/verify.py
 | 정수 문맥 | 정수 나눗셈, 타입을 지정하지 않은 나눗셈, 오른쪽 피연산자가 `i32`인 덧셈이 차례로 `-3`, `-3.5`, `13`을 출력한다. |
 | 참·거짓 분기 | 같은 함수에 1과 0을 넣는다. 각각 `then` 한 줄 뒤에 `return=1`, `else` 한 줄 뒤에 `return=-1`이 나온다. |
 | 함수 계약 | `pre` 위반은 본문 출력 전에, `post` 위반은 `body` 출력 뒤에 4행 5열에서 멈춘다. |
+| 배열 읽기 | 길이 2인 배열의 첨자 0과 1은 각각 `5 mg`, `9 mg`을 반환한다. 범위 오류 예제는 `before` 뒤에 5행 11열에서 멈춘다. |
 | 정적 거부와 런타임 오류 | `2147483648`을 `i32`에 대입하면 `check`와 `run`이 모두 `E_TYPE`을 낸다. 0 나눗셈과 덧셈 오버플로는 `check`를 통과한 뒤 `run`에서 멈춘다. 출력과 진단을 한 스트림으로도 받아 패닉 직전의 순서를 확인한다. |
 | 단위·좌표계·환자 식별자 | 원본의 오류 위치와 `E_UNIT`, `E_SPACE`, `E_PHI`를 확인한다. 임시 복사본에 문서의 수정을 적용하면 각각 `250 mg/s`, `0 mm`, `accepted`가 출력된다. |
 
@@ -148,6 +149,22 @@ compiler/prototype/build/salus run review/g2-coverage/sources/postcondition.sal
 ```
 
 첫 프로그램은 `4`를 출력한다. 둘째 프로그램은 함수에 0을 전달해 본문에 들어가기 전에 `E_RUNTIME`으로 끝난다. 셋째 프로그램은 `body`를 출력하고 0을 반환하려는 순간 `E_RUNTIME`이 발생한다. 명시적인 `return`과 마지막 식으로 반환하는 경로 모두 `post`를 검사한다. `check`와 VS Code 린트에서는 실행 전에 조건의 타입과 부작용을 확인한다.
+
+## 고정 길이 배열에서 원소 읽기
+
+`[f64[mg]; 2]`는 질량 두 개를 담는 배열 타입이고, `[5[mg], 9[mg]]`는 그 타입의 값이다. `samples.len()`은 길이를 `i32`로 반환한다. 첫 원소의 첨자는 0이고 마지막 원소의 첨자는 `samples.len() - 1`이다. 원소를 꺼내면 단위·좌표계·보호 타입이 보존된다. [배열 예제](../examples/arrays.sal)
+
+```sh
+compiler/prototype/build/salus run examples/arrays.sal
+compiler/prototype/build/salus check review/g2-coverage/sources/out-of-bounds.sal
+compiler/prototype/build/salus run review/g2-coverage/sources/out-of-bounds.sal
+```
+
+첫 명령은 `5 mg`와 `9 mg`을 출력한다. 둘째 명령은 성공한다. 셋째 명령은 길이 2인 배열에서 첨자 2를 읽으므로 `before`를 출력한 뒤 `values[index]`의 여는 대괄호에서 `E_RUNTIME`으로 끝난다. 음수 첨자도 같은 오류를 낸다. 저장 전 린트에서는 `samples[true]`처럼 첨자 타입이 잘못된 식을 찾을 수 있다.
+
+같은 값으로 채우려면 `let zeros: [i32; 3] = [0; 3];`처럼 쓴다. 반복식의 초기값은 길이가 0이어도 한 번 평가한다. 빈 리터럴 `[]`은 `let empty: [i32; 0] = [];`처럼 원소 타입을 알 수 있는 곳에서 쓴다. 시제품에서 배열 길이는 0부터 2,147,483,647까지의 10진 정수 리터럴이다.
+
+무차원 수량을 배열로 전달하거나 반환하는 함수는 원소 타입을 `f64[1]`로 선언한다. 예를 들어 `[0.25[1]]`를 받는 매개변수의 타입은 `[f64[1]; 1]`이다. 이 선언을 통해 함수 안에서 원소를 백분율로 환산하면 `25 %`를 얻는다.
 
 ## 진단의 위치를 읽고 예제 고치기
 

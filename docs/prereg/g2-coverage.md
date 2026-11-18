@@ -34,7 +34,7 @@ python3 -B review/g2-coverage/audit.py compare review/g2-coverage/plan.json \
 
 오류 검출을 재현하려면 `native.json`의 사본에서 `div-zero` 행의 `effects` 순서를 뒤집고 둘째 명령의 마지막 인자에 사본 경로를 넣는다. 종료 코드 1과 함께 `div-zero`의 네이티브 출력 불일치가 나오며, `panic.integer-div-zero`의 인정 건수는 0이 된다.
 
-C++20 컴파일러와 GNU Make가 있으면 아래 명령으로 현재 시제품과 비교기 회귀 시험을 함께 실행한다. 시제품 시험은 함수 호출, 분기, 정수 패닉, 함수 계약의 사전 등록 사례에 `check`와 `run`을 실행한다. 별도의 시제품 전용 `f64` 사례에서는 런타임 오류 직전의 출력과 정확한 진단 위치를 확인한다. [시제품 시험](../../tests/g2/test_prototype.py) · [비교기 시험](../../tests/g2/test_coverage.py)
+C++20 컴파일러와 GNU Make가 있으면 아래 명령으로 현재 시제품과 비교기 회귀 시험을 함께 실행한다. 시제품 시험은 함수 호출, 분기, 정수 패닉, 함수 계약, 배열 범위 오류의 사전 등록 사례에 `check`와 `run`을 실행한다. 별도의 시제품 전용 `f64` 사례에서는 런타임 오류 직전의 출력과 정확한 진단 위치를 확인한다. [시제품 시험](../../tests/g2/test_prototype.py) · [비교기 시험](../../tests/g2/test_coverage.py)
 
 ```sh
 make -C compiler/prototype
@@ -83,3 +83,11 @@ CLI 회귀 시험은 일곱 경계값의 모든 순서쌍에 사칙연산을 적
 `positive-input`의 진입 조건과 `positive-result`의 반환 조건을 각각 4행 5열의 계약에 대응시켰다. 두 소스 모두 `check`를 통과한다. 0을 넘기면 전자는 표준 출력 없이 실패하고, 후자는 `body` 한 줄 뒤에 실패한다. 시험은 각 계약의 종류·위치와 오류 전 출력 순서를 대조한다. 계약 단계까지 C++ 시제품에서 확인한 계획 사례는 16건 중 8건이다. `unwind-assert`에는 단언 뒤 두 가드의 해제 순서를 관측하는 조건도 있다. [진입 소스](../../review/g2-coverage/sources/precondition.sal) · [반환 소스](../../review/g2-coverage/sources/postcondition.sal) · [시험](../../tests/g2/test_prototype.py)
 
 계약 구문 파서를 작성한 `claude-opus-5-5` 호출의 실측은 약 41초, 입력 47,691토큰(일반 6, 캐시 쓰기 22,097, 캐시 읽기 25,588), 출력 3,377토큰이다.
+
+## 배열 범위 오류의 시제품 검증
+
+2026-11-18에 `out-of-bounds`를 실행했다. 길이 2인 배열과 첨자 2를 받은 함수는 `before`를 한 번 출력하고 `values[index]`의 여는 대괄호인 5행 11열에서 `E_RUNTIME`으로 종료했다. 진단을 배열 이름의 시작인 5행 5열로 옮긴 별도 빌드는 위치 대조에서 실패했다. 정상 예제는 양 끝 원소에서 각각 `5 mg`, `9 mg`을 출력했다. [범위 오류 소스](../../review/g2-coverage/sources/out-of-bounds.sal) · [양 끝 원소를 읽는 예제](../../examples/arrays.sal) · [위치·순서 대조 시험](../../tests/g2/test_prototype.py)
+
+현재 C++ 시제품에서 계획과 대조한 사례는 16건 중 9건이다. 남은 7건은 정상·패닉 경로의 가드 해제 2건과 채널·타임아웃·원자 연산 5건이다. 정식 G2 판정에는 MIR·네이티브 양쪽의 실행 관측이 필요하다. [사전 등록 계획](../../review/g2-coverage/plan.json)
+
+배열 파서와 타입 검사·실행기의 단위 구현에 사용한 `claude-opus-5-5` 두 호출은 각각 약 1분 25초, 6분 23초 걸렸다. 입력 합계는 891,229토큰(일반 38, 캐시 쓰기 96,922, 캐시 읽기 794,269), 출력 합계는 44,835토큰이다. 이 수치는 해당 모델 호출의 실측이며 통합·검증 시간은 별도다.
