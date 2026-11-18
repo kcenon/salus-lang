@@ -1,6 +1,7 @@
 #include "analysis.hpp"
 #include "mir.hpp"
 
+#include <algorithm>
 #include <map>
 #include <stdexcept>
 #include <unordered_map>
@@ -18,7 +19,11 @@ namespace {
 // checker resolves units; only an explicit conversion or display needs them at run time.
 class Types {
 public:
-    explicit Types(std::vector<ArrayShape>& arrays) : arrays_(arrays) {}
+    using FunctionIds = std::unordered_map<const salus::Function*, Index>;
+    Types(Module& module, FunctionIds& ids, std::vector<const salus::Function*>& declarations)
+        : module_(module), ids_(ids), declarations_(declarations) {}
+
+    bool owns(Type type) const { return module_.owns(type); }
 
     Type lower(const detail::Type& type, Position pos) {
         using detail::Kind;
@@ -33,21 +38,43 @@ public:
         case Kind::Number: return Type::F64;
         case Kind::Array: {
             const Type element = lower(*type.element, pos);
-            const auto [it, added] = shapes_.try_emplace({element, type.length}, arrays_.size());
-            if (added) arrays_.push_back({element, type.length});
+            const auto [it, added] = shapes_.try_emplace({element, type.length}, module_.arrays.size());
+            if (added) module_.arrays.push_back({element, type.length});
             return {Type::Array, it->second};
+        }
+        case Kind::Struct: {
+            const auto& info = *type.structure;
+            const auto [it, added] = structs_.try_emplace(&info, module_.structures.size());
+            const Index id = it->second;
+            if (added) {
+                module_.structures.emplace_back();
+                StructShape layout;
+                for (Index i = 0; i < info.fields.size(); ++i)
+                    layout.fields.push_back(lower(info.fields[i], info.decl->fields[i].pos));
+                if (info.decl->destructor) {
+                    const auto* destructor = &*info.decl->destructor;
+                    layout.destructor = declarations_.size();
+                    ids_.emplace(destructor, layout.destructor);
+                    declarations_.push_back(destructor);
+                }
+                module_.structures[id] = std::move(layout);
+            }
+            return {Type::Struct, id};
         }
         default: unsupported(pos, "this value type");
         }
     }
 
 private:
-    std::vector<ArrayShape>& arrays_;
+    Module& module_;
+    FunctionIds& ids_;
+    std::vector<const salus::Function*>& declarations_;
     std::map<std::pair<Type, std::int32_t>, Index> shapes_;
+    std::unordered_map<const detail::StructInfo*, Index> structs_;
 };
 
 using Scope = detail::Bindings<Index>;
-using FunctionIds = std::unordered_map<const salus::Function*, Index>;
+using FunctionIds = Types::FunctionIds;
 
 class Lowerer {
 public:
@@ -57,13 +84,18 @@ public:
     void body(const salus::Function& decl) {
         Scope params;
         for (Index i = 0; i < decl.params.size(); ++i) params.locals.emplace(decl.params[i].name, i);
+        for (const Contract& clause : decl.contracts)
+            if (clause.kind == Contract::Kind::Post) has_post_ = true;
+        if (has_post_ || types_.owns(fn_.result)) result_ = slot(fn_.result);
+        if (types_.owns(fn_.result)) {
+            fn_.protected_result = result_;
+            active_.clear(); // Kept through body cleanup and postconditions.
+        }
         for (const Contract& clause : decl.contracts) {
             if (clause.kind == Contract::Kind::Pre) guard(clause, params, "pre");
-            else has_post_ = true;
         }
-        if (has_post_) result_ = slot(fn_.result);
         Scope locals{&params, {}};
-        const Index tail = statements(decl.body, locals);
+        const Index tail = statements(decl.body, locals, fn_.result, decl.pos);
         if (live_) exit(tail, decl.body.empty() ? decl.pos : decl.body.back().pos);
         if (!has_post_) return;
 
@@ -76,7 +108,7 @@ public:
             if (!clause.binding.empty()) post.locals.emplace(clause.binding, result_);
             guard(clause, post, "post");
         }
-        append(Op::Return, decl.pos, none, operand(result_));
+        finish_return(decl.pos, result_);
     }
 
 private:
@@ -84,10 +116,15 @@ private:
         return value == none ? std::vector<Index>{} : std::vector<Index>{value};
     }
 
-    Index slot(Type t) {
+    Index slot(Type t, bool borrowed = false) {
         if (t == Type::Unit) return none;
+        const Index index = fn_.slots.size();
         fn_.slots.push_back(t);
-        return fn_.slots.size() - 1;
+        if (!borrowed && types_.owns(t)) {
+            fn_.owners.push_back(index);
+            active_.push_back(index);
+        }
+        return index;
     }
 
     Index append(Op op, Position pos, Index dst = none, std::vector<Index> args = {}) {
@@ -105,39 +142,85 @@ private:
     }
 
     void guard(const Contract& clause, Scope& scope, const char* kind) {
+        const Index mark = active_.size();
         const Index condition = expression(clause.predicate, scope);
+        close(mark, clause.pos);
         const Index at = append(Op::Guard, clause.pos, none, {condition});
         fn_.code[at].text = kind;
     }
 
+    void drop_from(Index mark, Position pos) {
+        if (active_.size() > mark) {
+            std::vector<Index> slots(active_.rbegin(), active_.rend() - mark);
+            append(Op::Drop, pos, none, std::move(slots));
+        }
+    }
+
+    void close(Index mark, Position pos) {
+        if (live_) drop_from(mark, pos);
+        active_.resize(mark);
+    }
+
+    void finish_return(Position pos, Index value) {
+        std::vector<Index> params;
+        for (Index i : fn_.owners) {
+            if (i >= fn_.parameters) break;
+            params.push_back(i);
+        }
+        if (!params.empty()) {
+            std::reverse(params.begin(), params.end());
+            append(Op::Drop, pos, none, std::move(params));
+        }
+        append(Op::Return, pos, none, operand(value));
+    }
+
     void exit(Index value, Position pos) {
-        if (has_post_) {
+        if (result_ != none) {
             copy(result_, value, pos);
+            value = result_;
+        }
+        drop_from(0, pos);
+        if (has_post_) {
             exits_.push_back(append(Op::Jump, pos));
         } else {
-            append(Op::Return, pos, none, operand(value));
+            finish_return(pos, value);
         }
         live_ = false;
     }
 
-    Index statements(const std::vector<Statement>& stmts, Scope& scope) {
+    Index statements(const std::vector<Statement>& stmts, Scope& scope, Type type, Position pos) {
+        // Results survive block cleanup. A let binding likewise outlives the
+        // temporaries created by its initializer, even if a destructor panics.
+        const Index saved = types_.owns(type) ? slot(type) : none;
+        const Index block = active_.size();
         Index tail = none;
         for (const Statement& st : stmts) {
+            Index local = none;
+            if (st.kind == Statement::Kind::Let) {
+                const auto& init = st.values.front();
+                local = slot(types_.lower(analysis_.exprs.at(&init).type, init.pos));
+            }
+            const Index temps = active_.size();
             const Index v = st.values.empty() ? none : expression(st.values.front(), scope);
             if (!live_) break;
             switch (st.kind) {
             case Statement::Kind::Let: {
-                const Index local = slot(fn_.slots.at(v));
                 append(Op::Bind, st.pos, local, {v});
                 scope.locals.emplace(st.name, local);
                 break;
             }
             case Statement::Kind::Tail: tail = v; break;
             case Statement::Kind::Expression: break;
-            case Statement::Kind::Return: exit(v, st.pos); return none;
+            case Statement::Kind::Return:
+                exit(v, st.pos);
+                active_.resize(block);
+                return none;
             }
+            if (st.kind != Statement::Kind::Tail) close(temps, st.pos);
         }
-        return tail;
+        if (live_ && saved != none) copy(saved, tail, pos);
+        close(block, pos);
+        return saved == none ? tail : saved;
     }
 
     Index branch(const Expr& e, Scope& scope, Type type) {
@@ -163,7 +246,7 @@ private:
         return result;
     }
 
-    Index expression(const Expr& e, Scope& scope) {
+    Index expression(const Expr& e, Scope& scope, bool borrow = false) {
         using K = Expr::Kind;
         using B = detail::Builtin;
         const detail::ExprInfo& meta = analysis_.exprs.at(&e);
@@ -177,12 +260,17 @@ private:
         switch (e.kind) {
         case K::Block: {
             Scope local{&scope, {}};
-            return statements(e.body, local);
+            return statements(e.body, local, type, e.pos);
         }
         case K::If: return branch(e, scope, type);
         case K::Name: {
             const Index* local = scope.find(e.text);
             if (!local) throw std::logic_error("checked local missing during MIR lowering");
+            if (!borrow && types_.owns(type)) {
+                const Index moved = slot(type);
+                copy(moved, *local, e.pos);
+                return moved;
+            }
             return *local;
         }
         case K::Number: case K::String: case K::Boolean: {
@@ -195,19 +283,27 @@ private:
             return dst;
         }
         case K::Unary: case K::Binary: case K::Cast: case K::Call: case K::Method:
-        case K::Array: case K::Repeat: case K::Index: break;
+        case K::Array: case K::Repeat: case K::Index: case K::Construct: case K::Field: break;
         default: unsupported(e.pos, "this expression");
         }
 
         // Complete one operand before lowering the next, including any early
         // return nested inside an argument or a block expression.
         std::vector<Index> args;
-        for (const Expr& arg : e.args) {
-            args.push_back(expression(arg, scope));
+        for (Index n = 0; n < e.args.size(); ++n) {
+            const bool receiver = n == 0 && (e.kind == K::Field || e.kind == K::Index || e.kind == K::Method);
+            args.push_back(expression(e.args[n], scope, receiver));
             if (!live_) return none;
         }
         Op op;
-        if (e.kind == K::Array) {
+        if (e.kind == K::Construct) {
+            op = Op::MakeStruct;
+            std::vector<Index> fields(args.size());
+            for (Index i = 0; i < args.size(); ++i) fields.at(meta.field_indices.at(i)) = args[i];
+            args = std::move(fields);
+        } else if (e.kind == K::Field) {
+            op = types_.owns(type) && !borrow ? Op::TakeField : Op::Field;
+        } else if (e.kind == K::Array) {
             op = Op::MakeArray;
         } else if (e.kind == K::Repeat) {
             op = Op::RepeatArray;
@@ -237,10 +333,11 @@ private:
             default: unsupported(e.pos, "this built-in function");
             }
         }
-        const Index dst = slot(type);
+        const Index dst = slot(type, op == Op::Field || op == Op::IndexArray);
         Instruction& i = fn_.code[append(op, e.pos, dst, std::move(args))];
         if (op == Op::Unary || op == Op::Binary) i.text = e.text;
         if (op == Op::Call) i.target = ids_.at(meta.callee);
+        if (op == Op::Field || op == Op::TakeField) i.target = meta.field_index;
         if (op == Op::Guard) i.text = "assert";
         if (op == Op::Scale) i.number = meta.number;
         if (op == Op::Integer) i.integer = analysis_.exprs.at(&e.args.front()).type.length;
@@ -255,6 +352,7 @@ private:
     const FunctionIds& ids_;
     Types& types_;
     Function& fn_;
+    std::vector<Index> active_; // Owning locals and temporaries of the current lexical scopes.
     bool live_ = true;
     bool has_post_ = false;
     Index result_ = none;
@@ -266,20 +364,29 @@ private:
 Module lower(const salus::Program& program) {
     const auto analysis = detail::analyze(program);
     Module module;
-    Types types(module.arrays);
     FunctionIds ids;
+    std::vector<const salus::Function*> declarations;
     for (const auto& f : program.functions) {
+        ids.emplace(&f, declarations.size());
+        declarations.push_back(&f);
+    }
+    Types types(module, ids, declarations);
+    module.entry = ids.at(analysis.main);
+    // Lowering a nominal type queues its destructor, including those reached
+    // through fields. Unused struct declarations need no generated code.
+    for (Index n = 0; n < declarations.size(); ++n) {
+        const auto& f = *declarations[n];
         if (f.is_async) unsupported(f.pos, "async functions");
         const auto& sig = analysis.signatures.at(&f);
-        Function fn{f.name, f.pos, types.lower(sig.result, f.result.pos), f.params.size(), {}, {}};
-        for (Index i = 0; i < f.params.size(); ++i)
-            fn.slots.push_back(types.lower(sig.params[i], f.params[i].type.pos));
-        ids.emplace(&f, module.functions.size());
+        Function fn{f.name, f.pos, types.lower(sig.result, f.result.pos), f.params.size(), {}, {}, {}, none};
+        for (Index i = 0; i < f.params.size(); ++i) {
+            const Type type = types.lower(sig.params[i], f.params[i].type.pos);
+            fn.slots.push_back(type);
+            if (types.owns(type) && !f.name.starts_with('~')) fn.owners.push_back(i);
+        }
+        Lowerer(analysis, ids, types, fn).body(f);
         module.functions.push_back(std::move(fn));
     }
-    module.entry = ids.at(analysis.main);
-    for (Index i = 0; i < program.functions.size(); ++i)
-        Lowerer(analysis, ids, types, module.functions[i]).body(program.functions[i]);
     return module;
 }
 

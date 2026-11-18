@@ -5,7 +5,9 @@
 
 #include <cmath>
 #include <cstdint>
+#include <deque>
 #include <memory>
+#include <optional>
 #include <ostream>
 #include <stdexcept>
 #include <string>
@@ -28,12 +30,26 @@ struct Protected {
 struct ArrayValue;
 using ArrayHandle = std::shared_ptr<const ArrayValue>;
 
-using Value = std::variant<std::monostate, std::int32_t, double, bool, std::string, Protected, ArrayHandle>;
+// A mutable owned aggregate: a struct or an array reaching a struct. Owning
+// slots hold the only owning handle; borrowed projections (fields, indexed
+// elements, destructor self) hold extra shared handles that are never dropped.
+struct Object;
+using ObjectHandle = std::shared_ptr<Object>;
 
-// Immutable array. A repeated array stores at most one physical element
+using Value = std::variant<std::monostate, std::int32_t, double, bool, std::string, Protected,
+                           ArrayHandle, ObjectHandle>;
+
+// Immutable copy array. A repeated array stores at most one physical element
 // regardless of its logical length; a literal array stores every element.
 struct ArrayValue {
     std::vector<Value> elements;
+};
+
+struct Object {
+    Type type;
+    Position created;            // MakeStruct position (or array creation position).
+    std::vector<Value> children; // Struct fields in declaration order, or array elements.
+    bool released = false;
 };
 
 struct Frame {
@@ -42,6 +58,13 @@ struct Frame {
     Index pc = 0;
     Index result_slot = none; // Caller slot receiving the return value.
 };
+
+// A panic raised while already unwinding: bypasses every further cleanup.
+struct Halt {
+    Diagnostic diagnostic;
+};
+
+constexpr int destructor_call_limit = call_limit + cleanup_call_reserve;
 
 class Machine {
 public:
@@ -55,7 +78,10 @@ private:
     std::ostream& out_;
     std::ostream& audit_;
     std::ostream* hits_;
-    std::vector<Frame> frames_;
+    std::deque<Frame> frames_; // Stable references across pushes.
+    Value final_result_;
+    int unwinding_ = 0;
+    int in_destructor_ = 0;
 
     void hit(std::string_view event, Position pos) {
         if (hits_ == nullptr) {
@@ -69,6 +95,12 @@ private:
     [[noreturn]] void fail(Position pos, std::string message) {
         out_.flush();
         throw Diagnostic{pos, "E_RUNTIME", std::move(message)};
+    }
+
+    [[noreturn]] void halt(const Diagnostic& secondary) {
+        out_.flush();
+        throw Halt{Diagnostic{secondary.pos, "E_RUNTIME",
+                              "double panic while unwinding: " + secondary.message}};
     }
 
     void push_frame(Index function_index, Index result_slot) {
@@ -110,6 +142,143 @@ private:
         }
         throw std::logic_error("mir::run: operand has unexpected type");
     }
+
+    // -- Ownership: moving and clearing -------------------------------------
+
+    bool move_only(const Frame& frame, Index index) const {
+        return module_.owns(frame.function->slots.at(index));
+    }
+
+    // Moves a value out of a slot, leaving it empty.
+    static Value take(Frame& frame, Index index) {
+        if (index >= frame.slots.size()) {
+            throw std::logic_error("mir::run: slot index out of range");
+        }
+        return std::exchange(frame.slots[index], Value{});
+    }
+
+    // Moves a move-only value, copies anything else.
+    Value transfer(Frame& frame, Index index) {
+        if (move_only(frame, index)) {
+            return take(frame, index);
+        }
+        return slot(frame, index);
+    }
+
+    // Runs each cleanup step once, in order. The first panic outside an
+    // existing unwind becomes primary; the remaining steps then run under
+    // unwind and the primary panic propagates. A panic during unwind halts.
+    template <class StepFn>
+    void cleanup(std::size_t count, StepFn&& fn) {
+        std::optional<Diagnostic> primary;
+        for (std::size_t i = 0; i < count; ++i) {
+            try {
+                fn(i);
+            } catch (const Diagnostic& d) {
+                if (unwinding_ > 0) {
+                    halt(d);
+                }
+                primary = d;
+                ++unwinding_;
+            }
+        }
+        if (primary) {
+            --unwinding_;
+            throw *primary;
+        }
+    }
+
+    void drop_value(Value value) {
+        if (auto* object = std::get_if<ObjectHandle>(&value)) {
+            release(*object);
+        }
+        // Null, scalars and immutable copy arrays need no destruction.
+    }
+
+    // A struct runs its destructor with a borrowed self, then releases its
+    // children in reverse declaration order; arrays release in reverse index.
+    void release(const ObjectHandle& object) {
+        if (!object || object->released) {
+            return;
+        }
+        object->released = true;
+        Index destructor = none;
+        if (object->type.kind == Type::Struct) {
+            destructor = module_.structures.at(object->type.shape).destructor;
+        }
+        const std::size_t n = object->children.size();
+        cleanup(n + 1, [&](std::size_t i) {
+            if (i == 0) {
+                if (destructor != none) {
+                    invoke_destructor(destructor, object);
+                }
+                return;
+            }
+            Value child = std::exchange(object->children[n - i], Value{});
+            drop_value(std::move(child));
+        });
+    }
+
+    struct Counter {
+        int& count;
+        explicit Counter(int& c) : count(c) { ++count; }
+        ~Counter() { --count; }
+        Counter(const Counter&) = delete;
+        Counter& operator=(const Counter&) = delete;
+    };
+
+    // Synchronously runs the lowered destructor frame on a borrowed self.
+    void invoke_destructor(Index function_index, const ObjectHandle& self) {
+        const Function& fn = module_.functions.at(function_index);
+        hit(unwinding_ > 0 ? "mir.drop.unwind" : "mir.drop.normal", self->created);
+        if (frames_.size() >= static_cast<std::size_t>(destructor_call_limit)) {
+            fail(fn.pos, "recursion limit of " + std::to_string(destructor_call_limit) +
+                             " nested calls exceeded in `" + fn.name + "`");
+        }
+        if (fn.parameters < 1 || fn.slots.empty()) {
+            throw std::logic_error("mir::run: destructor `" + fn.name + "` lacks a self parameter");
+        }
+        const std::size_t base = frames_.size();
+        const Counter active(in_destructor_);
+        push_frame(function_index, none);
+        frames_.back().slots[0] = ObjectHandle(self); // Borrowed: never in owners.
+        run_frames(base);
+    }
+
+    // Drops every live owning slot of the frames above `base`, newest frame
+    // first, each in reverse allocation order with the protected result last.
+    void unwind_frames(std::size_t base) {
+        const Counter unwinding(unwinding_);
+        while (frames_.size() > base) {
+            Frame& frame = frames_.back();
+            const Function& fn = *frame.function;
+            try {
+                for (auto it = fn.owners.rbegin(); it != fn.owners.rend(); ++it) {
+                    if (*it != fn.protected_result) drop_value(take(frame, *it));
+                }
+                if (fn.protected_result != none) drop_value(take(frame, fn.protected_result));
+            } catch (const Diagnostic& secondary) {
+                halt(secondary);
+            }
+            frames_.pop_back();
+        }
+    }
+
+    void run_frames(std::size_t base) {
+        while (frames_.size() > base) {
+            try {
+                step();
+            } catch (const Diagnostic& d) {
+                if (unwinding_ > 0) {
+                    halt(d);
+                }
+                unwind_frames(base);
+                throw;
+            }
+        }
+    }
+
+    // -- Scalars -------------------------------------------------------------
 
     std::int32_t checked_i32(char op, std::int32_t left, std::int32_t right, Position pos) {
         try {
@@ -226,6 +395,8 @@ private:
         out_ << '\n';
     }
 
+    // -- Aggregates ------------------------------------------------------------
+
     const ArrayShape& array_shape(const Frame& frame, Index slot) const {
         const Type type = frame.function->slots.at(slot);
         if (type.kind != Type::Array) {
@@ -234,12 +405,32 @@ private:
         return module_.arrays.at(type.shape);
     }
 
+    void make_object(Frame& frame, const Instruction& inst, std::size_t count) {
+        auto object = std::make_shared<Object>();
+        object->type = frame.function->slots.at(inst.dst);
+        object->created = inst.pos;
+        object->children.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            object->children.push_back(transfer(frame, inst.args[i]));
+        }
+        store(frame, inst.dst, std::move(object));
+    }
+
     void make_array(Frame& frame, const Instruction& inst) {
         const ArrayShape& shape = array_shape(frame, inst.dst);
         const bool repeat = inst.op == Op::RepeatArray;
         const auto operands = repeat ? std::size_t{1} : static_cast<std::size_t>(shape.length);
         if (inst.args.size() != operands) {
             throw std::logic_error("mir::run: array initializer count does not match its shape");
+        }
+        const Type type = frame.function->slots.at(inst.dst);
+        if (module_.owns(type)) {
+            if (repeat && shape.length > 1) {
+                throw std::logic_error("mir::run: repeat of a move-only value");
+            }
+            // A zero-length repeat leaves its initializer for statement cleanup.
+            make_object(frame, inst, shape.length == 0 ? 0 : operands);
+            return;
         }
         auto array = std::make_shared<ArrayValue>();
         if (shape.length > 0) {
@@ -252,15 +443,59 @@ private:
     }
 
     void index_array(Frame& frame, const Instruction& inst) {
-        const auto& array = as<ArrayHandle>(arg(frame, inst, 0));
+        const Value& receiver = arg(frame, inst, 0);
         const std::int32_t index = as<std::int32_t>(arg(frame, inst, 1));
         const auto& shape = array_shape(frame, inst.args[0]);
         if (index < 0 || index >= shape.length) {
             hit("panic.index", inst.pos);
             fail(inst.pos, "array index out of bounds");
         }
+        if (const auto* object = std::get_if<ObjectHandle>(&receiver)) {
+            // Borrow the owned element; never move it out.
+            Value element = (*object)->children.at(static_cast<std::size_t>(index));
+            store(frame, inst.dst, std::move(element));
+            return;
+        }
+        const auto& array = as<ArrayHandle>(receiver);
         const auto physical = array->elements.size() == 1 ? 0 : static_cast<std::size_t>(index);
-        store(frame, inst.dst, array->elements.at(physical));
+        Value element = array->elements.at(physical);
+        store(frame, inst.dst, std::move(element));
+    }
+
+    void make_struct(Frame& frame, const Instruction& inst) {
+        const Type type = frame.function->slots.at(inst.dst);
+        if (type.kind != Type::Struct) {
+            throw std::logic_error("mir::run: expected a struct slot");
+        }
+        const StructShape& shape = module_.structures.at(type.shape);
+        if (inst.args.size() != shape.fields.size()) {
+            throw std::logic_error("mir::run: struct initializer count does not match its shape");
+        }
+        make_object(frame, inst, shape.fields.size());
+    }
+
+    Object& struct_operand(const Frame& frame, const Instruction& inst) {
+        const auto& object = as<ObjectHandle>(arg(frame, inst, 0));
+        if (!object || object->type.kind != Type::Struct) {
+            throw std::logic_error("mir::run: field access on a non-struct value");
+        }
+        if (inst.target >= object->children.size()) {
+            throw std::logic_error("mir::run: field index out of range");
+        }
+        return *object;
+    }
+
+    void field(Frame& frame, const Instruction& inst) {
+        Object& object = struct_operand(frame, inst);
+        // Move-only fields are borrowed (shared handle); copy fields are copied.
+        Value value = object.children[inst.target];
+        store(frame, inst.dst, std::move(value));
+    }
+
+    void take_field(Frame& frame, const Instruction& inst) {
+        Object& object = struct_operand(frame, inst);
+        Value value = std::exchange(object.children[inst.target], Value{});
+        store(frame, inst.dst, std::move(value));
     }
 
     void guard(const Instruction& inst, const Frame& frame) {
@@ -283,11 +518,10 @@ private:
         throw std::logic_error("mir::run: unknown guard kind " + inst.text);
     }
 
-    // Returns true when execution of the whole program has finished.
-    bool step(Value& final_result);
+    void step();
 };
 
-bool Machine::step(Value& final_result) {
+void Machine::step() {
     Frame& frame = frames_.back();
     const auto& code = frame.function->code;
     if (frame.pc >= code.size()) {
@@ -313,11 +547,9 @@ bool Machine::step(Value& final_result) {
         store(frame, inst.dst, inst.text);
         break;
     case Op::Copy:
-        store(frame, inst.dst, arg(frame, inst, 0));
-        break;
     case Op::Bind:
-        hit("mir.bind", inst.pos);
-        store(frame, inst.dst, arg(frame, inst, 0));
+        if (inst.op == Op::Bind) hit("mir.bind", inst.pos);
+        store(frame, inst.dst, transfer(frame, inst.args.at(0)));
         break;
     case Op::Unary:
         store(frame, inst.dst, unary(inst, arg(frame, inst, 0)));
@@ -346,14 +578,28 @@ bool Machine::step(Value& final_result) {
     case Op::IndexArray:
         index_array(frame, inst);
         break;
+    case Op::MakeStruct:
+        make_struct(frame, inst);
+        break;
+    case Op::Field:
+        field(frame, inst);
+        break;
+    case Op::TakeField:
+        take_field(frame, inst);
+        break;
+    case Op::Drop:
+        // Clear each slot immediately before dropping its value.
+        cleanup(inst.args.size(), [&](std::size_t i) { drop_value(take(frame, inst.args[i])); });
+        break;
     case Op::Call: {
         hit("mir.call", inst.pos);
         if (inst.target >= module_.functions.size()) {
             throw std::logic_error("mir::run: call target out of range");
         }
         const Function& callee = module_.functions[inst.target];
-        if (frames_.size() >= static_cast<std::size_t>(call_limit)) {
-            fail(inst.pos, "recursion limit of " + std::to_string(call_limit) +
+        const int limit = in_destructor_ > 0 ? destructor_call_limit : call_limit;
+        if (frames_.size() >= static_cast<std::size_t>(limit)) {
+            fail(inst.pos, "recursion limit of " + std::to_string(limit) +
                                " nested calls exceeded in `" + callee.name + "`");
         }
         if (inst.args.size() != callee.parameters || callee.parameters > callee.slots.size()) {
@@ -362,16 +608,15 @@ bool Machine::step(Value& final_result) {
         std::vector<Value> arguments;
         arguments.reserve(inst.args.size());
         for (std::size_t i = 0; i < inst.args.size(); ++i) {
-            arguments.push_back(arg(frame, inst, i));
+            arguments.push_back(transfer(frame, inst.args[i]));
         }
         frame.pc = next;
-        const Index result_slot = inst.dst;
-        push_frame(inst.target, result_slot); // Invalidates `frame`.
+        push_frame(inst.target, inst.dst);
         Frame& callee_frame = frames_.back();
         for (std::size_t i = 0; i < arguments.size(); ++i) {
             callee_frame.slots[i] = std::move(arguments[i]);
         }
-        return false;
+        return;
     }
     case Op::Print:
         print(inst, arg(frame, inst, 0));
@@ -398,19 +643,19 @@ bool Machine::step(Value& final_result) {
         break;
     case Op::Return: {
         hit("mir.return", inst.pos);
-        Value value = inst.args.empty() ? Value{} : arg(frame, inst, 0);
+        // The owned result is transferred out of its slot, never dropped here.
+        Value value = inst.args.empty() ? Value{} : transfer(frame, inst.args[0]);
         const Index result_slot = frame.result_slot;
         frames_.pop_back(); // Invalidates `frame`.
         if (frames_.empty()) {
-            final_result = std::move(value);
-            return true;
+            final_result_ = std::move(value);
+            return;
         }
         store(frames_.back(), result_slot, std::move(value));
-        return false;
+        return;
     }
     }
     frame.pc = next;
-    return false;
 }
 
 Value Machine::run() {
@@ -418,10 +663,13 @@ Value Machine::run() {
         throw std::logic_error("mir::run: module has no entry function");
     }
     push_frame(module_.entry, none);
-    Value result;
-    while (!step(result)) {
+    try {
+        run_frames(0);
+    } catch (const Halt& halted) {
+        out_.flush();
+        throw halted.diagnostic;
     }
-    return result;
+    return std::move(final_result_);
 }
 
 } // namespace

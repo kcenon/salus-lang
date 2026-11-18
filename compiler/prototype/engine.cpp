@@ -2072,9 +2072,6 @@ private:
     // The owned part of the value is held in returns_ while the exception travels.
     struct FunctionReturn { Value value; };
 
-    // Reaching the ordinary call limit must still leave room to run cleanup.
-    static constexpr int cleanup_reserve = 32;
-
     const ExprInfo& info(const Expr& e) const { return analysis_.exprs.at(&e); }
 
     static double finite(double value, Position pos, const std::string& what) {
@@ -2231,7 +2228,7 @@ private:
 
     // The callee takes ownership of every owned argument.
     coop::Routine<Value> call(const Function& fn, std::vector<Value> args, Position pos) {
-        const Depth depth(depth_, fn, pos, cleanup_calls_ ? call_limit + cleanup_reserve : call_limit);
+        const Depth depth(depth_, fn, pos, cleanup_calls_ ? call_limit + cleanup_call_reserve : call_limit);
         const std::size_t frame = owned_.size();
         Env env;
         for (std::size_t i = 0; i < fn.params.size(); ++i) {
@@ -2244,7 +2241,7 @@ private:
     // Runs a destructor on a borrowed self.
     void destroy(const Function& destructor, const std::shared_ptr<Object>& self) {
         const ScopedCount cleanup_call(cleanup_calls_);
-        const Depth depth(depth_, destructor, destructor.pos, call_limit + cleanup_reserve);
+        const Depth depth(depth_, destructor, destructor.pos, call_limit + cleanup_call_reserve);
         const std::size_t frame = owned_.size();
         Env env;
         Value borrowed;

@@ -34,5 +34,5 @@ jobs:
           make -C compiler/prototype BUILD_DIR=build-sanitize
           CXXFLAGS='-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all' test
 
-      - name: Check both engines and native array lifetimes with sanitizers
+      - name: Check both engines and native aggregate lifetimes with sanitizers
         run: python3 -IB tests/g2/test_engines.py compiler/prototype/build-sanitize/salus --sanitize-native

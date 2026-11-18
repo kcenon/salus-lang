@@ -1,20 +1,9 @@
+#include "native_cell.hpp"
+
 #include <cstddef>
-#include <cstdint>
-#include <cstring>
 #include <vector>
 
-namespace {
-
-// LLVM stores the checked element type directly at the cell address. The
-// union sizes and aligns a cell for every type carried by the target ABI.
-struct Text { const char* bytes; std::int64_t size; };
-union Cell {
-    void* child = nullptr;
-    Text text;
-    double number;
-    std::int32_t integer;
-    bool boolean;
-};
+namespace salus::native {
 
 struct Array {
     std::size_t references = 1;
@@ -23,7 +12,9 @@ struct Array {
     Array(std::int32_t count, bool nested) : contains_arrays(nested), cells(count) {}
 };
 
-} // namespace
+} // namespace salus::native
+
+using salus::native::Array;
 
 extern "C" {
 
@@ -38,11 +29,7 @@ void salus_array_retain(Array* array) {
 void salus_array_release(Array* array) {
     if (!array || --array->references != 0) return;
     if (array->contains_arrays) {
-        for (const Cell& cell : array->cells) {
-            Array* child;
-            std::memcpy(&child, &cell, sizeof(child));
-            salus_array_release(child);
-        }
+        for (const auto& cell : array->cells) salus_array_release(static_cast<Array*>(cell.handle()));
     }
     delete array;
 }

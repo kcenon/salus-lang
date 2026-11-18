@@ -1,6 +1,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <new>
+#include <string_view>
 
 // Exercise the emitted function repeatedly in one process. Returning to the
 // starting count detects a lost reference even on platforms without LeakSanitizer.
@@ -24,11 +25,12 @@ void operator delete(void* p, std::size_t) noexcept { ::operator delete(p); }
 
 extern "C" int salus_program();
 
-int main() {
+int main(int argc, char** argv) {
+    const int expected = argc == 2 && std::string_view(argv[1]) == "--expect-panic" ? 1 : 0;
     for (int i = 0; i < 20; ++i) {
         const auto before = outstanding;
         const auto start = allocations;
-        if (salus_program() != 0 || outstanding != before || allocations == start) return 1;
+        if (salus_program() != expected || outstanding != before || allocations == start) return 1;
     }
     return 0;
 }

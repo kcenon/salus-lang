@@ -16,7 +16,7 @@ DEP_FLAGS   = -MMD -MP
 
 SOURCES := parse.cpp units.cpp i32.cpp scalar_io.cpp ownership.cpp scheduler.cpp engine.cpp mir_lower.cpp mir_vm.cpp mir_llvm.cpp native_build.cpp main.cpp
 OBJECTS := $(addprefix $(BUILD_DIR)/,$(SOURCES:.cpp=.o))
-RT_OBJS := $(addprefix $(BUILD_DIR)/rt-,native_runtime.o native_arrays.o native_observe.o scalar_io.o)
+RT_OBJS := $(addprefix $(BUILD_DIR)/rt-,native_runtime.o native_arrays.o native_owned.o native_observe.o scalar_io.o)
 DEPS    := $(OBJECTS:.o=.d) $(RT_OBJS:.o=.d)
 BINARY  := $(BUILD_DIR)/salus
 RUNTIME := $(BUILD_DIR)/libsalus_rt.a

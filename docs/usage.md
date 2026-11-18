@@ -23,7 +23,7 @@ python3 tools/verify.py
 | 정적 거부와 런타임 오류 | `2147483648`을 `i32`에 대입하면 `check`와 `run`이 모두 `E_TYPE`을 낸다. 0 나눗셈과 덧셈 오버플로는 `check`를 통과한 뒤 `run`에서 멈춘다. 출력과 진단을 한 스트림으로도 받아 패닉 직전의 순서를 확인한다. |
 | 단위·좌표계·환자 식별자 | 원본의 오류 위치와 `E_UNIT`, `E_SPACE`, `E_PHI`를 확인한다. 임시 복사본에 문서의 수정을 적용하면 각각 `250 mg/s`, `0 mm`, `accepted`가 출력된다. |
 
-전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러와 `clang++`, `PATH`에 있는 Cargo·rustc가 필요하다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있다. `--full`은 기본 검수에 이어 CLI·문서·M1·M2·G2 시험, 새니타이저를 적용한 Salus 컴파일러의 CLI·두 엔진 시험, Rust 비교판, 자동 파일럿 리허설, 검증 스크립트 자체 시험을 실행한다. 중첩 배열의 수명 시험에서는 생성한 네이티브 프로그램과 배열 런타임도 새니타이저로 빌드한다.
+전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러와 `clang++`, `PATH`에 있는 Cargo·rustc가 필요하다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있다. `--full`은 기본 검수에 이어 CLI·문서·M1·M2·G2 시험, 새니타이저를 적용한 Salus 컴파일러의 CLI·두 엔진 시험, Rust 비교판, 자동 파일럿 리허설, 검증 스크립트 자체 시험을 실행한다. 배열과 가드의 수명 시험에서는 생성한 네이티브 프로그램과 런타임도 새니타이저로 빌드해 정상 반환과 패닉 뒤의 할당 수를 검사한다.
 
 ```sh
 python3 tools/verify.py --full
@@ -68,7 +68,7 @@ workdir=$(mktemp -d)
 "$workdir/contracts"
 ```
 
-`run --engine mir`와 `build`는 동기 함수의 호출·분기·계약, `i32`, `f64`, 단위가 있는 수량, `bool`, 문자열, 보호 값과 고정 길이 배열을 지원한다. 배열을 중첩하거나 인수·반환값으로 전달할 수 있다. 구조체, 좌표 변환, 태스크, 문자열 보간 예제는 기본 `salus run`으로 실행한다. 공통 검사를 통과한 소스가 MIR 구현 범위를 벗어나면 해당 위치에 `E_MIR`가 표시된다. [진단 목록](../spec/diagnostics.md)
+`run --engine mir`와 `build`는 동기 함수의 호출·분기·계약, `i32`, `f64`, 단위가 있는 수량, `bool`, 문자열, 보호 값, 고정 길이 배열과 구조체를 지원한다. 구조체를 인수나 반환값으로 이동할 수 있으며, 소멸자는 스코프를 벗어날 때 실행된다. 좌표 변환, 태스크, 문자열 보간 예제는 기본 `salus run`으로 실행한다. 공통 검사를 통과한 소스가 MIR 구현 범위를 벗어나면 해당 위치에 `E_MIR`가 표시된다. [진단 목록](../spec/diagnostics.md)
 
 실행이 통과한 지점과 원래 소스의 행·열을 보려면 `--trace-mir`를 사용한다. `--trace-result`는 성공한 `main`의 반환값을 표준 오류에 기록한다. 네이티브는 빌드할 때 두 옵션을 선택한다. `emit-llvm`으로 같은 MIR에서 생성한 LLVM IR을 볼 수도 있다.
 
@@ -214,7 +214,11 @@ src=review/g2-coverage/sources/out-of-bounds.sal
 `struct Guard` 안에 `~Guard() { trace::audit(self.label); }`를 선언하면 가드가 해제될 때마다 해당 레이블을 볼 수 있다. `let owner = hand_off(first);`는 가드의 소유권을 함수로 넘긴 뒤 반환값을 `owner`에 둔다. 예제의 `io::println(owner.label)`을 `io::println(first.label)`로 바꾸면 `check`와 VS Code 린트가 이미 이동한 이름에 `E_MOVE`를 표시한다. [실행 가능한 예제](../examples/guards.sal)
 
 ```sh
-compiler/prototype/build/salus run examples/guards.sal 2>&1
+salus=compiler/prototype/build/salus
+workdir=$(mktemp -d)
+"$salus" run --engine mir examples/guards.sal 2>&1
+"$salus" build -o "$workdir/guards" examples/guards.sal
+"$workdir/guards" 2>&1
 ```
 
 ```text
@@ -226,11 +230,14 @@ done
 
 안쪽 블록에서는 `second` 뒤에 `owner`가 만들어진다. 블록을 벗어나면 `owner`가 넘겨받은 첫 가드가 먼저 해제되고 `second`가 이어진다. 이미 소유권을 넘긴 바깥의 `first`는 다시 해제되지 않는다. `trace::audit`는 시제품의 실행 순서를 관찰하는 내장 함수다. 일반 문자열을 받아 표준 오류에 `audit:`를 붙여 한 줄로 쓰며, 보호된 환자 식별자를 넘기면 정적 검사에서 `E_PHI`가 발생한다. 위 명령의 `2>&1`은 표준 출력과 감사를 발생 순서대로 보여 준다.
 
-단언 실패 경로는 아래 명령으로 확인한다. `check`는 출력 없이 성공한다. `run`은 `body`, `audit:drop-inner`, `audit:drop-outer`를 차례로 쓴 뒤 `assert(false)`의 13행 9열에서 `E_RUNTIME`을 보고하고 종료 코드 1을 반환한다. [패닉 예제](../review/g2-coverage/sources/unwind-assert.sal)
+단언 실패 경로는 아래 명령으로 확인한다. `check`는 출력 없이 성공한다. 두 엔진 모두 `body`를 출력하고 `hit panic.assert 13:9`를 기록한 뒤 안쪽, 바깥쪽 가드 순서로 소멸자를 실행한다. `mir.drop.unwind` 옆의 11행 21열과 9행 17열은 각 가드를 만든 위치다. 마지막 줄에 최초 단언 위치의 `E_RUNTIME`이 나오고 종료 코드는 1이다. 같은 방식으로 `drop-normal.sal`을 실행하면 해제 지점이 `mir.drop.normal`로 표시된다. [패닉 예제](../review/g2-coverage/sources/unwind-assert.sal) · [정상 종료 예제](../review/g2-coverage/sources/drop-normal.sal)
 
 ```sh
-compiler/prototype/build/salus check review/g2-coverage/sources/unwind-assert.sal
-compiler/prototype/build/salus run review/g2-coverage/sources/unwind-assert.sal 2>&1
+src=review/g2-coverage/sources/unwind-assert.sal
+"$salus" check "$src"
+"$salus" run --engine mir --trace-mir "$src" 2>&1
+"$salus" build --trace-mir -o "$workdir/unwind" "$src"
+"$workdir/unwind" 2>&1
 ```
 
 구조체 리터럴은 이름 있는 필드를 소스에 쓴 순서대로 초기화한다. 중간에 실패하면 그때까지 만든 값을 역순으로 해제한다. 완성된 구조체는 자신의 소멸자를 실행한 뒤 소유한 필드를 선언의 역순으로 해제한다. 소멸자가 있는 구조체의 필드와 배열 원소에 들어 있는 가드는 제자리에서 읽거나 소유한 구조체·배열 전체를 이동할 수 있다.

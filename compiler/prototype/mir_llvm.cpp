@@ -3,15 +3,24 @@
 // Every MIR slot becomes an entry-block alloca; every MIR instruction that is
 // a jump target (or follows a terminator) starts a basic block named `pcN`.
 // Runtime checks branch to small failure blocks that report through the C ABI
-// runtime (salus_fail is noreturn). Observation hooks (hits and results) are
-// emitted, and declared, only when requested.
+// runtime. Observation hooks (hits and results) are emitted, and declared,
+// only when requested.
 //
-// Arrays are opaque reference-counted runtime handles (`ptr`). Every
-// array-typed frame slot owns one counted reference (or null). Constructors
+// Copy arrays are opaque reference-counted runtime handles (`ptr`). Every
+// copy-array frame slot owns one counted reference (or null). Constructors
 // and array-returning calls hand an owned reference to their destination;
 // values read from slots or cells are borrowed and retained before being
-// stored. Functions with array slots return through a shared `exit` block that
-// releases every frame reference after the (retained) return value is saved.
+// stored. Functions with copy-array slots return through a shared `exit`
+// block that releases every frame reference after the (retained) return value
+// is saved.
+//
+// Modules declaring structures additionally use move-only owned objects
+// (structs and arrays reaching a struct) through the salus_owned_* ABI, and
+// Salus panics become C++ exceptions (salus_raise). Every potentially
+// throwing call in a function holding resources is an `invoke` whose unwind
+// edge reaches one shared cleanup landing pad that drops live owners in
+// reverse allocation order (protected result last), releases copy arrays and
+// resumes. Scalar-only modules keep the original salus_fail fast path.
 
 #include "mir.hpp"
 
@@ -34,6 +43,9 @@ namespace {
 
 constexpr std::string_view kTextType = "{ ptr, i64 }";
 constexpr std::string_view kHexDigits = "0123456789ABCDEF";
+constexpr std::string_view kDropHit = "@salus.drop_hit";
+constexpr std::string_view kEntryThunk = "@salus.entry";
+constexpr std::string_view kPersonality = "@__gxx_personality_v0";
 
 [[noreturn]] void invalid(const std::string& what) {
     throw std::logic_error("emit_llvm: " + what);
@@ -49,6 +61,7 @@ std::string llvm_type(Type type) {
     case Type::Phi:
     case Type::PatientId: return std::string(kTextType);
     case Type::Array: return "ptr";
+    case Type::Struct: return "ptr";
     }
     invalid("unknown type");
 }
@@ -89,6 +102,10 @@ std::string function_symbol(Index index) {
     return "@salus.fn." + std::to_string(index);
 }
 
+std::string destructor_symbol(Index function) {
+    return "@salus.dtor." + std::to_string(function);
+}
+
 std::string slot_name(Index slot) {
     return "%s" + std::to_string(slot);
 }
@@ -99,6 +116,10 @@ std::string pc_label(Index pc) {
 
 bool is_arithmetic(std::string_view op) {
     return op == "+" || op == "-" || op == "*" || op == "/";
+}
+
+std::string position_args(Position pos) {
+    return "i32 " + std::to_string(pos.line) + ", i32 " + std::to_string(pos.column);
 }
 
 // Private immutable byte arrays, deduplicated and numbered in first-use order.
@@ -157,6 +178,14 @@ struct RuntimeUse {
     bool array_at = false;
     bool array_retain = false;
     bool array_release = false;
+    bool owned_new = false;
+    bool owned_cell = false;
+    bool owned_tag = false;
+    bool owned_drop = false;
+    bool raise = false;
+    bool check_call = false;
+    bool try_main = false;
+    bool personality = false;
 
     void emit(std::ostream& out) const {
         const std::pair<bool, std::string_view> declarations[] = {
@@ -176,6 +205,14 @@ struct RuntimeUse {
             {array_at, "declare ptr @salus_array_at(ptr, i32)"},
             {array_retain, "declare void @salus_array_retain(ptr)"},
             {array_release, "declare void @salus_array_release(ptr)"},
+            {owned_new, "declare ptr @salus_owned_new(i32, ptr, ptr, i32, i32)"},
+            {owned_cell, "declare ptr @salus_owned_cell(ptr, i32)"},
+            {owned_tag, "declare void @salus_owned_tag(ptr, i32, i32)"},
+            {owned_drop, "declare void @salus_owned_drop(ptr, i32)"},
+            {raise, "declare void @salus_raise(ptr, i32, i32, ptr) noreturn"},
+            {check_call, "declare void @salus_check_call(i32, ptr, ptr, i32, i32)"},
+            {try_main, "declare i32 @salus_try_main(ptr)"},
+            {personality, "declare i32 @__gxx_personality_v0(...)"},
         };
         bool any = false;
         for (const auto& [used, text] : declarations) {
@@ -194,6 +231,7 @@ struct Context {
     const Module& module;
     std::string_view source;
     bool hits;
+    bool owning; // The module declares structures: exception-based panics and owned objects.
     ConstantPool& pool;
     RuntimeUse& runtime;
 };
@@ -215,6 +253,16 @@ const ArrayShape& shape_of(const Module& module, Type type) {
     return shape;
 }
 
+const StructShape& structure_of(const Module& module, Type type) {
+    if (type.kind != Type::Struct) {
+        invalid("expected a struct type");
+    }
+    if (type.shape >= module.structures.size()) {
+        invalid("struct shape index out of range");
+    }
+    return module.structures[type.shape];
+}
+
 class FunctionEmitter {
 public:
     FunctionEmitter(const Context& context, Index index, std::ostream& out)
@@ -227,6 +275,17 @@ public:
         if (is_array(fn_.result)) {
             shape_of(ctx_.module, fn_.result);
         }
+        if (fn_.result.kind == Type::Struct) {
+            structure_of(ctx_.module, fn_.result);
+        }
+        for (Type type : fn_.slots) {
+            if (is_copy_array(type)) has_array_slots_ = true;
+        }
+        cleanup_ = ctx_.owning && (has_array_slots_ || !fn_.owners.empty());
+        if (cleanup_) {
+            ctx_.runtime.personality = true;
+        }
+
         out_ << "define internal " << llvm_type(fn_.result) << ' ' << function_symbol(index_)
              << "(i32 %depth";
         for (Index p = 0; p < fn_.parameters; ++p) {
@@ -235,12 +294,12 @@ public:
             }
             out_ << ", " << llvm_type(fn_.slots[p]) << " %p" << p;
         }
-        out_ << ") {\nentry:\n";
+        out_ << ')';
+        if (cleanup_) {
+            out_ << " personality ptr " << kPersonality;
+        }
+        out_ << " {\nentry:\n";
         for (Index s = 0; s < fn_.slots.size(); ++s) {
-            if (is_array(fn_.slots[s])) {
-                shape_of(ctx_.module, fn_.slots[s]);
-                has_array_slots_ = true;
-            }
             if (fn_.slots[s] != Type::Unit) {
                 line(slot_name(s) + " = alloca " + llvm_type(fn_.slots[s]));
             }
@@ -249,13 +308,13 @@ public:
             line("%retval = alloca " + llvm_type(fn_.result));
         }
         for (Index s = fn_.parameters; s < fn_.slots.size(); ++s) {
-            if (is_array(fn_.slots[s])) {
+            if (is_copy_array(fn_.slots[s]) || owns_type(fn_.slots[s])) {
                 line("store ptr null, ptr " + slot_name(s));
             }
         }
         for (Index p = 0; p < fn_.parameters; ++p) {
             const std::string param = "%p" + std::to_string(p);
-            if (is_array(fn_.slots[p])) {
+            if (is_copy_array(fn_.slots[p])) {
                 retain(param);
             }
             line("store " + llvm_type(fn_.slots[p]) + ' ' + param + ", ptr " + slot_name(p));
@@ -279,6 +338,9 @@ public:
         if (exit_used_) {
             emit_exit();
         }
+        if (lpad_used_) {
+            emit_landing_pad();
+        }
         out_ << "}\n\n";
     }
 
@@ -292,6 +354,8 @@ private:
     bool open_ = false;
     bool has_array_slots_ = false;
     bool exit_used_ = false;
+    bool cleanup_ = false;   // Throwing calls are invokes unwinding to %lpad.
+    bool lpad_used_ = false;
     std::vector<bool> leader_;
 
     void line(const std::string& text) { out_ << "  " << text << '\n'; }
@@ -304,6 +368,10 @@ private:
         out_ << label << ":\n";
         open_ = true;
     }
+
+    bool owns_type(Type type) const { return ctx_.module.owns(type); }
+
+    bool is_copy_array(Type type) const { return is_array(type) && !owns_type(type); }
 
     void find_leaders() {
         leader_.assign(fn_.code.size(), false);
@@ -360,6 +428,10 @@ private:
         line("store " + llvm_type(type) + ' ' + value + ", ptr " + slot_name(dst));
     }
 
+    void clear(Index slot) {
+        line("store ptr null, ptr " + slot_name(slot));
+    }
+
     void retain(const std::string& handle) {
         ctx_.runtime.array_retain = true;
         line("call void @salus_array_retain(ptr " + handle + ")");
@@ -370,11 +442,41 @@ private:
         line("call void @salus_array_release(ptr " + handle + ")");
     }
 
-    // Stores a value of any type. Array values replace the slot's counted
-    // reference: borrowed values are retained first, owned ones transferred,
-    // and the previous reference is released afterwards.
+    // Emits a call that may raise a Salus panic. In a function holding
+    // resources it becomes an invoke unwinding to the frame cleanup pad and
+    // the emission continues in the fresh normal-return block. Returns the
+    // result value name (empty for void).
+    std::string throwing_call(const std::string& result_type, std::string_view callee,
+                              const std::string& arguments) {
+        std::string result;
+        std::string prefix;
+        if (result_type != "void") {
+            result = temp();
+            prefix = result + " = ";
+        }
+        const std::string target = result_type + ' ' + std::string(callee) + '(' + arguments + ')';
+        if (!cleanup_) {
+            line(prefix + "call " + target);
+            return result;
+        }
+        lpad_used_ = true;
+        const std::string next = fresh_label();
+        line(prefix + "invoke " + target + " to label %" + next + " unwind label %lpad");
+        start_block(next);
+        return result;
+    }
+
+    // Destroys an owned object (null is silent) on the normal path.
+    void drop_owned(const std::string& handle) {
+        ctx_.runtime.owned_drop = true;
+        throwing_call("void", "@salus_owned_drop", "ptr " + handle + ", i32 %depth");
+    }
+
+    // Stores a value of any type. Copy-array values replace the slot's
+    // counted reference: borrowed values are retained first, owned ones
+    // transferred, and the previous reference is released afterwards.
     void assign(Index dst, Type type, const std::string& value, bool owned) {
-        if (!is_array(type)) {
+        if (!is_copy_array(type)) {
             store(dst, type, value);
             return;
         }
@@ -396,16 +498,22 @@ private:
         release(old);
     }
 
+    // Places a freshly produced owned object into its destination, or drops
+    // it when the result is discarded.
+    void place_owned(Index dst, Type type, const std::string& handle) {
+        if (dst == none) {
+            drop_owned(handle);
+            return;
+        }
+        store(dst, type, handle);
+    }
+
     std::pair<std::string, std::string> text_parts(const std::string& text) {
         const std::string data = temp();
         const std::string size = temp();
         line(data + " = extractvalue " + std::string(kTextType) + ' ' + text + ", 0");
         line(size + " = extractvalue " + std::string(kTextType) + ' ' + text + ", 1");
         return {data, size};
-    }
-
-    static std::string position_args(Position pos) {
-        return "i32 " + std::to_string(pos.line) + ", i32 " + std::to_string(pos.column);
     }
 
     void hit(std::string_view point, Position pos) {
@@ -417,10 +525,16 @@ private:
     }
 
     void fail(Position pos, std::string_view message) {
-        ctx_.runtime.fail = true;
         const std::string source = ctx_.pool.c_string(ctx_.source);
         const std::string text = ctx_.pool.c_string(message);
-        line("call void @salus_fail(ptr " + source + ", " + position_args(pos) + ", ptr " + text + ")");
+        const std::string arguments = "ptr " + source + ", " + position_args(pos) + ", ptr " + text;
+        if (ctx_.owning) {
+            ctx_.runtime.raise = true;
+            throwing_call("void", "@salus_raise", arguments);
+        } else {
+            ctx_.runtime.fail = true;
+            line("call void @salus_fail(" + arguments + ")");
+        }
         line("unreachable");
         open_ = false;
     }
@@ -471,15 +585,9 @@ private:
             return;
         }
         case Op::Copy:
-        case Op::Bind: {
-            const Index src = arg(ins, 0);
-            const std::string value = load(src);
-            if (ins.op == Op::Bind) {
-                hit("mir.bind", ins.pos);
-            }
-            assign(ins.dst, slot_type(src), value, false);
+        case Op::Bind:
+            copy(ins);
             return;
-        }
         case Op::Unary:
             unary(ins);
             return;
@@ -515,6 +623,16 @@ private:
         case Op::IndexArray:
             index_array(ins);
             return;
+        case Op::MakeStruct:
+            make_struct(ins);
+            return;
+        case Op::Field:
+        case Op::TakeField:
+            field(ins);
+            return;
+        case Op::Drop:
+            drop(ins);
+            return;
         case Op::Call:
             call(ins);
             return;
@@ -546,6 +664,26 @@ private:
             return;
         }
         invalid("unknown instruction");
+    }
+
+    // Copy and Bind: copies for copyable values, moves (clearing the source)
+    // for move-only ones.
+    void copy(const Instruction& ins) {
+        const Index src = arg(ins, 0);
+        const Type type = slot_type(src);
+        const std::string value = load(src);
+        if (ins.op == Op::Bind) {
+            hit("mir.bind", ins.pos);
+        }
+        if (!owns_type(type)) {
+            assign(ins.dst, type, value, false);
+            return;
+        }
+        if (ins.dst == src) {
+            return;
+        }
+        clear(src);
+        place_owned(ins.dst, type, value);
     }
 
     void unary(const Instruction& ins) {
@@ -704,6 +842,7 @@ private:
         case Type::Phi:
         case Type::PatientId:
         case Type::Array:
+        case Type::Struct:
             invalid("comparison of protected or aggregate values");
         case Type::Unit:
             invalid("comparison of unit values");
@@ -718,7 +857,46 @@ private:
         return cell;
     }
 
+    std::string owned_cell(const std::string& object, const std::string& index) {
+        ctx_.runtime.owned_cell = true;
+        const std::string cell = temp();
+        line(cell + " = call ptr @salus_owned_cell(ptr " + object + ", i32 " + index + ")");
+        return cell;
+    }
+
+    std::string owned_new(std::int32_t count, const std::string& destructor, const std::string& drop_hit,
+                          Position pos) {
+        ctx_.runtime.owned_new = true;
+        const std::string object = temp();
+        line(object + " = call ptr @salus_owned_new(i32 " + std::to_string(count) + ", ptr " + destructor +
+             ", ptr " + drop_hit + ", " + position_args(pos) + ")");
+        return object;
+    }
+
+    // Stores one child of a freshly allocated aggregate. Move-only children
+    // are transferred out of their source slot; copy arrays are retained.
+    void store_child(const std::string& object, std::int32_t index, Type type, Index src) {
+        if (slot_type(src) != type) invalid("aggregate member type mismatch");
+        const std::string value = load(src);
+        const std::string cell = owned_cell(object, std::to_string(index));
+        if (is_copy_array(type)) {
+            retain(value);
+        }
+        line("store " + llvm_type(type) + ' ' + value + ", ptr " + cell);
+        if (owns_type(type)) {
+            ctx_.runtime.owned_tag = true;
+            line("call void @salus_owned_tag(ptr " + object + ", i32 " + std::to_string(index) + ", i32 1)");
+            clear(src);
+        } else if (is_copy_array(type)) {
+            ctx_.runtime.owned_tag = true;
+            line("call void @salus_owned_tag(ptr " + object + ", i32 " + std::to_string(index) + ", i32 2)");
+        }
+    }
+
     void make_array(const Instruction& ins) {
+        if (ins.dst == none) {
+            invalid("array constructor without destination slot");
+        }
         const Type type = slot_type(ins.dst);
         const ArrayShape& shape = shape_of(ctx_.module, type);
         const std::int32_t operands = ins.op == Op::RepeatArray ? 1 : shape.length;
@@ -726,6 +904,17 @@ private:
             invalid("array initializer count does not match its shape");
         }
         const std::int32_t count = shape.length == 0 ? 0 : operands;
+        if (owns_type(type)) {
+            if (ins.op == Op::RepeatArray && shape.length > 1) {
+                invalid("repeat of a move-only value");
+            }
+            const std::string object = owned_new(count, "null", "null", ins.pos);
+            for (std::int32_t i = 0; i < count; ++i) {
+                store_child(object, i, shape.element, ins.args[i]);
+            }
+            place_owned(ins.dst, type, object);
+            return;
+        }
         ctx_.runtime.array_new = true;
         const std::string handle = temp();
         line(handle + " = call ptr @salus_array_new(i32 " + std::to_string(count) +
@@ -749,7 +938,8 @@ private:
         }
         const Index array = arg(ins, 0);
         const Index index = arg(ins, 1);
-        const ArrayShape& shape = shape_of(ctx_.module, slot_type(array));
+        const Type array_type = slot_type(array);
+        const ArrayShape& shape = shape_of(ctx_.module, array_type);
         if (slot_type(index) != Type::I32) {
             invalid("array index must be i32");
         }
@@ -764,10 +954,74 @@ private:
         if (ins.dst == none) {
             return;
         }
+        if (owns_type(array_type)) {
+            // Borrowed element: a raw pointer that the frame never drops.
+            const std::string cell = owned_cell(handle, position);
+            const std::string value = temp();
+            line(value + " = load " + llvm_type(shape.element) + ", ptr " + cell);
+            store(ins.dst, shape.element, value);
+            return;
+        }
         const std::string cell = array_at(handle, position);
         const std::string value = temp();
         line(value + " = load " + llvm_type(shape.element) + ", ptr " + cell);
         assign(ins.dst, shape.element, value, false);
+    }
+
+    void make_struct(const Instruction& ins) {
+        if (ins.dst == none) {
+            invalid("struct constructor without destination slot");
+        }
+        const Type type = slot_type(ins.dst);
+        const StructShape& shape = structure_of(ctx_.module, type);
+        if (ins.args.size() != shape.fields.size()) {
+            invalid("struct initializer count does not match its shape");
+        }
+        std::string destructor = "null";
+        std::string drop_hit = "null";
+        if (shape.destructor != none) {
+            if (shape.destructor >= ctx_.module.functions.size()) {
+                invalid("destructor index out of range");
+            }
+            destructor = destructor_symbol(shape.destructor);
+            if (ctx_.hits) {
+                drop_hit = std::string(kDropHit);
+            }
+        }
+        const std::string object =
+            owned_new(static_cast<std::int32_t>(shape.fields.size()), destructor, drop_hit, ins.pos);
+        for (std::size_t i = 0; i < shape.fields.size(); ++i) {
+            store_child(object, static_cast<std::int32_t>(i), shape.fields[i], ins.args[i]);
+        }
+        place_owned(ins.dst, type, object);
+    }
+
+    // Field borrows move-only children and copies copyable ones; TakeField
+    // moves the child out and clears its cell.
+    void field(const Instruction& ins) {
+        const Index src = arg(ins, 0);
+        const auto& shape = structure_of(ctx_.module, slot_type(src));
+        const Type type = shape.fields.at(ins.target);
+        const std::string cell = owned_cell(load(src), std::to_string(ins.target));
+        const std::string value = temp();
+        line(value + " = load " + llvm_type(type) + ", ptr " + cell);
+        if (ins.op == Op::TakeField) {
+            if (!owns_type(type)) invalid("taking a field requires a move-only type");
+            line("store ptr null, ptr " + cell);
+            place_owned(ins.dst, type, value);
+        } else {
+            assign(ins.dst, type, value, false); // Borrow a move-only field or retain a shared copy array.
+        }
+    }
+
+    // Drops owning slots in operand order, clearing each before destruction.
+    void drop(const Instruction& ins) {
+        for (Index slot : ins.args) {
+            if (!owns_type(slot_type(slot))) invalid("drop requires a move-only slot");
+            const std::string value = load(slot);
+            clear(slot);
+            drop_owned(value);
+        }
     }
 
     void call(const Instruction& ins) {
@@ -787,28 +1041,37 @@ private:
             values.push_back(llvm_type(callee.slots[k]) + ' ' + load(src));
         }
         hit("mir.call", ins.pos);
-        const std::string within = temp();
-        line(within + " = icmp slt i32 %depth, " + std::to_string(call_limit));
-        check(within, ins.pos, "",
-              "recursion limit of " + std::to_string(call_limit) + " nested calls exceeded in `" + callee.name + "`");
+        if (ctx_.owning) {
+            ctx_.runtime.check_call = true;
+            throwing_call("void", "@salus_check_call",
+                          "i32 %depth, ptr " + ctx_.pool.c_string(callee.name) + ", ptr " +
+                              ctx_.pool.c_string(ctx_.source) + ", " + position_args(ins.pos));
+            // Transfer move-only arguments owned by the callee.
+            for (std::size_t k = 0; k < ins.args.size(); ++k) {
+                if (owns_type(callee.slots[k])) {
+                    clear(ins.args[k]);
+                }
+            }
+        } else {
+            const std::string within = temp();
+            line(within + " = icmp slt i32 %depth, " + std::to_string(call_limit));
+            check(within, ins.pos, "",
+                  "recursion limit of " + std::to_string(call_limit) + " nested calls exceeded in `" +
+                      callee.name + "`");
+        }
         const std::string depth = temp();
         line(depth + " = add nuw nsw i32 %depth, 1");
         std::string list = "i32 " + depth;
         for (const std::string& value : values) {
             list += ", " + value;
         }
-        const std::string invocation = "call " + llvm_type(callee.result) + ' ' + function_symbol(ins.target) +
-                                       '(' + list + ')';
-        if (callee.result == Type::Unit) {
-            if (ins.dst != none) {
-                invalid("unit call with destination slot");
-            }
-            line(invocation);
-        } else {
-            const std::string result = temp();
-            line(result + " = " + invocation);
-            assign(ins.dst, callee.result, result, true);
+        if (callee.result == Type::Unit && ins.dst != none) {
+            invalid("unit call with destination slot");
         }
+        const std::string result = throwing_call(llvm_type(callee.result), function_symbol(ins.target), list);
+        if (callee.result == Type::Unit) return;
+        if (owns_type(callee.result)) place_owned(ins.dst, callee.result, result);
+        else assign(ins.dst, callee.result, result, true);
     }
 
     void print(const Instruction& ins) {
@@ -857,6 +1120,8 @@ private:
             invalid("print of protected value");
         case Type::Array:
             invalid("print of array value");
+        case Type::Struct:
+            invalid("print of struct value");
         case Type::Unit:
             break;
         }
@@ -917,7 +1182,8 @@ private:
             const Index src = arg(ins, 0);
             if (slot_type(src) != fn_.result) invalid("return type mismatch");
             value = load(src);
-            if (is_array(fn_.result)) retain(value); // Transferred to the caller after frame cleanup.
+            if (is_copy_array(fn_.result)) retain(value); // Transferred to the caller after frame cleanup.
+            if (owns_type(fn_.result)) clear(src);       // Moved to the caller.
             if (has_array_slots_) line("store " + llvm_type(fn_.result) + ' ' + value + ", ptr %retval");
         }
         hit("mir.return", ins.pos);
@@ -932,16 +1198,20 @@ private:
         open_ = false;
     }
 
-    // Shared normal-return path: drops every frame-owned array reference.
-    void emit_exit() {
-        start_block("exit");
+    void release_copy_arrays() {
         for (Index s = 0; s < fn_.slots.size(); ++s) {
-            if (is_array(fn_.slots[s])) {
+            if (is_copy_array(fn_.slots[s])) {
                 const std::string handle = temp();
                 line(handle + " = load ptr, ptr " + slot_name(s));
                 release(handle);
             }
         }
+    }
+
+    // Shared normal-return path: drops every frame-owned array reference.
+    void emit_exit() {
+        start_block("exit");
+        release_copy_arrays();
         if (fn_.result == Type::Unit) {
             line("ret void");
         } else {
@@ -951,33 +1221,108 @@ private:
         }
         open_ = false;
     }
+
+    void unwind_drop(Index slot) {
+        const std::string value = temp();
+        line(value + " = load ptr, ptr " + slot_name(slot));
+        clear(slot);
+        ctx_.runtime.owned_drop = true;
+        line("call void @salus_owned_drop(ptr " + value + ", i32 %depth)");
+    }
+
+    // Exceptional frame cleanup: live owners in reverse allocation order,
+    // the protected result last, then every copy-array reference.
+    void emit_landing_pad() {
+        start_block("lpad");
+        line("%lp = landingpad { ptr, i32 } cleanup");
+        for (auto it = fn_.owners.rbegin(); it != fn_.owners.rend(); ++it) {
+            if (*it != fn_.protected_result) {
+                unwind_drop(*it);
+            }
+        }
+        if (fn_.protected_result != none) {
+            unwind_drop(fn_.protected_result);
+        }
+        release_copy_arrays();
+        line("resume { ptr, i32 } %lp");
+        open_ = false;
+    }
 };
+
+// Implicit destructor entry: recursion check against the declaration, then the
+// lowered destructor body one frame deeper with a borrowed self.
+void emit_destructor_callback(const Context& ctx, Index function, std::ostream& out) {
+    const Function& dtor = ctx.module.functions.at(function);
+    if (dtor.parameters != 1 || dtor.slots.empty() || dtor.slots[0].kind != Type::Struct) {
+        invalid("destructor must take exactly one struct parameter");
+    }
+    if (dtor.result != Type::Unit) {
+        invalid("destructor must return unit");
+    }
+    ctx.runtime.check_call = true;
+    const std::string name = ctx.pool.c_string(dtor.name);
+    const std::string source = ctx.pool.c_string(ctx.source);
+    out << "define internal void " << destructor_symbol(function) << "(i32 %parent, ptr %self) {\nentry:\n";
+    out << "  call void @salus_check_call(i32 %parent, ptr " << name << ", ptr " << source << ", "
+        << position_args(dtor.pos) << ")\n";
+    out << "  %depth = add nuw nsw i32 %parent, 1\n";
+    out << "  call void " << function_symbol(function) << "(i32 %depth, ptr %self)\n";
+    out << "  ret void\n}\n\n";
+}
+
+void emit_drop_hit(const Context& ctx, std::ostream& out) {
+    ctx.runtime.hit = true;
+    const std::string normal = ctx.pool.c_string("mir.drop.normal");
+    const std::string unwind = ctx.pool.c_string("mir.drop.unwind");
+    out << "define internal void " << kDropHit << "(i32 %unwinding, i32 %line, i32 %col) {\nentry:\n";
+    out << "  %unwind = icmp ne i32 %unwinding, 0\n";
+    out << "  %point = select i1 %unwind, ptr " << unwind << ", ptr " << normal << '\n';
+    out << "  call void @salus_hit(ptr %point, i32 %line, i32 %col)\n";
+    out << "  ret void\n}\n\n";
+}
+
+void emit_trace(const Function& entry, bool result, RuntimeUse& runtime, std::ostream& out) {
+    if (!result) {
+        return;
+    }
+    if (entry.result == Type::Unit) {
+        runtime.result_unit = true;
+        out << "  call void @salus_result_unit()\n";
+        return;
+    }
+    if (entry.result != Type::I32) {
+        invalid("entry result must be unit or i32 to be traced");
+    }
+    runtime.result_i32 = true;
+    out << "  call void @salus_result_i32(i32 %result)\n";
+}
 
 void emit_main(const Module& module, bool result, RuntimeUse& runtime, std::ostream& out) {
     const Function& entry = module.functions[module.entry];
-    out << "define i32 @main() {\nentry:\n";
+    const bool guarded = !module.structures.empty();
+    if (guarded) out << "define internal i32 " << kEntryThunk;
+    else out << "define i32 @main";
+    out << "() {\nentry:\n";
     const std::string invocation = "call " + llvm_type(entry.result) + ' ' + function_symbol(module.entry) + "(i32 1)";
     if (entry.result == Type::Unit) {
         out << "  " << invocation << '\n';
-        if (result) {
-            runtime.result_unit = true;
-            out << "  call void @salus_result_unit()\n";
-        }
     } else {
         out << "  %result = " << invocation << '\n';
-        if (result) {
-            if (entry.result != Type::I32) {
-                invalid("entry result must be unit or i32 to be traced");
-            }
-            runtime.result_i32 = true;
-            out << "  call void @salus_result_i32(i32 %result)\n";
-        }
-        if (is_array(entry.result)) {
+        if (module.owns(entry.result)) {
+            runtime.owned_drop = true;
+            out << "  call void @salus_owned_drop(ptr %result, i32 0)\n";
+        } else if (is_array(entry.result)) {
             runtime.array_release = true;
             out << "  call void @salus_array_release(ptr %result)\n";
         }
     }
-    out << "  ret i32 0\n}\n";
+    emit_trace(entry, result, runtime, out);
+    out << "  ret i32 0\n}\n\n";
+    if (!guarded) return;
+    runtime.try_main = true;
+    out << "define i32 @main() {\nentry:\n";
+    out << "  %status = call i32 @salus_try_main(ptr " << kEntryThunk << ")\n";
+    out << "  ret i32 %status\n}\n";
 }
 
 } // namespace
@@ -992,12 +1337,20 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
 
     ConstantPool pool;
     RuntimeUse runtime;
-    const Context context{module, source, hits, pool, runtime};
+    const bool owning = !module.structures.empty();
+    const Context context{module, source, hits, owning, pool, runtime};
 
     std::ostringstream body;
     for (Index index = 0; index < module.functions.size(); ++index) {
         FunctionEmitter(context, index, body).emit();
     }
+    bool has_destructor = false;
+    for (const StructShape& shape : module.structures) {
+        if (shape.destructor == none) continue;
+        emit_destructor_callback(context, shape.destructor, body);
+        has_destructor = true;
+    }
+    if (hits && has_destructor) emit_drop_hit(context, body);
     emit_main(module, result, runtime, body);
 
     ir << "; Salus MIR module\n\n";

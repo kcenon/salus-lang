@@ -18,6 +18,10 @@ import measure
 SALUS = ROOT / "compiler/prototype/build/salus"
 TRACE = ["--trace-mir", "--trace-result"]
 SANITIZE_NATIVE = False
+GUARDS = '''module ownership;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+fn make(label: str) -> Guard { Guard { label: label } }
+'''
 
 
 class DualEngines(unittest.TestCase):
@@ -48,11 +52,34 @@ class DualEngines(unittest.TestCase):
         self.assertEqual((vm.returncode, vm.stdout, other), expected)
         return vm.stderr
 
-    def test_registered_measurement_executes_nine_sources_and_identifies_the_remaining_cases(self):
+    def check_effects(self, source, effects, panic=None):
+        self.src.write_text(source, encoding="utf-8")
+        self.build(*TRACE)
+        if panic:
+            token, message = panic
+            prefix = source[:source.index(token)]
+            row = prefix.count("\n") + 1
+            col = len(prefix.rsplit("\n", 1)[-1]) + 1
+            terminal = f"{self.src}:{row}:{col}: [E_RUNTIME] {message}"
+        else:
+            terminal = "result unit"
+        traces = []
+        for command in ([SALUS, "run", "--trace-result", self.src],
+                        [SALUS, "run", "--engine", "mir", *TRACE, self.src], [self.bin]):
+            run = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 text=True, cwd=self.dir, timeout=60)
+            lines = run.stdout.splitlines()
+            observed = [line for line in lines if not line.startswith("hit ")]
+            self.assertEqual((run.returncode, observed), (int(bool(panic)), [*effects, terminal]))
+            traces.append(lines)
+        self.assertEqual(traces[1], traces[2])
+        return traces[1]
+
+    def test_registered_measurement_executes_eleven_sources_and_identifies_the_remaining_cases(self):
         proc = self.run_command(sys.executable, "-IB", ROOT / "review/g2-coverage/measure.py", "--salus", SALUS)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         report = json.loads(proc.stdout)
-        self.assertEqual((report["status"], report["planned"], report["measured"]), ("scalar-match", 16, 9))
+        self.assertEqual((report["status"], report["planned"], report["measured"]), ("scalar-match", 16, 11))
         rows = {r["id"]: r for r in report["runs"]}
         self.assertEqual(set(rows), measure.CASES)
         plan_hash, _, cases = measure.audit.load_plan(measure.HERE / "plan.json")
@@ -71,6 +98,71 @@ class DualEngines(unittest.TestCase):
         self.assertEqual(bounds["outcome"], {"panic": {"code": "bounds", "site": "read-index"}})
         self.assertEqual(bounds["timeline"][-3:], ["stdout:before", "hit panic.index 5:11",
                          "out-of-bounds.sal:5:11: [E_RUNTIME] array index out of bounds"])
+        for name, mode in (("drop-normal", "normal"), ("unwind-assert", "unwind")):
+            row = rows[name]["engines"]["mir"]
+            self.assertEqual(row["effects"], ["stdout:body", "audit:drop-inner", "audit:drop-outer"])
+            self.assertEqual([h for h in row["trace"] if h[0].startswith("mir.drop.")],
+                             [[f"mir.drop.{mode}", 11, 21], [f"mir.drop.{mode}", 9, 17]])
+
+    def test_guard_moves_borrows_and_reverse_declaration_order(self):
+        self.check_effects((ROOT / "examples/guards.sal").read_text(),
+                           ["first", "audit:first", "audit:second", "done"])
+        self.check_effects(GUARDS + '''
+struct Pair { first: Guard; second: Guard; }
+struct Pack { a: Guard; b: Guard; labels: [str; 2]; ~Pack() { trace::audit(self.labels[1]); } }
+fn pick(g: Guard, early: bool) -> Guard post(r: r.label == "keep") {
+    { let local = make("local"); if early { return g; } }
+    g
+}
+fn main() {
+    let p = Pair { second: make("second"), first: pick(make("keep"), true) };
+    let moved = p.first; io::println(p.second.label);
+    { let q = Pack { b: make("B"), labels: ["x", "pack"], a: make("A") }; }
+    let pair = [make("left"), make("right")]; io::println(pair[1].label);
+    let empty = [make("zero"); 0]; io::println(empty.len());
+}''', ["audit:local", "second", "audit:pack", "audit:B", "audit:A", "right", "audit:zero", "0",
+       "audit:right", "audit:left", "audit:keep", "audit:second"])
+
+    def test_partial_initialization_call_arguments_and_pending_returns_unwind(self):
+        cases = [
+            ('''struct Trio { a: Guard; b: Guard; c: Guard; ~Trio() { trace::audit("complete"); } }
+fn stop() -> Guard { assert(false); make("late") }
+fn main() { let outer = make("outer"); let t = Trio { b: make("b"), a: make("a"), c: stop() }; }''',
+             ["audit:a", "audit:b", "audit:outer"], ("assert(false)", "assertion failed")),
+            ('''fn consume(g: Guard, i: i32) {}
+fn main() { let older = make("older"); consume(make("arg"), 1 / 0); }''',
+             ["audit:arg", "audit:older"], ("/ 0", "i32 division by zero")),
+            ('''fn check(g: Guard) pre(false) {}
+fn main() { check(make("parameter")); }''', ["audit:parameter"], ("pre(false)", "precondition failed in `check`")),
+            ('''fn give(g: Guard) -> Guard post(r: false) { let l = make("local"); return make("result"); }
+fn main() { give(make("input")); }''', ["audit:local", "audit:input", "audit:result"],
+             ("post(r:", "postcondition failed in `give`")),
+        ]
+        for body, effects, panic in cases:
+            with self.subTest(panic=panic):
+                self.check_effects(GUARDS + body, effects, panic)
+
+    def test_panicking_destructor_finishes_children_and_a_second_panic_stops_cleanup(self):
+        decl = GUARDS + '''struct Bomb { child: Guard; ~Bomb() { trace::audit("bomb"); assert(false); } }
+fn main() { let outer = make("outer"); let bad = Bomb { child: make("child") }; '''
+        trace = self.check_effects(decl + "}", ["audit:bomb", "audit:child", "audit:outer"],
+                                   ("assert(false)", "assertion failed"))
+        self.assertEqual([h.split()[1] for h in trace if h.startswith("hit mir.drop.")],
+                         ["mir.drop.normal", "mir.drop.unwind", "mir.drop.unwind"])
+        self.check_effects(decl + "assert(1 == 0); }", ["audit:bomb"],
+                           ("assert(false)", "double panic while unwinding: assertion failed"))
+
+    def test_recursion_limit_retains_the_argument_and_allows_cleanup_calls(self):
+        source = '''module depth;
+fn note(s: str) { trace::audit(s); }
+struct Guard { label: str; ~Guard() { note(self.label); } }
+fn consume(g: Guard) -> i32 { 1 }
+fn go(n: i32) -> i32 {
+    if n == 0 { let last = Guard { label: "limit" }; consume(last) } else { go(n - 1) }
+}
+fn main() { io::println(go(254)); }'''
+        self.check_effects(source, ["audit:limit"],
+                           ("consume(last)", "recursion limit of 256 nested calls exceeded in `consume`"))
 
     def test_array_units_conversions_and_protected_elements(self):
         self.compare((ROOT / "examples/arrays.sal").read_text(), "5 mg\n9 mg\n", "unit")
@@ -136,6 +228,26 @@ fn main() {
     assert(both[1][0] == 11);
 }'''
         self.compare(source, "", "unit")
+        self.check_native_lifetime()
+
+    def test_native_nested_guard_and_shared_array_allocations_on_return_and_panic(self):
+        source = '''module release;
+struct Leaf { values: [[i32; 2]; 2]; ~Leaf() { assert(self.values[1][0] == 8); } }
+struct Pack { children: [Leaf; 2]; }
+fn consume(p: Pack) { let moved = p.children; BODY }
+fn main() {
+    let a: [[i32; 2]; 2] = [[8, 9]; 2];
+    consume(Pack { children: [Leaf { values: a }, Leaf { values: a }] });
+}'''
+        for body in ("assert(moved.len() == 2);", "assert(false);"):
+            with self.subTest(body=body):
+                program = source.replace("BODY", body)
+                diagnostic = f"{self.src}:4:{program.splitlines()[3].index(body) + 1}: [E_RUNTIME] assertion failed"
+                is_panic = body == "assert(false);"
+                self.compare(program, "", "unit", diagnostic if is_panic else None)
+                self.check_native_lifetime(diagnostic if is_panic else None)
+
+    def check_native_lifetime(self, diagnostic=None):
         ir = self.run_command(SALUS, "emit-llvm", self.src)
         self.assertEqual((ir.returncode, ir.stderr), (0, ""))
         self.assertEqual(ir.stdout.count("define i32 @main()"), 1)
@@ -147,16 +259,20 @@ fn main() {
         if SANITIZE_NATIVE:
             # Clang sets this attribute for C++ inputs. Raw LLVM definitions
             # need it explicitly for ASan to instrument their cell loads/stores.
-            module = re.sub(r"^(define [^\n]+) \{$", r"\1 sanitize_address {", module, flags=re.MULTILINE)
+            module = re.sub(r"^(define [^\n]+?\))((?: personality [^\n]+)?) \{$",
+                            r"\1 sanitize_address\2 {", module, flags=re.MULTILINE)
             flags = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"]
-            runtime = [proto / name for name in ("native_arrays.cpp", "native_runtime.cpp", "scalar_io.cpp")]
+            runtime = [proto / name for name in ("native_arrays.cpp", "native_owned.cpp",
+                                                 "native_runtime.cpp", "scalar_io.cpp")]
         ll.write_text(module)
         build = self.run_command(os.environ.get("SALUS_CLANGXX") or "clang++", "-std=c++20", "-O1",
                                  "-Wno-override-module", *flags, ll, ROOT / "tests/g2/array_lifetime.cpp",
                                  *runtime, "-o", self.bin)
         self.assertEqual(build.returncode, 0, build.stderr)
-        result = self.run_command(self.bin)
-        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+        options = ["--expect-panic"] if diagnostic else []
+        result = self.run_command(self.bin, *options)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, "", (diagnostic + "\n") * 20 if diagnostic else ""))
 
     def test_return_inside_an_argument_skips_its_siblings_and_runs_postconditions(self):
         self.compare('''module flow;
@@ -242,9 +358,23 @@ fn main() {
         self.assertEqual(nm.returncode, 0, nm.stderr)
         self.assertNotRegex(nm.stdout, r"\b_?salus_(?:hit|result_)")
 
+    def test_untraced_guard_binary_runs_cleanup_after_source_removal(self):
+        shutil.copyfile(ROOT / "examples/guards.sal", self.src)
+        self.build()
+        self.src.unlink()
+        run = self.run_command(self.bin)
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "first\ndone\n", "audit:first\naudit:second\n"))
+        nm = self.run_command("nm", self.bin)
+        self.assertEqual(nm.returncode, 0, nm.stderr)
+        self.assertNotRegex(nm.stdout, r"\b_?salus_(?:hit|result_)")
+        self.assertNotIn(b"mir.drop.", self.bin.read_bytes())
+        # An unused nominal layout may contain types outside the MIR subset.
+        self.compare("module unused; struct Image { p: Point3<Ras>; } fn main() {}", "", "unit")
+
     def test_failed_build_preserves_existing_output_and_frontend_errors_take_precedence(self):
         self.bin.write_bytes(b"old artifact")
-        for body, code in [('struct Box { v: i32; } fn main() { let b = Box { v: 1 }; }', "E_MIR"),
+        for body, code in [('fn main() { let p = Point3::<Ras>::new(0[mm],0[mm],0[mm]); }', "E_MIR"),
+                           ('struct T; fn main() { let x = T {}; let y = x; x; }', "E_MOVE"),
                            ('async fn main() { io::println("not run"); }', "E_MIR"),
                            ('fn main() { io::println(f"v={1}"); }', "E_MIR"),
                            ('fn main() { let a: [f64[s]; 1] = [1[mg]]; }', "E_UNIT"),
@@ -270,7 +400,7 @@ fn main() {
                         ["run", "--engine", "unknown"], ["build"]):
             self.assertEqual(self.run_command(SALUS, *options, self.src).returncode, 2)
 
-    def mutate_native_ir(self, before, after):
+    def mutate_native_ir(self, before, after, extra_ir=""):
         clang = shutil.which(os.environ.get("SALUS_CLANGXX") or "clang++")
         self.assertIsNotNone(clang)
         wrapper = self.dir / "mutate native IR"
@@ -280,7 +410,7 @@ from pathlib import Path
 ll = next(Path(a) for a in sys.argv[1:] if a.endswith(".ll"))
 ir = ll.read_text()
 assert {before!r} in ir
-ll.write_text(ir.replace({before!r}, {after!r}))
+ll.write_text(ir.replace({before!r}, {after!r}) + {extra_ir!r})
 os.execv({clang!r}, [{clang!r}, *sys.argv[1:]])
 ''', encoding="utf-8")
         wrapper.chmod(0o700)
@@ -296,6 +426,26 @@ os.execv({clang!r}, [{clang!r}, *sys.argv[1:]])
         self.assertEqual(mir["outcome"], {"panic": {"code": "bounds", "site": "read-index"}})
         self.assertIsNone(native["outcome"])
         self.assertTrue(any("native: unexpected panic site or diagnostic" in m for m in wrong["failures"]))
+
+    def test_wrong_unwind_observation_fails_despite_correct_audits_and_panic(self):
+        _, points, cases = measure.audit.load_plan(measure.HERE / "plan.json")
+        case = cases["unwind-assert"]
+        with self.mutate_native_ir("mir.drop.unwind", "mir.drop.normal"):
+            row = measure.measure_case(case, measure.source_for(case), SALUS, self.dir, points)
+        vm, native = row["engines"]["mir"], row["engines"]["native"]
+        self.assertEqual((vm["effects"], vm["outcome"]), (native["effects"], native["outcome"]))
+        self.assertTrue(any("native: guard drop sites or effect order" in m for m in row["failures"]))
+
+    def test_skipping_native_landing_pad_drops_only_breaks_the_unwind_scenario(self):
+        _, points, cases = measure.audit.load_plan(measure.HERE / "plan.json")
+        replacement = "\ndefine internal void @skip.drop(ptr %value, i32 %depth) { ret void }\n"
+        with self.mutate_native_ir("call void @salus_owned_drop(", "call void @skip.drop(", replacement):
+            normal, panic = [measure.measure_case(cases[n], measure.source_for(cases[n]), SALUS, self.dir, points)
+                             for n in ("drop-normal", "unwind-assert")]
+        self.assertEqual(normal["failures"], [])
+        self.assertEqual(panic["engines"]["native"]["effects"], ["stdout:body"])
+        self.assertEqual(panic["engines"]["native"]["outcome"], panic["engines"]["mir"]["outcome"])
+        self.assertIn("MIR and native execution records differ", panic["failures"])
 
     def test_independently_wrong_native_branch_and_agreeing_wrong_backends_are_caught(self):
         _, points, cases = measure.audit.load_plan(measure.HERE / "plan.json")

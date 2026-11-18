@@ -17,6 +17,7 @@ import audit
 
 # Named scenario sites map to a particular source expression, not just an error code.
 SITES = {
+    "unwind-assert": (13, 9, "assert(", "check-state"),
     "out-of-bounds": (5, 11, "[", "read-index"),
     "div-zero": (4, 18, "/", "divide"),
     "overflow-add": (4, 18, "+", "checked-add"),
@@ -24,6 +25,7 @@ SITES = {
     "postcondition": (4, 5, "post(", "positive-result"),
 }
 PANICS = {
+    "panic.assert": ("assert", "assertion failed"),
     "panic.index": ("bounds", "array index out of bounds"),
     "panic.integer-div-zero": ("integer-div-zero", "i32 division by zero"),
     "panic.integer-overflow": ("overflow", "i32 overflow in `+`"),
@@ -31,7 +33,7 @@ PANICS = {
     "panic.post": ("post", "postcondition failed in `positive`"),
 }
 BRANCH_INPUTS = {"branch-true": 1, "branch-false": 0}
-CASES = {"argument-order", "nested-call", *BRANCH_INPUTS, *SITES}
+CASES = {"argument-order", "nested-call", "drop-normal", *BRANCH_INPUTS, *SITES}
 HIT = re.compile(r"hit ([a-z.-]+) ([1-9][0-9]*):([1-9][0-9]*)")
 RESULT = re.compile(r"result (unit|i32:(?:0|-?[1-9][0-9]*))")
 
@@ -54,14 +56,14 @@ def run(args, cwd, merge=False):
                           stderr=subprocess.STDOUT if merge else subprocess.PIPE, encoding="utf-8", timeout=60)
 
 
-def observe(case, source, process, points):
+def observe(case, source, process, points, events):
     name = case["id"]
     stdout, stderr = process.stdout, process.stderr
     errors = []
     hits, trace = [], []
     outcome = None
-    effects = ["stdout:" + line for line in stdout.splitlines()]
-    if stdout != "".join(line.removeprefix("stdout:") + "\n" for line in effects):
+    effects = [line for line in events if line.startswith(("stdout:", "audit:"))]
+    if stdout != "".join(line + "\n" for line in stdout.splitlines()):
         errors.append("stdout contained an incomplete or unexpected line ending")
     lines = stderr.splitlines()
     if stderr != "".join(s + "\n" for s in lines):
@@ -71,17 +73,19 @@ def observe(case, source, process, points):
         hit = HIT.fullmatch(line)
         result = RESULT.fullmatch(line)
         if hit:
-            if panic is not None:
-                errors.append("execution continued after a terminal panic hit")
             point, row, col = hit.groups()
             loc = (int(row), int(col))
+            if panic and not (name == "unwind-assert" and point in ("mir.drop.unwind", "mir.return")):
+                errors.append("unexpected execution after primary panic: " + line)
             if point not in points:
                 errors.append("unknown coverage point " + point)
             if point not in hits:
                 hits.append(point)
             trace.append([point, *loc])
-            if point.startswith("panic."):
+            if point.startswith("panic.") and panic is None:
                 panic = (point, loc)
+        elif line.startswith("audit:"):
+            continue  # Its position relative to stdout is recorded by the merged run.
         elif result and i == len(lines) - 1 and process.returncode == 0 and panic is None:
             outcome = {"return": result[1]}
         elif panic and i == len(lines) - 1 and process.returncode == 1 and name in SITES:
@@ -98,8 +102,27 @@ def observe(case, source, process, points):
             errors.append("unexpected stderr: " + line)
     if outcome is None:
         errors.append(f"missing final outcome (exit {process.returncode})")
+    if name in ("drop-normal", "unwind-assert"):
+        mode = "unwind" if name == "unwind-assert" else "normal"
+        expected = ["stdout:body"]
+        cleanup = []
+        source_lines = source.splitlines()
+        if mode == "unwind":
+            expected.append("hit panic.assert 13:9")
+        for row, col, label in ((11, 21, "drop-inner"), (9, 17, "drop-outer")):
+            if row > len(source_lines) or not source_lines[row - 1].startswith("Guard {", col - 1):
+                errors.append("guard construction site does not match the registered source")
+            drop = [f"hit mir.drop.{mode} {row}:{col}", "audit:" + label]
+            expected.extend(drop)
+            cleanup.extend([*drop, "hit mir.return 5:16"])
+        observed = [e for e in events if e.startswith(("stdout:", "audit:", "hit mir.drop.", "hit panic."))]
+        if observed != expected:
+            errors.append("guard drop sites or effect order differ from the registered scenario")
+        if mode == "unwind" and "hit panic.assert 13:9" in events:
+            if events[events.index("hit panic.assert 13:9") + 1:-1] != cleanup:
+                errors.append("execution after the assertion differs from the two destructor bodies")
     return {"schedule": "serial", "hits": hits, "trace": trace, "effects": effects,
-            "outcome": outcome}, errors
+            "outcome": outcome, "timeline": events}, errors
 
 
 def timeline(separate, merged):
@@ -137,8 +160,8 @@ def measure_case(case, source, salus, directory, points):
             result["native_sha256"] = hashlib.sha256(native.read_bytes()).hexdigest()
             command = [str(native)]
         separate = run(command, directory)
-        row, errors = observe(case, source, separate, points)
-        row["timeline"], ordering = timeline(separate, run(command, directory, merge=True))
+        events, ordering = timeline(separate, run(command, directory, merge=True))
+        row, errors = observe(case, source, separate, points, events)
         errors.extend(ordering)
         result["engines"][engine] = row
         result["failures"].extend(f"{engine}: {msg}" for msg in errors)

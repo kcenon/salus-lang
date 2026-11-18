@@ -9,6 +9,7 @@
 namespace salus {
 
 inline constexpr int call_limit = 256; // Includes the entry frame in all execution engines.
+inline constexpr int cleanup_call_reserve = 32; // Extra frames available to destructors and their callees.
 
 struct Position {
     int line = 1;

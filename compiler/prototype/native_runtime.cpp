@@ -29,9 +29,13 @@ void salus_audit(const char* text, std::int64_t size) {
     std::cerr << salus::audit_line(std::string_view(text, size));
 }
 
-[[noreturn]] void salus_fail(const char* source, std::int32_t line, std::int32_t col, const char* message) {
+void salus_report_error(const char* source, std::int32_t line, std::int32_t col, const char* message) {
     std::cout.flush();
     std::cerr << source << ':' << line << ':' << col << ": [E_RUNTIME] " << message << '\n';
+}
+
+[[noreturn]] void salus_fail(const char* source, std::int32_t line, std::int32_t col, const char* message) {
+    salus_report_error(source, line, col, message);
     std::exit(1);
 }
 

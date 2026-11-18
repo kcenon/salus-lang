@@ -16,9 +16,9 @@ using Index = std::size_t;
 inline constexpr Index none = std::numeric_limits<Index>::max();
 
 struct Type {
-    enum Kind { Unit, I32, F64, Bool, Text, Phi, PatientId, Array };
+    enum Kind { Unit, I32, F64, Bool, Text, Phi, PatientId, Array, Struct };
     Kind kind;
-    Index shape; // Interned in Module::arrays for Array, none for a scalar.
+    Index shape; // Array or nominal struct layout index, none for a scalar.
     constexpr Type(Kind k = Unit, Index s = none) : kind(k), shape(s) {}
     auto operator<=>(const Type&) const = default;
 };
@@ -28,13 +28,23 @@ struct ArrayShape {
     std::int32_t length;
 };
 
+struct StructShape {
+    std::vector<Type> fields; // Declaration order.
+    Index destructor = none;  // A lowered function taking a borrowed self.
+};
+
 enum class Op {
     Integer, Float, Boolean, String, Copy, Bind, Unary, Binary, ToFloat,
-    Scale, Protect, MakeArray, RepeatArray, IndexArray, Call, Print, Audit, Guard, Branch, Jump, Return
+    Scale, Protect, MakeArray, RepeatArray, IndexArray, MakeStruct, Field, TakeField, Drop,
+    Call, Print, Audit, Guard, Branch, Jump, Return
 };
 
 // Each operand is a typed frame slot. A Unit result has no slot. Branches
 // target instruction indices within the same function. No AST is retained.
+// Copy and Bind transfer move-only values and clear the source. MakeStruct
+// receives fields in declaration order after their expressions have run.
+// Field and IndexArray borrow owned children, TakeField removes a field.
+// Drop lists the owning slots to clear and destroy, in execution order.
 struct Instruction {
     Op op;
     Position pos;
@@ -43,7 +53,7 @@ struct Instruction {
     std::string text;      // String bytes, operator, output unit suffix, or Guard kind.
     std::int32_t integer = 0; // Integer and Boolean constants.
     double number = 0;     // f64 literal or Scale conversion factor.
-    Index target = none;   // Call: function index. Branch/Jump: next instruction.
+    Index target = none;   // Call target, branch/jump destination, or field index.
     Index otherwise = none;
 };
 
@@ -54,12 +64,20 @@ struct Function {
     Index parameters;
     std::vector<Type> slots; // Parameters appear first, in declaration order.
     std::vector<Instruction> code;
+    std::vector<Index> owners; // Owning slots in allocation order. Projections and destructor self can borrow.
+    Index protected_result = none; // On panic, drop the pending result after the parameters.
 };
 
 struct Module {
     std::vector<Function> functions;
     Index entry = none;
     std::vector<ArrayShape> arrays;
+    std::vector<StructShape> structures;
+
+    bool owns(Type type) const {
+        while (type.kind == Type::Array) type = arrays.at(type.shape).element;
+        return type.kind == Type::Struct;
+    }
 };
 
 Module lower(const salus::Program& program); // Runs the common whole-program checker first.
