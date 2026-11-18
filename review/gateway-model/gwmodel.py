@@ -12,8 +12,8 @@ docs/05 5.8의 규칙을 옮겨 작은 범위에서 상태 공간을 너비 우�
 
 검사하는 성질(spec/gateway-transitions.md 6절)
   P-1 자동 처리는 바깥(본 보관소, FHIR)에서 한 검사를 다른 생존 환자와 새로 잇지 않는다
-  P-2 바깥의 실제 상태와 늦게 도착할 수 있는 요청의 결과는 언제나 검사 반영 기록의 가능한 상태 가운데 하나다
-      (본 보관소는 있는지와 저장된 내용까지 본다). 그래서 기록이 확정이면 바깥도 그렇다(new만)
+  P-2 바깥의 실제 상태와 늦게 반영될 수 있는 요청의 결과는 검사 반영 기록의 가능한 상태에 든다.
+      본 보관소에서 '없음'이 가능하면 미확인 외부 객체도 있을 수 있다. 확인한 뒤에는 그 내용으로 확정한다(new만).
   P-3 이전 판으로 착수하지 않는다
   P-4 정정 과업이 열린 검사에서는 그 과업의 정정 결정만 착수한다(new만)
   P-5 연결·등록 대기·등록됨의 결정은 오더의 현재 판이다. 진행 중이면서 판이 다르면 다시 결정할 표시가 있다
@@ -673,7 +673,7 @@ def check_state(s):
             return 'P-5: 진행 중이고 판이 다른데 다시 결정할 표시가 없다'
     if not NEW:
         return None
-    # P-2: 바깥의 실제 상태와 늦게 도착할 수 있는 요청의 결과는 기록의 가능한 상태 가운데 하나다
+    # P-2: FHIR 연결과 늦게 반영될 수 있는 요청은 기록의 가능한 상태에 들어야 한다.
     conns = set(conn(s, v) for v in s.lfhir)
     if conn(s, fhir_value(s)) not in conns:
         return 'P-2: FHIR의 실제 연결이 검사 반영 기록에 없다'
@@ -682,7 +682,12 @@ def check_state(s):
             return 'P-2: 늦게 도착해 반영될 수 있는 FHIR 요청의 연결이 검사 반영 기록에 없다'
     for k, (poss, _acc) in enumerate(s.larch):
         pres, cur = s.earch[k]
-        if (cur if pres else 0) not in poss and not (pres and cur == FOREIGN):
+        actual = cur if pres else 0
+        if s.jobs[k].fx and poss != {FOREIGN}:
+            return 'P-2: 확인한 외부 객체가 본 보관소 기록에 확정되어 있지 않다'
+        # 외부 시스템은 빈자리에만 쓴다. 충돌이나 조회로 확인할 때까지는 기록이 그 쓰기를 모른다.
+        unseen_foreign = actual == FOREIGN and 0 in poss
+        if actual not in poss and not unseen_foreign:
             return 'P-2: 본 보관소의 실제 상태(있는지와 내용)가 검사 반영 기록에 없다'
         if not pres and any(r[0] == 'A' and r[1] == k and r[2] not in poss for r in s.infl):
             return 'P-2: 늦게 도착해 보관될 수 있는 내용이 검사 반영 기록에 없다'
@@ -721,6 +726,12 @@ def check_stuck(s, succ):
     if any(lab.startswith(PROGRESS) for (lab, _ns, _v) in succ):
         return None
     return 'P-6a: 정정 결정이 효력을 가진 채 더 할 일이 없는데 과업이 닫히지 않는다'
+
+
+def check_successors(s, succ):
+    """가능한 다음 전이를 보고 판정하는 성질. 탐색 경로 끝의 표지를 키로 쓴다."""
+    return {'(막힘)': check_stuck(s, succ),
+            '(폐기할 수 없음)': check_orphan(s, succ)}
 
 
 def successors(s):
@@ -796,7 +807,7 @@ def main():
     while q:
         s = q.popleft()
         succ = successors(s)
-        for chk, tail in ((check_stuck(s, succ), '(막힘)'), (check_orphan(s, succ), '(폐기할 수 없음)')):
+        for tail, chk in check_successors(s, succ).items():
             if chk and chk not in found:
                 found[chk] = trace(parent, s) + [tail]
         for lab, ns, v in succ:

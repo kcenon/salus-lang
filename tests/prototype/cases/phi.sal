@@ -1,0 +1,5 @@
+module sample.privacy;
+fn main() {
+    let id = Phi::new("SYNTHETIC-ID");
+    log::info(f"patient {id}");
+}

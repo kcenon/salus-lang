@@ -26,6 +26,7 @@
 ## 7.2 안전 등급 프로파일
 
 ```salus
+// doc: roadmap(Class C 제품 적용, Class C 안전 등급을 선언한다, Codex)
 #![safety_class(C)]
 module pump.control;
 ```
@@ -70,6 +71,29 @@ module pump.control;
   - 2판에서는 A/B/C 등급이 두 단계의 엄격성 수준(rigour level)으로 바뀔 것으로 알려져 있다.
   - 그래서 당분간 `safety_class(A|B|C)`라는 이름을 쓰되, 각 프로파일의 규칙 묶음은 규격 등급과 분리해 정의하고 매핑 표로 연결한다. 2판이 나오면 매핑만 바꾸면 된다. 현재 기준은 IEC 62304:2006+A1:2015다.
 - **장기 목표**: Class C 부분집합에 SMT 기반 정적 증명을 붙여 런타임 오류가 없음을 보인다. Ada/SPARK의 접근법이다.
+
+주입 속도 예제의 다음 다섯 함수는 각각 표시한 줄에서 거부되어야 한다. 앞의 두 줄은 수량과 타입 규칙을, 뒤의 세 줄은 Class C 프로파일을 검증할 입력이다. [정상 예제](../examples/infusion_rate.sal) · [진단 ID](../spec/diagnostics.md)
+
+```salus
+// doc: roadmap(Class C 제품 적용, Class C 프로파일의 예상 진단을 기록한다, Codex)
+#![safety_class(C)]
+module pump.invalid_examples;
+import pump.dosing.{Dose, Weight, Concentration, PumpRate, infusion_rate};
+
+fn unchecked_dose(dose_ug: f64[ug/kg/min], w: Weight, c: Concentration) {
+    let _ = infusion_rate(dose_ug, w, c);  // Dose 타입이 필요하다 // expect-error: E_TYPE
+}
+fn dose_with_wrong_unit() {
+    let _ = Dose::new(5.0[mg/h]);          // 체중 차원이 빠졌다 // expect-error: E_UNIT
+}
+fn unchecked_weight(raw: f64[kg]) {
+    let _ = Weight::new(raw).unwrap();     // 실패를 명시적으로 처리해야 한다 // expect-error: E_PROFILE
+}
+fn extend_history(history: &mut Vec<PumpRate>, rate: PumpRate) {
+    history.push(rate);                   // 초기화 이후의 동적 확장 // expect-error: E_PROFILE
+}
+export fn raw_rate(rate: PumpRate) -> f64[mL/h] { rate.get() } // 공개 실수 반환에 범위 보장이 없다 // expect-error: E_PROFILE
+```
 
 ## 7.3 추적성
 

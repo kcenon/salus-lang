@@ -1,0 +1,17 @@
+module prototype;
+import std.io;
+
+fn total(first: f64[mg], second: f64[mg]) -> f64[g] {
+    (first + second) as f64[g]
+}
+
+export fn main() {
+    let mass = total(250.0[mg], 750.0[mg]);
+    let origin = Point3::<Lps>::new(1.0[mm], 2.0[mm], 3.0[mm]);
+    let other = Point3::<Ras>::new(-1.0[mm], -2.0[mm], 3.0[mm]);
+    let aligned = Affine::<Ras, Lps>::flip_xy() * other;
+    io::println(mass);
+    io::println(origin.distance(aligned));
+    let id = Phi::new("SYNTHETIC-ID");
+    log::info("accepted");
+}

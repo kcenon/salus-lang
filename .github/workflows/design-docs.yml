@@ -1,0 +1,87 @@
+name: design-docs
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  doccheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      # Exit status of check.py (0/1/2) is the step result; stdout is only
+      # redirected to a file, never piped, so failures are not masked.
+      - name: Check design docs
+        id: doccheck
+        run: python3 -B tools/doccheck/check.py --json > "$RUNNER_TEMP/design-docs.json"
+
+      - name: Show design-docs report
+        if: always()
+        env:
+          REPORT: ${{ runner.temp }}/design-docs.json
+        run: |
+          if [ ! -f "$REPORT" ]; then
+            echo "No report produced."
+            exit 0
+          fi
+          echo "::group::design-docs report (check.py --json)"
+          cat "$REPORT"
+          echo
+          echo "::endgroup::"
+          # Best-effort digest for the step summary; never affects the result.
+          python3 -I - "$REPORT" >> "$GITHUB_STEP_SUMMARY" <<'EOF' || true
+          import json, sys
+
+          def section(name):
+              value = data.get(name)
+              return value if isinstance(value, dict) else {}
+
+          def count(value):
+              # Integers are shown as-is, lists by length; anything else is unknown.
+              if isinstance(value, bool):
+                  return "n/a"
+              if isinstance(value, int):
+                  return str(value)
+              if isinstance(value, list):
+                  return str(len(value))
+              return "n/a"
+
+          print("## design-docs report\n")
+          try:
+              with open(sys.argv[1], encoding="utf-8") as f:
+                  data = json.load(f)
+          except (OSError, ValueError):
+              print("Report could not be read as JSON; see job log.")
+              sys.exit(0)
+          if not isinstance(data, dict):
+              print("Unexpected report shape; see job log.")
+              sys.exit(0)
+
+          claims, examples = section("claims"), section("examples")
+          rows = [
+              ("Registered claims", claims.get("registered")),
+              ("Declared locations", claims.get("declarations")),
+              ("Citations", claims.get("citations")),
+              ("Review candidates", claims.get("candidates")),
+              ("Markdown Salus blocks", examples.get("markdown_blocks")),
+              ("Standalone examples", examples.get("example_files")),
+              ("Expected diagnostics", examples.get("expectations")),
+              ("Structural errors", data.get("errors")),
+          ]
+          print("| Metric | Count |\n|---|---:|")
+          for label, value in rows:
+              print(f"| {label} | {count(value)} |")
+          print("\nFull report is in the job log.")
+          EOF
+
+      # Runs even if the doc check failed (but not on cancellation) so test
+      # diagnostics are visible; the job still fails if either step fails.
+      - name: Run doc tests
+        if: success() || failure()
+        run: python3 -IB -m unittest discover -s tests/doc -p 'test_*.py'

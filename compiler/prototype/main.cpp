@@ -1,0 +1,127 @@
+// Command-line driver for the Salus compiler.
+//
+//   salus check FILE   parse and verify FILE; silent on success
+//   salus run FILE     verify the whole program, then execute it
+//
+// Exit status:
+//   0  success (including -h / --help)
+//   1  a language diagnostic or runtime error was reported
+//   2  usage error or the source file could not be read
+
+#include "syntax.hpp"
+
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <cstddef>
+#include <optional>
+#include <string>
+#include <string_view>
+
+namespace {
+
+constexpr int exit_ok = 0;
+constexpr int exit_diagnosed = 1;
+constexpr int exit_usage = 2;
+
+constexpr std::string_view usage_text =
+    "usage: salus check FILE\n"
+    "       salus run FILE\n"
+    "       salus -h | --help\n"
+    "\n"
+    "  check  parse and verify FILE without running it\n"
+    "  run    verify FILE, then execute its main function\n";
+
+int usage_error(std::string_view problem) {
+    std::cerr << "salus: " << problem << '\n' << usage_text;
+    return exit_usage;
+}
+
+// Reads the whole file, or returns nothing if it cannot be opened or read.
+std::optional<std::string> read_file(const std::string& path) {
+    std::error_code ec;
+    if (std::filesystem::is_directory(path, ec)) {
+        return std::nullopt;
+    }
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        return std::nullopt;
+    }
+    std::string contents;
+    char buffer[8192];
+    while (in.read(buffer, sizeof buffer) || in.gcount() > 0) {
+        contents.append(buffer, static_cast<std::size_t>(in.gcount()));
+    }
+    // A clean stop is end-of-file without a hard error; an empty file is fine.
+    if (in.bad() || !in.eof()) {
+        return std::nullopt;
+    }
+    return contents;
+}
+
+// Prints FILE:LINE:COLUMN: [CODE] message on one line.
+void report(const std::string& path, const salus::Diagnostic& diagnostic) {
+    std::string message = diagnostic.message;
+    for (char& c : message) {
+        if (c == '\n' || c == '\r') {
+            c = ' ';
+        }
+    }
+    std::cerr << path << ':' << diagnostic.pos.line << ':' << diagnostic.pos.column
+              << ": [" << diagnostic.code << "] " << message << '\n';
+}
+
+// `execute` performs the whole-program check before running anything, so
+// `run` does not call `check` separately.
+int compile_and_maybe_run(const std::string& path, const std::string& source, bool run) {
+    try {
+        const salus::Program program = salus::parse(source);
+        if (run) {
+            salus::execute(program, std::cout);
+        } else {
+            salus::check(program);
+        }
+        std::cout.flush();
+        return exit_ok;
+    } catch (const salus::Diagnostic& diagnostic) {
+        std::cout.flush(); // Output printed before a runtime error stays ahead of it.
+        report(path, diagnostic);
+    } catch (const std::exception& error) {
+        std::cout.flush();
+        std::cerr << "salus: internal error: " << error.what() << '\n';
+    } catch (...) {
+        std::cout.flush();
+        std::cerr << "salus: internal error\n";
+    }
+    return exit_diagnosed;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc == 2) {
+        const std::string_view arg = argv[1];
+        if (arg == "-h" || arg == "--help") {
+            std::cout << usage_text;
+            return exit_ok;
+        }
+    }
+    if (argc != 3) {
+        return usage_error("expected a command and exactly one FILE");
+    }
+
+    const std::string_view command = argv[1];
+    if (command != "check" && command != "run") {
+        return usage_error("unknown command '" + std::string(command) + "'");
+    }
+
+    const std::string path = argv[2];
+    const std::optional<std::string> source = read_file(path);
+    if (!source) {
+        std::cerr << "salus: cannot read '" << path << "'\n";
+        return exit_usage;
+    }
+
+    return compile_and_maybe_run(path, *source, command == "run");
+}

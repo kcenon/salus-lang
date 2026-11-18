@@ -1,0 +1,67 @@
+#pragma once
+
+#include <iosfwd>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace salus {
+
+struct Position {
+    int line = 1;
+    int column = 1;
+};
+
+struct Diagnostic {
+    Position pos;
+    std::string code;
+    std::string message;
+};
+
+struct TypeRef {
+    Position pos;
+    std::string name; // Source spelling without whitespace, e.g. f64[mL/h].
+};
+
+struct Expr {
+    enum class Kind { Number, String, Name, Format, Call, Method, Unary, Binary, Cast };
+    Kind kind;
+    Position pos;
+    std::string text; // Number spelling, decoded string, path, method, operator or cast type.
+    std::string unit; // For a number with a unit, the contents of the brackets.
+    std::vector<Expr> args; // Method receiver first. Format contains text segments and holes in order.
+    int height = 1; // Tree height (leaf = 1); maintained and bounded by the parser.
+};
+
+struct Statement {
+    enum class Kind { Let, Expression, Return, Tail };
+    Kind kind;
+    Position pos;
+    std::string name;
+    TypeRef annotation; // Empty for an inferred binding.
+    std::vector<Expr> values; // One expression, or zero for a bare return.
+};
+
+struct Parameter {
+    Position pos;
+    std::string name;
+    TypeRef type;
+};
+
+struct Function {
+    Position pos;
+    std::string name;
+    std::vector<Parameter> params;
+    TypeRef result; // "void" when omitted.
+    std::vector<Statement> body;
+};
+
+struct Program {
+    std::vector<Function> functions;
+};
+
+Program parse(std::string_view source);
+void check(const Program& program);
+void execute(const Program& program, std::ostream& out); // Check all functions before running main.
+
+} // namespace salus

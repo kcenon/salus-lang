@@ -1,0 +1,1009 @@
+// Salus front end: lexer and recursive-descent parser.
+//
+// Grammar subset accepted (everything else is rejected with E_SYNTAX):
+//
+//   program    := 'module' dotted ';' { 'import' dotted ';' } function { function }
+//   dotted     := ident { '.' ident }
+//   function   := [ 'export' ] 'fn' ident '(' [ param { ',' param } [ ',' ] ] ')'
+//                 [ '->' type ] block
+//   param      := ident ':' type
+//   block      := '{' { statement | ';' } [ tail ] '}'
+//   statement  := 'let' ident [ ':' type ] '=' expr ';'
+//               | 'return' [ expr ] ';'
+//               | expr ';'
+//   tail       := expr                      (last item of a block, no ';')
+//   type       := 'f64' [ unit ] | '&' 'str' | 'str' | 'String' | 'void'
+//               | 'PatientId' | 'Point3' '<' frame [ ',' ] '>'
+//               | 'Phi' '<' 'str' [ ',' ] '>'
+//               | 'Affine' '<' frame ',' frame [ ',' ] '>'
+//   frame      := 'Lps' | 'Ras'
+//   expr       := additive
+//   additive   := multiplicative { ('+' | '-') multiplicative }
+//   multiplicative := cast { ('*' | '/') cast }
+//   cast       := unary { 'as' type }
+//   unary      := '-' unary | postfix
+//   postfix    := primary { '.' ident '(' args ')' }
+//   args       := [ expr { ',' expr } [ ',' ] ]
+//   primary    := number [ unit ] | string | fstring | path [ '(' args ')' ]
+//               | '(' expr ')'
+//   path       := ident { '::' ( ident | '<' frame [ ',' frame ] [ ',' ] '>' ) }
+//   unit       := '[' unit-token { unit-token } ']'
+//
+// A standalone ';' in a block is an empty statement and is simply skipped.
+//
+// Besides the recursion bound, the height of every expression tree is bounded
+// while it is built (each node records its height), so long flat chains of
+// left-associative operators, method calls or casts cannot produce an AST
+// too deep for the recursive checker, evaluator or destructor.
+//
+// Diagnostics never quote string literal contents or raw source lines.
+
+#include "syntax.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace salus {
+namespace {
+
+constexpr const char* kSyntaxCode = "E_SYNTAX";
+
+// Maximum nesting of expressions (parentheses, unary operators, calls,
+// interpolations).  Keeps the recursive-descent parser well inside any
+// reasonable stack size for adversarial input.
+constexpr int kMaxNesting = 200;
+
+// Maximum height of an expression tree (a leaf has height 1).  Bounds the
+// recursion of every later pass over the AST, including flat operator,
+// method and cast chains that the parser itself builds iteratively.  Wide
+// argument and format lists do not add height.
+constexpr int kMaxTreeHeight = 1000;
+
+[[noreturn]] void syntax_error(Position pos, std::string message) {
+    throw Diagnostic{pos, kSyntaxCode, std::move(message)};
+}
+
+bool is_digit(char c) { return c >= '0' && c <= '9'; }
+
+bool is_ident_start(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+}
+
+bool is_ident_char(char c) { return is_ident_start(c) || is_digit(c); }
+
+bool is_hex_digit(char c) {
+    return is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+int hex_value(char c) {
+    if (is_digit(c)) return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return c - 'A' + 10;
+}
+
+void append_utf8(std::string& out, std::uint32_t cp) {
+    if (cp < 0x80) {
+        out += static_cast<char>(cp);
+    } else if (cp < 0x800) {
+        out += static_cast<char>(0xC0 | (cp >> 6));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+        out += static_cast<char>(0xE0 | (cp >> 12));
+        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    } else {
+        out += static_cast<char>(0xF0 | (cp >> 18));
+        out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    }
+}
+
+// Words that may not be used as identifiers: the keywords of the subset plus
+// keywords of constructs the subset deliberately does not support.
+bool is_reserved(std::string_view word) {
+    static constexpr std::string_view kReserved[] = {
+        "module", "import", "fn",     "export", "let",    "return", "as",
+        "if",     "else",   "while",  "for",    "loop",   "match",  "mut",
+        "true",   "false",  "struct", "enum",   "impl",   "pub",    "use",
+        "const",  "static", "break",  "continue", "self", "Self",   "type",
+        "where",  "in",     "trait",  "unsafe", "async",  "await",  "move",
+        "ref",    "dyn",    "crate",  "super",  "extern",
+    };
+    for (std::string_view r : kReserved) {
+        if (r == word) return true;
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
+// Lexer
+// ---------------------------------------------------------------------------
+
+enum class Tok { Ident, Number, String, FormatStart, Punct, End };
+
+struct Token {
+    Tok kind = Tok::End;
+    Position pos;
+    std::string text;     // Identifier, numeric lexeme, decoded string or punctuation.
+    bool spaced = false;  // Preceded by whitespace or a comment.
+};
+
+// One literal run of a format string, terminated either by the opening brace
+// of an interpolation hole or by the closing quote.
+struct FormatPiece {
+    std::string text;
+    Position text_pos;
+    bool hole = false;
+};
+
+class Lexer {
+public:
+    explicit Lexer(std::string_view source) : src_(source) {
+        // Tolerate a UTF-8 byte order mark at the very start.
+        if (src_.size() >= 3 && static_cast<unsigned char>(src_[0]) == 0xEF &&
+            static_cast<unsigned char>(src_[1]) == 0xBB &&
+            static_cast<unsigned char>(src_[2]) == 0xBF) {
+            index_ = 3;
+        }
+    }
+
+    Token next() {
+        Token token;
+        token.spaced = skip_trivia();
+        token.pos = pos_;
+        if (at_end()) {
+            token.kind = Tok::End;
+            return token;
+        }
+
+        const char c = peek();
+        if (is_ident_start(c)) {
+            const std::size_t start = index_;
+            while (!at_end() && is_ident_char(peek())) bump();
+            token.text = std::string(src_.substr(start, index_ - start));
+            if (token.text == "f" && !at_end() && peek() == '"') {
+                bump();  // opening quote; the parser scans the body.
+                token.kind = Tok::FormatStart;
+            } else {
+                token.kind = Tok::Ident;
+            }
+            return token;
+        }
+        if (is_digit(c)) {
+            token.kind = Tok::Number;
+            token.text = lex_number();
+            return token;
+        }
+        if (c == '"') {
+            token.kind = Tok::String;
+            token.text = lex_string(token.pos);
+            return token;
+        }
+
+        token.kind = Tok::Punct;
+        if ((c == ':' && peek(1) == ':') || (c == '-' && peek(1) == '>')) {
+            token.text = std::string(src_.substr(index_, 2));
+            bump();
+            bump();
+            return token;
+        }
+        static constexpr std::string_view kSingle = "(){}[]<>,;:.+-*/&^%=";
+        if (kSingle.find(c) != std::string_view::npos) {
+            token.text = std::string(1, c);
+            bump();
+            return token;
+        }
+
+        const auto uc = static_cast<unsigned char>(c);
+        if (uc >= 0x80) {
+            syntax_error(pos_, "non-ASCII character outside a string literal or comment; "
+                               "only ASCII identifiers and operators are allowed");
+        }
+        if (uc < 0x20 || uc == 0x7F) {
+            syntax_error(pos_, "unexpected control character in source; remove it");
+        }
+        syntax_error(pos_, std::string("unexpected character '") + c +
+                               "'; it is not part of the supported Salus syntax");
+    }
+
+    // Scans literal text of a format string up to the next interpolation hole
+    // or the closing quote.  `format_pos` is the position of the leading `f`.
+    FormatPiece scan_format_piece(Position format_pos) {
+        FormatPiece piece;
+        piece.text_pos = pos_;
+        for (;;) {
+            if (at_end()) {
+                syntax_error(format_pos, "unterminated format string; add a closing '\"'");
+            }
+            const char c = peek();
+            if (c == '"') {
+                bump();
+                piece.hole = false;
+                return piece;
+            }
+            if (c == '{') {
+                if (peek(1) == '{') {
+                    bump();
+                    bump();
+                    piece.text += '{';
+                    continue;
+                }
+                bump();
+                piece.hole = true;
+                return piece;
+            }
+            if (c == '}') {
+                if (peek(1) == '}') {
+                    bump();
+                    bump();
+                    piece.text += '}';
+                    continue;
+                }
+                syntax_error(pos_, "unmatched '}' in format string; write '}}' for a literal brace");
+            }
+            if (c == '\\') {
+                decode_escape(piece.text, format_pos);
+                continue;
+            }
+            piece.text += c;
+            bump();
+        }
+    }
+
+private:
+    bool at_end(std::size_t ahead = 0) const { return index_ + ahead >= src_.size(); }
+
+    char peek(std::size_t ahead = 0) const {
+        return at_end(ahead) ? '\0' : src_[index_ + ahead];
+    }
+
+    void bump() {
+        const auto c = static_cast<unsigned char>(src_[index_++]);
+        if (c == '\n') {
+            ++pos_.line;
+            pos_.column = 1;
+        } else if ((c & 0xC0) != 0x80) {
+            // Columns count characters: UTF-8 continuation bytes do not advance.
+            ++pos_.column;
+        }
+    }
+
+    // Skips whitespace, `// line` comments and nested `/* block */` comments.
+    bool skip_trivia() {
+        bool skipped = false;
+        while (!at_end()) {
+            const char c = peek();
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v') {
+                bump();
+                skipped = true;
+            } else if (c == '/' && peek(1) == '/') {
+                while (!at_end() && peek() != '\n') bump();
+                skipped = true;
+            } else if (c == '/' && peek(1) == '*') {
+                const Position start = pos_;
+                bump();
+                bump();
+                int depth = 1;
+                while (depth > 0) {
+                    if (at_end()) {
+                        syntax_error(start, "unterminated block comment; close it with '*/'");
+                    }
+                    if (peek() == '/' && peek(1) == '*') {
+                        bump();
+                        bump();
+                        ++depth;
+                    } else if (peek() == '*' && peek(1) == '/') {
+                        bump();
+                        bump();
+                        --depth;
+                    } else {
+                        bump();
+                    }
+                }
+                skipped = true;
+            } else {
+                break;
+            }
+        }
+        return skipped;
+    }
+
+    // digits [ '.' digits ] [ ('e'|'E') ['+'|'-'] digits ]
+    std::string lex_number() {
+        const std::size_t start = index_;
+        while (!at_end() && is_digit(peek())) bump();
+
+        if (peek() == '.' && !at_end(1)) {
+            if (is_digit(peek(1))) {
+                bump();
+                while (!at_end() && is_digit(peek())) bump();
+            } else if (!is_ident_start(peek(1))) {
+                bump();
+                syntax_error(pos_, "malformed numeric literal: expected digits after the "
+                                   "decimal point, e.g. 1.0");
+            }
+            // Otherwise `1.name(...)` is a method call on an integer spelling.
+        } else if (peek() == '.' && at_end(1)) {
+            bump();
+            syntax_error(pos_, "malformed numeric literal: expected digits after the "
+                               "decimal point, e.g. 1.0");
+        }
+
+        if (peek() == 'e' || peek() == 'E') {
+            bump();
+            if (peek() == '+' || peek() == '-') bump();
+            if (at_end() || !is_digit(peek())) {
+                syntax_error(pos_, "malformed numeric literal: the exponent needs digits, "
+                                   "e.g. 1.5e3 or 2E-4");
+            }
+            while (!at_end() && is_digit(peek())) bump();
+        }
+
+        if (!at_end() && is_ident_char(peek())) {
+            syntax_error(pos_, "malformed numeric literal: unexpected character after the "
+                               "number (digit separators, suffixes and hex literals are not "
+                               "supported; attach units as 5.0[mg])");
+        }
+        if (peek() == '.' && is_digit(peek(1))) {
+            syntax_error(pos_, "malformed numeric literal: a number may contain only one "
+                               "decimal point");
+        }
+        return std::string(src_.substr(start, index_ - start));
+    }
+
+    std::string lex_string(Position literal_pos) {
+        std::string out;
+        bump();  // opening quote
+        for (;;) {
+            if (at_end()) {
+                syntax_error(literal_pos, "unterminated string literal; add a closing '\"'");
+            }
+            const char c = peek();
+            if (c == '"') {
+                bump();
+                return out;
+            }
+            if (c == '\\') {
+                decode_escape(out, literal_pos);
+                continue;
+            }
+            out += c;
+            bump();
+        }
+    }
+
+    // Decodes one escape sequence starting at the backslash.
+    void decode_escape(std::string& out, Position literal_pos) {
+        const Position escape_pos = pos_;
+        bump();  // backslash
+        if (at_end()) {
+            syntax_error(literal_pos, "unterminated string literal; add a closing '\"'");
+        }
+        const char c = peek();
+        switch (c) {
+            case 'n': out += '\n'; bump(); return;
+            case 't': out += '\t'; bump(); return;
+            case 'r': out += '\r'; bump(); return;
+            case '0': out += '\0'; bump(); return;
+            case '\\': out += '\\'; bump(); return;
+            case '"': out += '"'; bump(); return;
+            case '\'': out += '\''; bump(); return;
+            case 'u': {
+                bump();
+                if (peek() != '{') {
+                    syntax_error(escape_pos, "malformed unicode escape; write \\u{XXXX} with "
+                                             "1 to 6 hex digits");
+                }
+                bump();
+                std::uint32_t cp = 0;
+                int digits = 0;
+                while (!at_end() && is_hex_digit(peek())) {
+                    if (++digits > 6) break;
+                    cp = cp * 16 + static_cast<std::uint32_t>(hex_value(peek()));
+                    bump();
+                }
+                if (digits == 0 || digits > 6 || peek() != '}') {
+                    syntax_error(escape_pos, "malformed unicode escape; write \\u{XXXX} with "
+                                             "1 to 6 hex digits");
+                }
+                bump();
+                if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+                    syntax_error(escape_pos, "invalid unicode escape: not a Unicode scalar "
+                                             "value; use a code point up to 10FFFF outside "
+                                             "the surrogate range");
+                }
+                append_utf8(out, cp);
+                return;
+            }
+            default:
+                syntax_error(escape_pos, "unknown escape sequence; supported escapes are "
+                                         "\\n \\t \\r \\0 \\\\ \\\" \\' and \\u{XXXX}");
+        }
+    }
+
+    std::string_view src_;
+    std::size_t index_ = 0;
+    Position pos_{1, 1};
+};
+
+// ---------------------------------------------------------------------------
+// Parser
+// ---------------------------------------------------------------------------
+
+class Parser {
+public:
+    explicit Parser(std::string_view source) : lexer_(source) { advance(); }
+
+    Program parse_program() {
+        if (!is_word("module")) {
+            syntax_error(cur_.pos, "a Salus source file must begin with 'module <name>;', "
+                                   "e.g. module clinic.dosing;");
+        }
+        advance();
+        parse_dotted_name("module name");
+        expect_punct(";", "after the module declaration");
+
+        while (is_word("import")) {
+            advance();
+            parse_dotted_name("import name");
+            expect_punct(";", "after the import");
+        }
+
+        Program program;
+        if (cur_.kind == Tok::End) {
+            syntax_error(cur_.pos, "expected at least one function declaration "
+                                   "('fn name() { ... }')");
+        }
+        while (cur_.kind != Tok::End) {
+            program.functions.push_back(parse_function());
+        }
+        return program;
+    }
+
+private:
+    // RAII nesting counter for recursive expression productions.
+    class DepthGuard {
+    public:
+        DepthGuard(Parser& parser, Position pos) : parser_(parser) {
+            if (++parser_.depth_ > kMaxNesting) {
+                --parser_.depth_;
+                syntax_error(pos, "expression nesting is too deep; split it into smaller "
+                                  "'let' bindings");
+            }
+        }
+        ~DepthGuard() { --parser_.depth_; }
+        DepthGuard(const DepthGuard&) = delete;
+        DepthGuard& operator=(const DepthGuard&) = delete;
+
+    private:
+        Parser& parser_;
+    };
+
+    // ----- token helpers ---------------------------------------------------
+
+    void advance() { cur_ = lexer_.next(); }
+
+    bool is_punct(std::string_view p) const {
+        return cur_.kind == Tok::Punct && cur_.text == p;
+    }
+
+    bool is_word(std::string_view w) const {
+        return cur_.kind == Tok::Ident && cur_.text == w;
+    }
+
+    static std::string describe(const Token& token) {
+        switch (token.kind) {
+            case Tok::End: return "end of input";
+            case Tok::Ident:
+                return is_reserved(token.text) ? "keyword '" + token.text + "'"
+                                               : "identifier '" + token.text + "'";
+            case Tok::Number: return "a numeric literal";
+            case Tok::String: return "a string literal";
+            case Tok::FormatStart: return "a format string";
+            case Tok::Punct: return "'" + token.text + "'";
+        }
+        return "unexpected input";
+    }
+
+    [[noreturn]] void unexpected(std::string_view expected) const {
+        syntax_error(cur_.pos,
+                     "expected " + std::string(expected) + ", found " + describe(cur_));
+    }
+
+    void expect_punct(std::string_view p, std::string_view context) {
+        if (!is_punct(p)) {
+            unexpected("'" + std::string(p) + "' " + std::string(context));
+        }
+        advance();
+    }
+
+    // Consumes a non-reserved identifier.
+    std::string expect_name(std::string_view what) {
+        if (cur_.kind != Tok::Ident) unexpected(what);
+        if (is_reserved(cur_.text)) {
+            syntax_error(cur_.pos, "'" + cur_.text + "' is a reserved keyword and cannot be "
+                                   "used as " + std::string(what) + "; choose another name");
+        }
+        std::string name = cur_.text;
+        advance();
+        return name;
+    }
+
+    std::string expect_frame() {
+        if (cur_.kind == Tok::Ident && (cur_.text == "Lps" || cur_.text == "Ras")) {
+            std::string frame = cur_.text;
+            advance();
+            return frame;
+        }
+        unexpected("coordinate frame 'Lps' or 'Ras'");
+    }
+
+    // Consumes the optional trailing ',' of a non-empty generic list; the
+    // caller then requires the closing '>'.
+    void skip_trailing_comma() {
+        if (is_punct(",")) advance();
+    }
+
+    void parse_dotted_name(std::string_view what) {
+        expect_name(what);
+        while (is_punct(".")) {
+            advance();
+            expect_name(what);
+        }
+    }
+
+    // ----- declarations ----------------------------------------------------
+
+    Function parse_function() {
+        if (is_word("export")) advance();
+        if (!is_word("fn")) unexpected("'fn' to begin a function declaration");
+        advance();
+
+        Function function;
+        function.pos = cur_.pos;
+        function.name = expect_name("a function name");
+
+        expect_punct("(", "to open the parameter list");
+        if (!is_punct(")")) {
+            for (;;) {
+                Parameter param;
+                param.pos = cur_.pos;
+                param.name = expect_name("a parameter name");
+                expect_punct(":", "followed by the parameter type");
+                param.type = parse_type();
+                function.params.push_back(std::move(param));
+                if (!is_punct(",")) break;
+                advance();
+                if (is_punct(")")) break;  // optional trailing comma
+            }
+        }
+        expect_punct(")", "to close the parameter list");
+
+        if (is_punct("->")) {
+            advance();
+            function.result = parse_type();
+        } else {
+            function.result = TypeRef{function.pos, "void"};
+        }
+
+        parse_block(function.body);
+        return function;
+    }
+
+    void parse_block(std::vector<Statement>& body) {
+        expect_punct("{", "to open the function body");
+        while (!is_punct("}")) {
+            if (cur_.kind == Tok::End) {
+                unexpected("'}' to close the function body");
+            }
+            if (is_punct(";")) {  // empty statement
+                advance();
+                continue;
+            }
+            if (parse_statement(body)) break;  // tail expression ends the block
+        }
+        advance();  // '}'
+    }
+
+    // Returns true when the parsed statement was a tail expression.
+    bool parse_statement(std::vector<Statement>& body) {
+        Statement stmt;
+        stmt.pos = cur_.pos;
+
+        if (is_word("let")) {
+            stmt.kind = Statement::Kind::Let;
+            advance();
+            stmt.name = expect_name("a variable name");
+            stmt.annotation.pos = stmt.pos;
+            if (is_punct(":")) {
+                advance();
+                stmt.annotation = parse_type();
+            }
+            expect_punct("=", "to initialise the binding");
+            stmt.values.push_back(parse_expression());
+            expect_punct(";", "after the let binding");
+            body.push_back(std::move(stmt));
+            return false;
+        }
+
+        if (is_word("return")) {
+            stmt.kind = Statement::Kind::Return;
+            advance();
+            if (!is_punct(";")) stmt.values.push_back(parse_expression());
+            expect_punct(";", "after the return statement");
+            body.push_back(std::move(stmt));
+            return false;
+        }
+
+        stmt.values.push_back(parse_expression());
+        if (is_punct(";")) {
+            advance();
+            stmt.kind = Statement::Kind::Expression;
+            body.push_back(std::move(stmt));
+            return false;
+        }
+        if (is_punct("}")) {
+            stmt.kind = Statement::Kind::Tail;
+            body.push_back(std::move(stmt));
+            return true;
+        }
+        unexpected("';' after the expression, or '}' if it is the final value");
+    }
+
+    // ----- types -----------------------------------------------------------
+
+    TypeRef parse_type() {
+        TypeRef type;
+        type.pos = cur_.pos;
+
+        if (is_punct("&")) {
+            advance();
+            if (!is_word("str")) unexpected("'str' after '&' (only &str is supported)");
+            advance();
+            type.name = "&str";
+            return type;
+        }
+        if (cur_.kind != Tok::Ident) unexpected("a type");
+
+        const std::string name = cur_.text;
+        if (name == "f64") {
+            advance();
+            type.name = "f64";
+            if (is_punct("[")) type.name += "[" + parse_unit() + "]";
+        } else if (name == "str" || name == "String" || name == "void" || name == "PatientId") {
+            advance();
+            type.name = name;
+        } else if (name == "Point3") {
+            advance();
+            expect_punct("<", "after Point3 (write Point3<Lps> or Point3<Ras>)");
+            const std::string frame = expect_frame();
+            skip_trailing_comma();
+            expect_punct(">", "to close the Point3 frame argument");
+            type.name = "Point3<" + frame + ">";
+        } else if (name == "Phi") {
+            advance();
+            expect_punct("<", "after Phi (write Phi<str>)");
+            if (!is_word("str")) unexpected("'str' (only Phi<str> is supported)");
+            advance();
+            skip_trailing_comma();
+            expect_punct(">", "to close Phi<str>");
+            type.name = "Phi<str>";
+        } else if (name == "Affine") {
+            advance();
+            expect_punct("<", "after Affine (write Affine<Ras,Lps>)");
+            std::string from = expect_frame();
+            expect_punct(",", "between the Affine frame arguments");
+            std::string to = expect_frame();
+            skip_trailing_comma();
+            expect_punct(">", "to close the Affine frame arguments");
+            type.name = "Affine<" + from + "," + to + ">";
+        } else {
+            syntax_error(type.pos, "unsupported type '" + name + "'; supported types are f64, "
+                                   "f64[unit], &str, str, String, void, PatientId, "
+                                   "Point3<Lps>, Point3<Ras> and Phi<str>");
+        }
+        return type;
+    }
+
+    // Parses `[ ... ]` and returns the unit text without whitespace.  Adjacent
+    // symbols separated only by whitespace keep a single space so that, e.g.,
+    // `[m L]` is never silently read as `mL`.
+    std::string parse_unit() {
+        const Position open = cur_.pos;
+        advance();  // '['
+        std::string text;
+        bool previous_was_word = false;
+        bool any = false;
+        for (;;) {
+            if (is_punct("]")) {
+                if (!any) {
+                    syntax_error(open, "empty unit '[]'; write a unit such as [mg], "
+                                       "[mL/h] or [1]");
+                }
+                advance();
+                return text;
+            }
+            if (cur_.kind == Tok::Ident || cur_.kind == Tok::Number) {
+                if (previous_was_word && cur_.spaced) text += ' ';
+                text += cur_.text;
+                previous_was_word = true;
+            } else if (cur_.kind == Tok::Punct &&
+                       (cur_.text == "/" || cur_.text == "*" || cur_.text == "^" ||
+                        cur_.text == "-" || cur_.text == "(" || cur_.text == ")" ||
+                        cur_.text == "." || cur_.text == "%")) {
+                text += cur_.text;
+                previous_was_word = false;
+            } else if (cur_.kind == Tok::End) {
+                syntax_error(open, "unterminated unit; close it with ']'");
+            } else {
+                unexpected("a unit symbol, operator or ']'");
+            }
+            any = true;
+            advance();
+        }
+    }
+
+    // ----- expressions -----------------------------------------------------
+
+    Expr parse_expression() {
+        DepthGuard guard(*this, cur_.pos);
+        return parse_additive();
+    }
+
+    // Creates a node without children (height 1).
+    static Expr make_node(Expr::Kind kind, Position pos, std::string text) {
+        return Expr{kind, pos, std::move(text), {}, {}, 1};
+    }
+
+    // Records the height of a node whose children are complete and rejects it
+    // when it exceeds kMaxTreeHeight.  Children were sealed when built, so this
+    // is O(number of children) and the whole tree costs O(number of nodes).
+    static void seal(Expr& expr) {
+        int child_height = 0;
+        for (const Expr& child : expr.args) {
+            if (child.height > child_height) child_height = child.height;
+        }
+        expr.height = child_height + 1;
+        if (expr.height > kMaxTreeHeight) {
+            syntax_error(expr.pos, "expression nesting is too deep; split it into smaller "
+                                   "'let' bindings");
+        }
+    }
+
+    static Expr make_binary(std::string op, Position pos, Expr left, Expr right) {
+        Expr expr = make_node(Expr::Kind::Binary, pos, std::move(op));
+        expr.args.push_back(std::move(left));
+        expr.args.push_back(std::move(right));
+        seal(expr);
+        return expr;
+    }
+
+    Expr parse_additive() {
+        Expr left = parse_multiplicative();
+        while (is_punct("+") || is_punct("-")) {
+            std::string op = cur_.text;
+            const Position pos = cur_.pos;
+            advance();
+            Expr right = parse_multiplicative();
+            left = make_binary(std::move(op), pos, std::move(left), std::move(right));
+        }
+        return left;
+    }
+
+    Expr parse_multiplicative() {
+        Expr left = parse_cast();
+        while (is_punct("*") || is_punct("/")) {
+            std::string op = cur_.text;
+            const Position pos = cur_.pos;
+            advance();
+            Expr right = parse_cast();
+            left = make_binary(std::move(op), pos, std::move(left), std::move(right));
+        }
+        return left;
+    }
+
+    Expr parse_cast() {
+        Expr value = parse_unary();
+        while (is_word("as")) {
+            const Position pos = cur_.pos;
+            advance();
+            TypeRef type = parse_type();
+            Expr cast = make_node(Expr::Kind::Cast, pos, std::move(type.name));
+            cast.args.push_back(std::move(value));
+            seal(cast);
+            value = std::move(cast);
+        }
+        return value;
+    }
+
+    Expr parse_unary() {
+        if (is_punct("-")) {
+            DepthGuard guard(*this, cur_.pos);
+            const Position pos = cur_.pos;
+            advance();
+            Expr operand = parse_unary();
+            Expr unary = make_node(Expr::Kind::Unary, pos, "-");
+            unary.args.push_back(std::move(operand));
+            seal(unary);
+            return unary;
+        }
+        return parse_postfix();
+    }
+
+    Expr parse_postfix() {
+        Expr receiver = parse_primary();
+        while (is_punct(".")) {
+            advance();
+            const Position pos = cur_.pos;
+            std::string method = expect_name("a method name after '.'");
+            if (!is_punct("(")) {
+                unexpected("'(' to call the method (field access is not supported)");
+            }
+            Expr call = make_node(Expr::Kind::Method, pos, std::move(method));
+            call.args.push_back(std::move(receiver));
+            parse_arguments(call.args);
+            seal(call);
+            receiver = std::move(call);
+        }
+        return receiver;
+    }
+
+    // Parses `( [expr {, expr} [,]] )`, appending to `args`.
+    void parse_arguments(std::vector<Expr>& args) {
+        expect_punct("(", "to open the argument list");
+        if (is_punct(")")) {
+            advance();
+            return;
+        }
+        for (;;) {
+            args.push_back(parse_expression());
+            if (!is_punct(",")) break;
+            advance();
+            if (is_punct(")")) break;  // optional trailing comma
+        }
+        expect_punct(")", "to close the argument list");
+    }
+
+    Expr parse_primary() {
+        const Position pos = cur_.pos;
+        switch (cur_.kind) {
+            case Tok::Number: {
+                Expr number = make_node(Expr::Kind::Number, pos, cur_.text);
+                advance();
+                if (is_punct("[")) number.unit = parse_unit();
+                return number;
+            }
+            case Tok::String: {
+                Expr string = make_node(Expr::Kind::String, pos, cur_.text);
+                advance();
+                return string;
+            }
+            case Tok::FormatStart:
+                return parse_format();
+            case Tok::Ident:
+                if (is_reserved(cur_.text)) {
+                    syntax_error(pos, "keyword '" + cur_.text + "' cannot start an expression; "
+                                      "this construct is not supported in the Salus subset");
+                }
+                return parse_path();
+            case Tok::Punct:
+                if (is_punct("(")) {
+                    advance();
+                    Expr inner = parse_expression();
+                    expect_punct(")", "to close the parenthesised expression");
+                    return inner;
+                }
+                break;
+            case Tok::End:
+                break;
+        }
+        unexpected("an expression");
+    }
+
+    // Parses a name or a call path such as `io::println` or
+    // `Point3::<Lps>::new`, normalised without whitespace.
+    Expr parse_path() {
+        const Position pos = cur_.pos;
+        std::string path = expect_name("a name");
+        std::string last_segment = path;
+        bool qualified = false;
+        bool generic_pending = false;  // generic args not yet followed by '::name'
+
+        while (is_punct("::")) {
+            qualified = true;
+            advance();
+            if (is_punct("<")) {
+                if (generic_pending || (last_segment != "Point3" && last_segment != "Affine")) {
+                    syntax_error(cur_.pos, "generic arguments are only supported as "
+                                           "Point3::<Lps|Ras> and Affine::<Ras,Lps>");
+                }
+                advance();
+                std::string generics = expect_frame();
+                if (last_segment == "Affine") {
+                    expect_punct(",", "between the Affine frame arguments");
+                    generics += "," + expect_frame();
+                }
+                skip_trailing_comma();
+                expect_punct(">", "to close the generic arguments");
+                path += "::<" + generics + ">";
+                generic_pending = true;
+            } else {
+                last_segment = expect_name("a path segment after '::'");
+                path += "::" + last_segment;
+                generic_pending = false;
+            }
+        }
+
+        if (generic_pending) {
+            unexpected("'::' and a function name after the generic arguments");
+        }
+        if (is_punct("(")) {
+            Expr call = make_node(Expr::Kind::Call, pos, std::move(path));
+            parse_arguments(call.args);
+            seal(call);
+            return call;
+        }
+        if (qualified) {
+            syntax_error(pos, "qualified path '" + path + "' must be called; add an "
+                              "argument list such as '()'");
+        }
+        return make_node(Expr::Kind::Name, pos, std::move(path));
+    }
+
+    // Parses an f"..." literal.  The current token is FormatStart and the
+    // lexer sits just after the opening quote; nothing beyond has been lexed.
+    Expr parse_format() {
+        const Position pos = cur_.pos;
+        DepthGuard guard(*this, pos);
+        Expr format = make_node(Expr::Kind::Format, pos, {});
+
+        for (;;) {
+            FormatPiece piece = lexer_.scan_format_piece(pos);
+            if (!piece.text.empty()) {
+                format.args.push_back(
+                    make_node(Expr::Kind::String, piece.text_pos, std::move(piece.text)));
+            }
+            if (!piece.hole) {
+                seal(format);
+                advance();  // token after the closing quote
+                return format;
+            }
+
+            advance();  // first token inside the hole
+            if (is_punct("}")) {
+                syntax_error(cur_.pos, "empty interpolation '{}' in format string; put an "
+                                       "expression inside or write '{{' for a literal brace");
+            }
+            if (cur_.kind == Tok::End) {
+                syntax_error(pos, "unterminated format string; add a closing '\"'");
+            }
+            format.args.push_back(parse_expression());
+            if (!is_punct("}")) {
+                if (cur_.kind == Tok::End) {
+                    syntax_error(pos, "unterminated format string; add a closing '\"'");
+                }
+                unexpected("'}' to close the interpolation (format specifiers are not "
+                           "supported)");
+            }
+            // The lexer now sits just after '}'; continue scanning literal text.
+        }
+    }
+
+    Lexer lexer_;
+    Token cur_;
+    int depth_ = 0;
+};
+
+} // namespace
+
+Program parse(std::string_view source) {
+    Parser parser(source);
+    return parser.parse_program();
+}
+
+} // namespace salus

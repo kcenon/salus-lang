@@ -13,6 +13,8 @@ export fn main() {
 }
 ```
 
+위 코드를 저장소 루트에 `hello.sal`로 저장한다. 시제품을 빌드한 뒤 `compiler/prototype/build/salus run hello.sal`을 실행하면 `안녕, Salus!`가 출력된다. [시제품 빌드와 실행 안내](usage.md)
+
 이름 규칙은 C++20 모듈의 관습을 따른다.
 
 - 모듈 이름과 `import` 경로는 `.`으로 잇는다.
@@ -65,7 +67,7 @@ var b = 0;                     // 가변은 명시한다
 const MAX_BED: u32 = 600;      // 컴파일 타임 상수
 
 let x: i32 = 300;
-let y: u8 = x as u8;           // ❌ 오류: 값을 잃을 수 있는 변환에는 as를 쓸 수 없다
+let y: u8 = x as u8;           // ❌ 오류: 값을 잃을 수 있는 변환에는 as를 쓸 수 없다 // expect-error: E_TYPE
 let y: u8 = u8::try_from(x)?;  // ✅ 범위를 벗어나면 Err
 let z: i64 = x.into();         // ✅ 값을 잃지 않는 확장은 into()
 ```
@@ -74,7 +76,7 @@ let z: i64 = x.into();         // ✅ 값을 잃지 않는 확장은 into()
   - 정수: `i8`~`i128`, `u8`~`u128`, `isize`/`usize`
   - 실수: `f32`, `f64`
   - 그 밖: `bool`, `char`(유니코드 스칼라), `str`(UTF-8 슬라이스), `String`(소유 문자열)
-- **묵시적 변환은 없다.** `as`는 다음 세 가지에만 쓴다. Rust의 `as`는 값을 조용히 잘라내지만 Salus의 `as`는 그렇지 않다.
+- **묵시적 변환은 없다.** 값을 잃을 수 있는 수치 변환은 `as`로 쓸 수 없다 [CL-32]. `as`는 다음 세 가지에만 쓴다. Rust의 `as`는 값을 조용히 잘라내지만 Salus의 `as`는 그렇지 않다.
   - **값을 잃지 않는 수치 변환**(`i32 as i64`). `i64 as f64`처럼 큰 정수의 정밀도가 깎이는 변환은 `as`로 할 수 없다.
   - **단위 부여**(`raw as f64[mm[Hg]]`).
   - **단위 환산**(`dose as f64[mg/kg/h]`). 계산 방법은 단위의 종류마다 하나로 정해져 있다. 두 엔진이 같은 상수로 같은 연산을 같은 순서로 하므로 결과는 비트까지 같다.
@@ -200,6 +202,7 @@ let name = ward_name(&id)? ?? "미배정".into();  // ?? : None일 때 쓸 기�
 - `?`와 `?.`의 뜻:
   - `a?`: `a`가 `Result`일 때만 쓴다. `Err`이면 함수에서 즉시 반환한다.
   - `a?.b`: `a`가 `Result`면 전파한 뒤 `b`에 접근한다(`o.code()?.to_string()`). `a`가 `T?`면 `None`일 때 식 전체가 `None`이 된다(위의 `p?.admission`, 옵셔널 체이닝).
+  - 형 변환 뒤의 `?`와 `?.`는 변환 결과에 적용한다. `x as T?`는 `(x as T)?`로, `x as T?.field`는 `(x as T)?.field`로 읽는다. `x as Vec<T?>`에서 꺾쇠 안의 `T?`는 옵셔널 타입이다. 각 연산에 허용되는 타입은 위의 규칙을 따른다.
   - 옵셔널 체이닝의 단락은 그 뒤에 이어지는 후위 연산 전체에 걸린다(Swift와 같다). 그래서 `p?.admission?.ward.name.clone()`의 결과는 `String?`이다. 이때 `.ward`는 `None`이 아닌 경우의 `Admission`에 접근한다.
   - `T?`에서 값을 꺼낼 때는 `??`, `let-else`, `match`를 쓴다.
   - 기호 하나에 뜻이 둘이지만, 수신자 타입을 보면 언제나 하나로 정해진다.
@@ -245,6 +248,7 @@ Streem에서는 파이프라인 자체가 동시성의 표현이었다. Salus의
 ## 2.10 비동기와 구조적 동시성
 
 ```salus
+// doc: requires borrowck-2
 async fn fetch_priors(pacs: &PacsClient, pid: &PatientId) -> Result<Vec<Study>> {
     let studies = pacs.find_studies(pid).await?;    // 후위 .await라서 ?와 자연스럽게 이어진다
     Ok(studies.into_iter().filter(|s| s.modality == Modality::CT).collect())
@@ -352,7 +356,7 @@ export struct Codec {
 C++ 헤더를 직접 읽는 `import cpp`는 장기 로드맵의 과제다([08](08-roadmap.md) 8.13). 아래는 그 설계를 보여 주는 예다.
 
 ```salus
-// doc: roadmap
+// doc: roadmap(import cpp, C++ 헤더 바인딩을 사용한다, Codex)
 import cpp "vtkImageData.h" as vtk;     // Clang으로 헤더를 읽어 바인딩을 생성한다(전부 unsafe)
 
 export fn to_vtk(v: &Volume) -> Result<vtk::Ptr<vtk::ImageData>> {

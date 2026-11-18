@@ -82,14 +82,16 @@ generic_args    = "<" generic_arg { "," generic_arg } [ "," ] ">" ;
 generic_arg     = type | LIFETIME | block | literal ;    (* 상수 인자는 리터럴이나 블록으로 *)
 
 (* ───────────── 4. 타입 ───────────── *)
-type            = base_type [ unit_annot ] { "?" } ;     (* f64[mg], Patient?, f64[mL/h]? *)
-base_type       = prim_type
+type            = ( type_atom | type_prefix type ) [ unit_annot ] { "?" } ;  (* f64[mg], Patient?, f64[mL/h]? *)
+type_prefix     = "&" [ LIFETIME ] [ "mut" ]             (* 공유 대여 / 배타 대여 *)
+                | "*" ( "const" | "mut" )                (* 원시 포인터: 역참조는 unsafe에서만 *)
+                | fn_type_head "->" ;
+fn_type_head    = "fn" "(" [ type_list ] ")" ;
+type_atom       = prim_type
                 | path [ generic_args ]
-                | "&" [ LIFETIME ] [ "mut" ] type        (* 공유 대여 / 배타 대여 *)
-                | "*" ( "const" | "mut" ) type           (* 원시 포인터: 역참조는 unsafe에서만 *)
                 | "[" type [ ";" expr ] "]"              (* [T; N] 배열, [T] 슬라이스 *)
                 | "(" [ type_list ] ")"                  (* 튜플. '()'는 void와 같다 *)
-                | "fn" "(" [ type_list ] ")" [ "->" type ]
+                | fn_type_head
                 | "dyn" bounds
                 | "void" ;
 type_list       = type { "," type } [ "," ] ;
@@ -172,11 +174,14 @@ bitand_expr     = shift_expr { "&" shift_expr } ;
 shift_expr      = add_expr { ( "<<" | ">>" ) add_expr } ;
 add_expr        = mul_expr { ( "+" | "-" ) mul_expr } ;
 mul_expr        = cast_expr { ( "*" | "/" | "%" ) cast_expr } ;
-cast_expr       = unary_expr { "as" cast_type } ;
-cast_type       = base_type [ unit_annot ] ;   (* '?' 접미사는 쓸 수 없다: x as T?는 (x as T)?로 읽는다 *)
+cast_expr       = unary_expr { "as" cast_type [ question_suffix { postfix_op } ] } ;
+cast_type       = ( type_atom | type_prefix cast_type ) [ unit_annot ] ;
+                  (* x as T?는 (x as T)?, x as &T?는 (x as &T)?다. 함수 반환 타입도 같은 규칙을 따른다.
+                     Vec<T?>처럼 구분자 안에 있는 타입은 일반 type으로 읽는다. *)
 unary_expr      = ( "-" | "!" | "*" | "&" [ "mut" ] ) unary_expr | postfix_expr ;
-postfix_expr    = primary { call_args | "[" expr "]" | "." IDENT [ turbofish ]
-                          | "?." IDENT [ turbofish ] | "?" | "." "await" | "." INT } ;
+postfix_expr    = primary { postfix_op } ;
+postfix_op      = call_args | "[" expr "]" | "." IDENT [ turbofish ] | "." "await" | "." INT | question_suffix ;
+question_suffix = "?" | "?." IDENT [ turbofish ] ;
 turbofish       = "::" generic_args ;
 call_args       = "(" [ arg { "," arg } [ "," ] ] ")" ;
 arg             = IDENT ":" expr | expr ;                (* 이름 있는 인자는 위치 인자 뒤에 *)

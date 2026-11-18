@@ -1,0 +1,9 @@
+[package]
+name = "salus-comparison"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Ordinary Rust baseline for the Salus language experiment: units, coordinate frames, and PHI-safe logging."
+
+[dependencies]
+uom = { version = "=0.38.0", default-features = false, features = ["std", "si", "f64"] }

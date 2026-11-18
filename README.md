@@ -5,6 +5,8 @@
 
 Salus는 의료 시스템(Network, PACS, 3D View Rendering, HL7)을 1차 대상으로 삼는 **안전 우선 시스템 프로그래밍 언어**다.
 
+[시제품으로 첫 프로그램 실행하기](docs/usage.md) · [문서 예제와 주장 검사하기](tools/doccheck/README.md)
+
 - **뼈대**: Modern C++의 실행 모델(제로 비용 추상화, RAII, 값 의미론, 템플릿·컨셉)을 쓴다.
 - **안전장치**: Rust의 소유권·대여·`Result` 체계로 safe 코드에서 정의되지 않은 동작(UB)을 없앤다 [CL-05] [CL-25]. `unsafe`와 FFI 구간은 따로 격리하고 근거를 남긴다.
 - **개발할 때**: **인터프리터**로 돌리며 실시간으로 디버깅하고 추적한다.
@@ -32,6 +34,8 @@ Salus는 의료 시스템(Network, PACS, 3D View Rendering, HL7)을 1차 대상�
 | (요구사항 밖) GUI | v1 제품의 화면은 Salus 밖(웹 UI나 기존 툴킷)에서 만든다. Salus는 화면과 맞닿는 경계를 맡는다. 운영자 API(PHI 표시 정책, 인증·세션, 자동 잠금), 단위 표시·입력 정책, 기술 경보가 여기에 해당한다. GUI 기반(창, 입력, 접근성)은 장기 로드맵이다 | [08](docs/08-roadmap.md) 8.14 |
 
 ## 2. 맛보기
+
+아래 영상 게이트웨이와 `--trace`·`build --release` 명령은 제품용 처리계의 설계 예시다. 현재 시제품으로 실행할 수 있는 예제와 출력은 [5절](#언어-실험-시제품-실행)에 있다.
 
 ```salus
 // doc: requires borrowck-2
@@ -69,8 +73,10 @@ export async fn main() -> Result<void> {
 ```text
 $ salus run   gateway.sal --trace=net,phi      # 인터프리터: 실시간 추적, 중단점 사용 가능
 $ salus test  --engines=both                   # 인터프리터와 네이티브의 결과가 같은지 비교
-$ salus build --release                        # 네이티브: 서명된 바이너리, 디버깅·추적 수단을 싣지 않음 [CL-01]
+$ salus build --release
 ```
+
+릴리스 설계에서는 네이티브 바이너리에 서명하고 언어의 디버깅·추적 수단을 제거한다. 제품이 켠 봉인 진단과 입력 캡처에는 대장의 예외 조건을 적용한다 [CL-01].
 
 ## 3. 언어 차원의 의료 안전장치 다섯 가지
 
@@ -95,11 +101,38 @@ $ salus build --release                        # 네이티브: 서명된 바이�
 | [09-conservative-review](docs/09-conservative-review.md) | 보수적 재검토: 발견 사항, 심각도, 결정, 반영 내역, 다시 세운 계획의 재검증(9.12) |
 | [spec/grammar.ebnf](spec/grammar.ebnf) | 핵심 문법(EBNF) 초안 |
 | [spec/claims.md](spec/claims.md) | 주장 대장: 보장 문장, 조건과 한계, 검증 수단, 상태 |
+| [spec/diagnostics.md](spec/diagnostics.md) | 예제에서 기대하는 진단 ID와 각 진단을 구현하는 단계 |
 | [spec/gateway-transitions.md](spec/gateway-transitions.md) | 영상 게이트웨이 전이표: 상태 × 사건, 검사 반영 기록, 고정한 반례와 기대 결과 |
 | [review/gateway-model/](review/gateway-model/README.md) | 전이표의 사전 점검 모델, 실행 스크립트, 원시 출력(시험이 아니다) |
-| [examples/](examples/) | 영상 게이트웨이, 4-패널 뷰어(장기 로드맵), 주입 속도 계산(Class C, 설계 시연) |
+| [examples/](examples/) | 시제품 실행 예제 `prototype.sal`, 영상 게이트웨이·4-패널 뷰어·주입 속도 계산의 설계 예제 |
+
+문서를 고친 뒤 저장소 루트에서 `python3 -B tools/doccheck/check.py`를 실행하면 주장 태그·선언 절·Salus 예제 표지를 검사한다. 오류가 있으면 보고서에 표시된 경로와 행을 연다. [보장 후보 검토, 표지 작성과 CI 오류 해결](tools/doccheck/README.md)
 
 ## 5. 툴체인
+
+### 언어 실험 시제품 실행
+
+C++20 컴파일러와 GNU Make가 있으면 저장소 루트에서 시제품을 빌드할 수 있다. 예제는 질량을 더해 g으로 환산하고, RAS 좌표를 LPS로 변환해 거리를 구한 뒤 일반 로그를 남긴다.
+
+```sh
+make -C compiler/prototype
+compiler/prototype/build/salus check examples/prototype.sal
+compiler/prototype/build/salus run examples/prototype.sal
+```
+
+예상 출력은 차례로 `1 g`, `0 mm`, `accepted`다. `check`는 성공하면 조용히 끝난다. 진단을 보려면 `compiler/prototype/build/salus check tests/prototype/cases/frame.sal`을 실행한다. 좌표 변환을 생략한 줄에 `E_SPACE`가 나온다. [직접 작성하고 오류 고치기](docs/usage.md) · [정상 예제](examples/prototype.sal) · [세 가지 오류 예제](tests/prototype/cases)
+
+독립 CLI 시험은 `make -C compiler/prototype test`로 실행한다(Python 3). 메모리 오류와 정의되지 않은 동작을 검사하려면 아래의 새니타이저 빌드를 사용한다. Rust와의 비교에는 Cargo와 rustc가 필요하다.
+
+```sh
+make -C compiler/prototype BUILD_DIR=build-sanitize CXXFLAGS='-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined' test
+cargo test --locked --manifest-path review/prototype-rust/Cargo.toml
+python3 tests/prototype/test_comparison.py
+```
+
+진단 비교 파일럿에서는 두 언어로 결함을 고치는 과제를 실행하고, 수정 시간과 결과를 로컬에 기록할 수 있다. 리허설을 재현하려면 저장소 루트에서 `python3 tests/prototype/test_pilot.py`를 실행한다. [진행 절차](docs/prereg/prototype-diagnostics-pilot.md) · [참가자용 안내](review/prototype-pilot/participant.md)
+
+### 제품 툴체인 설계
 
 ```text
 salus new | run | repl | debug | replay | test [--engines=both] | build [--release]
@@ -108,4 +141,4 @@ salus new | run | repl | debug | replay | test [--engines=both] | build [--relea
 
 ## 6. 상태
 
-설계 초안(v0.1.6)이다. 2026-11-17에 보수적 재검토를 거쳐 과장된 보장과 문서 사이의 모순을 고쳤다([09](docs/09-conservative-review.md)). 같은 날 그 결과로 계획을 다시 세우고, AI 검토 에이전트로 사전 검증했다([08](docs/08-roadmap.md), 09 §9.12). 이어서 외부 검토의 지적(대조 뒤의 오더 변경, 중간 크래시 복구, 감사의 적용 시점, 원점이 다른 단위의 환산, 문서 코드와 문법의 불일치)을 반영했다(09 §9.13). 두 번째 외부 검토의 반례(정정 중인 검사의 새 영상, 응답 유실, 착수 시점, 감사 전달 지연)는 영상 게이트웨이의 전이표([spec/gateway-transitions.md](spec/gateway-transitions.md))로 고정했다(09 §9.14). 세 번째 외부 검토가 사전 점검 모델의 검사 누락을 찾아, 모델과 본 보관소의 쓰기 규칙을 고쳤다(09 §9.15). 네 번째 외부 검토의 지적(알 수 없는 보관 내용과 원본의 수명, 오더 0개·여러 개의 등록)을 반영했다(09 §9.16). 다섯 번째 외부 검토의 지적(조회의 분류, 원본이 남은 철회됨의 폐기, 오더 없는 해제의 무효화)을 반영했다(09 §9.17). 저장소는 이때부터 Git으로 관리한다. 사람인 독립 검토자의 재검토는 관문 G0 전에 한다. 보장 문장은 조건과 검증 수단을 붙여 주장 대장([spec/claims.md](spec/claims.md))에 모았다. 아직 구현은 없고, 다음 단계는 착수 관문 G0이다. 이름(상표 검토 전)과 문법은 가칭이며, P0(문법 실험) 단계에서 예제 코드를 직접 써 보며 다듬는다.
+설계 초안(v0.1.6)이다. 2026-11-17에 보수적 재검토를 거쳐 과장된 보장과 문서 사이의 모순을 고쳤다([09](docs/09-conservative-review.md)). 같은 날 그 결과로 계획을 다시 세우고, AI 검토 에이전트로 사전 검증했다([08](docs/08-roadmap.md), 09 §9.12). 이어서 외부 검토의 지적(대조 뒤의 오더 변경, 중간 크래시 복구, 감사의 적용 시점, 원점이 다른 단위의 환산, 문서 코드와 문법의 불일치)을 반영했다(09 §9.13). 두 번째 외부 검토의 반례(정정 중인 검사의 새 영상, 응답 유실, 착수 시점, 감사 전달 지연)는 영상 게이트웨이의 전이표([spec/gateway-transitions.md](spec/gateway-transitions.md))로 고정했다(09 §9.14). 세 번째 외부 검토가 사전 점검 모델의 검사 누락을 찾아, 모델과 본 보관소의 쓰기 규칙을 고쳤다(09 §9.15). 네 번째 외부 검토의 지적(알 수 없는 보관 내용과 원본의 수명, 오더 0개·여러 개의 등록)을 반영했다(09 §9.16). 다섯 번째 외부 검토의 지적(조회의 분류, 원본이 남은 철회됨의 폐기, 오더 없는 해제의 무효화)을 반영했다(09 §9.17). 저장소는 이때부터 Git으로 관리한다. 사람인 독립 검토자의 재검토는 관문 G0 전에 한다. 보장 문장은 조건과 검증 수단을 붙여 주장 대장([spec/claims.md](spec/claims.md))에 모았다. 실행 가능한 언어 실험 시제품은 위의 5절에 있다. 제품용 처리계의 다음 단계는 착수 관문 G0이다. 이름(상표 검토 전)과 문법은 가칭이며, P0(문법 실험) 단계에서 예제 코드를 직접 써 보며 다듬는다.

@@ -1,3 +1,4 @@
+// doc: roadmap(Class C 제품 적용, Class C 안전 등급의 설계 예시다, Codex)
 // 주입 속도 계산(IEC 62304 Class C 예시)
 // 단위 타입, 범위 타입, 계약, 추적성 어트리뷰트를 함께 쓰는 모습을 보여 준다.
 // 외부 입력은 범위 타입(Result)으로 거르고, 계약은 내부 불변식에만 쓴다(docs/07 7.2).
@@ -63,12 +64,7 @@ export fn infusion_rate_ug(dose: f64[ug/kg/min], weight: Weight, conc: Concentra
     infusion_rate(dose, weight, conc)
 }
 
-// 컴파일러가 거부하는 코드:
-//   infusion_rate(dose_ug, w, c)          ❌ 타입 불일치: Dose가 필요하다(ug 처방은 as로 환산한 뒤 Dose::new로 검증)
-//   Dose::new(5.0[mg/h])                  ❌ 차원 불일치: mg/h ≠ mg/kg/h
-//   Weight::new(raw).unwrap()             ❌ Class C: unwrap 금지. Result를 처리할 것
-//   history.push(rate)                    ❌ Class C: 초기화 이후 동적 할당 금지(#[init] 구간 밖의 Vec 확장)
-//   export fn raw(..) -> f64[mL/h]        ❌ Class C: 공개 함수가 내보내는 실수는 Finite이거나 범위 타입이어야 한다
+// 이 모듈을 잘못 사용하는 다섯 사례와 각 줄의 예상 진단은 docs/07-regulatory.md 7.2에 있다.
 
 #[test]
 #[verifies("SRS-PUMP-010")]

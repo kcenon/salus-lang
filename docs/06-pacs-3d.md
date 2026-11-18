@@ -72,6 +72,7 @@ struct CtSlice {
 ### 미니 PACS(SCP)
 
 ```salus
+// doc: requires borrowck-2
 module pacs.mini;
 
 import std.net.Tls;
@@ -176,7 +177,7 @@ struct Screen;   // 화면 픽셀
 
 let p: Point3<Lps> = slice.position;
 let q: Point3<Ras> = nifti.origin;
-let d = p.distance(q);                           // ❌ 오류: Point3<Lps>와 Point3<Ras>는 섞을 수 없음 [CL-11]
+let d = p.distance(q);                           // ❌ 오류: Point3<Lps>와 Point3<Ras>는 섞을 수 없음 [CL-11] // expect-error: E_SPACE
 let q_lps = Affine::<Ras, Lps>::flip_xy() * q;   // ✅ 변환은 명시적으로
 let d = p.distance(q_lps);                       // f64[mm]
 ```
@@ -186,6 +187,7 @@ let d = p.distance(q_lps);                       // f64[mm]
 ## 6.7 볼륨 구성과 검증
 
 ```salus
+// doc: roadmap(3D 렌더링, 볼륨 구성 API를 사용한다, Codex)
 let (vol, report) = Volume::from_series(&instances, VolumeOptions {
     spacing_tolerance: 0.01[mm],
     gantry_tilt: TiltPolicy::Resample,           // 기울어진 획득은 명시적으로 처리한다
@@ -223,12 +225,13 @@ let (vol, report) = Volume::from_series(&instances, VolumeOptions {
 GPU 렌더링 결과는 드라이버와 하드웨어에 따라 부동소수점 값이 달라질 수 있다. 그래서 역할을 나눈다.
 
 - **진단 수치**(거리, HU, ROI 평균, SUV)는 CPU의 결정적 경로(`measure::*`)로만 계산한다.
-- **GPU가 만든 픽셀**은 표시 전용인 `Displayed` 타입이다.
+- **GPU가 만든 픽셀**은 표시 전용인 `Displayed` 타입이다. 이 값을 측정 API에 넘기면 타입 오류가 난다 [CL-33].
 
 ```salus
+// doc: roadmap(3D 렌더링, 표시 픽셀과 측정 입력의 타입을 대조한다, Codex)
 let v             = measure::sample(&vol, cursor.position());  // ✅ 결정적. 단위는 Rescale Type이 정한다(RescaledValue)
 let px: Displayed = view.pick(mouse);                          // 화면에 보이는 값
-let bad = measure::roi_mean(&px);                              // ❌ 오류: Displayed는 측정 입력이 될 수 없음
+let bad = measure::roi_mean(&px);                              // ❌ 오류: Displayed는 측정 입력이 될 수 없음 // expect-error: E_TYPE
 ```
 
 - 볼륨 구성 경고가 있으면 측정값에 표지를 붙이고 화면에도 띄운다. 로그에만 남은 경고는 판독자가 보지 못한다.

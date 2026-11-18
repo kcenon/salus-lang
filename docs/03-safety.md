@@ -26,24 +26,24 @@
 - **Copy가 아닌 것**: `Phi<T>`와 `#[phi]` 뉴타입. PHI가 복사되는 지점은 코드에 `.clone()`으로 드러나야 한다.
 - **Clone도 아닌 것**: `Secret<T>`.
 
-C++에서 UB가 되는 세 장면은 Salus에서 컴파일 오류가 된다.
+C++에서 UB가 되는 세 장면은 Salus에서 컴파일 오류가 된다 [CL-31].
 
 ```salus
 // (1) 이동 후 사용. C++에서는 moved-from 객체에 접근하게 된다
 let vol = Volume::load(&series)?;
 let job = RenderJob::new(vol);          // vol의 소유권이 job으로 이동한다
-vol.dims();                             // ❌ 오류: 이동된 값 'vol'을 사용함
+vol.dims();                             // ❌ 오류: 이동된 값 'vol'을 사용함 // expect-error: E_MOVE
 
 // (2) 댕글링 참조. C++에서는 지역 변수의 참조를 반환하게 된다
 fn tag_label() -> &str {
     let s = String::from("PatientName");
-    &s                                  // ❌ 오류: 's'는 함수 끝에서 해제되는데 참조가 밖으로 나감
+    &s                                  // ❌ 오류: 's'는 함수 끝에서 해제되는데 참조가 밖으로 나감 // expect-error: E_LIFETIME
 }
 
 // (3) 반복자 무효화. C++에서는 순회 중에 vector를 수정하게 된다
 for inst in &series.instances {
     if inst.is_duplicate() {
-        series.instances.remove(inst.index);   // ❌ 오류: 공유 대여 중에는 배타 대여를 할 수 없음
+        series.instances.remove(inst.index);   // ❌ 오류: 공유 대여 중에는 배타 대여를 할 수 없음 // expect-error: E_BORROW
     }
 }
 series.instances.retain(|i| !i.is_duplicate()); // ✅ 의도를 그대로 표현하는 API
@@ -99,7 +99,7 @@ let rate   = 0.1[mg/kg/h] * weight;         // f64[mg/h]. 차원은 컴파일러
 let conc   = 1000.0[ug/mL];                 // 1.0[mg/mL]과 같다
 let flow: f64[mL/h] = (rate / conc) as f64[mL/h];   // ✅ mg와 ug가 상쇄되는 환산은 as로 명시한다(계수 1000)
 
-let bad: f64[mL/h] = dose / weight;         // ❌ 오류: mg/kg를 mL/h에 대입할 수 없음
+let bad: f64[mL/h] = dose / weight;         // ❌ 오류: mg/kg를 mL/h에 대입할 수 없음 // expect-error: E_UNIT
 let p = sensor.read_f64() as f64[mm[Hg]];   // 외부 값에 단위를 붙일 때는 명시적 as만 쓴다
 ```
 
@@ -133,7 +133,7 @@ let finding: Code<Snomed> = snomed!("22298006");  // 심근경색
 let dx:      Code<Kcd<9>> = kcd!("I21.9", edition: 9);   // 한국표준질병·사인분류 제9차. 판이 다르면 다른 타입이다
 
 fn order_lab(c: Code<Loinc>) { ... }
-order_lab(finding);                         // ❌ 오류: Code<Snomed>는 Code<Loinc>가 아님
+order_lab(finding);                         // ❌ 오류: Code<Snomed>는 Code<Loinc>가 아님 // expect-error: E_TYPE
 ```
 
 - 범위 타입에는 물리적으로나 장치상 불가능한 값을 막는 하드 범위만 쓴다. 측정 장치나 기기가 낼 수 없는 값이 여기에 해당한다. 사용 목적(intended use)에 따른 범위는 타입이 아니라 소프트 한계(확인 후 진행)로 다룬다(아래).
@@ -155,7 +155,7 @@ struct Patient {
     rrn:   Secret<ResidentNo>;   // 주민등록번호: 복사할 수 없고, 해제할 때 메모리를 0으로 덮어쓴다
 }
 
-io::println(f"{p.name}");                         // ❌ 오류: Phi<T>는 Display를 구현하지 않음
+io::println(f"{p.name}");                         // ❌ 오류: Phi<T>는 Display를 구현하지 않음 // expect-error: E_PHI
 log::info(f"환자 {p.id.pseudonym()} 입원");         // ✅ 가명 ID. 마스킹한 이름("홍*동")도 개인정보라 로그에 쓰지 않는다
 let shown = p.name.reveal(Purpose::Treatment);    // ✅ 명시적으로 열람하면 감사 로그에 자동 기록된다 [CL-10]
 let older = p.birth.map(|d| d.year() < 1960);     // Phi<bool>. 파생한 값도 PHI로 남는다

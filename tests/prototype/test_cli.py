@@ -1,0 +1,226 @@
+"""Run the Salus prototype through its public CLI against independent expectations."""
+import itertools
+from fractions import Fraction
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[2]
+BINARY = ROOT / "compiler/prototype/build/salus"
+
+
+def invoke(*args):
+    return subprocess.run([str(BINARY), *map(str, args)], capture_output=True, text=True, timeout=12)
+
+
+def program(body):
+    return "module experiment;\nexport fn main() {\n" + body + "\n}\n"
+
+
+class PrototypeCLI(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.source = Path(scratch.name) / "case.sal"
+
+    def write(self, source):
+        self.source.write_text(source, encoding="utf-8")
+
+    def valid(self, source, expected):
+        self.write(source)
+        checked = invoke("check", self.source)
+        self.assertEqual((checked.returncode, checked.stdout, checked.stderr), (0, "", ""))
+        ran = invoke("run", self.source)
+        self.assertEqual((ran.returncode, ran.stderr, ran.stdout), (0, "", expected))
+
+    def reject(self, source, code, line=None):
+        self.write(source)
+        for action in ("check", "run"):
+            result = invoke(action, self.source)
+            self.assertEqual((result.returncode, result.stdout), (1, ""), result)
+            at_line = str(line) if line is not None else "[1-9][0-9]*"
+            self.assertRegex(result.stderr, re.escape(str(self.source)) + ":" + at_line
+                             + r":[1-9][0-9]*: \[" + code + r"\] .+")
+            self.assertNotIn("PRIVATE-SENTINEL", result.stderr)
+        return result.stderr
+
+    def test_public_example(self):
+        self.valid((ROOT / "examples/prototype.sal").read_text(encoding="utf-8"), "1 g\n0 mm\naccepted\n")
+
+    def test_published_invalid_examples(self):
+        for case, code, line in [("unit", "E_UNIT", 5), ("frame", "E_SPACE", 5), ("phi", "E_PHI", 4)]:
+            with self.subTest(case=case):
+                fixture = Path(__file__).parent / "cases" / (case + ".sal")
+                result = self.reject(fixture.read_text(encoding="utf-8"), code, line)
+                self.assertNotIn("SYNTHETIC-ID", result)
+
+    def test_first_program_in_syntax_guide(self):
+        self.valid('module hello;\nimport std.io;\nexport fn main() {\n'
+                   'let name = "Salus"; io::println(f"안녕, {name}!");\n}', "안녕, Salus!\n")
+
+    def test_forward_calls_precedence_and_return(self):
+        self.valid('module app.math;\nfn main() { let x = twice(1 + 2 * 3); io::println(-x + 2); }\n'
+                   'fn twice(x: f64) -> f64 { return x * 2; }\n', "-12\n")
+
+    def test_unit_conversions_against_known_scales(self):
+        # Independent tables use mg, seconds, mm and mL as base units.
+        groups = [{"ug": .001, "mg": 1, "g": 1000, "kg": 1000000},
+                  {"ms": .001, "s": 1, "min": 60, "h": 3600},
+                  {"mm": 1, "cm": 10, "m": 1000}, {"mL": 1, "L": 1000}]
+        pairs = [(a, b, scales[a] / scales[b]) for scales in groups
+                 for a, b in itertools.product(scales, repeat=2)]
+        self.write(program("\n".join("io::println(1.0[%s] as f64[%s]);" % (a,b) for a,b,_ in pairs)))
+        result = invoke("run", self.source)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(result.stdout.splitlines()), len(pairs))
+        for (a, b, expected), row in zip(pairs, result.stdout.splitlines()):
+            with self.subTest(source=a, target=b):
+                value, unit = row.split()
+                self.assertEqual(unit, b)
+                self.assertAlmostEqual(float(value), expected, delta=abs(expected)*1e-12)
+
+    def test_compound_units_and_explicit_scale(self):
+        self.valid(program("let rate: f64[mg/h] = 2.0[mg/kg/h] * 3.0[kg];\n"
+                           "let conc = 3000.0[ug/mL];\n"
+                           "io::println((rate / conc) as f64[mL/h]);\n"
+                           "io::println((250.0[mL] / 1.0[L]) as f64[1]);\n"
+                           "io::println((250.0[mL] / 1.0[L]) as f64[%]);"), "2 mL/h\n0.25\n25 %\n")
+
+    def test_compound_scale_against_rational_oracle(self):
+        cases = [("mL", "mm.mm.mm", Fraction(1000)),
+                 ("g/h", "mg/s", Fraction(1000, 3600)),
+                 ("mm/min", "cm/h", Fraction(60, 10)),
+                 ("mL/L", "%", Fraction(100, 1000))]
+        self.write(program("\n".join(f"io::println(13[{a}] as f64[{b}]);" for a,b,_ in cases)))
+        result = invoke("run", self.source)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(result.stdout.splitlines()), len(cases))
+        for (_, unit, ratio), row in zip(cases, result.stdout.splitlines()):
+            value, label = row.split()
+            self.assertEqual(label, unit)
+            self.assertAlmostEqual(float(value), float(13*ratio), places=12)
+        message = self.reject(program("io::println(1[mg.mg.mg.mg.mg.mg.mg] as f64[g.g.g.g.g.g.g]);"), "E_UNIT")
+        self.assertRegex(message.lower(), r"exact|precision|correctly rounded")
+
+    def test_units_at_arithmetic_binding_call_return_and_cast(self):
+        cases = [program("io::println(3[kg] + 2[s]);"),
+                 program("let elapsed: f64[min] = 5[mm];"),
+                 program("let mixed = 1[mg] + 2[g];"),
+                 program("let value = (1[s] as f64) as f64[mg];"),
+                 program("io::println(1[kg] as f64[s]);"),
+                 program("io::println(1[notAUnit]);"),
+                 "module x; fn wrong() -> f64[kg] { 2[ms] } fn main() {}",
+                 "module x; fn take(x: f64[h]) {} fn main() { take(3[m]); }"]
+        for source in cases:
+            with self.subTest(source=source):
+                self.reject(source, "E_UNIT")
+        self.valid(program("let scalar = 2.5; io::println(scalar as f64[kg]);"), "2.5 kg\n")
+
+    def test_dimensionless_quantities_and_raw_attachment(self):
+        self.valid("module ratio; fn ratio(x: f64[1]) -> f64[1] { x }\n"
+                   "fn main() { let part = 0.25[1]; io::println(ratio(part) as f64[%]);\n"
+                   "io::println((2[mg] / 2[mg]) as f64[%]);\n"
+                   "let scalar: f64 = 0.25; io::println(scalar as f64[%]);\n"
+                   "io::println((50[%] as f64[1]) as f64[%]); }", "25 %\n100 %\n0.25 %\n50 %\n")
+        self.reject(program("let quantity = 0.25[1] as f64[kg];"), "E_UNIT")
+
+    def test_unit_token_boundaries(self):
+        for body in ["io::println(1[m L]);", "let x: f64[m g] = 1[mg];",
+                     "io::println(1[g] as f64[k g]);", "let x = 1[mg*s];"]:
+            with self.subTest(body=body):
+                self.reject(program(body), "E_UNIT")
+        self.valid(program("let x: f64[mg / h] = 10[mg / h]; io::println(x);"), "10 mg/h\n")
+
+    def test_coordinate_transform_both_directions(self):
+        for before, after in (("Lps", "Ras"), ("Ras", "Lps")):
+            with self.subTest(before=before):
+                self.valid(program(f"let a = Point3::<{before}>::new(2[mm], -4[mm], 7[mm]);\n"
+                                   f"let b = Point3::<{after}>::new(-2[mm], 4[mm], 10[mm]);\n"
+                                   f"let mapped = Affine::<{before}, {after}>::flip_xy() * a;\n"
+                                   "io::println(mapped.distance(b));"), "3 mm\n")
+
+    def test_frame_errors_at_boundaries_and_wrong_transform_direction(self):
+        point = "Point3::<Ras>::new(1[mm], 2[mm], 3[mm])"
+        cases = [program(f"let a: Point3<Lps> = {point};"),
+                 program(f"let a = {point} as Point3<Lps>;"),
+                 program(f"let a = Affine::<Lps,Ras>::flip_xy() * {point};"),
+                 f"module x; fn f(p: Point3<Lps>) {{}} fn main() {{ f({point}); }}"]
+        for source in cases:
+            with self.subTest(source=source):
+                self.reject(source, "E_SPACE")
+
+    def test_protection_survives_alias_clone_and_function_return(self):
+        header = 'module x; fn identity(p: Phi<str>) -> Phi<str> { p.clone() }\n'
+        inner = 'let a = Phi::new("PRIVATE-SENTINEL"); let b = identity(a);\n'
+        for sink in ("log::info(b);", "io::println(b);", 'log::info(f"event {b}");',
+                     "let raw: str = b;", "let raw = b as str;"):
+            with self.subTest(sink=sink):
+                self.reject(header + "fn main() {\n" + inner + sink + "\n}", "E_PHI", 4)
+        self.valid(header + "fn main() {" + inner + 'log::info("handled");}', "handled\n")
+
+    def test_checks_all_functions_before_any_side_effect(self):
+        self.reject('module x;\nfn main() { io::println("too early"); }\n'
+                    'fn unused(p: PatientId) { log::info(p); }', "E_PHI", 3)
+        self.reject('module x;\nfn main() { return; log::info(Phi::new("PRIVATE-SENTINEL")); }',
+                    "E_PHI", 2)
+
+    def test_format_strings_comments_and_escapes(self):
+        self.valid(program('/* one /* two */ */ let x = 2e1; // comment\n'
+                           'io::println(f"{{tag}} {x + 2}"); io::println("a\\tb");'), "{tag} 22\na\tb\n")
+
+    def test_invalid_syntax_and_full_input(self):
+        for source in ("module x; fn main() { let a = ; }", "module x; fn main() {} trailing",
+                       'module x; fn main() { io::println(f"bad {1"); }', "module x; /* open",
+                       "module x; fn main() { let x = 1[mg; }"):
+            with self.subTest(source=source):
+                self.reject(source, "E_SYNTAX")
+        self.reject(program("let x = (3 + 1); \nio::println(;)"), "E_SYNTAX", 4)
+
+    def test_name_resolution_and_static_types(self):
+        for source in (program("let x = missing;"), program("let x=1; let x=2;"),
+                       "module x; fn main() {} fn main() {}", "module x; fn f(x: f64, x: f64) {} fn main() {}"):
+            with self.subTest(source=source):
+                self.reject(source, "E_NAME")
+        self.reject('module x; fn main() {} fn wrong()->f64 { "text" }', "E_TYPE")
+
+    def test_grammar_list_terminators_and_bounded_expression(self):
+        self.valid("module x; fn keep(x: f64,) -> f64 { ; x } fn main() { ;; io::println(keep(3,),); }",
+                   "3\n")
+        self.valid(program("let p: Point3<Ras,> = Point3::<Ras,>::new(1[mm],2[mm],3[mm],);\n"
+                           "let q = Affine::<Ras,Lps,>::flip_xy() * p;\n"
+                           "io::println(q.distance(q,));"), "0 mm\n")
+        self.valid(program("io::println(" + "+".join(["1"]*36) + ");"), "36\n")
+        self.reject(program("io::println(" + "+".join(["1"]*1024) + ");"), "E_SYNTAX")
+
+    def test_unicode_column_and_explanation(self):
+        body = 'io::println("한글"); io::println(1[mg] + 1[s]);'
+        diagnostic = self.reject(program(body), "E_UNIT", 3)
+        self.assertIn(f":3:{body.index('+')+1}: [E_UNIT]", diagnostic)
+        self.assertIn("mg", diagnostic)
+        self.assertIn("s", diagnostic)
+
+    def test_runtime_failure_is_separate_from_check(self):
+        for source in [program("io::println(1.0 / 0.0);"),
+                       "module x; fn looped() -> f64 { looped() } fn main() { io::println(looped()); }"]:
+            with self.subTest(source=source):
+                self.write(source)
+                self.assertEqual(invoke("check", self.source).returncode, 0)
+                run = invoke("run", self.source)
+                self.assertEqual((run.returncode, run.stdout), (1, ""))
+                self.assertIn("[E_RUNTIME]", run.stderr)
+
+    def test_command_contract(self):
+        self.assertEqual(invoke("--help").returncode, 0)
+        for args in [(), ("unknown", "file"), ("run", self.source), ("check",), ("run", "a", "b")]:
+            with self.subTest(args=args):
+                self.assertEqual(invoke(*args).returncode, 2)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and Path(sys.argv[1]).is_file():
+        BINARY = Path(sys.argv.pop(1)).resolve()
+    unittest.main(verbosity=2)

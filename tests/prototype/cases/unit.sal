@@ -1,0 +1,6 @@
+module sample.unit;
+fn main() {
+    let mass = 250.0[mg];
+    let elapsed = 1.0[s];
+    io::println(mass + elapsed);
+}
