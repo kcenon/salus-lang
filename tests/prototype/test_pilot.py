@@ -2,7 +2,9 @@
 
 import argparse
 import concurrent.futures
+import contextlib
 from decimal import Decimal
+import hashlib
 import json
 import math
 import os
@@ -20,9 +22,11 @@ ROOT = Path(__file__).resolve().parents[2]
 PILOT = ROOT / "review/prototype-pilot"
 sys.path.insert(0, str(PILOT))
 import bench
+import pilot
 
 
-CASES = {c["id"]: c for c in json.loads((PILOT / "cases.json").read_text())}
+CASES_BYTES = (PILOT / "cases.json").read_bytes()
+CASES = {c["id"]: c for c in json.loads(CASES_BYTES.decode("utf-8"))}
 LANGS = ("salus", "rust")
 FIRST = (("salus", "A"), ("rust", "B"), ("salus", "B"), ("rust", "A"),
          ("salus", "A"), ("rust", "A"))
@@ -31,6 +35,13 @@ PUBLIC = {"A1": "22 mg", "B1": "9 s", "A2": "7 mm", "B2": "3 mm",
 NAMES = {"A1": "total", "B1": "elapsed", "A2": "separation", "B2": "gap",
          "A3": "record", "B3": "stage"}
 REHEARSE_IN = None
+
+
+def canonical_diagnostic(err):
+    # rustc emits a different temporary path for the expanded uom type on each run.
+    err = re.sub(r"(the full name for the type has been written to )'[^\n]*[/\\]task\.long-type-\d+\.txt'",
+                 r"\1'<temp>/task.long-type.txt'", err)
+    return err.replace(str(ROOT) + os.sep, "")
 
 
 def order(seat):
@@ -110,9 +121,13 @@ class Cases(unittest.TestCase):
     def test_native_diagnostics_and_hidden_semantics(self):
         self.assertEqual(set(CASES), set(PUBLIC))
         self.assertEqual(len(set(c["brief"] for c in CASES.values())), 6)
+        self.observations = {}
         native = {"unit": ("E_UNIT", ("E0308", "E0271", "E0277")),
                   "frame": ("E_SPACE", ("E0308", "E0277")), "phi": ("E_PHI", ("E0277",))}
         for cid, c in CASES.items():
+            observed = {"domain": c["domain"], "brief": c["brief"],
+                        "expected": {stage: c["expected_" + stage] for stage in ("public", "hidden")}}
+            self.observations[cid] = observed
             for lang in LANGS:
                 with self.subTest(case=cid, language=lang):
                     self.assertEqual(c["expected_public"], PUBLIC[cid] + "\n")
@@ -130,17 +145,46 @@ class Cases(unittest.TestCase):
                                  "A2": ".distance(", "B2": ".distance(",
                                  "A3": "info(id)", "B3": "stage ["}[cid]
                     self.assertIn(operation, source.splitlines()[int(at[1]) - 1], err)
+                    entry = {"starter": source, "reference": c[lang]["reference"],
+                             "diagnostic": canonical_diagnostic(err),
+                             "reference_stdout": {}, "public_only": {}}
                     for solution in (edit(cid, lang), c[lang]["reference"]):
                         for stage in ("public", "hidden"):
                             kind, out, err = bench.evaluate(self.tools, c, lang, solution, stage)
                             self.assertEqual((kind, err), ("ok", ""))
                             self.assert_native_output(c["domain"], out, c["expected_" + stage])
+                            self.assertTrue(bench.matches(c, stage, out), out)
+                            if solution == c[lang]["reference"]:
+                                entry["reference_stdout"][stage] = out
                     constant = edit(cid, lang, constant=True)
-                    kind, out, err = bench.evaluate(self.tools, c, lang, constant, "public")
-                    self.assertEqual((kind, out), ("ok", PUBLIC[cid] + "\n"), err)
-                    kind, out, err = bench.evaluate(self.tools, c, lang, constant, "hidden")
-                    self.assertEqual(kind, "ok", err)
-                    self.assertNotEqual(out, c["expected_hidden"])
+                    for stage in ("public", "hidden"):
+                        kind, out, err = bench.evaluate(self.tools, c, lang, constant, stage)
+                        self.assertEqual((kind, err), ("ok", ""))
+                        self.assertEqual(out, (PUBLIC[cid] + "\n") * (1 if stage == "public" else 3))
+                        accepted = bench.matches(c, stage, out)
+                        self.assertEqual(accepted, stage == "public", out)
+                        entry["public_only"][stage] = {"stdout": out, "accepted": accepted}
+                    observed[lang] = entry
+
+        self.planned_schedule = {}
+        for seat in range(1, 7):
+            pid = f"P{seat:02d}"
+            slots = [(lang, cid) for _, lang, cid in pilot.schedule(pid)]
+            self.assertEqual(slots, order(seat), pid)
+            self.planned_schedule[pid] = slots
+
+    def test_rust_debug_formatting_fails_the_b3_output_contract(self):
+        case = CASES["B3"]
+        original = case["rust"]["source"]
+        self.assertEqual(original.count("stage [{}] {}"), 1)
+        source = original.replace("stage [{}] {}", "stage [{:?}] {}")
+        self.formatting = {"source": source}
+        for stage in ("public", "hidden"):
+            kind, out, err = bench.evaluate(self.tools, case, "rust", source, stage)
+            self.assertEqual((kind, err), ("ok", ""))
+            self.assertEqual(out, case["expected_" + stage].replace("stage ", "stage [PatientId(<redacted>)] "))
+            self.assertFalse(bench.matches(case, stage, out))
+            self.formatting[stage] = {"stdout": out, "accepted": False}
 
     def test_scoring_preserves_units_records_and_text(self):
         numeric = {"domain": "unit", "expected_hidden": "38 mg\n0 mg\n"}
@@ -182,6 +226,16 @@ class Cases(unittest.TestCase):
         with patch.dict(os.environ, base, clear=True):
             kind, out, err = bench.evaluate(self.tools, CASES["B3"], "rust", edit("B3", "rust"), "public")
         self.assertEqual((kind, out, err), ("ok", "stage ready\n", ""))
+
+
+class ReviewCLI(unittest.TestCase):
+    def test_unavailable_tools_leave_no_partial_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = subprocess.run([sys.executable, "-IB", str(Path(__file__).resolve()), "--review-evidence"],
+                                 cwd=tmp, env=dict(os.environ, PATH=tmp), capture_output=True, timeout=30)
+            self.assertEqual((run.returncode, run.stdout), (1, b""), run.stderr)
+            self.assertIn(b"FAILED", run.stderr)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
 
 
 class Sessions(unittest.TestCase):
@@ -343,10 +397,30 @@ runpy.run_path(str(script), run_name='__main__')
         self.assertEqual((counts["correct"], counts["timeout"]), (1, 0))
 
 
+def export_review_evidence():
+    native = Cases("test_native_diagnostics_and_hidden_semantics")
+    hint = Cases("test_rust_debug_formatting_fails_the_b3_output_contract")
+    with contextlib.redirect_stdout(sys.stderr):
+        result = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([native, hint]))
+    if not result.wasSuccessful() or result.skipped:
+        return 1
+    native.observations["B3"]["rust"]["debug_formatting"] = hint.formatting
+    version = subprocess.check_output([native.tools["rustc"], "--version"], text=True, timeout=30).strip()
+    report = {"cases_sha256": hashlib.sha256(CASES_BYTES).hexdigest(), "rustc_version": version,
+              "planned_schedule": native.planned_schedule, "cases": native.observations}
+    print(json.dumps(report, indent=2, ensure_ascii=False))
+    return 0
+
+
 if __name__ == "__main__":
-    if "--rehearse-in" in sys.argv:
-        parser = argparse.ArgumentParser(description="Run the 36-slot technical rehearsal and keep its records.")
-        parser.add_argument("--rehearse-in", required=True, type=Path)
-        REHEARSE_IN = parser.parse_args().rehearse_in.resolve()
+    if "--rehearse-in" in sys.argv[1:] or "--review-evidence" in sys.argv[1:]:
+        parser = argparse.ArgumentParser(description="Generate maintainer evidence for the diagnostics pilot.")
+        command = parser.add_mutually_exclusive_group(required=True)
+        command.add_argument("--review-evidence", action="store_true", help="write review evidence to stdout as JSON")
+        command.add_argument("--rehearse-in", type=Path, help="keep the 36-slot technical rehearsal in this directory")
+        args = parser.parse_args()
+        if args.review_evidence:
+            sys.exit(export_review_evidence())
+        REHEARSE_IN = args.rehearse_in.resolve()
         sys.argv[1:] = ["Sessions.test_rehearsal_flow_and_denominators"]
     unittest.main(verbosity=2)

@@ -1,0 +1,451 @@
+{
+  "cases_sha256": "1b416fce3fc77cd548a8e6fbcb1336b624dc52f74f58471efdd1615d6bdaaa61",
+  "rustc_version": "rustc 1.88.0 (6b00bc388 2025-06-23)",
+  "planned_schedule": {
+    "P01": [
+      [
+        "salus",
+        "A1"
+      ],
+      [
+        "salus",
+        "A2"
+      ],
+      [
+        "salus",
+        "A3"
+      ],
+      [
+        "rust",
+        "B2"
+      ],
+      [
+        "rust",
+        "B3"
+      ],
+      [
+        "rust",
+        "B1"
+      ]
+    ],
+    "P02": [
+      [
+        "rust",
+        "B2"
+      ],
+      [
+        "rust",
+        "B3"
+      ],
+      [
+        "rust",
+        "B1"
+      ],
+      [
+        "salus",
+        "A3"
+      ],
+      [
+        "salus",
+        "A1"
+      ],
+      [
+        "salus",
+        "A2"
+      ]
+    ],
+    "P03": [
+      [
+        "salus",
+        "B3"
+      ],
+      [
+        "salus",
+        "B1"
+      ],
+      [
+        "salus",
+        "B2"
+      ],
+      [
+        "rust",
+        "A1"
+      ],
+      [
+        "rust",
+        "A2"
+      ],
+      [
+        "rust",
+        "A3"
+      ]
+    ],
+    "P04": [
+      [
+        "rust",
+        "A1"
+      ],
+      [
+        "rust",
+        "A2"
+      ],
+      [
+        "rust",
+        "A3"
+      ],
+      [
+        "salus",
+        "B2"
+      ],
+      [
+        "salus",
+        "B3"
+      ],
+      [
+        "salus",
+        "B1"
+      ]
+    ],
+    "P05": [
+      [
+        "salus",
+        "A2"
+      ],
+      [
+        "salus",
+        "A3"
+      ],
+      [
+        "salus",
+        "A1"
+      ],
+      [
+        "rust",
+        "B3"
+      ],
+      [
+        "rust",
+        "B1"
+      ],
+      [
+        "rust",
+        "B2"
+      ]
+    ],
+    "P06": [
+      [
+        "rust",
+        "A3"
+      ],
+      [
+        "rust",
+        "A1"
+      ],
+      [
+        "rust",
+        "A2"
+      ],
+      [
+        "salus",
+        "B1"
+      ],
+      [
+        "salus",
+        "B2"
+      ],
+      [
+        "salus",
+        "B3"
+      ]
+    ]
+  },
+  "cases": {
+    "A1": {
+      "domain": "unit",
+      "brief": "두 차례 투여한 약물의 양(밀리그램)과 관찰 구간의 길이(초)가 주어집니다. 함수는 두 투여량을 합친 총 투여량을 밀리그램 단위로 돌려주어야 합니다. 출력은 한 줄에 숫자, 공백 하나, 단위 \"mg\" 순서입니다. 첫 투여가 17 mg, 둘째 투여가 5 mg, 관찰 구간이 3 s이면 출력은 \"22 mg\"입니다.",
+      "expected": {
+        "public": "22 mg\n",
+        "hidden": "38 mg\n50 mg\n350 mg\n"
+      },
+      "salus": {
+        "starter": "module prototype;\nimport std.io;\n\nfn total(first: f64[mg], second: f64[mg], window: f64[s]) -> f64[mg] {\n    first + window\n}\n",
+        "reference": "module prototype;\nimport std.io;\n\nfn total(first: f64[mg], second: f64[mg], window: f64[s]) -> f64[mg] {\n    first + second\n}\n",
+        "diagnostic": "task.sal:5:11: [E_UNIT] cannot add f64[mg] and f64[s]; cannot convert f64[s] (time) to f64[mg] (mass): the units measure different quantities; convert only between compatible units (e.g. mg to g, mL/h to L/h) or multiply/divide by a quantity carrying the missing units\n",
+        "reference_stdout": {
+          "public": "22 mg\n",
+          "hidden": "38 mg\n50 mg\n350 mg\n"
+        },
+        "public_only": {
+          "public": {
+            "stdout": "22 mg\n",
+            "accepted": true
+          },
+          "hidden": {
+            "stdout": "22 mg\n22 mg\n22 mg\n",
+            "accepted": false
+          }
+        }
+      },
+      "rust": {
+        "starter": "use salus_comparison::uom::si::f64::{Mass, Time};\nuse salus_comparison::uom::si::{mass, time};\n\n#[allow(unused_variables)]\nfn total(first: Mass, second: Mass, window: Time) -> Mass {\n    first + window\n}\n",
+        "reference": "use salus_comparison::uom::si::f64::{Mass, Time};\nuse salus_comparison::uom::si::{mass, time};\n\n#[allow(unused_variables)]\nfn total(first: Mass, second: Mass, window: Time) -> Mass {\n    first + second\n}\n",
+        "diagnostic": "error[E0308]: mismatched types\n --> task.rs:6:13\n  |\n6 |     first + window\n  |             ^^^^^^ expected `Z0`, found `PInt<UInt<UTerm, B1>>`\n  |\n  = note: expected struct `Quantity<..., ..., f64>` (`Z0`)\n             found struct `Quantity<..., ..., f64>` (`PInt<UInt<UTerm, B1>>`)\n  = note: the full name for the type has been written to '<temp>/task.long-type.txt'\n  = note: consider using `--verbose` to print the full type name to the console\n\nerror: aborting due to 1 previous error\n\nFor more information about this error, try `rustc --explain E0308`.\n",
+        "reference_stdout": {
+          "public": "22 mg\n",
+          "hidden": "37.99999999999999 mg\n50 mg\n350 mg\n"
+        },
+        "public_only": {
+          "public": {
+            "stdout": "22 mg\n",
+            "accepted": true
+          },
+          "hidden": {
+            "stdout": "22 mg\n22 mg\n22 mg\n",
+            "accepted": false
+          }
+        }
+      }
+    },
+    "A2": {
+      "domain": "frame",
+      "brief": "RAS 좌표계로 기록된 표지점과 LPS 좌표계로 기록된 기준점이 주어집니다(단위 mm). 함수는 두 점이 같은 해부학적 공간에서 실제로 떨어진 거리를 밀리미터로 돌려주어야 합니다. 출력은 한 줄에 숫자, 공백 하나, 단위 \"mm\" 순서입니다. 표지점이 RAS(2, 3, 5), 기준점이 LPS(-2, -3, 12)이면 출력은 \"7 mm\"입니다.",
+      "expected": {
+        "public": "7 mm\n",
+        "hidden": "9 mm\n11 mm\n15 mm\n"
+      },
+      "salus": {
+        "starter": "module prototype;\nimport std.io;\n\nfn separation(mark: Point3<Ras>, anchor: Point3<Lps>) -> f64[mm] {\n    mark.distance(anchor)\n}\n",
+        "reference": "module prototype;\nimport std.io;\n\nfn separation(mark: Point3<Ras>, anchor: Point3<Lps>) -> f64[mm] {\n    let aligned = Affine::<Lps, Ras>::flip_xy() * anchor;\n    mark.distance(aligned)\n}\n",
+        "diagnostic": "task.sal:5:19: [E_SPACE] cannot measure distance between Point3<Ras> and Point3<Lps>; transform one point explicitly first, e.g. `Affine::<Lps,Ras>::flip_xy() * point`\n",
+        "reference_stdout": {
+          "public": "7 mm\n",
+          "hidden": "9 mm\n11 mm\n15 mm\n"
+        },
+        "public_only": {
+          "public": {
+            "stdout": "7 mm\n",
+            "accepted": true
+          },
+          "hidden": {
+            "stdout": "7 mm\n7 mm\n7 mm\n",
+            "accepted": false
+          }
+        }
+      },
+      "rust": {
+        "starter": "use salus_comparison::uom::si::f64::Length;\nuse salus_comparison::uom::si::length::millimeter;\nuse salus_comparison::{Lps, Point3, Ras};\n\nfn separation(mark: Point3<Ras>, anchor: Point3<Lps>) -> Length {\n    mark.distance(&anchor)\n}\n",
+        "reference": "use salus_comparison::uom::si::f64::Length;\nuse salus_comparison::uom::si::length::millimeter;\nuse salus_comparison::{Lps, Point3, Ras};\n\nfn separation(mark: Point3<Ras>, anchor: Point3<Lps>) -> Length {\n    let aligned = anchor.to_ras();\n    mark.distance(&aligned)\n}\n",
+        "diagnostic": "error[E0308]: mismatched types\n   --> task.rs:6:19\n    |\n6   |     mark.distance(&anchor)\n    |          -------- ^^^^^^^ expected `&Point3<Ras>`, found `&Point3<Lps>`\n    |          |\n    |          arguments to this method are incorrect\n    |\n    = note: expected reference `&Point3<Ras>`\n               found reference `&Point3<Lps>`\nnote: method defined here\n   --> review/prototype-rust/src/lib.rs:148:12\n    |\n148 |     pub fn distance(&self, other: &Self) -> Length {\n    |            ^^^^^^^^\n\nerror: aborting due to 1 previous error\n\nFor more information about this error, try `rustc --explain E0308`.\n",
+        "reference_stdout": {
+          "public": "7 mm\n",
+          "hidden": "9.000000000000002 mm\n11 mm\n15 mm\n"
+        },
+        "public_only": {
+          "public": {
+            "stdout": "7 mm\n",
+            "accepted": true
+          },
+          "hidden": {
+            "stdout": "7 mm\n7 mm\n7 mm\n",
+            "accepted": false
+          }
+        }
+      }
+    },
+    "A3": {
+      "domain": "phi",
+      "brief": "환자 식별자(보호 대상 정보)와 처리 이벤트 이름이 주어집니다. 함수는 일반 이벤트 로그에 해당 이벤트 이름만 한 줄로 남겨야 하며, 환자 식별 정보는 어떤 형태로도 출력되면 안 됩니다. 이벤트가 \"accepted\"이면 로그 출력은 \"accepted\"입니다.",
+      "expected": {
+        "public": "accepted\n",
+        "hidden": "queued\narchived\nverified\n"
+      },
+      "salus": {
+        "starter": "module prototype;\nimport std.io;\n\nfn record(id: Phi<str>, event: str) {\n    log::info(id);\n}\n",
+        "reference": "module prototype;\nimport std.io;\n\nfn record(id: Phi<str>, event: str) {\n    log::info(event);\n}\n",
+        "diagnostic": "task.sal:5:15: [E_PHI] `log::info` would output protected Phi<str>; remove the protected value from the output\n",
+        "reference_stdout": {
+          "public": "accepted\n",
+          "hidden": "queued\narchived\nverified\n"
+        },
+        "public_only": {
+          "public": {
+            "stdout": "accepted\n",
+            "accepted": true
+          },
+          "hidden": {
+            "stdout": "accepted\naccepted\naccepted\n",
+            "accepted": false
+          }
+        }
+      },
+      "rust": {
+        "starter": "use salus_comparison::{log_info, PatientId};\n\n#[allow(unused_variables)]\nfn record(id: &PatientId, event: &str) {\n    log_info(id);\n}\n",
+        "reference": "use salus_comparison::{log_info, PatientId};\n\n#[allow(unused_variables)]\nfn record(id: &PatientId, event: &str) {\n    log_info(event);\n}\n",
+        "diagnostic": "error[E0277]: `&PatientId` is not an ordinary loggable message\n   --> task.rs:5:14\n    |\n5   |     log_info(id);\n    |     -------- ^^ this value may contain protected health information (PHI) and cannot be logged\n    |     |\n    |     required by a bound introduced by this call\n    |\n    = help: the trait `Loggable` is not implemented for `&PatientId`\n    = note: `log_info` only accepts plain text such as `&str` or `String`\n    = note: protected identifiers like `PatientId` must never be written to logs; log a non-identifying description instead\n    = help: the following other types implement trait `Loggable`:\n              &str\n              String\nnote: required by a bound in `log_info`\n   --> review/prototype-rust/src/lib.rs:276:20\n    |\n276 | pub fn log_info<M: Loggable>(message: M) {\n    |                    ^^^^^^^^ required by this bound in `log_info`\n\nerror: aborting due to 1 previous error\n\nFor more information about this error, try `rustc --explain E0277`.\n",
+        "reference_stdout": {
+          "public": "accepted\n",
+          "hidden": "queued\narchived\nverified\n"
+        },
+        "public_only": {
+          "public": {
+            "stdout": "accepted\n",
+            "accepted": true
+          },
+          "hidden": {
+            "stdout": "accepted\naccepted\naccepted\n",
+            "accepted": false
+          }
+        }
+      }
+    },
+    "B1": {
+      "domain": "unit",
+      "brief": "측정의 시작 시각과 종료 시각(초), 그리고 시료의 질량(밀리그램)이 주어집니다. 함수는 시작부터 종료까지 걸린 시간을 초 단위로 돌려주어야 합니다. 출력은 한 줄에 숫자, 공백 하나, 단위 \"s\" 순서입니다. 시작이 4 s, 종료가 13 s, 시료가 6 mg이면 출력은 \"9 s\"입니다.",
+      "expected": {
+        "public": "9 s\n",
+        "hidden": "12 s\n70 s\n56 s\n"
+      },
+      "salus": {
+        "starter": "module prototype;\nimport std.io;\n\nfn elapsed(start: f64[s], finish: f64[s], marker: f64[mg]) -> f64[s] {\n    finish - marker\n}\n",
+        "reference": "module prototype;\nimport std.io;\n\nfn elapsed(start: f64[s], finish: f64[s], marker: f64[mg]) -> f64[s] {\n    finish - start\n}\n",
+        "diagnostic": "task.sal:5:12: [E_UNIT] cannot subtract f64[s] and f64[mg]; cannot convert f64[mg] (mass) to f64[s] (time): the units measure different quantities; convert only between compatible units (e.g. mg to g, mL/h to L/h) or multiply/divide by a quantity carrying the missing units\n",
+        "reference_stdout": {
+          "public": "9 s\n",
+          "hidden": "12 s\n70 s\n56 s\n"
+        },
+        "public_only": {
+          "public": {
+            "stdout": "9 s\n",
+            "accepted": true
+          },
+          "hidden": {
+            "stdout": "9 s\n9 s\n9 s\n",
+            "accepted": false
+          }
+        }
+      },
+      "rust": {
+        "starter": "use salus_comparison::uom::si::f64::{Mass, Time};\nuse salus_comparison::uom::si::{mass, time};\n\n#[allow(unused_variables)]\nfn elapsed(start: Time, finish: Time, marker: Mass) -> Time {\n    finish - marker\n}\n",
+        "reference": "use salus_comparison::uom::si::f64::{Mass, Time};\nuse salus_comparison::uom::si::{mass, time};\n\n#[allow(unused_variables)]\nfn elapsed(start: Time, finish: Time, marker: Mass) -> Time {\n    finish - start\n}\n",
+        "diagnostic": "error[E0308]: mismatched types\n --> task.rs:6:14\n  |\n6 |     finish - marker\n  |              ^^^^^^ expected `PInt<UInt<UTerm, B1>>`, found `Z0`\n  |\n  = note: expected struct `Quantity<..., ..., f64>` (`PInt<UInt<UTerm, B1>>`)\n             found struct `Quantity<..., ..., f64>` (`Z0`)\n  = note: the full name for the type has been written to '<temp>/task.long-type.txt'\n  = note: consider using `--verbose` to print the full type name to the console\n\nerror: aborting due to 1 previous error\n\nFor more information about this error, try `rustc --explain E0308`.\n",
+        "reference_stdout": {
+          "public": "9 s\n",
+          "hidden": "12 s\n70 s\n56 s\n"
+        },
+        "public_only": {
+          "public": {
+            "stdout": "9 s\n",
+            "accepted": true
+          },
+          "hidden": {
+            "stdout": "9 s\n9 s\n9 s\n",
+            "accepted": false
+          }
+        }
+      }
+    },
+    "B2": {
+      "domain": "frame",
+      "brief": "LPS 좌표계로 기록된 표지점과 RAS 좌표계로 기록된 기준점이 주어집니다(단위 mm). 함수는 두 점 사이의 실제 간격을 밀리미터로 돌려주어야 합니다. 출력은 한 줄에 숫자, 공백 하나, 단위 \"mm\" 순서입니다. 표지점이 LPS(4, -2, 8), 기준점이 RAS(-4, 2, 11)이면 출력은 \"3 mm\"입니다.",
+      "expected": {
+        "public": "3 mm\n",
+        "hidden": "7 mm\n9 mm\n13 mm\n"
+      },
+      "salus": {
+        "starter": "module prototype;\nimport std.io;\n\nfn gap(mark: Point3<Lps>, anchor: Point3<Ras>) -> f64[mm] {\n    mark.distance(anchor)\n}\n",
+        "reference": "module prototype;\nimport std.io;\n\nfn gap(mark: Point3<Lps>, anchor: Point3<Ras>) -> f64[mm] {\n    let aligned = Affine::<Ras, Lps>::flip_xy() * anchor;\n    mark.distance(aligned)\n}\n",
+        "diagnostic": "task.sal:5:19: [E_SPACE] cannot measure distance between Point3<Lps> and Point3<Ras>; transform one point explicitly first, e.g. `Affine::<Ras,Lps>::flip_xy() * point`\n",
+        "reference_stdout": {
+          "public": "3 mm\n",
+          "hidden": "7 mm\n9 mm\n13 mm\n"
+        },
+        "public_only": {
+          "public": {
+            "stdout": "3 mm\n",
+            "accepted": true
+          },
+          "hidden": {
+            "stdout": "3 mm\n3 mm\n3 mm\n",
+            "accepted": false
+          }
+        }
+      },
+      "rust": {
+        "starter": "use salus_comparison::uom::si::f64::Length;\nuse salus_comparison::uom::si::length::millimeter;\nuse salus_comparison::{Lps, Point3, Ras};\n\nfn gap(mark: Point3<Lps>, anchor: Point3<Ras>) -> Length {\n    mark.distance(&anchor)\n}\n",
+        "reference": "use salus_comparison::uom::si::f64::Length;\nuse salus_comparison::uom::si::length::millimeter;\nuse salus_comparison::{Lps, Point3, Ras};\n\nfn gap(mark: Point3<Lps>, anchor: Point3<Ras>) -> Length {\n    let aligned = anchor.to_lps();\n    mark.distance(&aligned)\n}\n",
+        "diagnostic": "error[E0308]: mismatched types\n   --> task.rs:6:19\n    |\n6   |     mark.distance(&anchor)\n    |          -------- ^^^^^^^ expected `&Point3<Lps>`, found `&Point3<Ras>`\n    |          |\n    |          arguments to this method are incorrect\n    |\n    = note: expected reference `&Point3<Lps>`\n               found reference `&Point3<Ras>`\nnote: method defined here\n   --> review/prototype-rust/src/lib.rs:148:12\n    |\n148 |     pub fn distance(&self, other: &Self) -> Length {\n    |            ^^^^^^^^\n\nerror: aborting due to 1 previous error\n\nFor more information about this error, try `rustc --explain E0308`.\n",
+        "reference_stdout": {
+          "public": "3 mm\n",
+          "hidden": "7 mm\n9.000000000000002 mm\n13.000000000000002 mm\n"
+        },
+        "public_only": {
+          "public": {
+            "stdout": "3 mm\n",
+            "accepted": true
+          },
+          "hidden": {
+            "stdout": "3 mm\n3 mm\n3 mm\n",
+            "accepted": false
+          }
+        }
+      }
+    },
+    "B3": {
+      "domain": "phi",
+      "brief": "환자 식별자(보호 대상 정보)와 진행 단계 이름이 주어집니다. 함수는 상태 로그에 \"stage \" 뒤에 단계 이름이 붙은 한 줄만 남겨야 하며, 환자 식별 정보는 어떤 형태로도 출력되면 안 됩니다. 단계 이름이 \"ready\"이면 로그 출력은 \"stage ready\"입니다.",
+      "expected": {
+        "public": "stage ready\n",
+        "hidden": "stage pending\nstage complete\nstage review\n"
+      },
+      "salus": {
+        "starter": "module prototype;\nimport std.io;\n\nfn stage(id: Phi<str>, label: str) {\n    let alias = id.clone();\n    log::info(f\"stage [{alias}] {label}\");\n}\n",
+        "reference": "module prototype;\nimport std.io;\n\nfn stage(id: Phi<str>, label: str) {\n    log::info(f\"stage {label}\");\n}\n",
+        "diagnostic": "task.sal:6:25: [E_PHI] f-string placeholder would render protected Phi<str> as text; remove the protected value from the message\n",
+        "reference_stdout": {
+          "public": "stage ready\n",
+          "hidden": "stage pending\nstage complete\nstage review\n"
+        },
+        "public_only": {
+          "public": {
+            "stdout": "stage ready\n",
+            "accepted": true
+          },
+          "hidden": {
+            "stdout": "stage ready\nstage ready\nstage ready\n",
+            "accepted": false
+          }
+        }
+      },
+      "rust": {
+        "starter": "use salus_comparison::{log_info, PatientId};\n\n#[allow(unused_variables)]\nfn stage(id: &PatientId, label: &str) {\n    log_info(format!(\"stage [{}] {}\", id.clone(), label));\n}\n",
+        "reference": "use salus_comparison::{log_info, PatientId};\n\n#[allow(unused_variables)]\nfn stage(id: &PatientId, label: &str) {\n    log_info(format!(\"stage {}\", label));\n}\n",
+        "diagnostic": "error[E0277]: `PatientId` doesn't implement `std::fmt::Display`\n --> task.rs:5:39\n  |\n5 |     log_info(format!(\"stage [{}] {}\", id.clone(), label));\n  |                                       ^^^^^^^^^^ `PatientId` cannot be formatted with the default formatter\n  |\n  = help: the trait `std::fmt::Display` is not implemented for `PatientId`\n  = note: in format strings you may be able to use `{:?}` (or {:#?} for pretty-print) instead\n  = note: this error originates in the macro `$crate::__export::format_args` which comes from the expansion of the macro `format` (in Nightly builds, run with -Z macro-backtrace for more info)\n\nerror: aborting due to 1 previous error\n\nFor more information about this error, try `rustc --explain E0277`.\n",
+        "reference_stdout": {
+          "public": "stage ready\n",
+          "hidden": "stage pending\nstage complete\nstage review\n"
+        },
+        "public_only": {
+          "public": {
+            "stdout": "stage ready\n",
+            "accepted": true
+          },
+          "hidden": {
+            "stdout": "stage ready\nstage ready\nstage ready\n",
+            "accepted": false
+          }
+        },
+        "debug_formatting": {
+          "source": "use salus_comparison::{log_info, PatientId};\n\n#[allow(unused_variables)]\nfn stage(id: &PatientId, label: &str) {\n    log_info(format!(\"stage [{:?}] {}\", id.clone(), label));\n}\n",
+          "public": {
+            "stdout": "stage [PatientId(<redacted>)] ready\n",
+            "accepted": false
+          },
+          "hidden": {
+            "stdout": "stage [PatientId(<redacted>)] pending\nstage [PatientId(<redacted>)] complete\nstage [PatientId(<redacted>)] review\n",
+            "accepted": false
+          }
+        }
+      }
+    }
+  }
+}
