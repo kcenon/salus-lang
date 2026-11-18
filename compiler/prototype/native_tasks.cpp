@@ -58,6 +58,35 @@ std::int32_t salus_scope_open(std::int32_t line, std::int32_t col) {
     return StackTasks::open({line, col});
 }
 
+std::int32_t salus_timed_open(std::int32_t tick, std::int32_t line, std::int32_t col) {
+    return StackTasks::timed_open(tick, {line, col});
+}
+
+std::int32_t salus_scope_close(std::int32_t scope, std::int32_t line, std::int32_t col) {
+    return StackTasks::close(scope, {line, col});
+}
+
+std::int32_t salus_scope_expired(std::int32_t scope) { return StackTasks::expired(scope); }
+std::int32_t salus_task_cancelled() { return StackTasks::cancelled(); }
+
+std::int32_t salus_clock_now(std::int32_t, std::int32_t) { return StackTasks::now(); }
+
+void salus_sleep_until(std::int32_t tick, std::int32_t line, std::int32_t col) {
+    StackTasks::sleep_until(tick, {line, col});
+}
+
+std::int32_t salus_atomic_new(std::int32_t value, std::int32_t line, std::int32_t col) {
+    return StackTasks::atomic(value, {line, col});
+}
+
+std::int32_t salus_atomic_load(std::int32_t cell, std::int32_t line, std::int32_t col) {
+    return StackTasks::load(cell, {line, col});
+}
+
+void salus_atomic_store(std::int32_t cell, std::int32_t value, std::int32_t line, std::int32_t col) {
+    StackTasks::store(cell, value, {line, col});
+}
+
 void salus_scope_join(std::int32_t scope, std::int32_t line, std::int32_t col) {
     StackTasks::join(scope, {line, col});
 }

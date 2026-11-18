@@ -124,7 +124,7 @@ struct Waiter {
         if (op == Op::Sleep) {
             key = Scheduler::TimerKey{value, Scheduler::TimerKind::Sleep, ++s->timer_seq_};
             s->timers_.emplace(key, Scheduler::Timer{{}, this});
-            s->emit(task->id, "timer op=sleep tick=" + std::to_string(value));
+            s->emit(task->id, "timer op=sleep tick=" + std::to_string(value), "task.timer", pos);
         } else {
             list().push_back(this);
         }
@@ -243,17 +243,17 @@ Routine<int> Scheduler::receive(std::shared_ptr<Channel> channel, Position pos) 
 
 std::int32_t Scheduler::now() const { return now_; }
 
-std::int32_t Scheduler::load(AtomicI32& cell) {
+std::int32_t Scheduler::load(AtomicI32& cell, Position pos) {
     if (!current_) throw std::logic_error("atomic load outside a running task");
     const auto value = cell.value_.load(std::memory_order_seq_cst);
-    emit(current_->id, "seqcst-load");
+    emit(current_->id, "seqcst-load", "task.seqcst-load", pos);
     return value;
 }
 
-void Scheduler::store(AtomicI32& cell, std::int32_t value) {
+void Scheduler::store(AtomicI32& cell, std::int32_t value, Position pos) {
     if (!current_) throw std::logic_error("atomic store outside a running task");
     cell.value_.store(value, std::memory_order_seq_cst);
-    emit(current_->id, "seqcst-store");
+    emit(current_->id, "seqcst-store", "task.seqcst-store", pos);
 }
 
 Routine<int> Scheduler::sleep_until(std::int32_t tick, Position pos) {
@@ -272,10 +272,11 @@ std::shared_ptr<Group> Scheduler::open_scope(std::optional<std::int32_t> deadlin
     t->scope = g;
     if (deadline) {
         g->deadline = *deadline;
-        emit(t->id, "timer op=deadline tick=" + std::to_string(*deadline));
+        g->deadline_pos = pos;
+        emit(t->id, "timer op=deadline tick=" + std::to_string(*deadline), "task.timer", pos);
         if (*deadline <= now_) { // already due: the body must not run
             g->expired = true;
-            emit(t->id, "cancel tick=" + std::to_string(now_));
+            emit(t->id, "cancel tick=" + std::to_string(now_), "task.cancel", pos);
         } else {
             g->timer = ++timer_seq_;
             timers_.emplace(TimerKey{*deadline, TimerKind::Deadline, g->timer}, Timer{g, nullptr});
@@ -426,7 +427,7 @@ bool Scheduler::advance_clock() {
 void Scheduler::expire(const std::shared_ptr<Group>& g) {
     g->expired = true;
     g->timer = 0;
-    emit(g->owner, "cancel tick=" + std::to_string(now_));
+    emit(g->owner, "cancel tick=" + std::to_string(now_), "task.cancel", g->deadline_pos);
     for (auto it = tasks_.begin(); it != tasks_.end();) {
         Task* t = (it++)->second.get();
         if (!contains(g.get(), t->scope.get())) continue;

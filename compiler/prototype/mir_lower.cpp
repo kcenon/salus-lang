@@ -38,6 +38,7 @@ public:
         case Kind::Number: return Type::F64;
         case Kind::Channel: module_.tasks = true; return Type::Channel;
         case Kind::TaskScope: return Type::TaskScope;
+        case Kind::Atomic: module_.tasks = true; return Type::Atomic;
         case Kind::Array: {
             const Type element = lower(*type.element, pos);
             const auto [it, added] = shapes_.try_emplace({element, type.length}, module_.arrays.size());
@@ -80,10 +81,26 @@ using FunctionIds = Types::FunctionIds;
 
 class Lowerer {
 public:
-    Lowerer(const detail::Analysis& analysis, const FunctionIds& ids, Types& types, Function& fn)
-        : analysis_(analysis), ids_(ids), types_(types), fn_(fn) {}
+    Lowerer(const detail::Analysis& analysis, const FunctionIds& ids, Types& types, Function& fn,
+            bool cancellable)
+        : analysis_(analysis), ids_(ids), types_(types), fn_(fn), cancellable_(cancellable) {}
 
     void body(const salus::Function& decl) {
+        lower_body(decl);
+        if (escape_.empty()) return;
+
+        // Cancellation leaving the function: normal drops, then a distinct exit.
+        for (Index jump : escape_) fn_.code[jump].target = fn_.code.size();
+        std::vector<Index> slots;
+        for (auto it = fn_.owners.rbegin(); it != fn_.owners.rend(); ++it)
+            if (*it != fn_.protected_result) slots.push_back(*it);
+        if (fn_.protected_result != none) slots.push_back(fn_.protected_result);
+        if (!slots.empty()) append(Op::Drop, decl.pos, none, std::move(slots));
+        append(Op::CancelReturn, decl.pos);
+    }
+
+private:
+    void lower_body(const salus::Function& decl) {
         Scope params;
         for (Index i = 0; i < decl.params.size(); ++i) params.locals.emplace(decl.params[i].name, i);
         for (const Contract& clause : decl.contracts)
@@ -113,7 +130,57 @@ public:
         finish_return(decl.pos, result_);
     }
 
-private:
+    // After a potentially suspending operation, leave for the current
+    // cancellation handler. Only async functions propagate out of the frame.
+    void check(Position pos) {
+        if (!cancellable_ || !live_) return;
+        handler_->push_back(append(Op::JumpCancelled, pos));
+    }
+
+    Index task_scope(const Expr& e, Scope& scope) {
+        const bool timed = e.kind == Expr::Kind::Timeout;
+        Index deadline = none;
+        if (timed) { // Evaluated once, in the enclosing scope.
+            deadline = expression(e.args.front(), scope);
+            if (!live_) return none;
+        }
+        const Index group = slot(Type::TaskScope);
+        const Index owners = fn_.owners.size();
+        append(timed ? Op::TimedOpen : Op::ScopeOpen, e.pos, group, operand(deadline));
+        check(e.pos);
+        const Index expired = timed ? append(Op::JumpExpired, e.pos, none, {group}) : none;
+
+        std::vector<Index> inner;
+        std::vector<Index>* outer = std::exchange(handler_, &inner);
+        Scope local{&scope, {{e.text, group}}};
+        expression(e.args.back(), local);
+        if (live_) {
+            append(Op::ScopeJoin, e.pos, none, {group});
+            check(e.pos);
+        }
+        handler_ = outer;
+
+        // Cancellation cleanup covers every owner allocated inside the scope.
+        std::vector<Index> cleanup(fn_.owners.rbegin(), fn_.owners.rend() - owners);
+        Index skip = none;
+        if (!inner.empty()) {
+            if (live_ && !cleanup.empty()) skip = append(Op::Jump, e.pos);
+            for (Index jump : inner) fn_.code[jump].target = fn_.code.size();
+            if (!cleanup.empty()) append(Op::Drop, e.pos, none, std::move(cleanup));
+            live_ = true;
+        }
+        if (skip != none) fn_.code[skip].target = fn_.code.size();
+        if (expired != none) {
+            fn_.code[expired].target = fn_.code.size();
+            live_ = true;
+        }
+        if (!live_) return none;
+        const Index done = timed ? slot(Type::Bool) : none;
+        append(Op::ScopeClose, e.pos, done, {group});
+        check(e.pos);
+        return done;
+    }
+
     static std::vector<Index> operand(Index value) {
         return value == none ? std::vector<Index>{} : std::vector<Index>{value};
     }
@@ -266,14 +333,7 @@ private:
         }
         case K::If: return branch(e, scope, type);
         case K::Await: return expression(e.args.front(), scope);
-        case K::Scope: {
-            const Index group = slot(Type::TaskScope);
-            append(Op::ScopeOpen, e.pos, group);
-            Scope local{&scope, {{e.text, group}}};
-            expression(e.args.front(), local);
-            if (live_) append(Op::ScopeJoin, e.pos, none, {group});
-            return none;
-        }
+        case K::Scope: case K::Timeout: return task_scope(e, scope);
         case K::Name: {
             const Index* local = scope.find(e.text);
             if (!local) throw std::logic_error("checked local missing during MIR lowering");
@@ -310,6 +370,7 @@ private:
             }
             const Index at = append(Op::Spawn, e.pos, none, std::move(args));
             fn_.code[at].target = ids_.at(analysis_.exprs.at(&call).callee);
+            check(e.pos);
             return none;
         }
         for (Index n = 0; n < e.args.size(); ++n) {
@@ -345,6 +406,8 @@ private:
             case detail::Method::Clone: return args.front();
             case detail::Method::ChannelSend: op = Op::Send; break;
             case detail::Method::ChannelRecv: op = Op::Receive; break;
+            case detail::Method::AtomicLoad: op = Op::AtomicLoad; break;
+            case detail::Method::AtomicStore: op = Op::AtomicStore; break;
             case detail::Method::Len:
                 op = Op::Integer; // Receiver and its effects have already been evaluated.
                 args.clear();
@@ -358,6 +421,9 @@ private:
             case B::Assert: op = Op::Guard; break;
             case B::ChannelBounded: op = Op::ChannelNew; break;
             case B::PhiNew: op = Op::Protect; break;
+            case B::SleepUntil: op = Op::SleepUntil; break;
+            case B::ClockNow: op = Op::ClockNow; break;
+            case B::AtomicNew: op = Op::AtomicNew; break;
             case B::None: op = Op::Call; break;
             default: unsupported(e.pos, "this built-in function");
             }
@@ -374,6 +440,9 @@ private:
             const auto& shown = analysis_.exprs.at(&e.args.front()).type;
             if (shown.kind == detail::Kind::Number && !shown.unit.symbols.empty()) i.text = unit_text(shown.unit);
         }
+        if (op == Op::Send || op == Op::Receive || op == Op::SleepUntil ||
+            (op == Op::Call && meta.callee->is_async))
+            check(e.pos);
         return dst;
     }
 
@@ -386,6 +455,9 @@ private:
     bool has_post_ = false;
     Index result_ = none;
     std::vector<Index> exits_;
+    bool cancellable_; // An async function reachable in a program that uses timeouts.
+    std::vector<Index> escape_;         // Cancellation checks leaving the function.
+    std::vector<Index>* handler_ = &escape_; // Checks of the innermost enclosing scope.
 };
 
 } // namespace
@@ -400,6 +472,11 @@ Module lower(const salus::Program& program) {
         declarations.push_back(&f);
     }
     Types types(module, ids, declarations);
+    bool timed = false;
+    for (const auto& [expr, info] : analysis.exprs) {
+        if (expr->kind == Expr::Kind::Timeout) timed = true;
+        if (info.builtin == detail::Builtin::ClockNow) module.tasks = true; // Also valid in a synchronous entry.
+    }
     module.entry = ids.at(analysis.main);
     // Lowering a nominal type queues its destructor, including those reached
     // through fields. Unused struct declarations need no generated code.
@@ -413,7 +490,7 @@ Module lower(const salus::Program& program) {
             fn.slots.push_back(type);
             if (types.owns(type) && !f.name.starts_with('~')) fn.owners.push_back(i);
         }
-        Lowerer(analysis, ids, types, fn).body(f);
+        Lowerer(analysis, ids, types, fn, timed && f.is_async).body(f);
         module.functions.push_back(std::move(fn));
     }
     return module;

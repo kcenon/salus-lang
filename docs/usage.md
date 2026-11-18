@@ -68,7 +68,7 @@ workdir=$(mktemp -d)
 "$workdir/contracts"
 ```
 
-`run --engine mir`와 `build`는 동기 함수의 호출·분기·계약, `i32`, `f64`, 단위가 있는 수량, `bool`, 문자열, 보호 값, 고정 길이 배열과 구조체를 지원한다. 구조체를 인수나 반환값으로 이동할 수 있으며, 소멸자는 스코프를 벗어날 때 실행된다. 비동기 함수 호출, `task::scope`와 `Channel<i32>`의 송수신도 두 엔진에서 실행할 수 있다. 좌표 변환, 가상 시계·타임아웃, 원자적 연산, 문자열 보간 예제는 기본 `salus run`으로 실행한다. 공통 검사를 통과한 소스가 MIR 구현 범위를 벗어나면 해당 위치에 `E_MIR`가 표시된다. [진단 목록](../spec/diagnostics.md)
+`run --engine mir`와 `build`는 동기 함수의 호출·분기·계약, `i32`, `f64`, 단위가 있는 수량, `bool`, 문자열, 보호 값, 고정 길이 배열과 구조체를 지원한다. 구조체를 인수나 반환값으로 이동할 수 있으며, 소멸자는 스코프를 벗어날 때 실행된다. 비동기 함수 호출, 범위가 정해진 태스크, 채널 송수신, 가상 시계와 타임아웃, `AtomicI32`의 순차 일관성 읽기·쓰기도 두 엔진에서 실행한다. 좌표 변환과 문자열 보간 예제는 기본 `salus run`으로 실행한다. 공통 검사를 통과한 소스가 MIR 구현 범위를 벗어나면 해당 위치에 `E_MIR`가 표시된다. [진단 목록](../spec/diagnostics.md)
 
 실행이 통과한 지점과 원래 소스의 행·열을 보려면 `--trace-mir`를 사용한다. `--trace-result`는 성공한 `main`의 반환값을 표준 오류에 기록한다. 네이티브는 빌드할 때 두 옵션을 선택한다. `emit-llvm`으로 같은 MIR에서 생성한 LLVM IR을 볼 수도 있다.
 
@@ -80,7 +80,7 @@ workdir=$(mktemp -d)
 python3 -IB review/g2-coverage/measure.py
 ```
 
-마지막 명령은 사전 등록된 직렬 11건과 채널 수신 2건을 두 엔진에서 실행한다. JSON의 `runs`에는 각 엔진의 효과·반환값 또는 패닉·실행 순서가, `unmeasured`에는 아직 두 엔진에서 실행할 수 없는 사례가 나온다. 기존 보고서와의 호환을 위해 성공 상태는 `scalar-match`로 표시한다. 종료 코드 0은 이번 사례의 일치, 1은 불일치, 2는 도구나 입력 오류다. [측정 범위와 판독법](prereg/g2-coverage.md#mir과-네이티브에서-실측한-직렬-사례) · [두 채널 스케줄의 실측](prereg/g2-coverage.md#같은-실행-파일에서-채널의-두-수신-경로-대조)
+마지막 명령은 사전 등록한 16건을 두 엔진에서 실행한다. JSON의 `runs`에는 엔진별 효과·반환값 또는 패닉·실행 순서가 들어간다. `matched`는 두 엔진 모두 기대값을 충족한 사례 수다. `points`는 24개 지점마다 필요한 사례 또는 스케줄 수와 실측 인정 건수를 보여준다. `unmeasured`는 실행을 시도하지 않은 사례, `floor_failures`는 충족하지 못한 하한이다. 모든 사례와 하한이 일치하면 기존 보고서와 같은 `scalar-match`와 종료 코드 0을 반환한다. 불일치는 1, 도구나 입력 오류는 2다. [측정 결과와 판독법](prereg/g2-coverage.md#가상-시간과-원자-연산까지-포함한-16건-실측)
 
 ## 첫 파일에서 단위 오류 고치기
 
@@ -275,8 +275,11 @@ workdir=$(mktemp -d)
 
 ```sh
 make -C compiler/prototype
-compiler/prototype/build/salus run --schedule deadline-first examples/timeout.sal 2>&1
-compiler/prototype/build/salus run --schedule deadline-first --trace-tasks examples/timeout.sal 2>&1
+salus=compiler/prototype/build/salus
+workdir=$(mktemp -d)
+"$salus" run --engine mir --schedule deadline-first examples/timeout.sal 2>&1
+"$salus" build --trace-mir --trace-tasks --trace-result -o "$workdir/timeout" examples/timeout.sal
+"$workdir/timeout" --schedule deadline-first 2>&1
 ```
 
 추적을 끈 실행은 다음 두 줄을 남긴다. `2>&1`은 가드가 표준 오류에 남긴 감사 기록과 부모가 표준 출력에 쓴 메시지를 실행 순서대로 보여준다.
@@ -286,7 +289,7 @@ audit:drop-child
 timeout
 ```
 
-추적을 켜면 `clock tick=3`과 취소가 먼저 나오고, 부모가 `timeout`을 출력한 뒤 `clock tick=5`가 나온다. `time::now()`는 현재 틱을 `i32`로 읽는다. `time::sleep_until(t).await`와 `task::timeout_at(t, ...)`에 주는 값은 실행 시작을 0으로 한 절대 틱이다. 같은 프로그램을 다시 실행하면 시계도 0부터 시작한다.
+추적에서는 `clock tick=3` 뒤에 기한을 설정했던 14행 21열의 `task.cancel`이 나온다. 8행 17열에서 만든 가드의 `mir.drop.normal`과 감사가 기록되고 자식이 종료되면 부모가 `timeout`을 출력한다. 마지막으로 부모가 요청한 `clock tick=5`가 나오고 `result unit`으로 끝난다. `time::now()`는 현재 틱을 `i32`로 읽는다. `time::sleep_until(t).await`와 `task::timeout_at(t, ...)`에 주는 값은 실행 시작을 0으로 한 절대 틱이다. 같은 프로그램을 다시 실행하면 시계도 0부터 시작한다.
 
 실행할 태스크가 모두 대기하면 스케줄러가 다음 기한이나 깨울 시각까지 가상 시계를 진행한다. 같은 틱에서는 기한 만료를 먼저 처리한다. `deadline-first`는 자식 생성 때 부모가 계속 실행하는 타임아웃 검증용 스케줄이다. 이미 지난 시각에 대한 수면은 즉시 끝나고, 기한이 이미 지난 스코프는 본문을 실행하기 전에 `false`를 반환한다. 음수 틱은 실행 오류다.
 
@@ -296,8 +299,13 @@ timeout
 
 ```sh
 make -C compiler/prototype
-compiler/prototype/build/salus run --schedule store-first --trace-tasks --trace-result examples/atomic.sal
-compiler/prototype/build/salus run --schedule load-first --trace-tasks --trace-result examples/atomic.sal
+salus=compiler/prototype/build/salus
+workdir=$(mktemp -d)
+"$salus" run --engine mir --schedule store-first --trace-tasks --trace-result examples/atomic.sal
+"$salus" run --engine mir --schedule load-first --trace-tasks --trace-result examples/atomic.sal
+"$salus" build --trace-tasks --trace-result -o "$workdir/atomic" examples/atomic.sal
+"$workdir/atomic" --schedule store-first
+"$workdir/atomic" --schedule load-first
 ```
 
 | 스케줄 | 추적에 나타나는 연산 순서 | 마지막 줄 |

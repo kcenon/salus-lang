@@ -40,7 +40,7 @@ constexpr std::string_view usage_text =
     "  check  parse and verify FILE without running it\n"
     "         --stdin NAME reads the source from standard input and labels diagnostics with NAME\n"
     "  run    verify FILE, then execute its main function\n"
-    "         ast (default) supports the whole prototype. mir supports scoped tasks and bounded channels\n"
+    "         ast (default) supports the whole prototype. mir supports channels, virtual timeouts and SeqCst atomics\n"
     "         --schedule receiver-first (default), sender-first, deadline-first, store-first or load-first\n"
     "         deadline-first keeps the parent running at spawn and expires deadlines on ties\n"
     "         store-first queues children in order, load-first queues the newest child first\n"

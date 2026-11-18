@@ -649,8 +649,50 @@ void Machine::step() {
     case Op::ScopeOpen:
         store(frame, inst.dst, coop::StackTasks::open(inst.pos));
         break;
+    case Op::TimedOpen: {
+        const std::int32_t deadline = as<std::int32_t>(arg(frame, inst, 0));
+        store(frame, inst.dst, coop::StackTasks::timed_open(deadline, inst.pos));
+        break;
+    }
     case Op::ScopeJoin:
         coop::StackTasks::join(as<std::int32_t>(arg(frame, inst, 0)), inst.pos);
+        break;
+    case Op::ScopeClose: {
+        const bool completed = coop::StackTasks::close(as<std::int32_t>(arg(frame, inst, 0)), inst.pos);
+        store(frame, inst.dst, completed);
+        break;
+    }
+    case Op::ClockNow:
+        store(frame, inst.dst, coop::StackTasks::now());
+        break;
+    case Op::SleepUntil:
+        coop::StackTasks::sleep_until(as<std::int32_t>(arg(frame, inst, 0)), inst.pos);
+        break;
+    case Op::AtomicNew: {
+        const std::int32_t initial = as<std::int32_t>(arg(frame, inst, 0));
+        store(frame, inst.dst, coop::StackTasks::atomic(initial, inst.pos));
+        break;
+    }
+    case Op::AtomicLoad: {
+        const std::int32_t cell = as<std::int32_t>(arg(frame, inst, 0));
+        store(frame, inst.dst, coop::StackTasks::load(cell, inst.pos));
+        break;
+    }
+    case Op::AtomicStore: {
+        const std::int32_t cell = as<std::int32_t>(arg(frame, inst, 0));
+        const std::int32_t value = as<std::int32_t>(arg(frame, inst, 1));
+        coop::StackTasks::store(cell, value, inst.pos);
+        break;
+    }
+    case Op::JumpExpired:
+        if (coop::StackTasks::expired(as<std::int32_t>(arg(frame, inst, 0)))) {
+            next = inst.target;
+        }
+        break;
+    case Op::JumpCancelled:
+        if (coop::StackTasks::cancelled()) {
+            next = inst.target;
+        }
         break;
     case Op::Spawn:
         spawn(frame, inst);
@@ -705,9 +747,11 @@ void Machine::step() {
     case Op::Jump:
         next = inst.target;
         break;
+    case Op::CancelReturn:
     case Op::Return: {
-        hit("mir.return", inst.pos);
-        // The owned result is transferred out of its slot, never dropped here.
+        // A cancelled call carries an empty result. Its caller tests the token
+        // before reading that slot; normal owned results transfer to the caller.
+        if (inst.op == Op::Return) hit("mir.return", inst.pos);
         Value value = inst.args.empty() ? Value{} : transfer(frame, inst.args[0]);
         const Index result_slot = frame.result_slot;
         frames_.pop_back(); // Invalidates `frame`.
@@ -743,7 +787,8 @@ void run(const Module& module, std::ostream& out, std::ostream& audit,
     auto main = [&] {
         Machine machine(module, out, audit, hits);
         Value value = machine.run_task(module.entry, {});
-        return entry.result == Type::I32 ? std::get<std::int32_t>(value) : 0;
+        if (entry.result != Type::I32 || coop::StackTasks::cancelled()) return 0;
+        return std::get<std::int32_t>(value);
     };
     int value;
     try {

@@ -16,7 +16,7 @@ using Index = std::size_t;
 inline constexpr Index none = std::numeric_limits<Index>::max();
 
 struct Type {
-    enum Kind { Unit, I32, F64, Bool, Text, Phi, PatientId, Array, Struct, Channel, TaskScope };
+    enum Kind { Unit, I32, F64, Bool, Text, Phi, PatientId, Array, Struct, Channel, TaskScope, Atomic };
     Kind kind;
     Index shape; // Array or nominal struct layout index, none for a scalar.
     constexpr Type(Kind k = Unit, Index s = none) : kind(k), shape(s) {}
@@ -36,7 +36,8 @@ struct StructShape {
 enum class Op {
     Integer, Float, Boolean, String, Copy, Bind, Unary, Binary, ToFloat,
     Scale, Protect, MakeArray, RepeatArray, IndexArray, MakeStruct, Field, TakeField, Drop,
-    ChannelNew, Send, Receive, ScopeOpen, ScopeJoin, Spawn,
+    ChannelNew, Send, Receive, ScopeOpen, TimedOpen, ScopeJoin, ScopeClose, Spawn,
+    ClockNow, SleepUntil, AtomicNew, AtomicLoad, AtomicStore, JumpExpired, JumpCancelled, CancelReturn,
     Call, Print, Audit, Guard, Branch, Jump, Return
 };
 
@@ -46,7 +47,10 @@ enum class Op {
 // receives fields in declaration order after their expressions have run.
 // Field and IndexArray borrow owned children, TakeField removes a field.
 // Spawn's first argument is the scope, followed by the target function's captured arguments.
-// ScopeJoin waits for the group and closes the scope. Send, ScopeJoin and Spawn have no result.
+// ScopeJoin waits for children. ScopeClose leaves the group, consumes matching cancellation,
+// rejoins an expired group, and yields its completion flag. JumpExpired(group) and
+// JumpCancelled branch to target when true, otherwise fall through without source branch hits.
+// CancelReturn propagates cancellation after normal drops, bypassing postconditions.
 // Drop lists the owning slots to clear and destroy, in execution order.
 struct Instruction {
     Op op;

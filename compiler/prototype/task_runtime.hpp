@@ -14,6 +14,15 @@ public:
     static int run(const RunOptions& options, TaskHit hit, Position pos, Body main);
     static std::int32_t channel(std::int32_t capacity, Position pos);
     static std::int32_t open(Position pos);
+    static std::int32_t timed_open(std::int32_t deadline, Position pos);
+    static bool expired(std::int32_t scope);
+    static bool cancelled();
+    static bool close(std::int32_t scope, Position pos);
+    static std::int32_t now();
+    static void sleep_until(std::int32_t tick, Position pos);
+    static std::int32_t atomic(std::int32_t initial, Position pos);
+    static std::int32_t load(std::int32_t cell, Position pos);
+    static void store(std::int32_t cell, std::int32_t value, Position pos);
     static void join(std::int32_t scope, Position pos);
     static void spawn(std::int32_t scope, Body child, Position pos);
     static void send(std::int32_t channel, std::int32_t value, Position pos);

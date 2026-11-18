@@ -49,6 +49,7 @@ struct Group {
     bool expired = false;          // the scope's deadline has fired (or was already due on open)
     std::shared_ptr<Group> parent; // enclosing scope; children own parents, never the reverse
     std::uint64_t owner = 0;       // task running the inline scope body (not counted in live)
+    Position deadline_pos{};
     std::int32_t deadline = 0;     // valid when timer != 0
     std::uint64_t timer = 0;       // registry sequence of the pending deadline, 0 = none
 };
@@ -71,8 +72,8 @@ struct Scheduler {
     Routine<int> join(std::shared_ptr<Group> group, Position pos);
     Routine<int> send(std::shared_ptr<Channel> channel, std::int32_t value, Position pos);
     Routine<int> receive(std::shared_ptr<Channel> channel, Position pos);
-    std::int32_t load(AtomicI32& cell);
-    void store(AtomicI32& cell, std::int32_t value);
+    std::int32_t load(AtomicI32& cell, Position pos);
+    void store(AtomicI32& cell, std::int32_t value, Position pos);
 
     // Virtual time and structured timeouts.
     std::shared_ptr<Group> open_scope(std::optional<std::int32_t> deadline, Position pos);

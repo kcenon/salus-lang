@@ -8,11 +8,12 @@
 #include <system_error>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace salus::coop {
 namespace {
 
-enum class Op { Channel, Open, Join, Spawn, Send, Receive };
+enum class Op { Channel, Open, TimedOpen, Join, Close, Expired, Spawn, Send, Receive, Now, Sleep, Atomic, Load, Store };
 
 struct Request {
     Op op;
@@ -81,8 +82,13 @@ public:
         cv_.notify_one();
     }
 
+    // Only the coordinator changes the cancellation target, while this worker
+    // is parked. The worker can read it while running normal lexical cleanup.
+    std::shared_ptr<Group> cancellation;
+
     int result() const {
         if (error_) std::rethrow_exception(error_);
+        if (cancellation) throw Cancelled{cancellation};
         return result_;
     }
 
@@ -102,6 +108,7 @@ struct Runtime {
     // before the channel/group handles behind parked waiters are released.
     std::map<std::int32_t, std::shared_ptr<Channel>> channels;
     std::map<std::int32_t, std::shared_ptr<Group>> groups;
+    std::map<std::int32_t, AtomicI32> atomics;
     std::int32_t next_handle = 0;
     Scheduler scheduler;
 
@@ -116,6 +123,7 @@ struct Runtime {
 
     Routine<int> task(StackTasks::Body body, Position entry) {
         Worker worker(std::move(body), entry);
+        std::vector<std::int32_t> opened;
         while (auto* request = worker.next()) {
             const auto pos = request->pos;
             const auto id = request->handle;
@@ -127,20 +135,30 @@ struct Runtime {
                     channels.emplace(request->reply, std::make_shared<Channel>(request->value));
                     break;
                 case Op::Open:
+                case Op::TimedOpen: {
+                    const std::optional<std::int32_t> deadline = request->op == Op::TimedOpen
+                        ? std::optional(request->value) : std::nullopt;
                     request->reply = handle();
-                    groups.emplace(request->reply, scheduler.open_scope(std::nullopt, pos));
+                    groups.emplace(request->reply, scheduler.open_scope(deadline, pos));
+                    opened.push_back(request->reply);
                     break;
-                case Op::Join: {
+                }
+                case Op::Expired:
+                    request->reply = groups.at(id)->expired;
+                    break;
+                case Op::Join:
+                    co_await scheduler.join(groups.at(id), pos);
+                    break;
+                case Op::Close: {
+                    if (opened.empty() || opened.back() != id) throw std::logic_error("invalid scope close order");
                     auto group = groups.at(id);
-                    try {
-                        co_await scheduler.join(group, pos);
-                    } catch (...) {
-                        scheduler.leave_scope(group);
-                        groups.erase(id);
-                        throw;
-                    }
                     scheduler.leave_scope(group);
+                    opened.pop_back();
                     groups.erase(id);
+                    if (worker.cancellation && worker.cancellation != group) break;
+                    worker.cancellation.reset();
+                    if (group->expired) co_await scheduler.join(group, pos);
+                    request->reply = !group->expired;
                     break;
                 }
                 case Op::Spawn:
@@ -152,11 +170,34 @@ struct Runtime {
                 case Op::Receive:
                     request->reply = co_await scheduler.receive(channels.at(id), pos);
                     break;
+                case Op::Now:
+                    request->reply = scheduler.now();
+                    break;
+                case Op::Sleep:
+                    co_await scheduler.sleep_until(request->value, pos);
+                    break;
+                case Op::Atomic:
+                    request->reply = handle();
+                    atomics.try_emplace(request->reply, request->value);
+                    break;
+                case Op::Load:
+                    request->reply = scheduler.load(atomics.at(id), pos);
+                    break;
+                case Op::Store:
+                    scheduler.store(atomics.at(id), request->value, pos);
+                    break;
                 }
+            } catch (const Cancelled& cancel) {
+                worker.cancellation = cancel.group;
             } catch (...) {
                 request->error = std::current_exception();
             }
             worker.answer();
+        }
+        // A primary panic may bypass ScopeClose in the language frames.
+        for (auto it = opened.rbegin(); it != opened.rend(); ++it) {
+            scheduler.leave_scope(groups.at(*it));
+            groups.erase(*it);
         }
         co_return worker.result();
     }
@@ -179,6 +220,28 @@ std::int32_t StackTasks::channel(std::int32_t capacity, Position pos) {
 }
 
 std::int32_t StackTasks::open(Position pos) { return call({Op::Open, pos}); }
+
+std::int32_t StackTasks::timed_open(std::int32_t deadline, Position pos) {
+    return call({Op::TimedOpen, pos, 0, deadline});
+}
+
+bool StackTasks::expired(std::int32_t scope) { return call({Op::Expired, {}, scope}) != 0; }
+
+bool StackTasks::cancelled() { return current_worker && current_worker->cancellation; }
+
+bool StackTasks::close(std::int32_t scope, Position pos) { return call({Op::Close, pos, scope}) != 0; }
+
+std::int32_t StackTasks::now() { return call({Op::Now, {}}); }
+
+void StackTasks::sleep_until(std::int32_t tick, Position pos) { call({Op::Sleep, pos, 0, tick}); }
+
+std::int32_t StackTasks::atomic(std::int32_t initial, Position pos) { return call({Op::Atomic, pos, 0, initial}); }
+
+std::int32_t StackTasks::load(std::int32_t cell, Position pos) { return call({Op::Load, pos, cell}); }
+
+void StackTasks::store(std::int32_t cell, std::int32_t value, Position pos) {
+    call({Op::Store, pos, cell, value});
+}
 
 void StackTasks::join(std::int32_t scope, Position pos) { call({Op::Join, pos, scope}); }
 

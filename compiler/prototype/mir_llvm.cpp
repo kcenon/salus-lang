@@ -29,6 +29,13 @@
 // parent and calls the lowered target at depth 1. The native entry point then
 // hands a parameterless root thunk to salus_tasks_main, which owns the
 // schedule, the task hit hook and the final result hook.
+//
+// Timed scopes, the virtual clock and atomic cells (opaque i32 handles) are
+// plain C ABI calls; the shared scheduler records their hits and provides
+// seq_cst ordering. Expiry and cancellation polls are nonthrowing and branch
+// to their target when set, else continue in a fresh block. CancelReturn
+// releases the frame's copy arrays and returns a zero value without the
+// normal return hit.
 
 #include "mir.hpp"
 
@@ -74,7 +81,8 @@ std::string llvm_type(Type type) {
     case Type::Array: return "ptr";
     case Type::Struct: return "ptr";
     case Type::Channel:
-    case Type::TaskScope: return "i32";
+    case Type::TaskScope:
+    case Type::Atomic: return "i32";
     }
     invalid("unknown type");
 }
@@ -213,6 +221,15 @@ struct RuntimeUse {
     bool args_keep_array = false;
     bool task_spawn = false;
     bool tasks_main = false;
+    bool timed_open = false;
+    bool scope_close = false;
+    bool scope_expired = false;
+    bool task_cancelled = false;
+    bool clock_now = false;
+    bool sleep_until = false;
+    bool atomic_new = false;
+    bool atomic_load = false;
+    bool atomic_store = false;
 
     void emit(std::ostream& out) const {
         const std::pair<bool, std::string_view> declarations[] = {
@@ -250,6 +267,15 @@ struct RuntimeUse {
             {args_keep_array, "declare void @salus_args_keep_array(ptr, i32, ptr)"},
             {task_spawn, "declare void @salus_task_spawn(i32, ptr, ptr, i32, i32)"},
             {tasks_main, "declare i32 @salus_tasks_main(i32, ptr, ptr, ptr, i32, i32, i32, i32, ptr, ptr)"},
+            {timed_open, "declare i32 @salus_timed_open(i32, i32, i32)"},
+            {scope_close, "declare i32 @salus_scope_close(i32, i32, i32)"},
+            {scope_expired, "declare i32 @salus_scope_expired(i32)"},
+            {task_cancelled, "declare i32 @salus_task_cancelled()"},
+            {clock_now, "declare i32 @salus_clock_now(i32, i32)"},
+            {sleep_until, "declare void @salus_sleep_until(i32, i32, i32)"},
+            {atomic_new, "declare i32 @salus_atomic_new(i32, i32, i32)"},
+            {atomic_load, "declare i32 @salus_atomic_load(i32, i32, i32)"},
+            {atomic_store, "declare void @salus_atomic_store(i32, i32, i32, i32)"},
         };
         bool any = false;
         for (const auto& [used, text] : declarations) {
@@ -425,8 +451,8 @@ private:
             if (ins.op == Op::Branch) {
                 mark(ins.target);
                 mark(ins.otherwise);
-            } else if (ins.op == Op::Jump) {
-                mark(ins.target);
+            } else if (ins.op == Op::Jump || ins.op == Op::JumpExpired || ins.op == Op::JumpCancelled) {
+                mark(ins.target); // Conditional jumps fall through into a fresh block.
             }
         }
     }
@@ -690,6 +716,41 @@ private:
             ctx_.runtime.scope_join = true;
             task_call(ins, "@salus_scope_join", Type::Unit, {Type::TaskScope});
             return;
+        case Op::TimedOpen:
+            ctx_.runtime.timed_open = true;
+            task_call(ins, "@salus_timed_open", Type::TaskScope, {Type::I32});
+            return;
+        case Op::ScopeClose:
+            ctx_.runtime.scope_close = true;
+            task_call(ins, "@salus_scope_close", Type::Bool, {Type::TaskScope});
+            return;
+        case Op::ClockNow:
+            ctx_.runtime.clock_now = true;
+            task_call(ins, "@salus_clock_now", Type::I32, {});
+            return;
+        case Op::SleepUntil:
+            ctx_.runtime.sleep_until = true;
+            task_call(ins, "@salus_sleep_until", Type::Unit, {Type::I32});
+            return;
+        case Op::AtomicNew:
+            ctx_.runtime.atomic_new = true;
+            task_call(ins, "@salus_atomic_new", Type::Atomic, {Type::I32});
+            return;
+        case Op::AtomicLoad:
+            ctx_.runtime.atomic_load = true;
+            task_call(ins, "@salus_atomic_load", Type::I32, {Type::Atomic});
+            return;
+        case Op::AtomicStore:
+            ctx_.runtime.atomic_store = true;
+            task_call(ins, "@salus_atomic_store", Type::Unit, {Type::Atomic, Type::I32});
+            return;
+        case Op::JumpExpired:
+        case Op::JumpCancelled:
+            poll_jump(ins);
+            return;
+        case Op::CancelReturn:
+            cancel_return(ins);
+            return;
         case Op::Spawn:
             spawn(ins);
             return;
@@ -906,6 +967,7 @@ private:
             invalid("comparison of protected or aggregate values");
         case Type::Channel:
         case Type::TaskScope:
+        case Type::Atomic:
             invalid("comparison of task handles");
         case Type::Unit:
             invalid("comparison of unit values");
@@ -1100,7 +1162,58 @@ private:
             args += llvm_type(type) + ' ' + load(slot) + ", ";
         }
         args += position_args(ins.pos);
+        if (result == Type::Bool) {
+            // C ABI flags are i32; the MIR result is an i1 (or discarded).
+            const std::string flag = throwing_call("i32", callee, args);
+            if (ins.dst == none) return;
+            const std::string value = temp();
+            line(value + " = icmp ne i32 " + flag + ", 0");
+            store(ins.dst, Type::Bool, value);
+            return;
+        }
+        if (result == Type::Unit && ins.dst != none) invalid("unit task operation with destination slot");
         store(ins.dst, result, throwing_call(llvm_type(result), callee, args));
+    }
+
+    // JumpExpired(scope) / JumpCancelled(): nonthrowing polls branching to
+    // the target when nonzero, otherwise falling through (no branch hits).
+    void poll_jump(const Instruction& ins) {
+        if (!ctx_.module.tasks) invalid("task operation in a module without tasks");
+        if (ins.dst != none) invalid("conditional jump has no result");
+        if (ins.target >= fn_.code.size()) invalid("control-flow target out of range");
+        const std::string flag = temp();
+        if (ins.op == Op::JumpExpired) {
+            if (ins.args.size() != 1) invalid("invalid task operation");
+            const Index scope = arg(ins, 0);
+            if (slot_type(scope) != Type::TaskScope) invalid("task argument type mismatch");
+            const std::string handle = load(scope);
+            ctx_.runtime.scope_expired = true;
+            line(flag + " = call i32 @salus_scope_expired(i32 " + handle + ")");
+        } else {
+            if (!ins.args.empty()) invalid("invalid task operation");
+            ctx_.runtime.task_cancelled = true;
+            line(flag + " = call i32 @salus_task_cancelled()");
+        }
+        const std::string taken = temp();
+        line(taken + " = icmp ne i32 " + flag + ", 0");
+        const std::string next = fresh_label();
+        line("br i1 " + taken + ", label %" + pc_label(ins.target) + ", label %" + next);
+        start_block(next);
+    }
+
+    // Propagates cancellation: the MIR already emitted the normal drops, so
+    // only the frame's copy-array references are released before returning a
+    // zero value, bypassing the return hit, postconditions and %retval.
+    void cancel_return(const Instruction& ins) {
+        if (!ctx_.module.tasks) invalid("task operation in a module without tasks");
+        if (ins.dst != none || !ins.args.empty()) invalid("cancel return takes no operands");
+        release_copy_arrays();
+        if (fn_.result == Type::Unit) {
+            line("ret void");
+        } else {
+            line("ret " + llvm_type(fn_.result) + " zeroinitializer");
+        }
+        open_ = false;
     }
 
     // Packs the evaluated arguments into a runtime-owned box and submits the
@@ -1244,6 +1357,7 @@ private:
             invalid("print of struct value");
         case Type::Channel:
         case Type::TaskScope:
+        case Type::Atomic:
             invalid("print of task handle");
         case Type::Unit:
             break;

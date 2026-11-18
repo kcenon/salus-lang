@@ -76,14 +76,20 @@ class DualEngines(unittest.TestCase):
         self.assertEqual(traces[1], traces[2])
         return traces[1]
 
-    def test_registered_measurement_executes_thirteen_cases_and_identifies_the_rest(self):
+    def test_registered_measurement_executes_all_cases_and_meets_the_point_floors(self):
         proc = self.run_command(sys.executable, "-IB", ROOT / "review/g2-coverage/measure.py", "--salus", SALUS)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         report = json.loads(proc.stdout)
-        self.assertEqual((report["status"], report["planned"], report["measured"]), ("scalar-match", 16, 13))
+        self.assertEqual((report["status"], report["planned"], report["measured"], report["matched"]),
+                         ("scalar-match", 16, 16, 16))
+        self.assertEqual((report["unmeasured"], report["floor_failures"]), ([], []))
+        self.assertEqual(len(report["points"]), 24)
+        for point in report["points"].values():
+            self.assertGreaterEqual(point["matched"], point["minimum"])
+            self.assertEqual(point["matched"], point["planned"])
         rows = {r["id"]: r for r in report["runs"]}
         self.assertEqual(set(rows), measure.CASES)
-        plan_hash, _, cases = measure.audit.load_plan(measure.HERE / "plan.json")
+        plan_hash, points, cases = measure.audit.load_plan(measure.HERE / "plan.json")
         self.assertEqual(report["plan_sha256"], plan_hash)
         self.assertEqual(set(report["unmeasured"]), cases.keys() - rows.keys())
         for name, r in rows.items():
@@ -91,6 +97,25 @@ class DualEngines(unittest.TestCase):
             self.assertEqual(r["source_sha256"], hashlib.sha256(measure.source_for(cases[name]).encode()).hexdigest())
             self.assertRegex(r["native_sha256"], "^[0-9a-f]{64}$")
             self.assertEqual(r["engines"]["mir"], r["engines"]["native"])
+        partial = [row for row in rows.values() if row["id"] != "timeout-cancel"]
+        incomplete = measure.coverage(points, cases, partial)
+        self.assertEqual((incomplete["status"], incomplete["unmeasured"]), ("mismatch", ["timeout-cancel"]))
+        self.assertEqual(incomplete["points"]["task.cancel"]["matched"], 0)
+        failed = measure.coverage(points, cases, [dict(row, failures=["wrong value"]) if row["id"] == "atomic-after"
+                                                  else row for row in rows.values()])
+        self.assertEqual((failed["status"], failed["measured"], failed["matched"]), ("mismatch", 16, 15))
+        self.assertEqual(failed["points"]["task.seqcst-load"]["matched"], 1)
+        self.assertTrue(failed["floor_failures"])
+        before, after = (rows[k] for k in ("atomic-before", "atomic-after"))
+        self.assertEqual((before["source_sha256"], before["native_sha256"]),
+                         (after["source_sha256"], after["native_sha256"]))
+        for record, result, first in [(before, "i32:1", "task.seqcst-store"), (after, "i32:0", "task.seqcst-load")]:
+            row = record["engines"]["mir"]
+            self.assertEqual(row["outcome"], {"return": result})
+            self.assertEqual(next(h[0] for h in row["trace"] if h[0].startswith("task.seqcst-")), first)
+        timed = rows["timeout-cancel"]["engines"]["mir"]
+        self.assertEqual(timed["effects"], ["audit:drop-child", "stdout:timeout"])
+        self.assertEqual([e for e in timed["timeline"] if e.startswith("clock ")], ["clock tick=3", "clock tick=5"])
         ready, parked = (rows[k] for k in ("channel-ready", "channel-suspend"))
         self.assertEqual(ready["source_sha256"], parked["source_sha256"])
         self.assertEqual(ready["native_sha256"], parked["native_sha256"])
@@ -227,6 +252,129 @@ async fn main() -> i32 {
                 self.assertEqual(row["engines"]["native"]["outcome"], {"return": "unit"})
                 self.assertIn("MIR and native execution records differ", row["failures"])
                 self.assertTrue(any("channel poll, wake" in e for e in row["failures"]))
+
+    def test_timeout_cleans_partial_construction_and_skips_cancelled_postconditions(self):
+        source = GUARDS + '''
+struct Pair { first: Guard; second: Guard; ~Pair() { trace::audit("pair"); } }
+async fn delayed(g: Guard) -> Guard post(r: false) {
+    let frame = make("frame");
+    time::sleep_until(9).await;
+    g
+}
+async fn main() {
+    let outer = make("outer");
+    let ok = task::timeout_at(2, async |s| {
+        let body = make("body");
+        let pair = Pair { first: make("first"), second: delayed(make("arg")).await };
+        io::println("late");
+    }).await;
+    io::println(ok); io::println(outer.label);
+}'''
+        trace = self.check_effects(source, ["audit:frame", "audit:arg", "audit:first", "audit:body",
+                                            "false", "outer", "audit:outer"])
+        self.assertEqual(sum(line.startswith("hit mir.drop.normal ") for line in trace), 5)
+        self.assertFalse(any(line.startswith(("hit mir.drop.unwind", "hit panic.")) for line in trace))
+
+    def test_cancel_cleanup_can_raise_the_first_or_second_panic(self):
+        source = GUARDS + '''
+struct Bomb { label: str; ~Bomb() { trace::audit(self.label); assert(false); } }
+async fn child() {
+    let older = OLDER;
+    let newer = Bomb { label: "newer" };
+    time::sleep_until(7).await;
+}
+async fn main() {
+    let ok = task::timeout_at(3, async |s| { s.spawn(child()); }).await;
+    io::println(ok);
+}'''
+        for older, diagnostic in [('make("older")', "assertion failed"),
+                                  ('Bomb { label: "older" }', "double panic while unwinding: assertion failed")]:
+            with self.subTest(older=older):
+                self.check_effects(source.replace("OLDER", older), ["audit:newer", "audit:older"],
+                                   ("assert(false)", diagnostic))
+
+    def test_equal_deadline_preempts_sleep_and_spares_outer_sibling(self):
+        source = GUARDS + '''
+async fn peer() { time::sleep_until(5).await; io::println("peer"); }
+async fn main() {
+    let outer = task::timeout_at(8, async |s| {
+        let inner = task::timeout_at(3, async |t| {
+            s.spawn(peer());
+            let guard = make("inline");
+            let nested = task::timeout_at(3, async |u| { time::sleep_until(3).await; }).await;
+            io::println(nested);
+        }).await;
+        io::println(inner); io::println(time::now());
+    }).await;
+    io::println(outer); io::println(time::now());
+}'''
+        for order in ("sender-first", "deadline-first"):
+            self.check_effects(source, ["audit:inline", "false", "3", "peer", "true", "5"], schedule=order)
+
+    def test_clock_and_atomic_handles_survive_cancelled_cleanup(self):
+        self.compare("module sync; fn now() -> i32 { time::now() } fn main() -> i32 { now() }", "", "i32:0")
+        source = '''module handles;
+fn observe(c: AtomicI32) { c.store(17); trace::audit("released"); }
+struct Set { cell: AtomicI32; ~Set() { observe(self.cell); } }
+async fn main() {
+    let cell = AtomicI32::new(3);
+    let both = [cell.clone(), AtomicI32::new(5)];
+    let ok = task::timeout_at(2, async |s| {
+        let g = Set { cell: both[0] };
+        time::sleep_until(9).await;
+    }).await;
+    io::println(ok); io::println(cell.load()); io::println(both[1].load()); io::println(time::now());
+}'''
+        self.check_effects(source, ["audit:released", "false", "17", "5", "2"])
+
+    def test_timed_call_releases_owned_and_shared_slots_in_repeated_native_runs(self):
+        source = '''module lifetime;
+struct Owner { names: [str; 2]; }
+async fn blocked(a: [[str; 2]; 2], g: Owner) -> [str; 2] post(r: false) {
+    let b = a[1];
+    time::sleep_until(6).await;
+    b
+}
+async fn main() {
+    let names = ["held", "peer"];
+    let cell = AtomicI32::new(0);
+    let ok = task::timeout_at(2, async |s| {
+        let got = blocked([names; 2], Owner { names: names }).await;
+        cell.store(9);
+    }).await;
+    let observed = cell.load();
+    assert(!ok); assert(observed == 0); assert(names[0] == "held");
+}'''
+        self.compare(source, "", "unit")
+        self.check_native_lifetime(tasks=True)
+
+    def test_measured_deadline_and_atomic_values_reject_independent_mutations(self):
+        _, points, cases = measure.audit.load_plan(measure.HERE / "plan.json")
+        earlier = '''
+define internal void @early_sleep(i32 %tick, i32 %row, i32 %col) {
+  %early = sub i32 %tick, 1
+  call void @salus_sleep_until(i32 %early, i32 %row, i32 %col)
+  ret void
+}
+'''
+        case = cases["timeout-cancel"]
+        with self.mutate_native_ir("call void @salus_sleep_until(", "call void @early_sleep(", earlier):
+            row = measure.measure_case(case, measure.source_for(case), SALUS, self.dir, points)
+            self.assertEqual(row["engines"]["native"]["effects"], case["effects"])
+            self.assertEqual(row["engines"]["native"]["outcome"], case["outcome"])
+            self.assertTrue(any("final wake" in e for e in row["failures"]))
+        wrong_read = '''
+define internal i32 @wrong_read(i32 %cell, i32 %row, i32 %col) {
+  %actual = call i32 @salus_atomic_load(i32 %cell, i32 %row, i32 %col)
+  ret i32 1
+}
+'''
+        case = cases["atomic-after"]
+        with self.mutate_native_ir("call i32 @salus_atomic_load(", "call i32 @wrong_read(", wrong_read):
+            row = measure.measure_case(case, measure.source_for(case), SALUS, self.dir, points)
+            self.assertEqual(row["engines"]["native"]["schedule"], "load-first")
+            self.assertEqual(row["engines"]["native"]["outcome"], {"return": "i32:1"})
+            self.assertTrue(any("native outcome" in e for e in row["failures"]))
 
     def test_guard_moves_borrows_and_reverse_declaration_order(self):
         self.check_effects((ROOT / "examples/guards.sal").read_text(),
@@ -507,9 +655,9 @@ fn main() {
         self.bin.write_bytes(b"old artifact")
         for body, code in [('fn main() { let p = Point3::<Ras>::new(0[mm],0[mm],0[mm]); }', "E_MIR"),
                            ('struct T; fn main() { let x = T {}; let y = x; x; }', "E_MOVE"),
-                           ('async fn main() { time::sleep_until(1).await; }', "E_MIR"),
-                           ('async fn main() { task::timeout_at(2, async |s| {}).await; }', "E_MIR"),
-                           ('fn main() { let a = AtomicI32::new(3); }', "E_MIR"),
+                           ('async fn main() { time::sleep_until(true).await; }', "E_TYPE"),
+                           ('async fn main() { task::timeout_at(2, async |s| { return; }).await; }', "E_TYPE"),
+                           ('fn main() { let a = AtomicI32::new(3); a.store(true); }', "E_TYPE"),
                            ('fn main() { io::println(f"v={1}"); }', "E_MIR"),
                            ('fn main() { let a: [f64[s]; 1] = [1[mg]]; }', "E_UNIT"),
                            ('fn main() { let a = [[Phi::new("PRIVATE-SENTINEL")]]; log::info(a[0][0]); }', "E_PHI"),

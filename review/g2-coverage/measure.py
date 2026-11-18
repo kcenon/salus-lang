@@ -34,7 +34,10 @@ PANICS = {
 }
 BRANCH_INPUTS = {"branch-true": 1, "branch-false": 0}
 CHANNEL_CASES = {"channel-ready", "channel-suspend"}
-CASES = {*CHANNEL_CASES, "argument-order", "nested-call", "drop-normal", *BRANCH_INPUTS, *SITES}
+ATOMIC_CASES = {"atomic-before", "atomic-after"}
+SCHEDULED = {**dict.fromkeys(CHANNEL_CASES, "channel"), **dict.fromkeys(ATOMIC_CASES, "atomic"),
+             "timeout-cancel": "timeout"}
+CASES = {*SCHEDULED, "argument-order", "nested-call", "drop-normal", *BRANCH_INPUTS, *SITES}
 HIT = re.compile(r"hit ([a-z.-]+) ([1-9][0-9]*):([1-9][0-9]*)")
 RESULT = re.compile(r"result (unit|i32:(?:0|-?[1-9][0-9]*))")
 
@@ -43,8 +46,8 @@ def source_for(case):
     name = case["id"]
     if case["form"] == "salus":
         return case["input"]
-    if name in CHANNEL_CASES:
-        return (ROOT / "examples/channel.sal").read_text(encoding="utf-8")
+    if name in SCHEDULED:
+        return (ROOT / "examples" / (SCHEDULED[name] + ".sal")).read_text(encoding="utf-8")
     if name in BRANCH_INPUTS:
         example = (ROOT / "examples/branches.sal").read_text(encoding="utf-8")
         functions, main, _ = example.partition("\nfn main()")
@@ -59,15 +62,19 @@ def run(args, cwd, merge=False):
                           stderr=subprocess.STDOUT if merge else subprocess.PIPE, encoding="utf-8", timeout=60)
 
 
+def check_sites(source, sites, scenario, errors):
+    lines = source.splitlines()
+    for row, col, token in sites:
+        if row > len(lines) or not lines[row - 1].startswith(token, col - 1):
+            errors.append(f"{scenario} operation site differs from the registered example")
+
+
 def channel_schedule(name, source, events, errors):
     # Anchor each point to the actual operation in the shared example. A send
     # or join may itself be ready even when the receiving task has to park.
     sites = {"spawn": (10, 11, "spawn("), "send": (4, 8, "send("),
              "receive": (11, 27, "recv("), "join": (9, 5, "task::scope(")}
-    lines = source.splitlines()
-    for row, col, token in sites.values():
-        if row > len(lines) or not lines[row - 1].startswith(token, col - 1):
-            errors.append("channel operation site differs from the registered example")
+    check_sites(source, sites.values(), "channel", errors)
 
     def step(task, event, point, site):
         row, col, _ = sites[site]
@@ -93,6 +100,48 @@ def channel_schedule(name, source, events, errors):
         return "sender-first"
     if polls == ["task=0 await-suspend op=receive"]:
         return "receiver-first"
+    return "unknown"
+
+
+def timeout_schedule(source, events, errors):
+    check_sites(source, [(14, 21, "task::timeout_at("), (9, 5, "time::sleep_until("),
+                         (18, 5, "time::sleep_until("), (8, 17, "Guard {}")], "timeout", errors)
+    expected = [
+        "hit task.timer 14:21", "task=0 timer op=deadline tick=3", "task=0 spawn child=1",
+        "task=0 await-suspend op=join", "task=1 await-suspend op=sleep",
+        "hit task.timer 9:5", "task=1 timer op=sleep tick=5", "clock tick=3",
+        "hit task.cancel 14:21", "task=0 cancel tick=3", "task=0 wake op=join reason=cancel",
+        "task=1 wake op=sleep reason=cancel", "task=0 await-suspend op=join",
+        "hit mir.drop.normal 8:17", "audit:drop-child", "task=1 finish reason=cancel",
+        "task=0 wake op=join", "task=0 join", "stdout:timeout", "task=0 await-suspend op=sleep",
+        "hit task.timer 18:5", "task=0 timer op=sleep tick=5", "clock tick=5",
+        "task=0 wake op=sleep", "task=0 finish",
+    ]
+    actual = [e for e in events if e.startswith(("task=", "clock ", "stdout:", "audit:", "hit task.timer ",
+                                                  "hit task.cancel ", "hit mir.drop.", "hit panic."))]
+    if actual != expected:
+        errors.append("deadline, cancellation, guard cleanup or final wake differs from the registered schedule")
+        return "unknown"
+    return "deadline-first"
+
+
+def atomic_schedule(name, source, events, errors):
+    check_sites(source, [(4, 10, "store("), (8, 22, "load(")], "atomic", errors)
+    write = ["hit task.seqcst-store 4:10", "task=1 seqcst-store", "task=1 finish"]
+    read = ["hit task.seqcst-load 8:22", "task=2 seqcst-load", "task=2 await-ready op=send",
+            "task=2 send", "task=2 finish"]
+    expected = ["task=0 spawn child=1", "task=0 spawn child=2", "task=0 await-suspend op=join"]
+    expected += write + read if name == "atomic-before" else read + write
+    expected += ["task=0 wake op=join", "task=0 join", "task=0 await-ready op=receive",
+                 "task=0 receive", "task=0 finish"]
+    actual = [e for e in events if e.startswith(("task=", "clock ", "stdout:", "audit:", "hit task.seqcst-"))]
+    if actual != expected:
+        errors.append("SeqCst operation sites or task order differ from the registered schedule")
+    order = [e for e in actual if e.endswith((" seqcst-store", " seqcst-load"))]
+    if order == ["task=1 seqcst-store", "task=2 seqcst-load"]:
+        return "store-first"
+    if order == ["task=2 seqcst-load", "task=1 seqcst-store"]:
+        return "load-first"
     return "unknown"
 
 
@@ -124,7 +173,7 @@ def observe(case, source, process, points, events):
             trace.append([point, *loc])
             if point.startswith("panic.") and panic is None:
                 panic = (point, loc)
-        elif name in CHANNEL_CASES and line.startswith("task="):
+        elif name in SCHEDULED and line.startswith(("task=", "clock ")):
             continue  # Checked in order with the hit sites and stdout below.
         elif line.startswith("audit:"):
             continue  # Its position relative to stdout is recorded by the merged run.
@@ -163,7 +212,13 @@ def observe(case, source, process, points, events):
         if mode == "unwind" and "hit panic.assert 13:9" in events:
             if events[events.index("hit panic.assert 13:9") + 1:-1] != cleanup:
                 errors.append("execution after the assertion differs from the two destructor bodies")
-    schedule = channel_schedule(name, source, events, errors) if name in CHANNEL_CASES else "serial"
+    schedule = "serial"
+    if name in CHANNEL_CASES:
+        schedule = channel_schedule(name, source, events, errors)
+    elif name in ATOMIC_CASES:
+        schedule = atomic_schedule(name, source, events, errors)
+    elif name == "timeout-cancel":
+        schedule = timeout_schedule(source, events, errors)
     return {"schedule": schedule, "hits": hits, "trace": trace, "effects": effects,
             "outcome": outcome, "timeline": events}, errors
 
@@ -184,17 +239,17 @@ def timeline(separate, merged):
 
 def measure_case(case, source, salus, directory, points, builds=None):
     name = case["id"]
-    channel = name in CHANNEL_CASES
-    stem = "channel" if channel else name
+    scheduled = name in SCHEDULED
+    stem = SCHEDULED.get(name, name)
     path = directory / (stem + ".sal")
     data = source.encode("utf-8")
     native = directory / (stem + ".out")
     flags = ["--trace-mir", "--trace-result"]
-    schedule = ["--schedule", case["schedule"]] if channel else []
-    if channel:
+    schedule = ["--schedule", case["schedule"]] if scheduled else []
+    if scheduled:
         flags.append("--trace-tasks")
     result = {"id": name, "source_sha256": hashlib.sha256(data).hexdigest(), "engines": {}, "failures": []}
-    # The channel scenarios execute one binary twice with different runtime arguments.
+    # Each pair of schedules executes one binary twice with different runtime arguments.
     key = (path, data, tuple(flags))
     if builds is not None and key in builds:
         built = builds[key]
@@ -240,10 +295,22 @@ def measure(salus):
         builds = {}
         rows = [measure_case(c, source_for(c), salus, Path(tmp), points, builds)
                 for name, c in cases.items() if name in CASES]
-    return {"status": "scalar-match" if all(not r["failures"] for r in rows) else "mismatch",
-            "plan_sha256": plan_sha, "compiler_sha256": hashlib.sha256(salus.read_bytes()).hexdigest(),
-            "host": f"{platform.system()}-{platform.machine()}", "planned": len(cases),
-            "measured": len(rows), "unmeasured": [name for name in cases if name not in CASES], "runs": rows}
+    return {**coverage(points, cases, rows), "plan_sha256": plan_sha,
+            "compiler_sha256": hashlib.sha256(salus.read_bytes()).hexdigest(),
+            "host": f"{platform.system()}-{platform.machine()}", "runs": rows}
+
+
+def coverage(points, cases, rows):
+    attempted = {row["id"] for row in rows}
+    matched = {row["id"]: cases[row["id"]] for row in rows if not row["failures"]}
+    planned_counts = audit.count_coverage(points, cases)
+    matched_counts = audit.count_coverage(points, matched)
+    failures = audit.floor_failures(points, planned_counts, "planned")
+    failures.extend(audit.floor_failures(points, matched_counts, "matched"))
+    return {"status": "scalar-match" if len(matched) == len(cases) and not failures else "mismatch",
+            "planned": len(cases), "measured": len(rows), "matched": len(matched),
+            "unmeasured": [name for name in cases if name not in attempted],
+            "points": audit.points_report(points, planned_counts, matched_counts), "floor_failures": failures}
 
 
 def main():

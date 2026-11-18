@@ -2704,11 +2704,11 @@ private:
         }
         case Method::AtomicLoad: {
             Value v;
-            v.integer = scheduler_.load(*receiver.atomic);
+            v.integer = scheduler_.load(*receiver.atomic, e.pos);
             co_return v;
         }
         case Method::AtomicStore: {
-            scheduler_.store(*receiver.atomic, args.at(0).integer);
+            scheduler_.store(*receiver.atomic, args.at(0).integer, e.pos);
             co_return Value{};
         }
         case Method::Clone:
