@@ -57,7 +57,7 @@ accepted
 
 ## 같은 소스를 MIR과 네이티브로 실행하기
 
-함수 계약 예제는 `7 - 3`의 사전·사후조건을 검사하고 `4`를 출력한다. 아래 두 실행은 공통 타입 검사와 MIR 변환을 거친다. 첫 명령은 MIR 명령을 해석하고, 두 번째는 LLVM으로 현재 컴퓨터에서 실행할 파일을 만든다. 네이티브 빌드에는 opaque pointer를 지원하는 Clang(LLVM 16 이상 권장)이 필요하다. 다른 위치의 컴파일러는 `SALUS_CLANGXX`에 실행 파일 경로를 지정한다. [예제 소스](../examples/contracts.sal)
+함수 계약 예제는 `7 - 3`의 사전·사후조건을 검사하고 `4`를 출력한다. 아래 두 실행은 공통 타입 검사와 MIR 변환을 거친다. 첫 명령은 MIR 명령을 해석하고, 두 번째는 LLVM으로 현재 컴퓨터에서 실행할 파일을 만든다. `build`의 링커 드라이버는 macOS와 Linux용이며, opaque pointer를 지원하는 Clang(LLVM 16 이상 권장)이 필요하다. 다른 위치의 컴파일러는 `SALUS_CLANGXX`에 실행 파일 경로를 지정한다. [예제 소스](../examples/contracts.sal)
 
 ```sh
 make -C compiler/prototype

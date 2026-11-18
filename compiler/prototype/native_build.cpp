@@ -1,11 +1,24 @@
 #include "mir.hpp"
 
+#include <stdexcept>
+
+#ifdef _WIN32
+
+// Keep the portable checker, VM and LLVM emitter available on hosts that
+// don't provide the POSIX linker driver used by this prototype.
+namespace salus::mir {
+void build_native(const Module&, const std::string&, const std::string&, const std::string&, bool, bool) {
+    throw std::runtime_error("use emit-llvm and link the .ll file with libsalus_rt.a using clang++ on Windows");
+}
+} // namespace salus::mir
+
+#else
+
 #include <cerrno>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <spawn.h>
-#include <stdexcept>
 #include <system_error>
 #include <utility>
 #include <sys/wait.h>
@@ -92,3 +105,5 @@ void build_native(const Module& module, const std::string& source, const std::st
 }
 
 } // namespace salus::mir
+
+#endif
