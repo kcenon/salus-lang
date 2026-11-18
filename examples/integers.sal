@@ -1,0 +1,8 @@
+module integers;
+fn half(n: i32) -> i32 { n / 2 }
+fn main() {
+    io::println(half(-7));
+    io::println(-7 / 2);
+    let n: i32 = 10;
+    io::println((7 / 2) + n);
+}

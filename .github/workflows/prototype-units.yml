@@ -18,6 +18,11 @@ jobs:
       - name: Build Salus prototype and test the CLI
         run: make -C compiler/prototype test
 
+      - name: Run user verification and check its failure reporting
+        run: |
+          python3 -IB tools/verify.py
+          python3 -IB tests/verify/test_verify.py
+
       - name: Test the oracle and compare the prototype
         run: python3 -IB -m unittest discover -s tests/m1 -p 'test_*.py' -v
 

@@ -1,0 +1,349 @@
+#!/usr/bin/env python3
+"""Build the Salus prototype and verify its public CLI against review examples."""
+import argparse
+from contextlib import closing
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import NamedTuple, Optional, Tuple
+
+ROOT = Path(__file__).resolve().parents[1]
+PROTO_REL = "compiler/prototype"
+PROTO = ROOT / PROTO_REL
+PROBE_TIMEOUT = 12
+BUILD_TIMEOUT = 1200
+SUITE_TIMEOUT = 1800
+LOG_TAIL = 4000
+REDACTED = "[REDACTED]"
+SANITIZER_FLAGS = ("CXXFLAGS=-O1 -g -fno-omit-frame-pointer "
+                   "-fsanitize=address,undefined -fno-sanitize-recover=all")
+RUST_GUIDANCE = "Rust 비교 시험을 실행하려면 cargo와 rustc를 PATH에 추가하세요."
+
+Diagnostic = Tuple[int, int, str, Optional[str]]  # line, column, code, optional exact message
+Expectation = Tuple[int, str, Optional[Diagnostic]]  # exit code, stdout, diagnostic
+
+
+class Case(NamedTuple):
+    id: str
+    src: str
+    check: Expectation
+    run: Expectation
+    merge: bool = False
+    canary: Optional[str] = None
+    fix: Optional[Tuple[str, str]] = None
+
+
+CASES = (
+    Case("integer-context", "examples/integers.sal",
+         check=(0, "", None), run=(0, "-3\n-3.5\n13\n", None)),
+    Case("literal-range", "tests/prototype/cases/i32-range.sal",
+         check=(1, "", (3, 22, "E_TYPE", None)), run=(1, "", (3, 22, "E_TYPE", None))),
+    Case("div-zero", "review/g2-coverage/sources/div-zero.sal", merge=True,
+         check=(0, "", None),
+         run=(1, "first\nsecond\n", (4, 18, "E_RUNTIME", "i32 division by zero"))),
+    Case("overflow-add", "review/g2-coverage/sources/overflow-add.sal", merge=True,
+         check=(0, "", None),
+         run=(1, "", (4, 18, "E_RUNTIME", "i32 overflow in `+`"))),
+    Case("unit", "tests/prototype/cases/unit.sal",
+         check=(1, "", (5, 22, "E_UNIT", None)), run=(1, "", (5, 22, "E_UNIT", None))),
+    Case("frame", "tests/prototype/cases/frame.sal",
+         check=(1, "", (5, 33, "E_SPACE", None)), run=(1, "", (5, 33, "E_SPACE", None))),
+    Case("phi", "tests/prototype/cases/phi.sal", canary="SYNTHETIC-ID",
+         check=(1, "", (4, 26, "E_PHI", None)), run=(1, "", (4, 26, "E_PHI", None))),
+    Case("unit-fixed", "tests/prototype/cases/unit.sal",
+         fix=("mass + elapsed", "mass / elapsed"),
+         check=(0, "", None), run=(0, "250 mg/s\n", None)),
+    Case("frame-fixed", "tests/prototype/cases/frame.sal",
+         fix=("io::println(origin.distance(other));",
+              "let aligned = Affine::<Ras,Lps>::flip_xy() * other;\n"
+              "    io::println(origin.distance(aligned));"),
+         check=(0, "", None), run=(0, "0 mm\n", None)),
+    Case("phi-fixed", "tests/prototype/cases/phi.sal", canary="SYNTHETIC-ID",
+         fix=('log::info(f"patient {id}");', 'log::info("accepted");'),
+         check=(0, "", None), run=(0, "accepted\n", None)),
+)
+
+
+class Infra(Exception):
+    """인프라 문제: 도구/픽스처 없음, 실행 실패, 시간 초과."""
+
+
+def execute(argv, timeout, merge=False):
+    try:
+        p = subprocess.run(argv, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT if merge else subprocess.PIPE,
+                           timeout=timeout)
+    except FileNotFoundError:
+        raise Infra(f"명령을 찾을 수 없음: {shlex.join(argv)}")
+    except subprocess.TimeoutExpired:
+        raise Infra(f"{timeout}초 시간 초과: {shlex.join(argv)}")
+    except OSError as exc:
+        raise Infra(f"실행 실패: {shlex.join(argv)}: {exc}")
+    def decode(data):
+        return (data or b"").decode("utf-8", "replace").replace("\r\n", "\n")
+
+    return p.returncode, decode(p.stdout), decode(p.stderr)
+
+
+def git_head():
+    """ROOT 자체의 HEAD. Git 저장소가 아니면(상위 저장소 포함) None."""
+    if not (ROOT / ".git").exists() or not shutil.which("git"):
+        return None
+    try:
+        rc, top, _ = execute(["git", "rev-parse", "--show-toplevel"], PROBE_TIMEOUT)
+        if rc != 0 or Path(top.strip()).resolve() != ROOT:
+            return None
+        rc, head, _ = execute(["git", "rev-parse", "--verify", "HEAD"], PROBE_TIMEOUT)
+    except Infra:
+        return None
+    return (head.strip() or None) if rc == 0 else None
+
+
+def block(text, pad="    ", mark="│"):
+    """Readable multi-line rendering of a stream (no repr escapes)."""
+    if not text:
+        return f"{pad}(비어 있음)"
+    lines = [f"{pad}{mark} {line}" for line in text.split("\n")]
+    if text.endswith("\n"):
+        lines.pop()
+    else:
+        lines.append(f"{pad}(마지막 줄바꿈 없음)")
+    return "\n".join(lines)
+
+
+def header(path, diag):
+    line, col, code, _ = diag
+    return f"{path}:{line}:{col}: [{code}] "
+
+
+def stream_ok(text, pre, diag, path):
+    if diag is None:
+        return text == pre
+    if not text.startswith(pre):
+        return False
+    rest, head, msg = text[len(pre):], header(path, diag), diag[3]
+    if msg is not None:
+        return rest == head + msg + "\n"
+    return (rest.startswith(head) and rest.endswith("\n") and rest.count("\n") == 1
+            and rest[len(head):-1].strip() != "")
+
+
+def expected(pre, diag, path):
+    if diag is None:
+        return pre
+    msg = diag[3] if diag[3] is not None else "<비어 있지 않은 설명 한 줄>"
+    return pre + header(path, diag) + msg + "\n"
+
+
+def verify(label, rc, exp_rc, streams, path):
+    probs = [] if rc == exp_rc else [f"{label}: 종료 코드 기대 {exp_rc}, 실제 {rc}"]
+    for name, text, pre, diag in streams:
+        if not stream_ok(text, pre, diag, path):
+            probs.append(f"{label} {name} 불일치\n  기대:\n{block(expected(pre, diag, path))}"
+                         f"\n  실제:\n{block(text)}")
+    return probs
+
+
+def evaluate(case, binary, tmp):
+    obs, probs, status = [], [], "passed"
+    try:
+        src = ROOT / case.src
+        if not src.is_file():
+            raise Infra(f"픽스처 없음: {case.src}")
+        arg = case.src  # argv spelling, relative to cwd=ROOT
+        if case.fix:
+            old, new = case.fix
+            text = src.read_text(encoding="utf-8")
+            if text.count(old) != 1:
+                raise Infra(f"오래된 수정 패치: {case.src}에서 {old!r}가 정확히 1번이어야 하나 "
+                            f"{text.count(old)}번 발견")
+            target = tmp / case.id / src.name
+            target.parent.mkdir()
+            target.write_text(text.replace(old, new), encoding="utf-8")
+            arg = str(target)
+        for phase in ("check", "run"):
+            rc, out, err = execute([str(binary), phase, arg], PROBE_TIMEOUT)
+            obs.append({"phase": phase, "returncode": rc, "stdout": out, "stderr": err})
+            exp_rc, exp_out, diag = getattr(case, phase)
+            probs += verify(phase, rc, exp_rc,
+                            [("stdout", out, exp_out, None), ("stderr", err, "", diag)], arg)
+        if case.merge:
+            rc, out, _ = execute([str(binary), "run", arg], PROBE_TIMEOUT, merge=True)
+            obs.append({"phase": "combined", "returncode": rc, "stdout": out, "stderr": ""})
+            exp_rc, pre, diag = case.run
+            probs += verify("combined", rc, exp_rc, [("stdout+stderr", out, pre, diag)], arg)
+    except (Infra, OSError, UnicodeError) as exc:
+        status = "error"
+        probs.append(str(exc))
+    token = case.canary
+    if token and any(token in o["stdout"] or token in o["stderr"] for o in obs):
+        probs.append(f"PHI 카나리아 감지: 합성 식별자가 실제 출력에 나타남 ({REDACTED}로 가림)")
+    if probs and status == "passed":
+        status = "failed"
+    result = {"id": case.id, "status": status, "observations": obs}
+    if probs:
+        result["detail"] = "\n".join(probs)
+    if token:  # redact only after all comparisons
+        for o in obs:
+            o["stdout"] = o["stdout"].replace(token, REDACTED)
+            o["stderr"] = o["stderr"].replace(token, REDACTED)
+        if "detail" in result:
+            result["detail"] = result["detail"].replace(token, REDACTED)
+    return result
+
+
+TEST_SUMMARIES = {
+    "unittest": re.compile(r"^Ran (\d+) tests? in [\d.]+s$", re.MULTILINE),
+    "cargo": re.compile(r"^test result: ok\. (\d+) passed;", re.MULTILINE),
+}
+
+
+def run_stage(sid, kind, argv, binary=None):
+    def res(status, detail=None):
+        return {"id": sid, "status": status, **({"detail": detail} if detail else {})}
+    if kind == "error":
+        return res("error", argv)
+    if kind == "cargo" and not (shutil.which("cargo") and shutil.which("rustc")):
+        return res("error", RUST_GUIDANCE)
+    if kind in ("unittest", "doccheck") and not (ROOT / argv[2]).is_file():
+        return res("error", f"검증 파일을 찾을 수 없습니다. {argv[2]}")
+    if kind == "cargo" and not (ROOT / argv[-1]).is_file():
+        return res("error", f"Cargo 패키지를 찾을 수 없습니다. {argv[-1]}")
+    try:
+        rc, log, _ = execute(argv, BUILD_TIMEOUT if kind == "build" else SUITE_TIMEOUT,
+                             merge=True)
+    except Infra as exc:
+        return res("error", str(exc))
+    tail = log if len(log) <= LOG_TAIL else "[앞부분 생략]\n" + log[-LOG_TAIL:]
+    info = f"$ {shlex.join(argv)}\n종료 코드 {rc}\n{tail.rstrip()}"
+    if rc != 0:
+        setup_error = kind == "build" or (kind == "doccheck" and rc == 2)
+        return res("error" if setup_error else "failed", info)
+    if kind == "build" and not (binary.is_file() and os.access(binary, os.X_OK)):
+        return res("error", f"빌드는 성공했으나 실행 파일 없음: {binary}\n{info}")
+    if kind in TEST_SUMMARIES:
+        count = sum(map(int, TEST_SUMMARIES[kind].findall(log)))
+        if not count:
+            return res("error", f"시험 실행 건수를 확인할 수 없습니다.\n{info}")
+        return {"id": sid, "status": "passed", "tests": count}
+    return res("passed")
+
+
+def make(build_dir, *extra):
+    return ["make", "-C", PROTO_REL, f"BUILD_DIR={build_dir}", *extra], PROTO / build_dir / "salus"
+
+
+def full_stages(binary):
+    """Yields (id, kind, argv, binary) in order; the caller stops at the first failure."""
+    py = [sys.executable, "-IB"]
+    cli = "tests/prototype/test_cli.py"
+    yield "cli", "unittest", py + [cli, str(binary)], None
+    yield "doccheck", "doccheck", [sys.executable, "-B", "tools/doccheck/check.py"], None
+    for sid, path in (("doc-tests", "tests/doc/test_doccheck.py"),
+                      ("m1", "tests/m1/test_unit_oracle.py"),
+                      ("m2", "tests/m2/test_equivalence.py"),
+                      ("g2-audit", "tests/g2/test_coverage.py"),
+                      ("g2-prototype", "tests/g2/test_prototype.py")):
+        yield sid, "unittest", py + [path], None
+    try:
+        asan_dir = tempfile.TemporaryDirectory(prefix="build-verify-", dir=PROTO)
+    except OSError as exc:
+        yield "sanitizer-build", "error", f"새니타이저 빌드 디렉터리를 만들 수 없음: {exc}", None
+        return
+    with asan_dir as tmp:
+        argv, asan = make(Path(tmp).name, SANITIZER_FLAGS)
+        yield "sanitizer-build", "build", argv, asan
+        yield "sanitizer-cli", "unittest", py + [cli, str(asan)], None
+    yield "rust", "cargo", ["cargo", "test", "--locked", "--manifest-path",
+                            "review/prototype-rust/Cargo.toml"], None
+    yield "comparison", "unittest", py + ["tests/prototype/test_comparison.py"], None
+    yield "pilot", "unittest", py + ["tests/prototype/test_pilot.py"], None
+    yield "verify-tests", "unittest", py + ["tests/verify/test_verify.py"], None
+
+
+LABEL = {"passed": "통과", "failed": "실패", "error": "오류"}
+CODE = {"passed": 0, "failed": 1, "error": 2}
+
+
+def print_console(rep):
+    mode = "전체" if rep["mode"] == "full" else "기본"
+    print(f"Salus 시제품 {mode} 검증")
+    if rep["git_head"]:
+        print(f"기준 커밋  {rep['git_head']}")
+    for stage in rep["stages"]:
+        count = f"  ({stage['tests']}건)" if "tests" in stage else ""
+        print(f"{LABEL[stage['status']]}  {stage['id']}{count}")
+        if "detail" in stage:
+            print(stage["detail"])
+    if rep["cases"]:
+        print("\n검수 사례")
+    for case in rep["cases"]:
+        obs = {o["phase"]: o for o in case["observations"]}
+        codes = "  ".join(f"{p}={o['returncode']}" for p, o in obs.items())
+        print(f"{LABEL[case['status']]}  {case['id']:<16} {codes}".rstrip())
+        if "detail" in case:
+            print(case["detail"])
+        elif "combined" in obs:
+            print(block(obs["combined"]["stdout"]))
+        else:
+            for stream in ("stdout", "stderr"):
+                if obs["run"][stream]:
+                    print(block(obs["run"][stream]))
+    passed = sum(c["status"] == "passed" for c in rep["cases"])
+    print(f"\n자동 검증 {LABEL[rep['status']]} · 검수 사례 {passed}/{len(CASES)}건 통과")
+    print("사람 검토 대기 · 정수 계산의 직관성, 진단으로 수정할 수 있는지, Rust 비교 조건의 공정성")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(add_help=False, description=(
+        "Salus 시제품을 빌드하고 검수 사례를 실행합니다. 종료 코드는 통과 0, "
+        "기대값 불일치나 회귀 실패 1, 검증 환경 오류 2입니다."))
+    ap.add_argument("-h", "--help", action="help", help="이 도움말을 보여 주고 종료")
+    ap.add_argument("--full", action="store_true",
+                    help="사례 통과 후 회귀 단계를 순서대로 실행 (첫 실패에서 중단)")
+    ap.add_argument("--json", action="store_true", help="표준 출력에 JSON 보고서 하나만 출력")
+    args = ap.parse_args(argv)
+    def progress(message):
+        if not args.json:
+            print(message, file=sys.stderr, flush=True)
+
+    rep = {"mode": "full" if args.full else "quick", "status": "passed",
+           "git_head": git_head(), "human_review": "pending", "cases": [], "stages": []}
+
+    progress("시제품 빌드 중")
+    build_argv, binary = make("build")
+    rep["stages"].append(run_stage("build", "build", build_argv, binary))
+    if rep["stages"][0]["status"] == "passed":
+        progress(f"검수 사례 {len(CASES)}건 실행 중")
+        try:
+            with tempfile.TemporaryDirectory(prefix="salus-verify-") as tmp:
+                rep["cases"] = [evaluate(c, binary, Path(tmp)) for c in CASES]
+            if args.full and all(c["status"] == "passed" for c in rep["cases"]):
+                with closing(full_stages(binary)) as stages:
+                    for sid, kind, cmd, bin_path in stages:
+                        progress(f"{sid} 실행 중")
+                        stage = run_stage(sid, kind, cmd, bin_path)
+                        rep["stages"].append(stage)
+                        if stage["status"] != "passed":
+                            break
+        except OSError as exc:
+            rep["stages"].append({"id": "temporary-files", "status": "error", "detail": str(exc)})
+
+    failed_stage = next((s for s in rep["stages"] if s["status"] != "passed"), None)
+    rep["status"] = (failed_stage["status"] if failed_stage else
+                     max((c["status"] for c in rep["cases"]), key=CODE.get, default="passed"))
+    if args.json:
+        sys.stdout.write(json.dumps(rep, ensure_ascii=False) + "\n")
+    else:
+        print_console(rep)
+    return CODE[rep["status"]]
+
+
+if __name__ == "__main__":
+    sys.exit(main())
