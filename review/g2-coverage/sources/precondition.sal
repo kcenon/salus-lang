@@ -1,0 +1,10 @@
+module probe.precondition;
+
+fn positive(n: i32) -> i32
+    pre(n > 0)
+{
+    io::println("body");
+    n
+}
+
+fn main() { let value = positive(0); }

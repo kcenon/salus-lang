@@ -56,12 +56,21 @@ struct Parameter {
     TypeRef type;
 };
 
+struct Contract {
+    enum class Kind { Pre, Post };
+    Kind kind;
+    Position pos;        // Position of the 'pre' / 'post' keyword.
+    std::string binding; // Optional post binder name; empty when absent (always empty for Pre).
+    Expr predicate;
+};
+
 struct Function {
     Position pos;
     std::string name;
     std::vector<Parameter> params;
     TypeRef result; // "void" when omitted.
     std::vector<Statement> body;
+    std::vector<Contract> contracts; // In declaration order.
 };
 
 struct Program {

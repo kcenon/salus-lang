@@ -78,6 +78,13 @@ async function run() {
   assert.equal(doc.getText(diagnostics()[0].range), "n");
   await replace(branches);
   await until("valid branches", () => diagnostics().length === 0);
+  const contracts = fs.readFileSync(path.join(repo, "examples/contracts.sal"), "utf8");
+  await replace(contracts.replace("post(result: result >= 0)", "post(result: result)"));
+  await until("non-boolean postcondition", () => has("E_TYPE"));
+  const predicate = diagnostics()[0].range.start;
+  assert.equal(doc.lineAt(predicate.line).text.slice(predicate.character), "result)");
+  await replace(contracts);
+  await until("valid contracts", () => diagnostics().length === 0);
   await replace(original);
   assert.ok(await doc.save());
   await until("E_UNIT on save", () => has("E_UNIT"));

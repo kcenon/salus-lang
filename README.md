@@ -138,7 +138,7 @@ python3 tests/prototype/test_comparison.py
 
 M2 참조 구현과의 결과 비교는 합성 ADT A01 관측 파일 두 개로 리허설할 수 있다. 정지 상태에서 ACK, FHIR Patient, 감사 기록을 대조한다. [비교 명령과 종료 코드](docs/prereg/m2-a01-equivalence.md)
 
-G2 시험 계획의 MIR 구문·패닉 지점·동시성 연산별 사례 수는 `python3 -B review/g2-coverage/audit.py plan review/g2-coverage/plan.json`으로 확인한다. 실제 시제품에서는 함수 호출 순서, 참·거짓 분기, `i32`의 0 나눗셈·오버플로를 실행해 볼 수 있다. [조건 분기 사용법](docs/usage.md#조건에-따라-다른-값-반환하기) · [G2 커버리지 하한과 실행 예제](docs/prereg/g2-coverage.md)
+G2 시험 계획의 MIR 구문·패닉 지점·동시성 연산별 사례 수는 `python3 -B review/g2-coverage/audit.py plan review/g2-coverage/plan.json`으로 확인한다. 시제품에서는 함수 호출 순서, 참·거짓 분기, `i32`의 0 나눗셈·오버플로와 함수 계약이 실패하는 시점을 확인할 수 있다. [조건 분기](docs/usage.md#조건에-따라-다른-값-반환하기) · [함수 계약](docs/usage.md#함수에-계약-붙이기) · [G2 실행 예제](docs/prereg/g2-coverage.md)
 
 ### 제품 툴체인 설계
 

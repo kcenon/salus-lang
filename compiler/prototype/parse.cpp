@@ -5,7 +5,9 @@
 //   program    := 'module' dotted ';' { 'import' dotted ';' } function { function }
 //   dotted     := ident { '.' ident }
 //   function   := [ 'export' ] 'fn' ident '(' [ param { ',' param } [ ',' ] ] ')'
-//                 [ '->' type ] block
+//                 [ '->' type ] { contract } block
+//   contract   := 'pre' '(' expr ')' | 'post' '(' [ ident ':' ] expr ')'
+//                 ('pre' / 'post' are contextual: identifiers everywhere else)
 //   param      := ident ':' type
 //   block      := '{' { statement | ';' } [ tail ] '}'
 //   statement  := 'let' ident [ ':' type ] '=' expr ';'
@@ -626,8 +628,41 @@ private:
             function.result = TypeRef{function.pos, "void"};
         }
 
+        while (is_word("pre") || is_word("post")) {
+            function.contracts.push_back(parse_contract());
+        }
+
         parse_block(function.body, "function body");
         return function;
+    }
+
+    // Parses one `pre(expr)`, `post(expr)` or `post(name: expr)` clause.  The
+    // current token is the contextual 'pre' / 'post' keyword.
+    Contract parse_contract() {
+        Contract contract;
+        contract.kind = cur_.text == "pre" ? Contract::Kind::Pre : Contract::Kind::Post;
+        contract.pos = cur_.pos;
+        const bool is_post = contract.kind == Contract::Kind::Post;
+        advance();
+        expect_punct("(", is_post ? "after 'post' to open the postcondition"
+                                  : "after 'pre' to open the precondition");
+        if (is_post && cur_.kind == Tok::Ident && next_is_single_colon()) {
+            contract.binding = expect_name("a postcondition binder name");
+            advance();  // ':'
+        }
+        contract.predicate = parse_expression();
+        expect_punct(")", is_post ? "to close the postcondition"
+                                  : "to close the precondition");
+        return contract;
+    }
+
+    // Reports whether the token after cur_ is a single ':' (not '::'), lexing
+    // it through a copy of the lexer so that no input is consumed.  Only valid
+    // when cur_ is an identifier, i.e. the lexer is in ordinary token mode.
+    bool next_is_single_colon() const {
+        Lexer probe = lexer_;
+        const Token next = probe.next();
+        return next.kind == Tok::Punct && next.text == ":";
     }
 
     void parse_block(std::vector<Statement>& body, std::string_view what) {

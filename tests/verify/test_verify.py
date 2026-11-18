@@ -15,6 +15,8 @@ REVIEW_PATH = Path("review/prototype-pilot/technical-review-3ed62fa.json")
 SOURCES = (
     "examples/integers.sal",
     "examples/branches.sal",
+    "review/g2-coverage/sources/precondition.sal",
+    "review/g2-coverage/sources/postcondition.sal",
     "tests/prototype/cases/i32-range.sal",
     "tests/prototype/cases/unit.sal",
     "tests/prototype/cases/frame.sal",
@@ -68,7 +70,7 @@ class VerificationCLI(unittest.TestCase):
         self.assertIsNone(result["git_head"])
         self.assertIsNone(result["recorded_technical_review"])
         cases = {case["id"]: case for case in result["cases"]}
-        expected = {"integer-context", "branch-edges", "literal-range", "div-zero", "overflow-add",
+        expected = {"integer-context", "branch-edges", "precondition", "postcondition", "literal-range", "div-zero", "overflow-add",
                     "unit", "frame", "phi", "unit-fixed", "frame-fixed", "phi-fixed"}
         self.assertEqual((set(cases), len(result["cases"])), (expected, len(expected)))
         for case in cases.values():

@@ -60,6 +60,67 @@ class PrototypeCLI(unittest.TestCase):
     def test_public_example(self):
         self.valid((ROOT / "examples/prototype.sal").read_text(encoding="utf-8"), "1 g\n0 mm\naccepted\n")
 
+    def test_contracts_run_on_entry_and_every_normal_return(self):
+        self.valid((ROOT / "examples/contracts.sal").read_text(encoding="utf-8"), "4\n")
+        self.valid('''module contract;
+fn pre(n: i32) -> bool { n >= 0 }
+fn post(n: i32) -> i32
+    post(r: r == n + 1) pre(pre(n)) post(pre(n))
+{
+    if n == 0 { return 1; }
+    n + 1
+}
+fn main() post(true) {
+    io::println(post(0)); io::println(post(2));
+}''', "1\n3\n")
+        for body in ("return 0;", "0", "if n > 0 { return 0; } 1"):
+            with self.subTest(body=body):
+                src = 'module m;\nfn f(n: i32) -> i32\n    post(r: r > 0)\n' + (
+                    '{ io::println("body"); ' + body + ' }\nfn main() { io::println(f(1)); }')
+                self.runtime_error(src, "body\n", 3, 5, "postcondition failed in `f`")
+        self.runtime_error('module m;\nfn f() post(false) { let x: i32 = 1 / 0; }\nfn main(){f();}',
+                           "", 2, 37, "i32 division by zero")
+
+    def test_contract_scope_order_and_pure_helpers(self):
+        self.valid('''module clauses;
+fn f(n: i32) -> i32 post(n: n == 3) post(n == 7) pre(even(4)) { 3 }
+fn even(n: i32) -> bool { if n == 0 { true } else { odd(n - 1) } }
+fn odd(n: i32) -> bool { if n == 0 { false } else { even(n - 1) } }
+fn main() { io::println(f(7)); }''', "3\n")
+        self.runtime_error('module m;\nfn f() pre(false) pre(1 / 0 > 2) {}\nfn main(){f();}',
+                           "", 2, 8, "precondition failed in `f`")
+        self.runtime_error('module m;\nfn f() post(false) post(1 / 0 > 2) {}\nfn main(){f();}',
+                           "", 2, 8, "postcondition failed in `f`")
+        self.runtime_error('module m;\nfn main() post(false) { return; }', "", 2, 11,
+                           "postcondition failed in `main`")
+
+    def test_assert_checks_a_pure_boolean_at_its_call_site(self):
+        self.valid(program('assert(2[mg] > 1[mg]); io::println("after");'), "after\n")
+        self.runtime_error(program('io::println("before");\nassert(false);\nio::println("after");'),
+                           "before\n", 4, 1, "assertion failed")
+        self.reject(program("assert(1);"), "E_TYPE")
+        self.reject(program("assert();"), "E_TYPE")
+        self.reject(program("assert(if true { return; } else { false });"), "E_TYPE")
+        self.reject('module m; fn helper()->bool { io::println("PRIVATE-SENTINEL"); true } '
+                    'fn main(){assert(helper());}', "E_TYPE")
+        self.reject("module m; fn assert(b:bool) {} fn main(){assert(false);}", "E_NAME")
+
+    def test_contracts_reject_bad_types_escapes_and_transitive_effects_before_execution(self):
+        for declaration, code in [
+            ("fn f() pre(1) {}", "E_TYPE"),
+            ("fn f() post(local) { let local = true; }", "E_NAME"),
+            ("fn f(n: i32) -> i32 post(r: true) post(r > 0) { n }", "E_NAME"),
+            ('fn f() pre(Phi::new("PRIVATE-SENTINEL")) {}', "E_PHI"),
+            ('fn f() pre(if false { io::println("PRIVATE-SENTINEL"); true } else { true }) {}', "E_TYPE"),
+            ("fn f() pre(if true { return; } else { true }) {}", "E_TYPE"),
+            ("fn f() post(a(0)) {} fn a(n:i32)->bool { b(n) } "
+             'fn b(n:i32)->bool { if n > 0 { a(n - 1) } else { log::info("secret"); true } }', "E_TYPE"),
+            ("fn f() post(if: true) {}", "E_SYNTAX"),
+            ("fn f() pre(r: true) {}", "E_SYNTAX"),
+        ]:
+            with self.subTest(declaration=declaration):
+                self.reject('module m; fn main() { io::println("before"); }\n' + declaration, code)
+
     def test_if_checks_both_branches_and_only_evaluates_the_selected_path(self):
         self.valid('''module branches;
 fn cond(b: bool) -> bool { io::println("test"); b }

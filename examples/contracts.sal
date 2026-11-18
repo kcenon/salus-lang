@@ -1,0 +1,14 @@
+module contracts;
+
+fn difference(upper: i32, lower: i32) -> i32
+    pre(upper >= lower)
+    post(result: result >= 0)
+{
+    upper - lower
+}
+
+fn main() {
+    let result = difference(7, 3);
+    assert(result == 4);
+    io::println(result);
+}

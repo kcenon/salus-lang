@@ -32,6 +32,7 @@
 #include <sstream>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -387,7 +388,7 @@ std::string format_number(double value) {
 // Analysis results shared between checker and interpreter
 // ---------------------------------------------------------------------------
 
-enum class Builtin { None, Println, LogInfo, PhiNew, PointNew, AffineFlip };
+enum class Builtin { None, Println, LogInfo, Assert, PhiNew, PointNew, AffineFlip };
 
 enum class Method { None, Clone, Distance };
 
@@ -466,6 +467,7 @@ public:
         for (const Function& fn : program_.functions) {
             check_body(fn);
         }
+        check_contract_calls();
         return std::move(analysis_);
     }
 
@@ -476,6 +478,7 @@ private:
 
     void collect_signatures() {
         for (const Function& fn : program_.functions) {
+            if (fn.name == "assert") fail(fn.pos, "E_NAME", "`assert` is a built-in function; choose another name");
             const auto existing = analysis_.functions.find(fn.name);
             if (existing != analysis_.functions.end()) {
                 fail(fn.pos, "E_NAME",
@@ -550,11 +553,44 @@ private:
         for (std::size_t i = 0; i < fn.params.size(); ++i) {
             scope.locals.emplace(fn.params[i].name, sig.params[i]);
         }
+        for (const Contract& clause : fn.contracts) {
+            Scope predicate_scope{&scope, {}};
+            if (!clause.binding.empty()) predicate_scope.locals.emplace(clause.binding, sig.result);
+            check_predicate(clause.predicate, predicate_scope);
+        }
         const Type result = check_statements(fn.body, scope, sig.result.kind == Kind::Int32, true);
         if (result.kind == Kind::Void && sig.result.kind != Kind::Void) {
             fail(fn.pos, "E_TYPE",
                  "`" + fn.name + "` must return " + type_text(sig.result) +
                      " but can reach the end without a value; add `return value;` or a final expression");
+        }
+    }
+
+    void check_predicate(const Expr& predicate, const Scope& scope) {
+        const bool previous = std::exchange(in_contract_, true);
+        const Type type = check_expr(predicate, scope);
+        in_contract_ = previous;
+        require_assignable(simple_type(Kind::Bool), type, predicate.pos, "contract predicate");
+    }
+
+    // Work backwards from output operations. This also finds indirect effects in
+    // mutually recursive and forward-declared predicate helpers.
+    void check_contract_calls() {
+        if (contract_calls_.empty()) return;
+        std::vector<const Function*> pending(writes_output_.begin(), writes_output_.end());
+        while (!pending.empty()) {
+            const Function* callee = pending.back();
+            pending.pop_back();
+            const auto it = callers_.find(callee);
+            if (it == callers_.end()) continue;
+            for (const Function* caller : it->second) {
+                if (writes_output_.insert(caller).second) pending.push_back(caller);
+            }
+        }
+        for (const auto& [pos, callee] : contract_calls_) {
+            if (writes_output_.contains(callee)) {
+                fail(pos, "E_TYPE", "contract predicate calls `" + callee->name + "`, which can write output");
+            }
         }
     }
 
@@ -574,6 +610,7 @@ private:
                 value = check_expr(single_value(st), scope);
                 break;
             case Statement::Kind::Return:
+                if (in_contract_) fail(st.pos, "E_TYPE", "a contract predicate cannot return from its enclosing function");
                 if (st.values.empty()) {
                     if (sig.result.kind != Kind::Void) {
                         fail(st.pos, "E_TYPE",
@@ -884,6 +921,13 @@ private:
         const std::string path = compact(e.text);
         ExprInfo info;
 
+        if (path == "assert") {
+            require_arity(e, path, 1, e.args.size());
+            check_predicate(e.args[0], scope);
+            info.builtin = Builtin::Assert;
+            info.type = void_type();
+            return record(e, std::move(info));
+        }
         if (path == "io::println" || path == "log::info") {
             require_arity(e, path, 1, e.args.size());
             const Type t = check_expr(e.args[0], scope);
@@ -894,6 +938,8 @@ private:
                          "; remove the protected value from the output");
             }
             info.builtin = path == "io::println" ? Builtin::Println : Builtin::LogInfo;
+            if (in_contract_) fail(e.pos, "E_TYPE", "a contract predicate cannot write output");
+            writes_output_.insert(current_function_);
             info.type = void_type();
             return record(e, std::move(info));
         }
@@ -978,6 +1024,8 @@ private:
                                    "`) of `" + fn.name + "`");
         }
         info.callee = &fn;
+        callers_[&fn].push_back(current_function_);
+        if (in_contract_) contract_calls_.emplace_back(e.pos, &fn);
         info.type = sig.result;
         return record(e, std::move(info));
     }
@@ -1268,6 +1316,10 @@ private:
 
     const Program& program_;
     const Function* current_function_ = nullptr;
+    bool in_contract_ = false;
+    std::unordered_map<const Function*, std::vector<const Function*>> callers_;
+    std::unordered_set<const Function*> writes_output_;
+    std::vector<std::pair<Position, const Function*>> contract_calls_;
     Analysis analysis_;
     Unit mm_;
 };
@@ -1347,11 +1399,27 @@ private:
         for (std::size_t i = 0; i < fn.params.size(); ++i) {
             env.locals.emplace(fn.params[i].name, std::move(args[i]));
         }
-        try {
-            return eval_statements(fn.body, env);
-        } catch (FunctionReturn& returned) {
-            return std::move(returned.value);
+        for (const Contract& clause : fn.contracts) {
+            if (clause.kind == Contract::Kind::Pre && !eval(clause.predicate, env).boolean) {
+                fail(clause.pos, "E_RUNTIME", "precondition failed in `" + fn.name + "`");
+            }
         }
+        Value result;
+        try {
+            Env body{&env, {}};
+            result = eval_statements(fn.body, body);
+        } catch (FunctionReturn& returned) {
+            result = std::move(returned.value);
+        }
+        for (const Contract& clause : fn.contracts) {
+            if (clause.kind != Contract::Kind::Post) continue;
+            Env predicate_scope{&env, {}};
+            if (!clause.binding.empty()) predicate_scope.locals.emplace(clause.binding, result);
+            if (!eval(clause.predicate, predicate_scope).boolean) {
+                fail(clause.pos, "E_RUNTIME", "postcondition failed in `" + fn.name + "`");
+            }
+        }
+        return result;
     }
 
     Value eval_statements(const std::vector<Statement>& statements, Env& env) {
@@ -1454,6 +1522,9 @@ private:
 
     Value eval_call(const Expr& e, const ExprInfo& meta, Env& env) {
         switch (meta.builtin) {
+        case Builtin::Assert:
+            if (!eval(e.args[0], env).boolean) fail(e.pos, "E_RUNTIME", "assertion failed");
+            return Value{};
         case Builtin::Println:
         case Builtin::LogInfo: {
             const Value v = eval(e.args[0], env);

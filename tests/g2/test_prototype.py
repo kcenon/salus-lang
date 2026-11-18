@@ -59,21 +59,30 @@ class PrototypeObservations(unittest.TestCase):
                          ["first", "second", f"{self.source}:5:17: [E_RUNTIME] division by zero"])
 
     def test_registered_integer_panic_sites(self):
+        self.assert_registered_panics((
+            ("div-zero", "integer-div-zero", "divide", 4, 18, "/", "i32 division by zero"),
+            ("overflow-add", "overflow", "checked-add", 4, 18, "+", "i32 overflow in `+`"),
+        ))
+
+    def test_registered_contract_sites(self):
+        self.assert_registered_panics((
+            ("precondition", "pre", "positive-input", 4, 5, "pre(", "precondition failed in `positive`"),
+            ("postcondition", "post", "positive-result", 4, 5, "post(", "postcondition failed in `positive`"),
+        ))
+
+    def assert_registered_panics(self, probes):
         cases = {case["id"]: case for case in json.loads(PLAN.read_bytes())["cases"]}
-        probes = (
-            ("div-zero", "integer-div-zero", "divide", "/", "i32 division by zero"),
-            ("overflow-add", "overflow", "checked-add", "+", "i32 overflow in `+`"),
-        )
-        for case_id, code, site, symbol, diagnostic in probes:
+        for case_id, code, site, line, column, symbol, diagnostic in probes:
             with self.subTest(case=case_id):
                 self.source = PLAN.parent / "sources" / (case_id + ".sal")
-                self.assertEqual(self.source.read_text(encoding="utf-8").splitlines()[3][17], symbol)
+                source_line = self.source.read_text(encoding="utf-8").splitlines()[line - 1]
+                self.assertTrue(source_line.startswith(symbol, column - 1))
                 self.assertEqual(cases[case_id]["outcome"], {"panic": {"code": code, "site": site}})
                 checked = self.run_salus("check")
                 self.assertEqual((checked.returncode, checked.stdout, checked.stderr), (0, "", ""))
                 run = self.run_salus("run")
                 self.assertEqual(run.returncode, 1)
-                self.assertEqual(run.stderr, f"{self.source}:4:18: [E_RUNTIME] {diagnostic}\n")
+                self.assertEqual(run.stderr, f"{self.source}:{line}:{column}: [E_RUNTIME] {diagnostic}\n")
                 effects = cases[case_id]["effects"]
                 self.assertTrue(all(effect.startswith("stdout:") for effect in effects))
                 self.assertEqual(run.stdout, "".join(effect.removeprefix("stdout:") + "\n" for effect in effects))

@@ -1,0 +1,10 @@
+module probe.postcondition;
+
+fn positive(n: i32) -> i32
+    post(result: result > 0)
+{
+    io::println("body");
+    n
+}
+
+fn main() { let value = positive(0); }
