@@ -1,6 +1,6 @@
 # M2 동등성 비교 초안 · ADT A01
 
-G0에서 검토할 첫 비교 사례는 같은 합성 입원 메시지(ADT A01)를 순서대로 처리한 두 실행이다. 각 실행에서 수집한 ACK, 최종 FHIR Patient, 감사를 비교한다. 현재 예제는 기술 리허설용으로 작성한 관측 파일 두 개다. G0에서 독립 검토자가 비교 규칙을 확정하고, M2와 Salus MVP가 준비되면 각 구현의 수집기가 같은 형식으로 관측을 내보낸다. [로드맵 8.6](../08-roadmap.md#86-검증-전략)
+G0에서 검토할 첫 비교 사례는 같은 합성 입원 메시지(ADT A01)를 순서대로 처리한 두 실행이다. 각 실행에서 수집한 ACK, 최종 FHIR Patient, 감사를 비교한다. 수기 관측 파일로 비교 규칙을 시험하고, 로컬 Rust 처리기에 같은 입력을 보내 실제 관측을 사례별 기대값과 대조한다. G0에서 독립 검토자가 비교 규칙을 확정하고, M2와 Salus MVP가 준비되면 각 구현의 수집기가 같은 형식으로 관측을 내보낸다. [로드맵 8.6](../08-roadmap.md#86-검증-전략)
 
 ## 실행과 판독
 
@@ -8,7 +8,7 @@ G0에서 검토할 첫 비교 사례는 같은 합성 입원 메시지(ADT A01)�
 
 ```sh
 python3 -B review/m2-equivalence/compare.py review/m2-equivalence/examples/reference.json review/m2-equivalence/examples/candidate.json
-python3 -IB -m unittest discover -s tests/m2 -p 'test_*.py'
+python3 -IB tests/m2/test_equivalence.py
 ```
 
 | 종료 코드 | JSON의 `status` | 판독 |
@@ -20,6 +20,33 @@ python3 -IB -m unittest discover -s tests/m2 -p 'test_*.py'
 보고서에는 상태, 영역 이름 또는 실패 사유 코드만 담는다. 실제 업무 값과 식별자는 관측 파일에서 확인한다. 두 구현이 같은 실수를 할 수 있으므로 정답 여부는 사전에 정한 기대 출력과도 대조한다.
 
 제공된 두 예제는 생성 ID·시각과 감사 재전송 횟수가 달라도 `equivalent`가 나온다. `candidate.json`의 사본에서 `MSA-1`을 `AA`에서 `AE`로 바꿔 다시 비교하면 `differences`에 `acks`가 나온다. 같은 사본에서 `boundary.pending.audit`을 1로 바꾸면 감사 전달이 끝나지 않아 `incomparable`이 나온다.
+
+## 실제 처리기로 A01 재현하기
+
+저장소 루트에서 macOS 또는 Linux, Python 3.9 이상, `PATH`에 있는 `rustc`로 실행한다. 기본 명령은 표준 라이브러리만 쓰는 Rust 처리기를 임시 디렉터리에 빌드하고 재전송·거부를 포함한 8건을 처리한다. `--case training-admission`은 기존 단일 입원 예제의 원문과 기대값을 사용한다.
+
+```sh
+python3 -IB review/m2-equivalence/rehearse.py
+m2_dir=$(mktemp -d)
+python3 -IB review/m2-equivalence/rehearse.py --case training-admission --output "$m2_dir/observed.json"
+python3 -IB review/m2-equivalence/compare.py review/m2-equivalence/examples/reference.json "$m2_dir/observed.json"
+python3 -IB -m unittest discover -s tests/m2 -p 'test_*.py'
+```
+
+| 사례 | 주입 순서와 기대 결과 |
+|---|---|
+| `training-admission` | 훈련용 A01 한 건에 `AA`와 원래 메시지 ID를 반환한다. Patient 한 건과 그 Patient를 가리키는 등록 감사 한 건이 남는다. |
+| `retry-and-rejection` | 첫 A01과 바이트가 같은 재전송에는 동일한 ACK를 돌려준다. 이어서 송신 앱만 바꾼 A01, 송신 시설을 바꾼 디버깅용 A01이 같은 원본 메시지 ID로 각각 처리된다. PID-3 누락에는 `AE`와 `ERR-3`의 101, 운영용 처리 ID·A08·미지원 버전에는 차례로 `AR`를 반환한다. ACK는 8개이고 최종 Patient와 등록 감사는 각각 3건이다. |
+
+두 사례의 기대 ACK, Patient와 감사는 저장소의 고정 JSON에 있다. 수집기는 원문만 처리기에 전달한다. 각 메시지의 실제 응답을 받은 뒤 다음 메시지를 보내고, 마지막 ACK를 받으면 입력을 닫는다. 처리기가 정상 종료하고 출력이 닫힌 뒤 최종 저장소 두 개를 읽어 정지 시점을 판정한다. `equivalent`는 해당 실행이 사례의 기대값과 일치했다는 뜻이다. 두 실행이 똑같이 잘못된 원본 ID를 돌려주는 경우에도 각각 기대값과 대조하면 `different`와 `acks`가 나온다. [단일 입원 기대값](../../review/m2-equivalence/examples/reference.json) · [재전송·거부 기대값](../../review/m2-equivalence/examples/retry-and-rejection.json)
+
+다른 동기식 처리기를 연결하려면 `--processor /path/to/executable`을 지정한다. 실행 파일은 빈 관측 디렉터리 경로 하나를 인수로 받는다. 표준 입력과 표준 출력은 메시지마다 MLLP의 시작 바이트 `0B`, 세그먼트 끝이 CR인 ER7 원문, 끝 바이트 `1C 0D`를 주고받는다. ACK의 송수신처를 확인하고 UTC 오프셋이 있는 MSH-7을 UTC로 변환한다. 이번 사례의 ACK 형식은 MSH·MSA와 선택적 ERR 세그먼트다. [MLLP 블록 형식](https://hl7.eu/refactored/transport01mllp.html) · [저장소의 original ACK 처리 규칙](../05-network-hl7.md)
+
+처리기는 입력이 닫히면 최종 Patient 배열을 `patients.json`, 전달 순서의 감사 배열을 `audit.json`에 기록하고 종료한다. 수집기는 `urn:salus:example:patient`의 합성 식별자 `TEST-001`부터 `TEST-004`까지를 시험 키 `case-a`부터 `case-d`에 대응시킨다. 다른 식별자, 중복 환자, 해석할 수 없는 참조는 비교 불가다. 거부한 등록이 시험 키에 나타나면 기대값과의 차이로 드러난다. 새 파일 경로를 `--output`으로 주면 일치하거나 차이가 확인된 실제 관측을 저장한다.
+
+종료 코드는 위 비교기와 같다. `different`이면 저장한 관측에서 해당 영역을 확인한다. `incomparable`의 `rustc_unavailable`은 빌드 도구 경로, `ack_route`는 응답 수신처와 송신처, `processor_timeout`은 입력 종료를 포함한 사례 전체의 제한 시간(기본 10초), `output_exists`는 결과 파일 경로를 가리킨다. `--timeout`으로 로컬 실행의 제한 시간을 조정할 수 있다.
+
+리허설은 합성 식별자 하나를 쓰는 순차 A01, 프로세스 안의 Patient 상태와 감사 전달을 다룬다. 재전송 키는 (송신 앱, 송신 시설, 원본 메시지 ID)다. 이미 승인한 키로 다른 원문을 받으면 실행을 종료하고 완결된 관측을 발행하지 않는다. TCP 전송, FHIR 서버의 영속화·장애 복구, 독립 작성자의 M2와 Salus 간 대조는 후속 검증 범위다. [Rust 처리기](../../review/m2-equivalence/processor.rs) · [실행 수집기](../../review/m2-equivalence/rehearse.py)
 
 ## 관측 파일
 
@@ -48,3 +75,9 @@ python3 -IB -m unittest discover -s tests/m2 -p 'test_*.py'
 macOS에서 독립 명령줄 시험 17개가 통과했다. 두 실행이 같은 리소스 ID를 서로 다른 환자에게 배정한 사례에서도 감사 기록이 가리키는 실제 시험 환자를 대조했다. 예제의 ACK만 바꾼 경우에는 종료 코드 1과 `acks`, 미전달 감사 한 건이 남은 경우에는 종료 코드 2와 `not_quiescent`를 확인했다. 합성 파일을 사용했으며 실제 M2·Salus 출력의 대조와 G0의 독립 검토는 이후 단계에서 진행한다.
 
 구현과 수정에 사용한 Claude Opus(`claude-opus-5-5`) 실행 2회의 기록은 입력 70,022토큰(일반 14, 캐시 쓰기 29,229, 캐시 읽기 40,779), 출력 19,557토큰이었다. Opus 실행 시간은 합계 2분 53초, 첫 실행 시작부터 검증을 거쳐 수정 실행이 끝날 때까지는 약 6분 41초였다.
+
+## 2026-11-19 실제 처리기 리허설
+
+macOS arm64(Rust 1.88, Python 3.9)와 Ubuntu 24.04 x86-64(Rosetta, Rust 1.75, Python 3.12)에서 관측 파일 비교 시험 17개와 실제 프로세스 시험 12개가 각각 통과했다. 두 환경에서 저장한 관측도 시나리오별로 서로 일치했다. 재전송과 두 송신처 구분, 거부 뒤의 빈 저장소, 잘못된 원본 ID와 감사 참조, 미완성 프레임, ACK 전후 시간 초과를 공개 명령으로 확인했다. [실제 처리기 회귀 시험](../../tests/m2/test_rehearsal.py)
+
+Rust 처리기 초안을 작성한 Claude Opus(`claude-opus-5-5`) 1회의 경과 시간은 1분 46초였다. 입력은 22,868토큰(일반 6, 캐시 쓰기 13,056, 캐시 읽기 9,806), 출력은 11,512토큰이었다. 통합 과정에서 첫 프레임으로 MSH 필드 위치 오류를 재현하고 수정했다. 수집기 작성과 검증 시간은 별도로 집계하지 않았다.

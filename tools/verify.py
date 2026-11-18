@@ -346,6 +346,7 @@ def full_stages(binary):
         yield "sanitizer-engines", "unittest", py + ["tests/g2/test_engines.py", str(asan), "--sanitize-native"], None
     yield "rust", "cargo", ["cargo", "test", "--locked", "--manifest-path",
                             "review/prototype-rust/Cargo.toml"], None
+    yield "m2-live", "unittest", py + ["tests/m2/test_rehearsal.py"], None
     yield "comparison", "unittest", py + ["tests/prototype/test_comparison.py"], None
     yield "pilot", "unittest", py + ["tests/prototype/test_pilot.py"], None
     yield "verify-tests", "unittest", py + ["tests/verify/test_verify.py"], None

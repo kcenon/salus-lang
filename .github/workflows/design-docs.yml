@@ -86,6 +86,6 @@ jobs:
         if: success() || failure()
         run: python3 -IB -m unittest discover -s tests/doc -p 'test_*.py'
 
-      - name: Test M2 A01 equivalence rules
+      - name: Test M2 A01 equivalence rules and live Rust processing
         if: success() || failure()
         run: python3 -IB -m unittest discover -s tests/m2 -p 'test_*.py'

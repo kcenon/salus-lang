@@ -136,7 +136,7 @@ python3 tests/prototype/test_comparison.py
 
 진단 비교 파일럿에서는 두 언어로 결함을 고치는 과제를 실행하고, 수정 시간과 결과를 로컬에 기록할 수 있다. 리허설을 재현하려면 저장소 루트에서 `python3 tests/prototype/test_pilot.py`를 실행한다. [진행 절차](docs/prereg/prototype-diagnostics-pilot.md) · [참가자용 안내](review/prototype-pilot/participant.md)
 
-M2 참조 구현과의 결과 비교는 합성 ADT A01 관측 파일 두 개로 리허설할 수 있다. 정지 상태에서 ACK, FHIR Patient, 감사 기록을 대조한다. [비교 명령과 종료 코드](docs/prereg/m2-a01-equivalence.md)
+M2의 A01 리허설은 `python3 -IB review/m2-equivalence/rehearse.py`로 실행한다. 합성 메시지 8건을 로컬 Rust 처리기에 보내고, 재전송·거부를 포함한 실제 ACK, 최종 FHIR Patient, 감사 기록을 고정 기대값과 대조한다. [실행 방법과 종료 코드](docs/prereg/m2-a01-equivalence.md#실제-처리기로-a01-재현하기)
 
 G2 계획의 관측 지점별 사례 수는 `python3 -B review/g2-coverage/audit.py plan review/g2-coverage/plan.json`으로 확인한다. 시제품은 함수 호출·분기, 정수·계약·배열 경계 오류, 자원 해제와 동시성 사례를 실행한다. 채널 수신과 원자적 읽기는 같은 소스에서 스케줄만 바꿔 비교할 수 있다. [채널 실행과 추적](docs/usage.md#채널의-수신-순서-확인하기) · [가상 시계와 타임아웃](docs/usage.md#가상-시계로-타임아웃-재현하기) · [원자 연산과 반환값](docs/usage.md#원자적-읽기의-반환값-확인하기) · [G2 실행 기록](docs/prereg/g2-coverage.md)
 
