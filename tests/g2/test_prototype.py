@@ -17,9 +17,9 @@ class PrototypeObservations(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.source = Path(self.temp.name) / "probe.sal"
 
-    def run_salus(self, command, *, combine=False):
+    def run_salus(self, command, *options, combine=False):
         return subprocess.run(
-            [str(BINARY), command, str(self.source)], text=True, timeout=10,
+            [str(BINARY), command, *options, str(self.source)], text=True, timeout=10,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT if combine else subprocess.PIPE,
         )
 
@@ -102,6 +102,48 @@ class PrototypeObservations(unittest.TestCase):
                 self.assertEqual((run.returncode, run.stdout, run.stderr), (int(panic), stdout, audit + diagnostic))
                 merged = self.run_salus("run", combine=True)
                 self.assertEqual((merged.returncode, merged.stdout), (int(panic), ordered + diagnostic))
+
+    def test_registered_channel_schedules(self):
+        cases = {case["id"]: case for case in json.loads(PLAN.read_bytes())["cases"]}
+        self.source = ROOT / "examples/channel.sal"
+        checked = self.run_salus("check")
+        self.assertEqual((checked.returncode, checked.stdout, checked.stderr), (0, "", ""))
+        for case_id, immediate in (("channel-ready", True), ("channel-suspend", False)):
+            with self.subTest(case=case_id):
+                case = cases[case_id]
+                poll = "await-ready" if immediate else "await-suspend"
+                self.assertEqual(case["points"], ["task.spawn", "task.scope-join", "task.send",
+                                                  "task.receive", "task." + poll])
+                self.assertEqual(case["outcome"], {"return": "unit"})
+                opts = ("--schedule", case["schedule"])
+                plain = self.run_salus("run", *opts)
+                self.assertEqual((plain.returncode, plain.stderr), (0, ""))
+                self.assertEqual(["stdout:" + s for s in plain.stdout.splitlines()], case["effects"])
+                traced = self.run_salus("run", *opts, "--trace-tasks", combine=True)
+                self.assertEqual(traced.returncode, 0, traced.stdout)
+                events = traced.stdout.splitlines()
+
+                def once(task, event, *details):
+                    indices = [i for i, line in enumerate(events) if line.split()[:2] == [f"task={task}", event]
+                               and set(details).issubset(line.split()[2:])]
+                    self.assertEqual(len(indices), 1, (task, event, details, events))
+                    return indices[0]
+
+                spawn = once(0, "spawn")
+                send, finish_child = once(1, "send"), once(1, "finish")
+                receive, join = once(0, "receive"), once(0, "join")
+                first_poll = once(0, poll, "op=receive")
+                self.assertFalse(any(line.startswith("task=0 await-") and "op=receive" in line.split()
+                                     and line.split()[1] != poll for line in events))
+                self.assertEqual(events.count("7"), 1, events)
+                output = events.index("7")
+                if immediate:
+                    order = [spawn, send, finish_child, first_poll, receive, output, join, once(0, "finish")]
+                else:
+                    wake = once(0, "wake", "op=receive")
+                    order = [spawn, first_poll, send, wake, receive, output, join, once(0, "finish")]
+                self.assertEqual(order, sorted(order), events)
+                self.assertLess(finish_child, once(0, "finish"))
 
     def assert_registered_panics(self, probes):
         cases = {case["id"]: case for case in json.loads(PLAN.read_bytes())["cases"]}

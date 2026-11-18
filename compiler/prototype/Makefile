@@ -14,7 +14,7 @@ STD_FLAGS  := -std=c++20
 WARN_FLAGS := -Wall -Wextra -Wpedantic
 DEP_FLAGS   = -MMD -MP
 
-SOURCES := parse.cpp units.cpp i32.cpp ownership.cpp engine.cpp main.cpp
+SOURCES := parse.cpp units.cpp i32.cpp ownership.cpp scheduler.cpp engine.cpp main.cpp
 OBJECTS := $(addprefix $(BUILD_DIR)/,$(SOURCES:.cpp=.o))
 DEPS    := $(OBJECTS:.o=.d)
 BINARY  := $(BUILD_DIR)/salus

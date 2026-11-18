@@ -82,6 +82,201 @@ class PrototypeCLI(unittest.TestCase):
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.assertEqual((merged.returncode, merged.stdout), (run.returncode, ordered + diagnostic))
 
+    def test_channel_backpressure_resumes_nested_expressions_once(self):
+        self.write(GUARDS + '''
+fn once(n: i32) -> i32 { trace::audit("arg"); n }
+async fn produce(ch: Channel<i32>, n: i32) {
+    let guard = make("child");
+    ch.send(n).await;
+    ch.send(n + 1).await;
+}
+async fn plus(ch: Channel<i32>) -> i32 {
+    let guard = make("call");
+    let ten: i32 = 10;
+    ten + ch.recv().await
+}
+async fn main() {
+    let ch = channel::bounded(1);
+    task::scope(async |scope| {
+        scope.spawn(produce(ch, once(4)));
+        io::println(plus(ch).await);
+        io::println(ch.recv().await);
+    }).await;
+}''')
+        for schedule in ("sender-first", "receiver-first"):
+            with self.subTest(schedule=schedule):
+                run = invoke("run", "--schedule", schedule, "--trace-tasks", self.source)
+                self.assertEqual((run.returncode, run.stdout), (0, "14\n5\n"), run.stderr)
+                audit = [line for line in run.stderr.splitlines() if line.startswith("audit:")]
+                self.assertCountEqual(audit, ["audit:arg", "audit:child", "audit:call"])
+                if schedule == "sender-first":
+                    self.assertIn("task=1 await-suspend op=send", run.stderr)
+                    self.assertIn("task=1 wake op=send", run.stderr)
+
+    def test_channel_fifo_multiple_waiters_and_distinct_channels(self):
+        self.write('''module fifo;
+async fn take(inbox: Channel<i32>, replies: Channel<i32>, tag: i32) {
+    let value = inbox.recv().await;
+    replies.send(tag + value).await;
+}
+async fn main() {
+    let inbox = channel::bounded(1);
+    let replies = channel::bounded(1);
+    task::scope(async |s| {
+        s.spawn(take(inbox, replies, 100));
+        s.spawn(take(inbox, replies, 200));
+        inbox.send(4).await;
+        inbox.send(8).await;
+        io::println(replies.recv().await);
+        io::println(replies.recv().await);
+    }).await;
+}''')
+        for schedule in ("sender-first", "receiver-first"):
+            run = invoke("run", "--schedule", schedule, self.source)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "104\n208\n", ""), schedule)
+
+    def test_nested_scopes_join_before_the_caller_continues(self):
+        self.valid('''module joins;
+async fn leaf() { io::println("leaf"); }
+async fn child() {
+    task::scope(async |inner| { inner.spawn(leaf()); }).await;
+    io::println("child joined");
+}
+async fn main() {
+    task::scope(async |outer| { outer.spawn(child()); io::println("parent"); }).await;
+    io::println("all joined");
+}''', "parent\nleaf\nchild joined\nall joined\n")
+
+    def test_full_channel_releases_two_blocked_senders_in_fifo_order(self):
+        self.write('''module senders;
+async fn send(ch: Channel<i32>, v: i32) { ch.send(v).await; }
+async fn main() {
+    let ch = channel::bounded(1);
+    ch.send(0).await;
+    task::scope(async |s| {
+        s.spawn(send(ch, 9)); s.spawn(send(ch, 8));
+        io::println(ch.recv().await);
+        io::println(ch.recv().await);
+        io::println(ch.recv().await);
+    }).await;
+}''')
+        run = invoke("run", "--trace-tasks", "--schedule", "sender-first", self.source)
+        self.assertEqual((run.returncode, run.stdout), (0, "0\n9\n8\n"), run.stderr)
+        events = [line for line in run.stderr.splitlines() if line.endswith("op=send")
+                  and ("await-suspend" in line or "wake" in line)]
+        self.assertEqual(events, ["task=1 await-suspend op=send", "task=2 await-suspend op=send",
+                                  "task=1 wake op=send", "task=2 wake op=send"])
+
+    def test_awaited_owned_argument_survives_suspension_and_return(self):
+        self.effects(GUARDS + '''
+async fn signal(ch: Channel<i32>) { ch.send(7).await; }
+async fn take(ch: Channel<i32>, item: Guard) -> Guard post(r: r.label == "payload") {
+    let n = ch.recv().await;
+    if n == 7 { return item; }
+    item
+}
+async fn main() {
+    let ch = channel::bounded(1);
+    let resource = make("payload");
+    task::scope(async |s| {
+        s.spawn(signal(ch));
+        let received = take(ch, resource).await;
+        io::println(received.label);
+    }).await;
+}''', ["stdout:payload", "audit:payload"])
+
+    def test_channel_check_rejects_escaped_handles_and_unpolled_futures(self):
+        definitions = '''module types;
+async fn child(ch: Channel<i32>) { ch.send(1).await; }
+async fn result() -> i32 { 2 }
+fn sync() {}
+'''
+        for body in ("let task = child(ch);", "ch.send(7);", "ch.recv();",
+                     "sync().await;", "7.await;", "s.spawn(sync());", "s.spawn(result());",
+                     "let escaping = s;", "s.clone();", "io::println(ch);", "ch.send(true).await;",
+                     "let wrong: Channel<str> = ch;", "return;"):
+            with self.subTest(body=body):
+                self.reject(definitions + "async fn main() { let ch = channel::bounded(1); "
+                            + "task::scope(async |s| { " + body + " }).await; }", r"E_(?:TYPE|NAME|SYNTAX)")
+        for tail in ("fn main() { result().await; }",
+                     "fn main() { task::scope(async |s| {}).await; }",
+                     "async fn main() { task::scope(async |s| {}); }",
+                     "async fn main() { task::scope(async |s| {}).await; s.spawn(result()); }",
+                     "async fn main() { let ch = channel::bounded(1); assert(ch.recv().await == 7); }",
+                     "struct A { ~A() { result().await; } } fn main() {}",
+                     "fn side() -> bool { let c = channel::bounded(2); true } fn main() pre(side()) {}"):
+            with self.subTest(tail=tail):
+                self.reject(definitions + tail, r"E_(?:TYPE|NAME)")
+        self.reject(GUARDS + '''
+async fn child(g: Guard) {}
+async fn main() { let g = make("moved"); task::scope(async |s| { s.spawn(child(g)); }).await; }
+''', r"E_(?:TYPE|MOVE)")
+
+    def test_invalid_capacity_and_deadlock_are_runtime_diagnostics(self):
+        for capacity in ("0", "-1"):
+            self.runtime_error(f"module ch;\nasync fn main() {{\n    let c = channel::bounded({capacity});\n}}",
+                               "", 3, 13, "channel capacity must be positive")
+        self.write(GUARDS + '''
+async fn main() {
+    let ch = channel::bounded(1);
+    let g = make("main");
+    ch.recv().await;
+    io::println("late");
+}''')
+        self.assertEqual(invoke("check", self.source).returncode, 0)
+        ran = invoke("run", self.source)
+        self.assertEqual((ran.returncode, ran.stdout), (1, ""))
+        self.assertRegex(ran.stderr, r"^audit:main\n.+:8:8: \[E_RUNTIME\] task deadlock[^\n]*\n$")
+
+    def test_failed_task_unwinds_parked_frames_and_skips_unstarted_tasks(self):
+        self.write(GUARDS + '''
+async fn wait(ch: Channel<i32>) {
+    let g = make("waiting");
+    ch.recv().await;
+    io::println("late");
+}
+async fn fail_child() { assert(false); }
+async fn never_started() { io::println("late"); }
+async fn main() {
+    let g = make("main");
+    let ch = channel::bounded(1);
+    task::scope(async |s| {
+        s.spawn(wait(ch));
+        s.spawn(fail_child());
+        s.spawn(never_started());
+        ch.recv().await;
+    }).await;
+}''')
+        for schedule in ("receiver-first", "sender-first"):
+            run = invoke("run", "--schedule", schedule, self.source)
+            self.assertEqual((run.returncode, run.stdout), (1, ""), run.stderr)
+            lines = run.stderr.splitlines()
+            self.assertCountEqual(lines[:-1], ["audit:waiting", "audit:main"])
+            self.assertRegex(lines[-1], r":10:25: \[E_RUNTIME\] assertion failed$")
+
+    def test_unknown_runtime_options_are_usage_errors(self):
+        self.write(program(""))
+        for args in (("run", "--schedule", "unknown"), ("run", "--schedule"),
+                     ("run", "--trace-tasks", "--trace-tasks"), ("check", "--trace-tasks")):
+            self.assertEqual(invoke(*args, self.source).returncode, 2)
+
+    def test_double_panic_in_a_parked_task_stops_other_cleanup(self):
+        self.write(GUARDS + '''
+struct Bomb { ~Bomb() { trace::audit("secondary"); assert(false); } }
+async fn explode(ch: Channel<i32>) { let b = Bomb {}; ch.recv().await; }
+async fn wait(ch: Channel<i32>) { let g = make("after-halt"); ch.recv().await; }
+async fn fail_child() { assert(false); }
+async fn main() {
+    let ch = channel::bounded(1);
+    task::scope(async |s| {
+        s.spawn(explode(ch)); s.spawn(wait(ch)); s.spawn(fail_child());
+    }).await;
+}''')
+        for schedule in ("sender-first", "receiver-first"):
+            run = invoke("run", "--schedule", schedule, self.source)
+            self.assertEqual((run.returncode, run.stdout), (1, ""), run.stderr)
+            self.assertRegex(run.stderr, r"^audit:secondary\n.+:5:\d+: \[E_RUNTIME\] double panic while unwinding: assertion failed\n$")
+
     def test_struct_move_between_blocks_calls_and_returns(self):
         self.effects((ROOT / "examples/guards.sal").read_text(encoding="utf-8"),
                      ["stdout:first", "audit:first", "audit:second", "stdout:done"])

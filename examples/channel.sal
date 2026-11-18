@@ -1,0 +1,14 @@
+module experiment.channel;
+
+async fn produce(ch: Channel<i32>, value: i32) {
+    ch.send(value).await;
+}
+
+export async fn main() {
+    let ch = channel::bounded(1);
+    task::scope(async |s| {
+        s.spawn(produce(ch, 7));
+        let received = ch.recv().await;
+        io::println(received);
+    }).await;
+}

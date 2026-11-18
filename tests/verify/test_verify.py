@@ -16,6 +16,7 @@ SOURCES = (
     "examples/integers.sal",
     "examples/branches.sal",
     "examples/arrays.sal",
+    "examples/channel.sal",
     "review/g2-coverage/sources/precondition.sal",
     "review/g2-coverage/sources/postcondition.sal",
     "review/g2-coverage/sources/out-of-bounds.sal",
@@ -75,11 +76,17 @@ class VerificationCLI(unittest.TestCase):
         self.assertIsNone(result["recorded_technical_review"])
         cases = {case["id"]: case for case in result["cases"]}
         expected = {"integer-context", "branch-edges", "precondition", "postcondition",
-                    "array-read", "out-of-bounds", "drop-normal", "unwind-assert", "literal-range", "div-zero", "overflow-add",
+                    "array-read", "out-of-bounds", "drop-normal", "unwind-assert", "channel-ready",
+                    "channel-suspend", "literal-range", "div-zero", "overflow-add",
                     "unit", "frame", "phi", "unit-fixed", "frame-fixed", "phi-fixed"}
         self.assertEqual((set(cases), len(result["cases"])), (expected, len(expected)))
         for case in cases.values():
             self.assertEqual(case["status"], "passed", case)
+        for case_id, schedule, event in (("channel-ready", "sender-first", "await-ready"),
+                                         ("channel-suspend", "receiver-first", "await-suspend")):
+            trace = next(obs for obs in cases[case_id]["observations"] if obs["phase"] == "task-trace")
+            self.assertEqual((trace["schedule"], trace["returncode"], trace["stdout"]), (schedule, 0, "7\n"))
+            self.assertIn(f"task=0 {event} op=receive", trace["stderr"])
         for case_id, expected_stdout in (("integer-context", "-3\n-3.5\n13\n"),
                                          ("branch-edges", "then\nreturn=1\nelse\nreturn=-1\n"),
                                          ("array-read", "5 mg\n9 mg\n"),
@@ -141,7 +148,7 @@ class VerificationCLI(unittest.TestCase):
         self.binary.unlink()
         self.binary.write_text(
             "#!/usr/bin/env python3\nimport os, subprocess, sys\nfrom pathlib import Path\n"
-            f"exe = {str(REAL_BINARY)!r}\ncmd, path = sys.argv[1:]\n"
+            f"exe = {str(REAL_BINARY)!r}\ncmd, path = sys.argv[1], sys.argv[-1]\n"
             "if Path(path).name in ('div-zero.sal', 'drop-normal.sal') and cmd == 'run':\n"
             "    r = subprocess.run([exe, cmd, path], capture_output=True)\n"
             "    os.write(2, r.stderr)\n    os.write(1, r.stdout)\n    sys.exit(r.returncode)\n"
@@ -152,7 +159,7 @@ class VerificationCLI(unittest.TestCase):
             "    r = subprocess.run([exe, cmd, path], capture_output=True)\n"
             "    os.write(2, r.stderr.replace(b': [E_UNIT]', b': error: [E_UNIT]'))\n"
             "    sys.exit(r.returncode)\n"
-            "os.execv(exe, [exe, cmd, path])\n", encoding="utf-8",
+            "os.execv(exe, [exe, *sys.argv[1:]])\n", encoding="utf-8",
         )
         self.binary.chmod(0o755)
         result = self.report(code=1)
@@ -166,6 +173,21 @@ class VerificationCLI(unittest.TestCase):
         (self.compiler / "Makefile").write_text("all:\n\t@exit 1\n", encoding="utf-8")
         result = self.report(code=2)
         self.assertTrue(any(s["id"] == "build" and s["status"] == "error" for s in result["stages"]))
+
+    def test_same_output_does_not_hide_the_wrong_channel_schedule(self):
+        self.binary.unlink()
+        self.binary.write_text(
+            "#!/usr/bin/env python3\nimport os, sys\n"
+            f"exe = {str(REAL_BINARY)!r}\n"
+            "args = [('receiver-first' if a == 'sender-first' else a) for a in sys.argv[1:]]\n"
+            "os.execv(exe, [exe, *args])\n", encoding="utf-8")
+        self.binary.chmod(0o755)
+        report = self.report(code=1)
+        failed = [case for case in report["cases"] if case["status"] == "failed"]
+        self.assertEqual([case["id"] for case in failed], ["channel-ready"])
+        trace = next(obs for obs in failed[0]["observations"] if obs["phase"] == "task-trace")
+        self.assertEqual((trace["returncode"], trace["stdout"]), (0, "7\n"))
+        self.assertIn("await-suspend", failed[0]["detail"])
 
     def test_stale_repair_is_reported(self):
         self.replace("tests/prototype/cases/phi.sal", 'log::info(f"patient {id}");',

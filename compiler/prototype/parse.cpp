@@ -3,7 +3,7 @@
 // Grammar subset accepted (everything else is rejected with E_SYNTAX):
 //
 //   program    := 'module' dotted ';' { 'import' dotted ';' } decl { decl }
-//   decl       := [ 'export' ] ( function | structure )
+//   decl       := [ 'export' ] ( [ 'async' ] function | structure )
 //   dotted     := ident { '.' ident }
 //   function   := 'fn' ident '(' [ param { ',' param } [ ',' ] ] ')'
 //                 [ '->' type ] { contract } block
@@ -29,6 +29,7 @@
 //               | 'Phi' '<' 'str' [ ',' ] '>'
 //               | 'Affine' '<' frame ',' frame [ ',' ] '>'
 //               | '[' type ';' length ']'      (fixed array; slices [T] rejected)
+//               | 'Channel' '<' type [ ',' ] '>' (the engine accepts only Channel<i32>)
 //   length     := decimal-digits               (range is checked by the engine)
 //   frame      := 'Lps' | 'Ras'
 //   expr       := comparison
@@ -38,13 +39,15 @@
 //   multiplicative := cast { ('*' | '/') cast }
 //   cast       := unary { 'as' type }
 //   unary      := '-' unary | '!' unary | postfix
-//   postfix    := primary { '.' ident '(' args ')' | '.' ident | '[' expr ']' }
+//   postfix    := primary { '.' ident '(' args ')' | '.' ident | '.' 'await'
+//                         | '[' expr ']' }
 //                 ('.' ident followed by '(' is always a method call; otherwise
 //                  it is a field access.  A '[' directly after a numeric
 //                  literal is always its unit; a bare numeric literal cannot
 //                  be indexed)
 //   args       := [ expr { ',' expr } [ ',' ] ]
 //   primary    := number [ unit ] | string | fstring | path [ '(' args ')' ]
+//               | 'task' '::' 'scope' '(' 'async' '|' ident '|' block [ ',' ] ')'
 //               | ident '{' [ init { ',' init } [ ',' ] ] '}'   (struct literal)
 //               | 'self' | 'true' | 'false' | ifexpr | blockexpr | '(' expr ')'
 //               | '[' args ']' | '[' expr ';' length ']'
@@ -235,7 +238,7 @@ public:
             bump();
             return token;
         }
-        static constexpr std::string_view kSingle = "(){}[]<>,;:.+-*/&^%=!~";
+        static constexpr std::string_view kSingle = "(){}[]<>,;:.+-*/&^%=!~|";
         if (kSingle.find(c) != std::string_view::npos) {
             token.text = std::string(1, c);
             bump();
@@ -513,7 +516,12 @@ public:
         }
         while (cur_.kind != Tok::End) {
             if (is_word("export")) advance();
-            if (is_word("fn")) {
+            if (is_word("async")) {
+                advance();
+                if (!is_word("fn")) unexpected("'fn' after 'async' (only functions can be async)");
+                program.functions.push_back(parse_function());
+                program.functions.back().is_async = true;
+            } else if (is_word("fn")) {
                 program.functions.push_back(parse_function());
             } else if (is_word("struct")) {
                 program.structures.push_back(parse_structure());
@@ -956,10 +964,22 @@ private:
             skip_trailing_comma();
             expect_close_angle("to close the Affine frame arguments");
             type.name = "Affine<" + from + "," + to + ">";
+        } else if (name == "Channel") {
+            advance();
+            type.name = name;
+            if (is_punct("<")) {
+                DepthGuard guard(*this, type.pos);
+                advance();  // '<'
+                if (is_punct(">")) unexpected("an element type in Channel<T>");
+                TypeRef element = parse_type();
+                skip_trailing_comma();
+                expect_close_angle("to close the Channel element type");
+                type.name = "Channel<" + element.name + ">";
+            }
         } else if (is_reserved(name) || is_unsupported_primitive(name)) {
             syntax_error(type.pos, "unsupported type '" + name + "'; supported types are i32, f64, "
                                    "f64[unit], &str, str, String, void, bool, PatientId, "
-                                   "Point3<Lps|Ras>, Affine<From,To>, Phi<str>, [T; N] and "
+                                   "Point3<Lps|Ras>, Affine<From,To>, Phi<str>, Channel<i32>, [T; N] and "
                                    "struct names");
         } else {
             // A user-defined struct name; the checker resolves it.
@@ -1200,6 +1220,18 @@ private:
             if (!is_punct(".")) break;
             advance();
             const Position pos = cur_.pos;
+            if (is_word("await")) {
+                advance();
+                if (is_punct("(")) {
+                    syntax_error(cur_.pos, "'.await' is not a method; write 'expr.await' without "
+                                           "parentheses");
+                }
+                Expr await = make_node(Expr::Kind::Await, pos, {});
+                await.args.push_back(std::move(receiver));
+                seal(await);
+                receiver = std::move(await);
+                continue;
+            }
             std::string member = expect_name("a field or method name after '.'");
             if (!is_punct("(")) {
                 Expr field = make_node(Expr::Kind::Field, pos, std::move(member));
@@ -1360,6 +1392,7 @@ private:
             unexpected("'::' and a function name after the generic arguments");
         }
         if (is_punct("(")) {
+            if (path == "task::scope") return parse_task_scope(pos);
             Expr call = make_node(Expr::Kind::Call, pos, std::move(path));
             parse_arguments(call.args);
             seal(call);
@@ -1378,6 +1411,31 @@ private:
             }
         }
         return make_node(Expr::Kind::Name, pos, std::move(path));
+    }
+
+    // Parses `( async |name| { ... } [,] )` after `task::scope`; the current
+    // token is '(' and `pos` is the position of the path.
+    Expr parse_task_scope(Position pos) {
+        DepthGuard guard(*this, pos);
+        LiteralScope literals(*this, true);
+        advance();  // '('
+        if (!is_word("async")) {
+            unexpected("'async |name| { ... }' as the task::scope body");
+        }
+        advance();
+        expect_punct("|", "to open the task scope binder, e.g. async |scope| { ... }");
+        Expr node = make_node(Expr::Kind::Scope, pos, expect_name("a task scope name"));
+        expect_punct("|", "to close the task scope binder");
+        if (is_punct("->")) {
+            syntax_error(cur_.pos, "a task::scope body cannot declare a result type; it "
+                                   "returns void");
+        }
+        if (!is_punct("{")) unexpected("'{' to open the task scope body");
+        node.args.push_back(parse_block_expr("task scope body"));
+        if (is_punct(",")) advance();
+        expect_punct(")", "to close task::scope(...)");
+        seal(node);
+        return node;
     }
 
     // With cur_ at '{', reports whether the following tokens are `ident :`

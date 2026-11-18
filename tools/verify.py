@@ -41,6 +41,8 @@ class Case(NamedTuple):
     canary: Optional[str] = None
     fix: Optional[Tuple[str, str]] = None
     effects: Tuple[str, ...] = ()  # Recorded stdout/audit events in execution order.
+    schedule: Optional[str] = None
+    receive_poll: Optional[str] = None  # First poll of the root task's receive.
 
 
 CASES = (
@@ -62,6 +64,10 @@ CASES = (
     Case("unwind-assert", "review/g2-coverage/sources/unwind-assert.sal", merge=True,
          check=(0, "", None), run=(1, "body\n", (13, 9, "E_RUNTIME", "assertion failed")),
          effects=("stdout:body", "audit:drop-inner", "audit:drop-outer")),
+    Case("channel-ready", "examples/channel.sal", check=(0, "", None), run=(0, "7\n", None),
+         schedule="sender-first", receive_poll="await-ready"),
+    Case("channel-suspend", "examples/channel.sal", check=(0, "", None), run=(0, "7\n", None),
+         schedule="receiver-first", receive_poll="await-suspend"),
     Case("literal-range", "tests/prototype/cases/i32-range.sal",
          check=(1, "", (3, 22, "E_TYPE", None)), run=(1, "", (3, 22, "E_TYPE", None))),
     Case("div-zero", "review/g2-coverage/sources/div-zero.sal", merge=True,
@@ -202,19 +208,30 @@ def evaluate(case, binary, tmp):
             target.write_text(text.replace(old, new), encoding="utf-8")
             arg = str(target)
         audit = "".join(e + "\n" for e in case.effects if e.startswith("audit:"))
+        run_options = ["--schedule", case.schedule] if case.schedule else []
         for phase in ("check", "run"):
-            rc, out, err = execute([str(binary), phase, arg], PROBE_TIMEOUT)
+            options = run_options if phase == "run" else []
+            rc, out, err = execute([str(binary), phase, *options, arg], PROBE_TIMEOUT)
             obs.append({"phase": phase, "returncode": rc, "stdout": out, "stderr": err})
             exp_rc, exp_out, diag = getattr(case, phase)
             probs += verify(phase, rc, exp_rc,
                             [("stdout", out, exp_out, None), ("stderr", err, audit if phase == "run" else "", diag)], arg)
         if case.merge:
-            rc, out, _ = execute([str(binary), "run", arg], PROBE_TIMEOUT, merge=True)
+            rc, out, _ = execute([str(binary), "run", *run_options, arg], PROBE_TIMEOUT, merge=True)
             obs.append({"phase": "combined", "returncode": rc, "stdout": out, "stderr": ""})
             exp_rc, pre, diag = case.run
             if case.effects:
                 pre = "".join(e.removeprefix("stdout:") + "\n" for e in case.effects)
             probs += verify("combined", rc, exp_rc, [("stdout+stderr", out, pre, diag)], arg)
+        if case.receive_poll:
+            rc, out, trace = execute([str(binary), "run", *run_options, "--trace-tasks", arg], PROBE_TIMEOUT)
+            obs.append({"phase": "task-trace", "schedule": case.schedule,
+                        "returncode": rc, "stdout": out, "stderr": trace})
+            probs += verify("task-trace", rc, case.run[0], [("stdout", out, case.run[1], None)], arg)
+            polls = [words[1] for line in trace.splitlines() if len(words := line.split()) >= 3
+                     and words[0] == "task=0" and words[1].startswith("await-") and "op=receive" in words]
+            if polls != [case.receive_poll]:
+                probs.append(f"부모 수신의 첫 폴링 기대 {case.receive_poll}, 실제 {polls}")
     except (Infra, OSError, UnicodeError) as exc:
         status = "error"
         probs.append(str(exc))

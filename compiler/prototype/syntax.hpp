@@ -42,6 +42,8 @@ struct Expr {
         Index,   // receiver[index]; args = receiver, index; pos at the opening '['.
         Construct, // text names the struct; fields and initializer arguments follow source order.
         Field,     // text names the field; args[0] is the receiver.
+        Await,     // operand.await; args[0] is the operand; pos at 'await'.
+        Scope,     // task::scope(async |text| block); args[0] is the Block; pos at 'task'.
     };
     Kind kind;
     Position pos;
@@ -83,6 +85,7 @@ struct Function {
     TypeRef result; // "void" when omitted.
     std::vector<Statement> body;
     std::vector<Contract> contracts; // In declaration order.
+    bool is_async = false;           // Declared as 'async fn'.
 };
 
 struct Structure {
@@ -101,9 +104,16 @@ inline bool is_comparison(std::string_view op) {
     return op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">=";
 }
 
+// Scheduling options of the cooperative task runtime; owned by the driver.
+struct RunOptions {
+    bool child_first = false;            // Run a spawned child before resuming its parent.
+    std::ostream* task_trace = nullptr;  // Optional scheduler trace sink.
+};
+
 Program parse(std::string_view source);
 void check(const Program& program);
 void execute(const Program& program, std::ostream& out); // Check all functions before running main.
 void execute(const Program& program, std::ostream& out, std::ostream& audit);
+void execute(const Program& program, std::ostream& out, std::ostream& audit, RunOptions options);
 
 } // namespace salus

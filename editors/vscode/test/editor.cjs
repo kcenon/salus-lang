@@ -99,6 +99,13 @@ async function run() {
   assert.ok(doc.lineAt(moved.line).text.slice(moved.character).startsWith("first.label"));
   await replace(guards);
   await until("valid owner", () => diagnostics().length === 0);
+  const channel = fs.readFileSync(path.join(repo, "examples/channel.sal"), "utf8");
+  await replace(channel.replace("ch.send(value)", "ch.send(true)"));
+  await until("wrong channel payload", () => has("E_TYPE"));
+  const payload = diagnostics()[0].range.start;
+  assert.ok(doc.lineAt(payload.line).text.slice(payload.character).startsWith("true"));
+  await replace(channel);
+  await until("valid async channel program", () => diagnostics().length === 0);
   await replace(original);
   assert.ok(await doc.save());
   await until("E_UNIT on save", () => has("E_UNIT"));

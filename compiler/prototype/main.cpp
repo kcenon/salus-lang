@@ -2,7 +2,7 @@
 //
 //   salus check FILE   parse and verify FILE; silent on success
 //   salus check --stdin NAME   verify standard input, using NAME in diagnostics
-//   salus run FILE     verify the whole program, then execute it
+//   salus run [--schedule ORDER] [--trace-tasks] FILE
 //
 // Exit status:
 //   0  success (including -h / --help)
@@ -29,12 +29,14 @@ constexpr int exit_usage = 2;
 constexpr std::string_view usage_text =
     "usage: salus check FILE\n"
     "       salus check --stdin NAME\n"
-    "       salus run FILE\n"
+    "       salus run [--schedule ORDER] [--trace-tasks] FILE\n"
     "       salus -h | --help\n"
     "\n"
     "  check  parse and verify FILE without running it\n"
     "         --stdin NAME reads the source from standard input and labels diagnostics with NAME\n"
-    "  run    verify FILE, then execute its main function\n";
+    "  run    verify FILE, then execute its main function\n"
+    "         --schedule receiver-first (default) or sender-first sets priority at spawn\n"
+    "         --trace-tasks writes scheduler events to standard error\n";
 
 int usage_error(std::string_view problem) {
     std::cerr << "salus: " << problem << '\n' << usage_text;
@@ -77,11 +79,12 @@ void report(const std::string& path, const salus::Diagnostic& diagnostic) {
 
 // `execute` performs the whole-program check before running anything, so
 // `run` does not call `check` separately.
-int compile_and_maybe_run(const std::string& path, const std::string& source, bool run) {
+int compile_and_maybe_run(const std::string& path, const std::string& source, bool run,
+                          salus::RunOptions options = {}) {
     try {
         const salus::Program program = salus::parse(source);
         if (run) {
-            salus::execute(program, std::cout, std::cerr);
+            salus::execute(program, std::cout, std::cerr, options);
         } else {
             salus::check(program);
         }
@@ -118,21 +121,37 @@ int main(int argc, char** argv) {
         }
         return compile_and_maybe_run(argv[3], *source, false);
     }
-    if (argc != 3) {
-        return usage_error("expected check FILE, check --stdin NAME, or run FILE");
-    }
-
+    if (argc < 3) return usage_error("expected a command and a source file");
     const std::string_view command = argv[1];
-    if (command != "check" && command != "run") {
+    salus::RunOptions options;
+    if (command == "run") {
+        bool schedule_set = false;
+        for (int i = 2; i < argc - 1; ++i) {
+            const std::string_view arg = argv[i];
+            if (arg == "--trace-tasks" && !options.task_trace) {
+                options.task_trace = &std::cerr;
+            } else if (arg == "--schedule" && !schedule_set && i + 1 < argc - 1) {
+                const std::string_view order = argv[++i];
+                if (order != "receiver-first" && order != "sender-first")
+                    return usage_error("--schedule expects receiver-first or sender-first");
+                options.child_first = order == "sender-first";
+                schedule_set = true;
+            } else {
+                return usage_error("unknown, incomplete or repeated run option '" + std::string(arg) + "'");
+            }
+        }
+    } else if (command == "check") {
+        if (argc != 3) return usage_error("expected check FILE or check --stdin NAME");
+    } else {
         return usage_error("unknown command '" + std::string(command) + "'");
     }
 
-    const std::string path = argv[2];
+    const std::string path = argv[argc - 1];
     const std::optional<std::string> source = read_file(path);
     if (!source) {
         std::cerr << "salus: cannot read '" << path << "'\n";
         return exit_usage;
     }
 
-    return compile_and_maybe_run(path, *source, command == "run");
+    return compile_and_maybe_run(path, *source, command == "run", options);
 }

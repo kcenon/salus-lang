@@ -16,6 +16,7 @@
 
 #include "i32.hpp"
 #include "ownership.hpp"
+#include "scheduler.hpp"
 #include "syntax.hpp"
 #include "units.hpp"
 
@@ -147,7 +148,10 @@ constexpr int max_array_rank = 256;
 
 // Int32 is a plain signed 32-bit integer; it never carries a unit and never
 // converts implicitly to or from f64.
-enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId, Array, Struct };
+// Channel is an opaque, shareable handle of a bounded Channel<i32>. TaskScope
+// is the type of a task::scope binder; no type spelling names it.
+enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId, Array, Struct,
+                  Channel, TaskScope };
 
 struct StructInfo;
 
@@ -311,6 +315,10 @@ std::string type_text(const Type& t) {
         return "[" + type_text(*t.element) + "; " + std::to_string(t.length) + "]";
     case Kind::Struct:
         return t.structure->decl->name;
+    case Kind::Channel:
+        return "Channel<i32>";
+    case Kind::TaskScope:
+        return "task scope";
     }
     return "?";
 }
@@ -380,6 +388,15 @@ Type parse_type(std::string_view raw, Position pos, const StructTable& structure
     if (s == "PatientId") {
         return simple_type(Kind::PatientId);
     }
+    if (s.starts_with("Channel<") && s.ends_with('>')) {
+        const std::string element = s.substr(8, s.size() - 9);
+        if (element == "i32") return simple_type(Kind::Channel);
+        fail(pos, "E_TYPE",
+             "unsupported channel type `" + s + "`; channels carry only i32, write Channel<i32>");
+    }
+    if (s == "Channel") {
+        fail(pos, "E_TYPE", "`Channel` needs its element type; write Channel<i32>");
+    }
 
     std::string base;
     std::string rest;
@@ -410,7 +427,7 @@ Type parse_type(std::string_view raw, Position pos, const StructTable& structure
     fail(pos, "E_TYPE",
          "unsupported type `" + s +
              "`; supported types are f64, f64[unit], i32 (without a unit), bool, str, &str, String, void, "
-             "Point3<Lps>, Point3<Ras>, Affine<From,To>, Phi<str>, PatientId, arrays [T;N] and declared structs");
+             "Point3<Lps>, Point3<Ras>, Affine<From,To>, Phi<str>, PatientId, Channel<i32>, arrays [T;N] and declared structs");
 }
 
 // Parses a numeric literal spelling into a double. Returns std::nullopt for a
@@ -484,9 +501,12 @@ std::string format_number(double value) {
 // Analysis results shared between checker and interpreter
 // ---------------------------------------------------------------------------
 
-enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNew, AffineFlip };
+enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNew, AffineFlip,
+                     ChannelBounded };
 
-enum class Method { None, Clone, Distance, Len };
+// ChannelSend / ChannelRecv are always the operand of an Await. Spawn's single
+// argument is a user Call whose ExprInfo holds the async callee.
+enum class Method { None, Clone, Distance, Len, ChannelSend, ChannelRecv, Spawn };
 
 struct ExprInfo {
     Type type;
@@ -778,21 +798,34 @@ private:
     // mutually recursive and forward-declared predicate helpers.
     void check_contract_calls() {
         if (contract_calls_.empty()) return;
-        std::vector<const Function*> pending(writes_output_.begin(), writes_output_.end());
+        const auto output = reaching(writes_output_);
+        const auto tasks = reaching(task_effects_);
+        for (const auto& [pos, callee] : contract_calls_) {
+            if (output.contains(callee)) {
+                fail(pos, "E_TYPE", "contract predicate calls `" + callee->name + "`, which can write output");
+            }
+            if (tasks.contains(callee)) {
+                fail(pos, "E_TYPE",
+                     "contract predicate calls `" + callee->name +
+                         "`, which can create channels or run tasks");
+            }
+        }
+    }
+
+    // The seed functions plus every function that can transitively call one.
+    std::unordered_set<const Function*> reaching(const std::unordered_set<const Function*>& seeds) const {
+        std::unordered_set<const Function*> result = seeds;
+        std::vector<const Function*> pending(seeds.begin(), seeds.end());
         while (!pending.empty()) {
             const Function* callee = pending.back();
             pending.pop_back();
             const auto it = callers_.find(callee);
             if (it == callers_.end()) continue;
             for (const Function* caller : it->second) {
-                if (writes_output_.insert(caller).second) pending.push_back(caller);
+                if (result.insert(caller).second) pending.push_back(caller);
             }
         }
-        for (const auto& [pos, callee] : contract_calls_) {
-            if (writes_output_.contains(callee)) {
-                fail(pos, "E_TYPE", "contract predicate calls `" + callee->name + "`, which can write output");
-            }
-        }
+        return result;
     }
 
     Type check_statements(const std::vector<Statement>& statements, Scope& scope,
@@ -813,6 +846,11 @@ private:
                 break;
             case Statement::Kind::Return:
                 if (in_contract_) fail(st.pos, "E_TYPE", "a contract predicate cannot return from its enclosing function");
+                if (scope_depth_ > 0) {
+                    fail(st.pos, "E_TYPE",
+                         "`return` inside a `task::scope` body is not supported; let the body finish "
+                         "and return after the awaited scope");
+                }
                 if (st.values.empty()) {
                     if (sig.result.kind != Kind::Void) {
                         fail(st.pos, "E_TYPE",
@@ -975,6 +1013,9 @@ private:
 
     static void require_displayable(const Type& t, Position pos, const std::string& what) {
         if (t.kind == Kind::Struct) fail(pos, "E_TYPE", what + " needs a displayable field of " + type_text(t));
+        if (t.kind == Kind::Channel || t.kind == Kind::TaskScope) {
+            fail(pos, "E_TYPE", what + " cannot display opaque " + type_text(t));
+        }
         if (t.kind == Kind::Array) {
             fail(pos, "E_TYPE",
                  what + " cannot display " + type_text(t) +
@@ -1086,6 +1127,10 @@ private:
             return check_binary(e, scope, want_i32);
         case Expr::Kind::Cast:
             return check_cast(e, scope);
+        case Expr::Kind::Await:
+            return check_await(e, scope);
+        case Expr::Kind::Scope:
+            return check_scope(e, scope);
         }
         fail(e.pos, "E_TYPE", "unsupported expression");
     }
@@ -1144,6 +1189,11 @@ private:
 
     Type check_name(const Expr& e, const Scope& scope) {
         if (const Type* type = scope.find(e.text)) {
+            if (type->kind == Kind::TaskScope) {
+                fail(e.pos, "E_TYPE",
+                     "task scope `" + e.text + "` can only be used as the receiver of `.spawn(...)`; "
+                     "it cannot be copied, stored, passed, returned or used as a value");
+            }
             return record(e, *type);
         }
         if (analysis_.functions.count(e.text) != 0) {
@@ -1264,6 +1314,19 @@ private:
             return record(e, std::move(info));
         }
 
+        if (path == "channel::bounded") {
+            require_arity(e, path, 1, e.args.size());
+            const Type i32 = simple_type(Kind::Int32);
+            const Type t = check_expected(e.args[0], scope, i32);
+            require_assignable(i32, t, e.args[0].pos, "capacity of `channel::bounded`");
+            // Validity of the capacity is checked when it is evaluated.
+            if (in_contract_) fail(e.pos, "E_TYPE", "a contract predicate cannot create a channel");
+            task_effects_.insert(current_function_);
+            info.builtin = Builtin::ChannelBounded;
+            info.type = simple_type(Kind::Channel);
+            return record(e, std::move(info));
+        }
+
         if (path == "Phi::new") {
             check_protect_constructor(e, path, scope);
             info.builtin = Builtin::PhiNew;
@@ -1328,7 +1391,7 @@ private:
                 fail(e.pos, "E_NAME",
                      "unknown function `" + path +
                          "`; available builtins are io::println, log::info, Phi::new, "
-                         "Point3::<Frame>::new and Affine::<From,To>::flip_xy");
+                         "Point3::<Frame>::new, Affine::<From,To>::flip_xy and channel::bounded");
             }
             fail(e.pos, "E_NAME",
                  "unknown function `" + path + "`; define it with `fn " + path +
@@ -1336,6 +1399,11 @@ private:
         }
         const Function& fn = *it->second;
         const Signature& sig = analysis_.signatures.at(&fn);
+        if (fn.is_async && immediate_ != &e) {
+            fail(e.pos, "E_TYPE",
+                 "`" + fn.name + "` is an async function; await the call directly (`" + fn.name +
+                     "(...).await`) or spawn it in a task scope, futures are not values");
+        }
         require_arity(e, path, sig.params.size(), e.args.size());
         for (std::size_t i = 0; i < e.args.size(); ++i) {
             const Type t = check_expected(e.args[i], scope, sig.params[i]);
@@ -1368,10 +1436,18 @@ private:
         if (e.args.empty()) {
             fail(e.pos, "E_TYPE", "malformed method call without a receiver");
         }
+        // A task scope binder is usable only as the immediate receiver of spawn.
+        if (e.args[0].kind == Expr::Kind::Name) {
+            const Type* bound = scope.find(e.args[0].text);
+            if (bound != nullptr && bound->kind == Kind::TaskScope) return check_spawn(e, scope, *bound);
+        }
         const Type receiver = check_expr(e.args[0], scope);
         require_value(receiver, e.args[0].pos, "method `." + e.text + "()`");
-        const std::vector<Type> args = check_args(e, 1, scope);
         const std::string& name = e.text;
+        if (receiver.kind == Kind::Channel && (name == "send" || name == "recv")) {
+            return check_channel_method(e, scope);
+        }
+        const std::vector<Type> args = check_args(e, 1, scope);
         ExprInfo info;
 
         if (receiver.kind == Kind::Never) return record(e, receiver);
@@ -1413,6 +1489,149 @@ private:
                      "()`; protected patient data cannot be extracted or inspected, only cloned");
         }
         fail(e.pos, "E_NAME", type_text(receiver) + " has no method `." + name + "()`");
+    }
+
+    // -- Tasks and channels ---------------------------------------------------
+
+    // `.await`, task::scope and spawn are available only in the body of an
+    // async fn, never in contract or assert predicates or destructors.
+    void require_task_context(Position pos, const std::string& what) {
+        if (in_contract_) {
+            fail(pos, "E_TYPE", "a contract or assert predicate cannot use " + what);
+        }
+        const Function& fn = *current_function_;
+        if (!fn.name.empty() && fn.name.front() == '~') {
+            fail(pos, "E_TYPE", "a destructor cannot use " + what);
+        }
+        if (!fn.is_async) {
+            fail(pos, "E_TYPE",
+                 what + " is only available in an async function; declare `async fn " + fn.name + "`");
+        }
+        task_effects_.insert(current_function_);
+    }
+
+    // The operand is checked as the immediately consumed async operation.
+    Type check_operand(const Expr& operand, const Scope& scope) {
+        const Expr* saved = std::exchange(immediate_, &operand);
+        const Type t = check_expr(operand, scope);
+        immediate_ = saved;
+        return t;
+    }
+
+    Type check_await(const Expr& e, const Scope& scope) {
+        if (e.args.size() != 1) fail(e.pos, "E_TYPE", "malformed `.await` expression");
+        require_task_context(e.pos, "`.await`");
+        const Expr& operand = e.args[0];
+        const Type t = check_operand(operand, scope);
+        if (t.kind != Kind::Never) {
+            const ExprInfo& inner = analysis_.exprs.at(&operand);
+            const bool awaitable =
+                (operand.kind == Expr::Kind::Call && inner.callee != nullptr && inner.callee->is_async) ||
+                (operand.kind == Expr::Kind::Method &&
+                 (inner.method == Method::ChannelSend || inner.method == Method::ChannelRecv)) ||
+                operand.kind == Expr::Kind::Scope;
+            if (!awaitable) {
+                fail(e.pos, "E_TYPE",
+                     "`.await` applies only to a call of an async function, a channel `.send(value)` or "
+                     "`.recv()`, or `task::scope(...)`");
+            }
+        }
+        return record(e, t);
+    }
+
+    Type check_scope(const Expr& e, const Scope& scope) {
+        if (immediate_ != &e) {
+            fail(e.pos, "E_TYPE",
+                 "`task::scope(...)` must be awaited directly: write `task::scope(async |" + e.text +
+                     "| { ... }).await`");
+        }
+        require_task_context(e.pos, "`task::scope`");
+        if (e.args.size() != 1 || e.args[0].kind != Expr::Kind::Block) {
+            fail(e.pos, "E_TYPE", "malformed `task::scope` expression");
+        }
+        Scope binder{&scope, {}};
+        binder.locals.emplace(e.text, simple_type(Kind::TaskScope));
+        ++scope_depth_;
+        const Type body = check_expr(e.args[0], binder);
+        --scope_depth_;
+        if (body.kind != Kind::Void && body.kind != Kind::Never) {
+            const Expr& block = e.args[0];
+            const Position at = !block.body.empty() && block.body.back().kind == Statement::Kind::Tail
+                                    ? single_value(block.body.back()).pos
+                                    : block.pos;
+            fail(at, "E_TYPE",
+                 "a `task::scope` body returns void but this produces " + type_text(body) +
+                     "; end the final expression with `;`");
+        }
+        return record(e, void_type());
+    }
+
+    Type check_channel_method(const Expr& e, const Scope& scope) {
+        const std::string& name = e.text;
+        if (immediate_ != &e) {
+            fail(e.pos, "E_TYPE",
+                 "channel `." + name + "(...)` must be awaited directly, e.g. `channel." + name +
+                     (name == "send" ? "(value)" : "()") + ".await`");
+        }
+        ExprInfo info;
+        if (name == "send") {
+            require_arity(e, ".send", 1, e.args.size() - 1);
+            const Type i32 = simple_type(Kind::Int32);
+            const Type t = check_expected(e.args[1], scope, i32);
+            require_assignable(i32, t, e.args[1].pos, "value sent on Channel<i32>");
+            info.method = Method::ChannelSend;
+            info.type = void_type();
+        } else {
+            require_arity(e, ".recv", 0, e.args.size() - 1);
+            info.method = Method::ChannelRecv;
+            info.type = simple_type(Kind::Int32);
+        }
+        task_effects_.insert(current_function_);
+        return record(e, std::move(info));
+    }
+
+    // `binder.spawn(child(args...))`: child is an async fn returning void, and
+    // every argument is copied into the task, so move-only values are rejected.
+    Type check_spawn(const Expr& e, const Scope& scope, const Type& binder) {
+        const std::string& scope_name = e.args[0].text;
+        if (e.text != "spawn") {
+            fail(e.pos, "E_TYPE",
+                 "task scope `" + scope_name + "` has no method `." + e.text + "()`; it only supports "
+                 "`.spawn(task(...))`");
+        }
+        record(e.args[0], binder);
+        require_task_context(e.pos, "`.spawn(...)`");
+        require_arity(e, ".spawn", 1, e.args.size() - 1);
+        const Expr& task = e.args[1];
+        if (task.kind != Expr::Kind::Call) {
+            fail(task.pos, "E_TYPE",
+                 "`.spawn` needs a direct call of an async function returning void, e.g. `" + scope_name +
+                     ".spawn(worker(channel))`");
+        }
+        check_operand(task, scope);
+        const ExprInfo& inner = analysis_.exprs.at(&task);
+        if (inner.callee == nullptr || !inner.callee->is_async) {
+            fail(task.pos, "E_TYPE",
+                 "`.spawn` needs a call of an async function; `" + compact(task.text) + "` is not async");
+        }
+        const Signature& sig = analysis_.signatures.at(inner.callee);
+        if (sig.result.kind != Kind::Void) {
+            fail(task.pos, "E_TYPE",
+                 "a spawned task must return void, but `" + inner.callee->name + "` returns " +
+                     type_text(sig.result) + "; await it directly instead");
+        }
+        // Owned structs and arrays of owned elements, however they are reached.
+        for (std::size_t i = 0; i < task.args.size() && i < sig.params.size(); ++i) {
+            if (is_owned(sig.params[i])) {
+                fail(task.args[i].pos, "E_MOVE",
+                     "cannot pass move-only " + type_text(sig.params[i]) +
+                         " to a spawned task; spawned tasks receive copies only");
+            }
+        }
+        ExprInfo info;
+        info.method = Method::Spawn;
+        info.type = void_type();
+        return record(e, std::move(info));
     }
 
     Type check_unary(const Expr& e, const Scope& scope, bool want_i32) {
@@ -1744,7 +1963,10 @@ private:
     bool in_contract_ = false;
     std::unordered_map<const Function*, std::vector<const Function*>> callers_;
     std::unordered_set<const Function*> writes_output_;
+    std::unordered_set<const Function*> task_effects_; // Create channels or perform task operations.
     std::vector<std::pair<Position, const Function*>> contract_calls_;
+    const Expr* immediate_ = nullptr; // Operand being consumed by `.await` or `.spawn(...)`.
+    int scope_depth_ = 0;             // Enclosing task::scope bodies of the current function.
     Analysis analysis_;
     Unit mm_;
 };
@@ -1769,6 +1991,9 @@ struct Value {
     // object. Ownership is explicit (Object::owner); the shared pointer only
     // keeps storage alive for borrows and stale registrations and never drops.
     std::shared_ptr<Object> object;
+    // Copyable task handles; shared so every holder keeps the target alive.
+    std::shared_ptr<coop::Channel> channel;
+    std::shared_ptr<coop::Group> group;
 };
 
 struct Object {
@@ -1786,10 +2011,7 @@ struct Owned {
     bool live() const { return object && object->owner == token && !object->released; }
 };
 
-// A panic raised while another panic unwinds; it stops all language execution.
-struct Halt {
-    Diagnostic diagnostic;
-};
+using coop::Halt;
 
 // One audit event per line: backslashes and every control byte are escaped.
 std::string audit_line(std::string_view label) {
@@ -1849,20 +2071,23 @@ std::string display(const Value& value, const Type& type) {
     }
 }
 
+// Each task owns its interpreter in its coroutine frame. Only the scheduler
+// and output streams are shared. Spawn checks that all arguments are Copy.
 class Interpreter {
 public:
-    Interpreter(const Analysis& analysis, std::ostream& out, std::ostream& audit)
-        : analysis_(analysis), out_(out), audit_(audit) {}
-
-    void run() {
-        try {
-            call(*analysis_.main, {}, analysis_.main->pos);
-        } catch (const Halt& halt) {
-            throw halt.diagnostic;
-        }
+    static coop::Routine<int> task(const Analysis& analysis, std::ostream& out, std::ostream& audit,
+                                   coop::Scheduler& scheduler, const Function& fn,
+                                   std::vector<Value> args, Position pos) {
+        Interpreter interpreter(analysis, out, audit, scheduler);
+        co_await interpreter.call(fn, std::move(args), pos);
+        interpreter.drain(0);
+        co_return 0;
     }
 
 private:
+    Interpreter(const Analysis& analysis, std::ostream& out, std::ostream& audit, coop::Scheduler& scheduler)
+        : analysis_(analysis), out_(out), audit_(audit), scheduler_(scheduler) {}
+
     using Env = Bindings<Value>;
     // The owned part of the value is held in returns_ while the exception travels.
     struct FunctionReturn { Value value; };
@@ -2026,7 +2251,7 @@ private:
     };
 
     // The callee takes ownership of every owned argument.
-    Value call(const Function& fn, std::vector<Value> args, Position pos) {
+    coop::Routine<Value> call(const Function& fn, std::vector<Value> args, Position pos) {
         const Depth depth(depth_, fn, pos, cleanup_calls_ ? max_depth + cleanup_reserve : max_depth);
         const std::size_t frame = owned_.size();
         Env env;
@@ -2034,7 +2259,7 @@ private:
             adopt(args[i]);
             env.locals.emplace(fn.params[i].name, std::move(args[i]));
         }
-        return invoke(fn, env, frame);
+        co_return co_await invoke(fn, env, frame);
     }
 
     // Runs a destructor on a borrowed self.
@@ -2046,12 +2271,13 @@ private:
         Value borrowed;
         borrowed.object = self;
         env.locals.emplace("self", std::move(borrowed));
-        invoke(destructor, env, frame);
+        // Destructors are statically synchronous: they never suspend.
+        invoke(destructor, env, frame).sync();
     }
 
     // The result is protected below the parameters across body cleanup and
     // postconditions, and is handed to the caller as a temporary only on success.
-    Value invoke(const Function& fn, Env& env, std::size_t frame) {
+    coop::Routine<Value> invoke(const Function& fn, Env& env, std::size_t frame) {
         returns_.emplace_back();
         struct Pop {
             std::vector<Owned>& returns;
@@ -2066,7 +2292,7 @@ private:
             Value result;
             try {
                 Env body{&env, {}};
-                result = eval_block(fn.body, body);
+                result = co_await eval_block(fn.body, body);
                 adopt_at(frame, result);
             } catch (FunctionReturn& returned) {
                 result = std::move(returned.value);
@@ -2085,7 +2311,7 @@ private:
                 }
             }
             drain(frame + (result.object ? 1 : 0));
-            return result;
+            co_return result;
         } catch (const Diagnostic& d) {
             const Owned pending = std::exchange(returns_.back(), Owned{});
             unwind_scope(d, frame);
@@ -2095,16 +2321,17 @@ private:
     }
 
     // A contract predicate is evaluated like a statement of its own.
+    // Contract predicates are statically synchronous: they never suspend.
     bool condition(const Expr& predicate, Env& env) {
         const std::size_t temps = owned_.size();
-        const bool holds = eval(predicate, env).boolean;
+        const bool holds = eval(predicate, env).sync().boolean;
         drain(temps);
         return holds;
     }
 
     // Statement temporaries drain at the end of each statement, tail
     // temporaries before the block's locals, and the locals newest first.
-    Value eval_block(const std::vector<Statement>& statements, Env& env) {
+    coop::Routine<Value> eval_block(const std::vector<Statement>& statements, Env& env) {
         const std::size_t mark = owned_.size();
         try {
             Value result;
@@ -2112,29 +2339,31 @@ private:
                 const std::size_t temps = owned_.size();
                 switch (st.kind) {
                 case Statement::Kind::Let: {
-                    Value v = eval(st.values.front(), env);
+                    Value v = co_await eval(st.values.front(), env);
                     adopt_at(temps, v); // The new local, older than the statement's temporaries.
                     drain(temps + (v.object ? 1 : 0));
                     env.locals.emplace(st.name, std::move(v));
                     break;
                 }
-                case Statement::Kind::Expression:
-                    eval(st.values.front(), env);
+                case Statement::Kind::Expression: {
+                    co_await eval(st.values.front(), env);
                     drain(temps);
                     break;
+                }
                 case Statement::Kind::Return: {
-                    Value v = st.values.empty() ? Value{} : eval(st.values.front(), env);
+                    Value v;
+                    if (!st.values.empty()) v = co_await eval(st.values.front(), env);
                     if (v.object) returns_.back() = Owned{v.object, claim(*v.object)};
                     throw FunctionReturn{std::move(v)};
                 }
                 case Statement::Kind::Tail:
-                    result = eval(st.values.front(), env);
+                    result = co_await eval(st.values.front(), env);
                     break;
                 }
             }
             adopt_at(mark, result);
             drain(mark + (result.object ? 1 : 0));
-            return result;
+            co_return result;
         } catch (FunctionReturn&) {
             drain(mark);
             throw;
@@ -2146,65 +2375,90 @@ private:
 
     // Evaluates a receiver without taking ownership: bindings, fields and
     // elements are borrowed in place; other expressions yield temporaries.
-    Value borrow(const Expr& e, Env& env) {
+    coop::Routine<Value> borrow(const Expr& e, Env& env) {
         switch (e.kind) {
         case Expr::Kind::Name:
-            if (const Value* value = env.find(e.text)) return *value;
+            if (const Value* value = env.find(e.text)) {
+                Value copy = *value;
+                co_return copy;
+            }
             fail(e.pos, "E_RUNTIME", "no value for checked binding `" + e.text + "`");
         case Expr::Kind::Field: {
-            const Value receiver = borrow(e.args[0], env);
-            return receiver.object->slots.at(info(e).field_index);
+            const Value receiver = co_await borrow(e.args[0], env);
+            Value slot = receiver.object->slots.at(info(e).field_index);
+            co_return slot;
         }
-        case Expr::Kind::Index:
-            return eval_index(e, env);
-        default:
-            return eval(e, env);
+        case Expr::Kind::Index: {
+            co_return co_await eval_index(e, env);
         }
+        default: {
+            co_return co_await eval(e, env);
+        }
+        }
+        co_return Value{};
     }
 
-    Value eval(const Expr& e, Env& env) {
+    coop::Routine<Value> eval(const Expr& e, Env& env) {
         const ExprInfo& meta = info(e);
         if (meta.i32_literal) {
             Value v;
             v.integer = *meta.i32_literal;
-            return v;
+            co_return v;
         }
         switch (e.kind) {
         case Expr::Kind::Boolean: {
             Value v;
             v.boolean = e.text == "true";
-            return v;
+            co_return v;
         }
-        case Expr::Kind::If:
-            if (eval(e.args[0], env).boolean) return eval(e.args[1], env);
-            return e.args.size() == 3 ? eval(e.args[2], env) : Value{};
+        case Expr::Kind::If: {
+            const Value test = co_await eval(e.args[0], env);
+            if (test.boolean) {
+                co_return co_await eval(e.args[1], env);
+            }
+            if (e.args.size() == 3) {
+                co_return co_await eval(e.args[2], env);
+            }
+            co_return Value{};
+        }
         case Expr::Kind::Block: {
             Env local{&env, {}};
-            return eval_block(e.body, local);
+            co_return co_await eval_block(e.body, local);
         }
         case Expr::Kind::Number: {
             Value v;
             v.number = finite(meta.number, e.pos, "the numeric literal");
-            return v;
+            co_return v;
         }
         case Expr::Kind::String: {
             Value v;
             v.text = e.text;
-            return v;
+            co_return v;
         }
         case Expr::Kind::Name: {
-            Value v = borrow(e, env);
+            Value v = co_await borrow(e, env);
             adopt(v); // An owned value moves out of its binding.
-            return v;
+            co_return v;
         }
         case Expr::Kind::Field: {
-            const Value receiver = borrow(e.args[0], env);
+            const Value receiver = co_await borrow(e.args[0], env);
             Value& slot = receiver.object->slots.at(meta.field_index);
-            if (!slot.object) return slot;
+            if (!slot.object) {
+                Value copy = slot;
+                co_return copy;
+            }
             // Moving an owned field out of a plain struct clears its slot.
             Value moved = std::exchange(slot, Value{});
             adopt(moved);
-            return moved;
+            co_return moved;
+        }
+        case Expr::Kind::Await: {
+            // A checked async call or method runs on the ordinary evaluation
+            // path; awaiting it just delegates and resumes with its result.
+            co_return co_await eval(e.args.at(0), env);
+        }
+        case Expr::Kind::Scope: {
+            co_return co_await eval_scope(e, env);
         }
         case Expr::Kind::Construct: {
             // Completed fields stay temporaries until every field is done, so a
@@ -2213,7 +2467,8 @@ private:
             std::vector<Value> values;
             values.reserve(e.args.size());
             for (const Expr& arg : e.args) {
-                values.push_back(eval(arg, env)); // Written order, once each.
+                Value value = co_await eval(arg, env); // Written order, once each.
+                values.push_back(std::move(value));
             }
             const StructInfo* structure = meta.type.structure;
             if (!structure) fail(e.pos, "E_RUNTIME", "missing checked struct layout");
@@ -2221,7 +2476,7 @@ private:
             for (std::size_t i = 0; i < values.size(); ++i) {
                 slots.at(meta.field_indices.at(i)) = std::move(values[i]);
             }
-            return own(structure, std::move(slots));
+            co_return own(structure, std::move(slots));
         }
         case Expr::Kind::Format: {
             Value v;
@@ -2229,17 +2484,20 @@ private:
                 if (part.kind == Expr::Kind::String) {
                     v.text += part.text;
                 } else {
-                    v.text += display(eval(part, env), info(part).type);
+                    const Value shown = co_await eval(part, env);
+                    v.text += display(shown, info(part).type);
                 }
             }
-            return v;
+            co_return v;
         }
-        case Expr::Kind::Call:
-            return eval_call(e, meta, env);
-        case Expr::Kind::Method:
-            return eval_method(e, meta, env);
+        case Expr::Kind::Call: {
+            co_return co_await eval_call(e, meta, env);
+        }
+        case Expr::Kind::Method: {
+            co_return co_await eval_method(e, meta, env);
+        }
         case Expr::Kind::Unary: {
-            Value v = eval(e.args[0], env);
+            Value v = co_await eval(e.args[0], env);
             if (e.text == "!") {
                 v.boolean = !v.boolean;
             } else if (e.text == "-") {
@@ -2249,22 +2507,23 @@ private:
                     v.number = -v.number;
                 }
             }
-            return v;
+            co_return v;
         }
-        case Expr::Kind::Binary:
-            return eval_binary(e, env);
+        case Expr::Kind::Binary: {
+            co_return co_await eval_binary(e, env);
+        }
         case Expr::Kind::Cast: {
-            Value v = eval(e.args[0], env);
+            Value v = co_await eval(e.args[0], env);
             if (info(e.args[0]).type.kind == Kind::Int32) {
                 if (meta.type.kind == Kind::Number) {
                     v.number = static_cast<double>(v.integer); // Exact for every i32.
                 }
-                return v;
+                co_return v;
             }
             if (meta.type.kind == Kind::Number) {
                 v.number = finite(v.number * meta.number, e.pos, "the unit conversion result");
             }
-            return v;
+            co_return v;
         }
         case Expr::Kind::Array:
         case Expr::Kind::Repeat: {
@@ -2272,81 +2531,134 @@ private:
             std::vector<Value> elements;
             elements.reserve(e.args.size());
             for (const Expr& element : e.args) {
-                elements.push_back(eval(element, env)); // Left to right, once each.
+                Value value = co_await eval(element, env); // Left to right, once each.
+                elements.push_back(std::move(value));
             }
             if (is_owned(meta.type)) {
                 // [r; 1] moves r in; [r; 0] leaves r a temporary of the statement.
                 if (e.kind == Expr::Kind::Repeat && meta.type.length == 0) elements.clear();
-                return own(nullptr, std::move(elements));
+                co_return own(nullptr, std::move(elements));
             }
             Value v;
             v.items = std::make_shared<const std::vector<Value>>(std::move(elements));
-            return v;
+            co_return v;
         }
-        case Expr::Kind::Index:
-            return eval_index(e, env);
+        case Expr::Kind::Index: {
+            co_return co_await eval_index(e, env);
         }
-        return Value{};
+        }
+        co_return Value{};
     }
 
-    Value eval_index(const Expr& e, Env& env) {
-        const Value receiver = borrow(e.args[0], env);
-        const Value index = eval(e.args[1], env);
+    // task::scope |g| { ... }: a fresh group bound for the block. The scope
+    // completes only after the block and every child spawned into the group
+    // finished successfully. On failure the exception propagates (unwinding
+    // the block's lexical values on the way); the scheduler then cancels and
+    // joins every task before execution ends.
+    coop::Routine<Value> eval_scope(const Expr& e, Env& env) {
+        Value binder;
+        binder.group = std::make_shared<coop::Group>();
+        Env local{&env, {{e.text, binder}}};
+        co_await eval(e.args.front(), local);
+        co_await scheduler_.join(binder.group, e.pos);
+        co_return Value{};
+    }
+
+    // The parent evaluates the arguments once in source order. The child
+    // starts the checked async function when the scheduler first polls it.
+    coop::Routine<Value> eval_spawn(const Expr& e, Env& env) {
+        const Value scope = co_await borrow(e.args[0], env);
+        const Expr& call = e.args[1];
+        std::vector<Value> args;
+        args.reserve(call.args.size());
+        for (const Expr& arg : call.args) {
+            args.push_back(co_await eval(arg, env));
+        }
+        auto child = task(analysis_, out_, audit_, scheduler_, *info(call).callee, std::move(args), call.pos);
+        co_await scheduler_.spawn(scope.group, std::move(child), e.pos);
+        co_return Value{};
+    }
+
+    coop::Routine<Value> eval_index(const Expr& e, Env& env) {
+        const Value receiver = co_await borrow(e.args[0], env);
+        const Value index = co_await eval(e.args[1], env);
         const std::int32_t length = info(e.args[0]).type.length;
         if (index.integer < 0 || index.integer >= length) {
             fail(e.pos, "E_RUNTIME", "array index out of bounds");
         }
-        if (receiver.object) return receiver.object->slots.at(static_cast<std::size_t>(index.integer));
+        if (receiver.object) {
+            Value element = receiver.object->slots.at(static_cast<std::size_t>(index.integer));
+            co_return element;
+        }
         const std::vector<Value>& items = *receiver.items;
         const std::size_t slot = items.size() == 1 ? 0 : static_cast<std::size_t>(index.integer);
-        return items.at(slot);
+        Value element = items.at(slot);
+        co_return element;
     }
 
-    Value eval_call(const Expr& e, const ExprInfo& meta, Env& env) {
+    coop::Routine<Value> eval_call(const Expr& e, const ExprInfo& meta, Env& env) {
         switch (meta.builtin) {
-        case Builtin::Assert:
-            if (!eval(e.args[0], env).boolean) fail(e.pos, "E_RUNTIME", "assertion failed");
-            return Value{};
+        case Builtin::Assert: {
+            const Value holds = co_await eval(e.args[0], env);
+            if (!holds.boolean) fail(e.pos, "E_RUNTIME", "assertion failed");
+            co_return Value{};
+        }
         case Builtin::Println:
         case Builtin::LogInfo: {
-            const Value v = eval(e.args[0], env);
+            const Value v = co_await eval(e.args[0], env);
             out_ << display(v, info(e.args[0]).type) << '\n';
-            return Value{};
+            co_return Value{};
         }
         case Builtin::TraceAudit: {
-            const Value label = eval(e.args[0], env);
+            const Value label = co_await eval(e.args[0], env);
             out_.flush(); // Earlier output comes first.
             audit_ << audit_line(label.text);
             audit_.flush();
-            return Value{};
+            co_return Value{};
         }
-        case Builtin::PhiNew:
-            return eval(e.args[0], env);
+        case Builtin::PhiNew: {
+            co_return co_await eval(e.args[0], env);
+        }
         case Builtin::PointNew: {
             Value p;
             for (std::size_t i = 0; i < 3; ++i) {
-                p.xyz[i] = eval(e.args[i], env).number;
+                const Value coordinate = co_await eval(e.args[i], env);
+                p.xyz[i] = coordinate.number;
             }
-            return p;
+            co_return p;
         }
         case Builtin::AffineFlip:
-            return Value{};
+            co_return Value{};
+        case Builtin::ChannelBounded: {
+            const Value capacity = co_await eval(e.args.at(0), env);
+            if (capacity.integer <= 0) fail(e.pos, "E_RUNTIME", "channel capacity must be positive");
+            Value v;
+            v.channel = std::make_shared<coop::Channel>(capacity.integer);
+            co_return v;
+        }
         case Builtin::None:
             break;
         }
+        if (meta.callee == nullptr) fail(e.pos, "E_RUNTIME", "missing checked callee");
         std::vector<Value> args;
         args.reserve(e.args.size());
         for (const Expr& arg : e.args) {
-            args.push_back(eval(arg, env));
+            Value value = co_await eval(arg, env);
+            args.push_back(std::move(value));
         }
-        return call(*meta.callee, std::move(args), e.pos);
+        co_return co_await call(*meta.callee, std::move(args), e.pos);
     }
 
-    Value eval_method(const Expr& e, const ExprInfo& meta, Env& env) {
-        Value receiver = borrow(e.args[0], env); // Receivers are borrowed, never moved.
+    coop::Routine<Value> eval_method(const Expr& e, const ExprInfo& meta, Env& env) {
+        if (meta.method == Method::Spawn) {
+            // Intercepted before the child call could be evaluated here.
+            co_return co_await eval_spawn(e, env);
+        }
+        Value receiver = co_await borrow(e.args[0], env); // Receivers are borrowed, never moved.
         std::vector<Value> args;
         for (std::size_t i = 1; i < e.args.size(); ++i) {
-            args.push_back(eval(e.args[i], env));
+            Value value = co_await eval(e.args[i], env);
+            args.push_back(std::move(value));
         }
         switch (meta.method) {
         case Method::Distance: {
@@ -2356,18 +2668,30 @@ private:
                                          receiver.xyz[1] - other.xyz[1],
                                          receiver.xyz[2] - other.xyz[2]),
                               e.pos, "the distance");
-            return d;
+            co_return d;
         }
         case Method::Len: {
             Value n;
             n.integer = info(e.args[0]).type.length;
-            return n;
+            co_return n;
+        }
+        case Method::ChannelSend: {
+            const std::int32_t payload = args.at(0).integer;
+            co_await scheduler_.send(receiver.channel, payload, e.pos);
+            co_return Value{};
+        }
+        case Method::ChannelRecv: {
+            Value v;
+            v.integer = co_await scheduler_.receive(receiver.channel, e.pos);
+            co_return v;
         }
         case Method::Clone:
         case Method::None:
             break;
+        case Method::Spawn: // Evaluated before the other methods' arguments.
+            break;
         }
-        return receiver;
+        co_return receiver;
     }
 
     template<class T>
@@ -2380,16 +2704,16 @@ private:
         return left >= right;
     }
 
-    Value eval_binary(const Expr& e, Env& env) {
+    coop::Routine<Value> eval_binary(const Expr& e, Env& env) {
         const std::string op = compact(e.text);
-        const Value left = eval(e.args[0], env);
-        const Value right = eval(e.args[1], env);
+        const Value left = co_await eval(e.args[0], env);
+        const Value right = co_await eval(e.args[1], env);
 
         const Kind operand = info(e.args[0]).type.kind;
         if (operand == Kind::Affine) {
             Value p;
             p.xyz = {-right.xyz[0], -right.xyz[1], right.xyz[2]};
-            return p;
+            co_return p;
         }
 
         Value v;
@@ -2400,11 +2724,11 @@ private:
                 const bool equal = operand == Kind::Bool ? left.boolean == right.boolean : left.text == right.text;
                 v.boolean = op == "==" ? equal : !equal;
             }
-            return v;
+            co_return v;
         }
         if (info(e).type.kind == Kind::Int32) {
             v.integer = eval_i32(op.front(), left.integer, right.integer, e.pos);
-            return v;
+            co_return v;
         }
         if (op == "+") {
             v.number = left.number + right.number;
@@ -2419,17 +2743,18 @@ private:
             v.number = left.number / right.number;
         }
         v.number = finite(v.number, e.pos, "the result of `" + op + "`");
-        return v;
+        co_return v;
     }
 
     const Analysis& analysis_;
     std::ostream& out_;
     std::ostream& audit_;
+    coop::Scheduler& scheduler_;
+    std::uint64_t next_token_ = 1;
     int depth_ = 0;
     std::vector<Owned> owned_;   // Ownership registrations of all active regions, oldest first.
     std::vector<Owned> returns_; // Per active call: an owned value being returned.
-    std::uint64_t next_token_ = 1;
-    int unwinding_ = 0;          // Nonzero while a panic unwinds.
+    int unwinding_ = 0;         // Nonzero while a panic unwinds.
     int cleanup_calls_ = 0;      // Destructors on the current call stack.
 };
 
@@ -2441,9 +2766,16 @@ void check(const Program& program) {
 
 // Performs the complete static check itself, so callers must not call check()
 // first; an invalid program is rejected before any output is produced.
-void execute(const Program& checked_program, std::ostream& out, std::ostream& audit) {
+void execute(const Program& checked_program, std::ostream& out, std::ostream& audit,
+             RunOptions options) {
     const Analysis analysis = Checker(checked_program).run();
-    Interpreter(analysis, out, audit).run();
+    coop::Scheduler scheduler(options.child_first, options.task_trace);
+    const Function& main = *analysis.main;
+    scheduler.run(Interpreter::task(analysis, out, audit, scheduler, main, {}, main.pos), main.pos);
+}
+
+void execute(const Program& checked_program, std::ostream& out, std::ostream& audit) {
+    execute(checked_program, out, audit, RunOptions{});
 }
 
 void execute(const Program& checked_program, std::ostream& out) {

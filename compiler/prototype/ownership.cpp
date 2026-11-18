@@ -187,6 +187,17 @@ private:
         case K::Block:
             block(e.body);
             break;
+        case K::Await:
+            expr(e.args[0], Mode::Move);
+            break;
+        case K::Scope:
+            // The task scope binder is only ever borrowed; it shadows outer names
+            // lexically, and the body follows the normal ownership rules.
+            scopes_.push_back({});
+            declare(e.text, true);
+            expr(e.args[0], Mode::Move);
+            scopes_.pop_back();
+            break;
         case K::Call:
             if (e.text == "assert") {
                 const int previous = std::exchange(borrowed_until_, static_cast<int>(borrowed_.size()));

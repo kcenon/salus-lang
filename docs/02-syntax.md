@@ -247,6 +247,8 @@ Streem에서는 파이프라인 자체가 동시성의 표현이었다. Salus의
 
 ## 2.10 비동기와 구조적 동시성
 
+명령줄 시제품에서 `async fn`, `.await`, `task::scope`, `.spawn(...)`과 유한 용량의 정수 채널을 실행할 수 있다. [채널 예제 사용법](usage.md#채널의-수신-순서-확인하기)
+
 ```salus
 // doc: requires borrowck-2
 async fn fetch_priors(pacs: &PacsClient, pid: &PatientId) -> Result<Vec<Study>> {

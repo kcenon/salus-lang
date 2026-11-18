@@ -138,7 +138,7 @@ python3 tests/prototype/test_comparison.py
 
 M2 참조 구현과의 결과 비교는 합성 ADT A01 관측 파일 두 개로 리허설할 수 있다. 정지 상태에서 ACK, FHIR Patient, 감사 기록을 대조한다. [비교 명령과 종료 코드](docs/prereg/m2-a01-equivalence.md)
 
-G2 계획의 관측 지점별 사례 수는 `python3 -B review/g2-coverage/audit.py plan review/g2-coverage/plan.json`으로 확인한다. 시제품에서는 함수 호출 순서와 분기 결과, 정수 연산·계약·배열 접근이 실패하는 시점, 정상 종료와 패닉에서의 자원 해제 순서를 확인할 수 있다. [시제품 사용법](docs/usage.md) · [소유권과 가드 해제](docs/usage.md#구조체의-소유권과-해제-순서-확인하기) · [G2 실행 예제](docs/prereg/g2-coverage.md)
+G2 계획의 관측 지점별 사례 수는 `python3 -B review/g2-coverage/audit.py plan review/g2-coverage/plan.json`으로 확인한다. 시제품에서는 함수 호출 순서와 분기 결과, 정수 연산·계약·배열 접근이 실패하는 시점, 정상 종료와 패닉에서의 자원 해제 순서를 확인할 수 있다. 채널 예제는 같은 소스를 두 스케줄로 실행해 수신이 즉시 끝나는 경우와 대기했다 깨어나는 경우를 재현한다. [시제품 사용법](docs/usage.md) · [채널 실행과 추적](docs/usage.md#채널의-수신-순서-확인하기) · [G2 실행 예제](docs/prereg/g2-coverage.md)
 
 ### 제품 툴체인 설계
 

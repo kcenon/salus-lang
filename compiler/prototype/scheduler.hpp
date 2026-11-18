@@ -1,0 +1,81 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <exception>
+#include <map>
+#include <memory>
+#include <ostream>
+#include <string>
+
+#include "routine.hpp"
+#include "syntax.hpp"
+
+namespace salus::coop {
+
+// A second panic during language cleanup halts every task immediately.
+struct Halt {
+    Diagnostic diagnostic;
+};
+
+struct Waiter;       // parked leaf operation (defined in scheduler.cpp)
+struct YieldAwaiter; // child-first spawn yield
+
+// Bounded FIFO channel. Invariants: receivers waiting => buffer empty; senders waiting => buffer full.
+struct Channel {
+    explicit Channel(std::int32_t positive_capacity);
+    std::int32_t capacity;
+    std::deque<std::int32_t> buffer;
+    std::deque<Waiter*> senders;   // non-owning; each Waiter unlinks itself when destroyed
+    std::deque<Waiter*> receivers;
+};
+
+struct Group {
+    std::size_t live = 0;          // spawned, not yet finished children
+    std::deque<Waiter*> joiners;  // non-owning
+};
+
+struct Scheduler {
+    Scheduler(bool child_first, std::ostream* optional_trace);
+    ~Scheduler();
+    Scheduler(const Scheduler&) = delete;
+    Scheduler& operator=(const Scheduler&) = delete;
+
+    void run(Routine<int> main, Position main_pos);
+    Routine<int> spawn(std::shared_ptr<Group> group, Routine<int> child, Position pos);
+    Routine<int> join(std::shared_ptr<Group> group, Position pos);
+    Routine<int> send(std::shared_ptr<Channel> channel, std::int32_t value, Position pos);
+    Routine<int> receive(std::shared_ptr<Channel> channel, Position pos);
+
+private:
+    friend struct Waiter;
+    friend struct YieldAwaiter;
+    struct Task;
+    using TaskId = std::uint64_t;
+
+    Task* enter();
+    [[noreturn]] void throw_abort() const;
+    void emit(TaskId id, const std::string& event);
+    void wake(Waiter* waiter);
+    Task* add_task(Routine<int> root, std::shared_ptr<Group> group);
+    void finish(Task* t);
+    void retire(TaskId id);
+    void begin_abort(std::exception_ptr error);
+    void deadlock();
+    void clear_tasks();
+
+    bool child_first_;
+    std::ostream* trace_;
+    bool running_ = false;
+    bool aborting_ = false;
+    TaskId next_id_ = 0;
+    std::uint64_t seq_ = 0;
+    Task* current_ = nullptr;
+    Position main_pos_{};
+    std::deque<TaskId> ready_;
+    std::map<TaskId, std::unique_ptr<Task>> tasks_;
+    std::exception_ptr first_error_;
+};
+
+} // namespace salus::coop
