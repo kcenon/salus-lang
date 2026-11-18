@@ -1,15 +1,44 @@
 {
   "name": "salus",
   "displayName": "Salus",
-  "description": "Salus (.sal) syntax highlighting, editing configuration and snippets.",
-  "version": "0.1.0",
+  "description": "Salus (.sal) syntax highlighting, live compiler diagnostics and snippets.",
+  "version": "0.2.0",
   "publisher": "salus-lang",
   "private": true,
   "engines": {
     "vscode": "^1.74.0"
   },
-  "categories": ["Programming Languages", "Snippets"],
+  "categories": ["Programming Languages", "Linters", "Snippets"],
+  "main": "./src/extension.cjs",
+  "activationEvents": ["onLanguage:salus"],
+  "extensionKind": ["workspace"],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "구문 강조와 스니펫을 제공하며, 로컬 검사기는 신뢰한 작업 공간에서 실행합니다.",
+      "restrictedConfigurations": ["salus.lint.compilerPath"]
+    }
+  },
   "contributes": {
+    "commands": [
+      { "command": "salus.lintDocument", "category": "Salus", "title": "현재 파일 검사" }
+    ],
+    "menus": {
+      "commandPalette": [{ "command": "salus.lintDocument", "when": "editorLangId == salus" }]
+    },
+    "configuration": {
+      "title": "Salus",
+      "properties": {
+        "salus.lint.enabled": {
+          "type": "boolean", "default": true, "scope": "resource",
+          "description": "편집 중인 Salus 문서를 컴파일러로 정적 검사합니다."
+        },
+        "salus.lint.compilerPath": {
+          "type": "string", "default": "", "scope": "machine-overridable",
+          "description": "Salus 검사기의 실행 경로 또는 명령 이름입니다. 상대 경로는 문서의 작업 폴더 기준입니다. 비워 두면 작업 폴더의 시제품 빌드와 PATH 순서로 찾습니다."
+        }
+      }
+    },
     "languages": [
       {
         "id": "salus",
@@ -30,9 +59,10 @@
       { "language": "salus", "path": "./snippets/salus.json" }
     ]
   },
-  "files": ["README.md", "language-configuration.json", "syntaxes/", "snippets/"],
+  "files": ["README.md", "language-configuration.json", "syntaxes/", "snippets/", "src/"],
   "scripts": {
-    "test": "node --test test/grammar.test.cjs",
+    "test": "node --test test/grammar.test.cjs test/lint.test.cjs",
+    "test:editor": "node test/editor.cjs",
     "package": "npm exec --yes --package=@vscode/vsce@4.1.1 -- vsce package --no-dependencies --allow-missing-repository --skip-license"
   },
   "devDependencies": {

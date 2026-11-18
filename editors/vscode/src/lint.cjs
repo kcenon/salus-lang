@@ -1,0 +1,67 @@
+const { execFile } = require("node:child_process");
+
+const diagnosticLine = /^editor\.sal:(\d+):(\d+): \[(E_[A-Z0-9_]+)\] (\S.*)$/;
+
+function parseDiagnostics(stderr) {
+  const findings = [];
+  for (const line of stderr.replace(/\r?\n$/, "").split(/\r?\n/)) {
+    const match = diagnosticLine.exec(line);
+    if (!match) return undefined;
+    const row = Number(match[1]);
+    const column = Number(match[2]);
+    if (!Number.isSafeInteger(row) || row < 1 || !Number.isSafeInteger(column) || column < 1) {
+      return undefined;
+    }
+    findings.push({ line: row, column, code: match[3], message: match[4] });
+  }
+  return findings;
+}
+
+function toolError(error, stderr) {
+  if (error?.name === "AbortError") return new Error("검사가 취소되었습니다.");
+  if (error?.code === "ENOENT" || error?.code === "EACCES") {
+    return new Error("Salus 검사기를 실행할 수 없습니다. salus.lint.compilerPath와 실행 권한을 확인하세요.");
+  }
+  if (error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return new Error("Salus 검사기의 출력 한도를 초과했습니다.");
+  if (error?.killed) return new Error("Salus 검사가 제한 시간 10초를 초과했습니다.");
+  if (error?.signal) return new Error("Salus 검사기가 비정상 종료했습니다.");
+  if (error?.code === 2 && stderr.includes("usage: salus check FILE")) {
+    return new Error("표준 입력 검사를 지원하는 Salus 컴파일러가 필요합니다. 저장소에서 make -C compiler/prototype을 실행하세요.");
+  }
+  return new Error("Salus 검사기가 올바른 진단을 반환하지 않았습니다. salus.lint.compilerPath를 확인하세요.");
+}
+
+function checkSource(executable, source, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new Error("검사가 취소되었습니다."));
+    const options = { encoding: "utf8", signal, timeout: 10000, killSignal: "SIGKILL",
+      maxBuffer: 64 * 1024, windowsHide: true };
+    const child = execFile(executable, ["check", "--stdin", "editor.sal"], options, (error, stdout, stderr) => {
+      if (!error && stdout === "" && stderr === "") return resolve([]);
+      if (error?.code === 1 && stdout === "") {
+        const findings = parseDiagnostics(stderr);
+        if (findings) return resolve(findings);
+      }
+      reject(toolError(error, stderr));
+    });
+    // Older or interrupted checkers can exit before they finish reading stdin.
+    child.stdin.on("error", error => {
+      if (error.code === "EPIPE" || error.code === "ERR_STREAM_DESTROYED") return;
+      child.kill("SIGKILL");
+      reject(new Error("편집 내용을 Salus 검사기에 전달할 수 없습니다."));
+    });
+    child.stdin.end(source, "utf8");
+  });
+}
+
+// The compiler counts Unicode code points. VS Code ranges use UTF-16 offsets.
+function diagnosticOffsets(text, column, firstLine = false) {
+  let start = firstLine && text.startsWith("\uFEFF") ? 1 : 0;
+  for (let current = 1; current < column && start < text.length; current++) {
+    start += text.codePointAt(start) > 0xffff ? 2 : 1;
+  }
+  if (start === text.length) return [start, start];
+  return [start, start + (text.codePointAt(start) > 0xffff ? 2 : 1)];
+}
+
+module.exports = { checkSource, diagnosticOffsets };

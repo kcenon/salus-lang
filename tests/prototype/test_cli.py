@@ -60,6 +60,30 @@ class PrototypeCLI(unittest.TestCase):
     def test_public_example(self):
         self.valid((ROOT / "examples/prototype.sal").read_text(encoding="utf-8"), "1 g\n0 mm\naccepted\n")
 
+    def test_check_stdin_validates_the_buffer_without_running_it_or_reading_the_label(self):
+        label = str(self.source)
+        self.write("not a program")
+
+        def check(text):
+            return subprocess.run([str(BINARY), "check", "--stdin", label], input=text,
+                                  capture_output=True, text=True, timeout=12)
+
+        checked = check(program('io::println("must not run");'))
+        self.assertEqual((checked.returncode, checked.stdout, checked.stderr), (0, "", ""))
+        source = (ROOT / "tests/prototype/cases/unit.sal").read_text(encoding="utf-8")
+        rejected = check(source)
+        self.assertEqual((rejected.returncode, rejected.stdout), (1, ""))
+        self.assertIn(f"{label}:5:22: [E_UNIT]", rejected.stderr)
+        self.assertEqual(self.source.read_text(encoding="utf-8"), "not a program")
+        self.write(source)
+        self.assertEqual(rejected.stderr, invoke("check", self.source).stderr)
+        self.assertEqual(check("").returncode, 1)
+        self.assertEqual(invoke("run", "--stdin", label).returncode, 2)
+        (self.source.parent / "--stdin").write_text(program(""), encoding="utf-8")
+        literal = subprocess.run([str(BINARY), "check", "--stdin"], cwd=self.source.parent,
+                                 input="invalid", capture_output=True, text=True, timeout=12)
+        self.assertEqual((literal.returncode, literal.stdout, literal.stderr), (0, "", ""))
+
     def test_published_invalid_examples(self):
         for case, code, line in [("unit", "E_UNIT", 5), ("frame", "E_SPACE", 5), ("phi", "E_PHI", 4)]:
             with self.subTest(case=case):

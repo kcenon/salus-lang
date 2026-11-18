@@ -29,7 +29,7 @@ python3 tools/verify.py --json > /tmp/salus-verify.json
 
 ## 빌드하고 예제 실행하기
 
-VS Code용 **Salus** 확장을 설치하면 `.sal` 파일이 Salus 언어 모드로 열린다. `sal-main`으로 새 프로그램을 시작하고, `sal-fn`으로 함수를 추가할 수 있다. 이미 만들어진 예제를 보려면 `examples/prototype.sal`을 연다. [확장 설치와 패키징 방법](../editors/vscode/README.md)
+VS Code용 **Salus** 확장을 설치하면 `.sal` 파일이 Salus 언어 모드로 열린다. 아래 명령으로 컴파일러를 빌드한 뒤 신뢰한 저장소 폴더에서 편집하면 저장 전에도 오류 위치가 밑줄과 **문제** 패널에 표시된다. `sal-main`으로 프로그램을 시작하거나 `sal-fn`으로 함수를 추가할 수 있다. 완성된 예제는 `examples/prototype.sal`에 있다. [확장 설치와 린트 사용법](../editors/vscode/README.md)
 
 ```sh
 make -C compiler/prototype
@@ -38,7 +38,7 @@ compiler/prototype/build/salus check examples/prototype.sal
 compiler/prototype/build/salus run examples/prototype.sal
 ```
 
-`check`는 파일 전체를 정적으로 검사한다. 성공하면 출력 없이 종료 코드 0을 돌려준다. `run`은 같은 검사를 거친 뒤 `main`을 실행한다. 위 예제의 출력은 다음과 같다.
+`check`는 파일 전체를 정적으로 검사한다. 성공하면 출력 없이 종료 코드 0을 돌려준다. 편집기처럼 표준 입력으로 소스를 전달할 때는 `salus check --stdin NAME`을 사용한다. `NAME`은 진단에 표시할 이름이다. `run`은 같은 검사를 거친 뒤 `main`을 실행한다. 위 예제의 출력은 다음과 같다.
 
 ```text
 1 g

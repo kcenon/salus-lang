@@ -1,6 +1,7 @@
 // Command-line driver for the Salus compiler.
 //
 //   salus check FILE   parse and verify FILE; silent on success
+//   salus check --stdin NAME   verify standard input, using NAME in diagnostics
 //   salus run FILE     verify the whole program, then execute it
 //
 // Exit status:
@@ -27,10 +28,12 @@ constexpr int exit_usage = 2;
 
 constexpr std::string_view usage_text =
     "usage: salus check FILE\n"
+    "       salus check --stdin NAME\n"
     "       salus run FILE\n"
     "       salus -h | --help\n"
     "\n"
     "  check  parse and verify FILE without running it\n"
+    "         --stdin NAME reads the source from standard input and labels diagnostics with NAME\n"
     "  run    verify FILE, then execute its main function\n";
 
 int usage_error(std::string_view problem) {
@@ -38,16 +41,7 @@ int usage_error(std::string_view problem) {
     return exit_usage;
 }
 
-// Reads the whole file, or returns nothing if it cannot be opened or read.
-std::optional<std::string> read_file(const std::string& path) {
-    std::error_code ec;
-    if (std::filesystem::is_directory(path, ec)) {
-        return std::nullopt;
-    }
-    std::ifstream in(path, std::ios::binary);
-    if (!in) {
-        return std::nullopt;
-    }
+std::optional<std::string> read_source(std::istream& in) {
     std::string contents;
     char buffer[8192];
     while (in.read(buffer, sizeof buffer) || in.gcount() > 0) {
@@ -58,6 +52,15 @@ std::optional<std::string> read_file(const std::string& path) {
         return std::nullopt;
     }
     return contents;
+}
+
+std::optional<std::string> read_file(const std::string& path) {
+    std::error_code ec;
+    if (std::filesystem::is_directory(path, ec)) {
+        return std::nullopt;
+    }
+    std::ifstream in(path, std::ios::binary);
+    return in ? read_source(in) : std::nullopt;
 }
 
 // Prints FILE:LINE:COLUMN: [CODE] message on one line.
@@ -107,8 +110,16 @@ int main(int argc, char** argv) {
             return exit_ok;
         }
     }
+    if (argc == 4 && std::string_view(argv[1]) == "check" && std::string_view(argv[2]) == "--stdin") {
+        const auto source = read_source(std::cin);
+        if (!source) {
+            std::cerr << "salus: cannot read standard input\n";
+            return exit_usage;
+        }
+        return compile_and_maybe_run(argv[3], *source, false);
+    }
     if (argc != 3) {
-        return usage_error("expected a command and exactly one FILE");
+        return usage_error("expected check FILE, check --stdin NAME, or run FILE");
     }
 
     const std::string_view command = argv[1];

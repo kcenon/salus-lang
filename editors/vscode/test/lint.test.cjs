@@ -1,0 +1,96 @@
+const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { before, test } = require("node:test");
+const { checkSource, diagnosticOffsets } = require("../src/lint.cjs");
+
+const root = path.resolve(__dirname, "../../..");
+const prototype = path.join(root, "compiler/prototype");
+const compiler = path.join(prototype, "build", process.platform === "win32" ? "salus.exe" : "salus");
+
+before(() => execFileSync("make", ["-C", prototype]));
+
+test("reads the unsaved source, checks without running main and accepts a correction", async () => {
+  const source = fs.readFileSync(path.join(root, "tests/prototype/cases/unit.sal"), "utf8");
+  assert.equal((await checkSource(compiler, source))[0].code, "E_UNIT");
+  assert.deepEqual(await checkSource(compiler, source.replace("mass + elapsed", "mass / elapsed")), []);
+  assert.deepEqual(await checkSource(compiler, 'module demo; fn main() { io::println("side effect"); let n: i32 = 1 / 0; }'), []);
+});
+
+test("keeps each compiler code, position and message on real Salus fixtures", async () => {
+  for (const [name, code, line, column] of [
+    ["unit", "E_UNIT", 5, 22], ["frame", "E_SPACE", 5, 33],
+    ["phi", "E_PHI", 4, 26], ["i32-range", "E_TYPE", 3, 22]
+  ]) {
+    const source = fs.readFileSync(path.join(root, "tests/prototype/cases", name + ".sal"), "utf8");
+    const [finding] = await checkSource(compiler, source);
+    assert.deepEqual([finding.code, finding.line, finding.column], [code, line, column]);
+    assert.ok(finding.message.length > 0);
+  }
+  assert.equal((await checkSource(compiler, ""))[0].code, "E_SYNTAX");
+});
+
+test("maps Unicode, BOM, tab and end-of-line positions to VS Code UTF-16 ranges", () => {
+  const line = "\uFEFF한😀\tx";
+  assert.deepEqual(diagnosticOffsets(line, 1, true), [1, 2]);
+  assert.deepEqual(diagnosticOffsets(line, 2, true), [2, 4]);
+  assert.deepEqual(diagnosticOffsets(line, 3, true), [4, 5]);
+  assert.deepEqual(diagnosticOffsets(line, 4, true), [5, 6]);
+  assert.deepEqual(diagnosticOffsets(line, 1, false), [0, 1]);
+  assert.deepEqual(diagnosticOffsets(line, 5, true), [6, 6]);
+  assert.deepEqual(diagnosticOffsets(line, Number.MAX_SAFE_INTEGER), [6, 6]);
+  assert.deepEqual(diagnosticOffsets("", 1), [0, 0]);
+});
+
+test("reports missing and incompatible tools, rejects mixed output and cancels in-flight checks", async t => {
+  const previous = process.cwd();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "salus tool "));
+  t.after(() => {
+    process.chdir(previous);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  // Node treats the fixed first argument 'check' as a script in its working directory.
+  // This exercises actual process streams and exit codes on every platform.
+  process.chdir(dir);
+  fs.writeFileSync("check", `
+    if (process.argv.slice(2).join(" ") !== "--stdin editor.sal") process.exit(3);
+    const input = require("node:fs").readFileSync(0, "utf8");
+    if (input === "old") {
+      console.error("usage: salus check FILE"); process.exitCode = 2;
+    } else if (input === "bad") {
+      console.error("editor.sal:1:2: [E_TEST] ok\\nprivate-source-text"); process.exitCode = 1;
+    } else if (input === "zero") {
+      console.error("editor.sal:0:2: [E_TEST] invalid position"); process.exitCode = 1;
+    } else if (input === "chatty") {
+      process.stdout.write("unexpected stdout");
+    } else if (input === "large") {
+      process.stderr.write("x".repeat(70000)); process.exitCode = 1;
+    } else if (input === "wait") {
+      setTimeout(() => {}, 30000);
+    } else {
+      console.error("editor.sal:1:2: [E_TEST] first\\r\\neditor.sal:3:1: [E_OTHER] second");
+      process.exitCode = 1;
+    }
+  `);
+  assert.deepEqual(await checkSource(process.execPath, "진단"), [
+    { line: 1, column: 2, code: "E_TEST", message: "first" },
+    { line: 3, column: 1, code: "E_OTHER", message: "second" }
+  ]);
+  await assert.rejects(checkSource(path.join(dir, "missing checker"), ""), /compilerPath/);
+  await assert.rejects(checkSource(process.execPath, "old"), /make -C compiler\/prototype/);
+  for (const input of ["bad", "zero", "chatty"]) {
+    await assert.rejects(checkSource(process.execPath, input), error => {
+      assert.match(error.message, /올바른 진단/);
+      assert.doesNotMatch(error.message, /private-source-text/);
+      return true;
+    });
+  }
+  await assert.rejects(checkSource(process.execPath, "large"), /출력 한도/);
+  const controller = new AbortController();
+  const pending = checkSource(process.execPath, "wait", controller.signal);
+  controller.abort();
+  await assert.rejects(pending, /취소/);
+  await assert.rejects(checkSource(process.execPath, "wait", controller.signal), /취소/);
+});
