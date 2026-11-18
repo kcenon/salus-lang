@@ -20,7 +20,7 @@ function parseDiagnostics(stderr) {
 function toolError(error, stderr) {
   if (error?.name === "AbortError") return new Error("검사가 취소되었습니다.");
   if (error?.code === "ENOENT" || error?.code === "EACCES") {
-    return new Error("Salus 검사기를 실행할 수 없습니다. salus.lint.compilerPath와 실행 권한을 확인하세요.");
+    return new Error("Salus 검사기를 실행할 수 없습니다. salus.compilerPath와 실행 권한을 확인하세요.");
   }
   if (error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return new Error("Salus 검사기의 출력 한도를 초과했습니다.");
   if (error?.killed) return new Error("Salus 검사가 제한 시간 10초를 초과했습니다.");
@@ -28,7 +28,7 @@ function toolError(error, stderr) {
   if (error?.code === 2 && stderr.includes("usage: salus check FILE")) {
     return new Error("표준 입력 검사를 지원하는 Salus 컴파일러가 필요합니다. 저장소에서 make -C compiler/prototype을 실행하세요.");
   }
-  return new Error("Salus 검사기가 올바른 진단을 반환하지 않았습니다. salus.lint.compilerPath를 확인하세요.");
+  return new Error("Salus 검사기가 올바른 진단을 반환하지 않았습니다. salus.compilerPath를 확인하세요.");
 }
 
 function checkSource(executable, source, signal) {

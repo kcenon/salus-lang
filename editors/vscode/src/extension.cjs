@@ -1,37 +1,7 @@
-const { constants, promises: fs } = require("node:fs");
-const path = require("node:path");
 const vscode = require("vscode");
+const { resolveCompiler } = require("./compiler.cjs");
 const { checkSource, diagnosticOffsets } = require("./lint.cjs");
-
-function workspaceFolder(document) {
-  const containing = vscode.workspace.getWorkspaceFolder(document.uri);
-  if (containing) return containing;
-  const folders = vscode.workspace.workspaceFolders || [];
-  return document.isUntitled && folders.length === 1 ? folders[0] : undefined;
-}
-
-async function compilerFor(document, config) {
-  const configured = config.get("compilerPath", "").trim();
-  const folder = workspaceFolder(document);
-  if (configured) {
-    if (path.isAbsolute(configured) || !/[\\/]/.test(configured)) return configured;
-    if (!folder) throw new Error("작업 폴더가 없는 문서에는 salus.lint.compilerPath에 절대 경로를 지정하세요.");
-    return path.resolve(folder.uri.fsPath, configured);
-  }
-  const binary = process.platform === "win32" ? "salus.exe" : "salus";
-  if (folder) {
-    const local = path.join(folder.uri.fsPath, "compiler", "prototype", "build", binary);
-    try {
-      await fs.access(local, constants.X_OK);
-      return local;
-    } catch (error) {
-      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") {
-        throw new Error("작업 폴더에 있는 Salus 검사기의 실행 권한을 확인하세요.");
-      }
-    }
-  }
-  return binary;
-}
+const { activateTasks } = require("./tasks.cjs");
 
 function toDiagnostic(document, finding) {
   const row = Math.min(finding.line - 1, document.lineCount - 1);
@@ -82,7 +52,7 @@ function activate(context) {
 
     async function check() {
       try {
-        const executable = await compilerFor(document, config);
+        const executable = await resolveCompiler(document, context);
         if (!current()) return;
         const findings = await checkSource(executable, document.getText(), job.controller.signal);
         if (current()) diagnostics.set(document.uri, findings.map(f => toDiagnostic(document, f)));
@@ -115,7 +85,7 @@ function activate(context) {
     vscode.workspace.onDidChangeWorkspaceFolders(refresh),
     vscode.workspace.onDidGrantWorkspaceTrust(refresh),
     vscode.workspace.onDidChangeConfiguration(event => {
-      if (event.affectsConfiguration("salus.lint")) refresh();
+      if (event.affectsConfiguration("salus.lint") || event.affectsConfiguration("salus.compilerPath")) refresh();
     }),
     vscode.commands.registerCommand("salus.lintDocument", () => {
       const editor = vscode.window.activeTextEditor;
@@ -129,6 +99,7 @@ function activate(context) {
       jobs.clear();
     })
   );
+  activateTasks(context);
   refresh();
 }
 

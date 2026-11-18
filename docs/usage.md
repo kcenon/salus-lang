@@ -36,7 +36,7 @@ python3 tools/verify.py --json > /tmp/salus-verify.json
 
 ## 빌드하고 예제 실행하기
 
-VS Code용 **Salus** 확장을 설치하면 `.sal` 파일이 Salus 언어 모드로 열린다. 아래 명령으로 컴파일러를 빌드한 뒤 신뢰한 저장소 폴더에서 편집하면 저장 전에도 오류 위치가 밑줄과 **문제** 패널에 표시된다. `sal-main`으로 프로그램을 시작하거나 `sal-fn`으로 함수를 추가할 수 있다. 완성된 예제는 `examples/prototype.sal`에 있다. [확장 설치와 린트 사용법](../editors/vscode/README.md)
+VS Code용 **Salus** 확장은 플랫폼별 VSIX에 인터프리터와 컴파일러를 포함한다. 신뢰한 창에서 `examples/prototype.sal`을 열고 오른쪽 위 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 표시된다. **네이티브 빌드**로 실행 파일을 만들거나 **… → 네이티브 빌드 후 실행**을 선택할 수 있다. 저장 전의 오류는 **문제** 패널에서 확인한다. 아래 명령은 소스에서 직접 빌드해 같은 예제를 실행한다. [확장 설치와 실행기 설정](../editors/vscode/README.md)
 
 ```sh
 make -C compiler/prototype

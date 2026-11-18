@@ -1,8 +1,8 @@
 {
   "name": "salus",
   "displayName": "Salus",
-  "description": "Salus (.sal) syntax highlighting, live compiler diagnostics and snippets.",
-  "version": "0.2.0",
+  "description": "Run, build and check Salus programs with the bundled interpreter and native compiler.",
+  "version": "0.3.0",
   "publisher": "salus-lang",
   "private": true,
   "engines": {
@@ -15,27 +15,59 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "구문 강조와 스니펫을 제공하며, 로컬 검사기는 신뢰한 작업 공간에서 실행합니다.",
-      "restrictedConfigurations": ["salus.lint.compilerPath"]
+      "description": "구문 강조와 스니펫을 제공하며, 검사·실행·빌드는 신뢰한 작업 공간에서 사용할 수 있습니다.",
+      "restrictedConfigurations": ["salus.compilerPath", "salus.lint.compilerPath", "salus.native.clangPath"]
     }
   },
   "contributes": {
     "commands": [
-      { "command": "salus.lintDocument", "category": "Salus", "title": "현재 파일 검사" }
+      { "command": "salus.lintDocument", "category": "Salus", "title": "현재 파일 검사" },
+      { "command": "salus.runFile", "category": "Salus", "title": "현재 파일 실행", "icon": "$(play)", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.buildFile", "category": "Salus", "title": "네이티브 빌드", "icon": "$(tools)", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.buildAndRunFile", "category": "Salus", "title": "네이티브 빌드 후 실행", "icon": "$(run-all)", "enablement": "isWorkspaceTrusted" }
     ],
     "menus": {
-      "commandPalette": [{ "command": "salus.lintDocument", "when": "editorLangId == salus" }]
+      "commandPalette": [
+        { "command": "salus.lintDocument", "when": "editorLangId == salus" },
+        { "command": "salus.runFile", "when": "editorLangId == salus" },
+        { "command": "salus.buildFile", "when": "editorLangId == salus" },
+        { "command": "salus.buildAndRunFile", "when": "editorLangId == salus" }
+      ],
+      "editor/title": [
+        { "command": "salus.runFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "navigation@1" },
+        { "command": "salus.buildFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "navigation@2" },
+        { "command": "salus.buildAndRunFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@3" }
+      ]
     },
+    "problemMatchers": [
+      {
+        "name": "salus-compiler", "label": "Salus", "owner": "salus-task", "source": "Salus",
+        "fileLocation": "absolute", "severity": "error",
+        "pattern": { "regexp": "^(.+):(\\d+):(\\d+): \\[(E_[A-Z0-9_]+)\\] (.+)$", "file": 1, "line": 2, "column": 3, "code": 4, "message": 5 }
+      }
+    ],
     "configuration": {
       "title": "Salus",
       "properties": {
+        "salus.compilerPath": {
+          "type": "string", "default": "", "scope": "machine-overridable",
+          "description": "검사·실행·빌드에 사용할 Salus 실행 파일입니다. 절대 경로, 작업 폴더 기준 상대 경로 또는 PATH의 명령 이름을 지정할 수 있습니다."
+        },
+        "salus.run.engine": {
+          "type": "string", "enum": ["ast", "mir"], "default": "ast", "scope": "resource",
+          "description": "현재 파일 실행에 사용할 인터프리터입니다."
+        },
+        "salus.native.clangPath": {
+          "type": "string", "default": "", "scope": "machine-overridable",
+          "description": "네이티브 빌드에 사용할 clang++의 경로 또는 명령 이름입니다. 비우면 Salus의 SALUS_CLANGXX 환경 변수 또는 PATH의 clang++를 사용합니다."
+        },
         "salus.lint.enabled": {
           "type": "boolean", "default": true, "scope": "resource",
           "description": "편집 중인 Salus 문서를 컴파일러로 정적 검사합니다."
         },
         "salus.lint.compilerPath": {
           "type": "string", "default": "", "scope": "machine-overridable",
-          "description": "Salus 검사기의 실행 경로 또는 명령 이름입니다. 상대 경로는 문서의 작업 폴더 기준입니다. 비워 두면 작업 폴더의 시제품 빌드와 PATH 순서로 찾습니다."
+          "deprecationMessage": "검사·실행·빌드에 공통으로 적용되는 salus.compilerPath를 사용하세요. 기존 값도 계속 사용할 수 있습니다."
         }
       }
     },
@@ -59,11 +91,11 @@
       { "language": "salus", "path": "./snippets/salus.json" }
     ]
   },
-  "files": ["README.md", "language-configuration.json", "syntaxes/", "snippets/", "src/"],
+  "files": ["README.md", "language-configuration.json", "syntaxes/", "snippets/", "src/", "bin/"],
   "scripts": {
     "test": "node --test test/grammar.test.cjs test/lint.test.cjs",
     "test:editor": "node test/editor.cjs",
-    "package": "npm exec --yes --package=@vscode/vsce@4.1.1 -- vsce package --no-dependencies --allow-missing-repository --skip-license"
+    "package": "node scripts/package.cjs"
   },
   "devDependencies": {
     "vscode-oniguruma": "2.0.1",

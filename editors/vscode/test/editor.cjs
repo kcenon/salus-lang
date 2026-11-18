@@ -16,9 +16,117 @@ async function until(label, condition) {
   }
 }
 
+async function checkRunAndBuild(vscode, work, extension) {
+  const source = path.join(work, "온도 'sample $x'.sal");
+  const uri = vscode.Uri.file(source);
+  const output = path.join(work, ".salus-build", path.parse(source).name);
+  const original = 'module probe; fn main() { io::println("disk"); }\n';
+  const changed = original.replace("disk", "saved editor");
+  fs.writeFileSync(source, original);
+  const doc = await vscode.workspace.openTextDocument(uri);
+  const editor = await vscode.window.showTextDocument(doc);
+  const replace = text => editor.edit(edit => edit.replace(
+    new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), text));
+  const config = vscode.workspace.getConfiguration("salus", uri);
+  const target = vscode.workspace.workspaceFolders?.length ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+  const bundled = path.join(extension.extensionPath, "bin", "salus");
+  const packaged = fs.existsSync(bundled);
+  const compiler = packaged ? bundled : config.get("lint.compilerPath");
+  // A packaged install needs no repository compiler, PATH override or source checkout.
+  if (packaged) await config.update("lint.compilerPath", undefined, target);
+  const ended = [];
+  const events = vscode.tasks.onDidEndTaskProcess(event => {
+    const execution = event.execution.task.execution;
+    ended.push({ process: execution.process, args: execution.args, code: event.exitCode });
+  });
+  async function command(id, count) {
+    const start = ended.length;
+    await vscode.commands.executeCommand(id, uri);
+    await until(id, () => ended.length >= start + count);
+    return ended.slice(start);
+  }
+  try {
+    const run = "salus.runFile";
+    assert.ok(await replace(changed));
+    assert.equal(fs.readFileSync(source, "utf8"), original);
+    const [ast] = await command(run, 1);
+    assert.equal(fs.readFileSync(source, "utf8"), changed);
+    assert.equal(ast.process, compiler);
+    assert.equal(ast.args[0], "run");
+    assert.equal(ast.args.at(-1), source);
+    assert.equal(ast.code, 0);
+    await config.update("run.engine", "mir", target);
+    assert.deepEqual(await command(run, 1), [{ process: compiler, args: ["run", "--engine", "mir", source], code: 0 }]);
+
+    const build = { process: compiler, args: ["build", "-o", output, source], code: 0 };
+    assert.deepEqual(await command("salus.buildFile", 1), [build]);
+    assert.equal(execFileSync(output, { encoding: "utf8" }), "saved editor\n");
+    await replace(changed.replace("saved editor", "new binary"));
+    assert.deepEqual(await command("salus.buildAndRunFile", 2), [build, { process: output, args: [], code: 0 }]);
+    assert.equal(execFileSync(output, { encoding: "utf8" }), "new binary\n");
+
+    const linker = path.join(work, "test clang++");
+    fs.writeFileSync(linker, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    await config.update("native.clangPath", linker, target);
+    assert.deepEqual(await command("salus.buildAndRunFile", 1), [{ ...build, code: 2 }]);
+    assert.equal(execFileSync(output, { encoding: "utf8" }), "new binary\n");
+
+    // Cancel while a real Salus build is waiting for its linker.
+    fs.writeFileSync(linker, '#!/bin/sh\n: > "$0.ready"\nexec sleep 20\n');
+    const beforeCancel = ended.length;
+    const pending = vscode.commands.executeCommand("salus.buildAndRunFile", uri);
+    await until("linker started", () => fs.existsSync(linker + ".ready"));
+    const active = vscode.tasks.taskExecutions.find(task => task.task.execution.process === compiler &&
+      task.task.execution.args.includes(output));
+    assert.ok(active);
+    active.terminate();
+    await pending;
+    await until("cancelled build ended", () => ended.length > beforeCancel);
+    assert.equal(ended.length, beforeCancel + 1);
+    assert.notEqual(ended[beforeCancel].code, 0);
+    assert.equal(execFileSync(output, { encoding: "utf8" }), "new binary\n");
+    await config.update("native.clangPath", undefined, target);
+
+    await replace('module probe; fn main() { io::println(5[mg] + 1[s]); }');
+    assert.deepEqual(await command("salus.buildAndRunFile", 1), [{ ...build, code: 1 }]);
+    assert.equal(execFileSync(output, { encoding: "utf8" }), "new binary\n");
+
+    await config.update("compilerPath", compiler, target);
+    await config.update("lint.compilerPath", path.join(work, "unavailable old checker"), target);
+    await replace('module probe; fn main() { let line = io::read_line(); assert(text::field(line, "\\n", 0) == "keyboard"); }');
+    const start = ended.length;
+    let running;
+    const started = vscode.tasks.onDidStartTaskProcess(event => { running = event; });
+    try {
+      await vscode.commands.executeCommand(run, uri);
+      await until("interpreter process", () => !!running);
+      const terminals = await Promise.all(vscode.window.terminals.map(async terminal => [terminal, await terminal.processId]));
+      const matching = terminals.find(([, pid]) => pid === running.processId);
+      assert.ok(matching, "No terminal for the interpreter process " + running.processId +
+        " among " + JSON.stringify(terminals.map(([term, pid]) => [term.name, pid])));
+      matching[0].sendText("keyboard");
+    } finally {
+      started.dispose();
+    }
+    await until("program accepting keyboard input", () => ended.length > start);
+    assert.deepEqual(ended.slice(start), [{ process: compiler, args: ["run", "--engine", "mir", source], code: 0 }]);
+  } finally {
+    events.dispose();
+  }
+}
+
 async function run() {
   const vscode = require("vscode");
   const work = process.env.SALUS_TEST_WORKSPACE;
+  if (process.env.SALUS_TEST_SINGLE === "1") {
+    assert.equal(vscode.workspace.workspaceFolders?.length || 0, 0);
+    const extension = vscode.extensions.getExtension("salus-lang.salus");
+    await extension.activate();
+    assert.equal(fs.realpathSync(extension.extensionPath), fs.realpathSync(process.env.SALUS_TEST_EXTENSION));
+    await checkRunAndBuild(vscode, work, extension);
+    fs.writeFileSync(path.join(work, "passed"), extension.packageJSON.version);
+    return;
+  }
   assert.equal(fs.realpathSync(vscode.workspace.workspaceFolders[0].uri.fsPath), fs.realpathSync(work));
   assert.ok(vscode.workspace.isTrusted);
   const file = path.join(work, "case.sal");
@@ -125,6 +233,7 @@ async function run() {
   await until("E_UNIT on save", () => has("E_UNIT"));
   await vscode.languages.setTextDocumentLanguage(doc, "plaintext");
   await until("previous language's diagnostics removed", () => diagnostics().length === 0);
+  await checkRunAndBuild(vscode, work, extension);
   fs.writeFileSync(path.join(work, "passed"), extension.packageJSON.version);
 }
 
@@ -132,6 +241,7 @@ if (require.main === module) {
   const app = process.argv[2];
   assert.ok(app, "Pass the path to the VS Code desktop executable.");
   const extension = path.resolve(process.argv[3] || extensionRoot);
+  const single = process.argv[4] === "--single";
   const prototype = path.join(repo, "compiler/prototype");
   execFileSync("make", ["-C", prototype], { stdio: "inherit" });
   // Short profile paths also fit the macOS extension host's Unix sockets.
@@ -141,20 +251,24 @@ if (require.main === module) {
     fs.mkdirSync(path.join(work, ".vscode"), { recursive: true });
     fs.copyFileSync(path.join(repo, "tests/prototype/cases/unit.sal"), path.join(work, "case.sal"));
     const binary = process.platform === "win32" ? "salus.exe" : "salus";
-    fs.writeFileSync(path.join(work, ".vscode/settings.json"), JSON.stringify({
+    const settings = single ? path.join(temp, "profile/User/settings.json") : path.join(work, ".vscode/settings.json");
+    fs.mkdirSync(path.dirname(settings), { recursive: true });
+    fs.writeFileSync(settings, JSON.stringify({
       "salus.lint.compilerPath": path.join(prototype, "build", binary), "files.autoSave": "off"
     }));
-    const env = { ...process.env, SALUS_TEST_WORKSPACE: work, SALUS_TEST_EXTENSION: extension };
+    const env = { ...process.env, SALUS_TEST_WORKSPACE: work, SALUS_TEST_EXTENSION: extension,
+      SALUS_TEST_SINGLE: single ? "1" : "0" };
     delete env.ELECTRON_RUN_AS_NODE;
     delete env.VSCODE_IPC_HOOK_CLI;
     const result = spawnSync(app, ["--disable-updates", "--disable-workspace-trust", "--skip-welcome",
       "--skip-release-notes", "--user-data-dir=" + path.join(temp, "profile"),
       "--extensions-dir=" + path.join(temp, "extensions"), "--extensionDevelopmentPath=" + extension,
-      "--extensionTestsPath=" + __filename, work], { stdio: "inherit", timeout: 90000, env });
+      "--extensionTestsPath=" + __filename, single ? path.join(work, "case.sal") : work],
+    { stdio: "inherit", timeout: 90000, env });
     if (result.error) throw result.error;
     assert.equal(result.status, 0, "VS Code extension host failed");
     assert.equal(fs.readFileSync(path.join(work, "passed"), "utf8"), require("../package.json").version);
-    console.log("Salus lint passed in the VS Code extension host.");
+    console.log("Salus lint, AST/MIR execution and native builds passed in the VS Code extension host.");
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

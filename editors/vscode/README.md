@@ -6,14 +6,19 @@
 
 ## 설치
 
-VS Code의 명령 팔레트에서 **Extensions: Install from VSIX...**를 실행한 뒤 `salus-0.2.0.vsix`를 선택한다. 저장소 루트의 터미널에서도 설치할 수 있다. [VS Code의 VSIX 설치 안내](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
+VS Code의 **Extensions: Install from VSIX...** 명령에서 사용하는 운영체제와 CPU에 맞는 VSIX를 선택한다. Apple Silicon Mac에서는 터미널에서도 아래처럼 설치할 수 있다. 패키지에는 Salus 인터프리터, 컴파일러와 네이티브 런타임이 들어 있다. [VS Code의 VSIX 설치 안내](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
 
 ```sh
-code --install-extension editors/vscode/salus-0.2.0.vsix
-make -C compiler/prototype
+code --install-extension editors/vscode/salus-darwin-arm64-0.3.0.vsix
 ```
 
-두 번째 명령은 린트에 쓰는 Salus 시제품 컴파일러를 빌드한다. C++20 컴파일러와 GNU Make가 필요하다. VS Code에서 이 저장소 폴더를 열면 확장이 빌드된 검사기를 찾는다.
+## 편집기에서 실행하고 빌드하기
+
+1. 신뢰한 폴더에 `hello.sal`을 만들고 `sal-main` 스니펫을 삽입한다. 저장소에서는 `examples/prototype.sal`을 바로 열어도 된다.
+2. 편집기 오른쪽 위 **▶ 현재 파일 실행**을 누른다. 편집 내용이 저장되고 통합 터미널에 결과가 나온다. 표준 입력을 읽는 프로그램에는 같은 터미널에서 값을 입력하고 Enter를 누른다. 기본 인터프리터는 AST다. 설정의 `salus.run.engine`을 `mir`로 바꾸면 같은 버튼이 MIR 인터프리터를 사용한다.
+3. **네이티브 빌드**를 누르면 소스 폴더 아래 `.salus-build/`에 실행 파일이 생긴다. 파일만 연 창에서도 이 위치는 같다. `hello.sal`의 결과는 `.salus-build/hello`다. 빌드와 실행을 한 번에 하려면 편집기 **…** 메뉴나 명령 팔레트의 **Salus: 네이티브 빌드 후 실행**을 선택한다. 빌드가 성공한 뒤 새 프로그램을 시작한다.
+
+린트와 인터프리터는 VSIX에 포함된 실행 파일로 동작한다. 네이티브 빌드에는 확장 호스트의 `PATH`에 LLVM 16 이상을 지원하는 `clang++`가 필요하다. macOS에서는 Xcode Command Line Tools에서 제공한다. 다른 Clang을 쓰려면 설정의 `salus.native.clangPath`에 실행 파일 경로를 입력한다. 원격 작업 공간에서는 해당 호스트의 운영체제와 CPU에 맞는 확장을 설치한다. 컴파일 오류의 위치는 **문제** 패널에서, 링커 출력과 종료 코드는 **터미널**에서 확인한다.
 
 ## 편집 중 오류 확인하기
 
@@ -23,14 +28,17 @@ make -C compiler/prototype
 
 린트는 현재 문서의 텍스트를 로컬 컴파일러의 `check`에 전달한다. 시제품이 지원하는 문법, 이름, 타입, 단위, 좌표계와 환자 식별자 보호 규칙을 검사하고 첫 오류의 위치와 설명을 표시한다. 설계 예제에는 시제품이 아직 지원하지 않는 문법이 있어 `E_SYNTAX`가 표시될 수 있다. 정수 오버플로 같은 실행 시점의 결과는 `salus run`으로 확인한다.
 
-### 검사기 설정
+### 도구 설정
 
 | VS Code 설정 | 동작 |
 |---|---|
-| `salus.lint.enabled` | 기본값은 `true`다. `false`로 바꾸면 열린 문서의 Salus 진단도 지운다. |
-| `salus.lint.compilerPath` | 기본값은 빈 문자열이다. 문서가 속한 작업 폴더의 `compiler/prototype/build/salus`를 먼저 찾고 이어서 `PATH`의 `salus`를 찾는다. 직접 지정할 때는 실행 파일의 절대 경로, 작업 폴더 기준 상대 경로(예: `tools/salus`), 또는 `PATH`에 있는 명령 이름을 쓴다. |
+| `salus.run.engine` | **현재 파일 실행**에 사용할 `ast` 또는 `mir`를 선택한다. |
+| `salus.native.clangPath` | 네이티브 링크에 쓸 `clang++`를 지정한다. 비우면 `SALUS_CLANGXX` 환경 변수와 `PATH` 순으로 찾는다. |
+| `salus.compilerPath` | 검사·실행·빌드에 쓸 실행 파일을 지정한다. 절대 경로, 작업 폴더 기준 상대 경로 또는 `PATH`에 있는 명령 이름을 쓸 수 있다. |
+| `salus.lint.compilerPath` | 이전 버전의 설정이다. `salus.compilerPath`가 비어 있으면 기존 값을 세 작업에 사용한다. |
+| `salus.lint.enabled` | 기본값은 `true`다. 끄면 편집 중 자동 검사와 진단 표시가 멈춘다. 실행·빌드 명령은 계속 쓸 수 있다. |
 
-다른 프로젝트나 단독 파일에도 같은 검사기를 쓰려면 사용자 설정의 `salus.lint.compilerPath`에 빌드한 실행 파일의 절대 경로를 넣는다. **문제**에 `lint.compiler` 경고가 뜨면 경로와 실행 권한을 확인한다. 이전 버전의 검사기를 쓰고 있다면 위의 `make` 명령으로 다시 빌드한다. 제한 모드에서는 구문 강조와 스니펫을 사용할 수 있으며, 작업 공간을 신뢰하면 린트가 시작된다. [VS Code의 작업 공간 신뢰 안내](https://code.visualstudio.com/docs/editing/workspaces/workspace-trust)
+경로를 따로 지정하지 않으면 문서가 속한 작업 폴더의 `compiler/prototype/build/salus`, 확장에 포함된 도구, `PATH`의 `salus` 순서로 찾는다. 시제품을 직접 개발하는 경우에는 저장소 루트에서 `make -C compiler/prototype`으로 작업 폴더의 실행 파일을 갱신한다. 제한 모드에서는 구문 강조와 스니펫을 쓸 수 있고 작업 공간을 신뢰하면 린트·실행·빌드가 활성화된다. [VS Code 작업 공간 신뢰](https://code.visualstudio.com/docs/editing/workspaces/workspace-trust)
 
 ## 소스에서 패키지 만들기
 
@@ -43,7 +51,7 @@ npm test
 npm run package
 ```
 
-생성되는 파일은 `editors/vscode/salus-0.2.0.vsix`다. 같은 디렉터리에서 데스크톱 실행 파일을 지정하면 임시 VS Code 프로필로 저장 전 수정, 진단 위치, 설정 변경을 검증한다. macOS에서의 예는 다음과 같다.
+패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.3.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 린트, 저장 전 수정, 두 인터프리터, 표준 입력, 네이티브 빌드와 실패 후 동작을 시험한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
 
 ```sh
 npm run test:editor -- "/Applications/Visual Studio Code.app/Contents/MacOS/Code"
