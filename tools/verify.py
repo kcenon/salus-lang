@@ -343,7 +343,7 @@ def full_stages(binary):
         argv, asan = make(Path(tmp).name, SANITIZER_FLAGS)
         yield "sanitizer-build", "build", argv, asan
         yield "sanitizer-cli", "unittest", py + [cli, str(asan)], None
-        yield "sanitizer-engines", "unittest", py + ["tests/g2/test_engines.py", str(asan)], None
+        yield "sanitizer-engines", "unittest", py + ["tests/g2/test_engines.py", str(asan), "--sanitize-native"], None
     yield "rust", "cargo", ["cargo", "test", "--locked", "--manifest-path",
                             "review/prototype-rust/Cargo.toml"], None
     yield "comparison", "unittest", py + ["tests/prototype/test_comparison.py"], None

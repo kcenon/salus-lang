@@ -1,4 +1,4 @@
-"""Execute the serial scalar G2 sources on the MIR VM and host native backend."""
+"""Execute the supported serial G2 sources on the MIR VM and host native backend."""
 import argparse
 import hashlib
 import json
@@ -17,12 +17,14 @@ import audit
 
 # Named scenario sites map to a particular source expression, not just an error code.
 SITES = {
+    "out-of-bounds": (5, 11, "[", "read-index"),
     "div-zero": (4, 18, "/", "divide"),
     "overflow-add": (4, 18, "+", "checked-add"),
     "precondition": (4, 5, "pre(", "positive-input"),
     "postcondition": (4, 5, "post(", "positive-result"),
 }
 PANICS = {
+    "panic.index": ("bounds", "array index out of bounds"),
     "panic.integer-div-zero": ("integer-div-zero", "i32 division by zero"),
     "panic.integer-overflow": ("overflow", "i32 overflow in `+`"),
     "panic.pre": ("pre", "precondition failed in `positive`"),
@@ -104,7 +106,7 @@ def timeline(separate, merged):
     stdout, stderr = separate.stdout.splitlines(), separate.stderr.splitlines()
     output = set(stdout)
     events = merged.stdout.splitlines()
-    # The eight registered scalar cases have distinct program and trace lines.
+    # The registered serial cases have distinct program and trace lines.
     # Compare both streams again in one pipe to check their actual interleaving.
     if (output.intersection(stderr) or merged.returncode != separate.returncode or
             [line for line in events if line in output] != stdout or
@@ -154,7 +156,7 @@ def measure_case(case, source, salus, directory, points):
 def measure(salus):
     plan_sha, points, cases = audit.load_plan(HERE / "plan.json")
     if not CASES <= cases.keys():
-        raise ValueError("a scalar case is missing from the registered plan")
+        raise ValueError("a measured case is missing from the registered plan")
     salus = salus.resolve()
     with tempfile.TemporaryDirectory(prefix="salus-mir-g2-") as tmp:
         rows = [measure_case(c, source_for(c), salus, Path(tmp), points)

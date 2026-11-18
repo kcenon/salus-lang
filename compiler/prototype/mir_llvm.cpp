@@ -5,6 +5,13 @@
 // Runtime checks branch to small failure blocks that report through the C ABI
 // runtime (salus_fail is noreturn). Observation hooks (hits and results) are
 // emitted, and declared, only when requested.
+//
+// Arrays are opaque reference-counted runtime handles (`ptr`). Every
+// array-typed frame slot owns one counted reference (or null). Constructors
+// and array-returning calls hand an owned reference to their destination;
+// values read from slots or cells are borrowed and retained before being
+// stored. Functions with array slots return through a shared `exit` block that
+// releases every frame reference after the (retained) return value is saved.
 
 #include "mir.hpp"
 
@@ -33,14 +40,21 @@ constexpr std::string_view kHexDigits = "0123456789ABCDEF";
 }
 
 std::string llvm_type(Type type) {
-    switch (type) {
+    switch (type.kind) {
     case Type::Unit: return "void";
     case Type::I32: return "i32";
     case Type::F64: return "double";
     case Type::Bool: return "i1";
-    case Type::Text: return std::string(kTextType);
+    case Type::Text:
+    case Type::Phi:
+    case Type::PatientId: return std::string(kTextType);
+    case Type::Array: return "ptr";
     }
     invalid("unknown type");
+}
+
+bool is_array(Type type) {
+    return type.kind == Type::Array;
 }
 
 // Bytes inside an LLVM c"..." literal: printable ASCII except quote and
@@ -129,6 +143,7 @@ private:
 struct RuntimeUse {
     bool write_i32 = false;
     bool write_f64 = false;
+    bool write_quantity = false;
     bool write_bool = false;
     bool write_text = false;
     bool audit = false;
@@ -138,11 +153,16 @@ struct RuntimeUse {
     bool result_unit = false;
     bool result_i32 = false;
     bool fabs = false;
+    bool array_new = false;
+    bool array_at = false;
+    bool array_retain = false;
+    bool array_release = false;
 
     void emit(std::ostream& out) const {
         const std::pair<bool, std::string_view> declarations[] = {
             {write_i32, "declare void @salus_write_i32(i32)"},
             {write_f64, "declare void @salus_write_f64(double)"},
+            {write_quantity, "declare void @salus_write_quantity(double, ptr, i64)"},
             {write_bool, "declare void @salus_write_bool(i32)"},
             {write_text, "declare void @salus_write_text(ptr, i64)"},
             {audit, "declare void @salus_audit(ptr, i64)"},
@@ -152,6 +172,10 @@ struct RuntimeUse {
             {result_unit, "declare void @salus_result_unit()"},
             {result_i32, "declare void @salus_result_i32(i32)"},
             {fabs, "declare double @llvm.fabs.f64(double)"},
+            {array_new, "declare ptr @salus_array_new(i32, i32)"},
+            {array_at, "declare ptr @salus_array_at(ptr, i32)"},
+            {array_retain, "declare void @salus_array_retain(ptr)"},
+            {array_release, "declare void @salus_array_release(ptr)"},
         };
         bool any = false;
         for (const auto& [used, text] : declarations) {
@@ -174,6 +198,23 @@ struct Context {
     RuntimeUse& runtime;
 };
 
+const ArrayShape& shape_of(const Module& module, Type type) {
+    if (!is_array(type)) {
+        invalid("expected an array type");
+    }
+    if (type.shape >= module.arrays.size()) {
+        invalid("array shape index out of range");
+    }
+    const ArrayShape& shape = module.arrays[type.shape];
+    if (shape.length < 0) {
+        invalid("negative array length");
+    }
+    if (shape.element.kind == Type::Unit) {
+        invalid("array of unit elements");
+    }
+    return shape;
+}
+
 class FunctionEmitter {
 public:
     FunctionEmitter(const Context& context, Index index, std::ostream& out)
@@ -182,6 +223,9 @@ public:
     void emit() {
         if (fn_.parameters > fn_.slots.size()) {
             invalid("function has more parameters than slots");
+        }
+        if (is_array(fn_.result)) {
+            shape_of(ctx_.module, fn_.result);
         }
         out_ << "define internal " << llvm_type(fn_.result) << ' ' << function_symbol(index_)
              << "(i32 %depth";
@@ -193,12 +237,28 @@ public:
         }
         out_ << ") {\nentry:\n";
         for (Index s = 0; s < fn_.slots.size(); ++s) {
+            if (is_array(fn_.slots[s])) {
+                shape_of(ctx_.module, fn_.slots[s]);
+                has_array_slots_ = true;
+            }
             if (fn_.slots[s] != Type::Unit) {
                 line(slot_name(s) + " = alloca " + llvm_type(fn_.slots[s]));
             }
         }
+        if (has_array_slots_ && fn_.result != Type::Unit) {
+            line("%retval = alloca " + llvm_type(fn_.result));
+        }
+        for (Index s = fn_.parameters; s < fn_.slots.size(); ++s) {
+            if (is_array(fn_.slots[s])) {
+                line("store ptr null, ptr " + slot_name(s));
+            }
+        }
         for (Index p = 0; p < fn_.parameters; ++p) {
-            line("store " + llvm_type(fn_.slots[p]) + " %p" + std::to_string(p) + ", ptr " + slot_name(p));
+            const std::string param = "%p" + std::to_string(p);
+            if (is_array(fn_.slots[p])) {
+                retain(param);
+            }
+            line("store " + llvm_type(fn_.slots[p]) + ' ' + param + ", ptr " + slot_name(p));
         }
         open_ = true;
 
@@ -216,6 +276,9 @@ public:
         if (open_) {
             line("unreachable");
         }
+        if (exit_used_) {
+            emit_exit();
+        }
         out_ << "}\n\n";
     }
 
@@ -227,6 +290,8 @@ private:
     unsigned next_temp_ = 0;
     unsigned next_label_ = 0;
     bool open_ = false;
+    bool has_array_slots_ = false;
+    bool exit_used_ = false;
     std::vector<bool> leader_;
 
     void line(const std::string& text) { out_ << "  " << text << '\n'; }
@@ -295,6 +360,42 @@ private:
         line("store " + llvm_type(type) + ' ' + value + ", ptr " + slot_name(dst));
     }
 
+    void retain(const std::string& handle) {
+        ctx_.runtime.array_retain = true;
+        line("call void @salus_array_retain(ptr " + handle + ")");
+    }
+
+    void release(const std::string& handle) {
+        ctx_.runtime.array_release = true;
+        line("call void @salus_array_release(ptr " + handle + ")");
+    }
+
+    // Stores a value of any type. Array values replace the slot's counted
+    // reference: borrowed values are retained first, owned ones transferred,
+    // and the previous reference is released afterwards.
+    void assign(Index dst, Type type, const std::string& value, bool owned) {
+        if (!is_array(type)) {
+            store(dst, type, value);
+            return;
+        }
+        if (dst == none) {
+            if (owned) {
+                release(value);
+            }
+            return;
+        }
+        if (slot_type(dst) != type) {
+            invalid("destination slot type mismatch");
+        }
+        if (!owned) {
+            retain(value);
+        }
+        const std::string old = temp();
+        line(old + " = load ptr, ptr " + slot_name(dst));
+        line("store ptr " + value + ", ptr " + slot_name(dst));
+        release(old);
+    }
+
     std::pair<std::string, std::string> text_parts(const std::string& text) {
         const std::string data = temp();
         const std::string size = temp();
@@ -337,6 +438,17 @@ private:
         start_block(pass);
     }
 
+    // Fails unless `value` is a finite f64.
+    void require_finite(const std::string& value, Position pos, std::string_view message) {
+        ctx_.runtime.fabs = true;
+        const std::string magnitude = temp();
+        const std::string finite = temp();
+        line(magnitude + " = call double @llvm.fabs.f64(double " + value + ")");
+        line(finite + " = fcmp olt double " + magnitude + ", " +
+             double_bits(std::numeric_limits<double>::infinity()));
+        check(finite, pos, "", message);
+    }
+
     void instruction(const Instruction& ins) {
         switch (ins.op) {
         case Op::Integer:
@@ -365,7 +477,7 @@ private:
             if (ins.op == Op::Bind) {
                 hit("mir.bind", ins.pos);
             }
-            store(ins.dst, slot_type(src), value);
+            assign(ins.dst, slot_type(src), value, false);
             return;
         }
         case Op::Unary:
@@ -385,6 +497,24 @@ private:
             store(ins.dst, Type::F64, result);
             return;
         }
+        case Op::Scale:
+            scale(ins);
+            return;
+        case Op::Protect: {
+            const Index src = arg(ins, 0);
+            if (slot_type(src) != Type::Text) {
+                invalid("Protect operand must be text");
+            }
+            store(ins.dst, Type::Phi, load(src));
+            return;
+        }
+        case Op::MakeArray:
+        case Op::RepeatArray:
+            make_array(ins);
+            return;
+        case Op::IndexArray:
+            index_array(ins);
+            return;
         case Op::Call:
             call(ins);
             return;
@@ -518,13 +648,20 @@ private:
         }
         const std::string result = temp();
         line(result + " = " + opcode + " double " + a + ", " + b);
-        ctx_.runtime.fabs = true;
-        const std::string magnitude = temp();
-        const std::string finite = temp();
-        line(magnitude + " = call double @llvm.fabs.f64(double " + result + ")");
-        line(finite + " = fcmp olt double " + magnitude + ", " +
-             double_bits(std::numeric_limits<double>::infinity()));
-        check(finite, ins.pos, "", "numeric overflow: the result of `" + ins.text + "` is not a finite f64");
+        require_finite(result, ins.pos, "numeric overflow: the result of `" + ins.text + "` is not a finite f64");
+        store(ins.dst, Type::F64, result);
+    }
+
+    // Unit conversion: multiplies by the constant factor, no arithmetic hit.
+    void scale(const Instruction& ins) {
+        const Index src = arg(ins, 0);
+        if (slot_type(src) != Type::F64) {
+            invalid("Scale operand must be f64");
+        }
+        const std::string value = load(src);
+        const std::string result = temp();
+        line(result + " = fmul double " + value + ", " + double_bits(ins.number));
+        require_finite(result, ins.pos, "numeric overflow: the unit conversion result is not a finite f64");
         store(ins.dst, Type::F64, result);
     }
 
@@ -532,7 +669,7 @@ private:
         const std::string_view op = ins.text;
         const bool equality = op == "==" || op == "!=";
         const std::string result = temp();
-        switch (type) {
+        switch (type.kind) {
         case Type::I32: {
             const std::string pred = op == "==" ? "eq" : op == "!=" ? "ne" : op == "<" ? "slt"
                                    : op == "<=" ? "sle" : op == ">" ? "sgt" : "sge";
@@ -564,10 +701,73 @@ private:
             line(result + " = icmp " + (op == "==" ? "ne" : "eq") + " i32 " + equal + ", 0");
             break;
         }
+        case Type::Phi:
+        case Type::PatientId:
+        case Type::Array:
+            invalid("comparison of protected or aggregate values");
         case Type::Unit:
             invalid("comparison of unit values");
         }
         store(ins.dst, Type::Bool, result);
+    }
+
+    std::string array_at(const std::string& handle, const std::string& index) {
+        ctx_.runtime.array_at = true;
+        const std::string cell = temp();
+        line(cell + " = call ptr @salus_array_at(ptr " + handle + ", i32 " + index + ")");
+        return cell;
+    }
+
+    void make_array(const Instruction& ins) {
+        const Type type = slot_type(ins.dst);
+        const ArrayShape& shape = shape_of(ctx_.module, type);
+        const std::int32_t operands = ins.op == Op::RepeatArray ? 1 : shape.length;
+        if (ins.args.size() != static_cast<std::size_t>(operands)) {
+            invalid("array initializer count does not match its shape");
+        }
+        const std::int32_t count = shape.length == 0 ? 0 : operands;
+        ctx_.runtime.array_new = true;
+        const std::string handle = temp();
+        line(handle + " = call ptr @salus_array_new(i32 " + std::to_string(count) +
+             ", i32 " + (is_array(shape.element) ? "1" : "0") + ")");
+        for (std::int32_t i = 0; i < count; ++i) {
+            const Index src = arg(ins, i);
+            if (slot_type(src) != shape.element) {
+                invalid("array element type mismatch");
+            }
+            const std::string value = load(src);
+            if (is_array(shape.element)) retain(value); // One owned reference per physical cell.
+            const std::string cell = array_at(handle, std::to_string(i));
+            line("store " + llvm_type(shape.element) + ' ' + value + ", ptr " + cell);
+        }
+        assign(ins.dst, type, handle, true);
+    }
+
+    void index_array(const Instruction& ins) {
+        if (ins.args.size() != 2) {
+            invalid("array index takes exactly two operands");
+        }
+        const Index array = arg(ins, 0);
+        const Index index = arg(ins, 1);
+        const ArrayShape& shape = shape_of(ctx_.module, slot_type(array));
+        if (slot_type(index) != Type::I32) {
+            invalid("array index must be i32");
+        }
+        if (ins.dst != none && slot_type(ins.dst) != shape.element) {
+            invalid("array index result type mismatch");
+        }
+        const std::string handle = load(array);
+        const std::string position = load(index);
+        const std::string in_bounds = temp();
+        line(in_bounds + " = icmp ult i32 " + position + ", " + std::to_string(shape.length));
+        check(in_bounds, ins.pos, "panic.index", "array index out of bounds");
+        if (ins.dst == none) {
+            return;
+        }
+        const std::string cell = array_at(handle, position);
+        const std::string value = temp();
+        line(value + " = load " + llvm_type(shape.element) + ", ptr " + cell);
+        assign(ins.dst, shape.element, value, false);
     }
 
     void call(const Instruction& ins) {
@@ -607,24 +807,38 @@ private:
         } else {
             const std::string result = temp();
             line(result + " = " + invocation);
-            store(ins.dst, callee.result, result);
+            assign(ins.dst, callee.result, result, true);
         }
     }
 
     void print(const Instruction& ins) {
         const Index src = arg(ins, 0);
         const Type type = slot_type(src);
-        const std::string value = load(src);
-        switch (type) {
-        case Type::I32:
+        if (!ins.text.empty() && type != Type::F64) {
+            invalid("unit suffix on non-f64 print");
+        }
+        switch (type.kind) {
+        case Type::I32: {
+            const std::string value = load(src);
             ctx_.runtime.write_i32 = true;
             line("call void @salus_write_i32(i32 " + value + ")");
             return;
-        case Type::F64:
-            ctx_.runtime.write_f64 = true;
-            line("call void @salus_write_f64(double " + value + ")");
+        }
+        case Type::F64: {
+            const std::string value = load(src);
+            if (ins.text.empty()) {
+                ctx_.runtime.write_f64 = true;
+                line("call void @salus_write_f64(double " + value + ")");
+            } else {
+                ctx_.runtime.write_quantity = true;
+                const std::string unit = ctx_.pool.bytes(ins.text);
+                line("call void @salus_write_quantity(double " + value + ", ptr " + unit + ", i64 " +
+                     std::to_string(ins.text.size()) + ")");
+            }
             return;
+        }
         case Type::Bool: {
+            const std::string value = load(src);
             ctx_.runtime.write_bool = true;
             const std::string wide = temp();
             line(wide + " = zext i1 " + value + " to i32");
@@ -632,11 +846,17 @@ private:
             return;
         }
         case Type::Text: {
+            const std::string value = load(src);
             ctx_.runtime.write_text = true;
             const auto [data, size] = text_parts(value);
             line("call void @salus_write_text(ptr " + data + ", i64 " + size + ")");
             return;
         }
+        case Type::Phi:
+        case Type::PatientId:
+            invalid("print of protected value");
+        case Type::Array:
+            invalid("print of array value");
         case Type::Unit:
             break;
         }
@@ -689,22 +909,44 @@ private:
     }
 
     void ret(const Instruction& ins) {
-        if (ins.args.size() > 1) {
-            invalid("return with more than one operand");
+        if (ins.args.size() != (fn_.result == Type::Unit ? 0u : 1u)) {
+            invalid("return operand count does not match the function result");
         }
-        if (ins.args.empty()) {
-            if (fn_.result != Type::Unit) {
-                invalid("missing return value");
-            }
-            hit("mir.return", ins.pos);
+        std::string value;
+        if (fn_.result != Type::Unit) {
+            const Index src = arg(ins, 0);
+            if (slot_type(src) != fn_.result) invalid("return type mismatch");
+            value = load(src);
+            if (is_array(fn_.result)) retain(value); // Transferred to the caller after frame cleanup.
+            if (has_array_slots_) line("store " + llvm_type(fn_.result) + ' ' + value + ", ptr %retval");
+        }
+        hit("mir.return", ins.pos);
+        if (has_array_slots_) {
+            exit_used_ = true;
+            line("br label %exit");
+        } else if (fn_.result == Type::Unit) {
             line("ret void");
         } else {
-            const Index src = arg(ins, 0);
-            if (slot_type(src) != fn_.result) {
-                invalid("return type mismatch");
+            line("ret " + llvm_type(fn_.result) + ' ' + value);
+        }
+        open_ = false;
+    }
+
+    // Shared normal-return path: drops every frame-owned array reference.
+    void emit_exit() {
+        start_block("exit");
+        for (Index s = 0; s < fn_.slots.size(); ++s) {
+            if (is_array(fn_.slots[s])) {
+                const std::string handle = temp();
+                line(handle + " = load ptr, ptr " + slot_name(s));
+                release(handle);
             }
-            const std::string value = load(src);
-            hit("mir.return", ins.pos);
+        }
+        if (fn_.result == Type::Unit) {
+            line("ret void");
+        } else {
+            const std::string value = temp();
+            line(value + " = load " + llvm_type(fn_.result) + ", ptr %retval");
             line("ret " + llvm_type(fn_.result) + ' ' + value);
         }
         open_ = false;
@@ -729,6 +971,10 @@ void emit_main(const Module& module, bool result, RuntimeUse& runtime, std::ostr
             }
             runtime.result_i32 = true;
             out << "  call void @salus_result_i32(i32 %result)\n";
+        }
+        if (is_array(entry.result)) {
+            runtime.array_release = true;
+            out << "  call void @salus_array_release(ptr %result)\n";
         }
     }
     out << "  ret i32 0\n}\n";

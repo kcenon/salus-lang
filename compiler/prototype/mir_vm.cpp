@@ -5,6 +5,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <ostream>
 #include <stdexcept>
 #include <string>
@@ -18,7 +19,22 @@ namespace salus::mir {
 
 namespace {
 
-using Value = std::variant<std::monostate, std::int32_t, double, bool, std::string>;
+// Opaque protected bytes (Phi or PatientId). Deliberately distinct from the
+// printable std::string so that print/audit/compare cannot accept it.
+struct Protected {
+    std::string bytes;
+};
+
+struct ArrayValue;
+using ArrayHandle = std::shared_ptr<const ArrayValue>;
+
+using Value = std::variant<std::monostate, std::int32_t, double, bool, std::string, Protected, ArrayHandle>;
+
+// Immutable array. A repeated array stores at most one physical element
+// regardless of its logical length; a literal array stores every element.
+struct ArrayValue {
+    std::vector<Value> elements;
+};
 
 struct Frame {
     const Function* function;
@@ -174,33 +190,77 @@ private:
         return std::visit(
             [&](const auto& a) -> Value {
                 using T = std::decay_t<decltype(a)>;
-                if constexpr (std::is_same_v<T, std::monostate>) {
-                    throw std::logic_error("mir::run: comparison of unit values");
-                } else {
+                if constexpr (std::is_same_v<T, std::int32_t> || std::is_same_v<T, double> ||
+                              std::is_same_v<T, bool> || std::is_same_v<T, std::string>) {
                     return compare<T>(op, a, as<T>(right));
+                } else {
+                    throw std::logic_error("mir::run: operands cannot be compared");
                 }
             },
             left);
     }
 
-    void print(const Value& value) {
+    void print(const Instruction& inst, const Value& value) {
+        if (!inst.text.empty() && !std::holds_alternative<double>(value)) {
+            throw std::logic_error("mir::run: unit suffix on non-f64 print");
+        }
         std::visit(
             [&](const auto& v) {
                 using T = std::decay_t<decltype(v)>;
-                if constexpr (std::is_same_v<T, std::monostate>) {
-                    throw std::logic_error("mir::run: print of unit value");
-                } else if constexpr (std::is_same_v<T, std::int32_t>) {
+                if constexpr (std::is_same_v<T, std::int32_t>) {
                     out_ << std::to_string(v);
                 } else if constexpr (std::is_same_v<T, double>) {
                     out_ << salus::format_number(v);
+                    if (!inst.text.empty()) {
+                        out_ << ' ' << inst.text;
+                    }
                 } else if constexpr (std::is_same_v<T, bool>) {
                     out_ << (v ? "true" : "false");
-                } else {
+                } else if constexpr (std::is_same_v<T, std::string>) {
                     out_.write(v.data(), static_cast<std::streamsize>(v.size()));
+                } else {
+                    throw std::logic_error("mir::run: value cannot be printed");
                 }
             },
             value);
         out_ << '\n';
+    }
+
+    const ArrayShape& array_shape(const Frame& frame, Index slot) const {
+        const Type type = frame.function->slots.at(slot);
+        if (type.kind != Type::Array) {
+            throw std::logic_error("mir::run: expected an array slot");
+        }
+        return module_.arrays.at(type.shape);
+    }
+
+    void make_array(Frame& frame, const Instruction& inst) {
+        const ArrayShape& shape = array_shape(frame, inst.dst);
+        const bool repeat = inst.op == Op::RepeatArray;
+        const auto operands = repeat ? std::size_t{1} : static_cast<std::size_t>(shape.length);
+        if (inst.args.size() != operands) {
+            throw std::logic_error("mir::run: array initializer count does not match its shape");
+        }
+        auto array = std::make_shared<ArrayValue>();
+        if (shape.length > 0) {
+            array->elements.reserve(operands);
+            for (Index src : inst.args) {
+                array->elements.push_back(slot(frame, src));
+            }
+        }
+        store(frame, inst.dst, ArrayHandle(std::move(array)));
+    }
+
+    void index_array(Frame& frame, const Instruction& inst) {
+        const auto& array = as<ArrayHandle>(arg(frame, inst, 0));
+        const std::int32_t index = as<std::int32_t>(arg(frame, inst, 1));
+        const auto& shape = array_shape(frame, inst.args[0]);
+        if (index < 0 || index >= shape.length) {
+            hit("panic.index", inst.pos);
+            fail(inst.pos, "array index out of bounds");
+        }
+        const auto physical = array->elements.size() == 1 ? 0 : static_cast<std::size_t>(index);
+        store(frame, inst.dst, array->elements.at(physical));
     }
 
     void guard(const Instruction& inst, const Frame& frame) {
@@ -268,6 +328,24 @@ bool Machine::step(Value& final_result) {
     case Op::ToFloat:
         store(frame, inst.dst, static_cast<double>(as<std::int32_t>(arg(frame, inst, 0))));
         break;
+    case Op::Scale: {
+        const double r = as<double>(arg(frame, inst, 0)) * inst.number;
+        if (!std::isfinite(r)) {
+            fail(inst.pos, "numeric overflow: the unit conversion result is not a finite f64");
+        }
+        store(frame, inst.dst, r);
+        break;
+    }
+    case Op::Protect:
+        store(frame, inst.dst, Protected{as<std::string>(arg(frame, inst, 0))});
+        break;
+    case Op::MakeArray:
+    case Op::RepeatArray:
+        make_array(frame, inst);
+        break;
+    case Op::IndexArray:
+        index_array(frame, inst);
+        break;
     case Op::Call: {
         hit("mir.call", inst.pos);
         if (inst.target >= module_.functions.size()) {
@@ -296,7 +374,7 @@ bool Machine::step(Value& final_result) {
         return false;
     }
     case Op::Print:
-        print(arg(frame, inst, 0));
+        print(inst, arg(frame, inst, 0));
         break;
     case Op::Audit:
         out_.flush();

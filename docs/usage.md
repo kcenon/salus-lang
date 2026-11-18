@@ -23,7 +23,7 @@ python3 tools/verify.py
 | 정적 거부와 런타임 오류 | `2147483648`을 `i32`에 대입하면 `check`와 `run`이 모두 `E_TYPE`을 낸다. 0 나눗셈과 덧셈 오버플로는 `check`를 통과한 뒤 `run`에서 멈춘다. 출력과 진단을 한 스트림으로도 받아 패닉 직전의 순서를 확인한다. |
 | 단위·좌표계·환자 식별자 | 원본의 오류 위치와 `E_UNIT`, `E_SPACE`, `E_PHI`를 확인한다. 임시 복사본에 문서의 수정을 적용하면 각각 `250 mg/s`, `0 mm`, `accepted`가 출력된다. |
 
-전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러, LLVM IR을 빌드할 `clang++`, `PATH`에 있는 Cargo·rustc가 필요하다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있다. `--full`은 기본 검수에 이어 CLI·문서·M1·M2·G2 시험, 새니타이저를 적용한 Salus 컴파일러의 CLI·두 엔진 시험, Rust 비교판, 자동 파일럿 리허설, 검증 스크립트 자체 시험을 실행한다.
+전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러와 `clang++`, `PATH`에 있는 Cargo·rustc가 필요하다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있다. `--full`은 기본 검수에 이어 CLI·문서·M1·M2·G2 시험, 새니타이저를 적용한 Salus 컴파일러의 CLI·두 엔진 시험, Rust 비교판, 자동 파일럿 리허설, 검증 스크립트 자체 시험을 실행한다. 중첩 배열의 수명 시험에서는 생성한 네이티브 프로그램과 배열 런타임도 새니타이저로 빌드한다.
 
 ```sh
 python3 tools/verify.py --full
@@ -68,7 +68,7 @@ workdir=$(mktemp -d)
 "$workdir/contracts"
 ```
 
-`run --engine mir`와 `build`는 동기 함수, `i32`, 단위 없는 `f64`, `bool`, 문자열 값, 호출·분기·계약을 지원한다. 이 단계에서 배열·구조체·태스크·수량·문자열 보간이 필요한 예제는 기본 `salus run`으로 실행한다. 공통 검사에 통과한 소스가 MIR 구현 범위를 벗어나면 해당 위치에 `E_MIR`가 표시된다. [진단 목록](../spec/diagnostics.md)
+`run --engine mir`와 `build`는 동기 함수의 호출·분기·계약, `i32`, `f64`, 단위가 있는 수량, `bool`, 문자열, 보호 값과 고정 길이 배열을 지원한다. 배열을 중첩하거나 인수·반환값으로 전달할 수 있다. 구조체, 좌표 변환, 태스크, 문자열 보간 예제는 기본 `salus run`으로 실행한다. 공통 검사를 통과한 소스가 MIR 구현 범위를 벗어나면 해당 위치에 `E_MIR`가 표시된다. [진단 목록](../spec/diagnostics.md)
 
 실행이 통과한 지점과 원래 소스의 행·열을 보려면 `--trace-mir`를 사용한다. `--trace-result`는 성공한 `main`의 반환값을 표준 오류에 기록한다. 네이티브는 빌드할 때 두 옵션을 선택한다. `emit-llvm`으로 같은 MIR에서 생성한 LLVM IR을 볼 수도 있다.
 
@@ -80,7 +80,7 @@ workdir=$(mktemp -d)
 python3 -IB review/g2-coverage/measure.py
 ```
 
-마지막 명령은 사전 등록된 직렬 사례를 두 엔진에서 실행한다. JSON의 `runs`에는 각 엔진의 효과·반환값 또는 패닉·실행 순서가, `unmeasured`에는 아직 두 엔진에서 실행할 수 없는 사례가 나온다. 종료 코드 0은 이번 사례의 일치, 1은 불일치, 2는 도구나 입력 오류다. [측정 범위와 판독법](prereg/g2-coverage.md#mir과-네이티브에서-실측한-직렬-사례)
+마지막 명령은 사전 등록된 직렬 사례를 두 엔진에서 실행한다. JSON의 `runs`에는 각 엔진의 효과·반환값 또는 패닉·실행 순서가, `unmeasured`에는 아직 두 엔진에서 실행할 수 없는 사례가 나온다. 기존 보고서와의 호환을 위해 성공 상태는 배열 사례를 포함해 `scalar-match`로 표시한다. 종료 코드 0은 이번 사례의 일치, 1은 불일치, 2는 도구나 입력 오류다. [측정 범위와 판독법](prereg/g2-coverage.md#mir과-네이티브에서-실측한-직렬-사례)
 
 ## 첫 파일에서 단위 오류 고치기
 
@@ -186,12 +186,24 @@ compiler/prototype/build/salus run review/g2-coverage/sources/postcondition.sal
 `[f64[mg]; 2]`는 질량 두 개를 담는 배열 타입이고, `[5[mg], 9[mg]]`는 그 타입의 값이다. `samples.len()`은 길이를 `i32`로 반환한다. 첫 원소의 첨자는 0이고 마지막 원소의 첨자는 `samples.len() - 1`이다. 원소를 꺼내면 단위·좌표계·보호 타입이 보존된다. [배열 예제](../examples/arrays.sal)
 
 ```sh
-compiler/prototype/build/salus run examples/arrays.sal
-compiler/prototype/build/salus check review/g2-coverage/sources/out-of-bounds.sal
-compiler/prototype/build/salus run review/g2-coverage/sources/out-of-bounds.sal
+salus=compiler/prototype/build/salus
+workdir=$(mktemp -d)
+"$salus" run --engine mir examples/arrays.sal
+"$salus" build -o "$workdir/arrays" examples/arrays.sal
+"$workdir/arrays"
 ```
 
-첫 명령은 `5 mg`와 `9 mg`을 출력한다. 둘째 명령은 성공한다. 셋째 명령은 길이 2인 배열에서 첨자 2를 읽으므로 `before`를 출력한 뒤 `values[index]`의 여는 대괄호에서 `E_RUNTIME`으로 끝난다. 음수 첨자도 같은 오류를 낸다. 저장 전 린트에서는 `samples[true]`처럼 첨자 타입이 잘못된 식을 찾을 수 있다.
+두 실행 모두 `5 mg`와 `9 mg`을 한 줄씩 출력한다. 경계 오류의 위치와 출력 순서는 다음 예제로 확인한다.
+
+```sh
+src=review/g2-coverage/sources/out-of-bounds.sal
+"$salus" check "$src"
+"$salus" run --engine mir --trace-mir "$src"
+"$salus" build --trace-mir -o "$workdir/bounds" "$src"
+"$workdir/bounds"
+```
+
+`check`는 성공한다. 실행 시 첨자 2는 길이 2인 배열의 끝을 벗어난다. 두 실행 모두 `before`를 출력한 뒤 `hit panic.index 5:11`과 `E_RUNTIME`을 기록하고 종료 코드 1을 반환한다. 5행 11열은 `values[index]`에서 여는 대괄호의 위치다. 음수 첨자도 같은 오류를 낸다. VS Code에서 `samples[true]`를 입력하면 저장 전 린트가 첨자 타입 오류를 표시한다.
 
 같은 값으로 채우려면 `let zeros: [i32; 3] = [0; 3];`처럼 쓴다. 반복식의 초기값은 길이가 0이어도 한 번 평가한다. 빈 리터럴 `[]`은 `let empty: [i32; 0] = [];`처럼 원소 타입을 알 수 있는 곳에서 쓴다. 시제품에서 배열 길이는 0부터 2,147,483,647까지의 10진 정수 리터럴이다.
 

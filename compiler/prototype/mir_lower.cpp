@@ -1,6 +1,7 @@
 #include "analysis.hpp"
 #include "mir.hpp"
 
+#include <map>
 #include <stdexcept>
 #include <unordered_map>
 #include <utility>
@@ -9,31 +10,49 @@ namespace salus::mir {
 namespace {
 
 [[noreturn]] void unsupported(Position pos, const std::string& what) {
-    throw Diagnostic{pos, "E_MIR", "the scalar MIR backend does not yet support " + what};
+    throw Diagnostic{pos, "E_MIR", "the MIR backend does not yet support " + what};
 }
 
-Type scalar(const detail::Type& type, Position pos) {
-    using detail::Kind;
-    switch (type.kind) {
-    case Kind::Void:
-    case Kind::Never: return Type::Unit;
-    case Kind::Int32: return Type::I32;
-    case Kind::Bool: return Type::Bool;
-    case Kind::Text: return Type::Text;
-    case Kind::Number:
-        if (type.quantity) unsupported(pos, "unit-tagged quantities");
-        return Type::F64;
-    default: unsupported(pos, "this value type");
+// Both engines receive the same element type and logical length, including
+// when an array is passed to a function or is itself an element. The common
+// checker resolves units; only an explicit conversion or display needs them at run time.
+class Types {
+public:
+    explicit Types(std::vector<ArrayShape>& arrays) : arrays_(arrays) {}
+
+    Type lower(const detail::Type& type, Position pos) {
+        using detail::Kind;
+        switch (type.kind) {
+        case Kind::Void:
+        case Kind::Never: return Type::Unit;
+        case Kind::Int32: return Type::I32;
+        case Kind::Bool: return Type::Bool;
+        case Kind::Text: return Type::Text;
+        case Kind::Phi: return Type::Phi;
+        case Kind::PatientId: return Type::PatientId;
+        case Kind::Number: return Type::F64;
+        case Kind::Array: {
+            const Type element = lower(*type.element, pos);
+            const auto [it, added] = shapes_.try_emplace({element, type.length}, arrays_.size());
+            if (added) arrays_.push_back({element, type.length});
+            return {Type::Array, it->second};
+        }
+        default: unsupported(pos, "this value type");
+        }
     }
-}
+
+private:
+    std::vector<ArrayShape>& arrays_;
+    std::map<std::pair<Type, std::int32_t>, Index> shapes_;
+};
 
 using Scope = detail::Bindings<Index>;
 using FunctionIds = std::unordered_map<const salus::Function*, Index>;
 
 class Lowerer {
 public:
-    Lowerer(const detail::Analysis& analysis, const FunctionIds& ids, Function& fn)
-        : analysis_(analysis), ids_(ids), fn_(fn) {}
+    Lowerer(const detail::Analysis& analysis, const FunctionIds& ids, Types& types, Function& fn)
+        : analysis_(analysis), ids_(ids), types_(types), fn_(fn) {}
 
     void body(const salus::Function& decl) {
         Scope params;
@@ -148,7 +167,7 @@ private:
         using K = Expr::Kind;
         using B = detail::Builtin;
         const detail::ExprInfo& meta = analysis_.exprs.at(&e);
-        const Type type = scalar(meta.type, e.pos);
+        const Type type = types_.lower(meta.type, e.pos);
         if (meta.i32_literal) { // Includes the single signed literal -2147483648.
             const Index dst = slot(Type::I32);
             const Index at = append(Op::Integer, e.pos, dst);
@@ -175,7 +194,8 @@ private:
             if (op == Op::Boolean) i.integer = e.text == "true";
             return dst;
         }
-        case K::Unary: case K::Binary: case K::Cast: case K::Call: case K::Method: break;
+        case K::Unary: case K::Binary: case K::Cast: case K::Call: case K::Method:
+        case K::Array: case K::Repeat: case K::Index: break;
         default: unsupported(e.pos, "this expression");
         }
 
@@ -187,19 +207,32 @@ private:
             if (!live_) return none;
         }
         Op op;
-        if (e.kind == K::Unary || e.kind == K::Binary) {
+        if (e.kind == K::Array) {
+            op = Op::MakeArray;
+        } else if (e.kind == K::Repeat) {
+            op = Op::RepeatArray;
+        } else if (e.kind == K::Index) {
+            op = Op::IndexArray;
+        } else if (e.kind == K::Unary || e.kind == K::Binary) {
             op = e.kind == K::Unary ? Op::Unary : Op::Binary;
         } else if (e.kind == K::Cast) {
-            if (fn_.slots.at(args.front()) == type) return args.front();
-            op = Op::ToFloat; // The checker permits i32 -> f64 in the scalar subset.
+            if (fn_.slots.at(args.front()) == type) {
+                if (type != Type::F64 || meta.number == 1.0) return args.front();
+                op = Op::Scale;
+            } else {
+                op = Op::ToFloat; // Exact i32 -> f64, including attaching a unit.
+            }
         } else if (e.kind == K::Method) {
             if (meta.method == detail::Method::Clone) return args.front();
-            unsupported(e.pos, "this method");
+            if (meta.method != detail::Method::Len) unsupported(e.pos, "this method");
+            op = Op::Integer; // Receiver and its effects have already been evaluated.
+            args.clear();
         } else {
             switch (meta.builtin) {
             case B::Println: case B::LogInfo: op = Op::Print; break;
             case B::TraceAudit: op = Op::Audit; break;
             case B::Assert: op = Op::Guard; break;
+            case B::PhiNew: op = Op::Protect; break;
             case B::None: op = Op::Call; break;
             default: unsupported(e.pos, "this built-in function");
             }
@@ -209,11 +242,18 @@ private:
         if (op == Op::Unary || op == Op::Binary) i.text = e.text;
         if (op == Op::Call) i.target = ids_.at(meta.callee);
         if (op == Op::Guard) i.text = "assert";
+        if (op == Op::Scale) i.number = meta.number;
+        if (op == Op::Integer) i.integer = analysis_.exprs.at(&e.args.front()).type.length;
+        if (op == Op::Print) {
+            const auto& shown = analysis_.exprs.at(&e.args.front()).type;
+            if (shown.kind == detail::Kind::Number && !shown.unit.symbols.empty()) i.text = unit_text(shown.unit);
+        }
         return dst;
     }
 
     const detail::Analysis& analysis_;
     const FunctionIds& ids_;
+    Types& types_;
     Function& fn_;
     bool live_ = true;
     bool has_post_ = false;
@@ -226,19 +266,20 @@ private:
 Module lower(const salus::Program& program) {
     const auto analysis = detail::analyze(program);
     Module module;
+    Types types(module.arrays);
     FunctionIds ids;
     for (const auto& f : program.functions) {
         if (f.is_async) unsupported(f.pos, "async functions");
         const auto& sig = analysis.signatures.at(&f);
-        Function fn{f.name, f.pos, scalar(sig.result, f.result.pos), f.params.size(), {}, {}};
+        Function fn{f.name, f.pos, types.lower(sig.result, f.result.pos), f.params.size(), {}, {}};
         for (Index i = 0; i < f.params.size(); ++i)
-            fn.slots.push_back(scalar(sig.params[i], f.params[i].type.pos));
+            fn.slots.push_back(types.lower(sig.params[i], f.params[i].type.pos));
         ids.emplace(&f, module.functions.size());
         module.functions.push_back(std::move(fn));
     }
     module.entry = ids.at(analysis.main);
     for (Index i = 0; i < program.functions.size(); ++i)
-        Lowerer(analysis, ids, module.functions[i]).body(program.functions[i]);
+        Lowerer(analysis, ids, types, module.functions[i]).body(program.functions[i]);
     return module;
 }
 

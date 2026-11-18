@@ -2,6 +2,7 @@
 
 #include "syntax.hpp"
 
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <iosfwd>
@@ -14,10 +15,22 @@ namespace salus::mir {
 using Index = std::size_t;
 inline constexpr Index none = std::numeric_limits<Index>::max();
 
-enum class Type { Unit, I32, F64, Bool, Text };
+struct Type {
+    enum Kind { Unit, I32, F64, Bool, Text, Phi, PatientId, Array };
+    Kind kind;
+    Index shape; // Interned in Module::arrays for Array, none for a scalar.
+    constexpr Type(Kind k = Unit, Index s = none) : kind(k), shape(s) {}
+    auto operator<=>(const Type&) const = default;
+};
+
+struct ArrayShape {
+    Type element;
+    std::int32_t length;
+};
+
 enum class Op {
     Integer, Float, Boolean, String, Copy, Bind, Unary, Binary, ToFloat,
-    Call, Print, Audit, Guard, Branch, Jump, Return
+    Scale, Protect, MakeArray, RepeatArray, IndexArray, Call, Print, Audit, Guard, Branch, Jump, Return
 };
 
 // Each operand is a typed frame slot. A Unit result has no slot. Branches
@@ -27,9 +40,9 @@ struct Instruction {
     Position pos;
     Index dst = none;
     std::vector<Index> args;
-    std::string text;      // String bytes, operator, or Guard kind (pre/post/assert).
+    std::string text;      // String bytes, operator, output unit suffix, or Guard kind.
     std::int32_t integer = 0; // Integer and Boolean constants.
-    double number = 0;     // Checked f64 literal; may overflow at execution time.
+    double number = 0;     // f64 literal or Scale conversion factor.
     Index target = none;   // Call: function index. Branch/Jump: next instruction.
     Index otherwise = none;
 };
@@ -46,6 +59,7 @@ struct Function {
 struct Module {
     std::vector<Function> functions;
     Index entry = none;
+    std::vector<ArrayShape> arrays;
 };
 
 Module lower(const salus::Program& program); // Runs the common whole-program checker first.

@@ -6,11 +6,15 @@
 #include <string_view>
 
 // The integer/float operations, control flow and calls reside in the generated
-// LLVM module. The host ABI only handles byte strings, I/O and process exit.
+// LLVM module. These host calls handle byte strings, I/O and process exit.
 extern "C" {
 
 void salus_write_i32(std::int32_t n) { std::cout << std::to_string(n) << '\n'; }
 void salus_write_f64(double n) { std::cout << salus::format_number(n) << '\n'; }
+void salus_write_quantity(double n, const char* unit, std::int64_t size) {
+    std::cout << salus::format_number(n) << ' ';
+    std::cout.write(unit, size).put('\n');
+}
 void salus_write_bool(std::int32_t yes) { std::cout << (yes ? "true\n" : "false\n"); }
 void salus_write_text(const char* text, std::int64_t size) {
     std::cout.write(text, size).put('\n');

@@ -40,13 +40,13 @@ constexpr std::string_view usage_text =
     "  check  parse and verify FILE without running it\n"
     "         --stdin NAME reads the source from standard input and labels diagnostics with NAME\n"
     "  run    verify FILE, then execute its main function\n"
-    "         ast (default) supports the whole prototype; mir runs the serial scalar subset\n"
+    "         ast (default) supports the whole prototype; mir runs serial scalar and array programs\n"
     "         --schedule receiver-first (default), sender-first, deadline-first, store-first or load-first\n"
     "         deadline-first keeps the parent running at spawn and expires deadlines on ties\n"
     "         store-first queues children in order, load-first queues the newest child first\n"
     "         --trace-tasks writes scheduler events to standard error\n"
     "         --trace-result writes the successful return value of main to standard error\n"
-    "  emit-llvm  write LLVM IR lowered from checked scalar MIR to standard output\n"
+    "  emit-llvm  write LLVM IR lowered from checked MIR to standard output\n"
     "  build  compile the same MIR to a host executable using clang++ (SALUS_CLANGXX overrides it)\n"
     "         --trace-mir records executed MIR coverage points and their source locations\n";
 
@@ -195,7 +195,7 @@ int main(int argc, char** argv) {
             }
         }
         if (settings.action == Action::RunMir && (options.task_trace || schedule_set))
-            return usage_error("scalar MIR supports serial execution only");
+            return usage_error("this MIR backend supports serial execution only");
         if (settings.action == Action::RunAst && settings.hits) return usage_error("--trace-mir requires a MIR backend");
         if (settings.action == Action::Build && settings.output.empty()) return usage_error("build requires -o OUTPUT");
     } else if (command == "check") {
