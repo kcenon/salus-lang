@@ -109,7 +109,7 @@ $ salus build --release
 
 개발 작업 하나를 완료할 때마다 루트 `README.md`의 해당 절에 변경 내용과 확인 방법을 함께 반영한다. 세부 사용법이나 검증 기록이 별도 문서에 있으면 그 위치를 연결한다.
 
-문서나 예제를 고친 뒤 저장소 루트에서 `python3 -B tools/doccheck/check.py --syntax`를 실행한다. CI도 같은 명령으로 주장 태그·예제 표지를 확인하고, `spec/grammar.ebnf`에서 생성한 파서로 Markdown의 Salus 블록과 `examples/**/*.sal`을 모두 읽는다. 2026-11-20 기준 블록 42개와 파일 25개의 통과 결과는 `design syntax: 67/67 passed`다. `total += ;`처럼 피연산자가 빠지거나 수명 이름에 예약어를 쓰면 오류에 원본 경로·행·열이 표시된다. [검사 결과 읽기와 CI 오류 해결](tools/doccheck/README.md)
+문서나 예제를 고친 뒤 저장소 루트에서 `python3 -B tools/doccheck/check.py --syntax`를 실행한다. CI도 같은 명령으로 주장 태그·예제 표지를 확인하고, `spec/grammar.ebnf`에서 생성한 파서로 Markdown의 Salus 블록과 `examples/**/*.sal`을 모두 읽는다. 2026-11-20 기준 블록 42개와 파일 26개의 통과 결과는 `design syntax: 68/68 passed`다. `total += ;`처럼 피연산자가 빠지거나 수명 이름에 예약어를 쓰면 오류에 원본 경로·행·열이 표시된다. [검사 결과 읽기와 CI 오류 해결](tools/doccheck/README.md)
 
 ## 5. 툴체인
 
@@ -229,6 +229,8 @@ python3 -IB tools/verify.py --hazard HZ-P0-08 --json
 채널을 기다리는 태스크는 `s.spawn`으로 실행하고 독립 계산은 `s.spawn_parallel`로 제출한다. 두 번째 인수로 개별 잡의 우선순위 `task::Priority::Low`, `Normal`, `High`를 선택한다. 기본값은 `Normal`이다. 참조 실행기는 준비된 CPU 잡에서 우선순위와 대기 순서로 다음 잡을 고른다. `s.join_next().await`는 제출 순서대로 결과를 돌려준다. [동작하는 예제](examples/cpu_jobs.sal) · [우선순위와 스코프 사용법](docs/usage.md#cpu-잡의-우선순위와-결과-확인하기)
 
 네이티브 실행 파일은 **워커마다 먼저 처리할 잡 등급과 차순위**를 받을 수 있다. `--job-worker-order High,Normal --job-worker-order Low,Normal`은 워커 두 개를 만든다. 첫 워커는 High, 둘째 워커는 Low를 먼저 꺼낸다. 각자 선호하는 큐가 비면 Normal을 처리한다. 잡이 도착하면 해당 등급을 맡은 유휴 워커가 깨어난다. [설정과 실제 배정 순서 확인](docs/usage.md#워커별로-잡-등급-선택하기) · [원본 C++ 풀과의 비교](docs/prereg/thread-pool-jobs.md#워커별-선호-등급과-차순위)
+
+입력 길이를 미리 모를 때는 한 스코프에 제출하고 아직 회수하지 않은 잡 수를 제한할 수 있다. 스트림 예제는 입력 한 줄을 잡 하나로 제출하고 여덟 번째 제출 직후 가장 오래된 결과를 출력한다. 이후 한 자리씩 재사용하고 EOF에서 남은 결과를 회수하므로 256줄이 넘는 입력도 순서대로 처리한다. [스트림 예제](examples/windowed_jobs.sal) · [실행 및 검증 방법](docs/usage.md#큰-입력을-일정한-수의-잡으로-처리하기)
 
 ```sh
 make -C compiler/prototype

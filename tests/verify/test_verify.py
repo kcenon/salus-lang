@@ -27,6 +27,7 @@ SOURCES = (
     "examples/channel.sal",
     "examples/timeout.sal",
     "examples/cpu_jobs.sal",
+    "examples/windowed_jobs.sal",
     "examples/atomic.sal",
     "review/g2-coverage/sources/precondition.sal",
     "review/g2-coverage/sources/postcondition.sal",
@@ -96,7 +97,7 @@ class VerificationCLI(unittest.TestCase):
                     "mutable-batch", "mutable-immutable", "mutable-unit",
                     "while-stream", "while-eof", "while-repeated-move",
                     "array-read", "out-of-bounds", "drop-normal", "unwind-assert", "panic-cleanup", "channel-ready",
-                    "channel-suspend", "timeout-cancel", "scoped-cpu-jobs", "atomic-before", "atomic-after",
+                    "channel-suspend", "timeout-cancel", "scoped-cpu-jobs", "windowed-cpu-jobs", "atomic-before", "atomic-after",
                     "literal-range", "div-zero", "overflow-add",
                     "unit", "frame", "phi", "unit-fixed", "frame-fixed", "phi-fixed"}
         self.assertEqual((set(cases), len(result["cases"])), (expected, len(expected)))
@@ -339,6 +340,15 @@ class VerificationCLI(unittest.TestCase):
         trace = next(obs for obs in failed[0]["observations"] if obs["phase"] == "task-trace")
         self.assertEqual((trace["returncode"], trace["stdout"]), (0, "tiles 10, 100, adjusted 115\n"))
         self.assertIn("task=3 job-start priority=Low", failed[0]["detail"])
+
+    def test_window_limit_is_checked_even_if_all_results_arrive_in_order(self):
+        self.replace("examples/windowed_jobs.sal", "let window: i32 = 8;", "let window: i32 = 9;")
+        report = self.report(code=1)
+        failed = [case for case in report["cases"] if case["status"] == "failed"]
+        self.assertEqual([case["id"] for case in failed], ["windowed-cpu-jobs"])
+        trace = next(obs for obs in failed[0]["observations"] if obs["phase"] == "task-trace")
+        self.assertEqual(trace["stdout"], "3\n2\n" * 4 + "5\n")
+        self.assertIn("이벤트 순서", failed[0]["detail"])
 
     def test_incorrect_atomic_return_fails_with_the_same_trace_and_no_effects(self):
         self.replace("examples/atomic.sal", "    result.recv().await\n", "    result.recv().await + 1\n")

@@ -7,6 +7,7 @@ import math
 import os
 from pathlib import Path
 import re
+import selectors
 import shutil
 import struct
 import subprocess
@@ -854,6 +855,79 @@ async fn main() {
         self.assertEqual((hits.returncode, hits.stdout), (2, ""))
         self.assertIn("MIR hit traces require the reference executor", hits.stderr)
 
+    def test_native_cpu_pool_windowed_stream_bounds_uncollected_results(self):
+        self.src.write_bytes((ROOT / "examples/windowed_jobs.sal").read_bytes())
+        self.build("--trace-tasks")
+        samples = [("batch|가", 3), ("urgent|", 0), ("normal|abcde", 5), ("urgent|xy", 2)]
+        for n in (0, 7, 8, 9, 519):
+            with self.subTest(records=n):
+                batch = [samples[i % len(samples)] for i in range(n)]
+                data = "\r\n".join(record for record, _ in batch)
+                expected = "".join(f"{size}\n" for _, size in batch)
+                ast = self.run_command(SALUS, "run", "--trace-tasks", self.src, input=data)
+                self.assertEqual((ast.returncode, ast.stdout), (0, expected), ast.stderr)
+                events = re.findall(r"^task=0 (spawn-job|collect) child=(\d+)$", ast.stderr, re.M)
+                submitted = collected = peak = 0
+                for op, child in events:
+                    if op == "spawn-job":
+                        submitted += 1
+                        self.assertEqual(int(child), submitted)
+                        peak = max(peak, submitted - collected)
+                    else:
+                        collected += 1
+                        self.assertLessEqual(collected, submitted)
+                        self.assertEqual(int(child), collected)
+                self.assertEqual((submitted, collected, peak), (n, n, min(n, 8)))
+                commands = ([SALUS, "run", "--engine", "mir", "--trace-tasks", self.src],
+                            [self.bin, "--job-workers", "0"], [self.bin, "--job-workers", "4"],
+                            [self.bin, "--job-worker-order", "High,Normal", "--job-worker-order", "Low,Normal"])
+                for cmd in commands:
+                    run = self.run_command(*cmd, input=data)
+                    self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, ast.stderr))
+
+    def test_native_cpu_pool_windowed_stream_emits_while_input_remains_open(self):
+        self.src.write_bytes((ROOT / "examples/windowed_jobs.sal").read_bytes())
+        self.build()
+        commands = ([SALUS, "run", self.src], [SALUS, "run", "--engine", "mir", self.src],
+                    [self.bin, "--job-worker-order", "High,Normal", "--job-worker-order", "Low,Normal"])
+        for cmd in commands:
+            with self.subTest(command=cmd), subprocess.Popen(cmd, cwd=self.dir, bufsize=0, stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                try:
+                    child.stdin.write(b"batch|hello\nurgent|ab\n" * 4)
+                    child.stdin.flush()
+                    with selectors.DefaultSelector() as selector:
+                        selector.register(child.stdout, selectors.EVENT_READ)
+                        self.assertTrue(selector.select(timeout=8), "first full window waited for EOF")
+                    first = child.stdout.read(1)
+                    self.assertEqual(first, b"5")
+                    tail, errors = child.communicate(input=b"normal|z", timeout=8)
+                    self.assertEqual((child.returncode, first + tail, errors), (0, b"5\n2\n" * 4 + b"1\n", b""))
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+
+    def test_native_cpu_pool_windowed_stream_reuses_capture_budget(self):
+        self.src.write_bytes((ROOT / "examples/windowed_jobs.sal").read_bytes())
+        self.build()
+        # The complete stream exceeds the 64 MiB native capture limit. Eight
+        # records fit easily, so subsequent windows must reuse released captures.
+        payload = b"x" * (272 * 1024)
+        count = 257
+        data = self.dir / "stream.txt"
+        with data.open("wb") as stream:
+            for _ in range(count):
+                stream.write(b"normal|" + payload + b"\n")
+        expected = f"{len(payload)}\n" * count
+        for flags in (["--job-workers", "2"], ["--job-worker-order", "High,Normal", "--job-worker-order", "Low,Normal"]):
+            with data.open("rb") as stream:
+                run = self.run_command(self.bin, *flags, "--job-stats", stdin=stream)
+            self.assertEqual((run.returncode, run.stdout), (0, expected), run.stderr)
+            summary = re.search(r"^job-pool workers=2 dispatched=257 .*peak-capture-bytes=(\d+)$", run.stderr, re.M)
+            self.assertIsNotNone(summary, run.stderr)
+            self.assertLess(int(summary[1]), 64 * 1024 * 1024)
+            self.assertGreaterEqual(int(summary[1]), len(payload))
+
     def test_native_cpu_pool_capture_lifetimes_and_resource_limits(self):
         source = '''module capture;
 fn score(rows: [[str; 2]; 2]) -> i32 {
@@ -885,17 +959,32 @@ async fn main() {
             run = self.run_command(self.bin, *flags, input=text + "\n")
             self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "done\n", ""))
         # Repeated arrays have just one physical cell. Shared text is charged once per capture.
-        big = self.run_command(self.bin, "--job-workers", "2", input="x" * (320 * 1024) + "\n")
-        self.assertEqual((big.returncode, big.stdout), (1, ""))
-        self.assertRegex(big.stderr, r"\[E_RUNTIME\] native CPU pool capture limit of 64 MiB exceeded\n$")
+        profiles = (["--job-workers", "2"], ["--job-worker-order", "High,Normal", "--job-worker-order", "Low,Normal"])
+        for flags in profiles:
+            big = self.run_command(self.bin, *flags, input="x" * (320 * 1024) + "\n")
+            self.assertEqual((big.returncode, big.stdout), (1, ""))
+            self.assertRegex(big.stderr, r"\[E_RUNTIME\] native CPU pool capture limit of 64 MiB exceeded\n$")
         nested = "task::scope(async |inner| { inner.spawn_parallel(score(tiles)); }).await;"
         self.src.write_text(source.replace("EXTRA", nested))
         self.build()
-        full = self.run_command(self.bin, "--job-workers", "2", input="a\n")
-        self.assertEqual((full.returncode, full.stdout), (1, ""))
-        self.assertRegex(full.stderr, r"\[E_RUNTIME\] native CPU pool limit of 256 pending or running jobs\n$")
+        for flags in profiles:
+            full = self.run_command(self.bin, *flags, input="a\n")
+            self.assertEqual((full.returncode, full.stdout), (1, ""))
+            self.assertRegex(full.stderr, r"\[E_RUNTIME\] native CPU pool limit of 256 pending or running jobs\n$")
         reference = self.run_command(self.bin, "--job-workers", "0", input="a\n")
         self.assertEqual((reference.returncode, reference.stdout, reference.stderr), (0, "done\n", ""))
+        # One collected outer result makes room for a nested submission. Both scopes
+        # must consume exactly their own results and close normally afterwards.
+        nested = """let first = outer.join_next().await; assert(first == text::byte_len(shared));
+        task::scope(async |inner| {
+            inner.spawn_parallel(score([["inner"; 2]; 2]));
+            let result = inner.join_next().await; assert(result == 5);
+        }).await;"""
+        self.src.write_text(source.replace("EXTRA", nested).replace("while i < 256", "while i < 255"))
+        self.build()
+        for flags in profiles:
+            run = self.run_command(self.bin, *flags, input="a\n")
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "done\n", ""))
 
     def test_native_cpu_pool_delivers_the_first_dispatched_panic_and_unwinds(self):
         source = GUARDS + '''

@@ -748,6 +748,35 @@ job-claim task=2 worker=1 priority=Low order=1
 
 `--job-worker-order` 한 번이 워커 하나이며 최대 64개다. 한 목록에는 `High`, `Normal`, `Low` 중 맡길 등급만 공백 없이 한 번씩 적는다. 워커 수를 생략하거나 `--job-workers auto`를 쓰면 목록 수로 정한다. 숫자를 함께 주면 목록 수와 같아야 한다. 어느 워커도 받지 않는 등급을 제출하면 해당 `spawn_parallel` 위치에서 `E_RUNTIME`을 보고한다. 등급을 생략한 잡은 Normal이므로 그 잡을 쓸 때는 적어도 한 목록에 Normal을 넣는다.
 
+VS Code에서는 설정 JSON에 `"salus.native.workerPriorities": [["High", "Normal"], ["Low", "Normal"]]`을 넣으면 두 번째 명령과 같은 순서로 배정한다. `salus.native.jobStats`를 켜고 네이티브로 실행하면 터미널의 `job-claim` 행에서 각 잡을 가져간 워커와 배정 순번을 확인할 수 있다. [확장 실행 안내](../editors/vscode/README.md)
+
+### 큰 입력을 일정한 수의 잡으로 처리하기
+
+한 스코프에서 결과를 회수하기 전에 257번째 잡을 제출하면 한도 오류가 난다. 스트림 예제는 제출했지만 결과를 회수하지 않은 잡 수를 `outstanding`에 기록한다. 여덟 번째 자리가 차면 `s.join_next().await`로 가장 먼저 제출한 잡의 값을 출력한다. 다음 입력 한 줄은 방금 확보한 자리에 들어간다. EOF에서는 남은 결과만 차례로 회수한다. 입력이 뜸하면 첫 결과는 8줄이 모이거나 EOF가 올 때까지 기다린다. 예제의 `window`를 1로 바꾸면 매번 한 줄을 읽고 그 결과를 출력한다. [실행할 소스](../examples/windowed_jobs.sal)
+
+입력 형식은 `종류|내용`이다. `urgent`는 High, `batch`는 Low, 그 밖의 종류는 Normal 잡으로 제출한다. 각 잡은 두 번째 필드의 UTF-8 바이트 수를 반환한다. 아래 예시는 순서대로 `3`, `6`, `1`을 출력한다. 마지막 줄에는 개행이 없어도 된다.
+
+```sh
+make -C compiler/prototype
+workdir=$(mktemp -d)
+compiler/prototype/build/salus build -o "$workdir/stream" examples/windowed_jobs.sal
+printf 'batch|ABC\nurgent|한글\nnormal|Z' |
+  "$workdir/stream" --job-worker-order High,Normal --job-worker-order Low,Normal
+python3 -IB tests/g2/test_engines.py -k windowed_stream
+```
+
+기본 검수 명령 `python3 -IB tools/verify.py`의 `windowed-cpu-jobs` 사례는 첫 결과를 회수한 뒤 아홉 번째 잡을 제출하는지 검사한다. 위 엔진 시험은 빈 입력과 7·8·9·519줄을 실행해 어느 순간에도 미회수 결과가 8개를 넘지 않는지, 입력을 열어 둔 채 8줄만 보냈을 때 첫 결과가 나오는지 확인한다. 예제의 8은 동시에 보관할 잡 수다. 워커 수는 실행 옵션으로 따로 정한다. 큰 문자열이나 배열을 보내는 프로그램은 풀의 전체 캡처 한도 64 MiB 안에서 한 번에 보낼 입력 크기도 정해야 한다. [엔진 대조 시험](../tests/g2/test_engines.py)
+
+같은 실행 파일로 272 KiB 레코드 257건을 보내면 `results`에는 `278528`이 257줄 기록된다. 마지막 통계 행의 `peak-capture-bytes`에서 실행 중 동시에 잡이 보관한 최대 입력 크기를 읽을 수 있다.
+
+```sh
+python3 -c 'for _ in range(257): print("normal|" + "x" * (272 * 1024))' |
+  "$workdir/stream" --job-worker-order High,Normal --job-worker-order Low,Normal --job-stats \
+  > "$workdir/results" 2> "$workdir/pool.log"
+wc -l "$workdir/results"
+tail -1 "$workdir/pool.log"
+```
+
 ## 가상 시계로 타임아웃 재현하기
 
 `task::timeout_at(3, async |s| { ... }).await`는 본문과 그 안에서 생성한 자식이 3틱 전에 끝나면 `true`를 반환한다. 3틱에 아직 작업이 남았으면 그 스코프를 취소하고, 자식의 가드까지 해제한 뒤 `false`를 반환한다. 예제의 자식은 5틱까지 잠들고 부모의 기한은 3틱이다. [실행할 소스](../examples/timeout.sal)

@@ -1,0 +1,39 @@
+module experiment.windowed_jobs;
+
+fn payload_bytes(record: str) -> i32 {
+    text::byte_len(text::field(record, "|", 1))
+}
+
+fn record_priority(record: str) -> task::Priority {
+    match text::field(record, "|", 0) {
+        "urgent" => task::Priority::High,
+        "batch" => task::Priority::Low,
+        _ => task::Priority::Normal,
+    }
+}
+
+export async fn main() {
+    let window: i32 = 8;
+    task::scope(async |s| {
+        var outstanding: i32 = 0;
+        while true {
+            let raw = io::read_line();
+            if raw == "" {
+                break;
+            }
+            let record = text::field(text::field(raw, "\r\n", 0), "\n", 0);
+            s.spawn_parallel(payload_bytes(record), record_priority(record));
+            outstanding += 1;
+            if outstanding == window {
+                let oldest = s.join_next().await;
+                io::println(oldest);
+                outstanding -= 1;
+            }
+        }
+        while outstanding > 0 {
+            let oldest = s.join_next().await;
+            io::println(oldest);
+            outstanding -= 1;
+        }
+    }).await;
+}
