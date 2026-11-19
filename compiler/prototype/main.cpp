@@ -16,6 +16,8 @@
 #include "mir.hpp"
 #include "analysis.hpp"
 #include "cli_file.hpp"
+#include "editor_text.hpp"
+#include "format.hpp"
 #include "replay_fingerprint.hpp"
 #include "repl.hpp"
 #include "navigation.hpp"
@@ -49,6 +51,7 @@ constexpr std::string_view usage_text =
     "usage: salus check [--library] FILE\n"
     "       salus check [--library] --stdin NAME\n"
     "       salus inspect FILE | --stdin\n"
+    "       salus fmt [--check] [--indent-width N | --use-tabs] FILE | --stdin\n"
     "       salus repl [--input FILE] [MODULE.sal]\n"
     "       salus run [--engine ast|mir] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE\n"
     "       salus run [--engine ast|mir] --explore-schedules [--max-schedules N] [--schedule-depth N] [--input FILE] FILE\n"
@@ -61,6 +64,8 @@ constexpr std::string_view usage_text =
     "         --library allows a module without a main function\n"
     "         --stdin NAME reads the source from standard input and labels diagnostics with NAME\n"
     "  inspect  emit editor symbols, types and references as JSON; --stdin reads the current buffer\n"
+    "  fmt    print formatted source. --check returns 1 when formatting would change it\n"
+    "         default indent is 4 spaces; --indent-width accepts 1 to 16\n"
     "  repl   open a checked interactive session; type :help to list commands\n"
     "  run    verify FILE, then execute its main function\n"
     "         ast (default) supports the whole prototype. mir supports string interpolation, RAS/LPS geometry,\n"
@@ -101,6 +106,46 @@ void report(const std::string& path, const salus::Diagnostic& diagnostic) {
     }
     std::cerr << path << ':' << diagnostic.pos.line << ':' << diagnostic.pos.column
               << ": [" << diagnostic.code << "] " << message << '\n';
+}
+
+int format_source(int argc, char** argv) {
+    bool check_only = false, editor = false, indent_set = false;
+    std::string indent(4, ' ');
+    int i = 2;
+    for (; i < argc - 1; ++i) {
+        const std::string_view flag = argv[i];
+        if (flag == "--check" && !check_only && !editor) check_only = true;
+        else if (flag == "--editor" && !editor && !check_only) editor = true;
+        else if (flag == "--use-tabs" && !indent_set) { indent = "\t"; indent_set = true; }
+        else if (flag == "--indent-width" && !indent_set && i + 2 < argc) {
+            const std::string_view number = argv[++i];
+            int width = 0;
+            const auto [end, error] = std::from_chars(number.data(), number.data() + number.size(), width);
+            if (error != std::errc{} || end != number.data() + number.size() || width < 1 || width > 16)
+                return usage_error("--indent-width requires an integer from 1 to 16");
+            indent.assign(width, ' ');
+            indent_set = true;
+        } else return usage_error("invalid or repeated fmt option");
+    }
+    if (i != argc - 1) return usage_error("fmt requires a file or --stdin");
+    const std::string path = argv[i];
+    const bool from_stdin = path == "--stdin";
+    if (!from_stdin && path.starts_with("--")) return usage_error("fmt requires a file or --stdin");
+    const auto source = from_stdin ? salus::read_bytes(std::cin) : salus::cli::read_file(path);
+    if (!source) return usage_error("cannot read source to format");
+    try {
+        const auto result = salus::formatting::format(*source, indent);
+        if (check_only) return *source == result ? exit_ok : exit_diagnosed;
+        if (editor) {
+            std::string reply = "{\"salusFormat\":1,\"text\":";
+            salus::editor::json_string(reply, result);
+            std::cout << reply << "}\n";
+        } else std::cout << result;
+        return std::cout ? exit_ok : exit_usage;
+    } catch (const salus::Diagnostic& error) {
+        report(from_stdin ? "<stdin>" : path, error);
+        return exit_diagnosed;
+    }
 }
 
 enum class Action { Check, CheckLibrary, RunAst, RunMir, EmitLlvm, Build, Debug };
@@ -296,6 +341,7 @@ int main(int argc, char** argv) {
             return exit_ok;
         }
     }
+    if (argc >= 2 && std::string_view(argv[1]) == "fmt") return format_source(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "inspect") {
         if (argc != 3) return usage_error("expected inspect FILE or inspect --stdin");
         const auto source = std::string_view(argv[2]) == "--stdin" ? salus::read_bytes(std::cin)

@@ -2,7 +2,7 @@
   "name": "salus",
   "displayName": "Salus",
   "description": "Navigate, check, run, debug and build Salus programs with the bundled language server, interpreter and native compiler.",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "publisher": "salus-lang",
   "private": true,
   "engines": {
@@ -20,6 +20,9 @@
     }
   },
   "contributes": {
+    "configurationDefaults": {
+      "[salus]": { "editor.defaultFormatter": "salus-lang.salus" }
+    },
     "commands": [
       { "command": "salus.lintDocument", "category": "Salus", "title": "현재 파일 검사" },
       { "command": "salus.runFile", "category": "Salus", "title": "현재 파일 실행", "icon": "$(play)", "enablement": "isWorkspaceTrusted" },

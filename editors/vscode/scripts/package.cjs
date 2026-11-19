@@ -38,7 +38,7 @@ try {
     absWorkingDir: root, entryPoints: ["src/language-client.cjs", "src/language-server.cjs"],
     outdir: path.join(stage, "src"), outExtension: { ".js": ".cjs" },
     bundle: true, platform: "node", format: "cjs", target: "node16",
-    external: ["vscode", "./inspect.cjs", "./compiler.cjs"], metafile: true
+    external: ["vscode", "./inspect.cjs", "./compiler.cjs", "./formatting.cjs"], metafile: true
   });
   // The SDK resolves its Unix process-tree cleanup helper relative to __dirname.
   const terminate = path.join(stage, "src", "terminateProcess.sh");

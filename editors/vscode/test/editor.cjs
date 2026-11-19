@@ -371,6 +371,27 @@ async function checkNavigation(vscode, work) {
     const [def] = await query("Definition", "unsaved_value");
     assert.ok(def.range.start.isEqual(doc.positionAt(updated.indexOf("unsaved_value ="))));
     assert.equal(fs.readFileSync(uri.fsPath, "utf8"), original);
+    const edits = await vscode.commands.executeCommand("vscode.executeFormatDocumentProvider", uri,
+      { tabSize: 2, insertSpaces: true });
+    let preview = updated;
+    for (const { range, newText } of edits.sort((a, b) => b.range.start.compareTo(a.range.start)))
+      preview = preview.slice(0, doc.offsetAt(range.start)) + newText + preview.slice(doc.offsetAt(range.end));
+    assert.match(preview, /struct Dose \{\n  mg: f64\[mg\];/);
+    await vscode.window.showTextDocument(doc, { preserveFocus: false });
+    await vscode.commands.executeCommand("workbench.action.focusActiveEditorGroup");
+    await vscode.commands.executeCommand("editor.action.formatDocument");
+    await until("Format Document formatted the unsaved buffer", () => /struct Dose \{\n\s+mg:/.test(doc.getText()));
+    assert.equal(fs.readFileSync(uri.fsPath, "utf8"), original);
+    const editorConfig = vscode.workspace.getConfiguration("editor", doc);
+    try {
+      await editorConfig.update("formatOnSave", true, target, true);
+      const compact = 'module nav;fn run(){let x="한 😀";}';
+      await editor.edit(edit => edit.replace(new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), compact));
+      assert.ok(await doc.save());
+      assert.match(fs.readFileSync(uri.fsPath, "utf8"), /fn run\(\) \{\n[ \t]+let x = "한 😀";\n\}/);
+    } finally {
+      await editorConfig.update("formatOnSave", undefined, target, true);
+    }
   } finally {
     await config.update("requireMain", undefined, target);
   }
@@ -703,11 +724,13 @@ if (require.main === module) {
     fs.mkdirSync(path.join(work, ".vscode"), { recursive: true });
     fs.copyFileSync(path.join(repo, "tests/prototype/cases/unit.sal"), path.join(work, "case.sal"));
     const binary = process.platform === "win32" ? "salus.exe" : "salus";
-    const settings = single ? path.join(temp, "profile/User/settings.json") : path.join(work, ".vscode/settings.json");
-    fs.mkdirSync(path.dirname(settings), { recursive: true });
-    fs.writeFileSync(settings, JSON.stringify({
-      "salus.lint.compilerPath": path.join(prototype, "build", binary), "files.autoSave": "off"
-    }));
+    const settings = { "salus.lint.compilerPath": path.join(prototype, "build", binary), "files.autoSave": "off" };
+    const profile = path.join(temp, "profile/User/settings.json");
+    fs.mkdirSync(path.dirname(profile), { recursive: true });
+    // Editor actions target the focused code editor. A fresh workspace can open with its chat input focused.
+    fs.writeFileSync(profile, JSON.stringify({ ...(single ? settings : {}),
+      "workbench.secondarySideBar.defaultVisibility": "hidden" }));
+    if (!single) fs.writeFileSync(path.join(work, ".vscode/settings.json"), JSON.stringify(settings));
     const env = { ...process.env, SALUS_TEST_WORKSPACE: work, SALUS_TEST_EXTENSION: extension,
       SALUS_TEST_SINGLE: single ? "1" : "0" };
     delete env.ELECTRON_RUN_AS_NODE;
@@ -723,7 +746,7 @@ if (require.main === module) {
     }
     assert.equal(fs.readFileSync(path.join(work, "passed"), "utf8"), require("../package.json").version);
     assert.equal(fs.readFileSync(path.join(work, "reopened"), "utf8"), "passed");
-    console.log("Salus navigation, lint, interactive REPL, AST/MIR execution, native builds, launch profiles and MIR debugging passed in the VS Code extension host.");
+    console.log("Salus formatting, navigation, lint, interactive REPL, AST/MIR execution, native builds, launch profiles and MIR debugging passed in the VS Code extension host.");
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

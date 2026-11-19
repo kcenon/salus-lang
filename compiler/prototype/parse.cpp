@@ -77,6 +77,7 @@
 
 #include "syntax.hpp"
 #include "navigation.hpp"
+#include "format.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -203,9 +204,13 @@ public:
         }
     }
 
-    Token next() {
+    std::size_t token_begin() const { return token_begin_; }
+    std::size_t offset() const { return index_; }
+
+    Token next(formatting::Pieces* pieces = nullptr) {
         Token token;
-        token.spaced = skip_trivia();
+        token.spaced = skip_trivia(pieces);
+        token_begin_ = index_;
         token.pos = pos_;
         if (at_end()) {
             token.kind = Tok::End;
@@ -335,7 +340,7 @@ private:
     }
 
     // Skips whitespace, `// line` comments and nested `/* block */` comments.
-    bool skip_trivia() {
+    bool skip_trivia(formatting::Pieces* pieces) {
         bool skipped = false;
         while (!at_end()) {
             const char c = peek();
@@ -343,9 +348,15 @@ private:
                 bump();
                 skipped = true;
             } else if (c == '/' && peek(1) == '/') {
+                const auto begin = index_;
                 while (!at_end() && peek() != '\n') bump();
+                if (pieces) {
+                    const bool ends_in_cr = src_[index_ - 1] == '\r';
+                    pieces->push_back({begin, index_ - ends_in_cr, formatting::Role::LineComment});
+                }
                 skipped = true;
             } else if (c == '/' && peek(1) == '*') {
+                const auto begin = index_;
                 const Position start = pos_;
                 bump();
                 bump();
@@ -366,6 +377,7 @@ private:
                         bump();
                     }
                 }
+                if (pieces) pieces->push_back({begin, index_, formatting::Role::BlockComment});
                 skipped = true;
             } else {
                 break;
@@ -489,6 +501,7 @@ private:
 
     std::string_view src_;
     std::size_t index_ = 0;
+    std::size_t token_begin_ = 0;
     Position pos_{1, 1};
 };
 
@@ -498,8 +511,9 @@ private:
 
 class Parser {
 public:
-    explicit Parser(std::string_view source, navigation::Syntax* locations = nullptr)
-        : lexer_(source), locations_(locations) { advance(); }
+    explicit Parser(std::string_view source, navigation::Syntax* locations = nullptr,
+                    formatting::Pieces* pieces = nullptr)
+        : lexer_(source), locations_(locations), pieces_(pieces) { advance(); }
 
     Expr single_expression() {
         Expr expr = parse_expression();
@@ -524,6 +538,7 @@ public:
         expect_punct(";", "after the module declaration");
 
         while (is_word("import")) {
+            start_line(formatting::Before::Line);
             advance();
             parse_dotted_name("import name");
             expect_punct(";", "after the import");
@@ -552,6 +567,7 @@ public:
 
 private:
     void parse_item(Program& program) {
+        start_line(formatting::Before::Section);
         const Position start = cur_.pos;
         if (is_word("export")) advance();
         if (is_word("async")) {
@@ -633,12 +649,34 @@ private:
     // ----- token helpers ---------------------------------------------------
 
     void advance() {
-        if (!locations_) { cur_ = lexer_.next(); return; }
+        if (!locations_) {
+            cur_ = lexer_.next(pieces_);
+            if (pieces_ && cur_.kind != Tok::End)
+                pieces_->push_back({lexer_.token_begin(), lexer_.offset(),
+                    cur_.kind == Tok::String ? formatting::Role::String : formatting::Role::Ordinary});
+            return;
+        }
         try { cur_ = lexer_.next(); }
         catch (const Diagnostic& d) {
             // Preserve complete declarations when lookahead reaches unfinished input.
             cur_ = Token{Tok::End, d.pos, {}, false};
         }
+    }
+
+    void mark(formatting::Role role) {
+        if (pieces_ && cur_.kind != Tok::End) pieces_->back().role = role;
+    }
+
+    void start_line(formatting::Before before) {
+        if (pieces_ && cur_.kind != Tok::End) pieces_->back().before = before;
+    }
+
+    // Keep complete literal spelling, including escapes, interpolation and UCUM trivia.
+    void finish_raw(std::size_t count, formatting::Role role) {
+        if (!pieces_) return;
+        pieces_->resize(count);
+        pieces_->back().end = lexer_.offset();
+        pieces_->back().role = role;
     }
 
     Position after_punctuation() const { return {cur_.pos.line, cur_.pos.column + 1}; }
@@ -682,6 +720,7 @@ private:
         if (!is_punct(p)) {
             unexpected("'" + std::string(p) + "' " + std::string(context));
         }
+        if (p == "<") mark(formatting::Role::GenericOpen);
         advance();
     }
 
@@ -716,6 +755,7 @@ private:
     // into '>' and a following '=' (or '==' when another '=' is adjacent), so
     // `let p: Phi<str>=x;` keeps working now that '>=' is a single token.
     void expect_close_angle(std::string_view context) {
+        mark(formatting::Role::GenericClose);
         if (is_punct(">")) {
             advance();
             return;
@@ -727,6 +767,11 @@ private:
             rest.pos.column += 1;
             rest.spaced = false;
             rest.text = lexer_.take_char('=') ? "==" : "=";
+            if (pieces_) {
+                const auto split = pieces_->back().begin + 1;
+                pieces_->back().end = split;
+                pieces_->push_back({split, lexer_.offset()});
+            }
             cur_ = std::move(rest);
             return;
         }
@@ -766,12 +811,14 @@ private:
             syntax_error(cur_.pos, "tuple structs are not supported; declare named fields "
                                    "as 'struct " + structure.name + " { name: T; }'");
         }
+        mark(formatting::Role::BlockOpen);
         expect_punct("{", "to open the struct body, or ';' for a marker struct");
 
         while (!is_punct("}")) {
             if (cur_.kind == Tok::End) {
                 unexpected("'}' to close struct '" + structure.name + "'");
             }
+            start_line(formatting::Before::Line);
             if (is_word("export")) advance();
             if (is_punct("~")) {
                 parse_destructor(structure);
@@ -794,6 +841,7 @@ private:
             expect_punct(";", "after the field declaration");
             structure.fields.push_back(std::move(field));
         }
+        mark(formatting::Role::BlockClose);
         extent(structure.pos, start, after_punctuation());
         advance();  // '}'
         return structure;
@@ -912,11 +960,13 @@ private:
 
     Position parse_block(std::vector<Statement>& body, std::string_view what) {
         LiteralScope scope(*this, true);
+        mark(formatting::Role::BlockOpen);
         expect_punct("{", "to open the " + std::string(what));
         while (!is_punct("}")) {
             if (cur_.kind == Tok::End) {
                 unexpected("'}' to close the " + std::string(what));
             }
+            start_line(formatting::Before::Line);
             if (is_punct(";")) {  // empty statement
                 advance();
                 continue;
@@ -924,6 +974,7 @@ private:
             if (parse_statement(body)) break;  // tail expression ends the block
         }
         const Position end = after_punctuation();
+        mark(formatting::Role::BlockClose);
         advance();  // '}'
         return end;
     }
@@ -1055,6 +1106,7 @@ private:
             type.name = name;
             if (is_punct("<")) {
                 DepthGuard guard(*this, type.pos);
+                mark(formatting::Role::GenericOpen);
                 advance();  // '<'
                 if (is_punct(">")) unexpected("an element type in Channel<T>");
                 TypeRef element = parse_type();
@@ -1102,6 +1154,7 @@ private:
     // symbols separated only by whitespace keep a single space so that, e.g.,
     // `[m L]` is never silently read as `mL`.
     std::string parse_unit() {
+        const auto count = pieces_ ? pieces_->size() : 0;
         const Position open = cur_.pos;
         advance();  // '['
         std::string text;
@@ -1113,6 +1166,7 @@ private:
                     syntax_error(open, "empty unit '[]'; write a unit such as [mg], "
                                        "[mL/h] or [1]");
                 }
+                finish_raw(count, formatting::Role::Unit);
                 advance();
                 return text;
             }
@@ -1311,6 +1365,7 @@ private:
 
     Expr parse_unary() {
         if (is_punct("-") || is_punct("!")) {
+            mark(formatting::Role::Prefix);
             DepthGuard guard(*this, cur_.pos);
             const Position pos = cur_.pos;
             std::string op = cur_.text;
@@ -1329,6 +1384,7 @@ private:
         for (;;) {
             if (is_punct("[")) {
                 const Position pos = cur_.pos;
+                mark(formatting::Role::IndexOpen);
                 advance();  // '['
                 if (is_punct("]")) unexpected("an index expression inside '[ ]'");
                 Expr index = make_node(Expr::Kind::Index, pos, {});
@@ -1432,6 +1488,7 @@ private:
             case Tok::Punct:
                 if (is_punct("(")) {
                     LiteralScope scope(*this, true);
+                    mark(formatting::Role::GroupOpen);
                     advance();
                     Expr inner = parse_expression();
                     expect_punct(")", "to close the parenthesised expression");
@@ -1497,6 +1554,7 @@ private:
                     syntax_error(cur_.pos, "generic arguments are only supported as "
                                            "Point3::<Lps|Ras> and Affine::<Ras,Lps>");
                 }
+                mark(formatting::Role::GenericOpen);
                 advance();
                 std::string generics = expect_frame();
                 if (last_segment == "Affine") {
@@ -1557,6 +1615,7 @@ private:
         expect_punct("|", "to open the task scope binder, e.g. async |scope| { ... }");
         name_at(pos);
         node.text = expect_name("a task scope name");
+        mark(formatting::Role::BinderClose);
         expect_punct("|", "to close the task scope binder");
         if (is_punct("->")) syntax_error(cur_.pos, "the " + path + " body must return void");
         node.args.push_back(parse_block_expr("task scope body"));
@@ -1610,6 +1669,7 @@ private:
     // Parses an f"..." literal.  The current token is FormatStart and the
     // lexer sits just after the opening quote; nothing beyond has been lexed.
     Expr parse_format() {
+        const auto count = pieces_ ? pieces_->size() : 0;
         const Position pos = cur_.pos;
         DepthGuard guard(*this, pos);
         Expr format = make_node(Expr::Kind::Format, pos, {});
@@ -1622,6 +1682,7 @@ private:
             }
             if (!piece.hole) {
                 seal(format);
+                finish_raw(count, formatting::Role::String);
                 advance();  // token after the closing quote
                 return format;
             }
@@ -1651,6 +1712,7 @@ private:
 
     Lexer lexer_;
     navigation::Syntax* locations_;
+    formatting::Pieces* pieces_;
     Token cur_;
     int depth_ = 0;
     bool allow_struct_literal_ = true;  // false only in an unparenthesised if condition
@@ -1662,6 +1724,13 @@ Program parse(std::string_view source) {
     Program program;
     Parser(source).parse_program(program);
     return program;
+}
+
+formatting::Pieces formatting::parse_pieces(std::string_view source) {
+    Program program;
+    Pieces pieces;
+    Parser(source, nullptr, &pieces).parse_program(program);
+    return pieces;
 }
 
 Program navigation::parse_document(std::string_view source, Syntax& locations) {

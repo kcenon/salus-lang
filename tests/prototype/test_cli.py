@@ -37,6 +37,93 @@ class PrototypeCLI(unittest.TestCase):
     def write(self, source):
         self.source.write_text(source, encoding="utf-8")
 
+    def fmt(self, source, *args):
+        return subprocess.run([str(BINARY), "fmt", *args, "--stdin"], input=source, capture_output=True, timeout=12)
+
+    def test_fmt_preserves_source_spelling_comments_and_grammar(self):
+        source = ('\ufeffmodule x;import std.io;\r\n/// 문서 😀\r\n'
+                  'fn main(){let a:Phi<str>=Phi::new("a  b"); // 뒤 😀\r\n'
+                  'let q= /* outer /* nested */ 그대로 */ 3[[degR]/h];'
+                  'let b=[1,2];let x=if(b[0]<b[1]){-b[0]}else{0};'
+                  'io::println(f"{{문자}}  { b [ 0 ] + 1 }\r\n  둘");}').encode()
+        expected = ('\ufeffmodule x;\r\nimport std.io;\r\n\r\n/// 문서 😀\r\nfn main() {\r\n'
+                    '    let a: Phi<str> = Phi::new("a  b"); // 뒤 😀\r\n'
+                    '    let q = /* outer /* nested */ 그대로 */ 3[[degR]/h];\r\n'
+                    '    let b = [1, 2];\r\n    let x = if (b[0] < b[1]) {\r\n'
+                    '        -b[0]\r\n    } else {\r\n        0\r\n    };\r\n'
+                    '    io::println(f"{{문자}}  { b [ 0 ] + 1 }\r\n  둘");\r\n}\r\n').encode()
+        result = self.fmt(source)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
+        self.assertEqual(self.fmt(expected).stdout, expected)
+        for literal in (b'"a  \nb\\u{41}"', b'f"{{}}{ f"x" }"'):
+            text = b'module m;fn main(){let s=' + literal + b';}'
+            self.assertIn(literal, self.fmt(text).stdout)
+        for ending in (b"\r", b"\r\r\n"):
+            result = self.fmt(b"module x;\nfn main() {} // tail" + ending)
+            self.assertEqual(self.fmt(result.stdout).stdout, result.stdout)
+
+    def test_fmt_cli_check_tabs_invalid_input_and_editor_protocol(self):
+        source = b'module x;fn lib(a:[i32;2])->i32{a[0]}'
+        tabs = b'module x;\n\nfn lib(a: [i32; 2]) -> i32 {\n\ta[0]\n}\n'
+        self.assertEqual(self.fmt(source, "--use-tabs").stdout, tabs)
+        spaces = tabs.replace(b"\t", b"  ")
+        self.assertEqual(self.fmt(source, "--indent-width", "2").stdout, spaces)
+        self.assertEqual(json.loads(self.fmt(source, "--editor", "--use-tabs").stdout),
+                         {"salusFormat": 1, "text": tabs.decode()})
+        self.source.write_bytes(source)
+        checked = invoke("fmt", "--check", self.source)
+        self.assertEqual((checked.returncode, checked.stdout, checked.stderr), (1, "", ""))
+        self.assertEqual(self.source.read_bytes(), source)
+        self.assertEqual(self.fmt(tabs, "--check", "--use-tabs").returncode, 0)
+        self.assertEqual(invoke("fmt", "--indent-width", "2", self.source).stdout.encode(), spaces)
+        invalid = b'module x;fn broken(){let x="PRIVATE-SENTINEL'
+        for opts in ([], ["--check"], ["--editor"]):
+            result = self.fmt(invalid, *opts)
+            self.assertEqual((result.returncode, result.stdout), (1, b""))
+            self.assertIn(b"E_SYNTAX", result.stderr)
+            self.assertNotIn(b"PRIVATE-SENTINEL", result.stderr)
+        for opts in (["--indent-width", "0"], ["--indent-width", "17"], ["--indent-width", "x"],
+                     ["--use-tabs", "--indent-width", "2"], ["--editor", "--check"], ["--other"]):
+            self.assertEqual(self.fmt(source, *opts).returncode, 2)
+
+    def test_fmt_preserves_execution_across_backends_and_adds_no_side_effects(self):
+        data = (b'module live;struct N{val:i32;}fn twice(n:N)->i32 post(r:r>=0){n.val*2}'
+                b'fn main(){let val:i32=7;let n=N{val};io::println(f"answer  { twice(n) }");}')
+        self.source.write_bytes(data)
+        formatted = self.fmt(data)
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, b""))
+        self.assertNotEqual(formatted.stdout, data)
+        for content in (data, formatted.stdout):
+            self.source.write_bytes(content)
+            for engine in ("ast", "mir"):
+                result = invoke("run", "--engine", engine, self.source)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "answer  14\n", ""))
+            native = self.source.with_suffix("")
+            self.assertEqual(invoke("build", "-o", native, self.source).returncode, 0)
+            self.assertEqual(subprocess.check_output([str(native)]), b"answer  14\n")
+        # Formatting accepts syntactically valid libraries and never runs their bodies.
+        broken = self.fmt(b'module x;fn unused(){assert(false);let n=unknown;}')
+        self.assertEqual((broken.returncode, broken.stderr), (0, b""))
+
+    def test_fmt_preserves_parser_boundaries_and_is_idempotent_for_repository_examples(self):
+        compact = (b'module x; fn f(p:Channel<Channel<i32>>,q:Phi<str>)->bool {'
+                   b' let a: [i32;2] = [1;2]; let b=1 . /* keep */ method();'
+                   b' task::scope(async |s| { s.spawn(work()); }).await;'
+                   b' (q as Phi<str>==q) }')
+        out = self.fmt(compact)
+        self.assertEqual((out.returncode, out.stderr), (0, b""))
+        for token in (b'Channel<Channel<i32>>', b'[i32; 2] = [1; 2]', b'1 . /* keep */ method()',
+                      b'async |s| {\n        s.spawn(work());\n    }).await;', b'Phi<str> == q'):
+            self.assertIn(token, out.stdout)
+        examples = [f.read_bytes() for f in sorted((ROOT / "examples").glob("*.sal"))]
+        self.assertTrue(examples)
+        for source in [out.stdout, *examples]:
+            if source.startswith((b"// doc: requires ", b"// doc: roadmap(")):
+                continue  # Design examples use language features outside the prototype.
+            first = self.fmt(source)
+            self.assertEqual((first.returncode, first.stderr), (0, b""))
+            self.assertEqual(self.fmt(first.stdout).stdout, first.stdout)
+
     def inspect(self, source):
         result = subprocess.run([str(BINARY), "inspect", "--stdin"], input=source, text=True,
                                 capture_output=True, timeout=12)

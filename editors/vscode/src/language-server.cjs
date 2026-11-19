@@ -2,14 +2,17 @@
 const { createConnection, CancellationTokenSource, TextDocuments, TextDocumentSyncKind } = require('vscode-languageserver/node');
 const { TextDocument } = require('vscode-languageserver-textdocument');
 const { inspectSource } = require('./inspect.cjs');
+const { formatEdits } = require('./formatting.cjs');
 
 const connection = createConnection();
 const documents = new TextDocuments(TextDocument);
 const cache = new Map(); // uri -> { version, controller, promise }
+const formatRequests = new Set();
 const OUTLINE = new Set([12, 23, 6, 8]); // Function, Struct, Method, Field
 let options = {};
 let hierarchical = false;
 let reportedFailure = false;
+let reportedFormatFailure = false;
 
 const isInt = (n) => Number.isInteger(n) && n >= 0;
 const isPos = (p) => !!p && isInt(p.line) && isInt(p.character);
@@ -25,6 +28,12 @@ const safe = (fn, fallback) => async (params, token) => {
 function invalidate(uri) {
   const entry = cache.get(uri);
   if (entry) { entry.controller.abort(); cache.delete(uri); }
+  for (const request of formatRequests) if (request.uri === uri) request.abort();
+}
+
+function invalidateAll() {
+  for (const uri of cache.keys()) invalidate(uri);
+  for (const request of formatRequests) request.abort();
 }
 
 async function resolveCompiler(uri, token) {
@@ -40,7 +49,7 @@ async function resolveCompiler(uri, token) {
 function compile(doc) {
   const hit = cache.get(doc.uri);
   if (hit && hit.version === doc.version) return hit;
-  invalidate(doc.uri);
+  if (hit) invalidate(doc.uri);
   const controller = new AbortController();
   const entry = { version: doc.version, controller };
   const lookup = new CancellationTokenSource();
@@ -107,9 +116,43 @@ connection.onInitialize(({ initializationOptions, capabilities }) => {
       positionEncoding: 'utf-16',
       textDocumentSync: { openClose: true, change: TextDocumentSyncKind.Incremental },
       hoverProvider: true, definitionProvider: true, referencesProvider: true, documentSymbolProvider: true,
+      documentFormattingProvider: true,
     },
   };
 });
+
+connection.onDocumentFormatting(safe(async ({ textDocument, options }, token) => {
+  const doc = documents.get(textDocument.uri);
+  if (!doc || doc.languageId !== 'salus' || token.isCancellationRequested) return [];
+  const source = doc.getText(), version = doc.version;
+  const controller = new AbortController();
+  const lookup = new CancellationTokenSource();
+  let finish;
+  const cancelled = new Promise(resolve => { finish = resolve; });
+  const abort = () => { if (!controller.signal.aborted) { controller.abort(); lookup.cancel(); finish([]); } };
+  const req = { uri: doc.uri, abort };
+  formatRequests.add(req);
+  const subscription = token.onCancellationRequested(abort);
+  try {
+    const work = async () => {
+      const exe = await resolveCompiler(doc.uri, lookup.token);
+      if (controller.signal.aborted) return [];
+      const edits = await formatEdits(exe, doc, source, options, controller.signal);
+      return !controller.signal.aborted && documents.get(doc.uri) === doc && doc.version === version ? edits : [];
+    };
+    return await Promise.race([work(), cancelled]);
+  } catch {
+    if (!reportedFormatFailure && !controller.signal.aborted) {
+      reportedFormatFailure = true;
+      connection.console.warn('Salus formatting requires a working Salus 0.12 or newer compiler.');
+    }
+    return [];
+  } finally {
+    formatRequests.delete(req);
+    subscription.dispose();
+    lookup.dispose();
+  }
+}, []));
 
 connection.onHover(safe(async ({ textDocument, position }, token) => {
   const data = isPos(position) && await analyze(textDocument && textDocument.uri, token);
@@ -175,9 +218,10 @@ documents.onDidChangeContent((e) => invalidate(e.document.uri));
 documents.onDidClose((e) => invalidate(e.document.uri));
 connection.onNotification('salus/configurationChanged', () => {
   reportedFailure = false;
-  for (const uri of cache.keys()) invalidate(uri);
+  reportedFormatFailure = false;
+  invalidateAll();
 });
-connection.onShutdown(() => { for (const uri of [...cache.keys()]) invalidate(uri); });
+connection.onShutdown(invalidateAll);
 
 documents.listen(connection);
 connection.listen();

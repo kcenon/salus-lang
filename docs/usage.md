@@ -65,6 +65,18 @@ VS Code에서 `examples/prototype.sal`을 열고 `main`이 호출하는 `total` 
 
 실행 진입점 없이 함수만 담은 모듈은 `salus check --library 모듈.sal`로 검사한다. 편집기에서는 해당 작업 폴더의 `salus.lint.requireMain`을 `false`로 설정하면 같은 검사를 적용한다. `salus inspect 모듈.sal` 또는 `salus inspect --stdin`은 편집기가 사용하는 선언, 타입과 참조 위치를 JSON으로 출력한다. 구문 오류가 있어도 경계를 찾을 수 있는 다음 선언부터 탐색을 이어 간다. 코드의 유효성 판정에는 `check`를 사용한다.
 
+## 소스 서식 지정하기
+
+저장소 루트에서 다음 명령을 실행하면 서식을 적용한 소스가 표준 출력으로 나온다. 파일을 편집기에 열어 두었다면 **문서 서식 지정**으로 같은 결과를 적용할 수 있다. 명령줄 기본 들여쓰기는 공백 4개다. [VS Code 사용법](../editors/vscode/README.md#salus-문서-서식-지정)
+
+```sh
+compiler/prototype/build/salus fmt examples/prototype.sal
+compiler/prototype/build/salus fmt --check examples/prototype.sal
+compiler/prototype/build/salus fmt --indent-width 2 --stdin < examples/guards.sal
+```
+
+`--check`는 서식이 맞으면 종료 코드 0, 변경이 필요하면 출력 없이 1을 반환한다. 구문 오류는 1과 함께 표준 오류로 위치를 알리고, 잘못된 옵션이나 읽기 오류는 2를 반환한다. `--indent-width`에는 1~16을 지정할 수 있고, 탭을 쓰려면 `--use-tabs`를 선택한다. 진입점 없는 라이브러리와 타입 검사 중인 코드도 구문이 완성되어 있으면 정렬할 수 있다.
+
 ## 대화형 인터프리터에서 함수 시험하기
 
 VS Code에서 `examples/prototype.sal`을 열고 명령 팔레트에서 **Salus: 대화형 인터프리터 열기 (REPL)**를 선택한다. 현재 편집 내용을 저장하고 통합 터미널에 `salus>`가 나타난다. 모듈은 검사 후 로드되며 `main()`을 입력하면 진입점을 실행한다. Salus 파일을 열지 않은 상태에서 같은 명령을 선택하면 빈 세션이 열린다.

@@ -3,6 +3,7 @@ const { spawn } = require("node:child_process");
 const { once } = require("node:events");
 const path = require("node:path");
 const test = require("node:test");
+const { TextDocument } = require("vscode-languageserver-textdocument");
 const { createMessageConnection, StreamMessageReader, StreamMessageWriter, CancellationTokenSource } =
   require("vscode-jsonrpc/node");
 
@@ -40,7 +41,8 @@ async function connect(t, { resolve, hierarchical = true } = {}) {
   });
   assert.equal(capabilities.positionEncoding, "utf-16");
   assert.equal(capabilities.textDocumentSync.change, 2);
-  for (const feature of ["hoverProvider", "definitionProvider", "referencesProvider", "documentSymbolProvider"])
+  for (const feature of ["hoverProvider", "definitionProvider", "referencesProvider", "documentSymbolProvider",
+    "documentFormattingProvider"])
     assert.equal(capabilities[feature], true);
   await rpc.sendNotification("initialized", {});
   return {
@@ -146,5 +148,76 @@ test("a failed compiler can recover on the same version without exposing its std
   assert.deepEqual(await ls.ask("documentSymbol"), []);
   assert.deepEqual((await ls.ask("documentSymbol")).map(s => s.name), ["restored"]);
   assert.equal(calls, 2);
+  assert.equal(ls.warnings.length, 1);
+});
+
+test("document formatting returns minimal UTF-16 edits, follows indentation and preserves literal bytes", async t => {
+  const ls = await connect(t);
+  const prefix = "// 그대로 😀\r\nmodule fmt;\r\n\r\nfn main() {\r\n";
+  const text = prefix + 'let x=f"😀 { 2 + 3 }";\r\n}\r\n';
+  await ls.open(text);
+  const opts = { options: { tabSize: 2, insertSpaces: true } };
+  const edits = await ls.ask("formatting", opts);
+  assert.equal(edits.length, 1);
+  assert.deepEqual(edits[0].range.start, { line: 4, character: 0 });
+  const doc = TextDocument.create(uri, "salus", 1, text);
+  const formatted = TextDocument.applyEdits(doc, edits);
+  assert.equal(formatted, prefix + '  let x = f"😀 { 2 + 3 }";\r\n}\r\n');
+  await ls.change(2, { text: formatted });
+  assert.deepEqual(await ls.ask("formatting", opts), []);
+  const tabEdits = await ls.ask("formatting", { options: { tabSize: 8, insertSpaces: false } });
+  assert.equal(TextDocument.applyEdits(TextDocument.create(uri, "salus", 2, formatted), tabEdits),
+    formatted.replace("  let", "\tlet"));
+  await ls.change(3, { text: 'module x;fn broken() { let s = "PRIVATE-SENTINEL' });
+  assert.deepEqual(await ls.ask("formatting", opts), []);
+  assert.deepEqual(ls.warnings, []);
+});
+
+test("formatting cancels hung compiler lookups on edits, close, config changes and client cancellation",
+  { timeout: 15000 }, async t => {
+    let gate;
+    const ls = await connect(t, { resolve: async () => {
+      if (gate) {
+        const current = gate;
+        gate = undefined;
+        current.started.resolve();
+        await current.finish.promise;
+      }
+      return compiler;
+    } });
+    const source = "module x;fn main(){}";
+    await ls.open(source);
+    const options = { options: { insertSpaces: true, tabSize: 4 } };
+    for (const action of ["navigation", "change", "close", "config", "cancel"]) {
+      const waiting = gate = { started: deferred(), finish: deferred() };
+      const token = new CancellationTokenSource();
+      const pending = ls.ask("formatting", options, token.token);
+      await waiting.started.promise;
+      if (action === "navigation") {
+        assert.equal((await ls.ask("documentSymbol"))[0].name, "main");
+        waiting.finish.resolve();
+        assert.equal((await pending).length, 1);
+        token.dispose();
+        continue;
+      }
+      if (action === "change") await ls.change(2, { text: source + " " });
+      if (action === "close") {
+        await ls.rpc.sendNotification("textDocument/didClose", { textDocument });
+        await ls.open(source, 2);
+      }
+      if (action === "config") await ls.rpc.sendNotification("salus/configurationChanged");
+      if (action === "cancel") token.cancel();
+      assert.deepEqual(await pending, []);
+      waiting.finish.resolve();
+      token.dispose();
+    }
+    assert.equal((await ls.ask("formatting", options)).length, 1);
+    assert.deepEqual(ls.warnings, []);
+  });
+
+test("a tool that exits successfully with no format response cannot erase a buffer", async t => {
+  const ls = await connect(t, { resolve: () => "/usr/bin/true" });
+  await ls.open('module app;fn main(){let s="PRIVATE-SENTINEL";}');
+  for (let i = 0; i < 2; ++i) assert.deepEqual(await ls.ask("formatting", { options: {} }), []);
   assert.equal(ls.warnings.length, 1);
 });

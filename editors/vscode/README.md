@@ -9,7 +9,7 @@
 VS Code의 **Extensions: Install from VSIX...** 명령에서 사용하는 운영체제와 CPU에 맞는 VSIX를 선택한다. Apple Silicon Mac에서는 터미널에서도 아래처럼 설치할 수 있다. 패키지에는 Salus 인터프리터, 컴파일러와 네이티브 런타임이 들어 있다. [VS Code의 VSIX 설치 안내](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
 
 ```sh
-code --install-extension editors/vscode/salus-darwin-arm64-0.11.0.vsix
+code --install-extension editors/vscode/salus-darwin-arm64-0.12.0.vsix
 ```
 
 ## 편집기에서 실행하고 빌드하기
@@ -118,6 +118,23 @@ fn main() { io::println(divide(7, 0)); }
 
 다른 LSP 편집기에서도 설치된 확장의 `src/language-server.cjs`를 `node 경로/src/language-server.cjs --stdio`로 실행할 수 있다. 초기화 옵션 `compilerPath`에 Salus 0.11 이상의 실행 파일을 지정하거나 `salus`를 `PATH`에 둔다. 서버는 열린 문서의 UTF-16 위치를 사용한다. [Language Server Protocol 3.17](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/)
 
+## Salus 문서 서식 지정
+
+신뢰한 창에서 `.sal` 파일을 열고 명령 팔레트의 **문서 서식 지정(Format Document)**을 실행한다. macOS 기본 단축키는 **⇧⌥F**다. 상태 표시줄의 들여쓰기 설정에 따라 탭이나 공백을 사용한다. 함수·구조체 본문, 문장, 연산자 주변 공백을 정리하고, 주석·문자열 보간·단위 표기의 내용은 보존한다. 편집 중 구문 오류가 있으면 먼저 문제 패널에서 해당 위치를 확인한다. [VS Code 서식 지정](https://code.visualstudio.com/docs/editing/codebasics#_formatting)
+
+Salus 파일을 저장할 때마다 적용하려면 작업 폴더의 `.vscode/settings.json`에 다음 설정을 넣는다.
+
+```json
+{
+  "[salus]": {
+    "editor.defaultFormatter": "salus-lang.salus",
+    "editor.formatOnSave": true
+  }
+}
+```
+
+스케줄 재현 구성은 소스의 정확한 바이트를 기록한다. 서식 변경을 저장한 뒤 새 소스로 디버깅하려면 스케줄을 다시 탐색해 저장한다.
+
 ## 편집 중 오류 확인하기
 
 1. 신뢰한 작업 공간에서 `tests/prototype/cases/unit.sal`을 연다. 5행의 `mass + elapsed`에서 `+`에 밑줄이 생긴다. 마우스를 올리거나 **보기 → 문제**를 열면 질량과 시간을 더할 수 없다는 설명과 `E_UNIT` 코드가 보인다.
@@ -150,7 +167,7 @@ npm test
 npm run package
 ```
 
-패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.11.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 정의 이동·참조·호버·개요, 린트, 두 인터프리터, REPL 입력, 네이티브 빌드, 디버거와 스케줄 재현을 시험한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
+패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.12.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 문서·저장 시 서식 지정, 정의 이동·참조·호버·개요, 린트, 두 인터프리터, REPL 입력, 네이티브 빌드, 디버거와 스케줄 재현을 시험한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
 
 ```sh
 npm run test:editor -- "/Applications/Visual Studio Code.app/Contents/MacOS/Code"
