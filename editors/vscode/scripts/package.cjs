@@ -35,7 +35,7 @@ try {
   // Keep runtime dependencies inside the two entry points. A VSIX install
   // must work offline and doesn't have the development tree's node_modules.
   const bundled = esbuild.buildSync({
-    absWorkingDir: root, entryPoints: ["src/language-client.cjs", "src/language-server.cjs"],
+    absWorkingDir: root, entryPoints: ["src/language-client.cjs", "src/language-server.cjs", "src/launch-config.cjs"],
     outdir: path.join(stage, "src"), outExtension: { ".js": ".cjs" },
     bundle: true, platform: "node", format: "cjs", target: "node16",
     external: ["vscode", "./inspect.cjs", "./compiler.cjs", "./formatting.cjs"], metafile: true

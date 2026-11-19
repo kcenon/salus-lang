@@ -4,6 +4,8 @@ const fs = require("node:fs/promises");
 const vscode = require("vscode");
 const { resolveCompiler, resolveClang, savedSource, programDirectory } = require("./compiler.cjs");
 const { exploreSchedules, replaySaved, registerProfiles, scheduleArgs } = require("./schedules.cjs");
+const { registerProjectLaunch } = require("./launch.cjs");
+const { taskProcess } = require("./task-process.cjs");
 
 const { recordRun, replayRecording, replayArgs } = require("./recordings.cjs");
 
@@ -98,13 +100,13 @@ function activateTasks(context) {
   const busy = new Set();
   const savedSchedules = path.join(context.globalStorageUri.fsPath, "schedules-v1");
   registerProfiles(context, savedSchedules);
+  registerProjectLaunch(context, savedSchedules);
 
   function task(target, label, command, args, { build = false, compiler = true, clang } = {}) {
     const definition = { type: "salus", id: `${process.pid}-${++sequence}` };
-    const options = { cwd: target.cwd };
-    if (clang) options.env = { SALUS_CLANGXX: clang };
+    const processInfo = taskProcess(command, args, target.cwd, clang);
     const result = new vscode.Task(definition, target.scope, `${label}: ${target.name}`, "salus",
-      new vscode.ProcessExecution(command, args, options), compiler ? ["$salus-compiler"] : []);
+      new vscode.ProcessExecution(processInfo.command, processInfo.args, processInfo.options), compiler ? ["$salus-compiler"] : []);
     if (build) result.group = vscode.TaskGroup.Build;
     result.presentationOptions = {
       reveal: vscode.TaskRevealKind.Always, focus: !build, panel: vscode.TaskPanelKind.Shared, clear: true

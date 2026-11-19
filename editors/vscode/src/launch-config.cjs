@@ -1,0 +1,60 @@
+const { isDeepStrictEqual } = require("node:util");
+const { parseTree, getNodeValue, createScanner, SyntaxKind } = require("jsonc-parser");
+
+// Offsets are UTF-16, as in VS Code's TextDocument. Only the gap after the
+// final entry may need changing, to put the new comma before its line comment.
+function planLaunch(text, profile, {insertSpaces, tabSize, eol}) {
+  const bom = text.startsWith("\uFEFF") ? 1 : 0;
+  const source = text.slice(bom), errors = [];
+  const root = parseTree(source, errors, {allowTrailingComma: true, allowEmptyContent: true});
+  if (errors.length) {
+    const line = source.slice(0, errors[0].offset).split(/\r\n|\r|\n/).length;
+    throw new Error(`launch.json ${line}행의 JSON 구문을 확인하세요.`);
+  }
+  const unit = insertSpaces ? " ".repeat(Math.min(10, Math.max(1, tabSize))) : "\t";
+  const render = (value, indent) => JSON.stringify(value, null, unit).replace(/\n/g, () => eol + indent);
+  if (!root) {
+    const before = source && !/[\r\n]$/.test(source) ? eol : "";
+    return {offset: text.length, length: 0, content: before + render({version: "0.2.0", configurations: [profile]}, "") + eol};
+  }
+  if (root.type !== "object") throw new Error("launch.json의 최상위 값은 객체여야 합니다.");
+  function array(name) {
+    const entries = root.children.filter(p => p.children[0].value === name);
+    if (entries.length > 1) throw new Error(`launch.json에 ${name} 속성이 중복되어 있습니다.`);
+    const value = entries[0]?.children[1];
+    if (value && value.type !== "array") throw new Error(`launch.json의 ${name} 값은 배열이어야 합니다.`);
+    return value;
+  }
+  const configs = array("configurations"), compounds = array("compounds");
+  const named = list => (list?.children || []).filter(n => n.type === "object").map(getNodeValue)
+    .filter(value => value.name === profile.name);
+  const existing = named(configs);
+  if (named(compounds).length || existing.length > 1) throw new Error(`실행 구성 이름 ‘${profile.name}’이 중복됩니다.`);
+  if (existing.length) {
+    // getNodeValue creates prototype-free objects. Compare plain JSON values.
+    if (isDeepStrictEqual(JSON.parse(JSON.stringify(existing[0])), profile)) return;
+    throw new Error(`다른 실행 구성이 ‘${profile.name}’ 이름을 사용 중입니다.`);
+  }
+
+  const target = configs || root;
+  const last = target.children[target.children.length - 1];
+  const close = target.offset + target.length - 1;
+  const lineStart = pos => Math.max(source.lastIndexOf("\n", pos - 1), source.lastIndexOf("\r", pos - 1)) + 1;
+  const prefix = pos => source.slice(lineStart(pos), pos);
+  const base = /^[ \t]*/.exec(prefix(target.offset))[0];
+  const indent = last && /^[ \t]*$/.test(prefix(last.offset)) ? prefix(last.offset) : base + unit;
+  const child = configs ? render(profile, indent) : '"configurations": ' + render([profile], indent);
+  const separateLine = /^[ \t]*$/.test(prefix(close));
+  const at = separateLine ? lineStart(close) : close;
+  const lastEnd = last ? last.offset + last.length : at;
+  const scanner = createScanner(source, true);
+  scanner.setPosition(lastEnd);
+  const trailingComma = !!last && scanner.scan() === SyntaxKind.CommaToken;
+  const from = last && !trailingComma ? lastEnd : at;
+  const gap = (last && !trailingComma ? "," : "") + source.slice(from, at);
+  const content = gap + (separateLine ? "" : eol) + indent + child + (trailingComma ? "," : "") +
+    eol + (separateLine ? "" : base);
+  return {offset: bom + from, length: at - from, content};
+}
+
+module.exports = { planLaunch };

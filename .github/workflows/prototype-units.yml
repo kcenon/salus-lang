@@ -18,8 +18,10 @@ jobs:
       - name: Build Salus prototype and test the CLI
         run: make -C compiler/prototype test
 
-      - name: Exercise the debug adapter with the real MIR interpreter
-        run: node --test editors/vscode/test/debug.test.cjs editors/vscode/test/replay.test.cjs
+      - name: Test the VS Code extension with the Salus toolchain
+        run: |
+          npm --prefix editors/vscode ci
+          npm --prefix editors/vscode test
 
       - name: Run user verification and check its failure reporting
         run: |

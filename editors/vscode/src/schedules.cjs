@@ -1,7 +1,7 @@
 const { execFile } = require("node:child_process");
 const path = require("node:path");
 const vscode = require("vscode");
-const { makeProfile, saveRecord, removeRecord, profiles } = require("./replay-profiles.cjs");
+const { readConfigPath, makeProfile, saveRecord, removeRecord, profiles } = require("./replay-profiles.cjs");
 
 const validFingerprint = value => typeof value === "string" && value.length === 132 && /^v1\.[0-9a-f]{64}\.[0-9a-f]{64}$/.test(value);
 
@@ -28,7 +28,8 @@ function resolveSchedule(config, folder, program) {
   if (!config.schedulePath || typeof config.scheduleInput !== "string" || !config.scheduleInput) {
     throw new Error("scheduleInput에는 schedulePath와 함께 사용할 입력 파일의 경로를 지정하세요.");
   }
-  return { ...config, scheduleInput: path.resolve(folder?.uri.fsPath || path.dirname(program), config.scheduleInput) };
+  const base = folder?.uri.fsPath || path.dirname(program);
+  return { ...config, scheduleInput: path.resolve(base, readConfigPath(config.scheduleInput, base)) };
 }
 
 const upgrade = "재현 구성을 저장하려면 Salus 실행 파일을 0.9.0 이상으로 갱신하세요.";

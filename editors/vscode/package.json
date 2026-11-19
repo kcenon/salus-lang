@@ -2,7 +2,7 @@
   "name": "salus",
   "displayName": "Salus",
   "description": "Navigate, check, run, debug and build Salus programs with the bundled language server, interpreter and native compiler.",
-  "version": "0.17.1",
+  "version": "0.18.0",
   "publisher": "salus-lang",
   "private": true,
   "engines": {
@@ -28,6 +28,7 @@
       { "command": "salus.runFile", "category": "Salus", "title": "현재 파일 실행", "icon": "$(play)", "enablement": "isWorkspaceTrusted" },
       { "command": "salus.testFile", "category": "Salus", "title": "현재 파일 테스트", "icon": "$(beaker)", "enablement": "isWorkspaceTrusted" },
       { "command": "salus.runFileWith", "category": "Salus", "title": "실행 방식 선택 후 실행", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.addLaunchConfiguration", "category": "Salus", "title": "프로젝트 실행 구성에 추가", "icon": "$(pin)", "enablement": "isWorkspaceTrusted && workspaceFolderCount > 0" },
       { "command": "salus.startRepl", "category": "Salus", "title": "대화형 인터프리터 열기 (REPL)", "enablement": "isWorkspaceTrusted" },
       { "command": "salus.debugFile", "category": "Salus", "title": "현재 파일 디버그", "icon": "$(debug-alt)", "enablement": "isWorkspaceTrusted" },
       { "command": "salus.reloadFunctions", "category": "Salus", "title": "수정한 함수 본문 적용", "enablement": "isWorkspaceTrusted && debugType == salus" },
@@ -45,6 +46,7 @@
         { "command": "salus.runFile", "when": "editorLangId == salus" },
         { "command": "salus.testFile", "when": "editorLangId == salus" },
         { "command": "salus.runFileWith", "when": "editorLangId == salus" },
+        { "command": "salus.addLaunchConfiguration", "when": "editorLangId == salus && workspaceFolderCount > 0 && isWorkspaceTrusted" },
         { "command": "salus.debugFile", "when": "editorLangId == salus" },
         { "command": "salus.reloadFunctions", "when": "debugType == salus && isWorkspaceTrusted" },
         { "command": "salus.recordRun", "when": "editorLangId == salus" },
@@ -61,6 +63,7 @@
         { "command": "salus.debugFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@1" },
         { "command": "salus.testFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@3.05" },
         { "command": "salus.runFileWith", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@2" },
+        { "command": "salus.addLaunchConfiguration", "when": "resourceLangId == salus && isWorkspaceTrusted && workspaceFolderCount > 0", "group": "1_run@3.15" },
         { "command": "salus.startRepl", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@2.5" },
         { "command": "salus.reloadFunctions", "when": "resourceLangId == salus && debugType == salus && isWorkspaceTrusted", "group": "1_run@2.6" },
         { "command": "salus.recordRun", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@3.1" },
@@ -178,12 +181,13 @@
   },
   "files": ["README.md", "THIRD-PARTY-NOTICES.txt", "language-configuration.json", "syntaxes/", "snippets/", "src/", "bin/"],
   "scripts": {
-    "test": "node --test test/grammar.test.cjs test/lint.test.cjs test/debug.test.cjs test/replay.test.cjs test/navigation.test.cjs test/testing.test.cjs",
+    "test": "node --test test/grammar.test.cjs test/lint.test.cjs test/debug.test.cjs test/replay.test.cjs test/navigation.test.cjs test/testing.test.cjs test/launch.test.cjs",
     "test:editor": "node test/editor.cjs",
     "package": "node scripts/package.cjs"
   },
   "devDependencies": {
     "esbuild": "0.25.12",
+    "jsonc-parser": "3.3.1",
     "vscode-languageclient": "8.1.0",
     "vscode-languageserver": "8.1.0",
     "vscode-languageserver-textdocument": "1.0.12",

@@ -9,7 +9,7 @@
 VS Code의 **Extensions: Install from VSIX...** 명령에서 사용하는 운영체제와 CPU에 맞는 VSIX를 선택한다. Apple Silicon Mac에서는 터미널에서도 아래처럼 설치할 수 있다. 패키지에는 Salus 인터프리터, 컴파일러와 네이티브 런타임이 들어 있다. [VS Code의 VSIX 설치 안내](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
 
 ```sh
-code --install-extension editors/vscode/salus-darwin-arm64-0.17.1.vsix
+code --install-extension editors/vscode/salus-darwin-arm64-0.18.0.vsix
 ```
 
 ## 편집기에서 실행하고 빌드하기
@@ -27,7 +27,11 @@ code --install-extension editors/vscode/salus-darwin-arm64-0.17.1.vsix
 
 ### 프로젝트의 시작 파일과 실행 방식 지정하기
 
-프로젝트를 폴더로 열고 다음 내용을 `.vscode/launch.json`에 저장한다. 아래 예제는 Salus 저장소의 `examples/prototype.sal`을 시작 파일로 지정한다. 다른 프로젝트에서는 `program`을 해당 파일 경로로 바꾼다.
+1. 폴더로 연 프로젝트에서 `examples/prototype.sal`을 열고 편집기 **… → 프로젝트 실행 구성에 추가**를 선택한다.
+2. **AST 인터프리터**, **MIR 인터프리터**, **네이티브 빌드 후 실행** 중 하나를 고른다. 확장이 소스가 속한 폴더의 `.vscode/launch.json`에 시작 파일과 실행 방식을 기록한다. 이 문서에 저장 전 편집이 있으면 추가된 내용과 함께 확인한 뒤 저장한다.
+3. **실행 및 디버그**의 목록에서 추가한 구성을 선택한다. 다른 소스를 연 상태에서도 **Ctrl+F5**는 지정한 프로그램을 실행하고 **F5**는 그 프로그램의 MIR 디버거를 연다. 네이티브를 골랐다면 Ctrl+F5로 빌드한 결과에서 `1 g`, `0 mm`, `accepted`를 확인할 수 있다.
+
+같은 파일에 여러 실행 방식을 등록할 수 있다. 같은 구성을 다시 고르면 항목 하나를 유지한다. 이미 같은 이름에 다른 내용이 있으면 확장이 충돌을 알려 준다. 직접 작성할 때는 다음과 같이 시작 파일과 방식을 지정한다.
 
 ```json
 {
@@ -110,7 +114,7 @@ fn main() { io::println(divide(7, 0)); }
 
 1. 탐색 결과가 열려 있으면 **이 목록에서 재현 구성 저장…**을 눌러 보관할 패닉이나 반환값을 고른다. 편집기 **… → 스케줄 재현 구성 저장**으로 탐색과 저장을 바로 시작할 수도 있다. 확장은 현재 VS Code 프로필에 파일 위치, 태스크 선택 경로, 결과 종류와 소스·입력의 식별값을 저장한다. 입력 파일을 사용했다면 그 파일도 원래 위치에 보관한다.
 2. 나중에 같은 소스를 열고 **… → 저장한 스케줄 재현**에서 항목을 선택한다. 창을 다시 열거나 탐색 한도를 바꾼 뒤에도 저장한 경로를 바로 디버그할 수 있다. 필요가 없어진 구성은 목록의 **저장 항목 삭제…**에서 지운다.
-3. 반복 실행하려면 **실행 및 디버그**의 구성 목록에서 **Salus MIR**의 자동 실행 구성을 열고 저장한 결과를 선택한다. 이후 **F5**는 같은 디버그 구성을 실행한다. **Ctrl+F5**는 `salus.run.engine` 또는 구성의 `runMode`에 따라 AST·MIR·네이티브를 사용한다.
+3. 폴더 창에서 같은 스케줄을 **F5**로 반복하려면 **… → 프로젝트 실행 구성에 추가**에서 저장한 패닉이나 반환값을 고른다. **실행 및 디버그** 목록에서 그 이름을 선택한다. 창을 다시 열거나 다른 실행 구성을 편집한 뒤에도 이 프로젝트 항목으로 같은 경로를 재현할 수 있다. 실행 구성에는 소스·입력 파일 경로, 스케줄과 식별값이 들어간다. **Ctrl+F5**는 `salus.run.engine` 또는 구성의 `runMode`를 따른다. 파일 하나만 연 창에서는 **저장한 스케줄 재현**으로 다시 시작한다.
 
 0.9.0 실행기는 탐색에서 실제로 읽은 소스와 입력 바이트로 식별값을 만든다. 공백이나 줄바꿈만 바꾸어도, 저장했던 입력 파일의 내용을 바꾸어도 재현 실행은 종료 코드 2로 중단된다. 터미널에서 소스와 입력 중 어느 쪽이 달라졌는지 확인할 수 있다. 변경된 프로그램을 검토하려면 다시 탐색해서 새 결과를 저장한다. 네이티브는 빌드 시 소스를 검사하고 실행 시 입력을 검사한다.
 
@@ -217,7 +221,7 @@ npm test
 npm run package
 ```
 
-패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.17.1.vsix`를 생성한다. 아래 명령은 임시 프로필에서 문서·저장 시 서식 지정, 정의 이동·참조·호버·개요, 린트, 두 인터프리터, REPL 입력, 네이티브 빌드, 디버거의 수동·저장 시 본문 교체와 공유 셀 데이터 중단점, 스케줄 재현, 암호화된 기록을 저장하고 창을 다시 연 뒤 중단점에서 재생하는 과정을 시험한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
+패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.18.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 서식 지정과 코드 탐색, 린트, 테스트 탐색기, 두 인터프리터, REPL, 네이티브 빌드, 핫 리로드와 데이터 중단점을 시험한다. 프로젝트 실행 구성은 실제 파일에 저장하고 창을 다시 연 뒤, 다른 구성을 추가한 상태에서 F5로 같은 스케줄에 멈추는지 확인한다. 암호화된 실행 기록도 다시 열어 중단점에서 재생한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
 
 ```sh
 npm run test:editor -- "/Applications/Visual Studio Code.app/Contents/MacOS/Code"

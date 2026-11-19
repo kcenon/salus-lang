@@ -1,6 +1,7 @@
 const { createHash, randomUUID } = require("node:crypto");
 const fs = require("node:fs/promises");
 const path = require("node:path");
+const { fileURLToPath, pathToFileURL } = require("node:url");
 
 const digest = text => createHash("sha256").update(text).digest("hex");
 
@@ -8,16 +9,28 @@ function configPath(file, folder) {
   if (folder) {
     const relative = path.relative(folder, file);
     if (relative && relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative)) {
-      return relative.split(path.sep).join("/");
+      const parts = relative.split(path.sep);
+      const local = parts.join("/");
+      // Keep literal filenames out of VS Code's variable substitution step.
+      if (local.includes("${") || local.startsWith("file:./")) return "file:./" + parts.map(encodeURIComponent).join("/");
+      return local;
     }
   }
-  return file;
+  return file.includes("${") ? pathToFileURL(file).href : file;
+}
+
+function readConfigPath(value, folder) {
+  if (typeof value !== "string") return value;
+  if (value.startsWith("file:///")) return fileURLToPath(value);
+  if (value.startsWith("file:./") && folder)
+    return fileURLToPath(new URL(value, pathToFileURL(folder + path.sep)));
+  return value;
 }
 
 function makeProfile(record, folder) {
   const outcome = record.panic ? `패닉 ${record.line}행` : `반환 ${record.result ?? "()"}`;
   return {
-    type: "salus", request: "launch", name: `Salus 재현 · ${path.basename(record.program)} · ${outcome}`,
+    type: "salus", request: "launch", name: `Salus 재현 · ${path.basename(record.program).replace(/\$\{/g, "%24{")} · ${outcome}`,
     program: configPath(record.program, folder),
     ...(record.input ? {scheduleInput: configPath(record.input, folder)} : {}),
     schedulePath: record.pathToken, scheduleFingerprint: record.fingerprint,
@@ -77,4 +90,4 @@ async function profiles(directory, include, folder) {
   return entries;
 }
 
-module.exports = { makeProfile, saveRecord, removeRecord, profiles };
+module.exports = { configPath, readConfigPath, makeProfile, saveRecord, removeRecord, profiles };

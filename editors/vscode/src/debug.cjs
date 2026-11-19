@@ -4,6 +4,7 @@ const vscode = require("vscode");
 const { resolveCompiler, savedSource, programDirectory } = require("./compiler.cjs");
 const { SalusDebugSession } = require("./debug-adapter.cjs");
 const { resolveSchedule, scheduleArgs } = require("./schedules.cjs");
+const { readConfigPath } = require("./replay-profiles.cjs");
 
 const { replayArgs, resolveRecording } = require("./recordings.cjs");
 
@@ -112,10 +113,11 @@ function activateDebug(context, runProgram) {
       return config;
     },
     async resolveDebugConfigurationWithSubstitutedVariables(folder, config) {
-      if (typeof config.program !== "string" || (!path.isAbsolute(config.program) && !folder)) {
+      const file = readConfigPath(config.program, folder?.uri.fsPath);
+      if (typeof file !== "string" || (!path.isAbsolute(file) && !folder)) {
         throw new Error("디버그할 Salus 파일의 절대 경로를 지정하세요.");
       }
-      const program = path.resolve(folder?.uri.fsPath || "", config.program);
+      const program = path.resolve(folder?.uri.fsPath || "", file);
       const uri = await savedSource(sourceUri(program, folder));
       if (!uri) return null;
       const resolved = resolveRecording({ ...config, program: uri.fsPath }, folder, program);

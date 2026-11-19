@@ -244,6 +244,13 @@ async function checkSchedules(vscode, work) {
   }
 }
 
+async function pinProjectProfile(vscode, uri) {
+  const choice = vscode.commands.executeCommand("salus.addLaunchConfiguration", uri);
+  const accept = setInterval(() => vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem"), 150);
+  try { return await choice; }
+  finally { clearInterval(accept); }
+}
+
 async function checkRunProfiles(vscode, work, compiler) {
   const name = "실행 'profile $x'.sal";
   const file = path.join(work, name);
@@ -282,7 +289,8 @@ async function checkRunProfiles(vscode, work, compiler) {
     const { session, messages } = sessions[next];
     if (during) await during(session);
     await until("ordinary session exit", () => messages.some(m => m.event === "terminated"));
-    assert.deepEqual(messages.filter(m => m.event === "exited").map(m => m.body.exitCode), [code]);
+    assert.deepEqual(messages.filter(m => m.event === "exited").map(m => m.body.exitCode), [code],
+      JSON.stringify({config: session.configuration, tasks: tasks.slice(firstTask)}));
     assert.equal(messages.filter(m => m.event === "terminated").length, 1);
     assert.ok(!messages.some(m => m.event === "stopped"));
     return tasks.slice(firstTask);
@@ -301,8 +309,54 @@ async function checkRunProfiles(vscode, work, compiler) {
 
     if (folder) {
       const launch = { ...profile, program: "${workspaceFolder}/" + name };
-      await vscode.workspace.fs.writeFile(vscode.Uri.joinPath(folder.uri, ".vscode", "launch.json"),
-        Buffer.from(JSON.stringify({ version: "0.2.0", configurations: [launch] })));
+      const launchUri = vscode.Uri.joinPath(folder.uri, ".vscode", "launch.json");
+      const pinned = vscode.Uri.joinPath(folder.uri, "고정 ${file}.sal");
+      fs.writeFileSync(pinned.fsPath, 'module pin; fn main() { io::println("pinned"); }');
+      const exe = path.join(work, ".salus-build", "고정 ${file}");
+      const observer = path.join(work, "project compiler"), log = observer + ".jsonl";
+      fs.writeFileSync(observer, "#!/usr/bin/env node\nconst args=process.argv.slice(2);\n" +
+        "if (['run','build'].includes(args[0])) require('node:fs').appendFileSync(" + JSON.stringify(log) +
+        ", JSON.stringify(args)+'\\n');\nprocess.exit(require('node:child_process').spawnSync(" + JSON.stringify(compiler) +
+        ",args,{stdio:'inherit'}).status ?? 2);", {mode: 0o755});
+      const tools = vscode.workspace.getConfiguration("salus", uri);
+      const previousCompiler = tools.inspect("compilerPath").workspaceValue;
+      await tools.update("compilerPath", observer, target);
+      for (const mode of ["ast", "mir", "native"]) {
+        await config.update("engine", mode, target);
+        await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(pinned));
+        const added = await pinProjectProfile(vscode, pinned);
+        assert.equal(added?.status, mode === "mir" ? "pending" : "saved");
+        const launchDoc = await vscode.workspace.openTextDocument(launchUri);
+        if (mode === "mir") {
+          assert.ok(launchDoc.isDirty);
+          assert.doesNotMatch(fs.readFileSync(launchUri.fsPath, "utf8"), /사용자가 편집 중인 설명/);
+          assert.match(launchDoc.getText(), /사용자가 편집 중인 설명/);
+          assert.ok(await launchDoc.save());
+        }
+        await until("pinned configuration in launch.json", () => vscode.workspace.getConfiguration("launch", pinned)
+          .get("configurations", []).some(c => c.name === added.name));
+        const saved = fs.readFileSync(launchUri.fsPath, "utf8");
+        assert.equal((await pinProjectProfile(vscode, pinned))?.status, "exists");
+        assert.equal(fs.readFileSync(launchUri.fsPath, "utf8"), saved);
+        await vscode.window.showTextDocument(doc);
+        const runPinned = () => vscode.debug.startDebugging(folder, added.name, {noDebug: true});
+        const args = ["run", ...(mode === "mir" ? ["--engine", "mir"] : []), pinned.fsPath];
+        const finished = await exercise(runPinned, 0);
+        assert.deepEqual(finished.map(t => t.code), mode === "native" ? [0, 0] : [0]);
+        assert.deepEqual(JSON.parse(fs.readFileSync(log, "utf8").trimEnd().split("\n").at(-1)),
+          mode === "native" ? ["build", "-o", exe, pinned.fsPath] : args);
+        if (mode === "native") assert.equal(execFileSync(exe, {encoding: "utf8"}), "pinned\n");
+        if (mode === "ast") {
+          const editor = await vscode.window.showTextDocument(launchDoc);
+          const offset = launchDoc.getText().indexOf("[") + 1;
+          assert.ok(offset > 0);
+          assert.ok(await editor.edit(edit => edit.insert(launchDoc.positionAt(offset),
+            '\n    // 사용자가 편집 중인 설명\n    ' + JSON.stringify(launch) + ',')));
+        }
+      }
+      await tools.update("compilerPath", previousCompiler, target);
+      assert.match(fs.readFileSync(launchUri.fsPath, "utf8"), /사용자가 편집 중인 설명/);
+      await config.update("engine", "mir", target);
       await until("named launch configuration", () => vscode.workspace.getConfiguration("launch", uri)
         .get("configurations", []).some(c => c.name === profile.name));
       await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(work, "case.sal"))));
@@ -579,6 +633,12 @@ async function checkRunAndBuild(vscode, work, extension) {
   await checkPanic(vscode, work);
   await checkSchedules(vscode, work);
   await checkRunProfiles(vscode, work, compiler);
+  if (vscode.workspace.workspaceFolders?.length) {
+    const witness = vscode.Uri.file(path.join(work, "스케줄 경합.sal"));
+    const pinned = await pinProjectProfile(vscode, witness);
+    assert.equal(pinned?.status, "saved");
+    assert.match(pinned.name, /패닉/);
+  }
   await checkRecording(vscode, work, compiler);
   await checkHotReload(vscode, work, compiler);
   await checkDataBreakpoints(vscode, work);
@@ -812,7 +872,21 @@ async function checkReopenedProfile(vscode, work) {
     await pick;
     await finish(1);
     await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
-    await vscode.commands.executeCommand("workbench.action.debug.start"); // F5 repeats the chosen configuration.
+    const folder = vscode.workspace.getWorkspaceFolder(uri);
+    if (folder) {
+      // A launch-file reload makes VS Code reselect the first entry when the
+      // active dynamic configuration has no persistent entry with its name.
+      const launch = vscode.Uri.joinPath(folder.uri, ".vscode", "launch.json");
+      const text = Buffer.from(await vscode.workspace.fs.readFile(launch)).toString("utf8");
+      assert.ok(text.includes(sessions[1].session.configuration.scheduleFingerprint));
+      assert.ok(text.includes("사용자가 편집 중인 설명"));
+      const first = {type: "salus", request: "launch", name: "unrelated later launch", program: "case.sal", stopOnEntry: true};
+      const updated = text.replace(/("configurations"\s*:\s*\[)/, (_, open) => open + JSON.stringify(first) + ",");
+      await vscode.workspace.fs.writeFile(launch, Buffer.from(updated));
+      await until("launch configuration reloaded", () => vscode.workspace.getConfiguration("launch", uri)
+        .get("configurations", [])[0]?.name === first.name);
+    }
+    await vscode.commands.executeCommand("workbench.action.debug.start");
     await finish(2);
   } finally {
     clearInterval(accept);
