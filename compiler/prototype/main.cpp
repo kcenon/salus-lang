@@ -18,6 +18,7 @@
 #include "cli_file.hpp"
 #include "replay_fingerprint.hpp"
 #include "repl.hpp"
+#include "navigation.hpp"
 #include "scalar_io.hpp"
 #include "schedule_path.hpp"
 #include "syntax.hpp"
@@ -45,8 +46,9 @@ constexpr int exit_usage = 2;
 constexpr int exit_limited = 3;
 
 constexpr std::string_view usage_text =
-    "usage: salus check FILE\n"
-    "       salus check --stdin NAME\n"
+    "usage: salus check [--library] FILE\n"
+    "       salus check [--library] --stdin NAME\n"
+    "       salus inspect FILE | --stdin\n"
     "       salus repl [--input FILE] [MODULE.sal]\n"
     "       salus run [--engine ast|mir] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE\n"
     "       salus run [--engine ast|mir] --explore-schedules [--max-schedules N] [--schedule-depth N] [--input FILE] FILE\n"
@@ -56,7 +58,9 @@ constexpr std::string_view usage_text =
     "       salus -h | --help\n"
     "\n"
     "  check  parse and verify FILE without running it\n"
+    "         --library allows a module without a main function\n"
     "         --stdin NAME reads the source from standard input and labels diagnostics with NAME\n"
+    "  inspect  emit editor symbols, types and references as JSON; --stdin reads the current buffer\n"
     "  repl   open a checked interactive session; type :help to list commands\n"
     "  run    verify FILE, then execute its main function\n"
     "         ast (default) supports the whole prototype. mir supports string interpolation, RAS/LPS geometry,\n"
@@ -99,7 +103,7 @@ void report(const std::string& path, const salus::Diagnostic& diagnostic) {
               << ": [" << diagnostic.code << "] " << message << '\n';
 }
 
-enum class Action { Check, RunAst, RunMir, EmitLlvm, Build, Debug };
+enum class Action { Check, CheckLibrary, RunAst, RunMir, EmitLlvm, Build, Debug };
 
 struct Command {
     Action action = Action::Check;
@@ -228,7 +232,8 @@ int compile(const std::string& path, const std::string& source, const Command& c
         }
         switch (command.action) {
         case Action::Check:
-            salus::check(program);
+        case Action::CheckLibrary:
+            salus::check(program, command.action == Action::Check);
             break;
         case Action::RunAst:
             salus::execute(program, std::cout, std::cerr, options);
@@ -291,13 +296,32 @@ int main(int argc, char** argv) {
             return exit_ok;
         }
     }
-    if (argc == 4 && std::string_view(argv[1]) == "check" && std::string_view(argv[2]) == "--stdin") {
-        const auto source = salus::read_bytes(std::cin);
+    if (argc >= 2 && std::string_view(argv[1]) == "inspect") {
+        if (argc != 3) return usage_error("expected inspect FILE or inspect --stdin");
+        const auto source = std::string_view(argv[2]) == "--stdin" ? salus::read_bytes(std::cin)
+                                                                  : salus::cli::read_file(argv[2]);
+        if (!source) return usage_error("cannot read document to inspect");
+        salus::navigation::inspect(*source, std::cout);
+        return std::cout ? exit_ok : exit_usage;
+    }
+    if (argc >= 2 && std::string_view(argv[1]) == "check") {
+        Command settings;
+        int index = 2;
+        if (index + 1 < argc && std::string_view(argv[index]) == "--library") {
+            settings.action = Action::CheckLibrary;
+            ++index;
+        }
+        // A lone positional path can literally be named "--stdin".
+        const bool from_stdin = index + 1 < argc && std::string_view(argv[index]) == "--stdin";
+        if (from_stdin) ++index;
+        if (index != argc - 1) return usage_error("expected check [--library] FILE or --stdin NAME");
+        const auto source = from_stdin ? salus::read_bytes(std::cin) : salus::cli::read_file(argv[index]);
         if (!source) {
-            std::cerr << "salus: cannot read standard input\n";
+            if (from_stdin) std::cerr << "salus: cannot read standard input\n";
+            else std::cerr << "salus: cannot read '" << argv[index] << "'\n";
             return exit_usage;
         }
-        return compile(argv[3], *source, {}, argv[0]);
+        return compile(argv[index], *source, settings, argv[0]);
     }
     if (argc < 3) return usage_error("expected a command and a source file");
     const std::string_view command = argv[1];
@@ -368,8 +392,6 @@ int main(int argc, char** argv) {
         if (settings.action == Action::Build && settings.output.empty()) return usage_error("build requires -o OUTPUT");
         if (settings.editor && !salus::mir::editor_channels_open())
             return usage_error("debug --editor requires a readable descriptor 3 and a writable descriptor 4");
-    } else if (command == "check") {
-        if (argc != 3) return usage_error("expected check FILE or check --stdin NAME");
     } else {
         return usage_error("unknown command '" + std::string(command) + "'");
     }

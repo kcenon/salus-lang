@@ -469,22 +469,32 @@ bool is_integer_literal_tree(const Expr& e) {
 // Checker
 // ---------------------------------------------------------------------------
 
+enum class ModuleCheck { Program, Library, Editor };
+
 class Checker {
 public:
-    Checker(const Program& program, Analysis& analysis) : program_(program), analysis_(analysis) {}
+    Checker(const Program& program, Analysis& analysis, detail::LocalTypes* locals = nullptr)
+        : program_(program), analysis_(analysis), local_types_(locals) {}
 
-    void check_module(bool require_entry = true) {
+    void check_module(ModuleCheck mode) {
         mm_ = parse_unit("mm", Position{});
         collect_structures();
         collect_signatures();
-        if (require_entry || analysis_.functions.contains("main")) check_main();
-        for (const Function& fn : program_.functions) {
-            check_body(fn);
-        }
+        if (mode == ModuleCheck::Program || (mode == ModuleCheck::Library && analysis_.functions.contains("main")))
+            check_main();
+        auto body = [&](const Function& fn) {
+            if (mode != ModuleCheck::Editor) { check_body(fn); return; }
+            // A broken function in a live edit doesn't invalidate independent bodies.
+            immediate_ = nullptr;
+            scope_depth_ = 0;
+            in_contract_ = false;
+            try { check_body(fn); } catch (const Diagnostic&) {}
+        };
+        for (const Function& fn : program_.functions) body(fn);
         for (const Structure& structure : program_.structures) {
-            if (structure.destructor) check_body(*structure.destructor);
+            if (structure.destructor) body(*structure.destructor);
         }
-        check_contract_calls();
+        if (mode != ModuleCheck::Editor) check_contract_calls();
     }
 
     Type check_cell(const Statement& st, Bindings<Type>& scope, const Function& console) {
@@ -817,6 +827,7 @@ private:
             require_assignable(bound, actual, value.pos, "binding `" + st.name + "`");
             if (bound.kind == Kind::Array) bound = join_types(bound, actual);
         }
+        if (local_types_) local_types_->emplace(&st, bound);
         scope.locals.emplace(st.name, std::move(bound));
         return actual;
     }
@@ -2173,6 +2184,7 @@ private:
     const Expr* immediate_ = nullptr; // Operand being consumed by `.await` or `.spawn(...)`.
     int scope_depth_ = 0;             // Enclosing task::scope bodies of the current function.
     Analysis& analysis_;
+    detail::LocalTypes* local_types_;
     bool in_cell_ = false;
     Unit mm_;
 };
@@ -3097,7 +3109,7 @@ struct ReplSession::Impl {
     Impl(Program program, std::istream& in, std::ostream& out, std::ostream& errors)
         : module(std::move(program)), checker(module, analysis), scheduler(RunOptions{}), audit(errors),
           interpreter(analysis, in, out, errors, scheduler, true) {
-        checker.check_module(false);
+        checker.check_module(ModuleCheck::Library);
         console.name = "<repl>";
         console.is_async = true;
         analysis.signatures.emplace(&console, detail::Signature{{}, void_type()});
@@ -3161,18 +3173,23 @@ void ReplSession::close() {
         s.scheduler.run(s.interpreter.close_cell_scope(), {}, s.scheduler.now());
 }
 
-detail::Analysis detail::analyze(const Program& program) {
+detail::Analysis detail::analyze(const Program& program, bool require_main) {
     Analysis analysis;
-    Checker(program, analysis).check_module();
+    Checker(program, analysis).check_module(require_main ? ModuleCheck::Program : ModuleCheck::Library);
     return analysis;
+}
+
+void detail::analyze_document(const Program& program, Analysis& analysis, LocalTypes& locals) {
+    try { Checker(program, analysis, &locals).check_module(ModuleCheck::Editor); }
+    catch (const Diagnostic&) { /* Invalid declarations still have syntactic locations. */ }
 }
 
 std::string detail::type_spelling(const Type& type) {
     return type_text(type);
 }
 
-void check(const Program& program) {
-    detail::analyze(program);
+void check(const Program& program, bool require_main) {
+    detail::analyze(program, require_main);
 }
 
 // Performs the complete static check itself, so callers must not call check()

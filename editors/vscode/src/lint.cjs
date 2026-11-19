@@ -17,7 +17,7 @@ function parseDiagnostics(stderr) {
   return findings;
 }
 
-function toolError(error, stderr) {
+function toolError(error, stderr, requireMain) {
   if (error?.name === "AbortError") return new Error("검사가 취소되었습니다.");
   if (error?.code === "ENOENT" || error?.code === "EACCES") {
     return new Error("Salus 검사기를 실행할 수 없습니다. salus.compilerPath와 실행 권한을 확인하세요.");
@@ -26,23 +26,25 @@ function toolError(error, stderr) {
   if (error?.killed) return new Error("Salus 검사가 제한 시간 10초를 초과했습니다.");
   if (error?.signal) return new Error("Salus 검사기가 비정상 종료했습니다.");
   if (error?.code === 2 && stderr.includes("usage: salus check FILE")) {
+    if (!requireMain) return new Error("라이브러리 검사에는 Salus 0.11 이상이 필요합니다. salus.compilerPath를 확인하세요.");
     return new Error("표준 입력 검사를 지원하는 Salus 컴파일러가 필요합니다. 저장소에서 make -C compiler/prototype을 실행하세요.");
   }
   return new Error("Salus 검사기가 올바른 진단을 반환하지 않았습니다. salus.compilerPath를 확인하세요.");
 }
 
-function checkSource(executable, source, signal) {
+function checkSource(executable, source, signal, requireMain = true) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new Error("검사가 취소되었습니다."));
     const options = { encoding: "utf8", signal, timeout: 10000, killSignal: "SIGKILL",
       maxBuffer: 64 * 1024, windowsHide: true };
-    const child = execFile(executable, ["check", "--stdin", "editor.sal"], options, (error, stdout, stderr) => {
+    const args = ["check", ...(requireMain ? [] : ["--library"]), "--stdin", "editor.sal"];
+    const child = execFile(executable, args, options, (error, stdout, stderr) => {
       if (!error && stdout === "" && stderr === "") return resolve([]);
       if (error?.code === 1 && stdout === "") {
         const findings = parseDiagnostics(stderr);
         if (findings) return resolve(findings);
       }
-      reject(toolError(error, stderr));
+      reject(toolError(error, stderr, requireMain));
     });
     // Older or interrupted checkers can exit before they finish reading stdin.
     child.stdin.on("error", error => {

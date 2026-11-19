@@ -76,6 +76,7 @@
 // Diagnostics never quote string literal contents or raw source lines.
 
 #include "syntax.hpp"
+#include "navigation.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -497,7 +498,8 @@ private:
 
 class Parser {
 public:
-    explicit Parser(std::string_view source) : lexer_(source) { advance(); }
+    explicit Parser(std::string_view source, navigation::Syntax* locations = nullptr)
+        : lexer_(source), locations_(locations) { advance(); }
 
     Expr single_expression() {
         Expr expr = parse_expression();
@@ -512,7 +514,7 @@ public:
         return std::move(statements.front());
     }
 
-    Program parse_program() {
+    void parse_program(Program& program) {
         if (!is_word("module")) {
             syntax_error(cur_.pos, "a Salus source file must begin with 'module <name>;', "
                                    "e.g. module clinic.dosing;");
@@ -527,30 +529,71 @@ public:
             expect_punct(";", "after the import");
         }
 
-        Program program;
         if (cur_.kind == Tok::End) {
             syntax_error(cur_.pos, "expected at least one function declaration "
                                    "('fn name() { ... }')");
         }
         while (cur_.kind != Tok::End) {
-            if (is_word("export")) advance();
-            if (is_word("async")) {
-                advance();
-                if (!is_word("fn")) unexpected("'fn' after 'async' (only functions can be async)");
-                program.functions.push_back(parse_function());
-                program.functions.back().is_async = true;
-            } else if (is_word("fn")) {
-                program.functions.push_back(parse_function());
-            } else if (is_word("struct")) {
-                program.structures.push_back(parse_structure());
-            } else {
-                unexpected("'fn' or 'struct' to begin a declaration");
+            if (!locations_) { parse_item(program); continue; }
+            const Lexer saved = lexer_;
+            const Token first = cur_;
+            const auto type_count = locations_->type_names.size();
+            try { parse_item(program); }
+            catch (const Diagnostic&) {
+                locations_->type_names.resize(type_count);
+                locations_->names.erase(locations_->names.lower_bound(first.pos), locations_->names.end());
+                locations_->declarations.erase(locations_->declarations.lower_bound(first.pos), locations_->declarations.end());
+                lexer_ = saved;
+                cur_ = first;
+                skip_broken_item();
             }
         }
-        return program;
     }
 
 private:
+    void parse_item(Program& program) {
+        const Position start = cur_.pos;
+        if (is_word("export")) advance();
+        if (is_word("async")) {
+            advance();
+            if (!is_word("fn")) unexpected("'fn' after 'async' (only functions can be async)");
+            program.functions.push_back(parse_function(start));
+            program.functions.back().is_async = true;
+        } else if (is_word("fn")) {
+            program.functions.push_back(parse_function(start));
+        } else if (is_word("struct")) {
+            program.structures.push_back(parse_structure(start));
+        } else {
+            unexpected("'fn' or 'struct' to begin a declaration");
+        }
+    }
+
+    // Restart from a known lexical boundary. Strings, nested comments and
+    // interpolation text must never be mistaken for source declarations.
+    void skip_broken_item() {
+        const Position start = cur_.pos;
+        if (is_word("export")) advance();
+        if (is_word("async")) advance();
+        if (is_word("fn") || is_word("struct")) advance();
+        int braces = 0;
+        while (cur_.kind != Tok::End) {
+            if (braces == 0 && cur_.pos != start &&
+                (is_word("fn") || is_word("struct") || is_word("export") || is_word("async"))) return;
+            if (cur_.kind == Tok::FormatStart) {
+                // Reuse the parser's interpolation state machine without indexing discarded text.
+                Parser skip = *this;
+                skip.locations_ = nullptr;
+                skip.parse_format();
+                lexer_ = skip.lexer_;
+                cur_ = std::move(skip.cur_);
+            } else {
+                if (is_punct("{")) ++braces;
+                else if (is_punct("}") && braces > 0) --braces;
+                advance();
+            }
+        }
+    }
+
     // Saves, sets and restores whether a struct literal `Name { ... }` may
     // start at the current nesting level.  Only the unparenthesised condition
     // of an 'if' forbids them; every delimited sub-expression re-allows them.
@@ -589,7 +632,24 @@ private:
 
     // ----- token helpers ---------------------------------------------------
 
-    void advance() { cur_ = lexer_.next(); }
+    void advance() {
+        if (!locations_) { cur_ = lexer_.next(); return; }
+        try { cur_ = lexer_.next(); }
+        catch (const Diagnostic& d) {
+            // Preserve complete declarations when lookahead reaches unfinished input.
+            cur_ = Token{Tok::End, d.pos, {}, false};
+        }
+    }
+
+    Position after_punctuation() const { return {cur_.pos.line, cur_.pos.column + 1}; }
+
+    void extent(Position key, Position start, Position end) {
+        if (locations_) locations_->declarations.emplace(key, navigation::Span{start, end});
+    }
+
+    void name_at(Position key) {
+        if (locations_) locations_->names.emplace(key, cur_.pos);
+    }
 
     bool is_punct(std::string_view p) const {
         return cur_.kind == Tok::Punct && cur_.text == p;
@@ -685,7 +745,7 @@ private:
 
     // Parses `struct Name;` or `struct Name { members }`.  The current token
     // is the 'struct' keyword (any 'export' has been consumed).
-    Structure parse_structure() {
+    Structure parse_structure(Position start) {
         advance();  // 'struct'
         Structure structure;
         structure.pos = cur_.pos;
@@ -698,6 +758,7 @@ private:
             syntax_error(cur_.pos, "generic structs are not supported in this prototype");
         }
         if (is_punct(";")) {  // marker struct
+            extent(structure.pos, start, after_punctuation());
             advance();
             return structure;
         }
@@ -729,9 +790,11 @@ private:
                 syntax_error(cur_.pos, "default field values are not supported; initialise "
                                        "every field in the struct literal");
             }
+            extent(field.pos, field.pos, after_punctuation());
             expect_punct(";", "after the field declaration");
             structure.fields.push_back(std::move(field));
         }
+        extent(structure.pos, start, after_punctuation());
         advance();  // '}'
         return structure;
     }
@@ -745,6 +808,7 @@ private:
                               "struct may declare at most one '~" + structure.name + "()'");
         }
         advance();  // '~'
+        name_at(pos);
         if (cur_.kind != Tok::Ident) unexpected("the struct name after '~'");
         if (cur_.text != structure.name) {
             syntax_error(cur_.pos, "destructor '~" + cur_.text + "' does not match struct '" +
@@ -770,12 +834,12 @@ private:
         destructor.name = "~" + structure.name;
         destructor.result = TypeRef{pos, "void"};
         destructor.params.push_back(Parameter{pos, "self", TypeRef{pos, structure.name}});
-        parse_block(destructor.body, "destructor body");
+        extent(pos, pos, parse_block(destructor.body, "destructor body"));
         structure.destructor = std::move(destructor);
     }
 
     // The current token is the 'fn' keyword (any 'export' has been consumed).
-    Function parse_function() {
+    Function parse_function(Position start) {
         advance();  // 'fn'
 
         Function function;
@@ -809,7 +873,7 @@ private:
             function.contracts.push_back(parse_contract());
         }
 
-        parse_block(function.body, "function body");
+        extent(function.pos, start, parse_block(function.body, "function body"));
         return function;
     }
 
@@ -824,6 +888,7 @@ private:
         expect_punct("(", is_post ? "after 'post' to open the postcondition"
                                   : "after 'pre' to open the precondition");
         if (is_post && cur_.kind == Tok::Ident && next_is_single_colon()) {
+            name_at(contract.pos);
             contract.binding = expect_name("a postcondition binder name");
             advance();  // ':'
         }
@@ -845,7 +910,7 @@ private:
         return next.kind == Tok::Punct && next.text == ":";
     }
 
-    void parse_block(std::vector<Statement>& body, std::string_view what) {
+    Position parse_block(std::vector<Statement>& body, std::string_view what) {
         LiteralScope scope(*this, true);
         expect_punct("{", "to open the " + std::string(what));
         while (!is_punct("}")) {
@@ -858,7 +923,9 @@ private:
             }
             if (parse_statement(body)) break;  // tail expression ends the block
         }
+        const Position end = after_punctuation();
         advance();  // '}'
+        return end;
     }
 
     // Returns true when the parsed statement was a tail expression.
@@ -869,6 +936,7 @@ private:
         if (is_word("let")) {
             stmt.kind = Statement::Kind::Let;
             advance();
+            name_at(stmt.pos);
             stmt.name = expect_name("a variable name");
             stmt.annotation.pos = stmt.pos;
             if (is_punct(":")) {
@@ -1001,6 +1069,7 @@ private:
                                    "struct names");
         } else {
             // A user-defined struct name; the checker resolves it.
+            if (locations_) locations_->type_names.push_back(FieldName{type.pos, name});
             advance();
             type.name = name;
             if (is_punct("[")) {
@@ -1416,6 +1485,7 @@ private:
         const Position pos = cur_.pos;
         std::string path = expect_name("a name");
         std::string last_segment = path;
+        Position last_pos = pos;
         bool qualified = false;
         bool generic_pending = false;  // generic args not yet followed by '::name'
 
@@ -1438,6 +1508,7 @@ private:
                 path += "::<" + generics + ">";
                 generic_pending = true;
             } else {
+                last_pos = cur_.pos;
                 last_segment = expect_name("a path segment after '::'");
                 path += "::" + last_segment;
                 generic_pending = false;
@@ -1449,6 +1520,7 @@ private:
         }
         if (is_punct("(")) {
             if (path == "task::scope" || path == "task::timeout_at") return parse_task_scope(pos, path);
+            if (locations_ && qualified) locations_->names.emplace(pos, last_pos);
             Expr call = make_node(Expr::Kind::Call, pos, std::move(path));
             parse_arguments(call.args);
             seal(call);
@@ -1483,6 +1555,7 @@ private:
         if (!is_word("async")) unexpected("'async |name| { ... }' as the " + path + " body");
         advance();
         expect_punct("|", "to open the task scope binder, e.g. async |scope| { ... }");
+        name_at(pos);
         node.text = expect_name("a task scope name");
         expect_punct("|", "to close the task scope binder");
         if (is_punct("->")) syntax_error(cur_.pos, "the " + path + " body must return void");
@@ -1577,6 +1650,7 @@ private:
     }
 
     Lexer lexer_;
+    navigation::Syntax* locations_;
     Token cur_;
     int depth_ = 0;
     bool allow_struct_literal_ = true;  // false only in an unparenthesised if condition
@@ -1585,8 +1659,16 @@ private:
 } // namespace
 
 Program parse(std::string_view source) {
-    Parser parser(source);
-    return parser.parse_program();
+    Program program;
+    Parser(source).parse_program(program);
+    return program;
+}
+
+Program navigation::parse_document(std::string_view source, Syntax& locations) {
+    Program program;
+    try { Parser(source, &locations).parse_program(program); }
+    catch (const Diagnostic&) { /* Completed declarations still belong to this edit. */ }
+    return program;
 }
 
 Expr parse_expression(std::string_view source) {

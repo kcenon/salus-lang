@@ -3,6 +3,8 @@ const { activateDebug } = require("./debug.cjs");
 const { resolveCompiler } = require("./compiler.cjs");
 const { checkSource, diagnosticOffsets } = require("./lint.cjs");
 const { activateTasks } = require("./tasks.cjs");
+const { activateNavigation } = require("./language-client.cjs");
+let stopNavigation;
 
 function toDiagnostic(document, finding) {
   const row = Math.min(finding.line - 1, document.lineCount - 1);
@@ -55,7 +57,8 @@ function activate(context) {
       try {
         const executable = await resolveCompiler(document, context);
         if (!current()) return;
-        const findings = await checkSource(executable, document.getText(), job.controller.signal);
+        const findings = await checkSource(executable, document.getText(), job.controller.signal,
+          config.get("requireMain", true));
         if (current()) diagnostics.set(document.uri, findings.map(f => toDiagnostic(document, f)));
       } catch (error) {
         if (current()) diagnostics.set(document.uri, [toolWarning(error)]);
@@ -103,6 +106,7 @@ function activate(context) {
   const runProgram = activateTasks(context);
   activateDebug(context, runProgram);
   refresh();
+  stopNavigation = activateNavigation(context);
 }
 
-module.exports = { activate };
+module.exports = { activate, deactivate: () => stopNavigation?.() };

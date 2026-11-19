@@ -1,8 +1,8 @@
 {
   "name": "salus",
   "displayName": "Salus",
-  "description": "Run, debug, build and check Salus programs with the bundled interpreter and native compiler.",
-  "version": "0.10.0",
+  "description": "Navigate, check, run, debug and build Salus programs with the bundled language server, interpreter and native compiler.",
+  "version": "0.11.0",
   "publisher": "salus-lang",
   "private": true,
   "engines": {
@@ -15,7 +15,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "구문 강조와 스니펫을 제공하며, 검사·실행·디버깅·빌드는 신뢰한 작업 공간에서 사용할 수 있습니다.",
+      "description": "구문 강조와 스니펫을 제공하며, 코드 탐색·검사·실행·디버깅·빌드는 신뢰한 작업 공간에서 사용할 수 있습니다.",
       "restrictedConfigurations": ["salus.compilerPath", "salus.lint.compilerPath", "salus.native.clangPath"]
     }
   },
@@ -116,6 +116,10 @@
           "type": "boolean", "default": true, "scope": "resource",
           "description": "편집 중인 Salus 문서를 컴파일러로 정적 검사합니다."
         },
+        "salus.lint.requireMain": {
+          "type": "boolean", "default": true, "scope": "resource",
+          "description": "실행할 프로그램에 main 진입점이 있는지 검사합니다. 함수 또는 구조체만 정의하는 라이브러리를 편집할 때 끄세요."
+        },
         "salus.lint.compilerPath": {
           "type": "string", "default": "", "scope": "machine-overridable",
           "deprecationMessage": "검사·실행·디버깅·빌드에 공통으로 적용되는 salus.compilerPath를 사용하세요. 기존 값도 계속 사용할 수 있습니다."
@@ -144,11 +148,15 @@
   },
   "files": ["README.md", "THIRD-PARTY-NOTICES.txt", "language-configuration.json", "syntaxes/", "snippets/", "src/", "bin/"],
   "scripts": {
-    "test": "node --test test/grammar.test.cjs test/lint.test.cjs test/debug.test.cjs test/replay.test.cjs",
+    "test": "node --test test/grammar.test.cjs test/lint.test.cjs test/debug.test.cjs test/replay.test.cjs test/navigation.test.cjs",
     "test:editor": "node test/editor.cjs",
     "package": "node scripts/package.cjs"
   },
   "devDependencies": {
+    "esbuild": "0.25.12",
+    "vscode-languageclient": "8.1.0",
+    "vscode-languageserver": "8.1.0",
+    "vscode-languageserver-textdocument": "1.0.12",
     "vscode-oniguruma": "2.0.1",
     "vscode-textmate": "9.3.2"
   }

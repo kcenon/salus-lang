@@ -9,7 +9,7 @@
 VS Code의 **Extensions: Install from VSIX...** 명령에서 사용하는 운영체제와 CPU에 맞는 VSIX를 선택한다. Apple Silicon Mac에서는 터미널에서도 아래처럼 설치할 수 있다. 패키지에는 Salus 인터프리터, 컴파일러와 네이티브 런타임이 들어 있다. [VS Code의 VSIX 설치 안내](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
 
 ```sh
-code --install-extension editors/vscode/salus-darwin-arm64-0.10.0.vsix
+code --install-extension editors/vscode/salus-darwin-arm64-0.11.0.vsix
 ```
 
 ## 편집기에서 실행하고 빌드하기
@@ -110,6 +110,14 @@ fn main() { io::println(divide(7, 0)); }
 }
 ```
 
+## 정의와 타입 찾아보기
+
+신뢰한 창에서 `examples/prototype.sal`을 열고 `main` 안의 `total` 호출에 커서를 둔다. **F12**를 누르면 함수 선언으로 이동한다. **Shift+F12**로 같은 선언의 참조를 볼 수 있다. `mass`에 마우스를 올리면 추론된 타입 `f64[g]`가 표시된다. 탐색기의 **개요(Outline)**에는 함수, 구조체, 필드, 소멸자가 나타난다.
+
+언어 서버는 현재 편집 중인 단일 모듈을 분석한다. 저장 전 변경, 안쪽 블록에 가려진 이름, 계약의 결과 바인딩과 태스크 범위도 구별한다. 구조체의 축약 초기화 `Dose { mg }`에서 `mg`의 정의를 찾으면 지역 변수와 구조체 필드 두 위치를 선택할 수 있다. 호버는 선언과 타입을 표시하며 프로그램을 실행하지 않는다.
+
+다른 LSP 편집기에서도 설치된 확장의 `src/language-server.cjs`를 `node 경로/src/language-server.cjs --stdio`로 실행할 수 있다. 초기화 옵션 `compilerPath`에 Salus 0.11 이상의 실행 파일을 지정하거나 `salus`를 `PATH`에 둔다. 서버는 열린 문서의 UTF-16 위치를 사용한다. [Language Server Protocol 3.17](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/)
+
 ## 편집 중 오류 확인하기
 
 1. 신뢰한 작업 공간에서 `tests/prototype/cases/unit.sal`을 연다. 5행의 `mass + elapsed`에서 `+`에 밑줄이 생긴다. 마우스를 올리거나 **보기 → 문제**를 열면 질량과 시간을 더할 수 없다는 설명과 `E_UNIT` 코드가 보인다.
@@ -127,6 +135,7 @@ fn main() { io::println(divide(7, 0)); }
 | `salus.compilerPath` | 검사·실행·디버깅·빌드에 쓸 실행 파일을 지정한다. 절대 경로, 작업 폴더 기준 상대 경로 또는 `PATH`에 있는 명령 이름을 쓸 수 있다. |
 | `salus.lint.compilerPath` | 이전 버전의 설정이다. `salus.compilerPath`가 비어 있으면 기존 값을 사용한다. |
 | `salus.lint.enabled` | 기본값은 `true`다. 끄면 편집 중 자동 검사와 진단 표시가 멈춘다. 실행·빌드 명령은 계속 쓸 수 있다. |
+| `salus.lint.requireMain` | 기본값은 `true`다. 진입점이 없는 라이브러리 폴더에서는 `false`로 설정한다. 함수 본문의 타입·단위·소유권 검사는 계속 적용된다. |
 
 경로를 따로 지정하지 않으면 문서가 속한 작업 폴더의 `compiler/prototype/build/salus`, 확장에 포함된 도구, `PATH`의 `salus` 순서로 찾는다. 시제품을 직접 개발하는 경우에는 저장소 루트에서 `make -C compiler/prototype`으로 작업 폴더의 실행 파일을 갱신한다. 제한 모드에서는 구문 강조와 스니펫을 쓸 수 있고 작업 공간을 신뢰하면 린트·실행·빌드가 활성화된다. [VS Code 작업 공간 신뢰](https://code.visualstudio.com/docs/editing/workspaces/workspace-trust)
 
@@ -141,7 +150,7 @@ npm test
 npm run package
 ```
 
-패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.10.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 린트, 두 인터프리터, REPL 터미널 입력, 네이티브 빌드, 디버거, 입력 변경 검출을 시험하고, VS Code를 다시 시작해 저장된 스케줄을 재현한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
+패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.11.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 정의 이동·참조·호버·개요, 린트, 두 인터프리터, REPL 입력, 네이티브 빌드, 디버거와 스케줄 재현을 시험한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
 
 ```sh
 npm run test:editor -- "/Applications/Visual Studio Code.app/Contents/MacOS/Code"

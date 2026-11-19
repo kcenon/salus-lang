@@ -113,7 +113,9 @@ struct Bindings {
     }
 };
 
-Analysis analyze(const Program& program);
+Analysis analyze(const Program& program, bool require_main = true);
+using LocalTypes = std::unordered_map<const Statement*, Type>;
+void analyze_document(const Program& program, Analysis& analysis, LocalTypes& locals);
 std::optional<int> execute_checked(const Analysis& analysis, std::ostream& out, std::ostream& audit,
                                    const RunOptions& options);
 

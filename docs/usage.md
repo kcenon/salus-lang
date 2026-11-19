@@ -59,6 +59,12 @@ accepted
 
 첫 줄은 250 mg과 750 mg을 더해 그램으로 환산한 값이다. 둘째 줄은 RAS 점을 LPS 좌표계로 변환해 같은 위치의 두 점 사이에서 잰 거리다. 마지막 줄은 보호된 식별자를 담지 않은 로그 메시지다. [예제 소스](../examples/prototype.sal)
 
+## 편집 중 선언과 타입 확인하기
+
+VS Code에서 `examples/prototype.sal`을 열고 `main`이 호출하는 `total` 위에서 **F12**를 누른다. 함수 선언에서 **Shift+F12**로 사용 위치를 확인할 수 있다. `let mass = total(...)`의 `mass`를 가리키면 컴파일러가 추론한 `f64[g]`가 표시된다. 파일의 함수와 구조체를 훑어볼 때는 탐색기의 **개요**를 연다. [편집기 사용법](../editors/vscode/README.md#정의와-타입-찾아보기)
+
+실행 진입점 없이 함수만 담은 모듈은 `salus check --library 모듈.sal`로 검사한다. 편집기에서는 해당 작업 폴더의 `salus.lint.requireMain`을 `false`로 설정하면 같은 검사를 적용한다. `salus inspect 모듈.sal` 또는 `salus inspect --stdin`은 편집기가 사용하는 선언, 타입과 참조 위치를 JSON으로 출력한다. 구문 오류가 있어도 경계를 찾을 수 있는 다음 선언부터 탐색을 이어 간다. 코드의 유효성 판정에는 `check`를 사용한다.
+
 ## 대화형 인터프리터에서 함수 시험하기
 
 VS Code에서 `examples/prototype.sal`을 열고 명령 팔레트에서 **Salus: 대화형 인터프리터 열기 (REPL)**를 선택한다. 현재 편집 내용을 저장하고 통합 터미널에 `salus>`가 나타난다. 모듈은 검사 후 로드되며 `main()`을 입력하면 진입점을 실행한다. Salus 파일을 열지 않은 상태에서 같은 명령을 선택하면 빈 세션이 열린다.

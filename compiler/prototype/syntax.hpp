@@ -1,5 +1,6 @@
 #pragma once
 
+#include <compare>
 #include <iosfwd>
 #include <optional>
 #include <string>
@@ -17,6 +18,7 @@ inline constexpr int cleanup_call_reserve = 32; // Extra frames available to des
 struct Position {
     int line = 1;
     int column = 1;
+    auto operator<=>(const Position&) const = default;
 };
 
 struct Diagnostic {
@@ -134,7 +136,7 @@ inline bool select_schedule(std::string_view order, RunOptions& options) {
 Program parse(std::string_view source);
 Expr parse_expression(std::string_view source); // One complete expression, as used by debugger conditions.
 Statement parse_repl_cell(std::string_view source);
-void check(const Program& program);
+void check(const Program& program, bool require_main = true);
 void execute(const Program& program, std::ostream& out); // Check all functions before running main.
 void execute(const Program& program, std::ostream& out, std::ostream& audit);
 void execute(const Program& program, std::ostream& out, std::ostream& audit, RunOptions options);

@@ -1,0 +1,183 @@
+'use strict';
+const { createConnection, CancellationTokenSource, TextDocuments, TextDocumentSyncKind } = require('vscode-languageserver/node');
+const { TextDocument } = require('vscode-languageserver-textdocument');
+const { inspectSource } = require('./inspect.cjs');
+
+const connection = createConnection();
+const documents = new TextDocuments(TextDocument);
+const cache = new Map(); // uri -> { version, controller, promise }
+const OUTLINE = new Set([12, 23, 6, 8]); // Function, Struct, Method, Field
+let options = {};
+let hierarchical = false;
+let reportedFailure = false;
+
+const isInt = (n) => Number.isInteger(n) && n >= 0;
+const isPos = (p) => !!p && isInt(p.line) && isInt(p.character);
+const cmp = (a, b) => a.line - b.line || a.character - b.character;
+const isRange = (r) => !!r && isPos(r.start) && isPos(r.end) && cmp(r.start, r.end) <= 0;
+const within = (outer, inner) => cmp(outer.start, inner.start) <= 0 && cmp(inner.end, outer.end) <= 0;
+const key = (r) => `${r.start.line}:${r.start.character}:${r.end.line}:${r.end.character}`;
+const text = (s) => (typeof s === 'string' && s ? s : undefined);
+const safe = (fn, fallback) => async (params, token) => {
+  try { return await fn(params || {}, token); } catch { return fallback; }
+};
+
+function invalidate(uri) {
+  const entry = cache.get(uri);
+  if (entry) { entry.controller.abort(); cache.delete(uri); }
+}
+
+async function resolveCompiler(uri, token) {
+  if (options.clientResolvesCompiler === true) {
+    const path = await connection.sendRequest('salus/resolveCompiler', { uri }, token);
+    if (!text(path)) throw new Error('compiler unavailable');
+    return path;
+  }
+  return text(options.compilerPath) || 'salus';
+}
+
+// URI/버전당 하나의 지연·공유 컴파일. 인프라 오류는 캐시하지 않는다.
+function compile(doc) {
+  const hit = cache.get(doc.uri);
+  if (hit && hit.version === doc.version) return hit;
+  invalidate(doc.uri);
+  const controller = new AbortController();
+  const entry = { version: doc.version, controller };
+  const lookup = new CancellationTokenSource();
+  const invalidated = new Promise(resolve => {
+    controller.signal.addEventListener('abort', () => { lookup.cancel(); resolve(null); }, { once: true });
+  });
+  const inspecting = (async () => {
+    const exe = await resolveCompiler(doc.uri, lookup.token);
+    if (controller.signal.aborted) throw new Error('aborted');
+    return inspectSource(exe, doc.getText(), controller.signal);
+  })().finally(() => lookup.dispose());
+  // An editor can close or change a buffer while its client is still resolving a tool path.
+  entry.promise = Promise.race([inspecting, invalidated]).catch(() => {
+    if (cache.get(doc.uri) === entry) {
+      cache.delete(doc.uri);
+      if (!reportedFailure) {
+        reportedFailure = true;
+        connection.console.warn('Salus navigation needs a working Salus 0.11 or newer compiler.');
+      }
+    }
+    return null;
+  });
+  cache.set(doc.uri, entry);
+  return entry;
+}
+
+// 요청 취소는 대기만 끊고 공유 컴파일은 중단하지 않는다.
+async function analyze(uri, token) {
+  const doc = typeof uri === 'string' ? documents.get(uri) : undefined;
+  if (!doc || doc.languageId !== 'salus' || token.isCancellationRequested) return null;
+  const entry = compile(doc);
+  const data = await new Promise((resolve) => {
+    const sub = token.onCancellationRequested(() => { sub.dispose(); resolve(null); });
+    entry.promise.then((v) => { sub.dispose(); resolve(v); });
+  });
+  const current = documents.get(uri);
+  if (!data || token.isCancellationRequested || cache.get(uri) !== entry || current?.version !== entry.version) return null;
+  return data;
+}
+
+const sym = (data, id) => {
+  const s = Number.isInteger(id) ? data.symbols[id] : undefined;
+  return s && typeof s === 'object' && isRange(s.selectionRange) ? s : undefined;
+};
+const at = (data, pos) => data.occurrences.filter((o) => o && isRange(o.range)
+  && cmp(o.range.start, o.range.end) < 0 && cmp(o.range.start, pos) <= 0 && cmp(pos, o.range.end) < 0);
+const targets = (data, pos) => [...new Set(at(data, pos).map((o) => o.symbol).filter((id) => sym(data, id)))];
+const unique = (locations) => {
+  const seen = new Set();
+  return locations.filter(({range}) => {
+    const location = key(range);
+    if (seen.has(location)) return false;
+    seen.add(location);
+    return true;
+  })
+    .sort((a, b) => cmp(a.range.start, b.range.start));
+};
+
+connection.onInitialize(({ initializationOptions, capabilities }) => {
+  options = initializationOptions && typeof initializationOptions === 'object' ? initializationOptions : {};
+  hierarchical = capabilities?.textDocument?.documentSymbol?.hierarchicalDocumentSymbolSupport === true;
+  return {
+    capabilities: {
+      positionEncoding: 'utf-16',
+      textDocumentSync: { openClose: true, change: TextDocumentSyncKind.Incremental },
+      hoverProvider: true, definitionProvider: true, referencesProvider: true, documentSymbolProvider: true,
+    },
+  };
+});
+
+connection.onHover(safe(async ({ textDocument, position }, token) => {
+  const data = isPos(position) && await analyze(textDocument && textDocument.uri, token);
+  if (!data) return null;
+  const rank = (o) => ((sym(data, o.symbol) || {}).kind === 8 ? 1 : 0); // 로컬 우선, 필드는 나중
+  for (const o of at(data, position).sort((a, b) => rank(a) - rank(b))) {
+    const value = text(o.detail) || text((sym(data, o.symbol) || {}).detail);
+    if (value) return { contents: { kind: 'plaintext', value }, range: o.range };
+  }
+  return null;
+}, null));
+
+connection.onDefinition(safe(async ({ textDocument, position }, token) => {
+  const data = isPos(position) && await analyze(textDocument && textDocument.uri, token);
+  if (!data) return null;
+  const uri = textDocument.uri;
+  return unique(targets(data, position).map((id) => ({ uri, range: sym(data, id).selectionRange })));
+}, null));
+
+connection.onReferences(safe(async ({ textDocument, position, context }, token) => {
+  const data = isPos(position) && await analyze(textDocument && textDocument.uri, token);
+  if (!data) return [];
+  const ids = new Set(targets(data, position));
+  const withDecl = !!context && context.includeDeclaration === true;
+  const uri = textDocument.uri;
+  return unique(data.occurrences
+    .filter((o) => o && ids.has(o.symbol) && isRange(o.range) && (withDecl || o.declaration !== true))
+    .map((o) => ({ uri, range: o.range })));
+}, []));
+
+connection.onDocumentSymbol(safe(async ({ textDocument }, token) => {
+  const data = await analyze(textDocument && textDocument.uri, token);
+  if (!data) return [];
+  const nodes = new Map();
+  data.symbols.forEach((s, id) => {
+    if (s && OUTLINE.has(s.kind) && text(s.name) && isRange(s.range) && isRange(s.selectionRange) && within(s.range, s.selectionRange)) {
+      nodes.set(id, { name: s.name, kind: s.kind, detail: text(s.detail), range: s.range, selectionRange: s.selectionRange, children: [] });
+    }
+  });
+  const roots = [];
+  for (const [id, node] of nodes) {
+    const p = data.symbols[id].parent;
+    const parent = nodes.get(p);
+    const nested = parent && p !== id && within(parent.range, node.range) && key(parent.range) !== key(node.range);
+    if (!hierarchical) {
+      const flat = { name: node.name, kind: node.kind, location: { uri: textDocument.uri, range: node.range } };
+      if (nested) flat.containerName = parent.name;
+      roots.push(flat);
+    } else {
+      (nested ? parent.children : roots).push(node);
+    }
+  }
+  if (!hierarchical) return roots.sort((a, b) => cmp(a.location.range.start, b.location.range.start));
+  function order(list) {
+    list.sort((a, b) => cmp(a.range.start, b.range.start));
+    for (const node of list) order(node.children);
+  }
+  order(roots);
+  return roots;
+}, []));
+
+documents.onDidChangeContent((e) => invalidate(e.document.uri));
+documents.onDidClose((e) => invalidate(e.document.uri));
+connection.onNotification('salus/configurationChanged', () => {
+  reportedFailure = false;
+  for (const uri of cache.keys()) invalidate(uri);
+});
+connection.onShutdown(() => { for (const uri of [...cache.keys()]) invalidate(uri); });
+
+documents.listen(connection);
+connection.listen();

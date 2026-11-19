@@ -20,6 +20,7 @@
 // a closed channel ends the session instead of the process.
 
 #include "mir_breakpoints.hpp"
+#include "editor_text.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -76,56 +77,9 @@ const char* rule_message(std::string_view problem) {
     return "condition allows only scalar literals, locals, arithmetic, comparisons and numeric casts";
 }
 
-#if !defined(_WIN32)
-// Salus columns count Unicode scalars. DAP counts UTF-16 code units.
-// Keep only the positions that add a second code unit, never the source text.
-class EditorColumns {
-public:
-    explicit EditorColumns(std::string_view source) {
-        if (source.starts_with("\xEF\xBB\xBF")) source.remove_prefix(3);
-        Position pos;
-        for (const unsigned char c : source) {
-            if (c == '\n') {
-                ++pos.line;
-                pos.column = 1;
-            } else if ((c & 0xC0) != 0x80) {
-                if (c >= 0xF0 && c <= 0xF4) supplementary_[pos.line].push_back(pos.column);
-                ++pos.column;
-            }
-        }
-    }
+using editor::EditorColumns;
+using editor::json_string;
 
-    int get(Position pos) const {
-        const auto row = supplementary_.find(pos.line);
-        if (row == supplementary_.end()) return pos.column;
-        const auto& columns = row->second;
-        const auto before = std::lower_bound(columns.begin(), columns.end(), pos.column);
-        return pos.column + static_cast<int>(before - columns.begin());
-    }
-
-private:
-    std::map<int, std::vector<int>> supplementary_;
-};
-
-void json_string(std::string& out, std::string_view text) {
-    out += '"';
-    for (const char c : text) {
-        const auto byte = static_cast<unsigned char>(c);
-        if (c == '"' || c == '\\') {
-            out += '\\';
-            out += c;
-        } else if (byte < 0x20 || byte == 0x7F) {
-            char escape[8];
-            std::snprintf(escape, sizeof escape, "\\u%04x", static_cast<unsigned>(byte));
-            out += escape;
-        } else {
-            out += c;
-        }
-    }
-    out += '"';
-}
-
-#endif
 
 // Shared state of both frontends. Hooks arrive from one cooperative task at a
 // time; the mutex still orders them across the worker threads.

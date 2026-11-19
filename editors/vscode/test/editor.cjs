@@ -10,7 +10,7 @@ const repo = path.resolve(extensionRoot, "../..");
 
 async function until(label, condition) {
   const deadline = Date.now() + 10000;
-  while (!condition()) {
+  while (!(await condition())) {
     if (Date.now() >= deadline) throw new Error("Timed out waiting for " + label);
     await sleep(50);
   }
@@ -339,6 +339,43 @@ async function checkRunProfiles(vscode, work, compiler) {
   }
 }
 
+async function checkNavigation(vscode, work) {
+  const uri = vscode.Uri.file(path.join(work, "언어 서버 $ module.sal"));
+  const original = "module nav; struct Dose { mg: f64[mg]; }\n" +
+    "fn read(d: Dose) -> f64[mg] { let amount = d.mg; /* 한😀 */ amount }\n";
+  fs.writeFileSync(uri.fsPath, original);
+  const doc = await vscode.workspace.openTextDocument(uri);
+  const editor = await vscode.window.showTextDocument(doc);
+  const config = vscode.workspace.getConfiguration("salus.lint", uri);
+  const target = vscode.workspace.workspaceFolders?.length ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+  const has = code => vscode.languages.getDiagnostics(uri).some(d => d.source === "Salus" && d.code === code);
+  const point = word => doc.positionAt(doc.getText().lastIndexOf(word));
+  const query = (name, word) => vscode.commands.executeCommand("vscode.execute" + name + "Provider", uri, point(word));
+  try {
+    await until("missing main in program lint mode", () => has("E_NAME"));
+    await config.update("requireMain", false, target);
+    await until("library checked without main", () => !has("E_NAME"));
+    const previous = doc.positionAt(original.indexOf("amount ="));
+    await until("definition from the language server", async () => (await query("Definition", "amount"))
+      ?.some(d => d.uri?.toString() === uri.toString() && d.range.start.isEqual(previous)));
+    const outline = await vscode.commands.executeCommand("vscode.executeDocumentSymbolProvider", uri);
+    assert.ok(outline.some(s => s.name === "Dose" && s.children.some(member => member.name === "mg")));
+    assert.ok(outline.some(s => s.name === "read"));
+    const refs = await query("Reference", "amount");
+    assert.deepEqual(refs.map(x => x.range.start.character).sort((a, b) => a - b),
+      [previous.character, point("amount").character]);
+    const updated = original.replaceAll("amount", "unsaved_value");
+    await editor.edit(edit => edit.replace(new vscode.Range(doc.positionAt(0), doc.positionAt(original.length)), updated));
+    const hover = await query("Hover", "unsaved_value");
+    assert.ok(hover.some(h => h.contents.some(part => /f64.*mg/.test(typeof part === "string" ? part : part.value))));
+    const [def] = await query("Definition", "unsaved_value");
+    assert.ok(def.range.start.isEqual(doc.positionAt(updated.indexOf("unsaved_value ="))));
+    assert.equal(fs.readFileSync(uri.fsPath, "utf8"), original);
+  } finally {
+    await config.update("requireMain", undefined, target);
+  }
+}
+
 async function checkRunAndBuild(vscode, work, extension) {
   const source = path.join(work, "온도 'sample $x'.sal");
   const uri = vscode.Uri.file(source);
@@ -464,6 +501,7 @@ async function checkRunAndBuild(vscode, work, extension) {
   }
   await config.update("lint.compilerPath", packaged ? undefined : compiler, target);
   await config.update("compilerPath", undefined, target);
+  await checkNavigation(vscode, work);
   await checkDebugger(vscode, work);
   await checkPanic(vscode, work);
   await checkSchedules(vscode, work);
@@ -475,6 +513,8 @@ async function checkReopenedProfile(vscode, work) {
   await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
   await vscode.extensions.getExtension("salus-lang.salus").activate();
   const sessions = [];
+  const ended = new Set();
+  const termination = vscode.debug.onDidTerminateDebugSession(session => ended.add(session.id));
   const tracker = vscode.debug.registerDebugAdapterTrackerFactory("salus", {
     createDebugAdapterTracker(session) {
       const messages = [];
@@ -493,7 +533,8 @@ async function checkReopenedProfile(vscode, work) {
     const {stackFrames} = await session.customRequest("stackTrace", {threadId: 1});
     assert.equal((await session.customRequest("evaluate", {expression: "count", frameId: stackFrames[0].id})).result, "1");
     await session.customRequest("continue", {threadId: 1});
-    await until("saved session ended", () => messages.some(m => m.event === "terminated"));
+    await until("saved session ended", () => messages.some(m => m.event === "terminated") &&
+      ended.has(session.id) && vscode.debug.activeDebugSession?.id !== session.id);
     assert.equal(messages.find(m => m.event === "exited").body.exitCode, 1);
   }
   let accept;
@@ -511,10 +552,12 @@ async function checkReopenedProfile(vscode, work) {
     clearInterval(accept);
     await pick;
     await finish(1);
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
     await vscode.commands.executeCommand("workbench.action.debug.start"); // F5 repeats the chosen configuration.
     await finish(2);
   } finally {
     clearInterval(accept);
+    termination.dispose();
     tracker.dispose();
   }
 }
@@ -680,7 +723,7 @@ if (require.main === module) {
     }
     assert.equal(fs.readFileSync(path.join(work, "passed"), "utf8"), require("../package.json").version);
     assert.equal(fs.readFileSync(path.join(work, "reopened"), "utf8"), "passed");
-    console.log("Salus lint, interactive REPL, AST/MIR execution, native builds, launch profiles and MIR debugging passed in the VS Code extension host.");
+    console.log("Salus navigation, lint, interactive REPL, AST/MIR execution, native builds, launch profiles and MIR debugging passed in the VS Code extension host.");
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

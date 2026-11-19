@@ -2,6 +2,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
+const esbuild = require("esbuild");
 
 const root = path.resolve(__dirname, "..");
 const manifest = require("../package.json");
@@ -31,6 +32,34 @@ try {
   for (const file of ["salus", "libsalus_rt.a"]) {
     fs.copyFileSync(path.join(build, file), path.join(stage, "bin", file));
   }
+  // Keep runtime dependencies inside the two entry points. A VSIX install
+  // must work offline and doesn't have the development tree's node_modules.
+  const bundled = esbuild.buildSync({
+    absWorkingDir: root, entryPoints: ["src/language-client.cjs", "src/language-server.cjs"],
+    outdir: path.join(stage, "src"), outExtension: { ".js": ".cjs" },
+    bundle: true, platform: "node", format: "cjs", target: "node16",
+    external: ["vscode", "./inspect.cjs", "./compiler.cjs"], metafile: true
+  });
+  // The SDK resolves its Unix process-tree cleanup helper relative to __dirname.
+  const terminate = path.join(stage, "src", "terminateProcess.sh");
+  fs.copyFileSync(path.join(root, "node_modules/vscode-languageclient/lib/node/terminateProcess.sh"), terminate);
+  fs.chmodSync(terminate, 0o755);
+  const packages = new Set(Object.keys(bundled.metafile.inputs)
+    .map(file => file.match(/^node_modules\/([^/]+)\//)?.[1]).filter(Boolean));
+  const notices = new Map();
+  for (const name of [...packages].sort()) {
+    const dir = path.join(root, "node_modules", name);
+    const { version } = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+    const files = fs.readdirSync(dir).filter(f => /^(licen[cs]e(?:\..+)?|thirdpartynotices\.txt)$/i.test(f));
+    if (!files.length) throw new Error("Missing license text for " + name);
+    for (const file of files) {
+      const body = fs.readFileSync(path.join(dir, file), "utf8").trimEnd();
+      if (!notices.has(body)) notices.set(body, []);
+      notices.get(body).push(name + "@" + version);
+    }
+  }
+  for (const [body, names] of notices)
+    fs.appendFileSync(path.join(stage, "THIRD-PARTY-NOTICES.txt"), "\n" + names.join(", ") + "\n\n" + body + "\n");
   fs.chmodSync(path.join(stage, "bin", "salus"), 0o755);
   const output = path.join(root, [manifest.name, target, manifest.version].join("-") + ".vsix");
   execFileSync("npm", ["exec", "--yes", "--package=@vscode/vsce@4.1.1", "--", "vsce", "package",

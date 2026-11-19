@@ -37,6 +37,68 @@ class PrototypeCLI(unittest.TestCase):
     def write(self, source):
         self.source.write_text(source, encoding="utf-8")
 
+    def inspect(self, source):
+        result = subprocess.run([str(BINARY), "inspect", "--stdin"], input=source, text=True,
+                                capture_output=True, timeout=12)
+        self.assertEqual((result.returncode, result.stderr), (0, ""), result)
+        self.assertNotIn("PRIVATE-SENTINEL", result.stdout)
+        data = json.loads(result.stdout)
+        self.assertEqual(data["version"], 1)
+        return data
+
+    def test_inspect_uses_checked_scopes_and_utf16_source_ranges(self):
+        source = ("\ufeffmodule nav; /* 한😀 */ struct Dose { mg: f64[mg]; }\r\n"
+                  "fn value(d: Dose) -> f64[mg] post(result: result >= 0[mg]) {\r\n"
+                  " let mg = d.mg;\r\n let box = { let mg = mg + 1[mg]; Dose { mg } };\r\n"
+                  ' let hidden = "PRIVATE-SENTINEL";\r\n box.mg\r\n}\r\n')
+        doc = self.inspect(source)
+        symbols = doc["symbols"]
+        def at(line, col):
+            return [symbols[o["symbol"]]["selectionRange"]["start"] for o in doc["occurrences"]
+                    if "symbol" in o and o["range"]["start"] == {"line": line, "character": col}]
+        def pos(line, column):
+            return {"line": line, "character": column}
+        prefix = source.split("Dose", 1)[0]
+        self.assertEqual(symbols[0]["selectionRange"]["start"], pos(0, len(prefix.encode("utf-16-le")) // 2))
+        self.assertEqual(symbols[0]["range"]["start"]["character"], len(prefix.encode("utf-16-le")) // 2 - 7)
+        root_field = symbols[1]["selectionRange"]["start"]
+        lines = source.splitlines()
+        self.assertEqual(at(3, lines[3].index("mg +")), [pos(2, 5)])
+        self.assertEqual(at(3, lines[3].index("mg }")), [pos(3, lines[3].index("mg =")), root_field])
+        self.assertEqual(at(5, lines[5].index("mg")), [root_field])
+        self.assertEqual(at(1, lines[1].index("result >=")), [pos(1, lines[1].index("result:"))])
+        self.assertEqual([s["detail"] for s in symbols if s["name"] == "box"], ["let box: Dose"])
+        self.source.write_bytes(source.encode("utf8"))
+        self.assertEqual(json.loads(invoke("inspect", self.source).stdout), doc)
+        self.assertEqual(self.inspect(source.replace("\r\n", "\r")), doc)
+
+    def test_inspect_recovers_valid_declarations_without_executing(self):
+        valid = "module nav; fn danger() { assert(false); } fn good(n: i32) -> i32 { let k = n + 1; k }"
+        before = self.inspect(valid)
+        self.assertEqual(self.inspect(valid + ' fn unfinished() { let s = "PRIVATE-SENTINEL'), before)
+        broken = self.inspect(valid.replace("assert(false);", "unknown;"))
+        self.assertIn("let k: i32", [s["detail"] for s in broken["symbols"]])
+        self.assertEqual(self.inspect("module nav; fn unfinished(")["symbols"], [])
+        self.assertEqual(self.inspect(valid + " @")["symbols"], before["symbols"])
+        damaged = ('module nav; fn first() {} fn broken() { let x = ; '
+                   '/* fn PRIVATE-SENTINEL() {} */ f"fn PRIVATE-SENTINEL() {{}} {5}"; } '
+                   'export async fn recovered() { let count: i32 = 1; }')
+        recovered = self.inspect(damaged)
+        self.assertEqual([s["name"] for s in recovered["symbols"]], ["first", "recovered", "count"])
+        self.assertEqual(recovered["symbols"][-1]["detail"], "let count: i32")
+
+    def test_library_check_allows_missing_main_and_still_checks_all_bodies(self):
+        self.write("module lib; fn helper() -> i32 { 1 }")
+        self.assertEqual(invoke("check", self.source).returncode, 1)
+        self.assertEqual(invoke("check", "--library", self.source).returncode, 0)
+        self.assertEqual(invoke("run", self.source).returncode, 1)
+        for body, code in (("fn helper() { unknown; }", "E_NAME"), ("fn main(n: i32) {}", "E_TYPE")):
+            p = subprocess.run([str(BINARY), "check", "--library", "--stdin", "buffer.sal"],
+                               input="module lib; " + body, text=True, capture_output=True)
+            self.assertEqual((p.returncode, p.stdout), (1, ""))
+            self.assertIn("buffer.sal:1:", p.stderr)
+            self.assertIn(code, p.stderr)
+
     def repl(self, cells, *args):
         return subprocess.run([str(BINARY), "repl", *map(str, args)], input=cells,
                               text=True, capture_output=True, timeout=12)
