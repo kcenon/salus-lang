@@ -2221,6 +2221,70 @@ fn main() { io::println(f(7)); }''', "3\n")
         changed = self.revision()
         self.assertEqual([c["after"]["name"] for c in self.impact(escaped + ".." + changed)["changes"]], ["flag"])
 
+    def test_mutable_bindings_enforce_target_type_and_pure_predicates(self):
+        for body, code in [
+            ("let n = 0; n = 1;", "E_TYPE"),
+            ("missing = 1;", "E_NAME"),
+            ("var n = true; n = 1;", "E_TYPE"),
+            ("var n: i32 = 0; n = n = 1;", "E_TYPE"),
+            ("var n = 0[ms]; n += 1[kg];", "E_UNIT"),
+            ("var n = 0[ms]; n *= 2[ms];", "E_UNIT"),
+            ("var n = 0.0; n = 0.5[1];", "E_UNIT"),
+            ("var n = [0.0]; n = [0.5[1]];", "E_UNIT"),
+            ('var p = "open"; p = Phi::new("private");', "E_PHI"),
+            ("var a = [1]; a[0] = 2;", "E_TYPE"),
+            ("var n = 0; (n + 1) = 2;", "E_TYPE"),
+            ("var x = true; assert({ x = false; true });", "E_TYPE"),
+            ("var a = 0; var a = 1;", "E_NAME"),
+            ("var n = 1; n + = 2;", "E_SYNTAX"),
+        ]:
+            with self.subTest(body=body):
+                self.reject(program(body), code)
+        self.reject("module m; fn f(x:i32) { x = 1; } fn main(){}", "E_TYPE")
+        self.valid(program("assert({ var n:i32 = 1; n += 1; n == 2 });"), "")
+        self.valid(program("var t = 20[Cel]; t += 2[K]; io::println(t);"), "22 Cel\n")
+
+    def test_mutable_flow_reinitialization_and_pending_index_borrows(self):
+        pre = GUARDS + "fn take(g: Guard) {}\n"
+        for body in [
+            'var g=make("a"); while flag { take(g); if flag { continue; } g=make("b"); }',
+            'var g=make("a"); while flag { g=make("b"); take(g); } io::println(g.label);',
+            'var g=make("a"); take(g); if flag { g=make("b"); } take(g);',
+            'var a=[make("a")]; io::println(a[{ a=[make("b")]; 0 }].label);',
+            'var a=[make("a")]; io::println(a[{ let moved=a; 0 }].label);',
+        ]:
+            with self.subTest(body=body):
+                self.reject(pre + "fn f(flag:bool) {" + body + "} fn main(){}", "E_MOVE")
+        self.reject(pre + '''async fn main() {
+    var g=make("a"); task::timeout_at(2, async |s| {
+        take(g); time::sleep_until(7).await; g=make("b");
+    }).await; take(g);
+}''', "E_MOVE")
+        self.effects(pre + '''fn f(flag:bool) {
+    var g=make("a"); take(g);
+    if flag { g=make("left"); } else { g=make("right"); }
+    io::println(g.label);
+} fn main(){f(true); f(false);}''', ["audit:a", "stdout:left", "audit:left",
+                                      "audit:a", "stdout:right", "audit:right"])
+
+    def test_mutable_repl_and_example_tooling(self):
+        src = ROOT / "examples/batch_latency.sal"
+        self.assertEqual(self.fmt(src.read_bytes()).stdout, src.read_bytes())
+        self.assertEqual(len(self.suite("--engines=both", target=src)["cases"]), 2)
+        index = self.inspect(src.read_text())
+        ident = next(i for i,s in enumerate(index["symbols"]) if s["detail"] == "var slow: i32")
+        self.assertGreaterEqual(sum(o.get("symbol") == ident for o in index["occurrences"]), 3)
+        run = self.repl('var n:i32=2\nn += 3\n:type n = 99\nn\nn = false\nn\n:quit\n')
+        self.assertEqual((run.returncode, run.stdout.splitlines()), (0, ["n : i32", "void", "5", "5"]))
+        self.assertIn("E_TYPE", run.stderr)
+        self.write("module debug;\nfn main(){\n    var ratio: f64[1] = 0.25;\n"
+                   "    ratio += 0.25[1];\n    io::println(ratio as f64[%]);\n}\n")
+        debug = subprocess.run([str(BINARY), "debug", str(self.source)], input="b 4\nc\nlocals\nc\n",
+                               text=True, capture_output=True, timeout=10)
+        self.assertEqual(debug.returncode, 0, debug)
+        self.assertIn("ratio: f64[1] = 0.25", debug.stderr)
+        self.assertEqual(debug.stdout, "50 %\n")
+
     def test_while_loops_check_heads_bodies_and_jump_boundaries(self):
         for stmt, code, detail in [
             ("break;", "E_TYPE", "enclosing loop"), ("continue;", "E_TYPE", "enclosing loop"),

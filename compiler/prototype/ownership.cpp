@@ -109,16 +109,17 @@ private:
     struct Binding {
         std::string_view name;
         bool borrowed;
+        bool reassigned = false;
     };
     std::vector<Binding> bindings_;
     std::vector<std::unordered_map<std::string, int>> scopes_;
-    // A timeout may skip its body or stop after any move of a captured value.
-    // Keep its possible outer moves even when a branch never completes.
+    // A timeout can skip the body or cancel at a suspension with captured values moved.
     struct TimedFlow {
         int first_local;
         State possible;
     };
     std::vector<TimedFlow> timeouts_;
+    std::vector<Place> indexed_; // Owned receivers that must survive evaluation of their index.
     struct LoopFlow {
         State exits{false, {}};
         State repeats{false, {}};
@@ -199,15 +200,26 @@ private:
         case K::Index:
             if (mode == Mode::Move && facts_(e).owned)
                 fail(e.pos, "cannot move a non-Copy element out of an indexed array; move the whole array instead");
-            expr(e.args[0], Mode::Borrow);
-            expr(e.args[1], Mode::Move);
+            index(e);
             break;
+        case K::Assign: {
+            const Expr& target = e.args.front();
+            if (e.text != "=") expr(target, Mode::Borrow);
+            expr(e.args[1], Mode::Move);
+            if (!state_.live) return;
+            const Place place = *place_of(target);
+            require_writable(place, target.pos);
+            bindings_[place.var].reassigned = true;
+            state_.moved.erase(place.var); // A complete new value restores every field.
+            break;
+        }
         case K::Format:
             for (const Expr& a : e.args) expr(a, Mode::Borrow);
             break;
         case K::Method:
             expr(e.args[0], Mode::Borrow);
             for (std::size_t i = 1; i < e.args.size(); ++i) expr(e.args[i], Mode::Move);
+            if (e.text == "spawn") suspension();
             break;
         case K::Binary:
             if (is_short_circuit(e.text)) {
@@ -250,6 +262,7 @@ private:
             break;
         case K::Await:
             expr(e.args[0], Mode::Move);
+            suspension();
             break;
         case K::Scope:
             scope_body(e);
@@ -283,35 +296,56 @@ private:
     }
 
     void while_loop(const Expr& e) {
-        const State entry = state_;
+        State header = state_;
         const int first_local = static_cast<int>(bindings_.size());
-        LoopFlow flow;
-        LoopFlow* outer = std::exchange(loop_, &flow);
         const Expr& head = e.args.front();
-        expr(head, Mode::Move);
         const bool patterned = e.kind == Expr::Kind::WhileLet;
         const bool constant = !patterned && head.kind == Expr::Kind::Boolean;
         const bool always = patterned ? facts_(head).pattern_exhaustive : constant && head.text == "true";
-        if (!always && state_.live) flow.exits = merge(std::move(flow.exits), state_);
-        if (!constant || always) {
-            if (patterned) arm_expression(e.arms.front(), e.args.back(), false);
-            else expr(e.args.back(), Mode::Move);
-            if (state_.live) flow.repeats = merge(std::move(flow.repeats), state_);
+        for (;;) {
+            LoopFlow flow;
+            LoopFlow* outer = std::exchange(loop_, &flow);
+            state_ = header;
+            expr(head, Mode::Move);
+            if (!always && state_.live) flow.exits = state_;
+            if (!constant || always) {
+                if (patterned) arm_expression(e.arms.front(), e.args.back(), false);
+                else expr(e.args.back(), Mode::Move);
+                if (state_.live) flow.repeats = merge(std::move(flow.repeats), state_);
+            }
+            loop_ = outer;
+            bindings_.resize(first_local);
+            flow.repeats.moved.erase(flow.repeats.moved.lower_bound(first_local), flow.repeats.moved.end());
+            flow.exits.moved.erase(flow.exits.moved.lower_bound(first_local), flow.exits.moved.end());
+            State next = merge(header, flow.repeats);
+            if (next.moved == header.moved) {
+                state_ = std::move(flow.exits);
+                return;
+            }
+            // An untouched binding cannot recover before the next read. For a
+            // var that is reassigned, recheck the head and all exits with the
+            // additional moves that can arrive on a continue or normal back edge.
+            for (const auto& [id, paths] : flow.repeats.moved) {
+                if (bindings_[id].reassigned) continue;
+                const auto before = header.moved.find(id);
+                for (const Path& path : paths) {
+                    if (before == header.moved.end() || !before->second.contains(path))
+                        fail(e.pos, "loop may move '" + describe(bindings_[id].name, path) + "' more than once");
+                }
+            }
+            header = std::move(next);
         }
-        loop_ = outer;
+    }
 
-        // Bindings are immutable. Any new move of an outer path on a back
-        // edge can consume it again. A break or function return has no such edge.
-        for (const auto& [id, paths] : flow.repeats.moved) {
-            if (id >= first_local) break;
-            const auto before = entry.moved.find(id);
-            for (const Path& path : paths) {
-                if (before != entry.moved.end() && before->second.contains(path)) continue;
-                fail(e.pos, "loop may move '" + describe(bindings_[id].name, path) + "' more than once");
+    void suspension() {
+        if (!state_.live) return;
+        for (auto& timeout : timeouts_) {
+            for (const auto& [id, paths] : state_.moved) {
+                if (id >= timeout.first_local) break;
+                auto& captured = timeout.possible.moved[id];
+                captured.insert(paths.begin(), paths.end());
             }
         }
-        state_ = std::move(flow.exits);
-        state_.moved.erase(state_.moved.lower_bound(first_local), state_.moved.end());
     }
 
     void conditional(const Expr& e) {
@@ -353,6 +387,27 @@ private:
         p->receivers.push_back(&e.args[0]);
         p->path.push_back(e.text);
         return p;
+    }
+
+    void index(const Expr& e) {
+        const Expr* receiver = &e.args.front();
+        expr(*receiver, Mode::Borrow);
+        std::optional<Place> held;
+        if (facts_(*receiver).owned) {
+            while (!(held = place_of(*receiver)) &&
+                   (receiver->kind == Expr::Kind::Field || receiver->kind == Expr::Kind::Index))
+                receiver = &receiver->args.front();
+        }
+        if (held) indexed_.push_back(*held);
+        expr(e.args[1], Mode::Move);
+        if (held) indexed_.pop_back();
+    }
+
+    void require_writable(const Place& place, Position pos) const {
+        for (const Place& held : indexed_)
+            if (held.var == place.var && overlaps(held.path, place.path))
+                fail(pos, "cannot change '" + describe(place.root, place.path) +
+                          "' while evaluating an index into its owned value");
     }
 
     void projection(const Expr& e, Mode mode) {
@@ -398,11 +453,9 @@ private:
         for (const Expr* r : p.receivers)
             if (facts_(*r).has_destructor)
                 fail(e.pos, "cannot move field '" + what + "' out of a value whose type has a destructor");
+        require_writable(p, e.pos);
         use_place(p, e);
         state_.moved[p.var].insert(p.path);
-        for (TimedFlow& timeout : timeouts_) {
-            if (p.var < timeout.first_local) timeout.possible.moved[p.var].insert(p.path);
-        }
     }
 };
 

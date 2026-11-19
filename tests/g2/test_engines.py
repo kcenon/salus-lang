@@ -172,6 +172,93 @@ fn main() {
 }'''
         self.check_effects(source, ["audit:second", "first", "fallback", "audit:fallback", "audit:first"])
 
+    def test_mutable_values_are_captured_before_later_operands(self):
+        src = '''module snapshots;
+fn pair(x: i32, y: i32) -> i32 { x * 10 + y }
+fn main() -> i32 {
+    var n: i32 = 1;
+    io::println(pair(n, { n = 7; n }));
+    n += { n = 100; 2 };
+    io::println(n);
+    n -= 2; n *= 3; n /= 7;
+    var names = ["a", "b"];
+    io::println(names[{ names = ["c", "d"]; 0 }]);
+    io::println(names[0]);
+    var a = AtomicI32::new(4); let old = a;
+    a.store({ a = AtomicI32::new(9); 6 });
+    io::println(old.load()); io::println(a.load());
+    { var n: i32 = 50; n += 1; io::println(n); }
+    n
+}'''
+        self.compare(src, "17\n9\na\nc\n6\n9\n51\n", "i32:3")
+        self.check_effects('module arithmetic; fn main(){ var x:i32=2147483647; x += 1; }',
+                           [], panic=("+=", "i32 overflow in `+`"))
+        self.check_effects('module arithmetic; fn main(){ var x=5.0; x /= 0.0; }',
+                           [], panic=("/=", "division by zero"))
+
+    def test_mutable_owners_keep_lexical_drop_order_and_restore_partial_values(self):
+        src = GUARDS + '''struct Pair { a:Guard; b:Guard; }
+enum Entry { Row(Guard), End }
+fn consume(g:Guard) {}
+fn main() {
+    var g = make("old");
+    let middle = make("middle");
+    g = g;
+    g = { let temp = make("rhs"); make("new") };
+    var p = Pair { a:make("a"), b:make("b") };
+    consume(p.a);
+    p = Pair { a:make("c"), b:make("d") };
+    var Entry::Row(item) = Entry::Row(make("bound")) else { return; };
+    item = make("rebound");
+    consume(g);
+    g = make("restored");
+}'''
+        self.check_effects(src, ["audit:rhs", "audit:old", "audit:a", "audit:b", "audit:bound",
+                                 "audit:new", "audit:rebound", "audit:d", "audit:c", "audit:middle",
+                                 "audit:restored"])
+
+    def test_mutable_replacement_panics_leave_both_owners_accounted_for(self):
+        src = GUARDS + '''struct Bomb { label:str; bad:bool;
+    ~Bomb() { trace::audit(self.label); if self.bad { assert(false); } }
+}
+fn main() {
+    let outer = make("outer");
+    var b = Bomb { label:"old", bad:true };
+    b = Bomb { label:"pending", bad:false };
+    io::println("late");
+}'''
+        self.check_effects(src, ["audit:old", "audit:pending", "audit:outer"],
+                           panic=("assert(false)", "assertion failed"))
+        self.check_effects(GUARDS + '''fn main() {
+    var g = make("original");
+    g = { let nested = make("temp"); assert(false); make("unreached") };
+}''', ["audit:temp", "audit:original"], panic=("assert(false)", "assertion failed"))
+
+    def test_mutable_owners_in_loops_and_across_suspension(self):
+        src = GUARDS + '''fn consume(g: Guard) {}
+async fn main() {
+    var n: i32 = 0;
+    var g = make("entry");
+    while n < 3 {
+        n += 1;
+        g = make(f"round{n}");
+        consume(g);
+        if n == 2 { continue; }
+    }
+    g = make("ready");
+    let first = task::timeout_at(4, async |s| {
+        g = { time::sleep_until(8).await; make("unreached") };
+    }).await;
+    io::println(first); io::println(g.label);
+    let second = task::timeout_at(10, async |s| {
+        consume(g); g = make("refilled");
+        time::sleep_until(15).await;
+    }).await;
+    io::println(second); io::println(g.label);
+}'''
+        self.check_effects(src, ["audit:entry", "audit:round1", "audit:round2", "audit:round3",
+                                 "false", "ready", "audit:ready", "false", "refilled", "audit:refilled"])
+
     def test_while_loops_release_subjects_and_locals_on_every_edge(self):
         source = GUARDS + '''enum Row { End(Guard), Data(Guard, Guard) }
 fn next(c: AtomicI32, limit: i32) -> Row {

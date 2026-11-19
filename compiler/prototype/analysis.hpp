@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -85,6 +86,7 @@ enum class Method { None, Clone, Distance, Len, ChannelSend, ChannelRecv, Spawn,
 struct ExprInfo {
     Type type;
     bool pattern_exhaustive = false;  // Subject of an irrefutable conditional pattern.
+    bool mutable_binding = false;    // Name resolves to a reassignable local.
     bool i32_context = false;
     bool had_array_context = false;
     double number = 1.0;              // Literal value, or scale factor of a numeric cast / FromAbsolute.
@@ -119,18 +121,24 @@ struct Analysis {
     std::map<std::string, const Function*> functions;
     std::unordered_map<const Function*, Signature> signatures;
     std::unordered_map<const Expr*, ExprInfo> exprs;
+    std::unordered_map<const Statement*, Type> locals; // Binding types after applying annotations.
     std::unordered_map<const Pattern*, PatternInfo> patterns;
     const Function* main = nullptr;
 };
 
 // Functions start a fresh scope. A branch sees its parent until the branch ends.
-template<class T>
+template<class T, bool writable = false>
 struct Bindings {
-    const Bindings* parent = nullptr;
+    std::conditional_t<writable, Bindings, const Bindings>* parent = nullptr;
     std::unordered_map<std::string, T> locals;
 
-    const T* find(const std::string& name) const {
-        for (auto scope = this; scope; scope = scope->parent) {
+    const T* find(const std::string& name) const { return lookup(this, name); }
+    T* find(const std::string& name) requires writable { return lookup(this, name); }
+
+private:
+    template<class Scope>
+    static auto lookup(Scope* scope, const std::string& name) -> decltype(&scope->locals.begin()->second) {
+        for (; scope; scope = scope->parent) {
             const auto it = scope->locals.find(name);
             if (it != scope->locals.end()) return &it->second;
         }
@@ -142,8 +150,7 @@ using Callers = std::unordered_map<const Function*, std::vector<const Function*>
 using FunctionSet = std::unordered_set<const Function*>;
 FunctionSet reaching_callers(const Callers& callers, const FunctionSet& seeds);
 Analysis analyze(const Program& program, bool require_main = true, Callers* callers = nullptr);
-using LocalTypes = std::unordered_map<const Statement*, Type>;
-void analyze_document(const Program& program, Analysis& analysis, LocalTypes& locals);
+void analyze_document(const Program& program, Analysis& analysis);
 std::optional<int> execute_checked(const Analysis& analysis, std::ostream& out, std::ostream& audit,
                                    const RunOptions& options);
 

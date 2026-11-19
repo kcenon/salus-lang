@@ -23,8 +23,8 @@
 //                 ('pre' / 'post' are contextual: identifiers everywhere else)
 //   param      := ident ':' type
 //   block      := '{' { statement | ';' } [ tail ] '}'
-//   statement  := 'let' ident [ ':' type ] '=' expr ';'
-//               | 'let' let-pats [ ':' type ] '=' expr [ 'else' block ] ';'
+//   statement  := binding ident [ ':' type ] '=' expr ';'
+//               | binding let-pats [ ':' type ] '=' expr [ 'else' block ] ';'
 //                 (any other pattern, or 'else', makes a LetElse; a let-else
 //                  initializer may not end in an unparenthesised '}')
 //               | 'return' [ expr ] ';'
@@ -33,6 +33,7 @@
 //               | whileexpr [ ';' ]         (standalone 'while' needs no ';')
 //               | blockexpr [ ';' ]         (standalone '{ ... }' needs no ';',
 //                                            unless a postfix/operator follows)
+//   binding    := 'let' | 'var'             ('var' applies to every name in the pattern)
 //   tail       := expr                      (last item of a block, no ';')
 //   type       := 'i32' | 'f64' [ unit ] | '&' 'str' | 'str' | 'String' | 'void' | 'bool'
 //               | ident                     (user-defined struct or enum name)
@@ -43,7 +44,11 @@
 //               | 'Channel' '<' type [ ',' ] '>' (the engine accepts only Channel<i32>)
 //   length     := decimal-digits               (range is checked by the engine)
 //   frame      := 'Lps' | 'Ras'
-//   expr       := comparison
+//   expr       := assignment
+//   assignment := disjunction [ assignop assignment ]   (right-associative, yields void)
+//   assignop   := '=' | '+=' | '-=' | '*=' | '/='
+//   disjunction := conjunction { '||' conjunction }
+//   conjunction := comparison { '&&' comparison }
 //   comparison := additive [ cmpop additive ]   (non-associative)
 //   cmpop      := '==' | '!=' | '<' | '>' | '<=' | '>='
 //   additive   := multiplicative { ('+' | '-') multiplicative }
@@ -177,7 +182,7 @@ void append_utf8(std::string& out, std::uint32_t cp) {
 // keywords of constructs the subset deliberately does not support.
 bool is_reserved(std::string_view word) {
     static constexpr std::string_view kReserved[] = {
-        "module", "import", "fn",     "export", "let",    "return", "as",
+        "module", "import", "fn",     "export", "let",    "var", "return", "as",
         "if",     "else",   "while",  "for",    "loop",   "match",  "mut",
         "true",   "false",  "struct", "enum",   "impl",   "pub",    "use",
         "const",  "static", "break",  "continue", "self", "Self",   "type",
@@ -283,7 +288,7 @@ public:
         }
         if ((c == ':' && peek(1) == ':') || ((c == '-' || c == '=') && peek(1) == '>') || (c == '#' && peek(1) == '[') ||
             ((c == '&' || c == '|') && peek(1) == c) ||
-            ((c == '=' || c == '!' || c == '<' || c == '>') && peek(1) == '=')) {
+            (peek(1) == '=' && std::string_view("=!<>+-*/").find(c) != std::string_view::npos)) {
             token.text = std::string(src_.substr(index_, 2));
             bump();
             bump();
@@ -1199,10 +1204,12 @@ private:
         Statement stmt;
         stmt.pos = cur_.pos;
 
-        if (is_word("let")) {
+        if (is_word("let") || is_word("var")) {
+            const std::string keyword = cur_.text;
+            stmt.is_mutable = keyword == "var";
             advance();
             std::vector<Pattern> patterns = parse_alternatives(true);
-            reject_pattern_guard("a let statement");
+            reject_pattern_guard("a " + keyword + " statement");
             stmt.annotation.pos = stmt.pos;
             if (is_punct(":")) {
                 advance();
@@ -1219,13 +1226,14 @@ private:
             const bool has_else = is_word("else");
             if (has_else) {
                 if (last_closed_brace_) {
-                    syntax_error(init_pos, "a let-else initializer cannot end with '}'; wrap it "
-                                           "in parentheses before 'else'");
+                    syntax_error(init_pos, "a " + keyword + "-else initializer cannot end with '}'; "
+                                           "wrap it in parentheses before 'else'");
                 }
                 if (head_literal)
-                    syntax_error(*head_literal, "wrap the struct or record literal in parentheses in a let-else initializer");
+                    syntax_error(*head_literal, "wrap the struct or record literal in parentheses in a " +
+                                                    keyword + "-else initializer");
                 advance();  // 'else'
-                stmt.values.push_back(parse_block_expr("let-else block"));
+                stmt.values.push_back(parse_block_expr(keyword + "-else block"));
             }
             const Pattern& first = patterns.front();
             if (!has_else && patterns.size() == 1 && first.kind == Pattern::Kind::Binding) {
@@ -1237,7 +1245,8 @@ private:
                 stmt.patterns = std::move(patterns);
             }
             if (!cell || cur_.kind != Tok::End)
-                expect_punct(";", has_else ? "after the let-else block" : "after the let binding");
+                expect_punct(";", has_else ? "after the " + keyword + "-else block"
+                                           : "after the " + keyword + " binding");
             body.push_back(std::move(stmt));
             return false;
         }
@@ -1478,8 +1487,25 @@ private:
 
     // ----- expressions -----------------------------------------------------
 
+    bool is_assignment_op() const {
+        return cur_.kind == Tok::Punct && (cur_.text == "=" || cur_.text == "+=" || cur_.text == "-=" ||
+                                           cur_.text == "*=" || cur_.text == "/=");
+    }
+
+    // Recursing through the guarded entry also bounds a chain of assignments.
     Expr parse_expression() {
         DepthGuard guard(*this, cur_.pos);
+        Expr target = parse_disjunction();
+        if (!is_assignment_op()) return target;
+        Expr assign = make_node(Expr::Kind::Assign, cur_.pos, cur_.text);
+        advance();
+        assign.args.push_back(std::move(target));
+        assign.args.push_back(parse_expression());
+        seal(assign);
+        return assign;
+    }
+
+    Expr parse_disjunction() {
         Expr left = parse_conjunction();
         while (is_punct("||")) {
             const Position pos = cur_.pos;

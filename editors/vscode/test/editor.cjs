@@ -46,10 +46,12 @@ async function checkDebugger(vscode, work) {
     "}",
     "enum Ticket { Queued(i32), Idle }",
     "fn loop_probe() {",
-    "    let c = AtomicI32::new(0);",
-    "    while let Ticket::Queued(index) = Ticket::Queued(c.load()) {",
+    "    var cursor: i32 = 0;",
+    "    var ratio: f64[1] = 0.25;",
+    "    while let Ticket::Queued(index) = Ticket::Queued(cursor) {",
     "        if index == 3 { break; }",
-    "        c.store(index + 1);",
+    "        cursor += 1;",
+    "        ratio += 0.25[1];",
     "    }",
     "}"
   ].join("\n");
@@ -66,7 +68,7 @@ async function checkDebugger(vscode, work) {
   const armLine = original.split("\n").findIndex(line => line.includes("Ticket::Queued(count)"));
   const arm = new vscode.SourceBreakpoint(new vscode.Location(uri, new vscode.Position(armLine, 0)), true,
     "if let value = saved { match count { 3 => value == 3, _ => false } } else { false }");
-  const loopLine = original.split("\n").findIndex(line => line.includes("c.store(index + 1)"));
+  const loopLine = original.split("\n").findIndex(line => line.includes("cursor += 1"));
   const loop = new vscode.SourceBreakpoint(new vscode.Location(uri, new vscode.Position(loopLine, 0)), true, "index == 1");
   const messages = [];
   let session;
@@ -122,7 +124,14 @@ async function checkDebugger(vscode, work) {
     await until("second while-let iteration", () => stopped().length === 6);
     const [iteration] = await stack();
     assert.deepEqual([iteration.name, iteration.line], ["loop_probe", loopLine + 1]);
-    assert.equal((await session.customRequest("evaluate", {expression: "index", frameId: iteration.id, context: "watch"})).result, "1");
+    for (const expression of ["index", "cursor"]) {
+      const current = await session.customRequest("evaluate", {expression, frameId: iteration.id, context: "watch"});
+      assert.equal(current.result, "1");
+    }
+    const loopScopes = await session.customRequest("scopes", {frameId: iteration.id});
+    const locals = await session.customRequest("variables", {variablesReference: loopScopes.scopes[0].variablesReference});
+    const ratio = locals.variables.find(v => v.name === "ratio");
+    assert.deepEqual([ratio.type, ratio.value], ["f64[1]", "0.5"]);
     await session.customRequest("continue", {threadId: 1});
     await until("debug session terminated", () => messages.some(m => m.event === "terminated"));
     assert.equal(messages.find(m => m.event === "exited").body.exitCode, 0);
@@ -476,6 +485,30 @@ async function checkPatternBindings(vscode, work) {
   await doc.save();
 }
 
+async function checkMutableEditing(vscode, work) {
+  const uri = vscode.Uri.file(path.join(work, "묶음 처리 시간.sal"));
+  const source = fs.readFileSync(path.join(repo, "examples/batch_latency.sal"), "utf8");
+  fs.writeFileSync(uri.fsPath, source);
+  const doc = await vscode.workspace.openTextDocument(uri);
+  const editor = await vscode.window.showTextDocument(doc);
+  const assignment = doc.positionAt(source.indexOf("slow += 1"));
+  const declaration = doc.positionAt(source.indexOf("var slow") + "var ".length);
+  await until("definition of reassigned var", async () =>
+    (await vscode.commands.executeCommand("vscode.executeDefinitionProvider", uri, assignment))
+      ?.some(d => d.range.start.isEqual(declaration)));
+  const hover = await vscode.commands.executeCommand("vscode.executeHoverProvider", uri, assignment);
+  const details = hover.flatMap(h => h.contents.map(c => typeof c === "string" ? c : c.value));
+  assert.ok(details.some(d => /\bvar\b.*\bslow\b.*\bi32\b/.test(d)), JSON.stringify(details));
+  const keyword = new vscode.Range(declaration.translate(0, -4), declaration.translate(0, -1));
+  await editor.edit(edit => edit.replace(keyword, "let"));
+  await until("unsaved assignment to an immutable binding", () => vscode.languages.getDiagnostics(uri).some(d =>
+    d.code === "E_TYPE" && d.range.start.isEqual(assignment) && d.message.includes("slow")));
+  assert.equal(fs.readFileSync(uri.fsPath, "utf8"), source);
+  await editor.edit(edit => edit.replace(keyword, "var"));
+  await until("restored mutable declaration", () => !vscode.languages.getDiagnostics(uri).some(d => d.code === "E_TYPE"));
+  await doc.save();
+}
+
 async function checkLoopEditing(vscode, work) {
   const uri = vscode.Uri.file(path.join(work, "응답 반복.sal"));
   const source = fs.readFileSync(path.join(repo, "examples/loops.sal"), "utf8");
@@ -798,6 +831,7 @@ async function checkRunAndBuild(vscode, work, extension) {
   await checkEnumEditing(vscode, work);
   await checkPatternBindings(vscode, work);
   await checkLoopEditing(vscode, work);
+  await checkMutableEditing(vscode, work);
   await checkDebugger(vscode, work);
   await checkPanic(vscode, work);
   await checkSchedules(vscode, work);

@@ -21,6 +21,7 @@ SOURCES = (
     "examples/pattern_bindings.sal",
     "examples/string_patterns.sal",
     "examples/loops.sal",
+    "examples/batch_latency.sal",
     "examples/arrays.sal",
     "examples/channel.sal",
     "examples/timeout.sal",
@@ -85,6 +86,7 @@ class VerificationCLI(unittest.TestCase):
         cases = {case["id"]: case for case in result["cases"]}
         expected = {"integer-context", "branch-edges", "short-circuit", "match-queue", "match-gap", "enum-payload", "enum-gap",
                     "pattern-bindings", "let-else-exit", "string-patterns", "string-pattern-gap", "precondition", "postcondition",
+                    "mutable-batch", "mutable-immutable", "mutable-unit",
                     "while-stream", "while-eof", "while-repeated-move",
                     "array-read", "out-of-bounds", "drop-normal", "unwind-assert", "channel-ready",
                     "channel-suspend", "timeout-cancel", "atomic-before", "atomic-after",

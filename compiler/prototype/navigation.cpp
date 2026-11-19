@@ -50,8 +50,8 @@ void declare(Names& names, const std::string& name, int id) {
 
 class Index {
 public:
-    Index(const Program& program, const Syntax& syntax, const detail::Analysis& analysis,
-          const detail::LocalTypes& locals) : syntax_(syntax), analysis_(analysis), locals_(locals) {
+    Index(const Program& program, const Syntax& syntax, const detail::Analysis& analysis)
+        : syntax_(syntax), analysis_(analysis) {
         for (const Structure& s : program.structures) {
             const int id = add(s.name, (s.variants ? "enum " : "struct ") + s.name, s.variants ? Enum : Struct, s.pos);
             declare(structures_, s.name, id);
@@ -138,7 +138,7 @@ private:
             for (const Expr& e : st.values) expression(e, scope, parent);
             if (st.kind == Statement::Kind::LetElse) {
                 Scope matched{&scope, {}};
-                pattern_locals(st.patterns, matched, parent);
+                pattern_locals(st.patterns, matched, parent, st.is_mutable);
                 for (const auto& [name, id] : matched.locals) {
                     const auto [it, added] = scope.locals.emplace(name, id);
                     if (!added) it->second = -1;
@@ -146,9 +146,9 @@ private:
                 continue;
             }
             if (st.kind != Statement::Kind::Let) continue;
-            const auto checked = locals_.find(&st);
-            std::string type = checked == locals_.end() ? st.annotation.name : detail::type_spelling(checked->second);
-            local(scope, st.name, "let " + st.name + (type.empty() ? "" : ": " + type), st.pos, parent);
+            const auto checked = analysis_.locals.find(&st);
+            std::string type = checked == analysis_.locals.end() ? st.annotation.name : detail::type_spelling(checked->second);
+            local(scope, st.name, (st.is_mutable ? "var " : "let ") + st.name + (type.empty() ? "" : ": " + type), st.pos, parent);
         }
     }
     int field(const std::string& structure, const std::string& name) const {
@@ -162,7 +162,7 @@ private:
         use(owner, name, lookup(structures_, name));
         use(member, path.substr(sep + 2), lookup(variants_, path));
     }
-    void pattern_locals(const std::vector<Pattern>& patterns, Scope& scope, int parent) {
+    void pattern_locals(const std::vector<Pattern>& patterns, Scope& scope, int parent, bool writable = false) {
         for (const Pattern& p : patterns) {
             if (p.kind == Pattern::Kind::Variant) use_variant(p.path, p.pos, p.variant_pos);
             const auto checked = analysis_.patterns.find(&p);
@@ -173,7 +173,7 @@ private:
                     return;
                 }
                 const auto description = type ? name.name + ": " + detail::type_spelling(*type) : name.name;
-                local(scope, name.name, description, name.pos, parent);
+                local(scope, name.name, writable ? "var " + description : description, name.pos, parent);
             };
             if (p.kind == Pattern::Kind::Binding) {
                 binder({p.pos, p.path}, checked == analysis_.patterns.end() ? nullptr : &checked->second.bindings.front().type);
@@ -241,7 +241,6 @@ private:
 
     const Syntax& syntax_;
     const detail::Analysis& analysis_;
-    const detail::LocalTypes& locals_;
     Names functions_, structures_, variants_;
     std::map<std::string, Names> fields_;
     std::map<const Function*, int> function_ids_;
@@ -264,9 +263,8 @@ void inspect(std::string_view source, std::ostream& output) {
     Syntax syntax;
     const Program program = parse_document(source, syntax);
     detail::Analysis analysis;
-    detail::LocalTypes locals;
-    detail::analyze_document(program, analysis, locals);
-    const Index index(program, syntax, analysis, locals);
+    detail::analyze_document(program, analysis);
+    const Index index(program, syntax, analysis);
     const editor::EditorColumns columns(source);
     const bool bom = source.starts_with("\xEF\xBB\xBF");
     auto position = [&](Position p) {

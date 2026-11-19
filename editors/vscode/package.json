@@ -2,7 +2,7 @@
   "name": "salus",
   "displayName": "Salus",
   "description": "Navigate, check, run, debug and build Salus programs with the bundled language server, interpreter and native compiler.",
-  "version": "0.25.0",
+  "version": "0.26.0",
   "publisher": "salus-lang",
   "private": true,
   "engines": {

@@ -90,6 +90,9 @@ struct Expr {
                    // pos at 'while'.
         Break,     // No args or text; pos at 'break'. Loop legality is checked later.
         Continue,  // No args or text; pos at 'continue'. Loop legality is checked later.
+        Assign,    // args = target, value; text = "=", "+=", "-=", "*=" or "/=" as written
+                   // (compound forms are not desugared); pos at the operator. The checker
+                   // validates the target; the assignment itself is unit-valued.
     };
     Kind kind;
     Position pos;
@@ -111,6 +114,7 @@ struct Statement {
     TypeRef annotation; // Empty for an inferred binding.
     std::vector<Expr> values; // LetElse: subject, then the optional failure block.
     std::vector<Pattern> patterns{}; // LetElse only; a let without else must be irrefutable.
+    bool is_mutable = false; // Let or LetElse written with 'var': every name it binds is mutable.
 };
 
 struct Parameter {

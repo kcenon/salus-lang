@@ -482,10 +482,14 @@ bool is_integer_literal_tree(const Expr& e) {
 
 enum class ModuleCheck { Program, Library, Editor };
 
+struct BindingType : Type {
+    explicit BindingType(Type type, bool writable = false) : Type(std::move(type)), is_mutable(writable) {}
+    bool is_mutable;
+};
+
 class Checker {
 public:
-    Checker(const Program& program, Analysis& analysis, detail::LocalTypes* locals = nullptr)
-        : program_(program), analysis_(analysis), local_types_(locals) {}
+    Checker(const Program& program, Analysis& analysis) : program_(program), analysis_(analysis) {}
 
     void check_module(ModuleCheck mode, Callers* callers = nullptr) {
         mm_ = parse_unit("mm", Position{});
@@ -509,7 +513,7 @@ public:
         if (callers) *callers = std::move(callers_);
     }
 
-    Type check_cell(const Statement& st, Bindings<Type>& scope, const Function& console) {
+    Type check_cell(const Statement& st, Bindings<BindingType>& scope, const Function& console) {
         current_function_ = &console;
         in_cell_ = true;
         in_contract_ = false;
@@ -536,7 +540,7 @@ public:
     }
 
 private:
-    using Scope = Bindings<Type>;
+    using Scope = Bindings<BindingType>;
 
     // A task body or a predicate starts a new control-flow boundary. A loop
     // inside it can still handle its own jumps.
@@ -744,7 +748,9 @@ private:
     void check_predicate(const Expr& predicate, const Scope& scope) {
         const LoopTarget boundary(loop_break_, nullptr);
         const bool previous = std::exchange(in_contract_, true);
+        const Scope* outer = std::exchange(predicate_outer_, &scope);
         const Type type = check_expr(predicate, scope);
+        predicate_outer_ = outer;
         in_contract_ = previous;
         require_assignable(simple_type(Kind::Bool), type, predicate.pos, "contract predicate");
     }
@@ -838,12 +844,12 @@ private:
     void require_new_binding(const std::string& name, const Scope& scope, Position pos) const {
         if (scope.locals.contains(name))
             fail(pos, "E_NAME", "`" + name + "` is already declared in `" + current_function_->name +
-                 "`; bindings are immutable and cannot be redeclared, choose a new name");
+                 "`; choose a new name for a second binding in the same scope");
     }
 
     Type binding_type(const Statement& st, const Scope& scope, bool want_i32) {
         const Expr& value = st.values.front();
-        const std::string label = st.name.empty() ? "let pattern" : "let " + st.name;
+        const std::string label = std::string(st.is_mutable ? "var " : "let ") + (st.name.empty() ? "pattern" : st.name);
         if (st.annotation.name.empty()) {
             const Type type = check_expr(value, scope, want_i32);
             if (type.kind == Kind::Void)
@@ -855,14 +861,14 @@ private:
             fail(st.annotation.pos, "E_TYPE", "`" + label + "` cannot be annotated as void; use a value type");
         const Type actual = check_expected(value, scope, bound);
         require_assignable(bound, actual, value.pos, label);
-        return bound.kind == Kind::Array ? join_types(bound, actual) : bound;
+        return bound.kind == Kind::Array || st.is_mutable ? join_types(bound, actual) : bound;
     }
 
     Type check_let(const Statement& st, Scope& scope) {
         require_new_binding(st.name, scope, st.pos);
         Type bound = binding_type(st, scope, false);
-        if (local_types_) local_types_->emplace(&st, bound);
-        scope.locals.emplace(st.name, std::move(bound));
+        analysis_.locals.insert_or_assign(&st, bound);
+        scope.locals.emplace(st.name, BindingType(std::move(bound), st.is_mutable));
         return analysis_.exprs.at(&st.values.front()).type;
     }
 
@@ -1107,7 +1113,9 @@ private:
         case Expr::Kind::Unary:
             return check_unary(e, scope, want_i32);
         case Expr::Kind::Binary:
-            return check_binary(e, scope, want_i32);
+            return check_binary(e, scope, want_i32, e.text);
+        case Expr::Kind::Assign:
+            return check_assign(e, scope);
         case Expr::Kind::Cast:
             return check_cast(e, scope);
         case Expr::Kind::Await:
@@ -1337,7 +1345,7 @@ private:
         }
         for (const auto& [name, bound] : names.locals) {
             require_new_binding(name, scope, st.patterns.front().pos);
-            scope.locals.emplace(name, bound);
+            scope.locals.emplace(name, BindingType(bound, st.is_mutable));
         }
         return analysis_.exprs.at(&st.values.front()).type;
     }
@@ -1444,13 +1452,16 @@ private:
         if (const auto* owner = enum_owner(e.text)) return check_variant(e, scope, *owner, VariantForm::Unit);
         if (e.text.find("::") != std::string::npos)
             fail(e.pos, "E_SYNTAX", "qualified function path `" + e.text + "` requires an argument list");
-        if (const Type* type = scope.find(e.text)) {
+        if (const auto* type = scope.find(e.text)) {
             if (type->kind == Kind::TaskScope) {
                 fail(e.pos, "E_TYPE",
                      "task scope `" + e.text + "` can only be used as the receiver of `.spawn(...)`; "
                      "it cannot be copied, stored, passed, returned or used as a value");
             }
-            return record(e, *type);
+            ExprInfo info;
+            info.type = *type;
+            info.mutable_binding = type->is_mutable;
+            return record(e, std::move(info));
         }
         if (analysis_.functions.count(e.text) != 0) {
             fail(e.pos, "E_NAME",
@@ -2159,11 +2170,29 @@ private:
         return record(e, t);
     }
 
-    Type check_binary(const Expr& e, const Scope& scope, bool want_i32) {
+    Type check_assign(const Expr& e, const Scope& scope) {
+        const Expr& target = e.args.front();
+        if (target.kind != Expr::Kind::Name || target.text.find("::") != std::string::npos)
+            fail(target.pos, "E_TYPE", "assignment requires a named local declared with `var`");
+        const Type expected = check_expr(target, scope);
+        const auto* binding = scope.find(target.text);
+        if (!binding->is_mutable)
+            fail(target.pos, "E_TYPE", "cannot assign to immutable binding `" + target.text + "`; declare it with `var`");
+        if (in_contract_ && predicate_outer_->find(target.text) == binding)
+            fail(target.pos, "E_TYPE", "a contract or assert predicate cannot assign to an enclosing binding");
+        const Type actual = e.text == "=" ? check_expected(e.args[1], scope, expected) :
+            check_binary(e, scope, expected.kind == Kind::Int32, e.text.substr(0, 1));
+        const std::string label = "assignment to `" + target.text + "`";
+        require_signature_type(expected, actual, e.pos, label);
+        if (actual.kind == Kind::Number && actual.quantity && !expected.quantity)
+            fail(e.pos, "E_UNIT", label + " would erase a dimensionless unit; declare the binding as f64[1]");
+        return record(e, actual.kind == Kind::Never ? actual : void_type());
+    }
+
+    Type check_binary(const Expr& e, const Scope& scope, bool want_i32, const std::string& op) {
         if (e.args.size() != 2) {
             fail(e.pos, "E_TYPE", "malformed binary expression");
         }
-        const std::string op = compact(e.text);
         const Expr& lhs = e.args[0];
         const Expr& rhs = e.args[1];
         if (is_short_circuit(op)) {
@@ -2532,6 +2561,7 @@ private:
     const Program& program_;
     const Function* current_function_ = nullptr;
     bool in_contract_ = false;
+    const Scope* predicate_outer_ = nullptr; // Bindings a running predicate may only observe.
     bool* loop_break_ = nullptr;     // Set when a break targets the current loop.
     Callers callers_;
     std::unordered_set<const Function*> writes_output_;
@@ -2541,7 +2571,6 @@ private:
     const Expr* immediate_ = nullptr; // Operand being consumed by `.await` or `.spawn(...)`.
     int scope_depth_ = 0;             // Enclosing task::scope bodies of the current function.
     Analysis& analysis_;
-    detail::LocalTypes* local_types_;
     bool in_cell_ = false;
     Unit mm_;
 };
@@ -2629,7 +2658,13 @@ std::string console_value(const Value& value, const Type& type) {
 // console output policy are shared. Spawn checks that all arguments are Copy.
 class Interpreter {
 public:
-    using Env = Bindings<Value>;
+    struct Local {
+        Local(Value initial, std::size_t registration = 0)
+            : value(std::move(initial)), owner_slot(registration) {}
+        Value value;
+        std::size_t owner_slot; // An owned var keeps its fixed registration in lexical drop order.
+    };
+    using Env = Bindings<Local, true>;
     Interpreter(const Analysis& analysis, std::istream& in, std::ostream& out, std::ostream& audit,
                 coop::Scheduler& scheduler, bool mask_output = false)
         : analysis_(analysis), in_(in), out_(out), audit_(audit), scheduler_(scheduler), mask_output_(mask_output) {}
@@ -2913,7 +2948,7 @@ private:
     void bind(const Statement& st, Env& env, std::size_t mark, Value v) {
         adopt_at(mark, v);
         drain(mark + (v.object ? 1 : 0));
-        env.locals.emplace(st.name, std::move(v));
+        env.locals.emplace(st.name, Local(std::move(v), mark));
     }
 
     // Statement temporaries drain at the end of each statement, tail
@@ -2973,8 +3008,8 @@ private:
         if (info(e).variant) co_return co_await eval(e, env);
         switch (e.kind) {
         case Expr::Kind::Name:
-            if (const Value* value = env.find(e.text)) {
-                Value copy = *value;
+            if (const Local* local = env.find(e.text)) {
+                Value copy = local->value;
                 co_return copy;
             }
             fail(e.pos, "E_RUNTIME", "no value for checked binding `" + e.text + "`");
@@ -3034,7 +3069,7 @@ private:
         if (entry == analysis_.patterns.end()) return keep;
         for (const auto& b : entry->second.bindings) {
             auto& field = entry->second.variant ? subject.object->slots.at(1 + b.index) : subject;
-            env.locals.emplace(b.name, field);
+            env.locals.emplace(b.name, Local(field, keep));
             if (!borrow && field.object) {
                 adopt_at(keep++, field);
                 field = Value{};
@@ -3208,8 +3243,22 @@ private:
             }
             co_return v;
         }
-        case Expr::Kind::Binary: {
-            co_return co_await eval_binary(e, env);
+        case Expr::Kind::Binary:
+            co_return co_await eval_binary(e, env, e.text, meta.type.kind);
+        case Expr::Kind::Assign: {
+            const Expr& target = e.args.front();
+            Value next;
+            if (e.text == "=") next = co_await eval(e.args[1], env);
+            else next = co_await eval_binary(e, env, e.text.substr(0, 1), info(target).type.kind);
+            Local& local = *env.find(target.text);
+            if (next.object) {
+                // Keep the RHS registered as a temporary until the old destructor succeeds.
+                // A self-move has already invalidated the old registration.
+                release(std::exchange(owned_.at(local.owner_slot), Owned{}));
+                owned_.at(local.owner_slot) = Owned{next.object, claim(*next.object)};
+            }
+            local.value = std::move(next);
+            co_return Value{};
         }
         case Expr::Kind::Cast: {
             Value v = co_await eval(e.args[0], env);
@@ -3492,8 +3541,7 @@ private:
         return left >= right;
     }
 
-    coop::Routine<Value> eval_binary(const Expr& e, Env& env) {
-        const std::string op = compact(e.text);
+    coop::Routine<Value> eval_binary(const Expr& e, Env& env, std::string op, Kind result) {
         const Value left = co_await eval(e.args[0], env);
         if (is_short_circuit(op)) {
             if ((op == "&&" && !left.boolean) || (op == "||" && left.boolean)) co_return left;
@@ -3509,7 +3557,7 @@ private:
         }
 
         Value v;
-        if (info(e).type.kind == Kind::Bool) {
+        if (result == Kind::Bool) {
             if (operand == Kind::Int32) v.boolean = compare_numbers(op, left.integer, right.integer);
             else if (operand == Kind::Number) v.boolean = compare_numbers(op, left.number, right.number);
             else {
@@ -3518,7 +3566,7 @@ private:
             }
             co_return v;
         }
-        if (info(e).type.kind == Kind::Int32) {
+        if (result == Kind::Int32) {
             v.integer = eval_i32(op.front(), left.integer, right.integer, e.pos);
             co_return v;
         }
@@ -3566,6 +3614,7 @@ struct CellMetadata {
         for (const Statement& st : e.body) erase(st);
     }
     void erase(const Statement& st) {
+        analysis.locals.erase(&st);
         for (const Pattern& pattern : st.patterns) analysis.patterns.erase(&pattern);
         for (const Expr& value : st.values) erase(value);
     }
@@ -3582,7 +3631,7 @@ struct ReplSession::Impl {
     coop::Scheduler scheduler;
     std::ostream& audit;
     Interpreter interpreter;
-    detail::Bindings<detail::Type> types;
+    detail::Bindings<BindingType> types;
     BindingMoves moves;
     Interpreter::Env values;
 
@@ -3683,8 +3732,8 @@ detail::Analysis detail::analyze(const Program& program, bool require_main, Call
     return analysis;
 }
 
-void detail::analyze_document(const Program& program, Analysis& analysis, LocalTypes& locals) {
-    try { Checker(program, analysis, &locals).check_module(ModuleCheck::Editor); }
+void detail::analyze_document(const Program& program, Analysis& analysis) {
+    try { Checker(program, analysis).check_module(ModuleCheck::Editor); }
     catch (const Diagnostic&) { /* Invalid declarations still have syntactic locations. */ }
 }
 

@@ -530,6 +530,23 @@ compiler/prototype/build/salus build -o /tmp/salus-while examples/loops.sal
 
 반복 전에 만든 이동 전용 값을 매회 소비하면 다음 회차에서 다시 이동할 수 있어 `E_MOVE`가 발생한다. 예제에서 `let record = read_record();`를 반복문 앞으로 옮기고 `while let Record::Line(code) = record`로 바꾸면 확인할 수 있다. 매번 새 값을 생산하거나 값을 이동한 경로에서 `break` 또는 `return`으로 빠져나가면 된다. 바인딩한 자원과 지역 변수는 해당 회차를 벗어날 때 해제된다. 쓰지 않은 페이로드는 본문에 들어가기 전에 해제된다.
 
+## var로 배치의 지연 시간 집계하기
+
+`examples/batch_latency.sal`은 100, 240, 50, 210 ms를 합산하고, 200 ms 이상인 응답 수를 센다. `var total = 0[ms];`로 선언한 합계에 `total += elapsed;`를 실행하면 합계의 단위는 ms로 유지된다. 정수 카운터는 `var slow: i32 = 0;`으로 선언한다. [예제 소스](../examples/batch_latency.sal)
+
+```sh
+make -C compiler/prototype
+compiler/prototype/build/salus run examples/batch_latency.sal
+compiler/prototype/build/salus run --engine mir examples/batch_latency.sal
+compiler/prototype/build/salus build -o /tmp/salus-batch-latency examples/batch_latency.sal
+/tmp/salus-batch-latency
+compiler/prototype/build/salus test --engines=both examples/batch_latency.sal
+```
+
+각 실행에서 `total 600 ms, slow 2`가 출력된다. VS Code에서 `var slow`를 `let slow`로 바꾸면 `slow += 1`에 불변 바인딩 오류 `E_TYPE`이 표시된다. 선언을 복구한 뒤 `total += elapsed`를 `total += 1[kg]`로 바꾸면 시간과 질량을 더하는 줄에 `E_UNIT`이 표시된다. `slow += 1`에 중단점을 걸고 **F5**로 실행하면 두 번째로 멈췄을 때 지역 변수 `slow`의 값은 `1`이다.
+
+시제품은 초기값이 있는 지역 이름에 `=`, `+=`, `-=`, `*=`, `/=`를 지원한다. 산술 복합 대입은 왼쪽 값을 먼저 읽고 오른쪽을 한 번 계산한 뒤 결과를 저장한다. 일반 대입은 오른쪽 계산을 마친 뒤 이전 값을 해제한다. 소유한 구조체를 이미 이동했어도 이름 전체에 새 값을 대입하면 다시 사용할 수 있다. `var Entry::Row(item) = entry else { return; };`처럼 패턴으로 선언하면 성공했을 때 꺼낸 이름도 갱신할 수 있다. 대입식의 결과 타입은 `void`다. 필드와 배열 원소의 직접 대입은 후속 단계다.
+
 ## 함수에 계약 붙이기
 
 함수 시그니처 뒤에 진입 조건 `pre(조건)`과 반환 조건 `post(결과이름: 조건)`을 적는다. 결과 이름은 해당 `post` 안에서만 보인다. 반환값을 참조할 필요가 없으면 `post(조건)`으로 쓴다. 본문에서는 `assert(조건)`으로 그 지점의 값을 검사한다. 세 조건 모두 `bool`이어야 한다. 조건식에서 출력하는 함수는 간접 호출도 정적 오류다. [실행 가능한 계약 예제](../examples/contracts.sal)

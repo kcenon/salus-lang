@@ -33,11 +33,10 @@ fn main() {
 
 #[test]
 fn checks_the_condition_each_time() {
-    let counter = AtomicI32::new(0);
-    while counter.load() < 3 {
-        counter.store(counter.load() + 1);
+    var count: i32 = 0;
+    while count < 3 {
+        count += 1;
     }
-    let count = counter.load();
     assert(count == 3);
 }
 

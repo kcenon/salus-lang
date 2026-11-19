@@ -27,6 +27,11 @@
     "description": "문자열 코드와 나머지 입력을 처리하는 match 식을 삽입합니다.",
     "body": ["match ${1:code} {", "\t\"${2:ACK}\" => ${3:true},", "\t_ => ${4:false},", "}$0"]
   },
+  "Salus mutable binding": {
+    "prefix": "sal-var",
+    "description": "값을 다시 대입할 수 있는 지역 변수를 선언합니다.",
+    "body": ["var ${1:count}: ${2:i32} = ${3:0};$0"]
+  },
   "Salus while": {
     "prefix": "sal-while",
     "description": "조건을 매번 확인하는 반복문을 삽입합니다.",

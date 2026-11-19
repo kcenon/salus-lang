@@ -398,7 +398,7 @@ private:
             Index local = none;
             if (st.kind == Statement::Kind::Let) {
                 const auto& init = st.values.front();
-                local = slot(types_.lower(analysis_.exprs.at(&init).type, init.pos));
+                local = slot(types_.lower(analysis_.locals.at(&st), init.pos));
             }
             const Index temps = active_.size();
             const Index v = st.values.empty() ? none : expression(st.values.front(), scope);
@@ -407,7 +407,7 @@ private:
             case Statement::Kind::Let: {
                 append(Op::Bind, st.pos, local, {v});
                 scope.locals.emplace(st.name, local);
-                bind(st.name, local, analysis_.exprs.at(&st.values.front()).type);
+                bind(st.name, local, analysis_.locals.at(&st));
                 break;
             }
             case Statement::Kind::Tail: tail = v; break;
@@ -694,6 +694,22 @@ private:
             Scope local{&scope, {}};
             return statements(e.body, local, type, e.pos);
         }
+        case K::Assign: {
+            const Expr& target = e.args.front();
+            const Index local = *scope.find(target.text);
+            const Type bound = fn_.slots.at(local);
+            const Index left = e.text == "=" ? none : expression(target, scope);
+            Index value = expression(e.args[1], scope);
+            if (!live_) return none;
+            if (left != none) {
+                const Index result = slot(bound);
+                fn_.code[append(Op::Binary, e.pos, result, {left, value})].text = e.text.substr(0, 1);
+                value = result;
+            }
+            if (types_.owns(bound)) append(Op::Drop, e.pos, none, {local});
+            append(Op::Bind, e.pos, local, {value});
+            return none;
+        }
         case K::If: return branch(e, scope, type);
         case K::While: case K::WhileLet: return while_loop(e, scope);
         case K::Break: case K::Continue: return loop_jump(e);
@@ -703,10 +719,11 @@ private:
         case K::Name: {
             const Index* local = scope.find(e.text);
             if (!local) throw std::logic_error("checked local missing during MIR lowering");
-            if (!borrow && types_.owns(type)) {
-                const Index moved = slot(type);
-                copy(moved, *local, e.pos);
-                return moved;
+            // Capture a Copy var before evaluating later operands that can write it.
+            if (types_.owns(type) ? !borrow : meta.mutable_binding) {
+                const Index value = slot(type);
+                copy(value, *local, e.pos);
+                return value;
             }
             return *local;
         }

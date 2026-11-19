@@ -114,7 +114,7 @@ $ salus build --release
 
 ### VS Code에서 프로젝트 실행하기
 
-Salus 확장 0.25.0에는 AST·MIR 인터프리터와 네이티브 컴파일러가 들어 있다. 폴더로 연 저장소에서 `examples/prototype.sal`을 열고 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 차례로 표시된다. 네이티브 빌드에는 `clang++`가 필요하다. [확장 설치와 실행 예제](editors/vscode/README.md#편집기에서-실행하고-빌드하기)
+Salus 확장 0.26.0에는 AST·MIR 인터프리터와 네이티브 컴파일러가 들어 있다. 폴더로 연 저장소에서 `examples/prototype.sal`을 열고 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 차례로 표시된다. 네이티브 빌드에는 `clang++`가 필요하다. [확장 설치와 실행 예제](editors/vscode/README.md#편집기에서-실행하고-빌드하기)
 
 시작 파일을 고정하려면 편집기 **… → 프로젝트 실행 구성에 추가**에서 실행 방식을 고른다. **실행 및 디버그** 목록에서 추가한 구성을 선택하면 다른 파일을 편집하는 중에도 **Ctrl+F5**로 그 프로그램을 실행하고 **F5**로 디버깅한다. 저장한 태스크 스케줄도 같은 명령으로 `.vscode/launch.json`에 추가할 수 있다. [프로젝트 실행 구성](editors/vscode/README.md#프로젝트의-시작-파일과-실행-방식-지정하기) · [스케줄 재현](editors/vscode/README.md#탐색한-결과를-저장하고-다시-열기)
 
@@ -160,6 +160,18 @@ compiler/prototype/build/salus test --engines=both examples/loops.sal
 ```
 
 마지막 명령은 조건을 매회 확인하는 경우와 입력이 처음부터 비어 있는 경우를 AST·MIR·네이티브에서 시험한다. 기대 결과는 `2 passed, 0 failed, 0 errors`다.
+
+### 배치의 지연 시간 집계하기
+
+`examples/batch_latency.sal`은 네 응답의 지연 시간을 합하고 200 ms 이상인 응답을 센다. `var total = 0[ms];`는 시간 단위를 유지하고, `var slow: i32 = 0;`는 조건을 만족할 때마다 `slow += 1;`로 갱신한다. VS Code에서 예제를 열고 **▶ 현재 파일 실행**을 누르면 `total 600 ms, slow 2`가 출력된다. [전체 예제](examples/batch_latency.sal) · [재대입과 단위 오류 확인하기](docs/usage.md#var로-배치의-지연-시간-집계하기)
+
+```sh
+make -C compiler/prototype
+compiler/prototype/build/salus run examples/batch_latency.sal
+compiler/prototype/build/salus test --engines=both examples/batch_latency.sal
+```
+
+마지막 명령은 경계값 200 ms를 포함하는 배치와 모든 값이 0 ms인 배치를 세 실행기에서 비교한다. 기대 결과는 `2 passed, 0 failed, 0 errors`다.
 
 ### 요구사항 ID로 구현을 찾고 테스트 실행하기
 
