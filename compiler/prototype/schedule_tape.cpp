@@ -1,0 +1,79 @@
+#include "schedule_tape.hpp"
+
+#include <algorithm>
+#include <utility>
+
+#include "schedule_path.hpp"
+
+namespace salus::coop {
+
+ScheduleTape::ScheduleTape() = default;
+
+ScheduleTape::ScheduleTape(std::vector<TapeEvent> expected)
+    : replaying_(true), events_(std::move(expected)) {
+    if (events_.size() > kMaxEvents) {
+        throw ScheduleMismatch("Schedule replay rejected: the recording exceeds the event limit.");
+    }
+}
+
+std::uint64_t ScheduleTape::dispatch(const std::deque<std::uint64_t>& ready, std::uint64_t actual) {
+    if (ready.size() <= 1) {
+        return actual;
+    }
+    const auto width = static_cast<std::uint64_t>(ready.size());
+    if (!replaying_) {
+        append({TapeEvent::Kind::Dispatch, actual, width});
+        return actual;
+    }
+    const TapeEvent& event = expect(TapeEvent::Kind::Dispatch);
+    if (event.width != width) {
+        throw ScheduleMismatch("Schedule replay mismatch: the ready-queue width differs from the recording.");
+    }
+    if (std::find(ready.begin(), ready.end(), event.value) == ready.end()) {
+        throw ScheduleMismatch("Schedule replay mismatch: the recorded task is not in the ready queue.");
+    }
+    ++cursor_;
+    return event.value;
+}
+
+void ScheduleTape::clock(std::int32_t tick) {
+    const TapeEvent event{TapeEvent::Kind::Clock, static_cast<std::uint64_t>(tick), 0};
+    if (!replaying_) {
+        append(event);
+        return;
+    }
+    if (expect(TapeEvent::Kind::Clock) != event) {
+        throw ScheduleMismatch("Schedule replay mismatch: the virtual clock jump differs from the recording.");
+    }
+    ++cursor_;
+}
+
+void ScheduleTape::finish() const {
+    if (replaying_ && cursor_ != events_.size()) {
+        throw ScheduleMismatch("Schedule replay unfinished: recorded events remain unconsumed.");
+    }
+}
+
+std::vector<TapeEvent> ScheduleTape::take_events() && {
+    return std::move(events_);
+}
+
+void ScheduleTape::append(const TapeEvent& event) {
+    if (events_.size() >= kMaxEvents) {
+        throw ScheduleMismatch("Schedule recording overflow: the event limit was exceeded.");
+    }
+    events_.push_back(event);
+}
+
+const TapeEvent& ScheduleTape::expect(TapeEvent::Kind kind) const {
+    if (cursor_ == events_.size()) {
+        throw ScheduleMismatch("Schedule replay exhausted: the program performed more scheduling events than were recorded.");
+    }
+    const TapeEvent& event = events_[cursor_];
+    if (event.kind != kind) {
+        throw ScheduleMismatch("Schedule replay mismatch: the event kind differs from the recording.");
+    }
+    return event;
+}
+
+}  // namespace salus::coop

@@ -125,6 +125,7 @@ private:
     bool child_first_;
     bool newest_first_;
     ScheduleRun* choices_;
+    ScheduleTape* tape_;
     std::ostream* trace_;
     TaskHit hit_;
     bool running_ = false;

@@ -9,7 +9,7 @@
 VS Code의 **Extensions: Install from VSIX...** 명령에서 사용하는 운영체제와 CPU에 맞는 VSIX를 선택한다. Apple Silicon Mac에서는 터미널에서도 아래처럼 설치할 수 있다. 패키지에는 Salus 인터프리터, 컴파일러와 네이티브 런타임이 들어 있다. [VS Code의 VSIX 설치 안내](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
 
 ```sh
-code --install-extension editors/vscode/salus-darwin-arm64-0.12.0.vsix
+code --install-extension editors/vscode/salus-darwin-arm64-0.13.0.vsix
 ```
 
 ## 편집기에서 실행하고 빌드하기
@@ -110,6 +110,28 @@ fn main() { io::println(divide(7, 0)); }
 }
 ```
 
+### 실제 실행을 기록하고 다시 디버그하기
+
+1. 신뢰한 VS Code 창에서 `.sal` 파일을 연다. **… → Salus: 실행 기록 저장**을 누르고 새 `.salrec` 파일 이름을 정한다.
+2. **터미널 입력** 또는 **입력 파일 사용**을 선택하면 소비한 입력의 길이와 해시를 암호화해 저장한다. **합성 테스트 입력 포함**을 선택하면 소비한 입력도 암호화해 보관한다. 프로그램의 출력과 패닉은 작업 터미널에 표시된다.
+3. 같은 소스를 연 상태에서 **… → Salus: 실행 기록으로 디버그**를 누르고 기록을 선택한다. 필요한 경우 원래 입력 파일을 선택하는 창이 열린다. 첫 문장에서 **F5**를 눌러 중단점까지 계속하고, **F10**으로 한 줄씩 실행하거나 **변수**에서 값을 확인한다.
+
+자주 여는 기록은 `.vscode/launch.json`의 `configurations` 배열에 추가한다. **F5**는 MIR 디버거를 열고 **Ctrl+F5**는 기록 당시의 인터프리터로 재생한다. `runMode`에 `ast`나 `mir`를 지정하면 Ctrl+F5의 엔진을 선택할 수 있다.
+
+```json
+{
+  "type": "salus",
+  "request": "launch",
+  "name": "타임아웃 기록 재생",
+  "program": "${workspaceFolder}/examples/timeout.sal",
+  "replayFile": "${workspaceFolder}/timeout.salrec",
+  "stopOnEntry": true,
+  "stopOnPanic": true
+}
+```
+
+입력 원문을 포함하지 않았고 프로그램이 실제로 읽은 바이트가 있으면 `replayInput`에 입력 파일을 지정한다. 기록은 AST·MIR에서 지원한다. 일반 실행 설정이 `native`이면 **실행 기록 저장**은 MIR로 실행하고 터미널 제목에 엔진을 표시한다. 원격 창에서는 원격 확장 호스트의 키와 파일을 사용한다. 키는 `$XDG_STATE_HOME/salus/record.key` 또는 `~/.local/state/salus/record.key`에 있다. CLI에서는 `salus replay timeout.salrec --debug`로 연다.
+
 ## 정의와 타입 찾아보기
 
 신뢰한 창에서 `examples/prototype.sal`을 열고 `main` 안의 `total` 호출에 커서를 둔다. **F12**를 누르면 함수 선언으로 이동한다. **Shift+F12**로 같은 선언의 참조를 볼 수 있다. `mass`에 마우스를 올리면 추론된 타입 `f64[g]`가 표시된다. 탐색기의 **개요(Outline)**에는 함수, 구조체, 필드, 소멸자가 나타난다.
@@ -167,7 +189,7 @@ npm test
 npm run package
 ```
 
-패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.12.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 문서·저장 시 서식 지정, 정의 이동·참조·호버·개요, 린트, 두 인터프리터, REPL 입력, 네이티브 빌드, 디버거와 스케줄 재현을 시험한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
+패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.13.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 문서·저장 시 서식 지정, 정의 이동·참조·호버·개요, 린트, 두 인터프리터, REPL 입력, 네이티브 빌드, 디버거, 스케줄 재현, 암호화된 기록을 저장하고 창을 다시 연 뒤 중단점에서 재생하는 과정을 시험한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
 
 ```sh
 npm run test:editor -- "/Applications/Visual Studio Code.app/Contents/MacOS/Code"

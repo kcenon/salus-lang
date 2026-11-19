@@ -47,6 +47,8 @@ try {
   const packages = new Set(Object.keys(bundled.metafile.inputs)
     .map(file => file.match(/^node_modules\/([^/]+)\//)?.[1]).filter(Boolean));
   const notices = new Map();
+  const cryptoLicense = fs.readFileSync(path.join(root, "../../compiler/prototype/third_party/monocypher/LICENCE.md"), "utf8");
+  notices.set(cryptoLicense.trimEnd(), ["Monocypher 4.0.3"]);
   for (const name of [...packages].sort()) {
     const dir = path.join(root, "node_modules", name);
     const { version } = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));

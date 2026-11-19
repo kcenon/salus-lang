@@ -1,5 +1,6 @@
 #include "scheduler.hpp"
 #include "schedule_path.hpp"
+#include "schedule_tape.hpp"
 
 #include <algorithm>
 #include <iterator>
@@ -165,7 +166,7 @@ Channel::Channel(std::int32_t positive_capacity) : capacity(positive_capacity) {
 }
 
 Scheduler::Scheduler(const RunOptions& options, TaskHit hit)
-    : child_first_(options.child_first), newest_first_(options.newest_first), choices_(options.choices),
+    : child_first_(options.child_first), newest_first_(options.newest_first), choices_(options.choices), tape_(options.tape),
       trace_(options.task_trace), hit_(std::move(hit)) {}
 
 Scheduler::~Scheduler() {
@@ -429,6 +430,7 @@ bool Scheduler::advance_clock() {
     if (timers_.empty()) return false;
     const std::int32_t tick = timers_.begin()->first.tick;
     if (tick > now_) {
+        if (tape_) tape_->clock(tick);
         now_ = tick;
         if (trace_) *trace_ << ("clock tick=" + std::to_string(now_) + "\n");
     }
@@ -478,6 +480,10 @@ Scheduler::TaskId Scheduler::take_ready() {
         std::sort(candidates.begin(), candidates.end());
         const auto id = choices_->choose(candidates);
         pick = std::find(ready_.begin(), ready_.end(), id);
+    }
+    if (tape_ && ready_.size() > 1) {
+        const auto selected = tape_->dispatch(ready_, *pick);
+        if (*pick != selected) pick = std::find(ready_.begin(), ready_.end(), selected);
     }
     const auto id = *pick;
     ready_.erase(pick);

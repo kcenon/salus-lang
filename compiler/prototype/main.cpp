@@ -16,6 +16,7 @@
 #include "mir.hpp"
 #include "analysis.hpp"
 #include "cli_file.hpp"
+#include "cli_recording.hpp"
 #include "editor_text.hpp"
 #include "format.hpp"
 #include "replay_fingerprint.hpp"
@@ -55,6 +56,9 @@ constexpr std::string_view usage_text =
     "       salus repl [--input FILE] [MODULE.sal]\n"
     "       salus run [--engine ast|mir] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE\n"
     "       salus run [--engine ast|mir] --explore-schedules [--max-schedules N] [--schedule-depth N] [--input FILE] FILE\n"
+    "       salus run --record SESSION.salrec [--embed-input] [--input FILE] [--engine ast|mir] [--schedule ORDER] FILE\n"
+    "       salus replay SESSION.salrec [--source FILE] [--input FILE] [--debug [--editor] | --engine ast|mir]\n"
+    "       salus replay SESSION.salrec --info\n"
     "       salus emit-llvm [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE\n"
     "       salus build -o OUTPUT [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE\n"
     "       salus debug [--editor] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE\n"
@@ -77,10 +81,13 @@ constexpr std::string_view usage_text =
     "         --fingerprint adds an identity for the source and input to an exploration report\n"
     "         --expect-replay ID checks those bytes when reproducing a --schedule-path\n"
     "         --input FILE supplies program input to run/debug; exploration and path replay default to empty input\n"
+    "         --record saves an encrypted actual run; --embed-input includes the consumed fixture bytes\n"
     "         deadline-first keeps the parent running at spawn and expires deadlines on ties\n"
     "         store-first queues children in order, load-first queues the newest child first\n"
     "         --trace-tasks writes scheduler events to standard error\n"
     "         --trace-result writes the successful return value of main to standard error\n"
+    "  replay  checks the source and input, then reproduces the recorded dispatches, clock and outcome\n"
+    "         --info prints the engine, input mode and event count as JSON without running the program\n"
     "  emit-llvm  write LLVM IR lowered from checked MIR to standard output\n"
     "  build  compile the same MIR to a host executable using clang++ (SALUS_CLANGXX overrides it)\n"
     "         --sanitize-native marks LLVM functions for ASan and links the ASan/UBSan runtime from make sanitized-runtime\n"
@@ -161,6 +168,8 @@ struct Command {
     std::optional<unsigned> max_schedules, schedule_depth;
     std::optional<salus::coop::SchedulePath> schedule_path;
     std::optional<std::string> input_file;
+    std::optional<std::string> record;
+    bool embed_input = false;
     bool fingerprint = false;
     std::optional<salus::replay::Fingerprint> expected;
 };
@@ -229,8 +238,11 @@ int explore_schedules(const std::string& file, const Command& command, std::istr
     return failure ? exit_diagnosed : limited ? exit_limited : exit_ok;
 }
 
-int compile(const std::string& path, const std::string& source, const Command& command, const char* driver) {
+int compile(const std::string& path, const std::string& source, const Command& command, const char* driver,
+            salus::replay::Recording* playback = nullptr) {
     try {
+        if (playback && playback->identity.source != salus::replay::source_digest(source))
+            throw salus::replay::RecordError("replay source has changed");
         std::string source_hash;
         if (command.fingerprint || command.expected) source_hash = salus::replay::source_digest(source);
         if (command.expected && command.expected->source != source_hash) {
@@ -239,6 +251,12 @@ int compile(const std::string& path, const std::string& source, const Command& c
         }
         const salus::Program program = salus::parse(source);
         auto options = command.options;
+        if (command.record || playback) {
+            salus::cli::recorded_run(program, source, path, command.record, playback, command.input_file,
+                                     command.embed_input, command.action != Action::RunAst, command.action == Action::Debug,
+                                     command.editor, command.hits ? &std::cerr : nullptr, options);
+            return exit_ok;
+        }
         if (command.expected) options.fingerprint = &*command.expected;
         std::optional<salus::coop::ScheduleRun> choices;
         if (command.schedule_path) options.choices = &choices.emplace(*command.schedule_path);
@@ -307,6 +325,9 @@ int compile(const std::string& path, const std::string& source, const Command& c
         }
         std::cout.flush();
         return exit_ok;
+    } catch (const salus::replay::RecordError& error) {
+        std::cerr << "salus: " << error.what() << '\n';
+        return exit_usage;
     } catch (const salus::coop::ScheduleMismatch& mismatch) {
         std::cerr << "salus: " << mismatch.what() << '\n';
         return exit_usage;
@@ -323,9 +344,51 @@ int compile(const std::string& path, const std::string& source, const Command& c
     return exit_diagnosed;
 }
 
+int replay_command(int argc, char** argv) {
+    if (argc < 3) return usage_error("replay requires a recording");
+    Command settings;
+    std::optional<std::string> source_file, engine;
+    bool debug = false, info = false;
+    for (int i = 3; i < argc; ++i) {
+        const std::string_view arg = argv[i];
+        if (arg == "--info" && argc == 4) info = true;
+        else if (arg == "--source" && !source_file && i + 1 < argc) source_file = argv[++i];
+        else if (arg == "--input" && !settings.input_file && i + 1 < argc) settings.input_file = argv[++i];
+        else if (arg == "--engine" && !engine && i + 1 < argc) engine = argv[++i];
+        else if (arg == "--debug" && !debug) debug = true;
+        else if (arg == "--editor" && !settings.editor) settings.editor = true;
+        else if (arg == "--trace-result" && !settings.options.result_trace) settings.options.result_trace = &std::cerr;
+        else if (arg == "--trace-tasks" && !settings.options.task_trace) settings.options.task_trace = &std::cerr;
+        else return usage_error("invalid or repeated replay option");
+    }
+    if (engine && (*engine != "ast" && *engine != "mir")) return usage_error("expected --engine ast or mir");
+    if (debug && engine) return usage_error("--debug selects the MIR debugger");
+    if (settings.editor && (!debug || !salus::mir::editor_channels_open()))
+        return usage_error("--editor requires --debug and editor descriptors 3 and 4");
+    try {
+        auto r = salus::replay::load_recording(argv[2]);
+        if (info) {
+            const char* input = r.embedded_input ? "embedded" : r.input_size ? "external" : "empty";
+            std::cout << "{\"version\":1,\"engine\":\"" << (r.mir ? "mir" : "ast") << "\",\"input\":\"" << input
+                      << "\",\"events\":" << r.events.size() << "}\n";
+            return exit_ok;
+        }
+        const bool mir = engine ? *engine == "mir" : r.mir;
+        settings.action = debug ? Action::Debug : mir ? Action::RunMir : Action::RunAst;
+        const auto path = source_file.value_or(r.source_path);
+        const auto source = salus::cli::read_file(path);
+        if (!source) throw salus::replay::RecordError("cannot read recorded source; use --source FILE");
+        return compile(path, *source, settings, argv[0], &r);
+    } catch (const salus::replay::RecordError& error) {
+        std::cerr << "salus: " << error.what() << '\n';
+        return exit_usage;
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc >= 2 && std::string_view(argv[1]) == "replay") return replay_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "repl") {
 #ifdef _WIN32
         const bool interactive = _isatty(_fileno(stdin));
@@ -393,6 +456,10 @@ int main(int argc, char** argv) {
                 settings.sanitize_native = true;
             } else if (arg == "--editor" && command == "debug" && !settings.editor) {
                 settings.editor = true;
+            } else if (arg == "--record" && command == "run" && !settings.record && i + 1 < argc - 1) {
+                settings.record = argv[++i];
+            } else if (arg == "--embed-input" && command == "run" && !settings.embed_input) {
+                settings.embed_input = true;
             } else if (arg == "--explore-schedules" && command == "run" && !settings.explore) {
                 settings.explore = true;
             } else if (arg == "--fingerprint" && command == "run" && !settings.fingerprint) {
@@ -428,6 +495,9 @@ int main(int argc, char** argv) {
                 return usage_error("unknown, incomplete or repeated option '" + std::string(arg) + "'");
             }
         }
+        if (settings.record && (settings.explore || settings.schedule_path))
+            return usage_error("--record requires an ordinary run with an optional named schedule");
+        if (settings.embed_input && !settings.record) return usage_error("--embed-input requires --record");
         if ((settings.explore && (schedule_set || settings.schedule_path)) || (schedule_set && settings.schedule_path))
             return usage_error("select one of --schedule, --schedule-path and --explore-schedules");
         if (!settings.explore && (settings.max_schedules || settings.schedule_depth))

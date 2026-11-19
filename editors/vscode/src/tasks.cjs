@@ -5,6 +5,8 @@ const vscode = require("vscode");
 const { resolveCompiler, resolveClang, savedSource, programDirectory } = require("./compiler.cjs");
 const { exploreSchedules, replaySaved, registerProfiles, scheduleArgs } = require("./schedules.cjs");
 
+const { recordRun, replayRecording, replayArgs } = require("./recordings.cjs");
+
 const exe = process.platform === "win32" ? ".exe" : "";
 const foldCase = process.platform === "win32" || process.platform === "darwin";
 let sequence = 0;
@@ -136,6 +138,10 @@ function activateTasks(context) {
   }
 
   async function startProgram(target, mode, options) {
+    if (options?.replayFile) {
+      const args = replayArgs({ ...options, program: target.source, runMode: mode }, false);
+      return startTask(task(target, "실행 기록 재생", target.compiler, args), options);
+    }
     if (mode === undefined) mode = vscode.workspace.getConfiguration("salus.run", target.uri).get("engine", "ast");
     if (mode === "ast" || mode === "mir") {
       const args = ["run", ...(mode === "mir" ? ["--engine", "mir"] : []), ...scheduleArgs(options), target.source];
@@ -158,6 +164,9 @@ function activateTasks(context) {
     "salus.runFileWith": (target, mode) => startProgram(target, mode),
     "salus.startRepl": target => startTask(task(target, "REPL", target.compiler,
       target.source ? ["repl", target.source] : ["repl"], { compiler: false })),
+    "salus.recordRun": (target, supplied) => recordRun(target,
+      (label, args) => startTask(task(target, label, target.compiler, args)), supplied),
+    "salus.replayRecording": replayRecording,
     "salus.exploreSchedules": target => exploreSchedules(target, savedSchedules),
     "salus.saveSchedule": target => exploreSchedules(target, savedSchedules, true),
     "salus.replaySavedSchedule": target => replaySaved(target, savedSchedules),
@@ -170,7 +179,7 @@ function activateTasks(context) {
   };
 
   for (const [name, handler] of Object.entries(commands)) {
-    context.subscriptions.push(vscode.commands.registerCommand(name, async arg => {
+    context.subscriptions.push(vscode.commands.registerCommand(name, async (arg, supplied) => {
       try {
         // Keep the invoked editor as the target while the user chooses an engine.
         const uri = arg instanceof vscode.Uri ? arg : vscode.window.activeTextEditor?.document.uri;
@@ -187,7 +196,7 @@ function activateTasks(context) {
         const blank = name === "salus.startRepl" && !(arg instanceof vscode.Uri) &&
           vscode.window.activeTextEditor?.document.languageId !== "salus";
         const target = blank ? await emptyConsole(context) : await prepare(uri, context);
-        if (target) await handler(target, mode);
+        if (target) await handler(target, name === "salus.runFileWith" ? mode : supplied);
       } catch (error) {
         vscode.window.showErrorMessage(error.message);
       }

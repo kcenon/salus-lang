@@ -117,9 +117,10 @@ function launchFailure(error) {
   return text && clean(text, 300) === text ? text : "Salus 디버거를 시작하지 못했습니다.";
 }
 
-function earlyExit(code, signal, fingerprint) {
+function earlyExit(code, signal, fingerprint, replayFile) {
   if (code === 1) return "Salus가 프로그램을 시작하기 전에 오류를 보고했습니다. 문제 패널이나 터미널의 진단을 확인하세요.";
   if (code === 2) {
+    if (replayFile) return "실행 기록 재생을 시작하지 못했습니다. 터미널에서 소스, 입력 또는 암호화 키의 진단을 확인하세요.";
     if (fingerprint) return "스케줄 재현을 시작하지 못했습니다. 터미널에서 소스·입력 파일의 변경 또는 Salus 버전을 확인하세요.";
     return "이 Salus 실행 파일이 salus debug --editor를 지원하지 않거나 원본 파일을 읽지 못했습니다. " +
       "디버거를 지원하는 Salus인지 확인하세요.";
@@ -619,7 +620,7 @@ class SalusDebugSession {
     if (this.disposed) return;
     const problem = failure || this.problem;
     if (this.launchRequest) {
-      this.settleLaunch(this.requested ? CANCELLED : problem || earlyExit(code, signal, this.fingerprint));
+      this.settleLaunch(this.requested ? CANCELLED : problem || earlyExit(code, signal, this.fingerprint, this.replayFile));
     } else if (!this.requested) {
       if (problem) this.notify(problem);
       else if (signal) this.notify(`Salus 프로그램이 신호로 종료했습니다(${signal}).`);
@@ -655,6 +656,7 @@ const requests = {
     }
     this.program = args.program;
     this.fingerprint = args.scheduleFingerprint;
+    this.replayFile = args.replayFile;
     this.programKey = pathKey(args.program);
     this.noDebug = args.noDebug === true;
     this.stopOnPanic = args.stopOnPanic === true && !this.noDebug;

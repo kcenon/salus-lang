@@ -9,7 +9,7 @@
 
 namespace salus {
 
-namespace coop { class ScheduleRun; }
+namespace coop { class ScheduleRun; class ScheduleTape; }
 namespace replay { struct Fingerprint; }
 
 inline constexpr int call_limit = 256; // Includes the entry frame in all execution engines.
@@ -121,6 +121,7 @@ struct RunOptions {
     bool newest_first = false;           // Enqueue a newly spawned child ahead of older ready tasks.
     std::ostream* result_trace = nullptr; // Optional successful entry-point result.
     coop::ScheduleRun* choices = nullptr; // Opt-in exploration or replay at cooperative scheduling points.
+    coop::ScheduleTape* tape = nullptr;    // Observes or replays the actual dispatches and clock jumps.
     std::istream* input = nullptr;        // Fixed input for this run; otherwise use program stdin.
     const replay::Fingerprint* fingerprint = nullptr; // Identity embedded in a checked native replay.
 };

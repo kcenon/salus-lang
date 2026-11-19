@@ -589,8 +589,8 @@ bool editor_channels_open() {
 #endif
 }
 
-void debug(const Module& module, const std::string& path, std::string_view source, bool editor,
-           std::ostream& out, std::ostream& audit, std::ostream* hits, const RunOptions& options) {
+bool debug(const Module& module, const std::string& path, std::string_view source, bool editor,
+           std::ostream& out, std::ostream& audit, std::ostream* hits, const RunOptions& options, std::optional<int>* result) {
     std::unique_ptr<Session> session;
     if (editor) {
 #if defined(_WIN32)
@@ -604,16 +604,18 @@ void debug(const Module& module, const std::string& path, std::string_view sourc
     }
     if (!session->launch()) {
         session->ended();
-        return;
+        return false;
     }
     try {
-        run(module, out, audit, hits, options, session.get());
+        const auto value = run(module, out, audit, hits, options, session.get());
+        if (result) *result = value;
     } catch (const SessionEnded&) {
         out.flush();
         session->ended();
-        return;
+        return false;
     }
     session->finished();
+    return true;
 }
 
 } // namespace salus::mir

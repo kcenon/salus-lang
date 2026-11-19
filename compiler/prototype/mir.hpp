@@ -191,9 +191,10 @@ std::optional<int> run(const Module& module, std::ostream& out, std::ostream& au
 // Runs a debug-lowered module under a source debugger: on the terminal
 // (commands from standard input, debugger output on standard error), or as the
 // editor bridge (commands on descriptor 3, JSON events on descriptor 4).
-// Returns normally when the program finishes or the session is ended.
-void debug(const Module& module, const std::string& path, std::string_view source, bool editor,
-           std::ostream& out, std::ostream& audit, std::ostream* hits, const RunOptions& options);
+// Returns true on normal completion, false when the client ends the session.
+bool debug(const Module& module, const std::string& path, std::string_view source, bool editor,
+           std::ostream& out, std::ostream& audit, std::ostream* hits, const RunOptions& options,
+           std::optional<int>* result = nullptr);
 // True when descriptors 3 (readable) and 4 (writable) are open for --editor.
 bool editor_channels_open();
 void emit_llvm(const Module& module, const std::string& source, std::ostream& ir,

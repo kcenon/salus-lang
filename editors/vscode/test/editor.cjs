@@ -527,6 +527,71 @@ async function checkRunAndBuild(vscode, work, extension) {
   await checkPanic(vscode, work);
   await checkSchedules(vscode, work);
   await checkRunProfiles(vscode, work, compiler);
+  await checkRecording(vscode, work, compiler);
+}
+
+async function checkRecording(vscode, work, compiler, reopen = false) {
+  const uri = vscode.Uri.file(path.join(work, "시간 기록.sal"));
+  const file = vscode.Uri.file(path.join(work, "실행 기록.salrec"));
+  const input = vscode.Uri.file(path.join(work, "합성 입력.txt"));
+  const folder = vscode.workspace.getWorkspaceFolder(uri);
+  if (!reopen) {
+    fs.writeFileSync(uri.fsPath, [
+      "module actual;", "async fn main() -> i32 {", "    let line = io::read_line();",
+      "    time::sleep_until(3).await;", "    let count = text::byte_len(line);",
+      "    assert(count == 5);", "    count", "}"
+    ].join("\n"));
+    fs.writeFileSync(input.fsPath, "abcd\nunused\n");
+  }
+  await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
+  if (!reopen) {
+    await vscode.commands.executeCommand("salus.recordRun", uri, { file, input, embedInput: true });
+    await until("recording published by the interpreter task", () => fs.existsSync(file.fsPath));
+    const meta = JSON.parse(execFileSync(compiler, ["replay", file.fsPath, "--info"], {encoding: "utf8"}));
+    assert.equal(meta.input, "embedded");
+    assert.equal(meta.events, 1);
+    fs.unlinkSync(input.fsPath);
+  }
+  const sessions = [];
+  const ended = new Set();
+  const terminating = vscode.debug.onDidTerminateDebugSession(s => ended.add(s.id));
+  const tracker = vscode.debug.registerDebugAdapterTrackerFactory("salus", {
+    createDebugAdapterTracker(session) {
+      const messages = [];
+      sessions.push({ session, messages });
+      return { onDidSendMessage: m => messages.push(m) };
+    }
+  });
+  const bp = new vscode.SourceBreakpoint(new vscode.Location(uri, new vscode.Position(5, 0)));
+  const config = {name: "기록 재생", type: "salus", request: "launch", program: uri.fsPath,
+    replayFile: folder ? path.basename(file.fsPath) : file.fsPath};
+  async function finish(index) {
+    await until("recorded session exit", () => sessions[index]?.messages.some(m => m.event === "exited") &&
+      ended.has(sessions[index].session.id));
+    assert.equal(sessions[index].messages.find(m => m.event === "exited").body.exitCode, 0);
+  }
+  try {
+    vscode.debug.addBreakpoints([bp]);
+    if (reopen) assert.ok(await vscode.debug.startDebugging(folder, {...config, stopOnEntry: true}));
+    else await vscode.commands.executeCommand("salus.replayRecording", uri, { file });
+    const stop = reason => until("recorded session " + reason, () =>
+      sessions[0]?.messages.some(m => m.event === "stopped" && m.body.reason === reason));
+    await stop("entry");
+    const {session} = sessions[0];
+    await session.customRequest("continue", {threadId: 1});
+    await stop("breakpoint");
+    const {stackFrames} = await session.customRequest("stackTrace", {threadId: 1});
+    const count = await session.customRequest("evaluate", {frameId: stackFrames[0].id, expression: "count"});
+    assert.equal(count.result, "5");
+    await session.customRequest("continue", {threadId: 1});
+    await finish(0);
+    assert.ok(await vscode.debug.startDebugging(folder, {...config, runMode: "ast"}, {noDebug: true}));
+    await finish(1);
+  } finally {
+    vscode.debug.removeBreakpoints([bp]);
+    tracker.dispose();
+    terminating.dispose();
+  }
 }
 
 async function checkReopenedProfile(vscode, work) {
@@ -588,6 +653,7 @@ async function run() {
   const work = process.env.SALUS_TEST_WORKSPACE;
   if (process.env.SALUS_TEST_REOPEN === "1") {
     await checkReopenedProfile(vscode, work);
+    await checkRecording(vscode, work, undefined, true);
     fs.writeFileSync(path.join(work, "reopened"), "passed");
     return;
   }
@@ -732,7 +798,7 @@ if (require.main === module) {
       "workbench.secondarySideBar.defaultVisibility": "hidden" }));
     if (!single) fs.writeFileSync(path.join(work, ".vscode/settings.json"), JSON.stringify(settings));
     const env = { ...process.env, SALUS_TEST_WORKSPACE: work, SALUS_TEST_EXTENSION: extension,
-      SALUS_TEST_SINGLE: single ? "1" : "0" };
+      XDG_STATE_HOME: path.join(temp, "private-state"), SALUS_TEST_SINGLE: single ? "1" : "0" };
     delete env.ELECTRON_RUN_AS_NODE;
     delete env.VSCODE_IPC_HOOK_CLI;
     const args = ["--disable-updates", "--disable-workspace-trust", "--skip-welcome",
@@ -746,7 +812,7 @@ if (require.main === module) {
     }
     assert.equal(fs.readFileSync(path.join(work, "passed"), "utf8"), require("../package.json").version);
     assert.equal(fs.readFileSync(path.join(work, "reopened"), "utf8"), "passed");
-    console.log("Salus formatting, navigation, lint, interactive REPL, AST/MIR execution, native builds, launch profiles and MIR debugging passed in the VS Code extension host.");
+    console.log("Salus formatting, navigation, lint, interactive REPL, AST/MIR execution, native builds, launch profiles, encrypted record/replay and MIR debugging passed in the VS Code extension host.");
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

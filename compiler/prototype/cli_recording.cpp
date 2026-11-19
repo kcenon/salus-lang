@@ -1,0 +1,101 @@
+#include "cli_recording.hpp"
+
+#include "analysis.hpp"
+#include "cli_file.hpp"
+#include "mir.hpp"
+
+#include <exception>
+#include <iostream>
+#include <sstream>
+
+namespace salus::cli {
+namespace {
+
+std::string playback_input(const replay::Recording& r, const std::optional<std::string>& file) {
+    std::string bytes;
+    if (file) {
+        std::ifstream in;
+        if (!open_binary(in, *file)) throw replay::RecordError("cannot read replay input file");
+        bytes.resize(r.input_size);
+        if (!in.read(bytes.data(), static_cast<std::streamsize>(bytes.size())))
+            throw replay::RecordError("replay input has changed");
+    } else if (r.embedded_input) bytes = *r.embedded_input;
+    else if (r.input_size) throw replay::RecordError("replay requires --input FILE with the original consumed bytes");
+    if (replay::input_digest(r.identity.source, bytes) != r.identity.input)
+        throw replay::RecordError("replay input has changed");
+    return bytes;
+}
+
+} // namespace
+
+void recorded_run(const Program& program, const std::string& source, const std::string& path,
+                  const std::optional<std::string>& destination, replay::Recording* playback,
+                  const std::optional<std::string>& input_file, bool embed, bool mir,
+                  bool debug, bool editor, std::ostream* hits, RunOptions options) {
+    replay::Recording fresh;
+    auto& r = playback ? *playback : fresh;
+    std::ifstream fixture;
+    std::istringstream replay_input;
+    std::istream* input = &std::cin;
+    coop::ScheduleTape tape;
+    if (playback) {
+        options.child_first = r.child_first;
+        options.newest_first = r.newest_first;
+        tape = coop::ScheduleTape(std::move(r.events));
+        replay_input.str(playback_input(r, input_file));
+        input = &replay_input;
+    } else {
+        if (input_file) {
+            if (!open_binary(fixture, *input_file)) throw replay::RecordError("cannot read program input file");
+            input = &fixture;
+        }
+        replay::prepare_recording(*destination);
+        r.source_path = std::filesystem::absolute(path).string();
+        r.identity.source = replay::source_digest(source);
+        r.child_first = options.child_first;
+        r.newest_first = options.newest_first;
+        r.mir = mir;
+    }
+
+    replay::CaptureInput capture(input->rdbuf());
+    std::istream observed(&capture);
+    observed.tie(&std::cout); // Interactive prompts are visible before the program blocks on input.
+    options.input = &observed;
+    options.tape = &tape;
+    std::optional<int> result;
+    std::optional<replay::Recording::Failure> failure;
+    std::exception_ptr panic;
+    try {
+        if (mir) {
+            auto module = mir::lower(program, debug);
+            if (options.task_trace) module.tasks = true;
+            if (debug) {
+                if (!mir::debug(module, path, source, editor, std::cout, std::cerr, hits, options, &result)) return;
+            } else result = mir::run(module, std::cout, std::cerr, hits, options);
+        } else result = detail::execute_checked(detail::analyze(program), std::cout, std::cerr, options);
+    } catch (const Diagnostic& diagnostic) {
+        if (diagnostic.code != "E_RUNTIME") throw;
+        failure = replay::Recording::Failure{static_cast<std::uint32_t>(diagnostic.pos.line),
+                                             static_cast<std::uint32_t>(diagnostic.pos.column)};
+        panic = std::current_exception();
+    }
+
+    tape.finish();
+    const auto& bytes = capture.bytes();
+    const auto input_hash = replay::input_digest(r.identity.source, bytes);
+    if (playback) {
+        if (input_hash != r.identity.input || failure != r.failure || result != r.result)
+            throw replay::RecordError("replay input consumption or outcome differs from the recording");
+    } else {
+        r.input_size = static_cast<std::uint32_t>(bytes.size());
+        r.identity.input = input_hash;
+        if (embed) r.embedded_input = bytes;
+        r.events = std::move(tape).take_events();
+        r.failure = failure;
+        r.result = result;
+        replay::save_recording(*destination, r);
+    }
+    if (panic) std::rethrow_exception(panic);
+}
+
+} // namespace salus::cli

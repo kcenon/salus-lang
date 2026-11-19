@@ -17,9 +17,9 @@ STD_FLAGS  := -std=c++20 -pthread
 WARN_FLAGS := -Wall -Wextra -Wpedantic
 DEP_FLAGS   = -MMD -MP
 
-SOURCES := parse.cpp format.cpp units.cpp i32.cpp scalar_io.cpp spatial.cpp ownership.cpp replay_fingerprint.cpp schedule_path.cpp scheduler.cpp task_runtime.cpp engine.cpp repl.cpp navigation.cpp mir_lower.cpp mir_vm.cpp mir_breakpoints.cpp mir_debug.cpp mir_llvm.cpp native_build.cpp main.cpp
-OBJECTS := $(addprefix $(BUILD_DIR)/,$(SOURCES:.cpp=.o))
-RT_SOURCES := native_runtime.cpp native_arrays.cpp native_owned.cpp native_observe.cpp native_tasks.cpp native_text.cpp replay_fingerprint.cpp schedule_path.cpp scheduler.cpp task_runtime.cpp scalar_io.cpp spatial.cpp
+SOURCES := parse.cpp format.cpp units.cpp i32.cpp scalar_io.cpp spatial.cpp ownership.cpp replay_fingerprint.cpp schedule_path.cpp schedule_tape.cpp recording.cpp recording_file.cpp cli_recording.cpp scheduler.cpp task_runtime.cpp engine.cpp repl.cpp navigation.cpp mir_lower.cpp mir_vm.cpp mir_breakpoints.cpp mir_debug.cpp mir_llvm.cpp native_build.cpp main.cpp
+OBJECTS := $(addprefix $(BUILD_DIR)/,$(SOURCES:.cpp=.o)) $(BUILD_DIR)/monocypher.o
+RT_SOURCES := native_runtime.cpp native_arrays.cpp native_owned.cpp native_observe.cpp native_tasks.cpp native_text.cpp replay_fingerprint.cpp schedule_path.cpp schedule_tape.cpp scheduler.cpp task_runtime.cpp scalar_io.cpp spatial.cpp
 RT_OBJS := $(addprefix $(BUILD_DIR)/rt-,$(RT_SOURCES:.cpp=.o))
 SAN_RT_OBJS := $(addprefix $(BUILD_DIR)/san-rt-,$(RT_SOURCES:.cpp=.o))
 DEPS    := $(OBJECTS:.o=.d) $(RT_OBJS:.o=.d) $(SAN_RT_OBJS:.o=.d)
@@ -36,6 +36,9 @@ quote = $(foreach f,$(1),"$(f)")
 
 $(BINARY): $(OBJECTS) | $(RUNTIME)
 	$(CXX) -pthread $(CXXFLAGS) $(LDFLAGS) -o "$@" $(call quote,$(OBJECTS))
+
+$(BUILD_DIR)/monocypher.o: third_party/monocypher/monocypher.c third_party/monocypher/monocypher.h | $(BUILD_DIR)
+	$(CC) -std=c99 -O2 $(CPPFLAGS) $(CFLAGS) -c -o "$@" "$<"
 
 $(BUILD_DIR)/%.o: %.cpp | $(BUILD_DIR)
 	$(CXX) $(STD_FLAGS) $(WARN_FLAGS) $(CXXFLAGS) $(DEP_FLAGS) -c -o "$@" "$<"

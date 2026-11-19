@@ -4,6 +4,7 @@ import hashlib
 import json
 from fractions import Fraction
 import operator
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -820,6 +821,184 @@ async fn main() {
                      ("run", "--trace-tasks", "--trace-tasks"), ("run", "--trace-result", "--trace-result"),
                      ("check", "--trace-tasks"), ("check", "--trace-result")):
             self.assertEqual(invoke(*args, self.source).returncode, 2)
+
+    def recorded(self, *args, stdin=b"", state=None):
+        env = dict(os.environ, XDG_STATE_HOME=str(state or self.source.parent / "private state"))
+        return subprocess.run([str(BINARY), *map(str, args)], input=stdin, capture_output=True, env=env, timeout=12)
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_recording_observes_normal_dispatch_clock_and_outcome_across_engines(self):
+        for example in ("atomic", "lost_update", "channel", "timeout"):
+            source = ROOT / "examples" / (example + ".sal")
+            for policy in ("receiver-first", "sender-first", "load-first"):
+                for original, other in (("ast", "mir"), ("mir", "ast")):
+                    with self.subTest(example=example, policy=policy, engine=original):
+                        record = self.source.with_name(f"{example}-{policy}-{original}.salrec")
+                        args = ["--engine", original, "--schedule", policy, "--trace-tasks", "--trace-result"]
+                        baseline = self.recorded("run", *args, source)
+                        first = self.recorded("run", "--record", record, *args, source)
+                        self.assertEqual(first.returncode, 0, first.stderr)
+                        self.assertEqual((first.stdout, first.stderr), (baseline.stdout, baseline.stderr))
+                        again = self.recorded("replay", record, "--engine", other, "--trace-tasks", "--trace-result")
+                        self.assertEqual((again.returncode, again.stdout, again.stderr),
+                                         (0, baseline.stdout, baseline.stderr))
+                        meta = json.loads(self.recorded("replay", record, "--info").stdout)
+                        self.assertEqual((meta["version"], meta["engine"], meta["input"]), (1, original, "empty"))
+                        if example == "timeout":
+                            self.assertGreaterEqual(meta["events"], 2)
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_recording_binds_only_consumed_input_and_checks_source_before_running(self):
+        self.write(program('io::println("started"); let s = io::read_line(); io::println(text::byte_len(s));'))
+        source = self.source.read_bytes()
+        record = self.source.with_suffix(".salrec")
+        secret = "연습으로 만든 값😀\r\n".encode()
+        fixture = self.source.with_suffix(".txt")
+        first = self.recorded("run", "--record", record, self.source, stdin=secret + b"unused tail")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(json.loads(self.recorded("replay", record, "--info").stdout)["input"], "external")
+        self.assertNotIn(secret, record.read_bytes())
+        self.assertEqual(record.stat().st_mode & 0o777, 0o600)
+        self.assertEqual((self.source.parent / "private state/salus/record.key").stat().st_mode & 0o777, 0o600)
+        for data in (None, secret[:-1], b"x" + secret):
+            if data is not None: fixture.write_bytes(data)
+            args = [] if data is None else ["--input", fixture]
+            bad = self.recorded("replay", record, *args, stdin=secret)
+            self.assertEqual((bad.returncode, bad.stdout), (2, b""))
+            self.assertNotIn(secret.rstrip(), bad.stderr)
+        fixture.write_bytes(secret + b"different unused tail")
+        self.source.unlink()
+        moved = self.source.with_name("옮긴 파일.sal")
+        moved.write_bytes(source)
+        ok = self.recorded("replay", record, "--input", fixture, "--source", moved)
+        self.assertEqual((ok.returncode, ok.stdout), (0, first.stdout))
+        moved.write_bytes(b"invalid source")
+        stale = self.recorded("replay", record, "--input", fixture, "--source", moved)
+        self.assertEqual((stale.returncode, stale.stdout), (2, b""))
+        self.assertIn(b"source has changed", stale.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_recording_embeds_fixture_once_and_replays_panics_in_debugger(self):
+        self.write(program('let s = io::read_line(); io::println(text::byte_len(s)); assert(false);'))
+        for i, fixture_bytes in enumerate((b"", b"test fixture", b"test\x00fixture\n", b"\xff\n")):
+            with self.subTest(input=i):
+                record = self.source.with_name(f"embed-{i}.salrec")
+                external = self.source.with_name(f"external-{i}.salrec")
+                fixture = self.source.with_suffix(".in")
+                fixture.write_bytes(fixture_bytes)
+                first = self.recorded("run", "--record", record, "--embed-input", "--input", fixture, self.source)
+                self.assertEqual(first.returncode, 1, first.stderr)
+                self.assertIn(b"E_RUNTIME", first.stderr)
+                self.recorded("run", "--record", external, "--input", fixture, self.source)
+                fixture.unlink()
+                self.assertEqual(record.stat().st_size - external.stat().st_size, len(fixture_bytes))
+                self.assertEqual(json.loads(self.recorded("replay", record, "--info").stdout)["input"], "embedded")
+                for engine in ("ast", "mir"):
+                    again = self.recorded("replay", record, "--engine", engine, stdin=b"unrelated input")
+                    self.assertEqual((again.returncode, again.stdout, again.stderr), (1, first.stdout, first.stderr))
+                debug = self.recorded("replay", record, "--debug", stdin=b"continue\n")
+                self.assertEqual((debug.returncode, debug.stdout), (1, first.stdout), debug.stderr)
+                cancelled = self.recorded("replay", record, "--debug", stdin=b"quit\n")
+                self.assertEqual(cancelled.returncode, 0, cancelled.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_recording_rejects_tampering_unsafe_key_and_overwrite_before_execution(self):
+        self.write(program('io::println("executed");'))
+        record = self.source.with_suffix(".salrec")
+        self.assertEqual(self.recorded("run", "--record", record, self.source).returncode, 0)
+        original = record.read_bytes()
+        dup = self.recorded("run", "--record", record, self.source)
+        self.assertEqual((dup.returncode, dup.stdout, record.read_bytes()), (2, b"", original))
+        link = self.source.with_name("alias.salrec")
+        link.symlink_to(record)
+        self.assertEqual(self.recorded("run", "--record", link, self.source).returncode, 2)
+        for data in (original[:8], original[:-1], original + b"x",
+                     original[:-1] + bytes([original[-1] ^ 1]), b"XX" + original[2:]):
+            record.write_bytes(data)
+            bad = self.recorded("replay", record)
+            self.assertEqual((bad.returncode, bad.stdout), (2, b""))
+        record.write_bytes(original)
+        other_state = self.source.parent / "second state"
+        self.assertEqual(self.recorded("run", "--record", self.source.with_name("other"), self.source,
+                                       state=other_state).returncode, 0)
+        wrong = self.recorded("replay", record, state=other_state)
+        self.assertEqual((wrong.returncode, wrong.stdout), (2, b""))
+        self.assertIn(b"authentication failed", wrong.stderr)
+        key = self.source.parent / "private state/salus/record.key"
+        key.chmod(0o644)
+        self.assertEqual(self.recorded("replay", record).returncode, 2)
+        key.chmod(0o600)
+        self.write("module broken; fn main() { unknown(); }")
+        invalid = self.source.with_name("invalid.salrec")
+        self.assertEqual(self.recorded("run", "--record", invalid, self.source).returncode, 1)
+        self.assertFalse(invalid.exists())
+        for flags in (["--embed-input"], ["--record", invalid, "--explore-schedules"],
+                      ["--record", invalid, "--schedule-path", "v1"]):
+            self.assertEqual(self.recorded("run", *flags, self.source).returncode, 2)
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_recording_accepts_interactive_input_without_waiting_for_terminal_eof(self):
+        import select
+        self.write(program('io::println("ready"); let s = io::read_line(); io::println(text::byte_len(s));'))
+        record = self.source.with_suffix(".salrec")
+        env = dict(os.environ, XDG_STATE_HOME=str(self.source.parent / "private state"))
+        with subprocess.Popen([BINARY, "run", "--record", record, self.source], env=env,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+            try:
+                self.assertTrue(select.select([child.stdout], [], [], 5)[0], "program did not prompt")
+                self.assertEqual(child.stdout.readline(), b"ready\n")
+                child.stdin.write(b"abc\n")
+                child.stdin.flush()
+                self.assertEqual(child.wait(timeout=5), 0)
+                self.assertEqual(child.stdout.read(), b"4\n")
+            finally:
+                if child.poll() is None: child.kill()
+        self.assertEqual(json.loads(self.recorded("replay", record, "--info").stdout)["input"], "external")
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_recording_enforces_authenticated_schedule_and_outcome(self):
+        # Create v1 fixtures independently of the compiler's writer. The test owns its key.
+        import ctypes
+        import struct
+        source = ROOT / "examples/atomic.sal"
+        record = self.source.with_suffix(".salrec")
+        self.assertEqual(self.recorded("run", "--record", record, source).returncode, 0)
+        key = (self.source.parent / "private state/salus/record.key").read_bytes()
+        shared = self.source.with_suffix(".so")
+        c = ROOT / "compiler/prototype/third_party/monocypher/monocypher.c"
+        subprocess.run(["cc", "-std=c99", "-shared", "-fPIC", c, "-o", shared], check=True, capture_output=True)
+        lock = ctypes.CDLL(str(shared)).crypto_aead_lock
+        ptr, size = ctypes.c_void_p, ctypes.c_size_t
+        lock.argtypes = [ptr, ptr, ptr, ptr, ptr, size, ptr, size]
+        lock.restype = None
+        def field(data): return struct.pack("<I", len(data)) + data
+        def seal(source, events, result, external=0):
+            sha = hashlib.sha256(source.read_bytes()).hexdigest().encode()
+            inp = hashlib.sha256(b"salus-replay-input-v1\n" + sha).hexdigest().encode()
+            plain = field(os.fsencode(source)) + field(b"v1." + sha + b"." + inp) + struct.pack("<BI", 0, 0)
+            plain += struct.pack("<BiI", 1, result, len(events))
+            plain += b"".join(struct.pack("<BQQ", *e) for e in events) + struct.pack("<I", external)
+            nonce = os.urandom(24)
+            ciphertext = ctypes.create_string_buffer(len(plain))
+            mac = ctypes.create_string_buffer(16)
+            lock(ciphertext, mac, key, nonce, b"SALREC01", 8, plain, len(plain))
+            record.write_bytes(b"SALREC01" + nonce + mac.raw + ciphertext.raw)
+
+        # Both tasks are runnable. Selecting the second changes the return value even with default policy.
+        for task, result in ((1, 1), (2, 0)):
+            seal(source, [(0, task, 2)], result)
+            for engine in ("ast", "mir"):
+                again = self.recorded("replay", record, "--engine", engine, "--trace-result")
+                self.assertEqual((again.returncode, again.stderr), (0, f"result i32:{result}\n".encode()))
+        for events, result, external in (([], 1, 0), ([(0, 1, 3)], 1, 0), ([(0, 77, 2)], 1, 0),
+                                        ([(0, 1, 2), (0, 2, 2)], 1, 0), ([(1, 3, 0)], 1, 0),
+                                        ([(0, 1, 2)], 0, 0), ([(0, 1, 2)], 1, 1)):
+            seal(source, events, result, external)
+            self.assertEqual(self.recorded("replay", record).returncode, 2)
+        self.write("module test; async fn main() -> i32 { time::sleep_until(3).await; 7 }")
+        for tick, code in ((3, 0), (4, 2)):
+            seal(self.source, [(1, tick, 0)], 7)
+            self.assertEqual(self.recorded("replay", record).returncode, code)
 
     def test_exploration_finds_a_lost_update_and_replays_it_on_all_three_engines(self):
         source = ROOT / "examples/lost_update.sal"

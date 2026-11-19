@@ -526,7 +526,31 @@ fingerprint=$(python3 -c 'import json; print(json.load(open("report.json"))["fin
 "$salus" debug --schedule-path "$schedule_path" --expect-replay "$fingerprint" examples/lost_update.sal
 ```
 
-같은 두 옵션을 `run --engine ast|mir`, `build -o OUTPUT`, `emit-llvm`에서도 쓴다. 파일 입력을 썼다면 인터프리터·디버거 또는 빌드된 프로그램을 실행할 때 `--input FILE`을 함께 준다. 소스가 달라지면 검사·빌드를 시작하기 전에, 입력이 달라지면 프로그램이 출력을 내기 전에 종료 코드 2로 멈춘다. 경로를 옮겨도 바이트가 같으면 검사에 통과한다. 소스 전체와 고정 입력 전체를 SHA-256으로 식별하며 입력 해시 계산에는 소스의 해시도 포함한다. 기록된 입력을 보관하는 `.salrec` 기능은 별도 개발 항목이다. [VS Code에서 결과 저장하기](../editors/vscode/README.md#탐색한-결과를-저장하고-다시-열기)
+같은 두 옵션을 `run --engine ast|mir`, `build -o OUTPUT`, `emit-llvm`에서도 쓴다. 파일 입력을 썼다면 인터프리터·디버거 또는 빌드된 프로그램을 실행할 때 `--input FILE`을 함께 준다. 소스가 달라지면 검사·빌드를 시작하기 전에, 입력이 달라지면 프로그램이 출력을 내기 전에 종료 코드 2로 멈춘다. 경로를 옮겨도 바이트가 같으면 검사에 통과한다. 소스 전체와 고정 입력 전체를 SHA-256으로 식별하며 입력 해시 계산에는 소스의 해시도 포함한다. 실제 실행을 기록한 파일의 재생은 다음 절에서 다룬다. [VS Code에서 결과 저장하기](../editors/vscode/README.md#탐색한-결과를-저장하고-다시-열기)
+
+## 실행을 기록하고 중단점에서 다시 열기
+
+저장소 루트에서 다음 명령으로 타임아웃을 한 번 실행하고 재생할 수 있다. 예제는 가상 시계 3에서 자식을 취소하고 `timeout`을 출력한다.
+
+```sh
+SALUS=./compiler/prototype/build/salus
+"$SALUS" run --record timeout.salrec --schedule sender-first examples/timeout.sal
+"$SALUS" replay timeout.salrec --info
+"$SALUS" replay timeout.salrec --engine mir --trace-tasks
+"$SALUS" replay timeout.salrec --debug
+```
+
+디버거에 `continue`를 입력하면 기록한 실행을 끝까지 진행한다. 소스를 옮겼다면 `--source 새경로.sal`을 준다. 재생기는 실행 전에 소스와 입력을 검사하고, 실행 중에는 경합 시 선택한 태스크와 가상 시계의 이동을 확인한다. 끝에서는 소비한 입력과 반환값 또는 런타임 패닉 위치를 대조한다. 정상 종료는 0, 기록한 패닉은 1, 키·소스·입력·재생 불일치는 2다. 한 기록을 AST와 MIR 양쪽에서 열 수 있으며, 중단점 디버깅은 MIR을 쓴다.
+
+| 프로그램 입력 | 기록할 때 | 다시 열 때 |
+|---|---|---|
+| 입력을 읽지 않거나 빈 입력을 읽음 | `run --record R.salrec FILE.sal` | `replay R.salrec` |
+| 터미널 또는 입력 파일 | `run --record R.salrec [--input 원본.txt] FILE.sal` | `replay R.salrec --input 원본.txt`. 터미널에 직접 입력했다면 같은 바이트를 담은 파일을 준다. |
+| 함께 보관할 합성 테스트 입력 | `run --record R.salrec --embed-input --input 합성.txt FILE.sal` | `replay R.salrec`. 원래 입력 파일을 지운 뒤에도 재생할 수 있다. |
+
+기본 기록에는 프로그램이 읽은 바이트의 길이와 해시를 넣는다. 줄 끝의 LF·CRLF도 해시에 반영한다. 읽지 않은 뒷부분은 재생에 영향을 주지 않는다. `--embed-input`은 소비한 원문까지 암호화해 담으므로 합성 데이터에 사용한다. 임상 데이터의 형식 보존 가명화와 네이티브 실행 파일·외부 장치의 기록은 후속 범위다.
+
+`.salrec`은 파일마다 새 난수를 사용해 XChaCha20-Poly1305로 인증·암호화한다. 사용자 키는 `$XDG_STATE_HOME/salus/record.key` 또는 `~/.local/state/salus/record.key`에 처음 기록할 때 생성된다. 재생에는 같은 키가 필요하다. macOS·Linux에서 기록과 키는 소유자만 읽고 쓸 수 있게 생성하며, 기존 목적지 파일은 보존한다. 한 실행에서 소비한 입력은 최대 16 MiB, 이벤트는 최대 100만 건이다. 외부 입력 이벤트의 형식 슬롯은 v1에서 비워 둔다. [Monocypher 인증 암호화](https://monocypher.org/manual/aead)
 
 ## 진단의 위치를 읽고 예제 고치기
 

@@ -5,6 +5,8 @@ const { resolveCompiler, savedSource, programDirectory } = require("./compiler.c
 const { SalusDebugSession } = require("./debug-adapter.cjs");
 const { resolveSchedule, scheduleArgs } = require("./schedules.cjs");
 
+const { replayArgs, resolveRecording } = require("./recordings.cjs");
+
 function sourceUri(program, folder) {
   const open = vscode.workspace.textDocuments.find(document =>
     ["file", "vscode-remote"].includes(document.uri.scheme) && document.uri.fsPath === program);
@@ -17,7 +19,8 @@ function sourceUri(program, folder) {
 // Program stdin/stdout stay in a terminal. Only the debugger uses the two extra pipes.
 function launchProgram(compiler, config) {
   const { program } = config;
-  const child = spawn(compiler, ["debug", "--editor", ...scheduleArgs(config), program], {
+  const args = config.replayFile ? replayArgs(config, true) : ["debug", "--editor", ...scheduleArgs(config), program];
+  const child = spawn(compiler, args, {
     cwd: programDirectory(program), stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"], windowsHide: true
   });
   const writes = new vscode.EventEmitter();
@@ -64,7 +67,7 @@ function launchProgram(compiler, config) {
       writes.dispose();
     },
     handleInput(data) {
-      if (ended || child.stdin.destroyed || child.stdin.writableEnded) return;
+      if (config.replayFile || ended || child.stdin.destroyed || child.stdin.writableEnded) return;
       for (const c of data) {
         if (c === "\x03") { child.kill(); return; }
         if (c === "\x04") { child.stdin.end(input.join("")); input = []; return; }
@@ -114,7 +117,9 @@ function activateDebug(context, runProgram) {
       }
       const program = path.resolve(folder?.uri.fsPath || "", config.program);
       const uri = await savedSource(sourceUri(program, folder));
-      return uri ? resolveSchedule({ ...config, program: uri.fsPath }, folder, program) : null;
+      if (!uri) return null;
+      const resolved = resolveRecording({ ...config, program: uri.fsPath }, folder, program);
+      return resolveSchedule(resolved, folder, program);
     }
   };
 
@@ -123,8 +128,8 @@ function activateDebug(context, runProgram) {
       const messages = new vscode.EventEmitter();
       const adapter = new SalusDebugSession({
         send: message => messages.fire(message),
-        run: ({ program, runMode, schedulePath, scheduleInput, scheduleFingerprint }, options) =>
-          runProgram(sourceUri(program, debugSession.workspaceFolder), runMode, { ...options, schedulePath, scheduleInput, scheduleFingerprint }),
+        run: (config, options) =>
+          runProgram(sourceUri(config.program, debugSession.workspaceFolder), config.runMode, { ...config, ...options }),
         async launch(config) {
           if (!vscode.workspace.isTrusted) throw new Error("디버깅하려면 작업 공간을 신뢰하세요.");
           const uri = sourceUri(config.program, debugSession.workspaceFolder);
