@@ -50,12 +50,14 @@
 //               | 'task' '::' 'scope' '(' 'async' '|' ident '|' block [ ',' ] ')'
 //               | 'task' '::' 'timeout_at' '(' expr ',' 'async' '|' ident '|' block [ ',' ] ')'
 //               | ident '{' [ init { ',' init } [ ',' ] ] '}'   (struct literal)
-//               | 'self' | 'true' | 'false' | ifexpr | blockexpr | '(' expr ')'
+//               | 'self' | 'true' | 'false' | ifexpr | matchexpr | blockexpr | '(' expr ')'
 //               | '[' args ']' | '[' expr ';' length ']'
 //   init       := ident ':' expr | ident    (shorthand: initialised by the
 //                                            variable of the same name)
 //   blockexpr  := block
 //   ifexpr     := 'if' cond block [ 'else' ( block | ifexpr ) ]
+//   matchexpr  := 'match' cond '{' { pattern { '|' pattern } [ 'if' expr ] '=>' expr [ ',' ] } '}'
+//   pattern    := '_' | 'true' | 'false' | signed-i32 [ ( '..' | '..=' ) signed-i32 ]
 //   cond       := expr, except that a struct literal may not appear in it
 //                 outside parentheses, brackets, argument lists, blocks or
 //                 other struct literals (so 'if flag { ... }' is a block)
@@ -76,6 +78,7 @@
 // Diagnostics never quote string literal contents or raw source lines.
 
 #include "syntax.hpp"
+#include "i32.hpp"
 #include "navigation.hpp"
 #include "format.hpp"
 
@@ -242,7 +245,14 @@ public:
         }
 
         token.kind = Tok::Punct;
-        if ((c == ':' && peek(1) == ':') || (c == '-' && peek(1) == '>') || (c == '#' && peek(1) == '[') ||
+        if (c == '.' && peek(1) == '.') {
+            bump();
+            bump();
+            token.text = "..";
+            if (peek() == '=') { bump(); token.text += '='; }
+            return token;
+        }
+        if ((c == ':' && peek(1) == ':') || ((c == '-' || c == '=') && peek(1) == '>') || (c == '#' && peek(1) == '[') ||
             ((c == '&' || c == '|') && peek(1) == c) ||
             ((c == '=' || c == '!' || c == '<' || c == '>') && peek(1) == '=')) {
             token.text = std::string(src_.substr(index_, 2));
@@ -396,7 +406,7 @@ private:
             if (is_digit(peek(1))) {
                 bump();
                 while (!at_end() && is_digit(peek())) bump();
-            } else if (!is_ident_start(peek(1))) {
+            } else if (peek(1) != '.' && !is_ident_start(peek(1))) {
                 bump();
                 syntax_error(pos_, "malformed numeric literal: expected digits after the "
                                    "decimal point, e.g. 1.0");
@@ -1091,6 +1101,7 @@ private:
         }
 
         const bool starts_with_if = is_word("if");
+        const bool starts_with_match = is_word("match");
         const bool starts_with_brace = is_punct("{");
         stmt.values.push_back(parse_expression());
         if (is_punct(";")) {
@@ -1107,6 +1118,7 @@ private:
         // A standalone 'if' or block needs no ';' before the next statement,
         // but only when nothing (postfix, operator, cast) was applied to it.
         if ((starts_with_if && stmt.values.front().kind == Expr::Kind::If) ||
+            (starts_with_match && stmt.values.front().kind == Expr::Kind::Match) ||
             (starts_with_brace && stmt.values.front().kind == Expr::Kind::Block)) {
             stmt.kind = Statement::Kind::Expression;
             body.push_back(std::move(stmt));
@@ -1335,7 +1347,7 @@ private:
 
     // Creates a node without children (height 1).
     static Expr make_node(Expr::Kind kind, Position pos, std::string text) {
-        return Expr{kind, pos, std::move(text), {}, {}, 1, {}, {}};
+        return Expr{kind, pos, std::move(text), {}, {}, 1, {}, {}, {}};
     }
 
     bool is_comparison_op() const {
@@ -1391,6 +1403,80 @@ private:
                 unexpected("'{' or 'if' after 'else'");
             }
         }
+        seal(node);
+        return node;
+    }
+
+    std::int32_t pattern_integer() {
+        const Position pos = cur_.pos;
+        const bool negative = is_punct("-");
+        if (negative) { mark(formatting::Role::Prefix); advance(); }
+        if (cur_.kind != Tok::Number || !is_decimal_integer(cur_.text))
+            unexpected("an i32 integer literal in the match pattern");
+        const auto value = parse_i32_literal(cur_.text, negative, pos);
+        advance();
+        return value;
+    }
+
+    Pattern parse_pattern() {
+        const Position pos = cur_.pos;
+        if (is_word("_")) {
+            advance();
+            return {Pattern::Kind::Wildcard, pos};
+        }
+        if (is_word("true") || is_word("false")) {
+            const auto value = is_word("true") ? 1 : 0;
+            advance();
+            return {Pattern::Kind::Boolean, pos, value, value};
+        }
+        if (cur_.kind != Tok::Number && !is_punct("-"))
+            unexpected("a boolean, signed i32 literal, i32 range or '_' pattern");
+        const auto lo = pattern_integer();
+        if (!is_punct("..") && !is_punct("..=")) return {Pattern::Kind::Integer, pos, lo, lo};
+        const bool inclusive = is_punct("..=");
+        advance();
+        const auto end = pattern_integer();
+        if (end < lo || (!inclusive && end == lo))
+            throw Diagnostic{pos, "E_MATCH", "match range contains no i32 value"};
+        return {Pattern::Kind::Integer, pos, lo, inclusive ? end : end - 1};
+    }
+
+    Expr parse_match() {
+        Expr node = make_node(Expr::Kind::Match, cur_.pos, {});
+        DepthGuard guard(*this, cur_.pos);
+        advance();
+        {
+            LiteralScope head(*this, false);
+            node.args.push_back(parse_expression());
+        }
+        LiteralScope arm_literals(*this, true);
+        mark(formatting::Role::BlockOpen);
+        expect_punct("{", "to open the match arms");
+        while (!is_punct("}")) {
+            start_line(formatting::Before::Line);
+            MatchArm arm{};
+            arm.patterns.push_back(parse_pattern());
+            while (is_punct("|")) {
+                mark(formatting::Role::PatternOr);
+                advance();
+                arm.patterns.push_back(parse_pattern());
+            }
+            if (is_word("if")) {
+                advance();
+                arm.guard = node.args.size();
+                node.args.push_back(parse_expression());
+            }
+            expect_punct("=>", "after the match pattern or guard");
+            const bool starts_with_block = is_punct("{");
+            arm.value = node.args.size();
+            node.args.push_back(parse_expression());
+            node.arms.push_back(std::move(arm));
+            if (is_punct(",")) advance();
+            else if (!is_punct("}") && !(starts_with_block && node.args.back().kind == Expr::Kind::Block))
+                unexpected("',' between match arms");
+        }
+        mark(formatting::Role::BlockClose);
+        advance();
         seal(node);
         return node;
     }
@@ -1568,6 +1654,7 @@ private:
                     return boolean;
                 }
                 if (cur_.text == "if") return parse_if();
+                if (cur_.text == "match") return parse_match();
                 if (cur_.text == "self") {
                     // The checker decides where 'self' is in scope.
                     Expr self = make_node(Expr::Kind::Name, pos, cur_.text);

@@ -373,6 +373,76 @@ private:
         return result;
     }
 
+    // Emit a comparison with a scalar literal. The caller patches both edges.
+    Index pattern_branch(Index subject, const Pattern& p, std::int32_t bound, const char* op) {
+        const bool boolean = p.kind == Pattern::Kind::Boolean;
+        const Index literal = slot(boolean ? Type::Bool : Type::I32);
+        fn_.code[append(boolean ? Op::Boolean : Op::Integer, p.pos, literal)].integer = bound;
+        const Index test = slot(Type::Bool);
+        fn_.code[append(Op::Binary, p.pos, test, {subject, literal})].text = op;
+        return append(Op::Branch, p.pos, none, {test});
+    }
+
+    void patch_misses(std::vector<Index>& branches) {
+        for (Index at : branches) fn_.code[at].otherwise = fn_.code.size();
+        branches.clear();
+    }
+
+    // A successful alternative jumps to the one shared guard/body. Failed
+    // comparisons fall through to the next alternative or the next arm.
+    void match_patterns(Index subject, const MatchArm& arm, std::vector<Index>& misses) {
+        std::vector<Index> hits;
+        for (const Pattern& p : arm.patterns) {
+            patch_misses(misses);
+            if (p.kind == Pattern::Kind::Wildcard) break;
+            if (p.lo != p.hi) {
+                const Index lower = pattern_branch(subject, p, p.lo, ">=");
+                fn_.code[lower].target = fn_.code.size();
+                misses.push_back(lower);
+            }
+            const Index upper = pattern_branch(subject, p, p.hi, p.lo == p.hi ? "==" : "<=");
+            hits.push_back(upper);
+            misses.push_back(upper);
+        }
+        for (Index at : hits) fn_.code[at].target = fn_.code.size();
+    }
+
+    Index match(const Expr& e, Scope& scope, Type type) {
+        const Index subject = expression(e.args.front(), scope);
+        if (!live_) return none;
+        const Index result = slot(type);
+        std::vector<Index> exits, misses;
+        for (const MatchArm& arm : e.arms) {
+            patch_misses(misses);
+            // Exhaustiveness proves that reaching the last arm implies a match.
+            if (&arm != &e.arms.back()) match_patterns(subject, arm, misses);
+            if (arm.guard) {
+                const Expr& guard = e.args[*arm.guard];
+                site(guard.pos);
+                const Index value = expression(guard, scope);
+                if (live_) {
+                    const Index at = append(Op::Branch, guard.pos, none, {value});
+                    fn_.code[at].target = fn_.code.size();
+                    misses.push_back(at);
+                }
+            }
+            if (live_) {
+                const Expr& body = e.args[arm.value];
+                site(body.pos);
+                const Index value = expression(body, scope);
+                if (live_) {
+                    copy(result, value, body.pos);
+                    exits.push_back(append(Op::Jump, body.pos));
+                }
+            }
+            live_ = !misses.empty();
+            if (!live_) break;
+        }
+        for (Index at : exits) fn_.code[at].target = fn_.code.size();
+        live_ = !exits.empty();
+        return result;
+    }
+
     Index logical(const Expr& e, Scope& scope) {
         const Index left = expression(e.args[0], scope);
         if (!live_) return none;
@@ -414,6 +484,7 @@ private:
             return statements(e.body, local, type, e.pos);
         }
         case K::If: return branch(e, scope, type);
+        case K::Match: return match(e, scope, type);
         case K::Await: return expression(e.args.front(), scope);
         case K::Scope: case K::Timeout: return task_scope(e, scope);
         case K::Name: {

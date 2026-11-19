@@ -16,6 +16,7 @@ SOURCES = (
     "examples/integers.sal",
     "examples/branches.sal",
     "examples/logic.sal",
+    "examples/match.sal",
     "examples/arrays.sal",
     "examples/channel.sal",
     "examples/timeout.sal",
@@ -78,7 +79,7 @@ class VerificationCLI(unittest.TestCase):
         self.assertIsNone(result["git_head"])
         self.assertIsNone(result["recorded_technical_review"])
         cases = {case["id"]: case for case in result["cases"]}
-        expected = {"integer-context", "branch-edges", "short-circuit", "precondition", "postcondition",
+        expected = {"integer-context", "branch-edges", "short-circuit", "match-queue", "match-gap", "precondition", "postcondition",
                     "array-read", "out-of-bounds", "drop-normal", "unwind-assert", "channel-ready",
                     "channel-suspend", "timeout-cancel", "atomic-before", "atomic-after",
                     "literal-range", "div-zero", "overflow-add",
@@ -102,13 +103,15 @@ class VerificationCLI(unittest.TestCase):
         for case_id, expected_stdout in (("integer-context", "-3\n-3.5\n13\n"),
                                          ("branch-edges", "then\nreturn=1\nelse\nreturn=-1\n"),
                                          ("short-circuit", "false\ntrue\nfalse\n"),
+                                         ("match-queue", "empty\npaused\nready\n"),
                                          ("array-read", "5 mg\n9 mg\n"),
                                          ("unit-fixed", "250 mg/s\n"),
                                          ("frame-fixed", "0 mm\n"), ("phi-fixed", "accepted\n")):
             run = next(obs for obs in cases[case_id]["observations"] if obs["phase"] == "run")
             self.assertEqual((run["returncode"], run["stdout"], run["stderr"]),
                              (0, expected_stdout, ""))
-        for case_id, diagnosis in (("unit", ":5:22: [E_UNIT]"), ("frame", ":5:33: [E_SPACE]"),
+        for case_id, diagnosis in (("match-gap", ":4:5: [E_MATCH] non-exhaustive match: missing 5"),
+                                   ("unit", ":5:22: [E_UNIT]"), ("frame", ":5:33: [E_SPACE]"),
                                    ("phi", ":4:26: [E_PHI]"), ("literal-range", ":3:22: [E_TYPE]")):
             for obs in cases[case_id]["observations"]:
                 self.assertEqual((obs["returncode"], obs["stdout"]), (1, ""))

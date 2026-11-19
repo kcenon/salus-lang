@@ -10,7 +10,7 @@ namespace salus::formatting {
 // Raw byte spans in source order. The parser supplies roles only where the
 // spelling alone is ambiguous, e.g. a comparison and a generic angle bracket.
 enum class Role { Ordinary, String, Unit, LineComment, BlockComment, BlockOpen, BlockClose,
-                  GenericOpen, GenericClose, Prefix, GroupOpen, IndexOpen, BinderClose };
+                  GenericOpen, GenericClose, Prefix, GroupOpen, IndexOpen, BinderClose, PatternOr };
 enum class Before { Inline, Line, Section };
 struct Piece {
     std::size_t begin, end;

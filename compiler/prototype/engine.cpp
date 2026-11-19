@@ -17,6 +17,7 @@
 #include "analysis.hpp"
 #include "i32.hpp"
 #include "ownership.hpp"
+#include "pattern_coverage.hpp"
 #include "repl.hpp"
 #include "scalar_io.hpp"
 #include "scheduler.hpp"
@@ -24,6 +25,7 @@
 #include "syntax.hpp"
 #include "units.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <clocale>
@@ -461,6 +463,11 @@ bool is_integer_literal_tree(const Expr& e) {
     }
     if (e.kind == Expr::Kind::If && e.args.size() == 3) {
         return is_integer_literal_tree(e.args[1]) && is_integer_literal_tree(e.args[2]);
+    }
+    if (e.kind == Expr::Kind::Match) {
+        return std::ranges::all_of(e.arms, [&](const MatchArm& arm) {
+            return is_integer_literal_tree(e.args[arm.value]);
+        });
     }
     return is_bare_integer(e);
 }
@@ -1020,6 +1027,8 @@ private:
             return record(e, simple_type(Kind::Bool));
         case Expr::Kind::If:
             return check_if(e, scope, want_i32, expect);
+        case Expr::Kind::Match:
+            return check_match(e, scope, want_i32, expect);
         case Expr::Kind::Block: {
             Scope local{&scope, {}};
             return record(e, check_statements(e.body, local, want_i32, false, expect));
@@ -1087,6 +1096,75 @@ private:
             }
         }
         return record(e, condition.kind == Kind::Never ? condition : result);
+    }
+
+    void check_patterns(const Expr& e, Kind subject) {
+        const bool boolean = subject == Kind::Bool;
+        const auto low = boolean ? 0 : std::numeric_limits<std::int32_t>::min();
+        const auto high = boolean ? 1 : std::numeric_limits<std::int32_t>::max();
+        PatternCoverage covered;
+        for (const MatchArm& arm : e.arms) {
+            bool reachable = false;
+            for (const Pattern& p : arm.patterns) {
+                const bool any = p.kind == Pattern::Kind::Wildcard;
+                if (!any && (p.kind == Pattern::Kind::Boolean) != boolean)
+                    fail(p.pos, "E_TYPE", boolean ? "expected a bool pattern" : "expected an i32 pattern");
+                const auto lo = any ? low : p.lo, hi = any ? high : p.hi;
+                if (covered.first_missing(lo, hi)) reachable = true;
+                // A false guard continues at the next arm with the same subject.
+                if (!arm.guard) covered.add(lo, hi);
+            }
+            if (!reachable) fail(arm.patterns.front().pos, "E_MATCH", "unreachable match arm");
+        }
+        if (const auto missing = covered.first_missing(low, high)) {
+            const std::string witness = boolean ? (*missing ? "true" : "false") : std::to_string(*missing);
+            fail(e.pos, "E_MATCH", "non-exhaustive match: missing " + witness + "; add an unguarded arm");
+        }
+    }
+
+    Type check_match(const Expr& e, const Scope& scope, bool want_i32, const Type* expect) {
+        const Type subject = check_expr(e.args.front(), scope, true);
+        if (is_protected(subject))
+            fail(e.args.front().pos, "E_PHI", "match cannot inspect a protected subject");
+        if (subject.kind != Kind::Bool && subject.kind != Kind::Int32 && subject.kind != Kind::Never)
+            fail(e.args.front().pos, "E_TYPE", "match subject must be bool or i32, got " + type_text(subject));
+        Kind domain = subject.kind;
+        if (domain == Kind::Never) {
+            // A returning subject has no runtime value. Use its patterns to check the arms.
+            domain = Kind::Int32;
+            for (const MatchArm& arm : e.arms)
+                for (const Pattern& p : arm.patterns)
+                    if (p.kind == Pattern::Kind::Boolean) domain = Kind::Bool;
+        }
+        check_patterns(e, domain);
+
+        std::vector<Type> values;
+        const Type* array = expect;
+        bool integer = want_i32;
+        for (const MatchArm& arm : e.arms) {
+            if (arm.guard) {
+                const Expr& guard = e.args[*arm.guard];
+                require_assignable(simple_type(Kind::Bool), check_expr(guard, scope), guard.pos, "match guard");
+            }
+            values.push_back(check_expr(e.args[arm.value], scope, integer, array));
+            const Type& value = values.back();
+            integer |= value.kind == Kind::Int32;
+            if (!array && value.kind == Kind::Array) array = &analysis_.exprs.at(&e.args[arm.value]).type;
+        }
+        Type result = simple_type(Kind::Never);
+        for (std::size_t i = 0; i < e.arms.size(); ++i) {
+            const Expr& arm = e.args[e.arms[i].value];
+            Type value = values[i];
+            if (integer && value.kind == Kind::Number && is_integer_literal_tree(arm))
+                value = check_expr(arm, scope, true);
+            if (value.kind == Kind::Never) continue;
+            if (result.kind == Kind::Never) { result = value; continue; }
+            if (is_protected(result) != is_protected(value))
+                fail(arm.pos, "E_PHI", "all match arms must keep patient data protected");
+            require_assignable(result, value, arm.pos, "match arm");
+            result = join_types(result, value);
+        }
+        return record(e, subject.kind == Kind::Never ? subject : result);
     }
 
     Type check_number(const Expr& e, bool want_i32) {
@@ -2643,6 +2721,21 @@ private:
                 co_return co_await eval(e.args[2], env);
             }
             co_return Value{};
+        }
+        case Expr::Kind::Match: {
+            const Value subject = co_await eval(e.args.front(), env);
+            const auto value = info(e.args.front()).type.kind == Kind::Bool ? subject.boolean : subject.integer;
+            for (const MatchArm& arm : e.arms) {
+                if (!std::ranges::any_of(arm.patterns, [value](const Pattern& p) {
+                    return p.kind == Pattern::Kind::Wildcard || (p.lo <= value && value <= p.hi);
+                })) continue;
+                if (arm.guard) {
+                    const Value guard = co_await eval(e.args[*arm.guard], env);
+                    if (!guard.boolean) continue;
+                }
+                co_return co_await eval(e.args[arm.value], env);
+            }
+            throw std::logic_error("checked exhaustive match has no matching arm");
         }
         case Expr::Kind::Block: {
             Env local{&env, {}};

@@ -201,6 +201,22 @@ private:
         case K::If:
             conditional(e);
             break;
+        case K::Match: {
+            expr(e.args.front(), Mode::Move);
+            State completed{false, {}};
+            for (const MatchArm& arm : e.arms) {
+                State next = state_; // Pattern mismatch skips both guard and body.
+                if (arm.guard) {
+                    expr(e.args[*arm.guard], Mode::Move);
+                    next = merge(std::move(next), state_); // A false guard keeps its moves.
+                }
+                expr(e.args[arm.value], Mode::Move);
+                completed = merge(std::move(completed), state_);
+                state_ = std::move(next);
+            }
+            state_ = std::move(completed);
+            break;
+        }
         case K::Block:
             block(e.body);
             break;

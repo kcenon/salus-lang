@@ -2114,6 +2114,75 @@ fn main() { io::println(f(7)); }''', "3\n")
         self.assertIn(b"    !a || b && a\n", formatted.stdout)
         self.assertEqual(self.fmt(formatted.stdout).stdout, formatted.stdout)
 
+    def test_match_reports_missing_witnesses_and_unreachable_arms(self):
+        cases = [
+            ("true", "true => 1", "missing false"),
+            ("false", "_ if true => 1", "missing false"),
+            ("7", "", "missing -2147483648"),
+            ("7", "-2147483648..-1 | 0..=2147483647 => 1", "missing -1"),
+            ("7", "-2147483648..2147483647 => 1", "missing 2147483647"),
+            ("7", "-3..0 => 1, 0..=8 => 2, -3..9 => 3, _ => 4", "unreachable"),
+            ("true", "false | true => 1, false if true => 2", "unreachable"),
+            ("7", "0..0 => 1, _ => 0", "contains no i32"),
+            ("7", "3..=2 => 1, _ => 0", "contains no i32"),
+        ]
+        for subject, arms, reason in cases:
+            with self.subTest(subject=subject, arms=arms):
+                diagnostic = self.reject(program(f"match {subject} {{ {arms} }};"), "E_MATCH", 3)
+                self.assertIn(reason, diagnostic)
+
+    def test_match_checks_patterns_guards_types_and_moves(self):
+        for expr, code in [
+            ("match 0 { true => 0, _ => 1 }", "E_TYPE"),
+            ("match false { 0 => 0, _ => 1 }", "E_TYPE"),
+            ("match 1.0 { _ => 1 }", "E_TYPE"),
+            ("match 1[mg] { _ => 1 }", "E_TYPE"),
+            ("match 0 { 2147483648 => 0, _ => 1 }", "E_TYPE"),
+            ("match 0 { -2147483649 => 0, _ => 1 }", "E_TYPE"),
+            ("match 0 { 0 if 2 => 1, _ => 2 }", "E_TYPE"),
+            ("match 0 { 0 => true, _ => 2 }", "E_TYPE"),
+            ("match 0 { 0 => 1[mg], _ => 1[s] }", "E_UNIT"),
+            ('match Phi::new("PRIVATE-SENTINEL") { _ => 1 }', "E_PHI"),
+            ('match 0 { 0 => "plain", _ => Phi::new("PRIVATE-SENTINEL") }', "E_PHI"),
+            ("match 0 { 0 => 1, _ => unknown }", "E_NAME"),
+            ("match 0 { 0 => 1 _ => 2 }", "E_SYNTAX"),
+        ]:
+            with self.subTest(expr=expr):
+                self.reject(program('io::println("early");\n' + expr + ";"), code, 4)
+        self.reject(GUARDS + "fn take(g: Guard) -> bool { true } fn f(n: i32, g: Guard) { "
+                    "match n { 1 if take(g) => {}, _ => { io::println(g.label); } } } fn main() {}", "E_MOVE")
+        self.reject('module m; fn side() -> bool { io::println("early"); true } '
+                    'fn f() pre(match 1 { 0 if side() => true, _ => true }) {} fn main() {}', "E_TYPE")
+
+    def test_match_result_context_repl_and_formatter(self):
+        self.valid(program("let n: i32 = 8; let r = match 0 { 0 => 7/2, 1 => 5/2, _ => n }; "
+                           "io::println(r); io::println(match 0 { _ => 7/2 }); "
+                           "let a: [i32; 2] = match true { true => [1, 2], false => [n; 2] }; "
+                           "io::println(a[1]);"), "3\n3.5\n2\n")
+        run = self.repl("let n: i32 = -2\nmatch n { -3..0 | 8 => true, _ => false }\n:quit\n")
+        self.assertEqual((run.returncode, run.stdout.splitlines(), run.stderr), (0, ["n : i32", "true"], ""))
+        formatted = self.fmt(b"module m;fn main(){match -1{-2..0|9 if true=>{},_=>{}}}")
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, b""))
+        self.assertIn(b"        -2..0 | 9 if true => {},\n        _ => {}", formatted.stdout)
+        self.assertEqual(self.fmt(formatted.stdout).stdout, formatted.stdout)
+
+    def test_match_published_example_agrees_in_the_unit_runner(self):
+        report = self.suite("--engines", "both", target=ROOT / "examples/match.sal")
+        self.assertEqual([(c["name"], c["status"]) for c in report["cases"]],
+                         [("boundaries", "passed"), ("guard_fallthrough", "passed")])
+
+    def test_match_pattern_only_edit_changes_impact(self):
+        self.git("init", "-q")
+        source = 'module m; #[req("R")] fn flag(n: i32) -> bool { match n { 2..5 => true, _ => false } }'
+        self.write(source)
+        before = self.revision()
+        self.write(source.replace("2..5", "2..=4"))
+        equiv = self.revision()
+        self.assertEqual(self.impact(before + ".." + equiv)["changes"], [])
+        self.write(source.replace("2..5", "2..=5"))
+        after = self.revision()
+        self.assertEqual([c["after"]["name"] for c in self.impact(equiv + ".." + after)["changes"]], ["flag"])
+
     def test_if_checks_both_branches_and_only_evaluates_the_selected_path(self):
         self.valid('''module branches;
 fn cond(b: bool) -> bool { io::println("test"); b }
@@ -2550,6 +2619,7 @@ fn main() {
 }
 """)
         for rule, expected in (("hit 2 if (mass as f64[g]) >= 1[g]", ["2"]),
+                               ("if match n { 1..=2 if mass >= 1000[mg] => true, _ => false }", ["1", "2"]),
                                ("if mass > 1000[mg]", ["2", "3"]),
                                ("hit %2", ["1", "3"]), ("hit >= 3", ["2", "3"])):
             with self.subTest(rule=rule):
@@ -2571,6 +2641,7 @@ fn main() {
 """)
         commands = ["b 6 if mass == 1[mg]", "b 6 if tag == tag", "b 6 if note == note",
                     'b 6 if note == "RULE-LITERAL-CANARY"', "b 6 if io::read_line()",
+                    "b 6 if match true { false => io::read_line(), _ => true }",
                     "b 6 if mass < 1[s]", "b 6 hit 0", "b", "c", "locals", "d 6", "c"]
         debug = subprocess.run([str(BINARY), "debug", str(self.source)], input="\n".join(commands) + "\n",
                                capture_output=True, text=True, timeout=10)

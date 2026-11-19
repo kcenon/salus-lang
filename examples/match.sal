@@ -1,0 +1,35 @@
+module queue;
+
+fn queue_state(count: i32, paused: bool) -> str {
+    match count {
+        -2147483648..0 => "invalid",
+        0 => "empty",
+        1..=8 if paused => "paused",
+        1..=4 | 8 => "ready",
+        _ => "waiting",
+    }
+}
+
+fn main() {
+    io::println(queue_state(0, false));
+    io::println(queue_state(8, true));
+    io::println(queue_state(8, false));
+}
+
+#[test]
+fn boundaries() {
+    assert(queue_state(-2147483648, false) == "invalid");
+    assert(queue_state(-1, false) == "invalid");
+    assert(queue_state(0, true) == "empty");
+    assert(queue_state(4, false) == "ready");
+    assert(queue_state(5, false) == "waiting");
+    assert(queue_state(8, false) == "ready");
+    assert(queue_state(2147483647, false) == "waiting");
+}
+
+#[test]
+fn guard_fallthrough() {
+    assert(queue_state(8, true) == "paused");
+    assert(queue_state(5, true) == "paused");
+    assert(queue_state(9, true) == "waiting");
+}

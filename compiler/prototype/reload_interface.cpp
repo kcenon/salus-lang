@@ -45,6 +45,12 @@ bool same_expr(const ast::Expr& a, const ast::Expr& b) {
     return a.kind == b.kind
         && a.text == b.text
         && a.unit == b.unit
+        && std::ranges::equal(a.arms, b.arms, [](const ast::MatchArm& x, const ast::MatchArm& y) {
+            return x.guard == y.guard && x.value == y.value &&
+                std::ranges::equal(x.patterns, y.patterns, [](const ast::Pattern& p, const ast::Pattern& q) {
+                    return p.kind == q.kind && p.lo == q.lo && p.hi == q.hi;
+                });
+        })
         && std::ranges::equal(a.fields, b.fields, same_field_name)
         && std::ranges::equal(a.args, b.args, same_expr)
         && same_statements(a.body, b.body);

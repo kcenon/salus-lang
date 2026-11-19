@@ -42,11 +42,25 @@ struct FieldName {
     std::string name;
 };
 
+struct Pattern {
+    enum class Kind { Wildcard, Boolean, Integer };
+    Kind kind;
+    Position pos;
+    std::int32_t lo = 0, hi = 0; // Inclusive bounds; false and true are 0 and 1.
+};
+
+struct MatchArm {
+    std::vector<Pattern> patterns;
+    std::optional<std::size_t> guard; // Indices into the match expression's args.
+    std::size_t value;
+};
+
 struct Expr {
     enum class Kind {
         Number, String, Name, Format, Call, Method, Unary, Binary, Cast,
         Boolean, // text is exactly "true" or "false"; pos at the keyword.
         If,      // args = condition, then Block, optional else (Block or nested If); pos at 'if'.
+        Match,   // args[0] is the subject, then guards and values in source order.
         Block,   // statements in body; pos at the opening brace.
         Array,   // [a, b, ...]; args are the elements (possibly none); pos at '['.
         Repeat,  // [value; N]; args = initializer; text = literal length digits; pos at '['.
@@ -66,6 +80,7 @@ struct Expr {
     int height = 1; // Tree height (leaf = 1); maintained and bounded by the parser.
     std::vector<Statement> body; // Block statements (Kind::Block only).
     std::vector<FieldName> fields; // Named initializers (Kind::Construct only).
+    std::vector<MatchArm> arms; // Kind::Match only.
 };
 
 struct Statement {

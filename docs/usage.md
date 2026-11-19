@@ -15,6 +15,7 @@ python3 tools/verify.py
 | 정수 문맥 | 정수 나눗셈, 타입을 지정하지 않은 나눗셈, 오른쪽 피연산자가 `i32`인 덧셈이 차례로 `-3`, `-3.5`, `13`을 출력한다. |
 | 참·거짓 분기 | 같은 함수에 1과 0을 넣는다. 각각 `then` 한 줄 뒤에 `return=1`, `else` 한 줄 뒤에 `return=-1`이 나온다. |
 | 논리 연산 | 그룹 수가 0이면 나눗셈을 건너뛴다. 0, 3, 6을 차례로 전달하면 `false`, `true`, `false`가 각각 한 줄에 출력된다. |
+| 패턴 분기 | 대기열 예제는 `empty`, `paused`, `ready`를 출력한다. 마지막 패턴을 지운 사본에서는 `check`와 `run`이 4행 5열에서 누락값 `5`를 보고한다. |
 | 함수 계약 | `pre` 위반은 본문 출력 전에, `post` 위반은 `body` 출력 뒤에 4행 5열에서 멈춘다. |
 | 배열 읽기 | 길이 2인 배열의 첨자 0과 1은 각각 `5 mg`, `9 mg`을 반환한다. 범위 오류 예제는 `before` 뒤에 5행 11열에서 멈춘다. |
 | 가드 해제 | 정상 종료와 단언 실패 모두 `body` 출력 뒤 안쪽 가드, 바깥 가드 순으로 감사 기록이 남는다. 단언 실패 예제는 그 뒤 13행 9열의 오류로 끝난다. |
@@ -437,6 +438,22 @@ compiler/prototype/build/salus build -o /tmp/salus-logic examples/logic.sal
 ```
 
 세 실행 방식 모두 `false`, `true`, `false`를 출력한다. VS Code의 조건부 중단점에도 같은 식을 사용할 수 있다. 예제 6행에 `groups != 0 && 12 / groups >= 3`을 지정하고 **F5**를 누르면 `groups`가 3인 호출에서 멈춘다.
+
+## match로 대기열 상태 분류하기
+
+`queue_state(count, paused)`는 음수와 0을 먼저 처리한 뒤, 1부터 8 사이에서는 대기열이 일시 정지됐는지 확인한다. `queue_state(8, true)`는 `paused`다. 같은 수에 `false`를 전달하면 다음 패턴인 `1..=4 | 8`이 선택되어 `ready`가 된다. [전체 예제와 경계값 테스트](../examples/match.sal)
+
+```sh
+compiler/prototype/build/salus run examples/match.sal
+compiler/prototype/build/salus run --engine mir examples/match.sal
+compiler/prototype/build/salus build -o /tmp/salus-match-queue examples/match.sal
+/tmp/salus-match-queue
+compiler/prototype/build/salus test --engines=both examples/match.sal
+```
+
+`match`는 대상 식을 한 번 평가한다. 위에서 아래로 패턴을 확인하며, 패턴이 맞을 때만 `if` 가드를 평가한다. 가드가 참이거나 가드가 없으면 해당 식의 값을 반환한다. `a..b`는 끝값을 제외하고 `a..=b`는 양 끝값을 포함한다. `|`는 여러 패턴에 같은 처리를 적용하고 `_`는 모든 값에 맞는다. `bool`은 `true`와 `false`를 모두 다루면 되고, `i32`는 범위들만으로도 모든 값을 처리할 수 있다.
+
+예제의 마지막 `_ => "waiting",`을 지우면 `E_MATCH`가 처리되지 않은 첫 값 `5`를 알려 준다. 가드가 있는 범위는 가드가 거짓일 때를 위해 다시 처리해야 한다. 이미 모든 값이 처리된 뒤에 분기를 더 붙여도 `E_MATCH`가 발생한다. VS Code에서 `sal-match`를 입력해 두 불리언을 처리하는 식을 삽입할 수 있다.
 
 ## 함수에 계약 붙이기
 

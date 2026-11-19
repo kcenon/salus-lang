@@ -114,11 +114,22 @@ $ salus build --release
 
 ### VS Code에서 프로젝트 실행하기
 
-Salus 확장 0.20.0에는 AST·MIR 인터프리터와 네이티브 컴파일러가 들어 있다. 폴더로 연 저장소에서 `examples/prototype.sal`을 열고 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 차례로 표시된다. 네이티브 빌드에는 `clang++`가 필요하다. [확장 설치와 실행 예제](editors/vscode/README.md#편집기에서-실행하고-빌드하기)
+Salus 확장 0.21.0에는 AST·MIR 인터프리터와 네이티브 컴파일러가 들어 있다. 폴더로 연 저장소에서 `examples/prototype.sal`을 열고 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 차례로 표시된다. 네이티브 빌드에는 `clang++`가 필요하다. [확장 설치와 실행 예제](editors/vscode/README.md#편집기에서-실행하고-빌드하기)
 
 시작 파일을 고정하려면 편집기 **… → 프로젝트 실행 구성에 추가**에서 실행 방식을 고른다. **실행 및 디버그** 목록에서 추가한 구성을 선택하면 다른 파일을 편집하는 중에도 **Ctrl+F5**로 그 프로그램을 실행하고 **F5**로 디버깅한다. 저장한 태스크 스케줄도 같은 명령으로 `.vscode/launch.json`에 추가할 수 있다. [프로젝트 실행 구성](editors/vscode/README.md#프로젝트의-시작-파일과-실행-방식-지정하기) · [스케줄 재현](editors/vscode/README.md#탐색한-결과를-저장하고-다시-열기)
 
 확장 회귀 시험은 저장소 루트에서 `make -C compiler/prototype`, `npm --prefix editors/vscode ci`, `npm --prefix editors/vscode test` 순서로 실행한다. 실제 편집기 시험은 창을 다시 열고 다른 실행 구성을 추가한 뒤에도 F5가 저장한 스케줄의 패닉에서 멈추는지 확인한다. [실제 VS Code에서 검증하기](editors/vscode/README.md#소스에서-패키지-만들기)
+
+### 패턴 분기 실행하기
+
+`examples/match.sal`을 열고 **▶ 현재 파일 실행**을 누르면 대기열 상태 `empty`, `paused`, `ready`가 차례로 나온다. 시제품은 `bool`과 `i32`를 대상으로 리터럴, 정수 범위, `|`, `_`와 `if` 가드를 지원한다. 예제에서 마지막 `_ => "waiting",` 행을 지우면 VS Code의 **문제** 패널에 처리하지 않은 첫 값 `5`가 표시된다. [대기열 예제](examples/match.sal) · [패턴 문법과 실행 방법](docs/usage.md#match로-대기열-상태-분류하기)
+
+저장소 루트에서 다음 명령으로 경계값과 가드 동작을 AST·MIR·네이티브에서 대조한다. 예제에 포함된 두 테스트가 통과하면 `2 passed, 0 failed, 0 errors`가 나온다.
+
+```sh
+make -C compiler/prototype
+compiler/prototype/build/salus test --engines=both examples/match.sal
+```
 
 ### 요구사항 ID로 구현을 찾고 테스트 실행하기
 

@@ -144,6 +144,8 @@ export struct Association {
 
 ## 2.6 열거형과 패턴 매칭
 
+시제품 0.21.0에서는 `bool`과 `i32`의 `match`를 실행할 수 있다. 리터럴·정수 범위·대안·와일드카드와 가드를 지원한다. 아래의 열거형 선언과 변형 분해는 후속 구현 범위다. [시제품으로 실습하기](usage.md#match로-대기열-상태-분류하기)
+
 ```salus
 enum Alarm {
     HighRate { measured: f64[mL/h], limit: f64[mL/h] },

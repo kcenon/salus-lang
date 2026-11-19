@@ -25,6 +25,8 @@ void inspect_condition(const Expr& expr, std::set<std::string>& names) {
         if (!is_comparison(expr.text) && !is_short_circuit(expr.text) && expr.text != "+" && expr.text != "-" &&
             expr.text != "*" && expr.text != "/") throw RuleError{"unsupported"};
         break;
+    case Expr::Kind::Match:
+        break; // The subject and every guard/body must pass this same pure-scalar check.
     case Expr::Kind::Cast:
         if (expr.text != "i32" && expr.text != "f64" &&
             !(expr.text.starts_with("f64[") && expr.text.ends_with(']'))) throw RuleError{"unsupported"};

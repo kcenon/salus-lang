@@ -111,6 +111,39 @@ class DualEngines(unittest.TestCase):
         self.assertEqual(traces[1], traces[2])
         return traces[1]
 
+    def test_match_order_subject_guards_ranges_and_early_return(self):
+        source = '''module patterns;
+fn subject(n: i32) -> i32 { io::println("subject"); n }
+fn check(v: bool) -> bool { io::println("guard"); v }
+fn pick(n: i32, allowed: bool) -> i32 {
+    match subject(n) {
+        -2147483648..0 | 7..=8 if check(allowed) => 11,
+        -2147483648..0 => { return 12; }
+        0..=6 => match allowed { false => 13, true => 14 },
+        7..=2147483647 => 15,
+    }
+}
+fn main() {
+    io::println(pick(-2147483648, false)); io::println(pick(-1, true));
+    io::println(pick(0, false)); io::println(pick(6, true));
+    io::println(pick(7, false)); io::println(pick(8, true));
+    io::println(pick(2147483647, true));
+}'''
+        self.compare(source, "subject\nguard\n12\nsubject\nguard\n11\nsubject\n13\nsubject\n14\n"
+                     "subject\nguard\n15\nsubject\nguard\n11\nsubject\n15\n", "unit")
+
+    def test_match_moves_and_only_selected_effects_survive(self):
+        source = GUARDS + '''fn choose(flag: bool, g: Guard) -> Guard {
+    match flag { true => { return g; }, false => make("fallback") }
+}
+fn main() {
+    let x = choose(true, make("first"));
+    let y = choose(false, make("second"));
+    io::println(x.label); io::println(y.label);
+    match false { true if { io::println("skipped"); true } => { assert(false); }, _ => {} }
+}'''
+        self.check_effects(source, ["audit:second", "first", "fallback", "audit:fallback", "audit:first"])
+
     def test_logic_truth_table_precedence_contracts_and_branch_coverage(self):
         source = '''module logic;
 fn pair(a: bool, b: bool) { io::println(f"{a && b} {a || b}"); }

@@ -37,6 +37,10 @@ async function checkDebugger(vscode, work) {
     "}",
     "fn probe(n: i32) {",
     "    io::println(n);",
+    "    match n {",
+    "        3 => io::println(99),",
+    "        _ => {},",
+    "    }",
     "}"
   ].join("\n");
   fs.writeFileSync(file, original);
@@ -49,6 +53,9 @@ async function checkDebugger(vscode, work) {
   const probeLine = original.split("\n").indexOf("    io::println(n);");
   const counted = new vscode.SourceBreakpoint(new vscode.Location(uri, new vscode.Position(probeLine, 0)), true,
     "n != 0 && 8 / n >= 2", "2");
+  const armLine = original.split("\n").findIndex(line => line.includes("3 =>"));
+  const arm = new vscode.SourceBreakpoint(new vscode.Location(uri, new vscode.Position(armLine, 0)), true,
+    "match n { 3 => true, _ => false }");
   const messages = [];
   let session;
   const tracker = vscode.debug.registerDebugAdapterTrackerFactory("salus", {
@@ -61,7 +68,7 @@ async function checkDebugger(vscode, work) {
   const stack = async () => (await session.customRequest("stackTrace", { threadId: 1 })).stackFrames;
   let terminal;
   try {
-    vscode.debug.addBreakpoints([bp, counted]);
+    vscode.debug.addBreakpoints([bp, counted, arm]);
     if (vscode.workspace.workspaceFolders?.length) {
       await vscode.commands.executeCommand("workbench.action.debug.start");
     } else {
@@ -94,12 +101,15 @@ async function checkDebugger(vscode, work) {
     const value = await session.customRequest("evaluate", { expression: "n", frameId: probe.id, context: "watch" });
     assert.equal(value.result, "2");
     await session.customRequest("continue", {threadId: 1});
+    await until("selected match arm in the debugger", () => stopped().length === 5);
+    assert.deepEqual((await stack()).slice(0, 1).map(f => [f.name, f.line]), [["probe", armLine + 1]]);
+    await session.customRequest("continue", {threadId: 1});
     await until("debug session terminated", () => messages.some(m => m.event === "terminated"));
     assert.equal(messages.find(m => m.event === "exited").body.exitCode, 0);
     assert.doesNotMatch(JSON.stringify(messages), /VS-PRIVATE-CANARY|from-terminal/);
   } finally {
     if (session && vscode.debug.activeDebugSession?.id === session.id) await vscode.debug.stopDebugging(session);
-    vscode.debug.removeBreakpoints([bp, counted]);
+    vscode.debug.removeBreakpoints([bp, counted, arm]);
     terminal?.dispose();
     tracker.dispose();
   }
@@ -512,7 +522,8 @@ async function checkRunAndBuild(vscode, work, extension) {
   const uri = vscode.Uri.file(source);
   const output = path.join(work, ".salus-build", path.parse(source).name);
   const original = 'module probe; #[req("REQ-RUN")] fn main() { let n: i32 = 0; assert(n == 0 || 8 / n > 1); ' +
-    'assert(!(n != 0 && 8 / n > 1)); io::println("disk"); }\n#[test] #[verifies("REQ-RUN")] fn smoke() {}\n';
+    'assert(!(n != 0 && 8 / n > 1)); io::println(match n { -2..0 | 0 if n == 0 => "disk", _ => "wrong" }); }\n' +
+    '#[test] #[verifies("REQ-RUN")] fn smoke() {}\n';
   const changed = original.replace("disk", "saved editor");
   fs.writeFileSync(source, original);
   const doc = await vscode.workspace.openTextDocument(uri);
@@ -588,7 +599,12 @@ async function checkRunAndBuild(vscode, work, extension) {
     assert.ok(await historyEditor.edit(edit => edit.delete(new vscode.Range(0, 0, 1, 0))));
     await historyDoc.save();
     editor = await vscode.window.showTextDocument(doc);
+    assert.ok(await replace(original.replace(', _ => "wrong"', "")));
+    await until("match lint reports a missing value in the unsaved buffer", () =>
+      vscode.languages.getDiagnostics(uri).some(d => d.code === "E_MATCH" && d.message.includes("missing")));
     assert.ok(await replace(changed));
+    await until("match lint clears after restoring coverage", () =>
+      !vscode.languages.getDiagnostics(uri).some(d => d.code === "E_MATCH"));
     assert.equal(fs.readFileSync(source, "utf8"), original);
     const [ast] = await command(run, 1);
     assert.equal(fs.readFileSync(source, "utf8"), changed);

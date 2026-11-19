@@ -17,6 +17,11 @@
     "description": "테스트 탐색기에서 실행할 Salus 단위 테스트를 삽입합니다.",
     "body": ["#[test]", "fn ${1:checks_value}() {", "\tassert(${2:true});", "}", "$0"]
   },
+  "Salus match": {
+    "prefix": "sal-match",
+    "description": "두 bool 값을 모두 처리하는 match 식을 삽입합니다.",
+    "body": ["match ${1:true} {", "\ttrue => ${2:1},", "\tfalse => ${3:0},", "}$0"]
+  },
   "Salus function": {
     "prefix": "sal-fn",
     "description": "인자와 반환 타입이 있는 함수를 삽입합니다.",
