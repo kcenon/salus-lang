@@ -32,13 +32,19 @@ try {
   for (const file of ["salus", "libsalus_rt.a"]) {
     fs.copyFileSync(path.join(build, file), path.join(stage, "bin", file));
   }
-  // Keep runtime dependencies inside the two entry points. A VSIX install
+  // Keep runtime dependencies inside these entry points. A VSIX install
   // must work offline and doesn't have the development tree's node_modules.
   const bundled = esbuild.buildSync({
     absWorkingDir: root, entryPoints: ["src/language-client.cjs", "src/language-server.cjs", "src/launch-config.cjs"],
     outdir: path.join(stage, "src"), outExtension: { ".js": ".cjs" },
     bundle: true, platform: "node", format: "cjs", target: "node16",
+    // The UMD entry's loader takes require as a parameter. Bundle the ESM imports directly.
+    alias: { "jsonc-parser": "jsonc-parser/lib/esm/main.js" },
     external: ["vscode", "./inspect.cjs", "./compiler.cjs", "./formatting.cjs"], metafile: true
+  });
+  execFileSync(process.execPath, ["--test", path.join(root, "test/launch.test.cjs")], {
+    cwd: stage, stdio: "inherit", env: { ...process.env, NODE_PATH: "",
+      SALUS_TEST_LAUNCH_CONFIG: path.join(stage, "src", "launch-config.cjs") }
   });
   // The SDK resolves its Unix process-tree cleanup helper relative to __dirname.
   const terminate = path.join(stage, "src", "terminateProcess.sh");
