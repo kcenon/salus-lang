@@ -81,6 +81,8 @@
 
 시제품의 `salus debug FILE`과 VS Code 확장 0.4.0은 검사된 MIR의 실제 문장과 계약에서 멈춘다. 줄 중단점, 단계 실행, 호출 스택과 지역 변수를 사용할 수 있다. 디버그 명령만 소스 위치와 바인딩을 MIR에 추가한다. VS Code의 프로그램 입출력은 통합 터미널로 전달하고 디버그 명령과 관측은 자식 프로세스의 전용 파이프로 전달한다. 변수 보기와 감시에서 문자열·보호 식별자는 실행기가 값을 직렬화하기 전에 가린다. [실행 예](usage.md#중단점에서-mir-실행-살펴보기) · [디버거 회귀 시험](../editors/vscode/test/debug.test.cjs) · [Debug Adapter Protocol](https://microsoft.github.io/debug-adapter-protocol/overview)
 
+확장 0.6.0과 CLI는 스칼라 조건식과 적중 횟수를 함께 지원한다. 실행기는 정지 위치의 어휘 범위와 단위로 조건을 검사하고, 그 프레임의 수치와 불리언을 복사해 별도 MIR 함수에서 판정한다. 실행 중 오류는 해당 방문을 건너뛰고 디버거에 알린다. [조건과 적중 횟수 사용법](../editors/vscode/README.md#특정-값이나-적중-횟수에서-멈추기)
+
 - **DAP(Debug Adapter Protocol) 서버를 내장**해 VS Code 등에서 바로 쓸 수 있다. CLI 디버거 `salus debug`도 제공한다.
 - **중단점**:
   - 기본: 줄, 조건(`hr > 180`), 적중 횟수.

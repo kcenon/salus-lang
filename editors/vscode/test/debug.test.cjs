@@ -100,7 +100,7 @@ class Client {
     const launch = this.raw("launch", { program: this.program, stopOnEntry, ...launchOptions });
     await this.event("initialized");
     const bp = await this.request("setBreakpoints", {
-      source: { path: this.program }, breakpoints: lines.map(line => ({ line }))
+      source: { path: this.program }, breakpoints: lines.map(line => typeof line === "number" ? { line } : line)
     });
     await this.request("configurationDone");
     const response = await launch;
@@ -125,6 +125,128 @@ class Client {
     return (await this.event("stopped")).body;
   }
 }
+
+const visits = [
+  "module visits;",
+  "fn sample(n: i32, mass: f64[mg], flag: bool) {",
+  '    let id = Phi::new("RULE-PRIVATE-CANARY");',
+  '    let note = "RULE-TEXT-CANARY";',
+  "    io::println(n); io::println(n);",
+  "}",
+  "fn main() {",
+  "    sample(0, 250[mg], true);",
+  "    sample(1, 1000[mg], true);",
+  "    sample(2, 2000[mg], false);",
+  "    sample(3, 500[mg], true);",
+  "    sample(4, 4000[mg], true);",
+  "}"
+];
+
+test("typed conditions count matching line entries and retain counters when VS Code resends the list", async t => {
+  const c = new Client(t, visits);
+  const dose = { line: 5, condition: "(mass as f64[g]) >= 1[g]", hitCondition: "2" };
+  const flag = { line: 5, condition: "flag", hitCondition: "%2" };
+  const [a, b] = await c.start([dose, flag]);
+  for (const [n, id] of [[1, b.id], [2, a.id], [4, b.id]]) {
+    assert.deepEqual((await c.event("stopped")).body.hitBreakpointIds, [id]);
+    const [frame] = await c.stack();
+    assert.equal((await c.locals(frame)).values.n, String(n));
+    const { breakpoints } = await c.request("setBreakpoints", { source: { path: c.program }, breakpoints: [flag, dose] });
+    assert.deepEqual(breakpoints.map(bp => [bp.id, bp.verified]), [[b.id, true], [a.id, true]]);
+    await c.request("continue", { threadId: 1 });
+  }
+  await c.event("terminated");
+  assert.equal(c.stdout, "0\n0\n1\n1\n2\n2\n3\n3\n4\n4\n");
+  assert.doesNotMatch(JSON.stringify(c.history), /RULE-(PRIVATE|TEXT)-CANARY/);
+});
+
+test("invalid, protected and effectful conditions stay unverified; a false condition still permits stepping", async t => {
+  const c = new Client(t, visits);
+  await c.start([], true);
+  await c.event("stopped");
+  const invalid = [
+    [{ condition: "id == id" }, /bool, i32, f64/], [{ condition: "note == note" }, /bool, i32, f64/],
+    [{ condition: "unknown > 0" }, /범위/], [{ condition: "mass > 1[s]" }, /단위/],
+    [{ condition: "n + 1" }, /bool/], [{ condition: "io::read_line()" }, /스칼라/],
+    [{ condition: 'note == "DO-NOT-ECHO"' }, /스칼라/], [{ condition: "n >" }, /문법/],
+    [{ hitCondition: "%0" }, /적중 횟수/], [{ hitCondition: "2147483648" }, /적중 횟수/]
+  ];
+  const specs = invalid.map(([spec]) => ({ line: 5, ...spec }));
+  specs.push({ line: 3, condition: "false" }, { line: 5, condition: "1 / (n - n) > 0" },
+    { line: 5, condition: "true\ngo" }, { line: 5, condition: "x".repeat(1025) });
+  const { breakpoints } = await c.request("setBreakpoints", { source: { path: c.program }, breakpoints: specs });
+  for (const [i, [, message]] of invalid.entries()) {
+    const update = await c.take("invalid condition", m => m.event === "breakpoint" && m.body.breakpoint.id === breakpoints[i].id);
+    assert.equal(update.body.breakpoint.verified, false);
+    assert.match(update.body.breakpoint.message, message);
+  }
+  assert.match(breakpoints.at(-2).message, /한 줄/);
+  assert.match(breakpoints.at(-1).message, /깁니다/);
+  assert.equal((await c.step("stepIn")).reason, "step");
+  assert.equal((await c.stack())[0].line, 3);
+  await c.request("continue", { threadId: 1 });
+  assert.equal((await c.event("exited")).body.exitCode, 0);
+  await c.event("terminated");
+  assert.equal(c.history.filter(m => m.event === "output" && m.body.output.includes("조건을 계산")).length, 1);
+  assert.doesNotMatch(JSON.stringify(c.history), /DO-NOT-ECHO|RULE-(PRIVATE|TEXT)-CANARY/);
+});
+
+test("replacing and removing breakpoints resets counts and preserves independent rules on the same line", async t => {
+  const c = new Client(t, visits);
+  const fromTwo = { line: 5, hitCondition: ">=2" }, second = { line: 5, hitCondition: "2" };
+  const update = async specs => (await c.request("setBreakpoints", { source: { path: c.program }, breakpoints: specs })).breakpoints;
+  const [first] = await c.start([fromTwo]);
+  assert.deepEqual((await c.event("stopped")).body.hitBreakpointIds, [first.id]);
+  assert.equal((await c.locals((await c.stack())[0])).values.n, "1");
+  const [changed] = await update([second]);
+  assert.notEqual(changed.id, first.id);
+  await c.request("continue", { threadId: 1 });
+  assert.deepEqual((await c.event("stopped")).body.hitBreakpointIds, [changed.id]);
+  assert.equal((await c.locals((await c.stack())[0])).values.n, "3");
+  await update([]);
+  const [added] = await update([second]);
+  assert.notEqual(added.id, changed.id);
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  assert.equal(c.history.filter(m => m.event === "stopped").length, 2);
+});
+
+test("a breakpoint installed while waiting for input can stop at the very next site with binary64 precision", async t => {
+  const c = new Client(t, [
+    "module precision;", "fn main() {", "    let reading = 1.0000000000000002;",
+    '    io::println("waiting");', "    let line = io::read_line();", "    io::println(reading);", "}"
+  ], { input: null });
+  await c.start();
+  if (!c.stdout.includes("waiting")) await new Promise(resolve => c.child.stdout.once("data", resolve));
+  const { breakpoints: [bp] } = await c.request("setBreakpoints", {
+    source: { path: c.program }, breakpoints: [{ line: 6, condition: "reading > 1.0" }]
+  });
+  c.child.stdin.end("RULE-INPUT-CANARY\n");
+  assert.deepEqual((await c.event("stopped")).body.hitBreakpointIds, [bp.id]);
+  assert.equal((await c.stack())[0].line, 6);
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  assert.doesNotMatch(JSON.stringify(c.history), /RULE-INPUT-CANARY/);
+});
+
+test("a session-wide hit count reads the innermost scalar across separate cooperative tasks", async t => {
+  const c = new Client(t, [
+    "module workers;", "async fn worker(n: i32) {", "    if true {", "        let n = n + 10;",
+    "        io::println(n);", "    }", "}", "async fn main() {", "    task::scope(async |s| {",
+    "        s.spawn(worker(5)); s.spawn(worker(5)); s.spawn(worker(5));", "    }).await;", "}"
+  ]);
+  const [bp] = await c.start([{ line: 5, condition: "n == 15", hitCondition: ">=2" }]);
+  const threads = [];
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual((await c.event("stopped")).body.hitBreakpointIds, [bp.id]);
+    threads.push((await c.request("threads")).threads[0].name);
+    assert.equal((await c.locals((await c.stack())[0])).values.n, "15");
+    await c.request("continue", { threadId: 1 });
+  }
+  await c.event("terminated");
+  assert.notEqual(threads[0], threads[1]);
+  assert.equal(c.stdout, "15\n15\n15\n");
+});
 
 test("a real breakpoint stops before I/O, inspects masked lexical locals and steps through a call", async t => {
   const c = new Client(t, source);

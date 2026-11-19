@@ -499,6 +499,12 @@ class Parser {
 public:
     explicit Parser(std::string_view source) : lexer_(source) { advance(); }
 
+    Expr single_expression() {
+        Expr expr = parse_expression();
+        if (cur_.kind != Tok::End) unexpected("end of expression");
+        return expr;
+    }
+
     Program parse_program() {
         if (!is_word("module")) {
             syntax_error(cur_.pos, "a Salus source file must begin with 'module <name>;', "
@@ -1574,6 +1580,10 @@ private:
 Program parse(std::string_view source) {
     Parser parser(source);
     return parser.parse_program();
+}
+
+Expr parse_expression(std::string_view source) {
+    return Parser(source).single_expression();
 }
 
 } // namespace salus

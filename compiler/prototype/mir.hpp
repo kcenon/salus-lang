@@ -142,8 +142,12 @@ struct DebugSite {
     std::uint64_t task, frame;
     std::size_t depth;  // Call depth within the task, from one.
     Position pos;       // Parser position; columns count characters.
-    int previous_line;  // Line of the previous site of the same frame, or 0.
+    bool line_entry;    // First site, new line, or a backward jump within this frame.
+    const Instruction* instruction;
 };
+
+struct DebugPredicate;
+using DebugEvaluate = std::function<bool(const DebugPredicate&)>;
 
 class Debugger {
 public:
@@ -152,7 +156,8 @@ public:
     virtual void task_finished(std::uint64_t task) noexcept = 0;
     // Called before a site runs; returns when execution may continue.
     // `stack` lists the paused task's frames, innermost first.
-    virtual void site(const DebugSite& at, const std::function<std::vector<DebugFrame>()>& stack) = 0;
+    virtual void site(const DebugSite& at, const std::function<std::vector<DebugFrame>()>& stack,
+                      const DebugEvaluate& evaluate) = 0;
     std::uint64_t frame_started() { return ++frames_; }
 
 private:

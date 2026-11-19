@@ -1229,6 +1229,52 @@ fn main() {
         self.assertEqual(completed.returncode, 0, completed)
         self.assertEqual(completed.stdout, "4\n")
 
+    def test_debug_conditions_count_matching_calls_and_preserve_unrounded_values(self):
+        self.write("""module monitor;
+fn read_mass(n: i32, mass: f64[mg]) {
+    io::println(n); io::println(n);
+}
+fn main() {
+    read_mass(0, 750[mg]);
+    read_mass(1, 1000[mg]);
+    read_mass(2, 1000.0000000000002[mg]);
+    read_mass(3, 1001[mg]);
+}
+""")
+        for rule, expected in (("hit 2 if (mass as f64[g]) >= 1[g]", ["2"]),
+                               ("if mass > 1000[mg]", ["2", "3"]),
+                               ("hit %2", ["1", "3"]), ("hit >= 3", ["2", "3"])):
+            with self.subTest(rule=rule):
+                debug = subprocess.run([str(BINARY), "debug", str(self.source)],
+                                       input="b 3 " + rule + "\nc\n" + "locals\nc\n" * 4,
+                                       capture_output=True, text=True, timeout=10)
+                self.assertEqual(debug.returncode, 0, debug)
+                self.assertEqual(re.findall(r"n: i32 = (\d+)", debug.stderr), expected)
+                self.assertEqual(debug.stdout, "0\n0\n1\n1\n2\n2\n3\n3\n")
+
+    def test_debug_rejects_effects_private_values_and_incompatible_units_before_running(self):
+        self.write("""module private_values;
+fn main() {
+    let tag = Phi::new("RULE-PHI-CANARY");
+    let note = "RULE-STRING-CANARY";
+    let mass = 1[mg];
+    io::println(mass);
+}
+""")
+        commands = ["b 6 if mass == 1[mg]", "b 6 if tag == tag", "b 6 if note == note",
+                    'b 6 if note == "RULE-LITERAL-CANARY"', "b 6 if io::read_line()",
+                    "b 6 if mass < 1[s]", "b 6 hit 0", "b", "c", "locals", "d 6", "c"]
+        debug = subprocess.run([str(BINARY), "debug", str(self.source)], input="\n".join(commands) + "\n",
+                               capture_output=True, text=True, timeout=10)
+        self.assertEqual(debug.returncode, 0, debug)
+        self.assertEqual(debug.stdout, "1 mg\n")
+        self.assertEqual(debug.stderr.count("[breakpoint]"), 1)
+        self.assertIn("incompatible units", debug.stderr)
+        self.assertIn("positive 32-bit integer", debug.stderr)
+        self.assertIn("only bool, i32 and f64", debug.stderr)
+        self.assertIn("deleted the breakpoint", debug.stderr)
+        self.assertNotIn("CANARY", debug.stdout + debug.stderr)
+
     def test_debug_checks_the_whole_file_and_has_no_effect_when_input_closes(self):
         self.write(program('io::println("EARLY-OUTPUT");\nlet broken = missing;'))
         result = invoke("debug", self.source)

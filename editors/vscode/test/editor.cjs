@@ -33,6 +33,10 @@ async function checkDebugger(vscode, work) {
     '    assert(text::field(typed, "\\n", 0) == "from-terminal");',
     "    assert(result == 6);",
     "    io::println(result);",
+    "    probe(0); probe(1); probe(2); probe(3);",
+    "}",
+    "fn probe(n: i32) {",
+    "    io::println(n);",
     "}"
   ].join("\n");
   fs.writeFileSync(file, original);
@@ -42,6 +46,8 @@ async function checkDebugger(vscode, work) {
     new vscode.Range(document.positionAt(0), document.positionAt(original.length)), original.replace("= 1;", "= 3;"))));
   assert.ok(document.isDirty);
   const bp = new vscode.SourceBreakpoint(new vscode.Location(uri, new vscode.Position(8, 0)));
+  const probeLine = original.split("\n").indexOf("    io::println(n);");
+  const counted = new vscode.SourceBreakpoint(new vscode.Location(uri, new vscode.Position(probeLine, 0)), true, "n > 0", "2");
   const messages = [];
   let session;
   const tracker = vscode.debug.registerDebugAdapterTrackerFactory("salus", {
@@ -54,7 +60,7 @@ async function checkDebugger(vscode, work) {
   const stack = async () => (await session.customRequest("stackTrace", { threadId: 1 })).stackFrames;
   let terminal;
   try {
-    vscode.debug.addBreakpoints([bp]);
+    vscode.debug.addBreakpoints([bp, counted]);
     if (vscode.workspace.workspaceFolders?.length) {
       await vscode.commands.executeCommand("workbench.action.debug.start");
     } else {
@@ -80,12 +86,19 @@ async function checkDebugger(vscode, work) {
     assert.ok(terminal);
     terminal.sendText("from-terminal");
     await session.customRequest("continue", {threadId: 1});
+    await until("second matching call in the editor", () => stopped().length === 4);
+    assert.equal(stopped()[3].body.reason, "breakpoint");
+    const [probe] = await stack();
+    assert.deepEqual([probe.name, probe.line], ["probe", probeLine + 1]);
+    const value = await session.customRequest("evaluate", { expression: "n", frameId: probe.id, context: "watch" });
+    assert.equal(value.result, "2");
+    await session.customRequest("continue", {threadId: 1});
     await until("debug session terminated", () => messages.some(m => m.event === "terminated"));
     assert.equal(messages.find(m => m.event === "exited").body.exitCode, 0);
     assert.doesNotMatch(JSON.stringify(messages), /VS-PRIVATE-CANARY|from-terminal/);
   } finally {
     if (session && vscode.debug.activeDebugSession?.id === session.id) await vscode.debug.stopDebugging(session);
-    vscode.debug.removeBreakpoints([bp]);
+    vscode.debug.removeBreakpoints([bp, counted]);
     terminal?.dispose();
     tracker.dispose();
   }

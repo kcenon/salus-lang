@@ -1,0 +1,177 @@
+#include "mir_breakpoints.hpp"
+
+#include <charconv>
+#include <climits>
+#include <set>
+#include <utility>
+
+namespace salus::mir {
+namespace {
+
+struct RuleError { std::string_view code; };
+
+void inspect_condition(const Expr& expr, std::set<std::string>& names) {
+    switch (expr.kind) {
+    case Expr::Kind::Number:
+    case Expr::Kind::Boolean:
+        return;
+    case Expr::Kind::Name:
+        names.insert(expr.text);
+        return;
+    case Expr::Kind::Unary:
+        if (expr.text != "!" && expr.text != "-") throw RuleError{"unsupported"};
+        break;
+    case Expr::Kind::Binary:
+        if (!is_comparison(expr.text) && expr.text != "+" && expr.text != "-" &&
+            expr.text != "*" && expr.text != "/") throw RuleError{"unsupported"};
+        break;
+    case Expr::Kind::Cast:
+        if (expr.text != "i32" && expr.text != "f64" &&
+            !(expr.text.starts_with("f64[") && expr.text.ends_with(']'))) throw RuleError{"unsupported"};
+        break;
+    default:
+        throw RuleError{"unsupported"};
+    }
+    for (const Expr& operand : expr.args) inspect_condition(operand, names);
+}
+
+DebugPredicate compile_condition(const Expr& expr, const std::set<std::string>& names,
+                                 const Function& fn, const Instruction& site) {
+    salus::Function predicate;
+    predicate.name = "__salus_debug_condition";
+    predicate.result = {expr.pos, "bool"};
+    std::vector<Index> inputs;
+    for (const std::string& name : names) {
+        Index at = site.target;
+        while (at != none && fn.bindings.at(at).name != name) at = fn.bindings.at(at).previous;
+        if (at == none) throw RuleError{"scope"};
+        const Binding& binding = fn.bindings.at(at);
+        if (binding.slot == none) throw RuleError{"scalar"};
+        const Type kind = fn.slots.at(binding.slot);
+        if (kind != Type::I32 && kind != Type::F64 && kind != Type::Bool) throw RuleError{"scalar"};
+        predicate.params.push_back({expr.pos, name, {expr.pos, binding.type}});
+        inputs.push_back(binding.slot);
+    }
+    predicate.body.push_back({Statement::Kind::Tail, expr.pos, {}, {}, {expr}});
+    // The ordinary checker requires main. The private predicate is function 0,
+    // with no access to any function or storage from the debugged program.
+    salus::Function entry;
+    entry.name = "main";
+    entry.result = {expr.pos, "void"};
+    Program program;
+    program.functions.push_back(std::move(predicate));
+    program.functions.push_back(std::move(entry));
+    try {
+        Module code = lower(program);
+        code.entry = 0;
+        return {std::move(code), std::move(inputs)};
+    } catch (const Diagnostic& diagnostic) {
+        throw RuleError{diagnostic.code == "E_UNIT" ? "unit" : "type"};
+    }
+}
+
+std::string_view trim(std::string_view value) {
+    const auto first = value.find_first_not_of(" \t");
+    if (first == value.npos) return {};
+    return value.substr(first, value.find_last_not_of(" \t") - first + 1);
+}
+
+} // namespace
+
+BreakpointRules::BreakpointRules(const Module& module) {
+    for (const Function& fn : module.functions) {
+        for (const Instruction& inst : fn.code) {
+            if (inst.op == Op::Site) sites_[inst.pos.line].emplace_back(&fn, &inst);
+        }
+    }
+}
+
+std::vector<int> BreakpointRules::lines() const {
+    std::vector<int> result;
+    for (const auto& row : sites_) result.push_back(row.first);
+    return result;
+}
+
+std::string_view BreakpointRules::set(int id, int line, std::string_view condition, std::string_view hit) {
+    const auto sites = sites_.find(line);
+    if (sites == sites_.end()) return "line";
+    condition = trim(condition);
+    hit = trim(hit);
+    if (condition.size() > 1024 || hit.size() > 32) return "limit";
+    if (const auto row = by_line_.find(line); row != by_line_.end()) {
+        const auto old = row->second.find(id);
+        if (old != row->second.end() && old->second.condition == condition && old->second.hit == hit) return {};
+    }
+    Rule rule;
+    rule.condition = condition;
+    rule.hit = hit;
+    if (!hit.empty()) {
+        rule.mode = Hit::Exactly;
+        if (hit.starts_with(">=")) { rule.mode = Hit::From; hit.remove_prefix(2); }
+        else if (hit.starts_with('%')) { rule.mode = Hit::Multiple; hit.remove_prefix(1); }
+        else if (hit.starts_with("==")) hit.remove_prefix(2);
+        hit = trim(hit);
+        if (hit.empty()) return "hit";
+        const char* end = hit.data() + hit.size();
+        const auto parsed = std::from_chars(hit.data(), end, rule.threshold);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || !rule.threshold || rule.threshold > INT_MAX) return "hit";
+    }
+    if (!condition.empty()) {
+        try {
+            const Expr expr = salus::parse_expression(condition);
+            std::set<std::string> names;
+            inspect_condition(expr, names);
+            std::string_view problem = "scope";
+            for (const auto& [fn, site] : sites->second) {
+                try {
+                    rule.predicates.emplace(site, compile_condition(expr, names, *fn, *site));
+                } catch (const RuleError& error) {
+                    if (error.code != "scope") problem = error.code;
+                }
+            }
+            if (rule.predicates.empty()) return problem;
+        } catch (const Diagnostic&) {
+            return "syntax";
+        } catch (const RuleError& error) {
+            return error.code;
+        }
+    }
+    erase(id);
+    by_line_[line].emplace(id, std::move(rule));
+    return {};
+}
+
+void BreakpointRules::erase(int id) {
+    for (auto row = by_line_.begin(); row != by_line_.end(); ++row) {
+        if (row->second.erase(id)) {
+            if (row->second.empty()) by_line_.erase(row);
+            return;
+        }
+    }
+}
+
+BreakpointMatches BreakpointRules::match(const DebugSite& at, const DebugEvaluate& evaluate) {
+    BreakpointMatches result;
+    const auto row = by_line_.find(at.pos.line);
+    if (!at.line_entry || row == by_line_.end()) return result;
+    for (auto& [id, rule] : row->second) {
+        if (!rule.condition.empty()) {
+            const auto predicate = rule.predicates.find(at.instruction);
+            if (predicate == rule.predicates.end()) continue;
+            try {
+                if (!evaluate(predicate->second)) continue;
+            } catch (const Diagnostic&) {
+                if (!rule.warned) result.errors.push_back(id);
+                rule.warned = true;
+                continue;
+            }
+        }
+        ++rule.count;
+        const bool stop = rule.mode == Hit::Exactly ? rule.count == rule.threshold :
+                          rule.mode == Hit::From ? rule.count >= rule.threshold : rule.count % rule.threshold == 0;
+        if (stop) result.hits.push_back(id);
+    }
+    return result;
+}
+
+} // namespace salus::mir

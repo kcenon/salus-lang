@@ -1,6 +1,7 @@
 #include "mir.hpp"
 
 #include "i32.hpp"
+#include "mir_breakpoints.hpp"
 #include "scalar_io.hpp"
 #include "units.hpp"
 #include "spatial.hpp"
@@ -14,6 +15,7 @@
 #include <memory>
 #include <optional>
 #include <ostream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -184,13 +186,28 @@ private:
         return stack;
     }
 
+    bool test_condition(const Frame& frame, const DebugPredicate& predicate) const {
+        std::vector<Value> arguments;
+        for (Index index : predicate.inputs) {
+            const Value& value = slot(frame, index);
+            if (!std::holds_alternative<std::int32_t>(value) && !std::holds_alternative<double>(value) &&
+                !std::holds_alternative<bool>(value)) throw Diagnostic{{}, "E_DEBUG", "scalar unavailable"};
+            arguments.push_back(value);
+        }
+        std::ostringstream sink;
+        Machine isolated(predicate.code, sink, sink, nullptr, nullptr);
+        return std::get<bool>(isolated.run_task(predicate.code.entry, std::move(arguments)));
+    }
+
     void site(Frame& frame, const Instruction& inst) {
-        const int previous = frame.site == none ? 0 : frame.function->code.at(frame.site).pos.line;
+        const Position previous = frame.site == none ? Position{0, 0} : frame.function->code.at(frame.site).pos;
         frame.site = frame.pc;
         if (!debugger_) return;
         out_.flush(); // Program output so far precedes the stop.
-        debugger_->site({task_, frame.debug_id, frames_.size(), inst.pos, previous},
-                        [this] { return debug_stack(); });
+        const bool entry = previous.line != inst.pos.line || inst.pos.column <= previous.column;
+        debugger_->site({task_, frame.debug_id, frames_.size(), inst.pos, entry, &inst},
+                        [this] { return debug_stack(); },
+                        [&](const DebugPredicate& predicate) { return test_condition(frame, predicate); });
     }
 
     static const Value& slot(const Frame& frame, Index index) {

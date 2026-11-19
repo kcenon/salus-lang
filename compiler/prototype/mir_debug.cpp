@@ -7,15 +7,17 @@
 //
 // Editor bridge, a private contract for macOS and Linux: descriptor 3 carries
 // ASCII newline-terminated commands, descriptor 4 one flushed JSON object per line.
-//   {"event":"ready","lines":[...]}  after debug lowering, then waits for `go`
+//   {"event":"ready","lines":[...],"breakpointRules":true}  waits for `go`
 //   {"event":"site","task":T,"frame":F,"depth":D,"line":L,"column":C}  waits
 //   {"event":"stack","frames":[...]} answers `stack` and stays paused
 //   {"event":"taskEnd","task":T}     does not wait
+//   `bp ID LINE<TAB>hHIT<TAB>cEXPR` checks a rule and replies with `bound`.
+//   `delbp ID` removes it. At a site `match` returns matching ids and error ids.
 // Editor columns are one-based UTF-16 offsets in the compiled source snapshot. The interpreter masks strings of
 // every kind before a session sees them. Program I/O keeps descriptors 0-2, and
 // a closed channel ends the session instead of the process.
 
-#include "mir.hpp"
+#include "mir_breakpoints.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -28,9 +30,9 @@
 #include <mutex>
 #include <optional>
 #include <ostream>
-#include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -46,7 +48,7 @@ namespace {
 
 constexpr int command_fd = 3;
 constexpr int event_fd = 4;
-constexpr std::size_t command_limit = 4096; // Longer command lines are discarded.
+constexpr std::size_t command_limit = 4096;
 
 // Unwinds the running program once the client has ended the session. It is
 // not a Diagnostic, so no further Salus code, cleanup included, runs.
@@ -54,14 +56,24 @@ struct SessionEnded {};
 
 using Stack = std::function<std::vector<DebugFrame>()>;
 
-std::vector<int> executable_lines(const Module& module) {
-    std::set<int> lines;
-    for (const Function& fn : module.functions) {
-        for (const Instruction& inst : fn.code) {
-            if (inst.op == Op::Site) lines.insert(inst.pos.line);
-        }
-    }
-    return {lines.begin(), lines.end()};
+int positive_int(std::string_view text) {
+    if (text.empty()) return 0;
+    int value = 0;
+    const char* end = text.data() + text.size();
+    const auto parsed = std::from_chars(text.data(), end, value);
+    return parsed.ec == std::errc{} && parsed.ptr == end && value > 0 ? value : 0;
+}
+
+const char* rule_message(std::string_view problem) {
+    if (problem == "line") return "line has no executable statement";
+    if (problem == "hit") return "hit count must be N, >=N or %N with a positive 32-bit integer";
+    if (problem == "limit") return "breakpoint condition or hit count is too long";
+    if (problem == "syntax") return "invalid Salus condition syntax";
+    if (problem == "scope") return "a condition name is outside the scope of this line";
+    if (problem == "scalar") return "only bool, i32 and f64 locals can be used in a condition";
+    if (problem == "unit") return "incompatible units in breakpoint condition";
+    if (problem == "type") return "condition must be a well-typed bool expression";
+    return "condition allows only scalar literals, locals, arithmetic, comparisons and numeric casts";
 }
 
 #if !defined(_WIN32)
@@ -119,7 +131,7 @@ void json_string(std::string& out, std::string_view text) {
 // time; the mutex still orders them across the worker threads.
 class Session : public Debugger {
 public:
-    Session(const Module& module, std::ostream& out) : lines_(executable_lines(module)), out_(out) {}
+    Session(const Module& module, std::ostream& out) : rules_(module), lines_(rules_.lines()), out_(out) {}
 
     // Runs before the program starts; false when the session already ended.
     virtual bool launch() = 0;
@@ -137,6 +149,7 @@ protected:
         throw SessionEnded{};
     }
 
+    BreakpointRules rules_;
     std::vector<int> lines_;
     std::ostream& out_;
     std::mutex mutex_;
@@ -157,27 +170,28 @@ public:
     }
 
     bool launch() override {
-        std::string event = R"({"event":"ready","lines":[)";
+        std::string event = R"({"event":"ready","breakpointRules":true,"lines":[)";
         for (std::size_t i = 0; i < lines_.size(); ++i) {
             if (i > 0) event += ',';
             event += std::to_string(lines_[i]);
         }
         event += "]}";
         const std::lock_guard lock(mutex_);
-        if (emit(event) && serve(nullptr)) return true;
+        if (emit(event) && serve(nullptr, nullptr, nullptr)) return true;
         ended_ = true;
         return false;
     }
 
-    void site(const DebugSite& at, const Stack& stack) override {
+    void site(const DebugSite& at, const Stack& stack, const DebugEvaluate& evaluate) override {
         const std::lock_guard lock(mutex_);
         if (ended_) throw SessionEnded{};
         const std::string event = R"({"event":"site","task":)" + std::to_string(at.task) +
                                   ",\"frame\":" + std::to_string(at.frame) +
                                   ",\"depth\":" + std::to_string(at.depth) +
                                   ",\"line\":" + std::to_string(at.pos.line) +
-                                  ",\"column\":" + std::to_string(columns_.get(at.pos)) + '}';
-        if (!emit(event) || !serve(&stack)) end();
+                                  ",\"column\":" + std::to_string(columns_.get(at.pos)) +
+                                  ",\"lineEntry\":" + (at.line_entry ? "true}" : "false}");
+        if (!emit(event) || !serve(&stack, &at, &evaluate)) end();
     }
 
     void task_finished(std::uint64_t task) noexcept override {
@@ -190,12 +204,45 @@ public:
     }
 
 private:
+    // bp ID LINE<TAB>hHIT<TAB>cCONDITION. Prefixes keep empty fields unambiguous.
+    bool bind(std::string_view fields) {
+        const auto space = fields.find(' ');
+        const auto first = fields.find('\t');
+        const auto second = first == fields.npos ? fields.npos : fields.find('\t', first + 1);
+        if (space >= first || second == fields.npos) return false;
+        const int id = positive_int(fields.substr(0, space));
+        const int line = positive_int(fields.substr(space + 1, first - space - 1));
+        const auto hit = fields.substr(first + 1, second - first - 1);
+        const auto condition = fields.substr(second + 1);
+        if (!id || !line || !hit.starts_with('h') || !condition.starts_with('c')) return false;
+        const auto problem = rules_.set(id, line, condition.substr(1), hit.substr(1));
+        std::string event = R"({"event":"bound","id":)" + std::to_string(id) + ",\"problem\":";
+        json_string(event, problem);
+        return emit(event + '}');
+    }
+
+    static std::string ids(const std::vector<int>& values) {
+        std::string array = "[";
+        for (int id : values) {
+            if (array.size() > 1) array += ',';
+            array += std::to_string(id);
+        }
+        return array + ']';
+    }
+
     // Answers commands until `go`; false once the command channel has closed.
-    bool serve(const Stack* stack) {
+    bool serve(const Stack* stack, const DebugSite* at, const DebugEvaluate* evaluate) {
+        std::optional<BreakpointMatches> matches;
         for (;;) {
             const std::optional<std::string> command = read_command();
             if (!command) return false;
             if (*command == "go") return true;
+            if (command->starts_with("bp ") && !bind(std::string_view(*command).substr(3))) return false;
+            if (command->starts_with("delbp ")) rules_.erase(positive_int(std::string_view(*command).substr(6)));
+            if (*command == "match" && at) {
+                if (!matches) matches = rules_.match(*at, *evaluate);
+                if (!emit(R"({"event":"matches","ids":)" + ids(matches->hits) + ",\"errors\":" + ids(matches->errors) + '}')) return false;
+            }
             if (*command == "stack" && !emit(stack_event(stack ? (*stack)() : std::vector<DebugFrame>{}))) {
                 return false;
             }
@@ -234,6 +281,7 @@ private:
         for (;;) {
             const std::size_t newline = buffer_.find('\n');
             if (newline != std::string::npos || (eof_ && !buffer_.empty())) {
+                if (std::min(newline, buffer_.size()) > command_limit) return std::nullopt;
                 std::string line = buffer_.substr(0, newline);
                 buffer_.erase(0, newline == std::string::npos ? buffer_.size() : newline + 1);
                 const std::size_t first = line.find_first_not_of(" \t\r");
@@ -241,7 +289,7 @@ private:
                 return line.substr(first, line.find_last_not_of(" \t\r") - first + 1);
             }
             if (eof_) return std::nullopt;
-            if (buffer_.size() > command_limit) buffer_.clear(); // Not a contract command.
+            if (buffer_.size() > command_limit) return std::nullopt;
             char chunk[512];
             const ssize_t n = ::read(command_fd, chunk, sizeof chunk);
             if (n > 0) {
@@ -299,7 +347,7 @@ constexpr std::string_view help_text =
     "  s, step       step in: stop at the next statement of this task\n"
     "  n, next       step over: stop at the next statement of this frame or a caller\n"
     "  o, out        step out: stop at the next statement of a caller\n"
-    "  b LINE        set a breakpoint on LINE in any task (b alone lists them)\n"
+    "  b LINE [hit N|>=N|%N] [if EXPR]   break on matching visits in any task; b lists them\n"
     "  d LINE        delete the breakpoint on LINE\n"
     "  bt            show the call stack of the stopped task\n"
     "  locals        show the visible locals of the current frame\n"
@@ -355,10 +403,12 @@ public:
         }
     }
 
-    void site(const DebugSite& at, const Stack& stack) override {
+    void site(const DebugSite& at, const Stack& stack, const DebugEvaluate& evaluate) override {
         const std::lock_guard lock(mutex_);
         if (ended_) throw SessionEnded{};
-        const bool breakpoint = breakpoints_.contains(at.pos.line) && at.previous_line != at.pos.line;
+        const auto matches = rules_.match(at, evaluate);
+        for (int id : matches.errors) say("condition error on line " + std::to_string(id) + "; skipped this visit");
+        const bool breakpoint = !matches.hits.empty();
         if (!breakpoint && !stepped(at)) return;
         mode_ = Mode::Run;
         std::vector<DebugFrame> frames = stack();
@@ -464,22 +514,45 @@ private:
             }
             std::string list = "breakpoints on line";
             list += breakpoints_.size() == 1 ? "" : "s";
-            for (const int line : breakpoints_) list += ' ' + std::to_string(line);
+            for (const auto& [line, description] : breakpoints_) list += ' ' + std::to_string(line) + description;
             say(list);
             return true;
         }
-        int line = 0;
-        const auto [stop, error] = std::from_chars(argument.data(), argument.data() + argument.size(), line);
-        if (error != std::errc{} || stop != argument.data() + argument.size() || line < 1) {
+        const auto [number, options] = split(argument);
+        const int line = positive_int(number);
+        if (!line || (!add && !options.empty())) {
             say("expected a line number: " + command + " LINE");
         } else if (!add) {
+            rules_.erase(line);
             say(breakpoints_.erase(line) ? "deleted the breakpoint on line " + std::to_string(line)
                                          : "no breakpoint on line " + std::to_string(line));
-        } else if (!std::binary_search(lines_.begin(), lines_.end(), line)) {
-            say("line " + std::to_string(line) + " has no executable statement");
         } else {
-            breakpoints_.insert(line);
-            say("breakpoint on line " + std::to_string(line));
+            auto [word, rest] = split(options);
+            std::string hit, condition;
+            if (word == "hit") {
+                auto [value, tail] = split(rest);
+                if (value == ">=" || value == "==" || value == "%") {
+                    auto [digits, following] = split(tail);
+                    value += digits;
+                    tail = std::move(following);
+                }
+                if (value.empty()) { say(rule_message("hit")); return true; }
+                hit = std::move(value);
+                std::tie(word, rest) = split(tail);
+            }
+            if (word == "if" && !rest.empty()) condition = rest;
+            else if (!word.empty()) { say("expected b LINE [hit N|>=N|%N] [if EXPR]"); return true; }
+            const auto problem = rules_.set(line, line, condition, hit);
+            if (problem == "line") {
+                say("line " + std::to_string(line) + " has no executable statement");
+            } else if (!problem.empty()) {
+                say(rule_message(problem));
+            } else {
+                auto& description = breakpoints_[line];
+                description = hit.empty() ? "" : " [hit " + hit + "]";
+                if (!condition.empty()) description += " [conditional]";
+                say("breakpoint on line " + std::to_string(line) + description);
+            }
         }
         return true;
     }
@@ -506,7 +579,7 @@ private:
     std::string path_;
     std::istream& in_;
     std::ostream& ui_;
-    std::set<int> breakpoints_;
+    std::map<int, std::string> breakpoints_; // Line and printable hit mode; conditions can contain private comments.
     bool started_ = true;
     Mode mode_ = Mode::Run;
     std::uint64_t task_ = 0;              // Selected task of the current step.

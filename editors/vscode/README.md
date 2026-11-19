@@ -9,7 +9,7 @@
 VS Code의 **Extensions: Install from VSIX...** 명령에서 사용하는 운영체제와 CPU에 맞는 VSIX를 선택한다. Apple Silicon Mac에서는 터미널에서도 아래처럼 설치할 수 있다. 패키지에는 Salus 인터프리터, 컴파일러와 네이티브 런타임이 들어 있다. [VS Code의 VSIX 설치 안내](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
 
 ```sh
-code --install-extension editors/vscode/salus-darwin-arm64-0.5.0.vsix
+code --install-extension editors/vscode/salus-darwin-arm64-0.6.0.vsix
 ```
 
 ## 편집기에서 실행하고 빌드하기
@@ -49,6 +49,16 @@ code --install-extension editors/vscode/salus-darwin-arm64-0.5.0.vsix
 
 디버거는 MIR 인터프리터를 사용한다. 프로그램의 출력과 키보드 입력은 **Salus 디버그** 터미널에 표시된다. 변수와 감시 창에서는 지역 변수 이름을 조회할 수 있다. 일반 문자열과 `Phi`·`PatientId`의 값은 `<masked>`로 표시한다. `launch.json`에서 `type`을 `salus`, `request`를 `launch`, `program`을 `${file}`로 지정할 수 있다. `stopOnEntry`를 `true`로 설정하면 첫 실행 문장에서 멈춘다. [VS Code 디버거 사용법](https://code.visualstudio.com/docs/debugtest/debugging)
 
+### 특정 값이나 적중 횟수에서 멈추기
+
+1. `examples/branches.sal`의 4행(`if n > 0`) 왼쪽 여백을 오른쪽 클릭해 **조건부 중단점 추가**를 선택한다. **표현식**에 `n == 0`을 입력하고 **F5**를 누르면 두 번째 `sign` 호출에서 멈춘다. **변수** 창의 `n`은 `0`이다.
+2. 같은 중단점을 **중단점 편집 → 적중 횟수**로 바꿔 `2`를 입력하고 다시 시작하면 두 번째 방문에서 멈춘다. `N` 또는 `==N`은 N번째, `>=N`은 N번째부터 매번, `%N`은 N번마다 멈춘다. N은 1부터 2,147,483,647까지다.
+3. 단위가 있는 값을 비교할 때는 Salus의 단위 규칙을 따른다. `examples/prototype.sal` 5행에서 `(first + second) as f64[g] == 1[g]`을 사용하면 두 인수의 합이 1그램일 때 멈춘다.
+
+조건식은 현재 문장을 실행하기 직전의 `bool`, `i32`, `f64` 지역 변수와 리터럴을 사용한다. 괄호, 산술, 비교, 부정과 수치 타입 변환을 쓸 수 있다. 결과 타입은 `bool`이어야 한다. 문자열, 보호 식별자, 함수 호출과 단위 오류는 중단점 설명에서 거부 사유를 확인할 수 있다. 실행 중 0 나누기처럼 계산이 실패하면 디버그 콘솔에 한 번 알리고 다음 방문에서 조건을 다시 평가한다.
+
+횟수는 세션의 모든 태스크에 걸쳐 중단점별로 센다. 한 호출이 같은 줄의 다음 문장으로 진행하면 한 번으로 센다. 조건과 횟수를 함께 쓰면 조건이 참인 방문만 센다. CLI에서 같은 예제에 `b 4 hit 1 if n == 0`을 입력하면 0이 들어온 첫 호출에 멈춘다. 규칙을 바꾸거나 삭제 후 다시 추가하면 그 중단점의 횟수가 초기화된다. 설정으로 실행 파일을 따로 지정한 경우 조건 중단점에는 확장 0.6.0과 함께 배포한 버전 이상이 필요하다. [VS Code 조건부 중단점](https://code.visualstudio.com/docs/debugtest/debugging#_conditional-breakpoints)
+
 ## 편집 중 오류 확인하기
 
 1. 신뢰한 작업 공간에서 `tests/prototype/cases/unit.sal`을 연다. 5행의 `mass + elapsed`에서 `+`에 밑줄이 생긴다. 마우스를 올리거나 **보기 → 문제**를 열면 질량과 시간을 더할 수 없다는 설명과 `E_UNIT` 코드가 보인다.
@@ -80,7 +90,7 @@ npm test
 npm run package
 ```
 
-패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.5.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 린트, 저장 전 수정, 두 인터프리터, 표준 입력, 네이티브 빌드, 빌드 실패, 실행 방식 선택과 실제 중단점·단계 실행을 시험한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
+패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.6.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 린트, 저장 전 수정, 두 인터프리터, 표준 입력, 네이티브 빌드, 빌드 실패, 실행 방식 선택, 조건과 횟수를 결합한 중단점과 단계 실행을 시험한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
 
 ```sh
 npm run test:editor -- "/Applications/Visual Studio Code.app/Contents/MacOS/Code"

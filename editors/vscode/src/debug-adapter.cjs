@@ -14,7 +14,18 @@ const textType = /\b(?:str|String|PatientId|Phi)\b/;
 const unsafeText = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
 const foldCase = process.platform === "win32";
 // 각 브리지 이벤트를 받을 수 있는 채널 상태
-const expects = { ready: "starting", site: "running", taskEnd: "running", stack: "stacking" };
+const expects = { ready: "starting", site: "running", taskEnd: "running", stack: "stacking", matches: "matching" };
+const ruleProblems = {
+  scope: "이 줄의 범위에서 조건에 사용한 이름을 찾을 수 없습니다.",
+  scalar: "조건에서 읽을 수 있는 지역 변수는 bool, i32, f64입니다.",
+  unsupported: "조건에는 스칼라 리터럴, 지역 변수, 산술, 비교와 수치 변환을 사용할 수 있습니다.",
+  syntax: "Salus 조건식 문법을 확인하세요.",
+  unit: "조건식의 단위가 일치해야 합니다. 필요한 단위로 명시적으로 변환하세요.",
+  type: "조건식의 피연산자 타입을 확인하세요. 결과는 bool이어야 합니다.",
+  hit: "적중 횟수는 양의 32비트 정수 N, >=N 또는 %N으로 입력하세요.",
+  limit: "중단점 조건이나 적중 횟수가 너무 깁니다.",
+  line: "이 줄에는 실행할 문장이 없습니다."
+};
 
 const STALE = "현재 중단 상태의 프레임이나 변수가 아닙니다.";
 const CANCELLED = "프로그램 시작을 취소했습니다.";
@@ -29,10 +40,21 @@ function fail(message) {
 
 const positive = value => Number.isSafeInteger(value) && value > 0 && value < 2 ** 31;
 
+function ruleFields({ condition = "", hitCondition = "" } = {}) {
+  const fields = [condition, hitCondition];
+  if (fields.some(text => typeof text !== "string" || /[\u0000-\u0008\u000a-\u001f\u007f]/u.test(text))) {
+    return { problem: "중단점 조건은 한 줄로 입력하세요." };
+  }
+  if (Buffer.byteLength(condition) > 1024 || Buffer.byteLength(hitCondition) > 32) return { problem: ruleProblems.limit };
+  return { condition: condition.trim().replace(/\t/g, " "), hit: hitCondition.trim().replace(/\t/g, " ") };
+}
+
 function validEvent(message) {
   switch (message.event) {
     case "ready": return Array.isArray(message.lines) && message.lines.every(positive);
-    case "site": return ["task", "frame", "depth", "line", "column"].every(key => positive(message[key]));
+    case "site": return ["task", "frame", "depth", "line", "column"].every(key => positive(message[key])) &&
+      (message.lineEntry === undefined || typeof message.lineEntry === "boolean");
+    case "matches": return [message.ids, message.errors].every(ids => Array.isArray(ids) && ids.every(positive));
     case "taskEnd": return positive(message.task);
     case "stack": return Array.isArray(message.frames) && message.frames.length > 0 && message.frames.every(frame =>
       positive(frame?.id) && typeof frame.name === "string" && positive(frame.line) && positive(frame.column) &&
@@ -104,8 +126,10 @@ class SalusDebugSession {
     this.commands = null;           // FD 3
     this.events = null;             // FD 4
     this.buffer = "";
-    this.bridge = "starting";       // starting → ready → running ⇄ paused ⇄ stacking → closed
+    this.bridge = "starting";       // running stops at sites, optionally matches rules and fetches a stack
     this.lines = null;              // ready가 알려 준 실행 가능한 줄
+    this.ruleSupport = false;
+    this.probe = null;              // 현재 프레임의 조건 판정을 기다리는 위치
     this.breakpoints = new Map();   // 정규화한 경로 → [{ id, line, clientLine, problem }]
     this.breakpointIds = 0;
     this.tasks = new Map();         // 작업 → 깊이별 마지막 { frame, line, column }
@@ -281,30 +305,62 @@ class SalusDebugSession {
 
   bridgeEvent(message) {
     const kind = message?.event;
+    if (kind === "bound") {
+      if (!this.ruleSupport || !positive(message.id) || typeof message.problem !== "string" ||
+          (message.problem !== "" && !Object.hasOwn(ruleProblems, message.problem))) return this.broken();
+      const bp = this.breakpoints.get(this.programKey)?.find(b => b.id === message.id);
+      if (bp) {
+        bp.bound = message.problem;
+        this.event("breakpoint", { reason: "changed", breakpoint: this.describe(bp, this.programKey) });
+      }
+      return;
+    }
     if (typeof kind !== "string" || !Object.hasOwn(expects, kind) || this.bridge !== expects[kind] || !validEvent(message)) {
       return this.broken();
     }
-    if (kind === "ready") this.onReady(message.lines);
+    if (kind === "ready") this.onReady(message);
     else if (kind === "site") this.onSite(message);
+    else if (kind === "matches") this.onMatches(message);
     else if (kind === "taskEnd") this.onTaskEnd(message.task);
     else this.onStack(message.frames);
   }
 
-  onReady(lines) {
+  onReady({ lines, breakpointRules }) {
     this.lines = new Set(lines);
+    this.ruleSupport = breakpointRules === true;
     this.bridge = "ready";
     for (const [key, list] of this.breakpoints) {
+      this.syncRules(key, [], list);
       for (const breakpoint of list) this.event("breakpoint", { reason: "changed", breakpoint: this.describe(breakpoint, key) });
     }
     this.settleLaunch();
     this.maybeGo();
   }
 
-  onSite({ task, frame, depth, line, column }) {
+  onSite({ task, frame, depth, line, column, lineEntry }) {
     this.bridge = "paused";
     const site = { task, frame, depth, line, column };
-    const fresh = this.track(site);
-    const stop = this.decide(site, fresh);
+    const fresh = lineEntry ?? this.track(site);
+    if (fresh && this.candidates(line).some(b => b.bound === "pending" || b.bound === "")) {
+      this.probe = site;
+      this.bridge = "matching";
+      return this.write("match");
+    }
+    this.finishSite(site, fresh, []);
+  }
+
+  onMatches({ ids, errors }) {
+    const site = this.probe;
+    this.probe = null;
+    if (this.candidates(site.line).some(b => errors.includes(b.id))) {
+      this.notify(`${site.line}행 중단점 조건을 계산할 수 없어 해당 적중을 건너뛰었습니다.`);
+    }
+    this.finishSite(site, true, ids);
+  }
+
+  finishSite(site, fresh, matches) {
+    this.bridge = "paused";
+    const stop = this.decide(site, fresh, matches);
     if (!stop) return this.command("go");
     this.pending = { ...stop, site };
     this.command("stack");
@@ -345,25 +401,43 @@ class SalusDebugSession {
     return !(previous?.frame === site.frame && previous.line === site.line && site.column > previous.column);
   }
 
-  decide(site, fresh) {
+  decide(site, fresh, matches) {
     const plan = this.plan;
     if (plan && !plan.task) return { reason: plan.kind === "any" ? "step" : plan.kind };
-    const hits = fresh ? this.hits(site.line) : [];
+    const hits = fresh ? this.candidates(site.line)
+      .filter(b => (!b.condition && !b.hit) || matches.includes(b.id)).map(b => b.id) : [];
     if (hits.length) return { reason: "breakpoint", hits };
     if (!plan) return undefined;
     if (site.task !== plan.task) return undefined;
     return plan.kind === "in" || plan.frames.has(site.frame) ? { reason: "step" } : undefined;
   }
 
-  hits(line) {
+  candidates(line) {
     if (!this.lines?.has(line)) return [];
     return (this.breakpoints.get(this.programKey) || [])
-      .filter(breakpoint => breakpoint.line === line && !breakpoint.problem)
-      .map(breakpoint => breakpoint.id);
+      .filter(b => b.line === line && !b.problem);
+  }
+
+  syncRules(key, previous, list) {
+    if (!this.ruleSupport || key !== this.programKey || this.exit || this.requested) return;
+    const current = new Set(list.map(b => b.id));
+    for (const b of previous) {
+      if (b.bound !== undefined && !current.has(b.id)) this.write("delbp " + b.id);
+    }
+    for (const b of list) {
+      if ((b.condition || b.hit) && b.bound === undefined && !b.problem && this.lines.has(b.line)) {
+        b.bound = "pending";
+        this.write(`bp ${b.id} ${b.line}\th${b.hit}\tc${b.condition}`);
+      }
+    }
   }
 
   command(word) {
     this.bridge = word === "go" ? "running" : "stacking";
+    this.write(word);
+  }
+
+  write(word) {
     if (this.commands?.writable) this.commands.write(word + "\n");
     else this.broken("Salus 디버그 채널이 예기치 않게 닫혔습니다.");
   }
@@ -401,8 +475,11 @@ class SalusDebugSession {
     else if (breakpoint.problem) result.message = breakpoint.problem;
     else if (this.programKey && key !== this.programKey) result.message = "이 디버그 세션에서 실행하는 파일이 아닙니다.";
     else if (!this.lines) result.message = "프로그램을 준비하는 중입니다.";
-    else if (this.lines.has(breakpoint.line)) result.verified = true;
-    else result.message = "이 줄에는 실행할 문장이 없습니다.";
+    else if (!this.lines.has(breakpoint.line)) result.message = ruleProblems.line;
+    else if ((breakpoint.condition || breakpoint.hit) && !this.ruleSupport) result.message = "조건 중단점을 지원하는 Salus로 실행 파일을 갱신하세요.";
+    else if ((breakpoint.condition || breakpoint.hit) && breakpoint.bound !== "") {
+      result.message = ruleProblems[breakpoint.bound] || "실행기에서 조건을 확인하고 있습니다.";
+    } else result.verified = true;
     return result;
   }
 
@@ -500,7 +577,8 @@ const requests = {
     if (this.client) fail("이미 초기화한 세션입니다.");
     this.client = { lines1: args.linesStartAt1 !== false, columns1: args.columnsStartAt1 !== false };
     this.event("initialized");
-    return { supportsConfigurationDoneRequest: true, supportsEvaluateForHovers: true, supportsTerminateRequest: true };
+    return { supportsConfigurationDoneRequest: true, supportsEvaluateForHovers: true, supportsTerminateRequest: true,
+      supportsConditionalBreakpoints: true, supportsHitConditionalBreakpoints: true };
   },
 
   launch(args, request) {
@@ -525,16 +603,24 @@ const requests = {
     const key = typeof file === "string" && path.isAbsolute(file) ? pathKey(file) : undefined;
     const specs = Array.isArray(args.breakpoints) ? args.breakpoints
       : Array.isArray(args.lines) ? args.lines.map(line => ({ line })) : [];
+    const previous = this.breakpoints.get(key) || [];
+    const unused = [...previous];
     const list = specs.map(spec => {
       const line = this.nativeLine(spec?.line);
+      const fields = ruleFields(spec || {});
       const problem = !key ? "파일 경로가 없는 원본에는 중단점을 설정할 수 없습니다."
         : !line ? "줄 번호가 올바르지 않습니다."
-        : spec.condition || spec.hitCondition || spec.logMessage ? "조건부 중단점, 적중 횟수와 로그 지점은 지원하지 않습니다."
-        : undefined;
-      return { id: ++this.breakpointIds, line, clientLine: spec?.line, problem };
+        : spec?.logMessage !== undefined ? "로그 지점은 지원하지 않습니다."
+        : fields.problem;
+      const { condition, hit } = fields;
+      const index = unused.findIndex(b => b.clientLine === spec?.line &&
+        b.condition === condition && b.hit === hit && b.problem === problem);
+      if (index >= 0) return unused.splice(index, 1)[0];
+      return { id: ++this.breakpointIds, line, clientLine: spec?.line, condition, hit, problem };
     });
     if (key && list.length) this.breakpoints.set(key, list);
     else if (key) this.breakpoints.delete(key);
+    this.syncRules(key, previous, list);
     return { breakpoints: list.map(breakpoint => this.describe(breakpoint, key)) };
   },
 

@@ -71,6 +71,8 @@ compiler/prototype/build/salus debug examples/prototype.sal
 
 프롬프트에서 `b 9`, `c`를 차례로 입력해 9행에서 멈춘 뒤 `s`를 누르면 `total` 함수로 들어간다. `locals`는 현재 프레임의 지역 변수, `bt`는 호출 스택을 표시한다. `n`으로 다음 문장, `o`로 호출자, `c`로 다음 중단점까지 진행한다. `b 13`으로 13행에 중단점을 설정하고 `d 13`으로 해제한다. 종료 명령은 `q`다. 일반 문자열과 보호된 식별자는 변수 보기에서 가려진다.
 
+`salus debug examples/branches.sal`에서 `b 4 hit 1 if n == 0`, `c`, `locals`를 차례로 입력하면 두 번째 `sign` 호출에서 `n: i32 = 0`을 확인할 수 있다. 문법은 `b LINE [hit N|>=N|%N] [if EXPR]`이다. 조건과 횟수를 함께 지정하면 조건이 참인 방문을 센다. 예를 들어 `b 4 hit %3 if n > 0`은 세션 전체에서 매 세 번째 양수 입력에 멈춘다. [VS Code에서 조건부 중단점 사용하기](../editors/vscode/README.md#특정-값이나-적중-횟수에서-멈추기)
+
 ## 실행 중 표준 입력에서 읽기
 
 `io::read_line()`은 대기 전에 표준 출력을 비우고 UTF-8 한 줄을 동기적으로 읽는다. 읽은 LF와 그 앞의 CR을 문자열에 보존한다. 빈 줄은 `"\n"`, 마지막 개행이 없는 줄은 읽은 내용, 더 읽을 바이트가 없는 EOF는 `""`를 반환한다. 잘못된 UTF-8이나 읽기 오류는 호출 위치의 `E_RUNTIME`이다. 계약과 `assert`의 조건식에서 직접 또는 함수를 거쳐 입력을 읽으면 `E_TYPE`이 발생한다. [UTF-8 유효 범위](https://datatracker.ietf.org/doc/html/rfc3629#section-4)
