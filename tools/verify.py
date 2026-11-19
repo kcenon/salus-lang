@@ -372,8 +372,9 @@ def full_stages(binary):
     py = [sys.executable, "-IB"]
     cli = "tests/prototype/test_cli.py"
     yield "cli", "unittest", py + [cli, str(binary)], None
-    yield "doccheck", "doccheck", [sys.executable, "-B", "tools/doccheck/check.py"], None
+    yield "doccheck", "doccheck", [sys.executable, "-B", "tools/doccheck/check.py", "--syntax"], None
     for sid, path in (("doc-tests", "tests/doc/test_doccheck.py"),
+                      ("design-syntax", "tests/doc/test_design_syntax.py"),
                       ("m1", "tests/m1/test_unit_oracle.py"),
                       ("m2", "tests/m2/test_equivalence.py"),
                       ("g2-audit", "tests/g2/test_coverage.py"),

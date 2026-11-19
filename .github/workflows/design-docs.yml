@@ -19,7 +19,7 @@ jobs:
       # redirected to a file, never piped, so failures are not masked.
       - name: Check design docs
         id: doccheck
-        run: python3 -B tools/doccheck/check.py --json > "$RUNNER_TEMP/design-docs.json"
+        run: python3 -B tools/doccheck/check.py --syntax --json > "$RUNNER_TEMP/design-docs.json"
 
       - name: Show design-docs report
         if: always()
@@ -63,7 +63,7 @@ jobs:
               print("Unexpected report shape; see job log.")
               sys.exit(0)
 
-          claims, examples = section("claims"), section("examples")
+          claims, examples, syntax = section("claims"), section("examples"), section("syntax")
           rows = [
               ("Registered claims", claims.get("registered")),
               ("Declared locations", claims.get("declarations")),
@@ -72,7 +72,8 @@ jobs:
               ("Markdown Salus blocks", examples.get("markdown_blocks")),
               ("Standalone examples", examples.get("example_files")),
               ("Expected diagnostics", examples.get("expectations")),
-              ("Structural errors", data.get("errors")),
+              ("Parsed with the design grammar", syntax.get("passed")),
+              ("Errors", data.get("errors")),
           ]
           print("| Metric | Count |\n|---|---:|")
           for label, value in rows:

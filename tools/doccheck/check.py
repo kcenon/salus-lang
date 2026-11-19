@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Check Salus design docs: claim tags in prose and markers in examples.
+"""Check Salus design claims, example markers and optionally their design grammar.
 
-Usage: check.py [--root ROOT] [--json] [--candidates]
+Usage: check.py [--root ROOT] [--syntax] [--json] [--candidates]
 Exit status: 0 clean, 1 findings, 2 usage or unrecoverable I/O error.
 """
 
@@ -33,13 +33,18 @@ def _jsonable(value):
     raise TypeError(f"not JSON serializable: {type(value).__name__}")
 
 
-def run(root: Path) -> dict:
+def run(root: Path, syntax: bool = False) -> dict:
     lines, snippets, scan_issues = scan.scan(root)
     claim_stats, claim_issues = claims.check(root, lines)
     example_stats, example_issues = markers.check(root, snippets)
-    errors = sorted(list(scan_issues) + list(claim_issues) + list(example_issues),
-                    key=_sort_key)
-    return {"claims": claim_stats, "examples": example_stats, "errors": errors}
+    errors = list(scan_issues) + list(claim_issues) + list(example_issues)
+    result = {"claims": claim_stats, "examples": example_stats}
+    if syntax:
+        import design_examples
+        result["syntax"], syntax_issues = design_examples.check(root, snippets)
+        errors.extend(syntax_issues)
+    result["errors"] = sorted(errors, key=_sort_key)
+    return result
 
 
 def _summarize(name: str, stats: dict) -> str:
@@ -77,7 +82,10 @@ def _format_candidate(item) -> str:
 
 def print_text(result: dict, show_candidates: bool) -> None:
     for err in result["errors"]:
-        print(f"{err['path']}:{err['line']}: {err['code']}: {err['message']}")
+        location = f"{err['path']}:{err['line']}"
+        if "column" in err:
+            location += f":{err['column']}"
+        print(f"{location}: {err['code']}: {err['message']}")
     if show_candidates:
         candidates = _candidates(result)
         print(f"candidates for manual review: {len(candidates)}")
@@ -85,6 +93,9 @@ def print_text(result: dict, show_candidates: bool) -> None:
             print(f"  {_format_candidate(item)}")
     print(_summarize("claims", result["claims"]))
     print(_summarize("examples", result["examples"]))
+    if "syntax" in result:
+        stats = result["syntax"]
+        print(f"design syntax: {stats['passed']}/{stats['checked']} passed ({stats['grammar']})")
     count = len(result["errors"])
     print(f"{count} finding(s)" if count else "OK: no findings")
 
@@ -95,6 +106,8 @@ def main(argv=None) -> int:
                         help="repository root (default: this checkout)")
     parser.add_argument("--json", action="store_true",
                         help="emit machine-readable JSON")
+    parser.add_argument("--syntax", action="store_true",
+                        help="also parse every Salus example with spec/grammar.ebnf")
     parser.add_argument("--candidates", action="store_true",
                         help="list prose candidates for manual review")
     args = parser.parse_args(argv)
@@ -104,7 +117,7 @@ def main(argv=None) -> int:
         print(f"check.py: root is not a directory: {root}", file=sys.stderr)
         return 2
     try:
-        result = run(root)
+        result = run(root, syntax=args.syntax)
     except (OSError, UnicodeError) as exc:
         print(f"check.py: I/O error: {exc}", file=sys.stderr)
         return 2

@@ -51,8 +51,8 @@ import med.workflow.{WorkflowDb, MatchKeys};
 // CT/MR 영상을 받아 두고, 오더와 대조해 보관한 뒤, 검사 단위로 모아 FHIR 서버에 ImagingStudy로 등록한다.
 // 대조, 격리, 보관, 등록은 작업 저널이 단계마다 커밋하며 진행한다. 전체 예제는 examples/radiology_gateway.sal에 있다.
 export async fn main() -> Result<void> {
-    let quarantine = Quarantine::open(env::var("QUARANTINE_DIR")?)?;   // 본 보관소와 분리한 저장소. 보관할 때까지(격리되면 조정이 끝날 때까지) 원본을 둔다
-    let journal    = WorkflowDb::open(env::var("WORKFLOW_DB")?)?;      // 작업 저널. 재시작하면 끝나지 않은 작업부터 이어 간다
+    let quarantine = Quarantine::open(env::get("QUARANTINE_DIR")?)?;   // 본 보관소와 분리한 저장소. 보관할 때까지(격리되면 조정이 끝날 때까지) 원본을 둔다
+    let journal    = WorkflowDb::open(env::get("WORKFLOW_DB")?)?;      // 작업 저널. 재시작하면 끝나지 않은 작업부터 이어 간다
 
     Scp::bind("0.0.0.0:11112", ae: "SALUS_GW", tls: Tls::from_env()?)?
         .accept([sop::CT_IMAGE_STORAGE, sop::MR_IMAGE_STORAGE])
@@ -108,7 +108,7 @@ $ salus build --release
 
 개발 작업 하나를 완료할 때마다 루트 `README.md`의 해당 절에 변경 내용과 확인 방법을 함께 반영한다. 세부 사용법이나 검증 기록이 별도 문서에 있으면 그 위치를 연결한다.
 
-문서를 고친 뒤 저장소 루트에서 `python3 -B tools/doccheck/check.py`를 실행하면 주장 태그·선언 절·Salus 예제 표지를 검사한다. 오류가 있으면 보고서에 표시된 경로와 행을 연다. [보장 후보 검토, 표지 작성과 CI 오류 해결](tools/doccheck/README.md)
+문서나 예제를 고친 뒤 저장소 루트에서 `python3 -B tools/doccheck/check.py --syntax`를 실행한다. CI도 같은 명령으로 주장 태그·예제 표지를 확인하고, `spec/grammar.ebnf`에서 생성한 파서로 Markdown의 Salus 블록과 `examples/**/*.sal`을 모두 읽는다. 2026-11-19 기준 블록 42개와 파일 23개의 통과 결과는 `design syntax: 65/65 passed`다. `total += ;`처럼 빠진 피연산자가 있으면 오류의 경로·행·열에서 바로 고칠 수 있다. [검사 결과 읽기와 CI 오류 해결](tools/doccheck/README.md)
 
 ## 5. 툴체인
 

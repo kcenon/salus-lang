@@ -76,10 +76,10 @@ enum Reconcile {
 export async fn main() -> Result<void> {
     let ctx = Ctx {
         // 오래된 오더는 만료되어 새 영상의 대조에 쓰이지 않는다. 이미 연결한 작업의 다시 결정에는 계속 쓰인다
-        db:         Arc::new(WorkflowDb::open(env::var("WORKFLOW_DB")?, expire_after: 30[d])?),
-        quarantine: Arc::new(Quarantine::open(env::var("QUARANTINE_DIR")?)?),
-        archive:    Arc::new(Archive::open(env::var("ARCHIVE_DIR")?)?),
-        fhir:       Arc::new(Client::connect(env::var("FHIR_URL")?, auth: Smart::from_env()?)?),  // 서버 간 접근: Backend Services
+        db:         Arc::new(WorkflowDb::open(env::get("WORKFLOW_DB")?, expire_after: 30[d])?),
+        quarantine: Arc::new(Quarantine::open(env::get("QUARANTINE_DIR")?)?),
+        archive:    Arc::new(Archive::open(env::get("ARCHIVE_DIR")?)?),
+        fhir:       Arc::new(Client::connect(env::get("FHIR_URL")?, auth: Smart::from_env()?)?),  // 서버 간 접근: Backend Services
         tls:        Tls::from_env()?,
     };
     let policy = Restart::Permanent { max: 5, within: 60[s] };   // 60초 안에 5번까지 재시작. Restart는 Copy 타입이다

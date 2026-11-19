@@ -128,7 +128,7 @@ import med.fhir.{Client, Smart};
 export async fn main() -> Result<void> {
     // 서버 간 접근: Backend Services.
     // 핸들러들이 함께 쓰므로 Arc로 감싸 move로 캡처한다. 1차 대여 검사기로도 컴파일된다(08 8.5)
-    let fhir = Arc::new(Client::connect(env::var("FHIR_URL")?, auth: Smart::from_env()?)?);
+    let fhir = Arc::new(Client::connect(env::get("FHIR_URL")?, auth: Smart::from_env()?)?);
 
     mllp::Server::bind("0.0.0.0:2575", tls: Tls::from_env()?)?
         .on_message(move |msg: Message| {

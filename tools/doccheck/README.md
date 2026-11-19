@@ -5,20 +5,29 @@
 ## 변경한 문서 검사하기
 
 ```sh
-python3 -B tools/doccheck/check.py
+python3 -B tools/doccheck/check.py --syntax
 ```
 
-마지막 줄이 `OK: no findings`이면 구조 검사를 통과한 것이다. 문제가 있으면 `경로:행: 오류 코드: 설명`이 출력된다. 종료 코드 0은 통과, 1은 문서에서 발견한 오류, 2는 명령 인수나 복구할 수 없는 파일 읽기 문제를 뜻한다.
+`design syntax` 행에 설계 문법을 통과한 예제 수와 검사한 예제 수가 나온다. 마지막 줄이 `OK: no findings`이면 문법·주장·표지 검사를 모두 통과했다. 종료 코드 0은 통과, 1은 문서나 문법에서 발견한 오류, 2는 명령 인수나 복구할 수 없는 파일 읽기 문제를 뜻한다.
 
 | 하려는 일 | 저장소 루트에서 실행할 명령 |
 |---|---|
 | 시니어가 검토할 보장 후보 문장과 위치 보기 | `python3 -B tools/doccheck/check.py --candidates` |
-| 예제별 표지·예상 진단 행과 전체 오류를 JSON으로 보기 | `python3 -B tools/doccheck/check.py --json` |
-| 검사할 저장소 지정하기 | `python3 -B tools/doccheck/check.py --root .`에서 `.`을 검사할 사본의 경로로 바꾼다. |
+| 예제별 문법 결과, 표지, 예상 진단 행을 JSON으로 보기 | `python3 -B tools/doccheck/check.py --syntax --json` |
+| 사본의 문법과 예제 함께 검사하기 | `python3 -B tools/doccheck/check.py --syntax --root /path/to/salus-lang` |
+| 주장·표지만 빠르게 확인하기 | `python3 -B tools/doccheck/check.py` |
 
 `--candidates`는 README와 설계 문서 01~07에서 보장처럼 읽히는 문장을 추린다. 후보가 있어도 구조 검사를 통과할 수 있다. 검토자는 각 문장을 읽고 실제 보장을 선언하는지, 대장에 등록할 조건이나 예외가 있는지 판정한다.
 
 JSON에서는 `errors`의 `path`, `line`, `code`, `message`를 먼저 본다. 보장 후보의 원문과 위치는 `claims.candidates`에 있다. 각 예제의 경로·시작 행·표지는 `examples.items`에, 같은 항목의 `expectations`에는 예상 진단별 `line`과 `code`가 있다.
+
+## 문법 오류 찾기
+
+문법 검사는 실행할 때마다 지정한 저장소의 EBNF에서 파서를 생성한다. 독립 `.sal` 파일에는 `module` 선언이 필요하다. Markdown에서는 `module`을 선언한 블록을 파일로 읽고, 선언만 모은 블록에는 모듈을 붙인다. 문장이 있으면 최상위 `import`를 모듈에 모으고 나머지를 `async fn` 본문에 넣는다. 마지막 식은 `Ok(식)`으로, 값이 없는 본문은 `Ok(())`로 끝낸다. [설계 문법](../../spec/grammar.ebnf) · [문서 예제를 읽는 규칙](../../docs/08-roadmap.md#실행되는-문서)
+
+Markdown에서는 함수·제어문·구조체 본문 전체를 `{ ... }`로 생략할 수 있다. 생략한 구조체의 필드에 의존하는 예제는 작성자가 `fragment`로 표시한다. `fragment`, `roadmap`, `requires`, `expect-error`를 붙인 코드도 문법 검사를 받는다. 예를 들어 대입의 오른쪽 값이 빠지면 `// expect-error: E_TYPE`가 있어도 해당 행에서 실패한다.
+
+`design-syntax` 오류에는 원본의 `경로:행:열`이 나온다. 행과 열은 1부터 세며, 열은 Markdown 인용·목록의 접두사까지 포함한 유니코드 문자 위치다. JSON의 `syntax.items`에는 예제마다 `status`가 있고, 통과한 예제에는 `wrapper`(`file`, `module`, `async-body`), 마지막 값을 감쌌는지 나타내는 `value_tail`, 모듈로 옮긴 import 수 `hoisted_imports`가 있다.
 
 ## 보장 문장을 추가하거나 옮길 때
 
@@ -58,9 +67,11 @@ GitHub Actions의 `design-docs` 작업 요약에서 오류 수를 확인하고, 
 | `roadmap-required` / `roadmap-evidence` | 코드에 쓴 장기 기능과 표지의 과제명을 맞춘다. 기능 이름이 주석이나 문자열에만 있으면 해당 기능 사용으로 집계되지 않는다. |
 | `missing-expectation` / `invalid-expectation` | 오류를 설명한 실행문의 줄 끝에 등록된 `// expect-error: E_…` 하나를 붙인다. `❌`만 적거나 실행문 전체를 주석 처리한 줄도 확인한다. |
 | `fragment-limit` | 빠진 문맥을 보완해 일반 예제로 실행할 수 있는 블록부터 조각 표지를 걷고 다시 검사한다. |
+| `design-syntax` | 원본의 행과 열에서 누락된 피연산자·구분자, 예약어, 단위 주석을 확인한다. |
+| `design-grammar` | `spec/grammar.ebnf`의 표시된 행에서 닫히지 않은 규칙이나 정의되지 않은 기호를 고친다. |
 
 ```sh
 python3 -IB -m unittest discover -s tests/doc -p 'test_*.py'
 ```
 
-G0에서는 이 도구로 문서의 연결과 표지를 확인하고 시니어가 보장의 내용과 범위를 검토한다. 시제품 문법으로 작성한 파일은 `salus check`로 정적 진단까지 확인할 수 있다. 전체 설계 예제의 문법 검증은 P0, 실제 타입 진단과 예상 진단의 대조는 P1a의 작업이다. [시제품 사용법](../../docs/usage.md) · [개발 로드맵](../../docs/08-roadmap.md)
+시제품이 지원하는 파일은 `salus check`로 타입과 소유권 진단까지 확인할 수 있다. 전체 설계 예제의 외부 API 이름·타입을 해석하고 실제 진단을 `expect-error`와 대조하는 작업은 P1a에 진행한다. 보장 문장의 내용과 적용 범위는 시니어 검토 대상이다. [시제품 사용법](../../docs/usage.md) · [개발 로드맵](../../docs/08-roadmap.md)

@@ -274,7 +274,8 @@ class VerificationCLI(unittest.TestCase):
         suite = ("import sys, unittest\nclass Sample(unittest.TestCase):\n"
                  "    def test_one(self): self.assertTrue(True)\n"
                  "unittest.main(argv=[sys.argv[0]])\n")
-        for name in ("tests/prototype/test_cli.py", "tests/doc/test_doccheck.py", "tests/m1/test_unit_oracle.py",
+        for name in ("tests/prototype/test_cli.py", "tests/doc/test_doccheck.py", "tests/doc/test_design_syntax.py",
+                     "tests/m1/test_unit_oracle.py",
                      "tests/m2/test_equivalence.py", "tests/g2/test_coverage.py", "tests/g2/test_prototype.py",
                      "tests/g2/test_engines.py"):
             path = self.project / name

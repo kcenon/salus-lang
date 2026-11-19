@@ -806,4 +806,4 @@ compiler/prototype/build/salus run "$salus_work/frame.sal"
 - 시제품을 변경한 뒤에는 Python 3가 있는 환경에서 `make -C compiler/prototype test`로 명령줄 회귀 시험을 실행한다. Rust 비교와 진단 파일럿의 준비물은 별도 안내에 있다. [회귀 시험](../tests/prototype/test_cli.py) · [파일럿 진행자 안내](prereg/prototype-diagnostics-pilot.md#진행자-실행-방법)
 - 함수 인수의 평가 순서와 런타임 오류 직전 출력을 확인하려면 빌드 후 `python3 -IB tests/g2/test_prototype.py -v`를 실행한다. [G2 사례와 기대 결과](prereg/g2-coverage.md)
 - 영상 게이트웨이·4패널 뷰어·주입 속도 예제와 `salus build --release`는 제품용 언어의 설계를 살펴볼 때 사용한다. [영상 게이트웨이](../examples/radiology_gateway.sal) · [뷰어](../examples/viewer_4panel.sal) · [주입 속도](../examples/infusion_rate.sal) · [제품 툴체인 설계](../README.md#제품-툴체인-설계)
-- 문서의 예제를 편집했다면 주장 태그와 예상 진단이 올바른 행에 붙어 있는지 검사한다. [문서 검사 사용법](../tools/doccheck/README.md)
+- 문서의 예제를 편집했다면 저장소 루트에서 `python3 -B tools/doccheck/check.py --syntax`를 실행한다. 예제 문법과 주장 태그·예상 진단 표지를 함께 확인하고, 문법 오류는 표시된 원본 행과 열에서 고친다. [문서 검사 사용법](../tools/doccheck/README.md)

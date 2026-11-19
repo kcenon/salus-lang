@@ -5,6 +5,8 @@
    - 대문자 이름(IDENT, INT 등)은 7절의 어휘 규칙이다.
    - v0.1.1(2026-11-17): docs/09-conservative-review.md의 C3·C8·C9·C15·C19·C26~C29·C34를 반영했다.
    - v0.1.2(2026-11-17): 튜플 구조체(뉴타입)를 더했다(09 §9.13의 X5).
+   - 2026-11-19 P0: 문맥별 어휘 진입점을 이름 붙이고 호출 인자, 파이프 대상, match 팔의 쉼표,
+     음수 패턴을 생성기 규칙으로 명시했다. tools/doccheck가 이 파일에서 문서 검사 파서를 만든다.
    ============================================================================ *)
 
 (* ───────────── 1. 파일과 모듈 ───────────── *)
@@ -34,18 +36,19 @@ fn_decl         = { fn_qualifier } "fn" IDENT [ generics ] "(" [ params ] ")"
 fn_qualifier    = "async" | "constexpr" | "unsafe" ;
 params          = param { "," param } [ "," ] ;
 param           = self_param | pattern ":" type [ "=" expr ] ;   (* 기본값 허용 *)
-self_param      = [ "&" [ "mut" ] ] "self" ;
+self_param      = [ borrow_amp [ "mut" ] ] "self" ;
 contract        = "pre" "(" expr ")"
                 | "post" "(" [ IDENT ":" ] expr ")" ;    (* post(r: r >= 0.0[mg/mL]) *)
 
 (* 구조체: 필드는 ';'로 끝난다. 메서드·소멸자를 안에 둔다(C++ 계승). 생성자 문법은 없다 *)
 struct_decl     = "struct" IDENT [ generics ] [ where_clause ]
-                  ( "{" { struct_member } "}" | ";" )    (* 'struct Lps;' 같은 마커 타입 *)
+                  ( struct_body | ";" )    (* 'struct Lps;' 같은 마커 타입 *)
                 | "struct" IDENT [ generics ] "(" tuple_fields ")" [ where_clause ] ";" ;
                   (* 튜플 구조체. 'struct AbsorbedDose(f64[Gy]);' 같은 뉴타입에 쓴다. 필드는 .0, .1로 읽고,
                      값은 호출 식 AbsorbedDose(x)로 만들고, 패턴 AbsorbedDose(d)로 분해한다. 메서드는 impl에 둔다 *)
 tuple_fields    = tuple_field { "," tuple_field } [ "," ] ;
 tuple_field     = { outer_attr } [ "export" ] type ;
+struct_body     = "{" { struct_member } "}" ;
 struct_member   = { outer_attr } [ "export" ] ( field | fn_decl | dtor_decl ) ;
 field           = IDENT ":" type [ "=" expr ] ";" ;
 dtor_decl       = "~" IDENT "(" ")" block ;              (* 이동된 값에는 호출되지 않는다 *)
@@ -72,18 +75,20 @@ extern_block    = "extern" STRING "{" { fn_decl } "}" ;                        (
 
 (* ───────────── 3. 제네릭 ───────────── *)
 (* 타입 문맥에서 '>>', '>>>', '>=', '>>='는 '>' 단위로 쪼개 읽는다: Arc<Mutex<Map<K, V>>> *)
-generics        = "<" generic_param { "," generic_param } [ "," ] ">" ;
+generics        = "<" generic_param { "," generic_param } [ "," ] type_close ;
 generic_param   = LIFETIME | IDENT [ ":" bounds ] | "const" IDENT ":" type ;
 bounds          = bound { "+" bound } ;
 bound           = path [ generic_args ] | LIFETIME ;
 where_clause    = "where" where_pred { "," where_pred } ;
 where_pred      = type ":" bounds ;
-generic_args    = "<" generic_arg { "," generic_arg } [ "," ] ">" ;
+generic_args    = "<" generic_arg { "," generic_arg } [ "," ] type_close ;
+type_close      = ">" ;                                 (* 타입 문맥에서 복합 토큰의 첫 >를 소비한다 *)
+borrow_amp      = "&" ;                                 (* 전위 위치에서는 &&를 두 대여로 읽는다 *)
 generic_arg     = type | LIFETIME | block | literal ;    (* 상수 인자는 리터럴이나 블록으로 *)
 
 (* ───────────── 4. 타입 ───────────── *)
 type            = ( type_atom | type_prefix type ) [ unit_annot ] { "?" } ;  (* f64[mg], Patient?, f64[mL/h]? *)
-type_prefix     = "&" [ LIFETIME ] [ "mut" ]             (* 공유 대여 / 배타 대여 *)
+type_prefix     = borrow_amp [ LIFETIME ] [ "mut" ]             (* 공유 대여 / 배타 대여 *)
                 | "*" ( "const" | "mut" )                (* 원시 포인터: 역참조는 unsafe에서만 *)
                 | fn_type_head "->" ;
 fn_type_head    = "fn" "(" [ type_list ] ")" ;
@@ -126,8 +131,9 @@ stmt            = let_stmt | item | expr_stmt | ";" ;
 expr_stmt       = { outer_attr } ( expr ";" | block_like_expr ) ;   (* #[safety("…")] unsafe { … } *)
                   (* 문장 앞의 어트리뷰트는 그 문장 전체에 붙는다. #[safety]는 바로 뒤의 unsafe 블록에 붙는다 *)
 let_stmt        = { outer_attr } ( "let" | "var" ) pattern [ ":" type ]
-                  [ "=" expr [ "else" block ] ] ";" ;      (* #[allow(plaintext, …)] let … *)
+                  [ "=" ( expr | cond_expr let_failure block ) ] ";" ;      (* #[allow(plaintext, …)] let … *)
                   (* let-else의 초기식은 cond_expr 규칙을 따르며 '}'로 끝날 수 없다. if·match 식은 괄호로 감싼다 *)
+let_failure     = "else" ;                              (* 바로 앞에 괄호 없이 닫힌 본문이 올 수 없다 *)
 block_like_expr = block | if_expr | match_expr | while_expr | for_expr | loop_expr
                 | "unsafe" block | "async" [ "move" ] block ;
 
@@ -161,7 +167,7 @@ expr            = assign_expr ;
 assign_expr     = pipe_expr [ assign_op assign_expr ] ;
 assign_op       = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ;
 pipe_expr       = range_expr { "|>" pipe_target } ;
-pipe_target     = postfix_expr ;          (* 호출 식으로 끝나야 한다: x |> f(a)는 f(x, a). x |> f(a) + 1은 오류 *)
+pipe_target     = primary { postfix_op } call_args ;          (* 호출 식으로 끝나야 한다: x |> f(a)는 f(x, a). x |> f(a) + 1은 오류 *)
 range_expr      = or_expr [ ( ".." | "..=" ) or_expr ] ;
 or_expr         = and_expr { "||" and_expr } ;
 and_expr        = cmp_expr { "&&" cmp_expr } ;
@@ -178,21 +184,23 @@ cast_expr       = unary_expr { "as" cast_type [ question_suffix { postfix_op } ]
 cast_type       = ( type_atom | type_prefix cast_type ) [ unit_annot ] ;
                   (* x as T?는 (x as T)?, x as &T?는 (x as &T)?다. 함수 반환 타입도 같은 규칙을 따른다.
                      Vec<T?>처럼 구분자 안에 있는 타입은 일반 type으로 읽는다. *)
-unary_expr      = ( "-" | "!" | "*" | "&" [ "mut" ] ) unary_expr | postfix_expr ;
+unary_expr      = ( "-" | "!" | "*" | borrow_amp [ "mut" ] ) unary_expr | postfix_expr ;
 postfix_expr    = primary { postfix_op } ;
-postfix_op      = call_args | "[" expr "]" | "." IDENT [ turbofish ] | "." "await" | "." INT | question_suffix ;
+postfix_op      = call_args | "[" expr "]" | "." IDENT [ turbofish ] | "." "await" | "." tuple_index | question_suffix ;
+tuple_index     = INT ;                                 (* .0.1은 연속된 두 후위 인덱스다 *)
 question_suffix = "?" | "?." IDENT [ turbofish ] ;
 turbofish       = "::" generic_args ;
-call_args       = "(" [ arg { "," arg } [ "," ] ] ")" ;
-arg             = IDENT ":" expr | expr ;                (* 이름 있는 인자는 위치 인자 뒤에 *)
+call_args       = "(" [ named_args | expr { "," expr } [ "," [ named_args ] ] ] ")" ;
+named_args      = named_arg { "," named_arg } [ "," ] ;
+named_arg       = IDENT ":" expr ;                       (* 이름 있는 인자는 위치 인자 뒤에 온다 *)
 
 path_expr       = [ "::" ] path_seg [ turbofish ] { "::" path_seg [ turbofish ] } ;
                   (* Affine::<Ras, Lps>::flip_xy(), Vec::<u8>::new() *)
-primary         = literal | path_expr | macro_call
-                | "(" [ expr { "," expr } [ "," ] ] ")"              (* 괄호식, 튜플, () *)
-                | "[" [ expr { "," expr } [ "," ] | expr ";" expr ] "]"
+primary         = literal | path_expr | macro_call | enclosed_expr
                 | struct_lit | closure | block_like_expr
                 | "return" [ expr ] | "break" [ expr ] | "continue" ;
+enclosed_expr   = "(" [ expr { "," expr } [ "," ] ] ")"     (* 괄호식, 튜플, () *)
+                | "[" [ expr { "," expr } [ "," ] | expr ";" expr ] "]" ;
 macro_call      = path "!" "(" { TOKEN } ")" ;           (* loinc!("2345-7"), fhirpath!(...) *)
 struct_lit      = path_expr "{" [ field_init { "," field_init } [ "," ] ] [ ".." expr ] "}" ;   (* Point3::<Lps> { … } *)
 field_init      = IDENT [ ":" expr ] ;                   (* 'path'만 쓰면 'path: path' *)
@@ -202,24 +210,26 @@ closure_param   = pattern_alt [ ":" type ] ;              (* 최상위 '|' 대�
 
 cond_expr       = expr ;   (* 단, 최상위에 괄호 없는 struct_lit가 올 수 없다. if·while·match·for의 머리와 let-else의 우변에 쓴다 *)
 if_expr         = "if" ( cond_expr | "let" pattern "=" cond_expr ) block [ "else" ( if_expr | block ) ] ;
-match_expr      = "match" cond_expr "{" { match_arm } "}" ;
-match_arm       = pattern [ "if" expr ] "=>" ( block [ "," ] | expr [ "," ] ) ;
+match_expr      = "match" cond_expr "{" { match_arm } [ arm_head expr ] "}" ;
+arm_head        = pattern [ "if" expr ] "=>" ;
+match_arm       = arm_head ( block [ "," ] | expr "," ) ;
                   (* 식으로 된 팔 뒤의 쉼표는 마지막 팔에서만 생략할 수 있다 *)
 while_expr      = "while" ( cond_expr | "let" pattern "=" cond_expr ) block ;
 for_expr        = "for" [ "await" ] pattern "in" cond_expr block ;
 loop_expr       = "loop" block ;
 
 pattern         = pattern_alt { "|" pattern_alt } ;
-pattern_alt     = "_" | ".." | literal | literal ( ".." | "..=" ) literal
+pattern_alt     = "_" | ".." | pattern_literal [ ( ".." | "..=" ) pattern_literal ]
                 | [ "ref" ] [ "var" ] IDENT [ "@" pattern_alt ]
                 | path [ "(" [ pattern { "," pattern } ] ")" | "{" field_pats "}" ]
                 | "(" [ pattern { "," pattern } ] ")" | "[" [ pattern { "," pattern } ] "]"
-                | "&" pattern_alt ;
+                | borrow_amp pattern_alt ;
+pattern_literal = literal | "-" numeric_literal ;
 field_pats      = [ ".." | field_pat { "," field_pat } [ "," [ ".." ] ] ] ;   (* { .. }, { a, .. }, { a, b } *)
 field_pat       = IDENT [ ":" pattern ] ;
 
-literal         = INT [ unit_annot ] | FLOAT [ unit_annot ]          (* 5.0[mg], 30[s] *)
-                | STRING | FSTRING | CHAR | "true" | "false" ;
+literal         = numeric_literal | STRING | FSTRING | CHAR | "true" | "false" ;
+numeric_literal = ( INT | FLOAT ) [ unit_annot ] ;        (* 숫자 뒤 [는 단위 모드로 전환한다 *)
 
 (* ───────────── 7. 어휘 ───────────── *)
 IDENT           = ( XID_START | "_" ) { XID_CONTINUE } ;  (* 유니코드 식별자. 키워드는 제외 *)

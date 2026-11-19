@@ -31,12 +31,12 @@ enum ViewerError {
 export async fn main() -> Result<void> {
     // 1) SMART App Launch로 사용자와 환자 맥락을 받는다. 그래야 사용자별 권한과 접속기록이 남는다.
     //    환경 변수에 둔 정적 자격(Backend Services)은 서버 간 접근용이다. 웹 클라이언트에는 개인키를 둘 곳도 없다
-    let launch = Smart::app_launch(env::var("SMART_ISSUER")?).await?;   // EHR 실행 또는 독립 실행(PKCE)
+    let launch = Smart::app_launch(env::get("SMART_ISSUER")?).await?;   // EHR 실행 또는 독립 실행(PKCE)
     let study  = Uid::parse(env::arg(1)?)?;
     let series = Uid::parse(env::arg(2)?)?;
 
     // 2) WADO-RS로 시리즈를 받는다
-    let web = dicomweb::Client::connect(env::var("DICOMWEB_URL")?, auth: launch.token())?;
+    let web = dicomweb::Client::connect(env::get("DICOMWEB_URL")?, auth: launch.token())?;
     let instances = web.wado_series(&study, &series).await?;
 
     // 3) 불러온 시리즈의 환자가 실행 맥락의 환자와 같은지 확인한다. 시작할 때 한 번 하는 대조다.

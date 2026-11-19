@@ -26,6 +26,7 @@ class Snippet(NamedTuple):
     line: int
     kind: str
     lines: List[str]
+    column_offsets: Tuple[int, ...] = ()  # Markdown container prefix removed on each physical line
 
 
 def issue(code: str, path: str, line: int, message: str) -> dict:
@@ -216,6 +217,7 @@ class _Fence:
         self.char, self.size, self.salus, self.line = char, size, salus, line
         self.containers = containers
         self.body: List[str] = []
+        self.column_offsets: List[int] = []
 
     def closed_by(self, content: str) -> bool:
         m = FENCE_CLOSE_RE.match(content)
@@ -259,6 +261,7 @@ def _scan_markdown(path, rows, lines_out, snippets_out, issues):
             if content is not None and not fence.closed_by(content):
                 if fence.salus:
                     fence.body.append(content)
+                    fence.column_offsets.append(len(raw) - len(content))
                 continue
             # Closing fence, or the enclosing container ended (in which case
             # this line is processed afresh below).
@@ -326,7 +329,7 @@ def _heading_section(level: int, content: str,
 
 def _finish_fence(path, fence, section, lines_out, snippets_out):
     first = fence.line + 1
-    snippets_out.append(Snippet(path, first, "block", list(fence.body)))
+    snippets_out.append(Snippet(path, first, "block", list(fence.body), tuple(fence.column_offsets)))
     _emit_comments(path, first, section, fence.body, lines_out)
 
 
