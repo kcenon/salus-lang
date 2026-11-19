@@ -27,6 +27,16 @@
     "description": "값 없는 변형과 데이터를 담는 변형을 선언합니다.",
     "body": ["enum ${1:Job} {", "\t${2:Idle},", "\t${3:Queued}(${4:i32}),", "}", "$0"]
   },
+  "Salus if let": {
+    "prefix": "sal-if-let",
+    "description": "패턴이 맞을 때 그 필드를 사용하는 블록을 삽입합니다.",
+    "body": ["if let ${1:Entry::Queued(count)} = ${2:entry} {", "\t$0", "}"]
+  },
+  "Salus let else": {
+    "prefix": "sal-let-else",
+    "description": "패턴이 맞으면 필드를 바인딩하고 실패하면 반환하는 문장을 삽입합니다.",
+    "body": ["let ${1:Entry::Queued(count)} = ${2:entry} else {", "\t${3:return;}", "};", "$0"]
+  },
   "Salus function": {
     "prefix": "sal-fn",
     "description": "인자와 반환 타입이 있는 함수를 삽입합니다.",

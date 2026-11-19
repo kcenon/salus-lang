@@ -2171,6 +2171,120 @@ fn main() { io::println(f(7)); }''', "3\n")
         self.assertEqual([(c["name"], c["status"]) for c in report["cases"]],
                          [("boundaries", "passed"), ("guard_fallthrough", "passed")])
 
+    def test_pattern_bindings_totality_names_and_types(self):
+        decl = 'module m; enum E { A(i32), B { n:i32 }, C } '
+        for statement, code, text in [
+            ('let E::A(x) | E::B { n:x } = e;', 'E_MATCH', 'missing E::C'),
+            ('let E::A(x) = e else { io::println("fallthrough"); };', 'E_MATCH', 'must exit'),
+            ('let E::A(x) = e else { if flag { return 1; } };', 'E_MATCH', 'must exit'),
+            ('let E::A(x) = e else { assert(flag); };', 'E_MATCH', 'must exit'),
+            ('let E::A(x) = e else { return x; };', 'E_NAME', 'unknown name'),
+            ('if let E::A(x) = e {} else { io::println(x); }', 'E_NAME', 'unknown name'),
+            ('if let E::A(x) = e {} io::println(x);', 'E_NAME', 'unknown name'),
+            ('let E::A(x) | E::C = e else { return 0; };', 'E_MATCH', 'same names'),
+            ('let flag = true else { return 0; };', 'E_NAME', 'already declared'),
+            ('let E::A(flag) = e else { return 0; };', 'E_NAME', 'already declared'),
+            ('let E::C : i32 = e else { return 0; };', 'E_TYPE', 'i32'),
+            ('let 1 = Phi::new("hidden") else { return 0; };', 'E_PHI', 'protected'),
+            ('if let x = Phi::new("hidden") { log::info(x); }', 'E_PHI', 'protected'),
+            ('if let 2 = io::println("once") {}', 'E_TYPE', 'value'),
+            ('if let E::A(x) = e { x }', 'E_TYPE', 'without `else`'),
+        ]:
+            with self.subTest(statement=statement):
+                self.assertIn(text, self.reject(decl + 'fn f(e:E,flag:bool)->i32 { ' + statement + ' 0 } fn main() {}', code))
+        self.valid(decl + 'fn f(e:E)->i32 { let n:i32=5; { let E::A(n) = e else { return n; }; n } } '
+                   'fn main() { io::println(f(E::C)); io::println(f(E::A(7))); }', '5\n7\n')
+
+    def test_pattern_bindings_moves_and_divergent_else(self):
+        decl = GUARDS + 'enum Item { Hold(Guard), Two(Guard, Guard) } fn consume(g:Guard) {} '
+        for body in [
+            'if let Item::Hold(x) = item { consume(x); consume(x); }',
+            'let Item::Hold(x) = item else { consume(other); return; }; match item { _ => {} }',
+            'let Item::Hold(x) = item else { consume(other); consume(other); return; };',
+        ]:
+            with self.subTest(body=body):
+                self.reject(decl + 'fn f(item:Item,other:Guard) { '+body+' } fn main() {}', 'E_MOVE')
+        self.write(decl + '''fn f(item:Item, other:Guard, flag:bool) {
+            let Item::Hold(x) = item else { if flag { consume(other); return; } else { return; } };
+            if let keep = x { consume(keep); } else { consume(other); }
+            io::println(other.label);
+        }
+        fn main() { f(Item::Hold(make("data")),make("outer"),true); }''')
+        run = invoke("run", self.source)
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (0, 'outer\n', 'audit:data\naudit:outer\n'))
+
+    def test_pattern_bindings_grammar_format_and_source_ranges(self):
+        prefix = 'module m; enum Item { Some { n:i32 } } fn main() { '
+        for init in ('Item::Some { n:1 }', 'if true { 1 } else { 2 }', 'match true { _ => 1 }', '{ 1 }'):
+            self.assertIn('parentheses', self.reject(prefix + 'let _ = '+init+' /* end */ else { return; }; }', 'E_SYNTAX'))
+        self.reject('module m; struct X { n:i32; } fn main(){ let 1=X{n:1}.n else{return;}; }', 'E_SYNTAX')
+        self.valid(prefix + 'let Item::Some { n } = (Item::Some { n: 8 }) else { return; }; '
+                   'let _ = 1; let _ = 2; let text = f"{n}" /* } */ else { return; }; io::println(text); }', '8\n')
+        self.reject(prefix + 'if let 0 if true = 3 {} }', 'E_SYNTAX')
+        self.reject(prefix + 'let 0 = 3 else return; }', 'E_SYNTAX')
+        path = ROOT / 'examples/pattern_bindings.sal'
+        buf = path.read_bytes()
+        self.assertEqual(self.fmt(buf).stdout, buf)
+        compact = b'module m;fn f(n:i32)->i32{let 1..=8|12=n else{return 0;};if let 2=n{1}else{3}}'
+        pretty = self.fmt(compact)
+        self.assertIn(b'let 1..=8 | 12 = n else {', pretty.stdout)
+        self.assertEqual(self.fmt(pretty.stdout).stdout, pretty.stdout)
+        source = path.read_text()
+        indexed = self.inspect(source)
+        binder = next(i for i, sym in enumerate(indexed['symbols'])
+                      if sym['name']=='count' and sym['kind']==13)
+        uses = {o['range']['start']['line'] + 1 for o in indexed['occurrences'] if o.get('symbol')==binder}
+        self.assertEqual(uses, {10, 13, 14, 15})
+
+    def test_pattern_bindings_repl_debugger_and_engine_suite(self):
+        path = ROOT / 'examples/pattern_bindings.sal'
+        cases = self.suite('--engines', 'both', target=path)['cases']
+        self.assertEqual([(c['name'],c['status']) for c in cases],
+                         [('both_variants_supply_a_count','passed'),('handles_the_other_paths','passed')])
+        repl = self.repl('let e = Entry::Queued(8)\nlet Entry::Queued(n) = e else { assert(false); }\n'
+                         'n\n:own e\n:own n\nif let 1..=9 = n { true } else { false }\n:quit\n', path)
+        self.assertEqual(repl.stdout.splitlines(), ['e : Entry', 'n : i32', '8', 'e : Entry (moved)', 'n : i32 (copy)', 'true'])
+        failed = self.repl('let e = Entry::Idle\nlet Entry::Queued(n) = e else { assert(false); }\n:own n\n:quit\n', path)
+        self.assertIn('[E_RUNTIME]', failed.stderr)
+        self.assertIn('[E_NAME]', failed.stderr)
+        line = next(i for i,s in enumerate(path.read_text().splitlines(),1) if 'if let 1..=3' in s)
+        rule = 'if let value = count { value == 2 } else { false }'
+        run = subprocess.run([str(BINARY), 'debug', str(path)], input=f'b {line} if {rule}\nc\nlocals\nc\n',
+                             text=True, capture_output=True, timeout=10)
+        self.assertEqual((run.returncode, run.stdout), (0, 'idle\nready 2\nempty\nreview\n'))
+        self.assertIn('count: i32 = 2', run.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_pattern_bindings_reload_changes_only_future_calls(self):
+        source = '''module reload;
+enum E { A(i32), B(i32) }
+fn read(e:E) -> i32 { let E::A(n) = e else { return -1; }; n }
+fn main() {
+    let previous = read(E::A(4));
+    io::println(previous);
+    io::println(read(E::B(6)));
+}'''
+        self.write(source)
+        with self.live_debugger() as (child, prompt):
+            prompt("b 6")
+            self.assertIn("[breakpoint]", prompt("c"))
+            self.write(source.replace("let E::A(n)", "let E::B(n)"))
+            self.assertIn("revision 2", prompt("reload"))
+            out, err = child.communicate(b"continue\n", timeout=10)
+            self.assertEqual((child.returncode, out), (0, b"4\n6\n"), err)
+
+    def test_pattern_bindings_impact_checks_pattern_only_edits(self):
+        self.git('init','-q')
+        source = 'module m; enum E { A(i32), B(i32) } #[req("R")] fn f(e:E)->i32 { let E::A(x)=e else{return 0;}; x } '
+        source += '#[test] #[verifies("R")] fn checks(){assert(f(E::A(2))==2);}'
+        self.write(source)
+        base = self.revision()
+        self.write(source.replace('let E::A(x)', 'let E::B(x)'))
+        new = self.revision()
+        report = self.impact(base+'..'+new)
+        self.assertEqual(([c['after']['name'] for c in report['changes']], [t['name'] for t in report['retest']]),
+                         (['f'], ['checks']))
+
     def test_enum_missing_variants_payload_types_and_arm_scope(self):
         decl = "module m; enum Status { Idle, Count(i32), Meta { count:i32, ok:bool } } enum Other { Idle } "
         for arm, code, text in [

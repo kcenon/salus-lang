@@ -468,7 +468,7 @@ bool is_integer_literal_tree(const Expr& e) {
     if (e.kind == Expr::Kind::If && e.args.size() == 3) {
         return is_integer_literal_tree(e.args[1]) && is_integer_literal_tree(e.args[2]);
     }
-    if (e.kind == Expr::Kind::Match) {
+    if (e.kind == Expr::Kind::Match || e.kind == Expr::Kind::IfLet) {
         return std::ranges::all_of(e.arms, [&](const MatchArm& arm) {
             return is_integer_literal_tree(e.args[arm.value]);
         });
@@ -517,17 +517,22 @@ public:
         scope_depth_ = 0;
         contract_calls_.clear();
         if (st.kind == Statement::Kind::Return) fail(st.pos, "E_TYPE", "return requires a function");
-        const Type result = st.kind == Statement::Kind::Let ? check_let(console, st, scope)
-                                                            : check_expr(single_value(st), scope);
+        const Type result = st.kind == Statement::Kind::Let ? check_let(st, scope) :
+                            st.kind == Statement::Kind::LetElse ? check_pattern_let(st, scope) :
+                            check_expr(single_value(st), scope);
         check_contract_calls();
         return st.kind == Statement::Kind::Let ? scope.locals.at(st.name) : result;
     }
 
     MoveFacts move_facts(const Expr& expr) const {
-        if (expr.kind == Expr::Kind::Number) return MoveFacts{false, false, false};
-        const auto& t = analysis_.exprs.at(&expr).type;
+        if (expr.kind == Expr::Kind::Number) {
+            const auto it = analysis_.exprs.find(&expr);
+            return {false, false, false, it != analysis_.exprs.end() && it->second.pattern_exhaustive};
+        }
+        const auto& info = analysis_.exprs.at(&expr);
+        const auto& t = info.type;
         return MoveFacts{is_owned(t), t.kind == Kind::Struct && t.structure->decl->destructor.has_value(),
-                         t.kind == Kind::Never};
+                         t.kind == Kind::Never, info.pattern_exhaustive};
     }
 
 private:
@@ -779,7 +784,10 @@ private:
             Type value;
             switch (st.kind) {
             case Statement::Kind::Let:
-                value = check_let(fn, st, scope);
+                value = check_let(st, scope);
+                break;
+            case Statement::Kind::LetElse:
+                value = check_pattern_let(st, scope);
                 break;
             case Statement::Kind::Expression:
                 value = check_expr(single_value(st), scope);
@@ -817,35 +825,35 @@ private:
         return exits ? simple_type(Kind::Never) : tail;
     }
 
-    Type check_let(const Function& fn, const Statement& st, Scope& scope) {
-        const Expr& value = single_value(st);
-        if (scope.locals.count(st.name) != 0) {
-            fail(st.pos, "E_NAME",
-                 "`" + st.name + "` is already declared in `" + fn.name +
-                     "`; bindings are immutable and cannot be redeclared, choose a new name");
+    void require_new_binding(const std::string& name, const Scope& scope, Position pos) const {
+        if (scope.locals.contains(name))
+            fail(pos, "E_NAME", "`" + name + "` is already declared in `" + current_function_->name +
+                 "`; bindings are immutable and cannot be redeclared, choose a new name");
+    }
+
+    Type binding_type(const Statement& st, const Scope& scope, bool want_i32) {
+        const Expr& value = st.values.front();
+        const std::string label = st.name.empty() ? "let pattern" : "let " + st.name;
+        if (st.annotation.name.empty()) {
+            const Type type = check_expr(value, scope, want_i32);
+            if (type.kind == Kind::Void)
+                fail(value.pos, "E_TYPE", "`" + label + "` cannot bind a void value; the expression produces no result");
+            return type;
         }
-        std::optional<Type> annotated;
-        if (!st.annotation.name.empty()) {
-            annotated = resolve_type(st.annotation);
-        }
-        const Type actual = annotated ? check_expected(value, scope, *annotated) : check_expr(value, scope);
-        if (actual.kind == Kind::Void) {
-            fail(value.pos, "E_TYPE",
-                 "`let " + st.name + "` cannot bind a void value; the expression produces no result");
-        }
-        Type bound = actual;
-        if (annotated) {
-            bound = *annotated;
-            if (bound.kind == Kind::Void) {
-                fail(st.annotation.pos, "E_TYPE",
-                     "`let " + st.name + "` cannot be annotated as void; use a value type");
-            }
-            require_assignable(bound, actual, value.pos, "binding `" + st.name + "`");
-            if (bound.kind == Kind::Array) bound = join_types(bound, actual);
-        }
+        Type bound = resolve_type(st.annotation);
+        if (bound.kind == Kind::Void)
+            fail(st.annotation.pos, "E_TYPE", "`" + label + "` cannot be annotated as void; use a value type");
+        const Type actual = check_expected(value, scope, bound);
+        require_assignable(bound, actual, value.pos, label);
+        return bound.kind == Kind::Array ? join_types(bound, actual) : bound;
+    }
+
+    Type check_let(const Statement& st, Scope& scope) {
+        require_new_binding(st.name, scope, st.pos);
+        Type bound = binding_type(st, scope, false);
         if (local_types_) local_types_->emplace(&st, bound);
         scope.locals.emplace(st.name, std::move(bound));
-        return actual;
+        return analysis_.exprs.at(&st.values.front()).type;
     }
 
     void require_function_result(const Function& fn, const Signature& sig, const Type& actual,
@@ -1049,7 +1057,7 @@ private:
             return record(e, simple_type(Kind::Bool));
         case Expr::Kind::If:
             return check_if(e, scope, want_i32, expect);
-        case Expr::Kind::Match:
+        case Expr::Kind::Match: case Expr::Kind::IfLet:
             return check_match(e, scope, want_i32, expect);
         case Expr::Kind::Block: {
             Scope local{&scope, {}};
@@ -1142,93 +1150,156 @@ private:
             if (f.binder.name == "_") continue;
             if (!names.locals.emplace(f.binder.name, v.fields[index]).second)
                 fail(f.binder.pos, "E_NAME", "duplicate pattern binding `" + f.binder.name + "`");
-            info.bindings.push_back({f.binder.name, index});
+            info.bindings.push_back({f.binder.name, index, v.fields[index]});
         }
         if (!p.rest && p.fields.size() != v.fields.size())
             fail(p.pos, "E_TYPE", "missing payload in pattern `" + p.path + "`; bind or discard each field");
         return info;
     }
 
-    std::vector<Scope> check_patterns(const Expr& e, const Type& subject, const Scope& outer) {
-        const bool boolean = subject.kind == Kind::Bool;
-        const bool enumeration = is_enum(subject);
-        const auto low = boolean || enumeration ? 0 : std::numeric_limits<std::int32_t>::min();
-        const auto high = enumeration ? static_cast<std::int32_t>(subject.structure->variants.size()) - 1 :
-                          boolean ? 1 : std::numeric_limits<std::int32_t>::max();
+    struct PatternDomain {
+        Type type;
+        std::int32_t low = 0, high = 0;
+
+        explicit PatternDomain(Type t) : type(std::move(t)) {
+            if (is_enum(type)) high = static_cast<std::int32_t>(type.structure->variants.size()) - 1;
+            else if (type.kind == Kind::Bool) high = 1;
+            else if (type.kind == Kind::Int32) {
+                low = std::numeric_limits<std::int32_t>::min();
+                high = std::numeric_limits<std::int32_t>::max();
+            }
+        }
+
+        std::string witness(std::int64_t value) const {
+            if (is_enum(type)) return type.structure->decl->name + "::" +
+                type.structure->variants.at(value).decl->name.name;
+            if (type.kind == Kind::Bool) return value ? "true" : "false";
+            return std::to_string(value);
+        }
+    };
+
+    static bool integer_patterns(const std::vector<Pattern>& patterns) {
+        return std::ranges::any_of(patterns, [](const Pattern& p) { return p.kind == Pattern::Kind::Integer; });
+    }
+
+    // A returning subject has no runtime value. Its written patterns still determine the arm types.
+    void infer_pattern_type(Type& type, const std::vector<Pattern>& patterns) const {
+        for (const Pattern& p : patterns) {
+            if (p.kind == Pattern::Kind::Boolean) type = simple_type(Kind::Bool);
+            if (p.kind == Pattern::Kind::Variant)
+                if (const auto* owner = enum_owner(p.path)) type = struct_type(*owner);
+        }
+    }
+
+    void align_alternatives(const Pattern& p, const Pattern& first, const Scope& names, const Scope& expected) {
+        const auto mismatch = [&] { fail(p.pos, "E_MATCH", "match alternatives must bind the same names and types"); };
+        if (expected.locals.size() != names.locals.size()) mismatch();
+        for (const auto& [name, type] : names.locals) {
+            const auto it = expected.locals.find(name);
+            if (it == expected.locals.end() || !same_type(it->second, type) ||
+                leaf_type(it->second).quantity != leaf_type(type).quantity) mismatch();
+        }
+        if (names.locals.empty()) return;
+        // Keep one declaration/drop order, even when the alternatives list fields in different orders.
+        auto& current = analysis_.patterns.at(&p).bindings;
+        std::unordered_map<std::string, std::size_t> offsets;
+        for (const auto& binding : current) offsets.emplace(binding.name, binding.index);
+        current = analysis_.patterns.at(&first).bindings;
+        for (auto& binding : current) binding.index = offsets.at(binding.name);
+    }
+
+    Scope check_alternatives(const std::vector<Pattern>& patterns, const PatternDomain& domain,
+                             const Scope& outer, PatternCoverage& covered, bool guarded, bool& reachable) {
+        Scope common{&outer, {}};
+        for (const Pattern& p : patterns) {
+            Scope names{&outer, {}};
+            auto lo = domain.low, hi = domain.high;
+            if (p.kind == Pattern::Kind::Binding) {
+                names.locals.emplace(p.path, domain.type);
+                analysis_.patterns[&p] = {nullptr, {{p.path, 0, domain.type}}};
+            } else if (p.kind != Pattern::Kind::Wildcard) {
+                const Type& t = domain.type;
+                if (is_enum(t) && p.kind == Pattern::Kind::Variant) {
+                    PatternInfo info = resolve_variant_pattern(p, *t.structure, names);
+                    lo = hi = info.variant->tag;
+                    analysis_.patterns[&p] = std::move(info);
+                } else if ((t.kind == Kind::Bool && p.kind == Pattern::Kind::Boolean) ||
+                           (t.kind == Kind::Int32 && p.kind == Pattern::Kind::Integer)) {
+                    lo = p.lo;
+                    hi = p.hi;
+                } else if (is_protected(t) && !is_enum(t)) {
+                    fail(p.pos, "E_PHI", "a pattern cannot inspect a protected value");
+                } else {
+                    fail(p.pos, "E_TYPE", is_enum(t) ? "expected a variant of `" + type_text(t) + "` or `_`" :
+                         t.kind == Kind::Bool ? "expected a bool pattern" :
+                         t.kind == Kind::Int32 ? "expected an i32 pattern" : "cannot inspect " + type_text(t) + " with this pattern");
+                }
+            }
+            if (&p == &patterns.front()) common.locals = std::move(names.locals);
+            else align_alternatives(p, patterns.front(), names, common);
+            if (lo > hi) continue;
+            if (covered.first_missing(lo, hi)) reachable = true;
+            if (!guarded) covered.add(lo, hi);
+        }
+        return common;
+    }
+
+    Type check_pattern_let(const Statement& st, Scope& scope) {
+        Type type = binding_type(st, scope, integer_patterns(st.patterns));
+        if (type.kind == Kind::Never) {
+            type = simple_type(Kind::Int32);
+            infer_pattern_type(type, st.patterns);
+        }
+        const PatternDomain domain(type);
+        PatternCoverage covered;
+        bool reachable = false;
+        const Scope names = check_alternatives(st.patterns, domain, scope, covered, false, reachable);
+        const auto missing = domain.low <= domain.high ? covered.first_missing(domain.low, domain.high) : std::nullopt;
+        analysis_.exprs.at(&st.values.front()).pattern_exhaustive = !missing;
+        if (st.values.size() == 2) {
+            const Expr& fallback = st.values[1];
+            if (check_expr(fallback, scope).kind != Kind::Never)
+                fail(fallback.pos, "E_MATCH", "the `else` block of a pattern binding must exit. Add a return or use `if let`");
+        } else if (missing) {
+            fail(st.patterns.front().pos, "E_MATCH", "refutable let pattern: missing " + domain.witness(*missing) +
+                 ". Add an `else` block that exits");
+        }
+        for (const auto& [name, bound] : names.locals) {
+            require_new_binding(name, scope, st.patterns.front().pos);
+            scope.locals.emplace(name, bound);
+        }
+        return analysis_.exprs.at(&st.values.front()).type;
+    }
+
+    Type check_match(const Expr& e, const Scope& scope, bool want_i32, const Type* expect) {
+        const bool conditional = e.kind == Expr::Kind::IfLet;
+        const Type subject = check_expr(e.args.front(), scope, !conditional || integer_patterns(e.arms.front().patterns));
+        if (!conditional && is_protected(subject) && !is_enum(subject))
+            fail(e.args.front().pos, "E_PHI", "match cannot inspect a protected subject");
+        if (!conditional && subject.kind != Kind::Bool && subject.kind != Kind::Int32 && subject.kind != Kind::Never && !is_enum(subject))
+            fail(e.args.front().pos, "E_TYPE", "match subject must be bool, i32 or an enum, got " + type_text(subject));
+        if (subject.kind == Kind::Void) fail(e.args.front().pos, "E_TYPE", "a pattern requires a value");
+        Type type = subject;
+        if (type.kind == Kind::Never) {
+            if (e.arms.empty()) return record(e, subject);
+            type = simple_type(Kind::Int32);
+            for (const MatchArm& arm : e.arms) infer_pattern_type(type, arm.patterns);
+        }
+        const PatternDomain domain(type);
         PatternCoverage covered;
         std::vector<Scope> scopes;
         for (const MatchArm& arm : e.arms) {
             bool reachable = false;
-            for (const Pattern& p : arm.patterns) {
-                Scope bindings{&outer, {}};
-                const bool any = p.kind == Pattern::Kind::Wildcard;
-                auto lo = any ? low : p.lo, hi = any ? high : p.hi;
-                if (enumeration && p.kind == Pattern::Kind::Variant) {
-                    PatternInfo info = resolve_variant_pattern(p, *subject.structure, bindings);
-                    lo = hi = info.variant->tag;
-                    analysis_.patterns[&p] = std::move(info);
-                } else if (!any && (enumeration || p.kind == Pattern::Kind::Variant ||
-                                    (p.kind == Pattern::Kind::Boolean) != boolean)) {
-                    fail(p.pos, "E_TYPE", enumeration ? "expected a variant of `" + type_text(subject) + "` or `_`" :
-                                          boolean ? "expected a bool pattern" : "expected an i32 pattern");
-                }
-                if (&p == &arm.patterns.front()) scopes.push_back(std::move(bindings));
-                else {
-                    const auto& first = scopes.back().locals;
-                    if (first.size() != bindings.locals.size())
-                        fail(p.pos, "E_MATCH", "match alternatives must bind the same names and types");
-                    for (const auto& [name, type] : bindings.locals) {
-                        const auto it = first.find(name);
-                        if (it == first.end() || !same_type(it->second, type) ||
-                            leaf_type(it->second).quantity != leaf_type(type).quantity)
-                            fail(p.pos, "E_MATCH", "match alternatives must bind the same names and types");
-                    }
-                    if (!first.empty()) {
-                        // One lexical set of locals for the whole arm, in its first pattern's order.
-                        auto& current = analysis_.patterns.at(&p).bindings;
-                        std::unordered_map<std::string, std::size_t> offsets;
-                        for (const auto& b : current) offsets.emplace(b.name, b.index);
-                        current = analysis_.patterns.at(&arm.patterns.front()).bindings;
-                        for (auto& b : current) b.index = offsets.at(b.name);
-                    }
-                }
-                if (lo > hi) continue; // An empty enum has no inhabitant, even for '_'.
-                if (covered.first_missing(lo, hi)) reachable = true;
-                // A false guard continues at the next arm with the same subject.
-                if (!arm.guard) covered.add(lo, hi);
-            }
-            if (!reachable) fail(arm.patterns.front().pos, "E_MATCH", "unreachable match arm");
+            scopes.push_back(check_alternatives(arm.patterns, domain, scope, covered, arm.guard.has_value(), reachable));
+            if (conditional && &arm == &e.arms.front())
+                analysis_.exprs.at(&e.args.front()).pattern_exhaustive =
+                    domain.low > domain.high || !covered.first_missing(domain.low, domain.high);
+            if (!reachable && !conditional) fail(arm.patterns.front().pos, "E_MATCH", "unreachable match arm");
         }
-        if (low > high) return scopes;
-        if (const auto missing = covered.first_missing(low, high)) {
-            const std::string witness = enumeration ? subject.structure->decl->name + "::" +
-                subject.structure->variants.at(*missing).decl->name.name :
-                boolean ? (*missing ? "true" : "false") : std::to_string(*missing);
-            fail(e.pos, "E_MATCH", "non-exhaustive match: missing " + witness + "; add an unguarded arm");
+        if (!conditional && domain.low <= domain.high) {
+            if (const auto missing = covered.first_missing(domain.low, domain.high))
+                fail(e.pos, "E_MATCH", "non-exhaustive match: missing " + domain.witness(*missing) + "; add an unguarded arm");
         }
-        return scopes;
-    }
-
-    Type check_match(const Expr& e, const Scope& scope, bool want_i32, const Type* expect) {
-        const Type subject = check_expr(e.args.front(), scope, true);
-        if (is_protected(subject) && !is_enum(subject))
-            fail(e.args.front().pos, "E_PHI", "match cannot inspect a protected subject");
-        if (subject.kind != Kind::Bool && subject.kind != Kind::Int32 && subject.kind != Kind::Never && !is_enum(subject))
-            fail(e.args.front().pos, "E_TYPE", "match subject must be bool, i32 or an enum, got " + type_text(subject));
-        Type domain = subject;
-        if (domain.kind == Kind::Never) {
-            // A returning subject has no runtime value. Use its patterns to check the arms.
-            if (e.arms.empty()) return record(e, subject);
-            domain = simple_type(Kind::Int32);
-            for (const MatchArm& arm : e.arms)
-                for (const Pattern& p : arm.patterns) {
-                    if (p.kind == Pattern::Kind::Boolean) domain = simple_type(Kind::Bool);
-                    if (p.kind == Pattern::Kind::Variant) {
-                        if (const auto* owner = enum_owner(p.path)) domain = struct_type(*owner);
-                    }
-                }
-        }
-        const auto scopes = check_patterns(e, domain, scope);
 
         std::vector<Type> values;
         const Type* array = expect;
@@ -1245,6 +1316,8 @@ private:
             if (!array && value.kind == Kind::Array) array = &analysis_.exprs.at(&e.args[arm.value]).type;
         }
         Type result = simple_type(Kind::Never);
+        if (e.implicit_else)
+            require_assignable(void_type(), values.front(), e.args[1].pos, "`if let` without `else`");
         for (std::size_t i = 0; i < e.arms.size(); ++i) {
             const Expr& arm = e.args[e.arms[i].value];
             Type value = values[i];
@@ -1253,8 +1326,9 @@ private:
             if (value.kind == Kind::Never) continue;
             if (result.kind == Kind::Never) { result = value; continue; }
             if (is_protected(result) != is_protected(value))
-                fail(arm.pos, "E_PHI", "all match arms must keep patient data protected");
-            require_assignable(result, value, arm.pos, "match arm");
+                fail(arm.pos, "E_PHI", conditional ? "both branches of an `if let` must keep patient data protected" :
+                                                   "all match arms must keep patient data protected");
+            require_assignable(result, value, arm.pos, conditional ? "`if let` branch" : "match arm");
             result = join_types(result, value);
         }
         return record(e, subject.kind == Kind::Never ? subject : result);
@@ -1425,7 +1499,8 @@ private:
             require_arity(e, path, 1, e.args.size());
             check_predicate(e.args[0], scope);
             info.builtin = Builtin::Assert;
-            info.type = void_type();
+            const Expr& test = e.args.front();
+            info.type = test.kind == Expr::Kind::Boolean && test.text == "false" ? simple_type(Kind::Never) : void_type();
             return record(e, std::move(info));
         }
         if (path == "io::println" || path == "log::info" || path == "trace::audit") {
@@ -2500,12 +2575,15 @@ public:
         try {
             const std::size_t mark = owned_.size();
             const Expr& e = st.values.front();
-            Value v = co_await eval(e, env);
-            if (st.kind == Statement::Kind::Let) {
-                bind(st, env, mark, std::move(v));
+            if (st.kind == Statement::Kind::LetElse) {
+                co_await pattern_let(st, env, mark);
             } else {
-                if (st.kind == Statement::Kind::Tail) result = console_value(v, info(e).type);
-                drain(mark);
+                Value v = co_await eval(e, env);
+                if (st.kind == Statement::Kind::Let) bind(st, env, mark, std::move(v));
+                else {
+                    if (st.kind == Statement::Kind::Tail) result = console_value(v, info(e).type);
+                    drain(mark);
+                }
             }
         } catch (const Diagnostic& d) {
             unwind_scope(d, 0);
@@ -2778,6 +2856,9 @@ private:
                     bind(st, env, temps, std::move(v));
                     break;
                 }
+                case Statement::Kind::LetElse:
+                    co_await pattern_let(st, env, temps);
+                    break;
                 case Statement::Kind::Expression: {
                     co_await eval(st.values.front(), env);
                     drain(temps);
@@ -2850,37 +2931,74 @@ private:
         co_return own(structure, std::move(slots));
     }
 
+    const Pattern* selected(const std::vector<Pattern>& patterns, const Value& subject) const {
+        for (const Pattern& p : patterns) {
+            switch (p.kind) {
+            case Pattern::Kind::Wildcard: case Pattern::Kind::Binding: return &p;
+            case Pattern::Kind::Variant:
+                if (subject.object->slots.front().integer == analysis_.patterns.at(&p).variant->tag) return &p;
+                break;
+            case Pattern::Kind::Boolean: case Pattern::Kind::Integer: {
+                const auto tag = p.kind == Pattern::Kind::Boolean ? subject.boolean : subject.integer;
+                if (p.lo <= tag && tag <= p.hi) return &p;
+                break;
+            }
+            }
+        }
+        return nullptr;
+    }
+
+    // Keep projected owners below the initializer's temporaries. Guards only borrow.
+    std::size_t project(const Pattern& pattern, Value& subject, Env& env, std::size_t keep, bool borrow) {
+        const auto entry = analysis_.patterns.find(&pattern);
+        if (entry == analysis_.patterns.end()) return keep;
+        for (const auto& b : entry->second.bindings) {
+            auto& field = entry->second.variant ? subject.object->slots.at(1 + b.index) : subject;
+            env.locals.emplace(b.name, field);
+            if (!borrow && field.object) {
+                adopt_at(keep++, field);
+                field = Value{};
+            }
+        }
+        return keep;
+    }
+
+    coop::Routine<Value> pattern_let(const Statement& st, Env& env, std::size_t mark) {
+        Value subject = co_await eval(st.values.front(), env);
+        if (const Pattern* p = selected(st.patterns, subject)) {
+            drain(project(*p, subject, env, mark, false));
+        } else {
+            drain(mark); // Release the unmatched value before entering the failure block.
+            co_await eval(st.values.at(1), env);
+            throw std::logic_error("checked let-else failure block returned");
+        }
+        co_return Value{};
+    }
+
     coop::Routine<Value> eval_match(const Expr& e, Env& env) {
-        const Value subject = co_await eval(e.args.front(), env);
-        const Type& type = info(e.args.front()).type;
-        const auto tag = is_enum(type) ? subject.object->slots.front().integer :
-                         type.kind == Kind::Bool ? subject.boolean : subject.integer;
+        const std::size_t head = owned_.size();
+        Value subject = co_await eval(e.args.front(), env);
+        const bool conditional = e.kind == Expr::Kind::IfLet;
         for (const MatchArm& arm : e.arms) {
-            for (const Pattern& p : arm.patterns) {
-                const PatternInfo* payload = p.kind == Pattern::Kind::Variant ? &analysis_.patterns.at(&p) : nullptr;
-                if (payload ? tag != payload->variant->tag :
-                    p.kind != Pattern::Kind::Wildcard && (tag < p.lo || tag > p.hi)) continue;
-                Env local{&env, {}};
-                if (payload) for (const auto& binding : payload->bindings)
-                    local.locals.emplace(binding.name, subject.object->slots.at(1 + binding.index));
-                if (arm.guard) {
-                    const Value guard = co_await eval(e.args[*arm.guard], local);
-                    if (!guard.boolean) break; // Evaluate a shared guard once, including overlapping alternatives.
-                }
-                if (!payload || payload->bindings.empty()) co_return co_await eval(e.args[arm.value], local);
-                const auto mark = owned_.size();
-                for (const auto& binding : payload->bindings) {
-                    auto& field = subject.object->slots.at(1 + binding.index);
-                    if (field.object) {
-                        adopt(field);
-                        field = Value{}; // The local now owns the value.
-                    }
-                }
-                Value result = co_await eval(e.args[arm.value], local);
+            const Pattern* p = selected(arm.patterns, subject);
+            if (!p) continue;
+            if (conditional && &arm == &e.arms.back()) drain(head);
+            Env local{&env, {}};
+            if (arm.guard) {
+                project(*p, subject, local, owned_.size(), true);
+                const Value guard = co_await eval(e.args[*arm.guard], local);
+                if (!guard.boolean) continue;
+            }
+            const std::size_t mark = conditional ? head : owned_.size();
+            project(*p, subject, local, owned_.size(), false);
+            Value result = co_await eval(e.args[arm.value], local);
+            // Keep existing match-arm temporary lifetimes for arms without bindings.
+            const auto info = analysis_.patterns.find(p);
+            if (conditional || (info != analysis_.patterns.end() && !info->second.bindings.empty())) {
                 adopt_at(mark, result);
                 drain(mark + (result.object ? 1 : 0));
-                co_return result;
             }
+            co_return result;
         }
         throw std::logic_error("checked exhaustive match has no matching arm");
     }
@@ -2909,7 +3027,7 @@ private:
             }
             co_return Value{};
         }
-        case Expr::Kind::Match: co_return co_await eval_match(e, env);
+        case Expr::Kind::Match: case Expr::Kind::IfLet: co_return co_await eval_match(e, env);
         case Expr::Kind::Block: {
             Env local{&env, {}};
             co_return co_await eval_block(e.body, local);
@@ -3337,10 +3455,13 @@ struct CellMetadata {
         for (const MatchArm& arm : e.arms)
             for (const Pattern& pattern : arm.patterns) analysis.patterns.erase(&pattern);
         for (const Expr& arg : e.args) erase(arg);
-        for (const Statement& st : e.body)
-            for (const Expr& value : st.values) erase(value);
+        for (const Statement& st : e.body) erase(st);
     }
-    ~CellMetadata() { for (const Expr& value : cell.values) erase(value); }
+    void erase(const Statement& st) {
+        for (const Pattern& pattern : st.patterns) analysis.patterns.erase(&pattern);
+        for (const Expr& value : st.values) erase(value);
+    }
+    ~CellMetadata() { erase(cell); }
 };
 
 } // namespace
@@ -3400,7 +3521,15 @@ std::string ReplSession::submit(std::string_view source, bool type_only) {
     }
     s.types = std::move(types);
     s.moves = std::move(moves);
-    return cell.kind == Statement::Kind::Let ? cell.name + " : " + type_text(type) : result;
+    if (cell.kind == Statement::Kind::Let) return cell.name + " : " + type_text(type);
+    if (cell.kind == Statement::Kind::LetElse) {
+        const auto entry = s.analysis.patterns.find(&cell.patterns.front());
+        if (entry != s.analysis.patterns.end()) for (const auto& b : entry->second.bindings) {
+            if (!result.empty()) result += ", ";
+            result += b.name + " : " + type_text(b.type);
+        }
+    }
+    return result;
 }
 
 std::string ReplSession::ownership(std::string_view name) const {

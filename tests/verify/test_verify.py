@@ -18,6 +18,7 @@ SOURCES = (
     "examples/logic.sal",
     "examples/match.sal",
     "examples/enum.sal",
+    "examples/pattern_bindings.sal",
     "examples/arrays.sal",
     "examples/channel.sal",
     "examples/timeout.sal",
@@ -80,7 +81,8 @@ class VerificationCLI(unittest.TestCase):
         self.assertIsNone(result["git_head"])
         self.assertIsNone(result["recorded_technical_review"])
         cases = {case["id"]: case for case in result["cases"]}
-        expected = {"integer-context", "branch-edges", "short-circuit", "match-queue", "match-gap", "enum-payload", "enum-gap", "precondition", "postcondition",
+        expected = {"integer-context", "branch-edges", "short-circuit", "match-queue", "match-gap", "enum-payload", "enum-gap",
+                    "pattern-bindings", "let-else-exit", "precondition", "postcondition",
                     "array-read", "out-of-bounds", "drop-normal", "unwind-assert", "channel-ready",
                     "channel-suspend", "timeout-cancel", "atomic-before", "atomic-after",
                     "literal-range", "div-zero", "overflow-add",
@@ -106,6 +108,7 @@ class VerificationCLI(unittest.TestCase):
                                          ("short-circuit", "false\ntrue\nfalse\n"),
                                          ("match-queue", "empty\npaused\nready\n"),
                                          ("enum-payload", "idle\nqueued 3\nretry\nheld 7\n"),
+                                         ("pattern-bindings", "idle\nready 2\nempty\nreview\n"),
                                          ("array-read", "5 mg\n9 mg\n"),
                                          ("unit-fixed", "250 mg/s\n"),
                                          ("frame-fixed", "0 mm\n"), ("phi-fixed", "accepted\n")):
@@ -114,6 +117,7 @@ class VerificationCLI(unittest.TestCase):
                              (0, expected_stdout, ""))
         for case_id, diagnosis in (("match-gap", ":4:5: [E_MATCH] non-exhaustive match: missing 5"),
                                    ("enum-gap", ":10:5: [E_MATCH] non-exhaustive match: missing Job::Held"),
+                                   ("let-else-exit", ":10:68: [E_MATCH] the `else` block of a pattern binding must exit"),
                                    ("unit", ":5:22: [E_UNIT]"), ("frame", ":5:33: [E_SPACE]"),
                                    ("phi", ":4:26: [E_PHI]"), ("literal-range", ":3:22: [E_TYPE]")):
             for obs in cases[case_id]["observations"]:

@@ -27,6 +27,26 @@ void inspect_condition(const Expr& expr, std::set<std::string>& names) {
         break;
     case Expr::Kind::Match:
         break; // The subject and every guard/body must pass this same pure-scalar check.
+    case Expr::Kind::IfLet: {
+        inspect_condition(expr.args.front(), names);
+        for (const MatchArm& arm : expr.arms) {
+            const Expr& branch = expr.args[arm.value];
+            std::set<std::string> free;
+            if (branch.kind == Expr::Kind::Block) {
+                if (branch.body.size() != 1 || branch.body.front().kind != Statement::Kind::Tail)
+                    throw RuleError{"unsupported"};
+                inspect_condition(branch.body.front().values.front(), free);
+            } else {
+                inspect_condition(branch, free);
+            }
+            for (const Pattern& p : arm.patterns) {
+                if (p.kind == Pattern::Kind::Variant) throw RuleError{"scalar"};
+                if (p.kind == Pattern::Kind::Binding) free.erase(p.path);
+            }
+            names.insert(free.begin(), free.end());
+        }
+        return;
+    }
     case Expr::Kind::Cast:
         if (expr.text != "i32" && expr.text != "f64" &&
             !(expr.text.starts_with("f64[") && expr.text.ends_with(']'))) throw RuleError{"unsupported"};

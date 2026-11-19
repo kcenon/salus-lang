@@ -37,7 +37,8 @@ async function checkDebugger(vscode, work) {
     "}",
     "fn probe(n: i32) {",
     "    io::println(n);",
-    "    match Ticket::Queued(n) {",
+    "    let Ticket::Queued(saved) = Ticket::Queued(n) else { return; };",
+    "    match Ticket::Queued(saved) {",
     "        Ticket::Queued(count) if count == 3 => io::println(count),",
     "        _ => {},",
     "    }",
@@ -56,7 +57,7 @@ async function checkDebugger(vscode, work) {
     "n != 0 && 8 / n >= 2", "2");
   const armLine = original.split("\n").findIndex(line => line.includes("Ticket::Queued(count)"));
   const arm = new vscode.SourceBreakpoint(new vscode.Location(uri, new vscode.Position(armLine, 0)), true,
-    "match count { 3 => true, _ => false }");
+    "if let value = saved { match count { 3 => value == 3, _ => false } } else { false }");
   const messages = [];
   let session;
   const tracker = vscode.debug.registerDebugAdapterTrackerFactory("salus", {
@@ -106,6 +107,7 @@ async function checkDebugger(vscode, work) {
     const [selected] = await stack();
     assert.deepEqual([selected.name, selected.line], ["probe", armLine + 1]);
     assert.equal((await session.customRequest("evaluate", {expression: "count", frameId: selected.id, context: "watch"})).result, "3");
+    assert.equal((await session.customRequest("evaluate", {expression: "saved", frameId: selected.id, context: "watch"})).result, "3");
     await session.customRequest("continue", {threadId: 1});
     await until("debug session terminated", () => messages.some(m => m.event === "terminated"));
     assert.equal(messages.find(m => m.event === "exited").body.exitCode, 0);
@@ -437,6 +439,28 @@ async function checkEnumEditing(vscode, work) {
   await doc.save();
 }
 
+async function checkPatternBindings(vscode, work) {
+  const uri = vscode.Uri.file(path.join(work, "패턴 바인딩.sal"));
+  const source = fs.readFileSync(path.join(repo, "examples/pattern_bindings.sal"), "utf8");
+  fs.writeFileSync(uri.fsPath, source);
+  const doc = await vscode.workspace.openTextDocument(uri);
+  const editor = await vscode.window.showTextDocument(doc);
+  const start = doc.positionAt(source.indexOf("return \"idle\";"));
+  const word = new vscode.Range(start, start.translate(0, "return ".length));
+  const use = doc.positionAt(source.indexOf("= count {") + 2);
+  const decl = doc.positionAt(source.indexOf("Queued(count)") + "Queued(".length);
+  await until("let-else binder definition in the next statement", async () =>
+    (await vscode.commands.executeCommand("vscode.executeDefinitionProvider", uri, use))?.some(d => d.range.start.isEqual(decl)));
+  await editor.edit(edit => edit.delete(word));
+  const diagnostics = () => vscode.languages.getDiagnostics(uri).filter(d => d.code === "E_MATCH");
+  await until("fallthrough from an unsaved let-else", () => diagnostics().some(d => d.message.includes("must exit")));
+  assert.equal(fs.readFileSync(uri.fsPath, "utf8"), source);
+  await editor.edit(edit => edit.insert(start, "return "));
+  await until("restored let-else", () => diagnostics().length === 0);
+  assert.equal(doc.getText(), source);
+  await doc.save();
+}
+
 async function checkNavigation(vscode, work) {
   const uri = vscode.Uri.file(path.join(work, "언어 서버 $ module.sal"));
   const original = "module nav; struct Dose { mg: f64[mg]; }\n" +
@@ -555,7 +579,8 @@ async function checkRunAndBuild(vscode, work, extension) {
   const uri = vscode.Uri.file(source);
   const output = path.join(work, ".salus-build", path.parse(source).name);
   const original = 'module probe; #[req("REQ-RUN")] fn main() { let n: i32 = 0; assert(n == 0 || 8 / n > 1); ' +
-    'assert(!(n != 0 && 8 / n > 1)); io::println(match Ticket::Queued(n) { ' +
+    'assert(!(n != 0 && 8 / n > 1)); let Ticket::Queued(raw) = Ticket::Queued(n) else { return; }; ' +
+    'io::println(match Ticket::Queued(if let 0 = raw { 0 } else { raw }) { ' +
     'Ticket::Queued(value) => match value { -2..0 | 0 if n == 0 => "disk", _ => "wrong" }, Ticket::Idle => "idle" }); }\n' +
     '#[test] #[verifies("REQ-RUN")] fn smoke() {}\nenum Ticket { Idle, Queued(i32) }\n';
   const changed = original.replace("disk", "saved editor");
@@ -719,6 +744,7 @@ async function checkRunAndBuild(vscode, work, extension) {
   await checkTests(vscode, work, compiler);
   await checkNavigation(vscode, work);
   await checkEnumEditing(vscode, work);
+  await checkPatternBindings(vscode, work);
   await checkDebugger(vscode, work);
   await checkPanic(vscode, work);
   await checkSchedules(vscode, work);

@@ -144,6 +144,82 @@ fn main() {
 }'''
         self.check_effects(source, ["audit:second", "first", "fallback", "audit:fallback", "audit:first"])
 
+    def test_pattern_bindings_select_once_and_drop_before_else(self):
+        src = GUARDS + '''enum Row { Missing(Guard), Pair { left:Guard, right:Guard }, Reverse { right:Guard, left:Guard } }
+fn source(r:Row) -> Row { io::println("source"); r }
+fn pick(r:Row) -> Guard {
+    let Row::Pair { left:x, .. } | Row::Reverse { left:x, .. } = source(r) else {
+        io::println("miss"); return make("fallback");
+    };
+    io::println(x.label); x
+}
+fn show(r:Row) {
+    if let Row::Reverse { left:x, .. } = source(r) { io::println(x.label); }
+    else { io::println("else"); }
+    io::println("end");
+}
+fn main() {
+    let a = pick(Row::Missing(make("unused")));
+    let b = pick(Row::Reverse { right:make("unused-right"), left:make("kept") });
+    show(Row::Pair { left:make("L"), right:make("R") });
+    show(Row::Reverse { left:make("chosen"), right:make("rest") });
+}'''
+        self.check_effects(src, ["source", "audit:unused", "miss", "source", "audit:unused-right", "kept",
+                                 "source", "audit:R", "audit:L", "else", "end",
+                                 "source", "chosen", "audit:chosen", "audit:rest", "end",
+                                 "audit:kept", "audit:fallback"])
+
+    def test_pattern_bindings_keep_owners_on_return_and_unwind(self):
+        decl = GUARDS + '''enum Boxed { Two(Guard, Guard), Empty }
+fn take(b:Boxed) -> Guard {
+    if let Boxed::Two(a, _) = b { return a; } else { return make("empty"); }
+}
+'''
+        self.check_effects(decl + '''fn main() {
+    let Boxed::Two(a,b) = Boxed::Two(make("a"),make("b")) else { assert(false); };
+    let keep = take(Boxed::Two(make("K"),make("U")));
+    io::println(keep.label); assert(false);
+}''', ["audit:U", "K", "audit:K", "audit:b", "audit:a"], panic=('assert(false);\n}', "assertion failed"))
+        self.check_effects(decl + '''fn main() {
+    let early = make("early");
+    let Boxed::Empty = Boxed::Two(make("L"),make("R")) else {
+        io::println("failed"); assert(false);
+    };
+}''', ["audit:R", "audit:L", "failed", "audit:early"], panic=("assert(false)", "assertion failed"))
+
+    def test_pattern_bindings_unwind_when_discarded_field_panics(self):
+        decl = '''module cleanup;
+struct Guard { name:str; fail:bool;
+    ~Guard() { trace::audit(self.name); if self.fail { assert(false); } }
+}
+fn g(name:str, fail:bool) -> Guard { Guard { name, fail } }
+enum Boxed { Pair(Guard,Guard), Empty }
+fn main() {
+    let outer=g("outer",false);
+    let packet=Boxed::Pair(g("kept",false),g("bad",true));
+'''
+        for pattern in ('Boxed::Pair(kept,_)', 'Boxed::Empty'):
+            with self.subTest(pattern=pattern):
+                source = decl + 'let ' + pattern + ' = packet else { io::println("miss"); return; }; io::println("after"); }'
+                self.check_effects(source, ['audit:bad', 'audit:kept', 'audit:outer'], panic=('assert(false)', 'assertion failed'))
+
+    def test_pattern_bindings_ranges_root_and_nested_else(self):
+        src = '''module conditional;
+enum E { Some(i32), Other }
+fn result(e:E,n:i32) -> i32 {
+    let -2147483648..0 | 0..=2147483647 = n;
+    if let E::Some(x) = e {
+        if let -2..=1 | 7 = x { x } else { n }
+    } else if let true = n < 0 { -9 } else { 9 }
+}
+fn main() {
+    io::println(result(E::Some(7),1)); io::println(result(E::Some(8),3));
+    io::println(result(E::Other,-1)); io::println(result(E::Other,0));
+    let copy : [i32;2] = [3,4] else { assert(false); };
+    io::println(if let x = copy { x[1] } else { 0 });
+}'''
+        self.compare(src, "7\n3\n-9\n9\n4\n", "unit")
+
     def test_enum_guards_borrow_then_move_the_selected_payload(self):
         source = GUARDS + '''enum Batch { Empty, One(Guard), Pair { first: Guard, next: Guard }, Swapped { next: Guard, first: Guard } }
 fn probe(label: str) -> bool { io::println(label); label == "accept" }

@@ -13,6 +13,7 @@ struct MoveFacts {
     bool owned;          // Value is a user struct, or an array of them (moves instead of copying).
     bool has_destructor; // Value's exact type is a struct that declares a destructor.
     bool diverges;       // Expression has the internal never type.
+    bool pattern_exhaustive = false; // All possible values match the associated conditional pattern.
 };
 
 // Flow-sensitive affine move analysis of one ordinary function or destructor.

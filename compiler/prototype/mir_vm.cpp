@@ -988,7 +988,7 @@ void Machine::step() {
         next = inst.target;
         break;
     case Op::Unreachable:
-        throw std::logic_error("entered a match on an uninhabited enum");
+        throw std::logic_error("entered an unreachable MIR instruction");
     case Op::CancelReturn:
     case Op::Return: {
         // A cancelled call carries an empty result. Its caller tests the token

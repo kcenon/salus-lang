@@ -84,6 +84,7 @@ enum class Method { None, Clone, Distance, Len, ChannelSend, ChannelRecv, Spawn,
 
 struct ExprInfo {
     Type type;
+    bool pattern_exhaustive = false;  // Subject of an irrefutable conditional pattern.
     bool i32_context = false;
     bool had_array_context = false;
     double number = 1.0;              // Literal value, or scale factor of a numeric cast / FromAbsolute.
@@ -99,7 +100,8 @@ struct ExprInfo {
 
 struct PatternBinding {
     std::string name;
-    std::size_t index; // Payload index, excluding the runtime tag.
+    std::size_t index; // Payload index excluding the tag; unused for a whole-value binding.
+    Type type;
 };
 
 struct PatternInfo {

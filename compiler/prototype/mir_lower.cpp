@@ -327,6 +327,11 @@ private:
         Index tail = none;
         for (const Statement& st : stmts) {
             site(st.pos);
+            if (st.kind == Statement::Kind::LetElse) {
+                pattern_let(st, scope);
+                if (!live_) break;
+                continue;
+            }
             Index local = none;
             if (st.kind == Statement::Kind::Let) {
                 const auto& init = st.values.front();
@@ -344,6 +349,7 @@ private:
             }
             case Statement::Kind::Tail: tail = v; break;
             case Statement::Kind::Expression: break;
+            case Statement::Kind::LetElse: break; // Already lowered above with its own temporary scope.
             case Statement::Kind::Return:
                 exit(v, st.pos);
                 active_.resize(block);
@@ -396,11 +402,11 @@ private:
 
     // A successful alternative jumps to the one shared guard/body. Failed
     // comparisons fall through to the next alternative or the next arm.
-    void match_patterns(Index subject, const MatchArm& arm, std::vector<Index>& misses) {
+    void match_patterns(Index subject, const std::vector<Pattern>& patterns, std::vector<Index>& misses) {
         std::vector<Index> hits;
-        for (const Pattern& p : arm.patterns) {
+        for (const Pattern& p : patterns) {
             patch_misses(misses);
-            if (p.kind == Pattern::Kind::Wildcard) break;
+            if (p.kind == Pattern::Kind::Wildcard || p.kind == Pattern::Kind::Binding) break;
             if (p.kind == Pattern::Kind::Variant) {
                 const auto tag = analysis_.patterns.at(&p).variant->tag;
                 const Index at = pattern_branch(subject, p, tag, "==");
@@ -420,31 +426,52 @@ private:
         for (Index at : hits) fn_.code[at].target = fn_.code.size();
     }
 
-    bool bind_payload(const MatchArm& arm, Index subject, Index tag, Scope& local, bool guard) {
-        const auto first = analysis_.patterns.find(&arm.patterns.front());
-        if (first == analysis_.patterns.end() || first->second.bindings.empty()) return false;
-        for (const auto& b : first->second.bindings) {
-            const detail::Type& type = first->second.variant->fields[b.index];
-            const Index dst = slot(types_.lower(type, arm.patterns.front().pos), guard);
-            local.locals.emplace(b.name, dst);
-            bind(b.name, dst, type);
+    Index pattern_tag(const Expr& init, Index subject) {
+        const auto& t = analysis_.exprs.at(&init).type;
+        if (t.kind != detail::Kind::Struct || t.structure->variants.empty()) return subject;
+        const Index tag = slot(Type::I32);
+        fn_.code[append(Op::Field, init.pos, tag, {subject})].target = 0;
+        return tag;
+    }
+
+    std::vector<Index> binding_slots(const Pattern& p, bool guard = false, Index subject = none) {
+        std::vector<Index> slots;
+        const auto entry = analysis_.patterns.find(&p);
+        if (entry != analysis_.patterns.end()) for (const auto& b : entry->second.bindings) {
+            slots.push_back(guard && !entry->second.variant ? subject : slot(types_.lower(b.type, p.pos), guard));
         }
-        // Alternatives may bind the same name from different offsets. Share
-        // the guard and body and select only the projections by the runtime tag.
+        return slots;
+    }
+
+    void publish_bindings(const Pattern& first, const std::vector<Index>& slots, Scope& scope) {
+        for (Index i = 0; i < slots.size(); ++i) {
+            const auto& b = analysis_.patterns.at(&first).bindings[i];
+            scope.locals.emplace(b.name, slots[i]);
+            bind(b.name, slots[i], b.type);
+        }
+    }
+
+    void project(const std::vector<Pattern>& patterns, const std::vector<Index>& slots, Index subject, Index tag, bool guard) {
+        if (slots.empty()) return;
+        // Alternatives share the same locals but may project different offsets.
         std::vector<Index> exits;
-        for (const Pattern& p : arm.patterns) {
-            const auto& pattern = analysis_.patterns.at(&p);
-            const auto variant = pattern.variant->tag;
+        for (const Pattern& p : patterns) {
+            const auto& info = analysis_.patterns.at(&p);
+            if (!info.variant) {
+                if (slots.front() != subject) copy(slots.front(), subject, p.pos);
+                break;
+            }
+            const auto variant = info.variant->tag;
             Index test = none;
-            if (&p != &arm.patterns.back()) {
+            if (&p != &patterns.back()) {
                 test = pattern_branch(tag, p, variant, "==");
                 fn_.code[test].target = fn_.code.size();
             }
-            for (const auto& b : pattern.bindings) {
-                const Index dst = local.locals.at(b.name);
+            for (Index i = 0; i < slots.size(); ++i) {
+                const Index dst = slots[i];
                 const bool move = !guard && types_.owns(fn_.slots.at(dst));
                 auto& load = fn_.code[append(move ? Op::TakeField : Op::Field, p.pos, dst, {subject})];
-                load.target = 1 + b.index;
+                load.target = 1 + info.bindings[i].index;
                 load.integer = variant;
             }
             if (test != none) {
@@ -453,32 +480,58 @@ private:
             }
         }
         for (Index at : exits) fn_.code[at].target = fn_.code.size();
-        return true;
+    }
+
+    void pattern_let(const Statement& st, Scope& scope) {
+        const auto slots = binding_slots(st.patterns.front());
+        const Index temps = active_.size(); // The bound locals survive initializer cleanup.
+        const Expr& init = st.values.front();
+        const Index subject = expression(init, scope);
+        if (!live_) return;
+        const Index tag = pattern_tag(init, subject);
+        std::vector<Index> misses;
+        if (st.values.size() == 2) match_patterns(tag, st.patterns, misses);
+        project(st.patterns, slots, subject, tag, false);
+        drop_from(temps, st.pos);
+        if (!misses.empty()) {
+            const Index success = append(Op::Jump, st.pos);
+            patch_misses(misses);
+            drop_from(temps, st.pos);
+            active_.resize(temps);
+            expression(st.values[1], scope); // The failure path diverges and sees only the outer names.
+            fn_.code[success].target = fn_.code.size();
+            live_ = true;
+        }
+        active_.resize(temps);
+        publish_bindings(st.patterns.front(), slots, scope);
     }
 
     Index match(const Expr& e, Scope& scope, Type type) {
+        const bool conditional = e.kind == Expr::Kind::IfLet;
+        Index result = conditional ? slot(type) : none;
+        const Index head = active_.size();
         const Index subject = expression(e.args.front(), scope);
         if (!live_) return none;
         if (e.arms.empty()) {
-            append(Op::Unreachable, e.pos); // No value of an empty enum can be constructed.
+            append(Op::Unreachable, e.pos);
             live_ = false;
             return none;
         }
-        Index tag = subject;
-        if (fn_.slots.at(subject).kind == Type::Struct) {
-            tag = slot(Type::I32);
-            fn_.code[append(Op::Field, e.pos, tag, {subject})].target = 0;
-        }
-        const Index result = slot(type);
+        const Index tag = pattern_tag(e.args.front(), subject);
+        if (!conditional) result = slot(type);
         std::vector<Index> exits, misses;
         for (const MatchArm& arm : e.arms) {
             patch_misses(misses);
             // Exhaustiveness proves that reaching the last arm implies a match.
-            if (&arm != &e.arms.back()) match_patterns(tag, arm, misses);
+            const bool fallback = &arm == &e.arms.back();
+            if (!fallback) match_patterns(tag, arm.patterns, misses);
+            else if (conditional) drop_from(head, e.pos);
             if (arm.guard) {
                 const Visible restore(visible_);
                 Scope local{&scope, {}};
-                bind_payload(arm, subject, tag, local, true);
+                const auto slots = binding_slots(arm.patterns.front(), true, subject);
+                project(arm.patterns, slots, subject, tag, true);
+                publish_bindings(arm.patterns.front(), slots, local);
                 const Expr& guard = e.args[*arm.guard];
                 site(guard.pos);
                 const Index value = expression(guard, local);
@@ -492,13 +545,16 @@ private:
                 const Visible restore(visible_);
                 Scope local{&scope, {}};
                 const Index mark = active_.size();
-                const bool binds = bind_payload(arm, subject, tag, local, false);
+                const auto slots = binding_slots(arm.patterns.front());
+                project(arm.patterns, slots, subject, tag, false);
+                publish_bindings(arm.patterns.front(), slots, local);
                 const Expr& body = e.args[arm.value];
-                site(body.pos);
+                if (!(e.implicit_else && fallback)) site(body.pos);
                 const Index value = expression(body, local);
                 if (live_) copy(result, value, body.pos);
-                if (binds) close(mark, body.pos);
+                if (conditional || !slots.empty()) close(mark, body.pos);
                 if (live_) {
+                    if (conditional && !fallback) drop_from(head, body.pos);
                     exits.push_back(append(Op::Jump, body.pos));
                 }
             }
@@ -507,6 +563,7 @@ private:
         }
         for (Index at : exits) fn_.code[at].target = fn_.code.size();
         live_ = !exits.empty();
+        if (conditional) active_.resize(head);
         return result;
     }
 
@@ -568,7 +625,7 @@ private:
             return statements(e.body, local, type, e.pos);
         }
         case K::If: return branch(e, scope, type);
-        case K::Match: return match(e, scope, type);
+        case K::Match: case K::IfLet: return match(e, scope, type);
         case K::Await: return expression(e.args.front(), scope);
         case K::Scope: case K::Timeout: return task_scope(e, scope);
         case K::Name: {
@@ -703,6 +760,10 @@ private:
         if (op == Op::Print) i.text = display_unit(e.args.front());
         if (op == Op::Format) {
             for (const Expr& part : e.args) i.format_units.push_back(display_unit(part));
+        }
+        if (op == Op::Guard && meta.type.kind == detail::Kind::Never) {
+            append(Op::Unreachable, e.pos); // A statically false assertion always panics.
+            live_ = false;
         }
         if (op == Op::Send || op == Op::Receive || op == Op::SleepUntil ||
             (op == Op::Call && meta.callee->is_async))

@@ -160,6 +160,13 @@ private:
         if (!s.values.empty()) expr(s.values[0], Mode::Move);
         if (s.kind == Statement::Kind::Let) {
             declare(s.name, false); // An initializer sees the outer binding.
+        } else if (s.kind == Statement::Kind::LetElse) {
+            if (s.values.size() == 2 && !facts_(s.values.front()).pattern_exhaustive) {
+                State success = state_;
+                expr(s.values[1], Mode::Move); // Record possible function returns on the failing path.
+                state_ = std::move(success);
+            }
+            declare_pattern(s.patterns.front(), false);
         } else if (s.kind == Statement::Kind::Return) {
             record_return();
             state_.live = false;
@@ -203,10 +210,11 @@ private:
         case K::If:
             conditional(e);
             break;
-        case K::Match: {
+        case K::Match: case K::IfLet: {
             expr(e.args.front(), Mode::Move);
             State completed{false, {}};
             for (const MatchArm& arm : e.arms) {
+                if (e.kind == K::IfLet && &arm == &e.arms.back() && facts_(e.args.front()).pattern_exhaustive) break;
                 State next = state_; // Pattern mismatch skips both guard and body.
                 if (arm.guard) {
                     arm_expression(arm, e.args[*arm.guard], true);
@@ -266,10 +274,15 @@ private:
         state_ = merge(std::move(taken), state_);
     }
 
+    void declare_pattern(const Pattern& pattern, bool borrowed) {
+        if (pattern.kind == Pattern::Kind::Binding) declare(pattern.path, borrowed);
+        for (const PatternField& f : pattern.fields)
+            if (f.binder.name != "_") declare(f.binder.name, borrowed);
+    }
+
     void arm_expression(const MatchArm& arm, const Expr& value, bool borrowed) {
         scopes_.emplace_back();
-        for (const PatternField& f : arm.patterns.front().fields)
-            if (f.binder.name != "_") declare(f.binder.name, borrowed);
+        declare_pattern(arm.patterns.front(), borrowed);
         expr(value, Mode::Move);
         for (const auto& [name, id] : scopes_.back()) state_.moved.erase(id);
         scopes_.pop_back();

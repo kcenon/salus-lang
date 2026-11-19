@@ -24,6 +24,9 @@
 //   param      := ident ':' type
 //   block      := '{' { statement | ';' } [ tail ] '}'
 //   statement  := 'let' ident [ ':' type ] '=' expr ';'
+//               | 'let' let-pats [ ':' type ] '=' expr [ 'else' block ] ';'
+//                 (any other pattern, or 'else', makes a LetElse; a let-else
+//                  initializer may not end in an unparenthesised '}')
 //               | 'return' [ expr ] ';'
 //               | expr ';'
 //               | ifexpr [ ';' ]            (standalone 'if' needs no ';')
@@ -63,7 +66,9 @@
 //   init       := ident ':' expr | ident    (shorthand: initialised by the
 //                                            variable of the same name)
 //   blockexpr  := block
-//   ifexpr     := 'if' cond block [ 'else' ( block | ifexpr ) ]
+//   ifexpr     := 'if' ( cond | 'let' let-pats '=' cond ) block [ 'else' ( block | ifexpr ) ]
+//   let-pats   := let-pat { '|' let-pat }   (no guards)
+//   let-pat    := pattern | ident           (a bare name binds the whole value)
 //   matchexpr  := 'match' cond '{' { pattern { '|' pattern } [ 'if' expr ] '=>' expr [ ',' ] } '}'
 //   pattern    := '_' | 'true' | 'false' | signed-i32 [ ( '..' | '..=' ) signed-i32 ]
 //               | ident '::' ident [ '(' [ binder { ',' binder } [ ',' ] ] ')' | record-pat ]
@@ -723,17 +728,19 @@ private:
     // of an 'if' forbids them; every delimited sub-expression re-allows them.
     class LiteralScope {
     public:
-        LiteralScope(Parser& parser, bool allow)
-            : parser_(parser), saved_(parser.allow_struct_literal_) {
+        LiteralScope(Parser& parser, bool allow, std::optional<Position>* record = nullptr)
+            : parser_(parser), saved_(parser.allow_struct_literal_), previous_(parser.head_literal_) {
             parser_.allow_struct_literal_ = allow;
+            parser_.head_literal_ = record;
         }
-        ~LiteralScope() { parser_.allow_struct_literal_ = saved_; }
+        ~LiteralScope() { parser_.allow_struct_literal_ = saved_; parser_.head_literal_ = previous_; }
         LiteralScope(const LiteralScope&) = delete;
         LiteralScope& operator=(const LiteralScope&) = delete;
 
     private:
         Parser& parser_;
         bool saved_;
+        std::optional<Position>* previous_;
     };
 
     // RAII nesting counter for recursive expression productions.
@@ -757,6 +764,7 @@ private:
     // ----- token helpers ---------------------------------------------------
 
     void advance() {
+        last_closed_brace_ = is_punct("}");
         last_end_ = lexer_.position();  // end of the token being consumed
         if (!locations_) {
             cur_ = lexer_.next(pieces_);
@@ -876,6 +884,7 @@ private:
             rest.pos.column += 1;
             rest.spaced = false;
             rest.text = lexer_.take_char('=') ? "==" : "=";
+            last_closed_brace_ = false;  // the consumed half is '>'
             if (pieces_) {
                 const auto split = pieces_->back().begin + 1;
                 pieces_->back().end = split;
@@ -1185,18 +1194,44 @@ private:
         stmt.pos = cur_.pos;
 
         if (is_word("let")) {
-            stmt.kind = Statement::Kind::Let;
             advance();
-            name_at(stmt.pos);
-            stmt.name = expect_name("a variable name");
+            std::vector<Pattern> patterns = parse_alternatives(true);
+            reject_pattern_guard("a let statement");
             stmt.annotation.pos = stmt.pos;
             if (is_punct(":")) {
                 advance();
                 stmt.annotation = parse_type();
             }
             expect_punct("=", "to initialise the binding");
-            stmt.values.push_back(parse_expression());
-            if (!cell || cur_.kind != Tok::End) expect_punct(";", "after the let binding");
+            const Position init_pos = cur_.pos;
+            std::optional<Position> head_literal;
+            {
+                // Only after the initializer do we know whether the conditional-head rule applies.
+                LiteralScope head(*this, true, &head_literal);
+                stmt.values.push_back(parse_expression());
+            }
+            const bool has_else = is_word("else");
+            if (has_else) {
+                if (last_closed_brace_) {
+                    syntax_error(init_pos, "a let-else initializer cannot end with '}'; wrap it "
+                                           "in parentheses before 'else'");
+                }
+                if (head_literal)
+                    syntax_error(*head_literal, "wrap the struct or record literal in parentheses in a let-else initializer");
+                advance();  // 'else'
+                stmt.values.push_back(parse_block_expr("let-else block"));
+            }
+            const Pattern& first = patterns.front();
+            if (!has_else && patterns.size() == 1 && first.kind == Pattern::Kind::Binding) {
+                stmt.kind = Statement::Kind::Let;
+                stmt.name = first.path;
+                if (locations_) locations_->names.emplace(stmt.pos, first.pos);
+            } else {
+                stmt.kind = Statement::Kind::LetElse;
+                stmt.patterns = std::move(patterns);
+            }
+            if (!cell || cur_.kind != Tok::End)
+                expect_punct(";", has_else ? "after the let-else block" : "after the let binding");
             body.push_back(std::move(stmt));
             return false;
         }
@@ -1227,7 +1262,8 @@ private:
         }
         // A standalone 'if' or block needs no ';' before the next statement,
         // but only when nothing (postfix, operator, cast) was applied to it.
-        if ((starts_with_if && stmt.values.front().kind == Expr::Kind::If) ||
+        if ((starts_with_if && (stmt.values.front().kind == Expr::Kind::If ||
+                                stmt.values.front().kind == Expr::Kind::IfLet)) ||
             (starts_with_match && stmt.values.front().kind == Expr::Kind::Match) ||
             (starts_with_brace && stmt.values.front().kind == Expr::Kind::Block)) {
             stmt.kind = Statement::Kind::Expression;
@@ -1491,11 +1527,21 @@ private:
 
     // Parses `if cond { ... } [else { ... } | else if ...]`.  The current
     // token is the 'if' keyword.  'else' binds to the nearest 'if'.
+    // `if let pats = subject` builds an IfLet shaped as a two-arm match:
+    // the written patterns select args[1], a wildcard selects args[2].
     Expr parse_if() {
         const Position pos = cur_.pos;
         DepthGuard guard(*this, pos);
         advance();  // 'if'
-        Expr node = make_node(Expr::Kind::If, pos, {});
+        const bool conditional = is_word("let");
+        Expr node = make_node(conditional ? Expr::Kind::IfLet : Expr::Kind::If, pos, {});
+        std::vector<Pattern> patterns;
+        if (conditional) {
+            advance();  // 'let'
+            patterns = parse_alternatives(true);
+            reject_pattern_guard("an if-let");
+            expect_punct("=", "after the if-let pattern");
+        }
         {
             // `if flag { ... }`: the brace opens the block, not a struct literal.
             LiteralScope scope(*this, false);
@@ -1503,7 +1549,9 @@ private:
         }
         if (!is_punct("{")) unexpected("'{' to open the if block");
         node.args.push_back(parse_block_expr("if block"));
+        Position fallback = pos;  // the 'else' keyword when written
         if (is_word("else")) {
+            fallback = cur_.pos;
             advance();
             if (is_word("if")) {
                 node.args.push_back(parse_if());
@@ -1513,8 +1561,36 @@ private:
                 unexpected("'{' or 'if' after 'else'");
             }
         }
+        if (conditional) {
+            node.implicit_else = node.args.size() == 2;
+            if (node.implicit_else) node.args.push_back(make_node(Expr::Kind::Block, fallback, {}));
+            node.arms.push_back(MatchArm{std::move(patterns), std::nullopt, 1});
+            node.arms.push_back(
+                MatchArm{{Pattern{Pattern::Kind::Wildcard, fallback}}, std::nullopt, 2});
+        }
         seal(node);
         return node;
+    }
+
+    // Parses `pattern { '|' pattern }`.  Conditional (let / if-let) patterns
+    // additionally accept a bare name that binds the whole value.
+    std::vector<Pattern> parse_alternatives(bool conditional) {
+        std::vector<Pattern> patterns;
+        patterns.push_back(parse_pattern(conditional));
+        while (is_punct("|")) {
+            mark(formatting::Role::PatternOr);
+            advance();
+            patterns.push_back(parse_pattern(conditional));
+        }
+        return patterns;
+    }
+
+    void reject_pattern_guard(std::string_view construct) {
+        if (is_word("if")) {
+            syntax_error(cur_.pos, "pattern guards are only supported on match arms, not in " +
+                                       std::string(construct) + "; test the condition inside "
+                                       "the block instead");
+        }
     }
 
     std::int32_t pattern_integer() {
@@ -1528,7 +1604,7 @@ private:
         return value;
     }
 
-    Pattern parse_pattern() {
+    Pattern parse_pattern(bool conditional = false) {
         const Position pos = cur_.pos;
         if (is_word("_")) {
             advance();
@@ -1539,9 +1615,12 @@ private:
             advance();
             return {Pattern::Kind::Boolean, pos, value, value};
         }
-        if (cur_.kind == Tok::Ident && !is_reserved(cur_.text)) return parse_variant_pattern();
+        if (cur_.kind == Tok::Ident && !is_reserved(cur_.text)) return parse_variant_pattern(conditional);
+        if (conditional && cur_.kind == Tok::Ident) expect_name("a variable name");  // reserved word
         if (cur_.kind != Tok::Number && !is_punct("-"))
-            unexpected("a boolean, signed i32 literal, i32 range, qualified variant or '_' pattern");
+            unexpected(conditional ? "a variable name, boolean, signed i32 literal, i32 range, "
+                                     "qualified variant or '_' pattern"
+                                   : "a boolean, signed i32 literal, i32 range, qualified variant or '_' pattern");
         const auto lo = pattern_integer();
         if (!is_punct("..") && !is_punct("..=")) return {Pattern::Kind::Integer, pos, lo, lo};
         const bool inclusive = is_punct("..=");
@@ -1557,11 +1636,21 @@ private:
     // `Type::Variant { field, field: name, field: _, .. }`.  The pattern is
     // positioned at the type name and records the variant name separately;
     // resolving either is left to the checker.
-    Pattern parse_variant_pattern() {
+    Pattern parse_variant_pattern(bool conditional) {
         Pattern pattern{Pattern::Kind::Variant, cur_.pos};
         const std::string type = expect_name("an enum type name in the pattern");
         if (is_punct("<")) {
             syntax_error(cur_.pos, "generic arguments are not supported in variant patterns");
+        }
+        if (!is_punct("::") && conditional) {
+            if (is_punct("(") || is_punct("{")) {
+                syntax_error(pattern.pos, "a variant pattern must be qualified with its enum "
+                                          "type, as in Type::Variant; a bare name binds the "
+                                          "whole value");
+            }
+            pattern.kind = Pattern::Kind::Binding;  // whole-value binding, at the identifier
+            pattern.path = type;
+            return pattern;
         }
         if (!is_punct("::")) {
             syntax_error(pattern.pos, "expected a qualified variant pattern such as '" + type +
@@ -1670,12 +1759,7 @@ private:
         while (!is_punct("}")) {
             start_line(formatting::Before::Line);
             MatchArm arm{};
-            arm.patterns.push_back(parse_pattern());
-            while (is_punct("|")) {
-                mark(formatting::Role::PatternOr);
-                advance();
-                arm.patterns.push_back(parse_pattern());
-            }
+            arm.patterns = parse_alternatives(false);
             if (is_word("if")) {
                 advance();
                 arm.guard = node.args.size();
@@ -1998,7 +2082,10 @@ private:
         // the same struct literal rule as an unqualified name.
         if (locations_ && qualified) locations_->names.emplace(pos, last_pos);
         if (is_punct("{")) {
-            if (allow_struct_literal_) return parse_construct(pos, std::move(path));
+            if (allow_struct_literal_) {
+                if (head_literal_ && !*head_literal_) *head_literal_ = pos;
+                return parse_construct(pos, std::move(path));
+            }
             if (brace_opens_named_initializer()) {
                 syntax_error(pos, "a struct literal cannot appear directly in an 'if' "
                                   "condition; wrap it in parentheses, e.g. (" + path +
@@ -2093,6 +2180,7 @@ private:
                 seal(format);
                 finish_raw(count, formatting::Role::String);
                 advance();  // token after the closing quote
+                last_closed_brace_ = false;  // a hole's '}' is inside the literal
                 return format;
             }
 
@@ -2124,8 +2212,10 @@ private:
     formatting::Pieces* pieces_;
     Token cur_;
     Position last_end_{};  // exclusive end of the most recently consumed token
+    bool last_closed_brace_ = false;  // the most recently consumed token was a literal '}'
     int depth_ = 0;
     bool allow_struct_literal_ = true;  // false only in an unparenthesised if condition
+    std::optional<Position>* head_literal_ = nullptr;
 };
 
 } // namespace

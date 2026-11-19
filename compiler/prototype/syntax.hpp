@@ -50,11 +50,11 @@ struct PatternField {
 };
 
 struct Pattern {
-    enum class Kind { Wildcard, Boolean, Integer, Variant };
+    enum class Kind { Wildcard, Boolean, Integer, Variant, Binding };
     Kind kind;
     Position pos;
     std::int32_t lo = 0, hi = 0; // Inclusive bounds; false and true are 0 and 1.
-    std::string path{};
+    std::string path{}; // Qualified variant or the name of a whole-value binding.
     Position variant_pos{};
     VariantForm form = VariantForm::Unit;
     std::vector<PatternField> fields{};
@@ -73,6 +73,7 @@ struct Expr {
         Boolean, // text is exactly "true" or "false"; pos at the keyword.
         If,      // args = condition, then Block, optional else (Block or nested If); pos at 'if'.
         Match,   // args[0] is the subject, then guards and values in source order.
+        IfLet,   // Two match arms: the written pattern(s) and a fallback (empty block if omitted).
         Block,   // statements in body; pos at the opening brace.
         Array,   // [a, b, ...]; args are the elements (possibly none); pos at '['.
         Repeat,  // [value; N]; args = initializer; text = literal length digits; pos at '['.
@@ -92,16 +93,18 @@ struct Expr {
     int height = 1; // Tree height (leaf = 1); maintained and bounded by the parser.
     std::vector<Statement> body; // Block statements (Kind::Block only).
     std::vector<FieldName> fields; // Named initializers (Kind::Construct only).
-    std::vector<MatchArm> arms; // Kind::Match only.
+    std::vector<MatchArm> arms; // Match and IfLet.
+    bool implicit_else = false; // IfLet without a written failure block yields void on a mismatch.
 };
 
 struct Statement {
-    enum class Kind { Let, Expression, Return, Tail };
+    enum class Kind { Let, Expression, Return, Tail, LetElse };
     Kind kind;
     Position pos;
     std::string name;
     TypeRef annotation; // Empty for an inferred binding.
-    std::vector<Expr> values; // One expression, or zero for a bare return.
+    std::vector<Expr> values; // LetElse: subject, then the optional failure block.
+    std::vector<Pattern> patterns{}; // LetElse only; a let without else must be irrefutable.
 };
 
 struct Parameter {

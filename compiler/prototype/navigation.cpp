@@ -136,6 +136,15 @@ private:
     void statements(const std::vector<Statement>& list, Scope& scope, int parent) {
         for (const Statement& st : list) {
             for (const Expr& e : st.values) expression(e, scope, parent);
+            if (st.kind == Statement::Kind::LetElse) {
+                Scope matched{&scope, {}};
+                pattern_locals(st.patterns, matched, parent);
+                for (const auto& [name, id] : matched.locals) {
+                    const auto [it, added] = scope.locals.emplace(name, id);
+                    if (!added) it->second = -1;
+                }
+                continue;
+            }
             if (st.kind != Statement::Kind::Let) continue;
             const auto checked = locals_.find(&st);
             std::string type = checked == locals_.end() ? st.annotation.name : detail::type_spelling(checked->second);
@@ -153,32 +162,41 @@ private:
         use(owner, name, lookup(structures_, name));
         use(member, path.substr(sep + 2), lookup(variants_, path));
     }
+    void pattern_locals(const std::vector<Pattern>& patterns, Scope& scope, int parent) {
+        for (const Pattern& p : patterns) {
+            if (p.kind == Pattern::Kind::Variant) use_variant(p.path, p.pos, p.variant_pos);
+            const auto checked = analysis_.patterns.find(&p);
+            const auto binder = [&](const FieldName& name, const detail::Type* type) {
+                if (name.name == "_") return;
+                if (const auto known = scope.locals.find(name.name); known != scope.locals.end()) {
+                    use(name.pos, name.name, known->second);
+                    return;
+                }
+                const auto description = type ? name.name + ": " + detail::type_spelling(*type) : name.name;
+                local(scope, name.name, description, name.pos, parent);
+            };
+            if (p.kind == Pattern::Kind::Binding) {
+                binder({p.pos, p.path}, checked == analysis_.patterns.end() ? nullptr : &checked->second.bindings.front().type);
+            }
+            for (std::size_t i = 0; i < p.fields.size(); ++i) {
+                const auto& f = p.fields[i];
+                if (!f.field.name.empty()) use(f.field.pos, f.field.name, field(p.path, f.field.name));
+                const detail::Type* type = nullptr;
+                if (checked != analysis_.patterns.end()) {
+                    const auto& v = *checked->second.variant;
+                    type = &v.fields.at(p.form == VariantForm::Record ? v.field_indices.at(f.field.name) : i);
+                }
+                binder(f.binder, type);
+            }
+        }
+    }
     void expression(const Expr& e, const Scope& scope, int parent) {
         using K = Expr::Kind;
-        if (e.kind == K::Match) {
+        if (e.kind == K::Match || e.kind == K::IfLet) {
             expression(e.args.front(), scope, parent);
             for (const MatchArm& arm : e.arms) {
                 Scope local_scope{&scope, {}};
-                for (const Pattern& p : arm.patterns) {
-                    if (p.kind != Pattern::Kind::Variant) continue;
-                    use_variant(p.path, p.pos, p.variant_pos);
-                    const auto checked = analysis_.patterns.find(&p);
-                    for (std::size_t i = 0; i < p.fields.size(); ++i) {
-                        const PatternField& f = p.fields[i];
-                        if (!f.field.name.empty()) use(f.field.pos, f.field.name, field(p.path, f.field.name));
-                        const auto& name = f.binder.name;
-                        if (name == "_") continue;
-                        const auto known = local_scope.locals.find(name);
-                        if (known != local_scope.locals.end()) { use(f.binder.pos, name, known->second); continue; }
-                        std::string description = name;
-                        if (checked != analysis_.patterns.end()) {
-                            const auto& v = *checked->second.variant;
-                            const auto index = p.form == VariantForm::Record ? v.field_indices.at(f.field.name) : i;
-                            description += ": " + detail::type_spelling(v.fields.at(index));
-                        }
-                        local(local_scope, name, description, f.binder.pos, parent);
-                    }
-                }
+                pattern_locals(arm.patterns, local_scope, parent);
                 if (arm.guard) expression(e.args[*arm.guard], local_scope, parent);
                 expression(e.args[arm.value], local_scope, parent);
             }

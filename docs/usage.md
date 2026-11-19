@@ -17,6 +17,7 @@ python3 tools/verify.py
 | 논리 연산 | 그룹 수가 0이면 나눗셈을 건너뛴다. 0, 3, 6을 차례로 전달하면 `false`, `true`, `false`가 각각 한 줄에 출력된다. |
 | 패턴 분기 | 대기열 예제는 `empty`, `paused`, `ready`를 출력한다. 마지막 패턴을 지운 사본에서는 `check`와 `run`이 4행 5열에서 누락값 `5`를 보고한다. |
 | 열거형 | `Job`의 세 변형으로 네 결과를 출력한다. 마지막 `Held` 분기를 지운 사본에서는 10행 5열에서 누락된 변형 `Job::Held`를 보고한다. |
+| 패턴 바인딩 | 같은 필드를 담은 두 변형을 분해하고 대기 상태에서 일찍 반환한다. 사본에서 `return`을 지우면 10행 68열에 `E_MATCH`가 나온다. |
 | 함수 계약 | `pre` 위반은 본문 출력 전에, `post` 위반은 `body` 출력 뒤에 4행 5열에서 멈춘다. |
 | 배열 읽기 | 길이 2인 배열의 첨자 0과 1은 각각 `5 mg`, `9 mg`을 반환한다. 범위 오류 예제는 `before` 뒤에 5행 11열에서 멈춘다. |
 | 가드 해제 | 정상 종료와 단언 실패 모두 `body` 출력 뒤 안쪽 가드, 바깥 가드 순으로 감사 기록이 남는다. 단언 실패 예제는 그 뒤 13행 9열의 오류로 끝난다. |
@@ -479,6 +480,22 @@ compiler/prototype/build/salus test --engines=both examples/enum.sal
 ```
 
 세 실행 방식에서 `idle`, `queued 3`, `retry`, `held 7`이 차례로 나온다. VS Code에서 13행의 `Job::Queued(count)`에 중단점을 걸고 **F5**를 누르면 **변수** 창에 `count = 3`이 보인다. `Job::Queued(3)`의 `Queued`에서 **정의로 이동**을 누르면 선언으로 이동한다.
+
+## 패턴이 맞을 때 변수 바인딩하기
+
+`if let`은 패턴이 맞을 때만 블록을 실행한다. 그 안에서 꺼낸 필드는 성공 블록에서 쓸 수 있다. `let 패턴 = 값 else { … };`은 패턴이 맞으면 바인딩을 같은 블록의 다음 문장에 넘긴다. 실패 블록은 모든 경로에서 함수를 반환하거나 패닉으로 끝나야 한다. 예를 들어 `assert(false);`는 항상 패닉을 일으키고, `assert(flag);`는 참일 때 계속 실행된다. 모든 값을 덮는 패턴에는 `else`를 생략할 수 있다. [실행 예제](../examples/pattern_bindings.sal)
+
+예제의 `status`는 `Queued(count)`와 `Retry { count }`에서 꺼낸 같은 타입의 값을 `count`라는 이름으로 사용한다. `Idle`이면 `"idle"`을 즉시 반환한다. 다음 `if let`은 1부터 3까지를 포함하는 범위와 0을 차례로 시험한다. 11행의 `return`을 지워 `"idle";`만 남기면 실패 후 다음 문장이 실행될 수 있어 `E_MATCH`가 발생한다.
+
+```sh
+make -C compiler/prototype
+compiler/prototype/build/salus run examples/pattern_bindings.sal
+compiler/prototype/build/salus test --engines=both examples/pattern_bindings.sal
+```
+
+첫 실행에서 `idle`, `ready 2`, `empty`, `review`가 차례로 나온다. 마지막 명령은 두 테스트를 AST·MIR·네이티브로 실행해 대조한다. VS Code에서 13행에 `count == 2` 조건의 중단점을 걸면 대기 중인 항목을 건너뛰고 두 번째 호출에서 멈춘다.
+
+패턴의 오른쪽 식은 한 번만 평가된다. 패턴이 실패하면 그 식이 만든 임시 소유 값을 해제한 뒤 `else`에 들어간다. 성공한 `let`은 선택된 필드를 다음 문장으로 이동시키고 남은 필드를 해제한다. 값 전체를 버리는 `let _ = 값;`은 이름을 만들지 않고 그 문장 끝에서 자원을 해제한다. 오른쪽 식이 `}`로 끝나는 레코드 생성식, `if`, `match`라면 괄호로 감싼다. 예를 들어 `let Entry::Retry { count } = (Entry::Retry { count: 2 }) else { return; };`로 쓴다.
 
 ## 함수에 계약 붙이기
 
