@@ -94,6 +94,7 @@ $ salus build --release
 | [02-syntax](docs/02-syntax.md) | 문법 투어, C++/Rust 대응표 |
 | [03-safety](docs/03-safety.md) | 소유권, UB 제거, 계약, 단위·범위·PHI 타입, 실패 모델 |
 | [04-dual-execution](docs/04-dual-execution.md) | 공통 MIR, 인터프리터·디버거·트레이서, 네이티브 컴파일·하드닝, 의미 일치 |
+| [CPU 잡과 워커 풀 도입 검토](docs/prereg/thread-pool-jobs.md) | 스레드 관리 없이 잡을 구성하는 예, `thread_system`의 큐 동작, 잡 크기별 실측과 재현 방법 |
 | [05-network-hl7](docs/05-network-hl7.md) | `std.net`, HL7 v2, FHIR, 감사 로그 |
 | [06-pacs-3d](docs/06-pacs-3d.md) | DICOM/PACS, 볼륨 구성, MPR·볼륨 렌더링 |
 | [07-regulatory](docs/07-regulatory.md) | 안전 등급 프로파일, 추적성, SOUP/SBOM, 증거 패키지 |
@@ -222,6 +223,12 @@ python3 -IB tools/verify.py --hazard HZ-P0-08 --json
 ```
 
 첫 명령은 정상 종료와 패닉의 자원 해제 사례 3개를 실행한다. 작업 함수에서 패닉을 일으킨 사례는 `begin`, `audit:worker`, `audit:caller` 다음에 오류 위치를 출력해야 통과한다. 둘째 명령은 NaN 시험 소스의 설계 문법을 확인하고 `design_only`를 반환한다. 이 동작의 실행 검증과 위해 통제에 대한 사람 검토는 남아 있다.
+
+### 잡만 구성하는 CPU 병렬 처리
+
+영상 타일별로 독립적인 통계를 계산한다면, 사용자는 소유한 타일 묶음을 받는 함수와 결과를 합칠 순서를 정하고 런타임이 워커와 큐를 관리하는 방식을 제안한다. 현재 Salus에서는 `s.spawn`으로 협력 태스크를 실행할 수 있다. 병렬용 `s.spawn_parallel`은 네이티브 시제품의 후속 실험 항목이다. [잡 구성 예와 도입 조건](docs/prereg/thread-pool-jobs.md)
+
+외부 C++ 풀의 합성 16,384행 실험에서 전체 배치의 중앙값은 순차 2.117 ms, 워커 4개에 128행씩 제출하면 0.642 ms, 같은 워커에 한 행씩 제출하면 13.024 ms였다. 측정 프로그램은 순차 결과와 대조하고 용량 1인 큐의 초과 제출도 검사한다. [빌드·재현 명령](docs/prereg/thread-pool-jobs.md#재현-방법) · [두 번 실행한 측정값](review/thread-pool/observed-macos-arm64.csv)
 
 ### 언어 실험 시제품 실행
 

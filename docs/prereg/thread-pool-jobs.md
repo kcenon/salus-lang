@@ -1,0 +1,73 @@
+# 잡만 구성하는 네이티브 병렬 처리
+
+**도입 의견은 조건부 채택이다.** 독립적인 CPU 계산에는 `thread_system`의 풀·워커·잡 구조가 적합하다. Salus 사용자는 입력을 어떤 단위로 나누고 결과를 어떻게 합칠지 정한다. 런타임이 스레드 생성, 워커 재사용, 큐의 상한과 종료를 맡는다. 외부 라이브러리의 첫 적용 후보는 소유 데이터를 받는 네이티브 CPU 잡이다. 현재 시제품에서 실행할 수 있는 스코프 메서드는 `s.spawn`이다. `s.spawn_parallel`은 설계에 있으며, 아래 실측은 외부 C++ 라이브러리에서 얻었다. [Salus 동시성 설계](../02-syntax.md#210-비동기와-구조적-동시성) · [검토한 thread_system 커밋](https://github.com/kcenon/thread_system/tree/0f284b585356edbe58f958da297cf68a8e40067b)
+
+## 사용자가 작성하는 일
+
+영상 타일의 통계를 모으는 경우, 개별 타일은 다른 타일의 결과를 기다릴 필요가 없다. 사용자는 타일 묶음 하나를 받아 부분 통계를 반환하는 함수와 병합 순서만 작성하면 된다. 다음은 제안하는 사용 흐름을 나타낸 의사 코드다.
+
+```text
+잡 함수      summarize(소유한 타일 묶음) → (입력 순번, 부분 통계)
+스코프 안    각 묶음에 대해 s.spawn_parallel(summarize(묶음)) 제출
+스코프 종료  모든 결과를 회수하고 입력 순번대로 병합
+저장         병합에 성공한 최종 통계를 한 번 기록
+```
+
+이 구성에서는 잡들이 하나의 누산기를 잠그거나 실행 순서를 맞출 필요가 없다. 묶음의 크기는 라이브러리가 작업별 실측으로 기본값을 제공할 수 있다. 결과를 기다리는 병합이나 저장은 선행 계산이 끝난 뒤에 둔다. 바로 실행할 수 있는 C++ 예제의 `batch` 함수도 람다를 제출하고, 제출 순서로 결과를 모은다. [실측 소스](../../review/thread-pool/measure.cpp)
+
+| 구성 요소 | 원본에서 확인한 동작 | Salus에서 맡을 일 |
+|---|---|---|
+| 잡(`job`) | `submit`이 호출 가능 객체를 잡으로 감싸고 결과를 받을 `future`를 돌려준다. | 입력을 소유하는 계산 한 묶음과 결과를 표현한다. |
+| 워커(`thread_worker`) | 큐에서 잡을 꺼내 `do_work()`를 실행하고 다음 잡을 받는다. | 코어를 쓰는 동안만 잡을 실행한다. 다른 잡의 완료 대기는 스코프의 스케줄러에 돌려준다. |
+| 풀과 큐(`thread_pool`, `job_queue`) | 여러 워커가 큐를 공유한다. 기본 큐는 무제한이고 용량을 설정한 큐는 가득 차면 제출을 거부한다. | 런타임이 워커 수와 대기 잡 수·바이트 상한을 정하고 완료·실패를 스코프에 전달한다. |
+
+잡 사이의 선후 관계가 더 복잡해지면 원본의 DAG 스케줄러를 검토할 수 있다. 첫 실험은 독립 잡 여러 개와 병합 한 번으로 충분하다. [잡 제출](https://github.com/kcenon/thread_system/blob/0f284b585356edbe58f958da297cf68a8e40067b/include/kcenon/thread/core/thread_pool_impl.h#L33-L56) · [워커 실행](https://github.com/kcenon/thread_system/blob/0f284b585356edbe58f958da297cf68a8e40067b/src/impl/thread_pool/thread_worker.cpp#L568-L605) · [유한 큐](https://github.com/kcenon/thread_system/blob/0f284b585356edbe58f958da297cf68a8e40067b/src/core/job_queue.cpp#L103-L133) · [DAG 의존성](https://github.com/kcenon/thread_system/blob/0f284b585356edbe58f958da297cf68a8e40067b/include/kcenon/thread/dag/dag_scheduler.h#L120-L142)
+
+## Salus 런타임과의 접점
+
+1. **스코프와 소유권.** 기존 `s.spawn`은 결정적 협력 스케줄러가 실행하며 바깥값을 대여하는 설계다. MIR·네이티브 시제품은 시작한 태스크별 호스트 스택을 보존한다. 이 방식을 고정 크기 풀에 그대로 옮기면 부모들이 워커를 차지한 채 자식을 기다려 실행이 멎을 수 있다. 첫 병렬 잡은 소유한 `Send` 입력과 반환값을 쓰는 동기 계산으로 제한한다. 스코프 대기, 채널, I/O는 기존 스케줄러가 맡는다. [스택 보존 런타임](../../compiler/prototype/task_runtime.cpp) · [스코프 합류](../../compiler/prototype/scheduler.cpp)
+2. **포화와 오류.** 풀을 시작한 직후 실제 큐의 용량을 확인한다. 제출 창에서 잡 수와 입력 바이트를 제한한다. 포화되면 제출자를 스케줄러에 대기시키거나 명시적인 포화 결과를 돌려준다. 원본 `submit`의 제출 실패는 예외를 담은 `future`로 돌아오므로 어댑터가 Salus의 오류로 변환해야 한다. 실행 중 발생한 패닉에는 원래 잡과 소스 위치를 연결한다. [제출 실패 경로](https://github.com/kcenon/thread_system/blob/0f284b585356edbe58f958da297cf68a8e40067b/include/kcenon/thread/core/thread_pool_impl.h#L38-L56)
+3. **취소와 종료.** 스코프를 취소하면 새 제출을 닫고 대기 잡을 취소 처리한다. 이미 실행 중인 잡은 협력 취소 지점에서 종료하거나 계산을 마친다. 스코프는 접수한 모든 잡의 종료와 소유값 해제를 확인한 뒤 반환한다. 원본의 `stop()`은 실행 중인 잡이 끝나기를 기다리지만 큐에 남은 잡을 모두 실행해 주지는 않는다. 그러므로 이 호출 하나로 Salus의 스코프 종료를 구현할 수 없다. [원본의 종료 예제](https://github.com/kcenon/thread_system/blob/0f284b585356edbe58f958da297cf68a8e40067b/README.md#L173-L186)
+4. **실행 순서와 재생.** 순차 참조 실행기와 네이티브 풀이 같은 잡 함수와 병합 규칙을 사용한다. 순수 계산의 완료 순서는 자유롭다. 공개되는 결과와 외부 쓰기는 스코프가 정해진 순서로 반영한다. 취소·패닉과 경합하는 완료는 잡 ID와 스코프에 전달된 순서로 기록해 재생한다. 성능 지표에는 환자 데이터 본문을 담을 필요가 없다. [기록·재생 설계](../04-dual-execution.md#445-기록과-재생)
+
+## C++ 풀에서의 실측
+
+2026-11-20에 Apple M1(물리 8코어), macOS 27.2.1, Apple Clang 21.0.0, CMake 3.31.10의 Release 빌드로 측정했다. 합성 데이터 16,384행에 행마다 동일한 64비트 정수 혼합 연산을 128회 실행했다. 순차 기준선은 같은 함수를 직접 호출한다. 병렬 경로는 풀을 미리 시작하고, 잡 제출부터 마지막 결과 병합까지 잰다. 다섯 구성을 한 번씩 예열한 뒤 순서를 회전해 각각 21회 측정했다. 아래 p50·p95는 첫 실행에서 얻은 **배치 전체 경과시간**이다. [독립 실행 2회의 원자료](../../review/thread-pool/observed-macos-arm64.csv)
+
+| 실행 방식 | 잡 하나의 행 수 | 제출한 잡 수 | p50 (ms) | p95 (ms) |
+|---|---:|---:|---:|---:|
+| 순차 직접 호출 | 16,384 | 0 | 2.117 | 2.150 |
+| 워커 1개 | 1 | 16,384 | 9.881 | 10.049 |
+| 워커 1개 | 128 | 128 | 2.354 | 2.426 |
+| 워커 4개 | 1 | 16,384 | 13.024 | 14.108 |
+| 워커 4개 | 128 | 128 | 0.642 | 0.734 |
+
+워커 4개에 128행씩 제출하면 순차 대비 중앙값 처리량이 **3.30배**였다. 같은 워커를 쓰면서 한 행씩 제출하면 배치 시간이 순차의 **6.15배**로 늘었다. 한 워커에서는 두 묶음 크기 모두 순차보다 느렸다. 새 프로세스로 반복했을 때도 순차 2.116 ms, 4워커·128행 0.641 ms였고, 모든 구성에서 매회 순차 결과와 체크섬이 일치했다. 128행은 이 합성 연산에서 비교한 값이다. Salus 실행기나 실제 코덱의 적정 묶음 크기와 성능은 해당 작업으로 다시 측정해야 한다.
+
+**통합 전에 확인해야 할 큐 동작도 발견했다.** 검토한 커밋에서 빌더의 `with_workers(1).with_queue(용량 1)` 경로는 `start()` 직후 조회한 활성 큐가 무제한이었다. 빌더와 풀의 워커 등록이 같은 큐를 두 번 설정하고, 워커가 이전 큐를 정지시키면 풀이 시작할 때 기본 큐를 새로 만든다. 측정 프로그램은 유한 큐를 풀 생성자에 넘기고 각 워커를 한 번만 등록했다. 이 경로에서는 워커 하나를 점유하고 한 잡을 대기시켰을 때 세 번째 제출이 즉시 거부되었고, 먼저 접수한 두 잡은 완료됐다. [빌더의 등록](https://github.com/kcenon/thread_system/blob/0f284b585356edbe58f958da297cf68a8e40067b/src/impl/thread_pool/thread_pool_builder.cpp#L98-L130) · [풀의 워커 등록](https://github.com/kcenon/thread_system/blob/0f284b585356edbe58f958da297cf68a8e40067b/src/impl/thread_pool/thread_pool.cpp#L412-L437) · [워커의 큐 교체](https://github.com/kcenon/thread_system/blob/0f284b585356edbe58f958da297cf68a8e40067b/src/impl/thread_pool/thread_worker.cpp#L114-L151) · [풀 시작 시 큐 선택](https://github.com/kcenon/thread_system/blob/0f284b585356edbe58f958da297cf68a8e40067b/src/impl/thread_pool/thread_pool.cpp#L212-L234)
+
+### 재현 방법
+
+Salus 저장소 루트에서 실행한다. C++20 컴파일러, CMake, Git이 필요하다. 이 실험은 `thread_system`과 `common_system`을 아래 커밋으로 고정했고 시스템의 simdutf 9.3.3을 사용했다. 워크 스틸링은 기본값인 꺼짐 상태였다. 프로그램은 빌더 경로의 활성 큐 용량을 표준 오류로, 측정값과 체크섬을 CSV로 표준 출력에 쓴다. 큐 포화 검사나 결과 대조가 실패하면 종료 코드 1을 반환한다. [실험용 빌드 정의](../../review/thread-pool/CMakeLists.txt) · [common_system 소스](https://github.com/kcenon/common_system/tree/9edf2e5b91461353c296821e33fff1df4a2395e2)
+
+```sh
+work=$(mktemp -d)
+git clone https://github.com/kcenon/thread_system.git "$work/thread_system"
+git -C "$work/thread_system" checkout --detach 0f284b585356edbe58f958da297cf68a8e40067b
+git clone https://github.com/kcenon/common_system.git "$work/common_system"
+git -C "$work/common_system" checkout --detach 9edf2e5b91461353c296821e33fff1df4a2395e2
+cmake -S review/thread-pool -B "$work/build" -DCMAKE_BUILD_TYPE=Release \
+  -DTHREAD_SYSTEM_SOURCE_DIR="$work/thread_system" \
+  -DCOMMON_SYSTEM_INCLUDE_DIR="$work/common_system/include"
+cmake --build "$work/build" --target salus_job_review --parallel 4
+"$work/build/salus_job_review"
+```
+
+## 제품 도입을 결정할 다음 실험
+
+| 단계 | 판정 방법 |
+|---|---|
+| P1b 참조 실행 | 같은 잡을 순차 실행해 출력·패닉·취소·해제 순서를 고정한다. 부모 대여를 옮기는 입력은 거부되고, 입력 순서를 뒤집어 완료시켜도 지정한 병합 결과와 재생 결과가 같아야 한다. |
+| P2 네이티브 실험 | 타일 통계처럼 대표성이 있는 Salus 배치를 순차와 1·2·4워커에서 비교한다. 여러 입력 크기와 묶음 크기에 대해 처리량과 p50·p95·p99, 최대 워커 수, 대기 잡 수와 바이트를 기록한다. 순차보다 유리한 범위와 순차로 남길 범위를 정한다. |
+| 과부하와 수명 | 빈 큐·가득 찬 큐, 제출과 취소의 경합, 잡 패닉, 중첩 스코프와 종료 중 제출을 시험한다. 수락한 잡마다 최종 결과 하나, 캡처한 소유값마다 해제 한 번을 확인한다. 워커가 모두 사용 중이어도 스코프가 종료되어야 한다. |
+| 외부 의존성 선택 | 같은 시험을 통과한 뒤 목표 플랫폼 Linux x86-64에서의 성능과 유지보수 부담으로 `thread_system` 채택을 결정한다. 직접 링크할 때는 BSD-3-Clause 고지와 실제 `common_system`·simdutf 버전을 SBOM에 반영한다. [원본 라이선스](https://github.com/kcenon/thread_system/blob/0f284b585356edbe58f958da297cf68a8e40067b/LICENSE) |
