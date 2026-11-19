@@ -43,6 +43,8 @@ code --install-extension editors/vscode/salus-darwin-arm64-0.23.0.vsix
 
 새 문장에서는 `sal-if-let`이나 `sal-let-else`를 입력한 뒤 **Tab**으로 패턴과 검사할 값을 채운다. 예제를 **▶ 현재 파일 실행**으로 열면 `idle`, `ready 2`, `empty`, `review`를 확인할 수 있다.
 
+중단점 조건에는 `if let 1..=3 = count { true } else { false }`처럼 스칼라 지역 변수만 읽는 패턴 식도 사용할 수 있다. 분기에서 출력 함수를 호출하면 디버거가 조건을 거부하고 허용하는 식을 안내한다.
+
 ### 프로젝트의 시작 파일과 실행 방식 지정하기
 
 1. 폴더로 연 프로젝트에서 `examples/prototype.sal`을 열고 편집기 **… → 프로젝트 실행 구성에 추가**를 선택한다.

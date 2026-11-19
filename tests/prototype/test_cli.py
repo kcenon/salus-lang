@@ -2249,10 +2249,12 @@ fn main() { io::println(f(7)); }''', "3\n")
         self.assertIn('[E_NAME]', failed.stderr)
         line = next(i for i,s in enumerate(path.read_text().splitlines(),1) if 'if let 1..=3' in s)
         rule = 'if let value = count { value == 2 } else { false }'
-        run = subprocess.run([str(BINARY), 'debug', str(path)], input=f'b {line} if {rule}\nc\nlocals\nc\n',
+        impure = 'if let value = count { io::println(value); true } else { false }'
+        run = subprocess.run([str(BINARY), 'debug', str(path)], input=f'b {line} if {impure}\nb {line} if {rule}\nc\nlocals\nc\n',
                              text=True, capture_output=True, timeout=10)
         self.assertEqual((run.returncode, run.stdout), (0, 'idle\nready 2\nempty\nreview\n'))
         self.assertIn('count: i32 = 2', run.stderr)
+        self.assertIn('pure scalar match or if let', run.stderr)
 
     @unittest.skipUnless(os.name == "posix", "interactive CLI")
     def test_pattern_bindings_reload_changes_only_future_calls(self):

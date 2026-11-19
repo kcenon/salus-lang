@@ -78,7 +78,8 @@ const char* rule_message(std::string_view problem) {
     if (problem == "scalar") return "only bool, i32 and f64 locals can be used in a condition";
     if (problem == "unit") return "incompatible units in breakpoint condition";
     if (problem == "type") return "condition must be a well-typed bool expression";
-    return "condition allows only scalar literals, locals, arithmetic, comparisons, boolean operators and numeric casts";
+    return "condition allows only scalar literals and locals, arithmetic, comparisons, boolean operators, "
+           "numeric casts, and pure scalar match or if let expressions";
 }
 
 using editor::json_string;

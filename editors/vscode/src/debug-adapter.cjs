@@ -54,7 +54,7 @@ function panicText({ kind, unwinding }) {
 const ruleProblems = {
   scope: "이 줄의 범위에서 조건에 사용한 이름을 찾을 수 없습니다.",
   scalar: "조건에서 읽을 수 있는 지역 변수는 bool, i32, f64입니다.",
-  unsupported: "조건에는 스칼라 리터럴, 지역 변수, 산술·비교·논리 연산과 수치 변환을 사용할 수 있습니다.",
+  unsupported: "조건에는 스칼라 리터럴과 지역 변수, 산술·비교·논리 연산, 수치 변환, 부수 효과가 없는 스칼라 match와 if let 식을 사용할 수 있습니다.",
   syntax: "Salus 조건식 문법을 확인하세요.",
   unit: "조건식의 단위가 일치해야 합니다. 필요한 단위로 명시적으로 변환하세요.",
   type: "조건식의 피연산자 타입을 확인하세요. 결과는 bool이어야 합니다.",

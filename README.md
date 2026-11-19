@@ -141,7 +141,7 @@ compiler/prototype/build/salus test --engines=both examples/match.sal
 
 `examples/pattern_bindings.sal`을 열고 **▶ 현재 파일 실행**을 누르면 `idle`, `ready 2`, `empty`, `review`가 차례로 나온다. `let … else`는 대기 중인 항목에서 일찍 반환하고, 두 다른 변형에서는 같은 이름 `count`를 다음 문장에 전달한다. 이어지는 `if let 1..=3 = count`는 해당 범위만 처리한다. 예제 11행의 `return`을 지우면 VS Code가 계속 진행할 수 있는 실패 블록을 `E_MATCH`로 표시한다. [예제 소스](examples/pattern_bindings.sal) · [패턴 바인딩 실습](docs/usage.md#패턴이-맞을-때-변수-바인딩하기)
 
-저장소 루트에서 빌드한 뒤 `compiler/prototype/build/salus test --engines=both examples/pattern_bindings.sal`로 같은 두 테스트를 AST·MIR·네이티브에서 대조할 수 있다. 기대 결과는 `2 passed, 0 failed, 0 errors`다.
+13행의 중단점 조건에 `if let 1..=3 = count { true } else { false }`를 넣으면 `ready 2`를 출력하기 직전에 멈춘다. 저장소 루트에서 빌드한 뒤 `compiler/prototype/build/salus test --engines=both examples/pattern_bindings.sal`로 같은 두 테스트를 AST·MIR·네이티브에서 대조할 수 있다. 기대 결과는 `2 passed, 0 failed, 0 errors`다.
 
 ### 요구사항 ID로 구현을 찾고 테스트 실행하기
 
