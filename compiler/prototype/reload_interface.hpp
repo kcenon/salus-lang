@@ -1,0 +1,23 @@
+// Salus 인터프리터 핫 리로드: 실행 중인 프로그램과 새 프로그램의 선언 호환성 비교.
+#pragma once
+
+#include <set>
+#include <string>
+
+#include "syntax.hpp"
+
+namespace salus::mir {
+
+// 핫 리로드 비교 결과.
+// compatible이 false이면 changed_async는 항상 비어 있다(전부 아니면 전무).
+struct ReloadChanges {
+    bool compatible;
+    std::set<std::string> changed_async; // 본문 또는 매개변수 이름이 바뀐 async 함수 이름.
+};
+
+// running과 fresh의 선언을 이름 기준으로 비교한다.
+// 함수/구조체 선언 순서와 모든 소스 위치(Position)는 결과에 영향을 주지 않는다.
+// 실행 중인 모듈은 이미 검사되었고, 후보 모듈의 타입 검사는 게시 전에 끝낸다.
+[[nodiscard]] ReloadChanges compare_reload(const salus::Program& running, const salus::Program& fresh);
+
+} // namespace salus::mir

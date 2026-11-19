@@ -61,7 +61,7 @@ constexpr std::string_view usage_text =
     "       salus replay SESSION.salrec --info\n"
     "       salus emit-llvm [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE\n"
     "       salus build -o OUTPUT [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE\n"
-    "       salus debug [--editor] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE\n"
+    "       salus debug [--record SESSION.salrec [--embed-input]] [--editor] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE\n"
     "       salus -h | --help\n"
     "\n"
     "  check  parse and verify FILE without running it\n"
@@ -95,7 +95,8 @@ constexpr std::string_view usage_text =
     "         --trace-mir records executed MIR coverage points and their source locations\n"
     "  debug  verify FILE, then run it in the MIR interpreter under a source debugger\n"
     "         reads debugger commands from standard input and writes the debugger to standard error\n"
-    "         (type help); program output stays on standard output\n"
+    "         (type help); reload checks saved bodies for subsequent calls. Program output stays on standard output\n"
+    "         --record retains the points of a live edit; replay --info identifies edited and interrupted sessions\n"
     "         --editor serves an editor instead: commands on descriptor 3, JSON events on descriptor 4\n";
 
 int usage_error(std::string_view problem) {
@@ -370,9 +371,22 @@ int replay_command(int argc, char** argv) {
         if (info) {
             const char* input = r.embedded_input ? "embedded" : r.input_size ? "external" : "empty";
             std::cout << "{\"version\":1,\"engine\":\"" << (r.mir ? "mir" : "ast") << "\",\"input\":\"" << input
-                      << "\",\"events\":" << r.events.size() << "}\n";
+                      << "\",\"events\":" << r.events.size();
+            if (!r.replayable()) {
+                std::cout << ",\"replayable\":false,\"interrupted\":" << (r.interrupted ? "true" : "false")
+                          << ",\"reloads\":[";
+                for (std::size_t i = 0; i < r.reloads.size(); ++i) {
+                    const auto& m = r.reloads[i];
+                    if (i) std::cout << ',';
+                    std::cout << "{\"task\":\"" << m.task << "\",\"revision\":" << m.revision
+                              << ",\"line\":" << m.position.line << ",\"column\":" << m.position.column << '}';
+                }
+                std::cout << ']';
+            }
+            std::cout << "}\n";
             return exit_ok;
         }
+        if (!r.replayable()) throw salus::replay::RecordError("session was reloaded or interrupted; deterministic replay unavailable (use --info)");
         const bool mir = engine ? *engine == "mir" : r.mir;
         settings.action = debug ? Action::Debug : mir ? Action::RunMir : Action::RunAst;
         const auto path = source_file.value_or(r.source_path);
@@ -456,9 +470,9 @@ int main(int argc, char** argv) {
                 settings.sanitize_native = true;
             } else if (arg == "--editor" && command == "debug" && !settings.editor) {
                 settings.editor = true;
-            } else if (arg == "--record" && command == "run" && !settings.record && i + 1 < argc - 1) {
+            } else if (arg == "--record" && (command == "debug" || command == "run") && !settings.record && i + 1 < argc - 1) {
                 settings.record = argv[++i];
-            } else if (arg == "--embed-input" && command == "run" && !settings.embed_input) {
+            } else if (arg == "--embed-input" && (command == "debug" || command == "run") && !settings.embed_input) {
                 settings.embed_input = true;
             } else if (arg == "--explore-schedules" && command == "run" && !settings.explore) {
                 settings.explore = true;

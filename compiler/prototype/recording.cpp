@@ -69,7 +69,7 @@ std::string encode_recording(const Recording& r) {
     field(out, r.source_path);
     field(out, r.identity.encode());
     const unsigned flags = r.child_first | (r.newest_first << 1) | (r.mir << 2) |
-                           (r.embedded_input.has_value() << 3);
+                           (r.embedded_input.has_value() << 3) | ((!r.reloads.empty()) << 4) | (r.interrupted << 5);
     number(out, flags, 1);
     number(out, r.input_size);
     if (r.embedded_input) out.append(*r.embedded_input);
@@ -84,6 +84,16 @@ std::string encode_recording(const Recording& r) {
         number(out, e.value, 8);
         number(out, e.width, 8);
     }
+    if (!r.reloads.empty()) {
+        if (r.reloads.size() > (max_record_file - out.size()) / 20) invalid();
+        number(out, r.reloads.size());
+        for (const auto& m : r.reloads) {
+            number(out, m.task, 8);
+            number(out, m.revision);
+            number(out, m.position.line);
+            number(out, m.position.column);
+        }
+    }
     number(out, 0); // Reserved count for future external input events.
     return out;
 }
@@ -97,7 +107,8 @@ Recording decode_recording(std::string_view payload) {
     if (!identity) invalid();
     r.identity = std::move(*identity);
     const auto flags = in.number(1);
-    if (flags > 15 || (flags & 3) == 3) invalid();
+    if (flags > 63 || (flags & 3) == 3) invalid();
+    r.interrupted = flags & 32;
     r.child_first = flags & 1;
     r.newest_first = flags & 2;
     r.mir = flags & 4;
@@ -119,6 +130,17 @@ Recording decode_recording(std::string_view payload) {
         if (kind > 1 || (kind == 0 && width < 2) ||
             (kind == 1 && (width || value > std::numeric_limits<std::int32_t>::max()))) invalid();
         r.events.push_back({kind == 1 ? Kind::Clock : Kind::Dispatch, value, width});
+    }
+    if (flags & 16) {
+        const auto markers = in.number();
+        if (!markers || markers > in.rest.size() / 20) invalid();
+        r.reloads.reserve(markers);
+        for (std::size_t i = 0; i < markers; ++i) {
+            const auto task = in.number(8), rev = in.number(), line = in.number(), col = in.number();
+            if (!rev || rev > i + 1 || (task ? !line || !col : line || col) ||
+                line > std::numeric_limits<int>::max() || col > std::numeric_limits<int>::max()) invalid();
+            r.reloads.push_back({task, static_cast<unsigned>(rev), {static_cast<int>(line), static_cast<int>(col)}});
+        }
     }
     if (in.number() != 0 || !in.rest.empty()) invalid();
     return r;

@@ -68,9 +68,9 @@ public:
                     layout.fields.push_back(lower(info.fields[i], info.decl->fields[i].pos));
                 if (info.decl->destructor) {
                     const auto* destructor = &*info.decl->destructor;
-                    layout.destructor = declarations_.size();
-                    ids_.emplace(destructor, layout.destructor);
-                    declarations_.push_back(destructor);
+                    const auto [id, added] = ids_.try_emplace(destructor, declarations_.size());
+                    layout.destructor = id->second;
+                    if (added) declarations_.push_back(destructor);
                 }
                 module_.structures[id] = std::move(layout);
             }
@@ -564,6 +564,14 @@ Module lower(const salus::Program& program, bool debug) {
     for (const auto& f : program.functions) {
         ids.emplace(&f, declarations.size());
         declarations.push_back(&f);
+    }
+    // A live object may outlast the last construction of its type in the edited source.
+    if (debug) {
+        for (const auto& structure : program.structures) {
+            if (!structure.destructor) continue;
+            ids.emplace(&*structure.destructor, declarations.size());
+            declarations.push_back(&*structure.destructor);
+        }
     }
     Types types(module, ids, declarations);
     bool timed = false;

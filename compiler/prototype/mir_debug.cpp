@@ -20,6 +20,7 @@
 // a closed channel ends the session instead of the process.
 
 #include "mir_breakpoints.hpp"
+#include "mir_reload.hpp"
 #include "editor_text.hpp"
 
 #include <algorithm>
@@ -77,7 +78,6 @@ const char* rule_message(std::string_view problem) {
     return "condition allows only scalar literals, locals, arithmetic, comparisons and numeric casts";
 }
 
-using editor::EditorColumns;
 using editor::json_string;
 
 
@@ -85,7 +85,7 @@ using editor::json_string;
 // time; the mutex still orders them across the worker threads.
 class Session : public Debugger {
 public:
-    Session(const Module& module, std::ostream& out) : rules_(module), lines_(rules_.lines()), out_(out) {}
+    Session(LiveCode& code, std::ostream& out) : out_(out) { live = &code; }
 
     // Runs before the program starts; false when the session already ended.
     virtual bool launch() = 0;
@@ -103,8 +103,7 @@ protected:
         throw SessionEnded{};
     }
 
-    BreakpointRules rules_;
-    std::vector<int> lines_;
+    BreakpointRules& rules() { return live->current().rules; }
     std::ostream& out_;
     std::mutex mutex_;
     std::uint64_t tasks_ = 0;
@@ -117,20 +116,16 @@ protected:
 #if !defined(_WIN32)
 class EditorBridge final : public Session {
 public:
-    EditorBridge(const Module& module, std::string_view source, std::ostream& out)
-        : Session(module, out), columns_(source) {
+    EditorBridge(LiveCode& code, std::ostream& out) : Session(code, out) {
 #ifdef F_SETNOSIGPIPE
         (void)fcntl(event_fd, F_SETNOSIGPIPE, 1);
 #endif
     }
 
     bool launch() override {
-        std::string event = R"({"event":"ready","breakpointRules":true,"panicBreakpoints":true,"lines":[)";
-        for (std::size_t i = 0; i < lines_.size(); ++i) {
-            if (i > 0) event += ',';
-            event += std::to_string(lines_[i]);
-        }
-        event += "]}";
+        std::string event = R"({"event":"ready","breakpointRules":true,"panicBreakpoints":true,"hotReload":)";
+        event += live->locked() ? "false" : "true";
+        event += revision_fields() + '}';
         const std::lock_guard lock(mutex_);
         if (emit(event) && serve(nullptr, nullptr, nullptr)) return true;
         ended_ = true;
@@ -152,7 +147,7 @@ public:
         std::string event = R"({"event":"panic")" + coordinates(at) + ",\"kind\":";
         json_string(event, kind);
         event += unwinding ? ",\"unwinding\":true}" : ",\"unwinding\":false}";
-        if (!emit(event) || !serve(&stack, nullptr, nullptr)) end();
+        if (!emit(event) || !serve(&stack, &at, nullptr)) end();
     }
 
     void task_finished(std::uint64_t task) noexcept override {
@@ -165,10 +160,17 @@ public:
     }
 
 private:
+    std::string revision_fields() const {
+        const auto& image = live->current();
+        return ",\"revision\":" + std::to_string(image.id) + ",\"hash\":\"" + image.hash +
+               "\",\"lines\":" + ids(image.rules.lines());
+    }
+
     std::string coordinates(const DebugSite& at) const {
         return ",\"task\":" + std::to_string(at.task) + ",\"frame\":" + std::to_string(at.frame) +
                ",\"depth\":" + std::to_string(at.depth) + ",\"line\":" + std::to_string(at.pos.line) +
-               ",\"column\":" + std::to_string(columns_.get(at.pos));
+               ",\"column\":" + std::to_string(live->revision(at.revision)->columns.get(at.pos)) +
+               (live->current().id == 1 ? "" : ",\"revision\":" + std::to_string(at.revision));
     }
 
     // bp ID LINE<TAB>hHIT<TAB>cCONDITION. Prefixes keep empty fields unambiguous.
@@ -182,7 +184,7 @@ private:
         const auto hit = fields.substr(first + 1, second - first - 1);
         const auto condition = fields.substr(second + 1);
         if (!id || !line || !hit.starts_with('h') || !condition.starts_with('c')) return false;
-        const auto problem = rules_.set(id, line, condition.substr(1), hit.substr(1));
+        const auto problem = rules().set(id, line, condition.substr(1), hit.substr(1));
         std::string event = R"({"event":"bound","id":)" + std::to_string(id) + ",\"problem\":";
         json_string(event, problem);
         return emit(event + '}');
@@ -204,12 +206,21 @@ private:
             const std::optional<std::string> command = read_command();
             if (!command) return false;
             if (*command == "go") return true;
+            if (command->starts_with("reload ")) {
+                const auto result = live->reload(std::string_view(*command).substr(7), at);
+                std::string event = R"({"event":"reloaded","status":")" + result.status + '"';
+                if (result.status == "compile") {
+                    event += ",\"line\":" + std::to_string(result.error.line) + ",\"column\":" +
+                             std::to_string(result.error.column) + ",\"code\":\"" + result.diagnostic + '"';
+                }
+                if (!emit(event + revision_fields() + '}')) return false;
+            }
             if (*command == "panic on") break_panics_ = true;
             if (*command == "panic off") break_panics_ = false;
             if (command->starts_with("bp ") && !bind(std::string_view(*command).substr(3))) return false;
-            if (command->starts_with("delbp ")) rules_.erase(positive_int(std::string_view(*command).substr(6)));
-            if (*command == "match" && at) {
-                if (!matches) matches = rules_.match(*at, *evaluate);
+            if (command->starts_with("delbp ")) rules().erase(positive_int(std::string_view(*command).substr(6)));
+            if (*command == "match" && at && evaluate) {
+                if (!matches) matches = rules().match(*at, *evaluate);
                 if (!emit(R"({"event":"matches","ids":)" + ids(matches->hits) + ",\"errors\":" + ids(matches->errors) + '}')) return false;
             }
             if (*command == "stack" && !emit(stack_event(stack ? (*stack)() : std::vector<DebugFrame>{}))) {
@@ -227,7 +238,8 @@ private:
             event += "{\"id\":" + std::to_string(frame.id) + ",\"name\":";
             json_string(event, frame.name);
             event += ",\"line\":" + std::to_string(frame.pos.line) +
-                     ",\"column\":" + std::to_string(columns_.get(frame.pos)) + ",\"locals\":[";
+                     ",\"column\":" + std::to_string(live->revision(frame.revision)->columns.get(frame.pos)) +
+                     (live->current().id == 1 ? "" : ",\"revision\":" + std::to_string(frame.revision)) + ",\"locals\":[";
             for (std::size_t j = 0; j < frame.locals.size(); ++j) {
                 const DebugLocal& local = frame.locals[j];
                 if (j > 0) event += ',';
@@ -302,7 +314,6 @@ private:
         return error == 0;
     }
 
-    EditorColumns columns_;
     std::string buffer_;
     bool eof_ = false;
 };
@@ -319,6 +330,7 @@ constexpr std::string_view help_text =
     "  b LINE [hit N|>=N|%N] [if EXPR]   break on matching visits in any task; b lists them\n"
     "  d LINE        delete the breakpoint on LINE\n"
     "  panic [on|off]  show or change whether to stop before a runtime panic unwinds\n"
+    "  reload        check and apply saved function bodies; existing calls finish in their revision\n"
     "  bt            show the call stack of the stopped task\n"
     "  locals        show the visible locals of the current frame\n"
     "  q, quit       stop the program and end the session\n"
@@ -327,14 +339,15 @@ constexpr std::string_view help_text =
 
 class Terminal final : public Session {
 public:
-    Terminal(const Module& module, std::string path, std::ostream& out,
+    Terminal(LiveCode& code, std::string path, std::ostream& out,
              std::istream& in, std::ostream& ui)
-        : Session(module, out), path_(std::move(path)), in_(in), ui_(ui) {}
+        : Session(code, out), path_(std::move(path)), in_(in), ui_(ui) {}
 
     bool launch() override {
         const std::lock_guard lock(mutex_);
-        ui_ << "Salus debugger: " << path_ << ", " << lines_.size()
-            << (lines_.size() == 1 ? " executable line" : " executable lines")
+        const auto lines = rules().lines().size();
+        ui_ << "Salus debugger: " << path_ << ", " << lines
+            << (lines == 1 ? " executable line" : " executable lines")
             << ". Type 'help' for commands; 'c' starts the program.\n";
         for (;;) {
             const auto input = prompt();
@@ -376,7 +389,7 @@ public:
     void site(const DebugSite& at, const DebugStack& stack, const DebugEvaluate& evaluate) override {
         const std::lock_guard lock(mutex_);
         if (ended_) throw SessionEnded{};
-        const auto matches = rules_.match(at, evaluate);
+        const auto matches = at.revision == live->current().id ? rules().match(at, evaluate) : BreakpointMatches{};
         for (int id : matches.errors) say("condition error on line " + std::to_string(id) + "; skipped this visit");
         const bool breakpoint = !matches.hits.empty();
         if (!breakpoint && !stepped(at)) return;
@@ -422,7 +435,7 @@ private:
                     backtrace(frames);
                 } else if (command == "locals") {
                     locals(frames);
-                } else if (!breakpoint_command(command, argument) && !general_command(command)) {
+                } else if (!breakpoint_command(command, argument) && !general_command(command, &at)) {
                     say("unknown command; type 'help'");
                 }
                 continue;
@@ -480,7 +493,22 @@ private:
         return path_ + ':' + std::to_string(pos.line) + ':' + std::to_string(pos.column);
     }
 
-    bool general_command(const std::string& command) {
+    bool general_command(const std::string& command, const DebugSite* site = nullptr) {
+        if (command == "reload") {
+            const auto result = live->reload({}, site);
+            std::string message = reload_message(result.status);
+            if (result.status == "compile")
+                message += " [" + result.diagnostic + "] at " + location(result.error);
+            if (result.status == "applied") {
+                for (const auto& [line, args] : breakpoints_) {
+                    const auto problem = rules().set(line, line, args.condition, args.hit);
+                    if (!problem.empty()) say("breakpoint on line " + std::to_string(line) + ": " + rule_message(problem));
+                }
+                message += " (revision " + std::to_string(live->current().id) + ")";
+            }
+            say(message);
+            return true;
+        }
         if (command != "h" && command != "help") return false;
         ui_ << help_text << std::flush;
         return true;
@@ -503,7 +531,9 @@ private:
             }
             std::string list = "breakpoints on line";
             list += breakpoints_.size() == 1 ? "" : "s";
-            for (const auto& [line, description] : breakpoints_) list += ' ' + std::to_string(line) + description;
+            for (const auto& [line, spec] : breakpoints_) {
+                list += " " + std::to_string(line) + spec.description();
+            }
             say(list);
             return true;
         }
@@ -512,7 +542,7 @@ private:
         if (!line || (!add && !options.empty())) {
             say("expected a line number: " + command + " LINE");
         } else if (!add) {
-            rules_.erase(line);
+            rules().erase(line);
             say(breakpoints_.erase(line) ? "deleted the breakpoint on line " + std::to_string(line)
                                          : "no breakpoint on line " + std::to_string(line));
         } else {
@@ -531,16 +561,15 @@ private:
             }
             if (word == "if" && !rest.empty()) condition = rest;
             else if (!word.empty()) { say("expected b LINE [hit N|>=N|%N] [if EXPR]"); return true; }
-            const auto problem = rules_.set(line, line, condition, hit);
+            const auto problem = rules().set(line, line, condition, hit);
             if (problem == "line") {
                 say("line " + std::to_string(line) + " has no executable statement");
             } else if (!problem.empty()) {
                 say(rule_message(problem));
             } else {
-                auto& description = breakpoints_[line];
-                description = hit.empty() ? "" : " [hit " + hit + "]";
-                if (!condition.empty()) description += " [conditional]";
-                say("breakpoint on line " + std::to_string(line) + description);
+                breakpoints_[line] = {std::move(condition), std::move(hit)};
+                const auto& spec = breakpoints_.at(line);
+                say("breakpoint on line " + std::to_string(line) + spec.description());
             }
         }
         return true;
@@ -549,7 +578,7 @@ private:
     void backtrace(const std::vector<DebugFrame>& frames) {
         for (std::size_t i = 0; i < frames.size(); ++i) {
             ui_ << '#' << i << ' ' << frames[i].name << " at " << location(frames[i].pos) << " (frame "
-                << frames[i].id << ")\n";
+                << frames[i].id << (frames[i].revision == live->current().id ? "" : ", revision " + std::to_string(frames[i].revision)) << ")\n";
         }
         ui_ << std::flush;
     }
@@ -568,7 +597,16 @@ private:
     std::string path_;
     std::istream& in_;
     std::ostream& ui_;
-    std::map<int, std::string> breakpoints_; // Line and printable hit mode; conditions can contain private comments.
+    struct TerminalRule {
+        std::string condition, hit;
+        std::string description() const {
+            std::string text;
+            if (!hit.empty()) text = " [hit " + hit + "]";
+            if (!condition.empty()) text += " [conditional]";
+            return text;
+        }
+    };
+    std::map<int, TerminalRule> breakpoints_;
     bool started_ = true;
     Mode mode_ = Mode::Run;
     std::uint64_t task_ = 0;              // Selected task of the current step.
@@ -590,17 +628,19 @@ bool editor_channels_open() {
 }
 
 bool debug(const Module& module, const std::string& path, std::string_view source, bool editor,
-           std::ostream& out, std::ostream& audit, std::ostream* hits, const RunOptions& options, std::optional<int>* result) {
+           std::ostream& out, std::ostream& audit, std::ostream* hits, const RunOptions& options, std::optional<int>* result,
+           bool playback, std::vector<ReloadPoint>* reloads) {
+    LiveCode code(module, path, source, playback || options.choices, reloads);
     std::unique_ptr<Session> session;
     if (editor) {
 #if defined(_WIN32)
         (void)source;
         throw std::logic_error("the editor debug bridge requires macOS or Linux");
 #else
-        session = std::make_unique<EditorBridge>(module, source, out);
+        session = std::make_unique<EditorBridge>(code, out);
 #endif
     } else {
-        session = std::make_unique<Terminal>(module, path, out, std::cin, std::cerr);
+        session = std::make_unique<Terminal>(code, path, out, std::cin, std::cerr);
     }
     if (!session->launch()) {
         session->ended();

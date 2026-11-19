@@ -132,11 +132,14 @@ struct DebugLocal {
     std::string name, type, value;
 };
 
+class LiveCode;
+
 struct DebugFrame {
     std::uint64_t id;
     std::string name;
     Position pos; // Current site of the frame (parser position).
     std::vector<DebugLocal> locals;
+    unsigned revision = 1;
 };
 
 struct DebugSite {
@@ -145,6 +148,7 @@ struct DebugSite {
     Position pos;       // Parser position; columns count characters.
     bool line_entry;    // First site, new line, or a backward jump within this frame.
     const Instruction* instruction;
+    unsigned revision = 1;
 };
 
 struct DebugPredicate;
@@ -154,6 +158,7 @@ using DebugStack = std::function<std::vector<DebugFrame>()>;
 class Debugger {
 public:
     virtual ~Debugger() = default;
+    LiveCode* live = nullptr;
     virtual std::uint64_t task_started() = 0;
     virtual void task_finished(std::uint64_t task) noexcept = 0;
     // Called before a site runs; returns when execution may continue.
@@ -194,7 +199,7 @@ std::optional<int> run(const Module& module, std::ostream& out, std::ostream& au
 // Returns true on normal completion, false when the client ends the session.
 bool debug(const Module& module, const std::string& path, std::string_view source, bool editor,
            std::ostream& out, std::ostream& audit, std::ostream* hits, const RunOptions& options,
-           std::optional<int>* result = nullptr);
+           std::optional<int>* result = nullptr, bool playback = false, std::vector<ReloadPoint>* reloads = nullptr);
 // True when descriptors 3 (readable) and 4 (writable) are open for --editor.
 bool editor_channels_open();
 void emit_llvm(const Module& module, const std::string& source, std::ostream& ir,

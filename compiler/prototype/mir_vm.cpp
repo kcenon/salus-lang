@@ -1,4 +1,5 @@
 #include "mir.hpp"
+#include "mir_reload.hpp"
 
 #include "i32.hpp"
 #include "mir_breakpoints.hpp"
@@ -57,6 +58,8 @@ struct ArrayValue {
 };
 
 struct Object {
+    std::shared_ptr<const CodeRevision> retained;
+    const Module* origin; // Defines the shape and destructor indices of this value.
     Type type;
     Position created;            // MakeStruct position (or array creation position).
     std::vector<Value> children; // Struct fields in declaration order, or array elements.
@@ -64,7 +67,11 @@ struct Object {
 };
 
 struct Frame {
+    const Module* image;
     const Function* function;
+    unsigned revision;
+    std::shared_ptr<const CodeRevision> retained;
+    std::shared_ptr<int> async_lease;
     std::vector<Value> slots;
     Index pc = 0;
     Index result_slot = none; // Caller slot receiving the return value.
@@ -121,13 +128,22 @@ private:
                               "double panic while unwinding: " + secondary.message}};
     }
 
-    void push_frame(Index function_index, Index result_slot) {
-        if (function_index >= module_.functions.size()) {
-            throw std::logic_error("mir::run: call target out of range");
+    void push_frame(const Module& origin, Index index, Index result_slot) {
+        const Module* image = &origin;
+        unsigned revision = 1;
+        std::shared_ptr<int> lease;
+        if (debugger_ && debugger_->live) {
+            auto& live = *debugger_->live;
+            const auto& name = origin.functions.at(index).name;
+            image = &live.current().code;
+            index = live.current().functions.at(name);
+            revision = live.current().id;
+            lease = live.retain_async(name);
         }
-        const Function& function = module_.functions[function_index];
-        frames_.push_back(Frame{&function, std::vector<Value>(function.slots.size()), 0, result_slot,
-                                debugger_ ? debugger_->frame_started() : 0, none});
+        const Function& fn = image->functions.at(index);
+        auto retained = debugger_ && debugger_->live ? debugger_->live->image() : nullptr;
+        frames_.push_back(Frame{image, &fn, revision, std::move(retained), std::move(lease), std::vector<Value>(fn.slots.size()),
+                                0, result_slot, debugger_ ? debugger_->frame_started() : 0, none});
     }
 
     // -- Debugging -------------------------------------------------------------
@@ -139,7 +155,7 @@ private:
         const Type type = frame.function->slots.at(binding.slot);
         const Value& value = slot(frame, binding.slot);
         if (std::holds_alternative<std::monostate>(value)) {
-            return module_.owns(type) ? "<moved>" : "<uninitialized>";
+            return frame.image->owns(type) ? "<moved>" : "<uninitialized>";
         }
         switch (type.kind) {
         case Type::Text:
@@ -167,7 +183,7 @@ private:
         std::vector<DebugFrame> stack;
         for (auto frame = frames_.rbegin(); frame != frames_.rend(); ++frame) {
             const Function& fn = *frame->function;
-            DebugFrame entry{frame->debug_id, fn.name, fn.pos, {}};
+            DebugFrame entry{frame->debug_id, fn.name, fn.pos, {}, frame->revision};
             Index scope = fn.parameters > 0 && fn.bindings.size() >= fn.parameters ? fn.parameters - 1 : none;
             if (fault && frame->debug_pc != none) {
                 entry.pos = frame == frames_.rbegin() ? *fault : fn.code.at(frame->debug_pc).pos;
@@ -194,7 +210,7 @@ private:
     void panic(const char* kind, Position pos) {
         if (!debugger_) return;
         out_.flush();
-        const DebugSite at{task_, frames_.back().debug_id, frames_.size(), pos, false, nullptr};
+        const DebugSite at{task_, frames_.back().debug_id, frames_.size(), pos, false, nullptr, frames_.back().revision};
         debugger_->panic(at, kind, unwinding_ > 0, [this, pos] { return debug_stack(pos); });
     }
 
@@ -217,7 +233,7 @@ private:
         if (!debugger_) return;
         out_.flush(); // Program output so far precedes the stop.
         const bool entry = previous.line != inst.pos.line || inst.pos.column <= previous.column;
-        debugger_->site({task_, frame.debug_id, frames_.size(), inst.pos, entry, &inst},
+        debugger_->site({task_, frame.debug_id, frames_.size(), inst.pos, entry, &inst, frame.revision},
                         [this] { return debug_stack(); },
                         [&](const DebugPredicate& predicate) { return test_condition(frame, predicate); });
     }
@@ -257,7 +273,7 @@ private:
     // -- Ownership: moving and clearing -------------------------------------
 
     bool move_only(const Frame& frame, Index index) const {
-        return module_.owns(frame.function->slots.at(index));
+        return frame.image->owns(frame.function->slots.at(index));
     }
 
     // Moves a value out of a slot, leaving it empty.
@@ -315,7 +331,7 @@ private:
         object->released = true;
         Index destructor = none;
         if (object->type.kind == Type::Struct) {
-            destructor = module_.structures.at(object->type.shape).destructor;
+            destructor = object->origin->structures.at(object->type.shape).destructor;
         }
         const std::size_t n = object->children.size();
         cleanup(n + 1, [&](std::size_t i) {
@@ -340,7 +356,7 @@ private:
 
     // Synchronously runs the lowered destructor frame on a borrowed self.
     void invoke_destructor(Index function_index, const ObjectHandle& self) {
-        const Function& fn = module_.functions.at(function_index);
+        const Function& fn = self->origin->functions.at(function_index);
         hit(unwinding_ > 0 ? "mir.drop.unwind" : "mir.drop.normal", self->created);
         if (frames_.size() >= static_cast<std::size_t>(destructor_call_limit)) {
             fail("recursion", fn.pos, "recursion limit of " + std::to_string(destructor_call_limit) +
@@ -352,7 +368,7 @@ private:
         const std::size_t base = frames_.size();
         const Counter active(in_destructor_);
         coop::detail::SyncRegion synchronous;
-        push_frame(function_index, none);
+        push_frame(*self->origin, function_index, none);
         frames_.back().slots[0] = ObjectHandle(self); // Borrowed: never in owners.
         run_frames(base);
     }
@@ -536,11 +552,13 @@ private:
         if (type.kind != Type::Array) {
             throw std::logic_error("mir::run: expected an array slot");
         }
-        return module_.arrays.at(type.shape);
+        return frame.image->arrays.at(type.shape);
     }
 
     void make_object(Frame& frame, const Instruction& inst, std::size_t count) {
         auto object = std::make_shared<Object>();
+        object->origin = frame.image;
+        object->retained = frame.retained;
         object->type = frame.function->slots.at(inst.dst);
         object->created = inst.pos;
         object->children.reserve(count);
@@ -558,7 +576,7 @@ private:
             throw std::logic_error("mir::run: array initializer count does not match its shape");
         }
         const Type type = frame.function->slots.at(inst.dst);
-        if (module_.owns(type)) {
+        if (frame.image->owns(type)) {
             if (repeat && shape.length > 1) {
                 throw std::logic_error("mir::run: repeat of a move-only value");
             }
@@ -601,7 +619,7 @@ private:
         if (type.kind != Type::Struct) {
             throw std::logic_error("mir::run: expected a struct slot");
         }
-        const StructShape& shape = module_.structures.at(type.shape);
+        const StructShape& shape = frame.image->structures.at(type.shape);
         if (inst.args.size() != shape.fields.size()) {
             throw std::logic_error("mir::run: struct initializer count does not match its shape");
         }
@@ -661,10 +679,10 @@ private:
         if (inst.args.empty()) {
             throw std::logic_error("mir::run: spawn lacks a scope operand");
         }
-        if (inst.target >= module_.functions.size()) {
+        if (inst.target >= frame.image->functions.size()) {
             throw std::logic_error("mir::run: spawn target out of range");
         }
-        const Function& callee = module_.functions[inst.target];
+        const Function& callee = frame.image->functions[inst.target];
         if (inst.args.size() - 1 != callee.parameters || callee.parameters > callee.slots.size()) {
             throw std::logic_error("mir::run: spawn arity mismatch for `" + callee.name + "`");
         }
@@ -674,7 +692,8 @@ private:
         for (std::size_t i = 1; i < inst.args.size(); ++i) {
             captured.push_back(transfer(frame, inst.args[i]));
         }
-        const Module& module = module_;
+        const Module& module = *frame.image;
+        auto lease = debugger_ && debugger_->live ? debugger_->live->retain_async(callee.name) : nullptr;
         std::ostream& out = out_;
         std::ostream& audit = audit_;
         std::ostream* hits = hits_;
@@ -682,7 +701,10 @@ private:
         const Index target = inst.target;
         coop::StackTasks::spawn(
             scope,
-            [&module, &out, &audit, hits, debugger, target, arguments = std::move(captured)]() mutable {
+            [&module, &out, &audit, hits, debugger, target, retained = frame.retained, lease = std::move(lease),
+             arguments = std::move(captured)]() mutable {
+                (void)retained; // The submitting frame can return before the child runs.
+                (void)lease; // A submitted future stays live until completion or cancellation.
                 Machine child(module, out, audit, hits, debugger);
                 child.run_task(target, std::move(arguments));
                 return 0;
@@ -835,10 +857,10 @@ void Machine::step() {
         break;
     case Op::Call: {
         hit("mir.call", inst.pos);
-        if (inst.target >= module_.functions.size()) {
+        if (inst.target >= frame.image->functions.size()) {
             throw std::logic_error("mir::run: call target out of range");
         }
-        const Function& callee = module_.functions[inst.target];
+        const Function& callee = frame.image->functions[inst.target];
         const int limit = in_destructor_ > 0 ? destructor_call_limit : call_limit;
         if (frames_.size() >= static_cast<std::size_t>(limit)) {
             fail("recursion", inst.pos, "recursion limit of " + std::to_string(limit) +
@@ -853,7 +875,7 @@ void Machine::step() {
             arguments.push_back(transfer(frame, inst.args[i]));
         }
         frame.pc = next;
-        push_frame(inst.target, inst.dst);
+        push_frame(*frame.image, inst.target, inst.dst);
         Frame& callee_frame = frames_.back();
         for (std::size_t i = 0; i < arguments.size(); ++i) {
             callee_frame.slots[i] = std::move(arguments[i]);
@@ -984,12 +1006,12 @@ Value Machine::run_task(Index function_index, std::vector<Value> arguments) {
     };
     if (debugger_) {
         task_ = debugger_->task_started();
-        if (module_.tasks) coop::StackTasks::observe_panics([this](const char* kind, Position pos) {
+        if (module_.tasks || debugger_->live) coop::StackTasks::observe_panics([this](const char* kind, Position pos) {
             panic(kind, pos); // This worker is parked while the coordinator inspects its frames.
         });
     }
     const Finish finish{debugger_, task_};
-    push_frame(function_index, none);
+    push_frame(module_, function_index, none);
     Frame& root = frames_.back();
     if (arguments.size() != root.function->parameters) {
         throw std::logic_error("mir::run: task arity mismatch for `" + root.function->name + "`");
@@ -1014,7 +1036,7 @@ std::optional<int> run(const Module& module, std::ostream& out, std::ostream& au
     };
     int value;
     try {
-        if (module.tasks || options.choices || options.input) {
+        if (module.tasks || options.choices || options.input || (debugger && debugger->live)) {
             coop::TaskHit observe;
             if (hits) observe = [&](const char* name, Position pos) {
                 out.flush();

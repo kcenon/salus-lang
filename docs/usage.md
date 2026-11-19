@@ -528,6 +528,30 @@ fingerprint=$(python3 -c 'import json; print(json.load(open("report.json"))["fin
 
 같은 두 옵션을 `run --engine ast|mir`, `build -o OUTPUT`, `emit-llvm`에서도 쓴다. 파일 입력을 썼다면 인터프리터·디버거 또는 빌드된 프로그램을 실행할 때 `--input FILE`을 함께 준다. 소스가 달라지면 검사·빌드를 시작하기 전에, 입력이 달라지면 프로그램이 출력을 내기 전에 종료 코드 2로 멈춘다. 경로를 옮겨도 바이트가 같으면 검사에 통과한다. 소스 전체와 고정 입력 전체를 SHA-256으로 식별하며 입력 해시 계산에는 소스의 해시도 포함한다. 실제 실행을 기록한 파일의 재생은 다음 절에서 다룬다. [VS Code에서 결과 저장하기](../editors/vscode/README.md#탐색한-결과를-저장하고-다시-열기)
 
+## 디버깅 중 함수 본문 바꾸기
+
+다음 소스를 `trial.sal`로 저장하고 `./compiler/prototype/build/salus debug --record trial.salrec trial.sal`로 연다.
+
+```salus
+module trial;
+fn pick(x: i32) -> i32 {
+    let n = x + 0;
+    n
+}
+fn main() {
+    io::println(pick(3));
+    io::println(pick(3));
+}
+```
+
+1. 디버거에 `b 4`, `c`를 차례로 입력한다. 첫 번째 `pick` 호출이 멈추면 `locals`에서 `n = 3`을 확인한다.
+2. 편집기에서 `x + 0`을 `x + 10`으로 고쳐 저장한다. 디버거에서 `reload`를 입력하면 리비전 2가 적용된다. `bt`는 진행 중인 첫 호출이 리비전 1임을 표시한다.
+3. `c`로 계속한다. 첫 호출이 `3`을 출력한 뒤 두 번째 호출이 같은 중단점에 멈춘다. `locals`의 `n`은 `13`이다. 마지막 `c`를 입력하면 `13`을 출력하고 종료한다.
+
+다른 터미널에서 `./compiler/prototype/build/salus replay trial.salrec --info`를 실행하면 `replayable`이 `false`이고 `reloads`에 교체한 지점이 하나 있다. 교체 없이 끝까지 실행한 디버그 기록은 일반 실행 기록처럼 재생할 수 있다. 강제로 프로세스를 종료하면 파일을 완성할 수 없다. [실행 기록과 키 위치](#실행을-기록하고-중단점에서-다시-열기)
+
+구조체 필드의 순서·타입, 함수 매개변수·반환 타입, 계약이 달라지면 현재 코드가 계속 실행된다. 선언을 바꾼 프로그램을 실행하려면 재시작한다. 바뀐 비동기 함수의 퓨처가 생성되었거나 실행·대기 중일 때는 해당 퓨처가 끝난 뒤 다시 `reload`한다. VS Code 명령과 저장 시 자동 적용도 같은 검사기를 사용한다. [VS Code 핫 리로드](../editors/vscode/README.md#디버깅-중-함수-본문-바꾸기)
+
 ## 실행을 기록하고 중단점에서 다시 열기
 
 저장소 루트에서 다음 명령으로 타임아웃을 한 번 실행하고 재생할 수 있다. 예제는 가상 시계 3에서 자식을 취소하고 `timeout`을 출력한다.

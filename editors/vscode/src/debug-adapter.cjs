@@ -3,7 +3,23 @@
 // vscode 모듈 없이 Node 기본 모듈만 사용한다.
 const fs = require("node:fs");
 const os = require("node:os");
+const { createHash } = require("node:crypto");
 const path = require("node:path");
+
+const reloadErrors = {
+  interface: "함수 선언, 계약 또는 타입 레이아웃이 바뀌었습니다. 디버그 세션을 재시작하세요.",
+  async: "수정한 비동기 함수가 실행 중이거나 대기 중입니다. 해당 호출이 끝난 뒤 다시 적용하세요.",
+  replay: "결정적 재생에서는 소스가 고정됩니다. 일반 F5 세션에서 적용하세요.",
+  unreadable: "디버깅 중인 원본 파일을 읽을 수 없습니다.",
+  stale: "저장한 뒤 파일이 다시 변경되었습니다. 다시 적용하세요.",
+  compile: "수정한 소스를 검사하지 못했습니다."
+};
+function sourceHash(bytes) { return createHash("sha256").update(bytes).digest("hex"); }
+
+function snapshot(program) {
+  const bytes = fs.readFileSync(program);
+  return { hash: sourceHash(bytes), content: bytes.toString("utf8") };
+}
 
 const THREAD = 1;
 const MASK = "<masked>";
@@ -151,6 +167,12 @@ class SalusDebugSession {
     this.events = null;             // FD 4
     this.buffer = "";
     this.bridge = "starting";       // running stops at sites, optionally matches rules and fetches a stack
+    this.revision = 1;
+    this.snapshots = new Map();
+    this.publishedSources = new Set();
+    this.reload = null;
+    this.reloadSupport = false;
+    this.diskChanged = false;
     this.lines = null;              // ready가 알려 준 실행 가능한 줄
     this.ruleSupport = false;
     this.panicFilter = false;       // 클라이언트가 켠 런타임 패닉 필터
@@ -278,6 +300,8 @@ class SalusDebugSession {
     if (this.requested) return this.abortLaunch(CANCELLED);
     let child;
     try {
+      // Keep the exact source for old frames even if the user saves over the original file.
+      try { this.snapshots.set(1, snapshot(args.program)); } catch { /* The compiler reports source I/O failures. */ }
       child = await this.spawn(args);
       if (typeof child?.once !== "function" || typeof child.kill !== "function") throw new TypeError();
     } catch (error) {
@@ -334,6 +358,7 @@ class SalusDebugSession {
 
   bridgeEvent(message) {
     const kind = message?.event;
+    if (kind === "reloaded") return this.onReloaded(message);
     if (kind === "bound") {
       if (!this.ruleSupport || !positive(message.id) || typeof message.problem !== "string" ||
           (message.problem !== "" && !Object.hasOwn(ruleProblems, message.problem))) return this.broken();
@@ -355,7 +380,14 @@ class SalusDebugSession {
     else this.onStack(message.frames);
   }
 
-  onReady({ lines, breakpointRules, panicBreakpoints }) {
+  onReady({ lines, breakpointRules, panicBreakpoints, hotReload, hash }) {
+    this.reloadSupport = hotReload === true;
+    if (!this.reloadSupport) this.snapshots.clear();
+    if (this.reloadSupport && this.snapshots.get(1)?.hash !== hash) {
+      try { this.snapshots.set(1, snapshot(this.program)); } catch { /* Compare below. */ }
+      if (this.snapshots.get(1)?.hash !== hash)
+        return this.broken("디버거를 시작하는 동안 소스가 변경되었습니다. 다시 시작하세요.");
+    }
     this.lines = new Set(lines);
     this.ruleSupport = breakpointRules === true;
     this.panicSupport = panicBreakpoints === true;
@@ -373,11 +405,47 @@ class SalusDebugSession {
     this.maybeGo();
   }
 
-  onSite({ task, frame, depth, line, column, lineEntry }) {
+  beginReload(after) {
+    if (!this.reload || this.reload.sent) return false;
+    this.reload.sent = true;
+    this.reload.after = after;
+    this.write("reload " + this.reload.source.hash);
+    return true;
+  }
+
+  onReloaded(message) {
+    const job = this.reload;
+    if (!job?.sent || !Array.isArray(message.lines) || !message.lines.every(positive)) return this.broken();
+    const applied = message.status === "applied";
+    if (message.revision !== this.revision + (applied ? 1 : 0) ||
+        message.hash !== (applied ? job.source.hash : this.snapshots.get(this.revision)?.hash) ||
+        (!applied && message.status !== "unchanged" && !Object.hasOwn(reloadErrors, message.status))) return this.broken();
+    this.reload = null;
+    this.diskChanged = message.status === "stale" || job.source.hash !== message.hash;
+    if (applied) {
+      this.revision = message.revision;
+      this.snapshots.set(this.revision, job.source);
+      this.lines = new Set(message.lines);
+      const list = this.breakpoints.get(this.programKey) || [];
+      for (const b of list) delete b.bound;
+      this.syncRules(this.programKey, [], list);
+      for (const b of list) this.event("breakpoint", {reason: "changed", breakpoint: this.describe(b, this.programKey)});
+    }
+    let error = reloadErrors[message.status];
+    if (message.status === "compile" && positive(message.line) && positive(message.column) && /^E_[A-Z0-9_]+$/.test(message.code))
+      error += ' [' + message.code + '] ' + message.line + '행 ' + message.column + '열';
+    this.respond(job.request, error && new RequestError(error), {status: message.status, revision: this.revision});
+    if (this.stop && this.client.invalidated) this.event("invalidated", {areas: ["stacks"]});
+    job.after?.();
+  }
+
+  onSite(message) {
+    if (this.beginReload(() => this.onSite(message))) return;
+    const {task, frame, depth, line, column, lineEntry, revision = 1} = message;
     this.bridge = "paused";
-    const site = { task, frame, depth, line, column };
+    const site = { task, frame, depth, line, column, revision };
     const fresh = lineEntry ?? this.track(site);
-    if (fresh && this.candidates(line).some(b => b.bound === "pending" || b.bound === "")) {
+    if (revision === this.revision && fresh && this.candidates(line).some(b => b.bound === "pending" || b.bound === "")) {
       this.probe = site;
       this.bridge = "matching";
       return this.write("match");
@@ -386,7 +454,9 @@ class SalusDebugSession {
   }
 
   // 정리하기 전의 프레임은 stack 또는 go를 기다리는 동안만 유효하다.
-  onPanic({ task, frame, depth, line, column, kind, unwinding }) {
+  onPanic(message) {
+    if (this.beginReload(() => this.onPanic(message))) return;
+    const {task, frame, depth, line, column, kind, unwinding} = message;
     if (!this.panicSupport) return this.broken();
     if (!this.panicFilter && !this.stopOnPanic) return this.command("go");
     this.pending = { reason: "exception", site: { task, frame, depth, line, column }, exception: { kind, unwinding } };
@@ -429,7 +499,7 @@ class SalusDebugSession {
       exception,
       frames: frames.map(frame => ({
         id: ++this.handles, ref: ++this.handles, nativeId: frame.id, name: clean(frame.name, 128),
-        line: frame.line, column: frame.column, locals: frame.locals.map(maskLocal)
+        line: frame.line, column: frame.column, revision: frame.revision || 1, locals: frame.locals.map(maskLocal)
       }))
     };
     const body = { reason, threadId: THREAD, allThreadsStopped: true };
@@ -439,6 +509,7 @@ class SalusDebugSession {
       body.text = panicText(exception);
     }
     this.event("stopped", body);
+    this.beginReload();
   }
 
   // 작업마다 호출 깊이별 마지막 site를 기억한다. 같은 호출이 같은 줄을 앞으로 계속 실행하면
@@ -455,7 +526,7 @@ class SalusDebugSession {
   decide(site, fresh, matches) {
     const plan = this.plan;
     if (plan && !plan.task) return { reason: plan.kind === "any" ? "step" : plan.kind };
-    const hits = fresh ? this.candidates(site.line)
+    const hits = fresh && site.revision === this.revision ? this.candidates(site.line)
       .filter(b => (!b.condition && !b.hit) || matches.includes(b.id)).map(b => b.id) : [];
     if (hits.length) return { reason: "breakpoint", hits };
     if (!plan) return undefined;
@@ -513,6 +584,7 @@ class SalusDebugSession {
   }
 
   resume(args, kind) {
+    if (this.reload?.sent) fail("함수 본문을 적용하고 있습니다.");
     const { site, frames } = this.stopped(args.threadId);
     this.stop = null;
     // A second call in the same expression may reuse a depth after the first one returns.
@@ -549,6 +621,15 @@ class SalusDebugSession {
     return result;
   }
 
+  frameSource(frame) {
+    const name = path.basename(this.program);
+    if (this.snapshots.has(frame.revision) && (frame.revision !== this.revision || this.diskChanged)) {
+      this.publishedSources.add(frame.revision);
+      return { name: name + " (리비전 " + frame.revision + ")", path: this.program, sourceReference: frame.revision };
+    }
+    return { name, path: this.program };
+  }
+
   nativeLine(line) {
     const native = Number.isSafeInteger(line) ? line + (this.client.lines1 ? 0 : 1) : 0;
     return positive(native) ? native : 0;
@@ -576,9 +657,13 @@ class SalusDebugSession {
   // SIGTERM 이후에도 프로세스가 살아 있으면 SIGKILL로 끝내고 실제 종료를 기다린다.
   stopChild(force) {
     if (!this.child || this.exit || (this.killTimer && !force)) return;
-    this.commands?.destroy();
+    const graceful = !force && this.recordFile && this.commands?.writable;
     try {
-      this.child.kill(force ? "SIGKILL" : "SIGTERM");
+      if (graceful) this.commands.end();
+      else {
+        this.commands?.destroy();
+        this.child.kill(force ? "SIGKILL" : "SIGTERM");
+      }
     } catch {
       // 이미 끝난 프로세스다.
     }
@@ -633,6 +718,8 @@ class SalusDebugSession {
   finish() {
     if (this.ended) return;
     this.ended = true;
+    if (this.reload) this.respond(this.reload.request, new RequestError("적용 전에 디버그 세션이 끝났습니다."));
+    this.reload = null;
     this.event("terminated");
   }
 }
@@ -641,7 +728,7 @@ class SalusDebugSession {
 const requests = {
   initialize(args) {
     if (this.client) fail("이미 초기화한 세션입니다.");
-    this.client = { lines1: args.linesStartAt1 !== false, columns1: args.columnsStartAt1 !== false };
+    this.client = { lines1: args.linesStartAt1 !== false, columns1: args.columnsStartAt1 !== false, invalidated: args.supportsInvalidatedEvent === true };
     this.event("initialized");
     return { supportsConfigurationDoneRequest: true, supportsEvaluateForHovers: true, supportsTerminateRequest: true,
       supportsConditionalBreakpoints: true, supportsHitConditionalBreakpoints: true, supportsExceptionInfoRequest: true,
@@ -657,6 +744,7 @@ const requests = {
     this.program = args.program;
     this.fingerprint = args.scheduleFingerprint;
     this.replayFile = args.replayFile;
+    this.recordFile = args.recordFile;
     this.programKey = pathKey(args.program);
     this.noDebug = args.noDebug === true;
     this.stopOnPanic = args.stopOnPanic === true && !this.noDebug;
@@ -673,6 +761,10 @@ const requests = {
     const key = typeof file === "string" && path.isAbsolute(file) ? pathKey(file) : undefined;
     const specs = Array.isArray(args.breakpoints) ? args.breakpoints
       : Array.isArray(args.lines) ? args.lines.map(line => ({ line })) : [];
+    if (positive(args.source?.sourceReference)) {
+      return {breakpoints: specs.map(spec => ({verified: false, line: spec?.line,
+        message: "이전 리비전에서는 스텝으로 이동할 수 있습니다. 새 중단점은 현재 원본에 설정하세요."}))};
+    }
     const previous = this.breakpoints.get(key) || [];
     const unused = [...previous];
     const list = specs.map(spec => {
@@ -719,15 +811,37 @@ const requests = {
     return { threads: [{ id: THREAD, name: this.stop ? `Salus 작업 ${this.stop.site.task}` : "Salus" }] };
   },
 
+  "salus/reload"(args, request) {
+    if (!this.reloadSupport || this.ended || this.requested || this.noDebug)
+      fail("일반 Salus MIR 디버그 세션과 핫 리로드를 지원하는 컴파일러가 필요합니다.");
+    if (this.reload) fail("이미 함수 본문 적용을 기다리고 있습니다.");
+    let source;
+    try { source = snapshot(this.program); } catch { fail(reloadErrors.unreadable); }
+    this.reload = { request, source, sent: false };
+    if (this.stop || this.bridge === "ready") this.beginReload();
+    return DEFER;
+  },
+
+  source(args) {
+    const source = this.publishedSources.has(args.sourceReference) && this.snapshots.get(args.sourceReference);
+    if (!source) fail("이 세션의 소스 리비전을 찾을 수 없습니다.");
+    return {content: source.content, mimeType: "text/x-salus"};
+  },
+
   stackTrace(args) {
     const { frames } = this.stopped(args.threadId);
+    // A save can race a reload or take place with reload-on-save disabled.
+    if (this.reloadSupport) {
+      try { this.diskChanged = sourceHash(fs.readFileSync(this.program)) !== this.snapshots.get(this.revision).hash; }
+      catch { this.diskChanged = true; }
+    }
     const start = Number.isSafeInteger(args.startFrame) && args.startFrame > 0 ? args.startFrame : 0;
     const end = Number.isSafeInteger(args.levels) && args.levels > 0 ? start + args.levels : frames.length;
-    const source = { name: path.basename(this.program), path: this.program };
     return {
       totalFrames: frames.length,
       stackFrames: frames.slice(start, end).map(frame => ({
-        id: frame.id, name: frame.name, source,
+        id: frame.id, name: frame.name,
+        source: this.frameSource(frame),
         line: this.clientLine(frame.line), column: this.clientColumn(frame.column)
       }))
     };

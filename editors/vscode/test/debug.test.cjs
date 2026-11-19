@@ -737,3 +737,49 @@ test("disconnect during launch answers immediately and reaps a late process", as
   assert.equal(c.history.filter(m => m.event === "terminated").length, 1);
   assert.equal(c.stdout, "");
 });
+
+test("hot reload keeps the active stack and source snapshot while rebinding conditional breakpoints", async t => {
+  const c = new Client(t, [
+    "module replace;", "fn pick(x: i32) -> i32 {", "    let n = x + 0;", "    n", "}",
+    "fn main() {", "    io::println(pick(2));", "    io::println(pick(2));", "}"
+  ]);
+  const original = fs.readFileSync(c.program, "utf8");
+  await c.start([{line: 4, condition: "x == 2"}]);
+  await c.event("stopped");
+  assert.equal((await c.locals((await c.stack())[0])).values.n, "2");
+  fs.writeFileSync(c.program, original.replace("x + 0", "unknown()"));
+  assert.ok((await c.stack())[0].source.sourceReference, "an independently saved edit must not relabel the old frame");
+  assert.equal((await c.raw("salus/reload")).success, false);
+  const [stale] = await c.stack();
+  assert.ok(stale.source.sourceReference);
+  const historical = await c.request("setBreakpoints", {source: stale.source, breakpoints: [{line: 4}]});
+  assert.equal(historical.breakpoints[0].verified, false);
+  assert.equal((await c.request("source", {sourceReference: stale.source.sourceReference})).content, original);
+  fs.writeFileSync(c.program, original.replace("x + 0", "x + 10"));
+  assert.deepEqual(await c.request("salus/reload"), {status: "applied", revision: 2});
+  assert.equal((await c.stack())[0].source.sourceReference, stale.source.sourceReference);
+  assert.equal((await c.step("continue")).reason, "breakpoint");
+  const [active, caller] = await c.stack();
+  assert.equal(active.source.path, c.program);
+  assert.equal(caller.source.sourceReference, stale.source.sourceReference);
+  assert.equal((await c.locals(active)).values.n, "12");
+  assert.equal((await c.raw("source", {sourceReference: 999})).success, false);
+  await c.request("continue", {threadId: 1});
+  await c.event("terminated");
+  assert.equal(c.stdout, "2\n12\n");
+});
+
+test("a reload requested during program input takes effect at the next executable site", async t => {
+  const c = new Client(t, [
+    "module waiting;", "fn value() -> i32 { 2 }", "fn main() {", '    io::println("ready");',
+    "    let input = io::read_line();", "    io::println(value());", "}"
+  ], {input: null});
+  await c.start();
+  if (!c.stdout.includes("ready")) await new Promise(resolve => c.child.stdout.once("data", resolve));
+  fs.writeFileSync(c.program, fs.readFileSync(c.program, "utf8").replace("{ 2 }", "{ 13 }"));
+  const change = c.raw("salus/reload");
+  c.child.stdin.end("typed\n");
+  assert.equal((await change).body.revision, 2);
+  await c.event("terminated");
+  assert.equal(c.stdout, "ready\n13\n");
+});

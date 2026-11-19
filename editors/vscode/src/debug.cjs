@@ -19,7 +19,7 @@ function sourceUri(program, folder) {
 // Program stdin/stdout stay in a terminal. Only the debugger uses the two extra pipes.
 function launchProgram(compiler, config) {
   const { program } = config;
-  const args = config.replayFile ? replayArgs(config, true) : ["debug", "--editor", ...scheduleArgs(config), program];
+  const args = config.replayFile ? replayArgs(config, true) : ["debug", "--editor", ...(config.recordFile ? ["--record", config.recordFile] : []), ...scheduleArgs(config), program];
   const child = spawn(compiler, args, {
     cwd: programDirectory(program), stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"], windowsHide: true
   });
@@ -123,6 +123,33 @@ function activateDebug(context, runProgram) {
     }
   };
 
+  const reloads = new WeakMap();
+  function applyBodies(session) {
+    const active = reloads.get(session);
+    if (active) { active.again = true; return active.done; }
+    const job = {again: false};
+    reloads.set(session, job);
+    job.done = (async () => {
+      try {
+        let result;
+        do {
+          job.again = false;
+          try {
+            const latest = await session.customRequest("salus/reload");
+            if (!result || latest.status === "applied") result = latest;
+          }
+          catch (error) { if (!job.again) throw error; }
+        } while (job.again);
+        return result;
+      } finally { reloads.delete(session); }
+    })();
+    return job.done;
+  }
+  function liveSession() {
+    const session = vscode.debug.activeDebugSession;
+    return vscode.workspace.isTrusted && session?.type === "salus" && !session.configuration.noDebug &&
+      !session.configuration.replayFile && !session.configuration.schedulePath ? session : undefined;
+  }
   const factory = {
     createDebugAdapterDescriptor(debugSession) {
       const messages = new vscode.EventEmitter();
@@ -147,6 +174,26 @@ function activateDebug(context, runProgram) {
   context.subscriptions.push(
     vscode.debug.registerDebugConfigurationProvider("salus", provider),
     vscode.debug.registerDebugAdapterDescriptorFactory("salus", factory),
+    vscode.workspace.onDidSaveTextDocument(doc => {
+      const session = liveSession();
+      if (!session || doc.uri.fsPath !== session.configuration.program ||
+          !vscode.workspace.getConfiguration("salus.debug", doc.uri).get("reloadOnSave", false)) return;
+      applyBodies(session).catch(error => vscode.window.showErrorMessage(error.message));
+    }),
+    vscode.commands.registerCommand("salus.reloadFunctions", async () => {
+      try {
+        const session = liveSession();
+        if (!session) throw new Error("일반 Salus F5 디버그 세션에서 함수 본문을 적용하세요.");
+        const uri = await savedSource(sourceUri(session.configuration.program, session.workspaceFolder));
+        if (!uri) return;
+        const result = await applyBodies(session);
+        if (result.status === "applied") vscode.window.showInformationMessage("Salus 함수 본문을 적용했습니다. 리비전 " + result.revision);
+        return result;
+      } catch (error) {
+        vscode.window.showErrorMessage(error.message);
+        return false;
+      }
+    }),
     vscode.commands.registerCommand("salus.debugFile", async arg => {
       try {
         const uri = await savedSource(arg);

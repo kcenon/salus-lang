@@ -1,6 +1,7 @@
 #pragma once
 
 #include <compare>
+#include <cstdint>
 #include <iosfwd>
 #include <optional>
 #include <string>
@@ -78,6 +79,7 @@ struct Parameter {
     Position pos;
     std::string name;
     TypeRef type;
+    bool exported = false; // Structure fields can be exported.
 };
 
 struct Contract {
@@ -96,6 +98,7 @@ struct Function {
     std::vector<Statement> body;
     std::vector<Contract> contracts; // In declaration order.
     bool is_async = false;           // Declared as 'async fn'.
+    bool exported = false;
 };
 
 struct Structure {
@@ -103,11 +106,20 @@ struct Structure {
     std::string name;
     std::vector<Parameter> fields;
     std::optional<Function> destructor; // ~Name, with an implicit self parameter of type Name.
+    bool exported = false;
+};
+
+struct ReloadPoint {
+    std::uint64_t task;
+    std::uint32_t revision; // Revision of the frame at the time of the edit.
+    Position position;
 };
 
 struct Program {
     std::vector<Function> functions;
     std::vector<Structure> structures;
+    std::string module_name;
+    std::vector<std::string> imports;
 };
 
 inline bool is_comparison(std::string_view op) {

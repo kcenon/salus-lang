@@ -70,7 +70,11 @@ void recorded_run(const Program& program, const std::string& source, const std::
             auto module = mir::lower(program, debug);
             if (options.task_trace) module.tasks = true;
             if (debug) {
-                if (!mir::debug(module, path, source, editor, std::cout, std::cerr, hits, options, &result)) return;
+                if (!mir::debug(module, path, source, editor, std::cout, std::cerr, hits, options, &result,
+                                playback != nullptr, playback ? nullptr : &r.reloads)) {
+                    if (playback) return;
+                    r.interrupted = true;
+                }
             } else result = mir::run(module, std::cout, std::cerr, hits, options);
         } else result = detail::execute_checked(detail::analyze(program), std::cout, std::cerr, options);
     } catch (const Diagnostic& diagnostic) {

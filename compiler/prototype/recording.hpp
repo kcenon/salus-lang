@@ -2,6 +2,7 @@
 
 #include "replay_fingerprint.hpp"
 #include "schedule_tape.hpp"
+#include "syntax.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -28,6 +29,9 @@ struct Recording {
         std::uint32_t line, column;
         bool operator==(const Failure&) const = default;
     };
+    std::vector<ReloadPoint> reloads;
+    bool interrupted = false;
+    bool replayable() const { return reloads.empty() && !interrupted; }
     std::optional<Failure> failure;
     std::optional<std::int32_t> result; // Empty for unit and panics.
 };

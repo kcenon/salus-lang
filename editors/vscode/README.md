@@ -9,7 +9,7 @@
 VS Code의 **Extensions: Install from VSIX...** 명령에서 사용하는 운영체제와 CPU에 맞는 VSIX를 선택한다. Apple Silicon Mac에서는 터미널에서도 아래처럼 설치할 수 있다. 패키지에는 Salus 인터프리터, 컴파일러와 네이티브 런타임이 들어 있다. [VS Code의 VSIX 설치 안내](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
 
 ```sh
-code --install-extension editors/vscode/salus-darwin-arm64-0.13.0.vsix
+code --install-extension editors/vscode/salus-darwin-arm64-0.14.0.vsix
 ```
 
 ## 편집기에서 실행하고 빌드하기
@@ -110,6 +110,16 @@ fn main() { io::println(divide(7, 0)); }
 }
 ```
 
+### 디버깅 중 함수 본문 바꾸기
+
+일반 **F5** 세션에서 `.sal` 파일의 함수 본문을 수정한 뒤 명령 팔레트에서 **Salus: 수정한 함수 본문 적용**을 실행한다. 이 명령은 디버깅을 시작한 원본을 저장하고 검사한다. 중단점에 있으면 그 자리에서 적용하고, 프로그램이 실행 중이면 다음 문장이나 패닉 지점에서 적용한다. 터미널 입력을 기다리는 프로그램에는 입력을 주면 된다.
+
+이미 시작한 호출은 원래 본문과 지역 변수를 유지한다. 새 호출부터 수정한 코드를 사용한다. 호출 스택에서 **리비전 1**처럼 번호가 붙은 프레임을 열면 당시 소스를 볼 수 있다. 원본 파일의 중단점은 새 리비전의 실행 가능한 줄과 조건으로 다시 검사하고 적중 횟수를 새로 센다.
+
+- 매번 저장할 때 적용하려면 설정에서 **Salus › Debug: Reload On Save**를 켠다. 기본 설정에서는 명령을 실행한 시점에 적용한다.
+- 검사 오류는 편집한 파일에서 고치고 다시 적용한다. 모듈 선언, 함수 시그니처·계약 또는 구조체 필드가 바뀌면 세션을 재시작한다. 본문을 수정한 비동기 함수에 대기 중인 호출이 있으면 그 호출이 끝난 뒤 다시 적용한다.
+- 디버깅을 기록하려면 `launch.json`의 해당 구성에 `"recordFile": "${workspaceFolder}/trial.salrec"`을 추가한다. 새 파일 이름을 사용한다. `salus replay trial.salrec --info`는 본문을 교체한 태스크·소스 리비전·행·열을 보여 준다. 변경한 세션과 중간에 끝낸 세션은 결정적 재생에서 제외한다.
+
 ### 실제 실행을 기록하고 다시 디버그하기
 
 1. 신뢰한 VS Code 창에서 `.sal` 파일을 연다. **… → Salus: 실행 기록 저장**을 누르고 새 `.salrec` 파일 이름을 정한다.
@@ -189,7 +199,7 @@ npm test
 npm run package
 ```
 
-패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.13.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 문서·저장 시 서식 지정, 정의 이동·참조·호버·개요, 린트, 두 인터프리터, REPL 입력, 네이티브 빌드, 디버거, 스케줄 재현, 암호화된 기록을 저장하고 창을 다시 연 뒤 중단점에서 재생하는 과정을 시험한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
+패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.14.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 문서·저장 시 서식 지정, 정의 이동·참조·호버·개요, 린트, 두 인터프리터, REPL 입력, 네이티브 빌드, 디버거의 수동·저장 시 본문 교체, 스케줄 재현, 암호화된 기록을 저장하고 창을 다시 연 뒤 중단점에서 재생하는 과정을 시험한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
 
 ```sh
 npm run test:editor -- "/Applications/Visual Studio Code.app/Contents/MacOS/Code"

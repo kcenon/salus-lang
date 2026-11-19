@@ -1,0 +1,153 @@
+#include "reload_interface.hpp"
+
+#include <algorithm>
+#include <cstddef>
+#include <map>
+#include <utility>
+#include <vector>
+
+namespace salus::mir {
+namespace {
+
+namespace ast = ::salus;
+
+// 모든 비교는 Position과 파생 값인 Expr::height를 무시한다.
+// 재귀 깊이는 파서가 유지하고 제한하는 트리 높이로 묶여 있다.
+
+// 정규화된 타입 철자만 비교한다.
+bool same_type(const ast::TypeRef& a, const ast::TypeRef& b) {
+    return a.name == b.name;
+}
+
+// 이름 있는 초기화 필드(Construct 전용).
+bool same_field_name(const ast::FieldName& a, const ast::FieldName& b) {
+    return a.name == b.name;
+}
+
+bool same_expr(const ast::Expr& a, const ast::Expr& b);
+
+bool same_statement(const ast::Statement& a, const ast::Statement& b) {
+    return a.kind == b.kind
+        && a.name == b.name
+        && same_type(a.annotation, b.annotation)
+        && std::ranges::equal(a.values, b.values, same_expr);
+}
+
+bool same_statements(const std::vector<ast::Statement>& a,
+                     const std::vector<ast::Statement>& b) {
+    return std::ranges::equal(a, b, same_statement);
+}
+
+bool same_expr(const ast::Expr& a, const ast::Expr& b) {
+    // text: 숫자 철자, 디코딩된 문자열, 경로, 메서드, 연산자, 캐스트 타입, 바인더 이름.
+    // unit: 단위가 붙은 숫자의 괄호 안 내용.
+    // body: Block의 중첩 문장(Scope/Timeout/If의 블록 포함).
+    return a.kind == b.kind
+        && a.text == b.text
+        && a.unit == b.unit
+        && std::ranges::equal(a.fields, b.fields, same_field_name)
+        && std::ranges::equal(a.args, b.args, same_expr)
+        && same_statements(a.body, b.body);
+}
+
+
+bool same_contract(const ast::Contract& a, const ast::Contract& b) {
+    return a.kind == b.kind
+        && a.binding == b.binding
+        && same_expr(a.predicate, b.predicate);
+}
+
+bool same_parameter_type(const ast::Parameter& a, const ast::Parameter& b) {
+    return same_type(a.type, b.type);
+}
+
+bool same_parameter_name(const ast::Parameter& a, const ast::Parameter& b) {
+    return a.name == b.name;
+}
+
+// 구조체 필드는 순서, 이름, 타입이 모두 같아야 한다.
+bool same_field(const ast::Parameter& a, const ast::Parameter& b) {
+    return a.name == b.name && a.exported == b.exported && same_type(a.type, b.type);
+}
+
+// 리로드 호환성에 필요한 외부 계약:
+// 이름, async 여부, 위치별 매개변수 타입, 결과 타입, 계약(종류, 바인더, 술어).
+bool same_signature(const ast::Function& a, const ast::Function& b) {
+    return a.name == b.name
+        && a.exported == b.exported && a.is_async == b.is_async
+        && std::ranges::equal(a.params, b.params, same_parameter_type)
+        && same_type(a.result, b.result)
+        && std::ranges::equal(a.contracts, b.contracts, same_contract);
+}
+
+// 매개변수 이름은 본문 안에서만 보이므로 이름 변경은 본문 편집으로 취급한다.
+// 전제: same_signature 통과로 매개변수 개수가 같다.
+bool same_body(const ast::Function& a, const ast::Function& b) {
+    return std::ranges::equal(a.params, b.params, same_parameter_name)
+        && same_statements(a.body, b.body);
+}
+
+// 서명이 다르면 false. 호환되는 async 함수의 본문이 바뀌었으면 이름을 기록한다.
+// 소멸자의 이름은 AST에 저장된 그대로 사용한다.
+bool compare_function(const ast::Function& running, const ast::Function& fresh,
+                      std::set<std::string>& changed) {
+    if (!same_signature(running, fresh)) {
+        return false;
+    }
+    if (fresh.is_async && !same_body(running, fresh)) {
+        changed.insert(fresh.name);
+    }
+    return true;
+}
+
+bool compare_structure(const ast::Structure& running, const ast::Structure& fresh,
+                       std::set<std::string>& changed) {
+    if (running.exported != fresh.exported) return false;
+    if (!std::ranges::equal(running.fields, fresh.fields, same_field)) {
+        return false;
+    }
+    if (running.destructor.has_value() != fresh.destructor.has_value()) {
+        return false;
+    }
+    // 소멸자도 일반 함수와 같은 규칙(이름 포함)으로 비교한다.
+    return !running.destructor
+        || compare_function(*running.destructor, *fresh.destructor, changed);
+}
+
+// Match declarations by name, retaining source order only within field and parameter lists.
+template <typename Decl, typename Compare>
+bool compare_by_name(const std::vector<Decl>& running, const std::vector<Decl>& fresh, Compare compare) {
+    if (running.size() != fresh.size()) return false;
+    std::map<std::string_view, const Decl*> names;
+    for (const auto& decl : fresh)
+        if (!names.emplace(decl.name, &decl).second) return false;
+    for (const auto& decl : running) {
+        const auto it = names.find(decl.name);
+        if (it == names.end() || !compare(decl, *it->second)) return false;
+    }
+    return true;
+}
+
+} // namespace
+
+ReloadChanges compare_reload(const salus::Program& running, const salus::Program& fresh) {
+    if (running.module_name != fresh.module_name ||
+        std::multiset<std::string>(running.imports.begin(), running.imports.end()) !=
+        std::multiset<std::string>(fresh.imports.begin(), fresh.imports.end())) return {false, {}};
+    std::set<std::string> changed;
+    const bool compatible =
+        compare_by_name(running.functions, fresh.functions,
+                        [&changed](const ast::Function& a, const ast::Function& b) {
+                            return compare_function(a, b, changed);
+                        })
+        && compare_by_name(running.structures, fresh.structures,
+                           [&changed](const ast::Structure& a, const ast::Structure& b) {
+                               return compare_structure(a, b, changed);
+                           });
+    if (!compatible) {
+        return ReloadChanges{false, {}};
+    }
+    return ReloadChanges{true, std::move(changed)};
+}
+
+} // namespace salus::mir

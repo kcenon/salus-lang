@@ -121,6 +121,8 @@ void save_recording(const fs::path& path, const Recording& recording) {
     key_bytes(key.bytes, false);
     auto payload = encode_recording(recording);
     std::string file(header);
+    if (header.size() + nonce_size + mac_size + payload.size() > max_record_file)
+        throw RecordError("recording exceeds the file size limit");
     file.resize(header.size() + nonce_size + mac_size + payload.size());
     auto* nonce = data(file) + header.size();
     auto* mac = nonce + nonce_size;

@@ -142,6 +142,12 @@ function activateTasks(context) {
       const args = replayArgs({ ...options, program: target.source, runMode: mode }, false);
       return startTask(task(target, "실행 기록 재생", target.compiler, args), options);
     }
+    if (options?.recordFile) {
+      mode ??= "mir";
+      if (!["ast", "mir"].includes(mode)) throw new Error("실행을 기록하려면 AST 또는 MIR 인터프리터를 선택하세요.");
+      return startTask(task(target, "실행 기록", target.compiler,
+        ["run", "--engine", mode, "--record", options.recordFile, target.source]), options);
+    }
     if (mode === undefined) mode = vscode.workspace.getConfiguration("salus.run", target.uri).get("engine", "ast");
     if (mode === "ast" || mode === "mir") {
       const args = ["run", ...(mode === "mir" ? ["--engine", "mir"] : []), ...scheduleArgs(options), target.source];

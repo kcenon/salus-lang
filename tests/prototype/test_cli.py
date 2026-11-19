@@ -2,6 +2,7 @@
 import itertools
 import hashlib
 import json
+from contextlib import contextmanager
 from fractions import Fraction
 import operator
 import os
@@ -821,6 +822,165 @@ async fn main() {
                      ("run", "--trace-tasks", "--trace-tasks"), ("run", "--trace-result", "--trace-result"),
                      ("check", "--trace-tasks"), ("check", "--trace-result")):
             self.assertEqual(invoke(*args, self.source).returncode, 2)
+
+    @contextmanager
+    def live_debugger(self, *args):
+        import select
+        import time
+        env = dict(os.environ, XDG_STATE_HOME=str(self.source.parent / "private state"))
+        with subprocess.Popen([BINARY, "debug", *map(str, args), self.source], env=env, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+            def prompt(command=None):
+                if command is not None:
+                    child.stdin.write(command.encode() + b"\n")
+                    child.stdin.flush()
+                data = b""
+                end = time.monotonic() + 10
+                while not data.endswith(b"(salus) "):
+                    self.assertTrue(select.select([child.stderr], [], [], max(0, end - time.monotonic()))[0], data)
+                    chunk = os.read(child.stderr.fileno(), 4096)
+                    self.assertTrue(chunk, data)
+                    data += chunk
+                return data.decode()
+            try:
+                prompt()
+                yield child, prompt
+            finally:
+                if child.poll() is None: child.kill()
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_hot_reload_pins_active_calls_and_marks_the_actual_recording(self):
+        original = ("module reload;\nfn answer() -> i32 {\n    let value: i32 = 1;\n    value\n}\n"
+                    'fn main() {\n    io::println("once");\n    io::println(answer());\n    io::println(answer());\n}\n')
+        edited = ("module reload;\n" + original[original.index("fn main"):]+
+                  'fn answer() -> i32 {\n    let value: i32 = 17;\n    value\n}\n')
+        self.write(original)
+        record = self.source.with_suffix(".salrec")
+        with self.live_debugger("--record", record) as (child, prompt):
+            prompt("b 4")
+            self.assertIn("[breakpoint] answer", prompt("continue"))
+            self.assertIn("value: i32 = 1", prompt("locals"))
+            self.write(edited)
+            self.assertIn("revision 2", prompt("reload"))
+            self.assertIn("revision 1", prompt("bt"))
+            self.assertIn("unchanged", prompt("reload"))
+            out, err = child.communicate(b"continue\n", timeout=10)
+            self.assertEqual((child.returncode, out), (0, b"once\n1\n17\n"), err)
+        report = json.loads(self.recorded("replay", record, "--info").stdout)
+        self.assertFalse(report["replayable"])
+        self.assertFalse(report["interrupted"])
+        self.assertEqual(report["reloads"], [{"task": "1", "revision": 1, "line": 4, "column": 5}])
+        self.source.unlink()
+        refused = self.recorded("replay", record)
+        self.assertEqual((refused.returncode, refused.stdout), (2, b""))
+        self.assertIn(b"deterministic replay unavailable", refused.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_hot_reload_rejects_incompatible_edits_atomically_and_can_retry(self):
+        base = ("module edits;\nexport struct Data { x: i32; y: bool; }\n"
+                "fn read(x: f64[mg]) -> i32 pre(x > 0[mg]) { 5 }\n"
+                "fn main() {\n    io::println(read(1[mg]));\n}\n")
+        self.write(base)
+        with self.live_debugger() as (child, prompt):
+            prompt("step")
+            for edit in (base.replace("edits;", "edits2;"), base.replace("export struct", "struct"),
+                         base.replace("x: i32; y: bool;", "y: bool; x: i32;"),
+                         base.replace("f64[mg]", "f64[g]"), base.replace("> 0", ">= 0"),
+                         base.replace("fn read", "async fn read"), base + "fn added() {}\n"):
+                self.write(edit)
+                self.assertIn("restart required", prompt("reload"))
+            self.write(base.replace("{ 5 }", "{ unknown() }"))
+            self.assertIn("failed checking", prompt("reload"))
+            self.write(base.replace("{ 5 }", "{ 12 }"))
+            self.assertIn("revision 2", prompt("reload"))
+            out, err = child.communicate(b"continue\n", timeout=10)
+            self.assertEqual((child.returncode, out), (0, b"12\n"), err)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_hot_reload_blocks_queued_and_suspended_futures_until_join(self):
+        src = ("module tasks;\nasync fn consume(ch: Channel<i32>) {\n    let v = ch.recv().await;\n"
+               "    io::println(v);\n}\nasync fn main() {\n    let ch = channel::bounded(1);\n"
+               "    task::scope(async |s| {\n        s.spawn(consume(ch));\n        ch.send(4).await;\n"
+               "    }).await;\n    io::println(9);\n}\n")
+        for order in ("receiver-first", "sender-first"):
+            self.write(src)
+            with self.subTest(order=order), self.live_debugger("--schedule", order) as (child, prompt):
+                prompt("b 10")
+                prompt("b 12")
+                self.assertIn("[breakpoint]", prompt("c"))
+                self.write(src.replace("println(v)", "println(v + 1)"))
+                self.assertIn("live or queued future", prompt("reload"))
+                self.assertIn("[breakpoint]", prompt("c"))
+                self.assertIn("revision 2", prompt("reload"))
+                out, err = child.communicate(b"continue\n", timeout=10)
+                self.assertEqual((child.returncode, out), (0, b"4\n9\n"), err)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_hot_reload_preserves_owned_layout_and_dispatches_current_destructor(self):
+        src = ('module heap;\nstruct Item { n: i32; ~Item() { io::println(1); } }\n'
+               'struct Other { b: bool; }\nfn make() -> Item { Item { n: 6 } }\n'
+               'fn read(item: Item) { io::println(item.n); }\nfn main() {\n'
+               '    let a = make();\n    read(a);\n}\n')
+        self.write(src)
+        with self.live_debugger() as (child, prompt):
+            prompt("b 8")
+            self.assertIn("[breakpoint]", prompt("c"))
+            edit = src.replace("println(1)", "println(11)").replace("io::println(item.n);",
+                "let x = [Other { b: true }]; io::println(item.n + 3);")
+            self.write(edit)
+            self.assertIn("revision 2", prompt("reload"))
+            out, err = child.communicate(b"continue\n", timeout=10)
+            self.assertEqual((child.returncode, out), (0, b"9\n11\n"), err)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_hot_reload_preserves_input_cursor_and_virtual_time(self):
+        src = ("module cursor;\nfn read() -> i32 { let s = io::read_line(); text::byte_len(s) }\n"
+               "async fn main() {\n    time::sleep_until(7).await;\n    io::println(read());\n"
+               "    io::println(read());\n}\n")
+        self.write(src)
+        fixture = self.source.with_suffix(".txt")
+        fixture.write_bytes(b"a\nabcd\n")
+        with self.live_debugger("--input", fixture) as (child, prompt):
+            prompt("b 6")
+            self.assertIn("[breakpoint]", prompt("c"))
+            self.write(src.replace("text::byte_len(s)", "text::byte_len(s) + time::now()"))
+            self.assertIn("revision 2", prompt("reload"))
+            out, err = child.communicate(b"c\n", timeout=10)
+            self.assertEqual((child.returncode, out), (0, b"2\n12\n"), err)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_hot_reload_dispatches_destructor_even_after_last_construction_is_removed(self):
+        src = ('module cleanup;\nstruct Guard { ~Guard() { io::println(1); } }\n'
+               'fn main() {\n    let guard = Guard {};\n    io::println(4);\n}\n')
+        self.write(src)
+        with self.live_debugger() as (child, prompt):
+            prompt("b 5")
+            self.assertIn("[breakpoint]", prompt("c"))
+            self.write(src.replace("println(1)", "println(11)").replace("let guard = Guard {};", ""))
+            self.assertIn("revision 2", prompt("reload"))
+            out, err = child.communicate(b"c\n", timeout=10)
+            self.assertEqual((child.returncode, out), (0, b"4\n11\n"), err)
+
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_hot_reload_fixed_replay_and_interrupted_recording(self):
+        self.write(program('io::println(123);'))
+        record = self.source.with_suffix(".salrec")
+        with self.live_debugger("--record", record) as (child, prompt):
+            prompt("step")
+            _, err = child.communicate(b"quit\n", timeout=10)
+            self.assertEqual(child.returncode, 0, err)
+        info = json.loads(self.recorded("replay", record, "--info").stdout)
+        self.assertEqual((info["replayable"], info["interrupted"], info["reloads"]), (False, True, []))
+        complete = self.source.with_name("complete.salrec")
+        self.assertEqual(self.recorded("run", "--record", complete, self.source).returncode, 0)
+        fixed = self.recorded("replay", complete, "--debug", stdin=b"reload\ncontinue\n")
+        self.assertEqual((fixed.returncode, fixed.stdout), (0, b"123\n"), fixed.stderr)
+        self.assertIn(b"fixed source", fixed.stderr)
+        with self.live_debugger("--schedule-path", "v1") as (child, prompt):
+            self.assertIn("fixed source", prompt("reload"))
+            child.communicate(b"quit\n", timeout=10)
+
 
     def recorded(self, *args, stdin=b"", state=None):
         env = dict(os.environ, XDG_STATE_HOME=str(state or self.source.parent / "private state"))

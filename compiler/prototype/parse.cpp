@@ -534,13 +534,13 @@ public:
                                    "e.g. module clinic.dosing;");
         }
         advance();
-        parse_dotted_name("module name");
+        program.module_name = parse_dotted_name("module name");
         expect_punct(";", "after the module declaration");
 
         while (is_word("import")) {
             start_line(formatting::Before::Line);
             advance();
-            parse_dotted_name("import name");
+            program.imports.push_back(parse_dotted_name("import name"));
             expect_punct(";", "after the import");
         }
 
@@ -569,16 +569,20 @@ private:
     void parse_item(Program& program) {
         start_line(formatting::Before::Section);
         const Position start = cur_.pos;
-        if (is_word("export")) advance();
+        const bool exported = is_word("export");
+        if (exported) advance();
         if (is_word("async")) {
             advance();
             if (!is_word("fn")) unexpected("'fn' after 'async' (only functions can be async)");
             program.functions.push_back(parse_function(start));
             program.functions.back().is_async = true;
+            program.functions.back().exported = exported;
         } else if (is_word("fn")) {
             program.functions.push_back(parse_function(start));
+            program.functions.back().exported = exported;
         } else if (is_word("struct")) {
             program.structures.push_back(parse_structure(start));
+            program.structures.back().exported = exported;
         } else {
             unexpected("'fn' or 'struct' to begin a declaration");
         }
@@ -778,12 +782,13 @@ private:
         unexpected("'>' " + std::string(context));
     }
 
-    void parse_dotted_name(std::string_view what) {
-        expect_name(what);
+    std::string parse_dotted_name(std::string_view what) {
+        std::string name = expect_name(what);
         while (is_punct(".")) {
             advance();
-            expect_name(what);
+            name += "." + expect_name(what);
         }
+        return name;
     }
 
     // ----- declarations ----------------------------------------------------
@@ -819,9 +824,11 @@ private:
                 unexpected("'}' to close struct '" + structure.name + "'");
             }
             start_line(formatting::Before::Line);
-            if (is_word("export")) advance();
+            const bool exported = is_word("export");
+            if (exported) advance();
             if (is_punct("~")) {
                 parse_destructor(structure);
+                structure.destructor->exported = exported;
                 continue;
             }
             if (is_word("fn")) {
@@ -829,6 +836,7 @@ private:
                                        "prototype; declare a top-level function instead");
             }
             Parameter field;
+            field.exported = exported;
             field.pos = cur_.pos;
             field.name = expect_name("a field name");
             expect_punct(":", "after the field name, followed by the field type");

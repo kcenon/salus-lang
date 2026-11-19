@@ -1,0 +1,74 @@
+#include "mir_reload.hpp"
+#include "cli_file.hpp"
+#include "reload_interface.hpp"
+#include "replay_fingerprint.hpp"
+
+namespace salus::mir {
+
+CodeRevision::CodeRevision(const Module& module, std::unique_ptr<Module> storage, unsigned number,
+                           const Program& program, std::string_view source)
+    : owned(std::move(storage)), code(module), id(number), hash(replay::source_digest(source)),
+      columns(source), rules(code) {
+    for (Index i = 0; i < code.functions.size(); ++i) functions.emplace(code.functions[i].name, i);
+    for (const auto& function : program.functions)
+        if (function.is_async) asynchronous.insert(function.name);
+}
+
+LiveCode::LiveCode(const Module& initial, const std::string& path, std::string_view source, bool locked,
+                   std::vector<ReloadPoint>* log)
+    : path_(path), declarations_(parse(source)), locked_(locked), log_(log) {
+    current_ = std::make_shared<CodeRevision>(initial, nullptr, 1, declarations_, source);
+    versions_.emplace(1, current_);
+}
+
+std::shared_ptr<int> LiveCode::retain_async(const std::string& name) {
+    if (!current().asynchronous.contains(name)) return {};
+    auto& weak = active_[name];
+    auto lease = weak.lock();
+    if (!lease) { lease = std::make_shared<int>(0); weak = lease; }
+    return lease;
+}
+
+ReloadResult LiveCode::reload(std::string_view expected_hash, const DebugSite* site) {
+    if (locked_) return {"replay", {}, {}};
+    const auto source = cli::read_file(path_);
+    if (!source) return {"unreadable", {}, {}};
+    const auto hash = replay::source_digest(*source);
+    if (!expected_hash.empty() && expected_hash != hash) return {"stale", {}, {}};
+    if (hash == current().hash) return {"unchanged", {}, {}};
+    try {
+        auto fresh = parse(*source);
+        const auto changes = compare_reload(declarations_, fresh);
+        if (!changes.compatible) return {"interface", {}, {}};
+        auto module = std::make_unique<Module>(lower(fresh, true));
+        for (const auto& name : changes.changed_async) {
+            const auto it = active_.find(name);
+            if (it != active_.end() && !it->second.expired()) return {"async", {}, {}};
+        }
+        const Module& code = *module;
+        auto next = std::make_shared<CodeRevision>(code, std::move(module), current().id + 1, fresh, *source);
+        // All potentially throwing work happens before replacing the running dispatch table.
+        std::erase_if(versions_, [](const auto& entry) { return entry.second.expired(); });
+        versions_.insert_or_assign(next->id, next);
+        if (log_) log_->push_back({site ? site->task : 0, site ? site->revision : current().id,
+                                   site ? site->pos : Position{0, 0}});
+        current_ = std::move(next);
+        declarations_ = std::move(fresh);
+        return {"applied", {}, {}};
+    } catch (const Diagnostic& d) {
+        return {"compile", d.pos, d.code};
+    }
+}
+
+const char* reload_message(std::string_view status) {
+    if (status == "applied") return "updated function bodies; existing calls keep their revision";
+    if (status == "unchanged") return "source is unchanged";
+    if (status == "interface") return "declarations, contracts or type layout changed; restart required";
+    if (status == "async") return "an edited async function has a live or queued future; retry after it finishes";
+    if (status == "replay") return "replay uses a fixed source; start a live debug session to reload";
+    if (status == "stale") return "source changed while preparing the reload; retry";
+    if (status == "compile") return "edited source failed checking";
+    return "cannot read the edited source";
+}
+
+} // namespace salus::mir

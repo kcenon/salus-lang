@@ -14,6 +14,12 @@ function sessionPath(uri) {
 }
 
 function resolveRecording(config, folder, program) {
+  if (config.recordFile !== undefined) {
+    if (typeof config.recordFile !== "string" || !config.recordFile.trim() || config.replayFile !== undefined ||
+        config.schedulePath !== undefined || config.replayInput !== undefined)
+      throw new Error("recordFile에 새 기록 파일 경로를 지정하고 재생 설정을 제거하세요.");
+    return { ...config, recordFile: path.resolve(folder?.uri.fsPath || path.dirname(program), config.recordFile) };
+  }
   if (config.replayFile === undefined && config.replayInput === undefined) return config;
   if (typeof config.replayFile !== "string" || !config.replayFile.trim())
     throw new Error("replayFile에 .salrec 파일 경로를 지정하세요.");
@@ -85,6 +91,7 @@ async function replayRecording(target, supplied) {
   } catch {
     throw new Error("기록을 열 수 없습니다. Salus 0.13 이상의 도구와 기록을 만든 사용자의 키, 파일 상태를 확인하세요.");
   }
+  if (info.replayable === false) throw new Error("핫 리로드 또는 중도 종료한 세션입니다. CLI의 replay --info에서 기록 지점을 확인하세요.");
   if (info.input === "external" && !input) {
     input = await chooseInput(target.uri, "기록할 때 사용한 입력 파일 선택");
     if (!input) return;

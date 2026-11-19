@@ -528,7 +528,75 @@ async function checkRunAndBuild(vscode, work, extension) {
   await checkSchedules(vscode, work);
   await checkRunProfiles(vscode, work, compiler);
   await checkRecording(vscode, work, compiler);
+  await checkHotReload(vscode, work, compiler);
 }
+
+async function checkHotReload(vscode, work, compiler) {
+  const uri = vscode.Uri.file(path.join(work, "핫 리로드.sal"));
+  const record = path.join(work, "revision history.salrec");
+  const original = [
+    "module live;", "fn pick(x: i32) -> i32 {", "    let n = x + 0;", "    n", "}",
+    "fn main() {", "    io::println(pick(3));", "    io::println(pick(3));", "    io::println(pick(3));", "}"
+  ].join("\n");
+  fs.writeFileSync(uri.fsPath, original);
+  const doc = await vscode.workspace.openTextDocument(uri);
+  const edit = async (before, after) => {
+    const editor = await vscode.window.showTextDocument(doc);
+    const offset = doc.getText().indexOf(before);
+    assert.ok(offset >= 0);
+    assert.ok(await editor.edit(e => e.replace(new vscode.Range(doc.positionAt(offset), doc.positionAt(offset + before.length)), after)));
+  };
+  const folder = vscode.workspace.getWorkspaceFolder(uri);
+  const target = folder ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+  const config = vscode.workspace.getConfiguration("salus.debug", uri);
+  const bp = new vscode.SourceBreakpoint(new vscode.Location(uri, new vscode.Position(3, 0)), true, "x == 3");
+  const messages = [];
+  let session;
+  const tracker = vscode.debug.registerDebugAdapterTrackerFactory("salus", {
+    createDebugAdapterTracker(s) { session = s; return { onDidSendMessage: m => messages.push(m) }; }
+  });
+  async function inspect(number, expected) {
+    await until("hot reload stop " + number, () => messages.filter(m => m.event === "stopped").length >= number);
+    const {stackFrames} = await session.customRequest("stackTrace", {threadId: 1});
+    const value = await session.customRequest("evaluate", {frameId: stackFrames[0].id, expression: "n"});
+    assert.equal(value.result, String(expected));
+    return stackFrames;
+  }
+  try {
+    vscode.debug.addBreakpoints([bp]);
+    assert.ok(await vscode.debug.startDebugging(folder, {type: "salus", request: "launch", name: "실행 중 함수 교체",
+      program: uri.fsPath, recordFile: folder ? path.basename(record) : record}));
+    await inspect(1, 3);
+    await edit("x + 0", "x + 10");
+    assert.ok(doc.isDirty);
+    const change = await vscode.commands.executeCommand("salus.reloadFunctions");
+    assert.equal(change?.revision, 2);
+    assert.equal(doc.isDirty, false);
+    const [old] = (await session.customRequest("stackTrace", {threadId: 1})).stackFrames;
+    const archived = await vscode.workspace.openTextDocument(vscode.debug.asDebugSourceUri(old.source, session));
+    assert.equal(archived.getText(), original);
+    await session.customRequest("continue", {threadId: 1});
+    const [active, caller] = await inspect(2, 13);
+    assert.equal(active.source.path, uri.fsPath);
+    assert.ok(caller.source.sourceReference);
+    await config.update("reloadOnSave", true, target);
+    await edit("x + 10", "x + 20");
+    assert.ok(await doc.save());
+    await until("automatic reload on save", () => messages.some(m => m.command === "salus/reload" && m.body?.revision === 3));
+    await session.customRequest("continue", {threadId: 1});
+    await inspect(3, 23);
+    await session.customRequest("continue", {threadId: 1});
+    await until("recorded debug session ended", () => messages.some(m => m.event === "terminated") && fs.existsSync(record));
+    const info = JSON.parse(execFileSync(compiler, ["replay", record, "--info"], {encoding: "utf8"}));
+    assert.equal(info.replayable, false);
+    assert.deepEqual(info.reloads.map(p => p.revision), [1, 2]);
+  } finally {
+    await config.update("reloadOnSave", undefined, target);
+    vscode.debug.removeBreakpoints([bp]);
+    tracker.dispose();
+  }
+}
+
 
 async function checkRecording(vscode, work, compiler, reopen = false) {
   const uri = vscode.Uri.file(path.join(work, "시간 기록.sal"));
@@ -812,7 +880,7 @@ if (require.main === module) {
     }
     assert.equal(fs.readFileSync(path.join(work, "passed"), "utf8"), require("../package.json").version);
     assert.equal(fs.readFileSync(path.join(work, "reopened"), "utf8"), "passed");
-    console.log("Salus formatting, navigation, lint, interactive REPL, AST/MIR execution, native builds, launch profiles, encrypted record/replay and MIR debugging passed in the VS Code extension host.");
+    console.log("Salus formatting, navigation, lint, interactive REPL, AST/MIR execution, native builds, launch profiles, encrypted record/replay, hot reload and MIR debugging passed in the VS Code extension host.");
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
