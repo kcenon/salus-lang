@@ -491,25 +491,31 @@ class Checker {
 public:
     Checker(const Program& program, Analysis& analysis) : program_(program), analysis_(analysis) {}
 
-    void check_module(ModuleCheck mode, Callers* callers = nullptr) {
+    void check_module(ModuleCheck mode, Callers* callers = nullptr,
+                      std::vector<Diagnostic>* diagnostics = nullptr, std::size_t limit = 1) {
         mm_ = parse_unit("mm", Position{});
         collect_structures();
         collect_signatures();
-        if (mode == ModuleCheck::Program || (mode == ModuleCheck::Library && analysis_.functions.contains("main")))
-            check_main();
-        auto body = [&](const Function& fn) {
-            if (mode != ModuleCheck::Editor) { check_body(fn); return; }
-            // A broken function in a live edit doesn't invalidate independent bodies.
-            immediate_ = nullptr;
-            scope_depth_ = 0;
-            in_contract_ = false;
-            try { check_body(fn); } catch (const Diagnostic&) {}
+        const auto independent = [&](auto inspect) {
+            try { inspect(); }
+            catch (const Diagnostic& diagnostic) {
+                if (diagnostics) diagnostics->push_back(diagnostic);
+                else if (mode != ModuleCheck::Editor) throw;
+            }
         };
-        for (const Function& fn : program_.functions) body(fn);
-        for (const Structure& structure : program_.structures) {
-            if (structure.destructor) body(*structure.destructor);
+        const auto full = [&] { return diagnostics && diagnostics->size() >= limit; };
+        if (mode == ModuleCheck::Program || (mode == ModuleCheck::Library && analysis_.functions.contains("main")))
+            independent([&] { check_main(); });
+        for (const Function& fn : program_.functions) {
+            if (full()) return;
+            independent([&] { check_body(fn); });
         }
-        if (mode != ModuleCheck::Editor) check_contract_calls();
+        for (const Structure& structure : program_.structures) {
+            if (full()) return;
+            if (structure.destructor) independent([&] { check_body(*structure.destructor); });
+        }
+        // Cross-function effects need a complete set of checked bodies.
+        if (mode != ModuleCheck::Editor && (!diagnostics || diagnostics->empty())) check_contract_calls();
         if (callers) *callers = std::move(callers_);
     }
 
@@ -722,6 +728,11 @@ private:
 
     void check_body(const Function& fn) {
         current_function_ = &fn;
+        // An earlier body in the same editor check may have failed inside a predicate or task.
+        immediate_ = nullptr;
+        scope_depth_ = 0;
+        in_contract_ = false;
+        predicate_outer_ = nullptr;
         const Signature& sig = analysis_.signatures.at(&fn);
         Scope scope;
         for (std::size_t i = 0; i < fn.params.size(); ++i) {
@@ -3730,6 +3741,18 @@ detail::Analysis detail::analyze(const Program& program, bool require_main, Call
     Analysis analysis;
     Checker(program, analysis).check_module(require_main ? ModuleCheck::Program : ModuleCheck::Library, callers);
     return analysis;
+}
+
+void detail::collect_diagnostics(const Program& program, bool require_main, std::size_t limit,
+                                 std::vector<Diagnostic>& diagnostics) {
+    Analysis analysis;
+    try {
+        Checker(program, analysis).check_module(require_main ? ModuleCheck::Program : ModuleCheck::Library,
+                                                nullptr, &diagnostics, limit);
+    } catch (const Diagnostic& diagnostic) {
+        // A declaration or a whole-module effect check cannot be recovered per body.
+        diagnostics.push_back(diagnostic);
+    }
 }
 
 void detail::analyze_document(const Program& program, Analysis& analysis) {

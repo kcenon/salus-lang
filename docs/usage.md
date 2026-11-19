@@ -12,6 +12,7 @@ python3 tools/verify.py
 
 | 검수할 동작 | 기대 결과 |
 |---|---|
+| 피보나치 재귀 | `match`로 기저 사례를 골라 연속 두 항을 구조체로 반환한다. AST 실행 결과는 `fib(10) = 55`, `fib(46) = 1836311903`이다. |
 | 정수 문맥 | 정수 나눗셈, 타입을 지정하지 않은 나눗셈, 오른쪽 피연산자가 `i32`인 덧셈이 차례로 `-3`, `-3.5`, `13`을 출력한다. |
 | 참·거짓 분기 | 같은 함수에 1과 0을 넣는다. 각각 `then` 한 줄 뒤에 `return=1`, `else` 한 줄 뒤에 `return=-1`이 나온다. |
 | 논리 연산 | 그룹 수가 0이면 나눗셈을 건너뛴다. 0, 3, 6을 차례로 전달하면 `false`, `true`, `false`가 각각 한 줄에 출력된다. |
@@ -27,7 +28,7 @@ python3 tools/verify.py
 | 정적 거부와 런타임 오류 | `2147483648`을 `i32`에 대입하면 `check`와 `run`이 모두 `E_TYPE`을 낸다. 0 나눗셈과 덧셈 오버플로는 `check`를 통과한 뒤 `run`에서 멈춘다. 출력과 진단을 한 스트림으로도 받아 패닉 직전의 순서를 확인한다. |
 | 단위·좌표계·환자 식별자 | 원본의 오류 위치와 `E_UNIT`, `E_SPACE`, `E_PHI`를 확인한다. 임시 복사본에 문서의 수정을 적용하면 각각 `250 mg/s`, `0 mm`, `accepted`가 출력된다. |
 
-전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러와 `clang++`, `PATH`에 있는 Git·Cargo·rustc와 Node.js 22 이상이 필요하다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있다. `--full`은 기본 검수에 이어 CLI·문서·M1·M2·G2 시험, 새니타이저를 적용한 Salus 컴파일러의 CLI·두 엔진 시험, Rust 비교판, 자동 파일럿 리허설, 실제 MIR을 사용하는 디버거 어댑터, VS Code 테스트 탐색기의 실행기와 검증 스크립트 자체 시험을 실행한다. M1에서는 397건의 단위 환산과 거부 진단을 MIR과 네이티브 양쪽에서 오라클과 대조한다. M2의 `m2-live`와 `m2-salus` 단계는 로컬 Rust와 Salus의 세 실행기에 단일 입원 및 재전송·거부 시나리오를 보내고 실제 ACK와 저장 결과를 대조한다. `m2-network`는 로컬 TCP 연결과 시험용 HTTP 서버로 저장 지연, 연결 중단, 응답 유실과 재전송을 재현한다. `m2-restart`는 수신기를 강제로 종료하고 같은 SQLite 저널로 재시작해 ACK·Patient·감사를 확인한다. G2에서는 16건을 일반 빌드와 네이티브 새니타이저 빌드로 각각 실행하고, 별도 수명 시험에서 정상 반환·패닉 뒤의 할당 수도 검사한다. [A01 단독 재현과 관측 파일 저장](prereg/m2-a01-equivalence.md#rust와-salus의-실행-비교) · [HAPI FHIR 서버에서 확인하기](prereg/m2-a01-equivalence.md#tcp와-fhir-r4로-재현하기) · [재시작 검증 명령](prereg/m2-a01-equivalence.md#수신기-재시작과-재전송)
+전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러와 `clang++`, `PATH`에 있는 Git·Cargo·rustc와 Node.js 22 이상이 필요하다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있다. `--full`은 기본 검수에 이어 CLI·문서·M1·M2·G2 시험, 새니타이저를 적용한 Salus 컴파일러의 CLI·두 엔진 시험, Rust 비교판, 자동 파일럿 리허설, 실제 MIR을 사용하는 디버거 어댑터, VS Code 린트와 테스트 탐색기의 실행기, 검증 스크립트 자체 시험을 실행한다. M1에서는 397건의 단위 환산과 거부 진단을 MIR과 네이티브 양쪽에서 오라클과 대조한다. M2의 `m2-live`와 `m2-salus` 단계는 로컬 Rust와 Salus의 세 실행기에 단일 입원 및 재전송·거부 시나리오를 보내고 실제 ACK와 저장 결과를 대조한다. `m2-network`는 로컬 TCP 연결과 시험용 HTTP 서버로 저장 지연, 연결 중단, 응답 유실과 재전송을 재현한다. `m2-restart`는 수신기를 강제로 종료하고 같은 SQLite 저널로 재시작해 ACK·Patient·감사를 확인한다. G2에서는 16건을 일반 빌드와 네이티브 새니타이저 빌드로 각각 실행하고, 별도 수명 시험에서 정상 반환·패닉 뒤의 할당 수도 검사한다. [A01 단독 재현과 관측 파일 저장](prereg/m2-a01-equivalence.md#rust와-salus의-실행-비교) · [HAPI FHIR 서버에서 확인하기](prereg/m2-a01-equivalence.md#tcp와-fhir-r4로-재현하기) · [재시작 검증 명령](prereg/m2-a01-equivalence.md#수신기-재시작과-재전송)
 
 ```sh
 python3 tools/verify.py --full
@@ -546,6 +547,22 @@ compiler/prototype/build/salus test --engines=both examples/batch_latency.sal
 각 실행에서 `total 600 ms, slow 2`가 출력된다. VS Code에서 `var slow`를 `let slow`로 바꾸면 `slow += 1`에 불변 바인딩 오류 `E_TYPE`이 표시된다. 선언을 복구한 뒤 `total += elapsed`를 `total += 1[kg]`로 바꾸면 시간과 질량을 더하는 줄에 `E_UNIT`이 표시된다. `slow += 1`에 중단점을 걸고 **F5**로 실행하면 두 번째로 멈췄을 때 지역 변수 `slow`의 값은 `1`이다.
 
 시제품은 초기값이 있는 지역 이름에 `=`, `+=`, `-=`, `*=`, `/=`를 지원한다. 산술 복합 대입은 왼쪽 값을 먼저 읽고 오른쪽을 한 번 계산한 뒤 결과를 저장한다. 일반 대입은 오른쪽 계산을 마친 뒤 이전 값을 해제한다. 소유한 구조체를 이미 이동했어도 이름 전체에 새 값을 대입하면 다시 사용할 수 있다. `var Entry::Row(item) = entry else { return; };`처럼 패턴으로 선언하면 성공했을 때 꺼낸 이름도 갱신할 수 있다. 대입식의 결과 타입은 `void`다. 필드와 배열 원소의 직접 대입은 후속 단계다.
+
+## 여러 진단을 한 번에 확인하기
+
+`check --max-errors N`에 양의 정수를 주면 복구할 수 있는 위치에서 검사를 계속해 최대 N개의 진단을 표준 오류에 쓴다. 기본 `check`는 첫 오류에서 끝난다. 정상 파일은 출력 없이 종료 코드 0, 소스 진단은 1, 잘못된 옵션은 2다. 함수만 있는 라이브러리에는 `--library`를 함께 쓸 수 있다. [VS Code에서 편집 중 검사하기](../editors/vscode/README.md#편집-중-오류-확인하기)
+
+아래 명령은 예제 사본을 표준 입력으로 전달한다. 30행 17열과 31행 19열에서 각각 `E_SYNTAX`가 나오는지 확인한다. 원래 예제에서는 `fib_pair`가 직전 두 항을 한 번의 재귀 호출로 구한다. `fib`의 입력 계약은 0부터 46까지다. 47번째 항은 시제품의 부호 있는 32비트 정수 범위를 넘는다. [예제와 경계값 테스트](../examples/fibonacci.sal)
+
+```sh
+make -C compiler/prototype
+sed -e 's/let small = fib(10);/let small = ;/' \
+    -e 's/let largest = fib(46);/let largest = ;/' examples/fibonacci.sal |
+  compiler/prototype/build/salus check --max-errors 50 --stdin fibonacci.sal
+compiler/prototype/build/salus test --engines=both examples/fibonacci.sal
+```
+
+문법 오류를 먼저 고치면 다음 검사에서 함수별 정적 오류를 확인할 수 있다. 끝나지 않은 문자열·주석처럼 이후의 토큰 경계를 결정할 수 없는 경우에는 그 지점까지의 진단이 나온다.
 
 ## 함수에 계약 붙이기
 

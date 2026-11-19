@@ -3,6 +3,7 @@
 #include "trace_links.hpp"
 
 #include <compare>
+#include <cstddef>
 #include <cstdint>
 #include <iosfwd>
 #include <optional>
@@ -203,6 +204,10 @@ inline bool select_schedule(std::string_view order, RunOptions& options) {
 }
 
 Program parse(std::string_view source);
+// Editor check: on valid source the same Program as parse(). Otherwise appends up to `limit`
+// diagnostics in source order, the first being the one parse() throws, resuming at the next
+// statement, import or declaration. A Program returned with diagnostics must not be analyzed.
+Program parse_for_check(std::string_view source, std::vector<Diagnostic>& diagnostics, std::size_t limit);
 Expr parse_expression(std::string_view source); // One complete expression, as used by debugger conditions.
 Statement parse_repl_cell(std::string_view source);
 void check(const Program& program, bool require_main = true);

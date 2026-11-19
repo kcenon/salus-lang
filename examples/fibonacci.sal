@@ -1,0 +1,52 @@
+module fibonacci;
+
+struct Pair {
+    previous: i32;
+    current: i32;
+}
+
+fn fib_pair(n: i32) -> Pair
+    pre(n >= 1 && n <= 46)
+{
+    match n {
+        1 => Pair { previous: 0, current: 1 },
+        _ => {
+            let prior = fib_pair(n - 1);
+            Pair { previous: prior.current, current: prior.previous + prior.current }
+        },
+    }
+}
+
+fn fib(n: i32) -> i32
+    pre(n >= 0 && n <= 46)
+{
+    match n {
+        0 => 0,
+        _ => fib_pair(n).current,
+    }
+}
+
+fn main() {
+    let small = fib(10);
+    let largest = fib(46);
+    io::println(f"fib(10) = {small}");
+    io::println(f"fib(46) = {largest}");
+}
+
+#[test]
+fn base_cases() {
+    assert(fib(0) == 0);
+    assert(fib(1) == 1);
+}
+
+#[test]
+fn consecutive_terms() {
+    let pair = fib_pair(10);
+    assert(pair.previous == 34);
+    assert(pair.current == 55);
+}
+
+#[test]
+fn largest_i32_term() {
+    assert(fib(46) == 1836311903);
+}

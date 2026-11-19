@@ -9,7 +9,7 @@
 VS Code의 **Extensions: Install from VSIX...** 명령에서 사용하는 운영체제와 CPU에 맞는 VSIX를 선택한다. Apple Silicon Mac에서는 터미널에서도 아래처럼 설치할 수 있다. 패키지에는 Salus 인터프리터, 컴파일러와 네이티브 런타임이 들어 있다. [VS Code의 VSIX 설치 안내](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
 
 ```sh
-code --install-extension editors/vscode/salus-darwin-arm64-0.26.0.vsix
+code --install-extension editors/vscode/salus-darwin-arm64-0.27.0.vsix
 ```
 
 ## 편집기에서 실행하고 빌드하기
@@ -245,7 +245,11 @@ Salus 파일을 저장할 때마다 적용하려면 작업 폴더의 `.vscode/se
 2. `+`를 `/`로 바꾸고 잠시 기다리면 저장 전에도 진단이 사라진다. 예제를 원래대로 두려면 실행 취소한다.
 3. 명령 팔레트의 **Salus: 현재 파일 검사**로 즉시 다시 검사할 수 있다. 파일을 열거나 저장할 때도 검사한다.
 
-린트는 현재 문서의 텍스트를 로컬 컴파일러의 `check`에 전달한다. 시제품이 지원하는 문법, 이름, 타입, 단위, 좌표계와 환자 식별자 보호 규칙을 검사하고 첫 오류의 위치와 설명을 표시한다. 설계 예제에는 시제품이 아직 지원하지 않는 문법이 있어 `E_SYNTAX`가 표시될 수 있다. 정수 오버플로 같은 실행 시점의 결과는 `salus run`으로 확인한다.
+확장 0.27.0은 저장 전 문서의 텍스트를 컴파일러의 `check --max-errors 50`에 전달한다. 같은 함수의 서로 다른 문장이나 다음 선언에서 파싱을 재개할 수 있으면 각 오류가 **문제**에 나타난다. 문법이 올바르면 이름·타입·단위·소유권 등 정적 검사를 진행한다. 각 함수와 소멸자 본문에서는 첫 오류를 표시한다. 공통 타입이나 함수 시그니처가 잘못되면 해당 선언을 고친 뒤 본문 검사를 이어 간다.
+
+직접 확인하려면 `examples/fibonacci.sal`의 `main`에서 `let small = ;`와 `let largest = ;`가 되도록 두 식을 지운다. 30행과 31행에 밑줄이 생기고, `fib(10)`만 복원하면 31행의 진단이 남는다. 두 식을 모두 되살린 뒤 **… → 실행 방식 선택 후 실행**에서 네이티브를 선택하면 마지막에 `fib(46) = 1836311903`이 출력된다.
+
+설계 예제에 시제품이 지원하지 않는 문법이 있으면 `E_SYNTAX`가 표시될 수 있다. 정수 오버플로 등 실행 시점의 결과는 `salus run`으로 확인한다. 직접 지정한 이전 컴파일러가 표준 입력 검사만 지원하면 확장은 같은 편집 내용을 이전 검사 명령으로 다시 전달한다.
 
 ### 도구 설정
 
@@ -256,6 +260,7 @@ Salus 파일을 저장할 때마다 적용하려면 작업 폴더의 `.vscode/se
 | `salus.compilerPath` | 검사·실행·디버깅·빌드에 쓸 실행 파일을 지정한다. 절대 경로, 작업 폴더 기준 상대 경로 또는 `PATH`에 있는 명령 이름을 쓸 수 있다. |
 | `salus.lint.compilerPath` | 이전 버전의 설정이다. `salus.compilerPath`가 비어 있으면 기존 값을 사용한다. |
 | `salus.lint.enabled` | 기본값은 `true`다. 끄면 편집 중 자동 검사와 진단 표시가 멈춘다. 실행·빌드 명령은 계속 쓸 수 있다. |
+| `salus.lint.maxErrors` | 한 번에 요청할 진단 수다. 기본값은 50이며 1로 설정하면 첫 오류만 표시한다. |
 | `salus.lint.requireMain` | 기본값은 `true`다. 진입점이 없는 라이브러리 폴더에서는 `false`로 설정한다. 함수 본문의 타입·단위·소유권 검사는 계속 적용된다. |
 
 경로를 따로 지정하지 않으면 문서가 속한 작업 폴더의 `compiler/prototype/build/salus`, 확장에 포함된 도구, `PATH`의 `salus` 순서로 찾는다. 시제품을 직접 개발하는 경우에는 저장소 루트에서 `make -C compiler/prototype`으로 작업 폴더의 실행 파일을 갱신한다. 제한 모드에서는 구문 강조와 스니펫을 쓸 수 있고 작업 공간을 신뢰하면 린트·실행·빌드가 활성화된다. [VS Code 작업 공간 신뢰](https://code.visualstudio.com/docs/editing/workspaces/workspace-trust)
@@ -271,7 +276,7 @@ npm test
 npm run package
 ```
 
-패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.26.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 서식 지정과 코드 탐색, 린트, 테스트 탐색기, 두 인터프리터, REPL, 네이티브 빌드, 핫 리로드와 데이터 중단점을 시험한다. 요구사항 추적 명령은 실제 터미널에서 실행하고, ID 선택으로 연결된 테스트만 실행되는지 확인한다. 프로젝트 실행 구성은 실제 파일에 저장하고 창을 다시 연 뒤, 다른 구성을 추가한 상태에서 F5로 같은 스케줄에 멈추는지 확인한다. 암호화된 실행 기록도 다시 열어 중단점에서 재생한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
+패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.27.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 서식 지정과 코드 탐색, 린트, 테스트 탐색기, 두 인터프리터, REPL, 네이티브 빌드, 핫 리로드와 데이터 중단점을 시험한다. 요구사항 추적 명령은 실제 터미널에서 실행하고, ID 선택으로 연결된 테스트만 실행되는지 확인한다. 프로젝트 실행 구성은 실제 파일에 저장하고 창을 다시 연 뒤, 다른 구성을 추가한 상태에서 F5로 같은 스케줄에 멈추는지 확인한다. 암호화된 실행 기록도 다시 열어 중단점에서 재생한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
 
 ```sh
 npm run test:editor -- "/Applications/Visual Studio Code.app/Contents/MacOS/Code"

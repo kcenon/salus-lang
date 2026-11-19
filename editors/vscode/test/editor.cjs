@@ -1098,6 +1098,41 @@ async function checkReopenedProfile(vscode, work) {
   }
 }
 
+async function checkMultipleDiagnostics(vscode, work) {
+  const file = path.join(work, "피보나치.sal");
+  const original = fs.readFileSync(path.join(repo, "examples/fibonacci.sal"), "utf8");
+  fs.writeFileSync(file, original);
+  const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
+  const editor = await vscode.window.showTextDocument(doc);
+  const findings = () => vscode.languages.getDiagnostics(doc.uri).filter(d => d.source === "Salus");
+  const replace = text => editor.edit(edit =>
+    edit.replace(new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), text));
+  const first = original.replace("let small = fib(10);", "let small = ;");
+  const both = first.replace("let largest = fib(46);", "let largest = ;");
+  const expected = both.split("\n").flatMap((line, i) => line.includes("= ;") ? [i] : []);
+  assert.ok(await replace(both));
+  await until("two grammar errors in the same unsaved function", () => findings().length === 2);
+  assert.deepEqual(findings().map(d => d.range.start.line), expected);
+  assert.ok(findings().every(d => d.code === "E_SYNTAX" && doc.getText(d.range) === ";"));
+  assert.equal(fs.readFileSync(file, "utf8"), original);
+  const config = vscode.workspace.getConfiguration("salus.lint", doc.uri);
+  const target = vscode.workspace.workspaceFolders?.length
+    ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+  try {
+    await config.update("maxErrors", 1, target);
+    await until("one configured grammar error", () => findings().length === 1);
+    await config.update("maxErrors", undefined, target);
+    await until("both errors after restoring the limit", () => findings().length === 2);
+    assert.ok(await replace(first));
+    await until("only the unfixed line", () => findings().length === 1 && findings()[0].range.start.line === expected[0]);
+    assert.ok(await replace(original));
+    await until("all Fibonacci edits fixed", () => findings().length === 0);
+    assert.ok(await doc.save());
+  } finally {
+    await config.update("maxErrors", undefined, target);
+  }
+}
+
 async function run() {
   const vscode = require("vscode");
   const work = process.env.SALUS_TEST_WORKSPACE;
@@ -1107,6 +1142,7 @@ async function run() {
     fs.writeFileSync(path.join(work, "reopened"), "passed");
     return;
   }
+  await checkMultipleDiagnostics(vscode, work);
   if (process.env.SALUS_TEST_SINGLE === "1") {
     assert.equal(vscode.workspace.workspaceFolders?.length || 0, 0);
     const extension = vscode.extensions.getExtension("salus-lang.salus");
@@ -1246,7 +1282,9 @@ if (require.main === module) {
     fs.mkdirSync(path.join(work, ".vscode"), { recursive: true });
     fs.copyFileSync(path.join(repo, "tests/prototype/cases/unit.sal"), path.join(work, "case.sal"));
     const binary = process.platform === "win32" ? "salus.exe" : "salus";
-    const settings = { "salus.lint.compilerPath": path.join(prototype, "build", binary), "files.autoSave": "off" };
+    const bundled = path.join(extension, "bin", binary);
+    const settings = { "salus.lint.compilerPath": fs.existsSync(bundled) ? bundled : path.join(prototype, "build", binary),
+      "files.autoSave": "off" };
     const profile = path.join(temp, "profile/User/settings.json");
     fs.mkdirSync(path.dirname(profile), { recursive: true });
     // Editor actions target the focused code editor. A fresh workspace can open with its chat input focused.

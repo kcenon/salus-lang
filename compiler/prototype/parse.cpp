@@ -244,9 +244,38 @@ public:
     // Source position just after the most recently lexed text.
     Position position() const { return pos_; }
 
+    // How check mode may continue after the most recent lexical diagnostic.
+    enum class Fault { None, Byte, Number, String, Fatal };
+    Fault fault() const { return fault_; }
+
+    // Skips the rest of the offending lexeme so that lexing after it is exactly what strict
+    // lexing would produce there; false when no such point exists (unterminated text).
+    bool resume() {
+        switch (std::exchange(fault_, Fault::None)) {
+            case Fault::Byte:  // the whole UTF-8 sequence
+                do bump(); while (!at_end() && (static_cast<unsigned char>(peek()) & 0xC0) == 0x80);
+                return true;
+            case Fault::Number:  // e.g. the rest of 12abc or 1.2.3
+                while (!at_end() && (is_ident_char(peek()) || (peek() == '.' && is_digit(peek(1))))) bump();
+                return true;
+            case Fault::String:  // through the closing quote, honouring escapes
+                while (!at_end()) {
+                    const char c = peek();
+                    bump();
+                    if (c == '"') return true;
+                    if (c == '\\' && !at_end()) bump();
+                }
+                return false;
+            default:
+                return false;
+        }
+    }
+
     Token next(formatting::Pieces* pieces = nullptr) {
         Token token;
+        fault_ = Fault::Fatal;  // only an unterminated block comment fails here
         token.spaced = skip_trivia(pieces);
+        fault_ = Fault::None;
         token_begin_ = index_;
         token.pos = pos_;
         if (at_end()) {
@@ -269,12 +298,16 @@ public:
         }
         if (is_digit(c)) {
             token.kind = Tok::Number;
+            fault_ = Fault::Number;
             token.text = lex_number();
+            fault_ = Fault::None;
             return token;
         }
         if (c == '"') {
             token.kind = Tok::String;
+            fault_ = Fault::String;
             token.text = lex_string(token.pos);
+            fault_ = Fault::None;
             return token;
         }
 
@@ -301,6 +334,7 @@ public:
             return token;
         }
 
+        fault_ = Fault::Byte;
         const auto uc = static_cast<unsigned char>(c);
         if (uc >= 0x80) {
             syntax_error(pos_, "non-ASCII character outside a string literal or comment; "
@@ -548,7 +582,11 @@ private:
     std::size_t index_ = 0;
     std::size_t token_begin_ = 0;
     Position pos_{1, 1};
+    Fault fault_ = Fault::None;
 };
+
+struct Stop {};          // Check mode is done: the limit is reached or the rest cannot be lexed.
+struct ItemBoundary {};  // A broken statement ran into the next declaration (a '}' is missing).
 
 // ---------------------------------------------------------------------------
 // Parser
@@ -559,6 +597,10 @@ public:
     explicit Parser(std::string_view source, navigation::Syntax* locations = nullptr,
                     formatting::Pieces* pieces = nullptr)
         : lexer_(source), locations_(locations), pieces_(pieces) { advance(); }
+
+    // Check mode; check_program lexes the first token so that it can be recovered from too.
+    Parser(std::string_view source, std::vector<Diagnostic>& diagnostics, std::size_t limit)
+        : lexer_(source), locations_(nullptr), pieces_(nullptr), diagnostics_(&diagnostics), limit_(limit) {}
 
     Expr single_expression() {
         Expr expr = parse_expression();
@@ -574,25 +616,9 @@ public:
     }
 
     void parse_program(Program& program) {
-        if (!is_word("module")) {
-            syntax_error(cur_.pos, "a Salus source file must begin with 'module <name>;', "
-                                   "e.g. module clinic.dosing;");
-        }
-        advance();
-        program.module_name = parse_dotted_name("module name");
-        expect_punct(";", "after the module declaration");
-
-        while (is_word("import")) {
-            start_line(formatting::Before::Line);
-            advance();
-            program.imports.push_back(parse_dotted_name("import name"));
-            expect_punct(";", "after the import");
-        }
-
-        if (cur_.kind == Tok::End) {
-            syntax_error(cur_.pos, "expected at least one function declaration "
-                                   "('fn name() { ... }')");
-        }
+        parse_module(program);
+        while (is_word("import")) parse_import(program);
+        require_declaration();
         while (cur_.kind != Tok::End) {
             if (!locations_) { parse_item(program); continue; }
             const Lexer saved = lexer_;
@@ -610,7 +636,51 @@ public:
         }
     }
 
+    // Check mode: parse_program, resuming after broken imports, declarations and statements.
+    void check_program(Program& program) {
+        try { advance(); } catch (const Diagnostic& d) { report(d); }
+        checked_header([&] { parse_module(program); });
+        while (is_word("import")) checked_header([&] { parse_import(program); });
+        try { require_declaration(); } catch (const Diagnostic& d) { report(d); }
+        while (cur_.kind != Tok::End) {
+            const Lexer saved = lexer_;
+            const Token first = cur_;
+            item_column_ = first.pos.column;
+            groups_.clear();
+            braces_ = 0;
+            try { parse_item(program); }
+            catch (const ItemBoundary&) { /* cur_ begins the next declaration */ }
+            catch (const Diagnostic& d) {
+                report(d);
+                skip_item(saved, first);
+            }
+        }
+    }
+
 private:
+    void parse_module(Program& program) {
+        if (!is_word("module")) {
+            syntax_error(cur_.pos, "a Salus source file must begin with 'module <name>;', "
+                                   "e.g. module clinic.dosing;");
+        }
+        advance();
+        program.module_name = parse_dotted_name("module name");
+        expect_punct(";", "after the module declaration");
+    }
+
+    void parse_import(Program& program) {
+        start_line(formatting::Before::Line);
+        advance();
+        program.imports.push_back(parse_dotted_name("import name"));
+        expect_punct(";", "after the import");
+    }
+
+    void require_declaration() const {
+        if (cur_.kind == Tok::End) {
+            syntax_error(cur_.pos, "expected at least one function declaration "
+                                   "('fn name() { ... }')");
+        }
+    }
     std::string attribute_id() {
         if (cur_.kind != Tok::String) unexpected("a quoted trace ID");
         if (!valid_trace_id(cur_.text))
@@ -733,6 +803,156 @@ private:
         }
     }
 
+    // ----- check-mode recovery ---------------------------------------------
+    //
+    // Recovery points are the statements of every block, each declaration, and the module
+    // and import declarations.  advance() keeps the delimiters consumed and still open in
+    // groups_, so a resynchronisation knows which groups the broken construct left open.
+    // Skipped text is never reported again except for an unrecoverable lexical error, and
+    // nothing after an error inside a format literal (the lexer is inside it) is checked.
+
+    struct Nesting { std::size_t groups, braces; };
+    Nesting nesting() const { return {groups_.size(), braces_}; }
+
+    void track_group() {
+        if (cur_.kind != Tok::Punct) return;
+        const std::string& p = cur_.text;
+        if (p == "(" || p == "[" || p == "#[" || p == "{") {
+            groups_ += p.back();
+            if (p == "{") ++braces_;
+        } else if (p == "}") {  // also closes groups left open inside the braces
+            if (braces_ == 0) return;
+            groups_.resize(groups_.rfind('{'));
+            --braces_;
+        } else if ((p == ")" || p == "]") && !groups_.empty() && groups_.back() == (p == ")" ? '(' : '[')) {
+            groups_.pop_back();
+        }
+    }
+
+    // Keeps one diagnostic per position, in source order, and stops at the limit.
+    void record(const Diagnostic& d) {
+        if (diagnostics_->empty() || diagnostics_->back().pos < d.pos) diagnostics_->push_back(d);
+        if (diagnostics_->size() >= limit_ || lost_) throw Stop{};
+    }
+
+    void report(const Diagnostic& d) {
+        record(d);
+        if (lexer_.fault() != Lexer::Fault::None) {  // d is lexical: move past the bad text
+            if (!lexer_.resume()) throw Stop{};
+            skip_advance();
+        }
+        if (cur_.kind == Tok::End) throw Stop{};  // further errors would only be about the end
+    }
+
+    void skip_advance() {
+        for (;;) {
+            try { advance(); return; }
+            catch (const Diagnostic& d) {
+                if (lexer_.resume()) continue;
+                record(d);
+                throw Stop{};
+            }
+        }
+    }
+
+    // A format literal, interpolations included, is skipped as one token.
+    void skip_token() {
+        if (cur_.kind == Tok::FormatStart) {
+            try { checked_format_literal(); }
+            catch (const Diagnostic& d) { record(d); }  // lost_ is set: this stops
+            cur_.kind = Tok::FormatStart;  // not a stale interpolation '}'
+        }
+        skip_advance();
+    }
+
+    // A declaration keyword starting a line no further right than the declaration being
+    // recovered most likely begins the next one after a missing '}'.
+    bool at_item_boundary() const {
+        if (!begins_item() || cur_.pos.column > item_column_ || cur_.pos.line <= last_end_.line)
+            return false;
+        if (!is_word("async")) return true;
+        // An async closure can continue a task call after a line break.
+        Lexer lookahead = lexer_;
+        try {
+            const Token next = lookahead.next();
+            return next.kind == Tok::Ident && next.text == "fn";
+        } catch (const Diagnostic&) { return false; }
+    }
+
+    // `inside` is the nesting just after the opening brace of the block being recovered.
+    void recover_statement(const Diagnostic& d, Nesting inside) {
+        const bool at_token = d.pos == cur_.pos;
+        report(d);
+        // A statement that ended at a line break without its ';' leaves the next one intact.
+        if (at_token && groups_.size() == inside.groups && cur_.pos.line > last_end_.line &&
+            cur_.pos != resumed_) {
+            resumed_ = cur_.pos;
+        } else {
+            sync_statement(d, inside);
+        }
+        if (at_item_boundary()) throw ItemBoundary{};
+    }
+
+    // Skips through the ';' ending a broken statement, or up to a word that only begins a
+    // statement, the block's '}' or the next declaration.  A ')' or ']' closing the group
+    // around the block means the block lacks its '}': the enclosing statement recovers.
+    void sync_statement(const Diagnostic& d, Nesting inside) {
+        bool condition = false;  // 'let' after 'if' or 'while' belongs to the condition
+        for (;;) {
+            if (cur_.kind == Tok::End) throw Stop{};
+            if (at_item_boundary()) break;
+            if (braces_ == inside.braces) {
+                const bool own = groups_.size() > inside.groups;
+                if (is_punct("}")) break;
+                if (is_punct(";") && (!own || groups_.back() != '[')) { skip_advance(); break; }
+                if ((is_word("let") && !condition) || is_word("var") || is_word("return")) break;
+                if (!own && inside.groups >= 2 && (is_punct(")") || is_punct("]")) &&
+                    groups_[inside.groups - 2] == (is_punct(")") ? '(' : '[')) {
+                    groups_.resize(inside.groups - 1);
+                    braces_ = inside.braces - 1;
+                    throw d;
+                }
+            }
+            condition = is_word("if") || is_word("while");
+            skip_token();
+        }
+        groups_.resize(inside.groups);
+        braces_ = inside.braces;
+    }
+
+    // Like skip_broken_item, restarting at the declaration's first token, but also stopping
+    // at a declaration that a missing '}' left inside it.
+    void skip_item(const Lexer& saved, const Token& first) {
+        lexer_ = saved;
+        cur_ = first;
+        groups_.clear();
+        braces_ = 0;
+        while (is_punct("#[")) {  // the whole attribute stack belongs to the broken item
+            skip_advance();
+            while (cur_.kind != Tok::End && !begins_item() && !is_punct("]")) skip_token();
+            if (!is_punct("]")) return;
+            skip_advance();
+        }
+        if (is_word("export")) skip_advance();
+        if (is_word("async")) skip_advance();
+        if (is_word("fn") || is_word("struct") || is_word("enum")) skip_advance();
+        while (cur_.kind != Tok::End && !(groups_.empty() ? begins_item() : at_item_boundary()))
+            skip_token();
+    }
+
+    // A broken module or import declaration ends at its ';' or the next import or item.
+    template <class Step> void checked_header(Step step) {
+        try { step(); }
+        catch (const Diagnostic& d) {
+            report(d);
+            while (!is_punct(";") && !is_word("import") && !begins_item()) {
+                if (cur_.kind == Tok::End) throw Stop{};
+                skip_token();
+            }
+            if (is_punct(";")) skip_advance();
+        }
+    }
+
     // Saves, sets and restores whether a struct literal `Name { ... }` may
     // start at the current nesting level.  Only the unparenthesised head of an
     // 'if', 'match' or 'while' forbids them; every delimited sub-expression
@@ -777,6 +997,12 @@ private:
     void advance() {
         last_closed_brace_ = is_punct("}");
         last_end_ = lexer_.position();  // end of the token being consumed
+        if (diagnostics_) {
+            Token next = lexer_.next();  // on a lexical error the consumed token stays current
+            track_group();
+            cur_ = std::move(next);
+            return;
+        }
         if (!locations_) {
             cur_ = lexer_.next(pieces_);
             if (pieces_ && cur_.kind != Tok::End)
@@ -1182,16 +1408,22 @@ private:
         LiteralScope scope(*this, true);
         mark(formatting::Role::BlockOpen);
         expect_punct("{", "to open the " + std::string(what));
+        const Nesting inside = nesting();
         while (!is_punct("}")) {
-            if (cur_.kind == Tok::End) {
-                unexpected("'}' to close the " + std::string(what));
+            try {
+                if (cur_.kind == Tok::End) {
+                    unexpected("'}' to close the " + std::string(what));
+                }
+                start_line(formatting::Before::Line);
+                if (is_punct(";")) {  // empty statement
+                    advance();
+                    continue;
+                }
+                if (parse_statement(body)) break;  // tail expression ends the block
+            } catch (const Diagnostic& d) {
+                if (!diagnostics_) throw;
+                recover_statement(d, inside);
             }
-            start_line(formatting::Before::Line);
-            if (is_punct(";")) {  // empty statement
-                advance();
-                continue;
-            }
-            if (parse_statement(body)) break;  // tail expression ends the block
         }
         const Position end = after_punctuation();
         mark(formatting::Role::BlockClose);
@@ -2247,6 +2479,29 @@ private:
     // Parses an f"..." literal.  The current token is FormatStart and the
     // lexer sits just after the opening quote; nothing beyond has been lexed.
     Expr parse_format() {
+        Expr format = diagnostics_ ? checked_format_literal() : format_literal();
+        cur_.kind = Tok::FormatStart;  // consume the literal: a hole's '}' is inside it
+        advance();  // token after the closing quote
+        return format;
+    }
+
+    // Check mode reads a format literal strictly, without recovery or group tracking.  A
+    // failure leaves the lexer inside the literal, so nothing after it can be checked.
+    Expr checked_format_literal() {
+        auto* const diagnostics = std::exchange(diagnostics_, nullptr);
+        try {
+            Expr format = format_literal();
+            diagnostics_ = diagnostics;
+            return format;
+        } catch (const Diagnostic&) {
+            diagnostics_ = diagnostics;
+            lost_ = true;
+            throw;
+        }
+    }
+
+    // Leaves cur_ stale (the FormatStart or the last hole's '}') at the closing quote.
+    Expr format_literal() {
         const auto count = pieces_ ? pieces_->size() : 0;
         const Position pos = cur_.pos;
         DepthGuard guard(*this, pos);
@@ -2261,8 +2516,6 @@ private:
             if (!piece.hole) {
                 seal(format);
                 finish_raw(count, formatting::Role::String);
-                advance();  // token after the closing quote
-                last_closed_brace_ = false;  // a hole's '}' is inside the literal
                 return format;
             }
 
@@ -2298,6 +2551,14 @@ private:
     int depth_ = 0;
     bool allow_struct_literal_ = true;  // false only in an unparenthesised if/match/while head
     std::optional<Position>* head_literal_ = nullptr;
+    // Check mode only.
+    std::vector<Diagnostic>* diagnostics_ = nullptr;
+    std::size_t limit_ = 0;
+    std::string groups_;       // '(', '[' (also for '#[') and '{' consumed and still open
+    std::size_t braces_ = 0;   // '{' entries in groups_
+    int item_column_ = 1;      // column of the declaration being parsed
+    Position resumed_{0, 0};   // last statement taken at a line start without skipping
+    bool lost_ = false;        // a format literal failed with the lexer inside it
 };
 
 } // namespace
@@ -2305,6 +2566,14 @@ private:
 Program parse(std::string_view source) {
     Program program;
     Parser(source).parse_program(program);
+    return program;
+}
+
+Program parse_for_check(std::string_view source, std::vector<Diagnostic>& diagnostics, std::size_t limit) {
+    Program program;
+    Parser parser(source, diagnostics, limit);
+    try { parser.check_program(program); }
+    catch (const Stop&) { /* limit reached, or the rest cannot be lexed soundly */ }
     return program;
 }
 

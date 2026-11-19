@@ -2712,6 +2712,105 @@ fn main() {
                                  input="invalid", capture_output=True, text=True, timeout=12)
         self.assertEqual((literal.returncode, literal.stdout, literal.stderr), (0, "", ""))
 
+    def test_check_recovers_across_statements_and_functions_and_respects_the_limit(self):
+        lines = ["module edits;", "fn first() {", '    io::println("😀 PRIVATE-SAMPLE; }"); let a = ;',
+                 "    if true { let b = ; }", "    let good = 1;", "}",
+                 "#[test]", "fn second() { let c = ; }"]
+        data = ("\ufeff" + "\r\n".join(lines)).encode()
+        self.source.write_bytes(data)
+
+        def findings(*flags):
+            result = subprocess.run([str(BINARY), "check", *flags, "--stdin", str(self.source)],
+                                    input=data, capture_output=True, timeout=10)
+            self.assertEqual((result.returncode, result.stdout), (1, b""), result)
+            self.assertNotIn(b"PRIVATE-SAMPLE", result.stderr)
+            return result.stderr.decode().splitlines()
+
+        many = findings("--max-errors", "8")
+        places = [(line, lines[line-1].index("= ;") + 3) for line in (3, 4, 8)]
+        self.assertEqual([m.split(": [")[0] for m in many], [f"{self.source}:{r}:{c}" for r, c in places])
+        self.assertTrue(all("[E_SYNTAX]" in line for line in many))
+        self.assertEqual(findings(), many[:1])
+        self.assertEqual(findings("--max-errors", "1"), many[:1])
+        self.assertEqual(findings("--max-errors", "2"), many[:2])
+        self.assertEqual(invoke("check", "--max-errors", "8", self.source).stderr.splitlines(), many)
+        self.assertEqual(invoke("run", self.source).stderr.splitlines(), many[:1])
+        target = self.source.parent / "program"
+        self.assertEqual(invoke("build", "-o", target, self.source).stderr.splitlines(), many[:1])
+        self.assertFalse(target.exists())
+
+    def test_check_resumes_at_a_declaration_after_a_missing_brace_or_broken_signature(self):
+        for header in ("fn broken() { let a = 1;", "fn broken( {"):
+            for prefix in ("", "async ", "export ", "export async "):
+                with self.subTest(header=header, prefix=prefix):
+                    self.write(f"module edits;\n{header}\n{prefix}fn next() {{ let b = ; }}\n"
+                               "fn last() { let c = ; }\n")
+                    result = invoke("check", "--max-errors", "10", self.source)
+                    diagnostics = result.stderr.splitlines()
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(diagnostics[:1], invoke("check", self.source).stderr.splitlines())
+                    self.assertEqual(len(diagnostics), 3, diagnostics)
+                    self.assertIn(f":3:{len(prefix) + 21}: [E_SYNTAX]", diagnostics[1])
+                    self.assertIn(":4:21: [E_SYNTAX]", diagnostics[2])
+
+    def test_check_keeps_prior_errors_when_lexing_cannot_continue(self):
+        for tail, message in (('/* fn fake() { let z = ; }', "unterminated block comment"),
+                              ('"fn fake() { let z = ; }', "unterminated string literal"),
+                              ('f"broken {} fn fake() {{ let z = ; }}"', "empty interpolation")):
+            with self.subTest(tail=tail):
+                self.write('module edits;\nfn main() {\n let a = ;\n'
+                           ' io::println(f"fn fake() {{ ; }} {2}"); /* let b = ; */\n'
+                           f' let tail = {tail}\n')
+                result = invoke("check", "--max-errors", "50", self.source)
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                errors = result.stderr.splitlines()
+                self.assertEqual(len(errors), 2, errors)
+                self.assertIn(":3:10: [E_SYNTAX]", errors[0])
+                self.assertIn(":5:", errors[1])
+                self.assertIn(message, errors[1])
+
+    def test_collects_independent_static_diagnostics_after_syntax_is_valid(self):
+        self.write("module edits;\nstruct Packet { n: i32; }\n"
+                   "fn first(n: i32) -> i32 pre(missing) { n }\n"
+                   'fn second() { io::println("PRIVATE-SAMPLE"); let flag: bool = 1; }\n'
+                   "fn third() { let packet = Packet { n: 1 }; let moved = packet; io::println(packet.n); }\n")
+        args = ("check", "--library", "--max-errors", "50", self.source)
+        result = invoke(*args)
+        self.assertEqual((result.returncode, result.stdout), (1, ""), result)
+        errors = result.stderr.splitlines()
+        self.assertEqual([re.search(r"\[(E_\w+)\]", line).group(1) for line in errors],
+                         ["E_NAME", "E_TYPE", "E_MOVE"])
+        self.assertNotIn("PRIVATE-SAMPLE", result.stderr)
+        self.assertEqual(invoke("check", "--max-errors", "2", "--library", self.source).stderr.splitlines(), errors[:2])
+        self.write("module clean; fn helper() -> i32 { 1 }")
+        self.assertEqual(invoke(*args).returncode, 0)
+        self.assertIn("main", invoke("check", "--max-errors", "50", self.source).stderr)
+        self.write('module testonly; #[test] fn test_math() { assert(2 + 2 == 4); }')
+        self.assertEqual(invoke("check", "--max-errors", "50", self.source).returncode, 0)
+        self.write('module effects; fn writes() -> bool { io::println("PRIVATE-SAMPLE"); true }\n'
+                   'fn main() pre(writes()) {}')
+        self.assertEqual(invoke("check", "--max-errors", "50", self.source).stderr, invoke("check", self.source).stderr)
+        self.assertIn("which can write output", invoke("check", self.source).stderr)
+
+    def test_invalid_diagnostic_limits_are_usage_errors(self):
+        self.write("module clean; fn main() {}")
+        for args in (("0",), ("-1",), ("1.5",), ("4294967296",), ("1", "--max-errors", "2"), ()):
+            with self.subTest(args=args):
+                self.assertEqual(invoke("check", "--max-errors", *args, self.source).returncode, 2)
+
+    def test_fibonacci_acceptance_example_and_contract_boundary(self):
+        path = ROOT / "examples/fibonacci.sal"
+        report = self.suite("--engines=both", target=path)
+        self.assertEqual([(case["name"], case["status"]) for case in report["cases"]],
+                         [("base_cases", "passed"), ("consecutive_terms", "passed"), ("largest_i32_term", "passed")])
+        data = path.read_text(encoding="utf-8")
+        for n in (-1, 47):
+            with self.subTest(n=n):
+                self.write(data.replace("let small = fib(10);", f"let small = fib({n});"))
+                result = invoke("run", self.source)
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertIn("precondition failed in `fib`", result.stderr)
+
     def test_published_invalid_examples(self):
         for case, code, line in [("unit", "E_UNIT", 5), ("frame", "E_SPACE", 5), ("phi", "E_PHI", 4)]:
             with self.subTest(case=case):

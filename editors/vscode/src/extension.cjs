@@ -59,7 +59,7 @@ function activate(context) {
         const executable = await resolveCompiler(document, context);
         if (!current()) return;
         const findings = await checkSource(executable, document.getText(), job.controller.signal,
-          config.get("requireMain", true));
+          config.get("requireMain", true), config.get("maxErrors", 50));
         if (current()) diagnostics.set(document.uri, findings.map(f => toDiagnostic(document, f)));
       } catch (error) {
         if (current()) diagnostics.set(document.uri, [toolWarning(error)]);

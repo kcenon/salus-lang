@@ -52,8 +52,8 @@ constexpr int exit_usage = 2;
 constexpr int exit_limited = 3;
 
 constexpr std::string_view usage_text =
-    "usage: salus check [--library] FILE\n"
-    "       salus check [--library] --stdin NAME\n"
+    "usage: salus check [--library] [--max-errors N] FILE\n"
+    "       salus check [--library] [--max-errors N] --stdin NAME\n"
     "       salus inspect FILE | --stdin\n"
     "       salus fmt [--check] [--indent-width N | --use-tabs] FILE | --stdin\n"
     "       salus repl [--input FILE] [MODULE.sal]\n"
@@ -72,6 +72,7 @@ constexpr std::string_view usage_text =
     "\n"
     "  check  parse and verify FILE without running it\n"
     "         --library allows a module without a main function\n"
+    "         --max-errors N reports up to N independent diagnostics (default 1)\n"
     "         --stdin NAME reads the source from standard input and labels diagnostics with NAME\n"
     "  inspect  emit editor symbols, types and references as JSON; --stdin reads the current buffer\n"
     "  fmt    print formatted source. --check returns 1 when formatting would change it\n"
@@ -164,6 +165,7 @@ enum class Action { Check, CheckLibrary, RunAst, RunMir, EmitLlvm, Build, Debug 
 
 struct Command {
     Action action = Action::Check;
+    unsigned max_errors = 1;
     salus::RunOptions options;
     bool hits = false;
     bool sanitize_native = false;
@@ -254,7 +256,9 @@ int compile(const std::string& path, const std::string& source, const Command& c
             std::cerr << "salus: replay source has changed\n";
             return exit_usage;
         }
-        const salus::Program program = salus::parse(source);
+        std::vector<salus::Diagnostic> diagnostics;
+        const salus::Program program = command.max_errors > 1
+            ? salus::parse_for_check(source, diagnostics, command.max_errors) : salus::parse(source);
         auto options = command.options;
         if (command.record || playback) {
             salus::cli::recorded_run(program, source, path, command.record, playback, command.input_file,
@@ -300,10 +304,16 @@ int compile(const std::string& path, const std::string& source, const Command& c
         }
         switch (command.action) {
         case Action::Check:
-        case Action::CheckLibrary:
-            salus::check(program, command.action == Action::Check &&
-                         std::ranges::none_of(program.functions, &salus::Function::is_test));
-            break;
+        case Action::CheckLibrary: {
+            if (diagnostics.empty()) {
+                const bool require_main = command.action == Action::Check &&
+                                          std::ranges::none_of(program.functions, &salus::Function::is_test);
+                if (command.max_errors == 1) salus::check(program, require_main);
+                else salus::detail::collect_diagnostics(program, require_main, command.max_errors, diagnostics);
+            }
+            for (const auto& diagnostic : diagnostics) report(path, diagnostic);
+            return diagnostics.empty() ? exit_ok : exit_diagnosed;
+        }
         case Action::RunAst:
             salus::execute(program, std::cout, std::cerr, options);
             break;
@@ -437,14 +447,28 @@ int main(int argc, char** argv) {
     if (argc >= 2 && std::string_view(argv[1]) == "check") {
         Command settings;
         int index = 2;
-        if (index + 1 < argc && std::string_view(argv[index]) == "--library") {
-            settings.action = Action::CheckLibrary;
-            ++index;
+        bool limit_set = false;
+        while (index + 1 < argc) {
+            const std::string_view flag = argv[index];
+            if (flag == "--library" && settings.action != Action::CheckLibrary) {
+                settings.action = Action::CheckLibrary;
+                ++index;
+            } else if (flag == "--max-errors" && !limit_set && index + 2 < argc) {
+                const std::string_view number = argv[index + 1];
+                const auto end = number.data() + number.size();
+                const auto [last, error] = std::from_chars(number.data(), end, settings.max_errors);
+                if (error != std::errc{} || last != end || settings.max_errors == 0)
+                    return usage_error("--max-errors expects a positive unsigned integer");
+                limit_set = true;
+                index += 2;
+            } else {
+                break;
+            }
         }
         // A lone positional path can literally be named "--stdin".
         const bool from_stdin = index + 1 < argc && std::string_view(argv[index]) == "--stdin";
         if (from_stdin) ++index;
-        if (index != argc - 1) return usage_error("expected check [--library] FILE or --stdin NAME");
+        if (index != argc - 1) return usage_error("expected check [--library] [--max-errors N] FILE or --stdin NAME");
         const auto source = from_stdin ? salus::read_bytes(std::cin) : salus::cli::read_file(argv[index]);
         if (!source) {
             if (from_stdin) std::cerr << "salus: cannot read standard input\n";

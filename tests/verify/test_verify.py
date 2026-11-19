@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 REAL_BINARY = ROOT / "compiler/prototype/build/salus"
 REVIEW_PATH = Path("review/prototype-pilot/technical-review-3ed62fa.json")
 SOURCES = (
+    "examples/fibonacci.sal",
     "examples/integers.sal",
     "examples/branches.sal",
     "examples/logic.sal",
@@ -84,7 +85,7 @@ class VerificationCLI(unittest.TestCase):
         self.assertIsNone(result["git_head"])
         self.assertIsNone(result["recorded_technical_review"])
         cases = {case["id"]: case for case in result["cases"]}
-        expected = {"integer-context", "branch-edges", "short-circuit", "match-queue", "match-gap", "enum-payload", "enum-gap",
+        expected = {"fibonacci", "integer-context", "branch-edges", "short-circuit", "match-queue", "match-gap", "enum-payload", "enum-gap",
                     "pattern-bindings", "let-else-exit", "string-patterns", "string-pattern-gap", "precondition", "postcondition",
                     "mutable-batch", "mutable-immutable", "mutable-unit",
                     "while-stream", "while-eof", "while-repeated-move",
@@ -108,7 +109,8 @@ class VerificationCLI(unittest.TestCase):
             trace = next(obs for obs in cases[case_id]["observations"] if obs["phase"] == "task-trace")
             self.assertEqual((trace["schedule"], trace["returncode"], trace["stdout"]), (schedule, 0, "7\n"))
             self.assertIn(f"task=0 {event} op=receive", trace["stderr"])
-        for case_id, expected_stdout in (("integer-context", "-3\n-3.5\n13\n"),
+        for case_id, expected_stdout in (("fibonacci", "fib(10) = 55\nfib(46) = 1836311903\n"),
+                                         ("integer-context", "-3\n-3.5\n13\n"),
                                          ("branch-edges", "then\nreturn=1\nelse\nreturn=-1\n"),
                                          ("short-circuit", "false\ntrue\nfalse\n"),
                                          ("match-queue", "empty\npaused\nready\n"),

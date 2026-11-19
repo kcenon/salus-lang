@@ -2,7 +2,7 @@
   "name": "salus",
   "displayName": "Salus",
   "description": "Navigate, check, run, debug and build Salus programs with the bundled language server, interpreter and native compiler.",
-  "version": "0.26.0",
+  "version": "0.27.0",
   "publisher": "salus-lang",
   "private": true,
   "engines": {
@@ -164,6 +164,10 @@
         "salus.lint.requireMain": {
           "type": "boolean", "default": true, "scope": "resource",
           "description": "실행할 프로그램에 main 진입점이 있는지 검사합니다. 함수 또는 구조체만 정의하는 라이브러리를 편집할 때 끄세요."
+        },
+        "salus.lint.maxErrors": {
+          "type": "integer", "minimum": 1, "maximum": 4294967295, "default": 50, "scope": "resource",
+          "description": "한 번에 표시할 진단 수입니다. 문법 오류를 수정하면 각 함수 본문의 정적 검사 결과를 확인할 수 있습니다."
         },
         "salus.lint.compilerPath": {
           "type": "string", "default": "", "scope": "machine-overridable",

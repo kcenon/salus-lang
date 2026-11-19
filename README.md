@@ -88,6 +88,8 @@ $ salus build --release
 
 ## 4. 문서 지도
 
+개발 작업을 하나 마칠 때마다 이 루트 README의 해당 절도 같은 커밋에서 갱신한다. 달라진 동작, 직접 확인할 명령이나 예제, 기대 결과를 적고 세부 사용법은 연결된 문서에 둔다.
+
 | 문서 | 내용 |
 |---|---|
 | [01-concept](docs/01-concept.md) | 왜 만드는가, 설계 원칙과 우선순위, 책에서 가져온 것 |
@@ -108,17 +110,29 @@ $ salus build --release
 
 개발 작업 하나를 완료할 때마다 루트 `README.md`의 해당 절에 변경 내용과 확인 방법을 함께 반영한다. 세부 사용법이나 검증 기록이 별도 문서에 있으면 그 위치를 연결한다.
 
-문서나 예제를 고친 뒤 저장소 루트에서 `python3 -B tools/doccheck/check.py --syntax`를 실행한다. CI도 같은 명령으로 주장 태그·예제 표지를 확인하고, `spec/grammar.ebnf`에서 생성한 파서로 Markdown의 Salus 블록과 `examples/**/*.sal`을 모두 읽는다. 2026-11-19 기준 블록 42개와 파일 23개의 통과 결과는 `design syntax: 65/65 passed`다. `total += ;`처럼 피연산자가 빠지거나 수명 이름에 예약어를 쓰면 오류에 원본 경로·행·열이 표시된다. [검사 결과 읽기와 CI 오류 해결](tools/doccheck/README.md)
+문서나 예제를 고친 뒤 저장소 루트에서 `python3 -B tools/doccheck/check.py --syntax`를 실행한다. CI도 같은 명령으로 주장 태그·예제 표지를 확인하고, `spec/grammar.ebnf`에서 생성한 파서로 Markdown의 Salus 블록과 `examples/**/*.sal`을 모두 읽는다. 2026-11-20 기준 블록 42개와 파일 24개의 통과 결과는 `design syntax: 66/66 passed`다. `total += ;`처럼 피연산자가 빠지거나 수명 이름에 예약어를 쓰면 오류에 원본 경로·행·열이 표시된다. [검사 결과 읽기와 CI 오류 해결](tools/doccheck/README.md)
 
 ## 5. 툴체인
 
 ### VS Code에서 프로젝트 실행하기
 
-Salus 확장 0.26.0에는 AST·MIR 인터프리터와 네이티브 컴파일러가 들어 있다. 폴더로 연 저장소에서 `examples/prototype.sal`을 열고 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 차례로 표시된다. 네이티브 빌드에는 `clang++`가 필요하다. [확장 설치와 실행 예제](editors/vscode/README.md#편집기에서-실행하고-빌드하기)
+Salus 확장 0.27.0에는 AST·MIR 인터프리터와 네이티브 컴파일러가 들어 있다. 폴더로 연 저장소에서 `examples/prototype.sal`을 열고 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 차례로 표시된다. 네이티브 빌드에는 `clang++`가 필요하다. [확장 설치와 실행 예제](editors/vscode/README.md#편집기에서-실행하고-빌드하기)
 
 시작 파일을 고정하려면 편집기 **… → 프로젝트 실행 구성에 추가**에서 실행 방식을 고른다. **실행 및 디버그** 목록에서 추가한 구성을 선택하면 다른 파일을 편집하는 중에도 **Ctrl+F5**로 그 프로그램을 실행하고 **F5**로 디버깅한다. 저장한 태스크 스케줄도 같은 명령으로 `.vscode/launch.json`에 추가할 수 있다. [프로젝트 실행 구성](editors/vscode/README.md#프로젝트의-시작-파일과-실행-방식-지정하기) · [스케줄 재현](editors/vscode/README.md#탐색한-결과를-저장하고-다시-열기)
 
 확장 회귀 시험은 저장소 루트에서 `make -C compiler/prototype`, `npm --prefix editors/vscode ci`, `npm --prefix editors/vscode test` 순서로 실행한다. 실제 편집기 시험은 창을 다시 열고 다른 실행 구성을 추가한 뒤에도 F5가 저장한 스케줄의 패닉에서 멈추는지 확인한다. [실제 VS Code에서 검증하기](editors/vscode/README.md#소스에서-패키지-만들기)
+
+### 편집 중 여러 오류 고치기
+
+VS Code에서 `examples/fibonacci.sal`을 열고 `main`의 두 대입문에서 `fib(10)`과 `fib(46)`을 지워 세미콜론만 남긴다. **보기 → 문제**에 두 줄의 `E_SYNTAX`가 표시된다. 한 식을 복원하면 남은 오류만 보인다. 두 식을 모두 복원하고 **▶ 현재 파일 실행**을 누르면 `fib(10) = 55`와 `fib(46) = 1836311903`이 차례로 출력된다. 편집기는 한 번에 최대 50개의 진단을 요청한다. [피보나치 예제](examples/fibonacci.sal) · [린트 설정](editors/vscode/README.md#편집-중-오류-확인하기)
+
+저장소 루트에서 아래 명령으로 같은 파일을 검사하고 재귀 호출·구조체·`match`를 AST·MIR·네이티브에서 대조할 수 있다. 예제에 포함된 세 테스트의 기대 결과는 `3 passed, 0 failed, 0 errors`다. [터미널에서 오류 두 개 재현하기](docs/usage.md#여러-진단을-한-번에-확인하기)
+
+```sh
+make -C compiler/prototype
+compiler/prototype/build/salus check --max-errors 50 examples/fibonacci.sal
+compiler/prototype/build/salus test --engines=both examples/fibonacci.sal
+```
 
 ### 패턴 분기 실행하기
 

@@ -32,17 +32,27 @@ function toolError(error, stderr, requireMain) {
   return new Error("Salus 검사기가 올바른 진단을 반환하지 않았습니다. salus.compilerPath를 확인하세요.");
 }
 
-function checkSource(executable, source, signal, requireMain = true) {
+function checkSource(executable, source, signal, requireMain = true, maxErrors = 50) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new Error("검사가 취소되었습니다."));
+    if (!Number.isInteger(maxErrors) || maxErrors < 1 || maxErrors > 0xffffffff)
+      return reject(new Error("salus.lint.maxErrors에 1 이상 4294967295 이하의 정수를 지정하세요."));
     const options = { encoding: "utf8", signal, timeout: 10000, killSignal: "SIGKILL",
-      maxBuffer: 64 * 1024, windowsHide: true };
-    const args = ["check", ...(requireMain ? [] : ["--library"]), "--stdin", "editor.sal"];
+      maxBuffer: Math.max(64, Math.min(maxErrors, 16384)) * 1024, windowsHide: true };
+    const args = ["check", ...(requireMain ? [] : ["--library"])];
+    if (maxErrors > 1) args.push("--max-errors", String(maxErrors));
+    args.push("--stdin", "editor.sal");
     const child = execFile(executable, args, options, (error, stdout, stderr) => {
       if (!error && stdout === "" && stderr === "") return resolve([]);
       if (error?.code === 1 && stdout === "") {
         const findings = parseDiagnostics(stderr);
         if (findings) return resolve(findings);
+      }
+      // A configured older compiler can still check this same unsaved buffer.
+      if (maxErrors > 1 && error?.code === 2 && stdout === "" &&
+          /^usage: salus check (?:\[--library\] )?FILE\r?$/m.test(stderr) &&
+          /^ +salus check (?:\[--library\] )?--stdin NAME\r?$/m.test(stderr)) {
+        return resolve(checkSource(executable, source, signal, requireMain, 1));
       }
       reject(toolError(error, stderr, requireMain));
     });

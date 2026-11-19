@@ -58,6 +58,8 @@ class Case(NamedTuple):
 
 
 CASES = (
+    Case("fibonacci", "examples/fibonacci.sal",
+         check=(0, "", None), run=(0, "fib(10) = 55\nfib(46) = 1836311903\n", None)),
     Case("integer-context", "examples/integers.sal",
          check=(0, "", None), run=(0, "-3\n-3.5\n13\n", None)),
     Case("branch-edges", "examples/branches.sal",
@@ -399,6 +401,7 @@ def full_stages(binary):
     yield "m2-restart", "unittest", py + ["tests/m2/test_restart.py"], None
     yield "comparison", "unittest", py + ["tests/prototype/test_comparison.py"], None
     yield "pilot", "unittest", py + ["tests/prototype/test_pilot.py"], None
+    yield "editor-lint", "node", ["node", "--test", "--test-reporter=tap", "editors/vscode/test/lint.test.cjs"], None
     yield "debug-adapter", "node", ["node", "--test", "--test-reporter=tap",
                                     "editors/vscode/test/debug.test.cjs", "editors/vscode/test/replay.test.cjs"], None
     yield "test-explorer", "node", ["node", "--test", "--test-reporter=tap", "editors/vscode/test/testing.test.cjs"], None

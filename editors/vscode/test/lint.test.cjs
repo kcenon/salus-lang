@@ -32,6 +32,20 @@ test("keeps each compiler code, position and message on real Salus fixtures", as
   assert.equal((await checkSource(compiler, ""))[0].code, "E_SYNTAX");
 });
 
+test("keeps independent diagnostics and clears only corrected lines in the current buffer", async () => {
+  const original = fs.readFileSync(path.join(root, "examples/fibonacci.sal"), "utf8");
+  const one = original.replace("let small = fib(10);", "let small = ;");
+  const two = one.replace("let largest = fib(46);", "let largest = ;");
+  const rows = two.split("\n");
+  const expected = rows.flatMap((line, i) => line.includes("= ;") ? [[i + 1, line.indexOf(";") + 1]] : []);
+  const many = await checkSource(compiler, two);
+  assert.deepEqual(many.map(f => [f.line, f.column]), expected);
+  assert.deepEqual(many.map(f => f.code), ["E_SYNTAX", "E_SYNTAX"]);
+  assert.deepEqual(await checkSource(compiler, two, undefined, true, 1), many.slice(0, 1));
+  assert.deepEqual(await checkSource(compiler, one), many.slice(0, 1));
+  assert.deepEqual(await checkSource(compiler, original), []);
+});
+
 test("maps Unicode, BOM, tab and end-of-line positions to VS Code UTF-16 ranges", () => {
   const line = "\uFEFF한😀\tx";
   assert.deepEqual(diagnosticOffsets(line, 1, true), [1, 2]);
@@ -55,9 +69,17 @@ test("reports missing and incompatible tools, rejects mixed output and cancels i
   // This exercises actual process streams and exit codes on every platform.
   process.chdir(dir);
   fs.writeFileSync("check", `
-    if (process.argv.slice(2).join(" ") !== "--stdin editor.sal") process.exit(3);
     const input = require("node:fs").readFileSync(0, "utf8");
-    if (input === "old") {
+    const args = process.argv.slice(2).join(" ");
+    if (input === "legacy") {
+      if (args === "--library --max-errors 50 --stdin editor.sal") {
+        console.error("usage: salus check [--library] FILE\\n       salus check [--library] --stdin NAME");
+        process.exitCode = 2;
+      } else if (args === "--library --stdin editor.sal") {
+        console.error("editor.sal:2:3: [E_NAME] legacy diagnostic"); process.exitCode = 1;
+      } else process.exit(3);
+    } else if (args !== "--max-errors 50 --stdin editor.sal") process.exit(3);
+    else if (input === "old") {
       console.error("usage: salus check FILE"); process.exitCode = 2;
     } else if (input === "bad") {
       console.error("editor.sal:1:2: [E_TEST] ok\\nprivate-source-text"); process.exitCode = 1;
@@ -78,6 +100,8 @@ test("reports missing and incompatible tools, rejects mixed output and cancels i
     { line: 1, column: 2, code: "E_TEST", message: "first" },
     { line: 3, column: 1, code: "E_OTHER", message: "second" }
   ]);
+  assert.deepEqual(await checkSource(process.execPath, "legacy", undefined, false),
+    [{ line: 2, column: 3, code: "E_NAME", message: "legacy diagnostic" }]);
   await assert.rejects(checkSource(path.join(dir, "missing checker"), ""), /compilerPath/);
   await assert.rejects(checkSource(process.execPath, "old"), /make -C compiler\/prototype/);
   for (const input of ["bad", "zero", "chatty"]) {
