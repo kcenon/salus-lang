@@ -130,6 +130,7 @@ struct Function {
 // every string masked; aggregates and handles are opaque.
 struct DebugLocal {
     std::string name, type, value;
+    std::int32_t atomic = 0; // A live AtomicI32 handle in this run; zero for other bindings.
 };
 
 class LiveCode;
@@ -168,6 +169,8 @@ public:
     // Emitted at the cause before language cleanup. kind is a fixed runtime
     // category, never diagnostic text or program input.
     virtual void panic(const DebugSite& at, const char* kind, bool unwinding, const DebugStack& stack) = 0;
+    virtual void data_change(const DebugSite& at, std::int32_t cell, std::int32_t previous,
+                             std::int32_t value, const DebugStack& stack) = 0;
     std::uint64_t frame_started() { return ++frames_; }
 
 private:

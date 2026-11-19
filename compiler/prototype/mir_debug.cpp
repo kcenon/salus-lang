@@ -15,6 +15,8 @@
 //   `delbp ID` removes it. At a site `match` returns matching ids and error ids.
 //   `panic on` subscribes to panic events with site coordinates, a fixed kind
 //   and an unwinding flag. A panic accepts stack/go before any cleanup runs.
+//   `watch CELL` subscribes to committed changes of that AtomicI32. Each event accepts
+//   stack/go with the writer suspended at the exact store instruction.
 // Editor columns are one-based UTF-16 offsets in the compiled source snapshot. The interpreter masks strings of
 // every kind before a session sees them. Program I/O keeps descriptors 0-2, and
 // a closed channel ends the session instead of the process.
@@ -34,6 +36,7 @@
 #include <mutex>
 #include <optional>
 #include <ostream>
+#include <set>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -123,7 +126,7 @@ public:
     }
 
     bool launch() override {
-        std::string event = R"({"event":"ready","breakpointRules":true,"panicBreakpoints":true,"hotReload":)";
+        std::string event = R"({"event":"ready","breakpointRules":true,"panicBreakpoints":true,"dataBreakpoints":true,"hotReload":)";
         event += live->locked() ? "false" : "true";
         event += revision_fields() + '}';
         const std::lock_guard lock(mutex_);
@@ -147,6 +150,17 @@ public:
         std::string event = R"({"event":"panic")" + coordinates(at) + ",\"kind\":";
         json_string(event, kind);
         event += unwinding ? ",\"unwinding\":true}" : ",\"unwinding\":false}";
+        if (!emit(event) || !serve(&stack, &at, nullptr)) end();
+    }
+
+    void data_change(const DebugSite& at, std::int32_t cell, std::int32_t previous,
+                     std::int32_t value, const DebugStack& stack) override {
+        const std::lock_guard lock(mutex_);
+        if (ended_) throw SessionEnded{};
+        if (!observed_cells_.contains(cell)) return;
+        out_.flush();
+        const auto event = R"({"event":"data")" + coordinates(at) + ",\"cell\":" + std::to_string(cell) +
+                           ",\"previous\":" + std::to_string(previous) + ",\"value\":" + std::to_string(value) + '}';
         if (!emit(event) || !serve(&stack, &at, nullptr)) end();
     }
 
@@ -217,6 +231,9 @@ private:
             }
             if (*command == "panic on") break_panics_ = true;
             if (*command == "panic off") break_panics_ = false;
+            if (command->starts_with("watch ")) {
+                if (const int cell = positive_int(std::string_view(*command).substr(6))) observed_cells_.insert(cell);
+            }
             if (command->starts_with("bp ") && !bind(std::string_view(*command).substr(3))) return false;
             if (command->starts_with("delbp ")) rules().erase(positive_int(std::string_view(*command).substr(6)));
             if (*command == "match" && at && evaluate) {
@@ -249,6 +266,7 @@ private:
                 json_string(event, local.type);
                 event += ",\"value\":";
                 json_string(event, local.value);
+                if (local.atomic) event += ",\"atomic\":" + std::to_string(local.atomic);
                 event += '}';
             }
             event += "]}";
@@ -316,6 +334,7 @@ private:
 
     std::string buffer_;
     bool eof_ = false;
+    std::set<std::int32_t> observed_cells_;
 };
 #endif
 
@@ -330,6 +349,8 @@ constexpr std::string_view help_text =
     "  b LINE [hit N|>=N|%N] [if EXPR]   break on matching visits in any task; b lists them\n"
     "  d LINE        delete the breakpoint on LINE\n"
     "  panic [on|off]  show or change whether to stop before a runtime panic unwinds\n"
+    "  watch [NAME]  watch a visible AtomicI32 for value changes, or list watches\n"
+    "  unwatch ID    remove a data breakpoint by its listed cell ID\n"
     "  reload        check and apply saved function bodies; existing calls finish in their revision\n"
     "  bt            show the call stack of the stopped task\n"
     "  locals        show the visible locals of the current frame\n"
@@ -405,6 +426,17 @@ public:
         }
     }
 
+    void data_change(const DebugSite& at, std::int32_t cell, std::int32_t previous,
+                     std::int32_t value, const DebugStack& stack) override {
+        const std::lock_guard lock(mutex_);
+        if (ended_) throw SessionEnded{};
+        const auto watch = watches_.find(cell);
+        if (watch != watches_.end()) {
+            inspect(at, stack, "[data breakpoint] " + watch->second + " (#" + std::to_string(cell) + ") " +
+                    std::to_string(previous) + " -> " + std::to_string(value));
+        }
+    }
+
 private:
     enum class Mode { Run, Step, Over, Out };
 
@@ -435,7 +467,8 @@ private:
                     backtrace(frames);
                 } else if (command == "locals") {
                     locals(frames);
-                } else if (!breakpoint_command(command, argument) && !general_command(command, &at)) {
+                } else if (!breakpoint_command(command, argument, frames.empty() ? nullptr : &frames.front()) &&
+                           !general_command(command, &at)) {
                     say("unknown command; type 'help'");
                 }
                 continue;
@@ -514,8 +547,27 @@ private:
         return true;
     }
 
-    // b [LINE] and d LINE; false for any other command.
-    bool breakpoint_command(const std::string& command, const std::string& argument) {
+    bool breakpoint_command(const std::string& command, const std::string& argument, const DebugFrame* frame = nullptr) {
+        if (command == "watch") {
+            if (argument.empty()) {
+                if (watches_.empty()) say("no data breakpoints");
+                for (const auto& [cell, name] : watches_) say(std::to_string(cell) + " " + name);
+            } else {
+                if (frame) for (const auto& local : frame->locals) {
+                    if (local.name == argument && local.atomic) {
+                        watches_.try_emplace(local.atomic, local.name);
+                        say("watching " + argument + " (#" + std::to_string(local.atomic) + ")");
+                        return true;
+                    }
+                }
+                say("watch needs a visible AtomicI32 in the stopped frame");
+            }
+            return true;
+        }
+        if (command == "unwatch") {
+            say(watches_.erase(positive_int(argument)) ? "deleted data breakpoint" : "unknown data breakpoint ID");
+            return true;
+        }
         if (command == "panic") {
             if (argument == "on" || argument == "off") break_panics_ = argument == "on";
             else if (!argument.empty()) { say("expected panic [on|off]"); return true; }
@@ -607,6 +659,7 @@ private:
         }
     };
     std::map<int, TerminalRule> breakpoints_;
+    std::map<std::int32_t, std::string> watches_;
     bool started_ = true;
     Mode mode_ = Mode::Run;
     std::uint64_t task_ = 0;              // Selected task of the current step.

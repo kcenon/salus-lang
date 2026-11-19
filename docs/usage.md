@@ -127,6 +127,24 @@ compiler/prototype/build/salus debug examples/prototype.sal
 
 `salus debug examples/branches.sal`에서 `b 4 hit 1 if n == 0`, `c`, `locals`를 차례로 입력하면 두 번째 `sign` 호출에서 `n: i32 = 0`을 확인할 수 있다. 문법은 `b LINE [hit N|>=N|%N] [if EXPR]`이다. 조건과 횟수를 함께 지정하면 조건이 참인 방문을 센다. 예를 들어 `b 4 hit %3 if n > 0`은 세션 전체에서 매 세 번째 양수 입력에 멈춘다. [VS Code에서 조건부 중단점 사용하기](../editors/vscode/README.md#특정-값이나-적중-횟수에서-멈추기)
 
+### 공유 셀의 값을 바꾼 태스크 확인하기
+
+`compiler/prototype/build/salus debug examples/lost_update.sal`로 시작해 아래 명령을 입력한다.
+
+```text
+b 12
+c
+watch cell
+d 12
+c
+bt
+c
+```
+
+12행에서 선택한 `cell`을 두 자식 태스크가 공유한다. 기본 스케줄에서는 첫 번째 쓰기가 5행 10열에서 `0 -> 1`로, 두 번째 쓰기가 그 자리에서 `1 -> 2`로 표시된다. 각 중단에서 `bt`는 작성자 `increment`와 호출자 `update`를 보여 준다. `watch`로 감시 목록과 번호를 보고 `unwatch 1`로 1번 감시를 해제한다. `c`로 실행을 끝낸다.
+
+감시는 쓰기가 반영된 직후에 멈춘다. `--schedule-path`로 두 태스크가 모두 0을 읽는 순서를 재현하면 첫 번째 `0 -> 1`에서만 멈춘다. 이어지는 쓰기도 1이므로 그대로 진행해 원래의 단언 실패에 도달한다. [스케줄 찾는 방법](#태스크-스케줄을-탐색하고-실패를-재현하기) · [VS Code 변수 창에서 설정하기](../editors/vscode/README.md#공유-값이-바뀐-줄에서-멈추기)
+
 ### 패닉 직전의 호출과 변수 확인하기
 
 ```sh

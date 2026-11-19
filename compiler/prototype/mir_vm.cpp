@@ -200,7 +200,12 @@ private:
                 if (!shadowed) visible.push_back(&binding);
             }
             for (auto it = visible.rbegin(); it != visible.rend(); ++it) {
-                entry.locals.push_back({(*it)->name, (*it)->type, render(*frame, **it)});
+                const auto& binding = **it;
+                DebugLocal local{binding.name, binding.type, render(*frame, binding)};
+                if (binding.slot != none && fn.slots.at(binding.slot) == Type::Atomic) {
+                    if (auto cell = std::get_if<std::int32_t>(&slot(*frame, binding.slot))) local.atomic = *cell;
+                }
+                entry.locals.push_back(std::move(local));
             }
             stack.push_back(std::move(entry));
         }
@@ -839,7 +844,12 @@ void Machine::step() {
     case Op::AtomicStore: {
         const std::int32_t cell = as<std::int32_t>(arg(frame, inst, 0));
         const std::int32_t value = as<std::int32_t>(arg(frame, inst, 1));
-        coop::StackTasks::store(cell, value, inst.pos);
+        std::optional<std::int32_t> previous;
+        coop::StackTasks::store(cell, value, inst.pos, debugger_ ? &previous : nullptr);
+        if (previous && *previous != value) {
+            const DebugSite at{task_, frame.debug_id, frames_.size(), inst.pos, false, &inst, frame.revision};
+            debugger_->data_change(at, cell, *previous, value, [this, &inst] { return debug_stack(inst.pos); });
+        }
         break;
     }
     case Op::JumpExpired:

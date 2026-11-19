@@ -25,7 +25,8 @@ public:
     static void sleep_until(std::int32_t tick, Position pos);
     static std::int32_t atomic(std::int32_t initial, Position pos);
     static std::int32_t load(std::int32_t cell, Position pos);
-    static void store(std::int32_t cell, std::int32_t value, Position pos);
+    static void store(std::int32_t cell, std::int32_t value, Position pos,
+                      std::optional<std::int32_t>* previous = nullptr);
     static void join(std::int32_t scope, Position pos);
     static void spawn(std::int32_t scope, Body child, Position pos);
     static void send(std::int32_t channel, std::int32_t value, Position pos);

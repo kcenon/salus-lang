@@ -783,3 +783,144 @@ test("a reload requested during program input takes effect at the next executabl
   await c.event("terminated");
   assert.equal(c.stdout, "ready\n13\n");
 });
+
+const watchedProgram = ["module watch;",
+  "fn prime(watched: AtomicI32) {",
+  "    io::println(watched.load());",
+  "}",
+  "async fn worker(shared: AtomicI32, other: AtomicI32) {",
+  "    let seen = shared.load();",
+  "    other.store(seen + 1);",
+  "    shared.store(seen);",
+  "    io::println(seen + 10);",
+  "    shared.store(seen + 32);",
+  "    io::println(shared.load());",
+  "}",
+  "async fn main() {",
+  "    let cell = AtomicI32::new(41);",
+  "    let other = AtomicI32::new(0);",
+  "    prime(cell);",
+  "    task::scope(async |s| {",
+  "        s.spawn(worker(cell, other));",
+  "    }).await;",
+  "    io::println(other.load());",
+  "}"
+];
+
+test("a write data breakpoint follows an AtomicI32 into a child task alias after the issuing frame returned", async t => {
+  const c = new Client(t, watchedProgram);
+  await c.start([3]);
+  await c.event("stopped");
+  const [prime] = await c.stack();
+  assert.equal(prime.name, "prime");
+  const { dataId } = await c.request("dataBreakpointInfo",
+    { variablesReference: (await c.locals(prime)).ref, name: "watched" });
+  const [bp] = (await c.request("setDataBreakpoints",
+    { breakpoints: [{ dataId, accessType: "write" }] })).breakpoints;
+  assert.equal(bp.verified, true);
+
+
+  await c.request("continue", { threadId: 1 });
+  const stop = (await c.event("stopped")).body;
+  assert.equal(stop.reason, "data breakpoint");
+  assert.deepEqual(stop.hitBreakpointIds, [bp.id]);
+  assert.match(stop.description, /41 → 73/);
+  const frames = await c.stack();
+  assert.deepEqual([frames[0].name, frames[0].line], ["worker", 10]);
+  assert.ok(!frames.some(frame => frame.name === "prime"));
+  assert.equal((await c.locals(frames[0])).values.seen, "41");
+  assert.ok(!c.stdout.includes("73\n"));
+
+  await c.request("continue", { threadId: 1 });
+  assert.equal((await c.event("exited")).body.exitCode, 0);
+  await c.event("terminated");
+  assert.equal(c.stdout, "41\n51\n73\n42\n");
+  assert.equal(c.history.filter(m => m.event === "stopped").length, 2);
+});
+
+test("data breakpoint info and setDataBreakpoints verify each item and keep stable ids when the list is replaced", async t => {
+  const c = new Client(t, watchedProgram);
+  await c.start([3]);
+  assert.equal(c.capabilities.supportsDataBreakpoints, true);
+  await c.event("stopped");
+  const [prime, main] = await c.stack();
+  assert.deepEqual([prime.name, main.name], ["prime", "main"]);
+  const { ref } = await c.locals(prime);
+  const info = args => c.request("dataBreakpointInfo", args);
+  const own = await info({ variablesReference: ref, name: "watched" });
+  const other = await info({ frameId: main.id, name: "other" });
+  for (const issued of [own, other]) {
+    assert.equal(typeof issued.dataId, "string");
+    assert.deepEqual(issued.accessTypes, ["write"]);
+    assert.equal(issued.canPersist, false);
+  }
+  assert.equal((await info({ variablesReference: ref, name: "shared" })).dataId, null);
+
+
+  const peer = new Client(t, watchedProgram);
+  await peer.start([3]);
+  await peer.event("stopped");
+  const [peerFrame] = await peer.stack();
+  const foreign = (await peer.request("dataBreakpointInfo",
+    { frameId: peerFrame.id, name: "watched" })).dataId;
+  assert.equal(typeof foreign, "string");
+  assert.notEqual(foreign, own.dataId);
+
+  const set = async list => (await c.request("setDataBreakpoints", { breakpoints: list })).breakpoints;
+  const write = id => ({ dataId: id, accessType: "write" });
+  const first = await set([
+    write(own.dataId), write(other.dataId),
+    write(7), write("never-issued"), write(foreign),
+    { dataId: own.dataId, accessType: "read" },
+    { ...write(own.dataId), condition: "true" }
+  ]);
+  assert.deepEqual(first.map(b => b.verified), [true, true, false, false, false, false, false]);
+  assert.ok(Number.isInteger(first[0].id) && Number.isInteger(first[1].id));
+  assert.notEqual(first[0].id, first[1].id);
+  const again = await set([write(other.dataId)]);
+  assert.deepEqual(again.map(b => [b.verified, b.id]), [[true, first[1].id]]);
+
+
+  await c.request("continue", { threadId: 1 });
+  const stop = (await c.event("stopped")).body;
+  assert.equal(stop.reason, "data breakpoint");
+  assert.deepEqual(stop.hitBreakpointIds, [first[1].id]);
+  const [top] = await c.stack();
+  assert.deepEqual([top.name, top.line], ["worker", 7]);
+  const workerRef = (await c.locals(top)).ref;
+  assert.equal((await info({ variablesReference: workerRef, name: "shared" })).dataId, own.dataId);
+  assert.equal((await info({ variablesReference: workerRef, name: "seen" })).dataId, null);
+
+  for (const scope of [{variablesReference: ref}, {frameId: prime.id}]) {
+    assert.equal((await info({...scope, name: "watched"})).dataId, null);
+  }
+
+  await c.request("continue", { threadId: 1 });
+  assert.equal((await c.event("exited")).body.exitCode, 0);
+  await c.event("terminated");
+  assert.equal(c.history.filter(m => m.event === "stopped").length, 2);
+});
+
+test("a data breakpoint can be enabled while the store expression is blocked reading stdin", async t => {
+  const c = new Client(t, [
+    "module input;", "fn main() {", "    let cell = AtomicI32::new(-3);", '    io::println("ready");',
+    "    cell.store(text::byte_len(io::read_line()));", "    io::println(cell.load());", "}"
+  ], {input: null});
+  await c.start([4]);
+  await c.event("stopped");
+  const [frame] = await c.stack();
+  const {dataId} = await c.request("dataBreakpointInfo", {frameId: frame.id, name: "cell"});
+  const ready = new Promise(resolve => c.child.stdout.once("data", resolve));
+  await c.request("continue", {threadId: 1});
+  await ready;
+  const {breakpoints: [watch]} = await c.request("setDataBreakpoints", {breakpoints: [{dataId}]});
+  c.child.stdin.end("abc\n");
+  const {body} = await c.event("stopped");
+  assert.deepEqual([body.reason, body.hitBreakpointIds], ["data breakpoint", [watch.id]]);
+  assert.match(body.description, /-3 → 4/);
+  assert.equal((await c.stack())[0].line, 5);
+  await c.request("setDataBreakpoints", {breakpoints: []});
+  await c.request("continue", {threadId: 1});
+  await c.event("terminated");
+  assert.equal(c.stdout, "ready\n4\n");
+});

@@ -96,6 +96,7 @@ constexpr std::string_view usage_text =
     "  debug  verify FILE, then run it in the MIR interpreter under a source debugger\n"
     "         reads debugger commands from standard input and writes the debugger to standard error\n"
     "         (type help); reload checks saved bodies for subsequent calls. Program output stays on standard output\n"
+    "         watch NAME stops in the writer when a visible AtomicI32 changes in any task\n"
     "         --record retains the points of a live edit; replay --info identifies edited and interrupted sessions\n"
     "         --editor serves an editor instead: commands on descriptor 3, JSON events on descriptor 4\n";
 

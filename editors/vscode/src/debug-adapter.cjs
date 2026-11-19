@@ -3,7 +3,7 @@
 // vscode 모듈 없이 Node 기본 모듈만 사용한다.
 const fs = require("node:fs");
 const os = require("node:os");
-const { createHash } = require("node:crypto");
+const { createHash, randomUUID } = require("node:crypto");
 const path = require("node:path");
 
 const reloadErrors = {
@@ -30,7 +30,7 @@ const textType = /\b(?:str|String|PatientId|Phi)\b/;
 const unsafeText = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
 const foldCase = process.platform === "win32";
 // 각 브리지 이벤트를 받을 수 있는 채널 상태
-const expects = { ready: "starting", site: "running", panic: "running", taskEnd: "running", stack: "stacking", matches: "matching" };
+const expects = { ready: "starting", site: "running", panic: "running", data: "running", taskEnd: "running", stack: "stacking", matches: "matching" };
 // 런타임 패닉은 종류별 고정 설명만 보여 준다. 실행기의 메시지나 값은 클라이언트로 내보내지 않는다.
 const panicKinds = {
   assert: "assert 조건이 성립하지 않습니다.",
@@ -75,6 +75,7 @@ function fail(message) {
 }
 
 const positive = value => Number.isSafeInteger(value) && value > 0 && value < 2 ** 31;
+const i32 = value => Number.isInteger(value) && value >= -(2 ** 31) && value < 2 ** 31;
 
 function ruleFields({ condition = "", hitCondition = "" } = {}) {
   const fields = [condition, hitCondition];
@@ -92,6 +93,8 @@ function validEvent(message) {
       (message.lineEntry === undefined || typeof message.lineEntry === "boolean");
     case "panic": return ["task", "frame", "depth", "line", "column"].every(key => positive(message[key])) &&
       typeof message.kind === "string" && Object.hasOwn(panicKinds, message.kind) && typeof message.unwinding === "boolean";
+    case "data": return ["task", "frame", "depth", "line", "column", "cell"].every(key => positive(message[key])) &&
+      i32(message.previous) && i32(message.value) && message.previous !== message.value;
     case "matches": return [message.ids, message.errors].every(ids => Array.isArray(ids) && ids.every(positive));
     case "taskEnd": return positive(message.task);
     case "stack": return Array.isArray(message.frames) && message.frames.length > 0 && message.frames.every(frame =>
@@ -112,7 +115,9 @@ function maskLocal(local) {
   const scalar = /^(?:i32|bool|f64(?:\[.*\])?|Point3<(?:Lps|Ras)>|Affine<(?:Lps,Ras|Ras,Lps)>)$/.test(type);
   const placeholder = ["()", "<moved>", "<uninitialized>", "<opaque>"].includes(local.value);
   const value = type !== MASK && !textType.test(type) && (scalar || placeholder) ? clean(local.value) : MASK;
-  return { name: clean(local.name, 128), type, value };
+  const result = { name: clean(local.name, 128), type, value };
+  if (type === "AtomicI32" && positive(local.atomic)) result.atomic = local.atomic;
+  return result;
 }
 
 function pathKey(file) {
@@ -180,6 +185,10 @@ class SalusDebugSession {
     this.panicSupport = false;      // ready가 panicBreakpoints를 알렸다.
     this.panicId = 0;
     this.panicWarned = false;
+    this.dataSupport = false;
+    this.dataSession = randomUUID();
+    this.issuedData = new Map();    // dataId → cell selected in this session.
+    this.dataWatches = new Map();   // Runtime cell → active DAP breakpoint id.
     this.probe = null;              // 현재 프레임의 조건 판정을 기다리는 위치
     this.breakpoints = new Map();   // 정규화한 경로 → [{ id, line, clientLine, problem }]
     this.breakpointIds = 0;
@@ -375,12 +384,13 @@ class SalusDebugSession {
     if (kind === "ready") this.onReady(message);
     else if (kind === "site") this.onSite(message);
     else if (kind === "panic") this.onPanic(message);
+    else if (kind === "data") this.onData(message);
     else if (kind === "matches") this.onMatches(message);
     else if (kind === "taskEnd") this.onTaskEnd(message.task);
     else this.onStack(message.frames);
   }
 
-  onReady({ lines, breakpointRules, panicBreakpoints, hotReload, hash }) {
+  onReady({ lines, breakpointRules, panicBreakpoints, dataBreakpoints, hotReload, hash }) {
     this.reloadSupport = hotReload === true;
     if (!this.reloadSupport) this.snapshots.clear();
     if (this.reloadSupport && this.snapshots.get(1)?.hash !== hash) {
@@ -391,6 +401,7 @@ class SalusDebugSession {
     this.lines = new Set(lines);
     this.ruleSupport = breakpointRules === true;
     this.panicSupport = panicBreakpoints === true;
+    this.dataSupport = dataBreakpoints === true;
     this.bridge = "ready";
     for (const [key, list] of this.breakpoints) {
       this.syncRules(key, [], list);
@@ -472,6 +483,15 @@ class SalusDebugSession {
     this.finishSite(site, true, ids);
   }
 
+  onData(change) {
+    if (!this.dataSupport) return this.broken();
+    if (this.beginReload(() => this.onData(change))) return;
+    const id = this.dataWatches.get(change.cell);
+    if (!id) return this.command("go");
+    this.pending = { reason: "data breakpoint", site: change, change, hits: [id] };
+    this.command("stack");
+  }
+
   finishSite(site, fresh, matches) {
     this.bridge = "paused";
     const stop = this.decide(site, fresh, matches);
@@ -487,9 +507,10 @@ class SalusDebugSession {
   }
 
   onStack(frames) {
-    const { reason, hits, site, exception } = this.pending;
+    const { reason, hits, site, exception, change } = this.pending;
     this.pending = null;
     if (exception && !this.panicFilter && !this.stopOnPanic) return this.command("go");
+    if (change && this.dataWatches.get(change.cell) !== hits[0]) return this.command("go");
     if (exception) this.stopOnPanic = false;
     this.bridge = "paused";
     this.plan = null;
@@ -504,6 +525,7 @@ class SalusDebugSession {
     };
     const body = { reason, threadId: THREAD, allThreadsStopped: true };
     if (hits) body.hitBreakpointIds = hits;
+    if (change) body.description = `AtomicI32 값 변경 (${change.previous} → ${change.value})`;
     if (exception) {
       body.description = exception.unwinding ? "해제 중 발생한 두 번째 패닉" : "런타임 패닉";
       body.text = panicText(exception);
@@ -732,6 +754,7 @@ const requests = {
     this.event("initialized");
     return { supportsConfigurationDoneRequest: true, supportsEvaluateForHovers: true, supportsTerminateRequest: true,
       supportsConditionalBreakpoints: true, supportsHitConditionalBreakpoints: true, supportsExceptionInfoRequest: true,
+      supportsDataBreakpoints: true,
       exceptionBreakpointFilters: [{ filter: "panic", label: "런타임 패닉", default: false }] };
   },
 
@@ -795,6 +818,39 @@ const requests = {
     return { breakpoints };
   },
 
+  dataBreakpointInfo(args) {
+    if (!this.dataSupport || !this.stop)
+      return {dataId: null, description: "데이터 중단점을 지원하는 Salus에서 실행을 일시 중지하세요."};
+    const frame = args.variablesReference !== undefined && args.variablesReference !== 0
+      ? this.stop.frames.find(f => f.ref === args.variablesReference)
+      : args.frameId === undefined ? this.stop.frames[0] : this.stop.frames.find(f => f.id === args.frameId);
+    const local = frame?.locals.find(candidate => candidate.name === args.name);
+    if (!local?.atomic || args.asAddress || args.bytes !== undefined)
+      return {dataId: null, description: "이 프레임에서 사용할 수 있는 AtomicI32 변수를 선택하세요."};
+    const dataId = this.dataSession + ":" + local.atomic;
+    // Subscribe while the writer is stopped. Re-enabling a previously selected
+    // cell still catches its next write when the program is waiting for input.
+    if (!this.issuedData.has(dataId)) this.write("watch " + local.atomic);
+    this.issuedData.set(dataId, local.atomic);
+    return {dataId, description: local.name + " (AtomicI32)", accessTypes: ["write"], canPersist: false};
+  },
+
+  setDataBreakpoints(args) {
+    const next = new Map();
+    const breakpoints = (args.breakpoints || []).map(spec => {
+      const cell = this.issuedData.get(spec?.dataId);
+      if (!cell || !this.dataSupport || this.exit || this.requested)
+        return {verified: false, message: "이 세션의 AtomicI32 변수를 다시 선택하세요."};
+      if ((spec.accessType !== undefined && spec.accessType !== "write") || spec.condition || spec.hitCondition)
+        return {verified: false, message: "AtomicI32 데이터 중단점은 값이 바뀌는 쓰기에서 멈춥니다. 조건과 적중 횟수는 줄 중단점에서 지정하세요."};
+      const id = next.get(cell) || this.dataWatches.get(cell) || ++this.breakpointIds;
+      next.set(cell, id);
+      return {id, verified: true};
+    });
+    this.dataWatches = next;
+    return {breakpoints};
+  },
+
   exceptionInfo(args) {
     const { exception } = this.stopped(args.threadId);
     if (!exception) fail("현재 중단은 런타임 패닉이 아닙니다.");
@@ -855,7 +911,7 @@ const requests = {
   variables(args) {
     const frame = this.stop?.frames.find(candidate => candidate.ref === args.variablesReference);
     if (!frame) fail(STALE);
-    return { variables: frame.locals.map(local => ({ ...local, variablesReference: 0 })) };
+    return { variables: frame.locals.map(({name, type, value}) => ({name, type, value, variablesReference: 0})) };
   },
 
   // 마우스 올리기와 조사식은 현재 프레임에 보이는 지역 변수 이름만 받는다. 식은 평가하지 않는다.

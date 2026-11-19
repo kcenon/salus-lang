@@ -9,7 +9,7 @@
 VS Code의 **Extensions: Install from VSIX...** 명령에서 사용하는 운영체제와 CPU에 맞는 VSIX를 선택한다. Apple Silicon Mac에서는 터미널에서도 아래처럼 설치할 수 있다. 패키지에는 Salus 인터프리터, 컴파일러와 네이티브 런타임이 들어 있다. [VS Code의 VSIX 설치 안내](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
 
 ```sh
-code --install-extension editors/vscode/salus-darwin-arm64-0.14.0.vsix
+code --install-extension editors/vscode/salus-darwin-arm64-0.15.0.vsix
 ```
 
 ## 편집기에서 실행하고 빌드하기
@@ -61,6 +61,14 @@ code --install-extension editors/vscode/salus-darwin-arm64-0.14.0.vsix
 조건식은 현재 문장을 실행하기 직전의 `bool`, `i32`, `f64` 지역 변수와 리터럴을 사용한다. 괄호, 산술, 비교, 부정과 수치 타입 변환을 쓸 수 있다. 결과 타입은 `bool`이어야 한다. 문자열, 보호 식별자, 함수 호출과 단위 오류는 중단점 설명에서 거부 사유를 확인할 수 있다. 실행 중 0 나누기처럼 계산이 실패하면 디버그 콘솔에 한 번 알리고 다음 방문에서 조건을 다시 평가한다.
 
 횟수는 세션의 모든 태스크에 걸쳐 중단점별로 센다. 한 호출이 같은 줄의 다음 문장으로 진행하면 한 번으로 센다. 조건과 횟수를 함께 쓰면 조건이 참인 방문만 센다. CLI에서 같은 예제에 `b 4 hit 1 if n == 0`을 입력하면 0이 들어온 첫 호출에 멈춘다. 규칙을 바꾸거나 삭제 후 다시 추가하면 그 중단점의 횟수가 초기화된다. 설정으로 실행 파일을 따로 지정한 경우 조건 중단점에는 확장 0.6.0과 함께 배포한 버전 이상이 필요하다. [VS Code 조건부 중단점](https://code.visualstudio.com/docs/debugtest/debugging#_conditional-breakpoints)
+
+### 공유 값이 바뀐 줄에서 멈추기
+
+1. `examples/lost_update.sal`의 12행 `task::scope`에 줄 중단점을 놓고 **F5**를 누른다. 이 시점에는 `cell`의 초기화가 끝났다.
+2. **실행 및 디버그 → 변수**에서 `cell`을 우클릭해 **Break on Value Change**를 선택한다. **중단점** 목록에 `cell (AtomicI32)`가 나타난다.
+3. **F5**를 누르면 자식 태스크가 5행의 `store`를 실행한 직후에 멈춘다. 중단 사유에 `0 → 1`이 표시되고 호출 스택에는 `increment`와 `update`가 보인다. 기본 스케줄에서 **F5**를 한 번 더 누르면 다른 태스크가 같은 줄에서 `1 → 2`로 바꾸는 순간을 볼 수 있다.
+
+감시는 선택한 셀을 따라간다. 다른 이름으로 복사하거나 다른 함수·태스크에 넘긴 셀도 추적한다. 읽기와 같은 값 쓰기는 계속 실행한다. 중단점 목록에서 감시를 끄거나 삭제할 수 있고, 새 실행에서는 변수를 다시 선택한다. [VS Code 데이터 중단점](https://code.visualstudio.com/docs/debugtest/debugging#_data-breakpoints)
 
 ### 런타임 패닉이 발생한 위치에서 멈추기
 
@@ -199,7 +207,7 @@ npm test
 npm run package
 ```
 
-패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.14.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 문서·저장 시 서식 지정, 정의 이동·참조·호버·개요, 린트, 두 인터프리터, REPL 입력, 네이티브 빌드, 디버거의 수동·저장 시 본문 교체, 스케줄 재현, 암호화된 기록을 저장하고 창을 다시 연 뒤 중단점에서 재생하는 과정을 시험한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
+패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.15.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 문서·저장 시 서식 지정, 정의 이동·참조·호버·개요, 린트, 두 인터프리터, REPL 입력, 네이티브 빌드, 디버거의 수동·저장 시 본문 교체와 공유 셀 데이터 중단점, 스케줄 재현, 암호화된 기록을 저장하고 창을 다시 연 뒤 중단점에서 재생하는 과정을 시험한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
 
 ```sh
 npm run test:editor -- "/Applications/Visual Studio Code.app/Contents/MacOS/Code"

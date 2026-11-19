@@ -75,7 +75,8 @@ struct Scheduler {
     Routine<int> send(std::shared_ptr<Channel> channel, std::int32_t value, Position pos);
     Routine<int> receive(std::shared_ptr<Channel> channel, Position pos);
     Routine<int> load(AtomicI32& cell, Position pos, bool synchronous = false);
-    Routine<int> store(AtomicI32& cell, std::int32_t value, Position pos, bool synchronous = false);
+    Routine<int> store(AtomicI32& cell, std::int32_t value, Position pos, bool synchronous = false,
+                       std::optional<std::int32_t>* previous = nullptr);
 
     // Virtual time and structured timeouts.
     std::shared_ptr<Group> open_scope(std::optional<std::int32_t> deadline, Position pos);

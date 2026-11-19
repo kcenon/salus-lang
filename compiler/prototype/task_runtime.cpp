@@ -26,6 +26,7 @@ struct Request {
     std::int32_t reply = 0;
     std::exception_ptr error{};
     bool synchronous = false; // A synchronous destructor may use atomics without yielding.
+    std::optional<std::int32_t>* previous = nullptr; // Debugger's result slot on the parked worker's stack.
 };
 
 // The coordinator has the only runnable Salus task. A worker lends its
@@ -191,7 +192,7 @@ struct Runtime {
                     request->reply = co_await scheduler.load(atomics.at(id), pos, request->synchronous);
                     break;
                 case Op::Store:
-                    co_await scheduler.store(atomics.at(id), request->value, pos, request->synchronous);
+                    co_await scheduler.store(atomics.at(id), request->value, pos, request->synchronous, request->previous);
                     break;
                 }
             } catch (const Cancelled& cancel) {
@@ -259,8 +260,10 @@ std::int32_t StackTasks::atomic(std::int32_t initial, Position pos) { return cal
 
 std::int32_t StackTasks::load(std::int32_t cell, Position pos) { return call({Op::Load, pos, cell}); }
 
-void StackTasks::store(std::int32_t cell, std::int32_t value, Position pos) {
-    call({Op::Store, pos, cell, value});
+void StackTasks::store(std::int32_t cell, std::int32_t value, Position pos, std::optional<std::int32_t>* previous) {
+    Request request{Op::Store, pos, cell, value};
+    request.previous = previous;
+    call(std::move(request));
 }
 
 void StackTasks::join(std::int32_t scope, Position pos) { call({Op::Join, pos, scope}); }

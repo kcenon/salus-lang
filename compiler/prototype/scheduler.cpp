@@ -258,9 +258,13 @@ Routine<int> Scheduler::load(AtomicI32& cell, Position pos, bool synchronous) {
     co_return value;
 }
 
-Routine<int> Scheduler::store(AtomicI32& cell, std::int32_t value, Position pos, bool synchronous) {
+Routine<int> Scheduler::store(AtomicI32& cell, std::int32_t value, Position pos, bool synchronous,
+                              std::optional<std::int32_t>* previous) {
     if (!current_) throw std::logic_error("atomic store outside a running task");
     if (!synchronous && can_switch()) co_await YieldAwaiter{this, current_};
+    // Only the coordinator commits stores. Observe at the commit, after any
+    // yield; a cancelled request never supplies a previous value.
+    if (previous) *previous = cell.value_.load(std::memory_order_relaxed);
     cell.value_.store(value, std::memory_order_seq_cst);
     emit(current_->id, "seqcst-store", "task.seqcst-store", pos);
     co_return 0;

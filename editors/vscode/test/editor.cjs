@@ -529,6 +529,59 @@ async function checkRunAndBuild(vscode, work, extension) {
   await checkRunProfiles(vscode, work, compiler);
   await checkRecording(vscode, work, compiler);
   await checkHotReload(vscode, work, compiler);
+  await checkDataBreakpoints(vscode, work);
+}
+
+async function checkDataBreakpoints(vscode, work) {
+  const uri = vscode.Uri.file(path.join(work, "공유 셀.sal"));
+  fs.copyFileSync(path.join(repo, "examples", "lost_update.sal"), uri.fsPath);
+  await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
+  const bp = new vscode.SourceBreakpoint(new vscode.Location(uri, new vscode.Position(11, 0)));
+  const stops = [];
+  let session, ended = false;
+  const tracker = vscode.debug.registerDebugAdapterTrackerFactory("salus", {
+    createDebugAdapterTracker(s) {
+      session = s;
+      return {onDidSendMessage(m) {
+        if (m.event === "stopped") stops.push(m.body);
+        if (m.event === "terminated") ended = true;
+      }};
+    }
+  });
+  try {
+    vscode.debug.addBreakpoints([bp]);
+    assert.ok(await vscode.debug.startDebugging(vscode.workspace.getWorkspaceFolder(uri), {
+      type: "salus", request: "launch", name: "AtomicI32 값 변경", program: uri.fsPath
+    }));
+    await until("shared cell in the editor's Variables view", () => stops.length === 1);
+    const {stackFrames} = await session.customRequest("stackTrace", {threadId: 1});
+    const {scopes} = await session.customRequest("scopes", {frameId: stackFrames[0].id});
+    const {variablesReference} = scopes[0];
+    const {variables} = await session.customRequest("variables", {variablesReference});
+    assert.ok(variables.some(v => v.name === "cell" && v.type === "AtomicI32"));
+    const info = await session.customRequest("dataBreakpointInfo", {variablesReference, name: "cell"});
+    assert.deepEqual(info.accessTypes, ["write"]);
+    const {breakpoints: [watch]} = await session.customRequest("setDataBreakpoints", {
+      breakpoints: [{dataId: info.dataId, accessType: "write"}]
+    });
+    assert.ok(watch.verified);
+    for (const [index, text] of ["0 → 1", "1 → 2"].entries()) {
+      await session.customRequest("continue", {threadId: 1});
+      await until("atomic writer in the editor", () => stops.length === index + 2);
+      const hit = stops[index + 1];
+      assert.equal(hit.reason, "data breakpoint");
+      assert.deepEqual(hit.hitBreakpointIds, [watch.id]);
+      assert.ok(hit.description.includes(text));
+      const [writer, caller] = (await session.customRequest("stackTrace", {threadId: 1})).stackFrames;
+      assert.deepEqual([writer.name, writer.line, writer.column, caller.name], ["increment", 5, 10, "update"]);
+    }
+    await session.customRequest("setDataBreakpoints", {breakpoints: []});
+    await session.customRequest("continue", {threadId: 1});
+    await until("data breakpoint session completed", () => ended);
+  } finally {
+    vscode.debug.removeBreakpoints([bp]);
+    tracker.dispose();
+  }
 }
 
 async function checkHotReload(vscode, work, compiler) {
@@ -880,7 +933,7 @@ if (require.main === module) {
     }
     assert.equal(fs.readFileSync(path.join(work, "passed"), "utf8"), require("../package.json").version);
     assert.equal(fs.readFileSync(path.join(work, "reopened"), "utf8"), "passed");
-    console.log("Salus formatting, navigation, lint, interactive REPL, AST/MIR execution, native builds, launch profiles, encrypted record/replay, hot reload and MIR debugging passed in the VS Code extension host.");
+    console.log("Salus formatting, navigation, lint, interactive REPL, AST/MIR execution, native builds, launch profiles, encrypted record/replay, hot reload, data breakpoints and MIR debugging passed in the VS Code extension host.");
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

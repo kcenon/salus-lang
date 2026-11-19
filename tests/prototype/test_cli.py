@@ -2003,6 +2003,75 @@ fn main() {
         self.assertEqual(completed.returncode, 0, completed)
         self.assertEqual(completed.stdout, "4\n")
 
+    def test_data_breakpoint_tracks_child_writes_without_changing_a_replayed_schedule(self):
+        source = ROOT / "examples/lost_update.sal"
+        failed = invoke("run", "--engine", "mir", "--explore-schedules", source)
+        self.assertEqual(failed.returncode, 1, failed)
+        path = json.loads(failed.stdout)["failure"]["schedulePath"]
+        for flags, expected, status in [((), [("0", "1"), ("1", "2")], 0),
+                                        (("--schedule-path", path), [("0", "1")], 1)]:
+            with self.subTest(flags=flags):
+                normal = invoke("run", "--engine", "mir", *flags, "--trace-tasks", "--trace-result", source)
+                debug = subprocess.run([BINARY, "debug", *flags, "--trace-tasks", "--trace-result", source],
+                    input="b 12\nc\nwatch cell\nd 12\nc\nbt\nc\nc\n", text=True, capture_output=True, timeout=10)
+                self.assertEqual((debug.returncode, debug.stdout), (status, normal.stdout), debug)
+                self.assertEqual(normal.returncode, status)
+                self.assertEqual(re.findall(r"\[data breakpoint\] cell \(#\d+\) (\d+) -> (\d+) increment at .*:5:10", debug.stderr), expected)
+                self.assertIn("#0 increment", debug.stderr)
+                self.assertIn("#1 update", debug.stderr)
+                # These traces contain every dispatch, not only the watched store.
+                events = lambda text: re.findall(r"(?:task=\d+ [^\n]+|result i32:-?\d+)", text)
+                self.assertTrue(events(normal.stderr))
+                self.assertEqual(events(debug.stderr), events(normal.stderr))
+
+    def test_data_breakpoint_distinguishes_shadowed_cells_and_destructor_writes(self):
+        self.write("""module watches;
+struct Guard { cell: AtomicI32; ~Guard() { self.cell.store(-9); } }
+fn main() {
+    let cell = AtomicI32::new(4);
+    let alias = cell.clone();
+    let n: i32 = 2;
+    let guard = Guard { cell: alias };
+    { let cell = AtomicI32::new(4); cell.store(88); };
+    io::println(cell.load());
+    alias.store(4);
+    alias.store(11);
+}
+""")
+        recording = self.source.with_suffix(".salrec")
+        env = dict(os.environ, XDG_STATE_HOME=str(self.source.parent / "keys"))
+        commands = "watch cell\nb 7\nc\nwatch n\nwatch cell\nwatch alias\nwatch\nd 7\nc\nlocals\nc\nbt\nunwatch 1\nwatch\nc\n"
+        debug = subprocess.run([BINARY, "debug", "--record", recording, self.source], input=commands,
+                               env=env, text=True, capture_output=True, timeout=10)
+        self.assertEqual((debug.returncode, debug.stdout), (0, "4\n"), debug)
+        self.assertEqual(debug.stderr.count("[data breakpoint]"), 2, debug.stderr)
+        self.assertIn("4 -> 11 main", debug.stderr)
+        self.assertIn("11 -> -9", debug.stderr)
+        self.assertIn("deleted data breakpoint", debug.stderr)
+        self.assertIn("no data breakpoints", debug.stderr)
+        self.assertEqual(debug.stderr.count("watch needs a visible AtomicI32"), 2)
+        replay = subprocess.run([BINARY, "replay", recording, "--source", self.source], env=env,
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual((replay.returncode, replay.stdout, replay.stderr), (0, debug.stdout, ""), replay)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_data_breakpoint_survives_hot_reload_and_releases_by_id(self):
+        source = ("module edit;\nfn write(alias: AtomicI32) { alias.store(5); }\nfn main() {\n"
+                  "    let cell = AtomicI32::new(-1);\n    write(cell);\n    cell.store(30);\n}\n")
+        self.write(source)
+        with self.live_debugger() as (child, prompt):
+            prompt("b 5")
+            self.assertIn("[breakpoint]", prompt("c"))
+            cell = re.search(r"#(\d+)", prompt("watch cell")).group(1)
+            prompt("d 5")
+            self.write(source.replace("alias.store(5)", "alias.store(23)"))
+            self.assertIn("revision 2", prompt("reload"))
+            self.assertIn("-1 -> 23 write", prompt("c"))
+            self.assertIn("deleted data breakpoint", prompt("unwatch " + cell))
+            out, err = child.communicate(b"c\n", timeout=10)
+            self.assertEqual((child.returncode, out), (0, b""), err)
+            self.assertNotIn(b"[data breakpoint]", err)
+
     def test_debug_conditions_count_matching_calls_and_preserve_unrounded_values(self):
         self.write("""module monitor;
 fn read_mass(n: i32, mass: f64[mg]) {
