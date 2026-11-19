@@ -74,7 +74,7 @@ bool same_field(const ast::Parameter& a, const ast::Parameter& b) {
 // 이름, async 여부, 위치별 매개변수 타입, 결과 타입, 계약(종류, 바인더, 술어).
 bool same_signature(const ast::Function& a, const ast::Function& b) {
     return a.name == b.name
-        && a.exported == b.exported && a.is_async == b.is_async
+        && a.exported == b.exported && a.is_async == b.is_async && a.is_test == b.is_test
         && std::ranges::equal(a.params, b.params, same_parameter_type)
         && same_type(a.result, b.result)
         && std::ranges::equal(a.contracts, b.contracts, same_contract);

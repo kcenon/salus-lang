@@ -10,11 +10,16 @@ namespace salus::mir {
 void build_native(const Module&, const std::string&, const std::string&, const std::string&, bool, const RunOptions&, bool) {
     throw std::runtime_error("use emit-llvm and link the .ll file with libsalus_rt.a using clang++ on Windows");
 }
+NativeTestOutput run_native_test(const Module&, const std::string&, const std::string&, const std::string&, const RunOptions&) {
+    throw std::runtime_error("native tests require the POSIX Salus linker driver");
+}
 } // namespace salus::mir
 
 #else
 
+#include <algorithm>
 #include <cerrno>
+#include <fcntl.h>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -86,6 +91,84 @@ void link(const fs::path& ll, const fs::path& archive, const fs::path& output, b
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
         throw std::runtime_error("native compilation or linking failed");
 }
+void check_spawn(int error, const char* what) {
+    if (error != 0) throw std::system_error(error, std::generic_category(), what);
+}
+
+class FileDescriptor {
+public:
+    explicit FileDescriptor(int fd) : fd(fd) {}
+    FileDescriptor(FileDescriptor&& other) noexcept : fd(std::exchange(other.fd, -1)) {}
+    ~FileDescriptor() {
+        if (fd >= 0) close(fd);
+    }
+    int fd;
+};
+
+FileDescriptor anonymous_file(const fs::path& name) {
+    FileDescriptor file(open(name.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600));
+    if (file.fd < 0) throw std::system_error(errno, std::generic_category(), "native test temporary file");
+    if (unlink(name.c_str()) != 0)
+        throw std::system_error(errno, std::generic_category(), "native test temporary file");
+    if (file.fd <= STDERR_FILENO) {
+        FileDescriptor moved(fcntl(file.fd, F_DUPFD_CLOEXEC, STDERR_FILENO + 1));
+        if (moved.fd < 0) throw std::system_error(errno, std::generic_category(), "native test temporary file");
+        return moved;
+    }
+    return file;
+}
+
+void write_all(int fd, const std::string& data) {
+    for (std::size_t done = 0; done < data.size();) {
+        const std::size_t chunk = std::min<std::size_t>(data.size() - done, std::size_t{1} << 20);
+        const ssize_t n = pwrite(fd, data.data() + done, chunk, static_cast<off_t>(done));
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0)
+            throw std::system_error(n < 0 ? errno : EIO, std::generic_category(), "writing native test input");
+        done += static_cast<std::size_t>(n);
+    }
+}
+
+std::string read_all(int fd) {
+    std::string data;
+    char buffer[1 << 16];
+    for (;;) {
+        const ssize_t n = pread(fd, buffer, sizeof buffer, static_cast<off_t>(data.size()));
+        if (n == 0) return data;
+        if (n > 0)
+            data.append(buffer, static_cast<std::size_t>(n));
+        else if (errno != EINTR)
+            throw std::system_error(errno, std::generic_category(), "reading native test output");
+    }
+}
+
+class FileActions {
+public:
+    FileActions() { check_spawn(posix_spawn_file_actions_init(&actions), "native test file actions"); }
+    ~FileActions() { posix_spawn_file_actions_destroy(&actions); }
+    FileActions(const FileActions&) = delete;
+    FileActions& operator=(const FileActions&) = delete;
+    posix_spawn_file_actions_t actions;
+};
+
+int run_child(const fs::path& program, int in, int out, int err) {
+    FileActions files;
+    check_spawn(posix_spawn_file_actions_adddup2(&files.actions, in, STDIN_FILENO), "native test stdin");
+    check_spawn(posix_spawn_file_actions_adddup2(&files.actions, out, STDOUT_FILENO), "native test stdout");
+    check_spawn(posix_spawn_file_actions_adddup2(&files.actions, err, STDERR_FILENO), "native test stderr");
+    std::string path = program.string();
+    char* argv[] = {path.data(), nullptr};
+    pid_t pid;
+    check_spawn(posix_spawn(&pid, path.c_str(), &files.actions, nullptr, argv, environ), "starting native test");
+    int status;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) throw std::system_error(errno, std::generic_category(), "waiting for native test");
+    }
+    if (WIFSIGNALED(status)) throw std::runtime_error("native test terminated by a signal");
+    if (!WIFEXITED(status) || WEXITSTATUS(status) > 1)
+        throw std::runtime_error("native test exited with an unexpected status");
+    return WEXITSTATUS(status);
+}
 } // namespace
 
 void build_native(const Module& module, const std::string& source, const std::string& output,
@@ -115,6 +198,19 @@ void build_native(const Module& module, const std::string& source, const std::st
     }
     link(ll, archive, bin, sanitize_native);
     fs::rename(bin, dest);
+}
+
+NativeTestOutput run_native_test(const Module& module, const std::string& source, const std::string& driver,
+                                 const std::string& input, const RunOptions& options) {
+    BuildDirectory tmp(fs::temp_directory_path());
+    const fs::path program = tmp.path / "program";
+    build_native(module, source, program.string(), driver, false, options, false);
+    const auto in = anonymous_file(tmp.path / "in");
+    const auto out = anonymous_file(tmp.path / "out");
+    const auto err = anonymous_file(tmp.path / "err");
+    write_all(in.fd, input);
+    const int status = run_child(program, in.fd, out.fd, err.fd);
+    return {status, read_all(out.fd), read_all(err.fd)};
 }
 
 } // namespace salus::mir

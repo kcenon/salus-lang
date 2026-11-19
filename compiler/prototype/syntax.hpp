@@ -99,6 +99,7 @@ struct Function {
     std::vector<Contract> contracts; // In declaration order.
     bool is_async = false;           // Declared as 'async fn'.
     bool exported = false;
+    bool is_test = false;            // A top-level #[test] entry.
 };
 
 struct Structure {

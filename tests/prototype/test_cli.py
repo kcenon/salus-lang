@@ -39,6 +39,122 @@ class PrototypeCLI(unittest.TestCase):
     def write(self, source):
         self.source.write_text(source, encoding="utf-8")
 
+    def suite(self, *args, status=0, target=None):
+        run = invoke("test", "--json", *args, target or self.source)
+        self.assertEqual(run.returncode, status, run)
+        report = json.loads(run.stdout)
+        self.assertEqual(report["salusTests"], 1)
+        return report
+
+    def test_unit_runner_discovers_attributes_and_keeps_program_entry_separate(self):
+        self.write('''module tests;
+/* #[test] fn commented() {} */
+fn main() { io::println("ordinary main"); }
+fn helper() -> str { "#[test] fn in_string() {}" }
+# /* whitespace */ [ test ] export fn first() { assert(true); }
+#[test]
+async fn later() { time::sleep_until(3).await; assert(true); }''')
+        listed = self.suite("--list")["cases"]
+        self.assertEqual([(c["name"], c["line"], c["status"]) for c in listed],
+                         [("first", 5, "listed"), ("later", 7, "listed")])
+        self.assertEqual([c["name"] for c in self.suite("--filter", "later")["cases"]], ["later"])
+        self.assertEqual(invoke("run", self.source).stdout, "ordinary main\n")
+        bad = self.suite("--filter", "main", status=1)
+        self.assertEqual((bad["cases"], bad["errors"][0]["code"]), ([], "E_TEST_NONE"))
+        self.write("module lib; #[test] fn works() {}")
+        self.assertEqual(invoke("check", self.source).returncode, 0)
+        self.assertIn("E_NAME", invoke("run", self.source).stderr)
+        self.assertIn(b"#[test]\nfn works()", self.fmt(self.source.read_bytes()).stdout)
+        self.write("module ordinary; fn helper() {}")
+        self.assertIn("E_NAME", invoke("check", self.source).stderr)
+        self.assertEqual(self.suite("--list")["cases"], [])
+        self.assertEqual(self.suite(status=1)["errors"][0]["code"], "E_TEST_NONE")
+
+    def test_unit_runner_compares_results_and_panics_continues_and_isolates_input(self):
+        self.write('''module differential;
+#[test] fn before() { let line = io::read_line(); assert(line == "once\\n"); }
+#[test] fn broken() {
+    io::println("PRIVATE-SENTINEL");
+    assert(false);
+}
+#[test] fn value() -> i32 { -7 }
+#[test] async fn after() -> i32 {
+    time::sleep_until(2).await;
+    let line = io::read_line(); assert(line == "once\\n"); 0
+}''')
+        fixture = self.source.with_suffix(".input")
+        fixture.write_bytes(b"once\n")
+        for engines in ("ast", "mir", "native", "both"):
+            with self.subTest(engines=engines):
+                report = self.suite("--engines=" + engines, "--input", fixture, status=1)
+                self.assertEqual(report["errors"], [])
+                self.assertEqual([(c["name"], c["status"]) for c in report["cases"]],
+                                 [("before", "passed"), ("broken", "failed"), ("value", "failed"), ("after", "passed")])
+                panic = report["cases"][1]["failure"]
+                self.assertEqual((panic["line"], panic["column"], panic["code"]), (5, 5, "E_RUNTIME"))
+                self.assertEqual(report["cases"][2]["failure"]["code"], "E_TEST_RESULT")
+                self.assertNotIn("PRIVATE-SENTINEL", json.dumps(report))
+        plain = invoke("test", "--input", fixture, self.source)
+        self.assertIn("2 passed, 2 failed, 0 errors", plain.stdout)
+        self.assertIn("assertion failed", plain.stderr)
+        self.assertNotIn("PRIVATE-SENTINEL", plain.stdout + plain.stderr)
+
+    def test_unit_runner_validates_modules_before_execution_and_scans_directories(self):
+        for decl, code in (("#[test] fn t(x: i32) {}", "E_TYPE"), ("#[test] fn t() -> bool { true }", "E_TYPE"),
+                           ("#[test] struct S {}", "E_SYNTAX"), ("#[test()] fn t() {}", "E_SYNTAX"),
+                           ("#[other] fn t() {}", "E_SYNTAX"), ("#[test] #[test] fn t() {}", "E_SYNTAX"),
+                           ("fn broken() { absent; }", "E_NAME")):
+            with self.subTest(decl=decl):
+                self.write('module invalid; #[test] fn first() { io::println("early"); }\n' + decl)
+                report = self.suite("--filter", "first", status=1)
+                self.assertEqual((report["cases"], report["errors"][0]["code"]), ([], code))
+        self.write("module a; #[test] fn one() {}")
+        sub = self.source.parent / "tests"
+        sub.mkdir()
+        (sub / "more.sal").write_text("module b; #[test] fn two() {}")
+        hidden = self.source.parent / ".salus-build"
+        hidden.mkdir()
+        (hidden / "unused.sal").write_text("not source")
+        self.assertEqual([c["name"] for c in self.suite(target=self.source.parent)["cases"]], ["one", "two"])
+        default = subprocess.run([str(BINARY), "test", "--list"], cwd=self.source.parent, capture_output=True, text=True)
+        self.assertEqual((default.returncode, default.stdout.count("listed ")), (0, 2))
+        missing = self.source.parent / "not here.sal"
+        self.assertEqual(self.suite(target=missing, status=2)["errors"][0]["code"], "E_TEST_TOOL")
+        for args in (["--engines==bad"], ["--filter"], ["--json", "--json"], ["--input", missing, self.source]):
+            self.assertEqual(invoke("test", *args).returncode, 2)
+
+    def test_unit_runner_detects_actual_native_divergence_without_revealing_data(self):
+        self.write('module mixed;\n#[test] fn probe() { io::println("HIDDEN-ALPHA"); }\n'
+                   '#[test] fn value() -> i32 { 0 }\n#[test] fn stops() { assert(false); }\n'
+                   '#[test] fn audited() { trace::audit("HIDDEN-AUDIT"); }')
+        # Alter one observable per test at the real linker boundary. Both interpreters retain the original.
+        wrapper = self.source.parent / "linker with spaces"
+        wrapper.write_text("#!" + sys.executable + "\nimport os, sys\nfrom pathlib import Path\n"
+                           "p = next(Path(arg) for arg in sys.argv if arg.endswith('.ll'))\n"
+                           "data = p.read_bytes(); assert b'HIDDEN-ALPHA' in data\n"
+                           "data = data.replace(b'HIDDEN-ALPHA', b'HIDDEN-OMEGA').replace(b'HIDDEN-AUDIT', b'HIDDEN-OTHER')\n"
+                           "data = data.replace(b'call void @salus_result_i32(i32 %result)', b'call void @salus_result_i32(i32 9)')\n"
+                           "p.write_bytes(data.replace(b'i32 4, i32 22', b'i32 4, i32 23'))\n"
+                           "os.execvp('clang++', ['clang++', *sys.argv[1:]])\n")
+        wrapper.chmod(0o700)
+        run = subprocess.run([str(BINARY), "test", "--json", "--engines=both", self.source],
+                             env=dict(os.environ, SALUS_CLANGXX=str(wrapper)), text=True, capture_output=True, timeout=20)
+        self.assertEqual((run.returncode, run.stderr), (1, ""), run)
+        self.assertEqual([(c["name"], c["failure"]["code"]) for c in json.loads(run.stdout)["cases"]],
+                         [(name, "E_TEST_DIFF") for name in ("probe", "value", "stops", "audited")])
+        self.assertNotIn("HIDDEN-", run.stdout)
+
+    @unittest.skipUnless(os.name == "posix", "native testing uses a POSIX child process")
+    def test_unit_runner_handles_large_binary_streams_and_closed_parent_stdin(self):
+        self.write("module binary; #[test] fn echo() { let value = io::read_line(); io::println(value); trace::audit(value); }")
+        fixture = self.source.with_suffix(".input")
+        fixture.write_bytes(b"chunk\x00" * 50000 + b"\n")
+        run = subprocess.run([str(BINARY), "test", "--json", "--engines=both", "--input", fixture, self.source],
+                             capture_output=True, preexec_fn=lambda: os.close(0), timeout=30)
+        self.assertEqual((run.returncode, run.stderr), (0, b""), run)
+        self.assertEqual(json.loads(run.stdout)["cases"][0]["status"], "passed")
+        self.assertNotIn(b"chunk", run.stdout)
+
     def fmt(self, source, *args):
         return subprocess.run([str(BINARY), "fmt", *args, "--stdin"], input=source, capture_output=True, timeout=12)
 

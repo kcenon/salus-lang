@@ -9,7 +9,7 @@
 VS Code의 **Extensions: Install from VSIX...** 명령에서 사용하는 운영체제와 CPU에 맞는 VSIX를 선택한다. Apple Silicon Mac에서는 터미널에서도 아래처럼 설치할 수 있다. 패키지에는 Salus 인터프리터, 컴파일러와 네이티브 런타임이 들어 있다. [VS Code의 VSIX 설치 안내](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
 
 ```sh
-code --install-extension editors/vscode/salus-darwin-arm64-0.16.0.vsix
+code --install-extension editors/vscode/salus-darwin-arm64-0.17.0.vsix
 ```
 
 ## 편집기에서 실행하고 빌드하기
@@ -45,6 +45,14 @@ code --install-extension editors/vscode/salus-darwin-arm64-0.16.0.vsix
 ```
 
 **실행 및 디버그** 목록에서 **Salus 예제**를 선택하고 **Ctrl+F5**를 누르면 어느 파일을 편집하고 있든 이 예제를 빌드해 실행한다. 터미널에는 `1 g`, `0 mm`, `accepted`가 차례로 표시된다. 빌드 오류나 취소가 발생하면 실행 단계도 중단된다. 같은 구성에서 **F5**를 누르면 MIR 디버거로 예제의 중단점에 멈춘다. `runMode`에는 `ast`, `mir`, `native`를 쓸 수 있고, 생략하면 `salus.run.engine`을 따른다. 현재 편집한 파일을 실행하는 구성에는 `"program": "${file}"`을 사용한다. [VS Code 실행 구성](https://code.visualstudio.com/docs/debugtest/debugging-configuration)
+
+## 테스트 탐색기에서 실행하기
+
+1. `examples/logic.sal`을 열고 왼쪽 활동 표시줄의 **테스트**를 선택한다. `zero_groups_skip_division` 옆 ▶를 누르면 해당 테스트 하나가, 파일 옆 ▶를 누르면 두 테스트가 실행된다. 폴더 창에서 **모든 테스트 실행**을 누르면 아직 열지 않은 `.sal` 파일도 검색한다.
+2. 기본 프로필은 AST 인터프리터다. 테스트의 컨텍스트 메뉴에서 **프로필을 사용하여 테스트 실행**을 열고 **인터프리터와 네이티브 비교**를 선택하면 AST·MIR·네이티브의 결과를 대조한다. 네이티브 실행에는 `clang++` 또는 `salus.native.clangPath`에 지정한 링커가 필요하다. [VS Code 테스트 탐색기](https://code.visualstudio.com/docs/debugtest/testing)
+3. 두 번째 테스트의 `assert(!enough_per_group(5))`를 `assert(enough_per_group(5))`로 바꾸고 다시 실행한다. 실패 항목의 메시지를 누르면 단언이 있는 줄로 이동한다. `!`를 복구해 다시 실행하면 통과한다.
+
+새 테스트는 `sal-test` 스니펫으로 작성한다. 테스트만 든 파일도 열고 실행할 수 있다. 편집할 때 탐색기가 테스트 목록을 갱신하며, 실행할 때 해당 파일을 저장한다. 폴더 없이 파일만 연 창에서는 편집기 **… → 현재 파일 테스트**로 시작할 수 있다. 이 명령은 `salus.test.engines` 설정(`ast`, `mir`, `native`, `both`)을 따른다. 입력이 있는 테스트는 `salus.test.inputFile`에 파일 경로를 지정한다. 각 테스트와 각 실행기가 처음부터 같은 바이트를 읽는다.
 
 ## 중단점에서 값 확인하기
 
@@ -209,7 +217,7 @@ npm test
 npm run package
 ```
 
-패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.16.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 문서·저장 시 서식 지정, 정의 이동·참조·호버·개요, 린트, 두 인터프리터, REPL 입력, 네이티브 빌드, 디버거의 수동·저장 시 본문 교체와 공유 셀 데이터 중단점, 스케줄 재현, 암호화된 기록을 저장하고 창을 다시 연 뒤 중단점에서 재생하는 과정을 시험한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
+패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.17.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 문서·저장 시 서식 지정, 정의 이동·참조·호버·개요, 린트, 두 인터프리터, REPL 입력, 네이티브 빌드, 디버거의 수동·저장 시 본문 교체와 공유 셀 데이터 중단점, 스케줄 재현, 암호화된 기록을 저장하고 창을 다시 연 뒤 중단점에서 재생하는 과정을 시험한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
 
 ```sh
 npm run test:editor -- "/Applications/Visual Studio Code.app/Contents/MacOS/Code"

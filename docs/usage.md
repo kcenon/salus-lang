@@ -24,7 +24,7 @@ python3 tools/verify.py
 | 정적 거부와 런타임 오류 | `2147483648`을 `i32`에 대입하면 `check`와 `run`이 모두 `E_TYPE`을 낸다. 0 나눗셈과 덧셈 오버플로는 `check`를 통과한 뒤 `run`에서 멈춘다. 출력과 진단을 한 스트림으로도 받아 패닉 직전의 순서를 확인한다. |
 | 단위·좌표계·환자 식별자 | 원본의 오류 위치와 `E_UNIT`, `E_SPACE`, `E_PHI`를 확인한다. 임시 복사본에 문서의 수정을 적용하면 각각 `250 mg/s`, `0 mm`, `accepted`가 출력된다. |
 
-전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러와 `clang++`, `PATH`에 있는 Cargo·rustc와 Node.js 22 이상이 필요하다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있다. `--full`은 기본 검수에 이어 CLI·문서·M1·M2·G2 시험, 새니타이저를 적용한 Salus 컴파일러의 CLI·두 엔진 시험, Rust 비교판, 자동 파일럿 리허설, 실제 MIR을 사용하는 디버거 어댑터와 검증 스크립트 자체 시험을 실행한다. M1에서는 397건의 단위 환산과 거부 진단을 MIR과 네이티브 양쪽에서 오라클과 대조한다. M2의 `m2-live`와 `m2-salus` 단계는 로컬 Rust와 Salus의 세 실행기에 단일 입원 및 재전송·거부 시나리오를 보내고 실제 ACK와 저장 결과를 대조한다. `m2-network`는 로컬 TCP 연결과 시험용 HTTP 서버로 저장 지연, 연결 중단, 응답 유실과 재전송을 재현한다. `m2-restart`는 수신기를 강제로 종료하고 같은 SQLite 저널로 재시작해 ACK·Patient·감사를 확인한다. G2에서는 16건을 일반 빌드와 네이티브 새니타이저 빌드로 각각 실행하고, 별도 수명 시험에서 정상 반환·패닉 뒤의 할당 수도 검사한다. [A01 단독 재현과 관측 파일 저장](prereg/m2-a01-equivalence.md#rust와-salus의-실행-비교) · [HAPI FHIR 서버에서 확인하기](prereg/m2-a01-equivalence.md#tcp와-fhir-r4로-재현하기) · [재시작 검증 명령](prereg/m2-a01-equivalence.md#수신기-재시작과-재전송)
+전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러와 `clang++`, `PATH`에 있는 Cargo·rustc와 Node.js 22 이상이 필요하다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있다. `--full`은 기본 검수에 이어 CLI·문서·M1·M2·G2 시험, 새니타이저를 적용한 Salus 컴파일러의 CLI·두 엔진 시험, Rust 비교판, 자동 파일럿 리허설, 실제 MIR을 사용하는 디버거 어댑터, VS Code 테스트 탐색기의 실행기와 검증 스크립트 자체 시험을 실행한다. M1에서는 397건의 단위 환산과 거부 진단을 MIR과 네이티브 양쪽에서 오라클과 대조한다. M2의 `m2-live`와 `m2-salus` 단계는 로컬 Rust와 Salus의 세 실행기에 단일 입원 및 재전송·거부 시나리오를 보내고 실제 ACK와 저장 결과를 대조한다. `m2-network`는 로컬 TCP 연결과 시험용 HTTP 서버로 저장 지연, 연결 중단, 응답 유실과 재전송을 재현한다. `m2-restart`는 수신기를 강제로 종료하고 같은 SQLite 저널로 재시작해 ACK·Patient·감사를 확인한다. G2에서는 16건을 일반 빌드와 네이티브 새니타이저 빌드로 각각 실행하고, 별도 수명 시험에서 정상 반환·패닉 뒤의 할당 수도 검사한다. [A01 단독 재현과 관측 파일 저장](prereg/m2-a01-equivalence.md#rust와-salus의-실행-비교) · [HAPI FHIR 서버에서 확인하기](prereg/m2-a01-equivalence.md#tcp와-fhir-r4로-재현하기) · [재시작 검증 명령](prereg/m2-a01-equivalence.md#수신기-재시작과-재전송)
 
 ```sh
 python3 tools/verify.py --full
@@ -59,6 +59,20 @@ accepted
 ```
 
 첫 줄은 250 mg과 750 mg을 더해 그램으로 환산한 값이다. 둘째 줄은 RAS 점을 LPS 좌표계로 변환해 같은 위치의 두 점 사이에서 잰 거리다. 마지막 줄은 보호된 식별자를 담지 않은 로그 메시지다. [예제 소스](../examples/prototype.sal)
+
+## Salus 단위 테스트 실행하기
+
+검사할 내용을 인자 없는 `#[test]` 함수에 쓴다. 동기·비동기 함수 모두 지원한다. `void` 함수는 정상 반환하면 통과하고, `i32` 함수는 0을 반환하면 통과한다. 단언이나 계약에서 패닉이 나면 해당 테스트가 실패하고 다음 테스트를 실행한다. 테스트 파일에는 `main`을 생략할 수 있다. `run`과 `build`의 시작점은 계속 `main`이다. [두 테스트가 있는 예제](../examples/logic.sal)
+
+```sh
+compiler/prototype/build/salus test --list examples/logic.sal
+compiler/prototype/build/salus test --filter zero_groups_skip_division examples/logic.sal
+compiler/prototype/build/salus test --engines=both examples/logic.sal
+```
+
+마지막 명령은 `2 passed, 0 failed, 0 errors`로 끝난다. `both`는 같은 테스트를 AST, MIR, 새로 빌드한 네이티브 실행 파일에서 각각 실행한다. 표준 출력과 감사·진단 스트림의 바이트, 반환값과 패닉 위치를 대조한다. 출력이나 결과가 다르면 `E_TEST_DIFF`, 같은 단언이 세 곳에서 모두 실패하면 `E_RUNTIME`을 보고한다. 테스트마다 새 태스크 스케줄과 입력에서 시작한다. 기본 입력은 비어 있고, `--input FILE`을 주면 모든 실행에서 같은 바이트를 처음부터 읽는다.
+
+경로를 생략하면 현재 디렉터리 아래의 `.sal` 파일을 재귀적으로 검사한다. 파일 경로나 디렉터리를 지정해 범위를 줄이고 `--filter 이름`을 반복해 여러 테스트를 고를 수 있다. `--list`는 정적 검사 후 이름과 위치를 표시한다. `--json`으로 테스트별 상태와 오류 위치를 읽을 수 있다. 종료 코드는 통과 0, 테스트 실패·소스 오류·일치하는 테스트 없음 1, 도구나 인수 오류 2다. 목록 조회는 빈 목록도 반환한다. [VS Code에서 실행하기](../editors/vscode/README.md#테스트-탐색기에서-실행하기)
 
 ## 편집 중 선언과 타입 확인하기
 

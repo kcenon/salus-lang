@@ -14,6 +14,8 @@
 #include <string_view>
 #include <vector>
 
+namespace salus::detail { struct Analysis; }
+
 namespace salus::mir {
 
 using Index = std::size_t;
@@ -193,6 +195,7 @@ struct Module {
 // Runs the common whole-program checker first. Debug lowering adds a Site
 // before every statement and contract plus the bindings they can observe.
 Module lower(const salus::Program& program, bool debug = false);
+Module lower(const salus::Program& program, const detail::Analysis& analysis, bool debug = false);
 std::optional<int> run(const Module& module, std::ostream& out, std::ostream& audit,
          std::ostream* hits, const RunOptions& options, Debugger* debugger = nullptr);
 
@@ -209,5 +212,9 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
                bool hits, const RunOptions& options, bool sanitize_native);
 void build_native(const Module& module, const std::string& source, const std::string& output,
                   const std::string& driver, bool hits, const RunOptions& options, bool sanitize_native);
+
+struct NativeTestOutput { int status; std::string out, err; };
+NativeTestOutput run_native_test(const Module& module, const std::string& source, const std::string& driver,
+                                 const std::string& input, const RunOptions& options);
 
 } // namespace salus::mir

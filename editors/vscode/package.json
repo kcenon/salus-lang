@@ -2,7 +2,7 @@
   "name": "salus",
   "displayName": "Salus",
   "description": "Navigate, check, run, debug and build Salus programs with the bundled language server, interpreter and native compiler.",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "publisher": "salus-lang",
   "private": true,
   "engines": {
@@ -10,7 +10,7 @@
   },
   "categories": ["Programming Languages", "Linters", "Snippets", "Debuggers"],
   "main": "./src/extension.cjs",
-  "activationEvents": ["onLanguage:salus", "onDebugResolve:salus", "onDebugDynamicConfigurations:salus"],
+  "activationEvents": ["workspaceContains:**/*.sal", "onLanguage:salus", "onDebugResolve:salus", "onDebugDynamicConfigurations:salus"],
   "extensionKind": ["workspace"],
   "capabilities": {
     "untrustedWorkspaces": {
@@ -26,6 +26,7 @@
     "commands": [
       { "command": "salus.lintDocument", "category": "Salus", "title": "현재 파일 검사" },
       { "command": "salus.runFile", "category": "Salus", "title": "현재 파일 실행", "icon": "$(play)", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.testFile", "category": "Salus", "title": "현재 파일 테스트", "icon": "$(beaker)", "enablement": "isWorkspaceTrusted" },
       { "command": "salus.runFileWith", "category": "Salus", "title": "실행 방식 선택 후 실행", "enablement": "isWorkspaceTrusted" },
       { "command": "salus.startRepl", "category": "Salus", "title": "대화형 인터프리터 열기 (REPL)", "enablement": "isWorkspaceTrusted" },
       { "command": "salus.debugFile", "category": "Salus", "title": "현재 파일 디버그", "icon": "$(debug-alt)", "enablement": "isWorkspaceTrusted" },
@@ -42,6 +43,7 @@
       "commandPalette": [
         { "command": "salus.lintDocument", "when": "editorLangId == salus" },
         { "command": "salus.runFile", "when": "editorLangId == salus" },
+        { "command": "salus.testFile", "when": "editorLangId == salus" },
         { "command": "salus.runFileWith", "when": "editorLangId == salus" },
         { "command": "salus.debugFile", "when": "editorLangId == salus" },
         { "command": "salus.reloadFunctions", "when": "debugType == salus && isWorkspaceTrusted" },
@@ -57,6 +59,7 @@
         { "command": "salus.runFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "navigation@1" },
         { "command": "salus.buildFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "navigation@2" },
         { "command": "salus.debugFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@1" },
+        { "command": "salus.testFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@3.05" },
         { "command": "salus.runFileWith", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@2" },
         { "command": "salus.startRepl", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@2.5" },
         { "command": "salus.reloadFunctions", "when": "resourceLangId == salus && debugType == salus && isWorkspaceTrusted", "group": "1_run@2.6" },
@@ -102,6 +105,14 @@
     "configuration": {
       "title": "Salus",
       "properties": {
+        "salus.test.engines": {
+          "type": "string", "enum": ["ast", "mir", "native", "both"], "default": "ast", "scope": "resource",
+          "description": "현재 파일 테스트에 사용할 실행 방식입니다. both는 AST, MIR, 네이티브의 결과를 비교합니다."
+        },
+        "salus.test.inputFile": {
+          "type": "string", "default": "", "scope": "resource",
+          "description": "각 테스트에서 처음부터 읽을 입력 파일입니다. 상대 경로는 작업 폴더 기준이며, 단일 파일 창에서는 소스 폴더 기준입니다."
+        },
         "salus.explore.maxSchedules": {
           "type": "integer", "minimum": 1, "maximum": 4294967295, "default": 256, "scope": "resource",
           "description": "태스크 스케줄 탐색에서 실행할 최대 횟수입니다."
@@ -167,7 +178,7 @@
   },
   "files": ["README.md", "THIRD-PARTY-NOTICES.txt", "language-configuration.json", "syntaxes/", "snippets/", "src/", "bin/"],
   "scripts": {
-    "test": "node --test test/grammar.test.cjs test/lint.test.cjs test/debug.test.cjs test/replay.test.cjs test/navigation.test.cjs",
+    "test": "node --test test/grammar.test.cjs test/lint.test.cjs test/debug.test.cjs test/replay.test.cjs test/navigation.test.cjs test/testing.test.cjs",
     "test:editor": "node test/editor.cjs",
     "package": "node scripts/package.cjs"
   },

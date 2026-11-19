@@ -579,7 +579,10 @@ private:
 } // namespace
 
 Module lower(const salus::Program& program, bool debug) {
-    const auto analysis = detail::analyze(program);
+    return lower(program, detail::analyze(program), debug);
+}
+
+Module lower(const salus::Program& program, const detail::Analysis& analysis, bool debug) {
     Module module;
     FunctionIds ids;
     std::vector<const salus::Function*> declarations;
@@ -601,7 +604,7 @@ Module lower(const salus::Program& program, bool debug) {
         if (expr->kind == Expr::Kind::Timeout) timed = true;
         if (info.builtin == detail::Builtin::ClockNow) module.tasks = true; // Also valid in a synchronous entry.
     }
-    module.entry = ids.at(analysis.main);
+    module.entry = analysis.main ? ids.at(analysis.main) : none;
     // Lowering a nominal type queues its destructor, including those reached
     // through fields. Unused struct declarations need no generated code.
     for (Index n = 0; n < declarations.size(); ++n) {

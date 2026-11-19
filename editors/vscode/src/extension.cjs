@@ -4,6 +4,7 @@ const { resolveCompiler } = require("./compiler.cjs");
 const { checkSource, diagnosticOffsets } = require("./lint.cjs");
 const { activateTasks } = require("./tasks.cjs");
 const { activateNavigation } = require("./language-client.cjs");
+const { activateTesting } = require("./testing.cjs");
 let stopNavigation;
 
 function toDiagnostic(document, finding) {
@@ -105,6 +106,7 @@ function activate(context) {
   );
   const runProgram = activateTasks(context);
   activateDebug(context, runProgram);
+  activateTesting(context);
   refresh();
   stopNavigation = activateNavigation(context);
 }

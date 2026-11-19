@@ -250,7 +250,7 @@ public:
             bump();
             return token;
         }
-        static constexpr std::string_view kSingle = "(){}[]<>,;:.+-*/&^%=!~|";
+        static constexpr std::string_view kSingle = "(){}[]<>,;:.+-*/&^%=!~|#";
         if (kSingle.find(c) != std::string_view::npos) {
             token.text = std::string(1, c);
             bump();
@@ -570,17 +570,29 @@ private:
     void parse_item(Program& program) {
         start_line(formatting::Before::Section);
         const Position start = cur_.pos;
+        const bool test = is_punct("#");
+        if (test) {
+            advance();
+            mark(formatting::Role::IndexOpen);
+            expect_punct("[", "to open a function attribute");
+            if (!is_word("test")) unexpected("'test' in a function attribute");
+            advance();
+            expect_punct("]", "after 'test'");
+            start_line(formatting::Before::Line);
+        }
         const bool exported = is_word("export");
         if (exported) advance();
-        if (is_word("async")) {
+        const bool async = is_word("async");
+        if (async) {
             advance();
             if (!is_word("fn")) unexpected("'fn' after 'async' (only functions can be async)");
-            program.functions.push_back(parse_function(start));
-            program.functions.back().is_async = true;
+        }
+        if (is_word("fn")) {
+            program.functions.push_back(parse_function(start, test));
+            program.functions.back().is_async = async;
             program.functions.back().exported = exported;
-        } else if (is_word("fn")) {
-            program.functions.push_back(parse_function(start));
-            program.functions.back().exported = exported;
+        } else if (test) {
+            unexpected("a function declaration after #[test]");
         } else if (is_word("struct")) {
             program.structures.push_back(parse_structure(start));
             program.structures.back().exported = exported;
@@ -599,7 +611,7 @@ private:
         int braces = 0;
         while (cur_.kind != Tok::End) {
             if (braces == 0 && cur_.pos != start &&
-                (is_word("fn") || is_word("struct") || is_word("export") || is_word("async"))) return;
+                (is_punct("#") || is_word("fn") || is_word("struct") || is_word("export") || is_word("async"))) return;
             if (cur_.kind == Tok::FormatStart) {
                 // Reuse the parser's interpolation state machine without indexing discarded text.
                 Parser skip = *this;
@@ -896,11 +908,14 @@ private:
     }
 
     // The current token is the 'fn' keyword (any 'export' has been consumed).
-    Function parse_function(Position start) {
+    Function parse_function(Position start, bool test) {
         advance();  // 'fn'
 
         Function function;
         function.pos = cur_.pos;
+        function.is_test = test;
+        if (test && locations_ && cur_.kind == Tok::Ident && !is_reserved(cur_.text))
+            locations_->incomplete_tests.emplace(cur_.pos, cur_.text);
         function.name = expect_name("a function name");
 
         expect_punct("(", "to open the parameter list");
@@ -931,6 +946,7 @@ private:
         }
 
         extent(function.pos, start, parse_block(function.body, "function body"));
+        if (test && locations_) locations_->incomplete_tests.erase(function.pos);
         return function;
     }
 

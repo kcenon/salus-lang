@@ -1,0 +1,213 @@
+const vscode = require("vscode");
+const path = require("node:path");
+const { setTimeout: delay } = require("node:timers/promises");
+const { resolveCompiler, resolveClang, savedSource } = require("./compiler.cjs");
+const { inspectSource } = require("./inspect.cjs");
+const { diagnosticOffsets } = require("./lint.cjs");
+const { runSuite } = require("./test-process.cjs");
+
+function activateTesting(context) {
+  const controller = vscode.tests.createTestController("salus-tests", "Salus");
+  const jobs = new Map(), runs = new Set();
+  const supported = uri => ["file", "vscode-remote"].includes(uri.scheme) && uri.path.endsWith(".sal");
+  const opened = uri => vscode.workspace.textDocuments.find(d => d.uri.toString() === uri.toString());
+
+  function forget(uri) {
+    const key = uri.toString();
+    jobs.get(key)?.abort();
+    jobs.delete(key);
+    controller.items.delete(key);
+  }
+  function fileItem(uri) {
+    const key = uri.toString();
+    let item = controller.items.get(key);
+    if (!item) {
+      item = controller.createTestItem(key, path.basename(uri.path), uri);
+      item.description = vscode.workspace.asRelativePath(uri, true);
+      controller.items.add(item);
+    }
+    return item;
+  }
+
+  async function discover(uri, debounce = 0) {
+    if (!vscode.workspace.isTrusted || !supported(uri)) return;
+    const key = uri.toString();
+    jobs.get(key)?.abort();
+    const job = new AbortController();
+    let finished;
+    job.done = new Promise(resolve => { finished = resolve; });
+    jobs.set(key, job);
+    try {
+      if (debounce) await delay(debounce, undefined, {signal: job.signal});
+      const document = opened(uri);
+      const text = document ? document.getText() : Buffer.from(await vscode.workspace.fs.readFile(uri)).toString("utf8");
+      if (job.signal.aborted) return;
+      // Only a prefilter. The compiler distinguishes attributes from strings and nested comments.
+      let symbols = [];
+      if (text.includes("#") && text.includes("test")) {
+        const compiler = await resolveCompiler(document || {uri}, context);
+        if (job.signal.aborted) return;
+        const metadata = await inspectSource(compiler, text, job.signal);
+        if (metadata.testDiscovery !== 1) throw new Error("unsupported test discovery");
+        symbols = metadata.symbols;
+      }
+      if (job.signal.aborted) return;
+      const tests = symbols.filter(s => s.test === true && s.kind === 12 && /^[A-Za-z_][A-Za-z_0-9]*$/.test(s.name));
+      if (!tests.length) { controller.items.delete(key); return; }
+      const file = fileItem(uri), names = new Set();
+      file.error = undefined;
+      for (const test of tests) {
+        const range = test.range;
+        const item = file.children.get(test.name) || controller.createTestItem(test.name, test.name, uri);
+        item.range = new vscode.Range(range.start.line, range.start.character, range.end.line, range.end.character);
+        file.children.add(item);
+        names.add(item.id);
+      }
+      file.children.forEach(item => { if (!names.has(item.id)) file.children.delete(item.id); });
+      return file;
+    } catch (error) {
+      if (job.signal.aborted) return;
+      if (error.code === "FileNotFound" || error.code === "ENOENT") { controller.items.delete(key); return; }
+      const file = fileItem(uri);
+      file.children.replace([]);
+      file.error = "테스트를 검색할 수 없습니다. 컴파일러 경로와 확장 0.17.0 이상에 포함된 Salus 처리계를 확인하세요.";
+      return file;
+    } finally {
+      if (jobs.get(key) === job) jobs.delete(key);
+      finished();
+    }
+  }
+
+  // Saving or a filesystem event can supersede an explicit discovery request.
+  async function currentFile(uri) {
+    await discover(uri);
+    const key = uri.toString();
+    while (jobs.has(key)) await jobs.get(key).done;
+    return controller.items.get(key);
+  }
+
+  let scan;
+  function discoverAll() {
+    if (!vscode.workspace.isTrusted) return Promise.resolve();
+    if (!scan) scan = (async () => {
+      const uris = new Map();
+      for (const uri of await vscode.workspace.findFiles("**/*.sal", "**/{.git,.salus-build,node_modules}/**"))
+        uris.set(uri.toString(), uri);
+      for (const d of vscode.workspace.textDocuments) if (supported(d.uri)) uris.set(d.uri.toString(), d.uri);
+      controller.items.forEach(item => { if (!uris.has(item.id)) forget(item.uri); });
+      for (const uri of uris.values()) await currentFile(uri);
+    })().finally(() => { scan = undefined; });
+    return scan;
+  }
+
+  function failureMessage(issue, document, version) {
+    const message = new vscode.TestMessage(issue.code === "E_TEST_TOOL" ? "Salus 컴파일러와 네이티브 링커를 확인하세요." :
+      "[" + issue.code + "] " + issue.message);
+    if (document.version !== version) return message;
+    const row = Math.min(issue.line - 1, document.lineCount - 1);
+    const [start, end] = diagnosticOffsets(document.lineAt(row).text, issue.column, row === 0);
+    message.location = new vscode.Location(document.uri, new vscode.Range(row, start, row, end));
+    return message;
+  }
+
+  async function runTests(request, token, engines) {
+    const run = controller.createTestRun(request);
+    const abort = new AbortController();
+    runs.add(abort);
+    const cancelled = token.onCancellationRequested(() => abort.abort());
+    const stopped = run.token.onCancellationRequested(() => abort.abort());
+    let passed = 0, failed = 0;
+    try {
+      if (token.isCancellationRequested || run.token.isCancellationRequested) abort.abort();
+      if (!vscode.workspace.isTrusted || abort.signal.aborted) return;
+      if (!request.include) await discoverAll();
+      const exclude = new Set(request.exclude), selected = new Map();
+      function collect(item) {
+        if (exclude.has(item) || exclude.has(item.parent)) return;
+        if (!item.parent) {
+          if (item.error) { run.errored(item, new vscode.TestMessage(String(item.error))); ++failed; }
+          else item.children.forEach(collect);
+          return;
+        }
+        const key = item.uri.toString();
+        if (!selected.has(key)) selected.set(key, new Set());
+        selected.get(key).add(item);
+      }
+      if (request.include) request.include.forEach(collect);
+      else controller.items.forEach(collect);
+      for (const items of selected.values()) for (const item of items) run.enqueued(item);
+      for (const items of selected.values()) {
+        const tests = [...items], uri = tests[0].uri;
+        if (abort.signal.aborted) { tests.forEach(t => run.skipped(t)); continue; }
+        try {
+          if (!await savedSource(uri)) { tests.forEach(t => run.skipped(t)); continue; }
+          const doc = await vscode.workspace.openTextDocument(uri);
+          const version = doc.version;
+          const compiler = await resolveCompiler(doc, context);
+          const clang = engines === "both" || engines === "native" ? await resolveClang(uri) : undefined;
+          const input = vscode.workspace.getConfiguration("salus.test", uri).get("inputFile", "");
+          const base = vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath || path.dirname(uri.fsPath);
+          tests.forEach(t => run.started(t));
+          const report = await runSuite(compiler, uri.fsPath, tests.map(t => t.id), engines, clang, abort.signal,
+            input && path.resolve(base, input));
+          const cases = new Map(report.cases.map(c => [c.name, c]));
+          for (const test of tests) {
+            const result = cases.get(test.id);
+            if (result?.status === "passed") { run.passed(test); ++passed; }
+            else {
+              const issue = result?.failure || report.errors[0];
+              const message = failureMessage(issue, doc, version);
+              if (result) run.failed(test, message); else run.errored(test, message);
+              ++failed;
+            }
+          }
+        } catch (e) {
+          for (const test of tests) {
+            if (abort.signal.aborted) run.skipped(test);
+            else { run.errored(test, new vscode.TestMessage(e.message)); ++failed; }
+          }
+        }
+      }
+      return {passed, failed};
+    } finally {
+      cancelled.dispose(); stopped.dispose(); runs.delete(abort); run.end();
+    }
+  }
+
+  const profiles = new Map();
+  for (const [engine, name] of [["ast", "AST 인터프리터"], ["both", "인터프리터와 네이티브 비교"],
+    ["mir", "MIR 인터프리터"], ["native", "네이티브"]]) {
+    profiles.set(engine, controller.createRunProfile(name, vscode.TestRunProfileKind.Run,
+      (request, token) => runTests(request, token, engine), engine === "ast"));
+  }
+  controller.resolveHandler = item => item ? discover(item.uri) : discoverAll();
+  controller.refreshHandler = discoverAll;
+  const watcher = vscode.workspace.createFileSystemWatcher("**/*.sal");
+  context.subscriptions.push(controller, watcher,
+    watcher.onDidCreate(uri => discover(uri)), watcher.onDidChange(uri => discover(uri, 100)), watcher.onDidDelete(forget),
+    vscode.workspace.onDidOpenTextDocument(d => discover(d.uri)),
+    vscode.workspace.onDidChangeTextDocument(e => { if (e.contentChanges.length) discover(e.document.uri, 250); }),
+    vscode.workspace.onDidCloseTextDocument(d => {
+      if (!supported(d.uri)) return;
+      if (vscode.workspace.getWorkspaceFolder(d.uri)) discover(d.uri); else forget(d.uri);
+    }),
+    vscode.workspace.onDidChangeWorkspaceFolders(discoverAll), vscode.workspace.onDidGrantWorkspaceTrust(discoverAll),
+    vscode.workspace.onDidChangeConfiguration(e => {
+      if (e.affectsConfiguration("salus.compilerPath") || e.affectsConfiguration("salus.lint.compilerPath")) discoverAll();
+    }),
+    vscode.commands.registerCommand("salus.testFile", async arg => {
+      const uri = await savedSource(arg);
+      if (!uri) return;
+      const file = await currentFile(uri);
+      if (!file) { vscode.window.showInformationMessage("이 파일에서 #[test] 함수를 찾지 못했습니다."); return; }
+      const engine = vscode.workspace.getConfiguration("salus.test", uri).get("engines", "ast");
+      const profile = profiles.get(engine) || profiles.get("ast");
+      const token = new vscode.CancellationTokenSource();
+      try { return await profile.runHandler(new vscode.TestRunRequest([file], undefined, profile), token.token); }
+      finally { token.dispose(); }
+    }),
+    new vscode.Disposable(() => { for (const j of jobs.values()) j.abort(); for (const j of runs) j.abort(); }));
+  for (const doc of vscode.workspace.textDocuments) discover(doc.uri);
+}
+
+module.exports = { activateTesting };

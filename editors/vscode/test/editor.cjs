@@ -398,6 +398,55 @@ async function checkNavigation(vscode, work) {
   }
 }
 
+async function checkTests(vscode, work, compiler) {
+  const file = path.join(work, "검사 모음.sal"), uri = vscode.Uri.file(file);
+  const original = "module suite;\n#[test]\nfn first() { assert(false); }\n#[test]\n" +
+    'fn second() { let line = io::read_line(); assert(line == "fixture\\n"); }\n';
+  fs.writeFileSync(file, original);
+  const doc = await vscode.workspace.openTextDocument(uri);
+  const editor = await vscode.window.showTextDocument(doc);
+  const config = vscode.workspace.getConfiguration("salus", uri);
+  const target = vscode.workspace.workspaceFolders?.length ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+  const wrapper = path.join(work, "observer for test explorer"), log = wrapper + ".jsonl";
+  fs.writeFileSync(wrapper, "#!/usr/bin/env node\nconst args = process.argv.slice(2);\n" +
+    "if (args[0] === 'test') require('node:fs').appendFileSync(" + JSON.stringify(log) + ", JSON.stringify(args)+'\\n');\n" +
+    "process.exit(require('node:child_process').spawnSync(" + JSON.stringify(compiler) + ", args, {stdio:'inherit'}).status ?? 2);\n",
+    {mode: 0o755});
+  const calls = () => fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").map(s => JSON.parse(s)) : [];
+  try {
+    fs.writeFileSync(path.join(work, "suite input.txt"), "fixture\n");
+    await config.update("test.inputFile", "suite input.txt", target);
+    assert.deepEqual(await vscode.commands.executeCommand("salus.testFile", uri), {passed: 1, failed: 1});
+    assert.ok(await editor.edit(edit => edit.replace(new vscode.Range(2, 20, 2, 25), "true")));
+    assert.ok(doc.isDirty);
+    await config.update("test.engines", "both", target);
+    assert.deepEqual(await vscode.commands.executeCommand("salus.testFile", uri), {passed: 2, failed: 0});
+    assert.equal(fs.readFileSync(file, "utf8"), original.replace("false", "true"));
+    await config.update("compilerPath", wrapper, target);
+    await vscode.commands.executeCommand("testing.refreshTests");
+    await vscode.window.showTextDocument(doc);
+    editor.selection = new vscode.Selection(4, 14, 4, 14);
+    await vscode.commands.executeCommand("testing.runAtCursor");
+    await until("Test Explorer ran only the test at the cursor", () =>
+      calls().some(args => args.includes("second") && !args.includes("first") && args.includes("--engines=ast")));
+    if (vscode.workspace.workspaceFolders?.length) {
+      const other = path.join(work, "unopened.sal");
+      fs.writeFileSync(other, "module other; #[test] fn unopened_case() { assert(true); }");
+      await vscode.commands.executeCommand("testing.refreshTests");
+      await vscode.commands.executeCommand("testing.runAll");
+      await until("Run All discovers the unopened module", () => calls().some(args => args.includes("unopened_case")));
+    }
+    const legacy = path.join(work, "compiler without test discovery");
+    fs.writeFileSync(legacy, "#!/bin/sh\ncat >/dev/null\necho '{\"version\":1,\"symbols\":[],\"occurrences\":[]}'\n", {mode: 0o755});
+    await config.update("compilerPath", legacy, target);
+    assert.deepEqual(await vscode.commands.executeCommand("salus.testFile", uri), {passed: 0, failed: 1});
+  } finally {
+    await config.update("compilerPath", undefined, target);
+    await config.update("test.engines", undefined, target);
+    await config.update("test.inputFile", undefined, target);
+  }
+}
+
 async function checkRunAndBuild(vscode, work, extension) {
   const source = path.join(work, "온도 'sample $x'.sal");
   const uri = vscode.Uri.file(source);
@@ -524,6 +573,7 @@ async function checkRunAndBuild(vscode, work, extension) {
   }
   await config.update("lint.compilerPath", packaged ? undefined : compiler, target);
   await config.update("compilerPath", undefined, target);
+  await checkTests(vscode, work, compiler);
   await checkNavigation(vscode, work);
   await checkDebugger(vscode, work);
   await checkPanic(vscode, work);
@@ -941,7 +991,7 @@ if (require.main === module) {
     }
     assert.equal(fs.readFileSync(path.join(work, "passed"), "utf8"), require("../package.json").version);
     assert.equal(fs.readFileSync(path.join(work, "reopened"), "utf8"), "passed");
-    console.log("Salus formatting, navigation, lint, interactive REPL, AST/MIR execution, native builds, launch profiles, encrypted record/replay, hot reload, data breakpoints and MIR debugging passed in the VS Code extension host.");
+    console.log("Salus Test Explorer, formatting, navigation, lint, interactive REPL, AST/MIR execution, native builds, launch profiles, encrypted record/replay, hot reload, data breakpoints and MIR debugging passed in the VS Code extension host.");
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

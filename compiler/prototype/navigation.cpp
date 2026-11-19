@@ -14,6 +14,7 @@ struct Symbol {
     SymbolKind kind;
     Span selection, range;
     int parent;
+    bool test = false;
 };
 struct Occurrence {
     Span range;
@@ -59,6 +60,8 @@ public:
             if (s.destructor) add_function(*s.destructor, id);
         }
         for (const Function& fn : program.functions) add_function(fn, -1);
+        for (const auto& [pos, name] : syntax.incomplete_tests)
+            symbols[add(name, "#[test] fn " + name, FunctionSymbol, pos)].test = true;
         for (const FieldName& type : syntax_.type_names)
             use(type.pos, type.name, lookup(structures_, type.name));
         for (const Function& fn : program.functions) body(fn);
@@ -95,6 +98,7 @@ private:
     }
     void add_function(const Function& fn, int parent) {
         const int id = add(fn.name, signature(fn), parent < 0 ? FunctionSymbol : Method, fn.pos, parent);
+        symbols[id].test = fn.is_test;
         function_ids_.emplace(&fn, id);
         if (parent < 0) declare(functions_, fn.name, id);
     }
@@ -203,13 +207,14 @@ void inspect(std::string_view source, std::ostream& output) {
     auto range = [&](Span span) {
         return "{\"start\":" + position(span.start) + ",\"end\":" + position(span.end) + "}";
     };
-    output << "{\"version\":1,\"symbols\":[";
+    output << "{\"version\":1,\"testDiscovery\":1,\"symbols\":[";
     bool first = true;
     for (const Symbol& s : index.symbols) {
         std::string item = "{\"name\":";
         editor::json_string(item, s.name);
         item += ",\"detail\":";
         editor::json_string(item, s.detail);
+        if (s.test) item += ",\"test\":true";
         if (!first) output << ',';
         first = false;
         output << item << ",\"kind\":" << s.kind << ",\"range\":" << range(s.range)

@@ -634,6 +634,8 @@ private:
                 sig.params.push_back(std::move(t));
             }
             sig.result = resolve_type(fn.result);
+            if (fn.is_test && (!sig.params.empty() || (sig.result.kind != Kind::Void && sig.result.kind != Kind::Int32)))
+                fail(fn.pos, "E_TYPE", "#[test] functions must take no parameters and return void or i32");
 
             analysis_.functions.emplace(fn.name, &fn);
             analysis_.signatures.emplace(&fn, std::move(sig));

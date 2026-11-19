@@ -17,6 +17,7 @@
 #include "analysis.hpp"
 #include "cli_file.hpp"
 #include "cli_recording.hpp"
+#include "cli_test.hpp"
 #include "editor_text.hpp"
 #include "format.hpp"
 #include "replay_fingerprint.hpp"
@@ -26,6 +27,7 @@
 #include "schedule_path.hpp"
 #include "syntax.hpp"
 
+#include <algorithm>
 #include <exception>
 #include <charconv>
 #include <iostream>
@@ -54,6 +56,7 @@ constexpr std::string_view usage_text =
     "       salus inspect FILE | --stdin\n"
     "       salus fmt [--check] [--indent-width N | --use-tabs] FILE | --stdin\n"
     "       salus repl [--input FILE] [MODULE.sal]\n"
+    "       salus test [--list] [--json] [--filter NAME] [--engines=ast|mir|native|both] [--input FILE] [FILE|DIR]\n"
     "       salus run [--engine ast|mir] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE\n"
     "       salus run [--engine ast|mir] --explore-schedules [--max-schedules N] [--schedule-depth N] [--input FILE] FILE\n"
     "       salus run --record SESSION.salrec [--embed-input] [--input FILE] [--engine ast|mir] [--schedule ORDER] FILE\n"
@@ -71,6 +74,8 @@ constexpr std::string_view usage_text =
     "  fmt    print formatted source. --check returns 1 when formatting would change it\n"
     "         default indent is 4 spaces; --indent-width accepts 1 to 16\n"
     "  repl   open a checked interactive session; type :help to list commands\n"
+    "  test   run #[test] functions (default ast); both compares AST, MIR and native outcomes\n"
+    "         list and filter tests by name; a directory defaults to the current working directory\n"
     "  run    verify FILE, then execute its main function\n"
     "         ast (default) supports the whole prototype. mir supports string interpolation, RAS/LPS geometry,\n"
     "         channels, virtual timeouts and SeqCst atomics\n"
@@ -107,14 +112,7 @@ int usage_error(std::string_view problem) {
 
 // Prints FILE:LINE:COLUMN: [CODE] message on one line.
 void report(const std::string& path, const salus::Diagnostic& diagnostic) {
-    std::string message = diagnostic.message;
-    for (char& c : message) {
-        if (c == '\n' || c == '\r') {
-            c = ' ';
-        }
-    }
-    std::cerr << path << ':' << diagnostic.pos.line << ':' << diagnostic.pos.column
-              << ": [" << diagnostic.code << "] " << message << '\n';
+    std::cerr << salus::cli::diagnostic_line(path, diagnostic);
 }
 
 int format_source(int argc, char** argv) {
@@ -298,7 +296,8 @@ int compile(const std::string& path, const std::string& source, const Command& c
         switch (command.action) {
         case Action::Check:
         case Action::CheckLibrary:
-            salus::check(program, command.action == Action::Check);
+            salus::check(program, command.action == Action::Check &&
+                         std::ranges::none_of(program.functions, &salus::Function::is_test));
             break;
         case Action::RunAst:
             salus::execute(program, std::cout, std::cerr, options);
@@ -403,6 +402,7 @@ int replay_command(int argc, char** argv) {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc >= 2 && std::string_view(argv[1]) == "test") return salus::cli::test_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "replay") return replay_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "repl") {
 #ifdef _WIN32
