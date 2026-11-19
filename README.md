@@ -115,7 +115,7 @@ $ salus build --release
 
 ### VS Code에서 프로젝트 실행하기
 
-Salus 확장 0.28.0에는 AST·MIR 인터프리터와 네이티브 컴파일러가 들어 있다. 폴더로 연 저장소에서 `examples/prototype.sal`을 열고 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 차례로 표시된다. 네이티브 빌드에는 `clang++`가 필요하다. [확장 설치와 실행 예제](editors/vscode/README.md#편집기에서-실행하고-빌드하기)
+Salus 확장 0.29.0에는 AST·MIR 인터프리터와 CPU 잡 워커 풀을 지원하는 네이티브 컴파일러가 들어 있다. 폴더로 연 저장소에서 `examples/prototype.sal`을 열고 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 차례로 표시된다. 네이티브 빌드에는 `clang++`가 필요하다. [확장 설치와 실행 예제](editors/vscode/README.md#편집기에서-실행하고-빌드하기)
 
 시작 파일을 고정하려면 편집기 **… → 프로젝트 실행 구성에 추가**에서 실행 방식을 고른다. **실행 및 디버그** 목록에서 추가한 구성을 선택하면 다른 파일을 편집하는 중에도 **Ctrl+F5**로 그 프로그램을 실행하고 **F5**로 디버깅한다. 저장한 태스크 스케줄도 같은 명령으로 `.vscode/launch.json`에 추가할 수 있다. [프로젝트 실행 구성](editors/vscode/README.md#프로젝트의-시작-파일과-실행-방식-지정하기) · [스케줄 재현](editors/vscode/README.md#탐색한-결과를-저장하고-다시-열기)
 
@@ -231,9 +231,14 @@ python3 -IB tools/verify.py --hazard HZ-P0-08 --json
 ```sh
 make -C compiler/prototype
 compiler/prototype/build/salus run --trace-tasks examples/cpu_jobs.sal
+workdir=$(mktemp -d)
+compiler/prototype/build/salus build --trace-tasks -o "$workdir/jobs" examples/cpu_jobs.sal
+"$workdir/jobs" --job-stats
 ```
 
-기본 스케줄에서 타일 합이 100인 `High` 잡이 합이 10인 `Low` 잡보다 먼저 시작한다. 프로그램은 먼저 제출한 10부터 받아 `tiles 10, 100, adjusted 115`를 출력한다. `python3 -IB tools/verify.py`의 `scoped-cpu-jobs` 사례는 이 출력과 함께 잡의 시작·수집 순서도 대조한다. 세 실행기 모두 현재 한 번에 하나의 CPU 잡을 실행하며 실제 다중 코어 처리는 P2 실험에서 다룬다.
+일반 네이티브 실행 파일은 첫 CPU 잡에서 최대 4개의 워커를 자동으로 시작해 재사용한다. 두 타일이 대기 중이면 스케줄러는 합계가 100인 `High`를 먼저 워커에 보낸다. 프로그램은 먼저 제출한 10부터 받아 `tiles 10, 100, adjusted 115`를 출력한다. `--job-workers 0`은 순차 참조 실행을, `--job-workers 1`부터 `64`까지는 고정 크기 풀을 선택한다. VS Code의 **네이티브 빌드 후 실행**에도 같은 기본값이 적용된다. [워커 수 설정과 검수 방법](docs/usage.md#네이티브-워커-풀로-잡-실행하기)
+
+Apple M1에서 Salus로 작성한 4096×1024 영상 집계의 중앙값은 순차 직접 호출 33.64 ms, 256행씩 묶은 4워커 실행 12.59 ms였다. 512×256 영상을 4행씩 128개 잡으로 나눈 경우에는 순차 4.28 ms, 4워커 5.29 ms였다. [Salus 프로그램, 두 차례 측정과 재현 명령](docs/prereg/thread-pool-jobs.md#salus-네이티브-잡의-실측)
 
 외부 C++ 풀의 합성 16,384행 실험에서 전체 배치의 중앙값은 순차 2.117 ms, 워커 4개에 128행씩 제출하면 0.642 ms, 같은 워커에 한 행씩 제출하면 13.024 ms였다. 측정 프로그램은 매회 계산한 합을 순차 기대값과 직접 대조하고 용량 1인 큐의 초과 제출도 검사한다. CSV의 `checksum`은 두 실행에서 같은 기준 입력을 사용했는지 확인하는 값이다. [빌드·재현 명령](docs/prereg/thread-pool-jobs.md#재현-방법) · [두 번 실행한 측정값](review/thread-pool/observed-macos-arm64.csv)
 

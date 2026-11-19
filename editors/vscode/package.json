@@ -2,7 +2,7 @@
   "name": "salus",
   "displayName": "Salus",
   "description": "Navigate, check, run, debug and build Salus programs with the bundled language server, interpreter and native compiler.",
-  "version": "0.28.0",
+  "version": "0.29.0",
   "publisher": "salus-lang",
   "private": true,
   "engines": {
@@ -156,6 +156,14 @@
         "salus.native.clangPath": {
           "type": "string", "default": "", "scope": "machine-overridable",
           "description": "네이티브 빌드에 사용할 clang++의 경로 또는 명령 이름입니다. 비우면 Salus의 SALUS_CLANGXX 환경 변수 또는 PATH의 clang++를 사용합니다."
+        },
+        "salus.native.jobWorkers": {
+          "type": "integer", "default": -1, "minimum": -1, "maximum": 64, "scope": "resource",
+          "description": "네이티브 CPU 잡을 실행할 워커 수입니다. -1은 기본값(일반 실행 최대 4개, 스케줄 경로 재생 0개), 0은 순차 참조 실행, 1~64는 경로 재생에도 적용할 고정 풀 크기입니다."
+        },
+        "salus.native.jobStats": {
+          "type": "boolean", "default": false, "scope": "resource",
+          "description": "네이티브 태스크 프로그램의 터미널에 각 CPU 잡의 대기 시간, 동시 실행 수와 캡처 크기를 표시합니다."
         },
         "salus.lint.enabled": {
           "type": "boolean", "default": true, "scope": "resource",

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +26,9 @@ struct Halt {
 
 struct Waiter;       // parked leaf operation (defined in scheduler.cpp)
 struct YieldAwaiter; // child-first spawn yield
+class CpuJobPool;
+void poll_pool_job(); // Native loop backedge of a kernel whose logical turn may never be reached.
+void finish_pool_schedule(); // Validate replay before an ordered callback terminates on double panic.
 
 class AtomicI32 {
 public:
@@ -45,6 +49,7 @@ struct Channel {
 
 // Accepted but uncollected CPU jobs per scope; one more submission is rejected before scheduling.
 inline constexpr std::size_t kJobLimit = 256;
+inline constexpr std::size_t kPoolCaptureLimit = 64 * 1024 * 1024;
 
 // Result slot of one accepted CPU job, shared by the job's task and its scope's queue.
 struct JobResult {
@@ -52,6 +57,8 @@ struct JobResult {
     std::optional<std::int32_t> value; // set once the job returns normally
     JobPriority priority = JobPriority::Normal;
     std::uint64_t submitted_at = 0;    // number of CPU jobs dispatched at submission
+    std::size_t capture_bytes = 0;     // charged until the callback and its captures have retired
+    std::chrono::steady_clock::time_point submitted_time{}, started_time{}; // Only used with job statistics.
     Position pos;
 };
 
@@ -88,7 +95,8 @@ struct Scheduler {
     Routine<int> spawn(std::shared_ptr<Group> group, Routine<int> child, Position pos);
     // Scoped CPU jobs. A job is an ordinary child of `group` (join still waits for it); its i32
     // result stays queued in submission order until next_job collects it or the scope closes.
-    Routine<int> spawn_job(std::shared_ptr<Group> group, Routine<int> child, Position pos, JobPriority priority);
+    Routine<int> spawn_job(std::shared_ptr<Group> group, Routine<int> child, Position pos, JobPriority priority,
+                           std::size_t capture_bytes = 0, std::function<int()> kernel = {}, bool allow_ahead = false);
     Routine<int> next_job(std::shared_ptr<Group> group, Position pos);
     Routine<int> join(std::shared_ptr<Group> group, Position pos);
     Routine<int> send(std::shared_ptr<Channel> channel, std::int32_t value, Position pos);
@@ -133,6 +141,10 @@ private:
     Task* add_task(Routine<int> root, std::shared_ptr<Group> group);
     void queue_child(TaskId id);
     void refresh_ready_job();
+    Routine<int> pooled_result();
+    Task* next_pool_job();
+    void dispatch_pool_job(Task& task);
+    void stop_pool_jobs();
     void finish(Task* t, int& main_result);
     void complete_job(Task& t, std::int32_t value);
     void retire(TaskId id);
@@ -162,6 +174,13 @@ private:
     std::array<std::deque<TaskId>, job_priority_names.size()> pending_jobs_;
     std::optional<TaskId> ready_job_;
     std::uint64_t jobs_dispatched_ = 0;
+    unsigned job_workers_;
+    std::ostream* job_stats_;
+    std::unique_ptr<CpuJobPool> pool_;
+    unsigned reserved_workers_ = 0; // Admitted callbacks retain their slot until their logical turn.
+    std::uint64_t pool_dispatched_ = 0;
+    std::size_t pool_jobs_ = 0, waiting_jobs_ = 0, capture_bytes_ = 0;
+    std::size_t peak_pending_ = 0, peak_bytes_ = 0;
     std::map<TaskId, std::unique_ptr<Task>> tasks_;
     std::exception_ptr first_error_;
     std::int32_t now_ = 0;

@@ -1,10 +1,13 @@
 #include "native_cell.hpp"
+#include "cpu_job_pool.hpp"
 #include "native_error.hpp"
 #include "replay_fingerprint.hpp"
 #include "scalar_io.hpp"
 #include "task_runtime.hpp"
 #include "schedule_path.hpp"
 
+#include <algorithm>
+#include <charconv>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
@@ -13,6 +16,7 @@
 #include <memory>
 #include <sstream>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -40,8 +44,29 @@ struct Arguments {
             if (arg.retained == Retained::SharedText) salus_text_release(static_cast<Text*>(arg.value.handle()));
         }
     }
+    std::size_t capture_bytes() const {
+        auto bytes = salus::native::add_capture_bytes(sizeof(Arguments), entries.size() * sizeof(Argument));
+        for (const auto& arg : entries) {
+            if (arg.retained == Retained::SharedArray)
+                bytes = salus::native::add_capture_bytes(bytes, salus::native::capture_bytes(static_cast<Array*>(arg.value.handle())));
+            if (arg.retained == Retained::SharedText)
+                bytes = salus::native::add_capture_bytes(bytes, salus::native::capture_bytes(static_cast<Text*>(arg.value.handle())));
+        }
+        return bytes;
+    }
     std::vector<Argument> entries;
 };
+
+using JobBody = std::int32_t (*)(Arguments*);
+
+void spawn_job(std::int32_t scope, JobBody child, Arguments* captured, salus::Position pos,
+               std::int32_t priority, bool allow_ahead) {
+    auto args = std::shared_ptr<Arguments>(captured);
+    const auto bytes = StackTasks::pooled_jobs() ? args->capture_bytes() : 0;
+    StackTasks::spawn_job(scope, [child, args = std::move(args)] {
+        return child(args.get());
+    }, pos, static_cast<salus::JobPriority>(priority), bytes, allow_ahead);
+}
 
 } // namespace
 
@@ -73,12 +98,17 @@ void salus_task_spawn(std::int32_t scope, void (*child)(Arguments*), Arguments* 
     }, {line, col});
 }
 
-void salus_job_spawn(std::int32_t scope, std::int32_t (*child)(Arguments*), Arguments* captured,
+void salus_job_spawn(std::int32_t scope, JobBody child, Arguments* captured,
                      std::int32_t line, std::int32_t col, std::int32_t priority) {
-    StackTasks::spawn_job(scope, [child, args = std::shared_ptr<Arguments>(captured)] {
-        return child(args.get());
-    }, {line, col}, static_cast<salus::JobPriority>(priority));
+    spawn_job(scope, child, captured, {line, col}, priority, false);
 }
+
+void salus_job_spawn_ahead(std::int32_t scope, JobBody child, Arguments* captured,
+                           std::int32_t line, std::int32_t col, std::int32_t priority) {
+    spawn_job(scope, child, captured, {line, col}, priority, true);
+}
+
+void salus_job_poll() { salus::coop::poll_pool_job(); }
 
 std::int32_t salus_job_next(std::int32_t scope, std::int32_t line, std::int32_t col) {
     return StackTasks::next_job(scope, {line, col});
@@ -144,6 +174,8 @@ int salus_tasks_main_pinned(int argc, const char* const* argv, std::int32_t (*en
     const char* path = default_path;
     const char* input_file = nullptr;
     bool order_set = false;
+    std::optional<unsigned> worker_override;
+    const unsigned automatic_workers = std::clamp(std::thread::hardware_concurrency(), 1u, 4u);
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         if (arg == "--input" && !input_file && i + 1 < argc) input_file = argv[++i];
@@ -153,11 +185,31 @@ int salus_tasks_main_pinned(int argc, const char* const* argv, std::int32_t (*en
         } else if (arg == "--schedule" && !order_set && i + 1 < argc && salus::select_schedule(argv[++i], options)) {
             path = nullptr;
             order_set = true;
+        } else if (arg == "--job-stats" && !options.job_stats) {
+            options.job_stats = &std::cerr;
+        } else if (arg == "--job-workers" && !worker_override && i + 1 < argc) {
+            const std::string_view text = argv[++i];
+            unsigned count = automatic_workers;
+            if (text != "auto") {
+                const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), count);
+                if (error != std::errc{} || end != text.data() + text.size() || count > salus::coop::CpuJobPool::max_workers) {
+                    std::cerr << "salus: --job-workers expects auto or an integer from 0 to 64\n";
+                    return 2;
+                }
+            }
+            worker_override = count;
         } else {
-            std::cerr << "usage: " << argv[0] << " [--schedule ORDER | --schedule-path TOKEN] [--input FILE]\n";
+            std::cerr << "usage: " << argv[0] << " [--schedule ORDER | --schedule-path TOKEN] [--input FILE]"
+                      << " [--job-workers auto|0..64] [--job-stats]\n";
             return 2;
         }
     }
+    const bool reference_trace = path || fingerprint_text || hit;
+    if (hit && worker_override.value_or(0) > 0) {
+        std::cerr << "salus: MIR hit traces require the reference executor (--job-workers 0)\n";
+        return 2;
+    }
+    options.job_workers = worker_override.value_or(reference_trace ? 0u : automatic_workers);
     try {
         std::optional<salus::coop::ScheduleRun> choices;
         std::istringstream fixed;

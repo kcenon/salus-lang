@@ -158,9 +158,15 @@ function activateTasks(context) {
       return startTask(task(target, "실행", target.compiler, args), options);
     }
     if (mode !== "native") throw new Error("Salus 실행 방식을 ast, mir, native 중에서 선택하세요.");
+    const native = vscode.workspace.getConfiguration("salus.native", target.uri);
+    const workers = native.get("jobWorkers", -1);
+    if (!Number.isInteger(workers) || workers < -1 || workers > 64)
+      throw new Error("salus.native.jobWorkers에 -1부터 64까지의 정수를 입력하세요.");
     const { output, release } = await build(target, options);
     try {
       const args = scheduleArgs({scheduleInput: options?.scheduleInput});
+      if (workers >= 0) args.push("--job-workers", String(workers));
+      if (native.get("jobStats", false)) args.push("--job-stats");
       const job = await startTask(task(target, "실행", output.file, args, { compiler: false }), options);
       return { done: job.done.finally(release) };
     } catch (error) {

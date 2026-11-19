@@ -64,6 +64,7 @@
 #include "replay_fingerprint.hpp"
 #include "native_cell.hpp"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -272,6 +273,8 @@ struct RuntimeUse {
     bool args_keep_array = false;
     bool task_spawn = false;
     bool job_spawn = false;
+    bool job_spawn_ahead = false;
+    bool job_poll = false;
     bool job_next = false;
     bool tasks_main = false;
     bool tasks_main_path = false;
@@ -334,6 +337,8 @@ struct RuntimeUse {
             {args_keep_array, "declare void @salus_args_keep_array(ptr, i32, ptr)"},
             {task_spawn, "declare void @salus_task_spawn(i32, ptr, ptr, i32, i32)"},
             {job_spawn, "declare void @salus_job_spawn(i32, ptr, ptr, i32, i32, i32)"},
+            {job_spawn_ahead, "declare void @salus_job_spawn_ahead(i32, ptr, ptr, i32, i32, i32)"},
+            {job_poll, "declare void @salus_job_poll()"},
             {job_next, "declare i32 @salus_job_next(i32, i32, i32)"},
             {tasks_main, "declare i32 @salus_tasks_main(i32, ptr, ptr, ptr, i32, i32, i32, i32, ptr, ptr)"},
             {tasks_main_path, "declare i32 @salus_tasks_main_path(i32, ptr, ptr, ptr, i32, i32, i32, i32, ptr, ptr, ptr)"},
@@ -381,9 +386,48 @@ struct Context {
     bool dynamic_text;
     ConstantPool& pool;
     RuntimeUse& runtime;
+    const std::vector<bool>& ahead_kernels;
     // LLVM function attributes precede the optional personality clause.
     std::string_view attributes;
 };
+
+// A user destructor can halt the process on double panic. Defer its entire calling
+// chain until its logical turn. Only drop-free job kernels and their helpers need polls.
+std::vector<bool> ahead_kernels(const Module& module, std::vector<Index> job_targets) {
+    const auto count = module.functions.size();
+    std::vector<bool> eligible(count, false);
+    if (job_targets.empty()) return eligible;
+    std::vector<std::vector<Index>> callers(count);
+    std::vector<bool> ordered(count, false);
+    std::vector<Index> work;
+    for (Index i = 0; i < count; ++i) {
+        const auto& fn = module.functions[i];
+        for (const auto& ins : fn.code)
+            if (ins.op == Op::Call) callers.at(ins.target).push_back(i);
+        if (std::any_of(fn.slots.begin(), fn.slots.end(), [&](Type type) { return module.owns(type); })) {
+            ordered[i] = true;
+            work.push_back(i);
+        }
+    }
+    while (!work.empty()) {
+        const auto id = work.back();
+        work.pop_back();
+        for (auto caller : callers[id]) {
+            if (ordered[caller]) continue;
+            ordered[caller] = true;
+            work.push_back(caller);
+        }
+    }
+    while (!job_targets.empty()) {
+        const auto id = job_targets.back();
+        job_targets.pop_back();
+        if (ordered.at(id) || eligible[id]) continue;
+        eligible[id] = true;
+        for (const auto& ins : module.functions[id].code)
+            if (ins.op == Op::Call) job_targets.push_back(ins.target);
+    }
+    return eligible;
+}
 
 const ArrayShape& shape_of(const Module& module, Type type) {
     if (!is_array(type)) {
@@ -489,6 +533,10 @@ public:
                 out_ << pc_label(pc) << ":\n";
                 open_ = true;
             }
+            if (job_poll_[pc]) {
+                ctx_.runtime.job_poll = true;
+                throwing_call("void", "@salus_job_poll", "");
+            }
             instruction(fn_.code[pc]);
         }
         if (open_) {
@@ -517,6 +565,7 @@ private:
     bool cleanup_ = false;   // Throwing calls are invokes unwinding to %lpad.
     bool lpad_used_ = false;
     std::vector<bool> leader_;
+    std::vector<bool> job_poll_;
 
     void line(const std::string& text) { out_ << "  " << text << '\n'; }
 
@@ -541,21 +590,26 @@ private:
 
     void find_leaders() {
         leader_.assign(fn_.code.size(), false);
+        job_poll_.assign(fn_.code.size(), false);
         if (!leader_.empty()) {
             leader_[0] = true;
         }
-        const auto mark = [this](Index target) {
+        const auto mark = [this](Index target, Index pc) {
             if (target >= fn_.code.size()) {
                 invalid("control-flow target out of range");
             }
             leader_[target] = true;
+            if (target <= pc && ctx_.ahead_kernels[index_]) job_poll_[target] = true;
         };
-        for (const Instruction& ins : fn_.code) {
+        for (Index pc = 0; pc < fn_.code.size(); ++pc) {
+            const auto& ins = fn_.code[pc];
+            // A recursive computation can outlive the scope without a single backward jump.
+            if (ins.op == Op::Call && ctx_.ahead_kernels[index_]) job_poll_[0] = true;
             if (ins.op == Op::Branch) {
-                mark(ins.target);
-                mark(ins.otherwise);
+                mark(ins.target, pc);
+                mark(ins.otherwise, pc);
             } else if (ins.op == Op::Jump || ins.op == Op::JumpExpired || ins.op == Op::JumpCancelled) {
-                mark(ins.target); // Conditional jumps fall through into a fresh block.
+                mark(ins.target, pc); // Conditional jumps fall through into a fresh block.
             }
         }
     }
@@ -1456,16 +1510,23 @@ private:
                 line("store " + llvm_type(type) + ' ' + value + ", ptr " + cell);
             }
         }
-        if (job) ctx_.runtime.job_spawn = true;
-        else ctx_.runtime.task_spawn = true;
+        const char* symbol = "@salus_task_spawn";
         std::string operands = "i32 " + scope_value + ", ptr " + task_symbol(ins.target) + ", ptr " + box +
                                ", " + position_args(ins.pos);
         if (job) {
             if (slot_type(ins.args.back()) != Type::I32) invalid("expected a job priority");
             operands += ", i32 " + load(ins.args.back());
+            if (ctx_.ahead_kernels[ins.target]) {
+                ctx_.runtime.job_spawn_ahead = true;
+                symbol = "@salus_job_spawn_ahead";
+            } else {
+                ctx_.runtime.job_spawn = true;
+                symbol = "@salus_job_spawn";
+            }
+        } else {
+            ctx_.runtime.task_spawn = true;
         }
-        throwing_call("void", job ? "@salus_job_spawn" : "@salus_task_spawn",
-                      operands);
+        throwing_call("void", symbol, operands);
     }
 
     void call(const Instruction& ins) {
@@ -2101,15 +2162,18 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     RuntimeUse runtime;
     bool dynamic_text = false;
     std::set<Index> spawn_targets;
+    std::vector<Index> job_targets;
     for (const Function& function : module.functions) {
         for (const Instruction& ins : function.code) {
             if (ins.op == Op::Spawn || ins.op == Op::SpawnJob) spawn_targets.insert(ins.target);
+            if (ins.op == Op::SpawnJob) job_targets.push_back(ins.target);
             // Every producer of owned dynamic text enables counted text slots.
             if (ins.op == Op::Format || ins.op == Op::ReadLine || ins.op == Op::TextField) dynamic_text = true;
         }
     }
     const bool owning = !module.structures.empty() || module.tasks || dynamic_text;
-    const Context context{module, source, hits, owning, dynamic_text, pool, runtime,
+    const auto ahead = ahead_kernels(module, std::move(job_targets));
+    const Context context{module, source, hits, owning, dynamic_text, pool, runtime, ahead,
                           sanitize_native ? " sanitize_address" : ""};
 
     std::ostringstream body;

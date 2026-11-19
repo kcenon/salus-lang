@@ -203,6 +203,8 @@ struct RunOptions {
     coop::ScheduleTape* tape = nullptr;    // Observes or replays the actual dispatches and clock jumps.
     std::istream* input = nullptr;        // Fixed input for this run; otherwise use program stdin.
     const replay::Fingerprint* fingerprint = nullptr; // Identity embedded in a checked native replay.
+    unsigned job_workers = 0;             // Zero selects the single-task reference executor.
+    std::ostream* job_stats = nullptr;    // Optional native pool measurements, written by the coordinator.
 };
 
 inline bool select_schedule(std::string_view order, RunOptions& options) {

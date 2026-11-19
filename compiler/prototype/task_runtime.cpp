@@ -28,6 +28,8 @@ struct Request {
     std::exception_ptr error{};
     bool synchronous = false; // A synchronous destructor may use atomics without yielding.
     std::optional<std::int32_t>* previous = nullptr; // Debugger's result slot on the parked worker's stack.
+    std::size_t capture_bytes = 0;
+    bool allow_ahead = false;
 };
 
 // The coordinator has the only runnable Salus task. A worker lends its
@@ -173,10 +175,16 @@ struct Runtime {
                 case Op::Spawn:
                     co_await scheduler.spawn(groups.at(id), task(std::move(request->child), pos), pos);
                     break;
-                case Op::SpawnJob: // Same per-task worker, so debugger and panic paths are unchanged.
-                    co_await scheduler.spawn_job(groups.at(id), task(std::move(request->child), pos), pos,
-                                                 static_cast<JobPriority>(request->value));
+                case Op::SpawnJob: {
+                    Routine<int> reference;
+                    StackTasks::Body kernel;
+                    if (options.job_workers) kernel = std::move(request->child);
+                    else reference = task(std::move(request->child), pos);
+                    co_await scheduler.spawn_job(groups.at(id), std::move(reference), pos,
+                                                 static_cast<JobPriority>(request->value), request->capture_bytes,
+                                                 std::move(kernel), request->allow_ahead);
                     break;
+                }
                 case Op::NextJob:
                     request->reply = co_await scheduler.next_job(groups.at(id), pos);
                     break;
@@ -242,6 +250,7 @@ std::istream& StackTasks::input() {
 
 void StackTasks::finish_schedule() {
     if (current_worker && current_worker->options.choices) current_worker->options.choices->finish();
+    else finish_pool_schedule();
 }
 
 std::int32_t StackTasks::channel(std::int32_t capacity, Position pos) {
@@ -280,8 +289,14 @@ void StackTasks::spawn(std::int32_t scope, Body child, Position pos) {
     call({Op::Spawn, pos, scope, 0, std::move(child)});
 }
 
-void StackTasks::spawn_job(std::int32_t scope, Body child, Position pos, JobPriority priority) {
-    call({Op::SpawnJob, pos, scope, static_cast<std::int32_t>(priority), std::move(child)});
+bool StackTasks::pooled_jobs() { return current_worker && current_worker->options.job_workers != 0; }
+
+void StackTasks::spawn_job(std::int32_t scope, Body child, Position pos, JobPriority priority,
+                           std::size_t capture_bytes, bool allow_ahead) {
+    Request request{Op::SpawnJob, pos, scope, static_cast<std::int32_t>(priority), std::move(child)};
+    request.capture_bytes = capture_bytes;
+    request.allow_ahead = allow_ahead;
+    call(std::move(request));
 }
 
 std::int32_t StackTasks::next_job(std::int32_t scope, Position pos) {

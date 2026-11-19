@@ -3,6 +3,7 @@
 #include "scalar_io.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -14,6 +15,7 @@ namespace {
 
 using salus::native::FormatKind;
 using salus::native::Text;
+static_assert(alignof(Text) >= std::atomic_ref<std::uint64_t>::required_alignment);
 
 // Every dynamic text header is the base of a builder that owns its bytes.
 struct Builder : Text {
@@ -49,19 +51,23 @@ std::string_view view(const Text* text) {
 extern "C" {
 
 void salus_text_retain(Text* text) {
-    if (text && text->references != 0) ++text->references;
+    if (!text) return;
+    std::atomic_ref count(text->references); // Keep the LLVM header ABI and never write to an immortal literal.
+    if (count.load(std::memory_order_relaxed) != 0) count.fetch_add(1, std::memory_order_relaxed);
 }
 
 void salus_text_release(Text* text) {
-    if (!text || text->references == 0) return; // Null or immortal literal.
-    if (--text->references == 0) delete static_cast<Builder*>(text);
+    if (!text) return;
+    std::atomic_ref count(text->references);
+    if (count.load(std::memory_order_relaxed) != 0 && count.fetch_sub(1, std::memory_order_acq_rel) == 1)
+        delete static_cast<Builder*>(text);
 }
 
 Text* salus_format_new() { return new Builder(); }
 
 void salus_format_append(Text* output, std::int32_t kind, const void* source_slot,
                          const char* label, std::int64_t size) {
-    if (!output || output->references == 0) std::abort(); // Only builders are appendable.
+    if (!output || std::atomic_ref(output->references).load(std::memory_order_relaxed) == 0) std::abort();
     auto* builder = static_cast<Builder*>(output);
     const auto name = size ? std::string_view(label, static_cast<std::size_t>(size)) : std::string_view{};
     std::string& result = builder->storage;

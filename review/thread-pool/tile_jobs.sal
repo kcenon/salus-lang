@@ -1,0 +1,72 @@
+module review.tile_jobs;
+
+fn remainder(n: i32, divisor: i32) -> i32 {
+    n - n / divisor * divisor
+}
+
+// Count bright pixels in independent rows of a reproducible synthetic image.
+fn bright_pixels(first: i32, rows: i32, width: i32) -> i32 {
+    var row = first;
+    var bright: i32 = 0;
+    while row < first + rows {
+        var pixel: i32 = remainder(row * 31 + 17, 4093);
+        var x: i32 = 0;
+        while x < width {
+            pixel = remainder(pixel * 257 + 73, 4093);
+            if pixel >= 2500 {
+                bright += 1;
+            }
+            x += 1;
+        }
+        row += 1;
+    }
+    bright
+}
+
+fn priority(index: i32) -> task::Priority {
+    match remainder(index, 3) {
+        0 => task::Priority::Low,
+        1 => task::Priority::Normal,
+        _ => task::Priority::High,
+    }
+}
+
+export async fn main() {
+    let size = text::field(io::read_line(), "\n", 0);
+    let layout = text::field(io::read_line(), "\n", 0);
+    let mode = text::field(io::read_line(), "\n", 0);
+    let height: i32 = if size == "large" {
+        4096
+    } else {
+        512
+    };
+    let width: i32 = if size == "large" {
+        1024
+    } else {
+        256
+    };
+    if mode == "direct" {
+        io::println(bright_pixels(0, height, width));
+        return;
+    }
+    let jobs: i32 = if layout == "fine" {
+        128
+    } else {
+        16
+    };
+    let rows = height / jobs;
+    task::scope(async |s| {
+        var i: i32 = 0;
+        while i < jobs {
+            s.spawn_parallel(bright_pixels(i * rows, rows, width), priority(i));
+            i += 1;
+        }
+        var bright: i32 = 0;
+        var collected: i32 = 0;
+        while collected < jobs {
+            bright += s.join_next().await;
+            collected += 1;
+        }
+        io::println(bright);
+    }).await;
+}

@@ -700,7 +700,31 @@ salus=compiler/prototype/build/salus
 - **어디까지가 한 잡인가.** 잡은 `i32`를 반환하는 동기 함수다. 인수는 제출할 때 한 번 평가한다. 값 타입과 이들로 구성한 고정 길이 배열을 전달할 수 있다. 문자열은 값 매개변수 `str`로 받는다. 대여 매개변수 `&str`, 이동 전용 구조체·열거형, 공유 채널·원자 셀을 캡처하면 정적 진단이 나온다. 호출한 도우미와 소멸자에도 같은 외부 효과 제한이 적용된다. 채널 대기와 출력은 부모나 `s.spawn` 태스크에서 처리한다.
 - **언제 결과를 회수하는가.** `s.join_next().await`는 해당 스코프에서 아직 회수하지 않은 첫 잡을 기다린다. 스코프당 미회수 잡은 최대 256개다. 빈 상태에서 회수하거나 상한을 넘겨 제출하면 해당 호출 위치에서 `E_RUNTIME`이 발생한다. 스코프는 회수 호출이 없어도 자식 종료를 기다리며, 실패한 잡의 패닉은 원래 위치에서 보고한다.
 
-AST·MIR·네이티브 실행 파일 모두 이 순차 참조 정책을 쓴다. 여러 워커에서 동시에 계산할 때의 성능과 등급별 지연은 P2 실험에서 측정할 예정이다. [스케줄링 정책과 워커 풀 실험](prereg/thread-pool-jobs.md#잡-우선순위의-참조-정책)
+AST·MIR은 이 정책으로 잡을 하나씩 실행한다. 일반 네이티브 실행은 같은 우선순위 규칙으로 빈 워커에 잡을 배정한다. [스케줄링 정책](prereg/thread-pool-jobs.md#잡-우선순위의-참조-정책)
+
+### 네이티브 워커 풀로 잡 실행하기
+
+위의 타일 프로그램을 그대로 빌드한다. 평소에는 워커 수를 지정할 필요가 없다. 첫 CPU 잡을 배정할 때 호스트가 보고한 동시 실행 수를 1~4로 제한해 워커를 시작하고, 프로그램이 끝날 때 합류한다.
+
+```sh
+salus=compiler/prototype/build/salus
+workdir=$(mktemp -d)
+"$salus" build --trace-tasks -o "$workdir/tiles" examples/cpu_jobs.sal
+"$workdir/tiles"
+"$workdir/tiles" --job-workers 4 --job-stats
+"$workdir/tiles" --job-workers 0
+```
+
+세 실행의 표준 출력은 모두 `tiles 10, 100, adjusted 115`다. `--job-workers auto`는 자동 선택, `0`은 참조 실행, `1`~`64`는 고정 워커 수다. `--trace-tasks`의 `job-start`는 참조 스케줄에서 각 잡의 차례를 보여준다. 여러 코어의 실제 계산은 겹칠 수 있다. 스케줄러는 각 잡의 차례에 결과나 패닉을 반영하고, 스코프는 제출 순서로 결과를 돌려준다. 저장한 `--schedule-path`는 기본으로 참조 실행을 사용한다. 같은 경로에 `--job-workers 4`를 지정하면 풀로도 재생할 수 있다. MIR 명령별 추적(`--trace-mir`)은 0워커로 실행한다.
+
+`--job-stats`는 표준 오류에 잡별 `job-sample`과 전체 `job-pool`을 쓴다. `wait-ns`는 제출에서 워커의 계산 시작까지 걸린 시간이고, `peak-active`는 동시에 계산 중이었던 워커 수의 최댓값이다. 아주 짧은 잡 두 개는 워커가 네 개여도 한 워커가 모두 마칠 수 있다. 배정 시점별 검사와 실제 중첩 실행은 다음 명령으로 확인한다.
+
+```sh
+python3 -IB tests/g2/test_engines.py -k native_cpu_pool
+python3 -IB review/thread-pool/measure_salus.py --repeat 11
+```
+
+풀은 모든 스코프를 합해 대기·실행 중인 잡 256개와 캡처 입력 64 MiB를 허용한다. 초과 제출은 해당 호출에서 `E_RUNTIME`을 낸다. 캡처 크기는 인수 상자, 배열의 실제 저장 칸, 문자열 헤더·바이트를 더한다. 여러 잡이 같은 입력을 공유하면 각 잡에 그 크기를 계산한다. 큰 배치는 잡을 나눠 제출하고 `join_next`로 회수해 여유를 확보할 수 있다. VS Code 설정 `salus.native.jobWorkers`에서 워커 수를 바꾸고 `salus.native.jobStats`를 켜면 실행 터미널에서 같은 수치를 볼 수 있다. [실측과 입력 크기별 결과](prereg/thread-pool-jobs.md#salus-네이티브-잡의-실측)
 
 ## 가상 시계로 타임아웃 재현하기
 

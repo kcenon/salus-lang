@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 
 namespace salus::native {
 
@@ -30,6 +31,14 @@ union Cell {
 };
 
 struct Array;
+inline std::size_t add_capture_bytes(std::size_t a, std::size_t b) {
+    const auto limit = std::numeric_limits<std::size_t>::max();
+    return b > limit - a ? limit : a + b;
+}
+inline std::size_t capture_bytes(const Text* text) {
+    return text ? add_capture_bytes(sizeof(Text), static_cast<std::size_t>(text->size)) : 0;
+}
+std::size_t capture_bytes(Array* array);
 } // namespace salus::native
 
 extern "C" void salus_array_retain(salus::native::Array* array);

@@ -774,6 +774,14 @@ async function checkRunAndBuild(vscode, work, extension) {
     assert.equal(execFileSync(output, { encoding: "utf8" }), "new binary\n");
     await config.update("run.engine", "native", target);
     assert.deepEqual(await command(run, 2), [build, { process: output, args: [], code: 0 }]);
+    await replace(fs.readFileSync(path.join(repo, "examples/cpu_jobs.sal"), "utf8"));
+    await config.update("native.jobWorkers", 2, target);
+    await config.update("native.jobStats", true, target);
+    assert.deepEqual(await command(run, 2), [build, { process: output, args: ["--job-workers", "2", "--job-stats"], code: 0 }]);
+    await config.update("native.jobWorkers", undefined, target);
+    await config.update("native.jobStats", undefined, target);
+    await replace(changed.replace("saved editor", "new binary"));
+    assert.deepEqual(await command("salus.buildFile", 1), [build]);
     await config.update("run.engine", "mir", target);
 
     const linker = path.join(work, "test clang++");

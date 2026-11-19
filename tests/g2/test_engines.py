@@ -726,6 +726,168 @@ fn main() {
         self.assertEqual(symbols.returncode, 0, symbols.stderr)
         self.assertNotRegex(symbols.stdout, r"\b_?salus_(?:hit|result_)")
 
+    def test_native_cpu_pool_overlaps_reuses_and_cancels_workers(self):
+        flags = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"] if SANITIZE_NATIVE else []
+        library = "libsalus_rt_sanitized.a" if SANITIZE_NATIVE else "libsalus_rt.a"
+        build = self.run_command(os.environ.get("SALUS_CLANGXX") or "clang++", "-std=c++20", "-pthread",
+                                 *flags, "-I", ROOT / "compiler/prototype", ROOT / "tests/g2/cpu_job_pool.cpp",
+                                 SALUS.parent / library, "-o", self.bin)
+        self.assertEqual(build.returncode, 0, build.stderr)
+        run = self.run_command(self.bin)
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "", ""))
+
+    def test_native_cpu_pool_options_and_reference_replay(self):
+        self.src.write_text((ROOT / "examples/cpu_jobs.sal").read_text())
+        self.build("--trace-tasks")
+        for workers in ("0", "1", "2", "4", "auto"):
+            run = self.run_command(self.bin, "--job-workers", workers, "--job-stats")
+            self.assertEqual((run.returncode, run.stdout), (0, "tiles 10, 100, adjusted 115\n"), run.stderr)
+            self.assertEqual([e for e in run.stderr.splitlines() if " job-start " in e],
+                             ["task=3 job-start priority=High", "task=2 job-start priority=Low"])
+            count = "[1-4]" if workers == "auto" else workers
+            self.assertRegex(run.stderr, rf"job-pool workers={count} dispatched=2 peak-active=[12] ")
+            repeated = self.run_command(self.bin, "--job-workers", workers)
+            trace = [line for line in run.stderr.splitlines() if not line.startswith(("job-sample ", "job-pool "))]
+            self.assertEqual((repeated.returncode, repeated.stdout, repeated.stderr.splitlines()),
+                             (0, run.stdout, trace))
+        for args in (("--job-workers", "-1"), ("--job-workers", "65"), ("--job-workers", "1x"),
+                     ("--job-workers",), ("--job-workers", "0", "--job-workers", "2")):
+            run = self.run_command(self.bin, *args)
+            self.assertEqual((run.returncode, run.stdout), (2, ""), args)
+        replay = self.run_command(self.bin, "--schedule-path", "v1", "--job-stats")
+        self.assertEqual((replay.returncode, replay.stdout), (0, "tiles 10, 100, adjusted 115\n"), replay.stderr)
+        self.assertIn("job-pool workers=0 dispatched=2", replay.stderr)
+        for path in ("v1", "v1.1/2", "v1.0/2"):
+            reference = self.run_command(SALUS, "run", "--trace-tasks", "--schedule-path", path, self.src)
+            self.assertEqual(reference.returncode, 0, reference.stderr)
+            for workers in ("1", "4"):
+                pooled = self.run_command(self.bin, "--schedule-path", path, "--job-workers", workers)
+                self.assertEqual((pooled.returncode, pooled.stdout, pooled.stderr),
+                                 (0, reference.stdout, reference.stderr))
+        self.build("--trace-mir")
+        self.assertIn("job-pool workers=0 dispatched=2", self.run_command(self.bin, "--job-stats").stderr)
+        hits = self.run_command(self.bin, "--job-workers", "2")
+        self.assertEqual((hits.returncode, hits.stdout), (2, ""))
+        self.assertIn("MIR hit traces require the reference executor", hits.stderr)
+
+    def test_native_cpu_pool_capture_lifetimes_and_resource_limits(self):
+        source = '''module capture;
+fn score(rows: [[str; 2]; 2]) -> i32 {
+    let row = rows[0];
+    let text = row[0];
+    text::byte_len(text)
+}
+async fn main() {
+    let shared = io::read_line();
+    let tiles = [[shared; 2]; 2];
+    task::scope(async |outer| {
+        var n: i32 = 0;
+        while n < 256 { outer.spawn_parallel(score(tiles)); n += 1; }
+        EXTRA
+        var i: i32 = 0;
+        while i < 256 {
+            let count = outer.join_next().await;
+            assert(count == text::byte_len(shared));
+            i += 1;
+        }
+    }).await;
+    io::println("done");
+}'''
+        self.src.write_text(source.replace("EXTRA", ""))
+        self.build()
+        text = "immutable" * 100
+        for workers in ("1", "4"):
+            run = self.run_command(self.bin, "--job-workers", workers, input=text + "\n")
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "done\n", ""))
+        # Repeated arrays have just one physical cell. Shared text is charged once per capture.
+        big = self.run_command(self.bin, "--job-workers", "2", input="x" * (320 * 1024) + "\n")
+        self.assertEqual((big.returncode, big.stdout), (1, ""))
+        self.assertRegex(big.stderr, r"\[E_RUNTIME\] native CPU pool capture limit of 64 MiB exceeded\n$")
+        nested = "task::scope(async |inner| { inner.spawn_parallel(score(tiles)); }).await;"
+        self.src.write_text(source.replace("EXTRA", nested))
+        self.build()
+        full = self.run_command(self.bin, "--job-workers", "2", input="a\n")
+        self.assertEqual((full.returncode, full.stdout), (1, ""))
+        self.assertRegex(full.stderr, r"\[E_RUNTIME\] native CPU pool limit of 256 pending or running jobs\n$")
+        reference = self.run_command(self.bin, "--job-workers", "0", input="a\n")
+        self.assertEqual((reference.returncode, reference.stdout, reference.stderr), (0, "done\n", ""))
+
+    def test_native_cpu_pool_delivers_the_first_dispatched_panic_and_unwinds(self):
+        source = GUARDS + '''
+fn first(n: i32) -> i32 { 7 / n }
+fn second(n: i32) -> i32 { assert(n != 0); 0 }
+async fn main() {
+    let parent = make("parent");
+    task::scope(async |s| {
+        s.spawn_parallel(second(0), task::Priority::Low);
+        s.spawn_parallel(first(0), task::Priority::High);
+        s.spawn_parallel(second(0), task::Priority::High);
+    }).await;
+}'''
+        self.src.write_text(source)
+        self.build()
+        expected = self.run_command(SALUS, "run", self.src)
+        self.assertEqual((expected.returncode, expected.stdout), (1, ""))
+        self.assertRegex(expected.stderr, r"^audit:parent\n[^\n]+\[E_RUNTIME\] i32 division by zero\n$")
+        for workers in ("0", "1", "2", "4"):
+            run = self.run_command(self.bin, "--job-workers", workers)
+            self.assertEqual((run.returncode, run.stdout, run.stderr),
+                             (expected.returncode, expected.stdout, expected.stderr))
+
+    def test_native_cpu_pool_panic_preserves_parent_and_sibling_effects(self):
+        self.src.write_text(GUARDS + '''
+fn bad(n: i32) -> i32 { 1 / n }
+async fn report() { io::println("sibling"); }
+async fn main() {
+    let guard = make("parent");
+    task::scope(async |s| {
+        s.spawn(report());
+        s.spawn_parallel(bad(0));
+        io::println("after dispatch");
+    }).await;
+}''')
+        self.build("--trace-tasks")
+        for order, stdout in (("sender-first", "sibling\n"), ("receiver-first", "after dispatch\nsibling\n")):
+            reference = self.run_command(SALUS, "run", "--trace-tasks", "--schedule", order, self.src)
+            self.assertEqual((reference.returncode, reference.stdout), (1, stdout), reference.stderr)
+            self.assertIn("i32 division by zero", reference.stderr)
+            self.assertIn("audit:parent", reference.stderr)
+            for workers in ("1", "2", "4"):
+                pooled = self.run_command(self.bin, "--schedule", order, "--job-workers", workers)
+                self.assertEqual((pooled.returncode, pooled.stdout, pooled.stderr), (1, stdout, reference.stderr))
+
+    def test_native_cpu_pool_discards_later_infinite_and_double_panicking_jobs(self):
+        functions = '''module discard;
+struct Bomb { ~Bomb() { assert(false); } }
+fn explode(ok: bool) -> i32 { let guard = Bomb {}; assert(ok); 0 }
+fn delayed(n: i32) -> i32 { var i: i32 = 0; while i < 50000 { i += 1; } i / n }
+fn loop_forever(n: i32) -> i32 { var i = n; while i == 0 { i = n; } i }
+fn spin(n: i32) -> i32 { loop_forever(n) }
+fn branch(n: i32) -> i32 { if n <= 0 { 0 } else { branch(n - 1) + branch(n - 1) } }
+fn bomb(ok: bool) -> i32 { explode(ok) }
+'''
+        def program(body):
+            return functions + "async fn main() { task::scope(async |s| { " + body + " }).await; }"
+        later = 's.spawn_parallel(branch(48)); s.spawn_parallel(spin(0)); s.spawn_parallel(bomb(false));'
+        self.src.write_text(program('s.spawn_parallel(delayed(0), task::Priority::High); ' + later))
+        self.build()
+        reference = self.run_command(SALUS, "run", self.src)
+        self.assertEqual((reference.returncode, reference.stdout), (1, ""), reference.stderr)
+        self.assertIn("i32 division by zero", reference.stderr)
+        for workers in ("1", "2", "4"):
+            pooled = self.run_command(self.bin, "--job-workers", workers, timeout=6)
+            self.assertEqual((pooled.returncode, pooled.stdout, pooled.stderr), (1, "", reference.stderr))
+        # Choosing the ordered job makes the double panic observable at its actual source.
+        self.src.write_text(program('s.spawn_parallel(bomb(false));'))
+        self.build()
+        for path, status, message in (("v1.1/2", 1, "double panic while unwinding"),
+                                      ("v1.1/2.0/2", 2, "before consuming the whole prefix")):
+            reference = self.run_command(self.bin, "--job-workers", "0", "--schedule-path", path)
+            self.assertEqual((reference.returncode, reference.stdout), (status, ""), reference.stderr)
+            self.assertIn(message, reference.stderr)
+            pooled = self.run_command(self.bin, "--job-workers", "4", "--schedule-path", path)
+            self.assertEqual((pooled.returncode, pooled.stdout, pooled.stderr), (status, "", reference.stderr))
+
     def test_cpu_job_priority_aging_fifo_and_ordered_results(self):
         source = '''module jobs;
 fn identity(n: i32) -> i32 { n }
@@ -823,6 +985,10 @@ async fn main() {
     }).await;
 }'''
         self.check_effects(source, ["audit:inner", "false", "8"])
+        self.build()
+        for workers in ("1", "4"):
+            run = self.run_command(self.bin, "--job-workers", workers)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "false\n8\n", "audit:inner\n"))
 
     def test_channel_backpressure_fifo_and_nested_await_preserve_owners(self):
         source = GUARDS + '''

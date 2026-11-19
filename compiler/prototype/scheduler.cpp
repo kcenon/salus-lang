@@ -1,4 +1,5 @@
 #include "scheduler.hpp"
+#include "cpu_job_pool.hpp"
 #include "schedule_path.hpp"
 #include "schedule_tape.hpp"
 
@@ -39,6 +40,42 @@ static bool chain_expired(const Group* g) noexcept {
     return false;
 }
 
+namespace {
+struct PoolTicket {
+    std::function<int()> kernel;
+    std::future<int> result;
+    std::atomic_bool stop{false};
+    bool dispatched = false;
+    bool allow_ahead = false;
+    std::uint64_t submitted_at = 0;
+};
+
+thread_local const std::atomic_bool* active_stop = nullptr;
+thread_local const ScheduleRun* ordered_schedule = nullptr;
+struct DiscardedJob {};
+
+struct JobChoice {
+    std::optional<std::uint64_t> id;
+    std::uint64_t rank = 0;
+    void consider(std::uint64_t candidate, JobPriority priority, std::uint64_t waited) {
+        const auto effective = std::min<std::uint64_t>(static_cast<unsigned>(JobPriority::High),
+                                                        static_cast<unsigned>(priority) + waited / 8);
+        if (!id || effective > rank || (effective == rank && candidate < *id)) {
+            id = candidate;
+            rank = effective;
+        }
+    }
+};
+} // namespace
+
+void poll_pool_job() {
+    if (active_stop && active_stop->load(std::memory_order_relaxed)) throw DiscardedJob{};
+}
+
+void finish_pool_schedule() {
+    if (ordered_schedule) ordered_schedule->finish();
+}
+
 struct Scheduler::Task {
     enum class State { Ready, Running, Blocked };
     TaskId id = 0;
@@ -53,6 +90,7 @@ struct Scheduler::Task {
     Waiter* blocked = nullptr;
     std::uint64_t block_seq = 0;
     std::shared_ptr<JobResult> job;  // result slot of a CPU job, filled by finish()
+    std::shared_ptr<PoolTicket> pooled;
 };
 
 // Leaf awaiter living inside the frame of a send/receive/join/sleep/collect routine.
@@ -176,7 +214,8 @@ Channel::Channel(std::int32_t positive_capacity) : capacity(positive_capacity) {
 
 Scheduler::Scheduler(const RunOptions& options, TaskHit hit)
     : child_first_(options.child_first), newest_first_(options.newest_first), choices_(options.choices), tape_(options.tape),
-      trace_(options.task_trace), hit_(std::move(hit)) {}
+      trace_(options.task_trace), hit_(std::move(hit)), job_workers_(options.job_workers),
+      job_stats_(options.job_stats) {}
 
 Scheduler::~Scheduler() {
     clear_tasks();
@@ -243,20 +282,40 @@ Routine<int> Scheduler::spawn(std::shared_ptr<Group> group, Routine<int> child, 
 
 // The dispatch lanes and the scope's result queue have independent orders.
 Routine<int> Scheduler::spawn_job(std::shared_ptr<Group> group, Routine<int> child, Position pos,
-                                  JobPriority priority) {
+                                  JobPriority priority, std::size_t capture_bytes,
+                                  std::function<int()> kernel, bool allow_ahead) {
     Task* parent = enter();
-    if (!group || !child) throw std::logic_error("spawn_job requires a group and a routine");
+    if (!group || (!child && !kernel)) throw std::logic_error("spawn_job requires a group and a callback");
     if (group->jobs.size() >= kJobLimit) {
         const auto message = "CPU job limit of " + std::to_string(kJobLimit) + " uncollected results in this scope";
         fail("job", pos, message.c_str());
     }
+    if (job_workers_ && pool_jobs_ >= kJobLimit)
+        fail("job", pos, "native CPU pool limit of 256 pending or running jobs");
+    if (job_workers_ && capture_bytes > kPoolCaptureLimit - capture_bytes_)
+        fail("job", pos, "native CPU pool capture limit of 64 MiB exceeded");
     auto job = std::make_shared<JobResult>();
+    std::shared_ptr<PoolTicket> ticket;
+    if (kernel) {
+        ticket = std::make_shared<PoolTicket>();
+        ticket->kernel = std::move(kernel);
+        ticket->allow_ahead = allow_ahead;
+        ticket->submitted_at = pool_dispatched_;
+        child = pooled_result();
+    }
     Task* t = add_task(std::move(child), group);
+    t->pooled = std::move(ticket);
     job->task = t->id;
     job->priority = priority;
     job->submitted_at = jobs_dispatched_;
+    job->capture_bytes = capture_bytes;
+    if (job_stats_) job->submitted_time = std::chrono::steady_clock::now();
     job->pos = pos;
     t->job = job;
+    ++pool_jobs_;
+    capture_bytes_ += capture_bytes;
+    peak_pending_ = std::max(peak_pending_, ++waiting_jobs_);
+    peak_bytes_ = std::max(peak_bytes_, capture_bytes_);
     group->jobs.push_back(std::move(job));
     emit(parent->id, "spawn-job child=" + std::to_string(t->id), "task.spawn-job", pos);
     pending_jobs_.at(static_cast<std::size_t>(priority)).push_back(t->id);
@@ -266,20 +325,14 @@ Routine<int> Scheduler::spawn_job(std::shared_ptr<Group> group, Routine<int> chi
 }
 
 void Scheduler::refresh_ready_job() {
-    constexpr std::uint64_t starts_per_promotion = 8;
-    std::optional<TaskId> best;
-    std::uint64_t best_rank = 0;
-    for (std::size_t level = 0; level < pending_jobs_.size(); ++level) {
-        const auto& lane = pending_jobs_[level];
+    JobChoice choice;
+    for (const auto& lane : pending_jobs_) {
         if (lane.empty()) continue;
         const TaskId id = lane.front();
-        const auto age = (jobs_dispatched_ - tasks_.at(id)->job->submitted_at) / starts_per_promotion;
-        const auto rank = std::min<std::uint64_t>(static_cast<unsigned>(JobPriority::High), level + age);
-        if (!best || rank > best_rank || (rank == best_rank && id < *best)) {
-            best = id;
-            best_rank = rank;
-        }
+        const auto& job = *tasks_.at(id)->job;
+        choice.consider(id, job.priority, jobs_dispatched_ - job.submitted_at);
     }
+    const auto best = choice.id;
     if (best == ready_job_) return;
     if (ready_job_) {
         const auto slot = std::find(ready_.begin(), ready_.end(), *ready_job_);
@@ -290,6 +343,67 @@ void Scheduler::refresh_ready_job() {
         ready_.push_back(*best);
     }
     ready_job_ = best;
+}
+
+// Reserve idle workers for already submitted pure kernels. Only the result of the
+// current logical task is consumed, so ahead-of-turn errors cannot overtake user effects.
+Scheduler::Task* Scheduler::next_pool_job() {
+    JobChoice choice;
+    for (const auto& lane : pending_jobs_) {
+        for (const TaskId id : lane) {
+            Task& t = *tasks_.at(id);
+            if (t.pooled && !t.pooled->dispatched) {
+                choice.consider(id, t.job->priority, pool_dispatched_ - t.pooled->submitted_at);
+                break;
+            }
+        }
+    }
+    if (!choice.id) return nullptr;
+    Task* next = tasks_.at(*choice.id).get();
+    return next->pooled->allow_ahead ? next : nullptr;
+}
+
+void Scheduler::dispatch_pool_job(Task& t) {
+    auto ticket = t.pooled;
+    ticket->result = pool_->submit([fn = std::exchange(ticket->kernel, {}), ticket, job = t.job,
+                                    schedule = choices_, measure = job_stats_ != nullptr]() mutable {
+        struct Reset { ~Reset() { active_stop = nullptr; ordered_schedule = nullptr; } } reset;
+        active_stop = &ticket->stop;
+        if (!ticket->allow_ahead) ordered_schedule = schedule;
+        if (measure) job->started_time = std::chrono::steady_clock::now();
+        poll_pool_job();
+        return fn();
+    });
+    ticket->dispatched = true;
+    ++reserved_workers_;
+    ++pool_dispatched_;
+    --waiting_jobs_;
+}
+
+Routine<int> Scheduler::pooled_result() {
+    Task& selected = *current_;
+    if (!pool_) {
+        try { pool_ = std::make_unique<CpuJobPool>(job_workers_); }
+        catch (const std::system_error& error) {
+            throw Diagnostic{selected.job->pos, "E_RUNTIME", "cannot start CPU job pool: " + error.code().message()};
+        }
+    }
+    // Every committed result releases a slot. Admit the new logical head before
+    // looking ahead so an infinite speculative job can never block it.
+    if (!selected.pooled->dispatched) dispatch_pool_job(selected);
+    while (reserved_workers_ < job_workers_) {
+        auto* next = next_pool_job();
+        if (!next) break;
+        dispatch_pool_job(*next);
+    }
+    co_return selected.pooled->result.get();
+}
+
+void Scheduler::stop_pool_jobs() {
+    if (!pool_) return;
+    for (const auto& [id, t] : tasks_)
+        if (t->pooled) t->pooled->stop.store(true, std::memory_order_relaxed);
+    pool_->cancel_pending();
 }
 
 // The oldest uncollected result of `group`, waiting for that job if it is still running.
@@ -400,6 +514,19 @@ void Scheduler::retire(TaskId id) {
     if (it == tasks_.end()) return;
     std::unique_ptr<Task> t = std::move(it->second);
     tasks_.erase(it);
+    if (t->job) {
+        if (t->pooled && t->pooled->dispatched) {
+            if (t->pooled->result.valid()) {
+                t->pooled->stop.store(true, std::memory_order_relaxed);
+                t->pooled->result.wait();
+            }
+            --reserved_workers_;
+        } else if (t->pooled || !t->started) {
+            --waiting_jobs_;
+        }
+        --pool_jobs_;
+        capture_bytes_ -= t->job->capture_bytes;
+    }
     if (!aborting_ && t->job && !t->started) {
         std::erase(pending_jobs_.at(static_cast<std::size_t>(t->job->priority)), id);
         refresh_ready_job();
@@ -445,6 +572,11 @@ void Scheduler::finish(Task* t, int& main_result) {
 // Collectors wait for the oldest uncollected job only, so a job finishing ahead of it wakes no one.
 void Scheduler::complete_job(Task& t, std::int32_t value) {
     t.job->value = value;
+    if (job_stats_) {
+        const auto delay = std::chrono::duration_cast<std::chrono::nanoseconds>(t.job->started_time - t.job->submitted_time);
+        *job_stats_ << "job-sample task=" << t.id << " priority=" << job_priority_names.at(static_cast<unsigned>(t.job->priority))
+                    << " wait-ns=" << delay.count() << '\n';
+    }
     Group& g = *t.group;
     if (aborting_ || g.jobs.empty() || g.jobs.front() != t.job) return;
     std::deque<Waiter*> collectors = std::move(g.collectors);
@@ -458,6 +590,8 @@ void Scheduler::begin_abort(std::exception_ptr error) {
     if (aborting_) return;
     aborting_ = true;
     first_error_ = error;
+    stop_pool_jobs();
+    ready_job_.reset();
     ready_.clear();
     for (auto it = tasks_.begin(); it != tasks_.end();) {
         Task* t = (it++)->second.get(); // retire may erase this task
@@ -516,6 +650,8 @@ void Scheduler::fail(const char* kind, Position pos, const char* message) {
 
 void Scheduler::clear_tasks() {
     aborting_ = true; // suppress wakes while tearing down
+    stop_pool_jobs();
+    pool_.reset(); // Join admitted callbacks before destroying the tasks and their enclosing groups.
     ready_.clear();
     for (auto& lane : pending_jobs_) lane.clear();
     ready_job_.reset();
@@ -604,6 +740,8 @@ int Scheduler::run(Routine<int> main, Position main_pos, std::int32_t initial_ti
     first_error_ = nullptr;
     next_id_ = 0;
     jobs_dispatched_ = 0;
+    pool_dispatched_ = 0;
+    peak_pending_ = peak_bytes_ = 0;
     seq_ = 0;
     now_ = initial_tick;
     timer_seq_ = 0;
@@ -630,6 +768,10 @@ int Scheduler::run(Routine<int> main, Position main_pos, std::int32_t initial_ti
             ready_job_.reset();
             ++jobs_dispatched_;
             emit(id, "job-start priority=" + std::string(job_priority_names.at(level)), "task.job-start", t->job->pos);
+            if (!t->pooled) {
+                --waiting_jobs_;
+                if (job_stats_) t->job->started_time = std::chrono::steady_clock::now();
+            }
             refresh_ready_job();
         }
         t->state = Task::State::Running;
@@ -644,6 +786,11 @@ int Scheduler::run(Routine<int> main, Position main_pos, std::int32_t initial_ti
             begin_abort(std::make_exception_ptr(
                 std::logic_error("task suspended outside the scheduler")));
         }
+    }
+    if (job_stats_) {
+        *job_stats_ << "job-pool workers=" << (pool_ ? job_workers_ : 0) << " dispatched=" << (pool_ ? pool_dispatched_ : jobs_dispatched_)
+                    << " peak-active=" << (pool_ ? pool_->peak_active() : (jobs_dispatched_ ? 1 : 0))
+                    << " peak-pending=" << peak_pending_ << " peak-capture-bytes=" << peak_bytes_ << '\n';
     }
     clear_tasks();
     timers_.clear();
