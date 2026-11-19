@@ -12,13 +12,14 @@
 
 namespace salus::cli {
 namespace {
-namespace fs = std::filesystem;
+using editor::json_quoted;
 
 struct Options {
     std::string engines = "ast";
     std::string target = ".";
     std::set<std::string> filters;
     std::optional<std::string> input;
+    std::optional<std::string> verifies;
     bool list = false, json = false;
 };
 
@@ -33,6 +34,9 @@ Options options(int argc, char** argv) {
             const std::string name = argv[++i];
             if (name.empty() || name.starts_with('-')) throw std::runtime_error("--filter needs an exact test name");
             opts.filters.insert(name);
+        } else if (arg == "--verifies" && !opts.verifies && i + 1 < argc) {
+            opts.verifies = argv[++i];
+            if (!valid_trace_id(*opts.verifies)) throw std::runtime_error("--verifies needs an exact trace ID");
         } else if (arg == "--input" && !opts.input && i + 1 < argc) {
             opts.input = argv[++i];
         } else if ((arg.starts_with("--engines=") || (arg == "--engines" && i + 1 < argc)) && !engine_set) {
@@ -48,25 +52,12 @@ Options options(int argc, char** argv) {
     return opts;
 }
 
-std::vector<fs::path> files(const fs::path& target) {
-    if (!fs::is_directory(target)) return {target};
-    std::vector<fs::path> found;
-    for (auto it = fs::recursive_directory_iterator(target); it != fs::recursive_directory_iterator(); ++it) {
-        const auto& p = it->path();
-        if (it->is_symlink()) continue;
-        if (it->is_directory()) {
-            if (p.filename().string().starts_with('.') || p.filename() == "node_modules") it.disable_recursion_pending();
-        } else if (it->is_regular_file() && p.extension() == ".sal") found.push_back(p);
-    }
-    std::sort(found.begin(), found.end());
-    return found;
-}
-
 struct Case {
     std::string file, name;
     Position pos;
     std::string status;
     std::optional<Diagnostic> failure;
+    std::set<std::string> verifies;
 };
 
 struct Report {
@@ -171,8 +162,9 @@ void run_file(const std::string& file, const Options& opts, const std::string& i
     for (std::size_t i = 0; i < program.functions.size(); ++i) {
         const auto& fn = program.functions[i];
         if (!fn.is_test || (!opts.filters.empty() && !opts.filters.contains(fn.name))) continue;
+        if (opts.verifies && !fn.trace.verifies.contains(*opts.verifies)) continue;
         matched.insert(fn.name);
-        Case test{file, fn.name, fn.pos, "listed", {}};
+        Case test{file, fn.name, fn.pos, "listed", {}, fn.trace.verifies};
         if (!opts.list) {
             analysis.main = &fn;
             if (opts.engines != "ast") {
@@ -184,12 +176,6 @@ void run_file(const std::string& file, const Options& opts, const std::string& i
         }
         report.cases.push_back(std::move(test));
     }
-}
-
-std::string json_quoted(std::string_view s) {
-    std::string out;
-    editor::json_string(out, s);
-    return out;
 }
 
 void json_pos(Position p) {
@@ -210,6 +196,7 @@ void print(const Report& report, const Options& opts) {
             std::cout << "{\"file\":" << json_quoted(t.file) << ",\"name\":" << json_quoted(t.name) << ',';
             json_pos(t.pos);
             std::cout << ",\"status\":" << json_quoted(t.status);
+            if (!t.verifies.empty()) std::cout << ",\"verifies\":" << editor::json_ids(t.verifies);
             if (t.failure) { std::cout << ",\"failure\":{"; json_issue(*t.failure); std::cout << '}'; }
             std::cout << '}';
         }
@@ -253,7 +240,7 @@ int test_command(int argc, char** argv) {
             }
             input = *bytes;
         }
-        for (const auto& file : files(opts.target)) {
+        for (const auto& file : source_files(opts.target)) {
             try { run_file(file.string(), opts, input, argv[0], report, matched); }
             catch (const Diagnostic& d) {
                 report.errors.emplace_back(file.string(), d);
@@ -266,7 +253,9 @@ int test_command(int argc, char** argv) {
         if (report.errors.empty()) {
             for (const auto& name : opts.filters) if (!matched.contains(name))
                 report.errors.emplace_back(opts.target, Diagnostic{{}, "E_TEST_NONE", "test not found: " + name});
-            if (opts.filters.empty() && !opts.list && matched.empty())
+            if (opts.verifies && opts.filters.empty() && matched.empty())
+                report.errors.emplace_back(opts.target, Diagnostic{{}, "E_TEST_NONE", "no selected test verifies " + *opts.verifies});
+            else if (opts.filters.empty() && !opts.list && matched.empty())
                 report.errors.emplace_back(opts.target, Diagnostic{{}, "E_TEST_NONE", "no #[test] functions found"});
             if (!report.errors.empty()) report.exit_code = 1;
         }

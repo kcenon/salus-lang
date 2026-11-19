@@ -46,6 +46,115 @@ class PrototypeCLI(unittest.TestCase):
         self.assertEqual(report["salusTests"], 1)
         return report
 
+    def trace_report(self, *args, status=0, target=None):
+        run = invoke("trace", "--json", *args, target or self.source)
+        self.assertEqual((run.returncode, run.stderr), (status, ""), run)
+        report = json.loads(run.stdout)
+        self.assertEqual(report["salusTrace"], 1)
+        return report
+
+    def test_trace_joins_checked_files_and_compares_only_the_selected_tests(self):
+        self.write('''module suite;
+/* #[verifies("COMMENT")] */
+#[test] #[verifies("REQ-1", "RC-9")] fn first() { io::println("TRACE-OUTPUT-CANARY"); }
+#[verifies("RC-9")] #[test] fn second() { assert(false); }
+#[test] fn other() { assert(false); }''')
+        implementation = self.source.with_name("z.sal")
+        implementation.write_text('''module implementation;
+#[req("REQ-1")] #[risk_control("RC-9", hazard = "HZ-2")] export fn alpha() {}
+#[req("REQ-1")] fn beta() {}''')
+        inventory = self.source.with_suffix(".txt")
+        inventory.write_bytes(b"\xef\xbb\xbf  REQ-1\r\n\r\nREQ-1\n")
+        args = ("--requirements", inventory)
+        target = self.source.parent
+        for hidden in (".cache", "node_modules"):
+            (target / hidden).mkdir()
+            (target / hidden / "unused.sal").write_text("not a module")
+        report = self.trace_report(*args, target=target)
+        self.assertTrue(report["allInputsChecked"])
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(self.trace_report(*args, target=target), report)
+        risk, req = report["rows"]
+        self.assertEqual((risk["id"], risk["kind"], risk["hazard"]), ("RC-9", "risk_control", "HZ-2"))
+        self.assertEqual([(t["name"], t["file"], t["line"]) for t in risk["tests"]],
+                         [("first", str(self.source), 3), ("second", str(self.source), 4)])
+        self.assertEqual((req["id"], req["kind"], req["inventory"]["line"]), ("REQ-1", "requirement", 1))
+        self.assertEqual([i["name"] for i in req["implementations"]], ["alpha", "beta"])
+        self.assertEqual([i["name"] for i in req["tests"]], ["first"])
+        self.assertNotIn("TRACE-OUTPUT-CANARY", str(report))
+        actual = self.suite("--engines=both", "--verifies", "RC-9", status=1, target=target)
+        self.assertEqual([(t["name"], t["status"], t["verifies"]) for t in actual["cases"]],
+                         [("first", "passed", ["RC-9", "REQ-1"]), ("second", "failed", ["RC-9"])])
+        self.assertEqual(actual["cases"][1]["failure"]["code"], "E_RUNTIME")
+        self.assertNotIn("TRACE-OUTPUT-CANARY", str(actual))
+        selected = self.suite("--filter", "first", "--verifies", "REQ-1", target=target)["cases"]
+        self.assertEqual([t["name"] for t in selected], ["first"])
+        self.assertEqual(self.suite("--list", "--verifies", "rc-9", status=1)["errors"][0]["code"], "E_TEST_NONE")
+
+    def test_trace_reports_orphans_public_functions_and_conflicting_hazards(self):
+        self.write('''module graph;
+#[req("S1")] #[risk_control("R1", hazard="H1")] export fn one() {}
+#[risk_control("R1", hazard="H2")] fn two() {}
+export fn unlinked() {}
+#[test] #[verifies("ORPHAN", "R1")] fn verify() {}''')
+        inventory = self.source.with_suffix(".ids")
+        inventory.write_text("EXTERNAL\n")
+        report = self.trace_report("--requirements", inventory, status=1)
+        self.assertTrue(report["allInputsChecked"])
+        self.assertEqual({(i["code"], i.get("id"), i["line"]) for i in report["errors"]}, {
+            ("E_TRACE_PUBLIC", None, 4), ("E_TRACE_CONFLICT", "R1", 3),
+            ("E_TRACE_IMPLEMENTATION", "EXTERNAL", 1), ("E_TRACE_TEST", "EXTERNAL", 1),
+            ("E_TRACE_IMPLEMENTATION", "ORPHAN", 5), ("E_TRACE_TEST", "S1", 2)})
+        self.assertEqual(next(i for i in report["errors"] if i.get("id") == "EXTERNAL")["file"], str(inventory))
+        for first, second in (("req", "risk"), ("risk", "req")):
+            attrs = {"req": '#[req("S1")]', "risk": '#[risk_control("S1", hazard="H1")]'}
+            self.write(f'module collide; {attrs[first]} fn a() {{}} {attrs[second]} fn b() {{}} '
+                       '#[test] #[verifies("S1")] fn t() {}')
+            inventory.write_text("S1\n")
+            errors = self.trace_report("--requirements", inventory, status=1)["errors"]
+            self.assertEqual([(i["code"], i["name"]) for i in errors],
+                             [("E_TRACE_CONFLICT", "a" if first == "risk" else "b")])
+
+    def test_trace_distinguishes_missing_input_invalid_source_and_absent_links(self):
+        self.write('module implementation; #[req("R")] fn helper() {}')
+        target = self.source.parent
+        self.source.with_name("z.sal").write_text('module invalid; fn bad() { unknown(); }')
+        report = self.trace_report(target=target, status=1)
+        self.assertFalse(report["allInputsChecked"])
+        self.assertEqual([e["code"] for e in report["errors"]], ["E_NAME"])
+        inventory = target / "list"
+        io = self.trace_report("--requirements", inventory, target=target, status=2)
+        self.assertFalse(io["allInputsChecked"])
+        self.assertEqual([e["code"] for e in io["errors"]], ["E_TRACE_IO", "E_NAME"])
+        inventory.write_text("R\nnot an ID\n")
+        invalid = self.trace_report("--requirements", inventory, status=1)
+        self.assertEqual([(e["file"], e["line"], e["code"]) for e in invalid["errors"]],
+                         [(str(inventory), 2, "E_TRACE_INVENTORY")])
+        self.write('module unlinked; fn main() {}')
+        self.assertEqual(self.trace_report(status=1)["errors"][0]["code"], "E_TRACE_EMPTY")
+        for args in (("trace", "--requirements"), ("trace", "--json", "--json"), ("test", "--verifies", "-x")):
+            self.assertEqual(invoke(*args).returncode, 2)
+
+    def test_trace_attributes_validate_roles_and_remain_visible_while_editing(self):
+        for declaration in (
+            '#[req("")] fn t() {}', '#[req("a b")] fn t() {}', '#[req(7)] fn t() {}',
+            '#[risk_control("R")] fn t() {}', '#[risk_control("R", other="H")] fn t() {}',
+            '#[verifies("R")] fn t() {}', '#[verifies()] #[test] fn t() {}',
+            '#[test] #[req("R")] fn t() {}', '#[req("R")] struct S {}',
+            '#[req("R")] #[risk_control("R", hazard="H")] fn t() {}',
+            '#[verifies("R", "R")] #[test] fn t() {}'):
+            with self.subTest(declaration=declaration):
+                self.write("module bad; " + declaration)
+                self.assertEqual(self.trace_report(status=1)["errors"][0]["code"], "E_SYNTAX")
+        source = 'module edit; #[verifies("R")] #[test] fn broken() { missing + ; }\n#[test] fn next() {}'
+        found = [(s["name"], s.get("verifies")) for s in self.inspect(source)["symbols"] if s.get("test")]
+        self.assertCountEqual(found, [("broken", ["R"]), ("next", None)])
+        example = ROOT / "examples/traceability.sal"
+        self.assertEqual(invoke("fmt", "--check", example).returncode, 0)
+        self.assertEqual(invoke("run", example).stdout, "true\n")
+        report = self.suite("--verifies", "RC-CAPACITY", "--engines=both", target=example)
+        self.assertEqual([case["status"] for case in report["cases"]], ["passed", "passed"])
+
     def test_unit_runner_discovers_attributes_and_keeps_program_entry_separate(self):
         self.write('''module tests;
 /* #[test] fn commented() {} */
@@ -1007,7 +1116,8 @@ async fn main() {
             for edit in (base.replace("edits;", "edits2;"), base.replace("export struct", "struct"),
                          base.replace("x: i32; y: bool;", "y: bool; x: i32;"),
                          base.replace("f64[mg]", "f64[g]"), base.replace("> 0", ">= 0"),
-                         base.replace("fn read", "async fn read"), base + "fn added() {}\n"):
+                         base.replace("fn read", "async fn read"), base.replace("fn read", '#[req("R")] fn read'),
+                         base + "fn added() {}\n"):
                 self.write(edit)
                 self.assertIn("restart required", prompt("reload"))
             self.write(base.replace("{ 5 }", "{ unknown() }"))

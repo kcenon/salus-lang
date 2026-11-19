@@ -10,7 +10,7 @@ function issue(d) {
     /^E_[A-Z0-9_]+$/.test(d.code) && typeof d.message === "string" && d.message.length < 16384;
 }
 
-function readReport(bytes, status, file, names, engines) {
+function readReport(bytes, status, file, names, engines, verifies) {
   try {
     const report = JSON.parse(bytes);
     if (report.salusTests !== 1 || report.engines !== engines || !Array.isArray(report.cases) || !Array.isArray(report.errors) ||
@@ -18,6 +18,7 @@ function readReport(bytes, status, file, names, engines) {
     const seen = new Set();
     for (const t of report.cases) {
       if (t.file !== file || !identifier.test(t.name) || !names.has(t.name) || seen.has(t.name) ||
+          (verifies && (!Array.isArray(t.verifies) || !t.verifies.includes(verifies))) ||
           !(t.status === "passed" && !t.failure || t.status === "failed" && issue(t.failure))) throw new Error();
       seen.add(t.name);
     }
@@ -28,12 +29,13 @@ function readReport(bytes, status, file, names, engines) {
   } catch { throw new Error(badReport); }
 }
 
-async function runSuite(executable, file, names, engines, clang, signal, inputFile) {
+async function runSuite(executable, file, names, engines, clang, signal, inputFile, verifies) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "salus-test-"));
   try {
     if (signal.aborted) throw new Error("테스트를 취소했습니다.");
     const args = ["test", "--json", "--engines=" + engines];
     if (inputFile) args.push("--input", inputFile);
+    if (verifies) args.push("--verifies", verifies);
     for (const name of names) args.push("--filter", name);
     args.push(file);
     const env = { ...process.env, TMPDIR: dir, TMP: dir, TEMP: dir };
@@ -61,7 +63,7 @@ async function runSuite(executable, file, names, engines, clang, signal, inputFi
         try {
           if (signal.aborted) throw new Error("테스트를 취소했습니다.");
           if (size > 32 * 1024 * 1024) throw new Error(badReport);
-          resolve(readReport(Buffer.concat(chunks).toString("utf8"), status, file, new Set(names), engines));
+          resolve(readReport(Buffer.concat(chunks).toString("utf8"), status, file, new Set(names), engines, verifies));
         } catch (error) { reject(error); }
       });
     });

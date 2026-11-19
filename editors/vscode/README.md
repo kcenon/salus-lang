@@ -9,7 +9,7 @@
 VS Code의 **Extensions: Install from VSIX...** 명령에서 사용하는 운영체제와 CPU에 맞는 VSIX를 선택한다. Apple Silicon Mac에서는 터미널에서도 아래처럼 설치할 수 있다. 패키지에는 Salus 인터프리터, 컴파일러와 네이티브 런타임이 들어 있다. [VS Code의 VSIX 설치 안내](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
 
 ```sh
-code --install-extension editors/vscode/salus-darwin-arm64-0.18.0.vsix
+code --install-extension editors/vscode/salus-darwin-arm64-0.19.0.vsix
 ```
 
 ## 편집기에서 실행하고 빌드하기
@@ -57,6 +57,12 @@ code --install-extension editors/vscode/salus-darwin-arm64-0.18.0.vsix
 3. 두 번째 테스트의 `assert(!enough_per_group(5))`를 `assert(enough_per_group(5))`로 바꾸고 다시 실행한다. 실패 항목의 메시지를 누르면 단언이 있는 줄로 이동한다. `!`를 복구해 다시 실행하면 통과한다.
 
 새 테스트는 `sal-test` 스니펫으로 작성한다. 테스트만 든 파일도 열고 실행할 수 있다. 편집할 때 탐색기가 테스트 목록을 갱신하며, 실행할 때 해당 파일을 저장한다. 폴더 없이 파일만 연 창에서는 편집기 **… → 현재 파일 테스트**로 시작할 수 있다. 이 명령은 `salus.test.engines` 설정(`ast`, `mir`, `native`, `both`)을 따른다. 입력이 있는 테스트는 `salus.test.inputFile`에 파일 경로를 지정한다. 각 테스트와 각 실행기가 처음부터 같은 바이트를 읽는다.
+
+### 요구사항별로 테스트하기
+
+1. `examples/traceability.sal`을 열고 편집기 **… → 현재 파일 요구사항 추적**을 선택한다. 터미널에서 `RC-CAPACITY` 아래에 구현 함수 `accepts_count`와 테스트 두 개의 위치가 나온다. 누락이나 ID 충돌이 있으면 **문제** 패널에서 해당 선언으로 이동할 수 있다.
+2. **… → ID로 테스트 실행**을 선택한다. `REQ-BATCH-SIZE`를 고르면 양 끝값을 확인하는 테스트 한 개가, `RC-CAPACITY`를 고르면 범위 밖을 확인하는 테스트까지 두 개가 실행된다. 실행기는 `salus.test.engines` 설정을 따른다. `both`를 고르면 AST·MIR·네이티브 결과를 비교한다.
+3. 여러 파일에 걸친 테스트는 **테스트** 보기에서 찾아본다. 각 함수 옆에 연결된 ID가 표시된다. 필터 입력란에 `@`를 입력해 Salus의 해당 ID 태그를 선택할 수 있다. 폴더 전체의 구현과 외부 요구사항 목록을 대조하려면 CLI에서 `salus trace --requirements requirements.txt src/`를 실행한다. 목록은 한 줄에 요구사항 ID 하나씩 적는다. [VS Code 테스트 태그](https://code.visualstudio.com/api/extension-guides/testing#test-tags)
 
 ## 중단점에서 값 확인하기
 
@@ -221,7 +227,7 @@ npm test
 npm run package
 ```
 
-패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.18.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 서식 지정과 코드 탐색, 린트, 테스트 탐색기, 두 인터프리터, REPL, 네이티브 빌드, 핫 리로드와 데이터 중단점을 시험한다. 프로젝트 실행 구성은 실제 파일에 저장하고 창을 다시 연 뒤, 다른 구성을 추가한 상태에서 F5로 같은 스케줄에 멈추는지 확인한다. 암호화된 실행 기록도 다시 열어 중단점에서 재생한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
+패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.19.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 서식 지정과 코드 탐색, 린트, 테스트 탐색기, 두 인터프리터, REPL, 네이티브 빌드, 핫 리로드와 데이터 중단점을 시험한다. 요구사항 추적 명령은 실제 터미널에서 실행하고, ID 선택으로 연결된 테스트만 실행되는지 확인한다. 프로젝트 실행 구성은 실제 파일에 저장하고 창을 다시 연 뒤, 다른 구성을 추가한 상태에서 F5로 같은 스케줄에 멈추는지 확인한다. 암호화된 실행 기록도 다시 열어 중단점에서 재생한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
 
 ```sh
 npm run test:editor -- "/Applications/Visual Studio Code.app/Contents/MacOS/Code"

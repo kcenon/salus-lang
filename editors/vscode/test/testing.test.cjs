@@ -24,6 +24,23 @@ test("the compiler discovers real test names and keeps a test with an incomplete
   ]);
 });
 
+test("compiler test tags survive a broken body and the editor runner enforces the selected ID", async t => {
+  const file = path.join(await work(t), "trace.sal");
+  const source = 'module links; #[verifies("CAP", "A")] #[test] fn limit() { assert(true); }\n' +
+    '#[test] #[verifies("CAP-X")] fn similar() { assert(false); }';
+  const doc = await inspectSource(compiler, source.replace("assert(true);", "bad + ;"));
+  assert.deepEqual(doc.symbols.filter(s => s.test).map(s => [s.name, s.verifies]).sort(),
+    [["limit", ["A", "CAP"]], ["similar", ["CAP-X"]]]);
+  await fs.writeFile(file, source);
+  const signal = new AbortController().signal;
+  const passed = await runSuite(compiler, file, ["limit"], "both", undefined, signal, undefined, "CAP");
+  assert.deepEqual(passed.cases.map(c => [c.status, c.verifies]), [["passed", ["A", "CAP"]]]);
+  await fs.writeFile(file, source.replace('"CAP", "A"', '"MOVED"'));
+  const stale = await runSuite(compiler, file, ["limit"], "ast", undefined, signal, undefined, "CAP");
+  assert.deepEqual(stale.cases, []);
+  assert.ok(stale.errors.every(e => e.code === "E_TEST_NONE"));
+});
+
 test("the VS Code runner returns each requested case, source panic and sanitized compiler failure", async t => {
   const file = path.join(await work(t), "값.sal");
   await fs.writeFile(file, 'module suite;\n#[test] fn pass() { io::println("OUTPUT-CANARY"); }\n' +

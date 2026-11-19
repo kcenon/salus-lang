@@ -18,6 +18,7 @@
 #include "cli_file.hpp"
 #include "cli_recording.hpp"
 #include "cli_test.hpp"
+#include "cli_trace.hpp"
 #include "editor_text.hpp"
 #include "format.hpp"
 #include "replay_fingerprint.hpp"
@@ -56,7 +57,8 @@ constexpr std::string_view usage_text =
     "       salus inspect FILE | --stdin\n"
     "       salus fmt [--check] [--indent-width N | --use-tabs] FILE | --stdin\n"
     "       salus repl [--input FILE] [MODULE.sal]\n"
-    "       salus test [--list] [--json] [--filter NAME] [--engines=ast|mir|native|both] [--input FILE] [FILE|DIR]\n"
+    "       salus test [--list] [--json] [--filter NAME] [--verifies ID] [--engines=ast|mir|native|both] [--input FILE] [FILE|DIR]\n"
+    "       salus trace [--json] [--requirements IDS.txt] [FILE|DIR]\n"
     "       salus run [--engine ast|mir] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE\n"
     "       salus run [--engine ast|mir] --explore-schedules [--max-schedules N] [--schedule-depth N] [--input FILE] FILE\n"
     "       salus run --record SESSION.salrec [--embed-input] [--input FILE] [--engine ast|mir] [--schedule ORDER] FILE\n"
@@ -75,7 +77,8 @@ constexpr std::string_view usage_text =
     "         default indent is 4 spaces; --indent-width accepts 1 to 16\n"
     "  repl   open a checked interactive session; type :help to list commands\n"
     "  test   run #[test] functions (default ast); both compares AST, MIR and native outcomes\n"
-    "         list and filter tests by name; a directory defaults to the current working directory\n"
+    "         list or filter tests by name and verification ID; default path is the current directory\n"
+    "  trace  check static implementation and test links, optionally against a requirements list\n"
     "  run    verify FILE, then execute its main function\n"
     "         ast (default) supports the whole prototype. mir supports string interpolation, RAS/LPS geometry,\n"
     "         channels, virtual timeouts and SeqCst atomics\n"
@@ -403,6 +406,7 @@ int replay_command(int argc, char** argv) {
 
 int main(int argc, char** argv) {
     if (argc >= 2 && std::string_view(argv[1]) == "test") return salus::cli::test_command(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "trace") return salus::cli::trace_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "replay") return replay_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "repl") {
 #ifdef _WIN32

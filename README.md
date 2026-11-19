@@ -114,11 +114,25 @@ $ salus build --release
 
 ### VS Code에서 프로젝트 실행하기
 
-Salus 확장 0.18.0에는 AST·MIR 인터프리터와 네이티브 컴파일러가 들어 있다. 폴더로 연 저장소에서 `examples/prototype.sal`을 열고 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 차례로 표시된다. 네이티브 빌드에는 `clang++`가 필요하다. [확장 설치와 실행 예제](editors/vscode/README.md#편집기에서-실행하고-빌드하기)
+Salus 확장 0.19.0에는 AST·MIR 인터프리터와 네이티브 컴파일러가 들어 있다. 폴더로 연 저장소에서 `examples/prototype.sal`을 열고 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 차례로 표시된다. 네이티브 빌드에는 `clang++`가 필요하다. [확장 설치와 실행 예제](editors/vscode/README.md#편집기에서-실행하고-빌드하기)
 
 시작 파일을 고정하려면 편집기 **… → 프로젝트 실행 구성에 추가**에서 실행 방식을 고른다. **실행 및 디버그** 목록에서 추가한 구성을 선택하면 다른 파일을 편집하는 중에도 **Ctrl+F5**로 그 프로그램을 실행하고 **F5**로 디버깅한다. 저장한 태스크 스케줄도 같은 명령으로 `.vscode/launch.json`에 추가할 수 있다. [프로젝트 실행 구성](editors/vscode/README.md#프로젝트의-시작-파일과-실행-방식-지정하기) · [스케줄 재현](editors/vscode/README.md#탐색한-결과를-저장하고-다시-열기)
 
 확장 회귀 시험은 저장소 루트에서 `make -C compiler/prototype`, `npm --prefix editors/vscode ci`, `npm --prefix editors/vscode test` 순서로 실행한다. 실제 편집기 시험은 창을 다시 열고 다른 실행 구성을 추가한 뒤에도 F5가 저장한 스케줄의 패닉에서 멈추는지 확인한다. [실제 VS Code에서 검증하기](editors/vscode/README.md#소스에서-패키지-만들기)
+
+### 요구사항 ID로 구현을 찾고 테스트 실행하기
+
+`examples/traceability.sal`을 열고 편집기 **… → 현재 파일 요구사항 추적**을 선택한다. 결과에는 배치 크기 요구사항 `REQ-BATCH-SIZE`와 용량 초과 통제 `RC-CAPACITY`를 구현한 함수, 각 ID에 연결한 테스트의 위치가 나온다. **… → ID로 테스트 실행**에서 `RC-CAPACITY`를 고르면 범위의 양 끝값과 범위 밖 값을 검사하는 두 테스트가 실행된다. [예제 소스](examples/traceability.sal) · [확장 사용법](editors/vscode/README.md#요구사항별로-테스트하기)
+
+저장소 루트에서 같은 연결을 확인하고 세 실행기의 실제 결과를 비교할 수 있다.
+
+```sh
+make -C compiler/prototype
+compiler/prototype/build/salus trace examples/traceability.sal
+compiler/prototype/build/salus test --verifies RC-CAPACITY --engines=both examples/traceability.sal
+```
+
+첫 명령으로 빌드한 뒤 추적 결과에서 `2 IDs, 0 issues (static links)`, 테스트 결과에서 `2 passed, 0 failed, 0 errors`를 확인한다. 여러 파일을 검사할 때는 디렉터리를 지정한다. 요구사항 목록과 대조하려면 `trace --requirements`를 사용한다. [목록 형식과 누락 진단](docs/usage.md#요구사항과-테스트-연결-검사하기)
 
 ### 언어 실험 시제품 실행
 

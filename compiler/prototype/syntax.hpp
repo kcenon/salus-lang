@@ -1,5 +1,7 @@
 #pragma once
 
+#include "trace_links.hpp"
+
 #include <compare>
 #include <cstdint>
 #include <iosfwd>
@@ -100,6 +102,7 @@ struct Function {
     bool is_async = false;           // Declared as 'async fn'.
     bool exported = false;
     bool is_test = false;            // A top-level #[test] entry.
+    TraceLinks trace;
 };
 
 struct Structure {

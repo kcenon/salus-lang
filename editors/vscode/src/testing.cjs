@@ -60,6 +60,10 @@ function activateTesting(context) {
         const range = test.range;
         const item = file.children.get(test.name) || controller.createTestItem(test.name, test.name, uri);
         item.range = new vscode.Range(range.start.line, range.start.character, range.end.line, range.end.character);
+        const ids = Array.isArray(test.verifies) ? test.verifies.filter(id =>
+          typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(id)) : [];
+        item.tags = ids.map(id => new vscode.TestTag(id));
+        item.description = ids.length ? ids.join(", ") : undefined;
         file.children.add(item);
         names.add(item.id);
       }
@@ -110,7 +114,7 @@ function activateTesting(context) {
     return message;
   }
 
-  async function runTests(request, token, engines) {
+  async function runTests(request, token, engines, verifies) {
     const run = controller.createTestRun(request);
     const abort = new AbortController();
     runs.add(abort);
@@ -149,7 +153,7 @@ function activateTesting(context) {
           const base = vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath || path.dirname(uri.fsPath);
           tests.forEach(t => run.started(t));
           const report = await runSuite(compiler, uri.fsPath, tests.map(t => t.id), engines, clang, abort.signal,
-            input && path.resolve(base, input));
+            input && path.resolve(base, input), verifies);
           const cases = new Map(report.cases.map(c => [c.name, c]));
           for (const test of tests) {
             const result = cases.get(test.id);
@@ -180,6 +184,32 @@ function activateTesting(context) {
     profiles.set(engine, controller.createRunProfile(name, vscode.TestRunProfileKind.Run,
       (request, token) => runTests(request, token, engine), engine === "ast"));
   }
+  async function testFile(arg, chooseId) {
+    const uri = await savedSource(arg);
+    if (!uri) return;
+    const file = await currentFile(uri);
+    if (!file) { vscode.window.showInformationMessage("이 파일에서 #[test] 함수를 찾지 못했습니다."); return; }
+    let include = [file], verifies;
+    if (chooseId && !file.error) {
+      const byId = new Map();
+      file.children.forEach(item => {
+        for (const tag of item.tags) {
+          if (!byId.has(tag.id)) byId.set(tag.id, []);
+          byId.get(tag.id).push(item);
+        }
+      });
+      if (!byId.size) { vscode.window.showInformationMessage("이 파일에 #[verifies]로 연결한 테스트가 없습니다."); return; }
+      verifies = await vscode.window.showQuickPick([...byId.keys()].sort(), {title: "테스트할 요구사항 또는 위험 통제 ID"});
+      if (!verifies) return;
+      include = byId.get(verifies);
+    }
+    const configured = vscode.workspace.getConfiguration("salus.test", uri).get("engines", "ast");
+    const engine = profiles.has(configured) ? configured : "ast";
+    const request = new vscode.TestRunRequest(include, undefined, profiles.get(engine));
+    const token = new vscode.CancellationTokenSource();
+    try { return await runTests(request, token.token, engine, verifies); }
+    finally { token.dispose(); }
+  }
   controller.resolveHandler = item => item ? discover(item.uri) : discoverAll();
   controller.refreshHandler = discoverAll;
   const watcher = vscode.workspace.createFileSystemWatcher("**/*.sal");
@@ -195,17 +225,8 @@ function activateTesting(context) {
     vscode.workspace.onDidChangeConfiguration(e => {
       if (e.affectsConfiguration("salus.compilerPath") || e.affectsConfiguration("salus.lint.compilerPath")) discoverAll();
     }),
-    vscode.commands.registerCommand("salus.testFile", async arg => {
-      const uri = await savedSource(arg);
-      if (!uri) return;
-      const file = await currentFile(uri);
-      if (!file) { vscode.window.showInformationMessage("이 파일에서 #[test] 함수를 찾지 못했습니다."); return; }
-      const engine = vscode.workspace.getConfiguration("salus.test", uri).get("engines", "ast");
-      const profile = profiles.get(engine) || profiles.get("ast");
-      const token = new vscode.CancellationTokenSource();
-      try { return await profile.runHandler(new vscode.TestRunRequest([file], undefined, profile), token.token); }
-      finally { token.dispose(); }
-    }),
+    vscode.commands.registerCommand("salus.testFile", arg => testFile(arg, false)),
+    vscode.commands.registerCommand("salus.testById", arg => testFile(arg, true)),
     new vscode.Disposable(() => { for (const j of jobs.values()) j.abort(); for (const j of runs) j.abort(); }));
   for (const doc of vscode.workspace.textDocuments) discover(doc.uri);
 }

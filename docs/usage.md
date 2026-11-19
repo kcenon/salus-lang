@@ -74,6 +74,29 @@ compiler/prototype/build/salus test --engines=both examples/logic.sal
 
 경로를 생략하면 현재 디렉터리 아래의 `.sal` 파일을 재귀적으로 검사한다. 파일 경로나 디렉터리를 지정해 범위를 줄이고 `--filter 이름`을 반복해 여러 테스트를 고를 수 있다. `--list`는 정적 검사 후 이름과 위치를 표시한다. `--json`으로 테스트별 상태와 오류 위치를 읽을 수 있다. 종료 코드는 통과 0, 테스트 실패·소스 오류·일치하는 테스트 없음 1, 도구나 인수 오류 2다. 목록 조회는 빈 목록도 반환한다. [VS Code에서 실행하기](../editors/vscode/README.md#테스트-탐색기에서-실행하기)
 
+## 요구사항과 테스트 연결 검사하기
+
+`#[req("REQ-BATCH-SIZE")]`는 요구사항을 구현하는 함수에 붙인다. 위험 통제를 구현하는 함수에는 `#[risk_control("RC-CAPACITY", hazard = "HZ-OVERFLOW")]`로 통제와 위험을 함께 기록한다. 테스트 함수에 `#[test]`와 `#[verifies("REQ-BATCH-SIZE", "RC-CAPACITY")]`를 붙이면 두 ID를 같은 테스트에서 추적할 수 있다. 속성 순서는 자유롭다. ID는 영문자 또는 숫자로 시작하고 이후에는 영문자·숫자·점·밑줄·붙임표를 쓸 수 있다. 대소문자를 구분한다. [실행 가능한 배치 크기 예제](../examples/traceability.sal)
+
+```sh
+compiler/prototype/build/salus trace examples/traceability.sal
+compiler/prototype/build/salus test --list --verifies REQ-BATCH-SIZE examples/traceability.sal
+compiler/prototype/build/salus test --engines=both --verifies RC-CAPACITY --json examples/traceability.sal
+```
+
+`trace`는 선택한 소스를 정적으로 검사하고 각 ID에 연결된 구현과 테스트를 파일·행·열로 표시한다. 예제에서 `REQ-BATCH-SIZE`의 테스트는 `accepts_endpoints` 하나다. `RC-CAPACITY`에는 `rejects_outside_range`도 연결된다. 세 번째 명령은 연결된 두 테스트를 AST·MIR·네이티브에서 실제로 실행한다. JSON의 각 테스트에 `verifies`와 `status`가 들어가고, 실패하면 진단과 위치가 함께 나온다. 검사자가 예제의 경계값과 비정상값을 확인할 때는 해당 테스트의 단언과 실행 결과를 함께 검토한다.
+
+외부 요구사항 목록은 UTF-8 텍스트에 ID를 한 줄에 하나씩 적는다. 중복 행과 빈 줄을 허용한다. 목록에는 프로젝트에서 반드시 구현할 요구사항을 넣고, 소스에는 다른 요구사항이나 위험 통제도 추가할 수 있다. 다음 명령은 임시 목록의 두 번째 요구사항을 의도적으로 누락한 예다.
+
+```sh
+ids=$(mktemp)
+printf '%s\n' REQ-BATCH-SIZE REQ-NOT-IMPLEMENTED > "$ids"
+compiler/prototype/build/salus trace --requirements "$ids" --json examples/traceability.sal
+rm "$ids"
+```
+
+`REQ-NOT-IMPLEMENTED`에는 `E_TRACE_IMPLEMENTATION`과 `E_TRACE_TEST`가 나오며 추적 명령의 종료 코드는 1이다. `E_TRACE_PUBLIC`은 `#[req]`가 없는 공개 구현 함수를, `E_TRACE_CONFLICT`는 같은 ID에 붙인 서로 다른 종류나 위험을 가리킨다. 디렉터리를 지정하면 각 `.sal` 모듈을 검사한 후 ID를 모은다. 숨김 하위 폴더·`node_modules`·심볼릭 링크 항목을 건너뛴다. 소스나 목록을 모두 검사해야 전체 범위의 누락을 판정할 수 있다. 입력 오류가 있으면 JSON의 `allInputsChecked`가 `false`가 된다. 종료 코드는 정상 0, 연결·소스·목록 진단 1, 잘못된 옵션·파일 접근 오류 2다.
+
 ## 편집 중 선언과 타입 확인하기
 
 VS Code에서 `examples/prototype.sal`을 열고 `main`이 호출하는 `total` 위에서 **F12**를 누른다. 함수 선언에서 **Shift+F12**로 사용 위치를 확인할 수 있다. `let mass = total(...)`의 `mass`를 가리키면 컴파일러가 추론한 `f64[g]`가 표시된다. 파일의 함수와 구조체를 훑어볼 때는 탐색기의 **개요**를 연다. [편집기 사용법](../editors/vscode/README.md#정의와-타입-찾아보기)

@@ -56,4 +56,19 @@ inline void json_string(std::string& out, std::string_view text) {
     out += '"';
 }
 
+inline std::string json_quoted(std::string_view s) {
+    std::string out;
+    json_string(out, s);
+    return out;
+}
+
+inline std::string json_ids(const std::set<std::string>& ids) {
+    std::string out = "[";
+    for (const auto& id : ids) {
+        if (out.size() > 1) out += ',';
+        json_string(out, id);
+    }
+    return out + ']';
+}
+
 } // namespace salus::editor

@@ -15,6 +15,7 @@ struct Symbol {
     Span selection, range;
     int parent;
     bool test = false;
+    std::set<std::string> verifies;
 };
 struct Occurrence {
     Span range;
@@ -60,8 +61,11 @@ public:
             if (s.destructor) add_function(*s.destructor, id);
         }
         for (const Function& fn : program.functions) add_function(fn, -1);
-        for (const auto& [pos, name] : syntax.incomplete_tests)
-            symbols[add(name, "#[test] fn " + name, FunctionSymbol, pos)].test = true;
+        for (const auto& [pos, test] : syntax.incomplete_tests) {
+            auto& symbol = symbols[add(test.name, "#[test] fn " + test.name, FunctionSymbol, pos)];
+            symbol.test = true;
+            symbol.verifies = test.verifies;
+        }
         for (const FieldName& type : syntax_.type_names)
             use(type.pos, type.name, lookup(structures_, type.name));
         for (const Function& fn : program.functions) body(fn);
@@ -88,7 +92,7 @@ private:
         const auto extent = syntax_.declarations.find(key);
         const int id = static_cast<int>(symbols.size());
         symbols.push_back({name, std::move(description), kind, selection,
-                           extent == syntax_.declarations.end() ? selection : extent->second, parent});
+                           extent == syntax_.declarations.end() ? selection : extent->second, parent, false, {}});
         occurrences.push_back({selection, id, true, {}});
         return id;
     }
@@ -99,6 +103,7 @@ private:
     void add_function(const Function& fn, int parent) {
         const int id = add(fn.name, signature(fn), parent < 0 ? FunctionSymbol : Method, fn.pos, parent);
         symbols[id].test = fn.is_test;
+        symbols[id].verifies = fn.trace.verifies;
         function_ids_.emplace(&fn, id);
         if (parent < 0) declare(functions_, fn.name, id);
     }
@@ -215,6 +220,7 @@ void inspect(std::string_view source, std::ostream& output) {
         item += ",\"detail\":";
         editor::json_string(item, s.detail);
         if (s.test) item += ",\"test\":true";
+        if (!s.verifies.empty()) item += ",\"verifies\":" + editor::json_ids(s.verifies);
         if (!first) output << ',';
         first = false;
         output << item << ",\"kind\":" << s.kind << ",\"range\":" << range(s.range)

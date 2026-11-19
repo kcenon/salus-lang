@@ -3,7 +3,7 @@
 // Grammar subset accepted (everything else is rejected with E_SYNTAX):
 //
 //   program    := 'module' dotted ';' { 'import' dotted ';' } decl { decl }
-//   decl       := [ 'export' ] ( [ 'async' ] function | structure )
+//   decl       := { function-attribute } [ 'export' ] [ 'async' ] function | [ 'export' ] structure
 //   dotted     := ident { '.' ident }
 //   function   := 'fn' ident '(' [ param { ',' param } [ ',' ] ] ')'
 //                 [ '->' type ] { contract } block
@@ -567,17 +567,66 @@ public:
     }
 
 private:
+    std::string attribute_id() {
+        if (cur_.kind != Tok::String) unexpected("a quoted trace ID");
+        if (!valid_trace_id(cur_.text))
+            syntax_error(cur_.pos, "trace IDs must start with an ASCII letter or digit and contain only letters, digits, '-', '_' or '.'");
+        std::string id = std::move(cur_.text);
+        advance();
+        return id;
+    }
+
+    void function_attribute(Function& fn) {
+        advance(); // '#['
+        const Position pos = cur_.pos;
+        if (is_word("test")) {
+            if (fn.is_test) syntax_error(pos, "duplicate #[test]");
+            fn.is_test = true;
+            advance();
+        } else {
+            if (!is_word("req") && !is_word("risk_control") && !is_word("verifies"))
+                unexpected("a function attribute: test, req, risk_control or verifies");
+            const std::string kind = cur_.text;
+            advance();
+            expect_punct("(", "after the trace attribute");
+            if (kind == "verifies") {
+                for (;;) {
+                    const Position id_pos = cur_.pos;
+                    if (!fn.trace.verifies.insert(attribute_id()).second)
+                        syntax_error(id_pos, "duplicate verification ID on this test");
+                    if (!is_punct(",")) break;
+                    advance();
+                }
+            } else {
+                const Position id_pos = cur_.pos;
+                std::string id = attribute_id();
+                if (fn.trace.requirements.contains(id) || fn.trace.controls.contains(id))
+                    syntax_error(id_pos, "duplicate implementation ID on this function");
+                if (kind == "req") fn.trace.requirements.insert(std::move(id));
+                else {
+                    expect_punct(",", "before the hazard binding");
+                    if (!is_word("hazard")) unexpected("'hazard' in #[risk_control]");
+                    advance();
+                    expect_punct("=", "after 'hazard'");
+                    fn.trace.controls.emplace(std::move(id), attribute_id());
+                }
+            }
+            expect_punct(")", "after trace arguments");
+        }
+        expect_punct("]", "to close the function attribute");
+        start_line(formatting::Before::Line);
+    }
+
     void parse_item(Program& program) {
         start_line(formatting::Before::Section);
         const Position start = cur_.pos;
-        const bool test = is_punct("#[");
-        if (test) {
-            advance();
-            if (!is_word("test")) unexpected("'test' in a function attribute");
-            advance();
-            expect_punct("]", "after 'test'");
-            start_line(formatting::Before::Line);
-        }
+        Function function;
+        const bool annotated = is_punct("#[");
+        while (is_punct("#[")) function_attribute(function);
+        if (!function.is_test && !function.trace.verifies.empty())
+            syntax_error(start, "#[verifies] requires #[test] on the same function");
+        if (function.is_test && (!function.trace.requirements.empty() || !function.trace.controls.empty()))
+            syntax_error(start, "put #[req] and #[risk_control] on an implementation function");
         const bool exported = is_word("export");
         if (exported) advance();
         const bool async = is_word("async");
@@ -586,11 +635,12 @@ private:
             if (!is_word("fn")) unexpected("'fn' after 'async' (only functions can be async)");
         }
         if (is_word("fn")) {
-            program.functions.push_back(parse_function(start, test));
-            program.functions.back().is_async = async;
-            program.functions.back().exported = exported;
-        } else if (test) {
-            unexpected("a function declaration after #[test]");
+            function.is_async = async;
+            function.exported = exported;
+            parse_function(start, function);
+            program.functions.push_back(std::move(function));
+        } else if (annotated) {
+            unexpected("a function declaration after the attribute");
         } else if (is_word("struct")) {
             program.structures.push_back(parse_structure(start));
             program.structures.back().exported = exported;
@@ -599,29 +649,39 @@ private:
         }
     }
 
-    // Restart from a known lexical boundary. Strings, nested comments and
-    // interpolation text must never be mistaken for source declarations.
+    bool begins_item() const {
+        return is_punct("#[") || is_word("fn") || is_word("struct") || is_word("export") || is_word("async");
+    }
+
+    void skip_document_token() {
+        if (cur_.kind != Tok::FormatStart) { advance(); return; }
+        // Skip interpolation without indexing identifiers that appear inside it.
+        Parser skip = *this;
+        skip.locations_ = nullptr;
+        skip.parse_format();
+        lexer_ = skip.lexer_;
+        cur_ = std::move(skip.cur_);
+    }
+
+    // Restart from a known lexical boundary. Consume the entire attribute stack
+    // so a broken declaration cannot reappear with only its last attribute.
     void skip_broken_item() {
         const Position start = cur_.pos;
+        while (is_punct("#[")) {
+            advance();
+            while (cur_.kind != Tok::End && !begins_item() && !is_punct("]")) skip_document_token();
+            if (!is_punct("]")) return;
+            advance();
+        }
         if (is_word("export")) advance();
         if (is_word("async")) advance();
         if (is_word("fn") || is_word("struct")) advance();
         int braces = 0;
         while (cur_.kind != Tok::End) {
-            if (braces == 0 && cur_.pos != start &&
-                (is_punct("#[") || is_word("fn") || is_word("struct") || is_word("export") || is_word("async"))) return;
-            if (cur_.kind == Tok::FormatStart) {
-                // Reuse the parser's interpolation state machine without indexing discarded text.
-                Parser skip = *this;
-                skip.locations_ = nullptr;
-                skip.parse_format();
-                lexer_ = skip.lexer_;
-                cur_ = std::move(skip.cur_);
-            } else {
-                if (is_punct("{")) ++braces;
-                else if (is_punct("}") && braces > 0) --braces;
-                advance();
-            }
+            if (braces == 0 && cur_.pos != start && begins_item()) return;
+            if (is_punct("{")) ++braces;
+            else if (is_punct("}") && braces > 0) --braces;
+            skip_document_token();
         }
     }
 
@@ -906,14 +966,12 @@ private:
     }
 
     // The current token is the 'fn' keyword (any 'export' has been consumed).
-    Function parse_function(Position start, bool test) {
+    void parse_function(Position start, Function& function) {
         advance();  // 'fn'
 
-        Function function;
         function.pos = cur_.pos;
-        function.is_test = test;
-        if (test && locations_ && cur_.kind == Tok::Ident && !is_reserved(cur_.text))
-            locations_->incomplete_tests.emplace(cur_.pos, cur_.text);
+        if (function.is_test && locations_ && cur_.kind == Tok::Ident && !is_reserved(cur_.text))
+            locations_->incomplete_tests.emplace(cur_.pos, navigation::TestHeader{cur_.text, function.trace.verifies});
         function.name = expect_name("a function name");
 
         expect_punct("(", "to open the parameter list");
@@ -944,8 +1002,7 @@ private:
         }
 
         extent(function.pos, start, parse_block(function.body, "function body"));
-        if (test && locations_) locations_->incomplete_tests.erase(function.pos);
-        return function;
+        if (function.is_test && locations_) locations_->incomplete_tests.erase(function.pos);
     }
 
     // Parses one `pre(expr)`, `post(expr)` or `post(name: expr)` clause.  The

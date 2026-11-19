@@ -454,7 +454,7 @@ async function checkNavigation(vscode, work) {
 
 async function checkTests(vscode, work, compiler) {
   const file = path.join(work, "검사 모음.sal"), uri = vscode.Uri.file(file);
-  const original = "module suite;\n#[test]\nfn first() { assert(false); }\n#[test]\n" +
+  const original = 'module suite;\n#[test] #[verifies("CASE-A")]\nfn first() { assert(false); }\n#[verifies("CASE-B")] #[test]\n' +
     'fn second() { let line = io::read_line(); assert(line == "fixture\\n"); }\n';
   fs.writeFileSync(file, original);
   const doc = await vscode.workspace.openTextDocument(uri);
@@ -477,6 +477,12 @@ async function checkTests(vscode, work, compiler) {
     assert.deepEqual(await vscode.commands.executeCommand("salus.testFile", uri), {passed: 2, failed: 0});
     assert.equal(fs.readFileSync(file, "utf8"), original.replace("false", "true"));
     await config.update("compilerPath", wrapper, target);
+    const accept = setInterval(() => vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem"), 150);
+    try {
+      assert.deepEqual(await vscode.commands.executeCommand("salus.testById", uri), {passed: 1, failed: 0});
+      assert.ok(calls().some(args => args.includes("--verifies") && args.includes("CASE-A") &&
+        args.includes("first") && !args.includes("second") && args.includes("--engines=both")));
+    } finally { clearInterval(accept); }
     await vscode.commands.executeCommand("testing.refreshTests");
     await vscode.window.showTextDocument(doc);
     editor.selection = new vscode.Selection(4, 14, 4, 14);
@@ -505,8 +511,8 @@ async function checkRunAndBuild(vscode, work, extension) {
   const source = path.join(work, "온도 'sample $x'.sal");
   const uri = vscode.Uri.file(source);
   const output = path.join(work, ".salus-build", path.parse(source).name);
-  const original = 'module probe; fn main() { let n: i32 = 0; assert(n == 0 || 8 / n > 1); ' +
-    'assert(!(n != 0 && 8 / n > 1)); io::println("disk"); }\n';
+  const original = 'module probe; #[req("REQ-RUN")] fn main() { let n: i32 = 0; assert(n == 0 || 8 / n > 1); ' +
+    'assert(!(n != 0 && 8 / n > 1)); io::println("disk"); }\n#[test] #[verifies("REQ-RUN")] fn smoke() {}\n';
   const changed = original.replace("disk", "saved editor");
   fs.writeFileSync(source, original);
   const doc = await vscode.workspace.openTextDocument(uri);
@@ -558,6 +564,7 @@ async function checkRunAndBuild(vscode, work, extension) {
     assert.equal(ast.args[0], "run");
     assert.equal(ast.args.at(-1), source);
     assert.equal(ast.code, 0);
+    assert.deepEqual(await command("salus.traceFile", 1), [{process: compiler, args: ["trace", source], code: 0}]);
     await config.update("run.engine", "mir", target);
     assert.deepEqual(await command(run, 1), [{ process: compiler, args: ["run", "--engine", "mir", source], code: 0 }]);
     const picked = command("salus.runFileWith", 1);

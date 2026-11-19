@@ -97,6 +97,8 @@ export fn raw_rate(rate: PumpRate) -> f64[mL/h] { rate.get() } // 공개 실수 
 
 ## 7.3 추적성
 
+시제품 0.19.0에서는 함수에 요구사항·위험 통제·검증 ID를 붙이고 `salus trace`로 파일 간 연결과 누락을 검사할 수 있다. `salus test --verifies ID --engines=both`는 선택한 ID의 테스트를 세 실행기에서 수행한다. 경계값·비정상값 선정의 적절성은 테스트 단언을 검토해 판단한다. 아래 통합 보고서의 MC/DC 측정과 변경 영향 분석은 제품 설계에 해당한다. [동작하는 예제와 검증 절차](usage.md#요구사항과-테스트-연결-검사하기)
+
 ```salus
 #[req("SRS-PUMP-012")]
 #[risk_control("RC-031", hazard = "HAZ-007")]        // 과주입 위험의 부분 통제: 펌프의 기계 한계

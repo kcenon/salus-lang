@@ -169,6 +169,7 @@ function activateTasks(context) {
 
   const commands = {
     "salus.runFile": target => startProgram(target),
+    "salus.traceFile": target => startTask(task(target, "요구사항 추적", target.compiler, ["trace", target.source])),
     "salus.runFileWith": (target, mode) => startProgram(target, mode),
     "salus.startRepl": target => startTask(task(target, "REPL", target.compiler,
       target.source ? ["repl", target.source] : ["repl"], { compiler: false })),
