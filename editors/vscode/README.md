@@ -9,14 +9,15 @@
 VS Code의 **Extensions: Install from VSIX...** 명령에서 사용하는 운영체제와 CPU에 맞는 VSIX를 선택한다. Apple Silicon Mac에서는 터미널에서도 아래처럼 설치할 수 있다. 패키지에는 Salus 인터프리터, 컴파일러와 네이티브 런타임이 들어 있다. [VS Code의 VSIX 설치 안내](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
 
 ```sh
-code --install-extension editors/vscode/salus-darwin-arm64-0.7.0.vsix
+code --install-extension editors/vscode/salus-darwin-arm64-0.8.0.vsix
 ```
 
 ## 편집기에서 실행하고 빌드하기
 
 1. 신뢰한 폴더에 `hello.sal`을 만들고 `sal-main` 스니펫을 삽입한다. 저장소에서는 `examples/prototype.sal`을 바로 열어도 된다.
 2. 편집기 오른쪽 위 **▶ 현재 파일 실행**을 누른다. **실행 → 디버깅 없이 실행**(**Ctrl+F5**)도 사용할 수 있다. 편집 내용이 저장되고 통합 터미널에 결과가 나온다. 표준 입력을 읽는 프로그램에는 같은 터미널에서 값을 입력하고 Enter를 누른다. 기본값은 AST 인터프리터다. 설정의 `salus.run.engine`에서 `mir`를 선택하면 MIR 인터프리터로, `native`를 선택하면 컴파일한 프로그램으로 실행한다.
-3. **네이티브 빌드**를 누르면 소스 폴더 아래 `.salus-build/`에 실행 파일이 생긴다. 파일만 연 창에서도 이 위치는 같다. `hello.sal`의 결과는 `.salus-build/hello`다. 빌드와 실행을 한 번에 하려면 편집기 **…** 메뉴나 명령 팔레트의 **Salus: 네이티브 빌드 후 실행**을 선택한다. 빌드가 성공한 뒤 새 프로그램을 시작한다.
+3. 같은 파일을 다른 방식으로 한 번 실행하려면 편집기 **… → 실행 방식 선택 후 실행**에서 **AST 인터프리터**, **MIR 인터프리터**, **네이티브 빌드 후 실행** 중 하나를 선택한다. 다음번 **▶** 실행에는 설정의 기본값이 적용된다.
+4. **네이티브 빌드**를 누르면 소스 폴더 아래 `.salus-build/`에 실행 파일이 생긴다. 파일만 연 창에서도 이 위치는 같다. `hello.sal`의 결과는 `.salus-build/hello`다. 빌드와 실행을 한 번에 하려면 편집기 **…** 메뉴나 명령 팔레트의 **Salus: 네이티브 빌드 후 실행**을 선택한다. 빌드가 성공한 뒤 새 프로그램을 시작한다.
 
 린트와 두 인터프리터, MIR 디버거는 VSIX에 포함된 실행 파일로 동작한다. 네이티브 빌드에는 확장 호스트의 `PATH`에 LLVM 16 이상을 지원하는 `clang++`가 필요하다. macOS에서는 Xcode Command Line Tools에서 제공한다. 다른 Clang을 쓰려면 설정의 `salus.native.clangPath`에 실행 파일 경로를 입력한다. 원격 작업 공간에서는 해당 호스트의 운영체제와 CPU에 맞는 확장을 설치한다. 컴파일 오류의 위치는 **문제** 패널에서, 링커 출력과 종료 코드는 **터미널**에서 확인한다.
 
@@ -77,6 +78,27 @@ fn main() { io::println(divide(7, 0)); }
 
 계약 위반, 단언 실패, 배열 범위 오류와 교착 상태도 원인이 된 연산에서 멈춘다. 해제 도중 두 번째 패닉이 나면 해당 소멸자에서도 멈춘다. 중단 시점의 문자열과 보호 식별자는 변수 창에서 `<masked>`로 보인다. 실행 파일 경로를 직접 설정했다면 확장 0.7.0과 함께 배포한 버전 이상이 필요하다. [VS Code 중단점과 변수 검사](https://code.visualstudio.com/docs/debugtest/debugging#_breakpoints)
 
+### 태스크 실행 순서에 따라 달라지는 오류 찾기
+
+1. 저장소의 `examples/lost_update.sal`을 연다. 두 태스크가 같은 셀에 각각 1을 더한다. 기본 순서로 실행하면 `count == 2` 단언을 통과한다.
+2. 편집기 **… → 태스크 스케줄 탐색**을 선택한다. 서로 다른 순서로 MIR 프로그램을 실행한 뒤 목록에 반환값과 패닉 위치를 표시한다. 제목에서 실제 실행 횟수와 탐색 종료 사유를 확인할 수 있다.
+3. **런타임 패닉** 항목을 선택하면 그 순서로 디버거가 다시 실행된다. `assert(count == 2)`에서 지역 변수 `count`는 `1`이다. 두 태스크가 모두 0을 읽고 각각 1을 저장한 결과다. 반환값 항목을 선택하면 그 결과를 내는 순서로 첫 문장에서 멈춘다.
+
+설정 `salus.explore.depth`는 실행당 다른 선택을 시도할 분기점 수(기본 8), `salus.explore.maxSchedules`는 실행 횟수(기본 256)다. 제목에 상한이 표시되면 탐색하지 않은 순서가 있다. 탐색 중에는 알림에서 취소할 수 있다. 입력이 필요하면 `salus.explore.inputFile`에 파일 경로를 지정한다. 모든 탐색 실행은 같은 파일 내용의 처음부터 읽는다. 기본 입력은 비어 있다.
+
+결과 항목 아래의 `v1…` 경로를 보관하려면 `launch.json`의 Salus 구성에 다음 속성을 넣는다. 이 예제의 경로는 위 프로그램에서 갱신을 하나 잃는 순서다. 같은 소스와 입력으로 **F5**를 누르면 MIR 디버거가 첫 패닉에서 멈춘다. **Ctrl+F5**는 구성의 `runMode`에 따라 AST, MIR 또는 네이티브로 같은 경로를 실행한다. 입력 파일을 사용한 경우 `scheduleInput`도 지정한다. 상대 경로는 작업 폴더 기준이며 단일 파일 창에서는 소스 폴더 기준이다.
+
+```json
+{
+  "type": "salus",
+  "request": "launch",
+  "name": "갱신 누락 재현",
+  "program": "${workspaceFolder}/examples/lost_update.sal",
+  "schedulePath": "v1.0/2.0/3.0/3.1/2.1/2.2/2.2/2",
+  "stopOnPanic": true
+}
+```
+
 ## 편집 중 오류 확인하기
 
 1. 신뢰한 작업 공간에서 `tests/prototype/cases/unit.sal`을 연다. 5행의 `mass + elapsed`에서 `+`에 밑줄이 생긴다. 마우스를 올리거나 **보기 → 문제**를 열면 질량과 시간을 더할 수 없다는 설명과 `E_UNIT` 코드가 보인다.
@@ -108,7 +130,7 @@ npm test
 npm run package
 ```
 
-패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.7.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 린트, 저장 전 수정, 두 인터프리터, 표준 입력, 네이티브 빌드와 실패 처리, 실행 방식 선택, 조건·횟수·패닉 중단점과 단계 실행을 시험한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
+패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.8.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 린트, 저장 전 수정, 두 인터프리터, 표준 입력, 네이티브 빌드와 실패 처리, 실행 방식 선택, 중단점과 단계 실행, 탐색 결과를 선택한 뒤의 재현을 시험한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
 
 ```sh
 npm run test:editor -- "/Applications/Visual Studio Code.app/Contents/MacOS/Code"

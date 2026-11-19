@@ -1,5 +1,6 @@
 """Run the Salus prototype through its public CLI against independent expectations."""
 import itertools
+import json
 from fractions import Fraction
 import operator
 from pathlib import Path
@@ -563,6 +564,93 @@ async fn main() {
                      ("check", "--trace-tasks"), ("check", "--trace-result")):
             self.assertEqual(invoke(*args, self.source).returncode, 2)
 
+    def test_exploration_finds_a_lost_update_and_replays_it_on_all_three_engines(self):
+        source = ROOT / "examples/lost_update.sal"
+        for order in ("receiver-first", "sender-first", "deadline-first", "store-first", "load-first"):
+            clean = invoke("run", "--schedule", order, "--trace-result", source)
+            self.assertEqual((clean.returncode, clean.stdout, clean.stderr), (0, "", "result i32:2\n"))
+        reports = []
+        for engine in ("ast", "mir"):
+            run = invoke("run", "--engine", engine, "--explore-schedules", source)
+            self.assertEqual(run.returncode, 1, run)
+            report = json.loads(run.stdout)
+            reports.append(report)
+            self.assertEqual(report["status"], "panic")
+            self.assertGreater(report["runs"], 1)
+            self.assertEqual(report["failure"]["code"], "E_RUNTIME")
+            self.assertEqual(source.read_text().splitlines()[report["failure"]["line"] - 1].strip(), "assert(count == 2);")
+            witness = report["failure"]["schedulePath"]
+            replay = invoke("run", "--engine", engine, "--schedule-path", witness, source)
+            self.assertEqual((replay.returncode, replay.stdout, replay.stderr), (1, "", run.stderr))
+        self.assertEqual(reports[0], reports[1])
+        binary = self.source.parent / "race native"
+        self.assertEqual(invoke("build", "-o", binary, "--schedule-path", witness, source).returncode, 0)
+        for args, expected in [((), 1), (("--schedule-path", witness), 1), (("--schedule", "store-first"), 0)]:
+            native = subprocess.run([binary, *args], capture_output=True, text=True, timeout=10)
+            self.assertEqual((native.returncode, native.stdout, native.stderr), (expected, "", run.stderr if expected else ""))
+        session = subprocess.run([BINARY, "debug", "--schedule-path", witness, source],
+                                 input="panic on\nc\nlocals\nc\n", text=True, capture_output=True, timeout=10)
+        self.assertEqual(session.returncode, 1)
+        self.assertIn("count: i32 = 1", session.stderr)
+
+    def test_exploration_reports_exact_tree_depth_and_run_limits(self):
+        # After spawn, choosing the child finishes it. Choosing the parent
+        # gives one more choice before join, with two possible completions.
+        self.write("module small; async fn child() {} async fn main() { task::scope(async |s| { s.spawn(child()); }).await; }")
+        for depth, limit, runs, cut_depth, cut_runs in [(0, 1, 1, True, False), (1, 3, 2, True, False),
+                (2, 1, 1, False, True), (2, 2, 2, False, True), (2, 3, 3, False, False), (9, 20, 3, False, False)]:
+            with self.subTest(depth=depth, limit=limit):
+                r = invoke("run", "--explore-schedules", "--schedule-depth", depth, "--max-schedules", limit, self.source)
+                b = json.loads(r.stdout)
+                self.assertEqual((r.returncode, r.stderr), (3 if cut_depth or cut_runs else 0, ""))
+                self.assertEqual((b["runs"], b["depthLimit"], b["runLimit"]), (runs, cut_depth, cut_runs))
+                self.assertEqual(b["outcomes"], [{"result": None, "runs": runs, "schedulePath": "v1"}])
+        for token in ("v1.2/2", "v1.1/3", "v1.1/2.0/2"):
+            r = invoke("run", "--schedule-path", token, self.source)
+            self.assertEqual(r.returncode, 2, r)
+            self.assertIn("schedule", r.stderr)
+        for token in ("", "v2", "v1.", "v1.0/1", "v1.00/2", "v1.0/02", "v1.-1/2", "v1.0/2 ",
+                      "v1.18446744073709551616/2"):
+            self.assertEqual(invoke("run", "--schedule-path", token, self.source).returncode, 2, token)
+        for args in [("--max-schedules", "2"), ("--explore-schedules", "--max-schedules", "0"),
+                     ("--explore-schedules", "--schedule-depth", "-1"), ("--explore-schedules", "--schedule-path", "v1"),
+                     ("--schedule-path", "v1", "--schedule", "receiver-first")]:
+            self.assertEqual(invoke("run", *args, self.source).returncode, 2, args)
+
+    def test_each_schedule_starts_with_the_same_input_and_only_the_report_is_printed(self):
+        self.write("""module input;
+async fn writer(cell: AtomicI32, n: i32) { cell.store(n); }
+async fn main() -> i32 {
+    let cell = AtomicI32::new(0);
+    task::scope(async |s| { s.spawn(writer(cell, 4)); s.spawn(writer(cell, 9)); }).await;
+    let line = io::read_line();
+    io::println(line); trace::audit("PRIVATE-AUDIT");
+    assert(text::field(line, "|", 0) == "PRIVATE-INPUT");
+    cell.load()
+}""")
+        fixture = self.source.parent / "고정 입력 $x.txt"
+        fixture.write_text("PRIVATE-INPUT|\n", encoding="utf-8")
+        runs = []
+        for engine in ("ast", "mir"):
+            r = invoke("run", "--engine", engine, "--explore-schedules", "--max-schedules", "2000",
+                       "--schedule-depth", "64", "--input", fixture, self.source)
+            self.assertEqual((r.returncode, r.stderr), (0, ""), r)
+            self.assertNotIn("PRIVATE", r.stdout)
+            report = json.loads(r.stdout)
+            self.assertEqual(report["status"], "complete")
+            self.assertEqual([o["result"] for o in report["outcomes"]], [4, 9])
+            self.assertEqual(sum(o["runs"] for o in report["outcomes"]), report["runs"])
+            runs.append(report)
+            for outcome in report["outcomes"]:
+                check = invoke("run", "--engine", engine, "--input", fixture, "--trace-result", "--schedule-path",
+                               outcome["schedulePath"], self.source)
+                self.assertEqual((check.returncode, check.stdout, check.stderr),
+                    (0, "PRIVATE-INPUT|\n\n", f"audit:PRIVATE-AUDIT\nresult i32:{outcome['result']}\n"))
+        self.assertEqual(runs[0], runs[1])
+        empty = invoke("run", "--explore-schedules", self.source)
+        self.assertEqual((empty.returncode, json.loads(empty.stdout)["status"]), (1, "panic"))
+        self.assertEqual(invoke("run", "--explore-schedules", "--input", str(fixture) + ".missing", self.source).returncode, 2)
+
     def test_double_panic_in_a_parked_task_stops_other_cleanup(self):
         self.write(GUARDS + '''
 struct Bomb { ~Bomb() { trace::audit("secondary"); assert(false); } }
@@ -579,6 +667,39 @@ async fn main() {
             run = invoke("run", "--schedule", schedule, self.source)
             self.assertEqual((run.returncode, run.stdout), (1, ""), run.stderr)
             self.assertRegex(run.stderr, r"^audit:secondary\n.+:5:\d+: \[E_RUNTIME\] double panic while unwinding: assertion failed\n$")
+
+    def test_schedule_exploration_keeps_destructors_synchronous(self):
+        self.write("""module guard_schedule;
+struct Guard {
+    cell: AtomicI32;
+    ~Guard() { let prior = self.cell.load(); self.cell.store(prior + 1); }
+}
+async fn make(cell: AtomicI32) { let guard = Guard { cell: cell }; }
+async fn main() -> i32 {
+    let cell = AtomicI32::new(0);
+    task::scope(async |s| { s.spawn(make(cell)); s.spawn(make(cell)); }).await;
+    cell.load()
+}""")
+        for engine in ("ast", "mir"):
+            run = invoke("run", "--engine", engine, "--explore-schedules", self.source)
+            self.assertEqual((run.returncode, run.stderr), (0, ""), run)
+            report = json.loads(run.stdout)
+            self.assertEqual((report["status"], report["runs"]), ("complete", 15))
+            self.assertEqual(report["outcomes"], [{"result": 2, "runs": 15, "schedulePath": "v1"}])
+
+    def test_schedule_replay_detects_unconsumed_choices_even_after_double_panic(self):
+        self.write("""module double_panic;
+struct Bomb { ~Bomb() { assert(false); } }
+fn main() { let bomb = Bomb {}; assert(false); }
+""")
+        binary = self.source.parent / "double panic"
+        self.assertEqual(invoke("build", "-o", binary, "--schedule-path", "v1", self.source).returncode, 0)
+        for token, expected, message in (("v1", 1, "double panic"), ("v1.0/2", 2, "whole prefix")):
+            runs = [invoke("run", "--engine", engine, "--schedule-path", token, self.source) for engine in ("ast", "mir")]
+            runs.append(subprocess.run([binary, "--schedule-path", token], capture_output=True, text=True, timeout=10))
+            for run in runs:
+                self.assertEqual((run.returncode, run.stdout), (expected, ""), run)
+                self.assertIn(message, run.stderr)
 
     def test_struct_move_between_blocks_calls_and_returns(self):
         self.effects((ROOT / "examples/guards.sal").read_text(encoding="utf-8"),

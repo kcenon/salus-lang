@@ -152,6 +152,7 @@ class SalusDebugSession {
     this.lines = null;              // ready가 알려 준 실행 가능한 줄
     this.ruleSupport = false;
     this.panicFilter = false;       // 클라이언트가 켠 런타임 패닉 필터
+    this.stopOnPanic = false;       // Reproducing a discovered failure stops once at its cause.
     this.panicSupport = false;      // ready가 panicBreakpoints를 알렸다.
     this.panicId = 0;
     this.panicWarned = false;
@@ -364,6 +365,7 @@ class SalusDebugSession {
     // Subscribe before the first go. The UI filter may change while an I/O
     // instruction is blocked, with no intervening site before the panic.
     if (this.panicSupport) this.write("panic on");
+    else if (this.stopOnPanic && !this.panicFilter) this.notify(PANIC_UPGRADE);
     if (this.panicFilter) this.event("breakpoint", { reason: "changed", breakpoint: this.panicState() });
     this.settleLaunch();
     this.maybeGo();
@@ -384,7 +386,7 @@ class SalusDebugSession {
   // 정리하기 전의 프레임은 stack 또는 go를 기다리는 동안만 유효하다.
   onPanic({ task, frame, depth, line, column, kind, unwinding }) {
     if (!this.panicSupport) return this.broken();
-    if (!this.panicFilter) return this.command("go");
+    if (!this.panicFilter && !this.stopOnPanic) return this.command("go");
     this.pending = { reason: "exception", site: { task, frame, depth, line, column }, exception: { kind, unwinding } };
     this.command("stack");
   }
@@ -415,7 +417,8 @@ class SalusDebugSession {
   onStack(frames) {
     const { reason, hits, site, exception } = this.pending;
     this.pending = null;
-    if (exception && !this.panicFilter) return this.command("go");
+    if (exception && !this.panicFilter && !this.stopOnPanic) return this.command("go");
+    if (exception) this.stopOnPanic = false;
     this.bridge = "paused";
     this.plan = null;
     // 참조 번호는 중단할 때마다 새로 발급하므로 이전 중단의 번호로는 아무것도 찾을 수 없다.
@@ -652,6 +655,7 @@ const requests = {
     this.program = args.program;
     this.programKey = pathKey(args.program);
     this.noDebug = args.noDebug === true;
+    this.stopOnPanic = args.stopOnPanic === true && !this.noDebug;
     if (args.stopOnEntry === true && !this.noDebug && !this.plan) this.plan = { kind: "entry" };
     this.launchRequest = request;
     if (this.noDebug) this.startRun(args);

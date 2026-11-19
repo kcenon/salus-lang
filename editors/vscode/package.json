@@ -2,7 +2,7 @@
   "name": "salus",
   "displayName": "Salus",
   "description": "Run, debug, build and check Salus programs with the bundled interpreter and native compiler.",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "publisher": "salus-lang",
   "private": true,
   "engines": {
@@ -23,7 +23,9 @@
     "commands": [
       { "command": "salus.lintDocument", "category": "Salus", "title": "현재 파일 검사" },
       { "command": "salus.runFile", "category": "Salus", "title": "현재 파일 실행", "icon": "$(play)", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.runFileWith", "category": "Salus", "title": "실행 방식 선택 후 실행", "enablement": "isWorkspaceTrusted" },
       { "command": "salus.debugFile", "category": "Salus", "title": "현재 파일 디버그", "icon": "$(debug-alt)", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.exploreSchedules", "category": "Salus", "title": "태스크 스케줄 탐색", "enablement": "isWorkspaceTrusted" },
       { "command": "salus.buildFile", "category": "Salus", "title": "네이티브 빌드", "icon": "$(tools)", "enablement": "isWorkspaceTrusted" },
       { "command": "salus.buildAndRunFile", "category": "Salus", "title": "네이티브 빌드 후 실행", "icon": "$(run-all)", "enablement": "isWorkspaceTrusted" }
     ],
@@ -31,7 +33,9 @@
       "commandPalette": [
         { "command": "salus.lintDocument", "when": "editorLangId == salus" },
         { "command": "salus.runFile", "when": "editorLangId == salus" },
+        { "command": "salus.runFileWith", "when": "editorLangId == salus" },
         { "command": "salus.debugFile", "when": "editorLangId == salus" },
+        { "command": "salus.exploreSchedules", "when": "editorLangId == salus" },
         { "command": "salus.buildFile", "when": "editorLangId == salus" },
         { "command": "salus.buildAndRunFile", "when": "editorLangId == salus" }
       ],
@@ -39,6 +43,8 @@
         { "command": "salus.runFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "navigation@1" },
         { "command": "salus.buildFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "navigation@2" },
         { "command": "salus.debugFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@1" },
+        { "command": "salus.runFileWith", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@2" },
+        { "command": "salus.exploreSchedules", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@4" },
         { "command": "salus.buildAndRunFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@3" }
       ]
     },
@@ -51,7 +57,10 @@
           "properties": {
             "program": { "type": "string", "description": "실행하거나 디버그할 Salus 파일 경로입니다.", "default": "${file}" },
             "runMode": { "type": "string", "enum": ["ast", "mir", "native"], "description": "디버깅 없이 실행할 때 사용할 방식입니다. 생략하면 salus.run.engine 설정을 따릅니다. F5 디버깅은 MIR을 사용합니다." },
-            "stopOnEntry": { "type": "boolean", "default": false, "description": "첫 실행 문장에서 멈춥니다." }
+            "stopOnEntry": { "type": "boolean", "default": false, "description": "첫 실행 문장에서 멈춥니다." },
+            "schedulePath": { "type": "string", "description": "태스크 스케줄 탐색 결과에서 복사한 v1 경로로 실행합니다." },
+            "scheduleInput": { "type": "string", "description": "schedulePath와 함께 재현할 입력 파일입니다. 상대 경로는 작업 폴더 기준이며 단일 파일 창에서는 소스 폴더 기준입니다." },
+            "stopOnPanic": { "type": "boolean", "default": false, "description": "이번 디버그 실행의 첫 런타임 패닉에서 멈춥니다." }
           }
         }
       },
@@ -69,6 +78,18 @@
     "configuration": {
       "title": "Salus",
       "properties": {
+        "salus.explore.maxSchedules": {
+          "type": "integer", "minimum": 1, "maximum": 4294967295, "default": 256, "scope": "resource",
+          "description": "태스크 스케줄 탐색에서 실행할 최대 횟수입니다."
+        },
+        "salus.explore.depth": {
+          "type": "integer", "minimum": 0, "maximum": 4294967295, "default": 8, "scope": "resource",
+          "description": "실행당 다른 태스크를 시도할 분기점 수입니다. 이후에는 가장 작은 준비 태스크 ID를 선택합니다."
+        },
+        "salus.explore.inputFile": {
+          "type": "string", "default": "", "scope": "resource",
+          "description": "모든 탐색 실행에서 처음부터 읽을 입력 파일입니다. 비우면 빈 입력을 씁니다."
+        },
         "salus.compilerPath": {
           "type": "string", "default": "", "scope": "machine-overridable",
           "description": "검사·실행·디버깅·빌드에 사용할 Salus 실행 파일입니다. 절대 경로, 작업 폴더 기준 상대 경로 또는 PATH의 명령 이름을 지정할 수 있습니다."

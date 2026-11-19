@@ -60,6 +60,7 @@
 // returns null on failure and the call site raises the runtime panic.
 
 #include "mir.hpp"
+#include "schedule_path.hpp"
 #include "native_cell.hpp"
 
 #include <array>
@@ -270,6 +271,7 @@ struct RuntimeUse {
     bool args_keep_array = false;
     bool task_spawn = false;
     bool tasks_main = false;
+    bool tasks_main_path = false;
     bool timed_open = false;
     bool scope_close = false;
     bool scope_expired = false;
@@ -328,6 +330,7 @@ struct RuntimeUse {
             {args_keep_array, "declare void @salus_args_keep_array(ptr, i32, ptr)"},
             {task_spawn, "declare void @salus_task_spawn(i32, ptr, ptr, i32, i32)"},
             {tasks_main, "declare i32 @salus_tasks_main(i32, ptr, ptr, ptr, i32, i32, i32, i32, ptr, ptr)"},
+            {tasks_main_path, "declare i32 @salus_tasks_main_path(i32, ptr, ptr, ptr, i32, i32, i32, i32, ptr, ptr, ptr)"},
             {timed_open, "declare i32 @salus_timed_open(i32, i32, i32)"},
             {scope_close, "declare i32 @salus_scope_close(i32, i32, i32)"},
             {scope_expired, "declare i32 @salus_scope_expired(i32)"},
@@ -2032,11 +2035,19 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, std::ostream
     }
     const int order = options.child_first ? 1 : options.newest_first ? 2 : 0;
     const int trace = options.task_trace != nullptr ? 1 : 0;
-    runtime.tasks_main = true;
+    std::string wrapper = "@salus_tasks_main";
+    std::string path_arg;
+    if (options.choices) {
+        wrapper += "_path";
+        path_arg = ", ptr " + ctx.pool.c_string(coop::format_schedule_path(options.choices->prefix()));
+        runtime.tasks_main_path = true;
+    } else {
+        runtime.tasks_main = true;
+    }
     out << "define i32 @main(i32 %argc, ptr %argv)" << ctx.attributes << " {\nentry:\n";
-    out << "  %status = call i32 @salus_tasks_main(i32 %argc, ptr %argv, ptr " << kEntryThunk << ", ptr "
+    out << "  %status = call i32 " << wrapper << "(i32 %argc, ptr %argv, ptr " << kEntryThunk << ", ptr "
         << ctx.pool.c_string(ctx.source) << ", " << position_args(entry.pos) << ", i32 " << order << ", i32 "
-        << trace << ", ptr " << hit_hook << ", ptr " << result_hook << ")\n";
+        << trace << ", ptr " << hit_hook << ", ptr " << result_hook << path_arg << ")\n";
     out << "  ret i32 %status\n}\n";
 }
 

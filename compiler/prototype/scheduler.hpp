@@ -63,7 +63,7 @@ using TaskHit = std::function<void(const char*, Position)>;
 using TaskPanic = std::function<void(const char* kind, Position)>;
 
 struct Scheduler {
-    Scheduler(bool child_first, std::ostream* optional_trace, bool newest_first = false, TaskHit hit = {});
+    explicit Scheduler(const RunOptions& options, TaskHit hit = {});
     ~Scheduler();
     Scheduler(const Scheduler&) = delete;
     Scheduler& operator=(const Scheduler&) = delete;
@@ -73,8 +73,8 @@ struct Scheduler {
     Routine<int> join(std::shared_ptr<Group> group, Position pos);
     Routine<int> send(std::shared_ptr<Channel> channel, std::int32_t value, Position pos);
     Routine<int> receive(std::shared_ptr<Channel> channel, Position pos);
-    std::int32_t load(AtomicI32& cell, Position pos);
-    void store(AtomicI32& cell, std::int32_t value, Position pos);
+    Routine<int> load(AtomicI32& cell, Position pos, bool synchronous = false);
+    Routine<int> store(AtomicI32& cell, std::int32_t value, Position pos, bool synchronous = false);
 
     // Virtual time and structured timeouts.
     std::shared_ptr<Group> open_scope(std::optional<std::int32_t> deadline, Position pos);
@@ -114,6 +114,8 @@ private:
     void retire(TaskId id);
     void begin_abort(std::exception_ptr error);
     void deadlock();
+    bool can_switch() const;
+    TaskId take_ready();
     void clear_tasks();
     bool timer_live(const Timer& timer) const;
     bool advance_clock();
@@ -121,6 +123,7 @@ private:
 
     bool child_first_;
     bool newest_first_;
+    ScheduleRun* choices_;
     std::ostream* trace_;
     TaskHit hit_;
     bool running_ = false;

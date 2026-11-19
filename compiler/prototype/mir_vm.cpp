@@ -351,6 +351,7 @@ private:
         }
         const std::size_t base = frames_.size();
         const Counter active(in_destructor_);
+        coop::detail::SyncRegion synchronous;
         push_frame(function_index, none);
         frames_.back().slots[0] = ObjectHandle(self); // Borrowed: never in owners.
         run_frames(base);
@@ -904,7 +905,7 @@ void Machine::step() {
     case Op::ReadLine: {
         out_.flush(); // Make prompts visible before blocking.
         std::string line;
-        if (!salus::read_text_line(std::cin, line)) {
+        if (!salus::read_text_line(coop::StackTasks::input(), line)) {
             fail("input", inst.pos, "cannot read a UTF-8 input line");
         }
         store(frame, inst.dst, std::move(line));
@@ -1002,7 +1003,7 @@ Value Machine::run_task(Index function_index, std::vector<Value> arguments) {
 
 } // namespace
 
-void run(const Module& module, std::ostream& out, std::ostream& audit,
+std::optional<int> run(const Module& module, std::ostream& out, std::ostream& audit,
          std::ostream* hits, const RunOptions& options, Debugger* debugger) {
     const auto& entry = module.functions.at(module.entry);
     auto main = [&] {
@@ -1013,7 +1014,7 @@ void run(const Module& module, std::ostream& out, std::ostream& audit,
     };
     int value;
     try {
-        if (module.tasks) {
+        if (module.tasks || options.choices || options.input) {
             coop::TaskHit observe;
             if (hits) observe = [&](const char* name, Position pos) {
                 out.flush();
@@ -1033,6 +1034,7 @@ void run(const Module& module, std::ostream& out, std::ostream& audit,
         else *options.result_trace << "result unit\n";
         options.result_trace->flush();
     }
+    return entry.result == Type::I32 ? std::optional{value} : std::nullopt;
 }
 
 } // namespace salus::mir

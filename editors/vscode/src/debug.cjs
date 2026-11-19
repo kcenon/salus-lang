@@ -3,6 +3,7 @@ const { spawn } = require("node:child_process");
 const vscode = require("vscode");
 const { resolveCompiler, savedSource, programDirectory } = require("./compiler.cjs");
 const { SalusDebugSession } = require("./debug-adapter.cjs");
+const { resolveSchedule, scheduleArgs } = require("./schedules.cjs");
 
 function sourceUri(program, folder) {
   const open = vscode.workspace.textDocuments.find(document =>
@@ -14,8 +15,9 @@ function sourceUri(program, folder) {
 }
 
 // Program stdin/stdout stay in a terminal. Only the debugger uses the two extra pipes.
-function launchProgram(compiler, program) {
-  const child = spawn(compiler, ["debug", "--editor", program], {
+function launchProgram(compiler, config) {
+  const { program } = config;
+  const child = spawn(compiler, ["debug", "--editor", ...scheduleArgs(config), program], {
     cwd: programDirectory(program), stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"], windowsHide: true
   });
   const writes = new vscode.EventEmitter();
@@ -112,7 +114,7 @@ function activateDebug(context, runProgram) {
       }
       const program = path.resolve(folder?.uri.fsPath || "", config.program);
       const uri = await savedSource(sourceUri(program, folder));
-      return uri ? { ...config, program: uri.fsPath } : null;
+      return uri ? resolveSchedule({ ...config, program: uri.fsPath }, folder, program) : null;
     }
   };
 
@@ -121,12 +123,13 @@ function activateDebug(context, runProgram) {
       const messages = new vscode.EventEmitter();
       const adapter = new SalusDebugSession({
         send: message => messages.fire(message),
-        run: ({ program, runMode }, options) => runProgram(sourceUri(program, debugSession.workspaceFolder), runMode, options),
-        async launch({ program }) {
+        run: ({ program, runMode, schedulePath, scheduleInput }, options) =>
+          runProgram(sourceUri(program, debugSession.workspaceFolder), runMode, { ...options, schedulePath, scheduleInput }),
+        async launch(config) {
           if (!vscode.workspace.isTrusted) throw new Error("디버깅하려면 작업 공간을 신뢰하세요.");
-          const uri = sourceUri(program, debugSession.workspaceFolder);
+          const uri = sourceUri(config.program, debugSession.workspaceFolder);
           const compiler = await resolveCompiler({ uri, isUntitled: false }, context);
-          return launchProgram(compiler, program);
+          return launchProgram(compiler, config);
         }
       });
       return new vscode.DebugAdapterInlineImplementation({

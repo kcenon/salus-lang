@@ -36,7 +36,7 @@ python3 tools/verify.py --json > /tmp/salus-verify.json
 
 ## 빌드하고 예제 실행하기
 
-VS Code용 **Salus** 확장은 플랫폼별 VSIX에 인터프리터와 컴파일러를 포함한다. 신뢰한 창에서 `examples/prototype.sal`을 열고 오른쪽 위 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 표시된다. **네이티브 빌드**로 실행 파일을 만들거나 **… → 네이티브 빌드 후 실행**을 선택할 수 있다. 저장 전의 오류는 **문제** 패널에서 확인한다. [확장 설치와 실행기 설정](../editors/vscode/README.md)
+VS Code용 **Salus** 확장은 플랫폼별 VSIX에 인터프리터와 컴파일러를 포함한다. 신뢰한 창에서 `examples/prototype.sal`을 열고 오른쪽 위 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 표시된다. **… → 실행 방식 선택 후 실행**에서 이번 실행에 쓸 AST·MIR 인터프리터 또는 네이티브 컴파일러를 고른다. **네이티브 빌드**는 소스 옆 `.salus-build/`에 실행 파일을 만든다. 저장 전의 오류는 **문제** 패널에서 확인한다. [확장 설치와 실행기 설정](../editors/vscode/README.md)
 
 편집기에서 **Ctrl+F5**는 설정의 `salus.run.engine`에 따라 AST·MIR 인터프리터 또는 네이티브 실행 파일로 프로그램을 시작한다. 팀에서 같은 예제를 반복해 실행할 때는 `.vscode/launch.json`의 `program`과 `runMode`로 시작 파일과 실행 방식을 지정한다. [프로젝트 실행 구성 예제](../editors/vscode/README.md#프로젝트의-시작-파일과-실행-방식-지정하기)
 
@@ -437,6 +437,31 @@ workdir=$(mktemp -d)
 두 스케줄 모두 자식을 등록한 부모가 합류할 때까지 계속 실행한다. 이 예제는 작성자부터 등록한다. `store-first`에서는 새 자식을 대기열 뒤에, `load-first`에서는 앞에 넣으므로 생성 순서가 같아도 서로 다른 태스크가 먼저 실행된다. 시제품의 안전한 원자 연산은 순차 일관성(SeqCst)을 사용한다. [메모리 순서 설계](03-safety.md)
 
 `--trace-result`는 성공한 `main`의 반환값을 표준 오류에 쓴다. 반환 타입이 `void`이면 `result unit`이다. 예제의 두 실행 모두 프로세스 종료 코드는 0이고, 추적을 끄면 출력이 없다.
+
+## 태스크 스케줄을 탐색하고 실패를 재현하기
+
+`examples/lost_update.sal`에서는 두 태스크가 같은 셀을 읽고 1을 더해 저장한다. 각 읽기와 쓰기는 SeqCst 원자 연산이다. 둘 다 0을 읽은 후에 쓰면 최종값은 1이다. 다음 명령은 이 순서를 발견하면 종료 코드 1과 함께 표준 오류에 단언 진단을, 표준 출력에 JSON 보고서를 쓴다. [예제 소스](../examples/lost_update.sal)
+
+```sh
+salus=compiler/prototype/build/salus
+"$salus" run --engine mir --explore-schedules examples/lost_update.sal
+schedule_path='v1.0/2.0/3.0/3.1/2.1/2.2/2.2/2'
+"$salus" debug --schedule-path "$schedule_path" examples/lost_update.sal
+```
+
+보고서의 `failure.schedulePath`가 위 경로다. 디버거에서 `panic on`, `c`, `locals`를 입력하면 `count: i32 = 1`을 확인할 수 있다. 일반 실행은 `run --engine ast|mir --schedule-path TOKEN`을 쓴다. 네이티브에서는 `build --schedule-path TOKEN -o OUTPUT FILE`로 경로를 실행 파일에 넣는다. 태스크 실행 파일은 시작할 때 `--schedule-path TOKEN`으로 다른 경로를 고를 수도 있다. [VS Code에서 결과 선택하기](../editors/vscode/README.md#태스크-실행-순서에-따라-달라지는-오류-찾기)
+
+| 보고서 상태 | 종료 코드 | 읽는 방법 |
+|---|---|---|
+| `complete` | 0 | 이 입력으로 해당 스케줄 모델의 모든 경로를 실행했다. `outcomes`에 반환값별 횟수와 재현 경로가 하나씩 있다. |
+| `panic` | 1 | 첫 런타임 오류를 발견했다. `failure`에 소스 위치와 재현 경로가 있다. |
+| `limited` | 3 | 아직 확인하지 않은 순서가 있다. `runLimit`과 `depthLimit`이 어느 한도에 도달했는지 알려 준다. |
+
+`--max-schedules N`(기본 256)과 `--schedule-depth N`(기본 8)으로 범위를 조절한다. 예를 들어 `run --explore-schedules --max-schedules 500 --schedule-depth 64 examples/atomic.sal`은 280개 경로에서 반환값 0과 1을 모두 찾는다. 분기는 자식 생성, 채널·합류·가상 시계 대기, SeqCst 읽기·쓰기에서 실행 가능한 태스크가 여럿일 때 생긴다. 동기 소멸과 전역 패닉의 해제 순서를 지키며, 가상 시간은 실행 가능한 태스크가 모두 대기할 때 전진한다.
+
+경로의 각 `TASK/WIDTH`는 선택한 태스크 ID와 당시 실행 가능한 태스크 수다. 적힌 선택을 모두 소비한 뒤에는 가장 작은 준비 태스크 ID를 고른다. 실행 중 선택이 맞지 않거나 경로를 다 소비하기 전에 프로그램이 끝나면 종료 코드 2로 알린다. 같은 소스·입력·스케줄 모델 버전을 사용해야 같은 실행을 재현할 수 있다.
+
+탐색과 경로 재현의 기본 프로그램 입력은 빈 스트림이다. 입력 파일은 `--input FILE`로 지정한다. 탐색기는 그 내용을 한 번 읽고 매 실행에서 처음부터 제공한다. 같은 파일을 CLI 디버거나 네이티브 태스크 실행 파일에도 넘길 수 있다. 탐색 중 프로그램의 표준 출력과 감사 출력은 버리고, 경로를 단독 실행할 때 원래대로 출력한다.
 
 ## 진단의 위치를 읽고 예제 고치기
 

@@ -1,0 +1,19 @@
+module experiment.lost_update;
+
+fn increment(cell: AtomicI32) {
+    let previous = cell.load();
+    cell.store(previous + 1);
+}
+
+async fn update(cell: AtomicI32) { increment(cell); }
+
+export async fn main() -> i32 {
+    let cell = AtomicI32::new(0);
+    task::scope(async |s| {
+        s.spawn(update(cell));
+        s.spawn(update(cell));
+    }).await;
+    let count = cell.load();
+    assert(count == 2);
+    count
+}

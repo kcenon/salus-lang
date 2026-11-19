@@ -13,6 +13,8 @@ public:
     using Body = std::function<int()>;
     static int run(const RunOptions& options, TaskHit hit, Position pos, Body main);
     static void observe_panics(TaskPanic observer);
+    static std::istream& input();
+    static void finish_schedule(); // Also validates a path on an immediate native double panic.
     static std::int32_t channel(std::int32_t capacity, Position pos);
     static std::int32_t open(Position pos);
     static std::int32_t timed_open(std::int32_t deadline, Position pos);

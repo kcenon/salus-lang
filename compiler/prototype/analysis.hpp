@@ -114,6 +114,8 @@ struct Bindings {
 };
 
 Analysis analyze(const Program& program);
+std::optional<int> execute_checked(const Analysis& analysis, std::ostream& out, std::ostream& audit,
+                                   const RunOptions& options);
 
 // The spelling diagnostics use for a checked type, e.g. f64[mg] or Phi<str>.
 std::string type_spelling(const Type& type);

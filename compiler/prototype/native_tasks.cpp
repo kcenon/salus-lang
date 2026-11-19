@@ -1,11 +1,15 @@
 #include "native_cell.hpp"
 #include "native_error.hpp"
 #include "task_runtime.hpp"
+#include "schedule_path.hpp"
 
 #include <cstdint>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
+#include <sstream>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -116,24 +120,64 @@ std::int32_t salus_channel_receive(std::int32_t channel, std::int32_t line, std:
     return StackTasks::receive(channel, {line, col});
 }
 
-int salus_tasks_main(int argc, const char* const* argv, std::int32_t (*entry)(), const char* source,
+int salus_tasks_main_path(int argc, const char* const* argv, std::int32_t (*entry)(), const char* source,
                      std::int32_t line, std::int32_t col, std::int32_t order, std::int32_t trace,
-                     void (*hit)(const char*, std::int32_t, std::int32_t), void (*result)(std::int32_t)) {
+                     void (*hit)(const char*, std::int32_t, std::int32_t), void (*result)(std::int32_t),
+                     const char* default_path) {
     salus::RunOptions options;
     options.child_first = order == 1;
     options.newest_first = order == 2;
     options.task_trace = trace ? &std::cerr : nullptr;
-    if (argc != 1 && (argc != 3 || std::string_view(argv[1]) != "--schedule" ||
-                      !salus::select_schedule(argv[2], options))) {
-        std::cerr << "usage: " << argv[0] << " [--schedule receiver-first|sender-first|deadline-first|store-first|load-first]\n";
-        return 2;
+    const char* path = default_path;
+    const char* input_file = nullptr;
+    bool order_set = false;
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg = argv[i];
+        if (arg == "--input" && !input_file && i + 1 < argc) input_file = argv[++i];
+        else if (arg == "--schedule-path" && !order_set && i + 1 < argc) {
+            path = argv[++i];
+            order_set = true;
+        } else if (arg == "--schedule" && !order_set && i + 1 < argc && salus::select_schedule(argv[++i], options)) {
+            path = nullptr;
+            order_set = true;
+        } else {
+            std::cerr << "usage: " << argv[0] << " [--schedule ORDER | --schedule-path TOKEN] [--input FILE]\n";
+            return 2;
+        }
     }
     try {
+        std::optional<salus::coop::ScheduleRun> choices;
+        std::istringstream empty;
+        std::ifstream input;
+        if (path) {
+            auto parsed = salus::coop::parse_schedule_path(path);
+            if (!parsed) { std::cerr << "salus: invalid schedule path\n"; return 2; }
+            options.choices = &choices.emplace(std::move(*parsed));
+            options.input = &empty;
+        }
+        if (input_file) {
+            std::error_code ec;
+            input.open(input_file, std::ios::binary);
+            if (!input || std::filesystem::is_directory(input_file, ec)) {
+                std::cerr << "salus: cannot read program input file\n";
+                return 2;
+            }
+            options.input = &input;
+        }
         salus::coop::TaskHit observe;
         if (hit) observe = [hit](const char* point, salus::Position pos) { hit(point, pos.line, pos.column); };
-        const int value = StackTasks::run(options, std::move(observe), {line, col}, entry);
+        int value;
+        try {
+            value = StackTasks::run(options, std::move(observe), {line, col}, entry);
+        } catch (const salus::native::Panic&) {
+            if (choices) choices->finish();
+            throw;
+        }
         if (result) result(value);
         return 0;
+    } catch (const salus::coop::ScheduleMismatch& mismatch) {
+        std::cerr << "salus: " << mismatch.what() << '\n';
+        return 2;
     } catch (const salus::native::Panic& panic) {
         salus_report_error(panic.source, panic.pos.line, panic.pos.column, panic.message.c_str());
     } catch (const salus::Diagnostic& diagnostic) {
@@ -142,6 +186,13 @@ int salus_tasks_main(int argc, const char* const* argv, std::int32_t (*entry)(),
         std::cerr << "salus: runtime error: " << error.what() << '\n';
     }
     return 1;
+}
+
+// Keep the entry ABI of task executables with a named scheduling policy.
+int salus_tasks_main(int argc, const char* const* argv, std::int32_t (*entry)(), const char* source,
+                     std::int32_t line, std::int32_t col, std::int32_t order, std::int32_t trace,
+                     void (*hit)(const char*, std::int32_t, std::int32_t), void (*result)(std::int32_t)) {
+    return salus_tasks_main_path(argc, argv, entry, source, line, col, order, trace, hit, result, nullptr);
 }
 
 } // extern "C"

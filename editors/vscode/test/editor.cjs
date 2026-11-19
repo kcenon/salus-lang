@@ -153,6 +153,64 @@ async function checkPanic(vscode, work) {
   }
 }
 
+async function checkSchedules(vscode, work) {
+  const uri = vscode.Uri.file(path.join(work, "스케줄 경합.sal"));
+  const inputName = "고정 입력 $x.txt";
+  const input = path.join(work, inputName);
+  const gate = '    let text = io::read_line(); assert(text::field(text, "|", 0) == "GO");';
+  const source = fs.readFileSync(path.join(repo, "examples/lost_update.sal"), "utf8").replace("    let cell =", gate + "\n    let cell =");
+  fs.writeFileSync(uri.fsPath, source);
+  fs.writeFileSync(input, "GO|EDITOR-INPUT-CANARY\n");
+  await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
+  const folder = vscode.workspace.getWorkspaceFolder(uri);
+  const scope = folder ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+  const config = vscode.workspace.getConfiguration("salus.explore", uri);
+  const sessions = [];
+  const tracker = vscode.debug.registerDebugAdapterTrackerFactory("salus", {
+    createDebugAdapterTracker(session) {
+      const messages = [];
+      sessions.push({session, messages});
+      return { onDidSendMessage: message => messages.push(message) };
+    }
+  });
+  let accept;
+  try {
+    await config.update("inputFile", inputName, scope);
+    const pick = vscode.commands.executeCommand("salus.exploreSchedules", uri);
+    // In this isolated VS Code window accept the first actual Quick Pick item (the panic).
+    accept = setInterval(() => vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem"), 150);
+    await until("exploration result selected in the editor", () => sessions.length === 1);
+    clearInterval(accept);
+    await pick;
+    const {session, messages} = sessions[0];
+    await until("reproduced panic", () => messages.some(m => m.body?.reason === "exception"));
+    const {stackFrames} = await session.customRequest("stackTrace", {threadId: 1});
+    assert.equal(source.split("\n")[stackFrames[0].line - 1].trim(), "assert(count == 2);");
+    assert.equal((await session.customRequest("evaluate", {expression: "count", frameId: stackFrames[0].id})).result, "1");
+    assert.equal((await session.customRequest("evaluate", {expression: "text", frameId: stackFrames[0].id})).result, "<masked>");
+    assert.doesNotMatch(JSON.stringify(messages), /EDITOR-INPUT-CANARY/);
+    const schedulePath = session.configuration.schedulePath;
+    assert.match(schedulePath, /^v1\./);
+    await session.customRequest("continue", {threadId: 1});
+    await until("replayed debug session ended", () => messages.some(m => m.event === "terminated"));
+    assert.equal(messages.find(m => m.event === "exited").body.exitCode, 1);
+    for (const runMode of ["ast", "mir", "native"]) {
+      const index = sessions.length;
+      assert.ok(await vscode.debug.startDebugging(folder, {
+        type: "salus", request: "launch", name: "Salus 스케줄 " + runMode, program: uri.fsPath,
+        schedulePath, scheduleInput: inputName, runMode
+      }, {noDebug: true}));
+      await until("schedule run " + runMode, () => sessions[index]?.messages.some(m => m.event === "terminated"));
+      assert.equal(sessions[index].messages.find(m => m.event === "exited").body.exitCode, 1);
+    }
+  } finally {
+    clearInterval(accept);
+    if (sessions.some(s => s.session.id === vscode.debug.activeDebugSession?.id)) await vscode.debug.stopDebugging();
+    await config.update("inputFile", undefined, scope);
+    tracker.dispose();
+  }
+}
+
 async function checkRunProfiles(vscode, work, compiler) {
   const name = "실행 'profile $x'.sal";
   const file = path.join(work, name);
@@ -290,6 +348,14 @@ async function checkRunAndBuild(vscode, work, extension) {
     assert.equal(ast.code, 0);
     await config.update("run.engine", "mir", target);
     assert.deepEqual(await command(run, 1), [{ process: compiler, args: ["run", "--engine", "mir", source], code: 0 }]);
+    const picked = command("salus.runFileWith", 1);
+    const accept = setInterval(() => vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem"), 150);
+    try {
+      assert.deepEqual(await picked, [ast]);
+    } finally {
+      clearInterval(accept);
+    }
+    assert.deepEqual(await command(run, 1), [{ process: compiler, args: ["run", "--engine", "mir", source], code: 0 }]);
 
     const build = { process: compiler, args: ["build", "-o", output, source], code: 0 };
     assert.deepEqual(await command("salus.buildFile", 1), [build]);
@@ -353,6 +419,7 @@ async function checkRunAndBuild(vscode, work, extension) {
   await config.update("compilerPath", undefined, target);
   await checkDebugger(vscode, work);
   await checkPanic(vscode, work);
+  await checkSchedules(vscode, work);
   await checkRunProfiles(vscode, work, compiler);
 }
 

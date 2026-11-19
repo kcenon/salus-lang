@@ -16,6 +16,13 @@ inline int& sync_depth() noexcept {
     return depth;
 }
 
+struct SyncRegion {
+    SyncRegion() { ++sync_depth(); }
+    ~SyncRegion() { --sync_depth(); }
+    SyncRegion(const SyncRegion&) = delete;
+    SyncRegion& operator=(const SyncRegion&) = delete;
+};
+
 // Nested sync() calls have their own next handle until they return.
 inline thread_local std::coroutine_handle<>* active_slot = nullptr;
 
@@ -105,10 +112,7 @@ public:
     T sync() {
         if (!h_) throw std::logic_error("sync on empty routine");
         if (!h_.done()) {
-            struct Depth {
-                Depth() { ++detail::sync_depth(); }
-                ~Depth() { --detail::sync_depth(); }
-            } depth;
+            detail::SyncRegion depth;
             detail::resume_chain(h_);
         }
         if (!h_.done()) {

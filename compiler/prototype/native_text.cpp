@@ -1,4 +1,5 @@
 #include "native_text.hpp"
+#include "task_runtime.hpp"
 #include "scalar_io.hpp"
 
 #include <array>
@@ -98,7 +99,7 @@ Text* salus_read_line() {
     // Make pending prompts visible before blocking on input.
     std::cout.flush();
     std::string line;
-    if (!salus::read_text_line(std::cin, line)) return nullptr; // The call site raises a Salus panic.
+    if (!salus::read_text_line(salus::coop::StackTasks::input(), line)) return nullptr;
     return new Builder(std::move(line));
 }
 

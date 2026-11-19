@@ -2231,10 +2231,10 @@ std::string display(const Value& value, const Type& type) {
 // and output streams are shared. Spawn checks that all arguments are Copy.
 class Interpreter {
 public:
-    static coop::Routine<int> task(const Analysis& analysis, std::ostream& out, std::ostream& audit,
+    static coop::Routine<int> task(const Analysis& analysis, std::istream& in, std::ostream& out, std::ostream& audit,
                                    coop::Scheduler& scheduler, const Function& fn,
                                    std::vector<Value> args, Position pos) {
-        Interpreter interpreter(analysis, out, audit, scheduler);
+        Interpreter interpreter(analysis, in, out, audit, scheduler);
         const Value result = co_await interpreter.call(fn, std::move(args), pos);
         interpreter.drain(0);
         // i32 results are returned as is; void (spawned children included) yields zero.
@@ -2242,8 +2242,8 @@ public:
     }
 
 private:
-    Interpreter(const Analysis& analysis, std::ostream& out, std::ostream& audit, coop::Scheduler& scheduler)
-        : analysis_(analysis), out_(out), audit_(audit), scheduler_(scheduler) {}
+    Interpreter(const Analysis& analysis, std::istream& in, std::ostream& out, std::ostream& audit, coop::Scheduler& scheduler)
+        : analysis_(analysis), in_(in), out_(out), audit_(audit), scheduler_(scheduler) {}
 
     using Env = Bindings<Value>;
     // The owned part of the value is held in returns_ while the exception travels.
@@ -2754,7 +2754,7 @@ private:
         for (const Expr& arg : call.args) {
             args.push_back(co_await eval(arg, env));
         }
-        auto child = task(analysis_, out_, audit_, scheduler_, *info(call).callee, std::move(args), call.pos);
+        auto child = task(analysis_, in_, out_, audit_, scheduler_, *info(call).callee, std::move(args), call.pos);
         co_await scheduler_.spawn(scope.group, std::move(child), e.pos);
         co_return Value{};
     }
@@ -2835,7 +2835,7 @@ private:
         case Builtin::ReadLine: {
             out_.flush(); // Make prompts visible before blocking.
             Value v;
-            if (!read_text_line(std::cin, v.text)) {
+            if (!read_text_line(in_, v.text)) {
                 fail(e.pos, "E_RUNTIME", "cannot read a UTF-8 input line");
             }
             co_return v;
@@ -2925,11 +2925,11 @@ private:
         }
         case Method::AtomicLoad: {
             Value v;
-            v.integer = scheduler_.load(*receiver.atomic, e.pos);
+            v.integer = co_await scheduler_.load(*receiver.atomic, e.pos);
             co_return v;
         }
         case Method::AtomicStore: {
-            scheduler_.store(*receiver.atomic, args.at(0).integer, e.pos);
+            co_await scheduler_.store(*receiver.atomic, args.at(0).integer, e.pos);
             co_return Value{};
         }
         case Method::Clone:
@@ -2994,6 +2994,7 @@ private:
     }
 
     const Analysis& analysis_;
+    std::istream& in_;
     std::ostream& out_;
     std::ostream& audit_;
     coop::Scheduler& scheduler_;
@@ -3023,17 +3024,22 @@ void check(const Program& program) {
 // first; an invalid program is rejected before any output is produced.
 void execute(const Program& checked_program, std::ostream& out, std::ostream& audit,
              RunOptions options) {
-    const auto analysis = detail::analyze(checked_program);
-    coop::Scheduler scheduler(options.child_first, options.task_trace, options.newest_first);
+    detail::execute_checked(detail::analyze(checked_program), out, audit, options);
+}
+
+std::optional<int> detail::execute_checked(const Analysis& analysis, std::ostream& out, std::ostream& audit,
+                                           const RunOptions& options) {
+    coop::Scheduler scheduler(options);
     const Function& main = *analysis.main;
-    const int result =
-        scheduler.run(Interpreter::task(analysis, out, audit, scheduler, main, {}, main.pos), main.pos);
+    auto& in = options.input ? *options.input : std::cin;
+    const int result = scheduler.run(Interpreter::task(analysis, in, out, audit, scheduler, main, {}, main.pos), main.pos);
+    const bool returns_i32 = analysis.signatures.at(&main).result.kind == Kind::Int32;
     if (options.result_trace != nullptr) {
         out.flush(); // Program output comes first.
-        const bool returns_i32 = analysis.signatures.at(&main).result.kind == Kind::Int32;
         *options.result_trace << (returns_i32 ? "result i32:" + std::to_string(result) + "\n" : "result unit\n");
         options.result_trace->flush();
     }
+    return returns_i32 ? std::optional{result} : std::nullopt;
 }
 
 void execute(const Program& checked_program, std::ostream& out, std::ostream& audit) {

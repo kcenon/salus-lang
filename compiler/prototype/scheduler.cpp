@@ -1,4 +1,5 @@
 #include "scheduler.hpp"
+#include "schedule_path.hpp"
 
 #include <algorithm>
 #include <iterator>
@@ -163,8 +164,9 @@ Channel::Channel(std::int32_t positive_capacity) : capacity(positive_capacity) {
     if (positive_capacity <= 0) throw std::invalid_argument("channel capacity must be positive");
 }
 
-Scheduler::Scheduler(bool child_first, std::ostream* optional_trace, bool newest_first, TaskHit hit)
-    : child_first_(child_first), newest_first_(newest_first), trace_(optional_trace), hit_(std::move(hit)) {}
+Scheduler::Scheduler(const RunOptions& options, TaskHit hit)
+    : child_first_(options.child_first), newest_first_(options.newest_first), choices_(options.choices),
+      trace_(options.task_trace), hit_(std::move(hit)) {}
 
 Scheduler::~Scheduler() {
     clear_tasks();
@@ -220,45 +222,52 @@ Routine<int> Scheduler::spawn(std::shared_ptr<Group> group, Routine<int> child, 
     emit(parent->id, "spawn child=" + std::to_string(t->id), "task.spawn", pos);
     if (child_first_ || newest_first_) ready_.push_front(t->id);
     else ready_.push_back(t->id);
-    if (child_first_) co_await YieldAwaiter{this, parent};
+    if (child_first_ || can_switch()) co_await YieldAwaiter{this, parent};
     co_return 0;
 }
 
 Routine<int> Scheduler::join(std::shared_ptr<Group> group, Position pos) {
     if (!group) throw std::logic_error("join requires a group");
+    if (can_switch()) co_await YieldAwaiter{this, current_};
     co_await Waiter(this, Op::Join, pos, nullptr, group.get(), 0);
     co_return 0;
 }
 
 Routine<int> Scheduler::send(std::shared_ptr<Channel> channel, std::int32_t value, Position pos) {
     if (!channel) throw std::logic_error("send requires a channel");
+    if (can_switch()) co_await YieldAwaiter{this, current_};
     co_await Waiter(this, Op::Send, pos, channel.get(), nullptr, value);
     co_return 0;
 }
 
 Routine<int> Scheduler::receive(std::shared_ptr<Channel> channel, Position pos) {
     if (!channel) throw std::logic_error("receive requires a channel");
+    if (can_switch()) co_await YieldAwaiter{this, current_};
     std::int32_t v = co_await Waiter(this, Op::Receive, pos, channel.get(), nullptr, 0);
     co_return v;
 }
 
 std::int32_t Scheduler::now() const { return now_; }
 
-std::int32_t Scheduler::load(AtomicI32& cell, Position pos) {
+Routine<int> Scheduler::load(AtomicI32& cell, Position pos, bool synchronous) {
     if (!current_) throw std::logic_error("atomic load outside a running task");
+    if (!synchronous && can_switch()) co_await YieldAwaiter{this, current_};
     const auto value = cell.value_.load(std::memory_order_seq_cst);
     emit(current_->id, "seqcst-load", "task.seqcst-load", pos);
-    return value;
+    co_return value;
 }
 
-void Scheduler::store(AtomicI32& cell, std::int32_t value, Position pos) {
+Routine<int> Scheduler::store(AtomicI32& cell, std::int32_t value, Position pos, bool synchronous) {
     if (!current_) throw std::logic_error("atomic store outside a running task");
+    if (!synchronous && can_switch()) co_await YieldAwaiter{this, current_};
     cell.value_.store(value, std::memory_order_seq_cst);
     emit(current_->id, "seqcst-store", "task.seqcst-store", pos);
+    co_return 0;
 }
 
 Routine<int> Scheduler::sleep_until(std::int32_t tick, Position pos) {
     if (tick < 0) fail("clock", pos, "timer tick must be nonnegative");
+    if (can_switch()) co_await YieldAwaiter{this, current_};
     co_await Waiter(this, Op::Sleep, pos, nullptr, nullptr, tick);
     co_return 0;
 }
@@ -458,6 +467,23 @@ void Scheduler::expire(const std::shared_ptr<Group>& g) {
     }
 }
 
+bool Scheduler::can_switch() const {
+    return choices_ && !ready_.empty() && !aborting_ && detail::sync_depth() == 0;
+}
+
+Scheduler::TaskId Scheduler::take_ready() {
+    auto pick = ready_.begin();
+    if (choices_ && !aborting_ && ready_.size() > 1) {
+        std::vector<TaskId> candidates(ready_.begin(), ready_.end());
+        std::sort(candidates.begin(), candidates.end());
+        const auto id = choices_->choose(candidates);
+        pick = std::find(ready_.begin(), ready_.end(), id);
+    }
+    const auto id = *pick;
+    ready_.erase(pick);
+    return id;
+}
+
 int Scheduler::run(Routine<int> main, Position main_pos) {
     if (running_) throw std::logic_error("scheduler is already running");
     if (!main) throw std::logic_error("run requires a routine");
@@ -480,8 +506,7 @@ int Scheduler::run(Routine<int> main, Position main_pos) {
             deadlock();
             continue;
         }
-        const TaskId id = ready_.front();
-        ready_.pop_front();
+        const TaskId id = take_ready();
         auto it = tasks_.find(id);
         if (it == tasks_.end()) continue;
         Task* t = it->second.get();
@@ -502,7 +527,14 @@ int Scheduler::run(Routine<int> main, Position main_pos) {
     clear_tasks();
     timers_.clear();
     running_ = false;
-    if (first_error_) std::rethrow_exception(first_error_);
+    if (first_error_) {
+        try { std::rethrow_exception(first_error_); }
+        catch (const Diagnostic&) {
+            if (choices_) choices_->finish();
+            throw;
+        }
+    }
+    if (choices_) choices_->finish();
     return main_result;
 }
 

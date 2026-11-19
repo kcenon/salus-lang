@@ -45,8 +45,10 @@ class Client {
         this.pending.push(message);
         this.bus.emit("message");
       },
-      launch: ({ program }) => {
-        this.child = spawn(options.binary || binary, ["debug", "--editor", program],
+      launch: ({ program, schedulePath, scheduleInput }) => {
+        const args = ["debug", "--editor", ...(schedulePath ? ["--schedule-path", schedulePath] : []),
+          ...(scheduleInput ? ["--input", scheduleInput] : []), program];
+        this.child = spawn(options.binary || binary, args,
           { stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"] });
         this.child.stdout.setEncoding("utf8").on("data", text => { this.stdout += text; });
         this.child.stderr.setEncoding("utf8").on("data", text => { this.stderr += text; });
@@ -490,6 +492,22 @@ test("the exception filter can change while the faulting input instruction is wa
     assert.equal((await c.event("exited")).body.exitCode, 1);
     assert.equal(c.history.filter(m => m.body?.reason === "exception").length, Number(enabled));
   }
+});
+
+test("an explored failure replays in the debugger at the lost update with the original scalar", async t => {
+  const src = fs.readFileSync(path.resolve(__dirname, "../../../examples/lost_update.sal"), "utf8").split("\n");
+  const c = new Client(t, src);
+  const run = spawnSync(binary, ["run", "--explore-schedules", c.program], {encoding: "utf8"});
+  assert.equal(run.status, 1);
+  const { failure } = JSON.parse(run.stdout);
+  await c.start([], false, true, { schedulePath: failure.schedulePath, stopOnPanic: true });
+  assert.equal((await c.event("stopped")).body.reason, "exception");
+  const [frame] = await c.stack();
+  assert.deepEqual([frame.name, frame.line, (await c.locals(frame)).values.count], ["main", failure.line, "1"]);
+  await c.request("continue", {threadId: 1});
+  assert.equal((await c.event("exited")).body.exitCode, 1);
+  assert.equal(c.stderr, run.stderr);
+  assert.equal(c.history.filter(m => m.event === "stopped").length, 1);
 });
 
 test("lexical scopes, shadowing and moves reflect the real frame and aggregate text stays private", async t => {

@@ -1,6 +1,8 @@
 #include "task_runtime.hpp"
+#include "schedule_path.hpp"
 
 #include <condition_variable>
+#include <iostream>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -23,6 +25,7 @@ struct Request {
     StackTasks::Body child{};
     std::int32_t reply = 0;
     std::exception_ptr error{};
+    bool synchronous = false; // A synchronous destructor may use atomics without yielding.
 };
 
 // The coordinator has the only runnable Salus task. A worker lends its
@@ -34,8 +37,8 @@ struct HardStop {}; // Skip remaining language cleanup when the scheduler destro
 
 class Worker {
 public:
-    Worker(StackTasks::Body body, Position pos) try
-        : thread_([this, body = std::move(body)] {
+    Worker(StackTasks::Body body, Position pos, const RunOptions& opts) try
+        : options(opts), thread_([this, body = std::move(body)] {
             current_worker = this;
             try { result_ = body(); }
             catch (...) { error_ = std::current_exception(); }
@@ -86,6 +89,7 @@ public:
     // is parked. The worker can read it while running normal lexical cleanup.
     std::shared_ptr<Group> cancellation;
     TaskPanic observer; // Handed to the coordinator on this worker's first request.
+    const RunOptions& options;
 
     int result() const {
         if (error_) std::rethrow_exception(error_);
@@ -111,10 +115,11 @@ struct Runtime {
     std::map<std::int32_t, std::shared_ptr<Group>> groups;
     std::map<std::int32_t, AtomicI32> atomics;
     std::int32_t next_handle = 0;
+    const RunOptions& options;
     Scheduler scheduler;
 
-    Runtime(const RunOptions& options, TaskHit hit)
-        : scheduler(options.child_first, options.task_trace, options.newest_first, std::move(hit)) {}
+    Runtime(const RunOptions& opts, TaskHit hit)
+        : options(opts), scheduler(opts, std::move(hit)) {}
 
     std::int32_t handle() {
         if (next_handle == std::numeric_limits<std::int32_t>::max())
@@ -123,7 +128,7 @@ struct Runtime {
     }
 
     Routine<int> task(StackTasks::Body body, Position entry) {
-        Worker worker(std::move(body), entry);
+        Worker worker(std::move(body), entry, options);
         std::vector<std::int32_t> opened;
         while (auto* request = worker.next()) {
             if (worker.observer) scheduler.observe_panics(std::exchange(worker.observer, {}));
@@ -183,10 +188,10 @@ struct Runtime {
                     atomics.try_emplace(request->reply, request->value);
                     break;
                 case Op::Load:
-                    request->reply = scheduler.load(atomics.at(id), pos);
+                    request->reply = co_await scheduler.load(atomics.at(id), pos, request->synchronous);
                     break;
                 case Op::Store:
-                    scheduler.store(atomics.at(id), request->value, pos);
+                    co_await scheduler.store(atomics.at(id), request->value, pos, request->synchronous);
                     break;
                 }
             } catch (const Cancelled& cancel) {
@@ -207,6 +212,7 @@ struct Runtime {
 
 std::int32_t call(Request request) {
     if (!current_worker) throw std::logic_error("task operation outside a stack task");
+    request.synchronous = detail::sync_depth() != 0;
     return current_worker->call(std::move(request));
 }
 
@@ -219,6 +225,14 @@ int StackTasks::run(const RunOptions& options, TaskHit hit, Position pos, Body m
 
 void StackTasks::observe_panics(TaskPanic observer) {
     if (current_worker) current_worker->observer = std::move(observer);
+}
+
+std::istream& StackTasks::input() {
+    return current_worker && current_worker->options.input ? *current_worker->options.input : std::cin;
+}
+
+void StackTasks::finish_schedule() {
+    if (current_worker && current_worker->options.choices) current_worker->options.choices->finish();
 }
 
 std::int32_t StackTasks::channel(std::int32_t capacity, Position pos) {

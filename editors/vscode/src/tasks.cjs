@@ -2,6 +2,7 @@ const path = require("node:path");
 const fs = require("node:fs/promises");
 const vscode = require("vscode");
 const { resolveCompiler, resolveClang, savedSource, programDirectory } = require("./compiler.cjs");
+const { exploreSchedules, scheduleArgs } = require("./schedules.cjs");
 
 const exe = process.platform === "win32" ? ".exe" : "";
 const foldCase = process.platform === "win32" || process.platform === "darwin";
@@ -105,7 +106,7 @@ function activateTasks(context) {
     const release = () => busy.delete(key);
     try {
       const job = await startTask(task(target, "빌드", target.compiler,
-        ["build", "-o", output.file, target.source], { build: true, clang }), options);
+        ["build", "-o", output.file, ...scheduleArgs({schedulePath: options?.schedulePath}), target.source], { build: true, clang }), options);
       const code = await job.done;
       if (code !== 0) {
         const error = new Error(`${target.name} 빌드를 완료하지 못했습니다. 작업 터미널을 확인하세요.`);
@@ -122,13 +123,14 @@ function activateTasks(context) {
   async function startProgram(target, mode, options) {
     if (mode === undefined) mode = vscode.workspace.getConfiguration("salus.run", target.uri).get("engine", "ast");
     if (mode === "ast" || mode === "mir") {
-      const args = mode === "mir" ? ["run", "--engine", "mir", target.source] : ["run", target.source];
+      const args = ["run", ...(mode === "mir" ? ["--engine", "mir"] : []), ...scheduleArgs(options), target.source];
       return startTask(task(target, "실행", target.compiler, args), options);
     }
     if (mode !== "native") throw new Error("Salus 실행 방식을 ast, mir, native 중에서 선택하세요.");
     const { output, release } = await build(target, options);
     try {
-      const job = await startTask(task(target, "실행", output.file, [], { compiler: false }), options);
+      const args = scheduleArgs({scheduleInput: options?.scheduleInput});
+      const job = await startTask(task(target, "실행", output.file, args, { compiler: false }), options);
       return { done: job.done.finally(release) };
     } catch (error) {
       release();
@@ -138,6 +140,8 @@ function activateTasks(context) {
 
   const commands = {
     "salus.runFile": target => startProgram(target),
+    "salus.runFileWith": (target, mode) => startProgram(target, mode),
+    "salus.exploreSchedules": exploreSchedules,
     async "salus.buildFile"(target) {
       const { output, release } = await build(target);
       release();
@@ -149,8 +153,20 @@ function activateTasks(context) {
   for (const [name, handler] of Object.entries(commands)) {
     context.subscriptions.push(vscode.commands.registerCommand(name, async arg => {
       try {
-        const target = await prepare(arg, context);
-        if (target) await handler(target);
+        // Keep the invoked editor as the target while the user chooses an engine.
+        const uri = arg instanceof vscode.Uri ? arg : vscode.window.activeTextEditor?.document.uri;
+        let mode;
+        if (name === "salus.runFileWith") {
+          const selected = await vscode.window.showQuickPick([
+            { label: "AST 인터프리터", mode: "ast" },
+            { label: "MIR 인터프리터", mode: "mir" },
+            { label: "네이티브 빌드 후 실행", mode: "native" }
+          ], { title: "Salus 실행 방식", placeHolder: "이번에 사용할 실행 방식을 선택하세요." });
+          if (!selected) return;
+          mode = selected.mode;
+        }
+        const target = await prepare(uri, context);
+        if (target) await handler(target, mode);
       } catch (error) {
         vscode.window.showErrorMessage(error.message);
       }

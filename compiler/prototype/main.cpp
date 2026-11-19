@@ -10,17 +10,23 @@
 // Exit status:
 //   0  success (including -h / --help), or a debug session ended by its client
 //   1  a language diagnostic or runtime error was reported
-//   2  usage error or the source file could not be read
+//   2  invalid arguments, unreadable files or a schedule that cannot be replayed
+//   3  schedule exploration stopped with untested branches at a configured bound
 
 #include "mir.hpp"
+#include "analysis.hpp"
+#include "schedule_path.hpp"
 #include "syntax.hpp"
 
 #include <exception>
+#include <charconv>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <cstddef>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 
@@ -29,14 +35,16 @@ namespace {
 constexpr int exit_ok = 0;
 constexpr int exit_diagnosed = 1;
 constexpr int exit_usage = 2;
+constexpr int exit_limited = 3;
 
 constexpr std::string_view usage_text =
     "usage: salus check FILE\n"
     "       salus check --stdin NAME\n"
-    "       salus run [--engine ast|mir] [--schedule ORDER] [--trace-tasks] [--trace-mir] [--trace-result] FILE\n"
-    "       salus emit-llvm [--sanitize-native] [--schedule ORDER] [--trace-tasks] [--trace-mir] [--trace-result] FILE\n"
-    "       salus build -o OUTPUT [--sanitize-native] [--schedule ORDER] [--trace-tasks] [--trace-mir] [--trace-result] FILE\n"
-    "       salus debug [--editor] [--schedule ORDER] [--trace-tasks] [--trace-mir] [--trace-result] FILE\n"
+    "       salus run [--engine ast|mir] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE\n"
+    "       salus run [--engine ast|mir] --explore-schedules [--max-schedules N] [--schedule-depth N] [--input FILE] FILE\n"
+    "       salus emit-llvm [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE\n"
+    "       salus build -o OUTPUT [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE\n"
+    "       salus debug [--editor] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE\n"
     "       salus -h | --help\n"
     "\n"
     "  check  parse and verify FILE without running it\n"
@@ -45,6 +53,10 @@ constexpr std::string_view usage_text =
     "         ast (default) supports the whole prototype. mir supports string interpolation, RAS/LPS geometry,\n"
     "         channels, virtual timeouts and SeqCst atomics\n"
     "         --schedule receiver-first (default), sender-first, deadline-first, store-first or load-first\n"
+    "         --explore-schedules searches task choices and prints a JSON report (exit 3 on a bound)\n"
+    "         --max-schedules N (default 256) and --schedule-depth N (default 8) bound this search\n"
+    "         --schedule-path TOKEN reproduces a reported order in run, debug, build or emit-llvm\n"
+    "         --input FILE supplies program input to run/debug; exploration and path replay default to empty input\n"
     "         deadline-first keeps the parent running at spawn and expires deadlines on ties\n"
     "         store-first queues children in order, load-first queues the newest child first\n"
     "         --trace-tasks writes scheduler events to standard error\n"
@@ -52,7 +64,7 @@ constexpr std::string_view usage_text =
     "  emit-llvm  write LLVM IR lowered from checked MIR to standard output\n"
     "  build  compile the same MIR to a host executable using clang++ (SALUS_CLANGXX overrides it)\n"
     "         --sanitize-native marks LLVM functions for ASan and links the ASan/UBSan runtime from make sanitized-runtime\n"
-    "         a task executable accepts --schedule ORDER at launch to override the build default\n"
+    "         a task executable accepts --schedule ORDER or --schedule-path TOKEN at launch, and --input FILE\n"
     "         --trace-mir records executed MIR coverage points and their source locations\n"
     "  debug  verify FILE, then run it in the MIR interpreter under a source debugger\n"
     "         reads debugger commands from standard input and writes the debugger to standard error\n"
@@ -107,17 +119,104 @@ struct Command {
     bool sanitize_native = false;
     bool editor = false;
     std::string output;
+    bool explore = false;
+    std::optional<unsigned> max_schedules, schedule_depth;
+    std::optional<salus::coop::SchedulePath> schedule_path;
+    std::optional<std::string> input_file;
 };
+
+// Speculative runs must not repeat the program's output or audit text on the user's terminal.
+struct Discard : std::streambuf {
+    int_type overflow(int_type c) override { return traits_type::not_eof(c); }
+    std::streamsize xsputn(const char*, std::streamsize n) override { return n; }
+};
+
+template<class Execute>
+int explore_schedules(const std::string& file, const Command& command, std::istream& input, Execute execute) {
+    using namespace salus::coop;
+    const unsigned limit = command.max_schedules.value_or(256), depth = command.schedule_depth.value_or(8);
+    salus::RunOptions options = command.options;
+    options.input = &input;
+    Discard discard;
+    std::ostream sink(&discard);
+    struct Outcome { unsigned count = 0; std::string path; };
+    std::map<std::optional<int>, Outcome> outcomes;
+    std::optional<SchedulePath> path{std::in_place};
+    std::optional<salus::Diagnostic> failure;
+    bool depth_limited = false;
+    unsigned runs = 0;
+    while (path && runs < limit) {
+        ++runs;
+        input.clear();
+        input.seekg(0);
+        ScheduleRun choices(*path, depth);
+        options.choices = &choices;
+        try {
+            const auto value = execute(options, sink);
+            auto& outcome = outcomes[value];
+            if (outcome.count++ == 0) outcome.path = format_schedule_path(*path);
+        } catch (const salus::Diagnostic& d) {
+            if (d.code != "E_RUNTIME") throw;
+            failure = d;
+        }
+        depth_limited |= choices.depth_limited();
+        if (failure) break;
+        path = choices.next_path();
+    }
+    const bool run_limited = !failure && path.has_value();
+    const bool limited = depth_limited || run_limited;
+    std::cout << "{\"status\":\"" << (failure ? "panic" : limited ? "limited" : "complete")
+              << "\",\"runs\":" << runs << ",\"maxSchedules\":" << limit << ",\"maxDepth\":" << depth
+              << ",\"runLimit\":" << (run_limited ? "true" : "false")
+              << ",\"depthLimit\":" << (depth_limited ? "true" : "false") << ",\"outcomes\":[";
+    bool comma = false;
+    for (const auto& [result, outcome] : outcomes) {
+        if (comma) std::cout << ',';
+        comma = true;
+        std::cout << "{\"result\":" << (result ? std::to_string(*result) : "null") << ",\"runs\":" << outcome.count
+                  << ",\"schedulePath\":\"" << outcome.path << "\"}";
+    }
+    std::cout << ']';
+    if (failure) {
+        std::cout << ",\"failure\":{\"code\":\"E_RUNTIME\",\"line\":" << failure->pos.line
+                  << ",\"column\":" << failure->pos.column << ",\"schedulePath\":\""
+                  << format_schedule_path(*path) << "\"}";
+    }
+    std::cout << "}\n" << std::flush;
+    if (failure) report(file, *failure);
+    return failure ? exit_diagnosed : limited ? exit_limited : exit_ok;
+}
 
 int compile(const std::string& path, const std::string& source, const Command& command, const char* driver) {
     try {
         const salus::Program program = salus::parse(source);
-        const auto& options = command.options;
+        auto options = command.options;
+        std::optional<salus::coop::ScheduleRun> choices;
+        if (command.schedule_path) options.choices = &choices.emplace(*command.schedule_path);
+        std::istringstream input;
+        if (command.input_file) {
+            const auto bytes = read_file(*command.input_file);
+            if (!bytes) { std::cerr << "salus: cannot read program input file\n"; return exit_usage; }
+            input.str(*bytes);
+        }
+        if (command.input_file || choices) options.input = &input;
         auto lower = [&](bool debug) {
             auto module = salus::mir::lower(program, debug);
-            if (options.task_trace) module.tasks = true;
+            if (options.task_trace || choices) module.tasks = true;
             return module;
         };
+        if (command.explore) {
+            if (command.action == Action::RunAst) {
+                const auto analysis = salus::detail::analyze(program);
+                return explore_schedules(path, command, input, [&](const auto& opts, auto& sink) {
+                    return salus::detail::execute_checked(analysis, sink, sink, opts);
+                });
+            }
+            const auto module = lower(false);
+            return explore_schedules(path, command, input, [&](const auto& opts, auto& sink) {
+                return salus::mir::run(module, sink, sink, command.hits ? &std::cerr : nullptr, opts);
+            });
+        }
         switch (command.action) {
         case Action::Check:
             salus::check(program);
@@ -149,6 +248,9 @@ int compile(const std::string& path, const std::string& source, const Command& c
         }
         std::cout.flush();
         return exit_ok;
+    } catch (const salus::coop::ScheduleMismatch& mismatch) {
+        std::cerr << "salus: " << mismatch.what() << '\n';
+        return exit_usage;
     } catch (const salus::Diagnostic& diagnostic) {
         std::cout.flush(); // Output printed before a runtime error stays ahead of it.
         report(path, diagnostic);
@@ -204,6 +306,21 @@ int main(int argc, char** argv) {
                 settings.sanitize_native = true;
             } else if (arg == "--editor" && command == "debug" && !settings.editor) {
                 settings.editor = true;
+            } else if (arg == "--explore-schedules" && command == "run" && !settings.explore) {
+                settings.explore = true;
+            } else if ((arg == "--max-schedules" || arg == "--schedule-depth") && command == "run" && i + 1 < argc - 1) {
+                auto& field = arg == "--max-schedules" ? settings.max_schedules : settings.schedule_depth;
+                const std::string_view number = argv[++i];
+                unsigned value = 0;
+                const auto [end, error] = std::from_chars(number.data(), number.data() + number.size(), value);
+                if (field || error != std::errc{} || end != number.data() + number.size() ||
+                    (arg == "--max-schedules" && !value)) return usage_error("invalid or repeated exploration bound");
+                field = value;
+            } else if (arg == "--schedule-path" && !settings.schedule_path && i + 1 < argc - 1) {
+                settings.schedule_path = salus::coop::parse_schedule_path(argv[++i]);
+                if (!settings.schedule_path) return usage_error("invalid schedule path (expected v1 or v1.TASK/WIDTH...)");
+            } else if (arg == "--input" && !native && !settings.input_file && i + 1 < argc - 1) {
+                settings.input_file = argv[++i];
             } else if (arg == "--trace-mir" && !settings.hits) {
                 settings.hits = true;
             } else if (arg == "--trace-tasks" && !options.task_trace) {
@@ -219,6 +336,10 @@ int main(int argc, char** argv) {
                 return usage_error("unknown, incomplete or repeated option '" + std::string(arg) + "'");
             }
         }
+        if ((settings.explore && (schedule_set || settings.schedule_path)) || (schedule_set && settings.schedule_path))
+            return usage_error("select one of --schedule, --schedule-path and --explore-schedules");
+        if (!settings.explore && (settings.max_schedules || settings.schedule_depth))
+            return usage_error("exploration bounds require --explore-schedules");
         if (settings.action == Action::RunAst && settings.hits) return usage_error("--trace-mir requires a MIR backend");
         if (settings.action == Action::Build && settings.output.empty()) return usage_error("build requires -o OUTPUT");
         if (settings.editor && !salus::mir::editor_channels_open())

@@ -185,7 +185,7 @@ struct Module {
 // Runs the common whole-program checker first. Debug lowering adds a Site
 // before every statement and contract plus the bindings they can observe.
 Module lower(const salus::Program& program, bool debug = false);
-void run(const Module& module, std::ostream& out, std::ostream& audit,
+std::optional<int> run(const Module& module, std::ostream& out, std::ostream& audit,
          std::ostream* hits, const RunOptions& options, Debugger* debugger = nullptr);
 
 // Runs a debug-lowered module under a source debugger: on the terminal

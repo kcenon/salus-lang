@@ -1,10 +1,13 @@
 #include "native_cell.hpp"
 #include "native_error.hpp"
+#include "schedule_path.hpp"
+#include "task_runtime.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
+#include <iostream>
 #include <memory>
 #include <string>
 #include <utility>
@@ -43,6 +46,11 @@ bool unwinding() { return child_unwind_depth != 0 || std::uncaught_exceptions() 
 
 [[noreturn]] void raise(const char* source, std::int32_t line, std::int32_t col, std::string message) {
     if (unwinding()) {
+        try { salus::coop::StackTasks::finish_schedule(); }
+        catch (const salus::coop::ScheduleMismatch& mismatch) {
+            std::cerr << "salus: " << mismatch.what() << '\n';
+            std::exit(2);
+        }
         salus_report_error(source, line, col, ("double panic while unwinding: " + message).c_str());
         std::exit(1);
     }
@@ -82,6 +90,7 @@ void salus_owned_drop(Object* ptr, std::int32_t depth) {
         if (object->destructor) {
             if (object->hit) object->hit(unwinding(), object->created.line, object->created.column);
             Depth cleanup(destructor_depth);
+            salus::coop::detail::SyncRegion synchronous;
             object->destructor(depth, object.get());
         }
         drop_children();
