@@ -151,14 +151,16 @@ $ salus run gateway.sal --trace=calls,net,phi --trace-out=trace.json
 
 ### 4.4.6 REPL
 
-`salus repl`에서는 모듈을 불러와 함수 단위로 실험한다.
+`salus repl [모듈.sal]`은 AST 인터프리터에서 모듈을 불러와 함수 단위로 실험한다. 같은 세션에서 선언한 바인딩, 입력 위치와 가상 시계를 유지한다. VS Code 통합 터미널에서도 같은 명령을 사용할 수 있다. [REPL 사용 예](usage.md#대화형-인터프리터에서-함수-시험하기)
 
 | 명령 | 동작 |
 |---|---|
-| `:load study.dcm` | 파일을 불러온다 |
+| `:load examples/prototype.sal` | 소스 모듈을 검사하고 새 범위에서 연다 |
 | `:type expr` | 식의 타입을 보여 준다 |
 | `:own x` | `x`의 현재 소유권 상태를 보여 준다 |
-| `:trace on` | 트레이스를 켠다 |
+| `:trace on` | 태스크 스케줄과 가상 시계 이벤트를 표시한다 |
+
+DICOM 파일을 여는 `:load study.dcm`은 DICOM 입력 지원 단계의 설계 항목이다.
 
 ## 4.5 네이티브 컴파일러
 

@@ -5,7 +5,7 @@
 
 Salus는 의료 시스템(Network, PACS, 3D View Rendering, HL7)을 1차 대상으로 삼는 **안전 우선 시스템 프로그래밍 언어**다.
 
-[시제품으로 첫 프로그램 실행하기](docs/usage.md) · [VS Code에서 Salus 실행·디버깅·빌드하기](editors/vscode/README.md) · [문서 예제와 주장 검사하기](tools/doccheck/README.md)
+[시제품으로 첫 프로그램 실행하기](docs/usage.md) · [VS Code에서 Salus 실행·디버깅·빌드하기](editors/vscode/README.md) · [REPL에서 함수 시험하기](docs/usage.md#대화형-인터프리터에서-함수-시험하기) · [문서 예제와 주장 검사하기](tools/doccheck/README.md)
 
 - **뼈대**: Modern C++의 실행 모델(제로 비용 추상화, RAII, 값 의미론, 템플릿·컨셉)을 쓴다.
 - **안전장치**: Rust의 소유권·대여·`Result` 체계로 safe 코드에서 정의되지 않은 동작(UB)을 없앤다 [CL-05] [CL-25]. `unsafe`와 FFI 구간은 따로 격리하고 근거를 남긴다.

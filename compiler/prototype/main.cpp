@@ -15,15 +15,15 @@
 
 #include "mir.hpp"
 #include "analysis.hpp"
+#include "cli_file.hpp"
 #include "replay_fingerprint.hpp"
+#include "repl.hpp"
 #include "scalar_io.hpp"
 #include "schedule_path.hpp"
 #include "syntax.hpp"
 
 #include <exception>
 #include <charconv>
-#include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <map>
 #include <cstddef>
@@ -31,6 +31,11 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -42,6 +47,7 @@ constexpr int exit_limited = 3;
 constexpr std::string_view usage_text =
     "usage: salus check FILE\n"
     "       salus check --stdin NAME\n"
+    "       salus repl [--input FILE] [MODULE.sal]\n"
     "       salus run [--engine ast|mir] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE\n"
     "       salus run [--engine ast|mir] --explore-schedules [--max-schedules N] [--schedule-depth N] [--input FILE] FILE\n"
     "       salus emit-llvm [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE\n"
@@ -51,6 +57,7 @@ constexpr std::string_view usage_text =
     "\n"
     "  check  parse and verify FILE without running it\n"
     "         --stdin NAME reads the source from standard input and labels diagnostics with NAME\n"
+    "  repl   open a checked interactive session; type :help to list commands\n"
     "  run    verify FILE, then execute its main function\n"
     "         ast (default) supports the whole prototype. mir supports string interpolation, RAS/LPS geometry,\n"
     "         channels, virtual timeouts and SeqCst atomics\n"
@@ -78,15 +85,6 @@ constexpr std::string_view usage_text =
 int usage_error(std::string_view problem) {
     std::cerr << "salus: " << problem << '\n' << usage_text;
     return exit_usage;
-}
-
-std::optional<std::string> read_file(const std::string& path) {
-    std::error_code ec;
-    if (std::filesystem::is_directory(path, ec)) {
-        return std::nullopt;
-    }
-    std::ifstream in(path, std::ios::binary);
-    return in ? salus::read_bytes(in) : std::nullopt;
 }
 
 // Prints FILE:LINE:COLUMN: [CODE] message on one line.
@@ -197,7 +195,7 @@ int compile(const std::string& path, const std::string& source, const Command& c
         if (command.schedule_path) options.choices = &choices.emplace(*command.schedule_path);
         std::string input_bytes, fingerprint;
         if (command.input_file) {
-            auto bytes = read_file(*command.input_file);
+            auto bytes = salus::cli::read_file(*command.input_file);
             if (!bytes) { std::cerr << "salus: cannot read program input file\n"; return exit_usage; }
             input_bytes = std::move(*bytes);
         }
@@ -278,6 +276,14 @@ int compile(const std::string& path, const std::string& source, const Command& c
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc >= 2 && std::string_view(argv[1]) == "repl") {
+#ifdef _WIN32
+        const bool interactive = _isatty(_fileno(stdin));
+#else
+        const bool interactive = isatty(STDIN_FILENO);
+#endif
+        return salus::run_repl(argc - 2, argv + 2, std::cin, std::cout, std::cerr, interactive);
+    }
     if (argc == 2) {
         const std::string_view arg = argv[1];
         if (arg == "-h" || arg == "--help") {
@@ -369,7 +375,7 @@ int main(int argc, char** argv) {
     }
 
     const std::string path = argv[argc - 1];
-    const std::optional<std::string> source = read_file(path);
+    const std::optional<std::string> source = salus::cli::read_file(path);
     if (!source) {
         std::cerr << "salus: cannot read '" << path << "'\n";
         return exit_usage;

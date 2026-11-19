@@ -92,6 +92,18 @@ public:
         scopes_.pop_back();
     }
 
+    BindingMoves cell(const Statement& statement, const BindingMoves& before) {
+        scopes_.emplace_back();
+        for (const auto& [name, paths] : before) {
+            const int id = declare(name, false);
+            if (!paths.empty()) state_.moved.emplace(id, paths);
+        }
+        visit_statement(statement);
+        BindingMoves after;
+        for (const auto& [name, id] : scopes_.back()) after.emplace(name, std::move(state_.moved[id]));
+        return after;
+    }
+
 private:
     const std::function<MoveFacts(const Expr&)>& facts_;
     std::vector<bool> borrowed_;
@@ -138,26 +150,20 @@ private:
         scopes_.push_back({});
         for (const Statement& s : body) {
             if (!state_.live) break; // The rest is unreachable.
-            switch (s.kind) {
-            case Statement::Kind::Let:
-                if (!s.values.empty()) expr(s.values[0], Mode::Move);
-                declare(s.name, false); // Declared after its initializer, so `let x = x` sees the outer x.
-                break;
-            case Statement::Kind::Expression:
-                if (!s.values.empty()) expr(s.values[0], Mode::Move);
-                break;
-            case Statement::Kind::Return:
-                if (!s.values.empty()) expr(s.values[0], Mode::Move);
-                record_return();
-                state_.live = false;
-                break;
-            case Statement::Kind::Tail:
-                if (!s.values.empty()) expr(s.values[0], Mode::Move);
-                break;
-            }
+            visit_statement(s);
         }
         for (const auto& entry : scopes_.back()) state_.moved.erase(entry.second);
         scopes_.pop_back();
+    }
+
+    void visit_statement(const Statement& s) {
+        if (!s.values.empty()) expr(s.values[0], Mode::Move);
+        if (s.kind == Statement::Kind::Let) {
+            declare(s.name, false); // An initializer sees the outer binding.
+        } else if (s.kind == Statement::Kind::Return) {
+            record_return();
+            state_.live = false;
+        }
     }
 
     void expr(const Expr& e, Mode mode) {
@@ -310,6 +316,11 @@ private:
 
 void check_moves(const Function& fn, const std::function<MoveFacts(const Expr&)>& facts) {
     MoveChecker(facts).run(fn);
+}
+
+BindingMoves check_cell_moves(const Statement& cell, const BindingMoves& before,
+                              const std::function<MoveFacts(const Expr&)>& facts) {
+    return MoveChecker(facts).cell(cell, before);
 }
 
 } // namespace salus

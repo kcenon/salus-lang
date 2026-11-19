@@ -17,6 +17,7 @@
 #include "analysis.hpp"
 #include "i32.hpp"
 #include "ownership.hpp"
+#include "repl.hpp"
 #include "scalar_io.hpp"
 #include "scheduler.hpp"
 #include "spatial.hpp"
@@ -470,13 +471,13 @@ bool is_integer_literal_tree(const Expr& e) {
 
 class Checker {
 public:
-    explicit Checker(const Program& program) : program_(program) {}
+    Checker(const Program& program, Analysis& analysis) : program_(program), analysis_(analysis) {}
 
-    Analysis run() {
+    void check_module(bool require_entry = true) {
         mm_ = parse_unit("mm", Position{});
         collect_structures();
         collect_signatures();
-        check_main();
+        if (require_entry || analysis_.functions.contains("main")) check_main();
         for (const Function& fn : program_.functions) {
             check_body(fn);
         }
@@ -484,7 +485,27 @@ public:
             if (structure.destructor) check_body(*structure.destructor);
         }
         check_contract_calls();
-        return std::move(analysis_);
+    }
+
+    Type check_cell(const Statement& st, Bindings<Type>& scope, const Function& console) {
+        current_function_ = &console;
+        in_cell_ = true;
+        in_contract_ = false;
+        immediate_ = nullptr;
+        scope_depth_ = 0;
+        contract_calls_.clear();
+        if (st.kind == Statement::Kind::Return) fail(st.pos, "E_TYPE", "return requires a function");
+        const Type result = st.kind == Statement::Kind::Let ? check_let(console, st, scope)
+                                                            : check_expr(single_value(st), scope);
+        check_contract_calls();
+        return st.kind == Statement::Kind::Let ? scope.locals.at(st.name) : result;
+    }
+
+    MoveFacts move_facts(const Expr& expr) const {
+        if (expr.kind == Expr::Kind::Number) return MoveFacts{false, false, false};
+        const auto& t = analysis_.exprs.at(&expr).type;
+        return MoveFacts{is_owned(t), t.kind == Kind::Struct && t.structure->decl->destructor.has_value(),
+                         t.kind == Kind::Never};
     }
 
 private:
@@ -660,12 +681,7 @@ private:
                      " but can reach the end without a value; add `return value;` or a final expression");
         }
         if (!analysis_.structures.empty()) {
-            check_moves(fn, [this](const Expr& expr) {
-                if (expr.kind == Expr::Kind::Number) return MoveFacts{false, false, false};
-                const auto& t = analysis_.exprs.at(&expr).type;
-                return MoveFacts{is_owned(t), t.kind == Kind::Struct && t.structure->decl->destructor.has_value(),
-                                 t.kind == Kind::Never};
-            });
+            check_moves(fn, [this](const Expr& e) { return move_facts(e); });
         }
     }
 
@@ -677,7 +693,8 @@ private:
     }
 
     void note_call(const Function& callee, Position at) {
-        callers_[&callee].push_back(current_function_);
+        // Console cells have no callers. Keep the checked module's effect graph across cells.
+        if (!in_cell_) callers_[&callee].push_back(current_function_);
         if (in_contract_) contract_calls_.emplace_back(at, &callee);
     }
 
@@ -742,6 +759,7 @@ private:
                 value = check_expr(single_value(st), scope);
                 break;
             case Statement::Kind::Return:
+                if (in_cell_) fail(st.pos, "E_TYPE", "return requires a function");
                 if (in_contract_) fail(st.pos, "E_TYPE", "a contract predicate cannot return from its enclosing function");
                 if (scope_depth_ > 0) {
                     fail(st.pos, "E_TYPE",
@@ -2154,7 +2172,8 @@ private:
     std::vector<std::pair<Position, const Function*>> contract_calls_;
     const Expr* immediate_ = nullptr; // Operand being consumed by `.await` or `.spawn(...)`.
     int scope_depth_ = 0;             // Enclosing task::scope bodies of the current function.
-    Analysis analysis_;
+    Analysis& analysis_;
+    bool in_cell_ = false;
     Unit mm_;
 };
 
@@ -2227,25 +2246,58 @@ std::string display(const Value& value, const Type& type) {
     }
 }
 
-// Each task owns its interpreter in its coroutine frame. Only the scheduler
-// and output streams are shared. Spawn checks that all arguments are Copy.
+std::string console_value(const Value& value, const Type& type) {
+    switch (type.kind) {
+    case Kind::Number: case Kind::Int32: case Kind::Bool: case Kind::Point: case Kind::Affine:
+        return display(value, type);
+    case Kind::Void: return {};
+    case Kind::Text: case Kind::Phi: case Kind::PatientId: return "<masked>";
+    default: return "<" + type_text(type) + ">"; // Opaque composites and handles.
+    }
+}
+
+// Each spawned task owns an interpreter. Only the scheduler, streams and
+// console output policy are shared. Spawn checks that all arguments are Copy.
 class Interpreter {
 public:
+    using Env = Bindings<Value>;
+    Interpreter(const Analysis& analysis, std::istream& in, std::ostream& out, std::ostream& audit,
+                coop::Scheduler& scheduler, bool mask_output = false)
+        : analysis_(analysis), in_(in), out_(out), audit_(audit), scheduler_(scheduler), mask_output_(mask_output) {}
+
     static coop::Routine<int> task(const Analysis& analysis, std::istream& in, std::ostream& out, std::ostream& audit,
                                    coop::Scheduler& scheduler, const Function& fn,
-                                   std::vector<Value> args, Position pos) {
-        Interpreter interpreter(analysis, in, out, audit, scheduler);
+                                   std::vector<Value> args, Position pos, bool mask_output = false) {
+        Interpreter interpreter(analysis, in, out, audit, scheduler, mask_output);
         const Value result = co_await interpreter.call(fn, std::move(args), pos);
         interpreter.drain(0);
         // i32 results are returned as is; void (spawned children included) yields zero.
         co_return result.integer;
     }
 
-private:
-    Interpreter(const Analysis& analysis, std::istream& in, std::ostream& out, std::ostream& audit, coop::Scheduler& scheduler)
-        : analysis_(analysis), in_(in), out_(out), audit_(audit), scheduler_(scheduler) {}
+    coop::Routine<int> run_cell(const Statement& st, Env& env, std::string& result) {
+        try {
+            const std::size_t mark = owned_.size();
+            const Expr& e = st.values.front();
+            Value v = co_await eval(e, env);
+            if (st.kind == Statement::Kind::Let) {
+                bind(st, env, mark, std::move(v));
+            } else {
+                if (st.kind == Statement::Kind::Tail) result = console_value(v, info(e).type);
+                drain(mark);
+            }
+        } catch (const Diagnostic& d) {
+            unwind_scope(d, 0);
+            throw;
+        }
+        co_return 0;
+    }
 
-    using Env = Bindings<Value>;
+    coop::Routine<int> close_cell_scope() { drain(0); co_return 0; }
+    bool has_registrations() const { return !owned_.empty(); }
+    void abandon_after_panic() { owned_.clear(); }
+
+private:
     // The owned part of the value is held in returns_ while the exception travels.
     struct FunctionReturn { Value value; };
 
@@ -2485,6 +2537,12 @@ private:
         return holds;
     }
 
+    void bind(const Statement& st, Env& env, std::size_t mark, Value v) {
+        adopt_at(mark, v);
+        drain(mark + (v.object ? 1 : 0));
+        env.locals.emplace(st.name, std::move(v));
+    }
+
     // Statement temporaries drain at the end of each statement, tail
     // temporaries before the block's locals, and the locals newest first.
     coop::Routine<Value> eval_block(const std::vector<Statement>& statements, Env& env) {
@@ -2496,9 +2554,7 @@ private:
                 switch (st.kind) {
                 case Statement::Kind::Let: {
                     Value v = co_await eval(st.values.front(), env);
-                    adopt_at(temps, v); // The new local, older than the statement's temporaries.
-                    drain(temps + (v.object ? 1 : 0));
-                    env.locals.emplace(st.name, std::move(v));
+                    bind(st, env, temps, std::move(v));
                     break;
                 }
                 case Statement::Kind::Expression: {
@@ -2754,7 +2810,8 @@ private:
         for (const Expr& arg : call.args) {
             args.push_back(co_await eval(arg, env));
         }
-        auto child = task(analysis_, in_, out_, audit_, scheduler_, *info(call).callee, std::move(args), call.pos);
+        auto child = task(analysis_, in_, out_, audit_, scheduler_, *info(call).callee, std::move(args), call.pos,
+                          mask_output_);
         co_await scheduler_.spawn(scope.group, std::move(child), e.pos);
         co_return Value{};
     }
@@ -2786,13 +2843,14 @@ private:
         case Builtin::Println:
         case Builtin::LogInfo: {
             const Value v = co_await eval(e.args[0], env);
-            out_ << display(v, info(e.args[0]).type) << '\n';
+            const Type& type = info(e.args[0]).type;
+            out_ << (mask_output_ ? console_value(v, type) : display(v, type)) << '\n';
             co_return Value{};
         }
         case Builtin::TraceAudit: {
             const Value label = co_await eval(e.args[0], env);
             out_.flush(); // Earlier output comes first.
-            audit_ << audit_line(label.text);
+            audit_ << audit_line(mask_output_ ? "<masked>" : label.text);
             audit_.flush();
             co_return Value{};
         }
@@ -2998,6 +3056,7 @@ private:
     std::ostream& out_;
     std::ostream& audit_;
     coop::Scheduler& scheduler_;
+    bool mask_output_;
     std::uint64_t next_token_ = 1;
     int depth_ = 0;
     std::vector<Owned> owned_;   // Ownership registrations of all active regions, oldest first.
@@ -3006,10 +3065,106 @@ private:
     int cleanup_calls_ = 0;      // Destructors on the current call stack.
 };
 
+// Module expression metadata lives as long as the module. A console cell's
+// tree lives only until submit returns, including after a partial type check.
+struct CellMetadata {
+    Analysis& analysis;
+    const Statement& cell;
+
+    void erase(const Expr& e) {
+        analysis.exprs.erase(&e);
+        for (const Expr& arg : e.args) erase(arg);
+        for (const Statement& st : e.body)
+            for (const Expr& value : st.values) erase(value);
+    }
+    ~CellMetadata() { for (const Expr& value : cell.values) erase(value); }
+};
+
 } // namespace
 
+struct ReplSession::Impl {
+    Program module;
+    detail::Analysis analysis;
+    Function console;
+    Checker checker;
+    coop::Scheduler scheduler;
+    std::ostream& audit;
+    Interpreter interpreter;
+    detail::Bindings<detail::Type> types;
+    BindingMoves moves;
+    Interpreter::Env values;
+
+    Impl(Program program, std::istream& in, std::ostream& out, std::ostream& errors)
+        : module(std::move(program)), checker(module, analysis), scheduler(RunOptions{}), audit(errors),
+          interpreter(analysis, in, out, errors, scheduler, true) {
+        checker.check_module(false);
+        console.name = "<repl>";
+        console.is_async = true;
+        analysis.signatures.emplace(&console, detail::Signature{{}, void_type()});
+    }
+
+    void clear_bindings() {
+        values.locals.clear();
+        types.locals.clear();
+        moves.clear();
+    }
+};
+
+ReplSession::ReplSession(Program module, std::istream& in, std::ostream& out, std::ostream& audit)
+    : impl_(std::make_unique<Impl>(std::move(module), in, out, audit)) {}
+ReplSession::~ReplSession() = default;
+
+std::string ReplSession::submit(std::string_view source, bool type_only) {
+    Impl& s = *impl_;
+    const Statement cell = parse_repl_cell(source);
+    if (type_only && cell.kind != Statement::Kind::Tail && cell.kind != Statement::Kind::Expression)
+        fail(cell.pos, "E_TYPE", "expected an expression after :type");
+    CellMetadata metadata{s.analysis, cell};
+    auto types = s.types;
+    const auto type = s.checker.check_cell(cell, types, s.console);
+    auto moves = check_cell_moves(cell, s.moves, [&](const Expr& e) { return s.checker.move_facts(e); });
+    if (type_only) return type_text(type);
+
+    std::string result;
+    try {
+        s.scheduler.run(s.interpreter.run_cell(cell, s.values, result), cell.pos, s.scheduler.now());
+    } catch (const Diagnostic&) {
+        // A double panic can stop all tasks before the root resumes. Its
+        // remaining registrations are abandoned under the language's halt rule.
+        s.interpreter.abandon_after_panic();
+        s.clear_bindings();
+        throw;
+    }
+    s.types = std::move(types);
+    s.moves = std::move(moves);
+    return cell.kind == Statement::Kind::Let ? cell.name + " : " + type_text(type) : result;
+}
+
+std::string ReplSession::ownership(std::string_view name) const {
+    const std::string key(name);
+    const auto* type = impl_->types.find(key);
+    if (!type) fail({}, "E_NAME", "unknown binding");
+    const auto& paths = impl_->moves.at(key);
+    const char* status = paths.contains(std::vector<std::string>{}) ? "moved" :
+                         !paths.empty() ? "partially moved" : is_owned(*type) ? "owned" : "copy";
+    return key + " : " + type_text(*type) + " (" + status + ")";
+}
+
+void ReplSession::set_trace(bool enabled) {
+    impl_->scheduler.set_trace(enabled ? &impl_->audit : nullptr);
+}
+
+void ReplSession::close() {
+    Impl& s = *impl_;
+    s.clear_bindings(); // The registrations retain all live owned values until drained.
+    if (s.interpreter.has_registrations())
+        s.scheduler.run(s.interpreter.close_cell_scope(), {}, s.scheduler.now());
+}
+
 detail::Analysis detail::analyze(const Program& program) {
-    return Checker(program).run();
+    Analysis analysis;
+    Checker(program, analysis).check_module();
+    return analysis;
 }
 
 std::string detail::type_spelling(const Type& type) {

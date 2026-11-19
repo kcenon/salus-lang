@@ -505,6 +505,13 @@ public:
         return expr;
     }
 
+    Statement repl_cell() {
+        std::vector<Statement> statements;
+        parse_statement(statements, true);
+        if (cur_.kind != Tok::End) unexpected("end of REPL cell");
+        return std::move(statements.front());
+    }
+
     Program parse_program() {
         if (!is_word("module")) {
             syntax_error(cur_.pos, "a Salus source file must begin with 'module <name>;', "
@@ -855,7 +862,7 @@ private:
     }
 
     // Returns true when the parsed statement was a tail expression.
-    bool parse_statement(std::vector<Statement>& body) {
+    bool parse_statement(std::vector<Statement>& body, bool cell = false) {
         Statement stmt;
         stmt.pos = cur_.pos;
 
@@ -870,7 +877,7 @@ private:
             }
             expect_punct("=", "to initialise the binding");
             stmt.values.push_back(parse_expression());
-            expect_punct(";", "after the let binding");
+            if (!cell || cur_.kind != Tok::End) expect_punct(";", "after the let binding");
             body.push_back(std::move(stmt));
             return false;
         }
@@ -893,7 +900,7 @@ private:
             body.push_back(std::move(stmt));
             return false;
         }
-        if (is_punct("}")) {
+        if (is_punct("}") || (cell && cur_.kind == Tok::End)) {
             stmt.kind = Statement::Kind::Tail;
             body.push_back(std::move(stmt));
             return true;
@@ -1584,6 +1591,10 @@ Program parse(std::string_view source) {
 
 Expr parse_expression(std::string_view source) {
     return Parser(source).single_expression();
+}
+
+Statement parse_repl_cell(std::string_view source) {
+    return Parser(source).repl_cell();
 }
 
 } // namespace salus

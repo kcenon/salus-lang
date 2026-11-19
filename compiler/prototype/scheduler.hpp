@@ -68,7 +68,8 @@ struct Scheduler {
     Scheduler(const Scheduler&) = delete;
     Scheduler& operator=(const Scheduler&) = delete;
 
-    int run(Routine<int> main, Position main_pos);
+    int run(Routine<int> main, Position main_pos, std::int32_t initial_tick = 0);
+    void set_trace(std::ostream* sink) { trace_ = sink; }
     Routine<int> spawn(std::shared_ptr<Group> group, Routine<int> child, Position pos);
     Routine<int> join(std::shared_ptr<Group> group, Position pos);
     Routine<int> send(std::shared_ptr<Channel> channel, std::int32_t value, Position pos);

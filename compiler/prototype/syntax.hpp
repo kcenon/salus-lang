@@ -133,6 +133,7 @@ inline bool select_schedule(std::string_view order, RunOptions& options) {
 
 Program parse(std::string_view source);
 Expr parse_expression(std::string_view source); // One complete expression, as used by debugger conditions.
+Statement parse_repl_cell(std::string_view source);
 void check(const Program& program);
 void execute(const Program& program, std::ostream& out); // Check all functions before running main.
 void execute(const Program& program, std::ostream& out, std::ostream& audit);

@@ -1,4 +1,5 @@
 const path = require("node:path");
+const os = require("node:os");
 const fs = require("node:fs/promises");
 const vscode = require("vscode");
 const { resolveCompiler, resolveClang, savedSource, programDirectory } = require("./compiler.cjs");
@@ -18,6 +19,17 @@ async function prepare(arg, context) {
     cwd: programDirectory(source),
     scope: vscode.workspace.getWorkspaceFolder(uri) || vscode.TaskScope.Global
   };
+}
+
+async function emptyConsole(context) {
+  if (!vscode.workspace.isTrusted) throw new Error("신뢰한 작업 공간에서만 Salus 프로그램을 실행할 수 있습니다.");
+  const folders = vscode.workspace.workspaceFolders || [];
+  const folder = folders.length > 1 ? await vscode.window.showWorkspaceFolderPick({ placeHolder: "REPL을 열 작업 폴더" }) : folders[0];
+  if (folders.length > 1 && !folder) return;
+  const uri = folder?.uri || context.globalStorageUri;
+  const compiler = await resolveCompiler({ uri, isUntitled: false }, context);
+  return { uri, compiler, name: folder?.name || "Salus", cwd: folder?.uri.fsPath || os.homedir(),
+    scope: folder || vscode.TaskScope.Global };
 }
 
 // <source directory>/.salus-build/<source name without .sal>
@@ -144,6 +156,8 @@ function activateTasks(context) {
   const commands = {
     "salus.runFile": target => startProgram(target),
     "salus.runFileWith": (target, mode) => startProgram(target, mode),
+    "salus.startRepl": target => startTask(task(target, "REPL", target.compiler,
+      target.source ? ["repl", target.source] : ["repl"], { compiler: false })),
     "salus.exploreSchedules": target => exploreSchedules(target, savedSchedules),
     "salus.saveSchedule": target => exploreSchedules(target, savedSchedules, true),
     "salus.replaySavedSchedule": target => replaySaved(target, savedSchedules),
@@ -170,7 +184,9 @@ function activateTasks(context) {
           if (!selected) return;
           mode = selected.mode;
         }
-        const target = await prepare(uri, context);
+        const blank = name === "salus.startRepl" && !(arg instanceof vscode.Uri) &&
+          vscode.window.activeTextEditor?.document.languageId !== "salus";
+        const target = blank ? await emptyConsole(context) : await prepare(uri, context);
         if (target) await handler(target, mode);
       } catch (error) {
         vscode.window.showErrorMessage(error.message);

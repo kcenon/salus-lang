@@ -1,6 +1,8 @@
 #pragma once
 
 #include <functional>
+#include <map>
+#include <set>
 
 #include "syntax.hpp"
 
@@ -16,5 +18,11 @@ struct MoveFacts {
 // Flow-sensitive affine move analysis of one ordinary function or destructor.
 // Throws Diagnostic{pos, "E_MOVE", ...} on the first static misuse.
 void check_moves(const Function& fn, const std::function<MoveFacts(const Expr&)>& facts);
+
+// Every visible console binding and the field paths moved from it. The empty
+// path inside a set represents a move of the whole binding.
+using BindingMoves = std::map<std::string, std::set<std::vector<std::string>>>;
+BindingMoves check_cell_moves(const Statement& cell, const BindingMoves& before,
+                              const std::function<MoveFacts(const Expr&)>& facts);
 
 } // namespace salus

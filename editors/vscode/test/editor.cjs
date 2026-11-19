@@ -368,6 +368,23 @@ async function checkRunAndBuild(vscode, work, extension) {
     await until(id, () => ended.length >= start + count);
     return ended.slice(start);
   }
+  async function interact(id, arg, lines) {
+    const start = ended.length;
+    let running;
+    const started = vscode.tasks.onDidStartTaskProcess(event => { running = event; });
+    try {
+      await vscode.commands.executeCommand(id, ...(arg ? [arg] : []));
+      await until("interactive process for " + id, () => !!running);
+      const terminals = await Promise.all(vscode.window.terminals.map(async terminal => [terminal, await terminal.processId]));
+      const matching = terminals.find(([, pid]) => pid === running.processId);
+      assert.ok(matching, "No terminal for " + id + " PID " + running.processId);
+      for (const line of lines) matching[0].sendText(line);
+      await until("interactive process exit for " + id, () => ended.length > start);
+      return ended.slice(start);
+    } finally {
+      started.dispose();
+    }
+  }
   try {
     const run = "salus.runFile";
     assert.ok(await replace(changed));
@@ -428,22 +445,20 @@ async function checkRunAndBuild(vscode, work, extension) {
     await config.update("compilerPath", compiler, target);
     await config.update("lint.compilerPath", path.join(work, "unavailable old checker"), target);
     await replace('module probe; fn main() { let line = io::read_line(); assert(text::field(line, "\\n", 0) == "keyboard"); }');
-    const start = ended.length;
-    let running;
-    const started = vscode.tasks.onDidStartTaskProcess(event => { running = event; });
-    try {
-      await vscode.commands.executeCommand(run, uri);
-      await until("interpreter process", () => !!running);
-      const terminals = await Promise.all(vscode.window.terminals.map(async terminal => [terminal, await terminal.processId]));
-      const matching = terminals.find(([, pid]) => pid === running.processId);
-      assert.ok(matching, "No terminal for the interpreter process " + running.processId +
-        " among " + JSON.stringify(terminals.map(([term, pid]) => [term.name, pid])));
-      matching[0].sendText("keyboard");
-    } finally {
-      started.dispose();
-    }
-    await until("program accepting keyboard input", () => ended.length > start);
-    assert.deepEqual(ended.slice(start), [{ process: compiler, args: ["run", "--engine", "mir", source], code: 0 }]);
+    assert.deepEqual(await interact(run, uri, ["keyboard"]),
+      [{ process: compiler, args: ["run", "--engine", "mir", source], code: 0 }]);
+
+    // This library has no main. Exit status 1 on :quit proves that the terminal
+    // evaluated make(), retained the owned value, and ran its destructor at exit.
+    const library = "module console; struct Last { ~Last() { assert(false); } } fn make() -> Last { Last {} }";
+    await replace(library);
+    assert.deepEqual(await interact("salus.startRepl", uri, ["let retained = make()", ":quit"]),
+      [{ process: compiler, args: ["repl", source], code: 1 }]);
+    assert.equal(fs.readFileSync(source, "utf8"), library);
+    const plain = await vscode.workspace.openTextDocument({ language: "plaintext", content: "" });
+    await vscode.window.showTextDocument(plain);
+    assert.deepEqual(await interact("salus.startRepl", undefined, [":quit"]),
+      [{ process: compiler, args: ["repl"], code: 0 }]);
   } finally {
     events.dispose();
   }
@@ -665,7 +680,7 @@ if (require.main === module) {
     }
     assert.equal(fs.readFileSync(path.join(work, "passed"), "utf8"), require("../package.json").version);
     assert.equal(fs.readFileSync(path.join(work, "reopened"), "utf8"), "passed");
-    console.log("Salus lint, AST/MIR execution, native builds, launch profiles and MIR debugging passed in the VS Code extension host.");
+    console.log("Salus lint, interactive REPL, AST/MIR execution, native builds, launch profiles and MIR debugging passed in the VS Code extension host.");
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

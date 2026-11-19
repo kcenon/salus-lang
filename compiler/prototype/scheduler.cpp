@@ -484,7 +484,7 @@ Scheduler::TaskId Scheduler::take_ready() {
     return id;
 }
 
-int Scheduler::run(Routine<int> main, Position main_pos) {
+int Scheduler::run(Routine<int> main, Position main_pos, std::int32_t initial_tick) {
     if (running_) throw std::logic_error("scheduler is already running");
     if (!main) throw std::logic_error("run requires a routine");
     running_ = true;
@@ -492,7 +492,7 @@ int Scheduler::run(Routine<int> main, Position main_pos) {
     first_error_ = nullptr;
     next_id_ = 0;
     seq_ = 0;
-    now_ = 0;
+    now_ = initial_tick;
     timer_seq_ = 0;
     timers_.clear();
     main_pos_ = main_pos;

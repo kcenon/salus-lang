@@ -37,6 +37,113 @@ class PrototypeCLI(unittest.TestCase):
     def write(self, source):
         self.source.write_text(source, encoding="utf-8")
 
+    def repl(self, cells, *args):
+        return subprocess.run([str(BINARY), "repl", *map(str, args)], input=cells,
+                              text=True, capture_output=True, timeout=12)
+
+    def test_repl_loads_functions_and_preserves_checked_bindings(self):
+        result = self.repl("let mass = total(250[mg], 750[mg]);\n:type mass\nmass\n:own mass\n"
+                           "mass + 2[s]\nmass\n:{\n{ let n = 2;\n n * 3 }\n:}\n:quit\n",
+                           ROOT / "examples/prototype.sal")
+        self.assertEqual(result.returncode, 0, result)
+        self.assertEqual(result.stdout.splitlines(),
+                         ["mass : f64[g]", "f64[g]", "1 g", "mass : f64[g] (copy)", "1 g", "6"])
+        self.assertIn("E_UNIT", result.stderr)
+        self.assertNotIn("salus>", result.stderr)
+
+    def test_repl_side_effects_input_and_traces_are_per_session(self):
+        data = self.source.with_suffix(".txt")
+        data.write_text("first\nsecond\n", encoding="utf-8")
+        self.write("""module helpers;
+fn side(c: AtomicI32) -> i32 { c.store(c.load() + 1); c.load() }
+async fn child() { log::info("PRIVATE-SENTINEL"); trace::audit("PRIVATE-SENTINEL"); }
+fn impure() -> bool { io::println("PRIVATE-SENTINEL"); true }
+""")
+        cells = (":type io::read_line()\nlet line = io::read_line()\nline\n"
+                 'text::field(line, "\\n", 0) == "first"\n'
+                 'text::field(io::read_line(), "\\n", 0) == "second"\n'
+                 "let c = AtomicI32::new(0)\n:type side(c)\nside(c)\nc.load()\n"
+                 ":trace on\ntime::sleep_until(7).await\ntime::now()\n:trace off\n"
+                 "task::scope(async |s| { s.spawn(child()); }).await\n"
+                 'Phi::new("PRIVATE-SENTINEL")\nio::println("PRIVATE-SENTINEL")\n'
+                 'assert(impure())\nc.load()\n')
+        result = self.repl(cells, "--input", data, self.source)
+        self.assertEqual(result.returncode, 0, result)
+        self.assertEqual(result.stdout.splitlines(), ["str", "line : str", "<masked>", "true", "true",
+                         "c : AtomicI32", "i32", "1", "1", "7", "<masked>", "<masked>", "<masked>", "1"])
+        self.assertIn("clock tick=7", result.stderr)
+        self.assertIn("E_TYPE", result.stderr)
+        self.assertIn("<masked>", result.stderr)
+        self.assertNotIn("PRIVATE-SENTINEL", result.stdout + result.stderr)
+
+    def test_repl_moves_queries_panics_and_destructors(self):
+        self.write("""module resources;
+struct G { id: i32; ~G() { io::println(self.id); } }
+struct Pair { a: G; b: G; }
+fn take(g: G) {}
+fn main() { assert(false); }
+""")
+        result = self.repl("let p = Pair { a: G { id: 11 }, b: G { id: 22 } }\n"
+                           ":type take(p.a)\n:own p\ntake(p.a)\n:own p\ntake(p.a)\n"
+                           "let b = p.b\nlet moved = b\n:own b\nassert(false)\n:own moved\n"
+                           "let fresh = G { id: 33 }\n:quit\n", self.source)
+        self.assertEqual(result.returncode, 0, result)
+        self.assertEqual(result.stdout.splitlines(), ["p : Pair", "void", "p : Pair (owned)", "11",
+                         "p : Pair (partially moved)", "b : G", "moved : G", "b : G (moved)", "22", "fresh : G", "33"])
+        for code in ("E_MOVE", "E_RUNTIME", "E_NAME"):
+            self.assertIn(code, result.stderr)
+
+    def test_repl_load_is_transactional_and_reset_keeps_the_loaded_module(self):
+        lib = self.source.with_name("작업 $lib name.sal")
+        lib.write_text("module example; fn twice(n: f64) -> f64 { n + n }", encoding="utf-8")
+        self.write("module bad; fn broken() { missing; }")
+        result = self.repl("let old = 4\n:load " + str(self.source) + "\nold\n:load " + str(lib) +
+                           "\nold\nlet answer = twice(3)\nanswer\n:reset\nanswer\ntwice(5)\n"
+                           ":{\nio::println(987654321)\n")
+        self.assertEqual(result.returncode, 0, result)
+        self.assertIn("E_NAME", result.stderr)
+        for line in ("4", "6", "10"):
+            self.assertIn(line, result.stdout.splitlines())
+        self.assertNotIn("987654321", result.stdout + result.stderr)
+        self.assertEqual(self.repl("", self.source).returncode, 1)
+        self.assertEqual(self.repl("", "--input", lib.parent / "missing").returncode, 2)
+        for args in (("--input",), ("--bogus",), (lib, lib), ("--input", lib, "--input", lib)):
+            self.assertEqual(self.repl("", *args).returncode, 2)
+
+    def test_repl_channel_and_input_cursor_survive_cells(self):
+        self.write("module lib; fn bytes(s: str) -> i32 { text::byte_len(s) }")
+        data = self.source.with_suffix(".txt")
+        data.write_bytes(b"a\nbb\nccc\n")
+        result = self.repl("let q = channel::bounded(1)\nq.send(19).await\nq.recv().await\n"
+                           "bytes(io::read_line())\n:reset\nbytes(io::read_line())\n"
+                           f":load {self.source}\nbytes(io::read_line())\n", self.source, "--input", data)
+        self.assertEqual((result.returncode, result.stderr), (0, ""), result)
+        self.assertEqual(result.stdout.splitlines(), ["q : Channel<i32>", "19", "2", "3", "4"])
+
+    def test_repl_async_panic_and_close_failure_run_cleanup(self):
+        self.write("""module cleanup;
+struct G { id: i32; ~G() { io::println(self.id); } }
+struct Bomb { ~Bomb() { assert(false); } }
+async fn explode() { assert(false); }
+""")
+        result = self.repl("let keep = G { id: 71 }\n"
+                           "task::scope(async |s| { s.spawn(explode()); }).await\n"
+                           ":own keep\n{ return; }\nlet last = Bomb {}\n:quit\n", self.source)
+        self.assertEqual(result.returncode, 1, result)
+        self.assertEqual(result.stdout.splitlines(), ["keep : G", "71", "last : Bomb"])
+        self.assertEqual(result.stderr.count("E_RUNTIME"), 2)
+        self.assertIn("E_NAME", result.stderr)
+        self.assertIn("E_TYPE", result.stderr)
+
+    def test_repl_multiline_cells_do_not_dispatch_commands_or_echo_literals(self):
+        result = self.repl(":{\r\n:quit\r\n:}\r\n"
+                           ':{\n{ let text = "PRIVATE-SENTINEL"; text }\n:}\n'
+                           ':type "\nPRIVATE-SENTINEL\n:own PRIVATE-SENTINEL\n42\n')
+        self.assertEqual(result.returncode, 0, result)
+        self.assertEqual(result.stdout.splitlines(), ["<masked>", "42"])
+        self.assertIn("E_SYNTAX", result.stderr)
+        self.assertNotIn("PRIVATE-SENTINEL", result.stderr)
+
     def valid(self, source, expected):
         self.write(source)
         checked = invoke("check", self.source)
