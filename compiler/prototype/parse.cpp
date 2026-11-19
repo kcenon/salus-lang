@@ -242,7 +242,7 @@ public:
         }
 
         token.kind = Tok::Punct;
-        if ((c == ':' && peek(1) == ':') || (c == '-' && peek(1) == '>') ||
+        if ((c == ':' && peek(1) == ':') || (c == '-' && peek(1) == '>') || (c == '#' && peek(1) == '[') ||
             ((c == '&' || c == '|') && peek(1) == c) ||
             ((c == '=' || c == '!' || c == '<' || c == '>') && peek(1) == '=')) {
             token.text = std::string(src_.substr(index_, 2));
@@ -250,7 +250,7 @@ public:
             bump();
             return token;
         }
-        static constexpr std::string_view kSingle = "(){}[]<>,;:.+-*/&^%=!~|#";
+        static constexpr std::string_view kSingle = "(){}[]<>,;:.+-*/&^%=!~|";
         if (kSingle.find(c) != std::string_view::npos) {
             token.text = std::string(1, c);
             bump();
@@ -570,11 +570,9 @@ private:
     void parse_item(Program& program) {
         start_line(formatting::Before::Section);
         const Position start = cur_.pos;
-        const bool test = is_punct("#");
+        const bool test = is_punct("#[");
         if (test) {
             advance();
-            mark(formatting::Role::IndexOpen);
-            expect_punct("[", "to open a function attribute");
             if (!is_word("test")) unexpected("'test' in a function attribute");
             advance();
             expect_punct("]", "after 'test'");
@@ -611,7 +609,7 @@ private:
         int braces = 0;
         while (cur_.kind != Tok::End) {
             if (braces == 0 && cur_.pos != start &&
-                (is_punct("#") || is_word("fn") || is_word("struct") || is_word("export") || is_word("async"))) return;
+                (is_punct("#[") || is_word("fn") || is_word("struct") || is_word("export") || is_word("async"))) return;
             if (cur_.kind == Tok::FormatStart) {
                 // Reuse the parser's interpolation state machine without indexing discarded text.
                 Parser skip = *this;

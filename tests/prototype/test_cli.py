@@ -51,7 +51,7 @@ class PrototypeCLI(unittest.TestCase):
 /* #[test] fn commented() {} */
 fn main() { io::println("ordinary main"); }
 fn helper() -> str { "#[test] fn in_string() {}" }
-# /* whitespace */ [ test ] export fn first() { assert(true); }
+#[ /* whitespace */ test ] export fn first() { assert(true); }
 #[test]
 async fn later() { time::sleep_until(3).await; assert(true); }''')
         listed = self.suite("--list")["cases"]
@@ -65,6 +65,10 @@ async fn later() { time::sleep_until(3).await; assert(true); }''')
         self.assertEqual(invoke("check", self.source).returncode, 0)
         self.assertIn("E_NAME", invoke("run", self.source).stderr)
         self.assertIn(b"#[test]\nfn works()", self.fmt(self.source.read_bytes()).stdout)
+        wrapped = b"module lib; #[\n test\n] fn works() {}"
+        formatted = self.fmt(wrapped).stdout
+        self.assertIn(b"#[\n    test\n]\nfn works()", formatted)
+        self.assertEqual(self.fmt(formatted).stdout, formatted)
         self.write("module ordinary; fn helper() {}")
         self.assertIn("E_NAME", invoke("check", self.source).stderr)
         self.assertEqual(self.suite("--list")["cases"], [])
@@ -103,6 +107,7 @@ async fn later() { time::sleep_until(3).await; assert(true); }''')
         for decl, code in (("#[test] fn t(x: i32) {}", "E_TYPE"), ("#[test] fn t() -> bool { true }", "E_TYPE"),
                            ("#[test] struct S {}", "E_SYNTAX"), ("#[test()] fn t() {}", "E_SYNTAX"),
                            ("#[other] fn t() {}", "E_SYNTAX"), ("#[test] #[test] fn t() {}", "E_SYNTAX"),
+                           ("# [test] fn t() {}", "E_SYNTAX"), ("#/*gap*/[test] fn t() {}", "E_SYNTAX"),
                            ("fn broken() { absent; }", "E_NAME")):
             with self.subTest(decl=decl):
                 self.write('module invalid; #[test] fn first() { io::println("early"); }\n' + decl)

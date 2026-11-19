@@ -9,7 +9,7 @@
 VS Code의 **Extensions: Install from VSIX...** 명령에서 사용하는 운영체제와 CPU에 맞는 VSIX를 선택한다. Apple Silicon Mac에서는 터미널에서도 아래처럼 설치할 수 있다. 패키지에는 Salus 인터프리터, 컴파일러와 네이티브 런타임이 들어 있다. [VS Code의 VSIX 설치 안내](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
 
 ```sh
-code --install-extension editors/vscode/salus-darwin-arm64-0.17.0.vsix
+code --install-extension editors/vscode/salus-darwin-arm64-0.17.1.vsix
 ```
 
 ## 편집기에서 실행하고 빌드하기
@@ -217,7 +217,7 @@ npm test
 npm run package
 ```
 
-패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.17.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 문서·저장 시 서식 지정, 정의 이동·참조·호버·개요, 린트, 두 인터프리터, REPL 입력, 네이티브 빌드, 디버거의 수동·저장 시 본문 교체와 공유 셀 데이터 중단점, 스케줄 재현, 암호화된 기록을 저장하고 창을 다시 연 뒤 중단점에서 재생하는 과정을 시험한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
+패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.17.1.vsix`를 생성한다. 아래 명령은 임시 프로필에서 문서·저장 시 서식 지정, 정의 이동·참조·호버·개요, 린트, 두 인터프리터, REPL 입력, 네이티브 빌드, 디버거의 수동·저장 시 본문 교체와 공유 셀 데이터 중단점, 스케줄 재현, 암호화된 기록을 저장하고 창을 다시 연 뒤 중단점에서 재생하는 과정을 시험한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
 
 ```sh
 npm run test:editor -- "/Applications/Visual Studio Code.app/Contents/MacOS/Code"

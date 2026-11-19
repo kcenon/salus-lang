@@ -75,7 +75,7 @@ bool space(std::string_view source, const Pieces& pieces, std::size_t i) {
     if (b == ")" || b == "]" || b == "," || b == ";" || b == ":" || b == "." || b == "::") return false;
     if (b == "(" && cur.role != Role::GroupOpen) return false;
     if (prev.role == Role::GenericOpen || prev.role == Role::Prefix ||
-        a == "(" || a == "[" || a == "." || a == "::" || a == "&" || a == "~") return false;
+        a == "(" || a == "[" || a == "#[" || a == "." || a == "::" || a == "&" || a == "~") return false;
     if (a == "|" && prev.role != Role::BinderClose) return false;
     return !(a == "{" && b == "}");
 }
@@ -120,7 +120,7 @@ std::string format(std::string_view source, std::string_view indent) {
             } else if (space(source, pieces, i)) out += ' ';
         }
         out += raw;
-        if (raw == "(" || raw == "[" || raw == "{" || p.role == Role::GenericOpen) {
+        if (raw == "(" || raw == "[" || raw == "#[" || raw == "{" || p.role == Role::GenericOpen) {
             const bool block = p.role == Role::BlockOpen;
             groups.push_back({block, block});
             if (block) ++depth;
