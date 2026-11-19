@@ -2,7 +2,7 @@
   "name": "salus",
   "displayName": "Salus",
   "description": "Run, debug, build and check Salus programs with the bundled interpreter and native compiler.",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "publisher": "salus-lang",
   "private": true,
   "engines": {
@@ -10,7 +10,7 @@
   },
   "categories": ["Programming Languages", "Linters", "Snippets", "Debuggers"],
   "main": "./src/extension.cjs",
-  "activationEvents": ["onLanguage:salus", "onDebugResolve:salus"],
+  "activationEvents": ["onLanguage:salus", "onDebugResolve:salus", "onDebugDynamicConfigurations:salus"],
   "extensionKind": ["workspace"],
   "capabilities": {
     "untrustedWorkspaces": {
@@ -26,6 +26,8 @@
       { "command": "salus.runFileWith", "category": "Salus", "title": "실행 방식 선택 후 실행", "enablement": "isWorkspaceTrusted" },
       { "command": "salus.debugFile", "category": "Salus", "title": "현재 파일 디버그", "icon": "$(debug-alt)", "enablement": "isWorkspaceTrusted" },
       { "command": "salus.exploreSchedules", "category": "Salus", "title": "태스크 스케줄 탐색", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.saveSchedule", "category": "Salus", "title": "스케줄 재현 구성 저장", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.replaySavedSchedule", "category": "Salus", "title": "저장한 스케줄 재현", "enablement": "isWorkspaceTrusted" },
       { "command": "salus.buildFile", "category": "Salus", "title": "네이티브 빌드", "icon": "$(tools)", "enablement": "isWorkspaceTrusted" },
       { "command": "salus.buildAndRunFile", "category": "Salus", "title": "네이티브 빌드 후 실행", "icon": "$(run-all)", "enablement": "isWorkspaceTrusted" }
     ],
@@ -36,6 +38,8 @@
         { "command": "salus.runFileWith", "when": "editorLangId == salus" },
         { "command": "salus.debugFile", "when": "editorLangId == salus" },
         { "command": "salus.exploreSchedules", "when": "editorLangId == salus" },
+        { "command": "salus.saveSchedule", "when": "editorLangId == salus" },
+        { "command": "salus.replaySavedSchedule", "when": "editorLangId == salus" },
         { "command": "salus.buildFile", "when": "editorLangId == salus" },
         { "command": "salus.buildAndRunFile", "when": "editorLangId == salus" }
       ],
@@ -45,6 +49,8 @@
         { "command": "salus.debugFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@1" },
         { "command": "salus.runFileWith", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@2" },
         { "command": "salus.exploreSchedules", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@4" },
+        { "command": "salus.saveSchedule", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@5" },
+        { "command": "salus.replaySavedSchedule", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@6" },
         { "command": "salus.buildAndRunFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@3" }
       ]
     },
@@ -60,6 +66,7 @@
             "stopOnEntry": { "type": "boolean", "default": false, "description": "첫 실행 문장에서 멈춥니다." },
             "schedulePath": { "type": "string", "description": "태스크 스케줄 탐색 결과에서 복사한 v1 경로로 실행합니다." },
             "scheduleInput": { "type": "string", "description": "schedulePath와 함께 재현할 입력 파일입니다. 상대 경로는 작업 폴더 기준이며 단일 파일 창에서는 소스 폴더 기준입니다." },
+            "scheduleFingerprint": { "type": "string", "pattern": "^v1\\.[0-9a-f]{64}\\.[0-9a-f]{64}$", "description": "탐색한 소스와 입력의 식별값입니다. 다른 바이트를 사용하면 프로그램을 시작하기 전에 중단합니다." },
             "stopOnPanic": { "type": "boolean", "default": false, "description": "이번 디버그 실행의 첫 런타임 패닉에서 멈춥니다." }
           }
         }
@@ -133,9 +140,9 @@
       { "language": "salus", "path": "./snippets/salus.json" }
     ]
   },
-  "files": ["README.md", "language-configuration.json", "syntaxes/", "snippets/", "src/", "bin/"],
+  "files": ["README.md", "THIRD-PARTY-NOTICES.txt", "language-configuration.json", "syntaxes/", "snippets/", "src/", "bin/"],
   "scripts": {
-    "test": "node --test test/grammar.test.cjs test/lint.test.cjs test/debug.test.cjs",
+    "test": "node --test test/grammar.test.cjs test/lint.test.cjs test/debug.test.cjs test/replay.test.cjs",
     "test:editor": "node test/editor.cjs",
     "package": "node scripts/package.cjs"
   },

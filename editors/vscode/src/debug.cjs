@@ -123,8 +123,8 @@ function activateDebug(context, runProgram) {
       const messages = new vscode.EventEmitter();
       const adapter = new SalusDebugSession({
         send: message => messages.fire(message),
-        run: ({ program, runMode, schedulePath, scheduleInput }, options) =>
-          runProgram(sourceUri(program, debugSession.workspaceFolder), runMode, { ...options, schedulePath, scheduleInput }),
+        run: ({ program, runMode, schedulePath, scheduleInput, scheduleFingerprint }, options) =>
+          runProgram(sourceUri(program, debugSession.workspaceFolder), runMode, { ...options, schedulePath, scheduleInput, scheduleFingerprint }),
         async launch(config) {
           if (!vscode.workspace.isTrusted) throw new Error("디버깅하려면 작업 공간을 신뢰하세요.");
           const uri = sourceUri(config.program, debugSession.workspaceFolder);

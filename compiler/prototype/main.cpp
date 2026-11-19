@@ -15,6 +15,8 @@
 
 #include "mir.hpp"
 #include "analysis.hpp"
+#include "replay_fingerprint.hpp"
+#include "scalar_io.hpp"
 #include "schedule_path.hpp"
 #include "syntax.hpp"
 
@@ -56,6 +58,8 @@ constexpr std::string_view usage_text =
     "         --explore-schedules searches task choices and prints a JSON report (exit 3 on a bound)\n"
     "         --max-schedules N (default 256) and --schedule-depth N (default 8) bound this search\n"
     "         --schedule-path TOKEN reproduces a reported order in run, debug, build or emit-llvm\n"
+    "         --fingerprint adds an identity for the source and input to an exploration report\n"
+    "         --expect-replay ID checks those bytes when reproducing a --schedule-path\n"
     "         --input FILE supplies program input to run/debug; exploration and path replay default to empty input\n"
     "         deadline-first keeps the parent running at spawn and expires deadlines on ties\n"
     "         store-first queues children in order, load-first queues the newest child first\n"
@@ -76,26 +80,13 @@ int usage_error(std::string_view problem) {
     return exit_usage;
 }
 
-std::optional<std::string> read_source(std::istream& in) {
-    std::string contents;
-    char buffer[8192];
-    while (in.read(buffer, sizeof buffer) || in.gcount() > 0) {
-        contents.append(buffer, static_cast<std::size_t>(in.gcount()));
-    }
-    // A clean stop is end-of-file without a hard error; an empty file is fine.
-    if (in.bad() || !in.eof()) {
-        return std::nullopt;
-    }
-    return contents;
-}
-
 std::optional<std::string> read_file(const std::string& path) {
     std::error_code ec;
     if (std::filesystem::is_directory(path, ec)) {
         return std::nullopt;
     }
     std::ifstream in(path, std::ios::binary);
-    return in ? read_source(in) : std::nullopt;
+    return in ? salus::read_bytes(in) : std::nullopt;
 }
 
 // Prints FILE:LINE:COLUMN: [CODE] message on one line.
@@ -123,6 +114,8 @@ struct Command {
     std::optional<unsigned> max_schedules, schedule_depth;
     std::optional<salus::coop::SchedulePath> schedule_path;
     std::optional<std::string> input_file;
+    bool fingerprint = false;
+    std::optional<salus::replay::Fingerprint> expected;
 };
 
 // Speculative runs must not repeat the program's output or audit text on the user's terminal.
@@ -132,7 +125,8 @@ struct Discard : std::streambuf {
 };
 
 template<class Execute>
-int explore_schedules(const std::string& file, const Command& command, std::istream& input, Execute execute) {
+int explore_schedules(const std::string& file, const Command& command, std::istream& input,
+                      const std::string& fingerprint, Execute execute) {
     using namespace salus::coop;
     const unsigned limit = command.max_schedules.value_or(256), depth = command.schedule_depth.value_or(8);
     salus::RunOptions options = command.options;
@@ -177,6 +171,7 @@ int explore_schedules(const std::string& file, const Command& command, std::istr
                   << ",\"schedulePath\":\"" << outcome.path << "\"}";
     }
     std::cout << ']';
+    if (!fingerprint.empty()) std::cout << ",\"fingerprint\":\"" << fingerprint << '"';
     if (failure) {
         std::cout << ",\"failure\":{\"code\":\"E_RUNTIME\",\"line\":" << failure->pos.line
                   << ",\"column\":" << failure->pos.column << ",\"schedulePath\":\""
@@ -189,16 +184,32 @@ int explore_schedules(const std::string& file, const Command& command, std::istr
 
 int compile(const std::string& path, const std::string& source, const Command& command, const char* driver) {
     try {
+        std::string source_hash;
+        if (command.fingerprint || command.expected) source_hash = salus::replay::source_digest(source);
+        if (command.expected && command.expected->source != source_hash) {
+            std::cerr << "salus: replay source has changed\n";
+            return exit_usage;
+        }
         const salus::Program program = salus::parse(source);
         auto options = command.options;
+        if (command.expected) options.fingerprint = &*command.expected;
         std::optional<salus::coop::ScheduleRun> choices;
         if (command.schedule_path) options.choices = &choices.emplace(*command.schedule_path);
-        std::istringstream input;
+        std::string input_bytes, fingerprint;
         if (command.input_file) {
-            const auto bytes = read_file(*command.input_file);
+            auto bytes = read_file(*command.input_file);
             if (!bytes) { std::cerr << "salus: cannot read program input file\n"; return exit_usage; }
-            input.str(*bytes);
+            input_bytes = std::move(*bytes);
         }
+        if (command.fingerprint) {
+            fingerprint = salus::replay::Fingerprint{source_hash, salus::replay::input_digest(source_hash, input_bytes)}.encode();
+        }
+        const bool native = command.action == Action::Build || command.action == Action::EmitLlvm;
+        if (command.expected && !native && command.expected->input != salus::replay::input_digest(source_hash, input_bytes)) {
+            std::cerr << "salus: replay input has changed\n";
+            return exit_usage;
+        }
+        std::istringstream input(std::move(input_bytes));
         if (command.input_file || choices) options.input = &input;
         auto lower = [&](bool debug) {
             auto module = salus::mir::lower(program, debug);
@@ -208,12 +219,12 @@ int compile(const std::string& path, const std::string& source, const Command& c
         if (command.explore) {
             if (command.action == Action::RunAst) {
                 const auto analysis = salus::detail::analyze(program);
-                return explore_schedules(path, command, input, [&](const auto& opts, auto& sink) {
+                return explore_schedules(path, command, input, fingerprint, [&](const auto& opts, auto& sink) {
                     return salus::detail::execute_checked(analysis, sink, sink, opts);
                 });
             }
             const auto module = lower(false);
-            return explore_schedules(path, command, input, [&](const auto& opts, auto& sink) {
+            return explore_schedules(path, command, input, fingerprint, [&](const auto& opts, auto& sink) {
                 return salus::mir::run(module, sink, sink, command.hits ? &std::cerr : nullptr, opts);
             });
         }
@@ -275,7 +286,7 @@ int main(int argc, char** argv) {
         }
     }
     if (argc == 4 && std::string_view(argv[1]) == "check" && std::string_view(argv[2]) == "--stdin") {
-        const auto source = read_source(std::cin);
+        const auto source = salus::read_bytes(std::cin);
         if (!source) {
             std::cerr << "salus: cannot read standard input\n";
             return exit_usage;
@@ -308,6 +319,11 @@ int main(int argc, char** argv) {
                 settings.editor = true;
             } else if (arg == "--explore-schedules" && command == "run" && !settings.explore) {
                 settings.explore = true;
+            } else if (arg == "--fingerprint" && command == "run" && !settings.fingerprint) {
+                settings.fingerprint = true;
+            } else if (arg == "--expect-replay" && !settings.expected && i + 1 < argc - 1) {
+                settings.expected = salus::replay::Fingerprint::parse(argv[++i]);
+                if (!settings.expected) return usage_error("invalid replay fingerprint");
             } else if ((arg == "--max-schedules" || arg == "--schedule-depth") && command == "run" && i + 1 < argc - 1) {
                 auto& field = arg == "--max-schedules" ? settings.max_schedules : settings.schedule_depth;
                 const std::string_view number = argv[++i];
@@ -340,6 +356,8 @@ int main(int argc, char** argv) {
             return usage_error("select one of --schedule, --schedule-path and --explore-schedules");
         if (!settings.explore && (settings.max_schedules || settings.schedule_depth))
             return usage_error("exploration bounds require --explore-schedules");
+        if (settings.fingerprint && !settings.explore) return usage_error("--fingerprint requires --explore-schedules");
+        if (settings.expected && !settings.schedule_path) return usage_error("--expect-replay requires --schedule-path");
         if (settings.action == Action::RunAst && settings.hits) return usage_error("--trace-mir requires a MIR backend");
         if (settings.action == Action::Build && settings.output.empty()) return usage_error("build requires -o OUTPUT");
         if (settings.editor && !salus::mir::editor_channels_open())

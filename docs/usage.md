@@ -463,6 +463,17 @@ schedule_path='v1.0/2.0/3.0/3.1/2.1/2.2/2.2/2'
 
 탐색과 경로 재현의 기본 프로그램 입력은 빈 스트림이다. 입력 파일은 `--input FILE`로 지정한다. 탐색기는 그 내용을 한 번 읽고 매 실행에서 처음부터 제공한다. 같은 파일을 CLI 디버거나 네이티브 태스크 실행 파일에도 넘길 수 있다. 탐색 중 프로그램의 표준 출력과 감사 출력은 버리고, 경로를 단독 실행할 때 원래대로 출력한다.
 
+같은 소스와 입력으로 재현했는지 확인하려면 탐색에 `--fingerprint`를 추가한다. 예를 들어 아래 명령은 갱신 누락을 발견해 종료 코드 1로 끝나며 보고서에 `failure.schedulePath`와 `fingerprint`를 남긴다.
+
+```sh
+"$salus" run --engine mir --explore-schedules --fingerprint examples/lost_update.sal > report.json
+schedule_path=$(python3 -c 'import json; print(json.load(open("report.json"))["failure"]["schedulePath"])')
+fingerprint=$(python3 -c 'import json; print(json.load(open("report.json"))["fingerprint"])')
+"$salus" debug --schedule-path "$schedule_path" --expect-replay "$fingerprint" examples/lost_update.sal
+```
+
+같은 두 옵션을 `run --engine ast|mir`, `build -o OUTPUT`, `emit-llvm`에서도 쓴다. 파일 입력을 썼다면 인터프리터·디버거 또는 빌드된 프로그램을 실행할 때 `--input FILE`을 함께 준다. 소스가 달라지면 검사·빌드를 시작하기 전에, 입력이 달라지면 프로그램이 출력을 내기 전에 종료 코드 2로 멈춘다. 경로를 옮겨도 바이트가 같으면 검사에 통과한다. 소스 전체와 고정 입력 전체를 SHA-256으로 식별하며 입력 해시 계산에는 소스의 해시도 포함한다. 기록된 입력을 보관하는 `.salrec` 기능은 별도 개발 항목이다. [VS Code에서 결과 저장하기](../editors/vscode/README.md#탐색한-결과를-저장하고-다시-열기)
+
 ## 진단의 위치를 읽고 예제 고치기
 
 진단은 표준 오류에 `파일:행:열: [진단 ID] 설명` 형식으로 나온다. 종료 코드 0은 성공, 1은 언어 진단이나 실행 오류, 2는 명령 인수나 파일 읽기 오류다. [진단 ID와 구현 범위](../spec/diagnostics.md)

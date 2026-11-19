@@ -19,7 +19,7 @@ jobs:
         run: make -C compiler/prototype test
 
       - name: Exercise the debug adapter with the real MIR interpreter
-        run: node --test editors/vscode/test/debug.test.cjs
+        run: node --test editors/vscode/test/debug.test.cjs editors/vscode/test/replay.test.cjs
 
       - name: Run user verification and check its failure reporting
         run: |

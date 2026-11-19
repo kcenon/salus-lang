@@ -190,20 +190,52 @@ async function checkSchedules(vscode, work) {
     assert.equal((await session.customRequest("evaluate", {expression: "text", frameId: stackFrames[0].id})).result, "<masked>");
     assert.doesNotMatch(JSON.stringify(messages), /EDITOR-INPUT-CANARY/);
     const schedulePath = session.configuration.schedulePath;
+    const scheduleFingerprint = session.configuration.scheduleFingerprint;
     assert.match(schedulePath, /^v1\./);
+    assert.match(scheduleFingerprint, /^v1\.[0-9a-f]{64}\.[0-9a-f]{64}$/);
     await session.customRequest("continue", {threadId: 1});
     await until("replayed debug session ended", () => messages.some(m => m.event === "terminated"));
     assert.equal(messages.find(m => m.event === "exited").body.exitCode, 1);
-    for (const runMode of ["ast", "mir", "native"]) {
+    async function runWitness(runMode, expected) {
       const index = sessions.length;
       assert.ok(await vscode.debug.startDebugging(folder, {
         type: "salus", request: "launch", name: "Salus 스케줄 " + runMode, program: uri.fsPath,
-        schedulePath, scheduleInput: inputName, runMode
+        schedulePath, scheduleInput: inputName, scheduleFingerprint, runMode
       }, {noDebug: true}));
       await until("schedule run " + runMode, () => sessions[index]?.messages.some(m => m.event === "terminated"));
-      assert.equal(sessions[index].messages.find(m => m.event === "exited").body.exitCode, 1);
+      assert.equal(sessions[index].messages.find(m => m.event === "exited").body.exitCode, expected);
     }
+    for (const mode of ["ast", "mir", "native"]) await runWitness(mode, 1);
+
+    async function pickFirst(command) {
+      accept = setInterval(() => vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem"), 150);
+      try { await vscode.commands.executeCommand(command, uri); }
+      finally { clearInterval(accept); }
+    }
+    // Save directly from the existing three-item result list (panic, successful outcome, save).
+    const beforeSave = sessions.length;
+    const fromList = vscode.commands.executeCommand("salus.exploreSchedules", uri);
+    await sleep(400);
+    await vscode.commands.executeCommand("workbench.action.quickOpenSelectNext");
+    await vscode.commands.executeCommand("workbench.action.quickOpenSelectNext");
+    await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+    accept = setInterval(() => vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem"), 150);
+    try { await fromList; } finally { clearInterval(accept); }
+    assert.equal(sessions.length, beforeSave);
+    await pickFirst("salus.saveSchedule");
+    const index = sessions.length;
+    await pickFirst("salus.replaySavedSchedule");
+    await until("saved result stopped at its panic", () => sessions[index]?.messages.some(m => m.body?.reason === "exception"));
+    const saved = sessions[index].session;
+    assert.equal(saved.configuration.scheduleFingerprint, scheduleFingerprint);
+    assert.equal(saved.configuration.schedulePath, schedulePath);
+    await saved.customRequest("continue", {threadId: 1});
+    await until("saved result terminated", () => sessions[index].messages.some(m => m.event === "terminated"));
+    // This edit leaves application behavior identical. A stale replay must still reject the bytes.
+    fs.writeFileSync(input, "GO|OTHER-CANARY\n");
+    for (const mode of ["ast", "mir", "native"]) await runWitness(mode, 2);
   } finally {
+    fs.writeFileSync(input, "GO|EDITOR-INPUT-CANARY\n");
     clearInterval(accept);
     if (sessions.some(s => s.session.id === vscode.debug.activeDebugSession?.id)) await vscode.debug.stopDebugging();
     await config.update("inputFile", undefined, scope);
@@ -423,9 +455,63 @@ async function checkRunAndBuild(vscode, work, extension) {
   await checkRunProfiles(vscode, work, compiler);
 }
 
+async function checkReopenedProfile(vscode, work) {
+  const uri = vscode.Uri.file(path.join(work, "스케줄 경합.sal"));
+  await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
+  await vscode.extensions.getExtension("salus-lang.salus").activate();
+  const sessions = [];
+  const tracker = vscode.debug.registerDebugAdapterTrackerFactory("salus", {
+    createDebugAdapterTracker(session) {
+      const messages = [];
+      sessions.push({session, messages});
+      return {onDidSendMessage: m => messages.push(m)};
+    }
+  });
+  async function finish(index) {
+    await until("saved debugger outcome after restarting VS Code", () => sessions[index]?.messages.some(m =>
+      m.event === "stopped" || m.event === "terminated" || (m.command === "launch" && !m.success)));
+    const {session, messages} = sessions[index];
+    assert.equal(messages.find(m => m.event === "stopped")?.body.reason, "exception", JSON.stringify({
+      configuration: session.configuration, outcome: messages.filter(m => m.event === "stopped" || m.command === "launch")
+    }));
+    assert.match(session.configuration.scheduleFingerprint, /^v1\./);
+    const {stackFrames} = await session.customRequest("stackTrace", {threadId: 1});
+    assert.equal((await session.customRequest("evaluate", {expression: "count", frameId: stackFrames[0].id})).result, "1");
+    await session.customRequest("continue", {threadId: 1});
+    await until("saved session ended", () => messages.some(m => m.event === "terminated"));
+    assert.equal(messages.find(m => m.event === "exited").body.exitCode, 1);
+  }
+  let accept;
+  try {
+    const direct = vscode.commands.executeCommand("salus.replaySavedSchedule", uri);
+    accept = setInterval(() => vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem"), 150);
+    await until("persisted Salus configuration available", () => sessions.length > 0);
+    clearInterval(accept);
+    await direct;
+    await finish(0);
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
+    const pick = vscode.commands.executeCommand("workbench.action.debug.selectandstart", "salus");
+    accept = setInterval(() => vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem"), 150);
+    await until("dynamic saved configuration selected", () => sessions.length > 1);
+    clearInterval(accept);
+    await pick;
+    await finish(1);
+    await vscode.commands.executeCommand("workbench.action.debug.start"); // F5 repeats the chosen configuration.
+    await finish(2);
+  } finally {
+    clearInterval(accept);
+    tracker.dispose();
+  }
+}
+
 async function run() {
   const vscode = require("vscode");
   const work = process.env.SALUS_TEST_WORKSPACE;
+  if (process.env.SALUS_TEST_REOPEN === "1") {
+    await checkReopenedProfile(vscode, work);
+    fs.writeFileSync(path.join(work, "reopened"), "passed");
+    return;
+  }
   if (process.env.SALUS_TEST_SINGLE === "1") {
     assert.equal(vscode.workspace.workspaceFolders?.length || 0, 0);
     const extension = vscode.extensions.getExtension("salus-lang.salus");
@@ -568,14 +654,17 @@ if (require.main === module) {
       SALUS_TEST_SINGLE: single ? "1" : "0" };
     delete env.ELECTRON_RUN_AS_NODE;
     delete env.VSCODE_IPC_HOOK_CLI;
-    const result = spawnSync(app, ["--disable-updates", "--disable-workspace-trust", "--skip-welcome",
+    const args = ["--disable-updates", "--disable-workspace-trust", "--skip-welcome",
       "--skip-release-notes", "--user-data-dir=" + path.join(temp, "profile"),
       "--extensions-dir=" + path.join(temp, "extensions"), "--extensionDevelopmentPath=" + extension,
-      "--extensionTestsPath=" + __filename, single ? path.join(work, "case.sal") : work],
-    { stdio: "inherit", timeout: 90000, env });
-    if (result.error) throw result.error;
-    assert.equal(result.status, 0, "VS Code extension host failed");
+      "--extensionTestsPath=" + __filename, single ? path.join(work, "case.sal") : work];
+    for (const reopen of ["0", "1"]) {
+      const result = spawnSync(app, args, { stdio: "inherit", timeout: 90000, env: {...env, SALUS_TEST_REOPEN: reopen} });
+      if (result.error) throw result.error;
+      assert.equal(result.status, 0, "VS Code extension host failed (reopen=" + reopen + ")");
+    }
     assert.equal(fs.readFileSync(path.join(work, "passed"), "utf8"), require("../package.json").version);
+    assert.equal(fs.readFileSync(path.join(work, "reopened"), "utf8"), "passed");
     console.log("Salus lint, AST/MIR execution, native builds, launch profiles and MIR debugging passed in the VS Code extension host.");
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });

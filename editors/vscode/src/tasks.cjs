@@ -2,7 +2,7 @@ const path = require("node:path");
 const fs = require("node:fs/promises");
 const vscode = require("vscode");
 const { resolveCompiler, resolveClang, savedSource, programDirectory } = require("./compiler.cjs");
-const { exploreSchedules, scheduleArgs } = require("./schedules.cjs");
+const { exploreSchedules, replaySaved, registerProfiles, scheduleArgs } = require("./schedules.cjs");
 
 const exe = process.platform === "win32" ? ".exe" : "";
 const foldCase = process.platform === "win32" || process.platform === "darwin";
@@ -82,6 +82,8 @@ async function startTask(task, { signal, onStart } = {}) {
 
 function activateTasks(context) {
   const busy = new Set();
+  const savedSchedules = path.join(context.globalStorageUri.fsPath, "schedules-v1");
+  registerProfiles(context, savedSchedules);
 
   function task(target, label, command, args, { build = false, compiler = true, clang } = {}) {
     const definition = { type: "salus", id: `${process.pid}-${++sequence}` };
@@ -106,7 +108,8 @@ function activateTasks(context) {
     const release = () => busy.delete(key);
     try {
       const job = await startTask(task(target, "빌드", target.compiler,
-        ["build", "-o", output.file, ...scheduleArgs({schedulePath: options?.schedulePath}), target.source], { build: true, clang }), options);
+        ["build", "-o", output.file, ...scheduleArgs({schedulePath: options?.schedulePath,
+          scheduleFingerprint: options?.scheduleFingerprint}), target.source], { build: true, clang }), options);
       const code = await job.done;
       if (code !== 0) {
         const error = new Error(`${target.name} 빌드를 완료하지 못했습니다. 작업 터미널을 확인하세요.`);
@@ -141,7 +144,9 @@ function activateTasks(context) {
   const commands = {
     "salus.runFile": target => startProgram(target),
     "salus.runFileWith": (target, mode) => startProgram(target, mode),
-    "salus.exploreSchedules": exploreSchedules,
+    "salus.exploreSchedules": target => exploreSchedules(target, savedSchedules),
+    "salus.saveSchedule": target => exploreSchedules(target, savedSchedules, true),
+    "salus.replaySavedSchedule": target => replaySaved(target, savedSchedules),
     async "salus.buildFile"(target) {
       const { output, release } = await build(target);
       release();

@@ -107,6 +107,16 @@ bool valid_utf8(std::string_view value) {
 
 } // namespace
 
+std::optional<std::string> read_bytes(std::istream& input) {
+    std::string bytes;
+    char buffer[8192];
+    while (input.read(buffer, sizeof buffer) || input.gcount() > 0) {
+        bytes.append(buffer, static_cast<std::size_t>(input.gcount()));
+    }
+    if (input.bad() || !input.eof()) return std::nullopt;
+    return bytes;
+}
+
 bool read_text_line(std::istream& input, std::string& line) {
     line.clear();
     std::getline(input, line);

@@ -1,5 +1,7 @@
 #include "native_cell.hpp"
 #include "native_error.hpp"
+#include "replay_fingerprint.hpp"
+#include "scalar_io.hpp"
 #include "task_runtime.hpp"
 #include "schedule_path.hpp"
 
@@ -120,10 +122,10 @@ std::int32_t salus_channel_receive(std::int32_t channel, std::int32_t line, std:
     return StackTasks::receive(channel, {line, col});
 }
 
-int salus_tasks_main_path(int argc, const char* const* argv, std::int32_t (*entry)(), const char* source,
+int salus_tasks_main_pinned(int argc, const char* const* argv, std::int32_t (*entry)(), const char* source,
                      std::int32_t line, std::int32_t col, std::int32_t order, std::int32_t trace,
                      void (*hit)(const char*, std::int32_t, std::int32_t), void (*result)(std::int32_t),
-                     const char* default_path) {
+                     const char* default_path, const char* fingerprint_text) {
     salus::RunOptions options;
     options.child_first = order == 1;
     options.newest_first = order == 2;
@@ -147,13 +149,13 @@ int salus_tasks_main_path(int argc, const char* const* argv, std::int32_t (*entr
     }
     try {
         std::optional<salus::coop::ScheduleRun> choices;
-        std::istringstream empty;
+        std::istringstream fixed;
         std::ifstream input;
         if (path) {
             auto parsed = salus::coop::parse_schedule_path(path);
             if (!parsed) { std::cerr << "salus: invalid schedule path\n"; return 2; }
             options.choices = &choices.emplace(std::move(*parsed));
-            options.input = &empty;
+            options.input = &fixed;
         }
         if (input_file) {
             std::error_code ec;
@@ -163,6 +165,19 @@ int salus_tasks_main_path(int argc, const char* const* argv, std::int32_t (*entr
                 return 2;
             }
             options.input = &input;
+        }
+        if (fingerprint_text) {
+            const auto expected = salus::replay::Fingerprint::parse(fingerprint_text);
+            if (!expected) { std::cerr << "salus: invalid replay fingerprint\n"; return 2; }
+            // Execute from the same bytes we check, even if another process rewrites the fixture.
+            auto bytes = input_file ? salus::read_bytes(input) : std::optional<std::string>("");
+            if (!bytes) { std::cerr << "salus: cannot read program input file\n"; return 2; }
+            if (salus::replay::input_digest(expected->source, *bytes) != expected->input) {
+                std::cerr << "salus: replay input has changed\n";
+                return 2;
+            }
+            fixed.str(std::move(*bytes));
+            options.input = &fixed;
         }
         salus::coop::TaskHit observe;
         if (hit) observe = [hit](const char* point, salus::Position pos) { hit(point, pos.line, pos.column); };
@@ -188,7 +203,14 @@ int salus_tasks_main_path(int argc, const char* const* argv, std::int32_t (*entr
     return 1;
 }
 
-// Keep the entry ABI of task executables with a named scheduling policy.
+// Preserve the entry ABIs used by previously emitted LLVM modules.
+int salus_tasks_main_path(int argc, const char* const* argv, std::int32_t (*entry)(), const char* source,
+                     std::int32_t line, std::int32_t col, std::int32_t order, std::int32_t trace,
+                     void (*hit)(const char*, std::int32_t, std::int32_t), void (*result)(std::int32_t),
+                     const char* default_path) {
+    return salus_tasks_main_pinned(argc, argv, entry, source, line, col, order, trace, hit, result, default_path, nullptr);
+}
+
 int salus_tasks_main(int argc, const char* const* argv, std::int32_t (*entry)(), const char* source,
                      std::int32_t line, std::int32_t col, std::int32_t order, std::int32_t trace,
                      void (*hit)(const char*, std::int32_t, std::int32_t), void (*result)(std::int32_t)) {

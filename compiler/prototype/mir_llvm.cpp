@@ -61,6 +61,7 @@
 
 #include "mir.hpp"
 #include "schedule_path.hpp"
+#include "replay_fingerprint.hpp"
 #include "native_cell.hpp"
 
 #include <array>
@@ -272,6 +273,7 @@ struct RuntimeUse {
     bool task_spawn = false;
     bool tasks_main = false;
     bool tasks_main_path = false;
+    bool tasks_main_pinned = false;
     bool timed_open = false;
     bool scope_close = false;
     bool scope_expired = false;
@@ -331,6 +333,7 @@ struct RuntimeUse {
             {task_spawn, "declare void @salus_task_spawn(i32, ptr, ptr, i32, i32)"},
             {tasks_main, "declare i32 @salus_tasks_main(i32, ptr, ptr, ptr, i32, i32, i32, i32, ptr, ptr)"},
             {tasks_main_path, "declare i32 @salus_tasks_main_path(i32, ptr, ptr, ptr, i32, i32, i32, i32, ptr, ptr, ptr)"},
+            {tasks_main_pinned, "declare i32 @salus_tasks_main_pinned(i32, ptr, ptr, ptr, i32, i32, i32, i32, ptr, ptr, ptr, ptr)"},
             {timed_open, "declare i32 @salus_timed_open(i32, i32, i32)"},
             {scope_close, "declare i32 @salus_scope_close(i32, i32, i32)"},
             {scope_expired, "declare i32 @salus_scope_expired(i32)"},
@@ -2038,9 +2041,15 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, std::ostream
     std::string wrapper = "@salus_tasks_main";
     std::string path_arg;
     if (options.choices) {
-        wrapper += "_path";
         path_arg = ", ptr " + ctx.pool.c_string(coop::format_schedule_path(options.choices->prefix()));
-        runtime.tasks_main_path = true;
+        if (options.fingerprint) {
+            wrapper += "_pinned";
+            path_arg += ", ptr " + ctx.pool.c_string(options.fingerprint->encode());
+            runtime.tasks_main_pinned = true;
+        } else {
+            wrapper += "_path";
+            runtime.tasks_main_path = true;
+        }
     } else {
         runtime.tasks_main = true;
     }

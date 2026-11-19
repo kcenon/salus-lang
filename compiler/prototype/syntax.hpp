@@ -9,6 +9,7 @@
 namespace salus {
 
 namespace coop { class ScheduleRun; }
+namespace replay { struct Fingerprint; }
 
 inline constexpr int call_limit = 256; // Includes the entry frame in all execution engines.
 inline constexpr int cleanup_call_reserve = 32; // Extra frames available to destructors and their callees.
@@ -119,6 +120,7 @@ struct RunOptions {
     std::ostream* result_trace = nullptr; // Optional successful entry-point result.
     coop::ScheduleRun* choices = nullptr; // Opt-in exploration or replay at cooperative scheduling points.
     std::istream* input = nullptr;        // Fixed input for this run; otherwise use program stdin.
+    const replay::Fingerprint* fingerprint = nullptr; // Identity embedded in a checked native replay.
 };
 
 inline bool select_schedule(std::string_view order, RunOptions& options) {

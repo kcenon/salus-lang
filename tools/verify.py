@@ -356,7 +356,7 @@ def full_stages(binary):
     yield "comparison", "unittest", py + ["tests/prototype/test_comparison.py"], None
     yield "pilot", "unittest", py + ["tests/prototype/test_pilot.py"], None
     yield "debug-adapter", "node", ["node", "--test", "--test-reporter=tap",
-                                    "editors/vscode/test/debug.test.cjs"], None
+                                    "editors/vscode/test/debug.test.cjs", "editors/vscode/test/replay.test.cjs"], None
     yield "verify-tests", "unittest", py + ["tests/verify/test_verify.py"], None
 
 

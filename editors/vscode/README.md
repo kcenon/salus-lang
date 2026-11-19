@@ -9,7 +9,7 @@
 VS Code의 **Extensions: Install from VSIX...** 명령에서 사용하는 운영체제와 CPU에 맞는 VSIX를 선택한다. Apple Silicon Mac에서는 터미널에서도 아래처럼 설치할 수 있다. 패키지에는 Salus 인터프리터, 컴파일러와 네이티브 런타임이 들어 있다. [VS Code의 VSIX 설치 안내](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
 
 ```sh
-code --install-extension editors/vscode/salus-darwin-arm64-0.8.0.vsix
+code --install-extension editors/vscode/salus-darwin-arm64-0.9.0.vsix
 ```
 
 ## 편집기에서 실행하고 빌드하기
@@ -86,7 +86,15 @@ fn main() { io::println(divide(7, 0)); }
 
 설정 `salus.explore.depth`는 실행당 다른 선택을 시도할 분기점 수(기본 8), `salus.explore.maxSchedules`는 실행 횟수(기본 256)다. 제목에 상한이 표시되면 탐색하지 않은 순서가 있다. 탐색 중에는 알림에서 취소할 수 있다. 입력이 필요하면 `salus.explore.inputFile`에 파일 경로를 지정한다. 모든 탐색 실행은 같은 파일 내용의 처음부터 읽는다. 기본 입력은 비어 있다.
 
-결과 항목 아래의 `v1…` 경로를 보관하려면 `launch.json`의 Salus 구성에 다음 속성을 넣는다. 이 예제의 경로는 위 프로그램에서 갱신을 하나 잃는 순서다. 같은 소스와 입력으로 **F5**를 누르면 MIR 디버거가 첫 패닉에서 멈춘다. **Ctrl+F5**는 구성의 `runMode`에 따라 AST, MIR 또는 네이티브로 같은 경로를 실행한다. 입력 파일을 사용한 경우 `scheduleInput`도 지정한다. 상대 경로는 작업 폴더 기준이며 단일 파일 창에서는 소스 폴더 기준이다.
+### 탐색한 결과를 저장하고 다시 열기
+
+1. 탐색 결과가 열려 있으면 **이 목록에서 재현 구성 저장…**을 눌러 보관할 패닉이나 반환값을 고른다. 편집기 **… → 스케줄 재현 구성 저장**으로 탐색과 저장을 바로 시작할 수도 있다. 확장은 현재 VS Code 프로필에 파일 위치, 태스크 선택 경로, 결과 종류와 소스·입력의 식별값을 저장한다. 입력 파일을 사용했다면 그 파일도 원래 위치에 보관한다.
+2. 나중에 같은 소스를 열고 **… → 저장한 스케줄 재현**에서 항목을 선택한다. 창을 다시 열거나 탐색 한도를 바꾼 뒤에도 저장한 경로를 바로 디버그할 수 있다. 필요가 없어진 구성은 목록의 **저장 항목 삭제…**에서 지운다.
+3. 반복 실행하려면 **실행 및 디버그**의 구성 목록에서 **Salus MIR**의 자동 실행 구성을 열고 저장한 결과를 선택한다. 이후 **F5**는 같은 디버그 구성을 실행한다. **Ctrl+F5**는 `salus.run.engine` 또는 구성의 `runMode`에 따라 AST·MIR·네이티브를 사용한다.
+
+0.9.0 실행기는 탐색에서 실제로 읽은 소스와 입력 바이트로 식별값을 만든다. 공백이나 줄바꿈만 바꾸어도, 저장했던 입력 파일의 내용을 바꾸어도 재현 실행은 종료 코드 2로 중단된다. 터미널에서 소스와 입력 중 어느 쪽이 달라졌는지 확인할 수 있다. 변경된 프로그램을 검토하려면 다시 탐색해서 새 결과를 저장한다. 네이티브는 빌드 시 소스를 검사하고 실행 시 입력을 검사한다.
+
+팀에서 `launch.json`을 공유한다면 다음처럼 태스크 경로와 식별값을 함께 넣는다. 예제의 식별값은 저장소의 `examples/lost_update.sal`과 빈 입력에 해당한다. 다른 파일은 `salus run --engine mir --explore-schedules --fingerprint FILE`의 보고서에서 `fingerprint`를 얻는다. 입력 파일이 있으면 탐색에 `--input FILE`을 추가하고 실행 구성의 `scheduleInput`에 그 경로를 지정한다. 상대 경로는 작업 폴더 기준이며 단일 파일 창에서는 소스 폴더 기준이다.
 
 ```json
 {
@@ -95,6 +103,7 @@ fn main() { io::println(divide(7, 0)); }
   "name": "갱신 누락 재현",
   "program": "${workspaceFolder}/examples/lost_update.sal",
   "schedulePath": "v1.0/2.0/3.0/3.1/2.1/2.2/2.2/2",
+  "scheduleFingerprint": "v1.f20bfd31bba51f42ef7dba60cf26c49be87e655e1e1e00405c703e92dcfbfc2d.1f322594f6ec01278576b707dd33d41284c1bc31b235d64a122f1310360ea4c9",
   "stopOnPanic": true
 }
 ```
@@ -130,7 +139,7 @@ npm test
 npm run package
 ```
 
-패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.8.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 린트, 저장 전 수정, 두 인터프리터, 표준 입력, 네이티브 빌드와 실패 처리, 실행 방식 선택, 중단점과 단계 실행, 탐색 결과를 선택한 뒤의 재현을 시험한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
+패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.9.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 린트, 두 인터프리터, 네이티브 빌드, 디버거, 입력 변경 검출을 시험하고, VS Code를 다시 시작해 저장된 스케줄을 재현한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
 
 ```sh
 npm run test:editor -- "/Applications/Visual Studio Code.app/Contents/MacOS/Code"

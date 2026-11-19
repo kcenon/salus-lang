@@ -1,5 +1,6 @@
 """Run the Salus prototype through its public CLI against independent expectations."""
 import itertools
+import hashlib
 import json
 from fractions import Fraction
 import operator
@@ -616,6 +617,63 @@ async fn main() {
                      ("--explore-schedules", "--schedule-depth", "-1"), ("--explore-schedules", "--schedule-path", "v1"),
                      ("--schedule-path", "v1", "--schedule", "receiver-first")]:
             self.assertEqual(invoke("run", *args, self.source).returncode, 2, args)
+
+    def test_replay_fingerprint_binds_exact_source_and_input_across_backends(self):
+        source = 'module identity; fn main() { let line = io::read_line(); io::println("ran"); }\r\n'
+        self.source.write_bytes(source.encode())
+        fixture = self.source.parent / "고정 입력 $x.bin"
+        data = "한글\r\n".encode() + b"\xff\x00" * 20000
+        fixture.write_bytes(data)
+        source_hash = hashlib.sha256(source.encode()).hexdigest()
+        combined = hashlib.sha256(b"salus-replay-input-v1\n" + source_hash.encode() + data).hexdigest()
+        expected = "v1." + source_hash + "." + combined
+        for engine in ("ast", "mir"):
+            search = invoke("run", "--engine", engine, "--explore-schedules", "--fingerprint", "--input", fixture, self.source)
+            self.assertEqual((search.returncode, search.stderr), (0, ""), search)
+            report = json.loads(search.stdout)
+            self.assertEqual((report["fingerprint"], report["outcomes"][0]["schedulePath"]), (expected, "v1"))
+        self.assertNotIn("fingerprint", json.loads(invoke("run", "--explore-schedules", self.source).stdout))
+        guard = ["--schedule-path", "v1", "--expect-replay", expected]
+        binary = self.source.parent / "pinned binary"
+        self.assertEqual(invoke("build", "-o", binary, *guard, self.source).returncode, 0)
+        ir = invoke("emit-llvm", *guard, self.source)
+        self.assertEqual(ir.returncode, 0)
+        self.assertIn("@salus_tasks_main_pinned", ir.stdout)
+
+        def compare(args, status, stdout, stderr):
+            for engine in ("ast", "mir"):
+                run = invoke("run", "--engine", engine, *guard, *args, self.source)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (status, stdout, stderr), run)
+            native = subprocess.run([binary, *args], capture_output=True, text=True, timeout=10)
+            self.assertEqual((native.returncode, native.stdout, native.stderr), (status, stdout, stderr), native)
+
+        compare(["--input", fixture], 0, "ran\n", "")
+        fixture.write_bytes(data[:-1])
+        compare(["--input", fixture], 2, "", "salus: replay input has changed\n")
+        compare([], 2, "", "salus: replay input has changed\n")
+        fixture.write_bytes(data)
+        compare(["--input", fixture], 0, "ran\n", "")
+        self.source.write_bytes(source.encode().replace(b"\r\n", b"\n"))
+        original_binary = binary.read_bytes()
+        for action in (["run"], ["run", "--engine", "mir"], ["debug"], ["emit-llvm"], ["build", "-o", binary]):
+            run = invoke(*action, *guard, self.source)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (2, "", "salus: replay source has changed\n"))
+        self.assertEqual(binary.read_bytes(), original_binary)
+
+    def test_replay_fingerprint_handles_empty_bytes_and_rejects_invalid_usage(self):
+        self.write(program('io::println("ok");'))
+        report = json.loads(invoke("run", "--explore-schedules", "--fingerprint", self.source).stdout)
+        fingerprint = report["fingerprint"]
+        guard = ["--schedule-path", "v1", "--expect-replay", fingerprint]
+        self.assertEqual(invoke("run", *guard, self.source).stdout, "ok\n")
+        empty = self.source.parent / "empty"
+        empty.touch()
+        self.assertEqual(invoke("run", "--input", empty, *guard, self.source).stdout, "ok\n")
+        for args in (["--fingerprint"], ["--expect-replay", fingerprint], [*guard, "--expect-replay", fingerprint],
+                     ["--explore-schedules", "--fingerprint", "--fingerprint"], ["--schedule-path", "v1", "--expect-replay", fingerprint.upper()],
+                     ["--schedule-path", "v1", "--expect-replay", fingerprint[:-1]]):
+            result = invoke("run", *args, self.source)
+            self.assertEqual((result.returncode, result.stdout), (2, ""))
 
     def test_each_schedule_starts_with_the_same_input_and_only_the_report_is_printed(self):
         self.write("""module input;
