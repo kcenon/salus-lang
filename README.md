@@ -143,7 +143,7 @@ make -C compiler/prototype
 compiler/prototype/build/salus trace --impact 970f286..b6912f6 examples/traceability.sal
 ```
 
-VS Code에서는 예제 파일의 **… → Git 변경 영향 분석**에서 같은 범위를 입력한다. 여러 파일의 연결을 확인하려면 탐색기에서 폴더를 우클릭해 같은 명령을 실행한다. 결과의 위치는 비교한 커밋을 기준으로 한다. [커밋 범위와 결과 판독](docs/usage.md#커밋-사이의-변경-영향-분석하기) · [편집기에서 비교하기](editors/vscode/README.md#git-변경-영향-분석하기)
+VS Code에서는 예제 파일의 **… → Git 변경 영향 분석**에서 같은 범위를 입력한다. **출력 → Salus 변경 영향**에 비교한 커밋의 소스 위치와 테스트 목록이 나온다. 저장 전 편집을 유지한 채 분석할 수 있다. 여러 파일의 연결을 확인하려면 탐색기에서 폴더를 우클릭해 같은 명령을 실행한다. [커밋 범위와 결과 판독](docs/usage.md#커밋-사이의-변경-영향-분석하기) · [편집기에서 비교하기](editors/vscode/README.md#git-변경-영향-분석하기)
 
 ### 언어 실험 시제품 실행
 

@@ -242,7 +242,9 @@ void print_text(const Report& r) {
     for (const auto& id : r.ids)
         std::cout << "id " << id << " [" << describe(r.old_ids, id) << " -> " << describe(r.new_ids, id) << "]\n";
     for (const auto& [key, site] : r.retest) std::cout << "retest " << location(site) << '\n';
-    std::cout << r.changes.size() << " changed functions, " << r.ids.size() << " IDs, " << r.retest.size() << " tests to rerun\n";
+    std::cout << r.changes.size() << (r.changes.size() == 1 ? " changed function, " : " changed functions, ")
+              << r.ids.size() << (r.ids.size() == 1 ? " ID, " : " IDs, ")
+              << r.retest.size() << (r.retest.size() == 1 ? " test to rerun\n" : " tests to rerun\n");
 }
 } // namespace
 

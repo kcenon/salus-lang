@@ -6,6 +6,7 @@ const { setTimeout: delay } = require("node:timers/promises");
 const test = require("node:test");
 const { inspectSource } = require("../src/inspect.cjs");
 const { runSuite } = require("../src/test-process.cjs");
+const { queryImpact } = require("../src/impact.cjs");
 
 const compiler = process.env.SALUS_TEST_COMPILER || path.resolve(__dirname, "../../../compiler/prototype/build/salus");
 async function work(t) {
@@ -62,6 +63,28 @@ test("unstructured tool output and incomplete successful reports cannot pass an 
     await assert.rejects(runSuite(fake, file, ["missing"], "ast", undefined, new AbortController().signal),
       error => /테스트 결과/.test(error.message) && !error.message.includes("PRIVATE-OUTPUT"));
   }
+});
+
+test("history queries pass a literal scope, report errors and cancel the Git process tree", async t => {
+  const dir = await work(t);
+  const missing = path.join(dir, "untracked [x].sal");
+  const failed = await queryImpact(compiler, ["trace", "--impact", "HEAD", missing], dir, new AbortController().signal);
+  assert.equal(failed.code, 2);
+  assert.ok(failed.text.includes(missing) && failed.text.includes("E_IMPACT_GIT"));
+  if (process.platform === "win32") return;
+  const slow = path.join(dir, "slow history");
+  await fs.writeFile(slow, "#!/bin/sh\n(sleep 0.5; echo done > finished) &\necho started > started\nwait\n", {mode: 0o755});
+  const job = new AbortController();
+  const pending = queryImpact(slow, ["trace", "--impact", "HEAD", missing], dir, job.signal);
+  for (let i = 0; i < 100; i++) {
+    if (await fs.access(path.join(dir, "started")).then(() => true, () => false)) break;
+    await delay(10);
+  }
+  await fs.access(path.join(dir, "started"));
+  job.abort();
+  assert.equal(await pending, undefined);
+  await delay(600);
+  await assert.rejects(fs.stat(path.join(dir, "finished")), {code: "ENOENT"});
 });
 
 test("cancelling a native test also stops its linker children and removes the private test build", async t => {
