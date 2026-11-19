@@ -106,9 +106,19 @@ $ salus build --release
 | [review/gateway-model/](review/gateway-model/README.md) | 전이표의 사전 점검 모델, 실행 스크립트, 원시 출력(시험이 아니다) |
 | [examples/](examples/) | 실행 가능한 의료 진단·정수 계산·분기·함수 계약·배열·가드 해제 예제와 영상 게이트웨이·4패널 뷰어·주입 속도 계산의 설계 예제 |
 
+개발 작업 하나를 완료할 때마다 루트 `README.md`의 해당 절에 변경 내용과 확인 방법을 함께 반영한다. 세부 사용법이나 검증 기록이 별도 문서에 있으면 그 위치를 연결한다.
+
 문서를 고친 뒤 저장소 루트에서 `python3 -B tools/doccheck/check.py`를 실행하면 주장 태그·선언 절·Salus 예제 표지를 검사한다. 오류가 있으면 보고서에 표시된 경로와 행을 연다. [보장 후보 검토, 표지 작성과 CI 오류 해결](tools/doccheck/README.md)
 
 ## 5. 툴체인
+
+### VS Code에서 프로젝트 실행하기
+
+Salus 확장 0.18.0에는 AST·MIR 인터프리터와 네이티브 컴파일러가 들어 있다. 폴더로 연 저장소에서 `examples/prototype.sal`을 열고 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 차례로 표시된다. 네이티브 빌드에는 `clang++`가 필요하다. [확장 설치와 실행 예제](editors/vscode/README.md#편집기에서-실행하고-빌드하기)
+
+시작 파일을 고정하려면 편집기 **… → 프로젝트 실행 구성에 추가**에서 실행 방식을 고른다. **실행 및 디버그** 목록에서 추가한 구성을 선택하면 다른 파일을 편집하는 중에도 **Ctrl+F5**로 그 프로그램을 실행하고 **F5**로 디버깅한다. 저장한 태스크 스케줄도 같은 명령으로 `.vscode/launch.json`에 추가할 수 있다. [프로젝트 실행 구성](editors/vscode/README.md#프로젝트의-시작-파일과-실행-방식-지정하기) · [스케줄 재현](editors/vscode/README.md#탐색한-결과를-저장하고-다시-열기)
+
+확장 회귀 시험은 저장소 루트에서 `make -C compiler/prototype`, `npm --prefix editors/vscode ci`, `npm --prefix editors/vscode test` 순서로 실행한다. 실제 편집기 시험은 창을 다시 열고 다른 실행 구성을 추가한 뒤에도 F5가 저장한 스케줄의 패닉에서 멈추는지 확인한다. [실제 VS Code에서 검증하기](editors/vscode/README.md#소스에서-패키지-만들기)
 
 ### 언어 실험 시제품 실행
 
