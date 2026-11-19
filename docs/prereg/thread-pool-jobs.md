@@ -1,10 +1,10 @@
 # 잡만 구성하는 네이티브 병렬 처리
 
-**도입 의견은 조건부 채택이다.** 독립적인 CPU 계산에는 `thread_system`의 풀·워커·잡 구조가 적합하다. Salus 사용자는 입력을 어떤 단위로 나누고 결과를 어떻게 합칠지 정한다. 런타임이 스레드 생성, 워커 재사용, 큐의 상한과 종료를 맡는다. 외부 라이브러리의 첫 적용 후보는 소유 데이터를 받는 네이티브 CPU 잡이다. 현재 시제품에서 실행할 수 있는 스코프 메서드는 `s.spawn`이다. `s.spawn_parallel`은 설계에 있으며, 아래 실측은 외부 C++ 라이브러리에서 얻었다. [Salus 동시성 설계](../02-syntax.md#210-비동기와-구조적-동시성) · [검토한 thread_system 커밋](https://github.com/kcenon/thread_system/tree/0f284b585356edbe58f958da297cf68a8e40067b)
+**도입 의견은 조건부 채택이다.** 독립적인 CPU 계산에는 `thread_system`의 풀·워커·잡 구조가 적합하다. Salus 사용자는 입력을 어떤 단위로 나누고 결과를 어떻게 합칠지 정한다. 런타임이 스레드 생성, 워커 재사용, 큐의 상한과 종료를 맡는다. 외부 라이브러리의 첫 적용 후보는 소유 데이터를 받는 네이티브 CPU 잡이다. 현재 Salus의 AST·MIR·네이티브에서 `s.spawn`으로 협력 태스크를 실행하고 `s.spawn_parallel`로 우선순위가 있는 CPU 잡을 제출할 수 있다. 세 실행기는 P1b의 순차 참조 정책을 공유한다. 아래의 속도 측정은 별도 C++ 워커 풀에서 얻었다. [Salus 동시성 설계](../02-syntax.md#210-비동기와-구조적-동시성) · [검토한 thread_system 커밋](https://github.com/kcenon/thread_system/tree/0f284b585356edbe58f958da297cf68a8e40067b)
 
 ## 사용자가 작성하는 일
 
-영상 타일의 통계를 모으는 경우, 개별 타일은 다른 타일의 결과를 기다릴 필요가 없다. 사용자는 타일 묶음 하나를 받아 부분 통계를 반환하는 함수와 병합 순서만 작성하면 된다. 다음은 제안하는 사용 흐름을 나타낸 의사 코드다.
+영상 타일의 통계를 모으는 경우, 개별 타일은 다른 타일의 결과를 기다릴 필요가 없다. 사용자는 타일 묶음 하나를 받아 부분 통계를 반환하는 함수와 병합 순서만 작성하면 된다. 다음은 제품에서 다루려는 타일 통계의 흐름이다. 실행 가능한 시제품 예제에서는 부분 통계로 정수 합을 사용한다.
 
 ```text
 잡 함수      summarize(소유한 타일 묶음) → (입력 순번, 부분 통계)
@@ -22,6 +22,14 @@
 | 풀과 큐(`thread_pool`, `job_queue`) | 여러 워커가 큐를 공유한다. 기본 큐는 무제한이고 용량을 설정한 큐는 가득 차면 제출을 거부한다. | 런타임이 워커 수와 대기 잡 수·바이트 상한을 정하고 완료·실패를 스코프에 전달한다. |
 
 잡 사이의 선후 관계가 더 복잡해지면 원본의 DAG 스케줄러를 검토할 수 있다. 첫 실험은 독립 잡 여러 개와 병합 한 번으로 충분하다. [잡 제출](https://github.com/kcenon/thread_system/blob/0f284b585356edbe58f958da297cf68a8e40067b/include/kcenon/thread/core/thread_pool_impl.h#L33-L56) · [워커 실행](https://github.com/kcenon/thread_system/blob/0f284b585356edbe58f958da297cf68a8e40067b/src/impl/thread_pool/thread_worker.cpp#L568-L605) · [유한 큐](https://github.com/kcenon/thread_system/blob/0f284b585356edbe58f958da297cf68a8e40067b/src/core/job_queue.cpp#L103-L133) · [DAG 의존성](https://github.com/kcenon/thread_system/blob/0f284b585356edbe58f958da297cf68a8e40067b/include/kcenon/thread/dag/dag_scheduler.h#L120-L142)
+
+## 잡 우선순위의 참조 정책
+
+우선순위는 **제출하는 잡 하나**에 붙는다. 동일한 함수와 풀을 써도 대화식 요청에서 파생된 타일은 `s.spawn_parallel(tile_total(tile), task::Priority::High)`, 배경 집계용 타일은 `task::Priority::Low`로 제출할 수 있다. 생략하면 `Normal`이다. `s.spawn`으로 등록한 협력 태스크는 채널·타이머 등 각자 기다리는 사건에 따라 실행된다. [두 방식을 함께 쓰는 Salus 예제](../../examples/cpu_jobs.sal)
+
+다음 CPU 잡을 시작할 때마다 전체 대기 잡 중 유효 우선순위가 가장 높은 잡을 고른다. 동률이면 먼저 제출한 잡을 고른다. 실행 중인 잡은 선점하지 않는다. 대기 중 다른 CPU 잡 8개가 시작할 때마다 유효 우선순위가 한 단계씩 오른다. `Normal`은 8회, `Low`는 16회 뒤에 `High`와 동률로 경쟁한다. 먼저 제출되어 같은 등급에 도달한 잡도 차례로 실행되므로, 이 횟수는 시작 시각이나 지연 시간의 상한을 뜻하지 않는다. 잡 시작 횟수가 같으면 기록과 재생에서 같은 결정을 내릴 수 있다. 원본 `thread_system`의 타입별 큐에는 선택적으로 켤 수 있는 **경과 시간 기반 승급** 설정이 있다. [Salus 스케줄러](../../compiler/prototype/scheduler.cpp) · [원본의 대기 시간 승급 설정](https://github.com/kcenon/thread_system/blob/0f284b585356edbe58f958da297cf68a8e40067b/include/kcenon/thread/impl/typed_pool/priority_aging_config.h#L79-L109)
+
+결과는 스코프마다 따로 보관한다. `s.join_next().await`는 먼저 제출한 잡의 `i32` 결과부터 소비한다. 스코프에 접수됐고 결과를 아직 소비하지 않은 잡은 실행이 끝났어도 256개 상한에 포함된다. 22잡 회귀 시험은 같은 등급의 선입선출, 대기 승급, 제출 순서에 따른 결과 수집을 세 실행기에서 함께 확인한다. [엔진 회귀 시험](../../tests/g2/test_engines.py) · [CLI 사용법과 추적 출력](../usage.md#cpu-잡의-우선순위와-결과-확인하기)
 
 ## Salus 런타임과의 접점
 
@@ -67,7 +75,7 @@ cmake --build "$work/build" --target salus_job_review --parallel 4
 
 | 단계 | 판정 방법 |
 |---|---|
-| P1b 참조 실행 | 같은 잡을 순차 실행해 출력·패닉·취소·해제 순서를 고정한다. 부모 대여를 옮기는 입력은 거부되고, 입력 순서를 뒤집어 완료시켜도 지정한 병합 결과와 재생 결과가 같아야 한다. |
-| P2 네이티브 실험 | 타일 통계처럼 대표성이 있는 Salus 배치를 순차와 1·2·4워커에서 비교한다. 여러 입력 크기와 묶음 크기에 대해 처리량과 p50·p95·p99, 최대 워커 수, 대기 잡 수와 바이트를 기록한다. 순차보다 유리한 범위와 순차로 남길 범위를 정한다. |
+| P1b 참조 실행 | 정수 결과를 내는 동기 잡으로 실행했다. 우선순위로 시작 순서를 뒤집은 배치, 제출 순서 수집, 기한 종료·패닉·해제, 기록·재생을 검사했다. 이동 전용 구조체의 소유권 이전은 후속 범위다. [엔진 대조 시험](../../tests/g2/test_engines.py) · [정적 검사와 재생 시험](../../tests/prototype/test_cli.py) |
+| P2 네이티브 실험 | 타일 통계처럼 대표성이 있는 Salus 배치를 순차와 1·2·4워커에서 비교한다. 여러 입력 크기와 묶음 크기에서 배치 처리량, 최대 워커 수, 대기 잡 수와 바이트를 기록한다. 혼합 부하에서는 제출부터 시작까지의 p50·p95·p99를 우선순위별로 측정하고, 높은 등급을 계속 제출할 때에도 배경 잡이 진행하는지 확인한다. |
 | 과부하와 수명 | 빈 큐·가득 찬 큐, 제출과 취소의 경합, 잡 패닉, 중첩 스코프와 종료 중 제출을 시험한다. 수락한 잡마다 최종 결과 하나, 캡처한 소유값마다 해제 한 번을 확인한다. 워커가 모두 사용 중이어도 스코프가 종료되어야 한다. |
 | 외부 의존성 선택 | 같은 시험을 통과한 뒤 목표 플랫폼 Linux x86-64에서의 성능과 유지보수 부담으로 `thread_system` 채택을 결정한다. 직접 링크할 때는 BSD-3-Clause 고지와 실제 `common_system`·simdutf 버전을 SBOM에 반영한다. [원본 라이선스](https://github.com/kcenon/thread_system/blob/0f284b585356edbe58f958da297cf68a8e40067b/LICENSE) |

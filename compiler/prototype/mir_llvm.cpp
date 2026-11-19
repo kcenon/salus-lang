@@ -271,6 +271,8 @@ struct RuntimeUse {
     bool args_cell = false;
     bool args_keep_array = false;
     bool task_spawn = false;
+    bool job_spawn = false;
+    bool job_next = false;
     bool tasks_main = false;
     bool tasks_main_path = false;
     bool tasks_main_pinned = false;
@@ -331,6 +333,8 @@ struct RuntimeUse {
             {args_cell, "declare ptr @salus_args_cell(ptr, i32)"},
             {args_keep_array, "declare void @salus_args_keep_array(ptr, i32, ptr)"},
             {task_spawn, "declare void @salus_task_spawn(i32, ptr, ptr, i32, i32)"},
+            {job_spawn, "declare void @salus_job_spawn(i32, ptr, ptr, i32, i32, i32)"},
+            {job_next, "declare i32 @salus_job_next(i32, i32, i32)"},
             {tasks_main, "declare i32 @salus_tasks_main(i32, ptr, ptr, ptr, i32, i32, i32, i32, ptr, ptr)"},
             {tasks_main_path, "declare i32 @salus_tasks_main_path(i32, ptr, ptr, ptr, i32, i32, i32, i32, ptr, ptr, ptr)"},
             {tasks_main_pinned, "declare i32 @salus_tasks_main_pinned(i32, ptr, ptr, ptr, i32, i32, i32, i32, ptr, ptr, ptr, ptr)"},
@@ -848,6 +852,10 @@ private:
             ctx_.runtime.scope_join = true;
             task_call(ins, "@salus_scope_join", Type::Unit, {Type::TaskScope});
             return;
+        case Op::NextJob:
+            ctx_.runtime.job_next = true;
+            task_call(ins, "@salus_job_next", Type::I32, {Type::TaskScope});
+            return;
         case Op::TimedOpen:
             ctx_.runtime.timed_open = true;
             task_call(ins, "@salus_timed_open", Type::TaskScope, {Type::I32});
@@ -883,7 +891,7 @@ private:
         case Op::CancelReturn:
             cancel_return(ins);
             return;
-        case Op::Spawn:
+        case Op::Spawn: case Op::SpawnJob:
             spawn(ins);
             return;
         case Op::MakePoint:
@@ -1415,7 +1423,9 @@ private:
         if (ins.dst != none) invalid("spawn has no result");
         if (ins.target >= ctx_.module.functions.size()) invalid("spawn target out of range");
         const Function& callee = ctx_.module.functions[ins.target];
-        if (ins.args.empty() || ins.args.size() - 1 != callee.parameters ||
+        const bool job = ins.op == Op::SpawnJob;
+        if (callee.result != (job ? Type::I32 : Type::Unit)) invalid("spawn target result type mismatch");
+        if (ins.args.size() != 1 + callee.parameters + job ||
             callee.parameters > callee.slots.size()) {
             invalid("spawn argument count mismatch");
         }
@@ -1446,10 +1456,16 @@ private:
                 line("store " + llvm_type(type) + ' ' + value + ", ptr " + cell);
             }
         }
-        ctx_.runtime.task_spawn = true;
-        throwing_call("void", "@salus_task_spawn",
-                      "i32 " + scope_value + ", ptr " + task_symbol(ins.target) + ", ptr " + box + ", " +
-                          position_args(ins.pos));
+        if (job) ctx_.runtime.job_spawn = true;
+        else ctx_.runtime.task_spawn = true;
+        std::string operands = "i32 " + scope_value + ", ptr " + task_symbol(ins.target) + ", ptr " + box +
+                               ", " + position_args(ins.pos);
+        if (job) {
+            if (slot_type(ins.args.back()) != Type::I32) invalid("expected a job priority");
+            operands += ", i32 " + load(ins.args.back());
+        }
+        throwing_call("void", job ? "@salus_job_spawn" : "@salus_task_spawn",
+                      operands);
     }
 
     void call(const Instruction& ins) {
@@ -1979,7 +1995,9 @@ void emit_task_callback(const Context& ctx, Index function, std::ostream& out) {
     if (function >= ctx.module.functions.size()) invalid("spawn target out of range");
     const Function& target = ctx.module.functions[function];
     if (target.parameters > target.slots.size()) invalid("function has more parameters than slots");
-    out << "define internal void " << task_symbol(function) << "(ptr %args)" << ctx.attributes << " {\nentry:\n";
+    const std::string result_type = llvm_type(target.result);
+    out << "define internal " << result_type << ' ' << task_symbol(function) << "(ptr %args)"
+        << ctx.attributes << " {\nentry:\n";
     std::string list = "i32 1";
     for (Index p = 0; p < target.parameters; ++p) {
         const Type type = target.slots[p];
@@ -1991,9 +2009,12 @@ void emit_task_callback(const Context& ctx, Index function, std::ostream& out) {
         out << "  %v" << index << " = load " << llvm_type(type) << ", ptr %c" << index << '\n';
         list += ", " + llvm_type(type) + " %v" + index;
     }
-    if (target.result != Type::Unit) invalid("a spawned function must return unit");
-    out << "  call void " << function_symbol(function) << '(' << list << ")\n";
-    out << "  ret void\n}\n\n";
+    if (target.result == Type::I32) {
+        out << "  %result = call i32 " << function_symbol(function) << '(' << list << ")\n  ret i32 %result\n";
+    } else {
+        out << "  call void " << function_symbol(function) << '(' << list << ")\n  ret void\n";
+    }
+    out << "}\n\n";
 }
 
 // Scheduler-driven native entry: a parameterless root thunk, an optional
@@ -2082,7 +2103,7 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     std::set<Index> spawn_targets;
     for (const Function& function : module.functions) {
         for (const Instruction& ins : function.code) {
-            if (ins.op == Op::Spawn) spawn_targets.insert(ins.target);
+            if (ins.op == Op::Spawn || ins.op == Op::SpawnJob) spawn_targets.insert(ins.target);
             // Every producer of owned dynamic text enables counted text slots.
             if (ins.op == Op::Format || ins.op == Op::ReadLine || ins.op == Op::TextField) dynamic_text = true;
         }

@@ -36,7 +36,7 @@ public:
         switch (type.kind) {
         case Kind::Void:
         case Kind::Never: return Type::Unit;
-        case Kind::Int32: return Type::I32;
+        case Kind::Int32: case Kind::JobPriority: return Type::I32;
         case Kind::Bool: return Type::Bool;
         case Kind::Text: return Type::Text;
         case Kind::Phi: return Type::Phi;
@@ -747,14 +747,26 @@ private:
         // Complete one operand before lowering the next, including any early
         // return nested inside an argument or a block expression.
         std::vector<Index> args;
-        if (meta.method == detail::Method::Spawn) {
+        if (meta.method == detail::Method::Spawn || meta.method == detail::Method::SpawnJob) {
             args.push_back(expression(e.args.front(), scope, true));
             const Expr& call = e.args.at(1);
             for (const auto& arg : call.args) {
                 args.push_back(expression(arg, scope));
                 if (!live_) return none;
             }
-            const Index at = append(Op::Spawn, e.pos, none, std::move(args));
+            const Op op = meta.method == detail::Method::SpawnJob ? Op::SpawnJob : Op::Spawn;
+            if (op == Op::SpawnJob) {
+                Index priority;
+                if (e.args.size() == 3) {
+                    priority = expression(e.args[2], scope);
+                    if (!live_) return none;
+                } else {
+                    priority = slot(Type::I32);
+                    fn_.code[append(Op::Integer, e.pos, priority)].integer = static_cast<int>(JobPriority::Normal);
+                }
+                args.push_back(priority);
+            }
+            const Index at = append(op, e.pos, none, std::move(args));
             fn_.code[at].target = ids_.at(analysis_.exprs.at(&call).callee);
             check(e.pos);
             return none;
@@ -796,6 +808,7 @@ private:
             case detail::Method::Clone: return args.front();
             case detail::Method::ChannelSend: op = Op::Send; break;
             case detail::Method::ChannelRecv: op = Op::Receive; break;
+            case detail::Method::NextJob: op = Op::NextJob; break;
             case detail::Method::AtomicLoad: op = Op::AtomicLoad; break;
             case detail::Method::AtomicStore: op = Op::AtomicStore; break;
             case detail::Method::Distance: op = Op::Distance; break;
@@ -854,7 +867,7 @@ private:
             append(Op::Unreachable, e.pos); // A statically false assertion always panics.
             live_ = false;
         }
-        if (op == Op::Send || op == Op::Receive || op == Op::SleepUntil ||
+        if (op == Op::Send || op == Op::Receive || op == Op::NextJob || op == Op::SleepUntil ||
             (op == Op::Call && meta.callee->is_async))
             check(e.pos);
         return dst;

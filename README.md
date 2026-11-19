@@ -94,7 +94,7 @@ $ salus build --release
 | [02-syntax](docs/02-syntax.md) | 문법 투어, C++/Rust 대응표 |
 | [03-safety](docs/03-safety.md) | 소유권, UB 제거, 계약, 단위·범위·PHI 타입, 실패 모델 |
 | [04-dual-execution](docs/04-dual-execution.md) | 공통 MIR, 인터프리터·디버거·트레이서, 네이티브 컴파일·하드닝, 의미 일치 |
-| [CPU 잡과 워커 풀 도입 검토](docs/prereg/thread-pool-jobs.md) | 스레드 관리 없이 잡을 구성하는 예, `thread_system`의 큐 동작, 잡 크기별 실측과 재현 방법 |
+| [CPU 잡과 워커 풀 도입 검토](docs/prereg/thread-pool-jobs.md) | 개별 잡의 우선순위·대기 승급·결과 순서, `thread_system`의 큐 동작, 잡 크기별 실측과 재현 방법 |
 | [05-network-hl7](docs/05-network-hl7.md) | `std.net`, HL7 v2, FHIR, 감사 로그 |
 | [06-pacs-3d](docs/06-pacs-3d.md) | DICOM/PACS, 볼륨 구성, MPR·볼륨 렌더링 |
 | [07-regulatory](docs/07-regulatory.md) | 안전 등급 프로파일, 추적성, SOUP/SBOM, 증거 패키지 |
@@ -109,13 +109,13 @@ $ salus build --release
 
 개발 작업 하나를 완료할 때마다 루트 `README.md`의 해당 절에 변경 내용과 확인 방법을 함께 반영한다. 세부 사용법이나 검증 기록이 별도 문서에 있으면 그 위치를 연결한다.
 
-문서나 예제를 고친 뒤 저장소 루트에서 `python3 -B tools/doccheck/check.py --syntax`를 실행한다. CI도 같은 명령으로 주장 태그·예제 표지를 확인하고, `spec/grammar.ebnf`에서 생성한 파서로 Markdown의 Salus 블록과 `examples/**/*.sal`을 모두 읽는다. 2026-11-20 기준 블록 42개와 파일 24개의 통과 결과는 `design syntax: 66/66 passed`다. `total += ;`처럼 피연산자가 빠지거나 수명 이름에 예약어를 쓰면 오류에 원본 경로·행·열이 표시된다. [검사 결과 읽기와 CI 오류 해결](tools/doccheck/README.md)
+문서나 예제를 고친 뒤 저장소 루트에서 `python3 -B tools/doccheck/check.py --syntax`를 실행한다. CI도 같은 명령으로 주장 태그·예제 표지를 확인하고, `spec/grammar.ebnf`에서 생성한 파서로 Markdown의 Salus 블록과 `examples/**/*.sal`을 모두 읽는다. 2026-11-20 기준 블록 42개와 파일 25개의 통과 결과는 `design syntax: 67/67 passed`다. `total += ;`처럼 피연산자가 빠지거나 수명 이름에 예약어를 쓰면 오류에 원본 경로·행·열이 표시된다. [검사 결과 읽기와 CI 오류 해결](tools/doccheck/README.md)
 
 ## 5. 툴체인
 
 ### VS Code에서 프로젝트 실행하기
 
-Salus 확장 0.27.0에는 AST·MIR 인터프리터와 네이티브 컴파일러가 들어 있다. 폴더로 연 저장소에서 `examples/prototype.sal`을 열고 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 차례로 표시된다. 네이티브 빌드에는 `clang++`가 필요하다. [확장 설치와 실행 예제](editors/vscode/README.md#편집기에서-실행하고-빌드하기)
+Salus 확장 0.28.0에는 AST·MIR 인터프리터와 네이티브 컴파일러가 들어 있다. 폴더로 연 저장소에서 `examples/prototype.sal`을 열고 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 차례로 표시된다. 네이티브 빌드에는 `clang++`가 필요하다. [확장 설치와 실행 예제](editors/vscode/README.md#편집기에서-실행하고-빌드하기)
 
 시작 파일을 고정하려면 편집기 **… → 프로젝트 실행 구성에 추가**에서 실행 방식을 고른다. **실행 및 디버그** 목록에서 추가한 구성을 선택하면 다른 파일을 편집하는 중에도 **Ctrl+F5**로 그 프로그램을 실행하고 **F5**로 디버깅한다. 저장한 태스크 스케줄도 같은 명령으로 `.vscode/launch.json`에 추가할 수 있다. [프로젝트 실행 구성](editors/vscode/README.md#프로젝트의-시작-파일과-실행-방식-지정하기) · [스케줄 재현](editors/vscode/README.md#탐색한-결과를-저장하고-다시-열기)
 
@@ -226,7 +226,14 @@ python3 -IB tools/verify.py --hazard HZ-P0-08 --json
 
 ### 잡만 구성하는 CPU 병렬 처리
 
-영상 타일별로 독립적인 통계를 계산한다면, 사용자는 소유한 타일 묶음을 받는 함수와 결과를 합칠 순서를 정하고 런타임이 워커와 큐를 관리하는 방식을 제안한다. 현재 Salus에서는 `s.spawn`으로 협력 태스크를 실행할 수 있다. 병렬용 `s.spawn_parallel`은 네이티브 시제품의 후속 실험 항목이다. [잡 구성 예와 도입 조건](docs/prereg/thread-pool-jobs.md)
+채널을 기다리는 태스크는 `s.spawn`으로 실행하고 독립 계산은 `s.spawn_parallel`로 제출한다. 두 번째 인수로 개별 잡의 우선순위 `task::Priority::Low`, `Normal`, `High`를 선택한다. 기본값은 `Normal`이다. 참조 실행기는 준비된 CPU 잡에서 우선순위와 대기 순서로 다음 잡을 고른다. `s.join_next().await`는 제출 순서대로 결과를 돌려준다. [동작하는 예제](examples/cpu_jobs.sal) · [우선순위와 스코프 사용법](docs/usage.md#cpu-잡의-우선순위와-결과-확인하기)
+
+```sh
+make -C compiler/prototype
+compiler/prototype/build/salus run --trace-tasks examples/cpu_jobs.sal
+```
+
+기본 스케줄에서 타일 합이 100인 `High` 잡이 합이 10인 `Low` 잡보다 먼저 시작한다. 프로그램은 먼저 제출한 10부터 받아 `tiles 10, 100, adjusted 115`를 출력한다. 세 실행기 모두 현재 한 번에 하나의 CPU 잡을 실행하며 실제 다중 코어 처리는 P2 실험에서 다룬다.
 
 외부 C++ 풀의 합성 16,384행 실험에서 전체 배치의 중앙값은 순차 2.117 ms, 워커 4개에 128행씩 제출하면 0.642 ms, 같은 워커에 한 행씩 제출하면 13.024 ms였다. 측정 프로그램은 매회 계산한 합을 순차 기대값과 직접 대조하고 용량 1인 큐의 초과 제출도 검사한다. CSV의 `checksum`은 두 실행에서 같은 기준 입력을 사용했는지 확인하는 값이다. [빌드·재현 명령](docs/prereg/thread-pool-jobs.md#재현-방법) · [두 번 실행한 측정값](review/thread-pool/observed-macos-arm64.csv)
 

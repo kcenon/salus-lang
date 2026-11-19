@@ -9,10 +9,12 @@
 VS Code의 **Extensions: Install from VSIX...** 명령에서 사용하는 운영체제와 CPU에 맞는 VSIX를 선택한다. Apple Silicon Mac에서는 터미널에서도 아래처럼 설치할 수 있다. 패키지에는 Salus 인터프리터, 컴파일러와 네이티브 런타임이 들어 있다. [VS Code의 VSIX 설치 안내](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
 
 ```sh
-code --install-extension editors/vscode/salus-darwin-arm64-0.27.0.vsix
+code --install-extension editors/vscode/salus-darwin-arm64-0.28.0.vsix
 ```
 
 ## 편집기에서 실행하고 빌드하기
+
+확장 0.28.0에서 저장소의 `examples/cpu_jobs.sal`을 열고 **▶ 현재 파일 실행**을 누르면 `tiles 10, 100, adjusted 115`가 나온다. 예제에서는 나중에 제출한 `High` 잡이 먼저 시작하고 결과는 제출 순서대로 10, 100이 된다. 스코프 본문에서 `sal-job`을 입력하면 계산 함수, 인수, 해당 잡의 우선순위를 채울 수 있다. `task::Priority::High`의 마지막 이름을 `Urgent`로 바꾸면 **문제**에 `E_NAME`이 표시된다.
 
 1. 신뢰한 폴더에 `hello.sal`을 만들고 `sal-main` 스니펫을 삽입한다. 저장소에서는 `examples/prototype.sal`을 바로 열어도 된다.
 2. 편집기 오른쪽 위 **▶ 현재 파일 실행**을 누른다. **실행 → 디버깅 없이 실행**(**Ctrl+F5**)도 사용할 수 있다. 편집 내용이 저장되고 통합 터미널에 결과가 나온다. 표준 입력을 읽는 프로그램에는 같은 터미널에서 값을 입력하고 Enter를 누른다. 기본값은 AST 인터프리터다. 설정의 `salus.run.engine`에서 `mir`를 선택하면 MIR 인터프리터로, `native`를 선택하면 컴파일한 프로그램으로 실행한다.
@@ -276,7 +278,7 @@ npm test
 npm run package
 ```
 
-패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.27.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 서식 지정과 코드 탐색, 린트, 테스트 탐색기, 두 인터프리터, REPL, 네이티브 빌드, 핫 리로드와 데이터 중단점을 시험한다. 요구사항 추적 명령은 실제 터미널에서 실행하고, ID 선택으로 연결된 테스트만 실행되는지 확인한다. 프로젝트 실행 구성은 실제 파일에 저장하고 창을 다시 연 뒤, 다른 구성을 추가한 상태에서 F5로 같은 스케줄에 멈추는지 확인한다. 암호화된 실행 기록도 다시 열어 중단점에서 재생한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
+패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.28.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 서식 지정과 코드 탐색, 린트, 테스트 탐색기, 두 인터프리터, REPL, 네이티브 빌드, 핫 리로드와 데이터 중단점을 시험한다. 요구사항 추적 명령은 실제 터미널에서 실행하고, ID 선택으로 연결된 테스트만 실행되는지 확인한다. 프로젝트 실행 구성은 실제 파일에 저장하고 창을 다시 연 뒤, 다른 구성을 추가한 상태에서 F5로 같은 스케줄에 멈추는지 확인한다. 암호화된 실행 기록도 다시 열어 중단점에서 재생한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
 
 ```sh
 npm run test:editor -- "/Applications/Visual Studio Code.app/Contents/MacOS/Code"

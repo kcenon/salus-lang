@@ -1603,6 +1603,13 @@ private:
                 expect_close_angle("to close the Channel element type");
                 type.name = "Channel<" + element.name + ">";
             }
+        } else if (name == "task") {
+            advance();
+            type.name = name;
+            if (is_punct("::")) {
+                advance();
+                type.name += "::" + expect_name("a type name after 'task::'");
+            }
         } else if (is_reserved(name) || is_unsupported_primitive(name)) {
             syntax_error(type.pos, "unsupported type '" + name + "'; supported types are i32, f64, "
                                    "f64[unit], &str, str, String, void, bool, PatientId, "
@@ -1976,6 +1983,15 @@ private:
         }
         pattern.variant_pos = cur_.pos;
         const std::string variant = expect_name("a variant name after '::' in the pattern");
+        if (type == "task" && variant == "Priority" && is_punct("::")) {
+            advance();
+            pattern.variant_pos = cur_.pos;
+            const auto level = job_priority_named(expect_name("a job priority"));
+            if (!level) syntax_error(pattern.variant_pos, "expected Low, Normal or High in a job priority pattern");
+            pattern.kind = Pattern::Kind::JobPriority;
+            pattern.lo = pattern.hi = static_cast<std::int32_t>(*level);
+            return pattern;
+        }
         if (is_punct("::")) {
             syntax_error(cur_.pos, "a variant pattern is written Type::Variant; longer paths "
                                    "are not supported in patterns");

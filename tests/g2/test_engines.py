@@ -726,6 +726,104 @@ fn main() {
         self.assertEqual(symbols.returncode, 0, symbols.stderr)
         self.assertNotRegex(symbols.stdout, r"\b_?salus_(?:hit|result_)")
 
+    def test_cpu_job_priority_aging_fifo_and_ordered_results(self):
+        source = '''module jobs;
+fn identity(n: i32) -> i32 { n }
+fn choose(urgent: bool) -> task::Priority {
+    if urgent { task::Priority::High } else { task::Priority::Low }
+}
+fn rank(p: task::Priority) -> i32 {
+    match p { task::Priority::Low => 0, task::Priority::Normal => 1, task::Priority::High => 2 }
+}
+async fn main() {
+    task::scope(async |s| {
+        s.spawn_parallel(identity(0), choose(false));
+        s.spawn_parallel(identity(1));
+        var n: i32 = 2;
+        while n < 22 {
+            s.spawn_parallel(identity(n), choose(true));
+            n += 1;
+        }
+        var expected: i32 = 0;
+        while expected < 22 {
+            let actual = s.join_next().await;
+            assert(actual == expected);
+            expected += 1;
+        }
+        io::println(rank(choose(false)) + rank(choose(true)));
+    }).await;
+}'''
+        self.src.write_text(source)
+        self.build("--trace-tasks")
+        # The earlier Low job becomes High after 16 other starts. A Normal job
+        # similarly competes at High after eight. The High jobs use their submission order.
+        starts = [(i, "High") for i in range(3, 11)] + [(2, "Normal")]
+        starts += [(i, "High") for i in range(11, 18)] + [(1, "Low")]
+        starts += [(i, "High") for i in range(18, 23)]
+        expected = [f"task={n} job-start priority={level}" for n, level in starts]
+        commands = ([SALUS, "run", "--trace-tasks", self.src],
+                    [SALUS, "run", "--engine", "mir", "--trace-tasks", self.src], [self.bin])
+        for cmd in commands:
+            run = self.run_command(*cmd)
+            self.assertEqual((run.returncode, run.stdout), (0, "2\n"), run.stderr)
+            self.assertEqual([line for line in run.stderr.splitlines() if " job-start " in line], expected)
+
+    def test_cpu_jobs_share_the_scope_with_channels_and_keep_result_queues_local(self):
+        sample = (ROOT / "examples/cpu_jobs.sal").read_text()
+        for schedule in ("receiver-first", "sender-first", "load-first"):
+            self.check_effects(sample, ["tiles 10, 100, adjusted 115"], schedule=schedule)
+        nested = '''module jobs;
+fn bytes(texts: [str; 2]) -> i32 { text::byte_len(texts[0]) }
+fn argument(n: i32) -> str { trace::audit(f"{n}"); f"value {n}" }
+async fn main() {
+    task::scope(async |outer| {
+        outer.spawn_parallel(bytes([argument(1), argument(2)]));
+        task::scope(async |inner| {
+            inner.spawn_parallel(bytes(["x"; 2]));
+            let n = inner.join_next().await;
+            io::println(n);
+        }).await;
+        io::println(outer.join_next().await);
+    }).await;
+}'''
+        self.check_effects(nested, ["audit:1", "audit:2", "1", "7"])
+
+    def test_cpu_jobs_report_empty_overflow_and_uncollected_panic(self):
+        source = GUARDS + '''
+fn identity(n: i32) -> i32 { n }
+fn divide(n: i32) -> i32 { 10 / n }
+async fn main() {
+    let g = make("caller");
+    task::scope(async |s| { BODY }).await;
+}'''
+        self.check_effects(source.replace("BODY", "let empty = s.join_next().await;"), ["audit:caller"],
+                           ("join_next", "no CPU job to collect in this scope"))
+        fill = """var n: i32 = 0; while n < 256 { s.spawn_parallel(identity(n)); n += 1; }"""
+        self.check_effects(source.replace("BODY", fill + " s.spawn_parallel(identity(999));"), ["audit:caller"],
+                           ("spawn_parallel(identity(999))", "CPU job limit of 256 uncollected results in this scope"))
+        self.check_effects(source.replace("BODY", fill + " let first = s.join_next().await; s.spawn_parallel(identity(first));"),
+                           ["audit:caller"])
+        self.check_effects(source.replace("BODY", "s.spawn_parallel(divide(0));"), ["audit:caller"],
+                           ("/ n", "i32 division by zero"))
+
+    def test_job_timeout_releases_parent_and_preserves_outer_job(self):
+        source = GUARDS + '''
+fn id(n: i32) -> i32 { n }
+async fn main() {
+    task::scope(async |outer| {
+        outer.spawn_parallel(id(8));
+        let ok = task::timeout_at(2, async |inner| {
+            let guard = make("inner");
+            inner.spawn_parallel(id(5));
+            time::sleep_until(4).await;
+            io::println("too late");
+        }).await;
+        io::println(ok);
+        io::println(outer.join_next().await);
+    }).await;
+}'''
+        self.check_effects(source, ["audit:inner", "false", "8"])
+
     def test_channel_backpressure_fifo_and_nested_await_preserve_owners(self):
         source = GUARDS + '''
 fn argument(n: i32) -> i32 { trace::audit("arg"); n }

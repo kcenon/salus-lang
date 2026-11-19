@@ -2,6 +2,7 @@
 
 #include "trace_links.hpp"
 
+#include <array>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
@@ -15,6 +16,15 @@ namespace salus {
 
 namespace coop { class ScheduleRun; class ScheduleTape; }
 namespace replay { struct Fingerprint; }
+
+enum class JobPriority : std::int32_t { Low, Normal, High };
+inline constexpr std::array<std::string_view, 3> job_priority_names{"Low", "Normal", "High"};
+
+inline std::optional<JobPriority> job_priority_named(std::string_view variant) {
+    for (std::size_t i = 0; i < job_priority_names.size(); ++i)
+        if (variant == job_priority_names[i]) return static_cast<JobPriority>(i);
+    return std::nullopt;
+}
 
 inline constexpr int call_limit = 256; // Includes the entry frame in all execution engines.
 inline constexpr int cleanup_call_reserve = 32; // Extra frames available to destructors and their callees.
@@ -51,7 +61,7 @@ struct PatternField {
 };
 
 struct Pattern {
-    enum class Kind { Wildcard, Boolean, Integer, Variant, Binding, String };
+    enum class Kind { Wildcard, Boolean, Integer, Variant, Binding, String, JobPriority };
     Kind kind;
     Position pos;
     std::int32_t lo = 0, hi = 0; // Inclusive bounds; false and true are 0 and 1.

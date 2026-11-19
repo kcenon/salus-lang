@@ -1245,6 +1245,11 @@ async function run() {
   assert.ok(doc.lineAt(payload.line).text.slice(payload.character).startsWith("true"));
   await replace(channel);
   await until("valid async channel program", () => diagnostics().length === 0);
+  const jobs = fs.readFileSync(path.join(repo, "examples/cpu_jobs.sal"), "utf8");
+  await replace(jobs.replace("task::Priority::High", "task::Priority::Urgent"));
+  await until("invalid CPU job priority", () => diagnostics().some(d => d.message.includes("unknown job priority")));
+  await replace(jobs);
+  await until("valid concurrent tasks and prioritized CPU jobs", () => diagnostics().length === 0);
   const timeout = fs.readFileSync(path.join(repo, "examples/timeout.sal"), "utf8");
   await replace(timeout.replace("timeout_at(3", "timeout_at(true"));
   await until("invalid timer deadline", () => has("E_TYPE"));

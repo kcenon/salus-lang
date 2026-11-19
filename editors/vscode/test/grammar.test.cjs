@@ -48,7 +48,7 @@ test("registers .sal, its grammar, editor settings and snippets under one langua
   const [snippets] = manifest.contributes.snippets;
   assert.equal(snippets.language, language.id);
   const prefixes = Object.values(require(path.join(root, snippets.path))).map(s => s.prefix);
-  assert.deepEqual(prefixes.sort(), ["sal-enum", "sal-fn", "sal-if-let", "sal-let-else", "sal-main", "sal-match",
+  assert.deepEqual(prefixes.sort(), ["sal-enum", "sal-fn", "sal-if-let", "sal-job", "sal-let-else", "sal-main", "sal-match",
     "sal-match-str", "sal-test", "sal-var", "sal-while", "sal-while-let"]);
 });
 

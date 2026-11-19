@@ -855,6 +855,35 @@ fn main() {
             with self.subTest(helper=helper):
                 self.reject("module ax; " + helper + " fn test(c: AtomicI32) pre(active(c)) {} fn main() {}", "E_TYPE")
 
+    def test_cpu_jobs_check_captures_effects_and_job_priorities(self):
+        prefix = "module jobs; fn id(x: i32) -> i32 { x } "
+        for decl, operation, code, why in (
+            ("", "s.spawn_parallel(id(1), 2);", "E_TYPE", "CPU job priority"),
+            ("", "s.spawn_parallel(id(1), task::Priority::Urgent);", "E_NAME", "unknown job priority"),
+            ("", "s.spawn_parallel(id(1), task::Priority::Low, task::Priority::High);", "E_TYPE", "one optional"),
+            ("async fn worker() {}", "s.spawn(worker(), task::Priority::High);", "E_TYPE", ".spawn"),
+            ("async fn read() -> i32 { 3 }", "s.spawn_parallel(read());", "E_TYPE", "synchronous"),
+            ("fn read() -> bool { true }", "s.spawn_parallel(read());", "E_TYPE", "returning i32"),
+            ("", "s.join_next();", "E_TYPE", "join_next().await"),
+            ("fn read(x: [[AtomicI32; 1]; 1]) -> i32 { 0 }",
+             "s.spawn_parallel(read([[AtomicI32::new(2)]]));", "E_TYPE", "shared"),
+            ("fn read(x: [Channel<i32>; 1]) -> i32 { 0 }",
+             "s.spawn_parallel(read([channel::bounded(1)]));", "E_TYPE", "shared"),
+            ("fn read(x: [&str; 1]) -> i32 { 1 }", 's.spawn_parallel(read(["x"]));', "E_TYPE", "value parameter"),
+            ("struct G {} fn read(g: G) -> i32 { 0 }", "s.spawn_parallel(read(G {}));", "E_MOVE", "move-only"),
+            ("fn read() -> i32 { helper() } fn helper() -> i32 { io::println(1); 1 }",
+             "s.spawn_parallel(read());", "E_TYPE", "write output"),
+            ("fn read() -> i32 { text::byte_len(io::read_line()) }",
+             "s.spawn_parallel(read());", "E_TYPE", "read input"),
+            ("fn read() -> i32 { clock() } fn clock() -> i32 { time::now() }",
+             "s.spawn_parallel(read());", "E_TYPE", "read the clock"),
+            ('struct G { ~G() { trace::audit("drop"); } } fn read() -> i32 { let g = G {}; 0 }',
+             "s.spawn_parallel(read());", "E_TYPE", "write output"),
+        ):
+            with self.subTest(operation=operation, decl=decl):
+                program = prefix + decl + " async fn main() { task::scope(async |s| { " + operation + " }).await; }"
+                self.assertIn(why, self.reject(program, code))
+
     def test_fixed_atomic_schedules_choose_runnable_tasks_instead_of_inspecting_function_names(self):
         source = (ROOT / "examples/atomic.sal").read_text(encoding="utf-8")
         first, second = "s.spawn(write(cell));", "s.spawn(read(cell, result));"
@@ -1302,6 +1331,22 @@ async fn main() {
         self.assertIn(b"deterministic replay unavailable", refused.stderr)
 
     @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_queued_cpu_job_keeps_its_checked_kernel_and_helpers_across_reload(self):
+        original = ("module jobs;\nfn leaf(x: i32) -> i32 { x + 1 }\n"
+                    "fn kernel(x: i32) -> i32 { leaf(x) }\nasync fn main() {\n"
+                    "    task::scope(async |s| {\n        s.spawn_parallel(kernel(1));\n"
+                    '        io::println("pause");\n        let first = s.join_next().await;\n'
+                    "        io::println(first);\n    }).await;\n    io::println(kernel(1));\n}\n")
+        self.write(original)
+        with self.live_debugger() as (child, prompt):
+            prompt("b 7")
+            self.assertIn("[breakpoint]", prompt("continue"))
+            self.write(original.replace("x + 1", "x + 9"))
+            self.assertIn("revision 2", prompt("reload"))
+            out, err = child.communicate(b"continue\n", timeout=10)
+            self.assertEqual((child.returncode, out), (0, b"pause\n2\n10\n"), err)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
     def test_hot_reload_rejects_incompatible_edits_atomically_and_can_retry(self):
         base = ("module edits;\nexport struct Data { x: i32; y: bool; }\n"
                 "fn read(x: f64[mg]) -> i32 pre(x > 0[mg]) { 5 }\n"
@@ -1426,7 +1471,7 @@ async fn main() {
 
     @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
     def test_recording_observes_normal_dispatch_clock_and_outcome_across_engines(self):
-        for example in ("atomic", "lost_update", "channel", "timeout"):
+        for example in ("atomic", "lost_update", "channel", "timeout", "cpu_jobs"):
             source = ROOT / "examples" / (example + ".sal")
             for policy in ("receiver-first", "sender-first", "load-first"):
                 for original, other in (("ast", "mir"), ("mir", "ast")):

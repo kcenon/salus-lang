@@ -61,7 +61,7 @@ enum class Op {
     Integer, Float, Boolean, String, Copy, Bind, Unary, Binary, ToFloat,
     Scale, Protect, MakePoint, AffineFlip, ApplyAffine, Distance,
     MakeArray, RepeatArray, IndexArray, MakeStruct, Field, TakeField, Drop,
-    ChannelNew, Send, Receive, ScopeOpen, TimedOpen, ScopeJoin, ScopeClose, Spawn,
+    ChannelNew, Send, Receive, ScopeOpen, TimedOpen, ScopeJoin, ScopeClose, Spawn, SpawnJob, NextJob,
     ClockNow, SleepUntil, AtomicNew, AtomicLoad, AtomicStore, JumpExpired, JumpCancelled, CancelReturn,
     Call, Print, Format, Audit, Guard, Branch, Jump, Return,
     ReadLine, TextField, TextFieldCount, TextByteLen, TextContainsOnly,
@@ -73,7 +73,9 @@ enum class Op {
 // Copy and Bind transfer move-only values and clear the source. MakeStruct
 // receives fields in declaration order after their expressions have run.
 // Field and IndexArray borrow owned children, TakeField removes a field.
-// Spawn's first argument is the scope, followed by the target function's captured arguments.
+// Spawn and SpawnJob take a scope followed by captured arguments. SpawnJob has one
+// additional, final priority operand. NextJob takes the scope
+// and yields the i32 result of its earliest uncollected SpawnJob.
 // ScopeJoin waits for children. ScopeClose leaves the group, consumes matching cancellation,
 // rejoins an expired group, and yields its completion flag. JumpExpired(group) and
 // JumpCancelled branch to target when true, otherwise fall through without source branch hits.

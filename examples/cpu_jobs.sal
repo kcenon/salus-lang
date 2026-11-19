@@ -1,0 +1,40 @@
+module experiment.cpu_jobs;
+
+fn tile_total(tile: [i32; 4]) -> i32 {
+    var index: i32 = 0;
+    var total: i32 = 0;
+    while index < tile.len() {
+        total += tile[index];
+        index += 1;
+    }
+    total
+}
+
+async fn deliver_offset(replies: Channel<i32>) {
+    time::sleep_until(2).await;
+    replies.send(5).await;
+}
+
+export async fn main() {
+    let replies = channel::bounded(1);
+    task::scope(async |s| {
+        s.spawn(deliver_offset(replies));
+        s.spawn_parallel(tile_total([1, 2, 3, 4]), task::Priority::Low);
+        s.spawn_parallel(tile_total([10, 20, 30, 40]), task::Priority::High);
+        let offset = replies.recv().await;
+        let first = s.join_next().await;
+        let second = s.join_next().await;
+        io::println(f"tiles {first}, {second}, adjusted {first + second + offset}");
+    }).await;
+}
+
+#[test]
+async fn collects_tiles_in_input_order() {
+    task::scope(async |s| {
+        s.spawn_parallel(tile_total([1; 4]), task::Priority::Low);
+        s.spawn_parallel(tile_total([2; 4]), task::Priority::High);
+        let first = s.join_next().await;
+        let second = s.join_next().await;
+        assert(first == 4 && second == 8);
+    }).await;
+}

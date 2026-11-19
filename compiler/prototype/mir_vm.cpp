@@ -89,8 +89,9 @@ constexpr int destructor_call_limit = call_limit + cleanup_call_reserve;
 class Machine {
 public:
     Machine(const Module& module, std::ostream& out, std::ostream& audit, std::ostream* hits,
-            Debugger* debugger)
-        : module_(module), out_(out), audit_(audit), hits_(hits), debugger_(debugger) {}
+            Debugger* debugger, std::shared_ptr<const CodeRevision> job_image = {})
+        : module_(module), out_(out), audit_(audit), hits_(hits), debugger_(debugger),
+          job_image_(std::move(job_image)) {}
 
     // Runs `function_index` as a fresh task root with the given arguments.
     Value run_task(Index function_index, std::vector<Value> arguments);
@@ -101,6 +102,7 @@ private:
     std::ostream& audit_;
     std::ostream* hits_;
     Debugger* debugger_;       // Null outside a debug session.
+    std::shared_ptr<const CodeRevision> job_image_; // The revision checked at CPU job submission.
     std::uint64_t task_ = 0;   // Debug task id of this machine.
     std::deque<Frame> frames_; // Stable references across pushes.
     Value final_result_;
@@ -132,16 +134,19 @@ private:
         const Module* image = &origin;
         unsigned revision = 1;
         std::shared_ptr<int> lease;
+        auto retained = job_image_;
         if (debugger_ && debugger_->live) {
             auto& live = *debugger_->live;
             const auto& name = origin.functions.at(index).name;
-            image = &live.current().code;
-            index = live.current().functions.at(name);
-            revision = live.current().id;
-            lease = live.retain_async(name);
+            if (!retained) {
+                retained = live.image();
+                lease = live.retain_async(name);
+            }
+            image = &retained->code;
+            index = retained->functions.at(name);
+            revision = retained->id;
         }
         const Function& fn = image->functions.at(index);
-        auto retained = debugger_ && debugger_->live ? debugger_->live->image() : nullptr;
         frames_.push_back(Frame{image, &fn, revision, std::move(retained), std::move(lease), std::vector<Value>(fn.slots.size()),
                                 0, result_slot, debugger_ ? debugger_->frame_started() : 0, none});
     }
@@ -157,6 +162,8 @@ private:
         if (std::holds_alternative<std::monostate>(value)) {
             return frame.image->owns(type) ? "<moved>" : "<uninitialized>";
         }
+        if (binding.type == "task::Priority")
+            return "task::Priority::" + std::string(job_priority_names.at(std::get<std::int32_t>(value)));
         switch (type.kind) {
         case Type::Text:
         case Type::Phi:
@@ -689,13 +696,14 @@ private:
             throw std::logic_error("mir::run: spawn target out of range");
         }
         const Function& callee = frame.image->functions[inst.target];
-        if (inst.args.size() - 1 != callee.parameters || callee.parameters > callee.slots.size()) {
+        const bool job = inst.op == Op::SpawnJob;
+        if (inst.args.size() != 1 + callee.parameters + job || callee.parameters > callee.slots.size()) {
             throw std::logic_error("mir::run: spawn arity mismatch for `" + callee.name + "`");
         }
         const std::int32_t scope = as<std::int32_t>(arg(frame, inst, 0));
         std::vector<Value> captured;
-        captured.reserve(inst.args.size() - 1);
-        for (std::size_t i = 1; i < inst.args.size(); ++i) {
+        captured.reserve(callee.parameters);
+        for (std::size_t i = 1; i <= callee.parameters; ++i) {
             captured.push_back(transfer(frame, inst.args[i]));
         }
         const Module& module = *frame.image;
@@ -705,17 +713,17 @@ private:
         std::ostream* hits = hits_;
         Debugger* debugger = debugger_;
         const Index target = inst.target;
-        coop::StackTasks::spawn(
-            scope,
-            [&module, &out, &audit, hits, debugger, target, retained = frame.retained, lease = std::move(lease),
-             arguments = std::move(captured)]() mutable {
-                (void)retained; // The submitting frame can return before the child runs.
-                (void)lease; // A submitted future stays live until completion or cancellation.
-                Machine child(module, out, audit, hits, debugger);
-                child.run_task(target, std::move(arguments));
-                return 0;
-            },
-            inst.pos);
+        auto body = [&module, &out, &audit, hits, debugger, target, job, retained = frame.retained,
+                     lease = std::move(lease), arguments = std::move(captured)]() mutable {
+            (void)lease; // A submitted future stays live until completion or cancellation.
+            Machine child(module, out, audit, hits, debugger, job ? retained : nullptr);
+            Value result = child.run_task(target, std::move(arguments));
+            return job ? std::get<std::int32_t>(result) : 0;
+        };
+        if (job) {
+            const auto priority = as<std::int32_t>(arg(frame, inst, inst.args.size() - 1));
+            coop::StackTasks::spawn_job(scope, std::move(body), inst.pos, static_cast<JobPriority>(priority));
+        } else coop::StackTasks::spawn(scope, std::move(body), inst.pos);
     }
 
     void step();
@@ -821,6 +829,9 @@ void Machine::step() {
     case Op::ScopeJoin:
         coop::StackTasks::join(as<std::int32_t>(arg(frame, inst, 0)), inst.pos);
         break;
+    case Op::NextJob:
+        store(frame, inst.dst, coop::StackTasks::next_job(as<std::int32_t>(arg(frame, inst, 0)), inst.pos));
+        break;
     case Op::ScopeClose: {
         const bool completed = coop::StackTasks::close(as<std::int32_t>(arg(frame, inst, 0)), inst.pos);
         store(frame, inst.dst, completed);
@@ -863,7 +874,7 @@ void Machine::step() {
             next = inst.target;
         }
         break;
-    case Op::Spawn:
+    case Op::Spawn: case Op::SpawnJob:
         spawn(frame, inst);
         break;
     case Op::Call: {

@@ -15,7 +15,8 @@
 namespace salus::coop {
 namespace {
 
-enum class Op { Channel, Open, TimedOpen, Join, Close, Expired, Spawn, Send, Receive, Now, Sleep, Atomic, Load, Store };
+enum class Op { Channel, Open, TimedOpen, Join, Close, Expired, Spawn, Send, Receive, Now, Sleep, Atomic, Load, Store,
+                SpawnJob, NextJob };
 
 struct Request {
     Op op;
@@ -172,6 +173,13 @@ struct Runtime {
                 case Op::Spawn:
                     co_await scheduler.spawn(groups.at(id), task(std::move(request->child), pos), pos);
                     break;
+                case Op::SpawnJob: // Same per-task worker, so debugger and panic paths are unchanged.
+                    co_await scheduler.spawn_job(groups.at(id), task(std::move(request->child), pos), pos,
+                                                 static_cast<JobPriority>(request->value));
+                    break;
+                case Op::NextJob:
+                    request->reply = co_await scheduler.next_job(groups.at(id), pos);
+                    break;
                 case Op::Send:
                     co_await scheduler.send(channels.at(id), request->value, pos);
                     break;
@@ -270,6 +278,14 @@ void StackTasks::join(std::int32_t scope, Position pos) { call({Op::Join, pos, s
 
 void StackTasks::spawn(std::int32_t scope, Body child, Position pos) {
     call({Op::Spawn, pos, scope, 0, std::move(child)});
+}
+
+void StackTasks::spawn_job(std::int32_t scope, Body child, Position pos, JobPriority priority) {
+    call({Op::SpawnJob, pos, scope, static_cast<std::int32_t>(priority), std::move(child)});
+}
+
+std::int32_t StackTasks::next_job(std::int32_t scope, Position pos) {
+    return call({Op::NextJob, pos, scope});
 }
 
 void StackTasks::send(std::int32_t channel, std::int32_t value, Position pos) {

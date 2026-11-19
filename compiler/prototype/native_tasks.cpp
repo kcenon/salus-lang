@@ -73,6 +73,17 @@ void salus_task_spawn(std::int32_t scope, void (*child)(Arguments*), Arguments* 
     }, {line, col});
 }
 
+void salus_job_spawn(std::int32_t scope, std::int32_t (*child)(Arguments*), Arguments* captured,
+                     std::int32_t line, std::int32_t col, std::int32_t priority) {
+    StackTasks::spawn_job(scope, [child, args = std::shared_ptr<Arguments>(captured)] {
+        return child(args.get());
+    }, {line, col}, static_cast<salus::JobPriority>(priority));
+}
+
+std::int32_t salus_job_next(std::int32_t scope, std::int32_t line, std::int32_t col) {
+    return StackTasks::next_job(scope, {line, col});
+}
+
 std::int32_t salus_scope_open(std::int32_t line, std::int32_t col) {
     return StackTasks::open({line, col});
 }

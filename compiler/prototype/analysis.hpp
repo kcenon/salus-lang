@@ -22,7 +22,7 @@ enum class Frame { Lps, Ras };
 // Atomic is an opaque, Copy handle of a shared sequentially consistent i32
 // cell (AtomicI32); copies and clones share the same cell.
 enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId, Array, Struct,
-                  Channel, TaskScope, Atomic };
+                  Channel, TaskScope, Atomic, JobPriority };
 
 struct StructInfo;
 
@@ -81,7 +81,8 @@ enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNe
 // ChannelSend / ChannelRecv are always the operand of an Await. Spawn's single
 // argument is a user Call whose ExprInfo holds the async callee. AtomicLoad /
 // AtomicStore are synchronous sequentially consistent operations.
-enum class Method { None, Clone, Distance, Len, ChannelSend, ChannelRecv, Spawn, AtomicLoad, AtomicStore };
+enum class Method { None, Clone, Distance, Len, ChannelSend, ChannelRecv, Spawn, SpawnJob, NextJob,
+                    AtomicLoad, AtomicStore };
 
 struct ExprInfo {
     Type type;

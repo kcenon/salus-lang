@@ -29,6 +29,10 @@ public:
                       std::optional<std::int32_t>* previous = nullptr);
     static void join(std::int32_t scope, Position pos);
     static void spawn(std::int32_t scope, Body child, Position pos);
+    // A CPU job runs on its own parked worker like a spawned task; its Body returns the i32 result.
+    static void spawn_job(std::int32_t scope, Body child, Position pos, JobPriority priority);
+    // The oldest uncollected job result of `scope`, in submission order.
+    static std::int32_t next_job(std::int32_t scope, Position pos);
     static void send(std::int32_t channel, std::int32_t value, Position pos);
     static std::int32_t receive(std::int32_t channel, Position pos);
 };

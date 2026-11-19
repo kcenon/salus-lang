@@ -9,7 +9,7 @@
 
 namespace salus::coop {
 
-enum class Op { Send, Receive, Join, Sleep };
+enum class Op { Send, Receive, Join, Sleep, Collect };
 
 static const char* op_name(Op op) {
     switch (op) {
@@ -17,9 +17,13 @@ static const char* op_name(Op op) {
     case Op::Receive: return "receive";
     case Op::Join: return "join";
     case Op::Sleep: return "sleep";
+    case Op::Collect: return "collect";
     }
     return "?";
 }
+
+// Joins and collects only wait for other tasks to finish.
+static bool waits_on_tasks(Op op) { return op == Op::Join || op == Op::Collect; }
 
 // True when `outer` is `inner` or one of its enclosing scopes.
 static bool contains(const Group* outer, const Group* inner) noexcept {
@@ -48,9 +52,10 @@ struct Scheduler::Task {
     TaskPanic panic;
     Waiter* blocked = nullptr;
     std::uint64_t block_seq = 0;
+    std::shared_ptr<JobResult> job;  // result slot of a CPU job, filled by finish()
 };
 
-// Leaf awaiter living inside the frame of a send/receive/join/sleep routine.
+// Leaf awaiter living inside the frame of a send/receive/join/sleep/collect routine.
 struct Waiter {
     Scheduler* s;
     Op op;
@@ -74,6 +79,7 @@ struct Waiter {
     std::deque<Waiter*>& list() {
         if (op == Op::Send) return ch->senders;
         if (op == Op::Receive) return ch->receivers;
+        if (op == Op::Collect) return group->collectors;
         return group->joiners;
     }
     void unlink() {
@@ -93,7 +99,10 @@ struct Waiter {
         if (op == Op::Send) ready = ch->buffer.size() < static_cast<std::size_t>(ch->capacity);
         else if (op == Op::Receive) ready = !ch->buffer.empty();
         else if (op == Op::Sleep) ready = value <= s->now_;
-        else ready = group->live == 0;
+        else if (op == Op::Collect) { // after enter(): a cancelled collect never panics
+            if (group->jobs.empty()) s->fail("job", pos, "no CPU job to collect in this scope");
+            ready = group->jobs.front()->value.has_value();
+        } else ready = group->live == 0;
         s->emit(task->id, std::string(ready ? "await-ready op=" : "await-suspend op=") + op_name(op),
                 ready ? "task.await-ready" : "task.await-suspend", pos);
         if (!ready) return false;
@@ -216,15 +225,87 @@ Scheduler::Task* Scheduler::add_task(Routine<int> root, std::shared_ptr<Group> g
     return raw;
 }
 
+// A new child runs ahead of older ready tasks under the child-first and newest-first orders.
+void Scheduler::queue_child(TaskId id) {
+    if (child_first_ || newest_first_) ready_.push_front(id);
+    else ready_.push_back(id);
+}
+
 Routine<int> Scheduler::spawn(std::shared_ptr<Group> group, Routine<int> child, Position pos) {
     Task* parent = enter();
     if (!group || !child) throw std::logic_error("spawn requires a group and a routine");
     Task* t = add_task(std::move(child), std::move(group));
     emit(parent->id, "spawn child=" + std::to_string(t->id), "task.spawn", pos);
-    if (child_first_ || newest_first_) ready_.push_front(t->id);
-    else ready_.push_back(t->id);
+    queue_child(t->id);
     if (child_first_ || can_switch()) co_await YieldAwaiter{this, parent};
     co_return 0;
+}
+
+// The dispatch lanes and the scope's result queue have independent orders.
+Routine<int> Scheduler::spawn_job(std::shared_ptr<Group> group, Routine<int> child, Position pos,
+                                  JobPriority priority) {
+    Task* parent = enter();
+    if (!group || !child) throw std::logic_error("spawn_job requires a group and a routine");
+    if (group->jobs.size() >= kJobLimit) {
+        const auto message = "CPU job limit of " + std::to_string(kJobLimit) + " uncollected results in this scope";
+        fail("job", pos, message.c_str());
+    }
+    auto job = std::make_shared<JobResult>();
+    Task* t = add_task(std::move(child), group);
+    job->task = t->id;
+    job->priority = priority;
+    job->submitted_at = jobs_dispatched_;
+    job->pos = pos;
+    t->job = job;
+    group->jobs.push_back(std::move(job));
+    emit(parent->id, "spawn-job child=" + std::to_string(t->id), "task.spawn-job", pos);
+    pending_jobs_.at(static_cast<std::size_t>(priority)).push_back(t->id);
+    refresh_ready_job();
+    if (child_first_ || can_switch()) co_await YieldAwaiter{this, parent};
+    co_return 0;
+}
+
+void Scheduler::refresh_ready_job() {
+    constexpr std::uint64_t starts_per_promotion = 8;
+    std::optional<TaskId> best;
+    std::uint64_t best_rank = 0;
+    for (std::size_t level = 0; level < pending_jobs_.size(); ++level) {
+        const auto& lane = pending_jobs_[level];
+        if (lane.empty()) continue;
+        const TaskId id = lane.front();
+        const auto age = (jobs_dispatched_ - tasks_.at(id)->job->submitted_at) / starts_per_promotion;
+        const auto rank = std::min<std::uint64_t>(static_cast<unsigned>(JobPriority::High), level + age);
+        if (!best || rank > best_rank || (rank == best_rank && id < *best)) {
+            best = id;
+            best_rank = rank;
+        }
+    }
+    if (best == ready_job_) return;
+    if (ready_job_) {
+        const auto slot = std::find(ready_.begin(), ready_.end(), *ready_job_);
+        if (slot == ready_.end()) throw std::logic_error("missing ready CPU job");
+        if (best) *slot = *best;
+        else ready_.erase(slot);
+    } else if (best) {
+        ready_.push_back(*best);
+    }
+    ready_job_ = best;
+}
+
+// The oldest uncollected result of `group`, waiting for that job if it is still running.
+// A result leaves the queue only here, after enter(): a cancelled collect consumes nothing.
+Routine<int> Scheduler::next_job(std::shared_ptr<Group> group, Position pos) {
+    if (!group) throw std::logic_error("next_job requires a group");
+    if (can_switch()) co_await YieldAwaiter{this, current_};
+    for (;;) {
+        // A wake-up means the oldest job finished; another collector may have taken it first.
+        co_await Waiter(this, Op::Collect, pos, nullptr, group.get(), 0);
+        if (group->jobs.empty() || !group->jobs.front()->value) continue;
+        const std::shared_ptr<JobResult> job = std::move(group->jobs.front());
+        group->jobs.pop_front();
+        emit(current_->id, "collect child=" + std::to_string(job->task), "task.collect", pos);
+        co_return *job->value;
+    }
 }
 
 Routine<int> Scheduler::join(std::shared_ptr<Group> group, Position pos) {
@@ -302,6 +383,7 @@ std::shared_ptr<Group> Scheduler::open_scope(std::optional<std::int32_t> deadlin
 
 void Scheduler::leave_scope(const std::shared_ptr<Group>& g) noexcept {
     if (!g) return;
+    g->jobs.clear(); // Uncollected results are released; a still-running job keeps its own slot.
     if (g->timer) {
         timers_.erase(TimerKey{g->deadline, TimerKind::Deadline, g->timer});
         g->timer = 0;
@@ -318,6 +400,10 @@ void Scheduler::retire(TaskId id) {
     if (it == tasks_.end()) return;
     std::unique_ptr<Task> t = std::move(it->second);
     tasks_.erase(it);
+    if (!aborting_ && t->job && !t->started) {
+        std::erase(pending_jobs_.at(static_cast<std::size_t>(t->job->priority)), id);
+        refresh_ready_job();
+    }
     t->root.reset();
     t->scope.reset();
     t->pending.reset();
@@ -333,8 +419,9 @@ void Scheduler::retire(TaskId id) {
 }
 
 void Scheduler::finish(Task* t, int& main_result) {
+    int result = 0;
     try {
-        const int result = t->root.result();
+        result = t->root.result();
         if (t->id == 0) main_result = result;
     } catch (const Halt& halt) {
         first_error_ = std::make_exception_ptr(halt.diagnostic);
@@ -350,7 +437,19 @@ void Scheduler::finish(Task* t, int& main_result) {
         return;
     }
     emit(t->id, "finish");
+    if (t->job) complete_job(*t, result);
     retire(t->id);
+}
+
+// Only a normal return fills the slot; a panic aborts the run whether or not anyone collects.
+// Collectors wait for the oldest uncollected job only, so a job finishing ahead of it wakes no one.
+void Scheduler::complete_job(Task& t, std::int32_t value) {
+    t.job->value = value;
+    Group& g = *t.group;
+    if (aborting_ || g.jobs.empty() || g.jobs.front() != t.job) return;
+    std::deque<Waiter*> collectors = std::move(g.collectors);
+    g.collectors.clear();
+    for (Waiter* w : collectors) wake(w);
 }
 
 // First global panic: never-polled tasks are destroyed without running; every started task is
@@ -378,7 +477,8 @@ void Scheduler::begin_abort(std::exception_ptr error) {
     }
 }
 
-// Report the earliest-blocked channel operation (joins only wait on others), else the earliest join.
+// Report the earliest-blocked channel operation (joins and collects only wait on others),
+// else the earliest join or collect.
 void Scheduler::deadlock() {
     Task* pick = nullptr;
     for (auto& entry : tasks_) {
@@ -388,7 +488,7 @@ void Scheduler::deadlock() {
             pick = t;
             continue;
         }
-        bool chan = t->blocked->op != Op::Join, pchan = pick->blocked->op != Op::Join;
+        bool chan = !waits_on_tasks(t->blocked->op), pchan = !waits_on_tasks(pick->blocked->op);
         if ((chan && !pchan) || (chan == pchan && t->block_seq < pick->block_seq)) pick = t;
     }
     std::size_t blocked = 0;
@@ -417,6 +517,8 @@ void Scheduler::fail(const char* kind, Position pos, const char* message) {
 void Scheduler::clear_tasks() {
     aborting_ = true; // suppress wakes while tearing down
     ready_.clear();
+    for (auto& lane : pending_jobs_) lane.clear();
+    ready_job_.reset();
     while (!tasks_.empty()) retire(std::prev(tasks_.end())->first);
 }
 
@@ -501,6 +603,7 @@ int Scheduler::run(Routine<int> main, Position main_pos, std::int32_t initial_ti
     aborting_ = false;
     first_error_ = nullptr;
     next_id_ = 0;
+    jobs_dispatched_ = 0;
     seq_ = 0;
     now_ = initial_tick;
     timer_seq_ = 0;
@@ -521,6 +624,14 @@ int Scheduler::run(Routine<int> main, Position main_pos, std::int32_t initial_ti
         if (it == tasks_.end()) continue;
         Task* t = it->second.get();
         if (t->state != Task::State::Ready || !t->resume) continue;
+        if (ready_job_ == id) {
+            auto level = static_cast<std::size_t>(t->job->priority);
+            pending_jobs_.at(level).pop_front();
+            ready_job_.reset();
+            ++jobs_dispatched_;
+            emit(id, "job-start priority=" + std::string(job_priority_names.at(level)), "task.job-start", t->job->pos);
+            refresh_ready_job();
+        }
         t->state = Task::State::Running;
         t->started = true;
         current_ = t;

@@ -17,6 +17,11 @@
     "description": "테스트 탐색기에서 실행할 Salus 단위 테스트를 삽입합니다.",
     "body": ["#[test]", "fn ${1:checks_value}() {", "\tassert(${2:true});", "}", "$0"]
   },
+  "Salus CPU job": {
+    "prefix": "sal-job",
+    "description": "스코프에 계산 잡을 제출하고 이 잡의 우선순위를 선택합니다.",
+    "body": ["${1:s}.spawn_parallel(${2:tile_total}(${3:tile}), task::Priority::${4|Normal,High,Low|});$0"]
+  },
   "Salus match": {
     "prefix": "sal-match",
     "description": "두 bool 값을 모두 처리하는 match 식을 삽입합니다.",

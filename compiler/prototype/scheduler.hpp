@@ -43,6 +43,18 @@ struct Channel {
     std::deque<Waiter*> receivers;
 };
 
+// Accepted but uncollected CPU jobs per scope; one more submission is rejected before scheduling.
+inline constexpr std::size_t kJobLimit = 256;
+
+// Result slot of one accepted CPU job, shared by the job's task and its scope's queue.
+struct JobResult {
+    std::uint64_t task = 0;            // job task id, named in the trace
+    std::optional<std::int32_t> value; // set once the job returns normally
+    JobPriority priority = JobPriority::Normal;
+    std::uint64_t submitted_at = 0;    // number of CPU jobs dispatched at submission
+    Position pos;
+};
+
 struct Group {
     std::size_t live = 0;          // unfinished tasks spawned into this group or any nested scope
     std::deque<Waiter*> joiners;  // non-owning
@@ -52,6 +64,9 @@ struct Group {
     Position deadline_pos{};
     std::int32_t deadline = 0;     // valid when timer != 0
     std::uint64_t timer = 0;       // registry sequence of the pending deadline, 0 = none
+    // CPU jobs of this scope only (not plain spawns, not nested scopes), in submission order.
+    std::deque<std::shared_ptr<JobResult>> jobs; // accepted and not yet collected
+    std::deque<Waiter*> collectors;              // non-owning; parked while the oldest job runs
 };
 
 // Local cancellation of a scope; not a Diagnostic and never a global failure.
@@ -71,6 +86,10 @@ struct Scheduler {
     int run(Routine<int> main, Position main_pos, std::int32_t initial_tick = 0);
     void set_trace(std::ostream* sink) { trace_ = sink; }
     Routine<int> spawn(std::shared_ptr<Group> group, Routine<int> child, Position pos);
+    // Scoped CPU jobs. A job is an ordinary child of `group` (join still waits for it); its i32
+    // result stays queued in submission order until next_job collects it or the scope closes.
+    Routine<int> spawn_job(std::shared_ptr<Group> group, Routine<int> child, Position pos, JobPriority priority);
+    Routine<int> next_job(std::shared_ptr<Group> group, Position pos);
     Routine<int> join(std::shared_ptr<Group> group, Position pos);
     Routine<int> send(std::shared_ptr<Channel> channel, std::int32_t value, Position pos);
     Routine<int> receive(std::shared_ptr<Channel> channel, Position pos);
@@ -112,7 +131,10 @@ private:
     void emit(TaskId id, const std::string& event, const char* point = nullptr, Position pos = {});
     void wake(Waiter* waiter);
     Task* add_task(Routine<int> root, std::shared_ptr<Group> group);
+    void queue_child(TaskId id);
+    void refresh_ready_job();
     void finish(Task* t, int& main_result);
+    void complete_job(Task& t, std::int32_t value);
     void retire(TaskId id);
     void begin_abort(std::exception_ptr error);
     void deadlock();
@@ -136,6 +158,10 @@ private:
     Task* current_ = nullptr;
     Position main_pos_{};
     std::deque<TaskId> ready_;
+    // Only the selected job competes with ordinary ready tasks. Each priority lane is FIFO.
+    std::array<std::deque<TaskId>, job_priority_names.size()> pending_jobs_;
+    std::optional<TaskId> ready_job_;
+    std::uint64_t jobs_dispatched_ = 0;
     std::map<TaskId, std::unique_ptr<Task>> tasks_;
     std::exception_ptr first_error_;
     std::int32_t now_ = 0;

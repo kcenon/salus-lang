@@ -271,6 +271,8 @@ std::string type_text(const Type& t) {
         return "f64[" + unit_text(t.unit) + "]";
     case Kind::Int32:
         return "i32";
+    case Kind::JobPriority:
+        return "task::Priority";
     case Kind::Bool:
         return "bool";
     case Kind::Text:
@@ -353,6 +355,7 @@ Type parse_type(std::string_view raw, Position pos, const StructTable& structure
     if (s == "i32") {
         return simple_type(Kind::Int32);
     }
+    if (s == "task::Priority") return simple_type(Kind::JobPriority);
     if (s == "bool") {
         return simple_type(Kind::Bool);
     }
@@ -515,7 +518,7 @@ public:
             if (structure.destructor) independent([&] { check_body(*structure.destructor); });
         }
         // Cross-function effects need a complete set of checked bodies.
-        if (mode != ModuleCheck::Editor && (!diagnostics || diagnostics->empty())) check_contract_calls();
+        if (mode != ModuleCheck::Editor && (!diagnostics || diagnostics->empty())) check_effects();
         if (callers) *callers = std::move(callers_);
     }
 
@@ -525,12 +528,12 @@ public:
         in_contract_ = false;
         immediate_ = nullptr;
         scope_depth_ = 0;
-        contract_calls_.clear();
+        restricted_calls_.clear();
         if (st.kind == Statement::Kind::Return) fail(st.pos, "E_TYPE", "return requires a function");
         const Type result = st.kind == Statement::Kind::Let ? check_let(st, scope) :
                             st.kind == Statement::Kind::LetElse ? check_pattern_let(st, scope) :
                             check_expr(single_value(st), scope);
-        check_contract_calls();
+        check_effects();
         return st.kind == Statement::Kind::Let ? scope.locals.at(st.name) : result;
     }
 
@@ -769,7 +772,7 @@ private:
     void note_call(const Function& callee, Position at) {
         // Console cells have no callers. Keep the checked module's effect graph across cells.
         if (!in_cell_) callers_[&callee].push_back(current_function_);
-        if (in_contract_) contract_calls_.emplace_back(at, &callee);
+        if (in_contract_) restricted_calls_.push_back({at, &callee, "contract predicate"});
     }
 
     void note_drops(const Type& type, Position at) {
@@ -779,23 +782,22 @@ private:
     }
 
     // Work backwards from observable operations. This also finds indirect effects in
-    // mutually recursive and forward-declared predicate helpers.
-    void check_contract_calls() {
-        if (contract_calls_.empty()) return;
+    // mutually recursive and forward-declared helpers and implicit destructors.
+    void check_effects() {
+        if (restricted_calls_.empty()) return;
         const auto output = reaching_callers(callers_, writes_output_);
         const auto tasks = reaching_callers(callers_, task_effects_);
         const auto input = reaching_callers(callers_, reads_input_);
-        for (const auto& [pos, callee] : contract_calls_) {
+        for (const auto& [pos, callee, context] : restricted_calls_) {
+            const std::string who = std::string(context) + " calls `" + callee->name + "`, which can ";
             if (output.contains(callee)) {
-                fail(pos, "E_TYPE", "contract predicate calls `" + callee->name + "`, which can write output");
+                fail(pos, "E_TYPE", who + "write output");
             }
             if (input.contains(callee)) {
-                fail(pos, "E_TYPE", "contract predicate calls `" + callee->name + "`, which can read input");
+                fail(pos, "E_TYPE", who + "read input");
             }
             if (tasks.contains(callee)) {
-                fail(pos, "E_TYPE",
-                     "contract predicate calls `" + callee->name +
-                         "`, which can run tasks, create channels, access atomics or read the clock");
+                fail(pos, "E_TYPE", who + "run tasks, create channels, access atomics or read the clock");
             }
         }
     }
@@ -999,7 +1001,7 @@ private:
             fail(pos, "E_TYPE",
                  what + " cannot display opaque " + type_text(t) + "; display its value with `.load()`");
         }
-        if (t.kind == Kind::Channel || t.kind == Kind::TaskScope) {
+        if (t.kind == Kind::Channel || t.kind == Kind::TaskScope || t.kind == Kind::JobPriority) {
             fail(pos, "E_TYPE", what + " cannot display opaque " + type_text(t));
         }
         if (t.kind == Kind::Array) {
@@ -1207,6 +1209,7 @@ private:
         explicit PatternDomain(Type t) : type(std::move(t)) {
             if (is_enum(type)) high = static_cast<std::int32_t>(type.structure->variants.size()) - 1;
             else if (type.kind == Kind::Bool) high = 1;
+            else if (type.kind == Kind::JobPriority) high = static_cast<std::int32_t>(JobPriority::High);
             else if (type.kind == Kind::Int32) {
                 low = std::numeric_limits<std::int32_t>::min();
                 high = std::numeric_limits<std::int32_t>::max();
@@ -1231,6 +1234,8 @@ private:
             if (is_enum(type)) return type.structure->decl->name + "::" +
                 type.structure->variants.at(value).decl->name.name;
             if (type.kind == Kind::Bool) return value ? "true" : "false";
+            if (type.kind == Kind::JobPriority)
+                return "task::Priority::" + std::string(job_priority_names.at(value));
             if (type.kind == Kind::Text) return "other strings";
             return std::to_string(value);
         }
@@ -1244,6 +1249,7 @@ private:
     void infer_pattern_type(Type& type, const std::vector<Pattern>& patterns) const {
         for (const Pattern& p : patterns) {
             if (p.kind == Pattern::Kind::Boolean) type = simple_type(Kind::Bool);
+            if (p.kind == Pattern::Kind::JobPriority) type = simple_type(Kind::JobPriority);
             if (p.kind == Pattern::Kind::String) type = simple_type(Kind::Text);
             if (p.kind == Pattern::Kind::Variant)
                 if (const auto* owner = enum_owner(p.path)) type = struct_type(*owner);
@@ -1283,6 +1289,7 @@ private:
                     lo = hi = info.variant->tag;
                     analysis_.patterns[&p] = std::move(info);
                 } else if ((t.kind == Kind::Bool && p.kind == Pattern::Kind::Boolean) ||
+                           (t.kind == Kind::JobPriority && p.kind == Pattern::Kind::JobPriority) ||
                            (t.kind == Kind::Int32 && p.kind == Pattern::Kind::Integer) ||
                            (t.kind == Kind::Text && p.kind == Pattern::Kind::String)) {
                     lo = p.lo;
@@ -1367,7 +1374,7 @@ private:
         if (!conditional && is_protected(subject) && !is_enum(subject))
             fail(e.args.front().pos, "E_PHI", "match cannot inspect a protected subject");
         if (!conditional && subject.kind != Kind::Bool && subject.kind != Kind::Int32 && subject.kind != Kind::Text &&
-            subject.kind != Kind::Never && !is_enum(subject))
+            subject.kind != Kind::Never && subject.kind != Kind::JobPriority && !is_enum(subject))
             fail(e.args.front().pos, "E_TYPE", "match subject must be bool, i32, str or an enum, got " + type_text(subject));
         if (subject.kind == Kind::Void) fail(e.args.front().pos, "E_TYPE", "a pattern requires a value");
         Type type = subject;
@@ -1460,13 +1467,22 @@ private:
     }
 
     Type check_name(const Expr& e, const Scope& scope) {
+        constexpr std::string_view prefix = "task::Priority::";
+        if (e.text.starts_with(prefix)) {
+            const auto level = job_priority_named(std::string_view(e.text).substr(prefix.size()));
+            if (!level) fail(e.pos, "E_NAME", "unknown job priority; use task::Priority::Low, Normal or High");
+            ExprInfo info;
+            info.type = simple_type(Kind::JobPriority);
+            info.i32_literal = static_cast<std::int32_t>(*level);
+            return record(e, std::move(info));
+        }
         if (const auto* owner = enum_owner(e.text)) return check_variant(e, scope, *owner, VariantForm::Unit);
         if (e.text.find("::") != std::string::npos)
             fail(e.pos, "E_SYNTAX", "qualified function path `" + e.text + "` requires an argument list");
         if (const auto* type = scope.find(e.text)) {
             if (type->kind == Kind::TaskScope) {
                 fail(e.pos, "E_TYPE",
-                     "task scope `" + e.text + "` can only be used as the receiver of `.spawn(...)`; "
+                     "task scope `" + e.text + "` can only be used as the receiver of a scope method; "
                      "it cannot be copied, stored, passed, returned or used as a value");
             }
             ExprInfo info;
@@ -1903,10 +1919,10 @@ private:
         if (e.args.empty()) {
             fail(e.pos, "E_TYPE", "malformed method call without a receiver");
         }
-        // A task scope binder is usable only as the immediate receiver of spawn.
+        // Scope methods borrow their lexical binder directly.
         if (e.args[0].kind == Expr::Kind::Name) {
             const Type* bound = scope.find(e.args[0].text);
-            if (bound != nullptr && bound->kind == Kind::TaskScope) return check_spawn(e, scope, *bound);
+            if (bound != nullptr && bound->kind == Kind::TaskScope) return check_scope_method(e, scope, *bound);
         }
         const Type receiver = check_expr(e.args[0], scope);
         require_value(receiver, e.args[0].pos, "method `." + e.text + "()`");
@@ -1999,7 +2015,8 @@ private:
                 (operand.kind == Expr::Kind::Call && inner.callee != nullptr && inner.callee->is_async) ||
                 (operand.kind == Expr::Kind::Call && inner.builtin == Builtin::SleepUntil) ||
                 (operand.kind == Expr::Kind::Method &&
-                 (inner.method == Method::ChannelSend || inner.method == Method::ChannelRecv)) ||
+                 (inner.method == Method::ChannelSend || inner.method == Method::ChannelRecv ||
+                  inner.method == Method::NextJob)) ||
                 operand.kind == Expr::Kind::Scope || operand.kind == Expr::Kind::Timeout;
             if (!awaitable && operand.kind == Expr::Kind::Call && inner.builtin == Builtin::ClockNow) {
                 fail(e.pos, "E_TYPE",
@@ -2008,7 +2025,7 @@ private:
             if (!awaitable) {
                 fail(e.pos, "E_TYPE",
                      "`.await` applies only to a call of an async function, a channel `.send(value)` or "
-                     "`.recv()`, `time::sleep_until(deadline)`, `task::scope(...)` or "
+                     "`.recv()`, a scope's `.join_next()`, `time::sleep_until(deadline)`, `task::scope(...)` or "
                      "`task::timeout_at(...)`");
             }
         }
@@ -2094,46 +2111,73 @@ private:
         return record(e, std::move(info));
     }
 
-    // `binder.spawn(child(args...))`: child is an async fn returning void, and
-    // every argument is copied into the task, so move-only values are rejected.
-    Type check_spawn(const Expr& e, const Scope& scope, const Type& binder) {
+    Type check_scope_method(const Expr& e, const Scope& scope, const Type& binder) {
         const std::string& scope_name = e.args[0].text;
-        if (e.text != "spawn") {
-            fail(e.pos, "E_TYPE",
-                 "task scope `" + scope_name + "` has no method `." + e.text + "()`; it only supports "
-                 "`.spawn(task(...))`");
-        }
         record(e.args[0], binder);
-        require_task_context(e.pos, "`.spawn(...)`");
-        require_arity(e, ".spawn", 1, e.args.size() - 1);
+        if (e.text == "join_next") {
+            require_task_context(e.pos, "`.join_next()`");
+            require_arity(e, ".join_next", 0, e.args.size() - 1);
+            if (immediate_ != &e)
+                fail(e.pos, "E_TYPE", "collect a CPU job with `" + scope_name + ".join_next().await`");
+            ExprInfo info;
+            info.method = Method::NextJob;
+            info.type = simple_type(Kind::Int32);
+            return record(e, std::move(info));
+        }
+        const bool job = e.text == "spawn_parallel";
+        if (e.text != "spawn" && !job) {
+            fail(e.pos, "E_TYPE",
+                 "task scope `" + scope_name + "` has no method `." + e.text +
+                     "()`; use `.spawn(...)`, `.spawn_parallel(...)` or `.join_next().await`");
+        }
+        require_task_context(e.pos, "`." + e.text + "(...)`");
+        if (job && e.args.size() > 3)
+            fail(e.pos, "E_TYPE", "`.spawn_parallel` accepts a CPU job and one optional task::Priority");
+        if (!job || e.args.size() != 3) require_arity(e, "." + e.text, 1, e.args.size() - 1);
         const Expr& task = e.args[1];
         if (task.kind != Expr::Kind::Call) {
+            if (job) fail(task.pos, "E_TYPE", "a CPU job needs a direct call of a synchronous function returning i32");
             fail(task.pos, "E_TYPE",
                  "`.spawn` needs a direct call of an async function returning void, e.g. `" + scope_name +
                      ".spawn(worker(channel))`");
         }
         check_operand(task, scope);
         const ExprInfo& inner = analysis_.exprs.at(&task);
-        if (inner.callee == nullptr || !inner.callee->is_async) {
+        if (job) {
+            if (!inner.callee || inner.callee->is_async || inner.type.kind != Kind::Int32)
+                fail(task.pos, "E_TYPE", "a CPU job needs a synchronous Salus function returning i32");
+            restricted_calls_.push_back({task.pos, inner.callee, "CPU job submission"});
+        } else if (inner.callee == nullptr || !inner.callee->is_async) {
             fail(task.pos, "E_TYPE",
                  "`.spawn` needs a call of an async function; `" + compact(task.text) + "` is not async");
         }
         const Signature& sig = analysis_.signatures.at(inner.callee);
-        if (sig.result.kind != Kind::Void) {
+        if (!job && sig.result.kind != Kind::Void) {
             fail(task.pos, "E_TYPE",
                  "a spawned task must return void, but `" + inner.callee->name + "` returns " +
                      type_text(sig.result) + "; await it directly instead");
         }
         // Owned structs and arrays of owned elements, however they are reached.
         for (std::size_t i = 0; i < task.args.size() && i < sig.params.size(); ++i) {
+            const Kind leaf = leaf_type(sig.params[i]).kind;
+            if (job && inner.callee->params[i].type.name.find('&') != std::string::npos)
+                fail(task.args[i].pos, "E_TYPE", "a CPU job requires a value parameter; use str instead of &str");
+            if (job && (leaf == Kind::Channel || leaf == Kind::Atomic))
+                fail(task.args[i].pos, "E_TYPE", "a CPU job cannot capture a shared " + type_text(sig.params[i]));
             if (is_owned(sig.params[i])) {
                 fail(task.args[i].pos, "E_MOVE",
                      "cannot pass move-only " + type_text(sig.params[i]) +
-                         " to a spawned task; spawned tasks receive copies only");
+                         (job ? " to a CPU job in the reference executor" :
+                                " to a spawned task; spawned tasks receive copies only"));
             }
         }
         ExprInfo info;
-        info.method = Method::Spawn;
+        if (job && e.args.size() == 3) {
+            const auto priority = simple_type(Kind::JobPriority);
+            const Expr& arg = e.args[2];
+            require_assignable(priority, check_expected(arg, scope, priority), arg.pos, "CPU job priority");
+        }
+        info.method = job ? Method::SpawnJob : Method::Spawn;
         info.type = void_type();
         return record(e, std::move(info));
     }
@@ -2243,7 +2287,7 @@ private:
             require_assignable(left, right, e.pos, "comparison `" + op + "`");
             const bool equality = op == "==" || op == "!=";
             if (left.kind != Kind::Int32 && left.kind != Kind::Number &&
-                !(equality && (left.kind == Kind::Bool || left.kind == Kind::Text))) {
+                !(equality && (left.kind == Kind::Bool || left.kind == Kind::Text || left.kind == Kind::JobPriority))) {
                 fail(e.pos, "E_TYPE", "comparison `" + op + "` is not defined for " + type_text(left));
             }
             return record(e, simple_type(Kind::Bool));
@@ -2496,6 +2540,10 @@ private:
                  "a cast cannot create protected data from " + type_text(source) +
                      "; construct it with `Phi::new(...)`");
         }
+        if (source.kind == Kind::JobPriority || target.kind == Kind::JobPriority) {
+            require_assignable(target, source, e.pos, "job priority cast");
+            return record(e, std::move(info));
+        }
         if ((source.kind == Kind::Atomic) != (target.kind == Kind::Atomic)) {
             fail(e.pos, "E_TYPE",
                  "cannot cast " + type_text(source) + " to " + type_text(target) +
@@ -2578,7 +2626,8 @@ private:
     std::unordered_set<const Function*> writes_output_;
     std::unordered_set<const Function*> reads_input_; // Functions that call io::read_line directly.
     std::unordered_set<const Function*> task_effects_; // Observable operations on tasks, channels, atomics or the clock.
-    std::vector<std::pair<Position, const Function*>> contract_calls_;
+    struct RestrictedCall { Position pos; const Function* callee; const char* context; };
+    std::vector<RestrictedCall> restricted_calls_;
     const Expr* immediate_ = nullptr; // Operand being consumed by `.await` or `.spawn(...)`.
     int scope_depth_ = 0;             // Enclosing task::scope bodies of the current function.
     Analysis& analysis_;
@@ -2660,6 +2709,7 @@ std::string console_value(const Value& value, const Type& type) {
     case Kind::Number: case Kind::Int32: case Kind::Bool: case Kind::Point: case Kind::Affine:
         return display(value, type);
     case Kind::Void: return {};
+    case Kind::JobPriority: return "task::Priority::" + std::string(job_priority_names.at(value.integer));
     case Kind::Text: case Kind::Phi: case Kind::PatientId: return "<masked>";
     default: return "<" + type_text(type) + ">"; // Opaque composites and handles.
     }
@@ -3064,7 +3114,7 @@ private:
             case Pattern::Kind::Variant:
                 if (subject.object->slots.front().integer == analysis_.patterns.at(&p).variant->tag) return &p;
                 break;
-            case Pattern::Kind::Boolean: case Pattern::Kind::Integer: {
+            case Pattern::Kind::Boolean: case Pattern::Kind::Integer: case Pattern::Kind::JobPriority: {
                 const auto tag = p.kind == Pattern::Kind::Boolean ? subject.boolean : subject.integer;
                 if (p.lo <= tag && tag <= p.hi) return &p;
                 break;
@@ -3355,7 +3405,15 @@ private:
         }
         auto child = task(analysis_, in_, out_, audit_, scheduler_, *info(call).callee, std::move(args), call.pos,
                           mask_output_);
-        co_await scheduler_.spawn(scope.group, std::move(child), e.pos);
+        if (info(e).method == Method::SpawnJob) {
+            JobPriority priority = JobPriority::Normal;
+            if (e.args.size() == 3) {
+                const auto level = co_await eval(e.args[2], env);
+                priority = static_cast<JobPriority>(level.integer);
+            }
+            co_await scheduler_.spawn_job(scope.group, std::move(child), e.pos, priority);
+        } else
+            co_await scheduler_.spawn(scope.group, std::move(child), e.pos);
         co_return Value{};
     }
 
@@ -3489,7 +3547,7 @@ private:
     }
 
     coop::Routine<Value> eval_method(const Expr& e, const ExprInfo& meta, Env& env) {
-        if (meta.method == Method::Spawn) {
+        if (meta.method == Method::Spawn || meta.method == Method::SpawnJob) {
             // Intercepted before the child call could be evaluated here.
             co_return co_await eval_spawn(e, env);
         }
@@ -3524,6 +3582,11 @@ private:
             v.integer = co_await scheduler_.receive(receiver.channel, e.pos);
             co_return v;
         }
+        case Method::NextJob: {
+            Value v;
+            v.integer = co_await scheduler_.next_job(receiver.group, e.pos);
+            co_return v;
+        }
         case Method::AtomicLoad: {
             Value v;
             v.integer = co_await scheduler_.load(*receiver.atomic, e.pos);
@@ -3536,7 +3599,7 @@ private:
         case Method::Clone:
         case Method::None:
             break;
-        case Method::Spawn: // Evaluated before the other methods' arguments.
+        case Method::Spawn: case Method::SpawnJob: // Their arguments are captured for the child.
             break;
         }
         co_return receiver;
@@ -3569,7 +3632,8 @@ private:
 
         Value v;
         if (result == Kind::Bool) {
-            if (operand == Kind::Int32) v.boolean = compare_numbers(op, left.integer, right.integer);
+            if (operand == Kind::Int32 || operand == Kind::JobPriority)
+                v.boolean = compare_numbers(op, left.integer, right.integer);
             else if (operand == Kind::Number) v.boolean = compare_numbers(op, left.number, right.number);
             else {
                 const bool equal = operand == Kind::Bool ? left.boolean == right.boolean : left.text == right.text;

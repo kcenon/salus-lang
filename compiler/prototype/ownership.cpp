@@ -219,7 +219,7 @@ private:
         case K::Method:
             expr(e.args[0], Mode::Borrow);
             for (std::size_t i = 1; i < e.args.size(); ++i) expr(e.args[i], Mode::Move);
-            if (e.text == "spawn") suspension();
+            if (e.text == "spawn" || e.text == "spawn_parallel") suspension();
             break;
         case K::Binary:
             if (is_short_circuit(e.text)) {
