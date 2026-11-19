@@ -228,7 +228,7 @@ python3 -IB tools/verify.py --hazard HZ-P0-08 --json
 
 영상 타일별로 독립적인 통계를 계산한다면, 사용자는 소유한 타일 묶음을 받는 함수와 결과를 합칠 순서를 정하고 런타임이 워커와 큐를 관리하는 방식을 제안한다. 현재 Salus에서는 `s.spawn`으로 협력 태스크를 실행할 수 있다. 병렬용 `s.spawn_parallel`은 네이티브 시제품의 후속 실험 항목이다. [잡 구성 예와 도입 조건](docs/prereg/thread-pool-jobs.md)
 
-외부 C++ 풀의 합성 16,384행 실험에서 전체 배치의 중앙값은 순차 2.117 ms, 워커 4개에 128행씩 제출하면 0.642 ms, 같은 워커에 한 행씩 제출하면 13.024 ms였다. 측정 프로그램은 순차 결과와 대조하고 용량 1인 큐의 초과 제출도 검사한다. [빌드·재현 명령](docs/prereg/thread-pool-jobs.md#재현-방법) · [두 번 실행한 측정값](review/thread-pool/observed-macos-arm64.csv)
+외부 C++ 풀의 합성 16,384행 실험에서 전체 배치의 중앙값은 순차 2.117 ms, 워커 4개에 128행씩 제출하면 0.642 ms, 같은 워커에 한 행씩 제출하면 13.024 ms였다. 측정 프로그램은 매회 계산한 합을 순차 기대값과 직접 대조하고 용량 1인 큐의 초과 제출도 검사한다. CSV의 `checksum`은 두 실행에서 같은 기준 입력을 사용했는지 확인하는 값이다. [빌드·재현 명령](docs/prereg/thread-pool-jobs.md#재현-방법) · [두 번 실행한 측정값](review/thread-pool/observed-macos-arm64.csv)
 
 ### 언어 실험 시제품 실행
 
