@@ -2171,6 +2171,116 @@ fn main() { io::println(f(7)); }''', "3\n")
         self.assertEqual([(c["name"], c["status"]) for c in report["cases"]],
                          [("boundaries", "passed"), ("guard_fallthrough", "passed")])
 
+    def test_enum_missing_variants_payload_types_and_arm_scope(self):
+        decl = "module m; enum Status { Idle, Count(i32), Meta { count:i32, ok:bool } } enum Other { Idle } "
+        for arm, code, text in [
+            ("Status::Idle => 1, Status::Count(_) => 2", "E_MATCH", "missing Status::Meta"),
+            ("Status::Idle if true => 1, Status::Count(_) | Status::Meta { .. } => 2", "E_MATCH", "missing Status::Idle"),
+            ("_ => 1, Status::Count(_) => 2", "E_MATCH", "unreachable"),
+            ("Other::Idle => 1, _ => 0", "E_TYPE", "Status"),
+            ("Status::Absent => 1, _ => 0", "E_NAME", "Absent"),
+            ("Status::Count => 1, _ => 0", "E_TYPE", "form"),
+            ("Status::Count(a,b) => 1, _ => 0", "E_TYPE", "slots"),
+            ("Status::Meta { count } => count, _ => 0", "E_TYPE", "missing payload"),
+            ("Status::Meta { extra, .. } => 0, _ => 0", "E_NAME", "extra"),
+            ("Status::Meta { count, count: n, .. } => 0, _ => 0", "E_NAME", "repeated"),
+            ("Status::Meta { count: x, ok: x } => 0, _ => 0", "E_NAME", "duplicate"),
+            ("Status::Count(n) | Status::Idle => n, _ => 0", "E_MATCH", "same names"),
+            ("Status::Count(n) | Status::Meta { ok: n, .. } => n, _ => 0", "E_MATCH", "same names"),
+            ("Status::Count(n) => n, _ => n", "E_NAME", "unknown name"),
+        ]:
+            with self.subTest(arm=arm):
+                self.assertIn(text, self.reject(decl + f"fn f(s:Status)->i32 {{ match s {{ {arm} }} }} fn main() {{}}", code))
+        for source, code in [
+            ("enum S { X, X(i32) }", "E_NAME"), ("enum S { X { n:i32, n:bool } }", "E_NAME"),
+            ("enum S { X(S) }", "E_TYPE"), ("enum S { X(T) } struct T { s:S; }", "E_TYPE"),
+            ("enum S { X(void) }", "E_TYPE"), ("enum S { X } struct S;", "E_NAME"),
+            ("enum S { X(i32) } fn f() -> S { S::X(true) }", "E_TYPE"),
+            ("enum S { X(i32) } fn f() -> S { S::X() }", "E_TYPE"),
+            ("enum S { X } fn f() -> S { S::X() }", "E_TYPE"),
+            ("enum S { X } fn f() -> S { S {} }", "E_TYPE"),
+            ("enum S { X { n:i32 } } fn f() -> S { S::X {} }", "E_TYPE"),
+            ("enum S { X { n:i32 } } fn f() -> S { S::X { n:1, n:2 } }", "E_NAME"),
+            ("enum S { X } enum T { X } fn f() -> S { T::X }", "E_TYPE"),
+            ("enum S { X(f64[mg]) } fn f() -> S { S::X(1[s]) }", "E_UNIT"),
+        ]:
+            with self.subTest(source=source):
+                self.reject("module m; " + source + " fn main() {}", code)
+
+    def test_enum_moves_protected_payload_and_forward_declarations(self):
+        decl = GUARDS + "enum Msg { Empty, Owned(Guard) } fn consume(g: Guard) -> bool { true } "
+        self.reject(decl + "fn f(m:Msg) { match m { Msg::Owned(g) if consume(g) => {}, _ => {} } } fn main() {}", "E_MOVE")
+        self.reject(decl + "fn f(m:Msg) { match m { _ => {} } match m { _ => {} } } fn main() {}", "E_MOVE")
+        self.reject('module m; enum Key { Patient(Phi<str>) } fn f(k:Key) { match k { Key::Patient(p) => log::info(p) } } fn main() {}', "E_PHI")
+        self.valid('module m; fn main() { io::println(value(E::Item(8))); } '
+                   'fn value(e:E) -> i32 { match e { E::Item(n) => n } } enum E { Item(i32) }', "8\n")
+        self.valid('module m; enum io { read_line(i32) } fn main() { '
+                   'match io::read_line(7) { io::read_line(n) => io::println(n) } }', "7\n")
+
+    def test_enum_examples_repl_and_conditional_breakpoints(self):
+        path = ROOT / "examples/enum.sal"
+        report = self.suite("--engines", "both", target=path)
+        self.assertEqual([(c["name"], c["status"]) for c in report["cases"]],
+                         [("rejects_negative_counts", "passed"), ("guards_fall_through", "passed")])
+        run = self.repl('let job = Job::Queued(9)\n:own job\ndescribe(job) == "queued 9"\n:own job\n:quit\n', path)
+        self.assertEqual(run.returncode, 0, run)
+        self.assertEqual(run.stdout.splitlines(), ["job : Job", "job : Job (owned)", "true", "job : Job (moved)"])
+        line = next(i for i, s in enumerate(path.read_text().splitlines(), 1) if '=> f"queued' in s)
+        dbg = subprocess.run([str(BINARY), "debug", str(path)], input=f"b {line} if count == 3\nc\nlocals\nc\n",
+                             text=True, capture_output=True, timeout=10)
+        self.assertEqual((dbg.returncode, dbg.stdout), (0, "idle\nqueued 3\nretry\nheld 7\n"))
+        self.assertIn("count: i32 = 3", dbg.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_enum_reload_preserves_tag_and_rejects_shape_changes(self):
+        source = '''module recheck;
+enum Task { Done, Count(i32) }
+fn show(t: Task) -> i32 { match t { Task::Done => 0, Task::Count(n) => n } }
+fn main() {
+    let t = Task::Count(7);
+    io::println(show(t));
+}'''
+        self.write(source)
+        with self.live_debugger() as (child, prompt):
+            prompt("b 6")
+            self.assertIn("[breakpoint]", prompt("c"))
+            self.write(source.replace("Done, Count(i32)", "Count(i32), Done"))
+            self.assertIn("restart required", prompt("reload"))
+            self.write(source.replace("Count(n) => n", "Count(n) => n + 1"))
+            self.assertIn("revision 2", prompt("reload"))
+            out, err = child.communicate(b"continue\n", timeout=10)
+            self.assertEqual((child.returncode, out), (0, b"8\n"), err)
+
+    def test_enum_formatter_and_recovery_preserve_surrounding_items(self):
+        path = ROOT / "examples/enum.sal"
+        source = path.read_bytes()
+        formatted = self.fmt(source)
+        self.assertEqual((formatted.returncode, formatted.stdout, formatted.stderr), (0, source, b""))
+        compact = b"module m;enum E{R{n:i32,m:i32},}fn f(e:E)->i32{match e{E::R{n,..}=>match n{2..=4=>1,_=>0}}}"
+        formatted = self.fmt(compact)
+        self.assertIn(b"E::R { n, .. } => match n", formatted.stdout)
+        self.assertIn(b"2..=4 => 1", formatted.stdout)
+        self.assertEqual(self.fmt(formatted.stdout).stdout, formatted.stdout)
+        broken = self.inspect('module m; enum Bad { X( } enum Good { A, B { ok: bool } } fn tail() {}')
+        self.assertTrue({"Good", "A", "B", "ok", "tail"} <= {s["name"] for s in broken["symbols"]}, broken)
+
+    def test_enum_impact_tracks_variant_selection_and_layout(self):
+        self.git("init", "-q")
+        source = '''module events;
+enum Key { A(i32), B(i32), C }
+#[req("REQ-TAG")] fn read(k:Key) -> i32 { match k { Key::A(n) => n, _ => 0 } }
+#[test] #[verifies("REQ-TAG")] fn smoke() { assert(read(Key::A(4)) == 4); }'''
+        self.write(source)
+        base = self.revision()
+        self.write(source.replace("Key::A(n)", "Key::B(n)"))
+        new = self.revision()
+        report = self.impact(base + ".." + new)
+        self.assertEqual(([c["after"]["name"] for c in report["changes"]], [t["name"] for t in report["retest"]]),
+                         (["read"], ["smoke"]))
+        self.write(source.replace("Key::A(n)", "Key::B(n)").replace("A(i32), B(i32)", "B(i32), A(i32)"))
+        layout = self.revision()
+        self.assertIn("read", {c["after"]["name"] for c in self.impact(new + ".." + layout)["changes"]})
+
     def test_match_pattern_only_edit_changes_impact(self):
         self.git("init", "-q")
         source = 'module m; #[req("R")] fn flag(n: i32) -> bool { match n { 2..5 => true, _ => false } }'

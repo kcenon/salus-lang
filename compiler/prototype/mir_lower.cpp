@@ -66,6 +66,12 @@ public:
                 StructShape layout;
                 for (Index i = 0; i < info.fields.size(); ++i)
                     layout.fields.push_back(lower(info.fields[i], info.decl->fields[i].pos));
+                for (const detail::VariantInfo& v : info.variants) {
+                    std::vector<Type> fields{Type::I32};
+                    for (Index i = 0; i < v.fields.size(); ++i)
+                        fields.push_back(lower(v.fields[i], v.decl->fields[i].pos));
+                    layout.variants.push_back(std::move(fields));
+                }
                 if (info.decl->destructor) {
                     const auto* destructor = &*info.decl->destructor;
                     const auto [id, added] = ids_.try_emplace(destructor, declarations_.size());
@@ -395,6 +401,13 @@ private:
         for (const Pattern& p : arm.patterns) {
             patch_misses(misses);
             if (p.kind == Pattern::Kind::Wildcard) break;
+            if (p.kind == Pattern::Kind::Variant) {
+                const auto tag = analysis_.patterns.at(&p).variant->tag;
+                const Index at = pattern_branch(subject, p, tag, "==");
+                hits.push_back(at);
+                misses.push_back(at);
+                continue;
+            }
             if (p.lo != p.hi) {
                 const Index lower = pattern_branch(subject, p, p.lo, ">=");
                 fn_.code[lower].target = fn_.code.size();
@@ -407,19 +420,68 @@ private:
         for (Index at : hits) fn_.code[at].target = fn_.code.size();
     }
 
+    bool bind_payload(const MatchArm& arm, Index subject, Index tag, Scope& local, bool guard) {
+        const auto first = analysis_.patterns.find(&arm.patterns.front());
+        if (first == analysis_.patterns.end() || first->second.bindings.empty()) return false;
+        for (const auto& b : first->second.bindings) {
+            const detail::Type& type = first->second.variant->fields[b.index];
+            const Index dst = slot(types_.lower(type, arm.patterns.front().pos), guard);
+            local.locals.emplace(b.name, dst);
+            bind(b.name, dst, type);
+        }
+        // Alternatives may bind the same name from different offsets. Share
+        // the guard and body and select only the projections by the runtime tag.
+        std::vector<Index> exits;
+        for (const Pattern& p : arm.patterns) {
+            const auto& pattern = analysis_.patterns.at(&p);
+            const auto variant = pattern.variant->tag;
+            Index test = none;
+            if (&p != &arm.patterns.back()) {
+                test = pattern_branch(tag, p, variant, "==");
+                fn_.code[test].target = fn_.code.size();
+            }
+            for (const auto& b : pattern.bindings) {
+                const Index dst = local.locals.at(b.name);
+                const bool move = !guard && types_.owns(fn_.slots.at(dst));
+                auto& load = fn_.code[append(move ? Op::TakeField : Op::Field, p.pos, dst, {subject})];
+                load.target = 1 + b.index;
+                load.integer = variant;
+            }
+            if (test != none) {
+                exits.push_back(append(Op::Jump, p.pos));
+                fn_.code[test].otherwise = fn_.code.size();
+            }
+        }
+        for (Index at : exits) fn_.code[at].target = fn_.code.size();
+        return true;
+    }
+
     Index match(const Expr& e, Scope& scope, Type type) {
         const Index subject = expression(e.args.front(), scope);
         if (!live_) return none;
+        if (e.arms.empty()) {
+            append(Op::Unreachable, e.pos); // No value of an empty enum can be constructed.
+            live_ = false;
+            return none;
+        }
+        Index tag = subject;
+        if (fn_.slots.at(subject).kind == Type::Struct) {
+            tag = slot(Type::I32);
+            fn_.code[append(Op::Field, e.pos, tag, {subject})].target = 0;
+        }
         const Index result = slot(type);
         std::vector<Index> exits, misses;
         for (const MatchArm& arm : e.arms) {
             patch_misses(misses);
             // Exhaustiveness proves that reaching the last arm implies a match.
-            if (&arm != &e.arms.back()) match_patterns(subject, arm, misses);
+            if (&arm != &e.arms.back()) match_patterns(tag, arm, misses);
             if (arm.guard) {
+                const Visible restore(visible_);
+                Scope local{&scope, {}};
+                bind_payload(arm, subject, tag, local, true);
                 const Expr& guard = e.args[*arm.guard];
                 site(guard.pos);
-                const Index value = expression(guard, scope);
+                const Index value = expression(guard, local);
                 if (live_) {
                     const Index at = append(Op::Branch, guard.pos, none, {value});
                     fn_.code[at].target = fn_.code.size();
@@ -427,11 +489,16 @@ private:
                 }
             }
             if (live_) {
+                const Visible restore(visible_);
+                Scope local{&scope, {}};
+                const Index mark = active_.size();
+                const bool binds = bind_payload(arm, subject, tag, local, false);
                 const Expr& body = e.args[arm.value];
                 site(body.pos);
-                const Index value = expression(body, scope);
+                const Index value = expression(body, local);
+                if (live_) copy(result, value, body.pos);
+                if (binds) close(mark, body.pos);
                 if (live_) {
-                    copy(result, value, body.pos);
                     exits.push_back(append(Op::Jump, body.pos));
                 }
             }
@@ -472,6 +539,23 @@ private:
         using B = detail::Builtin;
         const detail::ExprInfo& meta = analysis_.exprs.at(&e);
         const Type type = types_.lower(meta.type, e.pos);
+        if (meta.variant || e.kind == K::Construct) {
+            const Index header = meta.variant ? 1 : 0;
+            std::vector<Index> fields(header + e.args.size());
+            if (meta.variant) {
+                fields[0] = slot(Type::I32);
+                fn_.code[append(Op::Integer, e.pos, fields[0])].integer = meta.variant->tag;
+            }
+            for (Index i = 0; i < e.args.size(); ++i) {
+                const Index value = expression(e.args[i], scope);
+                if (!live_) return none;
+                fields.at(header + meta.field_indices.at(i)) = value;
+            }
+            const Index dst = slot(type);
+            const Index at = append(Op::MakeStruct, e.pos, dst, std::move(fields));
+            if (meta.variant) fn_.code[at].integer = meta.variant->tag;
+            return dst;
+        }
         if (meta.i32_literal) { // Includes the single signed literal -2147483648.
             const Index dst = slot(Type::I32);
             const Index at = append(Op::Integer, e.pos, dst);
@@ -539,11 +623,6 @@ private:
             // A single text part, including a computed one, already has the right value.
             if (args.size() == 1 && fn_.slots.at(args.front()) == Type::Text) return args.front();
             op = args.empty() ? Op::String : Op::Format;
-        } else if (e.kind == K::Construct) {
-            op = Op::MakeStruct;
-            std::vector<Index> fields(args.size());
-            for (Index i = 0; i < args.size(); ++i) fields.at(meta.field_indices.at(i)) = args[i];
-            args = std::move(fields);
         } else if (e.kind == K::Field) {
             op = types_.owns(type) && !borrow ? Op::TakeField : Op::Field;
         } else if (e.kind == K::Array) {

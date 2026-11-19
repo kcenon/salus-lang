@@ -8,7 +8,7 @@ namespace salus::navigation {
 namespace {
 
 // LSP SymbolKind values. IDs are private to this single source snapshot.
-enum SymbolKind { Method = 6, Field = 8, FunctionSymbol = 12, Variable = 13, Struct = 23 };
+enum SymbolKind { Method = 6, Field = 8, Enum = 10, FunctionSymbol = 12, Variable = 13, EnumMember = 22, Struct = 23 };
 struct Symbol {
     std::string name, detail;
     SymbolKind kind;
@@ -53,8 +53,15 @@ public:
     Index(const Program& program, const Syntax& syntax, const detail::Analysis& analysis,
           const detail::LocalTypes& locals) : syntax_(syntax), analysis_(analysis), locals_(locals) {
         for (const Structure& s : program.structures) {
-            const int id = add(s.name, "struct " + s.name, Struct, s.pos);
+            const int id = add(s.name, (s.variants ? "enum " : "struct ") + s.name, s.variants ? Enum : Struct, s.pos);
             declare(structures_, s.name, id);
+            if (s.variants) for (const EnumVariant& v : *s.variants) {
+                const std::string path = s.name + "::" + v.name.name;
+                const int member = add(v.name.name, path, EnumMember, v.name.pos, id);
+                declare(variants_, path, member);
+                for (const Parameter& f : v.fields) if (!f.name.empty())
+                    declare(fields_[path], f.name, add(f.name, f.name + ": " + f.type.name, Field, f.pos, member));
+            }
             for (const Parameter& f : s.fields) {
                 declare(fields_[s.name], f.name, add(f.name, f.name + ": " + f.type.name, Field, f.pos, id));
             }
@@ -137,10 +144,46 @@ private:
     }
     int field(const std::string& structure, const std::string& name) const {
         const auto it = fields_.find(structure);
-        return it == fields_.end() || lookup(structures_, structure) < 0 ? -1 : lookup(it->second, name);
+        if (it == fields_.end() || (lookup(structures_, structure) < 0 && lookup(variants_, structure) < 0)) return -1;
+        return lookup(it->second, name);
+    }
+    void use_variant(const std::string& path, Position owner, Position member) {
+        const auto sep = path.find("::");
+        const auto name = path.substr(0, sep);
+        use(owner, name, lookup(structures_, name));
+        use(member, path.substr(sep + 2), lookup(variants_, path));
     }
     void expression(const Expr& e, const Scope& scope, int parent) {
         using K = Expr::Kind;
+        if (e.kind == K::Match) {
+            expression(e.args.front(), scope, parent);
+            for (const MatchArm& arm : e.arms) {
+                Scope local_scope{&scope, {}};
+                for (const Pattern& p : arm.patterns) {
+                    if (p.kind != Pattern::Kind::Variant) continue;
+                    use_variant(p.path, p.pos, p.variant_pos);
+                    const auto checked = analysis_.patterns.find(&p);
+                    for (std::size_t i = 0; i < p.fields.size(); ++i) {
+                        const PatternField& f = p.fields[i];
+                        if (!f.field.name.empty()) use(f.field.pos, f.field.name, field(p.path, f.field.name));
+                        const auto& name = f.binder.name;
+                        if (name == "_") continue;
+                        const auto known = local_scope.locals.find(name);
+                        if (known != local_scope.locals.end()) { use(f.binder.pos, name, known->second); continue; }
+                        std::string description = name;
+                        if (checked != analysis_.patterns.end()) {
+                            const auto& v = *checked->second.variant;
+                            const auto index = p.form == VariantForm::Record ? v.field_indices.at(f.field.name) : i;
+                            description += ": " + detail::type_spelling(v.fields.at(index));
+                        }
+                        local(local_scope, name, description, f.binder.pos, parent);
+                    }
+                }
+                if (arm.guard) expression(e.args[*arm.guard], local_scope, parent);
+                expression(e.args[arm.value], local_scope, parent);
+            }
+            return;
+        }
         if (e.kind == K::Scope || e.kind == K::Timeout) {
             if (e.kind == K::Timeout) expression(e.args.front(), scope, parent);
             Scope nested{&scope, {}};
@@ -155,7 +198,10 @@ private:
         }
         for (const Expr& arg : e.args) expression(arg, scope, parent);
         const detail::Type* type = resolved(e);
-        if (e.kind == K::Name) {
+        if ((e.kind == K::Name || e.kind == K::Call || e.kind == K::Construct) && variants_.contains(e.text)) {
+            use_variant(e.text, e.pos, name_pos(e.pos));
+            for (const FieldName& f : e.fields) use(f.pos, f.name, field(e.text, f.name));
+        } else if (e.kind == K::Name) {
             if (const int* id = scope.find(e.text))
                 use(e.pos, e.text, *id, e.text == "self" && type ? "self: " + detail::type_spelling(*type) : "");
         } else if (e.kind == K::Construct) {
@@ -178,7 +224,7 @@ private:
     const Syntax& syntax_;
     const detail::Analysis& analysis_;
     const detail::LocalTypes& locals_;
-    Names functions_, structures_;
+    Names functions_, structures_, variants_;
     std::map<std::string, Names> fields_;
     std::map<const Function*, int> function_ids_;
 };

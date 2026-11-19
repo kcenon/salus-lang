@@ -40,10 +40,20 @@ struct Type {
     const StructInfo* structure = nullptr;
 };
 
-struct StructInfo {
-    const Structure* decl = nullptr;
+struct FieldLayout {
     std::vector<Type> fields; // Declaration order, independent of initialization order.
     std::unordered_map<std::string, std::size_t> field_indices;
+};
+
+struct VariantInfo : FieldLayout {
+    const EnumVariant* decl = nullptr;
+    std::int32_t tag = 0;
+};
+
+struct StructInfo : FieldLayout {
+    const Structure* decl = nullptr;
+    std::vector<VariantInfo> variants;
+    std::unordered_map<std::string, std::size_t> variant_indices;
     std::vector<const Function*> destructors; // Own and reachable field destructors.
     bool protected_fields = false;
     enum class State { New, Resolving, Ready } state = State::New;
@@ -80,10 +90,21 @@ struct ExprInfo {
     double offset = 0.0;              // Additive offset of a numeric cast / FromAbsolute (affine units).
     Builtin builtin = Builtin::None;  // Resolved builtin of a Call.
     const Function* callee = nullptr; // Resolved user function of a Call.
+    const VariantInfo* variant = nullptr; // Unit, tuple or named enum constructor.
     Method method = Method::None;     // Resolved method of a Method expression.
     std::size_t field_index = 0;      // Field projection.
     std::vector<std::size_t> field_indices; // Initializers in source order.
     std::optional<std::int32_t> i32_literal; // Includes the sign of an immediate negative literal.
+};
+
+struct PatternBinding {
+    std::string name;
+    std::size_t index; // Payload index, excluding the runtime tag.
+};
+
+struct PatternInfo {
+    const VariantInfo* variant = nullptr;
+    std::vector<PatternBinding> bindings;
 };
 
 struct Signature {
@@ -96,6 +117,7 @@ struct Analysis {
     std::map<std::string, const Function*> functions;
     std::unordered_map<const Function*, Signature> signatures;
     std::unordered_map<const Expr*, ExprInfo> exprs;
+    std::unordered_map<const Pattern*, PatternInfo> patterns;
     const Function* main = nullptr;
 };
 

@@ -51,6 +51,10 @@ struct ArrayShape {
 struct StructShape {
     std::vector<Type> fields; // Declaration order.
     Index destructor = none;  // A lowered function taking a borrowed self.
+    std::vector<std::vector<Type>> variants; // Enum layouts: i32 tag followed by the active payload.
+    const std::vector<Type>& layout(std::int32_t tag) const {
+        return variants.empty() ? fields : variants.at(tag);
+    }
 };
 
 enum class Op {
@@ -61,7 +65,7 @@ enum class Op {
     ClockNow, SleepUntil, AtomicNew, AtomicLoad, AtomicStore, JumpExpired, JumpCancelled, CancelReturn,
     Call, Print, Format, Audit, Guard, Branch, Jump, Return,
     ReadLine, TextField, TextFieldCount, TextByteLen, TextContainsOnly,
-    Site
+    Site, Unreachable
 };
 
 // Each operand is a typed frame slot. A Unit result has no slot. Branches
@@ -90,7 +94,7 @@ struct Instruction {
     Index dst = none;
     std::vector<Index> args;
     std::string text;      // String bytes, operator, output unit suffix, or Guard kind.
-    std::int32_t integer = 0; // Integer and Boolean constants.
+    std::int32_t integer = 0; // Integer/Boolean constants; active layout for enum construction and projections.
     double number = 0;     // f64 literal or Scale conversion factor.
     // Scale only: additive offset of an affine (temperature point) conversion.
     // Scale computes number * x, then adds offset, as two separately rounded

@@ -76,7 +76,7 @@ bool space(std::string_view source, const Pieces& pieces, std::size_t i) {
     if (b == "(" && cur.role != Role::GroupOpen) return false;
     if (prev.role == Role::GenericOpen || prev.role == Role::Prefix ||
         a == "(" || a == "[" || a == "#[" || a == "." || a == "::" || a == "&" || a == "~") return false;
-    if (a == ".." || a == "..=" || b == ".." || b == "..=") return false;
+    if (prev.role == Role::PatternRange || cur.role == Role::PatternRange) return false;
     if (a == "|" && prev.role != Role::BinderClose && prev.role != Role::PatternOr) return false;
     return !(a == "{" && b == "}");
 }

@@ -38,6 +38,14 @@ bool same_statements(const std::vector<ast::Statement>& a,
     return std::ranges::equal(a, b, same_statement);
 }
 
+bool same_pattern(const ast::Pattern& a, const ast::Pattern& b) {
+    return a.kind == b.kind && a.lo == b.lo && a.hi == b.hi && a.path == b.path
+        && a.form == b.form && a.rest == b.rest
+        && std::ranges::equal(a.fields, b.fields, [](const ast::PatternField& x, const ast::PatternField& y) {
+            return x.field.name == y.field.name && x.binder.name == y.binder.name;
+        });
+}
+
 bool same_expr(const ast::Expr& a, const ast::Expr& b) {
     // text: 숫자 철자, 디코딩된 문자열, 경로, 메서드, 연산자, 캐스트 타입, 바인더 이름.
     // unit: 단위가 붙은 숫자의 괄호 안 내용.
@@ -47,9 +55,7 @@ bool same_expr(const ast::Expr& a, const ast::Expr& b) {
         && a.unit == b.unit
         && std::ranges::equal(a.arms, b.arms, [](const ast::MatchArm& x, const ast::MatchArm& y) {
             return x.guard == y.guard && x.value == y.value &&
-                std::ranges::equal(x.patterns, y.patterns, [](const ast::Pattern& p, const ast::Pattern& q) {
-                    return p.kind == q.kind && p.lo == q.lo && p.hi == q.hi;
-                });
+                std::ranges::equal(x.patterns, y.patterns, same_pattern);
         })
         && std::ranges::equal(a.fields, b.fields, same_field_name)
         && std::ranges::equal(a.args, b.args, same_expr)
@@ -77,6 +83,10 @@ bool same_field(const ast::Parameter& a, const ast::Parameter& b) {
 }
 
 bool same_structure_layout(const ast::Structure& a, const ast::Structure& b) {
+    if (a.variants.has_value() != b.variants.has_value()) return false;
+    if (a.variants && !std::ranges::equal(*a.variants, *b.variants, [](const auto& x, const auto& y) {
+            return x.name.name == y.name.name && x.form == y.form && std::ranges::equal(x.fields, y.fields, same_field);
+        })) return false;
     return a.exported == b.exported && std::ranges::equal(a.fields, b.fields, same_field)
         && a.destructor.has_value() == b.destructor.has_value();
 }

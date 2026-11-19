@@ -157,6 +157,10 @@ Type struct_type(const StructInfo& structure) {
     return t;
 }
 
+bool is_enum(const Type& type) {
+    return type.kind == Kind::Struct && type.structure->decl->variants.has_value();
+}
+
 const Type& leaf_type(const Type& type) {
     const Type* t = &type;
     while (t->kind == Kind::Array) t = t->element.get();
@@ -399,7 +403,7 @@ Type parse_type(std::string_view raw, Position pos, const StructTable& structure
     fail(pos, "E_TYPE",
          "unsupported type `" + s +
              "`; supported types are f64, f64[unit], i32 (without a unit), bool, str, &str, String, void, "
-             "Point3<Lps>, Point3<Ras>, Affine<From,To>, Phi<str>, PatientId, Channel<i32>, AtomicI32, arrays [T;N] and declared structs");
+             "Point3<Lps>, Point3<Ras>, Affine<From,To>, Phi<str>, PatientId, Channel<i32>, AtomicI32, arrays [T;N] and declared structs or enums");
 }
 
 // Parses a numeric literal spelling into a double. Returns std::nullopt for a
@@ -554,7 +558,7 @@ private:
         info.depth = 1;
         std::unordered_set<const Function*> seen;
         if (info.decl->destructor) info.destructors.push_back(&*info.decl->destructor);
-        for (const Type& field : info.fields) {
+        const auto include = [&](const Type& field) {
             const Type& leaf = leaf_type(field);
             int levels = field.rank + 1;
             if (leaf.kind == Kind::Struct) {
@@ -570,8 +574,21 @@ private:
                     if (seen.insert(dtor).second) info.destructors.push_back(dtor);
                 }
             }
-        }
+        };
+        for (const Type& field : info.fields) include(field);
+        for (const VariantInfo& variant : info.variants)
+            for (const Type& field : variant.fields) include(field);
         info.state = StructInfo::State::Ready;
+    }
+
+    void collect_fields(FieldLayout& layout, const std::vector<Parameter>& fields, const std::string& name) {
+        for (const Parameter& field : fields) {
+            if (!field.name.empty() && !layout.field_indices.emplace(field.name, layout.fields.size()).second)
+                fail(field.pos, "E_NAME", "duplicate field `" + field.name + "` in `" + name + "`");
+            Type type = resolve_type(field.type);
+            if (type.kind == Kind::Void) fail(field.pos, "E_TYPE", "a field cannot have type void");
+            layout.fields.push_back(std::move(type));
+        }
     }
 
     void collect_structures() {
@@ -581,21 +598,26 @@ private:
         };
         for (const Structure& decl : program_.structures) {
             if (builtin_names.contains(decl.name)) {
-                fail(decl.pos, "E_NAME", "struct `" + decl.name + "` conflicts with a built-in type");
+                fail(decl.pos, "E_NAME", "type `" + decl.name + "` conflicts with a built-in type");
             }
             auto [entry, inserted] = analysis_.structures.try_emplace(decl.name);
-            if (!inserted) fail(decl.pos, "E_NAME", "struct `" + decl.name + "` is declared twice");
+            if (!inserted) fail(decl.pos, "E_NAME", "type `" + decl.name + "` is declared twice");
             entry->second.decl = &decl;
         }
         for (const Structure& decl : program_.structures) {
             StructInfo& info = analysis_.structures.at(decl.name);
-            for (const Parameter& field : decl.fields) {
-                if (!info.field_indices.emplace(field.name, info.fields.size()).second) {
-                    fail(field.pos, "E_NAME", "duplicate field `" + field.name + "` in `" + decl.name + "`");
-                }
-                Type type = resolve_type(field.type);
-                if (type.kind == Kind::Void) fail(field.pos, "E_TYPE", "a struct field cannot have type void");
-                info.fields.push_back(std::move(type));
+            collect_fields(info, decl.fields, decl.name);
+            if (!decl.variants) continue;
+            for (const EnumVariant& variant : *decl.variants) {
+                const auto tag = info.variants.size();
+                if (tag >= static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()))
+                    fail(variant.name.pos, "E_TYPE", "too many enum variants");
+                if (!info.variant_indices.emplace(variant.name.name, tag).second)
+                    fail(variant.name.pos, "E_NAME", "duplicate variant `" + variant.name.name + "` in `" + decl.name + "`");
+                VariantInfo& layout = info.variants.emplace_back();
+                layout.decl = &variant;
+                layout.tag = static_cast<std::int32_t>(tag);
+                collect_fields(layout, variant.fields, decl.name + "::" + variant.name.name);
             }
         }
         for (auto& entry : analysis_.structures) {
@@ -1098,55 +1120,126 @@ private:
         return record(e, condition.kind == Kind::Never ? condition : result);
     }
 
-    void check_patterns(const Expr& e, Kind subject) {
-        const bool boolean = subject == Kind::Bool;
-        const auto low = boolean ? 0 : std::numeric_limits<std::int32_t>::min();
-        const auto high = boolean ? 1 : std::numeric_limits<std::int32_t>::max();
+    PatternInfo resolve_variant_pattern(const Pattern& p, const StructInfo& owner, Scope& names) {
+        if (enum_owner(p.path) != &owner)
+            fail(p.pos, "E_TYPE", "expected a variant of `" + owner.decl->name + "`, got `" + p.path + "`");
+        const VariantInfo& v = lookup_variant(owner, p.path, p.variant_pos);
+        if (p.form != v.decl->form) fail(p.pos, "E_TYPE", "pattern form does not match variant `" + p.path + "`");
+        PatternInfo info{&v, {}};
+        if (p.fields.size() > v.fields.size() && p.form == VariantForm::Tuple)
+            fail(p.pos, "E_TYPE", "too many slots in tuple pattern `" + p.path + "`");
+        std::vector<bool> seen(v.fields.size());
+        for (std::size_t i = 0; i < p.fields.size(); ++i) {
+            const PatternField& f = p.fields[i];
+            std::size_t index = i;
+            if (p.form == VariantForm::Record) {
+                const auto it = v.field_indices.find(f.field.name);
+                if (it == v.field_indices.end()) fail(f.field.pos, "E_NAME", "unknown pattern field `" + f.field.name + "`");
+                index = it->second;
+                if (seen[index]) fail(f.field.pos, "E_NAME", "repeated pattern field `" + f.field.name + "`");
+            }
+            seen[index] = true;
+            if (f.binder.name == "_") continue;
+            if (!names.locals.emplace(f.binder.name, v.fields[index]).second)
+                fail(f.binder.pos, "E_NAME", "duplicate pattern binding `" + f.binder.name + "`");
+            info.bindings.push_back({f.binder.name, index});
+        }
+        if (!p.rest && p.fields.size() != v.fields.size())
+            fail(p.pos, "E_TYPE", "missing payload in pattern `" + p.path + "`; bind or discard each field");
+        return info;
+    }
+
+    std::vector<Scope> check_patterns(const Expr& e, const Type& subject, const Scope& outer) {
+        const bool boolean = subject.kind == Kind::Bool;
+        const bool enumeration = is_enum(subject);
+        const auto low = boolean || enumeration ? 0 : std::numeric_limits<std::int32_t>::min();
+        const auto high = enumeration ? static_cast<std::int32_t>(subject.structure->variants.size()) - 1 :
+                          boolean ? 1 : std::numeric_limits<std::int32_t>::max();
         PatternCoverage covered;
+        std::vector<Scope> scopes;
         for (const MatchArm& arm : e.arms) {
             bool reachable = false;
             for (const Pattern& p : arm.patterns) {
+                Scope bindings{&outer, {}};
                 const bool any = p.kind == Pattern::Kind::Wildcard;
-                if (!any && (p.kind == Pattern::Kind::Boolean) != boolean)
-                    fail(p.pos, "E_TYPE", boolean ? "expected a bool pattern" : "expected an i32 pattern");
-                const auto lo = any ? low : p.lo, hi = any ? high : p.hi;
+                auto lo = any ? low : p.lo, hi = any ? high : p.hi;
+                if (enumeration && p.kind == Pattern::Kind::Variant) {
+                    PatternInfo info = resolve_variant_pattern(p, *subject.structure, bindings);
+                    lo = hi = info.variant->tag;
+                    analysis_.patterns[&p] = std::move(info);
+                } else if (!any && (enumeration || p.kind == Pattern::Kind::Variant ||
+                                    (p.kind == Pattern::Kind::Boolean) != boolean)) {
+                    fail(p.pos, "E_TYPE", enumeration ? "expected a variant of `" + type_text(subject) + "` or `_`" :
+                                          boolean ? "expected a bool pattern" : "expected an i32 pattern");
+                }
+                if (&p == &arm.patterns.front()) scopes.push_back(std::move(bindings));
+                else {
+                    const auto& first = scopes.back().locals;
+                    if (first.size() != bindings.locals.size())
+                        fail(p.pos, "E_MATCH", "match alternatives must bind the same names and types");
+                    for (const auto& [name, type] : bindings.locals) {
+                        const auto it = first.find(name);
+                        if (it == first.end() || !same_type(it->second, type) ||
+                            leaf_type(it->second).quantity != leaf_type(type).quantity)
+                            fail(p.pos, "E_MATCH", "match alternatives must bind the same names and types");
+                    }
+                    if (!first.empty()) {
+                        // One lexical set of locals for the whole arm, in its first pattern's order.
+                        auto& current = analysis_.patterns.at(&p).bindings;
+                        std::unordered_map<std::string, std::size_t> offsets;
+                        for (const auto& b : current) offsets.emplace(b.name, b.index);
+                        current = analysis_.patterns.at(&arm.patterns.front()).bindings;
+                        for (auto& b : current) b.index = offsets.at(b.name);
+                    }
+                }
+                if (lo > hi) continue; // An empty enum has no inhabitant, even for '_'.
                 if (covered.first_missing(lo, hi)) reachable = true;
                 // A false guard continues at the next arm with the same subject.
                 if (!arm.guard) covered.add(lo, hi);
             }
             if (!reachable) fail(arm.patterns.front().pos, "E_MATCH", "unreachable match arm");
         }
+        if (low > high) return scopes;
         if (const auto missing = covered.first_missing(low, high)) {
-            const std::string witness = boolean ? (*missing ? "true" : "false") : std::to_string(*missing);
+            const std::string witness = enumeration ? subject.structure->decl->name + "::" +
+                subject.structure->variants.at(*missing).decl->name.name :
+                boolean ? (*missing ? "true" : "false") : std::to_string(*missing);
             fail(e.pos, "E_MATCH", "non-exhaustive match: missing " + witness + "; add an unguarded arm");
         }
+        return scopes;
     }
 
     Type check_match(const Expr& e, const Scope& scope, bool want_i32, const Type* expect) {
         const Type subject = check_expr(e.args.front(), scope, true);
-        if (is_protected(subject))
+        if (is_protected(subject) && !is_enum(subject))
             fail(e.args.front().pos, "E_PHI", "match cannot inspect a protected subject");
-        if (subject.kind != Kind::Bool && subject.kind != Kind::Int32 && subject.kind != Kind::Never)
-            fail(e.args.front().pos, "E_TYPE", "match subject must be bool or i32, got " + type_text(subject));
-        Kind domain = subject.kind;
-        if (domain == Kind::Never) {
+        if (subject.kind != Kind::Bool && subject.kind != Kind::Int32 && subject.kind != Kind::Never && !is_enum(subject))
+            fail(e.args.front().pos, "E_TYPE", "match subject must be bool, i32 or an enum, got " + type_text(subject));
+        Type domain = subject;
+        if (domain.kind == Kind::Never) {
             // A returning subject has no runtime value. Use its patterns to check the arms.
-            domain = Kind::Int32;
+            if (e.arms.empty()) return record(e, subject);
+            domain = simple_type(Kind::Int32);
             for (const MatchArm& arm : e.arms)
-                for (const Pattern& p : arm.patterns)
-                    if (p.kind == Pattern::Kind::Boolean) domain = Kind::Bool;
+                for (const Pattern& p : arm.patterns) {
+                    if (p.kind == Pattern::Kind::Boolean) domain = simple_type(Kind::Bool);
+                    if (p.kind == Pattern::Kind::Variant) {
+                        if (const auto* owner = enum_owner(p.path)) domain = struct_type(*owner);
+                    }
+                }
         }
-        check_patterns(e, domain);
+        const auto scopes = check_patterns(e, domain, scope);
 
         std::vector<Type> values;
         const Type* array = expect;
         bool integer = want_i32;
         for (const MatchArm& arm : e.arms) {
+            const Scope& local = scopes[values.size()];
             if (arm.guard) {
                 const Expr& guard = e.args[*arm.guard];
-                require_assignable(simple_type(Kind::Bool), check_expr(guard, scope), guard.pos, "match guard");
+                require_assignable(simple_type(Kind::Bool), check_expr(guard, local), guard.pos, "match guard");
             }
-            values.push_back(check_expr(e.args[arm.value], scope, integer, array));
+            values.push_back(check_expr(e.args[arm.value], local, integer, array));
             const Type& value = values.back();
             integer |= value.kind == Kind::Int32;
             if (!array && value.kind == Kind::Array) array = &analysis_.exprs.at(&e.args[arm.value]).type;
@@ -1156,7 +1249,7 @@ private:
             const Expr& arm = e.args[e.arms[i].value];
             Type value = values[i];
             if (integer && value.kind == Kind::Number && is_integer_literal_tree(arm))
-                value = check_expr(arm, scope, true);
+                value = check_expr(arm, scopes[i], true);
             if (value.kind == Kind::Never) continue;
             if (result.kind == Kind::Never) { result = value; continue; }
             if (is_protected(result) != is_protected(value))
@@ -1189,7 +1282,23 @@ private:
         return record(e, std::move(info));
     }
 
+    const StructInfo* enum_owner(const std::string& path) const {
+        const auto sep = path.find("::");
+        if (sep == std::string::npos) return nullptr;
+        const auto it = analysis_.structures.find(path.substr(0, sep));
+        return it != analysis_.structures.end() && it->second.decl->variants ? &it->second : nullptr;
+    }
+
+    const VariantInfo& lookup_variant(const StructInfo& owner, const std::string& path, Position pos) const {
+        const auto it = owner.variant_indices.find(path.substr(owner.decl->name.size() + 2));
+        if (it == owner.variant_indices.end()) fail(pos, "E_NAME", "unknown enum variant `" + path + "`");
+        return owner.variants[it->second];
+    }
+
     Type check_name(const Expr& e, const Scope& scope) {
+        if (const auto* owner = enum_owner(e.text)) return check_variant(e, scope, *owner, VariantForm::Unit);
+        if (e.text.find("::") != std::string::npos)
+            fail(e.pos, "E_SYNTAX", "qualified function path `" + e.text + "` requires an argument list");
         if (const Type* type = scope.find(e.text)) {
             if (type->kind == Kind::TaskScope) {
                 fail(e.pos, "E_TYPE",
@@ -1207,36 +1316,58 @@ private:
     }
 
     Type check_construct(const Expr& e, const Scope& scope) {
+        if (const auto* owner = enum_owner(e.text)) return check_variant(e, scope, *owner, VariantForm::Record);
         const auto entry = analysis_.structures.find(e.text);
         if (entry == analysis_.structures.end()) fail(e.pos, "E_NAME", "unknown struct `" + e.text + "`");
         const StructInfo& structure = entry->second;
+        if (structure.decl->variants) fail(e.pos, "E_TYPE", "construct an enum through one of its named variants");
         ExprInfo info;
         info.type = struct_type(structure);
-        std::vector<bool> initialized(structure.fields.size());
+        check_initializers(e, scope, structure, structure.decl->fields, info);
+        note_drops(info.type, e.pos);
+        return record(e, std::move(info));
+    }
+
+    Type check_variant(const Expr& e, const Scope& scope, const StructInfo& owner, VariantForm form) {
+        const VariantInfo& variant = lookup_variant(owner, e.text, e.pos);
+        if (variant.decl->form != form) fail(e.pos, "E_TYPE", "constructor form does not match variant `" + e.text + "`");
+        ExprInfo info;
+        info.type = struct_type(owner);
+        info.variant = &variant;
+        check_initializers(e, scope, variant, variant.decl->fields, info);
+        note_drops(info.type, e.pos);
+        return record(e, std::move(info));
+    }
+
+    void check_initializers(const Expr& e, const Scope& scope, const FieldLayout& layout,
+                            const std::vector<Parameter>& fields, ExprInfo& info) {
+        if (e.kind == Expr::Kind::Call) require_arity(e, e.text, layout.fields.size(), e.args.size());
+        std::vector<bool> initialized(layout.fields.size());
         for (std::size_t i = 0; i < e.args.size(); ++i) {
-            const FieldName& field = e.fields.at(i);
-            const auto found = structure.field_indices.find(field.name);
-            if (found == structure.field_indices.end()) {
-                fail(field.pos, "E_NAME", "`" + e.text + "` has no field `" + field.name + "`");
+            std::size_t index = i;
+            if (e.kind == Expr::Kind::Construct) {
+                const FieldName& field = e.fields.at(i);
+                const auto found = layout.field_indices.find(field.name);
+                if (found == layout.field_indices.end())
+                    fail(field.pos, "E_NAME", "`" + e.text + "` has no field `" + field.name + "`");
+                index = found->second;
+                if (initialized[index]) fail(field.pos, "E_NAME", "field `" + field.name + "` is initialized twice");
             }
-            const auto index = found->second;
-            if (initialized[index]) fail(field.pos, "E_NAME", "field `" + field.name + "` is initialized twice");
             initialized[index] = true;
-            const Type& target = structure.fields[index];
+            const Type& target = layout.fields[index];
             const Type value = check_expected(e.args[i], scope, target);
-            require_signature_type(target, value, e.args[i].pos, "field `" + field.name + "`");
-            if (target.kind == Kind::Number && value.quantity && !target.quantity) {
-                fail(e.args[i].pos, "E_UNIT", "declare field `" + field.name + "` as f64[1] to retain its unit");
-            }
+            const std::string label = fields[index].name.empty() ? "payload " + std::to_string(index + 1)
+                                                                 : "field `" + fields[index].name + "`";
+            require_signature_type(target, value, e.args[i].pos, label);
+            if (target.kind == Kind::Number && value.quantity && !target.quantity)
+                fail(e.args[i].pos, "E_UNIT", "declare " + label + " as f64[1] to retain its unit");
             info.field_indices.push_back(index);
         }
         for (std::size_t i = 0; i < initialized.size(); ++i) {
             if (!initialized[i]) {
-                fail(e.pos, "E_TYPE", "missing field `" + structure.decl->fields[i].name + "` in `" + e.text + "`");
+                fail(e.pos, "E_TYPE", "missing field `" + fields[i].name + "` in `" + e.text + "`");
             }
         }
-        note_drops(info.type, e.pos);
-        return record(e, std::move(info));
     }
 
     Type check_field(const Expr& e, const Scope& scope) {
@@ -1285,6 +1416,9 @@ private:
 
     Type check_call(const Expr& e, const Scope& scope) {
         const std::string path = compact(e.text);
+        const auto* owner = enum_owner(path);
+        if (owner && owner->variant_indices.contains(path.substr(owner->decl->name.size() + 2)))
+            return check_variant(e, scope, *owner, VariantForm::Tuple);
         ExprInfo info;
 
         if (path == "assert") {
@@ -1451,6 +1585,7 @@ private:
 
         const auto it = analysis_.functions.find(path);
         if (it == analysis_.functions.end()) {
+            if (owner) fail(e.pos, "E_NAME", "unknown enum variant `" + path + "`");
             if (path.find("::") != std::string::npos) {
                 fail(e.pos, "E_NAME",
                      "unknown function `" + path +
@@ -2677,6 +2812,7 @@ private:
     // Evaluates a receiver without taking ownership: bindings, fields and
     // elements are borrowed in place; other expressions yield temporaries.
     coop::Routine<Value> borrow(const Expr& e, Env& env) {
+        if (info(e).variant) co_return co_await eval(e, env);
         switch (e.kind) {
         case Expr::Kind::Name:
             if (const Value* value = env.find(e.text)) {
@@ -2699,8 +2835,59 @@ private:
         co_return Value{};
     }
 
+    coop::Routine<Value> construct(const Expr& e, const ExprInfo& meta, Env& env) {
+        std::vector<Value> values;
+        for (const Expr& arg : e.args) {
+            Value value = co_await eval(arg, env); // Partial construction retains source evaluation order.
+            values.push_back(std::move(value));
+        }
+        const auto* structure = meta.type.structure;
+        const std::size_t header = meta.variant ? 1 : 0;
+        std::vector<Value> slots(header + values.size());
+        if (meta.variant) slots.front().integer = meta.variant->tag;
+        for (std::size_t i = 0; i < values.size(); ++i)
+            slots.at(header + meta.field_indices.at(i)) = std::move(values[i]);
+        co_return own(structure, std::move(slots));
+    }
+
+    coop::Routine<Value> eval_match(const Expr& e, Env& env) {
+        const Value subject = co_await eval(e.args.front(), env);
+        const Type& type = info(e.args.front()).type;
+        const auto tag = is_enum(type) ? subject.object->slots.front().integer :
+                         type.kind == Kind::Bool ? subject.boolean : subject.integer;
+        for (const MatchArm& arm : e.arms) {
+            for (const Pattern& p : arm.patterns) {
+                const PatternInfo* payload = p.kind == Pattern::Kind::Variant ? &analysis_.patterns.at(&p) : nullptr;
+                if (payload ? tag != payload->variant->tag :
+                    p.kind != Pattern::Kind::Wildcard && (tag < p.lo || tag > p.hi)) continue;
+                Env local{&env, {}};
+                if (payload) for (const auto& binding : payload->bindings)
+                    local.locals.emplace(binding.name, subject.object->slots.at(1 + binding.index));
+                if (arm.guard) {
+                    const Value guard = co_await eval(e.args[*arm.guard], local);
+                    if (!guard.boolean) break; // Evaluate a shared guard once, including overlapping alternatives.
+                }
+                if (!payload || payload->bindings.empty()) co_return co_await eval(e.args[arm.value], local);
+                const auto mark = owned_.size();
+                for (const auto& binding : payload->bindings) {
+                    auto& field = subject.object->slots.at(1 + binding.index);
+                    if (field.object) {
+                        adopt(field);
+                        field = Value{}; // The local now owns the value.
+                    }
+                }
+                Value result = co_await eval(e.args[arm.value], local);
+                adopt_at(mark, result);
+                drain(mark + (result.object ? 1 : 0));
+                co_return result;
+            }
+        }
+        throw std::logic_error("checked exhaustive match has no matching arm");
+    }
+
     coop::Routine<Value> eval(const Expr& e, Env& env) {
         const ExprInfo& meta = info(e);
+        if (meta.variant) co_return co_await construct(e, meta, env);
         if (meta.i32_literal) {
             Value v;
             v.integer = *meta.i32_literal;
@@ -2722,21 +2909,7 @@ private:
             }
             co_return Value{};
         }
-        case Expr::Kind::Match: {
-            const Value subject = co_await eval(e.args.front(), env);
-            const auto value = info(e.args.front()).type.kind == Kind::Bool ? subject.boolean : subject.integer;
-            for (const MatchArm& arm : e.arms) {
-                if (!std::ranges::any_of(arm.patterns, [value](const Pattern& p) {
-                    return p.kind == Pattern::Kind::Wildcard || (p.lo <= value && value <= p.hi);
-                })) continue;
-                if (arm.guard) {
-                    const Value guard = co_await eval(e.args[*arm.guard], env);
-                    if (!guard.boolean) continue;
-                }
-                co_return co_await eval(e.args[arm.value], env);
-            }
-            throw std::logic_error("checked exhaustive match has no matching arm");
-        }
+        case Expr::Kind::Match: co_return co_await eval_match(e, env);
         case Expr::Kind::Block: {
             Env local{&env, {}};
             co_return co_await eval_block(e.body, local);
@@ -2777,24 +2950,7 @@ private:
         case Expr::Kind::Timeout: {
             co_return co_await eval_scope(e, env);
         }
-        case Expr::Kind::Construct: {
-            // Completed fields stay temporaries until every field is done, so a
-            // panic releases them in reverse initialization order and never
-            // runs the destructor of the incomplete struct.
-            std::vector<Value> values;
-            values.reserve(e.args.size());
-            for (const Expr& arg : e.args) {
-                Value value = co_await eval(arg, env); // Written order, once each.
-                values.push_back(std::move(value));
-            }
-            const StructInfo* structure = meta.type.structure;
-            if (!structure) fail(e.pos, "E_RUNTIME", "missing checked struct layout");
-            std::vector<Value> slots(structure->fields.size());
-            for (std::size_t i = 0; i < values.size(); ++i) {
-                slots.at(meta.field_indices.at(i)) = std::move(values[i]);
-            }
-            co_return own(structure, std::move(slots));
-        }
+        case Expr::Kind::Construct: co_return co_await construct(e, meta, env);
         case Expr::Kind::Format: {
             Value v;
             for (const Expr& part : e.args) {
@@ -3178,6 +3334,8 @@ struct CellMetadata {
 
     void erase(const Expr& e) {
         analysis.exprs.erase(&e);
+        for (const MatchArm& arm : e.arms)
+            for (const Pattern& pattern : arm.patterns) analysis.patterns.erase(&pattern);
         for (const Expr& arg : e.args) erase(arg);
         for (const Statement& st : e.body)
             for (const Expr& value : st.values) erase(value);

@@ -4,6 +4,7 @@
 //
 //   program    := 'module' dotted ';' { 'import' dotted ';' } decl { decl }
 //   decl       := { function-attribute } [ 'export' ] [ 'async' ] function | [ 'export' ] structure
+//               | [ 'export' ] enumeration
 //   dotted     := ident { '.' ident }
 //   function   := 'fn' ident '(' [ param { ',' param } [ ',' ] ] ')'
 //                 [ '->' type ] { contract } block
@@ -12,6 +13,12 @@
 //   member     := [ 'export' ] ident ':' type ';'
 //               | '~' ident '(' ')' block       (destructor; ident must be the
 //                                                struct's own name; at most one)
+//   enumeration := 'enum' ident '{' [ variant { ',' variant } [ ',' ] ] '}'
+//                 (generic enums such as 'enum E<T>' are rejected)
+//   variant    := ident                                          (unit variant)
+//               | ident '(' [ type { ',' type } [ ',' ] ] ')'   (tuple variant)
+//               | ident '{' [ ident ':' type { ',' ident ':' type } [ ',' ] ] '}'
+//                                                                (record variant)
 //   contract   := 'pre' '(' expr ')' | 'post' '(' [ ident ':' ] expr ')'
 //                 ('pre' / 'post' are contextual: identifiers everywhere else)
 //   param      := ident ':' type
@@ -24,7 +31,7 @@
 //                                            unless a postfix/operator follows)
 //   tail       := expr                      (last item of a block, no ';')
 //   type       := 'i32' | 'f64' [ unit ] | '&' 'str' | 'str' | 'String' | 'void' | 'bool'
-//               | ident                     (user-defined struct name)
+//               | ident                     (user-defined struct or enum name)
 //               | 'PatientId' | 'Point3' '<' frame [ ',' ] '>'
 //               | 'Phi' '<' 'str' [ ',' ] '>'
 //               | 'Affine' '<' frame ',' frame [ ',' ] '>'
@@ -49,7 +56,8 @@
 //   primary    := number [ unit ] | string | fstring | path [ '(' args ')' ]
 //               | 'task' '::' 'scope' '(' 'async' '|' ident '|' block [ ',' ] ')'
 //               | 'task' '::' 'timeout_at' '(' expr ',' 'async' '|' ident '|' block [ ',' ] ')'
-//               | ident '{' [ init { ',' init } [ ',' ] ] '}'   (struct literal)
+//               | path '{' [ init { ',' init } [ ',' ] ] '}'    (struct literal, or a
+//                                                 record variant when qualified)
 //               | 'self' | 'true' | 'false' | ifexpr | matchexpr | blockexpr | '(' expr ')'
 //               | '[' args ']' | '[' expr ';' length ']'
 //   init       := ident ':' expr | ident    (shorthand: initialised by the
@@ -58,10 +66,19 @@
 //   ifexpr     := 'if' cond block [ 'else' ( block | ifexpr ) ]
 //   matchexpr  := 'match' cond '{' { pattern { '|' pattern } [ 'if' expr ] '=>' expr [ ',' ] } '}'
 //   pattern    := '_' | 'true' | 'false' | signed-i32 [ ( '..' | '..=' ) signed-i32 ]
+//               | ident '::' ident [ '(' [ binder { ',' binder } [ ',' ] ] ')' | record-pat ]
+//   record-pat := '{' [ field-pat { ',' field-pat } [ ',' ] ] '}'
+//               | '{' { field-pat ',' } '..' [ ',' ] '}'
+//   field-pat  := ident [ ':' binder ]      (shorthand binds the field's own name)
+//   binder     := ident | '_'               (nested patterns and literals are rejected)
 //   cond       := expr, except that a struct literal may not appear in it
 //                 outside parentheses, brackets, argument lists, blocks or
-//                 other struct literals (so 'if flag { ... }' is a block)
+//                 other struct literals (so 'if flag { ... }' is a block and
+//                 'match Shape::Empty { ... }' matches a unit variant value);
+//                 qualified record variant literals follow the same rule
 //   path       := ident { '::' ( ident | '<' frame [ ',' frame ] [ ',' ] '>' ) }
+//                 (a qualified path that is not called names a unit variant;
+//                  a path with generic arguments must be called)
 //   unit       := '[' unit-token { unit-token } ']'
 //   unit-token := ident | number | operator | '[' ident ']'
 //                 (the last is a UCUM bracketed atom such as [degF], as in
@@ -209,6 +226,8 @@ public:
 
     std::size_t token_begin() const { return token_begin_; }
     std::size_t offset() const { return index_; }
+    // Source position just after the most recently lexed text.
+    Position position() const { return pos_; }
 
     Token next(formatting::Pieces* pieces = nullptr) {
         Token token;
@@ -654,13 +673,17 @@ private:
         } else if (is_word("struct")) {
             program.structures.push_back(parse_structure(start));
             program.structures.back().exported = exported;
+        } else if (is_word("enum")) {
+            program.structures.push_back(parse_enum(start));
+            program.structures.back().exported = exported;
         } else {
-            unexpected("'fn' or 'struct' to begin a declaration");
+            unexpected("'fn', 'struct' or 'enum' to begin a declaration");
         }
     }
 
     bool begins_item() const {
-        return is_punct("#[") || is_word("fn") || is_word("struct") || is_word("export") || is_word("async");
+        return is_punct("#[") || is_word("fn") || is_word("struct") || is_word("enum") ||
+               is_word("export") || is_word("async");
     }
 
     void skip_document_token() {
@@ -685,7 +708,7 @@ private:
         }
         if (is_word("export")) advance();
         if (is_word("async")) advance();
-        if (is_word("fn") || is_word("struct")) advance();
+        if (is_word("fn") || is_word("struct") || is_word("enum")) advance();
         int braces = 0;
         while (cur_.kind != Tok::End) {
             if (braces == 0 && cur_.pos != start && begins_item()) return;
@@ -734,6 +757,7 @@ private:
     // ----- token helpers ---------------------------------------------------
 
     void advance() {
+        last_end_ = lexer_.position();  // end of the token being consumed
         if (!locations_) {
             cur_ = lexer_.next(pieces_);
             if (pieces_ && cur_.kind != Tok::End)
@@ -934,6 +958,92 @@ private:
         extent(structure.pos, start, after_punctuation());
         advance();  // '}'
         return structure;
+    }
+
+    // Parses `enum Name { variants }`.  The current token is the 'enum'
+    // keyword (any 'export' has been consumed).  Variant and field names are
+    // not checked for duplicates here; the checker owns those rules.
+    Structure parse_enum(Position start) {
+        advance();  // 'enum'
+        Structure enumeration;
+        enumeration.pos = cur_.pos;
+        if (cur_.kind == Tok::Ident && is_unsupported_primitive(cur_.text)) {
+            syntax_error(cur_.pos, "'" + cur_.text + "' names a primitive type "
+                                   "and cannot be used as an enum name; choose another name");
+        }
+        enumeration.name = expect_name("an enum name");
+        if (is_punct("<")) {
+            syntax_error(cur_.pos, "generic enums are not supported in this prototype; "
+                                   "declare the payload types concretely");
+        }
+        mark(formatting::Role::BlockOpen);
+        expect_punct("{", "to open the enum body");
+
+        std::vector<EnumVariant> variants;
+        while (!is_punct("}")) {
+            if (cur_.kind == Tok::End) {
+                unexpected("'}' to close enum '" + enumeration.name + "'");
+            }
+            start_line(formatting::Before::Line);
+            variants.push_back(parse_variant());
+            if (is_punct(",")) {
+                advance();
+                continue;
+            }
+            if (!is_punct("}")) unexpected("',' or '}' after the enum variant");
+        }
+        mark(formatting::Role::BlockClose);
+        extent(enumeration.pos, start, after_punctuation());
+        advance();  // '}'
+        enumeration.variants = std::move(variants);
+        return enumeration;
+    }
+
+    // Parses one `Name`, `Name(T, ...)` or `Name { field: T, ... }` variant.
+    // Tuple slots are parameters with an empty name positioned at their type.
+    EnumVariant parse_variant() {
+        EnumVariant variant;
+        variant.name.pos = cur_.pos;
+        variant.name.name = expect_name("an enum variant name");
+        if (is_punct("(")) {
+            variant.form = VariantForm::Tuple;
+            advance();  // '('
+            while (!is_punct(")")) {
+                Parameter slot;
+                slot.pos = cur_.pos;
+                slot.type = parse_type();
+                variant.fields.push_back(std::move(slot));
+                if (is_punct(",")) {
+                    advance();
+                    continue;
+                }
+                if (!is_punct(")")) unexpected("',' or ')' in the tuple variant payload");
+            }
+            advance();  // ')'
+        } else if (is_punct("{")) {
+            variant.form = VariantForm::Record;
+            advance();  // '{'
+            while (!is_punct("}")) {
+                if (cur_.kind == Tok::End) {
+                    unexpected("'}' to close record variant '" + variant.name.name + "'");
+                }
+                Parameter field;
+                field.pos = cur_.pos;
+                field.name = expect_name("a field name in the record variant");
+                expect_punct(":", "after the field name, followed by the field type");
+                field.type = parse_type();
+                extent(field.pos, field.pos, last_end_);
+                variant.fields.push_back(std::move(field));
+                if (is_punct(",")) {
+                    advance();
+                    continue;
+                }
+                if (!is_punct("}")) unexpected("',' or '}' in the record variant payload");
+            }
+            advance();  // '}'
+        }
+        extent(variant.name.pos, variant.name.pos, last_end_);
+        return variant;
     }
 
     // Parses `~Name() { ... }` inside struct `structure`.  The current token
@@ -1212,7 +1322,7 @@ private:
                                    "Point3<Lps|Ras>, Affine<From,To>, Phi<str>, Channel<i32>, AtomicI32, [T; N] and "
                                    "struct names");
         } else {
-            // A user-defined struct name; the checker resolves it.
+            // A user-defined struct or enum name; the checker resolves it.
             if (locations_) locations_->type_names.push_back(FieldName{type.pos, name});
             advance();
             type.name = name;
@@ -1429,16 +1539,121 @@ private:
             advance();
             return {Pattern::Kind::Boolean, pos, value, value};
         }
+        if (cur_.kind == Tok::Ident && !is_reserved(cur_.text)) return parse_variant_pattern();
         if (cur_.kind != Tok::Number && !is_punct("-"))
-            unexpected("a boolean, signed i32 literal, i32 range or '_' pattern");
+            unexpected("a boolean, signed i32 literal, i32 range, qualified variant or '_' pattern");
         const auto lo = pattern_integer();
         if (!is_punct("..") && !is_punct("..=")) return {Pattern::Kind::Integer, pos, lo, lo};
         const bool inclusive = is_punct("..=");
+        mark(formatting::Role::PatternRange);
         advance();
         const auto end = pattern_integer();
         if (end < lo || (!inclusive && end == lo))
             throw Diagnostic{pos, "E_MATCH", "match range contains no i32 value"};
         return {Pattern::Kind::Integer, pos, lo, inclusive ? end : end - 1};
+    }
+
+    // Parses `Type::Variant`, `Type::Variant(a, _)` or
+    // `Type::Variant { field, field: name, field: _, .. }`.  The pattern is
+    // positioned at the type name and records the variant name separately;
+    // resolving either is left to the checker.
+    Pattern parse_variant_pattern() {
+        Pattern pattern{Pattern::Kind::Variant, cur_.pos};
+        const std::string type = expect_name("an enum type name in the pattern");
+        if (is_punct("<")) {
+            syntax_error(cur_.pos, "generic arguments are not supported in variant patterns");
+        }
+        if (!is_punct("::")) {
+            syntax_error(pattern.pos, "expected a qualified variant pattern such as '" + type +
+                                          "::Variant'; bare name patterns are not supported "
+                                          "(use '_' to match any value)");
+        }
+        advance();  // '::'
+        if (is_punct("<")) {
+            syntax_error(cur_.pos, "generic arguments are not supported in variant patterns");
+        }
+        pattern.variant_pos = cur_.pos;
+        const std::string variant = expect_name("a variant name after '::' in the pattern");
+        if (is_punct("::")) {
+            syntax_error(cur_.pos, "a variant pattern is written Type::Variant; longer paths "
+                                   "are not supported in patterns");
+        }
+        pattern.path = type + "::" + variant;
+
+        if (is_punct("(")) {
+            pattern.form = VariantForm::Tuple;
+            advance();  // '('
+            while (!is_punct(")")) {
+                // A tuple slot has no field name; only the binder is recorded.
+                PatternField slot;
+                slot.binder = pattern_binder("a binder name or '_' in the tuple pattern");
+                pattern.fields.push_back(std::move(slot));
+                if (is_punct(",")) {
+                    advance();
+                    continue;
+                }
+                if (!is_punct(")")) unexpected("',' or ')' in the tuple pattern");
+            }
+            advance();  // ')'
+        } else if (is_punct("{")) {
+            pattern.form = VariantForm::Record;
+            advance();  // '{'
+            while (!is_punct("}")) {
+                if (is_punct("..")) {
+                    pattern.rest = true;
+                    advance();  // '..'
+                    if (is_punct(",")) advance();
+                    if (!is_punct("}")) {
+                        unexpected("'}' after '..' (the rest pattern must come last)");
+                    }
+                    break;
+                }
+                if (cur_.kind == Tok::End) unexpected("'}' to close the record pattern");
+                PatternField entry;
+                entry.field.pos = cur_.pos;
+                entry.field.name = expect_name("a field name or '..' in the record pattern");
+                if (is_punct(":")) {
+                    advance();  // ':'
+                    entry.binder = pattern_binder("a binder name or '_' after the field name");
+                } else {
+                    // Shorthand: the field token itself is the binder.
+                    entry.binder = entry.field;
+                }
+                pattern.fields.push_back(std::move(entry));
+                if (is_punct(",")) {
+                    advance();
+                    continue;
+                }
+                if (!is_punct("}")) unexpected("',' or '}' in the record pattern");
+            }
+            advance();  // '}'
+        }
+        return pattern;
+    }
+
+    // Parses one payload binder: a name, or '_' to discard the slot.  This
+    // stage rejects literal and nested patterns inside a payload.
+    FieldName pattern_binder(std::string_view what) {
+        if (cur_.kind == Tok::Number || cur_.kind == Tok::String ||
+            cur_.kind == Tok::FormatStart || is_punct("-") || is_word("true") ||
+            is_word("false")) {
+            syntax_error(cur_.pos, "literal patterns are not supported inside a variant "
+                                   "payload; bind the value to a name and test it in an "
+                                   "'if' guard");
+        }
+        if (is_punct("..") || is_punct("..=")) {
+            syntax_error(cur_.pos, "'..' is only supported as the last entry of a record "
+                                   "pattern, e.g. Type::Variant { field, .. }");
+        }
+        FieldName binder;
+        binder.pos = cur_.pos;
+        binder.name = expect_name(what);
+        if (is_punct("::") || is_punct("(") || is_punct("{")) {
+            syntax_error(cur_.pos, "nested patterns are not supported inside a variant "
+                                   "payload; bind the value to a name and match it "
+                                   "separately");
+        }
+        return binder;
     }
 
     Expr parse_match() {
@@ -1722,13 +1937,17 @@ private:
     }
 
     // Parses a name or a call path such as `io::println` or
-    // `Point3::<Lps>::new`, normalised without whitespace.
+    // `Point3::<Lps>::new`, normalised without whitespace.  A qualified path
+    // keeps its full text as a Call (`Shape::Circle(r)`), a Name for a unit
+    // variant (`Shape::Empty`) or a Construct for a record variant
+    // (`Shape::Box { w, h }`); navigation maps the node to its last segment.
     Expr parse_path() {
         const Position pos = cur_.pos;
         std::string path = expect_name("a name");
         std::string last_segment = path;
         Position last_pos = pos;
         bool qualified = false;
+        bool generic = false;          // the path contains '::<...>'
         bool generic_pending = false;  // generic args not yet followed by '::name'
 
         while (is_punct("::")) {
@@ -1749,6 +1968,7 @@ private:
                 skip_trailing_comma();
                 expect_close_angle("to close the generic arguments");
                 path += "::<" + generics + ">";
+                generic = true;
                 generic_pending = true;
             } else {
                 last_pos = cur_.pos;
@@ -1769,10 +1989,14 @@ private:
             seal(call);
             return call;
         }
-        if (qualified) {
+        if (generic) {
             syntax_error(pos, "qualified path '" + path + "' must be called; add an "
                               "argument list such as '()'");
         }
+        // An uncalled qualified path names an enum variant: a record variant
+        // when initialisers follow, otherwise a unit variant value.  It obeys
+        // the same struct literal rule as an unqualified name.
+        if (locations_ && qualified) locations_->names.emplace(pos, last_pos);
         if (is_punct("{")) {
             if (allow_struct_literal_) return parse_construct(pos, std::move(path));
             if (brace_opens_named_initializer()) {
@@ -1899,6 +2123,7 @@ private:
     navigation::Syntax* locations_;
     formatting::Pieces* pieces_;
     Token cur_;
+    Position last_end_{};  // exclusive end of the most recently consumed token
     int depth_ = 0;
     bool allow_struct_literal_ = true;  // false only in an unparenthesised if condition
 };

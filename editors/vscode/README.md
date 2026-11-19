@@ -9,7 +9,7 @@
 VS Code의 **Extensions: Install from VSIX...** 명령에서 사용하는 운영체제와 CPU에 맞는 VSIX를 선택한다. Apple Silicon Mac에서는 터미널에서도 아래처럼 설치할 수 있다. 패키지에는 Salus 인터프리터, 컴파일러와 네이티브 런타임이 들어 있다. [VS Code의 VSIX 설치 안내](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
 
 ```sh
-code --install-extension editors/vscode/salus-darwin-arm64-0.21.0.vsix
+code --install-extension editors/vscode/salus-darwin-arm64-0.22.0.vsix
 ```
 
 ## 편집기에서 실행하고 빌드하기
@@ -30,6 +30,12 @@ code --install-extension editors/vscode/salus-darwin-arm64-0.21.0.vsix
 `.sal` 파일에서 `sal-match`를 입력하고 제안을 선택하면 두 불리언을 처리하는 식이 삽입된다. Tab으로 대상과 두 결과를 바꾼다. 저장소의 `examples/match.sal`에서 **▶ 현재 파일 실행**을 누르면 `empty`, `paused`, `ready`가 나온다. 마지막 `_ => "waiting",` 행을 지우면 저장하기 전에도 **문제** 패널에 `E_MATCH`와 빠진 값 `5`가 표시된다.
 
 예제의 `1..=4 | 8 => "ready",` 행에 중단점을 걸고 **F5**를 누르면 세 번째 호출에서 멈춘다. **변수** 창에서 `count`가 `8`, `paused`가 `false`인지 확인한다. 중단점 조건에도 `match count { 8 => true, _ => false }`처럼 지역 변수로 계산하는 패턴 식을 쓸 수 있다.
+
+### 열거형을 작성하고 디버깅하기
+
+`sal-enum` 스니펫으로 선언을 시작할 수 있다. `examples/enum.sal`에서 **개요**의 `Job`을 펼치면 세 변형이 보이고, `Held`를 펼치면 `count`와 `retry` 필드가 보인다. 생성자나 패턴의 `Queued`에서 **F12**를 누르면 해당 변형의 선언으로 이동한다.
+
+13행의 `Job::Queued(count)`에 중단점을 걸고 **F5**를 누른다. 두 번째 호출에서 `count`가 3인지 **변수** 창에서 확인할 수 있다. 마지막 `Job::Held` 분기를 지우면 **문제** 패널에 `E_MATCH`와 `missing Job::Held`가 표시된다.
 
 ### 프로젝트의 시작 파일과 실행 방식 지정하기
 
@@ -239,7 +245,7 @@ npm test
 npm run package
 ```
 
-패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.21.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 서식 지정과 코드 탐색, 린트, 테스트 탐색기, 두 인터프리터, REPL, 네이티브 빌드, 핫 리로드와 데이터 중단점을 시험한다. 요구사항 추적 명령은 실제 터미널에서 실행하고, ID 선택으로 연결된 테스트만 실행되는지 확인한다. 프로젝트 실행 구성은 실제 파일에 저장하고 창을 다시 연 뒤, 다른 구성을 추가한 상태에서 F5로 같은 스케줄에 멈추는지 확인한다. 암호화된 실행 기록도 다시 열어 중단점에서 재생한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
+패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.22.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 서식 지정과 코드 탐색, 린트, 테스트 탐색기, 두 인터프리터, REPL, 네이티브 빌드, 핫 리로드와 데이터 중단점을 시험한다. 요구사항 추적 명령은 실제 터미널에서 실행하고, ID 선택으로 연결된 테스트만 실행되는지 확인한다. 프로젝트 실행 구성은 실제 파일에 저장하고 창을 다시 연 뒤, 다른 구성을 추가한 상태에서 F5로 같은 스케줄에 멈추는지 확인한다. 암호화된 실행 기록도 다시 열어 중단점에서 재생한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
 
 ```sh
 npm run test:editor -- "/Applications/Visual Studio Code.app/Contents/MacOS/Code"

@@ -175,6 +175,8 @@ private:
         case K::Boolean:
             return; // Plain literals: no ownership and no facts needed.
         case K::Name:
+            if (e.text.find("::") != std::string::npos) break; // A checked unit variant constructs a fresh value.
+            [[fallthrough]];
         case K::Field:
             projection(e, mode);
             break;
@@ -207,10 +209,10 @@ private:
             for (const MatchArm& arm : e.arms) {
                 State next = state_; // Pattern mismatch skips both guard and body.
                 if (arm.guard) {
-                    expr(e.args[*arm.guard], Mode::Move);
+                    arm_expression(arm, e.args[*arm.guard], true);
                     next = merge(std::move(next), state_); // A false guard keeps its moves.
                 }
-                expr(e.args[arm.value], Mode::Move);
+                arm_expression(arm, e.args[arm.value], false);
                 completed = merge(std::move(completed), state_);
                 state_ = std::move(next);
             }
@@ -262,6 +264,15 @@ private:
         state_ = std::move(before);
         if (e.args.size() > 2) expr(e.args[2], Mode::Move);
         state_ = merge(std::move(taken), state_);
+    }
+
+    void arm_expression(const MatchArm& arm, const Expr& value, bool borrowed) {
+        scopes_.emplace_back();
+        for (const PatternField& f : arm.patterns.front().fields)
+            if (f.binder.name != "_") declare(f.binder.name, borrowed);
+        expr(value, Mode::Move);
+        for (const auto& [name, id] : scopes_.back()) state_.moved.erase(id);
+        scopes_.pop_back();
     }
 
     void scope_body(const Expr& e) {

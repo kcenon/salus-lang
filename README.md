@@ -114,7 +114,7 @@ $ salus build --release
 
 ### VS Code에서 프로젝트 실행하기
 
-Salus 확장 0.21.0에는 AST·MIR 인터프리터와 네이티브 컴파일러가 들어 있다. 폴더로 연 저장소에서 `examples/prototype.sal`을 열고 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 차례로 표시된다. 네이티브 빌드에는 `clang++`가 필요하다. [확장 설치와 실행 예제](editors/vscode/README.md#편집기에서-실행하고-빌드하기)
+Salus 확장 0.22.0에는 AST·MIR 인터프리터와 네이티브 컴파일러가 들어 있다. 폴더로 연 저장소에서 `examples/prototype.sal`을 열고 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 차례로 표시된다. 네이티브 빌드에는 `clang++`가 필요하다. [확장 설치와 실행 예제](editors/vscode/README.md#편집기에서-실행하고-빌드하기)
 
 시작 파일을 고정하려면 편집기 **… → 프로젝트 실행 구성에 추가**에서 실행 방식을 고른다. **실행 및 디버그** 목록에서 추가한 구성을 선택하면 다른 파일을 편집하는 중에도 **Ctrl+F5**로 그 프로그램을 실행하고 **F5**로 디버깅한다. 저장한 태스크 스케줄도 같은 명령으로 `.vscode/launch.json`에 추가할 수 있다. [프로젝트 실행 구성](editors/vscode/README.md#프로젝트의-시작-파일과-실행-방식-지정하기) · [스케줄 재현](editors/vscode/README.md#탐색한-결과를-저장하고-다시-열기)
 
@@ -130,6 +130,12 @@ Salus 확장 0.21.0에는 AST·MIR 인터프리터와 네이티브 컴파일러�
 make -C compiler/prototype
 compiler/prototype/build/salus test --engines=both examples/match.sal
 ```
+
+### 열거형에서 값 꺼내기
+
+`examples/enum.sal`의 `Job`은 대기 중인 `Idle`, 개수를 담는 `Queued(i32)`, 개수와 재시도 여부를 담는 `Held`를 구분한다. VS Code에서 **▶ 현재 파일 실행**을 누르면 `idle`, `queued 3`, `retry`, `held 7`이 출력된다. 마지막 `Job::Held` 분기를 지우면 린트가 누락된 변형을 이름으로 알려 준다. [예제 소스](examples/enum.sal) · [선언·분해·디버깅 실습](docs/usage.md#열거형의-변형과-필드-꺼내기)
+
+저장소 루트에서 `make -C compiler/prototype` 후 `compiler/prototype/build/salus test --engines=both examples/enum.sal`을 실행하면 AST·MIR·네이티브에서 음수 입력과 가드 분기를 대조한다. 두 테스트의 기대 결과는 `2 passed, 0 failed, 0 errors`다.
 
 ### 요구사항 ID로 구현을 찾고 테스트 실행하기
 
@@ -200,5 +206,7 @@ salus new | run | repl | debug | replay | test [--engines=both] | build [--relea
 ```
 
 ## 6. 상태
+
+개발 작업을 하나 마칠 때마다 같은 커밋에서 루트 `README.md`를 갱신한다. 사용자가 체감하는 변경과 직접 확인할 방법을 해당 절에 적는다.
 
 설계 초안(v0.1.6)이다. 2026-11-17에 보수적 재검토를 거쳐 과장된 보장과 문서 사이의 모순을 고쳤다([09](docs/09-conservative-review.md)). 같은 날 그 결과로 계획을 다시 세우고, AI 검토 에이전트로 사전 검증했다([08](docs/08-roadmap.md), 09 §9.12). 이어서 외부 검토의 지적(대조 뒤의 오더 변경, 중간 크래시 복구, 감사의 적용 시점, 원점이 다른 단위의 환산, 문서 코드와 문법의 불일치)을 반영했다(09 §9.13). 두 번째 외부 검토의 반례(정정 중인 검사의 새 영상, 응답 유실, 착수 시점, 감사 전달 지연)는 영상 게이트웨이의 전이표([spec/gateway-transitions.md](spec/gateway-transitions.md))로 고정했다(09 §9.14). 세 번째 외부 검토가 사전 점검 모델의 검사 누락을 찾아, 모델과 본 보관소의 쓰기 규칙을 고쳤다(09 §9.15). 네 번째 외부 검토의 지적(알 수 없는 보관 내용과 원본의 수명, 오더 0개·여러 개의 등록)을 반영했다(09 §9.16). 다섯 번째 외부 검토의 지적(조회의 분류, 원본이 남은 철회됨의 폐기, 오더 없는 해제의 무효화)을 반영했다(09 §9.17). 저장소는 이때부터 Git으로 관리한다. 사람인 독립 검토자의 재검토는 관문 G0 전에 한다. 보장 문장은 조건과 검증 수단을 붙여 주장 대장([spec/claims.md](spec/claims.md))에 모았다. 실행 가능한 언어 실험 시제품은 위의 5절에 있다. 제품용 처리계의 다음 단계는 착수 관문 G0이다. 이름(상표 검토 전)과 문법은 가칭이며, P0(문법 실험) 단계에서 예제 코드를 직접 써 보며 다듬는다.

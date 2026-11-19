@@ -144,6 +144,62 @@ fn main() {
 }'''
         self.check_effects(source, ["audit:second", "first", "fallback", "audit:fallback", "audit:first"])
 
+    def test_enum_guards_borrow_then_move_the_selected_payload(self):
+        source = GUARDS + '''enum Batch { Empty, One(Guard), Pair { first: Guard, next: Guard }, Swapped { next: Guard, first: Guard } }
+fn probe(label: str) -> bool { io::println(label); label == "accept" }
+fn choose(b: Batch) -> Guard {
+    match b {
+        Batch::Pair { first: x, .. } | Batch::Swapped { first: x, .. } if probe(x.label) => x,
+        Batch::Pair { next: x, .. } | Batch::Swapped { next: x, .. } => { return x; }
+        Batch::One(x) => x,
+        Batch::Empty => make("empty"),
+    }
+}
+fn main() {
+    let a = choose(Batch::Pair { next: make("one"), first: make("reject") });
+    io::println(a.label);
+    let b = choose(Batch::Swapped { first: make("accept"), next: make("discard") });
+    io::println(b.label);
+    let c = choose(Batch::One(make("three")));
+    io::println(c.label);
+}'''
+        self.check_effects(source, ["reject", "audit:reject", "one", "accept", "audit:discard", "accept",
+                                    "three", "audit:three", "audit:accept", "audit:one"])
+
+    def test_enum_partial_construction_and_selected_arm_unwind(self):
+        decl = GUARDS + '''enum Packet { Empty, Data { first: Guard, other: Guard } }
+fn broken() -> Guard { assert(false); make("late") }
+'''
+        self.check_effects(decl + '''fn main() {
+    let item = Packet::Data { other: make("first-created"), first: broken() };
+}''', ["audit:first-created"], panic=("assert(false)", "assertion failed"))
+        source = decl + '''fn main() {
+    let item = Packet::Data { other: make("two"), first: make("one") };
+    match item { Packet::Data { first: x, .. } => { io::println(x.label); assert(false); }, _ => {} }
+}'''
+        # The other field still belongs to the enum during unwinding.
+        self.check_effects(source.replace('fn broken() -> Guard { assert(false); make("late") }', ""),
+                           ["one", "audit:one", "audit:two"], panic=("assert(false)", "assertion failed"))
+
+    def test_enum_nested_values_empty_types_and_active_layouts(self):
+        source = '''module nested;
+enum Nothing {}
+fn absurd(n: Nothing) -> i32 { match n {} }
+enum Inner { Pair(i32, i32), None }
+enum Outer { Box(Inner), Flag { flag: bool } }
+fn read(o: Outer) -> i32 {
+    match o {
+        Outer::Box(inner) => match inner { Inner::Pair(_, n) => n, Inner::None => -1 },
+        Outer::Flag { flag } => match flag { true => 1, false => 0 },
+    }
+}
+fn main() {
+    io::println(read(Outer::Box(Inner::Pair(3, 7))));
+    io::println(read(Outer::Box(Inner::None)));
+    io::println(read(Outer::Flag { flag: true }));
+}'''
+        self.compare(source, "7\n-1\n1\n", "unit")
+
     def test_logic_truth_table_precedence_contracts_and_branch_coverage(self):
         source = '''module logic;
 fn pair(a: bool, b: bool) { io::println(f"{a && b} {a || b}"); }

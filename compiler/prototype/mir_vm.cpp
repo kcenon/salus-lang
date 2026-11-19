@@ -625,10 +625,11 @@ private:
             throw std::logic_error("mir::run: expected a struct slot");
         }
         const StructShape& shape = frame.image->structures.at(type.shape);
-        if (inst.args.size() != shape.fields.size()) {
+        const auto& fields = shape.layout(inst.integer);
+        if (inst.args.size() != fields.size()) {
             throw std::logic_error("mir::run: struct initializer count does not match its shape");
         }
-        make_object(frame, inst, shape.fields.size());
+        make_object(frame, inst, fields.size());
     }
 
     Object& struct_operand(const Frame& frame, const Instruction& inst) {
@@ -986,6 +987,8 @@ void Machine::step() {
     case Op::Jump:
         next = inst.target;
         break;
+    case Op::Unreachable:
+        throw std::logic_error("entered a match on an uninhabited enum");
     case Op::CancelReturn:
     case Op::Return: {
         // A cancelled call carries an empty result. Its caller tests the token

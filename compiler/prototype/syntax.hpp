@@ -42,11 +42,23 @@ struct FieldName {
     std::string name;
 };
 
+enum class VariantForm { Unit, Tuple, Record };
+
+struct PatternField {
+    FieldName field;   // Named field, empty for a tuple slot.
+    FieldName binder;  // "_" discards the slot.
+};
+
 struct Pattern {
-    enum class Kind { Wildcard, Boolean, Integer };
+    enum class Kind { Wildcard, Boolean, Integer, Variant };
     Kind kind;
     Position pos;
     std::int32_t lo = 0, hi = 0; // Inclusive bounds; false and true are 0 and 1.
+    std::string path{};
+    Position variant_pos{};
+    VariantForm form = VariantForm::Unit;
+    std::vector<PatternField> fields{};
+    bool rest = false; // '..' in a record pattern.
 };
 
 struct MatchArm {
@@ -120,12 +132,20 @@ struct Function {
     TraceLinks trace;
 };
 
+struct EnumVariant {
+    FieldName name;
+    VariantForm form = VariantForm::Unit;
+    std::vector<Parameter> fields;
+};
+
 struct Structure {
     Position pos;
     std::string name;
     std::vector<Parameter> fields;
     std::optional<Function> destructor; // ~Name, with an implicit self parameter of type Name.
     bool exported = false;
+    // Enums share the nominal aggregate namespace and move semantics of structs.
+    std::optional<std::vector<EnumVariant>> variants;
 };
 
 struct ReloadPoint {

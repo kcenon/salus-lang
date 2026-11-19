@@ -37,11 +37,12 @@ async function checkDebugger(vscode, work) {
     "}",
     "fn probe(n: i32) {",
     "    io::println(n);",
-    "    match n {",
-    "        3 => io::println(99),",
+    "    match Ticket::Queued(n) {",
+    "        Ticket::Queued(count) if count == 3 => io::println(count),",
     "        _ => {},",
     "    }",
-    "}"
+    "}",
+    "enum Ticket { Queued(i32), Idle }"
   ].join("\n");
   fs.writeFileSync(file, original);
   const document = await vscode.workspace.openTextDocument(uri);
@@ -53,9 +54,9 @@ async function checkDebugger(vscode, work) {
   const probeLine = original.split("\n").indexOf("    io::println(n);");
   const counted = new vscode.SourceBreakpoint(new vscode.Location(uri, new vscode.Position(probeLine, 0)), true,
     "n != 0 && 8 / n >= 2", "2");
-  const armLine = original.split("\n").findIndex(line => line.includes("3 =>"));
+  const armLine = original.split("\n").findIndex(line => line.includes("Ticket::Queued(count)"));
   const arm = new vscode.SourceBreakpoint(new vscode.Location(uri, new vscode.Position(armLine, 0)), true,
-    "match n { 3 => true, _ => false }");
+    "match count { 3 => true, _ => false }");
   const messages = [];
   let session;
   const tracker = vscode.debug.registerDebugAdapterTrackerFactory("salus", {
@@ -102,7 +103,9 @@ async function checkDebugger(vscode, work) {
     assert.equal(value.result, "2");
     await session.customRequest("continue", {threadId: 1});
     await until("selected match arm in the debugger", () => stopped().length === 5);
-    assert.deepEqual((await stack()).slice(0, 1).map(f => [f.name, f.line]), [["probe", armLine + 1]]);
+    const [selected] = await stack();
+    assert.deepEqual([selected.name, selected.line], ["probe", armLine + 1]);
+    assert.equal((await session.customRequest("evaluate", {expression: "count", frameId: selected.id, context: "watch"})).result, "3");
     await session.customRequest("continue", {threadId: 1});
     await until("debug session terminated", () => messages.some(m => m.event === "terminated"));
     assert.equal(messages.find(m => m.event === "exited").body.exitCode, 0);
@@ -404,6 +407,36 @@ async function checkRunProfiles(vscode, work, compiler) {
   }
 }
 
+async function checkEnumEditing(vscode, work) {
+  const uri = vscode.Uri.file(path.join(work, "열거형.sal"));
+  const source = fs.readFileSync(path.join(repo, "examples/enum.sal"), "utf8");
+  fs.writeFileSync(uri.fsPath, source);
+  const doc = await vscode.workspace.openTextDocument(uri);
+  const editor = await vscode.window.showTextDocument(doc);
+  const position = (needle, delta = 0) => doc.positionAt(source.indexOf(needle) + delta);
+  await until("enum variant definition", async () => {
+    const defs = await vscode.commands.executeCommand("vscode.executeDefinitionProvider", uri, position("Job::Queued(3)", 5));
+    return defs?.some(d => d.range.start.isEqual(position("Queued(i32)")));
+  });
+  const symbols = await vscode.commands.executeCommand("vscode.executeDocumentSymbolProvider", uri);
+  const job = symbols.find(s => s.name === "Job" && s.kind === vscode.SymbolKind.Enum);
+  assert.ok(job?.children.find(s => s.name === "Held" && s.kind === vscode.SymbolKind.EnumMember)
+    ?.children.some(s => s.name === "count" && s.kind === vscode.SymbolKind.Field));
+  const binding = position('f"queued {count}"', 10);
+  const defs = await vscode.commands.executeCommand("vscode.executeDefinitionProvider", uri, binding);
+  assert.ok(defs.some(d => d.range.start.isEqual(position('count) => f"queued'))));
+  const hover = await vscode.commands.executeCommand("vscode.executeHoverProvider", uri, binding);
+  assert.ok(hover.some(h => h.contents.some(c => /\bcount\b.*\bi32\b/.test(typeof c === "string" ? c : c.value))),
+    JSON.stringify(hover));
+  const arm = doc.lineAt(position('Job::Held { count, .. } => f"held').line);
+  await editor.edit(edit => edit.delete(arm.rangeIncludingLineBreak));
+  await until("missing enum variant in unsaved buffer", () =>
+    vscode.languages.getDiagnostics(uri).some(d => d.code === "E_MATCH" && d.message.includes("Job::Held")));
+  assert.equal(fs.readFileSync(uri.fsPath, "utf8"), source);
+  await editor.edit(edit => edit.insert(arm.range.start, arm.text + "\n"));
+  await doc.save();
+}
+
 async function checkNavigation(vscode, work) {
   const uri = vscode.Uri.file(path.join(work, "언어 서버 $ module.sal"));
   const original = "module nav; struct Dose { mg: f64[mg]; }\n" +
@@ -522,8 +555,9 @@ async function checkRunAndBuild(vscode, work, extension) {
   const uri = vscode.Uri.file(source);
   const output = path.join(work, ".salus-build", path.parse(source).name);
   const original = 'module probe; #[req("REQ-RUN")] fn main() { let n: i32 = 0; assert(n == 0 || 8 / n > 1); ' +
-    'assert(!(n != 0 && 8 / n > 1)); io::println(match n { -2..0 | 0 if n == 0 => "disk", _ => "wrong" }); }\n' +
-    '#[test] #[verifies("REQ-RUN")] fn smoke() {}\n';
+    'assert(!(n != 0 && 8 / n > 1)); io::println(match Ticket::Queued(n) { ' +
+    'Ticket::Queued(value) => match value { -2..0 | 0 if n == 0 => "disk", _ => "wrong" }, Ticket::Idle => "idle" }); }\n' +
+    '#[test] #[verifies("REQ-RUN")] fn smoke() {}\nenum Ticket { Idle, Queued(i32) }\n';
   const changed = original.replace("disk", "saved editor");
   fs.writeFileSync(source, original);
   const doc = await vscode.workspace.openTextDocument(uri);
@@ -684,6 +718,7 @@ async function checkRunAndBuild(vscode, work, extension) {
   await config.update("compilerPath", undefined, target);
   await checkTests(vscode, work, compiler);
   await checkNavigation(vscode, work);
+  await checkEnumEditing(vscode, work);
   await checkDebugger(vscode, work);
   await checkPanic(vscode, work);
   await checkSchedules(vscode, work);

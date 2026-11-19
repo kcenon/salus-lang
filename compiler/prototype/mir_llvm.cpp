@@ -927,6 +927,10 @@ private:
         case Op::Return:
             ret(ins);
             return;
+        case Op::Unreachable:
+            line("unreachable");
+            open_ = false;
+            return;
         case Op::Site: // Normal lowering never emits debug sites.
             invalid("debug-lowered MIR cannot be compiled");
         }
@@ -1286,7 +1290,8 @@ private:
         }
         const Type type = slot_type(ins.dst);
         const StructShape& shape = structure_of(ctx_.module, type);
-        if (ins.args.size() != shape.fields.size()) {
+        const auto& fields = shape.layout(ins.integer);
+        if (ins.args.size() != fields.size()) {
             invalid("struct initializer count does not match its shape");
         }
         std::string destructor = "null";
@@ -1301,9 +1306,9 @@ private:
             }
         }
         const std::string object =
-            owned_new(static_cast<std::int32_t>(shape.fields.size()), destructor, drop_hit, ins.pos);
-        for (std::size_t i = 0; i < shape.fields.size(); ++i) {
-            store_child(object, static_cast<std::int32_t>(i), shape.fields[i], ins.args[i]);
+            owned_new(static_cast<std::int32_t>(fields.size()), destructor, drop_hit, ins.pos);
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+            store_child(object, static_cast<std::int32_t>(i), fields[i], ins.args[i]);
         }
         place_owned(ins.dst, type, object);
     }
@@ -1313,7 +1318,7 @@ private:
     void field(const Instruction& ins) {
         const Index src = arg(ins, 0);
         const auto& shape = structure_of(ctx_.module, slot_type(src));
-        const Type type = shape.fields.at(ins.target);
+        const Type type = shape.layout(ins.integer).at(ins.target);
         const std::string cell = owned_cell(load(src), std::to_string(ins.target));
         const std::string value = temp();
         line(value + " = load " + llvm_type(type) + ", ptr " + cell);

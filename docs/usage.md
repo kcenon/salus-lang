@@ -16,6 +16,7 @@ python3 tools/verify.py
 | 참·거짓 분기 | 같은 함수에 1과 0을 넣는다. 각각 `then` 한 줄 뒤에 `return=1`, `else` 한 줄 뒤에 `return=-1`이 나온다. |
 | 논리 연산 | 그룹 수가 0이면 나눗셈을 건너뛴다. 0, 3, 6을 차례로 전달하면 `false`, `true`, `false`가 각각 한 줄에 출력된다. |
 | 패턴 분기 | 대기열 예제는 `empty`, `paused`, `ready`를 출력한다. 마지막 패턴을 지운 사본에서는 `check`와 `run`이 4행 5열에서 누락값 `5`를 보고한다. |
+| 열거형 | `Job`의 세 변형으로 네 결과를 출력한다. 마지막 `Held` 분기를 지운 사본에서는 10행 5열에서 누락된 변형 `Job::Held`를 보고한다. |
 | 함수 계약 | `pre` 위반은 본문 출력 전에, `post` 위반은 `body` 출력 뒤에 4행 5열에서 멈춘다. |
 | 배열 읽기 | 길이 2인 배열의 첨자 0과 1은 각각 `5 mg`, `9 mg`을 반환한다. 범위 오류 예제는 `before` 뒤에 5행 11열에서 멈춘다. |
 | 가드 해제 | 정상 종료와 단언 실패 모두 `body` 출력 뒤 안쪽 가드, 바깥 가드 순으로 감사 기록이 남는다. 단언 실패 예제는 그 뒤 13행 9열의 오류로 끝난다. |
@@ -454,6 +455,30 @@ compiler/prototype/build/salus test --engines=both examples/match.sal
 `match`는 대상 식을 한 번 평가한다. 위에서 아래로 패턴을 확인하며, 패턴이 맞을 때만 `if` 가드를 평가한다. 가드가 참이거나 가드가 없으면 해당 식의 값을 반환한다. `a..b`는 끝값을 제외하고 `a..=b`는 양 끝값을 포함한다. `|`는 여러 패턴에 같은 처리를 적용하고 `_`는 모든 값에 맞는다. `bool`은 `true`와 `false`를 모두 다루면 되고, `i32`는 범위들만으로도 모든 값을 처리할 수 있다.
 
 예제의 마지막 `_ => "waiting",`을 지우면 `E_MATCH`가 처리되지 않은 첫 값 `5`를 알려 준다. 가드가 있는 범위는 가드가 거짓일 때를 위해 다시 처리해야 한다. 이미 모든 값이 처리된 뒤에 분기를 더 붙여도 `E_MATCH`가 발생한다. VS Code에서 `sal-match`를 입력해 두 불리언을 처리하는 식을 삽입할 수 있다.
+
+## 열거형의 변형과 필드 꺼내기
+
+하나의 작업이 여러 상태 중 하나이고 상태별로 보관할 값이 다를 때 `enum`을 쓴다. [실행할 예제](../examples/enum.sal)
+
+| 상태 | 값 만들기 | 분기에서 값 꺼내기 |
+|---|---|---|
+| 대기 | `Job::Idle` | `Job::Idle => "idle"` |
+| 대기열에 등록 | `Job::Queued(3)` | `Job::Queued(count)`가 `count`에 3을 바인딩한다. |
+| 보류 | `Job::Held { count: 7, retry: true }` | `Job::Held { retry: again, .. } if again`이 재시도 여부를 읽는다. |
+
+튜플형 변형은 위치로, 이름 있는 필드형 변형은 필드명으로 값을 꺼낸다. 후자에서 `{ count }`는 `{ count: count }`의 축약이고 `..`는 남은 필드를 건너뛴다. 한 자리를 건너뛰려면 `_`를 쓴다. `|`로 묶은 패턴은 같은 이름을 같은 타입으로 제공해야 하나의 가드와 본문을 공유할 수 있다.
+
+`match job`은 열거형 값의 소유권을 가져온다. 가드는 바인딩한 필드를 빌려 읽는다. 가드가 거짓이면 다음 분기가 원래 필드를 받고, 선택된 분기의 본문에서 소유한 필드를 이동할 수 있다. 바인딩한 이름은 그 분기의 가드와 본문에서만 보인다. 모든 변형에 대해 가드 없이 처리되는 경로가 필요하다. 제네릭 열거형과 중첩 패턴은 후속 범위다. 현재는 안쪽 열거형을 이름에 바인딩하고 두 번째 `match`로 분해할 수 있다.
+
+```sh
+compiler/prototype/build/salus run examples/enum.sal
+compiler/prototype/build/salus run --engine mir examples/enum.sal
+compiler/prototype/build/salus build -o /tmp/salus-enum-queue examples/enum.sal
+/tmp/salus-enum-queue
+compiler/prototype/build/salus test --engines=both examples/enum.sal
+```
+
+세 실행 방식에서 `idle`, `queued 3`, `retry`, `held 7`이 차례로 나온다. VS Code에서 13행의 `Job::Queued(count)`에 중단점을 걸고 **F5**를 누르면 **변수** 창에 `count = 3`이 보인다. `Job::Queued(3)`의 `Queued`에서 **정의로 이동**을 누르면 선언으로 이동한다.
 
 ## 함수에 계약 붙이기
 

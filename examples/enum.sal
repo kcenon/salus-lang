@@ -1,0 +1,38 @@
+module queue_events;
+
+export enum Job {
+    Idle,
+    Queued(i32),
+    Held { count: i32, retry: bool },
+}
+
+fn describe(job: Job) -> str {
+    match job {
+        Job::Idle => "idle",
+        Job::Queued(count) | Job::Held { count, .. } if count < 0 => "invalid",
+        Job::Queued(count) => f"queued {count}",
+        Job::Held { retry: again, .. } if again => "retry",
+        Job::Held { count, .. } => f"held {count}",
+    }
+}
+
+fn main() {
+    io::println(describe(Job::Idle));
+    io::println(describe(Job::Queued(3)));
+    io::println(describe(Job::Held { count: 7, retry: true }));
+    io::println(describe(Job::Held { count: 7, retry: false }));
+}
+
+#[test]
+fn rejects_negative_counts() {
+    assert(describe(Job::Queued(-1)) == "invalid");
+    assert(describe(Job::Held { retry: true, count: -1 }) == "invalid");
+}
+
+#[test]
+fn guards_fall_through() {
+    assert(describe(Job::Idle) == "idle");
+    assert(describe(Job::Queued(0)) == "queued 0");
+    assert(describe(Job::Held { count: 7, retry: true }) == "retry");
+    assert(describe(Job::Held { count: 7, retry: false }) == "held 7");
+}
