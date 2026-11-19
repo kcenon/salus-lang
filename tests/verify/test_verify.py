@@ -26,6 +26,7 @@ SOURCES = (
     "examples/arrays.sal",
     "examples/channel.sal",
     "examples/timeout.sal",
+    "examples/cpu_jobs.sal",
     "examples/atomic.sal",
     "review/g2-coverage/sources/precondition.sal",
     "review/g2-coverage/sources/postcondition.sal",
@@ -95,7 +96,7 @@ class VerificationCLI(unittest.TestCase):
                     "mutable-batch", "mutable-immutable", "mutable-unit",
                     "while-stream", "while-eof", "while-repeated-move",
                     "array-read", "out-of-bounds", "drop-normal", "unwind-assert", "panic-cleanup", "channel-ready",
-                    "channel-suspend", "timeout-cancel", "atomic-before", "atomic-after",
+                    "channel-suspend", "timeout-cancel", "scoped-cpu-jobs", "atomic-before", "atomic-after",
                     "literal-range", "div-zero", "overflow-add",
                     "unit", "frame", "phi", "unit-fixed", "frame-fixed", "phi-fixed"}
         self.assertEqual((set(cases), len(result["cases"])), (expected, len(expected)))
@@ -327,6 +328,17 @@ class VerificationCLI(unittest.TestCase):
         result = next(obs for obs in failed[0]["observations"] if obs["phase"] == "combined")
         self.assertEqual((result["returncode"], result["stdout"]), (0, "audit:drop-child\ntimeout\n"))
         self.assertIn("clock tick=4", failed[0]["detail"])
+
+    def test_job_start_order_is_checked_when_results_are_identical(self):
+        self.replace("examples/cpu_jobs.sal",
+                     "tile_total([10, 20, 30, 40]), task::Priority::High",
+                     "tile_total([10, 20, 30, 40]), task::Priority::Low")
+        report = self.report(code=1)
+        failed = [case for case in report["cases"] if case["status"] == "failed"]
+        self.assertEqual([case["id"] for case in failed], ["scoped-cpu-jobs"])
+        trace = next(obs for obs in failed[0]["observations"] if obs["phase"] == "task-trace")
+        self.assertEqual((trace["returncode"], trace["stdout"]), (0, "tiles 10, 100, adjusted 115\n"))
+        self.assertIn("task=3 job-start priority=Low", failed[0]["detail"])
 
     def test_incorrect_atomic_return_fails_with_the_same_trace_and_no_effects(self):
         self.replace("examples/atomic.sal", "    result.recv().await\n", "    result.recv().await + 1\n")
