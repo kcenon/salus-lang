@@ -12,3 +12,7 @@ add_subdirectory("${THREAD_SYSTEM_SOURCE_DIR}" upstream EXCLUDE_FROM_ALL)
 add_executable(salus_job_review measure.cpp)
 target_compile_features(salus_job_review PRIVATE cxx_std_20)
 target_link_libraries(salus_job_review PRIVATE thread_system)
+
+add_executable(salus_worker_preferences worker_preferences.cpp)
+target_compile_features(salus_worker_preferences PRIVATE cxx_std_20)
+target_link_libraries(salus_worker_preferences PRIVATE thread_system)

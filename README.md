@@ -228,6 +228,8 @@ python3 -IB tools/verify.py --hazard HZ-P0-08 --json
 
 채널을 기다리는 태스크는 `s.spawn`으로 실행하고 독립 계산은 `s.spawn_parallel`로 제출한다. 두 번째 인수로 개별 잡의 우선순위 `task::Priority::Low`, `Normal`, `High`를 선택한다. 기본값은 `Normal`이다. 참조 실행기는 준비된 CPU 잡에서 우선순위와 대기 순서로 다음 잡을 고른다. `s.join_next().await`는 제출 순서대로 결과를 돌려준다. [동작하는 예제](examples/cpu_jobs.sal) · [우선순위와 스코프 사용법](docs/usage.md#cpu-잡의-우선순위와-결과-확인하기)
 
+Salus 워커들은 스케줄러가 배정하는 잡을 함께 처리한다. 현재 Salus에는 워커별 선호 등급 설정이 없다. 비교한 `thread_system`의 typed worker에서는 워커마다 `Batch → RealTime`처럼 목록을 지정할 수 있다. 시험에서 이 워커는 Batch 큐가 비자 RealTime을 처리했고, 목록 밖의 Background 잡은 해당 등급을 맡는 워커가 가져갔다. [워커별 선호·차순위 실측과 재현 방법](docs/prereg/thread-pool-jobs.md#워커별-선호-등급과-차순위)
+
 ```sh
 make -C compiler/prototype
 compiler/prototype/build/salus run --trace-tasks examples/cpu_jobs.sal

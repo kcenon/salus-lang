@@ -31,6 +31,22 @@
 
 결과는 스코프마다 따로 보관한다. `s.join_next().await`는 먼저 제출한 잡의 `i32` 결과부터 소비한다. 스코프에 접수됐고 결과를 아직 소비하지 않은 잡은 실행이 끝났어도 256개 상한에 포함된다. 22잡 회귀 시험은 같은 등급의 선입선출, 대기 승급, 제출 순서에 따른 결과 수집을 세 실행기에서 함께 확인한다. [엔진 회귀 시험](../../tests/g2/test_engines.py) · [CLI 사용법과 추적 출력](../usage.md#cpu-잡의-우선순위와-결과-확인하기)
 
+## 워커별 선호 등급과 차순위
+
+`thread_system`의 `typed_thread_worker`는 생성할 때 **이 워커가 꺼낼 잡 등급을 선호 순서대로** 받는다. 예를 들어 `{RealTime, Batch, Background}`인 워커는 잡 하나를 꺼낼 때마다 `RealTime`부터 확인한다. 앞의 큐가 비면 다음 큐를 보고, 목록에서 처음 꺼낼 수 있는 잡 하나를 실행한다. 모두 비면 그 워커는 대기한다. 진행 중인 잡은 끝까지 실행한다. 기본 목록은 세 등급 전체이며, `{Batch, RealTime}`처럼 순서를 바꾸거나 등급을 제외할 수 있다. 여러 워커가 동시에 같은 큐를 조회할 수 있으므로 각 워커가 잡을 꺼내는 시점에 이 규칙을 적용한다. [워커 생성자](https://github.com/kcenon/thread_system/blob/0f284b585356edbe58f958da297cf68a8e40067b/include/kcenon/thread/impl/typed_pool/typed_thread_worker.h#L66-L91) · [워커의 대기와 실행](https://github.com/kcenon/thread_system/blob/0f284b585356edbe58f958da297cf68a8e40067b/src/impl/typed_pool/typed_thread_worker.cpp#L52-L85) · [큐의 순서 탐색](https://github.com/kcenon/thread_system/blob/0f284b585356edbe58f958da297cf68a8e40067b/src/impl/typed_pool/aging_typed_job_queue.cpp#L470-L516)
+
+고정한 원본 커밋 `0f284b5`의 실제 풀에 세 등급의 잡을 두 개씩 섞어 넣고 워커를 시작했다. 대기 시간에 따른 승급은 꺼 둔 기본 설정을 사용했다. 아래의 순서는 각 등급 안에서도 먼저 제출한 잡부터 실행됐음을 포함한다. [재현용 C++ 시험](../../review/thread-pool/worker_preferences.cpp)
+
+| 워커의 등급 목록 | 실제 처리 순서 | 남은 잡 |
+|---|---|---|
+| `RealTime → Batch → Background` | RealTime 2개 → Batch 2개 → Background 2개 | 없음 |
+| `Batch → RealTime` | Batch 2개 → RealTime 2개 | Background 2개 |
+| 위 풀에 `Background` 전용 워커 추가 | 추가 워커가 Background 2개 처리 | 없음 |
+
+**이미 유휴 상태인 워커에 차순위 잡이 새로 도착하는 경우도 측정했다.** `{RealTime, Batch}` 워커가 두 큐가 비었다고 확인한 직후, 실행 중인 풀의 `enqueue`로 Batch 한 건을 접수했다. 기본 설정에서는 세 번 모두 500ms 관찰 구간에 처리가 끝나지 않았고 `stop(false)`에서 처리됐다. 워커 생성 뒤 시작 전에 `set_wake_interval(std::chrono::milliseconds{5})`를 호출하면 세 번 모두 종료 요청 전에 처리됐다. 5ms는 큐를 다시 확인하는 주기다. 이 커밋의 typed 풀은 접수를 큐에 전달하며, 워커의 기본 대기는 자체 조건 변수를 사용한다. [풀의 접수](https://github.com/kcenon/thread_system/blob/0f284b585356edbe58f958da297cf68a8e40067b/src/impl/typed_pool/typed_thread_pool.cpp#L92-L103) · [워커 대기 방식](https://github.com/kcenon/thread_system/blob/0f284b585356edbe58f958da297cf68a8e40067b/src/core/thread_base.cpp#L141-L178) · [유휴 상태 재현 시험](../../review/thread-pool/worker_preferences.cpp)
+
+**현재 Salus에서 설정할 수 있는 것은 제출하는 잡의 등급과 풀의 워커 수다.** 모든 워커가 한 배정 큐를 공유하며 스케줄러가 대기 중인 잡을 전역 우선순위와 승급 규칙으로 고른다. 워커별 선호·차순위 목록은 후속 설계 항목이다. 도입하려면 워커가 선호하는 등급과 오래 기다린 잡의 승급이 겹칠 때의 선택 규칙, 담당 워커가 없는 등급의 처리, 참조 실행·재생의 결과 일치를 함께 정해야 한다. [Salus 스케줄러](../../compiler/prototype/scheduler.cpp) · [네이티브 워커가 잡을 받는 코드](../../compiler/prototype/cpu_job_pool.cpp)
+
 ## Salus 런타임과의 접점
 
 1. **스코프와 소유권.** 기존 `s.spawn`은 결정적 협력 스케줄러가 실행하며 바깥값을 대여하는 설계다. MIR·네이티브 시제품은 시작한 태스크별 호스트 스택을 보존한다. 이 방식을 고정 크기 풀에 그대로 옮기면 부모들이 워커를 차지한 채 자식을 기다려 실행이 멎을 수 있다. 첫 병렬 잡은 소유한 `Send` 입력과 반환값을 쓰는 동기 계산으로 제한한다. 스코프 대기, 채널, I/O는 기존 스케줄러가 맡는다. [스택 보존 런타임](../../compiler/prototype/task_runtime.cpp) · [스코프 합류](../../compiler/prototype/scheduler.cpp)
@@ -96,7 +112,8 @@ git -C "$work/common_system" checkout --detach 9edf2e5b91461353c296821e33fff1df4
 cmake -S review/thread-pool -B "$work/build" -DCMAKE_BUILD_TYPE=Release \
   -DTHREAD_SYSTEM_SOURCE_DIR="$work/thread_system" \
   -DCOMMON_SYSTEM_INCLUDE_DIR="$work/common_system/include"
-cmake --build "$work/build" --target salus_job_review --parallel 4
+cmake --build "$work/build" --target salus_job_review salus_worker_preferences --parallel 4
+"$work/build/salus_worker_preferences"
 "$work/build/salus_job_review"
 ```
 
