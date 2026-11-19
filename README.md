@@ -108,7 +108,7 @@ $ salus build --release
 
 개발 작업 하나를 완료할 때마다 루트 `README.md`의 해당 절에 변경 내용과 확인 방법을 함께 반영한다. 세부 사용법이나 검증 기록이 별도 문서에 있으면 그 위치를 연결한다.
 
-문서나 예제를 고친 뒤 저장소 루트에서 `python3 -B tools/doccheck/check.py --syntax`를 실행한다. CI도 같은 명령으로 주장 태그·예제 표지를 확인하고, `spec/grammar.ebnf`에서 생성한 파서로 Markdown의 Salus 블록과 `examples/**/*.sal`을 모두 읽는다. 2026-11-19 기준 블록 42개와 파일 23개의 통과 결과는 `design syntax: 65/65 passed`다. `total += ;`처럼 빠진 피연산자가 있으면 오류의 경로·행·열에서 바로 고칠 수 있다. [검사 결과 읽기와 CI 오류 해결](tools/doccheck/README.md)
+문서나 예제를 고친 뒤 저장소 루트에서 `python3 -B tools/doccheck/check.py --syntax`를 실행한다. CI도 같은 명령으로 주장 태그·예제 표지를 확인하고, `spec/grammar.ebnf`에서 생성한 파서로 Markdown의 Salus 블록과 `examples/**/*.sal`을 모두 읽는다. 2026-11-19 기준 블록 42개와 파일 23개의 통과 결과는 `design syntax: 65/65 passed`다. `total += ;`처럼 피연산자가 빠지거나 수명 이름에 예약어를 쓰면 오류에 원본 경로·행·열이 표시된다. [검사 결과 읽기와 CI 오류 해결](tools/doccheck/README.md)
 
 ## 5. 툴체인
 

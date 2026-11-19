@@ -113,13 +113,15 @@ class SyntaxTests(unittest.TestCase):
     def test_strings_interpolation_macros_and_unicode(self):
         for text in ('let 환자 = f"{{ok}} {f"{x + 1}":>8}";',
                      'let nested = f"{2[m{annotation)}]}";',
+                     r"""let c = '\u{00000041}';""",
                      'let 文 = f"{f(value: 2):.2}";', r"""let c = '\u{1f600}';""",
                      "fn borrow<'t>(item: &'t str);", "let x = probe!([a, {b}], f\"{c}\");"):
             with self.subTest(text=text):
                 self.snippet(text)
         for text in ('let s = f"{x + }";', 'let s = f"{x:++8}";', 'let s = f"{";',
                      'let s = "unclosed;', r'''let c = '\u{d800}';''',
-                     'let x = probe!([a});', 'let x = 1; /* not closed'):
+                     "fn f<'fn>(item: &'fn str);", "fn f(x: &'i32 T);",
+                     r"""let c = '\u{110000}';""", 'let x = probe!([a});', 'let x = 1; /* not closed'):
             with self.subTest(text=text), self.assertRaises(Problem):
                 self.snippet(text)
 

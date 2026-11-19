@@ -21,7 +21,7 @@ EXPONENT = r"[eE][+-]?[0-9]+"
 NUMBER = re.compile(r"0x[0-9A-Fa-f][0-9A-Fa-f_]*|0b[01][01_]*|"
                     + DIGITS + r"(?:\." + DIGITS + r")?(?:" + EXPONENT + r")?")
 FORMAT = re.compile(r"(?:.?[<>^])?[+-]?(?:" + DIGITS + r")?(?:\." + DIGITS + r")?")
-HEX = re.compile(r"[0-9A-Fa-f]{1,6}")
+HEX = re.compile(r"[0-9A-Fa-f]+")
 # Operators are indivisible in ordinary expression context. Type closers and prefix
 # borrows request part of a token through their own grammar productions.
 OPERATORS = ("#![", "<<=", ">>=", "..=", "...", "#[", "::", "->", "=>", "?.", "??",
@@ -95,7 +95,10 @@ class Lexer:
             if text.startswith("'", char_end):
                 end, kind = char_end + 1, "CHAR"
             elif text[end].isidentifier():
-                end, kind = self._identifier(end), "LIFETIME"
+                name_start = end
+                end, kind = self._identifier(name_start), "LIFETIME"
+                if text[name_start:end] in self.keywords:
+                    raise Problem(name_start, "reserved keyword in lifetime name")
             else:
                 raise Problem(pos, "expected one character and a closing quote")
         elif ch.isidentifier():
@@ -123,9 +126,11 @@ class Lexer:
         if text.startswith("\\u{", pos):
             number = HEX.match(text, pos + 3)
             if number and text.startswith("}", number.end()):
-                value = int(number[0], 16)
-                if value <= 0x10ffff and not 0xd800 <= value <= 0xdfff:
-                    return number.end() + 1
+                digits = number[0].lstrip("0") or "0"
+                if len(digits) <= 6:
+                    value = int(digits, 16)
+                    if value <= 0x10ffff and not 0xd800 <= value <= 0xdfff:
+                        return number.end() + 1
         raise Problem(pos, "invalid escape sequence in literal")
 
     def _string(self, opening, formatted):
