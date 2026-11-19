@@ -1817,10 +1817,19 @@ private:
             fail(e.pos, "E_TYPE", "malformed binary expression");
         }
         const std::string op = compact(e.text);
-        const bool comparison = is_comparison(op);
-        const bool integer_context = want_i32 && !comparison;
         const Expr& lhs = e.args[0];
         const Expr& rhs = e.args[1];
+        if (is_short_circuit(op)) {
+            const Type boolean = simple_type(Kind::Bool);
+            const Type left = check_expr(lhs, scope);
+            require_assignable(boolean, left, lhs.pos, "left operand of `" + op + "`");
+            const Type right = check_expr(rhs, scope);
+            require_assignable(boolean, right, rhs.pos, "right operand of `" + op + "`");
+            // A diverging right operand still leaves the short-circuit path.
+            return record(e, left.kind == Kind::Never ? left : boolean);
+        }
+        const bool comparison = is_comparison(op);
+        const bool integer_context = want_i32 && !comparison;
         Type left = check_expr(lhs, scope, integer_context);
         const Type right = check_expr(rhs, scope, integer_context || left.kind == Kind::Int32);
         if (!integer_context && left.kind == Kind::Number && right.kind == Kind::Int32 &&
@@ -3024,6 +3033,10 @@ private:
     coop::Routine<Value> eval_binary(const Expr& e, Env& env) {
         const std::string op = compact(e.text);
         const Value left = co_await eval(e.args[0], env);
+        if (is_short_circuit(op)) {
+            if ((op == "&&" && !left.boolean) || (op == "||" && left.boolean)) co_return left;
+            co_return co_await eval(e.args[1], env);
+        }
         const Value right = co_await eval(e.args[1], env);
 
         const Kind operand = info(e.args[0]).type.kind;

@@ -987,6 +987,17 @@ async fn main() {
         return subprocess.run([str(BINARY), *map(str, args)], input=stdin, capture_output=True, env=env, timeout=12)
 
     @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_logic_recording_skips_input_and_replays_without_a_fixture(self):
+        self.write(program('io::println(true || io::read_line() == "");'))
+        for engine, other in (("ast", "mir"), ("mir", "ast")):
+            record = self.source.with_suffix("." + engine + ".salrec")
+            first = self.recorded("run", "--engine", engine, "--record", record, self.source, stdin=b"unused\n")
+            self.assertEqual((first.returncode, first.stdout, first.stderr), (0, b"true\n", b""))
+            self.assertEqual(json.loads(self.recorded("replay", record, "--info").stdout)["input"], "empty")
+            again = self.recorded("replay", record, "--engine", other)
+            self.assertEqual((again.returncode, again.stdout, again.stderr), (0, b"true\n", b""))
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
     def test_recording_observes_normal_dispatch_clock_and_outcome_across_engines(self):
         for example in ("atomic", "lost_update", "channel", "timeout"):
             source = ROOT / "examples" / (example + ".sal")
@@ -1648,6 +1659,33 @@ fn main() { io::println(f(7)); }''', "3\n")
         ]:
             with self.subTest(declaration=declaration):
                 self.reject('module m; fn main() { io::println("before"); }\n' + declaration, code)
+
+    def test_logic_checks_both_operands_and_conditional_moves(self):
+        for expression, code in [
+            ("true || 7", "E_TYPE"), ("1 && false", "E_TYPE"), ("false && missing", "E_NAME"),
+            ('true || Phi::new("PRIVATE-SENTINEL")', "E_PHI"), ("false && 1[mg] < 2[s]", "E_UNIT"),
+            ("false && 1 < 2 < 3", "E_SYNTAX"), ("true | | false", "E_SYNTAX"),
+            ("false & & true", "E_SYNTAX"), ("true &&", "E_SYNTAX"),
+        ]:
+            with self.subTest(expression=expression):
+                self.reject(program('io::println("early");\n' + expression + ";"), code, 4)
+        helper = 'fn effect() -> bool { io::println("PRIVATE-SENTINEL"); true }\n'
+        for predicate in ("fn test() pre(true || effect()) {}", "fn test() post(false && effect()) {}",
+                          "fn test() { assert(true || effect()); }"):
+            self.reject("module logic;\n" + helper + predicate + "\nfn main() {}", "E_TYPE")
+        for op in ("&&", "||"):
+            self.reject(GUARDS + 'fn take(g: Guard) -> bool { true }\nfn f(b: bool, g: Guard) { '
+                        + 'let tested = b ' + op + ' take(g); io::println(g.label); }\nfn main() {}', "E_MOVE")
+
+    def test_logic_repl_and_formatter(self):
+        repl = self.repl(":type false || true && false\nlet z: i32 = 0\nz != 0 && 8 / z > 1\n"
+                         "true || io::read_line() == \"\"\n:quit\n")
+        self.assertEqual((repl.returncode, repl.stdout.splitlines(), repl.stderr),
+                         (0, ["bool", "z : i32", "false", "true"], ""))
+        formatted = self.fmt(b"module m;fn f(a:bool,b:bool)->bool{!a||b&&a}")
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, b""))
+        self.assertIn(b"    !a || b && a\n", formatted.stdout)
+        self.assertEqual(self.fmt(formatted.stdout).stdout, formatted.stdout)
 
     def test_if_checks_both_branches_and_only_evaluates_the_selected_path(self):
         self.valid('''module branches;

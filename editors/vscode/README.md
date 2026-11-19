@@ -9,7 +9,7 @@
 VS Code의 **Extensions: Install from VSIX...** 명령에서 사용하는 운영체제와 CPU에 맞는 VSIX를 선택한다. Apple Silicon Mac에서는 터미널에서도 아래처럼 설치할 수 있다. 패키지에는 Salus 인터프리터, 컴파일러와 네이티브 런타임이 들어 있다. [VS Code의 VSIX 설치 안내](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
 
 ```sh
-code --install-extension editors/vscode/salus-darwin-arm64-0.15.0.vsix
+code --install-extension editors/vscode/salus-darwin-arm64-0.16.0.vsix
 ```
 
 ## 편집기에서 실행하고 빌드하기
@@ -18,6 +18,8 @@ code --install-extension editors/vscode/salus-darwin-arm64-0.15.0.vsix
 2. 편집기 오른쪽 위 **▶ 현재 파일 실행**을 누른다. **실행 → 디버깅 없이 실행**(**Ctrl+F5**)도 사용할 수 있다. 편집 내용이 저장되고 통합 터미널에 결과가 나온다. 표준 입력을 읽는 프로그램에는 같은 터미널에서 값을 입력하고 Enter를 누른다. 기본값은 AST 인터프리터다. 설정의 `salus.run.engine`에서 `mir`를 선택하면 MIR 인터프리터로, `native`를 선택하면 컴파일한 프로그램으로 실행한다.
 3. 같은 파일을 다른 방식으로 한 번 실행하려면 편집기 **… → 실행 방식 선택 후 실행**에서 **AST 인터프리터**, **MIR 인터프리터**, **네이티브 빌드 후 실행** 중 하나를 선택한다. 다음번 **▶** 실행에는 설정의 기본값이 적용된다.
 4. **네이티브 빌드**를 누르면 소스 폴더 아래 `.salus-build/`에 실행 파일이 생긴다. 파일만 연 창에서도 이 위치는 같다. `hello.sal`의 결과는 `.salus-build/hello`다. 빌드와 실행을 한 번에 하려면 편집기 **…** 메뉴나 명령 팔레트의 **Salus: 네이티브 빌드 후 실행**을 선택한다. 빌드가 성공한 뒤 새 프로그램을 시작한다.
+
+두 실행 방식의 결과를 비교하려면 저장소에서 `examples/logic.sal`을 열고 **▶ 현재 파일 실행**을 누른 다음 **… → 실행 방식 선택 후 실행 → 네이티브 빌드 후 실행**을 선택한다. 두 터미널 모두 `false`, `true`, `false`를 한 줄씩 출력한다. 첫 호출에서는 그룹 수가 0이어서 오른쪽의 나눗셈을 건너뛴다.
 
 함수 하나를 시험하려면 **Salus: 대화형 인터프리터 열기 (REPL)**를 선택한다. 현재 `.sal` 파일을 저장한 뒤 모듈을 불러온다. `examples/prototype.sal`에서 `total(250[mg], 750[mg])`를 입력하면 `1 g`가 나온다. `let`으로 값을 보관하고 `:type 식`, `:own 이름`으로 확인한다. 다른 언어 파일이나 빈 창에서 명령 팔레트로 열면 빈 세션을 시작한다. `:help`로 명령을 확인하고 `:quit`로 끝낸다.
 
@@ -58,7 +60,7 @@ code --install-extension editors/vscode/salus-darwin-arm64-0.15.0.vsix
 2. 같은 중단점을 **중단점 편집 → 적중 횟수**로 바꿔 `2`를 입력하고 다시 시작하면 두 번째 방문에서 멈춘다. `N` 또는 `==N`은 N번째, `>=N`은 N번째부터 매번, `%N`은 N번마다 멈춘다. N은 1부터 2,147,483,647까지다.
 3. 단위가 있는 값을 비교할 때는 Salus의 단위 규칙을 따른다. `examples/prototype.sal` 5행에서 `(first + second) as f64[g] == 1[g]`을 사용하면 두 인수의 합이 1그램일 때 멈춘다.
 
-조건식은 현재 문장을 실행하기 직전의 `bool`, `i32`, `f64` 지역 변수와 리터럴을 사용한다. 괄호, 산술, 비교, 부정과 수치 타입 변환을 쓸 수 있다. 결과 타입은 `bool`이어야 한다. 문자열, 보호 식별자, 함수 호출과 단위 오류는 중단점 설명에서 거부 사유를 확인할 수 있다. 실행 중 0 나누기처럼 계산이 실패하면 디버그 콘솔에 한 번 알리고 다음 방문에서 조건을 다시 평가한다.
+조건식은 현재 문장을 실행하기 직전의 `bool`, `i32`, `f64` 지역 변수와 리터럴을 사용한다. 괄호, 산술, 비교, 부정과 수치 타입 변환을 쓸 수 있다. 확장 0.16.0에 포함된 처리계에서는 여러 조건을 `&&`와 `||`로 묶을 수 있다. 예를 들어 `n != 0 && 8 / n >= 2`는 `n`이 0일 때 나눗셈을 건너뛴다. 결과 타입은 `bool`이어야 한다. 문자열, 보호 식별자, 함수 호출과 단위 오류는 중단점 설명에서 거부 사유를 확인할 수 있다. 실행 중 0 나누기처럼 계산이 실패하면 디버그 콘솔에 한 번 알리고 다음 방문에서 조건을 다시 평가한다.
 
 횟수는 세션의 모든 태스크에 걸쳐 중단점별로 센다. 한 호출이 같은 줄의 다음 문장으로 진행하면 한 번으로 센다. 조건과 횟수를 함께 쓰면 조건이 참인 방문만 센다. CLI에서 같은 예제에 `b 4 hit 1 if n == 0`을 입력하면 0이 들어온 첫 호출에 멈춘다. 규칙을 바꾸거나 삭제 후 다시 추가하면 그 중단점의 횟수가 초기화된다. 설정으로 실행 파일을 따로 지정한 경우 조건 중단점에는 확장 0.6.0과 함께 배포한 버전 이상이 필요하다. [VS Code 조건부 중단점](https://code.visualstudio.com/docs/debugtest/debugging#_conditional-breakpoints)
 
@@ -207,7 +209,7 @@ npm test
 npm run package
 ```
 
-패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.15.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 문서·저장 시 서식 지정, 정의 이동·참조·호버·개요, 린트, 두 인터프리터, REPL 입력, 네이티브 빌드, 디버거의 수동·저장 시 본문 교체와 공유 셀 데이터 중단점, 스케줄 재현, 암호화된 기록을 저장하고 창을 다시 연 뒤 중단점에서 재생하는 과정을 시험한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
+패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.16.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 문서·저장 시 서식 지정, 정의 이동·참조·호버·개요, 린트, 두 인터프리터, REPL 입력, 네이티브 빌드, 디버거의 수동·저장 시 본문 교체와 공유 셀 데이터 중단점, 스케줄 재현, 암호화된 기록을 저장하고 창을 다시 연 뒤 중단점에서 재생하는 과정을 시험한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
 
 ```sh
 npm run test:editor -- "/Applications/Visual Studio Code.app/Contents/MacOS/Code"

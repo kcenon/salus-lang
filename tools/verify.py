@@ -61,6 +61,8 @@ CASES = (
          check=(0, "", None), run=(0, "-3\n-3.5\n13\n", None)),
     Case("branch-edges", "examples/branches.sal",
          check=(0, "", None), run=(0, "then\nreturn=1\nelse\nreturn=-1\n", None)),
+    Case("short-circuit", "examples/logic.sal",
+         check=(0, "", None), run=(0, "false\ntrue\nfalse\n", None)),
     Case("precondition", "review/g2-coverage/sources/precondition.sal", merge=True,
          check=(0, "", None), run=(1, "", (4, 5, "E_RUNTIME", "precondition failed in `positive`"))),
     Case("postcondition", "review/g2-coverage/sources/postcondition.sal", merge=True,

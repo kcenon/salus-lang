@@ -192,7 +192,11 @@ private:
             for (std::size_t i = 1; i < e.args.size(); ++i) expr(e.args[i], Mode::Move);
             break;
         case K::Binary:
-            for (const Expr& arg : e.args) expr(arg, is_comparison(e.text) ? Mode::Borrow : Mode::Move);
+            if (is_short_circuit(e.text)) {
+                conditional(e); // A move or return on the right only affects the taken path.
+            } else {
+                for (const Expr& arg : e.args) expr(arg, is_comparison(e.text) ? Mode::Borrow : Mode::Move);
+            }
             break;
         case K::If:
             conditional(e);

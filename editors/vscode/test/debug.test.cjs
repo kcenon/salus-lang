@@ -165,6 +165,27 @@ test("typed conditions count matching line entries and retain counters when VS C
   assert.doesNotMatch(JSON.stringify(c.history), /RULE-(PRIVATE|TEXT)-CANARY/);
 });
 
+test("short-circuit breakpoint conditions guard division in the program's lexical scope", async t => {
+  const c = new Client(t, visits);
+  const [either, guarded] = await c.start([
+    { line: 5, condition: "n == 0 || n > 0 && 8 / n == 4" },
+    { line: 5, condition: "n != 0 && 8 / n == 2" }
+  ]);
+  for (const rule of [either, guarded]) {
+    await c.take("compiled condition", m => m.event === "breakpoint" &&
+      m.body.breakpoint.id === rule.id && m.body.breakpoint.verified);
+  }
+  for (const [n, rule] of [[0, either], [2, either], [3, guarded], [4, guarded]]) {
+    assert.deepEqual((await c.event("stopped")).body.hitBreakpointIds, [rule.id]);
+    const [frame] = await c.stack();
+    assert.equal((await c.locals(frame)).values.n, String(n));
+    await c.request("continue", { threadId: 1 });
+  }
+  assert.equal((await c.event("exited")).body.exitCode, 0);
+  await c.event("terminated");
+  assert.ok(!c.history.some(m => m.event === "output" && m.body.output.includes("조건을 계산")));
+});
+
 test("invalid, protected and effectful conditions stay unverified; a false condition still permits stepping", async t => {
   const c = new Client(t, visits, { panics: true });
   await c.start([], true);
@@ -173,6 +194,7 @@ test("invalid, protected and effectful conditions stay unverified; a false condi
     [{ condition: "id == id" }, /bool, i32, f64/], [{ condition: "note == note" }, /bool, i32, f64/],
     [{ condition: "unknown > 0" }, /범위/], [{ condition: "mass > 1[s]" }, /단위/],
     [{ condition: "n + 1" }, /bool/], [{ condition: "io::read_line()" }, /스칼라/],
+    [{ condition: "false && io::read_line()" }, /스칼라/], [{ condition: "true || id == id" }, /bool, i32, f64/],
     [{ condition: 'note == "DO-NOT-ECHO"' }, /스칼라/], [{ condition: "n >" }, /문법/],
     [{ hitCondition: "%0" }, /적중 횟수/], [{ hitCondition: "2147483648" }, /적중 횟수/]
   ];

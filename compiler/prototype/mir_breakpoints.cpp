@@ -22,7 +22,7 @@ void inspect_condition(const Expr& expr, std::set<std::string>& names) {
         if (expr.text != "!" && expr.text != "-") throw RuleError{"unsupported"};
         break;
     case Expr::Kind::Binary:
-        if (!is_comparison(expr.text) && expr.text != "+" && expr.text != "-" &&
+        if (!is_comparison(expr.text) && !is_short_circuit(expr.text) && expr.text != "+" && expr.text != "-" &&
             expr.text != "*" && expr.text != "/") throw RuleError{"unsupported"};
         break;
     case Expr::Kind::Cast:

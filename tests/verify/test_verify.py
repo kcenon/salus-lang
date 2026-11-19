@@ -15,6 +15,7 @@ REVIEW_PATH = Path("review/prototype-pilot/technical-review-3ed62fa.json")
 SOURCES = (
     "examples/integers.sal",
     "examples/branches.sal",
+    "examples/logic.sal",
     "examples/arrays.sal",
     "examples/channel.sal",
     "examples/timeout.sal",
@@ -77,7 +78,7 @@ class VerificationCLI(unittest.TestCase):
         self.assertIsNone(result["git_head"])
         self.assertIsNone(result["recorded_technical_review"])
         cases = {case["id"]: case for case in result["cases"]}
-        expected = {"integer-context", "branch-edges", "precondition", "postcondition",
+        expected = {"integer-context", "branch-edges", "short-circuit", "precondition", "postcondition",
                     "array-read", "out-of-bounds", "drop-normal", "unwind-assert", "channel-ready",
                     "channel-suspend", "timeout-cancel", "atomic-before", "atomic-after",
                     "literal-range", "div-zero", "overflow-add",
@@ -100,6 +101,7 @@ class VerificationCLI(unittest.TestCase):
             self.assertIn(f"task=0 {event} op=receive", trace["stderr"])
         for case_id, expected_stdout in (("integer-context", "-3\n-3.5\n13\n"),
                                          ("branch-edges", "then\nreturn=1\nelse\nreturn=-1\n"),
+                                         ("short-circuit", "false\ntrue\nfalse\n"),
                                          ("array-read", "5 mg\n9 mg\n"),
                                          ("unit-fixed", "250 mg/s\n"),
                                          ("frame-fixed", "0 mm\n"), ("phi-fixed", "accepted\n")):

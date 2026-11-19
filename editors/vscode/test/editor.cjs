@@ -47,7 +47,8 @@ async function checkDebugger(vscode, work) {
   assert.ok(document.isDirty);
   const bp = new vscode.SourceBreakpoint(new vscode.Location(uri, new vscode.Position(8, 0)));
   const probeLine = original.split("\n").indexOf("    io::println(n);");
-  const counted = new vscode.SourceBreakpoint(new vscode.Location(uri, new vscode.Position(probeLine, 0)), true, "n > 0", "2");
+  const counted = new vscode.SourceBreakpoint(new vscode.Location(uri, new vscode.Position(probeLine, 0)), true,
+    "n != 0 && 8 / n >= 2", "2");
   const messages = [];
   let session;
   const tracker = vscode.debug.registerDebugAdapterTrackerFactory("salus", {
@@ -401,7 +402,8 @@ async function checkRunAndBuild(vscode, work, extension) {
   const source = path.join(work, "온도 'sample $x'.sal");
   const uri = vscode.Uri.file(source);
   const output = path.join(work, ".salus-build", path.parse(source).name);
-  const original = 'module probe; fn main() { io::println("disk"); }\n';
+  const original = 'module probe; fn main() { let n: i32 = 0; assert(n == 0 || 8 / n > 1); ' +
+    'assert(!(n != 0 && 8 / n > 1)); io::println("disk"); }\n';
   const changed = original.replace("disk", "saved editor");
   fs.writeFileSync(source, original);
   const doc = await vscode.workspace.openTextDocument(uri);
@@ -846,6 +848,12 @@ async function run() {
   assert.equal(doc.getText(diagnostics()[0].range), "n");
   await replace(branches);
   await until("valid branches", () => diagnostics().length === 0);
+  const logical = "module conditions; fn main() { let n: i32 = 0; let active = n != 0 && 8 / n > 1; }";
+  await replace(logical.replace("8 / n > 1", "7"));
+  await until("boolean operand in the unsaved buffer", () => has("E_TYPE"));
+  assert.equal(doc.getText(diagnostics()[0].range), "7");
+  await replace(logical);
+  await until("corrected short-circuit expression", () => diagnostics().length === 0);
   const contracts = fs.readFileSync(path.join(repo, "examples/contracts.sal"), "utf8");
   await replace(contracts.replace("post(result: result >= 0)", "post(result: result)"));
   await until("non-boolean postcondition", () => has("E_TYPE"));

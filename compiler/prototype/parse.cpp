@@ -243,6 +243,7 @@ public:
 
         token.kind = Tok::Punct;
         if ((c == ':' && peek(1) == ':') || (c == '-' && peek(1) == '>') ||
+            ((c == '&' || c == '|') && peek(1) == c) ||
             ((c == '=' || c == '!' || c == '<' || c == '>') && peek(1) == '=')) {
             token.text = std::string(src_.substr(index_, 2));
             bump();
@@ -1240,7 +1241,25 @@ private:
 
     Expr parse_expression() {
         DepthGuard guard(*this, cur_.pos);
-        return parse_comparison();
+        Expr left = parse_conjunction();
+        while (is_punct("||")) {
+            const Position pos = cur_.pos;
+            advance();
+            Expr right = parse_conjunction();
+            left = make_binary("||", pos, std::move(left), std::move(right));
+        }
+        return left;
+    }
+
+    Expr parse_conjunction() {
+        Expr left = parse_comparison();
+        while (is_punct("&&")) {
+            const Position pos = cur_.pos;
+            advance();
+            Expr right = parse_comparison();
+            left = make_binary("&&", pos, std::move(left), std::move(right));
+        }
+        return left;
     }
 
     // Creates a node without children (height 1).

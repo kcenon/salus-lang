@@ -111,6 +111,74 @@ class DualEngines(unittest.TestCase):
         self.assertEqual(traces[1], traces[2])
         return traces[1]
 
+    def test_logic_truth_table_precedence_contracts_and_branch_coverage(self):
+        source = '''module logic;
+fn pair(a: bool, b: bool) { io::println(f"{a && b} {a || b}"); }
+fn accepts(n: i32) -> bool post(r: n != 0 || !r) { n != 0 && 12 / n >= 3 }
+fn main() {
+    pair(false, false); pair(false, true); pair(true, false); pair(true, true);
+    assert(true || false && false);
+    assert(!((true || false) && false));
+    assert(2[mg] > 1[mg] && !false || false);
+    io::println(accepts(0)); io::println(accepts(3)); io::println(accepts(6));
+}'''
+        trace = self.compare(source, "false false\nfalse true\nfalse true\ntrue true\nfalse\ntrue\nfalse\n", "unit")
+        for op in ("&&", "||"):
+            column = source.splitlines()[1].index(op) + 1
+            visits = [line for line in trace.splitlines()
+                      if line.startswith("hit mir.branch.") and line.endswith(f" 2:{column}")]
+            self.assertEqual(visits, [f"hit mir.branch.{edge} 2:{column}" for edge in ("false", "false", "true", "true")])
+
+    def test_logic_calls_and_temporaries_follow_statement_lifetime(self):
+        source = '''module logic;
+struct Flag { label: str; ok: bool; ~Flag() { trace::audit(self.label); } }
+fn flag(label: str, ok: bool) -> Flag { Flag { label, ok } }
+fn mark(label: str, v: bool) -> bool { io::println(label); v }
+fn show(x: bool, y: bool) { io::println(x); io::println(y); }
+fn main() {
+    show(mark("left", true) && flag("right", true).ok, mark("next", false));
+    show(mark("left", false) && flag("skipped", true).ok, mark("next", true));
+    show(mark("left", false) || mark("right", false) || mark("last", true),
+         mark("left", true) || mark("skipped", false));
+}'''
+        self.check_effects(source, ["left", "next", "true", "false", "audit:right",
+                                    "left", "next", "false", "true",
+                                    "left", "right", "last", "left", "true", "true"])
+
+    def test_logic_early_return_preserves_only_owners_on_continuing_paths(self):
+        source = GUARDS + '''fn take(g: Guard) { io::println("take"); }
+fn choose(flag: bool, g: Guard) -> bool {
+    let value = flag && { take(g); return true; };
+    io::println(g.label);
+    value
+}
+fn left() -> bool { { return false; } || { io::println("skipped"); true } }
+fn main() {
+    io::println(choose(false, make("kept"))); io::println(choose(true, make("moved")));
+    io::println(left());
+}'''
+        self.check_effects(source, ["kept", "audit:kept", "false", "take", "audit:moved", "true", "false"])
+
+    def test_logic_skipped_input_wait_and_panic_and_taken_suspension(self):
+        source = '''module logic;
+async fn main() {
+    let ch = channel::bounded(1);
+    let skipped = false && ch.recv().await > 0 || true || io::read_line() == "";
+    io::println(skipped); io::println(time::now());
+    io::println(false || { time::sleep_until(3).await; true }); io::println(time::now());
+    io::println(io::read_line() == "first\\n");
+    let zero: i32 = 0;
+    assert(true || 1 / zero == 0);
+    false || 1 / zero == 0;
+}'''
+        self.src.write_text(source, encoding="utf-8")
+        self.build()
+        line = source.splitlines()[-2]
+        diagnostic = f"{self.src}:{len(source.splitlines()) - 1}:{line.index('/') + 1}: [E_RUNTIME] i32 division by zero\n"
+        for command in ([SALUS, "run", self.src], [SALUS, "run", "--engine", "mir", self.src], [self.bin]):
+            run = self.run_command(*command, input="first\nsecond\n")
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (1, "true\n0\ntrue\n3\ntrue\n", diagnostic))
+
     def test_temperature_arithmetic_through_calls_arrays_and_constructors(self):
         self.compare('''module temperatures;
 fn reading() -> f64[K] { io::println("reading"); 273.15[K] }

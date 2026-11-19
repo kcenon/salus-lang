@@ -126,6 +126,10 @@ inline bool is_comparison(std::string_view op) {
     return op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">=";
 }
 
+inline bool is_short_circuit(std::string_view op) {
+    return op == "&&" || op == "||";
+}
+
 // Scheduling options of the cooperative task runtime; owned by the driver.
 struct RunOptions {
     bool child_first = false;            // Run a spawned child before resuming its parent.

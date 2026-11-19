@@ -1,0 +1,13 @@
+module logic;
+
+fn enough_per_group(groups: i32) -> bool
+post(ok: groups > 0 || !ok)
+{
+    groups > 0 && 12 / groups >= 3
+}
+
+fn main() {
+    io::println(enough_per_group(0));
+    io::println(enough_per_group(3));
+    io::println(enough_per_group(6));
+}

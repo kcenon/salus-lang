@@ -373,6 +373,25 @@ private:
         return result;
     }
 
+    Index logical(const Expr& e, Scope& scope) {
+        const Index left = expression(e.args[0], scope);
+        if (!live_) return none;
+        const Index result = slot(Type::Bool);
+        copy(result, left, e.pos); // The left value is also the result on the bypass path.
+        const Index at = append(Op::Branch, e.pos, none, {left});
+        const Index rhs = fn_.code.size();
+        // Right-hand temporaries belong to the enclosing statement. A bypassed
+        // owning slot stays empty and ordinary statement cleanup skips it.
+        const Index right = expression(e.args[1], scope);
+        if (live_) copy(result, right, e.pos);
+        const Index end = fn_.code.size();
+        const bool conjunction = e.text == "&&";
+        fn_.code[at].target = conjunction ? rhs : end;
+        fn_.code[at].otherwise = conjunction ? end : rhs;
+        live_ = true; // Even a right operand that returns leaves the bypass path live.
+        return result;
+    }
+
     // Static display suffix of a shown value: the unit of a quantity, else empty.
     std::string display_unit(const Expr& shown_expr) const {
         return unit_suffix(analysis_.exprs.at(&shown_expr).type);
@@ -416,7 +435,10 @@ private:
             if (op == Op::Boolean) i.integer = e.text == "true";
             return dst;
         }
-        case K::Unary: case K::Binary: case K::Cast: case K::Call: case K::Method:
+        case K::Binary:
+            if (is_short_circuit(e.text)) return logical(e, scope);
+            break;
+        case K::Unary: case K::Cast: case K::Call: case K::Method:
         case K::Array: case K::Repeat: case K::Index: case K::Construct: case K::Field: case K::Format: break;
         default: unsupported(e.pos, "this expression");
         }
