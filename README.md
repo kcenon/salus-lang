@@ -212,6 +212,17 @@ compiler/prototype/build/salus trace --impact 970f286..b6912f6 examples/traceabi
 
 VS Code에서는 예제 파일의 **… → Git 변경 영향 분석**에서 같은 범위를 입력한다. **출력 → Salus 변경 영향**에 비교한 커밋의 소스 위치와 테스트 목록이 나온다. 저장 전 편집을 유지한 채 분석할 수 있다. 여러 파일의 연결을 확인하려면 탐색기에서 폴더를 우클릭해 같은 명령을 실행한다. [커밋 범위와 결과 판독](docs/usage.md#커밋-사이의-변경-영향-분석하기) · [편집기에서 비교하기](editors/vscode/README.md#git-변경-영향-분석하기)
 
+### 위해 통제별로 검증하기
+
+저장소 루트에서 위해 ID를 지정하면 연결된 시제품 사례와 관찰 결과를 확인할 수 있다. [P0 위해 분석표](spec/p0-hazards.md) · [보고서 읽는 법](docs/usage.md#위해-통제-하나를-검증하기)
+
+```sh
+python3 -IB tools/verify.py --hazard HZ-P0-06
+python3 -IB tools/verify.py --hazard HZ-P0-08 --json
+```
+
+첫 명령은 정상 종료와 패닉의 자원 해제 사례 3개를 실행한다. 작업 함수에서 패닉을 일으킨 사례는 `begin`, `audit:worker`, `audit:caller` 다음에 오류 위치를 출력해야 통과한다. 둘째 명령은 NaN 시험 소스의 설계 문법을 확인하고 `design_only`를 반환한다. 이 동작의 실행 검증과 위해 통제에 대한 사람 검토는 남아 있다.
+
 ### 언어 실험 시제품 실행
 
 검수할 때는 저장소 루트에서 `python3 tools/verify.py`를 실행한다. 정수 문맥, 조건 분기의 출력과 반환값, 오류 발생 시점, 의료 진단과 수정 결과를 확인한다. `--full`로 Rust 비교와 자동 파일럿까지 실행할 수 있다. [준비물과 결과 읽는 법](docs/usage.md#한-번에-검증하기)

@@ -39,6 +39,21 @@ python3 tools/verify.py --json > /tmp/salus-verify.json
 
 `recorded_technical_review`에는 시니어가 이미 승인한 시험의 대상 커밋(`reviewed_commit`), 날짜, 기록 경로가 표시된다. 해당 기록을 읽을 수 없으면 값은 `null`이다. 2026-11-18 승인은 `3ed62fa`의 결과에 적용한다. 새 실행의 `status`는 그 실행의 시험 결과로 정하며, 진단의 이해도와 파일럿 비교 조건에 대한 사람 판단은 `human_review: pending`으로 표시한다. [기술 검증 승인 기록](prereg/prototype-diagnostics-pilot.md#2026-11-18-시제품-기술-검증-승인)
 
+## 위해 통제 하나를 검증하기
+
+P0 표에서 확인하고 싶은 위해의 ID를 골라 저장소 루트에서 실행한다. 아무 ID도 지정하지 않으면 기본 검증이 모든 사례를 실행하고 위해별로 결과를 묶는다. [위해 분석표와 검증 ID](../spec/p0-hazards.md)
+
+```sh
+python3 -IB tools/verify.py --hazard HZ-P0-06
+python3 -IB tools/verify.py --hazard HZ-P0-08 --json
+```
+
+HZ-P0-06에는 세 사례가 있다. `panic-cleanup`에서 작업 함수의 단언이 실패하면, `combined` 출력에는 `begin`, `audit:worker`, `audit:caller`와 10행 5열의 `E_RUNTIME`이 차례로 나온다. 뒤의 `after`가 나오거나 해제 순서가 바뀌면 이 통제의 결과가 `failed`가 된다. [패닉을 일으키는 소스](../tests/run/p0-panic-cleanup.sal)
+
+HZ-P0-08의 JSON에서 `hazard_syntax.passed`는 1, `cases`는 빈 목록, `status`는 `design_only`다. NaN이 어느 쪽 피연산자여도 전파되는지 검사할 소스가 설계 문법을 통과했다는 뜻이다. 이 모드의 종료 코드 0은 설계 연결 확인을 나타낸다. [NaN 실행 시험의 입력과 기대값](../tests/run/p0-nan-min-max.sal)
+
+전체 JSON의 `hazards`에는 각 통제의 근거 주장, 시험 파일, 실행 사례 ID와 결과가 있다. 연결된 사례가 통과해도 직접 실행할 사례가 없는 시험 파일이 남으면 `partial`로 표시하고 해당 경로를 `planned_fixtures`에 담는다. 빌드 실패로 사례를 실행하지 못하면 `not_run`, 실행 중 검증 환경 문제가 생기면 `error`다. 등록되지 않은 ID, 끊어진 연결, 시험 소스의 문법 오류는 종료 코드 2와 함께 `stages`의 `hazard-links`에서 확인한다. `--full --hazard ID`는 전체 사례와 회귀 단계를 실행하고 선택한 통제의 결과를 보여 준다. 사람 검토 상태는 `human_review`에 따로 기록한다.
+
 ## 빌드하고 예제 실행하기
 
 VS Code용 **Salus** 확장은 플랫폼별 VSIX에 인터프리터와 컴파일러를 포함한다. 신뢰한 창에서 `examples/prototype.sal`을 열고 오른쪽 위 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 표시된다. **… → 실행 방식 선택 후 실행**에서 이번 실행에 쓸 AST·MIR 인터프리터 또는 네이티브 컴파일러를 고른다. **네이티브 빌드**는 소스 옆 `.salus-build/`에 실행 파일을 만든다. 저장 전의 오류는 **문제** 패널에서 확인한다. [확장 설치와 실행기 설정](../editors/vscode/README.md)

@@ -196,6 +196,11 @@ fn main() -> i32 {
         self.check_effects('module arithmetic; fn main(){ var x=5.0; x /= 0.0; }',
                            [], panic=("/=", "division by zero"))
 
+    def test_p0_panic_unwinds_the_worker_before_the_caller(self):
+        source = (ROOT / "tests/run/p0-panic-cleanup.sal").read_text(encoding="utf-8")
+        self.check_effects(source, ["begin", "audit:worker", "audit:caller"],
+                           panic=("assert(false)", "assertion failed"))
+
     def test_mutable_owners_keep_lexical_drop_order_and_restore_partial_values(self):
         src = GUARDS + '''struct Pair { a:Guard; b:Guard; }
 enum Entry { Row(Guard), End }

@@ -1,0 +1,18 @@
+module p0.cleanup;
+
+struct Guard {
+    label: str;
+    ~Guard() { trace::audit(self.label); }
+}
+
+fn worker() {
+    let resource = Guard { label: "worker" };
+    assert(false);
+}
+
+fn main() {
+    let resource = Guard { label: "caller" };
+    io::println("begin");
+    worker();
+    io::println("after");
+}

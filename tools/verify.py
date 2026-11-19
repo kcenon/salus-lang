@@ -15,6 +15,11 @@ from pathlib import Path
 from typing import NamedTuple, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools/doccheck"))
+import design_examples
+import hazards
+import scan
+
 REVIEWED_COMMIT = "3ed62fa20107e3dda9dbbc94f19318c78c005592"
 REVIEW_RECORD = f"review/prototype-pilot/technical-review-{REVIEWED_COMMIT[:7]}.json"
 PROTO_REL = "compiler/prototype"
@@ -116,6 +121,9 @@ CASES = (
     Case("unwind-assert", "review/g2-coverage/sources/unwind-assert.sal", merge=True,
          check=(0, "", None), run=(1, "body\n", (13, 9, "E_RUNTIME", "assertion failed")),
          effects=("stdout:body", "audit:drop-inner", "audit:drop-outer")),
+    Case("panic-cleanup", "tests/run/p0-panic-cleanup.sal", merge=True,
+         check=(0, "", None), run=(1, "begin\n", (10, 5, "E_RUNTIME", "assertion failed")),
+         effects=("stdout:begin", "audit:worker", "audit:caller")),
     Case("channel-ready", "examples/channel.sal", check=(0, "", None), run=(0, "7\n", None),
          schedule="sender-first", trace=Trace(RECEIVE_TRACE, ("task=0 await-ready op=receive",))),
     Case("channel-suspend", "examples/channel.sal", check=(0, "", None), run=(0, "7\n", None),
@@ -408,12 +416,52 @@ def full_stages(binary):
     yield "verify-tests", "unittest", py + ["tests/verify/test_verify.py"], None
 
 
-LABEL = {"passed": "통과", "failed": "실패", "error": "오류"}
-CODE = {"passed": 0, "failed": 1, "error": 2}
+LABEL = {"passed": "통과", "failed": "실패", "error": "오류",
+         "partial": "일부 시험 대기", "design_only": "설계 연결만 확인", "not_run": "미실행"}
+CODE = {"passed": 0, "partial": 0, "design_only": 0, "failed": 1, "error": 2}
 
 
-def print_console(rep):
-    mode = "전체" if rep["mode"] == "full" else "기본"
+def hazard_cases(rep, selected):
+    """Read the formal controls, check their Salus fixtures and select runnable cases."""
+    case_ids = {case.id for case in CASES}
+    if len(case_ids) != len(CASES):
+        raise Infra("tools/verify.py: 중복된 검수 사례 ID가 있습니다.")
+    rows = hazards.load(ROOT, case_ids)
+    if selected is not None:
+        rows = [row for row in rows if row["id"] == selected]
+        if not rows:
+            raise Infra(f"spec/p0-hazards.md: 등록되지 않은 위해 ID {selected!r}")
+    paths = sorted({path for row in rows for path in row["fixtures"]})
+    snippets = [scan.Snippet(path, 1, "file", scan.split_lines((ROOT / path).read_text(encoding="utf-8")))
+                for path in paths]
+    syntax, issues = design_examples.check(ROOT, snippets)
+    rep["hazard_syntax"] = syntax
+    if issues:
+        detail = "\n".join(f"{issue['path']}:{issue['line']}:{issue['column']}: {issue['message']}"
+                           for issue in issues)
+        raise Infra(detail)
+    rep["hazards"] = rows
+    if selected is not None and rep["mode"] != "full":
+        linked = set(rows[0]["cases"])
+        return [case for case in CASES if case.id in linked]
+    return CASES
+
+
+def summarize_hazards(rep):
+    results = {case["id"]: case["status"] for case in rep["cases"]}
+    direct_sources = {case.id: case.src for case in CASES if case.fix is None}
+    for row in rep["hazards"]:
+        covered = {direct_sources.get(case) for case in row["cases"]}
+        row["planned_fixtures"] = [path for path in row["fixtures"] if path not in covered]
+        states = {results.get(case, "not_run") for case in row["cases"]}
+        row["status"] = next((state for state in ("error", "failed", "not_run", "passed")
+                              if state in states), "design_only")
+        if row["status"] == "passed" and row["planned_fixtures"]:
+            row["status"] = "partial"
+
+
+def print_console(rep, expected_cases):
+    mode = {"full": "전체", "quick": "기본", "hazard": "위해 통제"}[rep["mode"]]
     print(f"Salus 시제품 {mode} 검증")
     if rep["git_head"]:
         print(f"기준 커밋  {rep['git_head']}")
@@ -437,12 +485,21 @@ def print_console(rep):
                 if obs["run"][stream]:
                     print(block(obs["run"][stream]))
     passed = sum(c["status"] == "passed" for c in rep["cases"])
-    print(f"\n자동 검증 {LABEL[rep['status']]} · 검수 사례 {passed}/{len(CASES)}건 통과")
+    case_summary = f"검수 사례 {passed}/{expected_cases}건 통과" if expected_cases else "실행한 시제품 사례 없음"
+    print(f"\n자동 검증 {LABEL[rep['status']]} · {case_summary}")
+    if rep["hazards"]:
+        counts = {state: sum(row["status"] == state for row in rep["hazards"]) for state in LABEL}
+        print("P0 위해 통제 · " + " · ".join(f"{LABEL[state]} {n}건" for state, n in counts.items() if n))
+        for row in rep["hazards"]:
+            if rep.get("selected_hazard") or row["status"] in ("error", "failed"):
+                print(f"{row['id']} {row['feature']} · {LABEL[row['status']]}\n  {row['control']}")
+                references = [*row["claims"], *row["fixtures"], *("case:" + case for case in row["cases"])]
+                print("  검증 ID  " + ", ".join(references))
     review = rep["recorded_technical_review"]
     if review:
         print(f"시니어 승인 · {review['reviewed_commit'][:7]}의 시제품 시험 결과 "
               f"({review['reviewed_on']}) · {review['record']}")
-    print("사람 판단 대기 · 정수 계산의 직관성, 진단의 이해도, 파일럿 비교 조건의 공정성")
+    print("사람 판단 대기 · 위해와 통제의 충분성, 정수 계산의 직관성, 진단의 이해도, 파일럿 비교 조건의 공정성")
 
 
 def main(argv=None):
@@ -452,24 +509,33 @@ def main(argv=None):
     ap.add_argument("-h", "--help", action="help", help="이 도움말을 보여 주고 종료")
     ap.add_argument("--full", action="store_true",
                     help="사례 통과 후 회귀 단계를 순서대로 실행 (첫 실패에서 중단)")
+    ap.add_argument("--hazard", metavar="ID", help="P0 위해 통제 하나와 연결된 사례 확인. --full과 함께 쓰면 전체 회귀 후 해당 통제를 표시")
     ap.add_argument("--json", action="store_true", help="표준 출력에 JSON 보고서 하나만 출력")
     args = ap.parse_args(argv)
     def progress(message):
         if not args.json:
             print(message, file=sys.stderr, flush=True)
 
-    rep = {"mode": "full" if args.full else "quick", "status": "passed",
+    mode = "hazard" if args.hazard is not None else "quick"
+    rep = {"mode": "full" if args.full else mode, "status": "passed",
            "git_head": git_head(), "human_review": "pending",
-           "recorded_technical_review": recorded_technical_review(), "cases": [], "stages": []}
+           "recorded_technical_review": recorded_technical_review(), "cases": [], "stages": [],
+           "hazards": [], "selected_hazard": args.hazard}
 
-    progress("시제품 빌드 중")
-    build_argv, binary = make("build")
-    rep["stages"].append(run_stage("build", "build", build_argv, binary))
-    if rep["stages"][0]["status"] == "passed":
-        progress(f"검수 사례 {len(CASES)}건 실행 중")
+    try:
+        cases = hazard_cases(rep, args.hazard)
+    except (Infra, hazards.MatrixError, OSError, UnicodeError) as exc:
+        cases = ()
+        rep["stages"].append({"id": "hazard-links", "status": "error", "detail": str(exc)})
+    if cases:
+        progress("시제품 빌드 중")
+        build_argv, binary = make("build")
+        rep["stages"].append(run_stage("build", "build", build_argv, binary))
+    if cases and rep["stages"][-1]["status"] == "passed":
+        progress(f"검수 사례 {len(cases)}건 실행 중")
         try:
             with tempfile.TemporaryDirectory(prefix="salus-verify-") as tmp:
-                rep["cases"] = [evaluate(c, binary, Path(tmp)) for c in CASES]
+                rep["cases"] = [evaluate(c, binary, Path(tmp)) for c in cases]
             if args.full and all(c["status"] == "passed" for c in rep["cases"]):
                 with closing(full_stages(binary)) as stages:
                     for sid, kind, cmd, bin_path in stages:
@@ -481,13 +547,16 @@ def main(argv=None):
         except OSError as exc:
             rep["stages"].append({"id": "temporary-files", "status": "error", "detail": str(exc)})
 
+    summarize_hazards(rep)
     failed_stage = next((s for s in rep["stages"] if s["status"] != "passed"), None)
     rep["status"] = (failed_stage["status"] if failed_stage else
-                     max((c["status"] for c in rep["cases"]), key=CODE.get, default="passed"))
+                     max((c["status"] for c in rep["cases"]), key=CODE.get, default="design_only"))
+    if not failed_stage and rep["mode"] == "hazard":
+        rep["status"] = rep["hazards"][0]["status"]
     if args.json:
         sys.stdout.write(json.dumps(rep, ensure_ascii=False) + "\n")
     else:
-        print_console(rep)
+        print_console(rep, len(cases))
     return CODE[rep["status"]]
 
 

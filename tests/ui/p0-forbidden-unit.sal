@@ -1,0 +1,6 @@
+module p0.forbidden_unit;
+
+fn main() {
+    // The proposed replacement for this prohibited volume abbreviation is mL.
+    let volume = 1.0[cc]; // expect-error: E_UNIT
+}

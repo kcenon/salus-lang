@@ -1,0 +1,19 @@
+module p0.optional_chain;
+
+struct Payload { values: [i32; 1]; }
+struct Packet { payload: Payload; }
+
+fn index(allowed: bool) -> i32 {
+    assert(allowed);
+    0
+}
+
+fn read(packet: Packet?, allowed: bool) -> i32? {
+    packet?.payload.values[index(allowed)]
+}
+
+fn main() {
+    assert(read(None, false) == None);
+    let packet = Packet { payload: Payload { values: [7] } };
+    assert(read(Some(packet), true) == Some(7));
+}

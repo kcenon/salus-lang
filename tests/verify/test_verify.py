@@ -53,23 +53,28 @@ class VerificationCLI(unittest.TestCase):
         self.caller = Path(scratch.name)
         self.project = self.caller / "Salus checkout"
         self.script = self.project / "tools/verify.py"
-        for name in ("tools/verify.py", *SOURCES):
+        for name in ("tools/verify.py", "spec/grammar.ebnf", "spec/claims.md", "spec/p0-hazards.md",
+                     "tools/doccheck/hazards.py", "tools/doccheck/claims.py", "tools/doccheck/scan.py",
+                     "tools/doccheck/design_examples.py", "tools/doccheck/design_lexer.py",
+                     "tools/doccheck/design_syntax.py", "tools/doccheck/ebnf.py", *SOURCES):
             dest = self.project / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, dest)
+        for directory in ("tests/ui", "tests/run"):
+            shutil.copytree(ROOT / directory, self.project / directory)
         self.compiler = self.project / "compiler/prototype"
         self.binary = self.compiler / "build/salus"
         self.binary.parent.mkdir(parents=True)
         self.binary.symlink_to(REAL_BINARY)
         (self.compiler / "Makefile").write_text("all:\n\t@:\n", encoding="utf-8")
 
-    def report(self, *args, code=0, env=None):
+    def report(self, *args, code=0, env=None, status=None):
         run = subprocess.run([sys.executable, "-IB", str(self.script), "--json", *args],
                              cwd=self.caller, capture_output=True, text=True, env=env, timeout=30)
         report = json.loads(run.stdout)
         self.assertEqual(run.stderr, "")
         self.assertEqual(run.returncode, code, (run.stdout, run.stderr))
-        self.assertEqual(report["status"], {0: "passed", 1: "failed", 2: "error"}[code])
+        self.assertEqual(report["status"], status or {0: "passed", 1: "failed", 2: "error"}[code])
         self.assertEqual(report["human_review"], "pending")
         return report
 
@@ -89,11 +94,17 @@ class VerificationCLI(unittest.TestCase):
                     "pattern-bindings", "let-else-exit", "string-patterns", "string-pattern-gap", "precondition", "postcondition",
                     "mutable-batch", "mutable-immutable", "mutable-unit",
                     "while-stream", "while-eof", "while-repeated-move",
-                    "array-read", "out-of-bounds", "drop-normal", "unwind-assert", "channel-ready",
+                    "array-read", "out-of-bounds", "drop-normal", "unwind-assert", "panic-cleanup", "channel-ready",
                     "channel-suspend", "timeout-cancel", "atomic-before", "atomic-after",
                     "literal-range", "div-zero", "overflow-add",
                     "unit", "frame", "phi", "unit-fixed", "frame-fixed", "phi-fixed"}
         self.assertEqual((set(cases), len(result["cases"])), (expected, len(expected)))
+        rows = {row["id"]: row for row in result["hazards"]}
+        self.assertTrue({f"HZ-P0-{i:02d}" for i in range(1, 20)}.issubset(rows))
+        self.assertTrue(all(row["status"] == ("passed" if row["cases"] else "design_only") for row in rows.values()))
+        fixtures = {path for row in rows.values() for path in row["fixtures"]}
+        self.assertEqual({item["path"] for item in result["hazard_syntax"]["items"]}, fixtures)
+        self.assertEqual(result["hazard_syntax"]["passed"], len(fixtures))
         for case in cases.values():
             self.assertEqual(case["status"], "passed", case)
         timeout = {obs["phase"]: obs for obs in cases["timeout-cancel"]["observations"]}
@@ -177,6 +188,90 @@ class VerificationCLI(unittest.TestCase):
         report = self.report(code=1)
         failed = {case["id"] for case in report["cases"] if case["status"] == "failed"}
         self.assertEqual(failed, {"integer-context", "unit"})
+        self.assertEqual({row["id"] for row in report["hazards"] if row["status"] == "failed"},
+                         {"HZ-P0-01", "HZ-P0-04"})
+
+    def test_one_hazard_runs_its_distinct_cases_and_exposes_the_observations(self):
+        rep = self.report("--hazard", "HZ-P0-06")
+        row, = rep["hazards"]
+        self.assertEqual((rep["mode"], row["id"], row["status"]), ("hazard", "HZ-P0-06", "passed"))
+        cases = {case["id"]: case for case in rep["cases"]}
+        self.assertEqual(set(cases), {"drop-normal", "unwind-assert", "panic-cleanup"})
+        self.assertEqual(len(rep["cases"]), len(cases))
+        combined = next(obs for obs in cases["panic-cleanup"]["observations"] if obs["phase"] == "combined")
+        self.assertEqual(combined["stdout"].splitlines(), [
+            "begin", "audit:worker", "audit:caller", "tests/run/p0-panic-cleanup.sal:10:5: [E_RUNTIME] assertion failed"])
+        self.assertEqual((combined["returncode"], row["fixtures"]), (1, ["tests/run/p0-panic-cleanup.sal"]))
+
+    def test_design_only_hazard_and_failed_build_never_claim_an_observation(self):
+        (self.compiler / "Makefile").write_text("all:\n\t@false\n", encoding="utf-8")
+        for selected, count in (("HZ-P0-08", 1), ("HZ-P0-09", 0)):
+            rep = self.report("--hazard", selected, status="design_only")
+            self.assertEqual((rep["cases"], rep["stages"], rep["hazards"][0]["status"]), ([], [], "design_only"))
+            self.assertEqual(rep["hazard_syntax"]["passed"], count)
+        rep = self.report("--hazard", "HZ-P0-06", code=2)
+        self.assertEqual((rep["cases"], rep["hazards"][0]["status"]), ([], "not_run"))
+        self.assertEqual(self.report("--full", "--hazard", "HZ-P0-08", code=2)["stages"][0]["id"], "build")
+        for selected in ("HZ-P0-999", ""):
+            self.assertEqual(self.report("--hazard", selected, code=2)["stages"][0]["id"], "hazard-links")
+
+    def test_invalid_hazard_links_are_reported_at_the_source_before_running_cases(self):
+        path = self.project / "spec/p0-hazards.md"
+        text = path.read_text(encoding="utf-8")
+        for before, after in (("`CL-03`", "`CL-999`"), ("`case:mutable-unit`", "`case:missing`"),
+                              ("`case:unit-fixed`", "`case:unit`"), ("| HZ-P0-02 |", "| HZ-P0-01 |"),
+                              ("\n| HZ-P0-10 |", "\n\n| HZ-P0-10 |"),
+                              ("`tests/ui/p0-integer-unit.sal`", "`tests/ui/missing.sal`"),
+                              ("`tests/ui/p0-integer-unit.sal`", "`tests/ui/../../examples/arrays.sal`"),
+                              ("`CL-03`, `case:unit`", "`case:unit`")):
+            with self.subTest(after=after):
+                self.assertIn(before, text)
+                path.write_text(text.replace(before, after, 1), encoding="utf-8")
+                rep = self.report(code=2)
+                self.assertEqual((rep["cases"], rep["stages"][0]["id"]), ([], "hazard-links"))
+                self.assertRegex(rep["stages"][0]["detail"], r"spec/p0-hazards\.md:\d+")
+
+    def test_hazard_fixture_grammar_reports_the_original_position(self):
+        fixture = self.project / "tests/run/p0-optional-chain.sal"
+        fixture.write_text("module typo;\nfn main() { let x = ; }\n", encoding="utf-8")
+        rep = self.report("--hazard", "HZ-P0-13", code=2)
+        self.assertEqual((rep["hazard_syntax"]["checked"], rep["hazard_syntax"]["passed"]), (1, 0))
+        self.assertIn("tests/run/p0-optional-chain.sal:2:21:", rep["stages"][0]["detail"])
+
+    def test_examples_in_prose_do_not_define_hazards_but_a_detached_table_row_is_an_error(self):
+        path = self.project / "spec/p0-hazards.md"
+        text = path.read_text(encoding="utf-8")
+        row = next(line for line in text.splitlines() if line.startswith("| HZ-P0-01 |"))
+        samples = f"\n```text\n{row}\n```\n\n<!--\n{row}\n-->\n"
+        path.write_text(text + samples, encoding="utf-8")
+        self.report("--hazard", "HZ-P0-09", status="design_only")
+        path.write_text(text + samples + f"\n| Notes | Ref |\n|---|---|\n{row}\n", encoding="utf-8")
+        error = self.report(code=2)["stages"][0]
+        self.assertIn("outside the matrix", error["detail"])
+
+    def test_ambiguous_claims_and_blank_or_outside_fixtures_identify_the_broken_link(self):
+        registry = self.project / "spec/claims.md"
+        original = registry.read_text(encoding="utf-8")
+        row = next(line for line in original.splitlines() if line.startswith("| CL-03 |"))
+        registry.write_text(original.replace(row, row + "\n" + row), encoding="utf-8")
+        self.assertRegex(self.report(code=2)["stages"][0]["detail"], r"spec/claims\.md:\d+")
+        registry.write_text(original, encoding="utf-8")
+        fixture = self.project / "tests/run/p0-nan-min-max.sal"
+        fixture.write_text("   \n", encoding="utf-8")
+        self.assertIn(fixture.name, self.report(code=2)["stages"][0]["detail"])
+        fixture.unlink()
+        outside = self.caller / "other.sal"
+        outside.write_text("module other; fn main() {}", encoding="utf-8")
+        fixture.symlink_to(outside)
+        self.assertIn(fixture.name, self.report(code=2)["stages"][0]["detail"])
+
+    def test_passing_another_case_cannot_mark_a_planned_fixture_as_executed(self):
+        self.replace("spec/p0-hazards.md", "`tests/run/p0-nan-min-max.sal`",
+                     "`tests/run/p0-nan-min-max.sal`, `case:integer-context`")
+        rep = self.report("--hazard", "HZ-P0-08", status="partial")
+        row, = rep["hazards"]
+        self.assertEqual(row["planned_fixtures"], ["tests/run/p0-nan-min-max.sal"])
+        self.assertEqual((row["status"], rep["cases"][0]["status"]), ("partial", "passed"))
 
     def test_order_and_protected_output_are_checked(self):
         self.binary.unlink()
@@ -284,7 +379,7 @@ class VerificationCLI(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(suite, encoding="utf-8")
         doccheck = self.project / "tools/doccheck/check.py"
-        doccheck.parent.mkdir()
+        doccheck.parent.mkdir(exist_ok=True)
         doccheck.write_text('print("ok")\n', encoding="utf-8")
         (self.compiler / "Makefile").write_text(
             'all:\n\t@test -x "$(BUILD_DIR)/salus" || ln -s "$(CURDIR)/build/salus" "$(BUILD_DIR)/salus"\n'

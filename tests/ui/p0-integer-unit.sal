@@ -1,0 +1,11 @@
+module p0.integer_unit;
+
+fn whole_seconds(elapsed: i32[ms]) -> i32[s] {
+    // Reject this division at the cast. As a whole number of seconds, 1500 ms loses 500 ms.
+    elapsed as i32[s]
+}
+
+fn main() {
+    let elapsed: i32[ms] = 1500[ms];
+    io::println(whole_seconds(elapsed));
+}

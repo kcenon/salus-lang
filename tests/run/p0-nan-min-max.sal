@@ -1,0 +1,11 @@
+module p0.nan_bounds;
+
+fn main() {
+    let invalid = f64::NAN;
+    assert(invalid.min(4.0).is_nan());
+    assert(4.0.min(invalid).is_nan());
+    assert(invalid.max(4.0).is_nan());
+    assert(4.0.max(invalid).is_nan());
+    assert(2.0.min(4.0) == 2.0);
+    assert(2.0.max(4.0) == 4.0);
+}
