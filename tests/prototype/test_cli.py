@@ -53,6 +53,202 @@ class PrototypeCLI(unittest.TestCase):
         self.assertEqual(report["salusTrace"], 1)
         return report
 
+    def git(self, *args):
+        if os.name != "posix":
+            self.skipTest("Git impact analysis uses the POSIX driver")
+        return subprocess.run(["git", "-C", str(self.source.parent), "-c", "user.name=Salus Test",
+                               "-c", "user.email=salus@example.invalid", "-c", "commit.gpgsign=false",
+                               "-c", "core.hooksPath=/dev/null", *args], check=True, capture_output=True,
+                              text=True, timeout=10).stdout.strip()
+
+    def revision(self):
+        self.git("add", "-A")
+        self.git("commit", "-qm", "fixture")
+        return self.git("rev-parse", "HEAD")
+
+    def impact(self, span, status=0, target=None):
+        run = invoke("trace", "--json", "--impact", span, target or self.source.parent)
+        self.assertEqual((run.returncode, run.stderr), (status, ""), run)
+        report = json.loads(run.stdout)
+        self.assertEqual((report["salusImpact"], report["complete"]), (1, status == 0))
+        return report
+
+    def test_impact_tracks_checked_callers_contracts_and_cross_file_ids_in_commits(self):
+        self.git("init", "-q")
+        source = '''module capacity;
+fn leaf(n: i32) -> bool { n > 0 }
+fn indirect(n: i32) -> bool { if n < 1 { leaf(n) } else { bounce(n - 1) } }
+fn bounce(n: i32) -> bool { indirect(n) }
+#[req("REQ")] #[risk_control("RC", hazard="HZ")] fn accept(n: i32) -> i32 pre(indirect(n)) { n }
+#[test] fn local_case() { let x = accept(2); }
+fn plain() -> str { "OUTPUT-CANARY" }
+#[test] fn plain_case() { let s = plain(); }'''
+        self.write(source)
+        root = self.source.parent
+        extra = root / "nested"
+        extra.mkdir()
+        (extra / "other.sal").write_text('module other; #[verifies("RC")] #[test] fn local_case() { assert(false); }')
+        for hidden in (".cache", "node_modules"):
+            (root / hidden).mkdir()
+            (root / hidden / "broken.sal").write_text("malformed")
+        (root / "link.sal").symlink_to(extra / "other.sal")
+        base = self.revision()
+        self.write(source.replace("n > 0", "n >= 0").replace("fn plain()", "/* shifted */\nfn plain()"))
+        head = self.revision()
+        self.write("staged buffer")
+        self.git("add", "case.sal")
+        self.write("unstaged buffer")
+        dirty = self.git("status", "--porcelain")
+        report = self.impact(base + ".." + head)
+        self.assertEqual((report["base"], report["head"]), (base, head))
+        self.assertEqual([(c["kind"], c["after"]["name"]) for c in report["changes"]], [("modified", "leaf")])
+        self.assertEqual([e["id"] for e in report["ids"]], ["RC", "REQ"])
+        self.assertEqual(report["ids"][0]["after"], {"requirement": False, "hazards": ["HZ"], "hasTests": True})
+        self.assertEqual([(s["file"], s["name"]) for s in report["retest"]],
+                         [("case.sal", "local_case"), ("nested/other.sal", "local_case")])
+        self.assertNotIn("OUTPUT-CANARY", str(report))
+        self.assertEqual(self.impact("HEAD"), report)
+        self.assertEqual(self.git("status", "--porcelain"), dirty)
+        self.assertEqual(self.source.read_text(), "unstaged buffer")
+        scoped = self.impact("HEAD", target=self.source)
+        self.assertEqual([s["file"] for s in scoped["retest"]], ["case.sal"])
+        self.assertEqual(self.impact("HEAD..HEAD")["changes"], [])
+
+    def test_impact_follows_renames_deletions_and_both_versions_of_links(self):
+        self.git("init", "-q")
+        root = self.source.parent
+        self.write('module api; #[req("OLD")] #[risk_control("RC", hazard="H1")] fn measure() {}')
+        tests = root / "units.sal"
+        tests.write_text('module units; #[test] #[verifies("OLD")] fn legacy() {}\n'
+                         '#[test] #[verifies("RC")] fn removed() {}')
+        moved = root / "old file.sal"
+        moved.write_text('module floating; #[test] #[verifies("RC")] fn movable() {}')
+        base = self.revision()
+        initial = self.impact(base)
+        self.assertIsNone(initial["base"])
+        self.assertEqual({c["kind"] for c in initial["changes"]}, {"added"})
+        dest = root / "새 [%] '$'\nfile.sal"
+        self.git("mv", moved.name, dest.name)
+        self.write('module api; #[req("NEW")] #[risk_control("RC", hazard="H2")] fn measure() {}')
+        tests.write_text('module units; #[test] #[verifies("OLD")] fn legacy() {}\n'
+                         '#[test] #[verifies("NEW")] fn fresh() {}')
+        head = self.revision()
+        report = self.impact(base + ".." + head)
+        changed = {c["kind"]: c for c in report["changes"]}
+        self.assertEqual(set(changed), {"added", "modified", "moved", "removed"})
+        self.assertEqual((changed["moved"]["before"]["file"], changed["moved"]["after"]["file"]), (moved.name, dest.name))
+        self.assertEqual((changed["removed"]["before"]["name"], changed["removed"]["after"]), ("removed", None))
+        ids = {e["id"]: e for e in report["ids"]}
+        self.assertEqual((ids["OLD"]["before"]["requirement"], ids["OLD"]["after"]["requirement"]), (True, False))
+        self.assertEqual((ids["RC"]["before"]["hazards"], ids["RC"]["after"]["hazards"]), (["H1"], ["H2"]))
+        self.assertEqual({(t["name"], t["file"]) for t in report["retest"]},
+                         {("legacy", "units.sal"), ("fresh", "units.sal"), ("movable", dest.name)})
+        added = self.impact("HEAD", target=dest)
+        self.assertEqual((added["changes"][0]["kind"], added["retest"][0]["file"]), ("added", dest.name))
+        removed = self.impact("HEAD", target=moved)
+        self.assertEqual((removed["changes"][0]["kind"], removed["retest"]), ("removed", []))
+
+    def test_impact_uses_merge_base_and_ignores_pure_source_reformatting(self):
+        self.git("init", "-q")
+        self.write("module a; fn one() -> i32 { 1 } fn two() -> i32 { 2 }")
+        base = self.revision()
+        self.git("checkout", "-qb", "topic")
+        self.write("module a; fn two() -> i32 { 3 } fn one() -> i32 { 1 }")
+        right = self.revision()
+        self.git("checkout", "-qb", "other", base)
+        self.write("module a; fn one() -> i32 { 0 } fn two() -> i32 { 2 }")
+        left = self.revision()
+        report = self.impact("other...topic")
+        self.assertEqual((report["base"], report["head"]), (base, right))
+        self.assertEqual([c["after"]["name"] for c in report["changes"]], ["two"])
+        self.assertEqual([c["after"]["name"] for c in self.impact(left + ".." + right)["changes"]], ["one", "two"])
+        self.write("module a; fn two() -> i32 { /* changed comment only */ 2 }\nfn one() -> i32 { 0 }")
+        self.revision()
+        same = self.impact("HEAD")
+        self.assertEqual((same["changes"], same["ids"], same["retest"]), ([], [], []))
+
+    def test_impact_distinguishes_a_missing_shallow_parent_from_an_initial_commit(self):
+        self.git("init", "-q")
+        self.write("module a; fn first() {}")
+        self.revision()
+        self.write("module a; fn second() {}")
+        self.revision()
+        with tempfile.TemporaryDirectory() as temp:
+            clone = Path(temp) / "shallow"
+            self.git("clone", "-q", "--no-local", "--depth=1", str(self.source.parent), str(clone))
+            error = self.impact("HEAD", target=clone, status=2)
+            self.assertEqual((error["errors"][0]["code"], error["retest"]), ("E_IMPACT_GIT", []))
+            self.assertEqual(self.impact("HEAD..HEAD", target=clone)["changes"], [])
+
+    def test_impact_serializes_git_paths_that_cannot_be_represented_in_utf8(self):
+        self.git("init", "-q")
+        self.write("module names; #[test] fn t() {}")
+        blob = self.git("hash-object", "-w", "case.sal")
+        name = b"byte-\xff.sal"
+        record = b"100644 blob " + blob.encode("ascii") + b"\t" + name + b"\0"
+        tree = subprocess.run(["git", "-C", str(self.source.parent), "mktree", "-z"], input=record,
+                              check=True, capture_output=True).stdout.decode("ascii").strip()
+        commit = self.git("commit-tree", tree, "-m", "raw name")
+        report = self.impact(commit)
+        for site in (report["changes"][0]["after"], report["retest"][0]):
+            self.assertEqual((site["fileEncoding"], bytes.fromhex(site["file"])), ("hex", name))
+
+    def test_impact_reports_unreadable_revisions_and_rejects_incomplete_selection(self):
+        self.write("not tracked")
+        self.assertEqual(self.impact("HEAD", status=2)["errors"][0]["code"], "E_IMPACT_GIT")
+        self.git("init", "-q")
+        self.write('module base; fn helper() {}')
+        self.revision()
+        self.write('module base; fn helper() { absent(); }')
+        bad = self.revision()
+        for span in ("HEAD", "HEAD..HEAD^"):
+            report = self.impact(span, status=1)
+            self.assertEqual([(e["revision"], e["file"], e["code"]) for e in report["errors"]], [(bad, "case.sal", "E_NAME")])
+            self.assertEqual((report["changes"], report["ids"], report["retest"]), ([], [], []))
+        self.assertEqual(self.impact("NO-SUCH-REV", status=2)["errors"][0]["code"], "E_IMPACT_GIT")
+        self.assertEqual(self.impact("HEAD", target=self.source.with_name("untracked.sal"), status=2)["errors"][0]["code"], "E_IMPACT_GIT")
+        for args in (("--impact",), ("--impact", "--json"), ("--impact", "HEAD", "--requirements", "ids")):
+            self.assertEqual(invoke("trace", *args).returncode, 2)
+
+    def test_impact_attributes_each_retest_to_the_changed_function_that_reaches_it(self):
+        self.git("init", "-q")
+        source = '''module split;
+#[req("A")] fn alpha() -> i32 { 10 }
+#[req("B")] fn beta() -> i32 { 20 }
+#[test] #[verifies("A")] fn only_alpha() {}
+#[test] #[verifies("B")] fn only_beta() {}
+#[test] fn calls_both() { let n = alpha() + beta(); }'''
+        self.write(source)
+        self.revision()
+        self.write(source.replace("10", "11").replace("20", "22"))
+        self.revision()
+        report = self.impact("HEAD")
+        per_function = {c["after"]["name"]: (c["ids"], [s["name"] for s in c["retest"]]) for c in report["changes"]}
+        self.assertEqual(per_function, {"alpha": (["A"], ["calls_both", "only_alpha"]),
+                                        "beta": (["B"], ["calls_both", "only_beta"])})
+        self.assertEqual([s["name"] for s in report["retest"]], ["calls_both", "only_alpha", "only_beta"])
+
+    def test_impact_handles_implicit_destructor_calls_and_module_layout_changes(self):
+        self.git("init", "-q")
+        source = '''module resources;
+fn note() { io::println("old"); }
+struct Guard { label: str; ~Guard() { note(); } }
+#[req("REQ-DROP")] fn use_guard() { let guard = Guard { label: "label" }; }
+#[test] fn lifetime() { use_guard(); }
+#[test] fn unrelated() {}'''
+        self.write(source)
+        self.revision()
+        self.write(source.replace('"old"', '"new"'))
+        self.revision()
+        report = self.impact("HEAD")
+        self.assertEqual([c["after"]["name"] for c in report["changes"]], ["note"])
+        self.assertEqual(([i["id"] for i in report["ids"]], [t["name"] for t in report["retest"]]), (["REQ-DROP"], ["lifetime"]))
+        self.write(self.source.read_text().replace("module resources", "module renamed"))
+        self.revision()
+        context = self.impact("HEAD")
+        self.assertEqual({c["kind"] for c in context["changes"]}, {"module"})
+        self.assertEqual({s["name"] for s in context["retest"]}, {"lifetime", "unrelated"})
+
     def test_trace_joins_checked_files_and_compares_only_the_selected_tests(self):
         self.write('''module suite;
 /* #[verifies("COMMENT")] */

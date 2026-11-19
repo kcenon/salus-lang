@@ -1,6 +1,6 @@
 #include "cli_trace.hpp"
 #include "cli_file.hpp"
-#include "editor_text.hpp"
+#include "trace_site.hpp"
 
 #include <iostream>
 #include <sstream>
@@ -9,10 +9,6 @@ namespace salus::cli {
 namespace {
 using editor::json_quoted;
 
-struct Site {
-    std::string file, name;
-    Position pos;
-};
 struct Implementation {
     Site site;
     std::string kind, hazard;
@@ -111,11 +107,6 @@ struct Index {
     }
 };
 
-std::string site_fields(const Site& s) {
-    return "\"file\":" + json_quoted(s.file) + ",\"name\":" + json_quoted(s.name) +
-        ",\"line\":" + std::to_string(s.pos.line) + ",\"column\":" + std::to_string(s.pos.column);
-}
-
 void print_json(const Index& index) {
     std::cout << "{\"salusTrace\":1,\"allInputsChecked\":" << (index.all_inputs ? "true" : "false") << ",\"rows\":[";
     bool first = true;
@@ -172,16 +163,21 @@ void print_text(const Index& index) {
 } // namespace
 
 int trace_command(int argc, char** argv) {
-    std::optional<std::string> inventory, target;
+    std::optional<std::string> inventory, target, range;
     bool json = false;
     for (int i = 2; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--json" && !json) json = true;
+        else if (arg == "--impact" && !range && i + 1 < argc && argv[i + 1][0] && argv[i + 1][0] != '-') range = argv[++i];
         else if (arg == "--requirements" && !inventory && i + 1 < argc && argv[i + 1][0] != '-') inventory = argv[++i];
         else if (!arg.empty() && !arg.starts_with('-') && !target) target = arg;
         else { std::cerr << "salus trace: invalid option or extra path; see salus --help\n"; return 2; }
     }
     const auto path = target.value_or(".");
+    if (range) {
+        if (inventory) { std::cerr << "salus trace: select either --impact or --requirements\n"; return 2; }
+        return impact_command(path, *range, json);
+    }
     Index index;
     const auto input_error = [&](const std::string& file, const std::exception& e) {
         index.all_inputs = false;

@@ -96,6 +96,8 @@ std::size_t scalar_width(std::string_view text) {
     return width;
 }
 
+} // namespace
+
 bool valid_utf8(std::string_view value) {
     while (!value.empty()) {
         const auto width = scalar_width(value);
@@ -104,8 +106,6 @@ bool valid_utf8(std::string_view value) {
     }
     return true;
 }
-
-} // namespace
 
 std::optional<std::string> read_bytes(std::istream& input) {
     std::string bytes;

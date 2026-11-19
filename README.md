@@ -114,7 +114,7 @@ $ salus build --release
 
 ### VS Code에서 프로젝트 실행하기
 
-Salus 확장 0.19.0에는 AST·MIR 인터프리터와 네이티브 컴파일러가 들어 있다. 폴더로 연 저장소에서 `examples/prototype.sal`을 열고 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 차례로 표시된다. 네이티브 빌드에는 `clang++`가 필요하다. [확장 설치와 실행 예제](editors/vscode/README.md#편집기에서-실행하고-빌드하기)
+Salus 확장 0.20.0에는 AST·MIR 인터프리터와 네이티브 컴파일러가 들어 있다. 폴더로 연 저장소에서 `examples/prototype.sal`을 열고 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 차례로 표시된다. 네이티브 빌드에는 `clang++`가 필요하다. [확장 설치와 실행 예제](editors/vscode/README.md#편집기에서-실행하고-빌드하기)
 
 시작 파일을 고정하려면 편집기 **… → 프로젝트 실행 구성에 추가**에서 실행 방식을 고른다. **실행 및 디버그** 목록에서 추가한 구성을 선택하면 다른 파일을 편집하는 중에도 **Ctrl+F5**로 그 프로그램을 실행하고 **F5**로 디버깅한다. 저장한 태스크 스케줄도 같은 명령으로 `.vscode/launch.json`에 추가할 수 있다. [프로젝트 실행 구성](editors/vscode/README.md#프로젝트의-시작-파일과-실행-방식-지정하기) · [스케줄 재현](editors/vscode/README.md#탐색한-결과를-저장하고-다시-열기)
 
@@ -133,6 +133,17 @@ compiler/prototype/build/salus test --verifies RC-CAPACITY --engines=both exampl
 ```
 
 첫 명령으로 빌드한 뒤 추적 결과에서 `2 IDs, 0 issues (static links)`, 테스트 결과에서 `2 passed, 0 failed, 0 errors`를 확인한다. 여러 파일을 검사할 때는 디렉터리를 지정한다. 요구사항 목록과 대조하려면 `trace --requirements`를 사용한다. [목록 형식과 누락 진단](docs/usage.md#요구사항과-테스트-연결-검사하기)
+
+### 두 커밋 사이에 다시 실행할 테스트 찾기
+
+저장소 루트에서 다음 명령을 실행하면 배치 크기 예제를 추가한 커밋을 그 부모와 비교한다. `accepts_count`에 연결된 요구사항과 위험 통제, 다시 실행할 `accepts_endpoints`와 `rejects_outside_range`가 나온다. 마지막 줄은 `4 changed functions, 2 IDs, 2 tests to rerun`이다.
+
+```sh
+make -C compiler/prototype
+compiler/prototype/build/salus trace --impact 970f286..b6912f6 examples/traceability.sal
+```
+
+VS Code에서는 예제 파일의 **… → Git 변경 영향 분석**에서 같은 범위를 입력한다. 여러 파일의 연결을 확인하려면 탐색기에서 폴더를 우클릭해 같은 명령을 실행한다. 결과의 위치는 비교한 커밋을 기준으로 한다. [커밋 범위와 결과 판독](docs/usage.md#커밋-사이의-변경-영향-분석하기) · [편집기에서 비교하기](editors/vscode/README.md#git-변경-영향-분석하기)
 
 ### 언어 실험 시제품 실행
 

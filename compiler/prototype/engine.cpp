@@ -476,7 +476,7 @@ public:
     Checker(const Program& program, Analysis& analysis, detail::LocalTypes* locals = nullptr)
         : program_(program), analysis_(analysis), local_types_(locals) {}
 
-    void check_module(ModuleCheck mode) {
+    void check_module(ModuleCheck mode, Callers* callers = nullptr) {
         mm_ = parse_unit("mm", Position{});
         collect_structures();
         collect_signatures();
@@ -495,6 +495,7 @@ public:
             if (structure.destructor) body(*structure.destructor);
         }
         if (mode != ModuleCheck::Editor) check_contract_calls();
+        if (callers) *callers = std::move(callers_);
     }
 
     Type check_cell(const Statement& st, Bindings<Type>& scope, const Function& console) {
@@ -720,9 +721,9 @@ private:
     // mutually recursive and forward-declared predicate helpers.
     void check_contract_calls() {
         if (contract_calls_.empty()) return;
-        const auto output = reaching(writes_output_);
-        const auto tasks = reaching(task_effects_);
-        const auto input = reaching(reads_input_);
+        const auto output = reaching_callers(callers_, writes_output_);
+        const auto tasks = reaching_callers(callers_, task_effects_);
+        const auto input = reaching_callers(callers_, reads_input_);
         for (const auto& [pos, callee] : contract_calls_) {
             if (output.contains(callee)) {
                 fail(pos, "E_TYPE", "contract predicate calls `" + callee->name + "`, which can write output");
@@ -736,22 +737,6 @@ private:
                          "`, which can run tasks, create channels, access atomics or read the clock");
             }
         }
-    }
-
-    // The seed functions plus every function that can transitively call one.
-    std::unordered_set<const Function*> reaching(const std::unordered_set<const Function*>& seeds) const {
-        std::unordered_set<const Function*> result = seeds;
-        std::vector<const Function*> pending(seeds.begin(), seeds.end());
-        while (!pending.empty()) {
-            const Function* callee = pending.back();
-            pending.pop_back();
-            const auto it = callers_.find(callee);
-            if (it == callers_.end()) continue;
-            for (const Function* caller : it->second) {
-                if (result.insert(caller).second) pending.push_back(caller);
-            }
-        }
-        return result;
     }
 
     Type check_statements(const std::vector<Statement>& statements, Scope& scope,
@@ -2187,7 +2172,7 @@ private:
     const Program& program_;
     const Function* current_function_ = nullptr;
     bool in_contract_ = false;
-    std::unordered_map<const Function*, std::vector<const Function*>> callers_;
+    Callers callers_;
     std::unordered_set<const Function*> writes_output_;
     std::unordered_set<const Function*> reads_input_; // Functions that call io::read_line directly.
     std::unordered_set<const Function*> task_effects_; // Observable operations on tasks, channels, atomics or the clock.
@@ -3188,9 +3173,25 @@ void ReplSession::close() {
         s.scheduler.run(s.interpreter.close_cell_scope(), {}, s.scheduler.now());
 }
 
-detail::Analysis detail::analyze(const Program& program, bool require_main) {
+// The seed functions plus every function that can transitively call one.
+detail::FunctionSet detail::reaching_callers(const Callers& callers, const FunctionSet& seeds) {
+    FunctionSet result = seeds;
+    std::vector<const Function*> pending(seeds.begin(), seeds.end());
+    while (!pending.empty()) {
+        const Function* callee = pending.back();
+        pending.pop_back();
+        const auto it = callers.find(callee);
+        if (it == callers.end()) continue;
+        for (const Function* caller : it->second) {
+            if (result.insert(caller).second) pending.push_back(caller);
+        }
+    }
+    return result;
+}
+
+detail::Analysis detail::analyze(const Program& program, bool require_main, Callers* callers) {
     Analysis analysis;
-    Checker(program, analysis).check_module(require_main ? ModuleCheck::Program : ModuleCheck::Library);
+    Checker(program, analysis).check_module(require_main ? ModuleCheck::Program : ModuleCheck::Library, callers);
     return analysis;
 }
 

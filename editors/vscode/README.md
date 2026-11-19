@@ -9,7 +9,7 @@
 VS Code의 **Extensions: Install from VSIX...** 명령에서 사용하는 운영체제와 CPU에 맞는 VSIX를 선택한다. Apple Silicon Mac에서는 터미널에서도 아래처럼 설치할 수 있다. 패키지에는 Salus 인터프리터, 컴파일러와 네이티브 런타임이 들어 있다. [VS Code의 VSIX 설치 안내](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
 
 ```sh
-code --install-extension editors/vscode/salus-darwin-arm64-0.19.0.vsix
+code --install-extension editors/vscode/salus-darwin-arm64-0.20.0.vsix
 ```
 
 ## 편집기에서 실행하고 빌드하기
@@ -63,6 +63,12 @@ code --install-extension editors/vscode/salus-darwin-arm64-0.19.0.vsix
 1. `examples/traceability.sal`을 열고 편집기 **… → 현재 파일 요구사항 추적**을 선택한다. 터미널에서 `RC-CAPACITY` 아래에 구현 함수 `accepts_count`와 테스트 두 개의 위치가 나온다. 누락이나 ID 충돌이 있으면 **문제** 패널에서 해당 선언으로 이동할 수 있다.
 2. **… → ID로 테스트 실행**을 선택한다. `REQ-BATCH-SIZE`를 고르면 양 끝값을 확인하는 테스트 한 개가, `RC-CAPACITY`를 고르면 범위 밖을 확인하는 테스트까지 두 개가 실행된다. 실행기는 `salus.test.engines` 설정을 따른다. `both`를 고르면 AST·MIR·네이티브 결과를 비교한다.
 3. 여러 파일에 걸친 테스트는 **테스트** 보기에서 찾아본다. 각 함수 옆에 연결된 ID가 표시된다. 필터 입력란에 `@`를 입력해 Salus의 해당 ID 태그를 선택할 수 있다. 폴더 전체의 구현과 외부 요구사항 목록을 대조하려면 CLI에서 `salus trace --requirements requirements.txt src/`를 실행한다. 목록은 한 줄에 요구사항 ID 하나씩 적는다. [VS Code 테스트 태그](https://code.visualstudio.com/api/extension-guides/testing#test-tags)
+
+### Git 변경 영향 분석하기
+
+1. Git 저장소에서 `.sal` 파일을 열고 편집기 **… → Git 변경 영향 분석**을 선택한다. 폴더 안의 모든 Salus 소스와 테스트를 함께 보려면 **탐색기**에서 그 폴더를 우클릭해 같은 명령을 선택한다.
+2. 커밋 하나 또는 비교 범위를 입력한다. 기본값 `HEAD`는 최신 커밋을 첫 부모와 비교한다. 브랜치가 갈라진 공통 조상부터 비교하려면 `main...HEAD`를 쓴다. Salus 저장소의 `examples/traceability.sal`에서는 `970f286..b6912f6`로 예제를 추가한 변경을 재현할 수 있다.
+3. 통합 터미널에서 변경된 함수와 연결 ID를 읽고, `retest` 행에서 대상 커밋의 파일·행·테스트 이름을 확인한다. 예제에서는 두 개의 `retest` 행이 나온다. 해당 소스 버전에서 **테스트** 보기로 열어 실행한다. 분석은 커밋된 파일을 읽으므로 열려 있는 문서를 저장할 필요가 없다. 원격 작업 공간에서는 원격 호스트의 Git을 사용한다. [Git의 커밋 비교](https://git-scm.com/docs/git-diff)
 
 ## 중단점에서 값 확인하기
 
@@ -227,7 +233,7 @@ npm test
 npm run package
 ```
 
-패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.19.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 서식 지정과 코드 탐색, 린트, 테스트 탐색기, 두 인터프리터, REPL, 네이티브 빌드, 핫 리로드와 데이터 중단점을 시험한다. 요구사항 추적 명령은 실제 터미널에서 실행하고, ID 선택으로 연결된 테스트만 실행되는지 확인한다. 프로젝트 실행 구성은 실제 파일에 저장하고 창을 다시 연 뒤, 다른 구성을 추가한 상태에서 F5로 같은 스케줄에 멈추는지 확인한다. 암호화된 실행 기록도 다시 열어 중단점에서 재생한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
+패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.20.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 서식 지정과 코드 탐색, 린트, 테스트 탐색기, 두 인터프리터, REPL, 네이티브 빌드, 핫 리로드와 데이터 중단점을 시험한다. 요구사항 추적 명령은 실제 터미널에서 실행하고, ID 선택으로 연결된 테스트만 실행되는지 확인한다. 프로젝트 실행 구성은 실제 파일에 저장하고 창을 다시 연 뒤, 다른 구성을 추가한 상태에서 F5로 같은 스케줄에 멈추는지 확인한다. 암호화된 실행 기록도 다시 열어 중단점에서 재생한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
 
 ```sh
 npm run test:editor -- "/Applications/Visual Studio Code.app/Contents/MacOS/Code"

@@ -24,7 +24,7 @@ python3 tools/verify.py
 | 정적 거부와 런타임 오류 | `2147483648`을 `i32`에 대입하면 `check`와 `run`이 모두 `E_TYPE`을 낸다. 0 나눗셈과 덧셈 오버플로는 `check`를 통과한 뒤 `run`에서 멈춘다. 출력과 진단을 한 스트림으로도 받아 패닉 직전의 순서를 확인한다. |
 | 단위·좌표계·환자 식별자 | 원본의 오류 위치와 `E_UNIT`, `E_SPACE`, `E_PHI`를 확인한다. 임시 복사본에 문서의 수정을 적용하면 각각 `250 mg/s`, `0 mm`, `accepted`가 출력된다. |
 
-전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러와 `clang++`, `PATH`에 있는 Cargo·rustc와 Node.js 22 이상이 필요하다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있다. `--full`은 기본 검수에 이어 CLI·문서·M1·M2·G2 시험, 새니타이저를 적용한 Salus 컴파일러의 CLI·두 엔진 시험, Rust 비교판, 자동 파일럿 리허설, 실제 MIR을 사용하는 디버거 어댑터, VS Code 테스트 탐색기의 실행기와 검증 스크립트 자체 시험을 실행한다. M1에서는 397건의 단위 환산과 거부 진단을 MIR과 네이티브 양쪽에서 오라클과 대조한다. M2의 `m2-live`와 `m2-salus` 단계는 로컬 Rust와 Salus의 세 실행기에 단일 입원 및 재전송·거부 시나리오를 보내고 실제 ACK와 저장 결과를 대조한다. `m2-network`는 로컬 TCP 연결과 시험용 HTTP 서버로 저장 지연, 연결 중단, 응답 유실과 재전송을 재현한다. `m2-restart`는 수신기를 강제로 종료하고 같은 SQLite 저널로 재시작해 ACK·Patient·감사를 확인한다. G2에서는 16건을 일반 빌드와 네이티브 새니타이저 빌드로 각각 실행하고, 별도 수명 시험에서 정상 반환·패닉 뒤의 할당 수도 검사한다. [A01 단독 재현과 관측 파일 저장](prereg/m2-a01-equivalence.md#rust와-salus의-실행-비교) · [HAPI FHIR 서버에서 확인하기](prereg/m2-a01-equivalence.md#tcp와-fhir-r4로-재현하기) · [재시작 검증 명령](prereg/m2-a01-equivalence.md#수신기-재시작과-재전송)
+전체 회귀 검증에는 ASan·UBSan을 지원하는 C++ 컴파일러와 `clang++`, `PATH`에 있는 Git·Cargo·rustc와 Node.js 22 이상이 필요하다. Cargo는 첫 빌드에서 잠금 파일의 의존성을 내려받을 수 있다. `--full`은 기본 검수에 이어 CLI·문서·M1·M2·G2 시험, 새니타이저를 적용한 Salus 컴파일러의 CLI·두 엔진 시험, Rust 비교판, 자동 파일럿 리허설, 실제 MIR을 사용하는 디버거 어댑터, VS Code 테스트 탐색기의 실행기와 검증 스크립트 자체 시험을 실행한다. M1에서는 397건의 단위 환산과 거부 진단을 MIR과 네이티브 양쪽에서 오라클과 대조한다. M2의 `m2-live`와 `m2-salus` 단계는 로컬 Rust와 Salus의 세 실행기에 단일 입원 및 재전송·거부 시나리오를 보내고 실제 ACK와 저장 결과를 대조한다. `m2-network`는 로컬 TCP 연결과 시험용 HTTP 서버로 저장 지연, 연결 중단, 응답 유실과 재전송을 재현한다. `m2-restart`는 수신기를 강제로 종료하고 같은 SQLite 저널로 재시작해 ACK·Patient·감사를 확인한다. G2에서는 16건을 일반 빌드와 네이티브 새니타이저 빌드로 각각 실행하고, 별도 수명 시험에서 정상 반환·패닉 뒤의 할당 수도 검사한다. [A01 단독 재현과 관측 파일 저장](prereg/m2-a01-equivalence.md#rust와-salus의-실행-비교) · [HAPI FHIR 서버에서 확인하기](prereg/m2-a01-equivalence.md#tcp와-fhir-r4로-재현하기) · [재시작 검증 명령](prereg/m2-a01-equivalence.md#수신기-재시작과-재전송)
 
 ```sh
 python3 tools/verify.py --full
@@ -96,6 +96,29 @@ rm "$ids"
 ```
 
 `REQ-NOT-IMPLEMENTED`에는 `E_TRACE_IMPLEMENTATION`과 `E_TRACE_TEST`가 나오며 추적 명령의 종료 코드는 1이다. `E_TRACE_PUBLIC`은 `#[req]`가 없는 공개 구현 함수를, `E_TRACE_CONFLICT`는 같은 ID에 붙인 서로 다른 종류나 위험을 가리킨다. 디렉터리를 지정하면 각 `.sal` 모듈을 검사한 후 ID를 모은다. 숨김 하위 폴더·`node_modules`·심볼릭 링크 항목을 건너뛴다. 소스나 목록을 모두 검사해야 전체 범위의 누락을 판정할 수 있다. 입력 오류가 있으면 JSON의 `allInputsChecked`가 `false`가 된다. 종료 코드는 정상 0, 연결·소스·목록 진단 1, 잘못된 옵션·파일 접근 오류 2다.
+
+## 커밋 사이의 변경 영향 분석하기
+
+`salus trace --impact`는 Git에 기록된 두 버전에서 변경된 함수, 그 변경에 영향을 받는 요구사항·위험 통제와 대상 커밋에서 다시 실행할 테스트를 찾는다. macOS와 Linux에서 `PATH`에 Git이 있어야 한다. 저장소 루트에서 다음 명령을 실행한다.
+
+```sh
+compiler/prototype/build/salus trace --impact 970f286..b6912f6 examples/traceability.sal
+compiler/prototype/build/salus trace --impact b6912f6 --json examples/traceability.sal
+```
+
+두 명령은 같은 커밋 쌍을 읽는다. 예제에 추가된 함수 4개와 ID 2개가 나오고 재실행 목록에는 `accepts_endpoints`, `rejects_outside_range`가 한 번씩 들어간다. 작업 사본의 소스가 대상 커밋과 같으면 `salus test --engines=both --verifies RC-CAPACITY examples/traceability.sal`로 두 테스트를 실행할 수 있다. [예제와 단언](../examples/traceability.sal)
+
+| 입력 | 비교 기준 |
+|---|---|
+| `REV` | 첫 부모와 해당 커밋. 최초 커밋은 빈 트리에서 시작한다. |
+| `BASE..TIP` | 지정한 두 커밋. 한쪽 이름을 생략하면 그쪽은 `HEAD`다. |
+| `BASE...TIP` | 공통 조상과 `TIP`. 공통 조상이 여러 개이면 원하는 기준을 두 점 범위로 지정한다. |
+
+파일을 지정하면 해당 경로를, 디렉터리를 지정하면 그 아래의 커밋된 `.sal` 소스들을 함께 검사한다. 다른 파일에 있는 `#[verifies]`도 찾으려면 두 파일을 포함하는 폴더를 고른다. 검사 대상은 일반 소스 파일이며 숨김 하위 폴더와 `node_modules`는 건너뛴다. 커밋되지 않은 편집과 스테이징 영역은 비교에 사용하지 않는다. [Git 커밋 비교 방식](https://git-scm.com/docs/git-diff)
+
+JSON의 `changes`에는 함수별 이전·이후 위치, 영향받는 `ids`, 해당 함수 때문에 다시 실행할 `retest`가 있다. 최상위 `ids`에서는 두 버전의 위험 ID와 테스트 연결 유무를 볼 수 있다. 최상위 `retest`는 대상 커밋의 파일·함수별로 중복을 제거한 목록이다. 삭제된 함수는 이전 위치로, Git이 감지한 이동은 양쪽 경로로 표시한다. 함수 이름을 바꾸면 삭제와 추가로 표시한다. UTF-8로 표현할 수 없는 Git 경로는 위치의 `fileEncoding`이 `hex`이며, `file`에서 원래 경로 바이트를 복원할 수 있다.
+
+호출 관계에는 재귀, 계약식의 호출, 소멸자 호출이 포함된다. 주석·공백·선언 위치만 바뀌면 함수를 재시험 목록에 추가하지 않는다. 모듈 이름·가져오기·구조체 배치가 달라지면 해당 모듈의 함수들을 보수적으로 포함하며, 본문이 같은 함수에는 `module`을 표시한다. 분석이 끝나면 종료 코드 0이다. 변경을 분석하는 데 필요한 소스가 구문·타입 검사를 통과하지 못하면 종료 코드 1과 그 커밋의 진단을 돌려준다. Git·리비전·경로 오류는 2다. JSON의 `complete`가 `false`이면 오류를 해결한 뒤 다시 확인한다.
 
 ## 편집 중 선언과 타입 확인하기
 

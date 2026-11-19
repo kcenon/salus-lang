@@ -70,6 +70,16 @@ bool same_field(const ast::Parameter& a, const ast::Parameter& b) {
     return a.name == b.name && a.exported == b.exported && same_type(a.type, b.type);
 }
 
+bool same_structure_layout(const ast::Structure& a, const ast::Structure& b) {
+    return a.exported == b.exported && std::ranges::equal(a.fields, b.fields, same_field)
+        && a.destructor.has_value() == b.destructor.has_value();
+}
+
+bool same_module_header(const ast::Program& a, const ast::Program& b) {
+    return a.module_name == b.module_name && std::multiset<std::string>(a.imports.begin(), a.imports.end())
+        == std::multiset<std::string>(b.imports.begin(), b.imports.end());
+}
+
 // 리로드 호환성에 필요한 외부 계약:
 // 이름, async 여부, 위치별 매개변수 타입, 결과 타입, 계약(종류, 바인더, 술어).
 bool same_signature(const ast::Function& a, const ast::Function& b) {
@@ -102,13 +112,7 @@ bool compare_function(const ast::Function& running, const ast::Function& fresh,
 
 bool compare_structure(const ast::Structure& running, const ast::Structure& fresh,
                        std::set<std::string>& changed) {
-    if (running.exported != fresh.exported) return false;
-    if (!std::ranges::equal(running.fields, fresh.fields, same_field)) {
-        return false;
-    }
-    if (running.destructor.has_value() != fresh.destructor.has_value()) {
-        return false;
-    }
+    if (!same_structure_layout(running, fresh)) return false;
     // 소멸자도 일반 함수와 같은 규칙(이름 포함)으로 비교한다.
     return !running.destructor
         || compare_function(*running.destructor, *fresh.destructor, changed);
@@ -130,10 +134,16 @@ bool compare_by_name(const std::vector<Decl>& running, const std::vector<Decl>& 
 
 } // namespace
 
+bool same_function_definition(const Function& a, const Function& b) {
+    return same_signature(a, b) && same_body(a, b);
+}
+
+bool same_module_layout(const Program& a, const Program& b) {
+    return same_module_header(a, b) && compare_by_name(a.structures, b.structures, same_structure_layout);
+}
+
 ReloadChanges compare_reload(const salus::Program& running, const salus::Program& fresh) {
-    if (running.module_name != fresh.module_name ||
-        std::multiset<std::string>(running.imports.begin(), running.imports.end()) !=
-        std::multiset<std::string>(fresh.imports.begin(), fresh.imports.end())) return {false, {}};
+    if (!same_module_header(running, fresh)) return {false, {}};
     std::set<std::string> changed;
     const bool compatible =
         compare_by_name(running.functions, fresh.functions,

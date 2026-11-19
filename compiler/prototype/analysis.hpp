@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace salus::detail {
 
@@ -113,7 +114,10 @@ struct Bindings {
     }
 };
 
-Analysis analyze(const Program& program, bool require_main = true);
+using Callers = std::unordered_map<const Function*, std::vector<const Function*>>;
+using FunctionSet = std::unordered_set<const Function*>;
+FunctionSet reaching_callers(const Callers& callers, const FunctionSet& seeds);
+Analysis analyze(const Program& program, bool require_main = true, Callers* callers = nullptr);
 using LocalTypes = std::unordered_map<const Statement*, Type>;
 void analyze_document(const Program& program, Analysis& analysis, LocalTypes& locals);
 std::optional<int> execute_checked(const Analysis& analysis, std::ostream& out, std::ostream& audit,

@@ -20,4 +20,8 @@ struct ReloadChanges {
 // 실행 중인 모듈은 이미 검사되었고, 후보 모듈의 타입 검사는 게시 전에 끝낸다.
 [[nodiscard]] ReloadChanges compare_reload(const salus::Program& running, const salus::Program& fresh);
 
+// Compare source definitions independently of their positions and spelling trivia.
+bool same_function_definition(const Function& a, const Function& b);
+bool same_module_layout(const Program& a, const Program& b);
+
 } // namespace salus::mir

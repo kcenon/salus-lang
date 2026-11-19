@@ -17,7 +17,7 @@ STD_FLAGS  := -std=c++20 -pthread
 WARN_FLAGS := -Wall -Wextra -Wpedantic
 DEP_FLAGS   = -MMD -MP
 
-SOURCES := parse.cpp format.cpp units.cpp i32.cpp scalar_io.cpp spatial.cpp ownership.cpp replay_fingerprint.cpp schedule_path.cpp schedule_tape.cpp recording.cpp recording_file.cpp cli_recording.cpp cli_test.cpp cli_trace.cpp scheduler.cpp task_runtime.cpp engine.cpp repl.cpp navigation.cpp mir_lower.cpp mir_vm.cpp mir_breakpoints.cpp reload_interface.cpp mir_reload.cpp mir_debug.cpp mir_llvm.cpp native_build.cpp main.cpp
+SOURCES := parse.cpp format.cpp units.cpp i32.cpp scalar_io.cpp spatial.cpp ownership.cpp replay_fingerprint.cpp schedule_path.cpp schedule_tape.cpp recording.cpp recording_file.cpp cli_recording.cpp cli_test.cpp cli_trace.cpp cli_impact.cpp git_history.cpp scheduler.cpp task_runtime.cpp engine.cpp repl.cpp navigation.cpp mir_lower.cpp mir_vm.cpp mir_breakpoints.cpp reload_interface.cpp mir_reload.cpp mir_debug.cpp mir_llvm.cpp native_build.cpp main.cpp
 OBJECTS := $(addprefix $(BUILD_DIR)/,$(SOURCES:.cpp=.o)) $(BUILD_DIR)/monocypher.o
 RT_SOURCES := native_runtime.cpp native_arrays.cpp native_owned.cpp native_observe.cpp native_tasks.cpp native_text.cpp replay_fingerprint.cpp schedule_path.cpp schedule_tape.cpp scheduler.cpp task_runtime.cpp scalar_io.cpp spatial.cpp
 RT_OBJS := $(addprefix $(BUILD_DIR)/rt-,$(RT_SOURCES:.cpp=.o))

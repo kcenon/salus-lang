@@ -187,6 +187,29 @@ function activateTasks(context) {
     "salus.buildAndRunFile": target => startProgram(target, "native")
   };
 
+  context.subscriptions.push(vscode.commands.registerCommand("salus.traceImpact", async arg => {
+    try {
+      if (!vscode.workspace.isTrusted) throw new Error("Git 변경 영향을 분석하려면 작업 공간을 신뢰하세요.");
+      const uri = arg instanceof vscode.Uri ? arg : vscode.window.activeTextEditor?.document.uri;
+      if (!uri || !["file", "vscode-remote"].includes(uri.scheme))
+        throw new Error("Git 작업 폴더의 Salus 파일이나 폴더를 선택하세요.");
+      const folder = vscode.workspace.getWorkspaceFolder(uri);
+      if (!uri.path.endsWith(".sal") && !((await vscode.workspace.fs.stat(uri)).type & vscode.FileType.Directory))
+        throw new Error("변경 영향을 확인할 Salus 파일이나 폴더를 선택하세요.");
+      const range = await vscode.window.showInputBox({
+        title: "Salus 변경 영향을 비교할 Git 커밋", value: "HEAD",
+        prompt: "커밋 하나, BASE..TIP 또는 BASE...TIP를 입력하세요.",
+        validateInput: text => !text.trim() || text.trim().startsWith("-") ? "Git 커밋 또는 비교 범위를 입력하세요." : undefined
+      });
+      if (!range) return;
+      const target = {uri, name: path.basename(uri.fsPath), scope: folder || vscode.TaskScope.Global,
+        cwd: folder?.uri.fsPath || path.dirname(uri.fsPath)};
+      const compiler = await resolveCompiler({uri}, context);
+      // Locations refer to a commit, which can differ from the working document.
+      await startTask(task(target, "Git 변경 영향 분석", compiler, ["trace", "--impact", range.trim(), uri.fsPath], {compiler: false}));
+    } catch (error) { vscode.window.showErrorMessage(error.message); }
+  }));
+
   for (const [name, handler] of Object.entries(commands)) {
     context.subscriptions.push(vscode.commands.registerCommand(name, async (arg, supplied) => {
       try {

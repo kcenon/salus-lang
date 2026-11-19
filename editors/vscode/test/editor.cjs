@@ -516,7 +516,7 @@ async function checkRunAndBuild(vscode, work, extension) {
   const changed = original.replace("disk", "saved editor");
   fs.writeFileSync(source, original);
   const doc = await vscode.workspace.openTextDocument(uri);
-  const editor = await vscode.window.showTextDocument(doc);
+  let editor = await vscode.window.showTextDocument(doc);
   const replace = text => editor.edit(edit => edit.replace(
     new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), text));
   const config = vscode.workspace.getConfiguration("salus", uri);
@@ -531,9 +531,9 @@ async function checkRunAndBuild(vscode, work, extension) {
     const execution = event.execution.task.execution;
     ended.push({ process: execution.process, args: execution.args, code: event.exitCode });
   });
-  async function command(id, count) {
+  async function command(id, count, resource = uri) {
     const start = ended.length;
-    await vscode.commands.executeCommand(id, uri);
+    await vscode.commands.executeCommand(id, resource);
     await until(id, () => ended.length >= start + count);
     return ended.slice(start);
   }
@@ -556,6 +556,29 @@ async function checkRunAndBuild(vscode, work, extension) {
   }
   try {
     const run = "salus.runFile";
+    const history = path.join(work, "Git 기록 [선택]");
+    fs.mkdirSync(history);
+    const item = path.join(history, "entry.sal"), itemUri = vscode.Uri.file(item);
+    fs.writeFileSync(item, original);
+    const git = (...args) => execFileSync("git", ["-C", history, "-c", "user.name=Salus Test",
+      "-c", "user.email=salus@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args],
+    {stdio: "pipe"});
+    git("init", "-q");
+    git("add", "entry.sal");
+    git("commit", "-qm", "initial");
+    const historyDoc = await vscode.workspace.openTextDocument(itemUri);
+    const historyEditor = await vscode.window.showTextDocument(historyDoc);
+    assert.ok(await historyEditor.edit(edit => edit.insert(new vscode.Position(0, 0), "// unsaved\n")));
+    for (const resource of [itemUri, vscode.Uri.file(history)]) {
+      const acceptRange = setInterval(() => vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem"), 150);
+      try {
+        assert.deepEqual(await command("salus.traceImpact", 1, resource),
+          [{process: compiler, args: ["trace", "--impact", "HEAD", resource.fsPath], code: 0}]);
+      } finally { clearInterval(acceptRange); }
+    }
+    assert.ok(historyDoc.isDirty);
+    assert.equal(fs.readFileSync(item, "utf8"), original);
+    editor = await vscode.window.showTextDocument(doc);
     assert.ok(await replace(changed));
     assert.equal(fs.readFileSync(source, "utf8"), original);
     const [ast] = await command(run, 1);
