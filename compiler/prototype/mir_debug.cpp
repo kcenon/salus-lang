@@ -7,12 +7,14 @@
 //
 // Editor bridge, a private contract for macOS and Linux: descriptor 3 carries
 // ASCII newline-terminated commands, descriptor 4 one flushed JSON object per line.
-//   {"event":"ready","lines":[...],"breakpointRules":true}  waits for `go`
+//   {"event":"ready","lines":[...],"breakpointRules":true,"panicBreakpoints":true} waits for `go`
 //   {"event":"site","task":T,"frame":F,"depth":D,"line":L,"column":C}  waits
 //   {"event":"stack","frames":[...]} answers `stack` and stays paused
 //   {"event":"taskEnd","task":T}     does not wait
 //   `bp ID LINE<TAB>hHIT<TAB>cEXPR` checks a rule and replies with `bound`.
 //   `delbp ID` removes it. At a site `match` returns matching ids and error ids.
+//   `panic on` subscribes to panic events with site coordinates, a fixed kind
+//   and an unwinding flag. A panic accepts stack/go before any cleanup runs.
 // Editor columns are one-based UTF-16 offsets in the compiled source snapshot. The interpreter masks strings of
 // every kind before a session sees them. Program I/O keeps descriptors 0-2, and
 // a closed channel ends the session instead of the process.
@@ -53,8 +55,6 @@ constexpr std::size_t command_limit = 4096;
 // Unwinds the running program once the client has ended the session. It is
 // not a Diagnostic, so no further Salus code, cleanup included, runs.
 struct SessionEnded {};
-
-using Stack = std::function<std::vector<DebugFrame>()>;
 
 int positive_int(std::string_view text) {
     if (text.empty()) return 0;
@@ -155,6 +155,7 @@ protected:
     std::mutex mutex_;
     std::uint64_t tasks_ = 0;
     bool ended_ = false;
+    bool break_panics_ = false;
 };
 
 // -- Editor bridge ------------------------------------------------------------
@@ -170,7 +171,7 @@ public:
     }
 
     bool launch() override {
-        std::string event = R"({"event":"ready","breakpointRules":true,"lines":[)";
+        std::string event = R"({"event":"ready","breakpointRules":true,"panicBreakpoints":true,"lines":[)";
         for (std::size_t i = 0; i < lines_.size(); ++i) {
             if (i > 0) event += ',';
             event += std::to_string(lines_[i]);
@@ -182,16 +183,22 @@ public:
         return false;
     }
 
-    void site(const DebugSite& at, const Stack& stack, const DebugEvaluate& evaluate) override {
+    void site(const DebugSite& at, const DebugStack& stack, const DebugEvaluate& evaluate) override {
         const std::lock_guard lock(mutex_);
         if (ended_) throw SessionEnded{};
-        const std::string event = R"({"event":"site","task":)" + std::to_string(at.task) +
-                                  ",\"frame\":" + std::to_string(at.frame) +
-                                  ",\"depth\":" + std::to_string(at.depth) +
-                                  ",\"line\":" + std::to_string(at.pos.line) +
-                                  ",\"column\":" + std::to_string(columns_.get(at.pos)) +
+        const std::string event = R"({"event":"site")" + coordinates(at) +
                                   ",\"lineEntry\":" + (at.line_entry ? "true}" : "false}");
         if (!emit(event) || !serve(&stack, &at, &evaluate)) end();
+    }
+
+    void panic(const DebugSite& at, const char* kind, bool unwinding, const DebugStack& stack) override {
+        const std::lock_guard lock(mutex_);
+        if (ended_) throw SessionEnded{};
+        if (!break_panics_) return;
+        std::string event = R"({"event":"panic")" + coordinates(at) + ",\"kind\":";
+        json_string(event, kind);
+        event += unwinding ? ",\"unwinding\":true}" : ",\"unwinding\":false}";
+        if (!emit(event) || !serve(&stack, nullptr, nullptr)) end();
     }
 
     void task_finished(std::uint64_t task) noexcept override {
@@ -204,6 +211,12 @@ public:
     }
 
 private:
+    std::string coordinates(const DebugSite& at) const {
+        return ",\"task\":" + std::to_string(at.task) + ",\"frame\":" + std::to_string(at.frame) +
+               ",\"depth\":" + std::to_string(at.depth) + ",\"line\":" + std::to_string(at.pos.line) +
+               ",\"column\":" + std::to_string(columns_.get(at.pos));
+    }
+
     // bp ID LINE<TAB>hHIT<TAB>cCONDITION. Prefixes keep empty fields unambiguous.
     bool bind(std::string_view fields) {
         const auto space = fields.find(' ');
@@ -231,12 +244,14 @@ private:
     }
 
     // Answers commands until `go`; false once the command channel has closed.
-    bool serve(const Stack* stack, const DebugSite* at, const DebugEvaluate* evaluate) {
+    bool serve(const DebugStack* stack, const DebugSite* at, const DebugEvaluate* evaluate) {
         std::optional<BreakpointMatches> matches;
         for (;;) {
             const std::optional<std::string> command = read_command();
             if (!command) return false;
             if (*command == "go") return true;
+            if (*command == "panic on") break_panics_ = true;
+            if (*command == "panic off") break_panics_ = false;
             if (command->starts_with("bp ") && !bind(std::string_view(*command).substr(3))) return false;
             if (command->starts_with("delbp ")) rules_.erase(positive_int(std::string_view(*command).substr(6)));
             if (*command == "match" && at) {
@@ -349,6 +364,7 @@ constexpr std::string_view help_text =
     "  o, out        step out: stop at the next statement of a caller\n"
     "  b LINE [hit N|>=N|%N] [if EXPR]   break on matching visits in any task; b lists them\n"
     "  d LINE        delete the breakpoint on LINE\n"
+    "  panic [on|off]  show or change whether to stop before a runtime panic unwinds\n"
     "  bt            show the call stack of the stopped task\n"
     "  locals        show the visible locals of the current frame\n"
     "  q, quit       stop the program and end the session\n"
@@ -403,17 +419,33 @@ public:
         }
     }
 
-    void site(const DebugSite& at, const Stack& stack, const DebugEvaluate& evaluate) override {
+    void site(const DebugSite& at, const DebugStack& stack, const DebugEvaluate& evaluate) override {
         const std::lock_guard lock(mutex_);
         if (ended_) throw SessionEnded{};
         const auto matches = rules_.match(at, evaluate);
         for (int id : matches.errors) say("condition error on line " + std::to_string(id) + "; skipped this visit");
         const bool breakpoint = !matches.hits.empty();
         if (!breakpoint && !stepped(at)) return;
+        inspect(at, stack, breakpoint ? "[breakpoint]" : "[step]");
+    }
+
+    void panic(const DebugSite& at, const char* kind, bool unwinding, const DebugStack& stack) override {
+        const std::lock_guard lock(mutex_);
+        if (ended_) throw SessionEnded{};
+        if (break_panics_) {
+            const std::string reason = unwinding ? "[panic during unwind]" : "[panic]";
+            inspect(at, stack, reason + " [E_RUNTIME] " + kind);
+        }
+    }
+
+private:
+    enum class Mode { Run, Step, Over, Out };
+
+    void inspect(const DebugSite& at, const DebugStack& stack, const std::string& reason) {
         mode_ = Mode::Run;
         std::vector<DebugFrame> frames = stack();
         out_.flush();
-        ui_ << (breakpoint ? "[breakpoint] " : "[step] ") << (frames.empty() ? "?" : frames.front().name)
+        ui_ << reason << ' ' << (frames.empty() ? "?" : frames.front().name)
             << " at " << location(at.pos) << " (task " << at.task << ", frame " << at.frame << ")\n";
         for (;;) {
             const auto input = prompt();
@@ -451,9 +483,6 @@ public:
             return;
         }
     }
-
-private:
-    enum class Mode { Run, Step, Over, Out };
 
     // Step in stops at the next site of the task. Step over stops in the same
     // frame or a caller it returns to, never in a callee, a recursive
@@ -505,6 +534,12 @@ private:
 
     // b [LINE] and d LINE; false for any other command.
     bool breakpoint_command(const std::string& command, const std::string& argument) {
+        if (command == "panic") {
+            if (argument == "on" || argument == "off") break_panics_ = argument == "on";
+            else if (!argument.empty()) { say("expected panic [on|off]"); return true; }
+            say(break_panics_ ? "panic breakpoints on" : "panic breakpoints off");
+            return true;
+        }
         const bool add = command == "b" || command == "break";
         if (!add && command != "d" && command != "delete") return false;
         if (add && argument.empty()) {

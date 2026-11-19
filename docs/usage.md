@@ -73,6 +73,14 @@ compiler/prototype/build/salus debug examples/prototype.sal
 
 `salus debug examples/branches.sal`에서 `b 4 hit 1 if n == 0`, `c`, `locals`를 차례로 입력하면 두 번째 `sign` 호출에서 `n: i32 = 0`을 확인할 수 있다. 문법은 `b LINE [hit N|>=N|%N] [if EXPR]`이다. 조건과 횟수를 함께 지정하면 조건이 참인 방문을 센다. 예를 들어 `b 4 hit %3 if n > 0`은 세션 전체에서 매 세 번째 양수 입력에 멈춘다. [VS Code에서 조건부 중단점 사용하기](../editors/vscode/README.md#특정-값이나-적중-횟수에서-멈추기)
 
+### 패닉 직전의 호출과 변수 확인하기
+
+```sh
+compiler/prototype/build/salus debug review/g2-coverage/sources/div-zero.sal
+```
+
+프롬프트에서 `panic on`, `c`를 입력하면 `divide` 함수의 4행, 18열에 있는 `/`에서 멈춘다. `locals`는 `value = 7`, `divisor = 0`을, `bt`는 `divide`와 이를 호출한 `main`을 보여 준다. `c`로 계속하면 원래 런타임 진단을 출력하고 종료 코드 1로 끝난다. `panic`으로 현재 설정을 확인하고 `panic off`로 해제할 수 있다. VS Code에서는 **실행 및 디버그 → 중단점 → 런타임 패닉**을 선택한다. [나눗셈 예제](../review/g2-coverage/sources/div-zero.sal) · [편집기에서 따라 하기](../editors/vscode/README.md#런타임-패닉이-발생한-위치에서-멈추기)
+
 ## 실행 중 표준 입력에서 읽기
 
 `io::read_line()`은 대기 전에 표준 출력을 비우고 UTF-8 한 줄을 동기적으로 읽는다. 읽은 LF와 그 앞의 CR을 문자열에 보존한다. 빈 줄은 `"\n"`, 마지막 개행이 없는 줄은 읽은 내용, 더 읽을 바이트가 없는 EOF는 `""`를 반환한다. 잘못된 UTF-8이나 읽기 오류는 호출 위치의 `E_RUNTIME`이다. 계약과 `assert`의 조건식에서 직접 또는 함수를 거쳐 입력을 읽으면 `E_TYPE`이 발생한다. [UTF-8 유효 범위](https://datatracker.ietf.org/doc/html/rfc3629#section-4)

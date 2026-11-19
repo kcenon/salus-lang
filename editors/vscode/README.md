@@ -9,7 +9,7 @@
 VS Code의 **Extensions: Install from VSIX...** 명령에서 사용하는 운영체제와 CPU에 맞는 VSIX를 선택한다. Apple Silicon Mac에서는 터미널에서도 아래처럼 설치할 수 있다. 패키지에는 Salus 인터프리터, 컴파일러와 네이티브 런타임이 들어 있다. [VS Code의 VSIX 설치 안내](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
 
 ```sh
-code --install-extension editors/vscode/salus-darwin-arm64-0.6.0.vsix
+code --install-extension editors/vscode/salus-darwin-arm64-0.7.0.vsix
 ```
 
 ## 편집기에서 실행하고 빌드하기
@@ -59,6 +59,24 @@ code --install-extension editors/vscode/salus-darwin-arm64-0.6.0.vsix
 
 횟수는 세션의 모든 태스크에 걸쳐 중단점별로 센다. 한 호출이 같은 줄의 다음 문장으로 진행하면 한 번으로 센다. 조건과 횟수를 함께 쓰면 조건이 참인 방문만 센다. CLI에서 같은 예제에 `b 4 hit 1 if n == 0`을 입력하면 0이 들어온 첫 호출에 멈춘다. 규칙을 바꾸거나 삭제 후 다시 추가하면 그 중단점의 횟수가 초기화된다. 설정으로 실행 파일을 따로 지정한 경우 조건 중단점에는 확장 0.6.0과 함께 배포한 버전 이상이 필요하다. [VS Code 조건부 중단점](https://code.visualstudio.com/docs/debugtest/debugging#_conditional-breakpoints)
 
+### 런타임 패닉이 발생한 위치에서 멈추기
+
+다음 내용을 `divide.sal`로 저장한다.
+
+```salus
+module demo;
+fn divide(value: i32, divisor: i32) -> i32 {
+    value / divisor
+}
+fn main() { io::println(divide(7, 0)); }
+```
+
+1. 처음 실행할 때는 마지막 줄에 **F9**로 중단점을 두고 **F5**를 누른다. **실행 및 디버그 → 중단점**에서 **런타임 패닉**을 선택한다. 이 항목은 기본으로 꺼져 있다.
+2. **F5**를 다시 누르면 3행의 `/`에서 멈춘다. **변수**에서 `value = 7`과 `divisor = 0`을 확인한다. **호출 스택**에서 `main`을 선택하면 0을 넘긴 줄로 이동한다.
+3. **F5**로 계속하면 프로그램이 정리 작업을 수행하고 디버그 터미널에 `[E_RUNTIME] i32 division by zero`와 종료 코드 1이 표시된다. 다음부터는 선택한 패닉 중단점만으로 같은 오류를 잡을 수 있다.
+
+계약 위반, 단언 실패, 배열 범위 오류와 교착 상태도 원인이 된 연산에서 멈춘다. 해제 도중 두 번째 패닉이 나면 해당 소멸자에서도 멈춘다. 중단 시점의 문자열과 보호 식별자는 변수 창에서 `<masked>`로 보인다. 실행 파일 경로를 직접 설정했다면 확장 0.7.0과 함께 배포한 버전 이상이 필요하다. [VS Code 중단점과 변수 검사](https://code.visualstudio.com/docs/debugtest/debugging#_breakpoints)
+
 ## 편집 중 오류 확인하기
 
 1. 신뢰한 작업 공간에서 `tests/prototype/cases/unit.sal`을 연다. 5행의 `mass + elapsed`에서 `+`에 밑줄이 생긴다. 마우스를 올리거나 **보기 → 문제**를 열면 질량과 시간을 더할 수 없다는 설명과 `E_UNIT` 코드가 보인다.
@@ -90,7 +108,7 @@ npm test
 npm run package
 ```
 
-패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.6.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 린트, 저장 전 수정, 두 인터프리터, 표준 입력, 네이티브 빌드, 빌드 실패, 실행 방식 선택, 조건과 횟수를 결합한 중단점과 단계 실행을 시험한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
+패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.7.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 린트, 저장 전 수정, 두 인터프리터, 표준 입력, 네이티브 빌드와 실패 처리, 실행 방식 선택, 조건·횟수·패닉 중단점과 단계 실행을 시험한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
 
 ```sh
 npm run test:editor -- "/Applications/Visual Studio Code.app/Contents/MacOS/Code"

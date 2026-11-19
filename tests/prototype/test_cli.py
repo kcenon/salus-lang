@@ -1286,6 +1286,54 @@ fn main() {
                              text=True, timeout=5)
         self.assertNotIn("SHOULD-NOT-EXECUTE", eof.stdout + eof.stderr)
 
+    def test_terminal_panic_reports_fault_categories_and_preserves_diagnostics(self):
+        fixtures = ROOT / "review/g2-coverage/sources"
+        cases = [(name, (fixtures / (source + ".sal")).read_text()) for name, source in (
+            ("pre", "precondition"), ("post", "postcondition"), ("division", "div-zero"),
+            ("overflow", "overflow-add"), ("bounds", "out-of-bounds"), ("assert", "unwind-assert"))]
+        cases += [
+            ("recursion", "module rec; fn more() -> i32 { more() } fn main() { let x = more(); }"),
+            ("division", program("io::println(1.0 / 0.0);")),
+            ("channel", "module ch; async fn main() { let ch = channel::bounded(0); }"),
+            ("clock", "module time; async fn main() { time::sleep_until(-1).await; }"),
+            ("clock", "module time; async fn main() { task::timeout_at(-1, async |s| {}).await; }"),
+        ]
+        for kind, source in cases:
+            with self.subTest(kind=kind, source=source):
+                self.write(source)
+                run = invoke("run", "--engine", "mir", self.source)
+                self.assertEqual(run.returncode, 1, run)
+                debug = subprocess.run([str(BINARY), "debug", str(self.source)], text=True, timeout=10,
+                                       input="panic\npanic on\nc\nbt\nlocals\nc\n", capture_output=True)
+                self.assertEqual((debug.returncode, debug.stdout), (run.returncode, run.stdout), debug)
+                self.assertIn("panic breakpoints off", debug.stderr)
+                self.assertEqual(debug.stderr.count("[panic]"), 1)
+                self.assertIn("[panic] [E_RUNTIME] " + kind + " ", debug.stderr)
+                self.assertIn("#0 ", debug.stderr)
+                self.assertTrue(debug.stderr.endswith(run.stderr.splitlines()[-1] + "\n"), debug)
+
+    def test_terminal_can_quit_at_deadlock_or_disable_panic_before_cleanup(self):
+        self.write(GUARDS + """
+async fn parked(ch: Channel<i32>) { let g = make("cleanup"); ch.recv().await; }
+async fn main() {
+    let ch = channel::bounded(1);
+    task::scope(async |s| { s.spawn(parked(ch)); }).await;
+}""")
+        for schedule in ("sender-first", "receiver-first"):
+            debug = subprocess.run([str(BINARY), "debug", "--schedule", schedule, str(self.source)],
+                                   input="panic on\nc\nbt\nq\n", capture_output=True, text=True, timeout=10)
+            self.assertEqual(debug.returncode, 0, debug)
+            self.assertIn("[panic] [E_RUNTIME] deadlock parked", debug.stderr)
+            self.assertNotIn("audit:cleanup", debug.stderr)
+        self.write("module double; struct Bomb { ~Bomb() { assert(false); } } " +
+                   "fn main() { let b = Bomb {}; assert(false); }")
+        debug = subprocess.run([str(BINARY), "debug", str(self.source)], input="panic on\nc\npanic off\nc\n",
+                               capture_output=True, text=True, timeout=10)
+        self.assertEqual(debug.returncode, 1, debug)
+        self.assertEqual(debug.stderr.count("[panic]"), 1)
+        self.assertNotIn("[panic during unwind]", debug.stderr)
+        self.assertIn("double panic while unwinding: assertion failed", debug.stderr)
+
     def test_unicode_column_and_explanation(self):
         body = 'io::println("한글"); io::println(1[mg] + 1[s]);'
         diagnostic = self.reject(program(body), "E_UNIT", 3)

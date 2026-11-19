@@ -14,7 +14,27 @@ const textType = /\b(?:str|String|PatientId|Phi)\b/;
 const unsafeText = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
 const foldCase = process.platform === "win32";
 // 각 브리지 이벤트를 받을 수 있는 채널 상태
-const expects = { ready: "starting", site: "running", taskEnd: "running", stack: "stacking", matches: "matching" };
+const expects = { ready: "starting", site: "running", panic: "running", taskEnd: "running", stack: "stacking", matches: "matching" };
+// 런타임 패닉은 종류별 고정 설명만 보여 준다. 실행기의 메시지나 값은 클라이언트로 내보내지 않는다.
+const panicKinds = {
+  assert: "assert 조건이 성립하지 않습니다.",
+  pre: "함수의 사전 조건(pre)이 성립하지 않습니다.",
+  post: "함수의 사후 조건(post)이 성립하지 않습니다.",
+  division: "0으로 나누었습니다.",
+  overflow: "산술 연산 결과가 표현 범위를 벗어났습니다.",
+  bounds: "인덱스가 범위를 벗어났습니다.",
+  recursion: "재귀 호출 깊이 한도를 넘었습니다.",
+  input: "입력을 읽지 못했거나 입력 형식이 올바르지 않습니다.",
+  clock: "타이머 시각은 0 이상이어야 합니다.",
+  channel: "채널 용량은 양수여야 합니다.",
+  deadlock: "교착 상태로 실행 가능한 태스크가 없습니다.",
+  runtime: "런타임 오류가 발생했습니다."
+};
+const PANIC_UPGRADE = "런타임 패닉 중단점을 지원하는 Salus로 실행 파일을 갱신하세요.";
+
+function panicText({ kind, unwinding }) {
+  return panicKinds[kind] + (unwinding ? " 앞선 패닉을 정리하는 중에 발생했습니다." : "");
+}
 const ruleProblems = {
   scope: "이 줄의 범위에서 조건에 사용한 이름을 찾을 수 없습니다.",
   scalar: "조건에서 읽을 수 있는 지역 변수는 bool, i32, f64입니다.",
@@ -54,6 +74,8 @@ function validEvent(message) {
     case "ready": return Array.isArray(message.lines) && message.lines.every(positive);
     case "site": return ["task", "frame", "depth", "line", "column"].every(key => positive(message[key])) &&
       (message.lineEntry === undefined || typeof message.lineEntry === "boolean");
+    case "panic": return ["task", "frame", "depth", "line", "column"].every(key => positive(message[key])) &&
+      typeof message.kind === "string" && Object.hasOwn(panicKinds, message.kind) && typeof message.unwinding === "boolean";
     case "matches": return [message.ids, message.errors].every(ids => Array.isArray(ids) && ids.every(positive));
     case "taskEnd": return positive(message.task);
     case "stack": return Array.isArray(message.frames) && message.frames.length > 0 && message.frames.every(frame =>
@@ -129,6 +151,10 @@ class SalusDebugSession {
     this.bridge = "starting";       // running stops at sites, optionally matches rules and fetches a stack
     this.lines = null;              // ready가 알려 준 실행 가능한 줄
     this.ruleSupport = false;
+    this.panicFilter = false;       // 클라이언트가 켠 런타임 패닉 필터
+    this.panicSupport = false;      // ready가 panicBreakpoints를 알렸다.
+    this.panicId = 0;
+    this.panicWarned = false;
     this.probe = null;              // 현재 프레임의 조건 판정을 기다리는 위치
     this.breakpoints = new Map();   // 정규화한 경로 → [{ id, line, clientLine, problem }]
     this.breakpointIds = 0;
@@ -320,19 +346,25 @@ class SalusDebugSession {
     }
     if (kind === "ready") this.onReady(message);
     else if (kind === "site") this.onSite(message);
+    else if (kind === "panic") this.onPanic(message);
     else if (kind === "matches") this.onMatches(message);
     else if (kind === "taskEnd") this.onTaskEnd(message.task);
     else this.onStack(message.frames);
   }
 
-  onReady({ lines, breakpointRules }) {
+  onReady({ lines, breakpointRules, panicBreakpoints }) {
     this.lines = new Set(lines);
     this.ruleSupport = breakpointRules === true;
+    this.panicSupport = panicBreakpoints === true;
     this.bridge = "ready";
     for (const [key, list] of this.breakpoints) {
       this.syncRules(key, [], list);
       for (const breakpoint of list) this.event("breakpoint", { reason: "changed", breakpoint: this.describe(breakpoint, key) });
     }
+    // Subscribe before the first go. The UI filter may change while an I/O
+    // instruction is blocked, with no intervening site before the panic.
+    if (this.panicSupport) this.write("panic on");
+    if (this.panicFilter) this.event("breakpoint", { reason: "changed", breakpoint: this.panicState() });
     this.settleLaunch();
     this.maybeGo();
   }
@@ -347,6 +379,14 @@ class SalusDebugSession {
       return this.write("match");
     }
     this.finishSite(site, fresh, []);
+  }
+
+  // 정리하기 전의 프레임은 stack 또는 go를 기다리는 동안만 유효하다.
+  onPanic({ task, frame, depth, line, column, kind, unwinding }) {
+    if (!this.panicSupport) return this.broken();
+    if (!this.panicFilter) return this.command("go");
+    this.pending = { reason: "exception", site: { task, frame, depth, line, column }, exception: { kind, unwinding } };
+    this.command("stack");
   }
 
   onMatches({ ids, errors }) {
@@ -373,13 +413,15 @@ class SalusDebugSession {
   }
 
   onStack(frames) {
-    const { reason, hits, site } = this.pending;
+    const { reason, hits, site, exception } = this.pending;
     this.pending = null;
+    if (exception && !this.panicFilter) return this.command("go");
     this.bridge = "paused";
     this.plan = null;
     // 참조 번호는 중단할 때마다 새로 발급하므로 이전 중단의 번호로는 아무것도 찾을 수 없다.
     this.stop = {
       site,
+      exception,
       frames: frames.map(frame => ({
         id: ++this.handles, ref: ++this.handles, nativeId: frame.id, name: clean(frame.name, 128),
         line: frame.line, column: frame.column, locals: frame.locals.map(maskLocal)
@@ -387,6 +429,10 @@ class SalusDebugSession {
     };
     const body = { reason, threadId: THREAD, allThreadsStopped: true };
     if (hits) body.hitBreakpointIds = hits;
+    if (exception) {
+      body.description = exception.unwinding ? "해제 중 발생한 두 번째 패닉" : "런타임 패닉";
+      body.text = panicText(exception);
+    }
     this.event("stopped", body);
   }
 
@@ -430,6 +476,21 @@ class SalusDebugSession {
         this.write(`bp ${b.id} ${b.line}\th${b.hit}\tc${b.condition}`);
       }
     }
+  }
+
+  panicState() {
+    const result = { id: this.panicId ||= ++this.breakpointIds, verified: false };
+    if (this.noDebug) result.message = "디버깅 없이 실행 중입니다.";
+    else if (!this.lines) result.message = "프로그램을 준비하는 중입니다.";
+    else if (!this.panicSupport) {
+      result.message = PANIC_UPGRADE;
+      if (!this.panicWarned) {
+        this.panicWarned = true;
+        this.notify(PANIC_UPGRADE);
+      }
+    }
+    else result.verified = true;
+    return result;
   }
 
   command(word) {
@@ -578,7 +639,8 @@ const requests = {
     this.client = { lines1: args.linesStartAt1 !== false, columns1: args.columnsStartAt1 !== false };
     this.event("initialized");
     return { supportsConfigurationDoneRequest: true, supportsEvaluateForHovers: true, supportsTerminateRequest: true,
-      supportsConditionalBreakpoints: true, supportsHitConditionalBreakpoints: true };
+      supportsConditionalBreakpoints: true, supportsHitConditionalBreakpoints: true, supportsExceptionInfoRequest: true,
+      exceptionBreakpointFilters: [{ filter: "panic", label: "런타임 패닉", default: false }] };
   },
 
   launch(args, request) {
@@ -624,8 +686,19 @@ const requests = {
     return { breakpoints: list.map(breakpoint => this.describe(breakpoint, key)) };
   },
 
-  setExceptionBreakpoints() {
-    return { breakpoints: [] };
+  // filters 순서대로 확인 상태를 돌려준다. ready 전이면 ready에서 breakpoint 이벤트로 갱신한다.
+  setExceptionBreakpoints(args) {
+    const filters = Array.isArray(args.filters) ? args.filters : [];
+    this.panicFilter = filters.includes("panic");
+    const breakpoints = filters.map(filter => filter === "panic" ? this.panicState()
+      : { verified: false, message: "지원하지 않는 예외 필터입니다." });
+    return { breakpoints };
+  },
+
+  exceptionInfo(args) {
+    const { exception } = this.stopped(args.threadId);
+    if (!exception) fail("현재 중단은 런타임 패닉이 아닙니다.");
+    return { exceptionId: "E_RUNTIME", description: panicText(exception), breakMode: "always" };
   },
 
   configurationDone() {

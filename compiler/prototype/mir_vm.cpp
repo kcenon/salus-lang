@@ -70,6 +70,7 @@ struct Frame {
     Index result_slot = none; // Caller slot receiving the return value.
     std::uint64_t debug_id = 0; // Unique per invocation under a debugger.
     Index site = none;          // Most recent Site of this frame (debug lowering).
+    Index debug_pc = none;      // Active instruction, including a suspended call or channel operation.
 };
 
 // A panic raised while already unwinding bypasses every further cleanup and,
@@ -108,8 +109,9 @@ private:
         hits_->flush();
     }
 
-    [[noreturn]] void fail(Position pos, std::string message) {
+    [[noreturn]] void fail(const char* kind, Position pos, std::string message) {
         out_.flush();
+        panic(kind, pos);
         throw Diagnostic{pos, "E_RUNTIME", std::move(message)};
     }
 
@@ -161,13 +163,16 @@ private:
     // Frames of this task, innermost first; a caller reports the site it is
     // suspended in. Only the innermost binding of each visible name is listed,
     // in declaration order.
-    std::vector<DebugFrame> debug_stack() const {
+    std::vector<DebugFrame> debug_stack(std::optional<Position> fault = std::nullopt) const {
         std::vector<DebugFrame> stack;
         for (auto frame = frames_.rbegin(); frame != frames_.rend(); ++frame) {
             const Function& fn = *frame->function;
             DebugFrame entry{frame->debug_id, fn.name, fn.pos, {}};
             Index scope = fn.parameters > 0 && fn.bindings.size() >= fn.parameters ? fn.parameters - 1 : none;
-            if (frame->site != none) {
+            if (fault && frame->debug_pc != none) {
+                entry.pos = frame == frames_.rbegin() ? *fault : fn.code.at(frame->debug_pc).pos;
+                scope = fn.debug_scopes.at(frame->debug_pc);
+            } else if (frame->site != none) {
                 entry.pos = fn.code.at(frame->site).pos;
                 scope = fn.code.at(frame->site).target;
             }
@@ -184,6 +189,13 @@ private:
             stack.push_back(std::move(entry));
         }
         return stack;
+    }
+
+    void panic(const char* kind, Position pos) {
+        if (!debugger_) return;
+        out_.flush();
+        const DebugSite at{task_, frames_.back().debug_id, frames_.size(), pos, false, nullptr};
+        debugger_->panic(at, kind, unwinding_ > 0, [this, pos] { return debug_stack(pos); });
     }
 
     bool test_condition(const Frame& frame, const DebugPredicate& predicate) const {
@@ -331,7 +343,7 @@ private:
         const Function& fn = module_.functions.at(function_index);
         hit(unwinding_ > 0 ? "mir.drop.unwind" : "mir.drop.normal", self->created);
         if (frames_.size() >= static_cast<std::size_t>(destructor_call_limit)) {
-            fail(fn.pos, "recursion limit of " + std::to_string(destructor_call_limit) +
+            fail("recursion", fn.pos, "recursion limit of " + std::to_string(destructor_call_limit) +
                              " nested calls exceeded in `" + fn.name + "`");
         }
         if (fn.parameters < 1 || fn.slots.empty()) {
@@ -383,8 +395,10 @@ private:
         try {
             return salus::eval_i32(op, left, right, pos);
         } catch (const Diagnostic&) {
-            hit(op == '/' && right == 0 ? "panic.integer-div-zero" : "panic.integer-overflow", pos);
+            const bool zero = op == '/' && right == 0;
+            hit(zero ? "panic.integer-div-zero" : "panic.integer-overflow", pos);
             out_.flush();
+            panic(zero ? "division" : "overflow", pos);
             throw;
         }
     }
@@ -442,13 +456,13 @@ private:
             case '*': r = a * b; break;
             default:
                 if (b == 0) {
-                    fail(inst.pos, "division by zero");
+                    fail("division", inst.pos, "division by zero");
                 }
                 r = a / b;
                 break;
             }
             if (!std::isfinite(r)) {
-                fail(inst.pos, "numeric overflow: the result of `" + op + "` is not a finite f64");
+                fail("overflow", inst.pos, "numeric overflow: the result of `" + op + "` is not a finite f64");
             }
             return r;
         }
@@ -567,7 +581,7 @@ private:
         const auto& shape = array_shape(frame, inst.args[0]);
         if (index < 0 || index >= shape.length) {
             hit("panic.index", inst.pos);
-            fail(inst.pos, "array index out of bounds");
+            fail("bounds", inst.pos, "array index out of bounds");
         }
         if (const auto* object = std::get_if<ObjectHandle>(&receiver)) {
             // Borrow the owned element; never move it out.
@@ -624,15 +638,15 @@ private:
         const std::string& name = frame.function->name;
         if (inst.text == "pre") {
             hit("panic.pre", inst.pos);
-            fail(inst.pos, "precondition failed in `" + name + "`");
+            fail("pre", inst.pos, "precondition failed in `" + name + "`");
         }
         if (inst.text == "post") {
             hit("panic.post", inst.pos);
-            fail(inst.pos, "postcondition failed in `" + name + "`");
+            fail("post", inst.pos, "postcondition failed in `" + name + "`");
         }
         if (inst.text == "assert") {
             hit("panic.assert", inst.pos);
-            fail(inst.pos, "assertion failed");
+            fail("assert", inst.pos, "assertion failed");
         }
         throw std::logic_error("mir::run: unknown guard kind " + inst.text);
     }
@@ -685,6 +699,7 @@ void Machine::step() {
         throw std::logic_error("mir::run: control fell off the end of `" + frame.function->name + "`");
     }
     const Instruction& inst = code[frame.pc];
+    if (debugger_) frame.debug_pc = frame.pc;
     Index next = frame.pc + 1;
 
     switch (inst.op) {
@@ -693,7 +708,7 @@ void Machine::step() {
         break;
     case Op::Float:
         if (!std::isfinite(inst.number)) {
-            fail(inst.pos, "numeric overflow: the numeric literal is not a finite f64");
+            fail("overflow", inst.pos, "numeric overflow: the numeric literal is not a finite f64");
         }
         store(frame, inst.dst, inst.number);
         break;
@@ -721,7 +736,7 @@ void Machine::step() {
         // Same separately rounded multiply-then-add as the AST interpreter.
         const double r = convert_unit_value(as<double>(arg(frame, inst, 0)), inst.number, inst.offset);
         if (!std::isfinite(r)) {
-            fail(inst.pos, "numeric overflow: the unit conversion result is not a finite f64");
+            fail("overflow", inst.pos, "numeric overflow: the unit conversion result is not a finite f64");
         }
         store(frame, inst.dst, r);
         break;
@@ -825,7 +840,7 @@ void Machine::step() {
         const Function& callee = module_.functions[inst.target];
         const int limit = in_destructor_ > 0 ? destructor_call_limit : call_limit;
         if (frames_.size() >= static_cast<std::size_t>(limit)) {
-            fail(inst.pos, "recursion limit of " + std::to_string(limit) +
+            fail("recursion", inst.pos, "recursion limit of " + std::to_string(limit) +
                                " nested calls exceeded in `" + callee.name + "`");
         }
         if (inst.args.size() != callee.parameters || callee.parameters > callee.slots.size()) {
@@ -876,7 +891,7 @@ void Machine::step() {
         const Point& b = as<Point>(arg(frame, inst, 1));
         const double d = salus_hypot3(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
         if (!std::isfinite(d)) {
-            fail(inst.pos, "numeric overflow: the distance is not a finite f64");
+            fail("overflow", inst.pos, "numeric overflow: the distance is not a finite f64");
         }
         store(frame, inst.dst, d);
         break;
@@ -890,7 +905,7 @@ void Machine::step() {
         out_.flush(); // Make prompts visible before blocking.
         std::string line;
         if (!salus::read_text_line(std::cin, line)) {
-            fail(inst.pos, "cannot read a UTF-8 input line");
+            fail("input", inst.pos, "cannot read a UTF-8 input line");
         }
         store(frame, inst.dst, std::move(line));
         break;
@@ -966,7 +981,12 @@ Value Machine::run_task(Index function_index, std::vector<Value> arguments) {
             if (debugger) debugger->task_finished(task);
         }
     };
-    if (debugger_) task_ = debugger_->task_started();
+    if (debugger_) {
+        task_ = debugger_->task_started();
+        if (module_.tasks) coop::StackTasks::observe_panics([this](const char* kind, Position pos) {
+            panic(kind, pos); // This worker is parked while the coordinator inspects its frames.
+        });
+    }
     const Finish finish{debugger_, task_};
     push_frame(function_index, none);
     Frame& root = frames_.back();

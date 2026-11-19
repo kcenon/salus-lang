@@ -104,6 +104,55 @@ async function checkDebugger(vscode, work) {
   }
 }
 
+async function checkPanic(vscode, work) {
+  const uri = vscode.Uri.file(path.join(work, "실행 오류.sal"));
+  fs.writeFileSync(uri.fsPath, [
+    "module editor_panic;",
+    "fn divide(n: i32) -> i32 {",
+    '    let id = Phi::new("EDITOR-PANIC-CANARY");',
+    "    7 / n",
+    "}",
+    "fn main() { io::println(divide(0)); }"
+  ].join("\n"));
+  await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
+  const messages = [];
+  let session;
+  const tracker = vscode.debug.registerDebugAdapterTrackerFactory("salus", {
+    createDebugAdapterTracker(s) {
+      session = s;
+      return { onDidSendMessage: m => messages.push(m) };
+    }
+  });
+  try {
+    assert.ok(await vscode.debug.startDebugging(vscode.workspace.getWorkspaceFolder(uri), {
+      type: "salus", request: "launch", name: "Salus 오류 확인", program: uri.fsPath, stopOnEntry: true
+    }));
+    await until("editor entry", () => messages.some(m => m.body?.reason === "entry"));
+    const init = messages.find(m => m.command === "initialize");
+    assert.ok(init.body.exceptionBreakpointFilters.some(f => f.filter === "panic" && !f.default));
+    assert.ok((await session.customRequest("setExceptionBreakpoints", { filters: ["panic"] })).breakpoints[0].verified);
+    await session.customRequest("continue", {threadId: 1});
+    await until("exception in the editor", () => messages.some(m => m.body?.reason === "exception"));
+    const info = await session.customRequest("exceptionInfo", {threadId: 1});
+    assert.deepEqual([info.exceptionId, info.breakMode], ["E_RUNTIME", "always"]);
+    const { stackFrames } = await session.customRequest("stackTrace", {threadId: 1});
+    assert.deepEqual(stackFrames.map(f => [f.name, f.line]), [["divide", 4], ["main", 6]]);
+    const variable = async expression => (await session.customRequest("evaluate", {
+      expression, frameId: stackFrames[0].id, context: "watch"
+    })).result;
+    assert.equal(await variable("n"), "0");
+    assert.equal(await variable("id"), "<masked>");
+    await session.customRequest("continue", {threadId: 1});
+    await until("panic session terminated", () => messages.some(m => m.event === "terminated"));
+    assert.equal(messages.find(m => m.event === "exited").body.exitCode, 1);
+    assert.doesNotMatch(JSON.stringify(messages), /EDITOR-PANIC-CANARY/);
+  } finally {
+    if (session && vscode.debug.activeDebugSession?.id === session.id) await vscode.debug.stopDebugging(session);
+    vscode.window.terminals.find(t => t.name === "Salus 디버그 · " + path.basename(uri.fsPath))?.dispose();
+    tracker.dispose();
+  }
+}
+
 async function checkRunProfiles(vscode, work, compiler) {
   const name = "실행 'profile $x'.sal";
   const file = path.join(work, name);
@@ -303,6 +352,7 @@ async function checkRunAndBuild(vscode, work, extension) {
   await config.update("lint.compilerPath", packaged ? undefined : compiler, target);
   await config.update("compilerPath", undefined, target);
   await checkDebugger(vscode, work);
+  await checkPanic(vscode, work);
   await checkRunProfiles(vscode, work, compiler);
 }
 

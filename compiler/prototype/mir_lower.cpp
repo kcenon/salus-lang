@@ -256,6 +256,7 @@ private:
         i.dst = dst;
         i.args = std::move(args);
         fn_.code.push_back(std::move(i));
+        if (debug_) fn_.debug_scopes.push_back(visible_);
         return fn_.code.size() - 1;
     }
 
@@ -577,7 +578,7 @@ Module lower(const salus::Program& program, bool debug) {
         const auto& f = *declarations[n];
         if (f.is_async) module.tasks = true;
         const auto& sig = analysis.signatures.at(&f);
-        Function fn{f.name, f.pos, types.lower(sig.result, f.result.pos), f.params.size(), {}, {}, {}, none, {}};
+        Function fn{f.name, f.pos, types.lower(sig.result, f.result.pos), f.params.size(), {}, {}, {}, none, {}, {}};
         for (Index i = 0; i < f.params.size(); ++i) {
             const Type type = types.lower(sig.params[i], f.params[i].type.pos);
             fn.slots.push_back(type);

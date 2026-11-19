@@ -60,6 +60,7 @@ struct Cancelled {
 };
 
 using TaskHit = std::function<void(const char*, Position)>;
+using TaskPanic = std::function<void(const char* kind, Position)>;
 
 struct Scheduler {
     Scheduler(bool child_first, std::ostream* optional_trace, bool newest_first = false, TaskHit hit = {});
@@ -80,6 +81,10 @@ struct Scheduler {
     void leave_scope(const std::shared_ptr<Group>& group) noexcept;
     std::int32_t now() const;
     Routine<int> sleep_until(std::int32_t tick, Position pos);
+    // Debugger hook of the current task. A deadlock is reported on the
+    // selected parked operation before the scheduler starts waking tasks.
+    void observe_panics(TaskPanic observer);
+    [[noreturn]] void fail(const char* kind, Position pos, const char* message);
 
 private:
     friend struct Waiter;

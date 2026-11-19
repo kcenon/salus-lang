@@ -122,6 +122,7 @@ struct Function {
     std::vector<Index> owners; // Owning slots in allocation order. Projections and destructor self can borrow.
     Index protected_result = none; // On panic, drop the pending result after the parameters.
     std::vector<Binding> bindings; // Debug lowering only.
+    std::vector<Index> debug_scopes; // Lexical scope at each instruction; empty for ordinary lowering.
 };
 
 // A debug session observing the interpreter. Hooks arrive from one cooperative
@@ -148,6 +149,7 @@ struct DebugSite {
 
 struct DebugPredicate;
 using DebugEvaluate = std::function<bool(const DebugPredicate&)>;
+using DebugStack = std::function<std::vector<DebugFrame>()>;
 
 class Debugger {
 public:
@@ -156,8 +158,11 @@ public:
     virtual void task_finished(std::uint64_t task) noexcept = 0;
     // Called before a site runs; returns when execution may continue.
     // `stack` lists the paused task's frames, innermost first.
-    virtual void site(const DebugSite& at, const std::function<std::vector<DebugFrame>()>& stack,
+    virtual void site(const DebugSite& at, const DebugStack& stack,
                       const DebugEvaluate& evaluate) = 0;
+    // Emitted at the cause before language cleanup. kind is a fixed runtime
+    // category, never diagnostic text or program input.
+    virtual void panic(const DebugSite& at, const char* kind, bool unwinding, const DebugStack& stack) = 0;
     std::uint64_t frame_started() { return ++frames_; }
 
 private:

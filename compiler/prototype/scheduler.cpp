@@ -43,6 +43,7 @@ struct Scheduler::Task {
     std::coroutine_handle<> resume;  // next point to resume (root start, parked leaf or yield)
     State state = State::Ready;
     bool started = false;
+    TaskPanic panic;
     Waiter* blocked = nullptr;
     std::uint64_t block_seq = 0;
 };
@@ -257,14 +258,14 @@ void Scheduler::store(AtomicI32& cell, std::int32_t value, Position pos) {
 }
 
 Routine<int> Scheduler::sleep_until(std::int32_t tick, Position pos) {
-    if (tick < 0) throw Diagnostic{pos, "E_RUNTIME", "timer tick must be nonnegative"};
+    if (tick < 0) fail("clock", pos, "timer tick must be nonnegative");
     co_await Waiter(this, Op::Sleep, pos, nullptr, nullptr, tick);
     co_return 0;
 }
 
 std::shared_ptr<Group> Scheduler::open_scope(std::optional<std::int32_t> deadline, Position pos) {
     if (deadline && *deadline < 0)
-        throw Diagnostic{pos, "E_RUNTIME", "timer tick must be nonnegative"};
+        fail("clock", pos, "timer tick must be nonnegative");
     Task* t = enter();
     auto g = std::make_shared<Group>();
     g->parent = t->scope;
@@ -385,8 +386,18 @@ void Scheduler::deadlock() {
         d.message = "task deadlock: task " + std::to_string(pick->id) + " blocked on " +
                     op_name(pick->blocked->op) + " (" + std::to_string(blocked) +
                     " task(s) blocked)";
+        if (pick->panic) pick->panic("deadlock", d.pos);
     }
     begin_abort(std::make_exception_ptr(d));
+}
+
+void Scheduler::observe_panics(TaskPanic observer) {
+    current_->panic = std::move(observer);
+}
+
+void Scheduler::fail(const char* kind, Position pos, const char* message) {
+    if (current_ && current_->panic) current_->panic(kind, pos);
+    throw Diagnostic{pos, "E_RUNTIME", message};
 }
 
 void Scheduler::clear_tasks() {

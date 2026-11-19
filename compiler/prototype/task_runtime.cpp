@@ -85,6 +85,7 @@ public:
     // Only the coordinator changes the cancellation target, while this worker
     // is parked. The worker can read it while running normal lexical cleanup.
     std::shared_ptr<Group> cancellation;
+    TaskPanic observer; // Handed to the coordinator on this worker's first request.
 
     int result() const {
         if (error_) std::rethrow_exception(error_);
@@ -125,12 +126,13 @@ struct Runtime {
         Worker worker(std::move(body), entry);
         std::vector<std::int32_t> opened;
         while (auto* request = worker.next()) {
+            if (worker.observer) scheduler.observe_panics(std::exchange(worker.observer, {}));
             const auto pos = request->pos;
             const auto id = request->handle;
             try {
                 switch (request->op) {
                 case Op::Channel:
-                    if (request->value <= 0) throw Diagnostic{pos, "E_RUNTIME", "channel capacity must be positive"};
+                    if (request->value <= 0) scheduler.fail("channel", pos, "channel capacity must be positive");
                     request->reply = handle();
                     channels.emplace(request->reply, std::make_shared<Channel>(request->value));
                     break;
@@ -213,6 +215,10 @@ std::int32_t call(Request request) {
 int StackTasks::run(const RunOptions& options, TaskHit hit, Position pos, Body main) {
     Runtime runtime(options, std::move(hit));
     return runtime.scheduler.run(runtime.task(std::move(main), pos), pos);
+}
+
+void StackTasks::observe_panics(TaskPanic observer) {
+    if (current_worker) current_worker->observer = std::move(observer);
 }
 
 std::int32_t StackTasks::channel(std::int32_t capacity, Position pos) {

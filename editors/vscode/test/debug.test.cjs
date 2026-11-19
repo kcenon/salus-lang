@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { execFileSync, spawn } = require("node:child_process");
+const { execFileSync, spawn, spawnSync } = require("node:child_process");
 const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -37,6 +37,7 @@ class Client {
     this.seq = 0;
     this.stdout = "";
     this.stderr = "";
+    this.panics = options.panics;
     this.session = new SalusDebugSession({
       run: options.run,
       send: message => {
@@ -49,6 +50,7 @@ class Client {
           { stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"] });
         this.child.stdout.setEncoding("utf8").on("data", text => { this.stdout += text; });
         this.child.stderr.setEncoding("utf8").on("data", text => { this.stderr += text; });
+        if (options.observeBridge) this.child.stdio[4].on("data", options.observeBridge);
         if (options.input !== null) this.child.stdin.end(options.input || "");
         return options.launchGate ? options.launchGate.then(() => this.child) : this.child;
       }
@@ -94,7 +96,7 @@ class Client {
   event(name) { return this.take(name, m => m.type === "event" && m.event === name); }
 
   async start(lines = [], stopOnEntry = false, oneBased = true, launchOptions = {}) {
-    await this.request("initialize", {
+    this.capabilities = await this.request("initialize", {
       adapterID: "salus", linesStartAt1: oneBased, columnsStartAt1: oneBased, pathFormat: "path"
     });
     const launch = this.raw("launch", { program: this.program, stopOnEntry, ...launchOptions });
@@ -102,6 +104,7 @@ class Client {
     const bp = await this.request("setBreakpoints", {
       source: { path: this.program }, breakpoints: lines.map(line => typeof line === "number" ? { line } : line)
     });
+    if (this.panics) await this.request("setExceptionBreakpoints", { filters: ["panic"] });
     await this.request("configurationDone");
     const response = await launch;
     assert.equal(response.success, true, response.message);
@@ -161,7 +164,7 @@ test("typed conditions count matching line entries and retain counters when VS C
 });
 
 test("invalid, protected and effectful conditions stay unverified; a false condition still permits stepping", async t => {
-  const c = new Client(t, visits);
+  const c = new Client(t, visits, { panics: true });
   await c.start([], true);
   await c.event("stopped");
   const invalid = [
@@ -368,6 +371,125 @@ test("program stdin stays separate from debugger commands and a runtime diagnost
   assert.equal(c.stdout, "42\n");
   assert.match(c.stderr, /E_RUNTIME/);
   assert.doesNotMatch(JSON.stringify(c.history), /keyboard/);
+});
+
+test("runtime panic exposes the exact operator, lexical locals and caller before cleanup", async t => {
+  const lines = [
+    "module panic_scope;",
+    "struct Guard { ~Guard() { trace::audit(\"cleanup\"); } }",
+    "fn divide(divisor: i32) -> i32 {",
+    "    let guard = Guard {};",
+    '    let secret = Phi::new("PANIC-PRIVATE-CANARY");',
+    '    let note = "PANIC-TEXT-CANARY";',
+    "    let value = { let expired: i32 = 17; expired }",
+    "        /* 한😀 */ / divisor;",
+    "    value",
+    "}",
+    'fn main() { io::println("ready"); io::println(divide(0)); }'
+  ];
+  let wire = "";
+  const c = new Client(t, lines, { panics: true, observeBridge: chunk => { wire += chunk; } });
+  const normal = spawnSync(binary, ["run", "--engine", "mir", c.program], { encoding: "utf8" });
+  await c.start([], false, false);
+  assert.equal(c.capabilities.supportsExceptionInfoRequest, true);
+  assert.ok(c.capabilities.exceptionBreakpointFilters.some(f => f.filter === "panic" && f.default === false));
+  const { body } = await c.event("stopped");
+  assert.equal(body.reason, "exception");
+  const info = await c.request("exceptionInfo", { threadId: 1 });
+  assert.deepEqual([info.exceptionId, info.breakMode, info.description], ["E_RUNTIME", "always", body.text]);
+  assert.match(info.description, /0/);
+  const [inner, outer] = await c.stack();
+  assert.deepEqual([inner.name, inner.line, inner.column], ["divide", 7, lines[7].indexOf("/ divisor")]);
+  assert.deepEqual([outer.name, outer.line, outer.column], ["main", 10, lines[10].indexOf("divide(0)")]);
+  const { values, ref } = await c.locals(inner);
+  assert.deepEqual(values, { divisor: "0", guard: "<opaque>", secret: "<masked>", note: "<masked>" });
+  assert.equal((await c.raw("exceptionInfo", {threadId: 99})).success, false);
+  assert.equal(c.stderr, "");
+  await c.request("continue", {threadId: 1});
+  assert.equal((await c.event("exited")).body.exitCode, 1);
+  await c.event("terminated");
+  assert.equal(normal.status, 1);
+  assert.equal(c.stderr, normal.stderr);
+  assert.equal(c.stdout, normal.stdout);
+  assert.match(c.stderr, /^audit:cleanup\n/);
+  assert.equal((await c.raw("variables", {variablesReference: ref})).success, false);
+  assert.equal((await c.raw("exceptionInfo", {threadId: 1})).success, false);
+  assert.doesNotMatch(JSON.stringify(c.history), /CANARY|expired/);
+  assert.doesNotMatch(wire, /CANARY/);
+  const panics = wire.trim().split("\n").map(line => JSON.parse(line)).filter(event => event.event === "panic");
+  assert.deepEqual(panics, [{ event: "panic", task: 1, frame: 2, depth: 2, line: 8,
+    column: inner.column + 1, kind: "division", unwinding: false }]);
+});
+
+test("a child panic and a second panic during cleanup each stop once in their own frames", async t => {
+  const c = new Client(t, [
+    "module double_panic;",
+    "struct Bomb { ~Bomb() { assert(false); } }",
+    "async fn parked(ch: Channel<i32>) { let bomb = Bomb {}; ch.recv().await; }",
+    "async fn root_cause(n: i32) { assert(n > 0); }",
+    "async fn main() {",
+    "    let ch = channel::bounded(1);",
+    "    task::scope(async |s| { s.spawn(parked(ch)); s.spawn(root_cause(0)); }).await;",
+    "}"
+  ], { panics: true });
+  await c.start();
+  assert.equal((await c.event("stopped")).body.reason, "exception");
+  const child = (await c.stack())[0];
+  assert.deepEqual([child.name, child.line, (await c.locals(child)).values.n], ["root_cause", 4, "0"]);
+  const firstThread = (await c.request("threads")).threads[0].name;
+  const second = await c.step("continue");
+  assert.equal(second.reason, "exception");
+  assert.match((await c.request("exceptionInfo", {threadId: 1})).description, /정리/);
+  assert.notEqual((await c.request("threads")).threads[0].name, firstThread);
+  assert.deepEqual((await c.stack()).map(f => f.line), [2, 3]);
+  await c.request("continue", {threadId: 1});
+  assert.equal((await c.event("exited")).body.exitCode, 1);
+  assert.match(c.stderr, /double panic while unwinding: assertion failed/);
+  assert.equal(c.history.filter(m => m.event === "stopped").length, 2);
+});
+
+test("a scheduler deadlock stops at the chosen blocked receive before any parked task unwinds", async t => {
+  const c = new Client(t, [
+    "module blocked;",
+    'struct Guard { ~Guard() { trace::audit("release"); } }',
+    "async fn receiver(ch: Channel<i32>, seq: i32) {",
+    "    let guard = Guard {};",
+    "    ch.recv().await;",
+    "}",
+    "async fn main() {",
+    "    let ch = channel::bounded(1); let guard = Guard {};",
+    "    task::scope(async |s| { s.spawn(receiver(ch, 11)); s.spawn(receiver(ch, 22)); }).await;",
+    "}"
+  ], { panics: true });
+  await c.start();
+  assert.match((await c.event("stopped")).body.text, /교착/);
+  const [frame] = await c.stack();
+  assert.deepEqual([frame.name, frame.line, (await c.locals(frame)).values.seq], ["receiver", 5, "11"]);
+  assert.equal(c.stderr, "");
+  await c.request("continue", {threadId: 1});
+  assert.equal((await c.event("exited")).body.exitCode, 1);
+  assert.match(c.stderr, /^(audit:release\n){3}.*task deadlock:/);
+  assert.equal(c.history.filter(m => m.event === "stopped").length, 1);
+});
+
+test("the exception filter can change while the faulting input instruction is waiting", async t => {
+  for (const enabled of [true, false]) {
+    const c = new Client(t, ["module input;", "fn main() { let s = io::read_line(); }"],
+      { panics: !enabled, input: null });
+    await c.start([2]);
+    await c.event("stopped");
+    assert.equal((await c.raw("exceptionInfo", {threadId: 1})).success, false);
+    await c.request("continue", {threadId: 1});
+    const { breakpoints } = await c.request("setExceptionBreakpoints", { filters: enabled ? ["panic"] : [] });
+    assert.deepEqual(breakpoints.map(b => b.verified), enabled ? [true] : []);
+    c.child.stdin.end(Buffer.from([0xff, 10]));
+    if (enabled) {
+      assert.match((await c.event("stopped")).body.text, /입력/);
+      await c.request("continue", {threadId: 1});
+    }
+    assert.equal((await c.event("exited")).body.exitCode, 1);
+    assert.equal(c.history.filter(m => m.body?.reason === "exception").length, Number(enabled));
+  }
 });
 
 test("lexical scopes, shadowing and moves reflect the real frame and aggregate text stays private", async t => {
