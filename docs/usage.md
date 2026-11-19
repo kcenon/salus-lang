@@ -457,6 +457,20 @@ compiler/prototype/build/salus test --engines=both examples/match.sal
 
 예제의 마지막 `_ => "waiting",`을 지우면 `E_MATCH`가 처리되지 않은 첫 값 `5`를 알려 준다. 가드가 있는 범위는 가드가 거짓일 때를 위해 다시 처리해야 한다. 이미 모든 값이 처리된 뒤에 분기를 더 붙여도 `E_MATCH`가 발생한다. VS Code에서 `sal-match`를 입력해 두 불리언을 처리하는 식을 삽입할 수 있다.
 
+## 문자열 패턴으로 응답 분류하기
+
+문자열 패턴은 `str` 값을 따옴표 안의 코드와 비교한다. 예제의 `route`는 `let "REPLY" = … else { … };`로 응답 레코드를 고르고, `if let "" = code`로 빈 필드를 처리한다. 이어지는 `match`에서 `"BUSY" | "대기" if retry`는 재시도를 허용할 때 선택된다. 가드가 거짓이면 같은 코드를 받는 다음 분기가 `hold`를 반환한다. [실행할 예제](../examples/string_patterns.sal)
+
+```sh
+make -C compiler/prototype
+compiler/prototype/build/salus run examples/string_patterns.sal
+compiler/prototype/build/salus test --engines=both examples/string_patterns.sal
+```
+
+첫 실행은 `accepted`, `retry`, `hold`, `unknown`, `empty`, `skipped`를 한 줄씩 출력한다. 패턴은 이스케이프를 해석한 뒤 UTF-8 바이트를 비교한다. `"A"`와 `"\u{41}"`는 같은 패턴이고, `"ACK"`와 `"ack"`는 서로 다른 패턴이다. 한글, 빈 문자열, 문자열 안의 `\0`도 같은 규칙을 따른다.
+
+등록한 코드 이외의 입력은 가드 없는 `_` 분기로 처리한다. 마지막 분기를 지우면 CLI와 VS Code가 `E_MATCH`를 표시한다. 이미 처리한 리터럴을 뒤의 독립된 분기에서 다시 쓰면 그 분기도 `E_MATCH`가 된다. `Phi`·`PatientId`에 리터럴 패턴으로 접근하면 `E_PHI`가 발생한다.
+
 ## 열거형의 변형과 필드 꺼내기
 
 하나의 작업이 여러 상태 중 하나이고 상태별로 보관할 값이 다를 때 `enum`을 쓴다. [실행할 예제](../examples/enum.sal)

@@ -385,14 +385,18 @@ private:
         return result;
     }
 
-    // Emit a comparison with a scalar literal. The caller patches both edges.
+    // The caller patches the comparison's success and failure edges.
+    Index compare_branch(Index subject, Index literal, Position pos, const char* op) {
+        const Index test = slot(Type::Bool);
+        fn_.code[append(Op::Binary, pos, test, {subject, literal})].text = op;
+        return append(Op::Branch, pos, none, {test});
+    }
+
     Index pattern_branch(Index subject, const Pattern& p, std::int32_t bound, const char* op) {
         const bool boolean = p.kind == Pattern::Kind::Boolean;
         const Index literal = slot(boolean ? Type::Bool : Type::I32);
         fn_.code[append(boolean ? Op::Boolean : Op::Integer, p.pos, literal)].integer = bound;
-        const Index test = slot(Type::Bool);
-        fn_.code[append(Op::Binary, p.pos, test, {subject, literal})].text = op;
-        return append(Op::Branch, p.pos, none, {test});
+        return compare_branch(subject, literal, p.pos, op);
     }
 
     void patch_misses(std::vector<Index>& branches) {
@@ -407,21 +411,24 @@ private:
         for (const Pattern& p : patterns) {
             patch_misses(misses);
             if (p.kind == Pattern::Kind::Wildcard || p.kind == Pattern::Kind::Binding) break;
-            if (p.kind == Pattern::Kind::Variant) {
+            Index hit;
+            if (p.kind == Pattern::Kind::String) {
+                const Index literal = slot(Type::Text);
+                fn_.code[append(Op::String, p.pos, literal)].text = p.literal;
+                hit = compare_branch(subject, literal, p.pos, "==");
+            } else if (p.kind == Pattern::Kind::Variant) {
                 const auto tag = analysis_.patterns.at(&p).variant->tag;
-                const Index at = pattern_branch(subject, p, tag, "==");
-                hits.push_back(at);
-                misses.push_back(at);
-                continue;
+                hit = pattern_branch(subject, p, tag, "==");
+            } else {
+                if (p.lo != p.hi) {
+                    const Index lower = pattern_branch(subject, p, p.lo, ">=");
+                    fn_.code[lower].target = fn_.code.size();
+                    misses.push_back(lower);
+                }
+                hit = pattern_branch(subject, p, p.hi, p.lo == p.hi ? "==" : "<=");
             }
-            if (p.lo != p.hi) {
-                const Index lower = pattern_branch(subject, p, p.lo, ">=");
-                fn_.code[lower].target = fn_.code.size();
-                misses.push_back(lower);
-            }
-            const Index upper = pattern_branch(subject, p, p.hi, p.lo == p.hi ? "==" : "<=");
-            hits.push_back(upper);
-            misses.push_back(upper);
+            hits.push_back(hit);
+            misses.push_back(hit);
         }
         for (Index at : hits) fn_.code[at].target = fn_.code.size();
     }

@@ -9,7 +9,7 @@
 VS Code의 **Extensions: Install from VSIX...** 명령에서 사용하는 운영체제와 CPU에 맞는 VSIX를 선택한다. Apple Silicon Mac에서는 터미널에서도 아래처럼 설치할 수 있다. 패키지에는 Salus 인터프리터, 컴파일러와 네이티브 런타임이 들어 있다. [VS Code의 VSIX 설치 안내](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
 
 ```sh
-code --install-extension editors/vscode/salus-darwin-arm64-0.23.0.vsix
+code --install-extension editors/vscode/salus-darwin-arm64-0.24.0.vsix
 ```
 
 ## 편집기에서 실행하고 빌드하기
@@ -44,6 +44,12 @@ code --install-extension editors/vscode/salus-darwin-arm64-0.23.0.vsix
 새 문장에서는 `sal-if-let`이나 `sal-let-else`를 입력한 뒤 **Tab**으로 패턴과 검사할 값을 채운다. 예제를 **▶ 현재 파일 실행**으로 열면 `idle`, `ready 2`, `empty`, `review`를 확인할 수 있다.
 
 중단점 조건에는 `if let 1..=3 = count { true } else { false }`처럼 스칼라 지역 변수만 읽는 패턴 식도 사용할 수 있다. 분기에서 출력 함수를 호출하면 디버거가 조건을 거부하고 허용하는 식을 안내한다.
+
+### 문자열 코드 분류하기
+
+저장소에서 `examples/string_patterns.sal`을 열고 **▶ 현재 파일 실행**을 누른다. 결과는 차례로 `accepted`, `retry`, `hold`, `unknown`, `empty`, `skipped`다. **… → 실행 방식 선택 후 실행**에서 MIR 또는 네이티브를 골라 같은 결과를 확인할 수 있다.
+
+새 식에 `sal-match-str`를 입력하고 **Tab**으로 대상과 응답 코드를 채운다. 예제에서 `_ => "unknown",`을 지우면 저장 전에 **문제** 패널에 `E_MATCH`가 뜬다. 해당 행을 복구하면 진단이 사라진다.
 
 ### 프로젝트의 시작 파일과 실행 방식 지정하기
 
@@ -253,7 +259,7 @@ npm test
 npm run package
 ```
 
-패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.23.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 서식 지정과 코드 탐색, 린트, 테스트 탐색기, 두 인터프리터, REPL, 네이티브 빌드, 핫 리로드와 데이터 중단점을 시험한다. 요구사항 추적 명령은 실제 터미널에서 실행하고, ID 선택으로 연결된 테스트만 실행되는지 확인한다. 프로젝트 실행 구성은 실제 파일에 저장하고 창을 다시 연 뒤, 다른 구성을 추가한 상태에서 F5로 같은 스케줄에 멈추는지 확인한다. 암호화된 실행 기록도 다시 열어 중단점에서 재생한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
+패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.24.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 서식 지정과 코드 탐색, 린트, 테스트 탐색기, 두 인터프리터, REPL, 네이티브 빌드, 핫 리로드와 데이터 중단점을 시험한다. 요구사항 추적 명령은 실제 터미널에서 실행하고, ID 선택으로 연결된 테스트만 실행되는지 확인한다. 프로젝트 실행 구성은 실제 파일에 저장하고 창을 다시 연 뒤, 다른 구성을 추가한 상태에서 F5로 같은 스케줄에 멈추는지 확인한다. 암호화된 실행 기록도 다시 열어 중단점에서 재생한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
 
 ```sh
 npm run test:editor -- "/Applications/Visual Studio Code.app/Contents/MacOS/Code"

@@ -70,7 +70,7 @@
 //   let-pats   := let-pat { '|' let-pat }   (no guards)
 //   let-pat    := pattern | ident           (a bare name binds the whole value)
 //   matchexpr  := 'match' cond '{' { pattern { '|' pattern } [ 'if' expr ] '=>' expr [ ',' ] } '}'
-//   pattern    := '_' | 'true' | 'false' | signed-i32 [ ( '..' | '..=' ) signed-i32 ]
+//   pattern    := '_' | 'true' | 'false' | string | signed-i32 [ ( '..' | '..=' ) signed-i32 ]
 //               | ident '::' ident [ '(' [ binder { ',' binder } [ ',' ] ] ')' | record-pat ]
 //   record-pat := '{' [ field-pat { ',' field-pat } [ ',' ] ] '}'
 //               | '{' { field-pat ',' } '..' [ ',' ] '}'
@@ -1615,17 +1615,29 @@ private:
             advance();
             return {Pattern::Kind::Boolean, pos, value, value};
         }
+        constexpr const char* string_range = "range patterns require i32 literals";
+        if (cur_.kind == Tok::String) {
+            Pattern pattern{Pattern::Kind::String, pos};
+            pattern.literal = std::move(cur_.text);
+            advance();
+            if (is_punct("..") || is_punct("..=")) syntax_error(cur_.pos, string_range);
+            return pattern;
+        }
+        if (cur_.kind == Tok::FormatStart)
+            syntax_error(pos, "use a plain string literal in a pattern");
         if (cur_.kind == Tok::Ident && !is_reserved(cur_.text)) return parse_variant_pattern(conditional);
         if (conditional && cur_.kind == Tok::Ident) expect_name("a variable name");  // reserved word
         if (cur_.kind != Tok::Number && !is_punct("-"))
-            unexpected(conditional ? "a variable name, boolean, signed i32 literal, i32 range, "
-                                     "qualified variant or '_' pattern"
-                                   : "a boolean, signed i32 literal, i32 range, qualified variant or '_' pattern");
+            unexpected(conditional ? "a variable name, boolean, string literal, signed i32 literal, "
+                                     "i32 range, qualified variant or '_' pattern"
+                                   : "a boolean, string literal, signed i32 literal, i32 range, "
+                                     "qualified variant or '_' pattern");
         const auto lo = pattern_integer();
         if (!is_punct("..") && !is_punct("..=")) return {Pattern::Kind::Integer, pos, lo, lo};
         const bool inclusive = is_punct("..=");
         mark(formatting::Role::PatternRange);
         advance();
+        if (cur_.kind == Tok::String || cur_.kind == Tok::FormatStart) syntax_error(cur_.pos, string_range);
         const auto end = pattern_integer();
         if (end < lo || (!inclusive && end == lo))
             throw Diagnostic{pos, "E_MATCH", "match range contains no i32 value"};

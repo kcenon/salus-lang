@@ -1,0 +1,39 @@
+module reply_codes;
+
+fn route(line: str, retry: bool) -> str {
+    let "REPLY" = text::field(line, "|", 0) else {
+        return "skipped";
+    };
+    let code = text::field(line, "|", 1);
+    if let "" = code {
+        return "empty";
+    }
+    match code {
+        "OK" | "ACK" => "accepted",
+        "BUSY" | "대기" if retry => "retry",
+        "BUSY" | "대기" => "hold",
+        _ => "unknown",
+    }
+}
+
+fn main() {
+    io::println(route("REPLY|ACK", false));
+    io::println(route("REPLY|대기", true));
+    io::println(route("REPLY|BUSY", false));
+    io::println(route("REPLY|ack", true));
+    io::println(route("REPLY|", false));
+    io::println(route("EVENT|ACK", false));
+}
+
+#[test]
+fn reads_exact_codes() {
+    assert(route("REPLY|OK", false) == "accepted");
+    assert(route("REPLY|대기", false) == "hold");
+    assert(route("REPLY|ack", false) == "unknown");
+}
+
+#[test]
+fn handles_empty_codes_and_other_records() {
+    assert(route("REPLY|", true) == "empty");
+    assert(route("EVENT", true) == "skipped");
+}

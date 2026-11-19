@@ -22,6 +22,11 @@
     "description": "두 bool 값을 모두 처리하는 match 식을 삽입합니다.",
     "body": ["match ${1:true} {", "\ttrue => ${2:1},", "\tfalse => ${3:0},", "}$0"]
   },
+  "Salus string match": {
+    "prefix": "sal-match-str",
+    "description": "문자열 코드와 나머지 입력을 처리하는 match 식을 삽입합니다.",
+    "body": ["match ${1:code} {", "\t\"${2:ACK}\" => ${3:true},", "\t_ => ${4:false},", "}$0"]
+  },
   "Salus enum": {
     "prefix": "sal-enum",
     "description": "값 없는 변형과 데이터를 담는 변형을 선언합니다.",

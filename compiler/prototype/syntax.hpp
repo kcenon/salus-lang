@@ -50,7 +50,7 @@ struct PatternField {
 };
 
 struct Pattern {
-    enum class Kind { Wildcard, Boolean, Integer, Variant, Binding };
+    enum class Kind { Wildcard, Boolean, Integer, Variant, Binding, String };
     Kind kind;
     Position pos;
     std::int32_t lo = 0, hi = 0; // Inclusive bounds; false and true are 0 and 1.
@@ -59,6 +59,7 @@ struct Pattern {
     VariantForm form = VariantForm::Unit;
     std::vector<PatternField> fields{};
     bool rest = false; // '..' in a record pattern.
+    std::string literal{}; // Decoded bytes of a string pattern, including embedded NULs.
 };
 
 struct MatchArm {

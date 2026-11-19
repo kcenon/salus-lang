@@ -2171,6 +2171,56 @@ fn main() { io::println(f(7)); }''', "3\n")
         self.assertEqual([(c["name"], c["status"]) for c in report["cases"]],
                          [("boundaries", "passed"), ("guard_fallthrough", "passed")])
 
+    def test_string_patterns_check_coverage_types_and_literal_privacy(self):
+        for expr, code, detail in [
+            ('match "" {}', "E_MATCH", "missing other strings"),
+            ('match "a" { "" | "a" => 1, _ if true => 2 }', "E_MATCH", "unguarded"),
+            (r'match "a" { "\u{61}" => 1, "a" if false => 2, _ => 3 }', "E_MATCH", "unreachable"),
+            ('match "" { _ => 1, "PRIVATE-SENTINEL" => 2 }', "E_MATCH", "unreachable"),
+            ('let "PRIVATE-SENTINEL" = "";', "E_MATCH", "missing other strings"),
+            ('if let "PRIVATE-SENTINEL" = false {}', "E_TYPE", "bool"),
+            ('match "" { false => 1, _ => 2 }', "E_TYPE", "string literal"),
+            ('if let "x" = Phi::new("PRIVATE-SENTINEL") {}', "E_PHI", "protected"),
+            ('match Phi::new("PRIVATE-SENTINEL") { "x" => 0, _ => 1 }', "E_PHI", "protected"),
+            ('match "" { "PRIVATE-SENTINEL".."z" => 0, _ => 1 }', "E_SYNTAX", "range"),
+            ('match "" { f"PRIVATE-SENTINEL" => 0, _ => 1 }', "E_SYNTAX", "string"),
+        ]:
+            with self.subTest(expr=expr):
+                diagnostic = self.reject(program(expr + ";"), code)
+                self.assertIn(detail, diagnostic)
+                self.assertNotIn("PRIVATE-SENTINEL", diagnostic)
+        self.valid(program('let "x" | _ = ""; io::println(match "" {'
+                           ' "" if false => 0, "" => 1, "" | "z" => 2, _ => 3 });'), "1\n")
+        self.reject('module m; fn private(id: PatientId) { let "PRIVATE-SENTINEL" = id else { return; }; } '
+                    'fn main() {}', "E_PHI")
+
+    def test_string_patterns_repl_formatting_and_published_suite(self):
+        example = ROOT / "examples/string_patterns.sal"
+        cases = self.suite("--engines=both", target=example)["cases"]
+        self.assertEqual([(c["name"], c["status"]) for c in cases],
+                         [("reads_exact_codes", "passed"), ("handles_empty_codes_and_other_records", "passed")])
+        self.assertEqual(self.fmt(example.read_bytes()).stdout, example.read_bytes())
+        run = self.repl('let code = "ACK"\nmatch code { "busy" => 0, "ACK" => 1, _ => 2 }\n'
+                        'if let "ack" = code { true } else { false }\n:quit\n')
+        self.assertEqual((run.returncode, run.stdout.splitlines(), run.stderr), (0, ["code : str", "1", "false"], ""))
+        source = rb'module m;fn main(){match "a"{"\u{61}"|"b" if true=>{},_=>{}}}'
+        formatted = self.fmt(source)
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, b""))
+        self.assertIn(rb'"\u{61}" | "b" if true => {}', formatted.stdout)
+        self.assertEqual(self.fmt(formatted.stdout).stdout, formatted.stdout)
+
+    def test_string_patterns_impact_uses_decoded_literal(self):
+        self.git("init", "-q")
+        source = 'module m; #[req("R")] fn flag(s: str) -> bool { match s { "A" => true, _ => false } }'
+        self.write(source)
+        raw = self.revision()
+        self.write(source.replace('"A"', r'"\u{41}"'))
+        escaped = self.revision()
+        self.assertEqual(self.impact(raw + ".." + escaped)["changes"], [])
+        self.write(source.replace('"A"', r'"A\0"'))
+        changed = self.revision()
+        self.assertEqual([c["after"]["name"] for c in self.impact(escaped + ".." + changed)["changes"]], ["flag"])
+
     def test_pattern_bindings_totality_names_and_types(self):
         decl = 'module m; enum E { A(i32), B { n:i32 }, C } '
         for statement, code, text in [
@@ -2867,6 +2917,8 @@ fn main() {
 """)
         commands = ["b 6 if mass == 1[mg]", "b 6 if tag == tag", "b 6 if note == note",
                     'b 6 if note == "RULE-LITERAL-CANARY"', "b 6 if io::read_line()",
+                    'b 6 if match note { "RULE-PATTERN-CANARY" => true, _ => false }',
+                    'b 6 if if let "RULE-PATTERN-CANARY" = tag { true } else { false }',
                     "b 6 if match true { false => io::read_line(), _ => true }",
                     "b 6 if mass < 1[s]", "b 6 hit 0", "b", "c", "locals", "d 6", "c"]
         debug = subprocess.run([str(BINARY), "debug", str(self.source)], input="\n".join(commands) + "\n",

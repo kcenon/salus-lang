@@ -132,6 +132,34 @@ fn main() {
         self.compare(source, "subject\nguard\n12\nsubject\nguard\n11\nsubject\n13\nsubject\n14\n"
                      "subject\nguard\n15\nsubject\nguard\n11\nsubject\n15\n", "unit")
 
+    def test_string_patterns_exact_bytes_guards_and_subject_evaluation(self):
+        source = r'''module strings;
+fn read_code(s: str) -> str { io::println("read"); s }
+fn guard(flag: bool) -> bool { io::println("guard"); flag }
+fn route(s: str, flag: bool) -> i32 {
+    match read_code(s) {
+        "" | "A\0B" if guard(flag) => 1,
+        "A\u{0}B" => 2,
+        "é" | "한😀" => 3,
+        "e\u{301}" => 4,
+        "a\"b\\c\n" => 5,
+        _ => 6,
+    }
+}
+fn conditional(s: str) -> i32 {
+    let "" | "A\0B" = read_code(s) else { return 7; };
+    if let "A\u{0}B" = read_code(s) { 8 } else { 9 }
+}
+fn main() {
+    io::println(route("", true)); io::println(route("A\0B", false));
+    io::println(route("A\0C", true)); io::println(route("A", true));
+    io::println(route("\u{e9}", false)); io::println(route("e\u{301}", false));
+    io::println(route("한\u{1f600}", false)); io::println(route("a\"b\\c\n", true));
+    io::println(conditional("A\0B")); io::println(conditional("a\0b")); io::println(conditional(""));
+}'''
+        self.compare(source, "read\nguard\n1\nread\nguard\n2\nread\n6\nread\n6\n"
+                     "read\n3\nread\n4\nread\n3\nread\n5\nread\nread\n8\nread\n7\nread\nread\n9\n", "unit")
+
     def test_match_moves_and_only_selected_effects_survive(self):
         source = GUARDS + '''fn choose(flag: bool, g: Guard) -> Guard {
     match flag { true => { return g; }, false => make("fallback") }

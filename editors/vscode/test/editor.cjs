@@ -579,6 +579,8 @@ async function checkRunAndBuild(vscode, work, extension) {
   const uri = vscode.Uri.file(source);
   const output = path.join(work, ".salus-build", path.parse(source).name);
   const original = 'module probe; #[req("REQ-RUN")] fn main() { let n: i32 = 0; assert(n == 0 || 8 / n > 1); ' +
+    'let "REPLY" = "REPLY" else { assert(false); }; assert(if let "대기" = "대기" { true } else { false }); ' +
+    'assert(match "ACK" { "ACK" if false => false, "OK" | "ACK" => true, _ => false }); ' +
     'assert(!(n != 0 && 8 / n > 1)); let Ticket::Queued(raw) = Ticket::Queued(n) else { return; }; ' +
     'io::println(match Ticket::Queued(if let 0 = raw { 0 } else { raw }) { ' +
     'Ticket::Queued(value) => match value { -2..0 | 0 if n == 0 => "disk", _ => "wrong" }, Ticket::Idle => "idle" }); }\n' +
@@ -658,6 +660,13 @@ async function checkRunAndBuild(vscode, work, extension) {
     assert.ok(await historyEditor.edit(edit => edit.delete(new vscode.Range(0, 0, 1, 0))));
     await historyDoc.save();
     editor = await vscode.window.showTextDocument(doc);
+    const replies = fs.readFileSync(path.join(repo, "examples/string_patterns.sal"), "utf8");
+    assert.ok(await replace(replies.replace('        _ => "unknown",\n', "")));
+    await until("string match requires an unguarded fallback", () =>
+      vscode.languages.getDiagnostics(uri).some(d => d.code === "E_MATCH" && d.message.includes("missing other strings") &&
+        d.range.start.isEqual(doc.positionAt(doc.getText().indexOf("match code")))));
+    assert.ok(await replace(replies));
+    await until("restored string fallback", () => !vscode.languages.getDiagnostics(uri).some(d => d.code === "E_MATCH"));
     assert.ok(await replace(original.replace(', _ => "wrong"', "")));
     await until("match lint reports a missing value in the unsaved buffer", () =>
       vscode.languages.getDiagnostics(uri).some(d => d.code === "E_MATCH" && d.message.includes("missing")));

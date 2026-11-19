@@ -1160,6 +1160,8 @@ private:
     struct PatternDomain {
         Type type;
         std::int32_t low = 0, high = 0;
+        PatternCoverage covered;
+        std::unordered_set<std::string_view> strings;
 
         explicit PatternDomain(Type t) : type(std::move(t)) {
             if (is_enum(type)) high = static_cast<std::int32_t>(type.structure->variants.size()) - 1;
@@ -1170,10 +1172,25 @@ private:
             }
         }
 
+        // For str the interval [0, 0] represents the open remainder. Only a
+        // catch-all can cover it. Literal keys borrow the parsed program's bytes.
+        bool include(const Pattern& pattern, std::int32_t lo, std::int32_t hi, bool guarded) {
+            if (lo > hi || !covered.first_missing(lo, hi)) return false;
+            if (pattern.kind == Pattern::Kind::String)
+                return guarded ? !strings.contains(pattern.literal) : strings.insert(pattern.literal).second;
+            if (!guarded) covered.add(lo, hi);
+            return true;
+        }
+
+        std::optional<std::int64_t> missing() const {
+            return low <= high ? covered.first_missing(low, high) : std::nullopt;
+        }
+
         std::string witness(std::int64_t value) const {
             if (is_enum(type)) return type.structure->decl->name + "::" +
                 type.structure->variants.at(value).decl->name.name;
             if (type.kind == Kind::Bool) return value ? "true" : "false";
+            if (type.kind == Kind::Text) return "other strings";
             return std::to_string(value);
         }
     };
@@ -1186,6 +1203,7 @@ private:
     void infer_pattern_type(Type& type, const std::vector<Pattern>& patterns) const {
         for (const Pattern& p : patterns) {
             if (p.kind == Pattern::Kind::Boolean) type = simple_type(Kind::Bool);
+            if (p.kind == Pattern::Kind::String) type = simple_type(Kind::Text);
             if (p.kind == Pattern::Kind::Variant)
                 if (const auto* owner = enum_owner(p.path)) type = struct_type(*owner);
         }
@@ -1208,8 +1226,8 @@ private:
         for (auto& binding : current) binding.index = offsets.at(binding.name);
     }
 
-    Scope check_alternatives(const std::vector<Pattern>& patterns, const PatternDomain& domain,
-                             const Scope& outer, PatternCoverage& covered, bool guarded, bool& reachable) {
+    Scope check_alternatives(const std::vector<Pattern>& patterns, PatternDomain& domain,
+                             const Scope& outer, bool guarded, bool& reachable) {
         Scope common{&outer, {}};
         for (const Pattern& p : patterns) {
             Scope names{&outer, {}};
@@ -1224,7 +1242,8 @@ private:
                     lo = hi = info.variant->tag;
                     analysis_.patterns[&p] = std::move(info);
                 } else if ((t.kind == Kind::Bool && p.kind == Pattern::Kind::Boolean) ||
-                           (t.kind == Kind::Int32 && p.kind == Pattern::Kind::Integer)) {
+                           (t.kind == Kind::Int32 && p.kind == Pattern::Kind::Integer) ||
+                           (t.kind == Kind::Text && p.kind == Pattern::Kind::String)) {
                     lo = p.lo;
                     hi = p.hi;
                 } else if (is_protected(t) && !is_enum(t)) {
@@ -1232,14 +1251,13 @@ private:
                 } else {
                     fail(p.pos, "E_TYPE", is_enum(t) ? "expected a variant of `" + type_text(t) + "` or `_`" :
                          t.kind == Kind::Bool ? "expected a bool pattern" :
-                         t.kind == Kind::Int32 ? "expected an i32 pattern" : "cannot inspect " + type_text(t) + " with this pattern");
+                         t.kind == Kind::Int32 ? "expected an i32 pattern" :
+                         t.kind == Kind::Text ? "expected a string literal or `_`" : "cannot inspect " + type_text(t) + " with this pattern");
                 }
             }
             if (&p == &patterns.front()) common.locals = std::move(names.locals);
             else align_alternatives(p, patterns.front(), names, common);
-            if (lo > hi) continue;
-            if (covered.first_missing(lo, hi)) reachable = true;
-            if (!guarded) covered.add(lo, hi);
+            if (domain.include(p, lo, hi, guarded)) reachable = true;
         }
         return common;
     }
@@ -1250,11 +1268,10 @@ private:
             type = simple_type(Kind::Int32);
             infer_pattern_type(type, st.patterns);
         }
-        const PatternDomain domain(type);
-        PatternCoverage covered;
+        PatternDomain domain(type);
         bool reachable = false;
-        const Scope names = check_alternatives(st.patterns, domain, scope, covered, false, reachable);
-        const auto missing = domain.low <= domain.high ? covered.first_missing(domain.low, domain.high) : std::nullopt;
+        const Scope names = check_alternatives(st.patterns, domain, scope, false, reachable);
+        const auto missing = domain.missing();
         analysis_.exprs.at(&st.values.front()).pattern_exhaustive = !missing;
         if (st.values.size() == 2) {
             const Expr& fallback = st.values[1];
@@ -1276,8 +1293,9 @@ private:
         const Type subject = check_expr(e.args.front(), scope, !conditional || integer_patterns(e.arms.front().patterns));
         if (!conditional && is_protected(subject) && !is_enum(subject))
             fail(e.args.front().pos, "E_PHI", "match cannot inspect a protected subject");
-        if (!conditional && subject.kind != Kind::Bool && subject.kind != Kind::Int32 && subject.kind != Kind::Never && !is_enum(subject))
-            fail(e.args.front().pos, "E_TYPE", "match subject must be bool, i32 or an enum, got " + type_text(subject));
+        if (!conditional && subject.kind != Kind::Bool && subject.kind != Kind::Int32 && subject.kind != Kind::Text &&
+            subject.kind != Kind::Never && !is_enum(subject))
+            fail(e.args.front().pos, "E_TYPE", "match subject must be bool, i32, str or an enum, got " + type_text(subject));
         if (subject.kind == Kind::Void) fail(e.args.front().pos, "E_TYPE", "a pattern requires a value");
         Type type = subject;
         if (type.kind == Kind::Never) {
@@ -1285,20 +1303,19 @@ private:
             type = simple_type(Kind::Int32);
             for (const MatchArm& arm : e.arms) infer_pattern_type(type, arm.patterns);
         }
-        const PatternDomain domain(type);
-        PatternCoverage covered;
+        PatternDomain domain(type);
         std::vector<Scope> scopes;
         for (const MatchArm& arm : e.arms) {
             bool reachable = false;
-            scopes.push_back(check_alternatives(arm.patterns, domain, scope, covered, arm.guard.has_value(), reachable));
+            scopes.push_back(check_alternatives(arm.patterns, domain, scope, arm.guard.has_value(), reachable));
             if (conditional && &arm == &e.arms.front())
-                analysis_.exprs.at(&e.args.front()).pattern_exhaustive =
-                    domain.low > domain.high || !covered.first_missing(domain.low, domain.high);
+                analysis_.exprs.at(&e.args.front()).pattern_exhaustive = !domain.missing();
             if (!reachable && !conditional) fail(arm.patterns.front().pos, "E_MATCH", "unreachable match arm");
         }
-        if (!conditional && domain.low <= domain.high) {
-            if (const auto missing = covered.first_missing(domain.low, domain.high))
-                fail(e.pos, "E_MATCH", "non-exhaustive match: missing " + domain.witness(*missing) + "; add an unguarded arm");
+        if (!conditional) {
+            if (const auto missing = domain.missing())
+                fail(e.pos, "E_MATCH", "non-exhaustive match: missing " + domain.witness(*missing) +
+                     (type.kind == Kind::Text ? "; add an unguarded `_` arm" : "; add an unguarded arm"));
         }
 
         std::vector<Type> values;
@@ -2935,6 +2952,9 @@ private:
         for (const Pattern& p : patterns) {
             switch (p.kind) {
             case Pattern::Kind::Wildcard: case Pattern::Kind::Binding: return &p;
+            case Pattern::Kind::String:
+                if (subject.text == p.literal) return &p;
+                break;
             case Pattern::Kind::Variant:
                 if (subject.object->slots.front().integer == analysis_.patterns.at(&p).variant->tag) return &p;
                 break;

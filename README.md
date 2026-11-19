@@ -114,7 +114,7 @@ $ salus build --release
 
 ### VS Code에서 프로젝트 실행하기
 
-Salus 확장 0.23.0에는 AST·MIR 인터프리터와 네이티브 컴파일러가 들어 있다. 폴더로 연 저장소에서 `examples/prototype.sal`을 열고 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 차례로 표시된다. 네이티브 빌드에는 `clang++`가 필요하다. [확장 설치와 실행 예제](editors/vscode/README.md#편집기에서-실행하고-빌드하기)
+Salus 확장 0.24.0에는 AST·MIR 인터프리터와 네이티브 컴파일러가 들어 있다. 폴더로 연 저장소에서 `examples/prototype.sal`을 열고 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 차례로 표시된다. 네이티브 빌드에는 `clang++`가 필요하다. [확장 설치와 실행 예제](editors/vscode/README.md#편집기에서-실행하고-빌드하기)
 
 시작 파일을 고정하려면 편집기 **… → 프로젝트 실행 구성에 추가**에서 실행 방식을 고른다. **실행 및 디버그** 목록에서 추가한 구성을 선택하면 다른 파일을 편집하는 중에도 **Ctrl+F5**로 그 프로그램을 실행하고 **F5**로 디버깅한다. 저장한 태스크 스케줄도 같은 명령으로 `.vscode/launch.json`에 추가할 수 있다. [프로젝트 실행 구성](editors/vscode/README.md#프로젝트의-시작-파일과-실행-방식-지정하기) · [스케줄 재현](editors/vscode/README.md#탐색한-결과를-저장하고-다시-열기)
 
@@ -122,7 +122,7 @@ Salus 확장 0.23.0에는 AST·MIR 인터프리터와 네이티브 컴파일러�
 
 ### 패턴 분기 실행하기
 
-`examples/match.sal`을 열고 **▶ 현재 파일 실행**을 누르면 대기열 상태 `empty`, `paused`, `ready`가 차례로 나온다. 시제품은 `bool`과 `i32`를 대상으로 리터럴, 정수 범위, `|`, `_`와 `if` 가드를 지원한다. 예제에서 마지막 `_ => "waiting",` 행을 지우면 VS Code의 **문제** 패널에 처리하지 않은 첫 값 `5`가 표시된다. [대기열 예제](examples/match.sal) · [패턴 문법과 실행 방법](docs/usage.md#match로-대기열-상태-분류하기)
+`examples/match.sal`을 열고 **▶ 현재 파일 실행**을 누르면 대기열 상태 `empty`, `paused`, `ready`가 차례로 나온다. 이 예제는 `bool`과 `i32`를 리터럴, 정수 범위, `|`, `_`와 `if` 가드로 분류한다. 예제에서 마지막 `_ => "waiting",` 행을 지우면 VS Code의 **문제** 패널에 처리하지 않은 첫 값 `5`가 표시된다. [대기열 예제](examples/match.sal) · [패턴 문법과 실행 방법](docs/usage.md#match로-대기열-상태-분류하기)
 
 저장소 루트에서 다음 명령으로 경계값과 가드 동작을 AST·MIR·네이티브에서 대조한다. 예제에 포함된 두 테스트가 통과하면 `2 passed, 0 failed, 0 errors`가 나온다.
 
@@ -142,6 +142,12 @@ compiler/prototype/build/salus test --engines=both examples/match.sal
 `examples/pattern_bindings.sal`을 열고 **▶ 현재 파일 실행**을 누르면 `idle`, `ready 2`, `empty`, `review`가 차례로 나온다. `let … else`는 대기 중인 항목에서 일찍 반환하고, 두 다른 변형에서는 같은 이름 `count`를 다음 문장에 전달한다. 이어지는 `if let 1..=3 = count`는 해당 범위만 처리한다. 예제 11행의 `return`을 지우면 VS Code가 계속 진행할 수 있는 실패 블록을 `E_MATCH`로 표시한다. [예제 소스](examples/pattern_bindings.sal) · [패턴 바인딩 실습](docs/usage.md#패턴이-맞을-때-변수-바인딩하기)
 
 13행의 중단점 조건에 `if let 1..=3 = count { true } else { false }`를 넣으면 `ready 2`를 출력하기 직전에 멈춘다. 저장소 루트에서 빌드한 뒤 `compiler/prototype/build/salus test --engines=both examples/pattern_bindings.sal`로 같은 두 테스트를 AST·MIR·네이티브에서 대조할 수 있다. 기대 결과는 `2 passed, 0 failed, 0 errors`다.
+
+### 문자열 코드로 응답 분류하기
+
+VS Code에서 `examples/string_patterns.sal`을 열고 **▶ 현재 파일 실행**을 누른다. `REPLY|ACK`는 `accepted`, `REPLY|ack`는 `unknown`으로 분류된다. `match`의 마지막 `_ => "unknown",`을 지우면 린트가 나머지 문자열을 처리할 분기가 필요하다는 `E_MATCH`를 표시한다. 새 분기문은 `sal-match-str` 스니펫으로 시작할 수 있다. [실행 예제](examples/string_patterns.sal) · [예상 출력과 패턴 규칙](docs/usage.md#문자열-패턴으로-응답-분류하기)
+
+저장소 루트에서 `make -C compiler/prototype` 후 `compiler/prototype/build/salus test --engines=both examples/string_patterns.sal`을 실행하면 AST·MIR·네이티브에서 두 테스트를 대조한다. 기대 결과는 `2 passed, 0 failed, 0 errors`다.
 
 ### 요구사항 ID로 구현을 찾고 테스트 실행하기
 
