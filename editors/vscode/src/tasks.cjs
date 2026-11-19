@@ -162,10 +162,18 @@ function activateTasks(context) {
     const workers = native.get("jobWorkers", -1);
     if (!Number.isInteger(workers) || workers < -1 || workers > 64)
       throw new Error("salus.native.jobWorkers에 -1부터 64까지의 정수를 입력하세요.");
+    const orders = native.get("workerPriorities", []);
+    if (!Array.isArray(orders) || orders.length > 64 || orders.some(order =>
+      !Array.isArray(order) || !order.length || new Set(order).size !== order.length ||
+      order.some(grade => !["High", "Normal", "Low"].includes(grade))))
+      throw new Error("salus.native.workerPriorities에는 워커별로 High, Normal, Low를 중복 없이 나열하세요.");
+    if (orders.length && workers >= 0 && workers !== orders.length)
+      throw new Error("salus.native.jobWorkers를 -1 또는 워커별 우선순위 목록 수로 설정하세요.");
     const { output, release } = await build(target, options);
     try {
       const args = scheduleArgs({scheduleInput: options?.scheduleInput});
       if (workers >= 0) args.push("--job-workers", String(workers));
+      for (const order of orders) args.push("--job-worker-order", order.join(","));
       if (native.get("jobStats", false)) args.push("--job-stats");
       const job = await startTask(task(target, "실행", output.file, args, { compiler: false }), options);
       return { done: job.done.finally(release) };

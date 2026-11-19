@@ -726,6 +726,28 @@ python3 -IB review/thread-pool/measure_salus.py --repeat 11
 
 풀은 모든 스코프를 합해 대기·실행 중인 잡 256개와 캡처 입력 64 MiB를 허용한다. 초과 제출은 해당 호출에서 `E_RUNTIME`을 낸다. 캡처 크기는 인수 상자, 배열의 실제 저장 칸, 문자열 헤더·바이트를 더한다. 여러 잡이 같은 입력을 공유하면 각 잡에 그 크기를 계산한다. 큰 배치는 잡을 나눠 제출하고 `join_next`로 회수해 여유를 확보할 수 있다. VS Code 설정 `salus.native.jobWorkers`에서 워커 수를 바꾸고 `salus.native.jobStats`를 켜면 실행 터미널에서 같은 수치를 볼 수 있다. [실측과 입력 크기별 결과](prereg/thread-pool-jobs.md#salus-네이티브-잡의-실측)
 
+### 워커별로 잡 등급 선택하기
+
+위에서 빌드한 타일 프로그램에 워커 한 개와 두 개를 각각 지정한다.
+
+```sh
+"$workdir/tiles" --job-worker-order Low,High --job-stats
+"$workdir/tiles" --job-worker-order High,Normal --job-worker-order Low,Normal --job-stats
+```
+
+첫 명령에서 워커 1은 대기 중인 Low 타일을 먼저 꺼낸 뒤 High 타일을 처리한다. 두 번째 명령에서 High 타일은 워커 1, Low 타일은 워커 2가 받는다. 각 워커는 선호하는 큐가 비면 차순위인 Normal을 가져간다. 선호 등급에 새 잡이 계속 대기하면 그 워커에서 차순위 잡의 배정은 늦어질 수 있다. 같은 등급 안에서는 시작할 수 있는 잡을 제출 순서로 꺼낸다. 모든 담당 큐가 비어 있는 워커는 새 잡 통지를 기다린다. 두 명령 모두 결과를 제출 순서로 받아 `tiles 10, 100, adjusted 115`를 출력한다.
+
+첫 명령에서 실제로 얻은 두 행을 보면 `order=1`이 Low 타일에 붙는다.
+
+```text
+job-claim task=3 worker=1 priority=High order=2
+job-claim task=2 worker=1 priority=Low order=1
+```
+
+`--job-stats`의 `job-claim`에서 `worker`는 1부터 매긴 실제 워커 번호, `order`는 각 잡을 최초로 꺼낸 순번이다. 각 행은 스케줄러가 잡을 정리할 때 출력하므로 순번으로 비교한다. `--trace-tasks`의 `job-start`와 대기 승급은 프로그램이 결과와 패닉을 반영하는 참조 스케줄을 따른다. 미리 시작한 순수 계산이 현재 필요한 잡의 담당 워커를 점유하면 계산을 보류하고 같은 선택 규칙으로 다른 잡을 가져갈 수 있다. 보류한 계산은 같은 입력으로 다시 실행한다. [실행 순서와 검수 사례](prereg/thread-pool-jobs.md#salus의-워커별-배정)
+
+`--job-worker-order` 한 번이 워커 하나이며 최대 64개다. 한 목록에는 `High`, `Normal`, `Low` 중 맡길 등급만 공백 없이 한 번씩 적는다. 워커 수를 생략하거나 `--job-workers auto`를 쓰면 목록 수로 정한다. 숫자를 함께 주면 목록 수와 같아야 한다. 어느 워커도 받지 않는 등급을 제출하면 해당 `spawn_parallel` 위치에서 `E_RUNTIME`을 보고한다. 등급을 생략한 잡은 Normal이므로 그 잡을 쓸 때는 적어도 한 목록에 Normal을 넣는다.
+
 ## 가상 시계로 타임아웃 재현하기
 
 `task::timeout_at(3, async |s| { ... }).await`는 본문과 그 안에서 생성한 자식이 3틱 전에 끝나면 `true`를 반환한다. 3틱에 아직 작업이 남았으면 그 스코프를 취소하고, 자식의 가드까지 해제한 뒤 `false`를 반환한다. 예제의 자식은 5틱까지 잠들고 부모의 기한은 3틱이다. [실행할 소스](../examples/timeout.sal)

@@ -14,11 +14,16 @@
 
 namespace salus {
 
-namespace coop { class ScheduleRun; class ScheduleTape; }
+namespace coop {
+class ScheduleRun;
+class ScheduleTape;
+inline constexpr std::size_t kJobLimit = 256; // Uncollected jobs per scope and outstanding jobs in the native pool.
+}
 namespace replay { struct Fingerprint; }
 
 enum class JobPriority : std::int32_t { Low, Normal, High };
 inline constexpr std::array<std::string_view, 3> job_priority_names{"Low", "Normal", "High"};
+using WorkerPriorities = std::vector<std::vector<JobPriority>>; // One ordered list of accepted grades per native worker.
 
 inline std::optional<JobPriority> job_priority_named(std::string_view variant) {
     for (std::size_t i = 0; i < job_priority_names.size(); ++i)
@@ -205,6 +210,7 @@ struct RunOptions {
     const replay::Fingerprint* fingerprint = nullptr; // Identity embedded in a checked native replay.
     unsigned job_workers = 0;             // Zero selects the single-task reference executor.
     std::ostream* job_stats = nullptr;    // Optional native pool measurements, written by the coordinator.
+    WorkerPriorities worker_priorities{}; // Empty selects the original shared dispatch queue.
 };
 
 inline bool select_schedule(std::string_view order, RunOptions& options) {

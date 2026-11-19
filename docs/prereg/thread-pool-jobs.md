@@ -45,7 +45,11 @@
 
 **이미 유휴 상태인 워커에 차순위 잡이 새로 도착하는 경우도 측정했다.** `{RealTime, Batch}` 워커가 두 큐가 비었다고 확인한 직후, 실행 중인 풀의 `enqueue`로 Batch 한 건을 접수했다. 기본 설정에서는 세 번 모두 500ms 관찰 구간에 처리가 끝나지 않았고 `stop(false)`에서 처리됐다. 워커 생성 뒤 시작 전에 `set_wake_interval(std::chrono::milliseconds{5})`를 호출하면 세 번 모두 종료 요청 전에 처리됐다. 5ms는 큐를 다시 확인하는 주기다. 이 커밋의 typed 풀은 접수를 큐에 전달하며, 워커의 기본 대기는 자체 조건 변수를 사용한다. [풀의 접수](https://github.com/kcenon/thread_system/blob/0f284b585356edbe58f958da297cf68a8e40067b/src/impl/typed_pool/typed_thread_pool.cpp#L92-L103) · [워커 대기 방식](https://github.com/kcenon/thread_system/blob/0f284b585356edbe58f958da297cf68a8e40067b/src/core/thread_base.cpp#L141-L178) · [유휴 상태 재현 시험](../../review/thread-pool/worker_preferences.cpp)
 
-**현재 Salus에서 설정할 수 있는 것은 제출하는 잡의 등급과 풀의 워커 수다.** 모든 워커가 한 배정 큐를 공유하며 스케줄러가 대기 중인 잡을 전역 우선순위와 승급 규칙으로 고른다. 워커별 선호·차순위 목록은 후속 설계 항목이다. 도입하려면 워커가 선호하는 등급과 오래 기다린 잡의 승급이 겹칠 때의 선택 규칙, 담당 워커가 없는 등급의 처리, 참조 실행·재생의 결과 일치를 함께 정해야 한다. [Salus 스케줄러](../../compiler/prototype/scheduler.cpp) · [네이티브 워커가 잡을 받는 코드](../../compiler/prototype/cpu_job_pool.cpp)
+### Salus의 워커별 배정
+
+Salus에서도 네이티브 실행 시 워커별 등급 목록을 지정할 수 있다. 워커는 자기 목록을 앞에서부터 확인해 처음으로 잡을 꺼낼 수 있는 등급의 FIFO를 사용한다. 예를 들어 한 워커에 `Low,Normal,High`를 주고 세 등급의 짧은 잡 두 개씩을 함께 제출하면 Low 2개, Normal 2개, High 2개 순으로 계산한다. `High` 전담 워커와 `Low,Normal` 워커를 함께 두면 각 잡은 자기 등급을 허용하는 워커에서 실행한다. 어느 워커도 담당하지 않는 등급은 제출 위치에서 진단한다. 큐에 새 잡이 들어오면 대기 워커에 통지한다. [CLI 사용법](../usage.md#워커별로-잡-등급-선택하기) · [워커 큐 시험](../../tests/g2/cpu_job_pool.cpp)
+
+워커의 배정 순서는 프로그램이 결과와 패닉을 관찰하는 참조 스케줄과 독립적이다. 예를 들어 `Low,High` 워커 하나에 장시간 실행되는 Low 두 건과 High 한 건이 함께 대기하면 최초 배정 순서는 Low, Low, High다. 논리적으로는 High가 먼저이며, 이 잡을 받아야 할 워커가 무한 반복이나 긴 재귀에 묶일 수 있다. 미리 시작한 순수 계산은 4,096번의 취소 확인 지점마다 해당 잡이 큐에 있고 이를 맡을 모든 워커가 바쁜지 확인한다. 이때 워커는 계산을 보류하고 같은 등급 선택 규칙으로 다음 잡을 가져간다. 보류한 계산은 같은 워커가 원래 입력으로 다시 실행하며 최초 배정 순번을 유지한다. 사용자 소멸자를 실행할 수 있는 잡은 참조 스케줄상의 자기 차례에만 제출한다. [참조 스케줄러](../../compiler/prototype/scheduler.cpp) · [배정·패닉·재생 대조 시험](../../tests/g2/test_engines.py)
 
 ## Salus 런타임과의 접점
 

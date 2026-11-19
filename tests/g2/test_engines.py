@@ -6,6 +6,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -770,6 +771,89 @@ fn main() {
         self.assertEqual((hits.returncode, hits.stdout), (2, ""))
         self.assertIn("MIR hit traces require the reference executor", hits.stderr)
 
+    def test_native_cpu_pool_worker_preferences_choose_real_claims_and_keep_result_order(self):
+        grades = ["Low", "Normal", "High", "Normal", "High", "Low"]
+        body = "\n".join(f"s.spawn_parallel(identity({i}), task::Priority::{grade});"
+                         for i, grade in enumerate(grades, 1))
+        self.src.write_text("module worker_orders; fn identity(n: i32) -> i32 { n }\n"
+                            "async fn main() { task::scope(async |s| {\n" + body +
+                            "\nvar i: i32 = 1; while i <= 6 { let n = s.join_next().await; "
+                            "assert(n == i); io::println(n); i += 1; } }).await; }")
+        self.build("--trace-tasks")
+        reference = self.run_command(SALUS, "run", "--trace-tasks", self.src)
+        self.assertEqual((reference.returncode, reference.stdout), (0, "1\n2\n3\n4\n5\n6\n"), reference.stderr)
+        for orders, expected in ((["Low,Normal,High"], [[1, 6, 2, 4, 3, 5]]),
+                                 (["High", "Low,Normal"], [[3, 5], [1, 6, 2, 4]])):
+            flags = [arg for order in orders for arg in ("--job-worker-order", order)]
+            run = self.run_command(self.bin, "--job-workers", "auto", "--job-stats", *flags)
+            self.assertEqual((run.returncode, run.stdout), (0, reference.stdout), run.stderr)
+            trace = [line for line in run.stderr.splitlines() if not line.startswith(("job-sample ", "job-claim ", "job-pool "))]
+            self.assertEqual(trace, reference.stderr.splitlines())
+            claims = re.findall(r"^job-claim task=(\d+) worker=(\d+) priority=(\w+) order=(\d+)$", run.stderr, re.M)
+            self.assertEqual(sorted(int(order) for _, _, _, order in claims), list(range(1, 7)))
+            ordered = sorted(claims, key=lambda claim: int(claim[3]))
+            for worker, tasks in enumerate(expected, 1):
+                self.assertEqual([int(task) for task, slot, _, _ in ordered if int(slot) == worker], tasks)
+            self.assertTrue(all(grade == grades[int(task) - 1] for task, _, grade, _ in claims))
+            self.assertIn(f"job-pool workers={len(orders)} dispatched=6", run.stderr)
+            for path in ("v1", "v1.1/2"):
+                ast = self.run_command(SALUS, "run", "--trace-tasks", "--schedule-path", path, self.src)
+                self.assertEqual(ast.returncode, 0, ast.stderr)
+                replay = self.run_command(self.bin, "--schedule-path", path, *flags)
+                self.assertEqual((replay.returncode, replay.stdout, replay.stderr), (0, ast.stdout, ast.stderr))
+
+    def test_native_cpu_pool_long_preferred_jobs_are_both_claimed_before_fallback(self):
+        self.src.write_text('''module long_jobs;
+fn count_to(n: i32) -> i32 { var x: i32 = 0; while x < n { x += 1; } x }
+async fn main() {
+    task::scope(async |s| {
+        s.spawn_parallel(count_to(80000), task::Priority::Low);
+        s.spawn_parallel(count_to(80001), task::Priority::Low);
+        s.spawn_parallel(count_to(0), task::Priority::High);
+        let a = s.join_next().await;
+        let b = s.join_next().await;
+        let c = s.join_next().await;
+        io::println(a); io::println(b); io::println(c);
+    }).await;
+}''')
+        self.build("--trace-tasks")
+        reference = self.run_command(SALUS, "run", "--trace-tasks", self.src)
+        self.assertEqual((reference.returncode, reference.stdout), (0, "80000\n80001\n0\n"), reference.stderr)
+        run = self.run_command(self.bin, "--job-worker-order", "Low,High", "--job-stats")
+        self.assertEqual((run.returncode, run.stdout), (0, reference.stdout), run.stderr)
+        claims = re.findall(r"^job-claim task=(\d+) worker=1 priority=(\w+) order=(\d+)$", run.stderr, re.M)
+        self.assertCountEqual(claims, [("1", "Low", "1"), ("2", "Low", "2"), ("3", "High", "3")])
+        self.assertIn("job-pool workers=1 dispatched=3 peak-active=1", run.stderr)
+        trace = [line for line in run.stderr.splitlines() if not line.startswith(("job-sample ", "job-claim ", "job-pool "))]
+        self.assertEqual(trace, reference.stderr.splitlines())
+
+    def test_native_cpu_pool_worker_preferences_validate_profiles_and_reject_uncovered_jobs(self):
+        self.src.write_text("module grades; fn one() -> i32 { 1 }\nasync fn main() { io::println(1);\n"
+                            "    task::scope(async |s| { s.spawn_parallel(one()); }).await; }")
+        self.build()
+        for order in ("", ",Low", "High,", "normal", "High,High", "High, Low", "Critical"):
+            run = self.run_command(self.bin, "--job-worker-order", order)
+            self.assertEqual((run.returncode, run.stdout), (2, ""), order)
+            self.assertIn("--job-worker-order", run.stderr)
+        for flags in (["--job-workers", "0", "--job-worker-order", "Normal"],
+                      ["--job-worker-order", "Normal", "--job-workers", "2"],
+                      ["--job-worker-order", "Normal"] * 65):
+            run = self.run_command(self.bin, *flags)
+            self.assertEqual((run.returncode, run.stdout), (2, ""), run.stderr)
+        partial = self.run_command(self.bin, "--job-worker-order", "High,Low")
+        self.assertEqual((partial.returncode, partial.stdout), (1, "1\n"), partial.stderr)
+        self.assertRegex(partial.stderr, r":3:\d+: \[E_RUNTIME\] no native worker accepts CPU job priority Normal\n$")
+        ok = self.run_command(self.bin, "--job-worker-order", "Normal")
+        self.assertEqual((ok.returncode, ok.stdout, ok.stderr), (0, "1\n", ""))
+        last = self.run_command(self.bin, "--job-stats", *(["--job-worker-order", "High"] * 63),
+                                "--job-worker-order", "Normal")
+        self.assertEqual((last.returncode, last.stdout), (0, "1\n"), last.stderr)
+        self.assertIn("job-claim task=1 worker=64 priority=Normal order=1", last.stderr)
+        self.build("--trace-mir")
+        hits = self.run_command(self.bin, "--job-worker-order", "Normal")
+        self.assertEqual((hits.returncode, hits.stdout), (2, ""))
+        self.assertIn("MIR hit traces require the reference executor", hits.stderr)
+
     def test_native_cpu_pool_capture_lifetimes_and_resource_limits(self):
         source = '''module capture;
 fn score(rows: [[str; 2]; 2]) -> i32 {
@@ -796,8 +880,9 @@ async fn main() {
         self.src.write_text(source.replace("EXTRA", ""))
         self.build()
         text = "immutable" * 100
-        for workers in ("1", "4"):
-            run = self.run_command(self.bin, "--job-workers", workers, input=text + "\n")
+        for flags in (["--job-workers", "1"], ["--job-workers", "4"],
+                      ["--job-worker-order", "Low,Normal"] * 4):
+            run = self.run_command(self.bin, *flags, input=text + "\n")
             self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "done\n", ""))
         # Repeated arrays have just one physical cell. Shared text is charged once per capture.
         big = self.run_command(self.bin, "--job-workers", "2", input="x" * (320 * 1024) + "\n")
@@ -877,6 +962,12 @@ fn bomb(ok: bool) -> i32 { explode(ok) }
         for workers in ("1", "2", "4"):
             pooled = self.run_command(self.bin, "--job-workers", workers, timeout=6)
             self.assertEqual((pooled.returncode, pooled.stdout, pooled.stderr), (1, "", reference.stderr))
+        # An infinite or exponentially recursive Normal can claim the only worker
+        # eligible for the awaited High. It must still deliver the original panic.
+        for flags in (["--job-worker-order", "Normal,High"],
+                      ["--job-worker-order", "Normal,High", "--job-worker-order", "Normal"]):
+            pooled = self.run_command(self.bin, *flags, timeout=6)
+            self.assertEqual((pooled.returncode, pooled.stdout, pooled.stderr), (1, "", reference.stderr))
         # Choosing the ordered job makes the double panic observable at its actual source.
         self.src.write_text(program('s.spawn_parallel(bomb(false));'))
         self.build()
@@ -887,6 +978,8 @@ fn bomb(ok: bool) -> i32 { explode(ok) }
             self.assertIn(message, reference.stderr)
             pooled = self.run_command(self.bin, "--job-workers", "4", "--schedule-path", path)
             self.assertEqual((pooled.returncode, pooled.stdout, pooled.stderr), (status, "", reference.stderr))
+            routed = self.run_command(self.bin, "--job-worker-order", "Normal", "--schedule-path", path)
+            self.assertEqual((routed.returncode, routed.stdout, routed.stderr), (status, "", reference.stderr))
 
     def test_cpu_job_priority_aging_fifo_and_ordered_results(self):
         source = '''module jobs;
@@ -924,7 +1017,8 @@ async fn main() {
         starts += [(i, "High") for i in range(18, 23)]
         expected = [f"task={n} job-start priority={level}" for n, level in starts]
         commands = ([SALUS, "run", "--trace-tasks", self.src],
-                    [SALUS, "run", "--engine", "mir", "--trace-tasks", self.src], [self.bin])
+                    [SALUS, "run", "--engine", "mir", "--trace-tasks", self.src], [self.bin],
+                    [self.bin, "--job-worker-order", "Low,Normal,High"])
         for cmd in commands:
             run = self.run_command(*cmd)
             self.assertEqual((run.returncode, run.stdout), (0, "2\n"), run.stderr)
@@ -986,8 +1080,9 @@ async fn main() {
 }'''
         self.check_effects(source, ["audit:inner", "false", "8"])
         self.build()
-        for workers in ("1", "4"):
-            run = self.run_command(self.bin, "--job-workers", workers)
+        for flags in (["--job-workers", "1"], ["--job-workers", "4"],
+                      ["--job-worker-order", "Low,High,Normal"]):
+            run = self.run_command(self.bin, *flags)
             self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "false\n8\n", "audit:inner\n"))
 
     def test_channel_backpressure_fifo_and_nested_await_preserve_owners(self):

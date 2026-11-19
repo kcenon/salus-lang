@@ -47,8 +47,6 @@ struct Channel {
     std::deque<Waiter*> receivers;
 };
 
-// Accepted but uncollected CPU jobs per scope; one more submission is rejected before scheduling.
-inline constexpr std::size_t kJobLimit = 256;
 inline constexpr std::size_t kPoolCaptureLimit = 64 * 1024 * 1024;
 
 // Result slot of one accepted CPU job, shared by the job's task and its scope's queue.
@@ -144,6 +142,7 @@ private:
     Routine<int> pooled_result();
     Task* next_pool_job();
     void dispatch_pool_job(Task& task);
+    void dispatch_by_worker_order(Task& selected);
     void stop_pool_jobs();
     void finish(Task* t, int& main_result);
     void complete_job(Task& t, std::int32_t value);
@@ -176,10 +175,12 @@ private:
     std::uint64_t jobs_dispatched_ = 0;
     unsigned job_workers_;
     std::ostream* job_stats_;
+    WorkerPriorities worker_priorities_;
     std::unique_ptr<CpuJobPool> pool_;
     unsigned reserved_workers_ = 0; // Admitted callbacks retain their slot until their logical turn.
     std::uint64_t pool_dispatched_ = 0;
-    std::size_t pool_jobs_ = 0, waiting_jobs_ = 0, capture_bytes_ = 0;
+    std::size_t pool_jobs_ = 0, capture_bytes_ = 0;
+    std::atomic<std::size_t> waiting_jobs_{0};
     std::size_t peak_pending_ = 0, peak_bytes_ = 0;
     std::map<TaskId, std::unique_ptr<Task>> tasks_;
     std::exception_ptr first_error_;

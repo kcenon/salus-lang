@@ -48,10 +48,18 @@ struct PoolTicket {
     bool dispatched = false;
     bool allow_ahead = false;
     std::uint64_t submitted_at = 0;
+    CpuJobPool::Claim claim{};
 };
 
-thread_local const std::atomic_bool* active_stop = nullptr;
-thread_local const ScheduleRun* ordered_schedule = nullptr;
+constexpr unsigned help_interval = 4096;
+struct PoolExecution {
+    const std::atomic_bool& stop;
+    const ScheduleRun* schedule;
+    CpuJobPool* pool;
+    unsigned worker;
+    unsigned remaining = help_interval;
+};
+thread_local PoolExecution* active_job = nullptr;
 struct DiscardedJob {};
 
 struct JobChoice {
@@ -69,11 +77,18 @@ struct JobChoice {
 } // namespace
 
 void poll_pool_job() {
-    if (active_stop && active_stop->load(std::memory_order_relaxed)) throw DiscardedJob{};
+    if (!active_job) return;
+    auto& job = *active_job;
+    if (job.stop.load(std::memory_order_relaxed)) throw DiscardedJob{};
+    if (job.pool && --job.remaining == 0) {
+        job.remaining = help_interval;
+        job.pool->yield_for_awaited(job.worker);
+        if (job.stop.load(std::memory_order_relaxed)) throw DiscardedJob{};
+    }
 }
 
 void finish_pool_schedule() {
-    if (ordered_schedule) ordered_schedule->finish();
+    if (active_job && active_job->schedule) active_job->schedule->finish();
 }
 
 struct Scheduler::Task {
@@ -215,7 +230,10 @@ Channel::Channel(std::int32_t positive_capacity) : capacity(positive_capacity) {
 Scheduler::Scheduler(const RunOptions& options, TaskHit hit)
     : child_first_(options.child_first), newest_first_(options.newest_first), choices_(options.choices), tape_(options.tape),
       trace_(options.task_trace), hit_(std::move(hit)), job_workers_(options.job_workers),
-      job_stats_(options.job_stats) {}
+      job_stats_(options.job_stats), worker_priorities_(options.worker_priorities) {
+    if (!worker_priorities_.empty() && worker_priorities_.size() != job_workers_)
+        throw std::invalid_argument("native worker count and priority lists must match");
+}
 
 Scheduler::~Scheduler() {
     clear_tasks();
@@ -294,6 +312,12 @@ Routine<int> Scheduler::spawn_job(std::shared_ptr<Group> group, Routine<int> chi
         fail("job", pos, "native CPU pool limit of 256 pending or running jobs");
     if (job_workers_ && capture_bytes > kPoolCaptureLimit - capture_bytes_)
         fail("job", pos, "native CPU pool capture limit of 64 MiB exceeded");
+    if (!worker_priorities_.empty() && std::none_of(worker_priorities_.begin(), worker_priorities_.end(),
+            [priority](const auto& order) { return std::find(order.begin(), order.end(), priority) != order.end(); })) {
+        const auto name = job_priority_names.at(static_cast<unsigned>(priority));
+        const auto message = "no native worker accepts CPU job priority " + std::string(name);
+        fail("job", pos, message.c_str());
+    }
     auto job = std::make_shared<JobResult>();
     std::shared_ptr<PoolTicket> ticket;
     if (kernel) {
@@ -363,30 +387,72 @@ Scheduler::Task* Scheduler::next_pool_job() {
     return next->pooled->allow_ahead ? next : nullptr;
 }
 
-void Scheduler::dispatch_pool_job(Task& t) {
-    auto ticket = t.pooled;
-    ticket->result = pool_->submit([fn = std::exchange(ticket->kernel, {}), ticket, job = t.job,
-                                    schedule = choices_, measure = job_stats_ != nullptr]() mutable {
-        struct Reset { ~Reset() { active_stop = nullptr; ordered_schedule = nullptr; } } reset;
-        active_stop = &ticket->stop;
-        if (!ticket->allow_ahead) ordered_schedule = schedule;
-        if (measure) job->started_time = std::chrono::steady_clock::now();
+static auto kernel_callback(const std::shared_ptr<PoolTicket>& ticket, const std::shared_ptr<JobResult>& job,
+                            ScheduleRun* schedule, bool measure, CpuJobPool* ordered_pool,
+                            std::atomic<std::size_t>& waiting) {
+    return [fn = std::exchange(ticket->kernel, {}), ticket, job, schedule, measure, ordered_pool,
+            &waiting](CpuJobPool::Claim claim) {
+        PoolExecution execution{ticket->stop, ticket->allow_ahead ? nullptr : schedule,
+                                ticket->allow_ahead ? ordered_pool : nullptr, claim.worker};
+        struct Restore {
+            PoolExecution* previous;
+            ~Restore() { active_job = previous; }
+        } restore{std::exchange(active_job, &execution)};
+        const bool first = !ordered_pool || !ticket->claim.order;
+        if (ordered_pool && first) {
+            ticket->claim = claim;
+            --waiting;
+        }
+        if (first && measure) job->started_time = std::chrono::steady_clock::now();
         poll_pool_job();
         return fn();
-    });
-    ticket->dispatched = true;
+    };
+}
+
+void Scheduler::dispatch_pool_job(Task& t) {
+    auto callback = kernel_callback(t.pooled, t.job, choices_, job_stats_ != nullptr, nullptr, waiting_jobs_);
+    t.pooled->result = pool_->submit([fn = std::move(callback)] { return fn({}); });
+    t.pooled->dispatched = true;
     ++reserved_workers_;
     ++pool_dispatched_;
     --waiting_jobs_;
 }
 
+// Make one snapshot visible to the workers. An ordered (possibly destructing) kernel
+// becomes eligible only at its logical turn. Independent kernels keep FIFO in each grade.
+void Scheduler::dispatch_by_worker_order(Task& selected) {
+    std::vector<CpuJobPool::Job> jobs;
+    std::vector<PoolTicket*> tickets;
+    auto enqueue = [&](Task& t) {
+        tickets.push_back(t.pooled.get());
+        jobs.push_back({t.id, t.job->priority,
+                        kernel_callback(t.pooled, t.job, choices_, job_stats_ != nullptr, pool_.get(), waiting_jobs_)});
+    };
+    if (!selected.pooled->dispatched) enqueue(selected);
+    for (const auto& lane : pending_jobs_) {
+        for (const auto id : lane) {
+            Task& t = *tasks_.at(id);
+            if (t.pooled && !t.pooled->dispatched && t.pooled->allow_ahead) enqueue(t);
+        }
+    }
+    auto futures = pool_->submit_prioritized(selected.id, std::move(jobs));
+    for (std::size_t i = 0; i < tickets.size(); ++i) {
+        tickets[i]->dispatched = true;
+        tickets[i]->result = std::move(futures[i]);
+    }
+}
+
 Routine<int> Scheduler::pooled_result() {
     Task& selected = *current_;
     if (!pool_) {
-        try { pool_ = std::make_unique<CpuJobPool>(job_workers_); }
+        try { pool_ = std::make_unique<CpuJobPool>(job_workers_, worker_priorities_); }
         catch (const std::system_error& error) {
             throw Diagnostic{selected.job->pos, "E_RUNTIME", "cannot start CPU job pool: " + error.code().message()};
         }
+    }
+    if (!worker_priorities_.empty()) {
+        dispatch_by_worker_order(selected);
+        co_return selected.pooled->result.get();
     }
     // Every committed result releases a slot. Admit the new logical head before
     // looking ahead so an infinite speculative job can never block it.
@@ -518,9 +584,19 @@ void Scheduler::retire(TaskId id) {
         if (t->pooled && t->pooled->dispatched) {
             if (t->pooled->result.valid()) {
                 t->pooled->stop.store(true, std::memory_order_relaxed);
+                if (pool_ && !worker_priorities_.empty()) pool_->cancel_queued(id);
                 t->pooled->result.wait();
             }
-            --reserved_workers_;
+            if (worker_priorities_.empty()) {
+                --reserved_workers_;
+            } else if (t->pooled->claim.order == 0) {
+                --waiting_jobs_; // Cancelled before any worker claimed the callback.
+            } else if (job_stats_) {
+                const auto claim = t->pooled->claim;
+                *job_stats_ << "job-claim task=" << id << " worker=" << (claim.worker + 1)
+                            << " priority=" << job_priority_names.at(static_cast<unsigned>(t->job->priority))
+                            << " order=" << claim.order << '\n';
+            }
         } else if (t->pooled || !t->started) {
             --waiting_jobs_;
         }
@@ -788,7 +864,9 @@ int Scheduler::run(Routine<int> main, Position main_pos, std::int32_t initial_ti
         }
     }
     if (job_stats_) {
-        *job_stats_ << "job-pool workers=" << (pool_ ? job_workers_ : 0) << " dispatched=" << (pool_ ? pool_dispatched_ : jobs_dispatched_)
+        auto dispatched = pool_ ? pool_dispatched_ : jobs_dispatched_;
+        if (pool_ && !worker_priorities_.empty()) dispatched = pool_->claims();
+        *job_stats_ << "job-pool workers=" << (pool_ ? job_workers_ : 0) << " dispatched=" << dispatched
                     << " peak-active=" << (pool_ ? pool_->peak_active() : (jobs_dispatched_ ? 1 : 0))
                     << " peak-pending=" << peak_pending_ << " peak-capture-bytes=" << peak_bytes_ << '\n';
     }

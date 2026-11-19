@@ -778,6 +778,10 @@ async function checkRunAndBuild(vscode, work, extension) {
     await config.update("native.jobWorkers", 2, target);
     await config.update("native.jobStats", true, target);
     assert.deepEqual(await command(run, 2), [build, { process: output, args: ["--job-workers", "2", "--job-stats"], code: 0 }]);
+    await config.update("native.workerPriorities", [["Low", "Normal"], ["High"]], target);
+    assert.deepEqual(await command(run, 2), [build, { process: output, args: ["--job-workers", "2",
+      "--job-worker-order", "Low,Normal", "--job-worker-order", "High", "--job-stats"], code: 0 }]);
+    await config.update("native.workerPriorities", undefined, target);
     await config.update("native.jobWorkers", undefined, target);
     await config.update("native.jobStats", undefined, target);
     await replace(changed.replace("saved editor", "new binary"));

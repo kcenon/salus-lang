@@ -115,7 +115,7 @@ $ salus build --release
 
 ### VS Code에서 프로젝트 실행하기
 
-Salus 확장 0.29.0에는 AST·MIR 인터프리터와 CPU 잡 워커 풀을 지원하는 네이티브 컴파일러가 들어 있다. 폴더로 연 저장소에서 `examples/prototype.sal`을 열고 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 차례로 표시된다. 네이티브 빌드에는 `clang++`가 필요하다. [확장 설치와 실행 예제](editors/vscode/README.md#편집기에서-실행하고-빌드하기)
+Salus 확장 0.30.0에는 AST·MIR 인터프리터와 CPU 잡 워커 풀을 지원하는 네이티브 컴파일러가 들어 있다. 폴더로 연 저장소에서 `examples/prototype.sal`을 열고 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 차례로 표시된다. 네이티브 빌드에는 `clang++`가 필요하다. [확장 설치와 실행 예제](editors/vscode/README.md#편집기에서-실행하고-빌드하기)
 
 시작 파일을 고정하려면 편집기 **… → 프로젝트 실행 구성에 추가**에서 실행 방식을 고른다. **실행 및 디버그** 목록에서 추가한 구성을 선택하면 다른 파일을 편집하는 중에도 **Ctrl+F5**로 그 프로그램을 실행하고 **F5**로 디버깅한다. 저장한 태스크 스케줄도 같은 명령으로 `.vscode/launch.json`에 추가할 수 있다. [프로젝트 실행 구성](editors/vscode/README.md#프로젝트의-시작-파일과-실행-방식-지정하기) · [스케줄 재현](editors/vscode/README.md#탐색한-결과를-저장하고-다시-열기)
 
@@ -228,7 +228,7 @@ python3 -IB tools/verify.py --hazard HZ-P0-08 --json
 
 채널을 기다리는 태스크는 `s.spawn`으로 실행하고 독립 계산은 `s.spawn_parallel`로 제출한다. 두 번째 인수로 개별 잡의 우선순위 `task::Priority::Low`, `Normal`, `High`를 선택한다. 기본값은 `Normal`이다. 참조 실행기는 준비된 CPU 잡에서 우선순위와 대기 순서로 다음 잡을 고른다. `s.join_next().await`는 제출 순서대로 결과를 돌려준다. [동작하는 예제](examples/cpu_jobs.sal) · [우선순위와 스코프 사용법](docs/usage.md#cpu-잡의-우선순위와-결과-확인하기)
 
-Salus 워커들은 스케줄러가 배정하는 잡을 함께 처리한다. 현재 Salus에는 워커별 선호 등급 설정이 없다. 비교한 `thread_system`의 typed worker에서는 워커마다 `Batch → RealTime`처럼 목록을 지정할 수 있다. 시험에서 이 워커는 Batch 큐가 비자 RealTime을 처리했고, 목록 밖의 Background 잡은 해당 등급을 맡는 워커가 가져갔다. [워커별 선호·차순위 실측과 재현 방법](docs/prereg/thread-pool-jobs.md#워커별-선호-등급과-차순위)
+네이티브 실행 파일은 **워커마다 먼저 처리할 잡 등급과 차순위**를 받을 수 있다. `--job-worker-order High,Normal --job-worker-order Low,Normal`은 워커 두 개를 만든다. 첫 워커는 High, 둘째 워커는 Low를 먼저 꺼낸다. 각자 선호하는 큐가 비면 Normal을 처리한다. 잡이 도착하면 해당 등급을 맡은 유휴 워커가 깨어난다. [설정과 실제 배정 순서 확인](docs/usage.md#워커별로-잡-등급-선택하기) · [원본 C++ 풀과의 비교](docs/prereg/thread-pool-jobs.md#워커별-선호-등급과-차순위)
 
 ```sh
 make -C compiler/prototype
@@ -236,9 +236,10 @@ compiler/prototype/build/salus run --trace-tasks examples/cpu_jobs.sal
 workdir=$(mktemp -d)
 compiler/prototype/build/salus build --trace-tasks -o "$workdir/jobs" examples/cpu_jobs.sal
 "$workdir/jobs" --job-stats
+"$workdir/jobs" --job-worker-order Low,High --job-stats
 ```
 
-일반 네이티브 실행 파일은 첫 CPU 잡에서 최대 4개의 워커를 자동으로 시작해 재사용한다. 두 타일이 대기 중이면 스케줄러는 합계가 100인 `High`를 먼저 워커에 보낸다. 프로그램은 먼저 제출한 10부터 받아 `tiles 10, 100, adjusted 115`를 출력한다. `--job-workers 0`은 순차 참조 실행을, `--job-workers 1`부터 `64`까지는 고정 크기 풀을 선택한다. VS Code의 **네이티브 빌드 후 실행**에도 같은 기본값이 적용된다. [워커 수 설정과 검수 방법](docs/usage.md#네이티브-워커-풀로-잡-실행하기)
+일반 네이티브 실행 파일은 첫 CPU 잡에서 최대 4개의 워커를 자동으로 시작해 재사용한다. 첫 명령의 기본 배정에서는 합계가 100인 `High`를 먼저 워커에 보낸다. 둘째 명령의 단일 워커는 합계가 10인 `Low`를 먼저 꺼낸다. 프로그램은 먼저 제출한 10부터 받아 `tiles 10, 100, adjusted 115`를 출력한다. `--job-workers 0`은 순차 참조 실행을, `--job-workers 1`부터 `64`까지는 고정 크기 풀을 선택한다. VS Code의 **네이티브 빌드 후 실행**에도 같은 기본값이 적용된다. [워커 수 설정과 검수 방법](docs/usage.md#네이티브-워커-풀로-잡-실행하기)
 
 Apple M1에서 Salus로 작성한 4096×1024 영상 집계의 중앙값은 순차 직접 호출 33.64 ms, 256행씩 묶은 4워커 실행 12.59 ms였다. 512×256 영상을 4행씩 128개 잡으로 나눈 경우에는 순차 4.28 ms, 4워커 5.29 ms였다. [Salus 프로그램, 두 차례 측정과 재현 명령](docs/prereg/thread-pool-jobs.md#salus-네이티브-잡의-실측)
 
