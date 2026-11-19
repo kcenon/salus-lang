@@ -538,6 +538,15 @@ public:
 private:
     using Scope = Bindings<Type>;
 
+    // A task body or a predicate starts a new control-flow boundary. A loop
+    // inside it can still handle its own jumps.
+    struct LoopTarget {
+        bool*& target;
+        bool* previous;
+        LoopTarget(bool*& current, bool* next) : target(current), previous(std::exchange(current, next)) {}
+        ~LoopTarget() { target = previous; }
+    };
+
     // -- Declarations -------------------------------------------------------
 
     Type resolve_type(const TypeRef& ref) const {
@@ -733,6 +742,7 @@ private:
     }
 
     void check_predicate(const Expr& predicate, const Scope& scope) {
+        const LoopTarget boundary(loop_break_, nullptr);
         const bool previous = std::exchange(in_contract_, true);
         const Type type = check_expr(predicate, scope);
         in_contract_ = previous;
@@ -1034,9 +1044,12 @@ private:
         // integer context only needs to retype results whose context changed.
         // In particular its condition and its local let initializers stay resolved.
         const auto known = analysis_.exprs.find(&e);
-        if (known != analysis_.exprs.end() && known->second.i32_context == want_i32 &&
-            expect == nullptr && !known->second.had_array_context) {
-            return known->second.type;
+        if (known != analysis_.exprs.end()) {
+            const bool same_context = known->second.i32_context == want_i32 &&
+                                      expect == nullptr && !known->second.had_array_context;
+            // A loop's result is independent of the surrounding value context.
+            if (same_context || e.kind == Expr::Kind::While || e.kind == Expr::Kind::WhileLet)
+                return known->second.type;
         }
         const Type result = resolve_expr(e, scope, want_i32, expect);
         ExprInfo& info = analysis_.exprs.at(&e);
@@ -1057,6 +1070,15 @@ private:
             return record(e, simple_type(Kind::Bool));
         case Expr::Kind::If:
             return check_if(e, scope, want_i32, expect);
+        case Expr::Kind::While: case Expr::Kind::WhileLet:
+            return check_while(e, scope);
+        case Expr::Kind::Break: case Expr::Kind::Continue: {
+            const bool stop = e.kind == Expr::Kind::Break;
+            if (!loop_break_) fail(e.pos, "E_TYPE", std::string(stop ? "`break`" : "`continue`") +
+                                   " requires an enclosing loop in the same function, task body or predicate");
+            if (stop) *loop_break_ = true;
+            return record(e, simple_type(Kind::Never));
+        }
         case Expr::Kind::Match: case Expr::Kind::IfLet:
             return check_match(e, scope, want_i32, expect);
         case Expr::Kind::Block: {
@@ -1262,6 +1284,35 @@ private:
         return common;
     }
 
+    Type check_while(const Expr& e, const Scope& scope) {
+        bool has_break = false;
+        const LoopTarget target(loop_break_, &has_break);
+        const Expr& head = e.args.front();
+        const bool patterned = e.kind == Expr::Kind::WhileLet;
+        const Type subject = check_expr(head, scope, patterned && integer_patterns(e.arms.front().patterns));
+        Scope body{&scope, {}};
+        bool always = head.kind == Expr::Kind::Boolean && head.text == "true";
+        if (patterned) {
+            if (subject.kind == Kind::Void) fail(head.pos, "E_TYPE", "a pattern requires a value");
+            const auto& patterns = e.arms.front().patterns;
+            Type type = subject;
+            if (type.kind == Kind::Never) {
+                type = simple_type(Kind::Int32);
+                infer_pattern_type(type, patterns);
+            }
+            PatternDomain domain(type);
+            bool reachable = false;
+            body = check_alternatives(patterns, domain, scope, false, reachable);
+            always = !domain.missing();
+            analysis_.exprs.at(&head).pattern_exhaustive = always;
+        } else {
+            require_assignable(simple_type(Kind::Bool), subject, head.pos, "`while` condition");
+        }
+        const Expr& block = e.args.back();
+        require_assignable(void_type(), check_expr(block, body), block.pos, "loop body");
+        return record(e, !has_break && (always || subject.kind == Kind::Never) ? simple_type(Kind::Never) : void_type());
+    }
+
     Type check_pattern_let(const Statement& st, Scope& scope) {
         Type type = binding_type(st, scope, integer_patterns(st.patterns));
         if (type.kind == Kind::Never) {
@@ -1275,8 +1326,11 @@ private:
         analysis_.exprs.at(&st.values.front()).pattern_exhaustive = !missing;
         if (st.values.size() == 2) {
             const Expr& fallback = st.values[1];
-            if (check_expr(fallback, scope).kind != Kind::Never)
-                fail(fallback.pos, "E_MATCH", "the `else` block of a pattern binding must exit. Add a return or use `if let`");
+            if (check_expr(fallback, scope).kind != Kind::Never) {
+                const char* hint = loop_break_ ? "Use a break, continue or return, or use `if let`" :
+                                                 "Add a return or use `if let`";
+                fail(fallback.pos, "E_MATCH", std::string("the `else` block of a pattern binding must exit. ") + hint);
+            }
         } else if (missing) {
             fail(st.patterns.front().pos, "E_MATCH", "refutable let pattern: missing " + domain.witness(*missing) +
                  ". Add an `else` block that exits");
@@ -1956,6 +2010,7 @@ private:
     // Checks the body of task::scope or task::timeout_at under a fresh
     // binder (type TaskScope) that shadows outer names; the body is void.
     void check_scope_body(const Expr& e, const Expr& block, const Scope& scope, const char* what) {
+        const LoopTarget boundary(loop_break_, nullptr);
         Scope binder{&scope, {}};
         binder.locals.emplace(e.text, simple_type(Kind::TaskScope));
         ++scope_depth_;
@@ -2477,6 +2532,7 @@ private:
     const Program& program_;
     const Function* current_function_ = nullptr;
     bool in_contract_ = false;
+    bool* loop_break_ = nullptr;     // Set when a break targets the current loop.
     Callers callers_;
     std::unordered_set<const Function*> writes_output_;
     std::unordered_set<const Function*> reads_input_; // Functions that call io::read_line directly.
@@ -2616,6 +2672,7 @@ public:
 private:
     // The owned part of the value is held in returns_ while the exception travels.
     struct FunctionReturn { Value value; };
+    enum class LoopJump { Break, Continue };
 
     const ExprInfo& info(const Expr& e) const { return analysis_.exprs.at(&e); }
 
@@ -2898,6 +2955,9 @@ private:
         } catch (FunctionReturn&) {
             drain(mark);
             throw;
+        } catch (LoopJump) {
+            drain(mark);
+            throw;
         } catch (const coop::Cancelled&) {
             drain(mark);
             throw;
@@ -2995,6 +3055,31 @@ private:
         co_return Value{};
     }
 
+    coop::Routine<Value> eval_while(const Expr& e, Env& env) {
+        const std::size_t mark = owned_.size();
+        for (;;) {
+            try {
+                Value subject = co_await eval(e.args.front(), env);
+                Env local{&env, {}};
+                if (e.kind == Expr::Kind::WhileLet) {
+                    const Pattern* p = selected(e.arms.front().patterns, subject);
+                    if (!p) { drain(mark); break; }
+                    drain(project(*p, subject, local, mark, false));
+                } else {
+                    drain(mark);
+                    if (!subject.boolean) break;
+                }
+                co_await eval(e.args.back(), local);
+            } catch (LoopJump jump) {
+                drain(mark);
+                if (jump == LoopJump::Break) break;
+                continue;
+            }
+            drain(mark);
+        }
+        co_return Value{};
+    }
+
     coop::Routine<Value> eval_match(const Expr& e, Env& env) {
         const std::size_t head = owned_.size();
         Value subject = co_await eval(e.args.front(), env);
@@ -3048,6 +3133,9 @@ private:
             co_return Value{};
         }
         case Expr::Kind::Match: case Expr::Kind::IfLet: co_return co_await eval_match(e, env);
+        case Expr::Kind::While: case Expr::Kind::WhileLet: co_return co_await eval_while(e, env);
+        case Expr::Kind::Break: throw LoopJump::Break;
+        case Expr::Kind::Continue: throw LoopJump::Continue;
         case Expr::Kind::Block: {
             Env local{&env, {}};
             co_return co_await eval_block(e.body, local);

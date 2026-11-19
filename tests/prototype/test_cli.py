@@ -2221,6 +2221,92 @@ fn main() { io::println(f(7)); }''', "3\n")
         changed = self.revision()
         self.assertEqual([c["after"]["name"] for c in self.impact(escaped + ".." + changed)["changes"]], ["flag"])
 
+    def test_while_loops_check_heads_bodies_and_jump_boundaries(self):
+        for stmt, code, detail in [
+            ("break;", "E_TYPE", "enclosing loop"), ("continue;", "E_TYPE", "enclosing loop"),
+            ("while 1 {}", "E_TYPE", "condition"), ("while false { 3 }", "E_TYPE", "loop body"),
+            ("while false { unknown; }", "E_NAME", "unknown"),
+            ("while false { break 1; }", "E_SYNTAX", "break"),
+            ("while let 1 if true = 1 {}", "E_SYNTAX", "guard"),
+            ("while let 1 = false {}", "E_TYPE", "bool pattern"),
+            ('while let "secret" = Phi::new("PRIVATE-SENTINEL") {}', "E_PHI", "protected"),
+            ("while true { assert({ break; true }); }", "E_TYPE", "enclosing loop"),
+            ("while let value = 1 { break; } io::println(value);", "E_NAME", "value"),
+        ]:
+            with self.subTest(stmt=stmt):
+                self.assertIn(detail, self.reject(program(stmt), code))
+        self.reject('module m; async fn main() { while true { task::scope(async |s| { continue; }).await; } }', "E_TYPE")
+        self.reject('module m; fn missing(b: bool) -> i32 { while b { return 7; } } fn main() {}', "E_TYPE")
+        self.valid('module m; fn choose() -> i32 { let seven: i32 = 7; while let n = seven { return n; } } '
+                   'fn main() { while true { assert({ while true { break; } true }); break; } io::println(choose()); }',
+                   "7\n")
+
+    def test_while_loops_check_outer_moves_on_back_edges_and_exits(self):
+        prefix = GUARDS.replace('trace::audit(self.label);', '') + 'struct Pair { a: Guard; b: Guard; } fn take(g: Guard) {} '
+        for body, detail in [
+            ('while flag { take(p.a); }', "p.a"),
+            ('while flag { if flag { take(p.b); continue; } break; }', "p.b"),
+            ('while let g = p.a { take(g); }', "p.a"),
+            ('while { take(p.a); flag } {}', "p.a"),
+            ('while true { take(p.a); break; } io::println(p.a.label);', "p.a"),
+            ('while flag { take(p.a); break; } take(p.a);', "p.a"),
+            ('while flag { while true { take(p.a); break; } }', "p.a"),
+        ]:
+            with self.subTest(body=body):
+                self.assertIn(detail, self.reject(prefix + 'fn visit(p: Pair, flag: bool) {' + body + '} fn main() {}', "E_MOVE"))
+        self.valid(prefix + '''fn visit(p: Pair, flag: bool) {
+    while false { take(p.a); }
+    while flag { if flag { take(p.a); break; } return; }
+    io::println(p.b.label);
+}
+fn main() { visit(Pair { a: make("a"), b: make("b") }, true); }''', "b\n")
+
+    def test_while_loops_repl_navigation_and_debug_header(self):
+        example = ROOT / "examples/loops.sal"
+        self.assertEqual(self.fmt(example.read_bytes()).stdout, example.read_bytes())
+        cases = self.suite("--engines=both", target=example)["cases"]
+        self.assertTrue(all(c["status"] == "passed" for c in cases))
+        self.assertEqual(len(cases), 2)
+        source = example.read_text()
+        index = self.inspect(source)
+        decl = next(i for i,s in enumerate(index["symbols"]) if s["name"] == "code" and
+                    s["range"]["start"]["line"] == source.splitlines().index("    while let Record::Line(code) = read_record() {"))
+        uses = [o for o in index["occurrences"] if o.get("symbol") == decl]
+        self.assertGreaterEqual(len(uses), 4)
+        run = self.repl('let n = AtomicI32::new(0)\nwhile n.load() < 3 { n.store(n.load() + 1); }\nn.load()\n'
+                        'break\n:quit\n')
+        self.assertEqual((run.returncode,run.stdout.splitlines()), (0, ["n : AtomicI32", "3"]))
+        self.assertIn("cell:1:1: [E_TYPE]", run.stderr)
+        self.write('module debug;\nfn main() {\n    let n = AtomicI32::new(0);\n'
+                   '    while n.load() < 3 {\n        let count = n.load();\n        n.store(count + 1);\n    }\n}\n')
+        dbg = subprocess.run([str(BINARY), "debug", str(self.source)], input="b 4\n" + "c\n" * 5,
+                             text=True, capture_output=True, timeout=10)
+        self.assertEqual(dbg.returncode, 0, dbg)
+        self.assertEqual(dbg.stderr.count("[breakpoint]"), 4, dbg.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_while_loops_hot_reload_pins_active_iterations(self):
+        source = '''module edit;
+fn show() {
+    let counter = AtomicI32::new(0);
+    while counter.load() < 2 {
+        let i = counter.load();
+        io::println(i);
+        counter.store(i + 1);
+    }
+}
+fn main() { show(); show(); }
+'''
+        self.write(source)
+        with self.live_debugger() as (child, prompt):
+            prompt("b 6")
+            self.assertIn("[breakpoint]", prompt("continue"))
+            self.write(source.replace("< 2", "< 1").replace("io::println(i)", "io::println(i + 8)"))
+            self.assertIn("revision 2", prompt("reload"))
+            prompt("d 6")
+            out, err = child.communicate(b"continue\n", timeout=10)
+            self.assertEqual((child.returncode, out), (0, b"0\n1\n8\n"), err)
+
     def test_pattern_bindings_totality_names_and_types(self):
         decl = 'module m; enum E { A(i32), B { n:i32 }, C } '
         for statement, code, text in [

@@ -291,6 +291,69 @@ private:
         active_.resize(mark);
     }
 
+    struct LoopTargets {
+        Index mark, head;
+        std::vector<Index> exits;
+    };
+
+    Index loop_jump(const Expr& e) {
+        drop_from(loop_->mark, e.pos);
+        const Index at = append(Op::Jump, e.pos);
+        if (e.kind == Expr::Kind::Break) loop_->exits.push_back(at);
+        else fn_.code[at].target = loop_->head;
+        live_ = false;
+        return none;
+    }
+
+    Index while_loop(const Expr& e, Scope& scope) {
+        const Index base = active_.size();
+        Index head = fn_.code.size();
+        // A statement already has a site. Re-enter that site on each test,
+        // including the final one, with the bindings visible before the loop.
+        if (debug_ && head && fn_.code.back().op == Op::Site && fn_.code.back().pos == e.pos &&
+            fn_.code.back().target == visible_) --head;
+        else site(e.pos);
+        LoopTargets targets{base, head, {}};
+        LoopTargets* outer = std::exchange(loop_, &targets);
+        const bool patterned = e.kind == Expr::Kind::WhileLet;
+        const auto slots = patterned ? binding_slots(e.arms.front().patterns.front()) : std::vector<Index>{};
+        const Index temps = active_.size();
+        const Expr& init = e.args.front();
+        const Index value = expression(init, scope);
+        std::vector<Index> misses;
+        if (live_) {
+            const Visible restore(visible_);
+            Scope body{&scope, {}};
+            if (patterned) {
+                const auto& patterns = e.arms.front().patterns;
+                const Index tag = pattern_tag(init, value);
+                if (!analysis_.exprs.at(&init).pattern_exhaustive) match_patterns(tag, patterns, misses);
+                project(patterns, slots, value, tag, false);
+                publish_bindings(patterns.front(), slots, body);
+            } else if (init.kind != Expr::Kind::Boolean || init.text != "true") {
+                const Index at = append(Op::Branch, e.pos, none, {value});
+                fn_.code[at].target = fn_.code.size();
+                misses.push_back(at);
+            }
+            drop_from(temps, init.pos);
+            expression(e.args.back(), body);
+            if (live_) {
+                drop_from(base, e.pos);
+                fn_.code[append(Op::Jump, e.pos)].target = head;
+            }
+        }
+        const bool falls_through = !misses.empty();
+        if (falls_through) {
+            patch_misses(misses);
+            drop_from(base, init.pos);
+        }
+        for (Index jump : targets.exits) fn_.code[jump].target = fn_.code.size();
+        active_.resize(base);
+        loop_ = outer;
+        live_ = falls_through || !targets.exits.empty();
+        return none;
+    }
+
     void finish_return(Position pos, Index value) {
         std::vector<Index> params;
         for (Index i : fn_.owners) {
@@ -632,6 +695,8 @@ private:
             return statements(e.body, local, type, e.pos);
         }
         case K::If: return branch(e, scope, type);
+        case K::While: case K::WhileLet: return while_loop(e, scope);
+        case K::Break: case K::Continue: return loop_jump(e);
         case K::Match: case K::IfLet: return match(e, scope, type);
         case K::Await: return expression(e.args.front(), scope);
         case K::Scope: case K::Timeout: return task_scope(e, scope);
@@ -783,6 +848,7 @@ private:
     Types& types_;
     Function& fn_;
     std::vector<Index> active_; // Owning locals and temporaries of the current lexical scopes.
+    LoopTargets* loop_ = nullptr;
     bool live_ = true;
     bool has_post_ = false;
     Index result_ = none;

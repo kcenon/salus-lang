@@ -48,8 +48,8 @@ struct Place {
 
 enum class Mode { Move, Borrow };
 
-std::string describe(const std::string& root, const Path& path) {
-    std::string s = root;
+std::string describe(std::string_view root, const Path& path) {
+    std::string s(root);
     for (const std::string& f : path) s += "." + f;
     return s;
 }
@@ -66,7 +66,7 @@ public:
         scopes_.push_back({});
         std::vector<int> params;
         for (const Parameter& p : fn.params) params.push_back(declare(p.name, p.name == "self"));
-        parameter_count_ = static_cast<int>(borrowed_.size());
+        parameter_count_ = static_cast<int>(bindings_.size());
 
         const State initial = state_;
         block(fn.body);
@@ -74,7 +74,7 @@ public:
 
         // Contracts observe the function's resources; they may never move them.
         in_contract_ = true;
-        for (int id : params) borrowed_[id] = true;
+        for (int id : params) bindings_[id].borrowed = true;
         for (const Contract& c : fn.contracts) {
             if (c.kind == Contract::Kind::Pre) {
                 state_ = initial;
@@ -106,7 +106,11 @@ public:
 
 private:
     const std::function<MoveFacts(const Expr&)>& facts_;
-    std::vector<bool> borrowed_;
+    struct Binding {
+        std::string_view name;
+        bool borrowed;
+    };
+    std::vector<Binding> bindings_;
     std::vector<std::unordered_map<std::string, int>> scopes_;
     // A timeout may skip its body or stop after any move of a captured value.
     // Keep its possible outer moves even when a branch never completes.
@@ -115,6 +119,11 @@ private:
         State possible;
     };
     std::vector<TimedFlow> timeouts_;
+    struct LoopFlow {
+        State exits{false, {}};
+        State repeats{false, {}};
+    };
+    LoopFlow* loop_ = nullptr;
     State state_;
     std::optional<State> returned_; // Union over all normal returns.
     bool in_contract_ = false;
@@ -122,8 +131,8 @@ private:
     int borrowed_until_ = 0; // Bindings already in scope at the start of an assert predicate.
 
     int declare(const std::string& name, bool borrowed_only) {
-        int id = static_cast<int>(borrowed_.size());
-        borrowed_.push_back(borrowed_only);
+        int id = static_cast<int>(bindings_.size());
+        bindings_.push_back({name, borrowed_only});
         scopes_.back().emplace(name, id);
         return id;
     }
@@ -210,6 +219,15 @@ private:
         case K::If:
             conditional(e);
             break;
+        case K::While: case K::WhileLet:
+            while_loop(e);
+            break;
+        case K::Break: case K::Continue: {
+            State& edge = e.kind == K::Break ? loop_->exits : loop_->repeats;
+            edge = merge(std::move(edge), state_);
+            state_.live = false;
+            return;
+        }
         case K::Match: case K::IfLet: {
             expr(e.args.front(), Mode::Move);
             State completed{false, {}};
@@ -239,7 +257,7 @@ private:
         case K::Timeout: {
             expr(e.args.front(), Mode::Move); // The deadline sees the enclosing bindings.
             if (!state_.live) return;
-            timeouts_.push_back({static_cast<int>(borrowed_.size()), state_});
+            timeouts_.push_back({static_cast<int>(bindings_.size()), state_});
             scope_body(e);
             state_ = merge(std::move(timeouts_.back().possible), state_);
             timeouts_.pop_back();
@@ -247,7 +265,7 @@ private:
         }
         case K::Call:
             if (e.text == "assert") {
-                const int previous = std::exchange(borrowed_until_, static_cast<int>(borrowed_.size()));
+                const int previous = std::exchange(borrowed_until_, static_cast<int>(bindings_.size()));
                 expr(e.args.front(), Mode::Borrow);
                 borrowed_until_ = previous;
                 break;
@@ -262,6 +280,38 @@ private:
             break;
         }
         if (state_.live && facts_(e).diverges) state_.live = false;
+    }
+
+    void while_loop(const Expr& e) {
+        const State entry = state_;
+        const int first_local = static_cast<int>(bindings_.size());
+        LoopFlow flow;
+        LoopFlow* outer = std::exchange(loop_, &flow);
+        const Expr& head = e.args.front();
+        expr(head, Mode::Move);
+        const bool patterned = e.kind == Expr::Kind::WhileLet;
+        const bool constant = !patterned && head.kind == Expr::Kind::Boolean;
+        const bool always = patterned ? facts_(head).pattern_exhaustive : constant && head.text == "true";
+        if (!always && state_.live) flow.exits = merge(std::move(flow.exits), state_);
+        if (!constant || always) {
+            if (patterned) arm_expression(e.arms.front(), e.args.back(), false);
+            else expr(e.args.back(), Mode::Move);
+            if (state_.live) flow.repeats = merge(std::move(flow.repeats), state_);
+        }
+        loop_ = outer;
+
+        // Bindings are immutable. Any new move of an outer path on a back
+        // edge can consume it again. A break or function return has no such edge.
+        for (const auto& [id, paths] : flow.repeats.moved) {
+            if (id >= first_local) break;
+            const auto before = entry.moved.find(id);
+            for (const Path& path : paths) {
+                if (before != entry.moved.end() && before->second.contains(path)) continue;
+                fail(e.pos, "loop may move '" + describe(bindings_[id].name, path) + "' more than once");
+            }
+        }
+        state_ = std::move(flow.exits);
+        state_.moved.erase(state_.moved.lower_bound(first_local), state_.moved.end());
     }
 
     void conditional(const Expr& e) {
@@ -343,7 +393,7 @@ private:
 
     void move_place(const Place& p, const Expr& e) {
         const std::string what = describe(p.root, p.path);
-        if (p.var < 0 || p.var < borrowed_until_ || borrowed_[p.var])
+        if (p.var < 0 || p.var < borrowed_until_ || bindings_[p.var].borrowed)
             fail(e.pos, "cannot move '" + what + "': it is only borrowed here");
         for (const Expr* r : p.receivers)
             if (facts_(*r).has_destructor)

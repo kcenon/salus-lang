@@ -49,7 +49,7 @@ test("registers .sal, its grammar, editor settings and snippets under one langua
   assert.equal(snippets.language, language.id);
   const prefixes = Object.values(require(path.join(root, snippets.path))).map(s => s.prefix);
   assert.deepEqual(prefixes.sort(), ["sal-enum", "sal-fn", "sal-if-let", "sal-let-else", "sal-main", "sal-match",
-    "sal-match-str", "sal-test"]);
+    "sal-match-str", "sal-test", "sal-while", "sal-while-let"]);
 });
 
 test("recognizes declarations, Unicode identifiers, attributes and range boundaries", () => {

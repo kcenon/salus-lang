@@ -497,7 +497,7 @@ compiler/prototype/build/salus test --engines=both examples/enum.sal
 
 ## 패턴이 맞을 때 변수 바인딩하기
 
-`if let`은 패턴이 맞을 때만 블록을 실행한다. 그 안에서 꺼낸 필드는 성공 블록에서 쓸 수 있다. `let 패턴 = 값 else { … };`은 패턴이 맞으면 바인딩을 같은 블록의 다음 문장에 넘긴다. 실패 블록은 모든 경로에서 함수를 반환하거나 패닉으로 끝나야 한다. 예를 들어 `assert(false);`는 항상 패닉을 일으키고, `assert(flag);`는 참일 때 계속 실행된다. 모든 값을 덮는 패턴에는 `else`를 생략할 수 있다. [실행 예제](../examples/pattern_bindings.sal)
+`if let`은 패턴이 맞을 때만 블록을 실행한다. 그 안에서 꺼낸 필드는 성공 블록에서 쓸 수 있다. `let 패턴 = 값 else { … };`은 패턴이 맞으면 바인딩을 같은 블록의 다음 문장에 넘긴다. 실패 블록의 모든 경로는 다음 문장에 도달하기 전에 빠져나가야 한다. 함수에서는 `return`이나 패닉을 쓸 수 있고, 반복문 안에서는 `continue`나 `break`도 쓸 수 있다. 예를 들어 `assert(false);`는 항상 패닉을 일으키고, `assert(flag);`는 참일 때 계속 실행된다. 모든 값을 덮는 패턴에는 `else`를 생략할 수 있다. [실행 예제](../examples/pattern_bindings.sal)
 
 예제의 `status`는 `Queued(count)`와 `Retry { count }`에서 꺼낸 같은 타입의 값을 `count`라는 이름으로 사용한다. `Idle`이면 `"idle"`을 즉시 반환한다. 다음 `if let`은 1부터 3까지를 포함하는 범위와 0을 차례로 시험한다. 11행의 `return`을 지워 `"idle";`만 남기면 실패 후 다음 문장이 실행될 수 있어 `E_MATCH`가 발생한다.
 
@@ -510,6 +510,25 @@ compiler/prototype/build/salus test --engines=both examples/pattern_bindings.sal
 첫 실행에서 `idle`, `ready 2`, `empty`, `review`가 차례로 나온다. 마지막 명령은 두 테스트를 AST·MIR·네이티브로 실행해 대조한다. VS Code에서 13행에 `count == 2` 조건의 중단점을 걸면 대기 중인 항목을 건너뛰고 두 번째 호출에서 멈춘다.
 
 패턴의 오른쪽 식은 한 번만 평가된다. 패턴이 실패하면 그 식이 만든 임시 소유 값을 해제한 뒤 `else`에 들어간다. 성공한 `let`은 선택된 필드를 다음 문장으로 이동시키고 남은 필드를 해제한다. 값 전체를 버리는 `let _ = 값;`은 이름을 만들지 않고 그 문장 끝에서 자원을 해제한다. 오른쪽 식이 `}`로 끝나는 레코드 생성식, `if`, `match`라면 괄호로 감싼다. 예를 들어 `let Entry::Retry { count } = (Entry::Retry { count: 2 }) else { return; };`로 쓴다.
+
+## while로 여러 줄의 입력 처리하기
+
+`while 조건 { … }`은 본문을 실행할 때마다 먼저 `bool` 조건을 평가한다. `while let 패턴 = 식 { … }`은 매번 식을 한 번 평가하고 패턴이 맞는 동안 반복한다. 패턴에서 꺼낸 변수는 그 회차의 본문에서 쓴다. `continue`는 가장 안쪽 반복문의 조건으로 돌아가고, `break`는 그 반복문 다음 문장으로 이동한다. [전체 예제](../examples/loops.sal)
+
+예제에서 `read_record()`는 줄바꿈만 입력한 경우 빈 필드를 담은 `Record::Line`을 반환한다. EOF에서는 `Record::End`를 반환해 반복이 끝난다. 다음 명령은 같은 입력을 두 인터프리터와 네이티브 실행 파일에 제공한다.
+
+```sh
+make -C compiler/prototype
+printf 'ACK\r\n\nBUSY\nSTOP\nOK\n' > /tmp/salus-replies.txt
+compiler/prototype/build/salus run --input /tmp/salus-replies.txt examples/loops.sal
+compiler/prototype/build/salus run --engine mir --input /tmp/salus-replies.txt examples/loops.sal
+compiler/prototype/build/salus build -o /tmp/salus-while examples/loops.sal
+/tmp/salus-while --input /tmp/salus-replies.txt
+```
+
+세 실행 모두 `accepted`, `retry`, `done`을 출력한다. 마지막 `OK`에 도달하기 전에 `STOP`이 반복을 끝낸다. VS Code에서 25행에 중단점을 걸고 **F5**로 실행하면 빈 줄을 건너뛴 뒤 분류할 레코드에서 멈춘다. 25행의 `code`에서 **F12**를 누르면 18행의 바인딩으로 이동한다.
+
+반복 전에 만든 이동 전용 값을 매회 소비하면 다음 회차에서 다시 이동할 수 있어 `E_MOVE`가 발생한다. 예제에서 `let record = read_record();`를 반복문 앞으로 옮기고 `while let Record::Line(code) = record`로 바꾸면 확인할 수 있다. 매번 새 값을 생산하거나 값을 이동한 경로에서 `break` 또는 `return`으로 빠져나가면 된다. 바인딩한 자원과 지역 변수는 해당 회차를 벗어날 때 해제된다. 쓰지 않은 페이로드는 본문에 들어가기 전에 해제된다.
 
 ## 함수에 계약 붙이기
 

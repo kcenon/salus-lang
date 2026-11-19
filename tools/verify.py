@@ -54,6 +54,7 @@ class Case(NamedTuple):
     effects: Tuple[str, ...] = ()  # Recorded stdout/audit events in execution order.
     schedule: Optional[str] = None
     trace: Optional[Trace] = None
+    input_bytes: Optional[bytes] = None
 
 
 CASES = (
@@ -77,6 +78,15 @@ CASES = (
          check=(0, "", None), run=(0, "idle\nready 2\nempty\nreview\n", None)),
     Case("string-patterns", "examples/string_patterns.sal", check=(0, "", None),
          run=(0, "accepted\nretry\nhold\nunknown\nempty\nskipped\n", None)),
+    Case("while-stream", "examples/loops.sal", input_bytes=b"ACK\r\n\nBUSY\nother\nSTOP\nOK\n",
+         check=(0, "", None), run=(0, "accepted\nretry\nunknown\ndone\n", None)),
+    Case("while-eof", "examples/loops.sal", input_bytes=b"\r\nOK",
+         check=(0, "", None), run=(0, "accepted\ndone\n", None)),
+    Case("while-repeated-move", "examples/loops.sal",
+         fix=("    while let Record::Line(code) = read_record() {",
+              "    let record = read_record();\n    while let Record::Line(code) = record {"),
+         check=(1, "", (19, 5, "E_MOVE", "loop may move 'record' more than once")),
+         run=(1, "", (19, 5, "E_MOVE", "loop may move 'record' more than once"))),
     Case("string-pattern-gap", "examples/string_patterns.sal", fix=('        _ => "unknown",\n', ""),
          check=(1, "", (11, 5, "E_MATCH", "non-exhaustive match: missing other strings; add an unguarded `_` arm")),
          run=(1, "", (11, 5, "E_MATCH", "non-exhaustive match: missing other strings; add an unguarded `_` arm"))),
@@ -250,6 +260,10 @@ def evaluate(case, binary, tmp):
             arg = str(target)
         audit = "".join(e + "\n" for e in case.effects if e.startswith("audit:"))
         run_options = ["--schedule", case.schedule] if case.schedule else []
+        if case.input_bytes is not None:
+            fixture = tmp / (case.id + ".input")
+            fixture.write_bytes(case.input_bytes)
+            run_options.extend(["--input", str(fixture)])
         for phase in ("check", "run"):
             options = run_options if phase == "run" else []
             rc, out, err = execute([str(binary), phase, *options, arg], PROBE_TIMEOUT)

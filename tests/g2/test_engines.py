@@ -172,6 +172,113 @@ fn main() {
 }'''
         self.check_effects(source, ["audit:second", "first", "fallback", "audit:fallback", "audit:first"])
 
+    def test_while_loops_release_subjects_and_locals_on_every_edge(self):
+        source = GUARDS + '''enum Row { End(Guard), Data(Guard, Guard) }
+fn next(c: AtomicI32, limit: i32) -> Row {
+    let i = c.load(); c.store(i + 1);
+    if i == limit { return Row::End(make("end")); }
+    Row::Data(make(f"k{i}"), make(f"t{i}"))
+}
+fn visit(stop: bool) {
+    let c = AtomicI32::new(0);
+    while let Row::Data(kept, _) = next(c, 2) {
+        let n = c.load(); let local = make(f"b{n}");
+        if n == 1 { continue; }
+        io::println(kept.label);
+        if stop { break; }
+    }
+    io::println("out");
+}
+fn main() { visit(false); visit(true); }'''
+        processed = ["audit:t0", "audit:b1", "audit:k0", "audit:t1", "k1", "audit:b2", "audit:k1"]
+        self.check_effects(source, [*processed, "audit:end", "out", *processed, "out"])
+
+    def test_while_loops_target_innermost_loop_and_clean_interrupted_arguments(self):
+        source = GUARDS + '''fn use_args(a: Guard, n: i32, b: Guard) {}
+fn next(c: AtomicI32) -> i32 { let n = c.load() + 1; c.store(n); n }
+fn main() {
+    let outer = AtomicI32::new(0);
+    while { let n = next(outer); if n == 2 { continue; } if n == 4 { break; } true } {
+        let inner = AtomicI32::new(0);
+        while true {
+            let n = next(inner); if n == 1 { continue; }
+            use_args(make("arg"), { break; }, make("unreached"));
+        }
+        io::println(outer.load());
+    }
+    while false { io::println("unreached"); }
+    while break { io::println("unreached"); }
+    io::println("done");
+}'''
+        self.check_effects(source, ["audit:arg", "1", "audit:arg", "3", "done"])
+
+    def test_while_loops_return_and_panic_cleanup(self):
+        source = GUARDS + '''enum Item { Row(Guard), End }
+fn take(g: Guard) -> Guard {
+    while true {
+        let local = make("return-local");
+        while let Item::Row(found) = Item::Row(g) { return found; }
+        return make("unreached");
+    }
+}
+fn main() {
+    let kept = take(make("returned"));
+    while let Item::Row(owned) = Item::Row(make("bound")) {
+        let inner = make("panic-local"); assert(false);
+    }
+}'''
+        self.check_effects(source, ["audit:return-local", "audit:panic-local", "audit:bound", "audit:returned"],
+                           panic=("assert(false)", "assertion failed"))
+
+    def test_while_loops_can_suspend_in_the_head_and_run_beyond_call_depth(self):
+        source = '''module loop_tasks;
+async fn send(ch: Channel<i32>) {
+    ch.send(2).await; ch.send(0).await; ch.send(-1).await;
+}
+async fn main() -> i32 {
+    let ch = channel::bounded(1); let count = AtomicI32::new(0);
+    task::scope(async |scope| {
+        scope.spawn(send(ch));
+        while let 0..=9 = ch.recv().await { count.store(count.load() + 1); }
+    }).await;
+    io::println(count.load());
+    while count.load() < 800 { count.store(count.load() + 1); }
+    count.load()
+}'''
+        self.compare(source, "2\n", "i32:800")
+        cancelled = GUARDS + '''enum Event { Item(Guard) }
+async fn main() {
+    let finished = task::timeout_at(5, async |scope| {
+        let parent = make("parent");
+        while let Event::Item(row) = Event::Item(make("row")) {
+            let inner = make("inner");
+            time::sleep_until(10).await;
+            io::println("late");
+            break;
+        }
+    }).await;
+    io::println(finished);
+}'''
+        self.check_effects(cancelled, ["audit:inner", "audit:row", "audit:parent", "false"])
+
+    def test_while_loops_let_else_control_and_panicking_cleanup(self):
+        source = GUARDS + '''enum Event { Empty(Guard), Data(i32) }
+fn event(i: i32) -> Event { if i == 1 { Event::Empty(make("empty")) } else { Event::Data(i) } }
+fn main() {
+    let c = AtomicI32::new(0);
+    while true {
+        let n = c.load() + 1; c.store(n);
+        let Event::Data(v) = event(n) else { continue; };
+        let 2 = v else { break; };
+        io::println(v);
+    }
+    io::println("done");
+}'''
+        self.check_effects(source, ["audit:empty", "2", "done"])
+        self.check_effects(GUARDS + '''struct Bomb { ~Bomb() { trace::audit("boom"); assert(false); } }
+fn main() { let outer = make("outer"); while true { let b = Bomb {}; continue; } }''',
+                           ["audit:boom", "audit:outer"], panic=("assert(false)", "assertion failed"))
+
     def test_pattern_bindings_select_once_and_drop_before_else(self):
         src = GUARDS + '''enum Row { Missing(Guard), Pair { left:Guard, right:Guard }, Reverse { right:Guard, left:Guard } }
 fn source(r:Row) -> Row { io::println("source"); r }

@@ -114,7 +114,7 @@ $ salus build --release
 
 ### VS Code에서 프로젝트 실행하기
 
-Salus 확장 0.24.0에는 AST·MIR 인터프리터와 네이티브 컴파일러가 들어 있다. 폴더로 연 저장소에서 `examples/prototype.sal`을 열고 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 차례로 표시된다. 네이티브 빌드에는 `clang++`가 필요하다. [확장 설치와 실행 예제](editors/vscode/README.md#편집기에서-실행하고-빌드하기)
+Salus 확장 0.25.0에는 AST·MIR 인터프리터와 네이티브 컴파일러가 들어 있다. 폴더로 연 저장소에서 `examples/prototype.sal`을 열고 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 차례로 표시된다. 네이티브 빌드에는 `clang++`가 필요하다. [확장 설치와 실행 예제](editors/vscode/README.md#편집기에서-실행하고-빌드하기)
 
 시작 파일을 고정하려면 편집기 **… → 프로젝트 실행 구성에 추가**에서 실행 방식을 고른다. **실행 및 디버그** 목록에서 추가한 구성을 선택하면 다른 파일을 편집하는 중에도 **Ctrl+F5**로 그 프로그램을 실행하고 **F5**로 디버깅한다. 저장한 태스크 스케줄도 같은 명령으로 `.vscode/launch.json`에 추가할 수 있다. [프로젝트 실행 구성](editors/vscode/README.md#프로젝트의-시작-파일과-실행-방식-지정하기) · [스케줄 재현](editors/vscode/README.md#탐색한-결과를-저장하고-다시-열기)
 
@@ -148,6 +148,18 @@ compiler/prototype/build/salus test --engines=both examples/match.sal
 VS Code에서 `examples/string_patterns.sal`을 열고 **▶ 현재 파일 실행**을 누른다. `REPLY|ACK`는 `accepted`, `REPLY|ack`는 `unknown`으로 분류된다. `match`의 마지막 `_ => "unknown",`을 지우면 린트가 나머지 문자열을 처리할 분기가 필요하다는 `E_MATCH`를 표시한다. 새 분기문은 `sal-match-str` 스니펫으로 시작할 수 있다. [실행 예제](examples/string_patterns.sal) · [예상 출력과 패턴 규칙](docs/usage.md#문자열-패턴으로-응답-분류하기)
 
 저장소 루트에서 `make -C compiler/prototype` 후 `compiler/prototype/build/salus test --engines=both examples/string_patterns.sal`을 실행하면 AST·MIR·네이티브에서 두 테스트를 대조한다. 기대 결과는 `2 passed, 0 failed, 0 errors`다.
+
+### 응답을 한 줄씩 반복해서 읽기
+
+VS Code에서 `examples/loops.sal`을 열고 **▶ 현재 파일 실행**을 누른다. 터미널에 `ACK`, 빈 줄, `BUSY`, `STOP`을 한 줄씩 입력하면 `accepted`, `retry`, `done`이 차례로 출력된다. `while let`은 매번 새 레코드를 읽고, 빈 줄에서는 `continue`로 다음 줄을 읽으며, `STOP`에서는 `break`로 끝난다. [실행 예제](examples/loops.sal) · [입력 파일·디버깅·소유권 실습](docs/usage.md#while로-여러-줄의-입력-처리하기)
+
+```sh
+make -C compiler/prototype
+printf 'ACK\n\nBUSY\nSTOP\n' | compiler/prototype/build/salus run examples/loops.sal
+compiler/prototype/build/salus test --engines=both examples/loops.sal
+```
+
+마지막 명령은 조건을 매회 확인하는 경우와 입력이 처음부터 비어 있는 경우를 AST·MIR·네이티브에서 시험한다. 기대 결과는 `2 passed, 0 failed, 0 errors`다.
 
 ### 요구사항 ID로 구현을 찾고 테스트 실행하기
 

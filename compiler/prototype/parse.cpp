@@ -30,6 +30,7 @@
 //               | 'return' [ expr ] ';'
 //               | expr ';'
 //               | ifexpr [ ';' ]            (standalone 'if' needs no ';')
+//               | whileexpr [ ';' ]         (standalone 'while' needs no ';')
 //               | blockexpr [ ';' ]         (standalone '{ ... }' needs no ';',
 //                                            unless a postfix/operator follows)
 //   tail       := expr                      (last item of a block, no ';')
@@ -62,11 +63,15 @@
 //               | path '{' [ init { ',' init } [ ',' ] ] '}'    (struct literal, or a
 //                                                 record variant when qualified)
 //               | 'self' | 'true' | 'false' | ifexpr | matchexpr | blockexpr | '(' expr ')'
+//               | whileexpr | 'break' | 'continue'
+//                 ('break' takes no value: a token that could begin one, except
+//                  a '{' that opens the block after a cond, is rejected)
 //               | '[' args ']' | '[' expr ';' length ']'
 //   init       := ident ':' expr | ident    (shorthand: initialised by the
 //                                            variable of the same name)
 //   blockexpr  := block
 //   ifexpr     := 'if' ( cond | 'let' let-pats '=' cond ) block [ 'else' ( block | ifexpr ) ]
+//   whileexpr  := 'while' ( cond | 'let' let-pats '=' cond ) block
 //   let-pats   := let-pat { '|' let-pat }   (no guards)
 //   let-pat    := pattern | ident           (a bare name binds the whole value)
 //   matchexpr  := 'match' cond '{' { pattern { '|' pattern } [ 'if' expr ] '=>' expr [ ',' ] } '}'
@@ -724,8 +729,9 @@ private:
     }
 
     // Saves, sets and restores whether a struct literal `Name { ... }` may
-    // start at the current nesting level.  Only the unparenthesised condition
-    // of an 'if' forbids them; every delimited sub-expression re-allows them.
+    // start at the current nesting level.  Only the unparenthesised head of an
+    // 'if', 'match' or 'while' forbids them; every delimited sub-expression
+    // re-allows them.
     class LiteralScope {
     public:
         LiteralScope(Parser& parser, bool allow, std::optional<Position>* record = nullptr)
@@ -1247,6 +1253,7 @@ private:
 
         const bool starts_with_if = is_word("if");
         const bool starts_with_match = is_word("match");
+        const bool starts_with_while = is_word("while");
         const bool starts_with_brace = is_punct("{");
         stmt.values.push_back(parse_expression());
         if (is_punct(";")) {
@@ -1260,11 +1267,14 @@ private:
             body.push_back(std::move(stmt));
             return true;
         }
-        // A standalone 'if' or block needs no ';' before the next statement,
-        // but only when nothing (postfix, operator, cast) was applied to it.
+        // A standalone 'if', 'match', 'while' or block needs no ';' before the
+        // next statement, but only when nothing (postfix, operator, cast) was
+        // applied to it.
         if ((starts_with_if && (stmt.values.front().kind == Expr::Kind::If ||
                                 stmt.values.front().kind == Expr::Kind::IfLet)) ||
             (starts_with_match && stmt.values.front().kind == Expr::Kind::Match) ||
+            (starts_with_while && (stmt.values.front().kind == Expr::Kind::While ||
+                                   stmt.values.front().kind == Expr::Kind::WhileLet)) ||
             (starts_with_brace && stmt.values.front().kind == Expr::Kind::Block)) {
             stmt.kind = Statement::Kind::Expression;
             body.push_back(std::move(stmt));
@@ -1525,51 +1535,84 @@ private:
         return block;
     }
 
-    // Parses `if cond { ... } [else { ... } | else if ...]`.  The current
-    // token is the 'if' keyword.  'else' binds to the nearest 'if'.
-    // `if let pats = subject` builds an IfLet shaped as a two-arm match:
-    // the written patterns select args[1], a wildcard selects args[2].
-    Expr parse_if() {
+    // A conditional pattern gives the success block its bindings. Only if-let
+    // needs a fallback arm. A failed while-let leaves the loop.
+    Expr parse_conditional() {
+        const bool loop = is_word("while");
         const Position pos = cur_.pos;
         DepthGuard guard(*this, pos);
-        advance();  // 'if'
-        const bool conditional = is_word("let");
-        Expr node = make_node(conditional ? Expr::Kind::IfLet : Expr::Kind::If, pos, {});
-        std::vector<Pattern> patterns;
-        if (conditional) {
-            advance();  // 'let'
-            patterns = parse_alternatives(true);
-            reject_pattern_guard("an if-let");
-            expect_punct("=", "after the if-let pattern");
+        advance();
+        const bool patterned = is_word("let");
+        const auto kind = loop ? (patterned ? Expr::Kind::WhileLet : Expr::Kind::While)
+                               : (patterned ? Expr::Kind::IfLet : Expr::Kind::If);
+        Expr node = make_node(kind, pos, {});
+        if (patterned) {
+            advance();
+            auto patterns = parse_alternatives(true);
+            reject_pattern_guard(loop ? "a while-let" : "an if-let");
+            expect_punct("=", loop ? "after the while-let pattern" : "after the if-let pattern");
+            node.arms.push_back(MatchArm{std::move(patterns), std::nullopt, 1});
         }
         {
-            // `if flag { ... }`: the brace opens the block, not a struct literal.
-            LiteralScope scope(*this, false);
+            LiteralScope scope(*this, false); // The brace after the head opens the body.
             node.args.push_back(parse_expression());
         }
-        if (!is_punct("{")) unexpected("'{' to open the if block");
-        node.args.push_back(parse_block_expr("if block"));
-        Position fallback = pos;  // the 'else' keyword when written
-        if (is_word("else")) {
-            fallback = cur_.pos;
-            advance();
-            if (is_word("if")) {
-                node.args.push_back(parse_if());
-            } else if (is_punct("{")) {
-                node.args.push_back(parse_block_expr("else block"));
-            } else {
-                unexpected("'{' or 'if' after 'else'");
+        if (!is_punct("{")) unexpected(loop ? "'{' to open the while block" : "'{' to open the if block");
+        node.args.push_back(parse_block_expr(loop ? "while block" : "if block"));
+        if (!loop) {
+            Position fallback = pos;
+            if (is_word("else")) {
+                fallback = cur_.pos;
+                advance();
+                if (is_word("if")) node.args.push_back(parse_conditional());
+                else if (is_punct("{")) node.args.push_back(parse_block_expr("else block"));
+                else unexpected("'{' or 'if' after 'else'");
             }
-        }
-        if (conditional) {
-            node.implicit_else = node.args.size() == 2;
-            if (node.implicit_else) node.args.push_back(make_node(Expr::Kind::Block, fallback, {}));
-            node.arms.push_back(MatchArm{std::move(patterns), std::nullopt, 1});
-            node.arms.push_back(
-                MatchArm{{Pattern{Pattern::Kind::Wildcard, fallback}}, std::nullopt, 2});
+            if (patterned) {
+                node.implicit_else = node.args.size() == 2;
+                if (node.implicit_else) node.args.push_back(make_node(Expr::Kind::Block, fallback, {}));
+                node.arms.push_back(MatchArm{{Pattern{Pattern::Kind::Wildcard, fallback}}, std::nullopt, 2});
+            }
         }
         seal(node);
         return node;
+    }
+
+    // Parses a bare 'break' or 'continue' leaf.  Whether it sits inside a loop
+    // is the checker's concern.
+    Expr parse_jump() {
+        const bool is_break = is_word("break");
+        Expr node = make_node(is_break ? Expr::Kind::Break : Expr::Kind::Continue, cur_.pos, {});
+        advance();
+        if (is_break && begins_break_value()) {
+            syntax_error(cur_.pos, "a while loop takes a bare 'break' without a value");
+        }
+        return node;
+    }
+
+    // Reports whether cur_ could begin an operand (see parse_unary and
+    // parse_primary), which after 'break' would be an unsupported value.  A
+    // '-' or '[' counts, so `break -1` and `break [x]` are not read as
+    // arithmetic or indexing on the break.  Delimiters, other operators, '.'
+    // and 'as' do not, nor does a '{' in a condition, where it opens the
+    // block that follows the condition.
+    bool begins_break_value() const {
+        switch (cur_.kind) {
+            case Tok::Number:
+            case Tok::String:
+            case Tok::FormatStart:
+                return true;
+            case Tok::Ident:
+                return !is_reserved(cur_.text) || cur_.text == "true" || cur_.text == "false" ||
+                       cur_.text == "self" || cur_.text == "if" || cur_.text == "match" ||
+                       cur_.text == "while" || cur_.text == "break" || cur_.text == "continue";
+            case Tok::Punct:
+                return is_punct("(") || is_punct("[") || is_punct("-") || is_punct("!") ||
+                       (is_punct("{") && allow_struct_literal_);
+            case Tok::End:
+                return false;
+        }
+        return false;
     }
 
     // Parses `pattern { '|' pattern }`.  Conditional (let / if-let) patterns
@@ -1964,8 +2007,9 @@ private:
                     advance();
                     return boolean;
                 }
-                if (cur_.text == "if") return parse_if();
+                if (cur_.text == "if" || cur_.text == "while") return parse_conditional();
                 if (cur_.text == "match") return parse_match();
+                if (cur_.text == "break" || cur_.text == "continue") return parse_jump();
                 if (cur_.text == "self") {
                     // The checker decides where 'self' is in scope.
                     Expr self = make_node(Expr::Kind::Name, pos, cur_.text);
@@ -2226,7 +2270,7 @@ private:
     Position last_end_{};  // exclusive end of the most recently consumed token
     bool last_closed_brace_ = false;  // the most recently consumed token was a literal '}'
     int depth_ = 0;
-    bool allow_struct_literal_ = true;  // false only in an unparenthesised if condition
+    bool allow_struct_literal_ = true;  // false only in an unparenthesised if/match/while head
     std::optional<Position>* head_literal_ = nullptr;
 };
 

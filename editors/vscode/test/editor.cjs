@@ -34,6 +34,7 @@ async function checkDebugger(vscode, work) {
     "    assert(result == 6);",
     "    io::println(result);",
     "    probe(0); probe(1); probe(2); probe(3);",
+    "    loop_probe();",
     "}",
     "fn probe(n: i32) {",
     "    io::println(n);",
@@ -43,7 +44,14 @@ async function checkDebugger(vscode, work) {
     "        _ => {},",
     "    }",
     "}",
-    "enum Ticket { Queued(i32), Idle }"
+    "enum Ticket { Queued(i32), Idle }",
+    "fn loop_probe() {",
+    "    let c = AtomicI32::new(0);",
+    "    while let Ticket::Queued(index) = Ticket::Queued(c.load()) {",
+    "        if index == 3 { break; }",
+    "        c.store(index + 1);",
+    "    }",
+    "}"
   ].join("\n");
   fs.writeFileSync(file, original);
   const document = await vscode.workspace.openTextDocument(uri);
@@ -58,6 +66,8 @@ async function checkDebugger(vscode, work) {
   const armLine = original.split("\n").findIndex(line => line.includes("Ticket::Queued(count)"));
   const arm = new vscode.SourceBreakpoint(new vscode.Location(uri, new vscode.Position(armLine, 0)), true,
     "if let value = saved { match count { 3 => value == 3, _ => false } } else { false }");
+  const loopLine = original.split("\n").findIndex(line => line.includes("c.store(index + 1)"));
+  const loop = new vscode.SourceBreakpoint(new vscode.Location(uri, new vscode.Position(loopLine, 0)), true, "index == 1");
   const messages = [];
   let session;
   const tracker = vscode.debug.registerDebugAdapterTrackerFactory("salus", {
@@ -70,7 +80,7 @@ async function checkDebugger(vscode, work) {
   const stack = async () => (await session.customRequest("stackTrace", { threadId: 1 })).stackFrames;
   let terminal;
   try {
-    vscode.debug.addBreakpoints([bp, counted, arm]);
+    vscode.debug.addBreakpoints([bp, counted, arm, loop]);
     if (vscode.workspace.workspaceFolders?.length) {
       await vscode.commands.executeCommand("workbench.action.debug.start");
     } else {
@@ -109,12 +119,17 @@ async function checkDebugger(vscode, work) {
     assert.equal((await session.customRequest("evaluate", {expression: "count", frameId: selected.id, context: "watch"})).result, "3");
     assert.equal((await session.customRequest("evaluate", {expression: "saved", frameId: selected.id, context: "watch"})).result, "3");
     await session.customRequest("continue", {threadId: 1});
+    await until("second while-let iteration", () => stopped().length === 6);
+    const [iteration] = await stack();
+    assert.deepEqual([iteration.name, iteration.line], ["loop_probe", loopLine + 1]);
+    assert.equal((await session.customRequest("evaluate", {expression: "index", frameId: iteration.id, context: "watch"})).result, "1");
+    await session.customRequest("continue", {threadId: 1});
     await until("debug session terminated", () => messages.some(m => m.event === "terminated"));
     assert.equal(messages.find(m => m.event === "exited").body.exitCode, 0);
     assert.doesNotMatch(JSON.stringify(messages), /VS-PRIVATE-CANARY|from-terminal/);
   } finally {
     if (session && vscode.debug.activeDebugSession?.id === session.id) await vscode.debug.stopDebugging(session);
-    vscode.debug.removeBreakpoints([bp, counted, arm]);
+    vscode.debug.removeBreakpoints([bp, counted, arm, loop]);
     terminal?.dispose();
     tracker.dispose();
   }
@@ -461,6 +476,30 @@ async function checkPatternBindings(vscode, work) {
   await doc.save();
 }
 
+async function checkLoopEditing(vscode, work) {
+  const uri = vscode.Uri.file(path.join(work, "응답 반복.sal"));
+  const source = fs.readFileSync(path.join(repo, "examples/loops.sal"), "utf8");
+  fs.writeFileSync(uri.fsPath, source);
+  const doc = await vscode.workspace.openTextDocument(uri);
+  const editor = await vscode.window.showTextDocument(doc);
+  const use = doc.positionAt(source.indexOf("match code") + "match ".length);
+  const binder = "while let Record::Line(";
+  const decl = doc.positionAt(source.indexOf(binder) + binder.length);
+  await until("while-let definition inside the loop", async () =>
+    (await vscode.commands.executeCommand("vscode.executeDefinitionProvider", uri, use))?.some(d => d.range.start.isEqual(decl)));
+  const head = "    while let Record::Line(code) = read_record() {";
+  const start = doc.positionAt(source.indexOf(head));
+  const modified = "    let record = read_record();\n    while let Record::Line(code) = record {";
+  await editor.edit(edit => edit.replace(doc.lineAt(start.line).range, modified));
+  await until("unsaved move on loop back edge", () => vscode.languages.getDiagnostics(uri).some(d =>
+    d.code === "E_MOVE" && d.range.start.line === start.line + 1 && d.message.includes("record")));
+  assert.equal(fs.readFileSync(uri.fsPath, "utf8"), source);
+  await editor.edit(edit => edit.replace(new vscode.Range(start, doc.lineAt(start.line + 1).range.end), head));
+  await until("restored loop producer", () => !vscode.languages.getDiagnostics(uri).some(d => d.code === "E_MOVE"));
+  assert.equal(doc.getText(), source);
+  await doc.save();
+}
+
 async function checkNavigation(vscode, work) {
   const uri = vscode.Uri.file(path.join(work, "언어 서버 $ module.sal"));
   const original = "module nav; struct Dose { mg: f64[mg]; }\n" +
@@ -579,6 +618,8 @@ async function checkRunAndBuild(vscode, work, extension) {
   const uri = vscode.Uri.file(source);
   const output = path.join(work, ".salus-build", path.parse(source).name);
   const original = 'module probe; #[req("REQ-RUN")] fn main() { let n: i32 = 0; assert(n == 0 || 8 / n > 1); ' +
+    'let ticks = AtomicI32::new(0); while ticks.load() < 2 { ticks.store(ticks.load() + 1); } ' +
+    'let visited = ticks.load(); assert(visited == 2); ' +
     'let "REPLY" = "REPLY" else { assert(false); }; assert(if let "대기" = "대기" { true } else { false }); ' +
     'assert(match "ACK" { "ACK" if false => false, "OK" | "ACK" => true, _ => false }); ' +
     'assert(!(n != 0 && 8 / n > 1)); let Ticket::Queued(raw) = Ticket::Queued(n) else { return; }; ' +
@@ -730,8 +771,10 @@ async function checkRunAndBuild(vscode, work, extension) {
 
     await config.update("compilerPath", compiler, target);
     await config.update("lint.compilerPath", path.join(work, "unavailable old checker"), target);
-    await replace('module probe; fn main() { let line = io::read_line(); assert(text::field(line, "\\n", 0) == "keyboard"); }');
-    assert.deepEqual(await interact(run, uri, ["keyboard"]),
+    await replace('module probe; fn main() { let seen = AtomicI32::new(0); while let raw = io::read_line() { ' +
+      'let line = text::field(raw, "\\n", 0); if line == "skip" { seen.store(1); continue; } ' +
+      'assert(line == "keyboard"); break; } let count = seen.load(); assert(count == 1); }');
+    assert.deepEqual(await interact(run, uri, ["skip", "keyboard"]),
       [{ process: compiler, args: ["run", "--engine", "mir", source], code: 0 }]);
 
     // This library has no main. Exit status 1 on :quit proves that the terminal
@@ -754,6 +797,7 @@ async function checkRunAndBuild(vscode, work, extension) {
   await checkNavigation(vscode, work);
   await checkEnumEditing(vscode, work);
   await checkPatternBindings(vscode, work);
+  await checkLoopEditing(vscode, work);
   await checkDebugger(vscode, work);
   await checkPanic(vscode, work);
   await checkSchedules(vscode, work);

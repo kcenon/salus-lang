@@ -27,6 +27,16 @@
     "description": "문자열 코드와 나머지 입력을 처리하는 match 식을 삽입합니다.",
     "body": ["match ${1:code} {", "\t\"${2:ACK}\" => ${3:true},", "\t_ => ${4:false},", "}$0"]
   },
+  "Salus while": {
+    "prefix": "sal-while",
+    "description": "조건을 매번 확인하는 반복문을 삽입합니다.",
+    "body": ["while ${1:ready} {", "\t$0", "}"]
+  },
+  "Salus while let": {
+    "prefix": "sal-while-let",
+    "description": "다음 값이 패턴에 맞는 동안 필드를 사용합니다.",
+    "body": ["while let ${1:Record::Line(code)} = ${2:read_record()} {", "\t$0", "}"]
+  },
   "Salus enum": {
     "prefix": "sal-enum",
     "description": "값 없는 변형과 데이터를 담는 변형을 선언합니다.",

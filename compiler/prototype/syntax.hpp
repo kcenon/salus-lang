@@ -85,6 +85,11 @@ struct Expr {
         Scope,     // task::scope(async |text| block); args[0] is the Block; pos at 'task'.
         Timeout,   // task::timeout_at(deadline, async |text| block); text = binder name,
                    // args[0] = absolute i32 deadline, args[1] = Block; pos at 'task'.
+        While,     // args = condition, Block; no arms; pos at 'while'.
+        WhileLet,  // args = subject, Block; one arm (written patterns, no guard, value 1);
+                   // pos at 'while'.
+        Break,     // No args or text; pos at 'break'. Loop legality is checked later.
+        Continue,  // No args or text; pos at 'continue'. Loop legality is checked later.
     };
     Kind kind;
     Position pos;
@@ -94,7 +99,7 @@ struct Expr {
     int height = 1; // Tree height (leaf = 1); maintained and bounded by the parser.
     std::vector<Statement> body; // Block statements (Kind::Block only).
     std::vector<FieldName> fields; // Named initializers (Kind::Construct only).
-    std::vector<MatchArm> arms; // Match and IfLet.
+    std::vector<MatchArm> arms; // Match, IfLet and WhileLet.
     bool implicit_else = false; // IfLet without a written failure block yields void on a mismatch.
 };
 

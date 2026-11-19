@@ -1,0 +1,49 @@
+module reply_stream;
+
+enum Record {
+    End,
+    Line(str),
+}
+
+fn read_record() -> Record {
+    let raw = io::read_line();
+    if raw == "" {
+        return Record::End;
+    }
+    let code = text::field(text::field(raw, "\r\n", 0), "\n", 0);
+    Record::Line(code)
+}
+
+fn main() {
+    while let Record::Line(code) = read_record() {
+        if let "" = code {
+            continue;
+        }
+        if let "STOP" = code {
+            break;
+        }
+        io::println(match code {
+            "OK" | "ACK" => "accepted",
+            "BUSY" => "retry",
+            _ => "unknown",
+        });
+    }
+    io::println("done");
+}
+
+#[test]
+fn checks_the_condition_each_time() {
+    let counter = AtomicI32::new(0);
+    while counter.load() < 3 {
+        counter.store(counter.load() + 1);
+    }
+    let count = counter.load();
+    assert(count == 3);
+}
+
+#[test]
+fn skips_the_body_at_end_of_stream() {
+    while let Record::Line(code) = Record::End {
+        assert(false);
+    }
+}
