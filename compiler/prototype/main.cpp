@@ -21,6 +21,7 @@
 #include "cli_trace.hpp"
 #include "editor_text.hpp"
 #include "format.hpp"
+#include "modules.hpp"
 #include "replay_fingerprint.hpp"
 #include "repl.hpp"
 #include "navigation.hpp"
@@ -53,15 +54,15 @@ constexpr int exit_usage = 2;
 constexpr int exit_limited = 3;
 
 constexpr std::string_view usage_text =
-    "usage: salus check [--library] [--max-errors N] FILE\n"
-    "       salus check [--library] [--max-errors N] --stdin NAME\n"
+    "usage: salus check [--library] [--max-errors N] [--project FILE.salproj] FILE\n"
+    "       salus check [--library] [--max-errors N] [--project FILE.salproj] --stdin NAME\n"
     "       salus inspect FILE | --stdin\n"
     "       salus project FILE.salproj\n"
     "       salus project --check FILE.salproj | --stdin NAME\n"
     "       salus verify FILE.salproj\n"
     "       salus fmt [--check] [--indent-width N | --use-tabs] FILE | --stdin\n"
     "       salus repl [--input FILE] [MODULE.sal]\n"
-    "       salus test [--list] [--json] [--filter NAME] [--verifies ID] [--engines=ast|mir|native|both] [--input FILE] [FILE|DIR]\n"
+    "       salus test [--list] [--json] [--filter NAME] [--verifies ID] [--engines=ast|mir|native|both] [--input FILE] [--project FILE.salproj] [FILE|DIR]\n"
     "       salus trace [--json] [--requirements IDS.txt] [FILE|DIR]\n"
     "       salus trace --impact REV|BASE..TIP|BASE...TIP [--json] [FILE|DIR]\n"
     "       salus run [--engine ast|mir] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE\n"
@@ -77,16 +78,21 @@ constexpr std::string_view usage_text =
     "  check  parse and verify FILE without running it\n"
     "         --library allows a module without a main function\n"
     "         --max-errors N reports up to N independent diagnostics (default 1)\n"
-    "         --stdin NAME reads the source from standard input and labels diagnostics with NAME\n"
+    "         --stdin NAME reads the source from standard input and labels diagnostics with NAME; when NAME has\n"
+    "         a directory, local imports are read from that directory (a bare NAME cannot import local modules)\n"
+    "         --project FILE.salproj reads local imports from the project entry's directory, as test and verify do\n"
     "  inspect  emit editor symbols, types and references as JSON; --stdin reads the current buffer\n"
     "  project  print resolved entry, checks and requirements paths as JSON\n"
     "  verify   check the project entry, trace requirements, then compare AST, MIR and native tests\n"
     "           check, run, build, debug and emit-llvm also accept a .salproj as FILE; test and trace use its checks\n"
+    "  modules  import a.b; reads a/b.sal from the directory of the entry source (the project entry for a .salproj,\n"
+    "           the given directory for test and trace) and calls its export fn as b::name(...)\n"
     "  fmt    print formatted source. --check returns 1 when formatting would change it\n"
     "         default indent is 4 spaces; --indent-width accepts 1 to 16\n"
     "  repl   open a checked interactive session; type :help to list commands\n"
     "  test   run #[test] functions (default ast); both compares AST, MIR and native outcomes\n"
     "         list or filter tests by name and verification ID; default path is the current directory\n"
+    "         --project FILE.salproj runs only the given entry or checks source/directory with the project's module root\n"
     "  trace  check static implementation and test links, optionally against a requirements list\n"
     "         --impact compares committed Salus functions and lists linked IDs and tests to rerun\n"
     "  run    verify FILE, then execute its main function\n"
@@ -186,6 +192,8 @@ struct Command {
     bool embed_input = false;
     bool fingerprint = false;
     std::optional<salus::replay::Fingerprint> expected;
+    // check --project로 받은 모듈 뿌리다. 프로젝트의 checks 소스가 entry의 디렉터리에서 로컬 import를 찾게 한다.
+    std::optional<std::string> module_root;
 };
 
 // 추측 실행은 사용자 터미널에 프로그램 출력이나 감사 텍스트를 반복하면 안 된다.
@@ -196,8 +204,9 @@ struct Discard : std::streambuf {
 
 // 같은 소스와 입력에서 스케줄 접두사만 바꿔 실행한다. 실패한 경로를 기록해 디버거에서 같은 선택을 재현할 수 있게 한다.
 template<class Execute>
-int explore_schedules(const std::string& file, const Command& command, std::istream& input,
+int explore_schedules(const std::vector<salus::modules::File>& files, const Command& command, std::istream& input,
                       const std::string& fingerprint, Execute execute) {
+    const std::string& file = files.front().path;
     using namespace salus::coop;
     const unsigned limit = command.max_schedules.value_or(256), depth = command.schedule_depth.value_or(8);
     salus::RunOptions options = command.options;
@@ -243,31 +252,80 @@ int explore_schedules(const std::string& file, const Command& command, std::istr
     }
     std::cout << ']';
     if (!fingerprint.empty()) std::cout << ",\"fingerprint\":\"" << fingerprint << '"';
+    // 로컬 모듈을 연결한 프로그램임을 실패 위치와 상관없이 알린다. salus debug와 실행 기록은 시작 소스 하나만
+    // 다루므로 이 경로는 디버거로 재현할 수 없고, 같은 경로·지문을 salus run --schedule-path로 재현한다.
+    // 단일 소스 프로그램의 보고서에는 이 필드가 없다.
+    const bool linked = files.size() > 1;
+    if (linked) {
+        std::cout << ",\"linked\":{\"debugger\":false,\"sources\":[";
+        for (std::size_t i = 0; i < files.size(); ++i)
+            std::cout << (i ? "," : "") << salus::editor::json_quoted(files[i].path);
+        std::cout << "]}";
+    }
     if (failure) {
         std::cout << ",\"failure\":{\"code\":\"E_RUNTIME\",\"line\":" << failure->pos.line
-                  << ",\"column\":" << failure->pos.column << ",\"schedulePath\":\""
-                  << format_schedule_path(*path) << "\"}";
+                  << ",\"column\":" << failure->pos.column;
+        // 연결한 프로그램의 실패는 시작 소스에서 났더라도 파일을 함께 적는다. 행 번호가 어느 파일의 것인지 분명하다.
+        if (linked)
+            std::cout << ",\"file\":" << salus::editor::json_quoted(salus::modules::path_of(files, *failure, file));
+        std::cout << ",\"schedulePath\":\"" << format_schedule_path(*path) << "\"}";
     }
     std::cout << "}\n" << std::flush;
-    if (failure) report(file, *failure);
+    if (failure) report(salus::modules::path_of(files, *failure, file), *failure);
     return failure ? exit_diagnosed : limited ? exit_limited : exit_ok;
 }
 
-// 한 소스를 파싱한 뒤 요청한 검사·실행·빌드 경로로 보낸다. 진단에 쓰는 파일 이름과 관측 옵션은 백엔드까지 전달한다.
+// 아직 가져온 모듈의 파일을 구별하지 못하는 경로다. 기록·재생은 시작 소스 하나의 해시와 경로만 저장하고,
+// 디버거는 시작 소스의 행만 보여 주며, --trace-mir 적중 기록에는 파일이 없다.
+void reject_linked(const salus::Program& program, const Command& command, bool playback) {
+    std::string what;
+    if (command.record || playback)
+        what = "--record and replay identify only the entry source; run the program without --record";
+    else if (command.action == Action::Debug)
+        what = "salus debug shows only the entry source; use salus run --engine mir to execute the same MIR";
+    else if (command.hits)
+        what = "--trace-mir reports coverage points without their file; run the program without --trace-mir";
+    else return;
+    throw salus::Diagnostic{*salus::modules::first_local_import(program), "E_MODULE_UNSUPPORTED",
+                            "this program imports local modules, which this command does not support yet: " + what};
+}
+
+// 시작 소스와 그 소스가 가져온 로컬 모듈을 파싱한 뒤 요청한 검사·실행·빌드 경로로 보낸다.
+// 진단은 위치가 속한 파일의 경로로 보고한다. 표준 입력의 소스(편집기의 저장하지 않은 버퍼)는 NAME이 디렉터리를
+// 포함할 때만 그 디렉터리에서 모듈을 찾는다. 시작 소스 자체는 디스크에서 다시 읽지 않는다. 디렉터리가 없는 이름은
+// 모듈 디렉터리가 없다는 뜻이며, 현재 작업 디렉터리를 대신 쓰지 않고 로컬 import를 거부한다.
 int compile(const std::string& path, const std::string& source, const Command& command, const char* driver,
-            salus::replay::Recording* playback = nullptr) {
+            salus::replay::Recording* playback = nullptr, bool from_stdin = false) {
+    std::vector<salus::modules::File> files{{path, source}};
     try {
         if (playback && playback->identity.source != salus::replay::source_digest(source))
             throw salus::replay::RecordError("replay source has changed");
+        // 단일 소스의 해시가 다르면 소스가 바뀐 것이다. 연결한 프로그램은 가져온 모듈까지 읽은 뒤 다시 비교한다.
+        const bool entry_changed = command.expected && command.expected->source != salus::replay::source_digest(source);
+        std::vector<salus::Diagnostic> diagnostics;
+        salus::Program program;
+        try {
+            program = command.max_errors > 1 ? salus::parse_for_check(source, diagnostics, command.max_errors)
+                                             : salus::parse(source);
+            if (diagnostics.empty()) {
+                std::optional<std::filesystem::path> root;
+                const std::filesystem::path named(path);
+                if (command.module_root) root = *command.module_root;
+                else if (!from_stdin || named.has_parent_path()) root = named.parent_path();
+                salus::modules::link(program, root, files);
+            }
+        } catch (const salus::Diagnostic&) {
+            if (!entry_changed) throw;
+            std::cerr << "salus: replay source has changed\n";
+            return exit_usage;
+        }
+        if (files.size() > 1) reject_linked(program, command, playback != nullptr);
         std::string source_hash;
-        if (command.fingerprint || command.expected) source_hash = salus::replay::source_digest(source);
+        if (command.fingerprint || command.expected) source_hash = salus::modules::digest(files);
         if (command.expected && command.expected->source != source_hash) {
             std::cerr << "salus: replay source has changed\n";
             return exit_usage;
         }
-        std::vector<salus::Diagnostic> diagnostics;
-        const salus::Program program = command.max_errors > 1
-            ? salus::parse_for_check(source, diagnostics, command.max_errors) : salus::parse(source);
         auto options = command.options;
         if (command.record || playback) {
             salus::cli::recorded_run(program, source, path, command.record, playback, command.input_file,
@@ -297,17 +355,18 @@ int compile(const std::string& path, const std::string& source, const Command& c
         auto lower = [&](bool debug) {
             auto module = salus::mir::lower(program, debug);
             if (options.task_trace || choices) module.tasks = true;
+            if (files.size() > 1) for (const auto& file : files) module.sources.push_back(file.path);
             return module;
         };
         if (command.explore) {
             if (command.action == Action::RunAst) {
                 const auto analysis = salus::detail::analyze(program);
-                return explore_schedules(path, command, input, fingerprint, [&](const auto& opts, auto& sink) {
+                return explore_schedules(files, command, input, fingerprint, [&](const auto& opts, auto& sink) {
                     return salus::detail::execute_checked(analysis, sink, sink, opts);
                 });
             }
             const auto module = lower(false);
-            return explore_schedules(path, command, input, fingerprint, [&](const auto& opts, auto& sink) {
+            return explore_schedules(files, command, input, fingerprint, [&](const auto& opts, auto& sink) {
                 return salus::mir::run(module, sink, sink, command.hits ? &std::cerr : nullptr, opts);
             });
         }
@@ -315,12 +374,15 @@ int compile(const std::string& path, const std::string& source, const Command& c
         case Action::Check:
         case Action::CheckLibrary: {
             if (diagnostics.empty()) {
+                // 가져온 모듈의 #[test]는 시작 소스가 main을 생략할 근거가 되지 않는다.
                 const bool require_main = command.action == Action::Check &&
-                                          std::ranges::none_of(program.functions, &salus::Function::is_test);
+                    std::ranges::none_of(program.functions, [](const salus::Function& fn) {
+                        return fn.is_test && fn.pos.file == 0;
+                    });
                 if (command.max_errors == 1) salus::check(program, require_main);
                 else salus::detail::collect_diagnostics(program, require_main, command.max_errors, diagnostics);
             }
-            for (const auto& diagnostic : diagnostics) report(path, diagnostic);
+            for (const auto& diagnostic : diagnostics) report(salus::modules::path_of(files, diagnostic, path), diagnostic);
             return diagnostics.empty() ? exit_ok : exit_diagnosed;
         }
         case Action::RunAst:
@@ -358,7 +420,7 @@ int compile(const std::string& path, const std::string& source, const Command& c
         return exit_usage;
     } catch (const salus::Diagnostic& diagnostic) {
         std::cout.flush(); // 런타임 오류 전에 출력된 내용은 오류보다 앞에 남는다.
-        report(path, diagnostic);
+        report(salus::modules::path_of(files, diagnostic, path), diagnostic);
     } catch (const std::exception& error) {
         std::cout.flush();
         std::cerr << "salus: internal error: " << error.what() << '\n';
@@ -396,10 +458,10 @@ int project_command(const std::string& path, const char* driver, bool verify) {
     const int checked = compile_file(project.entry, Command{}, driver);
     if (checked != exit_ok) return checked;
     if (project.requirements) {
-        const int traced = salus::cli::trace_sources(project.checks, project.requirements, false);
+        const int traced = salus::cli::trace_sources(project.checks, project.requirements, false, salus::project::module_root(project));
         if (traced != exit_ok) return traced;
     }
-    return salus::cli::project_tests(project.checks, driver);
+    return salus::cli::project_tests(project.checks, driver, salus::project::module_root(project));
 }
 
 int replay_command(int argc, char** argv) {
@@ -509,6 +571,11 @@ int main(int argc, char** argv) try {
             if (flag == "--library" && settings.action != Action::CheckLibrary) {
                 settings.action = Action::CheckLibrary;
                 ++index;
+            } else if (flag == "--project" && !settings.module_root && index + 2 < argc) {
+                const std::string manifest = argv[index + 1];
+                if (!salus::project::is_manifest(manifest)) return usage_error("--project expects a .salproj file");
+                settings.module_root = salus::project::module_root(salus::project::load(manifest));
+                index += 2;
             } else if (flag == "--max-errors" && !limit_set && index + 2 < argc) {
                 const std::string_view number = argv[index + 1];
                 const auto end = number.data() + number.size();
@@ -524,14 +591,15 @@ int main(int argc, char** argv) try {
         // 단독 위치 경로의 이름이 문자 그대로 "--stdin"일 수 있다.
         const bool from_stdin = index + 1 < argc && std::string_view(argv[index]) == "--stdin";
         if (from_stdin) ++index;
-        if (index != argc - 1) return usage_error("expected check [--library] [--max-errors N] FILE or --stdin NAME");
+        if (index != argc - 1)
+            return usage_error("expected check [--library] [--max-errors N] [--project FILE.salproj] FILE or --stdin NAME");
         if (!from_stdin) return compile_file(entry_file(argv[index]), settings, argv[0]);
         const auto source = salus::read_bytes(std::cin);
         if (!source) {
             std::cerr << "salus: cannot read standard input\n";
             return exit_usage;
         }
-        return compile(argv[index], *source, settings, argv[0]);
+        return compile(argv[index], *source, settings, argv[0], nullptr, true);
     }
     if (argc < 3) return usage_error("expected a command and a source file");
     const std::string_view command = argv[1];

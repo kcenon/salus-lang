@@ -102,6 +102,424 @@ class PrototypeCLI(unittest.TestCase):
         self.assertEqual((stdin.returncode, stdin.stderr), (0, b""))
         self.assertEqual(invoke("run", self.source).stdout, "true\n")
 
+    # ----- 로컬 모듈 사이의 호출 -----------------------------------------------------------
+
+    def modules(self, files):
+        """시작 소스(self.source)의 디렉터리, 곧 모듈 뿌리 아래에 상대 경로별 소스를 쓴다."""
+        root = self.source.parent
+        for name, text in files.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        return root
+
+    def entry(self, header, body=""):
+        """main이 본문보다 먼저 출력하는 시작 소스를 쓴다. 정적 진단에서는 이 출력이 나오면 안 된다."""
+        self.write("module experiment;\n" + header + "\nfn main() {\n    io::println(\"OUTPUT-CANARY\");\n    "
+                   + body + "\n}\n")
+        return 5 + header.count("\n")  # body가 있는 줄 번호
+
+    def native(self, target, *args):
+        binary = self.source.parent / "native-module"
+        built = invoke("build", "-o", binary, target)
+        self.assertEqual(built.returncode, 0, built)
+        return subprocess.run([binary, *args], capture_output=True, text=True, timeout=10)
+
+    def test_local_modules_run_the_repository_example_in_all_engines_and_project_commands(self):
+        example = ROOT / "examples/modules"
+        expected = "250 mL over 120 min\n125 mL/h\nwithin the pump limit\n25\n"
+        self.assertEqual((invoke("check", example / "app.sal").returncode), 0)
+        for engine in ("ast", "mir"):
+            run = invoke("run", "--engine", engine, example / "app.sal")
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, ""))
+        native = self.native(example / "infusion.salproj")
+        self.assertEqual((native.returncode, native.stdout, native.stderr), (0, expected, ""))
+        self.assertEqual(invoke("run", example / "infusion.salproj").stdout, expected)
+        verified = invoke("verify", example / "infusion.salproj")
+        self.assertEqual(verified.returncode, 0, verified)
+        self.assertIn("3 IDs, 0 issues", verified.stdout)
+        self.assertIn("4 passed, 0 failed, 0 errors", verified.stdout)
+        # 디렉터리를 범위로 주면 그 디렉터리가 모듈 뿌리다. 가져온 모듈의 테스트는 그 모듈 파일에서만 센다.
+        listed = self.suite("--list", target=example)
+        self.assertEqual(sorted((Path(c["file"]).name, c["name"]) for c in listed["cases"]),
+                         [("app.sal", "labels_come_from_each_module"), ("app.sal", "rounds_to_the_nearest_ml_per_hour"),
+                          ("app.sal", "short_infusion_exceeds_the_pump_limit"), ("round.sal", "rounds_half_up")])
+        single = self.suite("--engines=both", target=example / "app.sal")
+        self.assertEqual([c["status"] for c in single["cases"]], ["passed"] * 3)
+        rows = {r["id"]: r for r in self.trace_report(target=example / "infusion.salproj")["rows"]}
+        self.assertEqual(sorted(Path(i["file"]).name for i in rows["REQ-INF-RATE"]["implementations"]),
+                         ["rate.sal", "round.sal"])
+        self.assertEqual([Path(t["file"]).name for t in rows["REQ-INF-LABEL"]["tests"]], ["app.sal"])
+
+    def test_module_diagnostics_name_the_original_file_and_stop_before_output(self):
+        root = self.modules({
+            "lib/a.sal": "module lib.a;\nimport lib.b;\nexport fn f() -> i32 { 1 }\n",
+            "lib/b.sal": "module lib.b;\nimport lib.a;\nexport fn g() -> i32 { 2 }\n",
+            "lib/back.sal": "module lib.back;\nimport experiment;\nexport fn f() -> i32 { 1 }\n",
+            "lib/named.sal": "module wrong.name;\nexport fn f() -> i32 { 1 }\n",
+            "lib/bad.sal": "module lib.bad;\n\nexport fn f() -> i32 { true }\n",
+            "lib/broken.sal": "module lib.broken;\nexport fn f() -> i32 { let = 1; }\n",
+            "lib/priv.sal": "module lib.priv;\nfn hidden() -> i32 { 1 }\nexport fn shown() -> i32 { hidden() }\n",
+            "lib/outer.sal": "module lib.outer;\nimport lib.priv;\nexport fn outer() -> i32 { priv::shown() }\n",
+            "a/util.sal": "module a.util;\nexport fn f() -> i32 { 1 }\n",
+            "b/util.sal": "module b.util;\nexport fn f() -> i32 { 2 }\n",
+            "my/io.sal": "module my.io;\nexport fn f() -> i32 { 1 }\n",
+        })
+        here = self.source
+        cases = [
+            ("import lib.missing;", "", here, 2, 8, "E_MODULE_NOT_FOUND", "lib/missing.sal"),
+            ("import lib.named;", "", root / "lib/named.sal", 1, 8, "E_MODULE_NAME", "module lib.named;"),
+            ("import lib.a;", "", root / "lib/b.sal", 2, 8, "E_MODULE_CYCLE", "`lib.a` -> `lib.b` -> `lib.a`"),
+            ("import lib.back;", "", root / "lib/back.sal", 2, 8, "E_MODULE_CYCLE",
+             "`experiment` -> `lib.back` -> `experiment`"),
+            ("import a.util;\nimport b.util;", "", here, 3, 8, "E_MODULE_QUALIFIER", "import a.util;"),
+            ("import std.io;\nimport my.io;", "", here, 3, 8, "E_MODULE_QUALIFIER", "import std.io;"),
+            ("import my.io;", "", here, 2, 8, "E_MODULE_QUALIFIER", "built-in namespace"),
+            ("import a.util;\nenum util { One }", "", here, 2, 8, "E_MODULE_QUALIFIER", "struct or enum"),
+            ("import lib.priv;", "let x = priv::hidden();", here, 5, 13, "E_MODULE_PRIVATE", "export fn hidden"),
+            ("import lib.priv;", "let x = priv::absent();", here, 5, 13, "E_NAME", "has no function `absent`"),
+            # 간접으로 연결된 모듈은 이 파일에서 보이지 않는다. 메시지도 그 모듈의 존재를 알리지 않는다.
+            ("import lib.outer;", "let x = priv::shown();", here, 5, 13, "E_NAME", "direct import"),
+            ("import lib.priv;", "let x = hidden();", here, 5, 13, "E_NAME", "check the spelling"),
+            ("import lib.bad;", "", root / "lib/bad.sal", 3, 24, "E_TYPE", "expects i32"),
+            ("import lib.broken;", "", root / "lib/broken.sal", 2, 28, "E_SYNTAX", None),
+        ]
+        for header, body, path, line, column, code, text in cases:
+            with self.subTest(header=header, body=body):
+                self.entry(header, body)
+                prefix = f"{path}:{line}:{column}: [{code}] "
+                for args in (("check",), ("run",), ("run", "--engine", "mir"), ("emit-llvm",)):
+                    result = invoke(*args, self.source)
+                    self.assertEqual((result.returncode, result.stdout), (1, ""), result)
+                    self.assertTrue(result.stderr.startswith(prefix) and result.stderr.count("\n") == 1, result.stderr)
+                    if text: self.assertIn(text, result.stderr)
+                if "outer" in header: self.assertNotIn("lib.priv", result.stderr)
+        self.entry("import lib.priv;", "let x = shown();")
+        self.assertIn("exports it as `priv::shown`", invoke("check", self.source).stderr)
+        # 내장 라이브러리 import는 파일에서 찾지 않으며, 서로 겹쳐도 예전처럼 받아들인다.
+        self.entry("import std.io;\nimport std.io;\nimport med.io;")
+        self.assertEqual(invoke("run", self.source).stdout, "OUTPUT-CANARY\n")
+        # 여러 진단을 모을 때도 각 진단은 자기 파일의 위치를 쓴다.
+        self.entry("import lib.priv;\nimport lib.bad;", "let x = priv::hidden();")
+        many = invoke("check", "--max-errors", "5", self.source)
+        self.assertEqual(many.stderr.splitlines(), [
+            f"{here}:6:13: [E_MODULE_PRIVATE] `hidden` is private to module `lib.priv`; declare it `export fn hidden` "
+            "to call it from another module",
+            f"{root / 'lib/bad.sal'}:3:24: [E_TYPE] return value of `f` expects i32 but receives bool"])
+
+    def test_runtime_failures_inside_imported_modules_report_the_module_in_every_engine(self):
+        root = self.modules({"lib/calc.sal": "module lib.calc;\nexport fn checked(x: i32) -> i32\n    pre(x >= 0)\n"
+                                             "{\n    x * 1000000\n}\n"})
+        library = root / "lib/calc.sal"
+        self.write("module experiment;\nimport lib.calc;\nfn main() {\n    io::println(\"before\");\n"
+                   "    io::println(calc::checked(5000));\n}\n#[test]\nfn negative() { let v = calc::checked(-1); }\n")
+        overflow = f"{library}:5:7: [E_RUNTIME] i32 overflow in `*`\n"
+        for engine in ("ast", "mir"):
+            run = invoke("run", "--engine", engine, self.source)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (1, "before\n", overflow))
+        native = self.native(self.source)
+        self.assertEqual((native.returncode, native.stdout, native.stderr), (1, "before\n", overflow))
+        # 행·열은 테스트 파일의 위치로 남기고, 가져온 모듈의 실제 위치는 origin에 둔다.
+        report = self.suite("--engines=both", status=1)
+        self.assertEqual(report["cases"][0]["failure"], {
+            "line": 8, "column": 4, "code": "E_RUNTIME", "message": "precondition failed in `checked`",
+            "origin": {"file": str(library), "line": 3, "column": 5}})
+        # 네이티브 단독 실행은 런타임 출력 대신 종료 레코드의 위치만 읽는다. 그 위치도 가져온 모듈의 파일이다.
+        text = invoke("test", "--engines=native", self.source)
+        self.assertIn(f"{library}:3:5: [E_RUNTIME] native test panicked\n", text.stderr)
+        self.assertIn(f"{library}:3:5: [E_RUNTIME] precondition failed in `checked`\n",
+                      invoke("test", "--engines=mir", self.source).stderr)
+        explored = invoke("run", "--explore-schedules", self.source)
+        self.assertEqual(explored.returncode, 1)
+        failure = json.loads(explored.stdout)["failure"]
+        self.assertEqual((failure["file"], failure["line"], failure["column"]), (str(library), 5, 7))
+        self.assertTrue(explored.stderr.endswith(overflow))
+
+    # 시작 소스의 스코프가 가져온 모듈의 동기 함수를 CPU 잡으로 제출한다. 네이티브 워커에서 실행해도 실패 위치는 그 모듈이다.
+    def test_cpu_jobs_run_imported_functions_and_report_their_failures(self):
+        root = self.modules({"lib/work.sal": "module lib.work;\nexport fn square(x: i32) -> i32\n    pre(x < 100)\n"
+                                             "{\n    x * x\n}\n"})
+        program = ("module experiment;\nimport lib.work;\nexport async fn main() {\n    task::scope(async |s| {\n"
+                   "        s.spawn_parallel(work::square(3), task::Priority::Low);\n"
+                   "        s.spawn_parallel(work::square(ARG), task::Priority::High);\n"
+                   "        let a = s.join_next().await;\n        let b = s.join_next().await;\n"
+                   "        io::println(a + b);\n    }).await;\n}\n")
+        failure = f"{root / 'lib/work.sal'}:3:5: [E_RUNTIME] precondition failed in `square`\n"
+        for argument, status, stdout, stderr in (("4", 0, "25\n", ""), ("400", 1, "", failure)):
+            with self.subTest(argument=argument):
+                self.write(program.replace("ARG", argument))
+                for engine in ("ast", "mir"):
+                    run = invoke("run", "--engine", engine, self.source)
+                    self.assertEqual((run.returncode, run.stdout, run.stderr), (status, stdout, stderr))
+                for workers in ((), ("--job-workers", "2")):
+                    native = self.native(self.source, *workers)
+                    self.assertEqual((native.returncode, native.stdout, native.stderr), (status, stdout, stderr))
+
+    def test_modules_keep_identical_names_apart_and_never_use_a_library_main(self):
+        self.modules({
+            "lib/shape.sal": "module lib.shape;\nstruct Pair { a: i32; b: i32; }\nenum Kind { One, Two }\n"
+                             "fn make() -> Pair { Pair { a: 1, b: 2 } }\n"
+                             "export fn total() -> i32 { let p = make(); match Kind::Two { Kind::One => p.a, Kind::Two => p.a + p.b } }\n"
+                             "export fn println(x: i32) -> i32 { x }\n"
+                             "export fn main() { io::println(\"library main\"); }\n"
+                             "#[test]\nfn library_case() { assert(total() == 3); }\n",
+            "lib/other.sal": "module lib.other;\nexport fn total() -> i32 { 100 }\nfn make() -> i32 { 0 }\n",
+        })
+        self.write("module experiment;\nimport lib.shape;\nimport lib.other;\nstruct Pair { left: i32; }\n"
+                   "enum Kind { Two, One }\nfn total() -> i32 { 1000 }\nfn make() -> i32 { 4 }\n"
+                   "fn main() {\n    let p = Pair { left: make() };\n"
+                   "    io::println(shape::total() + other::total() + total() + p.left + shape::println(1));\n"
+                   "    match Kind::Two { Kind::Two => io::println(\"entry Two\"), Kind::One => io::println(\"entry One\") }\n}\n")
+        expected = "1108\nentry Two\n"
+        for engine in ("ast", "mir"):
+            run = invoke("run", "--engine", engine, self.source)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, ""))
+        self.assertEqual(self.native(self.source).stdout, expected)
+        self.assertEqual(self.suite("--list")["cases"], [])  # 가져온 모듈의 테스트는 시작 소스의 테스트가 아니다.
+        self.write("module experiment;\nimport lib.shape;\nfn main() { shape::main(); }\n")
+        self.assertEqual(invoke("run", self.source).stdout, "library main\n")
+        # 라이브러리의 main과 #[test]는 시작 소스의 main을 대신하지 않는다.
+        self.write("module experiment;\nimport lib.shape;\nfn helper() -> i32 { shape::total() }\n")
+        missing = invoke("run", self.source)
+        self.assertEqual((missing.returncode, missing.stdout), (1, ""))
+        self.assertEqual(missing.stderr, f"{self.source}:1:1: [E_NAME] the program has no entry point; add `fn main() {{ ... }}`\n")
+        self.assertEqual(invoke("check", self.source).returncode, 1)
+        self.assertEqual(invoke("check", "--library", self.source).returncode, 0)
+
+    def test_project_checks_resolve_from_the_entry_directory_and_link_a_diamond_once(self):
+        root = self.modules({
+            "lib/base.sal": "module lib.base;\nexport fn one() -> i32 { 1 }\n",
+            "lib/left.sal": "module lib.left;\nimport lib.base;\nexport fn value() -> i32 { base::one() + 10 }\n",
+            "lib/right.sal": "module lib.right;\nimport lib.base;\nexport fn value() -> i32 { base::one() + 20 }\n",
+            "checks/extra.sal": "module extra;\nimport lib.left;\n#[test]\nfn left_value() { assert(left::value() == 11); }\n",
+        })
+        self.write("module experiment;\nimport lib.left;\nimport lib.right;\n"
+                   "fn main() { io::println(left::value() + right::value()); }\n")
+        ir = invoke("emit-llvm", self.source)
+        self.assertEqual(ir.returncode, 0, ir)
+        # main, left::value, right::value, base::one이다. base를 두 번 읽으면 함수가 하나 더 생긴다.
+        self.assertEqual(len(re.findall(r"^define internal \S+ @salus\.fn\.\d+\(", ir.stdout, re.M)), 4)
+        self.assertEqual(invoke("run", self.source).stdout, "32\n")
+        proj = root / "modules.salproj"
+        proj.write_text('entry "case.sal";\nchecks "checks";\n', encoding="utf-8")
+        report = self.suite("--engines=both", target=proj)
+        self.assertEqual([(c["name"], c["status"]) for c in report["cases"]], [("left_value", "passed")])
+        self.assertEqual(invoke("verify", proj).returncode, 0)
+        # 같은 파일을 직접 주면 그 파일의 디렉터리가 모듈 뿌리다. 프로젝트 밖의 실행은 명시적으로 실패한다.
+        direct = self.suite(target=root / "checks/extra.sal", status=1)
+        self.assertEqual([(e["line"], e["column"], e["code"]) for e in direct["errors"]], [(2, 8, "E_MODULE_NOT_FOUND")])
+
+    # 편집기의 선택 실행은 test --project로 프로젝트의 모듈 뿌리만 빌린다. 고른 파일·이름 밖의 테스트는
+    # 실행하지 않으며, 이 프로젝트에 속하지 않는 대상이나 두 번째 프로젝트는 명시적으로 거부한다.
+    def test_project_option_runs_only_the_selected_check_with_the_entry_module_root(self):
+        top = self.source.parent / "작업 dir"
+        files = {
+            "src/app.sal": "module app;\nimport mods.b;\nfn main() { io::println(b::two()); }\n",
+            "src/mods/b.sal": "module mods.b;\nexport fn two() -> i32 { 2 }\n#[test]\nfn valid() { assert(false); }\n",
+            "src/mods/a.sal": "module mods.a;\nimport mods.b;\n#[test]\nfn valid() { assert(b::two() == 2); }\n"
+                              "#[test]\nfn broken() { assert(false); }\n",
+            "elsewhere/c.sal": "module c;\n#[test]\nfn valid() { }\n",
+            "p.salproj": 'entry "src/app.sal";\nchecks "src/mods";\n',
+            "q.salproj": 'entry "elsewhere/c.sal";\nchecks "elsewhere";\n',
+        }
+        for name, text in files.items():
+            (top / name).parent.mkdir(parents=True, exist_ok=True)
+            (top / name).write_text(text, encoding="utf-8")
+        chosen, proj = top / "src/mods/a.sal", top / "p.salproj"
+        # 프로젝트 없이 고르면 a.sal의 디렉터리가 뿌리라서 mods/mods/b.sal을 찾는다.
+        alone = self.suite("--filter", "valid", target=chosen, status=1)
+        self.assertEqual([e["code"] for e in alone["errors"]], ["E_MODULE_NOT_FOUND"])
+        for engines in ("ast", "mir", "native", "both"):
+            report = self.suite("--engines=" + engines, "--project", proj, "--filter", "valid", target=chosen)
+            self.assertEqual([(c["file"], c["name"], c["status"]) for c in report["cases"]],
+                             [(str(chosen), "valid", "passed")], engines)
+            self.assertEqual(report["errors"], [])
+        # 필터가 없으면 고른 파일의 테스트만 돈다. b.sal의 같은 이름 실패 테스트는 섞이지 않는다.
+        whole = self.suite("--project", proj, target=chosen, status=1)
+        self.assertEqual([(c["name"], c["status"]) for c in whole["cases"]], [("valid", "passed"), ("broken", "failed")])
+        # 디렉터리를 주면 그 디렉터리 안의 checks 소스만 실행하며 뿌리는 여전히 entry의 디렉터리다.
+        folder = self.suite("--project", proj, "--filter", "valid", target=top / "src/mods", status=1)
+        self.assertEqual(sorted((Path(c["file"]).name, c["status"]) for c in folder["cases"]),
+                         [("a.sal", "passed"), ("b.sal", "failed")])
+        # 상대 경로 대상도 같은 소속 규칙을 따른다.
+        relative = subprocess.run([str(BINARY), "test", "--json", "--project", "p.salproj", "--filter", "valid",
+                                   "src/mods/a.sal"], capture_output=True, text=True, timeout=12, cwd=top)
+        self.assertEqual(relative.returncode, 0, relative)
+        self.assertEqual(json.loads(relative.stdout)["cases"][0]["status"], "passed")
+        listed = self.suite("--list", "--project", proj, target=chosen)
+        self.assertEqual([c["name"] for c in listed["cases"]], ["valid", "broken"])
+        missing = self.suite("--project", proj, "--filter", "absent", target=chosen, status=1)
+        self.assertEqual([e["code"] for e in missing["errors"]], ["E_TEST_NONE"])
+        # 모순된 조합은 실행 전에 거부한다.
+        for args, text in ((["--project", proj, top / "elsewhere/c.sal"], "neither the project entry"),
+                           (["--project", top / "q.salproj", chosen], "neither the project entry"),
+                           (["--project", proj, top / "q.salproj"], "cannot be combined"),
+                           (["--project", chosen, chosen], "expects a .salproj"),
+                           (["--project", proj, "--project", proj, chosen], "invalid test option")):
+            refused = invoke("test", "--json", *args)
+            self.assertEqual((refused.returncode, refused.stdout), (2, ""), refused)
+            self.assertIn(text, refused.stderr)
+        broken = invoke("test", "--json", "--project", top / "absent.salproj", chosen)
+        self.assertEqual(broken.returncode, 2)
+        self.assertEqual([e["code"] for e in json.loads(broken.stdout)["errors"]], ["E_PROJECT_IO"])
+        # 매니페스트를 대상으로 주는 기존 방식은 checks 전체를 실행한다.
+        self.assertEqual(len(self.suite(target=proj, status=1)["cases"]), 3)
+
+    # 가져온 모듈의 쓰지 않는 공개 구조체·열거형과 async 도우미는 다른 공개 함수의 사용을 막지 않는다.
+    def test_independent_declarations_coexist_with_an_exported_scalar_function(self):
+        root = self.modules({"lib/util.sal": (
+            "module lib.util;\nexport struct Pair { a: i32; b: i32; }\nexport enum Mode { On, Off }\n"
+            "async fn helper(n: i32) -> i32 { return 10 / n; }\n"
+            "export async fn fetch(n: i32) -> i32 { return helper(n).await + 1; }\n"
+            "export fn make(n: i32) -> Pair { Pair { a: n, b: n } }\n"
+            "export fn sum(n: i32) -> i32 {\n    let p = make(n);\n"
+            "    match Mode::On { Mode::On => p.a + p.b, Mode::Off => 0 }\n}\n")})
+        library = root / "lib/util.sal"
+        self.entry("import std.io;\nimport lib.util;", "io::println(util::sum(21));")
+        for engine in ("ast", "mir"):
+            run = invoke("run", "--engine", engine, self.source)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "OUTPUT-CANARY\n42\n", ""))
+        native = self.native(self.source)
+        self.assertEqual((native.returncode, native.stdout, native.stderr), (0, "OUTPUT-CANARY\n42\n", ""))
+        # 다른 모듈의 async fn도 await로 부를 수 있고, 그 안의 실패는 모듈의 위치로 보고한다.
+        self.write("module experiment;\nimport std.io;\nimport lib.util;\n"
+                   "export async fn main() { io::println(util::fetch(ARG).await); }\n".replace("ARG", "5"))
+        for engine in ("ast", "mir"):
+            self.assertEqual(invoke("run", "--engine", engine, self.source).stdout, "3\n")
+        self.assertEqual(self.native(self.source).stdout, "3\n")
+        self.write(self.source.read_text(encoding="utf-8").replace("fetch(5)", "fetch(0)"))
+        failure = f"{library}:4:44: [E_RUNTIME] i32 division by zero\n"
+        for engine in ("ast", "mir"):
+            self.assertEqual(invoke("run", "--engine", engine, self.source).stderr, failure)
+        self.assertEqual(self.native(self.source).stderr, failure)
+        # 함수 본문은 쓰지 않아도 검사한다.
+        text = library.read_text(encoding="utf-8")
+        library.write_text(text + "async fn unused() -> i32 { return true; }\n", encoding="utf-8")
+        unused = invoke("check", self.source)
+        self.assertTrue(unused.stderr.startswith(f"{library}:11:35: [E_TYPE] "), unused.stderr)
+
+    # 편집기는 저장한 경로를 이름으로 주고 편집 버퍼를 표준 입력으로 보낸다. 디스크의 시작 파일은 읽지 않는다.
+    def test_stdin_with_a_saved_path_checks_the_buffer_against_modules_on_disk(self):
+        root = self.source.parent / "작업 dir"
+        (root / "lib").mkdir(parents=True)
+        library = root / "lib/util.sal"
+        library.write_text("module lib.util;\nexport fn twice(n: i32) -> i32 { n + n }\n", encoding="utf-8")
+        entry = root / "app.sal"
+        entry.write_text("module app;\nfn main() { let stale = missing; }\n", encoding="utf-8")
+        buffer = b"module app;\nimport std.io;\nimport lib.util;\nfn main() { io::println(util::twice(1)); }\n"
+        def check(name, data=buffer, cwd=None, *flags):
+            return subprocess.run([str(BINARY), "check", *flags, "--stdin", str(name)], input=data,
+                                  capture_output=True, text=False, cwd=cwd, timeout=5)
+        self.assertEqual(check(entry).returncode, 0, check(entry))
+        self.assertEqual(check(Path("작업 dir") / "app.sal", cwd=self.source.parent).returncode, 0)
+        wrong = check(entry, buffer.replace(b"twice(1)", b"twice(true)"))
+        self.assertTrue(wrong.stderr.decode().startswith(f"{entry}:4:37: [E_TYPE] "), wrong.stderr)
+        library.write_text("module lib.util;\nexport fn twice(n: i32) -> i32 { true }\n", encoding="utf-8")
+        foreign = check(entry)
+        self.assertEqual(foreign.stderr.decode(),
+                         f"{library}:2:34: [E_TYPE] return value of `twice` expects i32 but receives bool\n")
+        # 디렉터리 없는 이름은 작업 디렉터리를 모듈 뿌리로 쓰지 않는다.
+        self.assertIn(b"[E_MODULE_UNSUPPORTED]", check("app.sal", cwd=root).stderr)
+        library.write_text("module lib.util;\nexport fn twice(n: i32) -> i32 { n + n }\n", encoding="utf-8")
+        # 프로젝트의 checks 소스는 entry의 디렉터리에서 모듈을 찾는다.
+        (root / "checks").mkdir()
+        extra = root / "checks/extra.sal"
+        test = b"module extra;\nimport lib.util;\n#[test]\nfn doubled() { assert(util::twice(2) == 4); }\n"
+        proj = root / "app.salproj"
+        proj.write_text('entry "app.sal";\nchecks "checks";\n', encoding="utf-8")
+        alone = check(extra, test, None, "--library")
+        self.assertTrue(alone.stderr.decode().startswith(f"{extra}:2:8: [E_MODULE_NOT_FOUND] "), alone.stderr)
+        self.assertEqual(check(extra, test, None, "--library", "--project", str(proj)).returncode, 0)
+        extra.write_bytes(test)
+        self.assertEqual(invoke("check", "--library", "--project", proj, extra).returncode, 0)
+        usage = invoke("check", "--project", root / "app.sal", extra)
+        self.assertEqual(usage.returncode, 2)
+
+    # 연결한 프로그램의 탐색 보고서는 실패가 시작 소스에서 났어도 연결 정보와 실패 파일을 담는다.
+    def test_schedule_reports_mark_linked_programs_for_command_line_replay(self):
+        root = self.modules({"lib/calc.sal": "module lib.calc;\nexport fn divide(n: i32) -> i32 {\n    100 / n\n}\n"})
+        library = root / "lib/calc.sal"
+        for body, file, line in (("let q = calc::divide(0);", library, 3),
+                                 ("let q = calc::divide(1); assert(q == 1);", self.source, 5)):
+            with self.subTest(body=body):
+                self.entry("import lib.calc;", body)
+                explored = invoke("run", "--engine", "mir", "--explore-schedules", "--fingerprint", self.source)
+                report = json.loads(explored.stdout)
+                self.assertEqual(report["linked"], {"debugger": False, "sources": [str(self.source), str(library)]})
+                self.assertEqual((report["failure"]["file"], report["failure"]["line"]), (str(file), line))
+                replay = invoke("run", "--engine", "mir", "--schedule-path", report["failure"]["schedulePath"],
+                                "--expect-replay", report["fingerprint"], self.source)
+                self.assertEqual(replay.returncode, 1)
+                self.assertTrue(replay.stderr.startswith(f"{file}:{line}:"), replay.stderr)
+                debug = subprocess.run([str(BINARY), "debug", str(self.source)], capture_output=True, text=True,
+                                       stdin=subprocess.DEVNULL, timeout=10)
+                self.assertIn("[E_MODULE_UNSUPPORTED]", debug.stderr)
+        self.write("module single;\nfn main() { assert(false); }\n")
+        single = json.loads(invoke("run", "--explore-schedules", self.source).stdout)
+        self.assertNotIn("linked", single)
+        self.assertNotIn("file", single["failure"])
+
+    def test_module_boundaries_and_unsupported_commands_fail_explicitly(self):
+        root = self.modules({
+            "lib/shape.sal": "module lib.shape;\nstruct Pair { a: i32; }\nexport fn leak() -> Pair { Pair { a: 1 } }\n"
+                             "export fn take(p: [Pair; 1]) -> i32 { 0 }\n",
+            "lib/opened.sal": "module lib.opened;\nexport enum Open { A }\nexport fn leak() -> Open { Open::A }\n",
+            "lib/clock.sal": "module lib.clock;\nexport fn now() -> i32 { time::now() }\n",
+            "lib/pipe.sal": "module lib.pipe;\nexport async fn make() -> i32 { let c = channel::bounded(1); 1 }\n",
+            "lib/scope.sal": "module lib.scope;\nasync fn leaf() {}\n"
+                             "export async fn run() { task::scope(async |s| { s.spawn(leaf()); }).await; }\n",
+            "lib/plain.sal": "module lib.plain;\nexport fn value() -> i32 { 7 }\n",
+        })
+        here = self.source
+        for header, body, path, line, column, code in [
+                ("import lib.shape;", "let p = shape::leak();", here, 5, 13, "E_MODULE_BOUNDARY"),
+                ("import lib.shape;", "let n = shape::take(0);", here, 5, 13, "E_MODULE_BOUNDARY"),
+                # 공개 열거형의 선언은 받아들이고, 그 값이 경계를 넘는 호출에서 거부한다.
+                ("import lib.opened;", "let o = opened::leak();", here, 5, 13, "E_MODULE_BOUNDARY"),
+                # 네이티브 태스크 런타임에 행·열만 넘기는 연산은 그 연산의 위치에서 거부한다.
+                ("import lib.clock;", "", root / "lib/clock.sal", 2, 26, "E_MODULE_UNSUPPORTED"),
+                ("import lib.pipe;", "", root / "lib/pipe.sal", 2, 41, "E_MODULE_UNSUPPORTED"),
+                ("import lib.scope;", "", root / "lib/scope.sal", 3, 25, "E_MODULE_UNSUPPORTED")]:
+            with self.subTest(header=header, body=body):
+                self.entry(header, body)
+                result = invoke("run", self.source)
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertTrue(result.stderr.startswith(f"{path}:{line}:{column}: [{code}] "), result.stderr)
+        self.entry("import lib.plain;", "io::println(plain::value());")
+        source = self.source.read_bytes()
+        # 디렉터리 없는 이름에는 모듈 디렉터리가 없으므로 현재 작업 디렉터리에서 모듈을 찾지 않는다.
+        stdin = subprocess.run([str(BINARY), "check", "--stdin", "editor.sal"], input=source, capture_output=True,
+                               cwd=root, timeout=5)
+        self.assertEqual(stdin.returncode, 1)
+        self.assertTrue(stdin.stderr.startswith(b"editor.sal:2:8: [E_MODULE_UNSUPPORTED] "), stdin.stderr)
+        plain = subprocess.run([str(BINARY), "check", "--stdin", "editor.sal"], cwd=root, capture_output=True, timeout=5,
+                               input=b"module solo;\nimport std.io;\nfn main() { io::println(1); }\n")
+        self.assertEqual((plain.returncode, plain.stderr), (0, b""))
+        record = root / "session.salrec"
+        for args in (("debug",), ("run", "--record", record), ("run", "--engine", "mir", "--trace-mir")):
+            with self.subTest(args=args):
+                result = subprocess.run([str(BINARY), *map(str, args), str(self.source)], capture_output=True, text=True,
+                                        stdin=subprocess.DEVNULL, timeout=10)
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertTrue(result.stderr.startswith(f"{here}:2:8: [E_MODULE_UNSUPPORTED] "), result.stderr)
+        self.assertFalse(record.exists())
+        # 로더를 거치지 않는 REPL은 가져온 모듈의 함수를 다른 함수로 해석하지 않는다.
+        repl = subprocess.run([str(BINARY), "repl", str(self.source)], input=":quit\n", capture_output=True, text=True,
+                              timeout=10)
+        self.assertIn("[E_MODULE_UNSUPPORTED]", repl.stdout + repl.stderr)
+        # 재현 지문은 가져온 모듈의 내용도 식별한다.
+        explored = json.loads(invoke("run", "--explore-schedules", "--fingerprint", self.source).stdout)
+        guard = ["--schedule-path", "v1", "--expect-replay", explored["fingerprint"]]
+        self.assertEqual(invoke("run", *guard, self.source).stdout, "OUTPUT-CANARY\n7\n")
+        (root / "lib/plain.sal").write_text("module lib.plain;\nexport fn value() -> i32 { 8 }\n", encoding="utf-8")
+        changed = invoke("run", *guard, self.source)
+        self.assertEqual((changed.returncode, changed.stdout, changed.stderr), (2, "", "salus: replay source has changed\n"))
+        if os.name == "posix":
+            self.git("init", "-q")
+            self.revision()
+            impact = self.impact("HEAD", status=1)
+            self.assertIn("E_MODULE_UNSUPPORTED", {e["code"] for e in impact["errors"]})
+
     def test_inspect_hints_only_for_a_single_missing_module_declaration(self):
         prefix = "\ufeff/* 한😀 */ "
         for code in ("fn main() {}", "async fn main() {}", "export struct A;", "enum E { A }",

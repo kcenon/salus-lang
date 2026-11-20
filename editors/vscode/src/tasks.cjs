@@ -186,6 +186,9 @@ function activateTasks(context) {
     }
   }
 
+  // 여러 파일 프로그램의 탐색 경로는 디버거 대신 MIR 실행으로 재현한다. 진단은 작업 터미널과 문제 패널에 남는다.
+  const replaySchedule = (target, options) => startProgram(target, "mir", options);
+
   const commands = {
     "salus.runFile": target => startProgram(target),
     "salus.runProject": target => startProgram(target),
@@ -201,8 +204,8 @@ function activateTasks(context) {
     "salus.recordRun": (target, supplied) => recordRun(target,
       (label, args) => startTask(task(target, label, target.compiler, args)), supplied),
     "salus.replayRecording": replayRecording,
-    "salus.exploreSchedules": target => exploreSchedules(target, savedSchedules),
-    "salus.saveSchedule": target => exploreSchedules(target, savedSchedules, true),
+    "salus.exploreSchedules": target => exploreSchedules(target, savedSchedules, false, replaySchedule),
+    "salus.saveSchedule": target => exploreSchedules(target, savedSchedules, true, replaySchedule),
     "salus.replaySavedSchedule": target => replaySaved(target, savedSchedules),
     async "salus.buildFile"(target) {
       const { output, release } = await build(target);

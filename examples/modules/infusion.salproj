@@ -1,0 +1,3 @@
+entry "app.sal"; // 이 시작 소스의 디렉터리가 모든 로컬 import의 모듈 뿌리다.
+checks ".";      // 이 디렉터리의 모든 소스를 같은 뿌리에서 검사하고, 각 파일의 #[test]를 실행한다.
+requirements "infusion.requirements.txt"; // 모듈에 나뉜 구현과 시작 소스의 테스트를 같은 ID로 대조한다.

@@ -70,7 +70,7 @@ compiler/prototype/build/salus check examples/prototype.sal
 compiler/prototype/build/salus run examples/prototype.sal
 ```
 
-`check`는 파일 전체를 정적으로 검사한다. 성공하면 출력 없이 종료 코드 0을 돌려준다. 편집기처럼 표준 입력으로 소스를 전달할 때는 `salus check --stdin NAME`을 사용한다. `NAME`은 진단에 표시할 이름이다. `run`은 같은 검사를 거친 뒤 `main`을 실행한다. 위 예제의 출력은 다음과 같다.
+`check`는 파일 전체를 정적으로 검사한다. 성공하면 출력 없이 종료 코드 0을 돌려준다. 편집기처럼 표준 입력으로 소스를 전달할 때는 `salus check --stdin NAME`을 사용한다. `NAME`은 진단에 표시할 이름이다. `NAME`이 `dir/app.sal`이나 절대 경로처럼 디렉터리를 포함하면 표준 입력의 소스를 시작 소스로 삼고 로컬 import는 그 디렉터리에서 읽는다([모듈](#여러-파일을-모듈로-나누어-호출하기)). `run`은 같은 검사를 거친 뒤 `main`을 실행한다. 위 예제의 출력은 다음과 같다.
 
 ```text
 1 g
@@ -104,7 +104,7 @@ compiler/prototype/build/salus run --engine mir examples/traceability.salproj
 compiler/prototype/build/salus verify examples/traceability.salproj
 ```
 
-실행 결과는 `true`다. `verify`는 진입점을 정적으로 검사하고, `requirements`가 있으면 구현·테스트의 연결을 확인한 뒤 AST·MIR·네이티브의 테스트 결과를 대조한다. 검증에는 하나 이상의 `#[test]`가 필요하며 실패한 단계의 종료 코드가 반환된다. 예제는 `2 IDs, 0 issues`와 `2 passed, 0 failed, 0 errors`를 보고한다. 네이티브 대조에는 `clang++`가 필요하다. `check`, `build -o 경로`, `test`, `trace`에도 같은 프로젝트 파일을 넘길 수 있다. 현재 여러 파일에 걸친 검사는 각 소스를 독립적으로 읽는다. 파일 간 함수 호출을 연결하는 모듈 로더는 후속 단계다.
+실행 결과는 `true`다. `verify`는 진입점을 정적으로 검사하고, `requirements`가 있으면 구현·테스트의 연결을 확인한 뒤 AST·MIR·네이티브의 테스트 결과를 대조한다. 검증에는 하나 이상의 `#[test]`가 필요하며 실패한 단계의 종료 코드가 반환된다. 예제는 `2 IDs, 0 issues`와 `2 passed, 0 failed, 0 errors`를 보고한다. 네이티브 대조에는 `clang++`가 필요하다. `check`, `build -o 경로`, `test`, `trace`에도 같은 프로젝트 파일을 넘길 수 있다. `checks`의 각 소스는 독립된 프로그램으로 실행하되, 로컬 import는 모두 `entry`의 디렉터리에서 찾는다. [여러 파일을 모듈로 나누기](#여러-파일을-모듈로-나누어-호출하기)
 
 같은 프로젝트에서 무엇을 확인할지에 따라 명령을 고른다.
 
@@ -116,6 +116,69 @@ compiler/prototype/build/salus verify examples/traceability.salproj
 | ID별 구현과 검증 함수 | `trace --json examples/traceability.salproj` | `rows`에 요구사항과 위험 통제, 빈 `errors` |
 
 알 수 없거나 중복된 지시어는 `E_PROJECT`로 표시된다. `run`이나 `verify`에서 `E_PROJECT_IO`가 나오면 프로젝트 파일 경로를 확인한다. `E_TRACE_IMPLEMENTATION`은 해당 요구사항 ID의 구현이 누락되었을 때, `E_TEST_NONE`은 선택한 범위에 테스트가 없을 때 나온다. 언어 저장소 전체의 회귀 결과는 `python3 -IB tools/verify.py --full --json`으로 생성한다. [진단과 종료 코드](../spec/diagnostics.md#프로젝트-파일과-검증-진단)
+
+### 여러 파일을 모듈로 나누어 호출하기
+
+시작 소스가 `import dose.rate;`를 쓰면 시제품은 시작 소스가 있는 디렉터리(모듈 뿌리)에서 `dose/rate.sal`을 읽는다. 그 파일은 `module dose.rate;`를 선언해야 하고, 같은 뿌리에서 다른 모듈을 다시 가져올 수 있다. 저장소 예제는 시작 소스 하나와 `dose/` 아래 모듈 세 개로 이루어진다. `rate`와 `limit`가 함께 가져오는 `round`는 한 번만 읽는다. [시작 소스](../examples/modules/app.sal) · [프로젝트 파일](../examples/modules/infusion.salproj)
+
+```text
+examples/modules/
+├── infusion.salproj         entry "app.sal"; checks "."; requirements …
+├── app.sal                  module app;        import dose.rate; import dose.limit;
+└── dose/
+    ├── rate.sal             module dose.rate;  import dose.round;
+    ├── limit.sal            module dose.limit; import dose.round;
+    └── round.sal            module dose.round;
+```
+
+```sh
+compiler/prototype/build/salus run examples/modules/app.sal
+compiler/prototype/build/salus run --engine mir examples/modules/app.sal
+compiler/prototype/build/salus build -o /tmp/infusion examples/modules/infusion.salproj && /tmp/infusion
+compiler/prototype/build/salus verify examples/modules/infusion.salproj
+```
+
+세 실행 방식이 같은 네 줄을 출력한다. `verify`는 모듈에 나뉜 구현과 시작 소스의 테스트를 같은 요구사항 ID로 대조한 뒤 `3 IDs, 0 issues`와 `4 passed, 0 failed, 0 errors`를 보고한다.
+
+```text
+250 mL over 120 min
+125 mL/h
+within the pump limit
+25
+```
+
+다른 모듈의 함수는 `rate::ml_per_hour(...)`처럼 그 파일이 직접 쓴 import 이름의 마지막 성분을 붙여 부른다. 함수는 기본적으로 모듈 비공개이며, 다른 모듈에서는 `export fn`만 부를 수 있다. 한정자 없는 호출은 그 파일의 함수만 찾으므로 세 파일의 `describe`가 섞이지 않는다. 진입점은 시작 소스의 `main`이며, 가져온 모듈의 `main`과 `#[test]`는 그 역할을 대신하지 않는다. `std`·`med`로 시작하는 import는 내장 라이브러리 이름이라 파일에서 찾지 않는다.
+
+진단은 원인이 있는 파일의 행·열을 가리키고, 정적 오류가 있으면 프로그램 출력 없이 종료 코드 1로 끝난다. 예를 들어 `app.sal`에서 `limit::maximum()`을 부르면 호출 위치에 `E_MODULE_PRIVATE`가, `dose/round.sal`의 타입 오류는 그 파일의 위치에 `E_TYPE`이 나온다. 가져온 모듈 안의 `pre` 위반이나 오버플로도 세 실행 방식에서 같은 모듈 경로로 보고한다. `test --json`의 실패 항목은 행·열을 테스트 함수에 두고 실제 위치를 `origin`에 담는다. [모듈 진단 목록](../spec/diagnostics.md#로컬-모듈-진단)
+
+`test`와 `trace`는 받은 범위에 따라 모듈 뿌리를 정한다. 파일을 주면 그 파일의 디렉터리, 디렉터리를 주면 그 디렉터리, `.salproj`를 주면 `entry`의 디렉터리다. 각 소스의 테스트와 추적 표지는 그 소스에서만 모으고, 가져온 모듈은 검사만 한다. 그래서 `test examples/modules`는 네 테스트를 찾지만, 다른 모듈을 가져오는 `dose/rate.sal`을 파일 하나로 주면 `dose/dose/round.sal`을 찾지 못해 `E_MODULE_NOT_FOUND`가 난다. `check --library --project examples/modules/infusion.salproj examples/modules/dose/rate.sal`처럼 `--project`를 주면 `check`도 프로젝트 `entry`의 디렉터리를 모듈 뿌리로 쓴다.
+
+`test --project FILE.salproj 대상`은 실행 범위를 넓히지 않고 모듈 뿌리만 프로젝트에서 가져온다. `대상`은 그 프로젝트의 `entry`이거나 `checks` 범위 안의 파일·디렉터리여야 하며, 실행하는 소스와 `--filter`·`--verifies`로 고른 테스트는 `대상`의 것뿐이다. 예를 들어 `test --project examples/modules/infusion.salproj --filter rounds_half_up examples/modules/dose/round.sal`은 그 테스트 하나만 `examples/modules`를 뿌리로 실행한다. 같은 방식으로 `dose/rate.sal`처럼 다른 모듈을 가져오는 checks 파일도 하나만 골라 실행할 수 있고, 다른 checks 파일에 같은 이름의 테스트가 있어도 그 테스트는 실행하지 않는다. 프로젝트에 속하지 않는 대상, `.salproj` 대상과의 조합, `.salproj`가 아닌 `--project`는 실행 전에 종료 코드 2로 거부한다. 선언을 읽지 못하면 `E_PROJECT_IO`·`E_PROJECT`를 보고서의 `errors`에 담는다. `.salproj`를 대상으로 주는 기존 방식은 그대로 `checks` 전체를 실행한다.
+
+저장하지 않은 편집 내용은 `check --stdin 저장경로`로 검사한다. 컴파일러는 표준 입력의 버퍼를 시작 소스로 쓰고 디스크의 시작 파일은 다시 읽지 않으며, 로컬 import는 `저장경로`의 디렉터리(또는 `--project`의 뿌리)에서 디스크의 파일을 읽는다. 가져온 모듈의 진단은 그 모듈의 경로와 행·열로 나온다. `--stdin editor.sal`처럼 디렉터리 없는 이름에는 모듈 뿌리가 없으므로, 현재 작업 디렉터리를 대신 쓰지 않고 로컬 import 행에서 `E_MODULE_UNSUPPORTED`로 거부한다.
+
+```sh
+compiler/prototype/build/salus check --stdin "$PWD/examples/modules/app.sal" < examples/modules/app.sal
+compiler/prototype/build/salus check --library --project examples/modules/infusion.salproj \
+  --stdin "$PWD/examples/modules/dose/rate.sal" < examples/modules/dose/rate.sal
+```
+
+가져온 모듈은 서로 독립인 선언을 함께 둘 수 있다. 쓰지 않는 `export struct`·`export enum`이나 `async fn` 도우미가 있어도 같은 모듈의 스칼라 `export fn`은 세 실행 방식에서 실행되며, 모든 함수 본문은 쓰이지 않아도 타입 검사를 받는다. 다른 모듈의 `async fn`은 `util::fetch(1).await`처럼 부를 수 있다. 제한은 실제로 지원하지 않는 사용 위치에서만 보고한다.
+
+다음 경로는 아직 가져온 모듈의 파일을 구별하지 못하므로, 로컬 import가 있는 프로그램에 대해 `E_MODULE_UNSUPPORTED`로 거부한다. 다른 결과로 대신 실행하지 않는다.
+
+| 경로 | 동작 |
+|---|---|
+| `debug`, `run --record`, `replay`, `--trace-mir` | 디버거와 기록은 시작 소스의 경로·해시만, 적중 기록은 행·열만 담는다. 시작 소스의 첫 로컬 import 행에서 거부한다. 스케줄 탐색 결과는 아래처럼 `run --schedule-path`로 재현한다. |
+| `repl`, `trace --impact` | 모듈을 읽지 않는다. 로컬 모듈로의 호출이 있으면 그 호출 위치에서 거부하며, 영향 분석 보고서는 완전하지 않은 것(`complete: false`)으로 표시한다. |
+| 가져온 모듈 안의 `task::scope`·`task::timeout_at`·`spawn`·`join_next`·채널·원자 변수·`time::now`·`time::sleep_until` | 네이티브 태스크 런타임이 이 연산의 오류 위치를 행·열만으로 받으므로, 가져온 모듈에서는 그 연산의 위치에서 거부한다. `async fn` 선언과 `.await`는 쓸 수 있다. 시작 소스에서는 모두 그대로 쓴다. |
+| 다른 모듈의 구조체·열거형 값 | 가져오는 쪽에 그 타입을 가리킬 한정 표기가 없다. 서명에 구조체·열거형이 있는 다른 모듈의 함수를 부르는 위치에서 `E_MODULE_BOUNDARY`다. 선언 자체(`export` 포함)와 모듈 안의 사용은 허용한다. |
+
+로컬 모듈을 연결한 프로그램의 `run --explore-schedules` 보고서에는 `"linked":{"debugger":false,"sources":[…]}`가 붙고, 실패가 시작 소스에 있어도 `failure.file`에 실패한 파일을 적는다. 단일 소스 보고서의 형식은 그대로다. 디버거 대신 같은 경로와 식별값으로 MIR 실행을 재현하면 원래 파일의 위치로 같은 실패가 난다.
+
+```sh
+compiler/prototype/build/salus run --engine mir --schedule-path v1 --expect-replay 식별값 app.sal
+```
 
 ### AI에 Salus 함수 작성을 맡기기
 
@@ -144,7 +207,7 @@ compiler/prototype/build/salus test --engines=both examples/logic.sal
 
 마지막 명령은 `2 passed, 0 failed, 0 errors`로 끝난다. `both`는 같은 테스트를 AST, MIR, 새로 빌드한 네이티브 실행 파일에서 각각 실행한다. 표준 출력과 감사·진단 스트림의 바이트, 반환값과 패닉 위치를 대조한다. 출력이나 결과가 다르면 `E_TEST_DIFF`, 같은 단언이 세 곳에서 모두 실패하면 `E_RUNTIME`을 보고한다. 테스트마다 새 태스크 스케줄과 입력에서 시작한다. 기본 입력은 비어 있고, `--input FILE`을 주면 모든 실행에서 같은 바이트를 처음부터 읽는다.
 
-경로를 생략하면 현재 디렉터리 아래의 `.sal` 파일을 재귀적으로 검사한다. 파일 경로나 디렉터리를 지정해 범위를 줄이고 `--filter 이름`을 반복해 여러 테스트를 고를 수 있다. `--list`는 정적 검사 후 이름과 위치를 표시한다. `--json`으로 테스트별 상태와 오류 위치를 읽을 수 있다. 종료 코드는 통과 0, 테스트 실패·소스 오류·일치하는 테스트 없음 1, 도구나 인수 오류 2다. 목록 조회는 빈 목록도 반환한다. [VS Code에서 실행하기](../editors/vscode/README.md#테스트-탐색기에서-실행하기)
+경로를 생략하면 현재 디렉터리 아래의 `.sal` 파일을 재귀적으로 검사한다. 각 파일이 가져온 로컬 모듈은 받은 디렉터리에서 찾는다. [모듈 뿌리 규칙](#여러-파일을-모듈로-나누어-호출하기) 파일 경로나 디렉터리를 지정해 범위를 줄이고 `--filter 이름`을 반복해 여러 테스트를 고를 수 있다. `--list`는 정적 검사 후 이름과 위치를 표시한다. `--json`으로 테스트별 상태와 오류 위치를 읽을 수 있다. 종료 코드는 통과 0, 테스트 실패·소스 오류·일치하는 테스트 없음 1, 도구나 인수 오류 2다. 목록 조회는 빈 목록도 반환한다. [VS Code에서 실행하기](../editors/vscode/README.md#테스트-탐색기에서-실행하기)
 
 ## 요구사항과 테스트 연결 검사하기
 
@@ -167,7 +230,7 @@ compiler/prototype/build/salus trace --requirements "$ids" --json examples/trace
 rm "$ids"
 ```
 
-`REQ-NOT-IMPLEMENTED`에는 `E_TRACE_IMPLEMENTATION`과 `E_TRACE_TEST`가 나오며 추적 명령의 종료 코드는 1이다. `E_TRACE_PUBLIC`은 `#[req]`가 없는 공개 구현 함수를, `E_TRACE_CONFLICT`는 같은 ID에 붙인 서로 다른 종류나 위험을 가리킨다. 디렉터리를 지정하면 각 `.sal` 모듈을 검사한 후 ID를 모은다. 숨김 하위 폴더·`node_modules`·심볼릭 링크 항목을 건너뛴다. 소스나 목록을 모두 검사해야 전체 범위의 누락을 판정할 수 있다. 입력 오류가 있으면 JSON의 `allInputsChecked`가 `false`가 된다. 종료 코드는 정상 0, 연결·소스·목록 진단 1, 잘못된 옵션·파일 접근 오류 2다.
+`REQ-NOT-IMPLEMENTED`에는 `E_TRACE_IMPLEMENTATION`과 `E_TRACE_TEST`가 나오며 추적 명령의 종료 코드는 1이다. `E_TRACE_PUBLIC`은 `#[req]`가 없는 공개 구현 함수를, `E_TRACE_CONFLICT`는 같은 ID에 붙인 서로 다른 종류나 위험을 가리킨다. 디렉터리를 지정하면 각 `.sal` 모듈을 그 디렉터리를 모듈 뿌리로 삼아 검사한 후 그 파일의 ID를 모은다. 숨김 하위 폴더·`node_modules`·심볼릭 링크 항목을 건너뛴다. 소스나 목록을 모두 검사해야 전체 범위의 누락을 판정할 수 있다. 입력 오류가 있으면 JSON의 `allInputsChecked`가 `false`가 된다. 종료 코드는 정상 0, 연결·소스·목록 진단 1, 잘못된 옵션·파일 접근 오류 2다.
 
 ## 커밋 사이의 변경 영향 분석하기
 

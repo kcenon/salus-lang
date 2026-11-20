@@ -1,0 +1,43 @@
+module app;
+import std.io; // 내장 라이브러리 이름은 파일에서 찾지 않는다.
+import dose.rate; // 이 디렉터리의 dose/rate.sal을 읽고 rate::로 부른다.
+import dose.limit; // dose/limit.sal을 읽고 limit::로 부른다.
+
+// 시작 소스의 비공개 함수다. dose.rate와 dose.limit의 describe와 이름이 같아도 섞이지 않는다.
+fn describe(volume_ml: i32, minutes: i32) -> str {
+    f"{volume_ml} mL over {minutes} min"
+}
+
+fn main() {
+    let volume: i32 = 250; // 타입을 적지 않은 정수 리터럴은 f64가 된다.
+    let minutes: i32 = 120;
+    let rate = rate::ml_per_hour(volume, minutes); // 지역 이름 rate와 한정자 rate::는 서로 다른 이름 공간이다.
+    io::println(describe(volume, minutes));
+    io::println(rate::describe(rate));
+    io::println(limit::describe(rate));
+    io::println(limit::percent_of_maximum(rate));
+}
+
+#[test]
+#[verifies("REQ-INF-RATE", "REQ-INF-LIMIT")]
+fn short_infusion_exceeds_the_pump_limit() {
+    let fast = rate::ml_per_hour(500, 30);
+    assert(fast == 1000);
+    assert(!limit::accepts(fast)); // 같은 양도 30분에 넣으면 상한 500 mL/h를 넘는다.
+    assert(limit::percent_of_maximum(fast) == 200);
+}
+
+#[test]
+#[verifies("REQ-INF-RATE")]
+fn rounds_to_the_nearest_ml_per_hour() {
+    assert(rate::ml_per_hour(100, 45) == 133); // 133.3 mL/h는 내린다.
+    assert(rate::ml_per_hour(1, 120) == 1); // 0.5 mL/h는 올린다.
+}
+
+#[test]
+#[verifies("REQ-INF-LABEL")]
+fn labels_come_from_each_module() {
+    assert(rate::describe(125) == "125 mL/h");
+    assert(limit::describe(501) == "outside the pump limit");
+    assert(describe(1, 2) == "1 mL over 2 min"); // 한정자가 없으면 이 파일의 describe다.
+}

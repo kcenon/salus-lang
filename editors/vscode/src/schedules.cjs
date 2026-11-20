@@ -35,6 +35,12 @@ function resolveSchedule(config, folder, program) {
 
 const upgrade = "재현 구성을 저장하려면 Salus 실행 파일을 0.9.0 이상으로 갱신하세요.";
 
+// 로컬 모듈을 연결한 프로그램의 보고서는 linked를 담는다. 단일 소스 보고서에는 이 필드가 없다.
+function validLinked(linked) {
+  return linked === undefined || (linked?.debugger === false && Array.isArray(linked.sources) &&
+    linked.sources.length > 1 && linked.sources.every(file => typeof file === "string" && file.length > 0));
+}
+
 function search(target, args, signal, fingerprint, saving) {
   return new Promise((resolve, reject) => {
     execFile(target.compiler, [...args, ...(fingerprint ? ["--fingerprint"] : []), target.source],
@@ -52,7 +58,10 @@ function search(target, args, signal, fingerprint, saving) {
               (fingerprint && !validFingerprint(report.fingerprint)) ||
               !Array.isArray(report.outcomes) || !report.outcomes.every(o => o && validPath(o.schedulePath) &&
                 (o.result === null || Number.isInteger(o.result)) && Number.isSafeInteger(o.runs) && o.runs > 0) ||
-              (status === "panic" && (!validPath(report.failure?.schedulePath) || !Number.isSafeInteger(report.failure.line)))) {
+              !validLinked(report.linked) ||
+              (status === "panic" && (!validPath(report.failure?.schedulePath) || !Number.isSafeInteger(report.failure.line) ||
+                (report.failure.file !== undefined && typeof report.failure.file !== "string") ||
+                (report.linked && typeof report.failure.file !== "string")))) {
             throw new Error();
           }
           resolve(report);
@@ -67,7 +76,9 @@ function search(target, args, signal, fingerprint, saving) {
 }
 
 // 탐색 결과에서 실패한 경로와 재현 조건을 함께 읽는다. 그 조합을 곧바로 재생하거나 나중에 쓸 프로필에 저장할 수 있다.
-async function exploreSchedules(target, directory, save = false) {
+// 로컬 모듈을 연결한 프로그램은 디버거와 저장 프로필이 시작 소스 하나만 다루므로, 선택한 경로를 replay로
+// MIR 인터프리터에서 다시 실행한다(salus run --engine mir --schedule-path PATH --expect-replay ID).
+async function exploreSchedules(target, directory, save = false, replay = undefined) {
   const folder = vscode.workspace.getWorkspaceFolder(target.uri);
   const config = vscode.workspace.getConfiguration("salus.explore", target.uri);
   const fixture = config.get("inputFile", "");
@@ -87,11 +98,15 @@ async function exploreSchedules(target, directory, save = false) {
     label: "반환값 " + (o.result ?? "()"), description: o.runs + "회", detail: o.schedulePath, panic: false, result: o.result
   }));
   const failed = report.status === "panic";
+  const linked = report.linked !== undefined;
+  // 연결한 프로그램의 패닉은 실패한 파일 이름을 함께 보여 준다. 행 번호가 어느 파일의 것인지 분명해야 한다.
+  const where = report.failure?.file ? path.basename(report.failure.file) + " " : "";
   if (failed) items.unshift({
-    label: `런타임 패닉 · ${report.failure.line}행`, detail: report.failure.schedulePath, panic: true, line: report.failure.line
+    label: `런타임 패닉 · ${where}${report.failure.line}행`, detail: report.failure.schedulePath, panic: true, line: report.failure.line
   });
   const limits = [report.runLimit && "실행 횟수 상한", report.depthLimit && "깊이 상한"].filter(Boolean);
   const status = failed ? "패닉 발견" : limits.length ? limits.join(" · ") : "모든 경로 완료";
+  if (linked) return replayLinked(target, report, items, input, status, save, replay);
   const choices = !save && report.fingerprint ? [...items, {label: "$(save) 이 목록에서 재현 구성 저장…", store: true}] : items;
   let chosen = await vscode.window.showQuickPick(choices, {
     title: `Salus 스케줄 탐색 · ${report.runs}회 · ${status}`, placeHolder: save ? "저장할 실행 결과를 선택하세요." : "다시 디버그할 실행 결과를 선택하세요."
@@ -110,6 +125,24 @@ async function exploreSchedules(target, directory, save = false) {
   }
   if (!report.fingerprint) vscode.window.showInformationMessage("이 Salus 실행 파일은 소스·입력 식별값 검사를 지원하지 않아 태스크 경로만 재현합니다.");
   return vscode.debug.startDebugging(folder, makeProfile(record));
+}
+
+// 여러 파일 프로그램에는 디버그·저장 항목을 내지 않는다. 고른 경로는 같은 소스·입력 지문을 확인하며 MIR로 다시 실행한다.
+async function replayLinked(target, report, items, input, status, save, replay) {
+  const files = report.linked.sources.length;
+  if (save) vscode.window.showInformationMessage(
+    `로컬 모듈을 가져온 프로그램(파일 ${files}개)의 스케줄은 디버그 재현 구성으로 저장할 수 없습니다. 선택한 경로는 MIR 실행으로 재현합니다.`);
+  const chosen = await vscode.window.showQuickPick(items, {
+    title: `Salus 스케줄 탐색 · ${report.runs}회 · ${status} · 파일 ${files}개`,
+    placeHolder: "여러 파일 프로그램은 디버거로 재현할 수 없습니다. 선택한 경로를 MIR 인터프리터로 다시 실행합니다."
+  });
+  if (!chosen) return;
+  const options = {schedulePath: chosen.detail, scheduleFingerprint: report.fingerprint, scheduleInput: input};
+  if (!replay) {
+    const command = ["salus", "run", "--engine", "mir", ...scheduleArgs(options), target.source].join(" ");
+    return vscode.window.showInformationMessage("이 경로는 CLI에서 재현하세요: " + command);
+  }
+  return replay(target, options);
 }
 
 async function replaySaved(target, directory) {

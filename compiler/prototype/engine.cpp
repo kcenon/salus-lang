@@ -313,8 +313,14 @@ Frame parse_frame(const std::string& name, Position pos) {
              "`; this prototype supports only the frames Lps and Ras");
 }
 
+// 함수·구조체 표의 키다. 시작 소스(0번)는 단일 파일 프로그램과 같은 이름을 쓴다. 가져온 모듈의 선언은
+// 소스 번호를 앞에 붙여, 같은 이름이 여러 모듈에 있어도 섞이지 않고 소스에서 직접 쓸 수도 없게 한다.
+std::string scoped_name(std::uint32_t file, std::string_view name) {
+    return file == 0 ? std::string(name) : std::to_string(file) + ":" + std::string(name);
+}
+
 // 타입 표기를 파싱한다. `void`는 Kind::Void로 반환하며, 호출자가 자기 위치에서
-// void를 허용할지 결정한다.
+// void를 허용할지 결정한다. 구조체 이름은 표기가 있는 소스(pos.file)의 선언에서만 찾는다.
 Type parse_type(std::string_view raw, Position pos, const StructTable& structures, int rank = 0) {
     if (raw.starts_with('[')) {
         if (rank >= max_array_rank) fail(pos, "E_TYPE", "array type is nested too deeply");
@@ -346,7 +352,7 @@ Type parse_type(std::string_view raw, Position pos, const StructTable& structure
     }
 
     const std::string s = compact(raw);
-    const auto named = structures.find(s);
+    const auto named = structures.find(scoped_name(pos.file, s));
     if (named != structures.end()) return struct_type(named->second);
     if (s.empty() || s == "void") {
         return void_type();
@@ -602,7 +608,8 @@ private:
             const Type& leaf = leaf_type(field);
             int levels = field.rank + 1;
             if (leaf.kind == Kind::Struct) {
-                auto& child = analysis_.structures.at(leaf.structure->decl->name);
+                const Structure& decl = *leaf.structure->decl;
+                auto& child = analysis_.structures.at(scoped_name(decl.pos.file, decl.name));
                 resolve_layout(child, nesting + 1);
                 levels += child.depth;
             }
@@ -640,12 +647,14 @@ private:
             if (builtin_names.contains(decl.name)) {
                 fail(decl.pos, "E_NAME", "type `" + decl.name + "` conflicts with a built-in type");
             }
-            auto [entry, inserted] = analysis_.structures.try_emplace(decl.name);
+            // 가져온 모듈의 `export struct`·`export enum`도 그 모듈 안에서는 보통 타입이다. 다른 모듈에서 그 타입을
+            // 가리킬 한정 표기는 아직 없으므로, 그 값이 경계를 넘는 호출에서만 E_MODULE_BOUNDARY로 거부한다.
+            auto [entry, inserted] = analysis_.structures.try_emplace(scoped_name(decl.pos.file, decl.name));
             if (!inserted) fail(decl.pos, "E_NAME", "type `" + decl.name + "` is declared twice");
             entry->second.decl = &decl;
         }
         for (const Structure& decl : program_.structures) {
-            StructInfo& info = analysis_.structures.at(decl.name);
+            StructInfo& info = analysis_.structures.at(scoped_name(decl.pos.file, decl.name));
             collect_fields(info, decl.fields, decl.name);
             if (!decl.variants) continue;
             for (const EnumVariant& variant : *decl.variants) {
@@ -673,7 +682,9 @@ private:
     void collect_signatures() {
         for (const Function& fn : program_.functions) {
             if (fn.name == "assert") fail(fn.pos, "E_NAME", "`assert` is a built-in function; choose another name");
-            const auto existing = analysis_.functions.find(fn.name);
+            // 가져온 모듈도 async fn을 선언할 수 있다. 위치를 행·열로만 넘기는 태스크 런타임 연산은 note_task_effect가
+            // 그 연산의 위치에서 거부한다.
+            const auto existing = analysis_.functions.find(scoped_name(fn.pos.file, fn.name));
             if (existing != analysis_.functions.end()) {
                 fail(fn.pos, "E_NAME",
                      "function `" + fn.name + "` is defined more than once (first definition at " +
@@ -707,7 +718,7 @@ private:
             if (fn.is_test && (!sig.params.empty() || (sig.result.kind != Kind::Void && sig.result.kind != Kind::Int32)))
                 fail(fn.pos, "E_TYPE", "#[test] functions must take no parameters and return void or i32");
 
-            analysis_.functions.emplace(fn.name, &fn);
+            analysis_.functions.emplace(scoped_name(fn.pos.file, fn.name), &fn);
             analysis_.signatures.emplace(&fn, std::move(sig));
         }
     }
@@ -1197,7 +1208,7 @@ private:
 
     // 이름 있는 변형은 필드 이름으로, 튜플 변형은 순서로 슬롯을 결정한다. 같은 필드를 두 번 바인딩하는 패턴도 검사한다.
     PatternInfo resolve_variant_pattern(const Pattern& p, const StructInfo& owner, Scope& names) {
-        if (enum_owner(p.path) != &owner)
+        if (enum_owner(p.path, p.pos.file) != &owner)
             fail(p.pos, "E_TYPE", "expected a variant of `" + owner.decl->name + "`, got `" + p.path + "`");
         const VariantInfo& v = lookup_variant(owner, p.path, p.variant_pos);
         if (p.form != v.decl->form) fail(p.pos, "E_TYPE", "pattern form does not match variant `" + p.path + "`");
@@ -1277,7 +1288,7 @@ private:
             if (p.kind == Pattern::Kind::JobPriority) type = simple_type(Kind::JobPriority);
             if (p.kind == Pattern::Kind::String) type = simple_type(Kind::Text);
             if (p.kind == Pattern::Kind::Variant)
-                if (const auto* owner = enum_owner(p.path)) type = struct_type(*owner);
+                if (const auto* owner = enum_owner(p.path, p.pos.file)) type = struct_type(*owner);
         }
     }
 
@@ -1508,10 +1519,11 @@ private:
         return record(e, std::move(info));
     }
 
-    const StructInfo* enum_owner(const std::string& path) const {
+    // file은 경로를 쓴 소스다. 다른 모듈의 열거형은 이 이름으로 찾을 수 없다.
+    const StructInfo* enum_owner(const std::string& path, std::uint32_t file) const {
         const auto sep = path.find("::");
         if (sep == std::string::npos) return nullptr;
-        const auto it = analysis_.structures.find(path.substr(0, sep));
+        const auto it = analysis_.structures.find(scoped_name(file, path.substr(0, sep)));
         return it != analysis_.structures.end() && it->second.decl->variants ? &it->second : nullptr;
     }
 
@@ -1531,7 +1543,7 @@ private:
             info.i32_literal = static_cast<std::int32_t>(*level);
             return record(e, std::move(info));
         }
-        if (const auto* owner = enum_owner(e.text)) return check_variant(e, scope, *owner, VariantForm::Unit);
+        if (const auto* owner = enum_owner(e.text, e.pos.file)) return check_variant(e, scope, *owner, VariantForm::Unit);
         if (e.text.find("::") != std::string::npos)
             fail(e.pos, "E_SYNTAX", "qualified function path `" + e.text + "` requires an argument list");
         if (const auto* type = scope.find(e.text)) {
@@ -1545,7 +1557,7 @@ private:
             info.mutable_binding = type->is_mutable;
             return record(e, std::move(info));
         }
-        if (analysis_.functions.count(e.text) != 0) {
+        if (analysis_.functions.count(scoped_name(e.pos.file, e.text)) != 0) {
             fail(e.pos, "E_NAME",
                  "`" + e.text + "` is a function, not a value; call it with `" + e.text + "(...)`");
         }
@@ -1554,8 +1566,8 @@ private:
     }
 
     Type check_construct(const Expr& e, const Scope& scope) {
-        if (const auto* owner = enum_owner(e.text)) return check_variant(e, scope, *owner, VariantForm::Record);
-        const auto entry = analysis_.structures.find(e.text);
+        if (const auto* owner = enum_owner(e.text, e.pos.file)) return check_variant(e, scope, *owner, VariantForm::Record);
+        const auto entry = analysis_.structures.find(scoped_name(e.pos.file, e.text));
         if (entry == analysis_.structures.end()) fail(e.pos, "E_NAME", "unknown struct `" + e.text + "`");
         const StructInfo& structure = entry->second;
         if (structure.decl->variants) fail(e.pos, "E_TYPE", "construct an enum through one of its named variants");
@@ -1654,7 +1666,7 @@ private:
 
     Type check_call(const Expr& e, const Scope& scope) {
         const std::string path = compact(e.text);
-        const auto* owner = enum_owner(path);
+        const auto* owner = enum_owner(path, e.pos.file);
         if (owner && owner->variant_indices.contains(path.substr(owner->decl->name.size() + 2)))
             return check_variant(e, scope, *owner, VariantForm::Tuple);
         ExprInfo info;
@@ -1696,7 +1708,7 @@ private:
             require_assignable(i32, t, e.args[0].pos, "capacity of `channel::bounded`");
             // 용량의 유효성은 평가할 때 검사한다.
             if (in_contract_) fail(e.pos, "E_TYPE", "a contract predicate cannot create a channel");
-            task_effects_.insert(current_function_);
+            note_task_effect(e.pos);
             info.builtin = Builtin::ChannelBounded;
             info.type = simple_type(Kind::Channel);
             return record(e, std::move(info));
@@ -1715,7 +1727,7 @@ private:
             const Type t = check_expected(e.args[0], scope, i32);
             require_assignable(i32, t, e.args[0].pos, "deadline of `time::sleep_until`");
             // 음수 마감 시각은 평가할 때 보고한다.
-            task_effects_.insert(current_function_);
+            note_task_effect(e.pos);
             info.builtin = Builtin::SleepUntil;
             info.type = void_type();
             return record(e, std::move(info));
@@ -1728,7 +1740,7 @@ private:
                 fail(e.pos, "E_TYPE",
                      "a contract or assert predicate cannot read the clock with `time::now()`");
             }
-            task_effects_.insert(current_function_);
+            note_task_effect(e.pos);
             info.builtin = Builtin::ClockNow;
             info.type = simple_type(Kind::Int32);
             return record(e, std::move(info));
@@ -1822,10 +1834,20 @@ private:
                  "`Point3::<Ras>::new(...)`");
         }
 
-        const auto it = analysis_.functions.find(path);
+        if (const Function* imported = module_callee(e, path, owner)) return check_user_call(e, *imported, path, scope);
+        const auto it = analysis_.functions.find(scoped_name(e.pos.file, path));
         if (it == analysis_.functions.end()) {
             if (owner) fail(e.pos, "E_NAME", "unknown enum variant `" + path + "`");
-            if (path.find("::") != std::string::npos) {
+            if (const auto sep = path.find("::"); sep != std::string::npos) {
+                const std::string qualifier = path.substr(0, sep);
+                // 다른 소스가 가져온 모듈인지는 알리지 않는다. 이 소스에서 보이는 이름만으로 설명한다.
+                if (!is_builtin_namespace(qualifier) && path.find('<') == std::string::npos) {
+                    fail(e.pos, "E_NAME",
+                         "unknown function `" + path + "`; `" + qualifier +
+                             "` is not a built-in namespace, an enum of this file or the qualifier of a module "
+                             "imported by this file; a call into another module needs a direct import whose last "
+                             "name component is `" + qualifier + "`");
+                }
                 fail(e.pos, "E_NAME",
                      "unknown function `" + path +
                          "`; available builtins include io::println, io::read_line, text::field, text::field_count, "
@@ -1836,13 +1858,18 @@ private:
             }
             fail(e.pos, "E_NAME",
                  "unknown function `" + path + "`; define it with `fn " + path +
-                     "(...)` or check the spelling");
+                     "(...)` or check the spelling" + imported_hint(e.pos.file, path));
         }
-        const Function& fn = *it->second;
+        return check_user_call(e, *it->second, path, scope);
+    }
+
+    // 인자와 결과는 같은 모듈 안의 호출과 같은 규칙으로 검사한다. path는 작성한 호출 경로이며 진단에 그대로 쓴다.
+    Type check_user_call(const Expr& e, const Function& fn, const std::string& path, const Scope& scope) {
+        ExprInfo info;
         const Signature& sig = analysis_.signatures.at(&fn);
         if (fn.is_async && immediate_ != &e) {
             fail(e.pos, "E_TYPE",
-                 "`" + fn.name + "` is an async function; await the call directly (`" + fn.name +
+                 "`" + path + "` is an async function; await the call directly (`" + path +
                      "(...).await`) or spawn it in a task scope, futures are not values");
         }
         require_arity(e, path, sig.params.size(), e.args.size());
@@ -1850,12 +1877,70 @@ private:
             const Type t = check_expected(e.args[i], scope, sig.params[i]);
             require_signature_type(sig.params[i], t, e.args[i].pos,
                                "argument " + std::to_string(i + 1) + " (`" + fn.params[i].name +
-                                   "`) of `" + fn.name + "`");
+                                   "`) of `" + path + "`");
         }
         info.callee = &fn;
         note_call(fn, e.pos);
         info.type = sig.result;
         return record(e, std::move(info));
+    }
+
+    // `한정자::함수` 호출을 이 소스가 직접 가져온 모듈의 공개 함수로 해석한다. 한정자가 이 소스의 로컬 import가
+    // 아니면 nullptr을 돌려주어 내장 함수와 같은 일반 진단으로 넘긴다. 다른 소스가 가져온 모듈은 여기서 보이지 않는다.
+    const Function* module_callee(const Expr& e, const std::string& path, const StructInfo* owner) const {
+        const auto sep = path.find("::");
+        if (sep == std::string::npos || owner) return nullptr;
+        const std::string qualifier = path.substr(0, sep), member = path.substr(sep + 2);
+        if (program_.modules.empty()) {
+            // 로더를 거치지 않은 소스(REPL, 영향 분석, 편집기 탐색)는 로컬 모듈을 읽지 않는다.
+            for (const std::string& name : program_.imports) {
+                if (!is_library_import(name) && import_qualifier(name) == qualifier) {
+                    fail(e.pos, "E_MODULE_UNSUPPORTED",
+                         "`" + path + "` calls into local module `" + name +
+                             "`, which this command does not load; check, run, build or test the source file by its path");
+                }
+            }
+            return nullptr;
+        }
+        const auto& imports = program_.modules.at(e.pos.file).imports;
+        const auto target = imports.find(qualifier);
+        if (target == imports.end()) return nullptr;
+        const LinkedModule& module = program_.modules.at(target->second);
+        const auto it = member.find(':') == std::string::npos
+            ? analysis_.functions.find(scoped_name(target->second, member)) : analysis_.functions.end();
+        if (it == analysis_.functions.end())
+            fail(e.pos, "E_NAME", "module `" + module.name + "` has no function `" + member + "`");
+        const Function& fn = *it->second;
+        if (!fn.exported) {
+            fail(e.pos, "E_MODULE_PRIVATE",
+                 "`" + member + "` is private to module `" + module.name + "`; declare it `export fn " + member +
+                     "` to call it from another module");
+        }
+        // 가져오는 쪽에는 다른 모듈의 구조체·열거형을 가리킬 표기가 없다. 이름 없는 값이 경계를 넘지 않게 한다.
+        const Signature& sig = analysis_.signatures.at(&fn);
+        std::vector<const Type*> crossing{&sig.result};
+        for (const Type& param : sig.params) crossing.push_back(&param);
+        for (const Type* type : crossing) {
+            if (leaf_type(*type).kind == Kind::Struct) {
+                fail(e.pos, "E_MODULE_BOUNDARY",
+                     "`" + path + "` uses `" + type_text(*type) + "`, a struct or enum of module `" + module.name +
+                         "`; struct and enum values cannot cross module boundaries in this prototype");
+            }
+        }
+        return &fn;
+    }
+
+    // 직접 가져온 모듈이 같은 이름의 함수를 공개하면 한정자를 붙인 호출을 알려 준다. 비공개 함수와
+    // 간접으로 연결된 모듈의 이름은 드러내지 않는다.
+    std::string imported_hint(std::uint32_t file, const std::string& name) const {
+        if (program_.modules.empty() || name.find(':') != std::string::npos) return {};
+        std::string hint;
+        for (const auto& [qualifier, target] : program_.modules.at(file).imports) {
+            const auto it = analysis_.functions.find(scoped_name(target, name));
+            if (it != analysis_.functions.end() && it->second->exported)
+                hint += (hint.empty() ? "; an imported module exports it as `" : "` or `") + qualifier + "::" + name;
+        }
+        return hint.empty() ? hint : hint + "`";
     }
 
     // 순수 텍스트 내장 함수이다. 모든 인자를 순서대로 매개변수 타입(필드 인덱스는
@@ -1932,6 +2017,18 @@ private:
     // 원자적 연산은 외부에서 관측할 수 있는 효과다. 계약식에서 수행하지 못하게 하고 함수의 효과 정보에도 기록한다.
     void note_atomic_effect(Position pos, const std::string& what) {
         if (in_contract_) fail(pos, "E_TYPE", "a contract or assert predicate cannot " + what);
+        note_task_effect(pos);
+    }
+
+    // 네이티브 태스크 런타임은 스코프·spawn·채널·타이머·시계·원자 연산의 오류를 행과 열만으로 받아 시작 소스의
+    // 경로로 보고한다. 가져온 모듈 안의 이 연산은 다른 파일의 위치가 되므로, 위치를 정확히 전달할 수 있을 때까지
+    // 그 연산에서 거부한다. async fn 선언과 `.await`는 일반 호출로 실행되므로 이 제한을 받지 않는다.
+    void note_task_effect(Position pos) {
+        if (pos.file != 0) {
+            fail(pos, "E_MODULE_UNSUPPORTED",
+                 "an imported module cannot use task scopes, spawn, channels, timers, atomics or the clock yet; "
+                 "keep this operation in the entry source (`async fn` and `.await` are allowed)");
+        }
         task_effects_.insert(current_function_);
     }
 
@@ -2037,7 +2134,8 @@ private:
 
     // `.await`, task::scope 및 spawn은 async fn의 본문에서만 쓸 수 있으며,
     // 계약이나 assert 술어, 소멸자에서는 절대 쓸 수 없다.
-    void require_task_context(Position pos, const std::string& what) {
+    // runtime은 태스크 런타임에 위치를 넘기는 연산인지다. `.await`는 피연산자를 그 자리에서 실행할 뿐이다.
+    void require_task_context(Position pos, const std::string& what, bool runtime = true) {
         if (in_contract_) {
             fail(pos, "E_TYPE", "a contract or assert predicate cannot use " + what);
         }
@@ -2045,11 +2143,14 @@ private:
         if (!fn.name.empty() && fn.name.front() == '~') {
             fail(pos, "E_TYPE", "a destructor cannot use " + what);
         }
+        // async fn을 권하기 전에 모듈 제한을 알린다. async fn으로 바꿔도 이 연산은 가져온 모듈에서 쓸 수 없다.
+        if (runtime && pos.file != 0) note_task_effect(pos);
         if (!fn.is_async) {
             fail(pos, "E_TYPE",
                  what + " is only available in an async function; declare `async fn " + fn.name + "`");
         }
-        task_effects_.insert(current_function_);
+        if (runtime) note_task_effect(pos);
+        else task_effects_.insert(current_function_);
     }
 
     // 피연산자는 즉시 소비되는 비동기 연산으로 검사한다.
@@ -2062,7 +2163,7 @@ private:
 
     Type check_await(const Expr& e, const Scope& scope) {
         if (e.args.size() != 1) fail(e.pos, "E_TYPE", "malformed `.await` expression");
-        require_task_context(e.pos, "`.await`");
+        require_task_context(e.pos, "`.await`", false);
         const Expr& operand = e.args[0];
         const Type t = check_operand(operand, scope);
         if (t.kind != Kind::Never) {
@@ -2164,7 +2265,7 @@ private:
             info.method = Method::ChannelRecv;
             info.type = simple_type(Kind::Int32);
         }
-        task_effects_.insert(current_function_);
+        note_task_effect(e.pos);
         return record(e, std::move(info));
     }
 

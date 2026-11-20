@@ -1,5 +1,6 @@
 #include "cli_trace.hpp"
 #include "cli_file.hpp"
+#include "modules.hpp"
 #include "project.hpp"
 #include "trace_site.hpp"
 
@@ -45,12 +46,15 @@ struct Index {
         status = std::max(status, 1);
     }
 
-    void collect(const std::string& path) {
-        const auto source = read_file(path);
+    // 가져온 모듈까지 검사하지만 연결 표지는 이 소스의 함수에서만 모은다. 모듈이 검사 범위 안에 있으면
+    // 그 파일을 읽을 때 따로 모이므로, 범위 밖의 모듈이 결과에 섞이거나 두 번 세어지지 않는다.
+    void collect(const std::string& path, const std::optional<std::string>& root, std::vector<modules::File>& files) {
+        auto source = read_file(path);
         if (!source) throw std::runtime_error("cannot read the Salus source file");
-        const Program program = parse(*source);
+        const Program program = modules::load(path, std::move(*source), root, files);
         check(program, false);
         for (const auto& fn : program.functions) {
+            if (fn.pos.file != 0) break; // 시작 소스의 함수가 먼저 온다.
             const Site site{path, fn.name, fn.pos};
             for (const auto& id : fn.trace.requirements)
                 rows[id].implementations.push_back({site, "requirement", {}});
@@ -176,10 +180,12 @@ int trace_command(int argc, char** argv) {
         else { std::cerr << "salus trace: invalid option or extra path; see salus --help\n"; return 2; }
     }
     auto path = target.value_or(".");
+    std::optional<std::string> root;
     if (project::is_manifest(path)) {
         try {
             const auto manifest = project::load(path);
             path = manifest.checks;
+            root = project::module_root(manifest);
             if (!inventory && !range) inventory = manifest.requirements;
         } catch (const project::LoadError& e) {
             Index index;
@@ -193,11 +199,12 @@ int trace_command(int argc, char** argv) {
         if (inventory) { std::cerr << "salus trace: select either --impact or --requirements\n"; return 2; }
         return impact_command(path, *range, json);
     }
-    return trace_sources(path, inventory, json);
+    return trace_sources(path, inventory, json, root);
 }
 
 // 지정한 검사 범위의 소스를 모두 읽고 목록과 대조한다. 일부 입력을 읽지 못했다면 전체 프로젝트에 구현이 없다고 단정할 수 없다.
-int trace_sources(const std::string& path, const std::optional<std::string>& inventory, bool json) {
+int trace_sources(const std::string& path, const std::optional<std::string>& inventory, bool json,
+                  const std::optional<std::string>& root) {
     Index index;
     const auto input_error = [&](const std::string& file, const std::exception& e) {
         index.all_inputs = false;
@@ -208,12 +215,17 @@ int trace_sources(const std::string& path, const std::optional<std::string>& inv
         try { index.inventory(*inventory); }
         catch (const std::exception& e) { input_error(*inventory, e); }
     }
+    // test와 같이, 디렉터리를 범위로 주면 그 디렉터리가 범위 안 모든 소스의 모듈 뿌리다.
+    std::optional<std::string> scope_root = root;
+    std::error_code ec;
+    if (!scope_root && std::filesystem::is_directory(path, ec)) scope_root = path;
     try {
         for (const auto& file : source_files(path)) {
-            try { index.collect(file.string()); }
+            std::vector<modules::File> files;
+            try { index.collect(file.string(), scope_root, files); }
             catch (const Diagnostic& d) {
                 index.all_inputs = false;
-                index.issue({file.string(), {}, d.pos}, d.code, d.message);
+                index.issue({modules::path_of(files, d, file.string()), {}, d.pos}, d.code, d.message);
             } catch (const std::exception& e) { input_error(file.string(), e); }
         }
     } catch (const std::filesystem::filesystem_error& e) { input_error(path, e); }

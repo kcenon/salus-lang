@@ -1,0 +1,29 @@
+module dose.limit;
+import dose.round;
+
+// 펌프 설정의 상한(mL/h)이다. 숫자는 예시이며, 모듈 밖에서는 이 함수를 부를 수 없다.
+fn maximum() -> i32 {
+    500
+}
+
+#[req("REQ-INF-LIMIT")]
+export fn accepts(rate: i32) -> bool {
+    rate >= 1 && rate <= maximum()
+}
+
+// 상한에 대한 비율(%)을 반올림한다.
+#[req("REQ-INF-LIMIT")]
+export fn percent_of_maximum(rate: i32) -> i32
+    pre(rate >= 0)
+{
+    round::nearest(rate * 100, maximum())
+}
+
+#[req("REQ-INF-LABEL")]
+export fn describe(rate: i32) -> str {
+    if accepts(rate) {
+        "within the pump limit"
+    } else {
+        "outside the pump limit"
+    }
+}

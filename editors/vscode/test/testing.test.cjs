@@ -56,6 +56,61 @@ test("the VS Code runner returns each requested case, source panic and sanitized
   assert.equal(invalid.errors[0].code, "E_NAME");
 });
 
+// 가져온 모듈의 행을 시험 문서의 같은 행으로 표시하면 다른 코드가 강조된다. 실패는 테스트 위치와 origin으로, 오류는 그 모듈 경로로 받는다.
+test("the runner keeps failures and errors from imported modules apart from the test document", async t => {
+  const dir = await work(t), file = path.join(dir, "app.sal");
+  await fs.mkdir(path.join(dir, "lib"));
+  const library = path.join(dir, "lib", "calc.sal");
+  await fs.writeFile(library, "module lib.calc;\nexport fn checked(x: i32) -> i32\n    pre(x >= 0)\n{\n    x\n}\n");
+  await fs.writeFile(file, "module app;\nimport lib.calc;\n#[test]\nfn negative() { let v = calc::checked(-1); }\n");
+  const signal = new AbortController().signal;
+  const failed = await runSuite(compiler, file, ["negative"], "both", undefined, signal);
+  assert.deepEqual(failed.cases[0].failure, {line: 4, column: 4, code: "E_RUNTIME", message: "precondition failed in `checked`",
+    origin: {file: library, line: 3, column: 5}});
+  await fs.writeFile(library, "module lib.calc;\nexport fn checked(x: i32) -> i32 { true }\n");
+  const invalid = await runSuite(compiler, file, ["negative"], "ast", undefined, signal);
+  assert.deepEqual(invalid.errors.map(e => [e.file, e.line, e.code]), [[library, 2, "E_TYPE"]]);
+});
+
+// 중첩된 checks 소스는 프로젝트 entry의 디렉터리에서 모듈을 찾는다. 선택한 파일·이름만 실행하므로
+// 다른 checks 파일의 같은 이름 실패 테스트와 같은 파일의 실패 테스트는 결과에 섞이지 않는다.
+test("a selected nested check runs with its project's module root and nothing else", async t => {
+  const dir = await work(t), src = path.join(dir, "src"), mods = path.join(src, "mods");
+  await fs.mkdir(mods, {recursive: true});
+  const manifest = path.join(dir, "p.salproj"), file = path.join(mods, "a.sal");
+  await fs.writeFile(manifest, 'entry "src/app.sal";\nchecks "src/mods";\n');
+  await fs.writeFile(path.join(src, "app.sal"), "module app;\nimport mods.b;\nfn main() { io::println(b::two()); }\n");
+  await fs.writeFile(path.join(mods, "b.sal"), "module mods.b;\nexport fn two() -> i32 { 2 }\n#[test]\nfn valid() { assert(false); }\n");
+  await fs.writeFile(file, "module mods.a;\nimport mods.b;\n#[test]\nfn valid() { assert(b::two() == 2); }\n" +
+    "#[test]\nfn broken() { assert(false); }\n");
+  const signal = new AbortController().signal;
+  const alone = await runSuite(compiler, file, ["valid"], "ast", undefined, signal);
+  assert.deepEqual(alone.errors.map(e => e.code), ["E_MODULE_NOT_FOUND"]);
+  const { findProject } = require("../src/lint.cjs");
+  const owner = await findProject(compiler, file, dir, signal);
+  assert.equal(owner?.manifest, manifest);
+  for (const engines of ["ast", "both"]) {
+    const report = await runSuite(compiler, file, ["valid"], engines, undefined, signal, undefined, undefined, owner.manifest);
+    assert.deepEqual(report.cases.map(c => [c.file, c.name, c.status]), [[file, "valid", "passed"]]);
+    assert.deepEqual(report.errors, []);
+  }
+  // --project를 모르는 이전 컴파일러는 사용법 오류로 끝난다. 이때만 프로젝트 없이 같은 선택을 다시 실행한다.
+  const legacy = path.join(dir, "legacy"), log = path.join(dir, "legacy.log");
+  await fs.writeFile(legacy, "#!/usr/bin/env node\nconst args = process.argv.slice(2);\n" +
+    "require('node:fs').appendFileSync(" + JSON.stringify(log) + ", JSON.stringify(args) + '\\n');\n" +
+    "if (args.includes('--project')) { console.error('salus test: invalid test option or extra path; see salus --help'); " +
+    "process.exit(2); }\nprocess.exit(require('node:child_process').spawnSync(" + JSON.stringify(compiler) +
+    ", args, {stdio: 'inherit'}).status ?? 2);\n", {mode: 0o700});
+  const old = await runSuite(legacy, file, ["valid"], "ast", undefined, signal, undefined, undefined, manifest);
+  assert.deepEqual(old.errors.map(e => e.code), ["E_MODULE_NOT_FOUND"]);
+  assert.equal((await fs.readFile(log, "utf8")).trim().split("\n").length, 2);
+  // 새 컴파일러가 소속을 거부하면 프로젝트 없이 몰래 다시 실행하지 않는다.
+  const stranger = path.join(dir, "other.sal");
+  await fs.writeFile(stranger, "module other;\n#[test]\nfn valid() {}\n");
+  await assert.rejects(runSuite(compiler, stranger, ["valid"], "ast", undefined, signal, undefined, undefined, manifest),
+    /테스트 결과/);
+});
+
 test("unstructured tool output and incomplete successful reports cannot pass an editor test", async t => {
   const dir = await work(t), fake = path.join(dir, "fake"), file = path.join(dir, "source.sal");
   for (const output of ["PRIVATE-OUTPUT", JSON.stringify({ salusTests: 1, engines: "ast", cases: [], errors: [] })]) {

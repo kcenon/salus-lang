@@ -394,6 +394,11 @@ struct Context {
     const std::vector<bool>& ahead_kernels;
     // LLVM 함수 속성은 선택적 personality 절보다 앞에 온다.
     std::string_view attributes;
+
+    // 실행 오류를 보고할 파일 경로다. 가져온 모듈의 위치는 그 모듈의 경로로 보고한다.
+    std::string_view source_of(Position pos) const {
+        return pos.file != 0 && pos.file < module.sources.size() ? std::string_view(module.sources[pos.file]) : source;
+    }
 };
 
 // 사용자 소멸자는 이중 패닉 시 프로세스를 정지시킬 수 있다. 그 호출 체인 전체를
@@ -767,7 +772,7 @@ private:
     }
 
     void fail(Position pos, std::string_view message) {
-        const std::string source = ctx_.pool.c_string(ctx_.source);
+        const std::string source = ctx_.pool.c_string(ctx_.source_of(pos));
         const std::string text = ctx_.pool.c_string(message);
         const std::string arguments = "ptr " + source + ", " + position_args(pos) + ", ptr " + text;
         if (ctx_.owning) {
@@ -1600,7 +1605,7 @@ private:
             ctx_.runtime.check_call = true;
             throwing_call("void", "@salus_check_call",
                           "i32 %depth, ptr " + ctx_.pool.c_string(callee.name) + ", ptr " +
-                              ctx_.pool.c_string(ctx_.source) + ", " + position_args(ins.pos));
+                              ctx_.pool.c_string(ctx_.source_of(ins.pos)) + ", " + position_args(ins.pos));
             // 피호출자가 소유하는 이동 전용 인수를 이전한다.
             for (std::size_t k = 0; k < ins.args.size(); ++k) {
                 if (owns_type(callee.slots[k])) {
@@ -2032,7 +2037,7 @@ void emit_destructor_callback(const Context& ctx, Index function, std::ostream& 
     }
     ctx.runtime.check_call = true;
     const std::string name = ctx.pool.c_string(dtor.name);
-    const std::string source = ctx.pool.c_string(ctx.source);
+    const std::string source = ctx.pool.c_string(ctx.source_of(dtor.pos));
     out << "define internal void " << destructor_symbol(function) << "(i32 %parent, ptr %self)" << ctx.attributes
         << " {\nentry:\n";
     out << "  call void @salus_check_call(i32 %parent, ptr " << name << ", ptr " << source << ", "

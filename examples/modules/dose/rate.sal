@@ -1,0 +1,16 @@
+module dose.rate;
+import dose.round; // dose.limit도 같은 모듈을 가져온다. 연결할 때 한 번만 읽는다.
+
+// 주입량(mL)을 주입 시간(분) 동안 넣을 때의 시간당 속도(mL/h)다. 1 mL/h 단위로 반올림한다.
+#[req("REQ-INF-RATE")]
+export fn ml_per_hour(volume_ml: i32, minutes: i32) -> i32
+    pre(volume_ml >= 0 && minutes >= 1)
+{
+    round::nearest(volume_ml * 60, minutes) // 한정자 round는 import 이름의 마지막 성분이다.
+}
+
+// dose.limit와 시작 소스에도 describe가 있다. 각 호출은 자기 모듈의 함수나 한정자로 지정한 함수로 연결된다.
+#[req("REQ-INF-LABEL")]
+export fn describe(rate: i32) -> str {
+    f"{rate} mL/h"
+}

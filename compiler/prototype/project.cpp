@@ -41,4 +41,8 @@ bool is_manifest(const std::string& path) {
     return std::filesystem::path(path).extension().string() == ".salproj";
 }
 
+std::string module_root(const Manifest& manifest) {
+    return std::filesystem::path(manifest.entry).parent_path().string();
+}
+
 } // namespace salus::project

@@ -1,0 +1,44 @@
+#pragma once
+
+// 시작 소스에서 로컬 import를 따라가 연결 프로그램 하나를 만든다.
+//
+//   import a.b.c;   →   모듈 뿌리/a/b/c.sal   (그 파일은 `module a.b.c;`를 선언해야 한다)
+//
+// 모듈 뿌리는 시작 소스가 있는 디렉터리 하나다. .salproj에서는 entry 소스의 디렉터리다.
+// std·med로 시작하는 import는 내장 라이브러리 이름이므로 파일에서 찾지 않는다.
+// 같은 이름의 모듈은 한 번만 읽고(다이아몬드 import), 순환은 순환을 닫는 import에서 보고한다.
+
+#include "syntax.hpp"
+
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace salus::modules {
+
+struct File {
+    std::string path; // 진단에 쓰는 경로다.
+    std::string text;
+};
+
+// entry는 0번 소스를 파싱한 프로그램이며, files[0]은 호출자가 시작 소스로 채워 둔다.
+// 가져온 모듈을 읽을 때마다 files에 먼저 추가하므로, 실패해도 진단의 file 번호를 경로로 바꿀 수 있다.
+// root가 없으면(디렉터리 없는 이름으로 받은 표준 입력) 로컬 import를 E_MODULE_UNSUPPORTED로 거부한다.
+void link(Program& entry, const std::optional<std::filesystem::path>& root, std::vector<File>& files);
+
+// 파일에서 읽은 text를 시작 소스로 파싱하고 연결한다. root를 생략하면 path가 있는 디렉터리가 모듈 뿌리다.
+// test·trace가 디렉터리의 각 소스를 독립 프로그램으로 다룰 때 쓴다. files는 위 link와 같이 채운다.
+Program load(const std::string& path, std::string text, const std::optional<std::string>& root,
+             std::vector<File>& files);
+
+// 시작 소스의 첫 로컬 import 위치다. 로컬 모듈을 아직 지원하지 않는 명령은 이 위치에서 거부한다.
+std::optional<Position> first_local_import(const Program& program);
+
+// 연결한 모든 소스의 내용을 식별한다. 소스가 하나면 replay::source_digest와 같다.
+std::string digest(const std::vector<File>& files);
+
+// 진단의 file 번호에 해당하는 경로다. 번호가 범위를 벗어나면 fallback을 쓴다.
+const std::string& path_of(const std::vector<File>& files, const Diagnostic& d, const std::string& fallback);
+
+} // namespace salus::modules

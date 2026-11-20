@@ -196,6 +196,9 @@ struct Module {
     bool tasks = false; // 진입점을 협력적 스케줄러를 통해 실행한다.
     std::vector<ArrayShape> arrays;
     std::vector<StructShape> structures;
+    // Position::file 번호별 진단 경로다. 네이티브 코드가 가져온 모듈의 실행 오류를 원래 파일로 보고할 때 쓴다.
+    // 비어 있으면 emit_llvm·build_native에 넘긴 경로 하나를 모든 위치에 쓴다.
+    std::vector<std::string> sources;
 
     bool owns(Type type) const {
         while (type.kind == Type::Array) type = arrays.at(type.shape).element;

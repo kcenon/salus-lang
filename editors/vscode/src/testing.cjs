@@ -3,12 +3,12 @@ const path = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const { resolveCompiler, resolveClang, savedSource } = require("./compiler.cjs");
 const { inspectSource } = require("./inspect.cjs");
-const { diagnosticOffsets } = require("./lint.cjs");
+const { diagnosticOffsets, findProject } = require("./lint.cjs");
 const { runSuite } = require("./test-process.cjs");
 
 function activateTesting(context) {
   const controller = vscode.tests.createTestController("salus-tests", "Salus");
-  const jobs = new Map(), runs = new Set();
+  const jobs = new Map(), runs = new Set(), manifests = new Map();
   const supported = uri => ["file", "vscode-remote"].includes(uri.scheme) && uri.path.endsWith(".sal");
   const opened = uri => vscode.workspace.textDocuments.find(d => d.uri.toString() === uri.toString());
 
@@ -105,10 +105,13 @@ function activateTesting(context) {
     return scan;
   }
 
+  // 가져온 모듈에서 난 실패와 오류는 그 파일의 위치를 문구로 알린다. 시험 문서의 같은 행 번호에 표시하지 않는다.
   function failureMessage(issue, document, version) {
+    const other = issue.origin || (issue.file && path.resolve(issue.file) !== path.resolve(document.uri.fsPath) ? issue : undefined);
+    const where = other ? ` (${other.file}:${other.line}:${other.column})` : "";
     const message = new vscode.TestMessage(issue.code === "E_TEST_TOOL" ? "Salus 컴파일러와 네이티브 링커를 확인하세요." :
-      "[" + issue.code + "] " + issue.message);
-    if (document.version !== version) return message;
+      "[" + issue.code + "] " + issue.message + where);
+    if (document.version !== version || (other && !issue.origin)) return message;
     const row = Math.min(issue.line - 1, document.lineCount - 1);
     const [start, end] = diagnosticOffsets(document.lineAt(row).text, issue.column, row === 0);
     message.location = new vscode.Location(document.uri, new vscode.Range(row, start, row, end));
@@ -152,10 +155,14 @@ function activateTesting(context) {
           const compiler = await resolveCompiler(doc, context);
           const clang = engines === "both" || engines === "native" ? await resolveClang(uri) : undefined;
           const input = vscode.workspace.getConfiguration("salus.test", uri).get("inputFile", "");
-          const base = vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath || path.dirname(uri.fsPath);
+          const folder = vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath;
+          const base = folder || path.dirname(uri.fsPath);
+          // 파일 검사(lint)와 같은 규칙으로 이 파일이 속한 .salproj를 찾는다. 그 프로젝트의 entry 디렉터리를
+          // 모듈 뿌리로 넘길 뿐, 실행하는 파일과 테스트 이름은 사용자가 고른 그대로다.
+          const owner = await findProject(compiler, uri.fsPath, folder, abort.signal, manifests);
           tests.forEach(t => run.started(t));
           const report = await runSuite(compiler, uri.fsPath, tests.map(t => t.id), engines, clang, abort.signal,
-            input && path.resolve(base, input), verifies);
+            input && path.resolve(base, input), verifies, owner?.manifest);
           const cases = new Map(report.cases.map(c => [c.name, c]));
           for (const test of tests) {
             const result = cases.get(test.id);

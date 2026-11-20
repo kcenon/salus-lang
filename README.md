@@ -129,6 +129,15 @@ compiler/prototype/build/salus run examples/traceability.salproj
 compiler/prototype/build/salus verify examples/traceability.salproj
 ```
 
+### 여러 파일로 나눈 프로그램 실행하기
+
+시작 소스의 `import dose.rate;`는 같은 디렉터리의 `dose/rate.sal`을 읽고, 호출은 `rate::ml_per_hour(...)`처럼 마지막 이름 성분을 붙여 쓴다. 다른 모듈에서는 `export fn`만 부를 수 있다. 아래 예제는 세 실행 방식에서 같은 네 줄을 출력하고, 검증에서는 모듈에 나뉜 구현과 테스트의 요구사항 ID 3개와 테스트 4건을 확인한다. 누락된 모듈, 비공개 함수 호출, 가져온 모듈 안의 오류는 원래 파일의 행·열로 보고한다. VS Code 린트는 저장하지 않은 버퍼를 디스크의 모듈과 함께 검사하고, 모듈의 진단은 그 모듈 파일에 표시한다. 디버거·실행 기록은 아직 로컬 모듈을 읽지 않으므로 명시적 진단으로 거부하며, 스케줄 탐색 결과는 MIR 실행으로 재현한다. [예제 프로젝트](examples/modules/infusion.salproj) · [규칙과 제한](docs/usage.md#여러-파일을-모듈로-나누어-호출하기)
+
+```sh
+compiler/prototype/build/salus run examples/modules/app.sal
+compiler/prototype/build/salus verify examples/modules/infusion.salproj
+```
+
 AI가 `fn`으로 시작하는 완전한 함수만 반환했을 때는 VS Code의 첫 문법 진단에서 **빠른 수정 → 모듈 선언 추가**를 선택한다. 선택된 `demo`를 프로젝트에서 사용할 모듈 이름으로 바꿀 수 있다. [편집 중 오류 수정](editors/vscode/README.md#편집-중-오류-확인하기)
 
 Salus 확장 0.33.0에는 AST·MIR 인터프리터와 CPU 잡 워커 풀을 지원하는 네이티브 컴파일러가 들어 있다. 폴더로 연 저장소에서 `examples/prototype.sal`을 열고 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 차례로 표시된다. 네이티브 빌드에는 `clang++`가 필요하다. [확장 설치와 실행 예제](editors/vscode/README.md#편집기에서-실행하고-빌드하기)
@@ -320,4 +329,4 @@ salus new | run | repl | debug | replay | test [--engines=both] | build [--relea
 
 2026-11-20 기능 기준 커밋은 `55d3840`이다. CLI와 확장에서 예제 프로젝트를 실행하고, 요구사항·위험 통제의 연결과 세 엔진의 테스트를 대조했다. macOS arm64 설치본은 폴더와 단일 파일 창에서 시험했고, Linux x86-64 VSIX에 담긴 `salus`는 QEMU에서 실행했다. [프로젝트 예제](examples/traceability.salproj) · [전체 검수 방법](docs/usage.md#한-번에-검증하기)
 
-다음 개발 후보는 파일 간 `import` 해석과 `export` 가시성이다. 현재 검증 범위, 수용 조건과 과거 승인 버전은 로드맵에 모았다. 의료 제품 착수 관문 G0와 참가자 비교 실험은 별도의 판단 단계다. [다음 세션 인계](docs/08-roadmap.md#다음-세션에서-이어갈-위치) · [보수적 검토와 게이트웨이 전이표 이력](docs/09-conservative-review.md)
+파일 간 `import` 해석과 `export` 가시성은 함수 호출 범위에서 세 실행 방식과 `.salproj` 검증에 연결했다. 모듈 사이에 넘기는 구조체·열거형 값, 가져온 모듈 안의 태스크 스코프·채널·시계 연산과 디버거·기록의 모듈 지원은 남은 범위다. 현재 검증 범위, 수용 조건과 과거 승인 버전은 로드맵에 모았다. 의료 제품 착수 관문 G0와 참가자 비교 실험은 별도의 판단 단계다. [다음 세션 인계](docs/08-roadmap.md#다음-세션에서-이어갈-위치) · [보수적 검토와 게이트웨이 전이표 이력](docs/09-conservative-review.md)

@@ -35,4 +35,20 @@
 
 `.salproj`의 `entry`, `checks`, `requirements`에 오타가 있거나 같은 지시어를 두 번 쓰면 `E_PROJECT`가 선언 위치를 가리킨다. 문자열이나 주석 자체를 읽을 수 없으면 Salus 렉서의 `E_SYNTAX`가 나온다. `salus project --check 파일.salproj`로 선언만 검사하고, `salus check 파일.salproj`로 시작 소스까지 검사한다.
 
-`run`이나 `verify`가 프로젝트 선언 파일을 읽을 수 없으면 `E_PROJECT_IO`와 종료 코드 2가 나온다. `project --check`에서 파일을 열 수 없는 경우에도 종료 코드는 2다. 선언의 문법 오류, 소스의 타입 오류와 테스트 단언 실패는 1이다. `salus verify`에서 `E_TRACE_IMPLEMENTATION`이나 `E_TRACE_TEST`가 나오면 보고한 ID의 구현과 검증 함수 연결을 확인한다. `E_TEST_NONE`은 검사 대상에 실행할 테스트가 없다는 뜻이다. [재현 가능한 예제](../examples/traceability.salproj)
+`run`이나 `verify`가 프로젝트 선언 파일을 읽을 수 없으면 `E_PROJECT_IO`와 종료 코드 2가 나온다. `project --check`에서 파일을 열 수 없는 경우에도 종료 코드는 2다. 선언의 문법 오류, 소스의 타입 오류와 테스트 단언 실패는 1이다. `salus verify`에서 `E_TRACE_IMPLEMENTATION`이나 `E_TRACE_TEST`가 나오면 보고한 ID의 구현과 검증 함수 연결을 확인한다. `E_TEST_NONE`은 검사 대상에 실행할 테스트가 없다는 뜻이다. `test --project`의 선언 파일을 읽을 수 없을 때도 `E_PROJECT_IO`와 종료 코드 2다. 대상이 그 프로젝트의 `entry`나 `checks` 범위 밖이면 진단 코드 없이 사용법 오류(종료 코드 2)로 거부한다. [재현 가능한 예제](../examples/traceability.salproj)
+
+## 로컬 모듈 진단
+
+`import a.b;`는 시작 소스(`.salproj`에서는 `entry`)가 있는 디렉터리의 `a/b.sal`을 읽는다. 아래 진단은 원인이 있는 파일의 행·열을 가리키며, `check`·`run`·`build`·`emit-llvm`·`test`·`trace`에서 같다. 정적 진단이 나면 프로그램 출력 없이 종료 코드 1로 끝난다. [재현 예제와 명령](../docs/usage.md#여러-파일을-모듈로-나누어-호출하기)
+
+| 코드 | 위치 | 원인 |
+|---|---|---|
+| `E_MODULE_NOT_FOUND` | 가져오는 파일의 `import` 이름 | 모듈 뿌리 아래에 해당 `.sal` 파일이 없거나 읽을 수 없다. 메시지에 찾은 경로가 나온다. |
+| `E_MODULE_NAME` | 가져온 파일의 `module` 이름 | 파일이 import 이름과 다른 모듈 이름을 선언했다. 대소문자도 구별한다. |
+| `E_MODULE_CYCLE` | 순환을 닫는 `import` | 가져오는 중인 모듈을 다시 가져왔다. 시작 소스의 모듈 이름을 가져오는 경우도 순환이다. 메시지에 순환 경로가 나온다. |
+| `E_MODULE_QUALIFIER` | 충돌한 `import` | 로컬 모듈의 마지막 성분이 같은 파일의 다른 import와 겹치거나, `io`·`text`·`time` 같은 내장 이름 공간이거나 그 파일의 구조체·열거형 이름과 같다. |
+| `E_MODULE_PRIVATE` | 호출 위치 | 다른 모듈의 `export`하지 않은 함수를 불렀다. |
+| `E_MODULE_BOUNDARY` | 호출 위치 | 서명에 구조체·열거형이 있는 다른 모듈의 함수를 불렀다. 가져온 모듈의 `export struct`·`export enum` 선언 자체는 오류가 아니다. |
+| `E_MODULE_UNSUPPORTED` | `import`, 호출, 연산 위치 | 디렉터리 없는 이름의 표준 입력 검사(`--stdin editor.sal`), `debug`, `run --record`, `replay`, `--trace-mir`, `repl`, `trace --impact`처럼 아직 모듈 파일을 구별하지 못하는 경로이거나, 가져온 모듈 안의 태스크 스코프·`spawn`·채널·타이머·원자 변수·시계 연산이다. 가져온 모듈의 `async fn`과 `.await`는 허용한다. |
+
+한정자가 그 파일의 import가 아니면 `E_NAME`이 나온다. 다른 소스가 가져와 연결된 모듈이어도 같은 메시지를 내며, 그 모듈이 있다는 사실을 알리지 않는다. 직접 가져온 모듈에 없는 함수를 부르면 `E_NAME`, 한정자 없이 부른 이름을 직접 가져온 모듈이 공개하면 메시지가 한정자를 붙인 호출을 알려 준다. 가져온 모듈의 실행 오류(`E_RUNTIME`)도 AST·MIR·네이티브에서 그 모듈의 경로로 보고한다.

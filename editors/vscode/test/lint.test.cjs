@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { before, test } = require("node:test");
-const { checkSource, diagnosticOffsets } = require("../src/lint.cjs");
+const { checkSource, diagnosticOffsets, findProject, localImports } = require("../src/lint.cjs");
 
 const root = path.resolve(__dirname, "../../..");
 const prototype = path.join(root, "compiler/prototype");
@@ -52,6 +52,91 @@ test("keeps independent diagnostics and clears only corrected lines in the curre
   assert.deepEqual(await checkSource(compiler, two, undefined, true, 1), many.slice(0, 1));
   assert.deepEqual(await checkSource(compiler, one), many.slice(0, 1));
   assert.deepEqual(await checkSource(compiler, original), []);
+});
+
+// 저장 경로로 이름 붙인 버퍼는 디스크의 시작 파일이 아니라 이 버퍼를 검사하고, 로컬 모듈은 그 경로의 디렉터리에서 읽는다.
+test("checks the unsaved entry buffer against on-disk modules beside its saved path", async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "salus lint modules "));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const app = path.join(dir, "app dir", "app.sal");
+  // 모듈 이름은 식별자여야 하므로 공백은 모듈 뿌리 쪽 경로에 둔다.
+  const util = path.join(dir, "app dir", "lib", "util.sal");
+  fs.mkdirSync(path.dirname(util), { recursive: true });
+  fs.writeFileSync(util, "module lib.util;\n// 😀\nexport fn twice(n: i32) -> i32 { n + n }\n");
+  fs.writeFileSync(app, "module app;\nfn main() { let stale = missing; }\n"); // 디스크의 낡은 시작 파일
+  const buffer = "module app;\nimport std.io;\nimport lib.util;\nfn main() { io::println(util::twice(21)); }\n";
+  const where = { name: app };
+  assert.deepEqual(await checkSource(compiler, buffer, undefined, true, 50, false, where), []);
+  const [wrong] = await checkSource(compiler, buffer.replace("twice(21)", "twice(true)"), undefined, true, 50, false, where);
+  assert.deepEqual([wrong.file, wrong.line, wrong.code], [undefined, 4, "E_TYPE"]);
+  // 가져온 모듈의 오류는 그 모듈의 절대 경로와 그 파일의 행·열로 돌아온다.
+  fs.writeFileSync(util, "module lib.util;\n// 😀\nexport fn twice(n: i32) -> i32 { true }\n");
+  const [foreign] = await checkSource(compiler, buffer, undefined, true, 50, false, where);
+  assert.deepEqual([foreign.file, foreign.line, foreign.column, foreign.code], [util, 3, 34, "E_TYPE"]);
+  // 프로세스 작업 디렉터리가 아니라 버퍼의 디렉터리를 쓴다. 디렉터리 없는 이름은 로컬 import를 정직하게 거부한다.
+  const [bare] = await checkSource(compiler, buffer);
+  assert.deepEqual([bare.file, bare.line, bare.column, bare.code], [undefined, 3, 8, "E_MODULE_UNSUPPORTED"]);
+});
+
+// 프로젝트의 checks 소스는 entry의 디렉터리를 모듈 뿌리로 쓴다. 작업 폴더 밖이나 범위 밖의 파일은 프로젝트가 아니다.
+test("finds the project that owns a check source and uses its module root", async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "salus lint project "));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const write = (name, text) => {
+    fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+    fs.writeFileSync(path.join(dir, name), text);
+    return path.join(dir, name);
+  };
+  write("lib/base.sal", "module lib.base;\nexport fn one() -> i32 { 1 }\n");
+  const entry = write("app.sal", "module app;\nimport lib.base;\nfn main() { let x = base::one(); }\n");
+  const check = write("checks/more checks/extra.sal", "module extra;\nimport lib.base;\n#[test]\nfn one() { assert(base::one() == 1); }\n");
+  const outside = write("other/loose.sal", "module loose;\nfn main() {}\n");
+  const manifest = write("demo.salproj", 'entry "app.sal";\nchecks "checks";\n');
+  const cache = new Map();
+  assert.deepEqual(await findProject(compiler, check, dir, undefined, cache), { manifest, root: dir, entry: false });
+  assert.deepEqual(await findProject(compiler, entry, dir, undefined, cache), { manifest, root: dir, entry: true });
+  assert.equal(await findProject(compiler, outside, dir, undefined, cache), undefined);
+  assert.equal(await findProject(compiler, check, undefined, undefined, cache), undefined); // 작업 폴더가 없으면 위로 찾지 않는다.
+  const source = fs.readFileSync(check, "utf8");
+  const [alone] = await checkSource(compiler, source, undefined, false, 50, false, { name: check });
+  assert.deepEqual([alone.line, alone.code], [2, "E_MODULE_NOT_FOUND"]);
+  assert.deepEqual(await checkSource(compiler, source, undefined, false, 50, false, { name: check, manifest }), []);
+  const [broken] = await checkSource(compiler, source.replace("== 1", "== true"), undefined, false, 50, false,
+    { name: check, manifest });
+  assert.deepEqual([broken.file, broken.line, broken.code], [undefined, 4, "E_TYPE"]);
+});
+
+// 시작 문서의 요약 위치와 모듈 저장 시 재검사 대상은 소스 머리의 실제 import 선언에서만 얻는다.
+// 각 위치를 컴파일러가 디렉터리 없는 이름에서 첫 로컬 import에 보고하는 E_MODULE_UNSUPPORTED와 대조한다.
+test("finds only real header imports at the compiler's UTF-16 positions", async () => {
+  const names = source => localImports(source).map(found => [found.name, source.slice(found.start, found.end)]);
+  const cases = [
+    ["module app;\n// import lib.util;\nimport lib.util;\nfn main() {}", [["lib.util", "lib.util"]]],
+    ["module app;\nimport /* normal comment */ lib.util;\nfn main() {}", [["lib.util", "lib.util"]]],
+    ["﻿/* 한 /* import nested.x; */ 😀 */ module app;\nimport std.io;\n/* 😀 */ import lib /* a */ . /* /* b */ */ " +
+      "util; // import other.z;\nimport med.dose;\nimport dose.rate;\nfn main() { let s = \"import fake.z;\"; }\n",
+    [["lib.util", "lib /* a */ . /* /* b */ */ util"], ["dose.rate", "dose.rate"]]],
+  ];
+  for (const [source, expected] of cases) {
+    assert.deepEqual(names(source), expected);
+    const [first] = localImports(source);
+    const [reported] = await checkSource(compiler, source);
+    assert.equal(reported.code, "E_MODULE_UNSUPPORTED");
+    const lines = source.split("\n");
+    const lineStart = lines.slice(0, reported.line - 1).reduce((sum, line) => sum + line.length + 1, 0);
+    const [column] = diagnosticOffsets(lines[reported.line - 1], reported.column, reported.line === 1);
+    assert.equal(first.start, lineStart + column, JSON.stringify(source));
+  }
+  // 문자열·뒤따르는 항목·닫히지 않은 주석·깨진 이름의 같은 철자는 import가 아니다. 표준 라이브러리도 제외한다.
+  for (const source of ["module app;\nfn main() { let s = \"import lib.util;\"; }\n", "module app;\nfn main() {}\nimport lib.util;\n",
+    "module app;\n/* /* */ import lib.util;\n", "module app;\nimport std.io;\nimport med;\n",
+    "module app;\nimport fn.util;\n", "module app;\nimportlib.util;\n", "module app;\n\"x\" import lib.util;\n"]) {
+    assert.deepEqual(localImports(source), [], JSON.stringify(source));
+  }
+  // 모듈 선언이 없어도 컴파일러처럼 머리의 import를 읽고, `;`가 빠진 import는 그 이름까지만 읽는다.
+  assert.deepEqual(names("import lib.util;\nfn main() {}"), [["lib.util", "lib.util"]]);
+  assert.deepEqual(names("module app;\nimport a.b\nimport c.d;\n"), [["a.b", "a.b"]]);
+  assert.deepEqual(names("module app;\nimport lib..util;\nimport c.d;\n"), [["lib", "lib"]]); // `..`는 구분점이 아니다.
 });
 
 // 같은 진단의 열이 BOM·탭·보조 평면 문자를 지나도 실제 VS Code 위치와 맞는지 대조한다.

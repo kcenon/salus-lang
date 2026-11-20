@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iosfwd>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -35,9 +36,11 @@ inline constexpr int call_limit = 256; // 모든 실행 엔진에서 진입 프�
 inline constexpr int cleanup_call_reserve = 32; // 소멸자와 그 피호출자가 쓸 수 있는 추가 프레임이다.
 
 // 진단과 관측에 쓰는 소스의 행·열이다. 편집기의 UTF-16 위치로 바꾸는 일은 편집기와 통신하는 경계에서 한다.
+// file은 연결한 프로그램 안의 소스 번호다. 0은 시작 소스이고, 단일 파일 프로그램의 위치는 모두 0이다.
 struct Position {
     int line = 1;
     int column = 1;
+    std::uint32_t file = 0;
     auto operator<=>(const Position&) const = default;
 };
 
@@ -190,12 +193,43 @@ struct ReloadPoint {
     Position position;
 };
 
+// 연결한 프로그램에서 소스 하나가 직접 가져온 로컬 모듈이다. 번호는 Position::file과 같다.
+struct LinkedModule {
+    std::string name;                              // 소스가 선언한 모듈 이름이다.
+    std::map<std::string, std::uint32_t> imports;  // import 이름의 마지막 성분(한정자) → 모듈 번호
+};
+
 struct Program {
     std::vector<Function> functions;
     std::vector<Structure> structures;
     std::string module_name;
     std::vector<std::string> imports;
+    Position module_pos{};                // 모듈 이름의 첫 성분 위치다.
+    std::vector<Position> import_positions; // imports와 같은 순서로 각 import 이름의 첫 성분 위치를 담는다.
+    // 모듈 로더가 채운다. 비어 있으면 로컬 import를 따라가지 않은 단일 소스다. 채워져 있으면
+    // functions와 structures에 시작 소스(0번)의 선언이 먼저 오고, 가져온 모듈의 선언이 번호 순서로 뒤따른다.
+    std::vector<LinkedModule> modules;
 };
+
+// std와 med로 시작하는 import는 내장·의료 라이브러리 이름이다. 시제품은 이 이름을 파일에서 찾지 않는다.
+inline bool is_library_import(std::string_view name) {
+    const auto root = name.substr(0, name.find('.'));
+    return root == "std" || root == "med";
+}
+
+// 내장 호출 경로의 첫 성분이다. 로컬 모듈의 한정자로 허용하면 `io::println` 같은 호출이
+// 내장 함수인지 모듈 함수인지 이름만으로 구별할 수 없다.
+inline bool is_builtin_namespace(std::string_view qualifier) {
+    for (std::string_view name : {"io", "log", "trace", "channel", "time", "text", "task", "AtomicI32", "Cel",
+                                  "DegF", "Phi", "Point3", "Affine"})
+        if (qualifier == name) return true;
+    return false;
+}
+
+inline std::string_view import_qualifier(std::string_view name) {
+    const auto dot = name.rfind('.');
+    return dot == std::string_view::npos ? name : name.substr(dot + 1);
+}
 
 inline bool is_comparison(std::string_view op) {
     return op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">=";
@@ -238,6 +272,8 @@ inline bool select_schedule(std::string_view order, RunOptions& options) {
 }
 
 Program parse(std::string_view source);
+// 연결할 모듈 소스를 파싱한다. 모든 위치에 소스 번호 file을 기록한다.
+Program parse(std::string_view source, std::uint32_t file);
 // 편집기 검사: 유효한 소스에서는 parse()와 같은 Program을 반환한다. 그렇지 않으면 최대 `limit`개의
 // 진단을 소스 순서대로 덧붙이며, 첫 진단은 parse()가 던지는 것이고, 다음 문장·import·선언에서
 // 재개한다. 진단과 함께 반환된 Program은 분석하면 안 된다.

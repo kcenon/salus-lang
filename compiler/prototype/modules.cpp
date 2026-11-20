@@ -1,0 +1,195 @@
+#include "modules.hpp"
+
+#include "cli_file.hpp"
+#include "replay_fingerprint.hpp"
+
+#include <algorithm>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <string_view>
+#include <utility>
+
+namespace salus::modules {
+namespace {
+
+namespace fs = std::filesystem;
+
+// 파일 번호는 Position::file에 들어간다. 깊은 import 사슬이 재귀 한도를 넘지 않도록 연결할 소스 수도 제한한다.
+constexpr std::size_t kMaxModules = 1024;
+
+[[noreturn]] void fail(Position pos, const char* code, std::string message) {
+    throw Diagnostic{pos, code, std::move(message)};
+}
+
+bool declares_type(const Program& program, std::string_view name) {
+    return std::ranges::any_of(program.structures, [&](const Structure& s) { return s.name == name; });
+}
+
+// 점으로 구분한 모듈 이름을 뿌리 아래의 상대 경로로 바꾼다. 각 성분은 파서가 검사한 식별자이므로
+// '..'이나 경로 구분자가 들어올 수 없다.
+fs::path relative_file(const std::string& name) {
+    fs::path relative;
+    std::size_t start = 0;
+    for (;;) {
+        const auto dot = name.find('.', start);
+        relative /= name.substr(start, dot - start);
+        if (dot == std::string::npos) break;
+        start = dot + 1;
+    }
+    relative += ".sal";
+    return relative;
+}
+
+class Linker {
+public:
+    Linker(Program& entry, const std::optional<fs::path>& root, std::vector<File>& files)
+        : entry_(entry), root_(root), files_(files) {
+        modules_.emplace_back();
+        states_.push_back(State::New);
+        // 시작 소스의 이름을 먼저 등록한다. 다른 모듈이 이 이름을 가져오면 항상 순환이다.
+        by_name_.emplace(entry.module_name, 0);
+    }
+
+    void run() {
+        visit(0);
+        entry_.modules = std::move(modules_);
+        for (auto& library : libraries_) {
+            std::ranges::move(library->functions, std::back_inserter(entry_.functions));
+            std::ranges::move(library->structures, std::back_inserter(entry_.structures));
+        }
+    }
+
+private:
+    enum class State { New, Visiting, Done };
+
+    Program& program(std::uint32_t index) { return index == 0 ? entry_ : *libraries_.at(index - 1); }
+
+    void visit(std::uint32_t index) {
+        states_[index] = State::Visiting;
+        stack_.push_back(index);
+        LinkedModule link{program(index).module_name, {}};
+        std::map<std::string, std::size_t> seen; // 한정자 → 이 파일의 import 순번
+        const std::size_t count = program(index).imports.size();
+        for (std::size_t i = 0; i < count; ++i) {
+            // 재귀 중 libraries_가 늘어도 Program 객체 자체는 옮겨지지 않는다.
+            const Program& source = program(index);
+            const std::string name = source.imports[i];
+            const Position at = source.import_positions.at(i);
+            const std::string qualifier(import_qualifier(name));
+            // 내장 라이브러리 import끼리는 시제품이 해석하지 않으므로 기존처럼 겹쳐도 된다.
+            const auto prior = seen.find(qualifier);
+            if (prior != seen.end() && !(is_library_import(name) && is_library_import(source.imports[prior->second]))) {
+                fail(at, "E_MODULE_QUALIFIER",
+                     "`import " + name + ";` reuses the qualifier `" + qualifier + "` of `import " +
+                         source.imports[prior->second] + ";` on line " +
+                         std::to_string(source.import_positions.at(prior->second).line) +
+                         "; the imports of one file need distinct last name components");
+            }
+            seen.emplace(qualifier, i);
+            if (is_library_import(name)) continue;
+            if (is_builtin_namespace(qualifier)) {
+                fail(at, "E_MODULE_QUALIFIER",
+                     "the qualifier `" + qualifier + "` of local module `" + name +
+                         "` is a built-in namespace; rename the module so that its last component differs");
+            }
+            if (declares_type(source, qualifier)) {
+                fail(at, "E_MODULE_QUALIFIER",
+                     "the qualifier `" + qualifier + "` of `import " + name +
+                         ";` is also a struct or enum declared in this file; rename one of them");
+            }
+            if (!root_) {
+                fail(at, "E_MODULE_UNSUPPORTED",
+                     "a source read from standard input under a name without a directory has no module "
+                     "directory, so local module `" + name + "` cannot be loaded; name the buffer by its saved "
+                     "path (`--stdin DIR/FILE.sal`) or check the file");
+            }
+            link.imports.emplace(qualifier, resolve(name, at));
+        }
+        modules_[index] = std::move(link);
+        stack_.pop_back();
+        states_[index] = State::Done;
+    }
+
+    std::uint32_t resolve(const std::string& name, Position at) {
+        if (const auto known = by_name_.find(name); known != by_name_.end()) {
+            if (states_[known->second] == State::Visiting) {
+                std::string cycle;
+                const auto start = std::ranges::find(stack_, known->second);
+                for (auto it = start; it != stack_.end(); ++it) cycle += "`" + program(*it).module_name + "` -> ";
+                fail(at, "E_MODULE_CYCLE",
+                     "import cycle " + cycle + "`" + name + "`; move the shared functions into a module that both can import");
+            }
+            return known->second;
+        }
+        if (files_.size() >= kMaxModules) {
+            fail(at, "E_MODULE_UNSUPPORTED",
+                 "a program can link at most " + std::to_string(kMaxModules) + " source files");
+        }
+        const fs::path relative = relative_file(name);
+        const std::string path = (*root_ / relative).string();
+        auto text = cli::read_file(path);
+        if (!text) {
+            fail(at, "E_MODULE_NOT_FOUND",
+                 "cannot read module `" + name + "` from `" + path +
+                     "`; local modules are found relative to the directory of the entry source");
+        }
+        const auto index = static_cast<std::uint32_t>(files_.size());
+        files_.push_back({path, std::move(*text)});
+        libraries_.push_back(std::make_unique<Program>(parse(files_.back().text, index)));
+        modules_.emplace_back();
+        states_.push_back(State::New);
+        const Program& library = *libraries_.back();
+        if (library.module_name != name) {
+            fail(library.module_pos, "E_MODULE_NAME",
+                 "this file is imported as `" + name + "` and must declare `module " + name + ";`, not `module " +
+                     library.module_name + ";`");
+        }
+        by_name_.emplace(name, index);
+        visit(index);
+        return index;
+    }
+
+    Program& entry_;
+    const std::optional<fs::path>& root_;
+    std::vector<File>& files_;
+    std::vector<std::unique_ptr<Program>> libraries_; // 번호 1부터의 모듈이다.
+    std::vector<LinkedModule> modules_;
+    std::vector<State> states_;
+    std::vector<std::uint32_t> stack_;
+    std::map<std::string, std::uint32_t> by_name_;
+};
+
+} // namespace
+
+void link(Program& entry, const std::optional<fs::path>& root, std::vector<File>& files) {
+    Linker(entry, root, files).run();
+}
+
+Program load(const std::string& path, std::string text, const std::optional<std::string>& root,
+             std::vector<File>& files) {
+    files.assign(1, File{path, std::move(text)});
+    Program program = parse(files.front().text);
+    link(program, root ? fs::path(*root) : fs::path(path).parent_path(), files);
+    return program;
+}
+
+std::optional<Position> first_local_import(const Program& program) {
+    for (std::size_t i = 0; i < program.imports.size(); ++i)
+        if (!is_library_import(program.imports[i])) return program.import_positions.at(i);
+    return std::nullopt;
+}
+
+std::string digest(const std::vector<File>& files) {
+    if (files.size() == 1) return replay::source_digest(files.front().text);
+    // 소스 경계를 길이로 표시해, 내용을 다른 파일로 옮긴 경우도 다른 프로그램으로 식별한다.
+    std::string framed = "salus-linked-sources-v1\n";
+    for (const File& file : files) framed += std::to_string(file.text.size()) + ':' + file.text;
+    return replay::source_digest(framed);
+}
+
+const std::string& path_of(const std::vector<File>& files, const Diagnostic& d, const std::string& fallback) {
+    return d.pos.file < files.size() ? files[d.pos.file].path : fallback;
+}
+
+} // namespace salus::modules

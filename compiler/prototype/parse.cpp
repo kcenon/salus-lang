@@ -240,7 +240,8 @@ struct FormatPiece {
 class Lexer {
 public:
     // 렉서는 원문을 가리키는 뷰를 보관한다. 마지막 토큰과 위치를 읽을 때까지 호출자가 소스 버퍼를 유지해야 한다.
-    explicit Lexer(std::string_view source) : src_(source) {
+    explicit Lexer(std::string_view source, std::uint32_t file = 0) : src_(source) {
+        pos_.file = file; // 이후 모든 토큰 위치가 같은 소스 번호를 가진다.
         // 맨 처음에 오는 UTF-8 바이트 순서 표식을 허용한다.
         if (src_.size() >= 3 && static_cast<unsigned char>(src_[0]) == 0xEF &&
             static_cast<unsigned char>(src_[1]) == 0xBB &&
@@ -620,8 +621,8 @@ std::string describe(const Token& token) {
 class Parser {
 public:
     explicit Parser(std::string_view source, navigation::Syntax* locations = nullptr,
-                    formatting::Pieces* pieces = nullptr)
-        : lexer_(source), locations_(locations), pieces_(pieces) { advance(); }
+                    formatting::Pieces* pieces = nullptr, std::uint32_t file = 0)
+        : lexer_(source, file), locations_(locations), pieces_(pieces) { advance(); }
 
     // 검사 모드이다; check_program은 첫 토큰에서도 복구할 수 있도록 첫 토큰을 렉싱한다.
     Parser(std::string_view source, std::vector<Diagnostic>& diagnostics, std::size_t limit)
@@ -704,6 +705,7 @@ private:
                                    "e.g. module clinic.dosing;");
         }
         advance();
+        program.module_pos = cur_.pos;
         program.module_name = parse_dotted_name("module name");
         expect_punct(";", "after the module declaration");
     }
@@ -711,7 +713,9 @@ private:
     void parse_import(Program& program) {
         start_line(formatting::Before::Line);
         advance();
+        const Position at = cur_.pos; // 모듈 로더는 이 위치에서 누락·순환·한정자 충돌을 보고한다.
         program.imports.push_back(parse_dotted_name("import name"));
+        program.import_positions.push_back(at);
         expect_punct(";", "after the import");
     }
 
@@ -2744,6 +2748,12 @@ project::Manifest project::parse(std::string_view source) {
 Program parse(std::string_view source) {
     Program program;
     Parser(source).parse_program(program);
+    return program;
+}
+
+Program parse(std::string_view source, std::uint32_t file) {
+    Program program;
+    Parser(source, nullptr, nullptr, file).parse_program(program);
     return program;
 }
 

@@ -32,4 +32,7 @@ Manifest load(const std::string& path);
 
 bool is_manifest(const std::string& path);
 
+// 프로젝트의 모든 소스(entry와 checks)가 로컬 import를 찾는 디렉터리다. entry 소스가 있는 디렉터리다.
+std::string module_root(const Manifest& manifest);
+
 } // namespace salus::project

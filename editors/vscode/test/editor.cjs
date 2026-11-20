@@ -284,6 +284,47 @@ async function checkSchedules(vscode, work) {
   }
 }
 
+// 로컬 모듈을 가져온 프로그램의 탐색 결과는 디버그·저장 항목 없이 선택한 경로를 MIR 실행으로 재현한다.
+// 실패가 시작 소스에 있든 가져온 모듈에 있든 디버그 세션을 열지 않고 저장 기록도 남기지 않는다.
+async function checkLinkedSchedules(vscode, work) {
+  const dir = path.join(work, "linked schedule");
+  fs.mkdirSync(path.join(dir, "lib"), { recursive: true });
+  const library = path.join(dir, "lib", "calc.sal");
+  fs.writeFileSync(library, "module lib.calc;\nexport fn divide(n: i32) -> i32 {\n    100 / n\n}\n");
+  const uri = vscode.Uri.file(path.join(dir, "app.sal"));
+  fs.writeFileSync(uri.fsPath, "module app;\nfn main() {}\n");
+  const sessions = [];
+  const listener = vscode.debug.onDidStartDebugSession(session => sessions.push(session));
+  const exits = [];
+  const ended = vscode.tasks.onDidEndTaskProcess(event => exits.push(event));
+  let accept;
+  try {
+    for (const [divisor, origin] of [["0", library], ["1", uri.fsPath]]) {
+      const body = origin === library ? "io::println(calc::divide(DIV));" : "let q = calc::divide(DIV); assert(q == 1);";
+      fs.writeFileSync(uri.fsPath, "module app;\nimport std.io;\nimport lib.calc;\nfn main() {\n    " +
+        body.replace("DIV", divisor) + "\n}\n");
+      for (const command of ["salus.exploreSchedules", "salus.saveSchedule"]) {
+        const before = exits.length;
+        accept = setInterval(() => vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem"), 150);
+        try { await vscode.commands.executeCommand(command, uri); }
+        finally { clearInterval(accept); }
+        await until("linked schedule replay " + command, () => exits.length > before);
+        const finished = exits.at(-1);
+        assert.equal(finished.exitCode, 1);
+        const args = finished.execution.task.execution.args;
+        assert.deepEqual(args.slice(0, 3), ["run", "--engine", "mir"]);
+        assert.match(args[args.indexOf("--schedule-path") + 1], /^v1/);
+        assert.match(args[args.indexOf("--expect-replay") + 1], /^v1\./);
+      }
+    }
+    assert.equal(sessions.length, 0, "a linked program never opens the single-source debugger");
+  } finally {
+    clearInterval(accept);
+    listener.dispose();
+    ended.dispose();
+  }
+}
+
 async function pinProjectProfile(vscode, uri) {
   const choice = vscode.commands.executeCommand("salus.addLaunchConfiguration", uri);
   const accept = setInterval(() => vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem"), 150);
@@ -650,6 +691,53 @@ async function checkTests(vscode, work, compiler) {
   }
 }
 
+// 매니페스트와 entry 디렉터리(src)가 다르고, 시험 파일은 src/mods에 있다. 작업 폴더 창에서는 매니페스트가
+// 작업 폴더의 하위 디렉터리(조상)에 있고, 작업 폴더 없는 단일 파일 창에서는 a.sal 옆(src/mods)에 두고 entry를
+// "../app.sal"로 가리킨다. 어느 쪽이든 Test Explorer의 실행 처리기는 이 파일의 프로젝트를 찾아 entry 디렉터리를
+// 모듈 뿌리로 넘겨야 하며, 고른 파일과 이름만 실행해야 한다. b.sal에는 같은 이름의 실패 테스트가, a.sal에는
+// 일부러 실패하는 이웃 테스트가 있다.
+async function checkProjectTests(vscode, work, compiler) {
+  const folder = Boolean(vscode.workspace.workspaceFolders?.length);
+  const dir = path.join(work, "프로젝트 시험"), mods = path.join(dir, "src", "mods");
+  fs.mkdirSync(mods, { recursive: true });
+  const manifest = folder ? path.join(dir, "p.salproj") : path.join(mods, "p.salproj");
+  const file = path.join(mods, "a.sal"), sibling = path.join(mods, "b.sal");
+  fs.writeFileSync(manifest, folder ? 'entry "src/app.sal";\nchecks "src/mods";\n' : 'entry "../app.sal";\nchecks ".";\n');
+  fs.writeFileSync(path.join(dir, "src", "app.sal"), "module app;\nimport mods.b;\nfn main() { io::println(b::two()); }\n");
+  fs.writeFileSync(sibling, "module mods.b;\nexport fn two() -> i32 { 2 }\n#[test]\nfn valid() { assert(false); }\n");
+  fs.writeFileSync(file, "module mods.a;\nimport mods.b;\n#[test]\nfn valid() { assert(b::two() == 2); }\n" +
+    "#[test]\nfn broken() { assert(false); }\n");
+  const uri = vscode.Uri.file(file);
+  const config = vscode.workspace.getConfiguration("salus", uri);
+  // 단일 파일 창에는 작업 공간 설정이 없으므로 격리된 시험 프로필의 사용자 설정에 쓰고, 끝나면 이전 값으로 되돌린다.
+  const target = folder ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+  const inspected = config.inspect("compilerPath");
+  const prior = folder ? inspected?.workspaceValue : inspected?.globalValue;
+  const wrapper = path.join(work, "observer for project tests"), log = wrapper + ".jsonl";
+  fs.writeFileSync(wrapper, "#!/usr/bin/env node\nconst args = process.argv.slice(2);\n" +
+    "if (args[0] === 'test') require('node:fs').appendFileSync(" + JSON.stringify(log) + ", JSON.stringify(args)+'\\n');\n" +
+    "process.exit(require('node:child_process').spawnSync(" + JSON.stringify(compiler) + ", args, {stdio:'inherit'}).status ?? 2);\n",
+    { mode: 0o755 });
+  const calls = () => fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").map(s => JSON.parse(s)) : [];
+  try {
+    await config.update("compilerPath", wrapper, target);
+    const doc = await vscode.workspace.openTextDocument(uri);
+    const editor = await vscode.window.showTextDocument(doc);
+    // 모듈 뿌리가 a.sal의 디렉터리라면 두 테스트 모두 E_MODULE_NOT_FOUND 오류(0 통과, 2 실패)가 된다.
+    assert.deepEqual(await vscode.commands.executeCommand("salus.testFile", uri), { passed: 1, failed: 1 });
+    assert.ok(calls().length > 0 && calls().every(args => args.at(-1) === file &&
+      args[args.indexOf("--project") + 1] === manifest && !args.includes(sibling)));
+    fs.rmSync(log, { force: true });
+    editor.selection = new vscode.Selection(3, 4, 3, 4);
+    await vscode.commands.executeCommand("testing.runAtCursor");
+    await until("Test Explorer ran the nested test with its project", () => calls().some(args =>
+      args.includes("--project") && args.at(-1) === file && args.includes("valid") && !args.includes("broken")));
+    assert.ok(calls().every(args => args.at(-1) === file && !args.includes("broken")));
+  } finally {
+    await config.update("compilerPath", prior, target);
+  }
+}
+
 async function checkRunAndBuild(vscode, work, extension) {
   const source = path.join(work, "온도 'sample $x'.sal");
   const uri = vscode.Uri.file(source);
@@ -843,6 +931,7 @@ async function checkRunAndBuild(vscode, work, extension) {
   await config.update("lint.compilerPath", packaged ? undefined : compiler, target);
   await config.update("compilerPath", undefined, target);
   await checkTests(vscode, work, compiler);
+  await checkProjectTests(vscode, work, compiler);
   await checkNavigation(vscode, work);
   await checkEnumEditing(vscode, work);
   await checkPatternBindings(vscode, work);
@@ -851,6 +940,7 @@ async function checkRunAndBuild(vscode, work, extension) {
   await checkDebugger(vscode, work);
   await checkPanic(vscode, work);
   await checkSchedules(vscode, work);
+  await checkLinkedSchedules(vscode, work);
   await checkRunProfiles(vscode, work, compiler);
   if (vscode.workspace.workspaceFolders?.length) {
     const witness = vscode.Uri.file(path.join(work, "스케줄 경합.sal"));
@@ -1194,6 +1284,64 @@ async function checkModuleFix(vscode, work) {
   assert.equal(fs.readFileSync(copy.fsPath, "utf8"), original);
 }
 
+// 저장한 문서의 편집 버퍼를 시작 소스로, 디스크의 로컬 모듈과 함께 검사한다. 모듈의 진단은 그 모듈 파일에 두고
+// 시작 문서에는 import 위치의 요약만 남긴다. 같은 모듈을 가져오는 두 문서가 진단을 함께 소유한다.
+async function checkModuleLint(vscode, work) {
+  const dir = path.join(work, "모듈 lint dir");
+  fs.mkdirSync(path.join(dir, "lib"), { recursive: true });
+  const library = vscode.Uri.file(path.join(dir, "lib", "util.sal"));
+  const good = "module lib.util;\nexport fn twice(n: i32) -> i32 { n + n }\n";
+  const bad = "module lib.util;\nexport fn twice(n: i32) -> i32 { let s = \"😀\"; true }\n";
+  fs.writeFileSync(library.fsPath, bad);
+  const entry = vscode.Uri.file(path.join(dir, "app.sal"));
+  const other = vscode.Uri.file(path.join(dir, "other.sal"));
+  // 주석 속 같은 철자가 실제 import보다 앞서거나, 실제 import 안에 주석이 있어도 요약은 실제 이름을 가리키고
+  // 모듈 저장은 이 문서를 다시 검사해야 한다.
+  const commented = "module other;\nimport /* normal comment */ lib.util;\nfn main() {}\n";
+  fs.writeFileSync(entry.fsPath, "module app;\nfn main() { let stale = missing; }\n");
+  fs.writeFileSync(other.fsPath, commented);
+  const salus = uri => vscode.languages.getDiagnostics(uri).filter(d => d.source === "Salus");
+  const doc = await vscode.workspace.openTextDocument(entry);
+  const editor = await vscode.window.showTextDocument(doc);
+  assert.ok(await editor.edit(edit => edit.replace(
+    new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)),
+    "module app;\n// import lib.util;\nimport lib.util;\nfn main() {}")));
+  assert.ok(doc.isDirty);
+  await until("imported module diagnostic in its own file", () => salus(library).length === 1 && salus(entry).length === 1);
+  const [inLibrary] = salus(library);
+  const libraryLine = bad.split("\n")[1];
+  assert.deepEqual([inLibrary.code, inLibrary.range.start.line, inLibrary.range.start.character],
+    ["E_TYPE", 1, libraryLine.indexOf("true")]);
+  const [summary] = salus(entry);
+  assert.equal(summary.code, "E_TYPE");
+  assert.equal(doc.getText(summary.range), "lib.util");
+  assert.equal(summary.range.start.line, 2, "the summary marks the real import, not the comment");
+  assert.equal(summary.relatedInformation[0].location.uri.toString(), library.toString());
+  assert.ok(summary.relatedInformation[0].location.range.isEqual(inLibrary.range));
+  const second = await vscode.workspace.openTextDocument(other);
+  await until("second importer", () => salus(other).length === 1);
+  const [commentedSummary] = salus(other);
+  assert.equal(second.getText(commentedSummary.range), "lib.util");
+  assert.deepEqual([commentedSummary.range.start.line, commentedSummary.range.start.character],
+    [1, commented.split("\n")[1].indexOf("lib.util")]);
+  assert.equal(salus(library).length, 1, "two importers report the same module error once");
+  await vscode.languages.setTextDocumentLanguage(doc, "plaintext");
+  await until("first importer closed", () => salus(entry).length === 0);
+  assert.equal(salus(library).length, 1, "the remaining importer still owns the module diagnostic");
+  // 모듈을 고쳐 저장하면 그 모듈을 가져오는 열린 문서도 다시 검사한다.
+  const opened = await vscode.workspace.openTextDocument(library);
+  const libraryEditor = await vscode.window.showTextDocument(opened);
+  assert.ok(await libraryEditor.edit(edit => edit.replace(
+    new vscode.Range(opened.positionAt(0), opened.positionAt(opened.getText().length)), good)));
+  // 모듈 파일 자신의 검사는 main이 없다는 E_NAME을 따로 낼 수 있다. 여기서는 가져온 쪽이 보고한 E_TYPE만 본다.
+  const reported = () => salus(library).filter(d => d.code === "E_TYPE");
+  await until("dirty module hides disk-based diagnostics", () => reported().length === 0);
+  assert.ok(await opened.save());
+  await until("importer rechecked after saving the module", () => salus(other).length === 0 && reported().length === 0);
+  await vscode.languages.setTextDocumentLanguage(second, "plaintext");
+  await vscode.languages.setTextDocumentLanguage(opened, "plaintext");
+}
+
 async function checkProject(vscode, work) {
   const dir = path.join(work, "프로젝트 자료");
   fs.mkdirSync(dir);
@@ -1242,6 +1390,7 @@ async function run() {
   await checkMultipleDiagnostics(vscode, work);
   await checkProject(vscode, work);
   await checkModuleFix(vscode, work);
+  await checkModuleLint(vscode, work);
   if (process.env.SALUS_TEST_SINGLE === "1") {
     assert.equal(vscode.workspace.workspaceFolders?.length || 0, 0);
     const extension = vscode.extensions.getExtension("salus-lang.salus");

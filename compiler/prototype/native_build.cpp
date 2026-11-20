@@ -185,7 +185,9 @@ void build_native(const Module& module, const std::string& source, const std::st
         throw std::runtime_error("native runtime missing: " + archive.string() + hint);
     }
     const fs::path resolved_dest = fs::weakly_canonical(dest);
-    for (const auto& input : {fs::path(source), compiler, runtime, sanitized}) {
+    std::vector<fs::path> inputs{fs::path(source), compiler, runtime, sanitized};
+    for (const auto& imported : module.sources) inputs.emplace_back(imported); // 가져온 모듈도 덮어쓰지 않는다.
+    for (const auto& input : inputs) {
         if (resolved_dest == input || (fs::exists(dest) && fs::exists(input) && fs::equivalent(input, dest)))
             throw std::runtime_error("output would overwrite the source, compiler or runtime");
     }

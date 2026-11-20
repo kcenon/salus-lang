@@ -29,6 +29,10 @@ SOURCES = (
     "examples/cpu_jobs.sal",
     "examples/windowed_jobs.sal",
     "examples/atomic.sal",
+    "examples/modules/app.sal",
+    "examples/modules/dose/rate.sal",
+    "examples/modules/dose/limit.sal",
+    "examples/modules/dose/round.sal",
     "review/g2-coverage/sources/precondition.sal",
     "review/g2-coverage/sources/postcondition.sal",
     "review/g2-coverage/sources/out-of-bounds.sal",
@@ -98,7 +102,7 @@ class VerificationCLI(unittest.TestCase):
                     "while-stream", "while-eof", "while-repeated-move",
                     "array-read", "out-of-bounds", "drop-normal", "unwind-assert", "panic-cleanup", "channel-ready",
                     "channel-suspend", "timeout-cancel", "scoped-cpu-jobs", "windowed-cpu-jobs", "atomic-before", "atomic-after",
-                    "literal-range", "div-zero", "overflow-add",
+                    "local-modules", "literal-range", "div-zero", "overflow-add",
                     "unit", "frame", "phi", "unit-fixed", "frame-fixed", "phi-fixed"}
         self.assertEqual((set(cases), len(result["cases"])), (expected, len(expected)))
         rows = {row["id"]: row for row in result["hazards"]}
