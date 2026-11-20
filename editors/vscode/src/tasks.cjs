@@ -2,7 +2,7 @@ const path = require("node:path");
 const os = require("node:os");
 const fs = require("node:fs/promises");
 const vscode = require("vscode");
-const { resolveCompiler, resolveClang, savedSource, programDirectory } = require("./compiler.cjs");
+const { resolveCompiler, resolveClang, savedProgram, programDirectory } = require("./compiler.cjs");
 const { exploreSchedules, replaySaved, registerProfiles, scheduleArgs } = require("./schedules.cjs");
 const { registerProjectLaunch } = require("./launch.cjs");
 const { taskProcess } = require("./task-process.cjs");
@@ -15,12 +15,13 @@ const foldCase = process.platform === "win32" || process.platform === "darwin";
 let sequence = 0;
 
 async function prepare(arg, context) {
-  const uri = await savedSource(arg);
-  if (!uri) return undefined;
-  const compiler = await resolveCompiler({ uri, isUntitled: false }, context);
+  const program = await savedProgram(arg, context);
+  if (!program) return undefined;
+  const { uri, project } = program;
+  const compiler = program.compiler || await resolveCompiler({ uri, isUntitled: false }, context);
   const source = uri.fsPath;
   return {
-    uri, source, compiler, name: path.basename(source),
+    uri, project, source, compiler, name: path.basename(source),
     cwd: programDirectory(source),
     scope: vscode.workspace.getWorkspaceFolder(uri) || vscode.TaskScope.Global
   };
@@ -185,6 +186,12 @@ function activateTasks(context) {
 
   const commands = {
     "salus.runFile": target => startProgram(target),
+    "salus.runProject": target => startProgram(target),
+    async "salus.verifyProject"(target) {
+      if (!target.project) throw new Error("검증할 .salproj 파일을 여세요.");
+      const clang = await resolveClang(target.project);
+      return startTask(task(target, "프로젝트 검증", target.compiler, ["verify", target.project.fsPath], { clang }));
+    },
     "salus.traceFile": target => startTask(task(target, "요구사항 추적", target.compiler, ["trace", target.source])),
     "salus.runFileWith": (target, mode) => startProgram(target, mode),
     "salus.startRepl": target => startTask(task(target, "REPL", target.compiler,

@@ -1145,6 +1145,85 @@ async function checkMultipleDiagnostics(vscode, work) {
   }
 }
 
+async function checkModuleFix(vscode, work) {
+  const trials = path.join(repo, "review/ai-authoring/observed/original");
+  const reviewed = path.join(work, "reviewed");
+  fs.mkdirSync(reviewed);
+  const docs = fs.readdirSync(trials, { withFileTypes: true }).filter(d => d.isDirectory());
+  assert.equal(docs.length, 8);
+  async function actionFor(doc) {
+    let action;
+    await until("module quick fix", async () => {
+      const error = vscode.languages.getDiagnostics(doc.uri).find(d => d.source === "Salus" && d.code === "E_SYNTAX");
+      if (!error) return false;
+      const actions = await vscode.commands.executeCommand("vscode.executeCodeActionProvider", doc.uri, error.range, "quickfix");
+      action = actions.find(a => a.title === "모듈 선언 추가");
+      return !!action;
+    });
+    return () => vscode.commands.executeCommand(action.command.command, ...action.command.arguments);
+  }
+  for (const { name } of docs) {
+    const source = fs.readFileSync(path.join(trials, name, "draft.sal"), "utf8");
+    const doc = await vscode.workspace.openTextDocument({ language: "salus", content: source });
+    const editor = await vscode.window.showTextDocument(doc);
+    const apply = await actionFor(doc);
+    await apply();
+    assert.equal(doc.getText(editor.selection), "demo");
+    await editor.edit(edit => edit.replace(editor.selection, "study"));
+    const corrected = "module study;\n" + source;
+    assert.equal(doc.getText(), corrected);
+    await apply();
+    assert.equal(doc.getText(), corrected, "a stale quick fix cannot change the new version");
+    fs.writeFileSync(path.join(reviewed, name + ".sal"), corrected);
+    await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+  }
+  const copy = vscode.Uri.file(path.join(work, "commented.sal"));
+  const original = "// 😀 header\r\n/* 😀 */ fn main() {}\r\n";
+  fs.writeFileSync(copy.fsPath, original);
+  const doc = await vscode.workspace.openTextDocument(copy);
+  await vscode.window.showTextDocument(doc);
+  await (await actionFor(doc))();
+  assert.equal(doc.getText(), original.replace("fn main", "module demo;\r\nfn main"));
+  await until("module diagnostic cleared", () => !vscode.languages.getDiagnostics(copy).some(d => d.source === "Salus"));
+  assert.equal(fs.readFileSync(copy.fsPath, "utf8"), original);
+}
+
+async function checkProject(vscode, work) {
+  const dir = path.join(work, "프로젝트 자료");
+  fs.mkdirSync(dir);
+  for (const name of ["traceability.salproj", "traceability.sal", "traceability.requirements.txt"])
+    fs.copyFileSync(path.join(repo, "examples", name), path.join(dir, name));
+  const uri = vscode.Uri.file(path.join(dir, "traceability.salproj"));
+  const doc = await vscode.workspace.openTextDocument(uri);
+  assert.equal(doc.languageId, "salus-project");
+  const editor = await vscode.window.showTextDocument(doc);
+  const end = doc.positionAt(doc.getText().length);
+  await editor.edit(edit => edit.insert(end, 'entry "second.sal";'));
+  const errors = () => vscode.languages.getDiagnostics(uri).filter(d => d.source === "Salus");
+  await until("duplicate project entry", () => errors().some(d => d.code === "E_PROJECT"));
+  await editor.edit(edit => edit.delete(new vscode.Range(end, doc.positionAt(doc.getText().length))));
+  await until("corrected project", () => errors().length === 0);
+  const exits = [];
+  const listener = vscode.tasks.onDidEndTaskProcess(e => exits.push(e));
+  try {
+    for (const id of ["salus.runProject", "salus.verifyProject"]) {
+      await vscode.commands.executeCommand(id, uri);
+      await until(id, () => exits.length);
+      const finished = exits.shift();
+      assert.equal(finished.exitCode, 0);
+      assert.equal(path.basename(finished.execution.task.execution.args.at(-1)),
+        id === "salus.runProject" ? "traceability.sal" : "traceability.salproj");
+    }
+    const folder = vscode.workspace.getWorkspaceFolder(uri);
+    assert.ok(await vscode.debug.startDebugging(folder, { type: "salus", name: "Project entry",
+      request: "launch", program: uri.fsPath, stopOnEntry: true }));
+    await until("project debugger on entry source", () =>
+      vscode.debug.activeDebugSession?.configuration.program === path.join(dir, "traceability.sal"));
+    await vscode.debug.stopDebugging(vscode.debug.activeDebugSession);
+    await until("project debug ended", () => !vscode.debug.activeDebugSession);
+  } finally { listener.dispose(); }
+}
+
 async function run() {
   const vscode = require("vscode");
   const work = process.env.SALUS_TEST_WORKSPACE;
@@ -1155,6 +1234,8 @@ async function run() {
     return;
   }
   await checkMultipleDiagnostics(vscode, work);
+  await checkProject(vscode, work);
+  await checkModuleFix(vscode, work);
   if (process.env.SALUS_TEST_SINGLE === "1") {
     assert.equal(vscode.workspace.workspaceFolders?.length || 0, 0);
     const extension = vscode.extensions.getExtension("salus-lang.salus");
@@ -1332,6 +1413,9 @@ if (require.main === module) {
       if (result.error) throw result.error;
       assert.equal(result.status, 0, "VS Code extension host failed (reopen=" + reopen + ")");
     }
+    const study = path.join(repo, "review", "ai-authoring");
+    execFileSync("python3", ["-IB", path.join(study, "replay.py"), path.join(study, "observed", "original"),
+      "--salus", settings["salus.lint.compilerPath"], "--reviewed", path.join(work, "reviewed"), "--require-pass"]);
     assert.equal(fs.readFileSync(path.join(work, "passed"), "utf8"), require("../package.json").version);
     assert.equal(fs.readFileSync(path.join(work, "reopened"), "utf8"), "passed");
     console.log("Salus Test Explorer, formatting, navigation, lint, interactive REPL, AST/MIR execution, native builds, launch profiles, encrypted record/replay, hot reload, data breakpoints and MIR debugging passed in the VS Code extension host.");

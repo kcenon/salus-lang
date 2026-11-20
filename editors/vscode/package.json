@@ -2,7 +2,7 @@
   "name": "salus",
   "displayName": "Salus",
   "description": "Navigate, check, run, debug and build Salus programs with the bundled language server, interpreter and native compiler.",
-  "version": "0.32.0",
+  "version": "0.33.0",
   "publisher": "salus-lang",
   "private": true,
   "engines": {
@@ -10,7 +10,7 @@
   },
   "categories": ["Programming Languages", "Linters", "Snippets", "Debuggers"],
   "main": "./src/extension.cjs",
-  "activationEvents": ["workspaceContains:**/*.sal", "onLanguage:salus", "onDebugResolve:salus", "onDebugDynamicConfigurations:salus"],
+  "activationEvents": ["workspaceContains:**/*.sal", "onLanguage:salus", "onLanguage:salus-project", "onDebugResolve:salus", "onDebugDynamicConfigurations:salus"],
   "extensionKind": ["workspace"],
   "capabilities": {
     "untrustedWorkspaces": {
@@ -25,6 +25,8 @@
     },
     "commands": [
       { "command": "salus.lintDocument", "category": "Salus", "title": "현재 파일 검사" },
+      { "command": "salus.runProject", "category": "Salus", "title": "프로젝트 실행", "icon": "$(play)", "enablement": "isWorkspaceTrusted" },
+      { "command": "salus.verifyProject", "category": "Salus", "title": "프로젝트 검증", "icon": "$(check-all)", "enablement": "isWorkspaceTrusted" },
       { "command": "salus.runFile", "category": "Salus", "title": "현재 파일 실행", "icon": "$(play)", "enablement": "isWorkspaceTrusted" },
       { "command": "salus.testFile", "category": "Salus", "title": "현재 파일 테스트", "icon": "$(beaker)", "enablement": "isWorkspaceTrusted" },
       { "command": "salus.traceFile", "category": "Salus", "title": "현재 파일 요구사항 추적", "enablement": "isWorkspaceTrusted" },
@@ -45,6 +47,8 @@
     ],
     "menus": {
       "commandPalette": [
+        { "command": "salus.runProject", "when": "editorLangId == salus-project" },
+        { "command": "salus.verifyProject", "when": "editorLangId == salus-project" },
         { "command": "salus.lintDocument", "when": "editorLangId == salus" },
         { "command": "salus.runFile", "when": "editorLangId == salus" },
         { "command": "salus.testFile", "when": "editorLangId == salus" },
@@ -64,9 +68,13 @@
         { "command": "salus.buildAndRunFile", "when": "editorLangId == salus" }
       ],
       "explorer/context": [
+        { "command": "salus.runProject", "when": "resourceExtname == .salproj && isWorkspaceTrusted", "group": "salus@1" },
+        { "command": "salus.verifyProject", "when": "resourceExtname == .salproj && isWorkspaceTrusted", "group": "salus@2" },
         { "command": "salus.traceImpact", "when": "isWorkspaceTrusted && (explorerResourceIsFolder || resourceLangId == salus)", "group": "navigation@8" }
       ],
       "editor/title": [
+        { "command": "salus.runProject", "when": "resourceLangId == salus-project && isWorkspaceTrusted", "group": "navigation@1" },
+        { "command": "salus.verifyProject", "when": "resourceLangId == salus-project && isWorkspaceTrusted", "group": "navigation@2" },
         { "command": "salus.runFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "navigation@1" },
         { "command": "salus.buildFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "navigation@2" },
         { "command": "salus.debugFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@1" },
@@ -88,7 +96,7 @@
     },
     "breakpoints": [{ "language": "salus" }],
     "debuggers": [{
-      "type": "salus", "label": "Salus MIR", "languages": ["salus"],
+      "type": "salus", "label": "Salus MIR", "languages": ["salus", "salus-project"],
       "configurationAttributes": {
         "launch": {
           "required": ["program"],
@@ -197,6 +205,10 @@
         "aliases": ["Salus", "salus"],
         "extensions": [".sal"],
         "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "salus-project", "aliases": ["Salus Project"], "extensions": [".salproj"],
+        "configuration": "./language-configuration.json"
       }
     ],
     "grammars": [
@@ -205,6 +217,10 @@
         "scopeName": "source.salus",
         "embeddedLanguages": { "meta.embedded.line.salus": "salus" },
         "path": "./syntaxes/salus.tmLanguage.json"
+      },
+      {
+        "language": "salus-project", "scopeName": "source.salproj",
+        "path": "./syntaxes/project.tmLanguage.json"
       }
     ],
     "snippets": [

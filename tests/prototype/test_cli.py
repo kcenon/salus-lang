@@ -39,6 +39,82 @@ class PrototypeCLI(unittest.TestCase):
     def write(self, source):
         self.source.write_text(source, encoding="utf-8")
 
+    def test_project_selects_entry_and_checks_from_the_manifest_directory(self):
+        root = self.source.parent
+        checks = root / "검증 자료"
+        checks.mkdir()
+        entry = checks / "batch result.sal"
+        entry.write_bytes((ROOT / "examples/traceability.sal").read_bytes())
+        extra = checks / "other.sal"
+        extra.write_text("module other; #[test] fn extra() {}", encoding="utf-8")
+        ids = root / "ids.txt"
+        ids.write_text("REQ-BATCH-SIZE\n", encoding="utf-8")
+        proj = root / "배치.salproj"
+        proj.write_text('\ufeff/* outer /* inner */ */ requirements "ids.txt";\r\n'
+                        'checks "검증 자료"; // scope\r\nentry "검증 자료/batch result.sal";', encoding="utf-8")
+        info = invoke("project", proj)
+        self.assertEqual(json.loads(info.stdout), {"salusProject": 1, "entry": str(entry.absolute()),
+                         "checks": str(checks.absolute()), "requirements": str(ids.absolute())})
+        self.assertEqual(invoke("check", proj).returncode, 0)
+        for engine in ("ast", "mir"):
+            run = invoke("run", "--engine", engine, proj)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "true\n", ""))
+        binary = root / "native result"
+        self.assertEqual(invoke("build", "-o", binary, proj).returncode, 0)
+        self.assertEqual(subprocess.check_output([binary], timeout=10), b"true\n")
+        self.assertEqual({c["name"] for c in self.suite("--list", target=proj)["cases"]},
+                         {"accepts_endpoints", "rejects_outside_range", "extra"})
+        verified = invoke("verify", proj)
+        self.assertEqual(verified.returncode, 0, verified)
+        self.assertIn("2 IDs, 0 issues", verified.stdout)
+        self.assertIn("3 passed, 0 failed", verified.stdout)
+        ids.write_text("REQ-MISSING\n", encoding="utf-8")
+        self.assertEqual(invoke("trace", proj).returncode, 1)
+        linked = invoke("verify", proj)
+        self.assertEqual(linked.returncode, 1)
+        self.assertIn("E_TRACE_IMPLEMENTATION", linked.stderr)
+        self.assertNotIn(" passed,", linked.stdout)
+        ids.write_text("REQ-BATCH-SIZE\n", encoding="utf-8")
+        extra.write_text("module other; #[test] fn extra() { assert(false); }", encoding="utf-8")
+        self.assertEqual(invoke("verify", proj).returncode, 1)
+
+    def test_project_schema_rejects_typos_and_keeps_direct_source_and_stdin(self):
+        proj = self.source.with_suffix(".salproj")
+        self.write("module direct; fn main() { let entry = true; let checks = entry; io::println(checks); } "
+                   "#[test] fn smoke() {}")
+        proj.write_text('entry "case.sal";', encoding="utf-8")
+        info = json.loads(invoke("project", proj).stdout)
+        self.assertEqual((info["checks"], info["requirements"]), (info["entry"], None))
+        self.assertEqual(invoke("verify", proj).returncode, 0)
+        for text, line, col in [("", 1, 1), ('entry "case.sal";\nentry "case.sal";', 2, 1),
+                                ('source "case.sal";', 1, 1), ('entry "x.toml";', 1, 7),
+                                ('entry "";', 1, 7), ('entry "x\\0.sal";', 1, 7),
+                                ('entry case;', 1, 7), ('entry "case.sal"', 1, 17)]:
+            with self.subTest(text=text):
+                proj.write_text(text, encoding="utf-8")
+                bad = invoke("check", proj)
+                self.assertEqual(bad.returncode, 1, bad)
+                self.assertIn(f"{proj}:{line}:{col}: [E_", bad.stderr)
+        self.assertEqual(self.suite(target=proj, status=1)["errors"][0]["code"], "E_PROJECT")
+        self.assertFalse(self.trace_report(target=proj, status=1)["allInputsChecked"])
+        stdin = subprocess.run([str(BINARY), "check", "--stdin", str(proj)], input=self.source.read_bytes(),
+                               capture_output=True, timeout=5)
+        self.assertEqual((stdin.returncode, stdin.stderr), (0, b""))
+        self.assertEqual(invoke("run", self.source).stdout, "true\n")
+
+    def test_inspect_hints_only_for_a_single_missing_module_declaration(self):
+        prefix = "\ufeff/* 한😀 */ "
+        for code in ("fn main() {}", "async fn main() {}", "export struct A;", "enum E { A }",
+                     "#[test] fn check_it() {}", "import example; fn f() { missing(); }"):
+            with self.subTest(code=code):
+                at = self.inspect(prefix + code)["missingModule"]
+                self.assertEqual(at, {"line": 0, "character": len(prefix.encode("utf-16-le")) // 2})
+                self.assertNotIn("missingModule", self.inspect(prefix + "module demo;\n" + code))
+        for code in ("", "// comment", "mod demo; fn main() {}", "module ; fn main() {}",
+                     "import only;", "fn main() {} module late;", "fn bad() { let x = ; }"):
+            self.assertNotIn("missingModule", self.inspect(code))
+        self.assertEqual(self.inspect("// 😀\r\n  fn f() {}")["missingModule"], {"line": 1, "character": 2})
+
     def suite(self, *args, status=0, target=None):
         run = invoke("test", "--json", *args, target or self.source)
         self.assertEqual(run.returncode, status, run)

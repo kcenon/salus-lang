@@ -155,18 +155,19 @@ SRS-PUMP-013   (구현 없음)                       —                        
 
 ## 7.4 SOUP과 SBOM
 
-```toml
-[dependencies.med-codec-j2k]
-version = "2.3.1"
-soup = { manufacturer = "Example Codec Ltd.",                          # 8.1.2: 제목, 제조자, 고유 식별자(버전)
-         purpose = "JPEG 2000 디코딩",
-         requirements = "docs/soup/j2k-requirements.md",                # 5.3.3: 기능·성능 요구
-         system_requirements = "x86-64/AArch64, 별도 프로세스 샌드박스",     # 5.3.4: 필요한 하드웨어·소프트웨어
-         anomaly_list = "https://example.org/med-codec-j2k/anomalies",     # 7.1.3: 알려진 이상 목록
-         support_level = "maintained", end_of_support = "2029-12-31",    # FDA SBOM 항목
-         verification = "fuzz + conformance" }
-# 안전 등급은 SOUP 자체의 속성이 아니다. 이 SOUP를 쓰는 항목의 등급을 의존성 그래프에서 계산한다
-```
+배포용 패키지 설계에서 수집할 SOUP 메타데이터의 예다. 현재 시제품 프로젝트가 읽는 지시어는 [프로젝트 사용법](usage.md#salproj로-프로그램과-검증-자료-공유하기)에 있다.
+
+| 항목 | 예시 |
+|---|---|
+| 구성 요소·제조자·고유 버전(8.1.2) | `med-codec-j2k` · Example Codec Ltd. · 2.3.1 |
+| 사용 목적 | JPEG 2000 디코딩 |
+| 기능·성능 요구(5.3.3) | `docs/soup/j2k-requirements.md` |
+| 필요한 시스템(5.3.4) | x86-64/AArch64, 별도 프로세스 샌드박스 |
+| 알려진 이상 목록(7.1.3) | `https://example.org/med-codec-j2k/anomalies` |
+| 지원 상태·종료일(FDA SBOM 항목) | maintained · 2029-12-31 |
+| 검증 방법 | 퍼징과 적합성 시험 |
+
+안전 등급은 이 SOUP를 사용하는 항목의 등급을 의존성 그래프에서 확인한다.
 
 - `salus sbom --format cyclonedx|spdx`
   - Salus 패키지, 네이티브 C/C++ 의존성, 컴파일러와 런타임까지 SBOM에 포함한다.
@@ -179,7 +180,7 @@ soup = { manufacturer = "Example Codec Ltd.",                          # 8.1.2: 
 
 ## 7.5 재현 가능 빌드, 서명, 출처
 
-- **재현 가능 빌드**: 같은 소스와 같은 `salus-toolchain.toml`에서 **비트 단위로 같은 바이너리**가 나오는 것을 목표로 한다.
+- **재현 가능 빌드**: 동일한 소스와 해시로 고정한 컴파일러·링커·런타임으로 **비트 단위로 같은 바이너리**가 나오는 것을 목표로 한다.
   - 산출물에 타임스탬프, 빌드 경로, 난수 시드를 넣지 않는다.
   - 서명은 바이너리와 분리해 재현성을 깨지 않게 한다.
   - 목표를 지키는지는 CI에서 서로 다른 환경의 두 빌드를 비교해 확인한다.

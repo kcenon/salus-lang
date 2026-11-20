@@ -305,7 +305,9 @@ void inspect(std::string_view source, std::ostream& output) {
         }
         output << '}';
     }
-    output << "]}\n";
+    output << ']';
+    if (syntax.missing_module) output << ",\"missingModule\":" << position(*syntax.missing_module);
+    output << "}\n";
 }
 
 } // namespace salus::navigation

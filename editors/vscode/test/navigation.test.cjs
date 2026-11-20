@@ -67,6 +67,17 @@ function deferred() {
   return { promise, resolve };
 }
 
+test("module repair uses the requested open document version and its UTF-16 position", async t => {
+  const ls = await connect(t);
+  const hint = version => ls.rpc.sendRequest("salus/missingModule", { uri, version });
+  const prefix = "/* 😀 */ ";
+  await ls.open(prefix + "fn main() {}");
+  assert.deepEqual(await hint(1), { line: 0, character: prefix.length });
+  await ls.change(2, { text: "module demo; fn main() {}" });
+  assert.equal(await hint(1), null);
+  assert.equal(await hint(2), null);
+});
+
 test("stdio navigation uses checked bindings, fields, type annotations and safe hovers", { timeout: 15000 }, async t => {
   const ls = await connect(t);
   const lines = ["\ufeffmodule live; /* 한😀 */ struct Dose { mg: f64[mg]; }",

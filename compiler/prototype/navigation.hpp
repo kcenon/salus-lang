@@ -14,6 +14,7 @@ struct TestHeader {
 
 // Captured only for editor inspection. Runtime ASTs don't carry token ranges.
 struct Syntax {
+    std::optional<Position> missing_module;
     std::map<Position, Span> declarations;
     std::map<Position, Position> names;
     std::vector<FieldName> type_names;

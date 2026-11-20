@@ -1,5 +1,6 @@
 #include "cli_trace.hpp"
 #include "cli_file.hpp"
+#include "project.hpp"
 #include "trace_site.hpp"
 
 #include <iostream>
@@ -173,11 +174,28 @@ int trace_command(int argc, char** argv) {
         else if (!arg.empty() && !arg.starts_with('-') && !target) target = arg;
         else { std::cerr << "salus trace: invalid option or extra path; see salus --help\n"; return 2; }
     }
-    const auto path = target.value_or(".");
+    auto path = target.value_or(".");
+    if (project::is_manifest(path)) {
+        try {
+            const auto manifest = project::load(path);
+            path = manifest.checks;
+            if (!inventory && !range) inventory = manifest.requirements;
+        } catch (const project::LoadError& e) {
+            Index index;
+            index.all_inputs = false;
+            index.issue({e.file, {}, e.diagnostic.pos}, e.diagnostic.code, e.diagnostic.message);
+            if (json) print_json(index); else print_text(index);
+            return e.status;
+        }
+    }
     if (range) {
         if (inventory) { std::cerr << "salus trace: select either --impact or --requirements\n"; return 2; }
         return impact_command(path, *range, json);
     }
+    return trace_sources(path, inventory, json);
+}
+
+int trace_sources(const std::string& path, const std::optional<std::string>& inventory, bool json) {
     Index index;
     const auto input_error = [&](const std::string& file, const std::exception& e) {
         index.all_inputs = false;

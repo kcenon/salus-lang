@@ -1,7 +1,10 @@
 const { constants, promises: fs } = require("node:fs");
+const { execFile } = require("node:child_process");
+const { promisify } = require("node:util");
 const path = require("node:path");
 const os = require("node:os");
 const vscode = require("vscode");
+const execute = promisify(execFile);
 
 const binary = process.platform === "win32" ? "salus.exe" : "salus";
 
@@ -74,10 +77,10 @@ async function save(document) {
   return document.uri;
 }
 
-async function savedSource(arg) {
+async function savedSource(arg, language = "salus") {
   if (!vscode.workspace.isTrusted) throw new Error("신뢰한 작업 공간에서만 Salus 프로그램을 실행할 수 있습니다.");
   const document = await targetDocument(arg);
-  if (document.languageId !== "salus") throw new Error("Salus 파일이 아닙니다.");
+  if (document.languageId !== language) throw new Error("실행할 Salus 파일을 여세요.");
   if (!document.isUntitled && !schemes.includes(document.uri.scheme)) {
     throw new Error("실행할 문서를 로컬 또는 원격 파일로 저장하세요.");
   }
@@ -87,9 +90,32 @@ async function savedSource(arg) {
   return uri;
 }
 
+async function savedProgram(arg, context) {
+  const doc = await targetDocument(arg);
+  if (doc.languageId !== "salus-project") {
+    const uri = await savedSource(doc.uri);
+    return uri && { uri };
+  }
+  const project = await savedSource(doc.uri, "salus-project");
+  if (!project) return;
+  const compiler = await resolveCompiler({ uri: project, isUntitled: false }, context);
+  let info;
+  try {
+    const { stdout } = await execute(compiler, ["project", project.fsPath], { timeout: 10000, windowsHide: true });
+    info = JSON.parse(stdout);
+  } catch {
+    throw new Error(".salproj를 읽을 수 없습니다. 문제 패널의 진단과 salus.compilerPath(0.33 이상)를 확인하세요.");
+  }
+  if (info?.salusProject !== 1 || typeof info.entry !== "string" || !path.isAbsolute(info.entry)) {
+    throw new Error("컴파일러가 .salproj의 시작 파일 경로를 반환하지 않았습니다.");
+  }
+  const uri = await savedSource(project.with({ path: vscode.Uri.file(info.entry).path }));
+  return uri && { uri, compiler, project };
+}
+
 // Empty VS Code windows run their integrated terminals from the user home.
 function programDirectory(source) {
   return vscode.workspace.workspaceFolders?.length ? path.dirname(source) : os.homedir();
 }
 
-module.exports = { resolveCompiler, resolveClang, savedSource, programDirectory };
+module.exports = { resolveCompiler, resolveClang, savedSource, savedProgram, programDirectory };

@@ -3,6 +3,7 @@
 #include "cli_file.hpp"
 #include "editor_text.hpp"
 #include "mir.hpp"
+#include "project.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -222,45 +223,63 @@ void print(const Report& report, const Options& opts) {
                                   << report.errors.size() << " errors\n";
     }
 }
+int run_tests(const Options& opts, const char* driver) {
+    Report report;
+    std::string input;
+    std::set<std::string> matched;
+    if (opts.input) {
+        const auto bytes = read_file(*opts.input);
+        if (!bytes) {
+            report.errors.emplace_back(opts.target, Diagnostic{{}, "E_TEST_INPUT", "cannot read the test input file"});
+            report.exit_code = 2;
+            print(report, opts);
+            return report.exit_code;
+        }
+        input = *bytes;
+    }
+    for (const auto& file : source_files(opts.target)) {
+        try { run_file(file.string(), opts, input, driver, report, matched); }
+        catch (const Diagnostic& d) {
+            report.errors.emplace_back(file.string(), d);
+            report.exit_code = std::max(1, report.exit_code);
+        } catch (const std::exception& e) {
+            report.errors.emplace_back(file.string(), Diagnostic{{}, "E_TEST_TOOL", e.what()});
+            report.exit_code = 2;
+        }
+    }
+    if (report.errors.empty()) {
+        for (const auto& name : opts.filters) if (!matched.contains(name))
+            report.errors.emplace_back(opts.target, Diagnostic{{}, "E_TEST_NONE", "test not found: " + name});
+        if (opts.verifies && opts.filters.empty() && matched.empty())
+            report.errors.emplace_back(opts.target, Diagnostic{{}, "E_TEST_NONE", "no selected test verifies " + *opts.verifies});
+        else if (opts.filters.empty() && !opts.list && matched.empty())
+            report.errors.emplace_back(opts.target, Diagnostic{{}, "E_TEST_NONE", "no #[test] functions found"});
+        if (!report.errors.empty()) report.exit_code = 1;
+    }
+    print(report, opts);
+    return report.exit_code;
+}
 } // namespace
 
+int project_tests(const std::string& target, const char* driver) {
+    Options opts;
+    opts.target = target;
+    opts.engines = "both";
+    return run_tests(opts, driver);
+}
+
 int test_command(int argc, char** argv) {
+    Options opts;
     try {
-        const Options opts = options(argc, argv);
+        opts = options(argc, argv);
+        if (project::is_manifest(opts.target)) opts.target = project::load(opts.target).checks;
+        return run_tests(opts, argv[0]);
+    } catch (const project::LoadError& e) {
         Report report;
-        std::string input;
-        std::set<std::string> matched;
-        if (opts.input) {
-            const auto bytes = read_file(*opts.input);
-            if (!bytes) {
-                report.errors.emplace_back(opts.target, Diagnostic{{}, "E_TEST_INPUT", "cannot read the test input file"});
-                report.exit_code = 2;
-                print(report, opts);
-                return report.exit_code;
-            }
-            input = *bytes;
-        }
-        for (const auto& file : source_files(opts.target)) {
-            try { run_file(file.string(), opts, input, argv[0], report, matched); }
-            catch (const Diagnostic& d) {
-                report.errors.emplace_back(file.string(), d);
-                report.exit_code = std::max(1, report.exit_code);
-            } catch (const std::exception& e) {
-                report.errors.emplace_back(file.string(), Diagnostic{{}, "E_TEST_TOOL", e.what()});
-                report.exit_code = 2;
-            }
-        }
-        if (report.errors.empty()) {
-            for (const auto& name : opts.filters) if (!matched.contains(name))
-                report.errors.emplace_back(opts.target, Diagnostic{{}, "E_TEST_NONE", "test not found: " + name});
-            if (opts.verifies && opts.filters.empty() && matched.empty())
-                report.errors.emplace_back(opts.target, Diagnostic{{}, "E_TEST_NONE", "no selected test verifies " + *opts.verifies});
-            else if (opts.filters.empty() && !opts.list && matched.empty())
-                report.errors.emplace_back(opts.target, Diagnostic{{}, "E_TEST_NONE", "no #[test] functions found"});
-            if (!report.errors.empty()) report.exit_code = 1;
-        }
+        report.errors.emplace_back(e.file, e.diagnostic);
+        report.exit_code = e.status;
         print(report, opts);
-        return report.exit_code;
+        return e.status;
     } catch (const std::exception& e) {
         std::cerr << "salus test: " << e.what() << '\n';
         return 2;

@@ -1,7 +1,7 @@
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const vscode = require("vscode");
-const { resolveCompiler, savedSource, programDirectory } = require("./compiler.cjs");
+const { resolveCompiler, savedSource, savedProgram, programDirectory } = require("./compiler.cjs");
 const { SalusDebugSession } = require("./debug-adapter.cjs");
 const { resolveSchedule, scheduleArgs } = require("./schedules.cjs");
 const { readConfigPath } = require("./replay-profiles.cjs");
@@ -102,11 +102,11 @@ function activateDebug(context, runProgram) {
     async resolveDebugConfiguration(folder, config) {
       if (!vscode.workspace.isTrusted) return null;
       if (!config.type && !config.request && !config.name) {
-        if (vscode.window.activeTextEditor?.document.languageId !== "salus") return undefined;
+        if (!["salus", "salus-project"].includes(vscode.window.activeTextEditor?.document.languageId)) return undefined;
         config = { ...config, type: "salus", request: "launch", name: "Salus 파일 디버그" };
       }
       if (!config.program || config.program === "${file}") {
-        const uri = await savedSource();
+        const uri = (await savedProgram(undefined, context))?.uri;
         if (!uri) return null;
         return { ...config, program: uri.fsPath };
       }
@@ -118,10 +118,10 @@ function activateDebug(context, runProgram) {
         throw new Error("디버그할 Salus 파일의 절대 경로를 지정하세요.");
       }
       const program = path.resolve(folder?.uri.fsPath || "", file);
-      const uri = await savedSource(sourceUri(program, folder));
+      const uri = (await savedProgram(sourceUri(program, folder), context))?.uri;
       if (!uri) return null;
-      const resolved = resolveRecording({ ...config, program: uri.fsPath }, folder, program);
-      return resolveSchedule(resolved, folder, program);
+      const resolved = resolveRecording({ ...config, program: uri.fsPath }, folder, uri.fsPath);
+      return resolveSchedule(resolved, folder, uri.fsPath);
     }
   };
 
@@ -198,7 +198,7 @@ function activateDebug(context, runProgram) {
     }),
     vscode.commands.registerCommand("salus.debugFile", async arg => {
       try {
-        const uri = await savedSource(arg);
+        const uri = (await savedProgram(arg, context))?.uri;
         if (!uri) return false;
         return await vscode.debug.startDebugging(vscode.workspace.getWorkspaceFolder(uri), {
           name: "Salus · " + path.basename(uri.fsPath), type: "salus", request: "launch", program: uri.fsPath

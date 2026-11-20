@@ -9,12 +9,14 @@
 VS Code의 **Extensions: Install from VSIX...** 명령에서 사용하는 운영체제와 CPU에 맞는 VSIX를 선택한다. Apple Silicon Mac에서는 터미널에서도 아래처럼 설치할 수 있다. 패키지에는 Salus 인터프리터, 컴파일러와 네이티브 런타임이 들어 있다. [VS Code의 VSIX 설치 안내](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix)
 
 ```sh
-code --install-extension editors/vscode/salus-darwin-arm64-0.32.0.vsix
+code --install-extension editors/vscode/salus-darwin-arm64-0.33.0.vsix
 ```
 
 ## 편집기에서 실행하고 빌드하기
 
-확장 0.32.0에서 저장소의 `examples/cpu_jobs.sal`을 열고 **▶ 현재 파일 실행**을 누르면 `tiles 10, 100, adjusted 115`가 나온다. 예제에서는 나중에 제출한 `High` 잡을 먼저 배정하고 결과는 제출 순서대로 10, 100이 된다. 타일의 합계는 `for value in tile`로 계산한다. `sal-for`로 배열 순회를, `sal-for-range`로 `for i in 0..end`를 입력할 수 있다. 범위의 끝점을 포함하려면 `..=`를 쓴다. 스코프 본문에서 `sal-job`을 입력하면 계산 함수, 인수, 해당 잡의 우선순위를 채울 수 있다. `task::Priority::High`의 마지막 이름을 `Urgent`로 바꾸면 **문제**에 `E_NAME`이 표시된다.
+`examples/traceability.salproj`를 열고 **▶ 프로젝트 실행**을 누르면 선언한 시작 파일에서 `true`를 출력한다. **프로젝트 검증**은 요구사항·위험 통제의 연결과 세 실행기의 테스트를 확인한다. **F5**는 진입 소스로 디버거를 시작한다. `.salproj`에 중복되거나 잘못된 지시어를 입력하면 **문제**에 줄과 열이 표시된다. 팀이 공유할 프로그램과 검증 범위는 프로젝트 파일에, 개인별 디버그 옵션은 `launch.json`에 둘 수 있다. CLI에서는 같은 파일을 `salus verify examples/traceability.salproj`에 넘긴다.
+
+확장 0.33.0에서 저장소의 `examples/cpu_jobs.sal`을 열고 **▶ 현재 파일 실행**을 누르면 `tiles 10, 100, adjusted 115`가 나온다. 예제에서는 나중에 제출한 `High` 잡을 먼저 배정하고 결과는 제출 순서대로 10, 100이 된다. 타일의 합계는 `for value in tile`로 계산한다. `sal-for`로 배열 순회를, `sal-for-range`로 `for i in 0..end`를 입력할 수 있다. 범위의 끝점을 포함하려면 `..=`를 쓴다. 스코프 본문에서 `sal-job`을 입력하면 계산 함수, 인수, 해당 잡의 우선순위를 채울 수 있다. `task::Priority::High`의 마지막 이름을 `Urgent`로 바꾸면 **문제**에 `E_NAME`이 표시된다.
 
 **네이티브 빌드 후 실행**을 선택하면 CPU 잡들이 최대 4개의 워커를 자동으로 공유한다. 설정에서 `salus.native.jobWorkers`를 2로 바꾸고 `salus.native.jobStats`를 켠 뒤 다시 실행하면 터미널의 `job-pool workers=2`와 `peak-active`로 배정한 워커 수와 실제 동시 실행 수를 확인할 수 있다. 워커 설정 -1은 기본 배정, 0은 순차 참조 실행이다.
 
@@ -247,6 +249,8 @@ Salus 파일을 저장할 때마다 적용하려면 작업 폴더의 `.vscode/se
 
 ## 편집 중 오류 확인하기
 
+모듈 선언이 빠진 함수나 구조체에서 첫 `E_SYNTAX`에 커서를 두고 **빠른 수정 → 모듈 선언 추가**를 고른다. 기본 단축키는 Windows·Linux **Ctrl+.**, macOS **⌘.**이다. 새 선언의 `demo`가 선택되면 `clinic.dosing`처럼 원하는 이름을 입력한다. 컴파일러가 선언 한 줄로 파일 문법이 완성되는지 확인한 뒤 수정을 제시한다. 함수만 있는 파일을 검사할 때는 `salus.lint.requireMain`을 `false`로 설정한다.
+
 1. 신뢰한 작업 공간에서 `tests/prototype/cases/unit.sal`을 연다. 5행의 `mass + elapsed`에서 `+`에 밑줄이 생긴다. 마우스를 올리거나 **보기 → 문제**를 열면 질량과 시간을 더할 수 없다는 설명과 `E_UNIT` 코드가 보인다.
 2. `+`를 `/`로 바꾸고 잠시 기다리면 저장 전에도 진단이 사라진다. 예제를 원래대로 두려면 실행 취소한다.
 3. 명령 팔레트의 **Salus: 현재 파일 검사**로 즉시 다시 검사할 수 있다. 파일을 열거나 저장할 때도 검사한다.
@@ -282,7 +286,7 @@ npm test
 npm run package
 ```
 
-패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.32.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 서식 지정과 코드 탐색, 린트, 테스트 탐색기, 두 인터프리터, REPL, 네이티브 빌드, 핫 리로드와 데이터 중단점을 시험한다. 요구사항 추적 명령은 실제 터미널에서 실행하고, ID 선택으로 연결된 테스트만 실행되는지 확인한다. 프로젝트 실행 구성은 실제 파일에 저장하고 창을 다시 연 뒤, 다른 구성을 추가한 상태에서 F5로 같은 스케줄에 멈추는지 확인한다. 암호화된 실행 기록도 다시 열어 중단점에서 재생한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
+패키지 명령은 현재 호스트에서 시제품을 새로 빌드하여 `salus-<플랫폼>-0.33.0.vsix`를 생성한다. 아래 명령은 임시 프로필에서 서식 지정과 코드 탐색, 린트, 테스트 탐색기, 두 인터프리터, REPL, 네이티브 빌드, 핫 리로드와 데이터 중단점을 시험한다. 요구사항 추적 명령은 실제 터미널에서 실행하고, ID 선택으로 연결된 테스트만 실행되는지 확인한다. 프로젝트 실행 구성은 실제 파일에 저장하고 창을 다시 연 뒤, 다른 구성을 추가한 상태에서 F5로 같은 스케줄에 멈추는지 확인한다. 암호화된 실행 기록도 다시 열어 중단점에서 재생한다. [플랫폼별 VSIX](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#platformspecific-extensions)
 
 ```sh
 npm run test:editor -- "/Applications/Visual Studio Code.app/Contents/MacOS/Code"

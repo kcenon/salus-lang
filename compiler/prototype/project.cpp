@@ -1,0 +1,43 @@
+#include "project.hpp"
+
+#include "cli_file.hpp"
+
+#include <filesystem>
+#include <system_error>
+
+namespace salus::project {
+namespace {
+
+std::string anchored(const std::filesystem::path& base, const std::string& text) {
+    return (base / text).lexically_normal().string();
+}
+
+} // namespace
+
+Manifest load(const std::string& path) {
+    const std::optional<std::string> source = cli::read_file(path);
+    if (!source) throw LoadError{path, {{}, "E_PROJECT_IO", "cannot read the project manifest"}, 2};
+
+    Manifest manifest;
+    try {
+        manifest = parse(*source);
+    } catch (const Diagnostic& d) {
+        throw LoadError{path, d, 1};
+    }
+
+    std::error_code ec;
+    const std::filesystem::path absolute = std::filesystem::absolute(path, ec);
+    if (ec) throw LoadError{path, {{}, "E_PROJECT_IO", "cannot resolve the manifest directory: " + ec.message()}, 2};
+    const std::filesystem::path base = absolute.parent_path();
+
+    manifest.entry = anchored(base, manifest.entry);
+    manifest.checks = anchored(base, manifest.checks);
+    if (manifest.requirements) manifest.requirements = anchored(base, *manifest.requirements);
+    return manifest;
+}
+
+bool is_manifest(const std::string& path) {
+    return std::filesystem::path(path).extension().string() == ".salproj";
+}
+
+} // namespace salus::project

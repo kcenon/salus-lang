@@ -119,10 +119,13 @@
 #include "i32.hpp"
 #include "navigation.hpp"
 #include "format.hpp"
+#include "project.hpp"
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -594,6 +597,20 @@ private:
 struct Stop {};          // Check mode is done: the limit is reached or the rest cannot be lexed.
 struct ItemBoundary {};  // A broken statement ran into the next declaration (a '}' is missing).
 
+std::string describe(const Token& token) {
+    switch (token.kind) {
+        case Tok::End: return "end of input";
+        case Tok::Ident:
+            return is_reserved(token.text) ? "keyword '" + token.text + "'"
+                                           : "identifier '" + token.text + "'";
+        case Tok::Number: return "a numeric literal";
+        case Tok::String: return "a string literal";
+        case Tok::FormatStart: return "a format string";
+        case Tok::Punct: return "'" + token.text + "'";
+    }
+    return "unexpected input";
+}
+
 // ---------------------------------------------------------------------------
 // Parser
 // ---------------------------------------------------------------------------
@@ -622,7 +639,21 @@ public:
     }
 
     void parse_program(Program& program) {
+        if (locations_ && (is_word("import") || begins_item())) {
+            // Offer a header only if the rest parses strictly. Keep incomplete files out of the index.
+            auto& missing = locations_->missing_module;
+            const Position first = cur_.pos;
+            locations_ = nullptr;
+            Program probe;
+            parse_after_module(probe);
+            missing = first;
+            return;
+        }
         parse_module(program);
+        parse_after_module(program);
+    }
+
+    void parse_after_module(Program& program) {
         while (is_word("import")) parse_import(program);
         require_declaration();
         while (cur_.kind != Tok::End) {
@@ -1055,20 +1086,6 @@ private:
 
     bool is_word(std::string_view w) const {
         return cur_.kind == Tok::Ident && cur_.text == w;
-    }
-
-    static std::string describe(const Token& token) {
-        switch (token.kind) {
-            case Tok::End: return "end of input";
-            case Tok::Ident:
-                return is_reserved(token.text) ? "keyword '" + token.text + "'"
-                                               : "identifier '" + token.text + "'";
-            case Tok::Number: return "a numeric literal";
-            case Tok::String: return "a string literal";
-            case Tok::FormatStart: return "a format string";
-            case Tok::Punct: return "'" + token.text + "'";
-        }
-        return "unexpected input";
     }
 
     [[noreturn]] void unexpected(std::string_view expected) const {
@@ -2661,7 +2678,59 @@ private:
     bool lost_ = false;        // a format literal failed with the lexer inside it
 };
 
+// ---------------------------------------------------------------------------
+// Project manifests (.salproj); see project.hpp for the grammar.
+// ---------------------------------------------------------------------------
+
+[[noreturn]] void project_error(Position pos, std::string message) {
+    throw Diagnostic{pos, "E_PROJECT", std::move(message)};
+}
+
 } // namespace
+
+project::Manifest project::parse(std::string_view source) {
+    Lexer lexer(source);
+    std::optional<std::string> entry, checks, requirements;
+    for (Token key = lexer.next(); key.kind != Tok::End; key = lexer.next()) {
+        std::optional<std::string>* slot = nullptr;
+        if (key.kind == Tok::Ident) {
+            if (key.text == "entry") slot = &entry;
+            else if (key.text == "checks") slot = &checks;
+            else if (key.text == "requirements") slot = &requirements;
+        }
+        if (!slot) {
+            project_error(key.pos, key.kind == Tok::Ident
+                ? "unknown manifest key '" + key.text + "'; expected 'entry', 'checks' or 'requirements'"
+                : "expected a manifest key ('entry', 'checks' or 'requirements'), found " + describe(key));
+        }
+        if (*slot) project_error(key.pos, "duplicate manifest key '" + key.text + "'; each key may appear only once");
+
+        const Token value = lexer.next();
+        if (value.kind != Tok::String) {
+            project_error(value.pos, "expected a double-quoted path after '" + key.text + "', found " + describe(value));
+        }
+        if (value.text.empty()) project_error(value.pos, "the '" + key.text + "' path is empty");
+        if (value.text.find('\0') != std::string::npos) {
+            project_error(value.pos, "the '" + key.text + "' path contains a NUL character");
+        }
+        if (slot == &entry && std::filesystem::path(value.text).extension().string() != ".sal") {
+            project_error(value.pos, "the 'entry' path must name a '.sal' source file");
+        }
+
+        const Token end = lexer.next();
+        if (end.kind != Tok::Punct || end.text != ";") {
+            project_error(end.pos, "expected ';' after the '" + key.text + "' path, found " + describe(end));
+        }
+        *slot = value.text;
+    }
+    if (!entry) project_error(lexer.position(), "missing required manifest key 'entry'; add entry \"main.sal\";");
+
+    Manifest manifest;
+    manifest.checks = checks ? std::move(*checks) : *entry;
+    manifest.entry = std::move(*entry);
+    manifest.requirements = std::move(requirements);
+    return manifest;
+}
 
 Program parse(std::string_view source) {
     Program program;

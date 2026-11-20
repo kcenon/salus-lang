@@ -94,6 +94,12 @@ const sym = (data, id) => {
   const s = Number.isInteger(id) ? data.symbols[id] : undefined;
   return s && typeof s === 'object' && isRange(s.selectionRange) ? s : undefined;
 };
+
+connection.onRequest('salus/missingModule', safe(async ({ uri, version }, token) => {
+  if (documents.get(uri)?.version !== version) return null;
+  const data = await analyze(uri, token);
+  return documents.get(uri)?.version === version && isPos(data?.missingModule) ? data.missingModule : null;
+}, null));
 const at = (data, pos) => data.occurrences.filter((o) => o && isRange(o.range)
   && cmp(o.range.start, o.range.end) < 0 && cmp(o.range.start, pos) <= 0 && cmp(pos, o.range.end) < 0);
 const targets = (data, pos) => [...new Set(at(data, pos).map((o) => o.symbol).filter((id) => sym(data, id)))];

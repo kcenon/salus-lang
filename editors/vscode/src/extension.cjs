@@ -40,7 +40,7 @@ function activate(context) {
   }
 
   function schedule(document, delay = 0) {
-    if (document.languageId !== "salus" || !["file", "untitled", "vscode-remote"].includes(document.uri.scheme)) return;
+    if (!["salus", "salus-project"].includes(document.languageId) || !["file", "untitled", "vscode-remote"].includes(document.uri.scheme)) return;
     cancel(document);
     const config = vscode.workspace.getConfiguration("salus.lint", document.uri);
     if (!vscode.workspace.isTrusted || !config.get("enabled", true)) {
@@ -59,7 +59,7 @@ function activate(context) {
         const executable = await resolveCompiler(document, context);
         if (!current()) return;
         const findings = await checkSource(executable, document.getText(), job.controller.signal,
-          config.get("requireMain", true), config.get("maxErrors", 50));
+          config.get("requireMain", true), config.get("maxErrors", 50), document.languageId === "salus-project");
         if (current()) diagnostics.set(document.uri, findings.map(f => toDiagnostic(document, f)));
       } catch (error) {
         if (current()) diagnostics.set(document.uri, [toolWarning(error)]);

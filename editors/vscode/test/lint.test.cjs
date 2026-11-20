@@ -19,6 +19,13 @@ test("reads the unsaved source, checks without running main and accepts a correc
   assert.deepEqual(await checkSource(compiler, 'module demo; fn main() { io::println("side effect"); let n: i32 = 1 / 0; }'), []);
 });
 
+test("checks an unsaved project declaration without opening its entry", async () => {
+  const check = source => checkSource(compiler, source, undefined, true, 50, true);
+  assert.deepEqual(await check('entry "not-on-disk.sal";'), []);
+  const [error] = await check('// 😀\nentry "one.sal";\nentry "two.sal";');
+  assert.deepEqual([error.code, error.line, error.column], ["E_PROJECT", 3, 1]);
+});
+
 test("keeps each compiler code, position and message on real Salus fixtures", async () => {
   for (const [name, code, line, column] of [
     ["unit", "E_UNIT", 5, 22], ["frame", "E_SPACE", 5, 33],

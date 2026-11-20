@@ -1,0 +1,9 @@
+{
+  "name": "Salus Project",
+  "scopeName": "source.salproj",
+  "patterns": [
+    { "include": "source.salus#comments" },
+    { "include": "source.salus#string-literal" },
+    { "name": "keyword.control.directive.salproj", "match": "\\b(?:entry|checks|requirements)\\b" }
+  ]
+}

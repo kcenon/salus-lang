@@ -80,11 +80,38 @@ accepted
 
 첫 줄은 250 mg과 750 mg을 더해 그램으로 환산한 값이다. 둘째 줄은 RAS 점을 LPS 좌표계로 변환해 같은 위치의 두 점 사이에서 잰 거리다. 마지막 줄은 보호된 식별자를 담지 않은 로그 메시지다. [예제 소스](../examples/prototype.sal)
 
+### .salproj로 프로그램과 검증 자료 공유하기
+
+한 파일은 `salus run hello.sal`로 실행한다. 같은 진입점과 검증 범위를 팀·CI·VS Code에서 공유하려면 원하는 이름으로 `.salproj`를 만든다. 다음은 저장소의 실행 가능한 예제다. [배치 크기 프로젝트](../examples/traceability.salproj) · [구현과 테스트](../examples/traceability.sal)
+
+```salproj
+entry "traceability.sal";
+requirements "traceability.requirements.txt";
+```
+
+| 지시어 | 의미 |
+|---|---|
+| `entry` | 실행할 `.sal` 파일. 필수다. |
+| `checks` | 테스트와 요구사항 추적에서 읽을 `.sal` 파일 또는 디렉터리. 생략하면 `entry`를 사용한다. 예를 들어 `checks ".";`는 프로젝트 폴더 아래의 소스를 검사한다. |
+| `requirements` | 한 줄에 한 개씩 쓴 요구사항 ID 목록. 위험 통제 ID와 연결된 위해는 소스의 `#[risk_control]`에서 읽는다. |
+
+상대 경로의 기준은 `.salproj`가 있는 디렉터리다. 지시어는 순서에 관계없이 한 번씩 쓸 수 있고, 공백이나 한글이 포함된 경로는 큰따옴표 안에 쓴다. `salus project`는 해석된 경로를 JSON으로 출력한다. 다음 명령은 저장소 루트에서 실행한다.
+
+```sh
+compiler/prototype/build/salus project examples/traceability.salproj
+compiler/prototype/build/salus run --engine mir examples/traceability.salproj
+compiler/prototype/build/salus verify examples/traceability.salproj
+```
+
+실행 결과는 `true`다. `verify`는 진입점을 정적으로 검사하고, `requirements`가 있으면 구현·테스트의 연결을 확인한 뒤 AST·MIR·네이티브의 테스트 결과를 대조한다. 검증에는 하나 이상의 `#[test]`가 필요하며 실패한 단계의 종료 코드가 반환된다. 예제는 `2 IDs, 0 issues`와 `2 passed, 0 failed, 0 errors`를 보고한다. 네이티브 대조에는 `clang++`가 필요하다. `check`, `build -o 경로`, `test`, `trace`에도 같은 프로젝트 파일을 넘길 수 있다. 현재 여러 파일에 걸친 검사는 각 소스를 독립적으로 읽는다. 파일 간 함수 호출을 연결하는 모듈 로더는 후속 단계다.
+
 ### AI에 Salus 함수 작성을 맡기기
 
 AI에 함수 하나를 요청할 때도 파일 첫 줄에 쓸 모듈 선언을 예시로 준다. 데이터의 단위, 함수 경계의 타입, 끝점 포함 여부를 짧게 적으면 결과를 검수하기 쉽다. 예를 들어 다음과 같이 요청할 수 있다.
 
 > 첫 줄에 `module study;`를 쓰고 모듈 전체를 반환하라. `fn late(samples: [f64[ms]; 5], limit: f64[ms]) -> i32`는 한도 이상인 샘플 수를 반환한다. 배열 원소를 `for`로 순회하고 `main`은 생략하라.
+
+AI가 모듈 선언을 빠뜨렸다면 VS Code의 첫 `E_SYNTAX`에서 **빠른 수정 → 모듈 선언 추가**를 선택하고, 선택된 `demo` 위에 `study`를 입력한다. 함수 본문의 타입·단위 오류는 다음 린트 결과에서 확인할 수 있다.
 
 함수만 있는 소스는 `check --library`로 검사한다. 아래 첫 명령은 실제 첫 초안 한 개의 타입을 확인한다. 두 번째 명령은 여덟 초안에 고정 호출부를 붙여 실행 결과와 단위 오류·잡 추적까지 대조한다. VS Code에서 직접 실행할 파일을 만들 때는 `sal-main` 스니펫으로 모듈과 진입점을 함께 입력할 수 있다. [측정 결과와 시니어 수정본 비교 방법](prereg/ai-authoring.md)
 

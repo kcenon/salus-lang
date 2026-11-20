@@ -117,7 +117,16 @@ $ salus build --release
 
 ### VS Code에서 프로젝트 실행하기
 
-Salus 확장 0.32.0에는 AST·MIR 인터프리터와 CPU 잡 워커 풀을 지원하는 네이티브 컴파일러가 들어 있다. 폴더로 연 저장소에서 `examples/prototype.sal`을 열고 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 차례로 표시된다. 네이티브 빌드에는 `clang++`가 필요하다. [확장 설치와 실행 예제](editors/vscode/README.md#편집기에서-실행하고-빌드하기)
+Salus 프로젝트에는 `.salproj`를 쓴다. `entry "main.sal";` 한 줄로 시작하고, 요구사항 ID 목록을 지정하면 팀과 CI가 같은 자료로 검증할 수 있다. 아래 예제는 `true`를 출력하며, 검증에서는 요구사항·위험 통제 2건의 연결과 AST·MIR·네이티브 테스트 2건을 확인한다. VS Code에서 예제 프로젝트를 열면 **프로젝트 실행**과 **프로젝트 검증**을 선택할 수 있다. [프로젝트 파일](examples/traceability.salproj) · [지시어와 사용법](docs/usage.md#salproj로-프로그램과-검증-자료-공유하기)
+
+```sh
+compiler/prototype/build/salus run examples/traceability.salproj
+compiler/prototype/build/salus verify examples/traceability.salproj
+```
+
+AI가 `fn`으로 시작하는 완전한 함수만 반환했을 때는 VS Code의 첫 문법 진단에서 **빠른 수정 → 모듈 선언 추가**를 선택한다. 선택된 `demo`를 프로젝트에서 사용할 모듈 이름으로 바꿀 수 있다. [편집 중 오류 수정](editors/vscode/README.md#편집-중-오류-확인하기)
+
+Salus 확장 0.33.0에는 AST·MIR 인터프리터와 CPU 잡 워커 풀을 지원하는 네이티브 컴파일러가 들어 있다. 폴더로 연 저장소에서 `examples/prototype.sal`을 열고 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 차례로 표시된다. 네이티브 빌드에는 `clang++`가 필요하다. [확장 설치와 실행 예제](editors/vscode/README.md#편집기에서-실행하고-빌드하기)
 
 시작 파일을 고정하려면 편집기 **… → 프로젝트 실행 구성에 추가**에서 실행 방식을 고른다. **실행 및 디버그** 목록에서 추가한 구성을 선택하면 다른 파일을 편집하는 중에도 **Ctrl+F5**로 그 프로그램을 실행하고 **F5**로 디버깅한다. 저장한 태스크 스케줄도 같은 명령으로 `.vscode/launch.json`에 추가할 수 있다. [프로젝트 실행 구성](editors/vscode/README.md#프로젝트의-시작-파일과-실행-방식-지정하기) · [스케줄 재현](editors/vscode/README.md#탐색한-결과를-저장하고-다시-열기)
 

@@ -24,6 +24,7 @@
 #include "replay_fingerprint.hpp"
 #include "repl.hpp"
 #include "navigation.hpp"
+#include "project.hpp"
 #include "scalar_io.hpp"
 #include "schedule_path.hpp"
 #include "syntax.hpp"
@@ -55,6 +56,9 @@ constexpr std::string_view usage_text =
     "usage: salus check [--library] [--max-errors N] FILE\n"
     "       salus check [--library] [--max-errors N] --stdin NAME\n"
     "       salus inspect FILE | --stdin\n"
+    "       salus project FILE.salproj\n"
+    "       salus project --check FILE.salproj | --stdin NAME\n"
+    "       salus verify FILE.salproj\n"
     "       salus fmt [--check] [--indent-width N | --use-tabs] FILE | --stdin\n"
     "       salus repl [--input FILE] [MODULE.sal]\n"
     "       salus test [--list] [--json] [--filter NAME] [--verifies ID] [--engines=ast|mir|native|both] [--input FILE] [FILE|DIR]\n"
@@ -75,6 +79,9 @@ constexpr std::string_view usage_text =
     "         --max-errors N reports up to N independent diagnostics (default 1)\n"
     "         --stdin NAME reads the source from standard input and labels diagnostics with NAME\n"
     "  inspect  emit editor symbols, types and references as JSON; --stdin reads the current buffer\n"
+    "  project  print resolved entry, checks and requirements paths as JSON\n"
+    "  verify   check the project entry, trace requirements, then compare AST, MIR and native tests\n"
+    "           check, run, build, debug and emit-llvm also accept a .salproj as FILE; test and trace use its checks\n"
     "  fmt    print formatted source. --check returns 1 when formatting would change it\n"
     "         default indent is 4 spaces; --indent-width accepts 1 to 16\n"
     "  repl   open a checked interactive session; type :help to list commands\n"
@@ -360,6 +367,38 @@ int compile(const std::string& path, const std::string& source, const Command& c
     return exit_diagnosed;
 }
 
+int compile_file(const std::string& path, const Command& command, const char* driver) {
+    const auto source = salus::cli::read_file(path);
+    if (!source) {
+        std::cerr << "salus: cannot read '" << path << "'\n";
+        return exit_usage;
+    }
+    return compile(path, *source, command, driver);
+}
+
+std::string entry_file(const std::string& path) {
+    return salus::project::is_manifest(path) ? salus::project::load(path).entry : path;
+}
+
+int project_command(const std::string& path, const char* driver, bool verify) {
+    if (!salus::project::is_manifest(path)) return usage_error("expected a .salproj file");
+    const auto project = salus::project::load(path);
+    if (!verify) {
+        using salus::editor::json_quoted;
+        std::cout << "{\"salusProject\":1,\"entry\":" << json_quoted(project.entry)
+                  << ",\"checks\":" << json_quoted(project.checks) << ",\"requirements\":"
+                  << (project.requirements ? json_quoted(*project.requirements) : "null") << "}\n";
+        return std::cout ? exit_ok : exit_usage;
+    }
+    const int checked = compile_file(project.entry, Command{}, driver);
+    if (checked != exit_ok) return checked;
+    if (project.requirements) {
+        const int traced = salus::cli::trace_sources(project.checks, project.requirements, false);
+        if (traced != exit_ok) return traced;
+    }
+    return salus::cli::project_tests(project.checks, driver);
+}
+
 int replay_command(int argc, char** argv) {
     if (argc < 3) return usage_error("replay requires a recording");
     Command settings;
@@ -416,7 +455,21 @@ int replay_command(int argc, char** argv) {
 
 } // namespace
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
+    if (argc >= 3 && std::string_view(argv[1]) == "project" && std::string_view(argv[2]) == "--check") {
+        const bool from_stdin = argc == 5 && std::string_view(argv[3]) == "--stdin";
+        if (!from_stdin && argc != 4) return usage_error("expected project --check FILE or project --check --stdin NAME");
+        const std::string path = argv[argc - 1];
+        const auto source = from_stdin ? salus::read_bytes(std::cin) : salus::cli::read_file(path);
+        if (!source) return usage_error("cannot read project manifest '" + path + "'");
+        try { salus::project::parse(*source); }
+        catch (const salus::Diagnostic& d) { report(path, d); return exit_diagnosed; }
+        return exit_ok;
+    }
+    if (argc >= 2 && (std::string_view(argv[1]) == "project" || std::string_view(argv[1]) == "verify")) {
+        if (argc != 3) return usage_error("expected project or verify followed by a .salproj file");
+        return project_command(argv[2], argv[0], std::string_view(argv[1]) == "verify");
+    }
     if (argc >= 2 && std::string_view(argv[1]) == "test") return salus::cli::test_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "trace") return salus::cli::trace_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "replay") return replay_command(argc, argv);
@@ -469,10 +522,10 @@ int main(int argc, char** argv) {
         const bool from_stdin = index + 1 < argc && std::string_view(argv[index]) == "--stdin";
         if (from_stdin) ++index;
         if (index != argc - 1) return usage_error("expected check [--library] [--max-errors N] FILE or --stdin NAME");
-        const auto source = from_stdin ? salus::read_bytes(std::cin) : salus::cli::read_file(argv[index]);
+        if (!from_stdin) return compile_file(entry_file(argv[index]), settings, argv[0]);
+        const auto source = salus::read_bytes(std::cin);
         if (!source) {
-            if (from_stdin) std::cerr << "salus: cannot read standard input\n";
-            else std::cerr << "salus: cannot read '" << argv[index] << "'\n";
+            std::cerr << "salus: cannot read standard input\n";
             return exit_usage;
         }
         return compile(argv[index], *source, settings, argv[0]);
@@ -557,12 +610,11 @@ int main(int argc, char** argv) {
         return usage_error("unknown command '" + std::string(command) + "'");
     }
 
-    const std::string path = argv[argc - 1];
-    const std::optional<std::string> source = salus::cli::read_file(path);
-    if (!source) {
-        std::cerr << "salus: cannot read '" << path << "'\n";
-        return exit_usage;
-    }
-
-    return compile(path, *source, settings, argv[0]);
+    return compile_file(entry_file(argv[argc - 1]), settings, argv[0]);
+} catch (const salus::project::LoadError& error) {
+    report(error.file, error.diagnostic);
+    return error.status;
+} catch (const std::exception& error) {
+    std::cerr << "salus: " << error.what() << '\n';
+    return exit_usage;
 }

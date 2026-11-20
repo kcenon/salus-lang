@@ -8,7 +8,7 @@ const tm = require("vscode-textmate");
 const root = path.resolve(__dirname, "..");
 const manifest = require("../package.json");
 const [registration] = manifest.contributes.grammars;
-let grammar;
+let grammar, projectGrammar;
 
 before(async () => {
   await onig.loadWASM(fs.readFileSync(require.resolve("vscode-oniguruma/release/onig.wasm")));
@@ -18,13 +18,25 @@ before(async () => {
       createOnigString: text => new onig.OnigString(text)
     }),
     loadGrammar: async scope => {
-      if (scope !== registration.scopeName) return null;
-      const file = path.join(root, registration.path);
+      const match = manifest.contributes.grammars.find(g => g.scopeName === scope);
+      if (!match) return null;
+      const file = path.join(root, match.path);
       return tm.parseRawGrammar(fs.readFileSync(file, "utf8"), file);
     }
   });
   grammar = await registry.loadGrammar("source.salus");
+  projectGrammar = await registry.loadGrammar("source.salproj");
   assert.ok(grammar);
+});
+
+test("highlights project directives, source paths and Salus comments", () => {
+  assert.equal(manifest.contributes.languages.find(l => l.extensions.includes(".salproj")).id, "salus-project");
+  const sample = 'checks "한 글"; /* entry */';
+  const tokens = projectGrammar.tokenizeLine(sample).tokens;
+  const at = index => tokens.find(t => t.startIndex <= index && index < t.endIndex).scopes.join(" ");
+  assert.match(at(0), /keyword\.control\.directive/);
+  assert.match(at(sample.indexOf("한")), /string\.quoted/);
+  assert.match(at(sample.indexOf("entry")), /comment\.block/);
 });
 
 function scopesAt(line, fragment, offset = 0, state = tm.INITIAL) {
