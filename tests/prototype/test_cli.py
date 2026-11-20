@@ -995,9 +995,8 @@ class PrototypeCLI(unittest.TestCase):
                                  ("panic", "ward.right::check", right, "9", "58")])
         self.assertIn(f"#0 ward.right::check at {right}:9:58 (frame 3)\n#1 main at {main}:7:13 (frame 1)\n"
                       "(salus)   g: care.res::Guard = <opaque>\n  ok: bool = false\n", unwind.stderr)
-        # 연결한 프로그램은 저장한 파일 묶음 그대로 디버깅한다. 핫 리로드는 단일 파일 프로그램에서만 쓴다.
-        self.assertIn("this program links several source files; hot reload supports single-file programs only",
-                      unwind.stderr)
+        # 바뀐 바이트가 없으면 같은 판이다(여러 파일 핫 리로드는 아래 시험들).
+        self.assertIn("source is unchanged", unwind.stderr)
         self.assertTrue(unwind.stderr.endswith(f"audit:unwound\n{right}:9:58: [E_RUNTIME] assertion failed\n"), unwind.stderr)
         _, tasks = self.linked_debug("tasks.sal", "b 7\nc\nwatch cell\nc\nbt\nc\n")
         clock = str(root / "care/clock.sal")
@@ -2973,6 +2972,352 @@ async fn main() {
             self.assertCountEqual(lines[:-1], ["audit:waiting", "audit:main"])
             self.assertRegex(lines[-1], r":10:25: \[E_RUNTIME\] assertion failed$")
 
+    # ----- 여러 파일 프로그램의 핫 리로드 -------------------------------------------------------------
+    # 두 모듈은 같은 줄·열에 같은 함수 이름, 지역 이름과 같은 이름의 명목 타입(소멸자 포함)을 둔다. 판이나 소유 모듈을
+    # 이름만으로 고르면 다른 모듈의 본문·소멸자를 실행한다. .salproj의 entry는 하위 디렉터리에 있다(모듈 뿌리는 src).
+    TWIN = ("module ward.{0};\n\nexport fn twice(n: i32) -> i32 {{\n    let k: i32 = n + n;\n    k\n}}\n"
+            "export struct Item {{ export n: i32; ~Item() {{ io::println(100 + self.n); }} }}\n"
+            "export fn make(n: i32) -> Item {{ Item {{ n }} }}\n"
+            "export fn check(item: Item, ok: bool) -> Item {{ assert(ok); item }}\n")
+    TWIN_APP = ("module app;\nimport ward.left;\nimport ward.right;\nfn main() {{\n"
+                "    let a = left::make(1);\n    let b = right::make(2);\n"
+                "    io::println(left::twice(1));\n    io::println(right::twice(1));\n"
+                "    io::println(left::twice(2));\n    io::println(right::twice(2));\n"
+                "    let c = right::check(b, {0});\n}}\n")
+
+    def twins(self, ok="true"):
+        root = self.source.parent / "twins"
+        (root / "src/ward").mkdir(parents=True)
+        (root / "src/app.sal").write_text(self.TWIN_APP.format(ok))
+        for side in ("left", "right"):
+            (root / f"src/ward/{side}.sal").write_text(self.TWIN.format(side))
+        (root / "src/ward/spare.sal").write_text(self.TWIN.format("spare"))
+        (root / "twins.salproj").write_text('entry "src/app.sal";\n')
+        return root
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_linked_reload_applies_one_revision_across_modules_and_keeps_old_frames(self):
+        root = self.twins()
+        left, right, app = (root / "src" / name for name in ("ward/left.sal", "ward/right.sal", "app.sal"))
+        texts = {path: path.read_text() for path in (left, right)}
+        with self.live_debugger("--trace-mir", program=root / "twins.salproj") as (child, prompt):
+            self.assertIn(f"breakpoint at {left}:5", prompt("b 1:5"))
+            self.assertIn(f"[breakpoint] ward.left::twice at {left}:5:5", prompt("c"))
+            self.assertIn("source is unchanged", prompt("reload"))
+            # 두 모듈의 본문과 같은 이름 타입의 소멸자를 함께 고친다. 왼쪽은 줄을 하나 밀어 새 바이트의 줄이 다르다.
+            left.write_text(texts[left].replace("let k: i32 = n + n;", "let k: i32 =\n        n * 10;")
+                            .replace("100 + self.n", "200 + self.n"))
+            right.write_text(texts[right].replace("n + n", "n * 100").replace("100 + self.n", "300 + self.n"))
+            # 새 판의 왼쪽 5행은 문장의 이어진 줄이다. 터미널의 중단점은 같은 파일의 같은 줄로 다시 걸고 그 결과를 알린다.
+            applied = prompt("reload")
+            self.assertIn(f"breakpoint on {left}:5: line has no executable statement\n"
+                          "updated function bodies; existing calls keep their revision (revision 2)", applied)
+            stack = prompt("bt")
+            self.assertIn(f"#0 ward.left::twice at {left}:5:5 (frame 4, revision 1)\n"
+                          f"#1 main at {app}:7:5 (frame 1, revision 1)\n", stack)
+            self.assertIn("  n: i32 = 1\n  k: i32 = 2\n", prompt("locals"))
+            prompt("d 1:5")
+            self.assertIn(f"breakpoint at {left}:6", prompt("b 1:6"))
+            self.assertIn(f"[breakpoint] ward.left::twice at {left}:6:5", prompt("c"))
+            self.assertIn("  n: i32 = 2\n  k: i32 = 20\n", prompt("locals"))
+            out, err = child.communicate(b"c\n", timeout=10)
+        self.assertEqual((child.returncode, out), (0, b"2\n100\n20\n200\n302\n201\n"), err)
+        # 새 판에서 해제한 값의 소멸 적중은 값을 만든 파일·위치다. 두 Item은 서로 다른 모듈의 소멸자를 실행했다.
+        drops = [json.loads(line[4:]) for line in err.decode().splitlines()
+                 if line.startswith("hit {") and '"mir.drop.' in line]
+        self.assertEqual([(d["point"], d["file"], d["line"]) for d in drops],
+                         [("mir.drop.normal", 2, 8), ("mir.drop.normal", 1, 8)])
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_linked_reload_panic_unwinds_old_values_with_their_own_module_destructors(self):
+        root = self.twins(ok="false")
+        right = root / "src/ward/right.sal"
+        with self.live_debugger(program=root / "src/app.sal") as (child, prompt):
+            prompt("b 10")
+            self.assertIn("[breakpoint] main", prompt("c"))
+            right.write_text(right.read_text().replace("assert(ok); item", "let flag = ok;\n    assert(flag); item")
+                             .replace("100 + self.n", "300 + self.n"))
+            self.assertIn("(revision 2)", prompt("reload"))
+            prompt("panic on")
+            stopped = prompt("c")
+            self.assertIn(f"[panic] [E_RUNTIME] assert ward.right::check at {right}:10:5", stopped)
+            self.assertIn(f"#0 ward.right::check at {right}:10:5 (frame", prompt("bt"))
+            out, err = child.communicate(b"c\n", timeout=10)
+        self.assertEqual((child.returncode, out), (1, b"2\n2\n4\n4\n302\n101\n"), err)
+        self.assertTrue(err.decode().endswith(f"{right}:10:5: [E_RUNTIME] assertion failed\n"), err)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_linked_reload_failures_roll_back_every_file_and_a_fixed_save_applies(self):
+        root = self.twins()
+        left, right, app = (root / "src" / name for name in ("ward/left.sal", "ward/right.sal", "app.sal"))
+        texts = {path: path.read_text() for path in (left, right, app)}
+        with self.live_debugger(program=app) as (child, prompt):
+            prompt("b 1:5")
+            prompt("c")
+            left.write_text(texts[left].replace("n + n", "n * 10"))  # 함께 고친 정상 파일도 적용하지 않는다.
+            for edit, expected in (
+                    (texts[right].replace("n + n", "n +"), f"failed checking [E_SYNTAX] at {right}:4:21"),
+                    (texts[right].replace("n + n", "n + true"), f"failed checking [E_TYPE] at {right}:4:20"),
+                    (texts[right].replace("export fn twice", "fn twice"), "restart required"),
+                    (texts[right].replace("-> Item {", "-> Item pre(n > 0) {", 1), "restart required"),
+                    (texts[right].replace("export n: i32;", "n: i32;"), "restart required"),
+                    (texts[right].replace("module ward.right;", "module ward.right;\nimport std.math;"), "restart required"),
+                    (texts[right].replace("module ward.right;", "module ward.right;\nimport ward.spare;"),
+                     "the linked source files, their module names, imports or load order changed; restart required"),
+                    (texts[right].replace("module ward.right;", "module ward.other;"),
+                     f"failed checking [E_MODULE_NAME] at {right}:1:8")):
+                with self.subTest(expected=expected):
+                    right.write_text(edit)
+                    self.assertIn(expected, prompt("reload"))
+            right.unlink()
+            self.assertIn(f"failed checking [E_MODULE_NOT_FOUND] at {app}:3:8", prompt("reload"))
+            right.write_text(texts[right])
+            app.write_text(texts[app].replace("import ward.left;\nimport ward.right;", "import ward.right;\nimport ward.left;"))
+            self.assertIn("load order changed; restart required", prompt("reload"))
+            app.write_text(texts[app].replace("module app;", "module app2;"))
+            self.assertIn("module names, imports or load order changed; restart required", prompt("reload"))
+            app.write_text(texts[app])
+            app.rename(app.with_suffix(".moved"))
+            self.assertIn("cannot read the edited source", prompt("reload"))
+            app.with_suffix(".moved").rename(app)
+            # 실패한 시도 뒤의 정지와 스택은 판 1 그대로다. 같은 파일 안에서 선언 순서를 바꾼 본문 편집은 막지 않는다.
+            self.assertIn(f"#0 ward.left::twice at {left}:5:5 (frame 4)\n", prompt("bt"))
+            moved = texts[right].replace("n + n", "n - 1").split("\n")
+            right.write_text("\n".join(moved[:1] + moved[6:9] + moved[1:6] + moved[9:]))
+            self.assertIn("(revision 2)", prompt("reload"))
+            self.assertIn("source is unchanged", prompt("reload"))
+            prompt("d 1:5")
+            out, err = child.communicate(b"c\n", timeout=10)
+        self.assertEqual((child.returncode, out), (0, b"2\n0\n20\n1\n102\n101\n"), err)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_linked_reload_blocks_a_live_future_only_in_the_module_that_defines_it(self):
+        root = self.source.parent / "lanes"
+        (root / "lane").mkdir(parents=True)
+        lane = ("module lane.{0};\nexport async fn work(ch: Channel<i32>) {{\n    let v = ch.recv().await;\n"
+                "    io::println(v);\n}}\n")
+        for side in ("left", "right"):
+            (root / f"lane/{side}.sal").write_text(lane.format(side))
+        app = root / "app.sal"
+        app.write_text("module app;\nimport lane.left;\nimport lane.right;\nasync fn main() {\n"
+                       "    let ch = channel::bounded(1);\n    task::scope(async |s| {\n        s.spawn(left::work(ch));\n"
+                       "        ch.send(4).await;\n    }).await;\n    let other = channel::bounded(1);\n"
+                       "    task::scope(async |s| {\n        s.spawn(right::work(other));\n        other.send(5).await;\n"
+                       "    }).await;\n    io::println(9);\n}\n")
+        left, right = root / "lane/left.sal", root / "lane/right.sal"
+        for order in ("receiver-first", "sender-first"):
+            left.write_text(lane.format("left"))
+            right.write_text(lane.format("right"))
+            with self.subTest(order=order), self.live_debugger("--schedule", order, program=app) as (child, prompt):
+                prompt("b 8")
+                prompt("b 2:3")
+                self.assertIn("[breakpoint] main", prompt("c"))
+                left.write_text(lane.format("left").replace("println(v)", "println(v + 1)"))
+                self.assertIn("live or queued future", prompt("reload"))
+                # 다른 모듈의 같은 이름 비동기 함수는 독립이다. 왼쪽 저장은 되돌리고 오른쪽만 고치면 적용한다.
+                left.write_text(lane.format("left"))
+                right.write_text(lane.format("right").replace("println(v)", "println(v + 10)"))
+                self.assertIn("(revision 2)", prompt("reload"))
+                # 새 판으로 시작한 오른쪽 퓨처에서 멈춘다. 왼쪽 퓨처는 합류해 끝났으므로 이제 왼쪽 편집을 적용한다.
+                self.assertIn(f"[breakpoint] lane.right::work at {right}:3:5", prompt("c"))
+                left.write_text(lane.format("left").replace("println(v)", "println(v + 1)"))
+                self.assertIn("(revision 3)", prompt("reload"))
+                out, err = child.communicate(b"c\n", timeout=10)
+                self.assertEqual((child.returncode, out), (0, b"4\n15\n9\n"), err)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_linked_reload_keeps_a_submitted_cpu_job_and_a_module_data_breakpoint(self):
+        root = self.source.parent / "jobs"
+        (root / "lib").mkdir(parents=True)
+        calc = root / "lib/calc.sal"
+        original = ("module lib.calc;\nfn leaf(x: i32) -> i32 { x + 1 }\nexport fn kernel(x: i32) -> i32 { leaf(x) }\n"
+                    "export fn bump(cell: AtomicI32) {\n    cell.store(cell.load() + 1);\n}\n")
+        calc.write_text(original)
+        app = root / "app.sal"
+        app.write_text("module app;\nimport lib.calc;\nasync fn main() {\n    let cell = AtomicI32::new(0);\n"
+                       "    task::scope(async |s| {\n        s.spawn_parallel(calc::kernel(1));\n"
+                       '        io::println("pause");\n        let first = s.join_next().await;\n'
+                       "        io::println(first);\n    }).await;\n    calc::bump(cell);\n"
+                       "    io::println(calc::kernel(1));\n    calc::bump(cell);\n    io::println(cell.load());\n}\n")
+        with self.live_debugger(program=app) as (child, prompt):
+            prompt("b 5")
+            prompt("b 7")
+            prompt("c")
+            watched = prompt("watch cell")
+            self.assertRegex(watched, r"watching cell \(#\d+\)")
+            cell = re.search(r"#(\d+)", watched).group(1)
+            self.assertIn("[breakpoint]", prompt("c"))
+            calc.write_text(original.replace("x + 1", "x + 9").replace("cell.load() + 1", "cell.load() + 10"))
+            self.assertIn("(revision 2)", prompt("reload"))
+            self.assertIn(f"[data breakpoint] cell (#{cell}) 0 -> 10 lib.calc::bump at {calc}:5:", prompt("c"))
+            self.assertIn(f"[data breakpoint] cell (#{cell}) 10 -> 20 lib.calc::bump", prompt("c"))
+            out, err = child.communicate(b"c\n", timeout=10)
+        self.assertEqual((child.returncode, out), (0, b"pause\n2\n10\n20\n"), err)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_linked_reload_stays_refused_for_recorded_replayed_and_pinned_sessions(self):
+        root = self.twins()
+        app, left = root / "src/app.sal", root / "src/ward/left.sal"
+        state = self.key_state()
+        record = self.source.with_name("twins.salrec")
+        with self.live_debugger("--record", record, program=app, state=state) as (child, prompt):
+            prompt("b 1:5")
+            prompt("c")
+            left.write_text(self.TWIN.format("left").replace("n + n", "n * 10"))
+            self.assertIn("this recording debug session keeps the linked files read at its start and cannot reload",
+                          prompt("reload"))
+            out, err = child.communicate(b"d 1:5\nc\n", timeout=10)
+        self.assertEqual((child.returncode, out), (0, b"2\n2\n4\n4\n102\n101\n"), err)
+        # 거부는 교체 지점을 남기지 않는다. 완주 기록이므로 재생할 수 있다.
+        self.assertNotIn("replayable", json.loads(self.recorded("replay", record, "--info", state=state).stdout))
+        left.write_text(self.TWIN.format("left"))
+        replayed = self.recorded("replay", record, "--debug", stdin=b"reload\nc\n", state=state)
+        self.assertEqual((replayed.returncode, replayed.stdout), (0, b"2\n2\n4\n4\n102\n101\n"), replayed.stderr)
+        self.assertIn(b"cannot reload; debug edited modules with salus debug", replayed.stderr)
+        left.write_text(self.TWIN.format("left").replace("n + n", "n * 10"))
+        with self.live_debugger("--schedule-path", "v1", program=app) as (child, prompt):
+            self.assertIn("replay uses a fixed source; start a live debug session to reload", prompt("reload"))
+            out, err = child.communicate(b"c\n", timeout=10)
+        self.assertEqual((child.returncode, out), (0, b"10\n2\n20\n4\n102\n101\n"), err)
+
+    @unittest.skipUnless(os.name == "posix", "editor bridge")
+    def test_linked_reload_keeps_the_parent_wire_status_for_fixed_sessions_of_source_table_clients(self):
+        # 소스 목록 판 1만 승인하는 클라이언트(직전 판 어댑터)는 기록·경로 고정·재생 세션의 reload에 직전 판과 같은
+        # 상태를 받는다. 이 세션들은 linkedReload를 알리지 않고, revisions 1을 보내도 새 사유로 바뀌지 않는다.
+        root = self.twins()
+        app, left = root / "src/app.sal", root / "src/ward/left.sal"
+        state = self.key_state()
+        complete = self.source.with_name("complete.salrec")
+        self.assertEqual(self.recorded("run", "--record", complete, app, state=state).returncode, 0)
+        for negotiate in (False, True):
+            cases = (("recording", ["debug", "--editor", "--record", self.source.with_name(f"fixed {negotiate}.salrec"), app],
+                      "linked"),
+                     ("pinned", ["debug", "--editor", "--schedule-path", "v1", app], "linked"),
+                     ("playback", ["replay", complete, "--debug", "--editor"], "replay-linked"))
+            for name, args, status in cases:
+                with self.subTest(case=name, negotiate=negotiate):
+                    channel = self.editor(*args, state=state)
+                    ready = channel.next()
+                    self.assertEqual((ready["hotReload"], ready["linkedSources"], "linkedReload" in ready), (False, 3, False))
+                    channel.send("sources 1", *(["revisions 1"] if negotiate else []))
+                    self.assertEqual([channel.next()["event"] for _ in range(3)], ["source"] * 3)
+                    channel.send("reload " + ready["hash"])
+                    reply = channel.next()
+                    self.assertEqual(reply, {"event": "reloaded", "status": status, "revision": 1, "hash": ready["hash"],
+                                             "lines": ready["lines"]})
+                    channel.send("go")
+                    channel.drive()
+                    code, out, err = channel.wait()
+                    self.assertEqual((code, out), (0, b"2\n2\n4\n4\n102\n101\n"), err)
+        left.write_text(self.TWIN.format("left"))
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_linked_reload_follows_a_retargeted_module_link_and_keeps_a_misnamed_target_out(self):
+        # 로더의 같은 논리 경로 ward/pump.sal이 다른 실제 파일을 가리키게 바뀌면, 같은 모듈을 선언한 새 대상의 본문을
+        # 적용한다. 다른 모듈을 선언한 대상은 [E_MODULE_NAME]으로 거부하고 원래 실행을 이어 간다.
+        root = self.source.parent / "links"
+        (root / "ward").mkdir(parents=True)
+        body = ("module ward.pump;\nexport fn pick(n: i32) -> i32 {{\n    let answer = n + {0};\n    answer\n}}\n").format
+        (root / "first.sal").write_text(body(1))
+        (root / "second.sal").write_text(body(20))
+        (root / "other.sal").write_text(body(5).replace("ward.pump", "ward.other"))
+        link = root / "ward/pump.sal"
+        link.symlink_to(root / "first.sal")
+        app = root / "app.sal"
+        app.write_text("module app;\nimport ward.pump;\nfn main() {\n    io::println(pump::pick(1));\n"
+                       "    io::println(pump::pick(2));\n}\n")
+        with self.live_debugger(program=app) as (child, prompt):
+            prompt("b 1:3")
+            self.assertIn(f"[breakpoint] ward.pump::pick at {link}:3:5", prompt("c"))
+            for target, expected in ((root / "other.sal", f"failed checking [E_MODULE_NAME] at {link}:1:8"),
+                                     (root / "second.sal", "(revision 2)")):
+                link.unlink()
+                link.symlink_to(target)
+                self.assertIn(expected, prompt("reload"))
+            self.assertIn("source is unchanged", prompt("reload"))
+            out, err = child.communicate(b"d 1:3\nc\n", timeout=10)
+        self.assertEqual((child.returncode, out), (0, b"2\n22\n"), err)
+
+    @unittest.skipUnless(os.name == "posix", "editor bridge")
+    def test_linked_reload_editor_wire_is_opt_in_and_reports_each_revision_table(self):
+        root = self.twins()
+        app, left, right = (root / "src" / name for name in ("app.sal", "ward/left.sal", "ward/right.sal"))
+        paths = [app, left, right]
+        state = self.source.parent / "wire state"
+
+        def opened(*commands):
+            channel = self.editor("debug", "--editor", app, state=state)
+            ready = channel.next()
+            self.assertEqual((ready["hotReload"], ready["linkedSources"], ready["linkedReload"]), (False, 3, 1))
+            channel.send(*commands)
+            table = [channel.next() for _ in range(3)]
+            self.assertEqual([s["event"] for s in table], ["source"] * 3)
+            channel.send("go")
+            return channel, ready, table
+
+        def digest(missing=()):
+            framed = b"salus-linked-sources-v1\n"
+            for path in paths:
+                framed += b"!" if path in missing else str(path.stat().st_size).encode() + b":" + path.read_bytes()
+            return hashlib.sha256(framed).hexdigest()
+
+        # 판을 협상하지 않은 직전 판 클라이언트에는 거부만 알리고 새 판 필드를 보내지 않는다.
+        old, _, _ = opened("sources 1")
+        self.assertEqual(old.drive(lambda e: e["event"] == "site" and e.get("source") == 1)["line"], 8)
+        left.write_text(self.TWIN.format("left").replace("n + n", "n * 10"))
+        old.send(f"reload {digest()}")
+        refused = old.next()
+        self.assertEqual((refused["status"], refused["revision"], "sources" in refused), ("linked", 1, False))
+        old.close()
+        self.assertEqual(old.wait()[0], 0)
+        self.assertTrue(all("revision" not in e for e in old.seen if e["event"] != "ready" and e["event"] != "reloaded"))
+        left.write_text(self.TWIN.format("left"))
+        channel, ready, table = opened("sources 1", "revisions 1")
+        site = channel.drive(lambda e: e["event"] == "site" and e.get("source") == 1 and e["line"] == 5)
+        self.assertNotIn("revision", site)
+        # 오류 위치는 그 파일의 새 바이트로 센 UTF-16 열이다. 메시지 텍스트는 보내지 않는다.
+        right.write_text(self.TWIN.format("right").replace("let k: i32 = n + n;", "/* 😀 */ let k: i32 = n +;"))
+        channel.send(f"reload {digest()}")
+        failed = channel.next()
+        self.assertEqual({k: failed[k] for k in ("status", "source", "line", "column", "code", "revision")},
+                         {"status": "compile", "source": 2, "line": 4, "column": 30, "code": "E_SYNTAX", "revision": 1})
+        self.assertEqual(failed["hash"], ready["hash"])
+        channel.send("reload " + "0" * 64)
+        self.assertEqual(channel.next()["status"], "stale")
+        right.write_text(self.TWIN.format("right"))
+        confirmed = digest()
+        saved = app.read_bytes()
+        app.unlink()
+        channel.send(f"reload {confirmed}")
+        self.assertEqual((channel.next()["status"]), "stale")
+        channel.send(f"reload {digest(missing=[app])}")
+        self.assertEqual((channel.next()["status"]), "unreadable")
+        app.write_bytes(saved)
+        left.write_text(self.TWIN.format("left").replace("n + n", "n * 10"))
+        right.write_text(self.TWIN.format("right").replace("n + n", "n * 100"))
+        channel.send(f"reload {digest()}")
+        applied = channel.next()
+        texts = [path.read_bytes() for path in paths]
+        self.assertEqual((applied["status"], applied["revision"], applied["hash"]), ("applied", 2, linked_digest(texts).decode()))
+        self.assertEqual([(s["id"], s["hash"], s["size"]) for s in applied["sources"]],
+                         [(i, hashlib.sha256(t).hexdigest(), len(t)) for i, t in enumerate(texts)])
+        self.assertEqual([s["lines"] for s in applied["sources"]], [s["lines"] for s in table])
+        channel.send("stack")
+        frames = channel.next()["frames"]
+        self.assertEqual([(f["name"], f["source"], f["line"], f["revision"]) for f in frames],
+                         [("ward.left::twice", 1, 5, 1), ("main", 0, 7, 1)])
+        channel.send(f"reload {digest()}")
+        self.assertEqual((channel.next()["status"]), "unchanged")
+        channel.send("go")
+        later = channel.drive(lambda e: e["event"] == "site" and e.get("source") == 1 and e["line"] == 5)
+        self.assertEqual(later["revision"], 2)
+        channel.send("stack")
+        self.assertEqual([f["revision"] for f in channel.next()["frames"]], [2, 1])
+        channel.send("go")
+        channel.drive()
+        code, out, err = channel.wait()
+        self.assertEqual((code, out), (0, b"2\n100\n20\n200\n102\n101\n"), err)
+
     def test_unknown_runtime_options_are_usage_errors(self):
         self.write(program(""))
         for args in (("run", "--schedule", "unknown"), ("run", "--schedule"),
@@ -4369,7 +4714,8 @@ async fn main() {
             self.assertIn("[breakpoint] ward.base::scale", prompt("c"))
             # 저장한 가져온 모듈을 바꾸고 reload를 요청해도 거부하며 교체 지점을 남기지 않는다.
             base.write_bytes(original.replace(b"n * 2", b"n * 3"))
-            self.assertIn("hot reload supports single-file programs only", prompt("reload"))
+            self.assertIn("this recording debug session keeps the linked files read at its start and cannot reload",
+                          prompt("reload"))
             prompt("d 2:3")
             out, err = child.communicate(b"c\n", timeout=10)
         self.assertEqual((child.returncode, out), (0, b"read 14\n20\n40\n"), err)  # 시작할 때 읽은 파일 그대로 실행했다.

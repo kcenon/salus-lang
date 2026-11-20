@@ -5,6 +5,10 @@
 // 경로·실행 가능한 줄·해시를 받는다. 디스크 바이트가 그 해시와 같으면 디스크 원문을, 아니면 컴파일러가 읽은 원문을
 // `text K`로 받아 스냅숏으로 보관한다. 모든 위치는 소스 번호를 담으며 중단점은 파일마다 따로 건다.
 // 이 필드가 없는 ready(단일 소스, 또는 이전 컴파일러)는 이전 프로토콜 그대로 처리한다.
+// 연결 ready에 "linkedReload":1이 있으면(일반 세션) `sources 1` 뒤에 `revisions 1`을 보내 여러 파일 핫 리로드를 협상한다.
+// 그때 함수 본문 적용은 현재 판의 파일마다 디스크 바이트를 한 번 읽어 결합 식별값(linkedDigest)을 보내고, 적용되면
+// reloaded의 판별 소스 표(파일별 해시·크기·줄)를 읽은 바이트와 대조해 그 바이트를 새 판의 원문으로 보관한다. 이전 판의
+// 프레임은 그 판의 원문으로 연다. 이 필드가 없는 컴파일러(이전 판, 기록·재생·경로 고정 세션)와는 이전처럼 거부한다.
 const fs = require("node:fs");
 const os = require("node:os");
 const { createHash, randomUUID } = require("node:crypto");
@@ -16,13 +20,26 @@ const reloadErrors = {
   async: "수정한 비동기 함수가 실행 중이거나 대기 중입니다. 해당 호출이 끝난 뒤 다시 적용하세요.",
   replay: "결정적 재생에서는 소스가 고정됩니다. 일반 F5 세션에서 적용하세요.",
   "replay-linked": "실행 기록 재생은 기록한 파일 묶음을 읽기 전용으로 고정하므로 함수 본문을 적용할 수 없습니다. 수정한 모듈은 일반 F5 디버그로 확인하고 새 실행 기록을 저장하세요.",
-  linked: "여러 파일을 연결한 프로그램은 저장된 파일 묶음 그대로 디버깅하며 핫 리로드를 지원하지 않습니다. 수정한 모듈을 실행하려면 디버그 세션을 다시 시작하세요. 함수 본문 적용은 단일 파일 프로그램에서 사용할 수 있습니다.",
+  linked: "이 Salus 실행 파일은 여러 파일 프로그램의 함수 본문 적용(핫 리로드)을 지원하지 않습니다. Salus를 갱신하거나, 수정한 모듈을 실행하려면 디버그 세션을 다시 시작하세요.",
+  "record-linked": "기록하는 디버그 세션은 시작할 때 읽은 파일 묶음을 기록하므로 여러 파일 프로그램의 함수 본문을 적용하지 않습니다. 기록 없이 F5로 디버깅하면 적용할 수 있습니다.",
+  modules: "연결한 파일 묶음, 모듈 이름, import 또는 읽는 순서가 바뀌었습니다. 디버그 세션을 재시작하세요.",
   unreadable: "디버깅 중인 원본 파일을 읽을 수 없습니다.",
   stale: "저장한 뒤 파일이 다시 변경되었습니다. 다시 적용하세요.",
   compile: "수정한 소스를 검사하지 못했습니다."
 };
 // 소스 리비전은 디코딩 전 원본 바이트의 SHA-256으로 식별한다.
 function sourceHash(bytes) { return createHash("sha256").update(bytes).digest("hex"); }
+
+// 연결한 프로그램의 후보 식별값이다(mir_debug.cpp의 reload DIGEST). 읽지 못한 파일은 길이 대신 '!' 하나다.
+// 모두 읽었으면 컴파일러의 modules::digest와 같다.
+function linkedDigest(files) {
+  const hash = createHash("sha256").update("salus-linked-sources-v1\n");
+  for (const bytes of files) {
+    if (bytes) hash.update(bytes.length + ":").update(bytes);
+    else hash.update("!");
+  }
+  return hash.digest("hex");
+}
 
 function snapshot(program) {
   const bytes = fs.readFileSync(program);
@@ -194,6 +211,23 @@ function sourceIndex(sources) {
   return { exact, alias, resolved: new Map() };
 }
 
+// 저장한 문서가 협상한 연결 세션의 소스인지 본다(debug.cjs의 reloadOnSave). 로더가 읽는 경로(소스 표의 어휘 경로)
+// 그대로이거나, 그 문서의 실제 경로가 그 어휘 경로가 지금 가리키는 실제 파일이면 같은 파일이다. 심볼릭 링크가 다른
+// 파일로 바뀌었으면 새 대상의 저장만 해당하고 이전 대상의 저장은 해당하지 않는다. 어휘 경로를 지금 따라갈 수 없으면
+// (링크를 지웠거나 대상이 없는 링크) 로더도 그 경로로 어느 파일도 읽지 못하므로, 그 항목은 다른 저장 경로의 별칭 판정에서
+// 뺀다. 마지막으로 알린 실제 경로(entry.real)는 지금 로더가 읽을 파일이라는 근거가 아니어서 대신 쓰지 않는다.
+function participates(files, file) {
+  if (!Array.isArray(files) || typeof file !== "string" || !path.isAbsolute(file)) return false;
+  const named = files.filter(entry => typeof entry?.path === "string" && path.isAbsolute(entry.path));
+  const lexical = lexicalKey(file);
+  if (named.some(entry => lexicalKey(entry.path) === lexical)) return true;
+  const real = pathKey(file);
+  return named.some(entry => {
+    try { return foldKey(fs.realpathSync.native(path.resolve(entry.path))) === real; }
+    catch { return false; } // 현재 실제 경로를 확인할 수 없는 항목은 어떤 별칭과도 같은 파일로 보지 않는다.
+  });
+}
+
 function pathKey(file) {
   let resolved = path.resolve(file);
   try {
@@ -272,6 +306,9 @@ class SalusDebugSession {
     this.reloadSupport = false;
     this.diskChanged = false;
     this.lines = null;              // ready가 알려 준 실행 가능한 줄(연결한 프로그램에서는 시작 소스의 줄)
+    this.linkedReload = false;      // 연결한 프로그램의 리비전별 소스 표를 협상했다(revisions 1).
+    this.tables = new Map();        // 연결한 프로그램의 리비전 → 그 판의 소스 표(파일별 해시·줄·원문)
+    this.hashes = new Map();        // 연결한 프로그램의 리비전 → 결합 식별값(modules::digest)
     this.linked = null;             // 연결한 프로그램의 ready와 아직 원문을 받지 않은 소스 번호
     this.sources = [];              // 연결 순서의 소스 표(0번이 시작 소스). 단일 소스 세션에서는 비어 있다.
     this.index = null;              // 소스 표를 모두 받은 뒤의 경로 색인(sourceIndex)
@@ -500,9 +537,13 @@ class SalusDebugSession {
     if (message.linkedSources === undefined) return this.ready(message);
     const count = message.linkedSources;
     if (!Number.isSafeInteger(count) || count < 2 || count > MAX_SOURCES || message.hotReload !== false) return this.broken();
-    this.linked = { ready: message, count, pending: new Set() };
+    // 처리계가 판을 제안하면 소스 표를 승인한 바로 뒤에 협상한다. 다른 값은 모르는 판이므로 쓰지 않는다.
+    const reload = message.linkedReload === 1;
+    if (reload && (typeof message.hash !== "string" || !/^[0-9a-f]{64}$/.test(message.hash))) return this.broken();
+    this.linked = { ready: message, count, pending: new Set(), reload };
     this.bridge = "sourcing";
     this.write("sources 1");
+    if (reload) this.write("revisions 1");
   }
 
   // DAP 요청 경로의 키는 정규화한 어휘 경로다. 같은 경로의 목록 교체·비우기는 같은 목록을 다루며(id와 적중 횟수 유지),
@@ -542,11 +583,14 @@ class SalusDebugSession {
   }
 
   // 연결 판을 승인한 뒤에는 위치마다 소스 번호가 있어야 하고, 단일 소스 세션에는 없어야 한다.
+  // 연결 판에서는 위치의 리비전도 이 어댑터가 받은 판이어야 한다(협상하지 않았으면 판 1뿐이다).
   validSources(kind, message) {
     const known = value => this.sources.length ? Number.isSafeInteger(value) && value >= 0 && value < this.sources.length
       : value === undefined;
-    if (kind === "site" || kind === "panic" || kind === "data") return known(message.source);
-    if (kind === "stack") return message.frames.every(frame => known(frame.source));
+    const revision = value => !this.sources.length || value === undefined ||
+      (this.linkedReload ? this.tables.has(value) : value === 1);
+    if (kind === "site" || kind === "panic" || kind === "data") return known(message.source) && revision(message.revision);
+    if (kind === "stack") return message.frames.every(frame => known(frame.source) && revision(frame.revision));
     return true;
   }
 
@@ -625,7 +669,49 @@ class SalusDebugSession {
 
   // .salproj로 시작해도 위치와 중단점은 소스 표(0번이 컴파일러가 연 시작 소스)의 경로를 기준으로 한다.
   linkedReady() {
+    if (this.linked.reload) {
+      this.linkedReload = true;
+      this.tables.set(1, this.sources);
+      this.hashes.set(1, this.linked.ready.hash);
+      this.announceSources();
+    }
     this.ready(this.linked.ready);
+  }
+
+  // 확장이 참여 파일의 저장만 reloadOnSave로 보내도록 로더의 경로와 지금 본 실제 경로를 알린다. 무관한 파일의 저장은
+  // 요청을 만들지 않는다. 판을 적용하거나 같은 바이트를 확인할 때마다 다시 알린다.
+  announceSources() {
+    this.event("salus/sources", { files: this.sources.filter(source => source.file)
+      .map(source => ({ path: source.file, real: source.real })) });
+  }
+
+  // 적용한 판이나 같은 바이트를 확인한 뒤 각 소스의 현재 실제 경로를 다시 본다. 로더의 어휘 경로가 우선이고 모호한 별칭은
+  // 쓰지 않는다(sourceIndex). 이미 소스로 정한 요청 키는 그 소스 번호를 그대로 쓰므로 규칙·삭제·재전송과 발행한 참조가
+  // 다른 파일로 옮겨 가지 않는다. 세션 파일이 아니라고 정했던 키와 처음 보는 키만 새 색인에서 다시 찾고, 그렇게 이 세션의
+  // 소스가 된 경로의 중단점 목록은 그 소스로 옮겨 다시 확인한다(그 소스에 이미 목록이 있으면 옮기지 않는다).
+  refreshSources(table) {
+    for (const source of table) if (source.file) source.real = pathKey(source.file);
+    const previous = this.index;
+    this.index = sourceIndex(table);
+    for (const [key, source] of previous?.resolved || []) if (source) this.index.resolved.set(key, table[source.id]);
+    for (const [target, list] of [...this.breakpoints]) {
+      if (!target.startsWith("file:")) continue;
+      const source = this.sourceFor(target.slice(5));
+      if (!source || this.breakpoints.has("source:" + source.id)) continue;
+      this.breakpoints.delete(target);
+      this.breakpoints.set("source:" + source.id, list);
+      for (const b of list) delete b.bound;
+      this.syncRules("source:" + source.id, [], list);
+      for (const b of list) this.event("breakpoint", { reason: "changed", breakpoint: this.describe(b, "source:" + source.id) });
+    }
+    this.announceSources();
+  }
+
+  // 사용자에게 보여 줄 연결 소스 이름이다. 같은 파일 이름이 둘 이상이면 검증한 논리 모듈 이름(시작 소스는 "시작 소스")을
+  // 붙여 어느 파일인지 구별한다. 이름이 유일하면 이전 표시 그대로다.
+  sourceLabel(source) {
+    if (this.sources.filter(other => other.name === source.name).length < 2) return source.name;
+    return source.name + " (" + (source.id === 0 ? "시작 소스" : source.module) + ")";
   }
 
   ready({ lines, breakpointRules, panicBreakpoints, dataBreakpoints, hotReload, hash }) {
@@ -673,9 +759,11 @@ class SalusDebugSession {
     const job = this.reload;
     if (!job?.sent || !Array.isArray(message.lines) || !message.lines.every(positive)) return this.broken();
     const applied = message.status === "applied";
+    const current = job.files ? this.hashes.get(this.revision) : this.snapshots.get(this.revision)?.hash;
     if (message.revision !== this.revision + (applied ? 1 : 0) ||
-        message.hash !== (applied ? job.source.hash : this.snapshots.get(this.revision)?.hash) ||
+        message.hash !== (applied ? job.source.hash : current) ||
         (!applied && message.status !== "unchanged" && !Object.hasOwn(reloadErrors, message.status))) return this.broken();
+    if (job.files) return this.onLinkedReloaded(job, message, applied);
     this.reload = null;
     this.diskChanged = message.status === "stale" || job.source.hash !== message.hash;
     if (applied) {
@@ -692,6 +780,56 @@ class SalusDebugSession {
       error += ' [' + message.code + '] ' + message.line + '행 ' + message.column + '열';
     this.respond(job.request, error && new RequestError(error), {status: message.status, revision: this.revision});
     if (this.stop && this.client.invalidated) this.event("invalidated", {areas: ["stacks"]});
+    job.after?.();
+  }
+
+  // 연결한 프로그램의 적용 결과다. 새 판의 소스 표가 이 어댑터가 읽은 바이트와 파일마다 같을 때만 그 바이트를 새 판의
+  // 원문으로 보관하고 판을 올린다. 표가 없거나 다르면 적용했다고 알리지 않고 세션을 끝낸다.
+  onLinkedReloaded(job, message, applied) {
+    // 같은 바이트라는 답은 이 어댑터가 읽은 후보의 지문도 현재 판과 같을 때만 믿는다.
+    if (message.status === "unchanged" && job.source.hash !== this.hashes.get(this.revision)) return this.broken();
+    let table;
+    if (applied) {
+      const list = message.sources;
+      if (!Array.isArray(list) || list.length !== this.sources.length) return this.broken();
+      table = [];
+      for (const [id, entry] of list.entries()) {
+        const bytes = job.files[id];
+        const previous = this.sources[id];
+        if (entry?.id !== id || !bytes || entry.hash !== sourceHash(bytes) || entry.size !== bytes.length ||
+            !Array.isArray(entry.lines) || !entry.lines.every(positive)) return this.broken();
+        const { text, problem } = previous.hash === entry.hash ? { text: previous.content } : decodeSource(previous.name, bytes);
+        if (problem) return this.broken(problem);
+        table.push({ ...previous, hash: entry.hash, size: entry.size, lines: new Set(entry.lines), content: text,
+          chunks: [], received: entry.size });
+      }
+    } else if (message.status === "compile" && message.source !== undefined &&
+               !(Number.isSafeInteger(message.source) && message.source >= 0 && message.source < this.sources.length)) {
+      return this.broken();
+    }
+    this.reload = null;
+    if (applied) {
+      this.revision = message.revision;
+      this.tables.set(this.revision, table);
+      this.hashes.set(this.revision, message.hash);
+      this.sources = table;
+      this.lines = new Set(message.lines);
+      // 새 판의 규칙은 비어 있다. 파일마다 남은 목록을 새 판의 줄로 다시 확인하고 조건 규칙을 다시 건다.
+      for (const [target, list] of this.breakpoints) {
+        if (!target.startsWith("source:")) continue;
+        for (const b of list) delete b.bound;
+        this.syncRules(target, [], list);
+        for (const b of list) this.event("breakpoint", { reason: "changed", breakpoint: this.describe(b, target) });
+      }
+    }
+    if (applied || message.status === "unchanged") this.refreshSources(this.sources);
+    let error = reloadErrors[message.status];
+    if (message.status === "compile" && positive(message.line) && positive(message.column) && /^E_[A-Z0-9_]+$/.test(message.code)) {
+      const where = message.source !== undefined ? this.sourceLabel(this.sources[message.source]) + " " : "";
+      error += " [" + message.code + "] " + where + message.line + "행 " + message.column + "열";
+    }
+    this.respond(job.request, error && new RequestError(error), { status: message.status, revision: this.revision });
+    if (this.stop && this.client.invalidated) this.event("invalidated", { areas: ["stacks"] });
     job.after?.();
   }
 
@@ -723,7 +861,7 @@ class SalusDebugSession {
     const site = this.probe;
     this.probe = null;
     if (this.candidates(site).some(b => errors.includes(b.id))) {
-      const where = this.sources.length ? `${this.sources[site.source].name} ${site.line}행` : `${site.line}행`;
+      const where = this.sources.length ? `${this.sourceLabel(this.sources[site.source])} ${site.line}행` : `${site.line}행`;
       this.notify(`${where} 중단점 조건을 계산할 수 없어 해당 적중을 건너뛰었습니다.`);
     }
     this.finishSite(site, true, ids);
@@ -905,18 +1043,37 @@ class SalusDebugSession {
     return result;
   }
 
-  // 연결한 소스는 디스크가 디버그 시작 때와 같으면 원본 경로로, 바뀌었거나 없어졌거나 경로를 문자열로 옮길 수 없으면
-  // 시작할 때 확인한 원문의 참조로 연다. 참조 번호는 소스 번호 + 1이며 이 세션에는 리비전이 1뿐이다.
-  linkedSource(source, fresh) {
-    if (source.file && fresh.get(source.id)) return { name: source.name, path: source.file };
-    this.publishedSources.add(source.id + 1);
-    const result = { name: source.name + " (디버그 시작 시점)", sourceReference: source.id + 1 };
+  // 연결한 소스는 디스크가 그 프레임의 판과 같으면 원본 경로로, 바뀌었거나 없어졌거나 경로를 문자열로 옮길 수 없으면
+  // 그 판의 원문 참조로 연다. 판 1의 참조 번호는 이전처럼 소스 번호 + 1이고, 판 R은 (R - 1) × 소스 수 + 번호 + 1이다.
+  linkedSource(source, fresh, revision) {
+    if (source.file && fresh.get(revision + ":" + source.id)) return { name: source.name, path: source.file };
+    const reference = (revision - 1) * this.sources.length + source.id + 1;
+    this.publishedSources.add(reference);
+    const label = revision === 1 ? " (디버그 시작 시점)" : " (리비전 " + revision + ")";
+    const result = { name: source.name + label, sourceReference: reference };
     if (source.file) result.path = source.file;
     return result;
   }
 
+  // 참조 번호가 가리키는 (판, 소스)다. 스택 응답에서 공개한 번호만 받는다.
+  referenced(reference) {
+    if (!this.publishedSources.has(reference)) return undefined;
+    if (!this.sources.length) return this.snapshots.get(reference);
+    const count = this.sources.length;
+    const table = this.tables.get(Math.floor((reference - 1) / count) + 1) || (reference <= count ? this.sources : undefined);
+    return table?.[(reference - 1) % count];
+  }
+
+  // 프레임이 실행 중인 판이다. 협상하지 않은 연결 세션은 판 1뿐이다.
+  frameRevision(frame) {
+    return this.tables.has(frame.revision) ? frame.revision : 1;
+  }
+
   frameSource(frame, fresh) {
-    if (this.sources.length) return this.linkedSource(this.sources[frame.source], fresh);
+    if (this.sources.length) {
+      const revision = this.frameRevision(frame);
+      return this.linkedSource((this.tables.get(revision) || this.sources)[frame.source], fresh, revision);
+    }
     const name = path.basename(this.program);
     if (this.snapshots.has(frame.revision) && (frame.revision !== this.revision || this.diskChanged)) {
       this.publishedSources.add(frame.revision);
@@ -1045,6 +1202,7 @@ const requests = {
     }
     this.program = args.program;
     this.fingerprint = args.scheduleFingerprint;
+    this.schedulePath = args.schedulePath;
     this.replayFile = args.replayFile;
     this.recordFile = args.recordFile;
     this.programKey = this.requestKey(args.program);
@@ -1158,8 +1316,20 @@ const requests = {
   },
 
   "salus/reload"(args, request) {
-    if (this.sources.length && !this.ended && !this.requested)
-      fail(this.replayFile ? reloadErrors["replay-linked"] : reloadErrors.linked);
+    if (this.sources.length && !this.ended && !this.requested && !this.noDebug) {
+      if (!this.linkedReload) {
+        fail(this.replayFile ? reloadErrors["replay-linked"] : this.recordFile ? reloadErrors["record-linked"]
+          : this.fingerprint || this.schedulePath ? reloadErrors.replay : reloadErrors.linked);
+      }
+      if (this.reload) fail("이미 함수 본문 적용을 기다리고 있습니다.");
+      // 현재 판의 파일마다 저장된 바이트를 한 번 읽는다. 컴파일러가 읽은 후보가 이 바이트와 다르면 stale이다.
+      const files = this.sources.map(source => {
+        try { return source.read !== undefined ? fs.readFileSync(source.read) : undefined; } catch { return undefined; }
+      });
+      this.reload = { request, source: { hash: linkedDigest(files) }, files, sent: false };
+      if (this.stop || this.bridge === "ready") this.beginReload();
+      return DEFER;
+    }
     if (!this.reloadSupport || this.ended || this.requested || this.noDebug)
       fail("일반 Salus MIR 디버그 세션과 핫 리로드를 지원하는 컴파일러가 필요합니다.");
     if (this.reload) fail("이미 함수 본문 적용을 기다리고 있습니다.");
@@ -1173,8 +1343,7 @@ const requests = {
   // 스택에서 알린 참조만 연다. 내용은 실행한 원문(디버그 시작 때 확인한 바이트)뿐이며 경로를 받아 읽지 않는다.
   source(args) {
     const reference = args.sourceReference;
-    const source = !this.publishedSources.has(reference) ? undefined
-      : this.sources.length ? this.sources[reference - 1] : this.snapshots.get(reference);
+    const source = this.referenced(reference);
     if (!source) fail("이 세션의 소스 리비전을 찾을 수 없습니다.");
     return {content: source.content, mimeType: "text/x-salus"};
   },
@@ -1186,13 +1355,19 @@ const requests = {
       try { this.diskChanged = sourceHash(fs.readFileSync(this.program)) !== this.snapshots.get(this.revision).hash; }
       catch { this.diskChanged = true; }
     }
-    // 연결한 소스는 이 응답의 프레임이 가리키는 파일만 한 번씩 디스크와 비교한다.
+    // 연결한 소스는 이 응답의 프레임이 가리키는 파일만 한 번씩 읽어, 각 프레임의 판이 가진 해시와 비교한다.
     const fresh = new Map();
+    const disk = new Map();
     for (const frame of frames) {
-      const source = this.sources[frame.source];
-      if (!source || fresh.has(source.id)) continue;
-      try { fresh.set(source.id, !!source.file && sourceHash(fs.readFileSync(source.file)) === source.hash); }
-      catch { fresh.set(source.id, false); }
+      const revision = this.frameRevision(frame);
+      const source = (this.tables.get(revision) || this.sources)[frame.source];
+      const key = revision + ":" + frame.source;
+      if (!source || fresh.has(key)) continue;
+      if (!disk.has(source.id)) {
+        try { disk.set(source.id, source.file ? sourceHash(fs.readFileSync(source.file)) : undefined); }
+        catch { disk.set(source.id, undefined); }
+      }
+      fresh.set(key, !!source.file && disk.get(source.id) === source.hash);
     }
     const start = Number.isSafeInteger(args.startFrame) && args.startFrame > 0 ? args.startFrame : 0;
     const end = Number.isSafeInteger(args.levels) && args.levels > 0 ? start + args.levels : frames.length;
@@ -1260,4 +1435,4 @@ const requests = {
   }
 };
 
-module.exports = { SalusDebugSession };
+module.exports = { SalusDebugSession, participates };

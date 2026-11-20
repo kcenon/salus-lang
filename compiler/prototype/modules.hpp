@@ -11,6 +11,7 @@
 #include "syntax.hpp"
 
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -30,6 +31,12 @@ struct File {
 // 가져온 모듈을 읽을 때마다 files에 먼저 추가하므로, 실패해도 진단의 file 번호를 경로로 바꿀 수 있다.
 // root가 없으면(디렉터리 없는 이름으로 받은 표준 입력) 로컬 import를 E_MODULE_UNSUPPORTED로 거부한다.
 void link(Program& entry, const std::optional<std::filesystem::path>& root, std::vector<File>& files);
+
+// 가져온 모듈의 원문을 경로로 얻는다. 없으면 nullopt(E_MODULE_NOT_FOUND)다. 위 link는 디스크에서 읽는다.
+// 핫 리로드는 이미 읽어 둔 후보 바이트만 내주는 함수를 넘겨, 디스크를 두 번 읽지 않고 같은 로더로 연결한다.
+using Reader = std::function<std::optional<std::string>(const std::string& path)>;
+void link(Program& entry, const std::optional<std::filesystem::path>& root, std::vector<File>& files,
+          const Reader& read);
 
 // 파일에서 읽은 text를 시작 소스로 파싱하고 연결한다. root를 생략하면 path가 있는 디렉터리가 모듈 뿌리다.
 // test·trace가 디렉터리의 각 소스를 독립 프로그램으로 다룰 때 쓴다. files는 위 link와 같이 채운다.

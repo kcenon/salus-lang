@@ -155,7 +155,7 @@
         },
         "salus.debug.reloadOnSave": {
           "type": "boolean", "default": false, "scope": "resource",
-          "description": "일반 MIR 디버깅 중 원본을 저장하면 다음 실행 지점에서 함수 본문을 적용합니다."
+          "description": "일반 MIR 디버깅 중 원본(여러 파일 프로그램에서는 시작 소스나 실제로 읽은 모듈 파일)을 저장하면 다음 실행 지점에서 함수 본문을 적용합니다."
         },
         "salus.run.engine": {
           "type": "string", "enum": ["ast", "mir", "native"], "default": "ast", "scope": "resource",

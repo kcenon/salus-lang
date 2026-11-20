@@ -150,7 +150,7 @@ private:
             const Function& declared = origin.functions.at(index);
             if (!retained) {
                 retained = live.image();
-                lease = live.retain_async(declared.name);
+                lease = live.retain_async(declared.pos.file, declared.name);
             }
             image = &retained->code;
             // 가져온 여러 모듈이 같은 이름의 함수를 정의하므로 정의한 파일까지 맞춰 찾는다.
@@ -726,7 +726,7 @@ private:
             captured.push_back(transfer(frame, inst.args[i]));
         }
         const Module& module = *frame.image;
-        auto lease = debugger_ && debugger_->live ? debugger_->live->retain_async(callee.name) : nullptr;
+        auto lease = debugger_ && debugger_->live ? debugger_->live->retain_async(callee.pos.file, callee.name) : nullptr;
         std::ostream& out = out_;
         std::ostream& audit = audit_;
         std::ostream* hits = hits_;

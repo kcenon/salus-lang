@@ -1161,9 +1161,8 @@ test("VS Code breakpoints in two modules with the same line, column and local na
   assert.deepEqual([latest(ids["care/clock.sal"]).verified, latest(ids["care/clock.sal"]).message],
     [false, "이 디버그 세션에서 실행하는 파일이 아닙니다."]);
   assert.deepEqual(frames(await c.stack()), [["twice", file("app.sal"), 5, 5], ["main", file("app.sal"), 11, 5]]);
-  const reload = await c.raw("salus/reload");
-  assert.equal(reload.success, false);
-  assert.match(reload.message, /핫 리로드를 지원하지 않습니다/);
+  // 바뀐 바이트가 없으면 같은 판이다(여러 파일 핫 리로드는 아래 시험들).
+  assert.deepEqual(await c.request("salus/reload"), { status: "unchanged", revision: 1 });
   // 왼쪽 모듈의 같은 줄은 n == 2로 지나간다. 줄 번호만 비교하면 여기서 멈춘다.
   const second = (await c.step("continue"));
   assert.deepEqual(second.hitBreakpointIds, [ids["ward/right.sal"]]);
@@ -1180,6 +1179,423 @@ test("VS Code breakpoints in two modules with the same line, column and local na
   assert.equal(c.history.filter(m => m.event === "stopped").length, 2);
   assert.equal(c.history.find(m => m.event === "exited").body.exitCode, 0);
   assert.equal(c.stdout, "body\n");
+});
+
+// ----- 여러 파일 핫 리로드(리비전별 소스 표 판 1) -----------------------------------------------------------------
+// 두 모듈은 같은 줄·열에 같은 함수 이름과 지역 이름을 쓴다. 판을 섞으면 다른 모듈의 원문이나 줄에서 멈춘다.
+const twinModule = name => `module ward.${name};\n\nexport fn twice(n: i32) -> i32 {\n    let k: i32 = n + n;\n    k\n}\n`;
+const twinTree = () => ({
+  "app.sal": "module app;\nimport ward.left;\nimport ward.right;\nfn main() {\n" +
+    "    io::println(left::twice(1));\n    io::println(right::twice(1));\n" +
+    "    io::println(left::twice(2));\n    io::println(right::twice(2));\n}\n",
+  "ward/left.sal": twinModule("left"), "ward/right.sal": twinModule("right"), "ward/unused.sal": twinModule("unused")
+});
+
+test("a linked reload applies saved edits of two modules as one revision and the stopped frame keeps its original text", async t => {
+  const commands = [];
+  const c = new Client(t, null, { files: twinTree(), entry: "app.sal",
+    observeCommands: text => commands.push(...String(text).split("\n").filter(Boolean)) });
+  const file = name => path.join(c.directory, name);
+  const original = { left: fs.readFileSync(file("ward/left.sal"), "utf8"), right: fs.readFileSync(file("ward/right.sal"), "utf8") };
+  const early = await startLinked(c, { "ward/left.sal": [{ line: 5 }], "ward/right.sal": [{ line: 5, condition: "n == 2" }] });
+  const participants = c.history.find(m => m.event === "salus/sources").body.files.map(f => f.path);
+  assert.deepEqual(participants, [file("app.sal"), file("ward/left.sal"), file("ward/right.sal")]);
+  assert.deepEqual(commands.slice(0, 2), ["sources 1", "revisions 1"]);
+  await c.event("stopped");
+  assert.deepEqual(frames(await c.stack()), [["ward.left::twice", file("ward/left.sal"), 5, 5], ["main", file("app.sal"), 5, 5]]);
+  assert.deepEqual(await c.request("salus/reload"), { status: "unchanged", revision: 1 });
+  fs.writeFileSync(file("ward/left.sal"), original.left.replace("n + n", "n * 10"));
+  fs.writeFileSync(file("ward/right.sal"), original.right.replace("n + n", "n * 100"));
+  assert.deepEqual(await c.request("salus/reload"), { status: "applied", revision: 2 });
+  const reloads = commands.filter(line => line.startsWith("reload "));
+  assert.equal(reloads.length, 2);
+  // 조건 규칙은 새 판에 같은 파일의 같은 줄로 다시 건다. 다른 모듈의 같은 줄 번호로 옮기지 않는다.
+  assert.ok(commands.slice(commands.indexOf(reloads[1])).some(line => /^bp \d+ 2:5\th\tcn == 2$/.test(line)), commands.join("\n"));
+  const [active, caller] = await c.stack();
+  assert.equal(active.name, "ward.left::twice");
+  assert.equal(active.source.name, "left.sal (디버그 시작 시점)");
+  assert.equal((await c.request("source", { sourceReference: active.source.sourceReference })).content, original.left);
+  assert.deepEqual([caller.source.path, caller.source.sourceReference], [file("app.sal"), undefined]);
+  assert.equal((await c.locals(active)).values.k, "2");
+  // right::twice(1)은 새 판(n * 100)이고 조건 n == 2가 거짓이다. 다음 정지는 새 판의 left::twice(2)다.
+  assert.deepEqual((await c.step("continue")).hitBreakpointIds, [early["ward/left.sal"][0].id]);
+  const [fresh] = await c.stack();
+  assert.deepEqual([fresh.source.path, fresh.source.sourceReference, fresh.line, fresh.column], [file("ward/left.sal"), undefined, 5, 5]);
+  assert.equal((await c.locals(fresh)).values.k, "20");
+  assert.deepEqual((await c.step("continue")).hitBreakpointIds, [early["ward/right.sal"][0].id]);
+  assert.equal((await c.locals((await c.stack())[0])).values.k, "200");
+  // 공개하지 않은 (판, 파일)의 참조는 열지 않는다.
+  assert.equal((await c.raw("source", { sourceReference: 2 * 3 + 2 })).success, false);
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  assert.equal(c.stdout, "2\n100\n20\n200\n");
+});
+
+test("failed linked reloads change no code, breakpoint or source and a corrected save applies once", async t => {
+  const c = new Client(t, null, { files: twinTree(), entry: "app.sal" });
+  const file = name => path.join(c.directory, name);
+  const right = fs.readFileSync(file("ward/right.sal"), "utf8");
+  await startLinked(c, { "ward/left.sal": [{ line: 5 }] });
+  await c.event("stopped");
+  const refuse = async (edit, pattern) => {
+    edit();
+    const answer = await c.raw("salus/reload");
+    assert.equal(answer.success, false);
+    assert.match(answer.message, pattern);
+  };
+  // 새 바이트의 오류 위치는 그 파일의 이름과 줄·UTF-16 열이다(보조 평면 문자 하나는 두 단위).
+  await refuse(() => fs.writeFileSync(file("ward/right.sal"), right.replace("let k: i32 = n + n;", "/* 😀 */ let k: i32 = n +;")),
+    /수정한 소스를 검사하지 못했습니다\. \[E_SYNTAX\] right\.sal 4행 30열/);
+  await refuse(() => fs.writeFileSync(file("ward/right.sal"), right.replace("export fn", "fn")), /재시작하세요/);
+  await refuse(() => fs.writeFileSync(file("ward/right.sal"), right.replace("module ward.right;", "module ward.right;\nimport ward.unused;")),
+    /연결한 파일 묶음, 모듈 이름, import 또는 읽는 순서가 바뀌었습니다/);
+  await refuse(() => fs.rmSync(file("ward/right.sal")), /\[E_MODULE_NOT_FOUND\] app\.sal 3행 8열/);
+  // 실패한 시도는 판·원문·정지 위치를 바꾸지 않는다. 같은 정지에서 고친 저장을 적용한다.
+  const [kept] = await c.stack();
+  assert.deepEqual([kept.name, kept.line, kept.source.path, kept.source.sourceReference], ["ward.left::twice", 5, file("ward/left.sal"), undefined]);
+  fs.writeFileSync(file("ward/right.sal"), right.replace("n + n", "n - 1"));
+  assert.deepEqual(await c.request("salus/reload"), { status: "applied", revision: 2 });
+  await c.request("continue", { threadId: 1 });
+  await c.event("stopped");
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  assert.equal(c.stdout, "2\n0\n4\n1\n");
+});
+
+test("a linked reload is stale when the compiler reads bytes other than the ones the adapter confirmed", async t => {
+  const c = new Client(t, null, { files: twinTree(), entry: "app.sal", observeCommands: text => {
+    // 어댑터가 읽고 식별값을 계산한 뒤, 처리계가 읽기 전에 다른 저장이 끼어든다.
+    if (String(text).startsWith("reload ")) fs.writeFileSync(path.join(c.directory, "ward/left.sal"), twinModule("left").replace("n + n", "n * 3"));
+  } });
+  await startLinked(c, { "ward/left.sal": [{ line: 5 }] });
+  await c.event("stopped");
+  fs.writeFileSync(path.join(c.directory, "ward/left.sal"), twinModule("left").replace("n + n", "n * 7"));
+  const stale = await c.raw("salus/reload");
+  assert.deepEqual([stale.success, stale.message], [false, "저장한 뒤 파일이 다시 변경되었습니다. 다시 적용하세요."]);
+  await c.request("continue", { threadId: 1 });
+  await c.event("stopped");
+  assert.equal((await c.locals((await c.stack())[0])).values.k, "4");
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  assert.equal(c.stdout, "2\n2\n4\n4\n");
+});
+
+test("a linked reload whose compiler ends before answering is never reported as applied", async t => {
+  const c = new Client(t, null, { files: twinTree(), entry: "app.sal", observeCommands: text => {
+    if (String(text).startsWith("reload ")) c.child.kill("SIGKILL");
+  } });
+  await startLinked(c, { "ward/left.sal": [{ line: 5 }] });
+  await c.event("stopped");
+  fs.writeFileSync(path.join(c.directory, "ward/left.sal"), twinModule("left").replace("n + n", "n * 10"));
+  const answer = await c.raw("salus/reload");
+  assert.deepEqual([answer.success, answer.message], [false, "적용 전에 디버그 세션이 끝났습니다."]);
+  await c.event("terminated");
+  assert.equal(c.history.some(m => m.command === "salus/reload" && m.success), false);
+  assert.equal(c.history.some(m => m.event === "invalidated"), false);
+});
+
+// 로더의 같은 논리 경로 ward/pump.sal이 가리키는 실제 파일이 바뀌는 경우다. 적용하거나 같은 바이트를 확인한 뒤에는 지금
+// 가리키는 파일이 참여 파일이고 그 경로로 처음 건 중단점도 이 세션의 소스가 된다. 이미 소스로 정한 요청 경로는 원래 소스
+// 번호와 적중 횟수를 그대로 쓴다. 저장 시 적용은 적용 전에도 링크가 지금 가리키는 파일의 저장에만 반응한다.
+const { participates } = require("../src/debug-adapter.cjs");
+test("a retargeted module link is followed by reload, auto-save eligibility and breakpoints without moving bound rules", async t => {
+  const pump = n => `module ward.pump;\nexport fn pick(n: i32) -> i32 {\n    let answer = n + ${n};\n    answer\n}\n`;
+  const c = new Client(t, null, { entry: "app.sal", files: {
+    "app.sal": "module app;\nimport ward.pump;\nfn main() {\n    io::println(pump::pick(1));\n" +
+      "    io::println(pump::pick(2));\n    io::println(pump::pick(3));\n}\n",
+    "first.sal": pump(1), "second.sal": pump(20), "copy.sal": pump(20), "other.sal": "module unrelated;\n" } });
+  const file = name => path.join(c.directory, name);
+  const link = file("ward/pump.sal");
+  fs.mkdirSync(path.dirname(link));
+  fs.symlinkSync(file("first.sal"), link);
+  const retarget = name => { fs.rmSync(link); fs.symlinkSync(file(name), link); };
+  await startLinked(c, {}, { stopOnEntry: true });
+  await c.event("stopped");
+  const announced = () => c.history.filter(m => m.event === "salus/sources").at(-1).body.files;
+  const eligible = () => ["ward/pump.sal", "first.sal", "second.sal", "copy.sal", "other.sal"].map(name => participates(announced(), file(name)));
+  assert.deepEqual(eligible(), [true, true, false, false, false]);
+  // 링크만 바꾼 저장도 적용 전에 새 대상의 저장을 참여로 본다(첫 자동 적용). 이전 대상은 더는 해당하지 않는다.
+  retarget("second.sal");
+  assert.deepEqual(eligible(), [true, false, true, false, false]);
+  const rules = [{ line: 3, hitCondition: "2" }, { line: 4, hitCondition: "1" }];
+  const [early, pause] = (await c.request("setBreakpoints", { source: { path: file("second.sal") }, breakpoints: rules })).breakpoints;
+  for (const b of [early, pause]) assert.deepEqual([b.verified, b.message], [false, "이 디버그 세션에서 실행하는 파일이 아닙니다."]);
+  const announcements = c.history.filter(m => m.event === "salus/sources").length;
+  assert.deepEqual(await c.request("salus/reload"), { status: "applied", revision: 2 });
+  assert.equal(c.history.filter(m => m.event === "salus/sources").length, announcements + 1);
+  assert.equal(announced().find(f => f.path === link).real, fs.realpathSync.native(file("second.sal")));
+  // 세션 파일이 된 경로의 조건 규칙을 새 판에 걸고, 처리계가 확인하면 확인됨으로 알린다.
+  await c.take("migrated breakpoint", m => m.event === "breakpoint" && m.body.breakpoint.id === early.id && m.body.breakpoint.verified);
+  // pick(1)은 3행의 첫 방문이라 지나가고 4행에서 멈춘다. 같은 바이트의 다른 파일로 링크를 바꾸면 판은 그대로다.
+  assert.deepEqual((await c.step("continue")).hitBreakpointIds, [pause.id]);
+  retarget("copy.sal");
+  assert.deepEqual(await c.request("salus/reload"), { status: "unchanged", revision: 2 });
+  assert.deepEqual(eligible(), [true, false, false, true, false]);
+  // 이미 소스로 정한 second.sal 경로의 재전송은 같은 규칙(id·적중 횟수)이다. 두 번째 방문에서 멈추면 횟수가 이어졌다.
+  const again = (await c.request("setBreakpoints", { source: { path: file("second.sal") }, breakpoints: rules })).breakpoints;
+  assert.deepEqual(again.map(b => [b.id, b.verified]), [[early.id, true], [pause.id, true]]);
+  const second = await c.step("continue");
+  assert.deepEqual(second.hitBreakpointIds, [early.id]);
+  const [frame] = await c.stack();
+  assert.deepEqual([frame.name, frame.source.path, frame.line], ["ward.pump::pick", link, 3]);
+  assert.equal((await c.request("evaluate", { expression: "n", frameId: frame.id, context: "watch" })).result, "2");
+  (await c.request("setBreakpoints", { source: { path: file("second.sal") }, breakpoints: [] })).breakpoints;
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  assert.equal(c.stdout, "21\n22\n23\n");
+});
+
+// 링크를 잠시 지웠거나 대상이 없는 링크로 바꾼 동안에는 로더가 그 경로로 어느 파일도 읽지 못한다. 그때 이전 대상(first.sal)의
+// 저장은 참여가 아니다(마지막으로 알린 실제 경로로 대신 판정하지 않는다). 로더의 어휘 경로 자체의 저장은 계속 참여다. 새
+// 파일로 링크를 복구하면 그 저장만 참여가 되고 적용한 판이 새 본문을 실행한다.
+test("a deleted or dangling module link stops matching its previous target until the link is restored", async t => {
+  const pump = n => `module ward.pump;\nexport fn pick(n: i32) -> i32 {\n    let answer = n + ${n};\n    answer\n}\n`;
+  const c = new Client(t, null, { entry: "app.sal", files: {
+    "app.sal": "module app;\nimport ward.pump;\nfn main() {\n    io::println(pump::pick(1));\n    io::println(pump::pick(2));\n}\n",
+    "first.sal": pump(1) } });
+  const file = name => path.join(c.directory, name);
+  const link = file("ward/pump.sal");
+  fs.mkdirSync(path.dirname(link));
+  fs.symlinkSync(file("first.sal"), link);
+  await startLinked(c, {}, { stopOnEntry: true });
+  await c.event("stopped");
+  const announced = () => c.history.filter(m => m.event === "salus/sources").at(-1).body.files;
+  const eligible = () => ["ward/pump.sal", "first.sal", "fresh.sal"].map(name => participates(announced(), file(name)));
+  assert.deepEqual(eligible(), [true, true, false]);
+  fs.rmSync(link);
+  assert.deepEqual(eligible(), [true, false, false]);
+  fs.symlinkSync(file("missing.sal"), link);
+  assert.deepEqual(eligible(), [true, false, false]);
+  fs.rmSync(link);
+  fs.writeFileSync(file("fresh.sal"), pump(30));
+  fs.symlinkSync(file("fresh.sal"), link);
+  assert.deepEqual(eligible(), [true, false, true]);
+  assert.deepEqual(await c.request("salus/reload"), { status: "applied", revision: 2 });
+  assert.equal(announced().find(f => f.path === link).real, fs.realpathSync.native(file("fresh.sal")));
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  assert.equal(c.stdout, "31\n32\n");
+});
+
+// 서로 다른 두 모듈의 같은 이름 파일(west/common.sal, east/common.sal)의 같은 행·UTF-16 열 오류는 논리 모듈 이름으로
+// 구별한다. 파일 이름이 유일하면 이전 표시 그대로다.
+test("compile errors in two same-named module files at the same UTF-16 position name their logical modules", async t => {
+  const common = (side, value) => `﻿module ${side}.common;\r\nexport fn value() -> i32 {\r\n    /* 한😀 */ ${value}\r\n}\r\n`;
+  const files = { "app.sal": "module app;\nimport west.door;\nimport east.room;\nfn main() {\n" +
+    "    io::println(door::read());\n    io::println(room::read());\n}\n" };
+  for (const [side, via, value] of [["west", "door", 11], ["east", "room", 22]]) {
+    files[`${side}/${via}.sal`] = `module ${side}.${via};\nimport ${side}.common;\nexport fn read() -> i32 { common::value() }\n`;
+    files[`${side}/common.sal`] = common(side, value);
+  }
+  const c = new Client(t, null, { files, entry: "app.sal" });
+  await startLinked(c, {}, { stopOnEntry: true });
+  await c.event("stopped");
+  const messages = [];
+  for (const [side, value] of [["west", 11], ["east", 22]]) {
+    const target = path.join(c.directory, side, "common.sal");
+    fs.writeFileSync(target, common(side, "no_value()"));
+    const answer = await c.raw("salus/reload");
+    assert.equal(answer.success, false);
+    messages.push(answer.message);
+    fs.writeFileSync(target, common(side, value));
+  }
+  assert.deepEqual(messages, ["west.common", "east.common"].map(module =>
+    `수정한 소스를 검사하지 못했습니다. [E_NAME] common.sal (${module}) 3행 15열`));
+  fs.writeFileSync(path.join(c.directory, "west/door.sal"), files["west/door.sal"].replace("common::value()", "unknown()"));
+  assert.match((await c.raw("salus/reload")).message, /\[E_NAME\] door\.sal 3행 \d+열$/);
+  fs.writeFileSync(path.join(c.directory, "west/door.sal"), files["west/door.sal"]);
+  assert.deepEqual(await c.request("salus/reload"), { status: "unchanged", revision: 1 });
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  assert.equal(c.stdout, "11\n22\n");
+});
+
+// 처리계가 같은 바이트(unchanged)라고 답해도 어댑터가 읽은 후보의 지문이 현재 판과 다르면 그 답을 믿지 않는다. 적용했거나
+// 바뀌지 않았다고 알리지 않고 세션을 끝낸다(대역 브리지).
+test("an unchanged reply for a candidate that differs from the current revision is never reported as a success", async t => {
+  const directory = writeTree(t, twinTree());
+  const files = ["app.sal", "ward/left.sal", "ward/right.sal"].map(name => path.join(directory, name));
+  const texts = files.map(name => fs.readFileSync(name));
+  const framed = Buffer.concat([Buffer.from("salus-linked-sources-v1\n"), ...texts.flatMap(b => [Buffer.from(b.length + ":"), b])]);
+  const combined = sha256(framed);
+  const script = path.join(directory, "bridge.cjs");
+  fs.writeFileSync(script, `
+const fs = require("node:fs");
+const send = event => fs.writeSync(4, JSON.stringify(event) + "\\n");
+const files = ${JSON.stringify(files)}, hashes = ${JSON.stringify(texts.map(sha256))}, sizes = ${JSON.stringify(texts.map(b => b.length))};
+send({event: "ready", breakpointRules: true, panicBreakpoints: true, dataBreakpoints: true, hotReload: false, revision: 1,
+  hash: "${combined}", lines: [5], linkedSources: 3, linkedReload: 1});
+let buffer = "";
+fs.createReadStream(null, {fd: 3, encoding: "utf8"}).on("data", text => {
+  buffer += text;
+  for (let end; (end = buffer.indexOf("\\n")) >= 0; buffer = buffer.slice(end + 1)) {
+    const line = buffer.slice(0, end);
+    if (line === "sources 1") files.forEach((p, id) => send({event: "source", id, path: p, module: ["", "ward.left", "ward.right"][id],
+      hash: hashes[id], size: sizes[id], lines: id ? [4, 5] : [5]}));
+    if (line === "go") send({event: "site", task: 1, frame: 1, depth: 1, source: 0, line: 5, column: 5, lineEntry: true});
+    if (line === "stack") send({event: "stack", frames: [{id: 1, name: "main", source: 0, line: 5, column: 5, locals: []}]});
+    if (line.startsWith("reload ")) send({event: "reloaded", status: "unchanged", revision: 1, hash: "${combined}", lines: [5]});
+  }
+});`);
+  const c = new Client(t, null, { files: { "app.sal": texts[0].toString() }, entry: "app.sal", binary: process.execPath, prefix: [script] });
+  c.program = files[0];
+  await startLinked(c, {}, { stopOnEntry: true });
+  await c.event("stopped");
+  fs.writeFileSync(files[1], twinModule("left").replace("n + n", "n * 10"));
+  const answer = await c.raw("salus/reload");
+  assert.deepEqual([answer.success, answer.message], [false, "적용 전에 디버그 세션이 끝났습니다."]);
+  await c.event("terminated");
+  assert.equal(c.history.some(m => m.command === "salus/reload" && m.success), false);
+});
+
+test("a deleted module keeps the historic text of each revision for the frames that ran it", async t => {
+  const c = new Client(t, null, { files: twinTree(), entry: "app.sal" });
+  const file = name => path.join(c.directory, name);
+  await startLinked(c, { "ward/left.sal": [{ line: 5 }] });
+  await c.event("stopped");
+  const edited = twinModule("left").replace("n + n", "n * 10");
+  fs.writeFileSync(file("ward/left.sal"), edited);
+  assert.equal((await c.request("salus/reload")).revision, 2);
+  await c.request("continue", { threadId: 1 });
+  await c.event("stopped");
+  fs.rmSync(file("ward/left.sal"));
+  const [frame] = await c.stack();
+  assert.equal(frame.source.name, "left.sal (리비전 2)");
+  assert.equal(frame.source.sourceReference, 3 + 1 + 1);
+  assert.equal((await c.request("source", { sourceReference: frame.source.sourceReference })).content, edited);
+  const pinned = await c.request("setBreakpoints", { source: frame.source, breakpoints: [{ line: 4 }] });
+  assert.equal(pinned.breakpoints[0].verified, false);
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  assert.equal(c.stdout, "2\n2\n20\n4\n");
+});
+
+test("a linked reload works under a directory named with a literal ${...} and non-ASCII text", async t => {
+  const base = "${workspaceFolder} 연결/";
+  const files = Object.fromEntries(Object.entries(twinTree()).map(([name, text]) => [base + name, text]));
+  const c = new Client(t, null, { files, entry: base + "app.sal" });
+  const left = path.join(c.directory, base, "ward/left.sal");
+  await startLinked(c, { [base + "ward/left.sal"]: [{ line: 5 }] });
+  await c.event("stopped");
+  fs.writeFileSync(left, twinModule("left").replace("n + n", "n * 10"));
+  assert.deepEqual(await c.request("salus/reload"), { status: "applied", revision: 2 });
+  assert.equal((await c.stack())[0].source.name, "left.sal (디버그 시작 시점)");
+  await c.request("continue", { threadId: 1 });
+  await c.event("stopped");
+  const [fresh] = await c.stack();
+  assert.deepEqual([fresh.source.path, fresh.source.sourceReference], [left, undefined]);
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  assert.equal(c.stdout, "2\n2\n20\n4\n");
+});
+
+test("reloadOnSave participants are the loaded files, matched by their path or the real path they follow now", async t => {
+  const directory = writeTree(t, twinTree());
+  const real = fs.realpathSync.native(path.join(directory, "ward/left.sal"));
+  const alias = path.join(directory, "alias.sal");
+  fs.symlinkSync(path.join(directory, "ward/left.sal"), alias);
+  const files = [{ path: path.join(directory, "app.sal"), real: fs.realpathSync.native(path.join(directory, "app.sal")) },
+    { path: path.join(directory, "ward/left.sal"), real }];
+  assert.equal(participates(files, path.join(directory, "ward", "..", "app.sal")), true);
+  assert.equal(participates(files, alias), true);
+  assert.equal(participates(files, path.join(directory, "ward/unused.sal")), false);
+  assert.equal(participates(files, "ward/left.sal"), false);
+  assert.equal(participates(undefined, path.join(directory, "app.sal")), false);
+  // 어휘 경로를 지금 따라갈 수 없는 항목의 이전 실제 경로는 별칭 판정에 쓰지 않는다. 어휘 경로 자체는 그대로 참여다.
+  const gone = [{ path: path.join(directory, "ward/gone.sal"), real }];
+  assert.equal(participates(gone, alias), false);
+  assert.equal(participates(gone, real), false);
+  assert.equal(participates(gone, path.join(directory, "ward/gone.sal")), true);
+});
+
+// 직전 판(17cad04) 어댑터는 연결 세션에서 판을 협상하지 않는다. 이 처리계는 그 클라이언트에 새 판 명령·이벤트를 보내지
+// 않으며, 이 어댑터는 판을 제안하지 않는 직전 처리계(SALUS_BASELINE_LINKED_RELOAD_COMPILER)와 이전처럼 거부한다.
+const LINKED_RELOAD_BASELINE = "17cad04c4836cf53e52923fd22c030119ffa9dec";
+test("linked hot reload is negotiated only between this adapter and this compiler", async t => {
+  const repo = path.resolve(__dirname, "../../..");
+  const old = spawnSync("git", ["-C", repo, "show", LINKED_RELOAD_BASELINE + ":editors/vscode/src/debug-adapter.cjs"]);
+  if (old.status !== 0) return t.skip("the parent adapter needs the repository history");
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "salus parent adapter "));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(directory, "debug-adapter.cjs"), old.stdout);
+  const { SalusDebugSession: ParentSession } = require(path.join(directory, "debug-adapter.cjs"));
+  const wire = [];
+  const commands = [];
+  const parent = new Client(t, null, { files: twinTree(), entry: "app.sal", Session: ParentSession,
+    observeBridge: chunk => wire.push(String(chunk)), observeCommands: text => commands.push(...String(text).split("\n").filter(Boolean)) });
+  await startLinked(parent, { "ward/left.sal": [{ line: 5 }] });
+  await parent.event("stopped");
+  fs.writeFileSync(path.join(parent.directory, "ward/left.sal"), twinModule("left").replace("n + n", "n * 10"));
+  const refused = await parent.raw("salus/reload");
+  assert.equal(refused.success, false);
+  await parent.request("continue", { threadId: 1 });
+  await parent.event("stopped");
+  assert.equal((await parent.locals((await parent.stack())[0])).values.k, "4");
+  await parent.request("continue", { threadId: 1 });
+  await parent.event("terminated");
+  assert.equal(parent.stdout, "2\n2\n4\n4\n");
+  assert.ok(!commands.some(line => line.startsWith("revisions") || line.startsWith("reload")), commands.join("\n"));
+  const events = wire.join("").trim().split("\n").map(line => JSON.parse(line));
+  assert.equal(events.find(e => e.event === "ready").hotReload, false);
+  assert.ok(events.every(e => e.revision === undefined || e.event === "ready") &&
+    events.every(e => e.event !== "reloaded"), "the parent client never receives a new revision");
+  const baseline = process.env.SALUS_BASELINE_LINKED_RELOAD_COMPILER;
+  if (!baseline) return;
+  const sent = [];
+  const c = new Client(t, null, { files: twinTree(), entry: "app.sal", binary: baseline,
+    observeCommands: text => sent.push(...String(text).split("\n").filter(Boolean)) });
+  await startLinked(c, { "ward/left.sal": [{ line: 5 }] });
+  await c.event("stopped");
+  const answer = await c.raw("salus/reload");
+  assert.deepEqual([answer.success, answer.message], [false, "이 Salus 실행 파일은 여러 파일 프로그램의 함수 본문 적용(핫 리로드)을 " +
+    "지원하지 않습니다. Salus를 갱신하거나, 수정한 모듈을 실행하려면 디버그 세션을 다시 시작하세요."]);
+  assert.ok(!sent.some(line => line.startsWith("revisions") || line.startsWith("reload")), sent.join("\n"));
+  assert.equal(c.history.some(m => m.event === "salus/sources"), false);
+  await c.request("continue", { threadId: 1 });
+  await c.event("stopped");
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  assert.equal(c.stdout, "2\n2\n4\n4\n");
+});
+
+test("recorded, replayed and pinned linked sessions refuse to reload without sending a reload", async t => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), "salus reload state "));
+  t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  const sent = [];
+  const record = path.join(state, "linked.salrec");
+  const c = new Client(t, null, { files: twinTree(), entry: "app.sal", state,
+    observeCommands: text => sent.push(...String(text).split("\n").filter(Boolean)) });
+  await startLinked(c, { "ward/left.sal": [{ line: 5 }] }, { recordFile: record });
+  await c.event("stopped");
+  const answer = await c.raw("salus/reload");
+  assert.deepEqual([answer.success, answer.message.startsWith("기록하는 디버그 세션은")], [false, true]);
+  assert.ok(!sent.some(line => line.startsWith("revisions") || line.startsWith("reload")), sent.join("\n"));
+  await c.request("continue", { threadId: 1 });
+  await c.event("stopped");
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  assert.equal(c.stdout, "2\n2\n4\n4\n");
+  const replay = new Client(t, null, { files: twinTree(), entry: "app.sal", state });
+  await startLinked(replay, { "ward/left.sal": [{ line: 5 }] }, { replayFile: record });
+  await replay.event("stopped");
+  assert.match((await replay.raw("salus/reload")).message, /^실행 기록 재생은/);
+  await replay.request("continue", { threadId: 1 });
+  await replay.event("stopped");
+  await replay.request("continue", { threadId: 1 });
+  await replay.event("terminated");
+  assert.equal(replay.stdout, "2\n2\n4\n4\n");
+  // 스케줄 경로를 고정한 세션도 증인을 바꾸지 않도록 판 1에 고정한다.
+  const pinned = new Client(t, null, { files: twinTree(), entry: "app.sal", state,
+    observeCommands: text => sent.push(...String(text).split("\n").filter(Boolean)) });
+  await startLinked(pinned, { "ward/left.sal": [{ line: 5 }] }, { schedulePath: "v1" });
+  await pinned.event("stopped");
+  assert.equal((await pinned.raw("salus/reload")).message, "결정적 재생에서는 소스가 고정됩니다. 일반 F5 세션에서 적용하세요.");
+  assert.ok(!sent.some(line => line.startsWith("revisions") || line.startsWith("reload")), sent.join("\n"));
+  await pinned.request("continue", { threadId: 1 });
+  await pinned.event("stopped");
+  await pinned.request("continue", { threadId: 1 });
+  await pinned.event("terminated");
+  assert.equal(pinned.stdout, "2\n2\n4\n4\n");
 });
 
 test("linked stepping crosses modules by frame and a panic stops in the library before unwinding", async t => {
@@ -1425,7 +1841,7 @@ test("a source under a non-UTF-8 directory is opened only by reference with its 
   const library = "module lib.calc;\nexport fn half(n: i32) -> i32 {\n    let h = n / 2;\n    h\n}\n";
   fs.writeFileSync(Buffer.concat([raw, Buffer.from("/lib/calc.sal")]), library);
   const program = Buffer.concat([raw, Buffer.from("/app.sal")]);
-  fs.writeFileSync(program, "module app;\nimport lib.calc;\nfn main() { io::println(calc::half(8)); }\n");
+  fs.writeFileSync(program, "module app;\nimport lib.calc;\nfn main() {\n    io::println(calc::half(8));\n    io::println(calc::half(8));\n}\n");
   // Node의 실행 인수는 문자열만 받으므로 셸의 printf로 원래 바이트를 만들어 넘긴다.
   const shell = ["-c", 'exec "$0" debug --editor "$(printf "%s/r\\377w/app.sal" "$SALUS_RAW_PARENT")"'];
   process.env.SALUS_RAW_PARENT = parent;
@@ -1450,9 +1866,18 @@ test("a source under a non-UTF-8 directory is opened only by reference with its 
   assert.equal(half.source.path, undefined);
   assert.ok(positive(half.source.sourceReference));
   assert.equal((await c.request("source", { sourceReference: half.source.sourceReference })).content, library);
+  // 원래 바이트의 경로로 읽은 저장을 새 판으로 적용한다. 새 판의 프레임도 그 판의 원문 참조로만 연다.
+  const edited = library.replace("n / 2", "n / 4");
+  fs.writeFileSync(Buffer.concat([raw, Buffer.from("/lib/calc.sal")]), edited);
+  assert.deepEqual(await c.request("salus/reload"), { status: "applied", revision: 2 });
+  await c.step("stepOut");
+  await c.step("stepIn");
+  const [later] = await c.stack();
+  assert.deepEqual([later.name, later.source.path, later.source.name], ["lib.calc::half", undefined, "calc.sal (리비전 2)"]);
+  assert.equal((await c.request("source", { sourceReference: later.source.sourceReference })).content, edited);
   await c.request("continue", { threadId: 1 });
   await c.event("terminated");
-  assert.equal(c.stdout, "4\n");
+  assert.equal(c.stdout, "4\n2\n");
 });
 
 // 중단점의 파일은 요청 경로와 소스 표의 선언 경로로 정한다. ward/air.sal은 body.sal을 가리키는 심볼릭 링크이고
@@ -2171,7 +2596,7 @@ test("F5 with recordFile saves a linked session stopped in an imported file and 
   // 기록하는 연결 세션도 핫 리로드를 같은 이유로 거부하고 교체 지점을 남기지 않는다.
   const reload = await c.raw("salus/reload");
   assert.equal(reload.success, false);
-  assert.match(reload.message, /핫 리로드를 지원하지 않습니다/);
+  assert.match(reload.message, /^기록하는 디버그 세션은 시작할 때 읽은 파일 묶음을 기록하므로/);
   await c.request("continue", { threadId: 1 });
   await c.event("terminated");
   await closed(c.child);
@@ -2464,7 +2889,7 @@ test("a linked exploration opens the chosen normal result or module panic in the
   assert.deepEqual([check.name, check.source.path, check.line, main.source.path], ["lib.left::check", left, 3, p.c.program]);
   assert.equal((await p.c.locals(check)).values.count, "1");
   assert.equal((await p.c.locals(main)).values.gate, "<masked>");
-  await assert.rejects(p.c.request("salus/reload"), /핫 리로드를 지원하지 않습니다/);
+  await assert.rejects(p.c.request("salus/reload"), /결정적 재생에서는 소스가 고정됩니다/);
   await p.c.request("continue", { threadId: 1 });
   await p.c.event("terminated");
   assert.equal(p.c.history.find(m => m.event === "exited").body.exitCode, 1);

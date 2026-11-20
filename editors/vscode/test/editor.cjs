@@ -16,6 +16,40 @@ async function until(label, condition) {
   }
 }
 
+// 연결 세션의 수동 적용·저장 시 적용은 확장의 공개 API 상태를 쓴다. 명령과 onDidSave는 activeDebugSession을 대상으로
+// 하고, 참여 파일은 확장이 onDidReceiveDebugSessionCustomEvent로 받은 salus/sources로 안다. 어댑터 추적기의 stopped
+// 전송은 그 처리보다 먼저일 수 있으므로, 같은 세션 id의 salus/sources 수신과 활성 세션 일치를 기다린 뒤에 적용한다.
+// 확장의 수신기는 활성화 때 먼저 등록되어 같은 이벤트를 이 수신기보다 먼저 처리한다.
+function linkedSessionWatch(vscode) {
+  const announced = new Set();
+  const listener = vscode.debug.onDidReceiveDebugSessionCustomEvent(event => {
+    if (event.session?.type === "salus" && event.event === "salus/sources") announced.add(event.session.id);
+  });
+  const state = (session, sent) => ({ session: Boolean(session), stopped: sent.some(m => m.event === "stopped"),
+    sources: Boolean(session) && announced.has(session.id),
+    active: Boolean(session) && vscode.debug.activeDebugSession?.id === session.id });
+  return {
+    async ready(label, session, sent) {
+      const ok = s => s.session && s.stopped && s.sources && s.active;
+      try { await until(label, () => ok(state(session(), sent))); }
+      catch (error) { throw new Error(error.message + " " + JSON.stringify(state(session(), sent))); }
+    },
+    // 명령을 한 번만 실행하고 결과와 함께, 실패 진단(요청 전송 여부, DAP 응답, 활성 세션 일치)을 짧게 돌려준다.
+    async reload(session, sent, received) {
+      const before = received.filter(m => m.command === "salus/reload").length;
+      const result = await vscode.commands.executeCommand("salus.reloadFunctions");
+      const asked = received.filter(m => m.command === "salus/reload");
+      const last = asked.length > before ? asked.at(-1) : undefined;
+      const reply = last && sent.find(m => m.type === "response" && m.request_seq === last.seq);
+      const detail = JSON.stringify({ result: result && typeof result === "object" ? { status: result.status, revision: result.revision } : result,
+        sent: asked.length - before, response: reply ? { success: reply.success, message: String(reply.message ?? "").slice(0, 200),
+          status: reply.body?.status } : null, ...state(session(), sent) });
+      return { result, detail };
+    },
+    dispose: () => listener.dispose()
+  };
+}
+
 async function checkDebugger(vscode, work) {
   const file = path.join(work, "실제 debug.sal");
   const uri = vscode.Uri.file(file);
@@ -500,14 +534,15 @@ async function checkLinkedDebugger(vscode, work) {
     assert.equal((await session.customRequest("evaluate", { expression: "n", frameId: twice.id, context: "watch" })).result, "3");
     // VS Code가 멈춘 위치로 연 문서도 실제 오른쪽 모듈 파일이다.
     await until("stopped module revealed in the editor", () => shown() === right.fsPath);
-    // 멈춘 동안 저장한 편집은 실행 중인 원문을 바꾸지 않는다. 함수 본문 적용은 정확한 이유로 거부한다.
+    // 멈춘 동안 저장한 편집은 실행 중인 원문을 바꾸지 않는다. 함수 본문 적용은 새 판으로 적용하고, 멈춘 프레임은 옛 원문이다.
     fs.writeFileSync(right.fsPath, original.replace("n + n", "n * n"));
     const [stale] = await stack();
     assert.ok(stale.source.sourceReference);
     const snapshot = await vscode.workspace.openTextDocument(vscode.debug.asDebugSourceUri(stale.source, session));
     assert.equal(snapshot.getText(), original);
-    assert.equal(await vscode.commands.executeCommand("salus.reloadFunctions"), false);
-    assert.ok(messages.some(m => m.command === "salus/reload" && !m.success && /핫 리로드를 지원하지 않습니다/.test(m.message)));
+    const change = await vscode.commands.executeCommand("salus.reloadFunctions");
+    assert.deepEqual([change?.status, change?.revision], ["applied", 2]);
+    assert.equal((await stack())[0].source.sourceReference, stale.source.sourceReference);
     await session.customRequest("stepOut", { threadId: 1 });
     await until("returned to the entry source", () => stopped().length === 2);
     assert.equal(stopped()[1].body.reason, "step");
@@ -1149,6 +1184,8 @@ async function checkRunAndBuild(vscode, work, extension) {
   await checkLinkedSchedules(vscode, work, compiler);
   await checkLinkedScheduleDebugger(vscode, work);
   await checkLinkedDebugger(vscode, work);
+  await checkLinkedHotReload(vscode, work);
+  await checkLinkedReloadLink(vscode, work);
   await checkRunProfiles(vscode, work, compiler);
   if (vscode.workspace.workspaceFolders?.length) {
     const witness = vscode.Uri.file(path.join(work, "스케줄 경합.sal"));
@@ -1212,6 +1249,198 @@ async function checkDataBreakpoints(vscode, work) {
   } finally {
     vscode.debug.removeBreakpoints([bp]);
     tracker.dispose();
+  }
+}
+
+// 한 .salproj로 연 연결 프로그램에서 가져온 두 모듈의 본문을 편집기에서 고쳐 수동·자동으로 적용한다. 수동 명령은
+// 저장하지 않은 문서를 저장하지 않고, reloadOnSave가 꺼져 있거나 세션과 무관한 파일을 저장하면 요청을 보내지 않는다.
+// 멈춘 이전 판의 프레임은 그 판의 원문을 열고, 새 호출은 새 본문을 실행한다.
+async function checkLinkedHotReload(vscode, work) {
+  const dir = path.join(work, "연결 핫 리로드");
+  const src = path.join(dir, "src");
+  fs.mkdirSync(path.join(src, "ward"), { recursive: true });
+  const twin = side => `module ward.${side};\n\nexport fn twice(n: i32) -> i32 {\n    let k: i32 = n + n;\n    k\n}\n`;
+  for (const side of ["left", "right"]) fs.writeFileSync(path.join(src, "ward", side + ".sal"), twin(side));
+  const app = path.join(src, "app.sal");
+  fs.writeFileSync(app, "module app;\nimport ward.left;\nimport ward.right;\nfn main() {\n" +
+    "    io::println(left::twice(1));\n    io::println(right::twice(1));\n" +
+    "    io::println(left::twice(2));\n    io::println(right::twice(2));\n}\n");
+  fs.writeFileSync(path.join(src, "notes.sal"), "module notes;\nfn main() {}\n");
+  const project = vscode.Uri.file(path.join(dir, "핫 리로드.salproj"));
+  fs.writeFileSync(project.fsPath, 'entry "src/app.sal";\n');
+  const [left, right, notes] = ["ward/left.sal", "ward/right.sal", "notes.sal"].map(name => vscode.Uri.file(path.join(src, name)));
+  const docs = [];
+  for (const uri of [left, right, notes]) docs.push(await vscode.workspace.openTextDocument(uri));
+  const replace = async (doc, before, after) => {
+    const offset = doc.getText().indexOf(before);
+    assert.ok(offset >= 0, before);
+    const edit = new vscode.WorkspaceEdit();
+    edit.replace(doc.uri, new vscode.Range(doc.positionAt(offset), doc.positionAt(offset + before.length)), after);
+    assert.ok(await vscode.workspace.applyEdit(edit));
+  };
+  const folder = vscode.workspace.getWorkspaceFolder(left);
+  const target = folder ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+  const config = vscode.workspace.getConfiguration("salus.debug", left);
+  const bp = new vscode.SourceBreakpoint(new vscode.Location(left, new vscode.Position(4, 0)));
+  const sent = [];
+  const received = [];
+  let session;
+  const tracker = vscode.debug.registerDebugAdapterTrackerFactory("salus", {
+    createDebugAdapterTracker(s) {
+      session = s;
+      return { onDidSendMessage: m => sent.push(m), onWillReceiveMessage: m => received.push(m) };
+    }
+  });
+  const watch = linkedSessionWatch(vscode);
+  const stopped = () => sent.filter(m => m.event === "stopped");
+  const requests = () => received.filter(m => m.command === "salus/reload").length;
+  const stack = async () => (await session.customRequest("stackTrace", { threadId: 1 })).stackFrames;
+  const value = async (frame, name) => (await session.customRequest("evaluate", { expression: name, frameId: frame.id, context: "watch" })).result;
+  try {
+    vscode.debug.addBreakpoints([bp]);
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(project));
+    assert.ok(await vscode.commands.executeCommand("salus.debugFile", project));
+    await until("linked hot reload stop 1", () => stopped().length === 1);
+    await watch.ready("linked hot reload session ready", () => session, sent);
+    assert.equal(session.configuration.program, app);
+    assert.ok(sent.some(m => m.event === "salus/sources"));
+    // 편집기에서만 고친 두 모듈은 저장하지 않았으므로 적용할 바이트가 없다. 명령은 그 문서를 저장하지 않는다.
+    await replace(docs[0], "n + n", "n * 10");
+    await replace(docs[1], "n + n", "n * 100");
+    const unsaved = await watch.reload(() => session, sent, received);
+    assert.equal(unsaved.result?.status, "unchanged", unsaved.detail);
+    assert.ok(docs[0].isDirty && docs[1].isDirty);
+    // 저장 시 적용이 꺼져 있으면 참여 파일을 저장해도 요청을 보내지 않는다.
+    const quiet = requests();
+    assert.ok(await docs[0].save());
+    assert.ok(await docs[1].save());
+    await sleep(500);
+    assert.equal(requests(), quiet);
+    const applied = await watch.reload(() => session, sent, received);
+    assert.deepEqual([applied.result?.status, applied.result?.revision], ["applied", 2], applied.detail);
+    const [old, caller] = await stack();
+    assert.equal(old.name, "ward.left::twice");
+    assert.ok(old.source.sourceReference);
+    const archived = await vscode.workspace.openTextDocument(vscode.debug.asDebugSourceUri(old.source, session));
+    assert.equal(archived.getText(), twin("left"));
+    assert.equal(await value(old, "k"), "2");
+    assert.deepEqual([caller.source.path, caller.source.sourceReference], [app, undefined]);
+    await config.update("reloadOnSave", true, target);
+    // 세션과 무관한 파일을 저장하면 요청을 보내지 않는다. 참여 파일의 저장은 다음 판을 적용한다.
+    const unrelated = requests();
+    await replace(docs[2], "fn main() {}", "fn main() { }");
+    assert.ok(await docs[2].save());
+    await sleep(500);
+    assert.equal(requests(), unrelated);
+    await replace(docs[1], "n * 100", "n * 1000");
+    assert.ok(await docs[1].save());
+    await until("automatic linked reload on save", () => sent.some(m => m.command === "salus/reload" && m.body?.revision === 3));
+    await session.customRequest("continue", { threadId: 1 });
+    await until("linked hot reload stop 2", () => stopped().length === 2);
+    const [fresh] = await stack();
+    assert.deepEqual([fresh.name, fresh.source.path, fresh.source.sourceReference, fresh.line], ["ward.left::twice", left.fsPath, undefined, 5]);
+    assert.equal(await value(fresh, "k"), "20");
+    await session.customRequest("continue", { threadId: 1 });
+    await until("linked hot reload session terminated", () => sent.some(m => m.event === "terminated"));
+    assert.equal(sent.find(m => m.event === "exited").body.exitCode, 0);
+  } finally {
+    await config.update("reloadOnSave", undefined, target);
+    vscode.debug.removeBreakpoints([bp]);
+    if (session && vscode.debug.activeDebugSession?.id === session.id) await vscode.debug.stopDebugging(session);
+    vscode.window.terminals.find(t => t.name === "Salus 디버그 · app.sal")?.dispose();
+    tracker.dispose();
+    watch.dispose();
+  }
+}
+
+// 가져온 모듈 경로가 심볼릭 링크이고 디버그 중 링크가 같은 모듈의 다른 파일로 바뀐다. 저장 시 적용은 적용 전에도 링크가
+// 지금 가리키는 새 대상의 저장에 반응해 첫 판을 적용하고, 이전 대상 파일의 저장에는 반응하지 않는다. 링크를 잠시 지웠거나
+// 대상이 없는 링크인 구간의 이전 대상 저장도 요청을 보내지 않는다.
+async function checkLinkedReloadLink(vscode, work) {
+  const dir = path.join(work, "연결 링크 리로드");
+  fs.mkdirSync(path.join(dir, "ward"), { recursive: true });
+  const pump = n => `module ward.pump;\nexport fn pick(n: i32) -> i32 {\n    let answer = n + ${n};\n    answer\n}\n`;
+  const [first, second] = ["first.sal", "second.sal"].map(name => vscode.Uri.file(path.join(dir, name)));
+  fs.writeFileSync(first.fsPath, pump(1));
+  fs.writeFileSync(second.fsPath, pump(20));
+  const link = path.join(dir, "ward/pump.sal");
+  fs.symlinkSync(first.fsPath, link);
+  const app = vscode.Uri.file(path.join(dir, "app.sal"));
+  fs.writeFileSync(app.fsPath, "module app;\nimport ward.pump;\nfn main() {\n    io::println(pump::pick(1));\n" +
+    "    io::println(pump::pick(2));\n}\n");
+  const folder = vscode.workspace.getWorkspaceFolder(app);
+  const target = folder ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+  const config = vscode.workspace.getConfiguration("salus.debug", second);
+  const bp = new vscode.SourceBreakpoint(new vscode.Location(app, new vscode.Position(3, 0)));
+  const fresh = new vscode.SourceBreakpoint(new vscode.Location(second, new vscode.Position(3, 0)));
+  const sent = [];
+  const received = [];
+  let session;
+  const tracker = vscode.debug.registerDebugAdapterTrackerFactory("salus", {
+    createDebugAdapterTracker(s) {
+      session = s;
+      return { onDidSendMessage: m => sent.push(m), onWillReceiveMessage: m => received.push(m) };
+    }
+  });
+  const watch = linkedSessionWatch(vscode);
+  const requests = () => received.filter(m => m.command === "salus/reload").length;
+  const save = async (uri, before, after) => {
+    const doc = await vscode.workspace.openTextDocument(uri);
+    const offset = doc.getText().indexOf(before);
+    assert.ok(offset >= 0, before);
+    const edit = new vscode.WorkspaceEdit();
+    edit.replace(uri, new vscode.Range(doc.positionAt(offset), doc.positionAt(offset + before.length)), after);
+    assert.ok(await vscode.workspace.applyEdit(edit));
+    assert.ok(await doc.save());
+  };
+  try {
+    await config.update("reloadOnSave", true, target);
+    vscode.debug.addBreakpoints([bp]);
+    assert.ok(await vscode.commands.executeCommand("salus.debugFile", app));
+    await until("linked link stop", () => sent.some(m => m.event === "stopped"));
+    await watch.ready("linked link session ready", () => session, sent);
+    // 링크를 지운 구간과 대상이 없는 링크 구간에도 이전 대상의 저장은 요청을 보내지 않는다.
+    fs.rmSync(link);
+    await save(first, "n + 1", "n + 2");
+    fs.symlinkSync(path.join(dir, "missing.sal"), link);
+    await save(first, "n + 2", "n + 3");
+    fs.rmSync(link);
+    fs.symlinkSync(second.fsPath, link);
+    // 새 대상으로 복구한 뒤에도 이전 대상의 저장은 요청을 보내지 않는다.
+    await save(first, "n + 3", "n + 4");
+    await sleep(500);
+    assert.equal(requests(), 0);
+    await save(second, "n + 20", "n + 30");
+    await until("first automatic reload through the retargeted link",
+      () => sent.some(m => m.command === "salus/reload" && m.body?.revision === 2));
+    assert.equal(requests(), 1);
+    // 적용한 판의 새 본문이 실행된다(pick(1) = 1 + 30).
+    const answered = count => {
+      const asked = received.filter(m => m.command === "setBreakpoints" && m.arguments.source.path === second.fsPath &&
+        m.arguments.breakpoints.length === count).at(-1);
+      return asked && sent.find(m => m.type === "response" && m.request_seq === asked.seq);
+    };
+    vscode.debug.addBreakpoints([fresh]);
+    await until("new body breakpoint answered", () => answered(1));
+    assert.equal(answered(1).body.breakpoints[0].verified, true);
+    const stops = () => sent.filter(m => m.event === "stopped").length;
+    const before = stops();
+    await session.customRequest("continue", { threadId: 1 });
+    await until("new body stop", () => stops() > before);
+    const [frame] = (await session.customRequest("stackTrace", { threadId: 1 })).stackFrames;
+    assert.equal((await session.customRequest("evaluate", { expression: "answer", frameId: frame.id, context: "watch" })).result, "31");
+    vscode.debug.removeBreakpoints([fresh]);
+    await until("new body breakpoint removed", () => answered(0));
+    await session.customRequest("continue", { threadId: 1 });
+    await until("linked link session terminated", () => sent.some(m => m.event === "terminated"));
+    assert.equal(sent.find(m => m.event === "exited").body.exitCode, 0);
+  } finally {
+    await config.update("reloadOnSave", undefined, target);
+    vscode.debug.removeBreakpoints([bp, fresh]);
+    if (session && vscode.debug.activeDebugSession?.id === session.id) await vscode.debug.stopDebugging(session);
+    vscode.window.terminals.find(t => t.name === "Salus 디버그 · app.sal")?.dispose();
+    tracker.dispose();
+    watch.dispose();
   }
 }
 
@@ -2173,7 +2402,7 @@ if (require.main === module) {
       "--salus", settings["salus.lint.compilerPath"], "--reviewed", path.join(work, "reviewed"), "--require-pass"]);
     assert.equal(fs.readFileSync(path.join(work, "passed"), "utf8"), require("../package.json").version);
     assert.equal(fs.readFileSync(path.join(work, "reopened"), "utf8"), "passed");
-    console.log("Salus Test Explorer, formatting, navigation, lint, interactive REPL, AST/MIR execution, native builds, launch profiles, encrypted record/replay (v1 and linked v2 debugger, old-CLI v2 noDebug, recorded linked F5 sessions completed and stopped), hot reload, data breakpoints, linked schedule results debugged, saved, reopened after restarting VS Code and deleted (old-CLI noDebug kept), linked multi-file and MIR debugging passed in the VS Code extension host.");
+    console.log("Salus Test Explorer, formatting, navigation, lint, interactive REPL, AST/MIR execution, native builds, launch profiles, encrypted record/replay (v1 and linked v2 debugger, old-CLI v2 noDebug, recorded linked F5 sessions completed and stopped), hot reload, data breakpoints, linked schedule results debugged, saved, reopened after restarting VS Code and deleted (old-CLI noDebug kept), linked multi-file and MIR debugging with linked hot reload passed in the VS Code extension host.");
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

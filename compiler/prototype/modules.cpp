@@ -42,8 +42,8 @@ fs::path relative_file(const std::string& name) {
 
 class Linker {
 public:
-    Linker(Program& entry, const std::optional<fs::path>& root, std::vector<File>& files)
-        : entry_(entry), root_(root), files_(files) {
+    Linker(Program& entry, const std::optional<fs::path>& root, std::vector<File>& files, const Reader& read)
+        : entry_(entry), root_(root), files_(files), read_(read) {
         modules_.emplace_back();
         states_.push_back(State::New);
         // 시작 소스의 이름을 먼저 등록한다. 다른 모듈이 이 이름을 가져오면 항상 순환이다.
@@ -127,7 +127,7 @@ private:
         }
         const fs::path relative = relative_file(name);
         const std::string path = (*root_ / relative).string();
-        auto text = cli::read_file(path);
+        auto text = read_(path);
         if (!text) {
             fail(at, "E_MODULE_NOT_FOUND",
                  "cannot read module `" + name + "` from `" + path +
@@ -152,6 +152,7 @@ private:
     Program& entry_;
     const std::optional<fs::path>& root_;
     std::vector<File>& files_;
+    const Reader& read_;
     std::vector<std::unique_ptr<Program>> libraries_; // 번호 1부터의 모듈이다.
     std::vector<LinkedModule> modules_;
     std::vector<State> states_;
@@ -162,7 +163,11 @@ private:
 } // namespace
 
 void link(Program& entry, const std::optional<fs::path>& root, std::vector<File>& files) {
-    Linker(entry, root, files).run();
+    link(entry, root, files, [](const std::string& path) { return cli::read_file(path); });
+}
+
+void link(Program& entry, const std::optional<fs::path>& root, std::vector<File>& files, const Reader& read) {
+    Linker(entry, root, files, read).run();
 }
 
 Program load(const std::string& path, std::string text, const std::optional<std::string>& root,

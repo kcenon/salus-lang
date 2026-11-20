@@ -2,7 +2,7 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 const vscode = require("vscode");
 const { resolveCompiler, savedSource, savedProgram, programDirectory } = require("./compiler.cjs");
-const { SalusDebugSession } = require("./debug-adapter.cjs");
+const { SalusDebugSession, participates } = require("./debug-adapter.cjs");
 const { resolveSchedule, scheduleArgs } = require("./schedules.cjs");
 const { readConfigPath } = require("./replay-profiles.cjs");
 
@@ -128,6 +128,13 @@ function activateDebug(context, runProgram) {
   };
 
   const reloads = new WeakMap();
+  // 여러 파일 핫 리로드를 협상한 세션의 참여 파일이다(어댑터의 salus/sources 이벤트). 없으면 이전처럼 program만 본다.
+  const participants = new Map(); // 세션 id → 참여 파일
+  // 저장한 문서가 세션의 소스인지 본다. 연결 세션은 시작 소스와 실제로 읽은 모듈 파일만 해당한다.
+  function related(session, file) {
+    const files = participants.get(session.id);
+    return files ? participates(files, file) : file === session.configuration.program;
+  }
   function applyBodies(session) {
     const active = reloads.get(session);
     if (active) { active.again = true; return active.done; }
@@ -178,9 +185,16 @@ function activateDebug(context, runProgram) {
   context.subscriptions.push(
     vscode.debug.registerDebugConfigurationProvider("salus", provider),
     vscode.debug.registerDebugAdapterDescriptorFactory("salus", factory),
+    vscode.debug.onDidReceiveDebugSessionCustomEvent(event => {
+      if (event.session?.type === "salus" && event.event === "salus/sources" && Array.isArray(event.body?.files))
+        participants.set(event.session.id, event.body.files);
+    }),
+    vscode.debug.onDidTerminateDebugSession(session => participants.delete(session.id)),
+    // 저장한 파일이 세션의 소스일 때만 적용한다. 무관한 파일을 저장하면 요청을 보내지 않는다. 연결 세션은 저장된 참여
+    // 파일 전체를 한 판으로 적용하며, 편집 중인 다른 문서를 저장하지 않는다.
     vscode.workspace.onDidSaveTextDocument(doc => {
       const session = liveSession();
-      if (!session || doc.uri.fsPath !== session.configuration.program ||
+      if (!session || !related(session, doc.uri.fsPath) ||
           !vscode.workspace.getConfiguration("salus.debug", doc.uri).get("reloadOnSave", false)) return;
       applyBodies(session).catch(error => vscode.window.showErrorMessage(error.message));
     }),
@@ -188,10 +202,18 @@ function activateDebug(context, runProgram) {
       try {
         const session = liveSession();
         if (!session) throw new Error("일반 Salus F5 디버그 세션에서 함수 본문을 적용하세요.");
-        const uri = await savedSource(sourceUri(session.configuration.program, session.workspaceFolder));
-        if (!uri) return;
+        // 연결 세션은 저장된 바이트만 묶는다. 저장하지 않은 참여 문서는 저장하지 않고 포함하지 않았다고 알린다.
+        const linked = participants.has(session.id);
+        const unsaved = linked ? vscode.workspace.textDocuments
+          .filter(doc => doc.isDirty && related(session, doc.uri.fsPath)).map(doc => path.basename(doc.uri.fsPath)) : [];
+        if (!linked) {
+          const uri = await savedSource(sourceUri(session.configuration.program, session.workspaceFolder));
+          if (!uri) return;
+        }
         const result = await applyBodies(session);
-        if (result.status === "applied") vscode.window.showInformationMessage("Salus 함수 본문을 적용했습니다. 리비전 " + result.revision);
+        const note = unsaved.length ? " 저장하지 않은 변경은 포함하지 않았습니다: " + unsaved.join(", ") : "";
+        if (result.status === "applied") vscode.window.showInformationMessage("Salus 함수 본문을 적용했습니다. 리비전 " + result.revision + note);
+        else if (note) vscode.window.showInformationMessage("저장한 파일에 바뀐 함수 본문이 없습니다." + note);
         return result;
       } catch (error) {
         vscode.window.showErrorMessage(error.message);

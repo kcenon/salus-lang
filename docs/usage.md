@@ -425,7 +425,7 @@ c
 
 `b 소스번호:줄`은 그 파일의 줄에 중단점을 걸고, 적중 횟수와 조건도 파일마다 따로 센다. 두 조건은 같은 글자이지만 왼쪽 모듈에서는 `n`이 2라서 지나가고, 오른쪽 모듈에서만 `[breakpoint] ward.right::twice at review/g2-coverage/linked/ward/right.sal:5:5`로 멈춘다. `bt`는 `#0 ward.right::twice …/ward/right.sal:5:5`와 `#1 main …/app.sal:11:5`를, `locals`는 `n: i32 = 3`을 보여 준다. 가져온 함수 이름에는 논리 모듈 이름이 붙는다. `b 줄`과 `d 줄`은 이전처럼 시작 소스의 줄이고, `d 3:5`로 오른쪽 중단점을 지운다. 조건은 그 파일의 그 줄에서 보이는 지역 변수만 쓴다. `b 2:5 if n == 3`처럼 `n`이 없는 줄이면 `a condition name is outside the scope of this line`이다. 단계 실행(`s`, `n`, `o`), `panic on`, `watch`도 파일을 건너 같은 프레임 규칙으로 동작한다. 예를 들어 `review/g2-coverage/linked/unwind.sal`에서 `panic on`, `c`를 입력하면 `ward.right::check at …/ward/right.sal:9:58`에서 정리 작업보다 먼저 멈춘다.
 
-연결한 프로그램은 시작할 때의 파일 묶음으로 고정된다. 실행 중 `reload`는 `hot reload supports single-file programs only`라고 답하므로, 모듈을 고친 뒤에는 세션을 다시 시작한다. 단일 파일 프로그램의 핫 리로드는 이전과 같다. 이 세션을 `debug --record`로 [기록](#여러-파일-프로그램의-디버그-세션-기록하기)할 수 있고, `run --record`나 끝까지 실행한 디버그 세션으로 저장한 v2 기록은 같은 디버거로 [읽기 전용 재생](#저장한-v2-기록을-디버거로-재생하기)한다.
+일반 디버그 세션에서는 시작 소스와 가져온 모듈의 함수 본문을 고쳐 저장한 뒤 `reload`로 한 리비전에 적용할 수 있다. 이미 시작한 호출은 원래 본문으로 끝나고 이후의 호출이 새 본문을 실행한다. [여러 파일 프로그램에서 함수 본문 바꾸기](#여러-파일-프로그램에서-함수-본문-바꾸기) 이 세션을 `debug --record`로 [기록](#여러-파일-프로그램의-디버그-세션-기록하기)할 수 있고, `run --record`나 끝까지 실행한 디버그 세션으로 저장한 v2 기록은 같은 디버거로 [읽기 전용 재생](#저장한-v2-기록을-디버거로-재생하기)한다.
 
 탐색한 스케줄도 디버거에 고정할 수 있다. 아래 명령은 새 임시 디렉터리에 시작 파일이 `.salproj` 옆이 아닌 `src/`에 있는 프로젝트를 만들고, 두 태스크가 같은 0을 읽는 경로를 탐색한 뒤 그 경로와 식별값으로 디버거를 연다. 저장소의 파일과 기존 경로는 바꾸지 않는다.
 
@@ -1165,6 +1165,55 @@ fn main() {
 
 구조체 필드의 순서·타입, 함수 매개변수·반환 타입, 계약이 달라지면 현재 코드가 계속 실행된다. 선언을 바꾼 프로그램을 실행하려면 재시작한다. 바뀐 비동기 함수의 퓨처가 생성되었거나 실행·대기 중일 때는 해당 퓨처가 끝난 뒤 다시 `reload`한다. 대기 중인 CPU 잡과 그 잡이 호출하는 도우미는 제출 당시 검사한 코드 판으로 끝까지 실행된다. VS Code 명령과 저장 시 자동 적용도 같은 검사기를 사용한다. [VS Code 핫 리로드](../editors/vscode/README.md#디버깅-중-함수-본문-바꾸기)
 
+### 여러 파일 프로그램에서 함수 본문 바꾸기
+
+로컬 모듈을 가져온 프로그램도 일반 `salus debug`(직접 준 시작 소스나 `.salproj`)에서 함수 본문을 바꾼다. 아래 명령은 새 임시 디렉터리에 시작 파일이 `src/`에 있는 프로젝트를 만든다. 두 모듈은 같은 줄·열에 같은 함수 이름과 지역 이름을 쓴다. 디버거가 왼쪽 모듈 5행에서 멈춘 뒤 두 모듈을 함께 고쳐 저장하고 `reload`를 보낸다. 저장소의 파일은 바꾸지 않는다.
+
+```sh
+SALUS=./compiler/prototype/build/salus
+DEMO="$(mktemp -d "${TMPDIR:-/tmp}/salus-reload.XXXXXX")"
+mkdir -p "$DEMO/src/ward"
+for side in left right; do
+  cat > "$DEMO/src/ward/$side.sal" <<EOF
+module ward.$side;
+
+export fn twice(n: i32) -> i32 {
+    let k: i32 = n + n;
+    k
+}
+EOF
+done
+cat > "$DEMO/src/app.sal" <<'EOF'
+module app;
+import ward.left;
+import ward.right;
+fn main() {
+    io::println(left::twice(1));
+    io::println(right::twice(1));
+    io::println(left::twice(2));
+    io::println(right::twice(2));
+}
+EOF
+printf 'entry "src/app.sal";\n' > "$DEMO/twins.salproj"
+{
+  printf 'b 1:5\nc\n'
+  sleep 1
+  sed -i.bak 's/n + n/n * 10/' "$DEMO/src/ward/left.sal"
+  sed -i.bak 's/n + n/n * 100/' "$DEMO/src/ward/right.sal"
+  printf 'reload\nbt\nlocals\nc\nlocals\nc\n'
+} | "$SALUS" debug "$DEMO/twins.salproj"
+```
+
+`reload`는 `updated function bodies; existing calls keep their revision (revision 2)`로 답한다. `bt`는 `#0 ward.left::twice at …/src/ward/left.sal:5:5 (frame 2, revision 1)`과 `#1 main at …/src/app.sal:5:5 (frame 1, revision 1)`을, `locals`는 `k: i32 = 2`를 보여 준다. 멈춘 호출은 옛 본문으로 끝나 `2`를 출력하고, 그 뒤의 `right::twice(1)`은 새 본문의 `100`이다. 두 번째 정지는 새 판의 `left::twice(2)`이고 `k: i32 = 20`이다. 표준 출력은 `2`, `100`, `20`, `200`이고 종료 코드 0이다.
+
+- **후보 묶음.** `reload`는 세션을 시작할 때 고른 시작 소스와 그 디렉터리(모듈 뿌리)에서, 현재 판의 파일 목록 경로를 한 번씩 읽는다. 일반 로더가 그 바이트만으로 import를 다시 따라가 연결하고, 일반 검사와 디버그 로워링을 거친 뒤 소스 표까지 만든 다음 한 번에 게시한다. `.salproj`를 다시 읽어 시작 파일을 바꾸지 않는다. 모든 파일의 바이트가 같으면 `source is unchanged`다.
+- **새 리비전이 이어 받는 것.** 진행 중인 프레임, 이미 만든 구조체·열거형·배열, 표준 입출력의 읽은 위치, 가상 시계, 태스크, 감시 중인 `AtomicI32`의 셀 번호는 그대로다. 제출한 CPU 잡은 제출한 판의 커널과 도우미로 끝난다. 함수·명목 타입·소멸자는 (정의한 파일, 이름)으로 구별하므로 두 모듈의 같은 이름은 섞이지 않는다. 터미널 `bt`·정지 알림·패닉·감시·`--trace-mir`의 위치는 그 프레임이 실행하는 판과 파일이다.
+- **재시작이 필요한 편집.** 파일별로 단일 파일과 같은 규칙을 쓴다. 서명·단위·계약·`export`·`#[test]`·추적 속성, 필드·변형의 순서와 타입, 소멸자의 유무, 함수 추가·삭제, 내장 라이브러리 import(`std.*`·`med.*`)가 바뀌면 `declarations, contracts or type layout changed; restart required`다. 가져온 파일의 모듈 선언을 바꾸면 로더의 `edited source failed checking [E_MODULE_NAME] at …/ward/left.sal:1:8`이다. 같은 파일 안에서 선언 순서만 바꾼 본문 편집은 적용한다. 새 모듈을 가져오거나 빼는 편집, 시작 소스의 모듈 선언, 파일 번호(읽는 순서)·경로·논리 이름의 변화는 `the linked source files, their module names, imports or load order changed; restart required`다.
+- **오류에서 복구.** 시작 소스가 사라지면 편집기가 확인한 바이트와 지문이 다르므로 `source changed while preparing the reload; retry`(stale)이고, 터미널이나 편집기도 시작 소스를 읽지 못한 경우에만 `cannot read the edited source`다. 구문·타입 오류는 `edited source failed checking [E_SYNTAX] at …/src/ward/right.sal:4:21`처럼 그 파일과 새 바이트의 행·열이다. 가져온 파일을 지우면 그 import 위치의 `[E_MODULE_NOT_FOUND]`, 시작 소스를 읽을 수 없으면 `cannot read the edited source`다. 바뀐 비동기 함수(그 모듈의 함수)에 실행·대기 중인 퓨처가 있으면 `an edited async function has a live or queued future; retry after it finishes`이고, 다른 모듈의 같은 이름 비동기 함수는 영향을 주지 않는다. 어느 실패든 함께 고친 다른 파일까지 적용하지 않고 원래 코드·중단점·원문으로 계속하며, 고쳐 저장한 뒤 다시 `reload`한다.
+- **고정한 세션.** 터미널에서 `debug --record`는 시작할 때 읽은 파일 묶음을 기록하므로 `this recording debug session keeps the linked files read at its start and cannot reload`로, `replay --debug`는 `replay-linked` 사유로, `debug --schedule-path`는 `replay uses a fixed source`로 거부한다. 이 세션들의 `ready`에는 `linkedReload`가 없고, 소스 목록 판 1만 승인한 편집기에는 이전 판과 같은 `reloaded` 상태(기록·경로 고정은 `linked`, 재생은 `replay-linked`)로 답한다. 거부는 기록의 바이트·사건·교체 지점·실행 결과를 바꾸지 않는다. 단일 소스의 기록·재생과 핫 리로드는 이전과 같다. 네이티브 실행 파일의 핫 리로드, 기록 중의 여러 판 기록, 파일 묶음·타입 배치를 바꾸는 편집은 아직 지원하지 않는다.
+
+VS Code에서는 같은 `.salproj`나 시작 소스로 F5를 누른 뒤 **수정한 함수 본문 적용**을 실행하거나, `salus.debug.reloadOnSave`가 켜진 상태에서 참여 파일을 저장한다. [VS Code 핫 리로드](../editors/vscode/README.md#디버깅-중-함수-본문-바꾸기)
+
 ## 실행을 기록하고 중단점에서 다시 열기
 
 저장소 루트에서 다음 명령으로 타임아웃을 한 번 실행하고 재생할 수 있다. 예제는 가상 시계 3에서 자식을 취소하고 `timeout`을 출력한다.
@@ -1269,7 +1318,7 @@ printf 'b 2:8\nc\nq\n' | "$SALUS" debug --record "$WORK/stopped.salrec" examples
 | 정상 반환(`unit`·음수 포함), 또는 패닉(`panic on`으로 멈춘 뒤 계속한 경우 포함) | 재생할 수 있는 완주 기록이다. 패닉이면 원래 진단과 종료 코드 1로 끝나며, 행·열이 같은 두 모듈의 실패도 파일 번호로 구별해 담는다. |
 | 첫 프롬프트를 포함한 `q`, 명령 입력의 EOF, 편집기 명령 채널(FD 3)의 EOF | 끝나기 전에 멈춘 중단 기록이다. 실제로 관찰한 스케줄 사건과 소비한 입력의 앞부분만 담고 반환값·패닉은 쓰지 않는다. `panic on`으로 패닉에서 멈춘 뒤 `q`로 끝내면 패닉을 확정하지 않은 중단 기록이다. 종료 코드 0이다. 기록하는 편집기 세션은 프로그램이 `io::read_line()`에서 입력을 기다리는 동안에도 명령 채널을 함께 지켜보므로, 그때 채널이 닫혀도 강제 종료를 기다리지 않고 같은 중단 기록으로 끝난다. 이미 읽어 간 바이트(줄 끝 없는 앞부분 포함)만 담고, 채널이 닫힌 뒤에 온 입력은 읽지 않으며 그 뒤의 출력·감사·결과도 없다. 그동안 받은 명령은 버리지 않고 다음 정지에서 처리한다. 그동안 명령이 1 MiB를 넘게 쌓이거나 두 입력을 함께 기다릴 수 없으면, 감시 없이 입력을 읽지 않고 `salus: the debug session ended: …`로 이유를 알린 뒤 같은 중단 기록으로 끝낸다. |
 | 명령 채널은 열린 채 프로그램 입력만 끝남 | 중지가 아니라 실제 입력의 EOF다. 빈 입력이나 줄 끝 없는 마지막 줄을 그대로 읽고 프로그램이 계속 실행한다. |
-| `reload` | 연결한 세션에서는 `linked` 사유로 거부하고 교체 지점을 남기지 않는다. 디스크의 모듈을 고쳤다면 재생은 `replay source has changed`(종료 코드 2)이고, 시작할 때의 바이트로 되돌리면 재생한다. |
+| `reload` | 연결한 세션에서는 `record-linked` 사유(`this recording debug session keeps the linked files read at its start and cannot reload`)로 거부하고 교체 지점을 남기지 않는다. 기록 없는 일반 세션에서는 [적용](#여러-파일-프로그램에서-함수-본문-바꾸기)한다. 디스크의 모듈을 고쳤다면 재생은 `replay source has changed`(종료 코드 2)이고, 시작할 때의 바이트로 되돌리면 재생한다. |
 | 프로세스를 강제로 끝냄 | 기록을 게시하지 않을 수 있다. 게시한 파일은 늘 완전하다. |
 
 디버거 명령(`c`, `s`, `bt`, `locals`, `watch` 등)은 프로그램 입력이나 스케줄 사건이 되지 않는다. `--input`이 없으면 프로그램과 디버거가 표준 입력을 나눠 읽지만, 기록에는 프로그램이 소비한 바이트(CRLF 포함)만 들어가고 `--embed-input`도 그 바이트만 담는다. 이름 있는 `--schedule`, `--trace-mir`, `--trace-tasks`, `--trace-result`는 함께 쓸 수 있고, `--schedule-path`·`--expect-replay`와는 이전처럼 함께 쓸 수 없다(종료 코드 2).

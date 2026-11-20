@@ -32,7 +32,19 @@
 //   승인한 뒤에는 site, panic, data와 stack의 모든 프레임에 "source":K가 붙고, 열은 그 파일의 원문으로 센다.
 //   `bp ID K:LINE<TAB>hHIT<TAB>cEXPR`은 K번 파일의 줄에 규칙을 건다. `bp ID LINE...`은 이전과 같이 0번이다.
 //   승인 없이 go를 받으면 이전 클라이언트이므로 프로그램을 시작하기 전에 E_MODULE_UNSUPPORTED로 끝낸다.
-//   가져온 파일이 시작 소스의 줄로 잘못 표시되는 일을 막는다. 연결한 세션의 hotReload는 늘 false다.
+//   가져온 파일이 시작 소스의 줄로 잘못 표시되는 일을 막는다. 연결한 세션의 hotReload는 늘 false다(이전 클라이언트는
+//   true인 연결 ready를 형식 밖으로 본다).
+// 연결한 프로그램의 핫 리로드(리비전별 소스 표 판 1)도 선택적이다. 일반 세션(기록·재생·스케줄 경로 고정이 아님)의 연결
+// ready에만 "linkedReload":1을 붙인다. 클라이언트가 `sources 1` 뒤에 `revisions 1`을 보내야 쓰며, 보내지 않은 클라이언트의
+// reload는 "linked"이고 이벤트·위치·원문은 이전 그대로다(새 판 이벤트를 받지 않는다). 승인한 뒤에는
+//   `reload DIGEST`의 DIGEST는 현재 판의 파일 목록 경로마다 디스크 바이트를 읽어 "salus-linked-sources-v1\n" 뒤에 파일
+//     순서대로 `길이:바이트`(읽지 못한 파일은 `!`)를 이어 붙인 SHA-256이다. 모두 읽었으면 modules::digest다. 처리계가
+//     읽은 후보의 값과 다르면 stale이다. 빈 DIGEST는 대조하지 않는다.
+//   applied인 reloaded에 "sources":[{"id":K,"hash":H,"size":N,"lines":[...]},...]가 붙는다. 그 판의 파일별 바이트 해시·
+//     크기·실행 가능한 줄이며, 경로·논리 이름·번호는 판 1과 같다(바뀌면 "modules"로 거부한다).
+//   compile인 reloaded는 "source":K와 그 파일의 새 바이트로 센 UTF-16 "column"을 쓴다. code만 보내고 메시지는 보내지 않는다.
+//   다른 거부 사유: "interface"(파일별 선언), "modules"(파일 묶음·import 바인딩), "async", "stale", "unreadable".
+//   `text K`는 늘 판 1(처리계가 처음 읽은 바이트)이다. 새 판의 바이트는 클라이언트가 DIGEST로 확인한 그 바이트다.
 // 저장한 v2 기록의 읽기 전용 재생(replay --debug [--editor])도 같은 판과 명령을 쓴다. 그때 reload는 "replay-linked"이고,
 // 정상 반환 뒤의 기록 대조(settle)가 통과해야 터미널이 [program finished]를 쓴다.
 // 기록하는 세션(debug --record --editor)도 명령과 이벤트가 같다. 승인한 목록을 모두 보낸 때가 세션의 성립이며, 그 전에
@@ -197,9 +209,10 @@ public:
 
     bool launch() override {
         std::string event = R"({"event":"ready","breakpointRules":true,"panicBreakpoints":true,"dataBreakpoints":true,"hotReload":)";
-        event += live->locked() ? "false" : "true";
+        event += live->hot_reload() ? "true" : "false";
         event += revision_fields();
         if (linked()) event += ",\"linkedSources\":" + std::to_string(files_.size());
+        if (live->offers_linked_reload()) event += ",\"linkedReload\":1";
         event += '}';
         const std::lock_guard lock(mutex_);
         if (emit(event) && serve(nullptr, nullptr, nullptr)) return true;
@@ -286,6 +299,18 @@ private:
         const auto& image = live->current();
         return ",\"revision\":" + std::to_string(image.id) + ",\"hash\":\"" + image.hash +
                "\",\"lines\":" + ids(image.rules.lines());
+    }
+
+    // 새로 게시한 판의 파일별 바이트 해시·크기·실행 가능한 줄이다(리비전별 소스 표 판 1).
+    std::string revision_sources() const {
+        const auto& image = live->current();
+        std::string table = ",\"sources\":[";
+        for (std::uint32_t id = 0; id < files_.size(); ++id) {
+            if (id) table += ',';
+            table += "{\"id\":" + std::to_string(id) + ",\"hash\":\"" + image.digests.at(id) + "\",\"size\":" +
+                     std::to_string(image.sizes.at(id)) + ",\"lines\":" + ids(image.rules.lines(id)) + '}';
+        }
+        return table + ']';
     }
 
     // 목록 판을 승인한 클라이언트에만 위치의 파일 번호를 보낸다.
@@ -382,6 +407,8 @@ private:
                 // 목록을 모두 전한 뒤에야 이 클라이언트와의 세션이 성립한다(기록하는 세션은 여기서 키를 준비한다).
                 if (establish_) establish_();
             }
+            // 연결한 프로그램의 리비전별 소스 표를 승인한다. 소스 목록 판 1을 먼저 승인해야 한다.
+            if (*command == "revisions 1" && sources_ && live->offers_linked_reload()) live->accept_linked_reload();
             if (command->starts_with("text ") && sources_) {
                 const auto id = source_index(std::string_view(*command).substr(5), files_.size());
                 if (!id || !send_text(*id)) return false;
@@ -389,10 +416,14 @@ private:
             if (command->starts_with("reload ")) {
                 const auto result = live->reload(std::string_view(*command).substr(7), at);
                 std::string event = R"({"event":"reloaded","status":")" + result.status + '"';
-                if (result.status == "compile") {
+                if (result.status == "compile" && linked()) {
+                    event += source_field(result.error) + ",\"line\":" + std::to_string(result.error.line) +
+                             ",\"column\":" + std::to_string(result.column) + ",\"code\":\"" + result.diagnostic + '"';
+                } else if (result.status == "compile") {
                     event += ",\"line\":" + std::to_string(result.error.line) + ",\"column\":" +
                              std::to_string(result.error.column) + ",\"code\":\"" + result.diagnostic + '"';
                 }
+                if (result.status == "applied" && linked()) event += revision_sources();
                 if (!emit(event + revision_fields() + '}')) return false;
             }
             if (*command == "panic on") break_panics_ = true;
@@ -531,7 +562,8 @@ constexpr std::string_view help_text =
     "  panic [on|off]  show or change whether to stop before a runtime panic unwinds\n"
     "  watch [NAME]  watch a visible AtomicI32 for value changes, or list watches\n"
     "  unwatch ID    remove a data breakpoint by its listed cell ID\n"
-    "  reload        check and apply saved function bodies of a single-file program; existing calls finish in their revision\n"
+    "  reload        check and apply saved function bodies of the entry and its linked modules as one revision;\n"
+    "                existing calls finish in their revision\n"
     "  bt            show the call stack of the stopped task\n"
     "  locals        show the visible locals of the current frame\n"
     "  q, quit       stop the program and end the session\n"
@@ -542,7 +574,9 @@ class Terminal final : public Session {
 public:
     Terminal(LiveCode& code, const std::vector<modules::File>& files, std::ostream& out,
              std::istream& in, std::ostream& ui)
-        : Session(code, files, out), in_(in), ui_(ui) {}
+        : Session(code, files, out), in_(in), ui_(ui) {
+        code.accept_linked_reload(); // 터미널은 판 번호를 스스로 표시하므로 협상이 필요 없다.
+    }
 
     bool launch() override {
         const std::lock_guard lock(mutex_);
@@ -936,12 +970,16 @@ bool editor_channels_open() {
 }
 
 // 터미널과 편집기 모드는 같은 MIR 디버거를 서로 다른 입출력 경로로 구동한다. 프로그램 출력과 편집기 제어 메시지를 분리한다.
-// 스케줄 경로를 따르는 실행, 재생과 연결한 프로그램은 고정한 소스로 디버깅한다(본문 교체 없음).
+// 스케줄 경로를 따르는 실행과 재생은 고정한 소스로 디버깅한다(본문 교체 없음). 연결한 프로그램은 일반 세션에서만
+// 본문을 교체하고, 기록하는 세션은 시작할 때 읽은 파일 묶음으로 고정한다.
 bool debug(const Module& module, const Program& program, const std::vector<modules::File>& files, bool editor,
            std::ostream& out, std::ostream& audit, std::ostream* hits, const RunOptions& options, std::optional<int>* result,
            bool playback, std::vector<ReloadPoint>* reloads, const std::function<void()>& settle,
            const std::function<void()>& establish, EditorInput* input) {
-    LiveCode code(module, program, files, playback || options.choices, reloads, playback);
+    // 기록하는 세션만 교체 지점 목록(reloads)을 넘긴다. 재생은 그 목록 없이 playback이다.
+    const SessionKind kind = playback ? SessionKind::Playback : options.choices ? SessionKind::Pinned
+                           : reloads ? SessionKind::Recording : SessionKind::Live;
+    LiveCode code(module, program, files, kind, reloads);
     std::unique_ptr<Session> session;
     if (editor) {
 #if defined(_WIN32)

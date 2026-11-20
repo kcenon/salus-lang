@@ -970,6 +970,44 @@ fn main() {
             with self.subTest(bad=bad), self.assertRaises(linked.Invalid):
                 linked.parse_hit(bad, sources)
 
+    # 디버거의 여러 파일 핫 리로드 뒤에도 적중은 각 프레임이 실행하는 판의 파일·행·열이다. 왼쪽 모듈의 멈춘 호출은
+    # 판 1의 5:18에서 끝나고, 오른쪽 모듈의 새 호출은 줄을 민 새 바이트의 6:11이다(같은 5:18에 쓰면 판을 섞은 것이다).
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_linked_reload_hits_follow_the_revision_and_file_of_each_frame(self):
+        import select
+        root = self.dir / "reload"
+        shutil.copytree(linked.FIXTURE, root, ignore=shutil.ignore_patterns("*.py", "__pycache__"))
+        child = subprocess.Popen([SALUS, "debug", "--trace-mir", root / "app.sal"], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(lambda: child.poll() is None and child.kill())
+
+        def prompt(command=None):
+            if command is not None:
+                child.stdin.write(command.encode() + b"\n")
+                child.stdin.flush()
+            data = b""
+            while not data.endswith(b"(salus) "):
+                self.assertTrue(select.select([child.stderr], [], [], 10)[0], data)
+                chunk = os.read(child.stderr.fileno(), 4096)
+                self.assertTrue(chunk, data)
+                data += chunk
+            return data.decode()
+        prompt()
+        prompt("b 1:5")
+        self.assertIn("[breakpoint] ward.left::twice", prompt("c"))
+        right = root / "ward/right.sal"
+        right.write_text(right.read_text().replace("if n > 0 { n + n } else { 0 }",
+                                                   "if n > 0 {\n        n * 10\n    } else { 0 }"))
+        self.assertIn("(revision 2)", prompt("reload"))
+        prompt("d 1:5")
+        out, err = child.communicate(b"c\n", timeout=10)
+        self.assertEqual((child.returncode, out), (0, b"body\n"), err)
+        hits = [json.loads(line[4:]) for line in err.decode().splitlines() if line.startswith("hit {")]
+        self.assertEqual([(h["file"], Path(h["path"]).relative_to(root).as_posix(), h["line"], h["column"])
+                          for h in hits if h["point"] == "mir.arithmetic"],
+                         [(1, "ward/left.sal", 5, 18), (0, "app.sal", 11, 14), (3, "ward/right.sal", 6, 11),
+                          (0, "app.sal", 11, 31)])
+
     # 빌드가 성공을 보고해도 실행 파일이 없거나 실행할 수 없으면 그 사례는 맞은 것이 아니다. 두 엔진의 실제
     # 실행이 모두 있어야 하며, 빠지거나 모양이 틀린 행도 KeyError 없이 실패로 설명한다.
     def test_linked_hit_verifier_requires_real_runs_from_both_engines(self):
