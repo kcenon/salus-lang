@@ -5,20 +5,16 @@ fn remainder(n: i32, divisor: i32) -> i32 {
 }
 
 // Count bright pixels in independent rows of a reproducible synthetic image.
-fn bright_pixels(first: i32, rows: i32, width: i32) -> i32 {
-    var row = first;
+fn bright_pixels(rows: Range<i32>, width: i32) -> i32 {
     var bright: i32 = 0;
-    while row < first + rows {
-        var pixel: i32 = remainder(row * 31 + 17, 4093);
-        var x: i32 = 0;
-        while x < width {
+    for row in rows {
+        var pixel = remainder(row * 31 + 17, 4093);
+        for _ in 0..width {
             pixel = remainder(pixel * 257 + 73, 4093);
             if pixel >= 2500 {
                 bright += 1;
             }
-            x += 1;
         }
-        row += 1;
     }
     bright
 }
@@ -46,7 +42,7 @@ export async fn main() {
         256
     };
     if mode == "direct" {
-        io::println(bright_pixels(0, height, width));
+        io::println(bright_pixels(0..height, width));
         return;
     }
     let jobs: i32 = if layout == "fine" {
@@ -55,17 +51,15 @@ export async fn main() {
         16
     };
     let rows = height / jobs;
+    let batches = 0..jobs;
     task::scope(async |s| {
-        var i: i32 = 0;
-        while i < jobs {
-            s.spawn_parallel(bright_pixels(i * rows, rows, width), priority(i));
-            i += 1;
+        for i in batches {
+            let first = i * rows;
+            s.spawn_parallel(bright_pixels(first..first + rows, width), priority(i));
         }
         var bright: i32 = 0;
-        var collected: i32 = 0;
-        while collected < jobs {
+        for _ in batches {
             bright += s.join_next().await;
-            collected += 1;
         }
         io::println(bright);
     }).await;

@@ -23,7 +23,7 @@ inline constexpr Index none = std::numeric_limits<Index>::max();
 
 struct Type {
     enum Kind { Unit, I32, F64, Bool, Text, Phi, PatientId, Array, Struct, Channel, TaskScope, Atomic,
-                PointLps, PointRas, AffineLpsRas, AffineRasLps };
+                PointLps, PointRas, AffineLpsRas, AffineRasLps, Range };
     Kind kind;
     Index shape; // Array or nominal struct layout index, none for a scalar.
     constexpr Type(Kind k = Unit, Index s = none) : kind(k), shape(s) {}
@@ -65,7 +65,7 @@ enum class Op {
     ClockNow, SleepUntil, AtomicNew, AtomicLoad, AtomicStore, JumpExpired, JumpCancelled, CancelReturn,
     Call, Print, Format, Audit, Guard, Branch, Jump, Return,
     ReadLine, TextField, TextFieldCount, TextByteLen, TextContainsOnly,
-    Site, Unreachable
+    Site, Unreachable, MakeRange, RangeHasNext, RangeTake
 };
 
 // Each operand is a typed frame slot. A Unit result has no slot. Branches
@@ -73,6 +73,8 @@ enum class Op {
 // Copy and Bind transfer move-only values and clear the source. MakeStruct
 // receives fields in declaration order after their expressions have run.
 // Field and IndexArray borrow owned children; TakeField and TakeElement move them out.
+// MakeRange takes i32 bounds and an inclusive flag in integer. RangeTake
+// advances a private range snapshot and returns an i32 after RangeHasNext.
 // Spawn and SpawnJob take a scope followed by captured arguments. SpawnJob has one
 // additional, final priority operand. NextJob takes the scope
 // and yields the i32 result of its earliest uncollected SpawnJob.

@@ -111,6 +111,9 @@ struct Expr {
         Assign,    // args = target, value; text = "=", "+=", "-=", "*=" or "/=" as written
                    // (compound forms are not desugared); pos at the operator. The checker
                    // validates the target; the assignment itself is unit-valued.
+        Range,     // lower..upper or lower..=upper: args = lower, upper (both always present);
+                   // text is exactly ".." or "..="; pos at the operator. Non-associative and
+                   // looser than '||'. The checker decides the element type (Range<i32>).
     };
     Kind kind;
     Position pos;
@@ -198,6 +201,15 @@ inline bool is_comparison(std::string_view op) {
 
 inline bool is_short_circuit(std::string_view op) {
     return op == "&&" || op == "||";
+}
+
+// The text of an Expr::Kind::Range node; "..=" includes the upper bound.
+inline bool is_range_operator(std::string_view op) {
+    return op == ".." || op == "..=";
+}
+
+inline bool is_inclusive_range(std::string_view op) {
+    return op == "..=";
 }
 
 // Scheduling options of the cooperative task runtime; owned by the driver.

@@ -572,6 +572,33 @@ compiler/prototype/build/salus test --engines=both examples/batch_latency.sal
 
 VS Code에서 `sal-for`를 입력해 원소와 배열 이름을 채울 수 있다. `total += elapsed;`에 중단점을 걸면 각 회차의 값과 단위를 확인할 수 있다. 같은 포매터로 측정한 배치 예제는 40줄·935바이트에서 37줄·848바이트, CPU 타일 예제는 40줄·1,196바이트에서 38줄·1,139바이트가 됐다. 각 예제에서 변경 전후의 누산기 타입과 실행 출력은 같다. [CPU 타일 예제](../examples/cpu_jobs.sal)
 
+### 정수 범위로 작업 나누기
+
+횟수가 정해진 작업에는 `for i in 0..jobs`를 쓴다. `0..3`의 값은 0, 1, 2이며, `0..=3`은 3도 포함한다. 인덱스가 필요 없는 자리는 `_`로 표시한다. 다음 코드를 `ranges.sal`로 저장하고 `compiler/prototype/build/salus run ranges.sal`을 실행하면 `12`가 출력된다.
+
+```sal
+module ranges;
+
+fn sum(rows: Range<i32>) -> i32 {
+    var total: i32 = 0;
+    for row in rows { total += row; }
+    total
+}
+
+fn main() {
+    let rows = 0..=3;
+    io::println(sum(rows) + sum(rows));
+}
+```
+
+양 끝점은 `i32` 문맥에서 왼쪽부터 한 번씩 평가한다. 끝값보다 시작값이 크면 본문이 실행되는 횟수는 0이다. `3..3`은 비고 `3..=3`은 한 번 실행된다. `2147483647..=2147483647`도 한 번 실행된 뒤 끝난다. REPL의 `:type 0..3`은 `Range<i32>`를 표시한다. VS Code에서는 `sal-for-range`로 범위 순회를 삽입하고 중단점에서 범위와 현재 인덱스를 확인할 수 있다.
+
+영상 타일 예제에서 `let batches = 0..jobs;`는 제출과 회수 양쪽에 쓰인다. 각 잡은 자신의 행 범위와 너비를 값으로 받는다. `priority(i)`는 잡 등급을 정하고 `s.join_next().await`는 제출 순서로 결과를 회수한다. 실행한 워커 수가 달라져도 두 영상의 출력은 각각 50,918과 1,632,440이다. 아래 명령으로 영상 두 종류의 직접 계산과 16개·128개 잡을 대조할 수 있다. [실행 소스](../review/thread-pool/tile_jobs.sal) · [검증 스크립트](../review/thread-pool/measure_salus.py)
+
+```sh
+python3 -IB review/thread-pool/measure_salus.py --repeat 1
+```
+
 ## 여러 진단을 한 번에 확인하기
 
 `check --max-errors N`에 양의 정수를 주면 복구할 수 있는 위치에서 검사를 계속해 최대 N개의 진단을 표준 오류에 쓴다. 기본 `check`는 첫 오류에서 끝난다. 정상 파일은 출력 없이 종료 코드 0, 소스 진단은 1, 잘못된 옵션은 2다. 함수만 있는 라이브러리에는 `--library`를 함께 쓸 수 있다. [VS Code에서 편집 중 검사하기](../editors/vscode/README.md#편집-중-오류-확인하기)

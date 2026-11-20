@@ -2353,6 +2353,59 @@ fn main() { io::println(f(7)); }''', "3\n")
                    'for _ in [true; 1] { take(g); } }', "")
         self.reject(prefix + 'let g = G {}; for _ in [true; 1] { take(g); } take(g); }', "E_MOVE")
 
+    def test_range_bounds_types_precedence_and_formatted_spelling(self):
+        for stmt, code, detail in (
+            ("let n = 2; let r = 0..n;", "E_TYPE", "range end"),
+            ("let r = 0.5..3;", "E_TYPE", "range start"),
+            ("let r = 0..1[ms];", "E_TYPE", "range end"),
+            ('let r = Phi::new("PRIVATE-SENTINEL")..0;', "E_PHI", "range start"),
+            ("let r = true || false..2;", "E_TYPE", "range start"),
+            ("let r = 0..2 < 3;", "E_TYPE", "range end"),
+            ("let r: Range<f64> = 0..2;", "E_TYPE", "Range<i32>"),
+            ("let r = ..2;", "E_SYNTAX", "lower bound"),
+            ("let r = 0..=;", "E_SYNTAX", "upper bound"),
+            ("let r = 0..2..3;", "E_SYNTAX", "chained"),
+            ("for 1 in 0..2 {}", "E_MATCH", "refutable"),
+        ):
+            with self.subTest(stmt=stmt):
+                self.assertIn(detail, self.reject(program(stmt), code))
+        source = """module named; struct Range { id: i32; }
+fn show(r: Range, span: Range<i32>) { io::println(r.id); io::println(span); }
+fn main() { var r= 1 .. 2; r= -2 ..= 1+2; show(Range {id: 5}, r as Range<i32,>); }"""
+        self.valid(source, "5\n-2..=3\n")
+        formatted = invoke("fmt", self.source)
+        self.assertEqual(formatted.returncode, 0)
+        self.assertIn("r = -2..=1 + 2;", formatted.stdout)
+        self.write(formatted.stdout)
+        self.assertEqual(invoke("fmt", self.source).stdout, formatted.stdout)
+
+    def test_range_moves_account_for_empty_singleton_and_repeated_bodies(self):
+        prefix = 'module moves; struct G; fn take(g: G) {} fn main() { '
+        self.valid(prefix + 'let g = G {}; for _ in 5..=3 { take(g); } '
+                   'for _ in 2147483647..=2147483647 { take(g); } }', "")
+        for code in ('let g = G {}; for _ in -1..1 { take(g); }',
+                     'let g = G {}; let r = 1..2; for _ in r { take(g); }',
+                     'let g = G {}; for _ in 0..1 { take(g); } take(g);',
+                     'var g = G {}; take(g); let r = 1..1; for _ in r { g = G {}; } take(g);'):
+            with self.subTest(code=code):
+                self.reject(prefix + code + '}', "E_MOVE")
+        self.valid(prefix + 'var g = G {}; take(g); for _ in 0..1 { g = G {}; } take(g); }', "")
+
+    def test_range_repl_navigation_and_breakpoints(self):
+        source = "module debug;\nfn main() {\n    let rows = -1..=0;\n    for n in rows {\n        io::println(n);\n    }\n}\n"
+        index = self.inspect(source)
+        details = {s["detail"] for s in index["symbols"]}
+        self.assertTrue({"let rows: Range<i32>", "n: i32"} <= details, details)
+        run = self.repl('let r = 3..=3\n:type r\nr\nfor n in r { io::println(n); }\n:quit\n')
+        self.assertEqual(run.stdout.splitlines(), ["r : Range<i32>", "Range<i32>", "3..=3", "3"])
+        self.write(source)
+        debug = subprocess.run([str(BINARY), "debug", str(self.source)], input="b 5\nc\nlocals\nc\nlocals\nc\n",
+                               text=True, capture_output=True, timeout=10)
+        self.assertEqual((debug.returncode, debug.stdout), (0, "-1\n0\n"))
+        self.assertIn("rows: Range<i32> = -1..=0", debug.stderr)
+        self.assertIn("n: i32 = -1", debug.stderr)
+        self.assertIn("n: i32 = 0", debug.stderr)
+
     def test_windowed_job_counters_preserve_integer_checks(self):
         source = (ROOT / "examples/windowed_jobs.sal").read_text()
         for previous, fractional in (("= 8;", "= 8.5;"), ("outstanding += 1;", "outstanding += 0.5;")):

@@ -49,7 +49,7 @@ struct Object;
 using ObjectHandle = std::shared_ptr<Object>;
 
 using Value = std::variant<std::monostate, std::int32_t, double, bool, std::string, Protected,
-                           ArrayHandle, ObjectHandle, Point, Affine>;
+                           ArrayHandle, ObjectHandle, Point, Affine, I32Range>;
 
 // Immutable copy array. A repeated array stores at most one physical element
 // regardless of its logical length; a literal array stores every element.
@@ -169,6 +169,7 @@ private:
         case Type::Phi:
         case Type::PatientId: return "<masked>";
         case Type::I32:
+        case Type::Range:
         case Type::Bool:
         case Type::F64:
         case Type::PointLps:
@@ -518,6 +519,7 @@ private:
         if (!unit.empty() && type != Type::F64) throw std::logic_error("mir::run: unit suffix on non-f64 display");
         switch (type.kind) {
         case Type::I32: text += std::to_string(as<std::int32_t>(value)); return;
+        case Type::Range: text += as<I32Range>(value).text(); return;
         case Type::Bool: text += as<bool>(value) ? "true" : "false"; return;
         case Type::Text: text += as<std::string>(value); return;
         case Type::F64:
@@ -782,6 +784,20 @@ void Machine::step() {
     case Op::Protect:
         store(frame, inst.dst, Protected{as<std::string>(arg(frame, inst, 0))});
         break;
+    case Op::MakeRange:
+        store(frame, inst.dst, I32Range::bounded(as<std::int32_t>(arg(frame, inst, 0)),
+                                                 as<std::int32_t>(arg(frame, inst, 1)), inst.integer != 0));
+        break;
+    case Op::RangeHasNext: {
+        const auto& range = as<I32Range>(arg(frame, inst, 0));
+        store(frame, inst.dst, range.first < range.past);
+        break;
+    }
+    case Op::RangeTake: {
+        auto& cursor = std::get<I32Range>(frame.slots.at(inst.args.at(0)));
+        store(frame, inst.dst, static_cast<std::int32_t>(cursor.first++));
+        break;
+    }
     case Op::MakeArray:
     case Op::RepeatArray:
         make_array(frame, inst);

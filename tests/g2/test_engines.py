@@ -288,6 +288,72 @@ fn main() {
 }'''
         self.compare(source, "1\n3\n9\n77\n11\n11\n4\n6\n7\n9\n", "unit")
 
+    def test_i32_ranges_keep_their_bounds_and_stop_at_integer_extremes(self):
+        source = '''module ranges;
+struct Row { span: Range<i32>; }
+fn interval(a: i32, b: i32) -> Range<i32> { a..=b }
+fn main() {
+    var end: i32 = 2;
+    var r = end..={ end = 4; end };
+    let original = r;
+    for n in r {
+        r = 7..3;
+        if n == 3 { continue; }
+        io::println(n);
+    }
+    io::println(f"{original} / {r}");
+    let row = Row { span: interval(-2, 0) };
+    for span in [row.span, 0..0, 0..=0, 1..=-1, 2147483646..=2147483647] {
+        for n in span { io::println(n); continue; }
+    }
+    for n in -2147483648..=2147483647 { io::println(n); break; }
+    for _ in -2147483648..-2147483648 { assert(false); }
+    for n in 2147483646..2147483647 { io::println(n); }
+    io::println(original as Range<i32>);
+}'''
+        self.compare(source, "2\n4\n2..=4 / 7..3\n-2\n-1\n0\n0\n2147483646\n2147483647\n"
+                             "-2147483648\n2147483646\n2..=4\n", "unit")
+
+    def test_range_bounds_evaluate_once_across_early_exits_and_suspension(self):
+        source = GUARDS + '''
+fn mark(n: i32) -> i32 { io::println(n); n }
+fn early() -> i32 {
+    let g = make("return");
+    for _ in { return 7; }..mark(99) {}
+    0
+}
+async fn limit() -> i32 { time::sleep_until(1).await; mark(3) }
+async fn main() {
+    io::println(early());
+    for n in mark(1)..limit().await { io::println(n); }
+    for outer in 0..3 {
+        for _ in mark(outer)..{ if outer == 0 { continue; } if outer == 2 { break; } 2 } {
+            let local = make("body");
+        }
+    }
+}'''
+        self.check_effects(source, ["audit:return", "7", "1", "3", "1", "2", "0", "1", "audit:body", "2"])
+
+    def test_range_cpu_job_captures_and_join_order(self):
+        source = '''module jobs;
+fn total(span: Range<i32>) -> i32 { var n: i32 = 0; for i in span { n += i; } n }
+async fn main() {
+    let jobs = 0..3;
+    task::scope(async |s| {
+        var span = 6..4;
+        for i in jobs {
+            s.spawn_parallel(total(span), if i == 1 { task::Priority::High } else { task::Priority::Low });
+            span = i..=i + 2;
+        }
+        for _ in jobs { io::println(s.join_next().await); }
+    }).await;
+}'''
+        self.compare(source, "0\n3\n6\n", "unit")
+        self.build()
+        run = self.run_command(self.bin, "--job-workers", "2", "--job-worker-order", "High,Low",
+                               "--job-worker-order", "Normal,Low")
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "0\n3\n6\n", ""))
+
     def test_array_for_moves_each_pattern_and_drops_unvisited_suffix(self):
         source = GUARDS + '''
 enum Row { A(Guard, Guard), B { extra: Guard, value: Guard } }

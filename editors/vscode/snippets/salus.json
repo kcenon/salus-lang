@@ -42,6 +42,11 @@
     "description": "고정 길이 배열의 원소를 차례로 처리합니다.",
     "body": ["for ${1:item} in ${2:items} {", "\t$0", "}"]
   },
+  "Salus i32 range iteration": {
+    "prefix": "sal-for-range",
+    "description": "시작값부터 끝값 직전까지의 i32 인덱스를 순회합니다.",
+    "body": ["for ${1:i} in ${2:0}..${3:end} {", "\t$0", "}"]
+  },
   "Salus while": {
     "prefix": "sal-while",
     "description": "조건을 매번 확인하는 반복문을 삽입합니다.",

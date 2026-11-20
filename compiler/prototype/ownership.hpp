@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 
 #include "syntax.hpp"
@@ -14,7 +15,7 @@ struct MoveFacts {
     bool has_destructor; // Value's exact type is a struct that declares a destructor.
     bool diverges;       // Expression has the internal never type.
     bool pattern_exhaustive = false; // All possible values match the associated conditional pattern.
-    std::int32_t array_length = 0;   // Logical length of a fixed array.
+    std::optional<std::int64_t> iterations = std::nullopt; // Known for arrays and literal i32 ranges.
 };
 
 // Flow-sensitive affine move analysis of one ordinary function or destructor.

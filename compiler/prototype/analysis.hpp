@@ -22,7 +22,7 @@ enum class Frame { Lps, Ras };
 // Atomic is an opaque, Copy handle of a shared sequentially consistent i32
 // cell (AtomicI32); copies and clones share the same cell.
 enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId, Array, Struct,
-                  Channel, TaskScope, Atomic, JobPriority };
+                  Channel, TaskScope, Atomic, JobPriority, Range };
 
 struct StructInfo;
 

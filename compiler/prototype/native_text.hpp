@@ -15,7 +15,7 @@ struct Text {
 };
 static_assert(std::is_standard_layout_v<Text>);
 
-enum class FormatKind : std::int32_t { Text = 0, I32 = 1, F64 = 2, Bool = 3, Point = 4, Affine = 5 };
+enum class FormatKind : std::int32_t { Text = 0, I32 = 1, F64 = 2, Bool = 3, Point = 4, Affine = 5, Range = 6 };
 
 } // namespace salus::native
 

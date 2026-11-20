@@ -43,11 +43,15 @@
 //               | 'Affine' '<' frame ',' frame [ ',' ] '>'
 //               | '[' type ';' length ']'      (fixed array; slices [T] rejected)
 //               | 'Channel' '<' type [ ',' ] '>' (the engine accepts only Channel<i32>)
+//               | 'Range' '<' type [ ',' ] '>'   (Range<i32>; bare Range can name a struct)
 //   length     := decimal-digits               (range is checked by the engine)
 //   frame      := 'Lps' | 'Ras'
 //   expr       := assignment
-//   assignment := disjunction [ assignop assignment ]   (right-associative, yields void)
+//   assignment := range [ assignop assignment ]   (right-associative, yields void)
 //   assignop   := '=' | '+=' | '-=' | '*=' | '/='
+//   range      := disjunction [ ( '..' | '..=' ) disjunction ]
+//                 (non-associative; both bounds are required, so '..b', 'a..' and
+//                  'a..b..c' are rejected)
 //   disjunction := conjunction { '||' conjunction }
 //   conjunction := comparison { '&&' comparison }
 //   comparison := additive [ cmpop additive ]   (non-associative)
@@ -1530,6 +1534,17 @@ private:
 
     // ----- types -----------------------------------------------------------
 
+    // After 'as Range', a '<' can compare a value of a user-defined type.
+    // Recognize a delimited type argument without consuming the comparison.
+    bool range_cast_argument() const {
+        Lexer probe = lexer_;
+        const Token first = probe.next();
+        if (first.kind != Tok::Ident) return first.kind == Tok::Punct && first.text == "&";
+        Token after = probe.next();
+        if (after.kind == Tok::Punct && after.text == ",") after = probe.next();
+        return after.kind == Tok::Punct && (after.text == ">" || after.text == ">=" || after.text == "<");
+    }
+
     TypeRef parse_type(bool in_cast = false) {
         TypeRef type;
         type.pos = cur_.pos;
@@ -1594,18 +1609,20 @@ private:
             skip_trailing_comma();
             expect_close_angle("to close the Affine frame arguments");
             type.name = "Affine<" + from + "," + to + ">";
-        } else if (name == "Channel") {
+        } else if (name == "Channel" || name == "Range") {
             advance();
             type.name = name;
-            if (is_punct("<")) {
+            if (is_punct("<") && (name == "Channel" || !in_cast || range_cast_argument())) {
                 DepthGuard guard(*this, type.pos);
                 mark(formatting::Role::GenericOpen);
                 advance();  // '<'
-                if (is_punct(">")) unexpected("an element type in Channel<T>");
+                if (is_punct(">") || is_punct(">=")) unexpected("an element type in " + name + "<T>");
                 TypeRef element = parse_type();
                 skip_trailing_comma();
-                expect_close_angle("to close the Channel element type");
-                type.name = "Channel<" + element.name + ">";
+                expect_close_angle("to close the " + name + " element type");
+                type.name += "<" + element.name + ">";
+            } else if (name == "Range" && locations_) {
+                locations_->type_names.push_back(FieldName{type.pos, name});
             }
         } else if (name == "task") {
             advance();
@@ -1617,8 +1634,8 @@ private:
         } else if (is_reserved(name) || is_unsupported_primitive(name)) {
             syntax_error(type.pos, "unsupported type '" + name + "'; supported types are i32, f64, "
                                    "f64[unit], &str, str, String, void, bool, PatientId, "
-                                   "Point3<Lps|Ras>, Affine<From,To>, Phi<str>, Channel<i32>, AtomicI32, [T; N] and "
-                                   "struct names");
+                                   "Point3<Lps|Ras>, Affine<From,To>, Phi<str>, Channel<i32>, Range<i32>, AtomicI32, "
+                                   "[T; N] and struct names");
         } else {
             // A user-defined struct or enum name; the checker resolves it.
             if (locations_) locations_->type_names.push_back(FieldName{type.pos, name});
@@ -1738,7 +1755,7 @@ private:
     // Recursing through the guarded entry also bounds a chain of assignments.
     Expr parse_expression() {
         DepthGuard guard(*this, cur_.pos);
-        Expr target = parse_disjunction();
+        Expr target = parse_range();
         if (!is_assignment_op()) return target;
         Expr assign = make_node(Expr::Kind::Assign, cur_.pos, cur_.text);
         advance();
@@ -1746,6 +1763,30 @@ private:
         assign.args.push_back(parse_expression());
         seal(assign);
         return assign;
+    }
+
+    bool is_range_op() const { return cur_.kind == Tok::Punct && is_range_operator(cur_.text); }
+
+    // A range binds more loosely than '||' and more tightly than assignment.  It is
+    // non-associative and needs both bounds: the forms with an omitted bound are
+    // rejected here (upper) and in parse_primary (lower) rather than misparsed.
+    Expr parse_range() {
+        Expr lower = parse_disjunction();
+        if (!is_range_op()) return lower;
+        Expr range = make_node(Expr::Kind::Range, cur_.pos, cur_.text);
+        mark(formatting::Role::Range);
+        advance();  // '..' or '..='
+        if (!begins_operand() && !is_punct("{")) {
+            unexpected("an upper bound after '" + range.text + "' (a range needs both bounds, "
+                       "e.g. 0" + range.text + "n)");
+        }
+        range.args.push_back(std::move(lower));
+        range.args.push_back(parse_disjunction());
+        seal(range);
+        if (is_range_op()) {
+            syntax_error(cur_.pos, "range operators cannot be chained; write a range with two i32 bounds");
+        }
+        return range;
     }
 
     Expr parse_disjunction() {
@@ -1888,13 +1929,16 @@ private:
         return node;
     }
 
+    // After 'break' a value is unsupported.  A range operator counts too, so
+    // `break ..5` is not read as a range whose lower bound is the break.
+    bool begins_break_value() const { return begins_operand() || is_range_op(); }
+
     // Reports whether cur_ could begin an operand (see parse_unary and
-    // parse_primary), which after 'break' would be an unsupported value.  A
-    // '-' or '[' counts, so `break -1` and `break [x]` are not read as
-    // arithmetic or indexing on the break.  Delimiters, other operators, '.'
-    // and 'as' do not, nor does a '{' in a condition, where it opens the
-    // block that follows the condition.
-    bool begins_break_value() const {
+    // parse_primary).  A '-' or '[' counts, so `break -1` and `break [x]` are
+    // not read as arithmetic or indexing on the break.  Delimiters, other
+    // operators, '.' and 'as' do not, nor does a '{' in a condition, where it
+    // opens the block that follows the condition.
+    bool begins_operand() const {
         switch (cur_.kind) {
             case Tok::Number:
             case Tok::String:
@@ -1962,7 +2006,7 @@ private:
             Pattern pattern{Pattern::Kind::String, pos};
             pattern.literal = std::move(cur_.text);
             advance();
-            if (is_punct("..") || is_punct("..=")) syntax_error(cur_.pos, string_range);
+            if (is_range_op()) syntax_error(cur_.pos, string_range);
             return pattern;
         }
         if (cur_.kind == Tok::FormatStart)
@@ -1975,9 +2019,9 @@ private:
                                    : "a boolean, string literal, signed i32 literal, i32 range, "
                                      "qualified variant or '_' pattern");
         const auto lo = pattern_integer();
-        if (!is_punct("..") && !is_punct("..=")) return {Pattern::Kind::Integer, pos, lo, lo};
+        if (!is_range_op()) return {Pattern::Kind::Integer, pos, lo, lo};
         const bool inclusive = is_punct("..=");
-        mark(formatting::Role::PatternRange);
+        mark(formatting::Role::Range);
         advance();
         if (cur_.kind == Tok::String || cur_.kind == Tok::FormatStart) syntax_error(cur_.pos, string_range);
         const auto end = pattern_integer();
@@ -2093,7 +2137,7 @@ private:
                                    "payload; bind the value to a name and test it in an "
                                    "'if' guard");
         }
-        if (is_punct("..") || is_punct("..=")) {
+        if (is_range_op()) {
             syntax_error(cur_.pos, "'..' is only supported as the last entry of a record "
                                    "pattern, e.g. Type::Variant { field, .. }");
         }
@@ -2345,6 +2389,11 @@ private:
                 }
                 if (is_punct("[")) return parse_array();
                 if (is_punct("{")) return parse_block_expr("block expression");
+                if (is_range_op()) {
+                    syntax_error(pos, "a range needs a lower bound; ranges with an omitted "
+                                      "bound are not supported, write both, e.g. 0" +
+                                      cur_.text + "n");
+                }
                 break;
             case Tok::End:
                 break;

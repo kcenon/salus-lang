@@ -37,6 +37,7 @@ public:
         case Kind::Void:
         case Kind::Never: return Type::Unit;
         case Kind::Int32: case Kind::JobPriority: return Type::I32;
+        case Kind::Range: return Type::Range;
         case Kind::Bool: return Type::Bool;
         case Kind::Text: return Type::Text;
         case Kind::Phi: return Type::Phi;
@@ -361,28 +362,37 @@ private:
     Index for_loop(const Expr& e, Scope& scope) {
         loop_site(e.pos);
         const Expr& iterable = e.args.front();
-        const auto& array_type = analysis_.exprs.at(&iterable).type;
-        if (array_type.kind == detail::Kind::Never) return expression(iterable, scope);
+        const auto& sequence = analysis_.exprs.at(&iterable).type;
+        if (sequence.kind == detail::Kind::Never) return expression(iterable, scope);
+        const bool range = sequence.kind == detail::Kind::Range;
 
         const Index base = active_.size();
-        const Index array = slot(types_.lower(array_type, iterable.pos));
+        const Index snapshot = slot(types_.lower(sequence, iterable.pos));
         const Index iteration = active_.size();
         const Index value = expression(iterable, scope);
         if (!live_) { active_.resize(base); return none; }
-        copy(array, value, iterable.pos);
+        copy(snapshot, value, iterable.pos);
         close(iteration, iterable.pos); // Only the snapshot outlives the iterable expression.
 
-        const Index index = slot(Type::I32), end = slot(Type::I32), one = slot(Type::I32);
-        fn_.code[append(Op::Integer, e.pos, index)].integer = 0;
-        fn_.code[append(Op::Integer, e.pos, end)].integer = array_type.length;
-        fn_.code[append(Op::Integer, e.pos, one)].integer = 1;
+        Index index = none, end = none, one = none;
+        if (!range) {
+            index = slot(Type::I32);
+            end = slot(Type::I32);
+            one = slot(Type::I32);
+            fn_.code[append(Op::Integer, e.pos, index)].integer = 0;
+            fn_.code[append(Op::Integer, e.pos, end)].integer = sequence.length;
+            fn_.code[append(Op::Integer, e.pos, one)].integer = 1;
+        }
         // The statement site precedes iterable evaluation. On the back edge revisit
         // that source position without evaluating the iterable or stopping twice.
         const Index enter = debug_ ? append(Op::Jump, e.pos) : none;
         const Index head = fn_.code.size();
         site(e.pos);
         if (enter != none) fn_.code[enter].target = fn_.code.size();
-        const Index test = compare_branch(index, end, e.pos, "<");
+        const Index more = slot(Type::Bool);
+        if (range) append(Op::RangeHasNext, e.pos, more, {snapshot});
+        else fn_.code[append(Op::Binary, e.pos, more, {index, end})].text = "<";
+        const Index test = append(Op::Branch, e.pos, none, {more});
         fn_.code[test].target = fn_.code.size();
 
         LoopTargets targets{iteration, head, {}};
@@ -393,12 +403,15 @@ private:
             const auto& patterns = e.arms.front().patterns;
             const auto slots = binding_slots(patterns.front());
             const Index temps = active_.size();
-            const auto element_type = types_.lower(*array_type.element, e.pos);
+            const Type element_type = range ? Type(Type::I32) : types_.lower(*sequence.element, e.pos);
             const Index item = slot(element_type);
-            append(types_.owns(element_type) ? Op::TakeElement : Op::IndexArray, e.pos, item, {array, index});
-            // Advance before the body so continue takes the next element. index < end <= INT32_MAX.
-            fn_.code[append(Op::Binary, e.pos, index, {index, one})].text = "+";
-            const Index tag = pattern_tag(*array_type.element, item, e.pos);
+            if (range) {
+                append(Op::RangeTake, e.pos, item, {snapshot});
+            } else {
+                append(types_.owns(element_type) ? Op::TakeElement : Op::IndexArray, e.pos, item, {snapshot, index});
+                fn_.code[append(Op::Binary, e.pos, index, {index, one})].text = "+";
+            }
+            const Index tag = range ? item : pattern_tag(*sequence.element, item, e.pos);
             project(patterns, slots, item, tag, false);
             close(temps, e.pos);
             publish_bindings(patterns.front(), slots, body);
@@ -807,7 +820,7 @@ private:
             if (is_short_circuit(e.text)) return logical(e, scope);
             break;
         case K::Unary: case K::Cast: case K::Call: case K::Method:
-        case K::Array: case K::Repeat: case K::Index: case K::Construct: case K::Field: case K::Format: break;
+        case K::Array: case K::Repeat: case K::Index: case K::Range: case K::Construct: case K::Field: case K::Format: break;
         default: unsupported(e.pos, "this expression");
         }
 
@@ -852,6 +865,8 @@ private:
             op = types_.owns(type) && !borrow ? Op::TakeField : Op::Field;
         } else if (e.kind == K::Array) {
             op = Op::MakeArray;
+        } else if (e.kind == K::Range) {
+            op = Op::MakeRange;
         } else if (e.kind == K::Repeat) {
             op = Op::RepeatArray;
         } else if (e.kind == K::Index) {
@@ -918,6 +933,7 @@ private:
         const Index dst = slot(type, op == Op::Field || op == Op::IndexArray);
         Instruction& i = fn_.code[append(op, e.pos, dst, std::move(args))];
         if (op == Op::Unary || op == Op::Binary) i.text = e.text;
+        if (op == Op::MakeRange) i.integer = is_inclusive_range(e.text);
         if (op == Op::Call) i.target = ids_.at(meta.callee);
         if (op == Op::Field || op == Op::TakeField) i.target = meta.field_index;
         if (op == Op::Guard) i.text = "assert";

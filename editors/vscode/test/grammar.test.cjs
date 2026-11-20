@@ -48,7 +48,7 @@ test("registers .sal, its grammar, editor settings and snippets under one langua
   const [snippets] = manifest.contributes.snippets;
   assert.equal(snippets.language, language.id);
   const prefixes = Object.values(require(path.join(root, snippets.path))).map(s => s.prefix);
-  assert.deepEqual(prefixes.sort(), ["sal-enum", "sal-fn", "sal-for", "sal-if-let", "sal-job", "sal-let-else", "sal-main", "sal-match",
+  assert.deepEqual(prefixes.sort(), ["sal-enum", "sal-fn", "sal-for", "sal-for-range", "sal-if-let", "sal-job", "sal-let-else", "sal-main", "sal-match",
     "sal-match-str", "sal-test", "sal-var", "sal-while", "sal-while-let"]);
 });
 
@@ -59,6 +59,8 @@ test("recognizes declarations, Unicode identifiers, attributes and range boundar
   assert.match(scopesAt("export fn 계산(n: i32) {}", "계산"), /entity\.name\.function/);
   assert.match(scopesAt("fn cafe\u0301() {}", "\u0301"), /entity\.name\.function/);
   assert.match(scopesAt("if true { 1..=3 }", "..="), /keyword\.operator\.range/);
+  assert.match(scopesAt("for i in 0..jobs {", ".."), /keyword\.operator\.range/);
+  assert.match(scopesAt("fn sum(rows: Range<i32>) {}", "Range"), /entity\.name\.type/);
   assert.match(scopesAt("0x1f + 0b10", "0b10"), /constant\.numeric\.binary/);
   assert.match(scopesAt("1_000e-3", "e-3"), /constant\.numeric\.float/);
   assert.match(scopesAt("fn take<'a>(x: &'a str) {}", "'a", 1), /lifetime/);

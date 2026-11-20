@@ -289,6 +289,7 @@ private:
             [[fallthrough]];
         case K::Unary:
         case K::Cast:
+        case K::Range:
         case K::Array:
         case K::Repeat:
         case K::Construct:
@@ -316,15 +317,18 @@ private:
 
     void for_loop(const Expr& e) {
         const Expr& iterable = e.args.front();
-        expr(iterable, Mode::Move); // Consume the array once, in the enclosing context.
-        const auto length = facts_(iterable).array_length;
+        expr(iterable, Mode::Move);
+        const auto length = facts_(iterable).iterations;
         if (!state_.live || length == 0) return;
-        analyze_loop(e, length > 1, [&](LoopFlow& flow) {
+        // A dynamic range may skip a body that restores a moved binding.
+        const State skipped = length ? State{false, {}} : state_;
+        analyze_loop(e, !length || *length > 1, [&](LoopFlow& flow) {
             arm_expression(e.arms.front(), e.args.back(), false);
             flow.repeats = merge(std::move(flow.repeats), state_);
             // Every normal or continue edge can be the end of the last iteration.
             flow.exits = merge(std::move(flow.exits), flow.repeats);
         });
+        state_ = merge(std::move(state_), skipped);
     }
 
     template<class Step>

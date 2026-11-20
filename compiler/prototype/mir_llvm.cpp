@@ -102,6 +102,7 @@ std::string llvm_type(Type type) {
     switch (type.kind) {
     case Type::Unit: return "void";
     case Type::I32: return "i32";
+    case Type::Range: return "[3 x i64]";
     case Type::F64: return "double";
     case Type::Bool: return "i1";
     case Type::Text:
@@ -240,6 +241,7 @@ private:
 // Which external functions the generated code actually references.
 struct RuntimeUse {
     bool write_i32 = false;
+    bool write_range = false;
     bool write_f64 = false;
     bool write_quantity = false;
     bool write_bool = false;
@@ -304,6 +306,7 @@ struct RuntimeUse {
     void emit(std::ostream& out) const {
         const std::pair<bool, std::string_view> declarations[] = {
             {write_i32, "declare void @salus_write_i32(i32)"},
+            {write_range, "declare void @salus_write_range(ptr)"},
             {write_f64, "declare void @salus_write_f64(double)"},
             {write_quantity, "declare void @salus_write_quantity(double, ptr, i64)"},
             {write_bool, "declare void @salus_write_bool(i32)"},
@@ -869,6 +872,9 @@ private:
             assign(ins.dst, Type::Phi, load(src), false); // Shares the borrowed text.
             return;
         }
+        case Op::MakeRange: case Op::RangeHasNext: case Op::RangeTake:
+            range(ins);
+            return;
         case Op::MakeArray:
         case Op::RepeatArray:
             make_array(ins);
@@ -1203,6 +1209,7 @@ private:
         case Type::PatientId:
         case Type::Array:
         case Type::Struct:
+        case Type::Range:
             invalid("comparison of protected or aggregate values");
         case Type::Channel:
         case Type::TaskScope:
@@ -1224,6 +1231,39 @@ private:
         const std::string cell = temp();
         line(cell + " = call ptr @salus_array_at(ptr " + handle + ", i32 " + index + ")");
         return cell;
+    }
+
+    // Inline {first, exclusive stop, inclusive spelling}. Only the private
+    // iterator copy advances. All i32 endpoints and their successors fit i64.
+    void range(const Instruction& ins) {
+        const auto cursor = arg(ins, 0);
+        if (ins.op == Op::MakeRange) {
+            const auto first = temp(), end = temp(), past = temp();
+            line(first + " = sext i32 " + load(cursor) + " to i64");
+            line(end + " = sext i32 " + load(arg(ins, 1)) + " to i64");
+            line(past + " = add i64 " + end + ", " + std::to_string(ins.integer));
+            const auto a = temp(), b = temp(), value = temp();
+            line(a + " = insertvalue [3 x i64] poison, i64 " + first + ", 0");
+            line(b + " = insertvalue [3 x i64] " + a + ", i64 " + past + ", 1");
+            line(value + " = insertvalue [3 x i64] " + b + ", i64 " + std::to_string(ins.integer) + ", 2");
+            store(ins.dst, Type::Range, value);
+            return;
+        }
+        const auto value = load(cursor), first = temp();
+        line(first + " = extractvalue [3 x i64] " + value + ", 0");
+        if (ins.op == Op::RangeHasNext) {
+            const auto past = temp(), more = temp();
+            line(past + " = extractvalue [3 x i64] " + value + ", 1");
+            line(more + " = icmp slt i64 " + first + ", " + past);
+            store(ins.dst, Type::Bool, more);
+        } else {
+            const auto item = temp(), next = temp(), updated = temp();
+            line(item + " = trunc i64 " + first + " to i32");
+            line(next + " = add i64 " + first + ", 1");
+            line(updated + " = insertvalue [3 x i64] " + value + ", i64 " + next + ", 0");
+            store(cursor, Type::Range, updated);
+            store(ins.dst, Type::I32, item);
+        }
     }
 
     std::string owned_cell(const std::string& object, const std::string& index) {
@@ -1597,6 +1637,10 @@ private:
             line("call void @salus_write_i32(i32 " + value + ")");
             return;
         }
+        case Type::Range:
+            ctx_.runtime.write_range = true;
+            line("call void @salus_write_range(ptr " + slot_name(src) + ")");
+            return;
         case Type::F64: {
             const std::string value = load(src);
             if (ins.text.empty()) {
@@ -1683,6 +1727,7 @@ private:
             switch (type.kind) {
             case Type::Text: kind = FormatKind::Text; break;
             case Type::I32: kind = FormatKind::I32; break;
+            case Type::Range: kind = FormatKind::Range; break;
             case Type::F64: kind = FormatKind::F64; break;
             case Type::Bool: kind = FormatKind::Bool; break;
             case Type::PointLps: case Type::PointRas:

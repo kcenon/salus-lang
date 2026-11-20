@@ -1266,6 +1266,13 @@ async function run() {
   await until("invalid CPU job priority", () => diagnostics().some(d => d.message.includes("unknown job priority")));
   await replace(jobs);
   await until("valid concurrent tasks and prioritized CPU jobs", () => diagnostics().length === 0);
+  const ranges = fs.readFileSync(path.join(repo, "review/thread-pool/tile_jobs.sal"), "utf8");
+  await replace(ranges.replace("0..jobs", "0..true"));
+  await until("range end type in the unsaved buffer", () => diagnostics().some(d => d.message.includes("range end expects i32")));
+  const bound = diagnostics().find(d => d.message.includes("range end expects i32")).range.start;
+  assert.ok(doc.lineAt(bound.line).text.slice(bound.character).startsWith("true"));
+  await replace(ranges);
+  await until("typed ranges captured by CPU jobs", () => diagnostics().length === 0);
   const timeout = fs.readFileSync(path.join(repo, "examples/timeout.sal"), "utf8");
   await replace(timeout.replace("timeout_at(3", "timeout_at(true"));
   await until("invalid timer deadline", () => has("E_TYPE"));

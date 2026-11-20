@@ -19,6 +19,7 @@ union Cell {
     void* child = nullptr;
     Text* text;
     std::array<double, 3> point; // The inline LLVM [3 x double] in arrays, fields and task captures.
+    std::array<std::int64_t, 3> range; // Inline [3 x i64] with a widened exclusive stop.
     double number;
     std::int32_t integer;
     bool boolean;

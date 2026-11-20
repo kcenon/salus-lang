@@ -271,6 +271,8 @@ std::string type_text(const Type& t) {
         return "f64[" + unit_text(t.unit) + "]";
     case Kind::Int32:
         return "i32";
+    case Kind::Range:
+        return "Range<i32>";
     case Kind::JobPriority:
         return "task::Priority";
     case Kind::Bool:
@@ -356,6 +358,9 @@ Type parse_type(std::string_view raw, Position pos, const StructTable& structure
         return simple_type(Kind::Int32);
     }
     if (s == "task::Priority") return simple_type(Kind::JobPriority);
+    if (s == "Range<i32>") return simple_type(Kind::Range);
+    if (s == "Range" || s.starts_with("Range<"))
+        fail(pos, "E_TYPE", "unsupported range type `" + s + "`; write Range<i32>");
     if (s == "bool") {
         return simple_type(Kind::Bool);
     }
@@ -544,8 +549,15 @@ public:
         }
         const auto& info = analysis_.exprs.at(&expr);
         const auto& t = info.type;
+        std::optional<std::int64_t> iterations;
+        if (t.kind == Kind::Array) iterations = t.length;
+        if (t.kind == Kind::Range && expr.kind == Expr::Kind::Range) {
+            const auto first = analysis_.exprs.at(&expr.args[0]).i32_literal;
+            const auto end = analysis_.exprs.at(&expr.args[1]).i32_literal;
+            if (first && end) iterations = I32Range::bounded(*first, *end, is_inclusive_range(expr.text)).count();
+        }
         return MoveFacts{is_owned(t), t.kind == Kind::Struct && t.structure->decl->destructor.has_value(),
-                         t.kind == Kind::Never, info.pattern_exhaustive, t.length};
+                         t.kind == Kind::Never, info.pattern_exhaustive, iterations};
     }
 
 private:
@@ -1110,6 +1122,14 @@ private:
         case Expr::Kind::Array:
         case Expr::Kind::Repeat:
             return check_array(e, scope, expect);
+        case Expr::Kind::Range: {
+            const Type i32 = simple_type(Kind::Int32);
+            const Type first = check_expected(e.args[0], scope, i32);
+            require_assignable(i32, first, e.args[0].pos, "range start");
+            const Type end = check_expected(e.args[1], scope, i32);
+            require_assignable(i32, end, e.args[1].pos, "range end");
+            return record(e, simple_type(first.kind == Kind::Never || end.kind == Kind::Never ? Kind::Never : Kind::Range));
+        }
         case Expr::Kind::Index:
             return check_index(e, scope);
         case Expr::Kind::Construct:
@@ -1344,17 +1364,19 @@ private:
 
     Type check_for(const Expr& e, const Scope& scope) {
         const Expr& iterable = e.args.front();
-        const Type array = check_expr(iterable, scope);
+        const Type sequence = check_expr(iterable, scope);
         const auto& patterns = e.arms.front().patterns;
         Type element;
-        if (array.kind == Kind::Array) {
-            element = *array.element;
-        } else if (array.kind == Kind::Never) {
+        if (sequence.kind == Kind::Array) {
+            element = *sequence.element;
+        } else if (sequence.kind == Kind::Range) {
+            element = simple_type(Kind::Int32);
+        } else if (sequence.kind == Kind::Never) {
             element = simple_type(Kind::Int32);
             infer_pattern_type(element, patterns);
         } else {
-            fail(iterable.pos, is_protected(array) ? "E_PHI" : "E_TYPE",
-                 "`for` expects a fixed array [T; N], found " + type_text(array));
+            fail(iterable.pos, is_protected(sequence) ? "E_PHI" : "E_TYPE",
+                 "`for` expects a fixed array [T; N] or Range<i32>, found " + type_text(sequence));
         }
         PatternDomain domain(element);
         bool reachable = false;
@@ -1367,7 +1389,7 @@ private:
         const LoopTarget target(loop_break_, &has_break);
         const Expr& block = e.args.back();
         require_assignable(void_type(), check_expr(block, body), block.pos, "loop body");
-        return record(e, array.kind == Kind::Never ? array : void_type());
+        return record(e, sequence.kind == Kind::Never ? sequence : void_type());
     }
 
     Type check_pattern_let(const Statement& st, Scope& scope) {
@@ -2581,7 +2603,8 @@ private:
                      "; AtomicI32 is opaque, use `AtomicI32::new(value)` and `.load()`");
         }
 
-        if (source.kind == Kind::Array || target.kind == Kind::Array ||
+        if (source.kind == Kind::Range || target.kind == Kind::Range ||
+            source.kind == Kind::Array || target.kind == Kind::Array ||
             source.kind == Kind::Struct || target.kind == Kind::Struct) {
             require_assignable(target, source, e.pos, "aggregate cast");
             info.type = join_types(target, source);
@@ -2675,6 +2698,7 @@ struct Object;
 struct Value {
     double number = 0.0;
     std::int32_t integer = 0; // i32 values; never routed through double.
+    I32Range range{};
     bool boolean = false;
     std::string text; // Plain text, or the (never displayed) contents of protected data.
     std::array<double, 3> xyz{};
@@ -2721,6 +2745,8 @@ std::string display(const Value& value, const Type& type) {
     }
     case Kind::Int32:
         return std::to_string(value.integer);
+    case Kind::Range:
+        return value.range.text();
     case Kind::Bool:
         return value.boolean ? "true" : "false";
     case Kind::Text:
@@ -2737,7 +2763,7 @@ std::string display(const Value& value, const Type& type) {
 
 std::string console_value(const Value& value, const Type& type) {
     switch (type.kind) {
-    case Kind::Number: case Kind::Int32: case Kind::Bool: case Kind::Point: case Kind::Affine:
+    case Kind::Number: case Kind::Int32: case Kind::Range: case Kind::Bool: case Kind::Point: case Kind::Affine:
         return display(value, type);
     case Kind::Void: return {};
     case Kind::JobPriority: return "task::Priority::" + std::string(job_priority_names.at(value.integer));
@@ -3210,18 +3236,23 @@ private:
     coop::Routine<Value> eval_for(const Expr& e, Env& env) {
         const std::size_t base = owned_.size();
         const Expr& iterable = e.args.front();
-        Value array = co_await eval(iterable, env);
-        adopt_at(base, array);
-        const std::size_t iteration = base + (array.object ? 1 : 0);
+        Value sequence = co_await eval(iterable, env);
+        adopt_at(base, sequence);
+        const std::size_t iteration = base + (sequence.object ? 1 : 0);
         drain(iteration);
         const auto& patterns = e.arms.front().patterns;
-        for (std::int32_t i = 0; i < info(iterable).type.length; ++i) {
+        const Type& type = info(iterable).type;
+        const bool range = type.kind == Kind::Range;
+        const std::int64_t past = range ? sequence.range.past : type.length;
+        for (std::int64_t i = range ? sequence.range.first : 0; i < past; ++i) {
             Value item;
-            if (array.object) {
-                item = std::exchange(array.object->slots.at(i), Value{});
+            if (range) {
+                item.integer = static_cast<std::int32_t>(i);
+            } else if (sequence.object) {
+                item = std::exchange(sequence.object->slots.at(i), Value{});
                 adopt(item); // Also owns discarded fields until pattern projection completes.
             } else {
-                item = array.items->at(array.items->size() == 1 ? 0 : i);
+                item = sequence.items->at(sequence.items->size() == 1 ? 0 : i);
             }
             Env local{&env, {}};
             const Pattern* pattern = selected(patterns, item);
@@ -3295,6 +3326,13 @@ private:
         case Expr::Kind::Match: case Expr::Kind::IfLet: co_return co_await eval_match(e, env);
         case Expr::Kind::While: case Expr::Kind::WhileLet: co_return co_await eval_while(e, env);
         case Expr::Kind::For: co_return co_await eval_for(e, env);
+        case Expr::Kind::Range: {
+            const Value first = co_await eval(e.args[0], env);
+            const Value end = co_await eval(e.args[1], env);
+            Value result;
+            result.range = I32Range::bounded(first.integer, end.integer, is_inclusive_range(e.text));
+            co_return result;
+        }
         case Expr::Kind::Break: throw LoopJump::Break;
         case Expr::Kind::Continue: throw LoopJump::Continue;
         case Expr::Kind::Block: {

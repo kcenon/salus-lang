@@ -1,4 +1,5 @@
 #include "native_text.hpp"
+#include "i32.hpp"
 #include "task_runtime.hpp"
 #include "scalar_io.hpp"
 
@@ -50,6 +51,10 @@ std::string_view view(const Text* text) {
 
 extern "C" {
 
+void salus_write_range(const void* slot) {
+    std::cout << read_slot<salus::I32Range>(slot).text() << '\n';
+}
+
 void salus_text_retain(Text* text) {
     if (!text) return;
     std::atomic_ref count(text->references); // Keep the LLVM header ABI and never write to an immortal literal.
@@ -78,6 +83,9 @@ void salus_format_append(Text* output, std::int32_t kind, const void* source_slo
     }
     case FormatKind::I32:
         result += std::to_string(read_slot<std::int32_t>(source_slot));
+        break;
+    case FormatKind::Range:
+        result += read_slot<salus::I32Range>(source_slot).text();
         break;
     case FormatKind::F64:
         result += salus::format_number(read_slot<double>(source_slot));
