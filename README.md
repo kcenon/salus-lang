@@ -131,7 +131,7 @@ compiler/prototype/build/salus verify examples/traceability.salproj
 
 ### 여러 파일로 나눈 프로그램 실행하기
 
-시작 소스의 `import dose.rate;`는 같은 디렉터리의 `dose/rate.sal`을 읽고, 호출은 `rate::ml_per_hour(...)`처럼 마지막 이름 성분을 붙여 쓴다. 다른 모듈에서는 `export fn`만 부를 수 있다. 공개 구조체·열거형은 `order::Order { ... }`, `order::Verdict::Accepted(r)`처럼 같은 한정자로 만들고 패턴으로 나누며, 이름이 같아도 정의 모듈이 다르면 다른 타입이다. 다른 모듈의 비공개 필드와 비공개 타입은 `E_MODULE_PRIVATE`로 막는다. 아래 예제는 세 실행 방식에서 같은 아홉 줄을 출력하고, 검증에서는 모듈에 나뉜 구현과 테스트의 요구사항 ID 4개와 테스트 5건을 확인한다. 누락된 모듈, 비공개 함수 호출, 가져온 모듈 안의 오류는 원래 파일의 행·열로 보고한다. VS Code 린트는 저장하지 않은 버퍼를 디스크의 모듈과 함께 검사하고, 모듈의 진단은 그 모듈 파일에 표시한다. 디버거·실행 기록은 아직 로컬 모듈을 읽지 않으므로 명시적 진단으로 거부하며, 스케줄 탐색 결과는 MIR 실행으로 재현한다. [예제 프로젝트](examples/modules/infusion.salproj) · [규칙과 제한](docs/usage.md#여러-파일을-모듈로-나누어-호출하기)
+시작 소스의 `import dose.rate;`는 같은 디렉터리의 `dose/rate.sal`을 읽고, 호출은 `rate::ml_per_hour(...)`처럼 마지막 이름 성분을 붙여 쓴다. 다른 모듈에서는 `export fn`만 부를 수 있다. 공개 구조체·열거형은 `order::Order { ... }`, `order::Verdict::Accepted(r)`처럼 같은 한정자로 만들고 패턴으로 나누며, 이름이 같아도 정의 모듈이 다르면 다른 타입이다. 다른 모듈의 비공개 필드와 비공개 타입은 `E_MODULE_PRIVATE`로 막는다. 가져온 모듈 `dose.pump`는 자기 파일에서 태스크 스코프·CPU 잡·채널·가상 기한·원자 변수를 쓴다. 아래 예제는 세 실행 방식과 다섯 스케줄 순서에서 같은 열세 줄을 출력하며, 마지막 네 줄은 `segments 125, 1000 mL/h`, `pressure 40, 90 at tick 4`, `high pressure 1`, `true`다. 검증에서는 모듈에 나뉜 구현과 테스트의 요구사항 ID 5개와 테스트 6건을 확인한다. 누락된 모듈, 비공개 함수 호출, 가져온 모듈 안의 오류는 태스크 연산의 실패와 교착 상태를 포함해 원래 파일의 행·열로 보고한다. VS Code 린트는 저장하지 않은 버퍼를 디스크의 모듈과 함께 검사하고, 모듈의 진단은 그 모듈 파일에 표시한다. 디버거·실행 기록은 아직 로컬 모듈을 읽지 않으므로 명시적 진단으로 거부하며, 스케줄 탐색 결과는 MIR 실행이나 경로를 고정한 네이티브 빌드로 재현한다. [예제 프로젝트](examples/modules/infusion.salproj) · [규칙과 제한](docs/usage.md#여러-파일을-모듈로-나누어-호출하기)
 
 ```sh
 compiler/prototype/build/salus run examples/modules/app.sal
@@ -329,4 +329,4 @@ salus new | run | repl | debug | replay | test [--engines=both] | build [--relea
 
 2026-11-20 기능 기준 커밋은 `55d3840`이다. CLI와 확장에서 예제 프로젝트를 실행하고, 요구사항·위험 통제의 연결과 세 엔진의 테스트를 대조했다. macOS arm64 설치본은 폴더와 단일 파일 창에서 시험했고, Linux x86-64 VSIX에 담긴 `salus`는 QEMU에서 실행했다. [프로젝트 예제](examples/traceability.salproj) · [전체 검수 방법](docs/usage.md#한-번에-검증하기)
 
-세 실행 엔진과 `.salproj` 검증은 모듈 간 공개 함수 호출과 공개 구조체·열거형 값의 전달을 지원한다. 가져온 모듈에서도 `async fn`과 `.await`를 쓸 수 있다. 그 모듈 안에서 태스크 스코프를 열거나 태스크를 생성하는 연산, 채널·가상 시계·원자 연산은 후속 작업이다. 여러 파일을 사용하는 프로젝트의 요구사항 추적(`salus trace`)은 동작하며, 다중 파일 디버깅·실행 기록과 재생·MIR 적중 추적(`--trace-mir`)은 후속 작업이다. 현재 검증 범위, 수용 조건과 과거 승인 버전은 로드맵에 모았다. 의료 제품 착수 관문 G0와 참가자 비교 실험은 별도의 판단 단계다. [다음 세션 인계](docs/08-roadmap.md#다음-세션에서-이어갈-위치) · [보수적 검토와 게이트웨이 전이표 이력](docs/09-conservative-review.md)
+세 실행 엔진과 `.salproj` 검증은 모듈 간 공개 함수 호출과 공개 구조체·열거형 값의 전달을 지원한다. 가져온 모듈에서도 `async fn`·`.await`, 태스크 스코프와 `spawn`, CPU 잡, 채널·가상 시계·원자 연산을 쓸 수 있고, 그 실패는 세 엔진에서 연산이 있는 파일의 위치로 보고한다. 여러 파일을 사용하는 프로젝트의 요구사항 추적(`salus trace`)은 동작하며, 다중 파일 디버깅·실행 기록과 재생·MIR 적중 추적(`--trace-mir`)은 후속 작업이다. 현재 검증 범위, 수용 조건과 과거 승인 버전은 로드맵에 모았다. 의료 제품 착수 관문 G0와 참가자 비교 실험은 별도의 판단 단계다. [다음 세션 인계](docs/08-roadmap.md#다음-세션에서-이어갈-위치) · [보수적 검토와 게이트웨이 전이표 이력](docs/09-conservative-review.md)

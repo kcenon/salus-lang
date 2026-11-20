@@ -81,106 +81,25 @@ void spawn_job(std::int32_t scope, JobBody child, Arguments* captured, salus::Po
     }, pos, static_cast<salus::JobPriority>(priority), bytes, allow_ahead);
 }
 
-} // namespace
-
-extern "C" {
-
-Arguments* salus_args_new(std::int32_t count) { return new Arguments(count); }
-
-void* salus_args_cell(Arguments* box, std::int32_t index) { return &box->entries.at(index).value; }
-
-// 배열의 참조를 인수 상자에 보관한다. 워커가 나중에 입력을 읽더라도 호출자 쪽 배열 수명에 의존하지 않게 한다.
-void salus_args_keep_array(Arguments* box, std::int32_t index, Array* array) {
-    auto& arg = box->entries.at(index);
-    arg.value.child = array;
-    arg.retained = Retained::SharedArray;
-    salus_array_retain(array);
+// 방출된 파일 번호를 위치로 바꾼다. 음수는 생성기가 만들지 않지만 시작 소스로 본다.
+salus::Position located(std::int32_t file, std::int32_t line, std::int32_t col) {
+    return {line, col, file < 0 ? 0u : static_cast<std::uint32_t>(file)};
 }
 
-void salus_args_keep_text(Arguments* box, std::int32_t index, Text* text) {
-    auto& arg = box->entries.at(index);
-    arg.value.text = text;
-    arg.retained = Retained::SharedText;
-    salus_text_retain(text);
-}
+// 진입 래퍼가 받은 경로 표다. 진단의 파일 번호가 표 밖이면(이전 ABI의 표 하나 포함) 시작 소스 경로를 쓴다.
+struct Sources {
+    const char* const* paths;
+    std::int32_t count;
+    const char* of(const salus::Position& pos) const {
+        return pos.file < static_cast<std::uint32_t>(std::max(count, 1)) ? paths[pos.file] : paths[0];
+    }
+};
 
-void salus_task_spawn(std::int32_t scope, void (*child)(Arguments*), Arguments* captured,
-                      std::int32_t line, std::int32_t col) {
-    StackTasks::spawn(scope, [child, args = std::shared_ptr<Arguments>(captured)] {
-        child(args.get());
-        return 0;
-    }, {line, col});
-}
-
-void salus_job_spawn(std::int32_t scope, JobBody child, Arguments* captured,
-                     std::int32_t line, std::int32_t col, std::int32_t priority) {
-    spawn_job(scope, child, captured, {line, col}, priority, false);
-}
-
-void salus_job_spawn_ahead(std::int32_t scope, JobBody child, Arguments* captured,
-                           std::int32_t line, std::int32_t col, std::int32_t priority) {
-    spawn_job(scope, child, captured, {line, col}, priority, true);
-}
-
-void salus_job_poll() { salus::coop::poll_pool_job(); }
-
-std::int32_t salus_job_next(std::int32_t scope, std::int32_t line, std::int32_t col) {
-    return StackTasks::next_job(scope, {line, col});
-}
-
-std::int32_t salus_scope_open(std::int32_t line, std::int32_t col) {
-    return StackTasks::open({line, col});
-}
-
-std::int32_t salus_timed_open(std::int32_t tick, std::int32_t line, std::int32_t col) {
-    return StackTasks::timed_open(tick, {line, col});
-}
-
-std::int32_t salus_scope_close(std::int32_t scope, std::int32_t line, std::int32_t col) {
-    return StackTasks::close(scope, {line, col});
-}
-
-std::int32_t salus_scope_expired(std::int32_t scope) { return StackTasks::expired(scope); }
-std::int32_t salus_task_cancelled() { return StackTasks::cancelled(); }
-
-std::int32_t salus_clock_now(std::int32_t, std::int32_t) { return StackTasks::now(); }
-
-void salus_sleep_until(std::int32_t tick, std::int32_t line, std::int32_t col) {
-    StackTasks::sleep_until(tick, {line, col});
-}
-
-std::int32_t salus_atomic_new(std::int32_t value, std::int32_t line, std::int32_t col) {
-    return StackTasks::atomic(value, {line, col});
-}
-
-std::int32_t salus_atomic_load(std::int32_t cell, std::int32_t line, std::int32_t col) {
-    return StackTasks::load(cell, {line, col});
-}
-
-void salus_atomic_store(std::int32_t cell, std::int32_t value, std::int32_t line, std::int32_t col) {
-    StackTasks::store(cell, value, {line, col});
-}
-
-void salus_scope_join(std::int32_t scope, std::int32_t line, std::int32_t col) {
-    StackTasks::join(scope, {line, col});
-}
-
-std::int32_t salus_channel_new(std::int32_t capacity, std::int32_t line, std::int32_t col) {
-    return StackTasks::channel(capacity, {line, col});
-}
-
-void salus_channel_send(std::int32_t channel, std::int32_t value, std::int32_t line, std::int32_t col) {
-    StackTasks::send(channel, value, {line, col});
-}
-
-std::int32_t salus_channel_receive(std::int32_t channel, std::int32_t line, std::int32_t col) {
-    return StackTasks::receive(channel, {line, col});
-}
-
-int salus_tasks_main_pinned(int argc, const char* const* argv, std::int32_t (*entry)(), const char* source,
-                     std::int32_t line, std::int32_t col, std::int32_t order, std::int32_t trace,
-                     void (*hit)(const char*, std::int32_t, std::int32_t), void (*result)(std::int32_t),
-                     const char* default_path, const char* fingerprint_text) {
+// 세 진입 래퍼(기본, 선택한 스케줄 경로, 재생 지문)의 공통 구현이다. 진단은 그 위치의 파일 경로로 보고한다.
+int run_tasks(int argc, const char* const* argv, std::int32_t (*entry)(), Sources sources, std::int32_t line,
+              std::int32_t col, std::int32_t order, std::int32_t trace,
+              void (*hit)(const char*, std::int32_t, std::int32_t), void (*result)(std::int32_t),
+              const char* default_path, const char* fingerprint_text) {
     salus::RunOptions options;
     options.child_first = order == 1;
     options.newest_first = order == 2;
@@ -290,14 +209,200 @@ int salus_tasks_main_pinned(int argc, const char* const* argv, std::int32_t (*en
     } catch (const salus::native::Panic& panic) {
         salus_report_error(panic.source, panic.pos.line, panic.pos.column, panic.message.c_str());
     } catch (const salus::Diagnostic& diagnostic) {
-        salus_report_error(source, diagnostic.pos.line, diagnostic.pos.column, diagnostic.message.c_str());
+        salus_report_error(sources.of(diagnostic.pos), diagnostic.pos.line, diagnostic.pos.column, diagnostic.message.c_str());
     } catch (const std::exception& error) {
         std::cerr << "salus: runtime error: " << error.what() << '\n';
     }
     return 1;
 }
 
-// 이전에 방출된 LLVM 모듈이 사용하는 진입 ABI를 보존한다.
+
+} // namespace
+
+extern "C" {
+
+Arguments* salus_args_new(std::int32_t count) { return new Arguments(count); }
+
+void* salus_args_cell(Arguments* box, std::int32_t index) { return &box->entries.at(index).value; }
+
+// 배열의 참조를 인수 상자에 보관한다. 워커가 나중에 입력을 읽더라도 호출자 쪽 배열 수명에 의존하지 않게 한다.
+void salus_args_keep_array(Arguments* box, std::int32_t index, Array* array) {
+    auto& arg = box->entries.at(index);
+    arg.value.child = array;
+    arg.retained = Retained::SharedArray;
+    salus_array_retain(array);
+}
+
+void salus_args_keep_text(Arguments* box, std::int32_t index, Text* text) {
+    auto& arg = box->entries.at(index);
+    arg.value.text = text;
+    arg.retained = Retained::SharedText;
+    salus_text_retain(text);
+}
+
+// `_at` 진입점은 다중 파일 프로그램의 위치를 (파일, 행, 열)로 받는다. 파일 번호는 진입 래퍼
+// salus_tasks_main_sources가 받은 경로 표의 색인이다. 이름에 `_at`이 없는 진입점은 이전에 방출된
+// LLVM 모듈의 ABI이며, 시작 소스(파일 0)의 위치로 같은 구현을 부른다.
+void salus_task_spawn_at(std::int32_t scope, void (*child)(Arguments*), Arguments* captured,
+                         std::int32_t file, std::int32_t line, std::int32_t col) {
+    StackTasks::spawn(scope, [child, args = std::shared_ptr<Arguments>(captured)] {
+        child(args.get());
+        return 0;
+    }, located(file, line, col));
+}
+
+void salus_job_spawn_at(std::int32_t scope, JobBody child, Arguments* captured,
+                        std::int32_t file, std::int32_t line, std::int32_t col, std::int32_t priority) {
+    spawn_job(scope, child, captured, located(file, line, col), priority, false);
+}
+
+void salus_job_spawn_ahead_at(std::int32_t scope, JobBody child, Arguments* captured,
+                              std::int32_t file, std::int32_t line, std::int32_t col, std::int32_t priority) {
+    spawn_job(scope, child, captured, located(file, line, col), priority, true);
+}
+
+void salus_job_poll() { salus::coop::poll_pool_job(); }
+
+std::int32_t salus_job_next_at(std::int32_t scope, std::int32_t file, std::int32_t line, std::int32_t col) {
+    return StackTasks::next_job(scope, located(file, line, col));
+}
+
+std::int32_t salus_scope_open_at(std::int32_t file, std::int32_t line, std::int32_t col) {
+    return StackTasks::open(located(file, line, col));
+}
+
+std::int32_t salus_timed_open_at(std::int32_t tick, std::int32_t file, std::int32_t line, std::int32_t col) {
+    return StackTasks::timed_open(tick, located(file, line, col));
+}
+
+std::int32_t salus_scope_close_at(std::int32_t scope, std::int32_t file, std::int32_t line, std::int32_t col) {
+    return StackTasks::close(scope, located(file, line, col));
+}
+
+std::int32_t salus_scope_expired(std::int32_t scope) { return StackTasks::expired(scope); }
+std::int32_t salus_task_cancelled() { return StackTasks::cancelled(); }
+
+// 시계 읽기는 실패하지 않으므로 위치를 쓰지 않는다. 다른 연산과 같은 모양으로 받는다.
+std::int32_t salus_clock_now_at(std::int32_t, std::int32_t, std::int32_t) { return StackTasks::now(); }
+
+void salus_sleep_until_at(std::int32_t tick, std::int32_t file, std::int32_t line, std::int32_t col) {
+    StackTasks::sleep_until(tick, located(file, line, col));
+}
+
+std::int32_t salus_atomic_new_at(std::int32_t value, std::int32_t file, std::int32_t line, std::int32_t col) {
+    return StackTasks::atomic(value, located(file, line, col));
+}
+
+std::int32_t salus_atomic_load_at(std::int32_t cell, std::int32_t file, std::int32_t line, std::int32_t col) {
+    return StackTasks::load(cell, located(file, line, col));
+}
+
+void salus_atomic_store_at(std::int32_t cell, std::int32_t value, std::int32_t file, std::int32_t line,
+                           std::int32_t col) {
+    StackTasks::store(cell, value, located(file, line, col));
+}
+
+void salus_scope_join_at(std::int32_t scope, std::int32_t file, std::int32_t line, std::int32_t col) {
+    StackTasks::join(scope, located(file, line, col));
+}
+
+std::int32_t salus_channel_new_at(std::int32_t capacity, std::int32_t file, std::int32_t line, std::int32_t col) {
+    return StackTasks::channel(capacity, located(file, line, col));
+}
+
+void salus_channel_send_at(std::int32_t channel, std::int32_t value, std::int32_t file, std::int32_t line,
+                           std::int32_t col) {
+    StackTasks::send(channel, value, located(file, line, col));
+}
+
+std::int32_t salus_channel_receive_at(std::int32_t channel, std::int32_t file, std::int32_t line, std::int32_t col) {
+    return StackTasks::receive(channel, located(file, line, col));
+}
+
+// ---- 단일 파일 ABI: 이전에 방출된 LLVM 모듈과 단일 파일 프로그램이 쓰는 행·열 진입점 ----
+
+void salus_task_spawn(std::int32_t scope, void (*child)(Arguments*), Arguments* captured,
+                      std::int32_t line, std::int32_t col) {
+    salus_task_spawn_at(scope, child, captured, 0, line, col);
+}
+
+void salus_job_spawn(std::int32_t scope, JobBody child, Arguments* captured,
+                     std::int32_t line, std::int32_t col, std::int32_t priority) {
+    salus_job_spawn_at(scope, child, captured, 0, line, col, priority);
+}
+
+void salus_job_spawn_ahead(std::int32_t scope, JobBody child, Arguments* captured,
+                           std::int32_t line, std::int32_t col, std::int32_t priority) {
+    salus_job_spawn_ahead_at(scope, child, captured, 0, line, col, priority);
+}
+
+std::int32_t salus_job_next(std::int32_t scope, std::int32_t line, std::int32_t col) {
+    return salus_job_next_at(scope, 0, line, col);
+}
+
+std::int32_t salus_scope_open(std::int32_t line, std::int32_t col) { return salus_scope_open_at(0, line, col); }
+
+std::int32_t salus_timed_open(std::int32_t tick, std::int32_t line, std::int32_t col) {
+    return salus_timed_open_at(tick, 0, line, col);
+}
+
+std::int32_t salus_scope_close(std::int32_t scope, std::int32_t line, std::int32_t col) {
+    return salus_scope_close_at(scope, 0, line, col);
+}
+
+std::int32_t salus_clock_now(std::int32_t line, std::int32_t col) { return salus_clock_now_at(0, line, col); }
+
+void salus_sleep_until(std::int32_t tick, std::int32_t line, std::int32_t col) {
+    salus_sleep_until_at(tick, 0, line, col);
+}
+
+std::int32_t salus_atomic_new(std::int32_t value, std::int32_t line, std::int32_t col) {
+    return salus_atomic_new_at(value, 0, line, col);
+}
+
+std::int32_t salus_atomic_load(std::int32_t cell, std::int32_t line, std::int32_t col) {
+    return salus_atomic_load_at(cell, 0, line, col);
+}
+
+void salus_atomic_store(std::int32_t cell, std::int32_t value, std::int32_t line, std::int32_t col) {
+    salus_atomic_store_at(cell, value, 0, line, col);
+}
+
+void salus_scope_join(std::int32_t scope, std::int32_t line, std::int32_t col) {
+    salus_scope_join_at(scope, 0, line, col);
+}
+
+std::int32_t salus_channel_new(std::int32_t capacity, std::int32_t line, std::int32_t col) {
+    return salus_channel_new_at(capacity, 0, line, col);
+}
+
+void salus_channel_send(std::int32_t channel, std::int32_t value, std::int32_t line, std::int32_t col) {
+    salus_channel_send_at(channel, value, 0, line, col);
+}
+
+std::int32_t salus_channel_receive(std::int32_t channel, std::int32_t line, std::int32_t col) {
+    return salus_channel_receive_at(channel, 0, line, col);
+}
+
+// 다중 파일 프로그램의 진입 래퍼다. sources는 연결 순서의 경로 표이며(0번이 시작 소스), 실행 파일에 문자열로
+// 들어 있으므로 실행할 때 소스를 다시 읽지 않는다. default_path와 fingerprint_text는 없으면 null이다.
+int salus_tasks_main_sources(int argc, const char* const* argv, std::int32_t (*entry)(), const char* const* sources,
+                             std::int32_t count, std::int32_t line, std::int32_t col, std::int32_t order,
+                             std::int32_t trace, void (*hit)(const char*, std::int32_t, std::int32_t),
+                             void (*result)(std::int32_t), const char* default_path, const char* fingerprint_text) {
+    return run_tasks(argc, argv, entry, {sources, count}, line, col, order, trace, hit, result, default_path,
+                     fingerprint_text);
+}
+
+// 이전에 방출된 LLVM 모듈과 단일 파일 프로그램이 사용하는 진입 ABI를 보존한다.
+int salus_tasks_main_pinned(int argc, const char* const* argv, std::int32_t (*entry)(), const char* source,
+                     std::int32_t line, std::int32_t col, std::int32_t order, std::int32_t trace,
+                     void (*hit)(const char*, std::int32_t, std::int32_t), void (*result)(std::int32_t),
+                     const char* default_path, const char* fingerprint_text) {
+    return salus_tasks_main_sources(argc, argv, entry, &source, 1, line, col, order, trace, hit, result,
+                                    default_path, fingerprint_text);
+}
+
 int salus_tasks_main_path(int argc, const char* const* argv, std::int32_t (*entry)(), const char* source,
                      std::int32_t line, std::int32_t col, std::int32_t order, std::int32_t trace,
                      void (*hit)(const char*, std::int32_t, std::int32_t), void (*result)(std::int32_t),

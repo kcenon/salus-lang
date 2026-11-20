@@ -128,26 +128,41 @@ class PrototypeCLI(unittest.TestCase):
     def test_local_modules_run_the_repository_example_in_all_engines_and_project_commands(self):
         example = ROOT / "examples/modules"
         expected = ("250 mL over 120 min\n125 mL/h\nwithin the pump limit\n25\naccepted at 125 mL/h\n"
-                    "1000 mL/h exceeds 500 mL/h\nnothing to infuse\n17\ntrue\n")
+                    "1000 mL/h exceeds 500 mL/h\nnothing to infuse\n17\ntrue\nsegments 125, 1000 mL/h\n"
+                    "pressure 40, 90 at tick 4\nhigh pressure 1\ntrue\n")
+        audit = "audit:sensor 1 stopped\naudit:sensor 4 stopped\n"  # dose.pump의 센서마다 정확히 한 번이다.
         self.assertEqual((invoke("check", example / "app.sal").returncode), 0)
-        for engine in ("ast", "mir"):
-            run = invoke("run", "--engine", engine, example / "app.sal")
-            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, ""))
-        native = self.native(example / "infusion.salproj")
-        self.assertEqual((native.returncode, native.stdout, native.stderr), (0, expected, ""))
+        # dose.pump의 스코프·CPU 잡·채널·타이머·원자 변수는 모든 스케줄에서 같은 출력과 같은 참조 트레이스를 낸다.
+        binary = self.source.parent / "infusion"
+        self.assertEqual(invoke("build", "-o", binary, "--trace-tasks", example / "infusion.salproj").returncode, 0)
+        for order in ("receiver-first", "sender-first", "deadline-first", "store-first", "load-first"):
+            observed = []
+            for engine in ("ast", "mir"):
+                observed.append(invoke("run", "--engine", engine, "--schedule", order, "--trace-tasks",
+                                       example / "app.sal"))
+            observed.append(subprocess.run([binary, "--schedule", order], capture_output=True, text=True, timeout=10))
+            for run in observed:
+                self.assertEqual((run.returncode, run.stdout), (0, expected), (order, run.stderr))
+                self.assertEqual(run.stderr, observed[0].stderr, order)
+                self.assertEqual([line for line in run.stderr.splitlines() if line.startswith("audit:")],
+                                 audit.splitlines())
+        for workers in ((), ("--job-workers", "0"), ("--job-workers", "2"), ("--job-worker-order", "Low,High")):
+            native = self.native(example / "infusion.salproj", *workers)
+            self.assertEqual((native.returncode, native.stdout, native.stderr), (0, expected, audit), workers)
         self.assertEqual(invoke("run", example / "infusion.salproj").stdout, expected)
         verified = invoke("verify", example / "infusion.salproj")
         self.assertEqual(verified.returncode, 0, verified)
-        self.assertIn("4 IDs, 0 issues", verified.stdout)
-        self.assertIn("5 passed, 0 failed, 0 errors", verified.stdout)
+        self.assertIn("5 IDs, 0 issues", verified.stdout)
+        self.assertIn("6 passed, 0 failed, 0 errors", verified.stdout)
         # 디렉터리를 범위로 주면 그 디렉터리가 모듈 뿌리다. 가져온 모듈의 테스트는 그 모듈 파일에서만 센다.
         listed = self.suite("--list", target=example)
         self.assertEqual(sorted((Path(c["file"]).name, c["name"]) for c in listed["cases"]),
-                         [("app.sal", "labels_come_from_each_module"), ("app.sal", "rounds_to_the_nearest_ml_per_hour"),
+                         [("app.sal", "a_late_sensor_is_cancelled_at_the_deadline"),
+                          ("app.sal", "labels_come_from_each_module"), ("app.sal", "rounds_to_the_nearest_ml_per_hour"),
                           ("app.sal", "short_infusion_exceeds_the_pump_limit"),
                           ("app.sal", "verdicts_keep_their_payload_across_modules"), ("round.sal", "rounds_half_up")])
         single = self.suite("--engines=both", target=example / "app.sal")
-        self.assertEqual([c["status"] for c in single["cases"]], ["passed"] * 4)
+        self.assertEqual([c["status"] for c in single["cases"]], ["passed"] * 5)
         rows = {r["id"]: r for r in self.trace_report(target=example / "infusion.salproj")["rows"]}
         self.assertEqual(sorted(Path(i["file"]).name for i in rows["REQ-INF-RATE"]["implementations"]),
                          ["rate.sal", "round.sal"])
@@ -155,6 +170,7 @@ class PrototypeCLI(unittest.TestCase):
         # 판정 타입은 dose.order가 정의하고, 그 타입을 쓰는 구현은 limit.sal과 시작 소스에 있다.
         self.assertEqual(sorted(Path(i["file"]).name for i in rows["REQ-INF-VERDICT"]["implementations"]),
                          ["app.sal", "limit.sal"])
+        self.assertEqual([Path(i["file"]).name for i in rows["REQ-INF-MONITOR"]["implementations"]], ["pump.sal"])
 
     def test_module_diagnostics_name_the_original_file_and_stop_before_output(self):
         root = self.modules({
@@ -259,6 +275,175 @@ class PrototypeCLI(unittest.TestCase):
                 for workers in ((), ("--job-workers", "2")):
                     native = self.native(self.source, *workers)
                     self.assertEqual((native.returncode, native.stdout, native.stderr), (status, stdout, stderr))
+
+    # ----- 가져온 모듈의 태스크 연산 ------------------------------------------------------------
+    #
+    # 아래 행·열은 기댓값에 쓰인다. left와 right는 같은 3:15에서 받기를 기다리므로, 교착 진단은 행·열이 아니라
+    # 스케줄러가 고른 대기자의 파일로만 구별된다.
+    TASK_MODULES = {
+        "lib/ops.sal": (
+            "module lib.ops;\n"
+            "struct Guard { label: str; ~Guard() { trace::audit(self.label); } }\n"
+            "export async fn capacity(n: i32) { let c = channel::bounded(n); }\n"
+            "export async fn sleep(t: i32) { time::sleep_until(t).await; }\n"
+            "export async fn deadline(t: i32) { let ok = task::timeout_at(t, async |s| { }).await; }\n"
+            "export async fn empty() { task::scope(async |s| { let v = s.join_next().await; }).await; }\n"
+            "async fn child(n: i32) { let g = Guard { label: \"child\" }; let q = 10 / n; }\n"
+            "export async fn spawn_fail(n: i32) { let g = Guard { label: \"parent\" }; "
+            "task::scope(async |s| { s.spawn(child(n)); }).await; }\n"
+            "fn kernel(n: i32) -> i32 pre(n > 0) { n }\n"
+            "export async fn job_fail(n: i32) { task::scope(async |s| { s.spawn_parallel(kernel(n)); "
+            "let v = s.join_next().await; }).await; }\n"),
+        "lib/left.sal": "module lib.left;\nexport async fn wait(c: Channel<i32>) {\n    let v = c.recv().await;\n}\n",
+        "lib/right.sal": "module lib.right;\nexport async fn wait(c: Channel<i32>) {\n    let v = c.recv().await;\n}\n",
+    }
+
+    def task_entry(self, body):
+        """세 태스크 모듈을 가져오고 출력 한 줄 뒤에 body를 실행하는 async 시작 소스를 쓴다."""
+        self.write("module experiment;\nimport lib.ops;\nimport lib.left;\nimport lib.right;\nasync fn main() {\n"
+                   "    io::println(\"before\");\n    " + body + "\n}\n")
+
+    def assert_engines(self, expected, *native_modes, schedule=()):
+        """AST, MIR와 네이티브(각 실행 인수 묶음)가 같은 종료 상태·출력·오류를 내는지 대조한다."""
+        for engine in ("ast", "mir"):
+            run = invoke("run", "--engine", engine, *schedule, self.source)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), expected, engine)
+        binary = self.source.parent / "native-tasks"
+        self.assertEqual(invoke("build", "-o", binary, self.source).returncode, 0)
+        for args in native_modes or ((),):
+            run = subprocess.run([binary, *schedule, *args], capture_output=True, text=True, timeout=10)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), expected, args)
+
+    def test_task_operations_in_imported_modules_fail_at_their_own_file_in_every_engine(self):
+        root = self.modules(self.TASK_MODULES)
+        ops = root / "lib/ops.sal"
+        for body, line, column, message, audit in (
+                ("ops::capacity(0).await;", 3, 44, "channel capacity must be positive", ""),
+                ("ops::sleep(-1).await;", 4, 33, "timer tick must be nonnegative", ""),
+                ("ops::deadline(-2).await;", 5, 45, "timer tick must be nonnegative", ""),
+                ("ops::empty().await;", 6, 61, "no CPU job to collect in this scope", ""),
+                # 자식의 실패는 두 소멸자를 한 번씩 실행한 뒤 자식 파일의 위치로 보고한다.
+                ("ops::spawn_fail(0).await;", 7, 71, "i32 division by zero", "audit:child\naudit:parent\n"),
+                ("ops::job_fail(0).await;", 9, 26, "precondition failed in `kernel`", "")):
+            with self.subTest(body=body):
+                self.task_entry(body)
+                expected = (1, "before\n", f"{audit}{ops}:{line}:{column}: [E_RUNTIME] {message}\n")
+                self.assert_engines(expected, (), ("--job-workers", "2"))
+        # 두 대기자의 행·열이 같다. 기본 순서는 먼저 멈춘 left를, load-first는 마지막 자식인 right를 고른다.
+        self.task_entry("let a = channel::bounded(1);\n    let b = channel::bounded(1);\n"
+                        "    task::scope(async |s| { s.spawn(left::wait(a)); s.spawn(right::wait(b)); }).await;")
+        for order, name, task in (("receiver-first", "left", 1), ("load-first", "right", 2)):
+            with self.subTest(order=order):
+                stderr = (f"{root / 'lib' / name}.sal:3:15: [E_RUNTIME] task deadlock: task {task} blocked on "
+                          "receive (3 task(s) blocked)\n")
+                self.assert_engines((1, "before\n", stderr), schedule=("--schedule", order))
+        # 테스트 보고서는 행·열을 테스트 함수에 두고, 실제 파일·행·열은 세 엔진 모두 origin에 둔다.
+        self.write("module experiment;\nimport lib.ops;\nimport lib.left;\nimport lib.right;\n"
+                   "#[test]\nasync fn bad_capacity() { ops::capacity(0).await; }\n"
+                   "#[test]\nasync fn stuck() {\n    let a = channel::bounded(1);\n    let b = channel::bounded(1);\n"
+                   "    task::scope(async |s| { s.spawn(left::wait(a)); s.spawn(right::wait(b)); }).await;\n}\n")
+        for engines in ("ast", "mir", "native", "both"):
+            report = self.suite("--engines=" + engines, status=1)
+            self.assertEqual([(c["line"], c["failure"]["line"], c["failure"]["origin"]) for c in report["cases"]], [
+                (6, 6, {"file": str(ops), "line": 3, "column": 44}),
+                (8, 8, {"file": str(root / "lib/left.sal"), "line": 3, "column": 15})], engines)
+        # 다중 파일 모듈만 경로 표와 `_at` 진입점을 쓴다. 단일 파일 모듈의 IR은 이전 행·열 ABI 그대로다.
+        self.task_entry("ops::capacity(1).await;")
+        linked = invoke("emit-llvm", self.source).stdout
+        self.assertIn("@salus.sources = private unnamed_addr constant [4 x ptr]", linked)
+        self.assertIn("call i32 @salus_channel_new_at(i32 %", linked)
+        self.assertIn("call i32 @salus_tasks_main_sources(", linked)
+        single = invoke("emit-llvm", ROOT / "examples/cpu_jobs.sal").stdout
+        self.assertIn("call i32 @salus_tasks_main(", single)
+        self.assertNotRegex(single, r"@salus_(?:channel|scope|job|timed|task|sleep|clock|atomic)_\w*_at\(|_sources")
+
+    # 가져온 모듈 안의 원자 변수 경쟁을 탐색하고, 목격한 실패 경로를 지문과 함께 네이티브 실행 파일에 고정한다.
+    def test_witnessed_schedules_of_imported_tasks_replay_natively_without_their_sources(self):
+        root = self.modules({"lib/race.sal": (
+            "module lib.race;\nasync fn write(cell: AtomicI32) { cell.store(1); }\n"
+            "async fn read(cell: AtomicI32, out: Channel<i32>) { out.send(cell.load()).await; }\n"
+            "export async fn observe() -> i32 {\n    let cell = AtomicI32::new(0);\n"
+            "    let out = channel::bounded(1);\n"
+            "    task::scope(async |s| { s.spawn(write(cell)); s.spawn(read(cell, out)); }).await;\n"
+            "    let v = out.recv().await;\n    100 / v\n}\n")})
+        library = root / "lib/race.sal"
+        self.write("module experiment;\nimport lib.race;\nasync fn main() {\n    io::println(race::observe().await);\n}\n")
+        failure = f"{library}:9:9: [E_RUNTIME] i32 division by zero\n"
+        reports = []
+        for engine in ("ast", "mir"):
+            explored = invoke("run", "--engine", engine, "--explore-schedules", "--fingerprint", self.source)
+            self.assertEqual((explored.returncode, explored.stderr), (1, failure), explored)
+            reports.append(json.loads(explored.stdout))
+        self.assertEqual(reports[0], reports[1])
+        report = reports[0]
+        self.assertEqual(report["linked"], {"debugger": False, "sources": [str(self.source), str(library)]})
+        self.assertEqual(report["outcomes"], [{"result": None, "runs": 2, "schedulePath": "v1"}])
+        self.assertEqual({k: report["failure"][k] for k in ("file", "line", "column")},
+                         {"file": str(library), "line": 9, "column": 9})
+        pinned = ["--expect-replay", report["fingerprint"]]
+        for path, expected in ((report["failure"]["schedulePath"], (1, "", failure)), ("v1", (0, "100\n", ""))):
+            binary = self.source.parent / f"pinned {len(path)}"
+            built = invoke("build", "-o", binary, "--schedule-path", path, *pinned, self.source)
+            self.assertEqual(built.returncode, 0, built)
+            for engine in ("ast", "mir"):
+                run = invoke("run", "--engine", engine, "--schedule-path", path, *pinned, self.source)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), expected)
+            run = subprocess.run([binary], capture_output=True, text=True, timeout=10)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), expected)
+        # 의존 모듈만 바뀌어도 지문이 다르므로 고정 빌드를 거부한다.
+        original = library.read_text(encoding="utf-8")
+        library.write_text(original.replace("100 / v", "1000 / v"), encoding="utf-8")
+        changed = self.source.parent / "changed"
+        refused = invoke("build", "-o", changed, "--schedule-path", "v1", *pinned, self.source)
+        self.assertEqual((refused.returncode, refused.stderr), (2, "salus: replay source has changed\n"))
+        self.assertFalse(changed.exists())
+        # 실행 파일은 원래 경로를 문자열로 담으므로, 소스를 지우거나 옮겨도 같은 진단을 낸다.
+        library.unlink()
+        self.source.rename(self.source.with_name("moved.sal"))
+        binary = self.source.parent / f"pinned {len(report['failure']['schedulePath'])}"
+        run = subprocess.run([binary], capture_output=True, text=True, timeout=10)
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (1, "", failure))
+
+    # 파일 소유권 제한만 없앴다. 계약·단언·소멸자·동기 함수·CPU 잡의 효과 규칙과 spawn의 이동 규칙은 모듈을 건너도 같다.
+    def test_task_rules_still_apply_inside_and_across_imported_modules(self):
+        root = self.modules({
+            "lib/clock.sal": "module lib.clock;\nexport fn tick() -> i32 { time::now() }\n"
+                             "export fn later() -> i32 { tick() + 1 }\n",
+            "rules/contract.sal": "module rules.contract;\nimport lib.clock;\n"
+                                  "export fn guarded(n: i32) -> i32 pre(clock::later() >= 0) { n }\n",
+            "rules/probe.sal": "module rules.probe;\nexport fn checked() { assert(time::now() == 0); }\n",
+            "rules/drop.sal": "module rules.drop;\nstruct Hold { ~Hold() { task::scope(async |s| { }).await; } }\n",
+            "rules/sync.sal": "module rules.sync;\nexport fn run() { task::scope(async |s| { }).await; }\n",
+            "rules/moves.sal": "module rules.moves;\nstruct Token { v: i32; }\nasync fn take(t: Token) { }\n"
+                               "export async fn run() { let t = Token { v: 1 }; "
+                               "task::scope(async |s| { s.spawn(take(t)); }).await; }\n",
+        })
+        for header, body, path, line, column, code, text in (
+                ("import rules.contract;", "", "rules/contract.sal", 3, 38, "E_TYPE",
+                 "contract predicate calls `later`, which can run tasks"),
+                ("import rules.probe;", "", "rules/probe.sal", 2, 30, "E_TYPE", "cannot read the clock"),
+                ("import rules.drop;", "", "rules/drop.sal", 2, 52, "E_TYPE", "a destructor cannot use"),
+                ("import rules.sync;", "", "rules/sync.sal", 2, 46, "E_TYPE", "declare `async fn run`"),
+                ("import rules.moves;", "", "rules/moves.sal", 4, 86, "E_MOVE", "spawned tasks receive copies only"),
+                ("import lib.clock;\nasync fn job() { task::scope(async |s| { s.spawn_parallel(clock::later()); }).await; }",
+                 "", None, 3, 59, "E_TYPE", "CPU job submission calls `later`")):
+            with self.subTest(header=header):
+                self.entry(header, body)
+                result = invoke("check", self.source)
+                where = root / path if path else self.source
+                self.assertEqual(result.returncode, 1, result)
+                self.assertTrue(result.stderr.startswith(f"{where}:{line}:{column}: [{code}] "), result.stderr)
+                self.assertIn(text, result.stderr)
+
+    # 즉시 실행되는 채널 생성·원자 연산·시계 읽기는 async가 필요 없다. 가져온 모듈의 동기 함수와 소멸자에서도 쓴다.
+    def test_immediate_task_effects_run_in_synchronous_imported_functions_and_destructors(self):
+        self.modules({"lib/now.sal": (
+            "module lib.now;\n"
+            "struct Guard { ~Guard() { let t = time::now(); trace::audit(f\"tick {t}\"); } }\n"
+            "export fn seven() -> i32 {\n    let g = Guard {};\n    let c = channel::bounded(1);\n"
+            "    let cell = AtomicI32::new(9);\n    cell.store(7);\n    cell.load() + time::now()\n}\n")})
+        self.write("module experiment;\nimport lib.now;\nfn main() {\n    io::println(now::seven());\n}\n")
+        self.assert_engines((0, "7\n", "audit:tick 0\n"))
 
     def test_modules_keep_identical_names_apart_and_never_use_a_library_main(self):
         self.modules({
@@ -469,21 +654,13 @@ class PrototypeCLI(unittest.TestCase):
             "lib/shape.sal": "module lib.shape;\nstruct Pair { a: i32; }\nexport fn leak() -> Pair { Pair { a: 1 } }\n"
                              "export fn take(p: [Pair; 1]) -> i32 { 0 }\n",
             "lib/opened.sal": "module lib.opened;\nexport enum Open { A }\nexport fn leak() -> Open { Open::A }\n",
-            "lib/clock.sal": "module lib.clock;\nexport fn now() -> i32 { time::now() }\n",
-            "lib/pipe.sal": "module lib.pipe;\nexport async fn make() -> i32 { let c = channel::bounded(1); 1 }\n",
-            "lib/scope.sal": "module lib.scope;\nasync fn leaf() {}\n"
-                             "export async fn run() { task::scope(async |s| { s.spawn(leaf()); }).await; }\n",
             "lib/plain.sal": "module lib.plain;\nexport fn value() -> i32 { 7 }\n",
         })
         here = self.source
         for header, body, path, line, column, code in [
                 # 비공개 구조체가 서명에 있는 공개 함수는 선언할 수 있지만 다른 모듈에서 부를 수 없다. 배열 원소도 본다.
                 ("import lib.shape;", "let p = shape::leak();", here, 5, 13, "E_MODULE_PRIVATE"),
-                ("import lib.shape;", "let n = shape::take(0);", here, 5, 13, "E_MODULE_PRIVATE"),
-                # 네이티브 태스크 런타임에 행·열만 넘기는 연산은 그 연산의 위치에서 거부한다.
-                ("import lib.clock;", "", root / "lib/clock.sal", 2, 26, "E_MODULE_UNSUPPORTED"),
-                ("import lib.pipe;", "", root / "lib/pipe.sal", 2, 41, "E_MODULE_UNSUPPORTED"),
-                ("import lib.scope;", "", root / "lib/scope.sal", 3, 25, "E_MODULE_UNSUPPORTED")]:
+                ("import lib.shape;", "let n = shape::take(0);", here, 5, 13, "E_MODULE_PRIVATE")]:
             with self.subTest(header=header, body=body):
                 self.entry(header, body)
                 result = invoke("run", self.source)

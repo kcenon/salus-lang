@@ -810,8 +810,7 @@ private:
     void collect_signatures() {
         for (const Function& fn : program_.functions) {
             if (fn.name == "assert") fail(fn.pos, "E_NAME", "`assert` is a built-in function; choose another name");
-            // 가져온 모듈도 async fn을 선언할 수 있다. 위치를 행·열로만 넘기는 태스크 런타임 연산은 note_task_effect가
-            // 그 연산의 위치에서 거부한다.
+            // 가져온 모듈도 async fn을 선언하고 태스크 연산을 쓸 수 있다. 이름은 모듈마다 따로 있다(scoped_name).
             const auto existing = analysis_.functions.find(scoped_name(fn.pos.file, fn.name));
             if (existing != analysis_.functions.end()) {
                 fail(fn.pos, "E_NAME",
@@ -1938,7 +1937,7 @@ private:
             require_assignable(i32, t, e.args[0].pos, "capacity of `channel::bounded`");
             // 용량의 유효성은 평가할 때 검사한다.
             if (in_contract_) fail(e.pos, "E_TYPE", "a contract predicate cannot create a channel");
-            note_task_effect(e.pos);
+            note_task_effect();
             info.builtin = Builtin::ChannelBounded;
             info.type = simple_type(Kind::Channel);
             return record(e, std::move(info));
@@ -1957,7 +1956,7 @@ private:
             const Type t = check_expected(e.args[0], scope, i32);
             require_assignable(i32, t, e.args[0].pos, "deadline of `time::sleep_until`");
             // 음수 마감 시각은 평가할 때 보고한다.
-            note_task_effect(e.pos);
+            note_task_effect();
             info.builtin = Builtin::SleepUntil;
             info.type = void_type();
             return record(e, std::move(info));
@@ -1970,7 +1969,7 @@ private:
                 fail(e.pos, "E_TYPE",
                      "a contract or assert predicate cannot read the clock with `time::now()`");
             }
-            note_task_effect(e.pos);
+            note_task_effect();
             info.builtin = Builtin::ClockNow;
             info.type = simple_type(Kind::Int32);
             return record(e, std::move(info));
@@ -2232,18 +2231,12 @@ private:
     // 원자적 연산은 외부에서 관측할 수 있는 효과다. 계약식에서 수행하지 못하게 하고 함수의 효과 정보에도 기록한다.
     void note_atomic_effect(Position pos, const std::string& what) {
         if (in_contract_) fail(pos, "E_TYPE", "a contract or assert predicate cannot " + what);
-        note_task_effect(pos);
+        note_task_effect();
     }
 
-    // 네이티브 태스크 런타임은 스코프·spawn·채널·타이머·시계·원자 연산의 오류를 행과 열만으로 받아 시작 소스의
-    // 경로로 보고한다. 가져온 모듈 안의 이 연산은 다른 파일의 위치가 되므로, 위치를 정확히 전달할 수 있을 때까지
-    // 그 연산에서 거부한다. async fn 선언과 `.await`는 일반 호출로 실행되므로 이 제한을 받지 않는다.
-    void note_task_effect(Position pos) {
-        if (pos.file != 0) {
-            fail(pos, "E_MODULE_UNSUPPORTED",
-                 "an imported module cannot use task scopes, spawn, channels, timers, atomics or the clock yet; "
-                 "keep this operation in the entry source (`async fn` and `.await` are allowed)");
-        }
+    // 스코프·spawn·채널·타이머·시계·원자 연산은 함수의 태스크 효과다. 가져온 모듈에서도 같은 규칙으로 쓰며,
+    // 연산의 위치(파일·행·열)는 세 엔진의 태스크 런타임까지 그대로 전달되어 실패를 그 파일의 경로로 보고한다.
+    void note_task_effect() {
         task_effects_.insert(current_function_);
     }
 
@@ -2349,8 +2342,7 @@ private:
 
     // `.await`, task::scope 및 spawn은 async fn의 본문에서만 쓸 수 있으며,
     // 계약이나 assert 술어, 소멸자에서는 절대 쓸 수 없다.
-    // runtime은 태스크 런타임에 위치를 넘기는 연산인지다. `.await`는 피연산자를 그 자리에서 실행할 뿐이다.
-    void require_task_context(Position pos, const std::string& what, bool runtime = true) {
+    void require_task_context(Position pos, const std::string& what) {
         if (in_contract_) {
             fail(pos, "E_TYPE", "a contract or assert predicate cannot use " + what);
         }
@@ -2358,14 +2350,11 @@ private:
         if (!fn.name.empty() && fn.name.front() == '~') {
             fail(pos, "E_TYPE", "a destructor cannot use " + what);
         }
-        // async fn을 권하기 전에 모듈 제한을 알린다. async fn으로 바꿔도 이 연산은 가져온 모듈에서 쓸 수 없다.
-        if (runtime && pos.file != 0) note_task_effect(pos);
         if (!fn.is_async) {
             fail(pos, "E_TYPE",
                  what + " is only available in an async function; declare `async fn " + fn.name + "`");
         }
-        if (runtime) note_task_effect(pos);
-        else task_effects_.insert(current_function_);
+        note_task_effect();
     }
 
     // 피연산자는 즉시 소비되는 비동기 연산으로 검사한다.
@@ -2378,7 +2367,7 @@ private:
 
     Type check_await(const Expr& e, const Scope& scope) {
         if (e.args.size() != 1) fail(e.pos, "E_TYPE", "malformed `.await` expression");
-        require_task_context(e.pos, "`.await`", false);
+        require_task_context(e.pos, "`.await`");
         const Expr& operand = e.args[0];
         const Type t = check_operand(operand, scope);
         if (t.kind != Kind::Never) {
@@ -2480,7 +2469,7 @@ private:
             info.method = Method::ChannelRecv;
             info.type = simple_type(Kind::Int32);
         }
-        note_task_effect(e.pos);
+        note_task_effect();
         return record(e, std::move(info));
     }
 

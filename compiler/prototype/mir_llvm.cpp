@@ -282,6 +282,9 @@ struct RuntimeUse {
     bool tasks_main = false;
     bool tasks_main_path = false;
     bool tasks_main_pinned = false;
+    bool tasks_main_sources = false;
+    // 다중 파일 모듈의 태스크 연산은 위치에 파일 번호를 더한 `_at` 진입점을 쓴다. 단일 파일 모듈은 이전과 같다.
+    bool located = false;
     bool timed_open = false;
     bool scope_close = false;
     bool scope_expired = false;
@@ -304,9 +307,19 @@ struct RuntimeUse {
     bool text_byte_len = false;
     bool text_contains_only = false;
 
+    // 태스크 런타임 선언이다. 위치 인식 모듈에서는 `_at` 심볼이며, 행·열 앞에 파일 번호 i32가 하나 더 있다.
+    // 위치와 그 뒤의 매개변수(잡 우선순위)가 모두 i32이므로 목록 끝에 i32를 하나 더한 선언과 같다.
+    std::string task(std::string_view declaration) const {
+        std::string text(declaration);
+        if (!located) return text;
+        text.insert(text.find('('), "_at");
+        text.insert(text.rfind(')'), ", i32");
+        return text;
+    }
+
     // 모듈에서 필요한 런타임 연산을 수집해 해당 LLVM 선언을 출력한다. 관측 기능을 쓰지 않는 코드에는 그 호출이 필요 없다.
     void emit(std::ostream& out) const {
-        const std::pair<bool, std::string_view> declarations[] = {
+        const std::pair<bool, std::string> declarations[] = {
             {write_i32, "declare void @salus_write_i32(i32)"},
             {write_range, "declare void @salus_write_range(ptr)"},
             {write_f64, "declare void @salus_write_f64(double)"},
@@ -332,31 +345,32 @@ struct RuntimeUse {
             {check_call, "declare void @salus_check_call(i32, ptr, ptr, i32, i32)"},
             {try_main, "declare i32 @salus_try_main(ptr)"},
             {personality, "declare i32 @__gxx_personality_v0(...)"},
-            {channel_new, "declare i32 @salus_channel_new(i32, i32, i32)"},
-            {scope_open, "declare i32 @salus_scope_open(i32, i32)"},
-            {scope_join, "declare void @salus_scope_join(i32, i32, i32)"},
-            {channel_send, "declare void @salus_channel_send(i32, i32, i32, i32)"},
-            {channel_receive, "declare i32 @salus_channel_receive(i32, i32, i32)"},
+            {channel_new, task("declare i32 @salus_channel_new(i32, i32, i32)")},
+            {scope_open, task("declare i32 @salus_scope_open(i32, i32)")},
+            {scope_join, task("declare void @salus_scope_join(i32, i32, i32)")},
+            {channel_send, task("declare void @salus_channel_send(i32, i32, i32, i32)")},
+            {channel_receive, task("declare i32 @salus_channel_receive(i32, i32, i32)")},
             {args_new, "declare ptr @salus_args_new(i32)"},
             {args_cell, "declare ptr @salus_args_cell(ptr, i32)"},
             {args_keep_array, "declare void @salus_args_keep_array(ptr, i32, ptr)"},
-            {task_spawn, "declare void @salus_task_spawn(i32, ptr, ptr, i32, i32)"},
-            {job_spawn, "declare void @salus_job_spawn(i32, ptr, ptr, i32, i32, i32)"},
-            {job_spawn_ahead, "declare void @salus_job_spawn_ahead(i32, ptr, ptr, i32, i32, i32)"},
+            {task_spawn, task("declare void @salus_task_spawn(i32, ptr, ptr, i32, i32)")},
+            {job_spawn, task("declare void @salus_job_spawn(i32, ptr, ptr, i32, i32, i32)")},
+            {job_spawn_ahead, task("declare void @salus_job_spawn_ahead(i32, ptr, ptr, i32, i32, i32)")},
             {job_poll, "declare void @salus_job_poll()"},
-            {job_next, "declare i32 @salus_job_next(i32, i32, i32)"},
+            {job_next, task("declare i32 @salus_job_next(i32, i32, i32)")},
             {tasks_main, "declare i32 @salus_tasks_main(i32, ptr, ptr, ptr, i32, i32, i32, i32, ptr, ptr)"},
             {tasks_main_path, "declare i32 @salus_tasks_main_path(i32, ptr, ptr, ptr, i32, i32, i32, i32, ptr, ptr, ptr)"},
             {tasks_main_pinned, "declare i32 @salus_tasks_main_pinned(i32, ptr, ptr, ptr, i32, i32, i32, i32, ptr, ptr, ptr, ptr)"},
-            {timed_open, "declare i32 @salus_timed_open(i32, i32, i32)"},
-            {scope_close, "declare i32 @salus_scope_close(i32, i32, i32)"},
+            {tasks_main_sources, "declare i32 @salus_tasks_main_sources(i32, ptr, ptr, ptr, i32, i32, i32, i32, i32, ptr, ptr, ptr, ptr)"},
+            {timed_open, task("declare i32 @salus_timed_open(i32, i32, i32)")},
+            {scope_close, task("declare i32 @salus_scope_close(i32, i32, i32)")},
             {scope_expired, "declare i32 @salus_scope_expired(i32)"},
             {task_cancelled, "declare i32 @salus_task_cancelled()"},
-            {clock_now, "declare i32 @salus_clock_now(i32, i32)"},
-            {sleep_until, "declare void @salus_sleep_until(i32, i32, i32)"},
-            {atomic_new, "declare i32 @salus_atomic_new(i32, i32, i32)"},
-            {atomic_load, "declare i32 @salus_atomic_load(i32, i32, i32)"},
-            {atomic_store, "declare void @salus_atomic_store(i32, i32, i32, i32)"},
+            {clock_now, task("declare i32 @salus_clock_now(i32, i32)")},
+            {sleep_until, task("declare void @salus_sleep_until(i32, i32, i32)")},
+            {atomic_new, task("declare i32 @salus_atomic_new(i32, i32, i32)")},
+            {atomic_load, task("declare i32 @salus_atomic_load(i32, i32, i32)")},
+            {atomic_store, task("declare void @salus_atomic_store(i32, i32, i32, i32)")},
             {hypot3, "declare double @salus_hypot3(double, double, double)"},
             {write_point, "declare void @salus_write_point(double, double, double, ptr, i64)"},
             {text_retain, "declare void @salus_text_retain(ptr)"},
@@ -398,6 +412,20 @@ struct Context {
     // 실행 오류를 보고할 파일 경로다. 가져온 모듈의 위치는 그 모듈의 경로로 보고한다.
     std::string_view source_of(Position pos) const {
         return pos.file != 0 && pos.file < module.sources.size() ? std::string_view(module.sources[pos.file]) : source;
+    }
+
+    // 다중 파일 모듈은 태스크 런타임에 경로 표의 파일 번호를 함께 넘긴다. 산술 패닉과 --trace-mir 적중은
+    // 이 경로를 쓰지 않는다(source_of와 position_args).
+    bool located() const { return !module.sources.empty(); }
+
+    std::string task_entry(const char* callee) const {
+        return located() ? std::string(callee) + "_at" : std::string(callee);
+    }
+
+    std::string task_position(Position pos) const {
+        if (!located()) return position_args(pos);
+        const std::uint32_t file = pos.file < module.sources.size() ? pos.file : 0;
+        return "i32 " + std::to_string(file) + ", " + position_args(pos);
     }
 };
 
@@ -1470,10 +1498,11 @@ private:
             if (slot_type(slot) != type) invalid("task argument type mismatch");
             args += llvm_type(type) + ' ' + load(slot) + ", ";
         }
-        args += position_args(ins.pos);
+        args += ctx_.task_position(ins.pos);
+        const std::string symbol = ctx_.task_entry(callee);
         if (result == Type::Bool) {
             // C ABI 플래그는 i32이고, MIR 결과는 i1이다(또는 버려진다).
-            const std::string flag = throwing_call("i32", callee, args);
+            const std::string flag = throwing_call("i32", symbol, args);
             if (ins.dst == none) return;
             const std::string value = temp();
             line(value + " = icmp ne i32 " + flag + ", 0");
@@ -1481,7 +1510,7 @@ private:
             return;
         }
         if (result == Type::Unit && ins.dst != none) invalid("unit task operation with destination slot");
-        store(ins.dst, result, throwing_call(llvm_type(result), callee, args));
+        store(ins.dst, result, throwing_call(llvm_type(result), symbol, args));
     }
 
     // JumpExpired(scope) / JumpCancelled(): 예외를 던지지 않는 폴링으로, 0이 아니면
@@ -1567,7 +1596,7 @@ private:
         }
         const char* symbol = "@salus_task_spawn";
         std::string operands = "i32 " + scope_value + ", ptr " + task_symbol(ins.target) + ", ptr " + box +
-                               ", " + position_args(ins.pos);
+                               ", " + ctx_.task_position(ins.pos);
         if (job) {
             if (slot_type(ins.args.back()) != Type::I32) invalid("expected a job priority");
             operands += ", i32 " + load(ins.args.back());
@@ -1581,7 +1610,7 @@ private:
         } else {
             ctx_.runtime.task_spawn = true;
         }
-        throwing_call("void", symbol, operands);
+        throwing_call("void", ctx_.task_entry(symbol), operands);
     }
 
     void call(const Instruction& ins) {
@@ -2189,7 +2218,22 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, std::ostream
     const int trace = options.task_trace != nullptr ? 1 : 0;
     std::string wrapper = "@salus_tasks_main";
     std::string path_arg;
-    if (options.choices) {
+    std::string source_arg = "ptr " + ctx.pool.c_string(ctx.source);
+    if (ctx.located()) {
+        // 다중 파일 모듈은 연결 순서의 경로 표를 넘기고, 세 래퍼 대신 경로·지문이 null일 수 있는 래퍼 하나를 쓴다.
+        out << "@salus.sources = private unnamed_addr constant [" << module.sources.size() << " x ptr] [";
+        for (std::size_t i = 0; i < module.sources.size(); ++i)
+            out << (i ? ", " : "") << "ptr " << ctx.pool.c_string(i == 0 ? ctx.source : module.sources[i]);
+        out << "]\n\n";
+        source_arg = "ptr @salus.sources, i32 " + std::to_string(module.sources.size());
+        wrapper += "_sources";
+        runtime.tasks_main_sources = true;
+        const std::string path = options.choices
+            ? "ptr " + ctx.pool.c_string(coop::format_schedule_path(options.choices->prefix())) : "ptr null";
+        const std::string fingerprint = options.choices && options.fingerprint
+            ? "ptr " + ctx.pool.c_string(options.fingerprint->encode()) : "ptr null";
+        path_arg = ", " + path + ", " + fingerprint;
+    } else if (options.choices) {
         path_arg = ", ptr " + ctx.pool.c_string(coop::format_schedule_path(options.choices->prefix()));
         if (options.fingerprint) {
             wrapper += "_pinned";
@@ -2203,8 +2247,8 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, std::ostream
         runtime.tasks_main = true;
     }
     out << "define i32 @main(i32 %argc, ptr %argv)" << ctx.attributes << " {\nentry:\n";
-    out << "  %status = call i32 " << wrapper << "(i32 %argc, ptr %argv, ptr " << kEntryThunk << ", ptr "
-        << ctx.pool.c_string(ctx.source) << ", " << position_args(entry.pos) << ", i32 " << order << ", i32 "
+    out << "  %status = call i32 " << wrapper << "(i32 %argc, ptr %argv, ptr " << kEntryThunk << ", "
+        << source_arg << ", " << position_args(entry.pos) << ", i32 " << order << ", i32 "
         << trace << ", ptr " << hit_hook << ", ptr " << result_hook << path_arg << ")\n";
     out << "  ret i32 %status\n}\n";
 }
@@ -2222,6 +2266,7 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
 
     ConstantPool pool;
     RuntimeUse runtime;
+    runtime.located = !module.sources.empty();
     bool dynamic_text = false;
     std::set<Index> spawn_targets;
     std::vector<Index> job_targets;

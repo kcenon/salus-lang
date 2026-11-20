@@ -3,6 +3,7 @@ import std.io; // 내장 라이브러리 이름은 파일에서 찾지 않는다
 import dose.rate; // 이 디렉터리의 dose/rate.sal을 읽고 rate::로 부른다.
 import dose.limit; // dose/limit.sal을 읽고 limit::로 부른다.
 import dose.order; // 다른 모듈의 공개 구조체·열거형은 order::Order처럼 한정자를 붙여 쓴다.
+import dose.pump; // 태스크·채널·가상 시계를 쓰는 모듈도 같은 방식으로 가져온다.
 
 // 시작 소스의 비공개 함수다. dose.rate와 dose.limit의 describe와 이름이 같아도 섞이지 않는다.
 fn describe(volume_ml: i32, minutes: i32) -> str {
@@ -19,7 +20,7 @@ fn report(verdict: order::Verdict) -> str {
     }
 }
 
-fn main() {
+async fn main() {
     let volume: i32 = 250; // 타입을 적지 않은 정수 리터럴은 f64가 된다.
     let minutes: i32 = 120;
     let rate = rate::ml_per_hour(volume, minutes); // 지역 이름 rate와 한정자 rate::는 서로 다른 이름 공간이다.
@@ -40,6 +41,8 @@ fn main() {
     let tag = order::label(17);
     io::println(tag.order_id);
     io::println(order::genuine(tag));
+    // 가져온 모듈이 스코프를 열고 CPU 잡·센서 태스크를 실행한다. 기한 5 안에 두 센서가 모두 보고한다.
+    io::println(pump::monitor(5).await);
 }
 
 #[test]
@@ -82,4 +85,13 @@ fn verdicts_keep_their_payload_across_modules() {
     }
     assert(report(limit::judge(order::Order { volume_ml: 0, minutes: 5 })) == "nothing to infuse");
     assert(report(order::Verdict::Accepted(7)) == "accepted at 7 mL/h");
+}
+
+#[test]
+#[verifies("REQ-INF-MONITOR")]
+async fn a_late_sensor_is_cancelled_at_the_deadline() {
+    let late = pump::monitor(3).await; // 시각 4에 보고하는 센서는 기한 3에 취소된다.
+    assert(!late);
+    let tied = pump::monitor(4).await; // 같은 시각이면 기한이 센서의 기상보다 먼저 만료된다.
+    assert(!tied);
 }

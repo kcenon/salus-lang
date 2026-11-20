@@ -883,6 +883,26 @@ fn main() {
         run = self.run_command(self.bin)
         self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "", ""))
 
+    # 이전에 방출된 모듈의 행·열 진입점과 다중 파일 모듈의 `_at` 진입점이 한 런타임에서 함께 동작한다.
+    def test_native_task_abi_keeps_line_column_symbols_and_selects_the_source_table_entry(self):
+        flags = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"] if SANITIZE_NATIVE else []
+        library = "libsalus_rt_sanitized.a" if SANITIZE_NATIVE else "libsalus_rt.a"
+        build = self.run_command(os.environ.get("SALUS_CLANGXX") or "clang++", "-std=c++20", "-pthread", *flags,
+                                 ROOT / "tests/g2/task_abi.cpp", SALUS.parent / library, "-o", self.bin)
+        self.assertEqual(build.returncode, 0, build.stderr)
+        run = self.run_command(self.bin)
+        self.assertEqual((run.returncode, run.stdout), (0, "result 51\nfailures 9\n"), run.stderr)
+        self.assertEqual(run.stderr.splitlines(), [
+            "entry.sal:4:5: [E_RUNTIME] channel capacity must be positive",
+            "entry.sal:6:7: [E_RUNTIME] timer tick must be nonnegative",
+            "entry.sal:8:9: [E_RUNTIME] no CPU job to collect in this scope",
+            "lib/b.sal:2:3: [E_RUNTIME] timer tick must be nonnegative",
+            "app.sal:2:3: [E_RUNTIME] timer tick must be nonnegative",
+            "app.sal:2:3: [E_RUNTIME] timer tick must be nonnegative",  # 표 밖의 번호
+            "app.sal:2:3: [E_RUNTIME] timer tick must be nonnegative",  # 표에 시작 소스만 있을 때
+            "app.sal:3:15: [E_RUNTIME] task deadlock: task 0 blocked on receive (2 task(s) blocked)",
+            "lib/b.sal:3:15: [E_RUNTIME] task deadlock: task 1 blocked on receive (2 task(s) blocked)"])
+
     def test_native_cpu_pool_options_and_reference_replay(self):
         self.src.write_text((ROOT / "examples/cpu_jobs.sal").read_text())
         self.build("--trace-tasks")

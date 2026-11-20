@@ -359,7 +359,7 @@ export fn ml_per_hour(volume_ml: i32, minutes: i32) -> i32 {
 - 로컬 모듈의 한정자가 같은 파일의 다른 import와 겹치거나, `io`·`text`·`time` 같은 내장 이름 공간 또는 그 파일의 구조체·열거형 이름과 같으면 오류다.
 - `std`·`med`로 시작하는 import는 내장·의료 라이브러리 이름이라 파일에서 찾지 않는다. 시제품의 내장 함수는 지금처럼 import 없이도 쓸 수 있다.
 - 진입점은 시작 소스의 `main`이다. 가져온 모듈에는 `main`이 없어도 되며, 있더라도 진입점이 되지 않는다. 순환 import는 순환을 닫는 import에서 보고한다.
-- 가져온 모듈은 `async fn`을 선언하고 `.await`할 수 있으나, 태스크 스코프·`spawn`·채널·원자 변수·가상 시계 연산은 그 연산 위치에서 거부한다. 별칭(`as`), 묶음 import(`{…}`), 와일드카드(`*`)는 시제품 문법에 없다. [실행 예제](../examples/modules/app.sal) · [사용법과 제한](usage.md#여러-파일을-모듈로-나누어-호출하기) · [진단](../spec/diagnostics.md#로컬-모듈-진단)
+- 가져온 모듈도 `async fn`, `.await`, 태스크 스코프(`task::scope`·`task::timeout_at`), `spawn`·`spawn_parallel`·`join_next`, 채널, `AtomicI32`, 가상 시계(`time::now`·`time::sleep_until`)를 시작 소스와 같은 규칙으로 쓴다. 계약·단언·소멸자·동기 함수의 제한과 CPU 잡의 효과 검사는 다른 모듈을 거친 호출에도 적용되며, 실행 오류는 연산이 있는 파일의 위치로 보고한다. 별칭(`as`), 묶음 import(`{…}`), 와일드카드(`*`)는 시제품 문법에 없다. [실행 예제](../examples/modules/app.sal) · [사용법과 제한](usage.md#여러-파일을-모듈로-나누어-호출하기) · [진단](../spec/diagnostics.md#로컬-모듈-진단)
 
 다른 모듈의 `export struct`·`export enum`은 함수와 같은 한정자로 쓴다. `import dose.order;` 뒤의 `order::Order`는 직접 가져온 `dose.order`가 선언한 공개 타입이고, 한정자 없는 `Order`는 그 파일의 선언만 가리킨다.
 

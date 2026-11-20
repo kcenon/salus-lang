@@ -119,16 +119,17 @@ compiler/prototype/build/salus verify examples/traceability.salproj
 
 ### 여러 파일을 모듈로 나누어 호출하기
 
-시작 소스가 `import dose.rate;`를 쓰면 시제품은 시작 소스가 있는 디렉터리(모듈 뿌리)에서 `dose/rate.sal`을 읽는다. 그 파일은 `module dose.rate;`를 선언해야 하고, 같은 뿌리에서 다른 모듈을 다시 가져올 수 있다. 저장소 예제는 시작 소스 하나와 `dose/` 아래 모듈 네 개로 이루어진다. `rate`와 `limit`가 함께 가져오는 `round`, 시작 소스와 `limit`가 함께 가져오는 `order`는 한 번만 읽는다. [시작 소스](../examples/modules/app.sal) · [프로젝트 파일](../examples/modules/infusion.salproj)
+시작 소스가 `import dose.rate;`를 쓰면 시제품은 시작 소스가 있는 디렉터리(모듈 뿌리)에서 `dose/rate.sal`을 읽는다. 그 파일은 `module dose.rate;`를 선언해야 하고, 같은 뿌리에서 다른 모듈을 다시 가져올 수 있다. 저장소 예제는 시작 소스 하나와 `dose/` 아래 모듈 다섯 개로 이루어진다. `rate`와 `limit`가 함께 가져오는 `round`, 시작 소스와 `limit`가 함께 가져오는 `order`는 한 번만 읽는다. [시작 소스](../examples/modules/app.sal) · [프로젝트 파일](../examples/modules/infusion.salproj)
 
 ```text
 examples/modules/
 ├── infusion.salproj         entry "app.sal"; checks "."; requirements …
-├── app.sal                  module app;        import dose.rate; import dose.limit; import dose.order;
+├── app.sal                  module app;        import dose.rate; import dose.limit; import dose.order; import dose.pump;
 └── dose/
     ├── rate.sal             module dose.rate;  import dose.round;
     ├── limit.sal            module dose.limit; import dose.round; import dose.rate; import dose.order;
     ├── order.sal            module dose.order; (공개 구조체 Order·Label, 공개 열거형 Verdict)
+    ├── pump.sal             module dose.pump;  import dose.rate; (스코프·CPU 잡·채널·기한·원자 변수)
     └── round.sal            module dose.round;
 ```
 
@@ -139,7 +140,7 @@ compiler/prototype/build/salus build -o /tmp/infusion examples/modules/infusion.
 compiler/prototype/build/salus verify examples/modules/infusion.salproj
 ```
 
-세 실행 방식이 같은 아홉 줄을 출력한다. `verify`는 모듈에 나뉜 구현과 시작 소스의 테스트를 같은 요구사항 ID로 대조한 뒤 `4 IDs, 0 issues`와 `5 passed, 0 failed, 0 errors`를 보고한다.
+세 실행 방식이 같은 열세 줄을 출력하고, 표준 오류에는 `dose.pump`의 센서 두 개가 끝날 때 남긴 `audit:sensor 1 stopped`와 `audit:sensor 4 stopped`가 한 번씩 나온다. `verify`는 모듈에 나뉜 구현과 시작 소스의 테스트를 같은 요구사항 ID로 대조한 뒤 `5 IDs, 0 issues`와 `6 passed, 0 failed, 0 errors`를 보고한다.
 
 ```text
 250 mL over 120 min
@@ -151,6 +152,10 @@ accepted at 125 mL/h
 nothing to infuse
 17
 true
+segments 125, 1000 mL/h
+pressure 40, 90 at tick 4
+high pressure 1
+true
 ```
 
 다른 모듈의 함수는 `rate::ml_per_hour(...)`처럼 그 파일이 직접 쓴 import 이름의 마지막 성분을 붙여 부른다. 함수는 기본적으로 모듈 비공개이며, 다른 모듈에서는 `export fn`만 부를 수 있다. 한정자 없는 호출은 그 파일의 함수만 찾으므로 세 파일의 `describe`가 섞이지 않는다. 진입점은 시작 소스의 `main`이며, 가져온 모듈의 `main`과 `#[test]`는 그 역할을 대신하지 않는다. `std`·`med`로 시작하는 import는 내장 라이브러리 이름이라 파일에서 찾지 않는다.
@@ -159,7 +164,7 @@ true
 
 진단은 원인이 있는 파일의 행·열을 가리키고, 정적 오류가 있으면 프로그램 출력 없이 종료 코드 1로 끝난다. 예를 들어 `app.sal`에서 `limit::maximum()`을 부르면 호출 위치에 `E_MODULE_PRIVATE`가, `dose/round.sal`의 타입 오류는 그 파일의 위치에 `E_TYPE`이 나온다. 가져온 모듈 안의 `pre` 위반이나 오버플로도 세 실행 방식에서 같은 모듈 경로로 보고한다. `test --json`의 실패 항목은 행·열을 테스트 함수에 두고 실제 위치를 `origin`에 담는다. [모듈 진단 목록](../spec/diagnostics.md#로컬-모듈-진단)
 
-`test`와 `trace`는 받은 범위에 따라 모듈 뿌리를 정한다. 파일을 주면 그 파일의 디렉터리, 디렉터리를 주면 그 디렉터리, `.salproj`를 주면 `entry`의 디렉터리다. 각 소스의 테스트와 추적 표지는 그 소스에서만 모으고, 가져온 모듈은 검사만 한다. 그래서 `test examples/modules`는 다섯 테스트를 찾지만, 다른 모듈을 가져오는 `dose/rate.sal`을 파일 하나로 주면 `dose/dose/round.sal`을 찾지 못해 `E_MODULE_NOT_FOUND`가 난다. `check --library --project examples/modules/infusion.salproj examples/modules/dose/rate.sal`처럼 `--project`를 주면 `check`도 프로젝트 `entry`의 디렉터리를 모듈 뿌리로 쓴다.
+`test`와 `trace`는 받은 범위에 따라 모듈 뿌리를 정한다. 파일을 주면 그 파일의 디렉터리, 디렉터리를 주면 그 디렉터리, `.salproj`를 주면 `entry`의 디렉터리다. 각 소스의 테스트와 추적 표지는 그 소스에서만 모으고, 가져온 모듈은 검사만 한다. 그래서 `test examples/modules`는 여섯 테스트를 찾지만, 다른 모듈을 가져오는 `dose/rate.sal`을 파일 하나로 주면 `dose/dose/round.sal`을 찾지 못해 `E_MODULE_NOT_FOUND`가 난다. `check --library --project examples/modules/infusion.salproj examples/modules/dose/rate.sal`처럼 `--project`를 주면 `check`도 프로젝트 `entry`의 디렉터리를 모듈 뿌리로 쓴다.
 
 `test --project FILE.salproj 대상`은 실행 범위를 넓히지 않고 모듈 뿌리만 프로젝트에서 가져온다. `대상`은 그 프로젝트의 `entry`이거나 `checks` 범위 안의 파일·디렉터리여야 하며, 실행하는 소스와 `--filter`·`--verifies`로 고른 테스트는 `대상`의 것뿐이다. 예를 들어 `test --project examples/modules/infusion.salproj --filter rounds_half_up examples/modules/dose/round.sal`은 그 테스트 하나만 `examples/modules`를 뿌리로 실행한다. 같은 방식으로 `dose/rate.sal`처럼 다른 모듈을 가져오는 checks 파일도 하나만 골라 실행할 수 있고, 다른 checks 파일에 같은 이름의 테스트가 있어도 그 테스트는 실행하지 않는다. 프로젝트에 속하지 않는 대상, `.salproj` 대상과의 조합, `.salproj`가 아닌 `--project`는 실행 전에 종료 코드 2로 거부한다. 선언을 읽지 못하면 `E_PROJECT_IO`·`E_PROJECT`를 보고서의 `errors`에 담는다. `.salproj`를 대상으로 주는 기존 방식은 그대로 `checks` 전체를 실행한다.
 
@@ -171,21 +176,29 @@ compiler/prototype/build/salus check --library --project examples/modules/infusi
   --stdin "$PWD/examples/modules/dose/rate.sal" < examples/modules/dose/rate.sal
 ```
 
+가져온 모듈 안에서도 태스크 연산을 시작 소스와 같은 규칙으로 쓴다. `dose/pump.sal`의 `monitor`는 `task::scope`에서 `spawn_parallel`로 두 구간의 속도를 계산하고 `join_next`로 제출 순서대로 받는다. 이어서 `task::timeout_at(deadline, …)` 안에서 센서 태스크 두 개를 `spawn`하고, `channel::bounded(2)`로 값을 받으며, `time::now()`와 `AtomicI32`의 `load`·`store`를 쓴다. `monitor(5)`는 두 센서를 모두 받고, 시작 소스의 테스트가 부르는 `monitor(3)`은 시각 4의 센서를 기한에서 취소한다. 다섯 `--schedule` 순서, 네이티브 워커 수(`--job-workers 0`, `--job-workers 2`)와 워커별 선호 등급 순서(`--job-worker-order Low,High`)를 바꿔도 출력이 같고, 소멸자 감사는 센서마다 한 번이다. 효과 규칙도 모듈을 건너 그대로다. 채널 생성(`channel::bounded`), `AtomicI32`의 생성·`load`·`store`, `time::now()`는 그 자리에서 실행되므로 동기 함수와 소멸자에서도 쓸 수 있다. 예를 들어 가져온 모듈의 동기 `export fn`이 채널과 원자 변수를 만들고 7을 저장해 읽은 값에 `time::now()`를 더해 시각 0에 7을 돌려주며, 그 함수의 지역 값 소멸자가 `time::now()`를 읽어 `trace::audit`로 한 번 기록하는 것은 세 방식 모두 실행된다. 기다림이 필요한 연산, 곧 `task::scope`·`task::timeout_at` 열기, `s.spawn`·`s.spawn_parallel`, `.await`(채널 송수신, `time::sleep_until`, `s.join_next()`)는 `async fn` 본문에서만 쓸 수 있고 동기 함수와 소멸자에서는 `E_TYPE`이다. 계약식과 `assert` 술어는 채널을 만들거나 원자 변수·시계를 직접 읽을 수 없고, 이런 효과가 있는 함수를 다른 모듈을 거쳐 불러도 `E_TYPE`이다. CPU 잡으로 제출하는 함수도 출력·입력·태스크 효과가 직접이든 호출을 거쳐서든 없어야 하므로, 다른 모듈을 거쳐 시계를 읽으면 제출 위치에서 `E_TYPE`이다.
+
+용량이 0인 채널, 음수 tick이나 기한, 수집할 잡이 없는 `join_next`, 자식 태스크와 CPU 잡의 실패, 교착 상태는 연산이 있는 모듈의 파일·행·열로 보고한다. 네이티브 실행 파일은 연결 순서의 경로 표를 담고 태스크 런타임에 (파일, 행, 열)을 넘기므로, 두 모듈의 대기 위치가 같은 행·열이어도 스케줄러가 고른 대기자의 파일을 쓴다. 실행 파일은 빌드할 때의 경로를 문자열로 담으므로 소스를 지운 뒤에도 같은 진단을 낸다. 예를 들어 `dose/pump.sal`의 `channel::bounded(2)`를 `channel::bounded(0)`으로 바꾸면 세 방식 모두 출력 열 줄 뒤에 다음 한 줄로 끝난다.
+
+```text
+examples/modules/dose/pump.sal:38:20: [E_RUNTIME] channel capacity must be positive
+```
+
 가져온 모듈은 서로 독립인 선언을 함께 둘 수 있다. 쓰지 않는 `export struct`·`export enum`이나 `async fn` 도우미가 있어도 같은 모듈의 스칼라 `export fn`은 세 실행 방식에서 실행되며, 모든 함수 본문은 쓰이지 않아도 타입 검사를 받는다. 다른 모듈의 `async fn`은 `util::fetch(1).await`처럼 부를 수 있다. 제한은 실제로 지원하지 않는 사용 위치에서만 보고한다.
 
 다음 경로는 아직 가져온 모듈의 파일을 구별하지 못하므로, 로컬 import가 있는 프로그램에 대해 `E_MODULE_UNSUPPORTED`로 거부한다. 다른 결과로 대신 실행하지 않는다.
 
 | 경로 | 동작 |
 |---|---|
-| `debug`, `run --record`, `replay`, `--trace-mir` | 디버거와 기록은 시작 소스의 경로·해시만, 적중 기록은 행·열만 담는다. 시작 소스의 첫 로컬 import 행에서 거부한다. 스케줄 탐색 결과는 아래처럼 `run --schedule-path`로 재현한다. |
+| `debug`, `run --record`, `replay`, `--trace-mir` | 디버거와 기록은 시작 소스의 경로·해시만, 적중 기록은 행·열만 담는다. 시작 소스의 첫 로컬 import 행에서 거부한다. 스케줄 탐색 결과는 아래처럼 `run --schedule-path`나 `build --schedule-path`로 재현한다. |
 | `repl`, `trace --impact` | 모듈을 읽지 않는다. 로컬 모듈의 함수 호출이나 타입·변형 표기(`order::Order`)가 있으면 그 위치에서 거부하며, 영향 분석 보고서는 완전하지 않은 것(`complete: false`)으로 표시한다. |
-| 가져온 모듈 안의 `task::scope`·`task::timeout_at`·`spawn`·`join_next`·채널·원자 변수·`time::now`·`time::sleep_until` | 네이티브 태스크 런타임이 이 연산의 오류 위치를 행·열만으로 받으므로, 가져온 모듈에서는 그 연산의 위치에서 거부한다. `async fn` 선언과 `.await`는 쓸 수 있다. 시작 소스에서는 모두 그대로 쓴다. |
 | `inspect`(편집기 탐색·호버) | 편집 중인 파일 하나만 본다. 서명이나 필드에 다른 모듈의 타입(`order::Order`)을 쓴 파일은 선언 정보만 보이고 검사된 타입 정보는 비어 있다. 진단은 `check --stdin 저장경로`가 모듈을 읽어 보고한다. |
 
-로컬 모듈을 연결한 프로그램의 `run --explore-schedules` 보고서에는 `"linked":{"debugger":false,"sources":[…]}`가 붙고, 실패가 시작 소스에 있어도 `failure.file`에 실패한 파일을 적는다. 단일 소스 보고서의 형식은 그대로다. 디버거 대신 같은 경로와 식별값으로 MIR 실행을 재현하면 원래 파일의 위치로 같은 실패가 난다.
+로컬 모듈을 연결한 프로그램의 `run --explore-schedules` 보고서에는 `"linked":{"debugger":false,"sources":[…]}`가 붙고, 실패가 시작 소스에 있어도 `failure.file`에 실패한 파일을 적는다. 단일 소스 보고서의 형식은 그대로다. 디버거 대신 같은 경로와 식별값으로 MIR 실행을 재현하거나 네이티브 실행 파일에 고정하면 원래 파일의 위치로 같은 실패가 난다. 가져온 모듈이 바뀌면 식별값이 달라지므로 두 명령 모두 `salus: replay source has changed`로 거부한다.
 
 ```sh
-compiler/prototype/build/salus run --engine mir --schedule-path v1 --expect-replay 식별값 app.sal
+compiler/prototype/build/salus run --engine mir --schedule-path 경로 --expect-replay 식별값 app.sal
+compiler/prototype/build/salus build -o pinned --schedule-path 경로 --expect-replay 식별값 app.sal && ./pinned
 ```
 
 ### AI에 Salus 함수 작성을 맡기기

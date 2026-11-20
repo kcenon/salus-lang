@@ -146,11 +146,17 @@ CASES = (
          schedule="store-first", trace=Trace(ATOMIC_TRACE, ("task=1 seqcst-store", "task=2 seqcst-load"), "i32:1")),
     Case("atomic-after", "examples/atomic.sal", check=(0, "", None), run=(0, "", None),
          schedule="load-first", trace=Trace(ATOMIC_TRACE, ("task=2 seqcst-load", "task=1 seqcst-store"), "i32:0")),
-    # 시작 소스가 dose/ 아래 네 모듈을 가져오고 dose.order의 공개 구조체·열거형을 한정해 쓴다.
-    # 사본을 만들지 않고 원래 디렉터리를 모듈 뿌리로 쓴다.
+    # 시작 소스가 dose/ 아래 다섯 모듈을 가져오고 dose.order의 공개 구조체·열거형을 한정해 쓴다.
+    # dose.pump는 자기 파일에서 스코프·CPU 잡·채널·가상 시계·원자 변수를 쓴다. 사본을 만들지 않고 원래 디렉터리를 모듈 뿌리로 쓴다.
     Case("local-modules", "examples/modules/app.sal", check=(0, "", None),
          run=(0, "250 mL over 120 min\n125 mL/h\nwithin the pump limit\n25\naccepted at 125 mL/h\n"
-                 "1000 mL/h exceeds 500 mL/h\nnothing to infuse\n17\ntrue\n", None)),
+                 "1000 mL/h exceeds 500 mL/h\nnothing to infuse\n17\ntrue\nsegments 125, 1000 mL/h\n"
+                 "pressure 40, 90 at tick 4\nhigh pressure 1\ntrue\n", None),
+         effects=("audit:sensor 1 stopped", "audit:sensor 4 stopped"), schedule="receiver-first",
+         trace=Trace(TIMER_TRACE + r"|task=\d+ (?:job-start|collect) .*",
+                     ("task=2 job-start priority=High", "task=1 job-start priority=Low", "task=0 collect child=1",
+                      "task=0 collect child=2", "task=0 timer op=deadline tick=5", "task=3 timer op=sleep tick=1",
+                      "task=4 timer op=sleep tick=4", "clock tick=1", "clock tick=4"))),
     Case("literal-range", "tests/prototype/cases/i32-range.sal",
          check=(1, "", (3, 22, "E_TYPE", None)), run=(1, "", (3, 22, "E_TYPE", None))),
     Case("div-zero", "review/g2-coverage/sources/div-zero.sal", merge=True,

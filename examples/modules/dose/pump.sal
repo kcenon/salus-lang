@@ -1,0 +1,55 @@
+module dose.pump; // 펌프 감시를 태스크로 나눈다. 스코프·CPU 잡·채널·가상 시계·원자 변수를 이 모듈에서 쓴다.
+import dose.rate;
+
+// 센서 태스크가 끝나거나 취소될 때 한 번씩 감사 기록을 남긴다.
+struct Watch {
+    label: str;
+    ~Watch() {
+        trace::audit(self.label);
+    }
+}
+
+// CPU 잡 커널이다. 다른 모듈(dose.rate)을 거쳐도 출력·입력·태스크 효과가 없는 동기 함수다.
+fn segment_rate(volume_ml: i32, minutes: i32) -> i32 {
+    rate::ml_per_hour(volume_ml, minutes)
+}
+
+// 압력 센서 하나다. 가상 시각 at에 값을 보내며, 80을 넘으면 경보 플래그를 세운다.
+async fn sensor(readings: Channel<i32>, high: AtomicI32, at: i32, value: i32) {
+    let watch = Watch { label: f"sensor {at} stopped" };
+    time::sleep_until(at).await;
+    readings.send(value).await;
+    if value > 80 {
+        high.store(1);
+    }
+}
+
+// 두 구간의 속도를 CPU 잡으로 계산하고, 센서 두 개의 압력을 deadline까지 받는다.
+// 기한을 넘긴 센서는 취소되며 false를 돌려준다. 실행 오류는 이 파일의 위치로 보고한다.
+#[req("REQ-INF-MONITOR")]
+export async fn monitor(deadline: i32) -> bool {
+    task::scope(async |s| {
+        s.spawn_parallel(segment_rate(250, 120), task::Priority::Low);
+        s.spawn_parallel(segment_rate(500, 30), task::Priority::High);
+        let first = s.join_next().await; // 높은 등급이 먼저 배정되어도 결과는 제출 순서다.
+        let second = s.join_next().await;
+        io::println(f"segments {first}, {second} mL/h");
+    }).await;
+    let readings = channel::bounded(2);
+    let high = AtomicI32::new(0);
+    let completed = task::timeout_at(deadline, async |s| {
+        s.spawn(sensor(readings, high, 1, 40));
+        s.spawn(sensor(readings, high, 4, 90));
+        let a = readings.recv().await;
+        let b = readings.recv().await;
+        let tick = time::now();
+        io::println(f"pressure {a}, {b} at tick {tick}");
+    }).await;
+    let tick = time::now();
+    if !completed {
+        io::println(f"sensor timeout at tick {tick}");
+    }
+    let alarm = high.load();
+    io::println(f"high pressure {alarm}");
+    completed
+}
