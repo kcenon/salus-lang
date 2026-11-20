@@ -20,3 +20,47 @@
 커밋 `eddf3b5`로 고정한 첫 실험에서 여덟 응답 모두 함수로 바로 시작해 1행 1열에서 `E_SYNTAX`를 냈다. 공통 안내에는 모듈 이름과 함수 선언 예시가 있었고, 파일의 첫 선언 예시는 빠져 있었다. 첫 초안 여덟 개와 실패 원인을 보관한다.
 
 두 번째 조건에서는 모든 프롬프트 맨 앞에 `Begin the source with this exact declaration on its own line: module study;`를 추가한다. 이 문장만 바꿔 같은 순서로 여덟 개의 새 독립 초안을 수집한다. 앞선 응답, 진단과 검수 결과는 모델에 전달하지 않는다. 두 조건의 첫 컴파일 성공률을 각각 보고하며 표기 간 짝 비교는 각 조건 안에서 수행한다.
+
+## 2026-11-20 기술 리허설 결과
+
+Claude Code 2.1.327의 `claude-opus-5-5`로 총 16번 호출했다. 모듈 선언을 제시한 조건은 커밋 `c82e14d`에서 고정했다. 이 조건에서는 초안 8개 모두 첫 타입 검사, 요청한 순회 표기와 함수 경계, 세 실행기의 동작 검사를 통과했다. 지연 과제에서는 잘못된 단위 두 가지를 모두 거부했다. 잡 과제에서는 각 ID의 우선순위와 제출·회수 순서를 검사했고, 네이티브 실행은 2워커로 대조했다. 첫 조건의 실패본 여덟 개도 사본에 `module study;` 한 줄만 추가하면 같은 검사를 모두 통과했다. 이 마지막 수치는 자동 수정의 재현 결과다. 실제 시니어 수정량과 학습 시간은 미측정이다. [첫 조건 원본](../../review/ai-authoring/observed/original) · [선언을 제시한 원본](../../review/ai-authoring/observed/module-line)
+
+아래 표는 첫 시도에 양쪽이 통과한 네 쌍이다. 바이트는 기본 서식을 적용한 모듈 전체, 토큰은 CLI가 기록한 호출당 출력, 시간은 CLI 프로세스 시작부터 응답까지의 경과시간이다.
+
+| 과제·회차 | `while` 바이트 | `for` 바이트 | `while` 출력 토큰 | `for` 출력 토큰 | `while` 초 | `for` 초 |
+|---|---:|---:|---:|---:|---:|---:|
+| 지연 집계 1 | 246 | 204 | 113 | 89 | 4.240 | 6.216 |
+| 지연 집계 2 | 246 | 204 | 113 | 89 | 5.174 | 6.609 |
+| 잡 제출 1 | 686 | 502 | 1,097 | 645 | 13.709 | 12.379 |
+| 잡 제출 2 | 657 | 467 | 927 | 768 | 13.463 | 10.480 |
+| 합계 | **1,835** | **1,377** | **2,250** | **1,591** | **36.586** | **35.684** |
+
+두 과제에서는 배열 또는 범위에 직접 `for`를 쓰면 수동 카운터보다 소스가 총 458바이트(25.0%), 출력이 659토큰(29.3%) 짧았다. 지연 집계에서는 `for` 호출이 두 차례 모두 더 오래 걸렸다. 이 관측은 한 모델과 고정된 두 과제에서 나왔다. 표기 선택에는 코드량과 동작 검사를 쓰고, 호출시간과 시니어 검토 시간은 각각 따로 측정한다.
+
+## 다시 실행하거나 수정본 검수하기
+
+저장소 루트에서 Python 3.9 이상과 `clang++`로 아래 명령을 실행한다. 재채점은 저장된 초안과 호출 기록을 읽으므로 API 호출이 없다. 기본 명령은 두 조건의 모든 성공·실패를 출력하고, `--json`은 실행기별 판정, 코드·토큰 차이, 사용한 컴파일러와 런타임의 SHA-256을 제공한다.
+
+```sh
+make -C compiler/prototype
+python3 -IB review/ai-authoring/replay.py
+python3 -IB review/ai-authoring/replay.py review/ai-authoring/observed/module-line --require-pass
+```
+
+수정량을 측정할 때에는 원본을 복사하고 해당 시험 ID를 파일 이름으로 쓴다. 예를 들어 아래 명령 사이에서 `jobs-for-1.sal`을 편집하고 저장한다. `--reviewed`는 첫 초안의 판정을 유지하면서 수정본을 재채점한다. 수정본이 없는 항목은 `pending`으로 남는다. 양쪽이 서식 지정 가능한 경우 포매터 기준으로, 구문 오류가 있으면 원문 기준으로 추가·삭제 줄 수를 기록한다. 전체 과정을 마치면 기본 종료 코드는 0이다. `--require-pass`에서는 제출한 수정본 또는 수정본이 없는 원래 초안이 하나라도 실패하면 1이고, 실행에 필요한 파일·도구가 없으면 2다.
+
+```sh
+sample=review/ai-authoring/observed/module-line
+review_dir=$(mktemp -d)
+cp "$sample/jobs-for-1/draft.sal" "$review_dir/jobs-for-1.sal"
+code --wait "$review_dir/jobs-for-1.sal"
+python3 -IB review/ai-authoring/replay.py "$sample" --reviewed "$review_dir" --require-pass --json
+```
+
+새 모델 응답을 수집하려면 Claude Code에 접속 가능한 환경에서 별도 경로를 지정한다. 같은 경로로 다시 실행하면 지문을 확인한 뒤 완료한 호출을 재사용한다. 아래 명령은 모듈 선언을 제시하는 조건으로 최대 여덟 번 Opus를 호출한다. [재채점 도구](../../review/ai-authoring/replay.py) · [검증기 회귀 시험](../../tests/prototype/test_ai_authoring.py)
+
+```sh
+run_dir=$(mktemp -d)
+python3 -IB review/ai-authoring/collect.py "$run_dir" --brief module-line
+python3 -IB review/ai-authoring/replay.py "$run_dir" --json
+```

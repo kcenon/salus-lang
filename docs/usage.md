@@ -80,6 +80,19 @@ accepted
 
 첫 줄은 250 mg과 750 mg을 더해 그램으로 환산한 값이다. 둘째 줄은 RAS 점을 LPS 좌표계로 변환해 같은 위치의 두 점 사이에서 잰 거리다. 마지막 줄은 보호된 식별자를 담지 않은 로그 메시지다. [예제 소스](../examples/prototype.sal)
 
+### AI에 Salus 함수 작성을 맡기기
+
+AI에 함수 하나를 요청할 때도 파일 첫 줄에 쓸 모듈 선언을 예시로 준다. 데이터의 단위, 함수 경계의 타입, 끝점 포함 여부를 짧게 적으면 결과를 검수하기 쉽다. 예를 들어 다음과 같이 요청할 수 있다.
+
+> 첫 줄에 `module study;`를 쓰고 모듈 전체를 반환하라. `fn late(samples: [f64[ms]; 5], limit: f64[ms]) -> i32`는 한도 이상인 샘플 수를 반환한다. 배열 원소를 `for`로 순회하고 `main`은 생략하라.
+
+함수만 있는 소스는 `check --library`로 검사한다. 아래 첫 명령은 실제 첫 초안 한 개의 타입을 확인한다. 두 번째 명령은 여덟 초안에 고정 호출부를 붙여 실행 결과와 단위 오류·잡 추적까지 대조한다. VS Code에서 직접 실행할 파일을 만들 때는 `sal-main` 스니펫으로 모듈과 진입점을 함께 입력할 수 있다. [측정 결과와 시니어 수정본 비교 방법](prereg/ai-authoring.md)
+
+```sh
+compiler/prototype/build/salus check --library review/ai-authoring/observed/module-line/latency-for-1/draft.sal
+python3 -IB review/ai-authoring/replay.py review/ai-authoring/observed/module-line --require-pass
+```
+
 ## Salus 단위 테스트 실행하기
 
 검사할 내용을 인자 없는 `#[test]` 함수에 쓴다. 동기·비동기 함수 모두 지원한다. `void` 함수는 정상 반환하면 통과하고, `i32` 함수는 0을 반환하면 통과한다. 단언이나 계약에서 패닉이 나면 해당 테스트가 실패하고 다음 테스트를 실행한다. 테스트 파일에는 `main`을 생략할 수 있다. `run`과 `build`의 시작점은 계속 `main`이다. [두 테스트가 있는 예제](../examples/logic.sal)

@@ -419,6 +419,7 @@ def full_stages(binary):
     yield "m2-restart", "unittest", py + ["tests/m2/test_restart.py"], None
     yield "comparison", "unittest", py + ["tests/prototype/test_comparison.py"], None
     yield "pilot", "unittest", py + ["tests/prototype/test_pilot.py"], None
+    yield "ai-authoring", "unittest", py + ["tests/prototype/test_ai_authoring.py"], None
     yield "editor-lint", "node", ["node", "--test", "--test-reporter=tap", "editors/vscode/test/lint.test.cjs"], None
     yield "debug-adapter", "node", ["node", "--test", "--test-reporter=tap",
                                     "editors/vscode/test/debug.test.cjs", "editors/vscode/test/replay.test.cjs"], None

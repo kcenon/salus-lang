@@ -1,0 +1,11 @@
+module study;
+
+fn late(samples: [f64[ms]; 5], limit: f64[ms]) -> i32 {
+    var count: i32 = 0;
+    for sample in samples {
+        if sample >= limit {
+            count += 1;
+        }
+    }
+    count
+}

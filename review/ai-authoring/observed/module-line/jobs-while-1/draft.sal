@@ -1,0 +1,25 @@
+module study;
+
+fn kernel(x: i32) -> i32 { x }
+
+async fn publish(first: i32, last: i32) {
+    if first <= last {
+        let count: i32 = last - first + 1;
+        task::scope(async |s| {
+            var i: i32 = 0;
+            while i < count {
+                if i == count - 1 {
+                    s.spawn_parallel(kernel(first + i), task::Priority::High);
+                } else {
+                    s.spawn_parallel(kernel(first + i), task::Priority::Low);
+                }
+                i += 1;
+            }
+            i = 0;
+            while i < count {
+                io::println(s.join_next().await);
+                i += 1;
+            }
+        }).await;
+    }
+}

@@ -41,6 +41,8 @@ def read_trial(root, trial, expected_brief=None):
     folder = root / trial.name
     source = (folder / "draft.sal").read_bytes()
     call = json.loads((folder / "call.json").read_text(encoding="utf-8"))
+    if not isinstance(call, dict):
+        raise ValueError(f"{trial.name}: invalid call record")
     brief = call.get("brief", "original")  # The first preregistered sample predates the second condition.
     if (call["trial"] != trial.name or call["source_sha256"] != digest(source)
             or brief not in BRIEF_VERSIONS or (expected_brief and expected_brief != brief)
@@ -49,6 +51,10 @@ def read_trial(root, trial, expected_brief=None):
         raise ValueError(f"{trial.name}: source or protocol fingerprint mismatch")
     if not call["model"].startswith("claude-opus-") or call["turns"] != 1:
         raise ValueError(f"{trial.name}: expected one Opus turn")
+    tokens = call["tokens"]
+    if not isinstance(tokens, dict) or any(type(tokens.get(k)) is not int or tokens[k] < 0 for k in
+            ("inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens", "outputTokens")):
+        raise ValueError(f"{trial.name}: incomplete token accounting")
     return source.decode(), call
 
 
@@ -88,19 +94,24 @@ def generate(cli, version, trial, root, brief):
 
 
 def collect(root, command, brief):
-    cli = shutil.which(command)
-    if not cli:
-        raise ValueError(f"Claude CLI not found: {command}")
-    cli = str(Path(cli).resolve())
-    version = subprocess.check_output([cli, "--version"], text=True, timeout=15).strip()
     root.mkdir(parents=True, exist_ok=True)
     fd = os.open(root, os.O_RDONLY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        pending = []
         for trial in plan():
             if (root / trial.name).exists():
                 read_trial(root, trial, brief)
-                continue
+            else:
+                pending.append(trial)
+        if not pending:
+            return
+        cli = shutil.which(command)
+        if not cli:
+            raise ValueError(f"Claude CLI not found: {command}")
+        cli = os.path.abspath(cli)  # Keep the name used by CLI shims.
+        version = subprocess.check_output([cli, "--version"], text=True, timeout=15).strip()
+        for trial in pending:
             print(f"Collecting {trial.name}", file=sys.stderr, flush=True)
             generate(cli, version, trial, root, brief)
     finally:
