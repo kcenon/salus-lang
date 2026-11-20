@@ -131,7 +131,7 @@ compiler/prototype/build/salus verify examples/traceability.salproj
 
 ### 여러 파일로 나눈 프로그램 실행하기
 
-시작 소스의 `import dose.rate;`는 같은 디렉터리의 `dose/rate.sal`을 읽고, 호출은 `rate::ml_per_hour(...)`처럼 마지막 이름 성분을 붙여 쓴다. 다른 모듈에서는 `export fn`만 부를 수 있다. 아래 예제는 세 실행 방식에서 같은 네 줄을 출력하고, 검증에서는 모듈에 나뉜 구현과 테스트의 요구사항 ID 3개와 테스트 4건을 확인한다. 누락된 모듈, 비공개 함수 호출, 가져온 모듈 안의 오류는 원래 파일의 행·열로 보고한다. VS Code 린트는 저장하지 않은 버퍼를 디스크의 모듈과 함께 검사하고, 모듈의 진단은 그 모듈 파일에 표시한다. 디버거·실행 기록은 아직 로컬 모듈을 읽지 않으므로 명시적 진단으로 거부하며, 스케줄 탐색 결과는 MIR 실행으로 재현한다. [예제 프로젝트](examples/modules/infusion.salproj) · [규칙과 제한](docs/usage.md#여러-파일을-모듈로-나누어-호출하기)
+시작 소스의 `import dose.rate;`는 같은 디렉터리의 `dose/rate.sal`을 읽고, 호출은 `rate::ml_per_hour(...)`처럼 마지막 이름 성분을 붙여 쓴다. 다른 모듈에서는 `export fn`만 부를 수 있다. 공개 구조체·열거형은 `order::Order { ... }`, `order::Verdict::Accepted(r)`처럼 같은 한정자로 만들고 패턴으로 나누며, 이름이 같아도 정의 모듈이 다르면 다른 타입이다. 다른 모듈의 비공개 필드와 비공개 타입은 `E_MODULE_PRIVATE`로 막는다. 아래 예제는 세 실행 방식에서 같은 아홉 줄을 출력하고, 검증에서는 모듈에 나뉜 구현과 테스트의 요구사항 ID 4개와 테스트 5건을 확인한다. 누락된 모듈, 비공개 함수 호출, 가져온 모듈 안의 오류는 원래 파일의 행·열로 보고한다. VS Code 린트는 저장하지 않은 버퍼를 디스크의 모듈과 함께 검사하고, 모듈의 진단은 그 모듈 파일에 표시한다. 디버거·실행 기록은 아직 로컬 모듈을 읽지 않으므로 명시적 진단으로 거부하며, 스케줄 탐색 결과는 MIR 실행으로 재현한다. [예제 프로젝트](examples/modules/infusion.salproj) · [규칙과 제한](docs/usage.md#여러-파일을-모듈로-나누어-호출하기)
 
 ```sh
 compiler/prototype/build/salus run examples/modules/app.sal

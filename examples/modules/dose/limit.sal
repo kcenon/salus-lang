@@ -1,5 +1,7 @@
 module dose.limit;
 import dose.round;
+import dose.rate;
+import dose.order; // 시작 소스도 같은 모듈을 가져온다. 두 경로의 order::Verdict는 같은 선언 하나다.
 
 // 펌프 설정의 상한(mL/h)이다. 숫자는 예시이며, 모듈 밖에서는 이 함수를 부를 수 없다.
 fn maximum() -> i32 {
@@ -17,6 +19,20 @@ export fn percent_of_maximum(rate: i32) -> i32
     pre(rate >= 0)
 {
     round::nearest(rate * 100, maximum())
+}
+
+// 처방 하나를 펌프 상한에 대어 판정한다. 받는 값과 돌려주는 값의 타입은 dose.order가 정의한다.
+#[req("REQ-INF-VERDICT")]
+export fn judge(o: order::Order) -> order::Verdict {
+    if o.volume_ml == 0 {
+        return order::Verdict::Empty;
+    }
+    let per_hour = rate::ml_per_hour(o.volume_ml, o.minutes);
+    if accepts(per_hour) {
+        order::Verdict::Accepted(per_hour)
+    } else {
+        order::Verdict::TooFast { rate: per_hour, maximum: maximum() }
+    }
 }
 
 #[req("REQ-INF-LABEL")]

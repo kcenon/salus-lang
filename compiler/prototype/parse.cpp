@@ -1600,7 +1600,11 @@ private:
         if (cur_.kind != Tok::Ident) unexpected("a type");
 
         const std::string name = cur_.text;
-        if (name == "f64") {
+        // `한정자::이름`은 타입 단어보다 먼저 본다. 모듈 이름의 마지막 성분은 `i32`, `Range`, `u32`처럼
+        // 내장 타입 철자여도 되므로, 예약어와 내장 이름공간(`task::Priority` 등)이 아니면 모듈 경로다.
+        if (next_is_path_separator() && !is_reserved(name) && !is_builtin_namespace(name)) {
+            parse_named_type(type, in_cast);
+        } else if (name == "f64") {
             advance();
             type.name = "f64";
             if (is_punct("[")) type.name += "[" + parse_unit() + "]";
@@ -1663,24 +1667,42 @@ private:
                                    "Point3<Lps|Ras>, Affine<From,To>, Phi<str>, Channel<i32>, Range<i32>, AtomicI32, "
                                    "[T; N] and struct names");
         } else {
-            // 사용자 정의 구조체 또는 열거형 이름이며, 검사기가 해석한다.
-            if (locations_) locations_->type_names.push_back(FieldName{type.pos, name});
-            advance();
-            type.name = name;
-            if (is_punct("[")) {
-                syntax_error(cur_.pos, "unit annotations in this prototype require f64[unit]");
-            }
-            if (is_punct("::")) {
-                syntax_error(cur_.pos, "qualified type paths are not supported; write the "
-                                       "struct name alone");
-            }
-            // 'as' 뒤의 '<'는 제네릭 목록이 아니라 비교 연산자다.
-            if (!in_cast && is_punct("<")) {
-                syntax_error(cur_.pos, "generic type arguments are not supported on struct "
-                                       "type '" + name + "'");
-            }
+            parse_named_type(type, in_cast);
         }
         return type;
+    }
+
+    // cur_ 다음 토큰이 '::'인지 입력을 소비하지 않고 알려 준다. cur_가 식별자일 때만 유효하다.
+    bool next_is_path_separator() const {
+        Lexer probe = lexer_;
+        const Token next = probe.next();
+        return next.kind == Tok::Punct && next.text == "::";
+    }
+
+    // 사용자 정의 구조체 또는 열거형 이름이며, 검사기가 해석한다. `한정자::이름`은 이 파일이 직접
+    // 가져온 모듈의 공개 타입이다. 편집기 탐색은 한 파일만 보므로 한정한 이름은 지역 타입과 잇지 않는다.
+    void parse_named_type(TypeRef& type, bool in_cast) {
+        const std::string name = cur_.text;
+        advance();
+        type.name = name;
+        if (is_punct("::")) {
+            advance();  // '::'
+            type.name += "::" + expect_name("a type name after '" + name + "::'");
+            if (is_punct("::")) {
+                syntax_error(cur_.pos, "a type path is written Type or module::Type; longer "
+                                       "paths are not supported");
+            }
+        } else if (locations_) {
+            locations_->type_names.push_back(FieldName{type.pos, name});
+        }
+        if (is_punct("[")) {
+            syntax_error(cur_.pos, "unit annotations in this prototype require f64[unit]");
+        }
+        // 'as' 뒤의 '<'는 제네릭 목록이 아니라 비교 연산자다.
+        if (!in_cast && is_punct("<")) {
+            syntax_error(cur_.pos, "generic type arguments are not supported on struct "
+                                   "type '" + type.name + "'");
+        }
     }
 
     // 검사기가 구문 분석 후 범위를 검증한다.
@@ -2099,11 +2121,20 @@ private:
             pattern.lo = pattern.hi = static_cast<std::int32_t>(*level);
             return pattern;
         }
-        if (is_punct("::")) {
-            syntax_error(cur_.pos, "a variant pattern is written Type::Variant; longer paths "
-                                   "are not supported in patterns");
-        }
         pattern.path = type + "::" + variant;
+        // `한정자::열거형::변형`은 직접 가져온 모듈의 공개 열거형이다. 해석은 검사기가 한다.
+        if (is_punct("::")) {
+            advance();  // '::'
+            if (is_punct("<")) {
+                syntax_error(cur_.pos, "generic arguments are not supported in variant patterns");
+            }
+            pattern.variant_pos = cur_.pos;
+            pattern.path += "::" + expect_name("a variant name after '::' in the pattern");
+        }
+        if (is_punct("::")) {
+            syntax_error(cur_.pos, "a variant pattern is written Type::Variant or "
+                                   "module::Type::Variant; longer paths are not supported in patterns");
+        }
 
         if (is_punct("(")) {
             pattern.form = VariantForm::Tuple;

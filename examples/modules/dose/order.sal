@@ -1,0 +1,39 @@
+module dose.order; // 처방과 판정을 다른 모듈에 공개하는 타입을 모았다. 다른 모듈은 order::Order처럼 한정해 쓴다.
+
+// 주입 처방 한 건이다. 두 필드가 모두 공개이므로 다른 모듈도 `order::Order { ... }`로 만들고 읽는다.
+export struct Order {
+    export volume_ml: i32;
+    export minutes: i32;
+}
+
+// 펌프 설정을 판정한 결과다. 공개 열거형의 변형은 모두 공개이며 단위·튜플·이름 있는 형태를 다 쓴다.
+export enum Verdict {
+    Empty,
+    Accepted(i32),
+    TooFast { rate: i32, maximum: i32 },
+}
+
+// 라벨의 확인 숫자는 비공개 필드다. 다른 모듈은 label()이 만든 값을 받아 넘기고 order_id만 읽는다.
+export struct Label {
+    export order_id: i32;
+    check: i32;
+}
+
+#[req("REQ-INF-LABEL")]
+export fn label(order_id: i32) -> Label
+pre(order_id >= 0)
+{
+    Label { order_id, check: digit(order_id) }
+}
+
+// 라벨을 받아 확인 숫자를 대조한다. 라벨은 이 호출로 옮겨지고 여기서 해제된다.
+#[req("REQ-INF-LABEL")]
+export fn genuine(l: Label) -> bool {
+    l.check == digit(l.order_id)
+}
+
+// 처방 번호에 7을 곱한 값의 마지막 자리다. 공개 함수만 이 규칙을 쓴다.
+fn digit(order_id: i32) -> i32 {
+    let product = order_id * 7;
+    product - product / 10 * 10
+}

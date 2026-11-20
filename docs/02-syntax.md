@@ -359,7 +359,45 @@ export fn ml_per_hour(volume_ml: i32, minutes: i32) -> i32 {
 - 로컬 모듈의 한정자가 같은 파일의 다른 import와 겹치거나, `io`·`text`·`time` 같은 내장 이름 공간 또는 그 파일의 구조체·열거형 이름과 같으면 오류다.
 - `std`·`med`로 시작하는 import는 내장·의료 라이브러리 이름이라 파일에서 찾지 않는다. 시제품의 내장 함수는 지금처럼 import 없이도 쓸 수 있다.
 - 진입점은 시작 소스의 `main`이다. 가져온 모듈에는 `main`이 없어도 되며, 있더라도 진입점이 되지 않는다. 순환 import는 순환을 닫는 import에서 보고한다.
-- 현재 범위에서 구조체와 열거형 값은 선언한 모듈 안에서만 쓴다. `export struct`·`export enum`을 선언할 수는 있지만, 그 타입이 서명에 있는 함수를 다른 모듈에서 부르면 `E_MODULE_BOUNDARY`다. 가져온 모듈은 `async fn`을 선언하고 `.await`할 수 있으나, 태스크 스코프·`spawn`·채널·원자 변수·가상 시계 연산은 그 연산 위치에서 거부한다. 별칭(`as`), 묶음 import(`{…}`), 와일드카드(`*`)는 시제품 문법에 없다. [실행 예제](../examples/modules/app.sal) · [사용법과 제한](usage.md#여러-파일을-모듈로-나누어-호출하기) · [진단](../spec/diagnostics.md#로컬-모듈-진단)
+- 가져온 모듈은 `async fn`을 선언하고 `.await`할 수 있으나, 태스크 스코프·`spawn`·채널·원자 변수·가상 시계 연산은 그 연산 위치에서 거부한다. 별칭(`as`), 묶음 import(`{…}`), 와일드카드(`*`)는 시제품 문법에 없다. [실행 예제](../examples/modules/app.sal) · [사용법과 제한](usage.md#여러-파일을-모듈로-나누어-호출하기) · [진단](../spec/diagnostics.md#로컬-모듈-진단)
+
+다른 모듈의 `export struct`·`export enum`은 함수와 같은 한정자로 쓴다. `import dose.order;` 뒤의 `order::Order`는 직접 가져온 `dose.order`가 선언한 공개 타입이고, 한정자 없는 `Order`는 그 파일의 선언만 가리킨다.
+
+```salus
+module dose.order;
+
+export struct Order { export volume_ml: i32; export minutes: i32; }
+export enum Verdict { Empty, Accepted(i32), TooFast { rate: i32, maximum: i32 } }
+export struct Label { export order_id: i32; check: i32; } // check는 이 모듈만 읽고 쓴다.
+```
+
+```salus
+module app;
+import dose.order;
+import dose.limit; // limit::judge(o: order::Order) -> order::Verdict
+
+fn report(verdict: order::Verdict) -> str {
+    match verdict {
+        order::Verdict::Empty => "nothing to infuse",
+        order::Verdict::Accepted(per_hour) => f"accepted at {per_hour} mL/h",
+        order::Verdict::TooFast { rate, maximum } => f"{rate} mL/h exceeds {maximum} mL/h",
+    }
+}
+
+fn main() {
+    let orders: [order::Order; 1] = [order::Order { volume_ml: 250, minutes: 120 }];
+    for o in orders {
+        io::println(report(limit::judge(o)));
+    }
+}
+```
+
+- 한정 타입은 매개변수·반환·지역 변수 주석·구조체 필드·열거형 페이로드와 배열 원소(중첩 배열 포함)처럼 타입을 쓰는 모든 자리에 온다. 표기는 `한정자::타입` 한 단계이며, `a::b::Type` 같은 긴 경로는 구문 오류다. 한정자는 `import lib.i32;`의 `i32`나 `Range`·`u32`처럼 내장 타입 철자여도 되며, 타입 자리의 `i32::Data`는 내장 타입이 아니라 그 모듈의 타입이다. 예약어와 내장 이름공간(`task`, `Phi`, `Point3` 등)은 한정자가 될 수 없다.
+- 타입의 식별은 그 타입을 선언한 모듈의 선언 하나다. 이름과 필드 배치가 같아도 다른 모듈의 선언이면 다른 타입이며, 다이아몬드로 두 경로에서 가져온 모듈의 타입은 같은 타입이다. 다른 모듈의 공개 함수를 거쳐 받은 값도 정의 모듈의 타입을 유지한다.
+- 값을 받고 넘기고 추론하는 데는 그 타입 모듈의 import가 필요 없다. 타입 이름·구조체 리터럴·변형을 직접 쓸 때만 그 모듈을 직접 가져와야 한다.
+- 다른 모듈의 구조체 필드는 `export` 필드만 읽을 수 있다. 값의 타입을 적었는지 추론했는지와 무관하다. 다른 모듈에서 구조체 리터럴(`order::Order { ... }`)을 쓰려면 타입과 모든 필드가 공개여야 하며, 비공개 필드가 있는 타입은 그 모듈의 공개 함수가 만든다. 받는 쪽은 그 값을 통째로 보관·전달·해제하고 공개 필드만 읽는다.
+- 공개 열거형의 변형은 모두 공개다. `order::Verdict::Empty`와 `order::Verdict::Accepted(r)`는 생성자와 패턴에 같은 모양으로 쓴다. 이름 있는 변형의 생성자는 같은 모듈의 열거형처럼 모든 필드를 채운다(`order::Verdict::TooFast { rate, maximum }`). `..`로 나머지 필드를 생략하는 표기(`order::Verdict::TooFast { rate, .. }`)는 패턴에만 쓴다. 패턴은 `match`·`if let`·`let ... else`·`while let`·`for`에 쓰며, 소진성·바인딩 규칙은 같은 모듈의 열거형과 같다. 패턴 안의 중첩 패턴은 지금처럼 지원하지 않는다.
+- 비공개 구조체·열거형은 그 모듈 밖의 식에 값으로 나타날 수 없다. 공개 함수의 매개변수·반환 타입, 공개 필드의 타입, 변형 페이로드에 비공개 타입이 있으면(배열 안이어도) 그 함수를 다른 모듈에서 부르거나, 그 필드를 읽거나, 그 변형을 다른 모듈에서 만들거나 페이로드를 이름에 바인딩하는 위치에서 `E_MODULE_PRIVATE`다. 선언 자체와 모듈 안의 사용, 쓰지 않는 공개 함수는 오류가 아니며, `_`로 버린 페이로드도 값을 드러내지 않는다.
 
 배포용 패키지에는 의존성 버전, 안전 등급, SOUP 메타데이터와 네트워크·파일·FFI·unsafe 권한이 필요하다. 이 항목들의 선언 문법과 검사는 P3에서 정한다. 설계상 컴파일러는 import와 unsafe·FFI 사용을 감사 정보와 대조한다. 포트·경로별 제한과 간접 호출까지 포함한 실행 경계는 배포 설정, OS 샌드박스와 프로세스 분리가 맡는다. [패키지 단계](08-roadmap.md#831-트랙-l의-단계)
 

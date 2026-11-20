@@ -32,6 +32,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <iostream>
 #include <iterator>
 #include <limits>
@@ -290,7 +291,9 @@ std::string type_text(const Type& t) {
     case Kind::Array:
         return "[" + type_text(*t.element) + "; " + std::to_string(t.length) + "]";
     case Kind::Struct:
-        return t.structure->decl->name;
+        // 가져온 모듈의 타입은 정의 모듈의 전체 이름을 붙인다. 이름이 같은 다른 선언과 진단에서 구별된다.
+        return t.structure->module.empty() ? t.structure->decl->name
+                                           : t.structure->module + "::" + t.structure->decl->name;
     case Kind::Channel:
         return "Channel<i32>";
     case Kind::TaskScope:
@@ -319,9 +322,13 @@ std::string scoped_name(std::uint32_t file, std::string_view name) {
     return file == 0 ? std::string(name) : std::to_string(file) + ":" + std::string(name);
 }
 
+// 구조체·열거형 표기(`Name` 또는 `한정자::Name`)를 표기가 있는 위치에서 해석한다. 사용자 타입이 아니면
+// nullptr을 돌려주어 내장 타입 표기로 넘긴다. 다른 모듈의 비공개 타입처럼 잘못 쓴 이름은 직접 진단한다.
+using NamedType = std::function<const StructInfo*(const std::string&, Position)>;
+
 // 타입 표기를 파싱한다. `void`는 Kind::Void로 반환하며, 호출자가 자기 위치에서
-// void를 허용할지 결정한다. 구조체 이름은 표기가 있는 소스(pos.file)의 선언에서만 찾는다.
-Type parse_type(std::string_view raw, Position pos, const StructTable& structures, int rank = 0) {
+// void를 허용할지 결정한다. 구조체 이름은 표기가 있는 소스(pos.file)를 기준으로 named가 찾는다.
+Type parse_type(std::string_view raw, Position pos, const NamedType& named, int rank = 0) {
     if (raw.starts_with('[')) {
         if (rank >= max_array_rank) fail(pos, "E_TYPE", "array type is nested too deeply");
         // 파서는 배열을 [T;N]으로 표기한다. T가 다른 배열이거나 단위 식을 포함하더라도
@@ -330,7 +337,7 @@ Type parse_type(std::string_view raw, Position pos, const StructTable& structure
         if (semi == std::string_view::npos || !raw.ends_with(']')) {
             fail(pos, "E_TYPE", "malformed array type; write `[T;N]`, e.g. `[f64[mg];3]`");
         }
-        Type element = parse_type(raw.substr(1, semi - 1), pos, structures, rank + 1);
+        Type element = parse_type(raw.substr(1, semi - 1), pos, named, rank + 1);
         if (element.kind == Kind::Void) {
             fail(pos, "E_TYPE", "array elements cannot have type void; use a value type such as f64");
         }
@@ -352,8 +359,7 @@ Type parse_type(std::string_view raw, Position pos, const StructTable& structure
     }
 
     const std::string s = compact(raw);
-    const auto named = structures.find(scoped_name(pos.file, s));
-    if (named != structures.end()) return struct_type(named->second);
+    if (const StructInfo* info = named(s, pos)) return struct_type(*info);
     if (s.empty() || s == "void") {
         return void_type();
     }
@@ -581,7 +587,128 @@ private:
     // -- 선언 -------------------------------------------------------
 
     Type resolve_type(const TypeRef& ref) const {
-        return parse_type(ref.name, ref.pos, analysis_.structures);
+        return parse_type(ref.name, ref.pos, named_type());
+    }
+
+    NamedType named_type() const {
+        return [this](const std::string& path, Position pos) { return nominal(path, pos); };
+    }
+
+    // -- 모듈 사이의 이름 ---------------------------------------------
+    //
+    // 한정하지 않은 구조체·열거형 이름은 그 표기가 있는 소스의 선언만 가리킨다. `한정자::Name`은 그 소스가 직접
+    // 가져온 모듈의 `export struct`·`export enum`이다. 타입의 식별은 선언 하나(StructInfo)이므로, 다른 모듈을
+    // 거쳐 받은 값도 정의 모듈의 타입을 유지하고, 다이아몬드로 두 번 보이는 모듈도 같은 선언을 가리킨다.
+
+    // 한정자가 file이 직접 가져온 로컬 모듈이면 그 모듈 번호다. 다른 소스가 가져온 모듈은 보이지 않는다.
+    // 로더를 거치지 않은 소스(REPL, 영향 분석, 편집기 탐색)에서 로컬 import의 한정자를 쓰면 다른 이름으로
+    // 해석하지 않고 거부한다.
+    std::optional<std::uint32_t> imported_module(const std::string& qualifier, const std::string& path,
+                                                 Position pos) const {
+        if (program_.modules.empty()) {
+            for (const std::string& name : program_.imports) {
+                if (!is_library_import(name) && import_qualifier(name) == qualifier) {
+                    fail(pos, "E_MODULE_UNSUPPORTED",
+                         "`" + path + "` uses local module `" + name +
+                             "`, which this command does not load; check, run, build or test the source file by its path");
+                }
+            }
+            return std::nullopt;
+        }
+        const auto& imports = program_.modules.at(pos.file).imports;
+        const auto target = imports.find(qualifier);
+        if (target == imports.end()) return std::nullopt;
+        return target->second;
+    }
+
+    // `한정자::name`이 가리키는 다른 모듈의 공개 구조체·열거형이다. 한정자가 이 소스의 로컬 import가 아니면 nullptr.
+    const StructInfo* foreign_type(const std::string& qualifier, const std::string& name, const std::string& path,
+                                   Position pos) const {
+        const auto module = imported_module(qualifier, path, pos);
+        if (!module) return nullptr;
+        const std::string& owner = program_.modules.at(*module).name;
+        const auto it = analysis_.structures.find(scoped_name(*module, name));
+        if (it == analysis_.structures.end())
+            fail(pos, "E_NAME", "module `" + owner + "` has no struct or enum `" + name + "`");
+        const Structure& decl = *it->second.decl;
+        if (!decl.exported) {
+            fail(pos, "E_MODULE_PRIVATE",
+                 "`" + name + "` is private to module `" + owner + "`; declare it `export " +
+                     (decl.variants ? "enum " : "struct ") + name + "` to use it from another module");
+        }
+        return &it->second;
+    }
+
+    // 타입 표기 `Name` 또는 `한정자::Name`을 path가 있는 위치(pos.file)에서 해석한다. 사용자 타입이 아니면 nullptr.
+    const StructInfo* nominal(const std::string& path, Position pos) const {
+        const auto sep = path.find("::");
+        if (sep == std::string::npos) {
+            const auto it = analysis_.structures.find(scoped_name(pos.file, path));
+            if (it != analysis_.structures.end()) return &it->second;
+            // 내장 타입 이름이 아닌데 직접 가져온 모듈이 같은 이름을 공개하면 한정한 표기를 알려 준다.
+            static const std::unordered_set<std::string_view> builtin = {
+                "void", "f64", "i32", "bool", "str", "String", "PatientId", "Range", "Channel", atomic_name};
+            if (is_identifier(path) && !builtin.contains(path)) {
+                if (const std::string hint = imported_type_hint(pos.file, path); !hint.empty())
+                    fail(pos, "E_NAME", "unknown type `" + path + "` in this file" + hint);
+            }
+            return nullptr;
+        }
+        const std::string qualifier = path.substr(0, sep), name = path.substr(sep + 2);
+        if (!is_identifier(qualifier) || !is_identifier(name)) return nullptr;
+        if (const StructInfo* info = foreign_type(qualifier, name, path, pos)) return info;
+        if (is_builtin_namespace(qualifier)) return nullptr; // task::Priority 같은 내장 표기다.
+        fail(pos, "E_NAME",
+             "unknown type `" + path + "`; `" + qualifier + "` is not the qualifier of a module imported by this "
+             "file; a type of another module needs a direct import whose last name component is `" + qualifier + "`");
+    }
+
+    // 직접 가져온 모듈이 name이라는 공개 구조체·열거형을 내보내면 한정한 표기를 알려 준다. 비공개 타입과
+    // 간접으로 연결된 모듈의 이름은 드러내지 않는다.
+    std::string imported_type_hint(std::uint32_t file, const std::string& name) const {
+        if (program_.modules.empty()) return {};
+        std::string hint;
+        for (const auto& [qualifier, target] : program_.modules.at(file).imports) {
+            const auto it = analysis_.structures.find(scoped_name(target, name));
+            if (it != analysis_.structures.end() && it->second.decl->exported)
+                hint += (hint.empty() ? "; an imported module exports it as `" : "` or `") + qualifier + "::" + name;
+        }
+        return hint.empty() ? hint : hint + "`";
+    }
+
+    static bool is_identifier(std::string_view text) {
+        return !text.empty() && std::ranges::all_of(text, is_word_char);
+    }
+
+    // 진단에서 file의 작성자가 이 타입을 쓰는 표기다. 직접 가져온 모듈의 타입은 한정자를 붙이고, 이 파일에서
+    // 이름을 쓸 수 없는 타입은 정의 모듈의 전체 이름으로 쓴다.
+    std::string spelled(const StructInfo& info, std::uint32_t file) const {
+        const std::uint32_t owner = info.decl->pos.file;
+        if (owner == file) return info.decl->name;
+        if (!program_.modules.empty()) {
+            for (const auto& [qualifier, target] : program_.modules.at(file).imports)
+                if (target == owner) return qualifier + "::" + info.decl->name;
+        }
+        return type_text(struct_type(info));
+    }
+
+    std::string module_of(const StructInfo& info) const {
+        if (!info.module.empty()) return "module `" + info.module + "`";
+        return program_.module_name.empty() ? std::string("the entry source") : "module `" + program_.module_name + "`";
+    }
+
+    // 다른 모듈의 비공개 구조체·열거형 값이 그 모듈 밖의 식에 나타나지 않게 한다. 배열은 원소 타입까지 본다.
+    // 공개 구조체 안의 비공개 필드 타입은 그 구조체를 통째로 넘기는 일을 막지 않는다. 값이 그 타입으로
+    // 드러나는 지점(다른 모듈의 함수 서명, 필드 읽기, 변형의 생성과 분해)에서만 부른다.
+    void require_visible(const Type& type, Position at, const std::string& what) const {
+        const Type& leaf = leaf_type(type);
+        if (leaf.kind != Kind::Struct) return;
+        const Structure& decl = *leaf.structure->decl;
+        if (decl.exported || decl.pos.file == at.file) return;
+        fail(at, "E_MODULE_PRIVATE",
+             what + " exposes `" + type_text(type) + "`, whose " + (decl.variants ? "enum" : "struct") +
+                 " is private to its module; the module must declare `export " + (decl.variants ? "enum " : "struct ") +
+                 decl.name + "` or keep such values inside the module");
     }
 
     // 소멸자 호출 가능성을 셀 때는 배열의 원소 타입까지 내려간다. 길이가 0인 배열에는 실제로 해제할 원소가 없다.
@@ -647,11 +774,12 @@ private:
             if (builtin_names.contains(decl.name)) {
                 fail(decl.pos, "E_NAME", "type `" + decl.name + "` conflicts with a built-in type");
             }
-            // 가져온 모듈의 `export struct`·`export enum`도 그 모듈 안에서는 보통 타입이다. 다른 모듈에서 그 타입을
-            // 가리킬 한정 표기는 아직 없으므로, 그 값이 경계를 넘는 호출에서만 E_MODULE_BOUNDARY로 거부한다.
+            // 선언마다 표의 항목 하나가 타입 하나다. 다른 모듈은 `한정자::이름`으로 공개 타입만 가리킨다.
             auto [entry, inserted] = analysis_.structures.try_emplace(scoped_name(decl.pos.file, decl.name));
             if (!inserted) fail(decl.pos, "E_NAME", "type `" + decl.name + "` is declared twice");
             entry->second.decl = &decl;
+            if (decl.pos.file != 0 && decl.pos.file < program_.modules.size())
+                entry->second.module = program_.modules[decl.pos.file].name;
         }
         for (const Structure& decl : program_.structures) {
             StructInfo& info = analysis_.structures.at(scoped_name(decl.pos.file, decl.name));
@@ -991,8 +1119,18 @@ private:
                 break;
             }
         }
+        const std::string note = expected.kind == Kind::Struct && actual.kind == Kind::Struct
+            ? distinct_note(*expected.structure, *actual.structure) : std::string();
         fail(pos, "E_TYPE",
-             what + " expects " + type_text(expected) + " but receives " + type_text(actual));
+             what + " expects " + type_text(expected) + " but receives " + type_text(actual) + note);
+    }
+
+    // 같은 이름의 다른 선언이다. 레이아웃이 같아도 섞지 않으며, 두 정의 위치를 알려 준다.
+    std::string distinct_note(const StructInfo& expected, const StructInfo& actual) const {
+        if (&expected == &actual || expected.decl->name != actual.decl->name) return {};
+        return "; these are distinct types declared in " + module_of(expected) + " (line " +
+               std::to_string(expected.decl->pos.line) + ") and " + module_of(actual) + " (line " +
+               std::to_string(actual.decl->pos.line) + ")";
     }
 
     static void require_value(const Type& t, Position pos, const std::string& what) {
@@ -1208,9 +1346,18 @@ private:
 
     // 이름 있는 변형은 필드 이름으로, 튜플 변형은 순서로 슬롯을 결정한다. 같은 필드를 두 번 바인딩하는 패턴도 검사한다.
     PatternInfo resolve_variant_pattern(const Pattern& p, const StructInfo& owner, Scope& names) {
-        if (enum_owner(p.path, p.pos.file) != &owner)
-            fail(p.pos, "E_TYPE", "expected a variant of `" + owner.decl->name + "`, got `" + p.path + "`");
+        if (const StructInfo* written = enum_owner(p.path, p.pos); written != &owner) {
+            // 경로를 이 파일에서 열거형으로 해석하지 못했고 고칠 import·한정이 있으면 식의 변형 경로와 같은 이름
+            // 진단이다. 기대한 타입은 이 파일에서 보이지 않는 모듈일 수 있으므로 메시지에 넣지 않는다.
+            if (!written) {
+                if (const std::string hint = enum_path_hint(p.path, p.pos); !hint.empty())
+                    fail(p.pos, "E_NAME", "unknown enum variant `" + p.path + "`" + hint);
+            }
+            fail(p.pos, "E_TYPE", "expected a variant of `" + spelled(owner, p.pos.file) + "`, got `" + p.path + "`" +
+                                      (written ? distinct_note(owner, *written) : std::string()));
+        }
         const VariantInfo& v = lookup_variant(owner, p.path, p.variant_pos);
+        const bool foreign = owner.decl->pos.file != p.pos.file;
         if (p.form != v.decl->form) fail(p.pos, "E_TYPE", "pattern form does not match variant `" + p.path + "`");
         PatternInfo info{&v, {}};
         if (p.fields.size() > v.fields.size() && p.form == VariantForm::Tuple)
@@ -1226,7 +1373,8 @@ private:
                 if (seen[index]) fail(f.field.pos, "E_NAME", "repeated pattern field `" + f.field.name + "`");
             }
             seen[index] = true;
-            if (f.binder.name == "_") continue;
+            if (f.binder.name == "_") continue; // 버린 칸은 값을 드러내지 않는다.
+            if (foreign) require_visible(v.fields[index], f.binder.pos, "pattern binding `" + f.binder.name + "`");
             if (!names.locals.emplace(f.binder.name, v.fields[index]).second)
                 fail(f.binder.pos, "E_NAME", "duplicate pattern binding `" + f.binder.name + "`");
             info.bindings.push_back({f.binder.name, index, v.fields[index]});
@@ -1238,11 +1386,12 @@ private:
 
     struct PatternDomain {
         Type type;
+        std::string spelling; // 열거형을 패턴의 파일에서 쓰는 표기다(예: model::Event).
         std::int32_t low = 0, high = 0;
         PatternCoverage covered;
         std::unordered_set<std::string_view> strings;
 
-        explicit PatternDomain(Type t) : type(std::move(t)) {
+        PatternDomain(Type t, std::string enum_spelling) : type(std::move(t)), spelling(std::move(enum_spelling)) {
             if (is_enum(type)) high = static_cast<std::int32_t>(type.structure->variants.size()) - 1;
             else if (type.kind == Kind::Bool) high = 1;
             else if (type.kind == Kind::JobPriority) high = static_cast<std::int32_t>(JobPriority::High);
@@ -1267,8 +1416,7 @@ private:
         }
 
         std::string witness(std::int64_t value) const {
-            if (is_enum(type)) return type.structure->decl->name + "::" +
-                type.structure->variants.at(value).decl->name.name;
+            if (is_enum(type)) return spelling + "::" + type.structure->variants.at(value).decl->name.name;
             if (type.kind == Kind::Bool) return value ? "true" : "false";
             if (type.kind == Kind::JobPriority)
                 return "task::Priority::" + std::string(job_priority_names.at(value));
@@ -1276,6 +1424,12 @@ private:
             return std::to_string(value);
         }
     };
+
+    // 누락된 변형은 패턴을 쓴 파일의 표기로 알려 준다.
+    PatternDomain domain_for(Type type, Position at) const {
+        std::string spelling = is_enum(type) ? spelled(*type.structure, at.file) : std::string();
+        return PatternDomain(std::move(type), std::move(spelling));
+    }
 
     static bool integer_patterns(const std::vector<Pattern>& patterns) {
         return std::ranges::any_of(patterns, [](const Pattern& p) { return p.kind == Pattern::Kind::Integer; });
@@ -1288,7 +1442,7 @@ private:
             if (p.kind == Pattern::Kind::JobPriority) type = simple_type(Kind::JobPriority);
             if (p.kind == Pattern::Kind::String) type = simple_type(Kind::Text);
             if (p.kind == Pattern::Kind::Variant)
-                if (const auto* owner = enum_owner(p.path, p.pos.file)) type = struct_type(*owner);
+                if (const auto* owner = enum_owner(p.path, p.pos)) type = struct_type(*owner);
         }
     }
 
@@ -1362,7 +1516,7 @@ private:
                 type = simple_type(Kind::Int32);
                 infer_pattern_type(type, patterns);
             }
-            PatternDomain domain(type);
+            PatternDomain domain = domain_for(type, head.pos);
             bool reachable = false;
             body = check_alternatives(patterns, domain, scope, false, reachable);
             always = !domain.missing();
@@ -1391,7 +1545,7 @@ private:
             fail(iterable.pos, is_protected(sequence) ? "E_PHI" : "E_TYPE",
                  "`for` expects a fixed array [T; N] or Range<i32>, found " + type_text(sequence));
         }
-        PatternDomain domain(element);
+        PatternDomain domain = domain_for(element, iterable.pos);
         bool reachable = false;
         const Scope body = check_alternatives(patterns, domain, scope, false, reachable);
         if (const auto missing = domain.missing()) {
@@ -1411,7 +1565,7 @@ private:
             type = simple_type(Kind::Int32);
             infer_pattern_type(type, st.patterns);
         }
-        PatternDomain domain(type);
+        PatternDomain domain = domain_for(type, st.pos);
         bool reachable = false;
         const Scope names = check_alternatives(st.patterns, domain, scope, false, reachable);
         const auto missing = domain.missing();
@@ -1449,7 +1603,7 @@ private:
             type = simple_type(Kind::Int32);
             for (const MatchArm& arm : e.arms) infer_pattern_type(type, arm.patterns);
         }
-        PatternDomain domain(type);
+        PatternDomain domain = domain_for(type, e.pos);
         std::vector<Scope> scopes;
         for (const MatchArm& arm : e.arms) {
             bool reachable = false;
@@ -1519,18 +1673,59 @@ private:
         return record(e, std::move(info));
     }
 
-    // file은 경로를 쓴 소스다. 다른 모듈의 열거형은 이 이름으로 찾을 수 없다.
-    const StructInfo* enum_owner(const std::string& path, std::uint32_t file) const {
+    // 변형 경로 `Enum::Variant`(경로를 쓴 소스의 열거형) 또는 `한정자::Enum::Variant`(그 소스가 직접 가져온
+    // 모듈의 공개 열거형)의 열거형이다. 열거형 경로가 아니면 nullptr이다. 공개 열거형의 변형은 모두 공개다.
+    const StructInfo* enum_owner(const std::string& path, Position pos) const {
         const auto sep = path.find("::");
         if (sep == std::string::npos) return nullptr;
-        const auto it = analysis_.structures.find(scoped_name(file, path.substr(0, sep)));
-        return it != analysis_.structures.end() && it->second.decl->variants ? &it->second : nullptr;
+        const auto last = path.rfind("::");
+        if (sep == last) {
+            const auto it = analysis_.structures.find(scoped_name(pos.file, path.substr(0, sep)));
+            return it != analysis_.structures.end() && it->second.decl->variants ? &it->second : nullptr;
+        }
+        if (path.find("::", sep + 2) != last) return nullptr;
+        const std::string qualifier = path.substr(0, sep), name = path.substr(sep + 2, last - sep - 2);
+        // `Point3::<Lps>::new` 같은 내장 경로는 식별자 셋으로 이루어지지 않는다.
+        if (!is_identifier(qualifier) || !is_identifier(name) || !is_identifier(path.substr(last + 2))) return nullptr;
+        const StructInfo* owner = foreign_type(qualifier, name, path, pos);
+        if (owner && !owner->decl->variants) {
+            fail(pos, "E_TYPE",
+                 "`" + qualifier + "::" + name + "` is a struct; only an enum variant is written `module::Type::Variant`");
+        }
+        return owner;
     }
 
     const VariantInfo& lookup_variant(const StructInfo& owner, const std::string& path, Position pos) const {
-        const auto it = owner.variant_indices.find(path.substr(owner.decl->name.size() + 2));
+        const auto it = owner.variant_indices.find(variant_name(path));
         if (it == owner.variant_indices.end()) fail(pos, "E_NAME", "unknown enum variant `" + path + "`");
         return owner.variants[it->second];
+    }
+
+    static std::string variant_name(const std::string& path) { return path.substr(path.rfind("::") + 2); }
+
+    // 열거형으로 해석하지 못한 변형 경로를 설명한다. `Enum::Variant`의 Enum이 이 파일의 타입이 아니고 직접 가져온
+    // 모듈의 공개 타입이면 한정한 표기를, `q::Enum::Variant`의 q가 이 파일의 import가 아니면 직접 import가
+    // 필요하다는 것을 알린다. Enum이 이 파일의 import 한정자이면 모듈 경로이므로 알리지 않는다. 다른 소스가
+    // 가져온 모듈은 드러내지 않는다.
+    std::string enum_path_hint(const std::string& path, Position pos) const {
+        const auto sep = path.find("::");
+        if (sep == std::string::npos) return {};
+        const auto last = path.rfind("::");
+        if (last != sep) {
+            const std::string qualifier = path.substr(0, sep);
+            if (path.find("::", sep + 2) != last || !is_identifier(qualifier) || is_builtin_namespace(qualifier) ||
+                !is_identifier(path.substr(sep + 2, last - sep - 2)) || !is_identifier(path.substr(last + 2)))
+                return {};
+            return "; `" + qualifier + "` is not the qualifier of a module imported by this file; a variant of another "
+                   "module's enum needs a direct import whose last name component is `" + qualifier + "`";
+        }
+        const std::string head = path.substr(0, sep);
+        if (!is_identifier(head) || analysis_.structures.contains(scoped_name(pos.file, head))) return {};
+        // `한정자::이름`은 그 모듈의 구조체·함수를 가리킨다. 다른 모듈이 한정자와 같은 이름의 열거형을 공개해도
+        // 힌트로 실제 해석을 가리지 않는다.
+        if (!program_.modules.empty() && program_.modules.at(pos.file).imports.contains(head)) return {};
+        const std::string hint = imported_type_hint(pos.file, head);
+        return hint.empty() ? hint : "; `" + head + "` is not a type of this file" + hint;
     }
 
     Type check_name(const Expr& e, const Scope& scope) {
@@ -1543,7 +1738,9 @@ private:
             info.i32_literal = static_cast<std::int32_t>(*level);
             return record(e, std::move(info));
         }
-        if (const auto* owner = enum_owner(e.text, e.pos.file)) return check_variant(e, scope, *owner, VariantForm::Unit);
+        if (const auto* owner = enum_owner(e.text, e.pos)) return check_variant(e, scope, *owner, VariantForm::Unit);
+        if (const std::string hint = enum_path_hint(e.text, e.pos); !hint.empty())
+            fail(e.pos, "E_NAME", "unknown enum variant `" + e.text + "`" + hint);
         if (e.text.find("::") != std::string::npos)
             fail(e.pos, "E_SYNTAX", "qualified function path `" + e.text + "` requires an argument list");
         if (const auto* type = scope.find(e.text)) {
@@ -1566,11 +1763,26 @@ private:
     }
 
     Type check_construct(const Expr& e, const Scope& scope) {
-        if (const auto* owner = enum_owner(e.text, e.pos.file)) return check_variant(e, scope, *owner, VariantForm::Record);
-        const auto entry = analysis_.structures.find(scoped_name(e.pos.file, e.text));
-        if (entry == analysis_.structures.end()) fail(e.pos, "E_NAME", "unknown struct `" + e.text + "`");
-        const StructInfo& structure = entry->second;
+        if (const auto* owner = enum_owner(e.text, e.pos)) return check_variant(e, scope, *owner, VariantForm::Record);
+        if (const std::string hint = enum_path_hint(e.text, e.pos); !hint.empty())
+            fail(e.pos, "E_NAME", "unknown enum variant `" + e.text + "`" + hint);
+        const StructInfo* found = nominal(e.text, e.pos);
+        if (!found) fail(e.pos, "E_NAME", "unknown struct `" + e.text + "`");
+        const StructInfo& structure = *found;
         if (structure.decl->variants) fail(e.pos, "E_TYPE", "construct an enum through one of its named variants");
+        if (structure.decl->pos.file != e.pos.file) {
+            // 다른 모듈의 구조체 리터럴은 모든 필드가 공개일 때만 쓸 수 있다. 비공개 필드가 있으면 그 모듈의 공개
+            // 함수가 값을 만든다.
+            for (std::size_t i = 0; i < structure.fields.size(); ++i) {
+                const Parameter& field = structure.decl->fields[i];
+                if (!field.exported) {
+                    fail(e.pos, "E_MODULE_PRIVATE",
+                         "`" + e.text + "` has the private field `" + field.name + "`, so only " +
+                             module_of(structure) + " can construct it; call a function that the module exports");
+                }
+                require_visible(structure.fields[i], e.pos, "field `" + field.name + "` of `" + e.text + "`");
+            }
+        }
         ExprInfo info;
         info.type = struct_type(structure);
         check_initializers(e, scope, structure, structure.decl->fields, info);
@@ -1581,6 +1793,14 @@ private:
     Type check_variant(const Expr& e, const Scope& scope, const StructInfo& owner, VariantForm form) {
         const VariantInfo& variant = lookup_variant(owner, e.text, e.pos);
         if (variant.decl->form != form) fail(e.pos, "E_TYPE", "constructor form does not match variant `" + e.text + "`");
+        if (owner.decl->pos.file != e.pos.file) {
+            for (std::size_t i = 0; i < variant.fields.size(); ++i) {
+                const std::string& field = variant.decl->fields[i].name;
+                require_visible(variant.fields[i], e.pos,
+                                (field.empty() ? "payload " + std::to_string(i + 1) : "field `" + field + "`") +
+                                    " of `" + e.text + "`");
+            }
+        }
         ExprInfo info;
         info.type = struct_type(owner);
         info.variant = &variant;
@@ -1630,11 +1850,21 @@ private:
         const auto& structure = *receiver.structure;
         const auto found = structure.field_indices.find(e.text);
         if (found == structure.field_indices.end()) {
-            fail(e.pos, "E_NAME", "`" + structure.decl->name + "` has no field `" + e.text + "`");
+            fail(e.pos, "E_NAME", "`" + spelled(structure, e.pos.file) + "` has no field `" + e.text + "`");
         }
         ExprInfo info;
         info.field_index = found->second;
         info.type = structure.fields[info.field_index];
+        // 다른 모듈의 구조체는 `export` 필드만 읽을 수 있다. 값의 타입을 적었는지 추론했는지와 무관하다.
+        if (structure.decl->pos.file != e.pos.file) {
+            const std::string what = "field `" + e.text + "` of `" + spelled(structure, e.pos.file) + "`";
+            if (!structure.decl->fields.at(info.field_index).exported) {
+                fail(e.pos, "E_MODULE_PRIVATE",
+                     what + " is private to its module; the module must declare it `export " + e.text +
+                         ": ...` to let other modules read it");
+            }
+            require_visible(info.type, e.pos, what);
+        }
         return record(e, std::move(info));
     }
 
@@ -1666,8 +1896,8 @@ private:
 
     Type check_call(const Expr& e, const Scope& scope) {
         const std::string path = compact(e.text);
-        const auto* owner = enum_owner(path, e.pos.file);
-        if (owner && owner->variant_indices.contains(path.substr(owner->decl->name.size() + 2)))
+        const auto* owner = enum_owner(path, e.pos);
+        if (owner && owner->variant_indices.contains(variant_name(path)))
             return check_variant(e, scope, *owner, VariantForm::Tuple);
         ExprInfo info;
 
@@ -1838,6 +2068,8 @@ private:
         const auto it = analysis_.functions.find(scoped_name(e.pos.file, path));
         if (it == analysis_.functions.end()) {
             if (owner) fail(e.pos, "E_NAME", "unknown enum variant `" + path + "`");
+            if (const std::string hint = enum_path_hint(path, e.pos); !hint.empty())
+                fail(e.pos, "E_NAME", "unknown enum variant `" + path + "`" + hint);
             if (const auto sep = path.find("::"); sep != std::string::npos) {
                 const std::string qualifier = path.substr(0, sep);
                 // 다른 소스가 가져온 모듈인지는 알리지 않는다. 이 소스에서 보이는 이름만으로 설명한다.
@@ -1891,23 +2123,11 @@ private:
         const auto sep = path.find("::");
         if (sep == std::string::npos || owner) return nullptr;
         const std::string qualifier = path.substr(0, sep), member = path.substr(sep + 2);
-        if (program_.modules.empty()) {
-            // 로더를 거치지 않은 소스(REPL, 영향 분석, 편집기 탐색)는 로컬 모듈을 읽지 않는다.
-            for (const std::string& name : program_.imports) {
-                if (!is_library_import(name) && import_qualifier(name) == qualifier) {
-                    fail(e.pos, "E_MODULE_UNSUPPORTED",
-                         "`" + path + "` calls into local module `" + name +
-                             "`, which this command does not load; check, run, build or test the source file by its path");
-                }
-            }
-            return nullptr;
-        }
-        const auto& imports = program_.modules.at(e.pos.file).imports;
-        const auto target = imports.find(qualifier);
-        if (target == imports.end()) return nullptr;
-        const LinkedModule& module = program_.modules.at(target->second);
+        const auto target = imported_module(qualifier, path, e.pos);
+        if (!target) return nullptr;
+        const LinkedModule& module = program_.modules.at(*target);
         const auto it = member.find(':') == std::string::npos
-            ? analysis_.functions.find(scoped_name(target->second, member)) : analysis_.functions.end();
+            ? analysis_.functions.find(scoped_name(*target, member)) : analysis_.functions.end();
         if (it == analysis_.functions.end())
             fail(e.pos, "E_NAME", "module `" + module.name + "` has no function `" + member + "`");
         const Function& fn = *it->second;
@@ -1916,17 +2136,12 @@ private:
                  "`" + member + "` is private to module `" + module.name + "`; declare it `export fn " + member +
                      "` to call it from another module");
         }
-        // 가져오는 쪽에는 다른 모듈의 구조체·열거형을 가리킬 표기가 없다. 이름 없는 값이 경계를 넘지 않게 한다.
+        // 공개 함수의 서명은 호출하는 쪽에 값의 타입을 드러낸다. 비공개 타입이 있는 공개 함수는 선언해도 되지만,
+        // 다른 모듈에서 부를 수는 없다. 공개 타입의 값은 호출하는 쪽이 그 타입의 모듈을 가져오지 않아도 받는다.
         const Signature& sig = analysis_.signatures.at(&fn);
-        std::vector<const Type*> crossing{&sig.result};
-        for (const Type& param : sig.params) crossing.push_back(&param);
-        for (const Type* type : crossing) {
-            if (leaf_type(*type).kind == Kind::Struct) {
-                fail(e.pos, "E_MODULE_BOUNDARY",
-                     "`" + path + "` uses `" + type_text(*type) + "`, a struct or enum of module `" + module.name +
-                         "`; struct and enum values cannot cross module boundaries in this prototype");
-            }
-        }
+        require_visible(sig.result, e.pos, "the result of `" + path + "`");
+        for (std::size_t i = 0; i < sig.params.size(); ++i)
+            require_visible(sig.params[i], e.pos, "parameter `" + fn.params[i].name + "` of `" + path + "`");
         return &fn;
     }
 
@@ -2670,7 +2885,7 @@ private:
         }
         // `as i32`는 리터럴 산술에 정수 문맥을 제공하고,
         // 배열 대상은 배열 리터럴의 기대 타입 문맥이 된다.
-        const Type target = parse_type(e.text, e.pos, analysis_.structures);
+        const Type target = parse_type(e.text, e.pos, named_type());
         const Type source = check_expected(e.args[0], scope, target);
         if (target.kind == Kind::Void) {
             fail(e.pos, "E_TYPE", "cannot cast to void");

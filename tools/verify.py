@@ -146,9 +146,11 @@ CASES = (
          schedule="store-first", trace=Trace(ATOMIC_TRACE, ("task=1 seqcst-store", "task=2 seqcst-load"), "i32:1")),
     Case("atomic-after", "examples/atomic.sal", check=(0, "", None), run=(0, "", None),
          schedule="load-first", trace=Trace(ATOMIC_TRACE, ("task=2 seqcst-load", "task=1 seqcst-store"), "i32:0")),
-    # 시작 소스가 dose/ 아래 세 모듈을 가져온다. 사본을 만들지 않고 원래 디렉터리를 모듈 뿌리로 쓴다.
+    # 시작 소스가 dose/ 아래 네 모듈을 가져오고 dose.order의 공개 구조체·열거형을 한정해 쓴다.
+    # 사본을 만들지 않고 원래 디렉터리를 모듈 뿌리로 쓴다.
     Case("local-modules", "examples/modules/app.sal", check=(0, "", None),
-         run=(0, "250 mL over 120 min\n125 mL/h\nwithin the pump limit\n25\n", None)),
+         run=(0, "250 mL over 120 min\n125 mL/h\nwithin the pump limit\n25\naccepted at 125 mL/h\n"
+                 "1000 mL/h exceeds 500 mL/h\nnothing to infuse\n17\ntrue\n", None)),
     Case("literal-range", "tests/prototype/cases/i32-range.sal",
          check=(1, "", (3, 22, "E_TYPE", None)), run=(1, "", (3, 22, "E_TYPE", None))),
     Case("div-zero", "review/g2-coverage/sources/div-zero.sal", merge=True,

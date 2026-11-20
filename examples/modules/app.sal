@@ -2,10 +2,21 @@ module app;
 import std.io; // 내장 라이브러리 이름은 파일에서 찾지 않는다.
 import dose.rate; // 이 디렉터리의 dose/rate.sal을 읽고 rate::로 부른다.
 import dose.limit; // dose/limit.sal을 읽고 limit::로 부른다.
+import dose.order; // 다른 모듈의 공개 구조체·열거형은 order::Order처럼 한정자를 붙여 쓴다.
 
 // 시작 소스의 비공개 함수다. dose.rate와 dose.limit의 describe와 이름이 같아도 섞이지 않는다.
 fn describe(volume_ml: i32, minutes: i32) -> str {
     f"{volume_ml} mL over {minutes} min"
+}
+
+// limit::judge가 돌려준 판정을 문장으로 바꾼다. 세 변형을 모두 다루지 않으면 E_MATCH다.
+#[req("REQ-INF-VERDICT")]
+fn report(verdict: order::Verdict) -> str {
+    match verdict {
+        order::Verdict::Empty => "nothing to infuse",
+        order::Verdict::Accepted(per_hour) => f"accepted at {per_hour} mL/h",
+        order::Verdict::TooFast { rate, maximum } => f"{rate} mL/h exceeds {maximum} mL/h",
+    }
 }
 
 fn main() {
@@ -16,6 +27,19 @@ fn main() {
     io::println(rate::describe(rate));
     io::println(limit::describe(rate));
     io::println(limit::percent_of_maximum(rate));
+    // 공개 필드만 가진 구조체는 다른 모듈에서도 리터럴로 만든다. 배열 원소 타입에도 한정 타입을 쓴다.
+    let orders: [order::Order; 3] = [
+        order::Order { volume_ml: volume, minutes },
+        order::Order { volume_ml: 500, minutes: 30 },
+        order::Order { volume_ml: 0, minutes: 10 },
+    ];
+    for o in orders {
+        io::println(report(limit::judge(o)));
+    }
+    // 비공개 필드가 있는 라벨은 dose.order의 함수만 만든다. 여기서는 공개 필드를 읽고 값을 통째로 넘긴다.
+    let tag = order::label(17);
+    io::println(tag.order_id);
+    io::println(order::genuine(tag));
 }
 
 #[test]
@@ -40,4 +64,22 @@ fn labels_come_from_each_module() {
     assert(rate::describe(125) == "125 mL/h");
     assert(limit::describe(501) == "outside the pump limit");
     assert(describe(1, 2) == "1 mL over 2 min"); // 한정자가 없으면 이 파일의 describe다.
+    assert(order::genuine(order::label(3)));
+}
+
+#[test]
+#[verifies("REQ-INF-VERDICT")]
+fn verdicts_keep_their_payload_across_modules() {
+    // let ... else와 if let도 match와 같은 한정 변형 패턴을 쓴다.
+    let order::Verdict::Accepted(slow) = limit::judge(order::Order { volume_ml: 100, minutes: 60 }) else {
+        assert(false); // 다른 변형이면 테스트가 여기서 실패한다.
+    };
+    assert(slow == 100);
+    if let order::Verdict::TooFast { rate, maximum } = limit::judge(order::Order { volume_ml: 500, minutes: 30 }) {
+        assert(rate == 1000 && maximum == 500);
+    } else {
+        assert(false);
+    }
+    assert(report(limit::judge(order::Order { volume_ml: 0, minutes: 5 })) == "nothing to infuse");
+    assert(report(order::Verdict::Accepted(7)) == "accepted at 7 mL/h");
 }

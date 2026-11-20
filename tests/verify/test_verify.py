@@ -33,6 +33,7 @@ SOURCES = (
     "examples/modules/dose/rate.sal",
     "examples/modules/dose/limit.sal",
     "examples/modules/dose/round.sal",
+    "examples/modules/dose/order.sal",
     "review/g2-coverage/sources/precondition.sal",
     "review/g2-coverage/sources/postcondition.sal",
     "review/g2-coverage/sources/out-of-bounds.sal",

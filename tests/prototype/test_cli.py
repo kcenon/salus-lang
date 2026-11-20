@@ -127,7 +127,8 @@ class PrototypeCLI(unittest.TestCase):
 
     def test_local_modules_run_the_repository_example_in_all_engines_and_project_commands(self):
         example = ROOT / "examples/modules"
-        expected = "250 mL over 120 min\n125 mL/h\nwithin the pump limit\n25\n"
+        expected = ("250 mL over 120 min\n125 mL/h\nwithin the pump limit\n25\naccepted at 125 mL/h\n"
+                    "1000 mL/h exceeds 500 mL/h\nnothing to infuse\n17\ntrue\n")
         self.assertEqual((invoke("check", example / "app.sal").returncode), 0)
         for engine in ("ast", "mir"):
             run = invoke("run", "--engine", engine, example / "app.sal")
@@ -137,19 +138,23 @@ class PrototypeCLI(unittest.TestCase):
         self.assertEqual(invoke("run", example / "infusion.salproj").stdout, expected)
         verified = invoke("verify", example / "infusion.salproj")
         self.assertEqual(verified.returncode, 0, verified)
-        self.assertIn("3 IDs, 0 issues", verified.stdout)
-        self.assertIn("4 passed, 0 failed, 0 errors", verified.stdout)
+        self.assertIn("4 IDs, 0 issues", verified.stdout)
+        self.assertIn("5 passed, 0 failed, 0 errors", verified.stdout)
         # 디렉터리를 범위로 주면 그 디렉터리가 모듈 뿌리다. 가져온 모듈의 테스트는 그 모듈 파일에서만 센다.
         listed = self.suite("--list", target=example)
         self.assertEqual(sorted((Path(c["file"]).name, c["name"]) for c in listed["cases"]),
                          [("app.sal", "labels_come_from_each_module"), ("app.sal", "rounds_to_the_nearest_ml_per_hour"),
-                          ("app.sal", "short_infusion_exceeds_the_pump_limit"), ("round.sal", "rounds_half_up")])
+                          ("app.sal", "short_infusion_exceeds_the_pump_limit"),
+                          ("app.sal", "verdicts_keep_their_payload_across_modules"), ("round.sal", "rounds_half_up")])
         single = self.suite("--engines=both", target=example / "app.sal")
-        self.assertEqual([c["status"] for c in single["cases"]], ["passed"] * 3)
+        self.assertEqual([c["status"] for c in single["cases"]], ["passed"] * 4)
         rows = {r["id"]: r for r in self.trace_report(target=example / "infusion.salproj")["rows"]}
         self.assertEqual(sorted(Path(i["file"]).name for i in rows["REQ-INF-RATE"]["implementations"]),
                          ["rate.sal", "round.sal"])
         self.assertEqual([Path(t["file"]).name for t in rows["REQ-INF-LABEL"]["tests"]], ["app.sal"])
+        # 판정 타입은 dose.order가 정의하고, 그 타입을 쓰는 구현은 limit.sal과 시작 소스에 있다.
+        self.assertEqual(sorted(Path(i["file"]).name for i in rows["REQ-INF-VERDICT"]["implementations"]),
+                         ["app.sal", "limit.sal"])
 
     def test_module_diagnostics_name_the_original_file_and_stop_before_output(self):
         root = self.modules({
@@ -472,10 +477,9 @@ class PrototypeCLI(unittest.TestCase):
         })
         here = self.source
         for header, body, path, line, column, code in [
-                ("import lib.shape;", "let p = shape::leak();", here, 5, 13, "E_MODULE_BOUNDARY"),
-                ("import lib.shape;", "let n = shape::take(0);", here, 5, 13, "E_MODULE_BOUNDARY"),
-                # 공개 열거형의 선언은 받아들이고, 그 값이 경계를 넘는 호출에서 거부한다.
-                ("import lib.opened;", "let o = opened::leak();", here, 5, 13, "E_MODULE_BOUNDARY"),
+                # 비공개 구조체가 서명에 있는 공개 함수는 선언할 수 있지만 다른 모듈에서 부를 수 없다. 배열 원소도 본다.
+                ("import lib.shape;", "let p = shape::leak();", here, 5, 13, "E_MODULE_PRIVATE"),
+                ("import lib.shape;", "let n = shape::take(0);", here, 5, 13, "E_MODULE_PRIVATE"),
                 # 네이티브 태스크 런타임에 행·열만 넘기는 연산은 그 연산의 위치에서 거부한다.
                 ("import lib.clock;", "", root / "lib/clock.sal", 2, 26, "E_MODULE_UNSUPPORTED"),
                 ("import lib.pipe;", "", root / "lib/pipe.sal", 2, 41, "E_MODULE_UNSUPPORTED"),
@@ -485,6 +489,9 @@ class PrototypeCLI(unittest.TestCase):
                 result = invoke("run", self.source)
                 self.assertEqual((result.returncode, result.stdout), (1, ""))
                 self.assertTrue(result.stderr.startswith(f"{path}:{line}:{column}: [{code}] "), result.stderr)
+        # 공개 열거형의 값은 이제 경계를 넘는다. 한정 변형 패턴으로 받은 값을 검사한다.
+        self.entry("import lib.opened;", "match opened::leak() { opened::Open::A => io::println(\"A\") }")
+        self.assertEqual(invoke("run", self.source).stdout, "OUTPUT-CANARY\nA\n")
         self.entry("import lib.plain;", "io::println(plain::value());")
         source = self.source.read_bytes()
         # 디렉터리 없는 이름에는 모듈 디렉터리가 없으므로 현재 작업 디렉터리에서 모듈을 찾지 않는다.
@@ -519,6 +526,332 @@ class PrototypeCLI(unittest.TestCase):
             self.revision()
             impact = self.impact("HEAD", status=1)
             self.assertIn("E_MODULE_UNSUPPORTED", {e["code"] for e in impact["errors"]})
+
+    # ----- 모듈 사이의 명목 구조체·열거형 ------------------------------------------------------
+    #
+    # 줄 번호는 아래 정적 진단 기댓값에 쓰인다. model의 Key는 비공개이며, Key를 서명에 둔 공개 함수 open은
+    # 쓰지 않으면 오류가 아니다. lab.specimen의 Sample은 model의 Sample과 이름·레이아웃이 같은 다른 타입이다.
+    NOMINAL_MODULES = {
+        "clinic/model.sal": (
+            "module clinic.model;\n"
+            "export struct Sample { export id: i32; export dose: i32; }\n"
+            "export enum Event { Idle, Count(i32), Reading { id: i32, value: i32 } }\n"
+            "export struct Batch { export rows: [[Sample; 2]; 1]; export last: Event; }\n"
+            "export struct Sealed { export id: i32; code: i32; }\n"
+            "struct Key { v: i32; }\n"
+            "export struct Vault { export key: Key; export n: i32; }\n"
+            "export enum Slot { Empty, Full(Key), Named { key: Key, n: i32 } }\n"
+            "export fn seal(id: i32) -> Sealed { Sealed { id, code: id * 3 } }\n"
+            "export fn code(s: Sealed) -> i32 { s.code }\n"
+            "export fn vault() -> Vault { Vault { key: Key { v: 1 }, n: 2 } }\n"
+            "export fn slot(n: i32) -> Slot { if n == 0 { Slot::Empty } else { Slot::Named { key: Key { v: n }, n } } }\n"
+            "export fn keys() -> [[Key; 1]; 1] { [[Key { v: 4 }]] }\n"
+            "export fn open(k: Key) -> i32 { unlock(k) }\n"
+            "fn unlock(k: Key) -> i32 { k.v }\n"
+            "export fn weigh(v: Vault) -> i32 { v.n }\n"),
+        "ward/left.sal": (
+            "module ward.left;\nimport clinic.model;\n"
+            "export fn admit(id: i32) -> model::Sample { model::Sample { id, dose: id * 10 } }\n"
+            "export fn batch() -> model::Batch {\n"
+            "    model::Batch { rows: [[admit(1), admit(2)]], last: model::Event::Reading { id: 7, value: 8 } }\n}\n"),
+        "ward/right.sal": (
+            "module ward.right;\nimport clinic.model;\n"
+            "export fn dose_of(s: model::Sample) -> i32 { s.dose }\n"
+            "export fn score(e: model::Event) -> i32 {\n"
+            "    match e { model::Event::Idle => 0, model::Event::Count(n) => n, "
+            "model::Event::Reading { id, value } => id * value }\n}\n"),
+        "ward/bad.sal": "module ward.bad;\nimport clinic.model;\nexport fn f(k: [model::Key; 2]) -> i32 { 0 }\n",
+        "lab/specimen.sal": (
+            "module lab.specimen;\nexport struct Sample { export id: i32; export dose: i32; }\n"
+            "export fn make(id: i32) -> Sample { Sample { id, dose: id } }\n"
+            "export enum Event { Idle, Count(i32) }\n"),
+    }
+
+    def test_exported_nominal_types_cross_modules_in_every_engine_and_project_command(self):
+        root = self.modules(self.NOMINAL_MODULES)
+        full = (
+            "module experiment;\nimport clinic.model;\nimport ward.left;\nimport ward.right;\nimport lab.specimen;\n"
+            "struct Sample { id: i32; dose: i32; }\nenum Mode { On, Off }\n"
+            # 지역 Sample과 두 모듈의 Sample은 서로 다른 세 타입이다. 한정하지 않은 이름은 이 파일의 선언이다.
+            "fn mine(s: Sample) -> i32 { s.id + s.dose }\n"
+            # 다이아몬드: left가 만든 model 값을 right가 받는다. 구조체 필드와 중첩 배열에도 한정 타입이 있다.
+            "fn rows(b: model::Batch) -> i32 {\n    var t: i32 = 0;\n"
+            "    for row in b.rows { for s in row { t += right::dose_of(s); } }\n    t + right::score(b.last)\n}\n"
+            "fn kind(e: model::Event) -> i32 {\n    if let model::Event::Count(n) = e { return n; }\n    0\n}\n"
+            "fn main() {\n"
+            "    io::println(mine(Sample { id: 1, dose: 2 }) + specimen::make(5).dose);\n"
+            "    let s = left::admit(4);\n    io::println(s.id);\n    io::println(right::dose_of(s));\n"
+            "    io::println(rows(left::batch()));\n"
+            "    let events: [model::Event; 3] = [model::Event::Idle, model::Event::Count(6), "
+            "model::Event::Reading { id: 2, value: 3 }];\n"
+            "    var total: i32 = 0;\n    for e in events { total += right::score(e); }\n    io::println(total);\n"
+            "    io::println(kind(model::Event::Count(11)));\n"
+            "    while let model::Event::Count(n) = model::Event::Count(12) { io::println(n); break; }\n"
+            "    let model::Event::Reading { value, .. } = (model::Event::Reading { id: 1, value: 13 }) else { return; };\n"
+            "    io::println(value);\n"
+            # 비공개 필드가 있는 값은 그 모듈의 함수가 만들고, 받는 쪽은 공개 필드를 읽고 통째로 넘긴다.
+            "    let sealed = model::seal(5);\n    io::println(sealed.id);\n    io::println(model::code(sealed));\n"
+            # 비공개 타입의 필드가 있어도 공개 구조체를 통째로 넘기는 일은 막지 않는다.
+            "    io::println(model::weigh(model::vault()));\n"
+            "    let n = match model::slot(3) { model::Slot::Empty => 0, model::Slot::Full(_) => 1, "
+            "model::Slot::Named { n, .. } => n };\n    io::println(n);\n"
+            "    match task::Priority::High { task::Priority::High => io::println(\"high\"), _ => io::println(\"other\") }\n"
+            "    match Mode::Off { Mode::On => io::println(\"on\"), Mode::Off => io::println(\"off\") }\n}\n"
+            "#[test]\nfn forwarded_values_keep_their_module() {\n"
+            "    assert(right::dose_of(left::admit(2)) == 20);\n"
+            "    assert(right::score(left::batch().last) == 56);\n}\n")
+        self.write(full)
+        expected = "8\n4\n40\n86\n12\n11\n12\n13\n5\n15\n2\n3\nhigh\noff\n"
+        self.assertEqual(invoke("check", self.source).returncode, 0)
+        for engine in ("ast", "mir"):
+            run = invoke("run", "--engine", engine, self.source)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, ""))
+        native = self.native(self.source)
+        self.assertEqual((native.returncode, native.stdout, native.stderr), (0, expected, ""))
+        # 다른 모듈을 거쳐 받은 값은 그 정의 모듈을 직접 가져오지 않아도 추론하고 공개 필드를 읽는다.
+        self.entry("import ward.left;\nimport ward.right;",
+                   "let s = left::admit(3); io::println(s.dose + right::dose_of(left::admit(1)));")
+        self.assertEqual(invoke("run", self.source).stdout, "OUTPUT-CANARY\n40\n")
+        # 프로젝트의 test·verify와 편집기의 저장 경로 검사도 같은 연결 규칙을 쓴다.
+        self.write(full + "#[test]\nfn reading() {\n"
+                   "    let model::Event::Reading { id, value } = left::batch().last else { assert(false); };\n"
+                   "    assert(id == 7 && value == 8);\n}\n")
+        report = self.suite("--engines=both")
+        self.assertEqual([(c["name"], c["status"]) for c in report["cases"]],
+                         [("forwarded_values_keep_their_module", "passed"), ("reading", "passed")])
+        proj = root / "nominal.salproj"
+        proj.write_text('entry "case.sal";\n', encoding="utf-8")
+        self.assertEqual(invoke("run", proj).stdout, expected)
+        verified = invoke("verify", proj)
+        self.assertEqual(verified.returncode, 0, verified)
+        self.assertIn("2 passed, 0 failed", verified.stdout)
+        buffer = self.source.read_bytes()
+        stdin = subprocess.run([str(BINARY), "check", "--stdin", str(self.source)], input=buffer,
+                               capture_output=True, timeout=5)
+        self.assertEqual((stdin.returncode, stdin.stderr), (0, b""))
+        wrong = subprocess.run([str(BINARY), "check", "--stdin", str(self.source)], capture_output=True, timeout=5,
+                               input=buffer.replace(b"value == 8", b"value == model::Event::Idle"))
+        self.assertIn(b"[E_TYPE]", wrong.stderr)
+        # 포맷터는 한정 타입·생성자·패턴을 그대로 두고 두 번 적용해도 같다.
+        for name in ("ward/left.sal", "ward/right.sal"):
+            formatted = self.fmt((root / name).read_bytes())
+            self.assertEqual((formatted.returncode, formatted.stderr), (0, b""))
+            self.assertEqual(self.fmt(formatted.stdout).stdout, formatted.stdout)
+            self.assertIn(b"model::Event::", formatted.stdout)
+        self.assertIn(b"-> model::Batch", self.fmt((root / "ward/left.sal").read_bytes()).stdout)
+        # 로더를 거치지 않는 편집기 탐색은 실패하지 않고, REPL은 다른 이름으로 해석하지 않고 거부한다.
+        self.assertEqual(self.inspect(self.source.read_text(encoding="utf-8"))["version"], 1)
+        repl = subprocess.run([str(BINARY), "repl", str(self.source)], input=":quit\n", capture_output=True, text=True,
+                              timeout=10)
+        self.assertIn("[E_MODULE_UNSUPPORTED]", repl.stdout + repl.stderr)
+
+    def test_nominal_module_boundaries_reject_private_types_fields_and_mismatches_before_output(self):
+        root = self.modules(self.NOMINAL_MODULES)
+        here = self.source
+        imports = "import clinic.model;\nimport ward.left;\nimport lab.specimen;"
+        cases = [
+            # 같은 이름과 레이아웃이라도 정의 모듈이 다르면 다른 타입이다. 배열 원소도 같다.
+            (imports, "let x: model::Sample = specimen::make(1);", here, 7, 28, "E_TYPE",
+             "expects clinic.model::Sample but receives lab.specimen::Sample; these are distinct types declared in "
+             "module `clinic.model` (line 2) and module `lab.specimen` (line 2)"),
+            (imports, "let x: [model::Sample; 1] = [specimen::make(1)];", here, 7, 34, "E_TYPE",
+             "element expects clinic.model::Sample"),
+            (imports + "\nstruct Sample { id: i32; dose: i32; }", "let x: Sample = left::admit(1);", here, 8, 21,
+             "E_TYPE", "declared in module `experiment` (line 5) and module `clinic.model` (line 2)"),
+            # 비공개 필드는 추론한 값이든 적은 값이든 읽을 수 없고, 다른 모듈의 리터럴로도 채울 수 없다.
+            (imports, "let s = model::seal(1); io::println(s.code);", here, 7, 43, "E_MODULE_PRIVATE",
+             "field `code` of `model::Sealed` is private"),
+            (imports, "io::println(model::seal(1).code);", here, 7, 32, "E_MODULE_PRIVATE", "field `code`"),
+            (imports, "let s = model::Sealed { id: 1, code: 2 };", here, 7, 13, "E_MODULE_PRIVATE",
+             "has the private field `code`"),
+            # 비공개 타입은 필드 읽기, 함수 결과와 매개변수(배열 안까지), 변형의 생성·분해에서 드러나지 않는다.
+            (imports, "let v = model::vault(); let k = v.key;", here, 7, 39, "E_MODULE_PRIVATE",
+             "field `key` of `model::Vault` exposes `clinic.model::Key`"),
+            (imports, "let k = model::keys();", here, 7, 13, "E_MODULE_PRIVATE",
+             "the result of `model::keys` exposes `[[clinic.model::Key; 1]; 1]`"),
+            (imports, "let n = model::open(model::vault().key);", here, 7, 13, "E_MODULE_PRIVATE",
+             "parameter `k` of `model::open`"),
+            (imports, "let n = match model::slot(1) { model::Slot::Named { key, .. } => 1, _ => 0 };", here, 7, 57,
+             "E_MODULE_PRIVATE", "pattern binding `key`"),
+            (imports, "let s = model::Slot::Full(model::vault().key);", here, 7, 13, "E_MODULE_PRIVATE",
+             "payload 1 of `model::Slot::Full`"),
+            (imports, "let k: model::Key = model::keys()[0][0];", here, 7, 12, "E_MODULE_PRIVATE",
+             "`Key` is private to module `clinic.model`; declare it `export struct Key`"),
+            # 모듈 파일 안의 표기도 그 파일의 위치로 보고한다. 쓰지 않는 함수의 서명이어도 비공개 타입은 적을 수 없다.
+            ("import ward.bad;", "", root / "ward/bad.sal", 3, 16, "E_MODULE_PRIVATE", "`Key` is private"),
+            # 소진성과 이동 검사는 같은 모듈 안의 열거형·구조체와 같다.
+            (imports, "match left::batch().last { model::Event::Idle => io::println(0), "
+                      "model::Event::Count(n) => io::println(n) }", here, 7, 5, "E_MATCH",
+             "non-exhaustive match: missing model::Event::Reading"),
+            (imports, "let model::Event::Count(n) = left::batch().last;", here, 7, 9, "E_MATCH",
+             "refutable let pattern: missing model::Event::Idle"),
+            (imports, "let s = left::admit(1); let t = s; io::println(s.id);", here, 7, 52, "E_MOVE", None),
+            (imports, "let e = model::Event::Count;", here, 7, 13, "E_TYPE", "constructor form does not match"),
+            (imports, "let e = model::Event::Missing;", here, 7, 13, "E_NAME", "unknown enum variant"),
+            (imports, "let e = model::Sample::Idle;", here, 7, 13, "E_TYPE", "is a struct"),
+            (imports, "let x: model::Nope = 1;", here, 7, 12, "E_NAME", "module `clinic.model` has no struct or enum `Nope`"),
+            # 한정자 없는 이름은 이 파일의 선언만 가리킨다. 직접 가져온 모듈이 공개하면 한정한 표기를 알린다.
+            (imports, "let e: Event = model::Event::Idle;", here, 7, 12, "E_NAME", "exports it as `model::Event`"),
+            (imports, "let e = Event::Count(1);", here, 7, 13, "E_NAME", "exports it as `model::Event`"),
+            # 다른 모듈을 거쳐 받은 값이라도 그 타입의 이름을 쓰려면 직접 import가 필요하다. 보이지 않는 모듈은 알리지 않는다.
+            ("import ward.left;", "let s: model::Sample = left::admit(1);", here, 5, 12, "E_NAME",
+             "`model` is not the qualifier of a module imported by this file"),
+            # 패턴의 한정자도 같다. 식과 같은 이름 진단이며 기대 타입의 정의 모듈을 드러내지 않는다.
+            ("import ward.left;", "match left::batch().last { model::Event::Idle => io::println(0), _ => io::println(1) }",
+             here, 5, 32, "E_NAME", "unknown enum variant `model::Event::Idle`; `model` is not the qualifier of a "
+             "module imported by this file; a variant of another module's enum needs a direct import whose last "
+             "name component is `model`"),
+            ("import ward.left;", "if let model::Event::Count(n) = left::batch().last { io::println(n); }",
+             here, 5, 12, "E_NAME", "needs a direct import whose last name component is `model`"),
+            ("import ward.left;", "let model::Event::Reading { id, .. } = left::batch().last else { return; };",
+             here, 5, 9, "E_NAME", "needs a direct import whose last name component is `model`"),
+            # 해석된 다른 모듈의 같은 이름 열거형은 타입 불일치이며 두 정의를 알린다.
+            (imports, "match left::batch().last { specimen::Event::Idle => io::println(0), _ => io::println(1) }",
+             here, 7, 32, "E_TYPE", "expected a variant of `model::Event`, got `specimen::Event::Idle`; these are "
+             "distinct types declared in module `clinic.model` (line 3) and module `lab.specimen` (line 4)"),
+            (imports, "if let specimen::Event::Count(n) = left::batch().last { io::println(n); }",
+             here, 7, 12, "E_TYPE", "expected a variant of `model::Event`, got `specimen::Event::Count`"),
+            # 문법은 한정자 하나만 받는다.
+            (imports, "let x: model::Sample::Inner = 1;", here, 7, 25, "E_SYNTAX", "module::Type"),
+            (imports, "match 1 { model::Event::Idle::More => 1, _ => 0 };", here, 7, 33, "E_SYNTAX",
+             "module::Type::Variant"),
+        ]
+        for header, body, path, line, column, code, text in cases:
+            with self.subTest(body=body or header):
+                self.entry(header, body)
+                prefix = f"{path}:{line}:{column}: [{code}] "
+                for args in (("check",), ("run",), ("run", "--engine", "mir"), ("emit-llvm",)):
+                    result = invoke(*args, self.source)
+                    self.assertEqual((result.returncode, result.stdout), (1, ""), result)
+                    self.assertTrue(result.stderr.startswith(prefix) and result.stderr.count("\n") == 1, result.stderr)
+                    if text: self.assertIn(text, result.stderr)
+                # 이름을 찾지 못한 진단은 이 파일에서 보이지 않는 모듈의 이름을 드러내지 않는다.
+                if header == "import ward.left;" and code == "E_NAME": self.assertNotIn("clinic", result.stderr)
+
+    def test_module_qualifiers_spelled_like_builtin_type_words_name_imported_types(self):
+        # 모듈 이름의 마지막 성분은 스칼라·단위·문자열·제네릭·미지원 기본 타입 철자여도 되며, 타입 자리의
+        # `한정자::이름`은 그 철자의 내장 타입보다 먼저 모듈 경로로 읽는다.
+        words = ("i32", "f64", "bool", "str", "String", "Range", "Channel", "PatientId", "u32")
+        for word in words:
+            self.modules({f"lib/{word}.sal": (
+                f"module lib.{word};\nexport struct Data {{ export x: i32; }}\nexport enum E {{ A, B(i32) }}\n"
+                "export fn get() -> Data { Data { x: 1 } }\n")})
+        for word in words:
+            with self.subTest(word=word):
+                q = word
+                self.write(
+                    f"module experiment;\nimport lib.{q};\n"
+                    f"fn f(x: [{q}::Data; 1]) -> {q}::Data {{ {q}::get() }}\n"
+                    f"fn g(e: {q}::E) -> i32 {{ match e {{ {q}::E::A => 0, {q}::E::B(n) => n }} }}\n"
+                    "fn main() {\n"
+                    f"    let d: {q}::Data = f([{q}::get()]);\n    let c = {q}::Data {{ x: 2 }};\n"
+                    f"    let a: [[{q}::Data; 1]; 1] = [[c]];\n    io::println(d.x + a[0][0].x + g({q}::E::B(4)));\n}}\n")
+                for engine in ("ast", "mir"):
+                    run = invoke("run", "--engine", engine, self.source)
+                    self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "7\n", ""))
+                if word == "i32":
+                    native = self.native(self.source)
+                    self.assertEqual((native.returncode, native.stdout), (0, "7\n"))
+                    formatted = self.fmt(self.source.read_bytes())
+                    self.assertEqual(formatted.returncode, 0)
+                    self.assertIn(b"fn f(x: [i32::Data; 1]) -> i32::Data", formatted.stdout)
+        # 한 파일의 내장 표기와 미지원·예약 타입, 내장 이름공간 진단은 그대로다.
+        self.write("module experiment;\nfn c(ch: Channel<i32>) -> i32 { 0 }\nfn main() {\n"
+                   "    let p: task::Priority = task::Priority::High;\n    let r: Range<i32> = 0..3;\n"
+                   "    let m: f64[mg] = 1.0[mg];\n    let b: bool = true;\n}\n")
+        self.assertEqual(invoke("check", self.source).returncode, 0)
+        for body, column, text in [
+            ("let x: u32 = 1;", 12, "unsupported type 'u32'"),
+            ("let x: self::Data = 1;", 12, "unsupported type 'self'"),
+            ("let x: Phi::Data = 1;", 15, "expected '<' after Phi"),
+            ("let x: i32::Data::More = 1;", 21, "a type path is written Type or module::Type"),
+            ("let x: i32::Data<i32> = 1;", 21, "generic type arguments are not supported on struct type 'i32::Data'"),
+            ("let x: i32::Data[mg] = 1;", 21, "unit annotations in this prototype require f64[unit]"),
+        ]:
+            with self.subTest(body=body):
+                self.write("module experiment;\nfn main() {\n    " + body + "\n}\n")
+                bad = invoke("check", self.source)
+                self.assertEqual(bad.returncode, 1)
+                self.assertIn(f"{self.source}:3:{column}: [E_SYNTAX] {text}", bad.stderr)
+        # 가져오지 않은 한정자는 이름 진단이며 내장 타입으로 읽지 않는다.
+        self.write("module experiment;\nfn main() {\n    let x: u32::Data = 1;\n}\n")
+        self.assertIn(":3:12: [E_NAME] unknown type `u32::Data`; `u32` is not the qualifier",
+                      invoke("check", self.source).stderr)
+        # 한 파일의 `Type::Variant` 패턴 불일치는 타입 진단 그대로이고, 가져오지 않은 한정자는 식과 같은 이름 진단이다.
+        for pattern, code, text in [
+            ("Other::A", "E_TYPE", "expected a variant of `Mode`, got `Other::A`"),
+            ("Nope::A", "E_TYPE", "expected a variant of `Mode`, got `Nope::A`"),
+            ("u32::Mode::On", "E_NAME", "unknown enum variant `u32::Mode::On`; `u32` is not the qualifier"),
+        ]:
+            with self.subTest(pattern=pattern):
+                self.write("module experiment;\nenum Mode { On, Off }\nenum Other { A }\nfn main() {\n"
+                           f"    match Mode::On {{ {pattern} => io::println(0), _ => io::println(1) }}\n}}\n")
+                bad = invoke("check", self.source)
+                self.assertEqual((bad.returncode, bad.stdout), (1, ""))
+                self.assertTrue(bad.stderr.startswith(f"{self.source}:5:22: [{code}] {text}"), bad.stderr)
+
+    def test_module_qualifier_wins_over_a_foreign_enum_with_the_same_name(self):
+        # other가 한정자 `model`과 같은 이름의 열거형을 공개해도 `model::이름`은 model 모듈의 공개 항목이다.
+        self.modules({
+            "model.sal": ("module model;\nexport struct Point { export x: i32; }\nexport enum Shape { Dot, Size(i32) }\n"
+                          "export fn make() -> Point { Point { x: 5 } }\n"),
+            "other.sal": "module other;\nexport enum model { Value, Pair(i32), Rec { v: i32 } }\n",
+        })
+        header = "import model;\nimport other;"
+        line = self.entry(header, (
+            "let p: model::Point = model::Point { x: 3 };\n    let s = model::Shape::Size(4);\n"
+            "    let o = other::model::Pair(2);\n"
+            "    let n = match s { model::Shape::Dot => 0, model::Shape::Size(k) => k };\n"
+            "    let m = match o { other::model::Pair(k) => k, _ => 0 };\n"
+            "    io::println(p.x + model::make().x + n + m);"))
+        for engine in ("ast", "mir"):
+            run = invoke("run", "--engine", engine, self.source)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "OUTPUT-CANARY\n14\n", ""))
+        # 실제로 없는 항목은 모듈 쪽 진단이고, 다른 모듈의 열거형 힌트로 바뀌지 않는다. 한정하지 않은 이름의 힌트는 남는다.
+        for body, column, code, text in [
+            ("let p = model::Rec { v: 1 };", 13, "E_NAME", "module `model` has no struct or enum `Rec`"),
+            ("let p = model::Pair(1);", 13, "E_NAME", "module `model` has no function `Pair`"),
+            ("let p = model::Value;", 13, "E_SYNTAX", "qualified function path `model::Value` requires an argument list"),
+            ("let x: model = other::model::Value;", 12, "E_NAME", "exports it as `other::model`"),
+            ("match other::model::Value { model::Value => io::println(1), _ => io::println(0) }", 33, "E_TYPE",
+             "expected a variant of `other::model`, got `model::Value`"),
+        ]:
+            with self.subTest(body=body):
+                self.entry(header, body)
+                bad = invoke("check", self.source)
+                self.assertEqual((bad.returncode, bad.stdout), (1, ""))
+                self.assertTrue(bad.stderr.startswith(f"{self.source}:{line}:{column}: [{code}] "), bad.stderr)
+                self.assertIn(text, bad.stderr)
+                if "other" not in body: self.assertNotIn("other::model", bad.stderr)
+
+    # 가져온 모듈의 소멸자와 실행 오류는 세 실행 방식에서 같은 감사 순서와 원래 위치를 낸다.
+    def test_imported_destructors_and_failures_unwind_identically_across_modules(self):
+        root = self.modules({"clinic/guard.sal": (
+            "module clinic.guard;\n"
+            "export struct Guard { export label: str; ~Guard() { trace::audit(self.label); } }\n"
+            "export enum Held { Nothing, One(Guard) }\n"
+            "export fn make(label: str) -> Guard { Guard { label } }\n"
+            "export fn weigh(g: Guard, n: i32) -> i32 {\n    n * 1000000000\n}\n")})
+        library = root / "clinic/guard.sal"
+        program = ("module experiment;\nimport clinic.guard;\nfn main() {\n    let outer = guard::make(\"outer\");\n"
+                   "    let held = guard::Held::One(guard::make(\"held\"));\n    io::println(\"before\");\n"
+                   "    io::println(guard::weigh(guard::make(\"inner\"), ARG));\n"
+                   "    if let guard::Held::One(g) = held { io::println(g.label); }\n}\n"
+                   "#[test]\nfn heavy() {\n    let g = guard::make(\"test\");\n"
+                   "    let w = guard::weigh(guard::make(\"arg\"), 5);\n}\n")
+        overflow = f"{library}:6:7: [E_RUNTIME] i32 overflow in `*`\n"
+        for argument, status, stdout, stderr in (
+                ("1", 0, "before\n1000000000\nheld\n", "audit:inner\naudit:held\naudit:outer\n"),
+                ("3", 1, "before\n", "audit:inner\naudit:held\naudit:outer\n" + overflow)):
+            with self.subTest(argument=argument):
+                self.write(program.replace("ARG", argument))
+                for engine in ("ast", "mir"):
+                    run = invoke("run", "--engine", engine, self.source)
+                    self.assertEqual((run.returncode, run.stdout, run.stderr), (status, stdout, stderr))
+                native = self.native(self.source)
+                self.assertEqual((native.returncode, native.stdout, native.stderr), (status, stdout, stderr))
+        report = self.suite("--engines=both", status=1)
+        self.assertEqual(report["cases"][0]["failure"]["origin"], {"file": str(library), "line": 6, "column": 7})
 
     def test_inspect_hints_only_for_a_single_missing_module_declaration(self):
         prefix = "\ufeff/* 한😀 */ "

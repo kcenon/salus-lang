@@ -52,8 +52,12 @@ struct VariantInfo : FieldLayout {
     std::int32_t tag = 0;
 };
 
+// 타입의 식별은 선언 하나(이 객체의 주소)다. 이름과 레이아웃이 같아도 다른 모듈의 선언이면 다른 타입이다.
 struct StructInfo : FieldLayout {
     const Structure* decl = nullptr;
+    // 가져온 모듈(소스 번호가 0이 아닌 선언)의 모듈 이름이다. 진단이 정의 모듈을 구별해 쓰도록 남긴다.
+    // 시작 소스의 선언은 비워 두며, 단일 파일 프로그램의 타입 표기는 예전과 같다.
+    std::string module;
     std::vector<VariantInfo> variants;
     std::unordered_map<std::string, std::size_t> variant_indices;
     std::vector<const Function*> destructors; // 자신의 소멸자와 도달 가능한 필드 소멸자다.
