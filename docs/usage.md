@@ -750,6 +750,8 @@ job-claim task=2 worker=1 priority=Low order=1
 
 VS Code에서는 설정 JSON에 `"salus.native.workerPriorities": [["High", "Normal"], ["Low", "Normal"]]`을 넣으면 두 번째 명령과 같은 순서로 배정한다. `salus.native.jobStats`를 켜고 네이티브로 실행하면 터미널의 `job-claim` 행에서 각 잡을 가져간 워커와 배정 순번을 확인할 수 있다. [확장 실행 안내](../editors/vscode/README.md)
 
+실제 복호화에서 묶음 크기를 정할 때는 같은 JPEG-LS 프레임을 한 장씩 제출한 경우와 여덟 장씩 묶은 경우의 배치 시간과 등급별 시작 지연을 대조할 수 있다. 공개 압축 영상, 원본 픽셀, 실행 명령을 검토 문서에서 함께 제공한다. [JPEG-LS 프레임 복호화 비교](prereg/thread-pool-jobs.md#jpeg-ls-프레임-복호화-비교)
+
 ### 큰 입력을 일정한 수의 잡으로 처리하기
 
 한 스코프에서 결과를 회수하기 전에 257번째 잡을 제출하면 한도 오류가 난다. 스트림 예제는 제출했지만 결과를 회수하지 않은 잡 수를 `outstanding`에 기록한다. 여덟 번째 자리가 차면 `s.join_next().await`로 가장 먼저 제출한 잡의 값을 출력한다. 다음 입력 한 줄은 방금 확보한 자리에 들어간다. EOF에서는 남은 결과만 차례로 회수한다. 입력이 뜸하면 첫 결과는 8줄이 모이거나 EOF가 올 때까지 기다린다. 예제의 `window`를 1로 바꾸면 매번 한 줄을 읽고 그 결과를 출력한다. [실행할 소스](../examples/windowed_jobs.sal)

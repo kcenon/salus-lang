@@ -232,6 +232,8 @@ python3 -IB tools/verify.py --hazard HZ-P0-08 --json
 
 입력 길이를 미리 모를 때는 한 스코프에 제출하고 아직 회수하지 않은 잡 수를 제한할 수 있다. 스트림 예제는 입력 한 줄을 잡 하나로 제출하고 여덟 번째 제출 직후 가장 오래된 결과를 출력한다. 이후 한 자리씩 재사용하고 EOF에서 남은 결과를 회수하므로 256줄이 넘는 입력도 순서대로 처리한다. [스트림 예제](examples/windowed_jobs.sal) · [실행 및 검증 방법](docs/usage.md#큰-입력을-일정한-수의-잡으로-처리하기)
 
+JPEG-LS 무손실 프레임 65장을 한 장씩 맡긴 Apple M1 실험에서 배치 중앙값은 순차 67.66 ms, 등급별 Salus 4워커 19.32 ms, 원본 `thread_system` 4워커 19.02 ms였다. 9장을 8장과 1장으로 나누면 워커 두 개만 동시에 일할 수 있었다. 시제품은 자체 풀을 유지하며, 같은 코덱과 픽셀 정답으로 44개 구성을 다시 검증할 수 있다. [측정 조건·두 차례의 결과·재현 명령](docs/prereg/thread-pool-jobs.md#jpeg-ls-프레임-복호화-비교)
+
 ```sh
 make -C compiler/prototype
 compiler/prototype/build/salus run --trace-tasks examples/cpu_jobs.sal

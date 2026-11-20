@@ -133,11 +133,48 @@ cmake --build "$work/build" --target salus_job_review salus_worker_preferences -
 "$work/build/salus_job_review"
 ```
 
+## JPEG-LS 프레임 복호화 비교
+
+DICOM의 JPEG-LS 무손실 전송 구문이 사용하는 코덱으로 프레임 묶음의 크기를 시험했다. 첫 입력은 JPEG-LS 적합성 자료의 `t16e0.jls`다. 정답은 함께 공개된 256×256, 단일 성분, 12비트 PGM의 65,536개 픽셀이다. 추가 프레임은 원본 픽셀의 위치와 밝기를 바꾼 뒤 무손실로 압축했다. 9프레임과 65프레임을 각각 1장 또는 8장씩 묶어 마지막 묶음 하나가 덜 차는 경우까지 포함한다. [공개 원본과 정답](https://github.com/team-charls/charls/tree/14b654dff1efed4d04e278ff3e99f0a486cf20cc/test/conformance) · [DICOM PS3.5 A.4.3](https://dicom.nema.org/medical/dicom/current/output/chtml/part05/sect_A.4.3.html)
+
+모든 구성은 CharLS 2.4.5의 같은 복호화 함수를 실행하고 밝기 2048 이상인 픽셀 수를 제출 순서로 회수한다. 비교 대상은 직접 호출, Salus 참조 실행과 기본 풀, 순서를 지정한 Salus 풀과 원본 typed 풀이다. Salus 쪽은 네이티브 `spawn_parallel`과 `join_next`가 사용하는 C++ 런타임 진입점을 호출한다. 코덱과 외부 풀은 검토용 실행 파일에 링크한다. 이는 DICOM 파일이나 환자 메타데이터를 처리하기 전, 프레임 코덱과 워커 배정 비용을 비교하는 실험이다. [코덱 및 Salus 실행 경로](../../review/thread-pool/jpeg_ls_review.cpp) · [원본 typed 풀 어댑터](../../review/thread-pool/jpeg_ls_upstream.cpp)
+
+잡 등급은 Low, Normal, High 순으로 반복한다. 워커 1개는 Low → Normal → High 순으로 가져간다. 워커 2개는 High → Normal, Low → Normal을 맡고, 4개에서는 Normal → High와 Normal → Low인 워커를 하나씩 추가한다. 원본 풀에는 동일한 등급 순서로 모든 잡을 먼저 큐에 넣고 워커를 시작한다. 각 잡의 결과를 받은 뒤 풀을 종료한다. 유휴 풀에 잡이 새로 도착하는 경우는 앞의 [차순위 도착 시험](#워커별-선호-등급과-차순위)에서 따로 다룬다.
+
+시간을 재기 전에 44개 구성 각각에서 복호화한 **모든 픽셀**을 대조한다. 잘린 헤더, 허용 오차가 있는 정상 JPEG-LS 영상, 정답의 하위 한 비트를 바꾼 경우는 서로 다른 오류로 전달돼야 한다. 시간 측정에는 풀 생성·종료, 제출과 회수, 복호화와 밝은 픽셀 집계가 들어간다. 입력 읽기·압축과 전체 픽셀 대조는 측정 구간 밖에서 수행한다. 매회 묶음별 결과를 확인하고 구성의 실행 순서를 한 칸씩 돌린다. CSV의 `peak_active`와 등급별 `start_p95_ms`는 시간을 따로 잰 픽셀 대조 실행에서 얻는다. 시작 지연은 배치 실행을 요청한 순간부터 각 잡의 첫 콜백 진입까지다. 해당 등급의 잡이 없는 열은 비워 둔다. [별도 PGM 히스토그램과 CSV 검사기](../../review/thread-pool/check_jpeg_ls.py)
+
+2026-11-20에 Apple M1의 물리 8코어, macOS 27.2.1, Apple Clang 21.0.0, simdutf 9.3.3에서 새 프로세스 두 개를 차례로 실행했다. 각 프로세스는 구성마다 한 번 예열하고 22번 측정했다. 9프레임은 압축 입력 540,596바이트에 밝은 픽셀 152,165개, 65프레임은 3,917,775바이트에 1,755,843개였다. 표는 첫 실행의 배치 시간(ms)이다. p95는 정렬한 22개 중 21번째 값이다. [첫 측정 CSV](../../review/thread-pool/observed-jpeg-ls-macos-arm64.csv) · [독립 반복 CSV](../../review/thread-pool/observed-jpeg-ls-macos-arm64-repeat.csv)
+
+| 프레임 수 | 프레임/잡 | 잡 수 | 순차 p50 | 기본 Salus 4워커 p50 | 등급별 Salus 4워커 p50 / p95 | 원본 typed 4워커 p50 / p95 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 9 | 1 | 9 | 9.318 | 3.525 | 3.535 / 3.949 | 3.358 / 3.936 |
+| 9 | 8 | 2 | 9.250 | 8.422 | 8.404 / 8.487 | 8.335 / 8.388 |
+| 65 | 1 | 65 | 67.658 | 19.502 | 19.323 / 19.439 | 19.019 / 19.134 |
+| 65 | 8 | 9 | 67.611 | 26.453 | 19.278 / 26.390 | 19.001 / 19.076 |
+
+9장을 8장과 1장으로 묶으면 동시에 실행할 수 있는 잡은 두 개다. 한 장씩 나누자 등급별 워커 네 개가 모두 복호화에 진입했고 중앙값이 8.404 ms에서 3.535 ms로 줄었다. 65장을 한 장씩 제출했을 때 등급별 Salus 풀의 중앙값 기준 처리량은 순차의 3.50배, 독립 반복에서는 3.56배였다. 이 구성에서 원본 typed 풀의 중앙값은 등급별 Salus 풀보다 각각 1.57%, 1.27% 짧았다. 65장을 8장씩 묶은 등급별 Salus 풀의 p95는 두 차례 모두 26 ms를 넘었다. 두 번째 측정의 p95는 등급별 Salus에서 26.435 ms, 원본에서 26.362 ms였다.
+
+**시제품의 기본 풀은 유지한다.** 같은 코덱에서 확인한 큰 이득은 프레임을 병렬로 배분해서 얻었다. 원본 어댑터를 제품 런타임에 넣는 판단에는 물리 Linux x86-64의 시간 분포와 Salus 스케줄러에 연결했을 때의 취소·패닉·재생 동등성이 더 필요하다. macOS에서는 일반 빌드, ASan·UBSan 빌드, ThreadSanitizer 빌드가 각각 44개 구성과 오류 전달 검사를 통과했다. Debian 13의 GCC 14.2로 빌드해 Salus 0.30.0 Linux 런타임을 링크한 x86-64 ELF도 QEMU에서 같은 검사를 통과했다. 초기 후보 CharLS 2.4.2는 UBSan 진단이 발생해 제외했고 표는 2.4.5에서 측정했다. [최종 코덱 버전](https://github.com/team-charls/charls/releases/tag/2.4.5)
+
+앞 절의 CMake 준비 명령으로 만든 `work` 폴더와 빌드 디렉터리를 사용한다. 검증할 플랫폼의 C++20 컴파일러로 Salus 런타임과 검토 프로그램을 빌드한다.
+
+```sh
+make -C compiler/prototype
+git clone --branch 2.4.5 --depth 1 https://github.com/team-charls/charls.git "$work/charls"
+git -C "$work/charls" rev-parse HEAD    # 14b654dff1efed4d04e278ff3e99f0a486cf20cc
+cmake -S review/thread-pool -B "$work/build" -DCHARLS_SOURCE_DIR="$work/charls"
+cmake --build "$work/build" --target salus_jpegls_review --parallel 4
+corpus="$work/charls/test/conformance"
+"$work/build/salus_jpegls_review" "$corpus" --check
+"$work/build/salus_jpegls_review" "$corpus" 22 > "$work/jpeg-ls.csv"
+python3 -IB review/thread-pool/check_jpeg_ls.py "$corpus" "$work/jpeg-ls.csv"
+```
+
 ## 제품 도입을 결정할 다음 실험
 
 | 단계 | 판정 방법 |
 |---|---|
 | P1b 참조 실행 | 정수 결과를 내는 동기 잡으로 실행했다. 우선순위로 시작 순서를 뒤집은 배치, 제출 순서 수집, 기한 종료·패닉·해제, 기록·재생을 검사했다. 이동 전용 구조체의 소유권 이전은 후속 범위다. [엔진 대조 시험](../../tests/g2/test_engines.py) · [정적 검사와 재생 시험](../../tests/prototype/test_cli.py) |
-| P2 네이티브 실험 | 픽셀 집계 배치를 순차 직접 호출과 0·1·2·4워커에서 대조했다. 두 크기와 두 묶음, 혼합 우선순위에 대한 경과 시간·시작 지연·대기 잡 수와 캡처 크기를 기록했다. 물리 Linux x86-64 시스템과 실제 코덱에서 유리한 범위를 다시 측정한다. |
+| P2 네이티브 실험 | 픽셀 집계와 실제 JPEG-LS 복호화를 순차·참조·1·2·4워커에서 대조했다. Apple M1에서 프레임 수, 잡 크기, 등급별 배정에 따른 시간과 동시 실행 수를 기록했다. 물리 Linux x86-64에서 같은 입력을 다시 측정한다. |
 | 과부하와 수명 | 기본 풀과 워커별 등급 풀에서 빈 큐·가득 찬 큐, 종료와 동시 제출, 보류한 잡의 취소, 네 워커가 모두 바쁠 때의 패닉을 시험한다. 스트림·중첩 스코프 시험은 정상 회수 뒤 제출 용량 재사용을 확인한다. [재현한 순서와 결과](#과부하와-수명-검증) |
-| 외부 의존성 선택 | 같은 시험을 통과한 뒤 목표 플랫폼 Linux x86-64에서의 성능과 유지보수 부담으로 `thread_system` 채택을 결정한다. 직접 링크할 때는 BSD-3-Clause 고지와 실제 `common_system`·simdutf 버전을 SBOM에 반영한다. [원본 라이선스](https://github.com/kcenon/thread_system/blob/0f284b585356edbe58f958da297cf68a8e40067b/LICENSE) |
+| 외부 의존성 선택 | 실제 코덱을 비교한 시제품은 자체 풀을 유지한다. 제품에 원본 풀을 연결하는 선택은 같은 스케줄러 동작, 목표 플랫폼 지연과 유지보수 부담으로 판단한다. 직접 링크할 때는 BSD-3-Clause 고지와 실제 `common_system`·simdutf 버전을 SBOM에 반영한다. [원본 라이선스](https://github.com/kcenon/thread_system/blob/0f284b585356edbe58f958da297cf68a8e40067b/LICENSE) |
