@@ -284,10 +284,11 @@ async function checkSchedules(vscode, work) {
   }
 }
 
-// 로컬 모듈을 가져온 프로그램의 탐색 결과는 이 판에서도 디버그·저장 항목 없이 선택한 경로를 MIR 실행으로 재현한다.
-// 실패가 시작 소스에 있든 가져온 모듈에 있든 디버그 세션을 열지 않고 저장 기록도 남기지 않는다. 같은 경로·지문의
-// 디버깅은 명령줄 salus debug --schedule-path ... --expect-replay ...로 한다(checkLinkedDebugger는 일반 F5 세션).
-async function checkLinkedSchedules(vscode, work) {
+// 협상을 모르는 이전 CLI와의 계약이다. 그 CLI의 연결 탐색 보고서(debugger:false)는 새 확장에서도 디버그·저장 항목 없이
+// 선택한 경로를 MIR 실행으로 재현한다. 실패가 시작 소스에 있든 가져온 모듈에 있든 디버그 세션을 열지 않고 저장 기록도
+// 남기지 않는다. 실제 부모 판 CLI(SALUS_BASELINE_SCHEDULE_COMPILER)가 있으면 그것을, 없으면 같은 문법 거부를 내고 나머지를
+// 이 판의 CLI에 넘기는 대역을 쓴다. 이 판의 CLI와의 즉시 디버그·저장·재개는 checkLinkedScheduleDebugger가 확인한다.
+async function checkLinkedSchedules(vscode, work, compiler) {
   const dir = path.join(work, "linked schedule");
   fs.mkdirSync(path.join(dir, "lib"), { recursive: true });
   const library = path.join(dir, "lib", "calc.sal");
@@ -298,8 +299,19 @@ async function checkLinkedSchedules(vscode, work) {
   const listener = vscode.debug.onDidStartDebugSession(session => sessions.push(session));
   const exits = [];
   const ended = vscode.tasks.onDidEndTaskProcess(event => exits.push(event));
+  const quote = text => "'" + text.replace(/'/g, "'\\''") + "'";
+  const baseline = process.env.SALUS_BASELINE_SCHEDULE_COMPILER;
+  const old = path.join(dir, "salus before linked schedule debugging");
+  fs.writeFileSync(old, "#!/bin/sh\n" + (baseline ? "" : "for a in \"$@\"; do if [ \"$a\" = --debug-sources ]; then printf " +
+    "\"salus: unknown, incomplete or repeated option '--debug-sources'\\nusage: salus check FILE\\n\" >&2; exit 2; fi; done\n") +
+    "exec " + quote(baseline || compiler) + " \"$@\"\n", { mode: 0o755 });
+  const folder = Boolean(vscode.workspace.workspaceFolders?.length);
+  const target = folder ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+  const tools = vscode.workspace.getConfiguration("salus", uri);
+  const prior = folder ? tools.inspect("compilerPath")?.workspaceValue : tools.inspect("compilerPath")?.globalValue;
   let accept;
   try {
+    await tools.update("compilerPath", old, target);
     for (const [divisor, origin] of [["0", library], ["1", uri.fsPath]]) {
       const body = origin === library ? "io::println(calc::divide(DIV));" : "let q = calc::divide(DIV); assert(q == 1);";
       fs.writeFileSync(uri.fsPath, "module app;\nimport std.io;\nimport lib.calc;\nfn main() {\n    " +
@@ -318,11 +330,124 @@ async function checkLinkedSchedules(vscode, work) {
         assert.match(args[args.indexOf("--expect-replay") + 1], /^v1\./);
       }
     }
-    assert.equal(sessions.length, 0, "the linked schedule explorer keeps its noDebug replay");
+    assert.equal(sessions.length, 0, "an old CLI keeps the linked schedule explorer on its noDebug replay");
   } finally {
     clearInterval(accept);
     listener.dispose();
     ended.dispose();
+    await tools.update("compilerPath", prior, target);
+  }
+}
+
+// 연결 스케줄 증인의 임시 트리다. 첫 호스트가 만들어 저장하고, 재시작한 호스트가 같은 경로에서 다시 연다.
+// witness에는 저장한 경로 토큰과 지문만 남겨 재시작 뒤의 구성과 비교한다.
+const LINKED_LEFT_INPUT = "LEFT|LINKED-EXPLORE-CANARY\n";
+function linkedScheduleTree(work) {
+  const dir = path.join(work, "연결 탐색 ${x} 디버그");
+  return { dir, entry: path.join(dir, "src", "app.sal"), input: path.join(dir, "left.txt"),
+    project: path.join(dir, "탐색.salproj"), witness: path.join(work, "연결 스케줄 증인.json") };
+}
+
+// 이 판의 CLI와 확장: 시작 파일이 .salproj에서 떨어진 src/에 있는 연결 프로그램을 .salproj 편집기에서 탐색한다.
+// 명시한 빈 입력에서는 상한(종료 코드 3)에 걸린 탐색이 찾은 반환값 1을 골라 첫 문장에서 멈추고, 계속하면 1을 출력하고
+// 끝난다. 외부 입력에서 고른 lib/left.sal 3행의 패닉은 그 모듈 파일에서 멈춘다. 같은 패닉을 저장한 뒤 .salproj에서
+// 저장한 스케줄 재현으로 다시 열고, 입력 한 바이트를 바꾸면 저장한 구성은 프로그램 효과 전에 종료 코드 2로 거부한다.
+// 저장 항목은 남겨 두고, 재시작한 호스트(checkReopenedLinkedSchedule)가 다시 연 뒤 삭제한다.
+async function checkLinkedScheduleDebugger(vscode, work) {
+  const { dir, entry, input, project: manifest, witness } = linkedScheduleTree(work);
+  fs.mkdirSync(path.join(dir, "src", "lib"), { recursive: true });
+  const check = name => `module lib.${name};\nexport fn check(count: i32) {\n    assert(count == 2);\n}\n`;
+  fs.writeFileSync(path.join(dir, "src/lib/race.sal"), "module lib.race;\n\nexport fn increment(cell: AtomicI32) {\n" +
+    "    let previous = cell.load();\n    cell.store(previous + 1);\n}\n\nexport async fn update(cell: AtomicI32) { increment(cell); }\n");
+  fs.writeFileSync(path.join(dir, "src/lib/left.sal"), check("left"));
+  fs.writeFileSync(path.join(dir, "src/lib/right.sal"), check("right"));
+  fs.writeFileSync(entry, "module app;\nimport std.io;\nimport lib.race;\nimport lib.left;\nimport lib.right;\n\n" +
+    "export async fn main() -> i32 {\n    let gate = text::field(io::read_line(), \"|\", 0);\n    let cell = AtomicI32::new(0);\n" +
+    "    task::scope(async |s| {\n        s.spawn(race::update(cell));\n        s.spawn(race::update(cell));\n    }).await;\n" +
+    "    let count = cell.load();\n    if gate == \"LEFT\" { left::check(count); }\n    if gate == \"RIGHT\" { right::check(count); }\n" +
+    "    io::println(count);\n    count\n}\n");
+  const project = vscode.Uri.file(manifest);
+  fs.writeFileSync(project.fsPath, 'entry "src/app.sal";\n');
+  const relative = name => path.relative(vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || path.dirname(entry), path.join(dir, name));
+  fs.writeFileSync(path.join(dir, "empty.txt"), "");
+  fs.writeFileSync(input, LINKED_LEFT_INPUT);
+  await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(project));
+  const scope = vscode.workspace.workspaceFolders?.length ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+  const config = vscode.workspace.getConfiguration("salus.explore", vscode.Uri.file(entry));
+  const sessions = [];
+  const tracker = vscode.debug.registerDebugAdapterTrackerFactory("salus", {
+    createDebugAdapterTracker(session) {
+      const messages = [];
+      sessions.push({ session, messages });
+      return { onDidSendMessage: m => messages.push(m) };
+    }
+  });
+  const seen = (index, match) => sessions[index]?.messages.some(match);
+  const stoppedOn = (index, reason) => until("linked schedule stopped on " + reason, () =>
+    seen(index, m => m.event === "stopped" && m.body.reason === reason));
+  async function finished(index) {
+    await until("linked schedule session end", () => seen(index, m => m.event === "terminated"));
+    return sessions[index].messages.find(m => m.event === "exited")?.body.exitCode;
+  }
+  let accept;
+  async function pickFirst(command) {
+    accept = setInterval(() => vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem"), 150);
+    try { await vscode.commands.executeCommand(command, project); }
+    finally { clearInterval(accept); }
+  }
+  try {
+    // 정상 결과: 상한에 걸린 탐색의 첫 항목(반환값 1)이 진입점에서 멈추고 계속하면 그 결과로 끝난다.
+    await config.update("inputFile", relative("empty.txt"), scope);
+    let index = sessions.length;
+    await pickFirst("salus.exploreSchedules");
+    await stoppedOn(index, "entry");
+    let { session } = sessions[index];
+    assert.equal(session.configuration.program, entry);
+    assert.equal(session.configuration.stopOnEntry, true);
+    assert.match(session.configuration.name, /· 반환 1$/);
+    await session.customRequest("continue", { threadId: 1 });
+    assert.equal(await finished(index), 0);
+    // 외부 입력의 모듈 패닉: 패닉한 실제 모듈 파일에서 멈추고 입력 원문은 디버거 메시지에 나가지 않는다.
+    await config.update("inputFile", relative("left.txt"), scope);
+    index = sessions.length;
+    await pickFirst("salus.exploreSchedules");
+    await stoppedOn(index, "exception");
+    ({ session } = sessions[index]);
+    const [frame] = (await session.customRequest("stackTrace", { threadId: 1 })).stackFrames;
+    assert.deepEqual([frame.name, frame.source.path, frame.line], ["lib.left::check", path.join(dir, "src/lib/left.sal"), 3]);
+    assert.equal((await session.customRequest("evaluate", { expression: "count", frameId: frame.id })).result, "1");
+    await assert.rejects(session.customRequest("salus/reload"));
+    await session.customRequest("continue", { threadId: 1 });
+    assert.equal(await finished(index), 1);
+    assert.doesNotMatch(JSON.stringify(sessions[index].messages), /LINKED-EXPLORE-CANARY/);
+    const pinned = session.configuration;
+    // 저장은 실행 없이 같은 증인을 남기고, .salproj에서 저장한 스케줄 재현으로 다시 연다.
+    index = sessions.length;
+    await pickFirst("salus.saveSchedule");
+    await sleep(300);
+    assert.equal(sessions.length, index, "saving does not start a session");
+    await pickFirst("salus.replaySavedSchedule");
+    await stoppedOn(index, "exception");
+    ({ session } = sessions[index]);
+    assert.match(session.configuration.name, /· 패닉 left\.sal 3행/);
+    assert.deepEqual([session.configuration.schedulePath, session.configuration.scheduleFingerprint],
+      [pinned.schedulePath, pinned.scheduleFingerprint]);
+    await session.customRequest("continue", { threadId: 1 });
+    assert.equal(await finished(index), 1);
+    // 재시작한 호스트가 같은 저장 항목을 다시 여는지 비교할 경로 토큰과 지문만 남긴다.
+    fs.writeFileSync(witness, JSON.stringify({ schedulePath: pinned.schedulePath, scheduleFingerprint: pinned.scheduleFingerprint }));
+    // 입력의 한 바이트를 바꾸면 저장한 구성은 효과 전에 거부한다. 디버거 경로의 같은 거부는 모달 대화 상자를 열므로
+    // 명시적 noDebug로 확인하고, 그 launch 실패는 Node 어댑터 시험이 확인한다.
+    fs.writeFileSync(input, "LEFT|LINKED-EXPLORE-CANARX\n");
+    index = sessions.length;
+    assert.ok(await vscode.debug.startDebugging(vscode.workspace.getWorkspaceFolder(project), session.configuration, { noDebug: true }));
+    assert.equal(await finished(index), 2);
+  } finally {
+    clearInterval(accept);
+    fs.writeFileSync(input, LINKED_LEFT_INPUT);
+    if (sessions.some(s => s.session.id === vscode.debug.activeDebugSession?.id)) await vscode.debug.stopDebugging();
+    await config.update("inputFile", undefined, scope);
+    tracker.dispose();
   }
 }
 
@@ -1021,7 +1146,8 @@ async function checkRunAndBuild(vscode, work, extension) {
   await checkDebugger(vscode, work);
   await checkPanic(vscode, work);
   await checkSchedules(vscode, work);
-  await checkLinkedSchedules(vscode, work);
+  await checkLinkedSchedules(vscode, work, compiler);
+  await checkLinkedScheduleDebugger(vscode, work);
   await checkLinkedDebugger(vscode, work);
   await checkRunProfiles(vscode, work, compiler);
   if (vscode.workspace.workspaceFolders?.length) {
@@ -1526,6 +1652,90 @@ async function checkLinkedDebugRecording(vscode, work, compiler) {
   }
 }
 
+// 재시작한 VS Code에서 첫 호스트(checkLinkedScheduleDebugger)가 저장한 연결 패닉 증인을 .salproj의 저장한 스케줄
+// 재현으로 다시 연다. 실제 확장의 디스크 저장 항목만 쓰며, 컴파일러 호출을 기록하는 래퍼로 재실행 전에 새 탐색이
+// 없었음을 확인한다. 끝나면 목록의 삭제 항목으로 지워 이어지는 단일 소스 동적 구성 시험(checkReopenedProfile)이
+// 이 항목을 고르지 않게 한다.
+async function checkReopenedLinkedSchedule(vscode, work) {
+  const { dir, entry, input, project: manifest, witness } = linkedScheduleTree(work);
+  const project = vscode.Uri.file(manifest);
+  const expected = JSON.parse(fs.readFileSync(witness, "utf8"));
+  assert.equal(fs.readFileSync(input, "utf8"), LINKED_LEFT_INPUT, "the first host restored left.txt");
+  await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(project));
+  const extension = vscode.extensions.getExtension("salus-lang.salus");
+  await extension.activate();
+  const folder = vscode.workspace.getWorkspaceFolder(project);
+  const target = folder ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+  const tools = vscode.workspace.getConfiguration("salus", project);
+  const prior = folder ? tools.inspect("compilerPath")?.workspaceValue : tools.inspect("compilerPath")?.globalValue;
+  const bundled = path.join(extension.extensionPath, "bin", "salus");
+  const real = tools.get("compilerPath", "").trim() || tools.get("lint.compilerPath", "").trim() ||
+    (fs.existsSync(bundled) ? bundled : path.join(repo, "compiler/prototype/build/salus"));
+  const log = path.join(dir, "reopened calls.log");
+  const wrapper = path.join(dir, "salus reopened observer");
+  const quote = text => "'" + text.replace(/'/g, "'\\''") + "'";
+  fs.writeFileSync(wrapper, "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\037' \"$a\"; done >> " + quote(log) +
+    "; printf '\\n' >> " + quote(log) + "\nexec " + quote(real) + " \"$@\"\n", { mode: 0o755 });
+  const calls = () => fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean)
+    .map(line => line.split("\x1f").slice(0, -1)) : [];
+  const sessions = [];
+  const tracker = vscode.debug.registerDebugAdapterTrackerFactory("salus", {
+    createDebugAdapterTracker(session) {
+      const messages = [];
+      sessions.push({ session, messages });
+      return { onDidSendMessage: m => messages.push(m) };
+    }
+  });
+  let accept;
+  try {
+    await tools.update("compilerPath", wrapper, target);
+    accept = setInterval(() => vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem"), 150);
+    try { await vscode.commands.executeCommand("salus.replaySavedSchedule", project); }
+    finally { clearInterval(accept); }
+    await until("reopened linked witness stopped on its panic", () =>
+      sessions[0]?.messages.some(m => m.event === "stopped" && m.body.reason === "exception"));
+    const { session, messages } = sessions[0];
+    const config = session.configuration;
+    // 리터럴 ${x}가 든 경로가 폴더(file:./…)·빈 창(file:///…) 표기에서 변수 치환 없이 실제 파일로 풀렸다.
+    assert.deepEqual([config.program, config.scheduleInput], [entry, input]);
+    assert.ok(entry.includes("${x}"));
+    assert.deepEqual([config.schedulePath, config.scheduleFingerprint], [expected.schedulePath, expected.scheduleFingerprint]);
+    assert.match(config.name, /· 패닉 left\.sal 3행/);
+    const [frame] = (await session.customRequest("stackTrace", { threadId: 1 })).stackFrames;
+    assert.deepEqual([frame.name, frame.source.path, frame.line], ["lib.left::check", path.join(dir, "src/lib/left.sal"), 3]);
+    assert.equal((await session.customRequest("evaluate", { expression: "count", frameId: frame.id })).result, "1");
+    await session.customRequest("continue", { threadId: 1 });
+    await until("reopened linked witness ended", () => messages.some(m => m.event === "terminated") &&
+      vscode.debug.activeDebugSession?.id !== session.id);
+    assert.equal(messages.find(m => m.event === "exited").body.exitCode, 1);
+    assert.doesNotMatch(JSON.stringify(messages), /LINKED-EXPLORE-CANARY/);
+    // 디버거는 저장한 토큰·지문·입력으로 열렸고, 그 앞에 탐색 질의는 한 번도 없었다.
+    const debugCall = calls().find(args => args[0] === "debug");
+    assert.ok(debugCall, JSON.stringify(calls()));
+    for (const [option, value] of [["--schedule-path", expected.schedulePath], ["--expect-replay", expected.scheduleFingerprint],
+      ["--input", input]]) assert.equal(debugCall[debugCall.indexOf(option) + 1], value);
+    assert.ok(!calls().some(args => args.includes("--explore-schedules")), "replaying a saved witness does not explore again");
+    // 목록의 삭제 항목으로 지운다.
+    const removing = vscode.commands.executeCommand("salus.replaySavedSchedule", project);
+    await sleep(400);
+    await vscode.commands.executeCommand("workbench.action.quickOpenSelectNext");
+    await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+    accept = setInterval(() => vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem"), 150);
+    try { await removing; } finally { clearInterval(accept); }
+    assert.equal(sessions.length, 1, "deleting does not start a session");
+    // 남은 항목이 없으면 명령은 목록 없이 안내만 하고 끝난다. 목록이 열리면 이 대기가 실패한다.
+    let settled = false;
+    vscode.commands.executeCommand("salus.replaySavedSchedule", project).then(() => { settled = true; });
+    await until("the deleted witness is no longer offered", () => settled);
+    assert.equal(sessions.length, 1);
+  } finally {
+    clearInterval(accept);
+    if (sessions.some(s => s.session.id === vscode.debug.activeDebugSession?.id)) await vscode.debug.stopDebugging();
+    await tools.update("compilerPath", prior, target);
+    tracker.dispose();
+  }
+}
+
 async function checkReopenedProfile(vscode, work) {
   const uri = vscode.Uri.file(path.join(work, "스케줄 경합.sal"));
   await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
@@ -1771,6 +1981,7 @@ async function run() {
   const vscode = require("vscode");
   const work = process.env.SALUS_TEST_WORKSPACE;
   if (process.env.SALUS_TEST_REOPEN === "1") {
+    await checkReopenedLinkedSchedule(vscode, work);
     await checkReopenedProfile(vscode, work);
     await checkRecording(vscode, work, undefined, true);
     fs.writeFileSync(path.join(work, "reopened"), "passed");
@@ -1962,7 +2173,7 @@ if (require.main === module) {
       "--salus", settings["salus.lint.compilerPath"], "--reviewed", path.join(work, "reviewed"), "--require-pass"]);
     assert.equal(fs.readFileSync(path.join(work, "passed"), "utf8"), require("../package.json").version);
     assert.equal(fs.readFileSync(path.join(work, "reopened"), "utf8"), "passed");
-    console.log("Salus Test Explorer, formatting, navigation, lint, interactive REPL, AST/MIR execution, native builds, launch profiles, encrypted record/replay (v1 and linked v2 debugger, old-CLI v2 noDebug, recorded linked F5 sessions completed and stopped), hot reload, data breakpoints, linked multi-file and MIR debugging passed in the VS Code extension host.");
+    console.log("Salus Test Explorer, formatting, navigation, lint, interactive REPL, AST/MIR execution, native builds, launch profiles, encrypted record/replay (v1 and linked v2 debugger, old-CLI v2 noDebug, recorded linked F5 sessions completed and stopped), hot reload, data breakpoints, linked schedule results debugged, saved, reopened after restarting VS Code and deleted (old-CLI noDebug kept), linked multi-file and MIR debugging passed in the VS Code extension host.");
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

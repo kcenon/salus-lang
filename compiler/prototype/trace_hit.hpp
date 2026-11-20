@@ -93,8 +93,10 @@ inline std::string linked_hit_line(std::string_view point, std::uint32_t file, s
 
 // 로컬 모듈을 연결한 프로그램의 탐색 보고서(run --explore-schedules)가 쓰는 "linked" 객체다. sources는 연결
 // 순서(적중의 file 번호)의 문자열 배열 그대로이고, 16진으로 쓴 항목이 있을 때만 그 번호를 hexSources에 모은다.
-inline std::string linked_report(const std::vector<std::string_view>& sources) {
-    std::string out = "{\"debugger\":false,\"sources\":[", hex;
+// debugger는 소스 목록 판 1을 협상한 탐색(--fingerprint --debug-sources 1)에서만 true다. 협상하지 않은 보고서는
+// 이전 판과 바이트가 같은 false를 쓴다.
+inline std::string linked_report(const std::vector<std::string_view>& sources, bool debugger = false) {
+    std::string out = std::string("{\"debugger\":") + (debugger ? "true" : "false") + ",\"sources\":[", hex;
     for (std::size_t i = 0; i < sources.size(); ++i) {
         if (i) out += ',';
         if (json_path(out, sources[i])) hex += (hex.empty() ? "" : ",") + std::to_string(i);

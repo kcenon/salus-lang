@@ -830,6 +830,107 @@ class PrototypeCLI(unittest.TestCase):
         self.assertNotIn("linked", single)
         self.assertNotIn("file", single["failure"])
 
+    # 소스 목록 판 1을 협상한 탐색(--fingerprint --debug-sources 1)만 연결 보고서에 debugger:true를 쓴다. 다른 바이트·종료
+    # 코드·진단은 협상하지 않은 탐색과 같고, 기본 엔진(AST)·명시한 AST·MIR이 같은 보고서를 낸다. 그 경로·지문은 MIR
+    # 디버거가 실패한 모듈의 줄에서 재생한다. 실제 부모 판 CLI(SALUS_BASELINE_SCHEDULE_COMPILER)가 있으면 기본 바이트와
+    # 새 문법의 거부 모양을 대조한다.
+    def test_negotiated_schedule_reports_open_linked_paths_in_the_debugger_for_both_engines(self):
+        check = "module lib.NAME;\nexport fn check(count: i32) {\n    assert(count == 2);\n}\n"
+        root = self.modules({
+            "lib/race.sal": "module lib.race;\n\nexport fn increment(cell: AtomicI32) {\n    let previous = cell.load();\n"
+                            "    cell.store(previous + 1);\n}\n\nexport async fn update(cell: AtomicI32) { increment(cell); }\n",
+            "lib/left.sal": check.replace("NAME", "left"), "lib/right.sal": check.replace("NAME", "right")})
+        self.write("module app;\nimport std.io;\nimport lib.race;\nimport lib.left;\nimport lib.right;\n\n"
+                   "export async fn main() -> i32 {\n    let gate = text::field(io::read_line(), \"|\", 0);\n"
+                   "    let cell = AtomicI32::new(0);\n    task::scope(async |s| {\n        s.spawn(race::update(cell));\n"
+                   "        s.spawn(race::update(cell));\n    }).await;\n    let count = cell.load();\n"
+                   "    if gate == \"LEFT\" { left::check(count); }\n    if gate == \"RIGHT\" { right::check(count); }\n"
+                   "    io::println(count);\n    count\n}\n")
+        fixture = root / "input ${x}.txt"
+        baseline = os.environ.get("SALUS_BASELINE_SCHEDULE_COMPILER")
+        def invoke(*args):  # 보고서 바이트를 그대로 비교한다.
+            return subprocess.run([str(BINARY), *map(str, args)], capture_output=True, timeout=30)
+        for data, code, failed in ((b"", 3, None), (b"LEFT|EXPLORE-CANARY\n", 1, "left"), (b"RIGHT|EXPLORE-CANARY\n", 1, "right")):
+            fixture.write_bytes(data)
+            reports = []
+            for engine in ([], ["--engine", "ast"], ["--engine", "mir"]):
+                with self.subTest(data=data, engine=engine):
+                    base = ["run", *engine, "--explore-schedules", "--input", fixture]
+                    plain = invoke(*base, "--fingerprint", self.source)
+                    for order in (["--debug-sources", "1", "--fingerprint"], ["--fingerprint", "--debug-sources", "1"]):
+                        negotiated = invoke(*base, *order, self.source)
+                        self.assertEqual((negotiated.returncode, negotiated.stderr), (plain.returncode, plain.stderr))
+                        self.assertEqual(negotiated.stdout, plain.stdout.replace(b'"linked":{"debugger":false,',
+                                                                                b'"linked":{"debugger":true,', 1))
+                    self.assertEqual(plain.returncode, code)
+                    self.assertNotIn(b"EXPLORE-CANARY", plain.stdout + plain.stderr)
+                    if baseline:
+                        before = subprocess.run([baseline, *map(str, base), "--fingerprint", str(self.source)],
+                                                capture_output=True, timeout=30)
+                        self.assertEqual((before.returncode, before.stdout, before.stderr),
+                                         (plain.returncode, plain.stdout, plain.stderr))
+                    reports.append(json.loads(negotiated.stdout))
+            self.assertEqual(reports[0], reports[1])
+            self.assertEqual(reports[1], reports[2])
+            report = reports[0]
+            self.assertEqual(report["linked"]["debugger"], True)
+            if failed:
+                module = str(root / f"lib/{failed}.sal")
+                self.assertEqual((report["failure"]["file"], report["failure"]["line"]), (module, 3))
+                path = report["failure"]["schedulePath"]
+            else:
+                # 상한(종료 코드 3)에 걸린 탐색이 찾은 드문 결과 1도 그 경로로 디버거에서 같은 결과가 된다.
+                self.assertTrue(report["runLimit"])
+                path = next(o["schedulePath"] for o in report["outcomes"] if o["result"] == 1)
+            debug = subprocess.run([str(BINARY), "debug", "--schedule-path", path, "--expect-replay", report["fingerprint"],
+                                    "--input", str(fixture), str(self.source)], input="panic on\nc\nbt\nc\n",
+                                   capture_output=True, text=True, timeout=10)
+            if failed:
+                self.assertEqual(debug.returncode, 1, debug)
+                self.assertRegex(debug.stderr, rf"\[panic\] \[E_RUNTIME\] \w+ lib\.{failed}::check at {re.escape(module)}:3:")
+            else:
+                self.assertEqual((debug.returncode, debug.stdout), (0, "1\n"), debug)
+            # 입력 한 바이트를 바꾸면 그 지문은 첫 정지·출력 전에 거부한다.
+            fixture.write_bytes(data[:-2] + b"X\n" if data else b"\n")
+            stale = subprocess.run([str(BINARY), "debug", "--schedule-path", path, "--expect-replay", report["fingerprint"],
+                                    "--input", str(fixture), str(self.source)], input="c\n", capture_output=True, text=True,
+                                   timeout=10)
+            self.assertEqual((stale.returncode, stale.stdout, stale.stderr), (2, "", "salus: replay input has changed\n"))
+        # 단일 소스 보고서는 협상해도 바이트가 같다(linked가 없다).
+        self.write("module single;\nfn main() { assert(false); }\n")
+        for engine in ([], ["--engine", "mir"]):
+            plain = invoke("run", *engine, "--explore-schedules", "--fingerprint", self.source)
+            negotiated = invoke("run", *engine, "--explore-schedules", "--fingerprint", "--debug-sources", "1", self.source)
+            self.assertEqual((negotiated.returncode, negotiated.stdout, negotiated.stderr),
+                             (plain.returncode, plain.stdout, plain.stderr))
+        # 값·중복·오용은 사용법 오류(종료 코드 2, 빈 출력)이고, AST의 --trace-mir 거부와 replay --info의 별도 문법은 그대로다.
+        for args, problem in (
+                (["--explore-schedules", "--debug-sources", "1"], "--debug-sources requires --fingerprint"),
+                (["--debug-sources", "1"], "--debug-sources requires --explore-schedules"),
+                (["--explore-schedules", "--fingerprint", "--debug-sources", "2"],
+                 "unsupported --debug-sources protocol (this salus supports 1)"),
+                (["--explore-schedules", "--fingerprint", "--debug-sources", "1", "--debug-sources", "1"],
+                 "unknown, incomplete or repeated option '--debug-sources'"),
+                (["--explore-schedules", "--fingerprint", "--debug-sources"],
+                 "unknown, incomplete or repeated option '--debug-sources'"),
+                (["--explore-schedules", "--fingerprint", "--debug-sources", "1", "--trace-mir"],
+                 "--trace-mir requires a MIR backend")):
+            with self.subTest(args=args):
+                refused = invoke("run", *args, self.source)
+                self.assertEqual((refused.returncode, refused.stdout), (2, b""))
+                self.assertTrue(refused.stderr.startswith(f"salus: {problem}\nusage: salus check ".encode()), refused.stderr)
+        for command in ("debug", "build", "emit-llvm"):
+            refused = invoke(command, "--debug-sources", "1", self.source)
+            self.assertTrue(refused.stderr.startswith(b"salus: unknown, incomplete or repeated option '--debug-sources'\n"))
+        self.assertEqual(invoke("replay", self.source, "--debug-sources", "1").stderr.splitlines()[0],
+                         b"salus: --debug-sources requires --info")
+        if baseline:
+            old = subprocess.run([baseline, "run", "--engine", "mir", "--explore-schedules", "--debug-sources", "1",
+                                  "--fingerprint", str(self.source)], capture_output=True, timeout=10)
+            self.assertEqual((old.returncode, old.stdout), (2, b""))
+            self.assertTrue(old.stderr.startswith(
+                b"salus: unknown, incomplete or repeated option '--debug-sources'\nusage: salus check "))
+
     # ----- 로컬 모듈을 연결한 프로그램의 디버거 -----------------------------------------------------
     # review/g2-coverage/linked의 ward/left.sal과 ward/right.sal은 5행 5열에 같은 지역 이름 n을 가진 같은 문장이 있다.
     # 로더 순서(진단·--trace-mir와 같다)는 0 app.sal, 1 ward/left.sal, 2 care/res.sal, 3 ward/right.sal이다.

@@ -2324,3 +2324,250 @@ test("Stop while a recorded linked program waits for input publishes the interru
       interrupted: true, reloads: [] }, plan);
   }
 });
+
+// ----- 연결한 프로그램의 스케줄 탐색 결과를 디버거로 열고 저장한다 -----
+// 두 모듈 lib/left.sal·lib/right.sal의 같은 3행이 입력에 따라 실패한다. 빈 입력은 상한(256회)에 걸려 종료 코드 3으로
+// 끝나며 그동안 반환값 1과 2를 찾는다. 시작 파일은 .salproj에서 떨어진 src/에 있고, 경로에 공백·한글·문자 그대로의 ${...}가 있다.
+const SCHEDULE_ROOT = "탐색 ${workspaceFolder} 폴더";
+const checkModule = name => `module lib.${name};\nexport fn check(count: i32) {\n    assert(count == 2);\n}\n`;
+const scheduleTree = () => ({
+  [SCHEDULE_ROOT + "/src/lib/race.sal"]: "module lib.race;\n\nexport fn increment(cell: AtomicI32) {\n    let previous = cell.load();\n" +
+    "    cell.store(previous + 1);\n}\n\nexport async fn update(cell: AtomicI32) { increment(cell); }\n",
+  [SCHEDULE_ROOT + "/src/lib/left.sal"]: checkModule("left"),
+  [SCHEDULE_ROOT + "/src/lib/right.sal"]: checkModule("right"),
+  [SCHEDULE_ROOT + "/src/app.sal"]: "module app;\nimport std.io;\nimport lib.race;\nimport lib.left;\nimport lib.right;\n\n" +
+    "export async fn main() -> i32 {\n    let gate = text::field(io::read_line(), \"|\", 0);\n    let cell = AtomicI32::new(0);\n" +
+    "    task::scope(async |s| {\n        s.spawn(race::update(cell));\n        s.spawn(race::update(cell));\n    }).await;\n" +
+    "    let count = cell.load();\n    if gate == \"LEFT\" { left::check(count); }\n    if gate == \"RIGHT\" { right::check(count); }\n" +
+    "    io::println(count);\n    count\n}\n",
+  [SCHEDULE_ROOT + "/race.salproj"]: 'entry "src/app.sal";\n',
+  [SCHEDULE_ROOT + "/empty.txt"]: "",
+  [SCHEDULE_ROOT + "/left.txt"]: "LEFT|SCHEDULE-INPUT-CANARY\n",
+  [SCHEDULE_ROOT + "/right.txt"]: "RIGHT|SCHEDULE-INPUT-CANARY\n"
+});
+const PARENT_EXTENSION = "7b3ba53fa1d07c4e9b0ba4a1e40b096554dc4eef"; // 탐색 결과를 디버거로 열기 전 판이다.
+
+// schedules.cjs가 쓰는 vscode API의 대역이다. Quick Pick마다 picks의 다음 선택 함수가 항목을 고른다.
+function fakeVscode(settings, picks, folder) {
+  const log = { picks: [], started: [], info: [], replayed: [] };
+  const vscode = {
+    ProgressLocation: { Notification: 15 }, DebugConfigurationProviderTriggerKind: { Dynamic: 2 },
+    workspace: { isTrusted: true, getWorkspaceFolder: () => folder,
+      getConfiguration: () => ({ get: (key, fallback) => settings[key] ?? fallback }) },
+    window: {
+      withProgress: (_, task) => task({}, { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) }),
+      showQuickPick: async (items, options) => { log.picks.push({ items, options }); return picks.shift()?.(items); },
+      showInformationMessage: async message => { log.info.push(message); }
+    },
+    debug: { startDebugging: async (_, config) => { log.started.push(config); return true; } }
+  };
+  return { vscode, log, replay: async (target, options) => { log.replayed.push(options); } };
+}
+
+// 확장의 schedules.cjs를 vscode 대역으로 읽는다. 같은 파일을 다른 대역으로 다시 읽을 수 있게 캐시를 비운다.
+function loadSchedules(file, vscode) {
+  const Module = require("node:module");
+  const dependents = [file, path.join(path.dirname(file), "compiler.cjs")];
+  const load = Module._load;
+  for (const name of dependents) delete require.cache[name];
+  Module._load = function (request, ...rest) { return request === "vscode" ? vscode : load.call(this, request, ...rest); };
+  try { return require(file); }
+  finally {
+    Module._load = load;
+    for (const name of dependents) delete require.cache[name];
+  }
+}
+
+// 부모 판의 schedules.cjs·replay-profiles.cjs를 꺼내 둔다. 저장소 이력이 없으면 undefined다.
+function parentExtension(t) {
+  const files = {};
+  for (const name of ["schedules.cjs", "replay-profiles.cjs"]) {
+    const old = spawnSync("git", ["-C", repo, "show", PARENT_EXTENSION + ":editors/vscode/src/" + name]);
+    if (old.status !== 0) return undefined;
+    files[name] = old.stdout;
+  }
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "salus parent extension "));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(directory, name), text);
+  // require 캐시는 실제 경로를 키로 쓴다(macOS의 임시 디렉터리는 심볼릭 링크 아래에 있다).
+  return fs.realpathSync(path.join(directory, "schedules.cjs"));
+}
+
+// 실제 부모 판 CLI(SALUS_BASELINE_SCHEDULE_COMPILER) 또는 그 CLI와 같은 거부를 내는 대역에 탐색 인수를 기록하는 래퍼를 씌운다.
+function scheduleCli(directory, kind) {
+  const log = path.join(directory, kind + " calls.log");
+  const file = path.join(directory, "salus " + kind);
+  const quote = text => "'" + text.replace(/'/g, "'\\''") + "'";
+  const baseline = kind === "parent" && process.env.SALUS_BASELINE_SCHEDULE_COMPILER;
+  const refuse = option => `for a in "$@"; do if [ "$a" = ${option} ]; then printf "salus: unknown, incomplete or repeated option ` +
+    `'%s'\\nusage: salus check FILE\\n" ${option} >&2; exit 2; fi; done\n`;
+  fs.writeFileSync(file, "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\037' \"$a\"; done >> " + quote(log) + "; printf '\\n' >> " +
+    quote(log) + "\n" + (kind !== "current" && !baseline ? refuse("--debug-sources") : "") +
+    (kind === "ancient" ? refuse("--fingerprint") : "") + "exec " + quote(baseline || binary) + " \"$@\"\n", { mode: 0o755 });
+  const calls = () => fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean)
+    .map(line => line.split("\x1f").slice(0, -1)) : [];
+  return { file, calls, reset: () => fs.rmSync(log, { force: true }) };
+}
+
+// 디버그 구성을 debug.cjs와 같이 해석해 실제 어댑터로 시작한다(파일 URL·폴더 상대 경로를 절대 경로로).
+function resolvedLaunch(config, folder) {
+  const absolute = value => value === undefined ? undefined : path.resolve(folder || "", readConfigPath(value, folder));
+  return { ...config, program: absolute(config.program), scheduleInput: absolute(config.scheduleInput) };
+}
+
+const { readConfigPath } = require("../src/replay-profiles.cjs");
+
+function scheduleWorld(t, tool = binary) {
+  const c = new Client(t, null, { files: scheduleTree(), entry: SCHEDULE_ROOT + "/src/app.sal", input: null });
+  const root = path.join(c.directory, SCHEDULE_ROOT);
+  const target = { uri: { toString: () => "file://" + encodeURI(c.program) }, source: c.program, compiler: tool, cwd: path.dirname(c.program) };
+  return { c, root, target, folder: { uri: { fsPath: root } }, file: name => path.join(root, name) };
+}
+
+test("a linked exploration opens the chosen normal result or module panic in the MIR debugger with the explored path", async t => {
+  const { c, target, folder, file } = scheduleWorld(t);
+  const schedules = require.resolve("../src/schedules.cjs");
+  // 명시한 빈 입력: 상한에 걸린 탐색(종료 코드 3)이 찾은 반환값 1을 고르면 첫 문장에서 멈추고, 계속하면 그 결과로 끝난다.
+  const normal = fakeVscode({ inputFile: "empty.txt" }, [items => items.find(item => item.result === 1)], folder);
+  await loadSchedules(schedules, normal.vscode).exploreSchedules(target, path.join(c.directory, "store"), false, normal.replay);
+  const [menu] = normal.log.picks;
+  assert.match(menu.options.title, /^Salus 스케줄 탐색 · 256회 · 실행 횟수 상한 · 파일 4개$/);
+  assert.deepEqual(menu.items.filter(i => i.store || i.run).map(i => i.label),
+    ["$(save) 이 목록에서 재현 구성 저장…", "$(terminal) 디버거 없이 MIR 실행으로 재현…"]);
+  const [config] = normal.log.started;
+  assert.deepEqual([config.stopOnEntry, config.stopOnPanic, config.name], [true, undefined, "Salus 재현 · app.sal · 반환 1"]);
+  assert.equal(readConfigPath(config.scheduleInput), file("empty.txt"));
+  assert.equal(readConfigPath(config.program), c.program);
+  await c.start([], false, true, resolvedLaunch(config));
+  assert.equal((await c.event("stopped")).body.reason, "entry");
+  assert.deepEqual((await c.stack()).map(f => [f.name, f.source.path]), [["main", c.program]]);
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  assert.deepEqual([c.stdout, c.history.find(m => m.event === "exited").body.exitCode], ["1\n", 0]);
+  assert.deepEqual([normal.log.replayed, fs.existsSync(path.join(c.directory, "store"))], [[], false]);
+
+  // 외부 입력으로 찾은 모듈 패닉: 패닉한 실제 모듈 파일의 3행에서 stopOnPanic으로 멈추고, 보호 값과 입력 원문은 나가지 않는다.
+  const p = scheduleWorld(t);
+  const panic = fakeVscode({ inputFile: "left.txt" }, [items => items[0]], p.folder);
+  await loadSchedules(schedules, panic.vscode).exploreSchedules(p.target, path.join(p.c.directory, "store"), false, panic.replay);
+  assert.equal(panic.log.picks[0].items[0].label, "런타임 패닉 · left.sal 3행");
+  const [pinned] = panic.log.started;
+  assert.deepEqual([pinned.stopOnPanic, pinned.stopOnEntry, pinned.name], [true, undefined, "Salus 재현 · app.sal · 패닉 left.sal 3행"]);
+  const left = p.file("src/lib/left.sal");
+  const breakpoints = await startLinked(p.c, { [SCHEDULE_ROOT + "/src/lib/race.sal"]: [{ line: 5, condition: "previous == 0" }] },
+    resolvedLaunch(pinned));
+  assert.equal(breakpoints[SCHEDULE_ROOT + "/src/lib/race.sal"][0].verified, false);
+  assert.equal((await p.c.event("stopped")).body.reason, "breakpoint");
+  assert.equal((await p.c.step("continue")).reason, "breakpoint");
+  assert.equal((await p.c.step("continue")).reason, "exception");
+  const [check, main] = await p.c.stack();
+  assert.deepEqual([check.name, check.source.path, check.line, main.source.path], ["lib.left::check", left, 3, p.c.program]);
+  assert.equal((await p.c.locals(check)).values.count, "1");
+  assert.equal((await p.c.locals(main)).values.gate, "<masked>");
+  await assert.rejects(p.c.request("salus/reload"), /핫 리로드를 지원하지 않습니다/);
+  await p.c.request("continue", { threadId: 1 });
+  await p.c.event("terminated");
+  assert.equal(p.c.history.find(m => m.event === "exited").body.exitCode, 1);
+  assert.doesNotMatch(JSON.stringify(p.c.history), /SCHEDULE-INPUT-CANARY/);
+});
+
+test("saved linked witnesses are kept apart by panic file, resumed, deleted and refuse a changed input byte or module", async t => {
+  const { c, root, target, folder, file } = scheduleWorld(t);
+  const schedules = require.resolve("../src/schedules.cjs");
+  const store = path.join(c.directory, "store");
+  // 목록 안의 저장 항목과 저장 명령. 두 경로 모두 실행·디버그 세션을 만들지 않는다.
+  const fromList = fakeVscode({ inputFile: "left.txt" }, [items => items.find(i => i.store), items => items[0]], folder);
+  await loadSchedules(schedules, fromList.vscode).exploreSchedules(target, store, false, fromList.replay);
+  assert.ok(fromList.log.picks[1].items.every(i => !i.store && !i.run));
+  const direct = fakeVscode({ inputFile: "right.txt" }, [items => items[0]], folder);
+  await loadSchedules(schedules, direct.vscode).exploreSchedules(target, store, true, direct.replay);
+  assert.ok(direct.log.picks[0].items.every(i => !i.store && !i.run));
+  for (const ui of [fromList, direct]) assert.deepEqual([ui.log.started, ui.log.replayed], [[], []]);
+  const { profiles } = require("../src/replay-profiles.cjs");
+  const saved = await profiles(store, () => true, root);
+  assert.deepEqual(saved.map(e => e.config.name.replace(/ · [0-9a-f]{12}$/, "")).sort(),
+    ["Salus 재현 · app.sal · 패닉 left.sal 3행", "Salus 재현 · app.sal · 패닉 right.sal 3행"]);
+  assert.deepEqual(saved.map(e => e.config.schedulePath)[0], saved.map(e => e.config.schedulePath)[1]);
+  // 폴더 안의 구성은 폴더 상대 경로이고, 문자 그대로의 ${...}는 file:./ 표기로 변수 치환을 피한다.
+  assert.ok(saved.every(e => e.config.program === "src/app.sal" && /^(left|right)\.txt$/.test(e.config.scheduleInput)));
+  for (const name of fs.readdirSync(store)) assert.doesNotMatch(fs.readFileSync(path.join(store, name), "utf8"), /CANARY|assert/);
+  // 저장한 스케줄 재현: 오른쪽 모듈의 패닉에서 멈춘다.
+  const resume = fakeVscode({}, [items => items.find(i => /right/.test(i.label))], folder);
+  await loadSchedules(schedules, resume.vscode).replaySaved(target, store);
+  const [config] = resume.log.started;
+  await c.start([], false, true, resolvedLaunch(config, root));
+  assert.equal((await c.event("stopped")).body.reason, "exception");
+  const [check] = await c.stack();
+  assert.deepEqual([check.source.path, check.line], [file("src/lib/right.sal"), 3]);
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  assert.equal(c.history.find(m => m.event === "exited").body.exitCode, 1);
+  // 입력 한 바이트(같은 길이)나 가져온 모듈이 바뀌면 첫 정지·출력·감사 전에 거부하고 일반 실행으로 바꾸지 않는다.
+  for (const [label, name, edit] of [["input", "right.txt", text => text.replace("CANARY", "CANARX")],
+    ["module", "src/lib/race.sal", text => text + "// edited\n"]]) {
+    const world = scheduleWorld(t);
+    fs.writeFileSync(world.file(name), edit(fs.readFileSync(world.file(name), "utf8")));
+    await world.c.request("initialize", { adapterID: "salus", pathFormat: "path" });
+    const launch = world.c.raw("launch", resolvedLaunch({ ...config, program: world.c.program }, world.root));
+    await world.c.request("configurationDone");
+    const refused = await launch;
+    assert.equal(refused.success, false, label);
+    assert.match(refused.message, /스케줄 재현을 시작하지 못했습니다/);
+    await world.c.event("terminated");
+    assert.equal(world.c.history.filter(m => m.event === "stopped").length, 0, label);
+    assert.equal(world.c.stdout, "", label);
+    assert.equal(world.c.stderr, `salus: replay ${label === "input" ? "input" : "source"} has changed\n`, label);
+  }
+  // 삭제는 고른 항목 하나만 지운다.
+  const remove = fakeVscode({}, [items => items.find(i => !i.entry), items => items.find(i => /left/.test(i.label))], folder);
+  await loadSchedules(schedules, remove.vscode).replaySaved(target, store);
+  assert.deepEqual((await profiles(store, () => true, root)).map(e => e.config.name.replace(/ · [0-9a-f]{12}$/, "")),
+    ["Salus 재현 · app.sal · 패닉 right.sal 3행"]);
+});
+
+test("old CLIs and the parent extension keep the noDebug MIR replay for linked explorations without saving", async t => {
+  const schedules = require.resolve("../src/schedules.cjs");
+  const { c, target, folder, file } = scheduleWorld(t);
+  const store = path.join(c.directory, "store");
+  const run = items => items[0];
+  // 이 판의 메뉴에서 고르는 지문 고정 MIR 실행은 디버거·저장과 섞이지 않는다.
+  const terminal = fakeVscode({ inputFile: "left.txt" }, [items => items.find(i => i.run), run], folder);
+  await loadSchedules(schedules, terminal.vscode).exploreSchedules(target, store, false, terminal.replay);
+  assert.deepEqual([terminal.log.started, terminal.log.replayed.length, fs.existsSync(store)], [[], 1, false]);
+  const pinned = terminal.log.replayed[0];
+  assert.match(pinned.scheduleFingerprint, /^v1\./);
+  for (const kind of ["parent", "ancient"]) {
+    const cli = scheduleCli(c.directory, kind);
+    for (const save of [false, true]) {
+      cli.reset();
+      const ui = fakeVscode({ inputFile: "left.txt" }, [run], folder);
+      const outcome = loadSchedules(schedules, ui.vscode).exploreSchedules({ ...target, compiler: cli.file }, store, save, ui.replay);
+      if (kind === "ancient" && save) {
+        // --fingerprint도 모르는 CLI에는 저장하지 않고 갱신을 안내한다.
+        await assert.rejects(outcome, /0\.9\.0 이상/);
+        assert.equal(cli.calls().length, 2);
+        continue;
+      }
+      await outcome;
+      const calls = cli.calls().map(args => args.slice(args.indexOf("--schedule-depth") + 2, -1));
+      assert.deepEqual(calls.slice(0, 2), [["--input", file("left.txt"), "--debug-sources", "1", "--fingerprint"],
+        ["--input", file("left.txt"), "--fingerprint"]]);
+      assert.deepEqual([ui.log.started, fs.existsSync(store)], [[], false], kind);
+      if (kind === "parent") {
+        // 협상하지 않은 연결 보고서는 이전 판과 같은 목록(디버그·저장 항목 없음)과 같은 지문 고정 MIR 실행이다.
+        assert.ok(ui.log.picks[0].items.every(i => !i.store && !i.run));
+        assert.match(ui.log.picks[0].options.placeHolder, /디버거로 재현할 수 없습니다/);
+        assert.deepEqual(ui.log.replayed, [pinned]);
+        assert.equal(ui.log.info.length, save ? 1 : 0);
+      }
+    }
+  }
+  // 부모 판의 실제 확장 + 이 판의 CLI: 기본 질의의 debugger:false를 받아 이전처럼 디버거 없이 재현하고 저장하지 않는다.
+  const parent = parentExtension(t);
+  if (!parent) return t.skip("the parent extension needs the repository history");
+  for (const save of [false, true]) {
+    const ui = fakeVscode({ inputFile: "left.txt" }, [run], folder);
+    await loadSchedules(parent, ui.vscode).exploreSchedules(target, store, save, ui.replay);
+    assert.deepEqual([ui.log.started, ui.log.replayed, fs.existsSync(store)], [[], [pinned], false]);
+  }
+});

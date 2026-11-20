@@ -91,15 +91,8 @@ async function savedSource(arg, language = "salus") {
   return uri;
 }
 
-// 실행할 때는 저장한 소스를 사용한다. 프로젝트를 선택했다면 선언을 읽어 시작 파일을 찾아야 디버거의 위치도 실제 소스를 가리킨다.
-async function savedProgram(arg, context) {
-  const doc = await targetDocument(arg);
-  if (doc.languageId !== "salus-project") {
-    const uri = await savedSource(doc.uri);
-    return uri && { uri };
-  }
-  const project = await savedSource(doc.uri, "salus-project");
-  if (!project) return;
+// 디스크에 저장한 .salproj의 시작 파일 URI를 컴파일러에게 묻는다. 문서를 저장하거나 열지 않는다.
+async function projectEntry(project, context) {
   const compiler = await resolveCompiler({ uri: project, isUntitled: false }, context);
   let info;
   try {
@@ -111,7 +104,20 @@ async function savedProgram(arg, context) {
   if (info?.salusProject !== 1 || typeof info.entry !== "string" || !path.isAbsolute(info.entry)) {
     throw new Error("컴파일러가 .salproj의 시작 파일 경로를 반환하지 않았습니다.");
   }
-  const uri = await savedSource(project.with({ path: vscode.Uri.file(info.entry).path }));
+  return { compiler, entry: project.with({ path: vscode.Uri.file(info.entry).path }) };
+}
+
+// 실행할 때는 저장한 소스를 사용한다. 프로젝트를 선택했다면 선언을 읽어 시작 파일을 찾아야 디버거의 위치도 실제 소스를 가리킨다.
+async function savedProgram(arg, context) {
+  const doc = await targetDocument(arg);
+  if (doc.languageId !== "salus-project") {
+    const uri = await savedSource(doc.uri);
+    return uri && { uri };
+  }
+  const project = await savedSource(doc.uri, "salus-project");
+  if (!project) return;
+  const { compiler, entry } = await projectEntry(project, context);
+  const uri = await savedSource(entry);
   return uri && { uri, compiler, project };
 }
 
@@ -120,4 +126,4 @@ function programDirectory(source) {
   return vscode.workspace.workspaceFolders?.length ? path.dirname(source) : os.homedir();
 }
 
-module.exports = { resolveCompiler, resolveClang, savedSource, savedProgram, programDirectory };
+module.exports = { resolveCompiler, resolveClang, savedSource, savedProgram, projectEntry, programDirectory };

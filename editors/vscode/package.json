@@ -61,9 +61,9 @@
         { "command": "salus.reloadFunctions", "when": "debugType == salus && isWorkspaceTrusted" },
         { "command": "salus.recordRun", "when": "editorLangId == salus || editorLangId == salus-project" },
         { "command": "salus.replayRecording", "when": "editorLangId == salus || editorLangId == salus-project" },
-        { "command": "salus.exploreSchedules", "when": "editorLangId == salus" },
-        { "command": "salus.saveSchedule", "when": "editorLangId == salus" },
-        { "command": "salus.replaySavedSchedule", "when": "editorLangId == salus" },
+        { "command": "salus.exploreSchedules", "when": "editorLangId == salus || editorLangId == salus-project" },
+        { "command": "salus.saveSchedule", "when": "editorLangId == salus || editorLangId == salus-project" },
+        { "command": "salus.replaySavedSchedule", "when": "editorLangId == salus || editorLangId == salus-project" },
         { "command": "salus.buildFile", "when": "editorLangId == salus" },
         { "command": "salus.buildAndRunFile", "when": "editorLangId == salus" }
       ],
@@ -89,9 +89,9 @@
         { "command": "salus.reloadFunctions", "when": "resourceLangId == salus && debugType == salus && isWorkspaceTrusted", "group": "1_run@2.6" },
         { "command": "salus.recordRun", "when": "(resourceLangId == salus || resourceLangId == salus-project) && isWorkspaceTrusted", "group": "1_run@3.1" },
         { "command": "salus.replayRecording", "when": "(resourceLangId == salus || resourceLangId == salus-project) && isWorkspaceTrusted", "group": "1_run@3.2" },
-        { "command": "salus.exploreSchedules", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@4" },
-        { "command": "salus.saveSchedule", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@5" },
-        { "command": "salus.replaySavedSchedule", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@6" },
+        { "command": "salus.exploreSchedules", "when": "(resourceLangId == salus || resourceLangId == salus-project) && isWorkspaceTrusted", "group": "1_run@4" },
+        { "command": "salus.saveSchedule", "when": "(resourceLangId == salus || resourceLangId == salus-project) && isWorkspaceTrusted", "group": "1_run@5" },
+        { "command": "salus.replaySavedSchedule", "when": "(resourceLangId == salus || resourceLangId == salus-project) && isWorkspaceTrusted", "group": "1_run@6" },
         { "command": "salus.buildAndRunFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@3" }
       ]
     },

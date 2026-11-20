@@ -68,6 +68,7 @@ constexpr std::string_view usage_text =
     "       salus trace --impact REV|BASE..TIP|BASE...TIP [--json] [FILE|DIR]\n"
     "       salus run [--engine ast|mir] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE\n"
     "       salus run [--engine ast|mir] --explore-schedules [--max-schedules N] [--schedule-depth N] [--input FILE] FILE\n"
+    "       salus run [--engine ast|mir] --explore-schedules --fingerprint --debug-sources 1 [bounds] [--input FILE] FILE\n"
     "       salus run --record SESSION.salrec [--embed-input] [--input FILE] [--engine ast|mir] [--schedule ORDER] FILE\n"
     "       salus replay SESSION.salrec [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] | --engine ast|mir] [--trace-mir]\n"
     "       salus replay SESSION.salrec --info [--debug-sources 1]\n"
@@ -104,6 +105,10 @@ constexpr std::string_view usage_text =
     "         --max-schedules N (default 256) and --schedule-depth N (default 8) bound this search\n"
     "         --schedule-path TOKEN reproduces a reported order in run, debug, build or emit-llvm\n"
     "         --fingerprint adds an identity for the source and input to an exploration report\n"
+    "         with local modules the report has \"linked\":{\"debugger\":false,\"sources\":[...]} for editors that reproduce\n"
+    "         it without a debugger; --debug-sources 1 asks for a client that understands linked source table 1 and\n"
+    "         reports \"debugger\":true: salus debug with --schedule-path and --expect-replay pins that path and identity\n"
+    "         (an AST or MIR exploration gives the same tokens, identity and report)\n"
     "         --expect-replay ID checks those bytes when reproducing a --schedule-path\n"
     "         --input FILE supplies program input to run/debug; exploration and path replay default to empty input\n"
     "         --record saves an encrypted actual run; --embed-input includes the consumed fixture bytes\n"
@@ -211,6 +216,9 @@ struct Command {
     std::optional<std::string> record;
     bool embed_input = false;
     bool fingerprint = false;
+    // run [--engine ast|mir] --explore-schedules --fingerprint --debug-sources 1: 소스 목록 판 1을 이해하는 클라이언트가 보낸 탐색이다.
+    // 연결한 프로그램의 보고서에 "debugger":true를 쓰는 것만 다르다. 실행·출력·종료 코드는 협상하지 않은 탐색과 같다.
+    bool debug_sources = false;
     std::optional<salus::replay::Fingerprint> expected;
     // check --project로 받은 모듈 뿌리다. 프로젝트의 checks 소스가 entry의 디렉터리에서 로컬 import를 찾게 한다.
     std::optional<std::string> module_root;
@@ -272,14 +280,16 @@ int explore_schedules(const std::vector<salus::modules::File>& files, const Comm
     }
     std::cout << ']';
     if (!fingerprint.empty()) std::cout << ",\"fingerprint\":\"" << fingerprint << '"';
-    // 로컬 모듈을 연결한 프로그램임을 실패 위치와 상관없이 알린다. salus debug는 시작 소스 하나만 다루므로
-    // 이 경로는 디버거로 재현할 수 없고, 같은 경로·지문을 salus run --schedule-path로 재현한다.
+    // 로컬 모듈을 연결한 프로그램임을 실패 위치와 상관없이 알린다. 같은 경로·지문은 salus run·build의
+    // --schedule-path·--expect-replay로 재현하고, salus debug도 로더가 읽은 파일 묶음을 고정해 같은 경로를 디버깅한다.
+    // 협상하지 않은 보고서는 디버거 없이 재현하는 이전 편집기를 위해 "debugger":false를 바이트 그대로 유지한다.
+    // 소스 목록 판 1을 협상한 탐색(--debug-sources 1, 늘 --fingerprint와 함께)만 디버거로 열 수 있음을 true로 알린다.
     // 단일 소스 프로그램의 보고서에는 이 필드가 없다. UTF-8이 아닌 경로 바이트는 적중 줄과 같은 16진 표기다.
     const bool linked = files.size() > 1;
     if (linked) {
         std::vector<std::string_view> sources;
         for (const auto& source : files) sources.push_back(source.path);
-        std::cout << ",\"linked\":" << salus::linked_report(sources);
+        std::cout << ",\"linked\":" << salus::linked_report(sources, command.debug_sources);
     }
     if (failure) {
         std::cout << ",\"failure\":{\"code\":\"E_RUNTIME\",\"line\":" << failure->pos.line
@@ -640,6 +650,7 @@ int main(int argc, char** argv) try {
                                                : Action::EmitLlvm;
         const bool native = command == "emit-llvm" || command == "build";
         bool schedule_set = false, engine_set = false;
+        std::optional<std::string_view> protocol;
         for (int i = 2; i < argc - 1; ++i) {
             const std::string_view arg = argv[i];
             if (arg == "--engine" && command == "run" && !engine_set && i + 1 < argc - 1) {
@@ -661,6 +672,8 @@ int main(int argc, char** argv) try {
                 settings.explore = true;
             } else if (arg == "--fingerprint" && command == "run" && !settings.fingerprint) {
                 settings.fingerprint = true;
+            } else if (arg == "--debug-sources" && command == "run" && !protocol && i + 1 < argc - 1) {
+                protocol = argv[++i];
             } else if (arg == "--expect-replay" && !settings.expected && i + 1 < argc - 1) {
                 settings.expected = salus::replay::Fingerprint::parse(argv[++i]);
                 if (!settings.expected) return usage_error("invalid replay fingerprint");
@@ -700,6 +713,13 @@ int main(int argc, char** argv) try {
         if (!settings.explore && (settings.max_schedules || settings.schedule_depth))
             return usage_error("exploration bounds require --explore-schedules");
         if (settings.fingerprint && !settings.explore) return usage_error("--fingerprint requires --explore-schedules");
+        // 탐색 보고서의 협상은 replay --info의 --debug-sources와 같은 판 번호를 쓰지만 문법은 따로다. 디버거로 열 수 있다는
+        // 약속은 디버거가 고정할 지문과 함께여야 한다. AST·MIR 탐색은 같은 경로 토큰·결합 지문·보고서 형식을 쓰므로
+        // 어느 엔진으로 탐색했든 MIR 디버거(salus debug --schedule-path ... --expect-replay ...)가 같은 경로를 재생한다.
+        if (protocol && !settings.explore) return usage_error("--debug-sources requires --explore-schedules");
+        if (protocol && !settings.fingerprint) return usage_error("--debug-sources requires --fingerprint");
+        if (protocol && *protocol != "1") return usage_error("unsupported --debug-sources protocol (this salus supports 1)");
+        settings.debug_sources = protocol.has_value();
         if (settings.expected && !settings.schedule_path) return usage_error("--expect-replay requires --schedule-path");
         if (settings.action == Action::RunAst && settings.hits) return usage_error("--trace-mir requires a MIR backend");
         if (settings.action == Action::Build && settings.output.empty()) return usage_error("build requires -o OUTPUT");

@@ -186,7 +186,9 @@ function activateTasks(context) {
     }
   }
 
-  // 여러 파일 프로그램의 탐색 경로는 디버거 대신 MIR 실행으로 재현한다. 진단은 작업 터미널과 문제 패널에 남는다.
+  // 고른 탐색 경로를 디버거 없이 MIR 실행으로 재현한다. 이 판에서는 여러 파일 탐색 목록의 ‘디버거 없이 MIR 실행으로 재현…’을
+  // 명시적으로 고른 경우, 협상을 모르는 이전 판 CLI의 연결 보고서(debugger:false)에서는 고른 모든 결과가 이 경로다.
+  // 진단은 작업 터미널과 문제 패널에 남는다.
   const replaySchedule = (target, options) => startProgram(target, "mir", options);
 
   const commands = {

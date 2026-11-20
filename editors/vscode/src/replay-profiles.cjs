@@ -31,6 +31,99 @@ function readConfigPath(value, folder) {
 const validReportPath = (value, encoding) => typeof value === "string" && value.length > 0 &&
   (encoding === undefined || (encoding === "hex" && /^(?:[0-9a-f]{2})+$/.test(value)));
 
+const validFingerprint = value => typeof value === "string" && value.length === 132 && /^v1\.[0-9a-f]{64}\.[0-9a-f]{64}$/.test(value);
+
+// 런타임은 작업 id를 10진수로 직렬화한다. JavaScript 안전 정수보다 큰
+// 식별자도 왕복 변환에서 보존되도록 텍스트로 유지한다.
+function validPath(value) {
+  if (typeof value !== "string" || /\s/.test(value)) return false;
+  return /^v1(?:\.(?:0|[1-9][0-9]*)\/(?:[2-9]|[1-9][0-9]+))*$/.test(value);
+}
+
+// 로컬 모듈을 연결한 프로그램의 보고서는 linked를 담는다. 단일 소스 보고서에는 이 필드가 없다.
+// UTF-8이 아닌 경로가 있을 때만 hexSources가 그 sources 항목의 번호를 오름차순으로 담는다.
+// debugger는 질의마다 자기 값만 받는다. 협상한 탐색은 true, 협상하지 않은 탐색(이전 CLI의 응답 포함)은 false다.
+// 기본 질의의 true나 협상 질의의 false는 다른 의미일 수 있으므로 형식 밖으로 본다.
+function validLinked(linked, negotiated = false) {
+  if (linked === undefined) return true;
+  const hex = linked?.hexSources;
+  return linked.debugger === negotiated && Array.isArray(linked.sources) && linked.sources.length > 1 &&
+    (hex === undefined || (Array.isArray(hex) && hex.length > 0 &&
+      hex.every((n, i) => Number.isSafeInteger(n) && n >= 0 && n < linked.sources.length && (i === 0 || n > hex[i - 1])))) &&
+    linked.sources.every((file, i) => validReportPath(file, hex?.includes(i) ? "hex" : undefined));
+}
+
+// 단일 소스 보고서의 실패에는 file이 없다. 연결한 보고서의 실패 파일은 linked.sources 항목 하나와 문자열이 같고,
+// 그 항목의 표기(hexSources에 있으면 "hex", 없으면 UTF-8)가 fileEncoding과 같아야 한다. 디코딩하거나 경로를 풀지 않고
+// 보고서의 문자열과 번호별 표기를 그대로 비교하므로 같은 문자열 "abff"의 일반·16진 표기도 구별한다.
+function validFailureFile(failure, linked) {
+  if (failure.file === undefined) return linked === undefined && failure.fileEncoding === undefined;
+  if (linked === undefined || !validReportPath(failure.file, failure.fileEncoding)) return false;
+  return linked.sources.some((file, i) => file === failure.file &&
+    (linked.hexSources?.includes(i) ? "hex" : undefined) === failure.fileEncoding);
+}
+
+const EXPLORE_UPGRADE = "재현 구성을 저장하려면 Salus 실행 파일을 0.9.0 이상으로 갱신하세요.";
+
+// 스케줄 탐색의 세 질의 단계다. 앞 단계는 뒤 단계의 옵션을 모두 포함한다.
+//   "negotiated"  --debug-sources 1 --fingerprint. 이 판의 CLI가 연결한 프로그램에 linked.debugger:true로 답한다.
+//   "fingerprint" --fingerprint. 협상을 모르는 이전 CLI(0.9 이상). 연결한 프로그램은 debugger:false다.
+//   "plain"       옵션 없음. --fingerprint도 모르는 CLI이며 지문이 없으므로 저장하지 않는다.
+// 이전 CLI는 옵션을 앞에서부터 읽으므로 --debug-sources를 --fingerprint 앞에 둔다. 그러면 --fingerprint를 모르는
+// 더 오래된 CLI도 먼저 --debug-sources를 같은 문구로 거부하고, 다음 단계에서 이전과 같이 --fingerprint를 거부한다.
+const EXPLORE_LEVELS = [
+  {level: "negotiated", extra: ["--debug-sources", "1", "--fingerprint"]},
+  {level: "fingerprint", extra: ["--fingerprint"]},
+  {level: "plain", extra: []}];
+
+// 옵션 option을 모르는 이전 CLI의 거부다. 그 CLI는 소스를 읽기 전에 옵션 문법만으로 종료 코드 2, 빈 표준 출력과
+// 정확히 이 첫 줄, 그 뒤의 사용법("usage: salus check ")으로 끝난다(--debug-sources는 부모 판, --fingerprint는 0.9 이전 판).
+// 시간 초과·신호·출력 한계·부분 출력·소스와 입력의 오류·다른 사용법 오류, 문구를 중간에 담기만 한 출력은 이 모양이 아니다.
+const oldExploreSyntax = ({error, stdout, stderr}, option) => error?.code === 2 && !error.killed && !error.signal &&
+  stdout === "" && typeof stderr === "string" &&
+  stderr.startsWith(`salus: unknown, incomplete or repeated option '${option}'\nusage: salus check `);
+
+// 한 단계의 응답을 검사한다. 종료 코드 0·1·3과 보고서의 status가 맞고, 단계가 약속한 지문·linked.debugger를 담아야 한다.
+function parseExploreReport({error, stdout, stderr}, level) {
+  const code = error ? error.code : 0;
+  const status = Number.isInteger(code) && !error?.signal ? {0: "complete", 1: "panic", 3: "limited"}[code] : undefined;
+  try {
+    const report = JSON.parse(stdout);
+    if (!status || report?.status !== status || !Number.isSafeInteger(report.runs) || report.runs < 1 ||
+        (level !== "plain" && !validFingerprint(report.fingerprint)) ||
+        !Array.isArray(report.outcomes) || !report.outcomes.every(o => o && validPath(o.schedulePath) &&
+          (o.result === null || Number.isInteger(o.result)) && Number.isSafeInteger(o.runs) && o.runs > 0) ||
+        !validLinked(report.linked, level === "negotiated") ||
+        (status === "panic" && (!validPath(report.failure?.schedulePath) || !Number.isSafeInteger(report.failure.line) ||
+          !validFailureFile(report.failure, report.linked)))) {
+      throw new Error();
+    }
+    return report;
+  } catch {
+    let message = "스케줄 탐색을 완료하지 못했습니다. 문제 패널의 소스 진단과 Salus 실행 파일 버전을 확인하세요.";
+    if (String(stderr).includes("cannot read program input file")) message = "스케줄 탐색용 입력 파일을 읽을 수 없습니다.";
+    if (error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") message = "탐색 보고서가 너무 큽니다. CLI에서 실행하거나 탐색 범위를 줄이세요.";
+    throw new Error(message);
+  }
+}
+
+// 스케줄을 탐색해 {report, level}을 돌려준다. run(args)은 {error, stdout, stderr}로 끝나며(거부하지 않는다), 취소하면
+// undefined다. 실제 이전 CLI가 새 문법을 거부한 경우에만 다음 단계로 다시 묻는다. 그 밖의 실패(부분 출력·시간 초과·신호·
+// 큰 보고서·소스와 입력의 오류·형식 밖의 결과)는 다시 실행하지 않고 알린다. 저장할 때 --fingerprint를 모르는 CLI는
+// 갱신을 안내한다.
+async function exploreReport(run, args, source, saving = false) {
+  for (const {level, extra} of EXPLORE_LEVELS) {
+    const result = await run([...args, ...extra, source]);
+    if (!result) return undefined;
+    if (level === "negotiated" && oldExploreSyntax(result, "--debug-sources")) continue;
+    if (level === "fingerprint" && oldExploreSyntax(result, "--fingerprint")) {
+      if (saving) throw new Error(EXPLORE_UPGRADE);
+      continue;
+    }
+    return {report: parseExploreReport(result, level), level};
+  }
+}
+
 // salus replay의 기록 메타데이터가 정한 재생 방식이다. 형식에 맞지 않는 메타데이터는 undefined다.
 //   "debug"    v1 기록, 또는 소스 목록 판 1을 협상한 질의(--info --debug-sources 1)가 "debugger":true로 알린 v2 기록.
 //              replay --debug --editor로 첫 문장에서 멈춘 디버거를 연다.
@@ -109,11 +202,20 @@ function reportFileName(value, encoding) {
   return label;
 }
 
+// 이름에 넣는 파일 이름이 VS Code의 변수 치환 단계를 거치지 않게 한다(프로그램 이름과 같은 규칙).
+const literalName = name => name.replace(/\$\{/g, "%24{");
+
+// 로컬 모듈을 연결한 프로그램의 패닉 기록은 탐색 보고서의 failure.file(과 "hex"이면 fileEncoding)을 그대로 담는다.
+// 행 번호가 어느 파일의 것인지 이름에 보여 주기 위한 값이며, 실행 인수에는 쓰지 않는다. 단일 소스 기록에는 없다.
+const validRecordFile = record => record.file === undefined ? record.fileEncoding === undefined
+  : record.panic === true && validReportPath(record.file, record.fileEncoding);
+
 // 선택한 스케줄과 그 입력·지문을 한 프로필에 둔다. 경로 문자열만 복사해 다른 소스나 입력으로 실행하는 실수를 줄인다.
 function makeProfile(record, folder) {
-  const outcome = record.panic ? `패닉 ${record.line}행` : `반환 ${record.result ?? "()"}`;
+  const where = record.panic && record.file !== undefined ? literalName(reportFileName(record.file, record.fileEncoding)) + " " : "";
+  const outcome = record.panic ? `패닉 ${where}${record.line}행` : `반환 ${record.result ?? "()"}`;
   return {
-    type: "salus", request: "launch", name: `Salus 재현 · ${path.basename(record.program).replace(/\$\{/g, "%24{")} · ${outcome}`,
+    type: "salus", request: "launch", name: `Salus 재현 · ${literalName(path.basename(record.program))} · ${outcome}`,
     program: configPath(record.program, folder),
     ...(record.input ? {scheduleInput: configPath(record.input, folder)} : {}),
     schedulePath: record.pathToken, scheduleFingerprint: record.fingerprint,
@@ -121,9 +223,13 @@ function makeProfile(record, folder) {
   };
 }
 
+// 이전 판이 저장한 단일 소스 기록의 키는 그대로다. 패닉 파일을 담은 연결 기록만 그 파일과 표기를 키에 더한다.
+// 그래서 같은 행 번호라도 다른 모듈의 패닉은 다른 항목이고, 이 필드를 모르는 이전 확장은 그 기록을 목록에 넣지 않는다.
 function recordKey(record) {
-  return digest(JSON.stringify([record.uri, record.input ?? null, record.pathToken, record.fingerprint,
-    record.panic, record.panic ? record.line : record.result]));
+  const fields = [record.uri, record.input ?? null, record.pathToken, record.fingerprint,
+    record.panic, record.panic ? record.line : record.result];
+  if (record.file !== undefined) fields.push(record.file, record.fileEncoding ?? null);
+  return digest(JSON.stringify(fields));
 }
 
 // 서로 다른 기록을 저장할 때 기존 항목과 합친다. 한 요청의 갱신으로 다른 재현 경로가 사라지지 않게 한다.
@@ -159,7 +265,7 @@ async function profiles(directory, include, folder) {
     let record;
     try { record = JSON.parse(await fs.readFile(path.join(directory, name), "utf8")); }
     catch (error) { if (error.code === "ENOENT" || error instanceof SyntaxError) continue; throw error; }
-    if (!record || typeof record.uri !== "string" || typeof record.program !== "string" ||
+    if (!record || typeof record.uri !== "string" || typeof record.program !== "string" || !validRecordFile(record) ||
         recordKey(record) !== key || !include(record.uri)) continue;
     const config = makeProfile(record, folder);
     const shortName = config.name + " · " + key.slice(-12);
@@ -174,4 +280,5 @@ async function profiles(directory, include, folder) {
   return entries;
 }
 
-module.exports = { configPath, readConfigPath, validReportPath, recordingMode, readRecordingInfo, reportFileName, makeProfile, saveRecord, removeRecord, profiles };
+module.exports = { configPath, readConfigPath, validReportPath, validFingerprint, validPath, recordingMode, readRecordingInfo,
+  reportFileName, exploreReport, makeProfile, saveRecord, removeRecord, profiles };
