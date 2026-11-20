@@ -11,6 +11,7 @@
   ],
   "repository": {
     "expression": {
+      "comment": "같은 위치에서 여러 규칙이 일치하면 앞쪽 규칙을 쓴다. 단위가 붙은 타입과 문자 리터럴을 각각 일반 타입과 수명 이름보다 먼저 판별한다.",
       "patterns": [
         { "include": "#comments" },
         { "include": "#attributes" },

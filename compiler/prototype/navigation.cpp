@@ -7,7 +7,7 @@
 namespace salus::navigation {
 namespace {
 
-// LSP SymbolKind values. IDs are private to this single source snapshot.
+// LSP SymbolKind 값이다. ID는 이 단일 소스 스냅샷에만 한정된다.
 enum SymbolKind { Method = 6, Field = 8, Enum = 10, FunctionSymbol = 12, Variable = 13, EnumMember = 22, Struct = 23 };
 struct Symbol {
     std::string name, detail;
@@ -19,13 +19,13 @@ struct Symbol {
 };
 struct Occurrence {
     Span range;
-    int symbol; // -1 for a typed token without a source definition, e.g. a builtin.
+    int symbol; // 소스 정의가 없는 타입 지정 토큰(예: 내장 항목)이면 -1이다.
     bool declaration;
     std::string detail;
 };
 
 Span token(Position p, std::size_t length) {
-    return {p, {p.line, p.column + static_cast<int>(length)}}; // Salus identifiers are ASCII.
+    return {p, {p.line, p.column + static_cast<int>(length)}}; // Salus 식별자는 ASCII다.
 }
 
 std::string signature(const Function& fn) {
@@ -45,7 +45,7 @@ int lookup(const Names& names, const std::string& name) {
 }
 void declare(Names& names, const std::string& name, int id) {
     const auto [it, added] = names.emplace(name, id);
-    if (!added) it->second = -1; // An invalid duplicate has no unique destination.
+    if (!added) it->second = -1; // 유효하지 않은 중복 항목에는 고유한 목적지가 없다.
 }
 
 class Index {
@@ -123,7 +123,7 @@ private:
         const int parent = function_ids_.at(&fn);
         Scope scope;
         for (const Parameter& p : fn.params) {
-            if (p.name == "self") scope.locals.emplace(p.name, symbols[parent].parent); // Implicit destructor receiver.
+            if (p.name == "self") scope.locals.emplace(p.name, symbols[parent].parent); // 암시적 소멸자 수신자다.
             else local(scope, p.name, p.name + ": " + p.type.name, p.pos, parent);
         }
         for (const Contract& c : fn.contracts) {
@@ -248,9 +248,10 @@ private:
 
 } // namespace
 
+// 현재 편집 버퍼를 파싱해 선언과 사용 범위를 연결한다. 이름 가리기와 UTF-16 열을 반영한 결과를 편집기에 돌려준다.
 void inspect(std::string_view source, std::ostream& output) {
-    // LSP treats CR, LF and CRLF as line boundaries. Normalize only this
-    // in-memory editor snapshot; command-line compilation still sees the file as stored.
+    // LSP는 CR, LF, CRLF를 줄 경계로 취급한다. 이 메모리 내 편집기 스냅샷만
+    // 정규화한다. 명령줄 컴파일은 여전히 저장된 그대로의 파일을 본다.
     std::string normalized;
     if (source.find('\r') != source.npos) {
         normalized.reserve(source.size());

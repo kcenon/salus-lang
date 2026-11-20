@@ -13,6 +13,7 @@ function sessionPath(uri) {
   return uri.fsPath;
 }
 
+// 디버그 구성이 가리키는 기록 파일과 입력의 경로를 해석한다. 지금 여는 소스와 같은 실행을 재생할 수 있도록 경로 기준을 유지한다.
 function resolveRecording(config, folder, program) {
   if (config.recordFile !== undefined) {
     if (typeof config.recordFile !== "string" || !config.recordFile.trim() || config.replayFile !== undefined ||
@@ -73,6 +74,7 @@ async function recordRun(target, runTask, supplied) {
     ...(input ? ["--input", sessionPath(input)] : []), ...(embedInput ? ["--embed-input"] : []), source]);
 }
 
+// 저장한 기록에 필요한 소스·입력 옵션을 같은 재생 요청으로 전달한다. 재현의 일치 여부는 기록을 생성한 도구가 검사한다.
 async function replayRecording(target, supplied) {
   let { file, input } = supplied || {};
   if (!file) {

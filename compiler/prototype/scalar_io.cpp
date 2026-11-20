@@ -10,11 +10,11 @@
 
 namespace salus {
 
-// Formats a magnitude: exact integers without a fraction, otherwise the
-// shortest general-form representation that round-trips. Locale independent.
+// 크기를 서식화한다. 정확한 정수는 소수부 없이, 그 밖에는 왕복 변환이 보장되는
+// 가장 짧은 일반형 표현으로 나타낸다. 로캘과 무관하다.
 std::string format_number(double value) {
     if (value == 0.0) {
-        return "0"; // Also normalises negative zero (e.g. from flip_xy).
+        return "0"; // 음의 영(예: flip_xy에서 생긴 것)도 정규화한다.
     }
     if (std::fabs(value) < 1e15 && std::trunc(value) == value) {
         std::ostringstream os;
@@ -32,8 +32,8 @@ std::string format_number(double value) {
         in.imbue(std::locale::classic());
         double back = 0.0;
         in >> back;
-        // libc++ sets failbit on underflow even when it read the right subnormal.
-        // Keep the failure check for overflow, which can clamp to the largest finite value.
+        // libc++는 올바른 비정규 수를 읽었어도 언더플로에서 failbit를 설정한다.
+        // 최대 유한값으로 고정될 수 있는 오버플로를 위해 실패 검사를 유지한다.
         if (back == value && (!in.fail() || std::fpclassify(back) == FP_SUBNORMAL)) {
             break;
         }
@@ -51,7 +51,7 @@ std::string audit_line(std::string_view label) {
     std::string line = "audit:";
     for (std::size_t i = 0; i < label.size(); ++i) {
         const auto rest = label.substr(i);
-        if (rest.starts_with("\xc2\x85")) { // Unicode NEXT LINE.
+        if (rest.starts_with("\xc2\x85")) { // 유니코드 NEXT LINE이다.
             line += "\\u0085";
             ++i;
             continue;
@@ -79,7 +79,7 @@ std::string audit_line(std::string_view label) {
 
 namespace {
 
-// Number of bytes in the first Unicode scalar, or zero for an ill-formed encoding.
+// 첫 유니코드 스칼라의 바이트 수이며, 잘못된 인코딩이면 0이다.
 std::size_t scalar_width(std::string_view text) {
     const auto lead = static_cast<unsigned char>(text.front());
     if (lead < 0x80) return 1;
@@ -90,7 +90,7 @@ std::size_t scalar_width(std::string_view text) {
         if ((static_cast<unsigned char>(text[i]) & 0xc0) != 0x80) return 0;
     }
     const auto second = static_cast<unsigned char>(text[1]);
-    // Exclude overlong encodings, surrogates and values above U+10FFFF.
+    // 과대 길이 인코딩, 서로게이트, U+10FFFF를 넘는 값을 제외한다.
     if ((lead == 0xe0 && second < 0xa0) || (lead == 0xed && second >= 0xa0) ||
         (lead == 0xf0 && second < 0x90) || (lead == 0xf4 && second >= 0x90)) return 0;
     return width;
@@ -98,6 +98,7 @@ std::size_t scalar_width(std::string_view text) {
 
 } // namespace
 
+// 멀티바이트 시퀀스의 경계와 허용 범위를 확인한다. 잘린 입력을 정상 문자로 넘기면 엔진 간 문자열 결과와 위치가 달라질 수 있다.
 bool valid_utf8(std::string_view value) {
     while (!value.empty()) {
         const auto width = scalar_width(value);
@@ -125,6 +126,7 @@ bool read_text_line(std::istream& input, std::string& line) {
     return valid_utf8(line);
 }
 
+// 필드 번호는 0부터 시작한다. 호출자가 줄 끝을 제거하거나 응답 코드를 읽을 때 같은 구분 규칙을 사용하도록 구현을 공유한다.
 std::string_view text_field(std::string_view value, std::string_view separator, std::int32_t index) {
     if (index < 0) return {};
     if (separator.empty()) return index == 0 ? value : std::string_view{};

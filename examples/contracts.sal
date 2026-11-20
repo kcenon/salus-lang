@@ -1,14 +1,20 @@
 module contracts;
 
-fn difference(upper: i32, lower: i32) -> i32
+fn difference(upper: i32, lower: i32) -> i32 // 호출자는 두 경계의 순서를 보장하고, 함수는 정상 반환 시 차이가 음수가 아님을 보장한다.
     pre(upper >= lower)
     post(result: result >= 0)
 {
-    upper - lower
+    upper - lower // i32 범위를 벗어나는 뺄셈은 실행 중 산술 오류가 된다.
 }
 
 fn main() {
     let result = difference(7, 3);
-    assert(result == 4);
+    assert(result == 4); // 계약이 허용하는 여러 값 중 이 입력의 정확한 결과도 확인한다.
     io::println(result);
+}
+
+#[test]
+fn accepts_equal_bounds_and_a_negative_lower_bound() {
+    assert(difference(3, 3) == 0); // 같은 경계도 사전·사후 조건을 모두 만족한다.
+    assert(difference(3, -4) == 7);
 }

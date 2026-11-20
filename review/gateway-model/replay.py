@@ -7,6 +7,7 @@ import os
 import sys
 
 argv = sys.argv[1:]
+# 구분자 앞은 모델 실행 조건이고 뒤는 적용할 전이 이름이다. 저장했던 조건과 같은 초기 상태에서만 경로를 검증할 수 있다.
 cut = argv.index('--')
 sys.argv = [sys.argv[0]] + argv[:cut]
 steps = argv[cut + 1:]
@@ -16,6 +17,7 @@ import gwmodel as g  # noqa: E402
 s = g.initial()
 succ = g.successors(s)
 checks = g.check_successors(s, succ)
+# 마지막 표지가 있으면 전이를 따라가는 데 더해 해당 상태에서 요청한 위반까지 실제로 성립해야 한다.
 expected_tail = steps.pop() if steps and steps[-1] in checks else None
 for i, lab in enumerate(steps, 1):
     nxt = [(ns, v) for (l, ns, v) in succ if l == lab]

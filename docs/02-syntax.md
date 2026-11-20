@@ -59,7 +59,7 @@ C++ 개발자는 블록, `::`, 값 전달, `~Guard()`에 익숙하다. 함수 �
 
 스트림 예제에서는 AI가 한 번만 쓰는 결과 변수 두 개를 줄였고, 미회수 잡의 한도 `window`와 현재 개수 `outstanding`은 `i32`로 선언해 소수 대입을 거부한다. 잡 등급을 정하는 세 갈래 `match`도 소스에 드러난다. 기본 `salus fmt` 출력의 전체 UTF-8 소스가 39줄·1,115바이트에서 37줄·1,045바이트가 됐다. 이전 코드와 새 코드에 0·7·8·9·519줄을 넣어 출력과 제출·회수 추적을 대조했다. 이 수치는 예제 하나의 코드량이다. AI 사용성을 평가할 때는 모델·프롬프트와 함께 첫 시도 컴파일 성공, 동작 시험 통과, 검토자의 수정량도 기록한다. [스트림 예제](../examples/windowed_jobs.sal) · [입력 경계와 열린 스트림 시험](../tests/g2/test_engines.py)
 
-영상 타일의 행처럼 위치가 필요하면 `for row in rows`에 `Range<i32>`를 넘긴다. `0..jobs`는 C++에서 흔히 쓰는 `i = 0`, `i < jobs`, `++i`를 한 번에 표현한다. 끝점을 포함하면 `0..=last`다. 이 두 표기를 익히면 AI가 생성한 코드에서도 순회 구간, 잡 우선순위, 대기 위치를 각각 짚을 수 있다. 타일 예제는 같은 입력에서 같은 결과를 내며 기본 서식으로 72줄·1,803바이트에서 66줄·1,661바이트가 됐다. [타일 예제](../review/thread-pool/tile_jobs.sal) · [출력과 잡 등급 확인](../review/thread-pool/measure_salus.py)
+영상 타일의 행처럼 위치가 필요하면 `for row in rows`에 `Range<i32>`를 넘긴다. `0..jobs`는 C++에서 흔히 쓰는 `i = 0`, `i < jobs`, `++i`를 한 번에 표현한다. 끝점을 포함하면 `0..=last`다. 이 두 표기를 익히면 AI가 생성한 코드에서도 순회 구간, 잡 우선순위, 대기 위치를 각각 짚을 수 있다. 커밋 `15be51c`의 타일 예제는 같은 입력에서 같은 결과를 내며 기본 서식으로 72줄·1,803바이트에서 66줄·1,661바이트가 됐다. [타일 예제](../review/thread-pool/tile_jobs.sal) · [출력과 잡 등급 확인](../review/thread-pool/measure_salus.py)
 
 같은 과제를 두 가지 Salus 표기로 작성한 Opus 리허설에서는 `for`를 쓴 네 초안이 짝지은 `while` 초안보다 모두 짧았다. 두 표기 모두에 파일 첫 줄 `module study;`를 제시하자 여덟 초안이 첫 시도에 컴파일됐다. 배열과 범위는 순회 표기만 익혀도 AI 초안을 짧게 만들 수 있었고, 잡별 우선순위와 결과 회수는 실행 추적으로 검수했다. [과제별 코드량·토큰·경과시간](prereg/ai-authoring.md#2026-11-20-기술-리허설-결과)
 
@@ -143,7 +143,7 @@ export struct Association {
     fn request(addr: SocketAddr, ae: AeTitle, pcs: Vec<PresentationContext>)
         -> Result<Association> { ... }
 
-    fn echo(&mut self) -> Result<void> { ... }    // C-ECHO
+    fn echo(&mut self) -> Result<void> { ... }    // C-ECHO로 상대 노드가 응답하는지 확인한다.
     fn is_open(&self) -> bool { ... }
     async fn close(self) -> Result<void> { ... }  // 정상 종료: A-RELEASE 왕복(타임아웃 있음)
 
@@ -329,8 +329,9 @@ let path    = fhirpath!("Patient.name.where(use='official').family");
 - 시제품에서 `module`은 한 소스의 이름이다. 팀이 함께 실행할 프로그램과 검증 자료는 원하는 이름의 `.salproj` 파일에 적는다. 파일 하나를 실행하는 실험에는 `salus run hello.sal`이면 충분하다.
 
 ```salproj
-entry "traceability.sal";
-requirements "traceability.requirements.txt";
+entry "traceability.sal"; // 프로젝트 파일의 폴더를 기준으로 시작 소스를 찾는다.
+requirements "traceability.requirements.txt"; // 목록의 ID를 소스의 구현·테스트와 대조한다.
+// checks를 생략했으므로 trace와 test는 위 시작 소스를 검사한다.
 ```
 
 `entry` 한 줄로 프로젝트가 성립한다. `checks`는 테스트·요구사항 추적에 읽을 파일이나 폴더이며 기본값은 시작 파일이다. `requirements`는 구현·테스트와 대조할 요구사항 ID 목록이다. 각 지시어는 최대 한 번 쓴다. 문자열, 세미콜론, 주석은 Salus에서 익힌 표기를 사용한다. 단위, 잡별 우선순위, 대기 위치와 요구사항별 검증 함수는 해당 소스에서 읽는다. [실행과 검증 방법](usage.md#salproj로-프로그램과-검증-자료-공유하기)

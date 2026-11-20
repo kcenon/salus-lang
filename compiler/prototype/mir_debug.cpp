@@ -1,25 +1,25 @@
-// Source debugger sessions over the MIR interpreter.
+// MIR 인터프리터 위에서 동작하는 소스 디버거 세션이다.
 //
-// Both frontends observe the same interpreter hooks (mir::Debugger) on a
-// debug-lowered module. The terminal frontend decides itself where to stop
-// (breakpoints and stepping); the editor bridge reports every site and leaves
-// those decisions to the editor.
+// 두 프런트엔드는 디버그 로워링된 모듈에서 동일한 인터프리터 훅(mir::Debugger)을
+// 관찰한다. 터미널 프런트엔드는 어디서 멈출지(중단점과 단계 실행)를 스스로
+// 결정하고, 에디터 브리지는 모든 사이트를 보고하며 그 결정을
+// 에디터에 맡긴다.
 //
-// Editor bridge, a private contract for macOS and Linux: descriptor 3 carries
-// ASCII newline-terminated commands, descriptor 4 one flushed JSON object per line.
-//   {"event":"ready","lines":[...],"breakpointRules":true,"panicBreakpoints":true} waits for `go`
-//   {"event":"site","task":T,"frame":F,"depth":D,"line":L,"column":C}  waits
-//   {"event":"stack","frames":[...]} answers `stack` and stays paused
-//   {"event":"taskEnd","task":T}     does not wait
-//   `bp ID LINE<TAB>hHIT<TAB>cEXPR` checks a rule and replies with `bound`.
-//   `delbp ID` removes it. At a site `match` returns matching ids and error ids.
-//   `panic on` subscribes to panic events with site coordinates, a fixed kind
-//   and an unwinding flag. A panic accepts stack/go before any cleanup runs.
-//   `watch CELL` subscribes to committed changes of that AtomicI32. Each event accepts
-//   stack/go with the writer suspended at the exact store instruction.
-// Editor columns are one-based UTF-16 offsets in the compiled source snapshot. The interpreter masks strings of
-// every kind before a session sees them. Program I/O keeps descriptors 0-2, and
-// a closed channel ends the session instead of the process.
+// macOS와 Linux용 비공개 계약인 에디터 브리지이다. 디스크립터 3은
+// ASCII 줄바꿈으로 끝나는 명령을 전달하고, 디스크립터 4는 한 줄에 하나씩 플러시된 JSON 객체를 전달한다.
+//   {"event":"ready","lines":[...],"breakpointRules":true,"panicBreakpoints":true}는 `go`를 기다린다
+//   {"event":"site","task":T,"frame":F,"depth":D,"line":L,"column":C}는 기다린다
+//   {"event":"stack","frames":[...]}는 `stack`에 응답하고 일시 정지 상태를 유지한다
+//   {"event":"taskEnd","task":T}는 기다리지 않는다
+//   `bp ID LINE<TAB>hHIT<TAB>cEXPR`은 규칙을 검사하고 `bound`로 응답한다.
+//   `delbp ID`는 규칙을 제거한다. 사이트에서 `match`는 일치하는 id와 오류 id를 반환한다.
+//   `panic on`은 사이트 좌표, 고정된 kind, 되감기 플래그를 담은 패닉 이벤트를
+//   구독한다. 패닉은 정리 작업이 실행되기 전에 stack/go를 받는다.
+//   `watch CELL`은 해당 AtomicI32의 커밋된 변경을 구독한다. 각 이벤트는 기록자가
+//   정확히 저장 명령어에서 정지된 상태로 stack/go를 받는다.
+// 에디터 열은 컴파일된 소스 스냅숏 안의 1부터 시작하는 UTF-16 오프셋이다. 인터프리터는 세션이 보기 전에
+// 모든 종류의 문자열을 마스킹한다. 프로그램 I/O는 디스크립터 0-2를 유지하며,
+// 채널이 닫히면 프로세스가 아니라 세션이 끝난다.
 
 #include "mir_breakpoints.hpp"
 #include "mir_reload.hpp"
@@ -57,8 +57,8 @@ constexpr int command_fd = 3;
 constexpr int event_fd = 4;
 constexpr std::size_t command_limit = 4096;
 
-// Unwinds the running program once the client has ended the session. It is
-// not a Diagnostic, so no further Salus code, cleanup included, runs.
+// 클라이언트가 세션을 끝내면 실행 중인 프로그램을 되감는다. 이것은
+// Diagnostic이 아니므로 정리 작업을 포함해 더 이상의 Salus 코드는 실행되지 않는다.
 struct SessionEnded {};
 
 int positive_int(std::string_view text) {
@@ -85,13 +85,13 @@ const char* rule_message(std::string_view problem) {
 using editor::json_string;
 
 
-// Shared state of both frontends. Hooks arrive from one cooperative task at a
-// time; the mutex still orders them across the worker threads.
+// 두 프런트엔드의 공유 상태이다. 훅은 한 번에 하나의 협력적 태스크에서
+// 도착하지만, 뮤텍스가 여전히 작업자 스레드 사이에서 순서를 정한다.
 class Session : public Debugger {
 public:
     Session(LiveCode& code, std::ostream& out) : out_(out) { live = &code; }
 
-    // Runs before the program starts; false when the session already ended.
+    // 프로그램이 시작되기 전에 실행되며, 세션이 이미 끝났으면 false이다.
     virtual bool launch() = 0;
     virtual void finished() {}
     virtual void ended() {}
@@ -115,7 +115,7 @@ protected:
     bool break_panics_ = false;
 };
 
-// -- Editor bridge ------------------------------------------------------------
+// -- 에디터 브리지 ------------------------------------------------------------
 
 #if !defined(_WIN32)
 class EditorBridge final : public Session {
@@ -170,7 +170,7 @@ public:
             const std::lock_guard lock(mutex_);
             if (!ended_) emit(R"({"event":"taskEnd","task":)" + std::to_string(task) + '}');
         } catch (...) {
-            // A task end must not disturb the unwinding of its task.
+            // 태스크 종료가 해당 태스크의 되감기를 방해해서는 안 된다.
         }
     }
 
@@ -188,7 +188,8 @@ private:
                (live->current().id == 1 ? "" : ",\"revision\":" + std::to_string(at.revision));
     }
 
-    // bp ID LINE<TAB>hHIT<TAB>cCONDITION. Prefixes keep empty fields unambiguous.
+    // bp ID LINE<TAB>hHIT<TAB>cCONDITION. 접두사 덕분에 빈 필드도 모호하지 않다.
+    // 프로토콜 형식 오류와 명령 자체의 중단점 설정 실패를 구분한다. 후자는 bound 응답에 담아 편집기가 해당 중단점에 표시한다.
     bool bind(std::string_view fields) {
         const auto space = fields.find(' ');
         const auto first = fields.find('\t');
@@ -214,7 +215,7 @@ private:
         return array + ']';
     }
 
-    // Answers commands until `go`; false once the command channel has closed.
+    // `go`까지 명령에 응답하며, 명령 채널이 닫히면 false이다.
     bool serve(const DebugStack* stack, const DebugSite* at, const DebugEvaluate* evaluate) {
         std::optional<BreakpointMatches> matches;
         for (;;) {
@@ -244,7 +245,7 @@ private:
             if (*command == "stack" && !emit(stack_event(stack ? (*stack)() : std::vector<DebugFrame>{}))) {
                 return false;
             }
-            // Any other line is not part of the contract and is ignored.
+            // 그 밖의 줄은 계약에 속하지 않으므로 무시한다.
         }
     }
 
@@ -276,7 +277,7 @@ private:
         return event;
     }
 
-    // One command line without its terminator and surrounding blanks.
+    // 종결자와 앞뒤 공백을 제외한 명령 한 줄이다.
     std::optional<std::string> read_command() {
         for (;;) {
             const std::size_t newline = buffer_.find('\n');
@@ -300,9 +301,9 @@ private:
         }
     }
 
-    // Writes one event line. A closed channel fails the write instead of
-    // raising SIGPIPE: the signal is blocked in this thread around the write
-    // and a pending one it caused is consumed.
+    // 이벤트 한 줄을 쓴다. 채널이 닫혀 있으면 SIGPIPE를 발생시키는 대신
+    // 쓰기가 실패한다. 쓰기 동안 이 스레드에서 시그널을 차단하고,
+    // 그로 인해 보류된 시그널은 소비한다.
     bool emit(std::string event) {
         if (ended_) return false;
         event += '\n';
@@ -339,7 +340,7 @@ private:
 };
 #endif
 
-// -- Terminal frontend ----------------------------------------------------------
+// -- 터미널 프런트엔드 ----------------------------------------------------------
 
 constexpr std::string_view help_text =
     "commands:\n"
@@ -378,7 +379,7 @@ public:
             if (command.empty()) continue;
             if (command == "c" || command == "continue") return true;
             if (command == "s" || command == "step" || command == "n" || command == "next") {
-                mode_ = Mode::Step; // The first statement of the program.
+                mode_ = Mode::Step; // 프로그램의 첫 문장이다.
                 return true;
             }
             if (breakpoint_command(command, argument) || general_command(command)) continue;
@@ -404,7 +405,7 @@ public:
             if (task == task_) alive_ = false;
             if (!ended_ && task > 1) say("[task " + std::to_string(task) + " finished]");
         } catch (...) {
-            // A task end must not disturb the unwinding of its task.
+            // 태스크 종료가 해당 태스크의 되감기를 방해해서는 안 된다.
         }
     }
 
@@ -474,8 +475,8 @@ private:
                 }
                 continue;
             }
-            // Stepping follows the stopped task while it lives, and remembers
-            // the frame and its callers by their unique ids.
+            // 단계 실행은 정지된 태스크가 살아 있는 동안 그 태스크를 따라가며,
+            // 프레임과 그 호출자들을 고유 id로 기억한다.
             mode_ = mode;
             task_ = at.task;
             alive_ = true;
@@ -485,19 +486,19 @@ private:
         }
     }
 
-    // Step in stops at the next site of the task. Step over stops in the same
-    // frame or a caller it returns to, never in a callee, a recursive
-    // invocation or a later sibling call; step out only in a caller.
+    // step in은 태스크의 다음 사이트에서 멈춘다. step over는 같은 프레임이나
+    // 반환되어 돌아가는 호출자에서 멈추며, 피호출자, 재귀 호출, 이후의 형제 호출에서는
+    // 결코 멈추지 않는다. step out은 호출자에서만 멈춘다.
     bool stepped(const DebugSite& at) const {
         if (mode_ == Mode::Run) return false;
-        if (!alive_) return true; // No selected task, or it has finished: any task.
+        if (!alive_) return true; // 선택된 태스크가 없거나 이미 끝났으면 아무 태스크나 해당한다.
         if (at.task != task_) return false;
         if (mode_ == Mode::Step || callers_.empty()) return true;
         const std::size_t limit = mode_ == Mode::Over ? callers_.size() : callers_.size() - 1;
         return at.depth >= 1 && at.depth <= limit && callers_[at.depth - 1] == at.frame;
     }
 
-    // The first word of a command line and the trimmed rest.
+    // 명령 줄의 첫 단어와 공백을 다듬은 나머지 부분이다.
     static std::pair<std::string, std::string> split(std::string_view line) {
         constexpr std::string_view blanks = " \t\r";
         const auto trim = [&](std::string_view text) {
@@ -510,6 +511,7 @@ private:
         return {std::string(line.substr(0, gap)), std::string(trim(line.substr(gap)))};
     }
 
+    // 프로그램 출력을 먼저 비운 뒤 프롬프트를 띄운다. 입력이 EOF이면 nullopt를 돌려준다.
     std::optional<std::string> prompt() {
         out_.flush();
         ui_ << "(salus) " << std::flush;
@@ -663,9 +665,9 @@ private:
     std::map<std::int32_t, std::string> watches_;
     bool started_ = true;
     Mode mode_ = Mode::Run;
-    std::uint64_t task_ = 0;              // Selected task of the current step.
-    std::vector<std::uint64_t> callers_;  // Frame ids from depth one to the stepped frame.
-    bool alive_ = false;                  // The selected task has not finished.
+    std::uint64_t task_ = 0;              // 현재 단계에서 선택된 태스크이다.
+    std::vector<std::uint64_t> callers_;  // 깊이 1부터 단계 실행 중인 프레임까지의 프레임 id이다.
+    bool alive_ = false;                  // 선택된 태스크가 아직 끝나지 않았다.
 };
 
 } // namespace
@@ -681,6 +683,7 @@ bool editor_channels_open() {
 #endif
 }
 
+// 터미널과 편집기 모드는 같은 MIR 디버거를 서로 다른 입출력 경로로 구동한다. 프로그램 출력과 편집기 제어 메시지를 분리한다.
 bool debug(const Module& module, const std::string& path, std::string_view source, bool editor,
            std::ostream& out, std::ostream& audit, std::ostream* hits, const RunOptions& options, std::optional<int>* result,
            bool playback, std::vector<ReloadPoint>* reloads) {

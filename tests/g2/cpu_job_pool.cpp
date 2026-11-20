@@ -34,8 +34,8 @@ static std::optional<int> settled(std::future<int>& result) {
     }
 }
 
-// All four high-priority callbacks must enter before any can return. Repeat the gate with
-// the four lower-priority jobs to prove the same set of physical threads serves both waves.
+// 높은 우선순위 콜백 네 개가 모두 진입해야 어느 하나라도 반환할 수 있다. 낮은 우선순위 작업 네 개로
+// 같은 관문을 반복해 동일한 물리 스레드 집합이 두 차례 모두를 처리함을 증명한다.
 static void check_dispatch() {
     std::mutex mutex;
     std::condition_variable wake;
@@ -102,7 +102,7 @@ static void check_scope_aborts_busy_workers(const salus::WorkerPriorities& profi
                     if (*value == 0) throw salus::Diagnostic{pos, "E_RUNTIME", "busy batch failed"};
                     const auto deadline = std::chrono::steady_clock::now() + 5s;
                     while (std::chrono::steady_clock::now() < deadline) {
-                        salus::coop::poll_pool_job(); // Same safe point as a compiled pure kernel.
+                        salus::coop::poll_pool_job(); // 컴파일된 순수 커널과 같은 안전 지점이다.
                         std::this_thread::yield();
                     }
                     missed_cancel = true;
@@ -134,7 +134,7 @@ static void check_cancel() {
     bool full = false;
     try { pool.submit([] { return 0; }); } catch (const std::length_error&) { full = true; }
     pool.cancel_pending();
-    finish.set_value(); // Release the claimed job even if one of the following checks fails.
+    finish.set_value(); // 이어지는 검사 중 하나가 실패해도 점유한 작업을 해제한다.
     require(full && life.expired(), "handoff limit or cancellation lifetime");
     try { (void)unclaimed.get(); throw std::runtime_error("a cancelled handoff ran"); }
     catch (const std::future_error& error) {
@@ -145,6 +145,7 @@ static void check_cancel() {
     require(closed && active.get() == 9, "closed admission or in-flight result");
 }
 
+// 선호 큐가 비었을 때 차순위 작업을 가져오고, 다음 작업이 도착하면 올바른 워커가 깨어나는지 확인한다.
 static void check_worker_fallback_and_wakeup() {
     using enum salus::JobPriority;
     using Claim = CpuJobPool::Claim;
@@ -168,8 +169,8 @@ static void check_worker_fallback_and_wakeup() {
     release.set_value();
     require(first && fallback && busy.front().get() == 1, "idle worker did not take an eligible primary/fallback job");
     require(pool.claims() == 3 && pool.peak_active() == 2, "invalid physical claim count");
-    // Both threads can now park. Only one accepts Normal, so waking an arbitrary
-    // waiter can strand the new job when the other worker checks its own list.
+    // 이제 두 스레드 모두 대기할 수 있다. Normal을 받는 것은 하나뿐이므로 임의의 대기자를 깨우면
+    // 다른 워커가 자기 목록을 확인할 때 새 작업이 방치될 수 있다.
     for (std::uint64_t id = 4; id < 10; ++id) {
         std::this_thread::sleep_for(10ms);
         auto only = second(id, Normal);
@@ -202,6 +203,7 @@ static void check_worker_yield_preserves_claim_order() {
     require(pool.claims() == 3 && pool.peak_active() == 1, "a resumed calculation counted as a new claim");
 }
 
+// 워커가 일시 양보한 잡을 다시 큐에 넣기 전 취소되는 순서를 고정해 대기 중인 결과가 끝없이 남는 회귀를 잡는다.
 static void check_cancel_before_requeue() {
     using enum salus::JobPriority;
     using Claim = CpuJobPool::Claim;
@@ -220,7 +222,7 @@ static void check_cancel_before_requeue() {
         }},
         {2, High, [](Claim) { return 7; }}});
     const bool claimed = entered.get_future().wait_for(5s) == std::future_status::ready;
-    pool.cancel_queued(1); // The worker still owns the node, before its safe point.
+    pool.cancel_queued(1); // 안전 지점에 이르기 전이라 워커가 아직 노드를 소유한다.
     release.set_value();
     require(claimed && !settled(work[0]) && life.expired(), "cancelled calculation was requeued or retained its input");
     require(settled(work[1]) == 7 && attempts == 1,
@@ -244,9 +246,9 @@ static void check_cancel_after_requeue() {
         }},
         {3, High, [&](Claim) { ++runs[2]; return 3; }}});
     const bool held = entered.get_future().wait_for(5s) == std::future_status::ready;
-    pool.cancel_queued(1); // Already ran to a safe point and is back in its lane.
-    pool.cancel_queued(2); // Running to completion with no further yield.
-    pool.cancel_queued(3); // Never claimed.
+    pool.cancel_queued(1); // 이미 안전 지점까지 실행했고 자기 레인으로 돌아왔다.
+    pool.cancel_queued(2); // 더 이상 양보하지 않고 완료까지 실행한다.
+    pool.cancel_queued(3); // 점유된 적이 없다.
     release.set_value();
     require(held && !settled(work[0]) && settled(work[1]) == 2 && !settled(work[2]), "wrong cancellation outcomes");
     require(runs == std::array<unsigned, 3>{1, 1, 0} && pool.claims() == 2, "discarded work ran again");
@@ -301,7 +303,7 @@ static void check_worker_order_admission() {
     pool.cancel_queued(256);
     try { pool.submit_prioritized(3, {{257, Normal, [](Claim) { return 3; }}, {258, High, [](Claim) { return 4; }}}); }
     catch (const std::invalid_argument&) { invalid = true; }
-    // The invalid batch must have consumed neither of the two available queue slots.
+    // 잘못된 배치는 사용 가능한 큐 슬롯 두 개 중 어느 것도 소비하지 않았어야 한다.
     auto replacement = pool.submit_prioritized(3, {{259, Normal, [](Claim) { return 5; }},
                                                    {260, Normal, [](Claim) { return 6; }}});
     for (auto& result : replacement) queued.push_back(std::move(result));
@@ -315,8 +317,8 @@ static void check_worker_order_admission() {
     require(pool.claims() == 1, "a discarded callback was counted as running");
 }
 
-// A release counter that also acquires the pool mutex. Destruction under that
-// mutex would deadlock. The G2 driver bounds the whole test process.
+// 풀 뮤텍스도 획득하는 해제 카운터이다. 그 뮤텍스를 잡은 채 소멸하면
+// 교착 상태가 된다. G2 드라이버가 전체 테스트 프로세스의 시간을 제한한다.
 struct TrackedInput {
     TrackedInput(std::atomic_uint& count, CpuJobPool& owner) : released(count), pool(owner) {}
     ~TrackedInput() {
@@ -327,6 +329,7 @@ struct TrackedInput {
     CpuJobPool& pool;
 };
 
+// 종료와 제출이 겹치는 경계에서 캡처된 입력과 결과 대기자가 모두 정리되어야 한다. 일반 배정과 등급별 배정 양쪽을 같은 조건에서 확인한다.
 static void check_admission_during_shutdown(bool routed) {
     using enum salus::JobPriority;
     using Claim = CpuJobPool::Claim;
@@ -362,7 +365,7 @@ static void check_admission_during_shutdown(bool routed) {
         try {
             std::vector<std::future<int>> results;
             if (pair) {
-                // Only the Normal member has an available worker. The batch is admitted atomically.
+                // Normal 멤버만 사용 가능한 워커가 있다. 배치는 원자적으로 수락된다.
                 results = pool.submit_prioritized(id, {{id, Normal, callback(id, Normal)},
                                                        {id + 1, High, callback(id + 1, High)}});
             } else {
@@ -381,7 +384,7 @@ static void check_admission_during_shutdown(bool routed) {
     for (unsigned i = 0; i < held; ++i) active[i] = submit(i, High);
     for (auto& signal : entered)
         require(signal.get_future().wait_for(5s) == std::future_status::ready, "worker never reached the gate");
-    auto queued = submit(sentinel, High); // All eligible workers are still occupied.
+    auto queued = submit(sentinel, High); // 자격 있는 워커가 모두 아직 사용 중이다.
 
     std::array<std::vector<std::future<int>>, 2> attempts;
     std::array<std::promise<void>, 3> poised;

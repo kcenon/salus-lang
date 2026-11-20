@@ -1,63 +1,63 @@
-// Textual LLVM IR (opaque pointers, LLVM 16+) generator for the Salus MIR.
+// Salus MIR에서 LLVM 16 이상이 읽을 수 있는 텍스트 IR을 생성한다. 포인터는 불투명 포인터로 표현한다.
 //
-// Every MIR slot becomes an entry-block alloca; every MIR instruction that is
-// a jump target (or follows a terminator) starts a basic block named `pcN`.
-// Runtime checks branch to small failure blocks that report through the C ABI
-// runtime. Observation hooks (hits and results) are emitted, and declared,
-// only when requested.
+// 모든 MIR 슬롯은 진입 블록의 alloca가 되고, 점프 대상이거나 종결자 뒤에 오는
+// 모든 MIR 명령어는 `pcN`이라는 이름의 기본 블록을 시작한다.
+// 런타임 검사는 C ABI 런타임을 통해 보고하는 작은 실패 블록으로 분기한다.
+// 명령 적중이나 실행 결과의 추적을 요청했을 때만
+// 해당 관찰 함수를 선언하고 호출 코드를 생성한다.
 //
-// Copy arrays are opaque reference-counted runtime handles (`ptr`). Every
-// copy-array frame slot owns one counted reference (or null). Constructors
-// and array-returning calls hand an owned reference to their destination;
-// values read from slots or cells are borrowed and retained before being
-// stored. Functions with copy-array slots return through a shared `exit`
-// block that releases every frame reference after the (retained) return value
-// is saved.
+// 복사 배열은 불투명한 참조 카운트 런타임 핸들(`ptr`)이다. 모든
+// 복사 배열 프레임 슬롯은 카운트된 참조 하나(또는 null)를 소유한다. 생성자와
+// 배열을 반환하는 호출은 소유한 참조를 대상에 넘겨주며,
+// 슬롯이나 셀에서 읽은 값은 빌린 것이므로 저장하기 전에 retain한다.
+// 복사 배열 슬롯이 있는 함수는 공유 `exit` 블록을 통해 반환하며, 이 블록은
+// (retain된) 반환 값을 저장한 뒤 모든 프레임 참조를
+// 해제한다.
 //
-// Modules declaring structures additionally use move-only owned objects
-// (structs and arrays reaching a struct) through the salus_owned_* ABI, and
-// Salus panics become C++ exceptions (salus_raise). Every potentially
-// throwing call in a function holding resources is an `invoke` whose unwind
-// edge reaches one shared cleanup landing pad that drops live owners in
-// reverse allocation order (protected result last), releases copy arrays and
-// resumes. Scalar-only modules keep the original salus_fail fast path.
+// 구조체를 선언한 모듈에서는 구조체와 이를 원소로 포함하는 배열이 이동 전용 소유 객체다.
+// 이 객체는 salus_owned_* ABI를 사용하며, salus_raise는 Salus 패닉을 C++ 예외로 전달한다.
+// 자원을 보유한 함수에서 예외 가능성이 있는 호출은 `invoke`로 내린다.
+// 각 호출의 예외 경로는 같은 정리 블록으로 이어진다.
+// 여기서 살아 있는 소유자를 할당 역순으로 해제하며, 보호 중인 결과값은 마지막에 해제한다.
+// 이어서 복사 가능한 배열을 해제한 뒤 예외 전파를 재개한다.
+// 스칼라만 사용하는 모듈은 기존 salus_fail 경로를 사용한다.
 //
-// Modules using the cooperative scheduler (module.tasks) also take the
-// exception-based panic path. Channels and task scopes are session-scoped
-// opaque i32 handles managed by the C ABI runtime. Each spawn target gets one
-// callback `void (ptr box)` that unpacks the typed arguments stored by the
-// parent and calls the lowered target at depth 1. The native entry point then
-// hands a parameterless root thunk to salus_tasks_main, which owns the
-// schedule, the task hit hook and the final result hook.
+// 협력 스케줄러(module.tasks)를 사용하는 모듈도 예외 기반 패닉 경로를
+// 택한다. 채널과 태스크 스코프는 C ABI 런타임이 관리하는 세션 범위의
+// 불투명 i32 핸들이다. 각 spawn 대상은 부모가 저장한 타입 있는 인수를 풀어
+// 깊이 1에서 하향된 대상을 호출하는 콜백 `void (ptr box)` 하나를 받는다.
+// 이어서 네이티브 진입점은 매개변수 없는 루트 썽크를 salus_tasks_main에
+// 넘기며, salus_tasks_main은 스케줄, 태스크 적중 훅과 최종 결과 훅을
+// 소유한다.
 //
-// Timed scopes, the virtual clock and atomic cells (opaque i32 handles) are
-// plain C ABI calls; the shared scheduler records their hits and provides
-// seq_cst ordering. Expiry and cancellation polls are nonthrowing and branch
-// to their target when set, else continue in a fresh block. CancelReturn
-// releases the frame's copy arrays and returns a zero value without the
-// normal return hit.
+// 시간 제한 스코프, 가상 시계와 원자 셀(불투명 i32 핸들)은 일반 C ABI
+// 호출이다. 공유 스케줄러가 이들의 적중을 기록하고 seq_cst 순서를
+// 제공한다. 만료와 취소 폴링은 예외를 던지지 않으며, 설정되어 있으면 대상으로
+// 분기하고 그렇지 않으면 새 블록에서 계속한다. CancelReturn은
+// 프레임의 복사 배열을 해제하고 일반 반환 적중 없이 0 값을
+// 반환한다.
 //
-// Spatial points are inline `[3 x double]` values (24 bytes, align 8) built
-// and read with insertvalue/extractvalue; affine transforms are stateless i1
-// markers (always false). Distance calls the C ABI salus_hypot3.
+// 공간 점은 insertvalue/extractvalue로 만들고 읽는 인라인 `[3 x double]`
+// 값(24바이트, 정렬 8)이다. 아핀 변환은 상태 없는 i1 표지(항상 false)다.
+// 거리는 C ABI salus_hypot3을 호출한다.
 //
-// Text, Phi and PatientId values are `ptr` handles to a runtime text header
-// { i64 references, ptr bytes, i64 size }. Language literals are immortal
-// constant headers (references = 0) over the pooled byte arrays. Modules
-// using checked f-strings (Op::Format) may hold dynamic, reference-counted
-// text: those modules take the exception-based panic path, and every text
-// frame slot is counted exactly like a copy array (null-initialized, retained
-// on borrowed stores, released at exit, cancellation and unwinding). Plain
-// modules keep text as borrowed immortal literals with no retain/release.
-// A format builds its result through salus_format_new/salus_format_append,
-// passing the address of each checked operand slot with its static display
-// kind; the builder is parked in a frame slot so unwinding releases it.
+// Text, Phi, PatientId 값은 런타임 텍스트 헤더를 가리키는 `ptr` 핸들이다.
+// 헤더 구조는 { i64 references, ptr bytes, i64 size }다.
+// 문자열 리터럴의 상수 헤더는 공유 바이트 배열을 가리키며 references = 0으로 수명 제한이 없음을 표시한다.
+// 검사를 마친 f-문자열(Op::Format)을 사용하는 모듈은 참조 횟수를 세는 동적 텍스트도 다룬다.
+// 이 모듈에서는 패닉을 예외로 전달한다. 텍스트 프레임 슬롯의 수명 규칙은 복사 가능한 배열과 같다.
+// 슬롯을 null로 초기화하고 빌린 값을 저장할 때 참조를 하나 얻는다.
+// 함수 종료, 취소, 예외 처리 때 참조를 놓는다. 다른 모듈은 수명 제한이 없는 리터럴을 빌려 사용하므로
+// 텍스트 참조 횟수를 조정할 필요가 없다.
+// 포맷 결과는 salus_format_new와 salus_format_append로 만든다.
+// 각 피연산자에 대해 검사한 슬롯 주소와 정적으로 결정한 표시 종류를 함께 전달한다.
+// 조립 중인 텍스트를 프레임 슬롯에 두므로 예외가 발생해도 정리된다.
 //
-// The text builtins io::read_line and text::field also produce owned dynamic
-// text, so they enable the same counted-text discipline as Op::Format. Their
-// operands are exactly str slots (protected text is never accepted), loaded
-// left to right and borrowed for the duration of the C ABI call. read_line
-// returns null on failure and the call site raises the runtime panic.
+// 텍스트 내장 함수 io::read_line과 text::field도 소유된 동적 텍스트를
+// 만들므로 Op::Format과 같은 계수 텍스트 규율을 활성화한다. 이들의
+// 피연산자는 정확히 str 슬롯이며(보호 텍스트는 절대 허용하지 않는다), 왼쪽에서
+// 오른쪽으로 로드되어 C ABI 호출 동안 빌려진다. read_line은
+// 실패 시 null을 반환하고 호출 지점이 런타임 패닉을 일으킨다.
 
 #include "mir.hpp"
 #include "schedule_path.hpp"
@@ -94,6 +94,7 @@ constexpr std::string_view kEntryThunk = "@salus.entry";
 constexpr std::string_view kPersonality = "@__gxx_personality_v0";
 constexpr std::string_view kResultUnitShim = "@salus.result_unit";
 
+// 타입 검사를 지난 MIR의 모순은 백엔드 내부 오류다. 이 지점에서 중단해 잘못된 IR이 실행 파일로 이어지는 일을 막는다.
 [[noreturn]] void invalid(const std::string& what) {
     throw std::logic_error("emit_llvm: " + what);
 }
@@ -107,7 +108,7 @@ std::string llvm_type(Type type) {
     case Type::Bool: return "i1";
     case Type::Text:
     case Type::Phi:
-    case Type::PatientId: return "ptr"; // Text header handle.
+    case Type::PatientId: return "ptr"; // 텍스트 헤더 핸들이다.
     case Type::Array: return "ptr";
     case Type::Struct: return "ptr";
     case Type::Channel:
@@ -116,7 +117,7 @@ std::string llvm_type(Type type) {
     case Type::PointLps:
     case Type::PointRas: return std::string(kPointType);
     case Type::AffineLpsRas:
-    case Type::AffineRasLps: return "i1";       // Stateless marker, always false.
+    case Type::AffineRasLps: return "i1";       // 상태 없는 표지이며 항상 false다.
     }
     invalid("unknown type");
 }
@@ -133,8 +134,8 @@ std::string task_symbol(std::size_t index) {
     return "@salus.task." + std::to_string(index);
 }
 
-// Bytes inside an LLVM c"..." literal: printable ASCII except quote and
-// backslash verbatim, everything else as a two-digit hex escape.
+// LLVM c"..." 리터럴 안의 바이트: 따옴표와 백슬래시를 제외한 출력 가능한 ASCII는
+// 그대로 두고, 나머지는 모두 두 자리 16진 이스케이프로 쓴다.
 std::string escape_bytes(std::string_view bytes) {
     std::string out;
     out.reserve(bytes.size());
@@ -151,7 +152,7 @@ std::string escape_bytes(std::string_view bytes) {
     return out;
 }
 
-// Exact IEEE-754 bit pattern, preserving signed zero.
+// 부호 있는 0을 보존하는 정확한 IEEE-754 비트 패턴이다.
 std::string double_bits(double value) {
     const auto bits = std::bit_cast<std::uint64_t>(value);
     std::string out = "0x";
@@ -185,7 +186,7 @@ std::string position_args(Position pos) {
     return "i32 " + std::to_string(pos.line) + ", i32 " + std::to_string(pos.column);
 }
 
-// Private immutable byte arrays, deduplicated and numbered in first-use order.
+// 중복을 제거하고 처음 사용한 순서로 번호를 매긴 비공개 불변 바이트 배열이다.
 class ConstantPool {
 public:
     std::string bytes(const std::string& data) {
@@ -198,8 +199,8 @@ public:
         return bytes(terminated);
     }
 
-    // One immortal text header (references = 0) per unique language string,
-    // pointing at the pooled bytes.
+    // 고유한 언어 문자열마다 풀링된 바이트를 가리키는
+    // 불멸 텍스트 헤더(references = 0) 하나를 둔다.
     std::string text(const std::string& data) {
         const auto index = intern(data);
         text_headers_.insert(index);
@@ -238,7 +239,7 @@ private:
     std::set<std::size_t> text_headers_;
 };
 
-// Which external functions the generated code actually references.
+// 생성된 코드가 실제로 참조하는 외부 함수를 나타낸다.
 struct RuntimeUse {
     bool write_i32 = false;
     bool write_range = false;
@@ -303,6 +304,7 @@ struct RuntimeUse {
     bool text_byte_len = false;
     bool text_contains_only = false;
 
+    // 모듈에서 필요한 런타임 연산을 수집해 해당 LLVM 선언을 출력한다. 관측 기능을 쓰지 않는 코드에는 그 호출이 필요 없다.
     void emit(std::ostream& out) const {
         const std::pair<bool, std::string_view> declarations[] = {
             {write_i32, "declare void @salus_write_i32(i32)"},
@@ -385,17 +387,17 @@ struct Context {
     const Module& module;
     std::string_view source;
     bool hits;
-    bool owning; // Structures, tasks or dynamically formatted text require unwinding.
+    bool owning; // 구조체, 태스크 또는 동적으로 포맷된 텍스트는 되감기를 요구한다.
     bool dynamic_text;
     ConstantPool& pool;
     RuntimeUse& runtime;
     const std::vector<bool>& ahead_kernels;
-    // LLVM function attributes precede the optional personality clause.
+    // LLVM 함수 속성은 선택적 personality 절보다 앞에 온다.
     std::string_view attributes;
 };
 
-// A user destructor can halt the process on double panic. Defer its entire calling
-// chain until its logical turn. Only drop-free job kernels and their helpers need polls.
+// 사용자 소멸자는 이중 패닉 시 프로세스를 정지시킬 수 있다. 그 호출 체인 전체를
+// 논리적 차례가 올 때까지 미룬다. drop이 없는 작업 커널과 그 보조 함수만 폴링이 필요하다.
 std::vector<bool> ahead_kernels(const Module& module, std::vector<Index> job_targets) {
     const auto count = module.functions.size();
     std::vector<bool> eligible(count, false);
@@ -521,7 +523,7 @@ public:
         for (Index p = 0; p < fn_.parameters; ++p) {
             const std::string param = "%p" + std::to_string(p);
             if (is_counted(fn_.slots[p])) {
-                retain(param, fn_.slots[p]); // Arguments arrive borrowed.
+                retain(param, fn_.slots[p]); // 인수는 빌린 상태로 도착한다.
             }
             line("store " + llvm_type(fn_.slots[p]) + ' ' + param + ", ptr " + slot_name(p));
         }
@@ -562,10 +564,10 @@ private:
     unsigned next_temp_ = 0;
     unsigned next_label_ = 0;
     bool open_ = false;
-    bool has_counted_slots_ = false; // Any counted frame reference (copy arrays, dynamic text, builder).
-    bool format_slot_ = false;     // %fmt parks the format builder under construction.
+    bool has_counted_slots_ = false; // 계수되는 모든 프레임 참조(복사 배열, 동적 텍스트, 빌더)다.
+    bool format_slot_ = false;     // %fmt는 생성 중인 포맷 빌더를 보관한다.
     bool exit_used_ = false;
-    bool cleanup_ = false;   // Throwing calls are invokes unwinding to %lpad.
+    bool cleanup_ = false;   // 예외를 던지는 호출은 %lpad로 되감기는 invoke다.
     bool lpad_used_ = false;
     std::vector<bool> leader_;
     std::vector<bool> job_poll_;
@@ -585,10 +587,10 @@ private:
 
     bool is_copy_array(Type type) const { return is_array(type) && !owns_type(type); }
 
-    // Dynamic text only exists in modules using Op::Format, Op::ReadLine or Op::TextField.
+    // 동적 텍스트는 Op::Format, Op::ReadLine 또는 Op::TextField를 사용하는 모듈에만 존재한다.
     bool is_counted_text(Type type) const { return ctx_.dynamic_text && is_text_like(type); }
 
-    // Frame values holding one counted runtime reference (or null).
+    // 계수되는 런타임 참조 하나(또는 null)를 담는 프레임 값이다.
     bool is_counted(Type type) const { return is_copy_array(type) || is_counted_text(type); }
 
     void find_leaders() {
@@ -606,13 +608,13 @@ private:
         };
         for (Index pc = 0; pc < fn_.code.size(); ++pc) {
             const auto& ins = fn_.code[pc];
-            // A recursive computation can outlive the scope without a single backward jump.
+            // 재귀 계산은 역방향 점프 하나 없이도 스코프보다 오래 지속될 수 있다.
             if (ins.op == Op::Call && ctx_.ahead_kernels[index_]) job_poll_[0] = true;
             if (ins.op == Op::Branch) {
                 mark(ins.target, pc);
                 mark(ins.otherwise, pc);
             } else if (ins.op == Op::Jump || ins.op == Op::JumpExpired || ins.op == Op::JumpCancelled) {
-                mark(ins.target, pc); // Conditional jumps fall through into a fresh block.
+                mark(ins.target, pc); // 조건 점프는 새 블록으로 이어진다.
             }
         }
     }
@@ -677,10 +679,10 @@ private:
         line("call void @salus_array_release(ptr " + handle + ")");
     }
 
-    // Emits a call that may raise a Salus panic. In a function holding
-    // resources it becomes an invoke unwinding to the frame cleanup pad and
-    // the emission continues in the fresh normal-return block. Returns the
-    // result value name (empty for void).
+    // Salus 패닉을 일으킬 수 있는 호출을 생성한다. 자원을 가진 함수에서는
+    // 프레임 정리 패드로 되감기는 invoke가 되고, 생성은 새 정상 반환
+    // 블록에서 계속된다. 결과 값 이름을 반환한다
+    // (void이면 빈 값).
     std::string throwing_call(const std::string& result_type, std::string_view callee,
                               const std::string& arguments) {
         std::string result;
@@ -701,15 +703,15 @@ private:
         return result;
     }
 
-    // Destroys an owned object (null is silent) on the normal path.
+    // 정상 경로에서 소유된 객체를 파괴한다(null이면 아무 일도 하지 않는다).
     void drop_owned(const std::string& handle) {
         ctx_.runtime.owned_drop = true;
         throwing_call("void", "@salus_owned_drop", "ptr " + handle + ", i32 %depth");
     }
 
-    // Stores a value of any type. Copy-array values replace the slot's
-    // counted reference: borrowed values are retained first, owned ones
-    // transferred, and the previous reference is released afterwards.
+    // 임의 타입의 값을 저장한다. 복사 배열 값은 슬롯의
+    // 계수 참조를 대체한다. 빌린 값은 먼저 retain하고, 소유된 값은
+    // 이전하며, 이전 참조는 그 뒤에 release한다.
     void assign(Index dst, Type type, const std::string& value, bool owned) {
         if (!is_counted(type)) {
             store(dst, type, value);
@@ -733,8 +735,8 @@ private:
         release(old, type);
     }
 
-    // Places a freshly produced owned object into its destination, or drops
-    // it when the result is discarded.
+    // 새로 만든 소유 객체를 목적지에 두거나, 결과가 버려지면
+    // drop한다.
     void place_owned(Index dst, Type type, const std::string& handle) {
         if (dst == none) {
             drop_owned(handle);
@@ -779,7 +781,7 @@ private:
         open_ = false;
     }
 
-    // Continues in a fresh block when `ok` holds; otherwise reports and exits.
+    // `ok`가 성립하면 새 블록에서 계속하고, 그렇지 않으면 보고 후 종료한다.
     void check(const std::string& ok, Position pos, std::string_view panic, std::string_view message) {
         const std::string pass = fresh_label();
         const std::string reject = fresh_label();
@@ -792,7 +794,7 @@ private:
         start_block(pass);
     }
 
-    // Fails unless `value` is a finite f64.
+    // `value`가 유한한 f64가 아니면 실패한다.
     void require_finite(const std::string& value, Position pos, std::string_view message) {
         ctx_.runtime.fabs = true;
         const std::string magnitude = temp();
@@ -819,7 +821,7 @@ private:
             store(ins.dst, Type::Bool, ins.integer != 0 ? "true" : "false");
             return;
         case Op::String:
-            // Immortal literal header: ownership transfer is a no-op.
+            // 불멸 리터럴 헤더이므로 소유권 이전은 아무 일도 하지 않는다.
             assign(ins.dst, Type::Text, ctx_.pool.text(ins.text), true);
             return;
         case Op::Format:
@@ -869,7 +871,7 @@ private:
             if (slot_type(src) != Type::Text) {
                 invalid("Protect operand must be text");
             }
-            assign(ins.dst, Type::Phi, load(src), false); // Shares the borrowed text.
+            assign(ins.dst, Type::Phi, load(src), false); // 빌린 텍스트를 공유한다.
             return;
         }
         case Op::MakeRange: case Op::RangeHasNext: case Op::RangeTake:
@@ -999,14 +1001,14 @@ private:
             line("unreachable");
             open_ = false;
             return;
-        case Op::Site: // Normal lowering never emits debug sites.
+        case Op::Site: // 일반 하향은 디버그 지점을 절대 생성하지 않는다.
             invalid("debug-lowered MIR cannot be compiled");
         }
         invalid("unknown instruction");
     }
 
-    // Copy and Bind: copies for copyable values, moves (clearing the source)
-    // for move-only ones.
+    // Copy와 Bind: 복사 가능한 값은 복사하고, 이동 전용 값은
+    // 이동한다(원본을 비운다).
     void copy(const Instruction& ins) {
         const Index src = arg(ins, 0);
         const Type type = slot_type(src);
@@ -1076,6 +1078,7 @@ private:
         }
     }
 
+    // LLVM의 부호 있는 나눗셈을 내보내기 전에 0인 분모와 최솟값 ÷ −1을 검사한다. 각각 Salus의 다른 패닉으로 보고할 수 있다.
     void i32_arithmetic(const Instruction& ins, const std::string& a, const std::string& b) {
         const std::string overflow = "i32 overflow in `" + ins.text + "`";
         std::string result;
@@ -1129,14 +1132,14 @@ private:
         store(ins.dst, Type::F64, result);
     }
 
-    // Unit conversion: multiplies by the constant factor, then adds the affine
-    // offset, no arithmetic hit. A factor of exactly 1 or an offset of exactly 0
-    // is skipped, so a scale-only conversion keeps its single fmul and signed
-    // zeros survive. The fmul and fadd carry no fast-math flags (in particular
-    // no `contract`), and when both are present the rounded product makes a
-    // volatile round trip through the destination slot (an entry-block alloca)
-    // before the fadd. Even a driver forcing -ffp-contract=fast therefore
-    // cannot fuse them into an FMA, matching the AST interpreter and the VM.
+    // 단위 변환: 상수 계수를 곱한 뒤 아핀 오프셋을 더하며, 산술 적중은
+    // 없다. 계수가 정확히 1이거나 오프셋이 정확히 0이면 해당 연산을
+    // 생략하므로 배율만 있는 변환은 fmul 하나만 유지하고 부호 있는 0도
+    // 보존된다. fmul과 fadd에는 fast-math 플래그가 없으며(특히
+    // `contract`가 없다), 둘 다 있으면 반올림된 곱은 fadd 전에 목적지 슬롯(진입 블록 alloca)을
+    // 거쳐 volatile 왕복을 한다. 따라서 -ffp-contract=fast를 강제하는
+    // 드라이버도 이들을 FMA로 융합할 수 없으며,
+    // AST 인터프리터 및 VM과 일치한다.
     void scale(const Instruction& ins) {
         const Index src = arg(ins, 0);
         if (slot_type(src) != Type::F64) {
@@ -1233,8 +1236,9 @@ private:
         return cell;
     }
 
-    // Inline {first, exclusive stop, inclusive spelling}. Only the private
-    // iterator copy advances. All i32 endpoints and their successors fit i64.
+    // 인라인 {first, exclusive stop, inclusive spelling}이다. 비공개
+    // 반복자 복사본만 전진한다. 모든 i32 끝점과 그 후속 값은 i64에 들어맞는다.
+    // 포함 구간도 넓은 정수의 배타적 종료 경계로 표현한다. 끝값이 i32 최댓값이어도 마지막 원소 다음을 나타낼 수 있다.
     void range(const Instruction& ins) {
         const auto cursor = arg(ins, 0);
         if (ins.op == Op::MakeRange) {
@@ -1282,14 +1286,14 @@ private:
         return object;
     }
 
-    // Stores one child of a freshly allocated aggregate. Move-only children
-    // are transferred out of their source slot; copy arrays are retained.
+    // 새로 할당한 집합체의 자식 하나를 저장한다. 이동 전용 자식은
+    // 원본 슬롯에서 이전되고, 복사 배열은 retain된다.
     void store_child(const std::string& object, std::int32_t index, Type type, Index src) {
         if (slot_type(src) != type) invalid("aggregate member type mismatch");
         const std::string value = load(src);
         const std::string cell = owned_cell(object, std::to_string(index));
         if (is_counted(type)) {
-            retain(value, type); // The cell owns its own reference.
+            retain(value, type); // 셀은 자신의 참조를 소유한다.
         }
         line("store " + llvm_type(type) + ' ' + value + ", ptr " + cell);
         using salus::native::OwnedChild;
@@ -1343,13 +1347,14 @@ private:
                 invalid("array element type mismatch");
             }
             const std::string value = load(src);
-            if (is_counted(shape.element)) retain(value, shape.element); // One owned reference per physical cell.
+            if (is_counted(shape.element)) retain(value, shape.element); // 물리 셀마다 소유 참조 하나를 둔다.
             const std::string cell = array_at(handle, std::to_string(i));
             line("store " + llvm_type(shape.element) + ' ' + value + ", ptr " + cell);
         }
         assign(ins.dst, type, handle, true);
     }
 
+    // 부호 없는 비교를 사용하면 음수 첨자도 큰 값으로 판정된다. 한 번의 범위 검사로 음수와 배열 길이 이상을 모두 거른다.
     void index_array(const Instruction& ins) {
         if (ins.args.size() != 2) {
             invalid("array index takes exactly two operands");
@@ -1380,7 +1385,7 @@ private:
                 line("store ptr null, ptr " + cell);
                 place_owned(ins.dst, shape.element, value);
             } else {
-                store(ins.dst, shape.element, value); // Borrowed until the receiver is released.
+                store(ins.dst, shape.element, value); // 수신자가 해제될 때까지 빌린 상태다.
             }
             return;
         }
@@ -1420,8 +1425,8 @@ private:
         place_owned(ins.dst, type, object);
     }
 
-    // Field borrows move-only children and copies copyable ones; TakeField
-    // moves the child out and clears its cell.
+    // Field는 이동 전용 자식은 빌리고 복사 가능한 자식은 복사한다. TakeField는
+    // 자식을 꺼내 이동하고 그 셀을 비운다.
     void field(const Instruction& ins) {
         const Index src = arg(ins, 0);
         const auto& shape = structure_of(ctx_.module, slot_type(src));
@@ -1434,11 +1439,11 @@ private:
             line("store ptr null, ptr " + cell);
             place_owned(ins.dst, type, value);
         } else {
-            assign(ins.dst, type, value, false); // Borrow a move-only field or retain a shared copy array.
+            assign(ins.dst, type, value, false); // 이동 전용 필드를 빌리거나 공유 복사 배열을 retain한다.
         }
     }
 
-    // Drops owning slots in operand order, clearing each before destruction.
+    // 소유 슬롯을 피연산자 순서대로 drop하며, 파괴 전에 각 슬롯을 비운다.
     void drop(const Instruction& ins) {
         for (Index slot : ins.args) {
             if (!owns_type(slot_type(slot))) invalid("drop requires a move-only slot");
@@ -1448,7 +1453,7 @@ private:
         }
     }
 
-    // ---- Cooperative tasks: channels, scopes and spawns -------------------
+    // ---- 협력 태스크: 채널, 스코프와 spawn -------------------
 
     void task_call(const Instruction& ins, const char* callee, Type result,
                    std::initializer_list<Type> parameters) {
@@ -1462,7 +1467,7 @@ private:
         }
         args += position_args(ins.pos);
         if (result == Type::Bool) {
-            // C ABI flags are i32; the MIR result is an i1 (or discarded).
+            // C ABI 플래그는 i32이고, MIR 결과는 i1이다(또는 버려진다).
             const std::string flag = throwing_call("i32", callee, args);
             if (ins.dst == none) return;
             const std::string value = temp();
@@ -1474,8 +1479,8 @@ private:
         store(ins.dst, result, throwing_call(llvm_type(result), callee, args));
     }
 
-    // JumpExpired(scope) / JumpCancelled(): nonthrowing polls branching to
-    // the target when nonzero, otherwise falling through (no branch hits).
+    // JumpExpired(scope) / JumpCancelled(): 예외를 던지지 않는 폴링으로, 0이 아니면
+    // 대상으로 분기하고 그렇지 않으면 다음으로 진행한다(분기 적중 없음).
     void poll_jump(const Instruction& ins) {
         if (!ctx_.module.tasks) invalid("task operation in a module without tasks");
         if (ins.dst != none) invalid("conditional jump has no result");
@@ -1500,9 +1505,9 @@ private:
         start_block(next);
     }
 
-    // Propagates cancellation: the MIR already emitted the normal drops, so
-    // only the frame's copy-array references are released before returning a
-    // zero value, bypassing the return hit, postconditions and %retval.
+    // 취소를 전파한다. MIR이 이미 일반 drop을 생성했으므로
+    // 반환 전에 프레임의 복사 배열 참조만 해제하고 0 값을 반환하며,
+    // 반환 적중, 사후 조건과 %retval을 우회한다.
     void cancel_return(const Instruction& ins) {
         if (!ctx_.module.tasks) invalid("task operation in a module without tasks");
         if (ins.dst != none || !ins.args.empty()) invalid("cancel return takes no operands");
@@ -1515,8 +1520,8 @@ private:
         open_ = false;
     }
 
-    // Packs the evaluated arguments into a runtime-owned box and submits the
-    // target's callback. Copy arrays are stored and retained by the runtime.
+    // 평가된 인수를 런타임 소유 상자에 담고 대상의
+    // 콜백을 제출한다. 복사 배열은 런타임이 저장하고 retain한다.
     void spawn(const Instruction& ins) {
         if (!ctx_.module.tasks) invalid("task operation in a module without tasks");
         if (ins.dst != none) invalid("spawn has no result");
@@ -1596,7 +1601,7 @@ private:
             throwing_call("void", "@salus_check_call",
                           "i32 %depth, ptr " + ctx_.pool.c_string(callee.name) + ", ptr " +
                               ctx_.pool.c_string(ctx_.source) + ", " + position_args(ins.pos));
-            // Transfer move-only arguments owned by the callee.
+            // 피호출자가 소유하는 이동 전용 인수를 이전한다.
             for (std::size_t k = 0; k < ins.args.size(); ++k) {
                 if (owns_type(callee.slots[k])) {
                     clear(ins.args[k]);
@@ -1704,12 +1709,12 @@ private:
         invalid("print of unit value");
     }
 
-    // Checked f-string: every operand is validated against its static
-    // display kind before any code is emitted, then a fresh builder receives
-    // one append per operand (the address of the checked frame slot plus its
-    // label). No user code runs between the appends. The builder is parked in
-    // %fmt so an unwinding append releases it; the finished text owns one
-    // reference and is transferred into the destination.
+    // 검사를 마친 f-문자열의 각 피연산자는 코드를 생성하기 전에 정적 표시 종류와 대조한다.
+    // 새 빌더에 피연산자를 순서대로 한 번씩 덧붙인다.
+    // 각 호출에 검사된 프레임 슬롯의 주소와 표시 레이블을 넘긴다.
+    // 두 호출 사이에는 사용자 코드가 실행되지 않는다.
+    // 빌더는 %fmt에 두므로 덧붙이는 도중 예외가 발생해도 해제된다.
+    // 완성된 텍스트는 참조 하나를 소유하며, 그 참조를 목적지로 넘긴다.
     void format(const Instruction& ins) {
         using salus::native::FormatKind;
         if (ins.format_units.size() != ins.args.size()) invalid("format unit count does not match its operands");
@@ -1746,11 +1751,11 @@ private:
                           "ptr " + builder + ", i32 " + std::to_string(static_cast<std::int32_t>(kind)) +
                           ", ptr " + slot_name(slot) + ", ptr " + bytes + ", i64 " + std::to_string(label.size()));
         }
-        line("store ptr null, ptr " + parked); // Ownership leaves the builder slot.
+        line("store ptr null, ptr " + parked); // 소유권이 빌더 슬롯을 떠난다.
         assign(ins.dst, Type::Text, builder, true);
     }
 
-    // Text operands are borrowed through the call. Text results carry one new reference.
+    // 텍스트 피연산자는 호출 동안 빌려진다. 텍스트 결과는 새 참조 하나를 가진다.
     void text_call(const Instruction& ins, const char* callee, bool& used, Type result,
                    std::initializer_list<Type> parameters) {
         if (ins.args.size() != parameters.size()) invalid("text operation arity mismatch");
@@ -1784,7 +1789,7 @@ private:
         }
     }
 
-    // ---- Spatial values: inline [3 x double] points, i1 affine markers ----
+    // ---- 공간 값: 인라인 [3 x double] 점, i1 아핀 표지 ----
 
     using PointParts = std::array<std::string, 3>;
 
@@ -1830,6 +1835,7 @@ private:
         store(ins.dst, type, "false");
     }
 
+    // 변환 방향이 점의 좌표계를 결정하며, LPS/RAS가 맞지 않으면 MIR 오류로 처리한다.
     void apply_affine(const Instruction& ins) {
         if (ins.args.size() != 2) invalid("affine application takes exactly two operands");
         const Index transform = arg(ins, 0);
@@ -1940,8 +1946,8 @@ private:
             const Index src = arg(ins, 0);
             if (slot_type(src) != fn_.result) invalid("return type mismatch");
             value = load(src);
-            if (is_counted(fn_.result)) retain(value, fn_.result); // Transferred to the caller after frame cleanup.
-            if (owns_type(fn_.result)) clear(src);       // Moved to the caller.
+            if (is_counted(fn_.result)) retain(value, fn_.result); // 프레임 정리 후 호출자에게 이전된다.
+            if (owns_type(fn_.result)) clear(src);       // 호출자에게 이동된다.
             if (has_counted_slots_) line("store " + llvm_type(fn_.result) + ' ' + value + ", ptr %retval");
         }
         hit("mir.return", ins.pos);
@@ -1956,8 +1962,8 @@ private:
         open_ = false;
     }
 
-    // Releases every counted frame reference: copy arrays, dynamic text slots
-    // and a pending format builder (null references are no-ops).
+    // 계수되는 모든 프레임 참조를 해제한다: 복사 배열, 동적 텍스트 슬롯
+    // 및 대기 중인 형식 빌더(null 참조는 아무 일도 하지 않는다).
     void release_counted_slots() {
         for (Index s = 0; s < fn_.slots.size(); ++s) {
             if (is_counted(fn_.slots[s])) {
@@ -1973,7 +1979,7 @@ private:
         }
     }
 
-    // Shared normal-return path for frame-owned references.
+    // 프레임 소유 참조를 위한 공유 정상 반환 경로다.
     void emit_exit() {
         start_block("exit");
         release_counted_slots();
@@ -1995,8 +2001,8 @@ private:
         line("call void @salus_owned_drop(ptr " + value + ", i32 %depth)");
     }
 
-    // Exceptional frame cleanup: live owners in reverse allocation order,
-    // the protected result last, then every shared reference.
+    // 예외 프레임 정리: 살아 있는 소유자를 할당 역순으로 해제하고,
+    // 보호된 결과를 마지막으로 해제한 뒤, 모든 공유 참조를 해제한다.
     void emit_landing_pad() {
         start_block("lpad");
         line("%lp = landingpad { ptr, i32 } cleanup");
@@ -2014,8 +2020,8 @@ private:
     }
 };
 
-// Implicit destructor entry: recursion check against the declaration, then the
-// lowered destructor body one frame deeper with a borrowed self.
+// 암시적 소멸자 진입점: 선언에 대해 재귀를 검사한 다음,
+// 빌린 self로 한 프레임 더 깊이 낮춘 소멸자 본문을 실행한다.
 void emit_destructor_callback(const Context& ctx, Index function, std::ostream& out) {
     const Function& dtor = ctx.module.functions.at(function);
     if (dtor.parameters != 1 || dtor.slots.empty() || dtor.slots[0].kind != Type::Struct) {
@@ -2036,6 +2042,7 @@ void emit_destructor_callback(const Context& ctx, Index function, std::ostream& 
     out << "  ret void\n}\n\n";
 }
 
+// 소멸자를 부른 경로가 정상 종료인지 패닉 정리인지 관측에 남긴다. 같은 효과를 내도 잘못된 정리 경로로 실행된 경우를 구별할 수 있다.
 void emit_drop_hit(const Context& ctx, std::ostream& out) {
     ctx.runtime.hit = true;
     const std::string normal = ctx.pool.c_string("mir.drop.normal");
@@ -2068,8 +2075,8 @@ void emit_main(const Context& ctx, bool result, std::ostream& out) {
     const Module& module = ctx.module;
     RuntimeUse& runtime = ctx.runtime;
     const Function& entry = module.functions[module.entry];
-    // Exception-based modules (structures or dynamic text) catch Salus panics
-    // in salus_try_main after the frames have unwound and released.
+    // 예외 기반 모듈(구조체나 동적 텍스트)은 프레임이 풀리고 해제된 뒤
+    // salus_try_main에서 Salus 패닉을 잡는다.
     const bool guarded = ctx.owning;
     if (guarded) out << "define internal i32 " << kEntryThunk;
     else out << "define i32 @main";
@@ -2099,9 +2106,9 @@ void emit_main(const Context& ctx, bool result, std::ostream& out) {
     out << "  ret i32 %status\n}\n";
 }
 
-// Task entry for one spawn target: unpacks the typed argument cells of the
-// runtime-owned box and runs the lowered target as a fresh root frame. The
-// callee prologue retains its copy-array parameters; the box keeps its own.
+// spawn 대상 하나의 태스크 진입점: 런타임 소유 상자의 타입이 지정된 인자 셀을 풀고,
+// 낮춘 대상을 새 루트 프레임으로 실행한다. 피호출자 프롤로그는
+// 자신의 복사 배열 매개변수를 retain하며, 상자는 자신의 것을 유지한다.
 void emit_task_callback(const Context& ctx, Index function, std::ostream& out) {
     if (function >= ctx.module.functions.size()) invalid("spawn target out of range");
     const Function& target = ctx.module.functions[function];
@@ -2128,9 +2135,9 @@ void emit_task_callback(const Context& ctx, Index function, std::ostream& out) {
     out << "}\n\n";
 }
 
-// Scheduler-driven native entry: a parameterless root thunk, an optional
-// result hook run only after a successful schedule, and @main forwarding the
-// process arguments and scheduling options to salus_tasks_main.
+// 스케줄러 구동 네이티브 진입점: 매개변수 없는 루트 썽크, 스케줄이 성공한 뒤에만
+// 실행되는 선택적 결과 훅, 그리고 프로세스 인자와 스케줄링 옵션을
+// salus_tasks_main으로 전달하는 @main으로 이루어진다.
 void emit_tasks_main(const Context& ctx, const RunOptions& options, std::ostream& out) {
     const Module& module = ctx.module;
     const Function& entry = module.functions[module.entry];
@@ -2217,7 +2224,7 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
         for (const Instruction& ins : function.code) {
             if (ins.op == Op::Spawn || ins.op == Op::SpawnJob) spawn_targets.insert(ins.target);
             if (ins.op == Op::SpawnJob) job_targets.push_back(ins.target);
-            // Every producer of owned dynamic text enables counted text slots.
+            // 소유된 동적 텍스트를 생성하는 모든 생산자는 계수 텍스트 슬롯을 활성화한다.
             if (ins.op == Op::Format || ins.op == Op::ReadLine || ins.op == Op::TextField) dynamic_text = true;
         }
     }

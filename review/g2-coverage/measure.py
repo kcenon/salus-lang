@@ -1,4 +1,4 @@
-"""Execute the supported G2 sources and schedules on the MIR VM and host native backend."""
+"""지원되는 G2 소스와 스케줄을 MIR VM과 호스트 네이티브 백엔드에서 실행한다."""
 import argparse
 import hashlib
 import json
@@ -15,7 +15,7 @@ sys.path.insert(0, str(HERE))
 import audit
 
 
-# Named scenario sites map to a particular source expression, not just an error code.
+# 이름 붙은 시나리오 위치는 오류 코드만이 아니라 특정 소스 표현식에 대응한다.
 SITES = {
     "unwind-assert": (13, 9, "assert(", "check-state"),
     "out-of-bounds": (5, 11, "[", "read-index"),
@@ -62,6 +62,7 @@ def run(args, cwd, merge=False):
                           stderr=subprocess.STDOUT if merge else subprocess.PIPE, encoding="utf-8", timeout=60)
 
 
+# 출력만 같아도 다른 분기를 거쳤을 수 있으므로 관측 지점이 등록한 소스 행·열에 실제로 대응하는지 확인한다.
 def check_sites(source, sites, scenario, errors):
     lines = source.splitlines()
     for row, col, token in sites:
@@ -70,8 +71,8 @@ def check_sites(source, sites, scenario, errors):
 
 
 def channel_schedule(name, source, events, errors):
-    # Anchor each point to the actual operation in the shared example. A send
-    # or join may itself be ready even when the receiving task has to park.
+    # 각 지점을 공유 예제의 실제 연산에 고정한다. 수신 태스크가 대기해야 할 때도
+    # send나 join 자체는 준비 상태일 수 있다.
     sites = {"spawn": (10, 11, "spawn("), "send": (4, 8, "send("),
              "receive": (11, 27, "recv("), "join": (9, 5, "task::scope(")}
     check_sites(source, sites.values(), "channel", errors)
@@ -174,9 +175,9 @@ def observe(case, source, process, points, events):
             if point.startswith("panic.") and panic is None:
                 panic = (point, loc)
         elif name in SCHEDULED and line.startswith(("task=", "clock ")):
-            continue  # Checked in order with the hit sites and stdout below.
+            continue  # 아래의 도달 위치 및 stdout과 함께 순서대로 검사한다.
         elif line.startswith("audit:"):
-            continue  # Its position relative to stdout is recorded by the merged run.
+            continue  # stdout에 대한 상대 위치는 병합 실행이 기록한다.
         elif result and i == len(lines) - 1 and process.returncode == 0 and panic is None:
             outcome = {"return": result[1]}
         elif panic and i == len(lines) - 1 and process.returncode == 1 and name in SITES:
@@ -227,8 +228,8 @@ def timeline(separate, merged):
     stdout, stderr = separate.stdout.splitlines(), separate.stderr.splitlines()
     output = set(stdout)
     events = merged.stdout.splitlines()
-    # The registered cases have distinct program and trace lines.
-    # Compare both streams again in one pipe to check their actual interleaving.
+    # 등록된 사례는 프로그램 줄과 추적 줄이 서로 구별된다.
+    # 실제 교차 순서를 검사하려고 두 스트림을 한 파이프에서 다시 비교한다.
     if (output.intersection(stderr) or merged.returncode != separate.returncode or
             [line for line in events if line in output] != stdout or
             [line for line in events if line not in output] != stderr or
@@ -237,6 +238,7 @@ def timeline(separate, merged):
     return [("stdout:" + line) if line in output else line for line in events], []
 
 
+# 같은 사례의 참조 실행과 네이티브 실행에서 얻은 효과·종료·스케줄을 모아 사전 등록한 행으로 변환한다.
 def measure_case(case, source, salus, directory, points, builds=None, *, sanitize_native=False):
     name = case["id"]
     scheduled = name in SCHEDULED
@@ -249,7 +251,7 @@ def measure_case(case, source, salus, directory, points, builds=None, *, sanitiz
     if scheduled:
         flags.append("--trace-tasks")
     result = {"id": name, "source_sha256": hashlib.sha256(data).hexdigest(), "engines": {}, "failures": []}
-    # Each pair of schedules executes one binary twice with different runtime arguments.
+    # 각 스케줄 쌍은 하나의 바이너리를 서로 다른 런타임 인수로 두 번 실행한다.
     key = (native, data, tuple(flags))
     if builds is not None and key in builds:
         built = builds[key]

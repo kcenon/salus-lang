@@ -25,7 +25,7 @@ struct Type {
     enum Kind { Unit, I32, F64, Bool, Text, Phi, PatientId, Array, Struct, Channel, TaskScope, Atomic,
                 PointLps, PointRas, AffineLpsRas, AffineRasLps, Range };
     Kind kind;
-    Index shape; // Array or nominal struct layout index, none for a scalar.
+    Index shape; // 배열 또는 명목 구조체 레이아웃 인덱스이며, 스칼라는 none이다.
     constexpr Type(Kind k = Unit, Index s = none) : kind(k), shape(s) {}
     auto operator<=>(const Type&) const = default;
 };
@@ -49,9 +49,9 @@ struct ArrayShape {
 };
 
 struct StructShape {
-    std::vector<Type> fields; // Declaration order.
-    Index destructor = none;  // A lowered function taking a borrowed self.
-    std::vector<std::vector<Type>> variants; // Enum layouts: i32 tag followed by the active payload.
+    std::vector<Type> fields; // 선언 순서이다.
+    Index destructor = none;  // 빌린 self를 받는 하향 변환된 함수이다.
+    std::vector<std::vector<Type>> variants; // 열거형 레이아웃: i32 태그 뒤에 활성 페이로드가 온다.
     const std::vector<Type>& layout(std::int32_t tag) const {
         return variants.empty() ? fields : variants.at(tag);
     }
@@ -68,58 +68,59 @@ enum class Op {
     Site, Unreachable, MakeRange, RangeHasNext, RangeTake
 };
 
-// Each operand is a typed frame slot. A Unit result has no slot. Branches
-// target instruction indices within the same function. No AST is retained.
-// Copy and Bind transfer move-only values and clear the source. MakeStruct
-// receives fields in declaration order after their expressions have run.
-// Field and IndexArray borrow owned children; TakeField and TakeElement move them out.
-// MakeRange takes i32 bounds and an inclusive flag in integer. RangeTake
-// advances a private range snapshot and returns an i32 after RangeHasNext.
-// Spawn and SpawnJob take a scope followed by captured arguments. SpawnJob has one
-// additional, final priority operand. NextJob takes the scope
-// and yields the i32 result of its earliest uncollected SpawnJob.
-// ScopeJoin waits for children. ScopeClose leaves the group, consumes matching cancellation,
-// rejoins an expired group, and yields its completion flag. JumpExpired(group) and
-// JumpCancelled branch to target when true, otherwise fall through without source branch hits.
-// CancelReturn propagates cancellation after normal drops, bypassing postconditions.
-// Drop lists the owning slots to clear and destroy, in execution order.
-// Format concatenates the display text of its already evaluated operands, in
-// order, into a Text result; format_units[i] is the unit suffix of args[i].
-// ReadLine has no operands and a Text result; it flushes program output, then
-// reads one line from standard input. TextField(value, separator, index) => Text,
-// TextFieldCount(value, separator) => I32, TextByteLen(value) => I32 and
-// TextContainsOnly(value, alphabet) => Bool take already evaluated operands.
-// Site exists only in debug lowering: it precedes the code of one source
-// statement or contract, has no operands, and its target is the innermost
-// visible Binding of the function (none when nothing is in scope).
+// 각 피연산자는 타입이 있는 프레임 슬롯이다. Unit 결과는 슬롯이 없다. 분기는
+// 같은 함수 안의 명령 인덱스를 대상으로 한다. AST는 유지하지 않는다.
+// Copy와 Bind는 이동 전용 값을 옮기고 원본을 비운다. MakeStruct는
+// 필드 표현식이 실행된 뒤 선언 순서대로 필드를 받는다.
+// Field와 IndexArray는 소유된 자식을 빌리고, TakeField와 TakeElement는 그것을 밖으로 이동한다.
+// MakeRange는 i32 경계와 integer의 포함 플래그를 받는다. RangeTake는
+// 비공개 범위 스냅숏을 전진시키고 RangeHasNext 뒤에 i32를 반환한다.
+// Spawn과 SpawnJob은 스코프 뒤에 캡처된 인수를 받는다. SpawnJob에는
+// 마지막에 우선순위 피연산자가 하나 더 있다. NextJob은 스코프를 받아
+// 아직 수거하지 않은 가장 이른 SpawnJob의 i32 결과를 낸다.
+// ScopeJoin은 자식을 기다린다. ScopeClose는 그룹을 떠나고, 일치하는 취소를 소비하며,
+// 만료된 그룹에 다시 합류하고, 완료 플래그를 낸다. JumpExpired(group)와
+// JumpCancelled는 참이면 target으로 분기하고, 아니면 소스 분기 적중 없이 다음으로 진행한다.
+// CancelReturn은 일반 해제 뒤에 사후 조건을 건너뛰고 취소를 전파한다.
+// Drop은 비우고 파괴할 소유 슬롯을 실행 순서대로 나열한다.
+// Format은 이미 평가된 피연산자의 표시 텍스트를
+// 순서대로 이어 붙여 Text 결과로 만든다. format_units[i]는 args[i]의 단위 접미사이다.
+// ReadLine은 피연산자가 없고 Text 결과를 가진다. 프로그램 출력을 플러시한 뒤
+// 표준 입력에서 한 줄을 읽는다. TextField(value, separator, index) => Text,
+// TextFieldCount(value, separator) => I32, TextByteLen(value) => I32 및
+// TextContainsOnly(value, alphabet) => Bool은 이미 평가된 피연산자를 받는다.
+// Site는 디버그 하향 변환에만 존재한다. 하나의 소스
+// 문장 또는 계약의 코드 앞에 오고, 피연산자가 없으며, 대상은 함수에서 가장 안쪽의
+// 보이는 Binding이다(스코프에 아무것도 없으면 none).
+// 타입 검사가 끝난 연산에 피연산자와 소스 위치를 붙인다. 두 백엔드가 같은 식의 패닉과 관측 지점을 보고할 때 이 위치를 사용한다.
 struct Instruction {
     Op op;
     Position pos;
     Index dst = none;
     std::vector<Index> args;
-    std::string text;      // String bytes, operator, output unit suffix, or Guard kind.
-    std::int32_t integer = 0; // Integer/Boolean constants; active layout for enum construction and projections.
-    double number = 0;     // f64 literal or Scale conversion factor.
-    // Scale only: additive offset of an affine (temperature point) conversion.
-    // Scale computes number * x, then adds offset, as two separately rounded
-    // binary64 operations; a factor of 1 or an offset of 0 is skipped.
+    std::string text;      // 문자열 바이트, 연산자, 출력 단위 접미사 또는 Guard 종류이다.
+    std::int32_t integer = 0; // 정수/불리언 상수이며, 열거형 생성과 투영에서는 활성 레이아웃이다.
+    double number = 0;     // f64 리터럴 또는 Scale 변환 계수이다.
+    // Scale 전용: 아핀(온도 지점) 변환의 덧셈 오프셋이다.
+    // Scale은 number * x를 계산한 뒤 offset을 더하며, 이는 별도로 반올림되는 두 번의
+    // binary64 연산이다. 계수 1이나 오프셋 0은 건너뛴다.
     double offset = 0;
-    Index target = none;   // Call target, branch/jump destination, field index or Site scope.
+    Index target = none;   // 호출 대상, 분기/점프 목적지, 필드 인덱스 또는 Site 스코프이다.
     Index otherwise = none;
-    // Format only, parallel to args: the canonical unit_text of a quantity
-    // operand, or an empty string for every other operand.
+    // Format 전용이며 args와 나란하다: 수량 피연산자의 표준 unit_text,
+    // 또는 그 밖의 모든 피연산자에 대해서는 빈 문자열이다.
     std::vector<std::string> format_units;
 };
 
-// Debug lowering only: a named source binding. Each links the next older
-// binding visible at the same point, so one index names a whole lexical scope,
-// shadowed names included. Parameters come first, in declaration order.
+// 디버그 하향 변환 전용: 이름 있는 소스 바인딩이다. 각각은 같은 지점에서 보이는
+// 다음으로 오래된 바인딩을 연결하므로, 인덱스 하나가 가려진 이름을 포함한 렉시컬 스코프 전체를 가리킨다.
+// 매개변수가 선언 순서대로 먼저 온다.
 struct Binding {
     std::string name;
-    Index slot;       // none for a void binding.
-    Index previous;   // Next older visible binding, or none.
-    std::string type; // Checked source type spelling, e.g. f64[mg].
-    std::string unit; // Display suffix of a quantity, else empty.
+    Index slot;       // void 바인딩이면 none이다.
+    Index previous;   // 다음으로 오래된 가시 바인딩이며, 없으면 none이다.
+    std::string type; // 검사된 소스 타입 표기이다(예: f64[mg]).
+    std::string unit; // 수량의 표시 접미사이며, 그 외에는 비어 있다.
 };
 
 struct Function {
@@ -127,20 +128,20 @@ struct Function {
     Position pos;
     Type result;
     Index parameters;
-    std::vector<Type> slots; // Parameters appear first, in declaration order.
+    std::vector<Type> slots; // 매개변수가 선언 순서대로 먼저 나온다.
     std::vector<Instruction> code;
-    std::vector<Index> owners; // Owning slots in allocation order. Projections and destructor self can borrow.
-    Index protected_result = none; // On panic, drop the pending result after the parameters.
-    std::vector<Binding> bindings; // Debug lowering only.
-    std::vector<Index> debug_scopes; // Lexical scope at each instruction; empty for ordinary lowering.
+    std::vector<Index> owners; // 할당 순서대로 나열한 소유 슬롯이다. 프로젝션과 소멸자 self는 빌릴 수 있다.
+    Index protected_result = none; // 패닉 시 매개변수 다음에 보류 중인 결과를 해제한다.
+    std::vector<Binding> bindings; // 디버그 로워링 전용이다.
+    std::vector<Index> debug_scopes; // 각 명령어의 렉시컬 스코프이며, 일반 로워링에서는 비어 있다.
 };
 
-// A debug session observing the interpreter. Hooks arrive from one cooperative
-// task at a time. Values reach a session already rendered for display, with
-// every string masked; aggregates and handles are opaque.
+// 인터프리터를 관찰하는 디버그 세션이다. 훅은 한 번에 하나의 협력적
+// 태스크에서 도착한다. 값은 표시용으로 이미 렌더링된 상태로 세션에 도달하며,
+// 모든 문자열은 마스킹되고 집합체와 핸들은 불투명하다.
 struct DebugLocal {
     std::string name, type, value;
-    std::int32_t atomic = 0; // A live AtomicI32 handle in this run; zero for other bindings.
+    std::int32_t atomic = 0; // 이번 실행에서 살아 있는 AtomicI32 핸들이며, 다른 바인딩에서는 0이다.
 };
 
 class LiveCode;
@@ -148,16 +149,17 @@ class LiveCode;
 struct DebugFrame {
     std::uint64_t id;
     std::string name;
-    Position pos; // Current site of the frame (parser position).
+    Position pos; // 프레임의 현재 사이트(파서 위치)이다.
     std::vector<DebugLocal> locals;
     unsigned revision = 1;
 };
 
+// 일시 정지 시점의 위치·호출 문맥을 디버거로 넘긴다. 소스 줄과 실행 중인 프레임의 대응은 이 경계에서 유지한다.
 struct DebugSite {
     std::uint64_t task, frame;
-    std::size_t depth;  // Call depth within the task, from one.
-    Position pos;       // Parser position; columns count characters.
-    bool line_entry;    // First site, new line, or a backward jump within this frame.
+    std::size_t depth;  // 태스크 내 호출 깊이이며, 1부터 센다.
+    Position pos;       // 파서 위치이며, 열은 문자 단위로 센다.
+    bool line_entry;    // 이 프레임 안의 첫 사이트, 새 줄 또는 역방향 점프이다.
     const Instruction* instruction;
     unsigned revision = 1;
 };
@@ -172,12 +174,12 @@ public:
     LiveCode* live = nullptr;
     virtual std::uint64_t task_started() = 0;
     virtual void task_finished(std::uint64_t task) noexcept = 0;
-    // Called before a site runs; returns when execution may continue.
-    // `stack` lists the paused task's frames, innermost first.
+    // 사이트가 실행되기 전에 호출되며, 실행을 계속해도 될 때 반환한다.
+    // `stack`은 일시 정지된 태스크의 프레임을 가장 안쪽부터 나열한다.
     virtual void site(const DebugSite& at, const DebugStack& stack,
                       const DebugEvaluate& evaluate) = 0;
-    // Emitted at the cause before language cleanup. kind is a fixed runtime
-    // category, never diagnostic text or program input.
+    // 언어 정리 작업 전에 원인 지점에서 발생한다. kind는 고정된 런타임
+    // 범주이며, 진단 텍스트나 프로그램 입력이 결코 아니다.
     virtual void panic(const DebugSite& at, const char* kind, bool unwinding, const DebugStack& stack) = 0;
     virtual void data_change(const DebugSite& at, std::int32_t cell, std::int32_t previous,
                              std::int32_t value, const DebugStack& stack) = 0;
@@ -187,10 +189,11 @@ private:
     std::atomic<std::uint64_t> frames_{0};
 };
 
+// 함수·타입 배치 등 모듈 공용 표를 소유한다. 명령에서 쓰는 인덱스는 자신이 속한 모듈 안에서 해석한다.
 struct Module {
     std::vector<Function> functions;
     Index entry = none;
-    bool tasks = false; // Route the entry point through the cooperative scheduler.
+    bool tasks = false; // 진입점을 협력적 스케줄러를 통해 실행한다.
     std::vector<ArrayShape> arrays;
     std::vector<StructShape> structures;
 
@@ -200,21 +203,21 @@ struct Module {
     }
 };
 
-// Runs the common whole-program checker first. Debug lowering adds a Site
-// before every statement and contract plus the bindings they can observe.
+// 공통 전체 프로그램 검사기를 먼저 실행한다. 디버그 로워링은 모든 문장과 계약 앞에
+// Site를 추가하고, 그것들이 관찰할 수 있는 바인딩도 함께 추가한다.
 Module lower(const salus::Program& program, bool debug = false);
 Module lower(const salus::Program& program, const detail::Analysis& analysis, bool debug = false);
 std::optional<int> run(const Module& module, std::ostream& out, std::ostream& audit,
          std::ostream* hits, const RunOptions& options, Debugger* debugger = nullptr);
 
-// Runs a debug-lowered module under a source debugger: on the terminal
-// (commands from standard input, debugger output on standard error), or as the
-// editor bridge (commands on descriptor 3, JSON events on descriptor 4).
-// Returns true on normal completion, false when the client ends the session.
+// 디버그 로워링된 모듈을 소스 디버거 아래에서 실행한다. 터미널에서 실행하거나
+// (명령은 표준 입력, 디버거 출력은 표준 오류), 에디터 브리지로 실행한다
+// (명령은 디스크립터 3, JSON 이벤트는 디스크립터 4).
+// 정상 완료 시 true를, 클라이언트가 세션을 끝내면 false를 반환한다.
 bool debug(const Module& module, const std::string& path, std::string_view source, bool editor,
            std::ostream& out, std::ostream& audit, std::ostream* hits, const RunOptions& options,
            std::optional<int>* result = nullptr, bool playback = false, std::vector<ReloadPoint>* reloads = nullptr);
-// True when descriptors 3 (readable) and 4 (writable) are open for --editor.
+// --editor용으로 디스크립터 3(읽기 가능)과 4(쓰기 가능)가 열려 있으면 true이다.
 bool editor_channels_open();
 void emit_llvm(const Module& module, const std::string& source, std::ostream& ir,
                bool hits, const RunOptions& options, bool sanitize_native);

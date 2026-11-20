@@ -128,9 +128,9 @@ assoc.close().await?;   // 정상 종료(A-RELEASE). 닫지 않고 스코프를 
 ```salus
 // 사용자가 쓰는 앱은 SMART App Launch로 받은 토큰을 쓴다(서버 간 접근은 Backend Services, 05 5.3)
 let web = dicomweb::Client::connect("https://pacs.hospital.local/dicomweb", auth: launch.token())?;
-let hits   = web.qido_studies().patient_id(&pid).send().await?;   // QIDO-RS
-let series = web.wado_series(&study_uid, &series_uid).await?;     // WADO-RS(multipart)
-web.stow(&[ds1, ds2]).await?;                                      // STOW-RS
+let hits   = web.qido_studies().patient_id(&pid).send().await?;   // QIDO-RS로 조건에 맞는 검사를 조회한다.
+let series = web.wado_series(&study_uid, &series_uid).await?;     // WADO-RS의 multipart 응답으로 시리즈에 속한 인스턴스를 받는다.
+web.stow(&[ds1, ds2]).await?;                                      // STOW-RS로 두 데이터셋을 보관한다.
 ```
 
 같은 저장소(`Archive`/`Index`)를 DIMSE와 DICOMweb으로 동시에 서비스하도록 서버를 구성할 수 있다.
@@ -181,7 +181,7 @@ let p: Point3<Lps> = slice.position;
 let q: Point3<Ras> = nifti.origin;
 let d = p.distance(q);                           // ❌ 오류: Point3<Lps>와 Point3<Ras>는 섞을 수 없음 [CL-11] // expect-error: E_SPACE
 let q_lps = Affine::<Ras, Lps>::flip_xy() * q;   // ✅ 변환은 명시적으로
-let d = p.distance(q_lps);                       // f64[mm]
+let d = p.distance(q_lps);                       // 같은 LPS 좌표계의 두 점 사이 거리를 f64[mm]로 얻는다.
 ```
 
 `Volume`은 `voxel_to_patient: Affine<Voxel, Lps>`를 가진다. 이 행렬은 IOP, IPP, Pixel Spacing으로부터 **표준 라이브러리 한 곳에서만** 계산한다. 앱마다 같은 계산을 다시 구현하다가 좌우·상하가 뒤집히는 일을 막기 위해서다.
@@ -191,7 +191,7 @@ let d = p.distance(q_lps);                       // f64[mm]
 ```salus
 // doc: roadmap(3D 렌더링, 볼륨 구성 API를 사용한다, Codex)
 let (vol, report) = Volume::from_series(&instances, VolumeOptions {
-    spacing_tolerance: 0.01[mm],
+    spacing_tolerance: 0.01[mm], // 슬라이스 간격의 허용 편차도 길이 단위로 전달한다.
     gantry_tilt: TiltPolicy::Resample,           // 기울어진 획득은 명시적으로 처리한다
     ..VolumeOptions::default()
 })?;

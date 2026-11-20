@@ -1,4 +1,4 @@
-"""Replay a paired Salus authoring run locally and measure optional reviewer edits."""
+"""짝지은 Salus 작성 실행을 로컬에서 재실행하고 선택적인 검토자 편집을 측정한다."""
 import argparse
 import difflib
 from functools import lru_cache
@@ -25,7 +25,7 @@ def grammar():
 
 
 def source_form(source, style):
-    # Reuse the design lexer so comments and quoted words do not count as loops.
+    # 주석과 따옴표 안의 단어가 루프로 세어지지 않도록 설계 렉서를 재사용한다.
     lexer = Source(grammar(), source).lexer
     pos = lexer.skip(0)
     tokens = []
@@ -98,6 +98,7 @@ def execute_draft(compiler, file, work, case, expected):
     return outcomes
 
 
+# 초안마다 구문·타입 검사와 고정 호출부 실행을 조합한다. 첫 시도와 사람이 고친 사본의 점수는 서로 독립적으로 낸다.
 def grade(trial, source, compiler):
     with tempfile.TemporaryDirectory(prefix="salus-author-grade-") as tmp:
         work = Path(tmp)
@@ -119,8 +120,8 @@ def grade(trial, source, compiler):
         if formatted is None:
             raise RuntimeError("formatter rejected a checked draft")
         row["module_ok"], row["style_ok"] = source_form(formatted, trial.style)
-        # The driver checks parameter types but can discard a return value.
-        # Inspect that the published function actually returns the promised type.
+        # 드라이버는 매개변수 타입을 검사하지만 반환값은 버릴 수 있다.
+        # 게시된 함수가 약속한 타입을 실제로 반환하는지 검사한다.
         inspected = run([compiler, "inspect", file.name], work, 15, compiler=True)
         if failure(inspected):
             raise RuntimeError("cannot inspect the checked driver: " + failure(inspected))
@@ -150,6 +151,7 @@ def changes(before, after):
     return dict(added_lines=added, removed_lines=removed)
 
 
+# 같은 과제와 반복 번호끼리만 묶어 소스 길이와 토큰 차이를 구한다. 서로 다른 계산의 길이를 바로 비교하지 않는다.
 def paired(rows):
     pairs = {}
     for row in rows:

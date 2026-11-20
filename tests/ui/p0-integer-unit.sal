@@ -1,11 +1,11 @@
 module p0.integer_unit;
 
 fn whole_seconds(elapsed: i32[ms]) -> i32[s] {
-    // Reject this division at the cast. As a whole number of seconds, 1500 ms loses 500 ms.
+    // 이 나눗셈은 캐스트에서 거부한다. 1500 ms를 정수 초로 나타내면 500 ms가 손실된다.
     elapsed as i32[s]
 }
 
 fn main() {
-    let elapsed: i32[ms] = 1500[ms];
+    let elapsed: i32[ms] = 1500[ms]; // 1.5초를 정수 초로 표현하면 남는 500 ms가 사라지는 경계값이다.
     io::println(whole_seconds(elapsed));
 }

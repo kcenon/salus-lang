@@ -85,8 +85,9 @@ accepted
 한 파일은 `salus run hello.sal`로 실행한다. 같은 진입점과 검증 범위를 팀·CI·VS Code에서 공유하려면 원하는 이름으로 `.salproj`를 만든다. 다음은 저장소의 실행 가능한 예제다. [배치 크기 프로젝트](../examples/traceability.salproj) · [구현과 테스트](../examples/traceability.sal)
 
 ```salproj
-entry "traceability.sal";
-requirements "traceability.requirements.txt";
+entry "traceability.sal"; // 프로젝트 파일의 폴더를 기준으로 시작 소스를 찾는다.
+requirements "traceability.requirements.txt"; // 목록의 ID를 소스의 구현·테스트와 대조한다.
+// checks를 생략했으므로 trace와 test는 위 시작 소스를 검사한다.
 ```
 
 | 지시어 | 의미 |
@@ -423,7 +424,7 @@ module mass;
 import std.io;
 
 export fn main() {
-    let total = 250.0[mg] + (0.75[g] as f64[mg]);
+    let total = 250.0[mg] + (0.75[g] as f64[mg]); // 오른쪽을 mg으로 맞춘 뒤 더한다.
     io::println(total as f64[g]);
 }
 ```
@@ -457,7 +458,7 @@ module integers;
 fn half(n: i32) -> i32 { n / 2 }
 fn main() {
     io::println(half(-7));
-    io::println(-7 / 2);
+    io::println(-7 / 2); // 문맥이 요구하는 정수 타입이 없어 -3.5가 출력된다.
     let n: i32 = 10;
     io::println((7 / 2) + n);
 }
@@ -627,7 +628,7 @@ VS Code에서 `sal-for`를 입력해 원소와 배열 이름을 채울 수 있�
 
 횟수가 정해진 작업에는 `for i in 0..jobs`를 쓴다. `0..3`의 값은 0, 1, 2이며, `0..=3`은 3도 포함한다. 인덱스가 필요 없는 자리는 `_`로 표시한다. 다음 코드를 `ranges.sal`로 저장하고 `compiler/prototype/build/salus run ranges.sal`을 실행하면 `12`가 출력된다.
 
-```sal
+```salus
 module ranges;
 
 fn sum(rows: Range<i32>) -> i32 {
@@ -637,7 +638,7 @@ fn sum(rows: Range<i32>) -> i32 {
 }
 
 fn main() {
-    let rows = 0..=3;
+    let rows = 0..=3; // 끝점 3까지 포함하므로 한 번 순회한 합은 6이다.
     io::println(sum(rows) + sum(rows));
 }
 ```
@@ -963,7 +964,7 @@ fingerprint=$(python3 -c 'import json; print(json.load(open("report.json"))["fin
 ```salus
 module trial;
 fn pick(x: i32) -> i32 {
-    let n = x + 0;
+    let n = x + 0; // 이 줄의 상수를 고쳐 현재 호출과 다음 호출에서 보이는 본문을 비교한다.
     n
 }
 fn main() {

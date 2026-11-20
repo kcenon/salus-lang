@@ -5,6 +5,7 @@ import sys
 root = sys.argv[1]
 
 
+# 새 검토에서 달라진 통제 설명을 여러 문서에 같은 조건으로 적용한다. 치환 전 원문 검사로 판이 다른 자료의 변경을 감지한다.
 def edit(rel, pairs):
     p = os.path.join(root, rel)
     t = open(p, encoding='utf-8').read()

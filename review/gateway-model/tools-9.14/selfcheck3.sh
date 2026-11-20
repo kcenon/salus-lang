@@ -1,6 +1,7 @@
 #!/bin/sh
 # 기계적 자체 점검: 태그와 대장의 양방향, 대장에 없는 태그, 옛 표현, 전이표 반례 번호, 08 절 참조
 cd /Users/raphael/Sources/salus-lang || exit 1
+# 주장이 선언된 위치와 본문 태그 양쪽을 같은 문서 집합에서 찾는다. 검사 대상에서 빠진 문서가 있으면 불일치를 놓칠 수 있다.
 DOCS="README.md docs/0[1-7]*.md docs/09-conservative-review.md examples/*.sal spec/gateway-transitions.md"
 
 echo "== 1. 선언 위치(대장) vs 태그가 있는 파일(CL-27~30) =="

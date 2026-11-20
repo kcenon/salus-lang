@@ -26,18 +26,18 @@ struct Request {
     StackTasks::Body child{};
     std::int32_t reply = 0;
     std::exception_ptr error{};
-    bool synchronous = false; // A synchronous destructor may use atomics without yielding.
-    std::optional<std::int32_t>* previous = nullptr; // Debugger's result slot on the parked worker's stack.
+    bool synchronous = false; // 동기 소멸자는 양보하지 않고 원자 연산을 사용할 수 있다.
+    std::optional<std::int32_t>* previous = nullptr; // 파킹된 워커 스택에 있는 디버거의 결과 슬롯이다.
     std::size_t capture_bytes = 0;
     bool allow_ahead = false;
 };
 
-// The coordinator has the only runnable Salus task. A worker lends its
-// request to the coordinator and keeps its MIR or LLVM frames parked until
-// the coordinator answers. Its coroutine creates the host thread on first poll.
+// 코디네이터가 실행 가능한 유일한 Salus 태스크를 가진다. 워커는 자신의
+// 요청을 코디네이터에 맡기고, 코디네이터가 응답할 때까지 MIR 또는 LLVM 프레임을 파킹해 둔다.
+// 워커의 코루틴은 첫 poll에서 호스트 스레드를 생성한다.
 class Worker;
 thread_local Worker* current_worker = nullptr;
-struct HardStop {}; // Skip remaining language cleanup when the scheduler destroys a parked task.
+struct HardStop {}; // 스케줄러가 파킹된 태스크를 파괴하면 남은 언어 정리 작업을 건너뛴다.
 
 class Worker {
 public:
@@ -64,7 +64,7 @@ public:
         thread_.join();
     }
 
-    // Called only by the worker. The request stays on its stack across suspension.
+    // 워커만 호출한다. 요청은 중단 동안 워커 스택에 남아 있다.
     std::int32_t call(Request request) {
         std::unique_lock lock(mutex_);
         if (stopping_) throw HardStop{};
@@ -76,7 +76,7 @@ public:
         return request.reply;
     }
 
-    // Called only by the coordinator, which owns the request until answer().
+    // 코디네이터만 호출하며, 코디네이터는 answer()까지 요청을 소유한다.
     Request* next() {
         std::unique_lock lock(mutex_);
         cv_.wait(lock, [&] { return pending_ || done_; });
@@ -89,10 +89,10 @@ public:
         cv_.notify_one();
     }
 
-    // Only the coordinator changes the cancellation target, while this worker
-    // is parked. The worker can read it while running normal lexical cleanup.
+    // 이 워커가 파킹된 동안에는 코디네이터만 취소 대상을 변경한다.
+    // 워커는 일반 렉시컬 정리를 실행하는 동안 이를 읽을 수 있다.
     std::shared_ptr<Group> cancellation;
-    TaskPanic observer; // Handed to the coordinator on this worker's first request.
+    TaskPanic observer; // 이 워커의 첫 요청 때 코디네이터에 전달된다.
     const RunOptions& options;
 
     int result() const {
@@ -109,12 +109,12 @@ private:
     bool stopping_ = false;
     int result_ = 0;
     std::exception_ptr error_;
-    std::thread thread_; // Initialize last so the worker sees fully constructed state.
+    std::thread thread_; // 워커가 완전히 생성된 상태를 보도록 마지막에 초기화한다.
 };
 
 struct Runtime {
-    // Handles are scoped to this run. The scheduler destroys all task frames
-    // before the channel/group handles behind parked waiters are released.
+    // 핸들은 이번 실행 범위에 한정된다. 스케줄러는 파킹된 대기자 뒤의 channel/group 핸들이
+    // 해제되기 전에 모든 태스크 프레임을 파괴한다.
     std::map<std::int32_t, std::shared_ptr<Channel>> channels;
     std::map<std::int32_t, std::shared_ptr<Group>> groups;
     std::map<std::int32_t, AtomicI32> atomics;
@@ -218,7 +218,7 @@ struct Runtime {
             }
             worker.answer();
         }
-        // A primary panic may bypass ScopeClose in the language frames.
+        // 주 패닉은 언어 프레임의 ScopeClose를 건너뛸 수 있다.
         for (auto it = opened.rbegin(); it != opened.rend(); ++it) {
             scheduler.leave_scope(groups.at(*it));
             groups.erase(*it);
@@ -227,6 +227,7 @@ struct Runtime {
     }
 };
 
+// 네이티브 태스크의 요청은 응답이 올 때까지 호출 스택에 남는다. 대기와 재개를 조정자가 순서대로 처리한다.
 std::int32_t call(Request request) {
     if (!current_worker) throw std::logic_error("task operation outside a stack task");
     request.synchronous = detail::sync_depth() != 0;
@@ -235,6 +236,7 @@ std::int32_t call(Request request) {
 
 } // namespace
 
+// 프로그램 진입 함수를 공통 스케줄러 아래에서 실행해 네이티브 태스크에도 같은 실행 순서와 가상 시각을 적용한다.
 int StackTasks::run(const RunOptions& options, TaskHit hit, Position pos, Body main) {
     Runtime runtime(options, std::move(hit));
     return runtime.scheduler.run(runtime.task(std::move(main), pos), pos);

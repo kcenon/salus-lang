@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Compare two M2 ADT A01 observation captures (format m2-a01-v1).
+"""두 M2 ADT A01 관측 캡처(형식 m2-a01-v1)를 비교한다.
 
-Usage: python3 compare.py reference.json candidate.json
+사용법: python3 compare.py reference.json candidate.json
 
-Exit 0: {"status": "equivalent", "differences": []}
-Exit 1: {"status": "different", "differences": [sections in order acks, patients, audit]}
-Exit 2: {"status": "incomparable", "reason": "<fixed code>"}
+종료 코드 0: {"status": "equivalent", "differences": []}
+종료 코드 1: {"status": "different", "differences": [acks, patients, audit 순서의 섹션]}
+종료 코드 2: {"status": "incomparable", "reason": "<고정 코드>"}
 
-Reports never contain payload values, identifiers or paths.
+보고서에는 페이로드 값, 식별자, 경로가 절대 포함되지 않는다.
 """
 
 import argparse
@@ -25,7 +25,7 @@ AUDIT_FIELDS = {"record_id", "recorded_at", "body"}
 ACK_CODES = {"AA", "AE", "AR"}
 SECTIONS = ("acks", "patients", "audit")
 
-# Reason codes, in priority order (used to pick a symmetric result).
+# 우선순위 순서의 사유 코드다(대칭적인 결과를 고르는 데 쓴다).
 INVALID_INPUT = "invalid_input"
 MALFORMED = "malformed_capture"
 NOT_QUIESCENT = "not_quiescent"
@@ -63,7 +63,7 @@ def _reject_constant(_name):
 
 
 def _check_unicode(value):
-    """Iteratively reject strings that are not encodable as UTF-8 (lone surrogates)."""
+    """UTF-8로 인코딩할 수 없는 문자열(짝 없는 서로게이트)을 반복적으로 거부한다."""
     stack = [value]
     while stack:
         item = stack.pop()
@@ -103,7 +103,7 @@ def parse_json(raw):
 
 
 def exact_json(value, depth=0):
-    """Format a human-readable capture without rounding numbers from external sinks."""
+    """외부 싱크에서 온 숫자를 반올림하지 않고 사람이 읽을 수 있는 캡처를 형식화한다."""
     if isinstance(value, Decimal):
         return str(value)
     if isinstance(value, dict):
@@ -144,9 +144,9 @@ def is_fhir_id(value):
 
 
 def canon(value, patient_ids=None):
-    """Type-tagged canonical form. With patient_ids, resolve local Patient references.
+    """타입 태그가 붙은 정규형이다. patient_ids가 있으면 로컬 Patient 참조를 해석한다.
 
-    Numbers (int or Decimal) compare exactly by mathematical value; bools are separate.
+    숫자(int 또는 Decimal)는 수학적 값으로 정확히 비교하며, bool은 별개로 취급한다.
     """
     if value is None:
         return ("null",)
@@ -183,7 +183,7 @@ def resolve_patient(reference, patient_ids):
 
 
 def check_structure(cap):
-    """Shape checks only; raises malformed_capture."""
+    """형태만 검사하며, malformed_capture를 발생시킨다."""
     def require(condition):
         if not condition:
             raise Incomparable(MALFORMED)
@@ -259,7 +259,7 @@ def patient_id_map(cap):
 
 
 def distinct_audit(cap):
-    """Deduplicate by record_id, preserving first observed order."""
+    """처음 관측된 순서를 유지하면서 record_id로 중복을 제거한다."""
     seen = {}
     rows = []
     for row in cap["audit"]:
@@ -274,6 +274,7 @@ def distinct_audit(cap):
     return rows
 
 
+# 원시 응답을 입력과 연결해 의미 있는 ACK 필드를 비교할 수 있게 한다. 변동이 허용된 필드만 정규화한다.
 def normalize_acks(acks):
     aliases = {}
     result = []
@@ -305,8 +306,9 @@ def normalize_patient(resource, patient_ids):
     return canon(resource, patient_ids)
 
 
+# ACK·최종 환자·감사를 함께 관찰한다. 한 출력만 같고 나머지 상태가 다른 처리기를 동등하다고 판정할 수 없다.
 def analyze(cap):
-    """Validate one capture and return its normalized sections."""
+    """캡처 하나를 검증하고 정규화된 섹션을 반환한다."""
     check_structure(cap)
     check_quiescent(cap)
     patient_ids = patient_id_map(cap)

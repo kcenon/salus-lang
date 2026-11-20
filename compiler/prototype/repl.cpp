@@ -43,8 +43,8 @@ std::optional<Options> parse_options(int argc, char** argv) {
     return options;
 }
 
-// Diagnostics can name user-written tokens. Display the category and location
-// without reflecting a cell, file path, or program input into console output.
+// 진단은 사용자가 작성한 토큰을 언급할 수 있다. 범주와 위치를 표시하되
+// 셀, 파일 경로, 프로그램 입력을 콘솔 출력에 그대로 반영하지 않는다.
 void report(std::ostream& out, const Diagnostic& d, std::string_view where) {
     out << where << ':' << d.pos.line << ':' << d.pos.column << ": [" << d.code << "] ";
     if (d.code == "E_RUNTIME") out << "execution failed; bindings cleared";
@@ -59,6 +59,7 @@ void report(std::ostream& out, const Diagnostic& d, std::string_view where) {
 
 } // namespace
 
+// 명령 스트림과 프로그램 입력을 분리한다. 여러 줄 셀을 모은 뒤 같은 세션에 제출하므로 이전 바인딩을 다음 셀에서도 사용할 수 있다.
 int run_repl(int argc, char** argv, std::istream& commands, std::ostream& output,
              std::ostream& diagnostics, bool interactive) {
     const auto options = parse_options(argc, argv);

@@ -1,17 +1,17 @@
-// Command-line driver for the Salus compiler.
+// Salus 컴파일러의 명령줄 드라이버이다.
 //
-//   salus check FILE   parse and verify FILE; silent on success
-//   salus check --stdin NAME   verify standard input, using NAME in diagnostics
+//   salus check FILE           파일을 파싱하고 검사한다. 성공하면 출력 없이 종료한다.
+//   salus check --stdin NAME   표준 입력을 검사하고 진단의 파일명으로 NAME을 쓴다.
 //   salus run [--engine ast|mir] [options] FILE
 //   salus emit-llvm [--schedule ORDER] [--trace-tasks] [--trace-mir] [--trace-result] FILE
 //   salus build -o OUTPUT [--schedule ORDER] [--trace-tasks] [--trace-mir] [--trace-result] FILE
 //   salus debug [--editor] [--schedule ORDER] [--trace-tasks] [--trace-mir] [--trace-result] FILE
 //
-// Exit status:
-//   0  success (including -h / --help), or a debug session ended by its client
-//   1  a language diagnostic or runtime error was reported
-//   2  invalid arguments, unreadable files or a schedule that cannot be replayed
-//   3  schedule exploration stopped with untested branches at a configured bound
+// 호출자는 종료 상태로 검사와 실행 결과를 구분한다.
+//   0  성공(-h / --help 포함), 또는 클라이언트가 종료한 디버그 세션
+//   1  언어 진단 또는 런타임 오류가 보고됨
+//   2  잘못된 인수, 읽을 수 없는 파일 또는 재생할 수 없는 스케줄
+//   3  설정된 한계에서 검사하지 않은 분기가 남은 채 스케줄 탐색이 멈춤
 
 #include "mir.hpp"
 #include "analysis.hpp"
@@ -123,7 +123,7 @@ int usage_error(std::string_view problem) {
     return exit_usage;
 }
 
-// Prints FILE:LINE:COLUMN: [CODE] message on one line.
+// FILE:LINE:COLUMN: [CODE] message를 한 줄에 출력한다.
 void report(const std::string& path, const salus::Diagnostic& diagnostic) {
     std::cerr << salus::cli::diagnostic_line(path, diagnostic);
 }
@@ -188,12 +188,13 @@ struct Command {
     std::optional<salus::replay::Fingerprint> expected;
 };
 
-// Speculative runs must not repeat the program's output or audit text on the user's terminal.
+// 추측 실행은 사용자 터미널에 프로그램 출력이나 감사 텍스트를 반복하면 안 된다.
 struct Discard : std::streambuf {
     int_type overflow(int_type c) override { return traits_type::not_eof(c); }
     std::streamsize xsputn(const char*, std::streamsize n) override { return n; }
 };
 
+// 같은 소스와 입력에서 스케줄 접두사만 바꿔 실행한다. 실패한 경로를 기록해 디버거에서 같은 선택을 재현할 수 있게 한다.
 template<class Execute>
 int explore_schedules(const std::string& file, const Command& command, std::istream& input,
                       const std::string& fingerprint, Execute execute) {
@@ -252,6 +253,7 @@ int explore_schedules(const std::string& file, const Command& command, std::istr
     return failure ? exit_diagnosed : limited ? exit_limited : exit_ok;
 }
 
+// 한 소스를 파싱한 뒤 요청한 검사·실행·빌드 경로로 보낸다. 진단에 쓰는 파일 이름과 관측 옵션은 백엔드까지 전달한다.
 int compile(const std::string& path, const std::string& source, const Command& command, const char* driver,
             salus::replay::Recording* playback = nullptr) {
     try {
@@ -355,7 +357,7 @@ int compile(const std::string& path, const std::string& source, const Command& c
         std::cerr << "salus: " << mismatch.what() << '\n';
         return exit_usage;
     } catch (const salus::Diagnostic& diagnostic) {
-        std::cout.flush(); // Output printed before a runtime error stays ahead of it.
+        std::cout.flush(); // 런타임 오류 전에 출력된 내용은 오류보다 앞에 남는다.
         report(path, diagnostic);
     } catch (const std::exception& error) {
         std::cout.flush();
@@ -380,6 +382,7 @@ std::string entry_file(const std::string& path) {
     return salus::project::is_manifest(path) ? salus::project::load(path).entry : path;
 }
 
+// 프로젝트 검증은 시작 소스 검사, 지정된 요구사항 목록 대조, 테스트 순으로 진행한다. 앞 단계 실패 시 그 종료 코드를 그대로 돌려준다.
 int project_command(const std::string& path, const char* driver, bool verify) {
     if (!salus::project::is_manifest(path)) return usage_error("expected a .salproj file");
     const auto project = salus::project::load(path);
@@ -518,7 +521,7 @@ int main(int argc, char** argv) try {
                 break;
             }
         }
-        // A lone positional path can literally be named "--stdin".
+        // 단독 위치 경로의 이름이 문자 그대로 "--stdin"일 수 있다.
         const bool from_stdin = index + 1 < argc && std::string_view(argv[index]) == "--stdin";
         if (from_stdin) ++index;
         if (index != argc - 1) return usage_error("expected check [--library] [--max-errors N] FILE or --stdin NAME");

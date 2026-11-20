@@ -97,6 +97,7 @@ class Client {
 
   event(name) { return this.take(name, m => m.type === "event" && m.event === name); }
 
+  // 초기화 이벤트 뒤 중단점과 예외 필터를 설정하고 실행 구성을 마친 다음 launch 응답을 기다린다. 어댑터와 편집기 사이의 실제 순서를 따른다.
   async start(lines = [], stopOnEntry = false, oneBased = true, launchOptions = {}) {
     this.capabilities = await this.request("initialize", {
       adapterID: "salus", linesStartAt1: oneBased, columnsStartAt1: oneBased, pathFormat: "path"
@@ -165,6 +166,7 @@ test("typed conditions count matching line entries and retain counters when VS C
   assert.doesNotMatch(JSON.stringify(c.history), /RULE-(PRIVATE|TEXT)-CANARY/);
 });
 
+// n == 0일 때 단락 평가로 8 / n을 피해야 한다. 조건 계산 오류 출력은 없어야 한다.
 test("short-circuit breakpoint conditions guard division in the program's lexical scope", async t => {
   const c = new Client(t, visits);
   const [either, guarded] = await c.start([
@@ -606,6 +608,7 @@ test("a source diagnostic or missing compiler completes launch and terminates ex
   }
 });
 
+// 실행 위치 이벤트에는 실제 멈출 수 있는 줄만 포함한다. 일반 문자열과 보호 문자열의 표식이 외부 프로토콜에 새는지도 별도로 검사한다.
 test("the native bridge emits only executable locations and masks both kinds of text before serializing", { timeout: 8000 }, async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "salus native debug "));
   const program = path.join(directory, "scope.sal");
@@ -723,6 +726,7 @@ test("stepping back to a caller skips a sibling call at the same depth", async t
   }
 });
 
+// 정지 중 제어 파이프를 닫으면 println 전에 종료 코드 0으로 끝나야 한다. stdout은 비어 있다.
 test("closing the editor control pipe at a breakpoint ends the native process before its effect", {timeout: 8000}, async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "salus debug close "));
   const program = path.join(directory, "closing.sal");
@@ -923,6 +927,7 @@ test("data breakpoint info and setDataBreakpoints verify each item and keep stab
   assert.equal(c.history.filter(m => m.event === "stopped").length, 2);
 });
 
+// stdin을 기다리는 동안 켠 데이터 중단점도 store에서 -3 → 4 변화로 5번째 줄에 정지해야 한다.
 test("a data breakpoint can be enabled while the store expression is blocked reading stdin", async t => {
   const c = new Client(t, [
     "module input;", "fn main() {", "    let cell = AtomicI32::new(-3);", '    io::println("ready");',

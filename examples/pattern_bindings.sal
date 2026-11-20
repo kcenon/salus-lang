@@ -1,16 +1,16 @@
 module conditional_bindings;
 
 enum Entry {
-    Idle,
+    Idle, // 개수 없는 상태는 함수 초입의 else에서 처리한다.
     Queued(i32),
     Retry { count: i32 },
 }
 
 fn status(entry: Entry) -> str {
     let Entry::Queued(count) | Entry::Retry { count } = entry else {
-        return "idle";
+        return "idle"; // 여기서 반환해야 다음 문장에서 두 변형이 공유하는 count를 쓸 수 있다.
     };
-    if let 1..=3 = count {
+    if let 1..=3 = count { // 양 끝 1과 3을 포함하는 범위다.
         f"ready {count}"
     } else if let 0 = count {
         "empty"
@@ -37,4 +37,5 @@ fn handles_the_other_paths() {
     assert(status(Entry::Idle) == "idle");
     assert(status(Entry::Queued(0)) == "empty");
     assert(status(Entry::Retry { count: 4 }) == "review");
+    assert(status(Entry::Queued(-1)) == "review"); // 개수가 있어도 허용 구간에 들지 않으면 검토 대상으로 보낸다.
 }

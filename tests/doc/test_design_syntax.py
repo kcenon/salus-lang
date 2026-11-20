@@ -1,4 +1,4 @@
-"""Acceptance tests for grammar generation, document wrappers and CLI diagnostics."""
+"""문법 생성, 문서 래퍼와 CLI 진단에 대한 인수 테스트이다."""
 
 import json
 from pathlib import Path
@@ -36,6 +36,7 @@ class GeneratorTests(unittest.TestCase):
             recognizer.parse("file", len(tokens), lambda t, i: i + 1 if t == tokens[i] else None)
         self.assertEqual((failure.exception.position, failure.exception.expected), (2, {"IDENT", "@word"}))
 
+    # 비어 있는 규칙과 왼쪽 재귀가 함께 있어도 파서가 종료하는지 확인한다. 일부만 맞는 입력을 전체 문장으로 승인해서도 안 된다.
     def test_left_recursion_nullable_cycles_and_sparse_matches(self):
         grammar = compile_ebnf('root = prefix "ab" suffix ; prefix = [ prefix "x" ] ; suffix = [ "y" suffix ] ;')
         recognizer = Recognizer(grammar)
@@ -182,6 +183,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(failed.returncode, 1)
         self.assertIn("examples/batch_latency.sal:12:18: design-syntax:", failed.stdout)
 
+    # 문서의 인용·목록·한글 때문에 표시 위치가 달라져도 오류가 원본 Markdown의 실제 행·열을 가리켜야 한다.
     def test_physical_columns_include_quote_list_unicode_and_hoisted_import(self):
         rows = ["\ufeff# 작문", "> - ~~~salus", ">   let 값 = 0;", ">   import std.io;",
                 '>   io::print("😀"); 값 += ;', ">   ~~~", "", "~~~salus", "let n = 0;", "import foo.{};", "~~~"]

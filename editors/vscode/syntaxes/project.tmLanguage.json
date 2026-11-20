@@ -1,6 +1,7 @@
 {
   "name": "Salus Project",
   "scopeName": "source.salproj",
+  "comment": "프로젝트 경로와 주석은 Salus 소스의 규칙을 공유한다. 따옴표 안의 entry 같은 파일명은 지시문으로 강조하지 않는다.",
   "patterns": [
     { "include": "source.salus#comments" },
     { "include": "source.salus#string-literal" },

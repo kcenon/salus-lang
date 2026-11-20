@@ -39,8 +39,8 @@ std::string query(const fs::path& cwd, const std::vector<std::string>& args, con
     (void)cwd; (void)args; (void)failure;
     throw std::runtime_error("Git impact analysis requires a POSIX host");
 #else
-    // A private, anonymous file permits binary output of any pipe length. Move
-    // its descriptor away from standard streams before setting up the child.
+    // 비공개 익명 파일은 파이프 길이와 무관하게 이진 출력을 허용한다. 자식을 설정하기 전에
+    // 그 디스크립터를 표준 스트림에서 다른 번호로 옮긴다.
     std::FILE* temp = std::tmpfile();
     if (!temp) throw std::runtime_error("cannot capture Git output");
     Descriptor out{fcntl(fileno(temp), F_DUPFD_CLOEXEC, 3)};
@@ -89,12 +89,13 @@ std::string commit(const fs::path& root, const std::string& ref) {
     return oid;
 }
 
+// 두 판을 먼저 확정해 후속 트리 조회가 같은 커밋을 사용하게 한다. 비교 범위가 모호한 입력은 이 경계에서 처리한다.
 void resolve_range(Comparison& repo, const std::string& range) {
     const auto dots = range.find("..");
     if (dots == range.npos) {
         repo.head = commit(repo.root, range);
-        // Read the actual parent header. A missing shallow parent is an error,
-        // while a genuine root commit compares against an empty tree.
+        // 실제 부모 헤더를 읽는다. 누락된 얕은 부모는 오류이고,
+        // 진짜 루트 커밋은 빈 트리와 비교한다.
         const auto raw = query(repo.root, {"cat-file", "commit", repo.head}, "cannot read the selected commit");
         const auto header = std::string_view(raw).substr(0, raw.find("\n\n"));
         const auto at = header.find("\nparent ");
@@ -124,6 +125,7 @@ std::string_view next_record(std::string_view& data) {
     return record;
 }
 
+// Git이 내놓은 경로와 객체 ID를 읽어 각 판의 소스를 찾는다. 파일 이름에 공백이나 개행이 있어도 레코드 경계를 보존한다.
 Paths tree(const fs::path& root, const std::string& oid, const fs::path& scope) {
     Paths result;
     if (oid.empty()) return result;

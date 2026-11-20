@@ -1,4 +1,4 @@
-"""Public CLI tests for the UCUM reference and the Salus comparison."""
+"""UCUM 참조와 Salus 비교에 대한 공개 CLI 테스트이다."""
 import json
 from pathlib import Path
 import shutil
@@ -51,6 +51,7 @@ class OracleCLI(unittest.TestCase):
             with self.subTest(unit=unit):
                 self.assertEqual(invoke(TOOLS / "oracle.py", "0", unit, "K"), (2, {"error": "invalid_input"}))
 
+    # 이진 부동소수점으로 먼저 바꾸면 구분할 수 없는 값도 오라클에서는 정확한 유리수로 유지돼야 한다.
     def test_numbers_remain_exact_beyond_binary64(self):
         self.value("9007199254740993", "mg", "g", "9007199254740993/1000")
         self.value("1", ".".join(["mg"] * 6), ".".join(["g"] * 6), "1/1000000000000000000")
@@ -99,9 +100,9 @@ class PrototypeComparison(unittest.TestCase):
                       timeout=300 if both and case is None else 90)
 
     def stub(self, check, run):
-        """Write a test executable that returns chosen (code, stdout, stderr) per phase.
+        """단계별로 선택한 (code, stdout, stderr)를 반환하는 테스트 실행 파일을 작성한다.
 
-        The placeholder FILE is replaced by the real generated program path.
+        자리표시자 FILE은 실제로 생성된 프로그램 경로로 대체된다.
         """
         path = self.work / "fake Salus"
         path.write_text(
@@ -137,6 +138,7 @@ class PrototypeComparison(unittest.TestCase):
         wrapper.chmod(0o700)
         return wrapper
 
+    # 한쪽만 틀린 경우와 양쪽이 같은 오답을 낸 경우를 모두 넣어 기대값 대조가 엔진 간 일치에 가려지지 않게 한다.
     def test_one_or_two_incorrect_engines_fail_one_case(self):
         for commands, mir_passed in ((("build",), 1), (("run", "build"), 0)):
             with self.subTest(commands=commands):

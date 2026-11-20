@@ -1,11 +1,19 @@
 module temperature;
 
 fn main() {
-    let room = 20[Cel];
+    let room = 20[Cel]; // 섭씨값은 온도 눈금 위의 한 점이다.
     let warmer = room + 5[K];
-    let change: f64[K] = warmer - room;
+    let change: f64[K] = warmer - room; // 두 온도점의 차이는 5 K다. 차이에는 섭씨 원점의 오프셋이 없다.
     io::println(warmer);
     io::println(warmer as f64[[degF]]);
     io::println(change);
-    io::println(Cel::from_absolute(273.15[K]));
+    io::println(Cel::from_absolute(273.15[K])); // 273.15 K를 절대 온도로 해석한다는 뜻을 호출부에 명시한다.
+}
+
+#[test]
+fn moving_a_point_recovers_the_signed_interval() {
+    let start = 20[Cel];
+    let end = start + 5[K];
+    assert(end - start == 5[K]);
+    assert(start - end == -5[K]); // 빼는 순서를 바꾸면 온도 차이의 부호도 바뀐다.
 }

@@ -20,6 +20,7 @@ inline std::optional<std::string> read_file(const std::string& path) {
     return open_binary(in, path) ? read_bytes(in) : std::nullopt;
 }
 
+// 디렉터리에서는 소스를 모아 정렬한다. 파일 시스템 순서가 달라도 테스트 탐색과 요구사항 추적 결과가 같은 순서로 나온다.
 inline std::vector<std::filesystem::path> source_files(const std::filesystem::path& target) {
     namespace fs = std::filesystem;
     if (!fs::is_directory(target)) return {target};
@@ -35,6 +36,7 @@ inline std::vector<std::filesystem::path> source_files(const std::filesystem::pa
     return found;
 }
 
+// 편집기가 한 줄씩 경로·행·열을 읽으므로 메시지 안의 개행은 공백으로 바꾼다.
 inline std::string diagnostic_line(const std::string& path, const Diagnostic& d) {
     std::string message = d.message;
     for (char& c : message) if (c == '\n' || c == '\r') c = ' ';

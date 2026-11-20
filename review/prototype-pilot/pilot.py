@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Salus prototype pilot runner.
+"""Salus 프로토타입 파일럿 실행기이다.
 
-Runs the six-slot Salus/Rust repair pilot with durable local records kept in
-``DIR/pilot.sqlite3``. The maintainer-owned ``bench.py`` and ``cases.json``
-are loaded from the directory that contains this file.
+``DIR/pilot.sqlite3``에 영속적인 로컬 기록을 남기며 여섯 슬롯짜리 Salus/Rust 수리
+파일럿을 실행한다. 유지 관리자가 소유한 ``bench.py``와 ``cases.json``은
+이 파일이 있는 디렉터리에서 불러온다.
 
-Commands:
+명령:
     init DIR --mode human|rehearsal
     start DIR Pxx
     check DIR Pxx
@@ -35,8 +35,8 @@ TIME_LIMIT_SECONDS = 900
 SLOT_COUNT = 6
 SCHEMA_VERSION = "1"
 DB_NAME = "pilot.sqlite3"
-# submit holds the write lock while grading, so other commands may have to wait
-# for a full compile-and-run of both stages; keep this comfortably above that.
+# submit은 채점하는 동안 쓰기 잠금을 쥐고 있으므로, 다른 명령은 두 단계의 전체
+# 컴파일 및 실행을 기다려야 할 수 있다. 이 값은 그보다 넉넉히 크게 유지한다.
 BUSY_TIMEOUT_SECONDS = 600.0
 
 HERE = Path(__file__).resolve().parent
@@ -53,7 +53,7 @@ KINDS = ("ok", "compile_error", "runtime_error")
 OUTCOMES = ("correct", "wrong", "uncompiled", "timeout", "gave_up")
 PID_PATTERN = re.compile(r"P0[1-6]\Z")
 
-# Two blocks per participant: (language, case family) in session order.
+# 참가자당 두 블록이며, 세션 순서대로 (언어, 사례 계열)이다.
 SESSIONS: Dict[int, Tuple[Tuple[str, str], Tuple[str, str]]] = {
     1: (("salus", "A"), ("rust", "B")),
     2: (("rust", "B"), ("salus", "A")),
@@ -105,19 +105,20 @@ CREATE TABLE events (
 
 
 class PilotError(Exception):
-    """A recoverable usage or state problem (exit 1)."""
+    """복구 가능한 사용법 또는 상태 문제이다(종료 코드 1)."""
 
 
 class InfraError(Exception):
-    """A tool, file or database failure; nothing is scored or advanced."""
+    """도구, 파일 또는 데이터베이스 실패이며, 아무것도 채점하거나 진행하지 않는다."""
 
 
 # --------------------------------------------------------------------------
-# Schedule and cases
+# 일정과 사례
 # --------------------------------------------------------------------------
 
+# 참가자와 세션에 언어·과제를 배정해 각 순서의 효과가 한 조건에만 몰리지 않게 한다.
 def schedule(pid: str) -> List[Tuple[int, str, str]]:
-    """Return the six (block, language, case_id) slots for a participant."""
+    """참가자의 여섯 개 (block, language, case_id) 슬롯을 반환한다."""
     number = int(pid[1:])
     slots: List[Tuple[int, str, str]] = []
     for block, (language, family) in enumerate(SESSIONS[number]):
@@ -176,7 +177,7 @@ def validate_cases(data: Any) -> Dict[str, Dict[str, Any]]:
 
 
 # --------------------------------------------------------------------------
-# bench.py bridge
+# bench.py 연결부
 # --------------------------------------------------------------------------
 
 def load_bench() -> Any:
@@ -184,7 +185,7 @@ def load_bench() -> Any:
         sys.path.insert(0, str(HERE))
     try:
         import bench  # type: ignore[import-not-found]
-    except Exception as exc:  # any import failure is infrastructure
+    except Exception as exc:  # 모든 import 실패는 인프라 문제이다
         raise InfraError(f"cannot import bench.py from {HERE}: {exc}") from exc
     for name in ("prepare", "evaluate", "matches"):
         if not callable(getattr(bench, name, None)):
@@ -237,11 +238,11 @@ def evaluate(bench: Any, toolchain: Dict[str, str], case: Dict[str, Any],
 
 
 def stdout_matches(bench: Any, case: Dict[str, Any], stage: str, stdout: str) -> bool:
-    """Ask the shared bench.matches() whether stdout is acceptable for a stage.
+    """공유 bench.matches()에 stdout이 해당 단계에서 허용되는지 묻는다.
 
-    bench.matches() owns the comparison rule: finite numeric values within the
-    designer's tolerance with units and line order intact for "unit"/"frame"
-    cases, exact text for "phi" cases. pilot.py never compares stdout itself.
+    비교 규칙은 bench.matches()가 담당한다. "unit"/"frame" 사례에서는 단위와 줄 순서가 유지된 채
+    설계자의 허용 오차 안에 있는 유한한 수치 값을, "phi" 사례에서는
+    정확한 텍스트를 요구한다. pilot.py는 stdout을 직접 비교하지 않는다.
     """
     try:
         verdict = bench.matches(case, stage, stdout)
@@ -253,11 +254,11 @@ def stdout_matches(bench: Any, case: Dict[str, Any], stage: str, stdout: str) ->
 
 
 def is_correct(bench: Any, case: Dict[str, Any], stage: str, result: Result) -> bool:
-    """Correct means a clean run whose stdout bench.matches() accepts, with
-    nothing at all on runtime stderr.
+    """정답이란 bench.matches()가 stdout을 허용하는 깨끗한 실행으로,
+    런타임 stderr에 아무것도 없는 것을 뜻한다.
 
-    bench.evaluate() only reports runtime stderr once compilation succeeded, so
-    ordinary compiler warnings never count against a submission.
+    bench.evaluate()는 컴파일이 성공한 뒤에만 런타임 stderr를 보고하므로,
+    일반적인 컴파일러 경고는 제출에 불리하게 작용하지 않는다.
     """
     return (result.kind == "ok" and result.stderr == ""
             and stdout_matches(bench, case, stage, result.stdout))
@@ -265,14 +266,14 @@ def is_correct(bench: Any, case: Dict[str, Any], stage: str, result: Result) -> 
 
 def grade(bench: Any, toolchain: Dict[str, str], case: Dict[str, Any],
           language: str, source: str) -> Tuple[str, str, Optional[str]]:
-    """Return (outcome, public_kind, hidden_kind) for a submitted source."""
+    """제출된 소스에 대해 (outcome, public_kind, hidden_kind)를 반환한다."""
     public = evaluate(bench, toolchain, case, language, source, "public")
     if public.kind == "compile_error":
         return "uncompiled", public.kind, None
     try:
         hidden = evaluate(bench, toolchain, case, language, source, "hidden")
     except InfraError:
-        # Never leak hidden-stage details to the participant.
+        # 숨겨진 단계의 세부 사항을 참가자에게 절대 누설하지 않는다.
         raise InfraError("grading on the additional inputs could not be completed") from None
     if hidden.kind == "compile_error":
         return "uncompiled", public.kind, hidden.kind
@@ -281,7 +282,7 @@ def grade(bench: Any, toolchain: Dict[str, str], case: Dict[str, Any],
     try:
         hidden_ok = is_correct(bench, case, "hidden", hidden)
     except InfraError:
-        # Never leak hidden-stage details to the participant.
+        # 숨겨진 단계의 세부 사항을 참가자에게 절대 누설하지 않는다.
         raise InfraError("grading on the additional inputs could not be completed") from None
     return ("correct" if hidden_ok else "wrong"), public.kind, hidden.kind
 
@@ -293,7 +294,7 @@ def mentions_code(result: Result, codes: List[str]) -> bool:
 
 
 def preflight(bench: Any, toolchain: Dict[str, str], cases: Dict[str, Dict[str, Any]]) -> None:
-    """Verify every reference runs cleanly and every starter fails with a declared code."""
+    """모든 참조 해답이 깨끗하게 실행되고 모든 시작 코드가 선언된 코드로 실패하는지 확인한다."""
     for case_id in CASE_IDS:
         case = cases[case_id]
         for language in LANGUAGES:
@@ -314,7 +315,7 @@ def preflight(bench: Any, toolchain: Dict[str, str], cases: Dict[str, Dict[str, 
 
 
 # --------------------------------------------------------------------------
-# Files
+# 파일
 # --------------------------------------------------------------------------
 
 def write_atomic(path: Path, text: str) -> None:
@@ -424,7 +425,7 @@ def format_seconds(seconds: float) -> str:
 
 
 # --------------------------------------------------------------------------
-# Study database
+# 연구 데이터베이스
 # --------------------------------------------------------------------------
 
 def connect(db_path: Path, mode: str) -> sqlite3.Connection:
@@ -435,6 +436,7 @@ def connect(db_path: Path, mode: str) -> sqlite3.Connection:
     return conn
 
 
+# 편집·제출 상태를 바꾸는 경로는 SQLite 쓰기 트랜잭션으로 직렬화한다. 동시에 재개하거나 제출해도 같은 과제를 두 번 끝내지 않는다.
 @contextlib.contextmanager
 def immediate(conn: sqlite3.Connection) -> Iterator[None]:
     conn.execute("BEGIN IMMEDIATE")
@@ -525,7 +527,7 @@ class Study:
         return False
 
     def expire_if_due(self, task: sqlite3.Row, now: float) -> bool:
-        """Record a timeout for an overdue task (inside a transaction)."""
+        """기한이 지난 작업에 대해 시간 초과를 기록한다(트랜잭션 안에서)."""
         if now - task["started_at"] < TIME_LIMIT_SECONDS:
             return False
         self.close_task(task, "timeout", now, try_read_source(self.task_path(task)))
@@ -537,7 +539,7 @@ def expired(task: sqlite3.Row, now: float) -> bool:
 
 
 # --------------------------------------------------------------------------
-# Commands
+# 명령
 # --------------------------------------------------------------------------
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -577,7 +579,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         finally:
             conn.close()
         try:
-            os.link(tmp_path, db_path)  # atomic, fails if a study appeared meanwhile
+            os.link(tmp_path, db_path)  # 원자적이며, 그사이에 연구가 생겼으면 실패한다
             linked = True
         except FileExistsError:
             pass
@@ -632,7 +634,7 @@ def cmd_start(args: argparse.Namespace) -> int:
         block, language, case_id = schedule(pid)[slot - 1]
         case = cases[case_id]
         original = case[language]["source"]
-        # Render the starter diagnostic before the clock starts.
+        # 시계가 시작되기 전에 시작 코드의 진단을 렌더링한다.
         diagnostic = evaluate(bench, toolchain, case, language, original, "public")
         rel_path = f"{pid}/{slot:02d}/{TASK_FILE[language]}"
         with immediate(conn):
@@ -712,8 +714,8 @@ def cmd_check(args: argparse.Namespace) -> int:
     source = read_task_source(study.task_path(task))
     case = cases[task["case_id"]]
     result = evaluate(bench, toolchain, case, task["language"], source, "public")
-    # Decide acceptance via bench.matches() before recording anything, so a
-    # comparison failure is an infrastructure error that leaves no trace.
+    # 무엇이든 기록하기 전에 bench.matches()로 수락 여부를 결정하므로,
+    # 비교 실패는 흔적을 남기지 않는 인프라 오류가 된다.
     stdout_ok = result.kind == "ok" and stdout_matches(bench, case, "public", result.stdout)
     matches = stdout_ok and result.stderr == ""
 
@@ -752,7 +754,7 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 
 def nothing_to_close(study: Study, pid: str) -> int:
-    """Explain an idempotent repeat: the request found no task it may close."""
+    """멱등적 반복을 설명한다. 요청이 닫을 수 있는 작업을 찾지 못한 경우이다."""
     active = study.active(pid)
     last = study.last_closed(pid)
     if active is None and last is None:
@@ -781,17 +783,18 @@ def announce_closed(study: Study, task: sqlite3.Row, outcome: str, elapsed: floa
 
 
 def closable(task: Optional[sqlite3.Row], began_at: float) -> bool:
-    """A request may only close a task that had already started when it began."""
+    """요청은 자신이 시작될 때 이미 시작되어 있던 작업만 닫을 수 있다."""
     return task is not None and task["started_at"] <= began_at
 
 
+# 제출 시점과 채점 결과를 구별한다. 마감 전에 들어온 제출이 채점에 걸린 시간 때문에 시간 초과로 바뀌지 않게 한다.
 def cmd_submit(args: argparse.Namespace) -> int:
-    submitted_at = time.time()  # captured before waiting for the lock or grading
+    submitted_at = time.time()  # 잠금이나 채점을 기다리기 전에 캡처한다
     pid = args.pid
     study = Study.open(args.dir)
-    # The write lock is held from selecting the active row through grading and
-    # closing, so no other command can record a competing timeout meanwhile.
-    # Any failure (including an unavailable compiler) rolls everything back.
+    # 쓰기 잠금은 활성 행을 선택할 때부터 채점과 종료까지 유지되므로,
+    # 그동안 다른 명령이 경쟁하는 시간 초과를 기록할 수 없다.
+    # 어떤 실패든(사용할 수 없는 컴파일러 포함) 모든 것을 롤백한다.
     with immediate(study.conn):
         task = study.active(pid)
         if not closable(task, submitted_at):
@@ -835,8 +838,8 @@ def cmd_give_up(args: argparse.Namespace) -> int:
 
 def cmd_report(args: argparse.Namespace) -> int:
     study = Study.open(args.dir)
-    # Settle every overdue task first. BEGIN IMMEDIATE waits for any in-flight
-    # submit, so an on-time submission being graded is never pre-empted.
+    # 먼저 기한이 지난 모든 작업을 정리한다. BEGIN IMMEDIATE는 진행 중인 submit을
+    # 기다리므로, 채점 중인 제때의 제출이 선점되는 일은 없다.
     with immediate(study.conn):
         now = time.time()
         for task in study.conn.execute("SELECT * FROM tasks WHERE outcome IS NULL").fetchall():
@@ -881,7 +884,7 @@ def cmd_report(args: argparse.Namespace) -> int:
     has_records = any(row["outcome"] is not None for row in rows)
     report: Dict[str, Any] = {
         "mode": study.mode,
-        # True only when human participant results have actually been recorded.
+        # 사람 참가자의 결과가 실제로 기록된 경우에만 참이다.
         "human_data": study.mode == "human" and has_records,
         "started_participants": len(participants),
         "completed_participants": len(completed),

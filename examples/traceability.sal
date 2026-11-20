@@ -1,9 +1,9 @@
 module traceability;
 
 #[req("REQ-BATCH-SIZE")]
-#[risk_control("RC-CAPACITY", hazard = "HZ-OVERFLOW")]
+#[risk_control("RC-CAPACITY", hazard = "HZ-OVERFLOW")] // 이 함수가 구현하는 용량 통제와 관련 위해를 함께 기록한다.
 export fn accepts_count(count: i32) -> bool {
-    count >= 1 && count <= 8
+    count >= 1 && count <= 8 // 최솟값 1과 최댓값 8을 모두 허용한다.
 }
 
 fn main() {
@@ -13,14 +13,15 @@ fn main() {
 #[test]
 #[verifies("REQ-BATCH-SIZE", "RC-CAPACITY")]
 fn accepts_endpoints() {
-    assert(accepts_count(1));
+    assert(accepts_count(1)); // 요구사항과 통제 양쪽에 연결한 테스트가 두 끝점을 검사한다.
     assert(accepts_count(8));
 }
 
 #[verifies("RC-CAPACITY")]
 #[test]
 fn rejects_outside_range() {
-    assert(!accepts_count(-1));
+    assert(!accepts_count(-1)); // 허용 구간 밖의 값은 같은 위험 통제의 별도 테스트로 확인한다.
     assert(!accepts_count(0));
     assert(!accepts_count(9));
+    assert(!accepts_count(2147483647)); // 매우 큰 양수도 같은 용량 제한으로 거부한다.
 }

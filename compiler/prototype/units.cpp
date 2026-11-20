@@ -1,48 +1,48 @@
-// units.cpp - scaling-unit algebra for the Salus experimental compiler.
+// 단위 기호를 차원과 환산 계수로 해석하고 단위 사이의 곱, 나눗셈, 변환을 검사한다.
 //
-// Supported atoms (closed set, case-sensitive):
-//   dimensionless : 1, %                     (% = 1/100)
-//   mass          : ug, mg, g, kg
-//   time          : ms, s, min, h            (min = 60 s, h = 3600 s)
-//   length/volume : mm, cm, m, mL, L         (mL = 1e-6 m^3, L = 1e-3 m^3)
-//   temperature   : K, [degR]                ratio units ([degR] = 5/9 K)
-//                   Cel, [degF]              point units on an offset scale
+// 지원하는 단위 기호는 아래와 같고 대소문자를 구분한다.
+//   무차원        : 1, %                     (% = 1/100)
+//   질량          : ug, mg, g, kg
+//   시간          : ms, s, min, h            (min = 60 s, h = 3600 s)
+//   길이/부피     : mm, cm, m, mL, L         (mL = 1e-6 m^3, L = 1e-3 m^3)
+//   온도          : K, [degR]                비율 단위 ([degR] = 5/9 K)
+//                   Cel, [degF]              오프셋 눈금의 점 단위
 //
-// Temperature follows UCUM exactly, on a Kelvin base:
+// 온도 환산은 켈빈을 기준으로 UCUM이 정한 배율과 오프셋을 적용한다.
 //   T[K] = 1   * T[Cel]  + 27315/100
 //   T[K] = 5/9 * T[degF] + 45967/180         (= (T[degF] + 459.67) * 5/9)
-//   1 [degR] = 5/9 K, with zero offset.
-// A point unit (Cel, [degF]) may only be used on its own: it can never be part
-// of a compound, even one that would cancel (Cel/Cel), nor be written with a
-// leading '/' or next to a factor '1'.  combine_units rejects point operands.
-// Rates, products and differences of temperatures use K or [degR].
+//   1 [degR] = 5/9 K이며 오프셋은 0이다.
+// 점 단위(Cel, [degF])는 단독으로만 쓸 수 있다. 상쇄되는 경우(Cel/Cel)라도
+// 복합 단위의 일부가 될 수 없고, 앞에 '/'를 붙이거나
+// 인수 '1' 옆에 쓸 수도 없다. combine_units는 점 피연산자를 거부한다.
+// 온도의 비율, 곱, 차이에는 K 또는 [degR]을 사용한다.
 //
-// Grammar of bracket contents (blanks around operators are ignored, but two
-// symbols separated only by blanks are an error, never an implied product):
+// 대괄호 안에서 연산자 주변의 공백을 허용한다. 두 기호를 곱할 때는
+// 아래 문법처럼 점을 명시한다. 공백만 두면 구문 오류가 난다.
 //   unit   := [ '/' ] symbol { ( '.' | '/' ) symbol }
-//   symbol := atom | '[' name ']'            (UCUM bracketed atom, e.g. [degF];
-//                                             no blanks allowed inside)
-// Operators apply strictly left to right, so "mg/kg/h" == mg * kg^-1 * h^-1.
+//   symbol := atom | '[' name ']'            ([degF] 같은 UCUM 기호의
+//                                             대괄호 안에는 공백을 쓸 수 없다)
+// 연산자는 엄격히 왼쪽에서 오른쪽으로 적용되므로 "mg/kg/h" == mg * kg^-1 * h^-1이다.
 //
-// Unit::symbols maps an atom's spelling (bracketed atoms keep their brackets)
-// to a non-zero exponent. Only identical spellings cancel (mg/g stays mg/g);
-// "1" contributes nothing. parse_unit and combine_units are the only producers,
-// so every stored symbol is a known atom with an exponent within
-// +/-kMaxExponent, and a point atom only ever appears alone with exponent 1.
+// Unit::symbols는 원자의 철자(대괄호 원자는 대괄호를 유지한다)를
+// 0이 아닌 지수에 대응시킨다. 같은 철자만 상쇄되며(mg/g는 mg/g로 남는다),
+// "1"은 아무것도 기여하지 않는다. parse_unit과 combine_units만 값을 생성하므로
+// 저장된 모든 기호는 지수가 +/-kMaxExponent 범위 안에 있는 알려진 원자이고,
+// 점 원자는 항상 지수 1로 단독으로만 나타난다.
 //
-// unit_text writes numerator atoms joined by '.' ("1" if none), then one "/sym"
-// per negative power, ordered %, mass, length/volume, temperature, time:
-// "mg/kg/h", "ug/mL", "mL/h", "1/h", "[degR]/h". The result round-trips
-// through parse_unit.
+// unit_text는 분자 원자를 '.'으로 이어 쓰고(없으면 "1"), 이어서 음의 거듭제곱마다
+// "/sym"을 하나씩 쓰며, 순서는 %, 질량, 길이/부피, 온도, 시간이다:
+// "mg/kg/h", "ug/mL", "mL/h", "1/h", "[degR]/h". 결과는 parse_unit을 거쳐
+// 원래대로 왕복 변환된다.
 //
-// Every atom scale is 2^a 3^b 5^c relative to (g, s, m, K), so a conversion
-// scale is an exact rational num/den. Offsets are exact rationals derived from
-// the two UCUM origins above; they are kept as small integer residuals
-// (coprime to 30) times powers of 2, 3 and 5, so dividing by a unit scale is
-// pure exponent arithmetic and the reduced fraction is known exactly. Each of
-// scale and offset is returned as one correctly rounded division when its
-// reduced numerator and denominator both fit in 53 bits; otherwise E_UNIT is
-// reported. No intermediate binary64 arithmetic is performed.
+// 모든 원자 스케일은 (g, s, m, K)에 대해 2^a 3^b 5^c이므로 변환
+// 스케일은 정확한 유리수 num/den이다. 오프셋은 위의 두 UCUM 원점에서 유도한
+// 정확한 유리수이며, 작은 정수 잔여값(30과 서로소)에
+// 2, 3, 5의 거듭제곱을 곱한 형태로 유지되므로 단위 스케일로 나누는 것은
+// 순수한 지수 연산이고 기약 분수를 정확히 알 수 있다. scale과
+// offset은 각각 기약 분자와 분모가 모두 53비트에 들어가면 올바르게 반올림된
+// 한 번의 나눗셈으로 반환되고, 그렇지 않으면 E_UNIT을
+// 보고한다. 중간 binary64 연산은 수행하지 않는다.
 
 #include "units.hpp"
 
@@ -60,13 +60,14 @@ namespace {
 
 constexpr const char* kCode = "E_UNIT";
 
-// Guards against pathological compounds.
+// 비정상적인 복합 단위를 막는다.
 constexpr std::size_t kMaxUnitTextLength = 256;
 constexpr std::size_t kMaxTerms = 64;
 constexpr int kMaxExponent = 64;
 
 constexpr std::uint64_t kExactLimit = std::uint64_t{1} << 53;
 
+// 단위의 차원은 기본 차원별 정수 지수로 비교한다. 같은 차원 안에서 기호가 달라 생기는 배율은 별도의 환산 단계가 처리한다.
 struct Dimension {
     int mass = 0;
     int time = 0;
@@ -75,7 +76,7 @@ struct Dimension {
     bool operator==(const Dimension&) const = default;
 };
 
-// Scale relative to (g, s, m, K) as 2^p2 * 3^p3 * 5^p5.
+// (g, s, m, K)에 대한 스케일을 2^p2 * 3^p3 * 5^p5로 나타낸다.
 struct PrimeScale {
     long long p2 = 0;
     long long p3 = 0;
@@ -86,20 +87,20 @@ PrimeScale operator-(const PrimeScale& a, const PrimeScale& b) {
     return {a.p2 - b.p2, a.p3 - b.p3, a.p5 - b.p5};
 }
 
-// Small exact rational used only for the compile-time offset constants.
+// 컴파일 시점 오프셋 상수에만 쓰는 작은 정확한 유리수다.
 struct Rational {
     long long num = 0;
     long long den = 1;
 };
 
-// Origins are small fixed UCUM constants in kelvin. Their difference fits
-// in int64 even before reducing the fraction.
+// 원점은 kelvin 단위의 작은 고정 UCUM 상수다. 그 차이는 분수를
+// 약분하기 전에도 int64에 들어간다.
 constexpr Rational operator-(Rational a, Rational b) {
     return {a.num * b.den - b.num * a.den, a.den * b.den};
 }
 
-// Return residual * 2^p2 * 3^p3 * 5^p5 with one binary64 rounding.
-// Cancel all common factors before enforcing the existing 2^53 limit.
+// residual * 2^p2 * 3^p3 * 5^p5를 binary64 반올림 한 번으로 반환한다.
+// 기존 2^53 제한을 적용하기 전에 모든 공약수를 소거한다.
 std::optional<double> exact_ratio(PrimeScale scale, Rational residual = {1, 1}) {
     if (residual.num == 0) return 0.0;
     const auto gcd = std::gcd(residual.num, residual.den);
@@ -127,13 +128,13 @@ struct Atom {
     std::string_view symbol;
     Dimension dim; // {mass, time, length, temperature}
     PrimeScale scale;
-    Rational origin{};               // In kelvin; zero for ratio units.
-    std::string_view difference{};   // Nonempty only for points.
+    Rational origin{};               // kelvin 단위이며, 비율 단위는 0이다.
+    std::string_view difference{};   // 점 단위일 때만 비어 있지 않다.
     std::string_view constructor{};
 };
 
-// Listed in unit_text output order: %, mass, length/volume, temperature, time.
-// Dimension is {mass, time, length, temperature}.
+// unit_text 출력 순서대로 나열한다: %, 질량, 길이/부피, 온도, 시간.
+// Dimension은 {mass, time, length, temperature}이다.
 // 100 = 2^2 5^2, 1000 = 2^3 5^3, 60 = 2^2 3 5, 3600 = 2^4 3^2 5^2, 5/9 = 3^-2 5.
 constexpr std::array<Atom, 18> kAtoms{{
     {"%", {0, 0, 0, 0}, {-2, 0, -2}},
@@ -166,7 +167,7 @@ const Atom* find_atom(std::string_view symbol) {
     return nullptr;
 }
 
-// The point atom of `unit` if it is exactly a temperature point, else null.
+// `unit`이 정확히 온도 점 단위이면 그 점 원자이고, 아니면 null이다.
 const Atom* point_atom(const Unit& unit) {
     if (unit.symbols.size() != 1) return nullptr;
     const auto& [symbol, exponent] = *unit.symbols.begin();
@@ -174,7 +175,7 @@ const Atom* point_atom(const Unit& unit) {
     return atom != nullptr && !atom->difference.empty() && exponent == 1 ? atom : nullptr;
 }
 
-// Printable, length-limited rendering of user-supplied text for messages.
+// 메시지용으로 사용자 제공 텍스트를 출력 가능하고 길이 제한된 형태로 표현한다.
 std::string display(std::string_view text, std::size_t limit = 24) {
     std::string out;
     for (std::size_t i = 0; i < text.size(); ++i) {
@@ -190,7 +191,7 @@ std::string display(std::string_view text, std::size_t limit = 24) {
 }
 
 std::string suggestion_for(std::string_view symbol) {
-    // Common case-confusions and spellings seen in clinical text.
+    // 임상 텍스트에서 흔히 보이는 대소문자 혼동과 철자다.
     struct Hint {
         std::string_view wrong;
         std::string_view right;
@@ -245,11 +246,11 @@ public:
                            "; use a simpler unit");
         }
         skip_blanks();
-        if (at_end()) return Unit{}; // bare scalar
+        if (at_end()) return Unit{}; // 단독 스칼라
 
         Unit unit;
         bool divide = false;
-        if (peek() == '/') { // leading reciprocal: "/h" == 1/h
+        if (peek() == '/') { // 앞의 역수: "/h" == 1/h
             ++index_;
             divide = true;
         }
@@ -299,15 +300,15 @@ private:
         while (!at_end() && (peek() == ' ' || peek() == '\t')) ++index_;
     }
 
-    // Non-ASCII bytes are read into the symbol so that misspellings such as
-    // "µg" reach the unknown-symbol hints.
+    // "µg" 같은 철자 오류가 알 수 없는 기호 힌트에 도달하도록
+    // 비ASCII 바이트도 기호로 읽는다.
     static bool is_symbol_char(char c) {
         const unsigned char u = static_cast<unsigned char>(c);
         return (u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') ||
                (u >= '0' && u <= '9') || c == '_' || c == '%' || u >= 0x80;
     }
 
-    // Characters allowed inside a bracketed UCUM name such as [degF].
+    // [degF] 같은 UCUM 대괄호 이름 안에 허용되는 문자다.
     static bool is_bracket_name_char(char c) {
         const unsigned char u = static_cast<unsigned char>(c);
         return (u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') ||
@@ -321,8 +322,8 @@ private:
         return text_.substr(start, index_ - start);
     }
 
-    // Reads "[name]" exactly, including both brackets.  Blanks are never
-    // skipped inside: "[ degF]" or "[deg F]" is an error, not [degF].
+    // "[name]"을 양쪽 대괄호까지 포함해 정확히 읽는다. 내부의 공백은 결코
+    // 건너뛰지 않으므로 "[ degF]"나 "[deg F]"는 [degF]가 아니라 오류다.
     std::string_view read_bracketed(std::size_t start) {
         ++index_; // '['
         while (!at_end() && peek() != ']') {
@@ -372,9 +373,9 @@ private:
         return "unexpected " + what + " " + location(offset);
     }
 
-    // A temperature point must be the whole unit.  Checked on the source text,
-    // before any cancellation, so "Cel/Cel", "1.Cel", "Cel/1" and "/Cel" are
-    // all rejected.
+    // 온도 점 단위는 단위 전체여야 한다. 상쇄 전에 소스 텍스트에서 검사하므로
+    // "Cel/Cel", "1.Cel", "Cel/1", "/Cel"은
+    // 모두 거부된다.
     [[noreturn]] void fail_point_compound(std::string_view point) const {
         fail(pos_, "temperature point '" + display(point) +
                        "' cannot be part of the compound unit '" + display(text_) +
@@ -522,8 +523,8 @@ UnitConversion unit_conversion(const Unit& from, const Unit& to, Position pos,
                       "repeated factors or use closer prefixes)");
     }
 
-    // Offset in kelvin of the source origin minus the target origin, then
-    // expressed in target units by dividing by the target scale.
+    // 원본 원점에서 대상 원점을 뺀 kelvin 단위 오프셋을
+    // 대상 스케일로 나누어 대상 단위로 나타낸다.
     const Rational from_origin = from_point ? from_point->origin : Rational{};
     const Rational to_origin = to_point ? to_point->origin : Rational{};
     const auto shift = exact_ratio(PrimeScale{} - b.scale, from_origin - to_origin);
@@ -539,15 +540,16 @@ UnitConversion unit_conversion(const Unit& from, const Unit& to, Position pos,
 double convert_unit_value(double value, double scale, double offset) {
     if (offset == 0.0) return value * scale;
     if (scale == 1.0) return value + offset;
-    // Force the binary64 product to round before adding the origin shift.
+    // 원점 이동을 더하기 전에 binary64 곱이 반올림되도록 강제한다.
     volatile double rounded = value * scale;
     return rounded + offset;
 }
 
+// 분자가 없으면 1로 쓰고, 음수 지수는 기호마다 /를 붙여 뒤에 잇는다.
 std::string unit_text(const Unit& unit) {
     std::string numerator;
     std::string denominator;
-    for (const Atom& atom : kAtoms) { // kAtoms is listed in output order
+    for (const Atom& atom : kAtoms) { // kAtoms는 출력 순서대로 나열되어 있다
         const auto it = unit.symbols.find(std::string(atom.symbol));
         if (it == unit.symbols.end()) continue;
         for (int i = 0; i < it->second; ++i) {

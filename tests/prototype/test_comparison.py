@@ -1,4 +1,4 @@
-"""Compare the two public compilers on paired defects and their repairs."""
+"""짝지은 결함과 그 수정본으로 두 공개 컴파일러를 비교한다."""
 import json
 from pathlib import Path
 import subprocess
@@ -37,6 +37,7 @@ class Comparison(unittest.TestCase):
         for output in (rust, salus):
             self.assertEqual((output.returncode, output.stderr, output.stdout), (0, "", "1 g\n0 mm\naccepted\n"))
 
+    # 동일한 오류를 두 언어에서 재현한 뒤 각각 고친 경로를 확인한다. 진단과 정상 출력은 서로 다른 기대값으로 비교한다.
     def paired(self, code, rust_codes, salus_setup, rust_setup, bad_salus, bad_rust, good_salus, good_rust, output):
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)

@@ -1,6 +1,7 @@
 #!/bin/sh
 # 기계적 자체 점검: 태그와 대장의 양방향, 대장에 없는 태그, 옛 표현, 전이표 반례 번호, 08 절 참조, 09 절
 cd "$(dirname "$0")/../../.." || exit 1
+# 변경된 주장 ID가 대장과 본문에 대응하는지 검사한다. 실행 모델의 성질 검증과는 별도로 문서 연결을 점검한다.
 DOCS="README.md docs/0[1-7]*.md docs/09-conservative-review.md examples/*.sal spec/gateway-transitions.md"
 
 echo "== 1. 선언 위치(대장) vs 태그가 있는 파일(CL-27~30) =="

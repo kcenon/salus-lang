@@ -62,6 +62,7 @@ struct Reader {
 
 } // namespace
 
+// 기록을 다시 읽을 때 스케줄 사건과 입력·편집 상태를 복구할 수 있도록 실행 정보에 경계를 붙여 직렬화한다.
 std::string encode_recording(const Recording& r) {
     if (r.source_path.empty() || r.source_path.size() > 65535 || r.input_size > max_record_input ||
         r.events.size() > coop::ScheduleTape::kMaxEvents) invalid();
@@ -94,10 +95,11 @@ std::string encode_recording(const Recording& r) {
             number(out, m.position.column);
         }
     }
-    number(out, 0); // Reserved count for future external input events.
+    number(out, 0); // 향후 외부 입력 이벤트용으로 예약된 개수다.
     return out;
 }
 
+// 필드의 길이와 수치를 검사하면서 순서대로 읽는다. 잘린 자료를 완전한 재생 기록으로 받아들이지 않도록 한다.
 Recording decode_recording(std::string_view payload) {
     Reader in{payload};
     Recording r;

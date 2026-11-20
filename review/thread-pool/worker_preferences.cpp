@@ -1,4 +1,4 @@
-// Exercise the configured worker and its actual typed queue against a known backlog.
+// 설정된 워커와 실제 타입별 큐를 알려진 적체 작업에 대해 실행해 본다.
 #include <kcenon/thread/core/typed_thread_pool.h>
 #include <kcenon/thread/core/typed_thread_worker.h>
 #include <kcenon/thread/impl/typed_pool/callback_typed_job.h>
@@ -22,6 +22,7 @@ static void check(const kcenon::common::VoidResult& result) {
     if (result.is_err()) throw std::runtime_error(result.error().message);
 }
 
+// 선호 등급과 차순위를 바꾼 워커에 같은 잡을 준다. 먼저 준비해 둔 큐에서 어떤 등급을 가져가는지 기준 순서와 대조한다.
 static void exercise(std::vector<job_types> preferences, const std::vector<int>& expected) {
     const std::array jobs{Background, Batch, RealTime, Batch, RealTime, Background};
     std::mutex mutex;
@@ -56,7 +57,7 @@ static void exercise(std::vector<job_types> preferences, const std::vector<int>&
     check(pool->stop(false));
 }
 
-// Signal after the original predicate has seen all permitted queues empty.
+// 원래 술어가 허용된 모든 큐가 비어 있음을 확인한 뒤에 신호를 보낸다.
 class ObservedWorker final : public typed_thread_worker {
 public:
     explicit ObservedWorker(std::promise<void>& idle) : typed_thread_worker({RealTime, Batch}), idle_(idle) {}

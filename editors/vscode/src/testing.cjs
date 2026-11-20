@@ -29,6 +29,7 @@ function activateTesting(context) {
     return item;
   }
 
+  // 파일별 테스트 목록 요청을 지연·갱신해 이전 탐색 결과가 새 트리를 덮어쓰지 않게 한다.
   async function discover(uri, debounce = 0) {
     if (!vscode.workspace.isTrusted || !supported(uri)) return;
     const key = uri.toString();
@@ -42,7 +43,7 @@ function activateTesting(context) {
       const document = opened(uri);
       const text = document ? document.getText() : Buffer.from(await vscode.workspace.fs.readFile(uri)).toString("utf8");
       if (job.signal.aborted) return;
-      // Only a prefilter. The compiler distinguishes attributes from strings and nested comments.
+      // 사전 필터일 뿐이다. 속성과 문자열 및 중첩 주석의 구별은 컴파일러가 한다.
       let symbols = [];
       if (text.includes("#") && text.includes("test")) {
         const compiler = await resolveCompiler(document || {uri}, context);
@@ -82,7 +83,7 @@ function activateTesting(context) {
     }
   }
 
-  // Saving or a filesystem event can supersede an explicit discovery request.
+  // 저장이나 파일 시스템 이벤트가 명시적 탐색 요청을 대체할 수 있다.
   async function currentFile(uri) {
     await discover(uri);
     const key = uri.toString();
@@ -114,6 +115,7 @@ function activateTesting(context) {
     return message;
   }
 
+  // 선택한 트리 항목을 파일별로 묶고 사례별 결과를 원래 테스트 항목에 돌려준다. 한 파일의 실패를 다른 테스트의 실패로 표시하지 않는다.
   async function runTests(request, token, engines, verifies) {
     const run = controller.createTestRun(request);
     const abort = new AbortController();

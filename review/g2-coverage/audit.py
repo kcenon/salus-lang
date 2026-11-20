@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check G2 coverage floors and compare synthetic observations with a fixed plan.
+"""G2 커버리지 하한을 검사하고 합성 관측을 고정 계획과 비교한다.
 
     python3 audit.py plan PLAN
     python3 audit.py compare PLAN MIR_JSON NATIVE_JSON
@@ -25,7 +25,7 @@ PANIC_KEYS = {"code", "site"}
 
 
 class InvalidInput(Exception):
-    """Raised for unreadable files, malformed JSON, schema or metadata errors."""
+    """읽을 수 없는 파일, 잘못된 JSON, 스키마나 메타데이터 오류일 때 발생한다."""
 
 
 def reject_duplicate_keys(pairs):
@@ -145,7 +145,7 @@ def require_unique_known_points(value, known, where, nonempty):
 
 
 def require_panic_assignment(case, points, where):
-    """Panic-group points are terminal: at most one per case, and only on a panic outcome."""
+    """panic 그룹 지점은 종단 지점이다. 사례당 최대 하나이며 panic 결과에서만 나온다."""
     panic_points = [p for p in case["points"] if points[p]["group"] == "panic"]
     if len(panic_points) > 1:
         raise InvalidInput(
@@ -158,6 +158,7 @@ def require_panic_assignment(case, points, where):
         )
 
 
+# 관측 지점과 사례 ID, 각 사례에 배정한 기대 사건을 먼저 확정한다. 비교 결과가 계획 밖의 지점으로 하한을 채우지 못하게 한다.
 def validate_plan(document):
     require_object(document, PLAN_KEYS, "plan")
     require_version(document["version"], "plan.version")
@@ -212,7 +213,7 @@ def validate_plan(document):
 
 
 def count_coverage(points, cases):
-    """Distinct cases per point; distinct schedules for concurrency points."""
+    """지점별로 서로 다른 사례를, 동시성 지점에는 서로 다른 스케줄을 센다."""
     seen = {point_id: set() for point_id in points}
     for case_id, case in cases.items():
         for point_id in case["points"]:
@@ -264,6 +265,7 @@ def validate_evidence(document, engine, plan_sha, points, cases):
     return rows
 
 
+# 두 엔진이 같은 값을 내도 사전 등록한 관측과 다르면 실패로 남긴다. 동일한 결함을 가진 두 구현의 일치를 걸러내는 단계다.
 def case_row_failures(case_id, case, engine, row):
     if row is None:
         return ["case %s: %s row is missing" % (case_id, engine)]

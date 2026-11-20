@@ -1,4 +1,4 @@
-"""Run the user verification entry point from outside an isolated fixture checkout."""
+"""격리된 픽스처 체크아웃 밖에서 사용자 검증 진입점을 실행한다."""
 import json
 import os
 from pathlib import Path
@@ -174,6 +174,7 @@ class VerificationCLI(unittest.TestCase):
             "reviewed_commit": "3ed62fa20107e3dda9dbbc94f19318c78c005592", "record": str(REVIEW_PATH),
         })
 
+    # 형식이나 기준 커밋이 맞지 않는 승인 기록은 현재 실행의 사람 검토 근거로 표시할 수 없다.
     def test_invalid_review_record_cannot_supply_an_approval(self):
         path = self.project / REVIEW_PATH
         path.parent.mkdir(parents=True)
@@ -350,6 +351,7 @@ class VerificationCLI(unittest.TestCase):
         self.assertEqual(trace["stdout"], "3\n2\n" * 4 + "5\n")
         self.assertIn("이벤트 순서", failed[0]["detail"])
 
+    # 같은 스케줄·감사 기록을 갖는 오답을 넣어 검수기가 원자적 읽기의 최종 반환값까지 확인하는지 검사한다.
     def test_incorrect_atomic_return_fails_with_the_same_trace_and_no_effects(self):
         self.replace("examples/atomic.sal", "    result.recv().await\n", "    result.recv().await + 1\n")
         report = self.report(code=1)
@@ -373,6 +375,7 @@ class VerificationCLI(unittest.TestCase):
                          [("build", "passed"), ("cli", "failed")])
         self.assertIn("intentional regression", result["stages"][-1]["detail"])
 
+    # 일부 진행 출력에서 성공 개수를 잘못 추정하지 않도록 시험기가 최종 집계한 수를 사용한다.
     def test_suite_count_uses_the_complete_runner_summary(self):
         cli = self.project / "tests/prototype/test_cli.py"
         cli.write_text('print("Ran 8 unrelated commands")\n', encoding="utf-8")
@@ -389,7 +392,7 @@ class VerificationCLI(unittest.TestCase):
         self.assertEqual((stages[2]["id"], stages[2]["status"]), ("doccheck", "error"))
 
     def test_missing_rust_stops_full_mode_after_python_and_sanitizer(self):
-        # Exercise orchestration cheaply using real one-test Python suites.
+        # 테스트가 하나뿐인 실제 Python 스위트로 오케스트레이션을 적은 비용으로 실행해 본다.
         suite = ("import sys, unittest\nclass Sample(unittest.TestCase):\n"
                  "    def test_one(self): self.assertTrue(True)\n"
                  "unittest.main(argv=[sys.argv[0]])\n")

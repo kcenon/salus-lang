@@ -18,6 +18,7 @@ target_compile_features(salus_worker_preferences PRIVATE cxx_std_20)
 target_link_libraries(salus_worker_preferences PRIVATE thread_system)
 
 set(CHARLS_SOURCE_DIR "" CACHE PATH "CharLS checkout for the optional lossless JPEG-LS comparison")
+# JPEG-LS 비교는 선택 사항이다. 코덱을 제공한 구성에서만 같은 아키텍처의 Salus 런타임과 비교 풀을 연결한다.
 if(CHARLS_SOURCE_DIR)
   get_filename_component(prototype "${CMAKE_CURRENT_LIST_DIR}/../../compiler/prototype" ABSOLUTE)
   set(SALUS_RUNTIME_LIBRARY "${prototype}/build/libsalus_rt.a" CACHE FILEPATH "Native Salus runtime for this target")

@@ -13,6 +13,7 @@ run() {
   python3 -I gwmodel.py "$@" --cap=9000000 2>/dev/null | grep -v '^  \.\.\.'
   echo "elapsed=$(( $(date +%s) - t0 ))s"
 }
+# 같은 실행 한도에서 조건 묶음을 나눠 돌린다. 상태 수를 비교할 때는 설정과 중단 여부도 같은 행에서 확인한다.
 lane1() {
   run old --oc=1 --rs=0 --hm=0 --dl=0 --infl=0
   run new --oc=1 --rs=0 --hm=1 --dl=0 --infl=1 --fu=2

@@ -2,7 +2,7 @@ module probe.bounds;
 
 fn read(values: [i32; 2], index: i32) -> i32 {
     io::println("before");
-    values[index]
+    values[index] // 길이 2의 마지막 유효 첨자는 1이다. 2를 주면 before를 출력한 뒤 이 접근에서 실패한다.
 }
 
 fn main() { io::println(read([10, 20], 2)); }

@@ -1,7 +1,7 @@
 module hello;
-import std.io;
+import std.io; // 표준 출력의 이름을 가져온다. 파일의 첫 선언은 위 모듈 이름이다.
 
 export fn main() {
-    let name = "Salus";
-    io::println(f"안녕, {name}!");
+    let name = "Salus"; // 이 값만 바꾸면 아래 인사말에 반영된다.
+    io::println(f"안녕, {name}!"); // 문자열 안의 중괄호 자리에 name을 넣고 개행을 한 번 출력한다.
 }

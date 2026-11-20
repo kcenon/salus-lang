@@ -1,4 +1,4 @@
-"""Offline regression of the Opus first-draft and reviewer grading protocol."""
+"""Opus 초안 작성과 검토자 채점 프로토콜의 오프라인 회귀 테스트다."""
 import json
 from pathlib import Path
 import shutil
@@ -25,6 +25,21 @@ def command(*args):
 
 
 class Authoring(unittest.TestCase):
+    def test_only_the_recorded_comment_revision_can_replay_the_old_protocol(self):
+        # 실제 관측 기록에서 지문을 읽어야 원본이나 현재 파일이 잘못 바뀌었을 때 검출할 수 있다.
+        record = SAMPLES / "original" / "latency-while-1" / "call.json"
+        archived = json.loads(record.read_text(encoding="utf-8"))["protocol_sha256"]
+        source = (STUDY / "protocol.py").read_bytes()
+        current = collect.digest(source)
+        self.assertNotEqual(archived, current)
+        self.assertTrue(collect.matches_protocol(archived))
+        self.assertTrue(collect.matches_protocol(current))
+        self.assertFalse(collect.matches_protocol("0" * 64))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(collect, "HERE", Path(tmp)):
+            (Path(tmp) / "protocol.py").write_bytes(source + b"\n")
+            self.assertFalse(collect.matches_protocol(archived))
+            self.assertFalse(collect.matches_protocol(current))
+
     def test_offline_replay_preserves_all_first_attempts_and_calculates_matched_differences(self):
         result = command("--json")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -77,7 +92,7 @@ class Authoring(unittest.TestCase):
             partial = command(*args)
             self.assertEqual(partial.returncode, 1, partial.stderr)
             self.assertIsNone(json.loads(partial.stdout)["runs"][0]["trials"][0]["review"])
-            # A whitespace-only revision has zero changes after formatting.
+            # 공백만 바꾼 수정본은 포매팅 후 변경 사항이 0개다.
             for path in reviewed.glob("*.sal"):
                 path.unlink()
             name = "latency-for-1"
@@ -112,6 +127,7 @@ class Authoring(unittest.TestCase):
         self.assertFalse(grade["signature_ok"])
         self.assertFalse(grade["passed"])
 
+    # 실행 결과가 맞아도 주석 속 순회 키워드를 실제 루프로 세지 않도록 판정 근거를 구문과 연결한다.
     def test_comments_cannot_fake_loop_style_and_duplicate_starts_fail_even_with_matching_output(self):
         def style(body):
             return replay.source_form("module study; fn main() {" + body + "}", "while")
@@ -125,6 +141,7 @@ class Authoring(unittest.TestCase):
         a, b = lines[:2]
         self.assertFalse(replay.matches_jobs("\n".join([b, a] + lines[2:])))
 
+    # 중단 후 재개해도 통과하지 못한 첫 초안까지 관측 원본으로 보관해야 첫 시도 성공률이 보존된다.
     def test_collection_resumes_after_interruption_without_regenerating_a_failed_draft(self):
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp)

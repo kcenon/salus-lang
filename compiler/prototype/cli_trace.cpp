@@ -15,7 +15,7 @@ struct Implementation {
     std::string kind, hazard;
 };
 struct Row {
-    std::optional<Site> required; // First occurrence in the supplied inventory.
+    std::optional<Site> required; // 제공된 목록에서 처음 나타나는 항목이다.
     std::vector<Implementation> implementations;
     std::vector<Site> tests;
 
@@ -84,7 +84,7 @@ struct Index {
         }
     }
 
-    // Project-wide absence is meaningful only after every input has been checked.
+    // 프로젝트 전체에서의 부재는 모든 입력을 검사한 뒤에만 의미가 있다.
     void finish(const std::string& target) {
         if (all_inputs && rows.empty() && issues.empty())
             issue({target, {}, {}}, "E_TRACE_EMPTY", "no trace IDs found in the selected sources or inventory");
@@ -108,6 +108,7 @@ struct Index {
     }
 };
 
+// 요구사항마다 구현 위치와 검증 테스트를 함께 내보낸다. 누락 진단도 별도 배열에 담아 편집기가 결과 행과 연결할 수 있게 한다.
 void print_json(const Index& index) {
     std::cout << "{\"salusTrace\":1,\"allInputsChecked\":" << (index.all_inputs ? "true" : "false") << ",\"rows\":[";
     bool first = true;
@@ -195,6 +196,7 @@ int trace_command(int argc, char** argv) {
     return trace_sources(path, inventory, json);
 }
 
+// 지정한 검사 범위의 소스를 모두 읽고 목록과 대조한다. 일부 입력을 읽지 못했다면 전체 프로젝트에 구현이 없다고 단정할 수 없다.
 int trace_sources(const std::string& path, const std::optional<std::string>& inventory, bool json) {
     Index index;
     const auto input_error = [&](const std::string& file, const std::exception& e) {

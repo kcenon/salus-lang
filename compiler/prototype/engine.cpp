@@ -1,18 +1,18 @@
-// Salus engine: static checking and execution of a parsed Program.
+// 파서가 만든 Program을 정적으로 검사하고 실행한다.
 //
-// Design overview
+// 설계 개요
 // ---------------
-// * `Checker` performs every static rule (names, arity, types, units, frames
-//   and PHI protection) and produces an `Analysis`: function signatures plus a
-//   side table mapping each `Expr*` to its resolved type and call/method/cast
-//   information.
-// * `Interpreter` evaluates the program using that side table only. It never
-//   recomputes types, so checking and evaluation cannot diverge.
-// * `execute` always runs the checker first on the very program it is going to
-//   run, so a statically invalid program produces no output at all.
+// * `Checker`는 모든 정적 규칙(이름, 인수 개수, 타입, 단위, 프레임
+//   및 PHI 보호)을 수행하고 `Analysis`를 만든다. 이는 함수 시그니처와
+//   각 `Expr*`를 해석된 타입 및 호출/메서드/캐스트 정보에 대응시키는
+//   부가 테이블로 이루어진다.
+// * `Interpreter`는 그 부가 테이블만 사용해 프로그램을 평가한다. 타입을
+//   다시 계산하지 않으므로 검사와 평가가 어긋날 수 없다.
+// * `execute`는 실행할 바로 그 프로그램에 대해 항상 검사기를 먼저 실행하므로,
+//   정적으로 잘못된 프로그램은 아무 출력도 내지 않는다.
 //
-// Diagnostics never contain source lines, string literal contents or values of
-// protected data; they only mention types, units, frames and identifiers.
+// 진단에는 소스 줄, 문자열 리터럴 내용 또는 보호된 데이터의 값이 절대 포함되지 않는다.
+// 타입, 단위, 프레임 및 식별자만 언급한다.
 
 #include "analysis.hpp"
 #include "i32.hpp"
@@ -51,7 +51,7 @@ namespace {
 using namespace detail;
 
 // ---------------------------------------------------------------------------
-// Small helpers
+// 작은 보조 함수
 // ---------------------------------------------------------------------------
 
 [[noreturn]] void fail(Position pos, const char* code, std::string message) {
@@ -75,10 +75,10 @@ bool is_blank(std::string_view text) {
     return true;
 }
 
-// Removes insignificant whitespace from a path, operator or type spelling.
-// Whitespace between two word characters is a real boundary and is kept as a
-// single space, so `Point3<L ps>` never fuses into `Point3<Lps>`.
-// Unit text is never compacted; it goes to parse_unit verbatim.
+// 경로, 연산자 또는 타입 표기에서 의미 없는 공백을 제거한다.
+// 두 단어 문자 사이의 공백은 실제 경계이므로 공백 하나로 유지하며,
+// 따라서 `Point3<L ps>`가 `Point3<Lps>`로 합쳐지는 일은 없다.
+// 단위 텍스트는 절대 압축하지 않으며, 그대로 parse_unit에 전달한다.
 std::string compact(std::string_view text) {
     std::string result;
     result.reserve(text.size());
@@ -111,8 +111,8 @@ std::string plural_arguments(std::size_t count) {
     return std::to_string(count) + (count == 1 ? " argument" : " arguments");
 }
 
-// Splits "Base<A,B>rest" or "Base::<A,B>rest" into its components.
-// Returns false when the spelling has no generic argument list.
+// "Base<A,B>rest" 또는 "Base::<A,B>rest"를 구성 요소로 나눈다.
+// 표기에 제네릭 인자 목록이 없으면 false를 반환한다.
 bool split_generic(const std::string& spelling, std::string& base,
                    std::vector<std::string>& params, std::string& rest) {
     const auto open = spelling.find('<');
@@ -144,7 +144,7 @@ bool split_generic(const std::string& spelling, std::string& base,
 }
 
 // ---------------------------------------------------------------------------
-// Types
+// 타입
 // ---------------------------------------------------------------------------
 
 constexpr int max_array_rank = 256;
@@ -212,7 +212,7 @@ Type array_type(Type element, std::int32_t length, Position pos) {
     return t;
 }
 
-// The expected-type context used for array literals; other types give none.
+// 배열 리터럴에 쓰이는 기대 타입 문맥이며, 다른 타입은 문맥을 주지 않는다.
 const Type* array_context(const Type& t) {
     return t.kind == Kind::Array ? &t : nullptr;
 }
@@ -237,10 +237,10 @@ bool same_type(const Type& a, const Type& b) {
     }
 }
 
-// Combines two types already known to be the same, keeping the quantity flag
-// of every dimensionless number that is a quantity on either side.
+// 이미 같다고 알려진 두 타입을 결합하되, 어느 한쪽에서라도 양(quantity)인
+// 모든 무차원 수의 quantity 플래그를 유지한다.
 Type join_types(Type a, const Type& b) {
-    if (a.kind != b.kind) return a; // The other branch can return early.
+    if (a.kind != b.kind) return a; // 다른 분기는 조기에 반환할 수 있다.
     if (a.kind == Kind::Number) a.quantity = a.quantity || b.quantity;
     if (a.kind == Kind::Array && a.element != b.element) {
         a.element = std::make_shared<const Type>(join_types(*a.element, *b.element));
@@ -263,7 +263,7 @@ std::string type_text(const Type& t) {
     case Kind::Void:
         return "void";
     case Kind::Never:
-        return "never"; // Internal type of an expression that returns from its function.
+        return "never"; // 자신의 함수에서 반환하는 식의 내부 타입이다.
     case Kind::Number:
         if (!t.quantity && t.unit.symbols.empty()) {
             return "f64";
@@ -313,13 +313,13 @@ Frame parse_frame(const std::string& name, Position pos) {
              "`; this prototype supports only the frames Lps and Ras");
 }
 
-// Parses a type spelling. `void` is returned as Kind::Void; callers decide
-// whether void is permitted in their position.
+// 타입 표기를 파싱한다. `void`는 Kind::Void로 반환하며, 호출자가 자기 위치에서
+// void를 허용할지 결정한다.
 Type parse_type(std::string_view raw, Position pos, const StructTable& structures, int rank = 0) {
     if (raw.starts_with('[')) {
         if (rank >= max_array_rank) fail(pos, "E_TYPE", "array type is nested too deeply");
-        // The parser spells arrays as [T;N]. The outer separator is always
-        // last, even when T is another array or contains a unit expression.
+        // 파서는 배열을 [T;N]으로 표기한다. T가 다른 배열이거나 단위 식을 포함하더라도
+        // 바깥 구분자는 항상 마지막에 있다.
         const auto semi = raw.rfind(';');
         if (semi == std::string_view::npos || !raw.ends_with(']')) {
             fail(pos, "E_TYPE", "malformed array type; write `[T;N]`, e.g. `[f64[mg];3]`");
@@ -332,8 +332,8 @@ Type parse_type(std::string_view raw, Position pos, const StructTable& structure
         return array_type(std::move(element), length, pos);
     }
 
-    // f64[unit]: the bracket contents go to parse_unit unchanged, so blanks
-    // separating two atoms (e.g. `m L`) are diagnosed rather than fused.
+    // f64[unit]: 대괄호 내용은 변경 없이 parse_unit에 전달하므로, 두 원자를 구분하는
+    // 공백(예: `m L`)은 합쳐지지 않고 진단된다.
     const std::size_t open = raw.find('[');
     const std::size_t close = raw.rfind(']');
     if (open != std::string_view::npos && close != std::string_view::npos && open < close &&
@@ -414,9 +414,9 @@ Type parse_type(std::string_view raw, Position pos, const StructTable& structure
              "Point3<Lps>, Point3<Ras>, Affine<From,To>, Phi<str>, PatientId, Channel<i32>, AtomicI32, arrays [T;N] and declared structs or enums");
 }
 
-// Parses a numeric literal spelling into a double. Returns std::nullopt for a
-// malformed spelling. Out-of-range literals yield infinity, which is reported
-// as a runtime error when the literal is evaluated.
+// 숫자 리터럴 표기를 double로 파싱한다. 잘못된 표기에는 std::nullopt를 반환한다.
+// 범위를 벗어난 리터럴은 무한대가 되며, 이는 리터럴을 평가할 때
+// 런타임 오류로 보고된다.
 std::optional<double> parse_number(std::string_view spelling) {
     std::string digits;
     for (char c : spelling) {
@@ -433,8 +433,8 @@ std::optional<double> parse_number(std::string_view spelling) {
     if (digits.empty()) {
         return std::nullopt;
     }
-    // strtod honours the C locale's decimal separator; adapt to it so that the
-    // result does not depend on the host locale.
+    // strtod는 C 로캘의 소수점 구분자를 따르므로, 결과가 호스트 로캘에
+    // 의존하지 않도록 그에 맞춰 조정한다.
     const std::lconv* conv = std::localeconv();
     if (conv != nullptr && conv->decimal_point != nullptr && conv->decimal_point[0] != '\0' &&
         conv->decimal_point[0] != '.') {
@@ -453,16 +453,16 @@ std::optional<double> parse_number(std::string_view spelling) {
 }
 
 // ---------------------------------------------------------------------------
-// Analysis results shared between checker and interpreter
+// 검사기와 인터프리터가 공유하는 분석 결과
 // ---------------------------------------------------------------------------
 
-// An untagged, digits-only numeric literal.
+// 태그가 없고 숫자로만 된 숫자 리터럴이다.
 bool is_bare_integer(const Expr& e) {
     return e.kind == Expr::Kind::Number && e.unit.empty() && is_decimal_integer(e.text);
 }
 
-// A literal result can be rechecked in the integer context of its peer.
-// A name, call or cast fixes its own type.
+// 리터럴 결과는 상대 피연산자의 정수 문맥에서 다시 검사할 수 있다.
+// 이름, 호출 또는 캐스트는 자기 타입을 스스로 확정한다.
 bool is_integer_literal_tree(const Expr& e) {
     if (e.kind == Expr::Kind::Unary) {
         return e.text == "-" && is_integer_literal_tree(e.args.front());
@@ -485,7 +485,7 @@ bool is_integer_literal_tree(const Expr& e) {
 }
 
 // ---------------------------------------------------------------------------
-// Checker
+// 검사기
 // ---------------------------------------------------------------------------
 
 enum class ModuleCheck { Program, Library, Editor };
@@ -522,7 +522,7 @@ public:
             if (full()) return;
             if (structure.destructor) independent([&] { check_body(*structure.destructor); });
         }
-        // Cross-function effects need a complete set of checked bodies.
+        // 함수 간 효과를 분석하려면 검사된 본문 전체 집합이 필요하다.
         if (mode != ModuleCheck::Editor && (!diagnostics || diagnostics->empty())) check_effects();
         if (callers) *callers = std::move(callers_);
     }
@@ -563,8 +563,8 @@ public:
 private:
     using Scope = Bindings<BindingType>;
 
-    // A task body or a predicate starts a new control-flow boundary. A loop
-    // inside it can still handle its own jumps.
+    // 태스크 본문이나 술어는 새로운 제어 흐름 경계를 시작한다. 그 안의 루프는
+    // 여전히 자신의 점프를 스스로 처리할 수 있다.
     struct LoopTarget {
         bool*& target;
         bool* previous;
@@ -572,12 +572,13 @@ private:
         ~LoopTarget() { target = previous; }
     };
 
-    // -- Declarations -------------------------------------------------------
+    // -- 선언 -------------------------------------------------------
 
     Type resolve_type(const TypeRef& ref) const {
         return parse_type(ref.name, ref.pos, analysis_.structures);
     }
 
+    // 소멸자 호출 가능성을 셀 때는 배열의 원소 타입까지 내려간다. 길이가 0인 배열에는 실제로 해제할 원소가 없다.
     const std::vector<const Function*>* destructors_of(const Type& type) const {
         const Type* t = &type;
         while (t->kind == Kind::Array) {
@@ -732,7 +733,7 @@ private:
         analysis_.main = &fn;
     }
 
-    // -- Bodies -------------------------------------------------------------
+    // -- 본문 -------------------------------------------------------------
 
     static const Expr& single_value(const Statement& st) {
         if (st.values.size() != 1) {
@@ -743,7 +744,7 @@ private:
 
     void check_body(const Function& fn) {
         current_function_ = &fn;
-        // An earlier body in the same editor check may have failed inside a predicate or task.
+        // 같은 편집기 검사에서 앞선 본문이 술어나 태스크 안에서 실패했을 수 있다.
         immediate_ = nullptr;
         scope_depth_ = 0;
         in_contract_ = false;
@@ -782,7 +783,7 @@ private:
     }
 
     void note_call(const Function& callee, Position at) {
-        // Console cells have no callers. Keep the checked module's effect graph across cells.
+        // 콘솔 셀에는 호출자가 없다. 검사된 모듈의 효과 그래프를 셀 간에 유지한다.
         if (!in_cell_) callers_[&callee].push_back(current_function_);
         if (in_contract_) restricted_calls_.push_back({at, &callee, "contract predicate"});
     }
@@ -793,8 +794,8 @@ private:
         }
     }
 
-    // Work backwards from observable operations. This also finds indirect effects in
-    // mutually recursive and forward-declared helpers and implicit destructors.
+    // 관찰 가능한 연산에서 거꾸로 추적한다. 이렇게 하면 상호 재귀 보조 함수와 전방 선언된
+    // 보조 함수, 암묵적 소멸자의 간접 효과도 찾는다.
     void check_effects() {
         if (restricted_calls_.empty()) return;
         const auto output = reaching_callers(callers_, writes_output_);
@@ -911,11 +912,11 @@ private:
         require_signature_type(sig.result, actual, pos, "return value of `" + fn.name + "`");
     }
 
-    // -- Compatibility rules --------------------------------------------------
+    // -- 호환성 규칙 --------------------------------------------------
 
-    // Explains why a value of type `have` is not a `want` (both Numbers with
-    // different units). When no exact conversion exists, the unit library's own
-    // diagnostic (dimension mismatch or unrepresentable scale) is the advice.
+    // `have` 타입의 값이 왜 `want`가 아닌지 설명한다(둘 다 단위가 다른
+    // Number인 경우). 정확한 변환이 없으면 단위 라이브러리 자체의
+    // 진단(차원 불일치 또는 표현 불가능한 배율)을 조언으로 쓴다.
     static std::string unit_advice(const Type& want, const Type& have, Position pos) {
         if (!have.quantity) {
             return "a bare f64 carries no unit; write the literal with a unit (e.g. 1.0[" +
@@ -932,7 +933,7 @@ private:
                type_text(want) + "`";
     }
 
-    // Number with an affine (point) unit: Cel or [degF].
+    // 아핀(점) 단위를 가진 Number: Cel 또는 [degF].
     static bool is_point_quantity(const Type& t) {
         return t.kind == Kind::Number && is_affine_unit(t.unit);
     }
@@ -970,7 +971,7 @@ private:
                      what + " expects " + type_text(expected) + " but receives " +
                          type_text(actual) + "; use a transform between the intended frames");
             case Kind::Array:
-                // Equal lengths: the element mismatch decides the diagnostic.
+                // 길이가 같으면 원소 불일치로 진단을 결정한다.
                 if (expected.length == actual.length) {
                     require_assignable(*expected.element, *actual.element, pos, what + " element");
                 }
@@ -993,8 +994,8 @@ private:
                                 const std::string& what) const {
         require_assignable(expected, actual, pos, what);
         if (expected.kind != Kind::Array || actual.kind != Kind::Array) return;
-        // A separately checked function sees only its declared element type.
-        // It must retain the distinction between f64[1] and an untagged f64.
+        // 별도로 검사되는 함수는 선언된 원소 타입만 본다.
+        // f64[1]과 태그 없는 f64의 구분을 유지해야 한다.
         const Type* want = &expected;
         const Type* have = &actual;
         while (want->kind == Kind::Array) {
@@ -1032,10 +1033,10 @@ private:
         }
     }
 
-    // -- Expressions --------------------------------------------------------
+    // -- 식 --------------------------------------------------------
 
     Type record(const Expr& e, ExprInfo info) {
-        // These constructs must finish evaluating every argument before producing a value.
+        // 이 구문들은 값을 만들기 전에 모든 인자의 평가를 끝내야 한다.
         if (e.kind == Expr::Kind::Call || e.kind == Expr::Kind::Method ||
             e.kind == Expr::Kind::Format || e.kind == Expr::Kind::Construct) {
             for (const Expr& arg : e.args) {
@@ -1063,22 +1064,22 @@ private:
         return record(e, std::move(info));
     }
 
-    // `want_i32` is the integer context: when set, untagged decimal-integer
-    // literals (and literal-only arithmetic over them) are typed i32. Every
-    // other expression keeps its own resolved type.
-    // `expect` is the expected array type of the value (typed let, argument,
-    // return, branch or block tail, enclosing array); null when there is none.
-    // It only guides array literals and the literals inside them.
+    // `want_i32`는 정수 문맥이다. 설정되면 태그 없는 10진 정수
+    // 리터럴(및 그것만으로 된 리터럴 산술)은 i32 타입이 된다. 그 밖의
+    // 모든 식은 자기가 확정한 타입을 유지한다.
+    // `expect`는 값의 기대 배열 타입(타입 있는 let, 인자,
+    // 반환, 분기 또는 블록 끝, 둘러싼 배열)이며, 없으면 null이다.
+    // 이는 배열 리터럴과 그 안의 리터럴만 안내한다.
     Type check_expr(const Expr& e, const Scope& scope, bool want_i32 = false,
                     const Type* expect = nullptr) {
-        // A node always has the same lexical bindings. Revisiting a branch in
-        // integer context only needs to retype results whose context changed.
-        // In particular its condition and its local let initializers stay resolved.
+        // 노드는 항상 같은 어휘적 바인딩을 가진다. 정수 문맥에서 분기를 다시 방문할 때는
+        // 문맥이 바뀐 결과만 타입을 다시 매기면 된다.
+        // 특히 조건과 지역 let 초기화식은 확정된 상태로 유지된다.
         const auto known = analysis_.exprs.find(&e);
         if (known != analysis_.exprs.end()) {
             const bool same_context = known->second.i32_context == want_i32 &&
                                       expect == nullptr && !known->second.had_array_context;
-            // A loop's result is independent of the surrounding value context.
+            // 루프의 결과는 주변 값 문맥과 무관하다.
             if (same_context || e.kind == Expr::Kind::While || e.kind == Expr::Kind::WhileLet ||
                 e.kind == Expr::Kind::For)
                 return known->second.type;
@@ -1174,7 +1175,7 @@ private:
             require_assignable(result, first, then_arm.pos, "`if` without `else`");
         } else {
             const Expr& else_arm = e.args[2];
-            // Without an outer context, an array-typed first branch guides the second.
+            // 바깥 문맥이 없으면 배열 타입인 첫 분기가 둘째 분기를 안내한다.
             const Type second = check_expr(else_arm, scope, want_i32 || first.kind == Kind::Int32,
                                            expect ? expect : array_context(first));
             if (!want_i32 && first.kind == Kind::Number && second.kind == Kind::Int32 &&
@@ -1194,6 +1195,7 @@ private:
         return record(e, condition.kind == Kind::Never ? condition : result);
     }
 
+    // 이름 있는 변형은 필드 이름으로, 튜플 변형은 순서로 슬롯을 결정한다. 같은 필드를 두 번 바인딩하는 패턴도 검사한다.
     PatternInfo resolve_variant_pattern(const Pattern& p, const StructInfo& owner, Scope& names) {
         if (enum_owner(p.path) != &owner)
             fail(p.pos, "E_TYPE", "expected a variant of `" + owner.decl->name + "`, got `" + p.path + "`");
@@ -1239,8 +1241,8 @@ private:
             }
         }
 
-        // For str the interval [0, 0] represents the open remainder. Only a
-        // catch-all can cover it. Literal keys borrow the parsed program's bytes.
+        // str에서는 구간 [0, 0]이 열린 나머지를 나타낸다. 이는 catch-all만이
+        // 덮을 수 있다. 리터럴 키는 파싱된 프로그램의 바이트를 빌린다.
         bool include(const Pattern& pattern, std::int32_t lo, std::int32_t hi, bool guarded) {
             if (lo > hi || !covered.first_missing(lo, hi)) return false;
             if (pattern.kind == Pattern::Kind::String)
@@ -1268,7 +1270,7 @@ private:
         return std::ranges::any_of(patterns, [](const Pattern& p) { return p.kind == Pattern::Kind::Integer; });
     }
 
-    // A returning subject has no runtime value. Its written patterns still determine the arm types.
+    // 반환하는 대상에는 런타임 값이 없다. 그래도 작성된 패턴이 각 갈래의 타입을 결정한다.
     void infer_pattern_type(Type& type, const std::vector<Pattern>& patterns) const {
         for (const Pattern& p : patterns) {
             if (p.kind == Pattern::Kind::Boolean) type = simple_type(Kind::Bool);
@@ -1288,7 +1290,7 @@ private:
                 leaf_type(it->second).quantity != leaf_type(type).quantity) mismatch();
         }
         if (names.locals.empty()) return;
-        // Keep one declaration/drop order, even when the alternatives list fields in different orders.
+        // 대안들이 필드를 서로 다른 순서로 나열하더라도 선언/해제 순서는 하나로 유지한다.
         auto& current = analysis_.patterns.at(&p).bindings;
         std::unordered_map<std::string, std::size_t> offsets;
         for (const auto& binding : current) offsets.emplace(binding.name, binding.index);
@@ -1494,12 +1496,12 @@ private:
         }
         ExprInfo info;
         if (e.unit.empty()) {
-            info.type = number_type(Unit{}, false); // No brackets: a bare f64.
+            info.type = number_type(Unit{}, false); // 단위 대괄호가 없는 f64 리터럴이다.
         } else {
             if (is_blank(e.unit)) {
                 fail_empty_unit(e.pos);
             }
-            // Passed verbatim so `1[m L]` is rejected instead of read as mL.
+            // `1[m L]`이 mL로 읽히지 않고 거부되도록 그대로 전달한다.
             info.type = number_type(parse_unit(e.unit, e.pos), true);
         }
         info.number = *value;
@@ -1692,7 +1694,7 @@ private:
             const Type i32 = simple_type(Kind::Int32);
             const Type t = check_expected(e.args[0], scope, i32);
             require_assignable(i32, t, e.args[0].pos, "capacity of `channel::bounded`");
-            // Validity of the capacity is checked when it is evaluated.
+            // 용량의 유효성은 평가할 때 검사한다.
             if (in_contract_) fail(e.pos, "E_TYPE", "a contract predicate cannot create a channel");
             task_effects_.insert(current_function_);
             info.builtin = Builtin::ChannelBounded;
@@ -1712,7 +1714,7 @@ private:
             const Type i32 = simple_type(Kind::Int32);
             const Type t = check_expected(e.args[0], scope, i32);
             require_assignable(i32, t, e.args[0].pos, "deadline of `time::sleep_until`");
-            // A negative deadline is reported when it is evaluated.
+            // 음수 마감 시각은 평가할 때 보고한다.
             task_effects_.insert(current_function_);
             info.builtin = Builtin::SleepUntil;
             info.type = void_type();
@@ -1721,7 +1723,7 @@ private:
 
         if (path == "time::now") {
             require_arity(e, path, 0, e.args.size());
-            // Reading the clock never suspends, but it observes the scheduler.
+            // 시계 읽기는 절대 일시 중단하지 않지만 스케줄러를 관찰한다.
             if (in_contract_) {
                 fail(e.pos, "E_TYPE",
                      "a contract or assert predicate cannot read the clock with `time::now()`");
@@ -1856,9 +1858,9 @@ private:
         return record(e, std::move(info));
     }
 
-    // Pure text builtins. Every argument is checked in order against its
-    // parameter type (the field index in i32 context), so protected data is
-    // rejected with E_PHI and an early-returning argument makes the call never.
+    // 순수 텍스트 내장 함수이다. 모든 인자를 순서대로 매개변수 타입(필드 인덱스는
+    // i32 문맥)에 대해 검사하므로, 보호된 데이터는 E_PHI로 거부되고
+    // 조기 반환하는 인자가 있으면 호출은 never가 된다.
     Type check_text_call(const Expr& e, const std::string& path, const Scope& scope) {
         const Type str = simple_type(Kind::Text);
         const Type i32 = simple_type(Kind::Int32);
@@ -1890,12 +1892,12 @@ private:
         return record(e, std::move(info));
     }
 
-    // `Cel::from_absolute(t)` => f64[Cel] and `DegF::from_absolute(t)` =>
-    // f64[[degF]]: the only way to turn a ratio (absolute) temperature such as
-    // f64[K] or f64[[degR]] into a point. The single argument must be an
-    // unprotected ratio quantity of the temperature dimension; a bare f64, a
-    // point, another dimension or any other type is rejected. The argument is
-    // evaluated once and converted with the exact scale and offset.
+    // `Cel::from_absolute(t)`의 결과는 f64[Cel]이고 `DegF::from_absolute(t)`의 결과는 f64[[degF]]다.
+    // f64[K]나 f64[[degR]]로 표현한 절대 온도를 온도점으로 바꿀 때 이 두 생성자 중 하나를 쓴다.
+    // 인자는 하나이며, 온도 차원의 비율 척도 값이어야 한다.
+    // 보호된 값, 단위 없는 f64, 이미 변환한 온도점, 다른 차원의 값은 거부한다.
+    // 엔진은 인자를 한 번만 평가한 뒤 배율과 오프셋을 적용한다.
+    // 변환에는 각 단위에 정의된 정확한 계수를 사용한다.
     Type check_from_absolute(const Expr& e, const std::string& path, const Scope& scope) {
         require_arity(e, path, 1, e.args.size());
         const Expr& arg = e.args[0];
@@ -1926,13 +1928,14 @@ private:
         return record(e, std::move(info));
     }
 
-    // Atomic operations are synchronous but observable, so they are impure.
+    // 원자적 연산은 동기적이지만 관찰 가능하므로 순수하지 않다.
+    // 원자적 연산은 외부에서 관측할 수 있는 효과다. 계약식에서 수행하지 못하게 하고 함수의 효과 정보에도 기록한다.
     void note_atomic_effect(Position pos, const std::string& what) {
         if (in_contract_) fail(pos, "E_TYPE", "a contract or assert predicate cannot " + what);
         task_effects_.insert(current_function_);
     }
 
-    // `.load()` => i32 and `.store(i32)` => void; both sequentially consistent.
+    // `.load()` => i32 및 `.store(i32)` => void이며, 둘 다 순차적 일관성을 따른다.
     Type check_atomic_method(const Expr& e, const Scope& scope) {
         const std::string& name = e.text;
         ExprInfo info;
@@ -1972,7 +1975,7 @@ private:
         if (e.args.empty()) {
             fail(e.pos, "E_TYPE", "malformed method call without a receiver");
         }
-        // Scope methods borrow their lexical binder directly.
+        // 스코프 메서드는 자신의 어휘적 바인더를 직접 빌린다.
         if (e.args[0].kind == Expr::Kind::Name) {
             const Type* bound = scope.find(e.args[0].text);
             if (bound != nullptr && bound->kind == Kind::TaskScope) return check_scope_method(e, scope, *bound);
@@ -1999,7 +2002,7 @@ private:
         }
 
         if (name == "len" && receiver.kind == Kind::Array) {
-            // Reports only the length, so it is allowed for protected elements too.
+            // 길이만 보고하므로 보호된 원소에도 허용된다.
             require_arity(e, "." + name, 0, args.size());
             info.method = Method::Len;
             info.type = simple_type(Kind::Int32);
@@ -2030,10 +2033,10 @@ private:
         fail(e.pos, "E_NAME", type_text(receiver) + " has no method `." + name + "()`");
     }
 
-    // -- Tasks and channels ---------------------------------------------------
+    // -- 태스크와 채널 ---------------------------------------------------
 
-    // `.await`, task::scope and spawn are available only in the body of an
-    // async fn, never in contract or assert predicates or destructors.
+    // `.await`, task::scope 및 spawn은 async fn의 본문에서만 쓸 수 있으며,
+    // 계약이나 assert 술어, 소멸자에서는 절대 쓸 수 없다.
     void require_task_context(Position pos, const std::string& what) {
         if (in_contract_) {
             fail(pos, "E_TYPE", "a contract or assert predicate cannot use " + what);
@@ -2049,7 +2052,7 @@ private:
         task_effects_.insert(current_function_);
     }
 
-    // The operand is checked as the immediately consumed async operation.
+    // 피연산자는 즉시 소비되는 비동기 연산으로 검사한다.
     Type check_operand(const Expr& operand, const Scope& scope) {
         const Expr* saved = std::exchange(immediate_, &operand);
         const Type t = check_expr(operand, scope);
@@ -2085,6 +2088,7 @@ private:
         return record(e, t);
     }
 
+    // 직접 await되지 않으면 거부한다. 본문은 블록 하나여야 하며 결과는 void다.
     Type check_scope(const Expr& e, const Scope& scope) {
         if (immediate_ != &e) {
             fail(e.pos, "E_TYPE",
@@ -2099,8 +2103,8 @@ private:
         return record(e, void_type());
     }
 
-    // Checks the body of task::scope or task::timeout_at under a fresh
-    // binder (type TaskScope) that shadows outer names; the body is void.
+    // task::scope 또는 task::timeout_at의 본문을 바깥 이름을 가리는 새
+    // 바인더(타입 TaskScope) 아래에서 검사하며, 본문은 void이다.
     void check_scope_body(const Expr& e, const Expr& block, const Scope& scope, const char* what) {
         const LoopTarget boundary(loop_break_, nullptr);
         Scope binder{&scope, {}};
@@ -2118,10 +2122,10 @@ private:
         }
     }
 
-    // `task::timeout_at(deadline, async |s| { ... }).await` => bool: true when
-    // the body completed, false when the deadline expired first. The deadline
-    // is an absolute i32 tick checked in the caller's scope, before the binder
-    // exists; its range is validated when it is evaluated.
+    // `task::timeout_at(deadline, async |s| { ... }).await` => bool: 본문이 완료되면
+    // true, 마감 시각이 먼저 지나면 false이다. 마감 시각은
+    // 바인더가 생기기 전에 호출자의 스코프에서 검사되는 절대 i32 틱이며,
+    // 그 범위는 평가할 때 검증한다.
     Type check_timeout(const Expr& e, const Scope& scope) {
         if (immediate_ != &e) {
             fail(e.pos, "E_TYPE",
@@ -2210,7 +2214,7 @@ private:
                  "a spawned task must return void, but `" + inner.callee->name + "` returns " +
                      type_text(sig.result) + "; await it directly instead");
         }
-        // Owned structs and arrays of owned elements, however they are reached.
+        // 어떻게 도달하든 소유 구조체 및 소유 원소의 배열이다.
         for (std::size_t i = 0; i < task.args.size() && i < sig.params.size(); ++i) {
             const Kind leaf = leaf_type(sig.params[i]).kind;
             if (job && inner.callee->params[i].type.name.find('&') != std::string::npos)
@@ -2241,10 +2245,10 @@ private:
             fail(e.pos, "E_TYPE", "malformed unary expression");
         }
         const Expr& operand = e.args[0];
-        // Only unary minus forwards integer context to a literal operand.
+        // 단항 마이너스만 정수 문맥을 리터럴 피연산자에 전달한다.
         const bool negate = op == "-";
         if (negate && want_i32 && is_bare_integer(operand)) {
-            // The unsigned magnitude of INT32_MIN is not itself an i32 value.
+            // INT32_MIN의 부호 없는 크기 자체는 i32 값이 아니다.
             return record_i32_literal(e, operand.text, true);
         }
         const Type t = check_expr(operand, scope, negate && want_i32);
@@ -2265,9 +2269,9 @@ private:
             fail(e.pos, "E_TYPE",
                  "unary `" + op + "` requires an f64 or i32 operand but got " + type_text(t));
         }
-        // A point on an affine scale has no additive inverse: -(10[Cel]) as a
-        // computed value is not -10 °C of anything. Only a negative absolute
-        // literal such as -40[Cel] is written with a minus; `+` is the identity.
+        // 아핀 척도 위의 점에는 덧셈 역원이 없다. 계산된 값으로서 -(10[Cel])은
+        // 무엇의 -10 °C도 아니다. -40[Cel] 같은 음의 절대 리터럴만
+        // 마이너스로 쓰며, `+`는 항등 연산이다.
         if (negate && is_point_quantity(t) && operand.kind != Expr::Kind::Number) {
             fail(e.pos, "E_UNIT",
                  "unary `-` cannot negate a computed " + type_text(t) +
@@ -2309,7 +2313,7 @@ private:
             require_assignable(boolean, left, lhs.pos, "left operand of `" + op + "`");
             const Type right = check_expr(rhs, scope);
             require_assignable(boolean, right, rhs.pos, "right operand of `" + op + "`");
-            // A diverging right operand still leaves the short-circuit path.
+            // 발산하는 오른쪽 피연산자도 여전히 단락 평가 경로를 벗어난다.
             return record(e, left.kind == Kind::Never ? left : boolean);
         }
         const bool comparison = is_comparison(op);
@@ -2318,9 +2322,9 @@ private:
         const Type right = check_expr(rhs, scope, integer_context || left.kind == Kind::Int32);
         if (!integer_context && left.kind == Kind::Number && right.kind == Kind::Int32 &&
             is_integer_literal_tree(lhs)) {
-            // A literal-only left operand takes i32 from a typed right operand.
-            // Re-checking it in context is linear and never cascades: the
-            // re-check is itself in integer context.
+            // 리터럴로만 된 왼쪽 피연산자는 타입이 있는 오른쪽 피연산자에서 i32를 받는다.
+            // 이를 문맥 안에서 다시 검사하는 것은 선형이며 연쇄적으로 번지지 않는다.
+            // 다시 하는 검사 자체가 정수 문맥이기 때문이다.
             left = check_expr(lhs, scope, true);
         }
         if (!comparison && op != "+" && op != "-" && op != "*" && op != "/") {
@@ -2396,8 +2400,8 @@ private:
             return record(e, check_point_arithmetic(e, op, left, right));
         }
 
-        // The result is a quantity if either operand is, even when the units
-        // cancel completely (mg/mg is f64[1], not a bare f64).
+        // 단위가 완전히 상쇄되더라도 어느 한 피연산자가 양이면 결과는 양이다
+        // (mg/mg는 단순한 f64가 아니라 f64[1]이다).
         const bool quantity = left.quantity || right.quantity;
         if (op == "+" || op == "-") {
             if (!(left.unit == right.unit)) {
@@ -2414,12 +2418,13 @@ private:
                                      quantity));
     }
 
-    // Arithmetic involving a temperature point (affine unit: Cel or [degF]).
-    // Both operands are numbers and at least one is a point. Allowed are only
-    //   P - P => native interval of P (Cel => K, [degF] => [degR])
-    //   P + D, D + P, P - D => P, where D is exactly P's native interval.
-    // Other point sums and differences are rejected. Values are
-    // combined with the ordinary f64 `+`/`-`, since both sides are on P's scale.
+    // 온도 점(아핀 단위: Cel 또는 [degF])이 관여하는 산술이다.
+    // 두 피연산자는 모두 수이고 적어도 하나는 점이다. 허용되는 것은 다음뿐이다.
+    //   P - P => P의 고유 간격 (Cel => K, [degF] => [degR])
+    //   P + D, D + P, P - D => P, 여기서 D는 정확히 P의 고유 간격이다.
+    // 그 밖의 점 합과 차는 거부한다. 양쪽 모두 P의 척도 위에 있으므로
+    // 값은 일반 f64 `+`/`-`로 결합한다.
+    // 두 온도 점의 덧셈과 눈금이 다른 점끼리의 연산은 E_UNIT으로 거부한다.
     static Type check_point_arithmetic(const Expr& e, const std::string& op, const Type& left,
                                        const Type& right) {
         const Type& point = is_point_quantity(left) ? left : right;
@@ -2469,10 +2474,10 @@ private:
         return point; // P + D, D + P, P - D
     }
 
-    // -- Arrays ---------------------------------------------------------------
+    // -- 배열 ---------------------------------------------------------------
 
-    // Checks one array element. `want` is the expected element type (from the
-    // context or an earlier element), or null when nothing constrains it.
+    // 배열 원소 하나를 검사한다. `want`는 (문맥이나 앞선 원소에서 온) 기대 원소 타입이며,
+    // 아무것도 이를 제약하지 않으면 null이다.
     Type check_element(const Expr& arg, const Scope& scope, const Type* want) {
         const Type t = want ? check_expected(arg, scope, *want) : check_expr(arg, scope);
         require_value(t, arg.pos, "an array element");
@@ -2484,7 +2489,7 @@ private:
         if (e.args.size() > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
             fail(e.pos, "E_TYPE", "array literal has too many elements");
         }
-        // A repeat has one initializer regardless of its logical length.
+        // 반복은 논리적 길이와 관계없이 초기화식이 하나다.
         const auto length = e.kind == Expr::Kind::Repeat ? parse_i32_literal(e.text, false, e.pos)
                                                         : static_cast<std::int32_t>(e.args.size());
         if (e.args.empty()) {
@@ -2510,7 +2515,7 @@ private:
                 element = t;
             } else if (!want && earlier_integer_literals &&
                        element.kind == Kind::Number && t.kind == Kind::Int32) {
-                // A later i32 supplies the same context as an earlier i32 peer.
+                // 뒤에 오는 i32는 앞선 i32 동료와 같은 문맥을 제공한다.
                 for (std::size_t j = 0; j < i; ++j) {
                     if (analysis_.exprs.at(&e.args[j]).type.kind == Kind::Number) {
                         check_expr(e.args[j], scope, true);
@@ -2538,7 +2543,7 @@ private:
         if (e.args.size() != 2) {
             fail(e.pos, "E_TYPE", "malformed index expression");
         }
-        // Both operands are checked even when one of them returns early.
+        // 한쪽이 일찍 반환되더라도 두 피연산자를 모두 검사한다.
         const Type receiver = check_expr(e.args[0], scope);
         const Type index = check_expr(e.args[1], scope, true);
         require_value(receiver, e.args[0].pos, "indexing");
@@ -2562,8 +2567,8 @@ private:
         if (e.args.size() != 1) {
             fail(e.pos, "E_TYPE", "malformed cast expression");
         }
-        // `as i32` supplies integer context to literal arithmetic, and an
-        // array target is the expected-type context of an array literal.
+        // `as i32`는 리터럴 산술에 정수 문맥을 제공하고,
+        // 배열 대상은 배열 리터럴의 기대 타입 문맥이 된다.
         const Type target = parse_type(e.text, e.pos, analysis_.structures);
         const Type source = check_expected(e.args[0], scope, target);
         if (target.kind == Kind::Void) {
@@ -2613,7 +2618,7 @@ private:
 
         if (target.kind == Kind::Int32) {
             if (source.kind == Kind::Int32) {
-                return record(e, std::move(info)); // Identity.
+                return record(e, std::move(info)); // 항등 변환이다.
             }
             fail(e.pos, "E_TYPE",
                  "cannot cast " + type_text(source) +
@@ -2622,7 +2627,7 @@ private:
         }
         if (source.kind == Kind::Int32) {
             if (target.kind == Kind::Number) {
-                // Exact widening; f64[unit] then attaches the indicated unit.
+                // 정확한 확장이다. 그다음 f64[unit]이 지정된 단위를 붙인다.
                 return record(e, std::move(info));
             }
             fail(e.pos, "E_TYPE", "cannot cast i32 to " + type_text(target));
@@ -2648,13 +2653,13 @@ private:
         }
 
         if (source.kind == Kind::Number && target.kind == Kind::Number) {
-            // A bare f64 has no scale, so `as` attaches the target unit verbatim.
-            // A quantity (f64[1] included) is converted exactly; the unit library
-            // reports a dimension mismatch or an unrepresentable scale factor.
-            // A temperature point (Cel, [degF]) converts to another scale with
-            // an exact scale and offset. A ratio quantity never becomes a point
-            // through `as`, even when the dimensions agree: that needs the
-            // explicit Cel::from_absolute / DegF::from_absolute constructor.
+            // 단순한 f64는 척도가 없으므로 `as`는 대상 단위를 그대로 붙인다.
+            // 양(f64[1] 포함)은 정확하게 변환되며, 단위 라이브러리는
+            // 차원 불일치나 표현할 수 없는 척도 계수를 보고한다.
+            // 온도 점(Cel, [degF])은 정확한 척도와 오프셋으로
+            // 다른 척도로 변환된다. 비율 양은 차원이 일치하더라도 `as`를 통해
+            // 점이 되지 않는다. 그러려면 명시적인
+            // Cel::from_absolute / DegF::from_absolute 생성자가 필요하다.
             if (source.quantity && !(source.unit == target.unit)) {
                 const UnitConversion conversion = unit_conversion(source.unit, target.unit, e.pos);
                 info.number = conversion.scale;
@@ -2665,7 +2670,7 @@ private:
         }
 
         if (source.kind == target.kind) {
-            return record(e, std::move(info)); // e.g. str as String.
+            return record(e, std::move(info)); // str as String처럼 내부 타입 종류가 같은 변환이다.
         }
 
         fail(e.pos, "E_TYPE", "cannot cast " + type_text(source) + " to " + type_text(target));
@@ -2674,57 +2679,58 @@ private:
     const Program& program_;
     const Function* current_function_ = nullptr;
     bool in_contract_ = false;
-    const Scope* predicate_outer_ = nullptr; // Bindings a running predicate may only observe.
-    bool* loop_break_ = nullptr;     // Set when a break targets the current loop.
+    const Scope* predicate_outer_ = nullptr; // 실행 중인 술어가 관찰만 할 수 있는 바인딩이다.
+    bool* loop_break_ = nullptr;     // break가 현재 루프를 대상으로 할 때 설정된다.
     Callers callers_;
     std::unordered_set<const Function*> writes_output_;
-    std::unordered_set<const Function*> reads_input_; // Functions that call io::read_line directly.
-    std::unordered_set<const Function*> task_effects_; // Observable operations on tasks, channels, atomics or the clock.
+    std::unordered_set<const Function*> reads_input_; // io::read_line을 직접 호출하는 함수다.
+    std::unordered_set<const Function*> task_effects_; // 태스크, 채널, 원자 변수 또는 시계에 대한 관찰 가능한 연산이다.
     struct RestrictedCall { Position pos; const Function* callee; const char* context; };
     std::vector<RestrictedCall> restricted_calls_;
-    const Expr* immediate_ = nullptr; // Operand being consumed by `.await` or `.spawn(...)`.
-    int scope_depth_ = 0;             // Enclosing task::scope bodies of the current function.
+    const Expr* immediate_ = nullptr; // `.await` 또는 `.spawn(...)`이 소비하는 피연산자다.
+    int scope_depth_ = 0;             // 현재 함수를 감싸는 task::scope 본문들이다.
     Analysis& analysis_;
     bool in_cell_ = false;
     Unit mm_;
 };
 
 // ---------------------------------------------------------------------------
-// Interpreter
+// 인터프리터
 // ---------------------------------------------------------------------------
 
 struct Object;
 
 struct Value {
     double number = 0.0;
-    std::int32_t integer = 0; // i32 values; never routed through double.
+    std::int32_t integer = 0; // i32 값이며 절대 double을 거치지 않는다.
     I32Range range{};
     bool boolean = false;
-    std::string text; // Plain text, or the (never displayed) contents of protected data.
+    std::string text; // 일반 텍스트 또는 보호된 데이터의 (절대 표시되지 않는) 내용이다.
     std::array<double, 3> xyz{};
-    // Elements of an array without owned elements, shared and immutable so
-    // copies are shallow. A repeat `[v; N]` stores the single value v; its
-    // logical length is in its type.
+    // 소유 원소가 없는 배열의 원소로, 공유되고 불변이므로
+    // 복사는 얕다. 반복 `[v; N]`은 단일 값 v를 저장하며,
+    // 논리적 길이는 타입에 있다.
     std::shared_ptr<const std::vector<Value>> items;
-    // A struct or an array of owned elements. Exactly the owned values carry an
-    // object. Ownership is explicit (Object::owner); the shared pointer only
-    // keeps storage alive for borrows and stale registrations and never drops.
+    // 구조체 또는 소유 원소의 배열이다. 정확히 소유된 값만 객체를
+    // 가진다. 소유권은 명시적이며(Object::owner), 공유 포인터는 대여와 낡은 등록을 위해
+    // 저장소를 살려 둘 뿐 절대 해제하지 않는다.
     std::shared_ptr<Object> object;
-    // Copyable task handles; shared so every holder keeps the target alive.
+    // 복사 가능한 태스크 핸들이다. 공유되므로 모든 보유자가 대상을 살려 둔다.
     std::shared_ptr<coop::Channel> channel;
     std::shared_ptr<coop::Group> group;
-    std::shared_ptr<coop::AtomicI32> atomic; // Copies and clones share the cell.
+    std::shared_ptr<coop::AtomicI32> atomic; // 복사본과 복제본은 셀을 공유한다.
 };
 
+// 소유권이 이동하면 객체의 소유자 토큰을 바꾼다. 예전 정리 목록에 항목이 남아도 토큰이 맞는 소유자만 실제 해제를 수행한다.
 struct Object {
-    const StructInfo* structure = nullptr; // Null for an array of owned elements.
-    std::vector<Value> slots;              // Fields in declaration order, or elements.
-    std::uint64_t owner = 0;               // Token of the single current owner.
-    std::uint64_t children = 0;            // Owner token of the objects held in slots.
+    const StructInfo* structure = nullptr; // 소유 원소의 배열이면 null이다.
+    std::vector<Value> slots;              // 선언 순서의 필드 또는 원소다.
+    std::uint64_t owner = 0;               // 유일한 현재 소유자의 토큰이다.
+    std::uint64_t children = 0;            // 슬롯에 보관된 객체들의 소유자 토큰이다.
     bool released = false;
 };
 
-// One ownership registration. It is stale once the object has a new owner.
+// 소유권을 등록할 때의 토큰을 보관한다. 소유자가 바뀌면 기존 토큰으로 객체를 해제할 수 없다.
 struct Owned {
     std::shared_ptr<Object> object;
     std::uint64_t token = 0;
@@ -2733,7 +2739,7 @@ struct Owned {
 
 using coop::Halt;
 
-// One audit event per line: backslashes and every control byte are escaped.
+// 한 줄에 감사 이벤트 하나다. 백슬래시와 모든 제어 바이트를 이스케이프한다.
 std::string display(const Value& value, const Type& type) {
     switch (type.kind) {
     case Kind::Number: {
@@ -2756,7 +2762,7 @@ std::string display(const Value& value, const Type& type) {
     case Kind::Affine:
         return "Affine<" + frame_name(type.frame) + "," + frame_name(type.target) + ">::flip_xy";
     default:
-        // Unreachable for checked programs; never reveal protected contents.
+        // 검사된 프로그램에서는 도달할 수 없다. 보호된 내용을 절대 드러내지 않는다.
         return "<redacted>";
     }
 }
@@ -2768,19 +2774,19 @@ std::string console_value(const Value& value, const Type& type) {
     case Kind::Void: return {};
     case Kind::JobPriority: return "task::Priority::" + std::string(job_priority_names.at(value.integer));
     case Kind::Text: case Kind::Phi: case Kind::PatientId: return "<masked>";
-    default: return "<" + type_text(type) + ">"; // Opaque composites and handles.
+    default: return "<" + type_text(type) + ">"; // 불투명한 복합 값과 핸들이다.
     }
 }
 
-// Each spawned task owns an interpreter. Only the scheduler, streams and
-// console output policy are shared. Spawn checks that all arguments are Copy.
+// 생성된 각 태스크는 인터프리터를 하나 소유한다. 스케줄러, 스트림,
+// 콘솔 출력 정책만 공유한다. 생성 시 모든 인수가 Copy인지 검사한다.
 class Interpreter {
 public:
     struct Local {
         Local(Value initial, std::size_t registration = 0)
             : value(std::move(initial)), owner_slot(registration) {}
         Value value;
-        std::size_t owner_slot; // An owned var keeps its fixed registration in lexical drop order.
+        std::size_t owner_slot; // 소유된 var는 어휘적 해제 순서에서 고정된 등록을 유지한다.
     };
     using Env = Bindings<Local, true>;
     Interpreter(const Analysis& analysis, std::istream& in, std::ostream& out, std::ostream& audit,
@@ -2793,7 +2799,7 @@ public:
         Interpreter interpreter(analysis, in, out, audit, scheduler, mask_output);
         const Value result = co_await interpreter.call(fn, std::move(args), pos);
         interpreter.drain(0);
-        // i32 results are returned as is; void (spawned children included) yields zero.
+        // i32 결과는 그대로 반환하고, void(생성된 자식 포함)는 0을 낸다.
         co_return result.integer;
     }
 
@@ -2823,7 +2829,7 @@ public:
     void abandon_after_panic() { owned_.clear(); }
 
 private:
-    // The owned part of the value is held in returns_ while the exception travels.
+    // 예외가 전파되는 동안 값의 소유 부분은 returns_에 보관된다.
     struct FunctionReturn { Value value; };
     enum class LoopJump { Break, Continue };
 
@@ -2836,15 +2842,15 @@ private:
         return value;
     }
 
-    // -- Ownership ------------------------------------------------------------
+    // -- 소유권 ------------------------------------------------------------
     //
-    // owned_ is a stack of registrations, oldest first. Every lexical region
-    // (function frame, block, statement) owns the registrations above the mark
-    // taken when it started and drains them newest first when it ends. Owned
-    // values produced by an expression are registered as temporaries; a
-    // consumer (let, call, return, array, struct field) takes ownership by
-    // giving the object a new owner token, which leaves the old registration
-    // stale. Objects stored inside another object are owned by it.
+    // owned_는 소유 등록을 생성 순서대로 쌓아 두는 스택이다.
+    // 함수 프레임, 블록, 문장은 시작할 때 스택의 현재 위치를 기록한다.
+    // 해당 영역은 그 위치 위에 쌓인 등록을 소유하며 종료할 때 역순으로 해제한다.
+    // 표현식이 만든 소유 값은 먼저 임시값으로 등록한다.
+    // let 바인딩, 함수 호출, 반환, 배열, 구조체 필드로 값이 이동하면
+    // 객체에 새 소유자 토큰을 부여한다. 이전 토큰으로는 객체를 해제할 수 없다.
+    // 다른 객체 안에 저장한 객체의 수명은 이를 담은 객체가 관리한다.
 
     struct ScopedCount {
         int& count;
@@ -2854,6 +2860,7 @@ private:
         ScopedCount& operator=(const ScopedCount&) = delete;
     };
 
+    // 이미 패닉을 정리하는 중에 새 패닉이 나면 별도의 종료 경로로 전환한다. 원래의 정리 절차에 다시 진입하지 않게 한다.
     static Halt double_panic(const Diagnostic& secondary) {
         return Halt{Diagnostic{secondary.pos, "E_RUNTIME",
                                "double panic while unwinding: " + secondary.message}};
@@ -2864,13 +2871,13 @@ private:
         return object.owner;
     }
 
-    // Registers an owned value as the newest temporary of the current region.
+    // 소유 값을 현재 영역의 가장 새로운 임시값으로 등록한다.
     void adopt(const Value& v) {
         if (v.object) owned_.push_back(Owned{v.object, claim(*v.object)});
     }
 
-    // Registers an owned value at `mark`, below the registrations above it, so
-    // it survives draining those. Only used when no inner region is active.
+    // 소유 값을 `mark` 위치, 즉 그 위 등록들의 아래에 등록하여
+    // 그것들을 비울 때도 살아남게 한다. 활성 내부 영역이 없을 때만 쓴다.
     void adopt_at(std::size_t mark, const Value& v) {
         if (v.object) {
             owned_.insert(owned_.begin() + static_cast<std::ptrdiff_t>(mark),
@@ -2878,7 +2885,7 @@ private:
         }
     }
 
-    // Creates a struct or owned array that takes ownership of its slots.
+    // 슬롯의 소유권을 가져가는 구조체나 소유 배열을 만든다.
     Value own(const StructInfo* structure, std::vector<Value> slots) {
         auto object = std::make_shared<Object>();
         object->structure = structure;
@@ -2893,9 +2900,9 @@ private:
         return v;
     }
 
-    // Runs each cleanup step once, in order. The first panic outside an
-    // existing panic becomes primary: the remaining steps then unwind, and the
-    // panic propagates. A panic during unwinding halts everything.
+    // 각 정리 단계를 순서대로 한 번씩 실행한다. 기존 패닉 밖에서 처음 일어난
+    // 패닉이 주 패닉이 된다. 그러면 나머지 단계는 되감기로 실행되고,
+    // 패닉이 전파된다. 되감기 중 패닉이 나면 모든 것이 중단된다.
     template<class Step>
     void cleanup(std::size_t count, Step&& step) {
         std::optional<Diagnostic> primary;
@@ -2915,8 +2922,8 @@ private:
         }
     }
 
-    // A struct runs its destructor with a borrowed self, then releases its
-    // owned fields in reverse declaration order; arrays release in reverse.
+    // 구조체는 대여한 self로 소멸자를 실행한 뒤 소유 필드를
+    // 선언 역순으로 해제한다. 배열은 역순으로 해제한다.
     void release(Owned entry) {
         if (!entry.live()) return;
         Object& object = *entry.object;
@@ -2937,6 +2944,7 @@ private:
         });
     }
 
+    // 등록 역순으로 해제해 나중에 등록된 값이 먼저 정리된다.
     void release_all(std::vector<Owned> region) {
         cleanup(region.size(), [&](std::size_t i) { release(region[region.size() - 1 - i]); });
     }
@@ -2955,16 +2963,16 @@ private:
         return region;
     }
 
-    // Normal end of a region.
+    // 영역의 정상 종료다.
     void drain(std::size_t mark) { release_all(take_from(mark)); }
 
-    // Called from a handler for a panic leaving the region that starts at `mark`.
+    // `mark`에서 시작하는 영역을 벗어나는 패닉에 대해 핸들러에서 호출된다.
     void unwind_scope(const Diagnostic& d, std::size_t mark) {
         if (unwinding_ > 0) throw double_panic(d);
         unwind_all(take_from(mark));
     }
 
-    // -- Calls ----------------------------------------------------------------
+    // -- 호출 ----------------------------------------------------------------
 
     struct Depth {
         int& depth;
@@ -2981,7 +2989,7 @@ private:
         Depth& operator=(const Depth&) = delete;
     };
 
-    // The callee takes ownership of every owned argument.
+    // 피호출자는 모든 소유 인수의 소유권을 가져간다.
     coop::Routine<Value> call(const Function& fn, std::vector<Value> args, Position pos) {
         const Depth depth(depth_, fn, pos, cleanup_calls_ ? call_limit + cleanup_call_reserve : call_limit);
         const std::size_t frame = owned_.size();
@@ -2993,7 +3001,7 @@ private:
         co_return co_await invoke(fn, env, frame);
     }
 
-    // Runs a destructor on a borrowed self.
+    // 대여한 self로 소멸자를 실행한다.
     void destroy(const Function& destructor, const std::shared_ptr<Object>& self) {
         const ScopedCount cleanup_call(cleanup_calls_);
         const Depth depth(depth_, destructor, destructor.pos, call_limit + cleanup_call_reserve);
@@ -3002,12 +3010,12 @@ private:
         Value borrowed;
         borrowed.object = self;
         env.locals.emplace("self", std::move(borrowed));
-        // Destructors are statically synchronous: they never suspend.
+        // 소멸자는 정적으로 동기적이므로 절대 중단되지 않는다.
         invoke(destructor, env, frame).sync();
     }
 
-    // The result is protected below the parameters across body cleanup and
-    // postconditions, and is handed to the caller as a temporary only on success.
+    // 결과는 본문 정리와 사후 조건 동안 매개변수 아래에서 보호되며,
+    // 성공했을 때만 임시값으로 호출자에게 넘겨진다.
     coop::Routine<Value> invoke(const Function& fn, Env& env, std::size_t frame) {
         returns_.emplace_back();
         struct Pop {
@@ -3035,7 +3043,7 @@ private:
             for (const Contract& clause : fn.contracts) {
                 if (clause.kind != Contract::Kind::Post) continue;
                 Env predicate_scope{&env, {}};
-                // The binder borrows the protected result.
+                // 바인더는 보호된 결과를 대여한다.
                 if (!clause.binding.empty()) predicate_scope.locals.emplace(clause.binding, result);
                 if (!condition(clause.predicate, predicate_scope)) {
                     fail(clause.pos, "E_RUNTIME", "postcondition failed in `" + fn.name + "`");
@@ -3044,7 +3052,7 @@ private:
             drain(frame + (result.object ? 1 : 0));
             co_return result;
         } catch (const coop::Cancelled&) {
-            drain(frame); // Cancellation drops parameters without starting a panic.
+            drain(frame); // 취소는 패닉을 시작하지 않고 매개변수를 해제한다.
             throw;
         } catch (const Diagnostic& d) {
             const Owned pending = std::exchange(returns_.back(), Owned{});
@@ -3054,8 +3062,8 @@ private:
         }
     }
 
-    // A contract predicate is evaluated like a statement of its own.
-    // Contract predicates are statically synchronous: they never suspend.
+    // 계약 술어는 독립된 문처럼 평가된다.
+    // 계약 술어는 정적으로 동기적이므로 절대 중단되지 않는다.
     bool condition(const Expr& predicate, Env& env) {
         const std::size_t temps = owned_.size();
         const bool holds = eval(predicate, env).sync().boolean;
@@ -3069,8 +3077,8 @@ private:
         env.locals.emplace(st.name, Local(std::move(v), mark));
     }
 
-    // Statement temporaries drain at the end of each statement, tail
-    // temporaries before the block's locals, and the locals newest first.
+    // 문 임시값은 각 문의 끝에서 비워지고, 꼬리 임시값은
+    // 블록의 지역 변수보다 먼저, 지역 변수는 가장 새로운 것부터 비워진다.
     coop::Routine<Value> eval_block(const std::vector<Statement>& statements, Env& env) {
         const std::size_t mark = owned_.size();
         try {
@@ -3120,8 +3128,8 @@ private:
         }
     }
 
-    // Evaluates a receiver without taking ownership: bindings, fields and
-    // elements are borrowed in place; other expressions yield temporaries.
+    // 소유권을 가져가지 않고 수신자를 평가한다. 바인딩, 필드,
+    // 원소는 제자리에서 대여하고, 다른 표현식은 임시값을 낸다.
     coop::Routine<Value> borrow(const Expr& e, Env& env) {
         if (info(e).variant) co_return co_await eval(e, env);
         switch (e.kind) {
@@ -3149,7 +3157,7 @@ private:
     coop::Routine<Value> construct(const Expr& e, const ExprInfo& meta, Env& env) {
         std::vector<Value> values;
         for (const Expr& arg : e.args) {
-            Value value = co_await eval(arg, env); // Partial construction retains source evaluation order.
+            Value value = co_await eval(arg, env); // 부분 생성은 소스의 평가 순서를 유지한다.
             values.push_back(std::move(value));
         }
         const auto* structure = meta.type.structure;
@@ -3181,7 +3189,8 @@ private:
         return nullptr;
     }
 
-    // Keep projected owners below the initializer's temporaries. Guards only borrow.
+    // 투영된 소유자를 초기화식의 임시값 아래에 둔다. 가드는 대여만 한다.
+    // 패턴 가드는 필드를 빌려 읽고, 선택한 분기가 소유권을 가져갈 때만 원래 슬롯을 비운다.
     std::size_t project(const Pattern& pattern, Value& subject, Env& env, std::size_t keep, bool borrow) {
         const auto entry = analysis_.patterns.find(&pattern);
         if (entry == analysis_.patterns.end()) return keep;
@@ -3201,7 +3210,7 @@ private:
         if (const Pattern* p = selected(st.patterns, subject)) {
             drain(project(*p, subject, env, mark, false));
         } else {
-            drain(mark); // Release the unmatched value before entering the failure block.
+            drain(mark); // 실패 블록에 들어가기 전에 일치하지 않은 값을 해제한다.
             co_await eval(st.values.at(1), env);
             throw std::logic_error("checked let-else failure block returned");
         }
@@ -3250,7 +3259,7 @@ private:
                 item.integer = static_cast<std::int32_t>(i);
             } else if (sequence.object) {
                 item = std::exchange(sequence.object->slots.at(i), Value{});
-                adopt(item); // Also owns discarded fields until pattern projection completes.
+                adopt(item); // 패턴 투영이 끝날 때까지 버려진 필드도 소유한다.
             } else {
                 item = sequence.items->at(sequence.items->size() == 1 ? 0 : i);
             }
@@ -3288,7 +3297,7 @@ private:
             const std::size_t mark = conditional ? head : owned_.size();
             project(*p, subject, local, owned_.size(), false);
             Value result = co_await eval(e.args[arm.value], local);
-            // Keep existing match-arm temporary lifetimes for arms without bindings.
+            // 바인딩이 없는 arm에는 기존 match arm 임시값 수명을 유지한다.
             const auto info = analysis_.patterns.find(p);
             if (conditional || (info != analysis_.patterns.end() && !info->second.bindings.empty())) {
                 adopt_at(mark, result);
@@ -3351,7 +3360,7 @@ private:
         }
         case Expr::Kind::Name: {
             Value v = co_await borrow(e, env);
-            adopt(v); // An owned value moves out of its binding.
+            adopt(v); // 소유 값은 바인딩에서 이동해 나간다.
             co_return v;
         }
         case Expr::Kind::Field: {
@@ -3361,14 +3370,14 @@ private:
                 Value copy = slot;
                 co_return copy;
             }
-            // Moving an owned field out of a plain struct clears its slot.
+            // 일반 구조체에서 소유 필드를 이동해 내면 그 슬롯을 비운다.
             Value moved = std::exchange(slot, Value{});
             adopt(moved);
             co_return moved;
         }
         case Expr::Kind::Await: {
-            // A checked async call or method runs on the ordinary evaluation
-            // path; awaiting it just delegates and resumes with its result.
+            // 검사된 async 호출이나 메서드는 일반 평가 경로에서 실행된다.
+            // 이를 await하는 것은 위임한 뒤 그 결과로 재개할 뿐이다.
             co_return co_await eval(e.args.at(0), env);
         }
         case Expr::Kind::Scope:
@@ -3416,8 +3425,8 @@ private:
             else next = co_await eval_binary(e, env, e.text.substr(0, 1), info(target).type.kind);
             Local& local = *env.find(target.text);
             if (next.object) {
-                // Keep the RHS registered as a temporary until the old destructor succeeds.
-                // A self-move has already invalidated the old registration.
+                // 기존 소멸자가 성공할 때까지 RHS를 임시값으로 등록된 상태로 유지한다.
+                // 자기 자신으로의 이동은 이미 기존 등록을 무효화했다.
                 release(std::exchange(owned_.at(local.owner_slot), Owned{}));
                 owned_.at(local.owner_slot) = Owned{next.object, claim(*next.object)};
             }
@@ -3428,12 +3437,12 @@ private:
             Value v = co_await eval(e.args[0], env);
             if (info(e.args[0]).type.kind == Kind::Int32) {
                 if (meta.type.kind == Kind::Number) {
-                    v.number = static_cast<double>(v.integer); // Exact for every i32.
+                    v.number = static_cast<double>(v.integer); // 모든 i32에 대해 정확하다.
                 }
                 co_return v;
             }
             if (meta.type.kind == Kind::Number) {
-                // Separately rounded multiply, then affine offset (never fused).
+                // 별도로 반올림한 곱셈 뒤에 아핀 오프셋을 더한다(결코 융합하지 않는다).
                 v.number = finite(convert_unit_value(v.number, meta.number, meta.offset), e.pos,
                                   "the unit conversion result");
             }
@@ -3441,15 +3450,15 @@ private:
         }
         case Expr::Kind::Array:
         case Expr::Kind::Repeat: {
-            // Repeat has one argument to evaluate, even when its length is zero.
+            // Repeat는 길이가 0이어도 평가할 인수가 하나 있다.
             std::vector<Value> elements;
             elements.reserve(e.args.size());
             for (const Expr& element : e.args) {
-                Value value = co_await eval(element, env); // Left to right, once each.
+                Value value = co_await eval(element, env); // 왼쪽에서 오른쪽으로, 각각 한 번씩 평가한다.
                 elements.push_back(std::move(value));
             }
             if (is_owned(meta.type)) {
-                // [r; 1] moves r in; [r; 0] leaves r a temporary of the statement.
+                // [r; 1]은 r을 안으로 이동하고, [r; 0]은 r을 문장의 임시값으로 남긴다.
                 if (e.kind == Expr::Kind::Repeat && meta.type.length == 0) elements.clear();
                 co_return own(nullptr, std::move(elements));
             }
@@ -3464,8 +3473,8 @@ private:
         co_return Value{};
     }
 
-    // The deadline covers the inline body and its descendants, including time
-    // spent joining. A timeout returns to its caller after their cleanup.
+    // 마감 시한은 인라인 본문과 그 후손을 포괄하며, 합류에 쓴 시간도 포함한다.
+    // 시간 초과는 그 후손의 정리가 끝난 뒤 호출자에게 반환된다.
     coop::Routine<Value> eval_scope(const Expr& e, Env& env) {
         std::optional<std::int32_t> deadline;
         if (e.kind == Expr::Kind::Timeout) {
@@ -3496,8 +3505,8 @@ private:
         co_return result;
     }
 
-    // The parent evaluates the arguments once in source order. The child
-    // starts the checked async function when the scheduler first polls it.
+    // 부모는 인수를 소스 순서대로 한 번 평가한다. 자식은
+    // 스케줄러가 처음 폴링할 때 검사된 비동기 함수를 시작한다.
     coop::Routine<Value> eval_spawn(const Expr& e, Env& env) {
         const Value scope = co_await borrow(e.args[0], env);
         const Expr& call = e.args[1];
@@ -3553,7 +3562,7 @@ private:
         }
         case Builtin::TraceAudit: {
             const Value label = co_await eval(e.args[0], env);
-            out_.flush(); // Earlier output comes first.
+            out_.flush(); // 앞선 출력이 먼저 온다.
             audit_ << audit_line(mask_output_ ? "<masked>" : label.text);
             audit_.flush();
             co_return Value{};
@@ -3595,7 +3604,7 @@ private:
             co_return v;
         }
         case Builtin::ReadLine: {
-            out_.flush(); // Make prompts visible before blocking.
+            out_.flush(); // 블로킹하기 전에 프롬프트가 보이게 한다.
             Value v;
             if (!read_text_line(in_, v.text)) {
                 fail(e.pos, "E_RUNTIME", "cannot read a UTF-8 input line");
@@ -3631,7 +3640,7 @@ private:
             co_return v;
         }
         case Builtin::FromAbsolute: {
-            Value v = co_await eval(e.args.front(), env); // Evaluated exactly once.
+            Value v = co_await eval(e.args.front(), env); // 정확히 한 번 평가된다.
             v.number = finite(convert_unit_value(v.number, meta.number, meta.offset), e.pos,
                               "the unit conversion result");
             co_return v;
@@ -3651,10 +3660,10 @@ private:
 
     coop::Routine<Value> eval_method(const Expr& e, const ExprInfo& meta, Env& env) {
         if (meta.method == Method::Spawn || meta.method == Method::SpawnJob) {
-            // Intercepted before the child call could be evaluated here.
+            // 여기서 자식 호출을 평가하기 전에 가로챈다.
             co_return co_await eval_spawn(e, env);
         }
-        Value receiver = co_await borrow(e.args[0], env); // Receivers are borrowed, never moved.
+        Value receiver = co_await borrow(e.args[0], env); // 수신자는 빌려 쓰며 결코 이동하지 않는다.
         std::vector<Value> args;
         for (std::size_t i = 1; i < e.args.size(); ++i) {
             Value value = co_await eval(e.args[i], env);
@@ -3702,7 +3711,7 @@ private:
         case Method::Clone:
         case Method::None:
             break;
-        case Method::Spawn: case Method::SpawnJob: // Their arguments are captured for the child.
+        case Method::Spawn: case Method::SpawnJob: // 그 인수들은 자식을 위해 캡처된다.
             break;
         }
         co_return receiver;
@@ -3772,14 +3781,14 @@ private:
     bool mask_output_;
     std::uint64_t next_token_ = 1;
     int depth_ = 0;
-    std::vector<Owned> owned_;   // Ownership registrations of all active regions, oldest first.
-    std::vector<Owned> returns_; // Per active call: an owned value being returned.
-    int unwinding_ = 0;         // Nonzero while a panic unwinds.
-    int cleanup_calls_ = 0;      // Destructors on the current call stack.
+    std::vector<Owned> owned_;   // 모든 활성 영역의 소유권 등록이며, 오래된 것부터 나열한다.
+    std::vector<Owned> returns_; // 활성 호출마다: 반환 중인 소유 값이다.
+    int unwinding_ = 0;         // 패닉이 되감기는 동안 0이 아니다.
+    int cleanup_calls_ = 0;      // 현재 호출 스택에 있는 소멸자이다.
 };
 
-// Module expression metadata lives as long as the module. A console cell's
-// tree lives only until submit returns, including after a partial type check.
+// 모듈 표현식 메타데이터는 모듈만큼 오래 유지된다. 콘솔 셀의
+// 트리는 부분 타입 검사 후를 포함해 submit이 반환될 때까지만 유지된다.
 struct CellMetadata {
     Analysis& analysis;
     const Statement& cell;
@@ -3801,6 +3810,7 @@ struct CellMetadata {
 
 } // namespace
 
+// 생성 시 모듈을 Library 모드로 검사하고, 콘솔은 비동기 <repl> 함수로 등록한다.
 struct ReplSession::Impl {
     Program module;
     detail::Analysis analysis;
@@ -3848,8 +3858,8 @@ std::string ReplSession::submit(std::string_view source, bool type_only) {
     try {
         s.scheduler.run(s.interpreter.run_cell(cell, s.values, result), cell.pos, s.scheduler.now());
     } catch (const Diagnostic&) {
-        // A double panic can stop all tasks before the root resumes. Its
-        // remaining registrations are abandoned under the language's halt rule.
+        // 이중 패닉은 루트가 재개되기 전에 모든 태스크를 멈출 수 있다. 그
+        // 남은 등록은 언어의 정지 규칙에 따라 버려진다.
         s.interpreter.abandon_after_panic();
         s.clear_bindings();
         throw;
@@ -3883,12 +3893,12 @@ void ReplSession::set_trace(bool enabled) {
 
 void ReplSession::close() {
     Impl& s = *impl_;
-    s.clear_bindings(); // The registrations retain all live owned values until drained.
+    s.clear_bindings(); // 등록은 비워질 때까지 모든 살아 있는 소유 값을 유지한다.
     if (s.interpreter.has_registrations())
         s.scheduler.run(s.interpreter.close_cell_scope(), {}, s.scheduler.now());
 }
 
-// The seed functions plus every function that can transitively call one.
+// 시드 함수와, 그중 하나를 전이적으로 호출할 수 있는 모든 함수이다.
 detail::FunctionSet detail::reaching_callers(const Callers& callers, const FunctionSet& seeds) {
     FunctionSet result = seeds;
     std::vector<const Function*> pending(seeds.begin(), seeds.end());
@@ -3917,14 +3927,14 @@ void detail::collect_diagnostics(const Program& program, bool require_main, std:
         Checker(program, analysis).check_module(require_main ? ModuleCheck::Program : ModuleCheck::Library,
                                                 nullptr, &diagnostics, limit);
     } catch (const Diagnostic& diagnostic) {
-        // A declaration or a whole-module effect check cannot be recovered per body.
+        // 선언 또는 모듈 전체의 효과 검사는 본문별로 복구할 수 없다.
         diagnostics.push_back(diagnostic);
     }
 }
 
 void detail::analyze_document(const Program& program, Analysis& analysis) {
     try { Checker(program, analysis).check_module(ModuleCheck::Editor); }
-    catch (const Diagnostic&) { /* Invalid declarations still have syntactic locations. */ }
+    catch (const Diagnostic&) { /* 잘못된 선언도 여전히 구문상의 위치를 가진다. */ }
 }
 
 std::string detail::type_spelling(const Type& type) {
@@ -3935,8 +3945,8 @@ void check(const Program& program, bool require_main) {
     detail::analyze(program, require_main);
 }
 
-// Performs the complete static check itself, so callers must not call check()
-// first; an invalid program is rejected before any output is produced.
+// 완전한 정적 검사를 스스로 수행하므로 호출자는 먼저 check()를 호출하면 안 된다.
+// 잘못된 프로그램은 어떤 출력도 만들기 전에 거부된다.
 void execute(const Program& checked_program, std::ostream& out, std::ostream& audit,
              RunOptions options) {
     detail::execute_checked(detail::analyze(checked_program), out, audit, options);
@@ -3950,7 +3960,7 @@ std::optional<int> detail::execute_checked(const Analysis& analysis, std::ostrea
     const int result = scheduler.run(Interpreter::task(analysis, in, out, audit, scheduler, main, {}, main.pos), main.pos);
     const bool returns_i32 = analysis.signatures.at(&main).result.kind == Kind::Int32;
     if (options.result_trace != nullptr) {
-        out.flush(); // Program output comes first.
+        out.flush(); // 프로그램 출력이 먼저 온다.
         *options.result_trace << (returns_i32 ? "result i32:" + std::to_string(result) + "\n" : "result unit\n");
         options.result_trace->flush();
     }

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""MLLP transport and local transactional stores for an executable Salus handler.
+"""실행 가능한 Salus 핸들러를 위한 MLLP 전송과 로컬 트랜잭션 저장소다.
 
-Usage: salus_transport.py EMPTY_DIRECTORY COMMAND [ARG ...]
-The handler receives one raw request per invocation and controls the ACK and effects.
+사용법: salus_transport.py EMPTY_DIRECTORY COMMAND [ARG ...]
+핸들러는 호출마다 원시 요청 하나를 받으며 ACK와 효과를 제어한다.
 """
 import json
 from pathlib import Path
@@ -22,6 +22,7 @@ def wire_message(payload):
     return payload
 
 
+# 바이트 스트림에서 MLLP 시작·종료 표지를 찾아 프레임을 조립한다. 한 번 읽을 때 프레임 일부 또는 여러 건이 들어올 수 있다.
 def frames(stream):
     pending = bytearray()
     search_from = 1
@@ -121,6 +122,7 @@ class Stores:
         return ack
 
 
+# Salus 처리기와 주고받는 조회·쓰기 요청과 ACK를 연결한다. 전송 계층이 도메인 계산의 기대값을 대신 만들지 않게 한다.
 def run(directory, command, source, destination):
     if any(directory.iterdir()):
         raise ValueError("observation directory is in use")

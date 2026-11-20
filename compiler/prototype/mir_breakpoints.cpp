@@ -26,7 +26,7 @@ void inspect_condition(const Expr& expr, std::set<std::string>& names) {
             expr.text != "*" && expr.text != "/") throw RuleError{"unsupported"};
         break;
     case Expr::Kind::Match:
-        break; // The subject and every guard/body must pass this same pure-scalar check.
+        break; // 대상과 모든 가드/본문은 이와 동일한 순수 스칼라 검사를 통과해야 한다.
     case Expr::Kind::IfLet: {
         inspect_condition(expr.args.front(), names);
         for (const MatchArm& arm : expr.arms) {
@@ -57,6 +57,7 @@ void inspect_condition(const Expr& expr, std::set<std::string>& names) {
     for (const Expr& operand : expr.args) inspect_condition(operand, names);
 }
 
+// 중단 조건을 멈춘 위치에서 볼 수 있는 변수로 검사한다. 조건이 프로그램 자체에 부수 효과를 남기지 않도록 별도의 식으로 평가한다.
 DebugPredicate compile_condition(const Expr& expr, const std::set<std::string>& names,
                                  const Function& fn, const Instruction& site) {
     salus::Function predicate;
@@ -75,8 +76,8 @@ DebugPredicate compile_condition(const Expr& expr, const std::set<std::string>& 
         inputs.push_back(binding.slot);
     }
     predicate.body.push_back({Statement::Kind::Tail, expr.pos, {}, {}, {expr}});
-    // The ordinary checker requires main. The private predicate is function 0,
-    // with no access to any function or storage from the debugged program.
+    // 일반 검사기는 main을 요구한다. 비공개 술어는 함수 0이며,
+    // 디버깅 중인 프로그램의 어떤 함수나 저장소에도 접근하지 않는다.
     salus::Function entry;
     entry.name = "main";
     entry.result = {expr.pos, "void"};
@@ -172,6 +173,7 @@ void BreakpointRules::erase(int id) {
     }
 }
 
+// 같은 줄의 여러 규칙이 서로의 적중 횟수를 바꾸지 않도록 규칙별 상태로 조건과 횟수를 확인한다.
 BreakpointMatches BreakpointRules::match(const DebugSite& at, const DebugEvaluate& evaluate) {
     BreakpointMatches result;
     const auto row = by_line_.find(at.pos.line);

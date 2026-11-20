@@ -157,7 +157,7 @@ Linux x86-64에서는 `editors/vscode/salus-linux-x64-0.33.0.vsix`를 설치한�
 ```salus
 module demo;
 fn divide(value: i32, divisor: i32) -> i32 {
-    value / divisor
+    value / divisor // 분모가 0인 이 연산이 패닉 중단점의 위치다.
 }
 fn main() { io::println(divide(7, 0)); }
 ```

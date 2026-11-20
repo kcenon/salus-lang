@@ -23,10 +23,10 @@ static const char* op_name(Op op) {
     return "?";
 }
 
-// Joins and collects only wait for other tasks to finish.
+// join과 collect는 다른 태스크가 끝나기만을 기다린다.
 static bool waits_on_tasks(Op op) { return op == Op::Join || op == Op::Collect; }
 
-// True when `outer` is `inner` or one of its enclosing scopes.
+// `outer`가 `inner`이거나 그것을 둘러싼 스코프 중 하나이면 참이다.
 static bool contains(const Group* outer, const Group* inner) noexcept {
     if (!outer) return false;
     for (const Group* p = inner; p; p = p->parent.get())
@@ -76,6 +76,7 @@ struct JobChoice {
 };
 } // namespace
 
+// 긴 네이티브 잡의 루프도 취소와 양보를 관찰한다. 이미 기다리는 잡을 맡은 워커가 다시 진행할 기회를 준다.
 void poll_pool_job() {
     if (!active_job) return;
     auto& job = *active_job;
@@ -94,28 +95,28 @@ void finish_pool_schedule() {
 struct Scheduler::Task {
     enum class State { Ready, Running, Blocked };
     TaskId id = 0;
-    Routine<int> root;               // owns the whole frame chain of the task
-    std::shared_ptr<Group> group;    // spawn group (null for the root task); keeps its chain alive
-    std::shared_ptr<Group> scope;    // innermost active scope (starts at the spawn group)
-    std::shared_ptr<Group> pending;  // undelivered local cancellation target
-    std::coroutine_handle<> resume;  // next point to resume (root start, parked leaf or yield)
+    Routine<int> root;               // 태스크의 프레임 체인 전체를 소유한다
+    std::shared_ptr<Group> group;    // 스폰 그룹(루트 태스크면 null)이며, 그 체인을 살아 있게 유지한다
+    std::shared_ptr<Group> scope;    // 가장 안쪽의 활성 스코프(스폰 그룹에서 시작한다)
+    std::shared_ptr<Group> pending;  // 전달되지 않은 로컬 취소 대상
+    std::coroutine_handle<> resume;  // 다음에 재개할 지점(루트 시작, 대기 중인 리프 또는 yield)
     State state = State::Ready;
     bool started = false;
     TaskPanic panic;
     Waiter* blocked = nullptr;
     std::uint64_t block_seq = 0;
-    std::shared_ptr<JobResult> job;  // result slot of a CPU job, filled by finish()
+    std::shared_ptr<JobResult> job;  // finish()가 채우는 CPU 작업의 결과 슬롯
     std::shared_ptr<PoolTicket> pooled;
 };
 
-// Leaf awaiter living inside the frame of a send/receive/join/sleep/collect routine.
+// send/receive/join/sleep/collect 루틴의 프레임 안에 사는 리프 awaiter다.
 struct Waiter {
     Scheduler* s;
     Op op;
     Position pos;
     Channel* ch;
     Group* group;
-    std::int32_t value; // payload, or the wake tick for Op::Sleep
+    std::int32_t value; // 페이로드, 또는 Op::Sleep이면 깨어날 틱
     Scheduler::Task* task = nullptr;
     Scheduler::TimerKey key{};
     bool parked = false;
@@ -152,7 +153,7 @@ struct Waiter {
         if (op == Op::Send) ready = ch->buffer.size() < static_cast<std::size_t>(ch->capacity);
         else if (op == Op::Receive) ready = !ch->buffer.empty();
         else if (op == Op::Sleep) ready = value <= s->now_;
-        else if (op == Op::Collect) { // after enter(): a cancelled collect never panics
+        else if (op == Op::Collect) { // enter() 이후다. 취소된 collect는 절대 패닉하지 않는다
             if (group->jobs.empty()) s->fail("job", pos, "no CPU job to collect in this scope");
             ready = group->jobs.front()->value.has_value();
         } else ready = group->live == 0;
@@ -160,7 +161,7 @@ struct Waiter {
                 ready ? "task.await-ready" : "task.await-suspend", pos);
         if (!ready) return false;
         if (op == Op::Send) {
-            if (!ch->receivers.empty()) { // direct handoff to the oldest receiver
+            if (!ch->receivers.empty()) { // 가장 오래된 수신자에게 직접 넘긴다
                 Waiter* r = ch->receivers.front();
                 ch->receivers.pop_front();
                 r->value = value;
@@ -174,7 +175,7 @@ struct Waiter {
             value = ch->buffer.front();
             ch->buffer.pop_front();
             s->emit(task->id, "receive", "task.receive", pos);
-            if (!ch->senders.empty()) { // admit the oldest blocked sender's value, in order
+            if (!ch->senders.empty()) { // 가장 오래 막힌 송신자의 값을 순서대로 받아들인다
                 Waiter* w = ch->senders.front();
                 ch->senders.pop_front();
                 ch->buffer.push_back(w->value);
@@ -202,7 +203,7 @@ struct Waiter {
     }
 
     std::int32_t await_resume() {
-        s->enter(); // Check again even if a different operation already woke this task.
+        s->enter(); // 다른 연산이 이미 이 태스크를 깨웠더라도 다시 검사한다.
         if (op == Op::Join) s->emit(task->id, "join", "task.scope-join", pos);
         if (op == Op::Receive && suspended) s->emit(task->id, "receive", "task.receive", pos);
         return value;
@@ -240,7 +241,7 @@ Scheduler::~Scheduler() {
     timers_.clear();
 }
 
-// Every suspension point: global abort outranks a pending local cancellation.
+// 모든 중단 지점에서 전역 중단이 대기 중인 로컬 취소보다 우선한다.
 Scheduler::Task* Scheduler::enter() {
     if (detail::sync_depth() > 0)
         throw std::logic_error("task operation inside synchronous routine");
@@ -269,6 +270,7 @@ void Scheduler::wake(Waiter* w) {
     emit(t->id, std::string("wake op=") + op_name(w->op));
 }
 
+// 새 자식이 살아 있는 동안 상위 스코프도 끝날 수 없다. 소속 스코프에서 부모 방향으로 생존 카운트를 전파한다.
 Scheduler::Task* Scheduler::add_task(Routine<int> root, std::shared_ptr<Group> group) {
     auto t = std::make_unique<Task>();
     Task* raw = t.get();
@@ -282,7 +284,7 @@ Scheduler::Task* Scheduler::add_task(Routine<int> root, std::shared_ptr<Group> g
     return raw;
 }
 
-// A new child runs ahead of older ready tasks under the child-first and newest-first orders.
+// child-first와 newest-first 순서에서는 새 자식이 더 오래된 준비 태스크보다 먼저 실행된다.
 void Scheduler::queue_child(TaskId id) {
     if (child_first_ || newest_first_) ready_.push_front(id);
     else ready_.push_back(id);
@@ -298,7 +300,7 @@ Routine<int> Scheduler::spawn(std::shared_ptr<Group> group, Routine<int> child, 
     co_return 0;
 }
 
-// The dispatch lanes and the scope's result queue have independent orders.
+// 디스패치 레인과 스코프의 결과 큐는 서로 독립적인 순서를 가진다.
 Routine<int> Scheduler::spawn_job(std::shared_ptr<Group> group, Routine<int> child, Position pos,
                                   JobPriority priority, std::size_t capture_bytes,
                                   std::function<int()> kernel, bool allow_ahead) {
@@ -369,8 +371,8 @@ void Scheduler::refresh_ready_job() {
     ready_job_ = best;
 }
 
-// Reserve idle workers for already submitted pure kernels. Only the result of the
-// current logical task is consumed, so ahead-of-turn errors cannot overtake user effects.
+// 이미 제출된 순수 커널을 위해 유휴 워커를 예약한다. 현재 논리 태스크의 결과만
+// 소비되므로 차례보다 앞선 오류가 사용자 효과를 앞지를 수 없다.
 Scheduler::Task* Scheduler::next_pool_job() {
     JobChoice choice;
     for (const auto& lane : pending_jobs_) {
@@ -418,8 +420,8 @@ void Scheduler::dispatch_pool_job(Task& t) {
     --waiting_jobs_;
 }
 
-// Make one snapshot visible to the workers. An ordered (possibly destructing) kernel
-// becomes eligible only at its logical turn. Independent kernels keep FIFO in each grade.
+// 워커에게 하나의 스냅숏을 보이게 한다. 순서가 있는(소멸을 수반할 수 있는) 커널은
+// 자신의 논리적 차례에만 실행 자격을 얻는다. 독립 커널은 각 등급 안에서 FIFO를 유지한다.
 void Scheduler::dispatch_by_worker_order(Task& selected) {
     std::vector<CpuJobPool::Job> jobs;
     std::vector<PoolTicket*> tickets;
@@ -454,8 +456,8 @@ Routine<int> Scheduler::pooled_result() {
         dispatch_by_worker_order(selected);
         co_return selected.pooled->result.get();
     }
-    // Every committed result releases a slot. Admit the new logical head before
-    // looking ahead so an infinite speculative job can never block it.
+    // 커밋된 결과마다 슬롯 하나를 해제한다. 앞을 내다보기 전에 새 논리적 헤드를 먼저
+    // 받아들여서 무한한 투기적 작업이 결코 헤드를 막을 수 없게 한다.
     if (!selected.pooled->dispatched) dispatch_pool_job(selected);
     while (reserved_workers_ < job_workers_) {
         auto* next = next_pool_job();
@@ -472,13 +474,13 @@ void Scheduler::stop_pool_jobs() {
     pool_->cancel_pending();
 }
 
-// The oldest uncollected result of `group`, waiting for that job if it is still running.
-// A result leaves the queue only here, after enter(): a cancelled collect consumes nothing.
+// `group`의 가장 오래된 미수집 결과이며, 해당 작업이 아직 실행 중이면 그 작업을 기다린다.
+// 결과는 오직 여기서 enter() 이후에만 큐를 떠난다. 취소된 수집은 아무것도 소비하지 않는다.
 Routine<int> Scheduler::next_job(std::shared_ptr<Group> group, Position pos) {
     if (!group) throw std::logic_error("next_job requires a group");
     if (can_switch()) co_await YieldAwaiter{this, current_};
     for (;;) {
-        // A wake-up means the oldest job finished; another collector may have taken it first.
+        // 깨어남은 가장 오래된 작업이 끝났음을 뜻한다. 다른 수집자가 먼저 가져갔을 수도 있다.
         co_await Waiter(this, Op::Collect, pos, nullptr, group.get(), 0);
         if (group->jobs.empty() || !group->jobs.front()->value) continue;
         const std::shared_ptr<JobResult> job = std::move(group->jobs.front());
@@ -519,12 +521,13 @@ Routine<int> Scheduler::load(AtomicI32& cell, Position pos, bool synchronous) {
     co_return value;
 }
 
+// 비동기 저장은 먼저 양보할 수 있어 커밋 전에 다른 작업이 끼어들 수 있다.
 Routine<int> Scheduler::store(AtomicI32& cell, std::int32_t value, Position pos, bool synchronous,
                               std::optional<std::int32_t>* previous) {
     if (!current_) throw std::logic_error("atomic store outside a running task");
     if (!synchronous && can_switch()) co_await YieldAwaiter{this, current_};
-    // Only the coordinator commits stores. Observe at the commit, after any
-    // yield; a cancelled request never supplies a previous value.
+    // 저장은 코디네이터만 커밋한다. 양보가 있다면 그 이후인 커밋 시점에 관측한다.
+    // 취소된 요청은 결코 이전 값을 제공하지 않는다.
     if (previous) *previous = cell.value_.load(std::memory_order_relaxed);
     cell.value_.store(value, std::memory_order_seq_cst);
     emit(current_->id, "seqcst-store", "task.seqcst-store", pos);
@@ -550,7 +553,7 @@ std::shared_ptr<Group> Scheduler::open_scope(std::optional<std::int32_t> deadlin
         g->deadline = *deadline;
         g->deadline_pos = pos;
         emit(t->id, "timer op=deadline tick=" + std::to_string(*deadline), "task.timer", pos);
-        if (*deadline <= now_) { // already due: the body must not run
+        if (*deadline <= now_) { // 이미 기한이 지났다: 본문을 실행하면 안 된다
             g->expired = true;
             emit(t->id, "cancel tick=" + std::to_string(now_), "task.cancel", pos);
         } else {
@@ -563,7 +566,7 @@ std::shared_ptr<Group> Scheduler::open_scope(std::optional<std::int32_t> deadlin
 
 void Scheduler::leave_scope(const std::shared_ptr<Group>& g) noexcept {
     if (!g) return;
-    g->jobs.clear(); // Uncollected results are released; a still-running job keeps its own slot.
+    g->jobs.clear(); // 미수집 결과는 해제된다. 아직 실행 중인 작업은 자기 슬롯을 유지한다.
     if (g->timer) {
         timers_.erase(TimerKey{g->deadline, TimerKind::Deadline, g->timer});
         g->timer = 0;
@@ -574,7 +577,7 @@ void Scheduler::leave_scope(const std::shared_ptr<Group>& g) noexcept {
     if (contains(g.get(), t->scope.get())) t->scope = g->parent;
 }
 
-// Destroy a task's frames (parked waiters unlink themselves), then release its group slots.
+// 태스크의 프레임을 파괴하고(대기 중인 웨이터는 스스로 연결을 끊는다), 그다음 그룹 슬롯을 해제한다.
 void Scheduler::retire(TaskId id) {
     auto it = tasks_.find(id);
     if (it == tasks_.end()) return;
@@ -590,7 +593,7 @@ void Scheduler::retire(TaskId id) {
             if (worker_priorities_.empty()) {
                 --reserved_workers_;
             } else if (t->pooled->claim.order == 0) {
-                --waiting_jobs_; // Cancelled before any worker claimed the callback.
+                --waiting_jobs_; // 어떤 워커도 콜백을 가져가기 전에 취소되었다.
             } else if (job_stats_) {
                 const auto claim = t->pooled->claim;
                 *job_stats_ << "job-claim task=" << id << " worker=" << (claim.worker + 1)
@@ -630,7 +633,7 @@ void Scheduler::finish(Task* t, int& main_result) {
         first_error_ = std::make_exception_ptr(halt.diagnostic);
         clear_tasks();
         return;
-    } catch (const Cancelled&) { // local cancellation ends only this task
+    } catch (const Cancelled&) { // 지역 취소는 이 태스크만 끝낸다
         emit(t->id, "finish reason=cancel");
         retire(t->id);
         return;
@@ -644,8 +647,8 @@ void Scheduler::finish(Task* t, int& main_result) {
     retire(t->id);
 }
 
-// Only a normal return fills the slot; a panic aborts the run whether or not anyone collects.
-// Collectors wait for the oldest uncollected job only, so a job finishing ahead of it wakes no one.
+// 정상 반환만 슬롯을 채운다. 패닉은 누가 수집하든 말든 실행을 중단시킨다.
+// 수집자는 가장 오래된 미수집 작업만 기다리므로 그보다 먼저 끝난 작업은 아무도 깨우지 않는다.
 void Scheduler::complete_job(Task& t, std::int32_t value) {
     t.job->value = value;
     if (job_stats_) {
@@ -660,8 +663,8 @@ void Scheduler::complete_job(Task& t, std::int32_t value) {
     for (Waiter* w : collectors) wake(w);
 }
 
-// First global panic: never-polled tasks are destroyed without running; every started task is
-// rescheduled in id order and its pending await propagates the original error.
+// 첫 전역 패닉: 한 번도 폴링되지 않은 태스크는 실행 없이 파괴된다. 시작된 모든 태스크는
+// id 순서로 다시 스케줄되며 대기 중인 await가 원래 오류를 전파한다.
 void Scheduler::begin_abort(std::exception_ptr error) {
     if (aborting_) return;
     aborting_ = true;
@@ -670,7 +673,7 @@ void Scheduler::begin_abort(std::exception_ptr error) {
     ready_job_.reset();
     ready_.clear();
     for (auto it = tasks_.begin(); it != tasks_.end();) {
-        Task* t = (it++)->second.get(); // retire may erase this task
+        Task* t = (it++)->second.get(); // retire가 이 태스크를 지울 수 있다
         const TaskId id = t->id;
         if (!t->started) {
             retire(id);
@@ -687,8 +690,9 @@ void Scheduler::begin_abort(std::exception_ptr error) {
     }
 }
 
-// Report the earliest-blocked channel operation (joins and collects only wait on others),
-// else the earliest join or collect.
+// 가장 먼저 막힌 채널 연산을 보고하고(join과 collect는 다른 연산을 기다리기만 한다),
+// 없으면 가장 이른 join 또는 collect를 보고한다.
+// 모든 태스크가 막히면 대기 종류와 등록 순서를 바탕으로 대표 위치를 고른다. 같은 실행을 재현하면 같은 진단 위치가 나온다.
 void Scheduler::deadlock() {
     Task* pick = nullptr;
     for (auto& entry : tasks_) {
@@ -725,24 +729,24 @@ void Scheduler::fail(const char* kind, Position pos, const char* message) {
 }
 
 void Scheduler::clear_tasks() {
-    aborting_ = true; // suppress wakes while tearing down
+    aborting_ = true; // 해체하는 동안 깨우기를 억제한다
     stop_pool_jobs();
-    pool_.reset(); // Join admitted callbacks before destroying the tasks and their enclosing groups.
+    pool_.reset(); // 태스크와 이를 둘러싼 그룹을 파괴하기 전에 승인된 콜백을 합류시킨다.
     ready_.clear();
     for (auto& lane : pending_jobs_) lane.clear();
     ready_job_.reset();
     while (!tasks_.empty()) retire(std::prev(tasks_.end())->first);
 }
 
-// A sleep is live while registered; a deadline only while its scope is open, not yet expired,
-// not inside an expired scope (outer cancellation wins) and its owner task still exists.
+// sleep은 등록되어 있는 동안 유효하다. deadline은 스코프가 열려 있고, 아직 만료되지 않았으며,
+// 만료된 스코프 안에 있지 않고(바깥 취소가 우선한다) 소유 태스크가 아직 존재할 때만 유효하다.
 bool Scheduler::timer_live(const Timer& e) const {
     if (e.waiter) return true;
     std::shared_ptr<Group> g = e.group.lock();
     return g && g->timer && !chain_expired(g.get()) && tasks_.contains(g->owner);
 }
 
-// Queues are empty: jump to the earliest live timer and fire everything due, in key order.
+// 큐가 비어 있다: 가장 이른 유효 타이머로 건너뛰고 기한이 된 모든 것을 키 순서대로 발화한다.
 bool Scheduler::advance_clock() {
     while (!timers_.empty() && !timer_live(timers_.begin()->second)) timers_.erase(timers_.begin());
     if (timers_.empty()) return false;
@@ -763,7 +767,7 @@ bool Scheduler::advance_clock() {
     return true;
 }
 
-// Deadline of `g` fired: cancel every task whose active scope lies inside `g`.
+// `g`의 deadline이 발화했다: 활성 스코프가 `g` 안에 있는 모든 태스크를 취소한다.
 void Scheduler::expire(const std::shared_ptr<Group>& g) {
     g->expired = true;
     g->timer = 0;
@@ -775,7 +779,7 @@ void Scheduler::expire(const std::shared_ptr<Group>& g) {
             retire(t->id);
             continue;
         }
-        if (!t->pending || !contains(t->pending.get(), g.get())) t->pending = g; // outer wins
+        if (!t->pending || !contains(t->pending.get(), g.get())) t->pending = g; // 바깥이 우선한다
         if (t->state == Task::State::Blocked && t->blocked) {
             Waiter* w = t->blocked;
             w->unlink();
@@ -783,7 +787,7 @@ void Scheduler::expire(const std::shared_ptr<Group>& g) {
             ready_.push_back(t->id);
             emit(t->id, std::string("wake op=") + op_name(w->op) + " reason=cancel");
         }
-        // Ready tasks receive the pending cancellation as soon as their await resumes.
+        // 준비된 태스크는 await가 재개되자마자 보류된 취소를 받는다.
     }
 }
 
@@ -808,6 +812,7 @@ Scheduler::TaskId Scheduler::take_ready() {
     return id;
 }
 
+// 한 실행의 태스크 ID와 가상 시각, 대기열을 초기화한다. 앞선 실행의 상태가 다음 스케줄 탐색에 섞이지 않게 한다.
 int Scheduler::run(Routine<int> main, Position main_pos, std::int32_t initial_tick) {
     if (running_) throw std::logic_error("scheduler is already running");
     if (!main) throw std::logic_error("run requires a routine");
@@ -828,7 +833,7 @@ int Scheduler::run(Routine<int> main, Position main_pos, std::int32_t initial_ti
 
     while (!tasks_.empty()) {
         if (ready_.empty()) {
-            if (aborting_) break; // nothing can block while aborting; defensive
+            if (aborting_) break; // 중단하는 동안에는 아무것도 막힐 수 없다. 방어적 처리다
             if (advance_clock()) continue;
             deadlock();
             continue;

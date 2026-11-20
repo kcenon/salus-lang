@@ -80,7 +80,7 @@ safe 코드에서는 UB가 생기지 않게 한다. 이 가운데 메모리 접�
 
 ```salus
 fn set_rate(&mut self, r: f64[mL/h]) -> Result<void, PumpError>
-    pre(r >= 0.0[mL/h])
+    pre(r >= 0.0[mL/h]) // 이 내부 호출에 들어오는 값이 음수이면 본문에 진입할 수 없다.
     post(self.rate <= MAX_RATE)
 { ... }
 ```
@@ -217,7 +217,7 @@ let older = p.birth.map(|d| d.year() < 1960);     // Phi<bool>. 파생한 값도
 Supervisor::new(strategy: Strategy::OneForOne)
     .child("hl7-in",   ctx.clone(), hl7_listener, restart: Restart::Permanent { max: 5, within: 60[s] })
     .child("pump-ctl", ctx.clone(), pump_control, restart: Restart::Never)
-    .on_child_failure("pump-ctl", |cause| {
+    .on_child_failure("pump-ctl", |cause| { // 제어 태스크의 실패는 이 경로에서 안전 상태 전이와 경보로 이어진다.
         pump.enter_safe_state(SafeState::StopInfusion);   // 미리 정의한 안전 상태로 전이한다
         alarm.raise(Alarm::SystemFault(cause.code()));
     })

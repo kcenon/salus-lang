@@ -112,6 +112,7 @@ path_seg        = IDENT | "self" | "Self" | prim_type ;    (* f64::NAN, u8::try_
      - 식 위치: 숫자 리터럴 바로 뒤의 '['. 이름 뒤의 '['는 언제나 인덱싱이다(변수에 단위를 붙일 때는 as를 쓴다)
    별칭은 닫힌 목록(mcg, mmHg, HU 등)만 허용한다. U·IU·cc처럼 ISMP가 금지한 약어는 오류다
    (UCUM의 U는 효소 단위 µmol/min이다). *)
+(* 수치 타입 뒤의 대괄호에서는 단위 문법을 읽는다. 배열의 첨자를 읽는 표현식 문맥과 구별한다. *)
 unit_annot      = "[" [ "/" ] unit_expr "]" ;
 unit_expr       = unit_comp { ( "." | "/" ) unit_comp } ;   (* UCUM: '.' 곱, '/' 나눗셈 *)
 unit_comp       = unit_atom [ UNIT_EXP ] [ UNIT_ANNOT ]
@@ -212,6 +213,7 @@ cond_expr       = expr ;   (* 단, 최상위에 괄호 없는 struct_lit가 올 
 if_expr         = "if" ( cond_expr | "let" pattern "=" cond_expr ) block [ "else" ( if_expr | block ) ] ;
 match_expr      = "match" cond_expr "{" { match_arm } [ arm_head expr ] "}" ;
 arm_head        = pattern [ "if" expr ] "=>" ;
+(* 블록을 본문으로 쓰는 분기는 닫는 괄호가 경계를 표시한다. 식 하나인 분기에는 뒤의 쉼표가 필요하다. *)
 match_arm       = arm_head ( block [ "," ] | expr "," ) ;
                   (* 식으로 된 팔 뒤의 쉼표는 마지막 팔에서만 생략할 수 있다 *)
 while_expr      = "while" ( cond_expr | "let" pattern "=" cond_expr ) block ;

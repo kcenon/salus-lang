@@ -1,4 +1,4 @@
-"""Wrap documentation snippets and map parser errors back to the physical source."""
+"""문서 스니펫을 감싸고 파서 오류를 물리적 소스 위치로 되돌려 매핑한다."""
 
 import bisect
 
@@ -8,7 +8,7 @@ from ebnf import GrammarError
 
 
 def _file(grammar, pieces):
-    # (text, original start) uses a negative start ~offset to anchor inserted text.
+    # (text, original start)는 삽입된 텍스트를 고정하기 위해 음수 시작값 ~offset을 사용한다.
     text = "".join(part for part, _ in pieces)
     try:
         Source(grammar, text, doc=True).parse("file")
@@ -26,7 +26,7 @@ def _file(grammar, pieces):
 
 
 def _top_level(source):
-    """Use grammatical statement boundaries so moving an import cannot join broken code."""
+    """import를 옮겨도 깨진 코드가 이어 붙지 않도록 문법적 문장 경계를 사용한다."""
     pos = 0
     imports, tails = [], []
     while True:
@@ -35,9 +35,10 @@ def _top_level(source):
         if not source.text.startswith("import", begin) or source.lexer.token(begin).text != "import":
             return imports, tails
         pos = source.prefix_ends("import_decl", begin)[-1]
-        imports.append((begin, source.previous[pos]))  # keep comments after the semicolon in place
+        imports.append((begin, source.previous[pos]))  # 세미콜론 뒤의 주석은 제자리에 둔다
 
 
+# 완전한 모듈·선언 조각·함수 본문을 각각 맞는 문법 시작점에 넣는다. 문서에 생략된 바깥 구조만 보충한다.
 def parse_snippet(grammar, snippet):
     text = "\n".join(snippet.lines)
     doc = snippet.kind == "block"
@@ -57,10 +58,10 @@ def parse_snippet(grammar, snippet):
         source.parse("file")
         return "file", False, 0
     if first.text == "#![":
-        # Preserve all coordinates after moving the module's own attributes.
+        # 모듈 자체의 속성을 옮긴 뒤에도 모든 좌표를 보존한다.
         text = "".join("\n" if c == "\n" else " " for c in text[:pos]) + text[pos:]
         source = Source(grammar, text, doc=True)
-    # A valid module fragment needs no rearrangement, even if it contains large items.
+    # 유효한 모듈 조각은 큰 항목을 포함하더라도 재배치할 필요가 없다.
     try:
         _file(grammar, module + [(text, 0)])
         return "module", False, 0
@@ -107,6 +108,7 @@ def parse_snippet(grammar, snippet):
     return "async-body", False, len(imports)
 
 
+# 감싼 예제의 파서 위치를 원본 Markdown의 물리 행·열로 돌려 편집자가 그대로 원인을 찾을 수 있게 한다.
 def _coordinates(snippet, offset):
     starts = [0]
     for line in snippet.lines[:-1]:

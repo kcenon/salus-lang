@@ -6,6 +6,7 @@ import sys
 root = sys.argv[1]
 
 
+# 정정 결정을 따르는 작업이 사장 큐에 들어가는 사례를 설명하는 당시 문장과 전이표를 맞춘다.
 def edit(rel, pairs):
     p = os.path.join(root, rel)
     t = open(p, encoding='utf-8').read()

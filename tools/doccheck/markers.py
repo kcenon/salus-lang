@@ -1,16 +1,16 @@
-"""Check doc markers and error expectations in Salus snippets.
+"""Salus 코드 조각의 문서 표식과 오류 기대값을 검사한다.
 
-Block markers (one per snippet, as a true ``//`` line comment, either on the
-first nonblank line or appended to real code):
+블록 표식(코드 조각마다 하나, 실제 ``//`` 줄 주석으로서 첫 번째 비어 있지 않은
+줄에 두거나 실제 코드 뒤에 덧붙인다):
 
     // doc: fragment(reason: "...", reviewer: "...")
     // doc: roadmap(task: "...", reason: "...", reviewer: "...")
     // doc: requires borrowck-2
 
-Fields may be given by keyword (``key: value`` or ``key = value``) or
-positionally in the order shown; values may be bare or double-quoted.
+필드는 키워드(``key: value`` 또는 ``key = value``)로 주거나
+표시된 순서대로 위치로 줄 수 있다. 값은 그대로 쓰거나 큰따옴표로 감쌀 수 있다.
 
-Line expectations attach to actual code on the same physical line:
+줄 기대값은 같은 물리적 줄의 실제 코드에 붙는다:
 
     let y: u8 = x as u8;   // ❌ 오류: ... // expect-error: E_TYPE
 """
@@ -29,14 +29,14 @@ MARKER_FIELDS = {
 }
 REQUIRES_VALUES = ("borrowck-2",)
 
-# Exact task names from roadmap §8.13 that have code-evidence detectors.
+# 코드 증거 감지기가 있는 로드맵 §8.13의 정확한 작업 이름이다.
 TASK_IMPORT_CPP = "import cpp"
 TASK_CLASS_C = "Class C 제품 적용"
 TASK_RENDER_3D = "3D 렌더링"
 
-# Detectors run on the masked code of the whole snippet joined with newlines
-# (strings, chars and comments blanked), so ``\s`` also spans line breaks and
-# blanked comments.  The reported line is the line where the match starts.
+# 감지기는 코드 조각 전체를 줄바꿈으로 이어 붙인 마스킹된 코드에서 실행되므로
+# (문자열, 문자, 주석은 공백 처리됨) ``\s``는 줄바꿈과 공백 처리된 주석에도 걸친다.
+# 보고되는 줄은 일치가 시작되는 줄이다.
 _DISPLAYED_TYPE = r"(?:&\s*(?:mut\s+)?)?Displayed(?![\w])"
 FEATURE_PATTERNS = {
     TASK_IMPORT_CPP: [
@@ -49,7 +49,7 @@ FEATURE_PATTERNS = {
         re.compile(r"(?<![\w.:])import\s+med\s*\.\s*render(?!\w)"),
         re.compile(r"(?<![\w.])med\s*::\s*render(?!\w)"),
         re.compile(r"(?<![\w.])Volume\s*::\s*from_series(?!\w)"),
-        # Displayed only in type-use positions: `: T`, `-> T`, `as T`.
+        # 타입 사용 위치에서만 표시된다: `: T`, `-> T`, `as T`.
         re.compile(r"(?<!:):(?!:)\s*" + _DISPLAYED_TYPE),
         re.compile(r"->\s*" + _DISPLAYED_TYPE),
         re.compile(r"(?<![\w.])as\s+" + _DISPLAYED_TYPE),
@@ -58,7 +58,7 @@ FEATURE_PATTERNS = {
 SUPPORTED_TASKS = tuple(FEATURE_PATTERNS)
 
 DOC_RE = re.compile(r"^\s*doc\s*:")
-# An expectation attempt is a // segment that starts with the directive.
+# 기대값 시도는 지시어로 시작하는 // 구간이다.
 EXPECT_START_RE = re.compile(r"^\s*expect-error")
 EXPECT_RE = re.compile(r"^\s*expect-error\s*:\s*(\S+)\s*$")
 CODE_NAME_RE = re.compile(r"^E_[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$", re.ASCII)
@@ -75,7 +75,7 @@ def _issue(code, path, line, message):
 
 
 def _markdown_lines(text):
-    """Yield (lineno, text) for lines outside fences, with HTML comments removed."""
+    """펜스 밖의 줄에 대해 HTML 주석을 제거한 (lineno, text)를 산출한다."""
     fence = None
     in_comment = False
     for lineno, raw in enumerate(text.splitlines(), 1):
@@ -112,7 +112,7 @@ def _markdown_lines(text):
 
 
 def _first_cell(row):
-    """Return (first_cell, complete) for a '|'-led row, or (None, False)."""
+    """'|'로 시작하는 행에 대해 (first_cell, complete)를 반환하거나, (None, False)를 반환한다."""
     row = row.strip()
     if not row.startswith("|"):
         return None, False
@@ -142,7 +142,7 @@ def _first_cell(row):
         i += 1
     if cell is None:
         return None, False
-    # Complete row: ends with an unescaped '|'.
+    # 완전한 행은 이스케이프되지 않은 '|'로 끝난다.
     last = len(row) - 1
     backslashes = 0
     while last - 1 - backslashes >= 0 and row[last - 1 - backslashes] == "\\":
@@ -152,7 +152,7 @@ def _first_cell(row):
 
 
 def _registry_detail(root):
-    """Return (codes, problems) where problems is a list of (line, message)."""
+    """(codes, problems)를 반환한다. problems는 (line, message)의 목록이다."""
     path = Path(root) / "spec" / "diagnostics.md"
     try:
         text = path.read_text(encoding="utf-8")
@@ -212,9 +212,9 @@ def _registry_detail(root):
 
 
 def load_registry(root):
-    """Return (codes, error) from the ID table of spec/diagnostics.md.
+    """spec/diagnostics.md의 ID 표에서 (codes, error)를 반환한다.
 
-    Fails closed: any problem yields an empty set and an error string.
+    닫힌 상태로 실패한다: 문제가 하나라도 있으면 빈 집합과 오류 문자열을 낸다.
     """
     codes, problems = _registry_detail(root)
     if problems:
@@ -223,10 +223,10 @@ def load_registry(root):
     return codes, None
 
 
-# ---------------------------------------------------------------- markers
+# ---------------------------------------------------------------- 표식
 
 def _split_args(text):
-    """Split on commas outside double quotes; None on an unterminated quote."""
+    """큰따옴표 밖의 쉼표에서 분할한다. 따옴표가 닫히지 않으면 None이다."""
     parts, buf, quoted, escape = [], [], False, False
     for ch in text:
         if escape:
@@ -258,8 +258,9 @@ def _parse_value(raw):
     return raw.strip()
 
 
+# 예제 표지의 종류와 인수를 읽어 설계 단계·사유·검토자를 구분한다. 임의 주석은 단계 표지로 인정하지 않는다.
 def parse_marker(body):
-    """Parse text after 'doc:'. Return (mode, fields) or raise ValueError."""
+    """'doc:' 뒤의 텍스트를 파싱한다. (mode, fields)를 반환하거나 ValueError를 발생시킨다."""
     body = body.strip()
     m = re.match(r"^requires\b\s*(.*)$", body)
     if m:
@@ -310,7 +311,7 @@ def parse_marker(body):
 
 
 def _segments(comment):
-    """Yield (index, start_offset, text) for '//'-separated comment parts."""
+    """'//'로 구분된 주석 부분마다 (index, start_offset, text)를 산출한다."""
     offset = 0
     for index, seg in enumerate(comment.split("//")):
         yield index, offset, seg
@@ -325,10 +326,10 @@ def _describe(mode, fields):
     return "%s: %s" % (mode, "; ".join("%s=%s" % kv for kv in fields.items()))
 
 
-# ---------------------------------------------------------------- checking
+# ---------------------------------------------------------------- 검사
 
 def _detect_features(pairs, start):
-    """Return {task: first absolute line} for roadmap features in real code."""
+    """실제 코드에 있는 로드맵 기능에 대해 {task: 첫 절대 줄}을 반환한다."""
     codes = [code for code, _comment in pairs]
     text = "\n".join(codes)
     line_starts, pos = [], 0
@@ -347,6 +348,7 @@ def _detect_features(pairs, start):
     return found
 
 
+# 코드가 사용하는 기능과 표지, 오류 예상 줄을 맞춘다. 로드맵 표시가 있어도 잘못된 진단 ID를 통과시키지 않는다.
 def _check_snippet(snippet, registry, registry_error, issues):
     path, start = snippet.path, snippet.line
     pairs = code_lines(list(snippet.lines))
@@ -361,7 +363,7 @@ def _check_snippet(snippet, registry, registry_error, issues):
         lineno = start + i
         has_code = bool(code.strip())
 
-        # Block markers.
+        # 블록 표식.
         for index, offset, seg in _segments(comment):
             if not DOC_RE.match(seg):
                 continue
@@ -386,7 +388,7 @@ def _check_snippet(snippet, registry, registry_error, issues):
             except ValueError as exc:
                 issues.append(_issue("invalid-marker", path, lineno, str(exc)))
 
-        # Error expectations.
+        # 오류 기대값.
         attempts = [seg for _, _, seg in _segments(comment) if EXPECT_START_RE.match(seg)]
         valid_here = False
         for n, seg in enumerate(attempts):
@@ -416,7 +418,7 @@ def _check_snippet(snippet, registry, registry_error, issues):
                                  "%s error sign without expectation; %s"
                                  % (ERROR_SIGN, hint)))
 
-    # Roadmap evidence.
+    # 로드맵 증거.
     features = _detect_features(pairs, start)
     covered = False
     if mode == "roadmap":
@@ -430,8 +432,8 @@ def _check_snippet(snippet, registry, registry_error, issues):
                                  "roadmap task %r has no matching feature in code"
                                  % task))
         else:
-            # One primary task with real evidence marks the whole block; a
-            # second marker is impossible, so other features are covered.
+            # 실제 증거가 있는 주 작업 하나가 블록 전체를 표시한다.
+            # 두 번째 표식은 불가능하므로 다른 기능도 포함된 것으로 본다.
             covered = True
     if not covered:
         for other in sorted(features):
@@ -453,7 +455,7 @@ def _check_snippet(snippet, registry, registry_error, issues):
 
 
 def check(root, snippets):
-    """Check snippets; return (stats, issues)."""
+    """코드 조각을 검사하고 (stats, issues)를 반환한다."""
     registry, problems = _registry_detail(root)
     registry_error = None
     issues, items = [], []

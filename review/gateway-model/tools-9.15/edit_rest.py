@@ -5,6 +5,7 @@ import sys
 root = sys.argv[1]
 
 
+# 검토에서 바뀐 보장이 주장 대장·계획·요약에 서로 다른 뜻으로 남지 않도록 지정한 원문 쌍을 교체한다.
 def edit(rel, pairs):
     p = os.path.join(root, rel)
     t = open(p, encoding='utf-8').read()

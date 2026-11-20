@@ -17,13 +17,13 @@ namespace salus {
 namespace coop {
 class ScheduleRun;
 class ScheduleTape;
-inline constexpr std::size_t kJobLimit = 256; // Uncollected jobs per scope and outstanding jobs in the native pool.
+inline constexpr std::size_t kJobLimit = 256; // 스코프별 미수집 작업과 네이티브 풀의 미처리 작업.
 }
 namespace replay { struct Fingerprint; }
 
 enum class JobPriority : std::int32_t { Low, Normal, High };
 inline constexpr std::array<std::string_view, 3> job_priority_names{"Low", "Normal", "High"};
-using WorkerPriorities = std::vector<std::vector<JobPriority>>; // One ordered list of accepted grades per native worker.
+using WorkerPriorities = std::vector<std::vector<JobPriority>>; // 네이티브 작업자마다 허용 등급을 순서대로 담은 목록 하나를 둔다.
 
 inline std::optional<JobPriority> job_priority_named(std::string_view variant) {
     for (std::size_t i = 0; i < job_priority_names.size(); ++i)
@@ -31,9 +31,10 @@ inline std::optional<JobPriority> job_priority_named(std::string_view variant) {
     return std::nullopt;
 }
 
-inline constexpr int call_limit = 256; // Includes the entry frame in all execution engines.
-inline constexpr int cleanup_call_reserve = 32; // Extra frames available to destructors and their callees.
+inline constexpr int call_limit = 256; // 모든 실행 엔진에서 진입 프레임을 포함한다.
+inline constexpr int cleanup_call_reserve = 32; // 소멸자와 그 피호출자가 쓸 수 있는 추가 프레임이다.
 
+// 진단과 관측에 쓰는 소스의 행·열이다. 편집기의 UTF-16 위치로 바꾸는 일은 편집기와 통신하는 경계에서 한다.
 struct Position {
     int line = 1;
     int column = 1;
@@ -46,9 +47,10 @@ struct Diagnostic {
     std::string message;
 };
 
+// 파서가 읽은 타입 표기를 보존한다. 단위와 사용자 선언 등 의미에 관한 판정은 후속 타입 검사에서 이루어진다.
 struct TypeRef {
     Position pos;
-    std::string name; // Normalized spelling, with token boundaries preserved inside unit expressions.
+    std::string name; // 정규화된 표기이며, 단위 식 안의 토큰 경계는 보존한다.
 };
 
 struct Statement;
@@ -61,70 +63,70 @@ struct FieldName {
 enum class VariantForm { Unit, Tuple, Record };
 
 struct PatternField {
-    FieldName field;   // Named field, empty for a tuple slot.
-    FieldName binder;  // "_" discards the slot.
+    FieldName field;   // 이름 있는 필드이며, 튜플 슬롯이면 비어 있다.
+    FieldName binder;  // "_"는 해당 슬롯을 버린다.
 };
 
 struct Pattern {
     enum class Kind { Wildcard, Boolean, Integer, Variant, Binding, String, JobPriority };
     Kind kind;
     Position pos;
-    std::int32_t lo = 0, hi = 0; // Inclusive bounds; false and true are 0 and 1.
-    std::string path{}; // Qualified variant or the name of a whole-value binding.
+    std::int32_t lo = 0, hi = 0; // 양 끝을 포함하는 범위이며, false와 true는 0과 1이다.
+    std::string path{}; // 한정된 변형 또는 값 전체 바인딩의 이름이다.
     Position variant_pos{};
     VariantForm form = VariantForm::Unit;
     std::vector<PatternField> fields{};
-    bool rest = false; // '..' in a record pattern.
-    std::string literal{}; // Decoded bytes of a string pattern, including embedded NULs.
+    bool rest = false; // 레코드 패턴 안의 '..'이다.
+    std::string literal{}; // 문자열 패턴을 디코딩한 바이트이며, 내장된 NUL도 포함한다.
 };
 
 struct MatchArm {
     std::vector<Pattern> patterns;
-    std::optional<std::size_t> guard; // Indices into the match expression's args.
+    std::optional<std::size_t> guard; // match 식의 args를 가리키는 인덱스다.
     std::size_t value;
 };
 
 struct Expr {
     enum class Kind {
         Number, String, Name, Format, Call, Method, Unary, Binary, Cast,
-        Boolean, // text is exactly "true" or "false"; pos at the keyword.
-        If,      // args = condition, then Block, optional else (Block or nested If); pos at 'if'.
-        Match,   // args[0] is the subject, then guards and values in source order.
-        IfLet,   // Two match arms: the written pattern(s) and a fallback (empty block if omitted).
-        Block,   // statements in body; pos at the opening brace.
-        Array,   // [a, b, ...]; args are the elements (possibly none); pos at '['.
-        Repeat,  // [value; N]; args = initializer; text = literal length digits; pos at '['.
-        Index,   // receiver[index]; args = receiver, index; pos at the opening '['.
-        Construct, // text names the struct; fields and initializer arguments follow source order.
-        Field,     // text names the field; args[0] is the receiver.
-        Await,     // operand.await; args[0] is the operand; pos at 'await'.
-        Scope,     // task::scope(async |text| block); args[0] is the Block; pos at 'task'.
-        Timeout,   // task::timeout_at(deadline, async |text| block); text = binder name,
-                   // args[0] = absolute i32 deadline, args[1] = Block; pos at 'task'.
-        While,     // args = condition, Block; no arms; pos at 'while'.
-        WhileLet,  // args = subject, Block; one arm (written patterns, no guard, value 1);
-                   // pos at 'while'.
-        For,       // for pattern in iterable block: args = iterable, Block; one arm (written
-                   // patterns, no guard, value 1); pos at 'for'. Synchronous only.
-        Break,     // No args or text; pos at 'break'. Loop legality is checked later.
-        Continue,  // No args or text; pos at 'continue'. Loop legality is checked later.
-        Assign,    // args = target, value; text = "=", "+=", "-=", "*=" or "/=" as written
-                   // (compound forms are not desugared); pos at the operator. The checker
-                   // validates the target; the assignment itself is unit-valued.
-        Range,     // lower..upper or lower..=upper: args = lower, upper (both always present);
-                   // text is exactly ".." or "..="; pos at the operator. Non-associative and
-                   // looser than '||'. The checker decides the element type (Range<i32>).
+        Boolean, // text는 정확히 "true" 또는 "false"이고, pos는 키워드 위치다.
+        If,      // args = 조건, 그다음 Block, 선택적 else(Block 또는 중첩된 If)이며, pos는 'if' 위치다.
+        Match,   // args[0]은 대상이고, 그 뒤에 가드와 값이 소스 순서대로 온다.
+        IfLet,   // match 갈래는 두 개로, 작성된 패턴과 대체 갈래(생략하면 빈 블록)이다.
+        Block,   // 문장은 body에 있고, pos는 여는 중괄호 위치다.
+        Array,   // [a, b, ...]; args는 원소들(없을 수도 있음)이고, pos는 '[' 위치다.
+        Repeat,  // [value; N]; args = 초기화 식, text = 리터럴 길이 숫자이며, pos는 '[' 위치다.
+        Index,   // receiver[index]; args = receiver, index이며, pos는 여는 '[' 위치다.
+        Construct, // text는 구조체 이름이고, 필드와 초기화 인자는 소스 순서를 따른다.
+        Field,     // text는 필드 이름이고, args[0]은 수신자다.
+        Await,     // operand.await; args[0]은 피연산자이고, pos는 'await' 위치다.
+        Scope,     // task::scope(async |text| block); args[0]은 Block이고, pos는 'task' 위치다.
+        Timeout,   // task::timeout_at(deadline, async |text| block); text = 바인더 이름,
+                   // args[0] = 절대 i32 마감 시각, args[1] = Block이며, pos는 'task' 위치다.
+        While,     // args = 조건, Block이며, 갈래는 없고, pos는 'while' 위치다.
+        WhileLet,  // args = 대상, Block이며, 갈래는 하나(작성된 패턴, 가드 없음, 값 1)이고,
+                   // pos는 'while' 위치다.
+        For,       // for pattern in iterable block: args = iterable, Block이며, 갈래는 하나(작성된
+                   // 패턴, 가드 없음, 값 1)이고, pos는 'for' 위치다. 동기 방식만 지원한다.
+        Break,     // args와 text가 없고, pos는 'break' 위치다. 루프 안에서의 적법성은 나중에 검사한다.
+        Continue,  // args와 text가 없고, pos는 'continue' 위치다. 루프 안에서의 적법성은 나중에 검사한다.
+        Assign,    // args = 대상, 값이며, text = 작성된 그대로의 "=", "+=", "-=", "*=" 또는 "/="이다
+                   // (복합 형태는 풀어 쓰지 않는다). pos는 연산자 위치다. 검사기가
+                   // 대상을 검증하며, 대입 자체의 값은 unit이다.
+        Range,     // lower..upper 또는 lower..=upper: args = lower, upper(둘 다 항상 존재한다)이고,
+                   // text는 정확히 ".." 또는 "..="이며, pos는 연산자 위치다. 결합성이 없고
+                   // '||'보다 우선순위가 낮다. 원소 타입(Range<i32>)은 검사기가 결정한다.
     };
     Kind kind;
     Position pos;
-    std::string text; // Number spelling, decoded string, path, method, operator or cast type.
-    std::string unit; // For a number with a unit, the contents of the brackets.
-    std::vector<Expr> args; // Method receiver first. Format contains text segments and holes in order.
-    int height = 1; // Tree height (leaf = 1); maintained and bounded by the parser.
-    std::vector<Statement> body; // Block statements (Kind::Block only).
-    std::vector<FieldName> fields; // Named initializers (Kind::Construct only).
-    std::vector<MatchArm> arms; // Match, IfLet, WhileLet and For.
-    bool implicit_else = false; // IfLet without a written failure block yields void on a mismatch.
+    std::string text; // 숫자 표기, 디코딩된 문자열, 경로, 메서드, 연산자 또는 캐스트 타입이다.
+    std::string unit; // 단위가 붙은 숫자이면 대괄호 안의 내용이다.
+    std::vector<Expr> args; // 메서드 수신자가 먼저 온다. Format은 텍스트 조각과 구멍을 순서대로 담는다.
+    int height = 1; // 트리 높이(잎 = 1)이며, 파서가 유지하고 한도를 둔다.
+    std::vector<Statement> body; // 블록 문장이다(Kind::Block에만 해당).
+    std::vector<FieldName> fields; // 이름 있는 초기화 식이다(Kind::Construct에만 해당).
+    std::vector<MatchArm> arms; // Match, IfLet, WhileLet, For에 쓴다.
+    bool implicit_else = false; // 실패 블록을 작성하지 않은 IfLet은 불일치 시 void를 낸다.
 };
 
 struct Statement {
@@ -132,24 +134,24 @@ struct Statement {
     Kind kind;
     Position pos;
     std::string name;
-    TypeRef annotation; // Empty for an inferred binding.
-    std::vector<Expr> values; // LetElse: subject, then the optional failure block.
-    std::vector<Pattern> patterns{}; // LetElse only; a let without else must be irrefutable.
-    bool is_mutable = false; // Let or LetElse written with 'var': every name it binds is mutable.
+    TypeRef annotation; // 추론된 바인딩이면 비어 있다.
+    std::vector<Expr> values; // LetElse: 대상, 그다음 선택적 실패 블록이다.
+    std::vector<Pattern> patterns{}; // LetElse에만 해당하며, else 없는 let은 반박 불가능해야 한다.
+    bool is_mutable = false; // 'var'로 작성한 Let 또는 LetElse이며, 바인딩하는 모든 이름이 가변이다.
 };
 
 struct Parameter {
     Position pos;
     std::string name;
     TypeRef type;
-    bool exported = false; // Structure fields can be exported.
+    bool exported = false; // 구조체 필드는 내보낼 수 있다.
 };
 
 struct Contract {
     enum class Kind { Pre, Post };
     Kind kind;
-    Position pos;        // Position of the 'pre' / 'post' keyword.
-    std::string binding; // Optional post binder name; empty when absent (always empty for Pre).
+    Position pos;        // 'pre' / 'post' 키워드의 위치다.
+    std::string binding; // 선택적인 post 바인더 이름이며, 없으면 비어 있다(Pre에서는 항상 비어 있다).
     Expr predicate;
 };
 
@@ -157,12 +159,12 @@ struct Function {
     Position pos;
     std::string name;
     std::vector<Parameter> params;
-    TypeRef result; // "void" when omitted.
+    TypeRef result; // 생략하면 "void"이다.
     std::vector<Statement> body;
-    std::vector<Contract> contracts; // In declaration order.
-    bool is_async = false;           // Declared as 'async fn'.
+    std::vector<Contract> contracts; // 선언 순서를 따른다.
+    bool is_async = false;           // 'async fn'으로 선언되었다.
     bool exported = false;
-    bool is_test = false;            // A top-level #[test] entry.
+    bool is_test = false;            // 최상위 #[test] 진입점이다.
     TraceLinks trace;
 };
 
@@ -176,15 +178,15 @@ struct Structure {
     Position pos;
     std::string name;
     std::vector<Parameter> fields;
-    std::optional<Function> destructor; // ~Name, with an implicit self parameter of type Name.
+    std::optional<Function> destructor; // ~Name이며, 타입이 Name인 암시적 self 매개변수를 가진다.
     bool exported = false;
-    // Enums share the nominal aggregate namespace and move semantics of structs.
+    // 열거형은 구조체와 같은 명목 집합체 이름 공간과 이동 의미론을 공유한다.
     std::optional<std::vector<EnumVariant>> variants;
 };
 
 struct ReloadPoint {
     std::uint64_t task;
-    std::uint32_t revision; // Revision of the frame at the time of the edit.
+    std::uint32_t revision; // 편집 시점의 프레임 리비전이다.
     Position position;
 };
 
@@ -203,7 +205,7 @@ inline bool is_short_circuit(std::string_view op) {
     return op == "&&" || op == "||";
 }
 
-// The text of an Expr::Kind::Range node; "..=" includes the upper bound.
+// Expr::Kind::Range 노드의 text이며, "..="는 상한을 포함한다.
 inline bool is_range_operator(std::string_view op) {
     return op == ".." || op == "..=";
 }
@@ -212,19 +214,19 @@ inline bool is_inclusive_range(std::string_view op) {
     return op == "..=";
 }
 
-// Scheduling options of the cooperative task runtime; owned by the driver.
+// 협력형 태스크 런타임의 스케줄링 옵션이며, 드라이버가 소유한다.
 struct RunOptions {
-    bool child_first = false;            // Run a spawned child before resuming its parent.
-    std::ostream* task_trace = nullptr;  // Optional scheduler trace sink.
-    bool newest_first = false;           // Enqueue a newly spawned child ahead of older ready tasks.
-    std::ostream* result_trace = nullptr; // Optional successful entry-point result.
-    coop::ScheduleRun* choices = nullptr; // Opt-in exploration or replay at cooperative scheduling points.
-    coop::ScheduleTape* tape = nullptr;    // Observes or replays the actual dispatches and clock jumps.
-    std::istream* input = nullptr;        // Fixed input for this run; otherwise use program stdin.
-    const replay::Fingerprint* fingerprint = nullptr; // Identity embedded in a checked native replay.
-    unsigned job_workers = 0;             // Zero selects the single-task reference executor.
-    std::ostream* job_stats = nullptr;    // Optional native pool measurements, written by the coordinator.
-    WorkerPriorities worker_priorities{}; // Empty selects the original shared dispatch queue.
+    bool child_first = false;            // 생성된 자식을 부모를 재개하기 전에 실행한다.
+    std::ostream* task_trace = nullptr;  // 선택적인 스케줄러 추적 싱크다.
+    bool newest_first = false;           // 새로 생성된 자식을 더 오래된 준비 태스크보다 앞에 넣는다.
+    std::ostream* result_trace = nullptr; // 선택적인 진입점 성공 결과다.
+    coop::ScheduleRun* choices = nullptr; // 협력형 스케줄링 지점에서 선택적으로 탐색하거나 재생한다.
+    coop::ScheduleTape* tape = nullptr;    // 실제 디스패치와 시계 점프를 관찰하거나 재생한다.
+    std::istream* input = nullptr;        // 이번 실행의 고정 입력이다. 없으면 프로그램 stdin을 사용한다.
+    const replay::Fingerprint* fingerprint = nullptr; // 검사된 네이티브 재생에 포함되는 식별 정보다.
+    unsigned job_workers = 0;             // 0이면 단일 태스크 참조 실행기를 선택한다.
+    std::ostream* job_stats = nullptr;    // 선택적인 네이티브 풀 측정값으로, 코디네이터가 기록한다.
+    WorkerPriorities worker_priorities{}; // 비어 있으면 원래의 공유 디스패치 큐를 선택한다.
 };
 
 inline bool select_schedule(std::string_view order, RunOptions& options) {
@@ -236,14 +238,14 @@ inline bool select_schedule(std::string_view order, RunOptions& options) {
 }
 
 Program parse(std::string_view source);
-// Editor check: on valid source the same Program as parse(). Otherwise appends up to `limit`
-// diagnostics in source order, the first being the one parse() throws, resuming at the next
-// statement, import or declaration. A Program returned with diagnostics must not be analyzed.
+// 편집기 검사: 유효한 소스에서는 parse()와 같은 Program을 반환한다. 그렇지 않으면 최대 `limit`개의
+// 진단을 소스 순서대로 덧붙이며, 첫 진단은 parse()가 던지는 것이고, 다음 문장·import·선언에서
+// 재개한다. 진단과 함께 반환된 Program은 분석하면 안 된다.
 Program parse_for_check(std::string_view source, std::vector<Diagnostic>& diagnostics, std::size_t limit);
-Expr parse_expression(std::string_view source); // One complete expression, as used by debugger conditions.
+Expr parse_expression(std::string_view source); // 디버거 조건에서 쓰는 하나의 완전한 식이다.
 Statement parse_repl_cell(std::string_view source);
 void check(const Program& program, bool require_main = true);
-void execute(const Program& program, std::ostream& out); // Check all functions before running main.
+void execute(const Program& program, std::ostream& out); // main을 실행하기 전에 모든 함수를 검사한다.
 void execute(const Program& program, std::ostream& out, std::ostream& audit);
 void execute(const Program& program, std::ostream& out, std::ostream& audit, RunOptions options);
 

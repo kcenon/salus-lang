@@ -3,7 +3,7 @@ module probe.postcondition;
 fn positive(n: i32) -> i32
     post(result: result > 0)
 {
-    io::println("body");
+    io::println("body"); // 본문 출력은 남는다. 0을 반환하는 순간 양수여야 한다는 사후 조건이 실패한다.
     n
 }
 

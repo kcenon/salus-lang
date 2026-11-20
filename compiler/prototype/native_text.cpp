@@ -18,7 +18,7 @@ using salus::native::FormatKind;
 using salus::native::Text;
 static_assert(alignof(Text) >= std::atomic_ref<std::uint64_t>::required_alignment);
 
-// Every dynamic text header is the base of a builder that owns its bytes.
+// 모든 동적 텍스트 헤더는 자신의 바이트를 소유하는 빌더의 기반이다.
 struct Builder : Text {
     std::string storage;
     Builder() : Text{1, nullptr, 0} { sync(); }
@@ -29,8 +29,8 @@ struct Builder : Text {
     }
 };
 
-// The emitter passes the address of a typed LLVM slot; copy its representation
-// without imposing a C++ effective type or alignment on the source.
+// 방출기는 타입이 있는 LLVM 슬롯의 주소를 전달한다. 원본에 C++ 유효 타입이나
+// 정렬을 강제하지 않고 그 표현을 복사한다.
 template<class T>
 T read_slot(const void* address) {
     T value;
@@ -38,8 +38,8 @@ T read_slot(const void* address) {
     return value;
 }
 
-// A borrowed view of a text header. An empty text never yields a view over a
-// possibly null pointer; a nonempty one must have bytes.
+// 텍스트 헤더의 빌린 뷰이다. 빈 텍스트는 null일 수 있는 포인터에 대한 뷰를
+// 절대 만들지 않는다. 비어 있지 않은 텍스트는 반드시 바이트를 가진다.
 std::string_view view(const Text* text) {
     if (!text || text->size < 0) std::abort();
     if (text->size == 0) return {};
@@ -57,7 +57,7 @@ void salus_write_range(const void* slot) {
 
 void salus_text_retain(Text* text) {
     if (!text) return;
-    std::atomic_ref count(text->references); // Keep the LLVM header ABI and never write to an immortal literal.
+    std::atomic_ref count(text->references); // LLVM 헤더 ABI를 유지하며, 불멸 리터럴에는 절대 쓰지 않는다.
     if (count.load(std::memory_order_relaxed) != 0) count.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -70,6 +70,7 @@ void salus_text_release(Text* text) {
 
 Text* salus_format_new() { return new Builder(); }
 
+// LLVM이 전달한 종류 태그에 맞춰 슬롯을 읽는다. 같은 원문을 엔진마다 일관된 수치·단위·좌표 문자열로 표시하는 경계다.
 void salus_format_append(Text* output, std::int32_t kind, const void* source_slot,
                          const char* label, std::int64_t size) {
     if (!output || std::atomic_ref(output->references).load(std::memory_order_relaxed) == 0) std::abort();
@@ -110,17 +111,18 @@ void salus_format_append(Text* output, std::int32_t kind, const void* source_slo
 }
 
 Text* salus_read_line() {
-    // Make pending prompts visible before blocking on input.
+    // 입력을 기다리며 블록하기 전에 대기 중인 프롬프트를 표시한다.
     std::cout.flush();
     std::string line;
     if (!salus::read_text_line(salus::coop::StackTasks::input(), line)) return nullptr;
     return new Builder(std::move(line));
 }
 
+// 구분자와 번호로 찾은 필드를 네이티브 텍스트 값으로 돌려준다. 반환값이 원본 버퍼보다 오래 살아도 내용을 쓸 수 있어야 한다.
 Text* salus_text_field(const Text* value, const Text* separator, std::int32_t index) {
     const std::string_view source = view(value);
     const std::string_view split = view(separator);
-    // Copy before returning: the field views the borrowed argument bytes.
+    // 반환하기 전에 복사한다: 필드는 빌린 인수 바이트를 참조한다.
     return new Builder(std::string(salus::text_field(source, split, index)));
 }
 

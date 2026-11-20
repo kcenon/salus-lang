@@ -1,4 +1,4 @@
-"""Run the source programs in the G2 draft through the current Salus CLI."""
+"""G2 초안의 소스 프로그램을 현재 Salus CLI로 실행한다."""
 import json
 from pathlib import Path
 import subprocess
@@ -55,7 +55,7 @@ class PrototypeObservations(unittest.TestCase):
                 self.assert_registered_return(case)
 
     def test_prototype_runtime_error_preserves_prior_effects_and_location(self):
-        # This prototype-specific f64 probe is outside G2's integer panic corpus.
+        # 이 프로토타입 전용 f64 프로브는 G2의 정수 패닉 코퍼스 범위 밖이다.
         self.check_source(
             'module probe.precision;\nfn main() {\n'
             '    io::println("first");\n    io::println("second");\n'
@@ -113,6 +113,7 @@ class PrototypeObservations(unittest.TestCase):
                 if not panic:
                     self.assert_registered_return(case)
 
+    # 송수신 순서만 바꾸어 전송된 값과 태스크 관측이 등록된 경우에 맞게 달라지는지 본다.
     def test_registered_channel_schedules(self):
         cases = {case["id"]: case for case in json.loads(PLAN.read_bytes())["cases"]}
         self.source = ROOT / "examples/channel.sal"
@@ -227,10 +228,11 @@ class PrototypeObservations(unittest.TestCase):
                 combined = self.run_salus("run", combine=True)
                 self.assertEqual((combined.returncode, combined.stdout), (1, run.stdout + run.stderr))
 
+    # 분기 내부의 출력뿐 아니라 실제로 선택한 경로와 함수 결과까지 확인해 양쪽 분기의 혼동을 잡는다.
     def test_registered_branch_edges_and_return_values(self):
         cases = {case["id"]: case for case in json.loads(PLAN.read_bytes())["cases"]}
-        # Run the example's sign function once per registered input. Its own
-        # output remains the only program effect; the CLI observes the return.
+        # 예제의 부호 함수를 등록된 입력마다 한 번씩 실행한다. 그 자체의
+        # 출력만이 유일한 프로그램 효과로 남고, CLI는 반환값을 관찰한다.
         source = (ROOT / "examples/branches.sal").read_text(encoding="utf-8")
         functions, separator, _ = source.partition("\nfn main()")
         self.assertTrue(separator)

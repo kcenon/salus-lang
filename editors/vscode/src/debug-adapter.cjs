@@ -1,5 +1,5 @@
 // Salus MIR 디버거의 DAP 세션이다. 네이티브 `salus debug --editor FILE`과는 FD 3(명령)과
-// FD 4(한 줄에 JSON 하나인 이벤트)로만 대화하고, 프로그램의 표준 입출력은 호출자가 연결한 그대로 둔다.
+// FD 4에서 실행기의 정지·종료 이벤트를 읽는다.(한 줄에 JSON 하나인 이벤트)로만 대화하고, 프로그램의 표준 입출력은 호출자가 연결한 그대로 둔다.
 // vscode 모듈 없이 Node 기본 모듈만 사용한다.
 const fs = require("node:fs");
 const os = require("node:os");
@@ -14,6 +14,7 @@ const reloadErrors = {
   stale: "저장한 뒤 파일이 다시 변경되었습니다. 다시 적용하세요.",
   compile: "수정한 소스를 검사하지 못했습니다."
 };
+// 소스 리비전은 디코딩 전 원본 바이트의 SHA-256으로 식별한다.
 function sourceHash(bytes) { return createHash("sha256").update(bytes).digest("hex"); }
 
 function snapshot(program) {
@@ -161,17 +162,17 @@ class SalusDebugSession {
     this.runController = null;      // 일반 실행의 빌드와 프로그램은 같은 취소 신호를 받는다.
     this.seq = 0;
     this.held = null;               // 요청을 처리하는 동안 생긴 이벤트는 응답 뒤로 미룬다.
-    this.client = null;             // { lines1, columns1 }
+    this.client = null;             // lines1과 columns1은 클라이언트의 줄·열 번호가 1에서 시작하는지 나타낸다.
     this.configured = false;
     this.launchRequest = null;      // ready 또는 시작 실패까지 응답을 미룬 launch 요청
     this.program = null;
     this.programKey = null;
     this.noDebug = false;
     this.child = null;
-    this.commands = null;           // FD 3
-    this.events = null;             // FD 4
+    this.commands = null;           // FD 3으로 실행기에 디버그 명령을 보낸다.
+    this.events = null;             // FD 4에서 중단 위치와 명령 처리 결과 등 실행기가 보낸 이벤트를 읽는다.
     this.buffer = "";
-    this.bridge = "starting";       // running stops at sites, optionally matches rules and fetches a stack
+    this.bridge = "starting";       // 실행 중에는 지점마다 멈추고, 선택적으로 규칙을 대조하며 스택을 가져온다.
     this.revision = 1;
     this.snapshots = new Map();
     this.publishedSources = new Set();
@@ -181,14 +182,14 @@ class SalusDebugSession {
     this.lines = null;              // ready가 알려 준 실행 가능한 줄
     this.ruleSupport = false;
     this.panicFilter = false;       // 클라이언트가 켠 런타임 패닉 필터
-    this.stopOnPanic = false;       // Reproducing a discovered failure stops once at its cause.
+    this.stopOnPanic = false;       // 발견된 실패를 재현하면 그 원인에서 한 번 멈춘다.
     this.panicSupport = false;      // ready가 panicBreakpoints를 알렸다.
     this.panicId = 0;
     this.panicWarned = false;
     this.dataSupport = false;
     this.dataSession = randomUUID();
-    this.issuedData = new Map();    // dataId → cell selected in this session.
-    this.dataWatches = new Map();   // Runtime cell → active DAP breakpoint id.
+    this.issuedData = new Map();    // dataId → 이 세션에서 선택된 셀이다.
+    this.dataWatches = new Map();   // 런타임 셀 → 활성 DAP 중단점 id이다.
     this.probe = null;              // 현재 프레임의 조건 판정을 기다리는 위치
     this.breakpoints = new Map();   // 정규화한 경로 → [{ id, line, clientLine, problem }]
     this.breakpointIds = 0;
@@ -276,6 +277,7 @@ class SalusDebugSession {
     this.respond(request, error && new RequestError(error));
   }
 
+  // 보류 중이던 실행 요청에 실패 이유를 보내고 세션을 정리한다. 편집기가 응답을 기다린 채 남지 않게 한다.
   abortLaunch(message) {
     this.settleLaunch(message);
     this.finish();
@@ -309,8 +311,8 @@ class SalusDebugSession {
     if (this.requested) return this.abortLaunch(CANCELLED);
     let child;
     try {
-      // Keep the exact source for old frames even if the user saves over the original file.
-      try { this.snapshots.set(1, snapshot(args.program)); } catch { /* The compiler reports source I/O failures. */ }
+      // 사용자가 원본 파일을 덮어써 저장해도 이전 프레임의 정확한 소스를 유지한다.
+      try { this.snapshots.set(1, snapshot(args.program)); } catch { /* 소스 I/O 실패는 컴파일러가 보고한다. */ }
       child = await this.spawn(args);
       if (typeof child?.once !== "function" || typeof child.kill !== "function") throw new TypeError();
     } catch (error) {
@@ -394,7 +396,7 @@ class SalusDebugSession {
     this.reloadSupport = hotReload === true;
     if (!this.reloadSupport) this.snapshots.clear();
     if (this.reloadSupport && this.snapshots.get(1)?.hash !== hash) {
-      try { this.snapshots.set(1, snapshot(this.program)); } catch { /* Compare below. */ }
+      try { this.snapshots.set(1, snapshot(this.program)); } catch { /* 아래에서 비교한다. */ }
       if (this.snapshots.get(1)?.hash !== hash)
         return this.broken("디버거를 시작하는 동안 소스가 변경되었습니다. 다시 시작하세요.");
     }
@@ -407,8 +409,8 @@ class SalusDebugSession {
       this.syncRules(key, [], list);
       for (const breakpoint of list) this.event("breakpoint", { reason: "changed", breakpoint: this.describe(breakpoint, key) });
     }
-    // Subscribe before the first go. The UI filter may change while an I/O
-    // instruction is blocked, with no intervening site before the panic.
+    // 첫 go 전에 구독한다. I/O 명령이 차단된 동안 UI 필터가 바뀔 수 있으며,
+    // 패닉 전에 중간 지점이 없을 수 있다.
     if (this.panicSupport) this.write("panic on");
     else if (this.stopOnPanic && !this.panicFilter) this.notify(PANIC_UPGRADE);
     if (this.panicFilter) this.event("breakpoint", { reason: "changed", breakpoint: this.panicState() });
@@ -483,6 +485,7 @@ class SalusDebugSession {
     this.finishSite(site, true, ids);
   }
 
+  // 감시 중인 원자 셀의 쓰기만 중단 사유로 삼는다. 핫 리로드가 진행 중이면 재개 명령은 그 처리가 끝날 때까지 미룬다.
   onData(change) {
     if (!this.dataSupport) return this.broken();
     if (this.beginReload(() => this.onData(change))) return;
@@ -601,6 +604,7 @@ class SalusDebugSession {
     else this.broken("Salus 디버그 채널이 예기치 않게 닫혔습니다.");
   }
 
+  // 컴파일러 브리지의 준비와 편집기의 중단점 설정 완료를 모두 기다린다. 어느 쪽이 먼저 끝나도 첫 명령이 중단점을 앞질러 실행되지 않는다.
   maybeGo() {
     if (this.bridge === "ready" && this.configured) this.command("go");
   }
@@ -609,8 +613,8 @@ class SalusDebugSession {
     if (this.reload?.sent) fail("함수 본문을 적용하고 있습니다.");
     const { site, frames } = this.stopped(args.threadId);
     this.stop = null;
-    // A second call in the same expression may reuse a depth after the first one returns.
-    // Only the original invocation and its actual callers are step-over destinations.
+    // 같은 식의 두 번째 호출은 첫 호출이 반환된 뒤 같은 깊이를 재사용할 수 있다.
+    // 원래 호출과 그 실제 호출자만 step-over 목적지가 된다.
     const targets = kind === "out" ? frames.slice(1) : frames;
     this.plan = kind && { kind, task: site.task, frames: new Set(targets.map(frame => frame.nativeId)) };
     this.command("go");
@@ -672,7 +676,7 @@ class SalusDebugSession {
     else if (this.child) this.stopChild(false);
     else {
       this.settleLaunch(CANCELLED);
-      this.finish(); // A launch that resolves later still owns and stops its child in start().
+      this.finish(); // 나중에 완료되는 실행도 start()에서 자식을 소유하고 중지한다.
     }
   }
 
@@ -828,8 +832,8 @@ const requests = {
     if (!local?.atomic || args.asAddress || args.bytes !== undefined)
       return {dataId: null, description: "이 프레임에서 사용할 수 있는 AtomicI32 변수를 선택하세요."};
     const dataId = this.dataSession + ":" + local.atomic;
-    // Subscribe while the writer is stopped. Re-enabling a previously selected
-    // cell still catches its next write when the program is waiting for input.
+    // 작성자가 멈춘 동안 구독한다. 이전에 선택한 셀을 다시 활성화해도
+    // 프로그램이 입력을 기다리는 중이면 다음 쓰기를 여전히 잡는다.
     if (!this.issuedData.has(dataId)) this.write("watch " + local.atomic);
     this.issuedData.set(dataId, local.atomic);
     return {dataId, description: local.name + " (AtomicI32)", accessTypes: ["write"], canPersist: false};
@@ -863,6 +867,7 @@ const requests = {
     this.maybeGo();
   },
 
+  // DAP의 실행 스레드와 협력 스케줄러의 태스크는 다른 단위다. 멈춘 태스크 번호를 스레드 이름에 표시해 현재 문맥을 알린다.
   threads() {
     return { threads: [{ id: THREAD, name: this.stop ? `Salus 작업 ${this.stop.site.task}` : "Salus" }] };
   },
@@ -886,7 +891,7 @@ const requests = {
 
   stackTrace(args) {
     const { frames } = this.stopped(args.threadId);
-    // A save can race a reload or take place with reload-on-save disabled.
+    // 저장은 다시 불러오기와 경합하거나, 저장 시 다시 불러오기가 꺼진 상태에서 일어날 수 있다.
     if (this.reloadSupport) {
       try { this.diskChanged = sourceHash(fs.readFileSync(this.program)) !== this.snapshots.get(this.revision).hash; }
       catch { this.diskChanged = true; }

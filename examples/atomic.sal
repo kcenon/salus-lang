@@ -5,12 +5,12 @@ async fn write(cell: AtomicI32) {
 }
 
 async fn read(cell: AtomicI32, result: Channel<i32>) {
-    result.send(cell.load()).await;
+    result.send(cell.load()).await; // 쓰기 전에 읽으면 0, 쓴 뒤에 읽으면 1을 전달한다.
 }
 
-export async fn main() -> i32 {
+export async fn main() -> i32 { // --trace-result로 store-first와 load-first에서 받은 값을 비교한다.
     let cell = AtomicI32::new(0);
-    let result = channel::bounded(1);
+    let result = channel::bounded(1); // 결과 한 개를 보관해야 부모가 스코프를 나간 뒤에도 받을 수 있다.
     task::scope(async |s| {
         s.spawn(write(cell));
         s.spawn(read(cell, result));

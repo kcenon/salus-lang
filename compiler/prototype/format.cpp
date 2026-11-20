@@ -12,7 +12,7 @@ std::string_view spelling(std::string_view source, const Piece& p) {
 }
 
 void newline(std::string& output, std::string_view eol, std::string_view source, const Piece& prev) {
-    // A CR belonging to a line comment must not become part of its new terminator.
+    // 줄 주석에 속한 CR은 새 종결자의 일부가 되면 안 된다.
     if (eol == "\n" && prev.role == Role::LineComment && source[prev.end - 1] == '\r') output += '\r';
     output += eol;
 }
@@ -34,8 +34,9 @@ int breaks(std::string_view whitespace) {
     return lines;
 }
 
+// 문자열 안의 개행과 소스의 줄바꿈을 구분해 CRLF 파일을 서식 지정할 때도 리터럴 값을 보존한다.
 std::string_view line_ending(std::string_view source, const Pieces& pieces) {
-    // A raw multiline string can use different newlines than the surrounding code.
+    // 원시 여러 줄 문자열은 주변 코드와 다른 줄바꿈을 쓸 수 있다.
     for (std::size_t i = 0; i <= pieces.size(); ++i) {
         const auto whitespace = gap(source, pieces, i);
         const auto lf = whitespace.find('\n');
@@ -44,9 +45,10 @@ std::string_view line_ending(std::string_view source, const Pieces& pieces) {
     return "\n";
 }
 
+// 줄 끝 설명은 앞 문장에 붙이고 다음 선언의 설명은 선언과 함께 이동시켜 서식 변경 뒤에도 주석 대상을 유지한다.
 void attach_comments(std::string_view source, Pieces& pieces) {
-    // A section break goes before its documentation. An end-of-line comment stays
-    // with the preceding statement. No comment text is modified.
+    // 구획 구분은 그 문서 앞에 온다. 줄 끝 주석은
+    // 앞 문장에 붙어 있다. 주석 텍스트는 수정하지 않는다.
     std::size_t leading = pieces.size();
     for (std::size_t i = 0; i < pieces.size(); ++i) {
         auto& p = pieces[i];
@@ -82,8 +84,8 @@ bool space(std::string_view source, const Pieces& pieces, std::size_t i) {
 }
 
 struct Frame {
-    bool block;    // A statement block adds one level immediately.
-    bool indents;  // A parenthesized/list expression adds one only if wrapped.
+    bool block;    // 문장 블록은 즉시 한 단계를 추가한다.
+    bool indents;  // 괄호/목록 표현식은 줄바꿈될 때만 한 단계를 추가한다.
 };
 
 } // namespace

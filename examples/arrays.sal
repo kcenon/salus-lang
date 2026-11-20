@@ -1,7 +1,7 @@
 module arrays;
 
-fn mass_at(samples: [f64[mg]; 2], index: i32) -> f64[mg]
-    pre(index >= 0)
+fn mass_at(samples: [f64[mg]; 2], index: i32) -> f64[mg] // 고정 길이와 mg 단위가 매개변수 타입에 함께 들어간다.
+    pre(index >= 0) // 음수 첨자와 배열 길이 이상의 첨자를 각 계약에서 거른다.
     pre(index < samples.len())
 {
     samples[index]
@@ -10,5 +10,12 @@ fn mass_at(samples: [f64[mg]; 2], index: i32) -> f64[mg]
 fn main() {
     let samples = [5[mg], 9[mg]];
     io::println(mass_at(samples, 0));
-    io::println(mass_at(samples, samples.len() - 1));
+    io::println(mass_at(samples, samples.len() - 1)); // 마지막 원소의 첨자는 길이보다 하나 작다.
+}
+
+#[test]
+fn reads_each_end_in_milligrams() {
+    let samples = [0[mg], 12[mg]];
+    assert(mass_at(samples, 0) == 0[mg]);
+    assert(mass_at(samples, samples.len() - 1) == 12[mg]);
 }

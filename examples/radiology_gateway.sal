@@ -19,10 +19,10 @@
 //  - 실패는 작업 하나에 국한된다. 태스크가 죽으면 감독자가 다시 띄우고, 작업자는 시작할 때 진행 중 상태를 되돌린다.
 //  - 작업의 상태를 바꾸는 med.workflow 호출은 전이 기록(작업, 이전 판과 새 판, 원인)을 감사 아웃박스에 스스로 적는다.
 //
-// 실행
-//   salus run gateway.sal --trace=net,phi      (인터프리터: 실시간 추적)
-//   salus test --engines=both                  (두 엔진의 결과 비교)
-//   salus build --release                      (네이티브: 디버깅·추적 수단을 싣지 않음)
+// 설계 검증은 저장소 루트에서 두 단계로 재현한다.
+//   python3 -IB tools/doccheck/check.py --syntax        이 파일의 선언과 식을 제품 설계 문법으로 읽는다.
+//   python3 -IB -m unittest discover -s review/gateway-model    저장된 경로를 별도의 상태 전이 모델에서 재생한다.
+// 코드를 읽을 때는 ingest의 수신 커밋부터 journal_worker의 보관과 outbox_worker의 등록까지 한 작업을 따라간다.
 //
 // 등급 B는 예시다. 영상이 다른 환자에게 연결되면 중대한 위해로 이어질 수 있다. B로 두려면
 // 외부 위험 통제(판독할 때의 환자 확인, RIS 조정 절차)를 근거로 위험 분석에서 정해야 한다.
@@ -105,11 +105,11 @@ async fn orders_listener(ctx: Ctx) -> Result<void> {
     mllp::Server::bind("0.0.0.0:2575", tls: ctx.tls.clone())?
         .on_message(async |msg: Message| {             // ctx를 대여하므로 서버와 같은 스레드에서 병행으로 돈다(docs/02 2.10)
             let v251::Message::OrmO01(orm) = msg.typed::<v251::Message>()? else {
-                return Ok(Ack::reject(&msg, "이 인터페이스는 ORM^O01만 처리한다"));   // AR
+                return Ok(Ack::reject(&msg, "이 인터페이스는 ORM^O01만 처리한다"));   // AR은 수신한 요청을 거부한다는 응답이다.
             };
             // ORM^O01에서 PATIENT 그룹(PID)은 선택 항목이다. PID가 없으면 오더를 환자와 대조할 수 없다
             let Some(patient) = &orm.patient else {
-                return Ok(Ack::error(&msg, "PID 세그먼트가 없다"));                      // AE
+                return Ok(Ack::error(&msg, "PID 세그먼트가 없다"));                      // AE로 메시지 처리 오류를 알린다.
             };
             // PID-3은 반복 필드다. 인터페이스 설정에서 정한 ID 유형(예: MR)과 발급 기관(CX.4)의 반복을 고른다
             let pid = patient.pid.patient_id()?;
@@ -121,7 +121,7 @@ async fn orders_listener(ctx: Ctx) -> Result<void> {
             var tx = ctx.db.begin().await?;
             for o in orm.orders() {
                 let acc = o.accession_no()?;          // 검사 번호가 담기는 필드(OBR-18 등)는 인터페이스 설정으로 정한다
-                match o.control()? {                  // ORC-1
+                match o.control()? {                  // ORC-1 제어 코드로 오더 생성·수정·취소를 구분한다.
                     OrderControl::New => tx.orders().insert(acc, Order {
                         patient_id: pid.clone(),
                         procedure:  o.procedure_code()?.to_string(),   // Result를 전파한 뒤 메서드 호출(docs/02 2.8)
@@ -131,11 +131,11 @@ async fn orders_listener(ctx: Ctx) -> Result<void> {
                         procedure:  o.procedure_code()?.to_string(),
                     })?,
                     OrderControl::Cancel | OrderControl::Discontinue => tx.orders().cancel(&acc)?,
-                    other => return Ok(Ack::reject(&msg, f"지원하지 않는 ORC-1 {other}")),   // AR
+                    other => return Ok(Ack::reject(&msg, f"지원하지 않는 ORC-1 {other}")),   // AR은 수신한 요청을 거부한다는 응답이다.
                 }
             }
             tx.commit().await?;                        // 다시 결정할 작업은 커밋과 함께 작업 저널에 나타난다
-            Ok(Ack::accept(&msg))                      // AA
+            Ok(Ack::accept(&msg))                      // 커밋이 끝나면 AA로 수락을 알린다.
         })
         .serve()
         .await
@@ -313,7 +313,7 @@ async fn reconcile(tx: &Tx, job: &Job) -> Result<Reconcile> {
     let Some(order) = tx.orders().lookup(acc, for_job: job).await? else {
         return Ok(Reconcile::Mismatch(Reason::UnknownOrder));
     };
-    let Some(pid) = &keys.patient_id else {            // Patient ID (0010,0020) + Issuer of Patient ID (0010,0021)
+    let Some(pid) = &keys.patient_id else {            // 환자 ID (0010,0020)와 발급 기관 (0010,0021)을 함께 사용한다.
         return Ok(Reconcile::Mismatch(Reason::NoPatientId));
     };
     // A40 병합 기록을 따라가 두 식별자가 같은 생존 환자에 이르는지 본다. 이르면 그 생존 환자와 두 식별자의 환자 판을 돌려준다.

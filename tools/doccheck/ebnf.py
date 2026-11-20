@@ -384,6 +384,7 @@ _MIXED = ("name '%s' mixes upper- and lowercase letters; use lowercase for synta
           "and UPPERCASE for lexical rules")
 
 
+# EBNF의 선택·반복·선택적 그룹을 보조 규칙으로 바꾼다. 인식기는 변환된 하나의 BNF 표현만 처리하면 된다.
 class _Compiler:
     def __init__(self, src: _Source, lower: List[str]) -> None:
         self.src = src
@@ -522,6 +523,7 @@ def compile_ebnf(text: str, *, include: Optional[Iterable[str]] = None) -> Rules
 Match = Callable[[str, int], Optional[int]]
 
 
+# 위치마다 가능한 파서 상태를 모아 진행한다. 같은 상태를 여러 번 확장하지 않아 빈 규칙이나 왼쪽 재귀가 있어도 종료한다.
 class Recognizer:
     """BNF 사전에 대한 Earley 인식기. 파스 트리나 의미 동작은 만들지 않는다.
 

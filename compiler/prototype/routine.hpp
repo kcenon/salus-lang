@@ -10,7 +10,7 @@
 namespace salus::coop {
 
 namespace detail {
-// Depth of active Routine::sync() calls; scheduler operations refuse to run inside one.
+// 활성 Routine::sync() 호출의 깊이다. 스케줄러 연산은 그 안에서 실행되기를 거부한다.
 inline int& sync_depth() noexcept {
     static thread_local int depth = 0;
     return depth;
@@ -23,10 +23,10 @@ struct SyncRegion {
     SyncRegion& operator=(const SyncRegion&) = delete;
 };
 
-// Nested sync() calls have their own next handle until they return.
+// 중첩된 sync() 호출은 반환될 때까지 자신만의 다음 핸들을 가진다.
 inline thread_local std::coroutine_handle<>* active_slot = nullptr;
 
-// Return to the driver between resumes so deep Salus calls use bounded native stack space.
+// 깊은 Salus 호출이 제한된 네이티브 스택 공간을 쓰도록 재개 사이마다 드라이버로 돌아간다.
 inline std::coroutine_handle<> transfer_to(std::coroutine_handle<> next) noexcept {
     if (active_slot) {
         *active_slot = next;
@@ -35,6 +35,7 @@ inline std::coroutine_handle<> transfer_to(std::coroutine_handle<> next) noexcep
     return next;
 }
 
+// 다음에 재개할 코루틴을 반복해서 넘긴다. 재개가 연쇄적으로 이어질 때 C++ 호출 스택이 그 깊이만큼 자라는 일을 피한다.
 inline void resume_chain(std::coroutine_handle<> next) {
     struct Registration {
         std::coroutine_handle<>* saved;
@@ -69,7 +70,7 @@ struct Promise {
 };
 } // namespace detail
 
-// Lazy, move-only coroutine owning its frame. Use Routine<int> (co_return 0;) instead of void.
+// 자신의 프레임을 소유하는 지연·이동 전용 코루틴이다. void 대신 Routine<int>(co_return 0;)를 쓴다.
 template <class T>
 class [[nodiscard]] Routine {
     static_assert(!std::is_void_v<T>, "use Routine<int> instead of void");
@@ -97,10 +98,10 @@ public:
     }
     explicit operator bool() const noexcept { return static_cast<bool>(h_); }
     bool done() const noexcept { return h_ && h_.done(); }
-    // Handle used by the scheduler to start/resume the root of a task; ownership stays here.
+    // 스케줄러가 태스크의 루트를 시작/재개하는 데 쓰는 핸들이다. 소유권은 여기에 남는다.
     std::coroutine_handle<> handle() const noexcept { return h_; }
 
-    // Extract the result of a completed routine (rethrows its exception).
+    // 완료된 루틴의 결과를 추출한다(그 예외를 다시 던진다).
     T result() {
         if (!done()) throw std::logic_error("routine result requested before completion");
         auto& p = h_.promise();
@@ -108,7 +109,7 @@ public:
         return std::move(*p.value);
     }
 
-    // Run a computation proven synchronous to completion on the current stack.
+    // 동기적임이 증명된 계산을 현재 스택에서 완료될 때까지 실행한다.
     T sync() {
         if (!h_) throw std::logic_error("sync on empty routine");
         if (!h_.done()) {

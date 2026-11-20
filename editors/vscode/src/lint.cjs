@@ -32,6 +32,7 @@ function toolError(error, stderr, requireMain) {
   return new Error("Salus 검사기가 올바른 진단을 반환하지 않았습니다. salus.compilerPath를 확인하세요.");
 }
 
+// .sal은 타입 검사로, .salproj는 선언 파서로 보낸다. 파일을 저장하지 않은 상태에서도 편집 버퍼를 표준 입력에서 읽는다.
 function checkSource(executable, source, signal, requireMain = true, maxErrors = 50, project = false) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new Error("검사가 취소되었습니다."));
@@ -48,7 +49,7 @@ function checkSource(executable, source, signal, requireMain = true, maxErrors =
         const findings = parseDiagnostics(stderr);
         if (findings) return resolve(findings);
       }
-      // A configured older compiler can still check this same unsaved buffer.
+      // 설정된 이전 버전 컴파일러도 이 저장되지 않은 버퍼를 검사할 수 있다.
       if (project && error?.code === 2)
         return reject(new Error(".salproj 검사에는 Salus 0.33 이상 컴파일러가 필요합니다. salus.compilerPath를 확인하세요."));
       if (!project && maxErrors > 1 && error?.code === 2 && stdout === "" &&
@@ -58,7 +59,7 @@ function checkSource(executable, source, signal, requireMain = true, maxErrors =
       }
       reject(toolError(error, stderr, requireMain));
     });
-    // Older or interrupted checkers can exit before they finish reading stdin.
+    // 이전 버전이거나 중단된 검사기는 stdin을 다 읽기 전에 종료될 수 있다.
     child.stdin.on("error", error => {
       if (error.code === "EPIPE" || error.code === "ERR_STREAM_DESTROYED") return;
       child.kill("SIGKILL");
@@ -68,7 +69,8 @@ function checkSource(executable, source, signal, requireMain = true, maxErrors =
   });
 }
 
-// The compiler counts Unicode code points. VS Code ranges use UTF-16 offsets.
+// 컴파일러는 Unicode 코드 포인트를 센다. VS Code 범위는 UTF-16 오프셋을 쓴다.
+// 파서의 문자 단위 열을 VS Code의 UTF-16 범위로 바꾼다. 줄 끝, BOM, 한 문자에 두 코드 단위를 쓰는 경우까지 고려한다.
 function diagnosticOffsets(text, column, firstLine = false) {
   let start = firstLine && text.startsWith("\uFEFF") ? 1 : 0;
   for (let current = 1; current < column && start < text.length; current++) {

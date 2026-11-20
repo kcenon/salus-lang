@@ -169,6 +169,7 @@ def is_task_decision(s, j):
     return kind is not None and (listed >> j) & 1 == 1 and jb.dorg in ('H', 'W')
 
 
+# 검사 단위로 이미 반영했거나 반영했을 수 있는 연결을 대조한다. 새 작업 한 건의 상태만 보고 다른 환자에게 연결하는 경로를 막는 조건이다.
 def study_check(s, j, d):
     """결정·착수 트랜잭션의 검사 단위 비교(new). 'ok' | 'corr' | 'conf'"""
     if s.task is not None and 'nolock' not in MUT:
@@ -247,6 +248,7 @@ def t_claim_archive(s, j):
     return [('claimA', s, v)]
 
 
+# 보관소에 실제로 반영되는 사건과 작업자가 성공 응답을 관찰하는 사건을 분리한다. 응답 유실 사이의 상태도 탐색 대상에 남는다.
 def land_archive(s, j, c, org, cep):
     """본 보관소에 내용 c를 쓴다. 같은 인스턴스가 이미 있으면 덮어쓰지 않는다."""
     pres, _cur = s.earch[j]
@@ -580,6 +582,7 @@ def t_foreign(s):
     return out
 
 
+# 재시작 뒤 로컬에서 알 수 있는 사실을 복원한다. 이미 외부에 보냈을 수 있는 효과는 미실행으로 단정할 수 없다.
 def t_restart(s):
     jobs = list(s.jobs)
     for k, jb in enumerate(jobs):
@@ -728,6 +731,7 @@ def check_stuck(s, succ):
     return 'P-6a: 정정 결정이 효력을 가진 채 더 할 일이 없는데 과업이 닫히지 않는다'
 
 
+# 개별 상태만 봐서는 판정할 수 없는 막힘·폐기 가능성은 도달 가능한 다음 전이 집합으로 확인한다.
 def check_successors(s, succ):
     """가능한 다음 전이를 보고 판정하는 성질. 탐색 경로 끝의 표지를 키로 쓴다."""
     return {'(막힘)': check_stuck(s, succ),
@@ -789,6 +793,7 @@ def initial():
               oc=OC, rs=RS, hm=HM, mg=(1 if MERGE else 0), dl=DLB, tep=0, dseq=0, lreq=(), fu=FU, fw=FW)
 
 
+# 위반 상태까지의 부모 전이를 거슬러 재생할 수 있는 사건 순서로 돌린다. 상태 수 집계와 구체적 반례를 구별할 근거다.
 def trace(parent, s):
     path = []
     while parent[s] is not None:

@@ -1,4 +1,4 @@
-"""Live A01 comparisons through the public rehearsal, transport and compiler CLIs."""
+"""공개 리허설, 전송과 컴파일러 CLI를 통한 실시간 A01 비교이다."""
 import json
 from pathlib import Path
 import shutil
@@ -59,6 +59,7 @@ class SalusAdmission(unittest.TestCase):
     def wire(*messages):
         return b"".join(b"\x0b" + m.encode() + b"\x1c\r" for m in messages)
 
+    # 독립 기대값과 각 처리기의 실제 출력을 먼저 대조해 두 언어가 같은 오류를 낼 때도 검출한다.
     def test_registered_cases_verify_four_live_outputs_and_three_rust_comparisons(self):
         for case, count in (("training-admission", 1), ("retry-and-rejection", 8)):
             with self.subTest(case=case):
@@ -94,7 +95,7 @@ class SalusAdmission(unittest.TestCase):
             (msg.replace("|2.5.1\r", "|2.5.1|||AL|AL\r"), "AR"),
             (msg.replace("TEST-001", "UNLISTED_9").replace("^^^SYNTH^MR", "^^^SYNTH^MR^^"), "AA"),
         ]
-        # New control IDs avoid an accepted-key conflict. The last identifier is absent from all golden captures.
+        # 새 제어 ID는 수락된 키 충돌을 피한다. 마지막 식별자는 어떤 골든 캡처에도 없다.
         wire = self.wire(*(raw.replace("IN-A01-01", "ALT-" + str(i)) for i, (raw, _) in enumerate(variants)))
         for engine in ENGINES:
             with self.subTest(engine=engine):
@@ -128,8 +129,9 @@ class SalusAdmission(unittest.TestCase):
                 self.assertEqual(failed.stdout.count(b"MSA|AA|"), 1)
                 self.assertEqual(partial, {})
 
+    # PID가 메시지 뒤쪽에 있어도 빠짐없이 찾는지 확인한다. 입력 길이에 비례해 호출 스택을 소모하는 구현을 구별한다.
     def test_pid_beyond_the_language_call_limit_is_still_seen(self):
-        # A linear recursive walk would exhaust the 256-frame limit before reaching PID.
+        # 선형 재귀 순회는 PID에 도달하기 전에 256프레임 한도를 소진한다.
         raw = self.request.replace("PID|", "ZZZ|synthetic\r" * 300 + "PID|")
         for engine in ENGINES:
             with self.subTest(engine=engine):
@@ -156,7 +158,7 @@ class SalusAdmission(unittest.TestCase):
             self.assertEqual(changed["expected"][engine], difference)
             self.assertEqual(changed["against_rust"][engine], difference)
             self.assertTrue((self.work / "wrong" / (engine + ".json")).is_file())
-        # Feed the same wrong handler to the reference slot as well. Matching peers cannot validate it.
+        # 같은 잘못된 핸들러를 참조 슬롯에도 넣는다. 일치하는 피어끼리는 이를 검증할 수 없다.
         substitute = self.work / "reference"
         substitute.write_text(f"#!{sys.executable}\nimport os, sys\n"
                               f"os.execv(sys.executable, [sys.executable, '-IB', {str(project / 'salus_transport.py')!r}, "

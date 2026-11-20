@@ -15,34 +15,35 @@ namespace salus::detail {
 
 enum class Frame { Lps, Ras };
 
-// Int32 is a plain signed 32-bit integer; it never carries a unit and never
-// converts implicitly to or from f64.
-// Channel is an opaque, shareable handle of a bounded Channel<i32>. TaskScope
-// is the type of a task::scope binder; no type spelling names it.
-// Atomic is an opaque, Copy handle of a shared sequentially consistent i32
-// cell (AtomicI32); copies and clones share the same cell.
+// Int32는 단순한 부호 있는 32비트 정수다. 단위를 갖지 않으며 f64와의 사이에서
+// 암시적으로 변환되지 않는다.
+// Channel은 유한 용량 Channel<i32>의 불투명하고 공유 가능한 핸들이다. TaskScope는
+// task::scope 바인더의 타입이며, 이를 명명하는 타입 표기는 없다.
+// Atomic은 공유되는 순차 일관 i32 셀(AtomicI32)의 불투명한 Copy 핸들이다.
+// 복사본과 복제본은 같은 셀을 공유한다.
 enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId, Array, Struct,
                   Channel, TaskScope, Atomic, JobPriority, Range };
 
 struct StructInfo;
 
+// 같은 수치라도 단위·좌표계·배열 요소가 다르면 다른 타입이다. 분류값과 그에 딸린 정보를 함께 비교한다.
 struct Type {
     Kind kind = Kind::Void;
-    Unit unit;                  // Number only; empty means dimensionless.
-    // Number only. True for a quantity: written with a unit (f64[1] and 0.25[1]
-    // included) or derived from one. False for a bare, untagged f64, whose
-    // magnitude has no scale and to which `as` may attach any unit verbatim.
+    Unit unit;                  // Number 전용이다. 비어 있으면 무차원이다.
+    // Number 전용이다. 양(quantity)이면 참이다. 즉 단위와 함께 작성되었거나(f64[1]과 0.25[1]
+    // 포함) 그러한 값에서 유도된 경우다. 태그가 없는 순수 f64이면 거짓이며, 이 값의
+    // 크기에는 척도가 없고 `as`로 어떤 단위든 그대로 붙일 수 있다.
     bool quantity = false;
-    Frame frame = Frame::Lps;   // Point frame, or Affine source frame.
-    Frame target = Frame::Lps;  // Affine destination frame.
-    std::shared_ptr<const Type> element; // Array only: shared immutable element type.
-    std::int32_t length = 0;             // Array only: logical length.
-    int rank = 0;                        // Includes array layers inferred across separate let bindings.
+    Frame frame = Frame::Lps;   // Point 프레임 또는 Affine 원본 프레임이다.
+    Frame target = Frame::Lps;  // Affine 대상 프레임이다.
+    std::shared_ptr<const Type> element; // Array 전용이다. 공유되는 불변 요소 타입이다.
+    std::int32_t length = 0;             // Array 전용이다. 논리적 길이다.
+    int rank = 0;                        // 별도의 let 바인딩에 걸쳐 추론된 배열 계층을 포함한다.
     const StructInfo* structure = nullptr;
 };
 
 struct FieldLayout {
-    std::vector<Type> fields; // Declaration order, independent of initialization order.
+    std::vector<Type> fields; // 선언 순서이며, 초기화 순서와 무관하다.
     std::unordered_map<std::string, std::size_t> field_indices;
 };
 
@@ -55,7 +56,7 @@ struct StructInfo : FieldLayout {
     const Structure* decl = nullptr;
     std::vector<VariantInfo> variants;
     std::unordered_map<std::string, std::size_t> variant_indices;
-    std::vector<const Function*> destructors; // Own and reachable field destructors.
+    std::vector<const Function*> destructors; // 자신의 소멸자와 도달 가능한 필드 소멸자다.
     bool protected_fields = false;
     enum class State { New, Resolving, Ready } state = State::New;
     int depth = 0;
@@ -63,47 +64,47 @@ struct StructInfo : FieldLayout {
 
 using StructTable = std::map<std::string, StructInfo>;
 
-// SleepUntil (time::sleep_until(i32) => void) is always the operand of an
-// Await; ClockNow (time::now() => i32) is a synchronous clock read.
+// SleepUntil(time::sleep_until(i32) => void)은 항상 Await의 피연산자다.
+// ClockNow(time::now() => i32)는 동기적 시계 읽기다.
 enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNew, AffineFlip,
                      ChannelBounded, SleepUntil, ClockNow, AtomicNew,
-                     // io::read_line() => str: impure blocking read of one UTF-8 input line.
+                     // io::read_line() => str: UTF-8 입력 한 줄을 읽는 비순수 블로킹 읽기다.
                      ReadLine,
-                     // Pure operations on unprotected text: text::field(str, str, i32) => str,
-                     // text::field_count(str, str) => i32, text::byte_len(str) => i32 and
+                     // 보호되지 않은 텍스트에 대한 순수 연산이다: text::field(str, str, i32) => str,
+                     // text::field_count(str, str) => i32, text::byte_len(str) => i32 및
                      // text::contains_only(str, str) => bool.
                      TextField, TextFieldCount, TextByteLen, TextContainsOnly,
-                     // Cel::from_absolute(T) / DegF::from_absolute(T): the only conversion of
-                     // an unprotected ratio temperature quantity (e.g. K, [degR]) into an affine
-                     // point; ExprInfo::number and ::offset hold the exact conversion.
+                     // Cel::from_absolute(T) / DegF::from_absolute(T): 보호되지 않은 비율 온도 양(예: K, [degR])을
+                     // 아핀 점으로 바꾸는 유일한 변환이다. ExprInfo::number와 ::offset이
+                     // 정확한 변환 값을 담는다.
                      FromAbsolute };
 
-// ChannelSend / ChannelRecv are always the operand of an Await. Spawn's single
-// argument is a user Call whose ExprInfo holds the async callee. AtomicLoad /
-// AtomicStore are synchronous sequentially consistent operations.
+// ChannelSend / ChannelRecv는 항상 Await의 피연산자다. Spawn의 유일한
+// 인수는 비동기 피호출자를 ExprInfo에 담은 사용자 Call이다. AtomicLoad /
+// AtomicStore는 동기적인 순차 일관 연산이다.
 enum class Method { None, Clone, Distance, Len, ChannelSend, ChannelRecv, Spawn, SpawnJob, NextJob,
                     AtomicLoad, AtomicStore };
 
 struct ExprInfo {
     Type type;
-    bool pattern_exhaustive = false;  // Subject of an irrefutable conditional pattern.
-    bool mutable_binding = false;    // Name resolves to a reassignable local.
+    bool pattern_exhaustive = false;  // 반박 불가능한 조건부 패턴의 대상이다.
+    bool mutable_binding = false;    // 이름이 재할당 가능한 지역 변수로 해석된다.
     bool i32_context = false;
     bool had_array_context = false;
-    double number = 1.0;              // Literal value, or scale factor of a numeric cast / FromAbsolute.
-    double offset = 0.0;              // Additive offset of a numeric cast / FromAbsolute (affine units).
-    Builtin builtin = Builtin::None;  // Resolved builtin of a Call.
-    const Function* callee = nullptr; // Resolved user function of a Call.
-    const VariantInfo* variant = nullptr; // Unit, tuple or named enum constructor.
-    Method method = Method::None;     // Resolved method of a Method expression.
-    std::size_t field_index = 0;      // Field projection.
-    std::vector<std::size_t> field_indices; // Initializers in source order.
-    std::optional<std::int32_t> i32_literal; // Includes the sign of an immediate negative literal.
+    double number = 1.0;              // 리터럴 값, 또는 숫자 캐스트 / FromAbsolute의 척도 계수다.
+    double offset = 0.0;              // 숫자 캐스트 / FromAbsolute의 덧셈 오프셋이다(아핀 단위).
+    Builtin builtin = Builtin::None;  // Call의 해석된 내장 함수다.
+    const Function* callee = nullptr; // Call의 해석된 사용자 함수다.
+    const VariantInfo* variant = nullptr; // 단위, 튜플 또는 이름 있는 열거형 생성자다.
+    Method method = Method::None;     // Method 표현식의 해석된 메서드다.
+    std::size_t field_index = 0;      // 필드 투영이다.
+    std::vector<std::size_t> field_indices; // 소스 순서의 초기화자다.
+    std::optional<std::int32_t> i32_literal; // 즉시 음수 리터럴의 부호를 포함한다.
 };
 
 struct PatternBinding {
     std::string name;
-    std::size_t index; // Payload index excluding the tag; unused for a whole-value binding.
+    std::size_t index; // 태그를 제외한 페이로드 인덱스다. 값 전체 바인딩에서는 사용하지 않는다.
     Type type;
 };
 
@@ -117,17 +118,18 @@ struct Signature {
     Type result;
 };
 
+// 검사 중 얻은 식·패턴·서명 정보를 AST 노드와 연결한다. 실행기와 MIR 변환기는 이 결정에서 같은 연산을 선택한다.
 struct Analysis {
     StructTable structures;
     std::map<std::string, const Function*> functions;
     std::unordered_map<const Function*, Signature> signatures;
     std::unordered_map<const Expr*, ExprInfo> exprs;
-    std::unordered_map<const Statement*, Type> locals; // Binding types after applying annotations.
+    std::unordered_map<const Statement*, Type> locals; // 주석(annotation)을 적용한 뒤의 바인딩 타입이다.
     std::unordered_map<const Pattern*, PatternInfo> patterns;
     const Function* main = nullptr;
 };
 
-// Functions start a fresh scope. A branch sees its parent until the branch ends.
+// 함수는 새 스코프를 시작한다. 분기는 끝날 때까지 부모 스코프를 본다.
 template<class T, bool writable = false>
 struct Bindings {
     std::conditional_t<writable, Bindings, const Bindings>* parent = nullptr;
@@ -157,7 +159,7 @@ void analyze_document(const Program& program, Analysis& analysis);
 std::optional<int> execute_checked(const Analysis& analysis, std::ostream& out, std::ostream& audit,
                                    const RunOptions& options);
 
-// The spelling diagnostics use for a checked type, e.g. f64[mg] or Phi<str>.
+// 진단이 검사된 타입에 쓰는 표기다. 예: f64[mg] 또는 Phi<str>.
 std::string type_spelling(const Type& type);
 
 } // namespace salus::detail

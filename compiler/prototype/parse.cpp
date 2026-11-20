@@ -1,6 +1,6 @@
-// Salus front end: lexer and recursive-descent parser.
+// Salus 소스를 토큰으로 나누고 재귀 하강 방식으로 파싱한다.
 //
-// Grammar subset accepted (everything else is rejected with E_SYNTAX):
+// 아래 규칙은 시제품이 허용하는 문법이다. 구문 오류는 E_SYNTAX로 보고한다.
 //
 //   program    := 'module' dotted ';' { 'import' dotted ';' } decl { decl }
 //   decl       := { function-attribute } [ 'export' ] [ 'async' ] function | [ 'export' ] structure
@@ -8,53 +8,53 @@
 //   dotted     := ident { '.' ident }
 //   function   := 'fn' ident '(' [ param { ',' param } [ ',' ] ] ')'
 //                 [ '->' type ] { contract } block
-//   structure  := 'struct' ident ';'                         (marker struct)
+//   structure  := 'struct' ident ';'                         (표지 구조체)
 //               | 'struct' ident '{' { member } '}'
 //   member     := [ 'export' ] ident ':' type ';'
-//               | '~' ident '(' ')' block       (destructor; ident must be the
-//                                                struct's own name; at most one)
+//               | '~' ident '(' ')' block       (소멸자이며, ident는 반드시
+//                                                해당 구조체 자신의 이름이어야 하고 최대 하나만 허용된다)
 //   enumeration := 'enum' ident '{' [ variant { ',' variant } [ ',' ] ] '}'
-//                 (generic enums such as 'enum E<T>' are rejected)
-//   variant    := ident                                          (unit variant)
-//               | ident '(' [ type { ',' type } [ ',' ] ] ')'   (tuple variant)
+//                 ('enum E<T>' 같은 제네릭 열거형은 거부된다)
+//   variant    := ident                                          (단위 변형)
+//               | ident '(' [ type { ',' type } [ ',' ] ] ')'   (튜플 변형)
 //               | ident '{' [ ident ':' type { ',' ident ':' type } [ ',' ] ] '}'
-//                                                                (record variant)
+//                                                                (레코드 변형)
 //   contract   := 'pre' '(' expr ')' | 'post' '(' [ ident ':' ] expr ')'
-//                 ('pre' / 'post' are contextual: identifiers everywhere else)
+//                 ('pre'와 'post'는 문맥 키워드이며 그 밖의 모든 위치에서는 식별자다)
 //   param      := ident ':' type
 //   block      := '{' { statement | ';' } [ tail ] '}'
 //   statement  := binding ident [ ':' type ] '=' expr ';'
 //               | binding let-pats [ ':' type ] '=' expr [ 'else' block ] ';'
-//                 (any other pattern, or 'else', makes a LetElse; a let-else
-//                  initializer may not end in an unparenthesised '}')
+//                 (그 밖의 패턴이나 'else'가 있으면 LetElse가 된다. let-else
+//                  초기화식은 괄호로 감싸지 않은 '}'로 끝날 수 없다)
 //               | 'return' [ expr ] ';'
 //               | expr ';'
-//               | ifexpr [ ';' ]            (standalone 'if' needs no ';')
-//               | whileexpr [ ';' ]         (standalone 'while' needs no ';')
-//               | forexpr [ ';' ]           (standalone 'for' needs no ';')
-//               | blockexpr [ ';' ]         (standalone '{ ... }' needs no ';',
-//                                            unless a postfix/operator follows)
-//   binding    := 'let' | 'var'             ('var' applies to every name in the pattern)
-//   tail       := expr                      (last item of a block, no ';')
+//               | ifexpr [ ';' ]            (단독 'if'에는 ';'가 필요 없다)
+//               | whileexpr [ ';' ]         (단독 'while'에는 ';'가 필요 없다)
+//               | forexpr [ ';' ]           (단독 'for'에는 ';'가 필요 없다)
+//               | blockexpr [ ';' ]         (단독 '{ ... }'는 뒤에 후위 연산이나 연산자가 오지 않는 한
+//                                            ';'가 필요 없다)
+//   binding    := 'let' | 'var'             ('var'는 패턴의 모든 이름에 적용된다)
+//   tail       := expr                      (블록의 마지막 항목이며 ';'가 없다)
 //   type       := 'i32' | 'f64' [ unit ] | '&' 'str' | 'str' | 'String' | 'void' | 'bool'
-//               | ident                     (user-defined struct or enum name)
+//               | ident                     (사용자 정의 구조체 또는 열거형 이름)
 //               | 'PatientId' | 'Point3' '<' frame [ ',' ] '>'
 //               | 'Phi' '<' 'str' [ ',' ] '>'
 //               | 'Affine' '<' frame ',' frame [ ',' ] '>'
-//               | '[' type ';' length ']'      (fixed array; slices [T] rejected)
-//               | 'Channel' '<' type [ ',' ] '>' (the engine accepts only Channel<i32>)
-//               | 'Range' '<' type [ ',' ] '>'   (Range<i32>; bare Range can name a struct)
-//   length     := decimal-digits               (range is checked by the engine)
+//               | '[' type ';' length ']'      (고정 배열이며, 슬라이스 [T]는 거부된다)
+//               | 'Channel' '<' type [ ',' ] '>' (엔진은 Channel<i32>만 허용한다)
+//               | 'Range' '<' type [ ',' ] '>'   (Range<i32>이며, 단독 Range는 구조체 이름일 수 있다)
+//   length     := decimal-digits               (범위는 엔진이 검사한다)
 //   frame      := 'Lps' | 'Ras'
 //   expr       := assignment
-//   assignment := range [ assignop assignment ]   (right-associative, yields void)
+//   assignment := range [ assignop assignment ]   (우결합이며 void를 산출한다)
 //   assignop   := '=' | '+=' | '-=' | '*=' | '/='
 //   range      := disjunction [ ( '..' | '..=' ) disjunction ]
-//                 (non-associative; both bounds are required, so '..b', 'a..' and
-//                  'a..b..c' are rejected)
+//                 (비결합이다. 양쪽 경계가 모두 필요하므로 '..b', 'a..',
+//                  'a..b..c'는 거부된다)
 //   disjunction := conjunction { '||' conjunction }
 //   conjunction := comparison { '&&' comparison }
-//   comparison := additive [ cmpop additive ]   (non-associative)
+//   comparison := additive [ cmpop additive ]   (비결합)
 //   cmpop      := '==' | '!=' | '<' | '>' | '<=' | '>='
 //   additive   := multiplicative { ('+' | '-') multiplicative }
 //   multiplicative := cast { ('*' | '/') cast }
@@ -62,58 +62,58 @@
 //   unary      := '-' unary | '!' unary | postfix
 //   postfix    := primary { '.' ident '(' args ')' | '.' ident | '.' 'await'
 //                         | '[' expr ']' }
-//                 ('.' ident followed by '(' is always a method call; otherwise
-//                  it is a field access.  A '[' directly after a numeric
-//                  literal is always its unit; a bare numeric literal cannot
-//                  be indexed)
+//                 (뒤에 '('가 오는 '.' ident는 항상 메서드 호출이고, 그렇지 않으면
+//                  필드 접근이다.  숫자 리터럴 바로 뒤의 '['는
+//                  항상 그 리터럴의 단위이며, 단독 숫자 리터럴은
+//                  인덱싱할 수 없다)
 //   args       := [ expr { ',' expr } [ ',' ] ]
 //   primary    := number [ unit ] | string | fstring | path [ '(' args ')' ]
 //               | 'task' '::' 'scope' '(' 'async' '|' ident '|' block [ ',' ] ')'
 //               | 'task' '::' 'timeout_at' '(' expr ',' 'async' '|' ident '|' block [ ',' ] ')'
-//               | path '{' [ init { ',' init } [ ',' ] ] '}'    (struct literal, or a
-//                                                 record variant when qualified)
+//               | path '{' [ init { ',' init } [ ',' ] ] '}'    (구조체 리터럴, 또는
+//                                                 한정된 경우 레코드 변형)
 //               | 'self' | 'true' | 'false' | ifexpr | matchexpr | blockexpr | '(' expr ')'
 //               | whileexpr | forexpr | 'break' | 'continue'
-//                 ('break' takes no value: a token that could begin one, except
-//                  a '{' that opens the block after a cond, is rejected)
+//                 ('break'는 값을 받지 않는다. cond 뒤의 블록을 여는 '{'를 제외하고
+//                  값을 시작할 수 있는 토큰이 오면 거부된다)
 //               | '[' args ']' | '[' expr ';' length ']'
-//   init       := ident ':' expr | ident    (shorthand: initialised by the
-//                                            variable of the same name)
+//   init       := ident ':' expr | ident    (축약형이며, 같은 이름의
+//                                            변수로 초기화된다)
 //   blockexpr  := block
 //   ifexpr     := 'if' ( cond | 'let' let-pats '=' cond ) block [ 'else' ( block | ifexpr ) ]
 //   whileexpr  := 'while' ( cond | 'let' let-pats '=' cond ) block
 //   forexpr    := 'for' let-pats 'in' cond block
-//   let-pats   := let-pat { '|' let-pat }   (no guards)
-//   let-pat    := pattern | ident           (a bare name binds the whole value)
+//   let-pats   := let-pat { '|' let-pat }   (가드는 없다)
+//   let-pat    := pattern | ident           (단독 이름은 값 전체를 바인딩한다)
 //   matchexpr  := 'match' cond '{' { pattern { '|' pattern } [ 'if' expr ] '=>' expr [ ',' ] } '}'
 //   pattern    := '_' | 'true' | 'false' | string | signed-i32 [ ( '..' | '..=' ) signed-i32 ]
 //               | ident '::' ident [ '(' [ binder { ',' binder } [ ',' ] ] ')' | record-pat ]
 //   record-pat := '{' [ field-pat { ',' field-pat } [ ',' ] ] '}'
 //               | '{' { field-pat ',' } '..' [ ',' ] '}'
-//   field-pat  := ident [ ':' binder ]      (shorthand binds the field's own name)
-//   binder     := ident | '_'               (nested patterns and literals are rejected)
-//   cond       := expr, except that a struct literal may not appear in it
-//                 outside parentheses, brackets, argument lists, blocks or
-//                 other struct literals (so 'if flag { ... }' is a block and
-//                 'match Shape::Empty { ... }' matches a unit variant value);
-//                 qualified record variant literals follow the same rule
+//   field-pat  := ident [ ':' binder ]      (축약형은 필드 자신의 이름을 바인딩한다)
+//   binder     := ident | '_'               (중첩 패턴과 리터럴은 거부된다)
+//   cond       := expr이다. 단, 괄호, 대괄호, 인자 목록, 블록 또는
+//                 다른 구조체 리터럴 밖에서는 그 안에 구조체 리터럴이 나타날 수 없다
+//                 (따라서 'if flag { ... }'의 중괄호는 블록이고
+//                 'match Shape::Empty { ... }'는 단위 변형 값을 매칭한다).
+//                 한정된 레코드 변형 리터럴도 같은 규칙을 따른다
 //   path       := ident { '::' ( ident | '<' frame [ ',' frame ] [ ',' ] '>' ) }
-//                 (a qualified path that is not called names a unit variant;
-//                  a path with generic arguments must be called)
+//                 (호출되지 않는 한정 경로는 단위 변형을 가리키며,
+//                  제네릭 인자가 있는 경로는 반드시 호출해야 한다)
 //   unit       := '[' unit-token { unit-token } ']'
 //   unit-token := ident | number | operator | '[' ident ']'
-//                 (the last is a UCUM bracketed atom such as [degF], as in
-//                  f64[[degF]] or 3[[degR]/h]; no whitespace or comments may
-//                  appear inside it.  The checker validates the unit text.)
+//                 (마지막 항목은 f64[[degF]]나 3[[degR]/h]에서처럼 [degF] 같은
+//                  UCUM 대괄호 원자이며, 그 안에는 공백이나 주석이
+//                  올 수 없다.  단위 텍스트는 검사기가 검증한다.)
 //
-// A standalone ';' in a block is an empty statement and is simply skipped.
+// 블록 안의 단독 ';'는 빈 문장이며 그냥 건너뛴다.
 //
-// Besides the recursion bound, the height of every expression tree is bounded
-// while it is built (each node records its height), so long flat chains of
-// left-associative operators, method calls or casts cannot produce an AST
-// too deep for the recursive checker, evaluator or destructor.
+// 재귀 한도와 별도로, 모든 식 트리의 높이는 트리를 만드는 동안 제한된다
+// (각 노드가 자신의 높이를 기록한다). 따라서 좌결합 연산자, 메서드 호출 또는
+// 형 변환이 길게 평평하게 이어져도 재귀적인 검사기, 평가기 또는 소멸자가
+// 감당하지 못할 만큼 깊은 AST가 만들어지지 않는다.
 //
-// Diagnostics never quote string literal contents or raw source lines.
+// 진단 메시지는 문자열 리터럴의 내용이나 원본 소스 줄을 절대 인용하지 않는다.
 
 #include "syntax.hpp"
 #include "i32.hpp"
@@ -136,15 +136,15 @@ namespace {
 
 constexpr const char* kSyntaxCode = "E_SYNTAX";
 
-// Maximum nesting of expressions (parentheses, unary operators, calls,
-// interpolations).  Keeps the recursive-descent parser well inside any
-// reasonable stack size for adversarial input.
+// 식(괄호, 단항 연산자, 호출, 보간)의 최대 중첩 깊이다.
+// 악의적인 입력에 대해서도 재귀 하강 파서가 합리적인 스택 크기 안에
+// 충분히 머물도록 한다.
 constexpr int kMaxNesting = 200;
 
-// Maximum height of an expression tree (a leaf has height 1).  Bounds the
-// recursion of every later pass over the AST, including flat operator,
-// method and cast chains that the parser itself builds iteratively.  Wide
-// argument and format lists do not add height.
+// 표현식 트리의 최대 높이이다(리프의 높이는 1이다).  이는 이후 AST를 순회하는 모든 패스의
+// 재귀 깊이를 제한하며, 파서 자체가 반복적으로 구성하는 평탄한 연산자,
+// 메서드 및 캐스트 체인도 여기에 포함된다.  인수 목록과 포맷 목록이 넓어지는 것은
+// 높이를 늘리지 않는다.
 constexpr int kMaxTreeHeight = 1000;
 
 [[noreturn]] void syntax_error(Position pos, std::string message) {
@@ -187,8 +187,8 @@ void append_utf8(std::string& out, std::uint32_t cp) {
     }
 }
 
-// Words that may not be used as identifiers: the keywords of the subset plus
-// keywords of constructs the subset deliberately does not support.
+// 현재 지원하는 키워드와 향후 문법을 위해 예약한 키워드를 함께 검사한다.
+// 어느 쪽이든 프로그램의 식별자로 쓸 수 없다.
 bool is_reserved(std::string_view word) {
     static constexpr std::string_view kReserved[] = {
         "module", "import", "fn",     "export", "let",    "var", "return", "as",
@@ -204,7 +204,7 @@ bool is_reserved(std::string_view word) {
     return false;
 }
 
-// Primitive type spellings reserved for later stages of the prototype.
+// 프로토타입의 이후 단계를 위해 예약된 기본 타입 철자이다.
 bool is_unsupported_primitive(std::string_view word) {
     static constexpr std::string_view kNames[] = {
         "i8", "i16", "i64", "i128", "isize", "u8", "u16", "u32",
@@ -217,7 +217,7 @@ bool is_unsupported_primitive(std::string_view word) {
 }
 
 // ---------------------------------------------------------------------------
-// Lexer
+// 렉서
 // ---------------------------------------------------------------------------
 
 enum class Tok { Ident, Number, String, FormatStart, Punct, End };
@@ -225,12 +225,12 @@ enum class Tok { Ident, Number, String, FormatStart, Punct, End };
 struct Token {
     Tok kind = Tok::End;
     Position pos;
-    std::string text;     // Identifier, numeric lexeme, decoded string or punctuation.
-    bool spaced = false;  // Preceded by whitespace or a comment.
+    std::string text;     // 식별자, 숫자 어휘소, 디코딩된 문자열 또는 구두점이다.
+    bool spaced = false;  // 앞에 공백이나 주석이 있다.
 };
 
-// One literal run of a format string, terminated either by the opening brace
-// of an interpolation hole or by the closing quote.
+// 포맷 문자열의 리터럴 구간 하나이며, 보간 구멍의 여는 중괄호나
+// 닫는 따옴표에서 끝난다.
 struct FormatPiece {
     std::string text;
     Position text_pos;
@@ -239,8 +239,9 @@ struct FormatPiece {
 
 class Lexer {
 public:
+    // 렉서는 원문을 가리키는 뷰를 보관한다. 마지막 토큰과 위치를 읽을 때까지 호출자가 소스 버퍼를 유지해야 한다.
     explicit Lexer(std::string_view source) : src_(source) {
-        // Tolerate a UTF-8 byte order mark at the very start.
+        // 맨 처음에 오는 UTF-8 바이트 순서 표식을 허용한다.
         if (src_.size() >= 3 && static_cast<unsigned char>(src_[0]) == 0xEF &&
             static_cast<unsigned char>(src_[1]) == 0xBB &&
             static_cast<unsigned char>(src_[2]) == 0xBF) {
@@ -250,24 +251,24 @@ public:
 
     std::size_t token_begin() const { return token_begin_; }
     std::size_t offset() const { return index_; }
-    // Source position just after the most recently lexed text.
+    // 가장 최근에 렉싱한 텍스트 바로 뒤의 소스 위치이다.
     Position position() const { return pos_; }
 
-    // How check mode may continue after the most recent lexical diagnostic.
+    // 가장 최근의 어휘 진단 이후 검사 모드가 어떻게 계속할 수 있는지 나타낸다.
     enum class Fault { None, Byte, Number, String, Fatal };
     Fault fault() const { return fault_; }
 
-    // Skips the rest of the offending lexeme so that lexing after it is exactly what strict
-    // lexing would produce there; false when no such point exists (unterminated text).
+    // 문제가 된 어휘소의 나머지를 건너뛰어 그 뒤의 렉싱이 엄격한 렉싱이 그 위치에서 만들어 낼
+    // 결과와 정확히 같게 한다; 그런 지점이 없으면(종료되지 않은 텍스트) false이다.
     bool resume() {
         switch (std::exchange(fault_, Fault::None)) {
-            case Fault::Byte:  // the whole UTF-8 sequence
+            case Fault::Byte:  // UTF-8 시퀀스 전체
                 do bump(); while (!at_end() && (static_cast<unsigned char>(peek()) & 0xC0) == 0x80);
                 return true;
-            case Fault::Number:  // e.g. the rest of 12abc or 1.2.3
+            case Fault::Number:  // 예: 12abc 또는 1.2.3의 나머지
                 while (!at_end() && (is_ident_char(peek()) || (peek() == '.' && is_digit(peek(1))))) bump();
                 return true;
-            case Fault::String:  // through the closing quote, honouring escapes
+            case Fault::String:  // 이스케이프를 따르며 닫는 따옴표까지
                 while (!at_end()) {
                     const char c = peek();
                     bump();
@@ -280,9 +281,10 @@ public:
         }
     }
 
+    // 공백·주석을 건너뛴 뒤에도 앞 토큰과 붙어 있었는지 기록한다. 단위 표기와 서식 지정에서 이 경계가 필요하다.
     Token next(formatting::Pieces* pieces = nullptr) {
         Token token;
-        fault_ = Fault::Fatal;  // only an unterminated block comment fails here
+        fault_ = Fault::Fatal;  // 여기서는 종료되지 않은 블록 주석만 실패한다
         token.spaced = skip_trivia(pieces);
         fault_ = Fault::None;
         token_begin_ = index_;
@@ -298,7 +300,7 @@ public:
             while (!at_end() && is_ident_char(peek())) bump();
             token.text = std::string(src_.substr(start, index_ - start));
             if (token.text == "f" && !at_end() && peek() == '"') {
-                bump();  // opening quote; the parser scans the body.
+                bump();  // 여는 따옴표; 본문은 파서가 스캔한다.
                 token.kind = Tok::FormatStart;
             } else {
                 token.kind = Tok::Ident;
@@ -356,8 +358,8 @@ public:
                                "'; it is not part of the supported Salus syntax");
     }
 
-    // Scans literal text of a format string up to the next interpolation hole
-    // or the closing quote.  `format_pos` is the position of the leading `f`.
+    // 포맷 문자열의 리터럴 텍스트를 다음 보간 구멍이나 닫는 따옴표까지
+    // 스캔한다.  `format_pos`는 앞에 오는 `f`의 위치이다.
     FormatPiece scan_format_piece(Position format_pos) {
         FormatPiece piece;
         piece.text_pos = pos_;
@@ -400,7 +402,7 @@ public:
         }
     }
 
-    // Consumes the very next source character (no trivia skipped) if it is `c`.
+    // 바로 다음 소스 문자가 `c`이면 그것을 소비한다(트리비아는 건너뛰지 않는다).
     bool take_char(char c) {
         if (!at_end() && peek() == c) {
             bump();
@@ -422,12 +424,12 @@ private:
             ++pos_.line;
             pos_.column = 1;
         } else if ((c & 0xC0) != 0x80) {
-            // Columns count characters: UTF-8 continuation bytes do not advance.
+            // 진단의 열 번호는 유니코드 코드 포인트마다 한 칸씩 센다. UTF-8 후속 바이트는 건너뛴다.
             ++pos_.column;
         }
     }
 
-    // Skips whitespace, `// line` comments and nested `/* block */` comments.
+    // 공백, `// line` 주석, 중첩된 `/* block */` 주석을 건너뛴다.
     bool skip_trivia(formatting::Pieces* pieces) {
         bool skipped = false;
         while (!at_end()) {
@@ -488,7 +490,7 @@ private:
                 syntax_error(pos_, "malformed numeric literal: expected digits after the "
                                    "decimal point, e.g. 1.0");
             }
-            // Otherwise `1.name(...)` is a method call on an integer spelling.
+            // 그렇지 않으면 `1.name(...)`은 정수 철자에 대한 메서드 호출이 된다.
         } else if (peek() == '.' && at_end(1)) {
             bump();
             syntax_error(pos_, "malformed numeric literal: expected digits after the "
@@ -519,7 +521,7 @@ private:
 
     std::string lex_string(Position literal_pos) {
         std::string out;
-        bump();  // opening quote
+        bump();  // 여는 따옴표
         for (;;) {
             if (at_end()) {
                 syntax_error(literal_pos, "unterminated string literal; add a closing '\"'");
@@ -538,10 +540,10 @@ private:
         }
     }
 
-    // Decodes one escape sequence starting at the backslash.
+    // 백슬래시에서 시작하는 이스케이프 시퀀스 하나를 디코딩한다.
     void decode_escape(std::string& out, Position literal_pos) {
         const Position escape_pos = pos_;
-        bump();  // backslash
+        bump();  // 백슬래시
         if (at_end()) {
             syntax_error(literal_pos, "unterminated string literal; add a closing '\"'");
         }
@@ -594,8 +596,8 @@ private:
     Fault fault_ = Fault::None;
 };
 
-struct Stop {};          // Check mode is done: the limit is reached or the rest cannot be lexed.
-struct ItemBoundary {};  // A broken statement ran into the next declaration (a '}' is missing).
+struct Stop {};          // 검사 모드가 끝났다: 한도에 도달했거나 나머지를 렉싱할 수 없다.
+struct ItemBoundary {};  // 깨진 문장이 다음 선언까지 이어졌다('}'가 빠졌다).
 
 std::string describe(const Token& token) {
     switch (token.kind) {
@@ -612,7 +614,7 @@ std::string describe(const Token& token) {
 }
 
 // ---------------------------------------------------------------------------
-// Parser
+// 파서
 // ---------------------------------------------------------------------------
 
 class Parser {
@@ -621,7 +623,7 @@ public:
                     formatting::Pieces* pieces = nullptr)
         : lexer_(source), locations_(locations), pieces_(pieces) { advance(); }
 
-    // Check mode; check_program lexes the first token so that it can be recovered from too.
+    // 검사 모드이다; check_program은 첫 토큰에서도 복구할 수 있도록 첫 토큰을 렉싱한다.
     Parser(std::string_view source, std::vector<Diagnostic>& diagnostics, std::size_t limit)
         : lexer_(source), locations_(nullptr), pieces_(nullptr), diagnostics_(&diagnostics), limit_(limit) {}
 
@@ -638,9 +640,10 @@ public:
         return std::move(statements.front());
     }
 
+    // 파일이 선언으로 바로 시작하면 나머지가 온전히 파싱되는지 먼저 확인한다. 이 경우에만 편집기에 모듈 선언을 추가할 위치를 제공한다.
     void parse_program(Program& program) {
         if (locations_ && (is_word("import") || begins_item())) {
-            // Offer a header only if the rest parses strictly. Keep incomplete files out of the index.
+            // 나머지가 엄격하게 파싱될 때만 헤더를 제공한다. 불완전한 파일은 인덱스에서 제외한다.
             auto& missing = locations_->missing_module;
             const Position first = cur_.pos;
             locations_ = nullptr;
@@ -673,7 +676,7 @@ public:
         }
     }
 
-    // Check mode: parse_program, resuming after broken imports, declarations and statements.
+    // 검사 모드에서는 import, 선언, 문장의 구문 오류를 기록한 뒤 다음 항목부터 파싱을 재개한다.
     void check_program(Program& program) {
         try { advance(); } catch (const Diagnostic& d) { report(d); }
         checked_header([&] { parse_module(program); });
@@ -686,7 +689,7 @@ public:
             groups_.clear();
             braces_ = 0;
             try { parse_item(program); }
-            catch (const ItemBoundary&) { /* cur_ begins the next declaration */ }
+            catch (const ItemBoundary&) { /* cur_는 다음 선언을 시작한다 */ }
             catch (const Diagnostic& d) {
                 report(d);
                 skip_item(saved, first);
@@ -810,7 +813,7 @@ private:
 
     void skip_document_token() {
         if (cur_.kind != Tok::FormatStart) { advance(); return; }
-        // Skip interpolation without indexing identifiers that appear inside it.
+        // 보간 내부에 나타나는 식별자를 인덱싱하지 않고 보간을 건너뛴다.
         Parser skip = *this;
         skip.locations_ = nullptr;
         skip.parse_format();
@@ -818,8 +821,8 @@ private:
         cur_ = std::move(skip.cur_);
     }
 
-    // Restart from a known lexical boundary. Consume the entire attribute stack
-    // so a broken declaration cannot reappear with only its last attribute.
+    // 알려진 어휘 경계에서 다시 시작한다. 속성 스택 전체를 소비하여
+    // 깨진 선언이 마지막 속성만 가진 채 다시 나타나지 않게 한다.
     void skip_broken_item() {
         const Position start = cur_.pos;
         while (is_punct("#[")) {
@@ -840,13 +843,13 @@ private:
         }
     }
 
-    // ----- check-mode recovery ---------------------------------------------
+    // ----- 검사 모드 복구 ---------------------------------------------
     //
-    // Recovery points are the statements of every block, each declaration, and the module
-    // and import declarations.  advance() keeps the delimiters consumed and still open in
-    // groups_, so a resynchronisation knows which groups the broken construct left open.
-    // Skipped text is never reported again except for an unrecoverable lexical error, and
-    // nothing after an error inside a format literal (the lexer is inside it) is checked.
+    // 복구 지점은 모든 블록의 문장, 각 선언, 그리고 module 및 import 선언이다.
+    // advance()는 소비되었지만 아직 열려 있는 구분자를 groups_에 유지하므로,
+    // 재동기화 시 깨진 구문이 어떤 그룹을 열어 둔 채 남겼는지 알 수 있다.
+    // 건너뛴 텍스트는 복구할 수 없는 어휘 오류를 제외하면 다시 보고되지 않으며,
+    // 포맷 리터럴 내부의 오류 뒤에 오는 것(렉서가 그 안에 있다)은 아무것도 검사하지 않는다.
 
     struct Nesting { std::size_t groups, braces; };
     Nesting nesting() const { return {groups_.size(), braces_}; }
@@ -857,7 +860,7 @@ private:
         if (p == "(" || p == "[" || p == "#[" || p == "{") {
             groups_ += p.back();
             if (p == "{") ++braces_;
-        } else if (p == "}") {  // also closes groups left open inside the braces
+        } else if (p == "}") {  // 중괄호 안에서 열린 채 남은 그룹도 닫는다
             if (braces_ == 0) return;
             groups_.resize(groups_.rfind('{'));
             --braces_;
@@ -866,7 +869,7 @@ private:
         }
     }
 
-    // Keeps one diagnostic per position, in source order, and stops at the limit.
+    // 위치마다 진단을 하나씩 소스 순서대로 유지하고, 한도에서 멈춘다.
     void record(const Diagnostic& d) {
         if (diagnostics_->empty() || diagnostics_->back().pos < d.pos) diagnostics_->push_back(d);
         if (diagnostics_->size() >= limit_ || lost_) throw Stop{};
@@ -874,11 +877,11 @@ private:
 
     void report(const Diagnostic& d) {
         record(d);
-        if (lexer_.fault() != Lexer::Fault::None) {  // d is lexical: move past the bad text
+        if (lexer_.fault() != Lexer::Fault::None) {  // d는 어휘 진단이다: 잘못된 텍스트를 지나간다
             if (!lexer_.resume()) throw Stop{};
             skip_advance();
         }
-        if (cur_.kind == Tok::End) throw Stop{};  // further errors would only be about the end
+        if (cur_.kind == Tok::End) throw Stop{};  // 이후 오류는 끝에 관한 것뿐일 것이다
     }
 
     void skip_advance() {
@@ -892,23 +895,24 @@ private:
         }
     }
 
-    // A format literal, interpolations included, is skipped as one token.
+    // 포맷 리터럴은 보간을 포함하여 하나의 토큰으로 건너뛴다.
+    // 오류 복구 도중에는 보간 문자열 안의 진단도 모은 뒤 다음 토큰으로 진행한다. 다음 선언의 진단까지 얻기 위한 경로다.
     void skip_token() {
         if (cur_.kind == Tok::FormatStart) {
             try { checked_format_literal(); }
-            catch (const Diagnostic& d) { record(d); }  // lost_ is set: this stops
-            cur_.kind = Tok::FormatStart;  // not a stale interpolation '}'
+            catch (const Diagnostic& d) { record(d); }  // lost_가 설정되었다: 여기서 멈춘다
+            cur_.kind = Tok::FormatStart;  // 오래된 보간 '}'가 아니다
         }
         skip_advance();
     }
 
-    // A declaration keyword starting a line no further right than the declaration being
-    // recovered most likely begins the next one after a missing '}'.
+    // 복구 중인 선언보다 더 오른쪽에 있지 않은 줄을 시작하는 선언 키워드는
+    // '}'가 빠진 뒤 다음 선언을 시작할 가능성이 가장 높다.
     bool at_item_boundary() const {
         if (!begins_item() || cur_.pos.column > item_column_ || cur_.pos.line <= last_end_.line)
             return false;
         if (!is_word("async")) return true;
-        // An async closure can continue a task call after a line break.
+        // async 클로저는 줄바꿈 뒤에서 task 호출을 이어 갈 수 있다.
         Lexer lookahead = lexer_;
         try {
             const Token next = lookahead.next();
@@ -916,11 +920,11 @@ private:
         } catch (const Diagnostic&) { return false; }
     }
 
-    // `inside` is the nesting just after the opening brace of the block being recovered.
+    // `inside`는 복구 중인 블록의 여는 중괄호 바로 뒤의 중첩 상태이다.
     void recover_statement(const Diagnostic& d, Nesting inside) {
         const bool at_token = d.pos == cur_.pos;
         report(d);
-        // A statement that ended at a line break without its ';' leaves the next one intact.
+        // ';' 없이 줄바꿈에서 끝난 문장은 다음 문장을 그대로 남겨 둔다.
         if (at_token && groups_.size() == inside.groups && cur_.pos.line > last_end_.line &&
             cur_.pos != resumed_) {
             resumed_ = cur_.pos;
@@ -930,11 +934,11 @@ private:
         if (at_item_boundary()) throw ItemBoundary{};
     }
 
-    // Skips through the ';' ending a broken statement, or up to a word that only begins a
-    // statement, the block's '}' or the next declaration.  A ')' or ']' closing the group
-    // around the block means the block lacks its '}': the enclosing statement recovers.
+    // 깨진 문장을 끝내는 ';'까지 건너뛰거나, 문장만 시작하는 단어, 블록의 '}' 또는
+    // 다음 선언 직전까지 건너뛴다.  블록을 감싸는 그룹을 닫는 ')'나 ']'는
+    // 블록에 '}'가 빠졌다는 신호이므로 바깥 문장의 복구 절차에 맡긴다.
     void sync_statement(const Diagnostic& d, Nesting inside) {
-        bool condition = false;  // 'let' after 'if' or 'while' belongs to the condition
+        bool condition = false;  // 'if'나 'while' 뒤의 'let'은 조건에 속한다
         for (;;) {
             if (cur_.kind == Tok::End) throw Stop{};
             if (at_item_boundary()) break;
@@ -957,14 +961,14 @@ private:
         braces_ = inside.braces;
     }
 
-    // Like skip_broken_item, restarting at the declaration's first token, but also stopping
-    // at a declaration that a missing '}' left inside it.
+    // skip_broken_item과 같이 선언의 첫 토큰에서 다시 시작하지만,
+    // '}'가 빠져 그 안에 남겨진 선언에서도 멈춘다.
     void skip_item(const Lexer& saved, const Token& first) {
         lexer_ = saved;
         cur_ = first;
         groups_.clear();
         braces_ = 0;
-        while (is_punct("#[")) {  // the whole attribute stack belongs to the broken item
+        while (is_punct("#[")) {  // 속성 스택 전체가 깨진 항목에 속한다
             skip_advance();
             while (cur_.kind != Tok::End && !begins_item() && !is_punct("]")) skip_token();
             if (!is_punct("]")) return;
@@ -977,7 +981,7 @@ private:
             skip_token();
     }
 
-    // A broken module or import declaration ends at its ';' or the next import or item.
+    // 깨진 module 또는 import 선언은 그 ';'나 다음 import 또는 항목에서 끝난다.
     template <class Step> void checked_header(Step step) {
         try { step(); }
         catch (const Diagnostic& d) {
@@ -990,10 +994,10 @@ private:
         }
     }
 
-    // Saves, sets and restores whether a struct literal `Name { ... }` may
-    // start at the current nesting level.  Only the unparenthesised head of an
-    // 'if', 'match', 'while' or 'for' forbids them; every delimited sub-expression
-    // re-allows them.
+    // 현재 중첩 수준에서 구조체 리터럴 `Name { ... }`이 시작될 수 있는지를
+    // 저장하고 설정한 뒤 복원한다.  괄호로 감싸지 않은
+    // 'if', 'match', 'while', 'for'의 머리 부분만 이를 금지하며, 구분자로 둘러싸인 모든 하위 표현식은
+    // 다시 이를 허용한다.
     class LiteralScope {
     public:
         LiteralScope(Parser& parser, bool allow, std::optional<Position>* record = nullptr)
@@ -1011,7 +1015,8 @@ private:
         std::optional<Position>* previous_;
     };
 
-    // RAII nesting counter for recursive expression productions.
+    // 재귀적 표현식 생성 규칙을 위한 RAII 중첩 카운터이다.
+    // 중첩 한도를 넘으면 생성자에서 올린 깊이를 직접 되돌린다. 생성 중 예외가 나면 이 보호 객체의 소멸자는 호출되지 않는다.
     class DepthGuard {
     public:
         DepthGuard(Parser& parser, Position pos) : parser_(parser) {
@@ -1029,13 +1034,13 @@ private:
         Parser& parser_;
     };
 
-    // ----- token helpers ---------------------------------------------------
+    // ----- 토큰 도우미 ---------------------------------------------------
 
     void advance() {
         last_closed_brace_ = is_punct("}");
-        last_end_ = lexer_.position();  // end of the token being consumed
+        last_end_ = lexer_.position();  // 소비 중인 토큰의 끝
         if (diagnostics_) {
-            Token next = lexer_.next();  // on a lexical error the consumed token stays current
+            Token next = lexer_.next();  // 어휘 오류가 나면 소비한 토큰이 현재 토큰으로 남는다
             track_group();
             cur_ = std::move(next);
             return;
@@ -1049,7 +1054,7 @@ private:
         }
         try { cur_ = lexer_.next(); }
         catch (const Diagnostic& d) {
-            // Preserve complete declarations when lookahead reaches unfinished input.
+            // 미리 보기가 미완성 입력에 도달하면 완전한 선언을 보존한다.
             cur_ = Token{Tok::End, d.pos, {}, false};
         }
     }
@@ -1062,7 +1067,7 @@ private:
         if (pieces_ && cur_.kind != Tok::End) pieces_->back().before = before;
     }
 
-    // Keep complete literal spelling, including escapes, interpolation and UCUM trivia.
+    // 이스케이프, 보간, UCUM 트리비아를 포함한 리터럴 철자 전체를 유지한다.
     void finish_raw(std::size_t count, formatting::Role role) {
         if (!pieces_) return;
         pieces_->resize(count);
@@ -1101,7 +1106,7 @@ private:
         advance();
     }
 
-    // Consumes a non-reserved identifier.
+    // 예약되지 않은 식별자를 소비한다.
     std::string expect_name(std::string_view what) {
         if (cur_.kind != Tok::Ident) unexpected(what);
         if (is_reserved(cur_.text)) {
@@ -1122,15 +1127,15 @@ private:
         unexpected("coordinate frame 'Lps' or 'Ras'");
     }
 
-    // Consumes the optional trailing ',' of a non-empty generic list; the
-    // caller then requires the closing '>'.
+    // 비어 있지 않은 제네릭 목록의 선택적 후행 ','를 소비한다; 그 뒤
+    // 호출자가 닫는 '>'를 요구한다.
     void skip_trailing_comma() {
         if (is_punct(",")) advance();
     }
 
-    // Requires the '>' closing a generic list.  A '>=' token here is split
-    // into '>' and a following '=' (or '==' when another '=' is adjacent), so
-    // `let p: Phi<str>=x;` keeps working now that '>=' is a single token.
+    // 제네릭 목록을 닫는 '>'를 요구한다.  여기서 '>=' 토큰은
+    // '>'와 뒤따르는 '='(인접한 '='가 하나 더 있으면 '==')로 나뉘므로,
+    // '>='가 단일 토큰이 된 지금도 `let p: Phi<str>=x;`가 계속 동작한다.
     void expect_close_angle(std::string_view context) {
         mark(formatting::Role::GenericClose);
         if (is_punct(">")) {
@@ -1144,7 +1149,7 @@ private:
             rest.pos.column += 1;
             rest.spaced = false;
             rest.text = lexer_.take_char('=') ? "==" : "=";
-            last_closed_brace_ = false;  // the consumed half is '>'
+            last_closed_brace_ = false;  // 소비된 절반은 '>'이다
             if (pieces_) {
                 const auto split = pieces_->back().begin + 1;
                 pieces_->back().end = split;
@@ -1165,10 +1170,10 @@ private:
         return name;
     }
 
-    // ----- declarations ----------------------------------------------------
+    // ----- 선언 ----------------------------------------------------
 
-    // Parses `struct Name;` or `struct Name { members }`.  The current token
-    // is the 'struct' keyword (any 'export' has been consumed).
+    // `struct Name;` 또는 `struct Name { members }`를 파싱한다.  현재 토큰은
+    // 'struct' 키워드이다(있다면 'export'는 이미 소비되었다).
     Structure parse_structure(Position start) {
         advance();  // 'struct'
         Structure structure;
@@ -1181,7 +1186,7 @@ private:
         if (is_punct("<")) {
             syntax_error(cur_.pos, "generic structs are not supported in this prototype");
         }
-        if (is_punct(";")) {  // marker struct
+        if (is_punct(";")) {  // 표지 구조체
             extent(structure.pos, start, after_punctuation());
             advance();
             return structure;
@@ -1229,9 +1234,9 @@ private:
         return structure;
     }
 
-    // Parses `enum Name { variants }`.  The current token is the 'enum'
-    // keyword (any 'export' has been consumed).  Variant and field names are
-    // not checked for duplicates here; the checker owns those rules.
+    // `enum Name { variants }`를 구문 분석한다.  현재 토큰은 'enum'
+    // 키워드다(있었다면 'export'는 이미 소비되었다).  변형과 필드 이름의 중복은
+    // 여기서 검사하지 않으며, 그 규칙은 검사기가 맡는다.
     Structure parse_enum(Position start) {
         advance();  // 'enum'
         Structure enumeration;
@@ -1268,8 +1273,8 @@ private:
         return enumeration;
     }
 
-    // Parses one `Name`, `Name(T, ...)` or `Name { field: T, ... }` variant.
-    // Tuple slots are parameters with an empty name positioned at their type.
+    // `Name`, `Name(T, ...)` 또는 `Name { field: T, ... }` 변형 하나를 구문 분석한다.
+    // 튜플 칸은 이름이 비어 있고 자기 타입 위치에 놓인 매개변수다.
     EnumVariant parse_variant() {
         EnumVariant variant;
         variant.name.pos = cur_.pos;
@@ -1315,8 +1320,8 @@ private:
         return variant;
     }
 
-    // Parses `~Name() { ... }` inside struct `structure`.  The current token
-    // is '~'.
+    // 구조체 `structure` 안의 `~Name() { ... }`를 구문 분석한다.  현재 토큰은
+    // '~'다.
     void parse_destructor(Structure& structure) {
         const Position pos = cur_.pos;
         if (structure.destructor) {
@@ -1354,7 +1359,7 @@ private:
         structure.destructor = std::move(destructor);
     }
 
-    // The current token is the 'fn' keyword (any 'export' has been consumed).
+    // 현재 토큰은 'fn' 키워드다(있었다면 'export'는 이미 소비되었다).
     void parse_function(Position start, Function& function) {
         advance();  // 'fn'
 
@@ -1374,7 +1379,7 @@ private:
                 function.params.push_back(std::move(param));
                 if (!is_punct(",")) break;
                 advance();
-                if (is_punct(")")) break;  // optional trailing comma
+                if (is_punct(")")) break;  // 선택적 후행 쉼표
             }
         }
         expect_punct(")", "to close the parameter list");
@@ -1394,8 +1399,8 @@ private:
         if (function.is_test && locations_) locations_->incomplete_tests.erase(function.pos);
     }
 
-    // Parses one `pre(expr)`, `post(expr)` or `post(name: expr)` clause.  The
-    // current token is the contextual 'pre' / 'post' keyword.
+    // `pre(expr)`, `post(expr)` 또는 `post(name: expr)` 절 하나를 구문 분석한다.  현재
+    // 토큰은 문맥 키워드 'pre' / 'post'다.
     Contract parse_contract() {
         Contract contract;
         contract.kind = cur_.text == "pre" ? Contract::Kind::Pre : Contract::Kind::Post;
@@ -1418,9 +1423,9 @@ private:
         return contract;
     }
 
-    // Reports whether the token after cur_ is a single ':' (not '::'), lexing
-    // it through a copy of the lexer so that no input is consumed.  Only valid
-    // when cur_ is an identifier, i.e. the lexer is in ordinary token mode.
+    // cur_ 다음 토큰이 단일 ':'('::'가 아님)인지 알려 주며, 입력을 소비하지 않도록
+    // 렉서 사본으로 그 토큰을 어휘 분석한다.  cur_가 식별자일 때,
+    // 즉 렉서가 일반 토큰 모드에 있을 때만 유효하다.
     bool next_is_single_colon() const {
         Lexer probe = lexer_;
         const Token next = probe.next();
@@ -1438,11 +1443,11 @@ private:
                     unexpected("'}' to close the " + std::string(what));
                 }
                 start_line(formatting::Before::Line);
-                if (is_punct(";")) {  // empty statement
+                if (is_punct(";")) {  // 빈 문장
                     advance();
                     continue;
                 }
-                if (parse_statement(body)) break;  // tail expression ends the block
+                if (parse_statement(body)) break;  // 꼬리 식이 블록을 끝낸다
             } catch (const Diagnostic& d) {
                 if (!diagnostics_) throw;
                 recover_statement(d, inside);
@@ -1454,7 +1459,7 @@ private:
         return end;
     }
 
-    // Returns true when the parsed statement was a tail expression.
+    // 구문 분석한 문장이 꼬리 식이었으면 true를 반환한다.
     bool parse_statement(std::vector<Statement>& body, bool cell = false) {
         Statement stmt;
         stmt.pos = cur_.pos;
@@ -1474,7 +1479,7 @@ private:
             const Position init_pos = cur_.pos;
             std::optional<Position> head_literal;
             {
-                // Only after the initializer do we know whether the conditional-head rule applies.
+                // 초기화 식 뒤에야 조건 머리 규칙이 적용되는지 알 수 있다.
                 LiteralScope head(*this, true, &head_literal);
                 stmt.values.push_back(parse_expression());
             }
@@ -1532,9 +1537,9 @@ private:
             body.push_back(std::move(stmt));
             return true;
         }
-        // A standalone 'if', 'match', 'while', 'for' or block needs no ';'
-        // before the next statement, but only when nothing (postfix, operator,
-        // cast) was applied to it.
+        // 단독 'if', 'match', 'while', 'for' 또는 블록은 다음 문장 앞에 ';'가
+        // 필요 없지만, 거기에 아무것도(후위, 연산자, 캐스트) 적용되지 않았을
+        // 때만 그렇다.
         if ((starts_with_if && (stmt.values.front().kind == Expr::Kind::If ||
                                 stmt.values.front().kind == Expr::Kind::IfLet)) ||
             (starts_with_match && stmt.values.front().kind == Expr::Kind::Match) ||
@@ -1549,10 +1554,10 @@ private:
         unexpected("';' after the expression, or '}' if it is the final value");
     }
 
-    // ----- types -----------------------------------------------------------
+    // ----- 타입 -----------------------------------------------------------
 
-    // After 'as Range', a '<' can compare a value of a user-defined type.
-    // Recognize a delimited type argument without consuming the comparison.
+    // 'as Range' 뒤의 '<'는 사용자 정의 타입 값을 비교할 수 있다.
+    // 비교를 소비하지 않고 구분된 타입 인수를 인식한다.
     bool range_cast_argument() const {
         Lexer probe = lexer_;
         const Token first = probe.next();
@@ -1654,7 +1659,7 @@ private:
                                    "Point3<Lps|Ras>, Affine<From,To>, Phi<str>, Channel<i32>, Range<i32>, AtomicI32, "
                                    "[T; N] and struct names");
         } else {
-            // A user-defined struct or enum name; the checker resolves it.
+            // 사용자 정의 구조체 또는 열거형 이름이며, 검사기가 해석한다.
             if (locations_) locations_->type_names.push_back(FieldName{type.pos, name});
             advance();
             type.name = name;
@@ -1665,7 +1670,7 @@ private:
                 syntax_error(cur_.pos, "qualified type paths are not supported; write the "
                                        "struct name alone");
             }
-            // After 'as', a '<' is a comparison operator, not a generic list.
+            // 'as' 뒤의 '<'는 제네릭 목록이 아니라 비교 연산자다.
             if (!in_cast && is_punct("<")) {
                 syntax_error(cur_.pos, "generic type arguments are not supported on struct "
                                        "type '" + name + "'");
@@ -1674,7 +1679,7 @@ private:
         return type;
     }
 
-    // The checker validates the range after parsing.
+    // 검사기가 구문 분석 후 범위를 검증한다.
     std::string expect_array_length(std::string_view what) {
         if (cur_.kind != Tok::Number || !std::all_of(cur_.text.begin(), cur_.text.end(), is_digit)) {
             unexpected("a nonnegative decimal length for the " + std::string(what));
@@ -1684,9 +1689,10 @@ private:
         return length;
     }
 
-    // Parses `[ ... ]` and returns the unit text without whitespace.  Adjacent
-    // symbols separated only by whitespace keep a single space so that, e.g.,
-    // `[m L]` is never silently read as `mL`.
+    // `[ ... ]`를 구문 분석하고 공백을 뺀 단위 텍스트를 반환한다.  공백으로만
+    // 구분된 인접 기호는 공백 하나를 유지하므로, 예를 들어
+    // `[m L]`이 `mL`로 조용히 읽히는 일은 없다.
+    // 단위 안에서 읽은 여러 토큰을 한 서식 조각으로 묶어 단위 기호와 연산자 사이의 원래 표기를 보존한다.
     std::string parse_unit() {
         const auto count = pieces_ ? pieces_->size() : 0;
         const Position open = cur_.pos;
@@ -1709,11 +1715,11 @@ private:
                 text += cur_.text;
                 previous_was_word = true;
             } else if (is_punct("[")) {
-                // A bracketed UCUM atom such as [degF] inside the unit brackets:
-                // exactly '[' name ']' with no whitespace or comment anywhere
-                // inside, so `[ degF]` or `[deg F]` is never read as [degF].
+                // 단위 대괄호 안의 [degF] 같은 대괄호 UCUM 원자:
+                // 정확히 '[' name ']'이며 안쪽 어디에도 공백이나 주석이 없어야 하므로,
+                // `[ degF]`나 `[deg F]`가 [degF]로 읽히는 일은 없다.
                 if (previous_was_word && cur_.spaced) text += ' ';
-                advance();  // inner '['
+                advance();  // 안쪽 '['
                 if (cur_.kind == Tok::End) {
                     syntax_error(open, "unterminated unit; close it with ']'");
                 }
@@ -1726,8 +1732,8 @@ private:
                                            "unit name; write it exactly, e.g. [degF]");
                 }
                 const std::string full_name = cur_.text;
-                const std::string name = full_name.substr(0, 24);  // for messages
-                advance();  // name
+                const std::string name = full_name.substr(0, 24);  // 메시지용
+                advance();  // 이름
                 if (cur_.kind == Tok::End) {
                     syntax_error(open, "unterminated unit; close it with ']'");
                 }
@@ -1745,7 +1751,7 @@ private:
                 text += full_name;
                 text += ']';
                 previous_was_word = true;
-                // The shared advance below consumes the inner ']'.
+                // 아래의 공통 전진이 안쪽 ']'를 소비한다.
             } else if (cur_.kind == Tok::Punct &&
                        (cur_.text == "/" || cur_.text == "*" || cur_.text == "^" ||
                         cur_.text == "-" || cur_.text == "(" || cur_.text == ")" ||
@@ -1762,14 +1768,14 @@ private:
         }
     }
 
-    // ----- expressions -----------------------------------------------------
+    // ----- 식 -----------------------------------------------------
 
     bool is_assignment_op() const {
         return cur_.kind == Tok::Punct && (cur_.text == "=" || cur_.text == "+=" || cur_.text == "-=" ||
                                            cur_.text == "*=" || cur_.text == "/=");
     }
 
-    // Recursing through the guarded entry also bounds a chain of assignments.
+    // 보호된 진입점을 거쳐 재귀하므로 대입 연쇄도 제한된다.
     Expr parse_expression() {
         DepthGuard guard(*this, cur_.pos);
         Expr target = parse_range();
@@ -1784,15 +1790,15 @@ private:
 
     bool is_range_op() const { return cur_.kind == Tok::Punct && is_range_operator(cur_.text); }
 
-    // A range binds more loosely than '||' and more tightly than assignment.  It is
-    // non-associative and needs both bounds: the forms with an omitted bound are
-    // rejected here (upper) and in parse_primary (lower) rather than misparsed.
+    // 범위는 '||'보다 느슨하고 대입보다 강하게 결합한다.  비결합적이며
+    // 두 경계가 모두 필요하다. 경계를 생략한 형태는 잘못 구문 분석하지 않고
+    // 여기서(상한) 그리고 parse_primary에서(하한) 거부한다.
     Expr parse_range() {
         Expr lower = parse_disjunction();
         if (!is_range_op()) return lower;
         Expr range = make_node(Expr::Kind::Range, cur_.pos, cur_.text);
         mark(formatting::Role::Range);
-        advance();  // '..' or '..='
+        advance();  // '..' 또는 '..='
         if (!begins_operand() && !is_punct("{")) {
             unexpected("an upper bound after '" + range.text + "' (a range needs both bounds, "
                        "e.g. 0" + range.text + "n)");
@@ -1817,6 +1823,7 @@ private:
         return left;
     }
 
+    // '&&'는 비교식보다 낮은 우선순위로 왼쪽 결합 트리를 만든다.
     Expr parse_conjunction() {
         Expr left = parse_comparison();
         while (is_punct("&&")) {
@@ -1828,7 +1835,7 @@ private:
         return left;
     }
 
-    // Creates a node without children (height 1).
+    // 자식이 없는 노드(높이 1)를 만든다.
     static Expr make_node(Expr::Kind kind, Position pos, std::string text) {
         return Expr{kind, pos, std::move(text), {}, {}, 1, {}, {}, {}};
     }
@@ -1837,7 +1844,7 @@ private:
         return cur_.kind == Tok::Punct && is_comparison(cur_.text);
     }
 
-    // Comparisons bind more loosely than arithmetic and are non-associative.
+    // 비교는 산술보다 느슨하게 결합하며 비결합적이다.
     Expr parse_comparison() {
         Expr left = parse_additive();
         if (!is_comparison_op()) return left;
@@ -1853,7 +1860,7 @@ private:
         return left;
     }
 
-    // Parses `{ statements }` as a Block expression positioned at the brace.
+    // `{ statements }`를 중괄호 위치에 놓인 Block 식으로 구문 분석한다.
     Expr parse_block_expr(std::string_view what) {
         DepthGuard guard(*this, cur_.pos);
         Expr block = make_node(Expr::Kind::Block, cur_.pos, {});
@@ -1862,8 +1869,8 @@ private:
         return block;
     }
 
-    // A conditional pattern gives the success block its bindings. Only if-let
-    // needs a fallback arm. A failed while-let leaves the loop.
+    // 조건 패턴은 성공 블록에 바인딩을 준다. if-let만
+    // 대체 갈래가 필요하다. 실패한 while-let은 루프를 벗어난다.
     Expr parse_conditional() {
         const bool loop = is_word("while");
         const Position pos = cur_.pos;
@@ -1881,7 +1888,7 @@ private:
             node.arms.push_back(MatchArm{std::move(patterns), std::nullopt, 1});
         }
         {
-            LiteralScope scope(*this, false); // The brace after the head opens the body.
+            LiteralScope scope(*this, false); // 머리 뒤의 중괄호가 본문을 연다.
             node.args.push_back(parse_expression());
         }
         if (!is_punct("{")) unexpected(loop ? "'{' to open the while block" : "'{' to open the if block");
@@ -1905,11 +1912,11 @@ private:
         return node;
     }
 
-    // Parses `for pattern in iterable { ... }`.  The pattern follows the
-    // let / while-let rules (bare binder, '_', alternatives, no guard); the
-    // iterable is a condition head, so its '{' opens the body.  Whether the
-    // pattern is irrefutable and the iterable a fixed array is the checker's
-    // concern.  'for await' is grammatical but outside the running prototype.
+    // `for pattern in iterable { ... }`를 구문 분석한다.  패턴은
+    // let / while-let 규칙(단순 바인더, '_', 대안, 가드 없음)을 따른다.
+    // iterable은 조건 머리이므로 그 '{'가 본문을 연다.  패턴이 반박 불가능한지,
+    // iterable이 고정 배열인지는 검사기의
+    // 소관이다.  'for await'는 문법상 허용되지만 실행 중인 프로토타입 범위 밖이다.
     Expr parse_for() {
         const Position pos = cur_.pos;
         DepthGuard guard(*this, pos);
@@ -1925,7 +1932,7 @@ private:
         advance();  // 'in'
         node.arms.push_back(MatchArm{std::move(patterns), std::nullopt, 1});
         {
-            LiteralScope scope(*this, false); // The brace after the head opens the body.
+            LiteralScope scope(*this, false); // 머리 뒤의 중괄호가 본문을 연다.
             node.args.push_back(parse_expression());
         }
         if (!is_punct("{")) unexpected("'{' to open the for block");
@@ -1934,8 +1941,8 @@ private:
         return node;
     }
 
-    // Parses a bare 'break' or 'continue' leaf.  Whether it sits inside a loop
-    // is the checker's concern.
+    // 단독 'break' 또는 'continue' 잎을 구문 분석한다.  루프 안에 있는지는
+    // 검사기의 소관이다.
     Expr parse_jump() {
         const bool is_break = is_word("break");
         Expr node = make_node(is_break ? Expr::Kind::Break : Expr::Kind::Continue, cur_.pos, {});
@@ -1946,15 +1953,15 @@ private:
         return node;
     }
 
-    // After 'break' a value is unsupported.  A range operator counts too, so
-    // `break ..5` is not read as a range whose lower bound is the break.
+    // 'break' 뒤의 값은 지원하지 않는다.  범위 연산자도 포함되므로,
+    // `break ..5`는 break를 하한으로 하는 범위로 읽히지 않는다.
     bool begins_break_value() const { return begins_operand() || is_range_op(); }
 
-    // Reports whether cur_ could begin an operand (see parse_unary and
-    // parse_primary).  A '-' or '[' counts, so `break -1` and `break [x]` are
-    // not read as arithmetic or indexing on the break.  Delimiters, other
-    // operators, '.' and 'as' do not, nor does a '{' in a condition, where it
-    // opens the block that follows the condition.
+    // cur_가 피연산자를 시작할 수 있는지 알려 준다(parse_unary와
+    // parse_primary 참고).  '-'나 '['도 포함되므로 `break -1`과 `break [x]`는
+    // break에 대한 산술이나 인덱싱으로 읽히지 않는다.  구분자, 다른
+    // 연산자, '.'와 'as'는 포함되지 않으며, 조건 안의 '{'도 조건 뒤에 오는
+    // 블록을 열므로 포함되지 않는다.
     bool begins_operand() const {
         switch (cur_.kind) {
             case Tok::Number:
@@ -1975,8 +1982,8 @@ private:
         return false;
     }
 
-    // Parses `pattern { '|' pattern }`.  Conditional (let / if-let) patterns
-    // additionally accept a bare name that binds the whole value.
+    // `pattern { '|' pattern }`를 구문 분석한다.  조건(let / if-let) 패턴은
+    // 값 전체를 바인딩하는 단순 이름도 추가로 받는다.
     std::vector<Pattern> parse_alternatives(bool conditional) {
         std::vector<Pattern> patterns;
         patterns.push_back(parse_pattern(conditional));
@@ -1996,6 +2003,7 @@ private:
         }
     }
 
+    // 부호를 리터럴과 함께 넘겨 i32 범위를 검사하므로 최솟값 음수도 표현된다.
     std::int32_t pattern_integer() {
         const Position pos = cur_.pos;
         const bool negative = is_punct("-");
@@ -2029,7 +2037,7 @@ private:
         if (cur_.kind == Tok::FormatStart)
             syntax_error(pos, "use a plain string literal in a pattern");
         if (cur_.kind == Tok::Ident && !is_reserved(cur_.text)) return parse_variant_pattern(conditional);
-        if (conditional && cur_.kind == Tok::Ident) expect_name("a variable name");  // reserved word
+        if (conditional && cur_.kind == Tok::Ident) expect_name("a variable name");  // 예약어
         if (cur_.kind != Tok::Number && !is_punct("-"))
             unexpected(conditional ? "a variable name, boolean, string literal, signed i32 literal, "
                                      "i32 range, qualified variant or '_' pattern"
@@ -2047,10 +2055,10 @@ private:
         return {Pattern::Kind::Integer, pos, lo, inclusive ? end : end - 1};
     }
 
-    // Parses `Type::Variant`, `Type::Variant(a, _)` or
-    // `Type::Variant { field, field: name, field: _, .. }`.  The pattern is
-    // positioned at the type name and records the variant name separately;
-    // resolving either is left to the checker.
+    // `Type::Variant`, `Type::Variant(a, _)` 또는
+    // `Type::Variant { field, field: name, field: _, .. }`를 구문 분석한다.  패턴은
+    // 타입 이름 위치에 놓이고 변형 이름을 따로 기록하며,
+    // 둘의 해석은 검사기에 맡긴다.
     Pattern parse_variant_pattern(bool conditional) {
         Pattern pattern{Pattern::Kind::Variant, cur_.pos};
         const std::string type = expect_name("an enum type name in the pattern");
@@ -2063,7 +2071,7 @@ private:
                                           "type, as in Type::Variant; a bare name binds the "
                                           "whole value");
             }
-            pattern.kind = Pattern::Kind::Binding;  // whole-value binding, at the identifier
+            pattern.kind = Pattern::Kind::Binding;  // 값 전체 바인딩, 식별자 위치
             pattern.path = type;
             return pattern;
         }
@@ -2097,7 +2105,7 @@ private:
             pattern.form = VariantForm::Tuple;
             advance();  // '('
             while (!is_punct(")")) {
-                // A tuple slot has no field name; only the binder is recorded.
+                // 튜플 칸에는 필드 이름이 없으며 바인더만 기록한다.
                 PatternField slot;
                 slot.binder = pattern_binder("a binder name or '_' in the tuple pattern");
                 pattern.fields.push_back(std::move(slot));
@@ -2129,7 +2137,7 @@ private:
                     advance();  // ':'
                     entry.binder = pattern_binder("a binder name or '_' after the field name");
                 } else {
-                    // Shorthand: the field token itself is the binder.
+                    // 축약형: 필드 토큰 자체가 바인더다.
                     entry.binder = entry.field;
                 }
                 pattern.fields.push_back(std::move(entry));
@@ -2144,8 +2152,8 @@ private:
         return pattern;
     }
 
-    // Parses one payload binder: a name, or '_' to discard the slot.  This
-    // stage rejects literal and nested patterns inside a payload.
+    // 페이로드 바인더 하나를 구문 분석한다: 이름, 또는 칸을 버리는 '_'.  이
+    // 단계는 페이로드 안의 리터럴 패턴과 중첩 패턴을 거부한다.
     FieldName pattern_binder(std::string_view what) {
         if (cur_.kind == Tok::Number || cur_.kind == Tok::String ||
             cur_.kind == Tok::FormatStart || is_punct("-") || is_word("true") ||
@@ -2204,9 +2212,9 @@ private:
         return node;
     }
 
-    // Records the height of a node whose children are complete and rejects it
-    // when it exceeds kMaxTreeHeight.  Children were sealed when built, so this
-    // is O(number of children) and the whole tree costs O(number of nodes).
+    // 자식이 완성된 노드의 높이를 기록하고, kMaxTreeHeight를 넘으면
+    // 거부한다.  자식은 만들어질 때 봉인되었으므로 이는
+    // O(자식 수)이고 트리 전체 비용은 O(노드 수)다.
     static void seal(Expr& expr) {
         int child_height = 0;
         for (const Expr& child : expr.args) {
@@ -2337,7 +2345,7 @@ private:
         return receiver;
     }
 
-    // Parses `( [expr {, expr} [,]] )`, appending to `args`.
+    // `( [expr {, expr} [,]] )`를 구문 분석해 `args`에 덧붙인다.
     void parse_arguments(std::vector<Expr>& args) {
         LiteralScope scope(*this, true);
         expect_punct("(", "to open the argument list");
@@ -2349,7 +2357,7 @@ private:
             args.push_back(parse_expression());
             if (!is_punct(",")) break;
             advance();
-            if (is_punct(")")) break;  // optional trailing comma
+            if (is_punct(")")) break;  // 선택적 후행 쉼표
         }
         expect_punct(")", "to close the argument list");
     }
@@ -2381,7 +2389,7 @@ private:
                 if (cur_.text == "for") return parse_for();
                 if (cur_.text == "break" || cur_.text == "continue") return parse_jump();
                 if (cur_.text == "self") {
-                    // The checker decides where 'self' is in scope.
+                    // 'self'가 어디서 유효 범위에 있는지는 검사기가 정한다.
                     Expr self = make_node(Expr::Kind::Name, pos, cur_.text);
                     advance();
                     if (is_punct("::") || is_punct("(")) {
@@ -2418,8 +2426,8 @@ private:
         unexpected("an expression");
     }
 
-    // Parses an array literal `[]`, `[a, b,]` or a repeat `[value; N]`.  The
-    // current token is the opening '['; the node is positioned there.
+    // 배열 리터럴 `[]`, `[a, b,]` 또는 반복 `[value; N]`을 구문 분석한다.  현재
+    // 토큰은 여는 '['이며 노드는 그 위치에 놓인다.
     Expr parse_array() {
         const Position pos = cur_.pos;
         DepthGuard guard(*this, pos);
@@ -2443,7 +2451,7 @@ private:
         array.args.push_back(std::move(first));
         while (is_punct(",")) {
             advance();
-            if (is_punct("]")) break;  // optional trailing comma
+            if (is_punct("]")) break;  // 선택적 후행 쉼표
             array.args.push_back(parse_expression());
         }
         expect_punct("]", "to close the array literal");
@@ -2451,19 +2459,19 @@ private:
         return array;
     }
 
-    // Parses a name or a call path such as `io::println` or
-    // `Point3::<Lps>::new`, normalised without whitespace.  A qualified path
-    // keeps its full text as a Call (`Shape::Circle(r)`), a Name for a unit
-    // variant (`Shape::Empty`) or a Construct for a record variant
-    // (`Shape::Box { w, h }`); navigation maps the node to its last segment.
+    // 이름 또는 `io::println`이나
+    // `Point3::<Lps>::new` 같은 호출 경로를 공백 없이 정규화해 구문 분석한다.  한정 경로는
+    // 전체 텍스트를 유지하며 Call(`Shape::Circle(r)`), 단위 변형이면 Name
+    // (`Shape::Empty`), 레코드 변형이면 Construct
+    // (`Shape::Box { w, h }`)가 된다. 탐색은 노드를 마지막 세그먼트에 대응시킨다.
     Expr parse_path() {
         const Position pos = cur_.pos;
         std::string path = expect_name("a name");
         std::string last_segment = path;
         Position last_pos = pos;
         bool qualified = false;
-        bool generic = false;          // the path contains '::<...>'
-        bool generic_pending = false;  // generic args not yet followed by '::name'
+        bool generic = false;          // 경로에 '::<...>'가 들어 있다
+        bool generic_pending = false;  // 아직 '::name'이 뒤따르지 않은 제네릭 인수
 
         while (is_punct("::")) {
             qualified = true;
@@ -2508,9 +2516,9 @@ private:
             syntax_error(pos, "qualified path '" + path + "' must be called; add an "
                               "argument list such as '()'");
         }
-        // An uncalled qualified path names an enum variant: a record variant
-        // when initialisers follow, otherwise a unit variant value.  It obeys
-        // the same struct literal rule as an unqualified name.
+        // 호출되지 않은 한정 경로는 열거형 변형을 가리킨다. 초기화 식이 뒤따르면
+        // 레코드 변형이고, 그렇지 않으면 단위 변형 값이다.  한정되지 않은 이름과
+        // 같은 구조체 리터럴 규칙을 따른다.
         if (locations_ && qualified) locations_->names.emplace(pos, last_pos);
         if (is_punct("{")) {
             if (allow_struct_literal_) {
@@ -2526,7 +2534,7 @@ private:
         return make_node(Expr::Kind::Name, pos, std::move(path));
     }
 
-    // A timed scope has an ordinary deadline expression before the closure.
+    // 시간 제한 범위에는 클로저 앞에 일반 마감 시한 식이 있다.
     Expr parse_task_scope(Position pos, const std::string& path) {
         DepthGuard guard(*this, pos);
         LiteralScope literals(*this, true);
@@ -2552,8 +2560,8 @@ private:
         return node;
     }
 
-    // With cur_ at '{', reports whether the following tokens are `ident :`
-    // (a named field initialiser, which can never begin a block statement).
+    // cur_가 '{'에 있을 때, 뒤따르는 토큰이 `ident :`인지 알려 준다
+    // (이름 있는 필드 초기화로, 블록 문장을 시작할 수 없다).
     bool brace_opens_named_initializer() const {
         Lexer probe = lexer_;
         const Token first = probe.next();
@@ -2562,8 +2570,8 @@ private:
         return second.kind == Tok::Punct && second.text == ":";
     }
 
-    // Parses `Name { field: expr, shorthand, }`.  The current token is the
-    // opening brace; `pos` is the position of the struct name.
+    // `Name { field: expr, shorthand, }`를 구문 분석한다.  현재 토큰은
+    // 여는 중괄호이고, `pos`는 구조체 이름의 위치다.
     Expr parse_construct(Position pos, std::string name) {
         DepthGuard guard(*this, cur_.pos);
         LiteralScope scope(*this, true);
@@ -2578,7 +2586,7 @@ private:
                 advance();
                 node.args.push_back(parse_expression());
             } else {
-                // Shorthand: initialised by the variable of the same name.
+                // 축약형: 같은 이름의 변수로 초기화된다.
                 node.args.push_back(make_node(Expr::Kind::Name, field.pos, field.name));
             }
             node.fields.push_back(std::move(field));
@@ -2593,17 +2601,17 @@ private:
         return node;
     }
 
-    // Parses an f"..." literal.  The current token is FormatStart and the
-    // lexer sits just after the opening quote; nothing beyond has been lexed.
+    // f"..." 리터럴을 구문 분석한다.  현재 토큰은 FormatStart이고
+    // 렉서는 여는 따옴표 바로 뒤에 있으며, 그 너머는 아직 어휘 분석하지 않았다.
     Expr parse_format() {
         Expr format = diagnostics_ ? checked_format_literal() : format_literal();
-        cur_.kind = Tok::FormatStart;  // consume the literal: a hole's '}' is inside it
-        advance();  // token after the closing quote
+        cur_.kind = Tok::FormatStart;  // 리터럴을 소비한다: 구멍의 '}'는 그 안에 있다
+        advance();  // 닫는 따옴표 뒤의 토큰
         return format;
     }
 
-    // Check mode reads a format literal strictly, without recovery or group tracking.  A
-    // failure leaves the lexer inside the literal, so nothing after it can be checked.
+    // 검사 모드는 복구나 그룹 추적 없이 서식 리터럴을 엄격하게 읽는다.
+    // 실패하면 렉서가 리터럴 안에 남으므로 그 뒤의 어떤 것도 검사할 수 없다.
     Expr checked_format_literal() {
         auto* const diagnostics = std::exchange(diagnostics_, nullptr);
         try {
@@ -2617,7 +2625,7 @@ private:
         }
     }
 
-    // Leaves cur_ stale (the FormatStart or the last hole's '}') at the closing quote.
+    // 닫는 따옴표에서 cur_를 갱신하지 않은 채(FormatStart 또는 마지막 구멍의 '}') 둔다.
     Expr format_literal() {
         const auto count = pieces_ ? pieces_->size() : 0;
         const Position pos = cur_.pos;
@@ -2636,7 +2644,7 @@ private:
                 return format;
             }
 
-            advance();  // first token inside the hole
+            advance();  // 구멍 안의 첫 토큰
             if (is_punct("}")) {
                 syntax_error(cur_.pos, "empty interpolation '{}' in format string; put an "
                                        "expression inside or write '{{' for a literal brace");
@@ -2655,7 +2663,7 @@ private:
                 unexpected("'}' to close the interpolation (format specifiers are not "
                            "supported)");
             }
-            // The lexer now sits just after '}'; continue scanning literal text.
+            // 이제 렉서는 '}' 바로 뒤에 있다. 리터럴 텍스트 스캔을 계속한다.
         }
     }
 
@@ -2663,23 +2671,23 @@ private:
     navigation::Syntax* locations_;
     formatting::Pieces* pieces_;
     Token cur_;
-    Position last_end_{};  // exclusive end of the most recently consumed token
-    bool last_closed_brace_ = false;  // the most recently consumed token was a literal '}'
+    Position last_end_{};  // 가장 최근에 소비한 토큰의 배타적 끝
+    bool last_closed_brace_ = false;  // 가장 최근에 소비한 토큰이 리터럴 '}'였다
     int depth_ = 0;
-    bool allow_struct_literal_ = true;  // false only in an unparenthesised if/match/while head
+    bool allow_struct_literal_ = true;  // 괄호로 감싸지 않은 if/match/while 머리에서만 false다
     std::optional<Position>* head_literal_ = nullptr;
-    // Check mode only.
+    // 검사 모드 전용이다.
     std::vector<Diagnostic>* diagnostics_ = nullptr;
     std::size_t limit_ = 0;
-    std::string groups_;       // '(', '[' (also for '#[') and '{' consumed and still open
-    std::size_t braces_ = 0;   // '{' entries in groups_
-    int item_column_ = 1;      // column of the declaration being parsed
-    Position resumed_{0, 0};   // last statement taken at a line start without skipping
-    bool lost_ = false;        // a format literal failed with the lexer inside it
+    std::string groups_;       // 소비되었고 아직 열려 있는 '(', '['('#['에도 해당) 및 '{'
+    std::size_t braces_ = 0;   // groups_ 안의 '{' 항목 수
+    int item_column_ = 1;      // 파싱 중인 선언의 열
+    Position resumed_{0, 0};   // 건너뛰지 않고 줄 시작에서 취한 마지막 문장
+    bool lost_ = false;        // 렉서가 서식 리터럴 안에 있는 채로 그 리터럴이 실패했다
 };
 
 // ---------------------------------------------------------------------------
-// Project manifests (.salproj); see project.hpp for the grammar.
+// 프로젝트 매니페스트(.salproj)이다. 문법은 project.hpp를 참고한다.
 // ---------------------------------------------------------------------------
 
 [[noreturn]] void project_error(Position pos, std::string message) {
@@ -2688,6 +2696,7 @@ private:
 
 } // namespace
 
+// 매니페스트도 소스 Lexer를 재사용해 주석·BOM 처리가 같다. 중복 키는 오류다.
 project::Manifest project::parse(std::string_view source) {
     Lexer lexer(source);
     std::optional<std::string> entry, checks, requirements;
@@ -2742,7 +2751,7 @@ Program parse_for_check(std::string_view source, std::vector<Diagnostic>& diagno
     Program program;
     Parser parser(source, diagnostics, limit);
     try { parser.check_program(program); }
-    catch (const Stop&) { /* limit reached, or the rest cannot be lexed soundly */ }
+    catch (const Stop&) { /* 한도에 도달했거나 나머지를 건전하게 렉싱할 수 없다 */ }
     return program;
 }
 
@@ -2756,7 +2765,7 @@ formatting::Pieces formatting::parse_pieces(std::string_view source) {
 Program navigation::parse_document(std::string_view source, Syntax& locations) {
     Program program;
     try { Parser(source, &locations).parse_program(program); }
-    catch (const Diagnostic&) { /* Completed declarations still belong to this edit. */ }
+    catch (const Diagnostic&) { /* 완료된 선언은 여전히 이 편집에 속한다. */ }
     return program;
 }
 

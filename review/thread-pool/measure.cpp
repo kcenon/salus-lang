@@ -1,4 +1,4 @@
-// Standalone review of the upstream C++ pool. Rows are synthetic and independent.
+// 업스트림 C++ 풀을 독립적으로 검토한다. 행은 합성 데이터이며 서로 독립적이다.
 #include <kcenon/thread/core/job_queue.h>
 #include <kcenon/thread/core/thread_pool.h>
 #include <kcenon/thread/core/thread_pool_builder.h>
@@ -72,7 +72,8 @@ void report_builder_capacity() {
     stop_pool(*pool);
 }
 
-// Hold the only worker until one job fills the only queue slot.
+// 작업 하나가 유일한 큐 슬롯을 채울 때까지 유일한 워커를 붙잡아 둔다.
+// 대기열을 채운 상태에서 추가 작업의 수용 여부를 실제로 관찰한다. 설정에 쓴 용량과 실효 제한을 구별하기 위한 시험이다.
 void check_bounded_admission() {
     std::promise<void> started;
     auto started_signal = started.get_future();
@@ -102,6 +103,7 @@ void check_bounded_admission() {
     stop_pool(*pool);
 }
 
+// 같은 계산 구간을 잡 크기만 바꿔 나누고 부분 결과를 더한다. 분할 횟수와 무관하게 검산값은 같아야 한다.
 std::uint64_t batch(thread_pool& pool, unsigned grain, std::uint64_t seed) {
     std::vector<std::future<std::uint64_t>> results;
     results.reserve((rows + grain - 1) / grain);

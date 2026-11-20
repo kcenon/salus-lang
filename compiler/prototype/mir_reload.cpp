@@ -29,6 +29,7 @@ std::shared_ptr<int> LiveCode::retain_async(const std::string& name) {
     return lease;
 }
 
+// 파일 해시와 인터페이스 호환 여부를 확인하고 새 판을 게시한다. 실행 중인 프레임이 가리키는 이전 판은 참조가 남는 동안 보존한다.
 ReloadResult LiveCode::reload(std::string_view expected_hash, const DebugSite* site) {
     if (locked_) return {"replay", {}, {}};
     const auto source = cli::read_file(path_);
@@ -47,7 +48,7 @@ ReloadResult LiveCode::reload(std::string_view expected_hash, const DebugSite* s
         }
         const Module& code = *module;
         auto next = std::make_shared<CodeRevision>(code, std::move(module), current().id + 1, fresh, *source);
-        // All potentially throwing work happens before replacing the running dispatch table.
+        // 실행 중인 디스패치 테이블을 교체하기 전에 예외를 던질 수 있는 모든 작업을 수행한다.
         std::erase_if(versions_, [](const auto& entry) { return entry.second.expired(); });
         versions_.insert_or_assign(next->id, next);
         if (log_) log_->push_back({site ? site->task : 0, site ? site->revision : current().id,

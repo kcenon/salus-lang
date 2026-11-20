@@ -14,15 +14,15 @@ namespace {
     throw Diagnostic{pos, "E_MIR", "the MIR backend does not yet support " + what};
 }
 
-// Static display suffix of a value: the unit of a quantity, else empty.
+// 값의 정적 표시 접미사: 수량이면 그 단위, 아니면 빈 값이다.
 std::string unit_suffix(const detail::Type& type) {
     if (type.kind == detail::Kind::Number && !type.unit.symbols.empty()) return unit_text(type.unit);
     return {};
 }
 
-// Both engines receive the same element type and logical length, including
-// when an array is passed to a function or is itself an element. The common
-// checker resolves units; only an explicit conversion or display needs them at run time.
+// 두 엔진은 배열이 함수에 전달되거나 그 자체가 원소인 경우를 포함해
+// 같은 원소 타입과 논리적 길이를 받는다. 단위는 공통 검사기가 해석하며,
+// 실행 시간에는 명시적 변환이나 표시에서만 필요하다.
 class Types {
 public:
     using FunctionIds = std::unordered_map<const salus::Function*, Index>;
@@ -46,10 +46,10 @@ public:
         case Kind::Channel: module_.tasks = true; return Type::Channel;
         case Kind::TaskScope: return Type::TaskScope;
         case Kind::Atomic: module_.tasks = true; return Type::Atomic;
-        // Spatial values are plain Copy scalars; the frame is part of the MIR type.
+        // 공간 값은 단순한 Copy 스칼라이며, 프레임은 MIR 타입의 일부다.
         case Kind::Point: return type.frame == detail::Frame::Lps ? Type::PointLps : Type::PointRas;
         case Kind::Affine:
-            // The common checker rejects a transform from a frame onto itself.
+            // 공통 검사기는 프레임에서 자기 자신으로 가는 변환을 거부한다.
             if (type.frame == type.target) unsupported(pos, "this affine transform type");
             return type.frame == detail::Frame::Lps ? Type::AffineLpsRas : Type::AffineRasLps;
         case Kind::Array: {
@@ -104,11 +104,12 @@ public:
             bool cancellable, bool debug)
         : analysis_(analysis), ids_(ids), types_(types), fn_(fn), cancellable_(cancellable), debug_(debug) {}
 
+    // 본문에서 아직 대상을 모르는 취소 분기를 모아 함수의 정리 경로에 연결한다. 소유 값과 반환 예정 값도 이 경로에서 정리한다.
     void body(const salus::Function& decl) {
         lower_body(decl);
         if (escape_.empty()) return;
 
-        // Cancellation leaving the function: normal drops, then a distinct exit.
+        // 함수를 떠나는 취소: 정상 drop을 수행한 뒤 별도의 출구로 나간다.
         for (Index jump : escape_) fn_.code[jump].target = fn_.code.size();
         std::vector<Index> slots;
         for (auto it = fn_.owners.rbegin(); it != fn_.owners.rend(); ++it)
@@ -119,10 +120,10 @@ public:
     }
 
 private:
-    // -- Debug lowering: source sites and the bindings they observe ----------
-    // Without debug lowering none of these emit code or metadata.
+    // -- 디버그 낮추기: 소스 지점과 그 지점이 관찰하는 바인딩 ----------
+    // 디버그 낮추기가 없으면 이들 중 어느 것도 코드나 메타데이터를 생성하지 않는다.
 
-    // Restores the visible bindings when a lexical scope ends.
+    // 어휘 스코프가 끝나면 보이는 바인딩을 복원한다.
     class Visible {
     public:
         explicit Visible(Index& head) : head_(head), saved_(head) {}
@@ -135,13 +136,13 @@ private:
         Index saved_;
     };
 
-    // Marks the start of a reachable source statement or contract, even one
-    // whose expression lowers to no instruction at all.
+    // 도달 가능한 소스 문장이나 계약의 시작을 표시한다. 식이 명령어로 전혀
+    // 낮춰지지 않는 경우에도 그렇다.
     void site(Position pos) {
         if (debug_ && live_) fn_.code[append(Op::Site, pos)].target = visible_;
     }
 
-    // Makes a binding visible to the following sites of its lexical scope.
+    // 바인딩을 그 어휘 스코프의 이후 지점에서 보이게 한다.
     void bind(const std::string& name, Index slot, const detail::Type& type) {
         if (!debug_) return;
         fn_.bindings.push_back({name, slot, visible_, detail::type_spelling(type), unit_suffix(type)});
@@ -160,7 +161,7 @@ private:
         if (has_post_ || types_.owns(fn_.result)) result_ = slot(fn_.result);
         if (types_.owns(fn_.result)) {
             fn_.protected_result = result_;
-            active_.clear(); // Kept through body cleanup and postconditions.
+            active_.clear(); // 본문 정리와 사후조건을 거치는 동안 유지된다.
         }
         for (const Contract& clause : decl.contracts) {
             if (clause.kind == Contract::Kind::Pre) guard(clause, params, "pre");
@@ -170,7 +171,7 @@ private:
         if (live_) exit(tail, decl.body.empty() ? decl.pos : decl.body.back().pos);
         if (!has_post_) return;
 
-        // All explicit returns and fallthrough reach the same postconditions.
+        // 모든 명시적 반환과 흘러내림은 같은 사후조건에 도달한다.
         for (Index jump : exits_) fn_.code[jump].target = fn_.code.size();
         live_ = true;
         for (const Contract& clause : decl.contracts) {
@@ -186,8 +187,9 @@ private:
         finish_return(decl.pos, result_);
     }
 
-    // After a potentially suspending operation, leave for the current
-    // cancellation handler. Only async functions propagate out of the frame.
+    // 일시 중단될 수 있는 연산 뒤에는 현재 취소 처리기로 떠난다.
+    // async 함수만 프레임 밖으로 전파한다.
+    // 취소 여부를 확인하는 명령을 현재 핸들러 목록에 넣어 둔다. 정리 코드의 주소가 정해진 뒤 분기 대상을 채운다.
     void check(Position pos) {
         if (!cancellable_ || !live_) return;
         handler_->push_back(append(Op::JumpCancelled, pos));
@@ -196,7 +198,7 @@ private:
     Index task_scope(const Expr& e, Scope& scope) {
         const bool timed = e.kind == Expr::Kind::Timeout;
         Index deadline = none;
-        if (timed) { // Evaluated once, in the enclosing scope.
+        if (timed) { // 둘러싼 스코프에서 한 번 평가된다.
             deadline = expression(e.args.front(), scope);
             if (!live_) return none;
         }
@@ -220,7 +222,7 @@ private:
         }
         handler_ = outer;
 
-        // Cancellation cleanup covers every owner allocated inside the scope.
+        // 취소 정리는 스코프 안에서 할당된 모든 소유자를 다룬다.
         std::vector<Index> cleanup(fn_.owners.rbegin(), fn_.owners.rend() - owners);
         Index skip = none;
         if (!inner.empty()) {
@@ -306,9 +308,10 @@ private:
         return none;
     }
 
+    // 같은 소스 위치와 바인딩 집합의 정지 지점이 바로 앞에 있으면 재사용한다. 반복할 때 중단점이 중복 발동하지 않게 한다.
     Index loop_site(Position pos) {
         const Index head = fn_.code.size();
-        // A standalone statement already has a site with these bindings.
+        // 단독 문장에는 이미 이 바인딩을 가진 지점이 있다.
         if (debug_ && head && fn_.code.back().op == Op::Site && fn_.code.back().pos == pos &&
             fn_.code.back().target == visible_) return head - 1;
         site(pos);
@@ -372,7 +375,7 @@ private:
         const Index value = expression(iterable, scope);
         if (!live_) { active_.resize(base); return none; }
         copy(snapshot, value, iterable.pos);
-        close(iteration, iterable.pos); // Only the snapshot outlives the iterable expression.
+        close(iteration, iterable.pos); // 반복 가능 식보다 오래 사는 것은 스냅숏뿐이다.
 
         Index index = none, end = none, one = none;
         if (!range) {
@@ -383,8 +386,8 @@ private:
             fn_.code[append(Op::Integer, e.pos, end)].integer = sequence.length;
             fn_.code[append(Op::Integer, e.pos, one)].integer = 1;
         }
-        // The statement site precedes iterable evaluation. On the back edge revisit
-        // that source position without evaluating the iterable or stopping twice.
+        // 문장 지점은 반복 가능 식의 평가보다 앞선다. 역방향 간선에서는 반복 가능 식을
+        // 평가하거나 두 번 멈추지 않고 그 소스 위치를 다시 방문한다.
         const Index enter = debug_ ? append(Op::Jump, e.pos) : none;
         const Index head = fn_.code.size();
         site(e.pos);
@@ -426,7 +429,7 @@ private:
         for (Index jump : targets.exits) fn_.code[jump].target = fn_.code.size();
         active_.resize(iteration);
         live_ = true;
-        close(base, e.pos); // Drops unvisited move-only elements on break or exhaustion.
+        close(base, e.pos); // break나 소진 시 방문하지 않은 이동 전용 원소를 drop한다.
         return none;
     }
 
@@ -458,8 +461,8 @@ private:
     }
 
     Index statements(const std::vector<Statement>& stmts, Scope& scope, Type type, Position pos) {
-        // Results survive block cleanup. A let binding likewise outlives the
-        // temporaries created by its initializer, even if a destructor panics.
+        // 결과는 블록 정리 후에도 살아남는다. let 바인딩도 마찬가지로 소멸자가 패닉하더라도
+        // 초기화 식이 만든 임시 값보다 오래 산다.
         const Index saved = types_.owns(type) ? slot(type) : none;
         const Index block = active_.size();
         const Visible restore(visible_);
@@ -488,7 +491,7 @@ private:
             }
             case Statement::Kind::Tail: tail = v; break;
             case Statement::Kind::Expression: break;
-            case Statement::Kind::LetElse: break; // Already lowered above with its own temporary scope.
+            case Statement::Kind::LetElse: break; // 위에서 자체 임시 스코프와 함께 이미 낮춰졌다.
             case Statement::Kind::Return:
                 exit(v, st.pos);
                 active_.resize(block);
@@ -501,6 +504,7 @@ private:
         return saved == none ? tail : saved;
     }
 
+    // 살아 있는 각 분기에서 나온 값을 공통 결과 슬롯에 복사한다. 반환 등으로 이미 빠져나간 분기에서는 값을 읽지 않는다.
     Index branch(const Expr& e, Scope& scope, Type type) {
         const Index condition = expression(e.args[0], scope);
         if (!live_) return none;
@@ -524,7 +528,7 @@ private:
         return result;
     }
 
-    // The caller patches the comparison's success and failure edges.
+    // 호출자가 비교의 성공 간선과 실패 간선을 패치한다.
     Index compare_branch(Index subject, Index literal, Position pos, const char* op) {
         const Index test = slot(Type::Bool);
         fn_.code[append(Op::Binary, pos, test, {subject, literal})].text = op;
@@ -543,8 +547,8 @@ private:
         branches.clear();
     }
 
-    // A successful alternative jumps to the one shared guard/body. Failed
-    // comparisons fall through to the next alternative or the next arm.
+    // 성공한 대안은 공유되는 하나의 guard/본문으로 점프한다. 실패한
+    // 비교는 다음 대안이나 다음 arm으로 흘러내린다.
     void match_patterns(Index subject, const std::vector<Pattern>& patterns, std::vector<Index>& misses) {
         std::vector<Index> hits;
         for (const Pattern& p : patterns) {
@@ -572,6 +576,7 @@ private:
         for (Index at : hits) fn_.code[at].target = fn_.code.size();
     }
 
+    // 데이터를 담은 열거형은 활성 변형 태그를 먼저 읽는다. 정수·불리언 등은 원래 값을 바로 패턴과 비교한다.
     Index pattern_tag(const Expr& init, Index subject) {
         return pattern_tag(analysis_.exprs.at(&init).type, subject, init.pos);
     }
@@ -602,7 +607,7 @@ private:
 
     void project(const std::vector<Pattern>& patterns, const std::vector<Index>& slots, Index subject, Index tag, bool guard) {
         if (slots.empty()) return;
-        // Alternatives share the same locals but may project different offsets.
+        // 대안들은 같은 지역 변수를 공유하지만 서로 다른 오프셋을 투영할 수 있다.
         std::vector<Index> exits;
         for (const Pattern& p : patterns) {
             const auto& info = analysis_.patterns.at(&p);
@@ -633,7 +638,7 @@ private:
 
     void pattern_let(const Statement& st, Scope& scope) {
         const auto slots = binding_slots(st.patterns.front());
-        const Index temps = active_.size(); // The bound locals survive initializer cleanup.
+        const Index temps = active_.size(); // 바인딩된 지역 변수는 초기화 식 정리 후에도 살아남는다.
         const Expr& init = st.values.front();
         const Index subject = expression(init, scope);
         if (!live_) return;
@@ -647,7 +652,7 @@ private:
             patch_misses(misses);
             drop_from(temps, st.pos);
             active_.resize(temps);
-            expression(st.values[1], scope); // The failure path diverges and sees only the outer names.
+            expression(st.values[1], scope); // 실패 경로는 발산하며 바깥 이름만 본다.
             fn_.code[success].target = fn_.code.size();
             live_ = true;
         }
@@ -671,7 +676,7 @@ private:
         std::vector<Index> exits, misses;
         for (const MatchArm& arm : e.arms) {
             patch_misses(misses);
-            // Exhaustiveness proves that reaching the last arm implies a match.
+            // 완전성 검사는 마지막 arm에 도달하면 일치함을 증명한다.
             const bool fallback = &arm == &e.arms.back();
             if (!fallback) match_patterns(tag, arm.patterns, misses);
             else if (conditional) drop_from(head, e.pos);
@@ -720,22 +725,22 @@ private:
         const Index left = expression(e.args[0], scope);
         if (!live_) return none;
         const Index result = slot(Type::Bool);
-        copy(result, left, e.pos); // The left value is also the result on the bypass path.
+        copy(result, left, e.pos); // 왼쪽 값은 우회 경로에서의 결과이기도 하다.
         const Index at = append(Op::Branch, e.pos, none, {left});
         const Index rhs = fn_.code.size();
-        // Right-hand temporaries belong to the enclosing statement. A bypassed
-        // owning slot stays empty and ordinary statement cleanup skips it.
+        // 오른쪽 임시 값은 둘러싼 문장에 속한다. 우회된
+        // 소유 슬롯은 빈 채로 남고 일반 문장 정리는 이를 건너뛴다.
         const Index right = expression(e.args[1], scope);
         if (live_) copy(result, right, e.pos);
         const Index end = fn_.code.size();
         const bool conjunction = e.text == "&&";
         fn_.code[at].target = conjunction ? rhs : end;
         fn_.code[at].otherwise = conjunction ? end : rhs;
-        live_ = true; // Even a right operand that returns leaves the bypass path live.
+        live_ = true; // 반환하는 오른쪽 피연산자라도 우회 경로는 살아 있게 남긴다.
         return result;
     }
 
-    // Static display suffix of a shown value: the unit of a quantity, else empty.
+    // 표시되는 값의 정적 표시 접미사: 수량이면 그 단위, 아니면 빈 값이다.
     std::string display_unit(const Expr& shown_expr) const {
         return unit_suffix(analysis_.exprs.at(&shown_expr).type);
     }
@@ -762,7 +767,7 @@ private:
             if (meta.variant) fn_.code[at].integer = meta.variant->tag;
             return dst;
         }
-        if (meta.i32_literal) { // Includes the single signed literal -2147483648.
+        if (meta.i32_literal) { // 단일 부호 리터럴 -2147483648을 포함한다.
             const Index dst = slot(Type::I32);
             const Index at = append(Op::Integer, e.pos, dst);
             fn_.code[at].integer = *meta.i32_literal;
@@ -799,7 +804,7 @@ private:
         case K::Name: {
             const Index* local = scope.find(e.text);
             if (!local) throw std::logic_error("checked local missing during MIR lowering");
-            // Capture a Copy var before evaluating later operands that can write it.
+            // Copy var를 쓸 수 있는 이후 피연산자를 평가하기 전에 그 값을 포착한다.
             if (types_.owns(type) ? !borrow : meta.mutable_binding) {
                 const Index value = slot(type);
                 copy(value, *local, e.pos);
@@ -824,8 +829,8 @@ private:
         default: unsupported(e.pos, "this expression");
         }
 
-        // Complete one operand before lowering the next, including any early
-        // return nested inside an argument or a block expression.
+        // 다음 피연산자를 낮추기 전에 한 피연산자를 완료한다. 인자나 블록 식 안에
+        // 중첩된 조기 반환도 포함한다.
         std::vector<Index> args;
         if (meta.method == detail::Method::Spawn || meta.method == detail::Method::SpawnJob) {
             args.push_back(expression(e.args.front(), scope, true));
@@ -858,7 +863,7 @@ private:
         }
         Op op;
         if (e.kind == K::Format) {
-            // A single text part, including a computed one, already has the right value.
+            // 계산된 것을 포함해 단일 텍스트 부분은 이미 올바른 값을 가진다.
             if (args.size() == 1 && fn_.slots.at(args.front()) == Type::Text) return args.front();
             op = args.empty() ? Op::String : Op::Format;
         } else if (e.kind == K::Field) {
@@ -873,17 +878,17 @@ private:
             op = Op::IndexArray;
         } else if (e.kind == K::Binary &&
                    analysis_.exprs.at(&e.args.front()).type.kind == detail::Kind::Affine) {
-            // `transform * point`, chosen by the static left operand type. Both
-            // operands have already been evaluated left to right.
+            // `transform * point`이며, 정적 왼쪽 피연산자 타입으로 선택된다. 두
+            // 피연산자는 이미 왼쪽에서 오른쪽으로 평가되었다.
             op = Op::ApplyAffine;
         } else if (e.kind == K::Unary || e.kind == K::Binary) {
             op = e.kind == K::Unary ? Op::Unary : Op::Binary;
         } else if (e.kind == K::Cast) {
             if (fn_.slots.at(args.front()) == type) {
                 if (type != Type::F64 || (meta.number == 1.0 && meta.offset == 0.0)) return args.front();
-                op = Op::Scale; // Separately rounded multiply, then affine offset.
+                op = Op::Scale; // 따로 반올림되는 곱셈을 한 뒤 아핀 오프셋을 더한다.
             } else {
-                op = Op::ToFloat; // Exact i32 -> f64, including attaching a unit.
+                op = Op::ToFloat; // 단위를 붙이는 경우를 포함한 정확한 i32 -> f64 변환이다.
             }
         } else if (e.kind == K::Method) {
             switch (meta.method) {
@@ -895,7 +900,7 @@ private:
             case detail::Method::AtomicStore: op = Op::AtomicStore; break;
             case detail::Method::Distance: op = Op::Distance; break;
             case detail::Method::Len:
-                op = Op::Integer; // Receiver and its effects have already been evaluated.
+                op = Op::Integer; // 수신자와 그 효과는 이미 평가되었다.
                 args.clear();
                 break;
             default: unsupported(e.pos, "this method");
@@ -918,8 +923,8 @@ private:
             case B::TextByteLen: op = Op::TextByteLen; break;
             case B::TextContainsOnly: op = Op::TextContainsOnly; break;
             case B::FromAbsolute:
-                // The checked ratio quantity has already been evaluated once;
-                // the exact conversion is the same Scale a cast uses.
+                // 검사된 비율 수량은 이미 한 번 평가되었다.
+                // 정확한 변환은 캐스트가 사용하는 것과 같은 Scale이다.
                 if (fn_.slots.at(args.front()) != Type::F64 || type != Type::F64) {
                     throw std::logic_error("checked from_absolute operand must be f64");
                 }
@@ -947,7 +952,7 @@ private:
             for (const Expr& part : e.args) i.format_units.push_back(display_unit(part));
         }
         if (op == Op::Guard && meta.type.kind == detail::Kind::Never) {
-            append(Op::Unreachable, e.pos); // A statically false assertion always panics.
+            append(Op::Unreachable, e.pos); // 정적으로 거짓인 단언은 항상 패닉한다.
             live_ = false;
         }
         if (op == Op::Send || op == Op::Receive || op == Op::NextJob || op == Op::SleepUntil ||
@@ -960,17 +965,17 @@ private:
     const FunctionIds& ids_;
     Types& types_;
     Function& fn_;
-    std::vector<Index> active_; // Owning locals and temporaries of the current lexical scopes.
+    std::vector<Index> active_; // 현재 어휘 스코프의 소유 지역 변수와 임시 값이다.
     LoopTargets* loop_ = nullptr;
     bool live_ = true;
     bool has_post_ = false;
     Index result_ = none;
     std::vector<Index> exits_;
-    bool cancellable_; // An async function reachable in a program that uses timeouts.
-    std::vector<Index> escape_;         // Cancellation checks leaving the function.
-    std::vector<Index>* handler_ = &escape_; // Checks of the innermost enclosing scope.
-    bool debug_;              // Emit sites and bindings for a debug session.
-    Index visible_ = none;    // Innermost visible binding (debug lowering only).
+    bool cancellable_; // 타임아웃을 사용하는 프로그램에서 도달 가능한 async 함수다.
+    std::vector<Index> escape_;         // 함수를 떠나는 취소 검사다.
+    std::vector<Index>* handler_ = &escape_; // 가장 안쪽 둘러싼 스코프의 검사다.
+    bool debug_;              // 디버그 세션을 위한 지점과 바인딩을 생성한다.
+    Index visible_ = none;    // 가장 안쪽의 보이는 바인딩이다(디버그 낮추기 전용).
 };
 
 } // namespace
@@ -979,6 +984,7 @@ Module lower(const salus::Program& program, bool debug) {
     return lower(program, detail::analyze(program), debug);
 }
 
+// 호출 명령과 소멸자에서 쓸 함수 인덱스를 먼저 정한다. 개별 본문을 변환할 때 아직 변환되지 않은 함수도 가리킬 수 있다.
 Module lower(const salus::Program& program, const detail::Analysis& analysis, bool debug) {
     Module module;
     FunctionIds ids;
@@ -987,7 +993,7 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
         ids.emplace(&f, declarations.size());
         declarations.push_back(&f);
     }
-    // A live object may outlast the last construction of its type in the edited source.
+    // 살아 있는 객체는 편집된 소스에서 그 타입의 마지막 생성보다 오래 남을 수 있다.
     if (debug) {
         for (const auto& structure : program.structures) {
             if (!structure.destructor) continue;
@@ -999,11 +1005,11 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
     bool timed = false;
     for (const auto& [expr, info] : analysis.exprs) {
         if (expr->kind == Expr::Kind::Timeout) timed = true;
-        if (info.builtin == detail::Builtin::ClockNow) module.tasks = true; // Also valid in a synchronous entry.
+        if (info.builtin == detail::Builtin::ClockNow) module.tasks = true; // 동기 진입점에서도 유효하다.
     }
     module.entry = analysis.main ? ids.at(analysis.main) : none;
-    // Lowering a nominal type queues its destructor, including those reached
-    // through fields. Unused struct declarations need no generated code.
+    // 명목 타입을 낮추면 필드를 통해 도달하는 것을 포함해 그 소멸자가 대기열에 들어간다.
+    // 사용되지 않는 struct 선언에는 생성 코드가 필요 없다.
     for (Index n = 0; n < declarations.size(); ++n) {
         const auto& f = *declarations[n];
         if (f.is_async) module.tasks = true;

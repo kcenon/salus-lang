@@ -137,7 +137,7 @@ bool compare_structure(const ast::Structure& running, const ast::Structure& fres
         || compare_function(*running.destructor, *fresh.destructor, changed);
 }
 
-// Match declarations by name, retaining source order only within field and parameter lists.
+// 선언을 이름으로 대응시키며, 필드 목록과 매개변수 목록 안에서만 소스 순서를 유지한다.
 template <typename Decl, typename Compare>
 bool compare_by_name(const std::vector<Decl>& running, const std::vector<Decl>& fresh, Compare compare) {
     if (running.size() != fresh.size()) return false;
@@ -161,6 +161,7 @@ bool same_module_layout(const Program& a, const Program& b) {
     return same_module_header(a, b) && compare_by_name(a.structures, b.structures, same_structure_layout);
 }
 
+// 함수 본문의 변화와 호출자·저장된 값의 해석을 바꾸는 인터페이스 변화를 분류한다. 기존 프레임과 안전하게 공존할 판을 고르는 데 쓰인다.
 ReloadChanges compare_reload(const salus::Program& running, const salus::Program& fresh) {
     if (!same_module_header(running, fresh)) return {false, {}};
     std::set<std::string> changed;

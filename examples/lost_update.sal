@@ -1,8 +1,8 @@
 module experiment.lost_update;
 
 fn increment(cell: AtomicI32) {
-    let previous = cell.load();
-    cell.store(previous + 1);
+    let previous = cell.load(); // 두 태스크가 모두 0을 읽는 실행 순서가 가능하다.
+    cell.store(previous + 1); // 각 저장은 원자적이지만 읽기와 쓰기 사이에 다른 태스크가 들어올 수 있다.
 }
 
 async fn update(cell: AtomicI32) { increment(cell); }
@@ -13,7 +13,7 @@ export async fn main() -> i32 {
         s.spawn(update(cell));
         s.spawn(update(cell));
     }).await;
-    let count = cell.load();
+    let count = cell.load(); // 두 갱신이 겹치는 스케줄에서는 1을 읽어 다음 단언이 실패한다.
     assert(count == 2);
     count
 }

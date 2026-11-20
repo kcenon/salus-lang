@@ -2,5 +2,5 @@ module sample.unit;
 fn main() {
     let mass = 250.0[mg];
     let elapsed = 1.0[s];
-    io::println(mass + elapsed);
+    io::println(mass + elapsed); // 질량과 경과 시간은 차원이 다르므로 덧셈이 타입 검사를 통과할 수 없다.
 }

@@ -94,6 +94,7 @@ void select_test(const Site& site, Change& change, Report& report) {
     report.retest.try_emplace(std::move(key), site);
 }
 
+// 변경한 함수에서 호출자를 거슬러 올라가 요구사항과 테스트를 찾는다. 이전 판의 호출자도 살피되 재실행 목록에는 대상 판에 남은 테스트를 넣는다.
 void collect_affected(const File& side, const Function* changed, const File& target, Change& change, Report& report) {
     if (!changed) return;
     for (const Function* fn : detail::reaching_callers(side.unit->callers, {changed})) {
@@ -107,6 +108,7 @@ void collect_affected(const File& side, const Function* changed, const File& tar
     }
 }
 
+// 함수가 추가되거나 사라진 경우까지 양쪽 판에서 비교한다. 한 파일의 위치 정보는 해당 판에 속한 구문 트리에서 얻는다.
 void compare_file(const File& before, const File& after, Report& report) {
     if (before.unit == after.unit && before.path == after.path) return;
     const bool context = before.unit && after.unit && !mir::same_module_layout(before.unit->program, after.unit->program);
@@ -126,7 +128,7 @@ void compare_file(const File& before, const File& after, Report& report) {
         Change change{std::move(kind), before.site(old), after.site(now), {}, {}};
         collect_affected(before, old, after, change, report);
         collect_affected(after, now, after, change, report);
-        // An unchanged test in another file can verify an affected ID.
+        // 다른 파일의 변경되지 않은 테스트가 영향받은 ID를 검증할 수 있다.
         for (const auto& id : change.ids) {
             report.ids.insert(id);
             const auto it = report.new_ids.find(id);

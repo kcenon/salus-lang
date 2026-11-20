@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
-"""Independent exact reference for the prototype's UCUM subset.
+"""프로토타입의 UCUM 부분집합에 대한 독립적인 정확한 기준 구현이다.
 
-Facts used (UCUM v2.2): base units gram (g), second (s), meter (m), kelvin (K);
-prefixes k=1000, d=1/10, c=1/100, m=1/1000, u=1/1000000;
-min = 60 s, h = 60 min, L = 1 dm^3, mL = 1/1000 L, % = 1/100, '1' = unity.
+사용한 사실(UCUM v2.2): 기본 단위 gram (g), second (s), meter (m), kelvin (K);
+접두어 k=1000, d=1/10, c=1/100, m=1/1000, u=1/1000000;
+min = 60 s, h = 60 min, L = 1 dm^3, mL = 1/1000 L, % = 1/100, '1' = 단위 1.
 
-Degrees Celsius and Fahrenheit have different zero points; one degree
-Rankine is 5/9 K. The mathematical conversion works in either direction.
+섭씨도와 화씨도는 영점이 서로 다르다. 1 랭킨도는
+5/9 K이다. 수학적 변환은 양방향 모두 가능하다.
 
-Usage: python3 oracle.py VALUE FROM TO
+사용법: python3 oracle.py VALUE FROM TO
 
-VALUE is an integer, a decimal (optionally scientific, e.g. 1.5e3), or an
-integer ratio (e.g. 1/3). CLI input guard: scientific exponents with
-absolute value above 10000 are rejected as invalid_input. Results whose
-exact value the interpreter cannot convert to a string (e.g. because of its
-integer-to-string digit limit) are also reported as invalid_input (exit 2).
+VALUE는 정수, 소수(선택적으로 과학 표기, 예: 1.5e3) 또는
+정수 비(예: 1/3)이다. CLI 입력 방어: 절댓값이 10000을 넘는 과학 표기 지수는
+invalid_input으로 거부한다. 인터프리터가 정확한 값을 문자열로 변환할 수 없는
+결과(예: 정수-문자열 변환 자릿수 한도 때문)도
+invalid_input(종료 코드 2)으로 보고한다.
 """
 import json
 import re
@@ -23,17 +23,17 @@ from fractions import Fraction
 
 
 class DimensionError(ValueError):
-    """Both units are valid but have different dimensions."""
+    """두 단위 모두 유효하지만 차원이 다르다."""
 
 
-# Prefix factors.
+# 접두어 배율이다.
 KILO = Fraction(1000)
 DECI = Fraction(1, 10)
 CENTI = Fraction(1, 100)
 MILLI = Fraction(1, 1000)
 MICRO = Fraction(1, 1000000)
 
-# Dimension vectors: (mass, time, length, temperature).
+# 차원 벡터: (질량, 시간, 길이, 온도).
 NONE = (0, 0, 0, 0)
 MASS = (1, 0, 0, 0)
 TIME = (0, 1, 0, 0)
@@ -44,7 +44,7 @@ TEMPERATURE = (0, 0, 0, 1)
 SECOND = Fraction(1)
 MINUTE = 60 * SECOND
 HOUR = 60 * MINUTE
-LITRE = DECI ** 3  # one cubic decimetre, (1/10 m)^3, in m^3
+LITRE = DECI ** 3  # 1 세제곱 데시미터, (1/10 m)^3, m^3 단위
 RANKINE = Fraction(5, 9)
 ORIGINS_K = {"Cel": Fraction("273.15"), "[degF]": Fraction("459.67") * RANKINE}
 
@@ -70,22 +70,22 @@ ATOMS = {
     "[degF]": (RANKINE, TEMPERATURE),
 }
 
-# Tokens: an operator, or a maximal run of characters that are not
-# operators, spaces, or tabs. Only ASCII space/tab separate tokens; any other
-# character (newline, Unicode whitespace, ...) stays in a run and is then
-# rejected as an unknown atom. Adjacent atoms separated only by space/tab
-# become consecutive atom tokens and are rejected by the parser.
+# 토큰: 연산자 하나, 또는 연산자·공백·탭이 아닌 문자의 최대 연속열이다.
+# ASCII 공백/탭만 토큰을 구분한다. 그 밖의 문자(줄바꿈, 유니코드 공백 등)는
+# 연속열에 남았다가 알 수 없는 원자로 거부된다.
+# 공백/탭으로만 구분된 인접 원자는 연속된 원자 토큰이 되어
+# 파서가 거부한다.
 _TOKEN = re.compile(r"[./]|[^./ \t]+")
 
 
 def parse_unit(text):
-    """Return (scale, dims) for a unit expression; raise ValueError if bad."""
+    """단위 표현식에 대해 (scale, dims)를 반환한다. 잘못되면 ValueError를 발생시킨다."""
     if not isinstance(text, str):
         raise ValueError("unit must be a string")
     tokens = _TOKEN.findall(text)
     if not tokens:
         raise ValueError("empty unit")
-    if tokens[0] == "/":  # leading '/' means '1/'
+    if tokens[0] == "/":  # 맨 앞의 '/'는 '1/'을 뜻한다
         tokens.insert(0, "1")
     scale, dims = Fraction(1), NONE
     op = "."
@@ -113,8 +113,9 @@ def parse_unit(text):
     return scale, dims
 
 
+# 단위의 배율과 온도 원점 차이를 유리수로 구한다. 비교 대상 실행기의 부동소수점 연산을 그대로 기대값으로 사용하지 않는다.
 def coefficients(source, target):
-    """Return exact c, d such that y = c*x + d in the target coordinates."""
+    """대상 좌표에서 y = c*x + d를 만족하는 정확한 c, d를 반환한다."""
     src_scale, src_dims = parse_unit(source)
     dst_scale, dst_dims = parse_unit(target)
     if src_dims != dst_dims:
@@ -123,8 +124,9 @@ def coefficients(source, target):
     return src_scale / dst_scale, displacement / dst_scale
 
 
+# 입력의 단위 차원이 맞는지 확인하고 정확한 환산값을 계산한다. 숫자 0이어도 서로 다른 차원의 변환은 성립하지 않는다.
 def convert(value, source, target):
-    """Convert exact `value` from unit `source` to unit `target`."""
+    """정확한 `value`를 단위 `source`에서 단위 `target`으로 변환한다."""
     if isinstance(value, bool) or not isinstance(value, (Fraction, int)):
         raise ValueError("value must be a Fraction")
     scale, offset = coefficients(source, target)
@@ -133,11 +135,11 @@ def convert(value, source, target):
 
 _RATIO = re.compile(r"[+-]?[0-9]+/[0-9]+")
 _DECIMAL = re.compile(r"[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE]([+-]?[0-9]+))?")
-_MAX_EXPONENT = 10000  # Bound expansion of scientific notation in the text CLI.
+_MAX_EXPONENT = 10000  # 텍스트 CLI에서 과학 표기법의 전개를 제한한다.
 
 
 def parse_number(text):
-    """Parse integer, decimal/scientific, or integer-ratio text exactly."""
+    """정수, 소수/과학 표기, 정수 비 텍스트를 정확하게 파싱한다."""
     if _RATIO.fullmatch(text):
         num, den = text.split("/")
         if int(den) == 0:
@@ -147,7 +149,7 @@ def parse_number(text):
     if match:
         if match.group(3) is not None and abs(int(match.group(3))) > _MAX_EXPONENT:
             raise ValueError("exponent too large")
-        return Fraction(text)  # exact decimal parsing, no binary float
+        return Fraction(text)  # 이진 부동소수점 없이 정확한 십진 파싱
     raise ValueError("malformed number: %r" % text)
 
 
@@ -164,8 +166,8 @@ def main(argv):
         return _emit({"error": "invalid_input"}, 2)
     try:
         result = convert(parse_number(argv[0]), argv[1], argv[2])
-        # str() may raise ValueError when the interpreter's integer-to-string
-        # digit limit is exceeded; keep it (and JSON construction) handled.
+        # 인터프리터의 정수-문자열 변환 자릿수 한도를 넘으면 str()이 ValueError를
+        # 발생시킬 수 있다. 이것(과 JSON 생성)을 처리된 상태로 유지한다.
         output = json.dumps({"value": str(result), "unit": argv[2]})
     except DimensionError:
         return _emit({"error": "incompatible_dimensions"}, 1)

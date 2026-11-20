@@ -1,7 +1,7 @@
 module probe.integer_overflow;
 
 fn increment(value: i32) -> i32 {
-    return value + 1;
+    return value + 1; // 호출자가 i32 최댓값을 넘기므로 덧셈에서 패닉이 발생하고 main의 after는 실행되지 않는다.
 }
 
 fn main() {

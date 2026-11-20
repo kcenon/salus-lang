@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the registered synthetic A01 messages over local pipes or TCP and FHIR R4."""
+"""등록된 합성 A01 메시지를 로컬 파이프 또는 TCP와 FHIR R4로 검증한다."""
 
 import argparse
 import asyncio
@@ -20,7 +20,7 @@ sys.path.insert(0, str(HERE))
 import compare
 
 CASES = {"training-admission": "reference.json", "retry-and-rejection": "retry-and-rejection.json"}
-# Test identities declared independently of the processor's generated resource IDs.
+# 프로세서가 생성한 리소스 ID와 독립적으로 선언한 테스트 신원이다.
 PATIENT_KEYS = {"TEST-001": "case-a", "TEST-002": "case-b", "TEST-003": "case-c", "TEST-004": "case-d"}
 PATIENT_SYSTEM = "urn:salus:example:patient"
 START, END = b"\x0b", b"\x1c\r"
@@ -91,8 +91,8 @@ async def exchange(command, directory, messages, tcp=False, crash=False):
             frame = await reader.readuntil(END)
             acks.append(parse_ack(frame, message))
         if crash:
-            # Leave the TCP connection and control pipe open until SIGKILL.
-            # This process cannot publish observations or run shutdown hooks.
+            # SIGKILL까지 TCP 연결과 제어 파이프를 열어 둔다.
+            # 이 프로세스는 관측 결과를 게시하거나 종료 훅을 실행할 수 없다.
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
@@ -106,7 +106,7 @@ async def exchange(command, directory, messages, tcp=False, crash=False):
         if await reader.read(1):
             raise compare.Incomparable("extra_ack")
         if tcp:
-            proc.stdin.close()  # close the control pipe after the TCP listener finished the connection
+            proc.stdin.close()  # TCP 리스너가 연결을 마친 뒤 제어 파이프를 닫는다
             if await proc.stdout.read(1):
                 raise compare.Incomparable("processor_failed")
         status = await proc.wait()
@@ -223,6 +223,7 @@ async def exchange_scenario(command, sinks, messages, args):
     return first + await exchange(command, sinks, messages[split:], tcp=True)
 
 
+# 합성 입력을 처리기에 보내고 즉시 보이는 ACK와 마지막 환자 상태·감사를 같은 실행의 관측 묶음으로 모은다.
 def observe(engine, args, root, expected, expected_path):
     work = root / engine
     sinks = work / "observations"
@@ -237,8 +238,8 @@ def observe(engine, args, root, expected, expected_path):
         raise compare.Incomparable("invalid_input")
     patients = patient_table(compare.load_capture(sinks / "patients.json"))
     audit = compare.load_capture(sinks / "audit.json")
-    # EOF, a closed ACK stream, successful process exit and both final stores
-    # establish the observation boundary for these synchronous processors.
+    # EOF, 닫힌 ACK 스트림, 성공적인 프로세스 종료, 두 최종 저장소가 함께
+    # 이 동기식 프로세서들의 관측 경계를 확정한다.
     capture = {"format": compare.FORMAT, "scenario": args.case, "inputs": messages,
                "boundary": {"input_closed": True, "in_flight": 0, "pending": {"work": 0, "fhir": 0, "audit": 0}},
                "acks": acks, "patients": patients, "audit": audit}
@@ -247,6 +248,7 @@ def observe(engine, args, root, expected, expected_path):
     return compare.compare(expected_path, actual)
 
 
+# 비교에 필요한 자료를 완성한 뒤 결과로 공개해 중간에 실패한 호출의 일부 출력이 다음 실행에 섞이지 않게 한다.
 def publish(output, root, engines):
     try:
         if len(engines) == 1:

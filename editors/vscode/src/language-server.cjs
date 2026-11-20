@@ -6,9 +6,9 @@ const { formatEdits } = require('./formatting.cjs');
 
 const connection = createConnection();
 const documents = new TextDocuments(TextDocument);
-const cache = new Map(); // uri -> { version, controller, promise }
+const cache = new Map(); // 문서 URI별로 버전과 취소 핸들, 진행 중인 분석을 보관한다.
 const formatRequests = new Set();
-const OUTLINE = new Set([12, 23, 6, 8, 10, 22]); // Function, Struct, Method, Field, Enum, EnumMember
+const OUTLINE = new Set([12, 23, 6, 8, 10, 22]); // 개요에 표시할 함수, 구조체, 메서드, 필드, 열거형, 열거형 멤버의 LSP 종류 값이다.
 let options = {};
 let hierarchical = false;
 let reportedFailure = false;
@@ -25,6 +25,7 @@ const safe = (fn, fallback) => async (params, token) => {
   try { return await fn(params || {}, token); } catch { return fallback; }
 };
 
+// 한 문서의 판이 바뀌면 그 소스에서 얻은 심볼을 무효화한다. 취소된 분석의 결과를 다음 정의 이동에 재사용하지 않게 한다.
 function invalidate(uri) {
   const entry = cache.get(uri);
   if (entry) { entry.controller.abort(); cache.delete(uri); }
@@ -61,7 +62,7 @@ function compile(doc) {
     if (controller.signal.aborted) throw new Error('aborted');
     return inspectSource(exe, doc.getText(), controller.signal);
   })().finally(() => lookup.dispose());
-  // An editor can close or change a buffer while its client is still resolving a tool path.
+  // 클라이언트가 도구 경로를 아직 확인하는 동안 편집기가 버퍼를 닫거나 바꿀 수 있다.
   entry.promise = Promise.race([inspecting, invalidated]).catch(() => {
     if (cache.get(doc.uri) === entry) {
       cache.delete(doc.uri);
@@ -77,6 +78,7 @@ function compile(doc) {
 }
 
 // 요청 취소는 대기만 끊고 공유 컴파일은 중단하지 않는다.
+// 요청이 가리킨 문서와 버전을 기준으로 분석을 공유하고 응답 직전까지 유효한지 확인한다.
 async function analyze(uri, token) {
   const doc = typeof uri === 'string' ? documents.get(uri) : undefined;
   if (!doc || doc.languageId !== 'salus' || token.isCancellationRequested) return null;

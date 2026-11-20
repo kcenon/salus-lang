@@ -1,4 +1,4 @@
-"""Build the Salus tile fixture once and compare complete native program runs."""
+"""Salus 타일 픽스처를 한 번 빌드하고 네이티브 프로그램 전체 실행을 비교한다."""
 import argparse
 import csv
 import math
@@ -16,6 +16,7 @@ LAYOUTS = {"coarse": 16, "fine": 128}
 LEVELS = ("Low", "Normal", "High")
 
 
+# 실행 파일의 출력과 독립적으로 합성 타일의 정답을 구한다. 시각 측정 전에 모든 배정 방식이 같은 픽셀 수를 세야 한다.
 def expected_pixels(height, width):
     total = 0
     for row in range(height):
@@ -30,6 +31,7 @@ def percentile(samples, fraction):
     return sorted(samples)[math.ceil(len(samples) * fraction) - 1]
 
 
+# 같은 입력에 분할 방식과 워커 수만 바꿔 실행하고 결과를 먼저 검사한다. 실행 시간과 워커 통계의 출력 경로도 분리한다.
 def measure(program, repeats):
     expected = {size: expected_pixels(*shape) for size, shape in SIZES.items()}
 
@@ -63,7 +65,7 @@ def measure(program, repeats):
     for case in cases:
         size, layout, workers = case
         jobs = LAYOUTS.get(layout, 0)
-        _, trace = invoke(case, stats=True)  # Keep per-job instrumentation outside the timed runs.
+        _, trace = invoke(case, stats=True)  # 작업별 계측은 시간 측정 실행 밖에 둔다.
         summary = re.search(r"^job-pool workers=(\d+) dispatched=(\d+) peak-active=(\d+) "
                             r"peak-pending=(\d+) peak-capture-bytes=(\d+)$", trace, re.MULTILINE)
         if not summary:

@@ -2,16 +2,16 @@ module prototype;
 import std.io;
 
 fn total(first: f64[mg], second: f64[mg]) -> f64[g] {
-    (first + second) as f64[g]
+    (first + second) as f64[g] // 같은 단위끼리 더한 뒤 한 번만 g으로 환산한다.
 }
 
 export fn main() {
     let mass = total(250.0[mg], 750.0[mg]);
     let origin = Point3::<Lps>::new(1.0[mm], 2.0[mm], 3.0[mm]);
     let other = Point3::<Ras>::new(-1.0[mm], -2.0[mm], 3.0[mm]);
-    let aligned = Affine::<Ras, Lps>::flip_xy() * other;
+    let aligned = Affine::<Ras, Lps>::flip_xy() * other; // RAS의 X·Y 부호를 뒤집어 두 점을 LPS에서 비교한다.
     io::println(mass);
     io::println(origin.distance(aligned));
-    let id = Phi::new("SYNTHETIC-ID");
+    let id = Phi::new("SYNTHETIC-ID"); // 보호된 식별자는 일반 로그에 넣을 수 없다. 아래에는 처리 상태만 남긴다.
     log::info("accepted");
 }

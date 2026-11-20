@@ -1,5 +1,5 @@
 module sample.privacy;
 fn main() {
     let id = Phi::new("SYNTHETIC-ID");
-    log::info(f"patient {id}");
+    log::info(f"patient {id}"); // 보호 값을 일반 문자열에 보간하는 시점에 거부해야 식별자가 로그로 흘러가지 않는다.
 }

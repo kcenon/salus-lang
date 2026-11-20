@@ -1,4 +1,4 @@
-"""Contextual tokenization for the design grammar. Positions are Unicode character offsets."""
+"""설계 문법을 위한 문맥 의존 토큰화를 수행한다. 위치는 유니코드 문자 오프셋이다."""
 
 import re
 from typing import NamedTuple
@@ -22,8 +22,8 @@ NUMBER = re.compile(r"0x[0-9A-Fa-f][0-9A-Fa-f_]*|0b[01][01_]*|"
                     + DIGITS + r"(?:\." + DIGITS + r")?(?:" + EXPONENT + r")?")
 FORMAT = re.compile(r"(?:.?[<>^])?[+-]?(?:" + DIGITS + r")?(?:\." + DIGITS + r")?")
 HEX = re.compile(r"[0-9A-Fa-f]+")
-# Operators are indivisible in ordinary expression context. Type closers and prefix
-# borrows request part of a token through their own grammar productions.
+# 일반 표현식 문맥에서 연산자는 나눌 수 없다. 타입 닫는 기호와 접두 빌림은
+# 자체 문법 생성 규칙을 통해 토큰의 일부를 요청한다.
 OPERATORS = ("#![", "<<=", ">>=", "..=", "...", "#[", "::", "->", "=>", "?.", "??",
              "||", "&&", "|>", "<<", ">>", "==", "!=", "<=", ">=", "+=", "-=",
              "*=", "/=", "%=", "&=", "|=", "^=", "..")
@@ -133,6 +133,7 @@ class Lexer:
                         return number.end() + 1
         raise Problem(pos, "invalid escape sequence in literal")
 
+    # 일반 문자열의 이스케이프와 보간 문자열의 식 경계를 구분한다. 따옴표나 중괄호를 단순 검색하면 중첩된 식에서 잘못 끊긴다.
     def _string(self, opening, formatted):
         text, pos = self.text, opening + 1
         while pos < len(text):
@@ -152,8 +153,8 @@ class Lexer:
         raise Problem(opening, "unterminated string literal")
 
     def _hole(self, opening):
-        # The expression grammar decides where the hole can end. Braces inside
-        # a UCUM annotation and colons in closures or named arguments stay inside it.
+        # 구멍이 끝날 수 있는 위치는 표현식 문법이 결정한다. UCUM 주석 안의
+        # 중괄호와 클로저나 이름 있는 인수의 콜론은 구멍 안에 남는다.
         text = self.text
         ends = self.expression_ends(opening + 1)
         for pos in reversed(ends):
@@ -170,8 +171,9 @@ class Lexer:
                     return stop + 1
         raise Problem(ends[-1], "expected '}' or a format specifier after the expression")
 
+    # 매크로 인수의 괄호 깊이를 추적해 안쪽 구분자가 바깥 토큰 트리를 일찍 닫지 않도록 한다.
     def token_tree(self, start):
-        """One balanced macro token tree, including nested strings or groups."""
+        """중첩된 문자열이나 그룹을 포함하는 균형 잡힌 매크로 토큰 트리 하나다."""
         first = self.token(start)
         if first.kind == "end" or first.text in CLOSE:
             return None

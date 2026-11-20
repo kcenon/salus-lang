@@ -10,7 +10,7 @@ Salus는 의료 시스템(Network, PACS, 3D View Rendering, HL7)을 1차 대상�
 [시제품으로 첫 프로그램 실행하기](docs/usage.md) · [VS Code에서 Salus 실행·디버깅·빌드하기](editors/vscode/README.md) · [REPL에서 함수 시험하기](docs/usage.md#대화형-인터프리터에서-함수-시험하기) · [문서 예제와 주장 검사하기](tools/doccheck/README.md)
 
 - **실행 모델**은 C++의 값 의미론과 수명에 따른 자원 해제(RAII)를 따른다. 시제품은 정상 반환과 패닉에서 자원 해제 순서를 검증한다. 제로 비용 추상화와 템플릿·컨셉은 제품 설계 목표다.
-- **작성 문법**은 C++ 개발자가 AI와 함께 쓰고 검수할 수 있는 짧은 표기를 택한다. 함수 경계에 타입을 쓰고 지역에서는 추론을 활용한다. 배열은 `for value in tile`, 인덱스는 `for i in 0..jobs`로 순회한다. 영상 타일 예제는 수동 카운터 네 개를 없애 기본 서식 기준 1,803바이트에서 1,661바이트가 됐다. 잡 등급과 결과를 기다리는 `.await`는 호출부에서 읽을 수 있다. [작성 기준](docs/02-syntax.md#c-개발자에게-익숙한-문법인가) · [범위 사용법](docs/usage.md#정수-범위로-작업-나누기)
+- **작성 문법**은 C++ 개발자가 AI와 함께 쓰고 검수할 수 있는 짧은 표기를 택한다. 함수 경계에 타입을 쓰고 지역에서는 추론을 활용한다. 배열은 `for value in tile`, 인덱스는 `for i in 0..jobs`로 순회한다. 커밋 `15be51c`에서 측정한 영상 타일 예제는 수동 카운터 네 개를 없애 기본 서식 기준 1,803바이트에서 1,661바이트가 됐다. 잡 등급과 결과를 기다리는 `.await`는 호출부에서 읽을 수 있다. [작성 기준](docs/02-syntax.md#c-개발자에게-익숙한-문법인가) · [범위 사용법](docs/usage.md#정수-범위로-작업-나누기)
 - **AI에 코드를 맡길 때**는 파일 첫 줄에 쓸 `module study;`처럼 모듈 선언 예시를 제공한다. Opus 리허설에서는 이 한 줄을 안내한 여덟 초안 모두 첫 검사와 실행 시험을 통과했다. 지연 집계와 잡 제출을 두 번씩 작성했을 때 `for` 소스는 `while`보다 네 쌍 합계 25.0% 짧았고 모델 출력 토큰은 29.3% 적었다. [요청 예시](docs/usage.md#ai에-salus-함수-작성을-맡기기) · [첫 응답과 과제별 측정값](docs/prereg/ai-authoring.md)
 - **안전 모델**은 소유권·대여·`Result`와 격리된 `unsafe`·FFI를 기반으로 safe 코드에서 UB를 제거하는 것을 목표로 한다 [CL-05] [CL-25]. 시제품에서는 소유 값의 이동·해제, 단위, 좌표계와 보호 문자열의 오용을 실행 사례로 검증한다.
 - **개발 중에는** 인터프리터로 소스를 실행하고, MIR 디버거에서 중단점·변수·태스크 순서를 확인한다.
@@ -68,6 +68,7 @@ export async fn main() -> Result<void> {
             let keys = MatchKeys::of(&inst);             // 대조 키(검사 번호, 환자 식별자). 실패하지 않고, 형식이 틀린 값은 격리 사유가 된다
             // 작업과 수신 감사를 한 트랜잭션으로 커밋한다. 이 뒤에 멈춰도 재시작하면 이어진다 [CL-29]
             journal.receive(&stored, keys, audit: Event::InstanceReceived { instance: stored.key(), source: req.calling_ae() }).await?;
+            Ok(())
             // Ok이면 Success(0000)로 응답한다. 대조와 등록은 별도 태스크가 작업 저널에서 이어 간다.
             // Err이면 오류 종류에 맞는 DIMSE 실패 상태로 그 요청에만 응답한다.
         })
@@ -115,7 +116,7 @@ $ salus build --release
 
 개발 작업 하나를 완료할 때마다 루트 `README.md`의 해당 절에 변경 내용과 확인 방법을 함께 반영한다. 세부 사용법이나 검증 기록이 별도 문서에 있으면 그 위치를 연결한다.
 
-문서나 예제를 고친 뒤 저장소 루트에서 `python3 -B tools/doccheck/check.py --syntax`를 실행한다. CI도 같은 명령으로 주장 태그·예제 표지를 확인하고, `spec/grammar.ebnf`에서 생성한 파서로 Markdown의 Salus 블록과 `examples/**/*.sal`을 모두 읽는다. 2026-11-20 기준 블록 42개와 파일 26개의 통과 결과는 `design syntax: 68/68 passed`다. `total += ;`처럼 피연산자가 빠지거나 수명 이름에 예약어를 쓰면 오류에 원본 경로·행·열이 표시된다. [검사 결과 읽기와 CI 오류 해결](tools/doccheck/README.md)
+문서나 예제를 고친 뒤 저장소 루트에서 `python3 -B tools/doccheck/check.py --syntax`를 실행한다. CI도 같은 명령으로 주장 태그·예제 표지를 확인하고, `spec/grammar.ebnf`에서 생성한 파서로 Markdown의 Salus 블록과 `examples/**/*.sal`을 모두 읽는다. 2026-11-20 기준 블록 43개와 파일 26개의 통과 결과는 `design syntax: 69/69 passed`다. `total += ;`처럼 피연산자가 빠지거나 수명 이름에 예약어를 쓰면 오류에 원본 경로·행·열이 표시된다. [검사 결과 읽기와 CI 오류 해결](tools/doccheck/README.md)
 
 ## 5. 툴체인
 
@@ -265,6 +266,12 @@ Apple M1에서 수동 카운터로 작성한 타일 예제(`beba0a6`)의 4096×1
 외부 C++ 풀의 합성 16,384행 실험에서 전체 배치의 중앙값은 순차 2.117 ms, 워커 4개에 128행씩 제출하면 0.642 ms, 같은 워커에 한 행씩 제출하면 13.024 ms였다. 측정 프로그램은 매회 계산한 합을 순차 기대값과 직접 대조하고 용량 1인 큐의 초과 제출도 검사한다. CSV의 `checksum`은 두 실행에서 같은 기준 입력을 사용했는지 확인하는 값이다. [빌드·재현 명령](docs/prereg/thread-pool-jobs.md#재현-방법) · [두 번 실행한 측정값](review/thread-pool/observed-macos-arm64.csv)
 
 ### 언어 실험 시제품 실행
+
+직접 작성한 예제·구현·테스트의 설명 주석과 문서 문자열은 한국어로 쓴다. 함수명, 명령줄 옵션, 진단 코드는 소스와 실행 결과에서 같은 표기로 찾을 수 있게 원문을 쓴다.
+
+`examples/`의 Salus 소스 26개 중 23개는 시제품에서 실행한다. 소스의 한국어 주석에서 단위, 입력 경계, 잡의 배정·회수 순서와 기대 결과를 확인할 수 있다. 예를 들어 `salus test --engines=both examples/integers.sal`은 음수 정수 나눗셈을, 같은 명령에 `examples/windowed_jobs.sal`을 주면 한글·빈 필드의 바이트 수를 세 실행기에서 검증한다. [정수 예제](examples/integers.sal) · [입력 창을 둔 잡 예제](examples/windowed_jobs.sal)
+
+주입 속도, 영상 게이트웨이, 4분할 뷰어는 제품 설계 예제다. 세 파일의 첫 주석에는 검증 방법이 있다. 저장소 루트에서 `python3 -IB tools/doccheck/check.py --syntax`를 실행하면 문서 예제와 함께 문법을 검사한다. [주입 속도](examples/infusion_rate.sal) · [영상 게이트웨이](examples/radiology_gateway.sal) · [4분할 뷰어](examples/viewer_4panel.sal)
 
 검수할 때는 저장소 루트에서 `python3 tools/verify.py`를 실행한다. 정수 문맥, 조건 분기의 출력과 반환값, 오류 발생 시점, 의료 진단과 수정 결과를 확인한다. `--full`로 Rust 비교와 자동 파일럿까지 실행할 수 있다. [준비물과 결과 읽는 법](docs/usage.md#한-번에-검증하기)
 

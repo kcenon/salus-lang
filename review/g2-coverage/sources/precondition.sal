@@ -3,7 +3,7 @@ module probe.precondition;
 fn positive(n: i32) -> i32
     pre(n > 0)
 {
-    io::println("body");
+    io::println("body"); // 인수가 0이면 진입 계약이 먼저 실패하므로 이 행의 출력이 없어야 한다.
     n
 }
 

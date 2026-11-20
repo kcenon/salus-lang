@@ -1,8 +1,15 @@
 module integers;
-fn half(n: i32) -> i32 { n / 2 }
+fn half(n: i32) -> i32 { n / 2 } // 반환 타입이 i32이므로 음수의 몫도 0을 향해 절삭한다.
 fn main() {
     io::println(half(-7));
-    io::println(-7 / 2);
+    io::println(-7 / 2); // 정수 타입을 요구하는 문맥이 없어 -3.5가 출력된다.
     let n: i32 = 10;
-    io::println((7 / 2) + n);
+    io::println((7 / 2) + n); // 오른쪽의 i32가 왼쪽 덧셈 항에도 적용되어 3 + 10이 된다.
+}
+
+#[test]
+fn rounds_signed_quotients_toward_zero() {
+    assert(half(7) == 3);
+    assert(half(-7) == -3);
+    assert(half(-1) == 0); // -1을 2로 나눈 정수 몫은 0이다.
 }

@@ -11,7 +11,7 @@ fn token(value: str) -> bool {
     text::contains_only(value, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-")
 }
 
-// MSH-1 is the separator itself. MSH-2 is the first field after the segment tag.
+// MSH-1은 구분자 자체다. MSH-2는 세그먼트 태그 다음의 첫 필드다.
 fn msh(header: str, number: i32) -> str { text::field(header, "|", number - 1) }
 
 fn validate_header(header: str) {
@@ -32,8 +32,8 @@ fn validate_header(header: str) {
     if parts == 3 { assert(token(text::field(kind, "^", 2))); }
 }
 
-// Split the range in half so the call stack grows logarithmically.
-fn empty_fields(value: str, separator: str, first: i32, end: i32) -> bool {
+// 호출 스택이 로그 규모로 커지도록 범위를 절반으로 나눈다.
+fn empty_fields(value: str, separator: str, first: i32, end: i32) -> bool { // 검사할 필드 구간을 반으로 나눠 긴 레코드에서도 최대 재귀 깊이를 제한한다.
     let size = end - first;
     if size <= 0 { return true; }
     if size == 1 { return text::field(value, separator, first) == ""; }
@@ -42,7 +42,7 @@ fn empty_fields(value: str, separator: str, first: i32, end: i32) -> bool {
     empty_fields(value, separator, mid, end)
 }
 
-// A real segment starts with PID. Empty means missing and "!" means ambiguous or malformed.
+// 실제 세그먼트는 PID로 시작한다. 빈 값은 누락을, "!"는 모호하거나 형식이 잘못됨을 뜻한다.
 fn find_pid(raw: str, first: i32, end: i32) -> str {
     let size = end - first;
     if size == 0 { return ""; }
@@ -112,7 +112,7 @@ fn lookup(key: str) -> str {
     read_record()
 }
 
-fn register(identifier: str, ordinal: str) {
+fn register(identifier: str, ordinal: str) { // 기존 환자에 배정된 ID를 먼저 조회해 같은 환자의 새 수신 건이 중복 환자를 만들지 않게 한다.
     let key = f"patient:{identifier}";
     let prior = lookup(key);
     let id = if prior == "" {
@@ -130,7 +130,7 @@ fn register(identifier: str, ordinal: str) {
     io::println(f"AUDIT\t{event}");
 }
 
-fn main() {
+fn main() { // 처리 결과의 ACK·환자·감사를 비교판과 대조할 수 있도록 동일한 요청 순서로 소비한다.
     let raw = read_record();
     let ordinal = read_record();
     assert(ordinal != "");

@@ -16,10 +16,10 @@ constexpr std::uint64_t kSign = 1ull << 63;
 constexpr std::uint64_t kHidden = 1ull << 52;
 constexpr std::uint64_t kInfinity = 0x7ff0'0000'0000'0000ull;
 
-// In units of 2^-1074 every finite magnitude is an integer m << shift.
-// m has at most 53 bits and shift <= 2045. Four times the sum of three
-// squares needs at most 4200 bits, including the carries from addition.
-using Words = std::array<std::uint32_t, 132>; // Least significant word first.
+// 2^-1074 단위에서 모든 유한 크기는 정수 m << shift다.
+// m은 최대 53비트이고 shift <= 2045다. 세 제곱의 합의 네 배는
+// 덧셈의 자리올림을 포함해 최대 4200비트가 필요하다.
+using Words = std::array<std::uint32_t, 132>; // 최하위 워드가 먼저 온다.
 
 struct Magnitude {
     std::uint64_t mantissa;
@@ -33,8 +33,8 @@ Magnitude decode(std::uint64_t positive_bits) noexcept {
     return {kHidden | fraction, exponent - 1};
 }
 
-// Add a 32-bit word at an arbitrary bit offset. Its first shifted value
-// uses at most 63 bits, leaving room to add the accumulator word.
+// 임의의 비트 오프셋에 32비트 워드를 더한다. 처음 시프트한 값은
+// 최대 63비트를 쓰므로 누산기 워드를 더할 여유가 남는다.
 void add_word(Words& sum, std::uint32_t word, unsigned offset) noexcept {
     std::uint64_t carry = std::uint64_t{word} << (offset % 32);
     for (std::size_t i = offset / 32; carry; ++i) {
@@ -51,7 +51,7 @@ void add_shifted(Words& sum, std::uint64_t value, unsigned offset) noexcept {
 }
 
 void add_square(Words& sum, std::uint64_t mantissa, unsigned offset) noexcept {
-    // The midpoint uses at most 54 bits, so the double cross product fits in 55.
+    // 중점은 최대 54비트를 쓰므로 두 배 외적은 55비트에 들어간다.
     const std::uint64_t low = static_cast<std::uint32_t>(mantissa);
     const std::uint64_t high = mantissa >> 32;
     add_shifted(sum, low * low, offset);
@@ -59,10 +59,11 @@ void add_square(Words& sum, std::uint64_t mantissa, unsigned offset) noexcept {
     add_shifted(sum, high * high, offset + 64);
 }
 
-// The upper rounding boundary of a finite candidate m << e is
-// (2m+1) * 2^(e-1), including at exponent transitions. At the largest
-// finite value this gives the overflow boundary. Compare its exact square
-// against the sum, multiplying both by four to eliminate the half unit.
+// 유한 후보 m << e의 위쪽 반올림 경계는 지수가 바뀌는 지점에서도
+// (2m+1) * 2^(e-1)이다. 가장 큰 유한값에서는 이것이 오버플로 경계가 된다.
+// 그 정확한 제곱을 합과 비교하되,
+// 반 단위를 없애기 위해 양쪽에 4를 곱한다.
+// 거리 제곱의 정확한 합을 인접한 두 실수의 중점과 비교한다. 정확한 중점에서는 짝수 반올림 규칙으로 한쪽을 고른다.
 bool rounds_at_or_below(const Words& four_sum, std::uint64_t candidate) noexcept {
     const auto [mantissa, shift] = decode(candidate);
     Words midpoint_square{};
@@ -70,7 +71,7 @@ bool rounds_at_or_below(const Words& four_sum, std::uint64_t candidate) noexcept
     for (std::size_t i = four_sum.size(); i-- > 0;) {
         if (four_sum[i] != midpoint_square[i]) return four_sum[i] < midpoint_square[i];
     }
-    return (candidate & 1) == 0; // Exactly halfway: select the even neighbour.
+    return (candidate & 1) == 0; // 정확히 중간이다: 짝수 이웃을 선택한다.
 }
 
 } // namespace
@@ -89,9 +90,9 @@ extern "C" double salus_hypot3(double dx, double dy, double dz) noexcept {
         add_square(four_sum, mantissa, 2 * shift + 2);
     }
 
-    // The norm lies between the largest axis and twice its magnitude.
-    // Bumping a binary64 exponent doubles a normal and at least doubles a
-    // subnormal. Positive bit patterns are ordered, with infinity last.
+    // 노름은 가장 큰 축 성분과 그 크기의 두 배 사이에 있다.
+    // binary64 지수를 하나 올리면 정규수는 두 배가 되고 비정규수는 적어도
+    // 두 배가 된다. 양수 비트 패턴은 순서가 있으며 무한대가 마지막이다.
     std::uint64_t lower = largest;
     std::uint64_t upper = std::min(largest + kHidden, kInfinity);
     while (lower < upper) {

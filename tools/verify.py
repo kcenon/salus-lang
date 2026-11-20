@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the Salus prototype and verify its public CLI against review examples."""
+"""Salus 프로토타입을 빌드하고 공개 CLI를 검토 예시에 대해 검증한다."""
 import argparse
 from contextlib import closing
 from datetime import date
@@ -33,13 +33,13 @@ SANITIZER_FLAGS = ("CXXFLAGS=-O1 -g -fno-omit-frame-pointer "
                    "-fsanitize=address,undefined -fno-sanitize-recover=all")
 RUST_GUIDANCE = "Rust 비교 시험을 실행하려면 cargo와 rustc를 PATH에 추가하세요."
 
-Diagnostic = Tuple[int, int, str, Optional[str]]  # line, column, code, optional exact message
-Expectation = Tuple[int, str, Optional[Diagnostic]]  # exit code, stdout, diagnostic
+Diagnostic = Tuple[int, int, str, Optional[str]]  # line, column, code, 선택적 정확한 메시지
+Expectation = Tuple[int, str, Optional[Diagnostic]]  # 종료 코드, stdout, 진단
 
 
 class Trace(NamedTuple):
-    pattern: str              # Select the complete event lines relevant to this probe.
-    events: Tuple[str, ...]   # Expected lines in order, including multiplicity.
+    pattern: str              # 이 프로브와 관련된 완전한 이벤트 줄을 선택한다.
+    events: Tuple[str, ...]   # 중복 횟수를 포함해 순서대로 나열한 예상 줄이다.
     result: Optional[str] = None
 
 
@@ -56,7 +56,7 @@ class Case(NamedTuple):
     merge: bool = False
     canary: Optional[str] = None
     fix: Optional[Tuple[str, str]] = None
-    effects: Tuple[str, ...] = ()  # Recorded stdout/audit events in execution order.
+    effects: Tuple[str, ...] = ()  # 실행 순서대로 기록된 stdout/audit 이벤트다.
     schedule: Optional[str] = None
     trace: Optional[Trace] = None
     input_bytes: Optional[bytes] = None
@@ -210,7 +210,7 @@ def git_head():
 
 
 def recorded_technical_review():
-    """Read the decision about the archived run independently of the current test result."""
+    """보관된 실행에 대한 결정을 현재 테스트 결과와 독립적으로 읽는다."""
     try:
         review = json.loads((ROOT / REVIEW_RECORD).read_text(encoding="utf-8"))["review"]
         summary = {key: review[key] for key in ("status", "scope", "reviewed_commit", "reviewed_on")}
@@ -224,7 +224,7 @@ def recorded_technical_review():
 
 
 def block(text, pad="    ", mark="│"):
-    """Readable multi-line rendering of a stream (no repr escapes)."""
+    """스트림을 읽기 쉬운 여러 줄로 렌더링한다(repr 이스케이프 없음)."""
     if not text:
         return f"{pad}(비어 있음)"
     lines = [f"{pad}{mark} {line}" for line in text.split("\n")]
@@ -268,13 +268,14 @@ def verify(label, rc, exp_rc, streams, path):
     return probs
 
 
+# 예제 하나의 검사·실행·결합 스트림을 고정 기대값과 각각 대조한다. 한 스트림만 확인하면 출력과 감사의 순서 회귀를 놓칠 수 있다.
 def evaluate(case, binary, tmp):
     obs, probs, status = [], [], "passed"
     try:
         src = ROOT / case.src
         if not src.is_file():
             raise Infra(f"픽스처 없음: {case.src}")
-        arg = case.src  # argv spelling, relative to cwd=ROOT
+        arg = case.src  # cwd=ROOT 기준의 argv 표기
         if case.fix:
             old, new = case.fix
             text = src.read_text(encoding="utf-8")
@@ -332,7 +333,7 @@ def evaluate(case, binary, tmp):
     result = {"id": case.id, "status": status, "observations": obs}
     if probs:
         result["detail"] = "\n".join(probs)
-    if token:  # redact only after all comparisons
+    if token:  # 모든 비교가 끝난 뒤에만 가린다
         for o in obs:
             o["stdout"] = o["stdout"].replace(token, REDACTED)
             o["stderr"] = o["stderr"].replace(token, REDACTED)
@@ -387,8 +388,9 @@ def make(build_dir, *extra):
     return ["make", "-C", PROTO_REL, f"BUILD_DIR={build_dir}", *extra], PROTO / build_dir / "salus"
 
 
+# 실행 순서대로 단계와 필요한 도구를 제공한다. 호출자는 앞 단계의 실패를 보존하고, 뒤 시험의 미실행을 통과와 구별한다.
 def full_stages(binary):
-    """Yields (id, kind, argv, binary) in order; the caller stops at the first failure."""
+    """(id, kind, argv, binary)를 순서대로 산출하며, 호출자는 첫 실패에서 멈춘다."""
     py = [sys.executable, "-IB"]
     cli = "tests/prototype/test_cli.py"
     yield "cli", "unittest", py + [cli, str(binary)], None
@@ -433,7 +435,7 @@ CODE = {"passed": 0, "partial": 0, "design_only": 0, "failed": 1, "error": 2}
 
 
 def hazard_cases(rep, selected):
-    """Read the formal controls, check their Salus fixtures and select runnable cases."""
+    """형식 통제 항목을 읽고 해당 Salus 픽스처를 검사한 뒤 실행 가능한 사례를 선택한다."""
     case_ids = {case.id for case in CASES}
     if len(case_ids) != len(CASES):
         raise Infra("tools/verify.py: 중복된 검수 사례 ID가 있습니다.")
@@ -458,6 +460,7 @@ def hazard_cases(rep, selected):
     return CASES
 
 
+# 위해 행에 연결된 사례의 실제 상태를 모은다. 설계 문법만 확인한 항목과 실행으로 관찰한 통제는 증거 수준이 다르다.
 def summarize_hazards(rep):
     results = {case["id"]: case["status"] for case in rep["cases"]}
     direct_sources = {case.id: case.src for case in CASES if case.fix is None}

@@ -14,6 +14,7 @@ std::string anchored(const std::filesystem::path& base, const std::string& text)
 
 } // namespace
 
+// 편집기의 선언 문법 검사와 달리 실제 파일에서 읽은 상대 경로는 프로젝트 디렉터리를 기준으로 고정한다. 호출자의 작업 디렉터리에 의존하지 않는다.
 Manifest load(const std::string& path) {
     const std::optional<std::string> source = cli::read_file(path);
     if (!source) throw LoadError{path, {{}, "E_PROJECT_IO", "cannot read the project manifest"}, 2};

@@ -63,6 +63,7 @@ std::string format_schedule_path(const SchedulePath& path) {
 ScheduleRun::ScheduleRun(SchedulePath prefix, std::size_t depth)
     : prefix_(std::move(prefix)), depth_(depth) {}
 
+// 기록한 접두사 안에서는 준비된 태스크 중 지정된 ID가 있는지 확인한다. 그 이후의 선택은 다음 탐색 경로를 구성하는 데 쓰인다.
 std::uint64_t ScheduleRun::choose(const std::vector<std::uint64_t>& ready) {
     if (ready.size() < 2 ||
         std::adjacent_find(ready.begin(), ready.end(), std::greater_equal<>{}) != ready.end()) {
@@ -98,6 +99,7 @@ void ScheduleRun::finish() const {
     }
 }
 
+// 저장한 경합 선택을 뒤에서부터 살펴 아직 시도하지 않은 분기를 고른다. 이미 실행한 전체 경로들을 메모리에 보관할 필요가 없다.
 std::optional<SchedulePath> ScheduleRun::next_path() const {
     // 다음 대안이 있는 가장 깊은 추적 결정을 찾는다.
     std::size_t level = branches_.size();

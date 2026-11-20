@@ -72,6 +72,7 @@ void salus_owned_tag(Object* object, std::int32_t i, std::int32_t kind) {
     object->members.at(i).kind = static_cast<OwnedChild>(kind);
 }
 
+// 소멸자와 자식 필드의 정리를 수행한다. 정상 종료와 패닉 언와인드에서 같은 객체를 두 번 정리하지 않도록 소유권을 따른다.
 void salus_owned_drop(Object* ptr, std::int32_t depth) {
     if (!ptr) return;
     std::unique_ptr<Object> object(ptr);
@@ -95,8 +96,8 @@ void salus_owned_drop(Object* ptr, std::int32_t depth) {
         }
         drop_children();
     } catch (const Panic&) {
-        // The cursor already passed the failed child. The remaining fields
-        // still belong to this object while the first panic propagates.
+        // 커서는 이미 실패한 자식을 지나갔다. 첫 패닉이 전파되는 동안
+        // 나머지 필드는 여전히 이 객체에 속한다.
         Depth unwind(child_unwind_depth);
         drop_children();
         throw;
@@ -115,6 +116,7 @@ void salus_check_call(std::int32_t depth, const char* name, const char* source,
     raise(source, line, col, message);
 }
 
+// 네이티브 진입 함수 밖으로 나온 Salus 패닉을 종료 상태로 바꿔 CLI와 테스트가 해석할 수 있게 한다.
 std::int32_t salus_try_main(std::int32_t (*entry)()) {
     try {
         return entry();

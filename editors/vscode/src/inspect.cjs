@@ -1,7 +1,8 @@
 const { execFile } = require("node:child_process");
 
-// The compiler accepts the unsaved buffer on stdin and returns metadata only.
-// Never relay stdout/stderr from an incompatible or user-configured executable to the UI.
+// 컴파일러는 저장되지 않은 버퍼를 stdin으로 받아 메타데이터만 반환한다.
+// 호환되지 않거나 사용자가 설정한 실행 파일의 stdout/stderr를 UI에 절대 전달하지 않는다.
+// 편집 버퍼를 표준 입력으로 넘겨 심볼과 사용 위치를 얻는다. 컴파일러는 같은 내용의 디스크 파일이 없어도 검사할 수 있다.
 function inspectSource(executable, source, signal) {
   return new Promise((resolve, reject) => {
     const options = { encoding: "utf8", signal, timeout: 15000, killSignal: "SIGKILL",
@@ -12,7 +13,7 @@ function inspectSource(executable, source, signal) {
           const data = JSON.parse(stdout);
           if (data.version === 1 && Array.isArray(data.symbols) && Array.isArray(data.occurrences))
             return resolve(data);
-        } catch { /* Report a fixed error below. */ }
+        } catch { /* 아래에서 고정된 오류를 보고한다. */ }
       }
       reject(new Error("Salus document inspection failed"));
     });

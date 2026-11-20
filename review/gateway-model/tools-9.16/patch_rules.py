@@ -51,6 +51,7 @@ R = [
     ("    if s.fw > 0:\n        out += t_foreign(s)\n",
      "    if s.fw > 0:\n        out += t_foreign(s)\n    if NEW:\n        out += t_discard(s)\n"),
 ]
+# 보관 내용이 불명인 경우의 판정 규칙을 도입한 변경이다. 일치해야 할 이전 소스를 확인한 뒤 모델을 갱신한다.
 for a, b in R:
     n = t.count(a)
     assert n == 1, (n, a[:60])

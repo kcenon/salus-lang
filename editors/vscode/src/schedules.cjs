@@ -5,13 +5,14 @@ const { readConfigPath, makeProfile, saveRecord, removeRecord, profiles } = requ
 
 const validFingerprint = value => typeof value === "string" && value.length === 132 && /^v1\.[0-9a-f]{64}\.[0-9a-f]{64}$/.test(value);
 
-// Task ids are serialized in decimal by the runtime. Keep them as text so
-// identifiers larger than a JavaScript safe integer survive a round trip.
+// 런타임은 작업 id를 10진수로 직렬화한다. JavaScript 안전 정수보다 큰
+// 식별자도 왕복 변환에서 보존되도록 텍스트로 유지한다.
 function validPath(value) {
   if (typeof value !== "string" || /\s/.test(value)) return false;
   return /^v1(?:\.(?:0|[1-9][0-9]*)\/(?:[2-9]|[1-9][0-9]+))*$/.test(value);
 }
 
+// 경로 토큰과 입력 지문을 한 인수 묶음으로 복원한다. 입력을 명시적으로 비운 경우도 기본값과 구별한다.
 function scheduleArgs({schedulePath, scheduleInput, scheduleFingerprint} = {}) {
   return [...(schedulePath ? ["--schedule-path", schedulePath] : []),
     ...(scheduleFingerprint ? ["--expect-replay", scheduleFingerprint] : []), ...(scheduleInput ? ["--input", scheduleInput] : [])];
@@ -65,6 +66,7 @@ function search(target, args, signal, fingerprint, saving) {
   });
 }
 
+// 탐색 결과에서 실패한 경로와 재현 조건을 함께 읽는다. 그 조합을 곧바로 재생하거나 나중에 쓸 프로필에 저장할 수 있다.
 async function exploreSchedules(target, directory, save = false) {
   const folder = vscode.workspace.getWorkspaceFolder(target.uri);
   const config = vscode.workspace.getConfiguration("salus.explore", target.uri);

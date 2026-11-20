@@ -1,4 +1,4 @@
-"""Independent checks and six-seat technical rehearsal of the diagnostics pilot."""
+"""진단 파일럿의 독립 검사와 6석 기술 리허설이다."""
 
 import argparse
 import concurrent.futures
@@ -38,7 +38,7 @@ REHEARSE_IN = None
 
 
 def canonical_diagnostic(err):
-    # rustc emits a different temporary path for the expanded uom type on each run.
+    # rustc는 확장된 uom 타입에 대해 실행할 때마다 다른 임시 경로를 출력한다.
     err = re.sub(r"(the full name for the type has been written to )'[^\n]*[/\\]task\.long-type-\d+\.txt'",
                  r"\1'<temp>/task.long-type.txt'", err)
     return err.replace(str(ROOT) + os.sep, "")
@@ -56,7 +56,7 @@ def order(seat):
 
 
 def edit(case_id, lang, *, constant=False):
-    # Retain the public type signature, replace the entire body independently.
+    # 공개 타입 시그니처는 유지하고 본문 전체를 독립적으로 교체한다.
     text = CASES[case_id][lang]["source"]
     signature = re.search(r"\bfn\s+" + NAMES[case_id] + r"\s*\(", text)
     before_body = text.index("{", signature.end()) + 1
@@ -87,8 +87,8 @@ def edit(case_id, lang, *, constant=False):
 def cli(*args, future=False, env=None):
     cmd = [sys.executable, "-IB"]
     if future:
-        # Independently advance the wall clock for one submission, without
-        # waiting for 15 minutes or modifying the pilot database.
+        # 15분을 기다리거나 파일럿 데이터베이스를 수정하지 않고
+        # 한 제출물에 대해서만 벽시계 시간을 독립적으로 앞당긴다.
         cmd += ["-c", "import runpy,sys,time; from unittest.mock import patch\n"
                 "sys.argv=sys.argv[1:]\n"
                 "t=time.time()+1000\n"
@@ -199,6 +199,7 @@ class Cases(unittest.TestCase):
             self.assertFalse(bench.matches(CASES["B3"], "public", out), out)
         self.assertTrue(bench.matches(CASES["B3"], "public", "stage ready\n"))
 
+    # 참가자가 보지 않는 좌표 예제도 독립 계산으로 검사해 한 구현의 출력이 그대로 정답이 되지 않게 한다.
     def test_hidden_frame_distances_against_independent_geometry(self):
         for cid in ("A2", "B2"):
             case = CASES[cid]
@@ -339,7 +340,7 @@ class Sessions(unittest.TestCase):
         self.ok("start", self.study, "P02")
         self.ok("give-up", self.study, "P02")
         self.ok("start", self.study, "P02")
-        # B3 Rust. The intended status is correct, but the program also emits an extra log.
+        # B3 Rust다. 의도한 상태는 맞지만 프로그램이 추가 로그도 출력한다.
         src = self.study / "P02/02/task.rs"
         solution = edit("B3", "rust").rstrip().removesuffix("}")
         src.write_text(solution + '    eprintln!("unexpected log");\n}\n')
@@ -350,14 +351,15 @@ class Sessions(unittest.TestCase):
         self.assertEqual((later["rust"]["wrong"], later["rust"]["correct"]), (1, 0))
         self.assertEqual((later["salus"]["timeout"], later["salus"]["active"]), (1, 0))
 
+    # 마감과 채점 완료가 겹쳐도 판정 기준은 제출 시각이다. 시험 도구의 지연이 참가자의 시간 초과로 집계되지 않아야 한다.
     def test_on_time_submission_wins_during_grading(self):
         self.ok("init", self.study, "--mode", "rehearsal")
         self.ok("start", self.study, "P01")
         (self.study / "P01/01/task.sal").write_text(edit("A1", "salus"))
         marker = Path(self.tmp.name) / "grading"
         release = Path(self.tmp.name) / "resume"
-        # Pause only the call into the grader. A report in a second process
-        # observes the deadline passing while the on-time submission is in flight.
+        # 채점기 호출만 일시 정지한다. 두 번째 프로세스의 보고서는
+        # 기한 내 제출물이 처리 중인 동안 기한이 지나는 것을 관찰한다.
         slow = """
 import runpy, sys, time
 from pathlib import Path

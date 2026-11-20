@@ -1,14 +1,14 @@
 module experiment.channel;
 
 async fn produce(ch: Channel<i32>, value: i32) {
-    ch.send(value).await;
+    ch.send(value).await; // 수신자에게 넘길 값 하나를 전송한다. 큐가 가득 차면 여기서 기다린다.
 }
 
 export async fn main() {
-    let ch = channel::bounded(1);
+    let ch = channel::bounded(1); // 버퍼 한 칸이므로 송신 태스크가 먼저 실행되어도 값을 맡길 수 있다.
     task::scope(async |s| {
         s.spawn(produce(ch, 7));
-        let received = ch.recv().await;
+        let received = ch.recv().await; // 수신이 먼저라면 송신 때까지 대기한다. 어느 순서든 출력은 7이다.
         io::println(received);
     }).await;
 }

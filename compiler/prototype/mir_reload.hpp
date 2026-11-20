@@ -9,11 +9,12 @@
 
 namespace salus::mir {
 
+// 실행 중인 프레임이 참조하는 MIR, 원문 위치와 중단점 규칙을 같은 판에 보관한다. 본문을 다시 읽어도 이전 프레임의 인덱스는 유효해야 한다.
 struct CodeRevision {
     CodeRevision(const Module& code, std::unique_ptr<Module> owned, unsigned id,
                  const Program& program, std::string_view source);
 
-    std::unique_ptr<Module> owned; // First revision borrows the driver's module.
+    std::unique_ptr<Module> owned; // 첫 리비전은 드라이버의 모듈을 빌린다.
     const Module& code;
     unsigned id;
     std::map<std::string, Index> functions;
@@ -24,13 +25,13 @@ struct CodeRevision {
 };
 
 struct ReloadResult {
-    std::string status; // Fixed protocol code; never source text.
+    std::string status; // 고정 프로토콜 코드이며, 소스 텍스트가 아니다.
     Position error{};
     std::string diagnostic;
 };
 
-// Only a cooperative debugger safe point can publish a new revision. Frames and
-// owned aggregates retain their original module's interpretation of all MIR indices.
+// 협조적 디버거 안전 지점만 새 리비전을 게시할 수 있다. 프레임과
+// 소유 집합체는 모든 MIR 인덱스에 대해 원래 모듈의 해석을 유지한다.
 class LiveCode {
 public:
     LiveCode(const Module& initial, const std::string& path, std::string_view source, bool locked,

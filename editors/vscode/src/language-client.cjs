@@ -6,6 +6,7 @@ function activateNavigation(context) {
   let client, starting;
   const selector = ["file", "untitled", "vscode-remote"].map(scheme => ({ scheme, language: "salus" }));
   const insertModule = "salus.insertModuleDeclaration";
+  // 빠른 수정에 사용할 위치는 열린 문서의 버전과 함께 조회한다. 그사이 내용을 고친 버퍼에 과거 위치의 삽입을 적용하지 않기 위해서다.
   async function modulePosition(document, version, token) {
     if (!vscode.workspace.isTrusted || !client?.isRunning() || document.version !== version) return;
     const uri = document.uri.toString();
@@ -61,7 +62,7 @@ function activateNavigation(context) {
       const line = doc.lineAt(token.line).text;
       const bom = token.line === 0 && line.startsWith("\uFEFF") ? 1 : 0;
       let at = /^[\t ]*$/.test(line.slice(bom, token.character)) ? token.with({ character: bom }) : token;
-      // Keep introductory documentation attached to the declaration it describes.
+      // 도입부 문서는 그것이 설명하는 선언에 붙여 둔다.
       const header = doc.getText(new vscode.Range(new vscode.Position(0, 0), token));
       if (/^[\t \uFEFF]*\/\/\//m.test(header)) at = new vscode.Position(0, header.startsWith("\uFEFF") ? 1 : 0);
       const eol = doc.eol === vscode.EndOfLine.CRLF ? "\r\n" : "\n";

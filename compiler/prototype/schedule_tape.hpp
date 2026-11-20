@@ -14,6 +14,7 @@ struct TapeEvent {
     bool operator==(const TapeEvent&) const = default;
 };
 
+// 태스크 배정과 가상 시각 변경을 순서대로 기록한다. 재생 시 서로 다른 종류의 사건이 끼어도 일치 여부를 확인할 수 있다.
 class ScheduleTape {
 public:
     static constexpr std::size_t kMaxEvents = 1'000'000;

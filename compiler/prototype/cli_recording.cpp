@@ -11,6 +11,7 @@
 namespace salus::cli {
 namespace {
 
+// 외부 파일 또는 기록이 보유한 입력을 선택한다. 실행 전에 입력 지문을 비교해야 다른 데이터에 과거 스케줄을 적용하는 일을 막을 수 있다.
 std::string playback_input(const replay::Recording& r, const std::optional<std::string>& file) {
     std::string bytes;
     if (file) {
@@ -28,6 +29,7 @@ std::string playback_input(const replay::Recording& r, const std::optional<std::
 
 } // namespace
 
+// 소스와 실행 중 소비한 입력, 태스크 선택을 같은 실행의 증거로 묶는다. 재생 경로도 여기서 같은 입력 조건을 거친다.
 void recorded_run(const Program& program, const std::string& source, const std::string& path,
                   const std::optional<std::string>& destination, replay::Recording* playback,
                   const std::optional<std::string>& input_file, bool embed, bool mir,
@@ -59,7 +61,7 @@ void recorded_run(const Program& program, const std::string& source, const std::
 
     replay::CaptureInput capture(input->rdbuf());
     std::istream observed(&capture);
-    observed.tie(&std::cout); // Interactive prompts are visible before the program blocks on input.
+    observed.tie(&std::cout); // 프로그램이 입력을 기다리며 블록되기 전에 대화형 프롬프트가 보인다.
     options.input = &observed;
     options.tape = &tape;
     std::optional<int> result;

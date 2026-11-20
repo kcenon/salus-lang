@@ -1,8 +1,9 @@
 const { isDeepStrictEqual } = require("node:util");
 const { parseTree, getNodeValue, createScanner, SyntaxKind } = require("jsonc-parser");
 
-// Offsets are UTF-16, as in VS Code's TextDocument. Only the gap after the
-// final entry may need changing, to put the new comma before its line comment.
+// 오프셋은 VS Code의 TextDocument와 같이 UTF-16 기준이다. 새 쉼표를 줄 주석 앞에 두기 위해
+// 마지막 항목 뒤의 간격만 바꿔야 할 수 있다.
+// launch.json의 주석과 뒤따르는 쉼표를 보존하기 위해 필요한 UTF-16 범위만 편집한다. 이미 같은 구성이 있으면 중복 삽입하지 않는다.
 function planLaunch(text, profile, {insertSpaces, tabSize, eol}) {
   const bom = text.startsWith("\uFEFF") ? 1 : 0;
   const source = text.slice(bom), errors = [];
@@ -31,7 +32,7 @@ function planLaunch(text, profile, {insertSpaces, tabSize, eol}) {
   const existing = named(configs);
   if (named(compounds).length || existing.length > 1) throw new Error(`실행 구성 이름 ‘${profile.name}’이 중복됩니다.`);
   if (existing.length) {
-    // getNodeValue creates prototype-free objects. Compare plain JSON values.
+    // getNodeValue는 프로토타입 없는 객체를 만든다. 일반 JSON 값으로 비교한다.
     if (isDeepStrictEqual(JSON.parse(JSON.stringify(existing[0])), profile)) return;
     throw new Error(`다른 실행 구성이 ‘${profile.name}’ 이름을 사용 중입니다.`);
   }

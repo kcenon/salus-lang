@@ -2,10 +2,10 @@ module queue;
 
 fn queue_state(count: i32, paused: bool) -> str {
     match count {
-        -2147483648..0 => "invalid",
+        -2147483648..0 => "invalid", // 끝점 0이 제외되어 아래의 빈 큐 분기까지 가게 된다.
         0 => "empty",
-        1..=8 if paused => "paused",
-        1..=4 | 8 => "ready",
+        1..=8 if paused => "paused", // 가드가 참인 경우만 여기서 멈춘다. 거짓이면 다음 패턴을 본다.
+        1..=4 | 8 => "ready", // 8은 앞 분기에도 속하므로 paused 값에 따라 결과가 달라진다.
         _ => "waiting",
     }
 }

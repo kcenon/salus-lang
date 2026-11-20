@@ -1,12 +1,12 @@
-// Local, synchronous ADT A01 rehearsal.
+// 로컬 동기식 ADT A01 리허설이다.
 //
-// Batch mode: `processor DIRECTORY` reads MLLP frames on stdin, writes MLLP ACK frames
-// on stdout, and finally writes the Patient and audit sinks into the fresh directory.
+// 배치 모드: `processor DIRECTORY`는 stdin에서 MLLP 프레임을 읽고 stdout에 MLLP ACK 프레임을 쓴 뒤,
+// 마지막으로 Patient 및 감사 싱크를 새 디렉터리에 쓴다.
 //
-// Worker mode: `processor --worker` handles exactly one request using the Salus
-// handler record protocol (see admission.sal / salus_transport.py Stores.dispatch):
-// stdin carries the raw CR-terminated ER7 message + LF, then a decimal ordinal + LF;
-// stdout carries GET/PUT/PATIENT/AUDIT/ACK records, with GET answered by one LF record.
+// 워커 모드: `processor --worker`는 Salus 핸들러 레코드 프로토콜(admission.sal /
+// salus_transport.py Stores.dispatch 참조)을 사용해 정확히 하나의 요청을 처리한다.
+// stdin은 CR로 끝나는 원시 ER7 메시지 + LF, 이어서 10진수 서수 + LF를 전달한다.
+// stdout은 GET/PUT/PATIENT/AUDIT/ACK 레코드를 전달하며, GET에는 LF 레코드 하나로 응답한다.
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -44,7 +44,7 @@ fn is_fhir_id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
 }
 
-/// CR-terminated text without other control characters (matches the transport check).
+/// 다른 제어 문자가 없는 CR 종결 텍스트다(전송 계층 검사와 일치한다).
 fn is_wire(s: &str) -> bool {
     s.ends_with('\r') && !s.chars().any(|c| c.is_control() && c != '\r')
 }
@@ -57,7 +57,7 @@ struct Sequence {
 
 trait Backend {
     fn next(&mut self) -> Sequence;
-    /// Returns the stored value, or an empty string when absent.
+    /// 저장된 값을 반환하며, 없으면 빈 문자열을 반환한다.
     fn get(&mut self, key: &str) -> Result<String, Fail>;
     fn put(&mut self, key: &str, value: &str) -> Result<(), Fail>;
     fn patient(&mut self, identifier: &str, resource: &str) -> Result<(), Fail>;
@@ -70,8 +70,9 @@ enum Verdict<'a> {
     MissingId,
 }
 
+// 헤더와 세그먼트에서 분류 결과를 구한다. 확인할 수 없는 입력과 유효한 수신 건이 같은 등록 경로로 흐르지 않게 한다.
 fn validate<'a>(msh: &[&str], segments: &[&'a str]) -> Verdict<'a> {
-    // MSH-1 is the separator itself. MSH-n is at split index n-1.
+    // MSH-1은 구분자 자체다. MSH-n은 분할 인덱스 n-1에 있다.
     if msh[8] != "ADT^A01^ADT_A01"
         || !matches!(msh[10], "T" | "D")
         || msh.get(11) != Some(&"2.5.1")
@@ -115,6 +116,7 @@ fn validate<'a>(msh: &[&str], segments: &[&'a str]) -> Verdict<'a> {
     }
 }
 
+// 이미 배정된 환자 ID를 먼저 조회해 재전송이나 후속 입원이 별도 환자를 만들지 않도록 한다.
 fn register(store: &mut dyn Backend, value: &str, seq: &Sequence) -> Result<(), Fail> {
     let key = format!("patient:{value}");
     let prior = store.get(&key)?;
@@ -127,7 +129,7 @@ fn register(store: &mut dyn Backend, value: &str, seq: &Sequence) -> Result<(), 
     } else {
         return Err(Fail);
     };
-    // The only input-derived JSON strings are checked tokens / ids / digits.
+    // 입력에서 파생된 JSON 문자열은 검사를 거친 토큰 / id / 숫자뿐이다.
     let patient = format!(
         concat!(
             r#"{{"resourceType":"Patient","id":"{}","meta":{{"versionId":"1","lastUpdated":"{}","#,
@@ -147,7 +149,7 @@ fn register(store: &mut dyn Backend, value: &str, seq: &Sequence) -> Result<(), 
     store.audit(&event)
 }
 
-/// Handles one raw request; returns the ACK text or fails without an ACK.
+/// 원시 요청 하나를 처리하며, ACK 텍스트를 반환하거나 ACK 없이 실패한다.
 fn handle(raw: &[u8], store: &mut dyn Backend) -> Result<String, Fail> {
     let text = std::str::from_utf8(raw).map_err(|_| Fail)?;
     if !is_wire(text) {
@@ -173,7 +175,7 @@ fn handle(raw: &[u8], store: &mut dyn Backend) -> Result<String, Fail> {
     }
     let trigger = kind[1];
 
-    // Tokens never contain ':', so the key is unambiguous.
+    // 토큰에는 ':'가 절대 들어가지 않으므로 키가 모호하지 않다.
     let key = format!("msg:{app}:{site}:{control}");
     let receipt = store.get(&key)?;
     if !receipt.is_empty() {
@@ -368,6 +370,7 @@ impl<R: BufRead, W: Write> Backend for LineBackend<R, W> {
     }
 }
 
+// 줄 기반 요청·응답으로 바깥 저장소와 통신한다. 메모리 비교판과 같은 처리 로직을 실제 전송 리허설에서도 사용한다.
 fn run_worker() -> Result<(), Fail> {
     let mut input = BufReader::new(io::stdin().lock());
     let raw = record(&mut input, MAX_FRAME)?;

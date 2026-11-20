@@ -3,7 +3,7 @@ module logic;
 fn enough_per_group(groups: i32) -> bool
 post(ok: groups > 0 || !ok)
 {
-    groups > 0 && 12 / groups >= 3
+    groups > 0 && 12 / groups >= 3 // 왼쪽이 거짓이면 나눗셈을 건너뛰므로 0으로 나누지 않는다.
 }
 
 fn main() {
@@ -19,6 +19,7 @@ fn zero_groups_skip_division() {
 
 #[test]
 fn group_size_boundary() {
-    assert(enough_per_group(4));
+    assert(enough_per_group(4)); // 12개를 4그룹에 나누면 그룹당 정확히 3개다.
     assert(!enough_per_group(5));
+    assert(!enough_per_group(-1));
 }

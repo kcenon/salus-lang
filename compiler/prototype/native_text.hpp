@@ -5,9 +5,10 @@
 
 namespace salus::native {
 
-// The single LLVM `ptr` value of str, Phi and PatientId points at this header.
-// Read-only LLVM literals carry references == 0 and are never freed; dynamic
-// text produced by the format builder, io::read_line or text::field starts at 1.
+// str, Phi, PatientId의 단일 LLVM `ptr` 값은 이 헤더를 가리킨다.
+// 읽기 전용 LLVM 리터럴은 references == 0을 가지며 해제되지 않는다. 형식 빌더, io::read_line 또는
+// text::field가 만든 동적 텍스트는 1에서 시작한다.
+// LLVM 호출과 네이티브 런타임이 공유하는 헤더다. 필드 배치가 달라지면 생성된 코드도 함께 바뀌어야 한다.
 struct Text {
     std::uint64_t references;
     const char* bytes;
@@ -26,14 +27,14 @@ salus::native::Text* salus_format_new();
 void salus_format_append(salus::native::Text* output, std::int32_t kind, const void* source_slot,
                          const char* label, std::int64_t size);
 
-// io::read_line(): flushes program stdout, then reads one UTF-8 line from
-// standard input. Returns an owned dynamic text (empty at end of input), or
-// null when the line cannot be read; the caller raises the panic.
+// io::read_line(): 프로그램 stdout을 플러시한 뒤 표준 입력에서 UTF-8 한 줄을 읽는다.
+// 소유한 동적 텍스트를 반환하며(입력 끝에서는 빈 텍스트),
+// 줄을 읽을 수 없으면 null을 반환한다. 패닉은 호출자가 일으킨다.
 salus::native::Text* salus_read_line();
-// text::field(value, separator, index): an owned dynamic copy of the field.
+// text::field(value, separator, index): 필드의 소유된 동적 복사본이다.
 salus::native::Text* salus_text_field(const salus::native::Text* value, const salus::native::Text* separator,
                                       std::int32_t index);
-// Borrowed operands, scalar results (contains_only yields 0 or 1).
+// 피연산자는 빌리고 결과는 스칼라다(contains_only는 0 또는 1을 낸다).
 std::int32_t salus_text_field_count(const salus::native::Text* value, const salus::native::Text* separator);
 std::int32_t salus_text_byte_len(const salus::native::Text* value);
 std::int32_t salus_text_contains_only(const salus::native::Text* value, const salus::native::Text* alphabet);

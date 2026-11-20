@@ -1,6 +1,6 @@
 module p0.unit_alias;
 
 fn main() {
-    let canonical: f64[ug] = 1.0[mcg];
+    let canonical: f64[ug] = 1.0[mcg]; // 별칭 mcg로 입력해도 같은 물리량을 표준 기호 ug로 읽을 수 있어야 한다.
     assert(canonical == 1.0[ug]);
 }

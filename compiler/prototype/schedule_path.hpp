@@ -36,6 +36,7 @@ public:
     const SchedulePath& prefix() const { return prefix_; }
 
     // ready는 오름차순, 중복 없음, 크기 2 이상이어야 한다.
+    // 태스크 ID뿐 아니라 선택 당시의 후보 수도 대조한다. 이전 실행과 준비 집합의 크기가 달라지면 같은 경로로 해석할 수 없다.
     std::uint64_t choose(const std::vector<std::uint64_t>& ready);
     // prefix를 다 소비하지 못했다면 ScheduleMismatch를 던진다.
     void finish() const;

@@ -1,6 +1,6 @@
 #pragma once
 
-// Each contextual directive appears at most once:
+// 각 문맥 지시문은 최대 한 번 나타난다.
 //   ('entry' | 'checks' | 'requirements') quoted-path ';'
 
 #include "syntax.hpp"
@@ -11,6 +11,7 @@
 
 namespace salus::project {
 
+// entry는 필수다. checks를 생략하면 같은 소스를 검사하며 requirements의 유무는 외부 목록 대조 단계를 결정한다.
 struct Manifest {
     std::string entry;
     std::string checks;
@@ -23,10 +24,10 @@ struct LoadError {
     int status;
 };
 
-// Parse an editor buffer without resolving paths.
+// 경로를 해석하지 않고 편집기 버퍼를 파싱한다.
 Manifest parse(std::string_view source);
 
-// Anchor relative paths at the manifest's directory. Throws LoadError on failure.
+// 상대 경로를 매니페스트의 디렉터리에 고정한다. 실패하면 LoadError를 던진다.
 Manifest load(const std::string& path);
 
 bool is_manifest(const std::string& path);

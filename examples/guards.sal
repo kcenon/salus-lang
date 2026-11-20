@@ -2,7 +2,7 @@ module guards;
 
 struct Guard {
     label: str;
-    ~Guard() { trace::audit(self.label); }
+    ~Guard() { trace::audit(self.label); } // 이 값을 소유한 바인딩의 수명이 끝나면 레이블을 감사 스트림에 남긴다.
 }
 
 fn hand_off(guard: Guard) -> Guard { guard }
@@ -11,8 +11,8 @@ fn main() {
     let first = Guard { label: "first" };
     {
         let second = Guard { label: "second" };
-        let owner = hand_off(first);
+        let owner = hand_off(first); // 소유권이 first에서 owner로 이동한다. 이후의 소멸 책임은 owner에 있다.
         io::println(owner.label);
-    }
+    } // 안쪽 블록의 역순으로 owner의 first, second의 second가 기록된다.
     io::println("done");
 }

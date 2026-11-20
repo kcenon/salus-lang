@@ -1,6 +1,6 @@
 module experiment.cpu_jobs;
 
-fn tile_total(tile: [i32; 4]) -> i32 {
+fn tile_total(tile: [i32; 4]) -> i32 { // 타일 값만 넘겨 각 워커가 독립적으로 네 원소의 합을 계산한다.
     var total: i32 = 0;
     for value in tile {
         total += value;
@@ -9,7 +9,7 @@ fn tile_total(tile: [i32; 4]) -> i32 {
 }
 
 async fn deliver_offset(replies: Channel<i32>) {
-    time::sleep_until(2).await;
+    time::sleep_until(2).await; // 보정값은 가상 시각 2에 준비된다. 이 대기는 비동기 태스크가 맡는다.
     replies.send(5).await;
 }
 
@@ -17,10 +17,10 @@ export async fn main() {
     let replies = channel::bounded(1);
     task::scope(async |s| {
         s.spawn(deliver_offset(replies));
-        s.spawn_parallel(tile_total([1, 2, 3, 4]), task::Priority::Low);
+        s.spawn_parallel(tile_total([1, 2, 3, 4]), task::Priority::Low); // 낮은 등급을 먼저 제출해 우선순위와 결과 회수 순서를 구별한다.
         s.spawn_parallel(tile_total([10, 20, 30, 40]), task::Priority::High);
         let offset = replies.recv().await;
-        let first = s.join_next().await;
+        let first = s.join_next().await; // 워커의 배정 순서와 관계없이 먼저 제출한 타일의 합 10을 받는다.
         let second = s.join_next().await;
         io::println(f"tiles {first}, {second}, adjusted {first + second + offset}");
     }).await;
@@ -33,6 +33,6 @@ async fn collects_tiles_in_input_order() {
         s.spawn_parallel(tile_total([2; 4]), task::Priority::High);
         let first = s.join_next().await;
         let second = s.join_next().await;
-        assert(first == 4 && second == 8);
+        assert(first == 4 && second == 8); // 두 번째 잡이 먼저 배정되어도 결과는 제출 순서인 4, 8이다.
     }).await;
 }

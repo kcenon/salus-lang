@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Check Salus design claims, example markers and optionally their design grammar.
+"""Salus 설계 주장과 예제 표지, 그리고 선택적으로 설계 문법을 검사한다.
 
-Usage: check.py [--root ROOT] [--syntax] [--json] [--candidates]
-Exit status: 0 clean, 1 findings, 2 usage or unrecoverable I/O error.
+사용법: check.py [--root ROOT] [--syntax] [--json] [--candidates]
+종료 상태: 0은 문제 없음, 1은 발견 사항 있음, 2는 사용법 오류 또는 복구 불가능한 I/O 오류다.
 """
 
 import argparse
@@ -27,12 +27,13 @@ def _sort_key(item: dict):
 
 
 def _jsonable(value):
-    """json default hook: sets become sorted lists; anything else is a bug."""
+    """json default 훅이다. 집합은 정렬된 리스트가 되며, 그 밖의 경우는 모두 버그다."""
     if isinstance(value, (set, frozenset)):
         return sorted(value, key=str)
     raise TypeError(f"not JSON serializable: {type(value).__name__}")
 
 
+# 파일 탐색 결과를 주장·예제 표지 검사에 공유한다. 문법 검사를 요청했을 때 같은 소스 위치를 사용해 추가 진단을 합친다.
 def run(root: Path, syntax: bool = False) -> dict:
     lines, snippets, scan_issues = scan.scan(root)
     claim_stats, claim_issues = claims.check(root, lines)
@@ -57,6 +58,7 @@ def _summarize(name: str, stats: dict) -> str:
     return f"{name}: " + (", ".join(parts) if parts else "(no stats)")
 
 
+# 사람이 확인할 후보 문장을 모으는 경로다. 등록·참조 오류와 구분해야 후보 수만으로 CI가 실패하지 않는다.
 def _candidates(result: dict) -> list:
     found = []
     for name in ("claims", "examples"):
@@ -69,9 +71,9 @@ def _candidates(result: dict) -> list:
 
 
 def _format_candidate(item) -> str:
-    """Format a candidate (issue-style dict or scan.Line) for reviewers.
+    """후보(이슈 형식 dict 또는 scan.Line)를 검토자용으로 포매팅한다.
 
-    Prefers the original source line so inline code names stay visible."""
+    인라인 코드 이름이 보이도록 원래 소스 줄을 우선 사용한다."""
     if isinstance(item, dict):
         detail = item.get("original") or item.get("text") or item.get("message", "")
         return f"{item.get('path', '?')}:{item.get('line', 1)}: {detail}"

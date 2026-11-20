@@ -87,6 +87,7 @@ test("history queries pass a literal scope, report errors and cancel the Git pro
   await assert.rejects(fs.stat(path.join(dir, "finished")), {code: "ENOENT"});
 });
 
+// 취소를 테스트 결과에만 표시하면 링커가 계속 돌 수 있다. 자식 프로세스와 임시 빌드 파일까지 정리됐는지 확인한다.
 test("cancelling a native test also stops its linker children and removes the private test build", async t => {
   const dir = await work(t), script = path.join(dir, "slow");
   await fs.writeFile(script, '#!/bin/sh\n(sleep 0.6; echo leaked > child-finished) &\n' +

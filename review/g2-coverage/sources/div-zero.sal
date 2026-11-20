@@ -7,6 +7,6 @@ fn divide(value: i32, divisor: i32) -> i32 {
 fn main() {
     io::println("first");
     io::println("second");
-    let result = divide(7, 0);
+    let result = divide(7, 0); // 분모 0은 이 호출에서 함수 안의 나눗셈 위치로 진단된다. 뒤의 after는 출력되지 않아야 한다.
     io::println("after");
 }

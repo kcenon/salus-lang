@@ -6,7 +6,7 @@ struct Guard {
 }
 
 fn main() {
-    let outer = Guard { label: "drop-outer" };
+    let outer = Guard { label: "drop-outer" }; // 감사 순서는 안쪽 블록의 inner가 먼저이고 함수가 끝날 때 outer가 그다음이다.
     {
         let inner = Guard { label: "drop-inner" };
         io::println("body");

@@ -1,2 +1,3 @@
-entry "traceability.sal";
-requirements "traceability.requirements.txt";
+entry "traceability.sal"; // 프로젝트 파일의 폴더를 기준으로 시작 소스를 찾는다.
+requirements "traceability.requirements.txt"; // 목록의 ID를 소스의 구현·테스트와 대조한다.
+// checks를 생략했으므로 trace와 test는 위 시작 소스를 검사한다.

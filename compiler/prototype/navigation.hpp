@@ -6,19 +6,20 @@
 
 namespace salus::navigation {
 
-struct Span { Position start, end; }; // One-based Unicode scalar columns; end is exclusive.
+struct Span { Position start, end; }; // 1부터 시작하는 유니코드 스칼라 열 번호이며 end는 포함하지 않는다.
 struct TestHeader {
     std::string name;
     std::set<std::string> verifies;
 };
 
-// Captured only for editor inspection. Runtime ASTs don't carry token ranges.
+// 편집기 검사용으로만 수집한다. 런타임 AST는 토큰 범위를 갖지 않는다.
+// 선언과 사용 위치를 파싱할 때 함께 모은다. 편집기에서 같은 이름의 지역 변수를 구분할 때는 스코프와 실제 소스 범위를 모두 사용한다.
 struct Syntax {
     std::optional<Position> missing_module;
     std::map<Position, Span> declarations;
     std::map<Position, Position> names;
     std::vector<FieldName> type_names;
-    std::map<Position, TestHeader> incomplete_tests; // Keep a parsed test header while editing a broken body.
+    std::map<Position, TestHeader> incomplete_tests; // 깨진 본문을 편집하는 동안 파싱된 테스트 헤더를 유지한다.
 };
 
 Program parse_document(std::string_view source, Syntax& locations);

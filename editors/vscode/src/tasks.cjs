@@ -38,7 +38,7 @@ async function emptyConsole(context) {
     scope: folder || vscode.TaskScope.Global };
 }
 
-// <source directory>/.salus-build/<source name without .sal>
+// <소스 디렉터리>/.salus-build/<.sal을 뺀 소스 이름>
 function artifact(target) {
   const base = path.posix.basename(target.uri.path);
   let stem = base.replace(/\.sal$/i, "");
@@ -55,8 +55,9 @@ async function ensureOutput(output) {
   return foldCase ? canonical.toLowerCase() : canonical;
 }
 
-// Return once VS Code accepts the task so an interactive program can receive input.
-// Its completion belongs to this submission, including if it ends before acceptance resolves.
+// 대화형 프로그램이 입력을 받을 수 있도록 VS Code가 작업을 수락하면 반환한다.
+// 그 완료는 이 제출에 속하며, 수락이 확정되기 전에 끝나는 경우도 포함한다.
+// 시작·종료 이벤트는 이번에 요청한 실행과 연결한다. 취소나 매우 빠른 종료가 있어도 호출자에게 정확한 작업 상태를 돌려준다.
 async function startTask(task, { signal, onStart } = {}) {
   if (signal?.aborted) throw new Error("실행을 취소했습니다.");
   const id = task.definition.id;
@@ -71,7 +72,7 @@ async function startTask(task, { signal, onStart } = {}) {
     taskEnd.dispose();
     signal?.removeEventListener("abort", cancel);
   }
-  // VS Code can accept a task before its terminal process is registered for termination.
+  // VS Code는 터미널 프로세스가 종료 대상으로 등록되기 전에 작업을 수락할 수 있다.
   const processStart = vscode.tasks.onDidStartTaskProcess(event => {
     if (!mine(event)) return;
     execution = event.execution;
@@ -117,7 +118,8 @@ function activateTasks(context) {
     return result;
   }
 
-  // Holds the artifact path until release() so no other build can replace it in between.
+  // release()까지 산출물 경로를 붙잡아 그 사이 다른 빌드가 이를 교체하지 못하게 한다.
+  // 현재 소스와 출력 경로를 정해 네이티브 빌드를 실행한다. 실행 명령은 빌드의 성공 여부를 확인한 다음 산출물을 사용한다.
   async function build(target, options) {
     const clang = await resolveClang(target.uri);
     const output = artifact(target);
@@ -213,7 +215,7 @@ function activateTasks(context) {
   for (const [name, handler] of Object.entries(commands)) {
     context.subscriptions.push(vscode.commands.registerCommand(name, async (arg, supplied) => {
       try {
-        // Keep the invoked editor as the target while the user chooses an engine.
+        // 사용자가 엔진을 고르는 동안 호출한 편집기를 대상으로 유지한다.
         const uri = arg instanceof vscode.Uri ? arg : vscode.window.activeTextEditor?.document.uri;
         let mode;
         if (name === "salus.runFileWith") {

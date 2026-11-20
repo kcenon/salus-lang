@@ -1,7 +1,7 @@
-"""Minimal synchronous FHIR R4 Patient client for a dedicated loopback server.
+"""전용 루프백 서버를 위한 최소한의 동기식 FHIR R4 Patient 클라이언트다.
 
-Stdlib only. No proxies, no redirects, no automatic retries. Errors carry fixed
-codes and never include payload values.
+표준 라이브러리만 사용한다. 프록시, 리디렉션, 자동 재시도가 없다. 오류는 고정 코드를
+담으며 페이로드 값을 절대 포함하지 않는다.
 """
 
 import http.client
@@ -23,15 +23,15 @@ _BAD_ESCAPES = re.compile(r"%(2e|2f|5c|00)", re.IGNORECASE)
 
 
 class FhirError(Exception):
-    """FHIR failure; message is a fixed code without payload data."""
+    """FHIR 실패이며, 메시지는 페이로드 데이터가 없는 고정 코드다."""
 
 
 class UnconfirmedWrite(FhirError):
-    """A PUT was sent but the client could not confirm its completion."""
+    """PUT을 보냈지만 클라이언트가 완료를 확인하지 못했다."""
 
 
 class PreexistingPatient(FhirError):
-    """The read found an existing Patient before this receiver tried to create it."""
+    """이 수신기가 생성을 시도하기 전에 읽기에서 기존 Patient를 발견했다."""
 
 
 def _parse_json(raw, limit):
@@ -73,7 +73,7 @@ def _strip_server_meta(resource):
 
 
 def _split_loopback(url):
-    """Return (host, port, path, query) for an allowed loopback http URL."""
+    """허용된 루프백 http URL에 대해 (host, port, path, query)를 반환한다."""
     if not isinstance(url, str) or not url or len(url) > MAX_URL_LEN:
         raise FhirError("invalid_url")
     try:
@@ -150,6 +150,7 @@ class Patients:
             raise FhirError("invalid_id")
         return self._path + "/Patient/" + patient_id
 
+    # 페이지네이션의 다음 주소도 지정한 시험 서버 범위 안인지 확인한 뒤 목록 읽기를 이어 간다.
     def _next_target(self, url, current):
         if not isinstance(url, str) or not url:
             raise FhirError("bad_link")
@@ -174,7 +175,7 @@ class Patients:
         target = self._path + "/Patient?_elements=id&_count=100"
         seen_targets = {target}
         for _ in range(MAX_PAGES):
-            # HAPI can reuse the initial search across a subsequent write.
+            # HAPI는 초기 검색 결과를 이후 쓰기에서도 재사용할 수 있다.
             status, ctype, data = self._request("GET", target, headers={"Cache-Control": "no-cache"})
             if status != 200:
                 raise FhirError("search_status")
@@ -238,8 +239,9 @@ class Patients:
     def _mark_attempt(self, patient_id):
         self._ownership.setdefault(patient_id, "attempted")
 
+    # 쓰기 전의 소유 여부와 시도 기록을 사용해 재시도 조건을 판정한다. 응답이 끊기면 서버가 이미 반영했을 가능성을 보존한다.
     def put_patient(self, patient_id, raw, ownership, mark_attempt):
-        """Confirm one synchronous Patient write. Persist the claim before the first outbound PUT."""
+        """동기식 Patient 쓰기 하나를 확인한다. 첫 외부 PUT 전에 클레임을 영속화한다."""
         if not compare.is_fhir_id(patient_id):
             raise FhirError("invalid_id")
         desired = _strip_server_meta(
@@ -266,7 +268,7 @@ class Patients:
         else:
             headers["If-None-Match"] = "*"
 
-        # Record the attempt before sending: a lost response may still have written.
+        # 보내기 전에 시도를 기록한다. 응답이 유실되어도 쓰기는 이미 이루어졌을 수 있다.
         mark_attempt(patient_id)
         try:
             status, ctype, data = self._request("PUT", target, body=body, headers=headers)

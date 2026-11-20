@@ -1,4 +1,4 @@
-"""Check the complete JPEG-LS measurement CSV against the published reference raster."""
+"""전체 JPEG-LS 측정 CSV를 공개된 기준 래스터와 대조해 검사한다."""
 import argparse
 from collections import Counter
 import csv
@@ -18,6 +18,7 @@ FIELDS = ("frames frames_per_job jobs backend workers encoded_bytes bright_pixel
 WORKERS = {"direct": (0,), "salus": (0, 1, 2, 4), "salus-ordered": (1, 2, 4), "upstream-typed": (1, 2, 4)}
 
 
+# 원본 파일의 SHA-256을 확인한 뒤 PGM 픽셀 분포에서 프레임별 기대값을 구한다. 병렬 구현과 독립적으로 계산한 값이다.
 def reference(corpus):
     data = {name: (corpus / name).read_bytes() for name in FILES}
     for name, expected in FILES.items():
@@ -25,13 +26,14 @@ def reference(corpus):
             raise ValueError(f"{name} differs from the pinned conformance file")
     raster = data["test16.pgm"].split(b"\n", 3)[3]
     counts = Counter(value for (value,) in struct.iter_unpack(">H", raster))
-    # Rotating spatial coordinates preserves the histogram. Work from the original
-    # PGM distribution without using the encoder or the C++ pixel-count function.
+    # 공간 좌표를 회전해도 히스토그램은 보존된다. 인코더나 C++ 픽셀 계수 함수를 쓰지 않고
+    # 원본 PGM 분포를 기준으로 작업한다.
     bright = [sum(n for value, n in counts.items() if (value + 19 * frame) % 4096 >= 2048)
               for frame in range(65)]
     return {size: sum(bright[:size]) for size in (9, 65)}
 
 
+# 프레임 수·픽셀 검산값과 측정 조합의 완전성을 함께 확인한다. 빠진 조합을 평균 속도에 섞지 않는다.
 def check_report(path, expected):
     remaining = {(size, grain, mode, n) for size in expected for grain in (1, 8)
                  for mode, workers in WORKERS.items() for n in workers}

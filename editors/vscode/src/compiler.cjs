@@ -36,6 +36,7 @@ async function configuredTool(value, folder, setting) {
   return file;
 }
 
+// 설정한 도구와 패키지에 든 도구를 정해진 순서로 찾는다. 선택된 실행 파일은 린트·실행·디버깅 경로에서 공유한다.
 async function resolveCompiler(document, context) {
   const config = vscode.workspace.getConfiguration("salus", document.uri);
   const key = config.get("compilerPath", "").trim() ? "compilerPath" : "lint.compilerPath";
@@ -67,7 +68,7 @@ async function targetDocument(arg) {
     vscode.workspace.openTextDocument(uri);
 }
 
-// Returns the saved URI, or undefined when the user cancels saving an untitled document.
+// 저장된 URI를 반환하며, 사용자가 제목 없는 문서의 저장을 취소하면 undefined를 반환한다.
 async function save(document) {
   if (document.isUntitled) {
     if (!vscode.workspace.save) throw new Error("먼저 파일을 저장하세요.");
@@ -90,6 +91,7 @@ async function savedSource(arg, language = "salus") {
   return uri;
 }
 
+// 실행할 때는 저장한 소스를 사용한다. 프로젝트를 선택했다면 선언을 읽어 시작 파일을 찾아야 디버거의 위치도 실제 소스를 가리킨다.
 async function savedProgram(arg, context) {
   const doc = await targetDocument(arg);
   if (doc.languageId !== "salus-project") {
@@ -113,7 +115,7 @@ async function savedProgram(arg, context) {
   return uri && { uri, compiler, project };
 }
 
-// Empty VS Code windows run their integrated terminals from the user home.
+// 빈 VS Code 창은 통합 터미널을 사용자 홈 디렉터리에서 실행한다.
 function programDirectory(source) {
   return vscode.workspace.workspaceFolders?.length ? path.dirname(source) : os.homedir();
 }

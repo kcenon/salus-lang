@@ -1,12 +1,12 @@
 module experiment.timeout;
 
 struct Guard {
-    ~Guard() { trace::audit("drop-child"); }
+    ~Guard() { trace::audit("drop-child"); } // 취소로 수명이 끝나도 감사 스트림에 drop-child가 남는다.
 }
 
 async fn delayed() {
     let guard = Guard {};
-    time::sleep_until(5).await;
+    time::sleep_until(5).await; // 자식이 깨어날 시각 5보다 부모 스코프의 기한 3이 먼저 온다.
     io::println("late");
 }
 
@@ -14,6 +14,6 @@ export async fn main() {
     let completed = task::timeout_at(3, async |s| {
         s.spawn(delayed());
     }).await;
-    if !completed { io::println("timeout"); }
+    if !completed { io::println("timeout"); } // 취소 뒤에도 원래 기상 시각까지 진행해 자식의 late 출력이 없는지 확인한다.
     time::sleep_until(5).await;
 }

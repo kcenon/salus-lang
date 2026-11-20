@@ -13,6 +13,6 @@ fn worker() {
 fn main() {
     let resource = Guard { label: "caller" };
     io::println("begin");
-    worker();
+    worker(); // 호출자가 소유한 자원도 자식에서 발생한 패닉이 되감길 때 해제되어야 한다.
     io::println("after");
 }

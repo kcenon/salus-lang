@@ -8,8 +8,9 @@
 
 namespace salus::editor {
 
-// Salus columns count Unicode scalars. Editor protocols count UTF-16 code units.
-// Keep only the positions that add a second code unit, never the source text.
+// Salus 열은 유니코드 스칼라를 센다. 편집기 프로토콜은 UTF-16 코드 단위를 센다.
+// 두 번째 코드 단위를 추가하는 위치만 보관하고, 소스 텍스트는 보관하지 않는다.
+// 파서의 문자 위치를 편집기에서 쓰는 UTF-16 열로 옮긴다. 보조 평면 문자는 편집기에서 코드 단위 두 칸을 차지한다.
 class EditorColumns {
 public:
     explicit EditorColumns(std::string_view source) {

@@ -61,7 +61,7 @@ std::vector<std::uint8_t> encode(const std::vector<std::uint16_t>& pixels, int n
 }
 
 std::vector<Frame> load_frames(const fs::path& corpus, unsigned count) {
-    // The P5 raster in the pinned 12-bit conformance pair is big-endian.
+    // 고정된 12비트 적합성 쌍의 P5 래스터는 빅엔디언이다.
     constexpr std::string_view header = "P5\n256 256\n4095\n";
     const auto pgm = read_bytes(corpus / "test16.pgm");
     if (pgm.size() != header.size() + 2 * sample_count || !std::equal(header.begin(), header.end(), pgm.begin()))
@@ -85,6 +85,7 @@ std::vector<Frame> load_frames(const fs::path& corpus, unsigned count) {
 struct PixelMismatch : std::runtime_error { using runtime_error::runtime_error; };
 struct FrameMismatch : std::runtime_error { using runtime_error::runtime_error; };
 
+// 정해진 프레임을 복호화해 밝은 픽셀을 센다. 픽셀 단위 검증을 켜면 합계가 우연히 일치하는 오류도 구별할 수 있다.
 int decode(const Frame& frame, bool compare_pixels) {
     const charls::jpegls_decoder decoder(frame.encoded, true);
     const auto& info = decoder.frame_info();
@@ -97,7 +98,7 @@ int decode(const Frame& frame, bool compare_pixels) {
     return bright_pixels(pixels);
 }
 
-// Used only in the untimed full-pixel check. Its mutex is never acquired in a measured run.
+// 시간을 측정하지 않는 전체 픽셀 검사에서만 사용한다. 측정 실행에서는 이 뮤텍스를 절대 획득하지 않는다.
 struct Overlap {
     explicit Overlap(std::size_t jobs) : first_ms(jobs, -1) {}
     std::mutex mutex;
@@ -200,9 +201,9 @@ std::vector<int> run(Scenario scenario, const std::vector<DecodeJob>& jobs) {
 }
 
 void check_failures(const std::vector<Frame>& frames) {
-    // The corrupted frame is surrounded by valid work. Flipping a low oracle bit preserves its bright count.
+    // 손상된 프레임은 유효한 작업으로 둘러싸여 있다. 오라클의 하위 비트를 뒤집어도 밝은 픽셀 수는 보존된다.
     std::vector<Frame> truncated(frames.begin(), frames.begin() + 3), wrong_pixels = truncated, near = truncated;
-    truncated[1].encoded.resize(1); // Incomplete start-of-image marker.
+    truncated[1].encoded.resize(1); // 불완전한 이미지 시작 표지다.
     wrong_pixels[1].original[0] ^= 1;
     near[1].encoded = encode(near[1].original, 2);
     for (auto scenario : scenarios) {
@@ -224,7 +225,7 @@ void check_failures(const std::vector<Frame>& frames) {
     std::atomic_bool ran{false};
     const auto mark = [&] { ran.store(true); return 0; };
     try {
-        // Low could run, but a later Normal job has no eligible worker. The backlog must be rejected before start.
+        // Low 작업은 실행될 수 있지만 이후의 Normal 작업에는 적격한 작업자가 없다. 이 적체는 시작 전에 거부되어야 한다.
         jpeg_ls_review::decode_upstream({{Low, 0, mark}, {Normal, 0, mark}}, {{Low}});
         throw std::runtime_error("typed pool accepted a batch with an uncovered grade");
     } catch (const std::invalid_argument& error) {
@@ -237,6 +238,7 @@ double percentile(const std::vector<double>& sorted, std::size_t pct) {
     return sorted[(sorted.size() * pct + 99) / 100 - 1];
 }
 
+// 프레임과 잡 크기를 고정한 뒤 실행 방법만 바꿔 비교한다. 서로 다른 입력을 처리한 시간을 성능 차이로 읽지 않게 한다.
 void compare(const std::vector<Frame>& frames, unsigned count, unsigned grain, unsigned repeats) {
     constexpr auto n = std::size(scenarios);
     std::array<unsigned, n> peaks{};

@@ -39,12 +39,12 @@ import std.net.{tls, TcpListener};
 let cfg = tls::ServerConfig::builder()
     .cert_chain_file("node.crt")?
     .private_key_file("node.key")?
-    .client_auth(tls::ClientAuth::Required(ca: "hospital-ca.pem"))    // mTLS
+    .client_auth(tls::ClientAuth::Required(ca: "hospital-ca.pem"))    // mTLS를 사용해 클라이언트 인증서도 검증한다.
     .build()?;
 
 let listener = TcpListener::bind("0.0.0.0:2575", tls: cfg)?
     .read_timeout(30[s])
-    .max_connections(64);
+    .max_connections(64); // 동시에 열린 연결의 수를 제한해 한 수신기의 자원 사용량을 묶는다.
 ```
 
 `Tls::from_env()`는 배포 설정(인증서 경로, CA, 허용 피어)을 환경에서 읽어 위 설정을 만든다.
@@ -54,7 +54,7 @@ let listener = TcpListener::bind("0.0.0.0:2575", tls: cfg)?
 ```salus
 #[allow(plaintext, risk = "RC-021", phi = "plaintext-accepted",
         reason = "검사장비 LAB-03은 TLS를 지원하지 않음. 격리 VLAN에서 운영")]
-let legacy = TcpListener::bind_plaintext("10.20.0.5:2576")?;
+let legacy = TcpListener::bind_plaintext("10.20.0.5:2576")?; // 위 예외 사유와 통제 ID는 이 평문 리스너에 적용된다.
 ```
 
 - 평문 통신은 **모든 등급**에서 위험 통제 ID(`risk`)가 있어야 컴파일된다. 안전 등급과 무관한 보안 규칙이기 때문이다. Class C에서는 금지다.
@@ -139,9 +139,9 @@ export async fn main() -> Result<void> {
                 match msg.typed::<v251::Message>()? {
                     v251::Message::AdtA01(adt) => {
                         fhir.upsert(adt_to_patient(&adt)?).await?;            // 대여를 품은 퓨처는 그 자리에서 await한다
-                        Ok(Ack::accept(&msg))                                 // MSA-1 = AA
+                        Ok(Ack::accept(&msg))                                 // 처리 성공을 MSA-1의 AA로 알린다.
                     }
-                    other => Ok(Ack::reject(&msg, f"지원하지 않는 이벤트 {other.event()}")),  // AR
+                    other => Ok(Ack::reject(&msg, f"지원하지 않는 이벤트 {other.event()}")),  // 지원하지 않는 이벤트에는 AR로 응답한다.
                 }
                 // 핸들러가 Err을 반환하면 서버가 오류 종류에 맞는 ACK를 보낸다(아래)
             }
@@ -168,7 +168,7 @@ fn adt_to_patient(adt: &v251::AdtA01) -> Result<r4::Patient> {
     Ok(r4::Patient {
         identifier: adt.pid.patient_identifier_list.iter().map(r4::Identifier::from).collect(),
         name:       adt.pid.patient_name.iter().map(r4::HumanName::from).collect(),   // Phi가 유지된다
-        birth_date: adt.pid.date_of_birth?.map(|ts| ts.date()),                       // Phi<Date>?
+        birth_date: adt.pid.date_of_birth?.map(|ts| ts.date()),                       // 값이 있으면 날짜로 바꾼 뒤에도 Phi<Date>로 보호한다.
         ..r4::Patient::default()
     })
 }

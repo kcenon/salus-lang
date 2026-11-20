@@ -6,21 +6,21 @@ enum Record {
 }
 
 fn read_record() -> Record {
-    let raw = io::read_line();
+    let raw = io::read_line(); // 입력을 한 번 읽어 다음 레코드와 스트림 끝을 구별한다.
     if raw == "" {
         return Record::End;
     }
-    let code = text::field(text::field(raw, "\r\n", 0), "\n", 0);
+    let code = text::field(text::field(raw, "\r\n", 0), "\n", 0); // 줄 끝을 떼고 나면 빈 줄은 내용이 빈 Line으로 남는다.
     Record::Line(code)
 }
 
 fn main() {
     while let Record::Line(code) = read_record() {
         if let "" = code {
-            continue;
+            continue; // 빈 줄은 건너뛰고 다음 읽기로 돌아간다.
         }
         if let "STOP" = code {
-            break;
+            break; // STOP 이후의 레코드는 읽지 않고 반복을 마친다.
         }
         io::println(match code {
             "OK" | "ACK" => "accepted",

@@ -1,5 +1,5 @@
 module review.range;
 fn main() {
-    let value: i32 = 2147483648;
+    let value: i32 = 2147483648; // i32의 양수 최댓값보다 1 큰 리터럴이다. 프로그램을 실행하기 전에 진단해야 한다.
     io::println(value);
 }

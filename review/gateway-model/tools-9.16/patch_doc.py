@@ -15,6 +15,7 @@ R = [
     ("사용: python3 -I gwmodel.py old|new [--merge] [--oc=N --rs=N --hm=N --dl=N --infl=N --fu=N] [--mut=규칙] [--cap=N]",
      "사용: python3 -I gwmodel.py old|new [--merge] [--oc=N --rs=N --hm=N --dl=N --infl=N --fu=N --foreign=N] [--mut=규칙] [--cap=N]"),
 ]
+# 모델 전이와 문서화된 머리말이 같은 9.16 규칙을 설명하도록 당시 설명 문자열을 교체한다.
 for a, b in R:
     n = t.count(a)
     assert n == 1, (n, a[:60])

@@ -17,7 +17,8 @@ function sourceUri(program, folder) {
   return host?.scheme === "vscode-remote" ? host.with({ path: local.path }) : local;
 }
 
-// Program stdin/stdout stay in a terminal. Only the debugger uses the two extra pipes.
+// 프로그램의 stdin/stdout은 터미널에 남는다. 추가 파이프 두 개는 디버거만 사용한다.
+// 재생 시에는 녹화 파일을 열고, 새 세션에서는 선택한 스케줄과 녹화 경로를 debug --editor에 전달한다.
 function launchProgram(compiler, config) {
   const { program } = config;
   const args = config.replayFile ? replayArgs(config, true) : ["debug", "--editor", ...(config.recordFile ? ["--record", config.recordFile] : []), ...scheduleArgs(config), program];
@@ -47,7 +48,7 @@ function launchProgram(compiler, config) {
       afterCR = text.endsWith("\r");
     });
   }
-  child.stdin.on("error", () => {}); // The process may exit during a pending input write.
+  child.stdin.on("error", () => {}); // 대기 중인 입력 쓰기 도중 프로세스가 종료될 수 있다.
   child.once("error", () => { status = "Salus 디버거를 시작하지 못했습니다."; });
   child.once("close", (code, signal) => {
     ended = true;
@@ -97,6 +98,7 @@ function launchProgram(compiler, config) {
   }
 }
 
+// 편집기의 시작 구성과 디버그 어댑터를 연결한다. 일반 프로그램 인수와 디버거 자체의 옵션을 구별한다.
 function activateDebug(context, runProgram) {
   const provider = {
     async resolveDebugConfiguration(folder, config) {

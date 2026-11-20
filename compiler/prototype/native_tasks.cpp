@@ -33,9 +33,9 @@ struct Argument {
     Retained retained = Retained::None;
 };
 
-// LLVM fills each typed cell before transferring the box into the queued task.
-// A child can outlive its caller's frame or be cancelled before its first poll;
-// the box (and every retained reference) is dropped whenever the task is.
+// LLVM은 박스를 대기열의 태스크로 이전하기 전에 각 타입 셀을 채운다.
+// 자식은 호출자의 프레임보다 오래 살거나 첫 poll 전에 취소될 수 있다.
+// 박스(와 유지된 모든 참조)는 태스크가 해제될 때 함께 해제된다.
 struct Arguments {
     explicit Arguments(std::int32_t count) : entries(static_cast<std::size_t>(count)) {}
     ~Arguments() {
@@ -71,6 +71,7 @@ std::optional<std::vector<salus::JobPriority>> parse_worker_order(std::string_vi
     }
 }
 
+// 인수 상자를 잡의 수명에 묶는다. 일찍 취소되거나 호출자의 프레임이 사라져도 잡이 보유한 캡처는 정해진 시점에 해제된다.
 void spawn_job(std::int32_t scope, JobBody child, Arguments* captured, salus::Position pos,
                std::int32_t priority, bool allow_ahead) {
     auto args = std::shared_ptr<Arguments>(captured);
@@ -88,6 +89,7 @@ Arguments* salus_args_new(std::int32_t count) { return new Arguments(count); }
 
 void* salus_args_cell(Arguments* box, std::int32_t index) { return &box->entries.at(index).value; }
 
+// 배열의 참조를 인수 상자에 보관한다. 워커가 나중에 입력을 읽더라도 호출자 쪽 배열 수명에 의존하지 않게 한다.
 void salus_args_keep_array(Arguments* box, std::int32_t index, Array* array) {
     auto& arg = box->entries.at(index);
     arg.value.child = array;
@@ -261,7 +263,7 @@ int salus_tasks_main_pinned(int argc, const char* const* argv, std::int32_t (*en
         if (fingerprint_text) {
             const auto expected = salus::replay::Fingerprint::parse(fingerprint_text);
             if (!expected) { std::cerr << "salus: invalid replay fingerprint\n"; return 2; }
-            // Execute from the same bytes we check, even if another process rewrites the fixture.
+            // 다른 프로세스가 fixture를 다시 쓰더라도 검사한 바로 그 바이트로 실행한다.
             auto bytes = input_file ? salus::read_bytes(input) : std::optional<std::string>("");
             if (!bytes) { std::cerr << "salus: cannot read program input file\n"; return 2; }
             if (salus::replay::input_digest(expected->source, *bytes) != expected->input) {
@@ -295,7 +297,7 @@ int salus_tasks_main_pinned(int argc, const char* const* argv, std::int32_t (*en
     return 1;
 }
 
-// Preserve the entry ABIs used by previously emitted LLVM modules.
+// 이전에 방출된 LLVM 모듈이 사용하는 진입 ABI를 보존한다.
 int salus_tasks_main_path(int argc, const char* const* argv, std::int32_t (*entry)(), const char* source,
                      std::int32_t line, std::int32_t col, std::int32_t order, std::int32_t trace,
                      void (*hit)(const char*, std::int32_t, std::int32_t), void (*result)(std::int32_t),

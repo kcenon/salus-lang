@@ -5,5 +5,6 @@ edition = "2021"
 publish = false
 description = "Ordinary Rust baseline for the Salus language experiment: units, coordinate frames, and PHI-safe logging."
 
+# 비교판에서 선택한 단위 라이브러리와 수치 표현을 고정해 도구 버전이 바뀌어도 실험 조건을 재현할 수 있게 한다.
 [dependencies]
 uom = { version = "=0.38.0", default-features = false, features = ["std", "si", "f64"] }

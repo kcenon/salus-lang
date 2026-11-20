@@ -1,9 +1,9 @@
-"""Durable SQLite transaction journal for the local synthetic A01 MLLP receiver.
+"""로컬 합성 A01 MLLP 수신기를 위한 내구성 있는 SQLite 트랜잭션 저널이다.
 
-An admission is staged as one pending Intent holding the worker's exact store
-writes, Patient JSON, raw audit rows and ACK. Pending writes are visible to
-lookup() so retries and other admissions reuse reserved ids, but nothing counts
-as done until finish() applies the whole intent in one transaction.
+승인은 워커의 정확한 저장소 쓰기, Patient JSON, 원시 감사 행, ACK를 담은
+하나의 보류 Intent로 준비된다. 보류된 쓰기는 lookup()에 보이므로
+재시도와 다른 승인이 예약된 id를 재사용하지만, finish()가 intent 전체를
+한 트랜잭션으로 적용하기 전까지는 어떤 것도 완료로 치지 않는다.
 """
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -92,7 +92,7 @@ class Journal:
     def _open(self, path, binding):
         flags = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC
         try:
-            # Companion lock is never unlinked, so every process locks the same inode.
+            # 동반 잠금 파일은 절대 unlink하지 않으므로 모든 프로세스가 같은 inode를 잠근다.
             self._lock = os.open(path.with_name(path.name + ".lock"), flags | os.O_CREAT, 0o600)
             if not stat.S_ISREG(os.fstat(self._lock).st_mode):
                 raise JournalError("journal_invalid")
@@ -116,13 +116,13 @@ class Journal:
             self.db.execute("PRAGMA trusted_schema = OFF")
             self.db.execute("PRAGMA foreign_keys = ON")
             self.db.execute("PRAGMA synchronous = FULL")
-            rows = self.db.execute(MASTER).fetchall()  # also recovers any hot journal
+            rows = self.db.execute(MASTER).fetchall()  # 핫 저널도 함께 복구한다
             info = os.fstat(self._fd)
             if not os.path.samestat(info, os.lstat(path)):
                 raise JournalError("journal_invalid")
             if not rows:
                 if info.st_size:
-                    raise JournalError("journal_invalid")  # an unrelated database
+                    raise JournalError("journal_invalid")  # 관련 없는 데이터베이스
                 os.fchmod(self._fd, 0o600)
                 self.db.execute("PRAGMA journal_mode = DELETE")
                 self._initialize(binding)
@@ -151,6 +151,7 @@ class Journal:
                 self.db.execute("ROLLBACK")
             raise
 
+    # 기존 DB를 재사용하기 전에 형식과 실행 대상의 연결을 확인한다. 다른 서버를 위한 미완료 쓰기를 현재 서버로 보내지 않기 위해서다.
     def _verify(self, binding):
         if self.db.execute("PRAGMA application_id").fetchone()[0] != APP_ID:
             raise JournalError("journal_invalid")
@@ -187,7 +188,7 @@ class Journal:
             if fd is not None:
                 os.close(fd)
             if lock is not None:
-                os.close(lock)  # the kernel also releases the lock on SIGKILL
+                os.close(lock)  # SIGKILL 시에도 커널이 잠금을 해제한다
 
     def __enter__(self):
         return self
@@ -223,7 +224,7 @@ class Journal:
         return rows[0][0] if rows else b""
 
     def confirmed(self, request, ack):
-        # Index the digest and compare the entire receipt, including the original bytes.
+        # 다이제스트로 색인하고 원래 바이트를 포함한 영수증 전체를 비교한다.
         return bool(self._read("SELECT 1 FROM kv WHERE request_hash = ? AND value = ?",
                                (hashlib.sha256(request).digest(), request + b"\t" + ack)))
 
@@ -251,6 +252,7 @@ class Journal:
     def pending(self) -> list:
         return [self._intent(r) for r in self._read("SELECT id, request, ack, rid, patient FROM intents ORDER BY id")]
 
+    # 보낼 내용과 ACK·감사 정보를 외부 쓰기보다 먼저 보관한다. 수신기가 여기서 멈춰도 같은 요청에서 작업을 복구할 수 있다.
     def stage(self, request: bytes, writes: dict, patients: dict, audit: list, ack: bytes) -> Intent:
         _wire(request, "request")
         _wire(ack, "ack")
@@ -284,7 +286,7 @@ class Journal:
             row = db.execute("SELECT id, request, ack, rid, patient FROM intents WHERE request = ?",
                              (request,)).fetchone()
             if row:
-                return self._intent(row)  # retry of the same pending admission
+                return self._intent(row)  # 같은 보류 중인 입원 요청의 재시도
             if db.execute("SELECT 1 FROM kv WHERE key = ?", (msgkey,)).fetchone() \
                     or db.execute("SELECT 1 FROM intents WHERE msgkey = ?", (msgkey,)).fetchone():
                 raise ValueError("conflicting request for message key")
@@ -307,7 +309,7 @@ class Journal:
         return rows[0][0] if rows else "new"
 
     def mark_attempt(self, rid: str):
-        """Durably record a pending external write before it is attempted."""
+        """외부 쓰기를 시도하기 전에 보류 중인 쓰기를 영속적으로 기록한다."""
         if not isinstance(rid, str) or not rid:
             raise ValueError("invalid resource id")
         with self._tx() as db:
@@ -316,18 +318,19 @@ class Journal:
             db.execute("INSERT OR IGNORE INTO resources (rid, state) VALUES (?, 'attempted')", (rid,))
 
     def discard_unattempted(self, intent):
-        """An ID already existed at preflight. No remote write or ACK was issued for this reservation."""
+        """사전 점검 시점에 ID가 이미 존재했다. 이 예약에 대해서는 원격 쓰기나 ACK를 내보내지 않았다."""
         with self._tx() as db:
             if db.execute("SELECT 1 FROM resources WHERE rid = ?", (intent.rid,)).fetchone():
                 raise JournalError("journal_invalid")
             db.execute("DELETE FROM intents WHERE id = ? AND rid = ?", (intent.id, intent.rid))
 
+    # 외부 처리가 확인된 작업의 로컬 결과를 한 트랜잭션에서 확정한다. 재전송으로 환자와 감사 기록이 중복되지 않게 한다.
     def finish(self, intent: Intent):
         with self._tx() as db:
             row = db.execute("SELECT request, ack, rid, patient FROM intents WHERE id = ?", (intent.id,)).fetchone()
             if row is None:
                 if self.confirmed(intent.request, intent.ack):
-                    return  # already finished
+                    return  # 이미 완료됨
                 raise ValueError("intent is not pending")
             if (bytes(row[0]), bytes(row[1]), row[2], bytes(row[3])) != \
                     (intent.request, intent.ack, intent.rid, intent.patient):

@@ -6,7 +6,8 @@
 
 namespace salus::replay {
 
-// The first digest identifies the source. The second binds the input to that source.
+// 첫 번째 다이제스트는 소스를 식별한다. 두 번째는 입력을 그 소스에 결속한다.
+// 재생하려는 소스와 입력의 바이트를 식별한다. 경로를 바꿔도 같은 내용을 인식하고, 입력이 바뀌면 경로 재생 전에 감지한다.
 struct Fingerprint {
     std::string source;
     std::string input;

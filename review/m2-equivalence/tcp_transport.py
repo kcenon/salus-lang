@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Single-listener synchronous MLLP/FHIR boundary for the local A01 rehearsal."""
+"""로컬 A01 리허설을 위한 단일 리스너 동기식 MLLP/FHIR 경계다."""
 import argparse
 from contextlib import nullcontext
 import datetime
@@ -23,11 +23,11 @@ from salus_transport import END, START, Stores, frames, write_array
 
 
 class FhirStateMismatch(Exception):
-    """The dedicated server no longer contains a previously observed Patient."""
+    """전용 서버에 이전에 관측된 Patient가 더 이상 없다."""
 
 
 def worker_identity(parts):
-    """Hash immutable worker inputs. A rebuilt native worker can live in a new scratch directory."""
+    """불변 워커 입력을 해시한다. 다시 빌드한 네이티브 워커는 새 스크래치 디렉터리에 있을 수 있다."""
     digest = hashlib.sha256()
     for part in parts:
         if isinstance(part, Path):
@@ -72,10 +72,11 @@ class NetworkStores(Stores):
         if not writes and not patients and not audit:
             if b"\rMSA|AA|" in ack and not self.journal.confirmed(request, ack):
                 raise ValueError("uncommitted acceptance")
-            return ack  # rejection or the worker's previously committed receipt
+            return ack  # 거부 또는 워커가 이전에 커밋한 영수증
         intent = self.journal.stage(request, writes, patients, audit, ack)
         return self.deliver(intent)
 
+    # 저널의 쓰기 의도를 먼저 읽어 FHIR에 반영하고 로컬 상태를 마무리한다. 도중에 종료되면 다음 시작에서 남은 의도를 확인할 수 있다.
     def deliver(self, intent):
         try:
             self.fhir.put_patient(intent.rid, intent.patient, self.journal.ownership(intent.rid),
@@ -94,8 +95,8 @@ def capture_patient(observer, rid):
     resource = observer.read(rid)
     if resource is None:
         raise FhirStateMismatch()
-    # Real R4 servers may spell the same instant with an offset. The M2
-    # observation format requires UTC with a trailing Z.
+    # 실제 R4 서버는 같은 시각을 오프셋으로 표기할 수 있다. M2
+    # 관측 형식은 끝에 Z가 붙은 UTC를 요구한다.
     meta = resource.get("meta")
     stamp = meta.get("lastUpdated") if isinstance(meta, dict) else None
     if isinstance(stamp, str) and re.fullmatch(
@@ -110,6 +111,7 @@ def capture_patient(observer, rid):
     return compare.exact_json(resource).encode("utf-8")
 
 
+# 수신 포트를 열고 합성 MLLP 연결을 처리한다. 재시작 리허설에서는 같은 저널 바인딩을 사용해야 이전 작업을 복구할 수 있다.
 def serve(directory, base, timeout, command, journal):
     if any(directory.iterdir()):
         raise ValueError("observation directory is in use")
@@ -143,7 +145,7 @@ def serve(directory, base, timeout, command, journal):
                             ack = stores.dispatch(command, request, journal.next_ordinal())
                             conn.sendall(START + ack + END)
                     except (ConnectionError, TimeoutError, socket.timeout, ValueError):
-                        # A partial frame belongs to this connection only.
+                        # 부분 프레임은 이 연결에만 속한다.
                         continue
     if journal.pending():
         raise compare.Incomparable("not_quiescent")

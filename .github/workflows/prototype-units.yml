@@ -28,6 +28,7 @@ jobs:
           python3 -IB tools/verify.py
           python3 -IB tests/verify/test_verify.py
 
+      # 독립 유리수 오라클을 세 실행기의 결과와 대조해 엔진이 공통으로 내는 환산 오류도 검출한다.
       - name: Compare the unit oracle with AST, MIR and native execution
         run: python3 -IB -m unittest discover -s tests/m1 -p 'test_*.py' -v
 
@@ -39,5 +40,6 @@ jobs:
           make -C compiler/prototype BUILD_DIR=build-sanitize
           CXXFLAGS='-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all' test sanitized-runtime
 
+      # 일반 빌드에서 맞는 출력이라도 자원 수명 오류는 남을 수 있으므로 새니타이저로 생성한 네이티브 프로그램까지 실행한다.
       - name: Measure all registered G2 cases and native lifetimes with sanitizers
         run: python3 -IB tests/g2/test_engines.py compiler/prototype/build-sanitize/salus --sanitize-native

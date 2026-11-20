@@ -36,6 +36,7 @@ class GatewayModelTests(unittest.TestCase):
         lost_observation = model.set_larch(state, 0, (frozenset([0]), 0))
         self.assertRegex(model.check_state(lost_observation), '^P-2:')
 
+    # 기록한 경로를 하나씩 실제 모델에 적용해 마지막 사건과 기대한 위반이 일치하는지 확인한다.
     def test_recorded_traces(self):
         count = 0
         for name in ('base.txt', 'foreign-mut.txt', 'new-mut.txt'):

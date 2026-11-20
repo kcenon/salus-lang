@@ -67,6 +67,7 @@ function deferred() {
   return { promise, resolve };
 }
 
+// 오래된 버전의 위치를 새 버퍼에 쓰지 않도록 같은 문서의 버전과 UTF-16 위치를 함께 검사한다.
 test("module repair uses the requested open document version and its UTF-16 position", async t => {
   const ls = await connect(t);
   const hint = version => ls.rpc.sendRequest("salus/missingModule", { uri, version });

@@ -2,5 +2,5 @@ module sample.frame;
 fn main() {
     let origin = Point3::<Lps>::new(1.0[mm], 2.0[mm], 3.0[mm]);
     let other = Point3::<Ras>::new(-1.0[mm], -2.0[mm], 3.0[mm]);
-    io::println(origin.distance(other));
+    io::println(origin.distance(other)); // 좌표 수치가 대응하더라도 RAS를 LPS로 변환하기 전에는 두 점 사이의 거리를 계산할 수 없다.
 }

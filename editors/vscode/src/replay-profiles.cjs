@@ -11,7 +11,7 @@ function configPath(file, folder) {
     if (relative && relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative)) {
       const parts = relative.split(path.sep);
       const local = parts.join("/");
-      // Keep literal filenames out of VS Code's variable substitution step.
+      // 리터럴 파일 이름이 VS Code의 변수 치환 단계를 거치지 않게 한다.
       if (local.includes("${") || local.startsWith("file:./")) return "file:./" + parts.map(encodeURIComponent).join("/");
       return local;
     }
@@ -27,6 +27,7 @@ function readConfigPath(value, folder) {
   return value;
 }
 
+// 선택한 스케줄과 그 입력·지문을 한 프로필에 둔다. 경로 문자열만 복사해 다른 소스나 입력으로 실행하는 실수를 줄인다.
 function makeProfile(record, folder) {
   const outcome = record.panic ? `패닉 ${record.line}행` : `반환 ${record.result ?? "()"}`;
   return {
@@ -43,6 +44,7 @@ function recordKey(record) {
     record.panic, record.panic ? record.line : record.result]));
 }
 
+// 서로 다른 기록을 저장할 때 기존 항목과 합친다. 한 요청의 갱신으로 다른 재현 경로가 사라지지 않게 한다.
 async function saveRecord(directory, record) {
   await fs.mkdir(directory, {recursive: true, mode: 0o700});
   const tmp = path.join(directory, randomUUID() + ".tmp");
@@ -52,7 +54,7 @@ async function saveRecord(directory, record) {
       await file.writeFile(JSON.stringify(record));
       await file.sync();
     } finally { await file.close(); }
-    // Publish a complete record in one rename. Concurrent saves of other witnesses touch different files.
+    // 완전한 레코드를 한 번의 이름 변경으로 게시한다. 다른 증인의 동시 저장은 다른 파일을 건드린다.
     await fs.rename(tmp, path.join(directory, recordKey(record) + ".json"));
   } finally {
     await fs.rm(tmp, {force: true});
@@ -82,8 +84,8 @@ async function profiles(directory, include, folder) {
     shortNames.set(shortName, (shortNames.get(shortName) || 0) + 1);
     entries.push({key, config, shortName});
   }
-  // VS Code remembers a dynamic configuration by name. Saving another witness must
-  // never make F5 select the previous occupant of an ordinal such as "(2)".
+  // VS Code는 동적 구성을 이름으로 기억한다. 다른 증인을 저장해도
+  // F5가 "(2)" 같은 순번의 이전 점유자를 선택하게 되어서는 절대 안 된다.
   for (const {key, config, shortName} of entries) {
     config.name = shortNames.get(shortName) === 1 ? shortName : config.name + " · " + key;
   }

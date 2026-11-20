@@ -39,6 +39,7 @@ test("highlights project directives, source paths and Salus comments", () => {
   assert.match(at(sample.indexOf("entry")), /comment\.block/);
 });
 
+// 직전 줄에서 이어지는 토크나이저 상태를 전달해 여러 줄 주석·문자열 안의 토큰도 실제 편집기와 같은 조건에서 검사한다.
 function scopesAt(line, fragment, offset = 0, state = tm.INITIAL) {
   const start = line.indexOf(fragment);
   assert.notEqual(start, -1, fragment);
@@ -109,6 +110,7 @@ test("preserves nested multiline comment state and recovers on the same line", (
   assert.match(scopesAt("/// documented", "documented"), /comment\.line\.documentation/);
 });
 
+// 모든 예제를 끝까지 읽어 닫혀야 할 주석·문자열 상태가 다음 줄로 잘못 새는 회귀를 찾는다.
 test("tokenizes the repository examples through their final line", () => {
   const examples = path.resolve(root, "../../examples");
   for (const name of fs.readdirSync(examples).filter(n => n.endsWith(".sal"))) {

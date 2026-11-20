@@ -1,14 +1,14 @@
 module experiment.windowed_jobs;
 
 fn payload_bytes(record: str) -> i32 {
-    text::byte_len(text::field(record, "|", 1))
+    text::byte_len(text::field(record, "|", 1)) // 두 번째 필드의 UTF-8 바이트 수를 센다. 한글 한 글자는 여러 바이트다.
 }
 
 fn record_priority(record: str) -> task::Priority {
     match text::field(record, "|", 0) {
         "urgent" => task::Priority::High,
         "batch" => task::Priority::Low,
-        _ => task::Priority::Normal,
+        _ => task::Priority::Normal, // 알려지지 않은 종류의 레코드는 기본 등급으로 배정한다.
     }
 }
 
@@ -18,20 +18,27 @@ export async fn main() {
         var outstanding: i32 = 0;
         while true {
             let raw = io::read_line();
-            if raw == "" {
+            if raw == "" { // 빈 문자열은 EOF다. 개행만 있는 입력은 길이가 0인 데이터를 한 건 만든다.
                 break;
             }
             let record = text::field(text::field(raw, "\r\n", 0), "\n", 0);
             s.spawn_parallel(payload_bytes(record), record_priority(record));
             outstanding += 1;
-            if outstanding == window {
+            if outstanding == window { // 미회수 잡이 여덟 개면 한 결과를 받은 뒤에 다음 입력을 읽는다.
                 io::println(s.join_next().await);
                 outstanding -= 1;
             }
         }
-        while outstanding > 0 {
+        while outstanding > 0 { // EOF 시점에 창에 남은 결과도 제출 순서대로 전부 회수한다.
             io::println(s.join_next().await);
             outstanding -= 1;
         }
     }).await;
+}
+
+#[test]
+fn measures_only_the_payload_in_utf8_bytes() {
+    assert(payload_bytes("urgent|가") == 3);
+    assert(payload_bytes("batch|") == 0);
+    assert(payload_bytes("normal|abc|tail") == 3); // 세 번째 필드는 페이로드 길이에 들어가지 않는다.
 }

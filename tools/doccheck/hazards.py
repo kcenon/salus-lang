@@ -1,4 +1,4 @@
-"""Read the P0 hazard matrix and resolve its claim, case and fixture references."""
+"""P0 위험 행렬을 읽고 그 주장, 사례, 픽스처 참조를 해석한다."""
 
 import re
 from pathlib import Path, PureWindowsPath
@@ -15,7 +15,7 @@ FIXTURE_DIRS = ("tests/run", "tests/ui")
 
 
 class MatrixError(ValueError):
-    """A matrix problem with its repository path and optional source line."""
+    """저장소 경로와 선택적 소스 줄을 가진 행렬 문제다."""
 
     def __init__(self, path, line, reason):
         where = path if line is None else f"{path}:{line}"
@@ -23,7 +23,7 @@ class MatrixError(ValueError):
 
 
 def _read(path, rel):
-    """Return the UTF-8 text of path, or raise MatrixError located at rel."""
+    """path의 UTF-8 텍스트를 반환하거나, rel 위치의 MatrixError를 발생시킨다."""
     try:
         data = path.read_bytes()
     except FileNotFoundError:
@@ -54,8 +54,9 @@ def _cells(line):
     return claims.split_row(line) if line.lstrip().startswith("|") else []
 
 
+# 표에 적힌 시험 파일을 저장소의 실제 입력과 대조한다. 구문 검사 전용 자료도 어떤 파일이 근거인지 보존한다.
 def _fixture_problem(root, ref):
-    """Return why ref is not a non-blank .sal file under tests/run|ui, or None."""
+    """ref가 tests/run|ui 아래의 비어 있지 않은 .sal 파일이 아닌 이유를 반환하거나, None을 반환한다."""
     win = PureWindowsPath(ref)
     if win.drive or win.root:
         return "absolute paths are not allowed"
@@ -85,7 +86,7 @@ def _fixture_problem(root, ref):
 
 
 def _refs(cell, root, registered, cases):
-    """Split a verification cell into claims/cases/fixtures; raise ValueError(reason)."""
+    """검증 셀을 claims/cases/fixtures로 분할한다. 실패 시 ValueError(reason)를 발생시킨다."""
     if not REFS_RE.match(cell):
         raise ValueError("verification cell must list backtick-quoted references "
                          "separated by commas, e.g. `CL-03`, `case:unit`; found %r" % cell)
@@ -139,8 +140,9 @@ def _row(no, line, seen, root, registered, cases):
     return row
 
 
+# 위해와 통제, 주장 ID, 실행 사례의 참조를 한 번에 확인한 뒤 검증기가 사용할 행을 반환한다.
 def load(root, case_ids):
-    """Return matrix rows in file order as JSON-ready dicts, or raise MatrixError."""
+    """행렬 행을 파일 순서대로 JSON으로 변환 가능한 dict로 반환하거나, MatrixError를 발생시킨다."""
     root = Path(root)
     lines = list(claims._active_lines(_read(root / HAZARDS, HAZARDS)))
     registered = _registered(root)

@@ -8,12 +8,13 @@ namespace salus::native {
 
 struct Array {
     std::atomic<std::size_t> references{1};
-    std::atomic<std::size_t> capture_size{0}; // Immutable after publication; headers may be shared by many jobs.
+    std::atomic<std::size_t> capture_size{0}; // 게시 후에는 불변이며, 헤더는 여러 작업이 공유할 수 있다.
     ArrayElement element;
     std::vector<Cell> cells;
     Array(std::int32_t count, ArrayElement kind) : element(kind), cells(static_cast<std::size_t>(count)) {}
 };
 
+// 배열을 잡에 보낼 때 중첩 참조가 차지하는 공간도 계산한다. 이미 계산한 크기는 공유 배열에서 다시 사용할 수 있다.
 std::size_t capture_bytes(Array* array) {
     if (!array) return 0;
     const auto cached = array->capture_size.load(std::memory_order_relaxed);
@@ -45,9 +46,10 @@ void salus_array_retain(Array* array) {
     if (array) array->references.fetch_add(1, std::memory_order_relaxed);
 }
 
+// 마지막 참조를 놓을 때만 요소를 순회한다. 요소 태그에 따라 내부 배열과 텍스트의 참조도 해제한다.
 void salus_array_release(Array* array) {
     if (!array || array->references.fetch_sub(1, std::memory_order_acq_rel) != 1) return;
-    // LLVM retains on insertion, so each stored physical cell owns one reference.
+    // LLVM은 삽입 시 참조를 유지하므로 저장된 각 물리 셀은 참조 하나를 소유한다.
     if (array->element == ArrayElement::NestedArray) {
         for (const auto& cell : array->cells) salus_array_release(static_cast<Array*>(cell.handle()));
     } else if (array->element == ArrayElement::SharedText) {
@@ -58,8 +60,8 @@ void salus_array_release(Array* array) {
 }
 
 void* salus_array_at(Array* array, std::int32_t index) {
-    // Emitted code checks the signed index against the full logical length,
-    // even for a repeated value or an empty array, before requesting a cell.
+    // 생성된 코드는 셀을 요청하기 전에, 반복 값이나 빈 배열이라도
+    // 부호 있는 인덱스를 전체 논리적 길이와 비교해 검사한다.
     return &array->cells.at(array->cells.size() == 1 ? 0 : static_cast<std::size_t>(index));
 }
 

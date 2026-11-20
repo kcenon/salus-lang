@@ -7,6 +7,7 @@ const { activateNavigation } = require("./language-client.cjs");
 const { activateTesting } = require("./testing.cjs");
 let stopNavigation;
 
+// 컴파일러가 알려준 위치를 현재 문서의 범위로 바꿔 문제 패널과 밑줄이 같은 토큰을 가리키게 한다.
 function toDiagnostic(document, finding) {
   const row = Math.min(finding.line - 1, document.lineCount - 1);
   const [start, end] = diagnosticOffsets(document.lineAt(row).text, finding.column, row === 0);
@@ -25,6 +26,7 @@ function toolWarning(error) {
   return diagnostic;
 }
 
+// 문서 변경·닫기와 린트 설정을 함께 구독한다. 느린 이전 검사가 끝나도 새 버퍼의 결과를 덮지 않도록 요청 수명을 관리한다.
 function activate(context) {
   const diagnostics = vscode.languages.createDiagnosticCollection("salus");
   const jobs = new Map();

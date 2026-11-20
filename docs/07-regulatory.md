@@ -28,7 +28,7 @@
 ```salus
 // doc: roadmap(Class C 제품 적용, Class C 안전 등급을 선언한다, Codex)
 #![safety_class(C)]
-module pump.control;
+module pump.control; // 위 등급은 이 모듈의 공개 경계와 검사 규칙에 적용하는 설계 선언이다.
 ```
 
 아래 표는 **Salus의 기본 프로파일**이다. 규격이 요구하는 항목이 아니라, IEC 62304의 등급별 활동을 뒷받침하기 위해 Salus가 정한 코딩 표준이다. 프로파일의 규칙 가운데 컴파일러가 검사하는 것을 어긴 코드는 컴파일되지 않는다 [CL-13]. 이중 리뷰나 커버리지 기준 같은 절차 규칙은 컴파일러가 아니라 검토와 증거 패키지로 확인한다. v1은 Class A/B 프로파일까지 다룬다. Class C 프로파일의 검사는 Class C 제품 적용과 함께 장기 로드맵의 과제다([08](08-roadmap.md) 8.13) [CL-18].

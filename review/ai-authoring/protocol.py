@@ -1,4 +1,4 @@
-"""Fixed Salus authoring briefs, paired order and executable grading inputs."""
+"""Salus 작성 실험에 쓰는 모델 지시문, 과제 순서와 채점 입력을 정의한다."""
 from typing import NamedTuple
 
 
@@ -48,8 +48,8 @@ class Trial(NamedTuple):
 
 
 def plan():
-    # Reverse the order within each pair the second time. Alternate which
-    # exercise starts with while in the first round.
+    # 첫 회차에는 지연 과제를 while부터, 잡 과제를 for부터 시작한다.
+    # 두 번째 회차에는 같은 과제 안에서 while과 for의 순서를 바꾼다.
     for repeat in (1, 2):
         for index, case in enumerate(BRIEFS):
             styles = ("while", "for") if (repeat + index) % 2 else ("for", "while")
@@ -66,14 +66,15 @@ I32_MIN, I32_MAX = -(2**31), 2**31 - 1
 INTERVALS = ((3, 2), (7, 7), (-2, 3), (I32_MIN, I32_MIN + 1),
              (I32_MAX - 1, I32_MAX), (I32_MAX, I32_MAX), (I32_MAX, I32_MIN))
 
-# Appended independently to a successfully checked latency draft. Each probe
-# must fail at its call, with the compiler's dimension mismatch diagnostic.
+# 타입 검사를 통과한 지연 집계 초안에 각 호출을 하나씩 붙인다.
+# 질량과 시간을 섞은 인자는 해당 호출 위치에서 차원 불일치 진단을 내야 한다.
 BAD_UNITS = (
     "fn probe() { late([1[kg]; 5], 1[ms]); }",
     "fn probe() { late([1[ms]; 5], 1[kg]); }",
 )
 
 
+# 자유롭게 작성한 함수에 고정된 호출부를 붙인다. 각 답안은 같은 입력과 경계값을 받아야 순회 방식의 차이를 비교할 수 있다.
 def harness(case):
     if case == "latency":
         calls = []
@@ -90,6 +91,7 @@ def harness(case):
     return driver + "\n".join(calls) + "\n}\n", "\n".join(outputs) + "\n"
 
 
+# 반환값 외에도 제출한 잡의 등급과 관측 순서를 기대값에 넣는다. 단순히 동일한 숫자를 반환하는 답안을 구분한다.
 def job_events():
     order, priorities = [], {}
     for first, last in INTERVALS:

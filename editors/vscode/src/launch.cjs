@@ -18,6 +18,7 @@ async function launchDocument(folder) {
   return vscode.workspace.openTextDocument(uri);
 }
 
+// 현재 launch.json에 필요한 부분만 반영한다. 폴더와 소스 위치를 구분해 팀 구성이 다른 작업 디렉터리에서도 같은 프로그램을 열게 한다.
 async function writeProfile(folder, profile) {
   const doc = await launchDocument(folder);
   const editor = vscode.window.visibleTextEditors.find(e => e.document === doc);
@@ -34,7 +35,7 @@ async function writeProfile(folder, profile) {
   const end = edit.offset + edit.length;
   change.replace(doc.uri, new vscode.Range(doc.positionAt(edit.offset), doc.positionAt(end)), edit.content);
   if (!await vscode.workspace.applyEdit(change)) throw new Error("launch.json이 바뀌어 구성을 추가하지 못했습니다. 다시 시도하세요.");
-  // Leave other unsaved edits under their author's control.
+  // 저장되지 않은 다른 편집은 작성자의 통제 아래 둔다.
   const current = doc.getText();
   if (current !== text.slice(0, edit.offset) + edit.content + text.slice(end)) {
     if (planLaunch(current, profile, format)) throw new Error("다른 편집에서 실행 구성이 변경됐습니다. launch.json을 확인하세요.");

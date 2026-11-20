@@ -6,15 +6,16 @@
 
 namespace salus::coop {
 
-// These synchronous entry points park the calling MIR or native stack at the
-// same scheduler operations as the coroutine frontend. Handles belong to one run.
+// 이 동기 진입점들은 호출한 MIR 또는 네이티브 스택을 코루틴 프런트엔드와
+// 같은 스케줄러 연산에서 파킹한다. 핸들은 하나의 실행에 속한다.
+// 일반 호출 스택을 사용하는 네이티브 태스크가 대기·재개를 협력 스케줄러에 요청하는 경계다. 요청에는 Salus 위치를 함께 넘긴다.
 class StackTasks {
 public:
     using Body = std::function<int()>;
     static int run(const RunOptions& options, TaskHit hit, Position pos, Body main);
     static void observe_panics(TaskPanic observer);
     static std::istream& input();
-    static void finish_schedule(); // Also validates a path on an immediate native double panic.
+    static void finish_schedule(); // 즉시 발생한 네이티브 이중 패닉에서도 경로를 검증한다.
     static std::int32_t channel(std::int32_t capacity, Position pos);
     static std::int32_t open(Position pos);
     static std::int32_t timed_open(std::int32_t deadline, Position pos);
@@ -32,7 +33,7 @@ public:
     static bool pooled_jobs();
     static void spawn_job(std::int32_t scope, Body child, Position pos, JobPriority priority,
                           std::size_t capture_bytes = 0, bool allow_ahead = false);
-    // The oldest uncollected job result of `scope`, in submission order.
+    // `scope`에서 아직 수집되지 않은 가장 오래된 작업 결과로, 제출 순서를 따른다.
     static std::int32_t next_job(std::int32_t scope, Position pos);
     static void send(std::int32_t channel, std::int32_t value, Position pos);
     static std::int32_t receive(std::int32_t channel, Position pos);

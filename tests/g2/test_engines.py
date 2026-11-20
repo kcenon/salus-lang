@@ -1,4 +1,4 @@
-"""Run emitted host machine code and the MIR VM against independent expectations."""
+"""생성된 호스트 기계어와 MIR VM을 독립적인 기댓값에 대해 실행한다."""
 from fractions import Fraction
 import hashlib
 from itertools import product
@@ -28,16 +28,17 @@ struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
 fn make(label: str) -> Guard { Guard { label: label } }
 '''
 
+# 극소 수와 최대 유한값 근처의 좌표로 거리의 반올림을 검사한다. 중간 제곱에서만 오버플로·언더플로가 일어나는 구현도 잡아낸다.
 def distance_corpus():
-    """Return a Salus program and its input vectors in output order."""
+    """Salus 프로그램과 그 입력 벡터를 출력 순서대로 반환한다."""
     tiny = math.ulp(0.0)
     edges = [(0.0, -0.0, 0.0), (tiny, tiny, 0.0), (-tiny, tiny, tiny),
              (sys.float_info.min, tiny, -tiny), (sys.float_info.max, 1.0, -tiny),
              (sys.float_info.max, math.ldexp(1.0, 997), 0.0)]
     for exponent in (-1074, -1022, -500, -1, 0, 500, 1018):
         edges.append(tuple(math.ldexp(v, exponent) for v in (-1, 1, 3)))
-    # Both components are exactly representable. The odd hypotenuse 5*k lies
-    # midway between doubles, once with an even lower neighbour and once above.
+    # 두 성분은 정확히 표현 가능하다. 홀수 빗변 5*k는 두 double 사이의 정중앙에 놓이며,
+    # 한 번은 아래 이웃이 짝수이고 한 번은 위 이웃이 짝수이다.
     for k in (2**51 - 3, 2**51 - 1):
         edges.append((3 * k, 4 * k, 0))
     source = '''module distances;
@@ -266,6 +267,7 @@ async fn main() {
         self.check_effects(src, ["audit:entry", "audit:round1", "audit:round2", "audit:round3",
                                  "false", "ready", "audit:ready", "false", "refilled", "audit:refilled"])
 
+    # for는 시작 시 배열을 고정해 xs 재대입에 영향받지 않는다. 길이 0 반복식도 한 번 평가한다.
     def test_array_for_snapshot_order_nested_jumps_and_compact_repeats(self):
         source = '''module iteration;
 fn mark(n: i32) -> i32 { io::println(n); n }
@@ -381,6 +383,7 @@ fn main() {
                                     "audit:discard-b", "b", "audit:b", "audit:discard-c", "audit:c",
                                     "audit:empty", "audit:suffix", "keep", "audit:keep"])
 
+    # 패닉 시 본문 로컬, 현재 item, 남은 원소 순으로 해제한다. 시간 초과 취소도 소유 원소를 해제한다.
     def test_array_for_panic_and_timed_cancellation_release_owners(self):
         source = GUARDS + '''
 fn main() {
@@ -588,6 +591,7 @@ fn main() {
 }'''
         self.compare(src, "7\n3\n-9\n9\n4\n", "unit")
 
+    # 가드는 payload를 빌려서 평가하고, 선택된 arm에서만 이동한다. 거부되면 다음 arm으로 넘어간다.
     def test_enum_guards_borrow_then_move_the_selected_payload(self):
         source = GUARDS + '''enum Batch { Empty, One(Guard), Pair { first: Guard, next: Guard }, Swapped { next: Guard, first: Guard } }
 fn probe(label: str) -> bool { io::println(label); label == "accept" }
@@ -621,7 +625,7 @@ fn broken() -> Guard { assert(false); make("late") }
     let item = Packet::Data { other: make("two"), first: make("one") };
     match item { Packet::Data { first: x, .. } => { io::println(x.label); assert(false); }, _ => {} }
 }'''
-        # The other field still belongs to the enum during unwinding.
+        # 언와인딩 중에도 다른 필드는 여전히 열거형에 속한다.
         self.check_effects(source.replace('fn broken() -> Guard { assert(false); make("late") }', ""),
                            ["one", "audit:one", "audit:two"], panic=("assert(false)", "assertion failed"))
 
@@ -692,6 +696,7 @@ fn main() {
 }'''
         self.check_effects(source, ["kept", "audit:kept", "false", "take", "audit:moved", "true", "false"])
 
+    # 단락 평가로 선택되지 않은 경로가 입력이나 채널의 값을 소비하지 않아야 한다. 가상 시각도 실제로 실행한 대기만 반영한다.
     def test_logic_skipped_input_wait_and_panic_and_taken_suspension(self):
         source = '''module logic;
 async fn main() {
@@ -781,6 +786,7 @@ fn main() {
             error = f"{self.src}:8:5: [E_RUNTIME] assertion failed" if condition == "false" else None
             self.check_native_lifetime(error, stdin="")
 
+    # 두 엔진의 측정값을 등록한 사례와 관측 지점별로 대조한다. 컴파일러 지문도 남겨 어느 바이너리가 만든 결과인지 식별한다.
     def test_registered_measurement_executes_all_cases_and_meets_the_point_floors(self):
         sanitize = ["--sanitize-native"] if SANITIZE_NATIVE else []
         proc = self.run_command(sys.executable, "-IB", ROOT / "review/g2-coverage/measure.py",
@@ -1049,8 +1055,8 @@ async fn main() {
     def test_native_cpu_pool_windowed_stream_reuses_capture_budget(self):
         self.src.write_bytes((ROOT / "examples/windowed_jobs.sal").read_bytes())
         self.build()
-        # The complete stream exceeds the 64 MiB native capture limit. Eight
-        # records fit easily, so subsequent windows must reuse released captures.
+        # 전체 스트림은 64 MiB 네이티브 캡처 한도를 넘는다. 레코드 여덟 개는
+        # 충분히 들어가므로 이후 윈도는 해제된 캡처를 재사용해야 한다.
         payload = b"x" * (272 * 1024)
         count = 257
         data = self.dir / "stream.txt"
@@ -1097,7 +1103,7 @@ async fn main() {
                       ["--job-worker-order", "Low,Normal"] * 4):
             run = self.run_command(self.bin, *flags, input=text + "\n")
             self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "done\n", ""))
-        # Repeated arrays have just one physical cell. Shared text is charged once per capture.
+        # 반복된 배열은 물리 셀을 하나만 가진다. 공유 텍스트는 캡처마다 한 번만 계산된다.
         profiles = (["--job-workers", "2"], ["--job-worker-order", "High,Normal", "--job-worker-order", "Low,Normal"])
         for flags in profiles:
             big = self.run_command(self.bin, *flags, input="x" * (320 * 1024) + "\n")
@@ -1112,8 +1118,8 @@ async fn main() {
             self.assertRegex(full.stderr, r"\[E_RUNTIME\] native CPU pool limit of 256 pending or running jobs\n$")
         reference = self.run_command(self.bin, "--job-workers", "0", input="a\n")
         self.assertEqual((reference.returncode, reference.stdout, reference.stderr), (0, "done\n", ""))
-        # One collected outer result makes room for a nested submission. Both scopes
-        # must consume exactly their own results and close normally afterwards.
+        # 외부 결과 하나를 수집하면 중첩 제출을 위한 자리가 생긴다. 두 스코프 모두
+        # 정확히 자기 결과만 소비하고 이후 정상적으로 닫혀야 한다.
         nested = """let first = outer.join_next().await; assert(first == text::byte_len(shared));
         task::scope(async |inner| {
             inner.spawn_parallel(score([["inner"; 2]; 2]));
@@ -1190,13 +1196,13 @@ fn bomb(ok: bool) -> i32 { explode(ok) }
         for workers in ("1", "2", "4"):
             pooled = self.run_command(self.bin, "--job-workers", workers, timeout=6)
             self.assertEqual((pooled.returncode, pooled.stdout, pooled.stderr), (1, "", reference.stderr))
-        # An infinite or exponentially recursive Normal can claim the only worker
-        # eligible for the awaited High. It must still deliver the original panic.
+        # 무한 재귀나 지수적 재귀를 하는 Normal이 대기 중인 High를 처리할 자격이 있는
+        # 유일한 워커를 점유할 수 있다. 그래도 원래 패닉을 전달해야 한다.
         for flags in (["--job-worker-order", "Normal,High"],
                       ["--job-worker-order", "Normal,High", "--job-worker-order", "Normal"]):
             pooled = self.run_command(self.bin, *flags, timeout=6)
             self.assertEqual((pooled.returncode, pooled.stdout, pooled.stderr), (1, "", reference.stderr))
-        # Choosing the ordered job makes the double panic observable at its actual source.
+        # 순서가 지정된 작업을 고르면 이중 패닉을 실제 발생 지점에서 관찰할 수 있다.
         self.src.write_text(program('s.spawn_parallel(bomb(false));'))
         self.build()
         for path, status, message in (("v1.1/2", 1, "double panic while unwinding"),
@@ -1238,8 +1244,8 @@ async fn main() {
 }'''
         self.src.write_text(source)
         self.build("--trace-tasks")
-        # The earlier Low job becomes High after 16 other starts. A Normal job
-        # similarly competes at High after eight. The High jobs use their submission order.
+        # 앞선 Low 작업은 다른 작업이 16번 시작된 뒤 High가 된다. Normal 작업도
+        # 마찬가지로 여덟 번 뒤 High로 경쟁한다. High 작업은 제출 순서를 따른다.
         starts = [(i, "High") for i in range(3, 11)] + [(2, "Normal")]
         starts += [(i, "High") for i in range(11, 18)] + [(1, "Low")]
         starts += [(i, "High") for i in range(18, 23)]
@@ -1397,7 +1403,7 @@ async fn main() -> i32 {
                 self.compare(program, "", "i32:19", diagnostic)
                 self.check_native_lifetime(diagnostic, tasks=True)
                 if diagnostic:
-                    # The same abort now unwinds a started child parked with its captured array.
+                    # 같은 중단이 이제 캡처한 배열과 함께 대기 중인 시작된 자식을 언와인딩한다.
                     self.check_native_lifetime(diagnostic, tasks=True, schedule="sender-first")
 
     def test_measurement_rejects_same_output_from_wrong_channel_schedule_or_site(self):
@@ -1687,6 +1693,7 @@ async fn main() {
 }'''
         self.check_effects(source, ["audit:resumed", "first held-1", "audit:prefix", "false"])
 
+    # 소유 구조체가 없어도 동적 문자열에는 해제할 메모리가 있다. 단언 패닉 뒤의 네이티브 수명 검사가 이 경로를 확인한다.
     def test_text_only_panic_releases_every_dynamic_string(self):
         source = '''module plain;
 fn message(n: i32) -> str { f"longer than a short string {n}" }
@@ -1874,8 +1881,8 @@ async fn main() {
                 if value == 0:
                     self.assertEqual(squared, 0)
                     continue
-                # Test the reported value against its neighbours using exact
-                # rational squares. The oracle never computes a floating sqrt.
+                # 보고된 값을 정확한 유리수 제곱을 사용해 이웃 값들과 비교한다.
+                # 오라클은 부동소수점 sqrt를 절대 계산하지 않는다.
                 previous = Fraction(math.nextafter(value, 0.0))
                 following = math.nextafter(value, math.inf)
                 successor = Fraction(following) if math.isfinite(following) else Fraction(2**1024)
@@ -1886,6 +1893,7 @@ async fn main() {
                 if squared in (lower, upper):
                     self.assertEqual(struct.pack(">d", value)[-1] & 1, 0)
 
+    # 반복 초기화식은 한 번만 평가한다. 원소 안의 return은 뒤 원소 item(99) 평가를 건너뛴다.
     def test_arrays_preserve_order_and_evaluate_compact_repeat_initializers_once(self):
         self.compare(r'''module order;
 fn item(n: i32) -> i32 { io::println(n); n }
@@ -2073,7 +2081,7 @@ fn main() {
         self.assertEqual(nm.returncode, 0, nm.stderr)
         self.assertNotRegex(nm.stdout, r"\b_?salus_(?:hit|result_)")
         self.assertNotIn(b"mir.drop.", self.bin.read_bytes())
-        # An unused nominal layout needs no runtime hooks.
+        # 사용되지 않는 명목 레이아웃에는 런타임 훅이 필요 없다.
         self.compare("module unused; struct Image { p: Point3<Ras>; } fn main() {}", "", "unit")
 
     def test_failed_build_preserves_existing_output_and_frontend_errors_take_precedence(self):
@@ -2144,6 +2152,7 @@ fn main() {
                     self.assertIn("__asan_report_load", symbols.stdout)
                     self.assertIn("__asan_report_store", symbols.stdout)
 
+    # 기대한 패닉이 있어도 stderr에 ASan 진단이 더 섞이면 observe가 실패로 보고해야 한다.
     def test_expected_panic_cannot_hide_an_extra_sanitizer_diagnostic(self):
         _, points, cases = measure.audit.load_plan(measure.HERE / "plan.json")
         case = cases["div-zero"]
@@ -2238,6 +2247,7 @@ os.execv({clang!r}, [{clang!r}, *sys.argv[1:]])
         self.assertEqual(panic["engines"]["native"]["outcome"], panic["engines"]["mir"]["outcome"])
         self.assertIn("MIR and native execution records differ", panic["failures"])
 
+    # 한 백엔드에만 넣은 오답은 엔진 간 비교에서, 양쪽에 같은 오답을 넣은 경우는 독립 기대값과의 대조에서 검출해야 한다.
     def test_independently_wrong_native_branch_and_agreeing_wrong_backends_are_caught(self):
         _, points, cases = measure.audit.load_plan(measure.HERE / "plan.json")
         case = cases["branch-true"]

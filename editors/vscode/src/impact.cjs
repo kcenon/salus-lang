@@ -2,6 +2,7 @@ const { spawn } = require("node:child_process");
 const path = require("node:path");
 const outputLimit = 64 * 1024 * 1024;
 
+// 두 커밋의 영향 분석을 컴파일러에 맡기고 JSON 결과만 읽는다. 취소한 요청은 그 결과로 목록을 갱신하지 않도록 신호를 넘긴다.
 function queryImpact(compiler, args, cwd, signal) {
   return new Promise((resolve, reject) => {
     const group = process.platform !== "win32";
@@ -57,7 +58,7 @@ function activateImpact(context) {
         if (!range) return;
         const compiler = await resolveCompiler({uri}, context);
         const cwd = vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath || path.dirname(uri.fsPath);
-        // Running a VS Code task triggers task.saveBeforeRun. History reads only Git objects.
+        // VS Code 작업을 실행하면 task.saveBeforeRun이 동작한다. 기록은 Git 객체만 읽는다.
         const report = await vscode.window.withProgress({
           location: vscode.ProgressLocation.Notification, title: "Salus Git 변경 영향 분석", cancellable: true
         }, async (_, token) => {
@@ -69,7 +70,7 @@ function activateImpact(context) {
           finally { cancelled.dispose(); running.delete(job); }
         });
         if (report) {
-          // Append each complete result together when multiple folders are being compared.
+          // 여러 폴더를 비교할 때는 완성된 각 결과를 한꺼번에 덧붙인다.
           output.appendLine(JSON.stringify(uri.fsPath) + "  " + range.trim());
           output.appendLine(report.text.trimEnd());
           output.appendLine("");

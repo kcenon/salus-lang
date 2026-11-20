@@ -5,8 +5,8 @@
 #include <iostream>
 #include <string_view>
 
-// The integer/float operations, control flow and calls reside in the generated
-// LLVM module. These host calls handle byte strings, I/O and process exit.
+// 정수/부동소수점 연산, 제어 흐름, 호출은 생성된 LLVM 모듈에 있다.
+// 이 호스트 호출은 바이트 문자열, I/O, 프로세스 종료를 처리한다.
 extern "C" {
 
 void salus_write_i32(std::int32_t n) { std::cout << std::to_string(n) << '\n'; }
@@ -32,6 +32,7 @@ void salus_audit(const char* text, std::int64_t size) {
     std::cerr << salus::audit_line(std::string_view(text, size));
 }
 
+// 생성된 코드에서 받은 파일·행·열을 사용해 인터프리터와 같은 위치에 실행 오류를 보고한다.
 void salus_report_error(const char* source, std::int32_t line, std::int32_t col, const char* message) {
     std::cout.flush();
     std::cerr << source << ':' << line << ':' << col << ": [E_RUNTIME] " << message << '\n';

@@ -4,11 +4,11 @@ fn remainder(n: i32, divisor: i32) -> i32 {
     n - n / divisor * divisor
 }
 
-// Count bright pixels in independent rows of a reproducible synthetic image.
+// 재현 가능한 합성 이미지의 독립적인 행에서 밝은 픽셀 수를 센다.
 fn bright_pixels(rows: Range<i32>, width: i32) -> i32 {
     var bright: i32 = 0;
     for row in rows {
-        var pixel = remainder(row * 31 + 17, 4093);
+        var pixel = remainder(row * 31 + 17, 4093); // 합성 영상은 행 번호에서 시작하므로 행을 여러 잡으로 나눠도 동일한 픽셀을 계산한다.
         for _ in 0..width {
             pixel = remainder(pixel * 257 + 73, 4093);
             if pixel >= 2500 {
@@ -19,7 +19,7 @@ fn bright_pixels(rows: Range<i32>, width: i32) -> i32 {
     bright
 }
 
-fn priority(index: i32) -> task::Priority {
+fn priority(index: i32) -> task::Priority { // 서로 다른 잡 크기를 비교할 때도 동일한 규칙으로 세 등급을 순환해 배정한다.
     match remainder(index, 3) {
         0 => task::Priority::Low,
         1 => task::Priority::Normal,

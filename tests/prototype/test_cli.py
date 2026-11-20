@@ -1,4 +1,4 @@
-"""Run the Salus prototype through its public CLI against independent expectations."""
+"""Salus 프로토타입을 공개 CLI로 실행하여 독립적인 기댓값과 대조한다."""
 import itertools
 import hashlib
 import json
@@ -149,6 +149,7 @@ class PrototypeCLI(unittest.TestCase):
         self.assertEqual((report["salusImpact"], report["complete"]), (1, status == 0))
         return report
 
+    # indirect↔bounce 상호 재귀와 pre 계약을 거쳐 ID를 추적한다. .cache·node_modules의 깨진 파일은 무시해야 한다.
     def test_impact_tracks_checked_callers_contracts_and_cross_file_ids_in_commits(self):
         self.git("init", "-q")
         source = '''module capacity;
@@ -484,6 +485,7 @@ async fn later() { time::sleep_until(3).await; assert(true); }''')
         self.assertIn("assertion failed", plain.stderr)
         self.assertNotIn("PRIVATE-SENTINEL", plain.stdout + plain.stderr)
 
+    # 선언 하나가 잘못되면 --filter로 고른 시험도 실행하지 않고 cases가 비어야 한다.
     def test_unit_runner_validates_modules_before_execution_and_scans_directories(self):
         for decl, code in (("#[test] fn t(x: i32) {}", "E_TYPE"), ("#[test] fn t() -> bool { true }", "E_TYPE"),
                            ("#[test] struct S {}", "E_SYNTAX"), ("#[test()] fn t() {}", "E_SYNTAX"),
@@ -513,7 +515,7 @@ async fn later() { time::sleep_until(3).await; assert(true); }''')
         self.write('module mixed;\n#[test] fn probe() { io::println("HIDDEN-ALPHA"); }\n'
                    '#[test] fn value() -> i32 { 0 }\n#[test] fn stops() { assert(false); }\n'
                    '#[test] fn audited() { trace::audit("HIDDEN-AUDIT"); }')
-        # Alter one observable per test at the real linker boundary. Both interpreters retain the original.
+        # 실제 링커 경계에서 테스트마다 관찰 가능한 값 하나를 바꾼다. 두 인터프리터는 모두 원래 값을 유지한다.
         wrapper = self.source.parent / "linker with spaces"
         wrapper.write_text("#!" + sys.executable + "\nimport os, sys\nfrom pathlib import Path\n"
                            "p = next(Path(arg) for arg in sys.argv if arg.endswith('.ll'))\n"
@@ -605,7 +607,7 @@ async fn later() { time::sleep_until(3).await; assert(true); }''')
             native = self.source.with_suffix("")
             self.assertEqual(invoke("build", "-o", native, self.source).returncode, 0)
             self.assertEqual(subprocess.check_output([str(native)]), b"answer  14\n")
-        # Formatting accepts syntactically valid libraries and never runs their bodies.
+        # 포매팅은 문법적으로 올바른 라이브러리를 받아들이며 그 본문은 결코 실행하지 않는다.
         broken = self.fmt(b'module x;fn unused(){assert(false);let n=unknown;}')
         self.assertEqual((broken.returncode, broken.stderr), (0, b""))
 
@@ -623,7 +625,7 @@ async fn later() { time::sleep_until(3).await; assert(true); }''')
         self.assertTrue(examples)
         for source in [out.stdout, *examples]:
             if source.startswith((b"// doc: requires ", b"// doc: roadmap(")):
-                continue  # Design examples use language features outside the prototype.
+                continue  # 설계 예제는 프로토타입 범위 밖의 언어 기능을 사용한다.
             first = self.fmt(source)
             self.assertEqual((first.returncode, first.stderr), (0, b""))
             self.assertEqual(self.fmt(first.stdout).stdout, first.stdout)
@@ -663,6 +665,7 @@ async fn later() { time::sleep_until(3).await; assert(true); }''')
         self.assertEqual(json.loads(invoke("inspect", self.source).stdout), doc)
         self.assertEqual(self.inspect(source.replace("\r\n", "\r")), doc)
 
+    # inspect는 assert(false)를 실행하지 않는다. 닫히지 않은 문자열 뒤에도 앞 선언의 심볼을 유지한다.
     def test_inspect_recovers_valid_declarations_without_executing(self):
         valid = "module nav; fn danger() { assert(false); } fn good(n: i32) -> i32 { let k = n + 1; k }"
         before = self.inspect(valid)
@@ -773,6 +776,7 @@ fn main() { assert(false); }
         self.assertEqual((result.returncode, result.stderr), (0, ""), result)
         self.assertEqual(result.stdout.splitlines(), ["q : Channel<i32>", "19", "2", "3", "4"])
 
+    # 비동기 패닉과 Bomb 소멸자 실패가 각각 E_RUNTIME으로 보고된다. keep의 정리는 그래도 실행된다.
     def test_repl_async_panic_and_close_failure_run_cleanup(self):
         self.write("""module cleanup;
 struct G { id: i32; ~G() { io::println(self.id); } }
@@ -1076,6 +1080,7 @@ async fn main() {
     io::println(time::now());
 }''', ["audit:inner", "stdout:false", "stdout:peer", "stdout:true", "stdout:4"])
 
+    # 깨어남과 마감이 같은 틱이면 마감이 이긴다. 바깥도 끝나므로 inner_ok 출력은 건너뛰고 false만 남는다.
     def test_deadline_at_the_wake_tick_wins_even_in_nested_scopes(self):
         self.effects(GUARDS + '''
 async fn main() {
@@ -1305,6 +1310,7 @@ async fn child(g: Guard) {}
 async fn main() { let g = make("moved"); task::scope(async |s| { s.spawn(child(g)); }).await; }
 ''', r"E_(?:TYPE|MOVE)")
 
+    # 용량 0·음수는 실행 중 진단이다. 수신 교착은 check를 통과하고, run에서 guard 정리 뒤 보고된다.
     def test_invalid_capacity_and_deadlock_are_runtime_diagnostics(self):
         for capacity in ("0", "-1"):
             self.runtime_error(f"module ch;\nasync fn main() {{\n    let c = channel::bounded({capacity});\n}}",
@@ -1676,7 +1682,7 @@ async fn main() {
 
     @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
     def test_recording_enforces_authenticated_schedule_and_outcome(self):
-        # Create v1 fixtures independently of the compiler's writer. The test owns its key.
+        # v1 픽스처를 컴파일러의 작성기와 독립적으로 만든다. 키는 테스트가 소유한다.
         import ctypes
         import struct
         source = ROOT / "examples/atomic.sal"
@@ -1703,7 +1709,7 @@ async fn main() {
             lock(ciphertext, mac, key, nonce, b"SALREC01", 8, plain, len(plain))
             record.write_bytes(b"SALREC01" + nonce + mac.raw + ciphertext.raw)
 
-        # Both tasks are runnable. Selecting the second changes the return value even with default policy.
+        # 두 태스크 모두 실행 가능하다. 기본 정책에서도 두 번째를 선택하면 반환값이 바뀐다.
         for task, result in ((1, 1), (2, 0)):
             seal(source, [(0, task, 2)], result)
             for engine in ("ast", "mir"):
@@ -1749,8 +1755,8 @@ async fn main() {
         self.assertIn("count: i32 = 1", session.stderr)
 
     def test_exploration_reports_exact_tree_depth_and_run_limits(self):
-        # After spawn, choosing the child finishes it. Choosing the parent
-        # gives one more choice before join, with two possible completions.
+        # spawn 후 자식을 선택하면 자식이 끝난다. 부모를 선택하면
+        # join 전에 선택이 한 번 더 주어지며 가능한 완료 결과는 두 가지다.
         self.write("module small; async fn child() {} async fn main() { task::scope(async |s| { s.spawn(child()); }).await; }")
         for depth, limit, runs, cut_depth, cut_runs in [(0, 1, 1, True, False), (1, 3, 2, True, False),
                 (2, 1, 1, False, True), (2, 2, 2, False, True), (2, 3, 3, False, False), (9, 20, 3, False, False)]:
@@ -1829,6 +1835,7 @@ async fn main() {
             result = invoke("run", *args, self.source)
             self.assertEqual((result.returncode, result.stdout), (2, ""))
 
+    # 스케줄마다 같은 입력 파일로 다시 시작한다. 탐색 모드에서는 프로그램 출력·audit 없이 보고서만 낸다.
     def test_each_schedule_starts_with_the_same_input_and_only_the_report_is_printed(self):
         self.write("""module input;
 async fn writer(cell: AtomicI32, n: i32) { cell.store(n); }
@@ -1957,6 +1964,7 @@ fn stop() -> Guard { assert(false); make("late") }
                      'fn main(){ let outer = make("outer"); consume(make("argument"), 1 / 0); }',
                      ["audit:argument", "audit:outer"], ("/ 0", "i32 division by zero"))
 
+    # pre 실패는 받은 인자를, post 실패는 로컬과 결과를 해제한다. 정리 중 또 패닉하면 double panic이다.
     def test_guard_cleanup_on_contract_and_destructor_failures(self):
         self.effects(GUARDS + 'fn entered(g: Guard) pre(false) { io::println("late"); }\n'
                      'fn main(){ entered(make("parameter")); }', ["audit:parameter"],
@@ -2063,6 +2071,7 @@ fn main() {
     io::println([n, 7 / 2][1]);
 }''', "3\n9\n0\n3.5\ntwo\n3\n3\n")
 
+    # 배열 원소가 인덱스보다 먼저 평가된다. 반복 초기화식은 길이 0이든 최대 길이든 한 번만 평가한다.
     def test_array_evaluation_order_and_compact_repeats(self):
         self.valid('''module order;
 fn item(n: i32) -> i32 { io::println(n); n }
@@ -2406,6 +2415,7 @@ fn main() { io::println(f(7)); }''', "3\n")
         self.assertIn("ratio: f64[1] = 0.25", debug.stderr)
         self.assertEqual(debug.stdout, "50 %\n")
 
+    # for의 바인딩은 모든 원소를 받을 수 있어야 한다. 반복 본문이 바깥 소유 값을 매회 소비하는 경우는 이동 진단으로 구별한다.
     def test_array_for_checks_patterns_types_and_ownership(self):
         for body, code in (
             ("for x in 3 {}", "E_TYPE"),
@@ -2524,6 +2534,7 @@ fn main() { var r= 1 .. 2; r= -2 ..= 1+2; show(Range {id: 5}, r as Range<i32,>);
                    'fn main() { while true { assert({ while true { break; } true }); break; } io::println(choose()); }',
                    "7\n")
 
+    # back edge와 탈출 경로에서 필드 단위 이동을 추적한다. while false나 이동 뒤 break·return은 허용한다.
     def test_while_loops_check_outer_moves_on_back_edges_and_exits(self):
         prefix = GUARDS.replace('trace::audit(self.label);', '') + 'struct Pair { a: Guard; b: Guard; } fn take(g: Guard) {} '
         for body, detail in [
@@ -3066,6 +3077,7 @@ fn main() {
                            'let padded: i32 = -' + "0" * 120 + '2147483648;\nio::println(padded);'),
                    "-2147483648 to 2147483647\n-2147483648\n2147483647 mg\n2147483647\n1 g\n0\n-2147483648\n")
 
+    # 호스트 Python의 정수로 기대값을 구하되 나눗셈은 Salus의 0 방향 절삭 규칙으로 계산한다. i32 범위를 넘은 정답은 오버플로로 기대한다.
     def test_i32_binary_operations_against_unbounded_integer_oracle(self):
         values = (-2147483648, -46341, -1, 0, 1, 46341, 2147483647)
 
@@ -3128,7 +3140,7 @@ fn main() {
         self.runtime_error(source, "left\nright\n", 5, line.index("+") + 1, "i32 overflow in `+`")
 
     def test_unit_conversions_against_known_scales(self):
-        # Independent tables use mg, seconds, mm and mL as base units.
+        # 독립 표는 mg, 초, mm, mL을 기본 단위로 사용한다.
         groups = [{"ug": .001, "mg": 1, "g": 1000, "kg": 1000000},
                   {"ms": .001, "s": 1, "min": 60, "h": 3600},
                   {"mm": 1, "cm": 10, "m": 1000}, {"mL": 1, "L": 1000}]
@@ -3265,7 +3277,7 @@ fn main() {
         def debug(commands):
             return subprocess.run([str(BINARY), "debug", str(self.source)], input=commands,
                                   capture_output=True, text=True, timeout=8)
-        # Line 6 is the print; quitting there must suppress the real program effect.
+        # 6번 줄은 print이며, 그 지점에서 종료하면 실제 프로그램 효과가 억제되어야 한다.
         stopped = debug("b 6\nc\nlocals\nbt\nq\n")
         self.assertEqual(stopped.returncode, 0, stopped)
         transcript = stopped.stdout + stopped.stderr
@@ -3297,7 +3309,7 @@ fn main() {
                 self.assertEqual(re.findall(r"\[data breakpoint\] cell \(#\d+\) (\d+) -> (\d+) increment at .*:5:10", debug.stderr), expected)
                 self.assertIn("#0 increment", debug.stderr)
                 self.assertIn("#1 update", debug.stderr)
-                # These traces contain every dispatch, not only the watched store.
+                # 이 트레이스에는 감시 대상 저장뿐 아니라 모든 디스패치가 들어 있다.
                 events = lambda text: re.findall(r"(?:task=\d+ [^\n]+|result i32:-?\d+)", text)
                 self.assertTrue(events(normal.stderr))
                 self.assertEqual(events(debug.stderr), events(normal.stderr))
@@ -3350,6 +3362,7 @@ fn main() {
             self.assertEqual((child.returncode, out), (0, b""), err)
             self.assertNotIn(b"[data breakpoint]", err)
 
+    # 조건이 참일 때만 해당 중단점의 적중 수를 올린다. 인접한 실수 값을 사용해 조건 평가에서 정밀도를 잃는 경우도 구별한다.
     def test_debug_conditions_count_matching_calls_and_preserve_unrounded_values(self):
         self.write("""module monitor;
 fn read_mass(n: i32, mass: f64[mg]) {

@@ -1,4 +1,4 @@
-"""Exercise the G2 draft auditor as an external program with independent observations."""
+"""G2 초안 감사기를 외부 프로그램으로 실행하고 독립적인 관찰로 검사한다."""
 import hashlib
 import json
 from pathlib import Path
@@ -165,6 +165,7 @@ class CoverageCLI(unittest.TestCase):
                 self.assertEqual(result["points"]["panic.integer-div-zero"]["matched"], 0)
                 self.assertIn("div-zero", " ".join(result["failures"]))
 
+    # 두 엔진의 결과가 서로 같아도 미리 등록한 태스크 순서와 다르면 실패해야 한다. 비교기의 공통 오답에 대한 대조군이다.
     def test_equal_schedules_must_also_match_the_registered_schedule(self):
         for path in (self.mir, self.native):
             self.change_row(path, "channel-ready", schedule="receiver-first")
@@ -183,6 +184,7 @@ class CoverageCLI(unittest.TestCase):
         self.plan.write_bytes(self.plan.read_bytes() + b"\n")
         self.compare(2)
 
+    # 같은 형식의 다른 엔진 보고서나 다른 계획의 결과를 끼워 넣어도 올바른 근거로 인정되지 않아야 한다.
     def test_each_report_is_bound_to_its_role_plan_and_environment(self):
         original = read(self.native)
         for key, value in (("engine", "mir"), ("plan_sha256", "0" * 64), ("clock", "wall"),
@@ -190,7 +192,7 @@ class CoverageCLI(unittest.TestCase):
             with self.subTest(key=key):
                 write(self.native, dict(original, **{key: value}))
                 self.compare(2)
-        # A malformed second report still makes comparison invalid if the first has gaps.
+        # 첫 번째 보고서에 누락이 있으면 형식이 잘못된 두 번째 보고서도 여전히 비교를 무효로 만든다.
         write(self.mir, dict(read(self.mir), runs=[]))
         self.compare(2)
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Black-box rehearsal of the Salus prototype's unit casts against oracle.py.
+"""Salus 프로토타입의 단위 캐스트를 oracle.py와 대조하는 블랙박스 예행 검사다.
 
-Exit 0: all selected cases pass; 1: at least one compiler mismatch;
-2: infrastructure error (bad corpus, oracle contradiction, tool problems).
+종료 0: 선택한 모든 사례 통과, 1: 컴파일러 불일치가 하나 이상,
+2: 인프라 오류(잘못된 말뭉치, oracle 모순, 도구 문제).
 """
 import argparse
 import json
@@ -131,11 +131,11 @@ def load_cases(path):
 
 
 def check_oracle(cases):
-    """Check mathematical coefficients, Salus cast policy and binary64 rounding."""
+    """수학적 계수, Salus 캐스트 정책, binary64 반올림을 검사한다."""
     sys.path.insert(0, HERE)
     try:
         from oracle import coefficients, DimensionError, ORIGINS_K
-    except Exception as exc:  # noqa: BLE001 - any import failure is infra
+    except Exception as exc:  # noqa: BLE001 - 모듈을 불러올 때 발생한 예외는 검증 환경 오류로 분류한다.
         raise Infra("cannot import oracle: %s: %s" % (type(exc).__name__, exc))
     for case in cases:
         cid, declared = case["id"], case["outcome"]
@@ -169,7 +169,7 @@ def check_oracle(cases):
         case["exact"] = result
         if declared == "convert":
             try:
-                # Round the literal, the constants, and each operation separately.
+                # 리터럴, 상수, 각 연산을 따로 반올림한다.
                 magnitude = float(case["value"])
                 if scale != 1:
                     magnitude = magnitude * float(scale)
@@ -215,10 +215,10 @@ def invoke(argv, phase, path, cid):
 
 
 def single_line(text, terminated):
-    """Return the one line in text, or None if text is not exactly one line.
+    """text의 유일한 줄을 반환하고, text가 정확히 한 줄이 아니면 None을 반환한다.
 
-    At most one '\\n' or '\\r\\n' terminator is removed; any other CR or LF
-    starts another line."""
+    최대 하나의 '\\n' 또는 '\\r\\n' 종결자만 제거한다. 그 밖의 CR이나 LF는
+    새 줄을 시작한다."""
     for end in ("\r\n", "\n"):
         if text.endswith(end):
             text = text[:-len(end)]
@@ -237,6 +237,7 @@ def observed(rc, out, err, path):
             "stderr": err[:400].replace(path, SHOWN_PATH)}
 
 
+# 엔진 출력을 오라클이 정한 값과 정밀도 규칙에 맞춰 판정한다. 서로 같은 오답을 낸 두 엔진도 탈락시킬 수 있다.
 def judge_positive(case, phase, rc, out, err, path):
     exact = case["exact"]
     label = "" if case["to"] == "1" else " " + case["to"]
@@ -268,6 +269,7 @@ def judge_positive(case, phase, rc, out, err, path):
     return None
 
 
+# 거부를 기대하는 사례는 종료 상태와 진단을 함께 확인한다. 실행 파일이 없거나 프로세스가 중단된 것을 올바른 거부로 세지 않는다.
 def judge_negative(case, phase, rc, out, err, path):
     pattern = re.compile(re.escape(path) + r":3:[1-9][0-9]*: \[E_UNIT\] \S.*")
     expected = {"returncode": 1, "stdout": "",
@@ -289,7 +291,7 @@ def judge_negative(case, phase, rc, out, err, path):
 
 
 def run_case(salus, case, path, output=None):
-    """Check one case and return its failures and individual backend verdicts."""
+    """한 사례를 검사하고 그 실패 목록과 백엔드별 판정을 반환한다."""
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(source_for(case))
     cid = case["id"]

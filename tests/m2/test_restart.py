@@ -1,8 +1,8 @@
-"""Crash the journaled public TCP receiver at each durability boundary and restart it.
+"""저널링하는 공개 TCP 수신기를 각 내구성 경계에서 충돌시키고 다시 시작한다.
 
-Every crash is an abrupt SIGKILL of the receiver's whole process group, taken
-at a point the test observes directly (a blocked fixture request or a marker
-written by a test-only wrapper), never at a guessed instant.
+모든 충돌은 수신기의 전체 프로세스 그룹에 대한 갑작스러운 SIGKILL이며,
+테스트가 직접 관찰하는 지점(차단된 픽스처 요청이나 테스트 전용 래퍼가 쓴
+표지)에서 일어나고, 추측한 순간에는 절대 일어나지 않는다.
 """
 import argparse
 from contextlib import closing
@@ -37,8 +37,8 @@ EVENT_WAIT = 12.0
 JOURNAL_IN_USE, JOURNAL_MISMATCH = 5, 6
 ACCEPTED = b"\rMSA|AA|IN-A01-01\r"
 
-# The test child pauses just before SQLite runs COMMIT or just after finish()
-# returns. The marker contains the exact ACK planned by the real worker.
+# 테스트 자식은 SQLite가 COMMIT을 실행하기 직전이나 finish()가 반환된 직후에
+# 멈춘다. 표지에는 실제 워커가 계획한 정확한 ACK가 들어 있다.
 WRAPPER_SOURCE = r'''
 import os
 from pathlib import Path
@@ -102,7 +102,7 @@ def setUpModule():
 
 
 def kill_group(proc):
-    """SIGKILL the whole session/process group and wait, bounded."""
+    """세션/프로세스 그룹 전체에 SIGKILL을 보내고 제한된 시간 동안 기다린다."""
     if proc.poll() is None:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
@@ -132,7 +132,7 @@ class Receiver:
             return ""
 
     def wait_ready(self):
-        """Return the listening address, or None if stdout closed without READY."""
+        """수신 대기 주소를 반환하고, READY 없이 stdout이 닫히면 None을 반환한다."""
         deadline = time.monotonic() + READY_WAIT
         while True:
             left = deadline - time.monotonic()
@@ -192,7 +192,7 @@ class CrashRestart(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix="restart-")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.state = self.root / "state"   # journal lives apart from every capture
+        self.state = self.root / "state"   # 저널은 모든 캡처와 분리되어 있다
         self.state.mkdir()
         self.started = 0
 
@@ -269,7 +269,7 @@ class CrashRestart(unittest.TestCase):
             self.assertEqual(len(http.puts), 1)
             self.assertEqual(len(http.rows), 1)
         if point == "during_commit":
-            # Let the new receiver be the first SQLite connection after SIGKILL.
+            # 새 수신기가 SIGKILL 이후 첫 SQLite 연결이 되게 한다.
             self.assertGreater(Path(str(journal) + "-journal").stat().st_size, 0)
             planned_ack = marker.read_bytes()
         else:
@@ -313,6 +313,7 @@ class CrashRestart(unittest.TestCase):
             with self.subTest(worker=name):
                 self.crash(name, worker, "before_lookup")
 
+    # 서버가 쓴 직후 수신기를 종료해 실제 반영 여부가 불확실한 경계를 만든다. 재시작 뒤 같은 요청이 중복 저장되지 않아야 한다.
     def test_kill_after_http_store_before_response(self):
         for name, worker in WORKERS:
             with self.subTest(worker=name):
@@ -323,6 +324,7 @@ class CrashRestart(unittest.TestCase):
             with self.subTest(worker=name):
                 self.crash(name, worker, "after_commit")
 
+    # 로컬 처리 도중 종료해도 수신 확인과 감사 중 한쪽만 커밋된 상태가 외부에 보이지 않아야 한다.
     def test_kill_inside_local_receipt_and_audit_transaction(self):
         for name, worker in WORKERS:
             with self.subTest(worker=name):
@@ -391,7 +393,7 @@ class CrashRestart(unittest.TestCase):
             self.assertEqual(len(http.puts), 12)
         for engine in ("rust", "ast", "mir", "native"):
             a, b = [json.loads((out / (engine + ".json")).read_bytes()) for out in (old, new)]
-            self.assertEqual(a["acks"][:4], b["acks"][:4])  # exact accepted receipts, including the duplicate
+            self.assertEqual(a["acks"][:4], b["acks"][:4])  # 중복을 포함한 정확한 수락 영수증이다
             self.assertEqual(a["patients"], b["patients"])
             self.assertEqual(a["audit"], b["audit"])
             self.assertEqual(len(a["audit"]), 3)
@@ -464,7 +466,7 @@ class CrashRestart(unittest.TestCase):
         http.action = "unavailable"
         second = self.start(path, http.base, worker)
         second.ready()
-        self.assertIsNone(http.action)  # startup tried the pending write
+        self.assertIsNone(http.action)  # 시작 시 보류 중인 쓰기를 시도했다
         self.assertEqual(second.finish(), 4)
         self.assertEqual(http.puts, [])
         third = self.start(path, http.base, worker)
@@ -537,6 +539,7 @@ class CrashRestart(unittest.TestCase):
         self.assertEqual(damaged.read_bytes(), b"not a sqlite database")
         self.assertEqual(http.puts, [])
 
+    # 저널을 새 실행에서 열 때 처리기와 서버의 식별을 검증해 이전 환경의 미완료 요청을 다른 곳으로 보내지 않게 한다.
     def test_journal_is_bound_to_fhir_endpoint_and_worker(self):
         http, other = self.fixture(), self.fixture()
         artifact = self.root / "bin" / "a01-worker"
@@ -550,7 +553,7 @@ class CrashRestart(unittest.TestCase):
         self.assertEqual(rx.finish(), 0, rx.diag())
 
         self.start(journal, other.base, worker).refused(JOURNAL_MISMATCH)
-        # Same worker path, different artifact bytes (fresh inode, never executed).
+        # 같은 워커 경로, 다른 아티팩트 바이트(새 inode, 실행된 적 없음)이다.
         changed = artifact.with_name("changed")
         changed.write_bytes(RUST.read_bytes() + b"\0")
         os.chmod(changed, 0o755)

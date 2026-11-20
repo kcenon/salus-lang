@@ -19,6 +19,7 @@ test("reads the unsaved source, checks without running main and accepts a correc
   assert.deepEqual(await checkSource(compiler, 'module demo; fn main() { io::println("side effect"); let n: i32 = 1 / 0; }'), []);
 });
 
+// 진입 파일을 만들지 않고 프로젝트 선언 버퍼만 검사해 저장 전 린트와 실행 시 파일 탐색의 경계를 확인한다.
 test("checks an unsaved project declaration without opening its entry", async () => {
   const check = source => checkSource(compiler, source, undefined, true, 50, true);
   assert.deepEqual(await check('entry "not-on-disk.sal";'), []);
@@ -53,6 +54,7 @@ test("keeps independent diagnostics and clears only corrected lines in the curre
   assert.deepEqual(await checkSource(compiler, original), []);
 });
 
+// 같은 진단의 열이 BOM·탭·보조 평면 문자를 지나도 실제 VS Code 위치와 맞는지 대조한다.
 test("maps Unicode, BOM, tab and end-of-line positions to VS Code UTF-16 ranges", () => {
   const line = "\uFEFF한😀\tx";
   assert.deepEqual(diagnosticOffsets(line, 1, true), [1, 2]);
@@ -72,8 +74,8 @@ test("reports missing and incompatible tools, rejects mixed output and cancels i
     process.chdir(previous);
     fs.rmSync(dir, { recursive: true, force: true });
   });
-  // Node treats the fixed first argument 'check' as a script in its working directory.
-  // This exercises actual process streams and exit codes on every platform.
+  // Node는 고정된 첫 인수 'check'를 작업 디렉터리의 스크립트로 취급한다.
+  // 이로써 모든 플랫폼에서 실제 프로세스 스트림과 종료 코드를 검사한다.
   process.chdir(dir);
   fs.writeFileSync("check", `
     const input = require("node:fs").readFileSync(0, "utf8");

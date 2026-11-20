@@ -1,4 +1,4 @@
-"""Independent acceptance tests through the documentation checker's public CLI."""
+"""문서 검사기의 공개 CLI를 통한 독립적인 인수 테스트이다."""
 import json
 from pathlib import Path
 import subprocess
@@ -123,6 +123,7 @@ class DocumentChecks(unittest.TestCase):
         self.put("docs/03-safety.md", "# 설계\n## 3.1 시작\n### 3.1.9 세부\n참조 [CL-02]\n")
         self.run_check()
 
+    # 대장 표가 중간에 끊긴 경우 행이 통계에서 사라지는 대신 원래 위치의 오류로 남아야 한다.
     def test_disconnected_ledger_rows_cannot_silently_disappear(self):
         self.put("spec/claims.md", self.ledger + "\n" + row("CL-59", "README §1"))
         self.finding(self.run_check(ok=False), "invalid-claim", "spec/claims.md", 6)
@@ -151,6 +152,7 @@ class DocumentChecks(unittest.TestCase):
         self.assertEqual(item["mode"], "normal")
         self.assertEqual([(e["line"], e["code"]) for e in item["expectations"]], [(8, "E_TYPE")])
 
+    # 독립 예제를 추가해서 문서 조각의 비율이 낮아진 것처럼 보일 수 없도록 분모를 문서 블록으로 제한한다.
     def test_fragment_ceiling_excludes_standalone_examples(self):
         text = block("// doc: fragment(앞 문맥이 필요하다, QA)\nlet body = 1;")
         self.put("docs/snippets.md", text + block("let ok = 1;") * 4)

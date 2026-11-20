@@ -144,6 +144,7 @@ async function checkDebugger(vscode, work) {
   }
 }
 
+// 0 나눗셈 위치와 지역 변수를 디버거 이벤트로 확인한다. 보호된 문자열에 넣은 표식이 이벤트에 섞이면 실패시킨다.
 async function checkPanic(vscode, work) {
   const uri = vscode.Uri.file(path.join(work, "실행 오류.sal"));
   fs.writeFileSync(uri.fsPath, [
@@ -217,7 +218,7 @@ async function checkSchedules(vscode, work) {
   try {
     await config.update("inputFile", inputName, scope);
     const pick = vscode.commands.executeCommand("salus.exploreSchedules", uri);
-    // In this isolated VS Code window accept the first actual Quick Pick item (the panic).
+    // 이 격리된 VS Code 창에서 실제 첫 Quick Pick 항목(패닉)을 수락한다.
     accept = setInterval(() => vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem"), 150);
     await until("exploration result selected in the editor", () => sessions.length === 1);
     clearInterval(accept);
@@ -252,7 +253,7 @@ async function checkSchedules(vscode, work) {
       try { await vscode.commands.executeCommand(command, uri); }
       finally { clearInterval(accept); }
     }
-    // Save directly from the existing three-item result list (panic, successful outcome, save).
+    // 기존의 세 항목 결과 목록(panic, 성공 결과, 저장)에서 바로 저장한다.
     const beforeSave = sessions.length;
     const fromList = vscode.commands.executeCommand("salus.exploreSchedules", uri);
     await sleep(400);
@@ -271,7 +272,7 @@ async function checkSchedules(vscode, work) {
     assert.equal(saved.configuration.schedulePath, schedulePath);
     await saved.customRequest("continue", {threadId: 1});
     await until("saved result terminated", () => sessions[index].messages.some(m => m.event === "terminated"));
-    // This edit leaves application behavior identical. A stale replay must still reject the bytes.
+    // 이 편집은 애플리케이션 동작을 그대로 둔다. 오래된 재실행은 여전히 해당 바이트를 거부해야 한다.
     fs.writeFileSync(input, "GO|OTHER-CANARY\n");
     for (const mode of ["ast", "mir", "native"]) await runWitness(mode, 2);
   } finally {
@@ -290,6 +291,7 @@ async function pinProjectProfile(vscode, uri) {
   finally { clearInterval(accept); }
 }
 
+// 따옴표·$·한글이 섞인 파일명으로 .salus-build 출력 경로와 인자 인용을 검증한다.
 async function checkRunProfiles(vscode, work, compiler) {
   const name = "실행 'profile $x'.sal";
   const file = path.join(work, name);
@@ -463,6 +465,7 @@ async function checkEnumEditing(vscode, work) {
   await doc.save();
 }
 
+// 저장하지 않은 let-else 본문을 바꿔 제어가 끝까지 흘러갔을 때의 진단을 본다. 디스크의 원본과 편집 버퍼를 구별하는 시험이다.
 async function checkPatternBindings(vscode, work) {
   const uri = vscode.Uri.file(path.join(work, "패턴 바인딩.sal"));
   const source = fs.readFileSync(path.join(repo, "examples/pattern_bindings.sal"), "utf8");
@@ -591,6 +594,7 @@ async function checkNavigation(vscode, work) {
   }
 }
 
+// 래퍼 스크립트가 test 호출 인자를 JSONL로 기록한다. 입력 파일 설정이 실제로 전달되는지 확인한다.
 async function checkTests(vscode, work, compiler) {
   const file = path.join(work, "검사 모음.sal"), uri = vscode.Uri.file(file);
   const original = 'module suite;\n#[test] #[verifies("CASE-A")]\nfn first() { assert(false); }\n#[verifies("CASE-B")] #[test]\n' +
@@ -670,7 +674,7 @@ async function checkRunAndBuild(vscode, work, extension) {
   const bundled = path.join(extension.extensionPath, "bin", "salus");
   const packaged = fs.existsSync(bundled);
   const compiler = packaged ? bundled : config.get("lint.compilerPath");
-  // A packaged install needs no repository compiler, PATH override or source checkout.
+  // 패키지로 설치하면 저장소 컴파일러, PATH 재정의, 소스 체크아웃이 필요 없다.
   if (packaged) await config.update("lint.compilerPath", undefined, target);
   const ended = [];
   const events = vscode.tasks.onDidEndTaskProcess(event => {
@@ -794,7 +798,7 @@ async function checkRunAndBuild(vscode, work, extension) {
     assert.deepEqual(await command("salus.buildAndRunFile", 1), [{ ...build, code: 2 }]);
     assert.equal(execFileSync(output, { encoding: "utf8" }), "new binary\n");
 
-    // Cancel while a real Salus build is waiting for its linker.
+    // 실제 Salus 빌드가 링커를 기다리는 동안 취소한다.
     fs.writeFileSync(linker, '#!/bin/sh\n: > "$0.ready"\nexec sleep 20\n');
     const beforeCancel = ended.length;
     const pending = vscode.commands.executeCommand("salus.buildAndRunFile", uri);
@@ -822,8 +826,8 @@ async function checkRunAndBuild(vscode, work, extension) {
     assert.deepEqual(await interact(run, uri, ["skip", "keyboard"]),
       [{ process: compiler, args: ["run", "--engine", "mir", source], code: 0 }]);
 
-    // This library has no main. Exit status 1 on :quit proves that the terminal
-    // evaluated make(), retained the owned value, and ran its destructor at exit.
+    // 이 라이브러리에는 main이 없다. :quit 시 종료 상태 1은 터미널이
+    // make()를 평가하고 소유된 값을 유지했으며 종료할 때 그 소멸자를 실행했음을 증명한다.
     const library = "module console; struct Last { ~Last() { assert(false); } } fn make() -> Last { Last {} }";
     await replace(library);
     assert.deepEqual(await interact("salus.startRepl", uri, ["let retained = make()", ":quit"]),
@@ -978,6 +982,7 @@ async function checkHotReload(vscode, work, compiler) {
 }
 
 
+// 창을 다시 열 때는 직전 세션에서 보존한 기록을 실제로 불러온다. 새 기록을 만들어 재시작 오류를 가리지 않도록 한다.
 async function checkRecording(vscode, work, compiler, reopen = false) {
   const uri = vscode.Uri.file(path.join(work, "시간 기록.sal"));
   const file = vscode.Uri.file(path.join(work, "실행 기록.salrec"));
@@ -1089,8 +1094,8 @@ async function checkReopenedProfile(vscode, work) {
     await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
     const folder = vscode.workspace.getWorkspaceFolder(uri);
     if (folder) {
-      // A launch-file reload makes VS Code reselect the first entry when the
-      // active dynamic configuration has no persistent entry with its name.
+      // 활성 동적 구성과 이름이 같은 영구 항목이 없으면, launch 파일을 다시 불러올 때
+      // VS Code가 첫 번째 항목을 다시 선택한다.
       const launch = vscode.Uri.joinPath(folder.uri, ".vscode", "launch.json");
       const text = Buffer.from(await vscode.workspace.fs.readFile(launch)).toString("utf8");
       assert.ok(text.includes(sessions[1].session.configuration.scheduleFingerprint));
@@ -1145,6 +1150,7 @@ async function checkMultipleDiagnostics(vscode, work) {
   }
 }
 
+// 관측된 초안 8개 각각의 E_SYNTAX에 대해 '모듈 선언 추가' 빠른 수정이 제공되어야 한다.
 async function checkModuleFix(vscode, work) {
   const trials = path.join(repo, "review/ai-authoring/observed/original");
   const reviewed = path.join(work, "reviewed");
@@ -1384,7 +1390,7 @@ if (require.main === module) {
   const single = process.argv[4] === "--single";
   const prototype = path.join(repo, "compiler/prototype");
   execFileSync("make", ["-C", prototype], { stdio: "inherit" });
-  // Short profile paths also fit the macOS extension host's Unix sockets.
+  // 짧은 프로필 경로는 macOS 확장 호스트의 Unix 소켓에도 들어맞는다.
   const temp = fs.mkdtempSync(path.join(process.platform === "darwin" ? "/tmp" : os.tmpdir(), "svlint-"));
   try {
     const work = path.join(temp, "workspace");
@@ -1396,7 +1402,7 @@ if (require.main === module) {
       "files.autoSave": "off" };
     const profile = path.join(temp, "profile/User/settings.json");
     fs.mkdirSync(path.dirname(profile), { recursive: true });
-    // Editor actions target the focused code editor. A fresh workspace can open with its chat input focused.
+    // 편집기 동작은 포커스된 코드 편집기를 대상으로 한다. 새 작업 공간은 채팅 입력에 포커스가 간 상태로 열릴 수 있다.
     fs.writeFileSync(profile, JSON.stringify({ ...(single ? settings : {}),
       "workbench.secondarySideBar.defaultVisibility": "hidden" }));
     if (!single) fs.writeFileSync(path.join(work, ".vscode/settings.json"), JSON.stringify(settings));

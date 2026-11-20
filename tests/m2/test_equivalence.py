@@ -1,4 +1,4 @@
-"""Independently exercise the M2 A01 contract through its public command."""
+"""M2 A01 계약을 공개 명령을 통해 독립적으로 검사한다."""
 import copy
 import json
 from pathlib import Path
@@ -81,6 +81,7 @@ class A01Equivalence(unittest.TestCase):
         right["acks"][1]["MSH-10"] = "third"
         self.pair(left, right, "different", ["acks"])
 
+    # 서버가 생성한 것으로 허용한 필드만 비교에서 정규화한다. 다른 환자 정보까지 제거하면 의미 있는 차이를 놓친다.
     def test_only_listed_patient_fields_are_normalized(self):
         left = copy.deepcopy(self.base)
         patient = left["patients"]["case-a"]
@@ -156,6 +157,7 @@ class A01Equivalence(unittest.TestCase):
         extra["audit"].append(dict(extra["audit"][0], record_id="second"))
         self.pair(self.base, extra, "different", ["audit"])
 
+    # 같은 제어 ID의 내용이 충돌하면 관측 자체가 비교 불가능하다. 양쪽 자료에 같은 충돌을 넣어도 통과해서는 안 된다.
     def test_conflicting_retries_are_incomparable_even_to_themselves(self):
         for field, value in (("recorded_at", "2026-11-18T08:01:00Z"), ("body", {"count": 1})):
             data = copy.deepcopy(self.base)

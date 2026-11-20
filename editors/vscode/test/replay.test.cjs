@@ -22,6 +22,7 @@ test("saved launch configurations follow the source folder and retain explicitly
   assert.equal(makeProfile({...record, input: external}, folder).scheduleInput, external);
 });
 
+// 병행 저장과 재시도 뒤에도 서로 다른 실패 경로가 보존되어야 한다. 로컬과 원격 문서의 키가 충돌하는 경우도 포함한다.
 test("independent saved outcomes survive retries, concurrent saves, deletion and remote URI scoping", async t => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "salus-saved-"));
   t.after(() => fs.rm(directory, {recursive: true, force: true}));

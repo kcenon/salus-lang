@@ -1,4 +1,4 @@
-"""Exercise the public rehearsal command and the independent wire interfaces."""
+"""공개 리허설 명령과 독립적인 와이어 인터페이스를 검사한다."""
 from decimal import Decimal
 import json
 from pathlib import Path
@@ -65,7 +65,7 @@ class A01Rehearsal(unittest.TestCase):
         return script
 
     def altered_admission(self, *, before_reply="", after_eof=""):
-        # Run the real processor for the first request, then alter only the observation under test.
+        # 첫 요청에는 실제 프로세서를 실행한 다음 테스트 대상 관찰만 변경한다.
         preamble = f"""\
 import json, subprocess, sys
 from pathlib import Path
@@ -179,6 +179,7 @@ sys.stdin.buffer.read()
         self.assertEqual(report, {"status": "different", "differences": ["patients", "audit"]})
         self.assertEqual(load(dest)["patients"]["case-a"]["extra"], Decimal("1.123456789012345678901"))
 
+    # 관측 묶음 일부가 준비되지 않은 실행은 완료된 자료로 공개되지 않아야 한다.
     def test_unfinished_or_invalid_sinks_never_publish(self):
         for code, reason in [
                 ("sys.exit(7)", "processor_failed"),
@@ -209,6 +210,7 @@ sys.stdin.buffer.read()
         self.assertEqual(self.verify("--processor", processor, "--case", "training-admission", "--output", dest)["status"], "equivalent")
         self.assertEqual(load(dest)["acks"][0]["MSH-7"], "2026-11-19T01:00:00Z")
 
+    # 입력 스트림을 열어 둔 채 ACK를 기다려 정상적인 메시지 단위 처리를 검증한다. EOF 뒤에는 처리기도 종료해야 한다.
     def test_processor_must_ack_before_eof_and_exit_after_it(self):
         for body in (
                 "import sys\nsys.stdin.buffer.read()",

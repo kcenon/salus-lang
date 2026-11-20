@@ -1,8 +1,8 @@
-"""Discover and scan Salus design documents and examples.
+"""Salus 설계 문서와 예제를 찾아 스캔한다.
 
-scan(root) walks README.md, docs/**/*.md and examples/**/*.sal and returns
-prose/comment lines (for claim checks), Salus snippets (for marker checks)
-and scan-level issues.  Salus code is never executed.
+scan(root)는 README.md, docs/**/*.md, examples/**/*.sal을 순회하며
+산문/주석 줄(주장 검사용), Salus 코드 조각(표식 검사용)과
+스캔 수준 문제를 반환한다. Salus 코드는 절대 실행하지 않는다.
 """
 
 import bisect
@@ -17,8 +17,8 @@ class Line(NamedTuple):
     section: str
     text: str
     prose: bool
-    anchor: str = ""    # full numeric section, only on explicit numbered headings
-    original: str = ""  # stripped physical source line (prose lines only)
+    anchor: str = ""    # 전체 숫자 절 번호이며, 명시적으로 번호가 붙은 제목에만 있다
+    original: str = ""  # 앞뒤 공백을 제거한 물리적 소스 줄(산문 줄만)
 
 
 class Snippet(NamedTuple):
@@ -26,7 +26,7 @@ class Snippet(NamedTuple):
     line: int
     kind: str
     lines: List[str]
-    column_offsets: Tuple[int, ...] = ()  # Markdown container prefix removed on each physical line
+    column_offsets: Tuple[int, ...] = ()  # 각 물리적 줄에서 Markdown 컨테이너 접두부를 제거한 것
 
 
 def issue(code: str, path: str, line: int, message: str) -> dict:
@@ -34,10 +34,10 @@ def issue(code: str, path: str, line: int, message: str) -> dict:
 
 
 # --------------------------------------------------------------------------
-# Discovery and reading
+# 탐색과 읽기
 
 def discover(root: Path) -> List[str]:
-    """Return input paths relative to root, POSIX style, deterministic order."""
+    """입력 경로를 root 기준 상대 경로, POSIX 형식, 결정적 순서로 반환한다."""
     found = []
     if (root / "README.md").is_file():
         found.append("README.md")
@@ -52,7 +52,7 @@ def discover(root: Path) -> List[str]:
 
 
 def split_lines(text: str) -> List[str]:
-    """Split into physical lines without terminators (only \\n / \\r\\n)."""
+    """종결 문자 없이 물리적 줄로 분할한다(\\n / \\r\\n만 해당)."""
     if text.startswith("﻿"):
         text = text[1:]
     if not text:
@@ -72,7 +72,7 @@ def scan(root: Path) -> Tuple[List[Line], List[Snippet], List[dict]]:
         issues.append(issue("missing-readme", "README.md", 1,
                             "README.md not found at repository root"))
     for rel in discover(root):
-        data = (root / rel).read_bytes()  # OSError propagates: unrecoverable
+        data = (root / rel).read_bytes()  # OSError는 전파된다: 복구할 수 없다
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError as exc:
@@ -101,7 +101,7 @@ BACKTICKS_RE = re.compile(r"`+")
 
 
 def _code_span_ranges(text: str) -> List[Tuple[int, int]]:
-    """(start, end) ranges of inline code spans, including their backticks."""
+    """백틱을 포함한 인라인 코드 구간의 (start, end) 범위다."""
     runs = [(m.start(), m.end()) for m in BACKTICKS_RE.finditer(text)]
     ranges = []
     i = 0
@@ -118,17 +118,17 @@ def _code_span_ranges(text: str) -> List[Tuple[int, int]]:
 
 
 def _mask(chars: List[str], start: int, end: int) -> None:
-    """Replace chars[start:end] with spaces, keeping newlines (same length)."""
+    """chars[start:end]를 공백으로 바꾸되 줄바꿈은 유지한다(길이 동일)."""
     for k in range(start, end):
         if chars[k] != "\n":
             chars[k] = " "
 
 
 def strip_code_spans(text: str) -> str:
-    """Mask inline code spans with spaces (same length, newlines kept).
+    """인라인 코드 구간을 공백으로 마스킹한다(길이 동일, 줄바꿈 유지).
 
-    Masking rather than deleting keeps text on either side of a span apart,
-    so e.g. "[CL-`x`99]" can never turn into a "[CL-99]" tag.
+    삭제 대신 마스킹하면 구간 양쪽의 텍스트가 분리된 채로 유지되므로,
+    예를 들어 "[CL-`x`99]"가 "[CL-99]" 태그로 바뀔 수 없다.
     """
     chars = list(text)
     for start, end in _code_span_ranges(text):
@@ -137,7 +137,7 @@ def strip_code_spans(text: str) -> str:
 
 
 def strip_html_comments(text: str, in_comment: bool) -> Tuple[str, bool]:
-    """Mask HTML comments in one line with spaces; return (residual, still_open)."""
+    """한 줄의 HTML 주석을 공백으로 마스킹하고 (residual, still_open)을 반환한다."""
     spans = _code_span_ranges(text)
     chars = list(text)
     i, search = 0, 0
@@ -160,17 +160,17 @@ def strip_html_comments(text: str, in_comment: bool) -> Tuple[str, bool]:
     return "".join(chars), in_comment
 
 
-# Markdown containers (blockquotes and list items) around fenced code.
-# A container is (">", 0) for a blockquote or ("li", width) for a list item
-# whose content starts `width` columns after the enclosing container's content.
+# 펜스 코드를 둘러싼 Markdown 컨테이너(인용 블록과 목록 항목)다.
+# 컨테이너는 인용 블록이면 (">", 0)이고, 내용이 바깥 컨테이너 내용보다
+# `width` 열 뒤에서 시작하는 목록 항목이면 ("li", width)이다.
 QUOTE_RE = re.compile(r" {0,3}>[ \t]?")
 LIST_ITEM_RE = re.compile(r"( {0,3})([-+*]|\d{1,9}[.)])( +)(?=\S)")
 
 
 def _open_containers(raw: str) -> Tuple[List[Tuple[str, int]], str]:
-    """Parse blockquote / list markers at the start of a line.
+    """줄 시작의 인용 블록 / 목록 표식을 파싱한다.
 
-    Returns (containers, content after all container prefixes)."""
+    (containers, 모든 컨테이너 접두부 뒤의 내용)을 반환한다."""
     containers: List[Tuple[str, int]] = []
     rest = raw
     while True:
@@ -182,7 +182,7 @@ def _open_containers(raw: str) -> Tuple[List[Tuple[str, int]], str]:
         m = LIST_ITEM_RE.match(rest)
         if m:
             pad = len(m.group(3))
-            if pad > 4:  # content is indented code; marker takes one space
+            if pad > 4:  # 내용이 들여쓴 코드이므로 표식은 공백 하나를 차지한다
                 pad = 1
             width = len(m.group(1)) + len(m.group(2)) + pad
             containers.append(("li", width))
@@ -192,9 +192,9 @@ def _open_containers(raw: str) -> Tuple[List[Tuple[str, int]], str]:
 
 
 def _continue_containers(raw: str, containers: List[Tuple[str, int]]) -> Optional[str]:
-    """Strip the container prefix from a continuation line.
+    """연속 줄에서 컨테이너 접두부를 제거한다.
 
-    Returns the content, or None if the line ends one of the containers."""
+    내용을 반환하며, 해당 줄이 컨테이너 중 하나를 끝내면 None을 반환한다."""
     rest = raw
     for kind, width in containers:
         if kind == ">":
@@ -203,7 +203,7 @@ def _continue_containers(raw: str, containers: List[Tuple[str, int]]) -> Optiona
                 return None
             rest = rest[m.end():]
         elif not rest.strip():
-            rest = ""  # blank lines continue a list item
+            rest = ""  # 빈 줄은 목록 항목을 이어 간다
         elif len(rest) - len(rest.lstrip(" ")) >= width:
             rest = rest[width:]
         else:
@@ -237,12 +237,13 @@ def _open_fence(raw: str, lineno: int) -> Optional[_Fence]:
     return _Fence(run[0], len(run), salus, lineno, containers)
 
 
+# 인용·목록 안의 코드 펜스도 찾아 실제 파일의 위치를 보존한다. 일반 산문이나 다른 언어 블록은 Salus 코드로 취급하지 않는다.
 def _scan_markdown(path, rows, lines_out, snippets_out, issues):
     section = "intro"
-    stack: List[Tuple[int, str]] = []  # (heading level, section) for H2+
+    stack: List[Tuple[int, str]] = []  # H2 이상에 대한 (heading level, section)
     fence: Optional[_Fence] = None
     in_comment = False
-    para: List[Tuple[int, str, str]] = []  # (line, residual, section)
+    para: List[Tuple[int, str, str]] = []  # 행 번호와 마크업을 걷어 낸 텍스트, 소속 절을 함께 보관한다.
 
     def flush():
         if not para:
@@ -263,8 +264,8 @@ def _scan_markdown(path, rows, lines_out, snippets_out, issues):
                     fence.body.append(content)
                     fence.column_offsets.append(len(raw) - len(content))
                 continue
-            # Closing fence, or the enclosing container ended (in which case
-            # this line is processed afresh below).
+            # 닫는 펜스이거나 감싸는 컨테이너가 끝났다(이 경우
+            # 이 줄은 아래에서 새로 처리된다).
             if fence.salus:
                 _finish_fence(path, fence, section, lines_out, snippets_out)
             fence = None
@@ -311,7 +312,7 @@ def _scan_markdown(path, rows, lines_out, snippets_out, issues):
 
 def _heading_section(level: int, content: str,
                      stack: List[Tuple[int, str]]) -> Tuple[str, bool]:
-    """Return (section, explicitly numbered) for an H2+ heading."""
+    """H2 이상 제목에 대해 (section, 명시적 번호 여부)를 반환한다."""
     while stack and stack[-1][0] >= level:
         stack.pop()
     m = SECTION_NUM_RE.match(content)
@@ -320,13 +321,14 @@ def _heading_section(level: int, content: str,
     elif level == 2:
         sec = ""
     elif not stack:
-        sec = "intro"  # subsection before any H2
+        sec = "intro"  # H2 이전에 나오는 하위 절
     else:
         sec = stack[-1][1]
     stack.append((level, sec))
     return sec, bool(m)
 
 
+# 닫힌 펜스의 본문과 원본 행 정보를 함께 넘겨 후속 문법 진단이 문서 위치를 가리키게 한다.
 def _finish_fence(path, fence, section, lines_out, snippets_out):
     first = fence.line + 1
     snippets_out.append(Snippet(path, first, "block", list(fence.body), tuple(fence.column_offsets)))
@@ -341,14 +343,14 @@ def _emit_comments(path, first, section, body, lines_out):
 
 
 # --------------------------------------------------------------------------
-# Salus lexing
+# Salus 어휘 분석
 
 def _is_ident(ch: str) -> bool:
     return ch.isalnum() or ch == "_"
 
 
 class _Lexer:
-    """Blank strings/chars/comments in Salus source, collecting // comments."""
+    """Salus 소스에서 문자열·문자·주석을 비우고 // 주석을 수집한다."""
 
     def __init__(self, lines: List[str]):
         self.text = "\n".join(lines)
@@ -365,7 +367,7 @@ class _Lexer:
                 self.out[k] = " "
 
     def code(self, i: int, nested: bool = False, record: bool = True) -> int:
-        """Lex code from i; if nested, stop at an unmatched '}' (its index)."""
+        """i부터 코드를 어휘 분석한다. 중첩된 경우 짝이 맞지 않는 '}'에서 멈춘다(그 인덱스)."""
         text, n = self.text, len(self.text)
         depth = 0
         while i < n:
@@ -401,7 +403,7 @@ class _Lexer:
         return n
 
     def _prefixed(self, i: int) -> int:
-        """Handle r"..", r#".."#, b"..", f"..", b'..'; return 0 if not a literal."""
+        """r"..", r#".."#, b"..", f"..", b'..'를 처리한다. 리터럴이 아니면 0을 반환한다."""
         text, n = self.text, len(self.text)
         c = text[i]
         if c == "r":
@@ -435,7 +437,7 @@ class _Lexer:
         return i
 
     def string(self, i: int, fmt: bool) -> int:
-        """i is just after the opening quote; returns index after closing quote."""
+        """i는 여는 따옴표 바로 뒤이며, 닫는 따옴표 다음 인덱스를 반환한다."""
         text, n = self.text, len(self.text)
         while i < n:
             c = text[i]
@@ -470,7 +472,7 @@ class _Lexer:
         return self._char_end(i) is not None
 
     def _char_end(self, i: int) -> Optional[int]:
-        """Index of the closing quote of a char literal at i, else None (lifetime)."""
+        """i에 있는 문자 리터럴의 닫는 따옴표 인덱스를 반환하고, 아니면 None을 반환한다(lifetime)."""
         text, n = self.text, len(self.text)
         if i + 1 >= n or text[i + 1] == "\n":
             return None
@@ -486,13 +488,13 @@ class _Lexer:
     def char(self, i: int) -> int:
         end = self._char_end(i)
         if end is None:
-            return i + 1  # lifetime or label such as 'a
+            return i + 1  # 'a 같은 lifetime 또는 레이블
         self.blank(i + 1, end)
         return end + 1
 
 
 def code_lines(lines: List[str]) -> List[Tuple[str, str]]:
-    """Per line: (code with string/char/comment contents blanked, // comment text)."""
+    """줄마다 (문자열·문자·주석 내용을 비운 코드, // 주석 텍스트)를 만든다."""
     lexer = _Lexer(list(lines))
     lexer.code(0)
     code = "".join(lexer.out).split("\n") if lines else []

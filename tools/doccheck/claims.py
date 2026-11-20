@@ -1,8 +1,8 @@
-"""Claim registry checks: spec/claims.md against [CL-XX] tags in scanned lines.
+"""주장 레지스트리 검사: spec/claims.md를 스캔한 줄의 [CL-XX] 태그와 대조한다.
 
-Errors use the codes 'unknown-claim', 'missing-declaration', 'duplicate-claim'
-and 'invalid-claim'.  Untagged assertive Korean prose is only reported as an
-advisory candidate in the stats; candidates never become errors.
+오류는 'unknown-claim', 'missing-declaration', 'duplicate-claim',
+'invalid-claim' 코드를 사용한다. 태그 없는 단정적 한국어 서술은 통계에서
+권고 후보로만 보고되며, 후보는 결코 오류가 되지 않는다.
 """
 
 import re
@@ -27,10 +27,10 @@ def _issue(code, path, line, message):
     return {"code": code, "path": path, "line": max(int(line), 1), "message": message}
 
 
-# ---------------------------------------------------------------- Markdown cells
+# ---------------------------------------------------------------- Markdown 셀
 
 def _code_span_end(text, i):
-    """If a backtick run starts at i, return (run_len, end index after closing run or -1)."""
+    """i에서 백틱 연속이 시작되면 (run_len, 닫는 연속 다음의 끝 인덱스 또는 -1)을 반환한다."""
     k = 0
     while i + k < len(text) and text[i + k] == "`":
         k += 1
@@ -40,7 +40,7 @@ def _code_span_end(text, i):
 
 
 def split_row(row):
-    """Split a table row on unescaped pipes outside inline code."""
+    """인라인 코드 밖의 이스케이프되지 않은 파이프로 표 행을 나눈다."""
     s = row.strip()
     cells, buf, i, n = [], [], 0, len(s)
     trailing_pipe = False
@@ -74,7 +74,7 @@ def split_row(row):
 
 
 def strip_inline_code(text):
-    """Blank inline code spans and HTML comments so literal examples are ignored."""
+    """리터럴 예제가 무시되도록 인라인 코드 구간과 HTML 주석을 비운다."""
     text = re.sub(r"<!--.*?-->", " ", text)
     out, i = [], 0
     while i < len(text):
@@ -92,10 +92,10 @@ def strip_inline_code(text):
     return "".join(out)
 
 
-# ---------------------------------------------------------------- tags
+# ---------------------------------------------------------------- 태그
 
 def find_tags(text):
-    """Return (valid_ids, malformed_tokens) for bracketed claim references in text."""
+    """텍스트에 있는 대괄호 주장 참조에 대해 (valid_ids, malformed_tokens)를 반환한다."""
     valid, bad = [], []
     for m in BRACKET_RE.finditer(text):
         content = m.group(1)
@@ -109,10 +109,10 @@ def find_tags(text):
     return valid, bad
 
 
-# ---------------------------------------------------------------- registry
+# ---------------------------------------------------------------- 레지스트리
 
 def _active_lines(text):
-    """Yield (line_no, line) for lines outside fenced code and HTML comment blocks."""
+    """펜스 코드와 HTML 주석 블록 밖의 줄에 대해 (line_no, line)을 내놓는다."""
     fence = None
     in_comment = False
     for no, line in enumerate(text.splitlines(), 1):
@@ -143,7 +143,7 @@ def _is_table_line(line):
     s = line.strip()
     if s.startswith("|"):
         return True
-    # GFM also allows rows without a leading pipe; only care about claim-like ones.
+    # GFM은 앞쪽 파이프가 없는 행도 허용하며, 여기서는 주장처럼 보이는 행만 다룬다.
     return "|" in s and bool(ORPHAN_FIRST_RE.match(s))
 
 
@@ -155,11 +155,11 @@ def _is_separator(line):
 
 
 def _orphan_rows(lines, header_no, consumed, path):
-    """Flag CL rows that sit outside any recognized table (e.g. after a stray blank line).
+    """인식된 어떤 표에도 속하지 않는 CL 행(예: 잘못 들어간 빈 줄 뒤)을 표시한다.
 
-    Rows inside other well-formed tables (header + separator) are left alone, except
-    for the registry's own block, where any CL row the registry parser did not
-    consume is flagged as well.
+    다른 올바른 표(헤더 + 구분선) 안의 행은 그대로 두지만, 레지스트리 자체
+    블록에서는 레지스트리 파서가 소비하지 않은 CL 행도
+    모두 표시한다.
     """
     issues = []
     i, n = 0, len(lines)
@@ -189,8 +189,9 @@ def _orphan_rows(lines, header_no, consumed, path):
     return issues
 
 
+# 대장 표의 행에서 ID와 근거 위치를 추출한다. 떨어져 나간 행도 검사해 검증 항목이 조용히 누락되는 일을 잡는다.
 def parse_registry(text, path=REGISTRY):
-    """Return (rows, issues); rows are dicts with id, line, cells, location."""
+    """(rows, issues)를 반환한다. rows는 id, line, cells, location을 가진 dict다."""
     issues = []
     lines = list(_active_lines(text))
     start = None
@@ -249,7 +250,7 @@ def parse_registry(text, path=REGISTRY):
 
 
 def parse_location(text):
-    """Parse 'README 머리말·§1, 04 4.5.2' into [(doc, section)], or raise ValueError."""
+    """'README 머리말·§1, 04 4.5.2' 같은 위치를 (문서, 절) 쌍의 목록으로 바꾼다. 잘못된 표기는 ValueError로 보고한다."""
     refs = []
     for entry in text.split(","):
         entry = entry.strip()
@@ -270,9 +271,9 @@ def parse_location(text):
 
 
 def _resolve_doc(root, doc):
-    """Return the relative POSIX path for a doc reference, or raise ValueError.
+    """문서 참조의 상대 POSIX 경로를 반환하거나 ValueError를 발생시킨다.
 
-    Filesystem failures surface as RuntimeError, like registry read failures.
+    파일 시스템 오류는 레지스트리 읽기 실패와 마찬가지로 RuntimeError로 드러난다.
     """
     try:
         if doc == "README":
@@ -295,7 +296,7 @@ def _section_matches(actual, declared):
     return actual == declared or actual.startswith(declared + ".")
 
 
-# ---------------------------------------------------------------- entry point
+# ---------------------------------------------------------------- 진입점
 
 def _excerpt(text):
     text = " ".join(text.split())
@@ -305,10 +306,10 @@ def _excerpt(text):
 
 
 def _index_anchors(lines):
-    """Map path -> {heading number: [line numbers of distinct headings]}.
+    """path -> {heading number: [서로 다른 제목의 줄 번호]}로 매핑한다.
 
-    Returns (index, available); available is False when the scanner does not
-    expose Line.anchor at all, in which case the legacy section rule applies.
+    (index, available)를 반환한다. 스캐너가 Line.anchor를 아예 제공하지 않으면
+    available은 False이며, 이 경우 기존 섹션 규칙을 적용한다.
     """
     available = False
     index, prev = {}, {}
@@ -323,7 +324,7 @@ def _index_anchors(lines):
     return index, available
 
 
-# ---------------------------------------------------------------- sentences
+# ---------------------------------------------------------------- 문장
 
 TERMINATORS = ".!?。！？"
 CLOSERS = "\"'”’)）」』]*_~"
@@ -333,8 +334,9 @@ TRAILING_TAGS_RE = re.compile(r"(?:\[[^\[\]\n]{0,120}\]\s*)+$")
 LIST_MARK_RE = re.compile(r"^\s*(?:>\s*)*(?:[-*+]\s*)?(?:[0-9]+|[A-Za-z])$")
 
 
+# 예제 코드의 문자열에 적힌 주장을 본문의 보장 문장으로 잘못 세지 않도록 코드 영역을 가린다.
 def _mask_code(text):
-    """Return text with inline code spans replaced by NULs (same length)."""
+    """인라인 코드 구간을 NUL로 바꾼 텍스트를 반환한다(길이는 같다)."""
     out, i, n = list(text), 0, len(text)
     while i < n:
         if text[i] == "`":
@@ -355,12 +357,12 @@ def _is_tag_bracket(content):
 
 
 def split_sentences(text):
-    """Split one physical line into sentences (inline code kept intact).
+    """물리적 한 줄을 문장으로 나눈다(인라인 코드는 그대로 유지한다).
 
-    Boundaries: a terminator followed by whitespace/end (not decimals, version
-    numbers, list markers or common abbreviations), or a claim tag that closes
-    a sentence ending in '다' and is followed by more text.  Tags at the start
-    of a later sentence ('… 않는다. [CL-01] 다음 …') trail the previous one.
+    종결 부호 뒤에 공백이나 줄 끝이 오면 문장을 나눈다. 소수, 버전 번호,
+    목록 표지, 흔한 약어에 쓰인 마침표는 단어의 일부로 취급한다.
+    '다'로 끝난 문장 뒤에 주장 태그와 다음 문장이 이어지면 태그 다음에서 나눈다.
+    예를 들어 '… 않는다. [CL-01] 다음 …'에서 [CL-01]은 앞 문장의 태그다.
     """
     masked = _mask_code(text)
     n = len(masked)
@@ -406,7 +408,7 @@ def split_sentences(text):
     bounds = [0] + sorted(c for c in cuts if 0 < c < n) + [n]
     spans = [[bounds[x], bounds[x + 1]] for x in range(len(bounds) - 1)]
     spans = [s for s in spans if masked[s[0]:s[1]].strip()]
-    # Leading tags of a later sentence trail the previous sentence.
+    # 다음 문장의 앞쪽 태그는 이전 문장 뒤에 붙는다.
     for x in range(1, len(spans)):
         a, b = spans[x]
         m = TAG_ONLY_RE.match(masked[a:b])
@@ -420,7 +422,7 @@ FIELD_LABEL_RE = re.compile(r"^(?:\*\*[^*\n]+\*\*|__[^_\n]+__|[^\s:：]{1,20})\s
 
 
 def _is_candidate(sentence):
-    """Untagged sentence with an assertive marker outside code and field labels."""
+    """코드와 필드 레이블 밖에 단정 표지가 있는 태그 없는 문장이다."""
     plain = strip_inline_code(sentence)
     valid, bad = find_tags(plain)
     if valid or bad:
@@ -436,8 +438,9 @@ def _is_candidate(sentence):
     return len(words) >= 2
 
 
+# 실제 선언과 인용, 대장의 위치를 연결한다. 확인이 필요한 문장 후보는 잘못된 참조 진단과 별도로 보고한다.
 def check(root, lines):
-    """Check the registry against scanned lines. Returns (stats, issues)."""
+    """레지스트리를 스캔한 줄과 대조한다. (stats, issues)를 반환한다."""
     root = Path(root)
     issues = []
     reg_path = root / REGISTRY
@@ -465,7 +468,7 @@ def check(root, lines):
         else:
             registered[row["id"]] = row
 
-    # References inside registry prose cells (not ID, not location).
+    # 레지스트리 서술 셀(ID나 location이 아닌 셀) 안의 참조다.
     for row in registered.values():
         for cell in row["cells"][1:-1]:
             valid, bad = find_tags(strip_inline_code(cell))
@@ -477,7 +480,7 @@ def check(root, lines):
                     issues.append(_issue("unknown-claim", REGISTRY, row["line"],
                                          "[%s] is not registered" % cid))
 
-    # Index sections and citations from scanned lines (the ledger never cites itself).
+    # 스캔한 줄에서 섹션과 인용을 색인한다(원장은 자기 자신을 인용하지 않는다).
     sections = {}
     citations = {}
     anchors, use_anchors = _index_anchors(lines)
@@ -545,7 +548,7 @@ def check(root, lines):
         if not ln.prose or not CANDIDATE_PATH_RE.match(ln.path):
             continue
         if getattr(ln, "anchor", ""):
-            continue  # numbered heading
+            continue  # 번호 붙은 제목
         raw = getattr(ln, "original", "") or ln.text
         raw = re.sub(r"<!--.*?-->", " ", raw)
         stripped = raw.strip()
@@ -557,12 +560,12 @@ def check(root, lines):
         if nxt is not None:
             nxt_raw = (getattr(nxt, "original", "") or nxt.text).strip()
             if re.match(r"^(=+|-+)$", nxt_raw) and not stripped.startswith("|"):
-                continue  # setext heading
+                continue  # setext 제목
         if stripped.startswith("|"):
             if _is_separator(stripped):
                 continue
             if nxt is not None and _is_separator(getattr(nxt, "original", "") or nxt.text):
-                continue  # table header row: column names, not claims
+                continue  # 표 헤더 행: 주장이 아닌 열 이름이다
             units = split_row(stripped)
         else:
             units = [raw]

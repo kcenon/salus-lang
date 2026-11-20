@@ -1,44 +1,44 @@
-"""Evaluation harness for the local human diagnostics pilot.
+"""로컬 인간 진단 파일럿을 위한 평가 하네스다.
 
-This module has no command-line interface.  The pilot runner calls:
+이 모듈에는 명령줄 인터페이스가 없다. 파일럿 실행기는 다음을 호출한다.
 
 ``prepare() -> dict[str, str]``
-    Builds the real Salus prototype compiler
-    (``make -C compiler/prototype BUILD_DIR=build``, producing ``compiler/prototype/build/salus``) and the pinned Rust
-    comparison crate (``cargo build --locked``), records the exact artifacts
-    reported by Cargo, and checks that both toolchains really work.  The
-    returned dictionary contains only absolute paths and can be serialised.
-    Tools found on ``PATH`` keep their own name (symlinks such as rustup
-    proxies are not dereferenced, because they dispatch on ``argv[0]``); the
-    rustc used for evaluation is the real ``<sysroot>/bin/rustc``, so the
-    paths keep working after the temporary ``RUSTUP_HOME``/``CARGO_HOME``/
-    ``PATH`` settings used for the build are removed.
+    실제 Salus 프로토타입 컴파일러
+    (``make -C compiler/prototype BUILD_DIR=build``, 결과물 ``compiler/prototype/build/salus``)와 고정된 Rust
+    비교 크레이트(``cargo build --locked``)를 빌드하고, Cargo가 보고한 정확한
+    산출물을 기록하며, 두 툴체인이 실제로 동작하는지 확인한다. 반환된
+    딕셔너리에는 절대 경로만 들어 있으며 직렬화할 수 있다.
+    ``PATH``에서 찾은 도구는 자기 이름을 유지한다(rustup 프록시 같은 심볼릭 링크는
+    ``argv[0]``에 따라 분기하므로 역참조하지 않는다). 평가에 쓰는
+    rustc는 실제 ``<sysroot>/bin/rustc``이므로, 빌드에 쓴 임시
+    ``RUSTUP_HOME``/``CARGO_HOME``/``PATH`` 설정을 제거한 뒤에도
+    경로가 계속 동작한다.
 
 ``evaluate(toolchain, case, language, source, stage) -> (kind, stdout, stderr)``
-    Appends a newline and the case's ``public`` or ``hidden`` ``main`` to the
-    participant ``source``, writes the result to a fresh ``task.sal`` or
-    ``task.rs`` in a private temporary directory, then checks/compiles it and
-    runs it if that succeeds.  ``kind`` is ``"ok"``, ``"compile_error"`` or
-    ``"runtime_error"``.  Native compiler diagnostics are returned unchanged
-    except for removing terminal colour codes.  After a successful run the
-    returned stderr is the program's own stderr only (compiler warnings are
-    not included).  A missing tool, a process that fails to start, a compiler
-    crash, a Salus internal error (exit status 2 or ``salus: internal
-    error``), a missing Rust crate/library or a linker failure raises
-    :class:`RuntimeError`.  Such faults are never reported as participant
-    errors.  The returned stdout is the program's native output, unmodified.
+    참가자의 ``source`` 뒤에 줄바꿈과 해당 사례의 ``public`` 또는 ``hidden`` ``main``을 붙인다.
+    비공개 임시 디렉터리의 새 ``task.sal`` 또는 ``task.rs`` 파일에 결합한 소스를 쓴다.
+    소스를 검사하거나 컴파일한 뒤 성공하면 실행한다.
+    반환되는 ``kind``는 ``"ok"``, ``"compile_error"``, ``"runtime_error"`` 중 하나다.
+    컴파일러 진단에서는 터미널 색상 코드만 제거한다.
+    실행에 성공한 경우 ``stderr``에는 실행 중 프로그램이 직접 쓴 내용만 담는다.
+    이때 컴파일러 경고는 제외한다.
+    도구가 없거나 프로세스 시작에 실패하거나 컴파일러가 비정상 종료되면 :class:`RuntimeError`를 일으킨다.
+    Salus 내부 오류는 종료 상태 2 또는 ``salus: internal error`` 메시지로 식별한다.
+    이 내부 오류와 Rust 크레이트·라이브러리 누락, 링크 실패도 같은 예외로 처리한다.
+    실험 환경에서 비롯된 오류를 참가자의 실패로 집계하지 않기 위해서다.
+    함께 반환되는 ``stdout``에는 프로그램이 출력한 원문이 담긴다.
 
 ``matches(case, stage, stdout) -> bool``
-    Decides whether *stdout* is a correct answer for ``expected_<stage>``.
-    For ``"phi"`` cases the text must be identical.  For ``"unit"`` and
-    ``"frame"`` cases both texts are sequences of ``"<number> <unit>\\n"``
-    records; the record count, order and unit symbols must be identical and
-    each number must be finite and agree with the expected one to
-    ``math.isclose(rel_tol=1e-12, abs_tol=1e-12)``.  This tolerates the
-    floating-point representation noise of the Rust ``uom`` baseline.
+    *stdout*이 ``expected_<stage>``에 대한 올바른 답인지 판정한다.
+    ``"phi"`` 사례에서는 텍스트가 동일해야 한다.  ``"unit"``과
+    ``"frame"`` 사례에서는 두 텍스트 모두 ``"<number> <unit>\\n"`` 레코드의 나열이며,
+    레코드 개수, 순서, 단위 기호가 동일해야 하고
+    각 수는 유한하며 기댓값과
+    ``math.isclose(rel_tol=1e-12, abs_tol=1e-12)`` 기준으로 일치해야 한다.  이는
+    Rust ``uom`` 기준 구현의 부동소수점 표현 잡음을 허용한다.
 
-Nothing in this module prints or logs case data.  Reference solutions and
-hidden mains are used only to produce the result returned to the caller.
+이 모듈의 어떤 부분도 사례 데이터를 출력하거나 기록하지 않는다.  참조 해답과
+숨겨진 main은 호출자에게 반환할 결과를 만드는 데에만 쓰인다.
 """
 
 from __future__ import annotations
@@ -65,9 +65,9 @@ RUST_MANIFEST = REPO_ROOT / "review" / "prototype-rust" / "Cargo.toml"
 COMPARISON_CRATE = "salus_comparison"
 DEPENDENCY_CRATE = "uom"
 
-BUILD_TIMEOUT = 1800.0  # seconds; first builds of the toolchains may be slow
-COMPILE_TIMEOUT = 120.0  # seconds for one Salus check or rustc invocation
-RUN_TIMEOUT = 10.0  # seconds for one candidate execution
+BUILD_TIMEOUT = 1800.0  # 초 단위이며, 도구 체인의 첫 빌드는 느릴 수 있다
+COMPILE_TIMEOUT = 120.0  # Salus 검사 또는 rustc 호출 한 번에 대한 초 단위 시간이다
+RUN_TIMEOUT = 10.0  # 후보 실행 한 번에 대한 초 단위 시간이다
 
 BUILD_OUTPUT_LIMIT = 64 * 1024 * 1024
 COMPILER_OUTPUT_LIMIT = 4 * 1024 * 1024
@@ -85,7 +85,7 @@ _OVERFLOW_NOTE = f"\n[bench] execution exceeded the {RUN_OUTPUT_LIMIT}-byte outp
 _SALUS_INTERNAL_ERROR = "salus: internal error"
 _SALUS_INTERNAL_STATUS = 2
 
-# rustc diagnostics that indicate a broken toolchain, not a participant error.
+# 참가자 오류가 아니라 망가진 도구 체인을 나타내는 rustc 진단이다.
 _RUST_INFRA_ERROR = re.compile(
     r"^error\[E0(?:460|461|462|464|514|519|523|786)\]"
     r"|^error\[E0463\]: can't find crate for `(?:std|core|alloc|salus_comparison|uom)`"
@@ -104,12 +104,12 @@ _RUST_INFRA_ERROR = re.compile(
 
 
 # --------------------------------------------------------------------------
-# Process execution
+# 프로세스 실행
 # --------------------------------------------------------------------------
 
 
 class _Completed:
-    """Result of a bounded subprocess run."""
+    """제한된 하위 프로세스 실행의 결과이다."""
 
     __slots__ = ("returncode", "stdout", "stderr", "timed_out", "overflowed")
 
@@ -121,6 +121,7 @@ class _Completed:
         self.overflowed = overflowed
 
 
+# 컴파일 제한 시간이 지나면 자식까지 정리한다. 다음 참가자 과제의 시간 측정에 이전 실행이 남지 않도록 한다.
 def _kill_group(proc: "subprocess.Popen[bytes]") -> None:
     try:
         os.killpg(proc.pid, signal.SIGKILL)
@@ -134,10 +135,10 @@ def _kill_group(proc: "subprocess.Popen[bytes]") -> None:
 
 
 def _run(argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float, limit: int) -> _Completed:
-    """Run *argv* without a shell, bounding wall time and captured output.
+    """*argv*를 셸 없이 실행하며, 경과 시간과 캡처된 출력을 제한한다.
 
-    The child gets its own process group so that a timeout or too much output
-    kills the whole group.  A process that cannot be started raises RuntimeError.
+    자식은 자체 프로세스 그룹을 받으므로 시간 초과나 과도한 출력이 발생하면
+    그룹 전체를 종료한다.  시작할 수 없는 프로세스는 RuntimeError를 발생시킨다.
     """
     try:
         proc = subprocess.Popen(
@@ -184,7 +185,7 @@ def _run(argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: flo
     except subprocess.TimeoutExpired:
         timed_out = True
     finally:
-        # Also clean up anything the child left running in its group.
+        # 자식이 자기 그룹에 남겨 둔 실행 중인 것도 정리한다.
         _kill_group(proc)
         proc.wait()
         for reader in readers:
@@ -207,10 +208,10 @@ def _tail(data: bytes, size: int = 4000) -> str:
 
 
 def _tool_env(evaluation: bool = False) -> Dict[str, str]:
-    """Environment for child processes: no colour, and a usable PATH.
+    """자식 프로세스용 환경으로, 색상을 끄고 사용 가능한 PATH를 둔다.
 
-    Evaluation children get no rustup/Cargo home settings, so the checks made
-    in prepare() match later runs where those settings no longer exist.
+    평가용 자식에는 rustup/Cargo 홈 설정을 주지 않으므로, prepare()에서 한 검사가
+    그 설정이 더는 존재하지 않는 이후 실행과 일치한다.
     """
     env = dict(os.environ)
     if evaluation:
@@ -226,7 +227,7 @@ def _tool_env(evaluation: bool = False) -> Dict[str, str]:
 
 
 def _compile_step(description: str, argv: Sequence[str], cwd: Path, env: Mapping[str, str]) -> _Completed:
-    """Run a compiler step; timeouts, overflow and signals are infrastructure faults."""
+    """컴파일러 단계를 실행하며, 시간 초과·넘침·시그널은 인프라 결함으로 본다."""
     result = _run(argv, cwd=cwd, env=env, timeout=COMPILE_TIMEOUT, limit=COMPILER_OUTPUT_LIMIT)
     if result.timed_out:
         raise RuntimeError(f"{description} timed out after {COMPILE_TIMEOUT:.0f} s")
@@ -251,7 +252,7 @@ def _build_step(description: str, argv: Sequence[str], cwd: Path, env: Mapping[s
 
 
 def _require_executable(name: str) -> str:
-    """Absolute path of *name* on PATH, keeping symlinks (rustup proxies use argv[0])."""
+    """PATH에서 찾은 *name*의 절대 경로를 심볼릭 링크를 유지한 채 반환한다(rustup 프록시는 argv[0]을 쓴다)."""
     found = shutil.which(name)
     if found is None:
         raise RuntimeError(f"required tool {name!r} was not found on PATH")
@@ -269,8 +270,8 @@ def _is_executable_file(path: Path) -> bool:
 
 def _build_salus(env: Mapping[str, str]) -> Path:
     make = _require_executable("make")
-    # Command-line BUILD_DIR overrides any ambient BUILD_DIR, so the binary
-    # checked below is the one this build just produced.
+    # 명령줄의 BUILD_DIR이 주변 환경의 BUILD_DIR보다 우선하므로, 아래에서 검사하는
+    # 바이너리는 이번 빌드가 방금 만든 것이다.
     _build_step(
         "make -C compiler/prototype BUILD_DIR=build",
         [make, "-C", str(SALUS_DIR), "BUILD_DIR=build"],
@@ -283,7 +284,7 @@ def _build_salus(env: Mapping[str, str]) -> Path:
 
 
 def _resolve_rustc(env: Mapping[str, str]) -> Path:
-    """Ask the rustc on PATH (possibly a rustup proxy) for its sysroot and use the real rustc there."""
+    """PATH의 rustc(rustup 프록시일 수 있다)에 sysroot를 물어 그곳의 실제 rustc를 사용한다."""
     proxy = _require_executable("rustc")
     result = _run(
         [proxy, "--print", "sysroot"], cwd=RUST_MANIFEST.parent, env=env, timeout=BUILD_TIMEOUT, limit=COMPILER_OUTPUT_LIMIT
@@ -302,12 +303,12 @@ def _resolve_rustc(env: Mapping[str, str]) -> Path:
 
 
 def _build_comparison_crate(env: Mapping[str, str], rustc: Path) -> Tuple[Path, Path]:
-    """Build the comparison crate; return the Cargo-reported rlibs of it and of uom."""
+    """비교용 크레이트를 빌드하고, Cargo가 보고한 그 크레이트와 uom의 rlib를 반환한다."""
     if not RUST_MANIFEST.is_file():
         raise RuntimeError(f"Rust comparison manifest not found: {RUST_MANIFEST}")
     cargo = _require_executable("cargo")
     build_env = dict(env)
-    build_env["RUSTC"] = str(rustc)  # build with exactly the rustc used for evaluation
+    build_env["RUSTC"] = str(rustc)  # 평가에 쓰는 것과 정확히 같은 rustc로 빌드한다
     build_env.pop("RUSTC_WRAPPER", None)
     build_env.pop("RUSTC_WORKSPACE_WRAPPER", None)
     result = _build_step(
@@ -357,7 +358,7 @@ def _verify_rust(toolchain: Mapping[str, str]) -> None:
 
 
 def prepare() -> Dict[str, str]:
-    """Build both toolchains and return absolute paths to the verified tools."""
+    """두 도구 체인을 빌드하고 검증된 도구의 절대 경로를 반환한다."""
     env = _tool_env()
     salus = _build_salus(env)
     rustc = _resolve_rustc(env)
@@ -381,6 +382,7 @@ def prepare() -> Dict[str, str]:
 # --------------------------------------------------------------------------
 
 
+# 준비 단계에서 확인한 실행 파일과 평가에 쓰는 도구를 연결한다. 도구 문제는 참가자의 오답과 구별해야 한다.
 def _validated_toolchain(toolchain: Mapping[str, str]) -> Dict[str, Path]:
     if not isinstance(toolchain, Mapping):
         raise RuntimeError("toolchain must be the dictionary returned by prepare()")
@@ -427,10 +429,10 @@ def _write_source(path: Path, program: str) -> None:
 
 
 def _execution_result(result: _Completed, compile_stderr: str) -> Tuple[str, str, str]:
-    """Classify a candidate run that got past the compiler.
+    """컴파일러를 통과한 후보 실행을 분류한다.
 
-    A successful run returns only the program's own stderr; failures keep the
-    compiler's stderr in front of it.
+    성공한 실행은 프로그램 자체의 stderr만 반환하고, 실패한 경우에는
+    그 앞에 컴파일러의 stderr를 유지한다.
     """
     stdout = _text(result.stdout)
     runtime_stderr = _text(result.stderr)
@@ -446,7 +448,7 @@ def _execution_result(result: _Completed, compile_stderr: str) -> Tuple[str, str
 
 
 def _check_salus_fault(step: str, result: _Completed) -> None:
-    """Raise for Salus driver faults, whatever diagnostics accompany them."""
+    """Salus 드라이버 결함에 대해서는 어떤 진단이 함께 오든 예외를 발생시킨다."""
     if _SALUS_INTERNAL_ERROR in _diagnostic_text(result.stdout + b"\n" + result.stderr):
         raise RuntimeError(f"salus {step} reported an internal error:\n{_tail(result.stderr or result.stdout)}")
     if result.timed_out or result.overflowed:
@@ -508,11 +510,11 @@ def _evaluate_rust(tools: Mapping[str, Path], workdir: Path, program: str) -> Tu
         if _RUST_INFRA_ERROR.search(stderr) or _RUST_INFRA_ERROR.search(_diagnostic_text(compiled.stdout)):
             raise RuntimeError(f"rustc toolchain fault (crate, library or linker):\n{_tail(compiled.stderr)}")
         if compiled.returncode != 1:
-            # 101 is an internal compiler error; other statuses are not ordinary failures.
+            # 101은 내부 컴파일러 오류이며, 다른 상태는 일반적인 실패가 아니다.
             raise RuntimeError(f"rustc failed with exit status {compiled.returncode}:\n{_tail(compiled.stderr)}")
         if "error" not in stderr:
             raise RuntimeError(f"rustc failed without any error diagnostics:\n{_tail(compiled.stderr)}")
-        # Exit status 1 with diagnostics is rustc's ordinary "compilation failed" status.
+        # 진단과 함께 나오는 종료 상태 1은 rustc의 일반적인 "컴파일 실패" 상태이다.
         return "compile_error", _diagnostic_text(compiled.stdout), stderr
     if not _is_executable_file(binary):
         raise RuntimeError("rustc reported success but produced no executable")
@@ -528,7 +530,7 @@ def evaluate(
     source: str,
     stage: str,
 ) -> Tuple[str, str, str]:
-    """Check or compile and run one candidate, returning ``(kind, stdout, stderr)``."""
+    """후보 하나를 검사하거나 컴파일하고 실행하여 ``(kind, stdout, stderr)``를 반환한다."""
     if language not in LANGUAGES:
         raise RuntimeError(f"unsupported language {language!r}; expected one of {LANGUAGES}")
     if stage not in STAGES:
@@ -558,12 +560,12 @@ EXACT_DOMAINS = ("phi",)
 REL_TOL = 1e-12
 ABS_TOL = 1e-12
 
-# One signed ASCII decimal/scientific number, one space, one unit symbol.
+# 부호 있는 ASCII 십진/과학 표기 수 하나, 공백 하나, 단위 기호 하나이다.
 _RECORD = re.compile(r"([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?) (\S+)", re.ASCII)
 
 
 def _records(text: str) -> "List[Tuple[float, str]] | None":
-    """Parse newline-terminated ``<number> <unit>`` records, or None if malformed."""
+    """줄바꿈으로 끝나는 ``<number> <unit>`` 레코드를 파싱하며, 형식이 잘못되면 None을 반환한다."""
     if text == "":
         return []
     if not text.endswith("\n"):
@@ -580,8 +582,9 @@ def _records(text: str) -> "List[Tuple[float, str]] | None":
     return records
 
 
+# 성공 종료 외에도 표준 출력과 감사·진단의 형식을 과제 기준에 대조한다. 숫자만 맞고 단위나 행 순서가 틀린 답을 걸러낸다.
 def matches(case: Dict[str, object], stage: str, stdout: str) -> bool:
-    """Return whether *stdout* is a correct answer for the case's *stage*."""
+    """*stdout*이 사례의 *stage*에 대한 올바른 답인지 반환한다."""
     if stage not in STAGES:
         raise RuntimeError(f"unsupported stage {stage!r}; expected one of {STAGES}")
     if not isinstance(case, Mapping):

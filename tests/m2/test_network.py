@@ -1,4 +1,4 @@
-"""Exercise the public TCP rehearsal against an independently observed HTTP store."""
+"""독립적으로 관찰되는 HTTP 저장소에 대해 공개 TCP 리허설을 실행한다."""
 import contextlib
 import copy
 import json
@@ -25,7 +25,7 @@ START, END = b"\x0b", b"\x1c\r"
 
 
 class Fixture:
-    """R4 Patient read, update and paged search, with controllable HTTP failures."""
+    """제어 가능한 HTTP 실패를 포함한 R4 Patient 읽기, 갱신과 페이지 검색이다."""
     def __init__(self):
         self.rows = {}
         self.puts = []
@@ -52,7 +52,7 @@ class Fixture:
                     self.end_headers()
                     self.wfile.write(raw)
                 except ConnectionError:
-                    pass  # an abrupt receiver stop may close a waiting HTTP connection
+                    pass  # 수신기가 갑자기 중지되면 대기 중인 HTTP 연결이 닫힐 수 있다
 
             def do_GET(self):
                 url = urlsplit(self.path)
@@ -181,7 +181,7 @@ class NetworkRehearsal(unittest.TestCase):
     def send(self, address, *messages):
         with socket.create_connection(address, timeout=5) as sock, sock.makefile("rb") as reader:
             wire = b"".join(START + m + END for m in messages)
-            # Split the frame marker and final terminator, coalesce interior frames.
+            # 프레임 표지와 최종 종결자를 분할하고 내부 프레임은 합친다.
             sock.sendall(wire[:1])
             sock.sendall(wire[1:-1])
             sock.sendall(wire[-1:])
@@ -263,6 +263,7 @@ class NetworkRehearsal(unittest.TestCase):
         self.assertEqual(len(self.http.puts), 1)
         self.assertFalse(output.exists())
 
+    # MLLP 프레임이 끝나기 전 연결을 끊는다. 미완성 요청이 환자나 감사 레코드를 만들어서는 안 된다.
     def test_partial_frame_disconnect_does_not_register(self):
         with self.listener() as (address, directory):
             with socket.create_connection(address, timeout=5) as peer:
@@ -271,6 +272,7 @@ class NetworkRehearsal(unittest.TestCase):
         self.assertEqual(len(self.http.puts), 1)
         self.assertEqual(len(json.loads((directory / "audit.json").read_bytes())), 1)
 
+    # 모든 처리기가 같은 ACK를 내더라도 서버에서 다시 읽은 최종 환자 상태가 기대와 다르면 검사를 실패시킨다.
     def test_final_get_changes_oracle_even_when_all_peers_agree(self):
         self.http.mutate_read = True
         report = self.cli("--engine", "all", "--case", "training-admission", "--fhir-base", self.http.base, code=1)

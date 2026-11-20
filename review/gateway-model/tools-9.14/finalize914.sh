@@ -1,5 +1,6 @@
 #!/bin/sh
 # 09에 9.14를 붙이고, 09를 뺀 15개 파일의 SHA-256을 기록한다
+# 이전 검토에서 작성한 표와 해시를 문서에 붙이는 보존용 절차다. 중간 단계가 실패하면 불완전한 결과를 이어 쓰지 않는다.
 set -e
 cd /Users/raphael/Sources/salus-lang
 SP=/private/tmp/claude-501/-Users-raphael-Sources/a6105892-ea60-41d1-9993-b7cbfdf24a85/scratchpad

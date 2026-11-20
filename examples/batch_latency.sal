@@ -1,8 +1,8 @@
 module batch_latency;
 
 struct Summary {
-    total: f64[ms];
-    slow: i32;
+    total: f64[ms]; // 경과 시간을 더한 값에도 ms 단위를 유지한다.
+    slow: i32; // 한도 이상인 샘플 수이므로 단위 없는 정수다.
 }
 
 fn summarize(samples: [f64[ms]; 4], threshold: f64[ms]) -> Summary {
@@ -10,7 +10,7 @@ fn summarize(samples: [f64[ms]; 4], threshold: f64[ms]) -> Summary {
     var slow: i32 = 0;
     for elapsed in samples {
         total += elapsed;
-        if elapsed >= threshold {
+        if elapsed >= threshold { // 한도에 정확히 도달한 샘플도 센다.
             slow += 1;
         }
     }
@@ -31,7 +31,7 @@ fn counts_the_threshold_itself() {
 
 #[test]
 fn empty_time_is_below_threshold() {
-    let result = summarize([0[ms]; 4], 1[ms]);
+    let result = summarize([0[ms]; 4], 1[ms]); // 길이 4의 배열을 모두 0 ms로 채워 한도 미만인 경우를 확인한다.
     assert(result.total == 0[ms]);
     assert(result.slow == 0);
 }

@@ -1,4 +1,4 @@
-"""Parse design examples against the checked-in EBNF without executing Salus code."""
+"""Salus 코드를 실행하지 않고 체크인된 EBNF에 맞춰 설계 예제를 파싱한다."""
 
 import re
 
@@ -23,8 +23,8 @@ def _spellings(rules, name):
 
 
 def _condition(rules):
-    # Propagate the no-struct-literal context down undelimited operands. Calls,
-    # indexes, parentheses, type arguments and nested blocks open their own context.
+    # 구조체 리터럴 금지 문맥을 구분자 없는 피연산자로 전파한다. 호출,
+    # 인덱스, 괄호, 타입 인수와 중첩 블록은 각자의 문맥을 연다.
     boundaries = {"literal", "path_expr", "macro_call", "enclosed_expr", "postfix_op",
                   "question_suffix", "call_args", "cast_type", "type", "block_like_expr",
                   "block", "closure_param", "borrow_amp"}
@@ -42,6 +42,7 @@ def _condition(rules):
     rules["cond_expr"] = rules[clone("cond_expr")]
 
 
+# EBNF에서 얻은 문법과 Salus 렉서의 전용 터미널을 연결한다. 문서 예시와 독립 파일이 같은 선언 문법을 사용한다.
 class DesignGrammar:
     def __init__(self, grammar_text):
         rules = compile_ebnf(grammar_text)
@@ -65,21 +66,21 @@ class DesignGrammar:
                                         ("let_failure", "@else", "LET_ELSE")):
             rules[name] = [tuple(contextual if sym == plain else sym for sym in production)
                            for production in rules[name]]
-        # Once a number is followed by '[', only the unit lexer may consume it.
-        # Both subparsers still use the productions generated from the input EBNF.
+        # 숫자 뒤에 '['가 오면 단위 렉서만 이를 소비할 수 있다.
+        # 두 하위 파서 모두 여전히 입력 EBNF에서 생성된 생성 규칙을 사용한다.
         rules["unit_annot"] = [("UCUM",)]
         self.numbers = Recognizer(rules)
         rules["numeric_literal"] = [("NUMBER_LITERAL",)]
         self.files = Recognizer(rules)
-        # Only a complete body in a Markdown illustration admits the omission.
+        # Markdown 예시의 완전한 본문만 생략을 허용한다.
         for name in ("block", "struct_body"):
             rules[name] = rules[name] + [("@{", "@...", "@}")]
         rules["doc#statements"] = [(), ("doc#statements", "stmt")]
         self.docs = Recognizer(rules)
 
 
-# Printable ASCII except digits, whitespace and EBNF unit delimiters. A sign
-# immediately followed by a digit starts a power, as in m-2.
+# 숫자, 공백, EBNF 단위 구분자를 제외한 출력 가능한 ASCII 문자다. 부호
+# 바로 뒤에 숫자가 오면 m-2처럼 거듭제곱이 시작된다.
 UNIT_WORD = re.compile(r"(?:(?![\[\]{}()./0-9]|[+-][0-9])[!-~])+")
 UNIT_POWER = re.compile(r"[+-]?[0-9]+")
 UNIT_FACTOR = re.compile(r"[0-9]+")
@@ -92,7 +93,7 @@ class Source:
         self.text = text
         self.lexer = Lexer(text, lambda begin: self.prefix_ends("expr", begin), grammar.keywords)
         self.units = {}
-        self.previous = {}  # End of a real token before intervening whitespace/comments.
+        self.previous = {}  # 중간의 공백/주석 앞에서 실제 토큰이 끝나는 위치다.
 
     def parse(self, start, begin=0, end=None, parser=None, *, on_prefix=None):
         end = len(self.text) if end is None else end
@@ -134,7 +135,7 @@ class Source:
             raise Problem(at, message) from None
 
     def prefix_ends(self, start, begin):
-        """All complete grammar prefixes, including one followed by other source."""
+        """다른 소스가 뒤따르는 것을 포함한 모든 완전한 문법 접두부다."""
         ends = []
         try:
             self.parse(start, begin, on_prefix=ends.append)
@@ -143,6 +144,7 @@ class Source:
                 raise
         return ends
 
+    # 현재 파서가 요구한 터미널 문맥에서만 단위·토큰 트리 등 특수 표기를 소비한다.
     def _match(self, terminal, pos):
         if pos >= len(self.text):
             return None

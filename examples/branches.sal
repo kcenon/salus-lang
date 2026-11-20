@@ -1,9 +1,9 @@
 module branches;
 
-fn sign(n: i32) -> i32 {
+fn sign(n: i32) -> i32 { // 분기를 추적하기 위한 표지값이다. 0은 else 경로의 −1로 분류한다.
     if n > 0 {
         io::println("then");
-        1
+        1 // 블록의 마지막 식이 if 식의 값이 된다.
     } else {
         io::println("else");
         -1
@@ -11,6 +11,6 @@ fn sign(n: i32) -> i32 {
 }
 
 fn main() {
-    io::println(f"return={sign(1)}");
+    io::println(f"return={sign(1)}"); // 함수 안의 출력이 끝난 뒤 반환값을 바깥 문자열에 넣는다.
     io::println(f"return={sign(0)}");
 }

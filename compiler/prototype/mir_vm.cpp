@@ -29,40 +29,40 @@ namespace salus::mir {
 
 namespace {
 
-// Opaque protected bytes (Phi or PatientId). Deliberately distinct from the
-// printable std::string so that print/audit/compare cannot accept it.
+// 불투명한 보호 바이트(Phi 또는 PatientId)이다. print/audit/compare가 이를 받아들이지 못하도록
+// 출력 가능한 std::string과 의도적으로 구별한다.
 struct Protected {
     std::string bytes;
 };
 
-// The checked slot type carries the frame or the direction of the transform.
+// 검사된 슬롯 타입이 프레임 또는 변환 방향을 담는다.
 using Point = std::array<double, 3>;
 struct Affine {};
 
 struct ArrayValue;
 using ArrayHandle = std::shared_ptr<const ArrayValue>;
 
-// A mutable owned aggregate: a struct or an array reaching a struct. Owning
-// slots hold the only owning handle; borrowed projections (fields, indexed
-// elements, destructor self) hold extra shared handles that are never dropped.
+// 변경 가능한 소유 집합체로, 구조체이거나 구조체에 도달하는 배열이다. 소유
+// 슬롯은 유일한 소유 핸들을 가진다. 빌린 투영(필드, 인덱스로 접근한
+// 요소, 소멸자 self)은 결코 해제되지 않는 추가 공유 핸들을 가진다.
 struct Object;
 using ObjectHandle = std::shared_ptr<Object>;
 
 using Value = std::variant<std::monostate, std::int32_t, double, bool, std::string, Protected,
                            ArrayHandle, ObjectHandle, Point, Affine, I32Range>;
 
-// Immutable copy array. A repeated array stores at most one physical element
-// regardless of its logical length; a literal array stores every element.
+// 불변 복사 배열이다. 반복 배열은 논리적 길이와 관계없이 물리적 요소를
+// 최대 하나만 저장한다. 리터럴 배열은 모든 요소를 저장한다.
 struct ArrayValue {
     std::vector<Value> elements;
 };
 
 struct Object {
     std::shared_ptr<const CodeRevision> retained;
-    const Module* origin; // Defines the shape and destructor indices of this value.
+    const Module* origin; // 이 값의 형태와 소멸자 인덱스를 정의한다.
     Type type;
-    Position created;            // MakeStruct position (or array creation position).
-    std::vector<Value> children; // Struct fields in declaration order, or array elements.
+    Position created;            // MakeStruct 위치(또는 배열 생성 위치)이다.
+    std::vector<Value> children; // 선언 순서대로 나열한 구조체 필드 또는 배열 요소이다.
     bool released = false;
 };
 
@@ -74,14 +74,14 @@ struct Frame {
     std::shared_ptr<int> async_lease;
     std::vector<Value> slots;
     Index pc = 0;
-    Index result_slot = none; // Caller slot receiving the return value.
-    std::uint64_t debug_id = 0; // Unique per invocation under a debugger.
-    Index site = none;          // Most recent Site of this frame (debug lowering).
-    Index debug_pc = none;      // Active instruction, including a suspended call or channel operation.
+    Index result_slot = none; // 반환값을 받는 호출자 슬롯이다.
+    std::uint64_t debug_id = 0; // 디버거 아래에서 호출마다 고유하다.
+    Index site = none;          // 이 프레임의 가장 최근 Site이다(디버그 lowering).
+    Index debug_pc = none;      // 중단된 호출이나 채널 연산을 포함한 활성 명령이다.
 };
 
-// A panic raised while already unwinding bypasses every further cleanup and,
-// through the shared coop::Halt, halts every cooperative task immediately.
+// 이미 되감기 중에 발생한 패닉은 이후의 모든 정리를 건너뛰고,
+// 공유 coop::Halt를 통해 모든 협조적 태스크를 즉시 정지시킨다.
 using Halt = coop::Halt;
 
 constexpr int destructor_call_limit = call_limit + cleanup_call_reserve;
@@ -93,7 +93,7 @@ public:
         : module_(module), out_(out), audit_(audit), hits_(hits), debugger_(debugger),
           job_image_(std::move(job_image)) {}
 
-    // Runs `function_index` as a fresh task root with the given arguments.
+    // 주어진 인수로 `function_index`를 새 태스크 루트로 실행한다.
     Value run_task(Index function_index, std::vector<Value> arguments);
 
 private:
@@ -101,14 +101,15 @@ private:
     std::ostream& out_;
     std::ostream& audit_;
     std::ostream* hits_;
-    Debugger* debugger_;       // Null outside a debug session.
-    std::shared_ptr<const CodeRevision> job_image_; // The revision checked at CPU job submission.
-    std::uint64_t task_ = 0;   // Debug task id of this machine.
-    std::deque<Frame> frames_; // Stable references across pushes.
+    Debugger* debugger_;       // 디버그 세션 밖에서는 null이다.
+    std::shared_ptr<const CodeRevision> job_image_; // CPU 작업 제출 시 검사한 리비전이다.
+    std::uint64_t task_ = 0;   // 이 머신의 디버그 태스크 id이다.
+    std::deque<Frame> frames_; // push 이후에도 안정적인 참조이다.
     Value final_result_;
     int unwinding_ = 0;
     int in_destructor_ = 0;
 
+    // 일반 출력을 먼저 flush해 히트 로그와 출력의 순서를 맞춘다.
     void hit(std::string_view event, Position pos) {
         if (hits_ == nullptr) {
             return;
@@ -151,10 +152,10 @@ private:
                                 0, result_slot, debugger_ ? debugger_->frame_started() : 0, none});
     }
 
-    // -- Debugging -------------------------------------------------------------
+    // -- 디버깅 -------------------------------------------------------------
 
-    // Display text of a binding. Strings of every kind are masked here, before
-    // any session can serialize them; aggregates and task handles are opaque.
+    // 바인딩의 표시 텍스트이다. 모든 종류의 문자열은 어떤 세션이든 직렬화하기 전에
+    // 여기서 마스킹된다. 집합체와 태스크 핸들은 불투명하다.
     std::string render(const Frame& frame, const Binding& binding) const {
         if (binding.slot == none) return "()";
         const Type type = frame.function->slots.at(binding.slot);
@@ -184,9 +185,10 @@ private:
         }
     }
 
-    // Frames of this task, innermost first; a caller reports the site it is
-    // suspended in. Only the innermost binding of each visible name is listed,
-    // in declaration order.
+    // 이 태스크의 프레임을 가장 안쪽부터 나열한다. 호출자는 자신이 중단된
+    // site를 보고한다. 보이는 각 이름의 가장 안쪽 바인딩만
+    // 선언 순서대로 나열한다.
+    // 오류로 멈춘 경우 가장 위 프레임에 실제 실패 위치를 표시한다. 호출자의 다음 명령 위치와 혼동하지 않게 한다.
     std::vector<DebugFrame> debug_stack(std::optional<Position> fault = std::nullopt) const {
         std::vector<DebugFrame> stack;
         for (auto frame = frames_.rbegin(); frame != frames_.rend(); ++frame) {
@@ -244,7 +246,7 @@ private:
         const Position previous = frame.site == none ? Position{0, 0} : frame.function->code.at(frame.site).pos;
         frame.site = frame.pc;
         if (!debugger_) return;
-        out_.flush(); // Program output so far precedes the stop.
+        out_.flush(); // 지금까지의 프로그램 출력이 정지보다 앞선다.
         const bool entry = previous.line != inst.pos.line || inst.pos.column <= previous.column;
         debugger_->site({task_, frame.debug_id, frames_.size(), inst.pos, entry, &inst, frame.revision},
                         [this] { return debug_stack(); },
@@ -283,13 +285,13 @@ private:
         throw std::logic_error("mir::run: operand has unexpected type");
     }
 
-    // -- Ownership: moving and clearing -------------------------------------
+    // -- 소유권: 이동과 비우기 -------------------------------------
 
     bool move_only(const Frame& frame, Index index) const {
         return frame.image->owns(frame.function->slots.at(index));
     }
 
-    // Moves a value out of a slot, leaving it empty.
+    // 슬롯에서 값을 이동하고 슬롯을 비워 둔다.
     static Value take(Frame& frame, Index index) {
         if (index >= frame.slots.size()) {
             throw std::logic_error("mir::run: slot index out of range");
@@ -297,7 +299,7 @@ private:
         return std::exchange(frame.slots[index], Value{});
     }
 
-    // Moves a move-only value, copies anything else.
+    // 이동 전용 값은 이동하고, 그 밖의 값은 복사한다.
     Value transfer(Frame& frame, Index index) {
         if (move_only(frame, index)) {
             return take(frame, index);
@@ -305,10 +307,11 @@ private:
         return slot(frame, index);
     }
 
-    // Runs each cleanup step once, in order. The first panic outside an
-    // existing unwind becomes primary; the remaining steps then run under
-    // unwind and the primary panic propagates. A panic during unwind halts.
+    // 각 정리 단계를 순서대로 한 번씩 실행한다. 기존 되감기 밖에서 처음 발생한
+    // 패닉이 주 패닉이 된다. 이후 나머지 단계는 되감기 상태에서 실행되고
+    // 주 패닉이 전파된다. 되감기 중 패닉이 발생하면 정지한다.
     template <class StepFn>
+    // 정리 단계에서 예외가 발생해도 남은 정리 항목을 처리한다. 최초 실패를 보존해 정리가 끝난 뒤 호출자에게 전달한다.
     void cleanup(std::size_t count, StepFn&& fn) {
         std::optional<Diagnostic> primary;
         for (std::size_t i = 0; i < count; ++i) {
@@ -332,11 +335,11 @@ private:
         if (auto* object = std::get_if<ObjectHandle>(&value)) {
             release(*object);
         }
-        // Null, scalars and immutable copy arrays need no destruction.
+        // null, 스칼라, 불변 복사 배열은 소멸이 필요 없다.
     }
 
-    // A struct runs its destructor with a borrowed self, then releases its
-    // children in reverse declaration order; arrays release in reverse index.
+    // 구조체는 빌린 self로 소멸자를 실행한 뒤 자식을 선언의 역순으로
+    // 해제한다. 배열은 인덱스의 역순으로 해제한다.
     void release(const ObjectHandle& object) {
         if (!object || object->released) {
             return;
@@ -367,7 +370,7 @@ private:
         Counter& operator=(const Counter&) = delete;
     };
 
-    // Synchronously runs the lowered destructor frame on a borrowed self.
+    // lowering된 소멸자 프레임을 빌린 self에 대해 동기적으로 실행한다.
     void invoke_destructor(Index function_index, const ObjectHandle& self) {
         const Function& fn = self->origin->functions.at(function_index);
         hit(unwinding_ > 0 ? "mir.drop.unwind" : "mir.drop.normal", self->created);
@@ -382,12 +385,12 @@ private:
         const Counter active(in_destructor_);
         coop::detail::SyncRegion synchronous;
         push_frame(*self->origin, function_index, none);
-        frames_.back().slots[0] = ObjectHandle(self); // Borrowed: never in owners.
+        frames_.back().slots[0] = ObjectHandle(self); // 빌린 것이므로 owners에 절대 들어가지 않는다.
         run_frames(base);
     }
 
-    // Drops every live owning slot of the frames above `base`, newest frame
-    // first, each in reverse allocation order with the protected result last.
+    // `base` 위의 프레임에서 살아 있는 모든 소유 슬롯을 가장 새 프레임부터 해제하며,
+    // 각 프레임에서는 할당의 역순으로 해제하고 보호된 결과는 마지막에 해제한다.
     void unwind_frames(std::size_t base) {
         const Counter unwinding(unwinding_);
         while (frames_.size() > base) {
@@ -405,6 +408,7 @@ private:
         }
     }
 
+    // 이 호출이 추가한 프레임 범위만 되감는다. 언와인드 중 또 실패하면 이중 패닉 경로로 처리한다.
     void run_frames(std::size_t base) {
         while (frames_.size() > base) {
             try {
@@ -419,7 +423,7 @@ private:
         }
     }
 
-    // -- Scalars -------------------------------------------------------------
+    // -- 스칼라 -------------------------------------------------------------
 
     std::int32_t checked_i32(char op, std::int32_t left, std::int32_t right, Position pos) {
         try {
@@ -512,9 +516,9 @@ private:
             left);
     }
 
-    // The single scalar display used by Print and Format. The checked slot
-    // type selects the rendering; protected bytes, aggregates, handles and
-    // unit values are never rendered. Text bytes are appended verbatim.
+    // Print와 Format이 사용하는 단일 스칼라 표시이다. 검사된 슬롯
+    // 타입이 렌더링 방식을 고른다. 보호 바이트, 집합체, 핸들,
+    // unit 값은 절대 렌더링하지 않는다. 텍스트 바이트는 그대로 덧붙인다.
     static void display(std::string& text, Type type, std::string_view unit, const Value& value) {
         if (!unit.empty() && type != Type::F64) throw std::logic_error("mir::run: unit suffix on non-f64 display");
         switch (type.kind) {
@@ -559,7 +563,7 @@ private:
         store(frame, inst.dst, std::move(text));
     }
 
-    // -- Aggregates ------------------------------------------------------------
+    // -- 집합체 ------------------------------------------------------------
 
     const ArrayShape& array_shape(const Frame& frame, Index slot) const {
         const Type type = frame.function->slots.at(slot);
@@ -594,7 +598,7 @@ private:
             if (repeat && shape.length > 1) {
                 throw std::logic_error("mir::run: repeat of a move-only value");
             }
-            // A zero-length repeat leaves its initializer for statement cleanup.
+            // 길이가 0인 반복은 초기화 값을 문장 정리에 맡긴다.
             make_object(frame, inst, shape.length == 0 ? 0 : operands);
             return;
         }
@@ -655,11 +659,12 @@ private:
 
     void field(Frame& frame, const Instruction& inst) {
         Object& object = struct_operand(frame, inst);
-        // Move-only fields are borrowed (shared handle); copy fields are copied.
+        // 이동 전용 필드는 빌리고(공유 핸들), 복사 필드는 복사한다.
         Value value = object.children[inst.target];
         store(frame, inst.dst, std::move(value));
     }
 
+    // 소유 필드를 꺼낸 뒤 원래 슬롯을 빈 값으로 만든다. 이후 구조체가 해제될 때 꺼내 간 필드까지 다시 정리하지 않게 한다.
     void take_field(Frame& frame, const Instruction& inst) {
         Object& object = struct_operand(frame, inst);
         Value value = std::exchange(object.children[inst.target], Value{});
@@ -686,11 +691,11 @@ private:
         throw std::logic_error("mir::run: unknown guard kind " + inst.text);
     }
 
-    // -- Tasks ---------------------------------------------------------------
+    // -- 태스크 ---------------------------------------------------------------
 
-    // Captures the child's arguments eagerly, left to right, then hands a
-    // fresh task Machine to the scheduler. The child body references only
-    // whole-run objects (module and streams), never this Machine or frame.
+    // 자식의 인수를 왼쪽에서 오른쪽으로 즉시 캡처한 뒤 새 태스크
+    // Machine을 스케줄러에 넘긴다. 자식 본문은 실행 전체에 걸친
+    // 객체(모듈과 스트림)만 참조하며, 이 Machine이나 프레임은 절대 참조하지 않는다.
     void spawn(Frame& frame, const Instruction& inst) {
         if (inst.args.empty()) {
             throw std::logic_error("mir::run: spawn lacks a scope operand");
@@ -718,7 +723,7 @@ private:
         const Index target = inst.target;
         auto body = [&module, &out, &audit, hits, debugger, target, job, retained = frame.retained,
                      lease = std::move(lease), arguments = std::move(captured)]() mutable {
-            (void)lease; // A submitted future stays live until completion or cancellation.
+            (void)lease; // 제출된 future는 완료되거나 취소될 때까지 살아 있다.
             Machine child(module, out, audit, hits, debugger, job ? retained : nullptr);
             Value result = child.run_task(target, std::move(arguments));
             return job ? std::get<std::int32_t>(result) : 0;
@@ -773,7 +778,7 @@ void Machine::step() {
         store(frame, inst.dst, static_cast<double>(as<std::int32_t>(arg(frame, inst, 0))));
         break;
     case Op::Scale: {
-        // Same separately rounded multiply-then-add as the AST interpreter.
+        // AST 인터프리터와 같이 각각 반올림되는 곱셈 후 덧셈이다.
         const double r = convert_unit_value(as<double>(arg(frame, inst, 0)), inst.number, inst.offset);
         if (!std::isfinite(r)) {
             fail("overflow", inst.pos, "numeric overflow: the unit conversion result is not a finite f64");
@@ -815,7 +820,7 @@ void Machine::step() {
         take_field(frame, inst);
         break;
     case Op::Drop:
-        // Clear each slot immediately before dropping its value.
+        // 각 슬롯의 값을 해제하기 직전에 그 슬롯을 비운다.
         cleanup(inst.args.size(), [&](std::size_t i) { drop_value(take(frame, inst.args[i])); });
         break;
     case Op::ChannelNew: {
@@ -964,7 +969,7 @@ void Machine::step() {
         audit_.flush();
         break;
     case Op::ReadLine: {
-        out_.flush(); // Make prompts visible before blocking.
+        out_.flush(); // 블로킹하기 전에 프롬프트가 보이게 한다.
         std::string line;
         if (!salus::read_text_line(coop::StackTasks::input(), line)) {
             fail("input", inst.pos, "cannot read a UTF-8 input line");
@@ -973,7 +978,7 @@ void Machine::step() {
         break;
     }
     case Op::TextField: {
-        // Copy the view into an owned string before storing over any slot.
+        // 어떤 슬롯에든 덮어써 저장하기 전에 뷰를 소유 문자열로 복사한다.
         std::string field(salus::text_field(as<std::string>(arg(frame, inst, 0)),
                                             as<std::string>(arg(frame, inst, 1)),
                                             as<std::int32_t>(arg(frame, inst, 2))));
@@ -1019,12 +1024,12 @@ void Machine::step() {
         throw std::logic_error("entered an unreachable MIR instruction");
     case Op::CancelReturn:
     case Op::Return: {
-        // A cancelled call carries an empty result. Its caller tests the token
-        // before reading that slot; normal owned results transfer to the caller.
+        // 취소된 호출은 빈 결과를 담는다. 호출자는 그 슬롯을 읽기 전에 토큰을
+        // 검사한다. 정상적인 소유 결과는 호출자에게 이전된다.
         if (inst.op == Op::Return) hit("mir.return", inst.pos);
         Value value = inst.args.empty() ? Value{} : transfer(frame, inst.args[0]);
         const Index result_slot = frame.result_slot;
-        frames_.pop_back(); // Invalidates `frame`.
+        frames_.pop_back(); // `frame`을 무효화한다.
         if (frames_.empty()) {
             final_result_ = std::move(value);
             return;
@@ -1037,7 +1042,7 @@ void Machine::step() {
 }
 
 Value Machine::run_task(Index function_index, std::vector<Value> arguments) {
-    // A debugged task reports its end however it leaves: return, panic or cancellation.
+    // 디버그 중인 태스크는 반환, 패닉, 취소 중 어떤 방식으로 끝나든 종료를 보고한다.
     struct Finish {
         Debugger* debugger;
         std::uint64_t task;
@@ -1048,7 +1053,7 @@ Value Machine::run_task(Index function_index, std::vector<Value> arguments) {
     if (debugger_) {
         task_ = debugger_->task_started();
         if (module_.tasks || debugger_->live) coop::StackTasks::observe_panics([this](const char* kind, Position pos) {
-            panic(kind, pos); // This worker is parked while the coordinator inspects its frames.
+            panic(kind, pos); // 조정자가 프레임을 검사하는 동안 이 워커는 대기한다.
         });
     }
     const Finish finish{debugger_, task_};

@@ -39,6 +39,7 @@ test("adds the first configurations property without moving comments on existing
     '{ "configurations": [/* trailing from empty array */] }']) add(empty);
 });
 
+// 설정을 다시 직렬화하면 기존 주석이 다른 항목에 붙을 수 있다. 새 프로필을 넣은 뒤에도 원래 위치와 쉼표 스타일을 확인한다.
 test("keeps comment association and trailing-comma style when adding to populated arrays", () => {
   const old = '{"name":"다른 작업","program":"other.sal","arguments":["}", "/*", "//"]}';
   for (const comma of ["", ","]) {

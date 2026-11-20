@@ -2,16 +2,16 @@ module queue_events;
 
 export enum Job {
     Idle,
-    Queued(i32),
+    Queued(i32), // 대기 중인 작업은 개수 하나만 담는다.
     Held { count: i32, retry: bool },
 }
 
 fn describe(job: Job) -> str {
     match job {
         Job::Idle => "idle",
-        Job::Queued(count) | Job::Held { count, .. } if count < 0 => "invalid",
+        Job::Queued(count) | Job::Held { count, .. } if count < 0 => "invalid", // 두 변형에서 같은 이름으로 개수를 꺼내 재시도 판정보다 음수 검사를 먼저 한다.
         Job::Queued(count) => f"queued {count}",
-        Job::Held { retry: again, .. } if again => "retry",
+        Job::Held { retry: again, .. } if again => "retry", // 재시도 가드가 거짓이면 다음 분기에서 보류 수량을 읽는다.
         Job::Held { count, .. } => f"held {count}",
     }
 }

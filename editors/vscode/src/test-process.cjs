@@ -10,6 +10,7 @@ function issue(d) {
     /^E_[A-Z0-9_]+$/.test(d.code) && typeof d.message === "string" && d.message.length < 16384;
 }
 
+// 프로세스 종료 코드와 보고서의 사례·오류를 함께 검사한다. 형식이 깨진 JSON이나 중단된 실행을 테스트 통과로 표시하지 않게 한다.
 function readReport(bytes, status, file, names, engines, verifies) {
   try {
     const report = JSON.parse(bytes);
@@ -29,6 +30,7 @@ function readReport(bytes, status, file, names, engines, verifies) {
   } catch { throw new Error(badReport); }
 }
 
+// 선택한 테스트와 입력을 컴파일러에 전달한다. 취소 시 네이티브 빌드를 포함한 자식 작업의 수명을 함께 관리한다.
 async function runSuite(executable, file, names, engines, clang, signal, inputFile, verifies) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "salus-test-"));
   try {

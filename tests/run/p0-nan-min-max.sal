@@ -1,7 +1,7 @@
 module p0.nan_bounds;
 
 fn main() {
-    let invalid = f64::NAN;
+    let invalid = f64::NAN; // NaN의 위치를 바꿔도 같은 정책을 적용해야 하므로 두 피연산자 순서를 모두 검사한다.
     assert(invalid.min(4.0).is_nan());
     assert(4.0.min(invalid).is_nan());
     assert(invalid.max(4.0).is_nan());

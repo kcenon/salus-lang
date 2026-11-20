@@ -54,6 +54,7 @@ Markdown에서는 코드 블록의 언어를 `salus`로 지정하고, 독립 예
 오류가 나야 하는 코드는 실행문으로 남겨 두고 그 줄 끝에 등록된 진단 ID를 적는다. 블록의 용도를 정하는 `// doc:`와 달리, `// expect-error:`는 오류가 날 줄마다 붙인다. [장기 기능 표지 예제](../../examples/viewer_4panel.sal) · [예상 진단을 단 예제](../../docs/07-regulatory.md)
 
 ```salus
+// 오른쪽 값을 mg으로 먼저 환산해야 하므로 덧셈 위치에 진단을 기대한다.
 let total = 250.0[mg] + 0.75[g]; // expect-error: E_UNIT
 ```
 

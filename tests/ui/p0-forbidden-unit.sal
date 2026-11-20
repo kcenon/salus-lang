@@ -1,6 +1,6 @@
 module p0.forbidden_unit;
 
-fn main() {
-    // The proposed replacement for this prohibited volume abbreviation is mL.
+fn main() { // 금지된 부피 약어를 진단하는 설계 사례다. 원래 철자를 남겨 진단 위치를 검증한다.
+    // 이 금지된 부피 약어의 대체로 제안하는 것은 mL이다.
     let volume = 1.0[cc]; // expect-error: E_UNIT
 }

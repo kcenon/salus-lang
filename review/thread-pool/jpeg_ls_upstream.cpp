@@ -24,6 +24,7 @@ void check(const kcenon::common::VoidResult& result) {
 }
 } // namespace
 
+// Salus 잡의 등급을 비교 대상 풀의 등급으로 매핑한다. 결과를 원래 제출 순서에 돌려 같은 프레임끼리 대조한다.
 std::vector<int> decode_upstream(const std::vector<DecodeJob>& jobs, const salus::WorkerPriorities& orders) {
     auto pool = std::make_shared<typed_thread_pool>();
     std::array<bool, 3> covered{};

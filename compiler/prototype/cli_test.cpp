@@ -85,8 +85,8 @@ mir::NativeTestOutput interpret(const detail::Analysis& analysis, const mir::Mod
     return {panic ? 1 : 0, std::move(out).str(), std::move(err).str()};
 }
 
-// Only the runtime's terminal record can identify a native panic. Program output
-// and audit bytes are compared internally and never copied to the test report.
+// 런타임의 종료 레코드만이 네이티브 패닉을 식별할 수 있다. 프로그램 출력과
+// 감사 바이트는 내부적으로 비교되며 테스트 보고서에 복사되지 않는다.
 Diagnostic native_panic(const std::string& err, const std::string& path, Position fallback) {
     Diagnostic d{fallback, "E_RUNTIME", "native test panicked"};
     const std::string prefix = path + ':';
@@ -103,6 +103,7 @@ Diagnostic native_panic(const std::string& err, const std::string& path, Positio
     return d;
 }
 
+// 프로세스 종료 상태와 두 출력 스트림을 각각 대조한다. 단언의 성공 여부만 보면 감사 기록이나 반환값의 차이가 가려진다.
 std::optional<Diagnostic> compare(const mir::NativeTestOutput& a, const mir::NativeTestOutput& b,
                                   Position pos, std::string engines) {
     const char* part;
@@ -113,6 +114,7 @@ std::optional<Diagnostic> compare(const mir::NativeTestOutput& a, const mir::Nat
     return Diagnostic{pos, "E_TEST_DIFF", std::move(engines) + " differ in " + part};
 }
 
+// 한 테스트에 같은 입력을 주고 AST→MIR→네이티브의 관측을 이웃한 두 엔진끼리 비교한다. 첫 차이를 보존해 실패 위치를 읽을 수 있게 한다.
 void exercise(Case& test, detail::Analysis& analysis, const mir::Module* module, const std::string& engines,
               const std::string& driver, const std::string& input) {
     std::optional<Diagnostic> panic;
@@ -128,7 +130,7 @@ void exercise(Case& test, detail::Analysis& analysis, const mir::Module* module,
     }
     if (engines == "native" || both) {
         RunOptions opts;
-        opts.result_trace = &std::cerr; // The emitted binary writes its own result to its captured stderr.
+        opts.result_trace = &std::cerr; // 생성된 바이너리는 자신의 결과를 캡처된 stderr에 기록한다.
         auto native = mir::run_native_test(*module, test.file, driver, input, opts);
         if (both && !test.failure) test.failure = compare(observed, native, test.pos, "MIR and native");
         if (native.status == 1 && !panic) panic = native_panic(native.err, test.file, test.pos);
@@ -170,7 +172,7 @@ void run_file(const std::string& file, const Options& opts, const std::string& i
             analysis.main = &fn;
             if (opts.engines != "ast") {
                 if (!module) module = mir::lower(program, analysis);
-                module->entry = i; // Top-level functions keep source order in MIR.
+                module->entry = i; // 최상위 함수는 MIR에서 소스 순서를 유지한다.
             }
             exercise(test, analysis, module ? &*module : nullptr, opts.engines, driver, input);
             if (test.failure) report.exit_code = std::max(1, report.exit_code);
@@ -223,6 +225,7 @@ void print(const Report& report, const Options& opts) {
                                   << report.errors.size() << " errors\n";
     }
 }
+// 발견한 테스트와 실제 실행 결과를 같은 보고서에 모은다. 필터를 적용한 뒤 남은 테스트가 없는 경우도 진단 대상으로 남긴다.
 int run_tests(const Options& opts, const char* driver) {
     Report report;
     std::string input;

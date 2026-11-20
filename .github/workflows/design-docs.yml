@@ -15,8 +15,9 @@ jobs:
         with:
           persist-credentials: false
 
-      # Exit status of check.py (0/1/2) is the step result; stdout is only
-      # redirected to a file, never piped, so failures are not masked.
+      # check.py의 종료 상태(0/1/2)가 곧 단계 결과다. stdout은 파일로 리디렉션만 하고 파이프로 넘기지 않으므로
+      # 실패가 가려지지 않는다.
+      # 문서 표지와 설계 문법을 한 번에 검사한다. 실패해도 다음 단계에서 같은 실행의 JSON을 읽을 수 있도록 파일로 보관한다.
       - name: Check design docs
         id: doccheck
         run: python3 -B tools/doccheck/check.py --syntax --json > "$RUNNER_TEMP/design-docs.json"
@@ -34,7 +35,7 @@ jobs:
           cat "$REPORT"
           echo
           echo "::endgroup::"
-          # Best-effort digest for the step summary; never affects the result.
+          # 단계 요약에 검사 건수를 표시한다. 요약 생성에 실패해도 앞 단계의 검사 결과를 유지한다.
           python3 -I - "$REPORT" >> "$GITHUB_STEP_SUMMARY" <<'EOF' || true
           import json, sys
 
@@ -43,7 +44,7 @@ jobs:
               return value if isinstance(value, dict) else {}
 
           def count(value):
-              # Integers are shown as-is, lists by length; anything else is unknown.
+              # 정수는 그대로 표시하고 목록은 길이를 센다. 다른 형식은 건수를 알 수 없음으로 표시한다.
               if isinstance(value, bool):
                   return "n/a"
               if isinstance(value, int):
@@ -81,8 +82,8 @@ jobs:
           print("\nFull report is in the job log.")
           EOF
 
-      # Runs even if the doc check failed (but not on cancellation) so test
-      # diagnostics are visible; the job still fails if either step fails.
+      # 테스트 진단을 볼 수 있도록 문서 검사가 실패해도 실행한다(단, 취소 시에는 실행하지 않는다).
+      # 두 단계 중 하나라도 실패하면 작업은 여전히 실패한다.
       - name: Run doc tests
         if: success() || failure()
         run: python3 -IB -m unittest discover -s tests/doc -p 'test_*.py'

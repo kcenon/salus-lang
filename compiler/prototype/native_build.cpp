@@ -4,8 +4,8 @@
 
 #ifdef _WIN32
 
-// Keep the portable checker, VM and LLVM emitter available on hosts that
-// don't provide the POSIX linker driver used by this prototype.
+// 이 프로토타입이 사용하는 POSIX 링커 드라이버를 제공하지 않는 호스트에서도
+// 이식 가능한 검사기, VM, LLVM 방출기를 사용할 수 있게 한다.
 namespace salus::mir {
 void build_native(const Module&, const std::string&, const std::string&, const std::string&, bool, const RunOptions&, bool) {
     throw std::runtime_error("use emit-llvm and link the .ll file with libsalus_rt.a using clang++ on Windows");
@@ -68,6 +68,7 @@ public:
     fs::path path;
 };
 
+// 생성한 LLVM과 이 실행기에 맞는 런타임 아카이브를 함께 연결한다. 새니타이저 옵션도 링크에 전달해야 실행 시 검사 코드가 동작한다.
 void link(const fs::path& ll, const fs::path& archive, const fs::path& output, bool sanitize) {
     const char* configured = std::getenv("SALUS_CLANGXX");
     std::vector<std::string> words{configured && *configured ? configured : "clang++"};
@@ -151,6 +152,7 @@ public:
     posix_spawn_file_actions_t actions;
 };
 
+// 자식의 입력·표준 출력·표준 오류를 분리해 네이티브 테스트의 결과와 감사·진단을 각각 비교할 수 있게 한다.
 int run_child(const fs::path& program, int in, int out, int err) {
     FileActions files;
     check_spawn(posix_spawn_file_actions_adddup2(&files.actions, in, STDIN_FILENO), "native test stdin");
