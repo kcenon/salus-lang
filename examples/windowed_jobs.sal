@@ -13,9 +13,9 @@ fn record_priority(record: str) -> task::Priority {
 }
 
 export async fn main() {
-    let window: i32 = 8;
+    let window = 8;
     task::scope(async |s| {
-        var outstanding: i32 = 0;
+        var outstanding = 0;
         while true {
             let raw = io::read_line();
             if raw == "" {
@@ -25,14 +25,12 @@ export async fn main() {
             s.spawn_parallel(payload_bytes(record), record_priority(record));
             outstanding += 1;
             if outstanding == window {
-                let oldest = s.join_next().await;
-                io::println(oldest);
+                io::println(s.join_next().await);
                 outstanding -= 1;
             }
         }
         while outstanding > 0 {
-            let oldest = s.join_next().await;
-            io::println(oldest);
+            io::println(s.join_next().await);
             outstanding -= 1;
         }
     }).await;

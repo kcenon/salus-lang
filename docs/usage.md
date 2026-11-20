@@ -769,6 +769,13 @@ python3 -IB tests/g2/test_engines.py -k windowed_stream
 
 기본 검수 명령 `python3 -IB tools/verify.py`의 `windowed-cpu-jobs` 사례는 첫 결과를 회수한 뒤 아홉 번째 잡을 제출하는지 검사한다. 위 엔진 시험은 빈 입력과 7·8·9·519줄을 실행해 어느 순간에도 미회수 결과가 8개를 넘지 않는지, 입력을 열어 둔 채 8줄만 보냈을 때 첫 결과가 나오는지 확인한다. 예제의 8은 동시에 보관할 잡 수다. 워커 수는 실행 옵션으로 따로 정한다. 큰 문자열이나 배열을 보내는 프로그램은 풀의 전체 캡처 한도 64 MiB 안에서 한 번에 보낼 입력 크기도 정해야 한다. [엔진 대조 시험](../tests/g2/test_engines.py)
 
+AI가 줄인 코드의 크기를 비교할 때는 양쪽을 같은 서식으로 출력한다. 이 예제에서 `wc -lc`는 이전 버전의 39줄·1,115바이트와 현재 버전의 37줄·1,035바이트를 보여 준다. 창의 크기, 결과 순서, 대기 위치는 위의 엔진 시험에서 확인할 수 있다. [AI와 함께 쓰는 문법 기준](02-syntax.md#c-개발자에게-익숙한-문법인가)
+
+```sh
+git show 0c447df:examples/windowed_jobs.sal | compiler/prototype/build/salus fmt --stdin | wc -lc
+compiler/prototype/build/salus fmt examples/windowed_jobs.sal | wc -lc
+```
+
 같은 실행 파일로 272 KiB 레코드 257건을 보내면 `results`에는 `278528`이 257줄 기록된다. 마지막 통계 행의 `peak-capture-bytes`에서 실행 중 동시에 잡이 보관한 최대 입력 크기를 읽을 수 있다.
 
 ```sh
