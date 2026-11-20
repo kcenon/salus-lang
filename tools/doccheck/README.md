@@ -75,3 +75,15 @@ python3 -IB -m unittest discover -s tests/doc -p 'test_*.py'
 ```
 
 시제품이 지원하는 파일은 `salus check`로 타입과 소유권 진단까지 확인할 수 있다. 전체 설계 예제의 외부 API 이름·타입을 해석하고 실제 진단을 `expect-error`와 대조하는 작업은 P1a에 진행한다. 보장 문장의 내용과 적용 범위는 시니어 검토 대상이다. [시제품 사용법](../../docs/usage.md) · [개발 로드맵](../../docs/08-roadmap.md)
+
+## 프로젝트 선언이 있는 문서 검토하기
+
+Markdown의 `salproj` 블록은 프로젝트 선언 예제다. `--syntax`는 `salus` 블록과 독립 `.sal` 파일을 설계 문법으로 파싱한다. `.salproj` 예제는 시제품 파서로 검사하고, 문서에 적은 결과까지 확인할 때는 같은 파일로 `verify`를 실행한다. 저장소 루트에서 다음 명령을 사용할 수 있다.
+
+```sh
+make -C compiler/prototype
+compiler/prototype/build/salus project --check examples/traceability.salproj
+compiler/prototype/build/salus verify examples/traceability.salproj
+```
+
+선언 검사는 출력 없이 종료 코드 0을 반환한다. 실행 예제의 검증 결과는 추적 ID 두 개, 누락 0건, 테스트 두 개 통과다. [예제 파일](../../examples/traceability.salproj)

@@ -19,3 +19,5 @@
 python3 review/prototype-pilot/pilot.py check /tmp/practice P01
 python3 review/prototype-pilot/pilot.py submit /tmp/practice P01
 ```
+
+터미널을 닫았다가 같은 과제로 돌아올 때는 진행자에게 받은 경로·가명으로 `start`를 다시 실행한다. 이전 편집 파일과 진행 중인 타이머를 이어서 사용한다.

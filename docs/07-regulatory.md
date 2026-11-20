@@ -97,6 +97,8 @@ export fn raw_rate(rate: PumpRate) -> f64[mL/h] { rate.get() } // 공개 실수 
 
 ## 7.3 추적성
 
+실행 가능한 예제에서 `REQ-BATCH-SIZE`는 구현 함수와 경계값 테스트에, 위험 통제 `RC-CAPACITY`는 위해와 두 테스트에 연결된다. 프로젝트의 `requirements`는 외부 요구사항 목록을 가리킨다. `salus trace --json`은 위치와 누락을 출력하고, `salus verify`는 연결 확인 뒤 실제 테스트를 실행한다. 이 출력이 제공하는 증거는 선택한 소스·테스트와 해당 실행에 관한 것이다. [프로젝트 예제](../examples/traceability.salproj) · [출력 판독](usage.md#요구사항과-테스트-연결-검사하기)
+
 시제품에서는 함수에 요구사항·위험 통제·검증 ID를 붙이고 `salus trace`로 파일 간 연결과 누락을 검사할 수 있다. `salus test --verifies ID --engines=both`는 선택한 ID의 테스트를 세 실행기에서 수행한다. 0.20.0의 `salus trace --impact BASE..TIP`는 변경된 함수와 호출 관계에서 영향을 받는 ID와 대상 커밋의 재실행 목록을 찾는다. 경계값·비정상값 선정의 적절성은 테스트 단언을 검토해 판단한다. 아래 통합 보고서의 MC/DC 측정은 제품 설계에 해당한다. [추적 검사](usage.md#요구사항과-테스트-연결-검사하기) · [변경 영향 분석](usage.md#커밋-사이의-변경-영향-분석하기)
 
 ```salus

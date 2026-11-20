@@ -1,6 +1,6 @@
 # Salus 시제품 사용법
 
-시제품은 Salus 파일 하나를 검사하고 실행한다. 빌드에는 C++20을 지원하는 컴파일러(`clang++` 또는 `g++`)와 GNU Make 3.81 이상이 필요하다. 아래 명령은 `README.md`와 `compiler/`가 있는 저장소 루트에서 실행한다. [빌드 설정](../compiler/prototype/Makefile)
+시제품은 `.sal` 소스나 `.salproj`가 지정하는 시작 파일을 검사하고 실행한다. 빌드에는 C++20 컴파일러(`clang++` 또는 `g++`)와 GNU Make 3.81 이상이 필요하다. 아래 명령은 `README.md`와 `compiler/`가 있는 저장소 루트에서 실행한다. [빌드 설정](../compiler/prototype/Makefile)
 
 ## 한 번에 검증하기
 
@@ -104,6 +104,17 @@ compiler/prototype/build/salus verify examples/traceability.salproj
 ```
 
 실행 결과는 `true`다. `verify`는 진입점을 정적으로 검사하고, `requirements`가 있으면 구현·테스트의 연결을 확인한 뒤 AST·MIR·네이티브의 테스트 결과를 대조한다. 검증에는 하나 이상의 `#[test]`가 필요하며 실패한 단계의 종료 코드가 반환된다. 예제는 `2 IDs, 0 issues`와 `2 passed, 0 failed, 0 errors`를 보고한다. 네이티브 대조에는 `clang++`가 필요하다. `check`, `build -o 경로`, `test`, `trace`에도 같은 프로젝트 파일을 넘길 수 있다. 현재 여러 파일에 걸친 검사는 각 소스를 독립적으로 읽는다. 파일 간 함수 호출을 연결하는 모듈 로더는 후속 단계다.
+
+같은 프로젝트에서 무엇을 확인할지에 따라 명령을 고른다.
+
+| 확인할 내용 | `salus` 뒤에 쓸 인수 | 성공 결과 |
+|---|---|---|
+| 선언 자체가 문법에 맞는지 | `project --check examples/traceability.salproj` | 출력 없이 0. 대상 파일은 후속 소스 검사나 실행에서 연다. |
+| 진입 소스가 타입 검사를 통과하는지 | `check examples/traceability.salproj` | 출력 없이 0 |
+| 대상 테스트와 위치 | `test --list --json examples/traceability.salproj` | JSON의 `cases`에 두 함수 |
+| ID별 구현과 검증 함수 | `trace --json examples/traceability.salproj` | `rows`에 요구사항과 위험 통제, 빈 `errors` |
+
+알 수 없거나 중복된 지시어는 `E_PROJECT`로 표시된다. `run`이나 `verify`에서 `E_PROJECT_IO`가 나오면 프로젝트 파일 경로를 확인한다. `E_TRACE_IMPLEMENTATION`은 해당 요구사항 ID의 구현이 누락되었을 때, `E_TEST_NONE`은 선택한 범위에 테스트가 없을 때 나온다. 언어 저장소 전체의 회귀 결과는 `python3 -IB tools/verify.py --full --json`으로 생성한다. [진단과 종료 코드](../spec/diagnostics.md#프로젝트-파일과-검증-진단)
 
 ### AI에 Salus 함수 작성을 맡기기
 

@@ -1,9 +1,9 @@
-# 02. 문법: C++의 손맛에 Rust의 안전장치를 더한다
+# 02. Salus 문법과 안전 정보를 읽는 법
 
 ## 2.1 첫 프로그램
 
 ```salus
-module hello;                 // C++20 모듈처럼 파일 첫 줄에 모듈을 선언한다
+module hello;                 // 소스의 첫 선언은 모듈 이름이다
 
 import std.io;
 
@@ -325,7 +325,7 @@ let path    = fhirpath!("Patient.name.where(use='official').family");
 
 ## 2.12 모듈, 패키지, 가시성
 
-- 기본은 모듈 비공개다. `export`를 붙인 것만 밖에서 보인다.
+- 언어 설계에서 선언의 가시성은 기본적으로 모듈 비공개다. 다른 모듈에 공개할 선언에는 `export`를 붙인다.
 - 시제품에서 `module`은 한 소스의 이름이다. 팀이 함께 실행할 프로그램과 검증 자료는 원하는 이름의 `.salproj` 파일에 적는다. 파일 하나를 실행하는 실험에는 `salus run hello.sal`이면 충분하다.
 
 ```salproj
@@ -334,6 +334,13 @@ requirements "traceability.requirements.txt";
 ```
 
 `entry` 한 줄로 프로젝트가 성립한다. `checks`는 테스트·요구사항 추적에 읽을 파일이나 폴더이며 기본값은 시작 파일이다. `requirements`는 구현·테스트와 대조할 요구사항 ID 목록이다. 각 지시어는 최대 한 번 쓴다. 문자열, 세미콜론, 주석은 Salus에서 익힌 표기를 사용한다. 단위, 잡별 우선순위, 대기 위치와 요구사항별 검증 함수는 해당 소스에서 읽는다. [실행과 검증 방법](usage.md#salproj로-프로그램과-검증-자료-공유하기)
+
+프로젝트 선언은 다음 문법을 따른다. `entry`의 경로는 `.sal`로 끝나야 한다. 세 지시어는 프로젝트 문맥에서만 특별한 뜻을 가지므로 일반 소스의 변수 이름으로도 쓸 수 있다. 주석은 첫 선언 앞에도 올 수 있다.
+
+```ebnf
+project   = { directive } ;
+directive = ("entry" | "checks" | "requirements") string ";" ;
+```
 
 여러 모듈의 `import` 해석과 `export` 가시성 검사는 후속 처리계 작업이다. 배포용 패키지에는 의존성 버전, 안전 등급, SOUP 메타데이터와 네트워크·파일·FFI·unsafe 권한이 필요하다. 이 항목들의 선언 문법과 검사는 P3에서 정한다. 설계상 컴파일러는 import와 unsafe·FFI 사용을 감사 정보와 대조한다. 포트·경로별 제한과 간접 호출까지 포함한 실행 경계는 배포 설정, OS 샌드박스와 프로세스 분리가 맡는다. [패키지 단계](08-roadmap.md#831-트랙-l의-단계)
 

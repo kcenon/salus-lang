@@ -2,6 +2,8 @@
 
 ## 5.0 라이브러리 지도
 
+현재 실행 근거는 합성 ADT A01 메시지 8건의 ACK, 최종 FHIR Patient와 감사 기록이다. Salus 처리기는 메시지 처리 결과를 계산하고 Python 수신 어댑터가 TCP·FHIR 통신과 SQLite 저널을 맡는다. Rust 비교판과 세 Salus 실행기를 고정 기대값에 대조하며, HAPI FHIR를 사용한 시험은 서버 버전과 재시작 지점을 별도로 기록했다. 아래 지도는 앞으로 언어 라이브러리가 맡을 API까지 포함한다. [A01 실행 방법과 관측 결과](prereg/m2-a01-equivalence.md)
+
 ```text
 std.net       tcp · udp · tls · dns · http(1.1/2) · 타임아웃 · 재시도 · 배압
 med.units     UCUM 단위, Quantity

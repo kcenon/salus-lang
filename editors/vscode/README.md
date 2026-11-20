@@ -12,7 +12,15 @@ VS Code의 **Extensions: Install from VSIX...** 명령에서 사용하는 운영
 code --install-extension editors/vscode/salus-darwin-arm64-0.33.0.vsix
 ```
 
+Linux x86-64에서는 `editors/vscode/salus-linux-x64-0.33.0.vsix`를 설치한다. 설치 목록에서 `salus-lang.salus@0.33.0`을 확인할 수 있다. `.sal`은 **Salus**, `.salproj`는 **Salus Project** 언어 모드로 열린다.
+
 ## 편집기에서 실행하고 빌드하기
+
+| 열어 둔 파일 | 동작 | 결과 |
+|---|---|---|
+| `.sal` | **현재 파일 실행** | 해당 소스의 `main`을 실행한다. |
+| `.salproj` | **프로젝트 실행** 또는 **F5** | 프로젝트를 읽어 `entry`를 실행하거나 그 소스에서 디버깅한다. 상대 경로는 프로젝트 파일의 폴더를 기준으로 한다. |
+| `.salproj` | **프로젝트 검증** | 지정한 요구사항과 검증 함수를 확인하고 터미널에 테스트 결과를 표시한다. 네이티브 대조에는 `clang++`가 필요하다. |
 
 `examples/traceability.salproj`를 열고 **▶ 프로젝트 실행**을 누르면 선언한 시작 파일에서 `true`를 출력한다. **프로젝트 검증**은 요구사항·위험 통제의 연결과 세 실행기의 테스트를 확인한다. **F5**는 진입 소스로 디버거를 시작한다. `.salproj`에 중복되거나 잘못된 지시어를 입력하면 **문제**에 줄과 열이 표시된다. 팀이 공유할 프로그램과 검증 범위는 프로젝트 파일에, 개인별 디버그 옵션은 `launch.json`에 둘 수 있다. CLI에서는 같은 파일을 `salus verify examples/traceability.salproj`에 넘긴다.
 

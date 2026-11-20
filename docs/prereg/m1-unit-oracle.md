@@ -69,3 +69,7 @@ python3 -IB review/m1-units/rehearse.py --engines both --case ratio-expression-n
 첫 명령은 수학값 `-95/9`를 반환한다. 두 번째는 화씨값을 읽은 세부 연산의 반올림을, 세 번째는 비율 단위의 식을 `as`로 온도점에 넘길 때의 정적 거부를 검증한다. [분수 오라클](../../review/m1-units/oracle.py) · [시험 입력](../../review/m1-units/corpus.json)
 
 Claude Opus(`claude-opus-5-5`)로 단위 정의·파서와 실행기 초안을 각각 작성했다. 두 호출은 5분 33초와 7분 21초가 걸렸다. 합계 입력 4,568,325토큰에는 캐시 읽기 4,388,520토큰이 포함되며 출력은 70,145토큰이었다.
+
+## 현재 시제품에서의 재현 범위
+
+저장소 루트에서 `python3 -IB review/m1-units/rehearse.py --engines both`를 실행하면 온도점·온도 차이까지 포함한 397건을 독립 기대값과 대조한다. 일반 프로젝트의 `salus verify`는 그 프로젝트가 선언한 테스트를 세 엔진에서 실행한다. 단위 변환의 수학값과 반올림 근거는 이 문서의 오라클을 사용한다. [실행과 JSON 판독](../usage.md#단위-환산과-네이티브-메모리-검사-재현하기)

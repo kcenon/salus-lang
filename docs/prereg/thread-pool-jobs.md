@@ -180,3 +180,7 @@ python3 -IB review/thread-pool/check_jpeg_ls.py "$corpus" "$work/jpeg-ls.csv"
 | P2 네이티브 실험 | 픽셀 집계와 실제 JPEG-LS 복호화를 순차·참조·1·2·4워커에서 대조했다. Apple M1에서 프레임 수, 잡 크기, 등급별 배정에 따른 시간과 동시 실행 수를 기록했다. 물리 Linux x86-64에서 같은 입력을 다시 측정한다. |
 | 과부하와 수명 | 기본 풀과 워커별 등급 풀에서 빈 큐·가득 찬 큐, 종료와 동시 제출, 보류한 잡의 취소, 네 워커가 모두 바쁠 때의 패닉을 시험한다. 스트림·중첩 스코프 시험은 정상 회수 뒤 제출 용량 재사용을 확인한다. [재현한 순서와 결과](#과부하와-수명-검증) |
 | 외부 의존성 선택 | 실제 코덱을 비교한 시제품은 자체 풀을 유지한다. 제품에 원본 풀을 연결하는 선택은 같은 스케줄러 동작, 목표 플랫폼 지연과 유지보수 부담으로 판단한다. 직접 링크할 때는 BSD-3-Clause 고지와 실제 `common_system`·simdutf 버전을 SBOM에 반영한다. [원본 라이선스](https://github.com/kcenon/thread_system/blob/0f284b585356edbe58f958da297cf68a8e40067b/LICENSE) |
+
+## 프로젝트에서 같은 계산 재현하기
+
+`examples/`에 둔 프로젝트의 최소 선언 `entry "cpu_jobs.sal";`는 기존 타일 예제를 가리킨다. 잡 등급은 `.sal`의 `spawn_parallel` 호출에 있고, 워커의 선호·차순위는 네이티브 실행 파일의 `--job-worker-order` 또는 VS Code의 `salus.native.workerPriorities`로 지정한다. AST·MIR은 참조 순서를 검증하고 실제 병렬 처리량은 네이티브에서 측정한다. [워커 설정과 예상 출력](../usage.md#cpu-잡의-우선순위와-결과-확인하기)

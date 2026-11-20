@@ -97,3 +97,7 @@ python3 review/prototype-pilot/pilot.py report review/prototype-pilot/local/run-
 ```sh
 python3 -IB tests/prototype/test_pilot.py --review-evidence > /tmp/salus-pilot-review.json
 ```
+
+## 다음 사람 검토의 기준
+
+기술 결과를 다시 볼 때는 `3ed62fa`의 승인 기록, 현재 체크아웃의 `tools/verify.py --full --json` 결과, 참가자용 브리프를 각각 연다. 새 편집기의 빠른 수정과 Opus 순회 과제는 별도의 기술 리허설로 측정했다. 6인 비교의 정답률·수정 시간은 실제 참가 세션을 진행한 뒤 기록한다. [원본 승인](../../review/prototype-pilot/technical-review-3ed62fa.json) · [AI 작성 실험](ai-authoring.md)

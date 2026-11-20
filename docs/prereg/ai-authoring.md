@@ -64,3 +64,7 @@ run_dir=$(mktemp -d)
 python3 -IB review/ai-authoring/collect.py "$run_dir" --brief module-line
 python3 -IB review/ai-authoring/replay.py "$run_dir" --json
 ```
+
+## 편집기에서 보존한 초안 재검수
+
+확장 0.33.0의 호스트 시험은 최초 조건의 여덟 `draft.sal`을 각각 새 편집 버퍼에 연다. 실제 **모듈 선언 추가** 동작을 실행하고 선택된 이름을 `study`로 바꾼 뒤, 별도 사본 여덟 개를 `replay.py --reviewed … --require-pass`로 채점한다. 모두 세 엔진과 과제별 검사를 통과했다. 첫 시도 성공률의 원자료는 계속 0/8이며, 명시적 모듈 예시를 받은 두 번째 조건은 8/8이다. 시니어 수정 시간은 별도의 사람 측정 항목이다. [편집기 회귀 시험](../../editors/vscode/test/editor.cjs) · [원본 초안](../../review/ai-authoring/observed/original)

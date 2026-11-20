@@ -30,3 +30,9 @@
 `AtomicI32`에 `bool`을 저장하거나 계약 조건에서 원자적 읽기·쓰기를 수행하면 `check`에서 `E_TYPE`을 보고한다. 생성자나 `.store()`에 보호된 `Phi<str>`를 넘기면 `E_PHI`를 보고한다. [원자 연산 예제](../docs/usage.md#원자적-읽기의-반환값-확인하기)
 
 `io::read_line()`이 잘못된 UTF-8을 읽거나 입력 스트림에서 오류가 나면 호출 위치의 `E_RUNTIME`을 보고한다. 계약이나 `assert` 조건식에서 직접 또는 간접으로 읽으면 정적 검사에서 `E_TYPE`이 발생한다. 보호된 값을 `text::field` 등 일반 문자열 연산에 전달하면 `E_PHI`가 발생한다. [실행 중 표준 입력 읽기](../docs/usage.md#실행-중-표준-입력에서-읽기)
+
+## 프로젝트 파일과 검증 진단
+
+`.salproj`의 `entry`, `checks`, `requirements`에 오타가 있거나 같은 지시어를 두 번 쓰면 `E_PROJECT`가 선언 위치를 가리킨다. 문자열이나 주석 자체를 읽을 수 없으면 Salus 렉서의 `E_SYNTAX`가 나온다. `salus project --check 파일.salproj`로 선언만 검사하고, `salus check 파일.salproj`로 시작 소스까지 검사한다.
+
+`run`이나 `verify`가 프로젝트 선언 파일을 읽을 수 없으면 `E_PROJECT_IO`와 종료 코드 2가 나온다. `project --check`에서 파일을 열 수 없는 경우에도 종료 코드는 2다. 선언의 문법 오류, 소스의 타입 오류와 테스트 단언 실패는 1이다. `salus verify`에서 `E_TRACE_IMPLEMENTATION`이나 `E_TRACE_TEST`가 나오면 보고한 ID의 구현과 검증 함수 연결을 확인한다. `E_TEST_NONE`은 검사 대상에 실행할 테스트가 없다는 뜻이다. [재현 가능한 예제](../examples/traceability.salproj)
