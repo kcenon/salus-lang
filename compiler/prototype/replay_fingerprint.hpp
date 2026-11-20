@@ -16,6 +16,8 @@ struct Fingerprint {
 };
 
 std::string source_digest(std::string_view bytes);
+// source_digest가 만드는 형식(소문자 16진 64자리)인지 본다.
+bool is_digest(std::string_view text);
 std::string input_digest(std::string_view source_hash, std::string_view bytes);
 
 } // namespace salus::replay

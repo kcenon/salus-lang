@@ -16,7 +16,10 @@ namespace fs = std::filesystem;
 namespace {
 
 // 버전 표지를 연관 데이터로 인증한다. 다른 모든 메타데이터는 암호화된다.
-constexpr std::string_view header = "SALREC01";
+// 두 판의 머리는 길이가 같다. 각 봉투는 자기 머리를 연관 데이터로 묶으므로 머리만 바꾼 파일은 인증에 실패한다.
+constexpr std::string_view header_v1 = "SALREC01", header_v2 = "SALREC02";
+constexpr std::size_t header_size = 8;
+static_assert(header_v1.size() == header_size && header_v2.size() == header_size);
 constexpr std::size_t nonce_size = 24, mac_size = 16;
 using Key = std::array<std::uint8_t, 32>;
 using Byte = std::uint8_t;
@@ -122,6 +125,8 @@ void save_recording(const fs::path& path, const Recording& recording) {
     LocalKey key;
     key_bytes(key.bytes, false);
     auto payload = encode_recording(recording);
+    // 단일 소스와 내장 라이브러리만 쓰는 프로그램은 이전 판과 같은 v1 파일을 만든다.
+    const auto header = recording.version() == 2 ? header_v2 : header_v1;
     std::string file(header);
     if (header.size() + nonce_size + mac_size + payload.size() > max_record_file)
         throw RecordError("recording exceeds the file size limit");
@@ -138,7 +143,7 @@ void save_recording(const fs::path& path, const Recording& recording) {
 Recording load_recording(const fs::path& path) {
     Descriptor in(open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK));
     struct stat st{};
-    const auto overhead = header.size() + nonce_size + mac_size;
+    const auto overhead = header_size + nonce_size + mac_size;
     if (in.fd < 0 || fstat(in.fd, &st) < 0 || !S_ISREG(st.st_mode) ||
         st.st_size <= static_cast<off_t>(overhead) || st.st_size > static_cast<off_t>(max_record_file))
         throw RecordError("cannot read a valid recording");
@@ -147,15 +152,17 @@ Recording load_recording(const fs::path& path) {
     char trailing;
     ssize_t extra;
     do { extra = read(in.fd, &trailing, 1); } while (extra < 0 && errno == EINTR);
-    if (extra != 0 || !file.starts_with(header)) throw RecordError("invalid or unsupported recording");
+    const unsigned version = file.starts_with(header_v1) ? 1 : file.starts_with(header_v2) ? 2 : 0;
+    if (extra != 0 || !version) throw RecordError("invalid or unsupported recording");
+    const auto header = std::string_view(file).substr(0, header_size);
     LocalKey key;
     key_bytes(key.bytes, false);
-    const auto* nonce = data(file) + header.size();
+    const auto* nonce = data(file) + header_size;
     const auto* mac = nonce + nonce_size;
     std::string payload(file.size() - overhead, '\0');
     if (crypto_aead_unlock(data(payload), mac, key.bytes.data(), nonce, data(header), header.size(),
                            mac + mac_size, payload.size()) != 0) throw RecordError("recording authentication failed");
-    return decode_recording(payload);
+    return decode_recording(payload, version);
 }
 
 #else

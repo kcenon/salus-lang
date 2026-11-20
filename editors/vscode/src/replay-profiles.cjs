@@ -31,6 +31,19 @@ function readConfigPath(value, folder) {
 const validReportPath = (value, encoding) => typeof value === "string" && value.length > 0 &&
   (encoding === undefined || (encoding === "hex" && /^(?:[0-9a-f]{2})+$/.test(value)));
 
+// salus replay --info가 보고한 기록의 재생 방식이다. 형식에 맞지 않는 메타데이터는 undefined다.
+//   "debug"    v1 기록. 디버거에서 재생한다.
+//   "reloaded" 핫 리로드했거나 중도 종료한 v1 세션. 결정적 재생에서 제외한다.
+//   "run"      로컬 모듈을 연결한 v2 기록. 디버거 없이(noDebug) 작업 터미널에서 재생한다.
+// 메타데이터에는 경로·모듈 이름·입력 원문이 없으므로 소스나 입력 파일이 없어도 판단할 수 있다.
+function recordingMode(info) {
+  if (!info || typeof info !== "object" || !["external", "embedded", "empty"].includes(info.input)) return undefined;
+  if (info.version === 1) return info.replayable === false ? "reloaded" : "debug";
+  const linked = info.version === 2 && info.debugger === false && Number.isInteger(info.sources) && info.sources >= 2 &&
+    info.replayable === undefined && ["ast", "mir"].includes(info.engine) && Number.isInteger(info.events) && info.events >= 0;
+  return linked ? "run" : undefined;
+}
+
 // 문자마다 따로 디코딩하므로 ignoreBOM이 없으면 이름 어디에 있든 U+FEFF가 BOM으로 여겨져 사라진다.
 const strictUtf8 = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true});
 const utf8Size = lead => lead < 0x80 ? 1 : lead >= 0xc2 && lead <= 0xdf ? 2 : lead >= 0xe0 && lead <= 0xef ? 3
@@ -124,4 +137,4 @@ async function profiles(directory, include, folder) {
   return entries;
 }
 
-module.exports = { configPath, readConfigPath, validReportPath, reportFileName, makeProfile, saveRecord, removeRecord, profiles };
+module.exports = { configPath, readConfigPath, validReportPath, recordingMode, reportFileName, makeProfile, saveRecord, removeRecord, profiles };

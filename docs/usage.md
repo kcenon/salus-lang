@@ -212,7 +212,7 @@ hit {"point":"mir.drop.normal","file":1,"path":"review/g2-coverage/linked/ward/l
 
 | 경로 | 동작 |
 |---|---|
-| `debug`, `run --record`, `replay` | 디버거(DAP 포함)와 기록은 시작 소스의 경로·해시만 담는다. `--trace-mir`·`--trace-tasks` 같은 다른 옵션과 함께 줘도 시작 소스의 첫 로컬 import 행에서 거부하며 `.salrec` 파일을 만들지 않는다. 스케줄 탐색 결과는 아래처럼 `run --schedule-path`나 `build --schedule-path`로 재현한다. |
+| `debug`, `debug --record`, `replay --debug` | 디버거(DAP 포함)는 시작 소스의 행만 보여 준다. `--trace-mir`·`--trace-tasks` 같은 다른 옵션과 함께 줘도 시작 소스의 첫 로컬 import 행에서 거부하며, `.salrec` 파일·키를 만들거나 디버거 프롬프트를 열지 않는다. 디버거 없는 `run --record`와 `replay`는 [연결한 프로그램의 기록](#로컬-모듈을-가져온-프로그램의-실행-기록)으로 지원한다. 스케줄 탐색 결과는 아래처럼 `run --schedule-path`나 `build --schedule-path`로 재현한다. |
 | `repl`, `trace --impact` | 모듈을 읽지 않는다. 로컬 모듈의 함수 호출이나 타입·변형 표기(`order::Order`)가 있으면 그 위치에서 거부하며, 영향 분석 보고서는 완전하지 않은 것(`complete: false`)으로 표시한다. |
 | `inspect`(편집기 탐색·호버) | 편집 중인 파일 하나만 본다. 서명이나 필드에 다른 모듈의 타입(`order::Order`)을 쓴 파일은 선언 정보만 보이고 검사된 타입 정보는 비어 있다. 진단은 `check --stdin 저장경로`가 모듈을 읽어 보고한다. |
 
@@ -1099,7 +1099,7 @@ SALUS=./compiler/prototype/build/salus
 "$SALUS" replay timeout.salrec --debug
 ```
 
-디버거에 `continue`를 입력하면 기록한 실행을 끝까지 진행한다. 소스를 옮겼다면 `--source 새경로.sal`을 준다. 재생기는 실행 전에 소스와 입력을 검사하고, 실행 중에는 경합 시 선택한 태스크와 가상 시계의 이동을 확인한다. 끝에서는 소비한 입력과 반환값 또는 런타임 패닉 위치를 대조한다. 정상 종료는 0, 기록한 패닉은 1, 키·소스·입력·재생 불일치는 2다. 한 기록을 AST와 MIR 양쪽에서 열 수 있으며, 중단점 디버깅은 MIR을 쓴다.
+디버거에 `continue`를 입력하면 기록한 실행을 끝까지 진행한다. 소스를 옮겼다면 `--source 새경로.sal`을 준다. `--source`에 `.salproj`를 주면 그 프로젝트의 `entry`를 연다. MIR로 재생할 때 `--trace-mir`를 주면 `run --engine mir --trace-mir`와 같은 적중 줄을 표준 오류에 쓴다. AST로 재생하는 기록(`--engine ast` 또는 `--engine` 없이 AST로 기록한 파일)에 주면 사용법 오류(종료 코드 2)다. 재생기는 실행 전에 소스와 입력을 검사하고, 실행 중에는 경합 시 선택한 태스크와 가상 시계의 이동을 확인한다. 끝에서는 소비한 입력과 반환값 또는 런타임 패닉 위치를 대조한다. 정상 종료는 0, 기록한 패닉은 1, 키·소스·입력·재생 불일치는 2다. 한 기록을 AST와 MIR 양쪽에서 열 수 있으며, 중단점 디버깅은 MIR을 쓴다.
 
 | 프로그램 입력 | 기록할 때 | 다시 열 때 |
 |---|---|---|
@@ -1109,7 +1109,42 @@ SALUS=./compiler/prototype/build/salus
 
 기본 기록에는 프로그램이 읽은 바이트의 길이와 해시를 넣는다. 줄 끝의 LF·CRLF도 해시에 반영한다. 읽지 않은 뒷부분은 재생에 영향을 주지 않는다. `--embed-input`은 소비한 원문까지 암호화해 담으므로 합성 데이터에 사용한다. 임상 데이터의 형식 보존 가명화와 네이티브 실행 파일·외부 장치의 기록은 후속 범위다.
 
-`.salrec`은 파일마다 새 난수를 사용해 XChaCha20-Poly1305로 인증·암호화한다. 사용자 키는 `$XDG_STATE_HOME/salus/record.key` 또는 `~/.local/state/salus/record.key`에 처음 기록할 때 생성된다. 재생에는 같은 키가 필요하다. macOS·Linux에서 기록과 키는 소유자만 읽고 쓸 수 있게 생성하며, 기존 목적지 파일은 보존한다. 한 실행에서 소비한 입력은 최대 16 MiB, 이벤트는 최대 100만 건이다. 외부 입력 이벤트의 형식 슬롯은 v1에서 비워 둔다. [Monocypher 인증 암호화](https://monocypher.org/manual/aead)
+`.salrec`은 파일마다 새 난수를 사용해 XChaCha20-Poly1305로 인증·암호화한다. 사용자 키는 `$XDG_STATE_HOME/salus/record.key` 또는 `~/.local/state/salus/record.key`에 처음 기록할 때 생성된다. 재생에는 같은 키가 필요하다. macOS·Linux에서 기록과 키는 소유자만 읽고 쓸 수 있게 생성하며, 기존 목적지 파일은 보존한다. 한 실행에서 소비한 입력은 최대 16 MiB, 이벤트는 최대 100만 건이다. 외부 입력 이벤트의 형식 슬롯은 v1·v2에서 비워 둔다. [Monocypher 인증 암호화](https://monocypher.org/manual/aead)
+
+### 로컬 모듈을 가져온 프로그램의 실행 기록
+
+`import dose.rate;`처럼 로컬 모듈을 가져온 프로그램도 디버거 없이 기록하고 재생한다. 시작 소스 또는 `.salproj`를 주면 되고, `.salproj`가 다른 디렉터리에 있어도 프로젝트의 `entry`와 그 디렉터리(모듈 뿌리)를 쓴다. 저장소 루트에서 다음 명령을 실행한다. 기존 기록 파일은 덮어쓰지 않으므로, 기록과 적중 출력은 매번 `mktemp -d`로 만든 새 디렉터리에 둔다.
+
+```sh
+SALUS=./compiler/prototype/build/salus
+WORK="$(mktemp -d)"
+"$SALUS" run --engine mir --record "$WORK/infusion.salrec" examples/modules/infusion.salproj
+"$SALUS" replay "$WORK/infusion.salrec" --info
+"$SALUS" replay "$WORK/infusion.salrec" --engine ast
+"$SALUS" replay "$WORK/infusion.salrec" --trace-mir 2> "$WORK/hits.txt"
+```
+
+`--info`는 `{"version":2,"engine":"mir","input":"empty","events":3,"sources":6,"debugger":false}`를 쓴다. `sources`는 연결한 파일 수이고, `debugger:false`는 이 기록을 디버거로 열 수 없다는 뜻이다. 경로·모듈 이름·해시와 입력 원문은 보이지 않으며 소스나 입력 파일이 없어도 같은 결과다. AST로 재생해도 표준 출력·감사·종료 코드가 기록할 때와 같다. `"$WORK/hits.txt"`에는 `hit {"point":…,"file":0,"path":…}`처럼 파일 번호와 경로가 있는 적중 줄이 남는다.
+
+| 경우 | 결과 |
+|---|---|
+| 같은 트리를 옮기거나 시작 소스 이름을 바꿈 | `replay R.salrec --source 새위치/새이름.sal` 또는 `--source 새위치/프로젝트.salproj`로 실행한다. 진단과 적중은 새로 읽은 경로를 쓴다. 기본 위치(기록할 때의 시작 소스 절대 경로)에 파일이 없으면 `use --source FILE`을 안내하고 종료 코드 2다. |
+| 가져온 모듈을 고치거나(주석·공백 포함) 지우거나 이름을 바꿈, 새로 잘못된 소스 | 프로그램 입력을 읽거나 출력·감사를 내기 전에 `salus: replay source has changed`, 종료 코드 2다. 직접 가져오지 않고 다른 모듈을 거쳐 가져온 모듈도 같다. |
+| 가져오지 않은 `.sal` 파일을 같은 디렉터리에 추가함 | 영향이 없다. 재생기도 일반 로더처럼 `import` 선언만 따라 읽는다. |
+| `replay R.salrec --debug`, `debug --record` | 시작 소스의 첫 로컬 import에서 `E_MODULE_UNSUPPORTED`(종료 코드 1)이며 디버거 프롬프트·기록 파일을 만들지 않는다. |
+| `--input`, `--embed-input`, 입력을 읽지 않는 프로그램 | 위 표와 같다. `--info`의 `input`이 `external`·`embedded`·`empty`다. |
+
+다음 명령은 같은 트리를 위의 `"$WORK"` 안의 새 디렉터리로 복사해 재생하고, 복사본의 가져온 모듈을 바꾸면 거부되는 것을 보여 준다. 저장소의 `examples/modules`와 다른 위치의 파일은 바꾸지 않는다.
+
+```sh
+MOVED="$WORK/moved-modules"
+cp -R examples/modules "$MOVED"
+"$SALUS" replay "$WORK/infusion.salrec" --source "$MOVED/app.sal"
+printf '\n' >> "$MOVED/dose/round.sal"
+"$SALUS" replay "$WORK/infusion.salrec" --source "$MOVED/infusion.salproj"   # replay source has changed, 종료 코드 2
+```
+
+단일 소스이거나 `import std.io;`처럼 내장 라이브러리만 가져온 프로그램은 이전과 같은 v1 기록(`SALREC01`)을 만들고, 이전 판이 만든 v1 기록도 그대로 열며 디버거로 재생한다. 연결한 프로그램은 v2 기록(`SALREC02`)이다. 두 판 모두 자기 머리를 인증 데이터로 묶으므로 머리만 바꾼 파일은 `recording authentication failed`로 거부한다. v2는 암호화한 본문에 기본 시작 소스 위치, 로더가 읽은 순서의 파일 목록(0번 시작 소스와 모듈 뿌리에 대한 각 모듈의 논리 이름, 원래 바이트의 SHA-256), 모든 파일을 묶은 식별값과, 패닉이면 그 파일 번호·행·열을 담는다. 소스 원문은 어느 판에도 저장하지 않는다. 그래서 `ward/left.sal`과 `ward/right.sal`이 같은 4행 21열에서 실패해도 두 기록을 구별하고, 재생한 실패의 파일이 다르면 `outcome differs from the recording`(종료 코드 2)이다. 파일 목록은 비교에만 쓰며 그 이름으로 파일을 찾아 읽지 않는다. 목록의 개수(2–1024)·이름 모양·중복·해시 형식·실패 파일 번호가 맞지 않거나 잘린 기록은 `invalid or unsupported recording`이다. [회귀 자료](../tests/prototype/cases/recording/linked/app.sal)
 
 ## 진단의 위치를 읽고 예제 고치기
 

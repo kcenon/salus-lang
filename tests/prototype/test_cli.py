@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,51 @@ def invoke(*args):
 
 def program(body):
     return "module experiment;\nexport fn main() {\n" + body + "\n}\n"
+
+
+# ----- 실행 기록 형식의 독립 작성기 --------------------------------------------------------------
+# 컴파일러의 직렬화 코드를 쓰지 않고 문서의 형식대로 평문 페이로드를 만든다. 실제 기록을 풀어 이 값과 비교한다.
+
+RECORDING_CASES = ROOT / "tests/prototype/cases/recording"
+# 위 디렉터리의 single-v1.salrec(변경 전 컴파일러)과 linked-v2.salrec을 봉인한 합성 테스트 키다. 다른 자료를 보호하지 않는다.
+FIXTURE_KEY = bytes.fromhex("d4516c2586738bb00d5970b286a36f72f5b198b9e455009a2afbc68d5040a563")
+# 회귀 자료 linked/의 로더 순서다. ward.left가 ward.base를 먼저 가져오므로 ward.right보다 앞 번호다.
+LINKED_ORDER = [("", "app.sal"), ("ward.left", "ward/left.sal"), ("ward.base", "ward/base.sal"),
+                ("ward.right", "ward/right.sal")]
+
+
+def sha_hex(data):
+    return hashlib.sha256(data).hexdigest().encode()
+
+
+def linked_digest(texts):
+    """modules::digest와 같은 규칙이다. 파일이 하나면 그 파일의 SHA-256이다."""
+    if len(texts) == 1:
+        return sha_hex(texts[0])
+    return sha_hex(b"salus-linked-sources-v1\n" + b"".join(str(len(t)).encode() + b":" + t for t in texts))
+
+
+def record_field(data):
+    return struct.pack("<I", len(data)) + data
+
+
+def record_payload(path, texts, consumed=b"", *, sources=None, flags=0, embed=False, outcome=None, events=(),
+                   tail=None):
+    """v1(sources is None이고 소스 하나) 또는 v2 평문이다. sources는 (논리 이름, 해시) 목록이고 outcome은 바이트다."""
+    combined = linked_digest(texts)
+    plain = record_field(os.fsencode(path))
+    plain += record_field(b"v1." + combined + b"." + sha_hex(b"salus-replay-input-v1\n" + combined + consumed))
+    if sources is not None:
+        plain += struct.pack("<I", len(sources)) + b"".join(record_field(name) + digest for name, digest in sources)
+    plain += struct.pack("<BI", flags | (8 if embed else 0), len(consumed)) + (consumed if embed else b"")
+    plain += outcome if outcome is not None else struct.pack("<Bi", 1, 0)
+    plain += struct.pack("<I", len(events)) + b"".join(struct.pack("<BQQ", *event) for event in events)
+    return plain + (tail if tail is not None else struct.pack("<I", 0))
+
+
+def linked_sources(root, order=LINKED_ORDER):
+    texts = [(root / file).read_bytes() for _, file in order]
+    return texts, [(name.encode(), sha_hex(text)) for (name, _), text in zip(order, texts)]
 
 
 class PrototypeCLI(unittest.TestCase):
@@ -681,16 +727,20 @@ class PrototypeCLI(unittest.TestCase):
                                input=b"module solo;\nimport std.io;\nfn main() { io::println(1); }\n")
         self.assertEqual((plain.returncode, plain.stderr), (0, b""))
         record = root / "session.salrec"
-        # --trace-mir는 연결한 프로그램도 실행하지만, 함께 준 디버거·기록 옵션은 여전히 거부한다.
-        for args in (("debug",), ("run", "--record", record), ("debug", "--trace-mir"),
-                     ("run", "--engine", "mir", "--trace-mir", "--record", record),
+        state = root / "unused key state"
+        # --trace-mir와 디버거 없는 run --record는 연결한 프로그램도 실행하지만(v2 기록), 디버거는 여전히 거부한다.
+        # 거부할 때는 기록 파일과 키 디렉터리를 만들지 않는다.
+        for args in (("debug",), ("debug", "--trace-mir"), ("debug", "--record", record),
                      ("debug", "--trace-mir", "--record", record, "--trace-tasks")):
             with self.subTest(args=args):
                 result = subprocess.run([str(BINARY), *map(str, args), str(self.source)], capture_output=True, text=True,
-                                        stdin=subprocess.DEVNULL, timeout=10)
+                                        stdin=subprocess.DEVNULL, timeout=10,
+                                        env=dict(os.environ, XDG_STATE_HOME=str(state)))
                 self.assertEqual((result.returncode, result.stdout), (1, ""))
                 self.assertTrue(result.stderr.startswith(f"{here}:2:8: [E_MODULE_UNSUPPORTED] "), result.stderr)
+                self.assertNotIn("(salus)", result.stderr)
         self.assertFalse(record.exists())
+        self.assertFalse(state.exists())
         # 로더를 거치지 않는 REPL은 가져온 모듈의 함수를 다른 함수로 해석하지 않는다.
         repl = subprocess.run([str(BINARY), "repl", str(self.source)], input=":quit\n", capture_output=True, text=True,
                               timeout=10)
@@ -2912,6 +2962,420 @@ async fn main() {
         for tick, code in ((3, 0), (4, 2)):
             seal(self.source, [(1, tick, 0)], 7)
             self.assertEqual(self.recorded("replay", record).returncode, code)
+
+    # ----- 연결한 프로그램의 v2 실행 기록 ------------------------------------------------------------
+
+    def key_state(self, key=FIXTURE_KEY):
+        """테스트가 소유한 키를 컴파일러가 요구하는 권한으로 둔 상태 디렉터리다."""
+        state = self.source.parent / "fixture state"
+        (state / "salus").mkdir(parents=True, mode=0o700, exist_ok=True)
+        (state / "salus").chmod(0o700)
+        (state / "salus/record.key").write_bytes(key)
+        (state / "salus/record.key").chmod(0o600)
+        return state
+
+    def aead(self):
+        """Monocypher의 AEAD로 기록을 봉인·개봉한다. 머리 8바이트가 연관 데이터다."""
+        import ctypes
+        shared = self.source.with_name("monocypher.so")
+        if not shared.exists():
+            c = ROOT / "compiler/prototype/third_party/monocypher/monocypher.c"
+            subprocess.run(["cc", "-std=c99", "-shared", "-fPIC", c, "-o", shared], check=True, capture_output=True)
+        lib = ctypes.CDLL(str(shared))
+        ptr, size = ctypes.c_void_p, ctypes.c_size_t
+        for name, result in (("crypto_aead_lock", None), ("crypto_aead_unlock", ctypes.c_int)):
+            getattr(lib, name).argtypes = [ptr, ptr, ptr, ptr, ptr, size, ptr, size]
+            getattr(lib, name).restype = result
+
+        def seal(path, header, plain, key=FIXTURE_KEY):
+            nonce = os.urandom(24)
+            cipher, mac = ctypes.create_string_buffer(max(len(plain), 1)), ctypes.create_string_buffer(16)
+            lib.crypto_aead_lock(cipher, mac, key, nonce, header, len(header), plain, len(plain))
+            path.write_bytes(header + nonce + mac.raw + cipher.raw[:len(plain)])
+            path.chmod(0o600)
+
+        def unseal(path, key=FIXTURE_KEY):
+            data = path.read_bytes()
+            header, nonce, mac, cipher = data[:8], data[8:32], data[32:48], data[48:]
+            plain = ctypes.create_string_buffer(max(len(cipher), 1))
+            self.assertEqual(lib.crypto_aead_unlock(plain, mac, key, nonce, header, 8, cipher, len(cipher)), 0)
+            return header, plain.raw[:len(cipher)]
+        return seal, unseal
+
+    def linked_tree(self, where):
+        """회귀 자료 linked/(시작 소스 app.sal과 다이아몬드 import)를 where에 복사한다."""
+        shutil.copytree(RECORDING_CASES / "linked", where)
+        return where / "app.sal"
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_actual_v1_and_v2_recordings_keep_their_format_after_moving_the_sources(self):
+        state = self.key_state()
+        seal, unseal = self.aead()
+        records = self.source.parent / "records"
+        shutil.copytree(RECORDING_CASES, records, ignore=shutil.ignore_patterns("linked"))
+        # 변경 전 컴파일러가 만든 v1 기록이다. 평문은 이전 판의 필드 그대로다.
+        single = records / "single.sal"
+        header, plain = unseal(records / "single-v1.salrec")
+        path = plain[4:4 + struct.unpack_from("<I", plain)[0]]
+        self.assertEqual(header, b"SALREC01")
+        self.assertEqual(plain, record_payload(os.fsdecode(path), [single.read_bytes()], b"abc\n", embed=True,
+                                               outcome=struct.pack("<BII", 2, 7, 5), events=[(1, 2, 0)]))
+        info = self.recorded("replay", records / "single-v1.salrec", "--info", state=state)
+        self.assertEqual(json.loads(info.stdout), {"version": 1, "engine": "ast", "input": "embedded", "events": 1})
+        for engine in ("ast", "mir"):
+            again = self.recorded("replay", records / "single-v1.salrec", "--engine", engine, "--source", single,
+                                  state=state)
+            self.assertEqual((again.returncode, again.stdout, again.stderr),
+                             (1, b"read 3\n", os.fsencode(f"{single}:7:5: [E_RUNTIME] assertion failed\n")))
+        # v1 기록은 계속 디버거에서 재생한다.
+        debug = self.recorded("replay", records / "single-v1.salrec", "--debug", "--source", single,
+                              stdin=b"continue\n", state=state)
+        self.assertEqual((debug.returncode, debug.stdout), (1, b"read 3\n"), debug.stderr)
+
+        # v2 기록은 기록한 위치가 아닌 곳으로 옮긴 같은 트리에서 재생한다. 진단은 실제로 읽은 경로를 쓴다.
+        moved = self.source.parent / "옮긴 병동 트리"
+        app = self.linked_tree(moved)
+        texts, sources = linked_sources(moved)
+        header, plain = unseal(records / "linked-v2.salrec")
+        path = plain[4:4 + struct.unpack_from("<I", plain)[0]]
+        self.assertEqual(header, b"SALREC02")
+        self.assertTrue(path.endswith(b"/linked/app.sal"), path)
+        self.assertEqual(plain, record_payload(os.fsdecode(path), texts, b"four\n", sources=sources, flags=4, embed=True,
+                                               outcome=struct.pack("<BIII", 2, 1, 4, 21), events=[(1, 3, 0)]))
+        for name in (b"ward.left", b"ward.base", b"ward/", b"module", b"four", b"/linked/"):
+            self.assertNotIn(name, (records / "linked-v2.salrec").read_bytes())
+        info = self.recorded("replay", records / "linked-v2.salrec", "--info", state=state)
+        self.assertEqual((info.returncode, json.loads(info.stdout)),
+                         (0, {"version": 2, "engine": "mir", "input": "embedded", "events": 1, "sources": 4,
+                              "debugger": False}))
+        left = moved / "ward/left.sal"
+        for engine in ("ast", "mir", None):
+            args = ["--engine", engine] if engine else []
+            again = self.recorded("replay", records / "linked-v2.salrec", *args, "--source", app, state=state)
+            self.assertEqual((again.returncode, again.stdout, again.stderr),
+                             (1, b"read 4\n", os.fsencode(f"audit:read 4\n{left}:4:21: [E_RUNTIME] i32 division by zero\n")))
+        # ward.left와 ward.right는 같은 행·열에서 실패한다. 파일 번호만 바꾼 기록은 다른 결과로 거부한다.
+        other = records / "right.salrec"
+        seal(other, b"SALREC02", plain.replace(struct.pack("<BIII", 2, 1, 4, 21), struct.pack("<BIII", 2, 3, 4, 21)))
+        swapped = self.recorded("replay", other, "--source", app, state=state)
+        self.assertEqual(swapped.returncode, 2)
+        self.assertIn(b"outcome differs from the recording", swapped.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_linked_recordings_replay_success_and_panics_across_engines(self):
+        app = self.linked_tree(self.source.parent / "linked")
+        fixture = self.source.with_name("consumed.txt")
+        for data, panic in ((b"synthetic-long\n", None), (b"synthetic\n", "right"), (b"four\n", "left")):
+            for original, other in (("ast", "mir"), ("mir", "ast")):
+                with self.subTest(data=data, engine=original):
+                    record = self.source.with_name(f"{panic}-{original}.salrec")
+                    args = ["--engine", original, "--trace-result", "--trace-tasks"]
+                    baseline = self.recorded("run", *args, app, stdin=data + b"unused tail")
+                    first = self.recorded("run", "--record", record, *args, app, stdin=data + b"unused tail")
+                    self.assertEqual((first.returncode, first.stdout, first.stderr),
+                                     (baseline.returncode, baseline.stdout, baseline.stderr))
+                    self.assertEqual(first.returncode, 1 if panic else 0)
+                    if panic:
+                        where = os.fsencode(f"{app.parent / 'ward' / panic}.sal:4:21: [E_RUNTIME] ")
+                        self.assertIn(where, first.stderr)
+                    self.assertEqual(record.read_bytes()[:8], b"SALREC02")
+                    self.assertEqual(record.stat().st_mode & 0o777, 0o600)
+                    meta = json.loads(self.recorded("replay", record, "--info").stdout)
+                    self.assertEqual(meta, {"version": 2, "engine": original, "input": "external", "events": 1,
+                                            "sources": 4, "debugger": False})
+                    missing = self.recorded("replay", record, "--engine", other)
+                    self.assertEqual((missing.returncode, missing.stdout), (2, b""))
+                    self.assertIn(b"--input FILE", missing.stderr)
+                    fixture.write_bytes(data + b"a different unused tail")
+                    for engine in (["--engine", other], []):
+                        again = self.recorded("replay", record, *engine, "--input", fixture, "--trace-result",
+                                              "--trace-tasks")
+                        self.assertEqual((again.returncode, again.stdout, again.stderr),
+                                         (baseline.returncode, baseline.stdout, baseline.stderr))
+                    fixture.write_bytes(b"x" + data)
+                    changed = self.recorded("replay", record, "--input", fixture)
+                    self.assertEqual((changed.returncode, changed.stdout, changed.stderr),
+                                     (2, b"", b"salus: replay input has changed\n"))
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_linked_replay_refuses_edited_or_missing_modules_before_any_effect(self):
+        app = self.linked_tree(self.source.parent / "linked")
+        ward = app.parent / "ward"
+        record = self.source.with_name("diamond.salrec")
+        first = self.recorded("run", "--record", record, "--embed-input", app, stdin=b"synthetic-long\n")
+        self.assertEqual((first.returncode, first.stdout), (0, b"read 14\n20\n40\n"), first.stderr)
+        base, left, right = (ward / n for n in ("base.sal", "left.sal", "right.sal"))
+        originals = {path: path.read_bytes() for path in (app, base, left, right)}
+
+        def restore():
+            if (app.parent / "moved ward").exists():
+                (app.parent / "moved ward").rename(ward)
+            for path, data in originals.items():
+                path.write_bytes(data)
+        mutations = {
+            "transitive edit": lambda: base.write_bytes(originals[base].replace(b"n * 2", b"n * 3")),
+            "comment only": lambda: left.write_bytes(originals[left] + b"// edited\n"),
+            "root edit": lambda: app.write_bytes(originals[app] + b"\n"),
+            "removed transitive": base.unlink,
+            "newly invalid": lambda: base.write_bytes(b"module ward.base;\nexport fn scale(\n"),
+            "module renamed": lambda: (left.write_bytes(originals[right]), right.write_bytes(originals[left])),
+            "directory moved": lambda: ward.rename(app.parent / "moved ward"),
+        }
+        for label, mutate in mutations.items():
+            mutate()
+            for engine in ("ast", "mir"):
+                with self.subTest(label=label, engine=engine):
+                    refused = self.recorded("replay", record, "--engine", engine, "--trace-tasks")
+                    self.assertEqual((refused.returncode, refused.stdout, refused.stderr),
+                                     (2, b"", b"salus: replay source has changed\n"))
+            restore()
+        # 가져오지 않은 파일은 로더가 읽지 않으므로 기록의 프로그램을 바꾸지 않는다.
+        (ward / "unused.sal").write_text("module ward.unused;\nthis is not Salus\n", encoding="utf-8")
+        again = self.recorded("replay", record)
+        self.assertEqual((again.returncode, again.stdout, again.stderr), (0, first.stdout, first.stderr))
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_linked_recording_from_a_nested_project_replays_a_moved_and_renamed_entry(self):
+        project = self.source.parent / "project"
+        app = self.linked_tree(project / "src")
+        manifest = project / "병동.salproj"
+        manifest.write_text('entry "src/app.sal";\nchecks "src";\n', encoding="utf-8")
+        record = self.source.with_name("project.salrec")
+        first = self.recorded("run", "--record", record, "--embed-input", manifest, stdin=b"synthetic\n")
+        left_dir = project / "src/ward"
+        self.assertEqual((first.returncode, first.stdout), (1, b"read 9\n40\n"))
+        self.assertEqual(first.stderr, os.fsencode(f"audit:read 9\n{left_dir}/right.sal:4:21: [E_RUNTIME] "
+                                                   "i32 division by zero\n"))
+        for args in ([], ["--source", manifest], ["--source", app]):
+            again = self.recorded("replay", record, *args)
+            self.assertEqual((again.returncode, again.stdout, again.stderr), (1, first.stdout, first.stderr))
+        moved = self.source.parent / "다른 위치/project copy"
+        moved.parent.mkdir()
+        project.rename(moved)
+        renamed = moved / "src/renamed entry.sal"
+        (moved / "src/app.sal").rename(renamed)
+        (moved / "병동.salproj").write_text('entry "src/renamed entry.sal";\n', encoding="utf-8")
+        lost = self.recorded("replay", record)
+        self.assertEqual((lost.returncode, lost.stdout), (2, b""))
+        self.assertIn(b"use --source FILE", lost.stderr)
+        expected = os.fsencode(f"audit:read 9\n{moved}/src/ward/right.sal:4:21: [E_RUNTIME] i32 division by zero\n")
+        for source in (renamed, moved / "병동.salproj"):
+            again = self.recorded("replay", record, "--engine", "mir", "--source", source)
+            self.assertEqual((again.returncode, again.stdout, again.stderr), (1, first.stdout, expected))
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_linked_recording_keeps_schedules_clock_and_input_modes(self):
+        root = self.source.parent
+        self.modules({"care/counter.sal": "module care.counter;\nfn increment(cell: AtomicI32) {\n"
+                      "    let previous = cell.load();\n    cell.store(previous + 1);\n}\n"
+                      "export async fn update(cell: AtomicI32) {\n    increment(cell);\n}\n"})
+        self.write("module race;\nimport care.counter;\nexport async fn main() -> i32 {\n"
+                   "    let cell = AtomicI32::new(0);\n    task::scope(async |s| {\n"
+                   "        s.spawn(counter::update(cell));\n        s.spawn(counter::update(cell));\n    }).await;\n"
+                   "    time::sleep_until(2).await;\n    cell.load()\n}\n")
+        for policy in ("receiver-first", "sender-first", "deadline-first", "store-first", "load-first"):
+            for original, other in (("ast", "mir"), ("mir", "ast")):
+                with self.subTest(policy=policy, engine=original):
+                    record = root / f"{policy}-{original}.salrec"
+                    args = ["--engine", original, "--schedule", policy, "--trace-tasks", "--trace-result"]
+                    baseline = self.recorded("run", *args, self.source)
+                    first = self.recorded("run", "--record", record, *args, self.source, stdin=b"never read")
+                    self.assertEqual((first.returncode, first.stdout, first.stderr),
+                                     (0, baseline.stdout, baseline.stderr))
+                    meta = json.loads(self.recorded("replay", record, "--info").stdout)
+                    self.assertEqual((meta["version"], meta["input"], meta["sources"]), (2, "empty", 2))
+                    self.assertGreaterEqual(meta["events"], 2)  # 태스크 배정과 가상 시계다.
+                    again = self.recorded("replay", record, "--engine", other, "--trace-tasks", "--trace-result")
+                    self.assertEqual((again.returncode, again.stdout, again.stderr), (0, b"", baseline.stderr))
+        # 포함한 입력은 기록에 원문 한 번, 외부 입력은 해시만 남는다. 어느 쪽도 원문이 평문으로 보이지 않는다.
+        app = self.linked_tree(root / "linked")
+        secret = "합성 입력 값😀".encode() + b"\n"
+        fixture = root / "fixture.in"
+        fixture.write_bytes(secret)
+        embedded, external = root / "embedded.salrec", root / "external.salrec"
+        for record, extra in ((embedded, ["--embed-input"]), (external, [])):
+            made = self.recorded("run", "--record", record, *extra, "--input", fixture, app)
+            self.assertEqual(made.returncode, 0, made.stderr)  # 21바이트 입력이므로 두 모듈 모두 0으로 나누지 않는다.
+            self.assertNotIn(secret.rstrip(), record.read_bytes())
+        self.assertEqual(embedded.stat().st_size - external.stat().st_size, len(secret))
+        self.assertEqual(json.loads(self.recorded("replay", embedded, "--info").stdout)["input"], "embedded")
+        self.assertEqual(json.loads(self.recorded("replay", external, "--info").stdout)["input"], "external")
+        fixture.unlink()
+        plain = self.recorded("run", app, stdin=secret)
+        for record, args in ((embedded, []), (external, ["--input", root / "again.in"])):
+            (root / "again.in").write_bytes(secret)
+            again = self.recorded("replay", record, *args, stdin=b"unrelated terminal input")
+            self.assertEqual((again.returncode, again.stdout, again.stderr), (plain.returncode, plain.stdout, plain.stderr))
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_linked_recording_traces_mir_hits_and_rejects_debugging_and_ambiguous_options(self):
+        root = self.source.parent
+        app = self.linked_tree(root / "linked")
+        fixture = root / "input.txt"
+        fixture.write_bytes(b"synthetic-long\n")
+        baseline = self.recorded("run", "--engine", "mir", "--trace-mir", "--input", fixture, app)
+        hits, other = self.linked_hits(baseline.stderr.decode())
+        self.assertEqual(other, ["audit:read 14"])
+        self.assertEqual({path for _, _, path, _, _ in hits}, {str(app.parent / f) for _, f in LINKED_ORDER})
+        mir_record, ast_record = root / "mir.salrec", root / "ast.salrec"
+        first = self.recorded("run", "--record", mir_record, "--engine", "mir", "--trace-mir", "--input", fixture, app)
+        self.assertEqual((first.returncode, first.stdout, first.stderr), (0, baseline.stdout, baseline.stderr))
+        self.assertEqual(self.recorded("run", "--record", ast_record, "--input", fixture, app).returncode, 0)
+        for record, engine in ((mir_record, []), (ast_record, ["--engine", "mir"])):
+            again = self.recorded("replay", record, *engine, "--trace-mir", "--input", fixture)
+            self.assertEqual((again.returncode, again.stdout, again.stderr), (0, baseline.stdout, baseline.stderr))
+        # 옮긴 트리에서는 적중 줄의 경로도 실제로 읽은 파일이다.
+        moved = root / "moved"
+        app.parent.rename(moved)
+        again = self.recorded("replay", mir_record, "--trace-mir", "--input", fixture, "--source", moved / "app.sal")
+        hits, _ = self.linked_hits(again.stderr.decode())
+        self.assertEqual({path for _, _, path, _, _ in hits}, {str(moved / f) for _, f in LINKED_ORDER})
+        moved.rename(app.parent)
+        # AST 재생의 --trace-mir와 섞어 쓸 수 없는 옵션은 기록을 열기 전이나 실행 전에 사용법 오류다.
+        for args in ((ast_record, "--trace-mir"), (mir_record, "--engine", "ast", "--trace-mir"),
+                     (mir_record, "--trace-mir", "--trace-mir"), (mir_record, "--info", "--trace-mir"),
+                     (mir_record, "--editor")):
+            with self.subTest(args=args):
+                bad = self.recorded("replay", *args, "--input", fixture)
+                self.assertEqual((bad.returncode, bad.stdout), (2, b""))
+                self.assertIn(b"usage:", bad.stderr)
+        # 단일 소스 v1 기록도 MIR 재생에서 적중을 쓴다.
+        self.write(program("io::println(1 + 2);"))
+        single = root / "single.salrec"
+        self.assertEqual(self.recorded("run", "--record", single, "--engine", "mir", self.source).returncode, 0)
+        self.assertEqual(single.read_bytes()[:8], b"SALREC01")
+        expected = self.recorded("run", "--engine", "mir", "--trace-mir", self.source)
+        replayed = self.recorded("replay", single, "--trace-mir")
+        self.assertEqual((replayed.returncode, replayed.stdout, replayed.stderr), (0, b"3\n", expected.stderr))
+        # 연결한 프로그램의 디버거는 기록 파일·키·프롬프트를 만들기 전에 시작 소스의 첫 로컬 import에서 거부한다.
+        fresh = root / "fresh state"
+        target = root / "debug.salrec"
+        for args in (("debug", "--record", target, app), ("debug", "--record", target, "--embed-input", app),
+                     ("replay", mir_record, "--debug"), ("replay", mir_record, "--debug", "--trace-mir")):
+            with self.subTest(args=args):
+                state = fresh if args[0] == "debug" else None
+                refused = self.recorded(*args, stdin=b"continue\n", state=state)
+                self.assertEqual((refused.returncode, refused.stdout), (1, b""))
+                self.assertTrue(refused.stderr.startswith(os.fsencode(f"{app}:2:8: [E_MODULE_UNSUPPORTED] ")),
+                                refused.stderr)
+                self.assertNotIn(b"(salus)", refused.stderr)
+        self.assertFalse(target.exists())
+        self.assertFalse(fresh.exists())
+        # 탐색과 경로 재현은 기록과 함께 쓰지 않는다(이전과 같다).
+        for flags in (["--explore-schedules"], ["--schedule-path", "v1"]):
+            self.assertEqual(self.recorded("run", "--record", target, *flags, app).returncode, 2)
+        self.assertFalse(target.exists())
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_linked_recording_rejects_malformed_manifests_and_foreign_envelopes(self):
+        state = self.key_state()
+        seal, _ = self.aead()
+        app = self.linked_tree(self.source.parent / "linked")
+        texts, sources = linked_sources(app.parent)
+        record = self.source.with_name("crafted.salrec")
+        ok = dict(flags=4, embed=True, events=[(1, 3, 0)], outcome=struct.pack("<Bi", 1, 14))
+
+        def replay(header, plain):
+            seal(record, header, plain)
+            return self.recorded("replay", record, state=state)
+        good = replay(b"SALREC02", record_payload(app, texts, b"synthetic-long\n", sources=sources, **ok))
+        self.assertEqual((good.returncode, good.stdout, good.stderr), (0, b"read 14\n20\n40\n", b"audit:read 14\n"))
+        digest = sources[1][1]
+        bad_sources = {
+            "no entry": sources[1:2], "entry only": sources[:1], "named entry": [(b"app", sources[0][1])] + sources[1:],
+            "duplicate": sources + [sources[1]], "uppercase digest": sources[:1] + [(b"ward.left", digest.upper())] + sources[2:],
+        }
+        for name in (b"", b"std.io", b"med.dose", b"ward..left", b"ward/left", b"../ward", b"ward.left\x00",
+                     b"1ward", b"ward.", b".ward", b"ward-left", b"a" * 4097, "병동".encode()):
+            bad_sources[repr(name[:12])] = sources[:1] + [(name, digest)] + sources[2:]
+        for label, rows in bad_sources.items():
+            with self.subTest(label=label):
+                bad = replay(b"SALREC02", record_payload(app, texts, b"synthetic-long\n", sources=rows, **ok))
+                self.assertEqual((bad.returncode, bad.stdout, bad.stderr),
+                                 (2, b"", b"salus: invalid or unsupported recording\n"))
+        valid = record_payload(app, texts, b"synthetic-long\n", sources=sources, **ok)
+        head = valid.index(struct.pack("<I", 4) + record_field(b""))
+        for label, plain in {
+                "count beyond the bytes": valid[:head] + struct.pack("<I", 1024) + valid[head + 4:],
+                "count beyond the limit": valid[:head] + struct.pack("<I", 1025) + valid[head + 4:],
+                "huge count": valid[:head] + struct.pack("<I", 0xFFFFFFFF) + valid[head + 4:],
+                "huge name": valid[:head + 4] + struct.pack("<I", 0xFFFFFFF0) + valid[head + 8:],
+                "failure file out of range": record_payload(app, texts, b"four\n", sources=sources, flags=4,
+                                                           embed=True, outcome=struct.pack("<BIII", 2, 4, 4, 21)),
+                "zero failure line": record_payload(app, texts, b"four\n", sources=sources, flags=4, embed=True,
+                                                   outcome=struct.pack("<BIII", 2, 1, 0, 21)),
+                "huge failure line": record_payload(app, texts, b"four\n", sources=sources, flags=4, embed=True,
+                                                   outcome=struct.pack("<BIII", 2, 1, 2 ** 31, 21)),
+                "reload flag": record_payload(app, texts, b"synthetic-long\n", sources=sources, **{**ok, "flags": 4 | 16}),
+                "interrupted flag": record_payload(app, texts, b"synthetic-long\n", sources=sources,
+                                                  **{**ok, "flags": 4 | 32}),
+                "trailing byte": valid + b"\0", "truncated": valid[:-1],
+                "reserved count": valid[:-4] + struct.pack("<I", 1)}.items():
+            with self.subTest(label=label):
+                bad = replay(b"SALREC02", plain)
+                self.assertEqual((bad.returncode, bad.stdout, bad.stderr),
+                                 (2, b"", b"salus: invalid or unsupported recording\n"))
+        # 각 판의 머리는 그 판의 페이로드만 받는다. 정상 형식의 v1 평문을 v2 머리로 봉인해도 거부한다.
+        single = self.source
+        self.write(program("io::println(5);"))
+        v1 = record_payload(single, [single.read_bytes()], outcome=struct.pack("<B", 0))
+        self.assertEqual(replay(b"SALREC01", v1).stdout, b"5\n")
+        for header, plain in ((b"SALREC01", valid), (b"SALREC02", v1), (b"SALREC03", valid)):
+            bad = replay(header, plain)
+            self.assertEqual((bad.returncode, bad.stdout, bad.stderr), (2, b"", b"salus: invalid or unsupported recording\n"))
+        # 형식은 맞지만 로더가 읽은 목록과 다른 기록(순서를 바꾼 목록)은 바뀐 소스로 거부한다.
+        reordered = record_payload(app, texts, b"synthetic-long\n", sources=[sources[0], sources[3], sources[2], sources[1]], **ok)
+        bad = replay(b"SALREC02", reordered)
+        self.assertEqual((bad.returncode, bad.stdout, bad.stderr), (2, b"", b"salus: replay source has changed\n"))
+        # 실제 봉투의 머리만 바꾸거나 다른 키로 열면 인증 단계에서 거부한다.
+        actual = self.source.with_name("actual.salrec")
+        self.assertEqual(self.recorded("run", "--record", actual, "--embed-input", app, stdin=b"synthetic-long\n",
+                                       state=state).returncode, 0)
+        data = actual.read_bytes()
+        for forged, message in ((b"SALREC01" + data[8:], b"authentication failed"),
+                                (data[:-1] + bytes([data[-1] ^ 1]), b"authentication failed"),
+                                (data[:60], b"authentication failed"), (data[:40], b"cannot read a valid recording")):
+            record.write_bytes(forged)
+            bad = self.recorded("replay", record, state=state)
+            self.assertEqual((bad.returncode, bad.stdout), (2, b""))
+            self.assertIn(message, bad.stderr)
+        wrong = self.recorded("replay", actual, state=self.source.parent / "other state")
+        self.assertEqual((wrong.returncode, wrong.stdout), (2, b""))
+        # --info는 소스·입력 없이도 같은 메타데이터만 보여 준다. 경로와 모듈 이름은 없다.
+        shutil.rmtree(app.parent)
+        info = self.recorded("replay", actual, "--info", state=state)
+        self.assertEqual(json.loads(info.stdout), {"version": 2, "engine": "ast", "input": "embedded", "events": 1,
+                                                   "sources": 4, "debugger": False})
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_recordings_keep_existing_destinations_and_v1_for_single_sources(self):
+        state = self.key_state()
+        _, unseal = self.aead()
+        app = self.linked_tree(self.source.parent / "linked")
+        kept = self.source.with_name("kept.salrec")
+        kept.write_bytes(b"previous contents")
+        kept.chmod(0o640)
+        link = self.source.with_name("link.salrec")
+        link.symlink_to(self.source.with_name("nowhere"))
+        for target in (kept, link):
+            refused = self.recorded("run", "--record", target, app, stdin=b"synthetic-long\n", state=state)
+            self.assertEqual((refused.returncode, refused.stdout, refused.stderr),
+                             (2, b"", b"salus: recording already exists; choose a new filename\n"))
+        self.assertEqual((kept.read_bytes(), kept.stat().st_mode & 0o777), (b"previous contents", 0o640))
+        self.assertFalse(self.source.with_name("nowhere").exists())
+        # 소스 하나이거나 내장 라이브러리만 가져오는 프로그램은 이전 판과 같은 v1 평문을 만든다.
+        for header in ("", "import std.io;\n"):
+            with self.subTest(header=header):
+                self.write("module solo;\n" + header + "fn main() -> i32 {\n    io::println(1);\n    7\n}\n")
+                record = self.source.with_name(f"solo{len(header)}.salrec")
+                self.assertEqual(self.recorded("run", "--record", record, "--engine", "mir", self.source,
+                                               state=state).returncode, 0)
+                magic, plain = unseal(record)
+                self.assertEqual(magic, b"SALREC01")
+                self.assertEqual(plain, record_payload(self.source.absolute(), [self.source.read_bytes()], flags=4,
+                                                       outcome=struct.pack("<Bi", 1, 7)))
+                info = json.loads(self.recorded("replay", record, "--info", state=state).stdout)
+                self.assertEqual(info, {"version": 1, "engine": "mir", "input": "empty", "events": 0})
 
     def test_exploration_finds_a_lost_update_and_replays_it_on_all_three_engines(self):
         source = ROOT / "examples/lost_update.sal"

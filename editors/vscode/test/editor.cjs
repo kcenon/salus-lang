@@ -949,6 +949,7 @@ async function checkRunAndBuild(vscode, work, extension) {
     assert.match(pinned.name, /패닉/);
   }
   await checkRecording(vscode, work, compiler);
+  await checkLinkedRecording(vscode, work, compiler);
   await checkHotReload(vscode, work, compiler);
   await checkDataBreakpoints(vscode, work);
 }
@@ -1134,6 +1135,79 @@ async function checkRecording(vscode, work, compiler, reopen = false) {
     vscode.debug.removeBreakpoints([bp]);
     tracker.dispose();
     terminating.dispose();
+  }
+}
+
+// 로컬 모듈을 연결한 프로그램의 v2 기록은 실제 명령 경로에서 디버거 없이 재생한다. .salproj를 연 상태에서도
+// 프로젝트의 entry를 시작 소스로 쓰고, 프로그램의 종료 코드와 소스 변경 거부가 디버그 세션의 exited로 전달된다.
+async function checkLinkedRecording(vscode, work, compiler) {
+  const dir = path.join(work, "병동 기록");
+  fs.cpSync(path.join(repo, "tests/prototype/cases/recording/linked"), path.join(dir, "src"), { recursive: true });
+  const project = vscode.Uri.file(path.join(dir, "병동.salproj"));
+  fs.writeFileSync(project.fsPath, 'entry "src/app.sal";\n');
+  const entry = path.join(dir, "src", "app.sal");
+  const input = vscode.Uri.file(path.join(dir, "합성 입력.txt"));
+  const embedded = vscode.Uri.file(path.join(dir, "포함.salrec"));
+  const external = vscode.Uri.file(path.join(dir, "외부.salrec"));
+  fs.writeFileSync(input.fsPath, "synthetic-long\n");
+  await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(project));
+  // 앞선 검사가 남긴 run.engine에 기대지 않는다. 기록마다 엔진을 명시해 recordRun이 .salproj와 entry 범위의
+  // 실효 설정을 따르는지 두 엔진으로 확인하고, 바꾼 범위의 원래 값은 실패해도 되돌린다.
+  const run = vscode.workspace.getConfiguration("salus.run", project);
+  const scope = vscode.workspace.workspaceFolders?.length ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+  const scoped = () => scope === vscode.ConfigurationTarget.Workspace ? run.inspect("engine")?.workspaceValue : run.inspect("engine")?.globalValue;
+  const previous = scoped();
+  async function record(engine, file, options) {
+    await run.update("engine", engine, scope);
+    for (const uri of [project, vscode.Uri.file(entry)])
+      assert.equal(vscode.workspace.getConfiguration("salus.run", uri).get("engine"), engine);
+    await vscode.commands.executeCommand("salus.recordRun", project, { file, input, ...options });
+    await until(`linked ${engine} recording published`, () => fs.existsSync(file.fsPath));
+  }
+  try {
+    await record("ast", embedded, { embedInput: true });
+    fs.writeFileSync(input.fsPath, "synthetic\n");
+    await record("mir", external, {});
+  } finally {
+    await run.update("engine", previous, scope);
+  }
+  assert.equal(scoped(), previous);
+  for (const [file, engine, kind] of [[embedded, "ast", "embedded"], [external, "mir", "external"]]) {
+    assert.deepEqual(JSON.parse(execFileSync(compiler, ["replay", file.fsPath, "--info"], {encoding: "utf8"})),
+      { version: 2, engine, input: kind, events: 1, sources: 4, debugger: false });
+  }
+  const sessions = [];
+  const tracker = vscode.debug.registerDebugAdapterTrackerFactory("salus", {
+    createDebugAdapterTracker(session) {
+      const messages = [];
+      sessions.push({ session, messages });
+      return { onDidSendMessage: m => messages.push(m) };
+    }
+  });
+  async function replay(uri, supplied) {
+    const index = sessions.length;
+    await vscode.commands.executeCommand("salus.replayRecording", uri, supplied);
+    await until("linked replay exit", () => sessions[index]?.messages.some(m => m.event === "exited") &&
+      sessions[index].messages.some(m => m.event === "terminated"));
+    const { session, messages } = sessions[index];
+    assert.equal(session.configuration.noDebug, true);
+    assert.equal(session.configuration.program, entry);
+    assert.equal(session.configuration.stopOnEntry, undefined);
+    assert.ok(!messages.some(m => m.event === "stopped"), "linked replay must not stop in a debugger");
+    return messages.find(m => m.event === "exited").body.exitCode;
+  }
+  const base = path.join(dir, "src", "ward", "base.sal");
+  const original = fs.readFileSync(base);
+  try {
+    assert.equal(await replay(project, { file: embedded }), 0);
+    // 외부 입력 기록은 원래 입력으로 같은 패닉(ward/right.sal)을 재현한다.
+    assert.equal(await replay(vscode.Uri.file(entry), { file: external, input }), 1);
+    // 가져온 모듈을 고치면 프로그램 효과 없이 재생을 거부한다(종료 코드 2).
+    fs.writeFileSync(base, original.toString().replace("n * 2", "n * 3"));
+    assert.equal(await replay(project, { file: embedded }), 2);
+  } finally {
+    fs.writeFileSync(base, original);
+    tracker.dispose();
   }
 }
 
@@ -1573,7 +1647,7 @@ if (require.main === module) {
       "--salus", settings["salus.lint.compilerPath"], "--reviewed", path.join(work, "reviewed"), "--require-pass"]);
     assert.equal(fs.readFileSync(path.join(work, "passed"), "utf8"), require("../package.json").version);
     assert.equal(fs.readFileSync(path.join(work, "reopened"), "utf8"), "passed");
-    console.log("Salus Test Explorer, formatting, navigation, lint, interactive REPL, AST/MIR execution, native builds, launch profiles, encrypted record/replay, hot reload, data breakpoints and MIR debugging passed in the VS Code extension host.");
+    console.log("Salus Test Explorer, formatting, navigation, lint, interactive REPL, AST/MIR execution, native builds, launch profiles, encrypted record/replay (v1 debugger and linked v2 noDebug), hot reload, data breakpoints and MIR debugging passed in the VS Code extension host.");
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

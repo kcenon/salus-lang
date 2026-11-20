@@ -69,7 +69,7 @@ constexpr std::string_view usage_text =
     "       salus run [--engine ast|mir] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE\n"
     "       salus run [--engine ast|mir] --explore-schedules [--max-schedules N] [--schedule-depth N] [--input FILE] FILE\n"
     "       salus run --record SESSION.salrec [--embed-input] [--input FILE] [--engine ast|mir] [--schedule ORDER] FILE\n"
-    "       salus replay SESSION.salrec [--source FILE] [--input FILE] [--debug [--editor] | --engine ast|mir]\n"
+    "       salus replay SESSION.salrec [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] | --engine ast|mir] [--trace-mir]\n"
     "       salus replay SESSION.salrec --info\n"
     "       salus emit-llvm [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE\n"
     "       salus build -o OUTPUT [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE\n"
@@ -107,12 +107,15 @@ constexpr std::string_view usage_text =
     "         --expect-replay ID checks those bytes when reproducing a --schedule-path\n"
     "         --input FILE supplies program input to run/debug; exploration and path replay default to empty input\n"
     "         --record saves an encrypted actual run; --embed-input includes the consumed fixture bytes\n"
+    "         a program that imports local modules is saved as a version 2 recording of every linked file\n"
     "         deadline-first keeps the parent running at spawn and expires deadlines on ties\n"
     "         store-first queues children in order, load-first queues the newest child first\n"
     "         --trace-tasks writes scheduler events to standard error\n"
     "         --trace-result writes the successful return value of main to standard error\n"
     "  replay  checks the source and input, then reproduces the recorded dispatches, clock and outcome\n"
     "         --info prints the engine, input mode and event count as JSON without running the program\n"
+    "         --source FILE reads a moved entry (its directory is the module root); a .salproj selects its entry\n"
+    "         --trace-mir writes MIR hits when the replay engine is MIR; --debug needs a single-source recording\n"
     "  emit-llvm  write LLVM IR lowered from checked MIR to standard output\n"
     "  build  compile the same MIR to a host executable using clang++ (SALUS_CLANGXX overrides it)\n"
     "         --sanitize-native marks LLVM functions for ASan and links the ASan/UBSan runtime from make sanitized-runtime\n"
@@ -254,8 +257,8 @@ int explore_schedules(const std::vector<salus::modules::File>& files, const Comm
     }
     std::cout << ']';
     if (!fingerprint.empty()) std::cout << ",\"fingerprint\":\"" << fingerprint << '"';
-    // 로컬 모듈을 연결한 프로그램임을 실패 위치와 상관없이 알린다. salus debug와 실행 기록은 시작 소스 하나만
-    // 다루므로 이 경로는 디버거로 재현할 수 없고, 같은 경로·지문을 salus run --schedule-path로 재현한다.
+    // 로컬 모듈을 연결한 프로그램임을 실패 위치와 상관없이 알린다. salus debug는 시작 소스 하나만 다루므로
+    // 이 경로는 디버거로 재현할 수 없고, 같은 경로·지문을 salus run --schedule-path로 재현한다.
     // 단일 소스 프로그램의 보고서에는 이 필드가 없다. UTF-8이 아닌 경로 바이트는 적중 줄과 같은 16진 표기다.
     const bool linked = files.size() > 1;
     if (linked) {
@@ -276,16 +279,17 @@ int explore_schedules(const std::vector<salus::modules::File>& files, const Comm
     return failure ? exit_diagnosed : limited ? exit_limited : exit_ok;
 }
 
-// 아직 가져온 모듈의 파일을 구별하지 못하는 경로다. 기록·재생은 시작 소스 하나의 해시와 경로만 저장하고,
-// 디버거는 시작 소스의 행만 보여 준다. 다른 옵션(--trace-mir 등)과 함께 써도 이 두 경로는 거부한다.
+// 아직 가져온 모듈의 파일을 구별하지 못하는 경로다. 디버거는 시작 소스의 행만 보여 주므로 salus debug,
+// debug --record와 replay --debug는 다른 옵션(--trace-mir 등)과 함께 써도 거부한다. 기록 파일을 만들거나
+// 디버거 프롬프트를 열기 전에 시작 소스의 첫 로컬 import에서 보고한다.
+// 디버거 없는 run --record와 replay는 연결한 모든 파일을 v2 기록으로 식별한다(recording.hpp).
 // --trace-mir 자체는 연결한 프로그램에서 파일 번호와 경로가 있는 JSON 적중 줄을 쓴다(trace_hit.hpp).
 void reject_linked(const salus::Program& program, const Command& command, bool playback) {
-    std::string what;
-    if (command.record || playback)
-        what = "--record and replay identify only the entry source; run the program without --record";
-    else if (command.action == Action::Debug)
-        what = "salus debug shows only the entry source; use salus run --engine mir to execute the same MIR";
-    else return;
+    if (command.action != Action::Debug) return;
+    const std::string what = playback
+        ? "replay --debug shows only the entry source; replay the recording without --debug"
+        : "salus debug shows only the entry source; use salus run --engine mir to execute the same MIR "
+          "(add --record to save the run)";
     throw salus::Diagnostic{*salus::modules::first_local_import(program), "E_MODULE_UNSUPPORTED",
                             "this program imports local modules, which this command does not support yet: " + what};
 }
@@ -296,9 +300,10 @@ void reject_linked(const salus::Program& program, const Command& command, bool p
 // 모듈 디렉터리가 없다는 뜻이며, 현재 작업 디렉터리를 대신 쓰지 않고 로컬 import를 거부한다.
 int compile(const std::string& path, const std::string& source, const Command& command, const char* driver,
             salus::replay::Recording* playback = nullptr, bool from_stdin = false) {
-    std::vector<salus::modules::File> files{{path, source}};
+    std::vector<salus::modules::File> files{{path, source, {}}};
     try {
-        if (playback && playback->identity.source != salus::replay::source_digest(source))
+        // 기록한 시작 소스와 다르면 파싱하거나 모듈을 읽기 전에 거부한다.
+        if (playback && playback->entry_digest() != salus::replay::source_digest(source))
             throw salus::replay::RecordError("replay source has changed");
         // 단일 소스의 해시가 다르면 소스가 바뀐 것이다. 연결한 프로그램은 가져온 모듈까지 읽은 뒤 다시 비교한다.
         const bool entry_changed = command.expected && command.expected->source != salus::replay::source_digest(source);
@@ -315,11 +320,14 @@ int compile(const std::string& path, const std::string& source, const Command& c
                 salus::modules::link(program, root, files);
             }
         } catch (const salus::Diagnostic&) {
-            if (!entry_changed) throw;
+            // 재생할 시작 소스는 위에서 확인했다. 가져온 모듈이 없어졌거나 새로 잘못된 것도 바뀐 소스다.
+            if (!entry_changed && !playback) throw;
             std::cerr << "salus: replay source has changed\n";
             return exit_usage;
         }
         if (files.size() > 1) reject_linked(program, command, playback != nullptr);
+        // 프로그램 입력·태스크와 효과보다 먼저, 로더가 읽은 파일 전체를 기록과 대조한다.
+        if (playback) salus::cli::check_replay_sources(*playback, files);
         std::string source_hash;
         if (command.fingerprint || command.expected) source_hash = salus::modules::digest(files);
         if (command.expected && command.expected->source != source_hash) {
@@ -328,7 +336,7 @@ int compile(const std::string& path, const std::string& source, const Command& c
         }
         auto options = command.options;
         if (command.record || playback) {
-            salus::cli::recorded_run(program, source, path, command.record, playback, command.input_file,
+            salus::cli::recorded_run(program, files, command.record, playback, command.input_file,
                                      command.embed_input, command.action != Action::RunAst, command.action == Action::Debug,
                                      command.editor, command.hits ? &std::cerr : nullptr, options);
             return exit_ok;
@@ -353,9 +361,8 @@ int compile(const std::string& path, const std::string& source, const Command& c
         std::istringstream input(std::move(input_bytes));
         if (command.input_file || choices) options.input = &input;
         auto lower = [&](bool debug) {
-            auto module = salus::mir::lower(program, debug);
+            auto module = salus::cli::lower_linked(program, files, debug);
             if (options.task_trace || choices) module.tasks = true;
-            if (files.size() > 1) for (const auto& file : files) module.sources.push_back(file.path);
             return module;
         };
         if (command.explore) {
@@ -479,18 +486,23 @@ int replay_command(int argc, char** argv) {
         else if (arg == "--editor" && !settings.editor) settings.editor = true;
         else if (arg == "--trace-result" && !settings.options.result_trace) settings.options.result_trace = &std::cerr;
         else if (arg == "--trace-tasks" && !settings.options.task_trace) settings.options.task_trace = &std::cerr;
+        else if (arg == "--trace-mir" && !settings.hits) settings.hits = true;
         else return usage_error("invalid or repeated replay option");
     }
     if (engine && (*engine != "ast" && *engine != "mir")) return usage_error("expected --engine ast or mir");
+    if (settings.hits && engine == "ast") return usage_error("--trace-mir requires a MIR backend");
     if (debug && engine) return usage_error("--debug selects the MIR debugger");
     if (settings.editor && (!debug || !salus::mir::editor_channels_open()))
         return usage_error("--editor requires --debug and editor descriptors 3 and 4");
     try {
         auto r = salus::replay::load_recording(argv[2]);
         if (info) {
+            // 경로·모듈 이름·해시와 입력 원문은 내보내지 않는다. 소스나 입력 파일이 없어도 같은 결과다.
             const char* input = r.embedded_input ? "embedded" : r.input_size ? "external" : "empty";
-            std::cout << "{\"version\":1,\"engine\":\"" << (r.mir ? "mir" : "ast") << "\",\"input\":\"" << input
-                      << "\",\"events\":" << r.events.size();
+            std::cout << "{\"version\":" << r.version() << ",\"engine\":\"" << (r.mir ? "mir" : "ast")
+                      << "\",\"input\":\"" << input << "\",\"events\":" << r.events.size();
+            // v2는 연결한 파일 수와, 디버거로 재생할 수 없음을 알린다. v1의 필드는 이전 판과 같다.
+            if (r.version() == 2) std::cout << ",\"sources\":" << r.sources.size() << ",\"debugger\":false";
             if (!r.replayable()) {
                 std::cout << ",\"replayable\":false,\"interrupted\":" << (r.interrupted ? "true" : "false")
                           << ",\"reloads\":[";
@@ -507,8 +519,10 @@ int replay_command(int argc, char** argv) {
         }
         if (!r.replayable()) throw salus::replay::RecordError("session was reloaded or interrupted; deterministic replay unavailable (use --info)");
         const bool mir = engine ? *engine == "mir" : r.mir;
+        if (settings.hits && !mir && !debug) return usage_error("--trace-mir requires a MIR backend; add --engine mir");
         settings.action = debug ? Action::Debug : mir ? Action::RunMir : Action::RunAst;
-        const auto path = source_file.value_or(r.source_path);
+        // --source에 .salproj를 주면 그 프로젝트의 entry가 시작 소스이고 그 디렉터리가 모듈 뿌리다.
+        const auto path = source_file ? entry_file(*source_file) : r.source_path;
         const auto source = salus::cli::read_file(path);
         if (!source) throw salus::replay::RecordError("cannot read recorded source; use --source FILE");
         return compile(path, *source, settings, argv[0], &r);

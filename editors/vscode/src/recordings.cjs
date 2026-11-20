@@ -2,6 +2,7 @@ const path = require("node:path");
 const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
 const vscode = require("vscode");
+const { recordingMode } = require("./replay-profiles.cjs");
 
 const exec = promisify(execFile);
 const recordFilter = { "Salus 실행 기록": ["salrec"] };
@@ -75,34 +76,39 @@ async function recordRun(target, runTask, supplied) {
 }
 
 // 저장한 기록에 필요한 소스·입력 옵션을 같은 재생 요청으로 전달한다. 재현의 일치 여부는 기록을 생성한 도구가 검사한다.
+// v1 기록은 첫 문장에서 멈춘 디버거로 연다. 로컬 모듈을 연결한 v2 기록은 디버거가 없으므로 같은 시작 구성을
+// noDebug로 시작해 작업 터미널에서 salus replay를 실행한다. 프로그램 출력·진단과 종료 코드는 그 터미널에 남는다.
 async function replayRecording(target, supplied) {
   let { file, input } = supplied || {};
   if (!file) {
-    const files = await vscode.window.showOpenDialog({ title: "디버깅할 Salus 실행 기록 선택",
+    const files = await vscode.window.showOpenDialog({ title: "재생할 Salus 실행 기록 선택",
       filters: recordFilter, defaultUri: target.uri, canSelectMany: false });
     if (!files?.length) return;
     file = files[0];
   }
   const replayFile = sessionPath(file);
-  let info;
+  let info, mode;
   try {
     const { stdout } = await exec(target.compiler, ["replay", replayFile, "--info"], {
       cwd: target.cwd, timeout: 10000, maxBuffer: 8192, windowsHide: true });
     info = JSON.parse(stdout);
-    if (info.version !== 1 || !["external", "embedded", "empty"].includes(info.input)) throw new Error();
+    mode = recordingMode(info);
+    if (!mode) throw new Error();
   } catch {
     throw new Error("기록을 열 수 없습니다. Salus 0.13 이상의 도구와 기록을 만든 사용자의 키, 파일 상태를 확인하세요.");
   }
-  if (info.replayable === false) throw new Error("핫 리로드 또는 중도 종료한 세션입니다. CLI의 replay --info에서 기록 지점을 확인하세요.");
+  if (mode === "reloaded") throw new Error("핫 리로드 또는 중도 종료한 세션입니다. CLI의 replay --info에서 기록 지점을 확인하세요.");
   if (info.input === "external" && !input) {
     input = await chooseInput(target.uri, "기록할 때 사용한 입력 파일 선택");
     if (!input) return;
   }
-  return vscode.debug.startDebugging(vscode.workspace.getWorkspaceFolder(target.uri), {
+  const config = {
     name: "Salus 기록 재생 · " + path.basename(replayFile), type: "salus", request: "launch",
-    program: target.source, replayFile, ...(input ? { replayInput: sessionPath(input) } : {}),
-    stopOnEntry: true, stopOnPanic: true
-  });
+    program: target.source, replayFile, ...(input ? { replayInput: sessionPath(input) } : {})
+  };
+  const folder = vscode.workspace.getWorkspaceFolder(target.uri);
+  if (mode === "run") return vscode.debug.startDebugging(folder, config, { noDebug: true });
+  return vscode.debug.startDebugging(folder, { ...config, stopOnEntry: true, stopOnPanic: true });
 }
 
 module.exports = { recordRun, replayRecording, replayArgs, resolveRecording };

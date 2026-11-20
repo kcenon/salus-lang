@@ -15,13 +15,13 @@ void update(picosha2::hash256_one_by_one& hash, std::string_view bytes) {
     }
 }
 
-bool digest_text(std::string_view text) {
+} // namespace
+
+bool is_digest(std::string_view text) {
     return text.size() == 64 && std::all_of(text.begin(), text.end(), [](char c) {
         return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
     });
 }
-
-} // namespace
 
 std::string source_digest(std::string_view bytes) {
     picosha2::hash256_one_by_one hash;
@@ -45,7 +45,7 @@ std::string Fingerprint::encode() const { return "v1." + source + "." + input; }
 std::optional<Fingerprint> Fingerprint::parse(std::string_view text) {
     if (text.size() != 132 || !text.starts_with("v1.") || text[67] != '.') return std::nullopt;
     const auto s = text.substr(3, 64), i = text.substr(68);
-    if (!digest_text(s) || !digest_text(i)) return std::nullopt;
+    if (!is_digest(s) || !is_digest(i)) return std::nullopt;
     return Fingerprint{std::string(s), std::string(i)};
 }
 

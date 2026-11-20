@@ -29,11 +29,26 @@ std::string playback_input(const replay::Recording& r, const std::optional<std::
 
 } // namespace
 
+mir::Module lower_linked(const Program& program, const std::vector<modules::File>& files, bool debug) {
+    auto module = mir::lower(program, debug);
+    if (files.size() > 1) for (const auto& file : files) module.sources.push_back(file.path);
+    return module;
+}
+
+void check_replay_sources(const replay::Recording& r, const std::vector<modules::File>& files) {
+    bool same = r.sources.empty() ? files.size() == 1 : files.size() == r.sources.size();
+    for (std::size_t i = 0; same && i < r.sources.size(); ++i)
+        same = files[i].module == r.sources[i].module && replay::source_digest(files[i].text) == r.sources[i].digest;
+    if (!same || modules::digest(files) != r.identity.source) throw replay::RecordError("replay source has changed");
+}
+
 // 소스와 실행 중 소비한 입력, 태스크 선택을 같은 실행의 증거로 묶는다. 재생 경로도 여기서 같은 입력 조건을 거친다.
-void recorded_run(const Program& program, const std::string& source, const std::string& path,
+void recorded_run(const Program& program, const std::vector<modules::File>& files,
                   const std::optional<std::string>& destination, replay::Recording* playback,
                   const std::optional<std::string>& input_file, bool embed, bool mir,
                   bool debug, bool editor, std::ostream* hits, RunOptions options) {
+    const auto& path = files.front().path;
+    const auto& source = files.front().text;
     replay::Recording fresh;
     auto& r = playback ? *playback : fresh;
     std::ifstream fixture;
@@ -53,7 +68,10 @@ void recorded_run(const Program& program, const std::string& source, const std::
         }
         replay::prepare_recording(*destination);
         r.source_path = std::filesystem::absolute(path).string();
-        r.identity.source = replay::source_digest(source);
+        // 파일이 하나면 modules::digest는 source_digest와 같으므로 v1 기록의 지문은 이전 판과 같다.
+        r.identity.source = modules::digest(files);
+        if (files.size() > 1)
+            for (const auto& file : files) r.sources.push_back({file.module, replay::source_digest(file.text)});
         r.child_first = options.child_first;
         r.newest_first = options.newest_first;
         r.mir = mir;
@@ -69,7 +87,7 @@ void recorded_run(const Program& program, const std::string& source, const std::
     std::exception_ptr panic;
     try {
         if (mir) {
-            auto module = mir::lower(program, debug);
+            auto module = lower_linked(program, files, debug);
             if (options.task_trace) module.tasks = true;
             if (debug) {
                 if (!mir::debug(module, path, source, editor, std::cout, std::cerr, hits, options, &result,
@@ -81,7 +99,7 @@ void recorded_run(const Program& program, const std::string& source, const std::
         } else result = detail::execute_checked(detail::analyze(program), std::cout, std::cerr, options);
     } catch (const Diagnostic& diagnostic) {
         if (diagnostic.code != "E_RUNTIME") throw;
-        failure = replay::Recording::Failure{static_cast<std::uint32_t>(diagnostic.pos.line),
+        failure = replay::Recording::Failure{diagnostic.pos.file, static_cast<std::uint32_t>(diagnostic.pos.line),
                                              static_cast<std::uint32_t>(diagnostic.pos.column)};
         panic = std::current_exception();
     }

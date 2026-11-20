@@ -1,0 +1,13 @@
+module recorded.app; // 연결한 프로그램의 v2 실행 기록 회귀 자료다. 입력의 길이가 어느 모듈에서 패닉할지 정한다.
+import ward.left;
+import ward.right;
+async fn main() -> i32 {
+    let line = text::field(io::read_line(), "\n", 0);
+    let size = text::byte_len(line);
+    trace::audit(f"read {size}");
+    io::println(f"read {size}");
+    time::sleep_until(3).await;
+    io::println(left::dose(size - 4));
+    io::println(right::dose(size - 9));
+    size
+}

@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
-const { makeProfile, saveRecord, removeRecord, profiles, reportFileName, validReportPath } =
+const { makeProfile, saveRecord, removeRecord, profiles, reportFileName, validReportPath, recordingMode } =
   require("../src/replay-profiles.cjs");
 
 const folder = path.resolve("스케줄 폴더");
@@ -57,4 +57,58 @@ test("exploration failures name hex-encoded files by their readable bytes and ke
   assert.ok(validReportPath(hex, "hex") && validReportPath("ward/검증.sal"));
   for (const [value, encoding] of [["", undefined], ["F0", "hex"], ["abc", "hex"], ["ff", "base64"], [1, undefined]])
     assert.equal(validReportPath(value, encoding), false, String(value));
+});
+
+// replay --info의 판별: v1은 디버거, 로컬 모듈을 연결한 v2는 디버거 없는 실행이다. 나머지 모양은 열지 않는다.
+test("recording metadata selects the debugger for v1 and the noDebug run for linked v2 recordings", () => {
+  const v1 = {version: 1, engine: "ast", input: "external", events: 2};
+  const v2 = {version: 2, engine: "mir", input: "embedded", events: 1, sources: 4, debugger: false};
+  assert.equal(recordingMode(v1), "debug");
+  assert.equal(recordingMode({...v1, replayable: false, interrupted: true, reloads: []}), "reloaded");
+  assert.equal(recordingMode(v2), "run");
+  for (const input of ["external", "empty"]) assert.equal(recordingMode({...v2, input}), "run");
+  for (const bad of [undefined, null, "v2", {...v1, input: "stdin"}, {...v2, debugger: true}, {...v2, debugger: undefined},
+    {...v2, sources: 1}, {...v2, sources: 2.5}, {...v2, sources: "4"}, {...v2, engine: "native"}, {...v2, events: -1},
+    {...v2, replayable: false}, {...v2, version: 3}, {...v1, version: "1"}])
+    assert.equal(recordingMode(bad), undefined, JSON.stringify(bad));
+});
+
+// 메뉴 when 절 중 이 테스트에 필요한 부분(==, >, &&, ||, 괄호, 단독 키)만 평가한다. 모르는 토큰은 실패로 드러낸다.
+function evaluateWhen(clause, context) {
+  const tokens = clause.match(/\(|\)|&&|\|\||==|>|[\w.-]+/g);
+  assert.equal(tokens.join(""), clause.replace(/\s+/g, ""), clause);
+  let at = 0;
+  const value = token => /^\d+$/.test(token) ? Number(token) : token;
+  const primary = () => {
+    if (tokens[at] === "(") { at++; const inner = or(); assert.equal(tokens[at++], ")", clause); return inner; }
+    const key = tokens[at++];
+    if (tokens[at] === "==") { at++; return context[key] === value(tokens[at++]); }
+    if (tokens[at] === ">") { at++; return context[key] > value(tokens[at++]); }
+    return Boolean(context[key]);
+  };
+  const and = () => { let result = primary(); while (tokens[at] === "&&") { at++; result = primary() && result; } return result; };
+  const or = () => { let result = and(); while (tokens[at] === "||") { at++; result = and() || result; } return result; };
+  const result = or();
+  assert.equal(at, tokens.length, clause);
+  return result;
+}
+
+// .sal과 .salproj 편집기 모두 기록 저장·재생을 제목 표시줄 메뉴와 명령 팔레트에 보여야 하고, 신뢰하지 않은 작업 영역에서는 막혀야 한다.
+test("record and replay commands appear for Salus sources and projects only, gated by workspace trust", () => {
+  const {commands, menus} = require("../package.json").contributes;
+  for (const command of ["salus.recordRun", "salus.replayRecording"]) {
+    const [palette] = menus.commandPalette.filter(item => item.command === command);
+    const [title] = menus["editor/title"].filter(item => item.command === command);
+    const {enablement} = commands.find(item => item.command === command);
+    assert.ok(palette && title && enablement, command);
+    for (const [language, shown] of [["salus", true], ["salus-project", true], ["markdown", false], ["salus-other", false]]) {
+      for (const trusted of [true, false]) {
+        const context = {editorLangId: language, resourceLangId: language, isWorkspaceTrusted: trusted};
+        const label = `${command} ${language} trusted=${trusted}`;
+        assert.equal(evaluateWhen(palette.when, context), shown, label);
+        assert.equal(evaluateWhen(title.when, context), shown && trusted, label);
+        assert.equal(evaluateWhen(enablement, context), trusted, label);
+      }
+    }
+  }
 });

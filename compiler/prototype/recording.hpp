@@ -14,20 +14,36 @@
 
 namespace salus::replay {
 
-// v1 기록은 일반적인 인터프리터 실행 하나를 기술한다.
+// 기록은 일반적인 인터프리터 실행 하나를 기술한다.
 // 재생에 필요한 스케줄과 소스·입력 지문을 보관한다. 실행 도중 편집하거나 중단한 기록은 완주한 실행과 구분한다.
+//
+// v1(SALREC01)은 소스 하나의 실행이다. v2(SALREC02)는 로컬 모듈을 연결한 프로그램의 디버거 없는 실행이며,
+// 로더가 읽은 파일의 목록(sources)을 더한다. sources가 비어 있으면 v1이다. 어느 쪽도 소스 원문은 담지 않는다.
 struct Recording {
-    std::string source_path;
-    Fingerprint identity;
+    // 연결한 프로그램을 이루는 파일 하나다. 로더의 파일 번호(Position::file) 순서로 저장한다.
+    // module은 모듈 뿌리에 대한 논리 이름(`import dose.rate;`의 dose.rate)이고 시작 소스(0번)에서는 비어 있다.
+    // 절대 경로를 쓰지 않으므로 같은 트리를 옮기거나 시작 소스의 이름을 바꿔도 같은 프로그램으로 인식한다.
+    struct Source {
+        std::string module;
+        std::string digest; // 읽은 원래 바이트의 source_digest(소문자 16진 64자리)다.
+        bool operator==(const Source&) const = default;
+    };
+    std::string source_path; // 기본으로 다시 읽을 시작 소스의 절대 경로다.
+    Fingerprint identity;    // source는 modules::digest(연결한 모든 파일)다. 파일이 하나면 source_digest와 같다.
+    std::vector<Source> sources;
+    unsigned version() const { return sources.empty() ? 1 : 2; }
+    // 재생할 시작 소스의 해시다. 연결한 프로그램에서는 identity.source가 모든 파일을 묶은 값이다.
+    const std::string& entry_digest() const { return sources.empty() ? identity.source : sources.front().digest; }
     bool child_first = false;
     bool newest_first = false;
     bool mir = false;
     std::uint32_t input_size = 0;
     std::optional<std::string> embedded_input;
     std::vector<coop::TapeEvent> events;
-    // 실행이 성공하면 비어 있고, 그렇지 않으면 E_RUNTIME의 줄과 바이트 열이다.
+    // 실행이 성공하면 비어 있고, 그렇지 않으면 E_RUNTIME의 파일 번호, 줄과 바이트 열이다.
+    // v1에서 file은 항상 0이다. v2는 같은 행·열에서 실패한 서로 다른 모듈을 file로 구별한다.
     struct Failure {
-        std::uint32_t line, column;
+        std::uint32_t file, line, column;
         bool operator==(const Failure&) const = default;
     };
     std::vector<ReloadPoint> reloads;
@@ -59,8 +75,10 @@ private:
     bool overflow_ = false;
 };
 
+// recording.version()에 맞는 평문 페이로드다. v1 기록은 이전 판과 같은 바이트를 만든다.
 std::string encode_recording(const Recording& recording);
-Recording decode_recording(std::string_view payload);
+// version은 파일 머리(SALREC01 또는 SALREC02)가 정한다. 페이로드가 다른 판의 형식이면 거부한다.
+Recording decode_recording(std::string_view payload, unsigned version = 1);
 void prepare_recording(const std::filesystem::path& destination);
 void save_recording(const std::filesystem::path& destination, const Recording& recording);
 Recording load_recording(const std::filesystem::path& path);

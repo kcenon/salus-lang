@@ -17,9 +17,13 @@
 
 namespace salus::modules {
 
+// 파일 번호는 Position::file에 들어간다. 깊은 import 사슬이 재귀 한도를 넘지 않도록 연결할 소스 수도 제한한다.
+constexpr std::size_t max_files = 1024;
+
 struct File {
-    std::string path; // 진단에 쓰는 경로다.
+    std::string path;   // 진단에 쓰는 경로다.
     std::string text;
+    std::string module; // 가져온 모듈의 논리 이름(dose.rate)이다. 시작 소스(0번)에서는 비어 있다.
 };
 
 // entry는 0번 소스를 파싱한 프로그램이며, files[0]은 호출자가 시작 소스로 채워 둔다.

@@ -15,8 +15,7 @@ namespace {
 
 namespace fs = std::filesystem;
 
-// 파일 번호는 Position::file에 들어간다. 깊은 import 사슬이 재귀 한도를 넘지 않도록 연결할 소스 수도 제한한다.
-constexpr std::size_t kMaxModules = 1024;
+constexpr std::size_t kMaxModules = max_files;
 
 [[noreturn]] void fail(Position pos, const char* code, std::string message) {
     throw Diagnostic{pos, code, std::move(message)};
@@ -135,7 +134,7 @@ private:
                      "`; local modules are found relative to the directory of the entry source");
         }
         const auto index = static_cast<std::uint32_t>(files_.size());
-        files_.push_back({path, std::move(*text)});
+        files_.push_back({path, std::move(*text), name});
         libraries_.push_back(std::make_unique<Program>(parse(files_.back().text, index)));
         modules_.emplace_back();
         states_.push_back(State::New);
@@ -168,7 +167,7 @@ void link(Program& entry, const std::optional<fs::path>& root, std::vector<File>
 
 Program load(const std::string& path, std::string text, const std::optional<std::string>& root,
              std::vector<File>& files) {
-    files.assign(1, File{path, std::move(text)});
+    files.assign(1, File{path, std::move(text), {}});
     Program program = parse(files.front().text);
     link(program, root ? fs::path(*root) : fs::path(path).parent_path(), files);
     return program;

@@ -1,7 +1,10 @@
 #include "recording.hpp"
 
+#include "modules.hpp"
+
 #include <bit>
 #include <limits>
+#include <set>
 
 namespace salus::replay {
 
@@ -24,6 +27,9 @@ const std::string& CaptureInput::bytes() const {
 namespace {
 
 [[noreturn]] void invalid() { throw RecordError("invalid or unsupported recording"); }
+
+// 모듈 이름 하나의 상한이다. 로더가 만드는 경로도 이 길이를 넘으면 열 수 없다.
+constexpr std::size_t max_module_name = 4096;
 
 void number(std::string& out, std::uint64_t value, unsigned width = 4) {
     for (unsigned i = 0; i < width; ++i) {
@@ -62,13 +68,53 @@ struct Reader {
 
 } // namespace
 
+// 연결 목록의 논리 이름은 로더가 import에서 만드는 형식뿐이다. 점으로 나눈 ASCII 식별자이며 내장 라이브러리
+// 이름(std.·med.)은 파일에서 읽지 않으므로 들어올 수 없다. 경로 구분자·'..'·NUL은 식별자 문자가 아니다.
+bool module_identity(std::string_view name) {
+    if (name.empty() || name.size() > max_module_name || is_library_import(name)) return false;
+    bool start = true;
+    for (const char c : name) {
+        const bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+        if (c == '.') {
+            if (start) return false;
+            start = true;
+        } else if (letter || (!start && c >= '0' && c <= '9')) start = false;
+        else return false;
+    }
+    return !start;
+}
+
+// v2의 연결 목록이 로더가 만들 수 있는 모양인지 본다. 0번은 이름 없는 시작 소스, 나머지는 서로 다른 모듈이다.
+void check_sources(const std::vector<Recording::Source>& sources) {
+    if (sources.size() < 2 || sources.size() > modules::max_files || !sources.front().module.empty()) invalid();
+    std::set<std::string_view> seen;
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+        if (!is_digest(sources[i].digest) ||
+            (i && (!module_identity(sources[i].module) || !seen.insert(sources[i].module).second))) invalid();
+    }
+}
+
 // 기록을 다시 읽을 때 스케줄 사건과 입력·편집 상태를 복구할 수 있도록 실행 정보에 경계를 붙여 직렬화한다.
+// v2는 경로·지문 뒤에 연결 목록을, 실패 위치 앞에 파일 번호를 더한다. 그 밖의 필드와 순서는 v1과 같다.
 std::string encode_recording(const Recording& r) {
-    if (r.source_path.empty() || r.source_path.size() > 65535 || r.input_size > max_record_input ||
-        r.events.size() > coop::ScheduleTape::kMaxEvents) invalid();
+    const bool linked = r.version() == 2;
+    if (r.source_path.empty() || r.source_path.size() > 65535 || r.source_path.find('\0') != std::string::npos ||
+        r.input_size > max_record_input || r.events.size() > coop::ScheduleTape::kMaxEvents) invalid();
+    // 연결한 프로그램은 디버거 없이만 기록한다. 편집·중단 상태와 다른 파일의 실패 위치는 v1에 없다.
+    if (linked) {
+        check_sources(r.sources);
+        if (!r.replayable() || (r.failure && r.failure->file >= r.sources.size())) invalid();
+    } else if (r.failure && r.failure->file != 0) invalid();
     std::string out;
     field(out, r.source_path);
     field(out, r.identity.encode());
+    if (linked) {
+        number(out, r.sources.size());
+        for (const auto& source : r.sources) {
+            field(out, source.module);
+            out.append(source.digest);
+        }
+    }
     const unsigned flags = r.child_first | (r.newest_first << 1) | (r.mir << 2) |
                            (r.embedded_input.has_value() << 3) | ((!r.reloads.empty()) << 4) | (r.interrupted << 5);
     number(out, flags, 1);
@@ -76,6 +122,7 @@ std::string encode_recording(const Recording& r) {
     if (r.embedded_input) out.append(*r.embedded_input);
     number(out, r.failure ? 2 : r.result ? 1 : 0, 1);
     if (r.failure) {
+        if (linked) number(out, r.failure->file);
         number(out, r.failure->line);
         number(out, r.failure->column);
     } else if (r.result) number(out, std::bit_cast<std::uint32_t>(*r.result));
@@ -100,7 +147,10 @@ std::string encode_recording(const Recording& r) {
 }
 
 // 필드의 길이와 수치를 검사하면서 순서대로 읽는다. 잘린 자료를 완전한 재생 기록으로 받아들이지 않도록 한다.
-Recording decode_recording(std::string_view payload) {
+// 개수는 남은 바이트로 만들 수 있는 최대치와 먼저 비교한 뒤에 메모리를 예약한다.
+Recording decode_recording(std::string_view payload, unsigned version) {
+    if (version != 1 && version != 2) invalid();
+    const bool linked = version == 2;
     Reader in{payload};
     Recording r;
     r.source_path = in.field(65535);
@@ -108,8 +158,19 @@ Recording decode_recording(std::string_view payload) {
     auto identity = Fingerprint::parse(in.field(132));
     if (!identity) invalid();
     r.identity = std::move(*identity);
+    if (linked) {
+        // 항목 하나는 적어도 이름 길이 4바이트와 해시 64바이트다.
+        const auto count = in.number();
+        if (count < 2 || count > modules::max_files || count > in.rest.size() / 68) invalid();
+        r.sources.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            auto module = in.field(max_module_name);
+            r.sources.push_back({std::move(module), std::string(in.take(64))});
+        }
+        check_sources(r.sources);
+    }
     const auto flags = in.number(1);
-    if (flags > 63 || (flags & 3) == 3) invalid();
+    if (flags > 63 || (flags & 3) == 3 || (linked && (flags & 48))) invalid();
     r.interrupted = flags & 32;
     r.child_first = flags & 1;
     r.newest_first = flags & 2;
@@ -120,8 +181,13 @@ Recording decode_recording(std::string_view payload) {
     const auto outcome = in.number(1);
     if (outcome == 1) r.result = std::bit_cast<std::int32_t>(static_cast<std::uint32_t>(in.number()));
     else if (outcome == 2) {
-        r.failure = Recording::Failure{static_cast<std::uint32_t>(in.number()), static_cast<std::uint32_t>(in.number())};
-        if (!r.failure->line || !r.failure->column) invalid();
+        const auto file = linked ? in.number() : 0;
+        const auto line = in.number(), column = in.number();
+        // v1은 이전 판과 같이 0이 아닌 행·열만 요구한다. v2는 진단 위치(int)로 나타낼 수 있는 값과 실제 파일 번호를 요구한다.
+        if (!line || !column || (linked && (file >= r.sources.size() || line > std::numeric_limits<int>::max() ||
+                                             column > std::numeric_limits<int>::max()))) invalid();
+        r.failure = Recording::Failure{static_cast<std::uint32_t>(file), static_cast<std::uint32_t>(line),
+                                       static_cast<std::uint32_t>(column)};
     } else if (outcome != 0) invalid();
     const auto count = in.number();
     if (count > coop::ScheduleTape::kMaxEvents || count > in.rest.size() / 17) invalid();
