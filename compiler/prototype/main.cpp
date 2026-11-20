@@ -70,7 +70,7 @@ constexpr std::string_view usage_text =
     "       salus run [--engine ast|mir] --explore-schedules [--max-schedules N] [--schedule-depth N] [--input FILE] FILE\n"
     "       salus run --record SESSION.salrec [--embed-input] [--input FILE] [--engine ast|mir] [--schedule ORDER] FILE\n"
     "       salus replay SESSION.salrec [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] | --engine ast|mir] [--trace-mir]\n"
-    "       salus replay SESSION.salrec --info\n"
+    "       salus replay SESSION.salrec --info [--debug-sources 1]\n"
     "       salus emit-llvm [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE\n"
     "       salus build -o OUTPUT [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE\n"
     "       salus debug [--record SESSION.salrec [--embed-input]] [--editor] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE\n"
@@ -114,8 +114,14 @@ constexpr std::string_view usage_text =
     "         --trace-result writes the successful return value of main to standard error\n"
     "  replay  checks the source and input, then reproduces the recorded dispatches, clock and outcome\n"
     "         --info prints the engine, input mode and event count as JSON without running the program\n"
+    "         (a version 2 recording keeps \"debugger\":false there for editors that replay it without a debugger)\n"
+    "         --info --debug-sources 1 asks for a client that understands linked source table 1: it reports\n"
+    "         \"debugger\":true for a version 2 recording, which replay --debug can open; version 1 output is unchanged\n"
     "         --source FILE reads a moved entry (its directory is the module root); a .salproj selects its entry\n"
-    "         --trace-mir writes MIR hits when the replay engine is MIR; --debug needs a single-source recording\n"
+    "         --trace-mir writes MIR hits when the replay engine is MIR\n"
+    "         --debug replays read-only under the MIR debugger, with every linked file of a version 2 recording;\n"
+    "         after a run to the end it exits 0 when the outcome matches, 1 for the recorded panic and 2 when the\n"
+    "         replay diverges; q or the end of debugger commands also exits 0 without checking the rest\n"
     "  emit-llvm  write LLVM IR lowered from checked MIR to standard output\n"
     "  build  compile the same MIR to a host executable using clang++ (SALUS_CLANGXX overrides it)\n"
     "         --sanitize-native marks LLVM functions for ASan and links the ASan/UBSan runtime from make sanitized-runtime\n"
@@ -127,8 +133,8 @@ constexpr std::string_view usage_text =
     "         (type help); reload checks saved bodies for subsequent calls. Program output stays on standard output\n"
     "         watch NAME stops in the writer when a visible AtomicI32 changes in any task\n"
     "         with local modules it debugs the loaded files as a fixed snapshot: sources lists their FILE_IDs\n"
-    "         (0 is the entry), b FILE_ID:LINE breaks in a module and b LINE in the entry; reload, --record and\n"
-    "         replay --debug need a single-source program. --schedule-path with --expect-replay pins a reported order\n"
+    "         (0 is the entry), b FILE_ID:LINE breaks in a module and b LINE in the entry; reload and --record\n"
+    "         need a single-source program. --schedule-path with --expect-replay pins a reported order\n"
     "         --record retains the points of a live edit; replay --info identifies edited and interrupted sessions\n"
     "         --editor serves an editor instead: commands on descriptor 3, JSON events on descriptor 4\n";
 
@@ -283,18 +289,16 @@ int explore_schedules(const std::vector<salus::modules::File>& files, const Comm
 }
 
 // 일반 salus debug(--schedule, --schedule-path/--expect-replay, --input, --trace-mir 포함)는 연결한 모든 파일을
-// 고정 스냅숏으로 디버깅한다. 아직 지원하지 않는 경계는 기록하는 디버그 세션(debug --record)과 v2 기록의 디버거
-// 재생(replay --debug)이다. 다른 옵션과 함께 써도 기록 파일·키를 만들거나 디버거 프롬프트를 열기 전에 시작
-// 소스의 첫 로컬 import에서 거부한다. 디버거 없는 run --record와 replay는 연결한 모든 파일을 v2 기록으로
-// 식별한다(recording.hpp). --trace-mir는 파일 번호와 경로가 있는 JSON 적중 줄을 쓴다(trace_hit.hpp).
+// 고정 스냅숏으로 디버깅한다. 저장한 v2 기록의 읽기 전용 디버거 재생(replay --debug)도 같은 파일 묶음을 쓴다.
+// 아직 지원하지 않는 경계는 기록하는 디버그 세션(debug --record)이다. 다른 옵션과 함께 써도 기록 파일·키를 만들거나
+// 디버거 프롬프트를 열기 전에 시작 소스의 첫 로컬 import에서 거부한다. 디버거 없는 run --record와 replay는 연결한
+// 모든 파일을 v2 기록으로 식별한다(recording.hpp). --trace-mir는 파일 번호와 경로가 있는 JSON 적중 줄을 쓴다(trace_hit.hpp).
 void reject_linked(const salus::Program& program, const Command& command, bool playback) {
-    if (command.action != Action::Debug || (!playback && !command.record)) return;
-    const std::string what = playback
-        ? "replay --debug cannot open a recording of several linked files yet; replay the recording without --debug"
-        : "salus debug --record cannot save a debug session of several linked files yet; debug without --record, "
-          "or save the run with salus run --record";
+    if (command.action != Action::Debug || playback || !command.record) return;
     throw salus::Diagnostic{*salus::modules::first_local_import(program), "E_MODULE_UNSUPPORTED",
-                            "this program imports local modules, which this command does not support yet: " + what};
+                            "this program imports local modules, which this command does not support yet: "
+                            "salus debug --record cannot save a debug session of several linked files yet; debug "
+                            "without --record, or save the run with salus run --record"};
 }
 
 // 시작 소스와 그 소스가 가져온 로컬 모듈을 파싱한 뒤 요청한 검사·실행·빌드 경로로 보낸다.
@@ -479,10 +483,12 @@ int replay_command(int argc, char** argv) {
     if (argc < 3) return usage_error("replay requires a recording");
     Command settings;
     std::optional<std::string> source_file, engine;
+    std::optional<std::string_view> protocol;
     bool debug = false, info = false;
     for (int i = 3; i < argc; ++i) {
         const std::string_view arg = argv[i];
-        if (arg == "--info" && argc == 4) info = true;
+        if (arg == "--info" && !info) info = true;
+        else if (arg == "--debug-sources" && !protocol && i + 1 < argc) protocol = argv[++i];
         else if (arg == "--source" && !source_file && i + 1 < argc) source_file = argv[++i];
         else if (arg == "--input" && !settings.input_file && i + 1 < argc) settings.input_file = argv[++i];
         else if (arg == "--engine" && !engine && i + 1 < argc) engine = argv[++i];
@@ -493,6 +499,10 @@ int replay_command(int argc, char** argv) {
         else if (arg == "--trace-mir" && !settings.hits) settings.hits = true;
         else return usage_error("invalid or repeated replay option");
     }
+    // --info는 단독으로(이전 판과 같은 출력), 또는 --debug-sources N 하나와만 쓴다. 다른 옵션과 섞으면 이전 판과 같이 거부한다.
+    if (protocol && !info) return usage_error("--debug-sources requires --info");
+    if (info && argc != (protocol ? 6 : 4)) return usage_error("invalid or repeated replay option");
+    if (protocol && *protocol != "1") return usage_error("unsupported --debug-sources protocol (this salus supports 1)");
     if (engine && (*engine != "ast" && *engine != "mir")) return usage_error("expected --engine ast or mir");
     if (settings.hits && engine == "ast") return usage_error("--trace-mir requires a MIR backend");
     if (debug && engine) return usage_error("--debug selects the MIR debugger");
@@ -505,8 +515,12 @@ int replay_command(int argc, char** argv) {
             const char* input = r.embedded_input ? "embedded" : r.input_size ? "external" : "empty";
             std::cout << "{\"version\":" << r.version() << ",\"engine\":\"" << (r.mir ? "mir" : "ast")
                       << "\",\"input\":\"" << input << "\",\"events\":" << r.events.size();
-            // v2는 연결한 파일 수와, 디버거로 재생할 수 없음을 알린다. v1의 필드는 이전 판과 같다.
-            if (r.version() == 2) std::cout << ",\"sources\":" << r.sources.size() << ",\"debugger\":false";
+            // v2는 연결한 파일 수와 디버거 재생 여부를 알린다. v1의 필드는 이전 판과 같다.
+            // 협상하지 않은 --info는 이전 클라이언트를 위해 debugger:false를 바이트 그대로 유지한다. 그 클라이언트는 v2를
+            // 디버거 없이 재생하며, true를 보면 기록을 열지 않는다. 소스 목록 판 1을 이해한다고 밝힌 클라이언트
+            // (--debug-sources 1)에만 replay --debug로 열 수 있음을 true로 알린다. v2 기록은 늘 완주한 실행이다.
+            if (r.version() == 2)
+                std::cout << ",\"sources\":" << r.sources.size() << ",\"debugger\":" << (protocol ? "true" : "false");
             if (!r.replayable()) {
                 std::cout << ",\"replayable\":false,\"interrupted\":" << (r.interrupted ? "true" : "false")
                           << ",\"reloads\":[";

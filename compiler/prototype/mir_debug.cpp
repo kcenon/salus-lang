@@ -33,6 +33,8 @@
 //   `bp ID K:LINE<TAB>hHIT<TAB>cEXPR`은 K번 파일의 줄에 규칙을 건다. `bp ID LINE...`은 이전과 같이 0번이다.
 //   승인 없이 go를 받으면 이전 클라이언트이므로 프로그램을 시작하기 전에 E_MODULE_UNSUPPORTED로 끝낸다.
 //   가져온 파일이 시작 소스의 줄로 잘못 표시되는 일을 막는다. 연결한 세션의 hotReload는 늘 false다.
+// 저장한 v2 기록의 읽기 전용 재생(replay --debug [--editor])도 같은 판과 명령을 쓴다. 그때 reload는 "replay-linked"이고,
+// 정상 반환 뒤의 기록 대조(settle)가 통과해야 터미널이 [program finished]를 쓴다.
 
 #include "mir_breakpoints.hpp"
 #include "mir_reload.hpp"
@@ -864,8 +866,8 @@ bool editor_channels_open() {
 // 스케줄 경로를 따르는 실행, 재생과 연결한 프로그램은 고정한 소스로 디버깅한다(본문 교체 없음).
 bool debug(const Module& module, const Program& program, const std::vector<modules::File>& files, bool editor,
            std::ostream& out, std::ostream& audit, std::ostream* hits, const RunOptions& options, std::optional<int>* result,
-           bool playback, std::vector<ReloadPoint>* reloads) {
-    LiveCode code(module, program, files, playback || options.choices, reloads);
+           bool playback, std::vector<ReloadPoint>* reloads, const std::function<void()>& settle) {
+    LiveCode code(module, program, files, playback || options.choices, reloads, playback);
     std::unique_ptr<Session> session;
     if (editor) {
 #if defined(_WIN32)
@@ -889,6 +891,8 @@ bool debug(const Module& module, const Program& program, const std::vector<modul
         session->ended();
         return false;
     }
+    // 재생의 대조가 실패하면 예외가 그대로 나가므로 완료를 알리지 않는다.
+    if (settle) settle();
     session->finished();
     return true;
 }

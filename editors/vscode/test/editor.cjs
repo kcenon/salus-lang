@@ -1220,8 +1220,10 @@ async function checkRecording(vscode, work, compiler, reopen = false) {
   }
 }
 
-// 로컬 모듈을 연결한 프로그램의 v2 기록은 실제 명령 경로에서 디버거 없이 재생한다. .salproj를 연 상태에서도
-// 프로젝트의 entry를 시작 소스로 쓰고, 프로그램의 종료 코드와 소스 변경 거부가 디버그 세션의 exited로 전달된다.
+// 로컬 모듈을 연결한 프로그램의 v2 기록을 실제 명령 경로에서 재생한다. .salproj를 연 상태에서도 프로젝트의 entry가
+// 시작 소스다. 이 판의 CLI는 협상 질의에 debugger:true로 답하므로 첫 문장·패닉에서 멈추는 디버거로 열고, 가져온
+// 모듈에서 멈춰 그 파일의 실제 원문과 값을 본다. 실제 이전 CLI(또는 같은 거부를 내는 대역)는 이전처럼 noDebug로
+// 재생한다. 인증 실패 같은 다른 오류는 이전 질의로 다시 묻지 않는다. 기록 엔진은 위에서 정했으므로 run.engine 설정과 무관하다.
 async function checkLinkedRecording(vscode, work, compiler) {
   const dir = path.join(work, "병동 기록");
   fs.cpSync(path.join(repo, "tests/prototype/cases/recording/linked"), path.join(dir, "src"), { recursive: true });
@@ -1254,10 +1256,35 @@ async function checkLinkedRecording(vscode, work, compiler) {
     await run.update("engine", previous, scope);
   }
   assert.equal(scoped(), previous);
+  // 협상하지 않은 --info는 이전 확장을 위해 debugger:false 그대로이고, 소스 목록 판 1을 협상한 질의만 true다.
   for (const [file, engine, kind] of [[embedded, "ast", "embedded"], [external, "mir", "external"]]) {
-    assert.deepEqual(JSON.parse(execFileSync(compiler, ["replay", file.fsPath, "--info"], {encoding: "utf8"})),
-      { version: 2, engine, input: kind, events: 1, sources: 4, debugger: false });
+    const info = { version: 2, engine, input: kind, events: 1, sources: 4, debugger: false };
+    assert.deepEqual(JSON.parse(execFileSync(compiler, ["replay", file.fsPath, "--info"], {encoding: "utf8"})), info);
+    assert.deepEqual(JSON.parse(execFileSync(compiler, ["replay", file.fsPath, "--info", "--debug-sources", "1"],
+      {encoding: "utf8"})), { ...info, debugger: true });
   }
+  const right = path.join(dir, "src", "ward", "right.sal");
+  const base = path.join(dir, "src", "ward", "base.sal");
+  const folder = Boolean(vscode.workspace.workspaceFolders?.length);
+  const target = folder ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+  const tools = vscode.workspace.getConfiguration("salus", project);
+  const priorCompiler = folder ? tools.inspect("compilerPath")?.workspaceValue : tools.inspect("compilerPath")?.globalValue;
+  // 확장이 보낸 replay 인수를 기록하고 exec로 실제 CLI에 넘긴다(편집기 브리지의 FD 3·4도 그대로 넘어간다). legacy이면
+  // 이 단위 이전 CLI(SALUS_BASELINE_REPLAY_COMPILER)를, 없으면 그 CLI와 같은 문법 거부를 내는 대역을 쓴다.
+  const log = path.join(dir, "replay calls.log");
+  const quote = text => "'" + text.replace(/'/g, "'\\''") + "'";
+  const wrapper = legacy => {
+    const file = path.join(dir, legacy ? "salus before replay debugging" : "salus observer");
+    const baseline = legacy && process.env.SALUS_BASELINE_REPLAY_COMPILER;
+    fs.writeFileSync(file, "#!/bin/sh\nif [ \"$1\" = replay ]; then for a in \"$@\"; do printf '%s\\037' \"$a\"; done >> " +
+      quote(log) + "; printf '\\n' >> " + quote(log) + "; fi\n" +
+      (legacy && !baseline ? "if [ \"$1\" = replay ]; then for a in \"$@\"; do if [ \"$a\" = --debug-sources ]; then " +
+        "printf 'salus: invalid or repeated replay option\\nusage: salus replay SESSION.salrec --info\\n' >&2; exit 2; fi; done; fi\n" : "") +
+      "exec " + quote(baseline || compiler) + " \"$@\"\n", { mode: 0o755 });
+    return file;
+  };
+  const calls = () => fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean)
+    .map(line => line.split("\x1f").slice(0, -1)) : [];
   const sessions = [];
   const tracker = vscode.debug.registerDebugAdapterTrackerFactory("salus", {
     createDebugAdapterTracker(session) {
@@ -1266,29 +1293,95 @@ async function checkLinkedRecording(vscode, work, compiler) {
       return { onDidSendMessage: m => messages.push(m) };
     }
   });
-  async function replay(uri, supplied) {
-    const index = sessions.length;
-    await vscode.commands.executeCommand("salus.replayRecording", uri, supplied);
-    await until("linked replay exit", () => sessions[index]?.messages.some(m => m.event === "exited") &&
-      sessions[index].messages.some(m => m.event === "terminated"));
-    const { session, messages } = sessions[index];
-    assert.equal(session.configuration.noDebug, true);
-    assert.equal(session.configuration.program, entry);
-    assert.equal(session.configuration.stopOnEntry, undefined);
-    assert.ok(!messages.some(m => m.event === "stopped"), "linked replay must not stop in a debugger");
-    return messages.find(m => m.event === "exited").body.exitCode;
+  const seen = (index, match) => sessions[index]?.messages.some(match);
+  const stopped = (index, reason) => until("linked replay stopped on " + reason, () =>
+    seen(index, m => m.event === "stopped" && m.body.reason === reason));
+  async function finished(index) {
+    await until("linked replay end", () => seen(index, m => m.event === "terminated"));
+    return sessions[index].messages.find(m => m.event === "exited")?.body.exitCode;
   }
-  const base = path.join(dir, "src", "ward", "base.sal");
   const original = fs.readFileSync(base);
+  const bp = new vscode.SourceBreakpoint(new vscode.Location(vscode.Uri.file(right), new vscode.Position(3, 0)));
   try {
-    assert.equal(await replay(project, { file: embedded }), 0);
-    // 외부 입력 기록은 원래 입력으로 같은 패닉(ward/right.sal)을 재현한다.
-    assert.equal(await replay(vscode.Uri.file(entry), { file: external, input }), 1);
-    // 가져온 모듈을 고치면 프로그램 효과 없이 재생을 거부한다(종료 코드 2).
+    await tools.update("compilerPath", wrapper(false), target);
+    // 새 CLI와 새 확장: 첫 문장(시작 소스)에서 멈추고, 가져온 모듈의 중단점에서 그 파일의 원문·값을 본다.
+    vscode.debug.addBreakpoints([bp]);
+    let index = sessions.length;
+    await vscode.commands.executeCommand("salus.replayRecording", project, { file: embedded });
+    await stopped(index, "entry");
+    let { session } = sessions[index];
+    assert.notEqual(session.configuration.noDebug, true);
+    assert.equal(session.configuration.program, entry);
+    assert.equal(session.configuration.stopOnEntry, true);
+    let frames = (await session.customRequest("stackTrace", { threadId: 1 })).stackFrames;
+    assert.equal(frames[0].source.path, entry);
+    await session.customRequest("continue", { threadId: 1 });
+    await stopped(index, "breakpoint");
+    frames = (await session.customRequest("stackTrace", { threadId: 1 })).stackFrames;
+    assert.deepEqual(frames.map(f => [f.name, f.source.path, f.line]), [["ward.right::dose", right, 4], ["main", entry, 11]]);
+    assert.equal((await session.customRequest("evaluate", { frameId: frames[0].id, expression: "n" })).result, "5");
+    // 디스크 바이트가 재생에서 확인한 해시와 같으므로 스냅숏 참조가 아니라 그 파일 자체를 연다.
+    assert.equal(frames[0].source.sourceReference || 0, 0);
+    const shown = await vscode.workspace.openTextDocument(vscode.Uri.file(frames[0].source.path));
+    assert.equal(shown.lineAt(3).text, fs.readFileSync(right, "utf8").split("\n")[3]);
+    await assert.rejects(session.customRequest("salus/reload"), /읽기 전용/);
+    await session.customRequest("continue", { threadId: 1 });
+    assert.equal(await finished(index), 0);
+    // 종료 코드 0은 명령 채널이 닫혀 대조 없이 멈춘 세션과 구별되지 않으므로 어댑터는 일치했다고 주장하지 않는다.
+    // 완주의 근거는 중단점을 지나 continue로 끝까지 진행한 이 세션의 흐름과 종료 코드 0이다.
+    assert.ok(!seen(index, m => m.event === "output" && /같은 스케줄|재생을 마쳤습니다|재현했습니다|검증하지 못했습니다/.test(m.body.output)));
+    assert.deepEqual(calls()[0], ["replay", embedded.fsPath, "--info", "--debug-sources", "1"]);
+    vscode.debug.removeBreakpoints([bp]);
+    // 외부 입력 기록은 원래 입력으로 같은 패닉(ward/right.sal)에서 멈춘 뒤 종료 코드 1로 끝난다.
+    index = sessions.length;
+    await vscode.commands.executeCommand("salus.replayRecording", vscode.Uri.file(entry), { file: external, input });
+    await stopped(index, "entry");
+    ({ session } = sessions[index]);
+    assert.equal(session.configuration.replayInput, input.fsPath);
+    await session.customRequest("continue", { threadId: 1 });
+    await stopped(index, "exception");
+    frames = (await session.customRequest("stackTrace", { threadId: 1 })).stackFrames;
+    assert.deepEqual([frames[0].source.path, frames[0].line], [right, 4]);
+    await session.customRequest("continue", { threadId: 1 });
+    assert.equal(await finished(index), 1);
+    // 이미 아는 구성의 명시적 noDebug 시작은 디버거 없이 그대로 재생한다.
+    index = sessions.length;
+    assert.ok(await vscode.debug.startDebugging(vscode.workspace.getWorkspaceFolder(project), { name: "v2 noDebug",
+      type: "salus", request: "launch", program: entry, replayFile: embedded.fsPath }, { noDebug: true }));
+    assert.equal(await finished(index), 0);
+    assert.ok(!seen(index, m => m.event === "stopped"));
+    // 가져온 모듈을 고치면 프로그램 효과 전에 거부한다(종료 코드 2). 디버거 경로의 같은 거부는 launch 실패로 VS Code의
+    // 모달 대화 상자를 열므로 여기서는 명시적 noDebug 구성으로 확인하고, 그 launch 응답은 Node 어댑터 시험이 확인한다.
     fs.writeFileSync(base, original.toString().replace("n * 2", "n * 3"));
-    assert.equal(await replay(project, { file: embedded }), 2);
-  } finally {
+    index = sessions.length;
+    assert.ok(await vscode.debug.startDebugging(vscode.workspace.getWorkspaceFolder(project), { name: "v2 stale",
+      type: "salus", request: "launch", program: entry, replayFile: embedded.fsPath }, { noDebug: true }));
+    assert.equal(await finished(index), 2);
     fs.writeFileSync(base, original);
+    // 인증에 실패한 기록은 이전 질의로 다시 묻지 않고 세션을 만들지 않는다.
+    const forged = vscode.Uri.file(path.join(dir, "바뀐.salrec"));
+    const bytes = fs.readFileSync(embedded.fsPath);
+    bytes[bytes.length - 1] ^= 1;
+    fs.writeFileSync(forged.fsPath, bytes, { mode: 0o600 });
+    fs.rmSync(log, { force: true });
+    index = sessions.length;
+    await vscode.commands.executeCommand("salus.replayRecording", project, { file: forged });
+    assert.deepEqual(calls(), [["replay", forged.fsPath, "--info", "--debug-sources", "1"]]);
+    assert.equal(sessions.length, index);
+    // 이전 CLI와 새 확장: 협상 질의를 문법 오류로 거부하면 이전 --info로 다시 묻고 v2를 noDebug로 재생한다.
+    fs.rmSync(log, { force: true });
+    await tools.update("compilerPath", wrapper(true), target);
+    index = sessions.length;
+    await vscode.commands.executeCommand("salus.replayRecording", project, { file: embedded });
+    assert.equal(await finished(index), 0);
+    assert.equal(sessions[index].session.configuration.noDebug, true);
+    assert.ok(!seen(index, m => m.event === "stopped"), "an old CLI keeps the noDebug replay");
+    assert.deepEqual(calls().slice(0, 2), [["replay", embedded.fsPath, "--info", "--debug-sources", "1"],
+      ["replay", embedded.fsPath, "--info"]]);
+  } finally {
+    vscode.debug.removeBreakpoints([bp]);
+    fs.writeFileSync(base, original);
+    await tools.update("compilerPath", priorCompiler, target);
     tracker.dispose();
   }
 }
@@ -1729,7 +1822,7 @@ if (require.main === module) {
       "--salus", settings["salus.lint.compilerPath"], "--reviewed", path.join(work, "reviewed"), "--require-pass"]);
     assert.equal(fs.readFileSync(path.join(work, "passed"), "utf8"), require("../package.json").version);
     assert.equal(fs.readFileSync(path.join(work, "reopened"), "utf8"), "passed");
-    console.log("Salus Test Explorer, formatting, navigation, lint, interactive REPL, AST/MIR execution, native builds, launch profiles, encrypted record/replay (v1 debugger and linked v2 noDebug), hot reload, data breakpoints, linked multi-file and MIR debugging passed in the VS Code extension host.");
+    console.log("Salus Test Explorer, formatting, navigation, lint, interactive REPL, AST/MIR execution, native builds, launch profiles, encrypted record/replay (v1 and linked v2 debugger, old-CLI v2 noDebug), hot reload, data breakpoints, linked multi-file and MIR debugging passed in the VS Code extension host.");
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

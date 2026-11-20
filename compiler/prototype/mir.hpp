@@ -221,9 +221,12 @@ std::optional<int> run(const Module& module, std::ostream& out, std::ostream& au
 // program과 files는 로더가 이미 읽고 연결·검사한 프로그램과 그 원문이다(files[0]이 시작 소스). 디버거는 이 바이트로
 // 열과 소스 목록을 만들며 디스크에서 다시 읽지 않는다. 파일이 둘 이상이면 본문 교체 없는 고정 스냅숏 세션이다.
 // 정상 완료 시 true를, 클라이언트가 세션을 끝내면 false를 반환한다.
+// settle은 프로그램이 정상 반환한 뒤(*result를 채운 뒤) 완료 알림보다 먼저 부른다. 재생은 여기서 남은 스케줄 사건과
+// 소비한 입력·결과를 기록과 대조하며, 다르면 예외로 끝내 터미널의 [program finished]를 쓰지 않는다.
 bool debug(const Module& module, const salus::Program& program, const std::vector<modules::File>& files, bool editor,
            std::ostream& out, std::ostream& audit, std::ostream* hits, const RunOptions& options,
-           std::optional<int>* result = nullptr, bool playback = false, std::vector<ReloadPoint>* reloads = nullptr);
+           std::optional<int>* result = nullptr, bool playback = false, std::vector<ReloadPoint>* reloads = nullptr,
+           const std::function<void()>& settle = {});
 // --editor용으로 디스크립터 3(읽기 가능)과 4(쓰기 가능)가 열려 있으면 true이다.
 bool editor_channels_open();
 void emit_llvm(const Module& module, const std::string& source, std::ostream& ir,

@@ -212,7 +212,7 @@ hit {"point":"mir.drop.normal","file":1,"path":"review/g2-coverage/linked/ward/l
 
 | 경로 | 동작 |
 |---|---|
-| `debug --record`, `replay --debug` | 기록하는 디버그 세션과 v2 기록의 디버거 재생은 아직 지원하지 않는다. `--trace-mir`·`--trace-tasks` 같은 다른 옵션과 함께 줘도 시작 소스의 첫 로컬 import 행에서 거부하며, `.salrec` 파일·키를 만들거나 디버거 프롬프트를 열지 않는다. 기록 없는 일반 `debug`는 [연결한 모든 파일을 디버깅](#여러-파일-프로그램을-디버거로-따라가기)하고, 디버거 없는 `run --record`와 `replay`는 [연결한 프로그램의 기록](#로컬-모듈을-가져온-프로그램의-실행-기록)으로 지원한다. |
+| `debug --record` | 기록하는 디버그 세션은 아직 지원하지 않는다. `--trace-mir`·`--trace-tasks` 같은 다른 옵션과 함께 줘도 시작 소스의 첫 로컬 import 행에서 거부하며, `.salrec` 파일·키를 만들거나 디버거 프롬프트를 열지 않는다. 기록 없는 일반 `debug`는 [연결한 모든 파일을 디버깅](#여러-파일-프로그램을-디버거로-따라가기)하고, 디버거 없는 `run --record`로 저장한 v2 기록은 `replay`와 읽기 전용 디버거 재생 `replay --debug`로 [다시 연다](#저장한-v2-기록을-디버거로-재생하기). |
 | `repl`, `trace --impact` | 모듈을 읽지 않는다. 로컬 모듈의 함수 호출이나 타입·변형 표기(`order::Order`)가 있으면 그 위치에서 거부하며, 영향 분석 보고서는 완전하지 않은 것(`complete: false`)으로 표시한다. |
 | `inspect`(편집기 탐색·호버) | 편집 중인 파일 하나만 본다. 서명이나 필드에 다른 모듈의 타입(`order::Order`)을 쓴 파일은 선언 정보만 보이고 검사된 타입 정보는 비어 있다. 진단은 `check --stdin 저장경로`가 모듈을 읽어 보고한다. |
 
@@ -424,7 +424,7 @@ c
 
 `b 소스번호:줄`은 그 파일의 줄에 중단점을 걸고, 적중 횟수와 조건도 파일마다 따로 센다. 두 조건은 같은 글자이지만 왼쪽 모듈에서는 `n`이 2라서 지나가고, 오른쪽 모듈에서만 `[breakpoint] ward.right::twice at review/g2-coverage/linked/ward/right.sal:5:5`로 멈춘다. `bt`는 `#0 ward.right::twice …/ward/right.sal:5:5`와 `#1 main …/app.sal:11:5`를, `locals`는 `n: i32 = 3`을 보여 준다. 가져온 함수 이름에는 논리 모듈 이름이 붙는다. `b 줄`과 `d 줄`은 이전처럼 시작 소스의 줄이고, `d 3:5`로 오른쪽 중단점을 지운다. 조건은 그 파일의 그 줄에서 보이는 지역 변수만 쓴다. `b 2:5 if n == 3`처럼 `n`이 없는 줄이면 `a condition name is outside the scope of this line`이다. 단계 실행(`s`, `n`, `o`), `panic on`, `watch`도 파일을 건너 같은 프레임 규칙으로 동작한다. 예를 들어 `review/g2-coverage/linked/unwind.sal`에서 `panic on`, `c`를 입력하면 `ward.right::check at …/ward/right.sal:9:58`에서 정리 작업보다 먼저 멈춘다.
 
-연결한 프로그램은 시작할 때의 파일 묶음으로 고정된다. 실행 중 `reload`는 `hot reload supports single-file programs only`라고 답하므로, 모듈을 고친 뒤에는 세션을 다시 시작한다. 단일 파일 프로그램의 핫 리로드는 이전과 같다. 기록하는 디버그 세션(`debug --record`)과 v2 기록의 디버거 재생(`replay --debug`)은 아직 [지원하지 않는다](#로컬-모듈을-가져온-프로그램의-실행-기록).
+연결한 프로그램은 시작할 때의 파일 묶음으로 고정된다. 실행 중 `reload`는 `hot reload supports single-file programs only`라고 답하므로, 모듈을 고친 뒤에는 세션을 다시 시작한다. 단일 파일 프로그램의 핫 리로드는 이전과 같다. 기록하는 디버그 세션(`debug --record`)은 아직 [지원하지 않는다](#로컬-모듈을-가져온-프로그램의-실행-기록). `run --record`로 저장한 v2 기록은 같은 디버거로 [읽기 전용 재생](#저장한-v2-기록을-디버거로-재생하기)한다.
 
 탐색한 스케줄도 디버거에 고정할 수 있다. 아래 명령은 새 임시 디렉터리에 시작 파일이 `.salproj` 옆이 아닌 `src/`에 있는 프로젝트를 만들고, 두 태스크가 같은 0을 읽는 경로를 탐색한 뒤 그 경로와 식별값으로 디버거를 연다. 저장소의 파일과 기존 경로는 바꾸지 않는다.
 
@@ -1201,14 +1201,15 @@ WORK="$(mktemp -d)"
 "$SALUS" replay "$WORK/infusion.salrec" --trace-mir 2> "$WORK/hits.txt"
 ```
 
-`--info`는 `{"version":2,"engine":"mir","input":"empty","events":3,"sources":6,"debugger":false}`를 쓴다. `sources`는 연결한 파일 수이고, `debugger:false`는 이 기록을 디버거로 열 수 없다는 뜻이다. 경로·모듈 이름·해시와 입력 원문은 보이지 않으며 소스나 입력 파일이 없어도 같은 결과다. AST로 재생해도 표준 출력·감사·종료 코드가 기록할 때와 같다. `"$WORK/hits.txt"`에는 `hit {"point":…,"file":0,"path":…}`처럼 파일 번호와 경로가 있는 적중 줄이 남는다.
+`--info`는 `{"version":2,"engine":"mir","input":"empty","events":3,"sources":6,"debugger":false}`를 쓴다. `sources`는 연결한 파일 수다. 이 협상하지 않은 질의의 `debugger:false`는 이전 판과 바이트가 같으며, v2를 디버거 없이 재생하는 이전 편집기 확장을 위한 값이다. 디버거로 여는지는 [협상 질의](#저장한-v2-기록을-디버거로-재생하기) `--info --debug-sources 1`이 알린다. 경로·모듈 이름·해시와 입력 원문은 보이지 않으며 소스나 입력 파일이 없어도 같은 결과다. AST로 재생해도 표준 출력·감사·종료 코드가 기록할 때와 같다. `"$WORK/hits.txt"`에는 `hit {"point":…,"file":0,"path":…}`처럼 파일 번호와 경로가 있는 적중 줄이 남는다.
 
 | 경우 | 결과 |
 |---|---|
 | 같은 트리를 옮기거나 시작 소스 이름을 바꿈 | `replay R.salrec --source 새위치/새이름.sal` 또는 `--source 새위치/프로젝트.salproj`로 실행한다. 진단과 적중은 새로 읽은 경로를 쓴다. 기본 위치(기록할 때의 시작 소스 절대 경로)에 파일이 없으면 `use --source FILE`을 안내하고 종료 코드 2다. |
 | 가져온 모듈을 고치거나(주석·공백 포함) 지우거나 이름을 바꿈, 새로 잘못된 소스 | 프로그램 입력을 읽거나 출력·감사를 내기 전에 `salus: replay source has changed`, 종료 코드 2다. 직접 가져오지 않고 다른 모듈을 거쳐 가져온 모듈도 같다. |
 | 가져오지 않은 `.sal` 파일을 같은 디렉터리에 추가함 | 영향이 없다. 재생기도 일반 로더처럼 `import` 선언만 따라 읽는다. |
-| `replay R.salrec --debug`, `debug --record` | 시작 소스의 첫 로컬 import에서 `E_MODULE_UNSUPPORTED`(종료 코드 1)이며 디버거 프롬프트·기록 파일을 만들지 않는다. |
+| `replay R.salrec --debug` | 로더가 다시 읽은 파일 묶음으로 읽기 전용 디버거를 연다. [아래 절](#저장한-v2-기록을-디버거로-재생하기)을 본다. |
+| `debug --record` | 시작 소스의 첫 로컬 import에서 `E_MODULE_UNSUPPORTED`(종료 코드 1)이며 디버거 프롬프트·기록 파일을 만들지 않는다. |
 | `--input`, `--embed-input`, 입력을 읽지 않는 프로그램 | 위 표와 같다. `--info`의 `input`이 `external`·`embedded`·`empty`다. |
 
 다음 명령은 같은 트리를 위의 `"$WORK"` 안의 새 디렉터리로 복사해 재생하고, 복사본의 가져온 모듈을 바꾸면 거부되는 것을 보여 준다. 저장소의 `examples/modules`와 다른 위치의 파일은 바꾸지 않는다.
@@ -1222,6 +1223,30 @@ printf '\n' >> "$MOVED/dose/round.sal"
 ```
 
 단일 소스이거나 `import std.io;`처럼 내장 라이브러리만 가져온 프로그램은 이전과 같은 v1 기록(`SALREC01`)을 만들고, 이전 판이 만든 v1 기록도 그대로 열며 디버거로 재생한다. 연결한 프로그램은 v2 기록(`SALREC02`)이다. 두 판 모두 자기 머리를 인증 데이터로 묶으므로 머리만 바꾼 파일은 `recording authentication failed`로 거부한다. v2는 암호화한 본문에 기본 시작 소스 위치, 로더가 읽은 순서의 파일 목록(0번 시작 소스와 모듈 뿌리에 대한 각 모듈의 논리 이름, 원래 바이트의 SHA-256), 모든 파일을 묶은 식별값과, 패닉이면 그 파일 번호·행·열을 담는다. 소스 원문은 어느 판에도 저장하지 않는다. 그래서 `ward/left.sal`과 `ward/right.sal`이 같은 4행 21열에서 실패해도 두 기록을 구별하고, 재생한 실패의 파일이 다르면 `outcome differs from the recording`(종료 코드 2)이다. 파일 목록은 비교에만 쓰며 그 이름으로 파일을 찾아 읽지 않는다. 목록의 개수(2–1024)·이름 모양·중복·해시 형식·실패 파일 번호가 맞지 않거나 잘린 기록은 `invalid or unsupported recording`이다. [회귀 자료](../tests/prototype/cases/recording/linked/app.sal)
+
+#### 저장한 v2 기록을 디버거로 재생하기
+
+`replay R.salrec --debug`는 AST·MIR 어느 엔진으로 저장한 v2 기록이든 MIR 디버거 아래에서 다시 실행한다. 디버거는 [일반 여러 파일 디버거](#여러-파일-프로그램을-디버거로-따라가기)와 같다. `sources`, `b FILE_ID:LINE [hit ...] [if ...]`, 단계 실행, `panic on`, `watch`, `bt`·`locals`를 쓸 수 있고, 위치는 다시 읽은 파일의 경로로 보인다. 프로그램 입력은 기록(포함한 입력) 또는 `--input`에서, 디버거 명령은 표준 입력에서 따로 읽는다. 위 절의 `"$SALUS"`와 `"$WORK"`(새 `mktemp -d` 디렉터리)를 그대로 쓴다.
+
+```sh
+"$SALUS" replay "$WORK/infusion.salrec" --info --debug-sources 1
+printf 'sources\nb 2:8\nc\nbt\nlocals\nd 2:8\nc\n' | "$SALUS" replay "$WORK/infusion.salrec" --debug
+```
+
+첫 명령은 `{"version":2,"engine":"mir","input":"empty","events":3,"sources":6,"debugger":true}`를 쓴다. 두 번째 명령은 `sources`가 보여 준 2번 파일 `dose/round.sal`의 8행에서 `[breakpoint] dose.round::nearest at …/examples/modules/dose/round.sal:8:5`로 멈추고, `bt`는 `dose.rate::ml_per_hour`와 `main`을, `locals`는 `numerator: i32 = 15000`과 `denominator: i32 = 120`을 보여 준다. 이 함수는 뒤에서 한 번 더 불리므로 `d 2:8`로 중단점을 지운 뒤 `c`로 계속한다. 남은 실행을 기록한 태스크 배정·가상 시계 그대로 끝내고 결과를 대조한 뒤 `[program finished]`, 종료 코드 0이다. 중단점을 남긴 채 명령이 끝나면 두 번째 호출에서 다시 멈춘 뒤 명령 입력의 EOF로 `[session ended; program stopped]`를 쓰고, 대조하지 않은 채 역시 종료 코드 0으로 끝난다. 옮긴 사본은 `--source "$MOVED/infusion.salproj"`처럼 연다. 배너·정지 위치·진단도 그 사본의 경로를 쓴다.
+
+| 질의·경우 | 결과 |
+|---|---|
+| `replay R.salrec --info` | 이전 판과 같은 바이트다. v2는 `"debugger":false`이며, 이 값을 보고 v2를 디버거 없이 재생하는 이전 편집기 확장도 그대로 동작한다. |
+| `replay R.salrec --info --debug-sources 1` | 소스 목록 판 1을 이해하는 클라이언트의 협상 질의다. v2이면 `"debugger":true`(`replay --debug`로 열 수 있음)이고, v1의 출력과 편집·중단한 세션의 `replayable`·`interrupted`·`reloads`는 `--info`와 같다. 두 질의 모두 기록을 인증해 메타데이터만 읽으며 소스·입력 파일이 필요 없고 프로그램을 실행하지 않는다. |
+| `--debug-sources 2`처럼 지원하지 않는 판, `--debug-sources`만 줌, `--info`에 다른 옵션을 섞음 | 기록을 열기 전에 사용법 오류(종료 코드 2)다. 이 판보다 이전 CLI는 `--debug-sources` 자체를 `invalid or repeated replay option`으로 거부한다. |
+| 디버거 배너 전 | 키 인증, 시작 소스의 해시, 로더가 읽은 모든 파일의 논리 이름·순서·해시와 결합 식별값, 포함하거나 `--input`으로 준 입력의 소비한 앞부분을 확인한다. 하나라도 다르면 배너·첫 정지·출력·감사 없이 기존 오류(`replay source has changed`, `replay input has changed`, `recording authentication failed` 등)와 종료 코드 2다. 기록의 이름으로 파일을 찾아 열지 않는다. |
+| 자연 종료 | 남은 스케줄 사건과 소비한 입력, 반환값 또는 패닉의 파일 번호·행·열을 대조한다. 같으면 정상 0(`[program finished]`), 기록한 패닉 1이다. 종료 코드 0만으로는 아래의 중간 종료와 구별되지 않으므로, 터미널에서는 `[program finished]`가 대조를 통과했다는 표시다. 다르면 이미 실행한 출력은 남지만 `[program finished]`를 쓰지 않고 `salus: Schedule replay …` 또는 `replay input consumption or outcome differs from the recording`과 종료 코드 2다. |
+| `q`, 명령 입력의 EOF, 편집기 연결 종료 | 프로그램을 멈추고 종료 코드 0이다. 남은 사건과 결과는 확인하지 않았으며, 기록 파일은 쓰지 않으므로 같은 기록을 다시 열면 처음부터 재생한다. |
+| `reload` | 기록한 파일 묶음은 읽기 전용 스냅숏이므로 `this replay debugs the recorded linked files as a fixed, read-only snapshot and cannot reload`라고 답한다. 단일 소스 v1 재생의 응답은 이전과 같다. |
+| `--debug`와 `--engine`을 함께 줌 | `--debug selects the MIR debugger`, 종료 코드 2다. |
+
+VS Code의 **실행 기록 재생**은 먼저 협상 질의를 보내고, `debugger:true`이면 첫 문장과 패닉에서 멈추는 디버거로 연다. 실제 이전 CLI가 그 문법을 거부할 때(종료 코드 2, 빈 표준 출력, 첫 줄 `salus: invalid or repeated replay option`)만 `--info`로 다시 묻고 이전처럼 디버거 없이 재생한다. 인증·읽기·형식 오류와 시간 초과는 그대로 알린다. [VS Code 기록 재생](../editors/vscode/README.md#실제-실행을-기록하고-다시-재생하기)
 
 ## 진단의 위치를 읽고 예제 고치기
 

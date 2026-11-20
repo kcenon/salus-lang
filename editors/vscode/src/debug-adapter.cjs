@@ -15,6 +15,7 @@ const reloadErrors = {
   interface: "함수 선언, 계약 또는 타입 레이아웃이 바뀌었습니다. 디버그 세션을 재시작하세요.",
   async: "수정한 비동기 함수가 실행 중이거나 대기 중입니다. 해당 호출이 끝난 뒤 다시 적용하세요.",
   replay: "결정적 재생에서는 소스가 고정됩니다. 일반 F5 세션에서 적용하세요.",
+  "replay-linked": "실행 기록 재생은 기록한 파일 묶음을 읽기 전용으로 고정하므로 함수 본문을 적용할 수 없습니다. 수정한 모듈은 일반 F5 디버그로 확인하고 새 실행 기록을 저장하세요.",
   linked: "여러 파일을 연결한 프로그램은 저장된 파일 묶음 그대로 디버깅하며 핫 리로드를 지원하지 않습니다. 수정한 모듈을 실행하려면 디버그 세션을 다시 시작하세요. 함수 본문 적용은 단일 파일 프로그램에서 사용할 수 있습니다.",
   unreadable: "디버깅 중인 원본 파일을 읽을 수 없습니다.",
   stale: "저장한 뒤 파일이 다시 변경되었습니다. 다시 적용하세요.",
@@ -220,6 +221,16 @@ function earlyExit(code, signal, fingerprint, replayFile) {
       "디버거를 지원하는 Salus인지 확인하세요.";
   }
   return `Salus 디버거가 준비를 마치기 전에 끝났습니다(${signal ? "신호 " + signal : "종료 코드 " + code}).`;
+}
+
+// 디버거로 연 v2(여러 파일) 실행 기록 재생이 끝난 뒤의 종료 코드다(salus replay --debug). v1 세션의 알림은 이전과 같다.
+// 종료 코드 0은 기록 대조를 통과한 완주이기도 하고, 명령 채널(FD 3)이 닫혀 대조 없이 멈춘 세션이기도 하다. 1도 기록한
+// 패닉과 같은 결과 외에 다른 실행 오류일 수 있다. 어댑터는 둘을 구별할 근거가 없으므로 일치했다고 알리지 않고 0은 따로
+// 알리지 않으며, 1은 일반 종료 알림을 쓴다. 프로그램이 시작된 뒤의 2는 재생을 검증하지 못했다는 뜻이므로 그것만 알린다.
+function replayExit(code) {
+  if (code === 2) return ["실행 기록 재생을 검증하지 못했습니다(종료 코드 2). 스케줄, 소비한 입력 또는 결과가 기록과 다를 수 " +
+    "있습니다. 터미널의 진단을 확인하세요.", "important"];
+  return undefined;
 }
 
 function exitCode(code, signal) {
@@ -982,8 +993,10 @@ class SalusDebugSession {
     if (this.launchRequest) {
       this.settleLaunch(this.requested ? CANCELLED : problem || earlyExit(code, signal, this.fingerprint, this.replayFile));
     } else if (!this.requested) {
+      const replayed = this.replayFile && this.sources.length && !problem && !signal ? replayExit(code) : undefined;
       if (problem) this.notify(problem);
       else if (signal) this.notify(`Salus 프로그램이 신호로 종료했습니다(${signal}).`);
+      else if (replayed) this.notify(...replayed);
       else if (code) this.notify(`Salus 프로그램이 끝났습니다(종료 코드 ${code}).`, "console");
     }
     if (this.lines && !this.ended) this.event("exited", { exitCode: exitCode(code, signal) });
@@ -1132,7 +1145,8 @@ const requests = {
   },
 
   "salus/reload"(args, request) {
-    if (this.sources.length && !this.ended && !this.requested) fail(reloadErrors.linked);
+    if (this.sources.length && !this.ended && !this.requested)
+      fail(this.replayFile ? reloadErrors["replay-linked"] : reloadErrors.linked);
     if (!this.reloadSupport || this.ended || this.requested || this.noDebug)
       fail("일반 Salus MIR 디버그 세션과 핫 리로드를 지원하는 컴파일러가 필요합니다.");
     if (this.reload) fail("이미 함수 본문 적용을 기다리고 있습니다.");

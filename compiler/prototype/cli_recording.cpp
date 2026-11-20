@@ -5,6 +5,7 @@
 #include "mir.hpp"
 
 #include <exception>
+#include <functional>
 #include <iostream>
 #include <sstream>
 
@@ -84,13 +85,26 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
     std::optional<int> result;
     std::optional<replay::Recording::Failure> failure;
     std::exception_ptr panic;
+    // 재생이 자연히 끝나면(정상 반환 또는 E_RUNTIME 패닉) 남은 스케줄 사건, 실제로 소비한 입력과 결과(반환값 또는
+    // 패닉의 파일 번호·행·열)를 기록과 대조한다. 디버거 재생은 이 대조를 완료 알림보다 먼저 하므로, 다르면 터미널에
+    // [program finished]를 쓰지 않고 종료 코드 2로 끝난다. 사용자가 중간에 끝낸 세션은 대조하지 않는다.
+    bool settled = false;
+    const auto settle = [&] {
+        settled = true;
+        tape.finish();
+        if (replay::input_digest(r.identity.source, capture.bytes()) != r.identity.input || failure != r.failure ||
+            result != r.result)
+            throw replay::RecordError("replay input consumption or outcome differs from the recording");
+    };
     try {
         if (mir) {
             auto module = lower_linked(program, files, debug);
             if (options.task_trace) module.tasks = true;
             if (debug) {
                 if (!mir::debug(module, program, files, editor, std::cout, std::cerr, hits, options, &result,
-                                playback != nullptr, playback ? nullptr : &r.reloads)) {
+                                playback != nullptr, playback ? nullptr : &r.reloads,
+                                playback ? std::function<void()>(settle) : std::function<void()>{})) {
+                    // 재생은 읽기 전용이다. 끝내지 않은 나머지 사건과 결과는 확인하지 않았고 기록도 바꾸지 않는다.
                     if (playback) return;
                     r.interrupted = true;
                 }
@@ -103,15 +117,13 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
         panic = std::current_exception();
     }
 
-    tape.finish();
-    const auto& bytes = capture.bytes();
-    const auto input_hash = replay::input_digest(r.identity.source, bytes);
     if (playback) {
-        if (input_hash != r.identity.input || failure != r.failure || result != r.result)
-            throw replay::RecordError("replay input consumption or outcome differs from the recording");
+        if (!settled) settle();
     } else {
+        tape.finish();
+        const auto& bytes = capture.bytes();
         r.input_size = static_cast<std::uint32_t>(bytes.size());
-        r.identity.input = input_hash;
+        r.identity.input = replay::input_digest(r.identity.source, bytes);
         if (embed) r.embedded_input = bytes;
         r.events = std::move(tape).take_events();
         r.failure = failure;

@@ -3398,20 +3398,26 @@ async fn main() {
         expected = self.recorded("run", "--engine", "mir", "--trace-mir", self.source)
         replayed = self.recorded("replay", single, "--trace-mir")
         self.assertEqual((replayed.returncode, replayed.stdout, replayed.stderr), (0, b"3\n", expected.stderr))
-        # 연결한 프로그램의 디버거는 기록 파일·키·프롬프트를 만들기 전에 시작 소스의 첫 로컬 import에서 거부한다.
+        # 기록하는 여러 파일 디버그 세션은 기록 파일·키·프롬프트를 만들기 전에 시작 소스의 첫 로컬 import에서 거부한다.
         fresh = root / "fresh state"
         target = root / "debug.salrec"
-        for args in (("debug", "--record", target, app), ("debug", "--record", target, "--embed-input", app),
-                     ("replay", mir_record, "--debug"), ("replay", mir_record, "--debug", "--trace-mir")):
+        for args in (("debug", "--record", target, app), ("debug", "--record", target, "--embed-input", app)):
             with self.subTest(args=args):
-                state = fresh if args[0] == "debug" else None
-                refused = self.recorded(*args, stdin=b"continue\n", state=state)
+                refused = self.recorded(*args, stdin=b"continue\n", state=fresh)
                 self.assertEqual((refused.returncode, refused.stdout), (1, b""))
                 self.assertTrue(refused.stderr.startswith(os.fsencode(f"{app}:2:8: [E_MODULE_UNSUPPORTED] ")),
                                 refused.stderr)
                 self.assertNotIn(b"(salus)", refused.stderr)
         self.assertFalse(target.exists())
         self.assertFalse(fresh.exists())
+        # 저장한 v2 기록은 읽기 전용 디버거로 재생한다. 디버거의 --trace-mir도 디버거 없는 재생과 같은 적중 줄이다.
+        for record in (mir_record, ast_record):
+            with self.subTest(debug=record.name):
+                debugged = self.recorded("replay", record, "--debug", "--trace-mir", "--input", fixture, stdin=b"c\n")
+                self.assertEqual((debugged.returncode, debugged.stdout), (0, baseline.stdout), debugged.stderr)
+                hits, other = self.linked_hits(debugged.stderr.decode().replace("(salus) ", ""))
+                self.assertEqual(hits, self.linked_hits(baseline.stderr.decode())[0])
+                self.assertEqual(other[1:], ["audit:read 14", "[program finished]"])
         # 탐색과 경로 재현은 기록과 함께 쓰지 않는다(이전과 같다).
         for flags in (["--explore-schedules"], ["--schedule-path", "v1"]):
             self.assertEqual(self.recorded("run", "--record", target, *flags, app).returncode, 2)
@@ -3497,6 +3503,365 @@ async fn main() {
         info = self.recorded("replay", actual, "--info", state=state)
         self.assertEqual(json.loads(info.stdout), {"version": 2, "engine": "ast", "input": "embedded", "events": 1,
                                                    "sources": 4, "debugger": False})
+
+    # ----- 저장한 v2 기록의 읽기 전용 디버거 재생(replay --debug) -----------------------------------------
+
+    @staticmethod
+    def linked_banner(app, lines=11, files=4):
+        return (f"Salus debugger: {app}, {lines} executable lines in {files} linked source files (type 'sources'). "
+                "Type 'help' for commands; 'c' starts the program.\n")
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_checked_in_v2_recording_replays_read_only_in_the_debugger_from_a_moved_tree(self):
+        state = self.key_state()
+        seal, unseal = self.aead()
+        records = self.source.parent / "records"
+        shutil.copytree(RECORDING_CASES, records, ignore=shutil.ignore_patterns("linked"))
+        fixture = records / "linked-v2.salrec"
+        original, stamp = fixture.read_bytes(), fixture.stat().st_mtime_ns
+        _, plain = unseal(fixture)
+        recorded_path = plain[4:4 + struct.unpack_from("<I", plain)[0]]
+        # 두 메타데이터 질의는 소스 트리·입력 파일 없이 기록만 인증해 읽는다. 협상하지 않은 --info는 이전 판의 바이트다.
+        legacy = self.recorded("replay", fixture, "--info", state=state)
+        self.assertEqual((legacy.returncode, legacy.stdout, legacy.stderr),
+                         (0, b'{"version":2,"engine":"mir","input":"embedded","events":1,"sources":4,"debugger":false}\n', b""))
+        for args in (("--info", "--debug-sources", "1"), ("--debug-sources", "1", "--info")):
+            negotiated = self.recorded("replay", fixture, *args, state=state)
+            self.assertEqual((negotiated.returncode, negotiated.stdout, negotiated.stderr),
+                             (0, legacy.stdout.replace(b'"debugger":false', b'"debugger":true'), b""))
+        single = records / "single-v1.salrec"
+        v1 = self.recorded("replay", single, "--info", state=state)
+        self.assertEqual(self.recorded("replay", single, "--info", "--debug-sources", "1", state=state).stdout, v1.stdout)
+        self.assertEqual(v1.stdout, b'{"version":1,"engine":"ast","input":"embedded","events":1}\n')
+
+        moved = self.source.parent / "옮긴 병동 트리"
+        app = self.linked_tree(moved)
+        left, right = moved / "ward/left.sal", moved / "ward/right.sal"
+        # ward.left와 ward.right는 같은 4행 열에서 0으로 나눈다. 왼쪽 규칙만 멈추고 패닉은 왼쪽 파일에서 난다.
+        debug = self.recorded("replay", fixture, "--debug", "--source", app, state=state,
+                              stdin=b"sources\nb 1:4\nb 3:4\npanic on\nc\nbt\nlocals\nreload\nc\nc\n")
+        self.assertEqual((debug.returncode, debug.stdout), (1, b"read 4\n"), debug.stderr)
+        text = debug.stderr.decode().replace("(salus) ", "")
+        self.assertTrue(text.startswith(self.linked_banner(app)), text)
+        for expected in [f"0 {app} (entry)\n1 {left} (module ward.left)\n2 {moved / 'ward/base.sal'} (module ward.base)\n"
+                         f"3 {right} (module ward.right)\n",
+                         f"breakpoint at {left}:4\nbreakpoint at {right}:4\n",
+                         f"[breakpoint] ward.left::dose at {left}:4:5 (task 1, frame 2)\n"
+                         f"#0 ward.left::dose at {left}:4:5 (frame 2)\n#1 main at {app}:10:5 (frame 1)\n  n: i32 = 0\n",
+                         "this replay debugs the recorded linked files as a fixed, read-only snapshot and cannot reload; "
+                         "debug edited modules with salus debug, then save a new run with salus run --record\n",
+                         f"[panic] [E_RUNTIME] division ward.left::dose at {left}:4:21 (task 1, frame 2)\n"]:
+            self.assertIn(expected, text)
+        self.assertTrue(text.endswith(f"{left}:4:21: [E_RUNTIME] i32 division by zero\n"), text)
+        self.assertEqual(text.count("[breakpoint]"), 1)
+        self.assertNotIn("[program finished]", text)
+        self.assertNotIn(recorded_path, debug.stderr)
+        self.assertNotIn(b"four", debug.stdout + debug.stderr)  # 포함한 입력 원문은 문자열로 가린다.
+        # 파일 번호만 3(ward.right)으로 바꾼 기록은 행·열이 같아도 다른 결과다. 실행한 뒤 거부하므로 완료를 알리지 않는다.
+        swapped = records / "right.salrec"
+        seal(swapped, b"SALREC02", plain.replace(struct.pack("<BIII", 2, 1, 4, 21), struct.pack("<BIII", 2, 3, 4, 21)))
+        diverged = self.recorded("replay", swapped, "--debug", "--source", app, stdin=b"panic on\nc\nc\n", state=state)
+        self.assertEqual((diverged.returncode, diverged.stdout), (2, b"read 4\n"), diverged.stderr)
+        self.assertTrue(diverged.stderr.endswith(b"salus: replay input consumption or outcome differs from the recording\n"))
+        self.assertIn(os.fsencode(f"[panic] [E_RUNTIME] division ward.left::dose at {left}:4:21"), diverged.stderr)
+        self.assertNotIn(os.fsencode(f"{left}:4:21: [E_RUNTIME]"), diverged.stderr)
+        self.assertNotIn(b"[program finished]", diverged.stderr)
+        # 첫 프롬프트의 q·EOF와 실행 중의 q는 남은 기록을 확인했다고 하지 않고 0으로 끝난다. 기록은 바뀌지 않는다.
+        for commands, out, ending in ((b"q\n", b"", "[session ended]\n"), (b"", b"", "[session ended]\n"),
+                                      (b"b 1:4\nc\nq\n", b"read 4\n", "[session ended; program stopped]\n"),
+                                      (b"b 1:4\nc\n", b"read 4\n", "[session ended; program stopped]\n")):
+            with self.subTest(commands=commands):
+                stopped = self.recorded("replay", fixture, "--debug", "--source", app, stdin=commands, state=state)
+                self.assertEqual((stopped.returncode, stopped.stdout), (0, out), stopped.stderr)
+                self.assertTrue(stopped.stderr.decode().endswith(ending), stopped.stderr)
+                self.assertNotIn(b"E_RUNTIME", stopped.stderr)
+        again = self.recorded("replay", fixture, "--debug", "--source", app, stdin=b"c\n", state=state)
+        self.assertEqual((again.returncode, again.stdout), (1, b"read 4\n"))
+        self.assertTrue(again.stderr.endswith(os.fsencode(f"{left}:4:21: [E_RUNTIME] i32 division by zero\n")))
+        self.assertEqual((fixture.read_bytes(), fixture.stat().st_mtime_ns), (original, stamp))
+        self.assertEqual(sorted(p.name for p in records.glob("*.salrec")), ["linked-v2.salrec", "right.salrec", "single-v1.salrec"])
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_fresh_linked_recordings_of_both_engines_replay_in_the_debugger_with_their_inputs(self):
+        app = self.linked_tree(self.source.parent / "linked")
+        ward = app.parent / "ward"
+        fixture = self.source.with_name("consumed.txt")
+        banner = self.linked_banner(app)
+        for data, panic in ((b"synthetic-long\n", None), (b"synthetic\n", "right")):
+            for engine in ("ast", "mir"):
+                for embed in (True, False):
+                    with self.subTest(data=data, engine=engine, embed=embed):
+                        record = self.source.with_name(f"{panic}-{engine}-{embed}.salrec")
+                        fixture.write_bytes(data + b"unused tail")
+                        first = self.recorded("run", "--record", record, *(["--embed-input"] if embed else []),
+                                              "--input", fixture, "--engine", engine, "--trace-result", app)
+                        self.assertEqual(first.returncode, 1 if panic else 0, first.stderr)
+                        meta = json.loads(self.recorded("replay", record, "--info", "--debug-sources", "1").stdout)
+                        self.assertEqual(meta, {"version": 2, "engine": engine, "input": "embedded" if embed else "external",
+                                                "events": 1, "sources": 4, "debugger": True})
+                        if embed:
+                            fixture.unlink()  # 포함한 입력은 입력 파일 없이 재생한다.
+                            inputs = []
+                        else:
+                            missing = self.recorded("replay", record, "--debug", stdin=b"c\n")
+                            self.assertEqual((missing.returncode, missing.stdout), (2, b""))
+                            self.assertIn(b"--input FILE", missing.stderr)
+                            self.assertNotIn(b"Salus debugger", missing.stderr)
+                            fixture.write_bytes(b"x" + data)
+                            changed = self.recorded("replay", record, "--debug", "--input", fixture, stdin=b"c\n")
+                            self.assertEqual((changed.returncode, changed.stdout, changed.stderr),
+                                             (2, b"", b"salus: replay input has changed\n"))
+                            # 외부 입력은 기록이 소비한 앞부분만 대조한다.
+                            fixture.write_bytes(data + b"a different unused tail")
+                            inputs = ["--input", fixture]
+                        # 디버거 명령은 표준 입력에서, 프로그램 입력은 기록(또는 --input)에서 온다. 남은 명령 줄은 읽지 않는다.
+                        debug = self.recorded("replay", record, "--debug", *inputs, "--trace-result",
+                                              stdin=b"c\nnot program input\n")
+                        self.assertEqual((debug.returncode, debug.stdout), (first.returncode, first.stdout), debug.stderr)
+                        self.assertEqual(debug.stderr.decode().replace("(salus) ", ""),
+                                         banner + first.stderr.decode() + ("" if panic else "[program finished]\n"))
+                        if panic: continue
+                        # 조건·적중 횟수 규칙과 단계 실행이 파일마다 동작한다. 오른쪽 모듈의 n은 14 - 9 = 5다.
+                        stepped = self.recorded("replay", record, "--debug", *inputs, stdin=b"b 1:4 if n == 5\nb 3:4 hit 1\n"
+                                                b"c\nbt\nlocals\ns\nbt\nlocals\nc\n")
+                        self.assertEqual((stepped.returncode, stepped.stdout), (0, first.stdout), stepped.stderr)
+                        text = stepped.stderr.decode().replace("(salus) ", "")
+                        self.assertEqual(re.findall(r"\[(breakpoint|step)\] (\S+) at (\S+):(\d+):(\d+) ", text),
+                                         [("breakpoint", "ward.right::dose", str(ward / "right.sal"), "4", "5"),
+                                          ("step", "ward.base::scale", str(ward / "base.sal"), "3", "5")])
+                        self.assertIn("  n: i32 = 5\n", text)
+                        self.assertIn("  n: i32 = 20\n", text)
+                        self.assertTrue(text.endswith("[program finished]\n"), text)
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_linked_debug_replay_refuses_stale_sources_and_keys_before_the_debugger_and_ignores_later_edits(self):
+        app = self.linked_tree(self.source.parent / "linked")
+        ward = app.parent / "ward"
+        record = self.source.with_name("diamond.salrec")
+        first = self.recorded("run", "--record", record, "--embed-input", app, stdin=b"synthetic-long\n")
+        self.assertEqual((first.returncode, first.stdout), (0, b"read 14\n20\n40\n"), first.stderr)
+        base, left, right = (ward / n for n in ("base.sal", "left.sal", "right.sal"))
+        originals = {path: path.read_bytes() for path in (app, base, left, right)}
+
+        def restore():
+            for path, data in originals.items():
+                path.write_bytes(data)
+        mutations = {
+            "transitive edit": lambda: base.write_bytes(originals[base].replace(b"n * 2", b"n * 3")),
+            "comment only": lambda: left.write_bytes(originals[left] + b"// edited\n"),
+            "root edit": lambda: app.write_bytes(originals[app] + b"\n"),
+            "removed transitive": base.unlink,
+            "newly invalid": lambda: base.write_bytes(b"module ward.base;\nexport fn scale(\n"),
+            "wrong origin": lambda: (left.write_bytes(originals[right]), right.write_bytes(originals[left])),
+        }
+        for label, mutate in mutations.items():
+            mutate()
+            with self.subTest(label=label):
+                refused = self.recorded("replay", record, "--debug", "--trace-tasks", stdin=b"c\n")
+                self.assertEqual((refused.returncode, refused.stdout, refused.stderr),
+                                 (2, b"", b"salus: replay source has changed\n"))
+            restore()
+        data = record.read_bytes()
+        for label, state, bytes_ in (("wrong key", self.source.parent / "other state", data),
+                                     ("tampered", None, data[:-1] + bytes([data[-1] ^ 1]))):
+            with self.subTest(label=label):
+                if state: self.assertEqual(self.recorded("run", "--record", self.source.with_name("o.salrec"), app,
+                                                         stdin=b"x\n", state=state).returncode, 0)
+                copy = self.source.with_name(label + ".salrec")
+                copy.write_bytes(bytes_)
+                for args in (("--debug",), ("--info", "--debug-sources", "1")):
+                    refused = self.recorded("replay", copy, *args, stdin=b"c\n", state=state)
+                    self.assertEqual((refused.returncode, refused.stdout), (2, b""))
+                    self.assertIn(b"authentication failed", refused.stderr)
+                    self.assertNotIn(b"Salus debugger", refused.stderr)
+        # 확인을 마친 뒤의 편집·삭제는 디버거가 보관한 스냅숏과 실행을 바꾸지 않는다.
+        import select
+        env = dict(os.environ, XDG_STATE_HOME=str(self.source.parent / "private state"))
+        with subprocess.Popen([BINARY, "replay", record, "--debug"], env=env, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+            try:
+                seen = b""
+                while not seen.endswith(b"(salus) "):
+                    self.assertTrue(select.select([child.stderr], [], [], 5)[0], seen)
+                    chunk = os.read(child.stderr.fileno(), 4096)
+                    self.assertTrue(chunk, seen)
+                    seen += chunk
+                base.write_bytes(originals[base].replace(b"n * 2", b"n * 3"))
+                left.unlink()
+                out, err = child.communicate(b"b 2:3\nc\nbt\nlocals\nc\nc\n", timeout=10)
+            finally:
+                if child.poll() is None: child.kill()
+        self.assertEqual((child.returncode, out), (0, b"read 14\n20\n40\n"), err)
+        text = (seen + err).decode().replace("(salus) ", "")
+        self.assertEqual(re.findall(r"\[breakpoint\] (\S+) at (\S+):(\d+):", text),
+                         [("ward.base::scale", str(base), "3"), ("ward.base::scale", str(base), "3")])
+        self.assertIn(f"#1 ward.left::dose at {left}:4:5", text)
+        self.assertTrue(text.endswith("[program finished]\n"), text)
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_linked_debug_replay_checks_the_tape_and_outcome_only_after_a_natural_end(self):
+        state = self.key_state()
+        seal, _ = self.aead()
+        app = self.linked_tree(self.source.parent / "linked")
+        texts, sources = linked_sources(app.parent)
+        record = self.source.with_name("crafted.salrec")
+        banner = self.linked_banner(app)
+
+        def debug(events, outcome, commands=b"c\n"):
+            seal(record, b"SALREC02", record_payload(app, texts, b"synthetic-long\n", sources=sources, flags=4, embed=True,
+                                                     events=events, outcome=outcome))
+            return self.recorded("replay", record, "--debug", stdin=commands, state=state)
+        good = debug([(1, 3, 0)], struct.pack("<Bi", 1, 14))
+        self.assertEqual((good.returncode, good.stdout), (0, b"read 14\n20\n40\n"))
+        self.assertEqual(good.stderr.decode().replace("(salus) ", ""), banner + "audit:read 14\n[program finished]\n")
+        # 프로그램 효과는 실제로 일어나지만 끝난 뒤의 대조가 실패하면 완료를 알리지 않고 2로 끝난다.
+        for label, events, outcome, out, message in (
+                ("residual tape", [(1, 3, 0), (1, 9, 0)], struct.pack("<Bi", 1, 14), b"read 14\n20\n40\n",
+                 b"salus: Schedule replay unfinished: recorded events remain unconsumed.\n"),
+                ("other result", [(1, 3, 0)], struct.pack("<Bi", 1, 15), b"read 14\n20\n40\n",
+                 b"salus: replay input consumption or outcome differs from the recording\n"),
+                ("recorded panic", [(1, 3, 0)], struct.pack("<BIII", 2, 3, 4, 21), b"read 14\n20\n40\n",
+                 b"salus: replay input consumption or outcome differs from the recording\n"),
+                ("other clock", [(1, 4, 0)], struct.pack("<Bi", 1, 14), b"read 14\n",
+                 b"salus: Schedule replay mismatch: the virtual clock jump differs from the recording.\n"),
+                ("exhausted", [], struct.pack("<Bi", 1, 14), b"read 14\n",
+                 b"salus: Schedule replay exhausted: the program performed more scheduling events than were recorded.\n")):
+            with self.subTest(label=label):
+                bad = debug(events, outcome)
+                self.assertEqual((bad.returncode, bad.stdout), (2, out), bad.stderr)
+                self.assertTrue(bad.stderr.endswith(message), bad.stderr)
+                self.assertNotIn(b"[program finished]", bad.stderr)
+                self.assertTrue(bad.stderr.startswith(banner.encode()))
+        # 중간에 끝내면 남은 사건·결과를 대조하지 않으므로, 결과만 다른 기록도 0으로 멈춘다.
+        early = debug([(1, 3, 0)], struct.pack("<Bi", 1, 15), b"b 10\nc\nq\n")
+        self.assertEqual((early.returncode, early.stdout), (0, b"read 14\n"), early.stderr)
+        self.assertTrue(early.stderr.endswith(b"[session ended; program stopped]\n"))
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_linked_debug_replay_follows_recorded_task_choices_clock_and_atomic_writes(self):
+        self.modules({"care/counter.sal": "module care.counter;\nfn increment(cell: AtomicI32) {\n"
+                      "    let previous = cell.load();\n    cell.store(previous + 1);\n}\n"
+                      "export async fn update(cell: AtomicI32) {\n    increment(cell);\n}\n"})
+        self.write("module race;\nimport care.counter;\nexport async fn main() -> i32 {\n"
+                   "    let cell = AtomicI32::new(0);\n    task::scope(async |s| {\n"
+                   "        s.spawn(counter::update(cell));\n        s.spawn(counter::update(cell));\n    }).await;\n"
+                   "    time::sleep_until(2).await;\n    cell.load()\n}\n")
+        counter = str(self.source.parent / "care/counter.sal")
+        trace = re.compile(r"^(?:task=\d+ |clock tick=|result )")
+        for policy in ("receiver-first", "load-first", "store-first"):
+            for engine in ("ast", "mir"):
+                with self.subTest(policy=policy, engine=engine):
+                    record = self.source.with_name(f"{policy}-{engine}.salrec")
+                    args = ["--trace-tasks", "--trace-result"]
+                    first = self.recorded("run", "--record", record, "--engine", engine, "--schedule", policy, *args,
+                                          self.source)
+                    self.assertEqual(first.returncode, 0, first.stderr)
+                    meta = json.loads(self.recorded("replay", record, "--info", "--debug-sources", "1").stdout)
+                    self.assertEqual((meta["input"], meta["sources"], meta["debugger"]), ("empty", 2, True))
+                    debug = self.recorded("replay", record, "--debug", *args,
+                                          stdin=b"b 1:4\nc\nwatch previous\nwatch cell\nbt\nc\nbt\nc\nc\nc\nc\nc\n")
+                    self.assertEqual((debug.returncode, debug.stdout), (0, b""), debug.stderr)
+                    text = debug.stderr.decode().replace("(salus) ", "")
+                    self.assertEqual([line for line in text.split("\n") if trace.match(line)],
+                                     [line for line in first.stderr.decode().split("\n") if trace.match(line)])
+                    self.assertIn("watch needs a visible AtomicI32 in the stopped frame\n", text)
+                    self.assertRegex(text, r"\[data breakpoint\] cell \(#\d+\) \d -> \d care\.counter::increment at "
+                                     + re.escape(counter) + r":4:\d+ \(task \d+, frame \d+\)")
+                    self.assertIn(f"[breakpoint] care.counter::increment at {counter}:4:5", text)
+                    self.assertTrue(text.endswith("[program finished]\n"), text)
+                    self.assertGreaterEqual(meta["events"], 2)  # 태스크 배정과 가상 시계다.
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_nested_project_v2_recording_debugs_a_moved_and_renamed_entry_with_new_paths(self):
+        project = self.source.parent / "project"
+        self.linked_tree(project / "src")
+        manifest = project / "병동.salproj"
+        manifest.write_text('entry "src/app.sal";\nchecks "src";\n', encoding="utf-8")
+        record = self.source.with_name("project.salrec")
+        first = self.recorded("run", "--record", record, "--embed-input", manifest, stdin=b"synthetic\n")
+        self.assertEqual((first.returncode, first.stdout), (1, b"read 9\n40\n"))
+        moved = self.source.parent / "다른 위치/project copy"
+        moved.parent.mkdir()
+        project.rename(moved)
+        renamed = moved / "src/renamed entry.sal"
+        (moved / "src/app.sal").rename(renamed)
+        (moved / "병동.salproj").write_text('entry "src/renamed entry.sal";\n', encoding="utf-8")
+        lost = self.recorded("replay", record, "--debug", stdin=b"c\n")
+        self.assertEqual((lost.returncode, lost.stdout), (2, b""))
+        self.assertIn(b"use --source FILE", lost.stderr)
+        self.assertNotIn(b"Salus debugger", lost.stderr)
+        right = moved / "src/ward/right.sal"
+        for source in (renamed, moved / "병동.salproj"):
+            with self.subTest(source=source.name):
+                debug = self.recorded("replay", record, "--debug", "--source", source, stdin=b"panic on\nc\nbt\nc\n")
+                self.assertEqual((debug.returncode, debug.stdout), (1, first.stdout), debug.stderr)
+                text = debug.stderr.decode().replace("(salus) ", "")
+                self.assertTrue(text.startswith(self.linked_banner(renamed)), text)
+                self.assertIn(f"[panic] [E_RUNTIME] division ward.right::dose at {right}:4:21", text)
+                self.assertIn(f"#1 main at {renamed}:11:", text)
+                self.assertTrue(text.endswith(f"audit:read 9\n{right}:4:21: [E_RUNTIME] i32 division by zero\n")
+                                or text.endswith(f"{right}:4:21: [E_RUNTIME] i32 division by zero\n"), text)
+                self.assertNotIn(str(project), text.replace(str(moved), ""))
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_debug_sources_query_is_negotiated_metadata_and_rejects_other_shapes_without_effects(self):
+        state = self.key_state()
+        records = self.source.parent / "records"
+        shutil.copytree(RECORDING_CASES, records, ignore=shutil.ignore_patterns("linked"))
+        fixture = records / "linked-v2.salrec"
+        original = fixture.read_bytes()
+        fresh = self.source.parent / "fresh state"
+        for args, problem in (
+                (["--info", "--debug-sources", "2"], b"unsupported --debug-sources protocol (this salus supports 1)"),
+                (["--info", "--debug-sources", "01"], b"unsupported --debug-sources protocol (this salus supports 1)"),
+                (["--info", "--debug-sources", ""], b"unsupported --debug-sources protocol (this salus supports 1)"),
+                (["--info", "--debug-sources"], b"invalid or repeated replay option"),
+                (["--debug-sources", "1"], b"--debug-sources requires --info"),
+                (["--debug-sources", "1", "--debug"], b"--debug-sources requires --info"),
+                (["--info", "--debug-sources", "1", "--trace-mir"], b"invalid or repeated replay option"),
+                (["--info", "--debug-sources", "1", "--debug-sources", "1"], b"invalid or repeated replay option"),
+                (["--info", "--info"], b"invalid or repeated replay option"),
+                (["--info", "--debug"], b"invalid or repeated replay option"),
+                (["--debug", "--engine", "mir"], b"--debug selects the MIR debugger"),
+                (["--debug", "--engine", "ast"], b"--debug selects the MIR debugger"),
+                (["--editor"], b"--editor requires --debug and editor descriptors 3 and 4")):
+            with self.subTest(args=args):
+                bad = self.recorded("replay", fixture, *args, stdin=b"c\n", state=fresh)
+                self.assertEqual((bad.returncode, bad.stdout), (2, b""))
+                self.assertTrue(bad.stderr.startswith(b"salus: " + problem + b"\nusage: "), bad.stderr[:200])
+        self.assertFalse(fresh.exists())
+        self.assertEqual(fixture.read_bytes(), original)
+        # 다른 키와 바꾼 봉투는 협상 질의에서도 인증 실패다. 없는 파일은 읽기 실패다.
+        other = self.source.parent / "other"
+        self.write(program("io::println(1);"))
+        self.assertEqual(self.recorded("run", "--record", self.source.with_suffix(".salrec"), self.source, state=other).returncode, 0)
+        wrong = self.recorded("replay", fixture, "--info", "--debug-sources", "1", state=other)
+        self.assertEqual((wrong.returncode, wrong.stdout), (2, b""))
+        self.assertIn(b"authentication failed", wrong.stderr)
+        missing = self.recorded("replay", records / "absent.salrec", "--info", "--debug-sources", "1", state=state)
+        self.assertEqual((missing.returncode, missing.stdout), (2, b""))
+        self.assertNotIn(b"usage:", missing.stderr)
+        # 실제 이전 CLI(이 단위 직전 판)가 있으면 새 문법의 거부 모양과 협상하지 않은 --info의 바이트를 대조한다.
+        baseline = os.environ.get("SALUS_BASELINE_REPLAY_COMPILER")
+        if not baseline:
+            return
+        env = dict(os.environ, XDG_STATE_HOME=str(state))
+        def old(*args, stdin=b""):
+            return subprocess.run([baseline, *map(str, args)], input=stdin, capture_output=True, env=env, timeout=12)
+        refused = old("replay", fixture, "--info", "--debug-sources", "1")
+        self.assertEqual((refused.returncode, refused.stdout), (2, b""))
+        self.assertTrue(refused.stderr.startswith(b"salus: invalid or repeated replay option\nusage: "))
+        for record in (fixture, records / "single-v1.salrec"):
+            self.assertEqual(old("replay", record, "--info").stdout,
+                             self.recorded("replay", record, "--info", state=state).stdout)
+        # 단일 소스 v1 기록의 디버거 재생 대화는 이전 판과 바이트가 같다.
+        v1, single = records / "single-v1.salrec", records / "single.sal"
+        for commands in (b"c\n", b"b 6\nc\nlocals\nreload\nc\n", b"q\n", b"panic on\nc\nbt\nc\n"):
+            with self.subTest(v1=commands):
+                before = old("replay", v1, "--debug", "--source", single, stdin=commands)
+                after = self.recorded("replay", v1, "--debug", "--source", single, stdin=commands, state=state)
+                self.assertEqual((after.returncode, after.stdout, after.stderr),
+                                 (before.returncode, before.stdout, before.stderr))
 
     @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
     def test_recordings_keep_existing_destinations_and_v1_for_single_sources(self):

@@ -2,7 +2,7 @@ const path = require("node:path");
 const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
 const vscode = require("vscode");
-const { recordingMode } = require("./replay-profiles.cjs");
+const { readRecordingInfo } = require("./replay-profiles.cjs");
 
 const exec = promisify(execFile);
 const recordFilter = { "Salus 실행 기록": ["salrec"] };
@@ -76,8 +76,9 @@ async function recordRun(target, runTask, supplied) {
 }
 
 // 저장한 기록에 필요한 소스·입력 옵션을 같은 재생 요청으로 전달한다. 재현의 일치 여부는 기록을 생성한 도구가 검사한다.
-// v1 기록은 첫 문장에서 멈춘 디버거로 연다. 로컬 모듈을 연결한 v2 기록은 디버거가 없으므로 같은 시작 구성을
-// noDebug로 시작해 작업 터미널에서 salus replay를 실행한다. 프로그램 출력·진단과 종료 코드는 그 터미널에 남는다.
+// v1 기록과, 소스 목록 판 1을 협상한 CLI가 디버거로 열 수 있다고 알린 v2 기록은 첫 문장과 패닉에서 멈추는 디버거로
+// 연다(replay --debug --editor). 협상 질의를 모르는 이전 CLI의 v2 기록은 같은 시작 구성을 noDebug로 시작해 작업
+// 터미널에서 salus replay를 실행한다. 프로그램 출력·진단과 종료 코드는 그 터미널에 남는다.
 async function replayRecording(target, supplied) {
   let { file, input } = supplied || {};
   if (!file) {
@@ -89,10 +90,8 @@ async function replayRecording(target, supplied) {
   const replayFile = sessionPath(file);
   let info, mode;
   try {
-    const { stdout } = await exec(target.compiler, ["replay", replayFile, "--info"], {
-      cwd: target.cwd, timeout: 10000, maxBuffer: 8192, windowsHide: true });
-    info = JSON.parse(stdout);
-    mode = recordingMode(info);
+    ({ info, mode } = await readRecordingInfo(exec, target.compiler, replayFile, {
+      cwd: target.cwd, timeout: 10000, maxBuffer: 8192, windowsHide: true }));
     if (!mode) throw new Error();
   } catch {
     throw new Error("기록을 열 수 없습니다. Salus 0.13 이상의 도구와 기록을 만든 사용자의 키, 파일 상태를 확인하세요.");

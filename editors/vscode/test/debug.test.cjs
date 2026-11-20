@@ -55,15 +55,21 @@ class Client {
         this.pending.push(message);
         this.bus.emit("message");
       },
-      launch: ({ program, schedulePath, scheduleInput, scheduleFingerprint }) => {
-        const args = ["debug", "--editor", ...(schedulePath ? ["--schedule-path", schedulePath] : []),
-          ...(scheduleFingerprint ? ["--expect-replay", scheduleFingerprint] : []),
-          ...(scheduleInput ? ["--input", scheduleInput] : []), program];
+      launch: ({ program, schedulePath, scheduleInput, scheduleFingerprint, replayFile, replayInput }) => {
+        // 실행 기록 재생은 확장과 같은 인수(replay FILE --source PROGRAM [--input FILE] --debug --editor)로 시작한다.
+        // 키는 시험이 소유한 상태 디렉터리(options.state)에서만 읽는다.
+        const args = replayFile
+          ? ["replay", replayFile, "--source", program, ...(replayInput ? ["--input", replayInput] : []), "--debug", "--editor"]
+          : ["debug", "--editor", ...(schedulePath ? ["--schedule-path", schedulePath] : []),
+            ...(scheduleFingerprint ? ["--expect-replay", scheduleFingerprint] : []),
+            ...(scheduleInput ? ["--input", scheduleInput] : []), program];
         this.child = spawn(options.binary || binary, [...(options.prefix || []), ...args],
-          { stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"] });
+          { stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"],
+            env: options.state ? { ...process.env, XDG_STATE_HOME: options.state } : process.env });
         this.child.stdout.setEncoding("utf8").on("data", text => { this.stdout += text; });
         this.child.stderr.setEncoding("utf8").on("data", text => { this.stderr += text; });
         if (options.observeBridge) this.child.stdio[4].on("data", options.observeBridge);
+        options.onSpawn?.(this.child);
         if (options.observeCommands) {
           const commands = this.child.stdio[3];
           const write = commands.write.bind(commands);
@@ -1833,3 +1839,288 @@ for (const mode of ["disk", "stream"]) for (const kind of ["hangul", "ascii", "c
     assert.equal(c.stdout, "13\n");
   });
 }
+
+// ----- 저장한 v2 기록의 읽기 전용 디버거 재생(salus replay --debug --editor) -----------------------------------
+// 회귀 자료 linked-v2.salrec은 공개한 합성 시험 키로 봉인했다. 기록한 트리와 다른 디렉터리로 옮긴 사본에서 재생한다.
+const recordingCases = path.resolve(__dirname, "../../../tests/prototype/cases/recording");
+const FIXTURE_KEY = "d4516c2586738bb00d5970b286a36f72f5b198b9e455009a2afbc68d5040a563";
+const recordedTree = () => Object.fromEntries(["app.sal", "ward/left.sal", "ward/base.sal", "ward/right.sal"]
+  .map(name => [name, fs.readFileSync(path.join(recordingCases, "linked", name), "utf8")]));
+
+function keyState(t, key = FIXTURE_KEY) {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), "salus replay state "));
+  t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(state, "salus"), { mode: 0o700 });
+  fs.writeFileSync(path.join(state, "salus/record.key"), Buffer.from(key, "hex"), { mode: 0o600 });
+  return state;
+}
+
+function replayClient(t, record, state, options = {}) {
+  const c = new Client(t, null, { files: recordedTree(), entry: "app.sal", state, panics: options.panics,
+    input: "terminal text the program never reads\n" });
+  const copy = path.join(c.directory, "..", path.basename(c.directory) + " recording.salrec");
+  fs.copyFileSync(record, copy);
+  t.after(() => fs.rmSync(copy, { force: true }));
+  return { c, record: copy, file: name => path.join(c.directory, name) };
+}
+
+const said = (c, pattern) => c.history.some(m => m.event === "output" && pattern.test(m.body.output));
+// 어댑터는 종료 코드만으로 기록 대조를 통과한 완주와 대조 없이 멈춘 세션을 구별할 수 없으므로, 일치·재현을 주장하지 않는다.
+const NO_CLAIM = /같은 스케줄|재생을 마쳤습니다|재현했습니다|일치했습니다/;
+
+test("a v2 recording replays read-only under the adapter from a moved tree and stops in the module that panicked", async t => {
+  const state = keyState(t);
+  const { c, record, file } = replayClient(t, path.join(recordingCases, "linked-v2.salrec"), state, { panics: true });
+  const before = fs.readFileSync(record);
+  const early = await startLinked(c, { "ward/left.sal": [{ line: 4 }], "ward/right.sal": [{ line: 4 }] },
+    { stopOnEntry: true, replayFile: record });
+  assert.equal(early["ward/left.sal"][0].verified, false);
+  assert.equal((await c.event("stopped")).body.reason, "entry");
+  assert.deepEqual(frames(await c.stack()), [["main", file("app.sal"), 5, 5]]);
+  const hit = await c.step("continue");
+  assert.deepEqual(hit.hitBreakpointIds, [early["ward/left.sal"][0].id]);
+  const stack = await c.stack();
+  assert.deepEqual(frames(stack), [["ward.left::dose", file("ward/left.sal"), 4, 5], ["main", file("app.sal"), 10, 5]]);
+  assert.equal((await c.locals(stack[0])).values.n, "0");
+  // 메인 프레임의 line은 입력에서 읽은 문자열이므로 가린다.
+  assert.equal((await c.locals(stack[1])).values.line, "<masked>");
+  const reload = await c.raw("salus/reload");
+  assert.equal(reload.success, false);
+  assert.match(reload.message, /실행 기록 재생은 기록한 파일 묶음을 읽기 전용으로 고정/);
+  // 멈춘 동안 바꾼 디스크 파일은 실행 중인 원문을 바꾸지 않는다. 참조는 재생을 확인한 바이트를 연다.
+  const left = fs.readFileSync(file("ward/left.sal"), "utf8");
+  fs.writeFileSync(file("ward/left.sal"), left.replace("100 / n", "100 / (n + 1)"));
+  const [pinned] = await c.stack();
+  assert.ok(positive(pinned.source.sourceReference));
+  assert.equal((await c.request("source", { sourceReference: pinned.source.sourceReference })).content, left);
+  const panic = await c.step("continue");
+  assert.equal(panic.reason, "exception");
+  assert.equal((await c.request("exceptionInfo", { threadId: 1 })).exceptionId, "E_RUNTIME");
+  const [fault] = await c.stack();
+  assert.deepEqual([fault.name, fault.line, fault.column], ["ward.left::dose", 4, left.split("\n")[3].indexOf("100 / n") + 1 + 4]);
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  assert.equal(c.history.find(m => m.event === "exited").body.exitCode, 1);
+  // 종료 코드 1은 기록한 패닉과 같은 결과만의 근거가 아니므로 재현했다고 알리지 않는다. 일반 종료 알림만 남는다.
+  assert.ok(said(c, /Salus 프로그램이 끝났습니다\(종료 코드 1\)/));
+  assert.ok(!said(c, NO_CLAIM));
+  assert.equal(c.stdout, "read 4\n");
+  assert.ok(c.stderr.endsWith(`${file("ward/left.sal")}:4:21: [E_RUNTIME] i32 division by zero\n`), c.stderr);
+  assert.ok(!c.stderr.includes("/linked/"), "the recorded path must not appear");
+  assert.deepEqual(fs.readFileSync(record), before);
+});
+
+test("disconnecting a replay at a breakpoint leaves the recording unchanged and the next replay completes", async t => {
+  const state = keyState(t);
+  const first = replayClient(t, path.join(recordingCases, "linked-v2.salrec"), state);
+  const before = fs.readFileSync(first.record);
+  const stamp = fs.statSync(first.record).mtimeMs;
+  await startLinked(first.c, { "ward/left.sal": [{ line: 4 }] }, { replayFile: first.record });
+  await first.c.event("stopped");
+  await first.c.request("disconnect", { terminateDebuggee: true });
+  await first.c.event("terminated");
+  await new Promise(resolve => first.c.child.exitCode !== null || first.c.child.signalCode ? resolve() : first.c.child.once("close", resolve));
+  assert.ok(!said(first.c, NO_CLAIM));
+  assert.ok(!said(first.c, /검증하지 못했습니다/));
+  assert.deepEqual([fs.readFileSync(first.record), fs.statSync(first.record).mtimeMs], [before, stamp]);
+  const again = new Client(t, null, { files: recordedTree(), entry: "app.sal", state });
+  await startLinked(again, {}, { replayFile: first.record });
+  await again.event("terminated");
+  assert.equal(again.history.find(m => m.event === "exited").body.exitCode, 1);
+  assert.equal(again.stdout, "read 4\n");
+});
+
+// 봉투는 Monocypher로 따로 봉인한다. 평문은 문서의 v2 형식대로 시험이 직접 만든다(test_cli.py의 record_payload와 같다).
+function sealer(t) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "salus sealer "));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const program = path.join(directory, "seal");
+  fs.writeFileSync(path.join(directory, "seal.c"), `#include "monocypher.h"
+#include <stdio.h>
+#include <stdlib.h>
+int main(int argc, char** argv) {
+  unsigned char key[32], nonce[24], mac[16];
+  for (int i = 0; i < 32; ++i) sscanf(argv[1] + 2 * i, "%2hhx", &key[i]);
+  FILE* in = fopen(argv[3], "rb"); static unsigned char plain[1 << 20], cipher[1 << 20];
+  size_t n = fread(plain, 1, sizeof plain, in); fclose(in);
+  FILE* random = fopen("/dev/urandom", "rb"); if (fread(nonce, 1, 24, random) != 24) return 1; fclose(random);
+  crypto_aead_lock(cipher, mac, key, nonce, (const unsigned char*)argv[2], 8, plain, n);
+  FILE* out = fopen(argv[4], "wb");
+  fwrite(argv[2], 1, 8, out); fwrite(nonce, 1, 24, out); fwrite(mac, 1, 16, out); fwrite(cipher, 1, n, out);
+  return fclose(out) != 0;
+}
+`);
+  const third = path.join(compiler, "third_party/monocypher");
+  execFileSync("cc", ["-std=c99", "-O1", "-I", third, path.join(directory, "seal.c"), path.join(third, "monocypher.c"), "-o", program]);
+  return (target, plain) => {
+    fs.writeFileSync(path.join(directory, "plain"), plain);
+    execFileSync(program, [FIXTURE_KEY, "SALREC02", path.join(directory, "plain"), target]);
+    fs.chmodSync(target, 0o600);
+  };
+}
+
+function v2Payload(directory, consumed, { events, outcome }) {
+  const u32 = value => { const b = Buffer.alloc(4); b.writeUInt32LE(value); return b; };
+  const field = bytes => Buffer.concat([u32(bytes.length), bytes]);
+  const names = ["", "ward.left", "ward.base", "ward.right"];
+  const texts = ["app.sal", "ward/left.sal", "ward/base.sal", "ward/right.sal"].map(name => fs.readFileSync(path.join(directory, name)));
+  const combined = sha256(Buffer.concat([Buffer.from("salus-linked-sources-v1\n"),
+    ...texts.map(text => Buffer.concat([Buffer.from(text.length + ":"), text]))]));
+  const input = sha256(Buffer.concat([Buffer.from("salus-replay-input-v1\n" + combined), consumed]));
+  const event = ([kind, value, width]) => { const b = Buffer.alloc(17); b.writeUInt8(kind); b.writeBigUInt64LE(BigInt(value), 1);
+    b.writeBigUInt64LE(BigInt(width), 9); return b; };
+  return Buffer.concat([field(Buffer.from(path.join(directory, "app.sal"))), field(Buffer.from(`v1.${combined}.${input}`)),
+    u32(4), ...names.map((name, i) => Buffer.concat([field(Buffer.from(name)), Buffer.from(sha256(texts[i]))])),
+    Buffer.from([4 | 8]), u32(consumed.length), consumed, outcome, u32(events.length), ...events.map(event), u32(0)]);
+}
+
+test("a replay that diverges after running exits 2 without a completion notice; early refusals fail the launch", async t => {
+  const state = keyState(t);
+  const seal = sealer(t);
+  const outcome = result => { const b = Buffer.alloc(5); b.writeUInt8(1); b.writeInt32LE(result, 1); return b; };
+  const consumed = Buffer.from("synthetic-long\n");
+  for (const [label, events, result, stdout, message] of [
+    ["matching", [[1, 3, 0]], 14, "read 14\n20\n40\n", undefined],
+    ["other result", [[1, 3, 0]], 15, "read 14\n20\n40\n", /재생을 검증하지 못했습니다\(종료 코드 2\)/],
+    ["residual tape", [[1, 3, 0], [1, 9, 0]], 14, "read 14\n20\n40\n", /재생을 검증하지 못했습니다\(종료 코드 2\)/]]) {
+    const c = new Client(t, null, { files: recordedTree(), entry: "app.sal", state });
+    const record = path.join(c.directory, "crafted.salrec");
+    seal(record, v2Payload(c.directory, consumed, { events, outcome: outcome(result) }));
+    await startLinked(c, {}, { replayFile: record });
+    await c.event("terminated");
+    const code = label === "matching" ? 0 : 2;
+    assert.equal(c.history.find(m => m.event === "exited").body.exitCode, code, label + c.stderr);
+    assert.equal(c.stdout, stdout, label);
+    assert.ok(!said(c, NO_CLAIM), label);
+    if (code === 0) assert.ok(!c.history.some(m => m.event === "output" && m.body.category !== "telemetry"), label);
+    if (code === 2) {
+      assert.ok(said(c, message), label);
+      assert.match(c.stderr, /^salus: (?:Schedule replay unfinished|replay input consumption or outcome differs)/m, label);
+      const notice = c.history.find(m => m.event === "output" && message.test(m.body.output));
+      assert.equal(notice.body.category, "important");
+    }
+  }
+  // 바뀐 모듈과 다른 키는 ready 전에 거부한다. launch가 실패하고 정지·종료 코드 이벤트·프로그램 출력이 없다.
+  for (const label of ["stale module", "wrong key"]) {
+    const other = label === "wrong key" ? keyState(t, "11".repeat(32)) : state;
+    const { c, record, file } = replayClient(t, path.join(recordingCases, "linked-v2.salrec"), other);
+    if (label === "stale module") fs.appendFileSync(file("ward/base.sal"), "// edited\n");
+    await c.request("initialize", { adapterID: "salus", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path" });
+    const launch = c.raw("launch", { program: c.program, replayFile: record, stopOnEntry: true });
+    await c.event("initialized");
+    await c.request("configurationDone");
+    const refused = await launch;
+    assert.equal(refused.success, false, label);
+    assert.match(refused.message, /실행 기록 재생을 시작하지 못했습니다/);
+    await c.event("terminated");
+    assert.ok(!c.history.some(m => m.event === "stopped" || m.event === "exited"), label);
+    assert.equal(c.stdout, "");
+    assert.match(c.stderr, label === "wrong key" ? /authentication failed/ : /^salus: replay source has changed\n$/);
+  }
+});
+
+const { execFile } = require("node:child_process");
+const { promisify } = require("node:util");
+const { readRecordingInfo } = require("../src/replay-profiles.cjs");
+const repo = path.resolve(__dirname, "../../..");
+
+// 확인한 기록과 키(published synthetic key)로 실제 CLI 조합을 확인한다. 이전 CLI는 SALUS_BASELINE_REPLAY_COMPILER
+// (이 단위 직전 판)가 있으면 그것을, 없으면 같은 문법 거부를 내고 나머지를 이 CLI에 넘기는 대역을 쓴다.
+// 이전 확장은 그 판의 replay-profiles.cjs를 git에서 꺼내 협상하지 않은 --info만 읽는다.
+const BEFORE_REPLAY_DEBUG = "14abb18db09d5ad76d543a99cca6b213af97cdf9";
+test("both generations of the CLI and the extension pick a debugger only for a negotiated v2 recording", async t => {
+  const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), "salus replay info "));
+  t.after(() => fs.promises.rm(directory, {recursive: true, force: true}));
+  const state = path.join(directory, "state");
+  await fs.promises.mkdir(path.join(state, "salus"), {recursive: true, mode: 0o700});
+  await fs.promises.writeFile(path.join(state, "salus/record.key"), Buffer.from(FIXTURE_KEY, "hex"), {mode: 0o600});
+  const cases = recordingCases;
+  const v2 = path.join(directory, "linked-v2.salrec"), v1 = path.join(directory, "single-v1.salrec");
+  for (const file of [v2, v1]) await fs.promises.copyFile(path.join(cases, path.basename(file)), file);
+  const options = {env: {...process.env, XDG_STATE_HOME: state}, timeout: 10000, maxBuffer: 8192};
+  const exec = promisify(execFile);
+  let oldCli = process.env.SALUS_BASELINE_REPLAY_COMPILER;
+  if (!oldCli) {
+    oldCli = path.join(directory, "salus before replay debugging");
+    await fs.promises.writeFile(oldCli, "#!/bin/sh\nfor a in \"$@\"; do if [ \"$a\" = --debug-sources ]; then " +
+      "printf 'salus: invalid or repeated replay option\\nusage: salus replay SESSION.salrec --info\\n' >&2; exit 2; fi; done\n" +
+      "exec '" + binary.replace(/'/g, "'\\''") + "' \"$@\"\n", {mode: 0o755});
+  }
+  const pick = async (tool, file) => (await readRecordingInfo(exec, tool, file, options)).mode;
+  assert.equal(await pick(binary, v2), "debug");
+  assert.equal(await pick(binary, v1), "debug");
+  assert.equal(await pick(oldCli, v2), "run");
+  assert.equal(await pick(oldCli, v1), "debug");
+  const old = spawnSync("git", ["-C", repo, "show", BEFORE_REPLAY_DEBUG + ":editors/vscode/src/replay-profiles.cjs"]);
+  if (old.status === 0) {
+    const legacy = path.join(directory, "old-replay-profiles.cjs");
+    await fs.promises.writeFile(legacy, old.stdout);
+    const { recordingMode: oldMode } = require(legacy);
+    const info = async (tool, file, extra = []) => JSON.parse((await exec(tool, ["replay", file, "--info", ...extra], options)).stdout);
+    // 이전 확장 + 새 CLI는 이전처럼 v2를 noDebug로, v1을 디버거로 연다. 협상 응답(true)은 이전 확장이 열지 않는다.
+    assert.equal(oldMode(await info(binary, v2)), "run");
+    assert.equal(oldMode(await info(binary, v1)), "debug");
+    assert.equal(oldMode(await info(binary, v2, ["--debug-sources", "1"])), undefined);
+  }
+  // 다른 키는 인증 실패이며 이전 질의로 다시 묻지 않는다.
+  const other = path.join(directory, "other");
+  await fs.promises.mkdir(path.join(other, "salus"), {recursive: true, mode: 0o700});
+  await fs.promises.writeFile(path.join(other, "salus/record.key"), Buffer.alloc(32, 7), {mode: 0o600});
+  const calls = [];
+  const counted = (file, args, opts) => { calls.push(args); return exec(file, args, opts); };
+  await assert.rejects(readRecordingInfo(counted, binary, v2, {...options, env: {...options.env, XDG_STATE_HOME: other}}),
+    error => error.code === 2 && /authentication failed/.test(error.stderr));
+  assert.equal(calls.length, 1);
+  // 응답하지 않는 도구의 시간 초과도 대체하지 않는다.
+  const slow = path.join(directory, "slow salus");
+  await fs.promises.writeFile(slow, "#!/bin/sh\nexec sleep 5\n", {mode: 0o755});
+  calls.length = 0;
+  await assert.rejects(readRecordingInfo(counted, slow, v2, {...options, timeout: 200}), error => error.killed === true);
+  assert.equal(calls.length, 1);
+});
+
+// 사용자가 DAP로 끊지 않아도 명령 파이프(FD 3)가 EOF에 이르면 처리계는 끝내지 않은 재생을 대조 없이 멈추고 0으로
+// 끝낸다. 첫 go 직전, 첫 정지, 프로그램이 첫 줄을 출력한 뒤에 닫아도 어댑터는 일치했다고 알리지 않고, 기록은 그대로이며,
+// 같은 기록을 다시 열면 끝까지 재생한다.
+test("closing the command pipe of a v2 replay never claims the recording was verified", async t => {
+  const state = keyState(t);
+  const fixture = path.join(recordingCases, "linked-v2.salrec");
+  const before = fs.readFileSync(fixture);
+  for (const cut of ["before go", "at entry", "after output"]) {
+    let child;
+    const c = new Client(t, null, { files: recordedTree(), entry: "app.sal", state, onSpawn: spawned => {
+      child = spawned;
+      if (cut !== "before go") return;
+      const commands = spawned.stdio[3];
+      const write = commands.write.bind(commands);
+      commands.write = (chunk, ...rest) => {
+        if (!/(^|\n)go\n/.test(String(chunk))) return write(chunk, ...rest);
+        commands.end();
+        return true;
+      };
+    } });
+    const record = path.join(c.directory, "copy.salrec");
+    fs.copyFileSync(fixture, record);
+    const breakpoints = cut === "after output" ? { "ward/left.sal": [{ line: 4 }] } : {};
+    await startLinked(c, breakpoints, { replayFile: record, stopOnEntry: cut === "at entry" });
+    if (cut !== "before go") {
+      await c.event("stopped");
+      child.stdio[3].end();
+    }
+    await c.event("terminated");
+    if (child.exitCode === null && child.signalCode === null) await new Promise(resolve => child.once("close", resolve));
+    assert.ok(child.exitCode === 0 || child.signalCode !== null, `${cut}: ${child.exitCode} ${c.stderr}`);
+    assert.equal(c.stdout, cut === "after output" ? "read 4\n" : "", cut);
+    assert.ok(!said(c, NO_CLAIM), cut);
+    assert.ok(!said(c, /검증하지 못했습니다/), cut);
+    assert.ok(!c.stderr.includes("E_RUNTIME"), cut);
+    assert.deepEqual(fs.readFileSync(record), before, cut);
+  }
+  const again = new Client(t, null, { files: recordedTree(), entry: "app.sal", state });
+  const record = path.join(again.directory, "copy.salrec");
+  fs.copyFileSync(fixture, record);
+  await startLinked(again, {}, { replayFile: record });
+  await again.event("terminated");
+  assert.equal(again.history.find(m => m.event === "exited").body.exitCode, 1);
+  assert.equal(again.stdout, "read 4\n");
+});

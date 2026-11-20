@@ -31,17 +31,41 @@ function readConfigPath(value, folder) {
 const validReportPath = (value, encoding) => typeof value === "string" && value.length > 0 &&
   (encoding === undefined || (encoding === "hex" && /^(?:[0-9a-f]{2})+$/.test(value)));
 
-// salus replay --info가 보고한 기록의 재생 방식이다. 형식에 맞지 않는 메타데이터는 undefined다.
-//   "debug"    v1 기록. 디버거에서 재생한다.
+// salus replay의 기록 메타데이터가 정한 재생 방식이다. 형식에 맞지 않는 메타데이터는 undefined다.
+//   "debug"    v1 기록, 또는 소스 목록 판 1을 협상한 질의(--info --debug-sources 1)가 "debugger":true로 알린 v2 기록.
+//              replay --debug --editor로 첫 문장에서 멈춘 디버거를 연다.
 //   "reloaded" 핫 리로드했거나 중도 종료한 v1 세션. 결정적 재생에서 제외한다.
-//   "run"      로컬 모듈을 연결한 v2 기록. 디버거 없이(noDebug) 작업 터미널에서 재생한다.
-// 메타데이터에는 경로·모듈 이름·입력 원문이 없으므로 소스나 입력 파일이 없어도 판단할 수 있다.
-function recordingMode(info) {
+//   "run"      협상하지 않은 --info(이전 CLI)가 "debugger":false로 알린 v2 기록. 디버거 없이(noDebug) 작업 터미널에서 재생한다.
+// negotiated는 협상 질의의 응답인지다. 각 질의는 자기 값만 받는다. 이전 질의의 true나 협상 질의의 false는 다른
+// 의미일 수 있으므로 열지 않는다. 메타데이터에는 경로·모듈 이름·입력 원문이 없으므로 소스나 입력 파일이 없어도 판단한다.
+function recordingMode(info, negotiated = false) {
   if (!info || typeof info !== "object" || !["external", "embedded", "empty"].includes(info.input)) return undefined;
   if (info.version === 1) return info.replayable === false ? "reloaded" : "debug";
-  const linked = info.version === 2 && info.debugger === false && Number.isInteger(info.sources) && info.sources >= 2 &&
+  const linked = info.version === 2 && info.debugger === negotiated && Number.isInteger(info.sources) && info.sources >= 2 &&
     info.replayable === undefined && ["ast", "mir"].includes(info.engine) && Number.isInteger(info.events) && info.events >= 0;
-  return linked ? "run" : undefined;
+  return linked ? (negotiated ? "debug" : "run") : undefined;
+}
+
+// 협상 질의를 모르는 이전 CLI의 거부다. 그 CLI는 기록을 열기 전에 옵션 문법만으로 종료 코드 2, 빈 표준 출력과
+// 이 첫 줄 뒤의 사용법으로 끝난다. 인증·읽기 실패, 다른 키, 시간 초과와 신호는 이 모양이 아니므로 대체하지 않는다.
+const OLD_REPLAY_SYNTAX = "salus: invalid or repeated replay option\nusage: ";
+const oldReplaySyntax = error => error?.code === 2 && !error.killed && !error.signal && error.stdout === "" &&
+  typeof error.stderr === "string" && error.stderr.startsWith(OLD_REPLAY_SYNTAX);
+
+// 기록을 인증해 메타데이터만 읽는다(프로그램·소스·입력 파일 없음). 먼저 소스 목록 판 1을 협상하고, 실제 이전 CLI가
+// 그 문법을 거부한 경우에만 이전 --info로 다시 묻는다. exec는 promisify(execFile)와 같은 모양이다.
+// 돌려주는 mode가 undefined이면 열 수 없는 기록이다. 그 밖의 실패는 그대로 던진다.
+async function readRecordingInfo(exec, compiler, file, options) {
+  const query = async extra => JSON.parse((await exec(compiler, ["replay", file, "--info", ...extra], options)).stdout);
+  let info, negotiated = true;
+  try {
+    info = await query(["--debug-sources", "1"]);
+  } catch (error) {
+    if (!oldReplaySyntax(error)) throw error;
+    negotiated = false;
+    info = await query([]);
+  }
+  return { info, negotiated, mode: recordingMode(info, negotiated) };
 }
 
 // 문자마다 따로 디코딩하므로 ignoreBOM이 없으면 이름 어디에 있든 U+FEFF가 BOM으로 여겨져 사라진다.
@@ -137,4 +161,4 @@ async function profiles(directory, include, folder) {
   return entries;
 }
 
-module.exports = { configPath, readConfigPath, validReportPath, recordingMode, reportFileName, makeProfile, saveRecord, removeRecord, profiles };
+module.exports = { configPath, readConfigPath, validReportPath, recordingMode, readRecordingInfo, reportFileName, makeProfile, saveRecord, removeRecord, profiles };

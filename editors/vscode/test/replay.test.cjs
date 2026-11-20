@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
-const { makeProfile, saveRecord, removeRecord, profiles, reportFileName, validReportPath, recordingMode } =
+const { makeProfile, saveRecord, removeRecord, profiles, reportFileName, validReportPath, recordingMode, readRecordingInfo } =
   require("../src/replay-profiles.cjs");
 
 const folder = path.resolve("스케줄 폴더");
@@ -59,18 +59,78 @@ test("exploration failures name hex-encoded files by their readable bytes and ke
     assert.equal(validReportPath(value, encoding), false, String(value));
 });
 
-// replay --info의 판별: v1은 디버거, 로컬 모듈을 연결한 v2는 디버거 없는 실행이다. 나머지 모양은 열지 않는다.
-test("recording metadata selects the debugger for v1 and the noDebug run for linked v2 recordings", () => {
+// 기록 메타데이터의 판별: v1은 늘 디버거다. v2는 협상한 질의(--info --debug-sources 1)의 debugger:true만 디버거이고,
+// 협상하지 않은 --info(이전 CLI)의 debugger:false는 noDebug 실행이다. 각 질의는 자기 값만 받는다.
+test("recording metadata selects the debugger for v1 and negotiated v2, and the noDebug run for legacy v2", () => {
   const v1 = {version: 1, engine: "ast", input: "external", events: 2};
   const v2 = {version: 2, engine: "mir", input: "embedded", events: 1, sources: 4, debugger: false};
-  assert.equal(recordingMode(v1), "debug");
-  assert.equal(recordingMode({...v1, replayable: false, interrupted: true, reloads: []}), "reloaded");
+  const negotiated = {...v2, debugger: true};
+  for (const asked of [false, true]) {
+    assert.equal(recordingMode(v1, asked), "debug");
+    assert.equal(recordingMode({...v1, replayable: false, interrupted: true, reloads: []}, asked), "reloaded");
+  }
   assert.equal(recordingMode(v2), "run");
-  for (const input of ["external", "empty"]) assert.equal(recordingMode({...v2, input}), "run");
-  for (const bad of [undefined, null, "v2", {...v1, input: "stdin"}, {...v2, debugger: true}, {...v2, debugger: undefined},
-    {...v2, sources: 1}, {...v2, sources: 2.5}, {...v2, sources: "4"}, {...v2, engine: "native"}, {...v2, events: -1},
-    {...v2, replayable: false}, {...v2, version: 3}, {...v1, version: "1"}])
-    assert.equal(recordingMode(bad), undefined, JSON.stringify(bad));
+  assert.equal(recordingMode(negotiated, true), "debug");
+  for (const input of ["external", "empty"]) {
+    assert.equal(recordingMode({...v2, input}), "run");
+    assert.equal(recordingMode({...negotiated, input}, true), "debug");
+  }
+  // 이전 질의의 true와 협상 질의의 false는 다른 뜻일 수 있으므로 열지 않는다.
+  assert.equal(recordingMode(negotiated), undefined);
+  assert.equal(recordingMode(v2, true), undefined);
+  for (const [bad, asked] of [[undefined], [null], ["v2"], [{...v1, input: "stdin"}], [{...v2, debugger: undefined}],
+    [{...v2, sources: 1}], [{...v2, sources: 2.5}], [{...v2, sources: "4"}], [{...v2, engine: "native"}], [{...v2, events: -1}],
+    [{...v2, replayable: false}], [{...v2, version: 3}], [{...v1, version: "1"}], [{...negotiated, debugger: "true"}, true],
+    [{...negotiated, replayable: false}, true], [{...negotiated, version: 3}, true], [{...negotiated, sources: 1}, true]])
+    assert.equal(recordingMode(bad, asked), undefined, JSON.stringify(bad));
+});
+
+// 실제 이전 CLI가 협상 질의를 거부하는 모양(종료 2, 빈 출력, 첫 줄과 사용법)만 이전 --info로 다시 묻는다.
+const OLD_REFUSAL = "salus: invalid or repeated replay option\nusage: salus check [--library] FILE\n";
+function failure(fields) { return Object.assign(new Error("Command failed"), {stdout: "", stderr: "", ...fields}); }
+
+test("only the actual old-CLI syntax refusal falls back to the legacy query; other failures are reported", async () => {
+  const v2 = {version: 2, engine: "ast", input: "empty", events: 0, sources: 2};
+  const scripted = replies => {
+    const calls = [];
+    const exec = async (file, args, options) => {
+      calls.push(args);
+      const reply = replies.shift();
+      if (reply instanceof Error) throw reply;
+      return {stdout: reply, stderr: ""};
+    };
+    return {exec, calls};
+  };
+  const negotiated = scripted([JSON.stringify({...v2, debugger: true}) + "\n"]);
+  assert.deepEqual(await readRecordingInfo(negotiated.exec, "salus", "r.salrec", {}),
+    {info: {...v2, debugger: true}, negotiated: true, mode: "debug"});
+  assert.deepEqual(negotiated.calls, [["replay", "r.salrec", "--info", "--debug-sources", "1"]]);
+  const old = scripted([failure({code: 2, stderr: OLD_REFUSAL}), JSON.stringify({...v2, debugger: false})]);
+  assert.equal((await readRecordingInfo(old.exec, "salus", "r.salrec", {})).mode, "run");
+  assert.deepEqual(old.calls, [["replay", "r.salrec", "--info", "--debug-sources", "1"], ["replay", "r.salrec", "--info"]]);
+  // 이전 CLI의 v2 응답이 true라면(형식 밖) 열지 않는다.
+  const odd = scripted([failure({code: 2, stderr: OLD_REFUSAL}), JSON.stringify({...v2, debugger: true})]);
+  assert.equal((await readRecordingInfo(odd.exec, "salus", "r.salrec", {})).mode, undefined);
+  for (const [label, error] of [
+    ["authentication", failure({code: 2, stderr: "salus: recording authentication failed (wrong key or modified file)\n"})],
+    ["key directory", failure({code: 2, stderr: "salus: a private recording key directory owned by this user is required\n"})],
+    ["unreadable", failure({code: 2, stderr: "salus: cannot read a valid recording\n"})],
+    ["schema", failure({code: 2, stderr: "salus: invalid or unsupported recording\n"})],
+    ["unsupported protocol", failure({code: 2, stderr: "salus: unsupported --debug-sources protocol (this salus supports 1)\nusage: x\n"})],
+    ["timeout", failure({code: null, killed: true, signal: "SIGTERM", stderr: OLD_REFUSAL})],
+    ["signal", failure({code: null, signal: "SIGKILL", stderr: OLD_REFUSAL})],
+    ["other status", failure({code: 1, stderr: OLD_REFUSAL})],
+    ["unexpected output", failure({code: 2, stdout: "{}", stderr: OLD_REFUSAL})],
+    ["first line only", failure({code: 2, stderr: "salus: invalid or repeated replay option\n"})],
+    ["missing tool", Object.assign(new Error("spawn salus ENOENT"), {code: "ENOENT"})],
+    ["output limit", failure({code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER", stderr: OLD_REFUSAL})]]) {
+    const run = scripted([error, JSON.stringify({...v2, debugger: false})]);
+    await assert.rejects(readRecordingInfo(run.exec, "salus", "r.salrec", {}), err => err === error, label);
+    assert.equal(run.calls.length, 1, label);
+  }
+  const malformed = scripted(["not json", JSON.stringify({...v2, debugger: false})]);
+  await assert.rejects(readRecordingInfo(malformed.exec, "salus", "r.salrec", {}), SyntaxError);
+  assert.equal(malformed.calls.length, 1);
 });
 
 // 메뉴 when 절 중 이 테스트에 필요한 부분(==, >, &&, ||, 괄호, 단독 키)만 평가한다. 모르는 토큰은 실패로 드러낸다.

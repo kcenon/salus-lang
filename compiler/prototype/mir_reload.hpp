@@ -38,11 +38,12 @@ struct ReloadResult {
 // 협조적 디버거 안전 지점만 새 리비전을 게시할 수 있다. 프레임과
 // 소유 집합체는 모든 MIR 인덱스에 대해 원래 모듈의 해석을 유지한다.
 // 로컬 모듈을 연결한 프로그램(files가 둘 이상)은 저장해 둔 파일 묶음 그대로 디버깅하며 본문 교체를 받지 않는다.
-// 그때 reload는 "linked"를 돌려주고, 선언 표는 다시 파싱하지 않고 로더가 이미 연결·검사한 프로그램을 쓴다.
+// 그때 reload는 "linked"(저장한 기록의 재생이면 "replay-linked")를 돌려주고, 선언 표는 다시 파싱하지 않고 로더가
+// 이미 연결·검사한 프로그램을 쓴다. 단일 소스의 재생과 스케줄 경로 고정은 이전처럼 "replay"다.
 class LiveCode {
 public:
     LiveCode(const Module& initial, const Program& program, const std::vector<modules::File>& files, bool locked,
-             std::vector<ReloadPoint>* log);
+             std::vector<ReloadPoint>* log, bool recording = false);
     CodeRevision& current() const { return *current_; }
     std::shared_ptr<const CodeRevision> image() const { return current_; }
     std::shared_ptr<const CodeRevision> revision(unsigned id) const { return versions_.at(id).lock(); }
@@ -59,6 +60,7 @@ private:
     std::map<std::string, std::weak_ptr<int>> active_;
     bool locked_;
     bool linked_;
+    bool recording_; // 저장한 실행 기록을 재생한다.
     std::vector<ReloadPoint>* log_;
 };
 
