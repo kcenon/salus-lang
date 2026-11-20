@@ -284,8 +284,9 @@ async function checkSchedules(vscode, work) {
   }
 }
 
-// 로컬 모듈을 가져온 프로그램의 탐색 결과는 디버그·저장 항목 없이 선택한 경로를 MIR 실행으로 재현한다.
-// 실패가 시작 소스에 있든 가져온 모듈에 있든 디버그 세션을 열지 않고 저장 기록도 남기지 않는다.
+// 로컬 모듈을 가져온 프로그램의 탐색 결과는 이 판에서도 디버그·저장 항목 없이 선택한 경로를 MIR 실행으로 재현한다.
+// 실패가 시작 소스에 있든 가져온 모듈에 있든 디버그 세션을 열지 않고 저장 기록도 남기지 않는다. 같은 경로·지문의
+// 디버깅은 명령줄 salus debug --schedule-path ... --expect-replay ...로 한다(checkLinkedDebugger는 일반 F5 세션).
 async function checkLinkedSchedules(vscode, work) {
   const dir = path.join(work, "linked schedule");
   fs.mkdirSync(path.join(dir, "lib"), { recursive: true });
@@ -317,11 +318,91 @@ async function checkLinkedSchedules(vscode, work) {
         assert.match(args[args.indexOf("--expect-replay") + 1], /^v1\./);
       }
     }
-    assert.equal(sessions.length, 0, "a linked program never opens the single-source debugger");
+    assert.equal(sessions.length, 0, "the linked schedule explorer keeps its noDebug replay");
   } finally {
     clearInterval(accept);
     listener.dispose();
     ended.dispose();
+  }
+}
+
+// 로컬 모듈을 연결한 프로그램을 실제 편집기에서 디버그한다. 시작 파일이 .salproj 옆이 아닌 하위 디렉터리에 있고,
+// 두 모듈의 같은 5행 5열(같은 지역 이름 n)에 파일마다 다른 조건 중단점을 건다. 사용자가 고른 .salproj에서
+// salus.debugFile을 실행하고, 멈춘 위치·편집기에 열린 문서·스냅숏 원문이 모두 실제 파일을 가리키는지 확인한다.
+async function checkLinkedDebugger(vscode, work) {
+  const dir = path.join(work, "연결 디버그");
+  const src = path.join(dir, "src");
+  fs.mkdirSync(path.join(src, "ward"), { recursive: true });
+  fs.mkdirSync(path.join(src, "care"), { recursive: true });
+  for (const name of ["app.sal", "ward/left.sal", "ward/right.sal", "care/res.sal"])
+    fs.copyFileSync(path.join(repo, "review/g2-coverage/linked", name), path.join(src, name));
+  // 공유 fixture의 main은 마지막 호출 right::twice(3)를 꼬리 식으로 끝내므로 step out 뒤에 멈출 호출자 문장이 없다.
+  // 이 임시 트리에서만 결과를 지역 변수에 담고 다음 12행에서 돌려주게 바꿔, 호출자로 돌아온 실제 정지를 확인한다.
+  const entryText = fs.readFileSync(path.join(src, "app.sal"), "utf8");
+  const tail = "    twice(1) + left::twice(2) + right::twice(3)\n";
+  assert.ok(entryText.includes(tail), "the shared linked fixture ends main with its tail call on line 11");
+  fs.writeFileSync(path.join(src, "app.sal"),
+    entryText.replace(tail, "    let result = twice(1) + left::twice(2) + right::twice(3);\n    result\n"));
+  const project = vscode.Uri.file(path.join(dir, "연결.salproj"));
+  fs.writeFileSync(project.fsPath, 'entry "src/app.sal";\n');
+  const left = vscode.Uri.file(path.join(src, "ward/left.sal"));
+  const right = vscode.Uri.file(path.join(src, "ward/right.sal"));
+  const app = path.join(src, "app.sal");
+  const original = fs.readFileSync(right.fsPath, "utf8");
+  const at = (uri, line, condition) =>
+    new vscode.SourceBreakpoint(new vscode.Location(uri, new vscode.Position(line - 1, 0)), true, condition);
+  const breakpoints = [at(left, 5, "n == 3"), at(right, 5, "n == 3")];
+  const messages = [];
+  let session;
+  const tracker = vscode.debug.registerDebugAdapterTrackerFactory("salus", {
+    createDebugAdapterTracker(s) {
+      session = s;
+      return { onDidSendMessage: m => messages.push(m) };
+    }
+  });
+  const stopped = () => messages.filter(m => m.event === "stopped");
+  const stack = async () => (await session.customRequest("stackTrace", { threadId: 1 })).stackFrames;
+  const shown = () => vscode.window.activeTextEditor?.document.uri.fsPath;
+  try {
+    vscode.debug.addBreakpoints(breakpoints);
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(project));
+    assert.ok(await vscode.commands.executeCommand("salus.debugFile", project));
+    await until("linked breakpoint in the right module", () => stopped().length === 1);
+    assert.equal(session.configuration.program, app);
+    const [twice, main] = await stack();
+    assert.deepEqual([twice.name, twice.source.path, twice.line, twice.column], ["ward.right::twice", right.fsPath, 5, 5]);
+    assert.deepEqual([main.name, main.source.path, main.line], ["main", app, 11]);
+    assert.equal((await session.customRequest("evaluate", { expression: "n", frameId: twice.id, context: "watch" })).result, "3");
+    // VS Code가 멈춘 위치로 연 문서도 실제 오른쪽 모듈 파일이다.
+    await until("stopped module revealed in the editor", () => shown() === right.fsPath);
+    // 멈춘 동안 저장한 편집은 실행 중인 원문을 바꾸지 않는다. 함수 본문 적용은 정확한 이유로 거부한다.
+    fs.writeFileSync(right.fsPath, original.replace("n + n", "n * n"));
+    const [stale] = await stack();
+    assert.ok(stale.source.sourceReference);
+    const snapshot = await vscode.workspace.openTextDocument(vscode.debug.asDebugSourceUri(stale.source, session));
+    assert.equal(snapshot.getText(), original);
+    assert.equal(await vscode.commands.executeCommand("salus.reloadFunctions"), false);
+    assert.ok(messages.some(m => m.command === "salus/reload" && !m.success && /핫 리로드를 지원하지 않습니다/.test(m.message)));
+    await session.customRequest("stepOut", { threadId: 1 });
+    await until("returned to the entry source", () => stopped().length === 2);
+    assert.equal(stopped()[1].body.reason, "step");
+    const [caller] = await stack();
+    assert.deepEqual([caller.name, caller.source.path, caller.line], ["main", app, 12]);
+    assert.equal(caller.source.sourceReference, undefined);
+    await until("entry source revealed in the editor", () => shown() === app);
+    await session.customRequest("continue", { threadId: 1 });
+    await until("linked debug session terminated", () => messages.some(m => m.event === "terminated"));
+    assert.equal(messages.find(m => m.event === "exited").body.exitCode, 0);
+    // 왼쪽 모듈의 같은 줄(n == 2)에서는 멈추지 않았다.
+    assert.equal(stopped().length, 2);
+    const left5 = messages.filter(m => m.event === "breakpoint" && m.body.breakpoint.line === 5).map(m => m.body.breakpoint);
+    assert.ok(left5.length >= 2 && left5.slice(-2).every(b => b.verified), JSON.stringify(left5));
+  } finally {
+    fs.writeFileSync(right.fsPath, original);
+    if (session && vscode.debug.activeDebugSession?.id === session.id) await vscode.debug.stopDebugging(session);
+    vscode.debug.removeBreakpoints(breakpoints);
+    vscode.window.terminals.find(t => t.name === "Salus 디버그 · app.sal")?.dispose();
+    tracker.dispose();
   }
 }
 
@@ -941,6 +1022,7 @@ async function checkRunAndBuild(vscode, work, extension) {
   await checkPanic(vscode, work);
   await checkSchedules(vscode, work);
   await checkLinkedSchedules(vscode, work);
+  await checkLinkedDebugger(vscode, work);
   await checkRunProfiles(vscode, work, compiler);
   if (vscode.workspace.workspaceFolders?.length) {
     const witness = vscode.Uri.file(path.join(work, "스케줄 경합.sal"));
@@ -1647,7 +1729,7 @@ if (require.main === module) {
       "--salus", settings["salus.lint.compilerPath"], "--reviewed", path.join(work, "reviewed"), "--require-pass"]);
     assert.equal(fs.readFileSync(path.join(work, "passed"), "utf8"), require("../package.json").version);
     assert.equal(fs.readFileSync(path.join(work, "reopened"), "utf8"), "passed");
-    console.log("Salus Test Explorer, formatting, navigation, lint, interactive REPL, AST/MIR execution, native builds, launch profiles, encrypted record/replay (v1 debugger and linked v2 noDebug), hot reload, data breakpoints and MIR debugging passed in the VS Code extension host.");
+    console.log("Salus Test Explorer, formatting, navigation, lint, interactive REPL, AST/MIR execution, native builds, launch profiles, encrypted record/replay (v1 debugger and linked v2 noDebug), hot reload, data breakpoints, linked multi-file and MIR debugging passed in the VS Code extension host.");
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

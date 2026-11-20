@@ -15,6 +15,7 @@
 #include <vector>
 
 namespace salus::detail { struct Analysis; }
+namespace salus::modules { struct File; }
 
 namespace salus::mir {
 
@@ -152,6 +153,7 @@ struct DebugFrame {
     Position pos; // 프레임의 현재 사이트(파서 위치)이다.
     std::vector<DebugLocal> locals;
     unsigned revision = 1;
+    std::uint32_t owner = 0; // 함수를 정의한 파일 번호다. 표시 이름의 모듈을 정한다.
 };
 
 // 일시 정지 시점의 위치·호출 문맥을 디버거로 넘긴다. 소스 줄과 실행 중인 프레임의 대응은 이 경계에서 유지한다.
@@ -216,8 +218,10 @@ std::optional<int> run(const Module& module, std::ostream& out, std::ostream& au
 // 디버그 로워링된 모듈을 소스 디버거 아래에서 실행한다. 터미널에서 실행하거나
 // (명령은 표준 입력, 디버거 출력은 표준 오류), 에디터 브리지로 실행한다
 // (명령은 디스크립터 3, JSON 이벤트는 디스크립터 4).
+// program과 files는 로더가 이미 읽고 연결·검사한 프로그램과 그 원문이다(files[0]이 시작 소스). 디버거는 이 바이트로
+// 열과 소스 목록을 만들며 디스크에서 다시 읽지 않는다. 파일이 둘 이상이면 본문 교체 없는 고정 스냅숏 세션이다.
 // 정상 완료 시 true를, 클라이언트가 세션을 끝내면 false를 반환한다.
-bool debug(const Module& module, const std::string& path, std::string_view source, bool editor,
+bool debug(const Module& module, const salus::Program& program, const std::vector<modules::File>& files, bool editor,
            std::ostream& out, std::ostream& audit, std::ostream* hits, const RunOptions& options,
            std::optional<int>* result = nullptr, bool playback = false, std::vector<ReloadPoint>* reloads = nullptr);
 // --editor용으로 디스크립터 3(읽기 가능)과 4(쓰기 가능)가 열려 있으면 true이다.

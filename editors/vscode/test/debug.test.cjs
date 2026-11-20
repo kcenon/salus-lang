@@ -29,8 +29,17 @@ const source = [
 class Client {
   constructor(t, lines, options = {}) {
     this.directory = fs.mkdtempSync(path.join(os.tmpdir(), "salus debug "));
-    this.program = path.join(this.directory, "시험 'file'.sal");
-    fs.writeFileSync(this.program, "\uFEFF" + lines.join("\r\n") + "\r\n");
+    if (options.files) {
+      // 여러 파일 트리이다. 키는 디렉터리 기준 상대 경로이고 entry가 디버그할 시작 파일(또는 .salproj)이다.
+      for (const [name, text] of Object.entries(options.files)) {
+        fs.mkdirSync(path.dirname(path.join(this.directory, name)), { recursive: true });
+        fs.writeFileSync(path.join(this.directory, name), text);
+      }
+      this.program = path.join(this.directory, options.entry);
+    } else {
+      this.program = path.join(this.directory, "시험 'file'.sal");
+      fs.writeFileSync(this.program, "\uFEFF" + lines.join("\r\n") + "\r\n");
+    }
     this.pending = [];
     this.history = [];
     this.bus = new EventEmitter();
@@ -38,21 +47,28 @@ class Client {
     this.stdout = "";
     this.stderr = "";
     this.panics = options.panics;
-    this.session = new SalusDebugSession({
+    const Session = options.Session || SalusDebugSession;
+    this.session = new Session({
       run: options.run,
       send: message => {
         this.history.push(message);
         this.pending.push(message);
         this.bus.emit("message");
       },
-      launch: ({ program, schedulePath, scheduleInput }) => {
+      launch: ({ program, schedulePath, scheduleInput, scheduleFingerprint }) => {
         const args = ["debug", "--editor", ...(schedulePath ? ["--schedule-path", schedulePath] : []),
+          ...(scheduleFingerprint ? ["--expect-replay", scheduleFingerprint] : []),
           ...(scheduleInput ? ["--input", scheduleInput] : []), program];
-        this.child = spawn(options.binary || binary, args,
+        this.child = spawn(options.binary || binary, [...(options.prefix || []), ...args],
           { stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"] });
         this.child.stdout.setEncoding("utf8").on("data", text => { this.stdout += text; });
         this.child.stderr.setEncoding("utf8").on("data", text => { this.stderr += text; });
         if (options.observeBridge) this.child.stdio[4].on("data", options.observeBridge);
+        if (options.observeCommands) {
+          const commands = this.child.stdio[3];
+          const write = commands.write.bind(commands);
+          commands.write = (chunk, ...rest) => { options.observeCommands(chunk); return write(chunk, ...rest); };
+        }
         if (options.input !== null) this.child.stdin.end(options.input || "");
         return options.launchGate ? options.launchGate.then(() => this.child) : this.child;
       }
@@ -951,3 +967,869 @@ test("a data breakpoint can be enabled while the store expression is blocked rea
   await c.event("terminated");
   assert.equal(c.stdout, "ready\n4\n");
 });
+
+// -- 로컬 모듈을 연결한 프로그램 ------------------------------------------------------
+// review/g2-coverage/linked의 ward/left.sal과 ward/right.sal은 5행 5열에 같은 지역 이름 n을 가진 같은 문장이 있다.
+// 조건은 한 파일에서만 참이 되게 골라, 줄 번호만 비교하는 잘못된 구현이 다른 파일에서 멈추면 실패하게 한다.
+
+const reviewLinked = path.resolve(__dirname, "../../../review/g2-coverage/linked");
+const BASELINE = "b0e89a860de3a1d7945bde528f8d81ce00d273d7"; // 연결 디버깅 이전 판의 어댑터와 컴파일러이다.
+const positive = value => Number.isSafeInteger(value) && value > 0;
+const sha256 = bytes => require("node:crypto").createHash("sha256").update(bytes).digest("hex");
+
+function linkedTree(extra = {}) {
+  const files = {};
+  for (const name of ["app.sal", "unwind.sal", "tasks.sal", "ward/left.sal", "ward/right.sal", "care/res.sal", "care/clock.sal"])
+    files[name] = fs.readFileSync(path.join(reviewLinked, name), "utf8");
+  return { ...files, ...extra };
+}
+
+function writeTree(t, files) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "salus linked "));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  for (const [name, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(directory, name)), { recursive: true });
+    fs.writeFileSync(path.join(directory, name), text);
+  }
+  return directory;
+}
+
+// FD 3/4를 직접 다루는 최소 클라이언트이다. 이벤트를 순서대로 하나씩 꺼낸다.
+function rawBridge(t, program, args = [], tool = binary) {
+  const child = spawn(tool, ["debug", "--editor", ...args, program], { stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"] });
+  const bridge = { child, stdout: "", stderr: "", lines: [], queue: [], waiters: [] };
+  child.stdout.setEncoding("utf8").on("data", text => { bridge.stdout += text; });
+  child.stderr.setEncoding("utf8").on("data", text => { bridge.stderr += text; });
+  child.stdio[3].on("error", () => {});
+  child.stdin.end();
+  bridge.exited = new Promise((resolve, reject) => { child.once("error", reject); child.once("close", resolve); });
+  const reader = require("node:readline").createInterface({ input: child.stdio[4], crlfDelay: Infinity });
+  reader.on("line", line => {
+    bridge.lines.push(line);
+    const message = JSON.parse(line);
+    const waiter = bridge.waiters.shift();
+    if (waiter) waiter(message);
+    else bridge.queue.push(message);
+  });
+  bridge.next = () => new Promise((resolve, reject) => {
+    if (bridge.queue.length) return resolve(bridge.queue.shift());
+    const timer = setTimeout(() => reject(new Error("bridge event timed out after " + bridge.lines.slice(-2).join(" | "))), 7000);
+    bridge.waiters.push(message => { clearTimeout(timer); resolve(message); });
+  });
+  bridge.send = text => child.stdio[3].write(text + "\n");
+  t.after(() => child.kill());
+  return bridge;
+}
+
+test("a linked program refuses a bridge client that never acknowledges the source table before any effect", async t => {
+  const directory = writeTree(t, linkedTree());
+  const bridge = rawBridge(t, path.join(directory, "app.sal"));
+  const ready = await bridge.next();
+  assert.deepEqual([ready.event, ready.linkedSources, ready.hotReload], ["ready", 4, false]);
+  // 이전 클라이언트가 이해하는 lines는 여전히 시작 소스의 줄뿐이다.
+  assert.deepEqual(ready.lines, [5, 8, 9, 10, 11]);
+  bridge.send("panic on");
+  bridge.send("go");
+  assert.equal(await bridge.exited, 1);
+  assert.equal(bridge.stdout, "");
+  assert.match(bridge.stderr, /app\.sal:2:8: \[E_MODULE_UNSUPPORTED\] this editor debugger cannot show the files/);
+  assert.ok(bridge.lines.every(line => !/"event":"(site|panic|source|text)"/.test(line)), bridge.lines.join("\n"));
+});
+
+test("the linked bridge streams each loaded source in bounded chunks and binds rules per file", async t => {
+  // 원문 청크 경계가 UTF-8 글자 가운데에 걸리도록 끝에 3바이트 글자를 길게 붙인다. 줄 번호는 바뀌지 않는다.
+  const padded = fs.readFileSync(path.join(reviewLinked, "ward/right.sal"), "utf8") + "// " + "가".repeat(3000) + "\n";
+  const directory = writeTree(t, linkedTree({ "ward/right.sal": padded }));
+  const file = name => path.join(directory, name);
+  const bridge = rawBridge(t, file("app.sal"));
+  assert.equal((await bridge.next()).linkedSources, 4);
+  bridge.send("sources 1");
+  const sources = [];
+  for (let i = 0; i < 4; ++i) sources.push(await bridge.next());
+  assert.deepEqual(sources.map(s => [s.event, s.id, s.path, s.module]), [
+    ["source", 0, file("app.sal"), ""], ["source", 1, file("ward/left.sal"), "ward.left"],
+    ["source", 2, file("care/res.sal"), "care.res"], ["source", 3, file("ward/right.sal"), "ward.right"]]);
+  for (const s of sources) {
+    const bytes = fs.readFileSync(s.path);
+    assert.deepEqual([s.hash, s.size], [sha256(bytes), bytes.length]);
+    assert.equal(s.pathEncoding, undefined);
+  }
+  assert.deepEqual(sources[0].lines, [5, 8, 9, 10, 11]);
+  assert.deepEqual(sources[1].lines, sources[3].lines);
+  assert.ok(sources[1].lines.includes(5));
+  bridge.send("text 3");
+  const chunks = [];
+  for (let received = 0; received < sources[3].size;) {
+    const chunk = await bridge.next();
+    assert.deepEqual([chunk.event, chunk.id, chunk.offset], ["text", 3, received]);
+    chunks.push(Buffer.from(chunk.data, "base64"));
+    received += chunks.at(-1).length;
+  }
+  assert.ok(chunks.length > 2);
+  assert.ok(bridge.lines.every(line => line.length < 4200));
+  assert.equal(Buffer.concat(chunks).toString("utf8"), padded);
+  // 같은 n == 3 조건을 두 파일의 5행에 각각 건다. res.sal 5행(소멸자)에는 n이 없다.
+  for (const [id, where] of [[1, "1:5"], [2, "3:5"], [3, "2:5"], [4, "0:7"]]) bridge.send(`bp ${id} ${where}\th\tcn == 3`);
+  const bound = [];
+  for (let i = 0; i < 4; ++i) bound.push(await bridge.next());
+  assert.deepEqual(bound.map(b => [b.event, b.id, b.problem]),
+    [["bound", 1, ""], ["bound", 2, ""], ["bound", 3, "scope"], ["bound", 4, "line"]]);
+  bridge.send("go");
+  const matched = [];
+  let stack;
+  for (;;) {
+    const message = await bridge.next();
+    if (message.event === "taskEnd") break;
+    assert.equal(message.event, "site");
+    assert.ok(Number.isInteger(message.source), JSON.stringify(message));
+    if (message.line === 5 && message.lineEntry && [1, 3].includes(message.source)) {
+      bridge.send("match");
+      const { ids } = await bridge.next();
+      matched.push([message.source, ids]);
+      if (ids.length) {
+        bridge.send("stack");
+        stack = await bridge.next();
+      }
+    }
+    bridge.send("go");
+  }
+  assert.deepEqual(matched, [[1, []], [3, [2]]]);
+  assert.deepEqual(stack.frames.map(f => [f.name, f.source, f.line, f.column]),
+    [["ward.right::twice", 3, 5, 5], ["main", 0, 11, 5]]);
+  assert.deepEqual(stack.frames[0].locals.map(l => [l.name, l.value]), [["n", "3"]]);
+  assert.equal(await bridge.exited, 0);
+  assert.equal(bridge.stdout, "body\n");
+});
+
+test("the linked bridge answers only for loaded source numbers and has no path-reading command", async t => {
+  const directory = writeTree(t, linkedTree());
+  for (const request of ["text 4", "text " + path.join(directory, "care/clock.sal"), "text -1"]) {
+    const bridge = rawBridge(t, path.join(directory, "app.sal"));
+    await bridge.next();
+    bridge.send("sources 1");
+    for (let i = 0; i < 4; ++i) await bridge.next();
+    bridge.send(request);
+    // 계약 밖의 요청은 프로그램을 시작하지 않고 세션을 끝낸다.
+    assert.equal(await bridge.exited, 0);
+    assert.equal(bridge.stdout, "");
+    assert.ok(bridge.lines.every(line => !line.includes('"event":"text"')));
+  }
+});
+
+// launch 응답 전에 각 파일의 중단점을 설정한다. VS Code가 시작할 때 저장된 모든 중단점을 보내는 순서와 같다.
+async function startLinked(c, files, launchOptions = {}) {
+  await c.request("initialize", { adapterID: "salus", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path" });
+  const launch = c.raw("launch", { program: c.program, ...launchOptions });
+  await c.event("initialized");
+  const early = {};
+  for (const [name, specs] of Object.entries(files)) {
+    early[name] = (await c.request("setBreakpoints", { source: { path: path.join(c.directory, name) }, breakpoints: specs })).breakpoints;
+  }
+  if (c.panics) await c.request("setExceptionBreakpoints", { filters: ["panic"] });
+  await c.request("configurationDone");
+  const response = await launch;
+  assert.equal(response.success, true, response.message);
+  return early;
+}
+
+const frames = stack => stack.map(f => [f.name, f.source.path, f.line, f.column]);
+
+test("VS Code breakpoints in two modules with the same line, column and local names stay file-specific", async t => {
+  const c = new Client(t, null, { files: linkedTree(), entry: "app.sal" });
+  const file = name => path.join(c.directory, name);
+  const early = await startLinked(c, {
+    "app.sal": [{ line: 5 }], "ward/left.sal": [{ line: 5, condition: "n == 3" }],
+    "ward/right.sal": [{ line: 5, condition: "n == 3" }], "care/clock.sal": [{ line: 15 }]
+  });
+  for (const list of Object.values(early)) {
+    assert.deepEqual(list.map(b => [b.verified, b.message]), [[false, "프로그램을 준비하는 중입니다."]]);
+  }
+  const ids = Object.fromEntries(Object.entries(early).map(([name, [b]]) => [name, b.id]));
+  const first = await c.event("stopped");
+  assert.deepEqual(first.body.hitBreakpointIds, [ids["app.sal"]]);
+  const latest = id => c.history.filter(m => m.event === "breakpoint" && m.body.breakpoint.id === id).at(-1).body.breakpoint;
+  for (const name of ["app.sal", "ward/left.sal", "ward/right.sal"]) assert.equal(latest(ids[name]).verified, true, name);
+  assert.deepEqual([latest(ids["care/clock.sal"]).verified, latest(ids["care/clock.sal"]).message],
+    [false, "이 디버그 세션에서 실행하는 파일이 아닙니다."]);
+  assert.deepEqual(frames(await c.stack()), [["twice", file("app.sal"), 5, 5], ["main", file("app.sal"), 11, 5]]);
+  const reload = await c.raw("salus/reload");
+  assert.equal(reload.success, false);
+  assert.match(reload.message, /핫 리로드를 지원하지 않습니다/);
+  // 왼쪽 모듈의 같은 줄은 n == 2로 지나간다. 줄 번호만 비교하면 여기서 멈춘다.
+  const second = (await c.step("continue"));
+  assert.deepEqual(second.hitBreakpointIds, [ids["ward/right.sal"]]);
+  const stack = await c.stack();
+  assert.deepEqual(frames(stack), [["ward.right::twice", file("ward/right.sal"), 5, 5], ["main", file("app.sal"), 11, 5]]);
+  assert.equal(stack[0].source.sourceReference, undefined);
+  assert.equal((await c.locals(stack[0])).values.n, "3");
+  // 파일마다 목록을 바꾼다. 남긴 규칙의 id는 그대로이다.
+  assert.deepEqual((await c.request("setBreakpoints", { source: { path: file("ward/left.sal") }, breakpoints: [] })).breakpoints, []);
+  const kept = await c.request("setBreakpoints", { source: { path: file("ward/right.sal") }, breakpoints: [{ line: 5, condition: "n == 3" }] });
+  assert.deepEqual(kept.breakpoints.map(b => [b.id, b.verified]), [[ids["ward/right.sal"], true]]);
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  assert.equal(c.history.filter(m => m.event === "stopped").length, 2);
+  assert.equal(c.history.find(m => m.event === "exited").body.exitCode, 0);
+  assert.equal(c.stdout, "body\n");
+});
+
+test("linked stepping crosses modules by frame and a panic stops in the library before unwinding", async t => {
+  const c = new Client(t, null, { files: linkedTree(), entry: "unwind.sal", panics: true });
+  const file = name => path.join(c.directory, name);
+  await startLinked(c, {}, { stopOnEntry: true });
+  assert.equal((await c.event("stopped")).body.reason, "entry");
+  assert.deepEqual(frames(await c.stack()), [["main", file("unwind.sal"), 5, 5]]);
+  await c.step("stepIn");
+  assert.deepEqual(frames(await c.stack()).map(f => f.slice(0, 3)),
+    [["ward.left::make", file("ward/left.sal"), 7], ["main", file("unwind.sal"), 5]]);
+  await c.step("stepOut");
+  assert.deepEqual(frames(await c.stack()).map(f => f.slice(0, 3)), [["main", file("unwind.sal"), 6]]);
+  await c.step("next");
+  assert.deepEqual(frames(await c.stack()).map(f => f.slice(0, 3)), [["main", file("unwind.sal"), 7]]);
+  await c.step("stepIn");
+  assert.deepEqual(frames(await c.stack()).map(f => f.slice(0, 3)),
+    [["ward.right::check", file("ward/right.sal"), 9], ["main", file("unwind.sal"), 7]]);
+  const panic = await c.step("continue");
+  assert.deepEqual([panic.reason, panic.description], ["exception", "런타임 패닉"]);
+  assert.equal((await c.request("exceptionInfo", { threadId: 1 })).exceptionId, "E_RUNTIME");
+  const original = fs.readFileSync(file("ward/right.sal"), "utf8");
+  const [check, main] = await c.stack();
+  assert.deepEqual(frames([check, main]), [["ward.right::check", file("ward/right.sal"), 9, original.split("\n")[8].indexOf("assert") + 1],
+    ["main", file("unwind.sal"), 7, 13]]);
+  const value = async name => (await c.request("evaluate", { expression: name, frameId: check.id, context: "watch" })).result;
+  assert.deepEqual([await value("ok"), await value("g")], ["false", "<opaque>"]);
+  // 멈춘 동안 저장한 편집은 실행 중인 원문을 바꾸지 않는다. 참조는 디버그 시작 때의 바이트를 연다.
+  fs.writeFileSync(file("ward/right.sal"), original.replace("assert(ok)", "assert(true)"));
+  const [stale] = await c.stack();
+  assert.equal(stale.source.path, file("ward/right.sal"));
+  assert.ok(positive(stale.source.sourceReference));
+  assert.equal((await c.request("source", { sourceReference: stale.source.sourceReference })).content, original);
+  const pinned = await c.request("setBreakpoints", { source: stale.source, breakpoints: [{ line: 9 }] });
+  assert.equal(pinned.breakpoints[0].verified, false);
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  assert.equal(c.history.find(m => m.event === "exited").body.exitCode, 1);
+  assert.match(c.stderr, /ward\/right\.sal:9:58: \[E_RUNTIME\]/);
+});
+
+// CRLF, BOM, 보조 평면과 결합 문자가 있는 라이브러리의 열과 원문을 확인한다. 프로젝트 파일은 entry가 하위 디렉터리에 있다.
+const wideText = "﻿module lib.wide;\r\nexport fn twice(n: i32) -> i32 {\r\n" +
+  '    let id = Phi::new("LINKED-PRIVATE-CANARY");\r\n    let note = "LINKED-TEXT-CANARY";\r\n' +
+  "    /* 😀 é 한 */ let doubled = n + n;\r\n    doubled\r\n}\r\n";
+const wideTree = {
+  "proj.salproj": 'entry "src/app.sal";\n',
+  "src/app.sal": "module app;\r\nimport lib.wide;\r\nfn main() {\r\n    io::println(wide::twice(2));\r\n}\r\n",
+  "src/lib/wide.sal": wideText
+};
+
+for (const changed of [false, true]) {
+  test(`a linked library keeps UTF-16 columns and its ${changed ? "compiler" : "verified disk"} snapshot after edits and deletion`, async t => {
+    const commands = [];
+    let edited = false;
+    const library = () => path.join(c.directory, "src/lib/wide.sal");
+    const c = new Client(t, null, { files: wideTree, entry: "proj.salproj",
+      observeCommands: text => commands.push(...String(text).split("\n").filter(Boolean)),
+      // ready를 받은 직후, 어댑터가 디스크를 읽기 전에 라이브러리를 바꾼다. 어댑터는 컴파일러의 원문을 받아야 한다.
+      observeBridge: chunk => {
+        if (changed && !edited && String(chunk).includes('"linkedSources"')) {
+          edited = true;
+          fs.writeFileSync(library(), wideText.replace("n + n", "n * 3"));
+        }
+      } });
+    await startLinked(c, { "src/lib/wide.sal": [{ line: 5 }], "src/app.sal": [{ line: 4, condition: "true" }] });
+    assert.deepEqual(commands.filter(line => /^(sources|text|bp) /.test(line)),
+      ["sources 1", ...(changed ? ["text 1"] : []), commands.find(line => line.startsWith("bp "))]);
+    assert.match(commands.find(line => line.startsWith("bp ")), /^bp \d+ 0:4\th\tctrue$/);
+    assert.equal((await c.event("stopped")).body.reason, "breakpoint");
+    assert.deepEqual((await c.stack()).map(f => [f.name, f.line]), [["main", 4]]);
+    await c.step("continue");
+    const [twice, main] = await c.stack();
+    const line = wideText.split("\r\n")[4];
+    assert.deepEqual([twice.name, twice.line, twice.column], ["lib.wide::twice", 5, line.indexOf("let") + 1]);
+    assert.equal(main.source.path, path.join(c.directory, "src/app.sal"));
+    assert.equal(twice.source.path, library());
+    assert.equal(positive(twice.source.sourceReference), changed);
+    const { values } = await c.locals(twice);
+    assert.deepEqual(values, { n: "2", id: "<masked>", note: "<masked>" });
+    for (const name of ["id", "note"]) {
+      assert.equal((await c.request("evaluate", { expression: name, frameId: twice.id, context: "hover" })).result, "<masked>");
+    }
+    assert.equal((await c.raw("evaluate", { expression: 'text::byte_len(note)', frameId: twice.id })).success, false);
+    fs.rmSync(library());
+    const [removed] = await c.stack();
+    assert.ok(positive(removed.source.sourceReference));
+    assert.equal((await c.request("source", { sourceReference: removed.source.sourceReference })).content, wideText);
+    await c.request("continue", { threadId: 1 });
+    await c.event("terminated");
+    assert.equal(c.stdout, "4\n");
+    // 원문 요청은 실제 소스 텍스트를 돌려준다. 그 밖의 모든 메시지에는 실행 중인 값이 가려진 채로만 나간다.
+    assert.doesNotMatch(JSON.stringify(c.history.filter(m => m.command !== "source")), /LINKED-(PRIVATE|TEXT)-CANARY/);
+  });
+}
+
+test("a pinned cooperative schedule replays a lost update inside a module with a library data breakpoint", async t => {
+  const files = {
+    "lib/race.sal": "module lib.race;\n\nexport fn increment(cell: AtomicI32) {\n    let previous = cell.load();\n" +
+      "    cell.store(previous + 1);\n}\n\nexport async fn update(cell: AtomicI32) { increment(cell); }\n",
+    "app.sal": "module app;\nimport lib.race;\n\nexport async fn main() -> i32 {\n    let cell = AtomicI32::new(0);\n" +
+      "    task::scope(async |s| {\n        s.spawn(race::update(cell));\n        s.spawn(race::update(cell));\n    }).await;\n" +
+      "    let count = cell.load();\n    assert(count == 2);\n    count\n}\n"
+  };
+  const directory = writeTree(t, files);
+  const explored = spawnSync(binary, ["run", "--engine", "mir", "--explore-schedules", "--fingerprint", path.join(directory, "app.sal")],
+    { encoding: "utf8" });
+  const report = JSON.parse(explored.stdout);
+  assert.deepEqual([report.status, report.linked.debugger, report.failure.line], ["panic", false, 11]);
+  const pinned = { schedulePath: report.failure.schedulePath, scheduleFingerprint: report.fingerprint, stopOnPanic: true };
+  const c = new Client(t, null, { files, entry: "app.sal" });
+  const race = path.join(c.directory, "lib/race.sal");
+  await startLinked(c, { "lib/race.sal": [{ line: 5, condition: "previous == 0" }] }, pinned);
+  assert.equal((await c.event("stopped")).body.reason, "breakpoint");
+  const [increment] = await c.stack();
+  assert.deepEqual([increment.name, increment.source.path, increment.line], ["lib.race::increment", race, 5]);
+  assert.equal((await c.request("threads")).threads[0].name, "Salus 작업 2");
+  const info = await c.request("dataBreakpointInfo", { name: "cell", frameId: increment.id });
+  assert.equal((await c.request("setDataBreakpoints", { breakpoints: [{ dataId: info.dataId }] })).breakpoints[0].verified, true);
+  // 이 경로에서는 작업 2가 저장하기 전에 작업 3도 같은 0을 읽는다.
+  const second = await c.step("continue");
+  assert.equal(second.reason, "breakpoint");
+  assert.equal((await c.request("threads")).threads[0].name, "Salus 작업 3");
+  assert.equal((await c.locals((await c.stack())[0])).values.previous, "0");
+  await c.request("setBreakpoints", { source: { path: race }, breakpoints: [] });
+  // 첫 저장만 값을 바꾼다(0 → 1). 두 번째 저장은 같은 1을 쓰므로 데이터 중단점이 멈추지 않는다.
+  const data = await c.step("continue");
+  assert.deepEqual([data.reason, data.description], ["data breakpoint", "AtomicI32 값 변경 (0 → 1)"]);
+  assert.deepEqual((await c.stack()).map(f => [f.name, f.source.path, f.line]).slice(0, 2),
+    [["lib.race::increment", race, 5], ["lib.race::update", race, 8]]);
+  assert.equal((await c.step("continue")).reason, "exception");
+  const [main] = await c.stack();
+  assert.deepEqual([main.name, main.source.path, main.line], ["main", path.join(c.directory, "app.sal"), 11]);
+  assert.equal((await c.locals(main)).values.count, "1");
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  assert.equal(c.history.find(m => m.event === "exited").body.exitCode, 1);
+  // 탐색한 뒤 모듈이 바뀌면 첫 정지와 프로그램 효과 전에 거부한다.
+  const edited = new Client(t, null, { files: { ...files, "lib/race.sal": files["lib/race.sal"] + "// edited\n" }, entry: "app.sal" });
+  await edited.request("initialize", { adapterID: "salus", pathFormat: "path" });
+  const launch = edited.raw("launch", { program: edited.program, ...pinned });
+  await edited.request("configurationDone");
+  const refused = await launch;
+  assert.equal(refused.success, false);
+  assert.match(refused.message, /스케줄 재현을 시작하지 못했습니다/);
+  await edited.event("terminated");
+  assert.equal(edited.history.filter(m => m.event === "stopped").length, 0);
+  assert.match(edited.stderr, /replay source has changed/);
+});
+
+// 연결 디버깅 이전 판의 어댑터는 소스 목록 판을 승인하지 않는다. 새 컴파일러는 가져온 파일을 시작 소스의 줄로
+// 보여 주게 두지 않고 프로그램 효과 전에 끝낸다. 단일 파일은 이전 어댑터로도 그대로 디버깅한다.
+test("an adapter from before linked debugging cannot misreport imported files with this compiler", async t => {
+  const repo = path.resolve(__dirname, "../../..");
+  const old = spawnSync("git", ["-C", repo, "show", BASELINE + ":editors/vscode/src/debug-adapter.cjs"]);
+  if (old.status !== 0) return t.skip("the baseline adapter needs the repository history");
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "salus old adapter "));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(directory, "debug-adapter.cjs"), old.stdout);
+  const { SalusDebugSession: OldSession } = require(path.join(directory, "debug-adapter.cjs"));
+  const c = new Client(t, null, { files: linkedTree(), entry: "app.sal", Session: OldSession });
+  await c.start([5]);
+  await c.event("terminated");
+  assert.equal(c.history.filter(m => m.event === "stopped").length, 0);
+  assert.equal(c.history.find(m => m.event === "exited").body.exitCode, 1);
+  assert.equal(c.stdout, "");
+  assert.match(c.stderr, /app\.sal:2:8: \[E_MODULE_UNSUPPORTED\]/);
+  const single = new Client(t, source, { Session: OldSession });
+  await single.start([10]);
+  await single.event("stopped");
+  assert.deepEqual((await single.stack()).map(f => [f.name, f.line, f.column]), [["main", 10, source[9].indexOf("let") + 1]]);
+  await single.request("continue", { threadId: 1 });
+  await single.event("terminated");
+  assert.equal(single.stdout, "6\n");
+});
+
+// 이 어댑터는 ready에 linkedSources가 없으면 이전 명령만 보낸다. 실제 이전 컴파일러가 있으면
+// (SALUS_BASELINE_COMPILER) 그것으로, 없으면 이전 프로토콜만 아는 대역 브리지로 확인한다.
+test("this adapter keeps the original protocol with a compiler from before linked debugging", async t => {
+  const baseline = process.env.SALUS_BASELINE_COMPILER;
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "salus old bridge "));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const log = path.join(directory, "commands.log");
+  const script = path.join(directory, "bridge.cjs");
+  fs.writeFileSync(script, `
+const fs = require("node:fs");
+const send = event => fs.writeSync(4, JSON.stringify(event) + "\\n");
+send({event: "ready", breakpointRules: true, panicBreakpoints: true, dataBreakpoints: true, hotReload: false,
+  revision: 1, hash: "0".repeat(64), lines: [10, 11]});
+const sites = [{event: "site", task: 1, frame: 1, depth: 1, line: 10, column: 16, lineEntry: true},
+  {event: "site", task: 1, frame: 1, depth: 1, line: 11, column: 5, lineEntry: true}];
+let buffer = "";
+fs.createReadStream(null, {fd: 3, encoding: "utf8"}).on("data", text => {
+  buffer += text;
+  for (let end; (end = buffer.indexOf("\\n")) >= 0; buffer = buffer.slice(end + 1)) {
+    const line = buffer.slice(0, end);
+    fs.appendFileSync(process.argv[2], line + "\\n");
+    if (line.startsWith("bp ")) send({event: "bound", id: Number(line.split(" ")[1]), problem: ""});
+    if (line === "match") send({event: "matches", ids: [], errors: []});
+    if (line === "stack") send({event: "stack", frames: [{id: 1, name: "main", line: 10, column: 16, locals: []}]});
+    if (line === "go") { if (sites.length) send(sites.shift()); else process.exit(0); }
+  }
+});`);
+  const fake = new Client(t, source, { binary: process.execPath, prefix: [script, log] });
+  await fake.start([10, { line: 11, condition: "true" }]);
+  await fake.event("stopped");
+  const [main] = await fake.stack();
+  assert.deepEqual([main.name, main.line, main.column, main.source.path, main.source.sourceReference],
+    ["main", 10, 16, fake.program, undefined]);
+  await fake.request("continue", { threadId: 1 });
+  await fake.event("terminated");
+  const sent = fs.readFileSync(log, "utf8").split("\n").filter(Boolean);
+  assert.ok(sent.includes("go"));
+  assert.ok(sent.every(line => !line.startsWith("sources") && !line.startsWith("text ") && !/^bp \d+ \d+:/.test(line)), sent.join("\n"));
+  if (!baseline) return;
+  const single = new Client(t, source, { binary: baseline });
+  await single.start([10]);
+  await single.event("stopped");
+  assert.equal((await single.stack())[0].line, 10);
+  await single.request("continue", { threadId: 1 });
+  await single.event("terminated");
+  assert.equal(single.stdout, "6\n");
+  // 이전 컴파일러는 연결한 프로그램을 첫 import에서 거부한다. 어댑터는 launch를 실패로 끝내고 기다리지 않는다.
+  const linked = new Client(t, null, { files: linkedTree(), entry: "app.sal", binary: baseline });
+  await linked.request("initialize", { adapterID: "salus", pathFormat: "path" });
+  const launch = linked.raw("launch", { program: linked.program });
+  await linked.request("configurationDone");
+  const refused = await launch;
+  assert.equal(refused.success, false);
+  assert.match(refused.message, /오류를 보고했습니다/);
+  await linked.event("terminated");
+  assert.match(linked.stderr, /E_MODULE_UNSUPPORTED/);
+});
+
+// UTF-8이 아닌 디렉터리 이름은 DAP 경로 문자열로 옮길 수 없다. 브리지는 바이트를 16진으로 보내고, 어댑터는 다른
+// 파일로 대응시키지 않고 디버그 시작 때 읽은 원문의 참조로만 연다(UTF-8 이름만 허용하는 파일 시스템에서는 건너뛴다).
+test("a source under a non-UTF-8 directory is opened only by reference with its original bytes", async t => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), "salus raw path "));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const raw = Buffer.concat([Buffer.from(parent + "/"), Buffer.from([0x72, 0xff, 0x77])]);
+  try { fs.mkdirSync(Buffer.concat([raw, Buffer.from("/lib")]), { recursive: true }); }
+  catch { return t.skip("this file system accepts only UTF-8 names"); }
+  const library = "module lib.calc;\nexport fn half(n: i32) -> i32 {\n    let h = n / 2;\n    h\n}\n";
+  fs.writeFileSync(Buffer.concat([raw, Buffer.from("/lib/calc.sal")]), library);
+  const program = Buffer.concat([raw, Buffer.from("/app.sal")]);
+  fs.writeFileSync(program, "module app;\nimport lib.calc;\nfn main() { io::println(calc::half(8)); }\n");
+  // Node의 실행 인수는 문자열만 받으므로 셸의 printf로 원래 바이트를 만들어 넘긴다.
+  const shell = ["-c", 'exec "$0" debug --editor "$(printf "%s/r\\377w/app.sal" "$SALUS_RAW_PARENT")"'];
+  process.env.SALUS_RAW_PARENT = parent;
+  t.after(() => { delete process.env.SALUS_RAW_PARENT; });
+  const direct = spawn("/bin/sh", [...shell, binary], { stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"] });
+  t.after(() => direct.kill());
+  direct.stdin.end();
+  const events = require("node:readline").createInterface({ input: direct.stdio[4] })[Symbol.asyncIterator]();
+  assert.equal(JSON.parse((await events.next()).value).linkedSources, 2);
+  direct.stdio[3].write("sources 1\n");
+  const sources = [JSON.parse((await events.next()).value), JSON.parse((await events.next()).value)];
+  assert.deepEqual(sources.map(s => [s.pathEncoding, s.path]),
+    [["hex", program.toString("hex")], ["hex", Buffer.concat([raw, Buffer.from("/lib/calc.sal")]).toString("hex")]]);
+  direct.kill();
+  const c = new Client(t, null, { files: { "visible.sal": "" }, entry: "visible.sal", binary: "/bin/sh", prefix: [...shell, binary] });
+  const launchArgs = { stopOnEntry: true };
+  await startLinked(c, {}, launchArgs);
+  await c.event("stopped");
+  await c.step("stepIn");
+  const [half] = await c.stack();
+  assert.equal(half.name, "lib.calc::half");
+  assert.equal(half.source.path, undefined);
+  assert.ok(positive(half.source.sourceReference));
+  assert.equal((await c.request("source", { sourceReference: half.source.sourceReference })).content, library);
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  assert.equal(c.stdout, "4\n");
+});
+
+// 중단점의 파일은 요청 경로와 소스 표의 선언 경로로 정한다. ward/air.sal은 body.sal을 가리키는 심볼릭 링크이고
+// 컴파일러는 그 경로 그대로 ward.air를 불러온다. 멈춘 동안(entry) 또는 ready를 받은 직후 소스 표보다 먼저 링크를
+// 지우거나 이미 불러온 다른 모듈 wind.sal로 바꿔도, air 경로의 요청은 처음의 ward.air 규칙만 다루고 wind 규칙은 그대로다.
+const aliasTree = {
+  "app.sal": "module app;\nimport ward.air;\nimport ward.wind;\nfn main() {\n    let a = air::get(1);\n" +
+    "    let b = wind::get(2);\n    io::println(a + b);\n}\n",
+  "ward/body.sal": "module ward.air;\nexport fn get(n: i32) -> i32 {\n    let v = n + 10;\n    v\n}\n",
+  "ward/wind.sal": "module ward.wind;\nexport fn get(n: i32) -> i32 {\n    let v = n + 20;\n    v\n}\n"
+};
+
+for (const timing of ["entry", "ready"]) for (const change of ["unlink", "retarget"]) {
+  test(`a breakpoint path keeps its file after the symlink is ${change === "unlink" ? "deleted" : "retargeted to another module"} at ${timing}`, async t => {
+    let changed = false;
+    const air = () => path.join(c.directory, "ward/air.sal");
+    const mutate = () => {
+      changed = true;
+      fs.unlinkSync(air());
+      if (change === "retarget") fs.symlinkSync("wind.sal", air());
+    };
+    const c = new Client(t, null, { files: aliasTree, entry: "app.sal",
+      observeBridge: chunk => { if (timing === "ready" && !changed && String(chunk).includes('"linkedSources"')) mutate(); } });
+    fs.symlinkSync("body.sal", air());
+    const wind = path.join(c.directory, "ward/wind.sal");
+    const specs = { air: [{ line: 3, condition: "n == 1" }], wind: [{ line: 3 }] };
+    const set = async (file, breakpoints) => (await c.request("setBreakpoints", { source: { path: file }, breakpoints })).breakpoints;
+    let ids;
+    if (timing === "ready") {
+      const early = await startLinked(c, { "ward/air.sal": specs.air, "ward/wind.sal": specs.wind });
+      ids = { air: early["ward/air.sal"][0].id, wind: early["ward/wind.sal"][0].id };
+      assert.ok(changed);
+      // 소스 표보다 먼저 링크가 바뀌었어도 ready 전에 건 규칙은 사라지지 않고 ward.air에서 확인된다.
+      const first = await c.event("stopped");
+      assert.deepEqual([first.body.reason, first.body.hitBreakpointIds], ["breakpoint", [ids.air]]);
+      const latest = id => c.history.filter(m => m.event === "breakpoint" && m.body.breakpoint.id === id).at(-1).body.breakpoint;
+      assert.deepEqual([latest(ids.air).verified, latest(ids.wind).verified], [true, true]);
+      const [get] = await c.stack();
+      assert.deepEqual([get.name, get.source.path, get.line], ["ward.air::get", air(), 3]);
+      // 실행 중인 원문은 바뀐 링크가 아니라 디버그 시작 때의 바이트이다.
+      assert.ok(positive(get.source.sourceReference));
+      assert.equal((await c.request("source", { sourceReference: get.source.sourceReference })).content, aliasTree["ward/body.sal"]);
+    } else {
+      await startLinked(c, {}, { stopOnEntry: true });
+      assert.equal((await c.event("stopped")).body.reason, "entry");
+      const [a] = await set(air(), specs.air);
+      const [w] = await set(wind, specs.wind);
+      // 조건 규칙은 실행기가 ward.air의 3행에 묶었다고 답한 뒤 확인된다.
+      const bound = await c.take("air rule bound", m => m.event === "breakpoint" && m.body.breakpoint.id === a.id);
+      assert.deepEqual([bound.body.breakpoint.verified, w.verified], [true, true]);
+      ids = { air: a.id, wind: w.id };
+      mutate();
+    }
+    // 같은 경로로 다시 보내면 같은 규칙(같은 id)이고, 비우면 그 규칙만 지워진다.
+    const again = await set(air(), specs.air);
+    assert.deepEqual(again.map(b => [b.id, b.verified]), [[ids.air, true]]);
+    assert.deepEqual(await set(air(), []), []);
+    const next = await c.step("continue");
+    assert.deepEqual([next.reason, next.hitBreakpointIds], ["breakpoint", [ids.wind]]);
+    const [get] = await c.stack();
+    assert.deepEqual([get.name, get.source.path, get.line], ["ward.wind::get", wind, 3]);
+    assert.equal(get.source.sourceReference, undefined);
+    await c.request("continue", { threadId: 1 });
+    await c.event("terminated");
+    assert.equal(c.history.filter(m => m.event === "stopped").length, 2);
+    assert.equal(c.stdout, "33\n");
+  });
+}
+
+// 소스 표의 경로가 각 소스의 식별이다. ward/air.sal은 original.sal(ward.air, 23)을 가리키는 링크이고 ward/wind.sal은
+// ward.wind(37)를 선언한 일반 파일이다. 컴파일러가 두 파일을 읽은 뒤, 어댑터가 소스 표를 받기 전(ready)에 air 링크를
+// wind.sal로 바꾼다. 그러면 air의 지금 실제 경로는 wind의 정확한 경로와 같아지지만, 등록 순서와 무관하게 두 경로의
+// 중단점은 각자의 모듈에서만 멈춘다. 링크가 원래 가리키던 original.sal은 표에 없는 파일이므로 다른 소스를 고르지 않는다.
+const imposterTree = first => ({
+  "app.sal": `module app;\nimport ward.${first};\nimport ward.${first === "air" ? "wind" : "air"};\n` +
+    "fn main() {\n    io::println(air::get());\n    io::println(wind::get());\n}\n",
+  "ward/original.sal": "module ward.air;\nexport fn get() -> i32 {\n    let v: i32 = 23;\n    v\n}\n",
+  "ward/wind.sal": "module ward.wind;\nexport fn get() -> i32 {\n    let v: i32 = 37;\n    v\n}\n"
+});
+
+for (const first of ["air", "wind"]) for (const early of [false, true]) for (const which of ["air", "wind", "both"]) {
+  test(`${which} breakpoints set ${early ? "before ready" : "at entry"} stay in their module when ${first} loads first and the air link is retargeted before the source table`, async t => {
+    let bridge = "";
+    const c = new Client(t, null, { files: imposterTree(first), entry: "app.sal",
+      observeBridge: chunk => {
+        if (!bridge.includes('"linkedSources"') && String(chunk).includes('"linkedSources"')) {
+          fs.unlinkSync(file("ward/air.sal"));
+          fs.symlinkSync("wind.sal", file("ward/air.sal"));
+        }
+        bridge += chunk;
+      } });
+    const file = name => path.join(c.directory, name);
+    fs.symlinkSync("original.sal", file("ward/air.sal"));
+    const names = which === "both" ? ["air", "wind"] : [which];
+    const spec = [{ line: 3 }];
+    const set = async name => (await c.request("setBreakpoints", { source: { path: file(`ward/${name}.sal`) }, breakpoints: spec })).breakpoints;
+    const ids = {};
+    if (early) {
+      const given = await startLinked(c, { ...Object.fromEntries(names.map(name => [`ward/${name}.sal`, spec])), "ward/original.sal": spec },
+        { stopOnEntry: true });
+      for (const name of [...names, "original"]) ids[name] = given[`ward/${name}.sal`][0].id;
+    } else await startLinked(c, {}, { stopOnEntry: true });
+    assert.equal((await c.event("stopped")).body.reason, "entry");
+    // 컴파일러는 import 순서대로 등록한다. 등록한 경로는 링크가 아니라 선언한 경로 그대로다.
+    const sources = bridge.split("\n").filter(line => line.includes('"event":"source"')).map(line => JSON.parse(line));
+    assert.deepEqual(sources.map(s => [s.id, s.path, s.module]), [[0, file("app.sal"), ""],
+      ...(first === "air" ? [[1, file("ward/air.sal"), "ward.air"], [2, file("ward/wind.sal"), "ward.wind"]]
+        : [[1, file("ward/wind.sal"), "ward.wind"], [2, file("ward/air.sal"), "ward.air"]])]);
+    const latest = id => c.history.filter(m => m.event === "breakpoint" && m.body.breakpoint.id === id).at(-1).body.breakpoint;
+    if (early) {
+      for (const name of names) assert.deepEqual([latest(ids[name]).verified, latest(ids[name]).line], [true, 3], name);
+      assert.deepEqual([latest(ids.original).verified, latest(ids.original).message], [false, "이 디버그 세션에서 실행하는 파일이 아닙니다."]);
+    } else {
+      for (const name of names) {
+        const [b] = await set(name);
+        assert.deepEqual([b.verified, b.line], [true, 3], name);
+        ids[name] = b.id;
+      }
+      const [stray] = await set("original");
+      assert.deepEqual([stray.verified, stray.message], [false, "이 디버그 세션에서 실행하는 파일이 아닙니다."]);
+    }
+    if (which === "both") {
+      assert.notEqual(ids.air, ids.wind);
+      // 같은 경로로 다시 보내면 같은 규칙이다.
+      for (const name of names) assert.deepEqual((await set(name)).map(b => b.id), [ids[name]]);
+    }
+    const stops = [];
+    for (;;) {
+      await c.request("continue", { threadId: 1 });
+      const next = await c.take("stop or end", m => m.type === "event" && ["stopped", "terminated"].includes(m.event));
+      if (next.event === "terminated") break;
+      const [get] = await c.stack();
+      stops.push([next.body.hitBreakpointIds, get.name, get.source.path, get.line]);
+      // air의 원문은 디버그 시작 때의 original.sal이다. 링크가 바뀌었으므로 참조로 연다.
+      if (get.name === "ward.air::get")
+        assert.equal((await c.request("source", { sourceReference: get.source.sourceReference })).content, imposterTree(first)["ward/original.sal"]);
+      else assert.equal(get.source.sourceReference, undefined);
+    }
+    const expected = { air: [[ids.air], "ward.air::get", file("ward/air.sal"), 3], wind: [[ids.wind], "ward.wind::get", file("ward/wind.sal"), 3] };
+    assert.deepEqual(stops, names.map(name => expected[name]));
+    assert.equal(c.history.find(m => m.event === "exited").body.exitCode, 0);
+    assert.equal(c.stdout, "23\n37\n");
+  });
+}
+
+// 한 파일을 두 경로(선언한 링크와 그 물리 파일)로 부를 수 있어도 중단점 목록은 하나다. 다른 경로로 비우면 그 파일의
+// 규칙이 지워지고, 바뀌지 않은 규칙을 다른 경로로 다시 보내면 같은 id와 이미 센 적중 횟수가 남는다. 단일 소스에서는
+// 링크가 program이고, 연결한 프로그램에서는 링크가 ward.air를 선언한 경로다.
+const twoNames = linked => linked ? {
+  files: { "app.sal": "module app;\nimport ward.air;\nfn main() {\n    let a = air::get(1);\n    let b = air::get(2);\n    io::println(a + b);\n}\n",
+    "ward/implementation.sal": "module ward.air;\nexport fn get(n: i32) -> i32 {\n    n\n}\n" },
+  entry: "app.sal", link: "ward/air.sal", physical: "ward/implementation.sal", second: 5, name: "ward.air::get"
+} : {
+  files: { "implementation.sal": "module trial;\nfn get(n: i32) -> i32 {\n    n\n}\nfn main() {\n    let a = get(1);\n    let b = get(2);\n" +
+    "    io::println(a + b);\n}\n" },
+  entry: "main.sal", link: "main.sal", physical: "implementation.sal", second: 7, name: "get"
+};
+
+function twoNameClient(t, linked) {
+  const fixture = twoNames(linked);
+  const c = new Client(t, null, { files: fixture.files, entry: fixture.entry });
+  fs.symlinkSync(path.basename(fixture.physical), path.join(c.directory, fixture.link));
+  const file = name => path.join(c.directory, name);
+  const set = async (name, breakpoints) => (await c.request("setBreakpoints", { source: { path: file(name) }, breakpoints })).breakpoints;
+  return { c, fixture, file, set };
+}
+
+for (const linked of [false, true]) for (const early of [true, false]) for (const via of ["physical", "link"]) {
+  test(`${linked ? "linked" : "single-source"}: a breakpoint set through the ${via} path and cleared through the other ${early ? "before launch" : "at entry"} never stops`, async t => {
+    const { c, fixture, set } = twoNameClient(t, linked);
+    const other = via === "physical" ? "link" : "physical";
+    await c.request("initialize", { adapterID: "salus", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path" });
+    const started = c.raw("launch", { program: c.program, stopOnEntry: !early });
+    await c.event("initialized");
+    if (early) {
+      assert.equal((await set(fixture[via], [{ line: 3 }])).length, 1);
+      assert.deepEqual(await set(fixture[other], []), []);
+    }
+    await c.request("configurationDone");
+    assert.equal((await started).success, true);
+    if (!early) {
+      assert.equal((await c.event("stopped")).body.reason, "entry");
+      const [b] = await set(fixture[via], [{ line: 3 }]);
+      assert.equal(b.verified, true);
+      assert.deepEqual(await set(fixture[other], []), []);
+      await c.request("continue", { threadId: 1 });
+    }
+    await c.event("terminated");
+    assert.equal(c.history.filter(m => m.event === "stopped").length, early ? 0 : 1);
+    assert.equal(c.history.find(m => m.event === "exited").body.exitCode, 0);
+    assert.equal(c.stdout, "3\n");
+  });
+
+  if (!early || via === "link") continue;
+  test(`${linked ? "linked" : "single-source"}: an unchanged counted rule resent through the declared link keeps its id and hit count`, async t => {
+    const { c, fixture, file, set } = twoNameClient(t, linked);
+    const rule = [{ line: 3, condition: "n > 0", hitCondition: "2" }];
+    await c.request("initialize", { adapterID: "salus", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path" });
+    const started = c.raw("launch", { program: c.program });
+    await c.event("initialized");
+    // 첫 호출(n == 1)이 지난 뒤, 두 번째 호출 직전에 멈춘다. 단일 소스에서는 같은 파일이므로 한 목록에 넣는다.
+    const [counted] = await set(fixture.physical, linked ? rule : [...rule, { line: fixture.second }]);
+    if (linked) await set(fixture.entry, [{ line: fixture.second }]);
+    await c.request("configurationDone");
+    assert.equal((await started).success, true);
+    assert.equal((await c.event("stopped")).body.reason, "breakpoint");
+    assert.deepEqual((await c.stack())[0].line, fixture.second);
+    const [same] = await set(fixture.link, rule);
+    assert.deepEqual([same.id, same.verified], [counted.id, true]);
+    const hit = await c.step("continue");
+    assert.deepEqual(hit.hitBreakpointIds, [counted.id]);
+    const [get] = await c.stack();
+    assert.deepEqual([get.name, get.source.path, get.line], [fixture.name, file(fixture.link), 3]);
+    assert.equal((await c.locals(get)).values.n, "2");
+    await c.request("continue", { threadId: 1 });
+    await c.event("terminated");
+    assert.equal(c.stdout, "3\n");
+  });
+}
+
+// 소스 크기에는 임의의 상한이 없다. 64 MiB를 넘는 라이브러리도 디스크 바이트 또는 컴파일러의 청크로 해시를 확인해 받는다.
+// 실제 컴파일러 대신 같은 판을 말하는 대역 브리지를 쓴다. 이 Node가 보관할 수 없는 크기만 이유와 함께 거부한다.
+const LARGE = 64 * 1024 * 1024 + 53;
+const largeBridge = `
+const fs = require("node:fs");
+const { createHash } = require("node:crypto");
+const [entry, library, size, stream] = process.argv.slice(2);
+const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+const send = event => fs.writeSync(4, JSON.stringify(event) + "\\n");
+const head = Buffer.from("module lib.big;\\n/*");
+const big = Buffer.alloc(stream === "unrepresentable" ? 64 : Number(size), 0x20);
+head.copy(big);
+big.write("*/\\nexport fn get() -> i32 { 13 }\\n", big.length - 33);
+const app = fs.readFileSync(entry);
+send({event: "ready", breakpointRules: true, panicBreakpoints: true, dataBreakpoints: true, hotReload: false,
+  revision: 1, hash: sha(app), lines: [3], linkedSources: 2});
+let buffer = "";
+fs.createReadStream(null, {fd: 3, encoding: "utf8"}).on("data", text => {
+  buffer += text;
+  for (let end; (end = buffer.indexOf("\\n")) >= 0; buffer = buffer.slice(end + 1)) {
+    const line = buffer.slice(0, end);
+    if (line === "sources 1") {
+      send({event: "source", id: 0, path: entry, module: "", hash: sha(app), size: app.length, lines: [3]});
+      send({event: "source", id: 1, path: library, module: "lib.big", hash: sha(big), size: Number(size), lines: [3]});
+    }
+    if (line === "text 1") {
+      if (stream !== "stream" && stream !== "oversized") process.exit(3);
+      // 컴파일러와 같은 3072바이트 청크이다(mir_debug.cpp의 text_chunk). oversized는 한 이벤트에 3075바이트(base64 4100자)를 보낸다.
+      const step = stream === "oversized" ? 3075 : 3072;
+      for (let offset = 0; offset < big.length; offset += step)
+        send({event: "text", id: 1, offset, data: big.subarray(offset, offset + step).toString("base64")});
+    }
+    if (line === "stack") send({event: "stack", frames: [{id: 1, name: "lib.big::get", line: 3, column: 1, source: 1, locals: []}]});
+    if (line === "go") {
+      if (process.stopped) process.exit(0);
+      process.stopped = true;
+      send({event: "site", task: 1, frame: 1, depth: 1, line: 3, column: 1, lineEntry: true, source: 1});
+    }
+  }
+});`;
+
+const largeTitles = { unrepresentable: "beyond this runtime's string limit is refused with its reason",
+  oversized: "chunk longer than one bridge text event ends the launch as an ordinary protocol error" };
+for (const mode of ["disk", "stream", "unrepresentable", "oversized"]) {
+  test(`a linked source ${largeTitles[mode] || "over 64 MiB is accepted from " + mode}`, { timeout: 60000 }, async t => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "salus large source "));
+    t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+    const script = path.join(scratch, "bridge.cjs");
+    fs.writeFileSync(script, largeBridge);
+    const size = { unrepresentable: Number.MAX_SAFE_INTEGER, oversized: 4096 }[mode] || LARGE;
+    const options = { files: { "app.sal": "module app;\nimport lib.big;\nfn main() { io::println(big::get()); }\n",
+      "lib/big.sal": "" }, entry: "app.sal", binary: process.execPath };
+    const c = new Client(t, null, options);
+    const library = path.join(c.directory, "lib/big.sal");
+    // 브리지 인수는 launch 때 읽으므로 임시 디렉터리를 만든 뒤 채운다. 디스크 모드에서는 브리지와 같은 바이트를 파일로 쓴다.
+    options.prefix = [script, c.program, library, String(size), mode];
+    if (mode === "disk") {
+      const big = Buffer.alloc(LARGE, 0x20);
+      Buffer.from("module lib.big;\n/*").copy(big);
+      big.write("*/\nexport fn get() -> i32 { 13 }\n", LARGE - 33);
+      fs.writeFileSync(library, big);
+    } else fs.rmSync(library);
+    await c.request("initialize", { adapterID: "salus", pathFormat: "path" });
+    const started = c.raw("launch", { program: c.program, stopOnEntry: true });
+    await c.request("configurationDone");
+    const response = await started;
+    if (mode === "unrepresentable") {
+      assert.equal(response.success, false);
+      // 문자열 한계는 UTF-16 코드 단위로 알린다. 바이트 수는 소스의 크기에만 붙는다.
+      const limit = require("node:buffer").constants.MAX_STRING_LENGTH;
+      assert.equal(response.message, "연결한 소스 big.sal(9007199254740991바이트)는 UTF-8로 디코딩하면 2251799813685248 UTF-16 " +
+        `코드 단위 이상이 되어 이 Node 런타임의 문자열 최대 길이(${limit} UTF-16 코드 단위)를 넘으므로 디버깅할 수 없습니다.`);
+      await c.event("terminated");
+      return;
+    }
+    if (mode === "oversized") {
+      assert.deepEqual([response.success, response.message], [false, "Salus 디버그 채널에서 잘못된 메시지를 받아 디버깅을 중단했습니다."]);
+      await c.event("terminated");
+      assert.equal(c.history.filter(m => m.event === "stopped").length, 0);
+      return;
+    }
+    assert.equal(response.success, true, response.message);
+    assert.equal((await c.event("stopped")).body.reason, "entry");
+    const [get] = await c.stack();
+    assert.deepEqual([get.name, get.source.path, get.line], ["lib.big::get", library, 3]);
+    assert.equal(positive(get.source.sourceReference), mode === "stream");
+    if (mode === "stream") {
+      const { content } = await c.request("source", { sourceReference: get.source.sourceReference });
+      assert.equal(content.length, LARGE);
+      assert.ok(content.startsWith("module lib.big;\n/*") && content.endsWith("export fn get() -> i32 { 13 }\n"));
+    }
+    await c.request("continue", { threadId: 1 });
+    await c.event("terminated");
+    assert.equal(c.history.find(m => m.event === "exited").body.exitCode, 0);
+  });
+}
+
+// 문자열 한계는 바이트 수가 아니라 디코딩한 UTF-16 길이다. node:buffer의 MAX_STRING_LENGTH만 8192로 바꿔 어댑터를 따로 불러
+// 실제 CLI·FD로 확인한다. 한글 4200자(12,000바이트 넘음)는 8192 코드 단위 안이므로 받고, 같은 크기의 ASCII는 이유와 함께
+// 거부한다. conversion은 디코딩 자체가 플랫폼 한계 오류를 내는 경우이다. 디스크 원문과 컴파일러 원문(FD) 모두 같다.
+function limitedSession(limit) {
+  const Module = require("node:module");
+  const file = require.resolve("../src/debug-adapter.cjs");
+  const cached = require.cache[file];
+  const load = Module._load;
+  delete require.cache[file];
+  Module._load = function (request, ...rest) {
+    const loaded = load.call(this, request, ...rest);
+    return request === "node:buffer" ? { ...loaded, constants: { ...loaded.constants, MAX_STRING_LENGTH: limit } } : loaded;
+  };
+  try { return require(file).SalusDebugSession; }
+  finally {
+    Module._load = load;
+    require.cache[file] = cached;
+  }
+}
+
+const hanHead = "module lib.han;\nexport fn get() -> i32 {\n    let v: i32 = 13;\n    v\n}\n// ";
+const hanText = hanHead + "가".repeat(4200) + "\n";
+const asciiText = hanHead + "a".repeat(Buffer.byteLength(hanText) - hanHead.length - 1) + "\n";
+
+for (const mode of ["disk", "stream"]) for (const kind of ["hangul", "ascii", "conversion"]) {
+  test(`a ${{ hangul: "Hangul", ascii: "same-size ASCII", conversion: "platform-rejected" }[kind]} library under a simulated 8192-unit string limit is ${kind === "hangul" ? "debugged" : "refused with its reason"} from ${mode}`, async t => {
+    const text = kind === "ascii" ? asciiText : hanText;
+    const bytes = Buffer.byteLength(text);
+    assert.ok(bytes > 12000 && (kind === "ascii" ? text.length > 8192 : text.length < 8192));
+    if (kind === "conversion") {
+      const toString = Buffer.prototype.toString;
+      Buffer.prototype.toString = function (...args) {
+        if (this.length === bytes && args[0] === "utf8")
+          throw Object.assign(new Error("Cannot create a string longer than 0x1fffffe8 characters"), { code: "ERR_STRING_TOO_LONG" });
+        return toString.apply(this, args);
+      };
+      t.after(() => { Buffer.prototype.toString = toString; });
+    }
+    const commands = [];
+    const library = () => path.join(c.directory, "lib/han.sal");
+    const c = new Client(t, null, { Session: limitedSession(8192), entry: "app.sal",
+      files: { "app.sal": "module app;\nimport lib.han;\nfn main() {\n    io::println(han::get());\n}\n", "lib/han.sal": text },
+      observeCommands: chunk => commands.push(...String(chunk).split("\n").filter(Boolean)),
+      // 컴파일러가 읽은 뒤, 소스 표를 처리하기 전에 지워 어댑터가 FD로 원문을 받게 한다.
+      observeBridge: chunk => { if (mode === "stream" && String(chunk).includes('"linkedSources"') && fs.existsSync(library())) fs.rmSync(library()); } });
+    await c.request("initialize", { adapterID: "salus", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path" });
+    const started = c.raw("launch", { program: c.program });
+    await c.event("initialized");
+    await c.request("setBreakpoints", { source: { path: library() }, breakpoints: [{ line: 3 }] });
+    await c.request("configurationDone");
+    const response = await started;
+    assert.equal(commands.includes("text 1"), mode === "stream");
+    if (kind !== "hangul") {
+      const result = kind === "ascii" ? `(${text.length} UTF-16 코드 단위)` : "";
+      assert.deepEqual([response.success, response.message], [false, `연결한 소스 han.sal(${bytes}바이트)를 UTF-8로 디코딩한 결과${result}가 ` +
+        "이 Node 런타임의 문자열 최대 길이(8192 UTF-16 코드 단위)를 넘어 디버깅할 수 없습니다."]);
+      await c.event("terminated");
+      assert.equal(c.history.filter(m => m.event === "stopped").length, 0);
+      assert.equal(c.stdout, "");
+      return;
+    }
+    assert.equal(response.success, true, response.message);
+    assert.equal((await c.event("stopped")).body.reason, "breakpoint");
+    const [get] = await c.stack();
+    assert.deepEqual([get.name, get.source.path, get.line], ["lib.han::get", library(), 3]);
+    if (mode === "stream") assert.equal((await c.request("source", { sourceReference: get.source.sourceReference })).content, text);
+    else assert.equal(get.source.sourceReference, undefined);
+    await c.request("continue", { threadId: 1 });
+    await c.event("terminated");
+    assert.equal(c.stdout, "13\n");
+  });
+}

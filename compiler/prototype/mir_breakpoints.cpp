@@ -104,18 +104,21 @@ std::string_view trim(std::string_view value) {
 BreakpointRules::BreakpointRules(const Module& module) {
     for (const Function& fn : module.functions) {
         for (const Instruction& inst : fn.code) {
-            if (inst.op == Op::Site) sites_[inst.pos.line].emplace_back(&fn, &inst);
+            if (inst.op == Op::Site) sites_[{inst.pos.file, inst.pos.line}].emplace_back(&fn, &inst);
         }
     }
 }
 
-std::vector<int> BreakpointRules::lines() const {
+std::vector<int> BreakpointRules::lines(std::uint32_t file) const {
     std::vector<int> result;
-    for (const auto& row : sites_) result.push_back(row.first);
+    for (auto row = sites_.lower_bound({file, 0}); row != sites_.end() && row->first.first == file; ++row)
+        result.push_back(row->first.second);
     return result;
 }
 
-std::string_view BreakpointRules::set(int id, int line, std::string_view condition, std::string_view hit) {
+std::string_view BreakpointRules::set(int id, std::uint32_t file, int target, std::string_view condition,
+                                      std::string_view hit) {
+    const Line line{file, target};
     const auto sites = sites_.find(line);
     if (sites == sites_.end()) return "line";
     condition = trim(condition);
@@ -176,7 +179,7 @@ void BreakpointRules::erase(int id) {
 // 같은 줄의 여러 규칙이 서로의 적중 횟수를 바꾸지 않도록 규칙별 상태로 조건과 횟수를 확인한다.
 BreakpointMatches BreakpointRules::match(const DebugSite& at, const DebugEvaluate& evaluate) {
     BreakpointMatches result;
-    const auto row = by_line_.find(at.pos.line);
+    const auto row = by_line_.find({at.pos.file, at.pos.line});
     if (!at.line_entry || row == by_line_.end()) return result;
     for (auto& [id, rule] : row->second) {
         if (!rule.condition.empty()) {

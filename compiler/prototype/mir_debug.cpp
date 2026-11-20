@@ -20,10 +20,26 @@
 // 에디터 열은 컴파일된 소스 스냅숏 안의 1부터 시작하는 UTF-16 오프셋이다. 인터프리터는 세션이 보기 전에
 // 모든 종류의 문자열을 마스킹한다. 프로그램 I/O는 디스크립터 0-2를 유지하며,
 // 채널이 닫히면 프로세스가 아니라 세션이 끝난다.
+//
+// 로컬 모듈을 연결한 프로그램(소스 목록 판 1)은 위 계약을 그대로 두고 선택적으로 넓힌다. 단일 소스 프로그램의
+// 이벤트와 명령은 한 바이트도 바뀌지 않는다.
+//   ready에 "linkedSources":N을 붙인다. lines는 여전히 시작 소스(0번)의 줄이다.
+//   클라이언트가 `sources 1`을 보내야 목록 판을 쓴다. 응답으로 파일마다 하나씩, 연결 순서(0번이 시작 소스)로
+//     {"event":"source","id":K,"path":P,"module":M,"hash":SHA256,"size":BYTES,"lines":[...]}를 보낸다.
+//     경로가 유효한 UTF-8이 아니면 P는 바이트의 16진 표기이고 "pathEncoding":"hex"가 붙는다.
+//   `text K`는 로더가 읽은 K번 원문을 {"event":"text","id":K,"offset":O,"data":BASE64}로 나눠 보낸다.
+//     디스크를 다시 읽지 않으며 목록에 있는 번호만 받는다. 임의 경로를 읽는 명령은 없다.
+//   승인한 뒤에는 site, panic, data와 stack의 모든 프레임에 "source":K가 붙고, 열은 그 파일의 원문으로 센다.
+//   `bp ID K:LINE<TAB>hHIT<TAB>cEXPR`은 K번 파일의 줄에 규칙을 건다. `bp ID LINE...`은 이전과 같이 0번이다.
+//   승인 없이 go를 받으면 이전 클라이언트이므로 프로그램을 시작하기 전에 E_MODULE_UNSUPPORTED로 끝낸다.
+//   가져온 파일이 시작 소스의 줄로 잘못 표시되는 일을 막는다. 연결한 세션의 hotReload는 늘 false다.
 
 #include "mir_breakpoints.hpp"
 #include "mir_reload.hpp"
 #include "editor_text.hpp"
+#include "modules.hpp"
+#include "replay_fingerprint.hpp"
+#include "trace_hit.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -69,6 +85,32 @@ int positive_int(std::string_view text) {
     return parsed.ec == std::errc{} && parsed.ptr == end && value > 0 ? value : 0;
 }
 
+// 0부터 세는 소스 번호다. 숫자가 아니거나 범위를 벗어나면 nullopt다.
+std::optional<std::uint32_t> source_index(std::string_view text, std::size_t count) {
+    std::uint32_t value = 0;
+    const char* end = text.data() + text.size();
+    const auto parsed = std::from_chars(text.data(), end, value);
+    if (text.empty() || parsed.ec != std::errc{} || parsed.ptr != end || value >= count) return std::nullopt;
+    return value;
+}
+
+std::string base64(std::string_view bytes) {
+    static constexpr char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve((bytes.size() + 2) / 3 * 4);
+    for (std::size_t i = 0; i < bytes.size(); i += 3) {
+        const std::size_t n = std::min<std::size_t>(3, bytes.size() - i);
+        std::uint32_t group = 0;
+        for (std::size_t j = 0; j < 3; ++j)
+            group = group << 8 | (j < n ? static_cast<unsigned char>(bytes[i + j]) : 0u);
+        for (std::size_t j = 0; j < 4; ++j) out += j <= n ? digits[group >> (18 - 6 * j) & 63] : '=';
+    }
+    return out;
+}
+
+// 원문 청크 하나의 바이트 수다. base64로 4096자이므로 명령 한도와 비슷한 길이의 이벤트 줄이 된다.
+constexpr std::size_t text_chunk = 3072;
+
 const char* rule_message(std::string_view problem) {
     if (problem == "line") return "line has no executable statement";
     if (problem == "hit") return "hit count must be N, >=N or %N with a positive 32-bit integer";
@@ -89,7 +131,8 @@ using editor::json_string;
 // 도착하지만, 뮤텍스가 여전히 작업자 스레드 사이에서 순서를 정한다.
 class Session : public Debugger {
 public:
-    Session(LiveCode& code, std::ostream& out) : out_(out) { live = &code; }
+    Session(LiveCode& code, const std::vector<modules::File>& files, std::ostream& out)
+        : out_(out), files_(files) { live = &code; }
 
     // 프로그램이 시작되기 전에 실행되며, 세션이 이미 끝났으면 false이다.
     virtual bool launch() = 0;
@@ -108,7 +151,19 @@ protected:
     }
 
     BreakpointRules& rules() { return live->current().rules; }
+    bool linked() const { return files_.size() > 1; }
+
+    // 시작 소스의 함수는 이전처럼 이름만 쓰고, 가져온 모듈의 함수는 `ward.left::twice`처럼 논리 모듈 이름을 붙인다.
+    // 가져온 두 모듈이 같은 이름의 함수를 정의해도 스택에서 구별된다.
+    std::string label(const DebugFrame& frame) const {
+        if (frame.owner == 0 || frame.owner >= files_.size() || files_[frame.owner].module.empty()) return frame.name;
+        return files_[frame.owner].module + "::" + frame.name;
+    }
+
+    const std::string& path_of(std::uint32_t file) const { return files_.at(file < files_.size() ? file : 0).path; }
+
     std::ostream& out_;
+    const std::vector<modules::File>& files_;
     std::mutex mutex_;
     std::uint64_t tasks_ = 0;
     bool ended_ = false;
@@ -120,7 +175,8 @@ protected:
 #if !defined(_WIN32)
 class EditorBridge final : public Session {
 public:
-    EditorBridge(LiveCode& code, std::ostream& out) : Session(code, out) {
+    EditorBridge(LiveCode& code, const std::vector<modules::File>& files, Position refused_at, std::ostream& out)
+        : Session(code, files, out), refused_at_(refused_at) {
 #ifdef F_SETNOSIGPIPE
         (void)fcntl(event_fd, F_SETNOSIGPIPE, 1);
 #endif
@@ -129,7 +185,9 @@ public:
     bool launch() override {
         std::string event = R"({"event":"ready","breakpointRules":true,"panicBreakpoints":true,"dataBreakpoints":true,"hotReload":)";
         event += live->locked() ? "false" : "true";
-        event += revision_fields() + '}';
+        event += revision_fields();
+        if (linked()) event += ",\"linkedSources\":" + std::to_string(files_.size());
+        event += '}';
         const std::lock_guard lock(mutex_);
         if (emit(event) && serve(nullptr, nullptr, nullptr)) return true;
         ended_ = true;
@@ -181,11 +239,42 @@ private:
                "\",\"lines\":" + ids(image.rules.lines());
     }
 
+    // 목록 판을 승인한 클라이언트에만 위치의 파일 번호를 보낸다.
+    std::string source_field(Position pos) const {
+        return sources_ ? ",\"source\":" + std::to_string(pos.file) : std::string{};
+    }
+
     std::string coordinates(const DebugSite& at) const {
         return ",\"task\":" + std::to_string(at.task) + ",\"frame\":" + std::to_string(at.frame) +
-               ",\"depth\":" + std::to_string(at.depth) + ",\"line\":" + std::to_string(at.pos.line) +
-               ",\"column\":" + std::to_string(live->revision(at.revision)->columns.get(at.pos)) +
+               ",\"depth\":" + std::to_string(at.depth) + source_field(at.pos) +
+               ",\"line\":" + std::to_string(at.pos.line) +
+               ",\"column\":" + std::to_string(live->revision(at.revision)->column(at.pos)) +
                (live->current().id == 1 ? "" : ",\"revision\":" + std::to_string(at.revision));
+    }
+
+    // 로더가 연결한 파일 하나의 표시 정보다. 원문은 `text K`로 따로 요청한다.
+    std::string source_event(std::uint32_t id) {
+        const auto& file = files_[id];
+        std::string event = R"({"event":"source","id":)" + std::to_string(id) + ",\"path\":";
+        if (json_path(event, file.path)) event += ",\"pathEncoding\":\"hex\"";
+        event += ",\"module\":";
+        json_string(event, file.module);
+        event += ",\"hash\":\"" + replay::source_digest(file.text) + "\",\"size\":" +
+                 std::to_string(file.text.size()) + ",\"lines\":" + ids(rules().lines(id)) + '}';
+        return escape_unicode_line_breaks(event);
+    }
+
+    // 원문을 바꾸지 않고 base64 청크로 보낸다. 빈 파일도 offset 0의 빈 청크 하나를 받는다.
+    bool send_text(std::uint32_t id) {
+        const std::string_view text = files_[id].text;
+        std::size_t offset = 0;
+        do {
+            const auto piece = text.substr(offset, text_chunk);
+            if (!emit(R"({"event":"text","id":)" + std::to_string(id) + ",\"offset\":" + std::to_string(offset) +
+                      ",\"data\":\"" + base64(piece) + "\"}")) return false;
+            offset += piece.size();
+        } while (offset < text.size());
+        return true;
     }
 
     // bp ID LINE<TAB>hHIT<TAB>cCONDITION. 접두사 덕분에 빈 필드도 모호하지 않다.
@@ -196,11 +285,17 @@ private:
         const auto second = first == fields.npos ? fields.npos : fields.find('\t', first + 1);
         if (space >= first || second == fields.npos) return false;
         const int id = positive_int(fields.substr(0, space));
-        const int line = positive_int(fields.substr(space + 1, first - space - 1));
+        auto where = fields.substr(space + 1, first - space - 1);
+        std::optional<std::uint32_t> file = 0;
+        if (const auto colon = where.find(':'); colon != where.npos) {
+            file = sources_ ? source_index(where.substr(0, colon), files_.size()) : std::nullopt;
+            where.remove_prefix(colon + 1);
+        }
+        const int line = positive_int(where);
         const auto hit = fields.substr(first + 1, second - first - 1);
         const auto condition = fields.substr(second + 1);
-        if (!id || !line || !hit.starts_with('h') || !condition.starts_with('c')) return false;
-        const auto problem = rules().set(id, line, condition.substr(1), hit.substr(1));
+        if (!id || !file || !line || !hit.starts_with('h') || !condition.starts_with('c')) return false;
+        const auto problem = rules().set(id, *file, line, condition.substr(1), hit.substr(1));
         std::string event = R"({"event":"bound","id":)" + std::to_string(id) + ",\"problem\":";
         json_string(event, problem);
         return emit(event + '}');
@@ -221,7 +316,25 @@ private:
         for (;;) {
             const std::optional<std::string> command = read_command();
             if (!command) return false;
-            if (*command == "go") return true;
+            if (*command == "go") {
+                // 이전 클라이언트는 가져온 파일의 위치를 시작 소스의 줄로 보여 줄 것이므로 프로그램 효과 전에 멈춘다.
+                if (linked() && !sources_) {
+                    ended_ = true;
+                    throw Diagnostic{refused_at_, "E_MODULE_UNSUPPORTED",
+                                     "this editor debugger cannot show the files of a program that imports local "
+                                     "modules; update the Salus extension, or run salus debug in a terminal"};
+                }
+                return true;
+            }
+            if (*command == "sources 1" && linked() && !sources_) {
+                sources_ = true;
+                for (std::uint32_t id = 0; id < files_.size(); ++id)
+                    if (!emit(source_event(id))) return false;
+            }
+            if (command->starts_with("text ") && sources_) {
+                const auto id = source_index(std::string_view(*command).substr(5), files_.size());
+                if (!id || !send_text(*id)) return false;
+            }
             if (command->starts_with("reload ")) {
                 const auto result = live->reload(std::string_view(*command).substr(7), at);
                 std::string event = R"({"event":"reloaded","status":")" + result.status + '"';
@@ -255,9 +368,9 @@ private:
             const DebugFrame& frame = frames[i];
             if (i > 0) event += ',';
             event += "{\"id\":" + std::to_string(frame.id) + ",\"name\":";
-            json_string(event, frame.name);
-            event += ",\"line\":" + std::to_string(frame.pos.line) +
-                     ",\"column\":" + std::to_string(live->revision(frame.revision)->columns.get(frame.pos)) +
+            json_string(event, label(frame));
+            event += source_field(frame.pos) + ",\"line\":" + std::to_string(frame.pos.line) +
+                     ",\"column\":" + std::to_string(live->revision(frame.revision)->column(frame.pos)) +
                      (live->current().id == 1 ? "" : ",\"revision\":" + std::to_string(frame.revision)) + ",\"locals\":[";
             for (std::size_t j = 0; j < frame.locals.size(); ++j) {
                 const DebugLocal& local = frame.locals[j];
@@ -337,6 +450,8 @@ private:
     std::string buffer_;
     bool eof_ = false;
     std::set<std::int32_t> observed_cells_;
+    Position refused_at_;  // 이전 클라이언트를 거부할 때 보고할 시작 소스의 첫 로컬 import다.
+    bool sources_ = false; // 클라이언트가 소스 목록 판 1을 승인했다.
 };
 #endif
 
@@ -349,11 +464,13 @@ constexpr std::string_view help_text =
     "  n, next       step over: stop at the next statement of this frame or a caller\n"
     "  o, out        step out: stop at the next statement of a caller\n"
     "  b LINE [hit N|>=N|%N] [if EXPR]   break on matching visits in any task; b lists them\n"
-    "  d LINE        delete the breakpoint on LINE\n"
+    "  b FILE_ID:LINE [hit ...] [if ...] break on a line of a linked source; LINE alone is the entry source\n"
+    "  d LINE, d FILE_ID:LINE            delete the breakpoint on that line\n"
+    "  sources       list the linked source files and their FILE_IDs (0 is the entry source)\n"
     "  panic [on|off]  show or change whether to stop before a runtime panic unwinds\n"
     "  watch [NAME]  watch a visible AtomicI32 for value changes, or list watches\n"
     "  unwatch ID    remove a data breakpoint by its listed cell ID\n"
-    "  reload        check and apply saved function bodies; existing calls finish in their revision\n"
+    "  reload        check and apply saved function bodies of a single-file program; existing calls finish in their revision\n"
     "  bt            show the call stack of the stopped task\n"
     "  locals        show the visible locals of the current frame\n"
     "  q, quit       stop the program and end the session\n"
@@ -362,16 +479,18 @@ constexpr std::string_view help_text =
 
 class Terminal final : public Session {
 public:
-    Terminal(LiveCode& code, std::string path, std::ostream& out,
+    Terminal(LiveCode& code, const std::vector<modules::File>& files, std::ostream& out,
              std::istream& in, std::ostream& ui)
-        : Session(code, out), path_(std::move(path)), in_(in), ui_(ui) {}
+        : Session(code, files, out), in_(in), ui_(ui) {}
 
     bool launch() override {
         const std::lock_guard lock(mutex_);
-        const auto lines = rules().lines().size();
-        ui_ << "Salus debugger: " << path_ << ", " << lines
-            << (lines == 1 ? " executable line" : " executable lines")
-            << ". Type 'help' for commands; 'c' starts the program.\n";
+        std::size_t lines = 0;
+        for (std::uint32_t file = 0; file < files_.size(); ++file) lines += rules().lines(file).size();
+        ui_ << "Salus debugger: " << files_.front().path << ", " << lines
+            << (lines == 1 ? " executable line" : " executable lines");
+        if (linked()) ui_ << " in " << files_.size() << " linked source files (type 'sources')";
+        ui_ << ". Type 'help' for commands; 'c' starts the program.\n";
         for (;;) {
             const auto input = prompt();
             if (!input) break;
@@ -413,7 +532,7 @@ public:
         const std::lock_guard lock(mutex_);
         if (ended_) throw SessionEnded{};
         const auto matches = at.revision == live->current().id ? rules().match(at, evaluate) : BreakpointMatches{};
-        for (int id : matches.errors) say("condition error on line " + std::to_string(id) + "; skipped this visit");
+        for (int id : matches.errors) say("condition error " + place(id) + "; skipped this visit");
         const bool breakpoint = !matches.hits.empty();
         if (!breakpoint && !stepped(at)) return;
         inspect(at, stack, breakpoint ? "[breakpoint]" : "[step]");
@@ -441,12 +560,13 @@ public:
 
 private:
     enum class Mode { Run, Step, Over, Out };
+    using Line = std::pair<std::uint32_t, int>; // (파일 번호, 줄)
 
     void inspect(const DebugSite& at, const DebugStack& stack, const std::string& reason) {
         mode_ = Mode::Run;
         std::vector<DebugFrame> frames = stack();
         out_.flush();
-        ui_ << reason << ' ' << (frames.empty() ? "?" : frames.front().name)
+        ui_ << reason << ' ' << (frames.empty() ? "?" : label(frames.front()))
             << " at " << location(at.pos) << " (task " << at.task << ", frame " << at.frame << ")\n";
         for (;;) {
             const auto input = prompt();
@@ -488,7 +608,7 @@ private:
 
     // step in은 태스크의 다음 사이트에서 멈춘다. step over는 같은 프레임이나
     // 반환되어 돌아가는 호출자에서 멈추며, 피호출자, 재귀 호출, 이후의 형제 호출에서는
-    // 결코 멈추지 않는다. step out은 호출자에서만 멈춘다.
+    // 결코 멈추지 않는다. step out은 호출자에서만 멈춘다. 프레임은 id로 구별하므로 다른 파일의 호출도 같다.
     bool stepped(const DebugSite& at) const {
         if (mode_ == Mode::Run) return false;
         if (!alive_) return true; // 선택된 태스크가 없거나 이미 끝났으면 아무 태스크나 해당한다.
@@ -525,8 +645,21 @@ private:
 
     void say(const std::string& message) { ui_ << message << '\n' << std::flush; }
 
+    // 위치가 속한 파일의 진단 경로로 쓴다. 단일 소스에서는 이전과 같이 시작 소스의 경로다.
     std::string location(Position pos) const {
-        return path_ + ':' + std::to_string(pos.line) + ':' + std::to_string(pos.column);
+        return path_of(pos.file) + ':' + std::to_string(pos.line) + ':' + std::to_string(pos.column);
+    }
+
+    // 중단점 자리의 표시다. 단일 소스는 이전 문구(line N)를, 연결한 프로그램은 파일 경로와 줄을 쓴다.
+    std::string spot(Line at) const {
+        if (!linked()) return "line " + std::to_string(at.second);
+        return path_of(at.first) + ':' + std::to_string(at.second);
+    }
+
+    std::string place(int id) const {
+        for (const auto& [at, rule] : breakpoints_)
+            if (rule.id == id) return linked() ? "at " + spot(at) : "on " + spot(at);
+        return "on a deleted breakpoint";
     }
 
     bool general_command(const std::string& command, const DebugSite* site = nullptr) {
@@ -536,18 +669,46 @@ private:
             if (result.status == "compile")
                 message += " [" + result.diagnostic + "] at " + location(result.error);
             if (result.status == "applied") {
-                for (const auto& [line, args] : breakpoints_) {
-                    const auto problem = rules().set(line, line, args.condition, args.hit);
-                    if (!problem.empty()) say("breakpoint on line " + std::to_string(line) + ": " + rule_message(problem));
+                for (const auto& [at, rule] : breakpoints_) {
+                    const auto problem = rules().set(rule.id, at.first, at.second, rule.condition, rule.hit);
+                    if (!problem.empty()) say("breakpoint on " + spot(at) + ": " + rule_message(problem));
                 }
                 message += " (revision " + std::to_string(live->current().id) + ")";
             }
             say(message);
             return true;
         }
+        if (command == "sources") {
+            for (std::uint32_t file = 0; file < files_.size(); ++file) {
+                const auto& source = files_[file];
+                say(std::to_string(file) + ' ' + source.path +
+                    (file == 0 ? " (entry)" : " (module " + source.module + ")"));
+            }
+            return true;
+        }
         if (command != "h" && command != "help") return false;
         ui_ << help_text << std::flush;
         return true;
+    }
+
+    // LINE 또는 FILE_ID:LINE이다. LINE만 쓰면 이전처럼 시작 소스(0번)의 줄이다.
+    std::optional<Line> target(std::string_view text, const std::string& command) {
+        std::uint32_t file = 0;
+        if (const auto colon = text.find(':'); colon != text.npos) {
+            const auto index = source_index(text.substr(0, colon), files_.size());
+            if (!index) {
+                say("unknown source ID '" + std::string(text.substr(0, colon)) + "'; type 'sources' to list them");
+                return std::nullopt;
+            }
+            file = *index;
+            text.remove_prefix(colon + 1);
+        }
+        const int line = positive_int(text);
+        if (!line) {
+            say("expected a line number: " + command + " LINE or " + command + " FILE_ID:LINE");
+            return std::nullopt;
+        }
+        return Line{file, line};
     }
 
     bool breakpoint_command(const std::string& command, const std::string& argument, const DebugFrame* frame = nullptr) {
@@ -584,55 +745,70 @@ private:
                 say("no breakpoints");
                 return true;
             }
-            std::string list = "breakpoints on line";
-            list += breakpoints_.size() == 1 ? "" : "s";
-            for (const auto& [line, spec] : breakpoints_) {
-                list += " " + std::to_string(line) + spec.description();
+            std::string list = linked() ? "breakpoints at" : "breakpoints on line";
+            if (!linked()) list += breakpoints_.size() == 1 ? "" : "s";
+            bool first = true;
+            for (const auto& [at, spec] : breakpoints_) {
+                list += linked() ? (first ? " " : ", ") + spot(at) : " " + std::to_string(at.second);
+                list += spec.description();
+                first = false;
             }
             say(list);
             return true;
         }
         const auto [number, options] = split(argument);
-        const int line = positive_int(number);
-        if (!line || (!add && !options.empty())) {
-            say("expected a line number: " + command + " LINE");
-        } else if (!add) {
-            rules().erase(line);
-            say(breakpoints_.erase(line) ? "deleted the breakpoint on line " + std::to_string(line)
-                                         : "no breakpoint on line " + std::to_string(line));
-        } else {
-            auto [word, rest] = split(options);
-            std::string hit, condition;
-            if (word == "hit") {
-                auto [value, tail] = split(rest);
-                if (value == ">=" || value == "==" || value == "%") {
-                    auto [digits, following] = split(tail);
-                    value += digits;
-                    tail = std::move(following);
-                }
-                if (value.empty()) { say(rule_message("hit")); return true; }
-                hit = std::move(value);
-                std::tie(word, rest) = split(tail);
-            }
-            if (word == "if" && !rest.empty()) condition = rest;
-            else if (!word.empty()) { say("expected b LINE [hit N|>=N|%N] [if EXPR]"); return true; }
-            const auto problem = rules().set(line, line, condition, hit);
-            if (problem == "line") {
-                say("line " + std::to_string(line) + " has no executable statement");
-            } else if (!problem.empty()) {
-                say(rule_message(problem));
+        if (!add && !options.empty()) {
+            say("expected a line number: " + command + " LINE or " + command + " FILE_ID:LINE");
+            return true;
+        }
+        const auto at = target(number, command);
+        if (!at) return true;
+        if (!add) {
+            const auto found = breakpoints_.find(*at);
+            if (found == breakpoints_.end()) {
+                say("no breakpoint " + std::string(linked() ? "at " : "on ") + spot(*at));
             } else {
-                breakpoints_[line] = {std::move(condition), std::move(hit)};
-                const auto& spec = breakpoints_.at(line);
-                say("breakpoint on line " + std::to_string(line) + spec.description());
+                rules().erase(found->second.id);
+                breakpoints_.erase(found);
+                say("deleted the breakpoint " + std::string(linked() ? "at " : "on ") + spot(*at));
             }
+            return true;
+        }
+        auto [word, rest] = split(options);
+        std::string hit, condition;
+        if (word == "hit") {
+            auto [value, tail] = split(rest);
+            if (value == ">=" || value == "==" || value == "%") {
+                auto [digits, following] = split(tail);
+                value += digits;
+                tail = std::move(following);
+            }
+            if (value.empty()) { say(rule_message("hit")); return true; }
+            hit = std::move(value);
+            std::tie(word, rest) = split(tail);
+        }
+        if (word == "if" && !rest.empty()) condition = rest;
+        else if (!word.empty()) { say("expected b [FILE_ID:]LINE [hit N|>=N|%N] [if EXPR]"); return true; }
+        // 규칙 번호는 자리마다 처음 정할 때 받고, 같은 자리를 다시 설정해도 유지한다. 단일 소스는 이전처럼 줄 번호다.
+        const auto existing = breakpoints_.find(*at);
+        const int id = existing != breakpoints_.end() ? existing->second.id : linked() ? ++next_id_ : at->second;
+        const auto problem = rules().set(id, at->first, at->second, condition, hit);
+        if (problem == "line") {
+            say(linked() ? spot(*at) + " has no executable statement"
+                         : "line " + std::to_string(at->second) + " has no executable statement");
+        } else if (!problem.empty()) {
+            say(rule_message(problem));
+        } else {
+            breakpoints_[*at] = {id, std::move(condition), std::move(hit)};
+            const auto& spec = breakpoints_.at(*at);
+            say("breakpoint " + std::string(linked() ? "at " : "on ") + spot(*at) + spec.description());
         }
         return true;
     }
 
     void backtrace(const std::vector<DebugFrame>& frames) {
         for (std::size_t i = 0; i < frames.size(); ++i) {
-            ui_ << '#' << i << ' ' << frames[i].name << " at " << location(frames[i].pos) << " (frame "
+            ui_ << '#' << i << ' ' << label(frames[i]) << " at " << location(frames[i].pos) << " (frame "
                 << frames[i].id << (frames[i].revision == live->current().id ? "" : ", revision " + std::to_string(frames[i].revision)) << ")\n";
         }
         ui_ << std::flush;
@@ -649,10 +825,10 @@ private:
         ui_ << std::flush;
     }
 
-    std::string path_;
     std::istream& in_;
     std::ostream& ui_;
     struct TerminalRule {
+        int id = 0;
         std::string condition, hit;
         std::string description() const {
             std::string text;
@@ -661,7 +837,8 @@ private:
             return text;
         }
     };
-    std::map<int, TerminalRule> breakpoints_;
+    std::map<Line, TerminalRule> breakpoints_;
+    int next_id_ = 0;                     // 연결한 프로그램의 규칙 번호이다. 파일마다 줄 번호가 겹친다.
     std::map<std::int32_t, std::string> watches_;
     bool started_ = true;
     Mode mode_ = Mode::Run;
@@ -684,20 +861,21 @@ bool editor_channels_open() {
 }
 
 // 터미널과 편집기 모드는 같은 MIR 디버거를 서로 다른 입출력 경로로 구동한다. 프로그램 출력과 편집기 제어 메시지를 분리한다.
-bool debug(const Module& module, const std::string& path, std::string_view source, bool editor,
+// 스케줄 경로를 따르는 실행, 재생과 연결한 프로그램은 고정한 소스로 디버깅한다(본문 교체 없음).
+bool debug(const Module& module, const Program& program, const std::vector<modules::File>& files, bool editor,
            std::ostream& out, std::ostream& audit, std::ostream* hits, const RunOptions& options, std::optional<int>* result,
            bool playback, std::vector<ReloadPoint>* reloads) {
-    LiveCode code(module, path, source, playback || options.choices, reloads);
+    LiveCode code(module, program, files, playback || options.choices, reloads);
     std::unique_ptr<Session> session;
     if (editor) {
 #if defined(_WIN32)
-        (void)source;
         throw std::logic_error("the editor debug bridge requires macOS or Linux");
 #else
-        session = std::make_unique<EditorBridge>(code, out);
+        const auto import = files.size() > 1 ? modules::first_local_import(program) : std::nullopt;
+        session = std::make_unique<EditorBridge>(code, files, import.value_or(Position{}), out);
 #endif
     } else {
-        session = std::make_unique<Terminal>(code, path, out, std::cin, std::cerr);
+        session = std::make_unique<Terminal>(code, files, out, std::cin, std::cerr);
     }
     if (!session->launch()) {
         session->ended();

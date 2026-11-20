@@ -688,13 +688,160 @@ class PrototypeCLI(unittest.TestCase):
                                 "--expect-replay", report["fingerprint"], self.source)
                 self.assertEqual(replay.returncode, 1)
                 self.assertTrue(replay.stderr.startswith(f"{file}:{line}:"), replay.stderr)
-                debug = subprocess.run([str(BINARY), "debug", str(self.source)], capture_output=True, text=True,
-                                       stdin=subprocess.DEVNULL, timeout=10)
-                self.assertIn("[E_MODULE_UNSUPPORTED]", debug.stderr)
+                # 탐색기는 여전히 debugger:false를 보고하지만, 일반 디버거는 같은 경로·지문을 고정해 실패한 파일의 줄에서 멈춘다.
+                debug = subprocess.run([str(BINARY), "debug", "--schedule-path", report["failure"]["schedulePath"],
+                                        "--expect-replay", report["fingerprint"], str(self.source)],
+                                       input="panic on\nc\nbt\nc\n", capture_output=True, text=True, timeout=10)
+                self.assertEqual((debug.returncode, debug.stdout), (1, "OUTPUT-CANARY\n"), debug)
+                self.assertNotIn("[E_MODULE_UNSUPPORTED]", debug.stderr)
+                self.assertRegex(debug.stderr, rf"\[panic\] \[E_RUNTIME\] \w+ \S+ at {re.escape(str(file))}:{line}:")
         self.write("module single;\nfn main() { assert(false); }\n")
         single = json.loads(invoke("run", "--explore-schedules", self.source).stdout)
         self.assertNotIn("linked", single)
         self.assertNotIn("file", single["failure"])
+
+    # ----- 로컬 모듈을 연결한 프로그램의 디버거 -----------------------------------------------------
+    # review/g2-coverage/linked의 ward/left.sal과 ward/right.sal은 5행 5열에 같은 지역 이름 n을 가진 같은 문장이 있다.
+    # 로더 순서(진단·--trace-mir와 같다)는 0 app.sal, 1 ward/left.sal, 2 care/res.sal, 3 ward/right.sal이다.
+
+    def linked_debug(self, entry, commands, *flags, tree=None):
+        root = tree or self.source.parent / "linked"
+        if not root.exists():
+            shutil.copytree(ROOT / "review/g2-coverage/linked", root,
+                            ignore=shutil.ignore_patterns("*.py", "__pycache__"))
+        return root, subprocess.run([str(BINARY), "debug", *map(str, flags), str(root / entry)], input=commands,
+                                    capture_output=True, text=True, timeout=10)
+
+    def test_linked_terminal_breakpoints_keep_same_coordinates_in_different_modules_apart(self):
+        root, first = self.linked_debug("app.sal", "sources\nb 1:5 if n == 3\nb 3:5 if n == 3\nb 5\nb 2:5 if n == 3\n"
+                                        "b 9:5\nb 0:7\nb\nc\nbt\nlocals\nc\nbt\nlocals\nd 3:5\nd 3:5\nb\nc\n")
+        app, left, res, right = (str(root / name) for name in ("app.sal", "ward/left.sal", "care/res.sal", "ward/right.sal"))
+        self.assertEqual((first.returncode, first.stdout), (0, "body\n"), first)
+        transcript = first.stderr.replace("(salus) ", "")
+        self.assertTrue(transcript.startswith(f"Salus debugger: {app}, 14 executable lines in 4 linked source files "
+                                              "(type 'sources')."), transcript)
+        for expected in [
+                f"0 {app} (entry)\n1 {left} (module ward.left)\n2 {res} (module care.res)\n3 {right} (module ward.right)\n",
+                f"breakpoint at {left}:5 [conditional]\nbreakpoint at {right}:5 [conditional]\nbreakpoint at {app}:5\n",
+                # 소멸자의 5행에는 n이 없다. 조건은 그 파일의 그 줄에서 보이는 이름으로만 검사한다.
+                "a condition name is outside the scope of this line\n",
+                "unknown source ID '9'; type 'sources' to list them\n",
+                f"{app}:7 has no executable statement\n",
+                f"breakpoints at {app}:5, {left}:5 [conditional], {right}:5 [conditional]\n",
+                f"[breakpoint] twice at {app}:5:5 (task 1, frame 4)\n#0 twice at {app}:5:5 (frame 4)\n"
+                f"#1 main at {app}:11:5 (frame 1)\n  n: i32 = 1\n",
+                # 왼쪽 모듈의 같은 줄(n == 2)은 지나간다. 줄 번호만 비교했다면 여기서 멈췄다.
+                f"[breakpoint] ward.right::twice at {right}:5:5 (task 1, frame 6)\n"
+                f"#0 ward.right::twice at {right}:5:5 (frame 6)\n#1 main at {app}:11:5 (frame 1)\n  n: i32 = 3\n"
+                f"deleted the breakpoint at {right}:5\nno breakpoint at {right}:5\n"
+                f"breakpoints at {app}:5, {left}:5 [conditional]\n"]:
+            self.assertIn(expected, transcript)
+        self.assertEqual(transcript.count("[breakpoint]"), 2)
+        self.assertNotIn("ward.left::twice at", transcript)
+        # 적중 횟수도 파일마다 따로 센다. 같은 줄 번호를 공유하면 오른쪽 규칙은 두 번째 방문이 되어 멈추지 않는다.
+        _, counted = self.linked_debug("app.sal", "b 1:5 hit 1\nb 3:5 hit 1\nc\nc\nc\n")
+        self.assertEqual(counted.returncode, 0, counted)
+        self.assertEqual(re.findall(r"\[breakpoint\] (\S+) at (\S+?):(\d+):", counted.stderr),
+                         [("ward.left::twice", left, "5"), ("ward.right::twice", right, "5")])
+        # 조건의 실행 오류는 규칙이 걸린 파일의 위치로 한 번 알리고 그 방문을 건너뛴다.
+        _, faulted = self.linked_debug("app.sal", "b 1:5 if 8 / (n - 2) == 1\nb 3:5 if 8 / (n - 2) == 8\nc\nc\n")
+        self.assertEqual(faulted.returncode, 0, faulted)
+        self.assertIn(f"condition error at {left}:5; skipped this visit\n", faulted.stderr)
+        self.assertEqual(re.findall(r"\[breakpoint\] (\S+) at (\S+?):", faulted.stderr), [("ward.right::twice", right)])
+        # 시작 소스만 쓰는 b LINE은 이전 의미 그대로다. 디버거 없는 MIR 실행과 같은 출력이다.
+        _, entry = self.linked_debug("app.sal", "b 11 if true\nc\nc\n")
+        self.assertIn(f"[breakpoint] main at {app}:11:5", entry.stderr)
+        self.assertEqual(entry.stdout, invoke("run", "--engine", "mir", root / "app.sal").stdout)
+
+    def test_linked_terminal_steps_across_modules_and_stops_on_library_panics_and_writes(self):
+        root, unwind = self.linked_debug("unwind.sal", "panic on\ns\ns\no\nn\ns\nc\nbt\nlocals\nreload\nc\n")
+        main, left, right = (str(root / name) for name in ("unwind.sal", "ward/left.sal", "ward/right.sal"))
+        self.assertEqual((unwind.returncode, unwind.stdout), (1, "body\n"), unwind)
+        steps = re.findall(r"\[(step|panic)\][^\n]*? (\S+) at (\S+?):(\d+):(\d+) ", unwind.stderr)
+        self.assertEqual(steps, [("step", "main", main, "5", "5"), ("step", "ward.left::make", left, "7", "44"),
+                                 ("step", "main", main, "6", "5"), ("step", "main", main, "7", "5"),
+                                 ("step", "ward.right::check", right, "9", "58"),
+                                 ("panic", "ward.right::check", right, "9", "58")])
+        self.assertIn(f"#0 ward.right::check at {right}:9:58 (frame 3)\n#1 main at {main}:7:13 (frame 1)\n"
+                      "(salus)   g: care.res::Guard = <opaque>\n  ok: bool = false\n", unwind.stderr)
+        # 연결한 프로그램은 저장한 파일 묶음 그대로 디버깅한다. 핫 리로드는 단일 파일 프로그램에서만 쓴다.
+        self.assertIn("this program links several source files; hot reload supports single-file programs only",
+                      unwind.stderr)
+        self.assertTrue(unwind.stderr.endswith(f"audit:unwound\n{right}:9:58: [E_RUNTIME] assertion failed\n"), unwind.stderr)
+        _, tasks = self.linked_debug("tasks.sal", "b 7\nc\nwatch cell\nc\nbt\nc\n")
+        clock = str(root / "care/clock.sal")
+        self.assertEqual((tasks.returncode, tasks.stdout), (0, "timeout\n"), tasks)
+        self.assertRegex(tasks.stderr, r"\[data breakpoint\] cell \(#\d+\) 0 -> 1 care\.clock::write at "
+                                       + re.escape(clock) + r":15:10 \(task 3, frame \d+\)\n\(salus\) #0 care\.clock::write")
+        # 디버거의 --trace-mir는 같은 파일 번호의 JSON 적중을 쓴다.
+        _, traced = self.linked_debug("app.sal", "c\n", "--trace-mir", "--schedule", "store-first")
+        self.assertEqual(traced.returncode, 0, traced)
+        hits = [json.loads(line[4:]) for line in traced.stderr.splitlines() if line.startswith("hit {")]
+        self.assertEqual({(hit["file"], hit["path"]) for hit in hits} >= {(1, str(root / "ward/left.sal")),
+                                                                         (3, str(root / "ward/right.sal"))}, True)
+
+    def test_linked_debug_pins_a_cooperative_schedule_and_rejects_changed_modules_before_any_stop(self):
+        root = self.modules({
+            "lib/race.sal": "module lib.race;\n\nexport fn increment(cell: AtomicI32) {\n    let previous = cell.load();\n"
+                            "    cell.store(previous + 1);\n}\n\nexport async fn update(cell: AtomicI32) { increment(cell); }\n"})
+        self.write("module app;\nimport lib.race;\nimport std.io;\n\nexport async fn main() -> i32 {\n"
+                   "    let gate = io::read_line();\n    let cell = AtomicI32::new(0);\n    task::scope(async |s| {\n"
+                   "        s.spawn(race::update(cell));\n        s.spawn(race::update(cell));\n    }).await;\n"
+                   "    let count = cell.load();\n    assert(count == 2);\n    count\n}\n")
+        fixture = root / "input.txt"
+        fixture.write_text("GO|LINKED-INPUT-CANARY\n", encoding="utf-8")
+        explored = invoke("run", "--engine", "mir", "--explore-schedules", "--fingerprint", "--input", fixture, self.source)
+        report = json.loads(explored.stdout)
+        self.assertEqual((report["status"], report["linked"]["debugger"]), ("panic", False))
+        pinned = ["--schedule-path", report["failure"]["schedulePath"], "--expect-replay", report["fingerprint"],
+                  "--input", fixture]
+        race = str(root / "lib/race.sal")
+        commands = "b 1:5 hit 2\npanic on\nc\nbt\nlocals\nc\nbt\nlocals\nc\n"
+        debug = subprocess.run([str(BINARY), "debug", *map(str, pinned), str(self.source)], input=commands,
+                               capture_output=True, text=True, timeout=10)
+        self.assertEqual(debug.returncode, 1, debug)
+        stops = re.findall(r"\[(breakpoint|panic)\][^\n]*? (\S+) at (\S+?):(\d+):\d+ \(task (\d+)", debug.stderr)
+        # 두 번째 방문(작업 3)만 멈추고, 두 작업이 모두 0을 읽은 뒤 시작 소스의 단언이 실패한다.
+        self.assertEqual(stops, [("breakpoint", "lib.race::increment", race, "5", "3"),
+                                 ("panic", "main", str(self.source), "13", "1")])
+        self.assertIn("  cell: AtomicI32 = <opaque>\n  previous: i32 = 0\n", debug.stderr)
+        self.assertIn("  gate: str = <masked>\n", debug.stderr)
+        self.assertIn("count: i32 = 1\n", debug.stderr)
+        self.assertNotIn("LINKED-INPUT-CANARY", debug.stdout + debug.stderr)
+        # 가져온 모듈을 바꾸면 결합 지문이 달라 디버거 배너·첫 정지·프로그램 효과 전에 거부한다.
+        (root / "lib/race.sal").write_text((root / "lib/race.sal").read_text(encoding="utf-8") + "// edited\n",
+                                           encoding="utf-8")
+        changed = subprocess.run([str(BINARY), "debug", *map(str, pinned), str(self.source)], input=commands,
+                                 capture_output=True, text=True, timeout=10)
+        self.assertEqual((changed.returncode, changed.stdout, changed.stderr), (2, "", "salus: replay source has changed\n"))
+
+    def test_linked_debug_keeps_record_and_replay_debugger_boundaries(self):
+        root, _ = self.linked_debug("app.sal", "q\n")
+        state = root / "unused key state"
+        record = root / "debug.salrec"
+        refused = subprocess.run([str(BINARY), "debug", "--record", str(record), str(root / "app.sal")], input="c\n",
+                                 capture_output=True, text=True, timeout=10, env=dict(os.environ, XDG_STATE_HOME=str(state)))
+        self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+        self.assertTrue(refused.stderr.startswith(f"{root / 'app.sal'}:2:8: [E_MODULE_UNSUPPORTED] this program imports "
+                                                  "local modules, which this command does not support yet: salus debug "
+                                                  "--record"), refused.stderr)
+        self.assertFalse(record.exists())
+        self.assertFalse(state.exists())
+        # 도움말은 소스 목록 명령과 FILE_ID:LINE 문법을 알린다.
+        _, helped = self.linked_debug("app.sal", "help\nq\n")
+        self.assertIn("  sources       list the linked source files and their FILE_IDs (0 is the entry source)\n",
+                      helped.stderr)
+        self.assertIn("  b FILE_ID:LINE [hit ...] [if ...] break on a line of a linked source", helped.stderr)
+        # 단일 소스 프로그램의 배너와 중단점 문구는 이전과 같다.
+        self.write("module solo;\nfn main() {\n    io::println(1);\n}\n")
+        solo = subprocess.run([str(BINARY), "debug", str(self.source)], input="b 3\nb\nd 3\nb 0:3\nc\nc\n",
+                              capture_output=True, text=True, timeout=10)
+        self.assertEqual((solo.returncode, solo.stdout), (0, "1\n"))
+        self.assertEqual(solo.stderr.replace("(salus) ", ""),
+                         f"Salus debugger: {self.source}, 1 executable line. Type 'help' for commands; 'c' starts the "
+                         "program.\nbreakpoint on line 3\nbreakpoints on line 3\ndeleted the breakpoint on line 3\n"
+                         f"breakpoint on line 3\n[breakpoint] main at {self.source}:3:5 (task 1, frame 1)\n"
+                         "[program finished]\n")
 
     def test_module_boundaries_and_unsupported_commands_fail_explicitly(self):
         root = self.modules({
@@ -728,10 +875,14 @@ class PrototypeCLI(unittest.TestCase):
         self.assertEqual((plain.returncode, plain.stderr), (0, b""))
         record = root / "session.salrec"
         state = root / "unused key state"
-        # --trace-mir와 디버거 없는 run --record는 연결한 프로그램도 실행하지만(v2 기록), 디버거는 여전히 거부한다.
+        # 일반 debug(--trace-mir 포함)는 연결한 프로그램을 디버깅한다. 기록하는 디버그 세션은 아직 거부하며,
         # 거부할 때는 기록 파일과 키 디렉터리를 만들지 않는다.
-        for args in (("debug",), ("debug", "--trace-mir"), ("debug", "--record", record),
-                     ("debug", "--trace-mir", "--record", record, "--trace-tasks")):
+        traced = subprocess.run([str(BINARY), "debug", "--trace-mir", str(self.source)], input="c\n", capture_output=True,
+                                text=True, timeout=10, env=dict(os.environ, XDG_STATE_HOME=str(state)))
+        self.assertEqual((traced.returncode, traced.stdout), (0, "OUTPUT-CANARY\n7\n"), traced)
+        self.assertIn('hit {"point":', traced.stderr)
+        self.assertIn('"file":1,', traced.stderr)
+        for args in (("debug", "--record", record), ("debug", "--trace-mir", "--record", record, "--trace-tasks")):
             with self.subTest(args=args):
                 result = subprocess.run([str(BINARY), *map(str, args), str(self.source)], capture_output=True, text=True,
                                         stdin=subprocess.DEVNULL, timeout=10,

@@ -126,6 +126,9 @@ constexpr std::string_view usage_text =
     "         reads debugger commands from standard input and writes the debugger to standard error\n"
     "         (type help); reload checks saved bodies for subsequent calls. Program output stays on standard output\n"
     "         watch NAME stops in the writer when a visible AtomicI32 changes in any task\n"
+    "         with local modules it debugs the loaded files as a fixed snapshot: sources lists their FILE_IDs\n"
+    "         (0 is the entry), b FILE_ID:LINE breaks in a module and b LINE in the entry; reload, --record and\n"
+    "         replay --debug need a single-source program. --schedule-path with --expect-replay pins a reported order\n"
     "         --record retains the points of a live edit; replay --info identifies edited and interrupted sessions\n"
     "         --editor serves an editor instead: commands on descriptor 3, JSON events on descriptor 4\n";
 
@@ -279,17 +282,17 @@ int explore_schedules(const std::vector<salus::modules::File>& files, const Comm
     return failure ? exit_diagnosed : limited ? exit_limited : exit_ok;
 }
 
-// 아직 가져온 모듈의 파일을 구별하지 못하는 경로다. 디버거는 시작 소스의 행만 보여 주므로 salus debug,
-// debug --record와 replay --debug는 다른 옵션(--trace-mir 등)과 함께 써도 거부한다. 기록 파일을 만들거나
-// 디버거 프롬프트를 열기 전에 시작 소스의 첫 로컬 import에서 보고한다.
-// 디버거 없는 run --record와 replay는 연결한 모든 파일을 v2 기록으로 식별한다(recording.hpp).
-// --trace-mir 자체는 연결한 프로그램에서 파일 번호와 경로가 있는 JSON 적중 줄을 쓴다(trace_hit.hpp).
+// 일반 salus debug(--schedule, --schedule-path/--expect-replay, --input, --trace-mir 포함)는 연결한 모든 파일을
+// 고정 스냅숏으로 디버깅한다. 아직 지원하지 않는 경계는 기록하는 디버그 세션(debug --record)과 v2 기록의 디버거
+// 재생(replay --debug)이다. 다른 옵션과 함께 써도 기록 파일·키를 만들거나 디버거 프롬프트를 열기 전에 시작
+// 소스의 첫 로컬 import에서 거부한다. 디버거 없는 run --record와 replay는 연결한 모든 파일을 v2 기록으로
+// 식별한다(recording.hpp). --trace-mir는 파일 번호와 경로가 있는 JSON 적중 줄을 쓴다(trace_hit.hpp).
 void reject_linked(const salus::Program& program, const Command& command, bool playback) {
-    if (command.action != Action::Debug) return;
+    if (command.action != Action::Debug || (!playback && !command.record)) return;
     const std::string what = playback
-        ? "replay --debug shows only the entry source; replay the recording without --debug"
-        : "salus debug shows only the entry source; use salus run --engine mir to execute the same MIR "
-          "(add --record to save the run)";
+        ? "replay --debug cannot open a recording of several linked files yet; replay the recording without --debug"
+        : "salus debug --record cannot save a debug session of several linked files yet; debug without --record, "
+          "or save the run with salus run --record";
     throw salus::Diagnostic{*salus::modules::first_local_import(program), "E_MODULE_UNSUPPORTED",
                             "this program imports local modules, which this command does not support yet: " + what};
 }
@@ -400,7 +403,8 @@ int compile(const std::string& path, const std::string& source, const Command& c
                             command.hits ? &std::cerr : nullptr, options);
             break;
         case Action::Debug:
-            salus::mir::debug(lower(true), path, source, command.editor, std::cout, std::cerr,
+            // 로더가 읽고 검사한 파일 묶음 그대로 디버깅한다. 시작 소스만 다시 파싱하지 않는다.
+            salus::mir::debug(lower(true), program, files, command.editor, std::cout, std::cerr,
                               command.hits ? &std::cerr : nullptr, options);
             break;
         case Action::EmitLlvm:

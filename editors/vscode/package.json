@@ -57,7 +57,7 @@
         { "command": "salus.testById", "when": "editorLangId == salus" },
         { "command": "salus.runFileWith", "when": "editorLangId == salus" },
         { "command": "salus.addLaunchConfiguration", "when": "editorLangId == salus && workspaceFolderCount > 0 && isWorkspaceTrusted" },
-        { "command": "salus.debugFile", "when": "editorLangId == salus" },
+        { "command": "salus.debugFile", "when": "editorLangId == salus || editorLangId == salus-project" },
         { "command": "salus.reloadFunctions", "when": "debugType == salus && isWorkspaceTrusted" },
         { "command": "salus.recordRun", "when": "editorLangId == salus || editorLangId == salus-project" },
         { "command": "salus.replayRecording", "when": "editorLangId == salus || editorLangId == salus-project" },
@@ -70,6 +70,7 @@
       "explorer/context": [
         { "command": "salus.runProject", "when": "resourceExtname == .salproj && isWorkspaceTrusted", "group": "salus@1" },
         { "command": "salus.verifyProject", "when": "resourceExtname == .salproj && isWorkspaceTrusted", "group": "salus@2" },
+        { "command": "salus.debugFile", "when": "resourceExtname == .salproj && isWorkspaceTrusted", "group": "salus@3" },
         { "command": "salus.traceImpact", "when": "isWorkspaceTrusted && (explorerResourceIsFolder || resourceLangId == salus)", "group": "navigation@8" }
       ],
       "editor/title": [
@@ -77,7 +78,7 @@
         { "command": "salus.verifyProject", "when": "resourceLangId == salus-project && isWorkspaceTrusted", "group": "navigation@2" },
         { "command": "salus.runFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "navigation@1" },
         { "command": "salus.buildFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "navigation@2" },
-        { "command": "salus.debugFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@1" },
+        { "command": "salus.debugFile", "when": "(resourceLangId == salus || resourceLangId == salus-project) && isWorkspaceTrusted", "group": "1_run@1" },
         { "command": "salus.testFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@3.05" },
         { "command": "salus.testById", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@3.06" },
         { "command": "salus.traceFile", "when": "resourceLangId == salus && isWorkspaceTrusted", "group": "1_run@3.07" },
@@ -101,7 +102,7 @@
         "launch": {
           "required": ["program"],
           "properties": {
-            "program": { "type": "string", "description": "실행하거나 디버그할 Salus 파일 경로입니다.", "default": "${file}" },
+            "program": { "type": "string", "description": "실행하거나 디버그할 Salus 파일 또는 .salproj 경로입니다. 가져온 로컬 모듈의 파일도 함께 디버그합니다.", "default": "${file}" },
             "runMode": { "type": "string", "enum": ["ast", "mir", "native"], "description": "디버깅 없이 실행할 때 사용할 방식입니다. 생략하면 salus.run.engine 설정을 따릅니다. F5 디버깅은 MIR을 사용합니다." },
             "stopOnEntry": { "type": "boolean", "default": false, "description": "첫 실행 문장에서 멈춥니다." },
             "recordFile": { "type": "string", "description": "이번 세션을 저장할 새 .salrec 경로입니다. 핫 리로드를 적용하면 교체 지점이 기록되며 결정적 재생은 종료됩니다." },

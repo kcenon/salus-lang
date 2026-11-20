@@ -1,15 +1,21 @@
 // Salus MIR 디버거의 DAP 세션이다. 네이티브 `salus debug --editor FILE`과는 FD 3(명령)과
 // FD 4에서 실행기의 정지·종료 이벤트를 읽는다.(한 줄에 JSON 하나인 이벤트)로만 대화하고, 프로그램의 표준 입출력은 호출자가 연결한 그대로 둔다.
 // vscode 모듈 없이 Node 기본 모듈만 사용한다.
+// 로컬 모듈을 연결한 프로그램이면 ready의 linkedSources를 보고 `sources 1`로 소스 목록 판을 승인한 뒤, 파일마다
+// 경로·실행 가능한 줄·해시를 받는다. 디스크 바이트가 그 해시와 같으면 디스크 원문을, 아니면 컴파일러가 읽은 원문을
+// `text K`로 받아 스냅숏으로 보관한다. 모든 위치는 소스 번호를 담으며 중단점은 파일마다 따로 건다.
+// 이 필드가 없는 ready(단일 소스, 또는 이전 컴파일러)는 이전 프로토콜 그대로 처리한다.
 const fs = require("node:fs");
 const os = require("node:os");
 const { createHash, randomUUID } = require("node:crypto");
 const path = require("node:path");
+const { constants: bufferLimits } = require("node:buffer");
 
 const reloadErrors = {
   interface: "함수 선언, 계약 또는 타입 레이아웃이 바뀌었습니다. 디버그 세션을 재시작하세요.",
   async: "수정한 비동기 함수가 실행 중이거나 대기 중입니다. 해당 호출이 끝난 뒤 다시 적용하세요.",
   replay: "결정적 재생에서는 소스가 고정됩니다. 일반 F5 세션에서 적용하세요.",
+  linked: "여러 파일을 연결한 프로그램은 저장된 파일 묶음 그대로 디버깅하며 핫 리로드를 지원하지 않습니다. 수정한 모듈을 실행하려면 디버그 세션을 다시 시작하세요. 함수 본문 적용은 단일 파일 프로그램에서 사용할 수 있습니다.",
   unreadable: "디버깅 중인 원본 파일을 읽을 수 없습니다.",
   stale: "저장한 뒤 파일이 다시 변경되었습니다. 다시 적용하세요.",
   compile: "수정한 소스를 검사하지 못했습니다."
@@ -30,8 +36,20 @@ const identifier = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const textType = /\b(?:str|String|PatientId|Phi)\b/;
 const unsafeText = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
 const foldCase = process.platform === "win32";
-// 각 브리지 이벤트를 받을 수 있는 채널 상태
-const expects = { ready: "starting", site: "running", panic: "running", data: "running", taskEnd: "running", stack: "stacking", matches: "matching" };
+// 각 브리지 이벤트를 받을 수 있는 채널 상태. source와 text는 연결한 프로그램의 시작 전에만 온다.
+const expects = { ready: "starting", site: "running", panic: "running", data: "running", taskEnd: "running", stack: "stacking",
+  matches: "matching", source: "sourcing", text: "texting" };
+// 컴파일러의 소스 목록 판 1(mir_debug.cpp)이다. ready의 linkedSources를 본 뒤에만 `sources 1`로 승인한다.
+const MAX_SOURCES = 1024;
+// 소스 크기에는 임의의 상한을 두지 않는다. 컴파일러가 읽은 파일이면 받되, 원문을 한 Buffer로 모으고 UTF-8 문자열로
+// 보관해야 하므로 이 Node의 실제 한계만 적용한다. 두 한계는 단위가 다르다. MAX_LENGTH는 Buffer 하나의 바이트 수이고
+// MAX_STRING_LENGTH는 문자열의 UTF-16 코드 단위 수다. 문자열 한계는 해시를 확인한 바이트를 디코딩한 결과로 판정한다.
+const units = " UTF-16 코드 단위";
+// 브리지의 원문 청크 하나는 3072바이트, base64로 4096자다(mir_debug.cpp의 text_chunk). base64 검사 전에 길이부터 본다.
+const TEXT_EVENT = 4096;
+const moduleName = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
+const base64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const SNAPSHOT_BREAKPOINT = "디버그를 시작할 때 읽은 원문입니다. 중단점은 저장된 원본 파일에 설정하세요.";
 // 런타임 패닉은 종류별 고정 설명만 보여 준다. 실행기의 메시지나 값은 클라이언트로 내보내지 않는다.
 const panicKinds = {
   assert: "assert 조건이 성립하지 않습니다.",
@@ -98,6 +116,14 @@ function validEvent(message) {
       i32(message.previous) && i32(message.value) && message.previous !== message.value;
     case "matches": return [message.ids, message.errors].every(ids => Array.isArray(ids) && ids.every(positive));
     case "taskEnd": return positive(message.task);
+    case "source": return Number.isSafeInteger(message.id) && typeof message.path === "string" &&
+      (message.pathEncoding === undefined || (message.pathEncoding === "hex" && /^(?:[0-9a-f]{2})+$/.test(message.path))) &&
+      typeof message.module === "string" && (message.id === 0 ? message.module === "" : moduleName.test(message.module)) &&
+      typeof message.hash === "string" && /^[0-9a-f]{64}$/.test(message.hash) &&
+      Number.isSafeInteger(message.size) && message.size >= 0 &&
+      Array.isArray(message.lines) && message.lines.every(positive);
+    case "text": return Number.isSafeInteger(message.id) && Number.isSafeInteger(message.offset) &&
+      typeof message.data === "string" && message.data.length <= TEXT_EVENT && base64.test(message.data);
     case "stack": return Array.isArray(message.frames) && message.frames.length > 0 && message.frames.every(frame =>
       positive(frame?.id) && typeof frame.name === "string" && positive(frame.line) && positive(frame.column) &&
       Array.isArray(frame.locals) && frame.locals.every(local =>
@@ -121,6 +147,52 @@ function maskLocal(local) {
   return result;
 }
 
+// 받기 전에 알린 크기로 확실히 담을 수 없는 경우만 거른다. 알린 크기만큼 미리 할당하지는 않는다.
+// UTF-8 글자 하나(잘못된 바이트의 대체 문자 포함)는 4바이트 이하이므로 N바이트는 적어도 ⌈N/4⌉ 코드 단위가 된다.
+function sizeProblem(name, size) {
+  const { MAX_LENGTH, MAX_STRING_LENGTH } = bufferLimits;
+  if (size > MAX_LENGTH) {
+    return `연결한 소스 ${name}(${size}바이트)가 이 Node 런타임의 Buffer 최대 크기(${MAX_LENGTH}바이트)를 넘어 디버깅할 수 없습니다.`;
+  }
+  const least = Math.ceil(size / 4);
+  if (least > MAX_STRING_LENGTH) {
+    return `연결한 소스 ${name}(${size}바이트)는 UTF-8로 디코딩하면 ${least}${units} 이상이 되어 이 Node 런타임의 ` +
+      `문자열 최대 길이(${MAX_STRING_LENGTH}${units})를 넘으므로 디버깅할 수 없습니다.`;
+  }
+  return undefined;
+}
+
+// 해시를 확인한 원본 바이트를 문자열로 바꾼다. 실제 한계는 디코딩 결과의 UTF-16 길이이므로(Node의 UTF-8 디코딩도
+// 바이트 수가 아니라 이 길이를 V8의 최대 길이와 비교한다) 변환 결과나 변환 오류로 판정한다. 실패하면 이유를 돌려준다.
+function decodeSource(name, bytes) {
+  const limit = bufferLimits.MAX_STRING_LENGTH;
+  const tooLong = count => `연결한 소스 ${name}(${bytes.length}바이트)를 UTF-8로 디코딩한 결과${count}가 이 Node 런타임의 ` +
+    `문자열 최대 길이(${limit}${units})를 넘어 디버깅할 수 없습니다.`;
+  let text;
+  try {
+    text = bytes.toString("utf8");
+  } catch (error) {
+    return { problem: error?.code === "ERR_STRING_TOO_LONG" ? tooLong("")
+      : `연결한 소스 ${name}(${bytes.length}바이트)의 원문을 문자열로 바꾸지 못해 디버깅할 수 없습니다.` };
+  }
+  return text.length > limit ? { problem: tooLong(`(${text.length}${units})`) } : { text };
+}
+
+const foldKey = file => foldCase ? file.toLowerCase() : file;
+const lexicalKey = file => foldKey(path.resolve(file));
+
+// 연결한 소스 표의 경로 색인이다. 로더가 알린 경로(어휘 정규화)가 각 소스의 고유 식별이고, 소스 표를 받을 때 본 실제
+// 경로는 보조 별칭이다. 별칭은 표의 어느 소스의 정확한 경로와도 겹치지 않고 한 소스만 가리킬 때만 쓴다. 같은 이름을
+// 둘 이상이 주장하면 null(모호)로 두어 다른 소스를 고르지 않는다. 표 전체를 본 뒤에 만들므로 소스 순서와 무관하다.
+function sourceIndex(sources) {
+  const exact = new Map();
+  const alias = new Map();
+  const claim = (map, name, source) => map.set(name, map.has(name) && map.get(name) !== source ? null : source);
+  for (const source of sources) if (source.lexical) claim(exact, source.lexical, source);
+  for (const source of sources) if (source.real && !exact.has(source.real)) claim(alias, source.real, source);
+  return { exact, alias, resolved: new Map() };
+}
+
 function pathKey(file) {
   let resolved = path.resolve(file);
   try {
@@ -128,7 +200,7 @@ function pathKey(file) {
   } catch {
     // 아직 없는 파일도 같은 규칙으로 비교한다.
   }
-  return foldCase ? resolved.toLowerCase() : resolved;
+  return foldKey(resolved);
 }
 
 function launchFailure(error) {
@@ -179,7 +251,11 @@ class SalusDebugSession {
     this.reload = null;
     this.reloadSupport = false;
     this.diskChanged = false;
-    this.lines = null;              // ready가 알려 준 실행 가능한 줄
+    this.lines = null;              // ready가 알려 준 실행 가능한 줄(연결한 프로그램에서는 시작 소스의 줄)
+    this.linked = null;             // 연결한 프로그램의 ready와 아직 원문을 받지 않은 소스 번호
+    this.sources = [];              // 연결 순서의 소스 표(0번이 시작 소스). 단일 소스 세션에서는 비어 있다.
+    this.index = null;              // 소스 표를 모두 받은 뒤의 경로 색인(sourceIndex)
+    this.observed = new Map();      // 요청 키(정규화한 어휘 경로) → 그 경로를 처음 요청한 때의 실제 경로
     this.ruleSupport = false;
     this.panicFilter = false;       // 클라이언트가 켠 런타임 패닉 필터
     this.stopOnPanic = false;       // 발견된 실패를 재현하면 그 원인에서 한 번 멈춘다.
@@ -191,7 +267,9 @@ class SalusDebugSession {
     this.issuedData = new Map();    // dataId → 이 세션에서 선택된 셀이다.
     this.dataWatches = new Map();   // 런타임 셀 → 활성 DAP 중단점 id이다.
     this.probe = null;              // 현재 프레임의 조건 판정을 기다리는 위치
-    this.breakpoints = new Map();   // 정규화한 경로 → [{ id, line, clientLine, problem }]
+    // 목적지(destination) → [{ id, line, clientLine, problem }]. 한 파일에는 어떤 경로로 요청해도 목록이 하나뿐이다.
+    this.breakpoints = new Map();
+    this.early = new Map();         // 준비 전 요청 키 → 마지막 목록(빈 목록 포함). Map 순서가 마지막 요청 순서다.
     this.breakpointIds = 0;
     this.tasks = new Map();         // 작업 → 깊이별 마지막 { frame, line, column }
     this.plan = null;               // 다음 site에서 멈출 조건
@@ -373,17 +451,22 @@ class SalusDebugSession {
     if (kind === "bound") {
       if (!this.ruleSupport || !positive(message.id) || typeof message.problem !== "string" ||
           (message.problem !== "" && !Object.hasOwn(ruleProblems, message.problem))) return this.broken();
-      const bp = this.breakpoints.get(this.programKey)?.find(b => b.id === message.id);
-      if (bp) {
+      for (const [target, list] of this.breakpoints) {
+        const bp = list.find(b => b.id === message.id);
+        if (!bp) continue;
         bp.bound = message.problem;
-        this.event("breakpoint", { reason: "changed", breakpoint: this.describe(bp, this.programKey) });
+        this.event("breakpoint", { reason: "changed", breakpoint: this.describe(bp, target) });
+        break;
       }
       return;
     }
-    if (typeof kind !== "string" || !Object.hasOwn(expects, kind) || this.bridge !== expects[kind] || !validEvent(message)) {
+    if (typeof kind !== "string" || !Object.hasOwn(expects, kind) || this.bridge !== expects[kind] || !validEvent(message) ||
+        !this.validSources(kind, message)) {
       return this.broken();
     }
     if (kind === "ready") this.onReady(message);
+    else if (kind === "source") this.onSource(message);
+    else if (kind === "text") this.onText(message);
     else if (kind === "site") this.onSite(message);
     else if (kind === "panic") this.onPanic(message);
     else if (kind === "data") this.onData(message);
@@ -392,7 +475,140 @@ class SalusDebugSession {
     else this.onStack(message.frames);
   }
 
-  onReady({ lines, breakpointRules, panicBreakpoints, dataBreakpoints, hotReload, hash }) {
+  // 연결한 프로그램이면 소스 표와 원문을 모두 받은 뒤에 준비를 마친다. 그 전에는 프로그램이 시작되지 않는다.
+  onReady(message) {
+    if (message.linkedSources === undefined) return this.ready(message);
+    const count = message.linkedSources;
+    if (!Number.isSafeInteger(count) || count < 2 || count > MAX_SOURCES || message.hotReload !== false) return this.broken();
+    this.linked = { ready: message, count, pending: new Set() };
+    this.bridge = "sourcing";
+    this.write("sources 1");
+  }
+
+  // DAP 요청 경로의 키는 정규화한 어휘 경로다. 같은 경로의 목록 교체·비우기는 같은 목록을 다루며(id와 적중 횟수 유지),
+  // 처음 요청한 때의 실제 경로(심볼릭 링크를 따라간 경로)는 보조로 기억한다. 링크가 나중에 지워지거나 다른 파일을
+  // 가리켜도 기억한 값은 바뀌지 않는다.
+  requestKey(file) {
+    const key = lexicalKey(file);
+    if (!this.observed.has(key)) this.observed.set(key, pathKey(file));
+    return key;
+  }
+
+  // 단일 소스 세션에서 요청 키가 program을 가리키는지 본다. 같은 경로이거나 처음 본 실제 경로가 같으면 같은 파일이다.
+  isProgram(key) {
+    return key !== undefined && this.programKey !== null &&
+      (key === this.programKey || this.observed.get(key) === this.observed.get(this.programKey));
+  }
+
+  // 연결한 프로그램에서 요청 키가 가리키는 소스 표 항목이다. 정확한 소스 경로(요청 경로, 그다음 처음 본 실제 경로)가
+  // 별칭보다 앞서며, 모호한 이름에서 멈춘다. 표에 없는 파일이나 표를 모두 받기 전에는 undefined다.
+  sourceFor(key) {
+    const index = this.index;
+    if (!index || key === undefined) return undefined;
+    if (!index.resolved.has(key)) {
+      const names = [key, this.observed.get(key)];
+      const map = [index.exact, index.alias].find(candidate => names.some(name => candidate.has(name)));
+      index.resolved.set(key, map ? map.get(names.find(name => map.has(name))) : null);
+    }
+    return index.resolved.get(key) ?? undefined;
+  }
+
+  // 준비를 마친 뒤 요청 키가 가리키는 중단점 목록의 목적지다. 단일 소스는 program, 연결한 프로그램은 소스 번호이고,
+  // 이 세션이 실행하지 않는 경로는 그 경로 자체(file:)다. 같은 파일의 두 경로는 같은 목적지가 되어 한 목록을 바꾼다.
+  destination(key) {
+    if (!this.sources.length) return this.isProgram(key) ? "program" : "file:" + key;
+    const source = this.sourceFor(key);
+    return source ? "source:" + source.id : "file:" + key;
+  }
+
+  // 연결 판을 승인한 뒤에는 위치마다 소스 번호가 있어야 하고, 단일 소스 세션에는 없어야 한다.
+  validSources(kind, message) {
+    const known = value => this.sources.length ? Number.isSafeInteger(value) && value >= 0 && value < this.sources.length
+      : value === undefined;
+    if (kind === "site" || kind === "panic" || kind === "data") return known(message.source);
+    if (kind === "stack") return message.frames.every(frame => known(frame.source));
+    return true;
+  }
+
+  onSource(message) {
+    const { id, module, hash, size } = message;
+    if (id !== this.sources.length) return this.broken();
+    const hex = message.pathEncoding === "hex";
+    const bytes = hex ? Buffer.from(message.path, "hex") : undefined;
+    // UTF-8이 아닌 경로는 DAP 경로 문자열로 옮길 수 없으므로 원문 참조로만 연다. 다른 파일로 대응시키지 않는다.
+    const file = !hex && path.isAbsolute(message.path) ? message.path : undefined;
+    const display = hex ? bytes.toString("utf8") : message.path;
+    const name = clean(path.basename(display), 256);
+    // 확실히 담을 수 없으면 받기 전에 이유를 알리고 끝낸다. 원문은 받은 청크만 모은다.
+    const problem = sizeProblem(name, size);
+    if (problem) return this.broken(problem);
+    // lexical은 이 소스의 고유 식별, real은 지금 본 실제 경로(보조 별칭)다. 경로 문자열이 없는 소스는 원문 참조로만 연다.
+    const source = { id, module, hash, size, file, read: bytes || file, lexical: file && lexicalKey(file), real: file && pathKey(file),
+      name, lines: new Set(message.lines), content: undefined, chunks: [], received: 0 };
+    this.sources.push(source);
+    if (this.sources.length < this.linked.count) return;
+    this.index = sourceIndex(this.sources);
+    this.loadTexts();
+  }
+
+  // 확인한 바이트를 원문으로 보관한다. 이 런타임의 문자열로 바꿀 수 없으면 이유와 함께 세션을 끝내고 false를 돌려준다.
+  keepText(source, bytes) {
+    const { text, problem } = decodeSource(source.name, bytes);
+    if (problem) {
+      this.broken(problem);
+      return false;
+    }
+    source.content = text;
+    return true;
+  }
+
+  // 디스크의 바이트가 컴파일러가 읽은 해시와 같으면 그대로 쓰고, 다르거나 읽을 수 없으면 컴파일러의 원문을 받는다.
+  loadTexts() {
+    for (const source of this.sources) {
+      let bytes;
+      try {
+        // 크기가 다르면 해시도 다르므로 읽지 않는다. 바뀐 큰 파일을 통째로 메모리에 올리지 않는다.
+        bytes = source.read !== undefined && fs.statSync(source.read).size === source.size
+          ? fs.readFileSync(source.read) : undefined;
+      } catch { /* 컴파일러의 원문으로 대신한다. */ }
+      // 같은 바이트는 컴파일러에게 받아도 같은 결과이므로, 확인한 바이트를 디코딩하지 못하면 그대로 끝낸다.
+      if (bytes && sourceHash(bytes) === source.hash) {
+        if (!this.keepText(source, bytes)) return;
+      } else this.linked.pending.add(source.id);
+    }
+    if (!this.linked.pending.size) return this.linkedReady();
+    this.bridge = "texting";
+    for (const id of this.linked.pending) this.write("text " + id);
+  }
+
+  onText({ id, offset, data }) {
+    const source = this.sources[id];
+    if (!source || !this.linked.pending.has(id) || offset !== source.received) return this.broken();
+    const chunk = Buffer.from(data, "base64");
+    if (source.received + chunk.length > source.size || (!chunk.length && source.size)) return this.broken();
+    source.chunks.push(chunk);
+    source.received += chunk.length;
+    if (source.received < source.size) return;
+    let bytes;
+    try {
+      bytes = Buffer.concat(source.chunks, source.received);
+    } catch {
+      return this.broken(`연결한 소스 ${source.name}(${source.size}바이트)의 원문을 한 Buffer로 모으지 못해 디버깅할 수 없습니다.`);
+    } finally {
+      source.chunks = [];
+    }
+    if (sourceHash(bytes) !== source.hash) return this.broken("Salus가 보낸 원문이 디버그 대상 파일의 해시와 다릅니다.");
+    if (!this.keepText(source, bytes)) return;
+    this.linked.pending.delete(id);
+    if (!this.linked.pending.size) this.linkedReady();
+  }
+
+  // .salproj로 시작해도 위치와 중단점은 소스 표(0번이 컴파일러가 연 시작 소스)의 경로를 기준으로 한다.
+  linkedReady() {
+    this.ready(this.linked.ready);
+  }
+
+  ready({ lines, breakpointRules, panicBreakpoints, dataBreakpoints, hotReload, hash }) {
     this.reloadSupport = hotReload === true;
     if (!this.reloadSupport) this.snapshots.clear();
     if (this.reloadSupport && this.snapshots.get(1)?.hash !== hash) {
@@ -405,9 +621,16 @@ class SalusDebugSession {
     this.panicSupport = panicBreakpoints === true;
     this.dataSupport = dataBreakpoints === true;
     this.bridge = "ready";
-    for (const [key, list] of this.breakpoints) {
-      this.syncRules(key, [], list);
-      for (const breakpoint of list) this.event("breakpoint", { reason: "changed", breakpoint: this.describe(breakpoint, key) });
+    // 준비 전 요청을 마지막 요청 순서대로 목적지에 옮긴다. 같은 파일의 다른 경로이면 나중 요청(비우기 포함)이 이긴다.
+    for (const [key, list] of this.early) {
+      const target = this.destination(key);
+      if (list.length) this.breakpoints.set(target, list);
+      else this.breakpoints.delete(target);
+    }
+    this.early.clear();
+    for (const [target, list] of this.breakpoints) {
+      this.syncRules(target, [], list);
+      for (const breakpoint of list) this.event("breakpoint", { reason: "changed", breakpoint: this.describe(breakpoint, target) });
     }
     // 첫 go 전에 구독한다. I/O 명령이 차단된 동안 UI 필터가 바뀔 수 있으며,
     // 패닉 전에 중간 지점이 없을 수 있다.
@@ -439,10 +662,10 @@ class SalusDebugSession {
       this.revision = message.revision;
       this.snapshots.set(this.revision, job.source);
       this.lines = new Set(message.lines);
-      const list = this.breakpoints.get(this.programKey) || [];
+      const list = this.breakpoints.get("program") || [];
       for (const b of list) delete b.bound;
-      this.syncRules(this.programKey, [], list);
-      for (const b of list) this.event("breakpoint", {reason: "changed", breakpoint: this.describe(b, this.programKey)});
+      this.syncRules("program", [], list);
+      for (const b of list) this.event("breakpoint", {reason: "changed", breakpoint: this.describe(b, "program")});
     }
     let error = reloadErrors[message.status];
     if (message.status === "compile" && positive(message.line) && positive(message.column) && /^E_[A-Z0-9_]+$/.test(message.code))
@@ -454,11 +677,11 @@ class SalusDebugSession {
 
   onSite(message) {
     if (this.beginReload(() => this.onSite(message))) return;
-    const {task, frame, depth, line, column, lineEntry, revision = 1} = message;
+    const {task, frame, depth, line, column, lineEntry, revision = 1, source = 0} = message;
     this.bridge = "paused";
-    const site = { task, frame, depth, line, column, revision };
+    const site = { task, frame, depth, line, column, revision, source };
     const fresh = lineEntry ?? this.track(site);
-    if (revision === this.revision && fresh && this.candidates(line).some(b => b.bound === "pending" || b.bound === "")) {
+    if (revision === this.revision && fresh && this.candidates(site).some(b => b.bound === "pending" || b.bound === "")) {
       this.probe = site;
       this.bridge = "matching";
       return this.write("match");
@@ -469,18 +692,19 @@ class SalusDebugSession {
   // 정리하기 전의 프레임은 stack 또는 go를 기다리는 동안만 유효하다.
   onPanic(message) {
     if (this.beginReload(() => this.onPanic(message))) return;
-    const {task, frame, depth, line, column, kind, unwinding} = message;
+    const {task, frame, depth, line, column, kind, unwinding, source = 0} = message;
     if (!this.panicSupport) return this.broken();
     if (!this.panicFilter && !this.stopOnPanic) return this.command("go");
-    this.pending = { reason: "exception", site: { task, frame, depth, line, column }, exception: { kind, unwinding } };
+    this.pending = { reason: "exception", site: { task, frame, depth, line, column, source }, exception: { kind, unwinding } };
     this.command("stack");
   }
 
   onMatches({ ids, errors }) {
     const site = this.probe;
     this.probe = null;
-    if (this.candidates(site.line).some(b => errors.includes(b.id))) {
-      this.notify(`${site.line}행 중단점 조건을 계산할 수 없어 해당 적중을 건너뛰었습니다.`);
+    if (this.candidates(site).some(b => errors.includes(b.id))) {
+      const where = this.sources.length ? `${this.sources[site.source].name} ${site.line}행` : `${site.line}행`;
+      this.notify(`${where} 중단점 조건을 계산할 수 없어 해당 적중을 건너뛰었습니다.`);
     }
     this.finishSite(site, true, ids);
   }
@@ -522,8 +746,10 @@ class SalusDebugSession {
       site,
       exception,
       frames: frames.map(frame => ({
-        id: ++this.handles, ref: ++this.handles, nativeId: frame.id, name: clean(frame.name, 128),
-        line: frame.line, column: frame.column, revision: frame.revision || 1, locals: frame.locals.map(maskLocal)
+        // 연결한 프로그램의 이름에는 논리 모듈 이름(`ward.left::twice`)이 붙으므로 더 긴 이름을 받는다.
+        id: ++this.handles, ref: ++this.handles, nativeId: frame.id, name: clean(frame.name, this.sources.length ? 512 : 128),
+        line: frame.line, column: frame.column, revision: frame.revision || 1, source: frame.source ?? 0,
+        locals: frame.locals.map(maskLocal)
       }))
     };
     const body = { reason, threadId: THREAD, allThreadsStopped: true };
@@ -551,7 +777,7 @@ class SalusDebugSession {
   decide(site, fresh, matches) {
     const plan = this.plan;
     if (plan && !plan.task) return { reason: plan.kind === "any" ? "step" : plan.kind };
-    const hits = fresh && site.revision === this.revision ? this.candidates(site.line)
+    const hits = fresh && site.revision === this.revision ? this.candidates(site)
       .filter(b => (!b.condition && !b.hit) || matches.includes(b.id)).map(b => b.id) : [];
     if (hits.length) return { reason: "breakpoint", hits };
     if (!plan) return undefined;
@@ -559,22 +785,33 @@ class SalusDebugSession {
     return plan.kind === "in" || plan.frames.has(site.frame) ? { reason: "step" } : undefined;
   }
 
-  candidates(line) {
-    if (!this.lines?.has(line)) return [];
-    return (this.breakpoints.get(this.programKey) || [])
-      .filter(b => b.line === line && !b.problem);
+  // 위치가 속한 파일의 중단점만 후보다. 연결한 두 모듈의 같은 줄 번호는 서로 다른 자리다.
+  candidates(site) {
+    const target = this.sources.length ? "source:" + site.source : "program";
+    if (!this.linesFor(target)?.has(site.line)) return [];
+    return (this.breakpoints.get(target) || []).filter(b => b.line === site.line && !b.problem);
   }
 
-  syncRules(key, previous, list) {
-    if (!this.ruleSupport || key !== this.programKey || this.exit || this.requested) return;
+  // 목적지의 실행 가능한 줄이다. 준비 전이거나 이 세션이 실행하지 않는 파일(file:)이면 undefined다.
+  linesFor(target) {
+    if (!this.lines || typeof target !== "string") return undefined;
+    if (target === "program") return this.sources.length ? undefined : this.lines;
+    return target.startsWith("source:") ? this.sources[Number(target.slice(7))]?.lines : undefined;
+  }
+
+  syncRules(target, previous, list) {
+    const lines = this.linesFor(target);
+    if (!this.ruleSupport || !lines || this.exit || this.requested) return;
+    // 단일 소스는 이전 명령 형식을 그대로 쓰고, 연결한 프로그램은 소스 번호를 붙인다.
+    const at = this.sources.length ? target.slice(7) + ":" : "";
     const current = new Set(list.map(b => b.id));
     for (const b of previous) {
       if (b.bound !== undefined && !current.has(b.id)) this.write("delbp " + b.id);
     }
     for (const b of list) {
-      if ((b.condition || b.hit) && b.bound === undefined && !b.problem && this.lines.has(b.line)) {
+      if ((b.condition || b.hit) && b.bound === undefined && !b.problem && lines.has(b.line)) {
         b.bound = "pending";
-        this.write(`bp ${b.id} ${b.line}\th${b.hit}\tc${b.condition}`);
+        this.write(`bp ${b.id} ${at}${b.line}\th${b.hit}\tc${b.condition}`);
       }
     }
   }
@@ -632,14 +869,15 @@ class SalusDebugSession {
     return frame;
   }
 
-  describe(breakpoint, key) {
+  describe(breakpoint, target) {
     const result = { id: breakpoint.id, verified: false };
     if (Number.isSafeInteger(breakpoint.clientLine)) result.line = breakpoint.clientLine;
     if (this.noDebug) result.message = "디버깅 없이 실행 중입니다.";
     else if (breakpoint.problem) result.message = breakpoint.problem;
-    else if (this.programKey && key !== this.programKey) result.message = "이 디버그 세션에서 실행하는 파일이 아닙니다.";
+    // ready 전에는 가져올 모듈을 아직 모르므로 시작 소스가 아닌 파일도 준비 중으로 답하고 ready에서 다시 알린다.
     else if (!this.lines) result.message = "프로그램을 준비하는 중입니다.";
-    else if (!this.lines.has(breakpoint.line)) result.message = ruleProblems.line;
+    else if (!this.linesFor(target)) result.message = "이 디버그 세션에서 실행하는 파일이 아닙니다.";
+    else if (!this.linesFor(target).has(breakpoint.line)) result.message = ruleProblems.line;
     else if ((breakpoint.condition || breakpoint.hit) && !this.ruleSupport) result.message = "조건 중단점을 지원하는 Salus로 실행 파일을 갱신하세요.";
     else if ((breakpoint.condition || breakpoint.hit) && breakpoint.bound !== "") {
       result.message = ruleProblems[breakpoint.bound] || "실행기에서 조건을 확인하고 있습니다.";
@@ -647,7 +885,18 @@ class SalusDebugSession {
     return result;
   }
 
-  frameSource(frame) {
+  // 연결한 소스는 디스크가 디버그 시작 때와 같으면 원본 경로로, 바뀌었거나 없어졌거나 경로를 문자열로 옮길 수 없으면
+  // 시작할 때 확인한 원문의 참조로 연다. 참조 번호는 소스 번호 + 1이며 이 세션에는 리비전이 1뿐이다.
+  linkedSource(source, fresh) {
+    if (source.file && fresh.get(source.id)) return { name: source.name, path: source.file };
+    this.publishedSources.add(source.id + 1);
+    const result = { name: source.name + " (디버그 시작 시점)", sourceReference: source.id + 1 };
+    if (source.file) result.path = source.file;
+    return result;
+  }
+
+  frameSource(frame, fresh) {
+    if (this.sources.length) return this.linkedSource(this.sources[frame.source], fresh);
     const name = path.basename(this.program);
     if (this.snapshots.has(frame.revision) && (frame.revision !== this.revision || this.diskChanged)) {
       this.publishedSources.add(frame.revision);
@@ -772,7 +1021,7 @@ const requests = {
     this.fingerprint = args.scheduleFingerprint;
     this.replayFile = args.replayFile;
     this.recordFile = args.recordFile;
-    this.programKey = pathKey(args.program);
+    this.programKey = this.requestKey(args.program);
     this.noDebug = args.noDebug === true;
     this.stopOnPanic = args.stopOnPanic === true && !this.noDebug;
     if (args.stopOnEntry === true && !this.noDebug && !this.plan) this.plan = { kind: "entry" };
@@ -782,17 +1031,21 @@ const requests = {
     return DEFER;
   },
 
-  // 경로마다 목록을 통째로 바꾼다. ready 전에는 미확인으로 답하고 ready에서 breakpoint 이벤트로 갱신한다.
+  // 파일마다 목록을 통째로 바꾼다. 준비를 마친 뒤에는 요청 경로를 목적지로 바꿔 그 파일의 한 목록과 비교하므로, 같은
+  // 파일의 다른 경로로 보내도 바뀌지 않은 규칙의 id와 적중 횟수가 남는다. ready 전에는 경로별 마지막 요청을 순서와 함께
+  // 보관해 미확인으로 답하고, ready에서 목적지로 옮긴 뒤 breakpoint 이벤트로 갱신한다.
   setBreakpoints(args) {
     const file = args.source?.path;
-    const key = typeof file === "string" && path.isAbsolute(file) ? pathKey(file) : undefined;
+    const key = typeof file === "string" && path.isAbsolute(file) ? this.requestKey(file) : undefined;
     const specs = Array.isArray(args.breakpoints) ? args.breakpoints
       : Array.isArray(args.lines) ? args.lines.map(line => ({ line })) : [];
     if (positive(args.source?.sourceReference)) {
       return {breakpoints: specs.map(spec => ({verified: false, line: spec?.line,
-        message: "이전 리비전에서는 스텝으로 이동할 수 있습니다. 새 중단점은 현재 원본에 설정하세요."}))};
+        message: this.sources.length ? SNAPSHOT_BREAKPOINT
+          : "이전 리비전에서는 스텝으로 이동할 수 있습니다. 새 중단점은 현재 원본에 설정하세요."}))};
     }
-    const previous = this.breakpoints.get(key) || [];
+    const target = key !== undefined && this.lines ? this.destination(key) : undefined;
+    const previous = (target !== undefined ? this.breakpoints.get(target) : this.early.get(key)) || [];
     const unused = [...previous];
     const list = specs.map(spec => {
       const line = this.nativeLine(spec?.line);
@@ -807,10 +1060,16 @@ const requests = {
       if (index >= 0) return unused.splice(index, 1)[0];
       return { id: ++this.breakpointIds, line, clientLine: spec?.line, condition, hit, problem };
     });
-    if (key && list.length) this.breakpoints.set(key, list);
-    else if (key) this.breakpoints.delete(key);
-    this.syncRules(key, previous, list);
-    return { breakpoints: list.map(breakpoint => this.describe(breakpoint, key)) };
+    if (target !== undefined) {
+      if (list.length) this.breakpoints.set(target, list);
+      else this.breakpoints.delete(target);
+    } else if (key !== undefined) {
+      // 빈 목록(비우기)도 남겨 ready에서 같은 파일의 앞선 요청을 지우게 한다. 다시 넣어 마지막 요청 순서로 옮긴다.
+      this.early.delete(key);
+      this.early.set(key, list);
+    }
+    this.syncRules(target, previous, list);
+    return { breakpoints: list.map(breakpoint => this.describe(breakpoint, target)) };
   },
 
   // filters 순서대로 확인 상태를 돌려준다. ready 전이면 ready에서 breakpoint 이벤트로 갱신한다.
@@ -873,6 +1132,7 @@ const requests = {
   },
 
   "salus/reload"(args, request) {
+    if (this.sources.length && !this.ended && !this.requested) fail(reloadErrors.linked);
     if (!this.reloadSupport || this.ended || this.requested || this.noDebug)
       fail("일반 Salus MIR 디버그 세션과 핫 리로드를 지원하는 컴파일러가 필요합니다.");
     if (this.reload) fail("이미 함수 본문 적용을 기다리고 있습니다.");
@@ -883,8 +1143,11 @@ const requests = {
     return DEFER;
   },
 
+  // 스택에서 알린 참조만 연다. 내용은 실행한 원문(디버그 시작 때 확인한 바이트)뿐이며 경로를 받아 읽지 않는다.
   source(args) {
-    const source = this.publishedSources.has(args.sourceReference) && this.snapshots.get(args.sourceReference);
+    const reference = args.sourceReference;
+    const source = !this.publishedSources.has(reference) ? undefined
+      : this.sources.length ? this.sources[reference - 1] : this.snapshots.get(reference);
     if (!source) fail("이 세션의 소스 리비전을 찾을 수 없습니다.");
     return {content: source.content, mimeType: "text/x-salus"};
   },
@@ -896,13 +1159,21 @@ const requests = {
       try { this.diskChanged = sourceHash(fs.readFileSync(this.program)) !== this.snapshots.get(this.revision).hash; }
       catch { this.diskChanged = true; }
     }
+    // 연결한 소스는 이 응답의 프레임이 가리키는 파일만 한 번씩 디스크와 비교한다.
+    const fresh = new Map();
+    for (const frame of frames) {
+      const source = this.sources[frame.source];
+      if (!source || fresh.has(source.id)) continue;
+      try { fresh.set(source.id, !!source.file && sourceHash(fs.readFileSync(source.file)) === source.hash); }
+      catch { fresh.set(source.id, false); }
+    }
     const start = Number.isSafeInteger(args.startFrame) && args.startFrame > 0 ? args.startFrame : 0;
     const end = Number.isSafeInteger(args.levels) && args.levels > 0 ? start + args.levels : frames.length;
     return {
       totalFrames: frames.length,
       stackFrames: frames.slice(start, end).map(frame => ({
         id: frame.id, name: frame.name,
-        source: this.frameSource(frame),
+        source: this.frameSource(frame, fresh),
         line: this.clientLine(frame.line), column: this.clientColumn(frame.column)
       }))
     };

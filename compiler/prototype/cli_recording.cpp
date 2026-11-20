@@ -48,7 +48,6 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
                   const std::optional<std::string>& input_file, bool embed, bool mir,
                   bool debug, bool editor, std::ostream* hits, RunOptions options) {
     const auto& path = files.front().path;
-    const auto& source = files.front().text;
     replay::Recording fresh;
     auto& r = playback ? *playback : fresh;
     std::ifstream fixture;
@@ -90,7 +89,7 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
             auto module = lower_linked(program, files, debug);
             if (options.task_trace) module.tasks = true;
             if (debug) {
-                if (!mir::debug(module, path, source, editor, std::cout, std::cerr, hits, options, &result,
+                if (!mir::debug(module, program, files, editor, std::cout, std::cerr, hits, options, &result,
                                 playback != nullptr, playback ? nullptr : &r.reloads)) {
                     if (playback) return;
                     r.interrupted = true;

@@ -212,15 +212,16 @@ hit {"point":"mir.drop.normal","file":1,"path":"review/g2-coverage/linked/ward/l
 
 | 경로 | 동작 |
 |---|---|
-| `debug`, `debug --record`, `replay --debug` | 디버거(DAP 포함)는 시작 소스의 행만 보여 준다. `--trace-mir`·`--trace-tasks` 같은 다른 옵션과 함께 줘도 시작 소스의 첫 로컬 import 행에서 거부하며, `.salrec` 파일·키를 만들거나 디버거 프롬프트를 열지 않는다. 디버거 없는 `run --record`와 `replay`는 [연결한 프로그램의 기록](#로컬-모듈을-가져온-프로그램의-실행-기록)으로 지원한다. 스케줄 탐색 결과는 아래처럼 `run --schedule-path`나 `build --schedule-path`로 재현한다. |
+| `debug --record`, `replay --debug` | 기록하는 디버그 세션과 v2 기록의 디버거 재생은 아직 지원하지 않는다. `--trace-mir`·`--trace-tasks` 같은 다른 옵션과 함께 줘도 시작 소스의 첫 로컬 import 행에서 거부하며, `.salrec` 파일·키를 만들거나 디버거 프롬프트를 열지 않는다. 기록 없는 일반 `debug`는 [연결한 모든 파일을 디버깅](#여러-파일-프로그램을-디버거로-따라가기)하고, 디버거 없는 `run --record`와 `replay`는 [연결한 프로그램의 기록](#로컬-모듈을-가져온-프로그램의-실행-기록)으로 지원한다. |
 | `repl`, `trace --impact` | 모듈을 읽지 않는다. 로컬 모듈의 함수 호출이나 타입·변형 표기(`order::Order`)가 있으면 그 위치에서 거부하며, 영향 분석 보고서는 완전하지 않은 것(`complete: false`)으로 표시한다. |
 | `inspect`(편집기 탐색·호버) | 편집 중인 파일 하나만 본다. 서명이나 필드에 다른 모듈의 타입(`order::Order`)을 쓴 파일은 선언 정보만 보이고 검사된 타입 정보는 비어 있다. 진단은 `check --stdin 저장경로`가 모듈을 읽어 보고한다. |
 
-로컬 모듈을 연결한 프로그램의 `run --explore-schedules` 보고서에는 `"linked":{"debugger":false,"sources":[…]}`가 붙고, 실패가 시작 소스에 있어도 `failure.file`에 실패한 파일을 적는다. `sources`는 적중의 `file` 번호 순서인 문자열 배열이다. 파일 시스템이 UTF-8이 아닌 경로 바이트를 허용하면 보고서도 엄격한 UTF-8 JSON으로 남도록 그 경로를 적중의 `pathEncoding`과 같은 소문자 16진 표기로 쓴다. 그런 `sources` 항목의 번호만 오름차순으로 `"hexSources":[1]`처럼 `linked`에 덧붙이고, `failure.file`이 16진이면 `"fileEncoding":"hex"`를 덧붙인다. 두 필드는 그때만 나오며, 유효한 UTF-8 경로만 있는 보고서와 단일 소스 보고서의 형식은 그대로다. VS Code의 탐색 목록은 16진 파일 이름을 원래 바이트로 되돌려 UTF-8이 아닌 바이트만 `\xff`처럼 보여 준다. 디버거 대신 같은 경로와 식별값으로 MIR 실행을 재현하거나 네이티브 실행 파일에 고정하면 원래 파일의 위치로 같은 실패가 난다. 가져온 모듈이 바뀌면 식별값이 달라지므로 두 명령 모두 `salus: replay source has changed`로 거부한다.
+로컬 모듈을 연결한 프로그램의 `run --explore-schedules` 보고서에는 `"linked":{"debugger":false,"sources":[…]}`가 붙고, 실패가 시작 소스에 있어도 `failure.file`에 실패한 파일을 적는다. `sources`는 적중의 `file` 번호 순서인 문자열 배열이다. 파일 시스템이 UTF-8이 아닌 경로 바이트를 허용하면 보고서도 엄격한 UTF-8 JSON으로 남도록 그 경로를 적중의 `pathEncoding`과 같은 소문자 16진 표기로 쓴다. 그런 `sources` 항목의 번호만 오름차순으로 `"hexSources":[1]`처럼 `linked`에 덧붙이고, `failure.file`이 16진이면 `"fileEncoding":"hex"`를 덧붙인다. 두 필드는 그때만 나오며, 유효한 UTF-8 경로만 있는 보고서와 단일 소스 보고서의 형식은 그대로다. VS Code의 탐색 목록은 16진 파일 이름을 원래 바이트로 되돌려 UTF-8이 아닌 바이트만 `\xff`처럼 보여 준다. 같은 경로와 식별값으로 MIR 실행을 재현하거나 네이티브 실행 파일에 고정하면 원래 파일의 위치로 같은 실패가 난다. 명령줄의 `salus debug`도 같은 경로·식별값을 받아 그 실패를 디버거에서 보여 준다([예제](#여러-파일-프로그램을-디버거로-따라가기)). 보고서의 `debugger:false`와 VS Code 탐색 결과 목록은 이 판에서도 바뀌지 않으므로, 편집기의 탐색 결과는 디버거 없는 실행으로 재현한다. 가져온 모듈이 바뀌면 식별값이 달라지므로 세 명령 모두 `salus: replay source has changed`로 거부한다.
 
 ```sh
 compiler/prototype/build/salus run --engine mir --schedule-path 경로 --expect-replay 식별값 app.sal
 compiler/prototype/build/salus build -o pinned --schedule-path 경로 --expect-replay 식별값 app.sal && ./pinned
+compiler/prototype/build/salus debug --schedule-path 경로 --expect-replay 식별값 app.sal
 ```
 
 ### AI에 Salus 함수 작성을 맡기기
@@ -391,6 +392,82 @@ compiler/prototype/build/salus debug review/g2-coverage/sources/div-zero.sal
 ```
 
 프롬프트에서 `panic on`, `c`를 입력하면 `divide` 함수의 4행, 18열에 있는 `/`에서 멈춘다. `locals`는 `value = 7`, `divisor = 0`을, `bt`는 `divide`와 이를 호출한 `main`을 보여 준다. `c`로 계속하면 원래 런타임 진단을 출력하고 종료 코드 1로 끝난다. `panic`으로 현재 설정을 확인하고 `panic off`로 해제할 수 있다. VS Code에서는 **실행 및 디버그 → 중단점 → 런타임 패닉**을 선택한다. [나눗셈 예제](../review/g2-coverage/sources/div-zero.sal) · [편집기에서 따라 하기](../editors/vscode/README.md#런타임-패닉이-발생한-위치에서-멈추기)
+
+### 여러 파일 프로그램을 디버거로 따라가기
+
+로컬 모듈을 가져온 프로그램도 `salus debug`로 연다. 시작 소스나 `.salproj`를 주면 로더가 읽고 검사한 파일 묶음 그대로를 디버깅하며, 디버거는 이 파일들을 다시 읽지 않는다. 저장소 루트에서 다음을 실행한다.
+
+```sh
+compiler/prototype/build/salus debug review/g2-coverage/linked/app.sal
+```
+
+`ward/left.sal`과 `ward/right.sal`은 5행 5열에 같은 문장 `if n > 0 { n + n } else { 0 }`이 있고, `app.sal`은 왼쪽에 2를, 오른쪽에 3을 넘긴다. 프롬프트에서 아래를 차례로 입력한다.
+
+```text
+sources
+b 1:5 if n == 3
+b 3:5 if n == 3
+c
+bt
+locals
+c
+```
+
+`sources`는 소스 번호를 보여 준다. 번호는 진단과 `--trace-mir`의 `file`과 같은 로더 순서이며 0번이 시작 소스다.
+
+```text
+0 review/g2-coverage/linked/app.sal (entry)
+1 review/g2-coverage/linked/ward/left.sal (module ward.left)
+2 review/g2-coverage/linked/care/res.sal (module care.res)
+3 review/g2-coverage/linked/ward/right.sal (module ward.right)
+```
+
+`b 소스번호:줄`은 그 파일의 줄에 중단점을 걸고, 적중 횟수와 조건도 파일마다 따로 센다. 두 조건은 같은 글자이지만 왼쪽 모듈에서는 `n`이 2라서 지나가고, 오른쪽 모듈에서만 `[breakpoint] ward.right::twice at review/g2-coverage/linked/ward/right.sal:5:5`로 멈춘다. `bt`는 `#0 ward.right::twice …/ward/right.sal:5:5`와 `#1 main …/app.sal:11:5`를, `locals`는 `n: i32 = 3`을 보여 준다. 가져온 함수 이름에는 논리 모듈 이름이 붙는다. `b 줄`과 `d 줄`은 이전처럼 시작 소스의 줄이고, `d 3:5`로 오른쪽 중단점을 지운다. 조건은 그 파일의 그 줄에서 보이는 지역 변수만 쓴다. `b 2:5 if n == 3`처럼 `n`이 없는 줄이면 `a condition name is outside the scope of this line`이다. 단계 실행(`s`, `n`, `o`), `panic on`, `watch`도 파일을 건너 같은 프레임 규칙으로 동작한다. 예를 들어 `review/g2-coverage/linked/unwind.sal`에서 `panic on`, `c`를 입력하면 `ward.right::check at …/ward/right.sal:9:58`에서 정리 작업보다 먼저 멈춘다.
+
+연결한 프로그램은 시작할 때의 파일 묶음으로 고정된다. 실행 중 `reload`는 `hot reload supports single-file programs only`라고 답하므로, 모듈을 고친 뒤에는 세션을 다시 시작한다. 단일 파일 프로그램의 핫 리로드는 이전과 같다. 기록하는 디버그 세션(`debug --record`)과 v2 기록의 디버거 재생(`replay --debug`)은 아직 [지원하지 않는다](#로컬-모듈을-가져온-프로그램의-실행-기록).
+
+탐색한 스케줄도 디버거에 고정할 수 있다. 아래 명령은 새 임시 디렉터리에 시작 파일이 `.salproj` 옆이 아닌 `src/`에 있는 프로젝트를 만들고, 두 태스크가 같은 0을 읽는 경로를 탐색한 뒤 그 경로와 식별값으로 디버거를 연다. 저장소의 파일과 기존 경로는 바꾸지 않는다.
+
+```sh
+SALUS=./compiler/prototype/build/salus
+DEMO="$(mktemp -d "${TMPDIR:-/tmp}/salus-linked.XXXXXX")"
+mkdir -p "$DEMO/src/lib"
+cat > "$DEMO/src/lib/race.sal" <<'EOF'
+module lib.race;
+
+export fn increment(cell: AtomicI32) {
+    let previous = cell.load();
+    cell.store(previous + 1);
+}
+
+export async fn update(cell: AtomicI32) { increment(cell); }
+EOF
+cat > "$DEMO/src/app.sal" <<'EOF'
+module app;
+import lib.race;
+
+export async fn main() -> i32 {
+    let cell = AtomicI32::new(0);
+    task::scope(async |s| {
+        s.spawn(race::update(cell));
+        s.spawn(race::update(cell));
+    }).await;
+    let count = cell.load();
+    assert(count == 2);
+    count
+}
+EOF
+printf 'entry "src/app.sal";\n' > "$DEMO/race.salproj"
+"$SALUS" run --engine mir --explore-schedules --fingerprint "$DEMO/race.salproj" > "$DEMO/report.json"
+PATH_TOKEN="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["failure"]["schedulePath"])' "$DEMO/report.json")"
+FINGERPRINT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["fingerprint"])' "$DEMO/report.json")"
+printf 'b 1:5 hit 2\npanic on\nc\nbt\nlocals\nc\nlocals\nc\n' |
+  "$SALUS" debug --schedule-path "$PATH_TOKEN" --expect-replay "$FINGERPRINT" "$DEMO/race.salproj"
+```
+
+탐색은 실패한 경로를 찾았으므로 `…/src/app.sal:11:5: [E_RUNTIME] assertion failed`를 먼저 보고한다. 디버거는 `b 1:5 hit 2`에 따라 두 번째 방문인 작업 3의 `lib.race::increment at …/src/lib/race.sal:5:5`에서 멈추고, `locals`는 `previous: i32 = 0`을 보여 준다. 이어서 `[panic] [E_RUNTIME] assert main at …/src/app.sal:11:5`에서 `count: i32 = 1`을 확인한 뒤 종료 코드 1로 끝난다. 태스크 순서는 `--schedule ORDER`로 직접 주거나 위처럼 `--schedule-path`로 고정한 경로를 주는 둘 중 하나다. 함께 주면 `select one of --schedule, --schedule-path and --explore-schedules`와 종료 코드 2로 끝난다. `--input FILE`과 `--trace-mir`는 어느 쪽에도 덧붙일 수 있다. 결합 지문은 디버거 배너와 첫 정지 전에 확인하므로, `"$DEMO/src/lib/race.sal"`을 고친 뒤 같은 명령을 다시 실행하면 `salus: replay source has changed`와 종료 코드 2로 끝난다. 보고서의 `"linked":{"debugger":false,…}`와 VS Code 탐색 결과 목록은 이 판에서도 바뀌지 않는다. 편집기의 탐색 결과는 디버거 없이 재현하고, 디버거로 볼 때는 위의 명령줄을 쓴다.
+
+VS Code에서는 각 모듈 파일에 중단점을 두고 시작 파일이나 `.salproj`에서 **F5** 또는 **현재 파일 디버그**를 실행한다. 사용법은 [편집기 문서](../editors/vscode/README.md#여러-파일-프로그램-디버그하기)에 있다.
 
 ## 실행 중 표준 입력에서 읽기
 

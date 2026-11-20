@@ -6,18 +6,23 @@
 namespace salus::mir {
 
 CodeRevision::CodeRevision(const Module& module, std::unique_ptr<Module> storage, unsigned number,
-                           const Program& program, std::string_view source)
-    : owned(std::move(storage)), code(module), id(number), hash(replay::source_digest(source)),
-      columns(source), rules(code) {
-    for (Index i = 0; i < code.functions.size(); ++i) functions.emplace(code.functions[i].name, i);
+                           const Program& program, const std::vector<std::string_view>& texts, std::string digest)
+    : owned(std::move(storage)), code(module), id(number), hash(std::move(digest)), rules(code) {
+    for (const auto text : texts) columns.emplace_back(text);
+    for (Index i = 0; i < code.functions.size(); ++i)
+        functions.emplace(std::pair{code.functions[i].pos.file, code.functions[i].name}, i);
     for (const auto& function : program.functions)
         if (function.is_async) asynchronous.insert(function.name);
 }
 
-LiveCode::LiveCode(const Module& initial, const std::string& path, std::string_view source, bool locked,
+LiveCode::LiveCode(const Module& initial, const Program& program, const std::vector<modules::File>& files, bool locked,
                    std::vector<ReloadPoint>* log)
-    : path_(path), declarations_(parse(source)), locked_(locked), log_(log) {
-    current_ = std::make_shared<CodeRevision>(initial, nullptr, 1, declarations_, source);
+    : path_(files.front().path), locked_(locked), linked_(files.size() > 1), log_(log) {
+    // 단일 소스는 이전 판과 같이 원문에서 선언 표를 만든다. 핫 리로드가 새 원문과 같은 형태끼리 비교한다.
+    declarations_ = linked_ ? program : parse(files.front().text);
+    std::vector<std::string_view> texts;
+    for (const auto& file : files) texts.push_back(file.text);
+    current_ = std::make_shared<CodeRevision>(initial, nullptr, 1, declarations_, texts, modules::digest(files));
     versions_.emplace(1, current_);
 }
 
@@ -31,6 +36,7 @@ std::shared_ptr<int> LiveCode::retain_async(const std::string& name) {
 
 // 파일 해시와 인터페이스 호환 여부를 확인하고 새 판을 게시한다. 실행 중인 프레임이 가리키는 이전 판은 참조가 남는 동안 보존한다.
 ReloadResult LiveCode::reload(std::string_view expected_hash, const DebugSite* site) {
+    if (linked_) return {"linked", {}, {}};
     if (locked_) return {"replay", {}, {}};
     const auto source = cli::read_file(path_);
     if (!source) return {"unreadable", {}, {}};
@@ -47,7 +53,8 @@ ReloadResult LiveCode::reload(std::string_view expected_hash, const DebugSite* s
             if (it != active_.end() && !it->second.expired()) return {"async", {}, {}};
         }
         const Module& code = *module;
-        auto next = std::make_shared<CodeRevision>(code, std::move(module), current().id + 1, fresh, *source);
+        auto next = std::make_shared<CodeRevision>(code, std::move(module), current().id + 1, fresh,
+                                                   std::vector<std::string_view>{*source}, hash);
         // 실행 중인 디스패치 테이블을 교체하기 전에 예외를 던질 수 있는 모든 작업을 수행한다.
         std::erase_if(versions_, [](const auto& entry) { return entry.second.expired(); });
         versions_.insert_or_assign(next->id, next);
@@ -67,6 +74,9 @@ const char* reload_message(std::string_view status) {
     if (status == "interface") return "declarations, contracts or type layout changed; restart required";
     if (status == "async") return "an edited async function has a live or queued future; retry after it finishes";
     if (status == "replay") return "replay uses a fixed source; start a live debug session to reload";
+    if (status == "linked")
+        return "this program links several source files; hot reload supports single-file programs only, "
+               "so restart the debug session to run edited modules";
     if (status == "stale") return "source changed while preparing the reload; retry";
     if (status == "compile") return "edited source failed checking";
     return "cannot read the edited source";

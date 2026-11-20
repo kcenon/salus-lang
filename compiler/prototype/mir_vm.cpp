@@ -147,13 +147,14 @@ private:
         auto retained = job_image_;
         if (debugger_ && debugger_->live) {
             auto& live = *debugger_->live;
-            const auto& name = origin.functions.at(index).name;
+            const Function& declared = origin.functions.at(index);
             if (!retained) {
                 retained = live.image();
-                lease = live.retain_async(name);
+                lease = live.retain_async(declared.name);
             }
             image = &retained->code;
-            index = retained->functions.at(name);
+            // 가져온 여러 모듈이 같은 이름의 함수를 정의하므로 정의한 파일까지 맞춰 찾는다.
+            index = retained->functions.at({declared.pos.file, declared.name});
             revision = retained->id;
         }
         const Function& fn = image->functions.at(index);
@@ -202,7 +203,7 @@ private:
         std::vector<DebugFrame> stack;
         for (auto frame = frames_.rbegin(); frame != frames_.rend(); ++frame) {
             const Function& fn = *frame->function;
-            DebugFrame entry{frame->debug_id, fn.name, fn.pos, {}, frame->revision};
+            DebugFrame entry{frame->debug_id, fn.name, fn.pos, {}, frame->revision, fn.pos.file};
             Index scope = fn.parameters > 0 && fn.bindings.size() >= fn.parameters ? fn.parameters - 1 : none;
             if (fault && frame->debug_pc != none) {
                 entry.pos = frame == frames_.rbegin() ? *fault : fn.code.at(frame->debug_pc).pos;
@@ -256,7 +257,8 @@ private:
         frame.site = frame.pc;
         if (!debugger_) return;
         out_.flush(); // 지금까지의 프로그램 출력이 정지보다 앞선다.
-        const bool entry = previous.line != inst.pos.line || inst.pos.column <= previous.column;
+        const bool entry = previous.file != inst.pos.file || previous.line != inst.pos.line ||
+                           inst.pos.column <= previous.column;
         debugger_->site({task_, frame.debug_id, frames_.size(), inst.pos, entry, &inst, frame.revision},
                         [this] { return debug_stack(); },
                         [&](const DebugPredicate& predicate) { return test_condition(frame, predicate); });
