@@ -13,9 +13,9 @@ fn record_priority(record: str) -> task::Priority {
 }
 
 export async fn main() {
-    let window = 8;
+    let window: i32 = 8;
     task::scope(async |s| {
-        var outstanding = 0;
+        var outstanding: i32 = 0;
         while true {
             let raw = io::read_line();
             if raw == "" {

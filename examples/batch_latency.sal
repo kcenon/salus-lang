@@ -8,14 +8,11 @@ struct Summary {
 fn summarize(samples: [f64[ms]; 4], threshold: f64[ms]) -> Summary {
     var total = 0[ms];
     var slow: i32 = 0;
-    var index: i32 = 0;
-    while index < samples.len() {
-        let elapsed = samples[index];
+    for elapsed in samples {
         total += elapsed;
         if elapsed >= threshold {
             slow += 1;
         }
-        index += 1;
     }
     Summary { total, slow }
 }

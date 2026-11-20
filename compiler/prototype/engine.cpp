@@ -545,7 +545,7 @@ public:
         const auto& info = analysis_.exprs.at(&expr);
         const auto& t = info.type;
         return MoveFacts{is_owned(t), t.kind == Kind::Struct && t.structure->decl->destructor.has_value(),
-                         t.kind == Kind::Never, info.pattern_exhaustive};
+                         t.kind == Kind::Never, info.pattern_exhaustive, t.length};
     }
 
 private:
@@ -1067,7 +1067,8 @@ private:
             const bool same_context = known->second.i32_context == want_i32 &&
                                       expect == nullptr && !known->second.had_array_context;
             // A loop's result is independent of the surrounding value context.
-            if (same_context || e.kind == Expr::Kind::While || e.kind == Expr::Kind::WhileLet)
+            if (same_context || e.kind == Expr::Kind::While || e.kind == Expr::Kind::WhileLet ||
+                e.kind == Expr::Kind::For)
                 return known->second.type;
         }
         const Type result = resolve_expr(e, scope, want_i32, expect);
@@ -1091,6 +1092,8 @@ private:
             return check_if(e, scope, want_i32, expect);
         case Expr::Kind::While: case Expr::Kind::WhileLet:
             return check_while(e, scope);
+        case Expr::Kind::For:
+            return check_for(e, scope);
         case Expr::Kind::Break: case Expr::Kind::Continue: {
             const bool stop = e.kind == Expr::Kind::Break;
             if (!loop_break_) fail(e.pos, "E_TYPE", std::string(stop ? "`break`" : "`continue`") +
@@ -1337,6 +1340,34 @@ private:
         const Expr& block = e.args.back();
         require_assignable(void_type(), check_expr(block, body), block.pos, "loop body");
         return record(e, !has_break && (always || subject.kind == Kind::Never) ? simple_type(Kind::Never) : void_type());
+    }
+
+    Type check_for(const Expr& e, const Scope& scope) {
+        const Expr& iterable = e.args.front();
+        const Type array = check_expr(iterable, scope);
+        const auto& patterns = e.arms.front().patterns;
+        Type element;
+        if (array.kind == Kind::Array) {
+            element = *array.element;
+        } else if (array.kind == Kind::Never) {
+            element = simple_type(Kind::Int32);
+            infer_pattern_type(element, patterns);
+        } else {
+            fail(iterable.pos, is_protected(array) ? "E_PHI" : "E_TYPE",
+                 "`for` expects a fixed array [T; N], found " + type_text(array));
+        }
+        PatternDomain domain(element);
+        bool reachable = false;
+        const Scope body = check_alternatives(patterns, domain, scope, false, reachable);
+        if (const auto missing = domain.missing()) {
+            fail(patterns.front().pos, "E_MATCH", "refutable for pattern: missing " +
+                 domain.witness(*missing) + ". Use `if let` in the loop body to filter elements");
+        }
+        bool has_break = false;
+        const LoopTarget target(loop_break_, &has_break);
+        const Expr& block = e.args.back();
+        require_assignable(void_type(), check_expr(block, body), block.pos, "loop body");
+        return record(e, array.kind == Kind::Never ? array : void_type());
     }
 
     Type check_pattern_let(const Statement& st, Scope& scope) {
@@ -3176,6 +3207,39 @@ private:
         co_return Value{};
     }
 
+    coop::Routine<Value> eval_for(const Expr& e, Env& env) {
+        const std::size_t base = owned_.size();
+        const Expr& iterable = e.args.front();
+        Value array = co_await eval(iterable, env);
+        adopt_at(base, array);
+        const std::size_t iteration = base + (array.object ? 1 : 0);
+        drain(iteration);
+        const auto& patterns = e.arms.front().patterns;
+        for (std::int32_t i = 0; i < info(iterable).type.length; ++i) {
+            Value item;
+            if (array.object) {
+                item = std::exchange(array.object->slots.at(i), Value{});
+                adopt(item); // Also owns discarded fields until pattern projection completes.
+            } else {
+                item = array.items->at(array.items->size() == 1 ? 0 : i);
+            }
+            Env local{&env, {}};
+            const Pattern* pattern = selected(patterns, item);
+            if (!pattern) throw std::logic_error("checked for pattern did not match");
+            drain(project(*pattern, item, local, iteration, false));
+            try {
+                co_await eval(e.args.back(), local);
+            } catch (LoopJump jump) {
+                drain(iteration);
+                if (jump == LoopJump::Break) break;
+                continue;
+            }
+            drain(iteration);
+        }
+        drain(base);
+        co_return Value{};
+    }
+
     coop::Routine<Value> eval_match(const Expr& e, Env& env) {
         const std::size_t head = owned_.size();
         Value subject = co_await eval(e.args.front(), env);
@@ -3230,6 +3294,7 @@ private:
         }
         case Expr::Kind::Match: case Expr::Kind::IfLet: co_return co_await eval_match(e, env);
         case Expr::Kind::While: case Expr::Kind::WhileLet: co_return co_await eval_while(e, env);
+        case Expr::Kind::For: co_return co_await eval_for(e, env);
         case Expr::Kind::Break: throw LoopJump::Break;
         case Expr::Kind::Continue: throw LoopJump::Continue;
         case Expr::Kind::Block: {

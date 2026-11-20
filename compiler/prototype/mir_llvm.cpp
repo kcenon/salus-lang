@@ -873,7 +873,7 @@ private:
         case Op::RepeatArray:
             make_array(ins);
             return;
-        case Op::IndexArray:
+        case Op::IndexArray: case Op::TakeElement:
             index_array(ins);
             return;
         case Op::MakeStruct:
@@ -1333,13 +1333,18 @@ private:
             return;
         }
         if (owns_type(array_type)) {
-            // Borrowed element: a raw pointer that the frame never drops.
             const std::string cell = owned_cell(handle, position);
             const std::string value = temp();
             line(value + " = load " + llvm_type(shape.element) + ", ptr " + cell);
-            store(ins.dst, shape.element, value);
+            if (ins.op == Op::TakeElement) {
+                line("store ptr null, ptr " + cell);
+                place_owned(ins.dst, shape.element, value);
+            } else {
+                store(ins.dst, shape.element, value); // Borrowed until the receiver is released.
+            }
             return;
         }
+        if (ins.op == Op::TakeElement) invalid("taking an element requires a move-only array");
         const std::string cell = array_at(handle, position);
         const std::string value = temp();
         line(value + " = load " + llvm_type(shape.element) + ", ptr " + cell);

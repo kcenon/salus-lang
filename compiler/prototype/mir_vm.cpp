@@ -615,11 +615,12 @@ private:
             fail("bounds", inst.pos, "array index out of bounds");
         }
         if (const auto* object = std::get_if<ObjectHandle>(&receiver)) {
-            // Borrow the owned element; never move it out.
-            Value element = (*object)->children.at(static_cast<std::size_t>(index));
+            auto& cell = (*object)->children.at(static_cast<std::size_t>(index));
+            Value element = inst.op == Op::TakeElement ? std::exchange(cell, Value{}) : cell;
             store(frame, inst.dst, std::move(element));
             return;
         }
+        if (inst.op == Op::TakeElement) throw std::logic_error("mir::run: taking a Copy array element");
         const auto& array = as<ArrayHandle>(receiver);
         const auto physical = array->elements.size() == 1 ? 0 : static_cast<std::size_t>(index);
         Value element = array->elements.at(physical);
@@ -785,7 +786,7 @@ void Machine::step() {
     case Op::RepeatArray:
         make_array(frame, inst);
         break;
-    case Op::IndexArray:
+    case Op::IndexArray: case Op::TakeElement:
         index_array(frame, inst);
         break;
     case Op::MakeStruct:

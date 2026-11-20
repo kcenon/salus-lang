@@ -180,7 +180,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(self.run_cli().returncode, 0)
         failed = self.run_cli("--syntax")
         self.assertEqual(failed.returncode, 1)
-        self.assertIn("examples/batch_latency.sal:14:18: design-syntax:", failed.stdout)
+        self.assertIn("examples/batch_latency.sal:12:18: design-syntax:", failed.stdout)
 
     def test_physical_columns_include_quote_list_unicode_and_hoisted_import(self):
         rows = ["\ufeff# 작문", "> - ~~~salus", ">   let 값 = 0;", ">   import std.io;",

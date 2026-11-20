@@ -2330,6 +2330,51 @@ fn main() { io::println(f(7)); }''', "3\n")
         self.assertIn("ratio: f64[1] = 0.25", debug.stderr)
         self.assertEqual(debug.stdout, "50 %\n")
 
+    def test_array_for_checks_patterns_types_and_ownership(self):
+        for body, code in (
+            ("for x in 3 {}", "E_TYPE"),
+            ('for x in Phi::new("redacted") {}', "E_PHI"),
+            ('for x in [Phi::new("redacted")] { io::println(x); }', "E_PHI"),
+            ("for true in [true, false] {}", "E_MATCH"),
+            ("for x in [true] { x = false; }", "E_TYPE"),
+            ("for x in [true] { 3 }", "E_TYPE"),
+            ("for x in [true] {} io::println(x);", "E_NAME"),
+            ('for x in ["a"] { task::scope(async |s| { break; }).await; }', "E_TYPE"),
+            ("for _ in { break; [true] } {}", "E_TYPE"),
+            ("for await x in [true] {}", "E_SYNTAX"),
+            ("for x if true in [true] {}", "E_SYNTAX"),
+        ):
+            with self.subTest(body=body):
+                self.reject(program(body), code)
+        prefix = 'module moved; struct G; fn take(g: G) {} fn main() { '
+        self.reject(prefix + 'let xs = [G {}]; for g in xs { take(g); } io::println(xs.len()); }', "E_MOVE")
+        self.reject(prefix + 'let g = G {}; for _ in [true; 2] { take(g); } }', "E_MOVE")
+        self.valid(prefix + 'let g = G {}; for _ in [true; 0] { take(g); } '
+                   'for _ in [true; 1] { take(g); } }', "")
+        self.reject(prefix + 'let g = G {}; for _ in [true; 1] { take(g); } take(g); }', "E_MOVE")
+
+    def test_windowed_job_counters_preserve_integer_checks(self):
+        source = (ROOT / "examples/windowed_jobs.sal").read_text()
+        for previous, fractional in (("= 8;", "= 8.5;"), ("outstanding += 1;", "outstanding += 0.5;")):
+            with self.subTest(previous=previous):
+                self.assertIn(previous, source)
+                self.reject(source.replace(previous, fractional), "E_TYPE")
+
+    def test_array_for_repl_navigation_and_debug_visible_values(self):
+        source = (ROOT / "examples/batch_latency.sal").read_text()
+        index = self.inspect(source)
+        decl = next(i for i,s in enumerate(index["symbols"]) if s["detail"] == "elapsed: f64[ms]")
+        self.assertEqual(sum(o.get("symbol") == decl for o in index["occurrences"]), 3)
+        run = self.repl('for n in [1, 2] { io::println(n); }\n:quit\n')
+        self.assertEqual((run.returncode, run.stdout.splitlines()), (0, ["1", "2"]))
+        self.write("module debug;\nfn main() {\n    for n in [2, 4] {\n        io::println(n);\n    }\n}\n")
+        debug = subprocess.run([str(BINARY), "debug", str(self.source)], input="b 3\nb 4\n" + "c\nlocals\n" * 6,
+                               text=True, capture_output=True, timeout=10)
+        self.assertEqual(debug.returncode, 0, debug)
+        self.assertEqual(debug.stderr.count("[breakpoint]"), 5, debug.stderr)
+        self.assertIn("n: f64 = 2", debug.stderr)
+        self.assertIn("n: f64 = 4", debug.stderr)
+
     def test_while_loops_check_heads_bodies_and_jump_boundaries(self):
         for stmt, code, detail in [
             ("break;", "E_TYPE", "enclosing loop"), ("continue;", "E_TYPE", "enclosing loop"),

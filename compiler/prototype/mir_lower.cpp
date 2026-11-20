@@ -305,14 +305,18 @@ private:
         return none;
     }
 
+    Index loop_site(Position pos) {
+        const Index head = fn_.code.size();
+        // A standalone statement already has a site with these bindings.
+        if (debug_ && head && fn_.code.back().op == Op::Site && fn_.code.back().pos == pos &&
+            fn_.code.back().target == visible_) return head - 1;
+        site(pos);
+        return head;
+    }
+
     Index while_loop(const Expr& e, Scope& scope) {
         const Index base = active_.size();
-        Index head = fn_.code.size();
-        // A statement already has a site. Re-enter that site on each test,
-        // including the final one, with the bindings visible before the loop.
-        if (debug_ && head && fn_.code.back().op == Op::Site && fn_.code.back().pos == e.pos &&
-            fn_.code.back().target == visible_) --head;
-        else site(e.pos);
+        const Index head = loop_site(e.pos);
         LoopTargets targets{base, head, {}};
         LoopTargets* outer = std::exchange(loop_, &targets);
         const bool patterned = e.kind == Expr::Kind::WhileLet;
@@ -351,6 +355,65 @@ private:
         active_.resize(base);
         loop_ = outer;
         live_ = falls_through || !targets.exits.empty();
+        return none;
+    }
+
+    Index for_loop(const Expr& e, Scope& scope) {
+        loop_site(e.pos);
+        const Expr& iterable = e.args.front();
+        const auto& array_type = analysis_.exprs.at(&iterable).type;
+        if (array_type.kind == detail::Kind::Never) return expression(iterable, scope);
+
+        const Index base = active_.size();
+        const Index array = slot(types_.lower(array_type, iterable.pos));
+        const Index iteration = active_.size();
+        const Index value = expression(iterable, scope);
+        if (!live_) { active_.resize(base); return none; }
+        copy(array, value, iterable.pos);
+        close(iteration, iterable.pos); // Only the snapshot outlives the iterable expression.
+
+        const Index index = slot(Type::I32), end = slot(Type::I32), one = slot(Type::I32);
+        fn_.code[append(Op::Integer, e.pos, index)].integer = 0;
+        fn_.code[append(Op::Integer, e.pos, end)].integer = array_type.length;
+        fn_.code[append(Op::Integer, e.pos, one)].integer = 1;
+        // The statement site precedes iterable evaluation. On the back edge revisit
+        // that source position without evaluating the iterable or stopping twice.
+        const Index enter = debug_ ? append(Op::Jump, e.pos) : none;
+        const Index head = fn_.code.size();
+        site(e.pos);
+        if (enter != none) fn_.code[enter].target = fn_.code.size();
+        const Index test = compare_branch(index, end, e.pos, "<");
+        fn_.code[test].target = fn_.code.size();
+
+        LoopTargets targets{iteration, head, {}};
+        LoopTargets* outer = std::exchange(loop_, &targets);
+        {
+            const Visible restore(visible_);
+            Scope body{&scope, {}};
+            const auto& patterns = e.arms.front().patterns;
+            const auto slots = binding_slots(patterns.front());
+            const Index temps = active_.size();
+            const auto element_type = types_.lower(*array_type.element, e.pos);
+            const Index item = slot(element_type);
+            append(types_.owns(element_type) ? Op::TakeElement : Op::IndexArray, e.pos, item, {array, index});
+            // Advance before the body so continue takes the next element. index < end <= INT32_MAX.
+            fn_.code[append(Op::Binary, e.pos, index, {index, one})].text = "+";
+            const Index tag = pattern_tag(*array_type.element, item, e.pos);
+            project(patterns, slots, item, tag, false);
+            close(temps, e.pos);
+            publish_bindings(patterns.front(), slots, body);
+            expression(e.args.back(), body);
+            if (live_) {
+                drop_from(iteration, e.pos);
+                fn_.code[append(Op::Jump, e.pos)].target = head;
+            }
+        }
+        loop_ = outer;
+        fn_.code[test].otherwise = fn_.code.size();
+        for (Index jump : targets.exits) fn_.code[jump].target = fn_.code.size();
+        active_.resize(iteration);
+        live_ = true;
+        close(base, e.pos); // Drops unvisited move-only elements on break or exhaustion.
         return none;
     }
 
@@ -497,10 +560,13 @@ private:
     }
 
     Index pattern_tag(const Expr& init, Index subject) {
-        const auto& t = analysis_.exprs.at(&init).type;
+        return pattern_tag(analysis_.exprs.at(&init).type, subject, init.pos);
+    }
+
+    Index pattern_tag(const detail::Type& t, Index subject, Position pos) {
         if (t.kind != detail::Kind::Struct || t.structure->variants.empty()) return subject;
         const Index tag = slot(Type::I32);
-        fn_.code[append(Op::Field, init.pos, tag, {subject})].target = 0;
+        fn_.code[append(Op::Field, pos, tag, {subject})].target = 0;
         return tag;
     }
 
@@ -712,6 +778,7 @@ private:
         }
         case K::If: return branch(e, scope, type);
         case K::While: case K::WhileLet: return while_loop(e, scope);
+        case K::For: return for_loop(e, scope);
         case K::Break: case K::Continue: return loop_jump(e);
         case K::Match: case K::IfLet: return match(e, scope, type);
         case K::Await: return expression(e.args.front(), scope);

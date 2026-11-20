@@ -342,7 +342,7 @@ class VerificationCLI(unittest.TestCase):
         self.assertIn("task=3 job-start priority=Low", failed[0]["detail"])
 
     def test_window_limit_is_checked_even_if_all_results_arrive_in_order(self):
-        self.replace("examples/windowed_jobs.sal", "let window = 8;", "let window = 9;")
+        self.replace("examples/windowed_jobs.sal", "let window: i32 = 8;", "let window: i32 = 9;")
         report = self.report(code=1)
         failed = [case for case in report["cases"] if case["status"] == "failed"]
         self.assertEqual([case["id"] for case in failed], ["windowed-cpu-jobs"])

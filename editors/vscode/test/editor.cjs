@@ -1258,6 +1258,10 @@ async function run() {
   await replace(channel);
   await until("valid async channel program", () => diagnostics().length === 0);
   const jobs = fs.readFileSync(path.join(repo, "examples/cpu_jobs.sal"), "utf8");
+  await replace(jobs.replace("in tile {", "in true {"));
+  await until("array for diagnostic on the iterable", () => diagnostics().some(d => d.message.includes("expects a fixed array")));
+  const iterable = diagnostics().find(d => d.message.includes("expects a fixed array")).range.start;
+  assert.ok(doc.lineAt(iterable.line).text.slice(iterable.character).startsWith("true"));
   await replace(jobs.replace("task::Priority::High", "task::Priority::Urgent"));
   await until("invalid CPU job priority", () => diagnostics().some(d => d.message.includes("unknown job priority")));
   await replace(jobs);

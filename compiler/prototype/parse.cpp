@@ -31,6 +31,7 @@
 //               | expr ';'
 //               | ifexpr [ ';' ]            (standalone 'if' needs no ';')
 //               | whileexpr [ ';' ]         (standalone 'while' needs no ';')
+//               | forexpr [ ';' ]           (standalone 'for' needs no ';')
 //               | blockexpr [ ';' ]         (standalone '{ ... }' needs no ';',
 //                                            unless a postfix/operator follows)
 //   binding    := 'let' | 'var'             ('var' applies to every name in the pattern)
@@ -68,7 +69,7 @@
 //               | path '{' [ init { ',' init } [ ',' ] ] '}'    (struct literal, or a
 //                                                 record variant when qualified)
 //               | 'self' | 'true' | 'false' | ifexpr | matchexpr | blockexpr | '(' expr ')'
-//               | whileexpr | 'break' | 'continue'
+//               | whileexpr | forexpr | 'break' | 'continue'
 //                 ('break' takes no value: a token that could begin one, except
 //                  a '{' that opens the block after a cond, is rejected)
 //               | '[' args ']' | '[' expr ';' length ']'
@@ -77,6 +78,7 @@
 //   blockexpr  := block
 //   ifexpr     := 'if' ( cond | 'let' let-pats '=' cond ) block [ 'else' ( block | ifexpr ) ]
 //   whileexpr  := 'while' ( cond | 'let' let-pats '=' cond ) block
+//   forexpr    := 'for' let-pats 'in' cond block
 //   let-pats   := let-pat { '|' let-pat }   (no guards)
 //   let-pat    := pattern | ident           (a bare name binds the whole value)
 //   matchexpr  := 'match' cond '{' { pattern { '|' pattern } [ 'if' expr ] '=>' expr [ ',' ] } '}'
@@ -955,7 +957,7 @@ private:
 
     // Saves, sets and restores whether a struct literal `Name { ... }` may
     // start at the current nesting level.  Only the unparenthesised head of an
-    // 'if', 'match' or 'while' forbids them; every delimited sub-expression
+    // 'if', 'match', 'while' or 'for' forbids them; every delimited sub-expression
     // re-allows them.
     class LiteralScope {
     public:
@@ -1495,6 +1497,7 @@ private:
         const bool starts_with_if = is_word("if");
         const bool starts_with_match = is_word("match");
         const bool starts_with_while = is_word("while");
+        const bool starts_with_for = is_word("for");
         const bool starts_with_brace = is_punct("{");
         stmt.values.push_back(parse_expression());
         if (is_punct(";")) {
@@ -1508,14 +1511,15 @@ private:
             body.push_back(std::move(stmt));
             return true;
         }
-        // A standalone 'if', 'match', 'while' or block needs no ';' before the
-        // next statement, but only when nothing (postfix, operator, cast) was
-        // applied to it.
+        // A standalone 'if', 'match', 'while', 'for' or block needs no ';'
+        // before the next statement, but only when nothing (postfix, operator,
+        // cast) was applied to it.
         if ((starts_with_if && (stmt.values.front().kind == Expr::Kind::If ||
                                 stmt.values.front().kind == Expr::Kind::IfLet)) ||
             (starts_with_match && stmt.values.front().kind == Expr::Kind::Match) ||
             (starts_with_while && (stmt.values.front().kind == Expr::Kind::While ||
                                    stmt.values.front().kind == Expr::Kind::WhileLet)) ||
+            (starts_with_for && stmt.values.front().kind == Expr::Kind::For) ||
             (starts_with_brace && stmt.values.front().kind == Expr::Kind::Block)) {
             stmt.kind = Statement::Kind::Expression;
             body.push_back(std::move(stmt));
@@ -1843,6 +1847,35 @@ private:
         return node;
     }
 
+    // Parses `for pattern in iterable { ... }`.  The pattern follows the
+    // let / while-let rules (bare binder, '_', alternatives, no guard); the
+    // iterable is a condition head, so its '{' opens the body.  Whether the
+    // pattern is irrefutable and the iterable a fixed array is the checker's
+    // concern.  'for await' is grammatical but outside the running prototype.
+    Expr parse_for() {
+        const Position pos = cur_.pos;
+        DepthGuard guard(*this, pos);
+        advance();  // 'for'
+        if (is_word("await")) {
+            syntax_error(cur_.pos, "'for await' (asynchronous iteration) is not supported in this "
+                                   "prototype; iterate a fixed array with 'for pattern in array'");
+        }
+        Expr node = make_node(Expr::Kind::For, pos, {});
+        auto patterns = parse_alternatives(true);
+        reject_pattern_guard("a for loop");
+        if (!is_word("in")) unexpected("'in' after the for pattern");
+        advance();  // 'in'
+        node.arms.push_back(MatchArm{std::move(patterns), std::nullopt, 1});
+        {
+            LiteralScope scope(*this, false); // The brace after the head opens the body.
+            node.args.push_back(parse_expression());
+        }
+        if (!is_punct("{")) unexpected("'{' to open the for block");
+        node.args.push_back(parse_block_expr("for block"));
+        seal(node);
+        return node;
+    }
+
     // Parses a bare 'break' or 'continue' leaf.  Whether it sits inside a loop
     // is the checker's concern.
     Expr parse_jump() {
@@ -1850,7 +1883,7 @@ private:
         Expr node = make_node(is_break ? Expr::Kind::Break : Expr::Kind::Continue, cur_.pos, {});
         advance();
         if (is_break && begins_break_value()) {
-            syntax_error(cur_.pos, "a while loop takes a bare 'break' without a value");
+            syntax_error(cur_.pos, "a loop takes a bare 'break' without a value");
         }
         return node;
     }
@@ -1870,7 +1903,8 @@ private:
             case Tok::Ident:
                 return !is_reserved(cur_.text) || cur_.text == "true" || cur_.text == "false" ||
                        cur_.text == "self" || cur_.text == "if" || cur_.text == "match" ||
-                       cur_.text == "while" || cur_.text == "break" || cur_.text == "continue";
+                       cur_.text == "while" || cur_.text == "for" || cur_.text == "break" ||
+                       cur_.text == "continue";
             case Tok::Punct:
                 return is_punct("(") || is_punct("[") || is_punct("-") || is_punct("!") ||
                        (is_punct("{") && allow_struct_literal_);
@@ -2283,6 +2317,7 @@ private:
                 }
                 if (cur_.text == "if" || cur_.text == "while") return parse_conditional();
                 if (cur_.text == "match") return parse_match();
+                if (cur_.text == "for") return parse_for();
                 if (cur_.text == "break" || cur_.text == "continue") return parse_jump();
                 if (cur_.text == "self") {
                     // The checker decides where 'self' is in scope.

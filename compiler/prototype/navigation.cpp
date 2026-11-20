@@ -192,7 +192,7 @@ private:
     }
     void expression(const Expr& e, const Scope& scope, int parent) {
         using K = Expr::Kind;
-        if (e.kind == K::Match || e.kind == K::IfLet || e.kind == K::WhileLet) {
+        if (e.kind == K::Match || e.kind == K::IfLet || e.kind == K::WhileLet || e.kind == K::For) {
             expression(e.args.front(), scope, parent);
             for (const MatchArm& arm : e.arms) {
                 Scope local_scope{&scope, {}};

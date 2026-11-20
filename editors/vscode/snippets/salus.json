@@ -37,6 +37,11 @@
     "description": "값을 다시 대입할 수 있는 지역 변수를 선언합니다.",
     "body": ["var ${1:count}: ${2:i32} = ${3:0};$0"]
   },
+  "Salus array iteration": {
+    "prefix": "sal-for",
+    "description": "고정 길이 배열의 원소를 차례로 처리합니다.",
+    "body": ["for ${1:item} in ${2:items} {", "\t$0", "}"]
+  },
   "Salus while": {
     "prefix": "sal-while",
     "description": "조건을 매번 확인하는 반복문을 삽입합니다.",

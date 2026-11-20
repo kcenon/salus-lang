@@ -60,7 +60,7 @@ struct StructShape {
 enum class Op {
     Integer, Float, Boolean, String, Copy, Bind, Unary, Binary, ToFloat,
     Scale, Protect, MakePoint, AffineFlip, ApplyAffine, Distance,
-    MakeArray, RepeatArray, IndexArray, MakeStruct, Field, TakeField, Drop,
+    MakeArray, RepeatArray, IndexArray, TakeElement, MakeStruct, Field, TakeField, Drop,
     ChannelNew, Send, Receive, ScopeOpen, TimedOpen, ScopeJoin, ScopeClose, Spawn, SpawnJob, NextJob,
     ClockNow, SleepUntil, AtomicNew, AtomicLoad, AtomicStore, JumpExpired, JumpCancelled, CancelReturn,
     Call, Print, Format, Audit, Guard, Branch, Jump, Return,
@@ -72,7 +72,7 @@ enum class Op {
 // target instruction indices within the same function. No AST is retained.
 // Copy and Bind transfer move-only values and clear the source. MakeStruct
 // receives fields in declaration order after their expressions have run.
-// Field and IndexArray borrow owned children, TakeField removes a field.
+// Field and IndexArray borrow owned children; TakeField and TakeElement move them out.
 // Spawn and SpawnJob take a scope followed by captured arguments. SpawnJob has one
 // additional, final priority operand. NextJob takes the scope
 // and yields the i32 result of its earliest uncollected SpawnJob.

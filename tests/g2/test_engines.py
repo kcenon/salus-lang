@@ -266,6 +266,79 @@ async fn main() {
         self.check_effects(src, ["audit:entry", "audit:round1", "audit:round2", "audit:round3",
                                  "false", "ready", "audit:ready", "false", "refilled", "audit:refilled"])
 
+    def test_array_for_snapshot_order_nested_jumps_and_compact_repeats(self):
+        source = '''module iteration;
+fn mark(n: i32) -> i32 { io::println(n); n }
+fn main() {
+    var xs: [i32; 3] = [1, 2, 3];
+    for n in xs {
+        xs = [9; 3];
+        if n == 2 { continue; }
+        io::println(n);
+    }
+    io::println(xs[0]);
+    for _ in [mark(77); 0] { assert(false); }
+    for n in [mark(11); 2147483647] { io::println(n); break; }
+    for row in [[4, 5], [6, 7]] {
+        for n in row { if n == 5 { break; } io::println(n); }
+    }
+    for n in [8, 9] {
+        for _ in { if n == 8 { continue; }; [true] } { io::println(n); }
+    }
+}'''
+        self.compare(source, "1\n3\n9\n77\n11\n11\n4\n6\n7\n9\n", "unit")
+
+    def test_array_for_moves_each_pattern_and_drops_unvisited_suffix(self):
+        source = GUARDS + '''
+enum Row { A(Guard, Guard), B { extra: Guard, value: Guard } }
+fn items() -> [Row; 3] {
+    trace::audit("source");
+    [Row::A(make("a"), make("discard-a")),
+     Row::B { extra: make("discard-b"), value: make("b") },
+     Row::A(make("c"), make("discard-c"))]
+}
+fn pick() -> Guard {
+    for item in [make("keep"), make("suffix")] { return item; }
+    make("fallback")
+}
+fn main() {
+    for Row::A(item, _) | Row::B { value: item, .. } in items() {
+        io::println(item.label);
+        if item.label == "a" { continue; }
+        break;
+    }
+    for _ in [make("empty"); 0] { assert(false); }
+    let chosen = pick();
+    io::println(chosen.label);
+}'''
+        self.check_effects(source, ["audit:source", "audit:discard-a", "a", "audit:a",
+                                    "audit:discard-b", "b", "audit:b", "audit:discard-c", "audit:c",
+                                    "audit:empty", "audit:suffix", "keep", "audit:keep"])
+
+    def test_array_for_panic_and_timed_cancellation_release_owners(self):
+        source = GUARDS + '''
+fn main() {
+    for item in [make("first"), make("second"), make("third")] {
+        let local = make("body");
+        io::println(item.label);
+        assert(false);
+    }
+}'''
+        self.check_effects(source, ["first", "audit:body", "audit:first", "audit:third", "audit:second"],
+                           ("assert(false)", "assertion failed"))
+        timed = GUARDS + '''
+async fn main() {
+    let done = task::timeout_at(2, async |s| {
+        for item in [make("first"), make("second")] {
+            io::println(item.label);
+            time::sleep_until(3).await;
+            io::println("late");
+        }
+    }).await;
+    io::println(done);
+}'''
+        self.check_effects(timed, ["first", "audit:first", "audit:second", "false"])
+
     def test_while_loops_release_subjects_and_locals_on_every_edge(self):
         source = GUARDS + '''enum Row { End(Guard), Data(Guard, Guard) }
 fn next(c: AtomicI32, limit: i32) -> Row {

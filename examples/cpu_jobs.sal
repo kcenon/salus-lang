@@ -1,11 +1,9 @@
 module experiment.cpu_jobs;
 
 fn tile_total(tile: [i32; 4]) -> i32 {
-    var index: i32 = 0;
     var total: i32 = 0;
-    while index < tile.len() {
-        total += tile[index];
-        index += 1;
+    for value in tile {
+        total += value;
     }
     total
 }

@@ -234,6 +234,9 @@ private:
         case K::While: case K::WhileLet:
             while_loop(e);
             break;
+        case K::For:
+            for_loop(e);
+            break;
         case K::Break: case K::Continue: {
             State& edge = e.kind == K::Break ? loop_->exits : loop_->repeats;
             edge = merge(std::move(edge), state_);
@@ -296,16 +299,11 @@ private:
     }
 
     void while_loop(const Expr& e) {
-        State header = state_;
-        const int first_local = static_cast<int>(bindings_.size());
         const Expr& head = e.args.front();
         const bool patterned = e.kind == Expr::Kind::WhileLet;
         const bool constant = !patterned && head.kind == Expr::Kind::Boolean;
         const bool always = patterned ? facts_(head).pattern_exhaustive : constant && head.text == "true";
-        for (;;) {
-            LoopFlow flow;
-            LoopFlow* outer = std::exchange(loop_, &flow);
-            state_ = header;
+        analyze_loop(e, true, [&](LoopFlow& flow) {
             expr(head, Mode::Move);
             if (!always && state_.live) flow.exits = state_;
             if (!constant || always) {
@@ -313,12 +311,37 @@ private:
                 else expr(e.args.back(), Mode::Move);
                 if (state_.live) flow.repeats = merge(std::move(flow.repeats), state_);
             }
+        });
+    }
+
+    void for_loop(const Expr& e) {
+        const Expr& iterable = e.args.front();
+        expr(iterable, Mode::Move); // Consume the array once, in the enclosing context.
+        const auto length = facts_(iterable).array_length;
+        if (!state_.live || length == 0) return;
+        analyze_loop(e, length > 1, [&](LoopFlow& flow) {
+            arm_expression(e.arms.front(), e.args.back(), false);
+            flow.repeats = merge(std::move(flow.repeats), state_);
+            // Every normal or continue edge can be the end of the last iteration.
+            flow.exits = merge(std::move(flow.exits), flow.repeats);
+        });
+    }
+
+    template<class Step>
+    void analyze_loop(const Expr& e, bool can_repeat, Step step) {
+        State header = state_;
+        const int first_local = static_cast<int>(bindings_.size());
+        for (;;) {
+            LoopFlow flow;
+            LoopFlow* outer = std::exchange(loop_, &flow);
+            state_ = header;
+            step(flow);
             loop_ = outer;
             bindings_.resize(first_local);
             flow.repeats.moved.erase(flow.repeats.moved.lower_bound(first_local), flow.repeats.moved.end());
             flow.exits.moved.erase(flow.exits.moved.lower_bound(first_local), flow.exits.moved.end());
             State next = merge(header, flow.repeats);
-            if (next.moved == header.moved) {
+            if (!can_repeat || next.moved == header.moved) {
                 state_ = std::move(flow.exits);
                 return;
             }
