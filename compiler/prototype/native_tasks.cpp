@@ -90,16 +90,34 @@ salus::Position located(std::int32_t file, std::int32_t line, std::int32_t col) 
 struct Sources {
     const char* const* paths;
     std::int32_t count;
-    const char* of(const salus::Position& pos) const {
-        return pos.file < static_cast<std::uint32_t>(std::max(count, 1)) ? paths[pos.file] : paths[0];
+    std::uint32_t index(const salus::Position& pos) const {
+        return pos.file < static_cast<std::uint32_t>(std::max(count, 1)) ? pos.file : 0;
     }
+    const char* of(const salus::Position& pos) const { return paths[index(pos)]; }
 };
+
+using LegacyHit = void (*)(const char*, std::int32_t, std::int32_t);
+using LocatedHit = void (*)(const char*, const char*, std::int32_t, std::int32_t, std::int32_t);
+
+// 스케줄러 관찰자다. 이전 ABI의 훅은 행·열만 받고, 위치 인식 훅은 그 위치의 파일 번호와 경로를 함께 받는다.
+salus::coop::TaskHit legacy_observer(LegacyHit hit) {
+    if (!hit) return {};
+    return [hit](const char* point, salus::Position pos) { hit(point, pos.line, pos.column); };
+}
+
+salus::coop::TaskHit located_observer(LocatedHit hit, Sources sources) {
+    if (!hit) return {};
+    return [hit, sources](const char* point, salus::Position pos) {
+        const auto file = sources.index(pos);
+        hit(point, sources.paths[file], static_cast<std::int32_t>(file), pos.line, pos.column);
+    };
+}
 
 // 세 진입 래퍼(기본, 선택한 스케줄 경로, 재생 지문)의 공통 구현이다. 진단은 그 위치의 파일 경로로 보고한다.
 int run_tasks(int argc, const char* const* argv, std::int32_t (*entry)(), Sources sources, std::int32_t line,
-              std::int32_t col, std::int32_t order, std::int32_t trace,
-              void (*hit)(const char*, std::int32_t, std::int32_t), void (*result)(std::int32_t),
-              const char* default_path, const char* fingerprint_text) {
+              std::int32_t col, std::int32_t order, std::int32_t trace, salus::coop::TaskHit observe,
+              void (*result)(std::int32_t), const char* default_path, const char* fingerprint_text) {
+    const bool hit = static_cast<bool>(observe);
     salus::RunOptions options;
     options.child_first = order == 1;
     options.newest_first = order == 2;
@@ -192,8 +210,6 @@ int run_tasks(int argc, const char* const* argv, std::int32_t (*entry)(), Source
             fixed.str(std::move(*bytes));
             options.input = &fixed;
         }
-        salus::coop::TaskHit observe;
-        if (hit) observe = [hit](const char* point, salus::Position pos) { hit(point, pos.line, pos.column); };
         int value;
         try {
             value = StackTasks::run(options, std::move(observe), {line, col}, entry);
@@ -390,8 +406,19 @@ int salus_tasks_main_sources(int argc, const char* const* argv, std::int32_t (*e
                              std::int32_t count, std::int32_t line, std::int32_t col, std::int32_t order,
                              std::int32_t trace, void (*hit)(const char*, std::int32_t, std::int32_t),
                              void (*result)(std::int32_t), const char* default_path, const char* fingerprint_text) {
-    return run_tasks(argc, argv, entry, {sources, count}, line, col, order, trace, hit, result, default_path,
-                     fingerprint_text);
+    return run_tasks(argc, argv, entry, {sources, count}, line, col, order, trace, legacy_observer(hit), result,
+                     default_path, fingerprint_text);
+}
+
+// --trace-mir로 방출한 다중 파일 프로그램의 진입 래퍼다. salus_tasks_main_sources와 인수가 같고, 적중 훅만
+// salus_hit_at 모양(지점, 경로, 파일 번호, 행, 열)이다. 경로는 sources 표의 항목을 그대로 넘긴다.
+int salus_tasks_main_located(int argc, const char* const* argv, std::int32_t (*entry)(), const char* const* sources,
+                             std::int32_t count, std::int32_t line, std::int32_t col, std::int32_t order,
+                             std::int32_t trace, LocatedHit hit, void (*result)(std::int32_t),
+                             const char* default_path, const char* fingerprint_text) {
+    const Sources table{sources, count};
+    return run_tasks(argc, argv, entry, table, line, col, order, trace, located_observer(hit, table), result,
+                     default_path, fingerprint_text);
 }
 
 // 이전에 방출된 LLVM 모듈과 단일 파일 프로그램이 사용하는 진입 ABI를 보존한다.

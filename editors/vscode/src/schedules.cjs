@@ -1,7 +1,8 @@
 const { execFile } = require("node:child_process");
 const path = require("node:path");
 const vscode = require("vscode");
-const { readConfigPath, makeProfile, saveRecord, removeRecord, profiles } = require("./replay-profiles.cjs");
+const { readConfigPath, validReportPath, reportFileName, makeProfile, saveRecord, removeRecord, profiles } =
+  require("./replay-profiles.cjs");
 
 const validFingerprint = value => typeof value === "string" && value.length === 132 && /^v1\.[0-9a-f]{64}\.[0-9a-f]{64}$/.test(value);
 
@@ -36,9 +37,19 @@ function resolveSchedule(config, folder, program) {
 const upgrade = "재현 구성을 저장하려면 Salus 실행 파일을 0.9.0 이상으로 갱신하세요.";
 
 // 로컬 모듈을 연결한 프로그램의 보고서는 linked를 담는다. 단일 소스 보고서에는 이 필드가 없다.
+// UTF-8이 아닌 경로가 있을 때만 hexSources가 그 sources 항목의 번호를 오름차순으로 담는다.
 function validLinked(linked) {
-  return linked === undefined || (linked?.debugger === false && Array.isArray(linked.sources) &&
-    linked.sources.length > 1 && linked.sources.every(file => typeof file === "string" && file.length > 0));
+  if (linked === undefined) return true;
+  const hex = linked?.hexSources;
+  return linked.debugger === false && Array.isArray(linked.sources) && linked.sources.length > 1 &&
+    (hex === undefined || (Array.isArray(hex) && hex.length > 0 &&
+      hex.every((n, i) => Number.isSafeInteger(n) && n >= 0 && n < linked.sources.length && (i === 0 || n > hex[i - 1])))) &&
+    linked.sources.every((file, i) => validReportPath(file, hex?.includes(i) ? "hex" : undefined));
+}
+
+function validFailureFile(failure, linked) {
+  if (failure.file === undefined) return !linked && failure.fileEncoding === undefined;
+  return validReportPath(failure.file, failure.fileEncoding);
 }
 
 function search(target, args, signal, fingerprint, saving) {
@@ -60,8 +71,7 @@ function search(target, args, signal, fingerprint, saving) {
                 (o.result === null || Number.isInteger(o.result)) && Number.isSafeInteger(o.runs) && o.runs > 0) ||
               !validLinked(report.linked) ||
               (status === "panic" && (!validPath(report.failure?.schedulePath) || !Number.isSafeInteger(report.failure.line) ||
-                (report.failure.file !== undefined && typeof report.failure.file !== "string") ||
-                (report.linked && typeof report.failure.file !== "string")))) {
+                !validFailureFile(report.failure, report.linked !== undefined)))) {
             throw new Error();
           }
           resolve(report);
@@ -100,7 +110,8 @@ async function exploreSchedules(target, directory, save = false, replay = undefi
   const failed = report.status === "panic";
   const linked = report.linked !== undefined;
   // 연결한 프로그램의 패닉은 실패한 파일 이름을 함께 보여 준다. 행 번호가 어느 파일의 것인지 분명해야 한다.
-  const where = report.failure?.file ? path.basename(report.failure.file) + " " : "";
+  // UTF-8이 아닌 경로 바이트("fileEncoding":"hex")는 16진 문자열 대신 원래 이름에 \xNN을 섞어 보여 준다.
+  const where = report.failure?.file ? reportFileName(report.failure.file, report.failure.fileEncoding) + " " : "";
   if (failed) items.unshift({
     label: `런타임 패닉 · ${where}${report.failure.line}행`, detail: report.failure.schedulePath, panic: true, line: report.failure.line
   });

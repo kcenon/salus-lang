@@ -186,15 +186,37 @@ examples/modules/dose/pump.sal:38:20: [E_RUNTIME] channel capacity must be posit
 
 가져온 모듈은 서로 독립인 선언을 함께 둘 수 있다. 쓰지 않는 `export struct`·`export enum`이나 `async fn` 도우미가 있어도 같은 모듈의 스칼라 `export fn`은 세 실행 방식에서 실행되며, 모든 함수 본문은 쓰이지 않아도 타입 검사를 받는다. 다른 모듈의 `async fn`은 `util::fetch(1).await`처럼 부를 수 있다. 제한은 실제로 지원하지 않는 사용 위치에서만 보고한다.
 
+#### 연결한 프로그램의 MIR 적중 추적
+
+`run --engine mir`, `build`, `emit-llvm`의 `--trace-mir`는 로컬 모듈을 연결한 프로그램(직접 준 파일과 `.salproj` 모두)에서 적중마다 파일을 함께 적는다. 표준 오류의 한 줄은 `hit ` 뒤에 한 줄짜리 JSON 객체가 오는 형식이며, 필드는 `point`, `file`, `path`, `line`, `column` 순서다. `file`은 연결 순서의 번호로 시작 소스가 0이고, 가져온 모듈은 import를 깊이 우선으로 처음 만난 순서대로 1부터 센다. 이 순서는 탐색 보고서의 `linked.sources`와 같다. `path`는 같은 위치의 실행 오류 진단이 쓰는 경로 그대로다. 상대 경로로 실행하면 상대 경로, `.salproj`로 실행하면 프로젝트가 정한 절대 경로가 된다. 경로의 따옴표·역슬래시·줄바꿈 같은 제어 문자는 JSON 이스케이프로 쓰고, 콜론·공백과 그 밖의 UTF-8 문자는 문자열 안에 그대로 둔다. 다만 `path`의 U+0085·U+2028·U+2029는 `\u0085`·`\u2028`·`\u2029`로 쓴다. 디코드한 경로는 원래 이름과 같고, 이 문자를 줄 끝으로 보는 도구(Python `str.splitlines()` 등)도 적중 하나를 한 줄로 읽는다. 따라서 줄 자체는 JSON이 아니고, 앞의 `hit ` 네 글자를 뗀 나머지가 늘 유효한 JSON 객체 하나다. 적중은 LF로 끝나므로 표준 오류는 LF로 나누어 읽는다. 같은 경로를 담은 진단 같은 사람용 줄에는 세 문자가 그대로 남는다. 파일 시스템이 UTF-8이 아닌 경로 바이트를 허용하면 `path`에 바이트의 소문자 16진 표기를 넣고 `"pathEncoding":"hex"`를 덧붙인다. 이 필드는 그때만 나온다.
+
+```sh
+compiler/prototype/build/salus run --engine mir --trace-mir review/g2-coverage/linked/app.sal 2>&1 >/dev/null \
+  | grep -E 'mir\.arithmetic.*"line":5|mir\.drop'
+```
+
+예제의 시작 소스와 두 모듈 `ward.left`·`ward.right`는 5행에 같은 `twice` 함수를 둔다. 세 덧셈은 지점·행·열이 모두 같고 파일 번호와 경로로만 구별된다. 소멸 적중은 값을 만든 위치를 가리킨다. `ward/left.sal`에서 만든 값을 `ward/right.sal`의 `keep`으로 옮기고 `app.sal`에서 해제해도 `file` 1의 7행 44열이다.
+
+```text
+hit {"point":"mir.arithmetic","file":0,"path":"review/g2-coverage/linked/app.sal","line":5,"column":18}
+hit {"point":"mir.arithmetic","file":1,"path":"review/g2-coverage/linked/ward/left.sal","line":5,"column":18}
+hit {"point":"mir.arithmetic","file":3,"path":"review/g2-coverage/linked/ward/right.sal","line":5,"column":18}
+hit {"point":"mir.drop.normal","file":1,"path":"review/g2-coverage/linked/ward/left.sal","line":7,"column":44}
+```
+
+`unwind.sal`은 `ward/right.sal` 9행의 단언 적중, `ward/left.sal`에서 만든 값의 `mir.drop.unwind`, 소멸자 본문(`care/res.sal`)의 `mir.return`, 패닉 파일의 진단 `review/g2-coverage/linked/ward/right.sal:9:58: [E_RUNTIME] assertion failed` 순서로 끝난다. `tasks.sal`에서는 스케줄러가 고른 기한·잠들기·취소·원자 쓰기(`task.timer`, `task.cancel`, `task.seqcst-store`)가 `care/clock.sal`의 위치로, 시작 소스의 원자 읽기는 `file` 0으로 나온다. 생성된 네이티브 실행 파일은 같은 형식기로 바이트 단위까지 같은 줄을 쓰고, 경로를 실행 파일에 상수로 담으므로 소스를 옮기거나 지운 뒤에도 같다. `--trace-tasks`의 `task=` 줄, 감사, `--trace-result`, 표준 출력과 그 순서는 적중을 켜도 바뀌지 않는다. 적중을 켠 네이티브 실행 파일은 이전처럼 참조 실행기(`--job-workers 0`)만 받고, 적중 없이 빌드한 실행 파일은 기본 워커 수를 그대로 쓴다.
+
+`--schedule-path 경로 --expect-replay 식별값`과 함께 쓰면 MIR 실행과 고정 경로 빌드가 같은 적중을 쓰고, 가져온 모듈이 바뀌었으면 적중을 쓰기 전에 거부한다. `--explore-schedules --trace-mir`는 탐색 보고서 JSON 하나를 표준 출력에, 시도한 모든 실행의 적중을 표준 오류에 따로 쓴다. 로컬 모듈이 없거나 `std.io`처럼 내장 모듈만 가져온 프로그램은 이전 형식 `hit mir.arithmetic 3:27`을 바이트 그대로 쓴다. AST 실행기의 `--trace-mir`는 이전처럼 사용법 오류(종료 코드 2)다. 사전 등록한 단일 파일 16건(`measure.py`)과 별도로, 연결 사례 세 건은 `python3 -IB review/g2-coverage/linked.py`가 구분자 문자가 든 임시 디렉터리에서 두 엔진의 파일·지점·행·열·순서를 대조한다. [연결 사례](../review/g2-coverage/linked/app.sal) · [검사기](../review/g2-coverage/linked.py)
+
 다음 경로는 아직 가져온 모듈의 파일을 구별하지 못하므로, 로컬 import가 있는 프로그램에 대해 `E_MODULE_UNSUPPORTED`로 거부한다. 다른 결과로 대신 실행하지 않는다.
 
 | 경로 | 동작 |
 |---|---|
-| `debug`, `run --record`, `replay`, `--trace-mir` | 디버거와 기록은 시작 소스의 경로·해시만, 적중 기록은 행·열만 담는다. 시작 소스의 첫 로컬 import 행에서 거부한다. 스케줄 탐색 결과는 아래처럼 `run --schedule-path`나 `build --schedule-path`로 재현한다. |
+| `debug`, `run --record`, `replay` | 디버거(DAP 포함)와 기록은 시작 소스의 경로·해시만 담는다. `--trace-mir`·`--trace-tasks` 같은 다른 옵션과 함께 줘도 시작 소스의 첫 로컬 import 행에서 거부하며 `.salrec` 파일을 만들지 않는다. 스케줄 탐색 결과는 아래처럼 `run --schedule-path`나 `build --schedule-path`로 재현한다. |
 | `repl`, `trace --impact` | 모듈을 읽지 않는다. 로컬 모듈의 함수 호출이나 타입·변형 표기(`order::Order`)가 있으면 그 위치에서 거부하며, 영향 분석 보고서는 완전하지 않은 것(`complete: false`)으로 표시한다. |
 | `inspect`(편집기 탐색·호버) | 편집 중인 파일 하나만 본다. 서명이나 필드에 다른 모듈의 타입(`order::Order`)을 쓴 파일은 선언 정보만 보이고 검사된 타입 정보는 비어 있다. 진단은 `check --stdin 저장경로`가 모듈을 읽어 보고한다. |
 
-로컬 모듈을 연결한 프로그램의 `run --explore-schedules` 보고서에는 `"linked":{"debugger":false,"sources":[…]}`가 붙고, 실패가 시작 소스에 있어도 `failure.file`에 실패한 파일을 적는다. 단일 소스 보고서의 형식은 그대로다. 디버거 대신 같은 경로와 식별값으로 MIR 실행을 재현하거나 네이티브 실행 파일에 고정하면 원래 파일의 위치로 같은 실패가 난다. 가져온 모듈이 바뀌면 식별값이 달라지므로 두 명령 모두 `salus: replay source has changed`로 거부한다.
+로컬 모듈을 연결한 프로그램의 `run --explore-schedules` 보고서에는 `"linked":{"debugger":false,"sources":[…]}`가 붙고, 실패가 시작 소스에 있어도 `failure.file`에 실패한 파일을 적는다. `sources`는 적중의 `file` 번호 순서인 문자열 배열이다. 파일 시스템이 UTF-8이 아닌 경로 바이트를 허용하면 보고서도 엄격한 UTF-8 JSON으로 남도록 그 경로를 적중의 `pathEncoding`과 같은 소문자 16진 표기로 쓴다. 그런 `sources` 항목의 번호만 오름차순으로 `"hexSources":[1]`처럼 `linked`에 덧붙이고, `failure.file`이 16진이면 `"fileEncoding":"hex"`를 덧붙인다. 두 필드는 그때만 나오며, 유효한 UTF-8 경로만 있는 보고서와 단일 소스 보고서의 형식은 그대로다. VS Code의 탐색 목록은 16진 파일 이름을 원래 바이트로 되돌려 UTF-8이 아닌 바이트만 `\xff`처럼 보여 준다. 디버거 대신 같은 경로와 식별값으로 MIR 실행을 재현하거나 네이티브 실행 파일에 고정하면 원래 파일의 위치로 같은 실패가 난다. 가져온 모듈이 바뀌면 식별값이 달라지므로 두 명령 모두 `salus: replay source has changed`로 거부한다.
 
 ```sh
 compiler/prototype/build/salus run --engine mir --schedule-path 경로 --expect-replay 식별값 app.sal
@@ -413,7 +435,7 @@ workdir=$(mktemp -d)
 
 `run --engine mir`와 `build`는 동기 함수의 호출·분기·계약, `i32`, `f64`, 단위가 있는 수량, `bool`, 문자열, 보호 값, 고정 길이 배열과 구조체를 지원한다. 구조체를 인수나 반환값으로 이동할 수 있으며, 소멸자는 스코프를 벗어날 때 실행된다. RAS·LPS 좌표 변환과 거리 계산, 문자열 보간, 비동기 함수 호출, 범위가 정해진 태스크, 채널 송수신, 가상 시계와 타임아웃, `AtomicI32`의 순차 일관성 읽기·쓰기도 두 엔진에서 실행한다. 공통 검사를 통과한 소스가 MIR 구현 범위를 벗어나면 해당 위치에 `E_MIR`가 표시된다. [진단 목록](../spec/diagnostics.md)
 
-실행이 통과한 지점과 원래 소스의 행·열을 보려면 `--trace-mir`를 사용한다. `--trace-result`는 성공한 `main`의 반환값을 표준 오류에 기록한다. 네이티브는 빌드할 때 두 옵션을 선택한다. `emit-llvm`으로 같은 MIR에서 생성한 LLVM IR을 볼 수도 있다.
+실행이 통과한 지점과 원래 소스의 행·열을 보려면 `--trace-mir`를 사용한다. 파일 하나인 프로그램은 `hit 지점 행:열`을 쓰고, 로컬 모듈을 연결한 프로그램은 파일 번호와 경로가 있는 JSON 줄을 쓴다. [연결한 프로그램의 적중](#연결한-프로그램의-mir-적중-추적) `--trace-result`는 성공한 `main`의 반환값을 표준 오류에 기록한다. 네이티브는 빌드할 때 두 옵션을 선택한다. `emit-llvm`으로 같은 MIR에서 생성한 LLVM IR을 볼 수도 있다.
 
 ```sh
 "$salus" run --engine mir --trace-mir --trace-result examples/contracts.sal

@@ -8,6 +8,7 @@ import operator
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -680,7 +681,10 @@ class PrototypeCLI(unittest.TestCase):
                                input=b"module solo;\nimport std.io;\nfn main() { io::println(1); }\n")
         self.assertEqual((plain.returncode, plain.stderr), (0, b""))
         record = root / "session.salrec"
-        for args in (("debug",), ("run", "--record", record), ("run", "--engine", "mir", "--trace-mir")):
+        # --trace-mir는 연결한 프로그램도 실행하지만, 함께 준 디버거·기록 옵션은 여전히 거부한다.
+        for args in (("debug",), ("run", "--record", record), ("debug", "--trace-mir"),
+                     ("run", "--engine", "mir", "--trace-mir", "--record", record),
+                     ("debug", "--trace-mir", "--record", record, "--trace-tasks")):
             with self.subTest(args=args):
                 result = subprocess.run([str(BINARY), *map(str, args), str(self.source)], capture_output=True, text=True,
                                         stdin=subprocess.DEVNULL, timeout=10)
@@ -703,6 +707,262 @@ class PrototypeCLI(unittest.TestCase):
             self.revision()
             impact = self.impact("HEAD", status=1)
             self.assertIn("E_MODULE_UNSUPPORTED", {e["code"] for e in impact["errors"]})
+
+    # ----- 연결한 프로그램의 --trace-mir ---------------------------------------------------------
+
+    @staticmethod
+    def linked_hits(stderr):
+        """stderr의 적중 줄을 JSON으로 읽어 (지점, 파일, 경로, 행, 열) 목록으로 돌려준다. 나머지 줄은 따로 돌려준다."""
+        hits, other = [], []
+        # 적중 줄은 LF로 끝난다. splitlines()는 경로의 U+2028 같은 문자에서도 끊으므로 쓰지 않는다.
+        lines = stderr.split("\n")
+        if lines[-1] == "":
+            lines.pop()
+        for line in lines:
+            if not line.startswith("hit "):
+                other.append(line)
+                continue
+            record = json.loads(line[4:])
+            assert list(record) == ["point", "file", "path", "line", "column"], line
+            hits.append(tuple(record.values()))
+        return hits, other
+
+    def test_linked_trace_mir_names_the_owner_file_in_every_backend_and_mode(self):
+        # G2 연결 사례(review/g2-coverage/linked)를 구분자로 오해하기 쉬운 이름의 디렉터리에 복사해 쓴다.
+        root = self.source.parent / 'dir "q" a:b\\c {x},y 검증 ✓'
+        shutil.copytree(ROOT / "review/g2-coverage/linked", root)
+        app, left, res, right = (str(root / n) for n in ("app.sal", "ward/left.sal", "care/res.sal",
+                                                          "ward/right.sal"))
+        plain = invoke("run", "--engine", "mir", app)
+        self.assertEqual((plain.returncode, plain.stdout, plain.stderr), (0, "body\n", "audit:moved\n"))
+        result = invoke("run", "--engine", "mir", "--trace-result", app)
+        self.assertEqual(result.stderr, "audit:moved\nresult i32:12\n")
+        traced = invoke("run", "--engine", "mir", "--trace-mir", "--trace-result", app)
+        self.assertEqual((traced.returncode, traced.stdout), (0, "body\n"))
+        hits, other = self.linked_hits(traced.stderr)
+        self.assertEqual(other, ["audit:moved", "result i32:12"])
+        paths = [app, left, res, right]
+        self.assertTrue(all(paths[file] == path for _, file, path, _, _ in hits))
+        # 세 파일의 twice는 같은 지점·행·열이며 파일 번호와 경로로만 구별된다. 시작 소스는 0번이다.
+        self.assertEqual([(f, p) for point, f, p, row, col in hits if (point, row, col) == ("mir.arithmetic", 5, 18)],
+                         [(0, app), (1, left), (3, right)])
+        # left에서 만든 값은 right를 거쳐 app에서 해제되며, 소멸 적중은 생성 위치를 가리킨다.
+        self.assertIn(("mir.drop.normal", 1, left, 7, 44), hits)
+        native = self.native(app)
+        self.assertEqual((native.returncode, native.stdout, native.stderr),
+                         (0, "body\n", "audit:moved\n"))
+        built = invoke("build", "-o", self.source.parent / "traced", "--trace-mir", "--trace-result", app)
+        self.assertEqual((built.returncode, built.stderr), (0, ""))
+        # 패닉 순서와 위치: right의 단언 뒤 left에서 만든 값의 되감기 해제, 그다음 패닉 파일의 진단이다.
+        unwind = str(root / "unwind.sal")
+        failed = invoke("run", "--engine", "mir", "--trace-mir", unwind)
+        hits, other = self.linked_hits(failed.stderr)
+        self.assertEqual(failed.returncode, 1)
+        self.assertEqual(hits[-3:], [("panic.assert", 3, right, 9, 58), ("mir.drop.unwind", 1, left, 7, 44),
+                                     ("mir.return", 2, res, 5, 16)])
+        self.assertEqual(other, ["audit:unwound", f"{right}:9:58: [E_RUNTIME] assertion failed"])
+        self.assertEqual(invoke("build", "-o", self.source.parent / "unwind", "--trace-mir", unwind).returncode, 0)
+        # 상대 경로로 실행하면 진단과 같은 상대 경로를 쓴다. 프로젝트 entry는 프로젝트가 정한 절대 경로다.
+        parent = self.source.parent
+        relative = subprocess.run([str(BINARY), "run", "--engine", "mir", "--trace-mir", str(Path(root.name) / "app.sal")],
+                                  cwd=parent, capture_output=True, text=True, timeout=12)
+        names = ("app.sal", "ward/left.sal", "care/res.sal", "ward/right.sal")
+        self.assertEqual({(f, p) for _, f, p, _, _ in self.linked_hits(relative.stderr)[0]},
+                         {(i, str(Path(root.name) / n)) for i, n in enumerate(names)})
+        (root / "app.salproj").write_text('entry "app.sal";\n', encoding="utf-8")
+        project = invoke("run", "--engine", "mir", "--trace-mir", "--trace-result", root / "app.salproj")
+        self.assertEqual((project.returncode, project.stdout, project.stderr), (0, "body\n", traced.stderr))
+        from_project = invoke("build", "-o", parent / "project", "--trace-mir", "--trace-result", root / "app.salproj")
+        self.assertEqual(from_project.returncode, 0, from_project.stderr)
+        # 실행 파일은 경로를 상수로 담는다. 소스 디렉터리를 옮긴 뒤에도 VM과 같은 바이트를 쓴다.
+        root.rename(parent / "moved")
+        for binary, expected in (("traced", traced), ("project", traced), ("unwind", failed)):
+            with self.subTest(binary=binary):
+                ran = subprocess.run([parent / binary], capture_output=True, text=True, timeout=10)
+                self.assertEqual((ran.returncode, ran.stdout, ran.stderr),
+                                 (expected.returncode, expected.stdout, expected.stderr))
+        (parent / "moved").rename(root)
+        # 내장 모듈만 가져온 단일 파일은 이전 형식을 바이트 그대로 유지한다.
+        self.write("module solo;\nimport std.io;\nfn main() { io::println(1 + 2); }\n")
+        single = invoke("run", "--engine", "mir", "--trace-mir", self.source)
+        self.assertEqual(single.stderr, "hit mir.arithmetic 3:27\nhit mir.return 3:13\n")
+        self.assertEqual(self.native(self.source).stderr, "")
+        legacy = invoke("build", "-o", parent / "solo", "--trace-mir", self.source)
+        self.assertEqual(legacy.returncode, 0)
+        self.assertEqual(subprocess.run([parent / "solo"], capture_output=True, text=True, timeout=10).stderr,
+                         single.stderr)
+        self.assertEqual(invoke("run", "--trace-mir", app).returncode, 2)  # AST 실행기는 이전과 같이 거부한다.
+
+    # 줄바꿈·탭이 든 디렉터리와, 파일 시스템이 허용하면 UTF-8이 아닌 이름도 한 줄의 유효한 JSON으로 쓴다.
+    @unittest.skipUnless(os.name == "posix", "POSIX directory names")
+    # 탐색 보고서(stdout)도 엄격한 UTF-8 JSON이다. UTF-8이 아닌 경로는 적중의 pathEncoding과 같은 16진 표기로
+    # 쓰고, linked.sources는 문자열 배열 그대로 두며 그런 항목의 번호만 hexSources에 적는다.
+    def test_linked_schedule_reports_keep_non_utf8_paths_reversible_on_success_and_panic(self):
+        clang = os.environ.get("SALUS_CLANGXX") or "clang++"
+        driver = self.source.parent / "report_paths.cpp"
+        driver.write_text("""#include "trace_hit.hpp"
+#include <iostream>
+int main() {
+    const std::string_view bad = "lib/bad\\xff\\xfe.sal", plain = "dir \\"q\\" \\xe2\\x9c\\x93\\xe2\\x80\\xa8/x.sal";
+    std::cout << "{\\"linked\\":" << salus::linked_report({"app.sal", bad, plain}) << ",\\"failure\\":{"
+              << salus::json_file_field(bad) << "}}\\n";
+    std::cout << "{\\"linked\\":" << salus::linked_report({"app.sal", plain}) << ",\\"failure\\":{"
+              << salus::json_file_field(plain) << "}}\\n";
+}
+""", encoding="utf-8")
+        binary = self.source.parent / "report_paths"
+        built = subprocess.run([clang, "-std=c++20", "-I", ROOT / "compiler/prototype", driver,
+                                BINARY.with_name("libsalus_rt.a"), "-o", binary], capture_output=True, text=True,
+                               timeout=120)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        raw = subprocess.run([binary], capture_output=True, timeout=10).stdout
+        hexed, plain = [json.loads(line) for line in raw.decode("utf-8", errors="strict").split("\n")[:-1]]
+        bad = b"lib/bad\xff\xfe.sal".hex()
+        self.assertEqual(hexed, {"linked": {"debugger": False, "sources": ["app.sal", bad, "dir \"q\" ✓\u2028/x.sal"],
+                                            "hexSources": [1]},
+                                 "failure": {"file": bad, "fileEncoding": "hex"}})
+        self.assertEqual(bytes.fromhex(hexed["linked"]["sources"][1]), b"lib/bad\xff\xfe.sal")
+        # 유효한 경로만 있으면 이전 바이트 그대로다. 보고서의 U+2028은 적중 줄과 달리 이스케이프하지 않는다.
+        self.assertEqual(raw.split(b"\n")[1], '{"linked":{"debugger":false,"sources":["app.sal","dir \\"q\\" ✓\u2028/x.sal"]},'
+                         '"failure":{"file":"dir \\"q\\" ✓\u2028/x.sal"}}'.encode())
+        self.assertEqual(plain["failure"], {"file": "dir \"q\" ✓\u2028/x.sal"})
+        # 파일 시스템이 받으면 실제 이름으로 탐색 보고서의 성공·패닉 경로를 확인한다. APFS는 EILSEQ로 거부한다.
+        root = os.path.join(os.fsencode(self.source.parent), b"bytes\xff")
+        try:
+            os.mkdir(root)
+        except OSError:
+            return
+        os.mkdir(os.path.join(root, b"lib"))
+        entry, library = os.path.join(root, b"app.sal"), os.path.join(root, b"lib/calc.sal")
+        with open(library, "w", encoding="utf-8") as handle:
+            handle.write("module lib.calc;\nexport fn divide(n: i32) -> i32 {\n    100 / n\n}\n")
+        for body, status in (("let q = calc::divide(1); assert(q == 100);", 0), ("let q = calc::divide(0);", 1)):
+            with self.subTest(status=status):
+                with open(entry, "w", encoding="utf-8") as handle:
+                    handle.write("module experiment;\nimport lib.calc;\nfn main() {\n    " + body + "\n}\n")
+                explored = subprocess.run([os.fsencode(BINARY), b"run", b"--engine", b"mir", b"--explore-schedules",
+                                           b"--trace-mir", b"--fingerprint", entry], capture_output=True, timeout=12)
+                self.assertEqual(explored.returncode, status, explored.stderr)
+                report = json.loads(explored.stdout.decode("utf-8", errors="strict"))
+                self.assertEqual(report["linked"], {"debugger": False, "sources": [entry.hex(), library.hex()],
+                                                    "hexSources": [0, 1]})
+                hits = [json.loads(line[4:]) for line in explored.stderr.split(b"\n") if line.startswith(b"hit ")]
+                self.assertTrue(hits and all(h["pathEncoding"] == "hex" and
+                                             bytes.fromhex(h["path"]) == (entry, library)[h["file"]] for h in hits))
+                if status:
+                    self.assertEqual((report["failure"]["file"], report["failure"]["fileEncoding"],
+                                      report["failure"]["line"]), (library.hex(), "hex", 3))
+                    self.assertTrue(explored.stderr.endswith(library + b":3:9: [E_RUNTIME] i32 division by zero\n"),
+                                    explored.stderr)
+                else:
+                    self.assertNotIn("failure", report)
+
+    def test_linked_trace_mir_keeps_control_and_non_utf8_paths_on_one_json_line(self):
+        names = [b"line\nbreak\ttab"]
+        probe = os.path.join(os.fsencode(self.source.parent), b"probe\xff")
+        try:
+            os.mkdir(probe)
+            names.append(b"bytes\xff\xfe")
+        except OSError:
+            pass  # APFS처럼 유효한 UTF-8 이름만 받는 파일 시스템이다.
+        for name in names:
+            with self.subTest(name=name):
+                root = os.path.join(os.fsencode(self.source.parent), name)
+                shutil.copytree(os.fsencode(ROOT / "review/g2-coverage/linked"), root)
+                entry = os.path.join(root, b"app.sal")
+                binary = os.path.join(root, b"traced")
+                vm = subprocess.run([os.fsencode(BINARY), b"run", b"--engine", b"mir", b"--trace-mir", entry],
+                                    capture_output=True, timeout=12)
+                built = subprocess.run([os.fsencode(BINARY), b"build", b"-o", binary, b"--trace-mir", entry],
+                                       capture_output=True, timeout=60)
+                self.assertEqual(built.returncode, 0, built.stderr)
+                native = subprocess.run([binary], capture_output=True, timeout=10)
+                self.assertEqual((vm.returncode, vm.stdout), (0, b"body\n"))
+                self.assertEqual(native.stderr, vm.stderr)
+                lines = [line for line in vm.stderr.decode("ascii" if b"\xff" in name else "utf-8").splitlines()
+                         if line.startswith("hit ")]
+                self.assertEqual(len(lines), vm.stderr.count(b"\nhit ") + 1)
+                left = os.path.join(root, b"ward/left.sal")
+                for record in map(lambda line: json.loads(line[4:]), lines):
+                    if record["file"] != 1:
+                        continue
+                    if b"\xff" in name:
+                        self.assertEqual((record["path"], record["pathEncoding"]), (left.hex(), "hex"))
+                    else:
+                        self.assertEqual(os.fsencode(record["path"]), left)
+                        self.assertNotIn("pathEncoding", record)
+
+    def test_linked_trace_mir_follows_scheduler_choices_paths_and_emitted_ir(self):
+        root = self.source.parent / "linked"
+        shutil.copytree(ROOT / "review/g2-coverage/linked", root)
+        tasks, clock, app = root / "tasks.sal", str(root / "care/clock.sal"), root / "app.sal"
+        untraced = invoke("run", "--engine", "mir", "--trace-tasks", tasks)
+        mixed = invoke("run", "--engine", "mir", "--trace-mir", "--trace-tasks", "--trace-result", tasks)
+        hits, other = self.linked_hits(mixed.stderr)
+        # 태스크 추적 줄, 감사, 표준 출력은 적중을 켜도 같다.
+        self.assertEqual((mixed.stdout, other), (untraced.stdout, untraced.stderr.splitlines() + ["result i32:1"]))
+        self.assertFalse(any(line.startswith("hit ") for line in untraced.stderr.splitlines()))
+        # 스케줄러가 고른 타이머·취소·원자 쓰기의 위치는 가져온 모듈, 원자 읽기는 시작 소스다.
+        chosen = [(p, f, row, col) for p, f, _, row, col in hits if p.startswith(("task.timer", "task.cancel", "task.seqcst"))]
+        self.assertEqual(chosen, [("task.timer", 1, 10, 5), ("task.timer", 1, 6, 5), ("task.cancel", 1, 10, 5),
+                                  ("task.seqcst-store", 1, 15, 10), ("task.seqcst-load", 0, 8, 10)])
+        native = self.native(tasks)
+        self.assertEqual(native.stdout, untraced.stdout)
+        # 탐색 보고서는 stdout의 JSON 하나이고, 적중은 stderr에만 있다.
+        explored = invoke("run", "--engine", "mir", "--explore-schedules", "--fingerprint", "--trace-mir", tasks)
+        report = json.loads(explored.stdout)
+        self.assertEqual((explored.returncode, report["status"]), (0, "complete"))
+        self.assertEqual(report["linked"]["sources"], [str(tasks), clock, str(root / "care/res.sal")])
+        explored_hits, explored_other = self.linked_hits(explored.stderr)
+        self.assertEqual(explored_other, [])
+        self.assertGreaterEqual(len(explored_hits), len(hits))
+        path = report["outcomes"][0]["schedulePath"]
+        guard = ["--schedule-path", path, "--expect-replay", report["fingerprint"]]
+        fixed = invoke("run", "--engine", "mir", "--trace-mir", *guard, tasks)
+        self.assertEqual(fixed.returncode, 0, fixed.stderr)
+        built = invoke("build", "-o", root / "fixed", "--trace-mir", *guard, tasks)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        replayed = subprocess.run([root / "fixed"], capture_output=True, text=True, timeout=10)
+        self.assertEqual((replayed.stdout, replayed.stderr), (fixed.stdout, fixed.stderr))
+        # 바뀐 의존 모듈은 적중을 쓰기 전에 재현을 거부한다.
+        with open(clock, "a", encoding="utf-8") as handle:
+            handle.write("// changed\n")
+        stale = invoke("run", "--engine", "mir", "--trace-mir", *guard, tasks)
+        self.assertEqual((stale.returncode, stale.stdout, stale.stderr), (2, "", "salus: replay source has changed\n"))
+        # 스케줄러가 고른 실패(교착)도 원래 파일의 적중 뒤에 그 파일의 진단으로 끝난다.
+        self.modules({"lib/wait.sal": "module lib.wait;\n"
+                                      "export async fn stuck(c: Channel<i32>) -> i32 {\n    c.recv().await\n}\n"})
+        self.write("module experiment;\nimport lib.wait;\n"
+                   "export async fn main() -> i32 {\n    let c = channel::bounded(1);\n    wait::stuck(c).await\n}\n")
+        wait = str(self.source.parent / "lib/wait.sal")
+        stuck = invoke("run", "--engine", "mir", "--trace-mir", self.source)
+        hits, other = self.linked_hits(stuck.stderr)
+        self.assertEqual(stuck.returncode, 1)
+        self.assertEqual(hits[-1], ("task.await-suspend", 1, wait, 3, 7))
+        self.assertEqual(len(other), 1)
+        self.assertTrue(other[0].startswith(f"{wait}:3:7: [E_RUNTIME] task deadlock"), other)
+        binary = self.source.parent / "stuck"
+        self.assertEqual(invoke("build", "-o", binary, "--trace-mir", self.source).returncode, 0)
+        ran = subprocess.run([binary], capture_output=True, text=True, timeout=10)
+        self.assertEqual((ran.returncode, ran.stderr), (1, stuck.stderr))
+        pooled = subprocess.run([binary, "--job-workers", "2"], capture_output=True, text=True, timeout=10)
+        self.assertEqual(pooled.returncode, 2)
+        self.assertIn("MIR hit traces require the reference executor", pooled.stderr)
+        # 적중 호출과 위치 인식 래퍼는 --trace-mir에서만 방출한다. 소멸 훅은 생성 파일마다 하나다.
+        for target, wrapper in ((tasks, "@salus_tasks_main_sources("), (app, None)):
+            with self.subTest(target=target.name):
+                quiet = invoke("emit-llvm", target).stdout
+                loud = invoke("emit-llvm", "--trace-mir", target).stdout
+                self.assertNotRegex(quiet, r"salus_hit|salus\.drop_hit|salus_tasks_main_located")
+                self.assertIn("@salus_hit_at(", loud)
+                self.assertNotIn("@salus_hit(", loud)
+                if wrapper:
+                    self.assertIn(wrapper, quiet)
+                    self.assertIn("@salus_tasks_main_located(", loud)
+        loud = invoke("emit-llvm", "--trace-mir", app).stdout
+        # left(1)와 right(3)만 Guard를 만든다. 정의 모듈 care.res(2)와 시작 소스(0)에는 생성 위치가 없다.
+        self.assertEqual(re.findall(r"define internal void (@salus\.drop_hit[.\w]*)", loud),
+                         ["@salus.drop_hit.1", "@salus.drop_hit.3"])
 
     # ----- 모듈 사이의 명목 구조체·열거형 ------------------------------------------------------
     #

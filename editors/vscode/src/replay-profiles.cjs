@@ -27,6 +27,38 @@ function readConfigPath(value, folder) {
   return value;
 }
 
+// 탐색 보고서의 경로("hex"이면 바이트의 소문자 16진 표기)가 바른 형식인지 본다.
+const validReportPath = (value, encoding) => typeof value === "string" && value.length > 0 &&
+  (encoding === undefined || (encoding === "hex" && /^(?:[0-9a-f]{2})+$/.test(value)));
+
+// 문자마다 따로 디코딩하므로 ignoreBOM이 없으면 이름 어디에 있든 U+FEFF가 BOM으로 여겨져 사라진다.
+const strictUtf8 = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true});
+const utf8Size = lead => lead < 0x80 ? 1 : lead >= 0xc2 && lead <= 0xdf ? 2 : lead >= 0xe0 && lead <= 0xef ? 3
+  : lead >= 0xf0 && lead <= 0xf4 ? 4 : 0;
+
+// 탐색 보고서가 가리킨 파일의 이름을 보여 줄 문자열로 바꾼다. "fileEncoding":"hex"인 경로는 원래 바이트로 되돌려
+// 마지막 '/' 뒤의 이름에서 유효한 UTF-8 문자는 그대로, 나머지 바이트는 \xNN으로 쓴다.
+function reportFileName(value, encoding) {
+  if (encoding !== "hex") return path.basename(value);
+  const bytes = Buffer.from(value, "hex");
+  const name = bytes.subarray(bytes.lastIndexOf(0x2f) + 1);
+  let label = "";
+  for (let i = 0; i < name.length;) {
+    const size = utf8Size(name[i]);
+    let text;
+    try { text = size && i + size <= name.length ? strictUtf8.decode(name.subarray(i, i + size)) : undefined; }
+    catch { text = undefined; }
+    if (text === undefined) {
+      label += "\\x" + name[i].toString(16).padStart(2, "0");
+      i += 1;
+    } else {
+      label += text;
+      i += size;
+    }
+  }
+  return label;
+}
+
 // 선택한 스케줄과 그 입력·지문을 한 프로필에 둔다. 경로 문자열만 복사해 다른 소스나 입력으로 실행하는 실수를 줄인다.
 function makeProfile(record, folder) {
   const outcome = record.panic ? `패닉 ${record.line}행` : `반환 ${record.result ?? "()"}`;
@@ -92,4 +124,4 @@ async function profiles(directory, include, folder) {
   return entries;
 }
 
-module.exports = { configPath, readConfigPath, makeProfile, saveRecord, removeRecord, profiles };
+module.exports = { configPath, readConfigPath, validReportPath, reportFileName, makeProfile, saveRecord, removeRecord, profiles };

@@ -3,7 +3,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
-const { makeProfile, saveRecord, removeRecord, profiles } = require("../src/replay-profiles.cjs");
+const { makeProfile, saveRecord, removeRecord, profiles, reportFileName, validReportPath } =
+  require("../src/replay-profiles.cjs");
 
 const folder = path.resolve("스케줄 폴더");
 const program = path.join(folder, "nested", "사례 '$x'.sal");
@@ -43,4 +44,17 @@ test("independent saved outcomes survive retries, concurrent saves, deletion and
   await removeRecord(directory, key);
   assert.equal((await list()).length, 2);
   assert.equal((await profiles(directory, uri => uri === "file:///elsewhere")).length, 1);
+});
+
+// 연결한 프로그램의 탐색 보고서는 UTF-8이 아닌 경로를 16진 표기와 "fileEncoding":"hex"로 준다.
+test("exploration failures name hex-encoded files by their readable bytes and keep Unicode names", () => {
+  const hex = Buffer.concat([Buffer.from("dir \u2028/검증 ", "utf8"), Buffer.from([0xff, 0xe2, 0x82]), Buffer.from(".sal")]).toString("hex");
+  assert.equal(reportFileName(hex, "hex"), "검증 \\xff\\xe2\\x82.sal");
+  assert.equal(reportFileName("ward/검증 \u2028.sal"), "검증 \u2028.sal");
+  assert.equal(reportFileName("ff", "hex"), "\\xff");
+  const bom = Buffer.concat([Buffer.from("root/﻿표﻿시"), Buffer.from([0xfe]), Buffer.from(".sal")]).toString("hex");
+  assert.equal(reportFileName(bom, "hex"), "﻿표﻿시\\xfe.sal");
+  assert.ok(validReportPath(hex, "hex") && validReportPath("ward/검증.sal"));
+  for (const [value, encoding] of [["", undefined], ["F0", "hex"], ["abc", "hex"], ["ff", "base64"], [1, undefined]])
+    assert.equal(validReportPath(value, encoding), false, String(value));
 });

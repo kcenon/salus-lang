@@ -251,6 +251,11 @@ struct RuntimeUse {
     bool text_equal = false;
     bool fail = false;
     bool hit = false;
+    // 로컬 모듈을 연결한 모듈의 --trace-mir 적중은 파일 번호와 경로를 함께 넘기는 salus_hit_at을 쓴다.
+    bool hit_at = false;
+    // 소멸 적중 훅은 값을 만든 파일마다 하나씩 방출한다(@salus.drop_hit.N). 객체가 훅 포인터를 들고 다니므로
+    // 다른 파일로 옮겨져 해제되어도 생성 파일이 남고, 이전 salus_owned_new ABI를 그대로 쓴다.
+    std::set<std::uint32_t> drop_hit_files;
     bool result_unit = false;
     bool result_i32 = false;
     bool fabs = false;
@@ -283,6 +288,7 @@ struct RuntimeUse {
     bool tasks_main_path = false;
     bool tasks_main_pinned = false;
     bool tasks_main_sources = false;
+    bool tasks_main_located = false;
     // 다중 파일 모듈의 태스크 연산은 위치에 파일 번호를 더한 `_at` 진입점을 쓴다. 단일 파일 모듈은 이전과 같다.
     bool located = false;
     bool timed_open = false;
@@ -330,6 +336,7 @@ struct RuntimeUse {
             {text_equal, "declare i32 @salus_text_equal(ptr, i64, ptr, i64)"},
             {fail, "declare void @salus_fail(ptr, i32, i32, ptr) noreturn"},
             {hit, "declare void @salus_hit(ptr, i32, i32)"},
+            {hit_at, "declare void @salus_hit_at(ptr, ptr, i32, i32, i32)"},
             {result_unit, "declare void @salus_result_unit()"},
             {result_i32, "declare void @salus_result_i32(i32)"},
             {fabs, "declare double @llvm.fabs.f64(double)"},
@@ -362,6 +369,7 @@ struct RuntimeUse {
             {tasks_main_path, "declare i32 @salus_tasks_main_path(i32, ptr, ptr, ptr, i32, i32, i32, i32, ptr, ptr, ptr)"},
             {tasks_main_pinned, "declare i32 @salus_tasks_main_pinned(i32, ptr, ptr, ptr, i32, i32, i32, i32, ptr, ptr, ptr, ptr)"},
             {tasks_main_sources, "declare i32 @salus_tasks_main_sources(i32, ptr, ptr, ptr, i32, i32, i32, i32, i32, ptr, ptr, ptr, ptr)"},
+            {tasks_main_located, "declare i32 @salus_tasks_main_located(i32, ptr, ptr, ptr, i32, i32, i32, i32, i32, ptr, ptr, ptr, ptr)"},
             {timed_open, task("declare i32 @salus_timed_open(i32, i32, i32)")},
             {scope_close, task("declare i32 @salus_scope_close(i32, i32, i32)")},
             {scope_expired, "declare i32 @salus_scope_expired(i32)"},
@@ -414,9 +422,12 @@ struct Context {
         return pos.file != 0 && pos.file < module.sources.size() ? std::string_view(module.sources[pos.file]) : source;
     }
 
-    // 다중 파일 모듈은 태스크 런타임에 경로 표의 파일 번호를 함께 넘긴다. 산술 패닉과 --trace-mir 적중은
-    // 이 경로를 쓰지 않는다(source_of와 position_args).
+    // 다중 파일 모듈은 태스크 런타임과 --trace-mir 적중에 경로 표의 파일 번호를 함께 넘긴다. 산술 패닉은
+    // 파일 경로 문자열을 직접 넘긴다(source_of).
     bool located() const { return !module.sources.empty(); }
+
+    // 경로 표의 파일 번호다. 표 밖의 번호는 생성되지 않지만 시작 소스로 본다.
+    std::uint32_t file_of(Position pos) const { return pos.file < module.sources.size() ? pos.file : 0; }
 
     std::string task_entry(const char* callee) const {
         return located() ? std::string(callee) + "_at" : std::string(callee);
@@ -424,8 +435,7 @@ struct Context {
 
     std::string task_position(Position pos) const {
         if (!located()) return position_args(pos);
-        const std::uint32_t file = pos.file < module.sources.size() ? pos.file : 0;
-        return "i32 " + std::to_string(file) + ", " + position_args(pos);
+        return "i32 " + std::to_string(file_of(pos)) + ", " + position_args(pos);
     }
 };
 
@@ -793,6 +803,15 @@ private:
 
     void hit(std::string_view point, Position pos) {
         if (!ctx_.hits) {
+            return;
+        }
+        if (ctx_.located()) {
+            // 경로 상수와 파일 번호를 함께 넘긴다. 형식은 MIR VM과 같은 trace_hit.hpp의 JSON 줄이다.
+            const std::uint32_t file = ctx_.file_of(pos);
+            ctx_.runtime.hit_at = true;
+            line("call void @salus_hit_at(ptr " + ctx_.pool.c_string(point) + ", ptr " +
+                 ctx_.pool.c_string(ctx_.source_of({pos.line, pos.column, file})) + ", i32 " + std::to_string(file) +
+                 ", " + position_args(pos) + ")");
             return;
         }
         ctx_.runtime.hit = true;
@@ -1446,7 +1465,11 @@ private:
                 invalid("destructor index out of range");
             }
             destructor = destructor_symbol(shape.destructor);
-            if (ctx_.hits) {
+            if (ctx_.hits && ctx_.located()) {
+                const std::uint32_t file = ctx_.file_of(ins.pos);
+                ctx_.runtime.drop_hit_files.insert(file);
+                drop_hit = std::string(kDropHit) + '.' + std::to_string(file);
+            } else if (ctx_.hits) {
                 drop_hit = std::string(kDropHit);
             }
         }
@@ -2077,16 +2100,29 @@ void emit_destructor_callback(const Context& ctx, Index function, std::ostream& 
 }
 
 // 소멸자를 부른 경로가 정상 종료인지 패닉 정리인지 관측에 남긴다. 같은 효과를 내도 잘못된 정리 경로로 실행된 경우를 구별할 수 있다.
+// 다중 파일 모듈은 생성 파일마다 훅을 하나씩 두고 그 파일의 경로 상수와 번호로 salus_hit_at을 부른다.
 void emit_drop_hit(const Context& ctx, std::ostream& out) {
-    ctx.runtime.hit = true;
     const std::string normal = ctx.pool.c_string("mir.drop.normal");
     const std::string unwind = ctx.pool.c_string("mir.drop.unwind");
-    out << "define internal void " << kDropHit << "(i32 %unwinding, i32 %line, i32 %col)" << ctx.attributes
-        << " {\nentry:\n";
-    out << "  %unwind = icmp ne i32 %unwinding, 0\n";
-    out << "  %point = select i1 %unwind, ptr " << unwind << ", ptr " << normal << '\n';
-    out << "  call void @salus_hit(ptr %point, i32 %line, i32 %col)\n";
-    out << "  ret void\n}\n\n";
+    auto hook = [&](const std::string& symbol, const std::string& call) {
+        out << "define internal void " << symbol << "(i32 %unwinding, i32 %line, i32 %col)" << ctx.attributes
+            << " {\nentry:\n";
+        out << "  %unwind = icmp ne i32 %unwinding, 0\n";
+        out << "  %point = select i1 %unwind, ptr " << unwind << ", ptr " << normal << '\n';
+        out << "  call void " << call << "\n";
+        out << "  ret void\n}\n\n";
+    };
+    if (!ctx.located()) {
+        ctx.runtime.hit = true;
+        hook(std::string(kDropHit), "@salus_hit(ptr %point, i32 %line, i32 %col)");
+        return;
+    }
+    for (const std::uint32_t file : ctx.runtime.drop_hit_files) {
+        ctx.runtime.hit_at = true;
+        const std::string path = ctx.pool.c_string(ctx.source_of({1, 1, file}));
+        hook(std::string(kDropHit) + '.' + std::to_string(file),
+             "@salus_hit_at(ptr %point, ptr " + path + ", i32 " + std::to_string(file) + ", i32 %line, i32 %col)");
+    }
 }
 
 void emit_trace(const Function& entry, bool result, RuntimeUse& runtime, std::ostream& out) {
@@ -2210,7 +2246,10 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, std::ostream
     }
 
     std::string hit_hook = "null";
-    if (ctx.hits) {
+    if (ctx.hits && ctx.located()) {
+        runtime.hit_at = true;
+        hit_hook = "@salus_hit_at";
+    } else if (ctx.hits) {
         runtime.hit = true;
         hit_hook = "@salus_hit";
     }
@@ -2226,8 +2265,14 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, std::ostream
             out << (i ? ", " : "") << "ptr " << ctx.pool.c_string(i == 0 ? ctx.source : module.sources[i]);
         out << "]\n\n";
         source_arg = "ptr @salus.sources, i32 " + std::to_string(module.sources.size());
-        wrapper += "_sources";
-        runtime.tasks_main_sources = true;
+        // --trace-mir는 적중 훅의 모양이 다르므로(salus_hit_at) 같은 인수의 별도 래퍼를 쓴다.
+        if (ctx.hits) {
+            wrapper += "_located";
+            runtime.tasks_main_located = true;
+        } else {
+            wrapper += "_sources";
+            runtime.tasks_main_sources = true;
+        }
         const std::string path = options.choices
             ? "ptr " + ctx.pool.c_string(coop::format_schedule_path(options.choices->prefix())) : "ptr null";
         const std::string fingerprint = options.choices && options.fingerprint

@@ -1,0 +1,16 @@
+module care.clock;
+import care.res;
+
+export async fn delayed() {
+    let guard = res::Guard { label: "drop-child" };
+    time::sleep_until(5).await;
+    io::println("late");
+}
+export async fn bounded() -> bool {
+    task::timeout_at(3, async |s| {
+        s.spawn(delayed());
+    }).await
+}
+export async fn write(cell: AtomicI32) {
+    cell.store(1);
+}

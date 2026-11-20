@@ -29,6 +29,7 @@
 #include "scalar_io.hpp"
 #include "schedule_path.hpp"
 #include "syntax.hpp"
+#include "trace_hit.hpp"
 
 #include <algorithm>
 #include <exception>
@@ -116,7 +117,8 @@ constexpr std::string_view usage_text =
     "  build  compile the same MIR to a host executable using clang++ (SALUS_CLANGXX overrides it)\n"
     "         --sanitize-native marks LLVM functions for ASan and links the ASan/UBSan runtime from make sanitized-runtime\n"
     "         a task executable accepts --schedule ORDER or --schedule-path TOKEN at launch, and --input FILE\n"
-    "         --trace-mir records executed MIR coverage points and their source locations\n"
+    "         --trace-mir records executed MIR coverage points and their source locations; with local modules\n"
+    "         each line is 'hit ' followed by a JSON object with point, file (0 is the entry), path, line and column\n"
     "  debug  verify FILE, then run it in the MIR interpreter under a source debugger\n"
     "         reads debugger commands from standard input and writes the debugger to standard error\n"
     "         (type help); reload checks saved bodies for subsequent calls. Program output stays on standard output\n"
@@ -254,20 +256,19 @@ int explore_schedules(const std::vector<salus::modules::File>& files, const Comm
     if (!fingerprint.empty()) std::cout << ",\"fingerprint\":\"" << fingerprint << '"';
     // 로컬 모듈을 연결한 프로그램임을 실패 위치와 상관없이 알린다. salus debug와 실행 기록은 시작 소스 하나만
     // 다루므로 이 경로는 디버거로 재현할 수 없고, 같은 경로·지문을 salus run --schedule-path로 재현한다.
-    // 단일 소스 프로그램의 보고서에는 이 필드가 없다.
+    // 단일 소스 프로그램의 보고서에는 이 필드가 없다. UTF-8이 아닌 경로 바이트는 적중 줄과 같은 16진 표기다.
     const bool linked = files.size() > 1;
     if (linked) {
-        std::cout << ",\"linked\":{\"debugger\":false,\"sources\":[";
-        for (std::size_t i = 0; i < files.size(); ++i)
-            std::cout << (i ? "," : "") << salus::editor::json_quoted(files[i].path);
-        std::cout << "]}";
+        std::vector<std::string_view> sources;
+        for (const auto& source : files) sources.push_back(source.path);
+        std::cout << ",\"linked\":" << salus::linked_report(sources);
     }
     if (failure) {
         std::cout << ",\"failure\":{\"code\":\"E_RUNTIME\",\"line\":" << failure->pos.line
                   << ",\"column\":" << failure->pos.column;
         // 연결한 프로그램의 실패는 시작 소스에서 났더라도 파일을 함께 적는다. 행 번호가 어느 파일의 것인지 분명하다.
         if (linked)
-            std::cout << ",\"file\":" << salus::editor::json_quoted(salus::modules::path_of(files, *failure, file));
+            std::cout << ',' << salus::json_file_field(salus::modules::path_of(files, *failure, file));
         std::cout << ",\"schedulePath\":\"" << format_schedule_path(*path) << "\"}";
     }
     std::cout << "}\n" << std::flush;
@@ -276,15 +277,14 @@ int explore_schedules(const std::vector<salus::modules::File>& files, const Comm
 }
 
 // 아직 가져온 모듈의 파일을 구별하지 못하는 경로다. 기록·재생은 시작 소스 하나의 해시와 경로만 저장하고,
-// 디버거는 시작 소스의 행만 보여 주며, --trace-mir 적중 기록에는 파일이 없다.
+// 디버거는 시작 소스의 행만 보여 준다. 다른 옵션(--trace-mir 등)과 함께 써도 이 두 경로는 거부한다.
+// --trace-mir 자체는 연결한 프로그램에서 파일 번호와 경로가 있는 JSON 적중 줄을 쓴다(trace_hit.hpp).
 void reject_linked(const salus::Program& program, const Command& command, bool playback) {
     std::string what;
     if (command.record || playback)
         what = "--record and replay identify only the entry source; run the program without --record";
     else if (command.action == Action::Debug)
         what = "salus debug shows only the entry source; use salus run --engine mir to execute the same MIR";
-    else if (command.hits)
-        what = "--trace-mir reports coverage points without their file; run the program without --trace-mir";
     else return;
     throw salus::Diagnostic{*salus::modules::first_local_import(program), "E_MODULE_UNSUPPORTED",
                             "this program imports local modules, which this command does not support yet: " + what};

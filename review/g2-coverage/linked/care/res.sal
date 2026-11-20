@@ -1,0 +1,6 @@
+module care.res;
+
+export struct Guard {
+    export label: str;
+    ~Guard() { trace::audit(self.label); }
+}

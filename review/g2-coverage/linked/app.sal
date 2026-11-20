@@ -1,0 +1,12 @@
+module linked.app;
+import ward.left;
+import ward.right;
+fn twice(n: i32) -> i32 {
+    if n > 0 { n + n } else { 0 }
+}
+fn main() -> i32 {
+    let g = left::make("moved");
+    let h = right::keep(g);
+    io::println("body");
+    twice(1) + left::twice(2) + right::twice(3)
+}

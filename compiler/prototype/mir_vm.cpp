@@ -7,6 +7,7 @@
 #include "units.hpp"
 #include "spatial.hpp"
 #include "task_runtime.hpp"
+#include "trace_hit.hpp"
 
 #include <array>
 #include <cmath>
@@ -86,6 +87,19 @@ using Halt = coop::Halt;
 
 constexpr int destructor_call_limit = call_limit + cleanup_call_reserve;
 
+// 일반 출력을 먼저 flush해 히트 로그와 출력의 순서를 맞춘다. 로컬 모듈을 연결한 모듈(sources가 있음)은
+// 모든 적중을 파일 번호와 진단 경로가 있는 JSON 줄로 쓰고, 단일 파일 모듈은 이전 형식을 그대로 쓴다.
+void write_hit(const Module& module, std::ostream& out, std::ostream& hits, std::string_view point, Position pos) {
+    out.flush();
+    if (module.sources.empty()) {
+        hits << legacy_hit_line(point, pos.line, pos.column);
+    } else {
+        const std::uint32_t file = pos.file < module.sources.size() ? pos.file : 0;
+        hits << linked_hit_line(point, file, module.sources[file], pos.line, pos.column);
+    }
+    hits.flush();
+}
+
 class Machine {
 public:
     Machine(const Module& module, std::ostream& out, std::ostream& audit, std::ostream* hits,
@@ -109,14 +123,9 @@ private:
     int unwinding_ = 0;
     int in_destructor_ = 0;
 
-    // 일반 출력을 먼저 flush해 히트 로그와 출력의 순서를 맞춘다.
+    // 소멸 적중의 pos는 값을 만든 위치(Object::created)이므로 다른 파일에서 옮기거나 해제해도 생성 파일을 쓴다.
     void hit(std::string_view event, Position pos) {
-        if (hits_ == nullptr) {
-            return;
-        }
-        out_.flush();
-        *hits_ << "hit " << event << ' ' << pos.line << ':' << pos.column << '\n';
-        hits_->flush();
+        if (hits_ != nullptr) write_hit(module_, out_, *hits_, event, pos);
     }
 
     [[noreturn]] void fail(const char* kind, Position pos, std::string message) {
@@ -1084,11 +1093,8 @@ std::optional<int> run(const Module& module, std::ostream& out, std::ostream& au
     try {
         if (module.tasks || options.choices || options.input || (debugger && debugger->live)) {
             coop::TaskHit observe;
-            if (hits) observe = [&](const char* name, Position pos) {
-                out.flush();
-                *hits << "hit " << name << ' ' << pos.line << ':' << pos.column << '\n';
-                hits->flush();
-            };
+            // 스케줄러가 고른 대기자·타이머·취소·원자 연산의 위치는 그 연산의 원래 파일을 유지한다.
+            if (hits) observe = [&](const char* name, Position pos) { write_hit(module, out, *hits, name, pos); };
             value = coop::StackTasks::run(options, std::move(observe), entry.pos, main);
         } else {
             value = main();

@@ -19,6 +19,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "review/g2-coverage"))
 import measure
+import linked
 
 SALUS = ROOT / "compiler/prototype/build/salus"
 TRACE = ["--trace-mir", "--trace-result"]
@@ -902,6 +903,151 @@ fn main() {
             "app.sal:2:3: [E_RUNTIME] timer tick must be nonnegative",  # 표에 시작 소스만 있을 때
             "app.sal:3:15: [E_RUNTIME] task deadlock: task 0 blocked on receive (2 task(s) blocked)",
             "lib/b.sal:3:15: [E_RUNTIME] task deadlock: task 1 blocked on receive (2 task(s) blocked)"])
+
+    # 이전에 방출된 IR이 쓰는 적중 훅·진입 래퍼는 이전 줄을, 다중 파일 ABI는 파일과 경로가 있는 JSON 줄을 쓴다.
+    def test_native_hit_abi_keeps_legacy_lines_and_writes_located_json(self):
+        flags = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"] if SANITIZE_NATIVE else []
+        library = "libsalus_rt_sanitized.a" if SANITIZE_NATIVE else "libsalus_rt.a"
+        build = self.run_command(os.environ.get("SALUS_CLANGXX") or "clang++", "-std=c++20", "-pthread", *flags,
+                                 ROOT / "tests/g2/hit_abi.cpp", SALUS.parent / library, "-o", self.bin)
+        self.assertEqual(build.returncode, 0, build.stderr)
+        run = subprocess.run([self.bin], cwd=self.dir, capture_output=True, timeout=60)
+        self.assertEqual((run.returncode, run.stdout),
+                         (0, b"result 0\n" * 4 + b"pooled 2\nresult 0\nuntraced 0\n"), run.stderr)
+        lines = run.stderr.decode("utf-8", errors="strict").splitlines()
+        self.assertEqual(lines[0], "hit mir.call 3:4")
+        self.assertEqual(lines[4:8], ["hit task.await-suspend 6:7", "hit task.timer 6:7",
+                                      "hit task.await-suspend 8:9", "hit task.timer 8:9"])
+        self.assertEqual(lines[-1], "salus: MIR hit traces require the reference executor (--job-workers 0)")
+        records = [json.loads(line[4:]) for line in lines[1:4] + lines[8:12]]
+        for line in lines[1:4] + lines[8:12]:
+            self.assertTrue(line.startswith("hit {") and line.isprintable(), line)
+        self.assertEqual(records[0], {"point": "mir.call", "file": 1, "path": 'dir "q" a:b\\c\n\t\x7f ✓/x.sal',
+                                      "line": 2, "column": 3})
+        self.assertEqual(records[1], {"point": "mir.return", "file": 2, "path": b"bad\xff\xfe.sal".hex(),
+                                      "pathEncoding": "hex", "line": 5, "column": 6})
+        self.assertEqual(records[2], {"point": "mir.bind", "file": 0, "path": "", "line": 1, "column": 1})
+        self.assertEqual([(r["point"], r["file"], r["path"], r["line"]) for r in records[3:]],
+                         [("task.await-suspend", 1, "lib/b.sal", 8), ("task.timer", 1, "lib/b.sal", 8),
+                          ("task.await-suspend", 0, "app.sal", 8), ("task.timer", 0, "app.sal", 8)])
+
+    # 연결 사례 검사기는 단일 파일 16건과 따로 파일까지 대조한다. 같은 행·열에서 소유 파일만 바꾼 소스,
+    # 연결 순서를 바꾼 소스, 파일을 뒤바꾼 기록은 모두 실패해야 한다.
+    def test_linked_hit_verifier_matches_files_and_rejects_swapped_owners(self):
+        report = linked.measure(SALUS, sanitize_native=SANITIZE_NATIVE)
+        self.assertEqual((report["status"], report["matched"], report["sanitize_native"]),
+                         ("linked-match", 3, SANITIZE_NATIVE), report)
+        for row in report["runs"]:
+            self.assertEqual(row["engines"]["mir"], row["engines"]["native"])
+        app = next(r for r in report["runs"] if r["id"] == "app")["engines"]["mir"]["timeline"]
+        sites = [e.rsplit(" ", 1)[1] for e in app if e.startswith("hit mir.arithmetic ")]
+        self.assertEqual(sites.count("5:18"), 3)  # 세 파일의 같은 위치다.
+        fixture = self.dir / "fixture"
+        for label, old, new in (("owners", ("left::make", "right::keep"), ("right::make", "left::keep")),
+                                ("link order", ("import ward.left;\nimport ward.right;",),
+                                 ("import ward.right;\nimport ward.left;",))):
+            with self.subTest(label=label):
+                shutil.rmtree(fixture, ignore_errors=True)
+                shutil.copytree(linked.FIXTURE, fixture)
+                text = (fixture / "app.sal").read_text(encoding="utf-8")
+                for a, b in zip(old, new):
+                    self.assertIn(a, text)
+                    text = text.replace(a, b)
+                (fixture / "app.sal").write_text(text, encoding="utf-8")
+                wrong = linked.measure(SALUS, fixture)
+                self.assertEqual(wrong["status"], "mismatch")
+                self.assertEqual([r["id"] for r in wrong["runs"] if r["failures"]], ["app"])
+        swapped = [e.replace(linked.LEFT, "#").replace(linked.RIGHT, linked.LEFT).replace("#", linked.RIGHT)
+                   for e in linked.APP]
+        rows = {"mir": {"status": 0, "timeline": swapped}, "native": {"status": 0, "timeline": swapped}}
+        self.assertTrue(linked.check_case("app", rows))
+        sources = linked.CASES["app"]["sources"]
+        good = '{"point":"mir.call","file":1,"path":"ward/left.sal","line":5,"column":5}'
+        self.assertEqual(linked.parse_hit("hit " + good, sources), "hit mir.call ward/left.sal 5:5")
+        for bad in ("hit mir.call 5:5", "hit " + good.replace('"file":1', '"file":3'),
+                    "hit " + good.replace('"line":5', '"line":5,"line":5'), "hit " + good.replace("5}", "NaN}"),
+                    "hit " + good.replace("}", ',"extra":1}'), "hit " + good.replace('"file":1', '"file":true')):
+            with self.subTest(bad=bad), self.assertRaises(linked.Invalid):
+                linked.parse_hit(bad, sources)
+
+    # 빌드가 성공을 보고해도 실행 파일이 없거나 실행할 수 없으면 그 사례는 맞은 것이 아니다. 두 엔진의 실제
+    # 실행이 모두 있어야 하며, 빠지거나 모양이 틀린 행도 KeyError 없이 실패로 설명한다.
+    def test_linked_hit_verifier_requires_real_runs_from_both_engines(self):
+        for label, fake, reason in (
+                ("no output", "pass", "native: build reported success but wrote no executable"),
+                ("bogus output", "out.write_bytes(b'not a program'); out.chmod(0o755)", "native: cannot execute")):
+            with self.subTest(label=label):
+                wrapper = self.dir / f"salus {label}"
+                wrapper.write_text(f"""#!{sys.executable}
+import os, sys
+from pathlib import Path
+if sys.argv[1:2] == ["build"]:
+    out = Path(sys.argv[sys.argv.index("-o") + 1])
+    {fake}
+    sys.exit(0)
+os.execv({str(SALUS)!r}, [{str(SALUS)!r}, *sys.argv[1:]])
+""", encoding="utf-8")
+                wrapper.chmod(0o755)
+                report = linked.measure(wrapper)
+                self.assertEqual((report["status"], report["matched"], report["exploration_failures"]),
+                                 ("mismatch", 0, []), report)
+                for row in report["runs"]:
+                    self.assertEqual(list(row["engines"]), ["mir"], row)
+                    self.assertTrue(any(f.startswith(reason) for f in row["failures"]), row["failures"])
+                    self.assertIn("native: no completed run, so the case cannot match", row["failures"])
+        good = {"status": 0, "timeline": linked.APP}
+        self.assertEqual(linked.check_case("app", {"mir": good, "native": dict(good)}), [])
+        for rows, reason in (({}, "mir: no completed run"), ({"mir": good}, "native: no completed run"),
+                             ({"native": good}, "mir: no completed run"),
+                             ({"mir": good, "native": None}, "native: no completed run"),
+                             ({"mir": good, "native": {}}, "native: malformed"),
+                             ({"mir": good, "native": "bogus"}, "native: malformed"),
+                             ({"mir": good, "native": {"status": "0", "timeline": linked.APP}}, "native: malformed"),
+                             ({"mir": good, "native": {"status": True, "timeline": linked.APP}}, "native: malformed"),
+                             ({"mir": good, "native": {"status": 0}}, "native: malformed"),
+                             ({"mir": good, "native": good, "ast": good}, "ast: unexpected engine")):
+            with self.subTest(rows=rows):
+                failures = linked.check_case("app", rows)
+                self.assertTrue(any(f.startswith(reason) for f in failures), failures)
+
+    # U+0085·U+2028·U+2029는 정당한 파일 이름이지만 str.splitlines()에는 줄 끝이다. 적중 JSON은 세 문자를
+    # 이스케이프해 원래 경로로 디코드되고, 이 문자를 그대로 담는 진단 줄도 검사기의 LF 구분에서 한 줄이다.
+    def test_linked_hits_escape_unicode_line_separators_and_round_trip_the_path(self):
+        breaks = "\x85\u2028\u2029"
+        name = f"paths {breaks} ✓"
+        shutil.copytree(linked.FIXTURE, self.dir / name)
+        case = linked.CASES["unwind"]
+        sources = [f"{name}/{source}" for source in case["sources"]]
+        command = [SALUS, "run", "--engine", "mir", "--trace-mir", "--trace-result", f"{name}/unwind.sal"]
+        separate = linked.run(command, self.dir)
+        hits = [line for line in linked.lf_lines(separate.stderr) if line.startswith("hit ")]
+        self.assertEqual(len(hits), sum(e.startswith("hit ") for e in case["timeline"]))
+        for line in hits:
+            self.assertFalse(any(c in line for c in breaks), line)
+            self.assertEqual(line.splitlines(), [line])
+            record = json.loads(line[4:])
+            self.assertEqual(record["path"], sources[record["file"]])
+        self.assertIn("\\u0085\\u2028\\u2029", hits[0])
+        # 진단은 사람이 읽는 줄이라 경로 문자를 그대로 쓴다. splitlines()라면 이 줄이 여러 조각으로 나뉜다.
+        self.assertEqual(linked.lf_lines(separate.stderr)[-1],
+                         f"{name}/ward/right.sal:9:58: [E_RUNTIME] assertion failed")
+        self.assertGreater(len(separate.stderr.splitlines()), len(linked.lf_lines(separate.stderr)))
+        expected = []
+        for event in case["timeline"]:
+            if event.startswith("hit "):
+                point, path, site = event[4:].split(" ")
+                event = linked.hit(point, f"{name}/{path}", site)
+            elif event.startswith("ward/"):
+                event = f"{name}/{event}"
+            expected.append(event)
+        self.assertEqual(linked.timeline(separate, linked.run(command, self.dir, merge=True), sources), expected)
+        sanitize = ["--sanitize-native"] if SANITIZE_NATIVE else []
+        built = self.run_command(SALUS, "build", *sanitize, "-o", self.bin, "--trace-mir", "--trace-result",
+                                 f"{name}/unwind.sal")
+        self.assertEqual((built.returncode, built.stdout, built.stderr), (0, "", ""))
+        native = linked.run([self.bin], self.dir)
+        self.assertEqual((native.returncode, native.stdout, native.stderr),
+                         (separate.returncode, separate.stdout, separate.stderr))
 
     def test_native_cpu_pool_options_and_reference_replay(self):
         self.src.write_text((ROOT / "examples/cpu_jobs.sal").read_text())

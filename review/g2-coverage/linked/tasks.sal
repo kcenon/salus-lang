@@ -1,0 +1,9 @@
+module linked.tasks;
+import care.clock;
+export async fn main() -> i32 {
+    let done = clock::bounded().await;
+    if !done { io::println("timeout"); }
+    let cell = AtomicI32::new(0);
+    task::scope(async |s| { s.spawn(clock::write(cell)); }).await;
+    cell.load()
+}
