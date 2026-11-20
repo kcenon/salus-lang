@@ -1,0 +1,26 @@
+fn identity(x: i32) -> i32 {
+    x
+}
+
+async fn publish(first: i32, last: i32) {
+    if first <= last {
+        task::scope(async |s| {
+            var id = first;
+            var count: i32 = 0;
+            while true {
+                count += 1;
+                if id == last {
+                    s.spawn_parallel(identity(id), task::Priority::High);
+                    break;
+                }
+                s.spawn_parallel(identity(id), task::Priority::Low);
+                id += 1;
+            }
+            var done: i32 = 0;
+            while done < count {
+                io::println(s.join_next().await);
+                done += 1;
+            }
+        }).await;
+    }
+}
