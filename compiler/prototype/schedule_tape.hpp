@@ -14,6 +14,17 @@ struct TapeEvent {
     bool operator==(const TapeEvent&) const = default;
 };
 
+// 재생이 같은 결과를 약속할 수 없는 실행 파일의 한계(기준 실행기 AST·MIR·--job-workers 0에 없는 워커 풀의 등급·대기
+// 잡·캡처 한도와 풀 시작 실패, 그때의 자원에 달린 호스트 스레드 시작 실패)로 실행을 멈췄는지다. 진단은 그대로
+// E_RUNTIME이며, 네이티브 기록은 이 표지가 선 실패를 재생할 수 있는 결과로 게시하지 않는다. 스케줄러가 한계에서
+// 세우고 기록 세션을 시작할 때 지운다. 진단 문구는 비교하지 않는다.
+// CpuPool은 워커 풀(--job-workers 0이면 쓰지 않는다)의 한계이고, Host는 협력 태스크의 호스트 스레드처럼 워커 수와
+// 상관없는 한계다. 한 실행에서 처음 세운 종류를 유지한다.
+enum class HostLimit { None, CpuPool, Host };
+void note_host_limit(HostLimit kind);
+HostLimit host_limit_reached();
+void reset_host_limit();
+
 // 태스크 배정과 가상 시각 변경을 순서대로 기록한다. 재생 시 서로 다른 종류의 사건이 끼어도 일치 여부를 확인할 수 있다.
 class ScheduleTape {
 public:

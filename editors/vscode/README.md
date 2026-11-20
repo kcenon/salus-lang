@@ -276,7 +276,9 @@ fn main() { io::println(divide(7, 0)); }
 }
 ```
 
-입력 원문을 포함하지 않았고 프로그램이 실제로 읽은 바이트가 있으면 `replayInput`에 입력 파일을 지정한다. 기록은 AST·MIR에서 지원한다. 일반 실행 설정이 `native`이면 **실행 기록 저장**은 MIR로 실행하고 터미널 제목에 엔진을 표시한다. 원격 창에서는 원격 확장 호스트의 키와 파일을 사용한다. 키는 `$XDG_STATE_HOME/salus/record.key` 또는 `~/.local/state/salus/record.key`에 있다. CLI에서는 `salus replay timeout.salrec --debug`로 연다.
+입력 원문을 포함하지 않았고 프로그램이 실제로 읽은 바이트가 있으면 `replayInput`에 입력 파일을 지정한다. 확장의 **실행 기록 저장**은 AST·MIR에서 기록한다.
+
+`salus build`로 만든 실행 파일이 `--record`로 남긴 기록(`--info`의 `"engine":"native"`)도 **실행 기록 재생**으로 연다. 소스 하나의 기록은 다른 v1과 같이 첫 문장과 패닉에서 멈추는 MIR 디버거로 열고, 연결한 프로그램의 기록은 다른 v2와 같이 질의가 받은 값을 따른다. 협상 질의(`--info --debug-sources 1`)의 `"debugger":true`이면 디버거로, 협상하지 않은 `--info`의 `"debugger":false`이면 디버거 없이 작업 터미널에서 재생한다. 네이티브 기록에 `replayable`·`interrupted`·`reloads`가 붙은 응답이나 연결한 프로그램(v2) 기록의 모르는 엔진은 모순된 메타데이터이므로 **기록을 열 수 없습니다**로 알린다. 이 판보다 이전의 처리계는 네이티브 기록을 `invalid or unsupported recording`으로 거부하고, 이전 확장은 네이티브 v1을 v1의 모양대로 디버거로 열며 네이티브 v2는 형식 밖으로 둔다. 실행 파일의 기록을 시작하는 편집기 메뉴는 아직 없다. 터미널에서 `./프로그램 --record R.salrec [--input FILE] [--embed-input]`으로 만든다. [빌드한 실행 파일의 실행 기록](../../docs/usage.md#빌드한-실행-파일의-실행-기록) 일반 실행 설정이 `native`이면 **실행 기록 저장**은 MIR로 실행하고 터미널 제목에 엔진을 표시한다. 원격 창에서는 원격 확장 호스트의 키와 파일을 사용한다. 키는 `$XDG_STATE_HOME/salus/record.key` 또는 `~/.local/state/salus/record.key`에 있다. CLI에서는 `salus replay timeout.salrec --debug`로 연다.
 
 ## 정의와 타입 찾아보기
 

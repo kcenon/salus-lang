@@ -113,6 +113,7 @@ struct Scheduler {
     // 선택된 대기 연산에서 보고된다.
     void observe_panics(TaskPanic observer);
     [[noreturn]] void fail(const char* kind, Position pos, const char* message);
+    [[noreturn]] void fail_host(const char* kind, Position pos, const char* message); // 워커 풀의 한계다(note_host_limit 뒤의 fail).
 
 private:
     friend struct Waiter;

@@ -1,5 +1,6 @@
 #include "task_runtime.hpp"
 #include "schedule_path.hpp"
+#include "schedule_tape.hpp"
 
 #include <condition_variable>
 #include <iostream>
@@ -52,6 +53,8 @@ public:
             cv_.notify_one();
         }) {}
     catch (const std::system_error& error) {
+        // 코루틴으로 태스크를 실행하는 AST 기준에는 없는 호스트 스레드의 한계다. CPU 워커 수와는 상관없다.
+        note_host_limit(HostLimit::Host);
         throw Diagnostic{pos, "E_RUNTIME", "cannot start task worker: " + error.code().message()};
     }
 

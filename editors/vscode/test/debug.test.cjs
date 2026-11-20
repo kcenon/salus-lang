@@ -2523,6 +2523,79 @@ test("both generations of the CLI and the extension pick a debugger only for a n
   assert.equal(calls.length, 1);
 });
 
+// salus build로 만든 실행 파일이 소스 없이 스스로 남긴 v2 기록(engine native)을, 이 판의 확장은 협상한 메타데이터로
+// 읽어 같은 트리의 MIR 디버거 재생으로 연다. 실패한 모듈 파일에서 멈추고 원래 패닉(종료 코드 1)으로 끝난다.
+// 이전 확장은 native v2를 형식 밖으로 두고, native v1은 이전처럼 v1의 모양만 보고 디버거로 연다.
+// SALUS_BASELINE_NATIVE_RECORD_COMPILER(이 단위 직전 판의 CLI)가 있으면 그 판독기가 기록을 거부하는지도 본다.
+test("a native v2 recording from a built executable opens read-only in the replay debugger", async t => {
+  const clang = process.env.SALUS_CLANGXX || "clang++";
+  if (spawnSync(clang, ["--version"]).status !== 0) return t.skip("clang++ is required for salus build");
+  const state = keyState(t);
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "salus native record "));
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  const tree = path.join(work, "tree");
+  for (const [name, text] of Object.entries(recordedTree())) {
+    fs.mkdirSync(path.dirname(path.join(tree, name)), { recursive: true });
+    fs.writeFileSync(path.join(tree, name), text);
+  }
+  fs.writeFileSync(path.join(tree, "single.sal"), "module single;\nfn main() -> i32 { io::println(io::read_line()); -7 }\n");
+  const env = { ...process.env, XDG_STATE_HOME: state };
+  const pump = path.join(work, "pump"), single = path.join(work, "single");
+  execFileSync(binary, ["build", "-o", pump, path.join(tree, "app.sal")], { env });
+  execFileSync(binary, ["build", "-o", single, path.join(tree, "single.sal")], { env });
+  fs.rmSync(tree, { recursive: true, force: true }); // 실행 파일은 소스 없이 기록한다.
+  const v2 = path.join(work, "linked native.salrec"), v1 = path.join(work, "single native.salrec");
+  const ran = spawnSync(pump, ["--record", v2, "--embed-input"], { input: "abcd\n", env, timeout: 20000 });
+  assert.equal(ran.status, 1, ran.stderr.toString());
+  assert.equal(ran.stdout.toString(), "read 4\n");
+  assert.match(ran.stderr.toString(), /^audit:read 4\n.*ward\/left\.sal:4:21: \[E_RUNTIME\] i32 division by zero\n$/s);
+  const scalar = spawnSync(single, ["--record", v1], { input: "x\r\n", env, timeout: 20000 });
+  // io::read_line은 줄 끝(CRLF)까지 돌려주고 io::println이 개행을 더한다.
+  assert.deepEqual([scalar.status, scalar.stdout.toString(), scalar.stderr.toString()], [0, "x\r\n\n", ""]);
+  const exec = promisify(execFile);
+  const options = { env, timeout: 10000, maxBuffer: 8192 };
+  const linked = await readRecordingInfo(exec, binary, v2, options);
+  assert.equal(linked.mode, "debug");
+  assert.deepEqual(linked.info, { version: 2, engine: "native", input: "embedded", events: linked.info.events,
+    sources: 4, debugger: true });
+  const plain = await readRecordingInfo(exec, binary, v1, options);
+  assert.deepEqual([plain.mode, plain.info], ["debug", { version: 1, engine: "native", input: "external", events: 0 }]);
+  // 같은 기록의 협상하지 않은 응답은 debugger:false이고 noDebug 실행으로 연다(AST·MIR v2와 같다).
+  const info = async (file, extra = []) => JSON.parse((await exec(binary, ["replay", file, "--info", ...extra], options)).stdout);
+  const raw = await info(v2);
+  assert.deepEqual(raw, { ...linked.info, debugger: false });
+  assert.equal(recordingMode(raw, false), "run");
+  assert.equal(recordingMode(raw, true), undefined);
+  assert.equal(recordingMode(linked.info, false), undefined);
+  assert.deepEqual(await info(v1, ["--debug-sources", "1"]), await info(v1));
+  const old = spawnSync("git", ["-C", repo, "show", BEFORE_REPLAY_DEBUG + ":editors/vscode/src/replay-profiles.cjs"]);
+  if (old.status === 0) {
+    const legacy = path.join(work, "old-replay-profiles.cjs");
+    fs.writeFileSync(legacy, old.stdout);
+    const { recordingMode: oldMode } = require(legacy);
+    assert.equal(oldMode(raw), undefined); // 이전 확장의 v2 엔진은 ast·mir뿐이다.
+    assert.equal(oldMode(await info(v1)), "debug");
+  }
+  const previous = process.env.SALUS_BASELINE_NATIVE_RECORD_COMPILER;
+  if (previous) {
+    for (const file of [v1, v2]) {
+      const refused = spawnSync(previous, ["replay", file, "--info"], { env });
+      assert.deepEqual([refused.status, refused.stdout.toString(), refused.stderr.toString()],
+        [2, "", "salus: invalid or unsupported recording\n"]);
+    }
+  }
+  const { c, record, file } = replayClient(t, v2, state);
+  const before = fs.readFileSync(record);
+  await startLinked(c, { "ward/left.sal": [{ line: 4 }] }, { replayFile: record });
+  assert.equal((await c.event("stopped")).body.reason, "breakpoint");
+  assert.deepEqual(frames(await c.stack())[0], ["ward.left::dose", file("ward/left.sal"), 4, 5]);
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  assert.equal(c.history.find(m => m.event === "exited").body.exitCode, 1);
+  assert.equal(c.stdout, "read 4\n");
+  assert.deepEqual(fs.readFileSync(record), before);
+});
+
 // 사용자가 DAP로 끊지 않아도 명령 파이프(FD 3)가 EOF에 이르면 처리계는 끝내지 않은 재생을 대조 없이 멈추고 0으로
 // 끝낸다. 첫 go 직전, 첫 정지, 프로그램이 첫 줄을 출력한 뒤에 닫아도 어댑터는 일치했다고 알리지 않고, 기록은 그대로이며,
 // 같은 기록을 다시 열면 끝까지 재생한다.

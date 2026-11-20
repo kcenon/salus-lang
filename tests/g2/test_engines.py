@@ -889,10 +889,13 @@ fn main() {
         flags = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"] if SANITIZE_NATIVE else []
         library = "libsalus_rt_sanitized.a" if SANITIZE_NATIVE else "libsalus_rt.a"
         build = self.run_command(os.environ.get("SALUS_CLANGXX") or "clang++", "-std=c++20", "-pthread", *flags,
-                                 ROOT / "tests/g2/task_abi.cpp", SALUS.parent / library, "-o", self.bin)
+                                 "-I", ROOT / "compiler/prototype", ROOT / "tests/g2/task_abi.cpp",
+                                 SALUS.parent / library, "-o", self.bin)
         self.assertEqual(build.returncode, 0, build.stderr)
         run = self.run_command(self.bin)
-        self.assertEqual((run.returncode, run.stdout), (0, "result 51\nfailures 9\n"), run.stderr)
+        # 마지막 두 줄은 이전·위치 인식 태스크·잡·ahead 잡 여섯 진입점을 기준 실행기와 워커 풀에서 부른 결과다.
+        self.assertEqual((run.returncode, run.stdout), (0, "result 51\nresult 63\nresult 63\nfailures 9\n"),
+                         run.stderr)
         self.assertEqual(run.stderr.splitlines(), [
             "entry.sal:4:5: [E_RUNTIME] channel capacity must be positive",
             "entry.sal:6:7: [E_RUNTIME] timer tick must be nonnegative",
@@ -2166,15 +2169,16 @@ fn main() {
         sanitize = ["--sanitize-native"] if SANITIZE_NATIVE else []
         ir = self.run_command(SALUS, "emit-llvm", *sanitize, *order, self.src)
         self.assertEqual((ir.returncode, ir.stderr), (0, ""))
-        if tasks:
-            self.assertEqual(ir.stdout.count("define i32 @main(i32 %argc, ptr %argv)"), 1)
-            module = ir.stdout.replace("define i32 @main(", "define i32 @task_main(")
-            attribute = " sanitize_address" if SANITIZE_NATIVE else ""
-            module += ("\ndefine i32 @salus_program()" + attribute + " {\n"
-                       "  %status = call i32 @task_main(i32 1, ptr null)\n  ret i32 %status\n}\n")
-        else:
-            self.assertEqual(ir.stdout.count("define i32 @main()"), 1)
-            module = ir.stdout.replace("define i32 @main()", "define i32 @salus_program()")
+        # 스칼라와 태스크 모듈 모두 인수를 받는 기록 가능한 진입점이다. 인수 없는 실행(argc 1)을 한 프로세스에서
+        # 되풀이해 이전 판의 @main()과 같은 정리·패닉 경로와 런타임 상태의 초기화를 확인한다.
+        self.assertEqual(ir.stdout.count("define i32 @main(i32 %argc, ptr %argv)"), 1)
+        self.assertNotIn("define i32 @main()", ir.stdout)
+        wrapper = "@salus_tasks_main_native(" if tasks else "@salus_native_main("
+        self.assertEqual(ir.stdout.count("call i32 " + wrapper), 1)
+        module = ir.stdout.replace("define i32 @main(", "define i32 @program_main(")
+        attribute = " sanitize_address" if SANITIZE_NATIVE else ""
+        module += ("\ndefine i32 @salus_program()" + attribute + " {\n"
+                   "  %status = call i32 @program_main(i32 1, ptr null)\n  ret i32 %status\n}\n")
         ll = self.dir / "lifetime.ll"
         runtime = SALUS.parent / "libsalus_rt.a"
         flags = []
@@ -2466,6 +2470,199 @@ os.execv({clang!r}, [{clang!r}, *sys.argv[1:]])
         self.assertTrue(any("mir effects" in f for f in both["failures"]))
         self.assertTrue(any("native outcome" in f for f in both["failures"]))
 
+
+    # ----- 빌드한 실행 파일의 실행 기록 -----------------------------------------------------------------
+    # 기록은 실제 워커 수(0·지정·자동)로 실행한 그대로이며, 기록하지 않는 실행과 출력·감사·진단·종료 코드가 같다.
+    # 재생할 수 있는 결과(성공, 언어 패닉)는 게시하고, 기준 실행기에는 없는 CPU 풀의 한계로 멈춘 실행은 게시하지 않는다.
+
+    POOL_NOTE = ("salus: no recording was saved: the native CPU worker pool stopped this run at a limit that replay "
+                 "does not have; the same run with --job-workers 0 does not use the pool\n")
+
+    def record_env(self):
+        return dict(os.environ, XDG_STATE_HOME=str(self.dir / "record state"))
+
+    def assert_recorded_like_plain(self, args, record, input=None):
+        """기록하지 않은 실행과 기록한 실행이 같고, 그 기록을 AST·MIR이 같은 결과로 재생하는지 본다."""
+        env = self.record_env()
+        plain = self.run_command(self.bin, *args, input=input)
+        recorded = self.run_command(self.bin, *args, "--record", record, input=input, env=env)
+        self.assertEqual((recorded.returncode, recorded.stdout, recorded.stderr),
+                         (plain.returncode, plain.stdout, plain.stderr), args)
+        info = json.loads(self.run_command(SALUS, "replay", record, "--info", env=env).stdout)
+        self.assertEqual(info["engine"], "native")
+        fixture = []
+        if input:
+            (self.dir / "input.txt").write_text(input)
+            fixture = ["--input", self.dir / "input.txt"]
+        for engine in ("ast", "mir"):
+            again = self.run_command(SALUS, "replay", record, *fixture, "--engine", engine, env=env)
+            self.assertEqual((again.returncode, again.stdout, again.stderr),
+                             (plain.returncode, plain.stdout, plain.stderr), (args, engine))
+        return plain
+
+    def test_native_recording_skips_cpu_pool_limits_and_records_the_reference_run(self):
+        self.src.write_text("module grades; fn one() -> i32 { 1 }\nasync fn main() { io::println(1);\n"
+                            "    task::scope(async |s| { s.spawn_parallel(one()); }).await; }")
+        self.build()
+        env = self.record_env()
+        record = self.dir / "grades.salrec"
+        plain = self.run_command(self.bin, "--job-worker-order", "High,Low")
+        self.assertEqual((plain.returncode, plain.stdout), (1, "1\n"))
+        unserved = self.run_command(self.bin, "--job-worker-order", "High,Low", "--record", record, env=env)
+        self.assertEqual((unserved.returncode, unserved.stdout, unserved.stderr),
+                         (1, "1\n", plain.stderr + self.POOL_NOTE))
+        self.assertFalse(record.exists())
+        for flags in (["--job-workers", "0"], ["--job-worker-order", "Normal"], ["--job-workers", "2"]):
+            self.assert_recorded_like_plain(flags, self.dir / f"grades {'-'.join(flags)}.salrec")
+        capture = '''module capture;
+fn score(rows: [[str; 2]; 2]) -> i32 { let row = rows[0]; text::byte_len(row[0]) }
+async fn main() {
+    let shared = io::read_line();
+    let tiles = [[shared; 2]; 2];
+    task::scope(async |outer| {
+        var n: i32 = 0;
+        while n < 256 { outer.spawn_parallel(score(tiles)); n += 1; }
+        EXTRA
+        var i: i32 = 0;
+        while i < 256 { let count = outer.join_next().await; assert(count == text::byte_len(shared)); i += 1; }
+    }).await;
+    io::println("done");
+}'''
+        nested = "task::scope(async |inner| { inner.spawn_parallel(score(tiles)); }).await;"
+        for extra, line, message in (("", "x" * (320 * 1024) + "\n", "native CPU pool capture limit of 64 MiB exceeded"),
+                                     (nested, "a\n", "native CPU pool limit of 256 pending or running jobs")):
+            with self.subTest(message=message):
+                self.src.write_text(capture.replace("EXTRA", extra))
+                self.build()
+                plain = self.run_command(self.bin, "--job-workers", "2", input=line)
+                self.assertEqual((plain.returncode, plain.stdout), (1, ""))
+                self.assertTrue(plain.stderr.endswith(f"[E_RUNTIME] {message}\n"), plain.stderr)
+                limited = self.run_command(self.bin, "--job-workers", "2", "--record", record, input=line, env=env)
+                self.assertEqual((limited.returncode, limited.stdout, limited.stderr),
+                                 (1, "", plain.stderr + self.POOL_NOTE))
+                self.assertFalse(record.exists())
+                # 같은 프로그램을 기준 실행기로 실행하면 성공하며 그 실행은 기록하고 재생한다.
+                reference = self.assert_recorded_like_plain(["--job-workers", "0"], self.dir / f"{len(line)}.salrec",
+                                                            input=line)
+                self.assertEqual((reference.returncode, reference.stdout, reference.stderr), (0, "done\n", ""))
+
+    def test_native_recording_publishes_task_panics_double_panics_and_deadlocks_once(self):
+        bomb = GUARDS + '''
+struct Bomb { ~Bomb() { trace::audit("secondary"); assert(false); } }
+async fn first(ch: Channel<i32>) { let b = Bomb {}; ch.recv().await; }
+async fn second(ch: Channel<i32>) { let g = make("after-halt"); ch.recv().await; }
+async fn fail() { assert(false); }
+async fn main() {
+    let ch = channel::bounded(1);
+    task::scope(async |s| { s.spawn(first(ch)); s.spawn(second(ch)); s.spawn(fail()); }).await;
+}'''
+        cancel = GUARDS + '''
+struct Bomb { label: str; ~Bomb() { trace::audit(self.label); assert(false); } }
+async fn child() {
+    let older = OLDER;
+    let newer = Bomb { label: "newer" };
+    time::sleep_until(7).await;
+}
+async fn main() {
+    let ok = task::timeout_at(3, async |s| { s.spawn(child()); }).await;
+    io::println(ok);
+}'''
+        deadlock = GUARDS + '''
+async fn main() {
+    let g = make("main"); let ch = channel::bounded(2);
+    ch.recv().await;
+}'''
+        pooled = GUARDS + '''
+fn first(n: i32) -> i32 { 7 / n }
+fn second(n: i32) -> i32 { assert(n != 0); 0 }
+async fn main() {
+    let parent = make("parent");
+    task::scope(async |s| {
+        s.spawn_parallel(second(0), task::Priority::Low);
+        s.spawn_parallel(first(0), task::Priority::High);
+        s.spawn_parallel(second(0), task::Priority::High);
+    }).await;
+}'''
+        sibling = GUARDS + '''
+fn bad(n: i32) -> i32 { 1 / n }
+async fn report() { io::println("sibling"); }
+async fn main() {
+    let guard = make("parent");
+    task::scope(async |s| {
+        s.spawn(report());
+        s.spawn_parallel(bad(0));
+        io::println("after dispatch");
+    }).await;
+}'''
+        # 소멸자가 있는 잡은 풀 스레드에서도 자기 논리 차례에만 실행되고 그동안 스케줄러는 결과를 기다린다. 그 잡의 이중
+        # 패닉은 풀 스레드에서 곧바로 게시하며, 앞서 달린 뒤 잡(0 나눗셈)의 패닉이 아니라 이 위치를 기록한다.
+        pooled_bomb = '''module pooledbomb;
+struct Bomb { ~Bomb() { assert(false); } }
+fn explode(ok: bool) -> i32 { let guard = Bomb {}; assert(ok); 0 }
+fn spin(n: i32) -> i32 { var i: i32 = 0; while i < 50000 { i += 1; } i / n }
+fn bomb(ok: bool) -> i32 { explode(ok) }
+async fn main() {
+    io::println("start");
+    task::scope(async |s| { s.spawn_parallel(spin(1)); s.spawn_parallel(bomb(false)); s.spawn_parallel(spin(0)); }).await;
+}'''
+        cases = [("bomb", bomb, [["--schedule", "sender-first"], ["--schedule", "receiver-first"]], "double panic"),
+                 ("pooled bomb", pooled_bomb, [["--job-workers", w] for w in ("0", "1", "2", "4")] +
+                  [["--job-worker-order", "Normal"]], "double panic while unwinding"),
+                 ("older", cancel.replace("OLDER", 'make("older")'), [[]], "assertion failed"),
+                 ("bombs", cancel.replace("OLDER", 'Bomb { label: "older" }'), [[]], "double panic while unwinding"),
+                 ("deadlock", deadlock, [[]], "task deadlock"),
+                 ("pooled", pooled, [["--job-workers", w] for w in ("0", "1", "2", "4")], "i32 division by zero"),
+                 ("sibling", sibling, [["--schedule", order, "--job-workers", w] for order in ("sender-first",
+                  "receiver-first") for w in ("0", "2")], "i32 division by zero")]
+        for name, source, runs, message in cases:
+            self.src.write_text(source, encoding="utf-8")
+            self.build()
+            for args in runs:
+                with self.subTest(name=name, args=args):
+                    plain = self.assert_recorded_like_plain(args, self.dir / f"{name} {' '.join(args)}.salrec")
+                    self.assertEqual(plain.returncode, 1)
+                    self.assertIn(message, plain.stderr.splitlines()[-1])
+
+    # 이 단위 직전 판의 CLI(SALUS_BASELINE_NATIVE_RECORD_COMPILER)가 방출한 IR은 이 판의 런타임과 링크해도 이전처럼
+    # 동작한다. 이전 진입 래퍼는 --record를 모르므로 태스크 실행 파일은 사용법 오류로, 스칼라 실행 파일은 인수를
+    # 읽지 않고 실행한다. 어느 쪽도 기록이나 키를 만들지 않는다.
+    def test_previous_emitted_ir_links_with_this_runtime_and_does_not_record(self):
+        previous = os.environ.get("SALUS_BASELINE_NATIVE_RECORD_COMPILER")
+        if not previous:
+            self.skipTest("SALUS_BASELINE_NATIVE_RECORD_COMPILER is not set")
+        runtime = SALUS.parent / ("libsalus_rt_sanitized.a" if SANITIZE_NATIVE else "libsalus_rt.a")
+        flags = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"] if SANITIZE_NATIVE else []
+        sanitize = ["--sanitize-native"] if SANITIZE_NATIVE else []
+        state = self.dir / "fresh state"
+        env = dict(os.environ, XDG_STATE_HOME=str(state))
+        for name, source, tasks in (("guards", (ROOT / "examples/guards.sal").read_text(encoding="utf-8"), False),
+                                    ("jobs", (ROOT / "examples/cpu_jobs.sal").read_text(encoding="utf-8"), True)):
+            with self.subTest(name=name):
+                self.src.write_text(source, encoding="utf-8")
+                old = self.run_command(previous, "emit-llvm", *sanitize, self.src)
+                self.assertEqual((old.returncode, old.stderr), (0, ""))
+                self.assertNotIn("salus_native_main", old.stdout)
+                ll = self.dir / f"{name}.ll"
+                ll.write_text(old.stdout, encoding="utf-8")
+                linked = self.dir / f"{name} previous"
+                built = self.run_command(os.environ.get("SALUS_CLANGXX") or "clang++", "-pthread", "-Wno-override-module",
+                                         *flags, ll, runtime, "-o", linked, timeout=120)
+                self.assertEqual(built.returncode, 0, built.stderr)
+                self.build()
+                current = self.run_command(self.bin)
+                again = self.run_command(linked, env=env)
+                self.assertEqual((again.returncode, again.stdout, again.stderr),
+                                 (current.returncode, current.stdout, current.stderr))
+                refused = self.run_command(linked, "--record", self.dir / "x.salrec", env=env)
+                if tasks:
+                    self.assertEqual((refused.returncode, refused.stdout), (2, ""))
+                    self.assertTrue(refused.stderr.startswith("usage: "), refused.stderr)
+                    self.assertNotIn("--record", refused.stderr)
+                else:
+                    self.assertEqual((refused.returncode, refused.stdout, refused.stderr),
+                                     (current.returncode, current.stdout, current.stderr))
+                self.assertFalse((self.dir / "x.salrec").exists())
+                self.assertFalse(state.exists())
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and Path(sys.argv[1]).is_file():

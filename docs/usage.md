@@ -513,7 +513,7 @@ workdir=$(mktemp -d)
 
 `run --engine mir`와 `build`는 동기 함수의 호출·분기·계약, `i32`, `f64`, 단위가 있는 수량, `bool`, 문자열, 보호 값, 고정 길이 배열과 구조체를 지원한다. 구조체를 인수나 반환값으로 이동할 수 있으며, 소멸자는 스코프를 벗어날 때 실행된다. RAS·LPS 좌표 변환과 거리 계산, 문자열 보간, 비동기 함수 호출, 범위가 정해진 태스크, 채널 송수신, 가상 시계와 타임아웃, `AtomicI32`의 순차 일관성 읽기·쓰기도 두 엔진에서 실행한다. 공통 검사를 통과한 소스가 MIR 구현 범위를 벗어나면 해당 위치에 `E_MIR`가 표시된다. [진단 목록](../spec/diagnostics.md)
 
-실행이 통과한 지점과 원래 소스의 행·열을 보려면 `--trace-mir`를 사용한다. 파일 하나인 프로그램은 `hit 지점 행:열`을 쓰고, 로컬 모듈을 연결한 프로그램은 파일 번호와 경로가 있는 JSON 줄을 쓴다. [연결한 프로그램의 적중](#연결한-프로그램의-mir-적중-추적) `--trace-result`는 성공한 `main`의 반환값을 표준 오류에 기록한다. 네이티브는 빌드할 때 두 옵션을 선택한다. `emit-llvm`으로 같은 MIR에서 생성한 LLVM IR을 볼 수도 있다.
+실행이 통과한 지점과 원래 소스의 행·열을 보려면 `--trace-mir`를 사용한다. 파일 하나인 프로그램은 `hit 지점 행:열`을 쓰고, 로컬 모듈을 연결한 프로그램은 파일 번호와 경로가 있는 JSON 줄을 쓴다. [연결한 프로그램의 적중](#연결한-프로그램의-mir-적중-추적) `--trace-result`는 성공한 `main`의 반환값을 표준 오류에 기록한다. 네이티브는 빌드할 때 두 옵션을 선택한다. `emit-llvm`으로 같은 MIR에서 생성한 LLVM IR을 볼 수도 있다. 그 IR을 `clang++ -pthread -Wno-override-module 파일.ll compiler/prototype/build/libsalus_rt.a -o 프로그램`으로 직접 링크한 실행 파일은 `build`의 결과와 같은 진입점(`@main(i32 %argc, ptr %argv)`)을 가지며 같은 기록을 남긴다. 출력·입력·패닉·태스크·추적을 쓰지 않아 런타임을 부르지 않는 프로그램만 `emit-llvm --no-salus-runtime`으로 아카이브 없이 링크되는 IR을 낼 수 있다. 그 실행 파일은 기록할 수 없으므로 `--record`·`--embed-input`을 받으면 운영체제 C 런타임만으로 이유를 쓰고 종료 코드 2로 끝난다. 런타임이 필요한 프로그램에 이 옵션을 주면 IR을 내지 않고 종료 코드 2다. [빌드한 실행 파일의 기록](#빌드한-실행-파일의-실행-기록)
 
 ```sh
 "$salus" run --engine mir --trace-mir --trace-result examples/contracts.sal
@@ -776,10 +776,10 @@ printf 'ACK\r\n\nBUSY\nSTOP\nOK\n' > /tmp/salus-replies.txt
 compiler/prototype/build/salus run --input /tmp/salus-replies.txt examples/loops.sal
 compiler/prototype/build/salus run --engine mir --input /tmp/salus-replies.txt examples/loops.sal
 compiler/prototype/build/salus build -o /tmp/salus-while examples/loops.sal
-/tmp/salus-while --input /tmp/salus-replies.txt
+/tmp/salus-while < /tmp/salus-replies.txt
 ```
 
-세 실행 모두 `accepted`, `retry`, `done`을 출력한다. 마지막 `OK`에 도달하기 전에 `STOP`이 반복을 끝낸다. VS Code에서 25행에 중단점을 걸고 **F5**로 실행하면 빈 줄을 건너뛴 뒤 분류할 레코드에서 멈춘다. 25행의 `code`에서 **F12**를 누르면 18행의 바인딩으로 이동한다.
+태스크가 없는 실행 파일은 기록 옵션(`--record`, `--embed-input`)이 없으면 이전과 같이 인수를 읽지 않고 표준 입력을 읽으므로, 입력 파일은 리디렉션으로 준다. 세 실행 모두 `accepted`, `retry`, `done`을 출력한다. 마지막 `OK`에 도달하기 전에 `STOP`이 반복을 끝낸다. VS Code에서 25행에 중단점을 걸고 **F5**로 실행하면 빈 줄을 건너뛴 뒤 분류할 레코드에서 멈춘다. 25행의 `code`에서 **F12**를 누르면 18행의 바인딩으로 이동한다.
 
 반복 전에 만든 이동 전용 값을 매회 소비하면 다음 회차에서 다시 이동할 수 있어 `E_MOVE`가 발생한다. 예제에서 `let record = read_record();`를 반복문 앞으로 옮기고 `while let Record::Line(code) = record`로 바꾸면 확인할 수 있다. 매번 새 값을 생산하거나 값을 이동한 경로에서 `break` 또는 `return`으로 빠져나가면 된다. 바인딩한 자원과 지역 변수는 해당 회차를 벗어날 때 해제된다. 쓰지 않은 페이로드는 본문에 들어가기 전에 해제된다.
 
@@ -1234,7 +1234,7 @@ SALUS=./compiler/prototype/build/salus
 | 터미널 또는 입력 파일 | `run --record R.salrec [--input 원본.txt] FILE.sal` | `replay R.salrec --input 원본.txt`. 터미널에 직접 입력했다면 같은 바이트를 담은 파일을 준다. |
 | 함께 보관할 합성 테스트 입력 | `run --record R.salrec --embed-input --input 합성.txt FILE.sal` | `replay R.salrec`. 원래 입력 파일을 지운 뒤에도 재생할 수 있다. |
 
-기본 기록에는 프로그램이 읽은 바이트의 길이와 해시를 넣는다. 줄 끝의 LF·CRLF도 해시에 반영한다. 읽지 않은 뒷부분은 재생에 영향을 주지 않는다. `--embed-input`은 소비한 원문까지 암호화해 담으므로 합성 데이터에 사용한다. 임상 데이터의 형식 보존 가명화와 네이티브 실행 파일·외부 장치의 기록은 후속 범위다.
+기본 기록에는 프로그램이 읽은 바이트의 길이와 해시를 넣는다. 줄 끝의 LF·CRLF도 해시에 반영한다. 읽지 않은 뒷부분은 재생에 영향을 주지 않는다. `--embed-input`은 소비한 원문까지 암호화해 담으므로 합성 데이터에 사용한다. 빌드한 실행 파일도 같은 형식으로 스스로 기록한다. [아래 절](#빌드한-실행-파일의-실행-기록) 임상 데이터의 형식 보존 가명화와 외부 장치의 기록은 후속 범위다.
 
 `.salrec`은 파일마다 새 난수를 사용해 XChaCha20-Poly1305로 인증·암호화한다. 사용자 키는 `$XDG_STATE_HOME/salus/record.key` 또는 `~/.local/state/salus/record.key`에 처음 기록할 때 생성된다. 재생에는 같은 키가 필요하다. macOS·Linux에서 기록과 키는 소유자만 읽고 쓸 수 있게 생성하며, 기존 목적지 파일은 보존한다. 한 실행에서 소비한 입력은 최대 16 MiB, 이벤트는 최대 100만 건이다. 외부 입력 이벤트의 형식 슬롯은 v1·v2에서 비워 둔다. [Monocypher 인증 암호화](https://monocypher.org/manual/aead)
 
@@ -1326,6 +1326,48 @@ printf 'b 2:8\nc\nq\n' | "$SALUS" debug --record "$WORK/stopped.salrec" examples
 기록은 세 단계로 나뉜다. 시작 전에 목적지가 없고(심볼릭 링크·디렉터리도 있는 것으로 본다) 그 디렉터리에 쓸 수 있는지, 입력 파일과 소스를 확인한다. 하나라도 틀리면 배너·프로그램 출력 없이 끝나고 기록을 만들지 않는다. 키는 터미널 세션이면 배너 전에, 편집기 세션이면 아래의 성립 시점에 준비한다. 세션이 끝나면 완성한 내용을 같은 디렉터리의 비공개 임시 파일에 쓰고 디스크에 내린 뒤 덮어쓰지 않는 링크로 게시한다. 같은 빈 목적지로 두 세션을 시작하면 먼저 게시한 세션만 이기고, 늦은 세션은 `recording already exists; choose a new filename`, 종료 코드 2로 끝나며 이긴 파일의 바이트·권한은 그대로다. 세션 도중 그 이름에 파일·심볼릭 링크·디렉터리가 생겨도 같다.
 
 `--editor`로 기록하는 편집기는 `ready` 뒤에 `sources 1`로 소스 목록 판 1을 승인해야 한다. 목록을 모두 받은 때가 세션의 성립이며, 그 뒤 `go` 전후 어디서든 명령 채널이 닫히면 중단 기록을 게시한다. 승인하지 않은 이전 편집기가 `go`를 보내면 이전처럼 프로그램 효과 전에 `E_MODULE_UNSUPPORTED`(종료 코드 1)이고, 승인 전에 채널이 닫히면 `salus: no recording was saved: the editor closed the debug session before accepting linked source table 1`과 종료 코드 0이다. 어느 쪽도 기록 파일과 키를 만들지 않는다. 단일 소스 프로그램의 `debug --record`(v1 기록, 핫 리로드 지점과 첫 프롬프트의 `q`를 포함한 중단)는 이전과 바이트가 같다. [VS Code에서 기록하는 디버그 세션](../editors/vscode/README.md#실제-실행을-기록하고-다시-재생하기)
+
+### 빌드한 실행 파일의 실행 기록
+
+`salus build`로 만든 실행 파일(또는 `emit-llvm` 출력을 `libsalus_rt.a`와 직접 링크한 실행 파일)은 `--record R.salrec`으로 자기 실행을 기록한다. 인터프리터를 부르거나 실행을 흉내 내지 않는다. 컴파일러와 소스가 없어도 되고, 실행 파일이 실제로 소비한 입력, 스케줄러가 고른 태스크 배정과 가상 시계, 결과(반환값 또는 패닉의 파일·행·열)를 `run --record`와 같은 형식에 담는다. 저장소 루트에서 다음 명령을 실행한다. 기존 기록은 덮어쓰지 않으므로 매번 새 `mktemp -d` 디렉터리를 쓴다.
+
+```sh
+SALUS=./compiler/prototype/build/salus
+WORK="$(mktemp -d)"
+printf 'ACK\r\n\nBUSY\nSTOP\nOK\n' > "$WORK/replies.txt"
+"$SALUS" build -o "$WORK/replies" examples/loops.sal
+"$WORK/replies" --record "$WORK/replies.salrec" --input "$WORK/replies.txt" --embed-input
+"$SALUS" replay "$WORK/replies.salrec" --info
+"$SALUS" replay "$WORK/replies.salrec" --engine ast
+"$SALUS" build -o "$WORK/infusion" examples/modules/infusion.salproj
+"$WORK/infusion" --job-workers 2 --record "$WORK/infusion.salrec" < /dev/null
+"$SALUS" replay "$WORK/infusion.salrec" --info --debug-sources 1
+printf 'c\n' | "$SALUS" replay "$WORK/infusion.salrec" --debug
+```
+
+`replies`는 기록하지 않을 때와 같이 `accepted`, `retry`, `done`을 출력하고 종료 코드 0이다. `--info`는 `{"version":1,"engine":"native","input":"embedded","events":0}`이다. 재생은 기본으로 같은 MIR을 해석하는 MIR 인터프리터를 쓰며, `--engine ast`·`--engine mir`·`--debug`도 받는다. 연결한 프로그램 `infusion`은 실제 CPU 워커 2개로 실행해 v2 기록을 남기고, 협상 질의는 `{"version":2,"engine":"native","input":"empty","events":3,"sources":6,"debugger":true}`를 쓴다. 같은 기록에 협상하지 않은 `--info`를 보내면 다른 v2와 같이 `"debugger":false`다. 디버거 재생은 같은 출력 뒤 `[program finished]`, 종료 코드 0이다.
+
+| 실행 파일의 옵션 | 뜻 |
+|---|---|
+| `--record R.salrec` | 프로그램 효과 전에 목적지(없고 심볼릭 링크도 아님, 쓸 수 있는 디렉터리)와 키를 준비하고, 끝나면 완성한 기록을 덮어쓰지 않는 링크로 게시한다. 기록하지 않는 실행과 표준 출력·감사·진단·종료 코드가 같다. |
+| `--input FILE` | 프로그램 입력 파일이다. 없으면 표준 입력을 읽는다. 어느 쪽이든 프로그램이 실제로 읽은 바이트만(CRLF와 줄 끝 없는 마지막 줄 포함) EOF를 미리 기다리지 않고 기록한다. |
+| `--embed-input` | 소비한 원문까지 암호화해 담는다(합성 데이터용). `--record` 없이 주면 종료 코드 2다. |
+| `--schedule ORDER` | 이름 있는 스케줄이다. 빌드할 때 준 `--schedule`이 기본이다. |
+| `--job-workers 0`·`N`·`auto`, `--job-worker-order …`, `--job-stats` | 태스크 실행 파일의 기존 규칙 그대로다. 기록은 실제 워커 수로 실행하며, 워커 수와 상관없이 같은 논리 배정·시계·결과(첫 논리 배정 잡의 패닉 포함)를 담는다. |
+
+시작 소스의 기본 위치(절대 경로), 로더가 읽은 파일 묶음의 식별값과 v2의 파일별 논리 이름·SHA-256은 빌드할 때 실행 파일에 넣은 틀에서 온다. 소스 원문은 넣지 않는다. 그래서 빌드 뒤 소스를 옮기거나 지워도 기록하고, 재생할 때는 `--source 새위치.sal` 또는 `--source 프로젝트.salproj`로 같은 바이트의 트리를 준다. 빌드한 뒤 소스가 바뀌었다면 재생이 `replay source has changed`, 종료 코드 2다. 패닉 위치의 열은 다른 진단과 같이 유니코드 스칼라 값으로 센다. `    /* 한😀 */ 60 / n`의 `/`는 17열이다(UTF-8 바이트로는 22, VS Code가 쓰는 UTF-16 코드 단위로는 18이며 편집기 경계에서만 바꾼다). 같은 이름의 두 모듈 파일(`west/common.sal`, `east/common.sal`)이 같은 행·열에서 실패해도 파일 번호로 구별한다. 소멸자의 정리 중 두 번째 패닉이 나면 원래 정리가 낸 효과 뒤의 두 번째 위치를 한 번만 기록하고 종료 코드 1이다.
+
+| 경우 | 결과 |
+|---|---|
+| 정상 반환(`unit`, 0, 음수 포함), 언어 패닉(`E_RUNTIME`, 교착·이중 패닉·취소 중 정리 포함) | 기록을 게시한다. 종료 코드는 기록하지 않을 때와 같은 0·1이다. |
+| 이미 있는 목적지, 쓸 수 없는 디렉터리, 읽을 수 없는 입력 파일, 안전하지 않은 키 디렉터리, 잘못되었거나 반복한 옵션 | 프로그램 출력 없이 종료 코드 2다. 기록을 만들지 않고 기존 파일을 바꾸지 않는다. |
+| 빌드나 실행에서 고정한 `--schedule-path`·`--expect-replay`와 함께 씀 | `--record requires an ordinary run with an optional named schedule`, 종료 코드 2다. 그 실행은 탐색 보고서가 재현한다. |
+| CPU 워커 풀의 한계(받는 워커가 없는 잡 등급, 대기·실행 잡 256개, 캡처 64 MiB, 풀 시작 실패) | 기준 실행기(AST·MIR·`--job-workers 0`)에는 없는 한계이므로 재생할 수 있는 결과가 아니다. 원래 진단과 종료 코드 1을 그대로 두고 `salus: no recording was saved: the native CPU worker pool stopped this run at a limit that replay does not have; the same run with --job-workers 0 does not use the pool`을 덧붙이며 기록을 게시하지 않는다. 같은 실행을 `--job-workers 0`으로 하면 풀을 쓰지 않으므로 그 한계가 없다. |
+| 태스크 스레드를 시작하지 못하는 등 워커 수와 상관없는 호스트의 실패 | 원래 진단과 종료 코드를 그대로 두고 `salus: no recording was saved: this run stopped at a limit or failure of the host that replay cannot reproduce`를 덧붙인다. `--job-workers 0`이 해결한다고 약속하지 않는다. |
+| 소비한 입력 16 MiB 또는 사건 100만 건 초과, 게시 경합 | `run --record`와 같은 오류와 종료 코드 2다. |
+| 기록 옵션 없는 실행, 빌드 | 키·기록 파일을 만들지 않는다. 태스크 없는 실행 파일은 이전과 같이 인수를 읽지 않는다. |
+
+기록 파일은 `run --record`와 같은 `SALREC01`(소스 하나)·`SALREC02`(연결한 프로그램)이고, 암호화한 본문의 표지 바이트에 네이티브 생산자 표지 64를 둔다. 이 표지는 MIR(4)·리로드(16)·중단(32) 표지와 함께 오지 않으며, 그런 조합과 모르는 표지(128)는 `invalid or unsupported recording`이다. 이 판보다 이전의 CLI는 이 표지를 모르므로 네이티브 기록을 다른 종류로 오인하지 않고 같은 메시지로 거부한다. 인터프리터 기록(`run --record`, `debug --record`)과 그 `--info`는 이전과 바이트가 같다. 이전 판이 방출한 IR을 이 판의 런타임과 링크하면 이전 진입 래퍼를 그대로 쓰므로 `--record`를 받지 않는다(태스크 실행 파일은 사용법 오류, 스칼라 실행 파일은 인수를 읽지 않음). VS Code의 **실행 기록 재생**은 네이티브 v1을 디버거로 열고, 네이티브 v2는 다른 v2와 같이 질의가 받은 값에 따라 연다(협상한 `"debugger":true`는 디버거, 협상하지 않은 `"debugger":false`는 디버거 없는 재생). 실행 파일의 기록을 시작하는 편집기 메뉴, 실행 파일의 여러 판 기록과 핫 리로드는 후속 범위다. [VS Code 기록 재생](../editors/vscode/README.md#실제-실행을-기록하고-다시-재생하기)
 
 ## 진단의 위치를 읽고 예제 고치기
 

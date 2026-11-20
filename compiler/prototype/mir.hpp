@@ -251,10 +251,26 @@ private:
 };
 // --editor용으로 디스크립터 3(읽기 가능)과 4(쓰기 가능)가 열려 있으면 true이다.
 bool editor_channels_open();
+// 생성하는 실행 파일이 스스로 실행을 기록하게 하는 빌드 틀이다(replay::encode_native_template). 이것을 넘기면
+// @main(i32 %argc, ptr %argv)가 런타임의 기록 가능한 진입 래퍼(salus_native_main, salus_tasks_main_native)를 부르고,
+// 넘기지 않으면 이전 판과 같은 진입점을 낸다(네이티브 테스트). salus build와 emit-llvm은 늘 넘긴다.
+// self_contained(emit-llvm --no-salus-runtime)이면 틀 대신 Salus 런타임 아카이브 없이 링크되는 진입점을 낸다.
+// 그 진입점은 운영체제 C 런타임(strcmp, write)만 써서 --record·--embed-input을 종료 코드 2로 거부하고, 그 밖의
+// 인수는 이전 판과 같이 읽지 않는다. 런타임이 필요한 모듈(태스크, 출력, 패닉, 추적 등)은 NoSalusRuntime을 던진다.
+struct NativeRecording {
+    std::string template_bytes;
+    bool self_contained = false;
+};
+class NoSalusRuntime : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
 void emit_llvm(const Module& module, const std::string& source, std::ostream& ir,
-               bool hits, const RunOptions& options, bool sanitize_native);
+               bool hits, const RunOptions& options, bool sanitize_native,
+               const NativeRecording* recording = nullptr);
 void build_native(const Module& module, const std::string& source, const std::string& output,
-                  const std::string& driver, bool hits, const RunOptions& options, bool sanitize_native);
+                  const std::string& driver, bool hits, const RunOptions& options, bool sanitize_native,
+                  const NativeRecording* recording = nullptr);
 
 struct NativeTestOutput { int status; std::string out, err; };
 NativeTestOutput run_native_test(const Module& module, const std::string& source, const std::string& driver,

@@ -107,6 +107,8 @@ std::string encode_recording(const Recording& r) {
         if (!r.reloads.empty() || (r.interrupted && (!r.mir || r.failure || r.result)) ||
             (r.failure && r.failure->file >= r.sources.size())) invalid();
     } else if (r.failure && r.failure->file != 0) invalid();
+    // 네이티브 실행 파일은 MIR 인터프리터가 아니며 본문을 교체하거나 도중에 멈춘 세션을 남기지 않는다.
+    if (r.native && (r.mir || !r.reloads.empty() || r.interrupted)) invalid();
     std::string out;
     field(out, r.source_path);
     field(out, r.identity.encode());
@@ -118,7 +120,8 @@ std::string encode_recording(const Recording& r) {
         }
     }
     const unsigned flags = r.child_first | (r.newest_first << 1) | (r.mir << 2) |
-                           (r.embedded_input.has_value() << 3) | ((!r.reloads.empty()) << 4) | (r.interrupted << 5);
+                           (r.embedded_input.has_value() << 3) | ((!r.reloads.empty()) << 4) | (r.interrupted << 5) |
+                           (r.native << 6);
     number(out, flags, 1);
     number(out, r.input_size);
     if (r.embedded_input) out.append(*r.embedded_input);
@@ -173,7 +176,10 @@ Recording decode_recording(std::string_view payload, unsigned version) {
     }
     const auto flags = in.number(1);
     // v2는 리로드 표지(16)를 받지 않고, 중단 표지(32)는 MIR 기록(4)에만 받는다. v1의 조합은 이전 판과 같다.
-    if (flags > 63 || (flags & 3) == 3 || (linked && ((flags & 16) || ((flags & 32) && !(flags & 4))))) invalid();
+    // 네이티브 표지(64)는 MIR·리로드·중단 표지와 함께 오지 않는다. 그 밖의 비트는 모르는 표지이므로 거부한다.
+    if (flags > 127 || (flags & 3) == 3 || (linked && ((flags & 16) || ((flags & 32) && !(flags & 4)))) ||
+        ((flags & 64) && (flags & (4 | 16 | 32)))) invalid();
+    r.native = flags & 64;
     r.interrupted = flags & 32;
     r.child_first = flags & 1;
     r.newest_first = flags & 2;
@@ -217,6 +223,38 @@ Recording decode_recording(std::string_view payload, unsigned version) {
     }
     if (in.number() != 0 || !in.rest.empty()) invalid();
     return r;
+}
+
+namespace {
+constexpr std::string_view native_template_header = "SALNAT01";
+[[noreturn]] void invalid_template() { throw RecordError("invalid native recording template"); }
+} // namespace
+
+// 빌드 틀은 기록과 같은 직렬화(encode_recording)를 쓴다. 실행할 때 같은 판독기로 검사하므로 두 형식이 어긋나지 않는다.
+std::string encode_native_template(const Recording& r, bool returns_i32) {
+    if (!r.native || r.input_size || r.embedded_input || !r.events.empty() || r.failure || r.result) invalid_template();
+    std::string out(native_template_header);
+    out.push_back(static_cast<char>(r.version()));
+    out.push_back(returns_i32 ? 1 : 0);
+    return out + encode_recording(r);
+}
+
+NativeTemplate decode_native_template(std::string_view bytes) {
+    if (bytes.size() < native_template_header.size() + 2 || !bytes.starts_with(native_template_header))
+        invalid_template();
+    const auto version = static_cast<unsigned char>(bytes[native_template_header.size()]);
+    const auto kind = static_cast<unsigned char>(bytes[native_template_header.size() + 1]);
+    if ((version != 1 && version != 2) || kind > 1) invalid_template();
+    NativeTemplate t;
+    try {
+        t.recording = decode_recording(bytes.substr(native_template_header.size() + 2), version);
+    } catch (const RecordError&) {
+        invalid_template();
+    }
+    const auto& r = t.recording;
+    if (!r.native || r.input_size || r.embedded_input || !r.events.empty() || r.failure || r.result) invalid_template();
+    t.returns_i32 = kind == 1;
+    return t;
 }
 
 } // namespace salus::replay

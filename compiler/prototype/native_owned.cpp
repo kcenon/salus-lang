@@ -1,5 +1,6 @@
 #include "native_cell.hpp"
 #include "native_error.hpp"
+#include "native_record.hpp"
 #include "schedule_path.hpp"
 #include "task_runtime.hpp"
 
@@ -51,7 +52,10 @@ bool unwinding() { return child_unwind_depth != 0 || std::uncaught_exceptions() 
             std::cerr << "salus: " << mismatch.what() << '\n';
             std::exit(2);
         }
+        // 원래 패닉의 정리가 이미 보인 효과를 낸 뒤의 두 번째 패닉이다. 기록은 이 위치로 한 번만 게시한다.
+        salus::native::record_terminal_panic(source, line, col);
         salus_report_error(source, line, col, ("double panic while unwinding: " + message).c_str());
+        salus::native::record_terminal_note();
         std::exit(1);
     }
     throw Panic{source, {line, col}, std::move(message)};

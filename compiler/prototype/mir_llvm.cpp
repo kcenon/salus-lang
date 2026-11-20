@@ -289,6 +289,9 @@ struct RuntimeUse {
     bool tasks_main_pinned = false;
     bool tasks_main_sources = false;
     bool tasks_main_located = false;
+    // 기록 틀을 넣은 모듈의 진입 래퍼다(태스크 모듈, 태스크 없는 모듈).
+    bool tasks_main_native = false;
+    bool native_main = false;
     // 다중 파일 모듈의 태스크 연산은 위치에 파일 번호를 더한 `_at` 진입점을 쓴다. 단일 파일 모듈은 이전과 같다.
     bool located = false;
     bool timed_open = false;
@@ -370,6 +373,8 @@ struct RuntimeUse {
             {tasks_main_pinned, "declare i32 @salus_tasks_main_pinned(i32, ptr, ptr, ptr, i32, i32, i32, i32, ptr, ptr, ptr, ptr)"},
             {tasks_main_sources, "declare i32 @salus_tasks_main_sources(i32, ptr, ptr, ptr, i32, i32, i32, i32, i32, ptr, ptr, ptr, ptr)"},
             {tasks_main_located, "declare i32 @salus_tasks_main_located(i32, ptr, ptr, ptr, i32, i32, i32, i32, i32, ptr, ptr, ptr, ptr)"},
+            {tasks_main_native, "declare i32 @salus_tasks_main_native(i32, ptr, ptr, ptr, i32, i32, i32, i32, i32, ptr, ptr, ptr, ptr, ptr, ptr, i64)"},
+            {native_main, "declare i32 @salus_native_main(i32, ptr, ptr, ptr, i32, i32, ptr, i64)"},
             {timed_open, task("declare i32 @salus_timed_open(i32, i32, i32)")},
             {scope_close, task("declare i32 @salus_scope_close(i32, i32, i32)")},
             {scope_expired, "declare i32 @salus_scope_expired(i32)"},
@@ -402,6 +407,13 @@ struct RuntimeUse {
         if (any) {
             out << '\n';
         }
+    }
+
+    // 런타임 아카이브의 심볼(@salus_)을 하나라도 부르는지다. LLVM 내장 함수만 쓰는 모듈은 런타임 없이 링크된다.
+    bool needs_runtime() const {
+        std::ostringstream declared;
+        emit(declared);
+        return declared.str().find("@salus_") != std::string::npos;
     }
 };
 
@@ -2141,6 +2153,81 @@ void emit_trace(const Function& entry, bool result, RuntimeUse& runtime, std::os
     out << "  call void @salus_result_i32(i32 %result)\n";
 }
 
+// 기록 가능한 진입 래퍼가 받는 경로 상수 표다. 연결 순서(0번이 시작 소스)이고, 패닉 호출이 넘기는 경로와 같은
+// 상수를 가리키므로 런타임이 실패한 파일을 포인터로 찾는다. 다중 파일 태스크 모듈이 쓰던 @salus.sources와 같다.
+std::string emit_source_table(const Context& ctx, std::ostream& out) {
+    const std::size_t count = std::max<std::size_t>(ctx.module.sources.size(), 1);
+    out << "@salus.sources = private unnamed_addr constant [" << count << " x ptr] [";
+    for (std::size_t i = 0; i < count; ++i)
+        out << (i ? ", " : "") << "ptr " << ctx.pool.c_string(i == 0 ? ctx.source : ctx.module.sources[i]);
+    out << "]\n\n";
+    return "ptr @salus.sources, i32 " + std::to_string(count);
+}
+
+std::string template_args(const Context& ctx, const std::string& recording) {
+    return "ptr " + ctx.pool.bytes(recording) + ", i64 " + std::to_string(recording.size());
+}
+
+int schedule_order(const RunOptions& options) { return options.child_first ? 1 : options.newest_first ? 2 : 0; }
+
+// 기록 틀을 넣은 태스크 없는 모듈의 진입점이다. 썽크는 진입 함수를 실행해 i32 결과(그 밖의 결과는 0)를 돌려주고,
+// 런타임 래퍼가 인수(--record ...)를 읽은 뒤 되감기 모듈의 패닉을 잡는다. 기록 옵션이 없으면 인수를 읽지 않는다.
+void emit_recordable_main(const Context& ctx, bool result, const RunOptions& options, const std::string& recording,
+                          std::ostream& out) {
+    const Module& module = ctx.module;
+    RuntimeUse& runtime = ctx.runtime;
+    const Function& entry = module.functions[module.entry];
+    out << "define internal i32 " << kEntryThunk << "()" << ctx.attributes << " {\nentry:\n";
+    const std::string invocation = "call " + llvm_type(entry.result) + ' ' + function_symbol(module.entry) + "(i32 1)";
+    if (entry.result == Type::Unit) {
+        out << "  " << invocation << '\n';
+    } else {
+        out << "  %result = " << invocation << '\n';
+        if (module.owns(entry.result)) {
+            runtime.owned_drop = true;
+            out << "  call void @salus_owned_drop(ptr %result, i32 0)\n";
+        } else if (is_array(entry.result)) {
+            runtime.array_release = true;
+            out << "  call void @salus_array_release(ptr %result)\n";
+        } else if (ctx.dynamic_text && is_text_like(entry.result)) {
+            runtime.text_release = true;
+            out << "  call void @salus_text_release(ptr %result)\n";
+        }
+    }
+    emit_trace(entry, result, runtime, out);
+    out << "  ret i32 " << (entry.result == Type::I32 ? "%result" : "0") << "\n}\n\n";
+    const std::string table = emit_source_table(ctx, out);
+    runtime.native_main = true;
+    out << "define i32 @main(i32 %argc, ptr %argv)" << ctx.attributes << " {\nentry:\n";
+    out << "  %status = call i32 @salus_native_main(i32 %argc, ptr %argv, ptr " << kEntryThunk << ", " << table
+        << ", i32 " << schedule_order(options) << ", " << template_args(ctx, recording) << ")\n";
+    out << "  ret i32 %status\n}\n";
+}
+
+// emit-llvm --no-salus-runtime의 진입점이다. Salus 런타임을 부르지 않는 모듈만 받는다. 기록 옵션은 실행 파일이
+// 기록할 수 없으므로 C 런타임의 strcmp·write만으로 찾아 종료 코드 2로 거부한다. 그 밖의 인수는 읽지 않는다.
+void emit_self_contained_main(const Context& ctx, std::ostream& out) {
+    const Module& module = ctx.module;
+    const Function& entry = module.functions[module.entry];
+    const std::string record = ctx.pool.c_string("--record"), embed = ctx.pool.c_string("--embed-input");
+    const std::string message = "salus: this executable was emitted with --no-salus-runtime and cannot record; "
+                                "build it with salus build, or link emit-llvm output without that option to libsalus_rt.a\n";
+    const std::string text = ctx.pool.bytes(message);
+    out << "declare i32 @strcmp(ptr, ptr)\ndeclare i64 @write(i32, ptr, i64)\n\n";
+    out << "define i32 @main(i32 %argc, ptr %argv)" << ctx.attributes << " {\nentry:\n  br label %scan\n";
+    out << "scan:\n  %i = phi i32 [ 1, %entry ], [ %next, %other ]\n  %more = icmp slt i32 %i, %argc\n"
+        << "  br i1 %more, label %check, label %run\n";
+    out << "check:\n  %slot = getelementptr inbounds ptr, ptr %argv, i32 %i\n  %arg = load ptr, ptr %slot\n"
+        << "  %r = call i32 @strcmp(ptr %arg, ptr " << record << ")\n  %is_record = icmp eq i32 %r, 0\n"
+        << "  %e = call i32 @strcmp(ptr %arg, ptr " << embed << ")\n  %is_embed = icmp eq i32 %e, 0\n"
+        << "  %refused = or i1 %is_record, %is_embed\n  br i1 %refused, label %refuse, label %other\n";
+    out << "other:\n  %next = add nsw i32 %i, 1\n  br label %scan\n";
+    out << "refuse:\n  %written = call i64 @write(i32 2, ptr " << text << ", i64 " << message.size() << ")\n"
+        << "  ret i32 2\n";
+    out << "run:\n  call " << llvm_type(entry.result) << ' ' << function_symbol(module.entry) << "(i32 1)\n"
+        << "  ret i32 0\n}\n";
+}
+
 void emit_main(const Context& ctx, bool result, std::ostream& out) {
     const Module& module = ctx.module;
     RuntimeUse& runtime = ctx.runtime;
@@ -2208,7 +2295,7 @@ void emit_task_callback(const Context& ctx, Index function, std::ostream& out) {
 // 스케줄러 구동 네이티브 진입점: 매개변수 없는 루트 썽크, 스케줄이 성공한 뒤에만
 // 실행되는 선택적 결과 훅, 그리고 프로세스 인자와 스케줄링 옵션을
 // salus_tasks_main으로 전달하는 @main으로 이루어진다.
-void emit_tasks_main(const Context& ctx, const RunOptions& options, std::ostream& out) {
+void emit_tasks_main(const Context& ctx, const RunOptions& options, const std::string* recording, std::ostream& out) {
     const Module& module = ctx.module;
     const Function& entry = module.functions[module.entry];
     RuntimeUse& runtime = ctx.runtime;
@@ -2243,6 +2330,29 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, std::ostream
         out << "define internal void " << kResultUnitShim << "(i32 %ignored)" << ctx.attributes << " {\nentry:\n";
         out << "  call void @salus_result_unit()\n";
         out << "  ret void\n}\n\n";
+    }
+
+    // 기록 틀을 넣은 모듈은 파일 수와 상관없이 경로 표와 두 적중 훅 자리를 받는 래퍼 하나를 쓴다.
+    if (recording) {
+        const std::string table = emit_source_table(ctx, out);
+        if (ctx.hits) {
+            if (ctx.located()) runtime.hit_at = true;
+            else runtime.hit = true;
+        }
+        const std::string legacy = ctx.hits && !ctx.located() ? "@salus_hit" : "null";
+        const std::string located = ctx.hits && ctx.located() ? "@salus_hit_at" : "null";
+        const std::string path = options.choices
+            ? "ptr " + ctx.pool.c_string(coop::format_schedule_path(options.choices->prefix())) : "ptr null";
+        const std::string fingerprint = options.choices && options.fingerprint
+            ? "ptr " + ctx.pool.c_string(options.fingerprint->encode()) : "ptr null";
+        runtime.tasks_main_native = true;
+        out << "define i32 @main(i32 %argc, ptr %argv)" << ctx.attributes << " {\nentry:\n";
+        out << "  %status = call i32 @salus_tasks_main_native(i32 %argc, ptr %argv, ptr " << kEntryThunk << ", "
+            << table << ", " << position_args(entry.pos) << ", i32 " << schedule_order(options) << ", i32 "
+            << (options.task_trace != nullptr ? 1 : 0) << ", ptr " << legacy << ", ptr " << located << ", ptr "
+            << result_hook << ", " << path << ", " << fingerprint << ", " << template_args(ctx, *recording) << ")\n";
+        out << "  ret i32 %status\n}\n";
+        return;
     }
 
     std::string hit_hook = "null";
@@ -2301,7 +2411,7 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, std::ostream
 } // namespace
 
 void emit_llvm(const Module& module, const std::string& source, std::ostream& ir, bool hits,
-               const RunOptions& options, bool sanitize_native) {
+               const RunOptions& options, bool sanitize_native, const NativeRecording* recording) {
     if (module.entry >= module.functions.size()) {
         invalid("module has no entry function");
     }
@@ -2342,8 +2452,16 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     for (Index target : spawn_targets) {
         emit_task_callback(context, target, body);
     }
-    if (module.tasks) {
-        emit_tasks_main(context, options, body);
+    if (recording && recording->self_contained) {
+        // 아무것도 쓰기 전에 거부하므로 표준 출력에는 일부 IR도 남지 않는다.
+        if (module.tasks || options.result_trace || runtime.needs_runtime())
+            throw NoSalusRuntime("--no-salus-runtime: this program calls the Salus runtime; link the ordinary "
+                                 "emit-llvm output with libsalus_rt.a or use salus build");
+        emit_self_contained_main(context, body);
+    } else if (module.tasks) {
+        emit_tasks_main(context, options, recording ? &recording->template_bytes : nullptr, body);
+    } else if (recording) {
+        emit_recordable_main(context, options.result_trace != nullptr, options, recording->template_bytes, body);
     } else {
         emit_main(context, options.result_trace != nullptr, body);
     }

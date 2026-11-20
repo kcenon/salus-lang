@@ -19,9 +19,11 @@ DEP_FLAGS   = -MMD -MP
 
 SOURCES := parse.cpp project.cpp modules.cpp format.cpp units.cpp i32.cpp scalar_io.cpp spatial.cpp ownership.cpp replay_fingerprint.cpp schedule_path.cpp schedule_tape.cpp recording.cpp recording_file.cpp cli_recording.cpp cli_test.cpp cli_trace.cpp cli_impact.cpp git_history.cpp scheduler.cpp cpu_job_pool.cpp task_runtime.cpp engine.cpp repl.cpp navigation.cpp mir_lower.cpp mir_vm.cpp mir_breakpoints.cpp reload_interface.cpp mir_reload.cpp mir_debug.cpp mir_llvm.cpp native_build.cpp main.cpp
 OBJECTS := $(addprefix $(BUILD_DIR)/,$(SOURCES:.cpp=.o)) $(BUILD_DIR)/monocypher.o
-RT_SOURCES := native_runtime.cpp native_arrays.cpp native_owned.cpp native_observe.cpp native_tasks.cpp native_text.cpp replay_fingerprint.cpp schedule_path.cpp schedule_tape.cpp scheduler.cpp cpu_job_pool.cpp task_runtime.cpp scalar_io.cpp spatial.cpp
-RT_OBJS := $(addprefix $(BUILD_DIR)/rt-,$(RT_SOURCES:.cpp=.o))
-SAN_RT_OBJS := $(addprefix $(BUILD_DIR)/san-rt-,$(RT_SOURCES:.cpp=.o))
+# 빌드한 실행 파일이 --record로 기록을 게시하므로 런타임에도 기록 직렬화·파일(recording*.cpp, native_record.cpp)과
+# 인증 암호화(monocypher)가 들어간다. 정적 아카이브라 기록 진입 래퍼나 패닉 경로를 부르는 실행 파일만 링크한다.
+RT_SOURCES := native_runtime.cpp native_arrays.cpp native_owned.cpp native_observe.cpp native_tasks.cpp native_text.cpp native_record.cpp recording.cpp recording_file.cpp replay_fingerprint.cpp schedule_path.cpp schedule_tape.cpp scheduler.cpp cpu_job_pool.cpp task_runtime.cpp scalar_io.cpp spatial.cpp
+RT_OBJS := $(addprefix $(BUILD_DIR)/rt-,$(RT_SOURCES:.cpp=.o)) $(BUILD_DIR)/rt-monocypher.o
+SAN_RT_OBJS := $(addprefix $(BUILD_DIR)/san-rt-,$(RT_SOURCES:.cpp=.o)) $(BUILD_DIR)/san-rt-monocypher.o
 DEPS    := $(OBJECTS:.o=.d) $(RT_OBJS:.o=.d) $(SAN_RT_OBJS:.o=.d)
 BINARY  := $(BUILD_DIR)/salus
 RUNTIME := $(BUILD_DIR)/libsalus_rt.a
@@ -49,6 +51,9 @@ $(BUILD_DIR)/%.o: %.cpp | $(BUILD_DIR)
 $(BUILD_DIR)/rt-%.o: %.cpp | $(BUILD_DIR)
 	$(CXX) $(STD_FLAGS) $(WARN_FLAGS) -O2 $(DEP_FLAGS) -c -o "$@" "$<"
 
+$(BUILD_DIR)/rt-monocypher.o: third_party/monocypher/monocypher.c third_party/monocypher/monocypher.h | $(BUILD_DIR)
+	$(CC) -std=c99 -O2 -c -o "$@" "$<"
+
 $(RUNTIME): $(RT_OBJS)
 	$(AR) rcs "$@" $(call quote,$(RT_OBJS))
 
@@ -57,6 +62,9 @@ sanitized-runtime: $(SAN_RUNTIME)
 
 $(BUILD_DIR)/san-rt-%.o: %.cpp Makefile | $(BUILD_DIR)
 	"$${SALUS_RT_CXX:-clang++}" $(STD_FLAGS) $(WARN_FLAGS) $(SAN_FLAGS) $(DEP_FLAGS) -c -o "$@" "$<"
+
+$(BUILD_DIR)/san-rt-monocypher.o: third_party/monocypher/monocypher.c third_party/monocypher/monocypher.h Makefile | $(BUILD_DIR)
+	"$${SALUS_RT_CXX:-clang++}" -x c -std=c99 $(SAN_FLAGS) -c -o "$@" "$<"
 
 $(SAN_RUNTIME): $(SAN_RT_OBJS)
 	$(AR) rcs "$@" $(call quote,$(SAN_RT_OBJS))

@@ -1,3 +1,4 @@
+#include "native_record.hpp"
 #include "scalar_io.hpp"
 
 #include <cstdint>
@@ -38,8 +39,11 @@ void salus_report_error(const char* source, std::int32_t line, std::int32_t col,
     std::cerr << source << ':' << line << ':' << col << ": [E_RUNTIME] " << message << '\n';
 }
 
+// 되감기 없는 모듈의 패닉은 여기서 곧바로 끝난다. 기록 중이면 원래 진단보다 먼저 그 위치로 게시한다.
 [[noreturn]] void salus_fail(const char* source, std::int32_t line, std::int32_t col, const char* message) {
+    salus::native::record_terminal_panic(source, line, col);
     salus_report_error(source, line, col, message);
+    salus::native::record_terminal_note();
     std::exit(1);
 }
 

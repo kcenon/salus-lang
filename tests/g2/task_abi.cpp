@@ -1,8 +1,13 @@
 // 생성된 LLVM 모듈이 쓰는 태스크 런타임 C ABI를 직접 부른다. 이전 모듈의 행·열 진입점과 다중 파일 모듈의
 // `_at` 진입점이 같은 런타임에서 함께 동작하고, 진단 경로를 경로 표의 파일 번호로 고르는지 확인한다.
 // 각 진입 래퍼는 실패를 표준 오류에 한 줄로 보고하고 1을 돌려주므로, 한 프로세스에서 여러 사례를 차례로 실행한다.
+// 인수 상자와 spawn 진입점은 런타임과 같은 헤더로 선언해, 본문 타입(void(void*), i32(void*))이 어긋나면 컴파일이 실패한다.
+#include "native_task_abi.hpp"
+
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <utility>
 
 extern "C" {
@@ -27,14 +32,10 @@ std::int32_t salus_scope_close(std::int32_t, std::int32_t, std::int32_t);
 // 위치 인식 ABI(다중 파일 모듈)
 int salus_tasks_main_sources(int, const char* const*, Entry, const char* const*, std::int32_t, std::int32_t,
                              std::int32_t, std::int32_t, std::int32_t, Hit, Result, const char*, const char*);
-void* salus_args_new(std::int32_t);
 std::int32_t salus_timed_open_at(std::int32_t, std::int32_t, std::int32_t, std::int32_t);
 std::int32_t salus_scope_open_at(std::int32_t, std::int32_t, std::int32_t);
 void salus_scope_join_at(std::int32_t, std::int32_t, std::int32_t, std::int32_t);
 std::int32_t salus_scope_close_at(std::int32_t, std::int32_t, std::int32_t, std::int32_t);
-void salus_task_spawn_at(std::int32_t, void (*)(void*), void*, std::int32_t, std::int32_t, std::int32_t);
-void salus_job_spawn_at(std::int32_t, std::int32_t (*)(void*), void*, std::int32_t, std::int32_t, std::int32_t,
-                        std::int32_t);
 std::int32_t salus_job_next_at(std::int32_t, std::int32_t, std::int32_t, std::int32_t);
 std::int32_t salus_channel_new_at(std::int32_t, std::int32_t, std::int32_t, std::int32_t);
 std::int32_t salus_channel_receive_at(std::int32_t, std::int32_t, std::int32_t, std::int32_t);
@@ -88,6 +89,41 @@ std::int32_t cross_file_deadlock() {
     return 0;
 }
 
+// 상자의 0번 셀에 i32를 넣는다. LLVM과 같이 셀의 첫 4바이트에 바이트로 복사한다(셀의 공용체 멤버를 거치지 않는다).
+void* boxed(std::int32_t value) {
+    void* box = salus_args_new(1);
+    std::memcpy(salus_args_cell(box, 0), &value, sizeof value);
+    return box;
+}
+
+// 상자의 0번 셀에서 i32를 바이트로 복사해 읽는다.
+std::int32_t unboxed(void* args) {
+    std::int32_t value;
+    std::memcpy(&value, salus_args_cell(args, 0), sizeof value);
+    return value;
+}
+
+std::atomic<std::int32_t> task_sum{0};
+void add_task(void* args) { task_sum += unboxed(args); }
+std::int32_t echo_job(void* args) { return unboxed(args); }
+
+// 이전·위치 인식 진입점의 태스크, 일반 잡, ahead 잡 여섯을 모두 만들고 받은 인수를 합한다(1+2+...+32=63).
+std::int32_t all_spawns() {
+    task_sum = 0;
+    const auto scope = salus_scope_open_at(0, 1, 1);
+    salus_task_spawn(scope, add_task, boxed(1), 1, 2);
+    salus_task_spawn_at(scope, add_task, boxed(2), 1, 1, 3);
+    salus_job_spawn(scope, echo_job, boxed(4), 1, 4, 1);
+    salus_job_spawn_at(scope, echo_job, boxed(8), 1, 1, 5, 0);
+    salus_job_spawn_ahead(scope, echo_job, boxed(16), 1, 6, 2);
+    salus_job_spawn_ahead_at(scope, echo_job, boxed(32), 1, 1, 7, 1);
+    std::int32_t jobs = 0;
+    for (int i = 0; i < 4; ++i) jobs += salus_job_next_at(scope, 0, 2, 1);
+    salus_scope_join_at(scope, 0, 3, 1);
+    salus_scope_close_at(scope, 0, 3, 1);
+    return jobs + task_sum;
+}
+
 } // namespace
 
 int main() {
@@ -110,6 +146,9 @@ int main() {
                                          nullptr, nullptr);
     failures += salus_tasks_main_sources(1, argv, cross_file_deadlock, two, 2, 1, 1, 1, 0, nullptr, nullptr,
                                          nullptr, nullptr);
+    // 기준 실행기("v1")와 자동 워커 풀(경로 없음) 모두에서 본문을 방출된 타입 그대로 부른다.
+    failures += salus_tasks_main_sources(1, argv, all_spawns, two, 2, 1, 1, 0, 0, nullptr, print, "v1", nullptr);
+    failures += salus_tasks_main_sources(1, argv, all_spawns, two, 2, 1, 1, 0, 0, nullptr, print, nullptr, nullptr);
     std::printf("failures %d\n", failures);
     return 0;
 }

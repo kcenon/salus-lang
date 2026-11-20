@@ -21,6 +21,7 @@ namespace salus::replay {
 // 고정 스냅숏의 MIR 디버그 세션 debug --record)이며, 로더가 읽은 파일의 목록(sources)을 더한다. sources가 비어
 // 있으면 v1이다. 어느 쪽도 소스 원문은 담지 않는다. v2에는 핫 리로드 지점이 없고, 중단(interrupted)은 끝나기 전에
 // 멈춘 MIR 디버그 세션뿐이며 그때는 결과(result·failure)가 없다. 이전 판의 v2 판독기는 이 중단 기록을 거부한다.
+// 빌드한 네이티브 실행 파일의 기록(native)도 같은 v1·v2 형식이며, 이전 판독기는 그 표지를 거부한다.
 struct Recording {
     // 연결한 프로그램을 이루는 파일 하나다. 로더의 파일 번호(Position::file) 순서로 저장한다.
     // module은 모듈 뿌리에 대한 논리 이름(`import dose.rate;`의 dose.rate)이고 시작 소스(0번)에서는 비어 있다.
@@ -39,10 +40,15 @@ struct Recording {
     bool child_first = false;
     bool newest_first = false;
     bool mir = false;
+    // salus build(또는 emit-llvm과 런타임을 직접 링크)로 만든 실행 파일이 스스로 남긴 기록이다(표지 64).
+    // 실행 파일에 넣은 빌드 틀(아래 encode_native_template)에서 경로·지문·파일 목록을 가져오고, 소비한 입력·
+    // 실제 스케줄·결과는 실행 중에 관찰한다. mir·리로드·중단 표지와 함께 쓰지 않으며 기본 재생 엔진은 MIR이다.
+    // 이 표지를 모르는 이전 판독기는 플래그 범위 검사에서 거부한다.
+    bool native = false;
     std::uint32_t input_size = 0;
     std::optional<std::string> embedded_input;
     std::vector<coop::TapeEvent> events;
-    // 실행이 성공하면 비어 있고, 그렇지 않으면 E_RUNTIME의 파일 번호, 줄과 바이트 열이다.
+    // 실행이 성공하면 비어 있고, 그렇지 않으면 E_RUNTIME의 파일 번호, 줄과 열(유니코드 스칼라 값 단위, 진단과 같다)이다.
     // v1에서 file은 항상 0이다. v2는 같은 행·열에서 실패한 서로 다른 모듈을 file로 구별한다.
     struct Failure {
         std::uint32_t file, line, column;
@@ -81,6 +87,17 @@ private:
 std::string encode_recording(const Recording& recording);
 // version은 파일 머리(SALREC01 또는 SALREC02)가 정한다. 페이로드가 다른 판의 형식이면 거부한다.
 Recording decode_recording(std::string_view payload, unsigned version = 1);
+
+// 네이티브 실행 파일이 기록할 때 쓰는 빌드 틀이다. 빌드가 연결한 파일 묶음의 경로·지문·파일 목록과 진입 함수의
+// 결과 종류를 담고, 입력·사건·결과는 비어 있다. 소스 원문은 담지 않는다. 생성한 LLVM 모듈의 상수이므로 실행할 때
+// 컴파일러나 소스가 없어도 된다. 머리(SALNAT01)·판(1 또는 2)·결과 종류 뒤에 encode_recording 페이로드가 온다.
+struct NativeTemplate {
+    Recording recording; // native만 참이고 입력·사건·결과가 없다.
+    bool returns_i32 = false;
+};
+std::string encode_native_template(const Recording& recording, bool returns_i32);
+// 형식에 맞지 않으면 RecordError("invalid native recording template")다.
+NativeTemplate decode_native_template(std::string_view bytes);
 // 새 기록의 목적지가 아직 없고(심볼릭 링크도 아님) 그 디렉터리에 쓸 수 있는지만 본다. 키는 만들지 않는다.
 void prepare_destination(const std::filesystem::path& destination);
 // prepare_destination에 더해 사용자의 기록 키를 준비한다(없으면 만든다). 프로그램 효과보다 먼저 부른다.

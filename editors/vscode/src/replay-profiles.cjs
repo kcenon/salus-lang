@@ -134,11 +134,17 @@ async function exploreReport(run, args, source, saving = false) {
 // negotiated는 협상 질의의 응답인지다. 완주한 v2에서 각 질의는 자기 값만 받는다. 이전 질의의 true나 협상 질의의 false는
 // 다른 의미일 수 있으므로 열지 않는다. 메타데이터에는 경로·모듈 이름·입력 원문이 없으므로 소스나 입력 파일이 없어도 판단한다.
 // 이 판보다 이전의 확장은 중단한 v2를 형식 밖(undefined)으로 보고 열지 않는다.
+// "engine":"native"는 빌드한 실행 파일이 --record로 남긴 기록이다. 늘 끝까지 실행한 기록이므로 중단·교체 필드가 붙으면
+// 모순이다. 그 밖에는 AST·MIR 기록과 같다. v1은 디버거로 열고(이전 확장도 v1의 모양만 보고 연다), 완주한 v2는 질의가
+// 받은 debugger 값을 따른다(협상 질의의 true는 디버거, 협상하지 않은 질의의 false는 noDebug 실행). 처리계는 같은 MIR을
+// 해석하는 MIR 인터프리터·디버거로 재생한다. 엔진 필드가 없는 v1 응답(이전 호출자)은 이전처럼 받는다.
 function recordingMode(info, negotiated = false) {
   if (!info || typeof info !== "object" || !["external", "embedded", "empty"].includes(info.input)) return undefined;
+  if (info.engine === "native" &&
+      (info.replayable !== undefined || info.interrupted !== undefined || info.reloads !== undefined)) return undefined;
   if (info.version === 1) return info.replayable === false ? "reloaded" : "debug";
   const linked = info.version === 2 && Number.isInteger(info.sources) && info.sources >= 2 &&
-    ["ast", "mir"].includes(info.engine) && Number.isInteger(info.events) && info.events >= 0;
+    ["ast", "mir", "native"].includes(info.engine) && Number.isInteger(info.events) && info.events >= 0;
   if (!linked) return undefined;
   if (info.replayable === false) {
     const stopped = info.engine === "mir" && info.debugger === false && info.interrupted === true &&

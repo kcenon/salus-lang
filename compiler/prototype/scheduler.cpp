@@ -311,14 +311,14 @@ Routine<int> Scheduler::spawn_job(std::shared_ptr<Group> group, Routine<int> chi
         fail("job", pos, message.c_str());
     }
     if (job_workers_ && pool_jobs_ >= kJobLimit)
-        fail("job", pos, "native CPU pool limit of 256 pending or running jobs");
+        fail_host("job", pos, "native CPU pool limit of 256 pending or running jobs");
     if (job_workers_ && capture_bytes > kPoolCaptureLimit - capture_bytes_)
-        fail("job", pos, "native CPU pool capture limit of 64 MiB exceeded");
+        fail_host("job", pos, "native CPU pool capture limit of 64 MiB exceeded");
     if (!worker_priorities_.empty() && std::none_of(worker_priorities_.begin(), worker_priorities_.end(),
             [priority](const auto& order) { return std::find(order.begin(), order.end(), priority) != order.end(); })) {
         const auto name = job_priority_names.at(static_cast<unsigned>(priority));
         const auto message = "no native worker accepts CPU job priority " + std::string(name);
-        fail("job", pos, message.c_str());
+        fail_host("job", pos, message.c_str());
     }
     auto job = std::make_shared<JobResult>();
     std::shared_ptr<PoolTicket> ticket;
@@ -449,6 +449,7 @@ Routine<int> Scheduler::pooled_result() {
     if (!pool_) {
         try { pool_ = std::make_unique<CpuJobPool>(job_workers_, worker_priorities_); }
         catch (const std::system_error& error) {
+            note_host_limit(HostLimit::CpuPool);
             throw Diagnostic{selected.job->pos, "E_RUNTIME", "cannot start CPU job pool: " + error.code().message()};
         }
     }
@@ -726,6 +727,11 @@ void Scheduler::observe_panics(TaskPanic observer) {
 void Scheduler::fail(const char* kind, Position pos, const char* message) {
     if (current_ && current_->panic) current_->panic(kind, pos);
     throw Diagnostic{pos, "E_RUNTIME", message};
+}
+
+void Scheduler::fail_host(const char* kind, Position pos, const char* message) {
+    note_host_limit(HostLimit::CpuPool);
+    fail(kind, pos, message);
 }
 
 void Scheduler::clear_tasks() {

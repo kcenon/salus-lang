@@ -73,6 +73,7 @@ constexpr std::string_view usage_text =
     "       salus replay SESSION.salrec [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] | --engine ast|mir] [--trace-mir]\n"
     "       salus replay SESSION.salrec --info [--debug-sources 1]\n"
     "       salus emit-llvm [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE\n"
+    "       salus emit-llvm --no-salus-runtime [--sanitize-native] FILE\n"
     "       salus build -o OUTPUT [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE\n"
     "       salus debug [--record SESSION.salrec [--embed-input]] [--editor] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE\n"
     "       salus -h | --help\n"
@@ -119,6 +120,7 @@ constexpr std::string_view usage_text =
     "         --trace-result writes the successful return value of main to standard error\n"
     "  replay  checks the source and input, then reproduces the recorded dispatches, clock and outcome\n"
     "         --info prints the engine, input mode and event count as JSON without running the program\n"
+    "         a recording saved by a built executable reports \"engine\":\"native\" and replays with MIR by default\n"
     "         (a version 2 recording keeps \"debugger\":false there for editors that replay it without a debugger)\n"
     "         --info --debug-sources 1 asks for a client that understands linked source table 1: it reports\n"
     "         \"debugger\":true for a version 2 recording, which replay --debug can open; version 1 output is unchanged\n"
@@ -129,10 +131,15 @@ constexpr std::string_view usage_text =
     "         --debug replays read-only under the MIR debugger, with every linked file of a version 2 recording;\n"
     "         after a run to the end it exits 0 when the outcome matches, 1 for the recorded panic and 2 when the\n"
     "         replay diverges; q or the end of debugger commands also exits 0 without checking the rest\n"
-    "  emit-llvm  write LLVM IR lowered from checked MIR to standard output\n"
+    "  emit-llvm  write LLVM IR lowered from checked MIR to standard output; link it with libsalus_rt.a\n"
+    "         --no-salus-runtime emits an entry that links without libsalus_rt.a for a program that calls none of it\n"
+    "         (output, input, panics, tasks or traces need the runtime and are refused); that executable cannot record\n"
     "  build  compile the same MIR to a host executable using clang++ (SALUS_CLANGXX overrides it)\n"
     "         --sanitize-native marks LLVM functions for ASan and links the ASan/UBSan runtime from make sanitized-runtime\n"
     "         a task executable accepts --schedule ORDER or --schedule-path TOKEN at launch, and --input FILE\n"
+    "         an executable (or emit-llvm output linked with libsalus_rt.a) accepts --record SESSION.salrec\n"
+    "         [--embed-input] [--input FILE] [--schedule ORDER]: it saves the same encrypted recording as run --record\n"
+    "         of the files it was built from, with engine native, without the compiler or sources at run time\n"
     "         --trace-mir records executed MIR coverage points and their source locations; with local modules\n"
     "         each line is 'hit ' followed by a JSON object with point, file (0 is the entry), path, line and column\n"
     "  debug  verify FILE, then run it in the MIR interpreter under a source debugger\n"
@@ -209,6 +216,8 @@ struct Command {
     salus::RunOptions options;
     bool hits = false;
     bool sanitize_native = false;
+    // emit-llvm --no-salus-runtime: Salus 런타임 아카이브 없이 링크되는 진입점이다. 그 실행 파일은 기록하지 않는다.
+    bool no_runtime = false;
     bool editor = false;
     std::string output;
     bool explore = false;
@@ -378,6 +387,14 @@ int compile(const std::string& path, const std::string& source, const Command& c
             if (options.task_trace || choices) module.tasks = true;
             return module;
         };
+        // 빌드한 실행 파일이 --record로 스스로 실행을 기록하게 하는 틀이다. build와 emit-llvm은 같은 진입점을 내므로
+        // emit-llvm 출력을 libsalus_rt.a와 직접 링크한 실행 파일도 기록한다. emit-llvm --no-salus-runtime만 틀 없이
+        // Salus 런타임을 부르지 않는 진입점을 낸다(런타임이 필요한 프로그램은 거부한다).
+        auto recording = [&](const salus::mir::Module& module) {
+            const bool returns_i32 = module.functions.at(module.entry).result == salus::mir::Type::I32;
+            return salus::mir::NativeRecording{salus::cli::native_template(files, options, returns_i32),
+                                               command.no_runtime};
+        };
         if (command.explore) {
             if (command.action == Action::RunAst) {
                 const auto analysis = salus::detail::analyze(program);
@@ -417,13 +434,24 @@ int compile(const std::string& path, const std::string& source, const Command& c
             salus::mir::debug(lower(true), program, files, command.editor, std::cout, std::cerr,
                               command.hits ? &std::cerr : nullptr, options);
             break;
-        case Action::EmitLlvm:
-            salus::mir::emit_llvm(lower(false), path, std::cout, command.hits, options, command.sanitize_native);
+        case Action::EmitLlvm: {
+            const auto module = lower(false);
+            const auto recordable = recording(module);
+            try {
+                salus::mir::emit_llvm(module, path, std::cout, command.hits, options, command.sanitize_native,
+                                      &recordable);
+            } catch (const salus::mir::NoSalusRuntime& refused) {
+                std::cerr << "salus: " << refused.what() << '\n';
+                return exit_usage;
+            }
             break;
+        }
         case Action::Build: {
             const auto module = lower(false);
+            const auto recordable = recording(module);
             try {
-                salus::mir::build_native(module, path, command.output, driver, command.hits, options, command.sanitize_native);
+                salus::mir::build_native(module, path, command.output, driver, command.hits, options,
+                                         command.sanitize_native, &recordable);
             } catch (const std::exception& e) {
                 std::cerr << "salus: " << e.what() << '\n';
                 return exit_usage;
@@ -519,7 +547,8 @@ int replay_command(int argc, char** argv) {
         if (info) {
             // 경로·모듈 이름·해시와 입력 원문은 내보내지 않는다. 소스나 입력 파일이 없어도 같은 결과다.
             const char* input = r.embedded_input ? "embedded" : r.input_size ? "external" : "empty";
-            std::cout << "{\"version\":" << r.version() << ",\"engine\":\"" << (r.mir ? "mir" : "ast")
+            // 빌드한 실행 파일이 남긴 기록의 엔진은 native다. 이 판 이전의 CLI는 그 기록을 읽지 않는다.
+            std::cout << "{\"version\":" << r.version() << ",\"engine\":\"" << (r.native ? "native" : r.mir ? "mir" : "ast")
                       << "\",\"input\":\"" << input << "\",\"events\":" << r.events.size();
             // v2는 연결한 파일 수와 디버거 재생 여부를 알린다. v1의 필드는 이전 판과 같다.
             // 협상하지 않은 --info는 이전 클라이언트를 위해 debugger:false를 바이트 그대로 유지한다. 그 클라이언트는 v2를
@@ -544,7 +573,8 @@ int replay_command(int argc, char** argv) {
             return exit_ok;
         }
         if (!r.replayable()) throw salus::replay::RecordError("session was reloaded or interrupted; deterministic replay unavailable (use --info)");
-        const bool mir = engine ? *engine == "mir" : r.mir;
+        // 네이티브 기록은 같은 MIR을 해석하는 MIR 인터프리터로 기본 재생한다. --engine ast와 --debug도 받는다.
+        const bool mir = engine ? *engine == "mir" : r.mir || r.native;
         if (settings.hits && !mir && !debug) return usage_error("--trace-mir requires a MIR backend; add --engine mir");
         settings.action = debug ? Action::Debug : mir ? Action::RunMir : Action::RunAst;
         // --source에 .salproj를 주면 그 프로젝트의 entry가 시작 소스이고 그 디렉터리가 모듈 뿌리다.
@@ -664,6 +694,8 @@ int main(int argc, char** argv) try {
                 settings.output = argv[++i];
             } else if (arg == "--sanitize-native" && native && !settings.sanitize_native) {
                 settings.sanitize_native = true;
+            } else if (arg == "--no-salus-runtime" && command == "emit-llvm" && !settings.no_runtime) {
+                settings.no_runtime = true;
             } else if (arg == "--editor" && command == "debug" && !settings.editor) {
                 settings.editor = true;
             } else if (arg == "--record" && (command == "debug" || command == "run") && !settings.record && i + 1 < argc - 1) {

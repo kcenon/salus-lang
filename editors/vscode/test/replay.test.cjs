@@ -81,10 +81,47 @@ test("recording metadata selects the debugger for v1 and negotiated v2, and the 
   assert.equal(recordingMode(negotiated), undefined);
   assert.equal(recordingMode(v2, true), undefined);
   for (const [bad, asked] of [[undefined], [null], ["v2"], [{...v1, input: "stdin"}], [{...v2, debugger: undefined}],
-    [{...v2, sources: 1}], [{...v2, sources: 2.5}], [{...v2, sources: "4"}], [{...v2, engine: "native"}], [{...v2, events: -1}],
+    [{...v2, sources: 1}], [{...v2, sources: 2.5}], [{...v2, sources: "4"}], [{...v2, engine: "llvm"}], [{...v2, engine: undefined}], [{...v2, events: -1}],
     [{...v2, replayable: false}], [{...v2, version: 3}], [{...v1, version: "1"}], [{...negotiated, debugger: "true"}, true],
     [{...negotiated, replayable: false}, true], [{...negotiated, version: 3}, true], [{...negotiated, sources: 1}, true]])
     assert.equal(recordingMode(bad, asked), undefined, JSON.stringify(bad));
+});
+
+// 빌드한 실행 파일이 남긴 기록("engine":"native")은 완주한 기록뿐이다. v1은 이전과 같이 디버거로, v2는 AST·MIR 기록과
+// 같이 각 질의가 받은 값으로 연다(협상 질의의 true는 디버거, 협상하지 않은 질의의 false는 noDebug 실행). 질의와 맞지 않는
+// debugger 값, 중단·교체 필드가 붙은 모양, 모르는 엔진은 모순이다.
+test("native recordings follow the reported debugger capability and reject contradictory status fields", () => {
+  const v1 = {version: 1, engine: "native", input: "embedded", events: 0};
+  const raw = {version: 2, engine: "native", input: "external", events: 3, sources: 4, debugger: false};
+  const negotiated = {...raw, debugger: true};
+  for (const asked of [false, true]) {
+    for (const input of ["external", "embedded", "empty"]) assert.equal(recordingMode({...v1, input}, asked), "debug");
+    for (const extra of [{replayable: false}, {replayable: false, interrupted: false, reloads: []}, {interrupted: true},
+      {reloads: []}, {replayable: true}]) {
+      assert.equal(recordingMode({...v1, ...extra}, asked), undefined, JSON.stringify([extra, asked]));
+      assert.equal(recordingMode({...(asked ? negotiated : raw), ...extra}, asked), undefined, JSON.stringify([extra, asked]));
+    }
+  }
+  assert.equal(recordingMode(raw), "run");
+  assert.equal(recordingMode(negotiated, true), "debug");
+  for (const input of ["external", "embedded", "empty"]) {
+    assert.equal(recordingMode({...raw, input, events: 0, sources: 2}), "run");
+    assert.equal(recordingMode({...negotiated, input, events: 0, sources: 2}, true), "debug");
+  }
+  for (const [bad, asked] of [[negotiated, false], [raw, true], [{...raw, debugger: undefined}, false],
+    [{...negotiated, debugger: "true"}, true], [{...raw, replayable: false, interrupted: true, reloads: []}, false],
+    [{...raw, replayable: false, interrupted: true, reloads: []}, true], [{...negotiated, engine: "Native"}, true],
+    [{...raw, engine: "llvm"}, false], [{...negotiated, sources: 1}, true], [{...raw, events: -1}, false],
+    [{...negotiated, version: 3}, true], [{...v1, input: "stdin"}, false]])
+    assert.equal(recordingMode(bad, asked), undefined, JSON.stringify([bad, asked]));
+  // 엔진 필드가 없거나 다른 v1 응답(이전 호출자)은 이전과 같이 판별한다.
+  for (const asked of [false, true]) {
+    const legacy = {version: 1, input: "external", events: 1};
+    assert.equal(recordingMode(legacy, asked), "debug");
+    assert.equal(recordingMode({...legacy, engine: "llvm"}, asked), "debug");
+    assert.equal(recordingMode({...legacy, replayable: false, interrupted: true, reloads: []}, asked), "reloaded");
+    assert.equal(recordingMode({...legacy, replayable: false, interrupted: false, reloads: [{task: "1", revision: 1, line: 2, column: 3}]}, asked), "reloaded");
+  }
 });
 
 // 프로그램이 끝나기 전에 멈춘 v2 디버그 세션(debug --record)은 두 질의 모두 debugger:false와 중단 표지를 담는다.

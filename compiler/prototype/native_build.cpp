@@ -7,7 +7,8 @@
 // 이 프로토타입이 사용하는 POSIX 링커 드라이버를 제공하지 않는 호스트에서도
 // 이식 가능한 검사기, VM, LLVM 방출기를 사용할 수 있게 한다.
 namespace salus::mir {
-void build_native(const Module&, const std::string&, const std::string&, const std::string&, bool, const RunOptions&, bool) {
+void build_native(const Module&, const std::string&, const std::string&, const std::string&, bool, const RunOptions&, bool,
+                  const NativeRecording*) {
     throw std::runtime_error("use emit-llvm and link the .ll file with libsalus_rt.a using clang++ on Windows");
 }
 NativeTestOutput run_native_test(const Module&, const std::string&, const std::string&, const std::string&, const RunOptions&) {
@@ -174,7 +175,8 @@ int run_child(const fs::path& program, int in, int out, int err) {
 } // namespace
 
 void build_native(const Module& module, const std::string& source, const std::string& output,
-                  const std::string& driver, bool hits, const RunOptions& options, bool sanitize_native) {
+                  const std::string& driver, bool hits, const RunOptions& options, bool sanitize_native,
+                  const NativeRecording* recording) {
     const fs::path dest = fs::absolute(output);
     const fs::path compiler = compiler_path(driver);
     const fs::path runtime = compiler.parent_path() / "libsalus_rt.a";
@@ -197,7 +199,7 @@ void build_native(const Module& module, const std::string& source, const std::st
         std::ofstream ir;
         ir.exceptions(std::ios::badbit | std::ios::failbit);
         ir.open(ll);
-        emit_llvm(module, source, ir, hits, options, sanitize_native);
+        emit_llvm(module, source, ir, hits, options, sanitize_native, recording);
         ir.close();
     }
     link(ll, archive, bin, sanitize_native);

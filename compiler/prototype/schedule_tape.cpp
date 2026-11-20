@@ -1,11 +1,23 @@
 #include "schedule_tape.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <utility>
 
 #include "schedule_path.hpp"
 
 namespace salus::coop {
+
+namespace {
+std::atomic<HostLimit> host_limited{HostLimit::None};
+} // namespace
+
+void note_host_limit(HostLimit kind) {
+    auto none = HostLimit::None;
+    host_limited.compare_exchange_strong(none, kind, std::memory_order_relaxed);
+}
+HostLimit host_limit_reached() { return host_limited.load(std::memory_order_relaxed); }
+void reset_host_limit() { host_limited.store(HostLimit::None, std::memory_order_relaxed); }
 
 ScheduleTape::ScheduleTape() = default;
 

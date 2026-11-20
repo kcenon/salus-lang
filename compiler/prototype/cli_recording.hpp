@@ -18,6 +18,11 @@ mir::Module lower_linked(const Program& program, const std::vector<modules::File
 // 기록의 목록은 비교에만 쓰며, 그 이름으로 파일을 찾아 읽지 않는다.
 void check_replay_sources(const replay::Recording& recording, const std::vector<modules::File>& files);
 
+// salus build·emit-llvm이 실행 파일에 넣는 기록 틀(replay::encode_native_template)이다. salus run --record가 실행 전에
+// 채우는 값(시작 소스의 절대 경로, 로더가 읽은 파일 묶음의 지문과 파일별 논리 이름·해시, 빌드한 기본 스케줄)과 같고
+// 소스 원문은 없다. 실행 파일은 이 틀에 실제로 소비한 입력·스케줄·결과를 더해 같은 형식의 기록을 게시한다.
+std::string native_template(const std::vector<modules::File>& files, const RunOptions& options, bool returns_i32);
+
 // destination과 playback 중 정확히 하나가 제공된다. 디버거 연결이 끊기면 정상적으로 반환한다.
 // 실행에 넘긴 소스·입력과 선택한 엔진의 스케줄을 한 기록에 묶는다. 입력 원문을 포함하는 옵션은 지문 기록과 따로 전달한다.
 // files는 로더가 이미 읽은 바이트다. 기록은 이 바이트의 해시만 저장하고 실행도 같은 프로그램으로 한다.

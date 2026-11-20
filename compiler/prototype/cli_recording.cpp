@@ -44,6 +44,19 @@ void check_replay_sources(const replay::Recording& r, const std::vector<modules:
     if (!same || modules::digest(files) != r.identity.source) throw replay::RecordError("replay source has changed");
 }
 
+std::string native_template(const std::vector<modules::File>& files, const RunOptions& options, bool returns_i32) {
+    replay::Recording r;
+    r.source_path = std::filesystem::absolute(files.front().path).string();
+    r.identity.source = modules::digest(files);
+    r.identity.input = replay::input_digest(r.identity.source, ""); // 실행 파일이 소비한 입력으로 바꾼다.
+    if (files.size() > 1)
+        for (const auto& file : files) r.sources.push_back({file.module, replay::source_digest(file.text)});
+    r.child_first = options.child_first;
+    r.newest_first = options.newest_first;
+    r.native = true;
+    return replay::encode_native_template(r, returns_i32);
+}
+
 // 소스와 실행 중 소비한 입력, 태스크 선택을 같은 실행의 증거로 묶는다. 재생 경로도 여기서 같은 입력 조건을 거친다.
 void recorded_run(const Program& program, const std::vector<modules::File>& files,
                   const std::optional<std::string>& destination, replay::Recording* playback,

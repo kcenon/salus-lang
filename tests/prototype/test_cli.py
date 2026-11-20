@@ -524,15 +524,19 @@ class PrototypeCLI(unittest.TestCase):
             self.assertEqual([(c["line"], c["failure"]["line"], c["failure"]["origin"]) for c in report["cases"]], [
                 (6, 6, {"file": str(ops), "line": 3, "column": 44}),
                 (8, 8, {"file": str(root / "lib/left.sal"), "line": 3, "column": 15})], engines)
-        # 다중 파일 모듈만 경로 표와 `_at` 진입점을 쓴다. 단일 파일 모듈의 IR은 이전 행·열 ABI 그대로다.
+        # 다중 파일 모듈만 `_at` 진입점을 쓴다. 단일 파일 모듈의 태스크 연산은 이전 행·열 ABI 그대로다. 기록 가능한
+        # 진입 래퍼는 둘 다 경로 표를 받으며, 단일 파일 모듈의 표에는 시작 소스 하나만 있다.
         self.task_entry("ops::capacity(1).await;")
         linked = invoke("emit-llvm", self.source).stdout
         self.assertIn("@salus.sources = private unnamed_addr constant [4 x ptr]", linked)
         self.assertIn("call i32 @salus_channel_new_at(i32 %", linked)
-        self.assertIn("call i32 @salus_tasks_main_sources(", linked)
+        self.assertRegex(linked, r"call i32 @salus_tasks_main_native\(i32 %argc, ptr %argv, ptr @salus\.entry, "
+                                 r"ptr @salus\.sources, i32 4, ")
         single = invoke("emit-llvm", ROOT / "examples/cpu_jobs.sal").stdout
-        self.assertIn("call i32 @salus_tasks_main(", single)
-        self.assertNotRegex(single, r"@salus_(?:channel|scope|job|timed|task|sleep|clock|atomic)_\w*_at\(|_sources")
+        self.assertIn("@salus.sources = private unnamed_addr constant [1 x ptr]", single)
+        self.assertIn("ptr @salus.sources, i32 1, ", single)
+        self.assertNotRegex(single, r"@salus_(?:channel|scope|job|timed|task|sleep|clock|atomic)_\w*_at\(|"
+                                    r"@salus_tasks_main(?:_sources|_located|_path|_pinned)?\(")
 
     # 가져온 모듈 안의 원자 변수 경쟁을 탐색하고, 목격한 실패 경로를 지문과 함께 네이티브 실행 파일에 고정한다.
     def test_witnessed_schedules_of_imported_tasks_replay_natively_without_their_sources(self):
@@ -1380,7 +1384,9 @@ int main() {
         self.assertEqual(pooled.returncode, 2)
         self.assertIn("MIR hit traces require the reference executor", pooled.stderr)
         # 적중 호출과 위치 인식 래퍼는 --trace-mir에서만 방출한다. 소멸 훅은 생성 파일마다 하나다.
-        for target, wrapper in ((tasks, "@salus_tasks_main_sources("), (app, None)):
+        # 태스크 모듈의 진입 래퍼는 이전 적중 훅과 위치 인식 훅 자리를 따로 받는다. 연결한 모듈은 위치 인식 훅만 넘긴다.
+        hooks = r"call i32 @salus_tasks_main_native\(.*, i32 [01], ptr (\S+), ptr (\S+), ptr \S+, ptr null, ptr null, ptr @\.str\.\d+, i64 \d+\)"
+        for target, wrapper in ((tasks, True), (app, False)):
             with self.subTest(target=target.name):
                 quiet = invoke("emit-llvm", target).stdout
                 loud = invoke("emit-llvm", "--trace-mir", target).stdout
@@ -1388,8 +1394,8 @@ int main() {
                 self.assertIn("@salus_hit_at(", loud)
                 self.assertNotIn("@salus_hit(", loud)
                 if wrapper:
-                    self.assertIn(wrapper, quiet)
-                    self.assertIn("@salus_tasks_main_located(", loud)
+                    self.assertEqual(re.search(hooks, quiet).groups(), ("null", "null"))
+                    self.assertEqual(re.search(hooks, loud).groups(), ("null", "@salus_hit_at"))
         loud = invoke("emit-llvm", "--trace-mir", app).stdout
         # left(1)와 right(3)만 Guard를 만든다. 정의 모듈 care.res(2)와 시작 소스(0)에는 생성 위치가 없다.
         self.assertEqual(re.findall(r"define internal void (@salus\.drop_hit[.\w]*)", loud),
@@ -5146,7 +5152,16 @@ async fn main() {
         self.assertEqual(invoke("build", "-o", binary, *guard, self.source).returncode, 0)
         ir = invoke("emit-llvm", *guard, self.source)
         self.assertEqual(ir.returncode, 0)
-        self.assertIn("@salus_tasks_main_pinned", ir.stdout)
+        # 고정한 경로와 지문은 진입 래퍼의 두 상수 인수다. 그런 실행 파일은 기록하지 않는다(탐색 보고서가 재현한다).
+        constants = dict(re.findall(r'(@\.str\.\d+) = private unnamed_addr constant \[\d+ x i8\] c"([^"]*)\\00"', ir.stdout))
+        pinned = re.search(r"call i32 @salus_tasks_main_native\(.*, ptr (@\.str\.\d+), ptr (@\.str\.\d+), "
+                           r"ptr @\.str\.\d+, i64 \d+\)", ir.stdout)
+        self.assertEqual([constants[name] for name in pinned.groups()], ["v1", expected])
+        refused = subprocess.run([binary, "--record", self.source.parent / "pinned.salrec"], capture_output=True,
+                                 text=True, timeout=10)
+        self.assertEqual((refused.returncode, refused.stdout, refused.stderr),
+                         (2, "", "salus: --record requires an ordinary run with an optional named schedule\n"))
+        self.assertFalse((self.source.parent / "pinned.salrec").exists())
 
         def compare(args, status, stdout, stderr):
             for engine in ("ast", "mir"):
@@ -6843,6 +6858,443 @@ async fn main() {
             with self.subTest(args=args):
                 self.assertEqual(invoke(*args).returncode, 2)
 
+
+    # ----- 빌드한 실행 파일의 실행 기록(engine native) ---------------------------------------------------
+    #
+    # salus build(또는 emit-llvm과 libsalus_rt.a의 직접 링크)로 만든 실행 파일은 --record로 스스로 실행을 기록한다.
+    # 인터프리터를 부르지 않으며, 실행할 때 컴파일러와 소스가 없어도 된다. 기록 평문은 문서의 형식대로 record_payload가
+    # 독립적으로 만든 바이트와 비교한다(네이티브 생산자 표지 64).
+
+    def run_native(self, binary, *args, stdin=b"", state=None):
+        env = dict(os.environ, XDG_STATE_HOME=str(state or self.source.parent / "private state"))
+        return subprocess.run([str(binary), *map(str, args)], input=stdin, capture_output=True, env=env, timeout=20)
+
+    def build_native(self, target, output, *flags):
+        built = invoke("build", "-o", output, *flags, target)
+        self.assertEqual((built.returncode, built.stdout, built.stderr), (0, "", ""), built)
+        return output
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_built_executable_records_scalar_outcomes_and_consumed_input_without_its_source(self):
+        state = self.key_state()
+        _, unseal = self.aead()
+        built, moved = self.source.parent / "built", self.source.parent / "moved"
+        built.mkdir()
+        moved.mkdir()
+        pump = ("module pump;\nfn main() -> i32 {\n    let a = io::read_line();\n    io::println(a);\n"
+                "    let b = io::read_line();\n    io::println(text::byte_len(b));\n    -7\n}\n")
+        fixture = moved / "fixture.txt"
+        fixture.write_bytes(b"first\r\nsecond")  # CRLF와 개행 없이 끝나는 마지막 줄이다.
+        stdin_fixture = moved / "stdin.txt"
+        stdin_fixture.write_bytes(b"x\ny\nz\n")
+        i32 = lambda value: struct.pack("<Bi", 1, value)
+        cases = [  # 이름, 소스, 입력 방식, 표준 입력, 소비한 바이트, 결과 바이트
+            ("external", pump, "external", b"", b"first\r\nsecond", i32(-7)),
+            ("embedded", pump, "embedded", b"", b"first\r\nsecond", i32(-7)),
+            ("stdin", pump, "stdin", b"x\ny\nz\n", b"x\ny\n", i32(-7)),  # 읽지 않은 z는 기록하지 않는다.
+            ("quiet", "module quiet;\nfn main() -> i32 { -2147483648 }\n", "stdin", b"unused\n", b"", i32(-2147483648)),
+            ("zero", "module zero;\nfn main() -> i32 { 0 }\n", "stdin", b"", b"", i32(0)),
+            ("empty", "module empty;\nfn main() {}\n", "stdin", b"unused\n", b"", b"\x00"),
+        ]
+        for name, text, mode, stdin, consumed, outcome in cases:
+            with self.subTest(name=name):
+                source = built / (name + ".sal")
+                source.write_text(text, encoding="utf-8")
+                binary = self.build_native(source, built / name)
+                plain = self.run_native(binary, stdin=consumed + b"z\n" if mode == "stdin" else consumed)
+                self.assertEqual((plain.returncode, plain.stderr), (0, b""))
+                shutil.move(binary, moved / name)
+                source.unlink()
+                record = moved / (name + ".salrec")
+                args = ["--record", record]
+                if mode != "stdin":
+                    args += ["--input", fixture] + (["--embed-input"] if mode == "embedded" else [])
+                ran = self.run_native(moved / name, *args, stdin=stdin, state=state)
+                self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, plain.stdout, b""))
+                header, payload = unseal(record)
+                self.assertEqual(header, b"SALREC01")
+                self.assertEqual(payload, record_payload(str(source), [text.encode()], consumed, flags=64,
+                                                         embed=mode == "embedded", outcome=outcome))
+                shown = "embedded" if mode == "embedded" else "external" if consumed else "empty"
+                info = self.recorded("replay", record, "--info", state=state)
+                self.assertEqual(json.loads(info.stdout), {"version": 1, "engine": "native", "input": shown, "events": 0})
+                self.assertEqual(self.recorded("replay", record, "--info", "--debug-sources", "1", state=state).stdout,
+                                 info.stdout)
+                # 기록한 절대 경로에는 소스가 없다. 옮긴 사본으로 기본(MIR)·AST·MIR·디버거 재생을 한다.
+                missing = self.recorded("replay", record, state=state)
+                self.assertEqual((missing.returncode, missing.stderr),
+                                 (2, b"salus: cannot read recorded source; use --source FILE\n"))
+                copy = moved / (name + " copy.sal")
+                copy.write_text(text, encoding="utf-8")
+                given = {"external": ["--input", fixture], "embedded": []}.get(
+                    mode, ["--input", stdin_fixture] if consumed else [])
+                for engine in ([], ["--engine", "ast"], ["--engine", "mir"]):
+                    again = self.recorded("replay", record, "--source", copy, *given, *engine, state=state)
+                    self.assertEqual((again.returncode, again.stdout, again.stderr), (0, plain.stdout, b""), engine)
+                debug = self.recorded("replay", record, "--source", copy, *given, "--debug", stdin=b"continue\n",
+                                      state=state)
+                self.assertEqual((debug.returncode, debug.stdout), (0, plain.stdout), debug.stderr)
+                if consumed and mode != "embedded":
+                    other = moved / "other.txt"
+                    other.write_bytes(consumed[:-1] + b"!")
+                    changed = self.recorded("replay", record, "--source", copy, "--input", other, state=state)
+                    self.assertEqual((changed.returncode, changed.stdout, changed.stderr),
+                                     (2, b"", b"salus: replay input has changed\n"))
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_built_executable_records_the_panic_position_in_scalar_columns_and_the_double_panic(self):
+        state = self.key_state()
+        _, unseal = self.aead()
+        # 열은 유니코드 스칼라 값으로 센다. `/`는 4칸 들여쓰기 뒤 13번째 문자이므로 17열이다(UTF-8 바이트로는 22,
+        # 편집기의 UTF-16 코드 단위로는 18). 기록과 진단은 같은 Salus 열을 쓴다.
+        unicode = ("module unicode;\nfn ratio(n: i32) -> i32 {\n    /* 한😀 */ 60 / n\n}\n"
+                   "fn main() -> i32 { io::println(1); ratio(0) }\n")
+        bomb_line = 'struct Bomb { label: str; ~Bomb() { trace::audit(self.label); assert(false); } }'
+        bomb = ("module bomb;\n" + bomb_line + "\nfn main() {\n    let b = Bomb { label: \"outer\" };\n"
+                "    io::println(\"before\");\n    assert(1 == 2);\n}\n")
+        for name, text, line, column, stdout, message in [
+                ("unicode", unicode, 3, 17, b"1\n", "i32 division by zero"),
+                ("bomb", bomb, 2, bomb_line.index("assert(false)") + 1, b"before\n",
+                 "double panic while unwinding: assertion failed")]:
+            with self.subTest(name=name):
+                source = self.source.parent / (name + ".sal")
+                source.write_text(text, encoding="utf-8")
+                binary = self.build_native(source, self.source.parent / name)
+                plain = self.run_native(binary)
+                diagnostic = f"{source}:{line}:{column}: [E_RUNTIME] {message}\n".encode()
+                self.assertEqual((plain.returncode, plain.stdout), (1, stdout))
+                self.assertTrue(plain.stderr.endswith(diagnostic), plain.stderr)
+                record = self.source.parent / (name + ".salrec")
+                ran = self.run_native(binary, "--record", record, state=state)
+                # 정리가 낸 효과(감사 한 줄)와 원래 진단은 기록하지 않는 실행과 바이트가 같다.
+                self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (1, stdout, plain.stderr))
+                self.assertEqual(unseal(record)[1], record_payload(str(source), [text.encode()], flags=64,
+                                                                   outcome=struct.pack("<BII", 2, line, column)))
+                copy = self.source.parent / (name + " moved.sal")
+                shutil.move(source, copy)
+                expected = plain.stderr.replace(str(source).encode(), str(copy).encode())
+                for engine in (["--engine", "ast"], ["--engine", "mir"], []):
+                    again = self.recorded("replay", record, "--source", copy, *engine, state=state)
+                    self.assertEqual((again.returncode, again.stdout, again.stderr), (1, stdout, expected), engine)
+                debug = self.recorded("replay", record, "--source", copy, "--debug", stdin=b"continue\n", state=state)
+                self.assertEqual((debug.returncode, debug.stdout), (1, stdout), debug.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_built_nested_project_records_v2_and_tells_same_named_module_files_apart(self):
+        state = self.key_state()
+        _, unseal = self.aead()
+        tree = self.source.parent / "tree"
+        common = lambda side: (f"module {side}.common;\nexport fn ratio(n: i32) -> i32 {{\n"
+                               "    /* 한😀 */ 60 / n\n}\n")
+        files = {"app/main.sal": "module clinic.main;\nimport west.door;\nimport east.room;\nfn main() -> i32 {\n"
+                                 "    let n = text::byte_len(io::read_line());\n    io::println(door::read(n));\n"
+                                 "    io::println(room::read(n - 6));\n    n\n}\n"}
+        for side, via in (("west", "door"), ("east", "room")):
+            files[f"app/{side}/{via}.sal"] = (f"module {side}.{via};\nimport {side}.common;\n"
+                                              "export fn read(n: i32) -> i32 { common::ratio(n) }\n")
+            files[f"app/{side}/common.sal"] = common(side)
+        for name, text in files.items():
+            (tree / name).parent.mkdir(parents=True, exist_ok=True)
+            (tree / name).write_text(text, encoding="utf-8")
+        project = tree / "clinic.salproj"  # entry가 하위 디렉터리에 있는 프로젝트다(모듈 뿌리는 app/).
+        project.write_text('entry "app/main.sal";\n', encoding="utf-8")
+        entry = json.loads(invoke("project", project).stdout)["entry"]
+        binary = self.build_native(project, self.source.parent / "clinic")
+        order = ["app/main.sal", "app/west/door.sal", "app/west/common.sal", "app/east/room.sal", "app/east/common.sal"]
+        texts = [(tree / name).read_bytes() for name in order]
+        names = [b"", b"west.door", b"west.common", b"east.room", b"east.common"]
+        moved = self.source.parent / "elsewhere"
+        shutil.move(tree, moved)  # 실행 파일은 빌드한 트리 없이 기록한다.
+        record = self.source.parent / "clinic.salrec"
+        ran = self.run_native(binary, "--record", record, stdin=b"abcd\r\n", state=state)
+        east = f"{Path(entry).parent}/east/common.sal:3:17: [E_RUNTIME] i32 division by zero\n".encode()
+        self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (1, b"10\n", east))
+        header, payload = unseal(record)
+        self.assertEqual(header, b"SALREC02")
+        self.assertEqual(payload, record_payload(entry, texts, b"abcd\r\n", flags=64,
+                                                 sources=[(n, sha_hex(t)) for n, t in zip(names, texts)],
+                                                 outcome=struct.pack("<BIII", 2, 4, 3, 17)))
+        info = json.loads(self.recorded("replay", record, "--info", state=state).stdout)
+        self.assertEqual(info, {"version": 2, "engine": "native", "input": "external", "events": 0, "sources": 5,
+                                "debugger": False})
+        negotiated = json.loads(self.recorded("replay", record, "--info", "--debug-sources", "1", state=state).stdout)
+        self.assertEqual(negotiated, {**info, "debugger": True})
+        fixture = self.source.parent / "line.txt"
+        fixture.write_bytes(b"abcd\r\n")
+        expected = east.replace(str(Path(entry).parent).encode(), str(moved / "app").encode())
+        for engine in (["--engine", "ast"], ["--engine", "mir"], []):
+            again = self.recorded("replay", record, "--source", moved / "clinic.salproj", "--input", fixture, *engine,
+                                  state=state)
+            self.assertEqual((again.returncode, again.stdout, again.stderr), (1, b"10\n", expected), engine)
+        debug = self.recorded("replay", record, "--source", moved / "clinic.salproj", "--input", fixture, "--debug",
+                              stdin=b"continue\n", state=state)
+        self.assertEqual((debug.returncode, debug.stdout), (1, b"10\n"), debug.stderr)
+        # 같은 이름의 다른 모듈 파일이 바뀌면 소스 묶음 대조가 프로그램 효과 전에 거부한다.
+        (moved / "app/west/common.sal").write_text(common("west") + "\n", encoding="utf-8")
+        changed = self.recorded("replay", record, "--source", moved / "clinic.salproj", "--input", fixture, state=state)
+        self.assertEqual((changed.returncode, changed.stdout, changed.stderr),
+                         (2, b"", b"salus: replay source has changed\n"))
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_built_task_executable_records_the_logical_schedule_for_every_cpu_pool_size(self):
+        state = self.key_state()
+        _, unseal = self.aead()
+        self.write('''module ward;
+struct Guard { ~Guard() { trace::audit("cancelled"); } }
+fn tile(n: i32) -> i32 { var t: i32 = 0; var i: i32 = 0; while i < n { t += i; i += 1; } t }
+async fn write(cell: AtomicI32) { cell.store(7); }
+async fn read(cell: AtomicI32, out: Channel<i32>) { out.send(cell.load()).await; }
+async fn late() { let g = Guard {}; time::sleep_until(9).await; io::println("late"); }
+async fn main() -> i32 {
+    let n = text::byte_len(io::read_line());
+    let cell = AtomicI32::new(0);
+    let out = channel::bounded(1);
+    let done = task::timeout_at(4, async |s| { s.spawn(late()); }).await;
+    io::println(done);
+    task::scope(async |s| {
+        s.spawn(write(cell));
+        s.spawn(read(cell, out));
+        s.spawn_parallel(tile(n * 100), task::Priority::Low);
+        s.spawn_parallel(tile(n), task::Priority::High);
+        let first = s.join_next().await;
+        let second = s.join_next().await;
+        io::println(f"jobs {first} {second}");
+    }).await;
+    io::println(out.recv().await);
+    io::println(time::now());
+    n - 10
+}
+''')
+        binary = self.build_native(self.source, self.source.parent / "ward")
+        fixture = self.source.parent / "line.txt"
+        fixture.write_bytes(b"abcd\n")
+        for schedule in ([], ["--schedule", "sender-first"], ["--schedule", "load-first"]):
+            payloads = set()
+            reference = self.recorded("run", *schedule, "--input", fixture, self.source)
+            self.assertEqual(reference.returncode, 0, reference)
+            for workers in ("0", "2", "auto"):
+                with self.subTest(schedule=schedule, workers=workers):
+                    record = self.source.parent / f"ward {len(payloads)} {'-'.join(schedule)} {workers}.salrec"
+                    ran = self.run_native(binary, "--job-workers", workers, *schedule, "--record", record,
+                                          "--input", fixture, state=state)
+                    self.assertEqual((ran.returncode, ran.stdout, ran.stderr),
+                                     (0, reference.stdout, reference.stderr))
+                    info = json.loads(self.recorded("replay", record, "--info", state=state).stdout)
+                    self.assertEqual((info["engine"], info["input"]), ("native", "external"))
+                    self.assertGreater(info["events"], 0)
+                    for engine in (["--engine", "ast"], ["--engine", "mir"], []):
+                        again = self.recorded("replay", record, "--input", fixture, *engine, state=state)
+                        self.assertEqual((again.returncode, again.stdout, again.stderr),
+                                         (0, reference.stdout, reference.stderr), engine)
+                    payloads.add(unseal(record)[1])
+            # 실제 워커 수와 상관없이 같은 논리 배정·시계·결과를 기록한다(봉투의 nonce만 다르다).
+            self.assertEqual(len(payloads), 1, schedule)
+            interpreted = self.source.parent / f"interpreted {'-'.join(schedule)}.salrec"
+            self.assertEqual(self.recorded("run", "--engine", "mir", *schedule, "--record", interpreted, "--input",
+                                           fixture, self.source, state=state).returncode, 0)
+            # 같은 입력의 MIR 인터프리터 기록과는 엔진 표지만 다르다(MIR 4, native 64). 표지 바이트는 경로와 지문 뒤다.
+            mir, native = bytearray(unseal(interpreted)[1]), bytearray(payloads.pop())
+            flag = 4 + len(os.fsencode(str(self.source))) + 4 + 132
+            self.assertEqual(mir[flag] ^ native[flag], 4 | 64)
+            mir[flag] = native[flag]
+            self.assertEqual(mir, native)
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_native_recording_options_and_destinations_fail_before_program_effects(self):
+        state = self.key_state()
+        self.write('module effects;\nfn main() { io::println("effect"); trace::audit("audit"); }\n')
+        scalar = self.build_native(self.source, self.source.parent / "scalar")
+        tasks = self.source.parent / "tasks.sal"
+        tasks.write_text('module tasks;\nasync fn main() { io::println("effect"); time::sleep_until(1).await; }\n',
+                         encoding="utf-8")
+        task = self.build_native(tasks, self.source.parent / "task")
+        pinned = self.build_native(tasks, self.source.parent / "pinned", "--schedule-path", "v1")
+        existing = self.source.parent / "existing.salrec"
+        existing.write_bytes(b"keep")
+        link = self.source.parent / "link.salrec"
+        link.symlink_to(self.source.parent / "missing target")
+        record = self.source.parent / "new.salrec"
+        scalar_usage = (f"usage: {scalar} [--record SESSION.salrec [--embed-input] [--input FILE] "
+                        "[--schedule ORDER]]\n").encode()
+        for binary in (scalar, task):
+            for args, stderr in [
+                    (["--record", existing], b"salus: recording already exists; choose a new filename\n"),
+                    (["--record", link], b"salus: recording already exists; choose a new filename\n"),
+                    (["--record", self.source.parent / "no dir" / "x.salrec"],
+                     b"salus: cannot write in the recording directory\n"),
+                    (["--record", record, "--input", self.source.parent / "missing.txt"],
+                     b"salus: cannot read program input file\n"),
+                    (["--record", record, "--input", self.source.parent], b"salus: cannot read program input file\n"),
+                    (["--embed-input"], b"salus: --embed-input requires --record\n"),
+                    (["--embed-input", "--input", self.source], b"salus: --embed-input requires --record\n"),
+                    (["--record"], None), (["--record", record, "--record", record], None),
+                    (["--record", record, "--embed-input", "--embed-input"], None),
+                    (["--record", record, "--schedule", "unknown"], None), (["--record", record, "extra"], None)]:
+                with self.subTest(binary=binary.name, args=args):
+                    ran = self.run_native(binary, *args, state=state)
+                    self.assertEqual((ran.returncode, ran.stdout), (2, b""), ran.stderr)
+                    if stderr is not None:
+                        self.assertEqual(ran.stderr, stderr)
+                    elif binary == scalar:
+                        self.assertEqual(ran.stderr, scalar_usage)
+                    else:
+                        self.assertTrue(ran.stderr.startswith(f"usage: {task} ".encode()), ran.stderr)
+                        self.assertIn(b"[--record SESSION.salrec [--embed-input]]", ran.stderr)
+                    self.assertFalse(record.exists())
+                    self.assertEqual(existing.read_bytes(), b"keep")
+                    self.assertTrue(link.is_symlink() and not link.exists())
+        # 스칼라 실행 파일은 기록 옵션이 없으면 이전 판과 같이 인수를 읽지 않는다.
+        ignored = self.run_native(scalar, "--input", "missing", "anything", state=state)
+        self.assertEqual((ignored.returncode, ignored.stdout, ignored.stderr), (0, b"effect\n", b"audit:audit\n"))
+        # 기록 옵션이 다른 옵션의 값으로만 오면 사용법 오류다. 주지 않은 --embed-input을 이유로 들지 않는다.
+        for value in ("--record", "--embed-input"):
+            ran = self.run_native(scalar, "--input", value, state=state)
+            self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (2, b"", scalar_usage), value)
+        refused = b"salus: --record requires an ordinary run with an optional named schedule\n"
+        for binary, args in ((task, ["--schedule-path", "v1"]), (pinned, []), (pinned, ["--schedule", "sender-first"])):
+            ran = self.run_native(binary, *args, "--record", record, state=state)
+            self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (2, b"", refused), args)
+            self.assertFalse(record.exists())
+        # 키 디렉터리가 안전하지 않으면 효과 전에 2로 끝난다. 원래 패닉은 1, 성공은 0이다.
+        (state / "salus").chmod(0o755)
+        for binary in (scalar, task):
+            unsafe = self.run_native(binary, "--record", record, state=state)
+            self.assertEqual((unsafe.returncode, unsafe.stdout, unsafe.stderr),
+                             (2, b"", b"salus: a private recording key directory owned by this user is required\n"))
+        (state / "salus").chmod(0o700)
+        unwritable = self.source.parent / "locked"
+        unwritable.mkdir()
+        unwritable.chmod(0o500)
+        self.addCleanup(unwritable.chmod, 0o700)
+        locked = self.run_native(scalar, "--record", unwritable / "x.salrec", state=state)
+        self.assertEqual((locked.returncode, locked.stdout, locked.stderr),
+                         (2, b"", b"salus: cannot write in the recording directory\n"))
+        # 기록하지 않는 실행과 빌드는 키나 파일을 만들지 않는다.
+        fresh = self.source.parent / "fresh state"
+        for binary in (scalar, task):
+            self.assertEqual(self.run_native(binary, state=fresh).returncode, 0)
+            self.assertEqual(self.run_native(binary, "--embed-input", state=fresh).returncode, 2)
+        self.assertFalse(fresh.exists())
+        for binary in (scalar, task):
+            ok = self.run_native(binary, "--record", record, state=fresh)
+            self.assertEqual((ok.returncode, ok.stdout), (0, b"effect\n"), ok.stderr)
+            self.assertTrue((fresh / "salus/record.key").is_file())
+            record.unlink()
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_native_producer_flag_rejects_impossible_combinations_and_previous_readers(self):
+        state = self.key_state()
+        seal, unseal = self.aead()
+        self.write("module flag;\nfn main() -> i32 { 3 }\n")
+        text = self.source.read_bytes()
+        record = self.source.with_suffix(".salrec")
+        ok = self.run_native(self.build_native(self.source, self.source.parent / "flag"), "--record", record,
+                             state=state)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertEqual(unseal(record)[1], record_payload(str(self.source), [text], flags=64,
+                                                           outcome=struct.pack("<Bi", 1, 3)))
+        crafted = self.source.parent / "crafted.salrec"
+        for flags, valid in ((64, True), (64 | 1, True), (64 | 2, True), (64 | 4, False), (64 | 16, False),
+                             (64 | 32, False), (128, False), (64 | 128, False), (64 | 3, False)):
+            with self.subTest(flags=flags):
+                crafted.unlink(missing_ok=True)
+                seal(crafted, b"SALREC01", record_payload(str(self.source), [text], flags=flags,
+                                                          outcome=struct.pack("<Bi", 1, 3)))
+                info = self.recorded("replay", crafted, "--info", state=state)
+                if valid:
+                    self.assertEqual(json.loads(info.stdout)["engine"], "native")
+                    self.assertEqual(self.recorded("replay", crafted, state=state).returncode, 0)
+                else:
+                    self.assertEqual((info.returncode, info.stdout, info.stderr),
+                                     (2, b"", b"salus: invalid or unsupported recording\n"))
+        root = self.source.parent / "linked"
+        app = self.linked_tree(root)
+        texts, sources = linked_sources(root)
+        for flags in (64 | 4 | 32, 64 | 32, 64 | 16):
+            crafted.unlink()
+            seal(crafted, b"SALREC02", record_payload(str(app), texts, sources=sources, flags=flags,
+                                                      outcome=b"\x00"))
+            refused = self.recorded("replay", crafted, "--info", state=state)
+            self.assertEqual((refused.returncode, refused.stderr), (2, b"salus: invalid or unsupported recording\n"))
+        # 이 단위 직전 판의 CLI(SALUS_BASELINE_NATIVE_RECORD_COMPILER)는 네이티브 기록을 다른 종류로 오인하지 않고
+        # 거부하며, 이 판의 인터프리터 기록은 이전과 같이 읽는다.
+        previous = os.environ.get("SALUS_BASELINE_NATIVE_RECORD_COMPILER")
+        if previous:
+            env = dict(os.environ, XDG_STATE_HOME=str(state))
+            old = subprocess.run([previous, "replay", record, "--info"], capture_output=True, env=env, timeout=10)
+            self.assertEqual((old.returncode, old.stdout, old.stderr), (2, b"", b"salus: invalid or unsupported recording\n"))
+            interpreted = self.source.parent / "interpreted.salrec"
+            self.assertEqual(self.recorded("run", "--record", interpreted, self.source, state=state).returncode, 0)
+            same = subprocess.run([previous, "replay", interpreted, "--info"], capture_output=True, env=env, timeout=10)
+            self.assertEqual((same.returncode, same.stdout), (0, self.recorded("replay", interpreted, "--info",
+                                                                                state=state).stdout))
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_emit_llvm_links_with_the_archive_like_build_and_no_salus_runtime_is_an_explicit_boundary(self):
+        state = self.key_state()
+        _, unseal = self.aead()
+        clang = os.environ.get("SALUS_CLANGXX") or "clang++"
+        archive = BINARY.with_name("libsalus_rt.a")
+        for name, text, outcome in (("empty", "module empty;\nfn main() {}\n", b"\x00"),
+                                    ("negative", "module negative;\nfn main() -> i32 { -12 }\n",
+                                     struct.pack("<Bi", 1, -12))):
+            with self.subTest(name=name):
+                source = self.source.parent / (name + ".sal")
+                source.write_text(text, encoding="utf-8")
+                ir = invoke("emit-llvm", source)
+                self.assertEqual((ir.returncode, ir.stderr), (0, ""))
+                self.assertIn("define i32 @main(i32 %argc, ptr %argv)", ir.stdout)
+                self.assertIn("call i32 @salus_native_main(", ir.stdout)
+                ll = self.source.parent / (name + ".ll")
+                ll.write_text(ir.stdout, encoding="utf-8")
+                direct = self.source.parent / (name + " direct")
+                linked = subprocess.run([clang, "-Wno-override-module", ll, archive, "-o", direct], capture_output=True,
+                                        text=True, timeout=120)
+                self.assertEqual(linked.returncode, 0, linked.stderr)
+                built = self.build_native(source, self.source.parent / (name + " built"))
+                source.unlink()
+                payloads = []
+                for binary in (direct, built):
+                    plain = self.run_native(binary, "anything", state=state)
+                    self.assertEqual((plain.returncode, plain.stdout, plain.stderr), (0, b"", b""))
+                    record = self.source.parent / f"{binary.name}.salrec"
+                    ran = self.run_native(binary, "--record", record, stdin=b"unused\n", state=state)
+                    self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, b"", b""))
+                    payloads.append(unseal(record)[1])
+                self.assertEqual(payloads, [record_payload(str(source), [text.encode()], flags=64, outcome=outcome)] * 2)
+                # 명시적 --no-salus-runtime은 런타임 아카이브 없이 링크되고 기록 옵션을 2로 거부한다.
+                source.write_text(text, encoding="utf-8")
+                free = invoke("emit-llvm", "--no-salus-runtime", source)
+                self.assertEqual((free.returncode, free.stderr), (0, ""))
+                self.assertNotIn("@salus_", free.stdout)
+                ll.write_text(free.stdout, encoding="utf-8")
+                alone = self.source.parent / (name + " alone")
+                linked = subprocess.run([clang, "-Wno-override-module", ll, "-o", alone], capture_output=True, text=True,
+                                        timeout=120)
+                self.assertEqual(linked.returncode, 0, linked.stderr)
+                self.assertEqual(self.run_native(alone, "anything", "--input", "x", state=state).returncode, 0)
+                for args in (["--record", "x.salrec"], ["--embed-input"], ["first", "--record"]):
+                    refused = self.run_native(alone, *args, state=state)
+                    self.assertEqual((refused.returncode, refused.stdout), (2, b""), args)
+                    self.assertEqual(refused.stderr, b"salus: this executable was emitted with --no-salus-runtime and "
+                                     b"cannot record; build it with salus build, or link emit-llvm output without that "
+                                     b"option to libsalus_rt.a\n")
+                self.assertFalse((self.source.parent / "x.salrec").exists())
+        # 런타임이 필요한 프로그램(출력, 패닉, 태스크, 추적)은 일부 IR도 내지 않고 거부한다.
+        for text, flags in (('module out;\nfn main() { io::println(1); }\n', []),
+                            ('module fail;\nfn main() { assert(false); }\n', []),
+                            ('module wait;\nasync fn main() { time::sleep_until(1).await; }\n', []),
+                            ('module traced;\nfn main() -> i32 { 1 }\n', ["--trace-result"]),
+                            ('module hits;\nfn main() -> i32 { 1 }\n', ["--trace-mir"])):
+            with self.subTest(text=text):
+                self.write(text)
+                refused = invoke("emit-llvm", "--no-salus-runtime", *flags, self.source)
+                self.assertEqual((refused.returncode, refused.stdout, refused.stderr),
+                                 (2, "", "salus: --no-salus-runtime: this program calls the Salus runtime; link the "
+                                         "ordinary emit-llvm output with libsalus_rt.a or use salus build\n"))
+        for args in (["build", "--no-salus-runtime", "-o", self.source.parent / "x"], ["run", "--no-salus-runtime"],
+                     ["emit-llvm", "--no-salus-runtime", "--no-salus-runtime"]):
+            self.assertEqual(invoke(*args, self.source).returncode, 2, args)
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and Path(sys.argv[1]).is_file():
