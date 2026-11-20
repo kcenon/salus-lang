@@ -212,7 +212,6 @@ hit {"point":"mir.drop.normal","file":1,"path":"review/g2-coverage/linked/ward/l
 
 | 경로 | 동작 |
 |---|---|
-| `debug --record` | 기록하는 디버그 세션은 아직 지원하지 않는다. `--trace-mir`·`--trace-tasks` 같은 다른 옵션과 함께 줘도 시작 소스의 첫 로컬 import 행에서 거부하며, `.salrec` 파일·키를 만들거나 디버거 프롬프트를 열지 않는다. 기록 없는 일반 `debug`는 [연결한 모든 파일을 디버깅](#여러-파일-프로그램을-디버거로-따라가기)하고, 디버거 없는 `run --record`로 저장한 v2 기록은 `replay`와 읽기 전용 디버거 재생 `replay --debug`로 [다시 연다](#저장한-v2-기록을-디버거로-재생하기). |
 | `repl`, `trace --impact` | 모듈을 읽지 않는다. 로컬 모듈의 함수 호출이나 타입·변형 표기(`order::Order`)가 있으면 그 위치에서 거부하며, 영향 분석 보고서는 완전하지 않은 것(`complete: false`)으로 표시한다. |
 | `inspect`(편집기 탐색·호버) | 편집 중인 파일 하나만 본다. 서명이나 필드에 다른 모듈의 타입(`order::Order`)을 쓴 파일은 선언 정보만 보이고 검사된 타입 정보는 비어 있다. 진단은 `check --stdin 저장경로`가 모듈을 읽어 보고한다. |
 
@@ -424,7 +423,7 @@ c
 
 `b 소스번호:줄`은 그 파일의 줄에 중단점을 걸고, 적중 횟수와 조건도 파일마다 따로 센다. 두 조건은 같은 글자이지만 왼쪽 모듈에서는 `n`이 2라서 지나가고, 오른쪽 모듈에서만 `[breakpoint] ward.right::twice at review/g2-coverage/linked/ward/right.sal:5:5`로 멈춘다. `bt`는 `#0 ward.right::twice …/ward/right.sal:5:5`와 `#1 main …/app.sal:11:5`를, `locals`는 `n: i32 = 3`을 보여 준다. 가져온 함수 이름에는 논리 모듈 이름이 붙는다. `b 줄`과 `d 줄`은 이전처럼 시작 소스의 줄이고, `d 3:5`로 오른쪽 중단점을 지운다. 조건은 그 파일의 그 줄에서 보이는 지역 변수만 쓴다. `b 2:5 if n == 3`처럼 `n`이 없는 줄이면 `a condition name is outside the scope of this line`이다. 단계 실행(`s`, `n`, `o`), `panic on`, `watch`도 파일을 건너 같은 프레임 규칙으로 동작한다. 예를 들어 `review/g2-coverage/linked/unwind.sal`에서 `panic on`, `c`를 입력하면 `ward.right::check at …/ward/right.sal:9:58`에서 정리 작업보다 먼저 멈춘다.
 
-연결한 프로그램은 시작할 때의 파일 묶음으로 고정된다. 실행 중 `reload`는 `hot reload supports single-file programs only`라고 답하므로, 모듈을 고친 뒤에는 세션을 다시 시작한다. 단일 파일 프로그램의 핫 리로드는 이전과 같다. 기록하는 디버그 세션(`debug --record`)은 아직 [지원하지 않는다](#로컬-모듈을-가져온-프로그램의-실행-기록). `run --record`로 저장한 v2 기록은 같은 디버거로 [읽기 전용 재생](#저장한-v2-기록을-디버거로-재생하기)한다.
+연결한 프로그램은 시작할 때의 파일 묶음으로 고정된다. 실행 중 `reload`는 `hot reload supports single-file programs only`라고 답하므로, 모듈을 고친 뒤에는 세션을 다시 시작한다. 단일 파일 프로그램의 핫 리로드는 이전과 같다. 이 세션을 `debug --record`로 [기록](#여러-파일-프로그램의-디버그-세션-기록하기)할 수 있고, `run --record`나 끝까지 실행한 디버그 세션으로 저장한 v2 기록은 같은 디버거로 [읽기 전용 재생](#저장한-v2-기록을-디버거로-재생하기)한다.
 
 탐색한 스케줄도 디버거에 고정할 수 있다. 아래 명령은 새 임시 디렉터리에 시작 파일이 `.salproj` 옆이 아닌 `src/`에 있는 프로젝트를 만들고, 두 태스크가 같은 0을 읽는 경로를 탐색한 뒤 그 경로와 식별값으로 디버거를 연다. 저장소의 파일과 기존 경로는 바꾸지 않는다.
 
@@ -1209,7 +1208,7 @@ WORK="$(mktemp -d)"
 | 가져온 모듈을 고치거나(주석·공백 포함) 지우거나 이름을 바꿈, 새로 잘못된 소스 | 프로그램 입력을 읽거나 출력·감사를 내기 전에 `salus: replay source has changed`, 종료 코드 2다. 직접 가져오지 않고 다른 모듈을 거쳐 가져온 모듈도 같다. |
 | 가져오지 않은 `.sal` 파일을 같은 디렉터리에 추가함 | 영향이 없다. 재생기도 일반 로더처럼 `import` 선언만 따라 읽는다. |
 | `replay R.salrec --debug` | 로더가 다시 읽은 파일 묶음으로 읽기 전용 디버거를 연다. [아래 절](#저장한-v2-기록을-디버거로-재생하기)을 본다. |
-| `debug --record` | 시작 소스의 첫 로컬 import에서 `E_MODULE_UNSUPPORTED`(종료 코드 1)이며 디버거 프롬프트·기록 파일을 만들지 않는다. |
+| `debug --record` | 같은 v2 기록을 MIR 디버그 세션에서 만든다. 끝까지 실행하면 위와 같이 재생하고, 끝나기 전에 멈추면 재생할 수 없는 중단 기록이다. [아래 절](#여러-파일-프로그램의-디버그-세션-기록하기)을 본다. |
 | `--input`, `--embed-input`, 입력을 읽지 않는 프로그램 | 위 표와 같다. `--info`의 `input`이 `external`·`embedded`·`empty`다. |
 
 다음 명령은 같은 트리를 위의 `"$WORK"` 안의 새 디렉터리로 복사해 재생하고, 복사본의 가져온 모듈을 바꾸면 거부되는 것을 보여 준다. 저장소의 `examples/modules`와 다른 위치의 파일은 바꾸지 않는다.
@@ -1247,6 +1246,35 @@ printf 'sources\nb 2:8\nc\nbt\nlocals\nd 2:8\nc\n' | "$SALUS" replay "$WORK/infu
 | `--debug`와 `--engine`을 함께 줌 | `--debug selects the MIR debugger`, 종료 코드 2다. |
 
 VS Code의 **실행 기록 재생**은 먼저 협상 질의를 보내고, `debugger:true`이면 첫 문장과 패닉에서 멈추는 디버거로 연다. 실제 이전 CLI가 그 문법을 거부할 때(종료 코드 2, 빈 표준 출력, 첫 줄 `salus: invalid or repeated replay option`)만 `--info`로 다시 묻고 이전처럼 디버거 없이 재생한다. 인증·읽기·형식 오류와 시간 초과는 그대로 알린다. [VS Code 기록 재생](../editors/vscode/README.md#실제-실행을-기록하고-다시-재생하기)
+
+#### 여러 파일 프로그램의 디버그 세션 기록하기
+
+`debug --record R.salrec`는 [일반 여러 파일 디버거](#여러-파일-프로그램을-디버거로-따라가기)의 세션을 그대로 v2 기록으로 저장한다. 기록하는 파일 묶음, 논리 이름과 해시는 디버거를 시작할 때 로더가 읽은 바이트다. 위 절의 `"$SALUS"`와 `"$WORK"`(새 `mktemp -d` 디렉터리)를 그대로 쓴다.
+
+```sh
+printf 'sources\nb 2:8\nc\nbt\nd 2:8\nc\n' | "$SALUS" debug --record "$WORK/session.salrec" examples/modules/infusion.salproj
+"$SALUS" replay "$WORK/session.salrec" --info
+"$SALUS" replay "$WORK/session.salrec" --engine ast
+printf 'b 2:8\nc\nq\n' | "$SALUS" debug --record "$WORK/stopped.salrec" examples/modules/infusion.salproj
+"$SALUS" replay "$WORK/stopped.salrec" --info
+"$SALUS" replay "$WORK/stopped.salrec"   # 재생할 수 없는 중단 기록, 종료 코드 2
+```
+
+첫 세션은 `dose/round.sal` 8행에서 멈춘 뒤 끝까지 실행해 `[program finished]`, 종료 코드 0이다. 이 기록은 디버거 없는 `run --engine mir --record`와 같은 완주 기록이므로 `--info`가 `{"version":2,"engine":"mir","input":"empty","events":3,"sources":6,"debugger":false}`를 쓰고, AST·MIR·`replay --debug`에서 같은 출력으로 재생하며 이전 판 CLI도 그대로 연다. 두 번째 세션은 같은 자리에서 `q`로 멈춰 `[session ended; program stopped]`, 종료 코드 0이다. `--info`는 협상 질의(`--debug-sources 1`)에서도 `{"version":2,"engine":"mir","input":"empty","events":0,"sources":6,"debugger":false,"replayable":false,"interrupted":true,"reloads":[]}`이고, 재생은 소스·입력을 읽기 전에 `session was reloaded or interrupted; deterministic replay unavailable (use --info)`, 종료 코드 2다.
+
+| 세션의 끝 | 기록 |
+|---|---|
+| 정상 반환(`unit`·음수 포함), 또는 패닉(`panic on`으로 멈춘 뒤 계속한 경우 포함) | 재생할 수 있는 완주 기록이다. 패닉이면 원래 진단과 종료 코드 1로 끝나며, 행·열이 같은 두 모듈의 실패도 파일 번호로 구별해 담는다. |
+| 첫 프롬프트를 포함한 `q`, 명령 입력의 EOF, 편집기 명령 채널(FD 3)의 EOF | 끝나기 전에 멈춘 중단 기록이다. 실제로 관찰한 스케줄 사건과 소비한 입력의 앞부분만 담고 반환값·패닉은 쓰지 않는다. `panic on`으로 패닉에서 멈춘 뒤 `q`로 끝내면 패닉을 확정하지 않은 중단 기록이다. 종료 코드 0이다. 기록하는 편집기 세션은 프로그램이 `io::read_line()`에서 입력을 기다리는 동안에도 명령 채널을 함께 지켜보므로, 그때 채널이 닫혀도 강제 종료를 기다리지 않고 같은 중단 기록으로 끝난다. 이미 읽어 간 바이트(줄 끝 없는 앞부분 포함)만 담고, 채널이 닫힌 뒤에 온 입력은 읽지 않으며 그 뒤의 출력·감사·결과도 없다. 그동안 받은 명령은 버리지 않고 다음 정지에서 처리한다. 그동안 명령이 1 MiB를 넘게 쌓이거나 두 입력을 함께 기다릴 수 없으면, 감시 없이 입력을 읽지 않고 `salus: the debug session ended: …`로 이유를 알린 뒤 같은 중단 기록으로 끝낸다. |
+| 명령 채널은 열린 채 프로그램 입력만 끝남 | 중지가 아니라 실제 입력의 EOF다. 빈 입력이나 줄 끝 없는 마지막 줄을 그대로 읽고 프로그램이 계속 실행한다. |
+| `reload` | 연결한 세션에서는 `linked` 사유로 거부하고 교체 지점을 남기지 않는다. 디스크의 모듈을 고쳤다면 재생은 `replay source has changed`(종료 코드 2)이고, 시작할 때의 바이트로 되돌리면 재생한다. |
+| 프로세스를 강제로 끝냄 | 기록을 게시하지 않을 수 있다. 게시한 파일은 늘 완전하다. |
+
+디버거 명령(`c`, `s`, `bt`, `locals`, `watch` 등)은 프로그램 입력이나 스케줄 사건이 되지 않는다. `--input`이 없으면 프로그램과 디버거가 표준 입력을 나눠 읽지만, 기록에는 프로그램이 소비한 바이트(CRLF 포함)만 들어가고 `--embed-input`도 그 바이트만 담는다. 이름 있는 `--schedule`, `--trace-mir`, `--trace-tasks`, `--trace-result`는 함께 쓸 수 있고, `--schedule-path`·`--expect-replay`와는 이전처럼 함께 쓸 수 없다(종료 코드 2).
+
+기록은 세 단계로 나뉜다. 시작 전에 목적지가 없고(심볼릭 링크·디렉터리도 있는 것으로 본다) 그 디렉터리에 쓸 수 있는지, 입력 파일과 소스를 확인한다. 하나라도 틀리면 배너·프로그램 출력 없이 끝나고 기록을 만들지 않는다. 키는 터미널 세션이면 배너 전에, 편집기 세션이면 아래의 성립 시점에 준비한다. 세션이 끝나면 완성한 내용을 같은 디렉터리의 비공개 임시 파일에 쓰고 디스크에 내린 뒤 덮어쓰지 않는 링크로 게시한다. 같은 빈 목적지로 두 세션을 시작하면 먼저 게시한 세션만 이기고, 늦은 세션은 `recording already exists; choose a new filename`, 종료 코드 2로 끝나며 이긴 파일의 바이트·권한은 그대로다. 세션 도중 그 이름에 파일·심볼릭 링크·디렉터리가 생겨도 같다.
+
+`--editor`로 기록하는 편집기는 `ready` 뒤에 `sources 1`로 소스 목록 판 1을 승인해야 한다. 목록을 모두 받은 때가 세션의 성립이며, 그 뒤 `go` 전후 어디서든 명령 채널이 닫히면 중단 기록을 게시한다. 승인하지 않은 이전 편집기가 `go`를 보내면 이전처럼 프로그램 효과 전에 `E_MODULE_UNSUPPORTED`(종료 코드 1)이고, 승인 전에 채널이 닫히면 `salus: no recording was saved: the editor closed the debug session before accepting linked source table 1`과 종료 코드 0이다. 어느 쪽도 기록 파일과 키를 만들지 않는다. 단일 소스 프로그램의 `debug --record`(v1 기록, 핫 리로드 지점과 첫 프롬프트의 `q`를 포함한 중단)는 이전과 바이트가 같다. [VS Code에서 기록하는 디버그 세션](../editors/vscode/README.md#실제-실행을-기록하고-다시-재생하기)
 
 ## 진단의 위치를 읽고 예제 고치기
 

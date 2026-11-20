@@ -35,6 +35,12 @@
 //   가져온 파일이 시작 소스의 줄로 잘못 표시되는 일을 막는다. 연결한 세션의 hotReload는 늘 false다.
 // 저장한 v2 기록의 읽기 전용 재생(replay --debug [--editor])도 같은 판과 명령을 쓴다. 그때 reload는 "replay-linked"이고,
 // 정상 반환 뒤의 기록 대조(settle)가 통과해야 터미널이 [program finished]를 쓴다.
+// 기록하는 세션(debug --record --editor)도 명령과 이벤트가 같다. 승인한 목록을 모두 보낸 때가 세션의 성립이며, 그 전에
+// 채널이 닫히거나 승인 없이 go가 오면 기록하지 않는다. 성립한 뒤 go 전후에 채널이 닫히면 중단한 세션으로 기록한다.
+// reload는 일반 세션과 같이 "linked"로 거부하고 교체 지점을 남기지 않는다.
+// 기록하는 편집기 세션(단일 소스 v1 포함)은 프로그램이 표준 입력을 기다리는 동안에도 명령 채널을 지켜본다. 그때 온 명령은
+// 다음 정지에서 처리하고, 채널의 EOF는 중지로 보아 그 입력을 더 읽지 않고 세션을 끝낸다. 표준 입력만의 EOF는 프로그램
+// 입력의 EOF다. 기록하지 않는 세션과 재생은 이전처럼 정지 지점에서만 명령 채널을 읽는다.
 
 #include "mir_breakpoints.hpp"
 #include "mir_reload.hpp"
@@ -63,6 +69,7 @@
 
 #if !defined(_WIN32)
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <unistd.h>
@@ -74,6 +81,9 @@ namespace {
 constexpr int command_fd = 3;
 constexpr int event_fd = 4;
 constexpr std::size_t command_limit = 4096;
+// 프로그램이 입력을 기다리는 동안 미리 받아 둘 명령 바이트의 상한이다. 상한에서도 명령 채널은 계속 지켜보며, 그 뒤에
+// 더 온 명령은 순서대로 보관할 수 없으므로 세션을 중단으로 끝낸다(EOF면 일반 중지다). 보관량은 상한 + 한 번의 읽기다.
+constexpr std::size_t pending_limit = 1 << 20;
 
 // 클라이언트가 세션을 끝내면 실행 중인 프로그램을 되감는다. 이것은
 // Diagnostic이 아니므로 정리 작업을 포함해 더 이상의 Salus 코드는 실행되지 않는다.
@@ -177,8 +187,9 @@ protected:
 #if !defined(_WIN32)
 class EditorBridge final : public Session {
 public:
-    EditorBridge(LiveCode& code, const std::vector<modules::File>& files, Position refused_at, std::ostream& out)
-        : Session(code, files, out), refused_at_(refused_at) {
+    EditorBridge(LiveCode& code, const std::vector<modules::File>& files, Position refused_at, std::ostream& out,
+                 const std::function<void()>& establish)
+        : Session(code, files, out), refused_at_(refused_at), establish_(establish) {
 #ifdef F_SETNOSIGPIPE
         (void)fcntl(event_fd, F_SETNOSIGPIPE, 1);
 #endif
@@ -223,6 +234,42 @@ public:
         const auto event = R"({"event":"data")" + coordinates(at) + ",\"cell\":" + std::to_string(cell) +
                            ",\"previous\":" + std::to_string(previous) + ",\"value\":" + std::to_string(value) + '}';
         if (!emit(event) || !serve(&stack, &at, nullptr)) end();
+    }
+
+    // 기록하는 세션의 프로그램이 표준 입력을 기다리는 동안 명령 채널도 지켜본다(EditorInput::await). 두 디스크립터는
+    // 잠금 없이 기다린다. 명령 채널이 읽을 수 있으면 잠금을 잡고(정지 지점의 serve와 같은 잠금) 다시 확인한 뒤 한 번만
+    // 읽으므로 막히지 않는다. 받은 명령은 다음 정지에서 그 순서대로 처리하도록 쌓아 두고, 채널의 EOF를 보면 입력을 더
+    // 읽지 않고 중단으로 끝낸다. 매번 명령 채널을 먼저 보므로 이미 닫힌 채널은 그 뒤에 온 입력보다 앞선다. 쌓인 명령이
+    // 상한(pending_limit)에 이른 뒤 명령이 더 오거나, 두 디스크립터를 기다릴 수 없으면 감시 없이 읽지 않고 그 이유를 표준
+    // 오류에 한 줄 쓴 뒤 같은 중단으로 끝낸다.
+    void await_input() {
+        for (;;) {
+            {
+                const std::lock_guard lock(mutex_);
+                if (ended_ || eof_) {
+                    ended_ = true;
+                    throw SessionEnded{};
+                }
+            }
+            pollfd fds[2] = {{command_fd, POLLIN, 0}, {STDIN_FILENO, POLLIN, 0}};
+            if (::poll(fds, 2, -1) < 0) {
+                if (errno == EINTR) continue;
+                const std::lock_guard lock(mutex_);
+                stop_waiting("cannot wait for both program input and editor commands");
+            }
+            if (fds[0].revents) {
+                const std::lock_guard lock(mutex_);
+                pollfd again{command_fd, POLLIN, 0};
+                if (!eof_ && ::poll(&again, 1, 0) > 0) {
+                    const bool full = buffer_.size() >= pending_limit;
+                    fill();
+                    if (full && !eof_)
+                        stop_waiting("the editor sent more than 1 MiB of commands while the program waited for input");
+                }
+                continue;
+            }
+            if (fds[1].revents) return;
+        }
     }
 
     void task_finished(std::uint64_t task) noexcept override {
@@ -332,6 +379,8 @@ private:
                 sources_ = true;
                 for (std::uint32_t id = 0; id < files_.size(); ++id)
                     if (!emit(source_event(id))) return false;
+                // 목록을 모두 전한 뒤에야 이 클라이언트와의 세션이 성립한다(기록하는 세션은 여기서 키를 준비한다).
+                if (establish_) establish_();
             }
             if (command->starts_with("text ") && sources_) {
                 const auto id = source_index(std::string_view(*command).substr(5), files_.size());
@@ -406,14 +455,23 @@ private:
             }
             if (eof_) return std::nullopt;
             if (buffer_.size() > command_limit) return std::nullopt;
-            char chunk[512];
-            const ssize_t n = ::read(command_fd, chunk, sizeof chunk);
-            if (n > 0) {
-                buffer_.append(chunk, static_cast<std::size_t>(n));
-            } else if (n == 0 || errno != EINTR) {
-                eof_ = true;
-            }
+            fill();
         }
+    }
+
+    // 입력 대기를 계속할 수 없을 때 이유를 알리고 세션을 끝낸다(잠금을 잡고 부른다). 기록은 중단 기록으로 게시된다.
+    [[noreturn]] void stop_waiting(const char* reason) {
+        std::cerr << "salus: the debug session ended: " << reason << '\n' << std::flush;
+        ended_ = true;
+        throw SessionEnded{};
+    }
+
+    // 명령 채널에서 한 번 읽어 쌓는다. EOF나 복구할 수 없는 오류이면 eof_를 세운다.
+    void fill() {
+        char chunk[512];
+        const ssize_t n = ::read(command_fd, chunk, sizeof chunk);
+        if (n > 0) buffer_.append(chunk, static_cast<std::size_t>(n));
+        else if (n == 0 || errno != EINTR) eof_ = true;
     }
 
     // 이벤트 한 줄을 쓴다. 채널이 닫혀 있으면 SIGPIPE를 발생시키는 대신
@@ -454,6 +512,7 @@ private:
     std::set<std::int32_t> observed_cells_;
     Position refused_at_;  // 이전 클라이언트를 거부할 때 보고할 시작 소스의 첫 로컬 import다.
     bool sources_ = false; // 클라이언트가 소스 목록 판 1을 승인했다.
+    std::function<void()> establish_; // 승인한 목록을 모두 보낸 뒤 한 번 부른다(mir.hpp의 debug).
 };
 #endif
 
@@ -851,6 +910,20 @@ private:
 
 } // namespace
 
+EditorInput::int_type EditorInput::underflow() {
+    if (gptr() < egptr()) return traits_type::to_int_type(*gptr());
+#if defined(_WIN32)
+    return traits_type::eof();
+#else
+    if (await) await();
+    ssize_t n;
+    do n = ::read(STDIN_FILENO, buffer_, sizeof buffer_); while (n < 0 && errno == EINTR);
+    if (n <= 0) return traits_type::eof();
+    setg(buffer_, buffer_, buffer_ + n);
+    return traits_type::to_int_type(*gptr());
+#endif
+}
+
 bool editor_channels_open() {
 #if defined(_WIN32)
     return false;
@@ -866,7 +939,8 @@ bool editor_channels_open() {
 // 스케줄 경로를 따르는 실행, 재생과 연결한 프로그램은 고정한 소스로 디버깅한다(본문 교체 없음).
 bool debug(const Module& module, const Program& program, const std::vector<modules::File>& files, bool editor,
            std::ostream& out, std::ostream& audit, std::ostream* hits, const RunOptions& options, std::optional<int>* result,
-           bool playback, std::vector<ReloadPoint>* reloads, const std::function<void()>& settle) {
+           bool playback, std::vector<ReloadPoint>* reloads, const std::function<void()>& settle,
+           const std::function<void()>& establish, EditorInput* input) {
     LiveCode code(module, program, files, playback || options.choices, reloads, playback);
     std::unique_ptr<Session> session;
     if (editor) {
@@ -874,11 +948,18 @@ bool debug(const Module& module, const Program& program, const std::vector<modul
         throw std::logic_error("the editor debug bridge requires macOS or Linux");
 #else
         const auto import = files.size() > 1 ? modules::first_local_import(program) : std::nullopt;
-        session = std::make_unique<EditorBridge>(code, files, import.value_or(Position{}), out);
+        auto bridge = std::make_unique<EditorBridge>(code, files, import.value_or(Position{}), out, establish);
+        if (input) input->await = [raw = bridge.get()] { raw->await_input(); };
+        session = std::move(bridge);
 #endif
     } else {
         session = std::make_unique<Terminal>(code, files, out, std::cin, std::cerr);
     }
+    // 세션보다 먼저 사라져 입력 버퍼가 끝난 세션을 가리키지 않게 한다.
+    struct Detach {
+        EditorInput* input;
+        ~Detach() { if (input) input->await = {}; }
+    } detach{editor ? input : nullptr};
     if (!session->launch()) {
         session->ended();
         return false;

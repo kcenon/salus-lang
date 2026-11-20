@@ -212,10 +212,13 @@ function launchFailure(error) {
   return text && clean(text, 300) === text ? text : "Salus 디버거를 시작하지 못했습니다.";
 }
 
-function earlyExit(code, signal, fingerprint, replayFile) {
+function earlyExit(code, signal, fingerprint, replayFile, recordFile) {
   if (code === 1) return "Salus가 프로그램을 시작하기 전에 오류를 보고했습니다. 문제 패널이나 터미널의 진단을 확인하세요.";
   if (code === 2) {
     if (replayFile) return "실행 기록 재생을 시작하지 못했습니다. 터미널에서 소스, 입력 또는 암호화 키의 진단을 확인하세요.";
+    // 기록 파일·키를 준비하지 못하면 프로그램을 시작하지 않고 끝나며 아무것도 저장하지 않는다.
+    if (recordFile) return "기록하는 디버그 세션을 시작하지 못했습니다. 기록 파일이 이미 있거나 그 디렉터리·암호화 키에 쓸 수 " +
+      "없는지, 입력 파일을 읽을 수 있는지 디버그 터미널의 salus 메시지를 확인하세요. 기록은 저장하지 않았습니다.";
     if (fingerprint) return "스케줄 재현을 시작하지 못했습니다. 터미널에서 소스·입력 파일의 변경 또는 Salus 버전을 확인하세요.";
     return "이 Salus 실행 파일이 salus debug --editor를 지원하지 않거나 원본 파일을 읽지 못했습니다. " +
       "디버거를 지원하는 Salus인지 확인하세요.";
@@ -232,6 +235,12 @@ function replayExit(code) {
     "있습니다. 터미널의 진단을 확인하세요.", "important"];
   return undefined;
 }
+
+// 기록하는 디버그 세션(recordFile)이 시작된 뒤의 종료 코드 2는 게시하지 못했다는 뜻이다(같은 이름이 먼저 생겼거나
+// 디렉터리·키에 쓸 수 없음). 처리계는 기존 파일을 바꾸지 않는다. 0·1은 저장했을 수도 있지만 어댑터가 저장을 확인하지
+// 않으므로 저장했다고 알리지 않는다.
+const UNSAVED = "실행 기록을 저장하지 못했습니다(종료 코드 2). 같은 이름의 파일이 먼저 생겼거나 기록 디렉터리·암호화 키에 " +
+  "쓸 수 없습니다. 기존 파일은 바꾸지 않았습니다. 디버그 터미널의 salus 메시지를 확인하세요.";
 
 function exitCode(code, signal) {
   return Number.isInteger(code) ? code : 128 + (os.constants.signals[signal] || 0);
@@ -940,7 +949,9 @@ class SalusDebugSession {
     }
   }
 
-  // SIGTERM 이후에도 프로세스가 살아 있으면 SIGKILL로 끝내고 실제 종료를 기다린다.
+  // SIGTERM 이후에도 프로세스가 살아 있으면 SIGKILL로 끝내고 실제 종료를 기다린다. 기록하는 세션(recordFile)은 먼저
+  // 명령 채널(FD 3)만 닫는다. 처리계는 이 EOF를 사용자의 중지로 보고 관찰한 앞부분의 중단 기록을 게시한 뒤 끝난다.
+  // 강제 종료(SIGKILL)된 처리계는 게시를 약속하지 않는다.
   stopChild(force) {
     if (!this.child || this.exit || (this.killTimer && !force)) return;
     const graceful = !force && this.recordFile && this.commands?.writable;
@@ -991,12 +1002,14 @@ class SalusDebugSession {
     if (this.disposed) return;
     const problem = failure || this.problem;
     if (this.launchRequest) {
-      this.settleLaunch(this.requested ? CANCELLED : problem || earlyExit(code, signal, this.fingerprint, this.replayFile));
+      this.settleLaunch(this.requested ? CANCELLED
+        : problem || earlyExit(code, signal, this.fingerprint, this.replayFile, this.recordFile));
     } else if (!this.requested) {
       const replayed = this.replayFile && this.sources.length && !problem && !signal ? replayExit(code) : undefined;
       if (problem) this.notify(problem);
       else if (signal) this.notify(`Salus 프로그램이 신호로 종료했습니다(${signal}).`);
       else if (replayed) this.notify(...replayed);
+      else if (this.recordFile && code === 2) this.notify(UNSAVED);
       else if (code) this.notify(`Salus 프로그램이 끝났습니다(종료 코드 ${code}).`, "console");
     }
     if (this.lines && !this.ended) this.event("exited", { exitCode: exitCode(code, signal) });

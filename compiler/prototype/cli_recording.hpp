@@ -21,8 +21,10 @@ void check_replay_sources(const replay::Recording& recording, const std::vector<
 // destination과 playback 중 정확히 하나가 제공된다. 디버거 연결이 끊기면 정상적으로 반환한다.
 // 실행에 넘긴 소스·입력과 선택한 엔진의 스케줄을 한 기록에 묶는다. 입력 원문을 포함하는 옵션은 지문 기록과 따로 전달한다.
 // files는 로더가 이미 읽은 바이트다. 기록은 이 바이트의 해시만 저장하고 실행도 같은 프로그램으로 한다.
-// 파일이 둘 이상이면 v2 기록이다. 새 기록(destination)에서는 debug가 거짓이어야 하고(호출자가 먼저
-// E_MODULE_UNSUPPORTED로 거부한다), 재생(playback)에서는 debug가 로더가 읽은 파일 묶음 그대로의 읽기 전용 디버거다.
+// 파일이 둘 이상이면 v2 기록이다. debug이면 새 기록과 재생 모두 로더가 읽은 파일 묶음 그대로의 고정 스냅숏 MIR
+// 디버거이고, 재생은 읽기 전용이다. 새 기록은 목적지 검사 → 세션 성립(키 준비) → 게시의 순서이며, 연결한 프로그램의
+// 편집기 세션은 소스 목록 판 1 승인이 성립이다. 성립 전에 끝나면 아무것도 쓰지 않고, 성립한 뒤 끝나기 전에 멈추면
+// 결과 없는 중단 기록을, 자연히 끝나면(정상 반환이나 E_RUNTIME 패닉) 완주 기록을 게시한다.
 // 재생의 대조가 실패하면 RecordError나 coop::ScheduleMismatch를 던진다.
 void recorded_run(const Program& program, const std::vector<modules::File>& files,
                   const std::optional<std::string>& destination, replay::Recording* playback,

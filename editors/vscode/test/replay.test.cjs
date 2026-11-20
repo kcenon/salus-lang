@@ -85,6 +85,34 @@ test("recording metadata selects the debugger for v1 and negotiated v2, and the 
     assert.equal(recordingMode(bad, asked), undefined, JSON.stringify(bad));
 });
 
+// 프로그램이 끝나기 전에 멈춘 v2 디버그 세션(debug --record)은 두 질의 모두 debugger:false와 중단 표지를 담는다.
+// 이 판은 그 모양을 두 질의 관례 어느 쪽에서든 "interrupted"로 알아보고, 조금이라도 다르면 형식 밖으로 남긴다.
+test("an interrupted v2 debug session is recognised from either query and other shapes stay unreadable", () => {
+  const stopped = {version: 2, engine: "mir", input: "external", events: 1, sources: 4, debugger: false,
+    replayable: false, interrupted: true, reloads: []};
+  for (const asked of [false, true]) {
+    for (const input of ["external", "embedded", "empty"])
+      assert.equal(recordingMode({...stopped, input}, asked), "interrupted");
+    assert.equal(recordingMode({...stopped, events: 0}, asked), "interrupted");
+    for (const bad of [{...stopped, debugger: true}, {...stopped, debugger: undefined}, {...stopped, engine: "ast"},
+      {...stopped, interrupted: false}, {...stopped, interrupted: "true"}, {...stopped, interrupted: undefined},
+      {...stopped, reloads: [{task: "1", revision: 1, line: 2, column: 3}]}, {...stopped, reloads: undefined},
+      {...stopped, reloads: {}}, {...stopped, replayable: "false"}, {...stopped, replayable: true}, {...stopped, sources: 1},
+      {...stopped, events: -1}, {...stopped, version: 3}, {...stopped, input: "stdin"}])
+      assert.equal(recordingMode(bad, asked), undefined, JSON.stringify([bad, asked]));
+  }
+  // replayable 없이 중단·교체 필드만 있는 v2는 완주로도 중단으로도 보지 않는다. 모르는 필드는 무시한다.
+  const complete = {version: 2, engine: "mir", input: "external", sources: 4, events: 1};
+  for (const [asked, shown] of [[true, true], [false, false]]) {
+    for (const extra of [{interrupted: true}, {interrupted: false}, {reloads: []},
+      {reloads: [{task: "1", revision: 1, line: 2, column: 1}]}, {interrupted: true, reloads: []}])
+      assert.equal(recordingMode({...complete, debugger: shown, ...extra}, asked), undefined, JSON.stringify([extra, asked]));
+    assert.equal(recordingMode({...complete, debugger: shown, futureField: 1}, asked), asked ? "debug" : "run");
+  }
+  // v1의 편집·중단 기록은 이전과 같이 "reloaded"다.
+  assert.equal(recordingMode({...stopped, version: 1, sources: undefined, debugger: undefined}), "reloaded");
+});
+
 // 실제 이전 CLI가 협상 질의를 거부하는 모양(종료 2, 빈 출력, 첫 줄과 사용법)만 이전 --info로 다시 묻는다.
 const OLD_REFUSAL = "salus: invalid or repeated replay option\nusage: salus check [--library] FILE\n";
 function failure(fields) { return Object.assign(new Error("Command failed"), {stdout: "", stderr: "", ...fields}); }
@@ -131,6 +159,28 @@ test("only the actual old-CLI syntax refusal falls back to the legacy query; oth
   const malformed = scripted(["not json", JSON.stringify({...v2, debugger: false})]);
   await assert.rejects(readRecordingInfo(malformed.exec, "salus", "r.salrec", {}), SyntaxError);
   assert.equal(malformed.calls.length, 1);
+});
+
+test("an interrupted v2 recording keeps its mode through the negotiated query and the old-CLI fallback", async () => {
+  const stopped = {version: 2, engine: "mir", input: "empty", events: 0, sources: 2, debugger: false,
+    replayable: false, interrupted: true, reloads: []};
+  const replies = [JSON.stringify(stopped) + "\n"];
+  const exec = async () => ({stdout: replies.shift(), stderr: ""});
+  assert.deepEqual(await readRecordingInfo(exec, "salus", "r.salrec", {}), {info: stopped, negotiated: true, mode: "interrupted"});
+  const fallback = [failure({code: 2, stderr: OLD_REFUSAL}), JSON.stringify(stopped)];
+  const old = async () => { const reply = fallback.shift(); if (reply instanceof Error) throw reply; return {stdout: reply, stderr: ""}; };
+  assert.equal((await readRecordingInfo(old, "salus", "r.salrec", {})).mode, "interrupted");
+  // 협상 질의가 모순된 v2(중단·교체 필드는 있고 replayable이 없음)를 내면 열지 않으며 이전 질의로 다시 묻지 않는다.
+  for (const extra of [{interrupted: true}, {reloads: [{task: "1", revision: 1, line: 2, column: 1}]}]) {
+    const calls = [];
+    const odd = async (file, args) => {
+      calls.push(args);
+      return {stdout: JSON.stringify({version: 2, engine: "mir", input: "external", sources: 4, events: 1, debugger: true, ...extra}),
+        stderr: ""};
+    };
+    assert.equal((await readRecordingInfo(odd, "salus", "r.salrec", {})).mode, undefined, JSON.stringify(extra));
+    assert.equal(calls.length, 1);
+  }
 });
 
 // 메뉴 when 절 중 이 테스트에 필요한 부분(==, >, &&, ||, 괄호, 단독 키)만 평가한다. 모르는 토큰은 실패로 드러낸다.

@@ -78,7 +78,8 @@ async function recordRun(target, runTask, supplied) {
 // 저장한 기록에 필요한 소스·입력 옵션을 같은 재생 요청으로 전달한다. 재현의 일치 여부는 기록을 생성한 도구가 검사한다.
 // v1 기록과, 소스 목록 판 1을 협상한 CLI가 디버거로 열 수 있다고 알린 v2 기록은 첫 문장과 패닉에서 멈추는 디버거로
 // 연다(replay --debug --editor). 협상 질의를 모르는 이전 CLI의 v2 기록은 같은 시작 구성을 noDebug로 시작해 작업
-// 터미널에서 salus replay를 실행한다. 프로그램 출력·진단과 종료 코드는 그 터미널에 남는다.
+// 터미널에서 salus replay를 실행한다. 프로그램 출력·진단과 종료 코드는 그 터미널에 남는다. 핫 리로드·중도 종료한
+// 기록은 입력 파일을 묻거나 세션을 열기 전에 그 이유를 알리고 끝낸다.
 async function replayRecording(target, supplied) {
   let { file, input } = supplied || {};
   if (!file) {
@@ -97,6 +98,8 @@ async function replayRecording(target, supplied) {
     throw new Error("기록을 열 수 없습니다. Salus 0.13 이상의 도구와 기록을 만든 사용자의 키, 파일 상태를 확인하세요.");
   }
   if (mode === "reloaded") throw new Error("핫 리로드 또는 중도 종료한 세션입니다. CLI의 replay --info에서 기록 지점을 확인하세요.");
+  if (mode === "interrupted") throw new Error("프로그램이 끝나기 전에 멈춘 디버그 세션의 기록입니다. 멈출 때까지 관찰한 " +
+    "앞부분만 담겨 있어 재생할 수 없습니다. 끝까지 실행한 세션을 새 기록으로 저장하세요(CLI: replay --info).");
   if (info.input === "external" && !input) {
     input = await chooseInput(target.uri, "기록할 때 사용한 입력 파일 선택");
     if (!input) return;

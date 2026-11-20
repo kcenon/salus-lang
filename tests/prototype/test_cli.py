@@ -77,6 +77,136 @@ def linked_sources(root, order=LINKED_ORDER):
     return texts, [(name.encode(), sha_hex(text)) for (name, _), text in zip(order, texts)]
 
 
+class EditorChannel:
+    """salus를 편집기 브리지(mir_debug.cpp)의 FD 3(명령)·FD 4(JSON 이벤트) 파이프로 직접 구동한다.
+    표준 입력은 프로그램 입력이고 표준 출력·오류는 따로 모은다. 키는 env의 XDG_STATE_HOME에서만 읽는다.
+    stdin이 None이면 프로그램 입력을 열어 두고 feed·end_input으로 나중에 보낸다. control="socket"이면 명령 채널이
+    소켓 쌍(Node의 stdio 파이프와 같은 전송)이고 close()는 쓰기 방향만 닫는다(half-close)."""
+
+    def __init__(self, args, env, stdin=b"", control="pipe"):
+        import fcntl
+        import socket
+        import threading
+
+        def lifted(pair):  # 자식의 0–4번으로 옮기기 전에 그 번호와 겹치지 않게 둔다(원래 번호는 닫는다).
+            moved = tuple(fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 32) for fd in pair)
+            for fd in pair: os.close(fd)
+            return moved
+        (in_r, in_w), (out_r, out_w), (err_r, err_w), (cmd_r, self.commands), (self.events, ev_w) = \
+            (lifted(os.pipe()) for _ in range(5))
+        self.socket = None
+        if control == "socket":
+            os.close(cmd_r)
+            os.close(self.commands)
+            self.socket, child = socket.socketpair()
+            raw = child.detach()
+            cmd_r = fcntl.fcntl(raw, fcntl.F_DUPFD_CLOEXEC, 32)
+            os.close(raw)
+            self.commands = self.socket.fileno()
+        actions = [(os.POSIX_SPAWN_DUP2, fd, number) for number, fd in enumerate((in_r, out_w, err_w, cmd_r, ev_w))]
+        self.pid = os.posix_spawn(str(BINARY), [str(BINARY), *map(str, args)], env, file_actions=actions)
+        for fd in (out_w, err_w, cmd_r, ev_w): os.close(fd)
+        # 읽기 끝의 사본은 남겨 둔다. 처리계가 보낸 입력을 실제로 읽어 갔는지(파이프가 비었는지) drained로 본다.
+        self.program_input, self.input_probe = in_w, in_r
+        self.output, self.buffer, self.code, self.seen = {}, b"", None, []
+        if stdin is not None:
+            self.feed(stdin)
+            self.end_input()
+
+        def drain(fd, key):
+            chunks = []
+            while chunk := os.read(fd, 65536): chunks.append(chunk)
+            os.close(fd)
+            self.output[key] = b"".join(chunks)
+        self.readers = [threading.Thread(target=drain, args=pair, daemon=True)
+                        for pair in ((out_r, "stdout"), (err_r, "stderr"))]
+        for reader in self.readers: reader.start()
+
+    def feed(self, data):
+        os.write(self.program_input, data)
+
+    def end_input(self):
+        """프로그램 입력의 EOF다."""
+        if self.program_input is not None:
+            os.close(self.program_input)
+            self.program_input = None
+
+    def drained(self, timeout=10):
+        """보낸 프로그램 입력을 처리계가 모두 읽어 갈 때까지 기다린다."""
+        import array
+        import fcntl
+        import termios
+        import time
+        deadline = time.monotonic() + timeout
+        while True:
+            pending = array.array("i", [0])
+            fcntl.ioctl(self.input_probe, termios.FIONREAD, pending, True)
+            if pending[0] == 0: return
+            if time.monotonic() > deadline: raise AssertionError("the program did not read its pending input")
+            time.sleep(0.005)
+
+    def send(self, *lines):
+        if not lines: return
+        try:
+            os.write(self.commands, b"".join(line.encode() + b"\n" for line in lines))
+        except BrokenPipeError:
+            pass  # 처리계가 이미 채널을 닫았다. 종료 상태로 확인한다.
+
+    def close(self):
+        """명령 채널의 EOF다. 편집기가 세션을 끝낸 것과 같다. 소켓이면 쓰기 방향만 닫는다."""
+        import socket
+        if self.commands is not None:
+            if self.socket: self.socket.shutdown(socket.SHUT_WR)
+            else: os.close(self.commands)
+            self.commands = None
+
+    def next(self, timeout=10):
+        """다음 이벤트 객체다. 이벤트 채널이 닫혔으면 None이다."""
+        import select
+        while b"\n" not in self.buffer:
+            if not select.select([self.events], [], [], timeout)[0]:
+                raise AssertionError("no editor event within the timeout; pending " + repr(self.buffer[-200:]))
+            chunk = os.read(self.events, 65536)
+            if not chunk: return None
+            self.buffer += chunk
+        line, _, self.buffer = self.buffer.partition(b"\n")
+        self.seen.append(json.loads(line))
+        return self.seen[-1]
+
+    def drive(self, stop=None):
+        """go로 진행한다. stop(이벤트)가 참인 이벤트에서 멈춰 그 이벤트를 돌려주고, 채널이 닫히면 None이다."""
+        while (event := self.next()) is not None:
+            if stop and stop(event): return event
+            if event["event"] in ("site", "panic", "data"): self.send("go")
+        return None
+
+    def wait(self, timeout=10):
+        """(종료 코드, 표준 출력, 표준 오류)다."""
+        import time
+        deadline = time.monotonic() + timeout
+        while self.code is None:
+            pid, status = os.waitpid(self.pid, os.WNOHANG)
+            if pid: self.code = os.waitstatus_to_exitcode(status)
+            elif time.monotonic() > deadline: raise AssertionError("the editor session did not end")
+            else: time.sleep(0.01)
+        self.close()
+        for reader in self.readers: reader.join(5)
+        return self.code, self.output.get("stdout"), self.output.get("stderr")
+
+    def dispose(self):
+        if self.code is None:
+            try:
+                os.kill(self.pid, 9)
+                os.waitpid(self.pid, 0)
+            except (ProcessLookupError, ChildProcessError):
+                pass
+        self.close()
+        self.end_input()
+        os.close(self.input_probe)
+        os.close(self.events)
+        if self.socket: self.socket.close()
+
+
 class PrototypeCLI(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -815,18 +945,17 @@ class PrototypeCLI(unittest.TestCase):
                                  capture_output=True, text=True, timeout=10)
         self.assertEqual((changed.returncode, changed.stdout, changed.stderr), (2, "", "salus: replay source has changed\n"))
 
-    def test_linked_debug_keeps_record_and_replay_debugger_boundaries(self):
-        root, _ = self.linked_debug("app.sal", "q\n")
-        state = root / "unused key state"
+    def test_linked_debug_record_saves_a_v2_session_and_keeps_terminal_wording(self):
+        root, plain = self.linked_debug("app.sal", "c\n")
+        state = root / "isolated key state"
         record = root / "debug.salrec"
-        refused = subprocess.run([str(BINARY), "debug", "--record", str(record), str(root / "app.sal")], input="c\n",
-                                 capture_output=True, text=True, timeout=10, env=dict(os.environ, XDG_STATE_HOME=str(state)))
-        self.assertEqual((refused.returncode, refused.stdout), (1, ""))
-        self.assertTrue(refused.stderr.startswith(f"{root / 'app.sal'}:2:8: [E_MODULE_UNSUPPORTED] this program imports "
-                                                  "local modules, which this command does not support yet: salus debug "
-                                                  "--record"), refused.stderr)
-        self.assertFalse(record.exists())
-        self.assertFalse(state.exists())
+        # 기록하는 세션도 같은 터미널 대화다. 끝까지 실행하면 v2 기록을 게시하고, 그 기록은 디버거 없이 같은 출력으로 재생한다.
+        saved = subprocess.run([str(BINARY), "debug", "--record", str(record), str(root / "app.sal")], input="c\n",
+                               capture_output=True, text=True, timeout=10, env=dict(os.environ, XDG_STATE_HOME=str(state)))
+        self.assertEqual((saved.returncode, saved.stdout, saved.stderr), (0, plain.stdout, plain.stderr))
+        self.assertEqual(record.read_bytes()[:8], b"SALREC02")
+        again = self.recorded("replay", record, state=state)
+        self.assertEqual((again.returncode, again.stdout), (0, plain.stdout.encode()), again.stderr)
         # 도움말은 소스 목록 명령과 FILE_ID:LINE 문법을 알린다.
         _, helped = self.linked_debug("app.sal", "help\nq\n")
         self.assertIn("  sources       list the linked source files and their FILE_IDs (0 is the entry source)\n",
@@ -873,25 +1002,26 @@ class PrototypeCLI(unittest.TestCase):
         plain = subprocess.run([str(BINARY), "check", "--stdin", "editor.sal"], cwd=root, capture_output=True, timeout=5,
                                input=b"module solo;\nimport std.io;\nfn main() { io::println(1); }\n")
         self.assertEqual((plain.returncode, plain.stderr), (0, b""))
-        record = root / "session.salrec"
-        state = root / "unused key state"
-        # 일반 debug(--trace-mir 포함)는 연결한 프로그램을 디버깅한다. 기록하는 디버그 세션은 아직 거부하며,
-        # 거부할 때는 기록 파일과 키 디렉터리를 만들지 않는다.
+        state = root / "isolated key state"
+        # 일반 debug(--trace-mir 포함)는 연결한 프로그램을 디버깅하며 키 디렉터리를 만들지 않는다.
         traced = subprocess.run([str(BINARY), "debug", "--trace-mir", str(self.source)], input="c\n", capture_output=True,
                                 text=True, timeout=10, env=dict(os.environ, XDG_STATE_HOME=str(state)))
         self.assertEqual((traced.returncode, traced.stdout), (0, "OUTPUT-CANARY\n7\n"), traced)
         self.assertIn('hit {"point":', traced.stderr)
         self.assertIn('"file":1,', traced.stderr)
-        for args in (("debug", "--record", record), ("debug", "--trace-mir", "--record", record, "--trace-tasks")):
+        self.assertFalse(state.exists())
+        # 기록하는 디버그 세션은 다른 옵션과 함께 써도 시작한다. 첫 프롬프트에서 명령이 끝나면(EOF) 프로그램 효과 없이
+        # 중단 기록만 남고, 그 기록은 결정적 재생에서 제외된다.
+        for i, args in enumerate((("debug", "--record"), ("debug", "--trace-mir", "--trace-tasks", "--record"))):
             with self.subTest(args=args):
-                result = subprocess.run([str(BINARY), *map(str, args), str(self.source)], capture_output=True, text=True,
+                record = root / f"session-{i}.salrec"
+                result = subprocess.run([str(BINARY), *args, str(record), str(self.source)], capture_output=True, text=True,
                                         stdin=subprocess.DEVNULL, timeout=10,
                                         env=dict(os.environ, XDG_STATE_HOME=str(state)))
-                self.assertEqual((result.returncode, result.stdout), (1, ""))
-                self.assertTrue(result.stderr.startswith(f"{here}:2:8: [E_MODULE_UNSUPPORTED] "), result.stderr)
-                self.assertNotIn("(salus)", result.stderr)
-        self.assertFalse(record.exists())
-        self.assertFalse(state.exists())
+                self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
+                self.assertTrue(result.stderr.endswith("(salus) \n[session ended]\n"), result.stderr)
+                info = json.loads(self.recorded("replay", record, "--info", state=state).stdout)
+                self.assertEqual((info["version"], info["interrupted"], info["events"]), (2, True, 0))
         # 로더를 거치지 않는 REPL은 가져온 모듈의 함수를 다른 함수로 해석하지 않는다.
         repl = subprocess.run([str(BINARY), "repl", str(self.source)], input=":quit\n", capture_output=True, text=True,
                               timeout=10)
@@ -2750,11 +2880,11 @@ async fn main() {
             self.assertEqual(invoke(*args, self.source).returncode, 2)
 
     @contextmanager
-    def live_debugger(self, *args):
+    def live_debugger(self, *args, program=None, state=None):
         import select
         import time
-        env = dict(os.environ, XDG_STATE_HOME=str(self.source.parent / "private state"))
-        with subprocess.Popen([BINARY, "debug", *map(str, args), self.source], env=env, stdin=subprocess.PIPE,
+        env = dict(os.environ, XDG_STATE_HOME=str(state or self.source.parent / "private state"))
+        with subprocess.Popen([BINARY, "debug", *map(str, args), program or self.source], env=env, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
             def prompt(command=None):
                 if command is not None:
@@ -3359,7 +3489,7 @@ async fn main() {
             self.assertEqual((again.returncode, again.stdout, again.stderr), (plain.returncode, plain.stdout, plain.stderr))
 
     @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
-    def test_linked_recording_traces_mir_hits_and_rejects_debugging_and_ambiguous_options(self):
+    def test_linked_recording_traces_mir_hits_and_rejects_ambiguous_options(self):
         root = self.source.parent
         app = self.linked_tree(root / "linked")
         fixture = root / "input.txt"
@@ -3398,18 +3528,26 @@ async fn main() {
         expected = self.recorded("run", "--engine", "mir", "--trace-mir", self.source)
         replayed = self.recorded("replay", single, "--trace-mir")
         self.assertEqual((replayed.returncode, replayed.stdout, replayed.stderr), (0, b"3\n", expected.stderr))
-        # 기록하는 여러 파일 디버그 세션은 기록 파일·키·프롬프트를 만들기 전에 시작 소스의 첫 로컬 import에서 거부한다.
+        # 기록하는 여러 파일 디버그 세션의 --trace-mir도 디버거 없는 실행과 같은 적중 줄을 쓰고, 그 기록은 같은 적중으로 재생한다.
+        # 탐색·경로 재현과 함께 쓰거나 --embed-input만 주면 기록 파일·키·프롬프트를 만들기 전에 사용법 오류다.
         fresh = root / "fresh state"
         target = root / "debug.salrec"
-        for args in (("debug", "--record", target, app), ("debug", "--record", target, "--embed-input", app)):
+        for args in (("--record", target, "--schedule-path", "v1"), ("--embed-input",), ("--explore-schedules", "--record", target),
+                     ("--record", target, "--schedule-path", "v1", "--expect-replay", "v1." + "0" * 64 + "." + "1" * 64)):
             with self.subTest(args=args):
-                refused = self.recorded(*args, stdin=b"continue\n", state=fresh)
-                self.assertEqual((refused.returncode, refused.stdout), (1, b""))
-                self.assertTrue(refused.stderr.startswith(os.fsencode(f"{app}:2:8: [E_MODULE_UNSUPPORTED] ")),
-                                refused.stderr)
+                refused = self.recorded("debug", *args, "--input", fixture, app, stdin=b"continue\n", state=fresh)
+                self.assertEqual((refused.returncode, refused.stdout), (2, b""))
+                self.assertIn(b"usage:", refused.stderr)
                 self.assertNotIn(b"(salus)", refused.stderr)
         self.assertFalse(target.exists())
         self.assertFalse(fresh.exists())
+        session = root / "session.salrec"
+        debugged = self.recorded("debug", "--record", session, "--trace-mir", "--input", fixture, app, stdin=b"c\n")
+        self.assertEqual((debugged.returncode, debugged.stdout), (0, baseline.stdout), debugged.stderr)
+        self.assertEqual(self.linked_hits(debugged.stderr.decode().replace("(salus) ", ""))[0],
+                         self.linked_hits(baseline.stderr.decode())[0])
+        again = self.recorded("replay", session, "--trace-mir", "--input", fixture)
+        self.assertEqual((again.returncode, again.stdout, again.stderr), (0, baseline.stdout, baseline.stderr))
         # 저장한 v2 기록은 읽기 전용 디버거로 재생한다. 디버거의 --trace-mir도 디버거 없는 재생과 같은 적중 줄이다.
         for record in (mir_record, ast_record):
             with self.subTest(debug=record.name):
@@ -3892,6 +4030,601 @@ async fn main() {
                                                        outcome=struct.pack("<Bi", 1, 7)))
                 info = json.loads(self.recorded("replay", record, "--info", state=state).stdout)
                 self.assertEqual(info, {"version": 1, "engine": "mir", "input": "empty", "events": 0})
+
+    # ----- 기록하는 여러 파일 디버그 세션(debug --record) -----------------------------------------------------
+    # 회귀 자료 linked/(LINKED_ORDER)는 입력 길이가 결과를 정한다. synthetic-long(14)은 14를 반환하고, synthetic(9)은
+    # ward.right(3번), four(4)는 ward.left(1번)의 같은 4행 21열에서 패닉한다. 시계 사건 (1, 3, 0)은 sleep_until(3)이다.
+
+    LINKED_OUTCOMES = {b"synthetic-long\n": struct.pack("<Bi", 1, 14), b"synthetic\n": struct.pack("<BIII", 2, 3, 4, 21),
+                       b"four\n": struct.pack("<BIII", 2, 1, 4, 21)}
+    NO_OUTCOME = struct.pack("<B", 0)
+    INTERRUPTED = b"salus: session was reloaded or interrupted; deterministic replay unavailable (use --info)\n"
+    UNSUPPORTED = b"salus: invalid or unsupported recording\n"
+
+    @staticmethod
+    def baselines():
+        """설정한 이전 CLI의 (변수, 경로, v2 기록을 디버거로 재생하는지) 목록이다. 직전 판은
+        SALUS_BASELINE_DEBUG_RECORD_COMPILER, 그 앞 판들은 기존 변수 그대로다."""
+        return [(name, os.environ[name], debugger) for name, debugger in (
+            ("SALUS_BASELINE_DEBUG_RECORD_COMPILER", True), ("SALUS_BASELINE_REPLAY_COMPILER", False),
+            ("SALUS_BASELINE_COMPILER", False)) if os.environ.get(name)]
+
+    def old(self, tool, *args, stdin=b"", state):
+        return subprocess.run([tool, *map(str, args)], input=stdin, capture_output=True, timeout=12,
+                              env=dict(os.environ, XDG_STATE_HOME=str(state)))
+
+    def editor(self, *args, state, stdin=b"", control="pipe"):
+        channel = EditorChannel(args, dict(os.environ, XDG_STATE_HOME=str(state)), stdin, control)
+        self.addCleanup(channel.dispose)
+        return channel
+
+    @staticmethod
+    def interrupted_info(input_mode, events):
+        return {"version": 2, "engine": "mir", "input": input_mode, "events": events, "sources": 4, "debugger": False,
+                "replayable": False, "interrupted": True, "reloads": []}
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_linked_debug_record_of_a_natural_end_is_the_run_recording_for_old_and_new_readers(self):
+        state = self.key_state()
+        _, unseal = self.aead()
+        app = self.linked_tree(self.source.parent / "linked")
+        texts, sources = linked_sources(app.parent)
+        fixture = self.source.with_name("consumed.txt")
+        # 디버거 명령(중단점·스택·지역·단계·감시)은 표준 입력에서, 프로그램 입력은 --input에서 온다. 남은 명령 줄은 읽지 않는다.
+        commands = b"sources\nb 1:4\nb 3:4\nc\nbt\nlocals\nwatch n\nn\nc\nc\nc\nc\n"
+        for data, outcome in self.LINKED_OUTCOMES.items():
+            for embed in (True, False):
+                with self.subTest(data=data, embed=embed):
+                    extra = ["--embed-input"] if embed else []
+                    inputs = [] if embed else ["--input", fixture]
+                    fixture.write_bytes(data + b"unused tail")
+                    ran, debugged = (self.source.with_name(f"{kind}-{len(data)}-{embed}.salrec") for kind in ("run", "debug"))
+                    run = self.recorded("run", "--record", ran, "--engine", "mir", *extra, "--input", fixture, app, state=state)
+                    debug = self.recorded("debug", "--record", debugged, *extra, "--input", fixture, app, stdin=commands,
+                                          state=state)
+                    self.assertEqual((debug.returncode, debug.stdout), (run.returncode, run.stdout), debug.stderr)
+                    ending = run.stderr.splitlines(keepends=True)[-1] if run.returncode else b"[program finished]\n"
+                    self.assertTrue(debug.stderr.endswith(ending), debug.stderr)
+                    # 디버거 아래의 자연 종료는 같은 입력의 MIR run --record와 평문까지 같은 완주 기록이다.
+                    header, plain = unseal(debugged)
+                    self.assertEqual((header, debugged.stat().st_mode & 0o777), (b"SALREC02", 0o600))
+                    self.assertEqual(plain, unseal(ran)[1])
+                    self.assertEqual(plain, record_payload(app, texts, data, sources=sources, flags=4, embed=embed,
+                                                           outcome=outcome, events=[(1, 3, 0)]))
+                    info = self.recorded("replay", debugged, "--info", state=state)
+                    self.assertEqual(info.stdout, self.recorded("replay", ran, "--info", state=state).stdout)
+                    self.assertTrue(json.loads(self.recorded("replay", debugged, "--info", "--debug-sources", "1",
+                                                             state=state).stdout)["debugger"])
+                    for engine in ("ast", "mir"):
+                        again = self.recorded("replay", debugged, "--engine", engine, *inputs, state=state)
+                        self.assertEqual((again.returncode, again.stdout, again.stderr), (run.returncode, run.stdout, run.stderr))
+                    replayed = self.recorded("replay", debugged, "--debug", *inputs, stdin=b"c\n", state=state)
+                    self.assertEqual((replayed.returncode, replayed.stdout), (run.returncode, run.stdout), replayed.stderr)
+                    # 이전 CLI는 이 기록을 이전 판이 만든 v2와 구별하지 못한다. 직전 판은 디버거로도 같은 대화를 낸다.
+                    for name, tool, debugger in self.baselines():
+                        for engine in ("ast", "mir"):
+                            old = self.old(tool, "replay", debugged, "--engine", engine, *inputs, state=state)
+                            self.assertEqual((old.returncode, old.stdout, old.stderr), (run.returncode, run.stdout, run.stderr), name)
+                        self.assertEqual(self.old(tool, "replay", debugged, "--info", state=state).stdout, info.stdout, name)
+                        if debugger:
+                            old = self.old(tool, "replay", debugged, "--debug", *inputs, stdin=b"c\n", state=state)
+                            self.assertEqual((old.returncode, old.stdout, old.stderr),
+                                             (replayed.returncode, replayed.stdout, replayed.stderr), name)
+        # 표준 입력을 프로그램과 디버거가 함께 읽으면 디버거 명령 줄은 기록되지 않는다. CRLF 줄도 소비한 바이트 그대로이고
+        # 읽지 않은 뒤 줄은 포함하지 않는다.
+        typed, ran = self.source.with_name("typed.salrec"), self.source.with_name("typed-run.salrec")
+        debug = self.recorded("debug", "--record", typed, "--embed-input", app,
+                              stdin=b"b 1:4\nc\nsynthetic-long\r\nbt\nlocals\nc\nunused\r\n", state=state)
+        run = self.recorded("run", "--record", ran, "--engine", "mir", "--embed-input", app,
+                            stdin=b"synthetic-long\r\nunused\r\n", state=state)
+        self.assertEqual((debug.returncode, debug.stdout), (0, run.stdout), debug.stderr)
+        self.assertEqual(run.stdout, b"read 15\n18\n32\n")
+        self.assertEqual(unseal(typed)[1], unseal(ran)[1])
+        self.assertEqual(unseal(typed)[1], record_payload(app, texts, b"synthetic-long\r\n", sources=sources, flags=4,
+                                                          embed=True, outcome=struct.pack("<Bi", 1, 15), events=[(1, 3, 0)]))
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_linked_debug_record_keeps_imported_tasks_schedules_atomics_unwinding_and_unit_results(self):
+        state = self.key_state()
+        _, unseal = self.aead()
+        root = self.source.parent
+        self.modules({"care/counter.sal": "module care.counter;\nfn increment(cell: AtomicI32) {\n"
+                      "    let previous = cell.load();\n    cell.store(previous + 1);\n}\n"
+                      "export async fn update(cell: AtomicI32) {\n    increment(cell);\n}\n"})
+        self.write("module race;\nimport care.counter;\nexport async fn main() -> i32 {\n"
+                   "    let cell = AtomicI32::new(0);\n    task::scope(async |s| {\n"
+                   "        s.spawn(counter::update(cell));\n        s.spawn(counter::update(cell));\n    }).await;\n"
+                   "    time::sleep_until(2).await;\n    cell.load()\n}\n")
+        counter = str(root / "care/counter.sal")
+        trace = re.compile(r"^(?:task=\d+ |clock tick=|result )")
+        # 이름 있는 스케줄의 실제 배정·가상 시계와 결과는 디버거의 정지·감시와 무관하게 디버거 없는 기록과 같다.
+        for policy in ("receiver-first", "sender-first", "deadline-first", "store-first", "load-first"):
+            with self.subTest(policy=policy):
+                ran, debugged = root / f"run-{policy}.salrec", root / f"debug-{policy}.salrec"
+                args = ["--schedule", policy, "--trace-tasks", "--trace-result"]
+                run = self.recorded("run", "--record", ran, "--engine", "mir", *args, self.source, state=state)
+                debug = self.recorded("debug", "--record", debugged, *args, self.source, state=state,
+                                      stdin=b"b 1:4\nc\nwatch previous\nwatch cell\nbt\nc\nbt\nc\nc\nc\nc\nc\n")
+                self.assertEqual((debug.returncode, debug.stdout), (0, run.stdout), debug.stderr)
+                text = debug.stderr.decode().replace("(salus) ", "")
+                self.assertEqual([line for line in text.split("\n") if trace.match(line)],
+                                 [line for line in run.stderr.decode().split("\n") if trace.match(line)])
+                self.assertRegex(text, r"\[data breakpoint\] cell \(#\d+\) \d -> \d care\.counter::increment at "
+                                 + re.escape(counter) + r":4:\d+ \(task \d+, frame \d+\)")
+                self.assertTrue(text.endswith("[program finished]\n"), text)
+                self.assertEqual(unseal(debugged)[1], unseal(ran)[1])
+                # 재생은 기록한 스케줄을 따르므로 --schedule을 받지 않는다.
+                again = self.recorded("replay", debugged, "--engine", "ast", "--trace-tasks", "--trace-result", state=state)
+                self.assertEqual((again.returncode, again.stdout, again.stderr), (0, run.stdout, run.stderr))
+        # 패닉에서 멈춘 뒤 계속하면 정리 작업(감사)을 거쳐 원래 진단으로 끝나고, 그 패닉의 파일·행·열을 완주 결과로 기록한다.
+        g2 = root / "g2"
+        shutil.copytree(ROOT / "review/g2-coverage/linked", g2, ignore=shutil.ignore_patterns("*.py", "__pycache__"))
+        ran, debugged = root / "unwind-run.salrec", root / "unwind-debug.salrec"
+        run = self.recorded("run", "--record", ran, "--engine", "mir", g2 / "unwind.sal", state=state)
+        debug = self.recorded("debug", "--record", debugged, g2 / "unwind.sal", stdin=b"panic on\nc\nbt\nlocals\nc\n",
+                              state=state)
+        self.assertEqual((debug.returncode, debug.stdout), (1, run.stdout), debug.stderr)
+        self.assertIn(os.fsencode(f"[panic] [E_RUNTIME] assert ward.right::check at {g2 / 'ward/right.sal'}:9:58"),
+                      debug.stderr)
+        self.assertTrue(debug.stderr.endswith(run.stderr), debug.stderr)
+        self.assertTrue(run.stderr.endswith(os.fsencode(f"audit:unwound\n{g2 / 'ward/right.sal'}:9:58: [E_RUNTIME] "
+                                                        "assertion failed\n")))
+        self.assertEqual(unseal(debugged)[1], unseal(ran)[1])
+        again = self.recorded("replay", debugged, state=state)
+        self.assertEqual((again.returncode, again.stdout, again.stderr), (1, run.stdout, run.stderr))
+        # 음수 i32와 unit을 반환하는 main도 완주 결과다(unit에는 결과 값이 없다).
+        self.modules({"lib/sign.sal": "module lib.sign;\nexport fn negative() -> i32 {\n    -7\n}\n"
+                      "export fn note() {\n    io::println(\"unit\");\n}\n"})
+        for label, header, body, outcome in (("negative", " -> i32", "sign::negative()", struct.pack("<Bi", 1, -7)),
+                                             ("unit", "", "sign::note();", self.NO_OUTCOME)):
+            with self.subTest(result=label):
+                self.write(f"module signs;\nimport lib.sign;\nfn main(){header} {{\n    {body}\n}}\n")
+                record = root / f"{label}.salrec"
+                debug = self.recorded("debug", "--record", record, "--trace-result", self.source, stdin=b"b 1:3\nb 1:6\nc\nc\n",
+                                      state=state)
+                plain = self.recorded("run", "--engine", "mir", "--trace-result", self.source)
+                self.assertEqual((debug.returncode, debug.stdout), (0, plain.stdout), debug.stderr)
+                texts = [self.source.read_bytes(), (root / "lib/sign.sal").read_bytes()]
+                self.assertEqual(unseal(record)[1], record_payload(self.source, texts, sources=[
+                    (b"", sha_hex(texts[0])), (b"lib.sign", sha_hex(texts[1]))], flags=4, outcome=outcome))
+                again = self.recorded("replay", record, "--engine", "ast", "--trace-result", state=state)
+                self.assertEqual((again.returncode, again.stdout, again.stderr), (0, plain.stdout, plain.stderr))
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_linked_debug_record_interruptions_keep_only_the_observed_prefix_and_refuse_replay(self):
+        state = self.key_state()
+        _, unseal = self.aead()
+        app = self.linked_tree(self.source.parent / "linked")
+        right = app.parent / "ward/right.sal"
+        texts, sources = linked_sources(app.parent)
+        fixture = self.source.with_name("input.txt")
+        stopped = "[session ended; program stopped]\n"
+        # (이름, 디버거 명령, --input 내용(None이면 표준 입력), 포함, 소비한 입력, 관찰한 사건, 표준 출력, 마지막 줄)
+        cases = [("q at the first prompt", b"q\n", b"synthetic-long\n", False, b"", [], b"", "[session ended]\n"),
+                 ("end of commands at the first prompt", b"", None, True, b"", [], b"", "[session ended]\n"),
+                 ("q after effects", b"b 0:10\nc\nq\n", b"synthetic-long\nunused tail", True, b"synthetic-long\n",
+                  [(1, 3, 0)], b"read 14\n", stopped),
+                 ("commands and input share the terminal", b"b 0:10\nc\nsynthetic-long\r\nbt\nlocals\n", None, True,
+                  b"synthetic-long\r\n", [(1, 3, 0)], b"read 15\n", stopped),
+                 ("q at the panic", b"panic on\nc\nbt\nq\n", b"synthetic\n", False, b"synthetic\n", [(1, 3, 0)],
+                  b"read 9\n40\n", stopped)]
+        records = []
+        for label, commands, data, embed, consumed, events, out, ending in cases:
+            with self.subTest(label):
+                record = self.source.with_name(label.replace(" ", "-") + ".salrec")
+                records.append(record)
+                args = ["--embed-input"] if embed else []
+                if data is not None:
+                    fixture.write_bytes(data)
+                    args += ["--input", fixture]
+                result = self.recorded("debug", "--record", record, *args, app, stdin=commands, state=state)
+                self.assertEqual((result.returncode, result.stdout), (0, out), result.stderr)
+                text = result.stderr.decode()
+                self.assertTrue(text.endswith(ending), text)
+                self.assertNotIn(": [E_RUNTIME]", text)  # 패닉에서 멈춘 세션은 패닉을 확정하지 않았다.
+                if "panic" in label:
+                    self.assertIn(f"[panic] [E_RUNTIME] division ward.right::dose at {right}:4:21 (task 1", text)
+                if "terminal" in label:
+                    self.assertIn("  line: str = <masked>\n  size: i32 = 15\n", text.replace("(salus) ", ""))
+                header, plain = unseal(record)
+                self.assertEqual((header, record.stat().st_mode & 0o777), (b"SALREC02", 0o600))
+                self.assertEqual(plain, record_payload(app, texts, consumed, sources=sources, flags=4 | 32, embed=embed,
+                                                       outcome=self.NO_OUTCOME, events=events))
+                expected = self.interrupted_info("embedded" if embed else "external" if consumed else "empty", len(events))
+                for query in (["--info"], ["--info", "--debug-sources", "1"]):
+                    info = self.recorded("replay", record, *query, state=state)
+                    self.assertEqual((info.returncode, json.loads(info.stdout), info.stderr), (0, expected, b""))
+        # 중단 기록은 소스·입력을 읽기 전에 거부한다. 소스 트리를 치워도 같은 안내이고 기록은 바뀌지 않는다.
+        hidden = app.parent.with_name("hidden")
+        app.parent.rename(hidden)
+        fixture.write_bytes(b"synthetic\n")
+        for record in records:
+            original = record.read_bytes()
+            for args in ([], ["--engine", "ast"], ["--engine", "mir"], ["--debug"], ["--debug", "--trace-mir"],
+                         ["--source", hidden / "app.sal"], ["--input", fixture], ["--trace-tasks"]):
+                with self.subTest(record=record.name, args=args):
+                    refused = self.recorded("replay", record, *args, stdin=b"c\n", state=state)
+                    self.assertEqual((refused.returncode, refused.stdout, refused.stderr), (2, b"", self.INTERRUPTED))
+            self.assertEqual(record.read_bytes(), original)
+            # 이전 판독기는 v2의 중단 표지를 모르므로 메타데이터부터 안전하게 거부한다.
+            for name, tool, _ in self.baselines():
+                for query in (["--info"], []):
+                    old = self.old(tool, "replay", record, *query, state=state)
+                    self.assertEqual((old.returncode, old.stdout, old.stderr), (2, b"", self.UNSUPPORTED), name)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_linked_debug_record_refuses_reload_and_identifies_the_files_read_at_session_start(self):
+        state = self.key_state()
+        _, unseal = self.aead()
+        app = self.linked_tree(self.source.parent / "linked")
+        texts, sources = linked_sources(app.parent)
+        base = app.parent / "ward/base.sal"
+        original = base.read_bytes()
+        fixture = self.source.with_name("input.txt")
+        fixture.write_bytes(b"synthetic-long\n")
+        record = self.source.with_name("edited.salrec")
+        with self.live_debugger("--record", record, "--input", fixture, program=app, state=state) as (child, prompt):
+            prompt("b 2:3")
+            self.assertIn("[breakpoint] ward.base::scale", prompt("c"))
+            # 저장한 가져온 모듈을 바꾸고 reload를 요청해도 거부하며 교체 지점을 남기지 않는다.
+            base.write_bytes(original.replace(b"n * 2", b"n * 3"))
+            self.assertIn("hot reload supports single-file programs only", prompt("reload"))
+            prompt("d 2:3")
+            out, err = child.communicate(b"c\n", timeout=10)
+        self.assertEqual((child.returncode, out), (0, b"read 14\n20\n40\n"), err)  # 시작할 때 읽은 파일 그대로 실행했다.
+        self.assertEqual(unseal(record)[1], record_payload(app, texts, b"synthetic-long\n", sources=sources, flags=4,
+                                                           outcome=struct.pack("<Bi", 1, 14), events=[(1, 3, 0)]))
+        self.assertNotIn("replayable", json.loads(self.recorded("replay", record, "--info", state=state).stdout))
+        stale = self.recorded("replay", record, "--input", fixture, state=state)
+        self.assertEqual((stale.returncode, stale.stdout, stale.stderr), (2, b"", b"salus: replay source has changed\n"))
+        base.write_bytes(original)
+        for args in ([], ["--debug"]):
+            again = self.recorded("replay", record, *args, "--input", fixture, stdin=b"c\n", state=state)
+            self.assertEqual((again.returncode, again.stdout), (0, b"read 14\n20\n40\n"), again.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_linked_debug_record_checks_destinations_before_effects_and_never_overwrites_at_publication(self):
+        root = self.source.parent
+        app = self.linked_tree(root / "linked")
+        fresh = root / "fresh state"
+        fixture = root / "input.txt"
+        fixture.write_bytes(b"synthetic-long\n")
+        kept = root / "kept.salrec"
+        kept.write_bytes(b"previous contents")
+        kept.chmod(0o640)
+        dangling, aimed, folder = root / "dangling.salrec", root / "aimed.salrec", root / "folder.salrec"
+        dangling.symlink_to(root / "nowhere")
+        aimed.symlink_to(kept)
+        folder.mkdir()
+        exists = b"salus: recording already exists; choose a new filename\n"
+        # 목적지·입력이 잘못되면 배너·프로그램 출력·키 없이 끝난다.
+        for target, args, message in ((kept, [], exists), (dangling, [], exists), (aimed, [], exists), (folder, [], exists),
+                                      (root / "missing/new.salrec", [], b"salus: cannot write in the recording directory\n"),
+                                      (root / "new.salrec", ["--input", root / "absent.txt"],
+                                       b"salus: cannot read program input file\n")):
+            with self.subTest(target=target.name, args=args):
+                refused = self.recorded("debug", "--record", target, *(args or ["--input", fixture]), app, stdin=b"c\n",
+                                        state=fresh)
+                self.assertEqual((refused.returncode, refused.stdout, refused.stderr), (2, b"", message))
+        broken = root / "broken"
+        shutil.copytree(app.parent, broken)
+        (broken / "ward/base.sal").write_text("module ward.base;\nexport fn scale(\n", encoding="utf-8")
+        invalid = self.recorded("debug", "--record", root / "new.salrec", broken / "app.sal", stdin=b"c\n", state=fresh)
+        self.assertEqual((invalid.returncode, invalid.stdout), (1, b""))
+        self.assertIn(b"[E_SYNTAX]", invalid.stderr)
+        self.assertFalse((root / "new.salrec").exists())
+        self.assertFalse(fresh.exists())
+        self.assertEqual((kept.read_bytes(), kept.stat().st_mode & 0o777), (b"previous contents", 0o640))
+        self.assertEqual((os.readlink(dangling), (root / "nowhere").exists()), (str(root / "nowhere"), False))
+        self.assertEqual(list(folder.iterdir()), [])
+
+        # 두 세션이 같은 빈 목적지로 시작하면 먼저 게시한 세션만 이긴다. 진 세션은 0이 아닌 종료와 안내로 끝나고 이긴 파일은 그대로다.
+        state = root / "race state"
+        target = root / "race.salrec"
+        with self.live_debugger("--record", target, "--input", fixture, program=app, state=state) as (first, _):
+            with self.live_debugger("--record", target, "--input", fixture, program=app, state=state) as (second, _):
+                out, err = first.communicate(b"c\n", timeout=10)
+                self.assertEqual((first.returncode, out), (0, b"read 14\n20\n40\n"), err)
+                won = target.read_bytes()
+                out, err = second.communicate(b"c\n", timeout=10)
+                self.assertEqual((second.returncode, out), (2, b"read 14\n20\n40\n"), err)
+                # 프로그램은 끝났지만(그 알림 뒤) 기록은 게시하지 못했다고 마지막 줄에서 알린다.
+                self.assertTrue(err.endswith(b"[program finished]\n" + exists), err)
+        self.assertEqual((target.read_bytes(), target.stat().st_mode & 0o777), (won, 0o600))
+        self.assertEqual(json.loads(self.recorded("replay", target, "--info", state=state).stdout)["events"], 1)
+        # 세션 도중 목적지에 생긴 심볼릭 링크·디렉터리·파일은 완주·중단·패닉 어느 쪽에서도 덮어쓰지 않는다.
+        panicking = root / "panic.txt"
+        panicking.write_bytes(b"synthetic\n")
+        for label, commands, data in (("symlink", b"c\n", fixture), ("directory", b"b 0:10\nc\nq\n", fixture),
+                                      ("file", b"c\n", panicking)):
+            with self.subTest(appearing=label):
+                target = root / f"appearing-{label}.salrec"
+                with self.live_debugger("--record", target, "--input", data, program=app, state=state) as (child, _):
+                    if label == "symlink": target.symlink_to(root / "elsewhere")
+                    elif label == "directory": target.mkdir()
+                    else:
+                        target.write_bytes(b"winner")
+                        target.chmod(0o640)
+                    out, err = child.communicate(commands, timeout=10)
+                self.assertEqual(child.returncode, 2, err)
+                self.assertTrue(err.endswith(exists), err)
+                if label == "symlink":
+                    self.assertEqual((os.readlink(target), (root / "elsewhere").exists()), (str(root / "elsewhere"), False))
+                elif label == "directory":
+                    self.assertEqual(list(target.iterdir()), [])
+                else:
+                    self.assertEqual((target.read_bytes(), target.stat().st_mode & 0o777), (b"winner", 0o640))
+        self.assertEqual([p.name for p in root.glob(".salus-rec-*")], [])
+
+    @unittest.skipUnless(os.name == "posix", "editor descriptors are supported on macOS and Linux")
+    def test_linked_editor_record_is_established_by_the_source_table_and_saves_the_observed_prefix(self):
+        _, unseal = self.aead()
+        root = self.source.parent
+        app = self.linked_tree(root / "linked")
+        texts, sources = linked_sources(app.parent)
+        fresh = root / "fresh state"
+        # 소스 목록 판 1을 승인하지 않은 클라이언트와는 세션이 성립하지 않는다. 프로그램을 시작하지 않고 기록·키도 만들지 않는다.
+        for label, commands in (("legacy go", ("panic on", "go")), ("closed before the table", ()),
+                                ("malformed rule", ("bp x",))):
+            with self.subTest(label):
+                never = root / "never.salrec"
+                channel = self.editor("debug", "--editor", "--record", never, app, state=fresh, stdin=b"synthetic-long\n")
+                ready = channel.next()
+                self.assertEqual((ready["event"], ready["linkedSources"], ready["hotReload"]), ("ready", 4, False))
+                channel.send(*commands)
+                channel.close()
+                code, out, err = channel.wait()
+                if label == "legacy go":
+                    self.assertEqual(code, 1)
+                    self.assertTrue(err.startswith(os.fsencode(f"{app}:2:8: [E_MODULE_UNSUPPORTED] this editor debugger "
+                                                               "cannot show the files")), err)
+                else:
+                    self.assertEqual((code, err), (0, b"salus: no recording was saved: the editor closed the debug session "
+                                                      b"before accepting linked source table 1\n"))
+                self.assertEqual(out, b"")
+                self.assertIsNone(channel.next())
+                self.assertFalse(never.exists())
+        self.assertFalse(fresh.exists())
+
+        def established(target, state, *extra, stdin=b"synthetic-long\nunused tail"):
+            channel = self.editor("debug", "--editor", "--record", target, *extra, app, state=state, stdin=stdin)
+            self.assertEqual(channel.next()["linkedSources"], 4)
+            channel.send("sources 1")
+            table = [channel.next() for _ in range(4)]
+            self.assertEqual([(s["event"], s["id"], s["module"], s["hash"]) for s in table],
+                             [("source", i, name.decode(), digest.decode()) for i, (name, digest) in enumerate(sources)])
+            return channel
+        # 목록을 받은 뒤 go 전에 닫으면 세션은 성립했으므로 사건·입력 없는 중단 기록이다. 키는 이때 처음 만든다.
+        target = root / "table.salrec"
+        channel = established(target, fresh)
+        channel.close()
+        self.assertEqual(channel.wait(), (0, b"", b""))
+        key = fresh / "salus/record.key"
+        self.assertEqual(key.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(unseal(target, key.read_bytes())[1], record_payload(
+            app, texts, sources=sources, flags=4 | 32, outcome=self.NO_OUTCOME))
+
+        state = self.key_state()
+        at_right = lambda e: e["event"] == "site" and e.get("source") == 3 and e["line"] == 4  # noqa: E731
+        for label, setup, stop, stdin, expected in (
+                ("closed at a module statement", (), at_right, b"synthetic-long\nunused tail", (0, b"read 14\n20\n")),
+                ("closed at the panic", ("panic on",), lambda e: e["event"] == "panic", b"synthetic\n", (0, b"read 9\n40\n"))):
+            with self.subTest(label):
+                target = root / (label.replace(" ", "-") + ".salrec")
+                channel = established(target, state, stdin=stdin)
+                channel.send(*setup, "go")
+                event = channel.drive(stop)
+                self.assertEqual((event["source"], event["line"]), (3, 4))
+                channel.close()
+                code, out, err = channel.wait()
+                self.assertEqual((code, out), expected, err)
+                self.assertNotIn(b"E_RUNTIME", err)
+                self.assertEqual(unseal(target)[1], record_payload(app, texts, stdin.split(b"\n")[0] + b"\n", sources=sources,
+                                                                   flags=4 | 32, outcome=self.NO_OUTCOME, events=[(1, 3, 0)]))
+        # 끝까지 진행한 편집기 세션은 완주 기록이다. 패닉에서 계속하면 원래 진단으로 끝난다. 프로그램 입력은 표준 입력뿐이다.
+        for data, setup, extra in ((b"synthetic-long\n", (), ("--embed-input",)), (b"synthetic\n", ("panic on",), ())):
+            with self.subTest(data=data):
+                target, ran = root / f"editor-{len(data)}.salrec", root / f"editor-run-{len(data)}.salrec"
+                channel = established(target, state, *extra, stdin=data + b"unused tail")
+                channel.send(*setup, "go")
+                self.assertIsNone(channel.drive())
+                code, out, err = channel.wait()
+                run = self.recorded("run", "--record", ran, "--engine", "mir", *extra, app, stdin=data + b"unused tail",
+                                    state=state)
+                self.assertEqual((code, out), (run.returncode, run.stdout), err)
+                self.assertTrue(err.endswith(run.stderr), err)
+                self.assertEqual(unseal(target)[1], unseal(ran)[1])
+                self.assertEqual(unseal(target)[1], record_payload(app, texts, data, sources=sources, flags=4, embed=bool(extra),
+                                                                   outcome=self.LINKED_OUTCOMES[data], events=[(1, 3, 0)]))
+        # 편집기 재생: 완주 기록은 협상한 읽기 전용 디버거로 열고, 중단 기록은 FD 이벤트 없이 거부한다.
+        complete, stopped = root / "editor-15.salrec", root / "closed-at-the-panic.salrec"
+        channel = self.editor("replay", complete, "--debug", "--editor", state=state)
+        self.assertEqual(channel.next()["linkedSources"], 4)
+        channel.send("sources 1")
+        self.assertEqual([channel.next()["event"] for _ in range(4)], ["source"] * 4)
+        channel.send("go")
+        self.assertIsNone(channel.drive())
+        self.assertEqual(channel.wait()[:2], (0, b"read 14\n20\n40\n"))
+        channel = self.editor("replay", stopped, "--debug", "--editor", state=state)
+        self.assertEqual(channel.wait(), (2, b"", self.INTERRUPTED))
+        self.assertIsNone(channel.next())
+
+    # 기록하는 편집기 세션이 프로그램 입력(5행의 io::read_line)을 기다리는 동안의 중지와 실제 입력 EOF다. 입력 길이 n에
+    # 대해 결과는 100 / (n - 5) - 25이므로 다섯 바이트 줄("fives" 또는 "half\n")은 가져온 모듈(단일 소스면 시작 소스)에서
+    # 0으로 나눈다. 단일 소스 트리는 같은 줄 번호의 v1 기록이다.
+
+    def waiting_tree(self, linked):
+        root = self.source.parent / ("waiting-linked" if linked else "waiting-single")
+        (root / "care").mkdir(parents=True)
+        body = "fn code(n: i32) -> i32 {\n    100 / (n - 5) - 25\n}\n"
+        (root / "care/reply.sal").write_text("module care.reply;\nexport " + body, encoding="utf-8")
+        entry = root / "app.sal"
+        entry.write_text("module waiting;\n" + ("import care.reply;\n" if linked else "// 연결한 트리와 같은 줄 번호다.\n") +
+                         "fn main() -> i32 {\n    io::println(\"waiting\");\n    let line = io::read_line();\n"
+                         "    io::println(line);\n    trace::audit(\"finished\");\n    io::println(\"after\");\n"
+                         f"    {'reply::' if linked else ''}code(text::byte_len(line))\n}}\n" + ("" if linked else body),
+                         encoding="utf-8")
+        if not linked: return entry, [entry.read_bytes()], None
+        return (entry, *linked_sources(root, [("", "app.sal"), ("care.reply", "care/reply.sal")]))
+
+    def waiting_session(self, entry, target, state, control="pipe", early=b""):
+        """기록하는 편집기 세션을 열어 io::read_line()의 문장(5행)에서 go를 보낸다. 프로그램 입력은 열어 둔다."""
+        channel = self.editor("debug", "--editor", "--record", target, "--embed-input", entry, state=state, stdin=None,
+                              control=control)
+        if early: channel.feed(early)
+        ready = channel.next()
+        if ready.get("linkedSources"):
+            channel.send("sources 1")
+            self.assertEqual([channel.next()["event"] for _ in range(ready["linkedSources"])], ["source"] * 2)
+        channel.send("go")
+        self.assertIsNotNone(channel.drive(lambda e: e["event"] == "site" and e["line"] == 5))
+        channel.send("go")
+        return channel
+
+    @unittest.skipUnless(os.name == "posix", "editor descriptors are supported on macOS and Linux")
+    def test_recorded_editor_session_waiting_for_input_ends_on_control_eof_before_any_later_input(self):
+        import time
+        state = self.key_state()
+        _, unseal = self.aead()
+        for linked in (True, False):
+            entry, texts, sources = self.waiting_tree(linked)
+            # (경우, 명령 채널 전송, 읽어 간 앞부분, 닫기 전에 쌓은 명령, 닫은 뒤에 보낸 입력)
+            for label, control, prefix, queued, late in (
+                    ("closed while empty", "pipe", b"", (), b""),
+                    ("closed after a partial line", "pipe", b"half", (), b""),
+                    ("queued command then closed", "pipe", b"half", ("panic on", "watch 1"), b""),
+                    ("input written after the close", "pipe", b"half", (), b"LATE\n"),
+                    ("half-closed socket", "socket", b"", (), b"LATE\n")):
+                with self.subTest(linked=linked, case=label):
+                    target = entry.parent / (label.replace(" ", "-") + ".salrec")
+                    channel = self.waiting_session(entry, target, state, control)
+                    if prefix:
+                        channel.feed(prefix)
+                        channel.drained()  # 처리계가 이 바이트를 읽어 갔고 다음 바이트를 기다린다.
+                    channel.send(*queued)
+                    channel.close()
+                    channel.feed(late)  # 이미 닫힌 명령 채널이 그 뒤에 온 입력보다 앞선다.
+                    started = time.monotonic()
+                    # 편집기의 강제 종료(2초 뒤 SIGKILL)를 기다리지 않고 스스로 끝난다. 뒤의 출력·감사·결과는 없다.
+                    self.assertEqual(channel.wait(), (0, b"waiting\n", b""))
+                    self.assertLess(time.monotonic() - started, 1.5)
+                    self.assertEqual(unseal(target), (b"SALREC02" if linked else b"SALREC01", record_payload(
+                        entry, texts, prefix, sources=sources, flags=4 | 32, embed=True, outcome=self.NO_OUTCOME)))
+                    refused = self.recorded("replay", target, state=state)
+                    self.assertEqual((refused.returncode, refused.stdout, refused.stderr), (2, b"", self.INTERRUPTED))
+
+    @unittest.skipUnless(os.name == "posix", "editor descriptors are supported on macOS and Linux")
+    def test_recorded_editor_session_at_the_pending_command_limit_still_sees_eof_and_ends_on_more_commands(self):
+        import threading
+        state = self.key_state()
+        _, unseal = self.aead()
+        entry, texts, sources = self.waiting_tree(True)
+        limit = 1 << 20  # mir_debug.cpp의 pending_limit다. 무시되는 1024바이트 줄로 정확히 채운다.
+        line = b"#" * 1023 + b"\n"
+        overflow = (b"salus: the debug session ended: the editor sent more than 1 MiB of commands while the program "
+                    b"waited for input\n")
+        # (경우, 보낼 명령 바이트, 다 보낸 뒤 명령 채널을 닫는지, 표준 오류)
+        for label, size, close, err in (("exactly at the limit, then closed", limit, True, b""),
+                                        ("one more line beyond the limit", limit + len(line), False, overflow)):
+            with self.subTest(label):
+                target = entry.parent / (label.split(",")[0].replace(" ", "-") + ".salrec")
+                channel = self.waiting_session(entry, target, state)
+                channel.feed(b"half")
+                channel.drained()
+                writer = threading.Thread(target=channel.send, args=(*[line.decode()[:-1]] * (size // len(line)),))
+                writer.start()
+                writer.join(10)
+                self.assertFalse(writer.is_alive())
+                if close: channel.close()
+                # 상한에서도 명령 채널을 지켜보므로 EOF는 일반 중지이고, 더 온 명령은 순서대로 보관할 수 없어 같은 중단으로 끝난다.
+                self.assertEqual(channel.wait(), (0, b"waiting\n", err))
+                self.assertEqual(unseal(target)[1], record_payload(entry, texts, b"half", sources=sources, flags=4 | 32,
+                                                                   embed=True, outcome=self.NO_OUTCOME))
+
+    @unittest.skipUnless(os.name == "posix", "editor descriptors are supported on macOS and Linux")
+    def test_recorded_editor_session_keeps_program_eof_pending_input_and_queued_commands_while_control_stays_open(self):
+        state = self.key_state()
+        _, unseal = self.aead()
+        for linked in (True, False):
+            entry, texts, sources = self.waiting_tree(linked)
+            # (경우, 시작할 때 이미 보낸 입력, 기다리는 동안 보낸 입력(뒤에 EOF), 기다리는 동안 보낸 명령)
+            for label, early, waiting, queued in (
+                    ("empty input at EOF", b"", b"", ()),
+                    ("unterminated line at EOF", b"", b"half", ()),
+                    ("input pending before the read", b"half\nunused tail\n", None, ()),
+                    ("queued panic on and a line at EOF", b"", b"fives", ("panic on",))):
+                with self.subTest(linked=linked, case=label):
+                    stem = label.replace(" ", "-")
+                    target, ran = entry.parent / f"{stem}.salrec", entry.parent / f"{stem}-run.salrec"
+                    channel = self.waiting_session(entry, target, state, early=early)
+                    if waiting is not None:
+                        if waiting:
+                            channel.feed(waiting)
+                            channel.drained()
+                        channel.send(*queued)
+                        channel.end_input()
+                    self.assertIsNone(channel.drive())
+                    code, out, err = channel.wait()
+                    # 같은 입력의 MIR run --record와 같은 완주 기록이다. 소비하지 않은 뒷부분은 기록에 없다.
+                    run = self.recorded("run", "--record", ran, "--engine", "mir", "--embed-input", entry,
+                                        stdin=early or waiting, state=state)
+                    self.assertEqual((code, out), (run.returncode, run.stdout), err)
+                    self.assertTrue(err.endswith(run.stderr), err)
+                    self.assertIn(b"audit:finished\n", err)
+                    self.assertEqual(unseal(target), unseal(ran))
+                    # 기다리는 동안 받은 panic on은 버리지 않고 다음 정지에서 처리하므로 가져온 모듈의 패닉에서 한 번 멈춘다.
+                    panics = [e for e in channel.seen if e["event"] == "panic"]
+                    self.assertEqual(len(panics), 1 if queued else 0)
+                    if queued: self.assertEqual((panics[0].get("source", 0), panics[0]["line"]), (1 if linked else 0, 3 if linked else 12))
+        self.assertEqual(self.recorded("replay", entry.parent / "unterminated-line-at-EOF.salrec", state=state).stdout,
+                         b"waiting\nhalf\nafter\n")
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_v2_interrupted_flag_accepts_only_an_outcome_free_mir_session_and_v1_debug_records_are_unchanged(self):
+        state = self.key_state()
+        seal, unseal = self.aead()
+        app = self.linked_tree(self.source.parent / "linked")
+        texts, sources = linked_sources(app.parent)
+        record = self.source.with_name("crafted.salrec")
+
+        def craft(header=b"SALREC02", **fields):
+            seal(record, header, record_payload(app, texts, b"synthetic-long\n", sources=sources, embed=True,
+                                                events=[(1, 3, 0)], **fields))
+        craft(flags=4 | 32, outcome=self.NO_OUTCOME)
+        shutil.rmtree(app.parent)  # 메타데이터와 거부는 소스 없이 판단한다.
+        expected = (b'{"version":2,"engine":"mir","input":"embedded","events":1,"sources":4,"debugger":false,'
+                    b'"replayable":false,"interrupted":true,"reloads":[]}\n')
+        for query in (["--info"], ["--info", "--debug-sources", "1"]):
+            info = self.recorded("replay", record, *query, state=state)
+            self.assertEqual((info.returncode, info.stdout, info.stderr), (0, expected, b""))
+        for args in ([], ["--debug"], ["--engine", "ast"]):
+            refused = self.recorded("replay", record, *args, stdin=b"c\n", state=state)
+            self.assertEqual((refused.returncode, refused.stdout, refused.stderr), (2, b"", self.INTERRUPTED))
+        reload_tail = struct.pack("<I", 1) + struct.pack("<QIII", 0, 1, 0, 0) + struct.pack("<I", 0)
+        for label, header, fields in (
+                ("AST session", b"SALREC02", dict(flags=32, outcome=self.NO_OUTCOME)),
+                ("with a result", b"SALREC02", dict(flags=4 | 32, outcome=struct.pack("<Bi", 1, 14))),
+                ("with a panic", b"SALREC02", dict(flags=4 | 32, outcome=struct.pack("<BIII", 2, 3, 4, 21))),
+                ("reload and interrupt", b"SALREC02", dict(flags=4 | 16 | 32, outcome=self.NO_OUTCOME, tail=reload_tail)),
+                ("unknown flag", b"SALREC02", dict(flags=4 | 32 | 64, outcome=self.NO_OUTCOME)),
+                ("v1 envelope", b"SALREC01", dict(flags=4 | 32, outcome=self.NO_OUTCOME))):
+            with self.subTest(label):
+                craft(header, **fields)
+                for query in (["--info"], ["--info", "--debug-sources", "1"], []):
+                    bad = self.recorded("replay", record, *query, state=state)
+                    self.assertEqual((bad.returncode, bad.stdout, bad.stderr), (2, b"", self.UNSUPPORTED))
+        # 단일 소스 디버그 세션의 v1 기록(중단·완주·핫 리로드 없는 단계 실행)은 이전 CLI와 평문이 같다.
+        self.write(program('let s = io::read_line(); io::println(text::byte_len(s));'))
+        for i, commands in enumerate((b"q\n", b"s\nq\n", b"c\nabc\n", b"")):
+            for name, tool, _ in self.baselines():
+                with self.subTest(v1=commands, baseline=name):
+                    new, old = self.source.with_name(f"new-{i}-{name}.salrec"), self.source.with_name(f"old-{i}-{name}.salrec")
+                    after = self.recorded("debug", "--record", new, self.source, stdin=commands, state=state)
+                    before = self.old(tool, "debug", "--record", old, self.source, stdin=commands, state=state)
+                    self.assertEqual((after.returncode, after.stdout, after.stderr),
+                                     (before.returncode, before.stdout, before.stderr))
+                    self.assertEqual(unseal(new), unseal(old))
+                    self.assertEqual(unseal(new)[0], b"SALREC01")
 
     def test_exploration_finds_a_lost_update_and_replays_it_on_all_three_engines(self):
         source = ROOT / "examples/lost_update.sal"

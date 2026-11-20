@@ -100,10 +100,12 @@ std::string encode_recording(const Recording& r) {
     const bool linked = r.version() == 2;
     if (r.source_path.empty() || r.source_path.size() > 65535 || r.source_path.find('\0') != std::string::npos ||
         r.input_size > max_record_input || r.events.size() > coop::ScheduleTape::kMaxEvents) invalid();
-    // 연결한 프로그램은 디버거 없이만 기록한다. 편집·중단 상태와 다른 파일의 실패 위치는 v1에 없다.
+    // 연결한 프로그램은 본문 교체 없이 기록하므로 리로드 지점이 없다. 중단은 결과 없이 멈춘 MIR 디버그 세션뿐이다.
+    // 다른 파일의 실패 위치는 v1에 없다.
     if (linked) {
         check_sources(r.sources);
-        if (!r.replayable() || (r.failure && r.failure->file >= r.sources.size())) invalid();
+        if (!r.reloads.empty() || (r.interrupted && (!r.mir || r.failure || r.result)) ||
+            (r.failure && r.failure->file >= r.sources.size())) invalid();
     } else if (r.failure && r.failure->file != 0) invalid();
     std::string out;
     field(out, r.source_path);
@@ -170,7 +172,8 @@ Recording decode_recording(std::string_view payload, unsigned version) {
         check_sources(r.sources);
     }
     const auto flags = in.number(1);
-    if (flags > 63 || (flags & 3) == 3 || (linked && (flags & 48))) invalid();
+    // v2는 리로드 표지(16)를 받지 않고, 중단 표지(32)는 MIR 기록(4)에만 받는다. v1의 조합은 이전 판과 같다.
+    if (flags > 63 || (flags & 3) == 3 || (linked && ((flags & 16) || ((flags & 32) && !(flags & 4))))) invalid();
     r.interrupted = flags & 32;
     r.child_first = flags & 1;
     r.newest_first = flags & 2;
@@ -179,6 +182,8 @@ Recording decode_recording(std::string_view payload, unsigned version) {
     if (r.input_size > max_record_input) invalid();
     if (flags & 8) r.embedded_input = std::string(in.take(r.input_size));
     const auto outcome = in.number(1);
+    // 끝나기 전에 멈춘 v2 세션은 결과를 관찰하지 않았다. 결과가 붙은 중단 기록은 만들어지지 않는다.
+    if (linked && r.interrupted && outcome != 0) invalid();
     if (outcome == 1) r.result = std::bit_cast<std::int32_t>(static_cast<std::uint32_t>(in.number()));
     else if (outcome == 2) {
         const auto file = linked ? in.number() : 0;

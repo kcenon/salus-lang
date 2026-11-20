@@ -55,12 +55,13 @@ class Client {
         this.pending.push(message);
         this.bus.emit("message");
       },
-      launch: ({ program, schedulePath, scheduleInput, scheduleFingerprint, replayFile, replayInput }) => {
-        // 실행 기록 재생은 확장과 같은 인수(replay FILE --source PROGRAM [--input FILE] --debug --editor)로 시작한다.
-        // 키는 시험이 소유한 상태 디렉터리(options.state)에서만 읽는다.
+      launch: ({ program, schedulePath, scheduleInput, scheduleFingerprint, replayFile, replayInput, recordFile }) => {
+        // 실행 기록 재생은 확장과 같은 인수(replay FILE --source PROGRAM [--input FILE] --debug --editor)로, 기록하는
+        // 세션은 debug --editor --record FILE로 시작한다(debug.cjs). 키는 시험이 소유한 상태 디렉터리(options.state)에서만 쓴다.
         const args = replayFile
           ? ["replay", replayFile, "--source", program, ...(replayInput ? ["--input", replayInput] : []), "--debug", "--editor"]
-          : ["debug", "--editor", ...(schedulePath ? ["--schedule-path", schedulePath] : []),
+          : ["debug", "--editor", ...(recordFile ? ["--record", recordFile] : []),
+            ...(schedulePath ? ["--schedule-path", schedulePath] : []),
             ...(scheduleFingerprint ? ["--expect-replay", scheduleFingerprint] : []),
             ...(scheduleInput ? ["--input", scheduleInput] : []), program];
         this.child = spawn(options.binary || binary, [...(options.prefix || []), ...args],
@@ -75,7 +76,9 @@ class Client {
           const write = commands.write.bind(commands);
           commands.write = (chunk, ...rest) => { options.observeCommands(chunk); return write(chunk, ...rest); };
         }
-        if (options.input !== null) this.child.stdin.end(options.input || "");
+        // null은 대화형 입력을 열어 두고, 입력이 없으면 데이터 없이 EOF만 보낸다. 빈 문자열도 쓰기로 처리되어 일찍
+        // 끝난 자식에게 EPIPE를 낼 수 있으므로 end("")를 쓰지 않는다. 실제 입력의 전달 오류는 숨기지 않는다.
+        if (options.input !== null) options.input ? this.child.stdin.end(options.input) : this.child.stdin.end();
         return options.launchGate ? options.launchGate.then(() => this.child) : this.child;
       }
     });
@@ -1680,7 +1683,7 @@ const [entry, library, size, stream] = process.argv.slice(2);
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const send = event => fs.writeSync(4, JSON.stringify(event) + "\\n");
 const head = Buffer.from("module lib.big;\\n/*");
-const big = Buffer.alloc(stream === "unrepresentable" ? 64 : Number(size), 0x20);
+const big = Buffer.alloc(["unrepresentable", "overbuffer"].includes(stream) ? 64 : Number(size), 0x20);
 head.copy(big);
 big.write("*/\\nexport fn get() -> i32 { 13 }\\n", big.length - 33);
 const app = fs.readFileSync(entry);
@@ -1712,14 +1715,23 @@ fs.createReadStream(null, {fd: 3, encoding: "utf8"}).on("data", text => {
 });`;
 
 const largeTitles = { unrepresentable: "beyond this runtime's string limit is refused with its reason",
+  overbuffer: "beyond this runtime's Buffer limit is refused with that reason first",
   oversized: "chunk longer than one bridge text event ends the launch as an ordinary protocol error" };
-for (const mode of ["disk", "stream", "unrepresentable", "oversized"]) {
-  test(`a linked source ${largeTitles[mode] || "over 64 MiB is accepted from " + mode}`, { timeout: 60000 }, async t => {
+// 두 한계는 런타임마다 다르다(예: Node 18 Linux의 MAX_LENGTH는 2^32, macOS의 이 판은 2^53 - 1). 문자열 한계 사례는 Buffer로는
+// 담을 수 있지만 ⌈N/4⌉이 문자열 최대 길이를 넘는 가장 작은 크기를, Buffer 한계 사례는 그 한계보다 큰 안전한 정수를 알린다.
+// 어댑터는 이 크기를 할당하지 않는다(알린 크기만 검사한다).
+const { MAX_LENGTH: BUFFER_LIMIT, MAX_STRING_LENGTH: STRING_LIMIT } = require("node:buffer").constants;
+const STRING_CASE = 4 * STRING_LIMIT + 1;
+for (const mode of ["disk", "stream", "unrepresentable", "overbuffer", "oversized"]) {
+  const skip = mode === "unrepresentable" && STRING_CASE > BUFFER_LIMIT ? "this runtime's Buffer limit is below the string case"
+    : mode === "overbuffer" && BUFFER_LIMIT >= Number.MAX_SAFE_INTEGER ? "this runtime's Buffer limit is not below a safe integer"
+    : false;
+  test(`a linked source ${largeTitles[mode] || "over 64 MiB is accepted from " + mode}`, { timeout: 60000, skip }, async t => {
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "salus large source "));
     t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
     const script = path.join(scratch, "bridge.cjs");
     fs.writeFileSync(script, largeBridge);
-    const size = { unrepresentable: Number.MAX_SAFE_INTEGER, oversized: 4096 }[mode] || LARGE;
+    const size = { unrepresentable: STRING_CASE, overbuffer: Number.MAX_SAFE_INTEGER, oversized: 4096 }[mode] || LARGE;
     const options = { files: { "app.sal": "module app;\nimport lib.big;\nfn main() { io::println(big::get()); }\n",
       "lib/big.sal": "" }, entry: "app.sal", binary: process.execPath };
     const c = new Client(t, null, options);
@@ -1738,10 +1750,16 @@ for (const mode of ["disk", "stream", "unrepresentable", "oversized"]) {
     const response = await started;
     if (mode === "unrepresentable") {
       assert.equal(response.success, false);
-      // 문자열 한계는 UTF-16 코드 단위로 알린다. 바이트 수는 소스의 크기에만 붙는다.
-      const limit = require("node:buffer").constants.MAX_STRING_LENGTH;
-      assert.equal(response.message, "연결한 소스 big.sal(9007199254740991바이트)는 UTF-8로 디코딩하면 2251799813685248 UTF-16 " +
-        `코드 단위 이상이 되어 이 Node 런타임의 문자열 최대 길이(${limit} UTF-16 코드 단위)를 넘으므로 디버깅할 수 없습니다.`);
+      // 문자열 한계는 UTF-16 코드 단위로 알린다. 바이트 수는 소스의 크기에만 붙는다. ⌈N/4⌉ = 한계 + 1이다.
+      assert.equal(response.message, `연결한 소스 big.sal(${STRING_CASE}바이트)는 UTF-8로 디코딩하면 ${STRING_LIMIT + 1} UTF-16 ` +
+        `코드 단위 이상이 되어 이 Node 런타임의 문자열 최대 길이(${STRING_LIMIT} UTF-16 코드 단위)를 넘으므로 디버깅할 수 없습니다.`);
+      await c.event("terminated");
+      return;
+    }
+    if (mode === "overbuffer") {
+      // Buffer로 담을 수 없는 크기는 문자열 한계보다 먼저 Buffer 한계로 알린다.
+      assert.deepEqual([response.success, response.message], [false, `연결한 소스 big.sal(${Number.MAX_SAFE_INTEGER}바이트)가 ` +
+        `이 Node 런타임의 Buffer 최대 크기(${BUFFER_LIMIT}바이트)를 넘어 디버깅할 수 없습니다.`]);
       await c.event("terminated");
       return;
     }
@@ -1857,7 +1875,7 @@ function keyState(t, key = FIXTURE_KEY) {
 
 function replayClient(t, record, state, options = {}) {
   const c = new Client(t, null, { files: recordedTree(), entry: "app.sal", state, panics: options.panics,
-    input: "terminal text the program never reads\n" });
+    input: options.input ?? "terminal text the program never reads\n" });
   const copy = path.join(c.directory, "..", path.basename(c.directory) + " recording.salrec");
   fs.copyFileSync(record, copy);
   t.after(() => fs.rmSync(copy, { force: true }));
@@ -2001,9 +2019,10 @@ test("a replay that diverges after running exits 2 without a completion notice; 
     }
   }
   // 바뀐 모듈과 다른 키는 ready 전에 거부한다. launch가 실패하고 정지·종료 코드 이벤트·프로그램 출력이 없다.
+  // 거부한 자식은 stdin을 읽지 않고 끝나므로 단말 입력 없이 EOF만 준다.
   for (const label of ["stale module", "wrong key"]) {
     const other = label === "wrong key" ? keyState(t, "11".repeat(32)) : state;
-    const { c, record, file } = replayClient(t, path.join(recordingCases, "linked-v2.salrec"), other);
+    const { c, record, file } = replayClient(t, path.join(recordingCases, "linked-v2.salrec"), other, { input: "" });
     if (label === "stale module") fs.appendFileSync(file("ward/base.sal"), "// edited\n");
     await c.request("initialize", { adapterID: "salus", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path" });
     const launch = c.raw("launch", { program: c.program, replayFile: record, stopOnEntry: true });
@@ -2021,7 +2040,7 @@ test("a replay that diverges after running exits 2 without a completion notice; 
 
 const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
-const { readRecordingInfo } = require("../src/replay-profiles.cjs");
+const { readRecordingInfo, recordingMode } = require("../src/replay-profiles.cjs");
 const repo = path.resolve(__dirname, "../../..");
 
 // 확인한 기록과 키(published synthetic key)로 실제 CLI 조합을 확인한다. 이전 CLI는 SALUS_BASELINE_REPLAY_COMPILER
@@ -2123,4 +2142,185 @@ test("closing the command pipe of a v2 replay never claims the recording was ver
   await again.event("terminated");
   assert.equal(again.history.find(m => m.event === "exited").body.exitCode, 1);
   assert.equal(again.stdout, "read 4\n");
+});
+
+// ----- 기록하는 여러 파일 디버그 세션(F5의 recordFile, salus debug --editor --record) ------------------------------
+// 키는 시험이 만든 빈 상태 디렉터리에서 세션이 성립할 때 처음 만든다. 기록 메타데이터는 같은 상태로 실제 CLI에 묻는다.
+const BEFORE_DEBUG_RECORD = "d8fbfe2596522de7c098a226380ee942e21a7342";
+
+function freshState(t) {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), "salus record state "));
+  t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  return state;
+}
+const recordInfo = (file, state, extra = []) => JSON.parse(execFileSync(binary, ["replay", file, "--info", ...extra],
+  { encoding: "utf8", env: { ...process.env, XDG_STATE_HOME: state } }));
+const closed = child => new Promise(resolve => child.exitCode !== null || child.signalCode ? resolve() : child.once("close", resolve));
+const STORED = { version: 2, engine: "mir", sources: 4 };
+
+test("F5 with recordFile saves a linked session stopped in an imported file and continued to its end, which replays", async t => {
+  const state = freshState(t);
+  const c = new Client(t, null, { files: recordedTree(), entry: "app.sal", state, input: "synthetic-long\nunused tail\n" });
+  const record = path.join(c.directory, "세션 기록.salrec");
+  const file = name => path.join(c.directory, name);
+  await startLinked(c, { "ward/right.sal": [{ line: 4 }] }, { recordFile: record });
+  assert.equal((await c.event("stopped")).body.reason, "breakpoint");
+  const stack = await c.stack();
+  assert.deepEqual(frames(stack), [["ward.right::dose", file("ward/right.sal"), 4, 5], ["main", file("app.sal"), 11, 5]]);
+  assert.equal((await c.locals(stack[0])).values.n, "5");
+  // 기록하는 연결 세션도 핫 리로드를 같은 이유로 거부하고 교체 지점을 남기지 않는다.
+  const reload = await c.raw("salus/reload");
+  assert.equal(reload.success, false);
+  assert.match(reload.message, /핫 리로드를 지원하지 않습니다/);
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  await closed(c.child);
+  assert.equal(c.history.find(m => m.event === "exited").body.exitCode, 0);
+  assert.equal(c.stdout, "read 14\n20\n40\n");
+  assert.ok(!said(c, /저장하지 못했습니다|저장했습니다/));
+  assert.deepEqual(recordInfo(record, state), { ...STORED, input: "external", events: 1, debugger: false });
+  assert.deepEqual(recordInfo(record, state, ["--debug-sources", "1"]), { ...STORED, input: "external", events: 1, debugger: true });
+  assert.equal(fs.statSync(path.join(state, "salus/record.key")).mode & 0o777, 0o600);
+  // 다른 위치의 같은 트리에서 어댑터의 읽기 전용 재생으로 열면 같은 모듈의 같은 줄에서 멈추고 끝까지 대조한다.
+  const again = new Client(t, null, { files: recordedTree(), entry: "app.sal", state });
+  const input = path.join(again.directory, "input.txt");
+  fs.writeFileSync(input, "synthetic-long\nanother tail\n");
+  await startLinked(again, { "ward/right.sal": [{ line: 4 }] }, { replayFile: record, replayInput: input });
+  await again.event("stopped");
+  assert.deepEqual(frames(await again.stack())[0], ["ward.right::dose", path.join(again.directory, "ward/right.sal"), 4, 5]);
+  await again.request("continue", { threadId: 1 });
+  await again.event("terminated");
+  assert.equal(again.history.find(m => m.event === "exited").body.exitCode, 0);
+  assert.equal(again.stdout, "read 14\n20\n40\n");
+});
+
+// Stop(disconnect)은 기록하는 세션의 FD 3만 닫는다. 처리계는 그 EOF를 중지로 보고 관찰한 앞부분을 게시한 뒤 0으로 끝난다.
+// go 직전에 닫혀도 소스 목록을 승인했으므로 성립한 세션이다. 확장은 두 질의 관례 모두에서 이 기록을 중단 기록으로 알아보고,
+// 이전 확장은 형식 밖으로 보고 열지 않는다.
+test("stopping a recorded linked session at a breakpoint or before go leaves an interrupted recording", async t => {
+  const state = freshState(t);
+  const exec = promisify(execFile);
+  const options = { env: { ...process.env, XDG_STATE_HOME: state }, timeout: 10000, maxBuffer: 8192 };
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "salus old extension "));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const legacy = path.join(directory, "replay-profiles.cjs");
+  const old = spawnSync("git", ["-C", repo, "show", BEFORE_DEBUG_RECORD + ":editors/vscode/src/replay-profiles.cjs"]);
+  if (old.status === 0) fs.writeFileSync(legacy, old.stdout);
+  for (const cut of ["breakpoint", "before go"]) {
+    let child;
+    const c = new Client(t, null, { files: recordedTree(), entry: "app.sal", state, input: "synthetic-long\n", onSpawn: spawned => {
+      child = spawned;
+      if (cut !== "before go") return;
+      const commands = spawned.stdio[3];
+      const write = commands.write.bind(commands);
+      commands.write = (chunk, ...rest) => {
+        if (!/(^|\n)go\n/.test(String(chunk))) return write(chunk, ...rest);
+        commands.end();
+        return true;
+      };
+    } });
+    const record = path.join(c.directory, cut + ".salrec");
+    await startLinked(c, cut === "breakpoint" ? { "ward/right.sal": [{ line: 4 }] } : {}, { recordFile: record });
+    if (cut === "breakpoint") {
+      await c.event("stopped");
+      await c.request("disconnect", { terminateDebuggee: true });
+    }
+    await c.event("terminated");
+    await closed(child);
+    assert.deepEqual([child.exitCode, child.signalCode], [0, null], cut + ": " + c.stderr);
+    assert.equal(c.stdout, cut === "breakpoint" ? "read 14\n20\n" : "", cut);
+    assert.ok(!c.stderr.includes("E_RUNTIME"), cut);
+    const expected = { ...STORED, input: cut === "breakpoint" ? "external" : "empty", events: cut === "breakpoint" ? 1 : 0,
+      debugger: false, replayable: false, interrupted: true, reloads: [] };
+    for (const extra of [[], ["--debug-sources", "1"]]) assert.deepEqual(recordInfo(record, state, extra), expected, cut);
+    assert.equal((await readRecordingInfo(exec, binary, record, options)).mode, "interrupted", cut);
+    assert.equal(recordingMode(expected, false), "interrupted");
+    if (fs.existsSync(legacy)) {
+      const { recordingMode: oldMode } = require(legacy);
+      assert.equal(oldMode(expected, true), undefined, cut);
+      assert.equal(oldMode(expected, false), undefined, cut);
+    }
+  }
+});
+
+test("a destination that appears during a recorded session is never replaced and the adapter reports the unsaved recording", async t => {
+  const state = freshState(t);
+  const c = new Client(t, null, { files: recordedTree(), entry: "app.sal", state, input: "synthetic\n" });
+  const record = path.join(c.directory, "경합.salrec");
+  await startLinked(c, { "ward/right.sal": [{ line: 4 }] }, { recordFile: record });
+  await c.event("stopped");
+  fs.writeFileSync(record, "winner");
+  fs.chmodSync(record, 0o640);
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  // 프로그램은 ward.right에서 패닉했지만 기록을 게시하지 못했으므로 2로 끝나고, 이긴 파일은 바이트·권한 그대로다.
+  assert.equal(c.history.find(m => m.event === "exited").body.exitCode, 2);
+  assert.equal(c.stdout, "read 9\n40\n");
+  assert.match(c.stderr, /salus: recording already exists; choose a new filename\n$/);
+  const notice = c.history.find(m => m.event === "output" && /실행 기록을 저장하지 못했습니다\(종료 코드 2\)/.test(m.body.output));
+  assert.equal(notice?.body.category, "important");
+  assert.ok(!said(c, /저장했습니다|Salus 프로그램이 끝났습니다/));
+  assert.deepEqual([fs.readFileSync(record, "utf8"), fs.statSync(record).mode & 0o777], ["winner", 0o640]);
+  // 이미 있는 목적지는 프로그램 효과 전에 거부하므로 launch가 실패한다. 정지·종료 코드 이벤트와 출력이 없다.
+  // 거부한 자식은 stdin을 읽지 않으므로 입력 없이 EOF만 준다.
+  const d = new Client(t, null, { files: recordedTree(), entry: "app.sal", state });
+  await d.request("initialize", { adapterID: "salus", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path" });
+  const launch = d.raw("launch", { program: d.program, recordFile: record });
+  await d.event("initialized");
+  await d.request("configurationDone");
+  const refused = await launch;
+  assert.equal(refused.success, false);
+  assert.match(refused.message, /기록하는 디버그 세션을 시작하지 못했습니다.*기록은 저장하지 않았습니다/);
+  await d.event("terminated");
+  assert.ok(!d.history.some(m => m.event === "stopped" || m.event === "exited"));
+  assert.deepEqual([d.stdout, d.stderr], ["", "salus: recording already exists; choose a new filename\n"]);
+  assert.equal(fs.readFileSync(record, "utf8"), "winner");
+});
+
+// 기록하는 연결 세션이 io::read_line()에서 프로그램 입력을 기다리는 동안의 Stop이다. 어댑터는 명령 채널(FD 3)만 닫고,
+// 처리계는 그 EOF를 직접 보고 기다리던 입력을 더 읽지 않은 채 중단 기록을 게시해 강제 종료(GRACE 뒤 SIGKILL) 전에 0으로
+// 끝난다. 명령 채널이 열린 채 프로그램 입력만 끝나면 이전처럼 그 입력의 EOF로 끝까지 실행한다.
+const waitingTree = () => ({
+  "app.sal": "module waiting;\nimport care.reply;\nfn main() -> i32 {\n    io::println(\"waiting\");\n" +
+    "    let line = io::read_line();\n    io::println(line);\n    trace::audit(\"finished\");\n    io::println(\"after\");\n" +
+    "    reply::code(text::byte_len(line))\n}\n",
+  "care/reply.sal": "module care.reply;\nexport fn code(n: i32) -> i32 {\n    100 / (n - 5) - 25\n}\n"
+});
+async function eventually(label, condition) {
+  for (const deadline = Date.now() + 7000; !condition();) {
+    if (Date.now() > deadline) throw new Error("Timed out waiting for " + label);
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
+
+test("Stop while a recorded linked program waits for input publishes the interrupted recording without SIGKILL", async t => {
+  const state = freshState(t);
+  for (const plan of ["stop", "stop then late input", "program input EOF"]) {
+    const c = new Client(t, null, { files: waitingTree(), entry: "app.sal", state, input: null });
+    const record = path.join(c.directory, plan.replace(/ /g, "-") + ".salrec");
+    await startLinked(c, {}, { recordFile: record });
+    c.child.stdin.on("error", () => {});
+    await eventually("the program prompt", () => c.stdout === "waiting\n");
+    const started = Date.now();
+    if (plan === "program input EOF") c.child.stdin.end("half");
+    else {
+      await c.request("disconnect", { terminateDebuggee: true });
+      if (plan === "stop then late input") setTimeout(() => { if (c.child.stdin.writable) c.child.stdin.write("LATE\n"); }, 300);
+    }
+    await c.event("terminated");
+    await closed(c.child);
+    assert.deepEqual([c.child.exitCode, c.child.signalCode], [0, null], plan + ": " + c.stderr);
+    if (plan === "program input EOF") {
+      assert.equal(c.stdout, "waiting\nhalf\nafter\n");
+      assert.match(c.stderr, /audit:finished\n/);
+      assert.deepEqual(recordInfo(record, state), { ...STORED, sources: 2, input: "external", events: 0, debugger: false });
+      continue;
+    }
+    assert.ok(Date.now() - started < 1500, plan + " waited for the forced stop");
+    await new Promise(resolve => setTimeout(resolve, 400));
+    assert.equal(c.stdout, "waiting\n", plan);
+    assert.doesNotMatch(c.stderr, /audit:finished|E_RUNTIME/, plan);
+    assert.deepEqual(recordInfo(record, state), { ...STORED, sources: 2, input: "empty", events: 0, debugger: false, replayable: false,
+      interrupted: true, reloads: [] }, plan);
+  }
 });

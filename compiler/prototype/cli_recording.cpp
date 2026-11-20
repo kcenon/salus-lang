@@ -7,6 +7,7 @@
 #include <exception>
 #include <functional>
 #include <iostream>
+#include <optional>
 #include <sstream>
 
 namespace salus::cli {
@@ -54,7 +55,14 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
     std::ifstream fixture;
     std::istringstream replay_input;
     std::istream* input = &std::cin;
+    // 기록하는 편집기 세션은 표준 입력을 직접 읽어, 입력을 기다리는 동안 편집기의 중지(명령 채널 EOF)도 본다(mir.hpp).
+    std::optional<mir::EditorInput> controlled;
     coop::ScheduleTape tape;
+    // 새 기록은 목적지 검사, 세션 성립, 게시의 세 단계다. 성립 전에 끝난 세션은 기록하지 않는다. 연결한 프로그램의
+    // 편집기 세션은 클라이언트가 소스 목록 판 1을 승인해야 성립하므로, 그때(프로그램 효과보다 먼저) 키를 준비한다.
+    // 승인하지 않는 이전 클라이언트에는 기록 파일도 키도 만들지 않는다. 그 밖의 세션은 이전처럼 시작 전에 준비한다.
+    const bool negotiated = !playback && debug && editor && files.size() > 1;
+    bool established = !negotiated;
     if (playback) {
         options.child_first = r.child_first;
         options.newest_first = r.newest_first;
@@ -65,8 +73,9 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
         if (input_file) {
             if (!open_binary(fixture, *input_file)) throw replay::RecordError("cannot read program input file");
             input = &fixture;
-        }
-        replay::prepare_recording(*destination);
+        } else if (debug && editor) controlled.emplace();
+        if (negotiated) replay::prepare_destination(*destination);
+        else replay::prepare_recording(*destination);
         r.source_path = std::filesystem::absolute(path).string();
         // 파일이 하나면 modules::digest는 source_digest와 같으므로 v1 기록의 지문은 이전 판과 같다.
         r.identity.source = modules::digest(files);
@@ -77,9 +86,11 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
         r.mir = mir;
     }
 
-    replay::CaptureInput capture(input->rdbuf());
+    replay::CaptureInput capture(controlled ? &*controlled : input->rdbuf());
     std::istream observed(&capture);
     observed.tie(&std::cout); // 프로그램이 입력을 기다리며 블록되기 전에 대화형 프롬프트가 보인다.
+    // 입력을 기다리다 끝난 세션의 예외를 getline이 입력 오류로 바꾸지 않고 그대로 내보낸다. 소비한 바이트는 이미 캡처했다.
+    if (controlled) observed.exceptions(std::ios::badbit);
     options.input = &observed;
     options.tape = &tape;
     std::optional<int> result;
@@ -96,6 +107,10 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
             result != r.result)
             throw replay::RecordError("replay input consumption or outcome differs from the recording");
     };
+    const auto establish = [&] {
+        replay::prepare_recording(*destination);
+        established = true;
+    };
     try {
         if (mir) {
             auto module = lower_linked(program, files, debug);
@@ -103,9 +118,18 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
             if (debug) {
                 if (!mir::debug(module, program, files, editor, std::cout, std::cerr, hits, options, &result,
                                 playback != nullptr, playback ? nullptr : &r.reloads,
-                                playback ? std::function<void()>(settle) : std::function<void()>{})) {
+                                playback ? std::function<void()>(settle) : std::function<void()>{},
+                                negotiated ? std::function<void()>(establish) : std::function<void()>{},
+                                controlled ? &*controlled : nullptr)) {
                     // 재생은 읽기 전용이다. 끝내지 않은 나머지 사건과 결과는 확인하지 않았고 기록도 바꾸지 않는다.
                     if (playback) return;
+                    if (!established) {
+                        // 프로그램을 시작하지 않았으므로 효과·입력이 없다. 이전 디버그 세션의 종료와 같이 0으로 끝낸다.
+                        std::cerr << "salus: no recording was saved: the editor closed the debug session before "
+                                     "accepting linked source table 1\n";
+                        return;
+                    }
+                    // 끝나기 전에 멈춘 세션이다. 관찰한 사건과 소비한 입력의 앞부분만 남기고 결과는 쓰지 않는다.
                     r.interrupted = true;
                 }
             } else result = mir::run(module, std::cout, std::cerr, hits, options);

@@ -36,14 +36,27 @@ const validReportPath = (value, encoding) => typeof value === "string" && value.
 //              replay --debug --editor로 첫 문장에서 멈춘 디버거를 연다.
 //   "reloaded" 핫 리로드했거나 중도 종료한 v1 세션. 결정적 재생에서 제외한다.
 //   "run"      협상하지 않은 --info(이전 CLI)가 "debugger":false로 알린 v2 기록. 디버거 없이(noDebug) 작업 터미널에서 재생한다.
-// negotiated는 협상 질의의 응답인지다. 각 질의는 자기 값만 받는다. 이전 질의의 true나 협상 질의의 false는 다른
-// 의미일 수 있으므로 열지 않는다. 메타데이터에는 경로·모듈 이름·입력 원문이 없으므로 소스나 입력 파일이 없어도 판단한다.
+//   "interrupted" 프로그램이 끝나기 전에 멈춘 v2 MIR 디버그 세션(debug --record). 관찰한 앞부분만 담겨 재생하지 않는다.
+//              두 질의 모두 "debugger":false, "replayable":false, "interrupted":true, "reloads":[]다.
+// negotiated는 협상 질의의 응답인지다. 완주한 v2에서 각 질의는 자기 값만 받는다. 이전 질의의 true나 협상 질의의 false는
+// 다른 의미일 수 있으므로 열지 않는다. 메타데이터에는 경로·모듈 이름·입력 원문이 없으므로 소스나 입력 파일이 없어도 판단한다.
+// 이 판보다 이전의 확장은 중단한 v2를 형식 밖(undefined)으로 보고 열지 않는다.
 function recordingMode(info, negotiated = false) {
   if (!info || typeof info !== "object" || !["external", "embedded", "empty"].includes(info.input)) return undefined;
   if (info.version === 1) return info.replayable === false ? "reloaded" : "debug";
-  const linked = info.version === 2 && info.debugger === negotiated && Number.isInteger(info.sources) && info.sources >= 2 &&
-    info.replayable === undefined && ["ast", "mir"].includes(info.engine) && Number.isInteger(info.events) && info.events >= 0;
-  return linked ? (negotiated ? "debug" : "run") : undefined;
+  const linked = info.version === 2 && Number.isInteger(info.sources) && info.sources >= 2 &&
+    ["ast", "mir"].includes(info.engine) && Number.isInteger(info.events) && info.events >= 0;
+  if (!linked) return undefined;
+  if (info.replayable === false) {
+    const stopped = info.engine === "mir" && info.debugger === false && info.interrupted === true &&
+      Array.isArray(info.reloads) && info.reloads.length === 0;
+    return stopped ? "interrupted" : undefined;
+  }
+  // 완주한 v2의 응답에는 중단·교체 필드가 없다(세 판의 실제 CLI 모두). 하나라도 있으면 replayable 없이 모순된 응답이므로
+  // 다른 질의로 다시 묻지 않고 열지 않는다. 그 밖의 모르는 필드는 앞으로의 확장을 위해 무시한다.
+  if (info.replayable !== undefined || info.interrupted !== undefined || info.reloads !== undefined ||
+      info.debugger !== negotiated) return undefined;
+  return negotiated ? "debug" : "run";
 }
 
 // 협상 질의를 모르는 이전 CLI의 거부다. 그 CLI는 기록을 열기 전에 옵션 문법만으로 종료 코드 2, 빈 표준 출력과

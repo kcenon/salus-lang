@@ -10,6 +10,7 @@
 #include <iosfwd>
 #include <limits>
 #include <stdexcept>
+#include <streambuf>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -223,10 +224,30 @@ std::optional<int> run(const Module& module, std::ostream& out, std::ostream& au
 // 정상 완료 시 true를, 클라이언트가 세션을 끝내면 false를 반환한다.
 // settle은 프로그램이 정상 반환한 뒤(*result를 채운 뒤) 완료 알림보다 먼저 부른다. 재생은 여기서 남은 스케줄 사건과
 // 소비한 입력·결과를 기록과 대조하며, 다르면 예외로 끝내 터미널의 [program finished]를 쓰지 않는다.
+// establish는 연결한 프로그램의 편집기 세션이 소스 목록 판 1을 승인하고 그 목록을 모두 받은 때, 프로그램보다 먼저 한 번
+// 부른다(그 전에 채널이 닫히거나 승인 없이 go가 오면 부르지 않는다). 기록하는 세션은 여기서 키를 준비하며, 던진
+// 예외는 프로그램을 시작하지 않고 그대로 나간다. 터미널과 단일 소스 편집기에서는 부르지 않는다.
+// input이 있으면 편집기 세션이 그 버퍼의 기다림(EditorInput::await)을 맡아, 프로그램이 입력을 기다리는 동안에도
+// 명령 채널이 닫힌 것을 보고 세션을 끝낸다. 터미널 세션에서는 쓰지 않는다.
+class EditorInput;
 bool debug(const Module& module, const salus::Program& program, const std::vector<modules::File>& files, bool editor,
            std::ostream& out, std::ostream& audit, std::ostream* hits, const RunOptions& options,
            std::optional<int>* result = nullptr, bool playback = false, std::vector<ReloadPoint>* reloads = nullptr,
-           const std::function<void()>& settle = {});
+           const std::function<void()>& settle = {}, const std::function<void()>& establish = {},
+           EditorInput* input = nullptr);
+
+// 기록하는 편집기 세션(debug --record --editor)의 프로그램 입력이다. 표준 입력(디스크립터 0)을 직접 한 덩어리씩 읽는다.
+// 이미 읽어 둔 바이트가 남아 있으면 그대로 내주고, 새로 읽으려면 기다려야 할 때만 await를 먼저 부른다. 편집기 세션은
+// 그동안 명령 채널(디스크립터 3)도 지켜보며, 그 채널이 닫힌 것을 먼저 보면 입력을 더 읽지 않고 세션 종료 예외를 던진다
+// (명령은 버리지 않고 쌓아 둔다). 이 버퍼를 읽는 istream은 badbit 예외를 켜야 그 종료가 입력 오류(E_RUNTIME)로 바뀌지
+// 않고 그대로 나간다. 실제 입력의 EOF(빈 줄·줄 끝 없는 마지막 줄 포함)는 이전처럼 EOF다.
+class EditorInput : public std::streambuf {
+public:
+    std::function<void()> await; // 디스크립터 0을 읽을 수 있게 되면(EOF 포함) 돌아온다.
+private:
+    int_type underflow() override;
+    char buffer_[4096];
+};
 // --editor용으로 디스크립터 3(읽기 가능)과 4(쓰기 가능)가 열려 있으면 true이다.
 bool editor_channels_open();
 void emit_llvm(const Module& module, const std::string& source, std::ostream& ir,

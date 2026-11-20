@@ -111,12 +111,16 @@ Byte* data(std::string& s) { return reinterpret_cast<Byte*>(s.data()); }
 
 } // namespace
 
-void prepare_recording(const fs::path& path) {
+void prepare_destination(const fs::path& path) {
     struct stat st{};
     const auto parent = path.has_parent_path() ? path.parent_path() : fs::path(".");
     if (lstat(path.c_str(), &st) == 0) throw RecordError("recording already exists; choose a new filename");
     if (errno != ENOENT || access(parent.c_str(), W_OK | X_OK) < 0 || !fs::is_directory(parent))
         throw RecordError("cannot write in the recording directory");
+}
+
+void prepare_recording(const fs::path& path) {
+    prepare_destination(path);
     LocalKey key;
     key_bytes(key.bytes, true);
 }
@@ -166,7 +170,8 @@ Recording load_recording(const fs::path& path) {
 }
 
 #else
-void prepare_recording(const fs::path&) { throw RecordError("recording requires macOS or Linux"); }
+void prepare_destination(const fs::path&) { throw RecordError("recording requires macOS or Linux"); }
+void prepare_recording(const fs::path& path) { prepare_destination(path); }
 void save_recording(const fs::path& path, const Recording&) { prepare_recording(path); }
 Recording load_recording(const fs::path&) { throw RecordError("replay requires macOS or Linux"); }
 #endif
