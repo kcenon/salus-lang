@@ -1,0 +1,1076 @@
+"""examples/의 모든 파일과 tests/ 아래 P0 픽스처의 현재 동작을 표로 고정한다.
+
+사례마다 입력(대상 경로·인수·표준 입력)과 기대 출력(종료 코드·stdout·stderr 전체)을 손으로 적은 리터럴로 둔다.
+기대값은 예제의 주석과 docs/usage.md에 적힌 값과 대조해 적었다. 다른 시험(tools/verify.py,
+tests/prototype/test_cli.py)이 행·열·바이트를 고정하므로 이 시험은 예제 파일을 읽기만 한다.
+
+실행: python3 -IB tests/prototype/test_examples.py [컴파일러 경로]
+모든 명령은 저장소 루트를 작업 디렉터리로 하고 대상은 루트 기준 상대 경로로 준다. 그래서 단일 파일의 진단은
+`examples/...` 상대 경로를 쓰고, .salproj로 연 실행과 project·verify의 출력은 절대 경로를 쓴다.
+절대 경로는 기대값에서 `$ROOT`로 적고 실행할 때 저장소의 실제 경로로 바꾼다. JSON 문자열 값 안에서는 `$JSON_ROOT`로 적고
+salus의 JSON 규칙(json_text)대로 이스케이프한 경로로 바꾼다. 두 자리표시자는 원본에서 한 번에 바꾼다(expand).
+"""
+import contextlib
+import difflib
+import fnmatch
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import NamedTuple, Optional, Tuple
+
+ROOT = Path(__file__).resolve().parents[2]
+BINARY = ROOT / "compiler/prototype/build/salus"
+EXAMPLES = ROOT / "examples"
+Outcome = Tuple[int, str, str]  # (종료 코드, stdout, stderr). $ROOT는 저장소 절대 경로로 바뀐다.
+QUIET: Outcome = (0, "", "")
+ENGINES = ("ast", "mir", "native")  # run, run --engine mir, build -o EXE 뒤 EXE 실행
+STATIC = ("check", "run", "run --engine mir", "build")
+
+# ----- 목록 ---------------------------------------------------------------------------------------
+# examples/ 아래의 모든 파일(examples/ 기준 상대 경로)과 역할이다. 파일이 생기거나 사라지면 test_inventory가 실패한다.
+#   run          main이 있는 시작 소스. RUNS에서 세 엔진으로 실행한다.
+#   library      다른 소스가 가져오는 모듈. LIBRARIES에서 프로젝트 뿌리로 검사한다.
+#   project      .salproj. PROJECT_COMMANDS에서 project·verify·test를 실행한다.
+#   requirements .salproj가 가리키는 요구사항 ID 목록. project 출력과 verify 결과로 확인한다.
+#   design       제품용 언어 설계 예제. 시제품은 아직 문법을 받지 않으므로 REJECTS에서 현재 진단을 고정한다.
+INVENTORY = {
+    "arrays.sal": "run",
+    "atomic.sal": "run",
+    "batch_latency.sal": "run",
+    "branches.sal": "run",
+    "channel.sal": "run",
+    "cleanup_panic.sal": "run",
+    "contracts.sal": "run",
+    "cpu_jobs.sal": "run",
+    "enum.sal": "run",
+    "fibonacci.sal": "run",
+    "guards.sal": "run",
+    "hello.sal": "run",
+    "infusion_rate.sal": "design",
+    "integers.sal": "run",
+    "logic.sal": "run",
+    "loops.sal": "run",
+    "lost_update.sal": "run",
+    "match.sal": "run",
+    "pattern_bindings.sal": "run",
+    "prototype.sal": "run",
+    "radiology_gateway.sal": "design",
+    "reply_balance.sal": "run",
+    "string_patterns.sal": "run",
+    "temperature.sal": "run",
+    "timeout.sal": "run",
+    "traceability.sal": "run",
+    "viewer_4panel.sal": "design",
+    "windowed_jobs.sal": "run",
+    "traceability.salproj": "project",
+    "traceability.requirements.txt": "requirements",
+    "modules/app.sal": "run",
+    "modules/dose/limit.sal": "library",
+    "modules/dose/order.sal": "library",
+    "modules/dose/pump.sal": "library",
+    "modules/dose/rate.sal": "library",
+    "modules/dose/round.sal": "library",
+    "modules/infusion.salproj": "project",
+    "modules/infusion.requirements.txt": "requirements",
+    "bag_timer/main.sal": "run",
+    "bag_timer/pump/bag.sal": "library",
+    "bag_timer/pump/settings.sal": "library",
+    "bag_timer/bag_timer.salproj": "project",
+}
+TOP_LEVEL_SAL = 28  # examples/ 바로 아래의 .sal 수(실행 25, 설계 3)
+
+# ----- 실행 가능한 예제 -----------------------------------------------------------------------------
+
+
+class Run(NamedTuple):
+    id: str
+    pins: str                            # 무엇을 고정하는가
+    basis: str                           # 근거(파일#절 또는 파일:행)
+    target: str                          # 저장소 루트 기준 경로(.sal 또는 .salproj)
+    expect: Outcome                      # engines 모두에서 같아야 하는 결과
+    stdin: bytes = b""                   # 세 엔진에 같은 바이트를 표준 입력으로 준다.
+    flags: Tuple[str, ...] = ()          # run과 build에 똑같이 주는 스케줄·추적 옵션
+    native_args: Tuple[str, ...] = ()    # 빌드한 실행 파일에만 주는 인수(태스크 실행 파일의 워커 옵션)
+    merged: Optional[str] = None         # stderr를 stdout에 합친 스트림(2>&1). 출력과 감사·추적의 순서를 고정한다.
+    engines: Tuple[str, ...] = ENGINES   # 이 행을 대조할 엔진. 기본은 세 엔진 동등성이다.
+    partial: str = ""                    # engines가 세 엔진 전부가 아닐 때 나머지 엔진을 빼는 이유(test_run_engine_selection)
+
+
+APP_STDOUT = ("250 mL over 120 min\n125 mL/h\nwithin the pump limit\n25\naccepted at 125 mL/h\n"
+              "1000 mL/h exceeds 500 mL/h\nnothing to infuse\n17\ntrue\nsegments 125, 1000 mL/h\n"
+              "pressure 40, 90 at tick 4\nhigh pressure 1\ntrue\n")
+# 2>&1로 합치면 센서 소멸자의 감사 두 줄은 구간 속도 출력 뒤, 압력 출력 앞이다. 각 센서 태스크가 값을 보내고 끝날 때 해제된다.
+APP_MERGED = ("250 mL over 120 min\n125 mL/h\nwithin the pump limit\n25\naccepted at 125 mL/h\n"
+              "1000 mL/h exceeds 500 mL/h\nnothing to infuse\n17\ntrue\nsegments 125, 1000 mL/h\n"
+              "audit:sensor 1 stopped\naudit:sensor 4 stopped\n"
+              "pressure 40, 90 at tick 4\nhigh pressure 1\ntrue\n")
+LOST_UPDATE_PATH = "v1.0/2.0/3.0/3.1/2.1/2.2/2.2/2"  # docs/usage.md의 schedule_path와 같은 토큰이다.
+ATOMIC_ZERO_PATH = "v1.0/2.0/3.0/3.1/2.2/2.2/2"       # atomic 탐색 보고서가 반환값 0에 준 재현 경로다.
+# 엔진을 일부만 쓰는 행의 이유(Run.partial)
+NO_NATIVE_EXPLORE = "스케줄 탐색(--explore-schedules)은 run의 옵션이다. 빌드한 실행 파일에는 탐색이 없어 AST·MIR만 대조한다"
+NATIVE_WORKERS = "워커 수·워커 순서 옵션은 빌드한 태스크 실행 파일의 실행 인수다. AST·MIR에는 워커 풀이 없어 네이티브만 대조한다"
+
+RUNS = (
+    Run("arrays", "첨자 0과 len()-1로 양 끝 원소를 단위와 함께 읽는다",
+        "examples/arrays.sal:12-13,24-25; docs/usage.md#고정-길이-배열에서-원소-읽기",
+        "examples/arrays.sal", (0, "5 mg\n9 mg\n", "")),
+    Run("atomic-quiet", "추적을 끄면 원자 예제는 출력 없이 종료 코드 0이다(반환값은 종료 코드가 아니다)",
+        "docs/usage.md#원자적-읽기의-반환값-확인하기 (추적을 끄면 출력이 없다)",
+        "examples/atomic.sal", QUIET),
+    Run("atomic-store-first", "store-first에서는 쓰기 뒤에 읽어 main이 1을 돌려준다",
+        "docs/usage.md#원자적-읽기의-반환값-확인하기 (store-first → result i32:1)",
+        "examples/atomic.sal", (0, "", "result i32:1\n"), flags=("--schedule", "store-first", "--trace-result")),
+    Run("atomic-load-first", "load-first에서는 쓰기 전에 읽어 main이 0을 돌려준다",
+        "docs/usage.md#원자적-읽기의-반환값-확인하기 (load-first → result i32:0)",
+        "examples/atomic.sal", (0, "", "result i32:0\n"), flags=("--schedule", "load-first", "--trace-result")),
+    Run("atomic-explore", "한도를 넓힌 탐색은 280개 경로를 모두 실행해 반환값 0과 1을 각각 재현 경로와 함께 보고한다",
+        "docs/usage.md#태스크-스케줄을-탐색하고-실패를-재현하기 (280개 경로에서 반환값 0과 1)",
+        "examples/atomic.sal",
+        (0, '{"status":"complete","runs":280,"maxSchedules":500,"maxDepth":64,"runLimit":false,"depthLimit":false,'
+            '"outcomes":[{"result":0,"runs":177,"schedulePath":"' + ATOMIC_ZERO_PATH + '"},'
+            '{"result":1,"runs":103,"schedulePath":"v1"}]}\n', ""),
+        flags=("--explore-schedules", "--max-schedules", "500", "--schedule-depth", "64"), engines=("ast", "mir"),
+        partial=NO_NATIVE_EXPLORE),
+    Run("atomic-zero-path", "보고서가 반환값 0에 준 경로를 고정하면 세 엔진이 0을 돌려준다",
+        "docs/usage.md#태스크-스케줄을-탐색하고-실패를-재현하기 (outcomes에 반환값별 재현 경로)",
+        "examples/atomic.sal", (0, "", "result i32:0\n"), flags=("--schedule-path", ATOMIC_ZERO_PATH, "--trace-result")),
+    Run("batch-latency", "var 누산기가 ms 단위를 유지하고 한도 이상 샘플을 센다",
+        "examples/batch_latency.sal:22,40-41; docs/usage.md#var로-배치의-지연-시간-집계하기",
+        "examples/batch_latency.sal", (0, "total 600 ms, slow 2\n", "")),
+    Run("branches", "함수 안의 출력이 끝난 뒤 반환값을 보간한다. 0은 else 경로다",
+        "examples/branches.sal:19-20; docs/usage.md#조건에-따라-다른-값-반환하기",
+        "examples/branches.sal", (0, "then\nreturn=1\nelse\nreturn=-1\n", "")),
+    Run("channel-sender-first", "sender-first에서는 자식이 먼저 보내고 끝난 뒤 부모가 바로 받는다(await-ready)",
+        "docs/usage.md#채널의-수신-순서-확인하기 (표의 sender-first 행)",
+        "examples/channel.sal",
+        (0, "7\n", "task=0 spawn child=1\ntask=1 await-ready op=send\ntask=1 send\ntask=1 finish\n"
+                   "task=0 await-ready op=receive\ntask=0 receive\ntask=0 await-ready op=join\ntask=0 join\n"
+                   "task=0 finish\n"),
+        flags=("--schedule", "sender-first", "--trace-tasks")),
+    Run("channel-receiver-first", "receiver-first에서는 부모가 먼저 대기하고 자식의 송신에 깨어난다(await-suspend)",
+        "docs/usage.md#채널의-수신-순서-확인하기 (표의 receiver-first 행)",
+        "examples/channel.sal",
+        (0, "7\n", "task=0 spawn child=1\ntask=0 await-suspend op=receive\ntask=1 await-ready op=send\n"
+                   "task=1 send\ntask=0 wake op=receive\ntask=1 finish\ntask=0 receive\n"
+                   "task=0 await-ready op=join\ntask=0 join\ntask=0 finish\n"),
+        flags=("--schedule", "receiver-first", "--trace-tasks")),
+    Run("cleanup-panic-two-beds", "환자 2명이면 나중에 만든 night부터 소멸자가 감사를 남기고 정상 종료한다",
+        "examples/cleanup_panic.sal:7-10; docs/usage.md:1411",
+        "examples/cleanup_panic.sal",
+        (0, "night patients 2\n", "audit:close night\naudit:night checks per patient 6\naudit:close day\n"
+                                  "audit:day checks per patient 4\n"),
+        stdin=b"bed 1\nbed 2\n",
+        merged="night patients 2\naudit:close night\naudit:night checks per patient 6\naudit:close day\n"
+               "audit:day checks per patient 4\n"),
+    Run("cleanup-panic-empty", "빈 입력에서는 단언 실패의 되감기 중 소멸자가 0으로 나눠 이중 패닉으로 멈추고 day는 해제하지 않는다",
+        "examples/cleanup_panic.sal:11-13,25; docs/usage.md:1411",
+        "examples/cleanup_panic.sal",
+        (1, "night patients 0\n", "audit:close night\nexamples/cleanup_panic.sal:25:30: [E_RUNTIME] double panic "
+                                  "while unwinding: i32 division by zero\n")),
+    Run("contracts", "pre·post·assert를 모두 통과한 차이 4를 출력한다",
+        "examples/contracts.sal:11,23-24; docs/usage.md#함수에-계약-붙이기",
+        "examples/contracts.sal", (0, "4\n", "")),
+    Run("cpu-jobs", "추적 없이 실행하면 채널 보정값을 더한 타일 합계 한 줄만 쓴다",
+        "examples/cpu_jobs.sal:41-42; docs/usage.md#cpu-잡의-우선순위와-결과-확인하기",
+        "examples/cpu_jobs.sal", (0, "tiles 10, 100, adjusted 115\n", "")),
+    Run("cpu-jobs-receiver-first", "기본 스케줄에서는 부모가 수신을 기다린 뒤 High 잡이 Low보다 먼저 시작하고, 결과는 제출 순서로 회수한다",
+        "examples/cpu_jobs.sal:22,42-43; docs/usage.md#cpu-잡의-우선순위와-결과-확인하기",
+        "examples/cpu_jobs.sal",
+        (0, "tiles 10, 100, adjusted 115\n",
+         "task=0 spawn child=1\ntask=0 spawn-job child=2\ntask=0 spawn-job child=3\ntask=0 await-suspend op=receive\n"
+         "task=1 await-suspend op=sleep\ntask=1 timer op=sleep tick=2\ntask=3 job-start priority=High\n"
+         "task=3 finish\ntask=2 job-start priority=Low\ntask=2 finish\nclock tick=2\ntask=1 wake op=sleep\n"
+         "task=1 await-ready op=send\ntask=1 send\ntask=0 wake op=receive\ntask=1 finish\ntask=0 receive\n"
+         "task=0 await-ready op=collect\ntask=0 collect child=2\ntask=0 await-ready op=collect\n"
+         "task=0 collect child=3\ntask=0 await-ready op=join\ntask=0 join\ntask=0 finish\n"),
+        flags=("--schedule", "receiver-first", "--trace-tasks")),
+    Run("cpu-jobs-sender-first", "sender-first에서는 각 잡이 다음 제출 전에 시작하므로 Low가 High보다 먼저 시작한다",
+        "examples/cpu_jobs.sal:22; docs/usage.md#태스크-실행-파일의-스케줄과-워커-수",
+        "examples/cpu_jobs.sal",
+        (0, "tiles 10, 100, adjusted 115\n",
+         "task=0 spawn child=1\ntask=1 await-suspend op=sleep\ntask=1 timer op=sleep tick=2\n"
+         "task=0 spawn-job child=2\ntask=2 job-start priority=Low\ntask=2 finish\ntask=0 spawn-job child=3\n"
+         "task=3 job-start priority=High\ntask=3 finish\ntask=0 await-suspend op=receive\nclock tick=2\n"
+         "task=1 wake op=sleep\ntask=1 await-ready op=send\ntask=1 send\ntask=0 wake op=receive\ntask=1 finish\n"
+         "task=0 receive\ntask=0 await-ready op=collect\ntask=0 collect child=2\ntask=0 await-ready op=collect\n"
+         "task=0 collect child=3\ntask=0 await-ready op=join\ntask=0 join\ntask=0 finish\n"),
+        flags=("--schedule", "sender-first", "--trace-tasks")),
+    Run("cpu-jobs-two-workers", "네이티브 워커 2개로 실행해도 결과는 제출 순서라 같은 줄이다",
+        "examples/cpu_jobs.sal:46; docs/usage.md#네이티브-워커-풀로-잡-실행하기",
+        "examples/cpu_jobs.sal", (0, "tiles 10, 100, adjusted 115\n", ""),
+        native_args=("--job-workers", "2"), engines=("native",), partial=NATIVE_WORKERS),
+    Run("cpu-jobs-high-only-worker", "High만 받는 워커 하나로는 Low 잡을 받을 워커가 없어 제출 위치(20:11)에서 실패한다",
+        "examples/cpu_jobs.sal:46; docs/usage.md:1475",
+        "examples/cpu_jobs.sal",
+        (1, "", "examples/cpu_jobs.sal:20:11: [E_RUNTIME] no native worker accepts CPU job priority Low\n"),
+        native_args=("--job-worker-order", "High"), engines=("native",), partial=NATIVE_WORKERS),
+    Run("enum", "열거형 세 형태의 변형과 가드가 거짓일 때의 다음 분기를 고른다",
+        "examples/enum.sal:20-23,41-42; docs/usage.md#열거형의-변형과-필드-꺼내기",
+        "examples/enum.sal", (0, "idle\nqueued 3\nretry\nheld 7\n", "")),
+    Run("fibonacci", "계약으로 범위를 제한한 재귀가 i32 최댓값 근처의 fib(46)을 계산한다",
+        "examples/fibonacci.sal:30-33,55-56; docs/usage.md#여러-진단을-한-번에-확인하기",
+        "examples/fibonacci.sal", (0, "fib(10) = 55\nfib(46) = 1836311903\n", "")),
+    Run("guards", "이동한 가드는 owner가 해제하고 안쪽 블록의 역순(first, second)으로 감사를 남긴다",
+        "examples/guards.sal:16,21-23; docs/usage.md#구조체의-소유권과-해제-순서-확인하기",
+        "examples/guards.sal", (0, "first\ndone\n", "audit:first\naudit:second\n"),
+        merged="first\naudit:first\naudit:second\ndone\n"),
+    Run("hello", "보간한 인사말 한 줄을 세 엔진이 같은 UTF-8 바이트로 쓴다",
+        "examples/hello.sal:9-12; docs/usage.md#보간한-문자열을-세-실행기에서-출력하기",
+        "examples/hello.sal", (0, "안녕, Salus!\n", "")),
+    Run("integers", "i32 문맥의 나눗셈은 0 방향으로 절삭하고 문맥 없는 숫자식은 f64다",
+        "examples/integers.sal:4-7,18-19; docs/usage.md#부호-있는-32비트-정수로-계산하기",
+        "examples/integers.sal", (0, "-3\n-3.5\n13\n", "")),
+    Run("logic", "&&의 단락 평가로 0 나눗셈을 건너뛴다",
+        "examples/logic.sal:10-12,28-30; docs/usage.md#여러-조건과-단락-평가",
+        "examples/logic.sal", (0, "false\ntrue\nfalse\n", "")),
+    Run("loops-replies", "빈 줄(CRLF 포함)은 건너뛰고 STOP에서 멈춰 뒤의 OK를 읽지 않는다",
+        "examples/loops.sal:51-52; docs/usage.md#while로-여러-줄의-입력-처리하기",
+        "examples/loops.sal", (0, "accepted\nretry\ndone\n", ""), stdin=b"ACK\r\n\nBUSY\nSTOP\nOK\n"),
+    Run("loops-unterminated-tail", "CRLF만 있는 줄을 건너뛰고 줄 끝 없는 마지막 OK까지 읽는다",
+        "examples/loops.sal:53-54", "examples/loops.sal", (0, "accepted\ndone\n", ""), stdin=b"\r\nOK"),
+    Run("loops-empty", "EOF만 있으면 본문 없이 done만 쓴다",
+        "examples/loops.sal:9-12,31", "examples/loops.sal", (0, "done\n", "")),
+    Run("lost-update-default", "기본 스케줄에서는 두 갱신이 겹치지 않아 2를 돌려준다",
+        "examples/lost_update.sal:16-18", "examples/lost_update.sal", (0, "", "result i32:2\n"),
+        flags=("--trace-result",)),
+    Run("lost-update-explore", "스케줄 탐색이 3번째 실행에서 갱신 누락을 찾아 보고서와 단언 진단을 쓴다(네이티브에는 탐색이 없다)",
+        "docs/usage.md#태스크-스케줄을-탐색하고-실패를-재현하기",
+        "examples/lost_update.sal",
+        (1, '{"status":"panic","runs":3,"maxSchedules":256,"maxDepth":8,"runLimit":false,"depthLimit":false,'
+            '"outcomes":[{"result":2,"runs":2,"schedulePath":"v1"}],"failure":{"code":"E_RUNTIME","line":17,'
+            '"column":5,"schedulePath":"' + LOST_UPDATE_PATH + '"}}\n',
+         "examples/lost_update.sal:17:5: [E_RUNTIME] assertion failed\n"),
+        flags=("--explore-schedules",), engines=("ast", "mir"), partial=NO_NATIVE_EXPLORE),
+    Run("lost-update-schedule-path", "보고서의 경로를 고정하면 세 엔진이 같은 단언 실패를 재현한다",
+        "docs/usage.md#태스크-스케줄을-탐색하고-실패를-재현하기; docs/usage.md:1533",
+        "examples/lost_update.sal", (1, "", "examples/lost_update.sal:17:5: [E_RUNTIME] assertion failed\n"),
+        flags=("--schedule-path", LOST_UPDATE_PATH)),
+    Run("match", "범위·|·가드·_ 분기를 위에서 아래로 고른다",
+        "examples/match.sal:14-16,38-39; docs/usage.md#match로-대기열-상태-분류하기",
+        "examples/match.sal", (0, "empty\npaused\nready\n", "")),
+    Run("pattern-bindings", "let … else와 if let으로 두 변형이 공유하는 count를 바인딩한다",
+        "examples/pattern_bindings.sal:23-26,44-45; docs/usage.md#패턴이-맞을-때-변수-바인딩하기",
+        "examples/pattern_bindings.sal", (0, "idle\nready 2\nempty\nreview\n", "")),
+    Run("prototype", "mg 합의 g 환산, RAS→LPS 변환 뒤 거리 0, 보호 식별자 없는 로그를 출력한다",
+        "examples/prototype.sal:22-23; docs/usage.md#빌드하고-예제-실행하기 (1 g, 0 mm, accepted)",
+        "examples/prototype.sal", (0, "1 g\n0 mm\naccepted\n", "")),
+    Run("reply-balance-negative", "END에서 멈추고 (1-2)*100/3을 0 방향으로 버린 -33을 돌려준다. 반환값은 종료 코드가 아니다",
+        "examples/reply_balance.sal:9-11; docs/usage.md:1395 (negative.txt 행)",
+        "examples/reply_balance.sal", (0, "replies 3, total -1\n", "result i32:-33\n"),
+        stdin=b"ACK\r\nNAK\nNAK\nEND\nACK\n", flags=("--trace-result",)),
+    Run("reply-balance-zero", "ACK와 NAK가 상쇄되면 0을 돌려준다",
+        "examples/reply_balance.sal:11; docs/usage.md:1396 (zero.txt 행)",
+        "examples/reply_balance.sal", (0, "replies 2, total 0\n", "result i32:0\n"),
+        stdin=b"ACK\nNAK\nEND\n", flags=("--trace-result",)),
+    Run("reply-balance-ack", "ACK 한 줄은 100을 돌려준다",
+        "examples/reply_balance.sal:11,20", "examples/reply_balance.sal", (0, "replies 1, total 1\n", "result i32:100\n"),
+        stdin=b"ACK\n", flags=("--trace-result",)),
+    Run("reply-balance-none", "응답이 없으면 나눗셈 전에 pre 위치(29:5)에서 계약 위반으로 멈춘다",
+        "examples/reply_balance.sal:11-12; docs/usage.md:1397 (none.txt 행)",
+        "examples/reply_balance.sal",
+        (1, "replies 0, total 0\n", "examples/reply_balance.sal:29:5: [E_RUNTIME] precondition failed in `balance`\n"),
+        stdin=b"END\n", flags=("--trace-result",)),
+    Run("string-patterns", "문자열 리터럴 패턴·가드·대소문자 구분으로 응답을 분류한다",
+        "examples/string_patterns.sal:20-25,43-44; docs/usage.md#문자열-패턴으로-응답-분류하기",
+        "examples/string_patterns.sal", (0, "accepted\nretry\nhold\nunknown\nempty\nskipped\n", "")),
+    Run("temperature", "온도점과 온도 차이를 구별해 출력하고 273.15 K를 0 Cel로 읽는다",
+        "examples/temperature.sal:7-10,22-23; docs/usage.md#절대-온도와-온도-차이-계산하기",
+        "examples/temperature.sal", (0, "25 Cel\n77 [degF]\n5 K\n0 Cel\n", "")),
+    Run("timeout-deadline-first", "기한 3에 스코프를 취소하고 자식 가드를 해제한 뒤 timeout을 쓴다. 자식의 late는 없다",
+        "docs/usage.md#가상-시계로-타임아웃-재현하기 (audit:drop-child, timeout)",
+        "examples/timeout.sal", (0, "timeout\n", "audit:drop-child\n"),
+        flags=("--schedule", "deadline-first"), merged="audit:drop-child\ntimeout\n"),
+    Run("timeout-deadline-first-trace", "clock tick=3의 취소, 가드 감사, timeout 출력, clock tick=5, result unit 순서다",
+        "docs/usage.md#가상-시계로-타임아웃-재현하기 (추적 설명 단락)",
+        "examples/timeout.sal",
+        (0, "timeout\n",
+         "task=0 timer op=deadline tick=3\ntask=0 spawn child=1\ntask=0 await-suspend op=join\n"
+         "task=1 await-suspend op=sleep\ntask=1 timer op=sleep tick=5\nclock tick=3\ntask=0 cancel tick=3\n"
+         "task=0 wake op=join reason=cancel\ntask=1 wake op=sleep reason=cancel\ntask=0 await-suspend op=join\n"
+         "audit:drop-child\ntask=1 finish reason=cancel\ntask=0 wake op=join\ntask=0 join\n"
+         "task=0 await-suspend op=sleep\ntask=0 timer op=sleep tick=5\nclock tick=5\ntask=0 wake op=sleep\n"
+         "task=0 finish\nresult unit\n"),
+        flags=("--schedule", "deadline-first", "--trace-tasks", "--trace-result"),
+        merged="task=0 timer op=deadline tick=3\ntask=0 spawn child=1\ntask=0 await-suspend op=join\n"
+               "task=1 await-suspend op=sleep\ntask=1 timer op=sleep tick=5\nclock tick=3\ntask=0 cancel tick=3\n"
+               "task=0 wake op=join reason=cancel\ntask=1 wake op=sleep reason=cancel\ntask=0 await-suspend op=join\n"
+               "audit:drop-child\ntask=1 finish reason=cancel\ntask=0 wake op=join\ntask=0 join\ntimeout\n"
+               "task=0 await-suspend op=sleep\ntask=0 timer op=sleep tick=5\nclock tick=5\ntask=0 wake op=sleep\n"
+               "task=0 finish\nresult unit\n"),
+    Run("traceability", "추적 속성이 붙은 함수도 보통 함수로 실행한다",
+        "examples/traceability.sal:10,30-31", "examples/traceability.sal", (0, "true\n", "")),
+    Run("traceability-project", ".salproj를 대상으로 주면 entry를 실행한다",
+        "docs/usage.md#salproj로-프로그램과-검증-자료-공유하기 (실행 결과는 true다)",
+        "examples/traceability.salproj", (0, "true\n", "")),
+    Run("windowed-jobs-docs", "종류별 등급으로 제출한 잡의 UTF-8 바이트 수를 제출 순서로 쓴다. 마지막 줄의 개행은 없어도 된다",
+        "docs/usage.md#큰-입력을-일정한-수의-잡으로-처리하기 (3, 6, 1)",
+        "examples/windowed_jobs.sal", (0, "3\n6\n1\n", ""), stdin="batch|ABC\nurgent|한글\nnormal|Z".encode()),
+    Run("windowed-jobs-window", "9줄 입력은 여덟 번째 제출에서 첫 결과를 회수하고 EOF에서 나머지를 제출 순서로 회수한다",
+        "tools/verify.py (windowed-cpu-jobs); examples/windowed_jobs.sal:27-35",
+        "examples/windowed_jobs.sal", (0, "3\n2\n3\n2\n3\n2\n3\n2\n5\n", ""),
+        stdin=b"batch|one\nurgent|AB\n" * 4 + b"normal|final"),
+    Run("windowed-jobs-empty", "빈 입력은 잡을 제출하지 않고 출력 없이 끝난다",
+        "examples/windowed_jobs.sal:21-23", "examples/windowed_jobs.sal", QUIET),
+    Run("modules-app", "다섯 모듈을 연결한 시작 소스가 열세 줄을 쓰고 센서 소멸자가 감사를 한 번씩 남긴다",
+        "examples/modules/app.sal:100-103; docs/usage.md#여러-파일을-모듈로-나누어-호출하기",
+        "examples/modules/app.sal", (0, APP_STDOUT, "audit:sensor 1 stopped\naudit:sensor 4 stopped\n"),
+        merged=APP_MERGED),
+    Run("modules-project-sender-first", ".salproj로 다른 스케줄에서 실행해도 출력과 감사가 같다",
+        "docs/usage.md#여러-파일을-모듈로-나누어-호출하기 (다섯 --schedule 순서 … 출력이 같고)",
+        "examples/modules/infusion.salproj", (0, APP_STDOUT, "audit:sensor 1 stopped\naudit:sensor 4 stopped\n"),
+        flags=("--schedule", "sender-first")),
+    Run("bag-timer-pause", "PAUSE의 속도 0은 가져온 pump/bag.sal의 나눗셈 위치로 보고하고 뒤의 FAST는 처리하지 않는다",
+        "examples/bag_timer/main.sal:9-10; examples/bag_timer/pump/bag.sal:4",
+        "examples/bag_timer/main.sal",
+        (1, "RUN 240 min\n", "examples/bag_timer/pump/bag.sal:8:23: [E_RUNTIME] i32 division by zero\n"),
+        stdin=b"RUN\r\nPAUSE\nFAST\n"),
+    Run("bag-timer-project-pause", ".salproj로 연 실행은 진단에 절대 경로를 쓴다",
+        "docs/usage.md#가져온-모듈의-패닉을-디버거로-재생하기 (.salproj로 빌드한 실행 파일은 진단에 절대 경로)",
+        "examples/bag_timer/bag_timer.salproj",
+        (1, "RUN 240 min\n", "$ROOT/examples/bag_timer/pump/bag.sal:8:23: [E_RUNTIME] i32 division by zero\n"),
+        stdin=b"RUN\r\nPAUSE\nFAST\n"),
+    Run("bag-timer-running", "두 운전 상태의 남은 시간을 쓰고 확인한 줄 수 2를 돌려준다",
+        "examples/bag_timer/main.sal:11", "examples/bag_timer/main.sal",
+        (0, "RUN 240 min\nFAST 100 min\n", "result i32:2\n"), stdin=b"RUN\nFAST\n", flags=("--trace-result",)),
+    Run("bag-timer-empty", "빈 입력은 0을 돌려준다",
+        "examples/bag_timer/main.sal:11", "examples/bag_timer/main.sal", (0, "", "result i32:0\n"),
+        flags=("--trace-result",)),
+    Run("p0-panic-cleanup", "피호출 함수의 단언 실패 뒤 두 가드를 안쪽부터 한 번씩 해제하고 호출자의 다음 문장을 건너뛴다",
+        "spec/p0-hazards.md (HZ-P0-06); docs/usage.md:52; tools/verify.py (panic-cleanup)",
+        "tests/run/p0-panic-cleanup.sal",
+        (1, "begin\n", "audit:worker\naudit:caller\ntests/run/p0-panic-cleanup.sal:10:5: [E_RUNTIME] assertion failed\n"),
+        merged="begin\naudit:worker\naudit:caller\ntests/run/p0-panic-cleanup.sal:10:5: [E_RUNTIME] assertion failed\n"),
+)
+
+# ----- 정적 진단으로 거부되는 소스 ----------------------------------------------------------------------
+# 구현되면 아래 사례가 실패한다. 그때 설계 문서·위해 표와 대조해 기대값을 새 동작으로 갱신하는 검토 신호로 쓴다.
+
+
+class Reject(NamedTuple):
+    id: str
+    pins: str
+    basis: str
+    target: str
+    expect: Outcome
+    commands: Tuple[str, ...] = STATIC  # build는 산출물을 남기지 않아야 한다.
+
+
+def syntax_hash(path, line):
+    return (1, "", f"{path}:{line}:1: [E_SYNTAX] unexpected character '#'; it is not part of the supported Salus syntax\n")
+
+
+REJECTS = (
+    Reject("design-infusion-rate", "설계 전용: 시제품은 첫 속성 `#[...]`(9:1)에서 구문 오류로 거부한다. 구현되면 실패해 검토 신호가 된다",
+           "docs/usage.md:1579 (설계를 살펴볼 때 사용한다)", "examples/infusion_rate.sal",
+           syntax_hash("examples/infusion_rate.sal", 9), STATIC + ("fmt --check",)),
+    Reject("design-radiology-gateway", "설계 전용: 첫 속성(29:1)에서 거부한다. 구현되면 실패해 검토 신호가 된다",
+           "docs/usage.md:1579", "examples/radiology_gateway.sal",
+           syntax_hash("examples/radiology_gateway.sal", 29), STATIC + ("fmt --check",)),
+    Reject("design-viewer-4panel", "설계 전용: 첫 속성(15:1)에서 거부한다. 구현되면 실패해 검토 신호가 된다",
+           "docs/usage.md:1579", "examples/viewer_4panel.sal",
+           syntax_hash("examples/viewer_4panel.sal", 15), STATIC + ("fmt --check",)),
+    Reject("p0-nan-min-max", "HZ-P0-08 미구현: f64::NAN 상수를 함수 경로로 읽어 구문 오류다. 구현되면 실패해 검토 신호가 된다",
+           "spec/p0-hazards.md (HZ-P0-08); docs/usage.md:54 (status design_only)", "tests/run/p0-nan-min-max.sal",
+           (1, "", "tests/run/p0-nan-min-max.sal:4:19: [E_SYNTAX] qualified function path `f64::NAN` requires an "
+                   "argument list\n")),
+    Reject("p0-optional-chain", "HZ-P0-13 미구현: `?.`의 `?`를 모르는 문자로 거부한다. 구현되면 실패해 검토 신호가 된다",
+           "spec/p0-hazards.md (HZ-P0-13)", "tests/run/p0-optional-chain.sal",
+           (1, "", "tests/run/p0-optional-chain.sal:11:23: [E_SYNTAX] unexpected character '?'; it is not part of the "
+                   "supported Salus syntax\n")),
+    Reject("p0-unit-alias", "HZ-P0-10 미구현: 허용 별칭 mcg를 알 수 없는 단위로 거부하고 ug를 제안한다. 구현되면 실패해 검토 신호가 된다",
+           "spec/p0-hazards.md:16,33 (0.27.0 시제품은 mcg도 거부한다)", "tests/run/p0-unit-alias.sal",
+           (1, "", "tests/run/p0-unit-alias.sal:4:30: [E_UNIT] unknown unit symbol 'mcg' at character 1 of unit 'mcg'; "
+                   "did you mean 'ug'?\n")),
+    Reject("p0-forbidden-unit", "HZ-P0-10 미구현: cc를 E_UNIT으로 거부하지만 설계가 요구하는 mL 제안 대신 지원 기호 목록을 보인다. "
+                                "구현되면 실패해 검토 신호가 된다",
+           "spec/p0-hazards.md:16,33 (cc는 거부하며 mL을 제시한다; 시제품은 알 수 없는 단위로 처리)",
+           "tests/ui/p0-forbidden-unit.sal",
+           (1, "", "tests/ui/p0-forbidden-unit.sal:5:18: [E_UNIT] unknown unit symbol 'cc' at character 1 of unit 'cc'; "
+                   "supported symbols are 1, %, ug, mg, g, kg, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR]\n")),
+    Reject("p0-integer-unit", "HZ-P0-12 미구현: 정수 단위 i32[ms]를 구문 단계에서 거부한다(설계는 큰 단위로의 정수 as를 거부). "
+                              "구현되면 실패해 검토 신호가 된다",
+           "spec/p0-hazards.md (HZ-P0-12)", "tests/ui/p0-integer-unit.sal",
+           (1, "", "tests/ui/p0-integer-unit.sal:3:30: [E_SYNTAX] unit annotations in this prototype require f64[unit]\n")),
+)
+
+# ----- 가져오는 모듈 ----------------------------------------------------------------------------------
+
+
+class Library(NamedTuple):
+    id: str
+    pins: str
+    basis: str
+    target: str
+    project: str      # check --library --project PROJECT TARGET은 (0, "", "")이어야 한다.
+    alone: Outcome    # 프로젝트 없이 check TARGET만 줬을 때(모듈 뿌리가 TARGET의 디렉터리)
+
+
+NOT_FOUND = ("{0}:2:8: [E_MODULE_NOT_FOUND] cannot read module `{1}` from `{2}`; local modules are found relative "
+             "to the directory of the entry source\n")
+NO_MAIN = "{0}:1:1: [E_NAME] the program has no entry point; add `fn main() {{ ... }}`\n"
+INFUSION = "examples/modules/infusion.salproj"
+BAG = "examples/bag_timer/bag_timer.salproj"
+
+LIBRARIES = (
+    Library("dose-limit", "파일 하나로 주면 dose.round를 dose/dose/round.sal에서 찾아 실패한다",
+            "docs/usage.md:167", "examples/modules/dose/limit.sal", INFUSION,
+            (1, "", NOT_FOUND.format("examples/modules/dose/limit.sal", "dose.round",
+                                     "examples/modules/dose/dose/round.sal"))),
+    Library("dose-order", "가져오는 모듈이 없고 main·#[test]도 없어 단독 check는 진입점 없음이다",
+            "docs/usage.md:307 (진입점 없는 모듈은 check --library)", "examples/modules/dose/order.sal", INFUSION,
+            (1, "", NO_MAIN.format("examples/modules/dose/order.sal"))),
+    Library("dose-pump", "단독 check는 dose.rate를 dose/dose/rate.sal에서 찾아 실패한다",
+            "docs/usage.md:167", "examples/modules/dose/pump.sal", INFUSION,
+            (1, "", NOT_FOUND.format("examples/modules/dose/pump.sal", "dose.rate", "examples/modules/dose/dose/rate.sal"))),
+    Library("dose-rate", "문서가 예로 든 rate.sal 단독 검사의 E_MODULE_NOT_FOUND다",
+            "docs/usage.md:167 (dose/dose/round.sal을 찾지 못해 E_MODULE_NOT_FOUND)", "examples/modules/dose/rate.sal",
+            INFUSION, (1, "", NOT_FOUND.format("examples/modules/dose/rate.sal", "dose.round",
+                                               "examples/modules/dose/dose/round.sal"))),
+    Library("dose-round", "#[test]가 있는 파일은 main 없이도 단독 check를 통과한다",
+            "docs/usage.md:245 (테스트 파일에는 main을 생략할 수 있다)", "examples/modules/dose/round.sal", INFUSION, QUIET),
+    Library("pump-bag", "가져오는 모듈이 없고 main·#[test]도 없어 단독 check는 진입점 없음이다",
+            "examples/bag_timer/pump/bag.sal:1", "examples/bag_timer/pump/bag.sal", BAG,
+            (1, "", NO_MAIN.format("examples/bag_timer/pump/bag.sal"))),
+    Library("pump-settings", "가져오는 모듈이 없고 main·#[test]도 없어 단독 check는 진입점 없음이다",
+            "examples/bag_timer/pump/settings.sal:1", "examples/bag_timer/pump/settings.sal", BAG,
+            (1, "", NO_MAIN.format("examples/bag_timer/pump/settings.sal"))),
+)
+
+# ----- 테스트·프로젝트 명령 --------------------------------------------------------------------------
+
+
+class Command(NamedTuple):
+    id: str
+    pins: str
+    basis: str
+    argv: Tuple[str, ...]  # salus 뒤의 인수
+    expect: Outcome
+
+
+TEST_COMMANDS = (
+    Command("test-arrays", "테스트 1건이 AST·MIR·네이티브에서 같은 결과로 통과한다",
+            "examples/arrays.sal:26-27", ("test", "--engines=both", "examples/arrays.sal"),
+            (0, "passed reads_each_end_in_milligrams (examples/arrays.sal:17)\n1 passed, 0 failed, 0 errors\n", "")),
+    Command("test-batch-latency", "테스트 2건", "examples/batch_latency.sal:42-43",
+            ("test", "--engines=both", "examples/batch_latency.sal"),
+            (0, "passed counts_the_threshold_itself (examples/batch_latency.sal:26)\n"
+                "passed empty_time_is_below_threshold (examples/batch_latency.sal:33)\n2 passed, 0 failed, 0 errors\n", "")),
+    Command("test-contracts", "테스트 1건", "examples/contracts.sal:25-26",
+            ("test", "--engines=both", "examples/contracts.sal"),
+            (0, "passed accepts_equal_bounds_and_a_negative_lower_bound (examples/contracts.sal:17)\n"
+                "1 passed, 0 failed, 0 errors\n", "")),
+    Command("test-cpu-jobs", "비동기 테스트 1건", "examples/cpu_jobs.sal:44-45",
+            ("test", "--engines=both", "examples/cpu_jobs.sal"),
+            (0, "passed collects_tiles_in_input_order (examples/cpu_jobs.sal:30)\n1 passed, 0 failed, 0 errors\n", "")),
+    Command("test-enum", "테스트 2건", "examples/enum.sal:43-44", ("test", "--engines=both", "examples/enum.sal"),
+            (0, "passed rejects_negative_counts (examples/enum.sal:27)\npassed guards_fall_through (examples/enum.sal:33)\n"
+                "2 passed, 0 failed, 0 errors\n", "")),
+    Command("test-fibonacci", "테스트 3건", "examples/fibonacci.sal:57-58; docs/usage.md:849",
+            ("test", "--engines=both", "examples/fibonacci.sal"),
+            (0, "passed base_cases (examples/fibonacci.sal:37)\npassed consecutive_terms (examples/fibonacci.sal:43)\n"
+                "passed largest_i32_term (examples/fibonacci.sal:50)\n3 passed, 0 failed, 0 errors\n", "")),
+    Command("test-integers", "테스트 1건", "examples/integers.sal:20-21",
+            ("test", "--engines=both", "examples/integers.sal"),
+            (0, "passed rounds_signed_quotients_toward_zero (examples/integers.sal:11)\n1 passed, 0 failed, 0 errors\n", "")),
+    Command("test-logic", "테스트 2건", "examples/logic.sal:31-32; docs/usage.md:250",
+            ("test", "--engines=both", "examples/logic.sal"),
+            (0, "passed zero_groups_skip_division (examples/logic.sal:16)\npassed group_size_boundary (examples/logic.sal:21)\n"
+                "2 passed, 0 failed, 0 errors\n", "")),
+    Command("test-loops", "테스트 2건", "examples/loops.sal:55-56", ("test", "--engines=both", "examples/loops.sal"),
+            (0, "passed checks_the_condition_each_time (examples/loops.sal:35)\n"
+                "passed skips_the_body_at_end_of_stream (examples/loops.sal:44)\n2 passed, 0 failed, 0 errors\n", "")),
+    Command("test-match", "테스트 2건", "examples/match.sal:40-41; docs/usage.md:706",
+            ("test", "--engines=both", "examples/match.sal"),
+            (0, "passed boundaries (examples/match.sal:20)\npassed guard_fallthrough (examples/match.sal:31)\n"
+                "2 passed, 0 failed, 0 errors\n", "")),
+    Command("test-pattern-bindings", "테스트 2건", "examples/pattern_bindings.sal:46-47",
+            ("test", "--engines=both", "examples/pattern_bindings.sal"),
+            (0, "passed both_variants_supply_a_count (examples/pattern_bindings.sal:30)\n"
+                "passed handles_the_other_paths (examples/pattern_bindings.sal:36)\n2 passed, 0 failed, 0 errors\n", "")),
+    Command("test-reply-balance", "테스트 1건", "examples/reply_balance.sal:13",
+            ("test", "--engines=both", "examples/reply_balance.sal"),
+            (0, "passed balance_truncates_toward_zero (examples/reply_balance.sal:52)\n1 passed, 0 failed, 0 errors\n", "")),
+    Command("test-string-patterns", "테스트 2건", "examples/string_patterns.sal:45-46",
+            ("test", "--engines=both", "examples/string_patterns.sal"),
+            (0, "passed reads_exact_codes (examples/string_patterns.sal:29)\n"
+                "passed handles_empty_codes_and_other_records (examples/string_patterns.sal:36)\n"
+                "2 passed, 0 failed, 0 errors\n", "")),
+    Command("test-temperature", "테스트 1건", "examples/temperature.sal:24-25",
+            ("test", "--engines=both", "examples/temperature.sal"),
+            (0, "passed moving_a_point_recovers_the_signed_interval (examples/temperature.sal:14)\n"
+                "1 passed, 0 failed, 0 errors\n", "")),
+    Command("test-traceability-verifies", "--verifies RC-CAPACITY는 그 ID를 검증하는 두 테스트만 실행한다",
+            "examples/traceability.sal:34-35; docs/usage.md:264",
+            ("test", "--verifies", "RC-CAPACITY", "--engines=both", "examples/traceability.sal"),
+            (0, "passed accepts_endpoints (examples/traceability.sal:15)\n"
+                "passed rejects_outside_range (examples/traceability.sal:22)\n2 passed, 0 failed, 0 errors\n", "")),
+    Command("test-windowed-jobs", "테스트 1건", "examples/windowed_jobs.sal:40",
+            ("test", "--engines=both", "examples/windowed_jobs.sal"),
+            (0, "passed measures_only_the_payload_in_utf8_bytes (examples/windowed_jobs.sal:40)\n"
+                "1 passed, 0 failed, 0 errors\n", "")),
+    Command("test-modules-dir", "디렉터리를 주면 그 디렉터리가 모듈 뿌리이고 각 소스의 테스트만 모아 6건을 실행한다",
+            "docs/usage.md:167 (test examples/modules는 여섯 테스트를 찾는다)",
+            ("test", "--engines=both", "examples/modules"),
+            (0, "passed short_infusion_exceeds_the_pump_limit (examples/modules/app.sal:50)\n"
+                "passed rounds_to_the_nearest_ml_per_hour (examples/modules/app.sal:59)\n"
+                "passed labels_come_from_each_module (examples/modules/app.sal:66)\n"
+                "passed verdicts_keep_their_payload_across_modules (examples/modules/app.sal:75)\n"
+                "passed a_late_sensor_is_cancelled_at_the_deadline (examples/modules/app.sal:92)\n"
+                "passed rounds_half_up (examples/modules/dose/round.sal:18)\n6 passed, 0 failed, 0 errors\n", "")),
+    Command("test-dose-round-alone", "가져오는 모듈이 없는 round.sal은 파일 하나로도 테스트할 수 있다",
+            "docs/usage.md:167", ("test", "--engines=both", "examples/modules/dose/round.sal"),
+            (0, "passed rounds_half_up (examples/modules/dose/round.sal:18)\n1 passed, 0 failed, 0 errors\n", "")),
+)
+
+# 테스트가 없는 실행 예제다. `test FILE`은 E_TEST_NONE을 stderr에, 요약을 stdout에 쓰고 종료 코드 1이다.
+# 예제에 테스트가 생기면 TEST_COMMANDS로 옮긴다.
+NO_TESTS = ("examples/atomic.sal", "examples/branches.sal", "examples/channel.sal", "examples/cleanup_panic.sal",
+            "examples/guards.sal", "examples/hello.sal", "examples/lost_update.sal", "examples/prototype.sal",
+            "examples/timeout.sal")
+NO_TESTS_EXPECT = (1, "0 passed, 0 failed, 1 errors\n", "{0}:1:1: [E_TEST_NONE] no #[test] functions found\n")
+
+TRACE_ROWS = ("RC-CAPACITY [risk_control, hazard=HZ-OVERFLOW]\n"
+              "  implementation $ROOT/examples/traceability.sal:5:11 accepts_count\n"
+              "  test $ROOT/examples/traceability.sal:15:4 accepts_endpoints\n"
+              "  test $ROOT/examples/traceability.sal:22:4 rejects_outside_range\n"
+              "REQ-BATCH-SIZE [requirement]\n"
+              "  implementation $ROOT/examples/traceability.sal:5:11 accepts_count\n"
+              "  test $ROOT/examples/traceability.sal:15:4 accepts_endpoints\n"
+              "2 IDs, 0 issues (static links)\n")
+TRACE_TESTS = ("passed accepts_endpoints ($ROOT/examples/traceability.sal:15)\n"
+               "passed rejects_outside_range ($ROOT/examples/traceability.sal:22)\n2 passed, 0 failed, 0 errors\n")
+INFUSION_TESTS = ("passed short_infusion_exceeds_the_pump_limit ($ROOT/examples/modules/app.sal:50)\n"
+                  "passed rounds_to_the_nearest_ml_per_hour ($ROOT/examples/modules/app.sal:59)\n"
+                  "passed labels_come_from_each_module ($ROOT/examples/modules/app.sal:66)\n"
+                  "passed verdicts_keep_their_payload_across_modules ($ROOT/examples/modules/app.sal:75)\n"
+                  "passed a_late_sensor_is_cancelled_at_the_deadline ($ROOT/examples/modules/app.sal:92)\n"
+                  "passed rounds_half_up ($ROOT/examples/modules/dose/round.sal:18)\n6 passed, 0 failed, 0 errors\n")
+
+PROJECT_COMMANDS = (
+    Command("traceability-project", "entry와 requirements를 프로젝트 폴더 기준 절대 경로로, 생략한 checks를 entry로 해석한다",
+            "docs/usage.md#salproj로-프로그램과-검증-자료-공유하기 (지시어 표)", ("project", "examples/traceability.salproj"),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/traceability.sal","checks":"$JSON_ROOT/examples/traceability.sal",'
+                '"requirements":"$JSON_ROOT/examples/traceability.requirements.txt"}\n', "")),
+    Command("traceability-project-check", "선언 문법만 검사하고 출력 없이 0이다", "docs/usage.md:113",
+            ("project", "--check", "examples/traceability.salproj"), QUIET),
+    Command("traceability-check", "진입 소스의 타입 검사가 출력 없이 통과한다", "docs/usage.md:114",
+            ("check", "examples/traceability.salproj"), QUIET),
+    Command("traceability-test-list-json", "JSON 목록의 cases에 두 함수와 검증 ID가 있다", "docs/usage.md:115",
+            ("test", "--list", "--json", "examples/traceability.salproj"),
+            (0, '{"salusTests":1,"engines":"ast","cases":[{"file":"$JSON_ROOT/examples/traceability.sal","name":"accepts_endpoints",'
+                '"line":15,"column":4,"status":"listed","verifies":["RC-CAPACITY","REQ-BATCH-SIZE"]},'
+                '{"file":"$JSON_ROOT/examples/traceability.sal","name":"rejects_outside_range","line":22,"column":4,'
+                '"status":"listed","verifies":["RC-CAPACITY"]}],"errors":[]}\n', "")),
+    Command("traceability-trace-file", "두 ID마다 구현과 테스트 위치를 나열하고 2 IDs, 0 issues로 끝난다",
+            "examples/traceability.sal:32-33; docs/usage.md:262", ("trace", "examples/traceability.sal"),
+            (0, TRACE_ROWS.replace("$ROOT/", ""), "")),
+    Command("traceability-verify", "요구사항 목록과 대조한 추적 결과와 세 엔진의 테스트 결과를 함께 보여 준다",
+            "examples/traceability.sal:36-37; docs/usage.md:107 (2 IDs, 0 issues와 2 passed)",
+            ("verify", "examples/traceability.salproj"), (0, TRACE_ROWS + TRACE_TESTS, "")),
+    Command("traceability-test-project", ".salproj를 대상으로 주면 checks(여기서는 entry)의 테스트를 절대 경로로 보고한다",
+            "docs/usage.md:169 (.salproj를 대상으로 주는 기존 방식)", ("test", "--engines=both", "examples/traceability.salproj"),
+            (0, TRACE_TESTS, "")),
+    Command("infusion-project", "checks \".\"는 슬래시로 끝나는 프로젝트 디렉터리로 해석한다",
+            "examples/modules/infusion.salproj:1-3", ("project", INFUSION),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/modules/app.sal","checks":"$JSON_ROOT/examples/modules/",'
+                '"requirements":"$JSON_ROOT/examples/modules/infusion.requirements.txt"}\n', "")),
+    Command("infusion-verify", "모듈에 나뉜 구현과 시작 소스의 테스트를 ID 5개로 대조하고 테스트 6건을 확인한다",
+            "examples/modules/infusion.salproj:5; examples/modules/app.sal:104-105; docs/usage.md:143",
+            ("verify", INFUSION),
+            (0, "REQ-INF-LABEL [requirement]\n"
+                "  implementation $ROOT/examples/modules/dose/limit.sal:39:11 describe\n"
+                "  implementation $ROOT/examples/modules/dose/order.sal:23:11 label\n"
+                "  implementation $ROOT/examples/modules/dose/order.sal:31:11 genuine\n"
+                "  implementation $ROOT/examples/modules/dose/rate.sal:14:11 describe\n"
+                "  test $ROOT/examples/modules/app.sal:66:4 labels_come_from_each_module\n"
+                "REQ-INF-LIMIT [requirement]\n"
+                "  implementation $ROOT/examples/modules/dose/limit.sal:12:11 accepts\n"
+                "  implementation $ROOT/examples/modules/dose/limit.sal:18:11 percent_of_maximum\n"
+                "  test $ROOT/examples/modules/app.sal:50:4 short_infusion_exceeds_the_pump_limit\n"
+                "REQ-INF-MONITOR [requirement]\n"
+                "  implementation $ROOT/examples/modules/dose/pump.sal:30:17 monitor\n"
+                "  test $ROOT/examples/modules/app.sal:92:10 a_late_sensor_is_cancelled_at_the_deadline\n"
+                "REQ-INF-RATE [requirement]\n"
+                "  implementation $ROOT/examples/modules/dose/rate.sal:6:11 ml_per_hour\n"
+                "  implementation $ROOT/examples/modules/dose/round.sal:5:11 nearest\n"
+                "  test $ROOT/examples/modules/app.sal:50:4 short_infusion_exceeds_the_pump_limit\n"
+                "  test $ROOT/examples/modules/app.sal:59:4 rounds_to_the_nearest_ml_per_hour\n"
+                "  test $ROOT/examples/modules/dose/round.sal:18:4 rounds_half_up\n"
+                "REQ-INF-VERDICT [requirement]\n"
+                "  implementation $ROOT/examples/modules/app.sal:15:4 report\n"
+                "  implementation $ROOT/examples/modules/dose/limit.sal:26:11 judge\n"
+                "  test $ROOT/examples/modules/app.sal:75:4 verdicts_keep_their_payload_across_modules\n"
+                "5 IDs, 0 issues (static links)\n" + INFUSION_TESTS, "")),
+    Command("infusion-test-project", ".salproj 대상은 checks 전체(6건)를 세 엔진으로 실행한다",
+            "docs/usage.md:169", ("test", "--engines=both", INFUSION), (0, INFUSION_TESTS, "")),
+    Command("infusion-test-project-filter", "--project는 모듈 뿌리만 가져오고 대상 파일의 고른 테스트 하나만 실행한다",
+            "docs/usage.md:169 (--filter rounds_half_up 예)",
+            ("test", "--project", INFUSION, "--filter", "rounds_half_up", "examples/modules/dose/round.sal"),
+            (0, "passed rounds_half_up (examples/modules/dose/round.sal:18)\n1 passed, 0 failed, 0 errors\n", "")),
+    Command("infusion-test-project-dir", "--project와 checks 안의 디렉터리를 주면 그 디렉터리의 테스트만 실행한다",
+            "docs/usage.md:169 (대상은 checks 범위 안의 파일·디렉터리)",
+            ("test", "--project", INFUSION, "--engines=both", "examples/modules/dose"),
+            (0, "passed rounds_half_up (examples/modules/dose/round.sal:18)\n1 passed, 0 failed, 0 errors\n", "")),
+    Command("infusion-test-project-no-tests", "다른 모듈을 가져오는 rate.sal도 --project로 고를 수 있으며, 테스트가 없으면 E_TEST_NONE이다",
+            "docs/usage.md:169 (dose/rate.sal처럼 다른 모듈을 가져오는 checks 파일)",
+            ("test", "--project", INFUSION, "--engines=both", "examples/modules/dose/rate.sal"),
+            (1, "0 passed, 0 failed, 1 errors\n",
+             "examples/modules/dose/rate.sal:1:1: [E_TEST_NONE] no #[test] functions found\n")),
+    Command("bag-timer-project", "requirements를 생략하면 null이다", "examples/bag_timer/bag_timer.salproj:4",
+            ("project", BAG),
+            (0, '{"salusProject":1,"entry":"$JSON_ROOT/examples/bag_timer/main.sal","checks":"$JSON_ROOT/examples/bag_timer/main.sal",'
+                '"requirements":null}\n', "")),
+    Command("bag-timer-verify", "요구사항이 없으면 추적 단계 없이 테스트 1건만 대조한다",
+            "examples/bag_timer/main.sal:12", ("verify", BAG),
+            (0, "passed running_states_have_a_finite_time_left ($ROOT/examples/bag_timer/main.sal:34)\n"
+                "1 passed, 0 failed, 0 errors\n", "")),
+    Command("bag-timer-test-project-entry", "--project와 entry를 주면 entry의 테스트를 상대 경로로 보고한다",
+            "docs/usage.md:169 (대상은 그 프로젝트의 entry)",
+            ("test", "--project", BAG, "--engines=both", "examples/bag_timer/main.sal"),
+            (0, "passed running_states_have_a_finite_time_left (examples/bag_timer/main.sal:34)\n"
+                "1 passed, 0 failed, 0 errors\n", "")),
+)
+
+# ----- 정식 서식 -----------------------------------------------------------------------------------
+# fmt FILE의 출력이 원본과 바이트 단위로 같고 fmt --check가 (0, "", "")인 예제다.
+CANONICAL = (
+    "atomic.sal", "batch_latency.sal", "branches.sal", "channel.sal", "cleanup_panic.sal", "cpu_jobs.sal", "enum.sal",
+    "hello.sal", "logic.sal", "loops.sal", "match.sal", "pattern_bindings.sal", "prototype.sal", "string_patterns.sal",
+    "temperature.sal", "traceability.sal", "windowed_jobs.sal", "modules/app.sal", "modules/dose/order.sal",
+    "modules/dose/pump.sal", "bag_timer/main.sal", "bag_timer/pump/bag.sal", "bag_timer/pump/settings.sal",
+)
+
+
+class Format(NamedTuple):
+    target: str                # examples/ 기준 경로
+    pins: str
+    basis: str
+    changes: Tuple[str, ...]   # 원본 → fmt 출력의 통합 diff(문맥 0행, 머리 두 줄 제외)
+
+
+# 정식 서식과 다른 예제다. fmt --check는 (1, "", "")이다. 현재 상태를 사실대로 적었다.
+# 예제의 주석·문서가 이 행·열(예: arrays.sal의 4:5)을 인용하므로 예제를 고쳐 맞추지 않는다.
+NOT_CANONICAL = (
+    Format("arrays.sal", "결함 의심: 시그니처 아래 줄에 4칸 들여 쓴 pre 두 줄을 fmt가 1열로 옮긴다. 문법 문서의 계약 예와 다른 서식이다",
+           "docs/02-syntax.md:122-128 (pre·post를 4칸 들여 쓴 계약 예); docs/usage.md#소스-서식-지정하기", (
+        "@@ -4,2 +4,2 @@",
+        "-    pre(index >= 0) // 음수 첨자와 배열 길이 이상의 첨자를 각 계약에서 거른다. 첨자 -1은 이 행(4:5), 첨자 2는 다음 행(5:5)의 "
+        "E_RUNTIME(precondition failed in `mass_at`)이다.",
+        "-    pre(index < samples.len()) // len()은 길이를 i32로 돌려준다.",
+        "+pre(index >= 0) // 음수 첨자와 배열 길이 이상의 첨자를 각 계약에서 거른다. 첨자 -1은 이 행(4:5), 첨자 2는 다음 행(5:5)의 "
+        "E_RUNTIME(precondition failed in `mass_at`)이다.",
+        "+pre(index < samples.len()) // len()은 길이를 i32로 돌려준다.",
+    )),
+    Format("contracts.sal", "결함 의심: 시그니처 아래 줄에 4칸 들여 쓴 pre·post 두 줄을 fmt가 1열로 옮긴다. 문법 문서의 계약 예와 다른 서식이다",
+           "docs/02-syntax.md:122-128 (pre·post를 4칸 들여 쓴 계약 예); docs/usage.md#소스-서식-지정하기", (
+        "@@ -4,2 +4,2 @@",
+        "-    pre(upper >= lower) // 본문에 들어가기 전에 검사한다. difference(3, 7)을 부르면 4:5에 E_RUNTIME(precondition failed "
+        "in `difference`)이다.",
+        "-    post(result: result >= 0)",
+        "+pre(upper >= lower) // 본문에 들어가기 전에 검사한다. difference(3, 7)을 부르면 4:5에 E_RUNTIME(precondition failed "
+        "in `difference`)이다.",
+        "+post(result: result >= 0)",
+    )),
+    Format("fibonacci.sal", "결함 의심: 시그니처 아래 줄에 4칸 들여 쓴 두 함수의 pre를 fmt가 1열로 옮긴다. 문법 문서의 계약 예와 다른 서식이다",
+           "docs/02-syntax.md:122-128 (pre·post를 4칸 들여 쓴 계약 예); docs/usage.md#소스-서식-지정하기", (
+        "@@ -9 +9 @@",
+        "-    pre(n >= 1 && n <= 46) // 47번째 항부터 i32의 최댓값을 넘는다.",
+        "+pre(n >= 1 && n <= 46) // 47번째 항부터 i32의 최댓값을 넘는다.",
+        "@@ -21 +21 @@",
+        "-    pre(n >= 0 && n <= 46) // fib(47)을 부르면 본문에 들어가기 전에 21:5의 E_RUNTIME(precondition failed in `fib`)으로 끝난다.",
+        "+pre(n >= 0 && n <= 46) // fib(47)을 부르면 본문에 들어가기 전에 21:5의 E_RUNTIME(precondition failed in `fib`)으로 끝난다.",
+    )),
+    Format("guards.sal", "한 줄로 쓴 소멸자 본문과 함수 본문을 fmt가 여러 줄로 펼친다. 예제는 정식 서식이 아닌 채로 둔다",
+           "docs/usage.md#소스-서식-지정하기", (
+        "@@ -5 +5,3 @@",
+        "-    ~Guard() { trace::audit(self.label); } // 이 값을 소유한 바인딩의 수명이 끝나면 레이블을 감사 스트림에 남긴다.",
+        "+    ~Guard() {",
+        "+        trace::audit(self.label);",
+        "+    } // 이 값을 소유한 바인딩의 수명이 끝나면 레이블을 감사 스트림에 남긴다.",
+        "@@ -8 +10,3 @@",
+        "-fn hand_off(guard: Guard) -> Guard { guard } // 받은 가드를 그대로 돌려준다. 호출자는 반환값으로 소유권을 되찾는다.",
+        "+fn hand_off(guard: Guard) -> Guard {",
+        "+    guard",
+        "+} // 받은 가드를 그대로 돌려준다. 호출자는 반환값으로 소유권을 되찾는다.",
+    )),
+    Format("integers.sal", "한 줄로 쓴 함수 본문(앞뒤 빈 줄 추가)을 fmt가 여러 줄로 펼친다. 예제는 정식 서식이 아닌 채로 둔다",
+           "docs/usage.md#소스-서식-지정하기", (
+        "@@ -2 +2,5 @@",
+        "-fn half(n: i32) -> i32 { n / 2 } // 반환 타입이 i32이므로 음수의 몫도 0을 향해 절삭한다. 매개변수와 반환 타입을 f64로 바꾸면 "
+        "첫 출력도 -3.5가 된다.",
+        "+",
+        "+fn half(n: i32) -> i32 {",
+        "+    n / 2",
+        "+} // 반환 타입이 i32이므로 음수의 몫도 0을 향해 절삭한다. 매개변수와 반환 타입을 f64로 바꾸면 첫 출력도 -3.5가 된다.",
+        "+",
+    )),
+    Format("lost_update.sal", "한 줄로 쓴 async 함수 본문을 fmt가 여러 줄로 펼친다. 예제는 정식 서식이 아닌 채로 둔다",
+           "docs/usage.md#소스-서식-지정하기", (
+        "@@ -8 +8,3 @@",
+        "-async fn update(cell: AtomicI32) { increment(cell); }",
+        "+async fn update(cell: AtomicI32) {",
+        "+    increment(cell);",
+        "+}",
+    )),
+    Format("reply_balance.sal", "결함 의심: 시그니처 아래 줄에 4칸 들여 쓴 pre를 fmt가 1열로 옮긴다. 문법 문서의 계약 예와 다른 서식이다",
+           "docs/02-syntax.md:122-128 (pre·post를 4칸 들여 쓴 계약 예); docs/usage.md#소스-서식-지정하기", (
+        "@@ -29 +29 @@",
+        "-    pre(count >= 1)",
+        "+pre(count >= 1)",
+    )),
+    Format("timeout.sal", "한 줄로 쓴 소멸자 본문과 if 블록을 fmt가 여러 줄로 펼친다. 예제는 정식 서식이 아닌 채로 둔다",
+           "docs/usage.md#소스-서식-지정하기", (
+        "@@ -4 +4,3 @@",
+        "-    ~Guard() { trace::audit(\"drop-child\"); } // 취소로 수명이 끝나도 감사 스트림에 drop-child가 남는다.",
+        "+    ~Guard() {",
+        "+        trace::audit(\"drop-child\");",
+        "+    } // 취소로 수명이 끝나도 감사 스트림에 drop-child가 남는다.",
+        "@@ -17 +19,3 @@",
+        "-    if !completed { io::println(\"timeout\"); } // 취소 뒤에도 원래 기상 시각까지 진행해 자식의 late 출력이 없는지 확인한다.",
+        "+    if !completed {",
+        "+        io::println(\"timeout\");",
+        "+    } // 취소 뒤에도 원래 기상 시각까지 진행해 자식의 late 출력이 없는지 확인한다.",
+    )),
+    Format("modules/dose/limit.sal", "결함 의심: 시그니처 아래 줄에 4칸 들여 쓴 pre를 fmt가 1열로 옮긴다. 문법 문서의 계약 예와 다른 서식이다",
+           "docs/02-syntax.md:122-128 (pre·post를 4칸 들여 쓴 계약 예); docs/usage.md#소스-서식-지정하기", (
+        "@@ -19 +19 @@",
+        "-    pre(rate >= 0)",
+        "+pre(rate >= 0)",
+    )),
+    Format("modules/dose/rate.sal", "결함 의심: 시그니처 아래 줄에 4칸 들여 쓴 pre를 fmt가 1열로 옮긴다. 문법 문서의 계약 예와 다른 서식이다",
+           "docs/02-syntax.md:122-128 (pre·post를 4칸 들여 쓴 계약 예); docs/usage.md#소스-서식-지정하기", (
+        "@@ -7 +7 @@",
+        "-    pre(volume_ml >= 0 && minutes >= 1) // 시간 0을 넘기면 이 위치(7:5)에서 E_RUNTIME(precondition failed in "
+        "`ml_per_hour`)이다.",
+        "+pre(volume_ml >= 0 && minutes >= 1) // 시간 0을 넘기면 이 위치(7:5)에서 E_RUNTIME(precondition failed in "
+        "`ml_per_hour`)이다.",
+    )),
+    Format("modules/dose/round.sal", "결함 의심: 시그니처 아래 줄에 4칸 들여 쓴 pre를 fmt가 1열로 옮긴다. 문법 문서의 계약 예와 다른 서식이다",
+           "docs/02-syntax.md:122-128 (pre·post를 4칸 들여 쓴 계약 예); docs/usage.md#소스-서식-지정하기", (
+        "@@ -6 +6 @@",
+        "-    pre(numerator >= 0 && denominator >= 1)",
+        "+pre(numerator >= 0 && denominator >= 1)",
+    )),
+)
+# 설계 예제 3개는 fmt도 구문 오류로 거부하며 REJECTS의 "fmt --check"가 그 진단을 고정한다.
+
+
+class FormatSize(NamedTuple):
+    target: str
+    pins: str
+    basis: str
+    quote: str                   # docs/usage.md에 적힌 문구 그대로. 문서에 정확히 한 번 나와야 한다.
+    documented: Tuple[int, int]  # quote의 마지막 'N줄·M바이트'(문서가 적은 줄 수, 바이트 수)
+    actual: Tuple[int, int]      # 현재 fmt 출력의 (줄 수, 바이트 수). wc -lc와 같은 셈이다.
+
+
+# 문서가 fmt 출력의 크기를 적은 곳이다. 세 곳 모두 현재 값과 달라 문서 불일치로 보고하고, 현재 값을 고정한다.
+# quote와 documented는 docs/usage.md에서 실제로 읽어 대조한다. 문서를 고치면 quote를 찾지 못해 실패하므로, 그때 불일치
+# 표시(pins)를 지우거나 새 문구로 바꾸는 검토 신호가 된다.
+FORMAT_SIZES = (
+    FormatSize("windowed_jobs.sal", "문서 불일치: '현재 버전'의 fmt 출력이라고 적은 37줄·1,045바이트와 다르다",
+               "docs/usage.md:1043,1047", "현재 버전의 37줄·1,045바이트", (37, 1045), (44, 1764)),
+    FormatSize("batch_latency.sal", "문서 불일치(측정 당시 값으로 보임): 변경 후 37줄·848바이트라고 적었으나 주석이 늘어난 지금과 다르다",
+               "docs/usage.md:809", "배치 예제는 40줄·935바이트에서 37줄·848바이트", (37, 848), (44, 2424)),
+    FormatSize("cpu_jobs.sal", "문서 불일치(측정 당시 값으로 보임): 변경 후 38줄·1,139바이트라고 적었으나 지금과 다르다",
+               "docs/usage.md:809", "CPU 타일 예제는 40줄·1,196바이트에서 38줄·1,139바이트", (38, 1139), (47, 3626)),
+)
+
+
+# ----- 표 등록부 ------------------------------------------------------------------------------------
+# 시험 메서드 이름 → 그 메서드가 실행하는 사례 표.
+#   test_case_tables_are_registered  모듈의 사례 표는 모두 정확히 한 번 여기에 있고, 여기의 이름은 모두 unittest가 수집하는
+#                                    시험 메서드다(새 TestLoader의 getTestCaseNames. -k 실행 필터를 받지 않는다).
+#   row·exact·tearDown               실행 시점에 센다. 행마다 정해진 수만큼 정확 대조를 했는지 그 행의 끝에서 보고, 시험
+#                                    메서드가 끝나면 등록한 표의 행이 모두 차례대로 대조됐는지 본다(case_key로 행을 가린다).
+# 형식으로 알아볼 수 없는 문자열 표(NO_TESTS, CANONICAL)는 STRING_TABLES에 이름으로 적는다.
+SUITES = {
+    "test_runs": (RUNS,),
+    "test_rejected_sources": (REJECTS,),
+    "test_libraries": (LIBRARIES,),
+    "test_test_commands": (TEST_COMMANDS, NO_TESTS),
+    "test_project_commands": (PROJECT_COMMANDS,),
+    "test_formatting": (CANONICAL, NOT_CANONICAL),
+    "test_documented_format_sizes": (FORMAT_SIZES,),
+}
+STRING_TABLES = ("NO_TESTS", "CANONICAL")
+CASE_KINDS = (Run, Reject, Library, Command, Format, FormatSize)
+
+
+def case_tables():
+    """모듈 전역의 사례 표(비어 있지 않고 원소가 모두 사례 NamedTuple인 튜플)와 STRING_TABLES를 이름과 함께 돌려준다."""
+    found = {name: value for name, value in globals().items()
+             if isinstance(value, tuple) and value and all(isinstance(item, CASE_KINDS) for item in value)}
+    return dict(found, **{name: globals()[name] for name in STRING_TABLES})
+
+
+def case_key(case):
+    """실행 계수와 실패 메시지에 쓰는 행 이름이다. 문자열 표의 행은 그 문자열, Format·FormatSize는 대상 경로, 나머지는 id다."""
+    return case if isinstance(case, str) else getattr(case, "id", None) or case.target
+
+
+def json_text(text):
+    """JSON 문자열 값 안에 쓰는 형태다(바깥 따옴표 없음). salus는 큰따옴표와 역슬래시 앞에 역슬래시를 붙이고
+    0x20 미만의 제어 문자와 DEL을 \\u00xx로 쓰며, 나머지 바이트(UTF-8 포함)는 그대로 둔다(compiler/prototype/editor_text.hpp:42).
+    tests/prototype/test_cli_contract.py의 json_text와 같은 규칙이다."""
+    return "".join("\\" + c if c in '"\\' else f"\\u{ord(c):04x}" if ord(c) < 0x20 or ord(c) == 0x7F else c
+                   for c in text)
+
+
+def expand(text, root=None):
+    """원본의 `$ROOT`(경로 원문)와 `$JSON_ROOT`(JSON 문자열 값 안의 경로)만 한 번에 바꾼다. 넣은 경로 안의 같은 글자는
+    다시 바꾸지 않는다. root는 기본이 저장소 루트이고, 메타 시험이 특수 문자가 든 가짜 루트를 넣어 본다."""
+    root = str(ROOT if root is None else root)
+    places = {"$JSON_ROOT": json_text(root), "$ROOT": root}
+    return re.sub(r"\$JSON_ROOT|\$ROOT", lambda match: places[match.group()], text)
+
+
+def caller_tool(value):
+    """시험을 시작한 환경이 고른 도구 경로를, 작업 디렉터리를 저장소 루트로 바꾼 뒤에도 같은 파일을 가리키게 한다.
+    경로 구분자가 든 상대 경로는 시작한 디렉터리 기준 절대 경로로 바꾸고, 구분자가 없는 이름은 PATH에서 찾게 둔다
+    (salus는 SALUS_CLANGXX를 posix_spawnp로 실행한다. compiler/prototype/native_build.cpp:85)."""
+    separators = {os.sep, os.altsep} - {None}
+    return os.path.join(os.getcwd(), value) if any(s in value for s in separators) else value
+
+
+class Examples(unittest.TestCase):
+    maxDiff = None
+
+    @classmethod
+    def setUpClass(cls):
+        cls.scratch = tempfile.TemporaryDirectory(prefix="salus examples ")
+        cls.dir = Path(cls.scratch.name)
+        # 실행 기록을 쓰지 않지만, 어떤 명령도 사용자의 기록 키 디렉터리를 건드리지 않게 상태 디렉터리를 돌린다.
+        cls.env = dict(os.environ, XDG_STATE_HOME=str(cls.dir / "state"))
+        if cls.env.get("SALUS_CLANGXX"):  # 명령은 저장소 루트에서 실행한다. 호출자가 고른 드라이버를 그대로 쓴다.
+            cls.env["SALUS_CLANGXX"] = caller_tool(cls.env["SALUS_CLANGXX"])
+        cls.builds = {}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.scratch.cleanup()
+
+    def setUp(self):
+        self.compared, self.entered, self.verified = 0, 0, []  # 실행 계수(row·exact·tearDown)
+
+    # ----- 실행 계수: 표의 각 행을 실제로 대조했는지 실행 시점에 센다 -----
+    def tearDown(self):
+        # 실패한 행이 있으면(failfast로 멈춘 경우 포함) 그 실패가 원인이므로 다시 세지 않는다. 행 밖에서 난 실패는
+        # 이 검사가 한 번 더 셀 수 있다.
+        if self.entered == len(self.verified):
+            want = [case_key(case) for table in SUITES.get(self._testMethodName, ()) for case in table]
+            self.assertEqual(self.verified, want, "등록한 표의 행을 모두 정확 대조하지 않았다")
+
+    @contextlib.contextmanager
+    def row(self, case, need):
+        """사례 한 행을 subTest로 감싼다. 본문이 실패 없이 끝나면 그 안의 정확 대조(exact) 횟수가 need(1 이상)와 같은지
+        보고 그 행을 대조한 것으로 적는다. 문자열 표(STRING_TABLES)의 행은 pins·basis가 없다."""
+        self.entered += 1
+        notes = {} if isinstance(case, str) else {"pins": case.pins, "basis": case.basis}
+        with self.subTest(case_key(case), **notes):
+            start = self.compared
+            yield
+            done = self.compared - start
+            self.assertTrue(need >= 1 and done == need, f"정확 대조 {done}회, 기대 {need}회(1회 이상)")
+            self.verified.append(case_key(case))
+
+    def exact(self, got, want, msg=None):
+        """컴파일러·실행 파일 출력의 정확 대조다. row가 행마다 횟수를 센다."""
+        self.assertEqual(got, want, msg)
+        self.compared += 1
+
+    def test_case_tables_are_registered(self):
+        """정의만 하고 실행하지 않는 사례 표가 없다. 모듈의 사례 표는 SUITES에 정확히 한 번 등록되어 있고,
+        SUITES의 모든 표는 모듈 전역 표이며, SUITES의 이름은 모두 이 클래스의 시험 메서드다."""
+        tables = case_tables()
+        registered = [table for tables_of in SUITES.values() for table in tables_of]
+        for name, table in tables.items():
+            with self.subTest(name):
+                self.assertEqual(sum(table is t for t in registered), 1, "SUITES에 정확히 한 번 등록한다")
+        self.assertEqual(len(registered), len(tables), "SUITES에 모듈 전역 사례 표가 아닌 것이 있다")
+        self.assertLessEqual(set(SUITES), set(unittest.TestLoader().getTestCaseNames(type(self))),
+                             "SUITES의 이름이 unittest가 수집하는 시험 메서드가 아니다")
+
+    def test_json_expectations_escape_root(self):
+        """JSON으로 끝나는 기대 stdout의 경로는 $JSON_ROOT로 적는다. 큰따옴표·역슬래시·제어 문자가 든 가짜 루트로 바꿔도
+        기대값이 JSON으로 읽히고 경로가 원래 값으로 돌아와야 한다($ROOT를 원문 그대로 넣으면 여기서 실패한다)."""
+        fake = '/r "q" \\ \x01 $ROOT'
+        rows = [case for case in PROJECT_COMMANDS + TEST_COMMANDS if case.expect[1].startswith("{")]
+        self.assertEqual(len(rows), 4)
+        for case in rows:
+            with self.subTest(case.id):
+                text = expand(case.expect[1], fake)
+                self.assertTrue(text.endswith("}\n"))
+                data = json.loads(text)
+                found = [v for v in (data.get("entry"), data.get("checks"), data.get("requirements")) if v]
+                found += [c["file"] for c in data.get("cases", [])]
+                self.assertTrue(found and all(v.startswith(fake + "/examples/") for v in found), found)
+
+    def call(self, argv, stdin=b"", merge=False):
+        r = subprocess.run([str(a) for a in argv], cwd=ROOT, input=stdin, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT if merge else subprocess.PIPE, env=self.env, timeout=60)
+        return r.returncode, r.stdout.decode(), (r.stderr or b"").decode()
+
+    @staticmethod
+    def expand(outcome):
+        rc, out, err = outcome
+        return rc, expand(out), expand(err)
+
+    def native(self, target, flags):
+        """같은 대상·옵션의 실행 파일은 한 번만 빌드한다. 빌드는 출력 없이 성공해야 한다."""
+        key = (target, flags)
+        if key not in self.builds:
+            exe = self.dir / f"native-{len(self.builds)}"
+            self.assertEqual(self.call([BINARY, "build", "-o", exe, *flags, target]), QUIET, f"build {flags} {target}")
+            self.builds[key] = exe
+        return self.builds[key]
+
+    def engine_argv(self, case, engine):
+        if engine == "ast":
+            return [BINARY, "run", *case.flags, case.target]
+        if engine == "mir":
+            return [BINARY, "run", "--engine", "mir", *case.flags, case.target]
+        return [self.native(case.target, case.flags), *case.native_args]
+
+    def test_inventory(self):
+        """examples/의 파일 목록이 INVENTORY와 정확히 같고, 각 역할의 파일이 해당 표에 빠짐없이 있다."""
+        # .claude/ 아래는 편집 도구가 만드는 작업 디렉터리라서 예제 목록에서 뺀다. 운영체제·편집기가 만드는 잡파일도 파일
+        # 이름이 아래 규칙(fnmatchcase)에 맞을 때만 뺀다: Finder의 .DS_Store, Windows 탐색기의 Thumbs.db, 편집기 백업
+        # (이름 끝 ~), vim 교체 파일(.이름.swp). 그 밖의 파일(다른 숨김 파일 포함)은 모두 INVENTORY에 있어야 한다.
+        junk = (".DS_Store", "Thumbs.db", "*~", ".*.swp")
+        found = sorted(p.relative_to(EXAMPLES).as_posix() for p in EXAMPLES.rglob("*")
+                       if p.is_file() and ".claude" not in p.relative_to(EXAMPLES).parts
+                       and not any(fnmatch.fnmatchcase(p.name, rule) for rule in junk))
+        self.assertEqual(found, sorted(INVENTORY))
+        self.assertEqual(sum(1 for k in INVENTORY if "/" not in k and k.endswith(".sal")), TOP_LEVEL_SAL)
+        covered = {
+            "run": {c.target for c in RUNS},
+            "library": {c.target for c in LIBRARIES},
+            "project": {a for c in PROJECT_COMMANDS for a in c.argv},
+            "requirements": {line for c in PROJECT_COMMANDS for line in c.expect[1].split('"')},
+            "design": {c.target for c in REJECTS},
+        }
+        for rel, role in INVENTORY.items():
+            with self.subTest(rel, role=role):
+                path = f"examples/{rel}"
+                self.assertIn(f"$JSON_ROOT/{path}" if role == "requirements" else path, covered[role])
+        self.assertEqual(sorted(CANONICAL + tuple(f.target for f in NOT_CANONICAL)),
+                         sorted(k for k, role in INVENTORY.items() if k.endswith(".sal") and role != "design"))
+        tests = {c.argv[-1] for c in TEST_COMMANDS} | set(NO_TESTS)
+        for c in RUNS:
+            if c.target.startswith("examples/") and c.target.endswith(".sal") and c.target.count("/") == 1:
+                self.assertIn(c.target, tests, "테스트 유무를 TEST_COMMANDS나 NO_TESTS에 적는다")
+
+    def test_run_engine_selection(self):
+        """실행 표의 행마다 대조할 엔진이 하나 이상이고 겹치지 않는다. partial이 비어 있는 행은 세 엔진 동등성이 목적이므로
+        세 엔진을 모두 쓰고, 일부만 쓰는 행은 partial에 나머지 엔진을 빼는 이유를 적는다."""
+        self.assertTrue(RUNS)
+        for case in RUNS:
+            with self.subTest(case.id, engines=case.engines):
+                self.assertTrue(case.engines, "엔진이 없으면 test_runs가 이 행을 한 번도 대조하지 않는다")
+                self.assertEqual(len(set(case.engines)), len(case.engines), "같은 엔진을 두 번 적었다")
+                self.assertLessEqual(set(case.engines), set(ENGINES), "알 수 없는 엔진 이름")
+                if case.partial:
+                    self.assertNotEqual(set(case.engines), set(ENGINES), "세 엔진을 모두 쓰면 partial을 지운다")
+                else:
+                    self.assertEqual(case.engines, ENGINES, "엔진을 일부만 쓰려면 partial에 이유를 적는다")
+
+    def test_runnable_examples_check_quietly(self):
+        for target in sorted({c.target for c in RUNS}):
+            with self.subTest(target):
+                self.assertEqual(self.call([BINARY, "check", target]), QUIET)
+
+    def test_runs(self):
+        for case in RUNS:  # 엔진마다 정확 대조 한 번, merged가 있으면 2>&1 대조 한 번 더
+            with self.row(case, len(case.engines) * (1 if case.merged is None else 2)):
+                want = self.expand(case.expect)
+                for engine in case.engines:
+                    self.exact(self.call(self.engine_argv(case, engine), case.stdin), want, engine)
+                    if case.merged is not None:
+                        got = self.call(self.engine_argv(case, engine), case.stdin, merge=True)
+                        self.exact(got, (want[0], self.expand((0, case.merged, ""))[1], ""), f"{engine} 2>&1")
+
+    def test_rejected_sources(self):
+        for case in REJECTS:
+            with self.row(case, len(case.commands)):
+                want = self.expand(case.expect)
+                for command in case.commands:
+                    if command == "build":
+                        exe = self.dir / f"{case.id}-exe"
+                        self.exact(self.call([BINARY, "build", "-o", exe, case.target]), want, command)
+                        self.assertFalse(exe.exists(), "실패한 빌드는 산출물을 남기지 않는다")
+                    else:
+                        self.exact(self.call([BINARY, *command.split(), case.target]), want, command)
+
+    def test_libraries(self):
+        for case in LIBRARIES:
+            with self.row(case, 2):
+                self.exact(self.call([BINARY, "check", "--library", "--project", case.project, case.target]), QUIET)
+                self.exact(self.call([BINARY, "check", case.target]), self.expand(case.alone), "alone")
+
+    def test_test_commands(self):
+        for case in TEST_COMMANDS:
+            with self.row(case, 1):
+                self.exact(self.call([BINARY, *case.argv]), self.expand(case.expect))
+        for target in NO_TESTS:
+            with self.row(target, 1):
+                rc, out, err = NO_TESTS_EXPECT
+                self.exact(self.call([BINARY, "test", target]), (rc, out, err.format(target)), "no-tests")
+
+    def test_project_commands(self):
+        for case in PROJECT_COMMANDS:
+            with self.row(case, 1):
+                self.exact(self.call([BINARY, *case.argv]), self.expand(case.expect))
+
+    def test_formatting(self):
+        # 원본은 바이트 그대로 읽는다(read_text는 CRLF를 LF로 바꿔 줄 끝의 차이를 감춘다).
+        for rel in CANONICAL:
+            with self.row(rel, 2):
+                target = f"examples/{rel}"
+                source = (ROOT / target).read_bytes().decode("utf-8")
+                self.exact(self.call([BINARY, "fmt", target]), (0, source, ""), "fmt")
+                self.exact(self.call([BINARY, "fmt", "--check", target]), QUIET, "fmt --check")
+        for case in NOT_CANONICAL:  # fmt의 (종료 코드, stderr)·diff·줄 끝, --check, 재정렬
+            with self.row(case, 5):
+                target = f"examples/{case.target}"
+                source = (ROOT / target).read_bytes().decode("utf-8")
+                rc, out, err = self.call([BINARY, "fmt", target])
+                self.exact((rc, err), (0, ""))
+                diff = tuple(difflib.unified_diff(source.splitlines(), out.splitlines(), n=0, lineterm=""))[2:]
+                self.exact(diff, case.changes)
+                # 줄 단위 diff는 줄 끝 문자를 보지 않는다. 위 diff가 줄 내용을 정하고, 아래가 그 줄들을 LF 하나씩으로만
+                # 끝맺었는지(마지막 줄의 LF 포함, CR·다른 줄 구분 문자 없음) 정해 출력 바이트 전체를 고정한다.
+                self.exact(out, "".join(line + "\n" for line in out.splitlines()), "fmt 출력은 줄마다 LF 하나로 끝나야 한다")
+                self.exact(self.call([BINARY, "fmt", "--check", target]), (1, "", ""), "fmt --check")
+                # 한 번 정렬한 출력은 다시 정렬해도 같다.
+                again = subprocess.run([str(BINARY), "fmt", "--stdin"], input=out.encode(), capture_output=True,
+                                       cwd=ROOT, env=self.env, timeout=60)
+                self.exact((again.returncode, again.stdout.decode(), again.stderr.decode()), (0, out, ""), "재정렬")
+
+    def test_documented_format_sizes(self):
+        for case in FORMAT_SIZES:  # 문서 대조는 세지 않는다. fmt의 (종료 코드, stderr)와 출력 크기를 센다.
+            with self.row(case, 2):
+                usage = (ROOT / "docs/usage.md").read_text(encoding="utf-8")
+                self.assertEqual(usage.count(case.quote), 1, "문서의 문구가 바뀌었다. 불일치 표시를 검토하고 이 행을 고친다")
+                lines, size = re.findall(r"(\d+)줄·([\d,]+)바이트", case.quote)[-1]
+                self.assertEqual((int(lines), int(size.replace(",", ""))), case.documented)
+                rc, out, err = self.call([BINARY, "fmt", f"examples/{case.target}"])
+                self.exact((rc, err), (0, ""))
+                got = (out.count("\n"), len(out.encode("utf-8")))
+                self.exact(got, case.actual)
+                self.assertNotEqual(got, case.documented, "문서와 같아졌다면 문서 불일치 표시를 지운다")
+
+
+if __name__ == "__main__":
+    # 첫 인수가 있는 파일이면 컴파일러 경로다. 그 밖의 인수(시험 이름·-k 등)는 unittest에 그대로 넘긴다. 첫 인수가 옵션이
+    # 아니고 경로 구분자가 들었는데 파일이 아니면 시험 이름으로 넘기지 않고(unittest의 AttributeError 대신) 이유를 말하고 멈춘다.
+    if len(sys.argv) > 1 and Path(sys.argv[1]).is_file():
+        BINARY = Path(sys.argv.pop(1)).resolve()
+    elif len(sys.argv) > 1 and not sys.argv[1].startswith("-") and "/" in sys.argv[1]:
+        sys.exit(f"컴파일러 실행 파일이 아니다(없거나 디렉터리다): {sys.argv[1]}")
+    unittest.main(verbosity=2)

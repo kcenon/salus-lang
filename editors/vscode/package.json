@@ -230,7 +230,7 @@
   },
   "files": ["README.md", "THIRD-PARTY-NOTICES.txt", "language-configuration.json", "syntaxes/", "snippets/", "src/", "bin/"],
   "scripts": {
-    "test": "node --test test/grammar.test.cjs test/lint.test.cjs test/debug.test.cjs test/replay.test.cjs test/navigation.test.cjs test/testing.test.cjs test/launch.test.cjs",
+    "test": "node --test test/grammar.test.cjs test/lint.test.cjs test/debug.test.cjs test/replay.test.cjs test/navigation.test.cjs test/testing.test.cjs test/launch.test.cjs test/modules.test.cjs",
     "test:editor": "node test/editor.cjs",
     "package": "node scripts/package.cjs"
   },

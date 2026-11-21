@@ -1,7 +1,7 @@
 # Salus 컴파일러 빌드다. GNU Make 3.81(macOS) 이상에서 이식 가능하다.
 #
 #   make                         $(BUILD_DIR)/salus 실행 파일을 만든다.
-#   make test                    시제품 CLI의 회귀 테스트를 실행한다.
+#   make test                    시제품 CLI·진단 카탈로그·예제·프런트엔드 단위 회귀 테스트를 실행한다.
 #   make sanitized-runtime       salus build --sanitize-native용 런타임을 빌드한다.
 #   make BUILD_DIR=build-asan CXXFLAGS="-O1 -g -fsanitize=address,undefined"
 #   make clean
@@ -72,8 +72,14 @@ $(SAN_RUNTIME): $(SAN_RT_OBJS)
 $(BUILD_DIR):
 	mkdir -p "$(BUILD_DIR)"
 
+# 프런트엔드 단위 시험은 이 빌드의 목적 파일과 링크한다. 명령줄의 CXXFLAGS는 make가 환경 변수로 넘긴다.
 test: all
 	python3 ../../tests/prototype/test_cli.py "$(abspath $(BINARY))"
+	python3 ../../tests/prototype/test_frontend_golden.py "$(abspath $(BINARY))"
+	python3 ../../tests/prototype/test_diagnostics_catalog.py "$(abspath $(BINARY))"
+	python3 ../../tests/prototype/test_cli_contract.py "$(abspath $(BINARY))"
+	python3 ../../tests/prototype/test_examples.py "$(abspath $(BINARY))"
+	python3 ../../tests/unit/test_frontend.py "$(abspath $(BINARY))"
 
 # 이 Makefile이 만드는 파일만 제거한다. BUILD_DIR 자체는 그 결과 비어 있을 때만
 # 제거한다. 재귀적으로 삭제하지 않는다.

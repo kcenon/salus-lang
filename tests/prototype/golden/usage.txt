@@ -1,0 +1,102 @@
+usage: salus check [--library] [--max-errors N] [--project FILE.salproj] FILE
+       salus check [--library] [--max-errors N] [--project FILE.salproj] --stdin NAME
+       salus inspect FILE | --stdin
+       salus project FILE.salproj
+       salus project --check FILE.salproj | --stdin NAME
+       salus verify FILE.salproj
+       salus fmt [--check] [--indent-width N | --use-tabs] FILE | --stdin
+       salus repl [--input FILE] [MODULE.sal]
+       salus test [--list] [--json] [--filter NAME] [--verifies ID] [--engines=ast|mir|native|both] [--input FILE] [--project FILE.salproj] [FILE|DIR]
+       salus trace [--json] [--requirements IDS.txt] [FILE|DIR]
+       salus trace --impact REV|BASE..TIP|BASE...TIP [--json] [FILE|DIR]
+       salus run [--engine ast|mir] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE
+       salus run [--engine ast|mir] --explore-schedules [--max-schedules N] [--schedule-depth N] [--input FILE] FILE
+       salus run [--engine ast|mir] --explore-schedules --fingerprint --debug-sources 1 [bounds] [--input FILE] FILE
+       salus run --record SESSION.salrec [--embed-input] [--input FILE] [--engine ast|mir] [--schedule ORDER] FILE
+       salus replay SESSION.salrec [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] | --engine ast|mir] [--trace-mir]
+       salus replay SESSION.salrec --info [--debug-sources 1]
+       salus emit-llvm [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE
+       salus emit-llvm --no-salus-runtime [--sanitize-native] FILE
+       salus build -o OUTPUT [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE
+       salus debug [--record SESSION.salrec [--embed-input]] [--editor] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE
+       salus -h | --help
+
+  check  parse and verify FILE without running it
+         --library allows a module without a main function
+         --max-errors N reports up to N independent diagnostics (default 1)
+         --stdin NAME reads the source from standard input and labels diagnostics with NAME; when NAME has
+         a directory, local imports are read from that directory (a bare NAME cannot import local modules)
+         --project FILE.salproj reads local imports from the project entry's directory, as test and verify do
+  inspect  emit editor symbols, types and references as JSON; --stdin reads the current buffer
+  project  print resolved entry, checks and requirements paths as JSON
+  verify   check the project entry, trace requirements, then compare AST, MIR and native tests
+           check, run, build, debug and emit-llvm also accept a .salproj as FILE; test and trace use its checks
+  modules  import a.b; reads a/b.sal from the directory of the entry source (the project entry for a .salproj,
+           the given directory for test and trace) and calls its export fn as b::name(...)
+  fmt    print formatted source. --check returns 1 when formatting would change it
+         default indent is 4 spaces; --indent-width accepts 1 to 16
+  repl   open a checked interactive session; type :help to list commands
+  test   run #[test] functions (default ast); both compares AST, MIR and native outcomes
+         list or filter tests by name and verification ID; default path is the current directory
+         --project FILE.salproj runs only the given entry or checks source/directory with the project's module root
+  trace  check static implementation and test links, optionally against a requirements list
+         --impact compares committed Salus functions and lists linked IDs and tests to rerun
+  run    verify FILE, then execute its main function
+         ast (default) supports the whole prototype. mir supports string interpolation, RAS/LPS geometry,
+         channels, virtual timeouts and SeqCst atomics
+         --schedule receiver-first (default), sender-first, deadline-first, store-first or load-first
+         --explore-schedules searches task choices and prints a JSON report (exit 3 on a bound)
+         --max-schedules N (default 256) and --schedule-depth N (default 8) bound this search
+         --schedule-path TOKEN reproduces a reported order in run, debug, build or emit-llvm
+         --fingerprint adds an identity for the source and input to an exploration report
+         with local modules the report has "linked":{"debugger":false,"sources":[...]} for editors that reproduce
+         it without a debugger; --debug-sources 1 asks for a client that understands linked source table 1 and
+         reports "debugger":true: salus debug with --schedule-path and --expect-replay pins that path and identity
+         (an AST or MIR exploration gives the same tokens, identity and report)
+         --expect-replay ID checks those bytes when reproducing a --schedule-path
+         --input FILE supplies program input to run/debug; exploration and path replay default to empty input
+         --record saves an encrypted actual run; --embed-input includes the consumed fixture bytes
+         a program that imports local modules is saved as a version 2 recording of every linked file
+         deadline-first keeps the parent running at spawn and expires deadlines on ties
+         store-first queues children in order, load-first queues the newest child first
+         --trace-tasks writes scheduler events to standard error
+         --trace-result writes the successful return value of main to standard error
+  replay  checks the source and input, then reproduces the recorded dispatches, clock and outcome
+         --info prints the engine, input mode and event count as JSON without running the program
+         a recording saved by a built executable reports "engine":"native" and replays with MIR by default
+         (a version 2 recording keeps "debugger":false there for editors that replay it without a debugger)
+         --info --debug-sources 1 asks for a client that understands linked source table 1: it reports
+         "debugger":true for a version 2 recording, which replay --debug can open; version 1 output is unchanged
+         a debug session stopped before the program ended reports "replayable":false,"interrupted":true and
+         "debugger":false in both forms; replay refuses it before reading sources or input
+         --source FILE reads a moved entry (its directory is the module root); a .salproj selects its entry
+         --trace-mir writes MIR hits when the replay engine is MIR
+         --debug replays read-only under the MIR debugger, with every linked file of a version 2 recording;
+         after a run to the end it exits 0 when the outcome matches, 1 for the recorded panic and 2 when the
+         replay diverges; q or the end of debugger commands also exits 0 without checking the rest
+  emit-llvm  write LLVM IR lowered from checked MIR to standard output; link it with libsalus_rt.a
+         --no-salus-runtime emits an entry that links without libsalus_rt.a for a program that calls none of it
+         (output, input, panics, tasks or traces need the runtime and are refused); that executable cannot record
+  build  compile the same MIR to a host executable using clang++ (SALUS_CLANGXX overrides it)
+         --sanitize-native marks LLVM functions for ASan and links the ASan/UBSan runtime from make sanitized-runtime
+         a task executable accepts --schedule ORDER or --schedule-path TOKEN at launch, and --input FILE
+         an executable (or emit-llvm output linked with libsalus_rt.a) accepts --record SESSION.salrec
+         [--embed-input] [--input FILE] [--schedule ORDER]: it saves the same encrypted recording as run --record
+         of the files it was built from, with engine native, without the compiler or sources at run time
+         --trace-mir records executed MIR coverage points and their source locations; with local modules
+         each line is 'hit ' followed by a JSON object with point, file (0 is the entry), path, line and column
+  debug  verify FILE, then run it in the MIR interpreter under a source debugger
+         reads debugger commands from standard input and writes the debugger to standard error
+         (type help); reload checks saved bodies for subsequent calls. Program output stays on standard output
+         watch NAME stops in the writer when a visible AtomicI32 changes in any task
+         with local modules it starts from the files the loader read (revision 1): sources lists their FILE_IDs
+         (0 is the entry), b FILE_ID:LINE breaks in a module and b LINE in the entry; reload reads the
+         saved entry and loaded modules again and applies their edited bodies as one revision (a changed
+         import graph, file order or declaration needs a restart). --schedule-path with --expect-replay pins
+         a reported order and, like --record of a linked program and replay --debug, keeps the files fixed
+         --record retains the points of a live edit; replay --info identifies edited and interrupted sessions
+         with local modules --record saves a version 2 recording of the loaded files: a run to the end (a
+         return or the original panic) replays like run --record; q, the end of debugger commands or a closed
+         editor channel saves an interrupted recording of the observed prefix only, which cannot be replayed
+         --editor serves an editor instead: commands on descriptor 3, JSON events on descriptor 4
+         (an editor recording a linked program must accept linked source table 1 before anything is saved)

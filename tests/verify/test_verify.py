@@ -395,17 +395,18 @@ class VerificationCLI(unittest.TestCase):
                        "unittest.main(argv=[sys.argv[0]])\n", encoding="utf-8")
         stages = self.report("--full", code=2)["stages"]
         self.assertEqual(stages[1], {"id": "cli", "status": "passed", "tests": 1})
-        self.assertEqual((stages[2]["id"], stages[2]["status"]), ("doccheck", "error"))
+        self.assertEqual((stages[2]["id"], stages[2]["status"]), ("frontend-golden", "error"))
 
-    def test_missing_rust_stops_full_mode_after_python_and_sanitizer(self):
-        # 테스트가 하나뿐인 실제 Python 스위트로 오케스트레이션을 적은 비용으로 실행해 본다.
-        suite = ("import sys, unittest\nclass Sample(unittest.TestCase):\n"
-                 "    def test_one(self): self.assertTrue(True)\n"
-                 "unittest.main(argv=[sys.argv[0]])\n")
-        for name in ("tests/prototype/test_cli.py", "tests/doc/test_doccheck.py", "tests/doc/test_design_syntax.py",
+    def stub_full_mode(self, suite):
+        """--full의 Python 단계를 모두 suite 하나로 바꾸고, 문서 검사와 Makefile을 대역으로 둔다. make·ln만 든 명령
+        디렉터리를 돌려준다(cargo가 없어 rust 단계에서 멈춘다)."""
+        for name in ("tests/prototype/test_cli.py", "tests/prototype/test_frontend_golden.py",
+                     "tests/prototype/test_diagnostics_catalog.py", "tests/prototype/test_cli_contract.py",
+                     "tests/prototype/test_examples.py", "tests/unit/test_frontend.py",
+                     "tests/doc/test_doccheck.py", "tests/doc/test_design_syntax.py",
                      "tests/m1/test_unit_oracle.py",
                      "tests/m2/test_equivalence.py", "tests/g2/test_coverage.py", "tests/g2/test_prototype.py",
-                     "tests/g2/test_engines.py"):
+                     "tests/g2/test_engines.py", "tests/g2/test_engine_parity.py"):
             path = self.project / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(suite, encoding="utf-8")
@@ -421,9 +422,16 @@ class VerificationCLI(unittest.TestCase):
         commands.mkdir()
         for tool in ("make", "ln"):
             (commands / tool).symlink_to(shutil.which(tool))
+        return commands
+
+    def test_missing_rust_stops_full_mode_after_python_and_sanitizer(self):
+        # 테스트가 하나뿐인 실제 Python 스위트로 오케스트레이션을 적은 비용으로 실행해 본다.
+        commands = self.stub_full_mode("import sys, unittest\nclass Sample(unittest.TestCase):\n"
+                                       "    def test_one(self): self.assertTrue(True)\n"
+                                       "unittest.main(argv=[sys.argv[0]])\n")
         env = dict(os.environ, PATH=str(commands), SALUS_CLANGXX=str(commands / "clang++"))
         missing = self.report("--full", code=2, env=env)["stages"][-1]
-        self.assertEqual((missing["id"], missing["status"]), ("m1", "error"))
+        self.assertEqual((missing["id"], missing["status"]), ("diagnostics", "error"))
         self.assertIn("clang++", missing["detail"])
         (commands / "clang++").symlink_to(shutil.which("true"))
         result = self.report("--full", code=2, env=env)
@@ -431,8 +439,49 @@ class VerificationCLI(unittest.TestCase):
         self.assertEqual((stages[-1]["id"], stages[-1]["status"]), ("rust", "error"))
         self.assertIn("cargo", stages[-1]["detail"])
         self.assertTrue(all(s["status"] == "passed" for s in stages[:-1]))
-        self.assertIn("sanitizer-cli", [s["id"] for s in stages])
+        # 단계를 더하고 위 시험 대역을 빠뜨리거나, 등록을 빠뜨리면 이 목록이 달라진다.
+        self.assertEqual([s["id"] for s in stages], [
+            "build", "cli", "frontend-golden", "diagnostics", "cli-contract", "examples", "frontend-unit",
+            "doccheck", "doc-tests", "design-syntax", "m1", "m2", "g2-audit", "g2-prototype", "g2-engines",
+            "g2-parity", "sanitizer-build", "sanitizer-cli", "sanitizer-diagnostics", "sanitizer-frontend",
+            "sanitizer-engines", "rust"])
         self.assertEqual(list(self.compiler.glob("build-verify-*")), [])
+
+    def test_relative_clang_path_is_anchored_to_the_caller_directory(self):
+        # 도구 사전 검사는 호출자의 작업 디렉터리에서 하고 단계는 저장소 루트에서 실행한다. 경로 구분자가 든 상대
+        # SALUS_CLANGXX는 시작할 때 호출자 기준 절대 경로로 바뀌어 단계에 넘어가고, 구분자가 없는 이름은 PATH에서 찾도록
+        # 그대로 넘어간다. 대역 스위트가 단계마다 자기 환경의 값을 기대값과 정확히 대조한다.
+        commands = self.stub_full_mode("import os, sys, unittest\nclass Tool(unittest.TestCase):\n"
+                                       "    def test_tool(self):\n"
+                                       "        self.assertEqual(os.environ.get('SALUS_CLANGXX'), os.environ['EXPECT_CLANGXX'])\n"
+                                       "unittest.main(argv=[sys.argv[0]])\n")
+        (commands / "clang++").symlink_to(shutil.which("true"))
+        # 자식의 os.getcwd()는 심볼릭 링크를 푼 경로다(macOS의 /var → /private/var).
+        anchored = os.path.join(os.path.realpath(self.caller), "commands/clang++")
+        for given, seen in (("commands/clang++", anchored), ("clang++", "clang++")):
+            with self.subTest(given):
+                env = dict(os.environ, PATH=str(commands), SALUS_CLANGXX=given, EXPECT_CLANGXX=seen)
+                stages = self.report("--full", code=2, env=env)["stages"]
+                self.assertEqual([(s["id"], s["status"]) for s in stages if s["status"] != "passed"], [("rust", "error")])
+                self.assertIn(("sanitizer-engines", "passed"), [(s["id"], s["status"]) for s in stages])
+
+    def test_full_mode_registers_every_stage_in_order(self):
+        # 위 시험은 Rust가 없어 rust 단계에서 멈추므로 그 뒤(m2-live부터 verify-tests까지)의 등록 누락을 보지 못한다.
+        # 단계를 실행하지 않고 격리된 체크아웃의 full_stages()가 내는 ID 전체를 한 번 대조한다. 첫 build 단계는
+        # 호출자가 따로 실행하므로 이 목록에 없다.
+        probe = ("import json, runpy, sys\nfrom pathlib import Path\n"
+                 "stages = runpy.run_path(sys.argv[1])['full_stages'](Path('salus'))\n"
+                 "print(json.dumps([stage[0] for stage in stages]))\n")
+        run = subprocess.run([sys.executable, "-IB", "-c", probe, str(self.script)], cwd=self.caller,
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(json.loads(run.stdout), [
+            "cli", "frontend-golden", "diagnostics", "cli-contract", "examples", "frontend-unit",
+            "doccheck", "doc-tests", "design-syntax", "m1", "m2", "g2-audit", "g2-prototype", "g2-engines",
+            "g2-parity", "sanitizer-build", "sanitizer-cli", "sanitizer-diagnostics", "sanitizer-frontend",
+            "sanitizer-engines", "rust", "m2-live", "m2-salus", "m2-network", "m2-restart", "comparison", "pilot",
+            "ai-authoring", "editor-lint", "debug-adapter", "test-explorer", "editor-modules", "verify-tests"])
+        self.assertEqual(list(self.compiler.glob("build-verify-*")), [], "새니타이저 빌드 디렉터리를 정리하지 않았다")
 
 
 if __name__ == "__main__":

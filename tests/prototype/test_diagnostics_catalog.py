@@ -1,0 +1,1695 @@
+"""정적·실행 진단 카탈로그.
+
+사례마다 입력(소스·추가 파일·인수·stdin)과 정확한 종료 코드·stdout·stderr를 고정한다. 기대값은 현재 컴파일러에서
+확인한 뒤 문서와 대조해 손으로 적은 리터럴이다. 진단 문구·행·열이 바뀌면 해당 사례가 실패한다.
+
+- 정적 진단(STATIC)은 `check`, `run`, `run --engine mir`, `build`에서 같은 결과를 내야 하고, 실패한 빌드는
+  산출물을 남기지 않아야 한다(docs/08-roadmap.md:514 "모든 함수의 정적 검사가 끝나야 run이 출력을 시작한다").
+- 실행 진단(RUNTIME)은 AST(`run`), MIR(`run --engine mir`), 네이티브(`build` 뒤 실행)에서 같은 결과를 내야 하고,
+  `check`는 출력 없이 통과해야 한다(spec/diagnostics.md:20).
+- 자리표시자: `$SRC`는 시작 파일의 절대 경로, `$DIR`은 사례 디렉터리의 절대 경로다. 실행마다 바뀌는 것은 이 둘뿐이다.
+- 메타 시험은 spec/diagnostics.md의 표, 컴파일러 소스의 "E_…" 리터럴, 이 카탈로그가 다루는 코드가 서로 맞는지 본다.
+
+실행: python3 -IB tests/prototype/test_diagnostics_catalog.py [컴파일러 경로]
+"""
+import contextlib
+import importlib.util
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import NamedTuple, Tuple, Union
+
+ROOT = Path(__file__).resolve().parents[2]
+BINARY = ROOT / "compiler/prototype/build/salus"
+Outcome = Tuple[int, str, str]  # (종료 코드, stdout, stderr)
+STATIC = ("check", "run", "run --engine mir", "build")
+RUNTIME = ("run", "run --engine mir", "native")  # check는 조용히 통과해야 한다.
+PROJECT = ("project --check", "check")
+
+
+class Case(NamedTuple):
+    id: str                      # 진단코드-짧은 이름. 실패 메시지에 나온다. 성공 사례는 OK-로 시작한다.
+    pins: str                    # 무엇을 고정하는가
+    basis: str                   # 근거 문서 절 또는 소스 위치
+    source: Union[str, bytes, None]  # 시작 파일의 내용. None이면 시작 파일을 만들지 않는다.
+    expect: Outcome              # commands 모두에서 같아야 하는 결과
+    commands: Tuple[str, ...] = STATIC
+    files: Tuple[Tuple[str, str], ...] = ()  # 사례 디렉터리에 함께 둘 (상대 경로, 내용)
+    name: str = "main.sal"       # 시작 파일 이름
+    stdin: bytes = b""
+    path_arg: bool = True        # 명령 끝에 시작 파일 경로를 붙인다(False면 명령만 실행한다).
+    mir: Tuple[Tuple[str, str], ...] = ()  # MIR_CASES에서만: 이 행이 맡는 (MIR switch 대상, "열거값 …")
+
+
+def in_main(body):
+    """`module m;`과 `fn main() {`로 감싼다. body의 첫 줄은 3행이다."""
+    return "module m;\nfn main() {\n" + body + "\n}\n"
+
+
+GUARD = "module m;\nstruct G { label: str; ~G() { trace::audit(self.label); } }\n"  # 소멸자가 있는 이동 전용 구조체(2행)
+
+
+def fan_out(count):
+    """시작 소스 app.sal이 lib/m0 … lib/m{count-1}을 하나씩 가져온다(import는 2행부터). 한도 경계 사례에 쓴다."""
+    source = "module app;\n" + "".join(f"import lib.m{i};\n" for i in range(count)) + "fn main() {}\n"
+    files = tuple((f"lib/m{i}.sal", f"module lib.m{i};\nexport fn f() {{}}\n") for i in range(count))
+    return source, files
+
+
+# ----- E_SYNTAX: 렉서 --------------------------------------------------------------------------------
+
+LEXER_CASES = (
+    Case("E_SYNTAX-empty-file", "빈 파일은 1:1에서 module 선언이 없다고 보고한다",
+         "compiler/prototype/parse.cpp:704; spec/grammar.ebnf (file = module_decl ...)", "",
+         (1, "", "$SRC:1:1: [E_SYNTAX] a Salus source file must begin with 'module <name>;', e.g. module clinic.dosing;\n")),
+    Case("E_SYNTAX-trivia-only", "공백·주석만 있는 파일은 그 뒤 입력 끝(3:1)을 가리킨다",
+         "compiler/prototype/parse.cpp:704", "  \n// note\n",
+         (1, "", "$SRC:3:1: [E_SYNTAX] a Salus source file must begin with 'module <name>;', e.g. module clinic.dosing;\n")),
+    Case("E_SYNTAX-missing-module", "module 선언 없이 함수로 시작하면 첫 토큰 위치에서 거부한다",
+         "compiler/prototype/parse.cpp:704", "fn main() {}\n",
+         (1, "", "$SRC:1:1: [E_SYNTAX] a Salus source file must begin with 'module <name>;', e.g. module clinic.dosing;\n")),
+    Case("E_SYNTAX-no-function", "함수가 하나도 없는 모듈은 입력 끝에서 거부한다",
+         "compiler/prototype/parse.cpp:724", "module m;\n",
+         (1, "", "$SRC:2:1: [E_SYNTAX] expected at least one function declaration ('fn name() { ... }')\n")),
+    Case("E_SYNTAX-leading-bom", "맨 앞의 UTF-8 BOM은 건너뛰며 열 번호에 세지 않는다(';'은 BOM 뒤 31번째 문자)",
+         "compiler/prototype/parse.cpp:245", "﻿module m; fn main() { let x = ; }",
+         (1, "", "$SRC:1:31: [E_SYNTAX] expected an expression, found ';'\n")),
+    Case("E_SYNTAX-inner-bom", "파일 중간의 BOM(U+FEFF)은 비ASCII 문자로 거부한다",
+         "compiler/prototype/parse.cpp:352", "module m;\n﻿fn main() {}\n",
+         (1, "", "$SRC:2:1: [E_SYNTAX] non-ASCII character outside a string literal or comment; "
+                 "only ASCII identifiers and operators are allowed\n")),
+    Case("E_SYNTAX-non-ascii-identifier", "식별자는 ASCII로 한정한다. 'ö'의 열(2:6)을 가리킨다",
+         "docs/08-roadmap.md:514 (식별자는 ASCII로 한정한다); compiler/prototype/parse.cpp:352",
+         "module m;\nfn größe() {}\n",
+         (1, "", "$SRC:2:6: [E_SYNTAX] non-ASCII character outside a string literal or comment; "
+                 "only ASCII identifiers and operators are allowed\n")),
+    Case("E_SYNTAX-control-character", "소스의 제어 문자(BEL)를 그 위치에서 거부한다",
+         "compiler/prototype/parse.cpp:356", in_main("let x = 1;\x07"),
+         (1, "", "$SRC:3:11: [E_SYNTAX] unexpected control character in source; remove it\n")),
+    Case("E_SYNTAX-unexpected-character", "문법에 없는 ASCII 문자 '@'를 이름 붙여 거부한다",
+         "compiler/prototype/parse.cpp:358", in_main("let x = 1 @ 2;"),
+         (1, "", "$SRC:3:11: [E_SYNTAX] unexpected character '@'; it is not part of the supported Salus syntax\n")),
+    Case("E_SYNTAX-unterminated-string", "닫히지 않은 문자열은 여는 따옴표 위치를 가리킨다",
+         "compiler/prototype/parse.cpp:528", in_main('io::println("abc);'),
+         (1, "", "$SRC:3:13: [E_SYNTAX] unterminated string literal; add a closing '\"'\n")),
+    Case("E_SYNTAX-unterminated-format", "닫히지 않은 f-문자열은 앞의 f 위치를 가리킨다",
+         "compiler/prototype/parse.cpp:369", 'module m;\nfn main() { io::println(f"abc',
+         (1, "", "$SRC:2:25: [E_SYNTAX] unterminated format string; add a closing '\"'\n")),
+    Case("E_SYNTAX-unterminated-block-comment", "중첩 블록 주석이 닫히지 않으면 바깥 주석의 시작을 가리킨다",
+         "spec/grammar.ebnf:248 (중첩을 허용하는 블록 주석); compiler/prototype/parse.cpp:457",
+         "module m;\nfn main() {}\n/* outer /* inner */\n",
+         (1, "", "$SRC:3:1: [E_SYNTAX] unterminated block comment; close it with '*/'\n")),
+    Case("E_SYNTAX-nesting-limit", "괄호 200겹(리터럴 포함 깊이 201)은 한도를 넘는다. 가장 안쪽 리터럴(3:209)을 가리킨다",
+         "compiler/prototype/parse.cpp:142 (kMaxNesting = 200), :1029",
+         in_main("let x = " + "(" * 200 + "1" + ")" * 200 + ";"),
+         (1, "", "$SRC:3:209: [E_SYNTAX] expression nesting is too deep; split it into smaller 'let' bindings\n")),
+    Case("OK-nesting-below-limit", "괄호 199겹은 한도 안이라 모든 명령이 출력 없이 성공한다(위 사례와 경계를 이룬다)",
+         "compiler/prototype/parse.cpp:142", in_main("let x = " + "(" * 199 + "1" + ")" * 199 + ";"),
+         (0, "", "")),
+    Case("E_SYNTAX-number-decimal-point", "소수점 뒤 숫자가 없는 수 리터럴",
+         "spec/grammar.ebnf (FLOAT = DIGITS \".\" DIGITS); compiler/prototype/parse.cpp:497", in_main("let x = 1.;"),
+         (1, "", "$SRC:3:11: [E_SYNTAX] malformed numeric literal: expected digits after the decimal point, e.g. 1.0\n")),
+    Case("E_SYNTAX-number-exponent", "지수 숫자가 없는 수 리터럴",
+         "compiler/prototype/parse.cpp:505", in_main("let x = 1e;"),
+         (1, "", "$SRC:3:11: [E_SYNTAX] malformed numeric literal: the exponent needs digits, e.g. 1.5e3 or 2E-4\n")),
+    Case("E_SYNTAX-number-suffix", "수 뒤에 붙은 접미사를 거부하고 단위 표기를 안내한다",
+         "compiler/prototype/parse.cpp:512", in_main("let x = 12abc;"),
+         (1, "", "$SRC:3:11: [E_SYNTAX] malformed numeric literal: unexpected character after the number (digit "
+                 "separators, suffixes and hex literals are not supported; attach units as 5.0[mg])\n")),
+    Case("E_SYNTAX-number-two-points", "소수점이 두 개인 수는 두 번째 점을 가리킨다",
+         "compiler/prototype/parse.cpp:517", in_main("let x = 1.2.3;"),
+         (1, "", "$SRC:3:12: [E_SYNTAX] malformed numeric literal: a number may contain only one decimal point\n")),
+    Case("E_SYNTAX-empty-unicode-escape", "\\u{} 이스케이프는 16진 숫자가 1~6개여야 한다",
+         "spec/grammar.ebnf (ESCAPE); compiler/prototype/parse.cpp:563", in_main(r'io::println("\u{}");'),
+         (1, "", "$SRC:3:14: [E_SYNTAX] malformed unicode escape; write \\u{XXXX} with 1 to 6 hex digits\n")),
+    Case("E_SYNTAX-surrogate-escape", "서로게이트 코드 포인트는 유니코드 스칼라 값이 아니다",
+         "compiler/prototype/parse.cpp:580", in_main(r'io::println("\u{D800}");'),
+         (1, "", "$SRC:3:14: [E_SYNTAX] invalid unicode escape: not a Unicode scalar value; use a code point up to "
+                 "10FFFF outside the surrogate range\n")),
+    Case("E_SYNTAX-unknown-escape", "지원하지 않는 이스케이프는 지원 목록을 보여 준다",
+         "spec/grammar.ebnf (ESCAPE); compiler/prototype/parse.cpp:588", in_main(r'io::println("\q");'),
+         (1, "", r"$SRC:3:14: [E_SYNTAX] unknown escape sequence; supported escapes are \n \t \r \0 \\ \" \' and "
+                 r"\u{XXXX}" + "\n")),
+    Case("E_SYNTAX-format-unmatched-brace", "f-문자열의 짝 없는 '}'",
+         "spec/grammar.ebnf (FSTRING); compiler/prototype/parse.cpp:395", in_main('io::println(f"a } b");'),
+         (1, "", "$SRC:3:17: [E_SYNTAX] unmatched '}' in format string; write '}}' for a literal brace\n")),
+    Case("E_SYNTAX-format-empty-hole", "f-문자열의 빈 보간 '{}'",
+         "compiler/prototype/parse.cpp:2684", in_main('io::println(f"a {} b");'),
+         (1, "", "$SRC:3:18: [E_SYNTAX] empty interpolation '{}' in format string; put an expression inside or "
+                 "write '{{' for a literal brace\n")),
+    Case("OK-invalid-utf8-in-string", "결함 의심: 문자열 리터럴 안의 잘못된 UTF-8 바이트(0xFF)를 check가 받아들이고 세 엔진이 "
+         "그 바이트를 그대로 출력한다. 로드맵은 UTF-8 문자열만 쓴다고 한다. 현재 동작을 고정한다",
+         "docs/08-roadmap.md:514 (UTF-8 문자열); spec/grammar.ebnf:243 (STRING)",
+         b'module m;\nfn main() {\nio::println("\xff");\n}\n', (0, "\udcff\n", ""), RUNTIME),
+    Case("E_SYNTAX-cr-only-line-comment", "결함 의심: CR만 쓰는 줄 끝에서 '//' 주석이 LF가 나올 때까지 이어져 함수 선언을 "
+         "삼킨다. 행도 LF로만 세어 1:32를 보고한다. 현재 동작을 고정한다",
+         "spec/grammar.ebnf:248 (COMMENT = \"//\" 줄 끝까지); compiler/prototype/parse.cpp:443",
+         b"module m;\r// note\rfn main() {}\r",
+         (1, "", "$SRC:1:32: [E_SYNTAX] expected at least one function declaration ('fn name() { ... }')\n")),
+    Case("OK-cr-only-whitespace", "CR 단독 줄 끝도 주석이 없으면 공백으로 읽어 정상 실행한다(위 결함 의심 사례의 대조군)",
+         "compiler/prototype/parse.cpp:438", b"module m;\rfn main() { io::println(1); }\r", (0, "1\n", ""), RUNTIME),
+)
+
+# ----- E_SYNTAX: 파서 --------------------------------------------------------------------------------
+
+PARSER_CASES = (
+    Case("E_SYNTAX-reserved-keyword", "예약어를 변수 이름으로 쓰면 그 용도를 밝혀 거부한다",
+         "spec/grammar.ebnf (KEYWORDS); compiler/prototype/parse.cpp:1117", "module m;\nfn main() { let match = 1; }\n",
+         (1, "", "$SRC:2:17: [E_SYNTAX] 'match' is a reserved keyword and cannot be used as a variable name; "
+                 "choose another name\n")),
+    Case("E_SYNTAX-primitive-struct-name", "기본 타입 철자(i64)는 구조체 이름이 될 수 없다",
+         "compiler/prototype/parse.cpp:1186", "module m;\nstruct i64 { x: i32; }\nfn main() {}\n",
+         (1, "", "$SRC:2:8: [E_SYNTAX] 'i64' names a primitive type and cannot be used as a struct name; "
+                 "choose another name\n")),
+    Case("E_SYNTAX-generic-struct", "제네릭 구조체는 시제품 범위 밖이다",
+         "compiler/prototype/parse.cpp:1191", "module m;\nstruct Box<T> { x: T; }\nfn main() {}\n",
+         (1, "", "$SRC:2:11: [E_SYNTAX] generic structs are not supported in this prototype\n")),
+    Case("E_SYNTAX-tuple-struct", "튜플 구조체는 문법 초안에 있지만 시제품은 이름 있는 필드를 요구한다",
+         "spec/grammar.ebnf (struct_decl 튜플 구조체); compiler/prototype/parse.cpp:1199",
+         "module m;\nstruct Dose(f64);\nfn main() {}\n",
+         (1, "", "$SRC:2:12: [E_SYNTAX] tuple structs are not supported; declare named fields as "
+                 "'struct Dose { name: T; }'\n")),
+    Case("E_SYNTAX-struct-method", "구조체 안 메서드는 거부하고 최상위 함수를 안내한다",
+         "compiler/prototype/parse.cpp:1218", "module m;\nstruct S { x: i32; fn get() -> i32 { 1 } }\nfn main() {}\n",
+         (1, "", "$SRC:2:20: [E_SYNTAX] methods inside a struct are not supported in this prototype; declare a "
+                 "top-level function instead\n")),
+    Case("E_SYNTAX-field-default", "필드 기본값은 거부한다",
+         "compiler/prototype/parse.cpp:1228", "module m;\nstruct S { x: i32 = 1; }\nfn main() {}\n",
+         (1, "", "$SRC:2:19: [E_SYNTAX] default field values are not supported; initialise every field in the "
+                 "struct literal\n")),
+    Case("E_SYNTAX-second-destructor", "소멸자는 구조체마다 하나다. 두 번째 '~'를 가리킨다",
+         "compiler/prototype/parse.cpp:1332", "module m;\nstruct S { ~S() {} ~S() {} }\nfn main() {}\n",
+         (1, "", "$SRC:2:20: [E_SYNTAX] struct 'S' already has a destructor; a struct may declare at most one '~S()'\n")),
+    Case("E_SYNTAX-destructor-name", "소멸자 이름은 구조체 이름과 같아야 한다",
+         "compiler/prototype/parse.cpp:1339", "module m;\nstruct S { ~T() {} }\nfn main() {}\n",
+         (1, "", "$SRC:2:13: [E_SYNTAX] destructor '~T' does not match struct 'S'; write '~S()'\n")),
+    Case("E_SYNTAX-destructor-parameter", "소멸자는 매개변수를 받지 않는다",
+         "spec/grammar.ebnf (dtor_decl = \"~\" IDENT \"(\" \")\"); compiler/prototype/parse.cpp:1346",
+         "module m;\nstruct S { ~S(x: i32) {} }\nfn main() {}\n",
+         (1, "", "$SRC:2:15: [E_SYNTAX] a destructor takes no parameters; 'self' is implicit\n")),
+    Case("E_SYNTAX-slice-type", "슬라이스 타입 대신 고정 길이 배열을 안내한다",
+         "compiler/prototype/parse.cpp:1591", "module m;\nfn f(x: [i32]) {}\nfn main() {}\n",
+         (1, "", "$SRC:2:13: [E_SYNTAX] slice types are not supported in this prototype; write a fixed array type "
+                 "such as [i32; 3]\n")),
+    Case("E_SYNTAX-unit-on-i32", "단위 표기는 f64에만 붙는다",
+         "compiler/prototype/parse.cpp:1616", "module m;\nfn f(x: i32[mg]) {}\nfn main() {}\n",
+         (1, "", "$SRC:2:12: [E_SYNTAX] unit annotations in this prototype require f64[unit]\n")),
+    Case("E_SYNTAX-reserved-primitive-type", "예약된 기본 타입(i64)은 지원 타입 목록과 함께 거부한다",
+         "spec/diagnostics.md (E_TYPE: 서로 다른 정수 폭은 기능 구현 뒤); compiler/prototype/parse.cpp:1665",
+         "module m;\nfn f(x: i64) {}\nfn main() {}\n",
+         (1, "", "$SRC:2:9: [E_SYNTAX] unsupported type 'i64'; supported types are i32, f64, f64[unit], &str, str, "
+                 "String, void, bool, PatientId, Point3<Lps|Ras>, Affine<From,To>, Phi<str>, Channel<i32>, Range<i32>, "
+                 "AtomicI32, [T; N] and struct names\n")),
+    Case("E_SYNTAX-long-type-path", "타입 경로는 Type 또는 module::Type까지다",
+         "compiler/prototype/parse.cpp:1692", "module m;\nfn f(x: a::b::C) {}\nfn main() {}\n",
+         (1, "", "$SRC:2:13: [E_SYNTAX] a type path is written Type or module::Type; longer paths are not supported\n")),
+    Case("E_SYNTAX-coordinate-frame", "좌표계 인자는 Lps 또는 Ras다",
+         "spec/diagnostics.md (E_SPACE: LPS·RAS); compiler/prototype/parse.cpp:1131",
+         "module m;\nfn f(p: Point3<Xyz>) {}\nfn main() {}\n",
+         (1, "", "$SRC:2:16: [E_SYNTAX] expected coordinate frame 'Lps' or 'Ras', found identifier 'Xyz'\n")),
+    Case("E_SYNTAX-phi-element", "Phi<T>의 원소 타입은 str만 받는다(보호 타입 PatientId는 별도다)",
+         "compiler/prototype/parse.cpp:1628", "module m;\nfn f(p: Phi<i32>) {}\nfn main() {}\n",
+         (1, "", "$SRC:2:13: [E_SYNTAX] expected 'str' (only Phi<str> is supported), found identifier 'i32'\n")),
+    Case("E_SYNTAX-empty-unit", "빈 단위 괄호 '[]'는 여는 괄호를 가리키고 [1]을 안내한다",
+         "compiler/prototype/parse.cpp:1732", in_main("let x = 1.0[];"),
+         (1, "", "$SRC:3:12: [E_SYNTAX] empty unit '[]'; write a unit such as [mg], [mL/h] or [1]\n")),
+    Case("E_SYNTAX-bracketed-unit-space", "대괄호 단위 이름 안의 공백([deg F])을 거부한다",
+         "compiler/prototype/parse.cpp:1767", in_main("let x = 1.0[[deg F]];"),
+         (1, "", "$SRC:3:18: [E_SYNTAX] expected ']' directly after '[deg'; a bracketed unit name is a single word "
+                 "such as [degF] or [degR]\n")),
+    Case("E_SYNTAX-chained-range", "범위 연산자는 연쇄할 수 없다. 두 번째 '..'을 가리킨다",
+         "compiler/prototype/syntax.hpp:119 (결합성이 없다); compiler/prototype/parse.cpp:1836",
+         in_main("for i in 0..1..2 {}"),
+         (1, "", "$SRC:3:14: [E_SYNTAX] range operators cannot be chained; write a range with two i32 bounds\n")),
+    Case("E_SYNTAX-chained-comparison", "비교 연산자는 연쇄할 수 없다",
+         "compiler/prototype/parse.cpp:1883", in_main("let b = 1 < 2 < 3;"),
+         (1, "", "$SRC:3:15: [E_SYNTAX] comparison operators cannot be chained; add parentheses, e.g. (a < b) == c\n")),
+    Case("E_SYNTAX-for-await", "비동기 반복 'for await'는 지원하지 않는다",
+         "compiler/prototype/parse.cpp:1951", "module m;\nasync fn main() { for await x in 0..3 {} }\n",
+         (1, "", "$SRC:2:23: [E_SYNTAX] 'for await' (asynchronous iteration) is not supported in this prototype; "
+                 "iterate a fixed array with 'for pattern in array'\n")),
+    Case("E_SYNTAX-break-value", "루프의 break는 값을 받지 않는다",
+         "compiler/prototype/parse.cpp:1977", in_main("while true { break 1; }"),
+         (1, "", "$SRC:3:20: [E_SYNTAX] a loop takes a bare 'break' without a value\n")),
+    Case("E_SYNTAX-string-range-pattern", "범위 패턴의 경계는 i32 리터럴이어야 한다",
+         "compiler/prototype/parse.cpp:2055", in_main('match "a" { "a".."b" => {}, _ => {} }'),
+         (1, "", "$SRC:3:16: [E_SYNTAX] range patterns require i32 literals\n")),
+    Case("E_SYNTAX-bare-variant-pattern", "변형 패턴은 열거형 이름으로 한정해야 한다",
+         "compiler/prototype/parse.cpp:2105",
+         "module m;\nenum E { A, B }\nfn main() { let e = E::A; match e { A => {}, _ => {} } }\n",
+         (1, "", "$SRC:3:37: [E_SYNTAX] expected a qualified variant pattern such as 'A::Variant'; bare name "
+                 "patterns are not supported (use '_' to match any value)\n")),
+    Case("E_SYNTAX-rest-not-last", "레코드 패턴의 '..'은 마지막에만 온다",
+         "spec/grammar.ebnf (field_pats); compiler/prototype/parse.cpp:2163",
+         "module m;\nenum E { A { x: i32, y: i32 } }\n"
+         "fn main() { let e = E::A { x: 1, y: 2 }; match e { E::A { .., x } => {} } }\n",
+         (1, "", "$SRC:3:63: [E_SYNTAX] expected '}' after '..' (the rest pattern must come last), "
+                 "found identifier 'x'\n")),
+    Case("E_SYNTAX-nested-variant-pattern", "변형 페이로드 안의 중첩 패턴은 거부한다",
+         "compiler/prototype/parse.cpp:2208",
+         "module m;\nenum E { A(i32) }\nfn main() { let e = E::A(1); match e { E::A(E::A(x)) => {} } }\n",
+         (1, "", "$SRC:3:46: [E_SYNTAX] nested patterns are not supported inside a variant payload; bind the value "
+                 "to a name and match it separately\n")),
+    Case("E_SYNTAX-await-call", "'.await()'처럼 괄호를 붙이면 메서드가 아니라고 안내한다",
+         "compiler/prototype/parse.cpp:2357", "module m;\nasync fn f() {}\nasync fn main() { f().await(); }\n",
+         (1, "", "$SRC:3:28: [E_SYNTAX] '.await' is not a method; write 'expr.await' without parentheses\n")),
+    Case("E_SYNTAX-range-lower-bound", "아래 경계를 생략한 범위는 거부한다",
+         "compiler/prototype/parse.cpp:2453", in_main("for i in ..3 {}"),
+         (1, "", "$SRC:3:10: [E_SYNTAX] a range needs a lower bound; ranges with an omitted bound are not "
+                 "supported, write both, e.g. 0..n\n")),
+    Case("E_SYNTAX-uncalled-qualified-path", "한정 경로 함수를 값으로 쓰면 검사기가 E_SYNTAX로 인자 목록을 요구한다",
+         "compiler/prototype/engine.cpp:1744", in_main("let f = io::println;"),
+         (1, "", "$SRC:3:9: [E_SYNTAX] qualified function path `io::println` requires an argument list\n")),
+    Case("E_SYNTAX-struct-literal-in-if", "if 조건에 바로 쓴 구조체 리터럴은 괄호를 요구한다",
+         "compiler/prototype/parse.cpp:2564", "module m;\nstruct S { x: i32; }\nfn main() { if S { x: 1 }.x == 1 {} }\n",
+         (1, "", "$SRC:3:16: [E_SYNTAX] a struct literal cannot appear directly in an 'if' condition; wrap it in "
+                 "parentheses, e.g. (S { ... })\n")),
+    Case("E_SYNTAX-scope-body-result", "task::scope 본문은 결과 타입을 선언할 수 없다",
+         "compiler/prototype/parse.cpp:2590",
+         "module m;\nasync fn main() { task::scope(async |s| -> i32 { 1 }).await; }\n",
+         (1, "", "$SRC:2:41: [E_SYNTAX] the task::scope body must return void\n")),
+    Case("E_SYNTAX-generic-call", "제네릭 인자는 Point3와 Affine에만 쓴다",
+         "compiler/prototype/parse.cpp:2516", in_main("let x = f::<i32>(1);"),
+         (1, "", "$SRC:3:12: [E_SYNTAX] generic arguments are only supported as Point3::<Lps|Ras> and "
+                 "Affine::<Ras,Lps>\n")),
+    Case("E_SYNTAX-missing-semicolon", "let 뒤 ';' 누락은 다음 줄의 토큰을 가리킨다",
+         "compiler/prototype/parse.cpp:1100 (unexpected)", in_main("let x = 1\nlet y = 2;"),
+         (1, "", "$SRC:4:1: [E_SYNTAX] expected ';' after the let binding, found keyword 'let'\n")),
+    Case("E_SYNTAX-unclosed-arguments", "닫히지 않은 인자 목록",
+         "compiler/prototype/parse.cpp:2397", in_main("io::println(1;"),
+         (1, "", "$SRC:3:14: [E_SYNTAX] expected ')' to close the argument list, found ';'\n")),
+    Case("E_SYNTAX-unclosed-body", "닫히지 않은 함수 본문은 입력 끝을 가리킨다",
+         "compiler/prototype/parse.cpp:1100", "module m;\nfn main() {\n",
+         (1, "", "$SRC:3:1: [E_SYNTAX] expected '}' to close the function body, found end of input\n")),
+    Case("E_SYNTAX-duplicate-test-attribute", "#[test]를 두 번 붙이면 두 번째 속성 이름을 가리킨다",
+         "compiler/prototype/parse.cpp:741", "module m;\n#[test]\n#[test]\nfn t() {}\nfn main() {}\n",
+         (1, "", "$SRC:3:3: [E_SYNTAX] duplicate #[test]\n")),
+    Case("E_SYNTAX-verifies-without-test", "#[verifies]는 #[test] 함수에만 붙는다",
+         "docs/usage.md#요구사항과-테스트-연결-검사하기; compiler/prototype/parse.cpp:785",
+         "module m;\n#[verifies(\"REQ-1\")]\nfn t() {}\nfn main() {}\n",
+         (1, "", "$SRC:2:1: [E_SYNTAX] #[verifies] requires #[test] on the same function\n")),
+    Case("E_SYNTAX-req-on-test", "#[req]는 구현 함수에 붙인다",
+         "compiler/prototype/parse.cpp:787", "module m;\n#[test]\n#[req(\"REQ-1\")]\nfn t() {}\nfn main() {}\n",
+         (1, "", "$SRC:2:1: [E_SYNTAX] put #[req] and #[risk_control] on an implementation function\n")),
+    Case("E_SYNTAX-trace-id", "추적 ID는 ASCII 글자·숫자로 시작한다",
+         "compiler/prototype/parse.cpp:731", "module m;\n#[req(\"-bad\")]\nfn f() {}\nfn main() {}\n",
+         (1, "", "$SRC:2:7: [E_SYNTAX] trace IDs must start with an ASCII letter or digit and contain only letters, "
+                 "digits, '-', '_' or '.'\n")),
+)
+
+# ----- E_TYPE ---------------------------------------------------------------------------------------
+
+TYPE_CASES = (
+    Case("E_TYPE-main-params", "main은 매개변수를 받지 않으며 선언 위치와 고칠 형태를 안내한다",
+         "spec/diagnostics.md (E_TYPE); compiler/prototype/engine.cpp:862", "module m;\nfn main(x: i32) {}\n",
+         (1, "", "$SRC:2:4: [E_TYPE] `main` must take no parameters but declares 1 argument; declare it as `fn main()`\n")),
+    Case("E_TYPE-main-result", "main의 결과는 void 또는 i32다",
+         "compiler/prototype/engine.cpp:867", "module m;\nfn main() -> f64 { 1.0 }\n",
+         (1, "", "$SRC:2:14: [E_TYPE] `main` must return void or i32 but is declared to return f64; remove the "
+                 "`-> f64` annotation or declare `-> i32`\n")),
+    Case("E_TYPE-test-signature", "#[test] 함수는 매개변수가 없다",
+         "compiler/prototype/engine.cpp:846", "module m;\n#[test]\nfn t(x: i32) {}\nfn main() {}\n",
+         (1, "", "$SRC:3:4: [E_TYPE] #[test] functions must take no parameters and return void or i32\n")),
+    Case("E_TYPE-unknown-type", "선언하지 않은 타입 이름은 지원 타입 목록과 함께 거부한다",
+         "compiler/prototype/engine.cpp:423", "module m;\nfn f(x: Foo) {}\nfn main() {}\n",
+         (1, "", "$SRC:2:9: [E_TYPE] unsupported type `Foo`; supported types are f64, f64[unit], i32 (without a "
+                 "unit), bool, str, &str, String, void, Point3<Lps>, Point3<Ras>, Affine<From,To>, Phi<str>, "
+                 "PatientId, Channel<i32>, AtomicI32, arrays [T;N] and declared structs or enums\n")),
+    Case("E_TYPE-void-array-element", "배열 원소는 void일 수 없다",
+         "compiler/prototype/engine.cpp:342", "module m;\nfn f(x: [void; 2]) {}\nfn main() {}\n",
+         (1, "", "$SRC:2:9: [E_TYPE] array elements cannot have type void; use a value type such as f64\n")),
+    Case("E_TYPE-range-element", "범위 타입은 Range<i32>뿐이다",
+         "compiler/prototype/engine.cpp:375", "module m;\nfn f(r: Range<f64>) {}\nfn main() {}\n",
+         (1, "", "$SRC:2:9: [E_TYPE] unsupported range type `Range<f64>`; write Range<i32>\n")),
+    Case("E_TYPE-channel-element", "채널은 i32만 나른다",
+         "docs/usage.md#채널의-수신-순서-확인하기; compiler/prototype/engine.cpp:388",
+         "module m;\nfn f(c: Channel<str>) {}\nfn main() {}\n",
+         (1, "", "$SRC:2:9: [E_TYPE] unsupported channel type `Channel<str>`; channels carry only i32, write "
+                 "Channel<i32>\n")),
+    Case("E_TYPE-channel-bare", "원소 타입 없는 Channel",
+         "compiler/prototype/engine.cpp:392", "module m;\nfn f(c: Channel) {}\nfn main() {}\n",
+         (1, "", "$SRC:2:9: [E_TYPE] `Channel` needs its element type; write Channel<i32>\n")),
+    Case("E_TYPE-recursive-field", "값으로 자기 자신을 담는 구조체",
+         "compiler/prototype/engine.cpp:727", "module m;\nstruct S { next: S; }\nfn main() {}\n",
+         (1, "", "$SRC:2:8: [E_TYPE] recursive by-value field in struct `S`\n")),
+    Case("E_TYPE-void-field", "필드는 void일 수 없다",
+         "compiler/prototype/engine.cpp:763", "module m;\nstruct S { x: void; }\nfn main() {}\n",
+         (1, "", "$SRC:2:12: [E_TYPE] a field cannot have type void\n")),
+    Case("E_TYPE-void-parameter", "매개변수는 void일 수 없다",
+         "compiler/prototype/engine.cpp:838", "module m;\nfn f(x: void) {}\nfn main() {}\n",
+         (1, "", "$SRC:2:9: [E_TYPE] parameter `x` of `f` cannot have type void; use a value type such as f64 or str\n")),
+    Case("E_TYPE-missing-result", "값을 반환해야 하는 함수가 값 없이 끝날 수 있다",
+         "compiler/prototype/engine.cpp:1085", "module m;\nfn f(b: bool) -> i32 { if b { return 1; } }\nfn main() {}\n",
+         (1, "", "$SRC:2:24: [E_TYPE] return value of `f` expects i32, but the expression produces no value (void)\n")),
+    Case("E_TYPE-bare-return", "값을 반환해야 하는 함수의 맨 return;",
+         "compiler/prototype/engine.cpp:985", "module m;\nfn f() -> i32 { return; }\nfn main() {}\n",
+         (1, "", "$SRC:2:17: [E_TYPE] bare `return;` in `f`, which must return i32; return a value of that type\n")),
+    Case("E_TYPE-void-function-value", "void 함수 본문이 값을 낸다",
+         "compiler/prototype/engine.cpp:1044", "module m;\nfn f() { 1 }\nfn main() {}\n",
+         (1, "", "$SRC:2:10: [E_TYPE] `f` returns void but this produces f64; remove the value or declare `-> f64`\n")),
+    Case("E_TYPE-contract-output", "계약 조건식에서 출력하면 정적 오류다",
+         "spec/diagnostics.md:24 (조건식에서 출력하면 E_TYPE); compiler/prototype/engine.cpp:1927",
+         "module m;\nfn f(n: i32) -> i32 pre(io::println(n) == 1) { n }\nfn main() {}\n",
+         (1, "", "$SRC:2:25: [E_TYPE] a contract predicate cannot write output\n")),
+    Case("E_TYPE-assert-read-input", "assert 조건식에서 입력을 읽으면 정적 오류다",
+         "spec/diagnostics.md:34 (계약이나 assert 조건식에서 읽으면 E_TYPE); compiler/prototype/engine.cpp:1981",
+         in_main('assert(io::read_line() == "x");'),
+         (1, "", "$SRC:3:8: [E_TYPE] a contract or assert predicate cannot read input with `io::read_line()`\n")),
+    Case("E_TYPE-let-void", "void 결과를 바인딩한다",
+         "compiler/prototype/engine.cpp:1020", in_main("let x = io::println(1);"),
+         (1, "", "$SRC:3:9: [E_TYPE] `let x` cannot bind a void value; the expression produces no result\n")),
+    Case("E_TYPE-argument-type", "인자 타입 불일치는 몇 번째 인자인지와 매개변수 이름을 밝힌다",
+         "compiler/prototype/engine.cpp:1123", "module m;\nfn f(x: i32) {}\nfn main() { f(true); }\n",
+         (1, "", "$SRC:3:15: [E_TYPE] argument 1 (`x`) of `f` expects i32 but receives bool\n")),
+    Case("E_TYPE-argument-count", "인자 개수 불일치",
+         "compiler/prototype/engine.cpp:1178", "module m;\nfn f(x: i32) {}\nfn main() { f(1, 2); }\n",
+         (1, "", "$SRC:3:13: [E_TYPE] `f` expects 1 argument but 2 were given\n")),
+    Case("E_TYPE-builtin-argument-count", "내장 함수 text::field의 인자 개수",
+         "docs/usage.md:494 (text::field(value, separator, index)); compiler/prototype/engine.cpp:1178", in_main('let x = text::field("a", "|");'),
+         (1, "", "$SRC:3:9: [E_TYPE] `text::field` expects 3 arguments but 2 were given\n")),
+    Case("E_TYPE-display-array", "배열은 직접 출력하지 않고 원소나 길이를 안내한다(정수 리터럴은 f64다)",
+         "compiler/prototype/engine.cpp:1169", in_main("let xs = [1, 2]; io::println(xs);"),
+         (1, "", "$SRC:3:30: [E_TYPE] `io::println` cannot display [f64; 2] directly; display an element such as "
+                 "`values[0]` or the length `values.len()`\n")),
+    Case("E_TYPE-display-atomic", "AtomicI32는 불투명하며 .load()를 안내한다",
+         "compiler/prototype/engine.cpp:1162", in_main("let a = AtomicI32::new(1); io::println(a);"),
+         (1, "", "$SRC:3:40: [E_TYPE] `io::println` cannot display opaque AtomicI32; display its value with `.load()`\n")),
+    Case("E_TYPE-break-outside-loop", "루프 밖 break",
+         "compiler/prototype/engine.cpp:1260", in_main("break;"),
+         (1, "", "$SRC:3:1: [E_TYPE] `break` requires an enclosing loop in the same function, task body or predicate\n")),
+    Case("E_TYPE-pattern-other-enum", "다른 열거형의 변형 패턴",
+         "compiler/prototype/engine.cpp:1355",
+         "module m;\nenum E { A, B }\nenum F { C }\nfn main() { let e = E::A; match e { F::C => {}, _ => {} } }\n",
+         (1, "", "$SRC:4:37: [E_TYPE] expected a variant of `E`, got `F::C`\n")),
+    Case("E_TYPE-pattern-form", "튜플 변형을 레코드 패턴으로 쓴다",
+         "compiler/prototype/engine.cpp:1360",
+         "module m;\nenum E { A(i32), B }\nfn main() { let e = E::A(1); match e { E::A { x } => {}, _ => {} } }\n",
+         (1, "", "$SRC:3:40: [E_TYPE] pattern form does not match variant `E::A`\n")),
+    Case("E_TYPE-pattern-slots", "튜플 패턴의 칸이 너무 많다",
+         "compiler/prototype/engine.cpp:1363",
+         "module m;\nenum E { A(i32), B }\nfn main() { let e = E::A(1); match e { E::A(x, y) => {}, _ => {} } }\n",
+         (1, "", "$SRC:3:40: [E_TYPE] too many slots in tuple pattern `E::A`\n")),
+    Case("E_TYPE-pattern-literal-kind", "bool 대상에 정수 패턴",
+         "compiler/prototype/engine.cpp:1489", in_main("let b = true; match b { 1 => {}, _ => {} }"),
+         (1, "", "$SRC:3:25: [E_TYPE] expected a bool pattern\n")),
+    Case("E_TYPE-for-sequence", "for는 고정 배열이나 Range<i32>만 순회한다",
+         "examples/cpu_jobs.sal (5:18 주석); compiler/prototype/engine.cpp:1544", in_main("for x in 5 {}"),
+         (1, "", "$SRC:3:10: [E_TYPE] `for` expects a fixed array [T; N] or Range<i32>, found f64\n")),
+    Case("E_TYPE-match-subject", "match 대상 타입은 bool, i32, str, 열거형이다",
+         "compiler/prototype/engine.cpp:1597", in_main("let x = 1.5; match x { _ => {} }"),
+         (1, "", "$SRC:3:20: [E_TYPE] match subject must be bool, i32, str or an enum, got f64\n")),
+    Case("E_TYPE-scope-as-value", "태스크 스코프 이름은 값으로 쓸 수 없다",
+         "compiler/prototype/engine.cpp:1747",
+         "module m;\nasync fn main() { task::scope(async |s| { let t = s; }).await; }\n",
+         (1, "", "$SRC:2:51: [E_TYPE] task scope `s` can only be used as the receiver of a scope method; it cannot "
+                 "be copied, stored, passed, returned or used as a value\n")),
+    Case("E_TYPE-scope-method", "스코프에 없는 메서드는 쓸 수 있는 메서드를 나열한다",
+         "compiler/prototype/engine.cpp:2491", "module m;\nasync fn main() { task::scope(async |s| { s.wait(); }).await; }\n",
+         (1, "", "$SRC:2:45: [E_TYPE] task scope `s` has no method `.wait()`; use `.spawn(...)`, `.spawn_parallel(...)` "
+                 "or `.join_next().await`\n")),
+    Case("E_TYPE-enum-literal", "열거형은 변형으로만 만든다",
+         "compiler/prototype/engine.cpp:1771", "module m;\nenum E { A, B }\nfn main() { let e = E {}; }\n",
+         (1, "", "$SRC:3:21: [E_TYPE] construct an enum through one of its named variants\n")),
+    Case("E_TYPE-missing-field", "구조체 리터럴의 빠진 필드",
+         "compiler/prototype/engine.cpp:1837", "module m;\nstruct S { x: i32; y: i32; }\nfn main() { let s = S { x: 1 }; }\n",
+         (1, "", "$SRC:3:21: [E_TYPE] missing field `y` in `S`\n")),
+    Case("E_TYPE-field-on-scalar", "스칼라에는 필드가 없다",
+         "compiler/prototype/engine.cpp:1846", in_main("let x: i32 = 1; io::println(x.y);"),
+         (1, "", "$SRC:3:31: [E_TYPE] field `y` is not available on i32\n")),
+    Case("E_TYPE-sleep-as-value", "time::sleep_until은 바로 await해야 한다",
+         "docs/usage.md#가상-시계로-타임아웃-재현하기; compiler/prototype/engine.cpp:1949",
+         "module m;\nasync fn main() { let t = time::sleep_until(1); }\n",
+         (1, "", "$SRC:2:27: [E_TYPE] `time::sleep_until(...)` must be awaited directly in an async function: write "
+                 "`time::sleep_until(deadline).await`; a sleep is not a value and cannot be stored, passed or spawned\n")),
+    Case("E_TYPE-sleep-tick-type", "sleep_until의 절대 틱은 i32다",
+         "spec/diagnostics.md:30 (타입이 다르면 check에서 E_TYPE); compiler/prototype/engine.cpp:1123",
+         "module m;\nasync fn main() { time::sleep_until(1.5).await; }\n",
+         (1, "", "$SRC:2:37: [E_TYPE] deadline of `time::sleep_until` expects i32 but receives f64\n")),
+    Case("E_TYPE-point-frame", "Point3::new는 좌표계를 명시한다",
+         "compiler/prototype/engine.cpp:2061", in_main("let p = Point3::new(1.0[mm], 2.0[mm], 3.0[mm]);"),
+         (1, "", "$SRC:3:9: [E_TYPE] `Point3::new` needs an explicit frame; write `Point3::<Lps>::new(...)` or "
+                 "`Point3::<Ras>::new(...)`\n")),
+    Case("E_TYPE-async-call-value", "async 함수 호출은 await하거나 spawn한다",
+         "compiler/prototype/engine.cpp:2102", "module m;\nasync fn f() {}\nasync fn main() { f(); }\n",
+         (1, "", "$SRC:3:19: [E_TYPE] `f` is an async function; await the call directly (`f(...).await`) or spawn it "
+                 "in a task scope, futures are not values\n")),
+    Case("E_TYPE-await-sync-call", "동기 함수 호출에는 .await를 쓸 수 없다",
+         "compiler/prototype/engine.cpp:2387", "module m;\nfn f() {}\nasync fn main() { f().await; }\n",
+         (1, "", "$SRC:3:23: [E_TYPE] `.await` applies only to a call of an async function, a channel `.send(value)` "
+                 "or `.recv()`, a scope's `.join_next()`, `time::sleep_until(deadline)`, `task::scope(...)` or "
+                 "`task::timeout_at(...)`\n")),
+    Case("E_TYPE-await-outside-async", ".await는 async 함수 안에서만 쓴다",
+         "compiler/prototype/engine.cpp:2354", "module m;\nasync fn f() {}\nfn main() { f().await; }\n",
+         (1, "", "$SRC:3:17: [E_TYPE] `.await` is only available in an async function; declare `async fn main`\n")),
+    Case("E_TYPE-await-clock", "time::now()는 기다리지 않는다",
+         "compiler/prototype/engine.cpp:2383", "module m;\nasync fn main() { let t = time::now().await; }\n",
+         (1, "", "$SRC:2:39: [E_TYPE] `time::now()` reads the clock immediately and returns i32; remove the `.await`\n")),
+    Case("E_TYPE-send-not-awaited", "채널 send는 바로 await한다",
+         "compiler/prototype/engine.cpp:2455", "module m;\nasync fn main() { let c = channel::bounded(1); c.send(1); }\n",
+         (1, "", "$SRC:2:50: [E_TYPE] channel `.send(...)` must be awaited directly, e.g. `channel.send(value).await`\n")),
+    Case("E_TYPE-send-value-type", "Channel<i32>에 다른 타입의 값을 보낸다",
+         "spec/diagnostics.md:28; compiler/prototype/engine.cpp:1123",
+         "module m;\nasync fn main() { let c = channel::bounded(1); c.send(true).await; }\n",
+         (1, "", "$SRC:2:55: [E_TYPE] value sent on Channel<i32> expects i32 but receives bool\n")),
+    Case("E_TYPE-spawn-sync", ".spawn에는 async 함수 호출을 넘긴다",
+         "compiler/prototype/engine.cpp:2513",
+         "module m;\nfn w() {}\nasync fn main() { task::scope(async |s| { s.spawn(w()); }).await; }\n",
+         (1, "", "$SRC:3:51: [E_TYPE] `.spawn` needs a call of an async function; `w` is not async\n")),
+    Case("E_TYPE-cpu-job-result", "CPU 잡은 i32를 반환하는 동기 함수다",
+         "docs/usage.md#cpu-잡의-우선순위와-결과-확인하기; compiler/prototype/engine.cpp:2510",
+         "module m;\nfn k() -> f64 { 1.0 }\nasync fn main() { task::scope(async |s| { s.spawn_parallel(k()); }).await; }\n",
+         (1, "", "$SRC:3:60: [E_TYPE] a CPU job needs a synchronous Salus function returning i32\n")),
+    Case("E_TYPE-atomic-bool", "AtomicI32에 bool을 넣는다",
+         "spec/diagnostics.md:32; compiler/prototype/engine.cpp:1123", in_main("let a = AtomicI32::new(true);"),
+         (1, "", "$SRC:3:24: [E_TYPE] initial value of `AtomicI32::new` expects i32 but receives bool\n")),
+    Case("E_TYPE-unary-operand", "단항 '-'의 피연산자는 f64 또는 i32다",
+         "compiler/prototype/engine.cpp:2574", in_main("let b = -true;"),
+         (1, "", "$SRC:3:9: [E_TYPE] unary `-` requires an f64 or i32 operand but got bool\n")),
+    Case("E_TYPE-immutable-assignment", "let 바인딩에 대입한다",
+         "compiler/prototype/engine.cpp:2597", in_main("let x: i32 = 1; x = 2;"),
+         (1, "", "$SRC:3:17: [E_TYPE] cannot assign to immutable binding `x`; declare it with `var`\n")),
+    Case("E_TYPE-mixed-integer-arithmetic", "i32 문맥에서 f64를 섞는다",
+         "compiler/prototype/engine.cpp:2660", in_main("let a: i32 = 1; let b = 2.0; let c: i32 = a + b;"),
+         (1, "", "$SRC:3:45: [E_TYPE] operator `+` needs two i32 operands for integer arithmetic, got i32 and f64\n")),
+    Case("E_TYPE-text-comparison", "문자열에는 순서 비교가 없다",
+         "compiler/prototype/engine.cpp:2653", in_main('let b = "a" < "b";'),
+         (1, "", "$SRC:3:13: [E_TYPE] comparison `<` is not defined for str\n")),
+    Case("E_TYPE-text-plus", "문자열 덧셈 대신 f-문자열을 안내한다",
+         "compiler/prototype/engine.cpp:2697", in_main('let s = "a" + "b";'),
+         (1, "", "$SRC:3:13: [E_TYPE] operator `+` requires f64 operands but got str and str; build text with an "
+                 "f-string instead\n")),
+    Case("E_TYPE-empty-array", "빈 배열은 원소 타입을 추론할 수 없다",
+         "compiler/prototype/engine.cpp:2802", in_main("let xs = [];"),
+         (1, "", "$SRC:3:10: [E_TYPE] cannot infer the element type of the empty array `[]`; give it a type, e.g. "
+                 "`let values: [f64;0] = [];`\n")),
+    Case("E_TYPE-index-scalar", "배열이 아닌 값에 첨자를 쓴다",
+         "compiler/prototype/engine.cpp:2861", in_main("let x: i32 = 1; let y = x[0];"),
+         (1, "", "$SRC:3:26: [E_TYPE] cannot index i32; only arrays `[T;N]` can be indexed\n")),
+    Case("E_TYPE-index-type", "배열 첨자의 타입은 i32다",
+         "spec/diagnostics.md:26; compiler/prototype/engine.cpp:1123", in_main("let xs = [1, 2]; let y = xs[1.5];"),
+         (1, "", "$SRC:3:29: [E_TYPE] array index expects i32 but receives f64\n")),
+    Case("E_TYPE-cast-void", "void로 변환할 수 없다",
+         "compiler/prototype/engine.cpp:2880", in_main("let x = 1 as void;"),
+         (1, "", "$SRC:3:11: [E_TYPE] cannot cast to void\n")),
+    Case("E_TYPE-cast-f64-to-i32", "f64에서 i32로 좁히는 변환은 거부한다",
+         "spec/diagnostics.md (E_TYPE: f64에서 i32로의 변환); compiler/prototype/engine.cpp:2928",
+         in_main("let x = 1.5; let y = x as i32;"),
+         (1, "", "$SRC:3:24: [E_TYPE] cannot cast f64 to i32; only integer literals and i32 values can be used as i32, "
+                 "f64 values and quantities are never narrowed\n")),
+    Case("E_TYPE-cast-bool", "bool은 f64로 변환하지 않는다",
+         "compiler/prototype/engine.cpp:2898", in_main("let x = true as f64;"),
+         (1, "", "$SRC:3:14: [E_TYPE] cannot cast bool to f64\n")),
+    Case("E_TYPE-i32-literal-range", "i32 문맥(i32로 선언한 let)의 정수 리터럴이 i32 범위를 넘으면 정적 오류다",
+         "spec/diagnostics.md:20; compiler/prototype/i32.cpp:33", in_main("let x: i32 = 2147483648;"),
+         (1, "", "$SRC:3:14: [E_TYPE] i32 literal is out of range [-2147483648, 2147483647]\n")),
+    Case("E_TYPE-if-condition", "if 조건은 bool이다",
+         "spec/diagnostics.md (E_TYPE: if의 bool 조건); compiler/prototype/engine.cpp:1123", in_main("if 1 { }"),
+         (1, "", "$SRC:3:4: [E_TYPE] `if` condition expects bool but receives f64\n")),
+    Case("E_TYPE-if-branches", "if 두 분기의 결과 타입이 다르면 else 분기를 가리킨다",
+         "spec/diagnostics.md (E_TYPE: 분기 결과 타입); compiler/prototype/engine.cpp:1123",
+         in_main('let x = if true { 1 } else { "a" };'),
+         (1, "", "$SRC:3:28: [E_TYPE] `else` branch expects f64 but receives str\n")),
+)
+
+# ----- E_NAME ---------------------------------------------------------------------------------------
+
+NAME_CASES = (
+    Case("E_NAME-unknown-name", "선언하지 않은 이름",
+         "spec/diagnostics.md (E_NAME); compiler/prototype/engine.cpp:1760", in_main("io::println(dose);"),
+         (1, "", "$SRC:3:13: [E_NAME] unknown name `dose`; declare it with `let` or as a parameter before use\n")),
+    Case("E_NAME-function-as-value", "함수 이름을 값으로 쓴다",
+         "compiler/prototype/engine.cpp:1757", "module m;\nfn f() {}\nfn main() { let g = f; }\n",
+         (1, "", "$SRC:3:21: [E_NAME] `f` is a function, not a value; call it with `f(...)`\n")),
+    Case("E_NAME-unknown-function", "정의하지 않은 함수",
+         "compiler/prototype/engine.cpp:2090", in_main("frobnicate(1);"),
+         (1, "", "$SRC:3:1: [E_NAME] unknown function `frobnicate`; define it with `fn frobnicate(...)` or check the "
+                 "spelling\n")),
+    Case("E_NAME-unknown-builtin", "내장 이름 공간의 없는 함수는 내장 함수 목록을 보여 준다",
+         "compiler/prototype/engine.cpp:2082", in_main("io::print(1);"),
+         (1, "", "$SRC:3:1: [E_NAME] unknown function `io::print`; available builtins include io::println, "
+                 "io::read_line, text::field, text::field_count, text::byte_len, text::contains_only, log::info, "
+                 "Phi::new, Point3::<Frame>::new, Affine::<From,To>::flip_xy, channel::bounded, AtomicI32::new, "
+                 "time::now, time::sleep_until, Cel::from_absolute and DegF::from_absolute\n")),
+    Case("E_NAME-unknown-qualifier", "가져오지 않은 한정자는 직접 import를 안내한다",
+         "spec/diagnostics.md:55 (한정자가 그 파일의 import가 아니면 E_NAME); compiler/prototype/engine.cpp:2076",
+         in_main("lab::run(1);"),
+         (1, "", "$SRC:3:1: [E_NAME] unknown function `lab::run`; `lab` is not a built-in namespace, an enum of this "
+                 "file or the qualifier of a module imported by this file; a call into another module needs a direct "
+                 "import whose last name component is `lab`\n")),
+    Case("E_NAME-unknown-qualified-type", "가져오지 않은 한정자의 타입 표기",
+         "spec/diagnostics.md:55; compiler/prototype/engine.cpp:661", "module m;\nfn f(x: lab::Sample) {}\nfn main() {}\n",
+         (1, "", "$SRC:2:9: [E_NAME] unknown type `lab::Sample`; `lab` is not the qualifier of a module imported by "
+                 "this file; a type of another module needs a direct import whose last name component is `lab`\n")),
+    Case("E_NAME-unknown-generic-builtin", "제네릭 내장 함수의 없는 멤버",
+         "compiler/prototype/engine.cpp:2054", in_main("let p = Point3::<Lps>::make(1.0[mm]);"),
+         (1, "", "$SRC:3:9: [E_NAME] unknown function `Point3::<Lps>::make`; available generic builtins are "
+                 "Phi::<str>::new, Point3::<Frame>::new and Affine::<From,To>::flip_xy\n")),
+    Case("E_NAME-duplicate-function", "같은 이름의 함수는 첫 정의의 행:열을 알려 준다",
+         "compiler/prototype/engine.cpp:816", "module m;\nfn f() {}\nfn f() {}\nfn main() {}\n",
+         (1, "", "$SRC:3:4: [E_NAME] function `f` is defined more than once (first definition at 2:4); rename or "
+                 "remove one of them\n")),
+    Case("E_NAME-duplicate-parameter", "같은 이름의 매개변수",
+         "compiler/prototype/engine.cpp:826", "module m;\nfn f(a: i32, a: i32) {}\nfn main() {}\n",
+         (1, "", "$SRC:2:14: [E_NAME] parameter `a` of `f` is declared twice (first at 2:6); give each parameter a "
+                 "distinct name\n")),
+    Case("E_NAME-duplicate-binding", "같은 스코프의 두 번째 let",
+         "compiler/prototype/engine.cpp:1010", in_main("let a = 1; let a = 2;"),
+         (1, "", "$SRC:3:12: [E_NAME] `a` is already declared in `main`; choose a new name for a second binding in "
+                 "the same scope\n")),
+    Case("E_NAME-no-entry-point", "main이 없는 프로그램은 1:1에서 거부한다(check --library 없이)",
+         "docs/usage.md#여러-진단을-한-번에-확인하기 (--library); compiler/prototype/engine.cpp:856",
+         "module m;\nfn helper() {}\n",
+         (1, "", "$SRC:1:1: [E_NAME] the program has no entry point; add `fn main() { ... }`\n")),
+    Case("E_NAME-assert-reserved", "assert는 내장 함수 이름이다",
+         "compiler/prototype/engine.cpp:812", "module m;\nfn assert() {}\nfn main() {}\n",
+         (1, "", "$SRC:2:4: [E_NAME] `assert` is a built-in function; choose another name\n")),
+    Case("E_NAME-duplicate-field", "구조체의 같은 이름 필드",
+         "compiler/prototype/engine.cpp:761", "module m;\nstruct S { x: i32; x: i32; }\nfn main() {}\n",
+         (1, "", "$SRC:2:20: [E_NAME] duplicate field `x` in `S`\n")),
+    Case("E_NAME-builtin-type-name", "내장 타입과 같은 이름의 구조체",
+         "compiler/prototype/engine.cpp:775", "module m;\nstruct String { x: i32; }\nfn main() {}\n",
+         (1, "", "$SRC:2:8: [E_NAME] type `String` conflicts with a built-in type\n")),
+    Case("E_NAME-type-declared-twice", "같은 이름의 타입 두 개",
+         "compiler/prototype/engine.cpp:779", "module m;\nstruct S { x: i32; }\nstruct S { y: i32; }\nfn main() {}\n",
+         (1, "", "$SRC:3:8: [E_NAME] type `S` is declared twice\n")),
+    Case("E_NAME-duplicate-variant", "같은 이름의 변형",
+         "compiler/prototype/engine.cpp:793", "module m;\nenum E { A, A }\nfn main() {}\n",
+         (1, "", "$SRC:2:13: [E_NAME] duplicate variant `A` in `E`\n")),
+    Case("E_NAME-unknown-variant", "없는 변형",
+         "compiler/prototype/engine.cpp:1742", "module m;\nenum E { A, B }\nfn main() { let e = E::C; }\n",
+         (1, "", "$SRC:3:21: [E_NAME] unknown enum variant `E::C`\n")),
+    Case("E_NAME-unknown-pattern-field", "레코드 패턴의 없는 필드",
+         "compiler/prototype/engine.cpp:1370",
+         "module m;\nenum E { A { x: i32 } }\nfn main() { let e = E::A { x: 1 }; match e { E::A { y } => {} } }\n",
+         (1, "", "$SRC:3:53: [E_NAME] unknown pattern field `y`\n")),
+    Case("E_NAME-repeated-pattern-field", "레코드 패턴에서 같은 필드를 두 번 쓴다",
+         "compiler/prototype/engine.cpp:1372",
+         "module m;\nenum E { A { x: i32 } }\nfn main() { let e = E::A { x: 1 }; match e { E::A { x, x } => {} } }\n",
+         (1, "", "$SRC:3:56: [E_NAME] repeated pattern field `x`\n")),
+    Case("E_NAME-job-priority", "없는 잡 우선순위 등급",
+         "examples/cpu_jobs.sal (21:56 주석); compiler/prototype/engine.cpp:1734",
+         "module m;\nfn k() -> i32 { 1 }\n"
+         "async fn main() { task::scope(async |s| { s.spawn_parallel(k(), task::Priority::Urgent); }).await; }\n",
+         (1, "", "$SRC:3:65: [E_NAME] unknown job priority; use task::Priority::Low, Normal or High\n")),
+    Case("E_NAME-unknown-struct", "선언하지 않은 구조체 리터럴",
+         "compiler/prototype/engine.cpp:1769", in_main("let s = Missing { x: 1 };"),
+         (1, "", "$SRC:3:9: [E_NAME] unknown struct `Missing`\n")),
+    Case("E_NAME-literal-unknown-field", "구조체 리터럴의 없는 필드",
+         "compiler/prototype/engine.cpp:1821", "module m;\nstruct S { x: i32; }\nfn main() { let s = S { x: 1, y: 2 }; }\n",
+         (1, "", "$SRC:3:31: [E_NAME] `S` has no field `y`\n")),
+    Case("E_NAME-field-initialized-twice", "구조체 리터럴에서 같은 필드를 두 번 초기화한다",
+         "compiler/prototype/engine.cpp:1823", "module m;\nstruct S { x: i32; }\nfn main() { let s = S { x: 1, x: 2 }; }\n",
+         (1, "", "$SRC:3:31: [E_NAME] field `x` is initialized twice\n")),
+    Case("E_NAME-unknown-method", "타입에 없는 메서드",
+         "compiler/prototype/engine.cpp:2338", in_main("let x = 1.0; io::println(x.round());"),
+         (1, "", "$SRC:3:28: [E_NAME] f64 has no method `.round()`\n")),
+)
+
+# ----- E_MATCH · E_UNIT · E_SPACE · E_PHI · E_MOVE -------------------------------------------------------
+
+ENUM2 = "module m;\nenum E { A(i32), B(bool) }\n"  # 2행의 열거형. 사례의 main은 3행이다.
+
+MATCH_CASES = (
+    Case("E_MATCH-alternative-bindings", "| 대안이 같은 이름을 다른 타입으로 바인딩한다. 두 번째 대안을 가리킨다",
+         "spec/diagnostics.md (E_MATCH: 대안의 바인딩 불일치); compiler/prototype/engine.cpp:1449",
+         ENUM2 + "fn main() { let e = E::A(1); match e { E::A(x) | E::B(x) => {} } }\n",
+         (1, "", "$SRC:3:50: [E_MATCH] match alternatives must bind the same names and types\n")),
+    Case("E_MATCH-refutable-for", "for 패턴이 반박 가능하다",
+         "compiler/prototype/engine.cpp:1551", ENUM2 + "fn main() { let es = [E::A(1), E::B(true)]; for E::A(x) in es {} }\n",
+         (1, "", "$SRC:3:49: [E_MATCH] refutable for pattern: missing E::B. Use `if let` in the loop body to filter "
+                 "elements\n")),
+    Case("E_MATCH-else-must-exit", "let … else의 실패 블록이 계속 진행할 수 있다",
+         "spec/diagnostics.md (E_MATCH: 계속 진행할 수 있는 let … else 실패 블록); compiler/prototype/engine.cpp:1577",
+         in_main('let x: i32 = 1; let 1 = x else { io::println("no"); };'),
+         (1, "", "$SRC:3:32: [E_MATCH] the `else` block of a pattern binding must exit. Add a return or use `if let`\n")),
+    Case("E_MATCH-refutable-let", "else 없는 let 패턴은 반박 불가능해야 한다. i32의 첫 누락값을 보여 준다",
+         "spec/diagnostics.md (E_MATCH: else 없는 바인딩의 누락); compiler/prototype/engine.cpp:1580",
+         in_main("let x: i32 = 1; let 1 = x;"),
+         (1, "", "$SRC:3:21: [E_MATCH] refutable let pattern: missing -2147483648. Add an `else` block that exits\n")),
+    Case("E_MATCH-unreachable-arm", "_ 뒤의 분기는 도달할 수 없다",
+         "spec/diagnostics.md (E_MATCH: 도달 불가능한 분기); compiler/prototype/engine.cpp:1612",
+         in_main("let x: i32 = 1; match x { _ => {}, 1 => {} }"),
+         (1, "", "$SRC:3:36: [E_MATCH] unreachable match arm\n")),
+    Case("E_MATCH-missing-i32", "i32 match는 첫 누락값(최솟값)을 보고한다",
+         "spec/diagnostics.md (E_MATCH: i32에서 첫 누락값); compiler/prototype/engine.cpp:1616",
+         in_main("let x: i32 = 1; match x { 0 => {}, 2..=5 => {} }"),
+         (1, "", "$SRC:3:17: [E_MATCH] non-exhaustive match: missing -2147483648; add an unguarded arm\n")),
+    Case("E_MATCH-missing-bool", "bool match의 누락값",
+         "spec/diagnostics.md (E_MATCH: bool에서 첫 누락값); compiler/prototype/engine.cpp:1616",
+         in_main("let b = true; match b { true => {} }"),
+         (1, "", "$SRC:3:15: [E_MATCH] non-exhaustive match: missing false; add an unguarded arm\n")),
+    Case("E_MATCH-missing-variant", "열거형 match의 첫 누락 변형",
+         "spec/diagnostics.md (E_MATCH: 열거형에서 첫 누락 변형); compiler/prototype/engine.cpp:1616",
+         ENUM2 + "fn main() { let e = E::A(1); match e { E::A(x) => {} } }\n",
+         (1, "", "$SRC:3:30: [E_MATCH] non-exhaustive match: missing E::B; add an unguarded arm\n")),
+    Case("E_MATCH-missing-string", "문자열 match는 가드 없는 _ 분기를 요구한다",
+         "docs/usage.md#문자열-패턴으로-응답-분류하기; compiler/prototype/engine.cpp:1616",
+         in_main('let s = "a"; match s { "a" => {} }'),
+         (1, "", "$SRC:3:14: [E_MATCH] non-exhaustive match: missing other strings; add an unguarded `_` arm\n")),
+    Case("E_MATCH-empty-range", "값이 없는 정수 범위 패턴은 파서가 E_MATCH로 거부한다",
+         "spec/diagnostics.md (E_MATCH: 빈 정수 범위); compiler/prototype/parse.cpp:2080",
+         in_main("let x: i32 = 1; match x { 3..1 => {}, _ => {} }"),
+         (1, "", "$SRC:3:27: [E_MATCH] match range contains no i32 value\n")),
+)
+
+UNIT_CASES = (
+    Case("E_UNIT-different-dimension", "다른 차원의 덧셈은 두 차원을 이름으로 밝힌다",
+         "docs/08-roadmap.md:518 (E_UNIT); compiler/prototype/engine.cpp:2716; compiler/prototype/units.cpp:505",
+         in_main("let a = 1.0[mg] + 2.0[s];"),
+         (1, "", "$SRC:3:17: [E_UNIT] cannot add f64[mg] and f64[s]; cannot convert f64[s] (time) to f64[mg] (mass): "
+                 "the units measure different quantities; convert only between compatible units (e.g. mg to g, mL/h "
+                 "to L/h) or multiply/divide by a quantity carrying the missing units\n")),
+    Case("E_UNIT-same-dimension-argument", "같은 차원 다른 배율의 인자는 암묵 환산하지 않고 as를 안내한다",
+         "examples/prototype.sal:5 주석 (같은 차원이어도 암묵 환산은 없다); compiler/prototype/engine.cpp:1098",
+         "module m;\nfn f(x: f64[mg]) {}\nfn main() { f(1.0[g]); }\n",
+         (1, "", "$SRC:3:15: [E_UNIT] argument 1 (`x`) of `f` expects f64[mg] but receives f64[g]; both measure the "
+                 "same dimension at a different scale and Salus never converts implicitly; convert explicitly with "
+                 "`as f64[mg]`\n")),
+    Case("E_UNIT-product-dimension", "곱셈 결과의 차원(mass^2)을 표기와 함께 보고한다",
+         "docs/08-roadmap.md:518 (곱셈·나눗셈은 같은 기호를 약분한다); compiler/prototype/engine.cpp:1098",
+         in_main("let a = 1.0[mg] * 2.0[mg]; let b: f64[mg] = a;"),
+         (1, "", "$SRC:3:45: [E_UNIT] let b expects f64[mg] but receives f64[mg.mg]; cannot convert f64[mg.mg] "
+                 "(mass^2) to f64[mg] (mass): the units measure different quantities; convert only between compatible "
+                 "units (e.g. mg to g, mL/h to L/h) or multiply/divide by a quantity carrying the missing units\n")),
+    Case("E_UNIT-bare-operand", "단위 없는 f64와 수량을 더하면 단위를 붙이라고 안내한다",
+         "compiler/prototype/engine.cpp:1060", in_main("let x = 1.0[mg] + 2.0;"),
+         (1, "", "$SRC:3:17: [E_UNIT] cannot add f64[mg] and f64; a bare f64 carries no unit; write the literal with a "
+                 "unit (e.g. 1.0[mg]) or attach one explicitly with `as f64[mg]`\n")),
+    Case("E_UNIT-cast-dimension", "as는 같은 차원 안에서만 배율을 바꾼다",
+         "docs/08-roadmap.md:518 (as로 같은 차원의 배율을 바꾼다); compiler/prototype/units.cpp:505",
+         in_main("let x = 1.0[mg] as f64[s];"),
+         (1, "", "$SRC:3:17: [E_UNIT] cannot convert f64[mg] (mass) to f64[s] (time): the units measure different "
+                 "quantities; convert only between compatible units (e.g. mg to g, mL/h to L/h) or multiply/divide by "
+                 "a quantity carrying the missing units\n")),
+    Case("E_UNIT-two-temperature-points", "온도점 두 개는 더할 수 없다",
+         "docs/usage.md#절대-온도와-온도-차이-계산하기; compiler/prototype/engine.cpp:2748",
+         in_main("let p = 3[Cel] + 4[Cel];"),
+         (1, "", "$SRC:3:16: [E_UNIT] cannot add two f64[Cel] temperature points; subtract them to get a f64[K] "
+                 "difference, or add a f64[K] difference to one point\n")),
+    Case("E_UNIT-temperature-scales", "서로 다른 온도 척도의 점끼리 빼지 않는다",
+         "docs/usage.md#절대-온도와-온도-차이-계산하기; compiler/prototype/engine.cpp:2742",
+         in_main("let p = 3[Cel] - 4[[degF]];"),
+         (1, "", "$SRC:3:16: [E_UNIT] cannot subtract f64[Cel] and f64[[degF]]: the temperature points are on "
+                 "different scales and Salus never converts implicitly; convert one explicitly with `as f64[Cel]`\n")),
+    Case("E_UNIT-difference-minus-point", "차이에서 온도점을 뺄 수 없다",
+         "compiler/prototype/engine.cpp:2756", in_main("let d = 2[K] - 3[Cel];"),
+         (1, "", "$SRC:3:14: [E_UNIT] cannot subtract temperature point f64[Cel] from f64[K]; only `point - point` "
+                 "and `point - f64[K]` are defined\n")),
+    Case("E_UNIT-negate-point", "계산된 온도점은 부호를 바꿀 수 없다",
+         "compiler/prototype/engine.cpp:2581", in_main("let p = 3[Cel]; let q = -p;"),
+         (1, "", "$SRC:3:25: [E_UNIT] unary `-` cannot negate a computed f64[Cel] temperature point; write a negative "
+                 "point as a literal (e.g. -40[Cel]), or subtract points to get a f64[K] difference and negate that\n")),
+    Case("E_UNIT-scale-point", "온도점은 곱하거나 나눌 수 없다",
+         "compiler/prototype/units.cpp:459", in_main("let p = 3[Cel]; let q = p * 2;"),
+         (1, "", "$SRC:3:27: [E_UNIT] cannot multiply or divide a temperature point; use K or [degR] for differences "
+                 "and rates\n")),
+    Case("E_UNIT-from-absolute-bare", "from_absolute는 단위 있는 비율 온도를 받는다",
+         "compiler/prototype/engine.cpp:2220", in_main("let p = Cel::from_absolute(3.0);"),
+         (1, "", "$SRC:3:28: [E_UNIT] `Cel::from_absolute` expects a ratio temperature quantity but receives a bare "
+                 "f64 without a unit; write the value with its unit, e.g. 310.15[K]\n")),
+    Case("E_UNIT-field-erases-dimensionless", "무차원 수량을 f64 필드에 넣으면 단위가 사라진다",
+         "compiler/prototype/engine.cpp:1832", "module m;\nstruct S { r: f64; }\nfn main() { let s = S { r: 0.5[1] }; }\n",
+         (1, "", "$SRC:3:28: [E_UNIT] declare field `r` as f64[1] to retain its unit\n")),
+    Case("E_UNIT-assignment-erases-dimensionless", "무차원 수량을 f64 var에 대입하면 단위가 사라진다",
+         "compiler/prototype/engine.cpp:2605", in_main("var x: f64 = 1.0; x = 0.5[1];"),
+         (1, "", "$SRC:3:21: [E_UNIT] assignment to `x` would erase a dimensionless unit; declare the binding as f64[1]\n")),
+    Case("E_UNIT-array-erases-dimensionless", "무차원 원소 배열을 [f64; N] 매개변수로 넘기면 거부한다",
+         "docs/usage.md:892 (원소 타입을 f64[1]로 선언한다); compiler/prototype/engine.cpp:1154",
+         "module m;\nfn f(xs: [f64; 1]) {}\nfn main() { f([0.5[1]]); }\n",
+         (1, "", "$SRC:3:15: [E_UNIT] argument 1 (`xs`) of `f` would erase the array element's dimensionless unit; "
+                 "declare the element type as f64[1]\n")),
+)
+
+POINTS = "let a = Point3::<Lps>::new(1.0[mm], 2.0[mm], 3.0[mm]); let b = Point3::<Ras>::new(1.0[mm], 2.0[mm], 3.0[mm]); "
+
+SPACE_CASES = (
+    Case("E_SPACE-distance-frames", "다른 좌표계 사이의 거리는 변환을 안내한다",
+         "docs/08-roadmap.md:519 (E_SPACE); compiler/prototype/engine.cpp:2321", in_main(POINTS + "io::println(a.distance(b));"),
+         (1, "", "$SRC:3:134: [E_SPACE] cannot measure distance between Point3<Lps> and Point3<Ras>; transform one "
+                 "point explicitly first, e.g. `Affine::<Ras,Lps>::flip_xy() * point`\n")),
+    Case("E_SPACE-argument-frame", "다른 좌표계의 점을 인자로 넘긴다",
+         "compiler/prototype/engine.cpp:1102",
+         "module m;\nfn f(p: Point3<Lps>) {}\nfn main() { f(Point3::<Ras>::new(1.0[mm], 2.0[mm], 3.0[mm])); }\n",
+         (1, "", "$SRC:3:15: [E_SPACE] argument 1 (`p`) of `f` expects Point3<Lps> but receives Point3<Ras>; transform "
+                 "it explicitly, e.g. `Affine::<Ras,Lps>::flip_xy() * point`\n")),
+    Case("E_SPACE-transform-wrong-source", "결함 의심: 변환의 출발 좌표계가 점과 다를 때 안내하는 `Affine::<Lps,Lps>::flip_xy()`는 "
+         "그 자체가 E_SPACE(자기 자신으로 가는 변환)로 거부된다. 좌표계가 둘뿐이라 이 안내는 항상 자기 자신을 가리킨다. "
+         "현재 문구를 고정한다",
+         "compiler/prototype/engine.cpp:2670 (frame_name(right.frame), frame_name(left.target)); E_SPACE-affine-self-map",
+         in_main("let t = Affine::<Ras, Lps>::flip_xy(); let p = Point3::<Lps>::new(1.0[mm], 2.0[mm], 3.0[mm]); "
+                 "let q = t * p;"),
+         (1, "", "$SRC:3:105: [E_SPACE] Affine<Ras,Lps> transforms points in Ras but the point is Point3<Lps>; use "
+                 "`Affine::<Lps,Lps>::flip_xy()` or transform the point into Ras first\n")),
+    Case("E_SPACE-mixed-operator", "다른 좌표계의 점끼리 빼지 않는다",
+         "compiler/prototype/engine.cpp:2686", in_main(POINTS + "let c = a - b;"),
+         (1, "", "$SRC:3:121: [E_SPACE] operator `-` mixes Point3<Lps> and Point3<Ras>; points from different frames "
+                 "must be transformed explicitly, e.g. with Affine::<From,To>::flip_xy()\n")),
+    Case("E_SPACE-relabel-point", "as로 점의 좌표계 이름만 바꿀 수 없다",
+         "compiler/prototype/engine.cpp:2943",
+         in_main("let a = Point3::<Lps>::new(1.0[mm], 2.0[mm], 3.0[mm]); let b = a as Point3<Ras>;"),
+         (1, "", "$SRC:3:66: [E_SPACE] `as` cannot relabel Point3<Lps> as Point3<Ras>; transform it explicitly with "
+                 "`Affine::<Lps,Ras>::flip_xy() * point`\n")),
+    Case("E_SPACE-relabel-transform", "as로 변환의 방향을 바꿀 수 없다",
+         "compiler/prototype/engine.cpp:2953",
+         in_main("let t = Affine::<Ras, Lps>::flip_xy(); let u = t as Affine<Lps, Ras>;"),
+         (1, "", "$SRC:3:50: [E_SPACE] `as` cannot relabel Affine<Ras,Lps> as Affine<Lps,Ras>; construct the intended "
+                 "transform directly\n")),
+    Case("E_SPACE-affine-self-map", "자기 자신으로 가는 flip_xy 생성을 거부한다",
+         "compiler/prototype/engine.cpp:2044", in_main("let t = Affine::<Lps, Lps>::flip_xy();"),
+         (1, "", "$SRC:3:9: [E_SPACE] `Affine::<Lps,Lps>::flip_xy` would map a frame onto itself; flip_xy converts "
+                 "between different frames, e.g. Affine::<Ras,Lps>::flip_xy() or Affine::<Lps,Ras>::flip_xy()\n")),
+    Case("E_SPACE-affine-self-type", "자기 자신으로 가는 Affine 타입 표기를 거부한다(E_MIR 도달 불가 근거)",
+         "compiler/prototype/engine.cpp:415; compiler/prototype/mir_lower.cpp:53",
+         "module m;\nfn f(t: Affine<Ras, Ras>) {}\nfn main() {}\n",
+         (1, "", "$SRC:2:9: [E_SPACE] Affine<Ras,Ras> would map a frame onto itself; flip_xy transforms between "
+                 "different frames, e.g. Affine<Ras,Lps> or Affine<Lps,Ras>\n")),
+)
+
+PHI = 'let id = Phi::new("SYN-1"); '  # 보호된 합성 식별자(3행 1~28열)
+
+PHI_CASES = (
+    Case("E_PHI-println", "보호 값을 직접 출력하지 않는다",
+         "docs/08-roadmap.md:520 (E_PHI); compiler/prototype/engine.cpp:1916", in_main(PHI + "io::println(id);"),
+         (1, "", "$SRC:3:41: [E_PHI] `io::println` would output protected Phi<str>; remove the protected value from "
+                 "the output\n")),
+    Case("E_PHI-format-hole", "f-문자열 보간에 보호 값을 넣지 않는다",
+         "docs/usage.md:544; compiler/prototype/engine.cpp:1879", in_main(PHI + 'log::info(f"patient {id}");'),
+         (1, "", "$SRC:3:50: [E_PHI] f-string placeholder would render protected Phi<str> as text; remove the "
+                 "protected value from the message\n")),
+    Case("E_PHI-plain-parameter", "보호 값을 str 매개변수로 넘기지 않는다",
+         "compiler/prototype/engine.cpp:1090", "module m;\nfn f(s: str) {}\nfn main() { f(Phi::new(\"SYN-1\")); }\n",
+         (1, "", "$SRC:3:15: [E_PHI] argument 1 (`s`) of `f` expects unprotected str but receives protected Phi<str>; "
+                 "this would leak patient data, so keep the value protected\n")),
+    Case("E_PHI-text-builtin", "text:: 연산에 보호 값을 넘기지 않는다",
+         "spec/diagnostics.md:34; compiler/prototype/engine.cpp:1090", in_main('let n = text::byte_len(Phi::new("SYN-1"));'),
+         (1, "", "$SRC:3:24: [E_PHI] argument 1 of `text::byte_len` expects unprotected str but receives protected "
+                 "Phi<str>; this would leak patient data, so keep the value protected\n")),
+    Case("E_PHI-if-branches", "if의 한 분기만 보호 값이면 else 분기를 가리킨다",
+         "compiler/prototype/engine.cpp:1337", in_main(PHI + 'let s = if true { id } else { "plain" };'),
+         (1, "", "$SRC:3:57: [E_PHI] both branches of an `if` must keep patient data protected\n")),
+    Case("E_PHI-match-subject", "보호 값을 match로 검사하지 않는다",
+         "compiler/prototype/engine.cpp:1594", in_main(PHI + "match id { _ => {} }"),
+         (1, "", "$SRC:3:35: [E_PHI] match cannot inspect a protected subject\n")),
+    Case("E_PHI-literal-pattern", "보호 값을 리터럴 패턴으로 검사하지 않는다",
+         "docs/usage.md:725; compiler/prototype/engine.cpp:1487", in_main(PHI + 'if let "x" = id {}'),
+         (1, "", "$SRC:3:36: [E_PHI] a pattern cannot inspect a protected value\n")),
+    Case("E_PHI-method", "보호 값에는 clone 외의 메서드가 없다",
+         "compiler/prototype/engine.cpp:2334", in_main(PHI + "let n = id.len();"),
+         (1, "", "$SRC:3:40: [E_PHI] Phi<str> has no method `.len()`; protected patient data cannot be extracted or "
+                 "inspected, only cloned\n")),
+    Case("E_PHI-comparison", "보호 값을 비교하지 않는다",
+         "compiler/prototype/engine.cpp:2642", in_main(PHI + 'let b = id == "x";'),
+         (1, "", "$SRC:3:40: [E_PHI] operator `==` cannot be applied to protected Phi<str>; patient data must stay "
+                 "opaque, remove it from the computation\n")),
+    Case("E_PHI-unary", "보호 값에 산술을 적용하지 않는다",
+         "compiler/prototype/engine.cpp:2570", in_main(PHI + "let c = -id;"),
+         (1, "", "$SRC:3:37: [E_PHI] arithmetic on protected Phi<str> is not allowed; patient data must stay opaque\n")),
+    Case("E_PHI-array-mix", "배열 원소의 보호 여부가 섞이면 거부한다",
+         "compiler/prototype/engine.cpp:2832", in_main('let xs = [Phi::new("SYN-1"), "plain"];'),
+         (1, "", "$SRC:3:30: [E_PHI] all elements of an array must keep patient data protected\n")),
+    Case("E_PHI-cast", "as로 보호를 벗기지 않는다",
+         "compiler/prototype/engine.cpp:2894", in_main(PHI + "let s = id as str;"),
+         (1, "", "$SRC:3:40: [E_PHI] casting protected Phi<str> to str would expose patient data; keep it protected\n")),
+    Case("E_PHI-index", "보호 값에 첨자를 쓰지 않는다",
+         "compiler/prototype/engine.cpp:2857", in_main(PHI + "let c = id[0];"),
+         (1, "", "$SRC:3:39: [E_PHI] protected Phi<str> cannot be indexed; patient data cannot be extracted or "
+                 "inspected\n")),
+    Case("E_PHI-from-absolute", "온도 변환에 보호 값을 넘기지 않는다",
+         "compiler/prototype/engine.cpp:2210", in_main('let p = Cel::from_absolute(Phi::new("SYN-1"));'),
+         (1, "", "$SRC:3:28: [E_PHI] `Cel::from_absolute` expects an unprotected ratio temperature but receives "
+                 "protected Phi<str>; patient data must stay opaque\n")),
+)
+
+MOVE_CASES = (
+    Case("E_MOVE-use-after-move", "이동한 값을 다시 쓰면 두 번째 사용을 가리킨다",
+         "spec/diagnostics.md (E_MOVE); examples/guards.sal:15 주석; compiler/prototype/ownership.cpp:475",
+         GUARD + "fn take(g: G) {}\nfn main() { let g = G { label: \"a\" }; take(g); take(g); }\n",
+         (1, "", "$SRC:4:53: [E_MOVE] use of moved value 'g'\n")),
+    Case("E_MOVE-conditional-move", "조건부 이동 뒤의 사용",
+         "spec/diagnostics.md (E_MOVE: 조건부·부분 이동); compiler/prototype/ownership.cpp:475",
+         GUARD + "fn take(g: G) {}\nfn main() { let g = G { label: \"a\" }; if true { take(g); } take(g); }\n",
+         (1, "", "$SRC:4:65: [E_MOVE] use of moved value 'g'\n")),
+    Case("E_MOVE-partial-move", "필드 하나를 이동한 뒤 전체를 쓴다",
+         "spec/diagnostics.md (E_MOVE: 부분 이동); compiler/prototype/ownership.cpp:472",
+         GUARD + "struct Pair { a: G; b: G; }\nfn take(g: G) {}\nfn use_pair(p: Pair) {}\n"
+         "fn main() { let p = Pair { a: G { label: \"a\" }, b: G { label: \"b\" } }; take(p.a); use_pair(p); }\n",
+         (1, "", "$SRC:6:92: [E_MOVE] use of partially moved value 'p': field 'p.a' was moved\n")),
+    Case("E_MOVE-loop-move", "루프 안의 이동은 두 번 일어날 수 있다",
+         "compiler/prototype/ownership.cpp:362",
+         GUARD + "fn take(g: G) {}\nfn main() { let g = G { label: \"a\" }; var i: i32 = 0; while i < 2 { take(g); i += 1; } }\n",
+         (1, "", "$SRC:4:55: [E_MOVE] loop may move 'g' more than once\n")),
+    Case("E_MOVE-destructor-field", "소멸자가 있는 구조체에서 소유 필드를 꺼내지 않는다",
+         "spec/diagnostics.md (E_MOVE: 소멸자가 있는 구조체에서 소유한 필드를 꺼내는 식); compiler/prototype/ownership.cpp:485",
+         GUARD + "struct W { g: G; ~W() { trace::audit(\"w\"); } }\nfn take(g: G) {}\n"
+         "fn main() { let w = W { g: G { label: \"a\" } }; take(w.g); }\n",
+         (1, "", "$SRC:5:55: [E_MOVE] cannot move field 'w.g' out of a value whose type has a destructor\n")),
+    Case("E_MOVE-borrowed-self", "소멸자의 self는 빌린 값이라 필드를 이동할 수 없다",
+         "compiler/prototype/ownership.cpp:482",
+         GUARD + "fn take(g: G) {}\nstruct W { g: G; ~W() { take(self.g); } }\nfn main() {}\n",
+         (1, "", "$SRC:4:35: [E_MOVE] cannot move 'self.g': it is only borrowed here\n")),
+    Case("E_MOVE-indexed-element", "배열 첨자로 이동 전용 원소를 꺼내지 않는다",
+         "compiler/prototype/ownership.cpp:203", GUARD + "fn main() { let gs = [G { label: \"a\" }]; let g = gs[0]; }\n",
+         (1, "", "$SRC:3:52: [E_MOVE] cannot move a non-Copy element out of an indexed array; move the whole array instead\n")),
+    Case("E_MOVE-indexed-field", "배열 원소의 이동 전용 필드를 꺼내지 않는다",
+         "compiler/prototype/ownership.cpp:455",
+         GUARD + "struct H { g: G; }\nfn take(g: G) {}\nfn main() { let hs = [H { g: G { label: \"a\" } }]; take(hs[0].g); }\n",
+         (1, "", "$SRC:5:62: [E_MOVE] cannot move field 'g' out of an indexed array element\n")),
+    Case("E_MOVE-clone", "이동 전용 값은 복제할 수 없다",
+         "compiler/prototype/engine.cpp:2303", GUARD + "fn main() { let g = G { label: \"a\" }; let h = g.clone(); }\n",
+         (1, "", "$SRC:3:49: [E_MOVE] cannot clone move-only G\n")),
+    Case("E_MOVE-spawn-argument", "spawn한 태스크에는 이동 전용 값을 넘기지 않는다",
+         "compiler/prototype/engine.cpp:2530",
+         GUARD + "async fn w(g: G) {}\n"
+         "async fn main() { let g = G { label: \"a\" }; task::scope(async |s| { s.spawn(w(g)); }).await; }\n",
+         (1, "", "$SRC:4:79: [E_MOVE] cannot pass move-only G to a spawned task; spawned tasks receive copies only\n")),
+    Case("E_MOVE-array-repeat", "[값; N] 반복은 이동 전용 값을 복사해야 하므로 거부한다",
+         "compiler/prototype/engine.cpp:2842", GUARD + "fn main() { let gs = [G { label: \"a\" }; 2]; }\n",
+         (1, "", "$SRC:3:22: [E_MOVE] array repetition would copy move-only G\n")),
+)
+
+# ----- 로컬 모듈(E_MODULE_* 와 모듈 경계의 E_NAME·E_TYPE·E_RUNTIME) --------------------------------------
+# 시작 소스는 $DIR/app.sal이고 모듈 파일은 그 옆의 lib/ 아래에 둔다(spec/diagnostics.md:44).
+
+UTIL_SHOWN = ("lib/util.sal", "module lib.util;\nexport fn shown() {}\n")
+FAN_1023 = fan_out(1023)
+FAN_1024 = fan_out(1024)
+
+MODULE_CASES = (
+    Case("E_MODULE_NOT_FOUND-missing-file", "없는 모듈은 import 이름 위치에서 찾은 경로를 보여 준다",
+         "spec/diagnostics.md:48", "module app;\nimport lib.missing;\nfn main() {}\n",
+         (1, "", "$SRC:2:8: [E_MODULE_NOT_FOUND] cannot read module `lib.missing` from `$DIR/lib/missing.sal`; "
+                 "local modules are found relative to the directory of the entry source\n"), name="app.sal"),
+    Case("E_MODULE_NAME-case-differs", "가져온 파일의 module 이름이 대소문자만 달라도 그 파일의 선언 위치를 가리킨다",
+         "spec/diagnostics.md:49", "module app;\nimport lib.util;\nfn main() {}\n",
+         (1, "", "$DIR/lib/util.sal:1:8: [E_MODULE_NAME] this file is imported as `lib.util` and must declare "
+                 "`module lib.util;`, not `module lib.Util;`\n"),
+         files=(("lib/util.sal", "module lib.Util;\nexport fn f() {}\n"),), name="app.sal"),
+    Case("E_MODULE_CYCLE-between-modules", "두 모듈의 순환은 순환을 닫는 import와 경로를 보여 준다",
+         "spec/diagnostics.md:50", "module app;\nimport lib.a;\nfn main() {}\n",
+         (1, "", "$DIR/lib/b.sal:2:8: [E_MODULE_CYCLE] import cycle `lib.a` -> `lib.b` -> `lib.a`; move the shared "
+                 "functions into a module that both can import\n"),
+         files=(("lib/a.sal", "module lib.a;\nimport lib.b;\nexport fn f() {}\n"),
+                ("lib/b.sal", "module lib.b;\nimport lib.a;\nexport fn g() {}\n")), name="app.sal"),
+    Case("E_MODULE_CYCLE-entry-module", "시작 소스의 모듈 이름을 가져와도 순환이다",
+         "spec/diagnostics.md:50 (시작 소스의 모듈 이름을 가져오는 경우도 순환)", "module app;\nimport lib.a;\nfn main() {}\n",
+         (1, "", "$DIR/lib/a.sal:2:8: [E_MODULE_CYCLE] import cycle `app` -> `lib.a` -> `app`; move the shared functions "
+                 "into a module that both can import\n"),
+         files=(("lib/a.sal", "module lib.a;\nimport app;\nexport fn f() {}\n"),), name="app.sal"),
+    Case("E_MODULE_QUALIFIER-reused", "두 import의 마지막 성분이 같으면 앞 import의 행을 알려 준다",
+         "spec/diagnostics.md:51", "module app;\nimport x.util;\nimport y.util;\nfn main() {}\n",
+         (1, "", "$SRC:3:8: [E_MODULE_QUALIFIER] `import y.util;` reuses the qualifier `util` of `import x.util;` on "
+                 "line 2; the imports of one file need distinct last name components\n"),
+         files=(("x/util.sal", "module x.util;\nexport fn f() {}\n"), ("y/util.sal", "module y.util;\nexport fn f() {}\n")),
+         name="app.sal"),
+    Case("E_MODULE_QUALIFIER-builtin-namespace", "한정자가 내장 이름 공간(io)이면 파일을 읽기 전에 거부한다",
+         "spec/diagnostics.md:51", "module app;\nimport lib.io;\nfn main() {}\n",
+         (1, "", "$SRC:2:8: [E_MODULE_QUALIFIER] the qualifier `io` of local module `lib.io` is a built-in namespace; "
+                 "rename the module so that its last component differs\n"), name="app.sal"),
+    Case("E_MODULE_QUALIFIER-local-type", "한정자가 같은 파일의 구조체 이름과 같다",
+         "spec/diagnostics.md:51", "module app;\nimport lib.sample;\nstruct sample { x: i32; }\nfn main() {}\n",
+         (1, "", "$SRC:2:8: [E_MODULE_QUALIFIER] the qualifier `sample` of `import lib.sample;` is also a struct or "
+                 "enum declared in this file; rename one of them\n"),
+         files=(("lib/sample.sal", "module lib.sample;\nexport fn f() {}\n"),), name="app.sal"),
+    Case("E_MODULE_PRIVATE-function", "export하지 않은 함수 호출",
+         "spec/diagnostics.md:52", "module app;\nimport lib.util;\nfn main() { util::hidden(); }\n",
+         (1, "", "$SRC:3:13: [E_MODULE_PRIVATE] `hidden` is private to module `lib.util`; declare it `export fn hidden` "
+                 "to call it from another module\n"),
+         files=(("lib/util.sal", "module lib.util;\nfn hidden() {}\nexport fn shown() {}\n"),), name="app.sal"),
+    Case("E_MODULE_PRIVATE-type", "export하지 않은 구조체를 타입 표기에 쓴다",
+         "spec/diagnostics.md:52", "module app;\nimport lib.util;\nfn f(s: util::Sample) {}\nfn main() {}\n",
+         (1, "", "$SRC:3:9: [E_MODULE_PRIVATE] `Sample` is private to module `lib.util`; declare it `export struct "
+                 "Sample` to use it from another module\n"),
+         files=(("lib/util.sal", "module lib.util;\nstruct Sample { x: i32; }\nexport fn shown() {}\n"),), name="app.sal"),
+    Case("E_MODULE_PRIVATE-field-read", "다른 모듈 구조체의 비공개 필드를 읽는다",
+         "spec/diagnostics.md:52", "module app;\nimport lib.util;\nfn main() { let s = util::make(); io::println(s.secret); }\n",
+         (1, "", "$SRC:3:49: [E_MODULE_PRIVATE] field `secret` of `util::Sample` is private to its module; the module "
+                 "must declare it `export secret: ...` to let other modules read it\n"),
+         files=(("lib/util.sal", "module lib.util;\nexport struct Sample { export id: i32; secret: i32; }\n"
+                                 "export fn make() -> Sample { Sample { id: 1, secret: 2 } }\n"),), name="app.sal"),
+    Case("E_MODULE_PRIVATE-literal", "비공개 필드가 있는 구조체를 리터럴로 만든다",
+         "spec/diagnostics.md:52", "module app;\nimport lib.util;\nfn main() { let s = util::Sample { id: 1, secret: 2 }; }\n",
+         (1, "", "$SRC:3:21: [E_MODULE_PRIVATE] `util::Sample` has the private field `secret`, so only module `lib.util` "
+                 "can construct it; call a function that the module exports\n"),
+         files=(("lib/util.sal", "module lib.util;\nexport struct Sample { export id: i32; secret: i32; }\n"),),
+         name="app.sal"),
+    Case("E_MODULE_PRIVATE-exposed-result", "공개 함수의 결과가 비공개 타입이면 모듈 밖에서 그 값이 되는 호출을 가리킨다",
+         "spec/diagnostics.md:52 (비공개 타입이 공개 함수의 결과를 거쳐 모듈 밖의 값이 되는 위치)",
+         "module app;\nimport lib.util;\nfn main() { let s = util::make(); }\n",
+         (1, "", "$SRC:3:21: [E_MODULE_PRIVATE] the result of `util::make` exposes `lib.util::Hidden`, whose struct is "
+                 "private to its module; the module must declare `export struct Hidden` or keep such values inside "
+                 "the module\n"),
+         files=(("lib/util.sal", "module lib.util;\nstruct Hidden { x: i32; }\nexport fn make() -> Hidden { Hidden { x: 1 } }\n"),),
+         name="app.sal"),
+    Case("E_MODULE_UNSUPPORTED-bare-stdin", "디렉터리 없는 --stdin 이름으로는 로컬 모듈을 읽지 않는다",
+         "spec/diagnostics.md:53", "module app;\nimport lib.util;\nfn main() {}\n",
+         (1, "", "bare.sal:2:8: [E_MODULE_UNSUPPORTED] a source read from standard input under a name without a "
+                 "directory has no module directory, so local module `lib.util` cannot be loaded; name the buffer by "
+                 "its saved path (`--stdin DIR/FILE.sal`) or check the file\n"),
+         ("check --stdin bare.sal",), files=(UTIL_SHOWN,), name="app.sal",
+         stdin=b"module app;\nimport lib.util;\nfn main() {}\n", path_arg=False),
+    Case("OK-module-limit-1024-files", "시작 소스와 모듈 1023개(파일 1024개)는 한도 안이라 빌드까지 출력 없이 성공한다",
+         "compiler/prototype/modules.hpp:22 (max_files = 1024)", FAN_1023[0], (0, "", ""),
+         files=FAN_1023[1], name="app.sal"),
+    Case("E_MODULE_UNSUPPORTED-1025-files", "1025번째 파일을 여는 import(1025행)에서 한도를 보고한다",
+         "compiler/prototype/modules.cpp:124", FAN_1024[0],
+         (1, "", "$SRC:1025:8: [E_MODULE_UNSUPPORTED] a program can link at most 1024 source files\n"),
+         files=FAN_1024[1], name="app.sal"),
+    Case("E_NAME-module-missing-function", "직접 가져온 모듈에 없는 함수",
+         "spec/diagnostics.md:55 (직접 가져온 모듈에 없는 함수를 부르면 E_NAME)",
+         "module app;\nimport lib.util;\nfn main() { util::absent(); }\n",
+         (1, "", "$SRC:3:13: [E_NAME] module `lib.util` has no function `absent`\n"), files=(UTIL_SHOWN,), name="app.sal"),
+    Case("E_NAME-unqualified-exported", "한정자 없이 부른 이름을 가져온 모듈이 공개하면 한정자 붙인 호출을 알려 준다",
+         "spec/diagnostics.md:55", "module app;\nimport lib.util;\nfn main() { shown(); }\n",
+         (1, "", "$SRC:3:13: [E_NAME] unknown function `shown`; define it with `fn shown(...)` or check the spelling; "
+                 "an imported module exports it as `util::shown`\n"), files=(UTIL_SHOWN,), name="app.sal"),
+    Case("E_TYPE-inside-module", "가져온 모듈 안의 타입 오류는 그 파일의 행·열을 가리킨다",
+         "spec/diagnostics.md:44 (원인이 있는 파일의 행·열)", "module app;\nimport lib.util;\nfn main() { util::shown(); }\n",
+         (1, "", "$DIR/lib/util.sal:2:34: [E_TYPE] let x expects i32 but receives bool\n"),
+         files=(("lib/util.sal", "module lib.util;\nexport fn shown() { let x: i32 = true; }\n"),), name="app.sal"),
+    Case("E_RUNTIME-inside-module", "가져온 모듈의 실행 오류는 세 엔진에서 그 모듈의 경로로 보고한다",
+         "spec/diagnostics.md:55 (가져온 모듈의 실행 오류도 AST·MIR·네이티브에서 그 모듈의 경로로 보고한다)",
+         "module app;\nimport lib.util;\nfn main() { io::println(util::half(0)); }\n",
+         (1, "", "$DIR/lib/util.sal:4:7: [E_RUNTIME] i32 division by zero\n"), RUNTIME,
+         files=(("lib/util.sal", "module lib.util;\nexport fn half(n: i32) -> i32 {\n    let z: i32 = 0;\n    n / z\n}\n"),),
+         name="app.sal"),
+)
+
+# ----- .salproj (E_PROJECT · E_PROJECT_IO) -----------------------------------------------------------
+# 선언 파일은 $DIR/app.salproj이고 $SRC가 그 경로다. 시작 소스가 필요하면 app.sal을 함께 둔다.
+
+APP_OK = ("app.sal", 'module app;\nfn main() { io::println("ok"); }\n')
+
+PROJECT_CASES = (
+    Case("E_PROJECT-unknown-key", "오타 키는 모든 명령에서 선언 위치를 가리킨다(종료 코드 1)",
+         "spec/diagnostics.md:38, :40 (선언의 문법 오류는 1)", 'entry "app.sal";\nentyr "x.sal";\n',
+         (1, "", "$SRC:2:1: [E_PROJECT] unknown manifest key 'entyr'; expected 'entry', 'checks' or 'requirements'\n"),
+         ("project --check", "project", "check", "run", "run --engine mir", "build", "verify"),
+         files=(APP_OK,), name="app.salproj"),
+    Case("E_PROJECT-not-a-key", "키 자리의 문자열 리터럴",
+         "compiler/prototype/parse.cpp:2748", '"app.sal";\n',
+         (1, "", "$SRC:1:1: [E_PROJECT] expected a manifest key ('entry', 'checks' or 'requirements'), found a string "
+                 "literal\n"), PROJECT, name="app.salproj"),
+    Case("E_PROJECT-duplicate-key", "같은 지시어를 두 번 쓰면 두 번째를 가리킨다",
+         "spec/diagnostics.md:38 (같은 지시어를 두 번 쓰면)", 'entry "app.sal";\nentry "app.sal";\n',
+         (1, "", "$SRC:2:1: [E_PROJECT] duplicate manifest key 'entry'; each key may appear only once\n"), PROJECT,
+         files=(APP_OK,), name="app.salproj"),
+    Case("E_PROJECT-unquoted-path", "경로는 큰따옴표 문자열이다",
+         "compiler/prototype/project.hpp:4", "entry app.sal;\n",
+         (1, "", "$SRC:1:7: [E_PROJECT] expected a double-quoted path after 'entry', found identifier 'app'\n"),
+         PROJECT, name="app.salproj"),
+    Case("E_PROJECT-empty-path", "빈 경로",
+         "compiler/prototype/parse.cpp:2756", 'entry "";\n',
+         (1, "", "$SRC:1:7: [E_PROJECT] the 'entry' path is empty\n"), PROJECT, name="app.salproj"),
+    Case("E_PROJECT-nul-in-path", "NUL을 담은 경로(\\0 이스케이프)",
+         "compiler/prototype/parse.cpp:2758", 'entry "a\\0.sal";\n',
+         (1, "", "$SRC:1:7: [E_PROJECT] the 'entry' path contains a NUL character\n"), PROJECT, name="app.salproj"),
+    Case("E_PROJECT-entry-extension", "entry는 .sal 파일이어야 한다",
+         "compiler/prototype/parse.cpp:2761", 'entry "app.txt";\n',
+         (1, "", "$SRC:1:7: [E_PROJECT] the 'entry' path must name a '.sal' source file\n"), PROJECT, name="app.salproj"),
+    Case("E_PROJECT-missing-semicolon", "경로 뒤 ';' 누락은 다음 토큰을 가리킨다",
+         "compiler/prototype/parse.cpp:2766", 'entry "app.sal"\nchecks "."\n',
+         (1, "", "$SRC:2:1: [E_PROJECT] expected ';' after the 'entry' path, found identifier 'checks'\n"), PROJECT,
+         files=(APP_OK,), name="app.salproj"),
+    Case("E_PROJECT-missing-entry", "entry가 없으면 입력 끝을 가리키며 예시를 보여 준다",
+         "compiler/prototype/project.hpp:14 (entry는 필수다)", '// only checks\nchecks "tests";\n',
+         (1, "", "$SRC:3:1: [E_PROJECT] missing required manifest key 'entry'; add entry \"main.sal\";\n"), PROJECT,
+         name="app.salproj"),
+    Case("E_SYNTAX-manifest-string", "선언 파일의 문자열 자체를 읽을 수 없으면 Salus 렉서의 E_SYNTAX가 나온다",
+         "spec/diagnostics.md:38 (문자열이나 주석 자체를 읽을 수 없으면 E_SYNTAX)", 'entry "app.sal;\n',
+         (1, "", "$SRC:1:7: [E_SYNTAX] unterminated string literal; add a closing '\"'\n"), PROJECT, name="app.salproj"),
+    Case("OK-manifest-trivia", "선언 파일도 소스 렉서처럼 BOM·블록 주석·줄 주석을 건너뛴다. 세 엔진이 entry를 실행한다",
+         "compiler/prototype/parse.cpp:2734 (주석·BOM 처리가 같다)", '﻿/* c */ entry "app.sal"; // x\n',
+         (0, "ok\n", ""), RUNTIME, files=(APP_OK,), name="app.salproj"),
+    Case("E_PROJECT_IO-missing-manifest", "읽을 수 없는 선언 파일은 E_PROJECT_IO와 종료 코드 2다(위치는 1:1)",
+         "spec/diagnostics.md:40 (run이나 verify가 선언 파일을 읽을 수 없으면 E_PROJECT_IO와 종료 코드 2)", None,
+         (2, "", "$SRC:1:1: [E_PROJECT_IO] cannot read the project manifest\n"),
+         ("check", "run", "run --engine mir", "build", "verify", "project"), name="app.salproj"),
+    Case("E_PROJECT_IO-directory-manifest", "선언 파일 이름의 디렉터리도 읽을 수 없는 선언 파일이다",
+         "spec/diagnostics.md:40", None, (2, "", "$SRC:1:1: [E_PROJECT_IO] cannot read the project manifest\n"),
+         ("check", "run"), files=(("app.salproj/keep.txt", ""),), name="app.salproj"),
+)
+
+# ----- E_RUNTIME: 세 엔진 --------------------------------------------------------------------------
+
+RUNTIME_CASES = (
+    Case("E_RUNTIME-i32-division-by-zero", "i32 0 나눗셈은 '/' 위치에서 보고한다",
+         "spec/diagnostics.md:20; compiler/prototype/i32.cpp:58",
+         in_main("let a: i32 = 7; let b: i32 = 0; io::println(a / b);"),
+         (1, "", "$SRC:3:47: [E_RUNTIME] i32 division by zero\n"), RUNTIME),
+    Case("E_RUNTIME-i32-add", "i32 덧셈 넘침", "spec/diagnostics.md:20; compiler/prototype/i32.cpp:66",
+         in_main("let a: i32 = 2147483647; io::println(a + 1);"),
+         (1, "", "$SRC:3:40: [E_RUNTIME] i32 overflow in `+`\n"), RUNTIME),
+    Case("E_RUNTIME-i32-subtract", "i32 뺄셈 넘침", "spec/diagnostics.md:20",
+         in_main("let a: i32 = -2147483648; io::println(a - 1);"),
+         (1, "", "$SRC:3:41: [E_RUNTIME] i32 overflow in `-`\n"), RUNTIME),
+    Case("E_RUNTIME-i32-multiply", "i32 곱셈 넘침", "spec/diagnostics.md:20",
+         in_main("let a: i32 = 65536; io::println(a * a);"),
+         (1, "", "$SRC:3:35: [E_RUNTIME] i32 overflow in `*`\n"), RUNTIME),
+    Case("E_RUNTIME-i32-min-div", "i32 최솟값 / -1은 검사를 통과하고 실행 중 '/'에서 넘친다",
+         "docs/usage.md#부호-있는-32비트-정수로-계산하기",
+         in_main("let a: i32 = -2147483648; let b: i32 = -1; io::println(a / b);"),
+         (1, "", "$SRC:3:58: [E_RUNTIME] i32 overflow in `/`\n"), RUNTIME),
+    Case("E_RUNTIME-i32-negate", "i32 최솟값의 단항 부정은 '-' 넘침이다",
+         "spec/diagnostics.md:20", in_main("let a: i32 = -2147483648; io::println(-a);"),
+         (1, "", "$SRC:3:39: [E_RUNTIME] i32 overflow in `-`\n"), RUNTIME),
+    Case("E_RUNTIME-f64-division-by-zero", "f64 0 나눗셈", "compiler/prototype/engine.cpp:4073",
+         in_main("let a = 1.0; let b = 0.0; io::println(a / b);"),
+         (1, "", "$SRC:3:41: [E_RUNTIME] division by zero\n"), RUNTIME),
+    Case("E_RUNTIME-f64-overflow", "유한하지 않은 f64 곱셈 결과", "compiler/prototype/engine.cpp:4077",
+         in_main("let a = 1e300; io::println(a * a);"),
+         (1, "", "$SRC:3:30: [E_RUNTIME] numeric overflow: the result of `*` is not a finite f64\n"), RUNTIME),
+    Case("E_RUNTIME-f64-literal", "f64로 나타낼 수 없는 리터럴(1e400)은 정적 검사를 통과하고 평가할 때 보고한다",
+         "compiler/prototype/engine.cpp:3658", in_main("io::println(1e400);"),
+         (1, "", "$SRC:3:13: [E_RUNTIME] numeric overflow: the numeric literal is not a finite f64\n"), RUNTIME),
+    Case("E_RUNTIME-unit-conversion", "단위 환산 결과가 유한하지 않다", "compiler/prototype/engine.cpp:3751",
+         in_main("let a = 1e308[kg]; io::println(a as f64[mg]);"),
+         (1, "", "$SRC:3:34: [E_RUNTIME] numeric overflow: the unit conversion result is not a finite f64\n"), RUNTIME),
+    Case("E_RUNTIME-distance", "점 사이 거리가 유한하지 않다", "compiler/prototype/engine.cpp:3981",
+         in_main("let p = Point3::<Lps>::new(1e308[mm], 1e308[mm], 0.0[mm]); "
+                 "let q = Point3::<Lps>::new(-1e308[mm], -1e308[mm], 0.0[mm]); io::println(p.distance(q));"),
+         (1, "", "$SRC:3:135: [E_RUNTIME] numeric overflow: the distance is not a finite f64\n"), RUNTIME),
+    Case("E_RUNTIME-recursion-limit", "중첩 호출 256번 한도를 재귀 호출 위치에서 보고한다",
+         "compiler/prototype/engine.cpp:3286", "module m;\nfn f(n: i32) -> i32 { f(n) + 1 }\nfn main() { io::println(f(0)); }\n",
+         (1, "", "$SRC:2:23: [E_RUNTIME] recursion limit of 256 nested calls exceeded in `f`\n"), RUNTIME),
+    Case("E_RUNTIME-precondition", "거짓 사전조건은 pre 조건식 위치에서 보고한다",
+         "spec/diagnostics.md:24", "module m;\nfn half(n: i32) -> i32 pre(n > 0) { n / 2 }\nfn main() { io::println(half(0)); }\n",
+         (1, "", "$SRC:2:24: [E_RUNTIME] precondition failed in `half`\n"), RUNTIME),
+    Case("E_RUNTIME-postcondition", "거짓 사후조건은 post 위치에서 보고한다",
+         "spec/diagnostics.md:24; examples/contracts.sal:5",
+         "module m;\nfn half(n: i32) -> i32 post(r: r > 0) { n / 2 }\nfn main() { io::println(half(1)); }\n",
+         (1, "", "$SRC:2:24: [E_RUNTIME] postcondition failed in `half`\n"), RUNTIME),
+    Case("E_RUNTIME-index-past-end", "배열 길이와 같은 첨자는 여는 대괄호를 가리킨다",
+         "spec/diagnostics.md:26", in_main("let xs = [1, 2, 3]; let i: i32 = 3; io::println(xs[i]);"),
+         (1, "", "$SRC:3:51: [E_RUNTIME] array index out of bounds\n"), RUNTIME),
+    Case("E_RUNTIME-index-negative", "음수 첨자", "spec/diagnostics.md:26",
+         "module m;\nfn main() {\n    let xs = [1, 2, 3];\n    let i: i32 = -1;\n    io::println(xs[i]);\n}\n",
+         (1, "", "$SRC:5:19: [E_RUNTIME] array index out of bounds\n"), RUNTIME),
+    Case("E_RUNTIME-assert", "거짓 assert는 앞선 출력을 남기고 assert 위치에서 보고한다",
+         "spec/diagnostics.md:24", in_main('io::println("before"); assert(1 > 2);'),
+         (1, "before\n", "$SRC:3:24: [E_RUNTIME] assertion failed\n"), RUNTIME),
+    Case("E_RUNTIME-read-line-utf8", "io::read_line이 잘못된 UTF-8을 읽으면 호출 위치에서 보고한다",
+         "spec/diagnostics.md:34", in_main("let s = io::read_line(); io::println(s);"),
+         (1, "", "$SRC:3:9: [E_RUNTIME] cannot read a UTF-8 input line\n"), RUNTIME, stdin=b"\xff\n"),
+    Case("E_RUNTIME-channel-capacity", "용량 0 채널", "spec/diagnostics.md:28",
+         "module m;\nasync fn main() {\n    let ch = channel::bounded(0);\n}\n",
+         (1, "", "$SRC:3:14: [E_RUNTIME] channel capacity must be positive\n"), RUNTIME),
+    Case("E_RUNTIME-sleep-negative", "음수 틱의 sleep_until은 앞선 출력 뒤에 호출 위치에서 보고한다",
+         "spec/diagnostics.md:30", 'module m;\nasync fn main() {\n    io::println("wait");\n    time::sleep_until(-1).await;\n}\n',
+         (1, "wait\n", "$SRC:4:5: [E_RUNTIME] timer tick must be nonnegative\n"), RUNTIME),
+    Case("E_RUNTIME-timeout-negative", "음수 기한의 timeout_at", "spec/diagnostics.md:30",
+         "module m;\nasync fn main() {\n    let done = task::timeout_at(-3, async |s| { }).await;\n}\n",
+         (1, "", "$SRC:3:16: [E_RUNTIME] timer tick must be nonnegative\n"), RUNTIME),
+    Case("E_RUNTIME-empty-join", "회수할 CPU 잡이 없는 join_next", "docs/usage.md:972 (빈 상태에서 회수하면 E_RUNTIME)",
+         "module m;\nasync fn main() {\n    task::scope(async |s| { let v = s.join_next().await; }).await;\n}\n",
+         (1, "", "$SRC:3:39: [E_RUNTIME] no CPU job to collect in this scope\n"), RUNTIME),
+    Case("OK-cpu-job-limit-256", "스코프에 회수하지 않은 CPU 잡 256개까지는 제출할 수 있다(아래 사례와 경계를 이룬다)",
+         "docs/usage.md:972 (스코프당 미회수 잡은 최대 256개)",
+         "module m;\nfn k(n: i32) -> i32 { n }\nasync fn main() {\n    task::scope(async |s| {\n"
+         "        for i in 0..256 { s.spawn_parallel(k(i)); }\n    }).await;\n}\n", (0, "", ""), RUNTIME),
+    Case("E_RUNTIME-cpu-job-limit-257", "257번째 미회수 CPU 잡은 제출 위치에서 보고한다",
+         "docs/usage.md:972 (상한을 넘겨 제출하면 해당 호출 위치에서 E_RUNTIME); compiler/prototype/scheduler.cpp:310",
+         "module m;\nfn k(n: i32) -> i32 { n }\nasync fn main() {\n    task::scope(async |s| {\n"
+         "        for i in 0..257 { s.spawn_parallel(k(i)); }\n    }).await;\n}\n",
+         (1, "", "$SRC:5:29: [E_RUNTIME] CPU job limit of 256 uncollected results in this scope\n"), RUNTIME),
+    Case("E_RUNTIME-deadlock-main", "깨울 태스크가 없는 수신은 교착 상태로 보고한다",
+         "spec/diagnostics.md:28 (채널을 기다리는 태스크를 깨울 실행이 남지 않으면)",
+         "module m;\nasync fn main() {\n    let ch = channel::bounded(1);\n    let v = ch.recv().await;\n}\n",
+         (1, "", "$SRC:4:16: [E_RUNTIME] task deadlock: task 0 blocked on receive (1 task(s) blocked)\n"), RUNTIME),
+    Case("E_RUNTIME-deadlock-child", "모두 막히면 채널 대기 중인 자식 태스크의 위치를 고른다",
+         "spec/diagnostics.md:55 (교착 상태는 스케줄러가 고른 대기 연산의 위치); compiler/prototype/scheduler.cpp:696",
+         "module m;\nasync fn wait(c: Channel<i32>) { let v = c.recv().await; }\nasync fn main() {\n"
+         "    let ch = channel::bounded(1);\n    task::scope(async |s| { s.spawn(wait(ch)); }).await;\n}\n",
+         (1, "", "$SRC:2:44: [E_RUNTIME] task deadlock: task 1 blocked on receive (2 task(s) blocked)\n"), RUNTIME),
+    Case("E_RUNTIME-destructor-panic", "소멸자의 패닉은 본문 출력 뒤에 소멸자 위치에서 보고한다",
+         "docs/usage.md#구조체의-소유권과-해제-순서-확인하기",
+         'module m;\nstruct G { ~G() { assert(false); } }\nfn main() {\n    let g = G {};\n    io::println("body");\n}\n',
+         (1, "body\n", "$SRC:2:19: [E_RUNTIME] assertion failed\n"), RUNTIME),
+    Case("E_RUNTIME-double-panic", "언와인드 중 소멸자가 다시 패닉하면 이중 패닉으로 끝내고 두 번째 패닉 위치를 보고한다",
+         "docs/03-safety.md:234 (이중 패닉); docs/usage.md:1362; compiler/prototype/engine.cpp:3170",
+         "module m;\nstruct G { ~G() { assert(false); } }\nfn main() {\n    let g = G {};\n    let a: i32 = 0;\n"
+         "    io::println(1 / a);\n}\n",
+         (1, "", "$SRC:2:19: [E_RUNTIME] double panic while unwinding: assertion failed\n"), RUNTIME),
+)
+
+# ----- check --max-errors ---------------------------------------------------------------------------
+
+THREE_SYNTAX = ("module m;\nfn a() { let x = ; }\nfn b() { let y = 1 +; }\nfn c() { let z: i32 = true; }\n"
+                "fn main() { let w = ); }\n")  # 구문 오류 셋(2·3·5행)과 타입 오류 하나(4행)
+THREE_SYNTAX_FIRST2 = ("$SRC:2:18: [E_SYNTAX] expected an expression, found ';'\n"
+                       "$SRC:3:21: [E_SYNTAX] expected an expression, found ';'\n")
+TYPE_ERRORS = ("module m;\nfn main() { a(); b(); }\nfn b() { let y: bool = 1; let z: i32 = true; }\n"
+               "fn a() { let x: i32 = true; }\n")  # b에 두 개, a에 한 개
+
+MAX_ERRORS_CASES = (
+    Case("E_SYNTAX-max-errors-default", "기본값은 첫 진단 하나다. check, run, MIR, build 모두 같다",
+         "docs/usage.md#여러-진단을-한-번에-확인하기 (기본 check는 첫 오류에서 끝난다)", THREE_SYNTAX,
+         (1, "", "$SRC:2:18: [E_SYNTAX] expected an expression, found ';'\n")),
+    Case("E_SYNTAX-max-errors-2", "N=2면 소스 순서로 앞의 두 개에서 멈춘다",
+         "spec/diagnostics.md (E_SYNTAX: check --max-errors N)", THREE_SYNTAX, (1, "", THREE_SYNTAX_FIRST2),
+         ("check --max-errors 2",)),
+    Case("E_SYNTAX-max-errors-50", "N이 진단 수보다 크면 재개 가능한 구문 진단 셋만 나오고 4행의 타입 오류는 보고하지 않는다",
+         "docs/usage.md#여러-진단을-한-번에-확인하기 (문법 오류를 먼저 고치면 다음 검사에서 함수별 정적 오류)", THREE_SYNTAX,
+         (1, "", THREE_SYNTAX_FIRST2 + "$SRC:5:21: [E_SYNTAX] expected an expression, found ')'\n"),
+         ("check --max-errors 50",)),
+    Case("E_SYNTAX-max-errors-unterminated", "닫히지 않은 문자열 뒤로는 토큰 경계를 정할 수 없어 그 지점까지만 보고한다",
+         "docs/usage.md#여러-진단을-한-번에-확인하기 (끝나지 않은 문자열·주석)",
+         'module m;\nfn a() { let x = ; }\nfn b() { io::println("open); }\nfn main() { let w = ); }\n',
+         (1, "", "$SRC:2:18: [E_SYNTAX] expected an expression, found ';'\n"
+                 "$SRC:3:22: [E_SYNTAX] unterminated string literal; add a closing '\"'\n"), ("check --max-errors 5",)),
+    Case("E_SYNTAX-max-errors-lexer-recovery", "잘못된 문자·수·이스케이프 뒤에서는 어휘소를 건너뛰고 다음 선언을 계속 검사한다",
+         "compiler/prototype/parse.cpp:264 (resume)",
+         'module m;\nfn a() { let x = 1 @ 2; }\nfn b() { let y = 12abc; }\nfn main() { let s = "\\q"; }\n',
+         (1, "", "$SRC:2:20: [E_SYNTAX] unexpected character '@'; it is not part of the supported Salus syntax\n"
+                 "$SRC:3:20: [E_SYNTAX] malformed numeric literal: unexpected character after the number (digit "
+                 "separators, suffixes and hex literals are not supported; attach units as 5.0[mg])\n"
+                 r"$SRC:4:22: [E_SYNTAX] unknown escape sequence; supported escapes are \n \t \r \0 \\ \" \' and "
+                 r"\u{XXXX}" + "\n"), ("check --max-errors 5",)),
+    Case("E_TYPE-max-errors-per-function", "타입 진단은 함수마다 첫 오류 하나이며 선언 순서(b, a)로 나온다",
+         "docs/usage.md#여러-진단을-한-번에-확인하기 (함수별 정적 오류)", TYPE_ERRORS,
+         (1, "", "$SRC:3:24: [E_TYPE] let y expects bool but receives f64\n"
+                 "$SRC:4:23: [E_TYPE] let x expects i32 but receives bool\n"), ("check --max-errors 5",)),
+    Case("E_TYPE-max-errors-truncates", "함수별 진단도 N개에서 자른다. 세 번째(E_NAME)는 나오지 않는다",
+         "docs/usage.md#여러-진단을-한-번에-확인하기",
+         "module m;\nfn a() { let x: i32 = true; }\nfn b() { let y: bool = 1; }\nfn main() { undefined(); }\n",
+         (1, "", "$SRC:2:23: [E_TYPE] let x expects i32 but receives bool\n"
+                 "$SRC:3:24: [E_TYPE] let y expects bool but receives f64\n"), ("check --max-errors 2",)),
+    Case("E_NAME-max-errors-mixed-codes", "코드가 다른 함수별 진단(E_NAME, E_TYPE)도 소스 순서로 이어지고, N=3이 진단 수(2)보다 "
+         "커도 그 두 개로 끝난다",
+         "docs/usage.md#여러-진단을-한-번에-확인하기",
+         "module m;\nfn main() { undefined(); }\nfn b() { let y: bool = 1; }\n",
+         (1, "", "$SRC:2:13: [E_NAME] unknown function `undefined`; define it with `fn undefined(...)` or check the "
+                 "spelling\n$SRC:3:24: [E_TYPE] let y expects bool but receives f64\n"), ("check --max-errors 3",)),
+)
+
+# ----- E_MIR: MIR 낮춤이 받아야 하는 구성 ------------------------------------------------------------
+# MIR_SWITCHES의 네 열거형 값마다 그 값을 담은 프로그램을 `run --engine mir`로 실행해 E_MIR 없이 정해진 출력이 나오는지
+# 고정한다. mir는 (switch 대상, "열거값 …")이며 열거값마다 맡은 행이 정확히 하나다(test_mir_cases_cover_each_value_once).
+# 한 행이 여러 값을 맡는 것은 같은 프로그램을 되풀이하지 않기 위해서다. 각 행의 값이 실제로 해당 switch에 닿는다는 것은
+# 작성할 때 switch 머리에 도달 기록을 넣은 저장소 밖 사본으로 확인했다(예외: Construct는 e.kind switch(mir_lower.cpp:776)
+# 앞의 구조체 분기(:753)가, Method::Spawn·SpawnJob은 메서드 switch(:894) 앞의 전용 분기(:835, :857에서 반환)가 맡아 각
+# switch에 닿지 않고, Method::None은 수신자에서 흐름이 끝나 switch에 닿지 않는다). 이 표는 그 도달 여부를 다시 확인하지 않는다.
+MIR = ("run --engine mir",)
+MIR_BASIS = "compiler/prototype/mir_lower.cpp:13 (unsupported → E_MIR), :36·:776·:894·:909 (네 switch)"
+
+MIR_CASES = (
+    Case("OK-mir-scalars-and-branches", "스칼라 타입, 리터럴·이름·보간·사용자 함수 호출·단항·이항·변환·조건식·복합 대입, "
+         "io::println을 MIR이 낮춘다", f"{MIR_BASIS}; docs/usage.md#부호-있는-32비트-정수로-계산하기",
+         "module m;\nfn twice(n: i32) -> i32 { n * 2 }\nfn main() {\n    var total: i32 = 0;\n    total += twice(3);\n"
+         "    let ratio = 1.5 * 2.0;\n    let flag = !(total > 5);\n    let label = \"n\";\n"
+         "    if flag { io::println(\"small\"); } else { io::println(f\"{label}={total}\"); }\n"
+         "    io::println(total as f64 / ratio);\n    io::println(true);\n}\n",
+         (0, "n=6\n2\ntrue\n", ""), MIR,
+         mir=(("type.kind", "Void Number Int32 Bool Text"),
+              ("e.kind", "Number String Name Format Call Unary Binary Cast Boolean If Assign"),
+              ("meta.builtin", "None Println"))),
+    Case("OK-mir-loops", "while·while let·for, break·continue, 범위 식과 Range 타입을 MIR이 낮춘다",
+         f"{MIR_BASIS}; examples/loops.sal",
+         "module m;\nenum Next { More(i32), Done }\nfn step(n: i32) -> Next { if n < 2 { Next::More(n) } else { Next::Done } }\n"
+         "fn main() {\n    var n: i32 = 0;\n"
+         "    while n < 10 { n += 1; if n == 2 { continue; } if n == 4 { break; } io::println(n); }\n"
+         "    for i in 0..2 { io::println(i); }\n    var k: i32 = 0;\n"
+         "    while let Next::More(v) = step(k) { io::println(v + 10); k += 1; }\n}\n",
+         (0, "1\n3\n0\n1\n10\n11\n", ""), MIR,
+         mir=(("type.kind", "Range"), ("e.kind", "While WhileLet For Break Continue Range"))),
+    Case("OK-mir-structs-and-patterns", "구조체·열거형 생성(식 switch 앞의 구조체 분기), 필드 읽기, .clone(), 가드 있는 match와 "
+         "if let을 MIR이 낮춘다", f"{MIR_BASIS}, :752 (구조체·변형 생성); examples/enum.sal",
+         "module m;\nstruct Dose { mg: i32; label: str; }\nenum Kind { Bolus(i32), Drip }\nfn main() {\n"
+         "    let d = Dose { mg: 5, label: \"a\" };\n    let copy = d.label.clone();\n    io::println(f\"{d.mg} {copy}\");\n"
+         "    let k = Kind::Bolus(d.mg);\n"
+         "    let text = match k { Kind::Bolus(n) if n > 3 => \"big\", Kind::Bolus(n) => \"small\", Kind::Drip => \"drip\" };\n"
+         "    io::println(text);\n    if let Kind::Drip = Kind::Drip { io::println(\"drip\"); }\n}\n",
+         (0, "5 a\nbig\ndrip\n", ""), MIR,
+         mir=(("type.kind", "Struct"), ("e.kind", "Match IfLet Construct Field"), ("meta.method", "Clone"))),
+    Case("OK-mir-arrays", "배열 리터럴·반복 배열·첨자와 .len() 메서드 식을 MIR이 낮춘다",
+         f"{MIR_BASIS}; docs/usage.md#고정-길이-배열에서-원소-읽기",
+         "module m;\nfn main() {\n    let a = [3, 4, 5];\n    let z = [0.5; 2];\n    io::println(a[2]);\n"
+         "    io::println(a.len());\n    io::println(z[1]);\n}\n",
+         (0, "5\n3\n0.5\n", ""), MIR,
+         mir=(("type.kind", "Array"), ("e.kind", "Array Repeat Index Method"), ("meta.method", "Len"))),
+    Case("OK-mir-channel-task", "채널 생성·송수신, task::scope와 s.spawn(메서드 switch 앞의 Spawn 분기), .await를 MIR이 낮춘다",
+         f"{MIR_BASIS}, :835 (Spawn·SpawnJob 분기); docs/usage.md#채널의-수신-순서-확인하기",
+         "module m;\nasync fn give(out: Channel<i32>) { out.send(7).await; }\nasync fn main() {\n"
+         "    let ch = channel::bounded(1);\n    task::scope(async |s| {\n        s.spawn(give(ch));\n"
+         "        io::println(ch.recv().await);\n    }).await;\n}\n",
+         (0, "7\n", ""), MIR,
+         mir=(("type.kind", "Channel TaskScope"), ("e.kind", "Await Scope"),
+              ("meta.method", "Spawn ChannelSend ChannelRecv"), ("meta.builtin", "ChannelBounded"))),
+    Case("OK-mir-cpu-jobs", "우선순위 값(task::Priority)을 준 s.spawn_parallel과 join_next를 MIR이 낮추고 제출 순서로 회수한다",
+         f"{MIR_BASIS}, :835; examples/cpu_jobs.sal",
+         "module m;\nfn square(n: i32) -> i32 { n * n }\nasync fn main() {\n"
+         "    let level: task::Priority = task::Priority::High;\n    task::scope(async |s| {\n"
+         "        s.spawn_parallel(square(3), level);\n        s.spawn_parallel(square(4));\n"
+         "        io::println(s.join_next().await);\n        io::println(s.join_next().await);\n    }).await;\n}\n",
+         (0, "9\n16\n", ""), MIR,
+         mir=(("type.kind", "JobPriority"), ("meta.method", "SpawnJob NextJob"))),
+    Case("OK-mir-atomic", "AtomicI32::new·load·store를 MIR이 낮춘다", f"{MIR_BASIS}; docs/usage.md#원자적-읽기의-반환값-확인하기",
+         "module m;\nfn main() {\n    let cell = AtomicI32::new(1);\n    cell.store(cell.load() + 4);\n"
+         "    io::println(cell.load());\n}\n",
+         (0, "5\n", ""), MIR,
+         mir=(("type.kind", "Atomic"), ("meta.method", "AtomicLoad AtomicStore"), ("meta.builtin", "AtomicNew"))),
+    Case("OK-mir-virtual-clock", "time::sleep_until·time::now와 기한이 지난 task::timeout_at(false)을 MIR이 낮춘다",
+         f"{MIR_BASIS}; docs/usage.md#가상-시계로-타임아웃-재현하기",
+         "module m;\nasync fn main() {\n    time::sleep_until(3).await;\n    io::println(time::now());\n"
+         "    let done = task::timeout_at(5, async |s| { time::sleep_until(9).await; }).await;\n"
+         "    io::println(done);\n    io::println(time::now());\n}\n",
+         (0, "3\nfalse\n5\n", ""), MIR,
+         mir=(("e.kind", "Timeout"), ("meta.builtin", "SleepUntil ClockNow"))),
+    Case("OK-mir-spatial", "Point3::new, Affine::flip_xy와 변환 적용, distance를 MIR이 낮춘다",
+         f"{MIR_BASIS}; docs/usage.md#ras와-lps를-맞춰-거리-계산하기",
+         "module m;\nfn main() {\n    let a = Point3::<Lps>::new(1.0[mm], 2.0[mm], 3.0[mm]);\n"
+         "    let b = Affine::<Ras, Lps>::flip_xy() * Point3::<Ras>::new(-1.0[mm], -2.0[mm], 7.0[mm]);\n"
+         "    io::println(a.distance(b));\n}\n",
+         (0, "4 mm\n", ""), MIR,
+         mir=(("type.kind", "Point Affine"), ("meta.method", "Distance"), ("meta.builtin", "PointNew AffineFlip"))),
+    Case("OK-mir-protected", "Phi::new, 원소 타입이 PatientId인 빈 배열, log::info를 MIR이 낮춘다(PatientId 값을 만드는 생성자는 "
+         "없어 배열 원소 타입으로 낮춘다)", f"{MIR_BASIS}; docs/usage.md:499; tests/g2/test_engines.py:1841",
+         "module m;\nfn main() {\n    let id = Phi::new(\"SYNTHETIC\");\n    let none: [PatientId; 0] = [];\n"
+         "    log::info(f\"accepted {none.len()}\");\n}\n",
+         (0, "accepted 0\n", ""), MIR,
+         mir=(("type.kind", "Phi PatientId"), ("meta.builtin", "PhiNew LogInfo"))),
+    Case("OK-mir-audit-assert", "trace::audit(stderr)와 성립하는 assert를 MIR이 낮춘다",
+         f"{MIR_BASIS}; docs/usage.md:143 (audit: 줄은 표준 오류)",
+         "module m;\nfn main() {\n    trace::audit(\"start\");\n    assert(1 < 2);\n    io::println(\"checked\");\n}\n",
+         (0, "checked\n", "audit:start\n"), MIR,
+         mir=(("meta.builtin", "TraceAudit Assert"),)),
+    Case("OK-mir-read-line-text", "io::read_line과 text:: 연산 넷을 MIR이 낮춘다", f"{MIR_BASIS}; docs/usage.md#실행-중-표준-입력에서-읽기",
+         "module m;\nfn main() {\n    let line = io::read_line();\n    let row = text::field(line, \"\\n\", 0);\n"
+         "    io::println(text::field(row, \",\", 1));\n    io::println(text::field_count(row, \",\"));\n"
+         "    io::println(text::byte_len(row));\n    io::println(text::contains_only(row, \"ab,\"));\n}\n",
+         (0, "ba\n2\n5\ntrue\n", ""), MIR, stdin=b"ab,ba\n",
+         mir=(("meta.builtin", "ReadLine TextField TextFieldCount TextByteLen TextContainsOnly"),)),
+    Case("OK-mir-from-absolute", "Cel::from_absolute를 MIR이 낮추고 환산 반올림 오차를 그대로 쓴다",
+         f"{MIR_BASIS}; examples/temperature.sal",
+         "module m;\nfn main() {\n    let t = Cel::from_absolute(300.0[K]);\n    io::println(t);\n}\n",
+         (0, "26.850000000000023 Cel\n", ""), MIR,
+         mir=(("meta.builtin", "FromAbsolute"),)),
+    Case("OK-mir-never-receiver-method", "수신자가 Never인 `.clone()`(검사기가 Method::None으로 남긴다)도 MIR이 낮춘다. "
+         "수신자 블록의 return으로 흐름이 끝나 메서드 switch의 default에 닿지 않는다",
+         "compiler/prototype/engine.cpp:2300; compiler/prototype/mir_lower.cpp:862 (if (!live_) return none)",
+         "module m;\nfn first() -> i32 {\n    { return 1; }.clone()\n}\nfn main() {\n    io::println(first());\n}\n",
+         (0, "1\n", ""), RUNTIME,
+         mir=(("type.kind", "Never"), ("e.kind", "Block"), ("meta.method", "None"))),
+)
+
+# ----- 표 등록부 ------------------------------------------------------------------------------------
+# 시험 메서드 이름 → 그 메서드가 실행하는 사례 표.
+#   test_case_tables_are_registered  모듈의 Case 표는 모두 정확히 한 번 여기에 있고, 여기의 이름은 모두 unittest가 수집하는
+#                                    시험 메서드다(새 TestLoader의 getTestCaseNames. -k 실행 필터를 받지 않는다).
+#   row·exact·tearDown               실행 시점에 센다. 행마다 commands의 명령 수만큼 정확 대조를 했는지 그 행의 끝에서 보고,
+#                                    시험 메서드가 끝나면 등록한 표의 행이 모두 차례대로 그렇게 대조됐는지 본다.
+# 메타 시험(코드 대조 등)이 보는 사례도 이 등록부에서 모은다(all_cases). 그래서 실행하지 않는 표의 코드는 셀 수 없다.
+SUITES = {
+    "test_lexer": (LEXER_CASES,),
+    "test_parser": (PARSER_CASES,),
+    "test_types": (TYPE_CASES,),
+    "test_names": (NAME_CASES,),
+    "test_match_unit_space_phi_move": (MATCH_CASES, UNIT_CASES, SPACE_CASES, PHI_CASES, MOVE_CASES),
+    "test_modules": (MODULE_CASES,),
+    "test_project_manifest": (PROJECT_CASES,),
+    "test_runtime": (RUNTIME_CASES,),
+    "test_max_errors": (MAX_ERRORS_CASES,),
+    "test_mir_lowers_every_enum_value": (MIR_CASES,),
+}
+
+
+def case_tables():
+    """모듈 전역의 사례 표(비어 있지 않고 원소가 모두 Case인 튜플)를 이름과 함께 돌려준다."""
+    return {name: value for name, value in globals().items()
+            if isinstance(value, tuple) and value and all(isinstance(item, Case) for item in value)}
+
+
+def all_cases():
+    """등록부의 모든 사례다(등록 순서)."""
+    return tuple(case for tables in SUITES.values() for table in tables for case in table)
+
+
+def substitute(text, places):
+    """원본 텍스트의 자리표시자만 한 번에 바꾼다. 넣은 경로 안의 `$DIR`·`$SRC` 같은 글자는 다시 바꾸지 않는다."""
+    pattern = "|".join(re.escape(key) for key in sorted(places, key=len, reverse=True))
+    return re.sub(pattern, lambda match: places[match.group()], text)
+
+
+# ----- 메타 시험의 예외 목록 ---------------------------------------------------------------------------
+
+PLANNED = {  # spec/diagnostics.md 표에 있으나 아직 구현하지 않았다. 구현되면 소스에 나타나 시험이 실패한다.
+    "E_LIFETIME": "P1a 예정(spec/diagnostics.md:16)",
+    "E_BORROW": "P1a 예정(spec/diagnostics.md:17)",
+    "E_PROFILE": "A/B는 P5, Class C는 장기 로드맵(spec/diagnostics.md:18)",
+}
+NOT_CATALOGUED = {  # 소스에 있지만 이 카탈로그에서 출력으로 고정하지 않는 코드와 이유
+    "E_DEBUG": "디버거 조건식 평가의 내부 신호다(compiler/prototype/mir_vm.cpp:247). 위치 없이 던지고 디버거가 받아 처리하며 "
+               "사용자 진단 형식으로 나오지 않는다",
+    "E_MIR": "MIR 낮춤이 받지 못하는 구성에 compiler/prototype/mir_lower.cpp:13 unsupported()가 낸다. 출력으로 고정한 사례는 "
+             "없다. 대신 test_mir_lowers_every_enum_value(MIR_CASES)가 네 switch 열거형의 현재 값 각각의 대표 구성 하나가 MIR에서 "
+             "E_MIR 없이 실행됨을, test_mir_cases_cover_each_value_once가 열거값과 행의 일대일 대응을, test_e_mir_literal_count가 "
+             "소스의 \"E_MIR\" 리터럴 수를 본다. Affine 자기 변환은 공통 검사기가 E_SPACE로 먼저 거부한다(E_SPACE-affine-self-map, "
+             "E_SPACE-affine-self-type). 어떤 입력으로도 E_MIR에 닿지 않는다는 보장은 아니다",
+}
+
+# 묶음 B(tests/prototype/test_cli_contract.py)가 정확한 stdout·stderr를 고정하는 코드와, 그 코드를 내는 묶음 B 사례 하나다.
+# 접두사만으로 면제하지 않는다. 소스에 새 E_TEST_·E_TRACE_·E_IMPACT_ 코드가 생기면 묶음 B에 사례를 더하고 여기에 적을 때까지
+# test_every_source_code_is_catalogued_or_excepted가 실패한다. test_bundle_b_matches_cli_contract가 이 표를 묶음 B가
+# 실행하는 사례(묶음 B의 SUITES 등록부)의 기대 출력에서 뽑은 코드 집합과 정확히 대조한다.
+CLI_CONTRACT = Path(__file__).resolve().with_name("test_cli_contract.py")
+DELEGATED_PREFIXES = ("E_TEST_", "E_TRACE_", "E_IMPACT_")
+BUNDLE_B = {
+    "E_IMPACT_GIT": "E_IMPACT_GIT-unknown-revision",
+    "E_TEST_DIFF": "E_TEST_DIFF-both",
+    "E_TEST_INPUT": "E_TEST_INPUT-text",
+    "E_TEST_NONE": "E_TEST_NONE-filter",
+    "E_TEST_RESULT": "test-text-mixed",
+    "E_TEST_TOOL": "E_TEST_TOOL-unreadable",
+    "E_TRACE_CONFLICT": "trace-text-issues",
+    "E_TRACE_EMPTY": "E_TRACE_EMPTY",
+    "E_TRACE_IMPLEMENTATION": "trace-requirements-missing-id",
+    "E_TRACE_INVENTORY": "E_TRACE_INVENTORY",
+    "E_TRACE_IO": "E_TRACE_IO-source",
+    "E_TRACE_PUBLIC": "trace-text-issues",
+    "E_TRACE_TEST": "trace-text-issues",
+}
+
+
+def load_cli_contract():
+    """묶음 B를 모듈로 가져온다. 평가된 사례 값을 읽으므로 pins 설명 속의 코드 이름은 세지 않는다."""
+    spec = importlib.util.spec_from_file_location("salus_cli_contract_cases", CLI_CONTRACT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def cli_contract_codes(module):
+    """묶음 B가 실제로 실행하는 사례(SUITES 등록부의 표)의 기대 stdout·stderr에 나오는 진단 코드마다 그 코드를 내는
+    사례 id 집합이다. 텍스트 진단의 `[E_…]`와 JSON 보고서의 `"code":"E_…"`를 모두 센다. 등록부에 없는 표는 세지 않는다.
+    묶음 B는 등록한 표를 끝까지 실행하지 않은 시험 메서드를 실패시키고, 등록하지 않은 Cli 표가 있으면 실패한다."""
+    codes = {}
+    for case in (case for tables in module.SUITES.values() for table in tables for case in table):
+        for text_code, json_code in re.findall(r'\[(E_[A-Z0-9_]+)\]|"code":"(E_[A-Z0-9_]+)"', case.stdout + case.stderr):
+            codes.setdefault(text_code or json_code, set()).add(case.id)
+    return codes
+
+
+# ----- E_MIR: 열거값과 실행 행의 대응 ------------------------------------------------------------------
+# MIR 낮춤(compiler/prototype/mir_lower.cpp)의 네 switch가 나누는 열거형이다. 이 카탈로그는 소스의 모양(case 배치,
+# 가드의 위치)을 대조하지 않는다. 대신 열거값마다 그 값을 담은 대표 프로그램 하나를 MIR로 실행하고(MIR_CASES),
+# 헤더의 현재 열거값 목록과 그 행들이 일대일인지 본다(test_mir_cases_cover_each_value_once).
+
+
+class MirSwitch(NamedTuple):
+    subject: str  # mir_lower.cpp의 `switch (subject)`. MIR_CASES의 mir가 이 이름으로 값을 배정한다.
+    header: str   # 열거형을 선언한 헤더(저장소 기준)
+    enum: str     # 열거형 이름. `구조체::이름`이면 그 구조체 안의 선언이다.
+
+
+MIR_SWITCHES = (
+    MirSwitch("type.kind", "compiler/prototype/analysis.hpp", "Kind"),
+    MirSwitch("e.kind", "compiler/prototype/syntax.hpp", "Expr::Kind"),
+    MirSwitch("meta.method", "compiler/prototype/analysis.hpp", "Method"),
+    MirSwitch("meta.builtin", "compiler/prototype/analysis.hpp", "Builtin"),
+)
+# 컴파일러 소스 전체의 "E_MIR" 문자열 리터럴 위치별 개수다. 지금은 mir_lower.cpp의 unsupported() 본문 하나다.
+E_MIR_LITERALS = {"mir_lower.cpp": 1}
+# 주석만 지우고 문자열·문자 리터럴은 그대로 둔다(without_comments).
+CPP_COMMENT = re.compile(r""""(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|//[^\n]*|/\*.*?\*/""", re.S)
+
+
+def without_comments(text):
+    """C++ 주석을 공백 하나로 바꾸고 문자열·문자 리터럴은 그대로 둔다. enum_values는 열거형 본문의 주석을,
+    source_codes와 test_e_mir_literal_count는 주석 속의 "E_…" 글자를 무시하려고 쓴다."""
+    return CPP_COMMENT.sub(lambda m: m.group() if m.group()[0] in "\"'" else " ", text)
+
+
+def compiler_sources():
+    """compiler/prototype의 C++ 소스·헤더 {파일 이름: 내용}이다."""
+    return {path.name: path.read_text(encoding="utf-8") for path in sorted((ROOT / "compiler/prototype").glob("*.[ch]pp"))}
+
+
+def source_codes():
+    """컴파일러 소스의 "E_…" 문자열 리터럴 집합이다(parse.cpp의 kSyntaxCode 포함). 주석 속 글자는 세지 않는다."""
+    codes = set()
+    for text in compiler_sources().values():
+        codes |= set(re.findall(r'"(E_[A-Z0-9_]+)"', without_comments(text)))
+    return codes
+
+
+def enum_values(header, name):
+    """헤더에서 `enum class 이름 { … }`의 열거값을 선언 순서로 돌려준다. 헤더 전체를 해석하지 않고 그 열거형의 본문
+    (여는 중괄호부터 첫 닫는 중괄호까지. 열거형 본문에는 중괄호가 없다)만 읽으므로 다른 선언의 모양에 영향받지 않는다.
+    `구조체::이름`이면 `struct 구조체 {` 뒤, 다음 struct 선언 전에 나오는 선언이어야 하고, 아니면 헤더에 하나뿐이어야 한다."""
+    text = without_comments((ROOT / header).read_text(encoding="utf-8"))
+    owner, _, enum = name.rpartition("::")
+    starts = [m.end() for m in re.finditer(rf"\benum\s+class\s+{enum}\b[^;{{]*\{{", text)]
+    if owner:
+        structs = [(m.start(), m.group(1)) for m in re.finditer(r"\bstruct\s+(\w+)\b[^;{]*\{", text)]
+        inside = [(at, structs[i + 1][0] if i + 1 < len(structs) else len(text))
+                  for i, (at, struct) in enumerate(structs) if struct == owner]
+        if len(inside) != 1:
+            raise AssertionError(f"{header}에서 struct {owner}을 하나로 찾지 못했다")
+        starts = [at for at in starts if inside[0][0] < at < inside[0][1]]
+    if len(starts) != 1:
+        raise AssertionError(f"{header}에서 enum class {name}을 하나로 찾지 못했다")
+    body = text[starts[0]:text.index("}", starts[0])]
+    return [m.group(1) for m in (re.match(r"\s*([A-Za-z_]\w*)", item) for item in body.split(",")) if m]
+
+
+def spec_text():
+    return (ROOT / "spec/diagnostics.md").read_text(encoding="utf-8")
+
+
+def catalog_codes():
+    """이 카탈로그가 실행하는 사례(등록부)의 기대 stderr에 나오는 진단 코드 집합이다."""
+    return {code for case in all_cases() for code in re.findall(r"\[(E_[A-Z0-9_]+)\]", case.expect[2])}
+
+
+class DiagnosticsCatalog(unittest.TestCase):
+    maxDiff = None
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(prefix="salus catalog ")
+        self.addCleanup(scratch.cleanup)
+        self.dir = Path(scratch.name).resolve()
+        self.compared, self.entered, self.verified = 0, 0, []  # 실행 계수(row·exact·tearDown)
+
+    # ----- 실행 계수: 표의 각 행을 실제로 대조했는지 실행 시점에 센다 -----
+    def tearDown(self):
+        # 실패한 행이 있으면(failfast로 멈춘 경우 포함) 그 실패가 원인이므로 다시 세지 않는다. 행 밖에서 난 실패는
+        # 이 검사가 한 번 더 셀 수 있다.
+        if self.entered == len(self.verified):
+            want = [case.id for table in SUITES.get(self._testMethodName, ()) for case in table]
+            self.assertEqual(self.verified, want, "등록한 표의 행을 모두 정확 대조하지 않았다")
+
+    @contextlib.contextmanager
+    def row(self, case, need):
+        """사례 한 행을 subTest로 감싼다. 본문이 실패 없이 끝나면 그 안의 정확 대조(exact) 횟수가 need(1 이상)와 같은지
+        보고 그 행을 대조한 것으로 적는다."""
+        self.entered += 1
+        with self.subTest(case.id, pins=case.pins, basis=case.basis):
+            start = self.compared
+            yield
+            done = self.compared - start
+            self.assertTrue(need >= 1 and done == need, f"정확 대조 {done}회, 기대 {need}회(1회 이상)")
+            self.verified.append(case.id)
+
+    def exact(self, got, want, msg=None):
+        """컴파일러·실행 파일 출력의 정확 대조다. row가 행마다 횟수를 센다."""
+        self.assertEqual(got, want, msg)
+        self.compared += 1
+
+    def call(self, argv, stdin=b""):
+        result = subprocess.run([str(a) for a in argv], input=stdin, capture_output=True, timeout=60)
+        decode = lambda data: data.decode("utf-8", "surrogateescape")  # 잘못된 UTF-8 바이트도 그대로 대조한다.
+        return result.returncode, decode(result.stdout), decode(result.stderr)
+
+    def prepare(self, case):
+        """사례 디렉터리에 추가 파일과 시작 파일을 쓰고 (디렉터리, 시작 파일 경로)를 돌려준다."""
+        root = self.dir / case.id
+        root.mkdir()
+        for relative, text in case.files:
+            path = root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        entry = root / case.name
+        if isinstance(case.source, bytes):
+            entry.write_bytes(case.source)
+        elif case.source is not None:
+            entry.write_text(case.source, encoding="utf-8")
+        return root, entry
+
+    def outcome(self, command, root, entry, case):
+        if command in ("build", "native"):
+            exe = root / "native exe"
+            built = self.call([BINARY, "build", "-o", exe, entry])
+            self.assertEqual(exe.exists(), built[0] == 0, "실패한 빌드는 산출물을 남기지 않는다")
+            if command == "build":
+                return built
+            self.assertEqual(built, (0, "", ""), "실행 진단 사례는 빌드에 성공해야 한다")
+            return self.call([exe], case.stdin)
+        tail = [entry] if case.path_arg else []
+        return self.call([BINARY, *command.split(), *tail], case.stdin)
+
+    def run_registered(self):
+        """등록부가 이 시험 메서드에 준 표를 모두 실행한다. 행마다 commands의 명령 하나에 정확 대조 한 번이다."""
+        for case in (case for table in SUITES[self._testMethodName] for case in table):
+            with self.row(case, len(case.commands)):
+                root, entry = self.prepare(case)
+                code, stdout, stderr = case.expect
+                want = (code, stdout, substitute(stderr, {"$SRC": str(entry), "$DIR": str(root)}))
+                if "native" in case.commands:  # 실행 진단은 정적 검사를 조용히 통과한다.
+                    self.assertEqual(self.outcome("check", root, entry, case), (0, "", ""), "check")
+                for command in case.commands:
+                    self.exact(self.outcome(command, root, entry, case), want, command)
+
+    # 사례 표는 SUITES에 적고, 각 메서드는 run_registered로 자기 이름에 등록된 표만 실행한다.
+    def test_lexer(self):
+        self.run_registered()
+
+    def test_parser(self):
+        self.run_registered()
+
+    def test_types(self):
+        self.run_registered()
+
+    def test_names(self):
+        self.run_registered()
+
+    def test_match_unit_space_phi_move(self):
+        self.run_registered()
+
+    def test_modules(self):
+        self.run_registered()
+
+    def test_project_manifest(self):
+        self.run_registered()
+
+    def test_runtime(self):
+        self.run_registered()
+
+    def test_max_errors(self):
+        self.run_registered()
+
+    def test_mir_lowers_every_enum_value(self):
+        """MIR_CASES: 네 열거형의 현재 값 각각의 대표 구성 하나가 MIR에서 E_MIR 없이 정해진 출력을 낸다. 어떤 입력으로도
+        E_MIR에 닿지 않는다는 보장은 아니다(같은 값의 다른 구성이나 이 행들이 지나지 않는 경로는 보지 않는다)."""
+        self.run_registered()
+
+    # ----- 메타 시험 ---------------------------------------------------------------------------------
+
+    def test_case_tables_are_registered(self):
+        """정의만 하고 실행하지 않는 사례 표가 없다. 모듈의 Case 표는 SUITES에 정확히 한 번 등록되어 있고,
+        SUITES의 모든 표는 모듈 전역 표이며, SUITES의 이름은 모두 이 클래스의 시험 메서드다."""
+        tables = case_tables()
+        registered = [table for tables_of in SUITES.values() for table in tables_of]
+        for name, table in tables.items():
+            with self.subTest(name):
+                self.assertEqual(sum(table is t for t in registered), 1, "SUITES에 정확히 한 번 등록한다")
+        self.assertEqual(len(registered), len(tables), "SUITES에 모듈 전역 Case 표가 아닌 것이 있다")
+        self.assertLessEqual(set(SUITES), set(unittest.TestLoader().getTestCaseNames(type(self))),
+                             "SUITES의 이름이 unittest가 수집하는 시험 메서드가 아니다")
+
+    def test_case_ids_are_unique_and_name_their_code(self):
+        ids = [case.id for case in all_cases()]
+        self.assertEqual(sorted(set(ids)), sorted(ids), "사례 id가 겹친다")
+        for case in all_cases():
+            with self.subTest(case.id):
+                codes = re.findall(r"\[(E_[A-Z0-9_]+)\]", case.expect[2])
+                prefix = case.id.split("-", 1)[0]
+                if case.expect[0] == 0:
+                    self.assertEqual((prefix, codes), ("OK", []))
+                else:
+                    self.assertEqual(prefix, codes[0], "id의 코드와 첫 진단의 코드가 다르다")
+                    self.assertTrue(case.pins and case.basis)
+
+    def test_every_source_code_is_catalogued_or_excepted(self):
+        """새 진단 코드가 시험 없이 컴파일러에 추가되면 실패한다."""
+        missing = {code for code in source_codes()
+                   if code not in catalog_codes() and code not in NOT_CATALOGUED and code not in BUNDLE_B}
+        self.assertEqual(missing, set(), "이 카탈로그에 사례를 추가하거나 이유를 붙여 예외 목록에 둔다")
+
+    def test_bundle_b_matches_cli_contract(self):
+        """BUNDLE_B는 묶음 B가 실행하는 사례의 기대 출력에 나오는 E_TEST_·E_TRACE_·E_IMPACT_ 코드 집합과 정확히 같고,
+        소스의 그 접두사 코드 집합과도 같다. 적어 둔 사례 id는 실제로 그 코드를 출력하는 묶음 B 사례다."""
+        module = load_cli_contract()
+        self.assertLessEqual(set(module.SUITES), set(unittest.TestLoader().getTestCaseNames(module.CliContract)),
+                             "묶음 B 등록부의 이름이 unittest가 수집하는 시험 메서드가 아니다")
+        cli = cli_contract_codes(module)
+        self.assertTrue(cli, "묶음 B의 사례 표를 읽지 못했다")
+        self.assertEqual(set(BUNDLE_B), {code for code in cli if code.startswith(DELEGATED_PREFIXES)},
+                         "묶음 B의 기대 출력에 나오는 코드와 BUNDLE_B가 다르다")
+        self.assertEqual(set(BUNDLE_B), {code for code in source_codes() if code.startswith(DELEGATED_PREFIXES)},
+                         "소스의 위임 접두사 코드에 묶음 B 사례를 더하고 BUNDLE_B에 적는다")
+        for code, case_id in BUNDLE_B.items():
+            with self.subTest(code):
+                self.assertIn(case_id, cli.get(code, set()))
+
+    def test_spec_tables_match_source_and_catalog(self):
+        text = spec_text()
+        table = set(re.findall(r"^\| `(E_[A-Z0-9_]+)`", text, re.M))
+        source = source_codes()
+        # 표의 코드 중 계획 단계가 아닌 것은 모두 구현되어 있고, 계획 단계 코드는 아직 소스에 없다.
+        self.assertEqual(table - source, set(PLANNED))
+        self.assertEqual(set(PLANNED) & source, set(), "계획 코드가 구현되었다. PLANNED에서 빼고 사례를 추가한다")
+        # 표의 코드는 카탈로그가 다루거나 예외 목록에 있다.
+        self.assertEqual({c for c in table if c not in catalog_codes()}, set(PLANNED) | {"E_MIR"})
+        # 카탈로그가 다루는 코드는 모두 spec/diagnostics.md에 적혀 있다(표 또는 본문).
+        self.assertEqual(catalog_codes() - set(re.findall(r"E_[A-Z0-9_]+", text)), set())
+
+    def test_exception_lists_are_not_stale(self):
+        source, covered = source_codes(), catalog_codes()
+        for code, reason in NOT_CATALOGUED.items():
+            with self.subTest(code, reason=reason):
+                self.assertIn(code, source, "소스에서 사라진 코드는 예외 목록에서 뺀다")
+                self.assertNotIn(code, covered, "사례가 생긴 코드는 예외 목록에서 뺀다")
+        for code in BUNDLE_B:
+            with self.subTest(code):
+                self.assertIn(code, source, "소스에서 사라진 코드는 BUNDLE_B에서 뺀다")
+                self.assertNotIn(code, covered, "이 카탈로그가 사례를 갖게 된 코드는 BUNDLE_B에서 뺀다")
+
+    def test_e_mir_literal_count(self):
+        """컴파일러 소스 전체(compiler/prototype의 *.cpp·*.hpp)에서 "E_MIR" 문자열 리터럴이 나오는 파일과 횟수다. E_MIR을
+        내는 새 경로(새 throw 등)가 생기면 이 수가 바뀌어 검토 신호가 된다. 주석을 지운 뒤(CPP_COMMENT) 리터럴 글자 그대로
+        세므로 주석 속의 "E_MIR"과 공백·줄바꿈·서식과 무관하다.
+        보장하지 않는 것: 기존 unsupported()를 새로 부르는 경로는 이 수를 바꾸지 않는다(MIR_CASES가 지나는 경로라면 그 실행이
+        잡는다)."""
+        code = {name: without_comments(text) for name, text in compiler_sources().items()}
+        found = {name: text.count('"E_MIR"') for name, text in code.items() if '"E_MIR"' in text}
+        self.assertEqual(found, E_MIR_LITERALS, "E_MIR을 내는 곳이 바뀌었다. MIR_CASES와 NOT_CATALOGUED의 E_MIR 설명을 검토한다")
+
+    def test_mir_cases_cover_each_value_once(self):
+        """MIR_CASES의 mir가 MIR_SWITCHES 네 열거형의 현재 값을 하나도 빠짐없이, 값마다 정확히 한 행에 배정한다. 헤더에
+        열거값이 생기면 그 값을 담은 MIR 실행 사례를 더할 때까지 실패한다. 행은 모두 MIR을 실행하고 성공(종료 코드 0)을
+        기대한다. Affine 자기 변환은 공통 검사기가 E_SPACE로 먼저 거부하므로 그 두 행도 MIR에서 실행한다.
+        보장하지 않는 것: 행의 프로그램이 배정한 값의 switch에 실제로 닿는다는 것(작성할 때 사본으로 확인했다. MIR_CASES 앞
+        주석)과 같은 값의 다른 구성이 E_MIR에 닿지 않는다는 것."""
+        subjects = {row.subject: row for row in MIR_SWITCHES}
+        assigned = {subject: [] for subject in subjects}
+        for case in MIR_CASES:
+            with self.subTest(case.id):
+                self.assertTrue(case.mir, "MIR_CASES의 행은 맡은 열거값을 적는다")
+                self.assertIn("run --engine mir", case.commands)
+                self.assertEqual(case.expect[0], 0)
+                for subject, names in case.mir:
+                    self.assertIn(subject, subjects)
+                    assigned[subject] += [(name, case.id) for name in names.split()]
+        for subject, row in subjects.items():
+            with self.subTest(subject):
+                names = [name for name, _ in assigned[subject]]
+                self.assertEqual(sorted(names), sorted(enum_values(row.header, row.enum)),
+                                 "열거값마다 정확히 한 행이 맡는다(빠진 값·겹친 값·없는 값)")
+        others = [case.id for case in all_cases() if case.mir and not any(case is m for m in MIR_CASES)]
+        self.assertEqual(others, [], "mir는 MIR_CASES에서만 쓴다")
+        by_id = {case.id: case for case in all_cases()}
+        for case_id in ("E_SPACE-affine-self-map", "E_SPACE-affine-self-type"):
+            with self.subTest(case_id):
+                self.assertIn("run --engine mir", by_id[case_id].commands)
+
+
+if __name__ == "__main__":
+    # 첫 인수가 있는 파일이면 컴파일러 경로다. 그 밖의 인수(시험 이름·-k 등)는 unittest에 그대로 넘긴다. 첫 인수가 옵션이
+    # 아니고 경로 구분자가 들었는데 파일이 아니면 시험 이름으로 넘기지 않고(unittest의 AttributeError 대신) 이유를 말하고 멈춘다.
+    if len(sys.argv) > 1 and Path(sys.argv[1]).is_file():
+        BINARY = Path(sys.argv.pop(1)).resolve()
+    elif len(sys.argv) > 1 and not sys.argv[1].startswith("-") and "/" in sys.argv[1]:
+        sys.exit(f"컴파일러 실행 파일이 아니다(없거나 디렉터리다): {sys.argv[1]}")
+    unittest.main(verbosity=2)

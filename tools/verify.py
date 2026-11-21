@@ -32,6 +32,16 @@ REDACTED = "[REDACTED]"
 SANITIZER_FLAGS = ("CXXFLAGS=-O1 -g -fno-omit-frame-pointer "
                    "-fsanitize=address,undefined -fno-sanitize-recover=all")
 RUST_GUIDANCE = "Rust 비교 시험을 실행하려면 cargo와 rustc를 PATH에 추가하세요."
+DIAGNOSTICS_SUITE = "tests/prototype/test_diagnostics_catalog.py"
+FRONTEND_UNIT_SUITE = "tests/unit/test_frontend.py"
+# salus build로 네이티브 실행 파일을 링크해 clang++(또는 SALUS_CLANGXX)가 필요한 단계다. 프런트엔드 단위 시험은
+# Makefile의 $(CXX)로 컴파일·링크하므로 make만 있으면 된다(기본 빌드 단계가 이미 요구한다).
+CLANG_STAGES = ("diagnostics", "cli-contract", "examples", "m1", "g2-engines", "g2-parity",
+                "sanitizer-diagnostics", "sanitizer-engines")
+# 프런트엔드 단위 시험은 make가 환경 변수에서 읽는 CXXFLAGS를 그 빌드 디렉터리를 만들 때와 같게 받아야 링크된다.
+# 새니타이저 빌드는 명령줄로 CXXFLAGS를 주므로 같은 값을 환경 변수로 넘긴다. CXX·LDFLAGS는 두 빌드 모두 호출자의
+# 환경을 그대로 물려받으므로 따로 넘기지 않는다.
+STAGE_ENV = {"sanitizer-frontend": dict([SANITIZER_FLAGS.split("=", 1)])}
 
 Diagnostic = Tuple[int, int, str, Optional[str]]  # line, column, code, 선택적 정확한 메시지
 Expectation = Tuple[int, str, Optional[Diagnostic]]  # 종료 코드, stdout, 진단
@@ -189,11 +199,11 @@ class Infra(Exception):
     """인프라 문제: 도구/픽스처 없음, 실행 실패, 시간 초과."""
 
 
-def execute(argv, timeout, merge=False):
+def execute(argv, timeout, merge=False, env=None):
     try:
         p = subprocess.run(argv, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT if merge else subprocess.PIPE,
-                           timeout=timeout)
+                           timeout=timeout, env=env)
     except FileNotFoundError:
         raise Infra(f"명령을 찾을 수 없음: {shlex.join(argv)}")
     except subprocess.TimeoutExpired:
@@ -369,7 +379,7 @@ def run_stage(sid, kind, argv, binary=None):
         return res("error", "VS Code 확장 검증에 필요한 Node.js 22 이상을 PATH에 추가하세요.")
     if kind == "cargo" and not (shutil.which("cargo") and shutil.which("rustc")):
         return res("error", RUST_GUIDANCE)
-    if sid in ("m1", "g2-engines", "sanitizer-engines") and not shutil.which(os.environ.get("SALUS_CLANGXX") or "clang++"):
+    if sid in CLANG_STAGES and not shutil.which(os.environ.get("SALUS_CLANGXX") or "clang++"):
         return res("error", "네이티브 비교에는 clang++가 필요합니다. SALUS_CLANGXX로 경로를 지정할 수 있습니다.")
     if kind in ("unittest", "doccheck") and not (ROOT / argv[2]).is_file():
         return res("error", f"검증 파일을 찾을 수 없습니다. {argv[2]}")
@@ -377,7 +387,7 @@ def run_stage(sid, kind, argv, binary=None):
         return res("error", f"Cargo 패키지를 찾을 수 없습니다. {argv[-1]}")
     try:
         rc, log, _ = execute(argv, BUILD_TIMEOUT if kind == "build" else SUITE_TIMEOUT,
-                             merge=True)
+                             merge=True, env={**os.environ, **STAGE_ENV[sid]} if sid in STAGE_ENV else None)
     except Infra as exc:
         return res("error", str(exc))
     tail = log if len(log) <= LOG_TAIL else "[앞부분 생략]\n" + log[-LOG_TAIL:]
@@ -405,6 +415,12 @@ def full_stages(binary):
     py = [sys.executable, "-IB"]
     cli = "tests/prototype/test_cli.py"
     yield "cli", "unittest", py + [cli, str(binary)], None
+    for sid, path in (("frontend-golden", "tests/prototype/test_frontend_golden.py"),
+                      ("diagnostics", DIAGNOSTICS_SUITE),
+                      ("cli-contract", "tests/prototype/test_cli_contract.py"),
+                      ("examples", "tests/prototype/test_examples.py"),
+                      ("frontend-unit", FRONTEND_UNIT_SUITE)):
+        yield sid, "unittest", py + [path, str(binary)], None
     yield "doccheck", "doccheck", [sys.executable, "-B", "tools/doccheck/check.py", "--syntax"], None
     for sid, path in (("doc-tests", "tests/doc/test_doccheck.py"),
                       ("design-syntax", "tests/doc/test_design_syntax.py"),
@@ -412,7 +428,8 @@ def full_stages(binary):
                       ("m2", "tests/m2/test_equivalence.py"),
                       ("g2-audit", "tests/g2/test_coverage.py"),
                       ("g2-prototype", "tests/g2/test_prototype.py"),
-                      ("g2-engines", "tests/g2/test_engines.py")):
+                      ("g2-engines", "tests/g2/test_engines.py"),
+                      ("g2-parity", "tests/g2/test_engine_parity.py")):
         yield sid, "unittest", py + [path], None
     try:
         asan_dir = tempfile.TemporaryDirectory(prefix="build-verify-", dir=PROTO)
@@ -423,6 +440,8 @@ def full_stages(binary):
         argv, asan = make(Path(tmp).name, SANITIZER_FLAGS, "all", "sanitized-runtime")
         yield "sanitizer-build", "build", argv, asan
         yield "sanitizer-cli", "unittest", py + [cli, str(asan)], None
+        yield "sanitizer-diagnostics", "unittest", py + [DIAGNOSTICS_SUITE, str(asan)], None
+        yield "sanitizer-frontend", "unittest", py + [FRONTEND_UNIT_SUITE, str(asan)], None
         yield "sanitizer-engines", "unittest", py + ["tests/g2/test_engines.py", str(asan), "--sanitize-native"], None
     yield "rust", "cargo", ["cargo", "test", "--locked", "--manifest-path",
                             "review/prototype-rust/Cargo.toml"], None
@@ -437,6 +456,7 @@ def full_stages(binary):
     yield "debug-adapter", "node", ["node", "--test", "--test-reporter=tap",
                                     "editors/vscode/test/debug.test.cjs", "editors/vscode/test/replay.test.cjs"], None
     yield "test-explorer", "node", ["node", "--test", "--test-reporter=tap", "editors/vscode/test/testing.test.cjs"], None
+    yield "editor-modules", "node", ["node", "--test", "--test-reporter=tap", "editors/vscode/test/modules.test.cjs"], None
     yield "verify-tests", "unittest", py + ["tests/verify/test_verify.py"], None
 
 
@@ -527,7 +547,17 @@ def print_console(rep, expected_cases):
     print("사람 판단 대기 · 위해와 통제의 충분성, 정수 계산의 직관성, 진단의 이해도, 파일럿 비교 조건의 공정성")
 
 
+def anchor_caller_tools():
+    """호출자가 고른 SALUS_CLANGXX를 시작한 디렉터리 기준으로 고정한다. 도구 사전 검사(run_stage)는 호출자의 작업
+    디렉터리에서 하고 사례·단계는 저장소 루트(cwd=ROOT)에서 실행하므로, 경로 구분자가 든 상대 경로는 시작할 때 절대
+    경로로 바꿔 자식 환경에 넘긴다. 구분자가 없는 이름은 PATH에서 찾으므로 그대로 둔다(salus는 posix_spawnp로 실행한다)."""
+    value = os.environ.get("SALUS_CLANGXX", "")
+    if not os.path.isabs(value) and any(sep in value for sep in {os.sep, os.altsep} - {None}):
+        os.environ["SALUS_CLANGXX"] = os.path.join(os.getcwd(), value)
+
+
 def main(argv=None):
+    anchor_caller_tools()
     ap = argparse.ArgumentParser(add_help=False, description=(
         "Salus 시제품을 빌드하고 검수 사례를 실행합니다. 종료 코드는 통과 0, "
         "기대값 불일치나 회귀 실패 1, 검증 환경 오류 2입니다."))

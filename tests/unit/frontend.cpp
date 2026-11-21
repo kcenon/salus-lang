@@ -1,0 +1,1204 @@
+// 프런트엔드 내부 함수의 단위 시험이다. compiler/prototype/build의 목적 파일(main.o와 런타임 rt-*·san-rt-* 제외)과
+// 링크해 헤더에 공개된 함수를 직접 부른다. 빌드와 실행은 tests/unit/test_frontend.py가 맡는다.
+//
+// 표의 행 하나가 사례 하나다: { id, 입력, 기대값, pins(무엇을 고정하는가), basis(근거) }.
+// 기대값은 손으로 적은 리터럴이다. 불일치하면 "FAIL id: expected …, got …"과 고정 내용을 출력하고,
+// 끝에 표마다 "이름: N passed"(실패가 있으면 ", M failed") 요약 줄을 쓴 뒤 실패가 있으면 1로 끝난다.
+// 하네스는 요약 줄까지 정확히 대조하므로 표에서 사례가 빠지면 통과 건수가 달라져 실패한다.
+//
+// 문자열 기대값에서 진단은 CLI의 "행:열: [코드] 설명" 형식(경로 없음)으로 쓴다.
+
+#include "cli_file.hpp"
+#include "editor_text.hpp"
+#include "format.hpp"
+#include "i32.hpp"
+#include "modules.hpp"
+#include "pattern_coverage.hpp"
+#include "project.hpp"
+#include "reload_interface.hpp"
+#include "replay_fingerprint.hpp"
+#include "scalar_io.hpp"
+#include "schedule_path.hpp"
+#include "spatial.hpp"
+#include "syntax.hpp"
+#include "trace_hit.hpp"
+#include "trace_links.hpp"
+#include "units.hpp"
+
+#include <cstdio>
+#include <exception>
+#include <iostream>
+#include <limits>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <vector>
+
+using namespace std::string_view_literals;
+
+namespace {
+
+using salus::Diagnostic;
+using salus::Position;
+
+// ── 출력 도우미 ───────────────────────────────────────────────────────────────
+
+// 실패 메시지를 한 줄로 읽히게 한다. 유효한 UTF-8의 비ASCII는 그대로 두고, 그 밖의 바이트는 \xHH로 쓴다.
+std::string show(std::string_view text) {
+    const bool utf8 = salus::valid_utf8(text);
+    std::string out = "\"";
+    for (const char c : text) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (c == '"' || c == '\\') {
+            out += '\\';
+            out += c;
+        } else if (c == '\n') {
+            out += "\\n";
+        } else if (c == '\r') {
+            out += "\\r";
+        } else if (c == '\t') {
+            out += "\\t";
+        } else if (byte < 0x20 || byte == 0x7f || (byte >= 0x80 && !utf8)) {
+            char escape[8];
+            std::snprintf(escape, sizeof escape, "\\x%02x", static_cast<unsigned>(byte));
+            out += escape;
+        } else {
+            out += c;
+        }
+    }
+    return out + '"';
+}
+
+std::string diagnostic(const Diagnostic& d) {
+    return std::to_string(d.pos.line) + ':' + std::to_string(d.pos.column) + ": [" + d.code + "] " + d.message;
+}
+
+// 시험 대상이 던진 예외도 비교할 수 있는 문자열로 바꾼다. 예상하지 못한 예외도 그 사례의 실패로만 남긴다.
+template <typename F>
+std::string attempt(F&& body) {
+    try {
+        return body();
+    } catch (const Diagnostic& d) {
+        return diagnostic(d);
+    } catch (const salus::coop::ScheduleMismatch& e) {
+        return std::string("ScheduleMismatch: ") + e.what();
+    } catch (const std::invalid_argument& e) {
+        return std::string("invalid_argument: ") + e.what();
+    } catch (const std::exception& e) {
+        return std::string("exception: ") + e.what();
+    }
+}
+
+std::string yes(bool value) { return value ? "true" : "false"; }
+
+int g_failures = 0;
+
+class Table {
+public:
+    Table(const char* name, const char* basis) : name_(name), basis_(basis) {}
+    Table(const Table&) = delete;
+    Table& operator=(const Table&) = delete;
+    ~Table() {
+        std::cout << name_ << ": " << passed_ << " passed";
+        if (failed_) std::cout << ", " << failed_ << " failed";
+        std::cout << '\n';
+    }
+
+    // basis를 주지 않으면 표의 근거를 쓴다.
+    void check(std::string_view id, std::string_view pins, std::string_view expected, std::string_view actual,
+               const char* basis = nullptr) {
+        if (expected == actual) {
+            ++passed_;
+            return;
+        }
+        ++failed_;
+        ++g_failures;
+        std::cout << "FAIL " << id << ": expected " << show(expected) << ", got " << show(actual) << '\n'
+                  << "  pins: " << pins << '\n' << "  basis: " << (basis ? basis : basis_) << '\n';
+    }
+
+private:
+    const char* name_;
+    const char* basis_;
+    int passed_ = 0, failed_ = 0;
+};
+
+// 입력이 람다 안에 있는 행이다. 작은 함수 여럿을 한 표에서 다룰 때 쓴다.
+struct Probe {
+    const char* id;
+    std::string (*actual)();
+    std::string_view expected;
+    const char* pins;
+    const char* basis;
+};
+
+template <std::size_t N>
+void run_probes(const char* name, const Probe (&rows)[N]) {
+    Table table(name, "행마다 basis");
+    for (const Probe& row : rows) table.check(row.id, row.pins, row.expected, attempt(row.actual), row.basis);
+}
+
+// ── 근거 ─────────────────────────────────────────────────────────────────────
+
+constexpr const char* kNumberBasis =
+    "compiler/prototype/scalar_io.cpp:13-19 (format_number: |v| < 1e15인 정확한 정수는 소수부 없이, 그 밖은 왕복이 보장되는 "
+    "최단 %g 일반형, 로캘 무관)";
+constexpr const char* kI32Basis = "docs/usage.md#부호-있는-32비트-정수로-계산하기, compiler/prototype/i32.hpp";
+constexpr const char* kAuditBasis = "compiler/prototype/scalar_io.cpp:49 (audit_line), compiler/prototype/trace_hit.hpp:14";
+constexpr const char* kReadLineBasis = "docs/usage.md#실행-중-표준-입력에서-읽기 (475행: LF와 그 앞 CR 보존, EOF는 \"\")";
+constexpr const char* kUtf8Basis = "RFC 3629 4절 (docs/usage.md:475가 인용), compiler/prototype/scalar_io.cpp:102";
+constexpr const char* kTextBasis = "docs/usage.md:492 (text::field·field_count·byte_len·contains_only 표)";
+constexpr const char* kUnitBasis = "compiler/prototype/units.cpp:1 (지원 기호·단위 문법·unit_text 순서), spec/grammar.ebnf:116";
+constexpr const char* kConversionBasis =
+    "docs/02-syntax.md:102 (배율은 x×c, 원점이 다르면 x×c+d, [degF]→Cel은 c=5/9·d=−160/9), docs/03-safety.md 3.5";
+constexpr const char* kScheduleBasis =
+    "compiler/prototype/schedule_path.hpp:21 (정규형 v1.TASK/WIDTH), docs/usage.md#태스크-스케줄을-탐색하고-실패를-재현하기";
+constexpr const char* kExploreBasis = "compiler/prototype/schedule_path.hpp:31 (prefix 재생 뒤 가장 작은 ready id, 사전순 깊이 우선)";
+constexpr const char* kFingerprintBasis =
+    "compiler/prototype/replay_fingerprint.hpp, docs/usage.md:1237 (소비한 입력의 길이와 해시, CRLF 반영)";
+constexpr const char* kProjectBasis = "docs/usage.md#salproj로-프로그램과-검증-자료-공유하기, spec/diagnostics.md:38";
+constexpr const char* kRecoveryBasis = "docs/usage.md#여러-진단을-한-번에-확인하기, compiler/prototype/syntax.hpp:277";
+constexpr const char* kExprBasis = "spec/grammar.ebnf (식 우선순위), compiler/prototype/syntax.hpp:92 (Expr 종류)";
+constexpr const char* kEditorBasis = "compiler/prototype/editor_text.hpp:11 (스칼라 열 → UTF-16 열), spec/diagnostics.md:22";
+constexpr const char* kHitBasis = "compiler/prototype/trace_hit.hpp:3 (적중 줄 형식), spec/diagnostics.md:57";
+constexpr const char* kSyntaxBasis = "compiler/prototype/syntax.hpp (인라인 판별 함수)";
+constexpr const char* kReloadBasis = "docs/usage.md#디버깅-중-함수-본문-바꾸기, compiler/prototype/reload_interface.hpp:11";
+constexpr const char* kFormatBasis = "compiler/prototype/format.hpp:10 (원문 바이트 구간과 배치 역할)";
+
+// ── format_number ───────────────────────────────────────────────────────────
+
+constexpr double kInf = std::numeric_limits<double>::infinity();
+
+struct NumberRow {
+    const char* id;
+    double input;
+    const char* expected;
+    const char* pins;
+};
+
+constexpr NumberRow kNumbers[] = {
+    {"num-zero", 0.0, "0", "0은 소수부 없이 쓴다"},
+    {"num-negative-zero", -0.0, "0", "음의 0도 \"0\"으로 정규화한다(flip_xy 등에서 생김)"},
+    {"num-integer", 100.0, "100", "정확한 정수는 소수점 없이 쓴다"},
+    {"num-negative-integer", -7.0, "-7", "음의 정수도 소수점 없이 쓴다"},
+    {"num-integer-below-1e15", 999999999999999.0, "999999999999999", "|v| < 1e15인 정수는 고정 소수점 정수로 쓴다"},
+    {"num-integer-at-1e15", 1e15, "1e+15",
+     "|v| >= 1e15이면 정수도 고정 소수점 정수 규칙을 벗어나 최단 왕복 %g 표기를 쓴다. 1e15는 한 자리로 왕복해 지수 표기다"},
+    {"num-negative-at-1e15", -1e15, "-1e+15", "음수도 같은 경계(|v| >= 1e15)에서 최단 왕복 %g 표기로 바뀐다"},
+    {"num-integer-2pow53", 9007199254740992.0, "9007199254740992",
+     "1e15 이상 정수라도 왕복에 필요한 유효 숫자(16자리)가 지수(15)보다 많으면 %g가 지수 없이 쓴다"},
+    {"num-large-17-digits", 123456789012345678.0, "1.2345678901234568e+17", "왕복에 17자리가 필요한 큰 수"},
+    {"num-tenth", 0.1, "0.1", "0.1은 최단 왕복 표기 한 자리다"},
+    {"num-third", 1.0 / 3.0, "0.3333333333333333", "1/3은 16자리로 왕복한다"},
+    {"num-sum-rounding", 0.1 + 0.2, "0.30000000000000004", "0.1+0.2는 17자리가 있어야 왕복한다"},
+    {"num-half-negative", -2.5, "-2.5", "음의 소수"},
+    {"num-mixed", 12345.678, "12345.678", "정수부와 소수부가 함께 있는 수"},
+    {"num-small-fixed", 1e-4, "0.0001", "1e-4까지는 고정 소수점이다"},
+    {"num-small-exponent", 1e-5, "1e-05", "1e-5부터 지수 표기이며 지수는 두 자리 이상이다"},
+    {"num-min-normal", 2.2250738585072014e-308, "2.2250738585072014e-308", "최소 정규 수"},
+    {"num-min-subnormal", 5e-324, "5e-324", "최소 비정규 수(libc++ 언더플로 failbit에도 왕복으로 인정)"},
+    {"num-subnormal-shortest", 4.9406564584124654e-320, "4.9407e-320", "비정규 수는 정밀도가 낮아 더 짧은 표기로 왕복한다"},
+    {"num-max-finite", 1.7976931348623157e308, "1.7976931348623157e+308", "최대 유한값"},
+    {"num-positive-infinity", kInf, "inf", "양의 무한대"},
+    {"num-negative-infinity", -kInf, "-inf", "음의 무한대"},
+    {"num-nan", std::numeric_limits<double>::quiet_NaN(), "nan", "NaN"},
+};
+
+void test_format_number() {
+    Table table("format_number", kNumberBasis);
+    for (const NumberRow& row : kNumbers) table.check(row.id, row.pins, row.expected, salus::format_number(row.input));
+    table.check("num-point", "좌표 셋을 각각 format_number로 쓰고 mm를 붙인다(음의 0 포함)",
+                "Point3<Ras>(1.5 mm, 0 mm, 1e+20 mm)",
+                salus::format_point("Point3<Ras>", {1.5, -0.0, 1e20}));
+}
+
+// ── i32 ─────────────────────────────────────────────────────────────────────
+
+struct DecimalRow {
+    const char* id;
+    std::string_view input;
+    bool expected;
+    const char* pins;
+};
+
+constexpr DecimalRow kDecimals[] = {
+    {"dec-zero", "0", true, "숫자 하나"},
+    {"dec-leading-zeros", "007", true, "앞의 0을 허용한다(값 판정은 parse_i32_literal이 한다)"},
+    {"dec-beyond-i32", "2147483648", true, "범위는 보지 않는다"},
+    {"dec-empty", "", false, "빈 문자열은 정수가 아니다"},
+    {"dec-minus", "-1", false, "부호는 별도 토큰이다"},
+    {"dec-plus", "+1", false, "더하기 부호도 받지 않는다"},
+    {"dec-separator", "1_000", false, "자릿수 구분자를 받지 않는다"},
+    {"dec-space", " 1", false, "공백을 받지 않는다"},
+    {"dec-exponent", "1e3", false, "지수 표기는 정수가 아니다"},
+    {"dec-arabic-indic", "\xd9\xa1", false, "ASCII 밖의 숫자(U+0661)는 받지 않는다"},
+};
+
+struct LiteralRow {
+    const char* id;
+    std::string_view digits;
+    bool negative;
+    const char* expected;
+    const char* pins;
+};
+
+constexpr LiteralRow kLiterals[] = {
+    {"lit-max", "2147483647", false, "2147483647", "양수 최댓값"},
+    {"lit-min", "2147483648", true, "-2147483648", "부호를 따로 받아 INT32_MIN을 정확히 읽는다"},
+    {"lit-over-max", "2147483648", false, "4:9: [E_TYPE] i32 literal is out of range [-2147483648, 2147483647]",
+     "양수 최댓값 + 1은 E_TYPE이고 위치는 호출자가 준 리터럴 위치다"},
+    {"lit-under-min", "2147483649", true, "4:9: [E_TYPE] i32 literal is out of range [-2147483648, 2147483647]",
+     "음수 최솟값 - 1도 범위 밖이다"},
+    {"lit-huge", "99999999999999999999", false, "4:9: [E_TYPE] i32 literal is out of range [-2147483648, 2147483647]",
+     "64비트도 넘는 자릿수에서 호스트 넘침 없이 범위 오류다"},
+    {"lit-leading-zeros", "00012", false, "12", "앞의 0은 값에 영향이 없다"},
+    {"lit-empty", "", false, "4:9: [E_TYPE] i32 literal must consist of one or more decimal digits", "빈 자릿수는 E_TYPE이다"},
+};
+
+struct ArithmeticRow {
+    const char* id;
+    char op;
+    std::int32_t left, right;
+    const char* expected;
+    const char* pins;
+};
+
+constexpr std::int32_t kMin = std::numeric_limits<std::int32_t>::min();
+constexpr std::int32_t kMax = std::numeric_limits<std::int32_t>::max();
+
+constexpr ArithmeticRow kArithmetic[] = {
+    {"i32-add", '+', 2, 3, "5", "범위 안의 덧셈"},
+    {"i32-add-overflow", '+', kMax, 1, "5:6: [E_RUNTIME] i32 overflow in `+`", "최댓값 + 1은 감싸지 않고 E_RUNTIME이다"},
+    {"i32-sub-overflow", '-', kMin, 1, "5:6: [E_RUNTIME] i32 overflow in `-`", "최솟값 - 1도 넘침이다"},
+    {"i32-mul-overflow", '*', 65536, 32768, "5:6: [E_RUNTIME] i32 overflow in `*`", "2^16 × 2^15 = 2^31은 넘친다"},
+    {"i32-mul-min", '*', -65536, 32768, "-2147483648", "-2^31은 표현할 수 있다"},
+    {"i32-div-truncates", '/', 7, -2, "-3", "나눗셈은 0 쪽으로 버린다"},
+    {"i32-div-zero", '/', 1, 0, "5:6: [E_RUNTIME] i32 division by zero", "0으로 나누면 E_RUNTIME이다"},
+    {"i32-div-min-by-minus-one", '/', kMin, -1, "5:6: [E_RUNTIME] i32 overflow in `/`", "최솟값 / -1은 `/` 넘침이다"},
+    {"i32-unsupported-op", '%', 7, 2, "exception: eval_i32: unsupported operator '%'",
+     "지원하지 않는 연산자는 진단이 아니라 내부 오류(logic_error)다"},
+};
+
+void test_i32() {
+    Table table("i32", kI32Basis);
+    for (const DecimalRow& row : kDecimals)
+        table.check(row.id, row.pins, yes(row.expected), yes(salus::is_decimal_integer(row.input)));
+    for (const LiteralRow& row : kLiterals)
+        table.check(row.id, row.pins, row.expected, attempt([&] {
+                        return std::to_string(salus::parse_i32_literal(row.digits, row.negative, {4, 9, 0}));
+                    }));
+    for (const ArithmeticRow& row : kArithmetic)
+        table.check(row.id, row.pins, row.expected, attempt([&] {
+                        return std::to_string(salus::eval_i32(row.op, row.left, row.right, {5, 6, 0}));
+                    }));
+    const auto range = [](const salus::I32Range& r) { return r.text() + " count " + std::to_string(r.count()); };
+    table.check("range-exclusive", "a..b는 b를 빼고 센다", "1..5 count 4", range(salus::I32Range::bounded(1, 5, false)));
+    table.check("range-inclusive", "a..=b는 b를 포함한다", "1..=5 count 5", range(salus::I32Range::bounded(1, 5, true)));
+    table.check("range-empty", "역순 범위의 개수는 0이다", "5..1 count 0", range(salus::I32Range::bounded(5, 1, false)));
+    table.check("range-inclusive-max", "끝이 INT32_MAX인 포함 범위도 배타적 끝 2^31을 넓은 정수로 보관한다",
+                "2147483646..=2147483647 count 2 past 2147483648", [] {
+                    const auto r = salus::I32Range::bounded(kMax - 1, kMax, true);
+                    return r.text() + " count " + std::to_string(r.count()) + " past " + std::to_string(r.past);
+                }());
+}
+
+// ── 감사 줄·줄 읽기·UTF-8·text:: ───────────────────────────────────────────
+
+struct EscapeRow {
+    const char* id;
+    std::string_view input;
+    std::string_view expected;
+    const char* pins;
+};
+
+constexpr EscapeRow kAudit[] = {
+    {"audit-plain", "dose", "audit:dose\n", "평범한 라벨은 그대로 쓰고 LF로 끝낸다"},
+    {"audit-backslash", "a\\b", "audit:a\\\\b\n", "역슬래시는 두 번 쓴다"},
+    {"audit-controls", "a\nb\tc\x7f", "audit:a\\u000ab\\u0009c\\u007f\n", "제어 문자와 DEL은 \\u00XX로 쓴다(한 줄 유지)"},
+    {"audit-nul", "a\0b"sv, "audit:a\\u0000b\n", "NUL도 이스케이프한다"},
+    {"audit-unicode-breaks", "x\xc2\x85y\xe2\x80\xa8z\xe2\x80\xa9", "audit:x\\u0085y\\u2028z\\u2029\n",
+     "U+0085·U+2028·U+2029는 줄 끝으로 읽히지 않게 \\u로 쓴다"},
+    {"audit-korean-quote", "투여 \"완료\"", "audit:투여 \"완료\"\n", "한글과 큰따옴표는 그대로 둔다"},
+    {"audit-invalid-utf8", "\xff", "audit:\xff\n", "잘못된 UTF-8 바이트는 손대지 않는다"},
+};
+
+struct LinesRow {
+    const char* id;
+    std::string_view input;
+    const char* expected;  // 줄마다 ok|bad:"내용", 마지막은 EOF에서의 결과
+    const char* pins;
+};
+
+constexpr LinesRow kLines[] = {
+    {"line-crlf", "ACK\r\nB", "ok:\"ACK\\r\\n\" ok:\"B\" ok:\"\"",
+     "CRLF의 CR을 보존하고, 마지막 줄은 LF 없이, 그 뒤 EOF는 빈 문자열(성공)이다"},
+    {"line-blank", "\n\n", "ok:\"\\n\" ok:\"\\n\" ok:\"\"", "빈 줄은 \"\\n\"이다"},
+    {"line-lone-cr", "a\rb\n", "ok:\"a\\rb\\n\" ok:\"\"", "CR 단독은 줄 끝이 아니다"},
+    {"line-invalid-utf8", "\xff\nok\n", "bad:\"\\xff\\n\" ok:\"ok\\n\" ok:\"\"",
+     "잘못된 UTF-8 줄은 실패로 알리되 다음 줄은 계속 읽을 수 있다"},
+    {"line-empty-input", "", "ok:\"\"", "빈 입력의 첫 읽기는 EOF의 빈 문자열이다"},
+};
+
+std::string read_lines(std::string_view input) {
+    std::istringstream stream{std::string(input)};
+    std::string out, line;
+    for (int i = 0; i < 8; ++i) {
+        const bool ok = salus::read_text_line(stream, line);
+        if (!out.empty()) out += ' ';
+        out += (ok ? "ok:" : "bad:") + show(line);
+        if (line.empty()) break;
+    }
+    return out;
+}
+
+struct Utf8Row {
+    const char* id;
+    std::string_view input;
+    bool expected;
+    const char* pins;
+};
+
+constexpr Utf8Row kUtf8[] = {
+    {"utf8-empty", "", true, "빈 문자열은 유효하다"},
+    {"utf8-korean-emoji", "한😀", true, "3바이트·4바이트 스칼라"},
+    {"utf8-nul", "\0"sv, true, "NUL은 유효한 스칼라다"},
+    {"utf8-min-3byte", "\xe0\xa0\x80", true, "U+0800은 3바이트 최소값이다"},
+    {"utf8-max-scalar", "\xf4\x8f\xbf\xbf", true, "U+10FFFF는 유효하다"},
+    {"utf8-overlong-2byte", "\xc0\x80", false, "과대 길이 2바이트(C0)를 거부한다"},
+    {"utf8-overlong-3byte", "\xe0\x9f\xbf", false, "과대 길이 3바이트를 거부한다"},
+    {"utf8-surrogate", "\xed\xa0\x80", false, "서로게이트 U+D800을 거부한다"},
+    {"utf8-beyond-max", "\xf4\x90\x80\x80", false, "U+10FFFF를 넘는 값을 거부한다"},
+    {"utf8-truncated", "a\xe2\x82", false, "잘린 시퀀스를 거부한다"},
+    {"utf8-lone-continuation", "\x80", false, "후속 바이트 단독을 거부한다"},
+    {"utf8-ff", "\xff", false, "0xFF는 어떤 시퀀스도 시작하지 않는다"},
+};
+
+void test_scalar_text() {
+    Table table("scalar_text", kAuditBasis);
+    for (const EscapeRow& row : kAudit) table.check(row.id, row.pins, row.expected, salus::audit_line(row.input));
+    for (const LinesRow& row : kLines)
+        table.check(row.id, row.pins, row.expected, read_lines(row.input), kReadLineBasis);
+    for (const Utf8Row& row : kUtf8)
+        table.check(row.id, row.pins, yes(row.expected), yes(salus::valid_utf8(row.input)), kUtf8Basis);
+}
+
+constexpr Probe kTextFunctions[] = {
+    {"field-first", [] { return std::string(salus::text_field("a,b,,c", ",", 0)); }, "a", "0번 필드", kTextBasis},
+    {"field-empty-middle", [] { return std::string(salus::text_field("a,b,,c", ",", 2)); }, "", "빈 필드를 보존한다", kTextBasis},
+    {"field-last", [] { return std::string(salus::text_field("a,b,,c", ",", 3)); }, "c", "마지막 필드", kTextBasis},
+    {"field-trailing-empty", [] { return std::string(salus::text_field("a,", ",", 1)) + "|"; }, "|",
+     "구분자로 끝나면 마지막 빈 필드가 있다", kTextBasis},
+    {"field-out-of-range", [] { return std::string(salus::text_field("a,b", ",", 2)) + "|"; }, "|",
+     "범위 밖 첨자는 빈 문자열이다", kTextBasis},
+    {"field-negative", [] { return std::string(salus::text_field("a,b", ",", -1)) + "|"; }, "|",
+     "음수 첨자는 빈 문자열이다", kTextBasis},
+    {"field-multibyte-separator", [] { return std::string(salus::text_field("k::v::w", "::", 1)); }, "v",
+     "구분자는 여러 바이트 리터럴이다", kTextBasis},
+    {"field-empty-separator", [] {
+         return std::string(salus::text_field("a,b", "", 0)) + "|" + std::string(salus::text_field("a,b", "", 1));
+     }, "a,b|", "빈 구분자에서는 원문 전체가 0번 필드 하나다", kTextBasis},
+    {"count-fields", [] { return std::to_string(salus::text_field_count("a,b,,c", ",")); }, "4", "빈 필드도 센다", kTextBasis},
+    {"count-empty-text", [] { return std::to_string(salus::text_field_count("", ",")); }, "1", "빈 원문도 필드 하나다", kTextBasis},
+    {"count-empty-separator", [] { return std::to_string(salus::text_field_count("a,b", "")); }, "1",
+     "빈 구분자는 원문 전체가 필드 하나다", kTextBasis},
+    {"count-non-overlapping", [] { return std::to_string(salus::text_field_count("aaa", "aa")); }, "2",
+     "구분자는 겹치지 않게 앞에서부터 찾는다", kTextBasis},
+    {"byte-len-korean", [] { return std::to_string(salus::text_byte_len("한a")); }, "4", "UTF-8 바이트 수다", kTextBasis},
+    {"contains-only-yes", [] { return yes(salus::text_contains_only("GATTACA", "ACGT")); }, "true",
+     "모든 스칼라가 집합에 있으면 참", kTextBasis},
+    {"contains-only-no", [] { return yes(salus::text_contains_only("GATTAXA", "ACGT")); }, "false",
+     "집합 밖 문자가 하나라도 있으면 거짓", kTextBasis},
+    {"contains-only-empty", [] { return yes(salus::text_contains_only("", "ACGT")); }, "true",
+     "허용 집합이 올바른 UTF-8이면 빈 원문은 참이다(잘못된 집합이면 빈 원문도 거짓, contains-only-empty-invalid-alphabet)", kTextBasis},
+    {"contains-only-scalars", [] { return yes(salus::text_contains_only("한한글", "글한")); }, "true",
+     "비교 단위는 바이트가 아니라 유니코드 스칼라다", kTextBasis},
+    {"contains-only-partial-bytes", [] { return yes(salus::text_contains_only("\xed\x95", "한")); }, "false",
+     "스칼라의 일부 바이트는 집합에 든 것으로 보지 않는다", kTextBasis},
+    {"contains-only-invalid-alphabet", [] { return yes(salus::text_contains_only("a", "a\xff")); }, "false",
+     "허용 집합이 잘못된 UTF-8이면 항상 거짓이다", kTextBasis},
+    {"contains-only-empty-invalid-alphabet", [] { return yes(salus::text_contains_only("", "\xff")); }, "false",
+     "집합 검사가 원문보다 먼저라 빈 원문도 잘못된 UTF-8 집합에서는 거짓이다", kTextBasis},
+};
+
+// ── 단위 ────────────────────────────────────────────────────────────────────
+
+constexpr Position kUnitPos{3, 7, 0};
+
+struct UnitRow {
+    const char* id;
+    std::string_view input;
+    const char* expected;  // 성공이면 unit_text, 실패면 진단
+    const char* pins;
+};
+
+constexpr UnitRow kUnits[] = {
+    {"unit-empty", "", "1", "빈 단위는 무차원 1이다"},
+    {"unit-mass", "mg", "mg", "단일 기호"},
+    {"unit-left-to-right", "mg/kg/h", "mg/kg/h", "연산은 왼쪽에서 오른쪽이며 mg/kg/h = mg·kg⁻¹·h⁻¹이다"},
+    {"unit-leading-slash", "/h", "1/h", "앞의 '/'는 역수이고 분자가 없으면 1로 쓴다"},
+    {"unit-canonical-order", "s.ms/h", "ms.s/h", "unit_text는 %, 질량, 길이·부피, 온도, 시간 순서이며 같은 차원은 표 순서다"},
+    {"unit-mass-order", "kg.g.mg", "mg.g.kg", "질량은 ug, mg, g, kg 순서로 다시 쓴다"},
+    {"unit-repeated-denominator", "kg.m/s/s", "kg.m/s/s", "음의 거듭제곱은 기호마다 /를 붙인다"},
+    {"unit-cancel-same-spelling", "g/g", "1", "같은 철자만 상쇄하고 모두 상쇄되면 1이다"},
+    {"unit-no-cross-cancel", "mg/g", "mg/g", "철자가 다르면(mg와 g) 상쇄하지 않는다"},
+    {"unit-factor-one", "1/s", "1/s", "인수 1은 아무것도 더하지 않는다"},
+    {"unit-blanks", "  mg  ", "mg", "앞뒤 공백·탭을 건너뛴다"},
+    {"unit-percent", "%", "%", "%는 무차원 기호다"},
+    {"unit-bracketed", "[degR]/h", "[degR]/h", "대괄호 기호는 대괄호를 유지한다"},
+    {"unit-celsius-point", "Cel", "Cel", "온도 점 Cel은 단독으로 쓸 수 있다"},
+    {"unit-point-compound", "Cel/h",
+     "3:7: [E_UNIT] temperature point 'Cel' cannot be part of the compound unit 'Cel/h' (not even with a leading '/', "
+     "a factor '1' or factors that would cancel); Cel and [degF] are positions on an offset scale, so write f64[Cel] "
+     "on its own, and use the ratio units K or [degR] for differences, rates and products (e.g. [degR]/h)",
+     "온도 점은 복합 단위에 들어갈 수 없다"},
+    {"unit-point-cancelling", "Cel/Cel",
+     "3:7: [E_UNIT] temperature point 'Cel' cannot be part of the compound unit 'Cel/Cel' (not even with a leading '/', "
+     "a factor '1' or factors that would cancel); Cel and [degF] are positions on an offset scale, so write f64[Cel] "
+     "on its own, and use the ratio units K or [degR] for differences, rates and products (e.g. [degR]/h)",
+     "상쇄되는 Cel/Cel도 상쇄 전에 거부한다"},
+    {"unit-exponent", "mg^2",
+     "3:7: [E_UNIT] exponents are not supported at character 3 of unit 'mg^2'; write repeated factors instead, "
+     "e.g. m.m for m^2; expected '.' or '/' between unit symbols",
+     "지수 표기는 아직 받지 않으며 단위 안의 위치를 1부터 센 문자 번호로 알린다"},
+    {"unit-parentheses", "mg/(kg.h)",
+     "3:7: [E_UNIT] parentheses are not supported at character 4 of unit 'mg/(kg.h)'; units are read left to right, "
+     "e.g. mg/kg/h; expected a unit symbol (1, %, ug, mg, g, kg, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR])",
+     "괄호는 받지 않는다(기호 자리에서 만난 경우)"},
+    {"unit-hint-ml", "ml", "3:7: [E_UNIT] unknown unit symbol 'ml' at character 1 of unit 'ml'; did you mean 'mL'?",
+     "흔한 대소문자 혼동은 바른 기호를 제안한다"},
+    {"unit-hint-micro", "\xc2\xb5g", "3:7: [E_UNIT] unknown unit symbol '??g' at character 1 of unit '??g'; did you mean 'ug'?",
+     "비ASCII 철자도 제안을 받고, 메시지 안의 비ASCII 바이트는 '?'로 바꾼다"},
+    {"unit-unknown", "x",
+     "3:7: [E_UNIT] unknown unit symbol 'x' at character 1 of unit 'x'; supported symbols are 1, %, ug, mg, g, kg, ms, "
+     "s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR]",
+     "제안이 없으면 지원 기호 목록을 보인다"},
+    {"unit-numeric-factor", "12",
+     "3:7: [E_UNIT] numeric factor '12' at character 1 of unit '12' is not allowed in a unit; only '1' may appear, "
+     "put scale factors in the value instead",
+     "1이 아닌 숫자 인수는 값에 넣어야 한다"},
+    {"unit-missing-operator", "mg kg",
+     "3:7: [E_UNIT] missing operator at character 4 of unit 'mg kg'; separate unit symbols with '.' to multiply or "
+     "'/' to divide, e.g. mg/kg/h",
+     "공백만으로는 곱하지 않는다"},
+    {"unit-trailing-operator", "mg/",
+     "3:7: [E_UNIT] unit 'mg/' ends with an operator; add a unit symbol after it or remove the trailing operator",
+     "끝의 연산자"},
+    {"unit-bracket-space", "[deg F]",
+     "3:7: [E_UNIT] whitespace is not allowed inside the bracketed unit symbol at character 1 of unit '[deg F]'; "
+     "write it exactly, e.g. [degF]",
+     "대괄호 기호 안에는 공백을 쓸 수 없다"},
+    {"unit-bracket-unterminated", "[degF",
+     "3:7: [E_UNIT] unterminated bracketed unit symbol at character 1 of unit '[degF'; close it with ']', e.g. [degF]",
+     "닫히지 않은 대괄호"},
+    {"unit-bracket-empty", "[]",
+     "3:7: [E_UNIT] empty bracketed unit symbol '[]' at character 1 of unit '[]'; write a symbol such as [degF] or [degR]",
+     "빈 대괄호"},
+};
+
+std::string unit_or_error(std::string_view text) {
+    return attempt([&] {
+        const salus::Unit unit = salus::parse_unit(text, kUnitPos);
+        const std::string spelled = salus::unit_text(unit);
+        // unit_text는 parse_unit으로 원래 단위로 돌아와야 한다(units.cpp:36).
+        return salus::parse_unit(spelled, kUnitPos) == unit ? spelled : spelled + " (unit_text 왕복 불일치)";
+    });
+}
+
+struct ConversionRow {
+    const char* id;
+    const char* from;
+    const char* to;
+    bool from_absolute;
+    double value;
+    const char* expected;  // scale·offset·변환값은 format_number(최단 왕복)로 쓴다
+    const char* pins;
+};
+
+constexpr ConversionRow kConversions[] = {
+    {"conv-mg-g", "mg", "g", false, 250, "scale 0.001 offset 0 value 0.25", "배율 단위는 x×c 한 번이다"},
+    {"conv-g-mg", "g", "mg", false, 0.25, "scale 1000 offset 0 value 250", "역방향 배율"},
+    {"conv-h-s", "h", "s", false, 1.5, "scale 3600 offset 0 value 5400", "시간 배율(3600 = 2^4·3^2·5^2)"},
+    {"conv-rate", "mL/h", "L/h", false, 500, "scale 0.001 offset 0 value 0.5", "복합 단위도 차원이 같으면 환산한다"},
+    {"conv-same-scale", "ug/mL", "mg/L", false, 3, "scale 1 offset 0 value 3", "배율이 정확히 1인 환산"},
+    {"conv-percent", "%", "1", false, 50, "scale 0.01 offset 0 value 0.5", "%는 1/100이다"},
+    {"conv-cel-k", "Cel", "K", false, 37, "scale 1 offset 273.15 value 310.15", "Cel→K는 c=1이라 덧셈만 한다"},
+    {"conv-degf-cel", "[degF]", "Cel", false, 100,
+     "scale 0.5555555555555556 offset -17.77777777777778 value 37.77777777777778",
+     "[degF]→Cel은 c=5/9, d=−160/9를 각각 반올림하고 곱한 뒤 더한다(FMA 없음)"},
+    {"conv-cel-degf", "Cel", "[degF]", false, 37, "scale 1.8 offset 32 value 98.60000000000001",
+     "Cel→[degF]의 곱 반올림이 결과에 드러난다"},
+    {"conv-k-cel-as", "K", "Cel", false, 310,
+     "9:4: [E_UNIT] cannot convert the ratio quantity f64[K] to the temperature point f64[Cel] with 'as': a ratio "
+     "temperature is not a position on an offset scale; to read it as an absolute temperature use the explicit "
+     "constructor Cel::from_absolute(value)",
+     "비율 온도 → 점 온도는 as로 하지 않는다"},
+    {"conv-k-cel-absolute", "K", "Cel", true, 310.15, "scale 1 offset -273.15 value 37",
+     "Cel::from_absolute는 절대 온도를 점으로 읽는다"},
+    {"conv-degr-degf-absolute", "[degR]", "[degF]", true, 0, "scale 1 offset -459.67 value -459.67",
+     "DegF::from_absolute의 원점 이동"},
+    {"conv-absolute-from-point", "Cel", "[degF]", true, 1,
+     "9:4: [E_UNIT] DegF::from_absolute expects an absolute (ratio) temperature such as f64[K] or f64[[degR]], but "
+     "f64[Cel] is already a temperature point; convert between points with 'as f64[[degF]]'",
+     "from_absolute의 원본이 이미 점이면 거부한다"},
+    {"conv-absolute-to-ratio", "K", "mg", true, 1,
+     "9:4: [E_UNIT] from_absolute converts an absolute temperature to a temperature point, but the target f64[mg] is "
+     "not a point; the target must be f64[Cel] (Cel::from_absolute) or f64[[degF]] (DegF::from_absolute)",
+     "from_absolute의 대상은 점이어야 한다"},
+    {"conv-dimension-mismatch", "mg", "s", false, 1,
+     "9:4: [E_UNIT] cannot convert f64[mg] (mass) to f64[s] (time): the units measure different quantities; convert "
+     "only between compatible units (e.g. mg to g, mL/h to L/h) or multiply/divide by a quantity carrying the missing units",
+     "차원이 다르면 거부하고 두 차원을 이름으로 알린다"},
+    {"conv-extreme-scale",
+     "m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m",
+     "mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm", false, 1,
+     "9:4: [E_UNIT] conversion from f64[m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m.m] to "
+     "f64[mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm.mm] has a scale "
+     "factor too extreme to compute as a single correctly rounded ratio; simplify the units (cancel repeated factors or "
+     "use closer prefixes)",
+     "배율 10^96은 53비트 분자로 정확히 반올림할 수 없어 거부한다"},
+};
+
+void test_units() {
+    Table table("units", kUnitBasis);
+    for (const UnitRow& row : kUnits) table.check(row.id, row.pins, row.expected, unit_or_error(row.input));
+    for (const ConversionRow& row : kConversions)
+        table.check(row.id, row.pins, row.expected, attempt([&] {
+                        const auto c = salus::unit_conversion(salus::parse_unit(row.from, {}), salus::parse_unit(row.to, {}),
+                                                              {9, 4, 0}, row.from_absolute);
+                        return "scale " + salus::format_number(c.scale) + " offset " + salus::format_number(c.offset) +
+                               " value " + salus::format_number(salus::convert_unit_value(row.value, c.scale, c.offset));
+                    }), kConversionBasis);
+    const auto combine = [](const char* left, const char* right, bool divide) {
+        return attempt([&] {
+            return salus::unit_text(salus::combine_units(salus::parse_unit(left, {}), salus::parse_unit(right, {}), divide,
+                                                         {8, 2, 0}));
+        });
+    };
+    table.check("combine-divide", "mg ÷ (kg/h) = mg·h/kg", "mg.h/kg", combine("mg", "kg/h", true));
+    table.check("combine-cancel", "(mg/h) × h는 h를 상쇄한다", "mg", combine("mg/h", "h", false));
+    // 한도 사례는 같은 기호를 n번 이은 표기로 만든다: repeat("s", 3) == "s.s.s".
+    const auto repeat = [](std::string_view symbol, int count) {
+        std::string out(symbol);
+        for (int i = 1; i < count; ++i) out += "." + std::string(symbol);
+        return out;
+    };
+    table.check("unit-64-factors", "인수는 64개까지 받는다", "1", unit_or_error(repeat("1", 64)));
+    table.check("unit-65-factors", "65번째 인수에서 거부하고 메시지의 단위 표기는 24바이트 뒤를 ...로 줄인다",
+                "3:7: [E_UNIT] unit '1.1.1.1.1.1.1.1.1.1.1.1....' has more than 64 factors; simplify the unit",
+                unit_or_error(repeat("1", 65)));
+    table.check("unit-text-length", "단위 표기는 256바이트까지다",
+                "3:7: [E_UNIT] unit text is 257 characters long, exceeding the limit of 256; use a simpler unit",
+                unit_or_error(std::string(257, ' ')));
+    table.check("combine-exponent-limit", "지수는 ±64까지이며 곱으로 65가 되면 연산 위치에서 거부한다",
+                "8:2: [E_UNIT] unit exponent of 's' would reach 65, beyond the supported range of +/-64; simplify the unit "
+                "expression",
+                combine(repeat("s", 64).c_str(), "s", false));
+    table.check("combine-point", "온도 점은 곱하거나 나눌 수 없고 위치는 연산 위치다",
+                "8:2: [E_UNIT] cannot multiply or divide a temperature point; use K or [degR] for differences and rates",
+                combine("Cel", "s", false));
+    const auto kind = [](const char* text) {
+        const salus::Unit unit = salus::parse_unit(text, {});
+        return yes(salus::is_affine_unit(unit)) + " " + salus::unit_text(salus::difference_unit(unit));
+    };
+    table.check("affine-cel", "Cel은 점이고 차이 단위는 K다", "true K", kind("Cel"));
+    table.check("affine-degf", "[degF]는 점이고 차이 단위는 [degR]다", "true [degR]", kind("[degF]"));
+    table.check("affine-k", "K는 비율 단위이고 차이 단위는 그대로다", "false K", kind("K"));
+}
+
+// ── 스케줄 경로 ─────────────────────────────────────────────────────────────
+
+struct PathRow {
+    const char* id;
+    std::string_view input;
+    const char* expected;  // 받으면 format_schedule_path로 다시 쓴 토큰, 거부하면 "rejected"
+    const char* pins;
+};
+
+constexpr PathRow kPaths[] = {
+    {"path-empty", "v1", "v1", "결정이 없는 경로"},
+    {"path-one", "v1.0/2", "v1.0/2", "결정 하나"},
+    {"path-doc-example", "v1.0/2.0/3.0/3.1/2.1/2.2/2.2/2", "v1.0/2.0/3.0/3.1/2.1/2.2/2.2/2",
+     "docs/usage.md:1115의 경로가 그대로 왕복한다"},
+    {"path-task-beyond-width", "v1.5/2", "v1.5/2", "TASK는 순번이 아니라 태스크 id라 WIDTH보다 클 수 있다"},
+    {"path-max-u64", "v1.18446744073709551615/18446744073709551615", "v1.18446744073709551615/18446744073709551615",
+     "uint64 최댓값까지 받는다"},
+    {"path-overflow", "v1.18446744073709551616/2", "rejected", "uint64를 넘으면 거부한다"},
+    {"path-empty-text", "", "rejected", "빈 토큰"},
+    {"path-version", "v2.0/2", "rejected", "판은 v1만 받는다"},
+    {"path-uppercase", "V1.0/2", "rejected", "판 표지는 소문자다"},
+    {"path-dangling-dot", "v1.", "rejected", "점 뒤에 결정이 없다"},
+    {"path-missing-width", "v1.0", "rejected", "WIDTH가 없다"},
+    {"path-empty-width", "v1.0/", "rejected", "빈 WIDTH"},
+    {"path-width-one", "v1.0/1", "rejected", "경합 결정은 WIDTH 2 이상이다"},
+    {"path-leading-zero-task", "v1.01/2", "rejected", "선행 0은 정규형이 아니다"},
+    {"path-leading-zero-width", "v1.0/02", "rejected", "WIDTH의 선행 0도 거부한다"},
+    {"path-sign", "v1.+1/2", "rejected", "부호를 받지 않는다"},
+    {"path-trailing-dot", "v1.0/2.", "rejected", "끝의 점"},
+    {"path-double-dot", "v1..0/2", "rejected", "연속한 점"},
+    {"path-space", "v1.0/2 ", "rejected", "공백을 받지 않는다"},
+};
+
+struct ExploreRow {
+    const char* id;
+    const char* prefix;
+    std::size_t depth;
+    const char* ready;     // 결정마다 ready 집합을 ';'로, 집합 안의 id를 ','로 나눈다
+    const char* expected;  // 고른 id들, 다음 경로, depth 초과 여부, finish 결과
+    const char* pins;
+};
+
+constexpr ExploreRow kExplore[] = {
+    {"explore-first", "v1", 2, "0,1;0,1,2", "chose 0,0 next v1.0/2.1/3 limited false finish ok",
+     "prefix가 없으면 가장 작은 id를 고르고, 다음 경로는 가장 깊은 결정의 다음 형제다"},
+    {"explore-backtrack", "v1.0/2.2/3", 2, "0,1;0,1,2", "chose 0,2 next v1.1/2 limited false finish ok",
+     "가장 깊은 결정에 형제가 없으면 한 단계 위의 다음 형제로 간다"},
+    {"explore-done", "v1.1/2.2/3", 2, "0,1;0,1,2", "chose 1,2 next none limited false finish ok",
+     "모든 결정이 마지막 대안이면 탐색이 끝난다"},
+    {"explore-depth-limit", "v1", 1, "0,1;0,1", "chose 0,0 next v1.1/2 limited true finish ok",
+     "depth를 넘은 결정은 추적하지 않고 depth_limited를 세운다"},
+    {"explore-width-mismatch", "v1.0/3", 2, "0,1", "chose ScheduleMismatch: schedule prefix width does not match the number "
+     "of ready tasks", "prefix의 WIDTH와 실제 ready 수가 다르면 재생을 거부한다"},
+    {"explore-task-not-ready", "v1.5/2", 2, "0,1", "chose ScheduleMismatch: schedule prefix task is not among the ready tasks",
+     "prefix의 태스크가 ready에 없으면 거부한다"},
+    {"explore-unfinished", "v1.0/2.0/2", 2, "0,1", "chose 0 next v1.1/2 limited false finish ScheduleMismatch: schedule run "
+     "finished before consuming the whole prefix", "prefix를 다 쓰기 전에 끝나면 finish가 거부한다"},
+    {"explore-unsorted", "v1", 2, "1,0", "chose invalid_argument: ready tasks must be at least two unique ids in ascending order",
+     "ready는 오름차순·중복 없음·2개 이상이어야 한다"},
+};
+
+std::string explore(const ExploreRow& row) {
+    const auto prefix = salus::coop::parse_schedule_path(row.prefix);
+    if (!prefix) return "표의 prefix가 정규형이 아니다";
+    salus::coop::ScheduleRun run(*prefix, row.depth);
+    std::string chose;
+    std::string_view rest = row.ready;
+    while (!rest.empty()) {
+        const auto end = rest.find(';');
+        std::string_view set = rest.substr(0, end);
+        rest = end == rest.npos ? std::string_view{} : rest.substr(end + 1);
+        std::vector<std::uint64_t> ready;
+        while (!set.empty()) {
+            const auto comma = set.find(',');
+            ready.push_back(std::stoull(std::string(set.substr(0, comma))));
+            set = comma == set.npos ? std::string_view{} : set.substr(comma + 1);
+        }
+        const std::string pick = attempt([&] { return std::to_string(run.choose(ready)); });
+        if (!chose.empty()) chose += ',';
+        chose += pick;
+        if (pick.find(':') != std::string::npos) return "chose " + chose;
+    }
+    const auto next = run.next_path();
+    const std::string finish = attempt([&] {
+        run.finish();
+        return std::string("ok");
+    });
+    return "chose " + chose + " next " + (next ? salus::coop::format_schedule_path(*next) : "none") + " limited " +
+           yes(run.depth_limited()) + " finish " + finish;
+}
+
+void test_schedule_path() {
+    Table table("schedule_path", kScheduleBasis);
+    for (const PathRow& row : kPaths) {
+        const auto path = salus::coop::parse_schedule_path(row.input);
+        table.check(row.id, row.pins, row.expected, path ? salus::coop::format_schedule_path(*path) : "rejected");
+    }
+    for (const ExploreRow& row : kExplore) table.check(row.id, row.pins, row.expected, explore(row), kExploreBasis);
+}
+
+// ── 실행 지문 ───────────────────────────────────────────────────────────────
+
+// 기대값은 컴파일러가 아니라 Python hashlib.sha256으로 따로 구한 값이다.
+constexpr const char* kEmptyDigest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+constexpr const char* kModuleDigest = "53ad168cc4273845b0f291bcf75f8df12117ff3c063a99ae3aa4e6c797937c8e";  // "module m;\n"
+
+std::string module_digest(std::vector<std::string> texts, std::vector<std::string> modules) {
+    std::vector<salus::modules::File> files;
+    for (std::size_t i = 0; i < texts.size(); ++i) files.push_back({"p" + std::to_string(i), texts[i], modules[i]});
+    return salus::modules::digest(files);
+}
+
+constexpr Probe kFingerprints[] = {
+    {"fp-source-empty", [] { return salus::replay::source_digest(""); }, kEmptyDigest,
+     "소스 지문은 원래 바이트의 SHA-256 소문자 16진 64자리다", kFingerprintBasis},
+    {"fp-source-module", [] { return salus::replay::source_digest("module m;\n"); }, kModuleDigest,
+     "같은 바이트는 언제나 같은 지문이다", kFingerprintBasis},
+    {"fp-source-repeat", [] {
+         return yes(salus::replay::source_digest("module m;\n") == salus::replay::source_digest("module m;\n"));
+     }, "true", "같은 입력으로 두 번 불러도 같다(결정성)", kFingerprintBasis},
+    {"fp-input-empty", [] { return salus::replay::input_digest(kEmptyDigest, ""); },
+     "cbfefeba78de4fbebedff04b75607d6ea31b4feb1bec3f0a550e524b172382a8",
+     "입력 지문은 SHA-256(\"salus-replay-input-v1\\n\" + 소스 지문 + 입력)이다", kFingerprintBasis},
+    {"fp-input-crlf", [] { return salus::replay::input_digest(kModuleDigest, "ACK\r\n"); },
+     "17b3482810af03e21bcecb1015b2f05ade13d392111d359c9f300d87775eb4a5", "CRLF 입력의 지문", kFingerprintBasis},
+    {"fp-input-lf", [] { return salus::replay::input_digest(kModuleDigest, "ACK\n"); },
+     "6c8c03fa56c4a252fbb641e6241a512e1cfe7df97441eb472afd0956861b0608",
+     "CR 하나만 달라도 입력 지문이 다르다(CRLF를 해시에 반영)", kFingerprintBasis},
+    {"fp-encode", [] { return salus::replay::Fingerprint{kEmptyDigest, kModuleDigest}.encode(); },
+     "v1.e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855."
+     "53ad168cc4273845b0f291bcf75f8df12117ff3c063a99ae3aa4e6c797937c8e",
+     "식별값 토큰은 v1.소스.입력이다", kFingerprintBasis},
+    {"fp-parse-roundtrip", [] {
+         const auto text = salus::replay::Fingerprint{kModuleDigest, kEmptyDigest}.encode();
+         const auto back = salus::replay::Fingerprint::parse(text);
+         return back ? back->source + "|" + back->input : std::string("rejected");
+     }, "53ad168cc4273845b0f291bcf75f8df12117ff3c063a99ae3aa4e6c797937c8e|"
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+     "encode한 토큰은 parse로 같은 두 다이제스트가 된다", kFingerprintBasis},
+    {"fp-parse-rejects", [] {
+         const std::string good = salus::replay::Fingerprint{kModuleDigest, kEmptyDigest}.encode();
+         std::string upper = good, version = good, separator = good;
+         upper[3] = 'E';
+         version[1] = '2';
+         separator[67] = '-';
+         std::string out;
+         for (const std::string& text : {upper, version, separator, good.substr(0, 131), good + "0"})
+             out += salus::replay::Fingerprint::parse(text) ? 'a' : 'r';
+         return out;
+     }, "rrrrr", "대문자 16진, 다른 판, 다른 구분자, 짧거나 긴 토큰은 모두 거부한다", kFingerprintBasis},
+    {"fp-is-digest", [] {
+         std::string out;
+         for (std::string_view text : {std::string_view(kEmptyDigest), std::string_view(kEmptyDigest).substr(1),
+                                       "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"sv,
+                                       "g3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"sv})
+             out += salus::replay::is_digest(text) ? 'y' : 'n';
+         return out;
+     }, "ynnn", "다이제스트는 소문자 16진 정확히 64자리다", kFingerprintBasis},
+    {"fp-modules-single", [] { return module_digest({"module m;\n"}, {""}); }, kModuleDigest,
+     "파일이 하나면 연결 지문은 source_digest와 같다(modules.hpp:49)", kFingerprintBasis},
+    {"fp-modules-framed", [] { return module_digest({"abc", "d"}, {"", "lib.a"}); },
+     "e3fefddc18d154687c8d5d0e0fc0e455edca15364ad1be13278d812af1a59269",
+     "여러 파일은 SHA-256(\"salus-linked-sources-v1\\n\" + 길이:내용…)이고 경로·모듈 이름은 넣지 않는다",
+     kFingerprintBasis},
+    {"fp-modules-boundary", [] { return module_digest({"ab", "cd"}, {"", "lib.a"}); },
+     "45011b27cb97b06a460bcc167368e396794c57c53a9af8b473a8fa589314f91b",
+     "이어 붙인 바이트가 같아도 파일 경계가 다르면 다른 지문이다", kFingerprintBasis},
+};
+
+// ── 프로젝트 매니페스트 ───────────────────────────────────────────────────
+
+struct ManifestRow {
+    const char* id;
+    std::string_view source;
+    const char* expected;
+    const char* pins;
+};
+
+constexpr ManifestRow kManifests[] = {
+    {"proj-entry-only", "entry \"src/app.sal\";\n", "entry=src/app.sal checks=src/app.sal requirements=-",
+     "checks를 생략하면 entry를 쓰고 경로는 해석하지 않는다"},
+    {"proj-all-keys-any-order", "\xef\xbb\xbf// 설명\nrequirements \"req.txt\"; /* 블록 */ checks \"tests\"; entry \"a.sal\";\n",
+     "entry=a.sal checks=tests requirements=req.txt", "BOM·주석을 소스 렉서와 같이 건너뛰고 지시어 순서는 자유다"},
+    {"proj-unicode-escape", "entry \"한 글.sal\"; checks \"t\\u{1F600}\";\n", "entry=한 글.sal checks=t😀 requirements=-",
+     "공백·한글 경로와 문자열 이스케이프를 소스와 같이 디코딩한다"},
+    {"proj-missing-entry", "checks \"t\";\n",
+     "2:1: [E_PROJECT] missing required manifest key 'entry'; add entry \"main.sal\";", "entry는 필수이고 위치는 입력 끝이다"},
+    {"proj-empty", "", "1:1: [E_PROJECT] missing required manifest key 'entry'; add entry \"main.sal\";",
+     "빈 매니페스트"},
+    {"proj-duplicate", "entry \"a.sal\"; entry \"b.sal\";\n",
+     "1:16: [E_PROJECT] duplicate manifest key 'entry'; each key may appear only once", "같은 지시어를 두 번 쓰면 두 번째 위치에서 거부한다"},
+    {"proj-entry-extension", "entry \"a.txt\";\n", "1:7: [E_PROJECT] the 'entry' path must name a '.sal' source file",
+     "entry는 .sal 파일이다"},
+    {"proj-entry-uppercase-extension", "entry \"a.SAL\";\n",
+     "1:7: [E_PROJECT] the 'entry' path must name a '.sal' source file", "확장자는 대소문자를 구분한다"},
+    {"proj-entry-dotfile", "entry \".sal\";\n", "1:7: [E_PROJECT] the 'entry' path must name a '.sal' source file",
+     "\".sal\"은 확장자가 아니라 숨김 파일 이름이다"},
+    {"proj-empty-path", "entry \"\";\n", "1:7: [E_PROJECT] the 'entry' path is empty", "빈 경로"},
+    {"proj-nul-path", "entry \"a\\0.sal\";\n", "1:7: [E_PROJECT] the 'entry' path contains a NUL character",
+     "이스케이프로 만든 NUL을 거부한다"},
+    {"proj-unquoted", "entry a.sal;\n",
+     "1:7: [E_PROJECT] expected a double-quoted path after 'entry', found identifier 'a'", "경로는 큰따옴표 문자열이다"},
+    {"proj-missing-semicolon", "entry \"a.sal\"\n",
+     "2:1: [E_PROJECT] expected ';' after the 'entry' path, found end of input", "세미콜론이 없다"},
+    {"proj-unknown-key", "target \"a.sal\";\n",
+     "1:1: [E_PROJECT] unknown manifest key 'target'; expected 'entry', 'checks' or 'requirements'", "모르는 지시어"},
+    {"proj-not-a-key", "\"a.sal\";\n",
+     "1:1: [E_PROJECT] expected a manifest key ('entry', 'checks' or 'requirements'), found a string literal",
+     "지시어 없이 경로부터 쓴 경우"},
+    {"proj-lexer-error", "entry \"a.sal\";\nchecks \"x;\n", "2:8: [E_SYNTAX] unterminated string literal; add a closing '\"'",
+     "문자열 자체를 읽을 수 없으면 렉서의 E_SYNTAX다"},
+};
+
+std::string manifest(std::string_view source) {
+    return attempt([&] {
+        const auto m = salus::project::parse(source);
+        return "entry=" + m.entry + " checks=" + m.checks + " requirements=" + m.requirements.value_or("-");
+    });
+}
+
+// ── parse_for_check 복구 ──────────────────────────────────────────────────
+
+struct RecoveryRow {
+    const char* id;
+    std::string_view source;
+    std::size_t limit;
+    const char* expected;  // 진단을 소스 순서대로 " | "로 잇는다. 없으면 "none"
+    const char* pins;
+};
+
+constexpr RecoveryRow kRecovery[] = {
+    {"recover-valid", "module m;\nfn helper() -> i32 { 1 }\nfn main() { io::println(helper()); }\n", 10, "none",
+     "정상 소스는 진단이 없다"},
+    {"recover-next-declaration", "module m;\nfn a() { let x = ; }\nfn b() { let y = ; }\nfn main() { let z = ; }\n", 10,
+     "2:18: [E_SYNTAX] expected an expression, found ';' | 3:18: [E_SYNTAX] expected an expression, found ';' | "
+     "4:21: [E_SYNTAX] expected an expression, found ';'",
+     "선언마다 다시 시작해 세 진단을 소스 순서대로 모은다"},
+    {"recover-limit", "module m;\nfn a() { let x = ; }\nfn b() { let y = ; }\nfn main() { let z = ; }\n", 2,
+     "2:18: [E_SYNTAX] expected an expression, found ';' | 3:18: [E_SYNTAX] expected an expression, found ';'",
+     "한도에 닿으면 멈춘다"},
+    {"recover-next-statement", "module m;\nfn main() { let a = ; let b = ; io::println(1); }\n", 10,
+     "2:21: [E_SYNTAX] expected an expression, found ';' | 2:31: [E_SYNTAX] expected an expression, found ';'",
+     "한 함수 안에서도 다음 문장에서 다시 시작한다"},
+    {"recover-lexical-faults", "module m;\nimport ;\nfn main() { let a = 12abc; let b = \xc3\xa9; let c = 1.2.3; }\n", 10,
+     "2:8: [E_SYNTAX] expected import name, found ';' | 3:23: [E_SYNTAX] malformed numeric literal: unexpected character "
+     "after the number (digit separators, suffixes and hex literals are not supported; attach units as 5.0[mg]) | "
+     "3:36: [E_SYNTAX] non-ASCII character outside a string literal or comment; only ASCII identifiers and operators "
+     "are allowed | 3:50: [E_SYNTAX] malformed numeric literal: a number may contain only one decimal point",
+     "import, 숫자 나머지, UTF-8 시퀀스 전체를 건너뛰고 이어 간다(é는 한 열)"},
+    {"recover-missing-module", "fn main() { let a = ; }\n", 10,
+     "1:1: [E_SYNTAX] a Salus source file must begin with 'module <name>;', e.g. module clinic.dosing; | "
+     "1:21: [E_SYNTAX] expected an expression, found ';'",
+     "module 선언이 없어도 선언 검사를 이어 간다"},
+    {"recover-unterminated-string", "module m;\nfn main() { let s = \"abc; }\nfn b() { let x = ; }\n", 10,
+     "2:21: [E_SYNTAX] unterminated string literal; add a closing '\"'",
+     "닫히지 않은 문자열 뒤로는 토큰 경계를 정할 수 없어 멈춘다"},
+    {"recover-unterminated-comment", "module m;\nfn main() { /* open\nfn b() { let x = ; }\n", 10,
+     "2:13: [E_SYNTAX] unterminated block comment; close it with '*/'", "닫히지 않은 블록 주석 뒤에서도 멈춘다"},
+    {"recover-no-function", "module m;\n", 10,
+     "2:1: [E_SYNTAX] expected at least one function declaration ('fn name() { ... }')", "함수가 하나도 없는 모듈"},
+};
+
+std::string recover(std::string_view source, std::size_t limit) {
+    std::vector<Diagnostic> found;
+    (void)salus::parse_for_check(source, found, limit);
+    std::string out;
+    for (const Diagnostic& d : found) out += (out.empty() ? "" : " | ") + diagnostic(d);
+    return out.empty() ? "none" : out;
+}
+
+constexpr Probe kRecoveryProbes[] = {
+    {"recover-first-equals-parse", [] {
+         const std::string_view source = "module m;\nfn a() { let x = ; }\nfn main() { let y = ; }\n";
+         std::vector<Diagnostic> found;
+         (void)salus::parse_for_check(source, found, 5);
+         const std::string strict = attempt([&] {
+             (void)salus::parse(source);
+             return std::string("accepted");
+         });
+         return yes(!found.empty() && diagnostic(found.front()) == strict) + " " + strict;
+     }, "true 2:18: [E_SYNTAX] expected an expression, found ';'", "첫 진단은 parse()가 던지는 진단과 같다", kRecoveryBasis},
+    {"recover-valid-same-program", [] {
+         const std::string_view source = "module m;\nfn helper() -> i32 { 1 }\nfn main() { io::println(helper()); }\n";
+         std::vector<Diagnostic> found;
+         const salus::Program checked = salus::parse_for_check(source, found, 10);
+         const salus::Program strict = salus::parse(source);
+         if (checked.functions.empty() || strict.functions.empty()) return std::string("함수 없음");
+         return std::to_string(checked.functions.size()) + " " + std::to_string(strict.functions.size()) + " " +
+                checked.module_name + " " + yes(salus::mir::same_function_definition(checked.functions[0], strict.functions[0]));
+     }, "2 2 m true", "유효한 소스에서는 parse()와 같은 Program을 돌려준다", kRecoveryBasis},
+};
+
+// ── 식 파서 ────────────────────────────────────────────────────────────────
+
+std::string sexpr(const salus::Expr& e) {
+    using K = salus::Expr::Kind;
+    const auto list = [&](std::string head, std::size_t from = 0) {
+        for (std::size_t i = from; i < e.args.size(); ++i) head += ' ' + sexpr(e.args[i]);
+        return '(' + head + ')';
+    };
+    switch (e.kind) {
+        case K::Number: return e.text + (e.unit.empty() ? "" : '[' + e.unit + ']');
+        case K::Name:
+        case K::Boolean: return e.text;
+        case K::String: return show(e.text);
+        case K::Unary:
+        case K::Binary:
+        case K::Range: return list(e.text);
+        case K::Cast: return '(' + std::string("as ") + sexpr(e.args[0]) + ' ' + e.text + ')';
+        case K::Call: return list("call " + e.text);
+        case K::Method: return '(' + ("." + e.text) + ' ' + sexpr(e.args[0]) + list("", 1).substr(1);
+        case K::Field: return "(. " + sexpr(e.args[0]) + ' ' + e.text + ')';
+        case K::Index: return list("index");
+        default: return "<kind " + std::to_string(static_cast<int>(e.kind)) + '>';
+    }
+}
+
+struct ExprRow {
+    const char* id;
+    std::string_view source;
+    const char* expected;
+    const char* pins;
+};
+
+constexpr ExprRow kExpressions[] = {
+    {"expr-mul-before-add", "1 + 2 * 3", "(+ 1 (* 2 3))", "곱셈이 덧셈보다 먼저 묶인다"},
+    {"expr-left-assoc", "8 - 2 - 1", "(- (- 8 2) 1)",
+     "같은 우선순위의 산술 연산은 왼쪽부터 묶는다(비교·범위 연산자는 비결합이라 연쇄를 거부한다)"},
+    {"expr-and-before-or", "a || b && c", "(|| a (&& b c))", "&&가 ||보다 먼저 묶인다"},
+    {"expr-unary", "-x * !y", "(* (- x) (! y))", "단항 연산자가 이항보다 먼저 묶인다"},
+    {"expr-compare-arith", "a < b + 1", "(< a (+ b 1))", "산술이 비교보다 먼저 묶인다"},
+    {"expr-range-lowest", "0..n + 1 == m", "(.. 0 (== (+ n 1) m))", "범위는 비교보다도 낮다"},
+    {"expr-cast", "x as f64 * 2.0", "(* (as x f64) 2.0)", "as가 곱셈보다 먼저 묶인다"},
+    {"expr-units", "2.5[mg] / 1[h]", "(/ 2.5[mg] 1[h])", "숫자 바로 뒤 대괄호는 단위다"},
+    {"expr-postfix-chain", "a.b.len(1)[0]", "(index (.len (. a b) 1) 0)", "필드·메서드·첨자는 왼쪽부터 이어 붙는다"},
+    {"expr-string", "f(\"a\\tb\")", "(call f \"a\\tb\")", "문자열 리터럴은 이스케이프를 디코딩한다"},
+    {"expr-trailing-operator", "1 +", "1:4: [E_SYNTAX] expected an expression, found end of input", "피연산자가 빠진 식"},
+};
+
+// ── 편집기 경계·적중 줄·작은 판별 함수 ───────────────────────────────────
+
+constexpr Probe kEditorFunctions[] = {
+    {"columns-supplementary", [] {
+         const salus::editor::EditorColumns columns("a😀b😀c\n😀");
+         return std::to_string(columns.get({1, 2, 0})) + " " + std::to_string(columns.get({1, 3, 0})) + " " +
+                std::to_string(columns.get({1, 5, 0})) + " " + std::to_string(columns.get({2, 2, 0}));
+     }, "2 4 7 3", "보조 평면 문자 뒤의 열마다 UTF-16 단위 하나를 더한다(스칼라 열 3 → 4)", kEditorBasis},
+    {"columns-bmp-unchanged", [] {
+         const salus::editor::EditorColumns columns("한글 x");
+         return std::to_string(columns.get({1, 4, 0}));
+     }, "4", "BMP 문자(한글)는 UTF-16 한 단위라 열이 그대로다", kEditorBasis},
+    {"columns-bom-skipped", [] {
+         const salus::editor::EditorColumns columns("\xef\xbb\xbf😀x");
+         return std::to_string(columns.get({1, 2, 0}));
+     }, "3", "BOM은 열 계산에서 건너뛴다(inspect가 1행에 따로 1을 더한다)", kEditorBasis},
+    {"json-escapes", [] { return salus::editor::json_quoted("a\"b\\c\n\x01\x7f한"); }, "\"a\\\"b\\\\c\\u000a\\u0001\\u007f한\"",
+     "따옴표·역슬래시·제어 문자·DEL만 이스케이프하고 비ASCII는 그대로 쓴다", kEditorBasis},
+    {"json-ids-sorted", [] { return salus::editor::json_ids({"REQ-2", "REQ-10", "A"}); }, "[\"A\",\"REQ-10\",\"REQ-2\"]",
+     "ID 목록은 바이트 사전순이다", kEditorBasis},
+    {"diagnostic-line", [] {
+         return salus::cli::diagnostic_line("dir/a b.sal", {{2, 5, 1}, "E_X", "one\ntwo\rthree"});
+     }, "dir/a b.sal:2:5: [E_X] one two three\n", "진단 한 줄 형식이며 메시지 안의 LF·CR은 공백이 된다",
+     "docs/usage.md#진단의-위치를-읽고-예제-고치기, compiler/prototype/cli_file.hpp:39"},
+    {"hex-bytes", [] { return salus::hex_bytes("\x00\x0f\xff"sv); }, "000fff", "소문자 16진 두 자리씩", kHitBasis},
+    {"json-file-utf8", [] { return salus::json_file_field("lib/검사.sal"); }, "\"file\":\"lib/검사.sal\"",
+     "유효한 UTF-8 경로는 문자열 그대로다", kHitBasis},
+    {"json-file-hex", [] { return salus::json_file_field("bad\xff.sal"); }, "\"file\":\"626164ff2e73616c\",\"fileEncoding\":\"hex\"",
+     "UTF-8이 아닌 경로는 16진 표기와 fileEncoding 표시다", kHitBasis},
+    {"legacy-hit", [] { return salus::legacy_hit_line("mir.call", 3, 4); }, "hit mir.call 3:4\n", "단일 파일 적중 줄", kHitBasis},
+    {"linked-hit", [] { return salus::linked_hit_line("mir.call", 1, "lib/\xe2\x80\xa8x.sal", 13, 9); },
+     "hit {\"point\":\"mir.call\",\"file\":1,\"path\":\"lib/\\u2028x.sal\",\"line\":13,\"column\":9}\n",
+     "연결 적중은 hit 뒤 한 줄 JSON이고 U+2028은 \\u로 쓴다", kHitBasis},
+    {"linked-hit-hex", [] { return salus::linked_hit_line("mir.return", 2, "b\xfe", 5, 6); },
+     "hit {\"point\":\"mir.return\",\"file\":2,\"path\":\"62fe\",\"pathEncoding\":\"hex\",\"line\":5,\"column\":6}\n",
+     "UTF-8이 아닌 경로는 pathEncoding:hex다", kHitBasis},
+    {"linked-report", [] { return salus::linked_report({"app.sal", "x\xff", "lib/a.sal", "\xfe"}); },
+     "{\"debugger\":false,\"sources\":[\"app.sal\",\"78ff\",\"lib/a.sal\",\"fe\"],\"hexSources\":[1,3]}",
+     "16진으로 쓴 소스 번호만 hexSources에 모은다", kHitBasis},
+    {"linked-report-debugger", [] { return salus::linked_report({"app.sal"}, true); },
+     "{\"debugger\":true,\"sources\":[\"app.sal\"]}", "협상한 보고서만 debugger:true이고 hexSources는 필요할 때만 쓴다", kHitBasis},
+    {"hypot3", [] { return salus::format_number(salus_hypot3(3.0, 4.0, 12.0)); }, "13", "세 축 거리(3-4-12 → 13)",
+     "compiler/prototype/spatial.hpp:4"},
+};
+
+constexpr Probe kSyntaxFunctions[] = {
+    {"trace-id", [] {
+         std::string out;
+         for (std::string_view id : {"SRS-PUMP-010"sv, "a.b_c-1"sv, ""sv, "-x"sv, "a b"sv, "요구-1"sv, "_a"sv})
+             out += salus::valid_trace_id(id) ? 'y' : 'n';
+         return out;
+     }, "yynnnnn", "추적 ID는 영숫자로 시작하고 영숫자·-·_·.만 쓴다", "compiler/prototype/trace_links.hpp:11"},
+    {"job-priority", [] {
+         std::string out;
+         for (std::string_view name : {"Low"sv, "Normal"sv, "High"sv, "high"sv})
+             out += salus::job_priority_named(name) ? std::to_string(static_cast<int>(*salus::job_priority_named(name)))
+                                                    : std::string("-");
+         return out;
+     }, "012-", "잡 등급 이름은 대소문자를 구분해 Low=0, Normal=1, High=2다", kSyntaxBasis},
+    {"library-import", [] {
+         std::string out;
+         for (std::string_view name : {"std.io"sv, "med"sv, "med.hl7"sv, "stdx.io"sv, "dose.std"sv})
+             out += salus::is_library_import(name) ? 'y' : 'n';
+         return out;
+     }, "yyynn", "첫 성분이 정확히 std 또는 med인 import만 내장 라이브러리다", kSyntaxBasis},
+    {"builtin-namespace", [] {
+         std::string out;
+         for (std::string_view name : {"io"sv, "task"sv, "Point3"sv, "IO"sv, "dose"sv})
+             out += salus::is_builtin_namespace(name) ? 'y' : 'n';
+         return out;
+     }, "yyynn", "내장 이름 공간은 대소문자를 구분한다", kSyntaxBasis},
+    {"import-qualifier", [] {
+         return std::string(salus::import_qualifier("a.b.c")) + " " + std::string(salus::import_qualifier("single"));
+     }, "c single", "import 한정자는 마지막 성분이다", kSyntaxBasis},
+    {"select-schedule", [] {
+         std::string out;
+         for (std::string_view order : {"receiver-first"sv, "sender-first"sv, "deadline-first"sv, "store-first"sv,
+                                        "load-first"sv, "unknown"sv}) {
+             salus::RunOptions options;
+             options.child_first = options.newest_first = true;
+             out += salus::select_schedule(order, options)
+                        ? std::to_string(options.child_first) + std::to_string(options.newest_first) + " "
+                        : std::string("rejected");
+         }
+         return out;
+     }, "00 10 00 00 01 rejected", "이름 있는 스케줄 다섯 개와 각각의 child_first·newest_first, 모르는 이름은 거부",
+     "docs/usage.md#채널의-수신-순서-확인하기, compiler/prototype/syntax.hpp:266"},
+    {"first-local-import", [] {
+         const auto program = salus::parse("module m;\nimport std.io;\nimport dose.rate;\nfn main() {}\n");
+         const auto pos = salus::modules::first_local_import(program);
+         return pos ? std::to_string(pos->line) + ":" + std::to_string(pos->column) : std::string("none");
+     }, "3:8", "내장이 아닌 첫 import 이름의 첫 성분 위치", "compiler/prototype/modules.hpp:46"},
+    {"coverage-gap", [] {
+         salus::PatternCoverage c;
+         c.add(0, 5);
+         c.add(7, 9);
+         const auto gap = c.first_missing(0, 9);
+         c.add(6, 6);
+         const auto none = c.first_missing(0, 9);
+         return (gap ? std::to_string(*gap) : "none") + " " + (none ? std::to_string(*none) : "none");
+     }, "6 none", "인접 구간을 합쳐 첫 누락값을 찾고, 다 덮이면 없음이다",
+     "spec/diagnostics.md:9 (E_MATCH 첫 누락값), compiler/prototype/pattern_coverage.hpp"},
+    {"coverage-i32-edges", [] {
+         salus::PatternCoverage c;
+         c.add(kMin, -1);
+         const auto first = c.first_missing(kMin, kMax);
+         c.add(0, kMax);
+         const auto none = c.first_missing(kMin, kMax);
+         return (first ? std::to_string(*first) : "none") + " " + (none ? std::to_string(*none) : "none");
+     }, "0 none", "i32 정의역의 양 끝에서도 넘침 없이 동작한다", "compiler/prototype/pattern_coverage.hpp:11"},
+};
+
+// ── 핫 리로드 호환성 ───────────────────────────────────────────────────────
+
+struct ReloadRow {
+    const char* id;
+    std::string_view running;
+    std::string_view fresh;
+    const char* expected;
+    const char* pins;
+};
+
+constexpr ReloadRow kReloads[] = {
+    {"reload-layout-only", "module m;\nasync fn work() -> i32 { 1 }\nfn main() {}\n",
+     "module m;   fn main() {}\n\n\nasync fn work()->i32{1}\n", "compatible {}",
+     "선언 순서·위치·공백만 바뀌면 바뀐 함수가 없다"},
+    {"reload-async-body", "module m;\nasync fn work() -> i32 { 1 }\nfn main() {}\n",
+     "module m;\nasync fn work() -> i32 { 2 }\nfn main() {}\n", "compatible {work}", "async 함수의 본문 변경을 이름으로 알린다"},
+    {"reload-async-param-name", "module m;\nasync fn work(a: i32) -> i32 { a }\nfn main() {}\n",
+     "module m;\nasync fn work(b: i32) -> i32 { b }\nfn main() {}\n", "compatible {work}", "매개변수 이름 변경은 본문 변경이다"},
+    {"reload-sync-body", "module m;\nfn helper() -> i32 { 1 }\nfn main() {}\n",
+     "module m;\nfn helper() -> i32 { 2 }\nfn main() {}\n", "compatible {}", "동기 함수 본문 변경은 목록에 넣지 않는다"},
+    {"reload-signature", "module m;\nfn helper() -> i32 { 1 }\nfn main() {}\n",
+     "module m;\nfn helper() -> f64 { 1.0 }\nfn main() {}\n", "incompatible", "결과 타입이 바뀌면 호환되지 않는다"},
+    {"reload-struct-layout", "module m;\nstruct S { a: i32; }\nfn main() {}\n",
+     "module m;\nstruct S { a: i32; b: i32; }\nfn main() {}\n", "incompatible", "구조체 배치가 바뀌면 호환되지 않는다"},
+    {"reload-added-function", "module m;\nfn main() {}\n", "module m;\nfn extra() {}\nfn main() {}\n", "incompatible",
+     "함수 추가도 호환되지 않는다"},
+    {"reload-contract", "module m;\nfn f(x: i32) -> i32 pre(x > 0) { x }\nfn main() {}\n",
+     "module m;\nfn f(x: i32) -> i32 pre(x > 1) { x }\nfn main() {}\n", "incompatible", "계약 술어는 외부 계약이다"},
+};
+
+std::string reload(std::string_view running, std::string_view fresh) {
+    return attempt([&] {
+        const auto changes = salus::mir::compare_reload(salus::parse(running), salus::parse(fresh));
+        if (!changes.compatible) return std::string("incompatible");
+        std::string names;
+        for (const auto& name : changes.changed_async) names += (names.empty() ? "" : ",") + name;
+        return "compatible {" + names + "}";
+    });
+}
+
+// ── 서식 지정기의 조각 역할 ────────────────────────────────────────────────
+
+const char* role_name(salus::formatting::Role role) {
+    using R = salus::formatting::Role;
+    switch (role) {
+        case R::Ordinary: return "";
+        case R::String: return "String";
+        case R::Unit: return "Unit";
+        case R::LineComment: return "LineComment";
+        case R::BlockComment: return "BlockComment";
+        case R::BlockOpen: return "BlockOpen";
+        case R::BlockClose: return "BlockClose";
+        case R::GenericOpen: return "GenericOpen";
+        case R::GenericClose: return "GenericClose";
+        case R::Prefix: return "Prefix";
+        case R::GroupOpen: return "GroupOpen";
+        case R::IndexOpen: return "IndexOpen";
+        case R::BinderClose: return "BinderClose";
+        case R::PatternOr: return "PatternOr";
+        case R::Range: return "Range";
+    }
+    return "?";
+}
+
+// 철자만으로 모호해 역할이 붙은 조각만 "철자=역할"로 쓴다. 줄·구획 시작 조각에는 ^ 또는 ^^를 붙인다.
+std::string roles(std::string_view source) {
+    return attempt([&] {
+        std::string out;
+        for (const auto& piece : salus::formatting::parse_pieces(source)) {
+            const std::string_view role = role_name(piece.role);
+            const char* mark = piece.before == salus::formatting::Before::Section ? "^^"
+                               : piece.before == salus::formatting::Before::Line ? "^" : "";
+            if (role.empty() && !*mark) continue;
+            if (!out.empty()) out += ' ';
+            out += mark + std::string(source.substr(piece.begin, piece.end - piece.begin));
+            if (!role.empty()) out += '=' + std::string(role);
+        }
+        return out;
+    });
+}
+
+struct PiecesRow {
+    const char* id;
+    std::string_view source;
+    const char* expected;
+    const char* pins;
+};
+
+constexpr PiecesRow kPieces[] = {
+    {"pieces-generic-vs-compare", "module m;fn f(p:Channel<i32>)->bool{1<2}",
+     "^^fn <=GenericOpen >=GenericClose {=BlockOpen ^1 }=BlockClose",
+     "타입의 꺾쇠는 제네릭, 식의 <는 일반 연산자다. 선언은 구획, 문장은 줄 시작이다"},
+    {"pieces-unary-index-range", "module m;fn f(a:[i32;2]){let x=-a[0]*(1+2);for i in 0..=1{}}",
+     "^^fn {=BlockOpen ^let -=Prefix [=IndexOpen (=GroupOpen ^for ..==Range {=BlockOpen }=BlockClose }=BlockClose",
+     "단항 -는 접두, 첨자 [는 IndexOpen, 식의 괄호는 GroupOpen(호출·매개변수 괄호는 아님), ..=는 Range다"},
+    {"pieces-comments-strings-units", "module m;// c\nfn f(){let s=\"x\";/* b */let d=1[mg];}",
+     "// c=LineComment ^^fn {=BlockOpen ^let \"x\"=String /* b */=BlockComment ^let [mg]=Unit }=BlockClose",
+     "주석·문자열·대괄호를 포함한 단위는 각각 한 조각이다. 선언 앞 주석은 아직 표지가 없고 format()이 옮긴다"},
+    {"pieces-closure-pattern-or", "module m;fn f(){match 1{1|2=>{}_=>{}}task::scope(async |s|{}).await;}",
+     "^^fn {=BlockOpen ^match {=BlockOpen ^1 |=PatternOr {=BlockOpen }=BlockClose ^_ {=BlockOpen }=BlockClose "
+     "}=BlockClose ^task |=BinderClose {=BlockOpen }=BlockClose }=BlockClose",
+     "패턴의 |와 클로저 바인더를 닫는 |를 구별한다"},
+};
+
+void test_parsers() {
+    {
+        Table table("project_manifest", kProjectBasis);
+        for (const ManifestRow& row : kManifests) table.check(row.id, row.pins, row.expected, manifest(row.source));
+    }
+    {
+        Table table("parse_for_check", kRecoveryBasis);
+        for (const RecoveryRow& row : kRecovery) table.check(row.id, row.pins, row.expected, recover(row.source, row.limit));
+        for (const Probe& row : kRecoveryProbes)
+            table.check(row.id, row.pins, row.expected, attempt(row.actual), row.basis);
+    }
+    {
+        Table table("parse_expression", kExprBasis);
+        for (const ExprRow& row : kExpressions)
+            table.check(row.id, row.pins, row.expected, attempt([&] { return sexpr(salus::parse_expression(row.source)); }));
+    }
+    {
+        Table table("format_pieces", kFormatBasis);
+        for (const PiecesRow& row : kPieces) table.check(row.id, row.pins, row.expected, roles(row.source));
+    }
+    {
+        Table table("reload_interface", kReloadBasis);
+        for (const ReloadRow& row : kReloads) table.check(row.id, row.pins, row.expected, reload(row.running, row.fresh));
+    }
+}
+
+} // namespace
+
+int main() {
+    test_format_number();
+    test_i32();
+    test_scalar_text();
+    run_probes("text_functions", kTextFunctions);
+    test_units();
+    test_schedule_path();
+    run_probes("fingerprint", kFingerprints);
+    test_parsers();
+    run_probes("editor_and_hits", kEditorFunctions);
+    run_probes("syntax_helpers", kSyntaxFunctions);
+    std::cout << (g_failures ? "FAILED\n" : "OK\n");
+    return g_failures ? 1 : 0;
+}
