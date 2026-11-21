@@ -1,28 +1,28 @@
-module reply_codes;
+module reply_codes; // 문자열 리터럴 패턴(let … else, if let, match의 |와 가드)으로 응답 레코드를 분류한다. 실행 방법은 파일 끝 주석에 있다.
 
-fn route(line: str, retry: bool) -> str {
-    let "REPLY" = text::field(line, "|", 0) else {
+fn route(line: str, retry: bool) -> str { // line은 종류|코드 형식의 레코드, retry는 바쁜 응답을 다시 시도할지 여부다.
+    let "REPLY" = text::field(line, "|", 0) else { // 패턴이 맞지 않으면 else 블록이 반드시 빠져나가야 한다(여기서는 return, 반복문 안이면 break·continue도 된다). 다음 행의 return을 지우면 4:50에 E_MATCH다.
         return "skipped"; // 첫 필드가 REPLY인 레코드만 분류한다.
     };
     let code = text::field(line, "|", 1); // 필드 번호는 0부터 시작하므로 1은 응답 코드다.
-    if let "" = code {
+    if let "" = code { // 빈 코드는 match 전에 따로 돌려준다.
         return "empty";
     }
-    match code {
+    match code { // 문자열은 이스케이프를 해석한 UTF-8 바이트로 비교한다. 등록하지 않은 코드를 받을 가드 없는 _ 분기가 필요하다.
         "OK" | "ACK" => "accepted", // 대소문자를 구분하므로 소문자 ack는 마지막 분기로 간다.
         "BUSY" | "대기" if retry => "retry", // 코드가 같아도 가드가 거짓이면 다음 분기의 hold가 된다.
-        "BUSY" | "대기" => "hold",
+        "BUSY" | "대기" => "hold", // 가드가 없으므로 같은 코드의 나머지 경우를 모두 받는다.
         _ => "unknown",
     }
 }
 
 fn main() {
-    io::println(route("REPLY|ACK", false));
-    io::println(route("REPLY|대기", true));
-    io::println(route("REPLY|BUSY", false));
-    io::println(route("REPLY|ack", true));
-    io::println(route("REPLY|", false));
-    io::println(route("EVENT|ACK", false));
+    io::println(route("REPLY|ACK", false)); // accepted
+    io::println(route("REPLY|대기", true)); // retry
+    io::println(route("REPLY|BUSY", false)); // hold
+    io::println(route("REPLY|ack", true)); // unknown. 소문자 ack는 다른 패턴이다.
+    io::println(route("REPLY|", false)); // empty
+    io::println(route("EVENT|ACK", false)); // skipped
 }
 
 #[test]
@@ -38,3 +38,12 @@ fn handles_empty_codes_and_other_records() {
     assert(route("EVENT", true) == "skipped");
     assert(route("REPLY", true) == "empty"); // 두 번째 필드가 없어도 빈 코드로 분류한다.
 }
+
+// 실행과 기대 결과(저장소 루트에서 make -C compiler/prototype 후):
+//   compiler/prototype/build/salus run examples/string_patterns.sal
+//     accepted, retry, hold, unknown, empty, skipped를 한 줄씩 출력한다.
+//   compiler/prototype/build/salus test --engines=both examples/string_patterns.sal
+//     2 passed, 0 failed, 0 errors다.
+// 고쳐 보기: match의 마지막 _ 분기를 지우면 check가 11:5에 E_MATCH(missing other strings)를 낸다.
+// Phi<str>나 PatientId 값을 리터럴 패턴과 맞춰 보면 E_PHI다.
+// 관련 문서: docs/usage.md#문자열-패턴으로-응답-분류하기

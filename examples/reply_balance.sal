@@ -1,0 +1,56 @@
+// 빌드한 실행 파일이 자기 실행을 기록할 때 i32 반환값(양수·0·음수)과 계약 위반 패닉이 어떻게 남는지 보여 준다.
+// 장치 응답을 한 줄에 하나씩 읽어 ACK는 +1, NAK는 -1, 그 밖의 줄은 0으로 세고, END 줄이나 입력의 끝에서 멈춘다.
+// main은 (ACK 수 - NAK 수)를 응답 수에 대한 백분율로 돌려준다. 반환값은 실행 파일의 종료 코드가 아니다(성공하면 0).
+// --trace-result로 빌드하면 표준 오류에 result i32:값이 보이고, 기록은 이 값을 담아 재생의 끝에서 대조한다.
+//
+// 저장소 루트에서 실행한다. WORK는 새 mktemp -d 디렉터리다.
+//   compiler/prototype/build/salus build --trace-result -o "$WORK/balance" examples/reply_balance.sal
+//   printf 'ACK\r\nNAK\nNAK\nEND\nACK\n' > "$WORK/negative.txt"
+//   "$WORK/balance" --record "$WORK/negative.salrec" --input "$WORK/negative.txt" --embed-input
+// 표준 출력은 replies 3, total -1, 표준 오류는 result i32:-33, 종료 코드 0이다. END 뒤의 ACK는 읽지 않아 기록에 없다.
+// 'ACK\n'이면 result i32:100, 'ACK\nNAK\nEND\n'이면 result i32:0이다. 'END\n'이면 응답이 없어 balance의 사전 조건이 실패하고
+// examples/reply_balance.sal:29:5: [E_RUNTIME] precondition failed in `balance`, 종료 코드 1이다.
+// 사용법: docs/usage.md의 "반환값과 패닉을 기록하고 재생하기" 절. 끝의 테스트는 salus test --engines=both로 1 passed다.
+module reply_balance;
+
+// 응답 한 줄의 점수다. 문자열 match는 나머지를 받는 `_` 분기가 있어야 한다.
+// 마지막 분기를 지우면 check가 19행 5열의 match에 E_MATCH(missing other strings)를 낸다.
+fn score(code: str) -> i32 {
+    match code {
+        "ACK" => 1,
+        "NAK" => -1,
+        _ => 0, // 빈 줄이나 알 수 없는 응답은 total을 그대로 두고 count만 1 늘린다. ACK 한 줄은 100, BUSY를 더하면 50이고 NAK 한 줄은 -100, BUSY를 더하면 -50이다.
+    }
+}
+
+// 응답이 하나도 없으면 백분율을 정할 수 없다. 이 사전 조건은 호출자가 지켜야 하는 계약이며,
+// 어기면 아래 나눗셈에 닿기 전에 pre 위치에서 E_RUNTIME(precondition failed in `balance`)으로 멈춘다.
+fn balance(total: i32, count: i32) -> i32 // ACK 수와 NAK 수의 차(total)의 절댓값이 21474836을 넘으면 31행 11열의 total * 100이 i32를 넘어 E_RUNTIME(i32 overflow in `*`)으로 멈춘다. 응답 수(count)만 크면 넘치지 않는다.
+    pre(count >= 1)
+{
+    total * 100 / count // i32 나눗셈은 0을 향해 버린다. -100 / 3은 -33이다. pre를 지우면 여기서 i32 division by zero다.
+}
+
+fn main() -> i32 {
+    var total: i32 = 0; // 반복마다 다시 대입하므로 var다. let으로 바꾸면 대입문에서 E_TYPE이다.
+    var count: i32 = 0;
+    while true {
+        let raw = io::read_line(); // 프로그램이 실제로 읽은 바이트만 기록에 들어간다. END에서 멈추면 뒷부분은 읽지 않는다.
+        let code = text::field(text::field(raw, "\r\n", 0), "\n", 0); // CRLF와 LF를 떼고 비교한다. 기록은 떼기 전의 원래 바이트다.
+        if raw == "" || code == "END" { // 빈 문자열은 EOF다. 빈 줄은 "\n"이므로 여기서 끝나지 않는다.
+            break;
+        }
+        total += score(code);
+        count += 1;
+    }
+    io::println(f"replies {count}, total {total}");
+    balance(total, count) // 반환값이 기록의 결과다. 재생한 값이 다르면 replay input consumption or outcome differs from the recording(종료 코드 2)이다.
+}
+
+// salus test --engines=both examples/reply_balance.sal이 AST·MIR·네이티브에서 같은 결과인지 대조한다.
+#[test]
+fn balance_truncates_toward_zero() {
+    assert(balance(-1, 3) == -33); // negative.txt를 기록한 실행의 반환값과 같다.
+    assert(balance(0, 2) == 0);
+    assert(score("ACK") + score("NAK") + score("BUSY") == 0);
+}

@@ -1,10 +1,10 @@
-module dose.limit;
+module dose.limit; // 펌프 상한과 처방 판정을 맡는 모듈이다. 실행 방법은 ../app.sal의 파일 끝 주석에 있다.
 import dose.round;
 import dose.rate;
 import dose.order; // 시작 소스도 같은 모듈을 가져온다. 두 경로의 order::Verdict는 같은 선언 하나다.
 
 // 펌프 설정의 상한(mL/h)이다. 숫자는 예시이며, 모듈 밖에서는 이 함수를 부를 수 없다.
-fn maximum() -> i32 {
+fn maximum() -> i32 { // export가 없으므로 app.sal에서 limit::maximum()을 부르면 E_MODULE_PRIVATE다.
     500
 }
 

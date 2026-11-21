@@ -1,27 +1,27 @@
-module experiment.cpu_jobs;
+module experiment.cpu_jobs; // 협력 태스크(s.spawn)와 CPU 잡(s.spawn_parallel)을 한 스코프에서 쓰고, 잡의 우선순위와 결과 회수 순서를 구별한다. 실행 방법은 파일 끝 주석에 있다.
 
 fn tile_total(tile: [i32; 4]) -> i32 { // 타일 값만 넘겨 각 워커가 독립적으로 네 원소의 합을 계산한다.
-    var total: i32 = 0;
-    for value in tile {
+    var total: i32 = 0; // 잡 함수는 출력 같은 외부 효과를 쓸 수 없다. 여기서 출력하면 제출 위치(20:26)에 E_TYPE이다.
+    for value in tile { // 고정 길이 배열이나 0..4 같은 Range<i32>가 아닌 값(예: 5)을 순회하면 5:18에 E_TYPE이다.
         total += value;
     }
     total
 }
 
-async fn deliver_offset(replies: Channel<i32>) {
+async fn deliver_offset(replies: Channel<i32>) { // 채널을 쓰는 비동기 작업은 CPU 잡이 아니라 s.spawn 태스크로 실행한다.
     time::sleep_until(2).await; // 보정값은 가상 시각 2에 준비된다. 이 대기는 비동기 태스크가 맡는다.
     replies.send(5).await;
 }
 
 export async fn main() {
-    let replies = channel::bounded(1);
-    task::scope(async |s| {
-        s.spawn(deliver_offset(replies));
+    let replies = channel::bounded(1); // 보정값 하나를 전달할 용량 1의 채널이다.
+    task::scope(async |s| { // 스코프는 안에서 시작한 태스크와 잡이 모두 끝날 때까지 기다린다.
+        s.spawn(deliver_offset(replies)); // 가상 시각 2에 보정값을 보낼 태스크다.
         s.spawn_parallel(tile_total([1, 2, 3, 4]), task::Priority::Low); // 낮은 등급을 먼저 제출해 우선순위와 결과 회수 순서를 구별한다.
-        s.spawn_parallel(tile_total([10, 20, 30, 40]), task::Priority::High);
-        let offset = replies.recv().await;
+        s.spawn_parallel(tile_total([10, 20, 30, 40]), task::Priority::High); // 등급은 Low·Normal·High뿐이다. 없는 등급을 쓰면 21:56에 E_NAME이다.
+        let offset = replies.recv().await; // 기본 receiver-first와 deadline-first의 추적에서는 부모가 여기서 기다리기 시작한 뒤 High, Low 잡이 시작하고, sender-first에서는 기다리기 전에 Low, High 잡이 시작한다.
         let first = s.join_next().await; // 워커의 배정 순서와 관계없이 먼저 제출한 타일의 합 10을 받는다.
-        let second = s.join_next().await;
+        let second = s.join_next().await; // 두 번째로 제출한 타일의 합 100이다.
         io::println(f"tiles {first}, {second}, adjusted {first + second + offset}");
     }).await;
 }
@@ -36,3 +36,12 @@ async fn collects_tiles_in_input_order() {
         assert(first == 4 && second == 8); // 두 번째 잡이 먼저 배정되어도 결과는 제출 순서인 4, 8이다.
     }).await;
 }
+
+// 실행과 기대 결과(저장소 루트에서 make -C compiler/prototype 후):
+//   compiler/prototype/build/salus run --trace-tasks examples/cpu_jobs.sal
+//     표준 출력은 tiles 10, 100, adjusted 115다. 표준 오류의 추적에서 task=3 job-start priority=High가
+//     task=2 job-start priority=Low보다 먼저 나오고, 결과는 collect child=2, collect child=3 순서로 회수한다.
+//   compiler/prototype/build/salus test --engines=both examples/cpu_jobs.sal
+//     1 passed, 0 failed, 0 errors다.
+// build로 만든 실행 파일은 --job-workers 0(참조 실행)·N·auto로 워커를 정해도 같은 줄을 출력한다. --job-worker-order는 Low와 High를 받는 워커가 있을 때(예: Low,High) 같은 줄이고, High만 주면 20:11의 Low 잡에서 E_RUNTIME이다.
+// 관련 문서: docs/usage.md#cpu-잡의-우선순위와-결과-확인하기, docs/usage.md#네이티브-워커-풀로-잡-실행하기

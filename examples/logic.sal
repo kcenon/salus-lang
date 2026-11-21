@@ -1,15 +1,15 @@
-module logic;
+module logic; // &&의 단락 평가로 0 나눗셈을 피하고, post 계약으로 반환값의 뜻을 고정한다. 실행 방법은 파일 끝 주석에 있다.
 
-fn enough_per_group(groups: i32) -> bool
-post(ok: groups > 0 || !ok)
+fn enough_per_group(groups: i32) -> bool // 12개를 groups개 그룹으로 나눌 때 그룹당 3개 이상인지 판정한다.
+post(ok: groups > 0 || !ok) // 참을 돌려줬다면 groups가 양수였다는 보장이다. 본문이 0에 대해 참을 내면 이 위치(4:1)에서 E_RUNTIME이다.
 {
-    groups > 0 && 12 / groups >= 3 // 왼쪽이 거짓이면 나눗셈을 건너뛰므로 0으로 나누지 않는다.
+    groups > 0 && 12 / groups >= 3 // 왼쪽이 거짓이면 나눗셈을 건너뛰므로 0으로 나누지 않는다. 왼쪽 조건을 지우면 첫 호출이 6:8의 나눗셈에서 E_RUNTIME(i32 division by zero)으로 끝난다.
 }
 
 fn main() {
-    io::println(enough_per_group(0));
-    io::println(enough_per_group(3));
-    io::println(enough_per_group(6));
+    io::println(enough_per_group(0)); // false. 나눗셈을 실행하지 않는다.
+    io::println(enough_per_group(3)); // true. 그룹당 4개다.
+    io::println(enough_per_group(6)); // false. 그룹당 2개다.
 }
 
 #[test]
@@ -23,3 +23,12 @@ fn group_size_boundary() {
     assert(!enough_per_group(5));
     assert(!enough_per_group(-1));
 }
+
+// 실행과 기대 결과(저장소 루트에서 make -C compiler/prototype 후):
+//   compiler/prototype/build/salus run examples/logic.sal
+//   compiler/prototype/build/salus run --engine mir examples/logic.sal
+//     두 실행과 build로 만든 실행 파일 모두 false, true, false를 출력한다.
+//   compiler/prototype/build/salus test --engines=both examples/logic.sal
+//     2 passed, 0 failed, 0 errors다.
+// &&의 왼쪽에 i32를 그대로 쓰면 check가 6:5에 E_TYPE(left operand of `&&` expects bool)을 낸다. 두 피연산자는 bool이어야 한다.
+// 관련 문서: docs/usage.md#여러-조건과-단락-평가

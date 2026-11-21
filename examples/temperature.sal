@@ -1,13 +1,13 @@
-module temperature;
+module temperature; // 온도 눈금 위의 점(Cel)과 온도 차이(K)를 구별하는 규칙을 보여 준다. 실행 방법은 파일 끝 주석에 있다.
 
 fn main() {
     let room = 20[Cel]; // 섭씨값은 온도 눈금 위의 한 점이다.
-    let warmer = room + 5[K];
-    let change: f64[K] = warmer - room; // 두 온도점의 차이는 5 K다. 차이에는 섭씨 원점의 오프셋이 없다.
-    io::println(warmer);
-    io::println(warmer as f64[[degF]]);
-    io::println(change);
-    io::println(Cel::from_absolute(273.15[K])); // 273.15 K를 절대 온도로 해석한다는 뜻을 호출부에 명시한다.
+    let warmer = room + 5[K]; // 점에 차이를 더하면 점이다. 두 점을 더하면(room + room) 5:23에 E_UNIT이다.
+    let change: f64[K] = warmer - room; // 두 온도점의 차이는 5 K다. 차이에는 섭씨 원점의 오프셋이 없다. 차이를 f64[Cel]로 받으면 6:35에 E_UNIT이다.
+    io::println(warmer); // 25 Cel
+    io::println(warmer as f64[[degF]]); // 77 [degF]. 화씨 기호의 안쪽 대괄호는 UCUM 기호의 일부다.
+    io::println(change); // 5 K
+    io::println(Cel::from_absolute(273.15[K])); // 273.15 K를 절대 온도로 해석한다는 뜻을 호출부에 명시한다. 0 Cel을 출력한다.
 }
 
 #[test]
@@ -17,3 +17,10 @@ fn moving_a_point_recovers_the_signed_interval() {
     assert(end - start == 5[K]);
     assert(start - end == -5[K]); // 빼는 순서를 바꾸면 온도 차이의 부호도 바뀐다.
 }
+
+// 실행과 기대 결과(저장소 루트에서 make -C compiler/prototype 후):
+//   compiler/prototype/build/salus run examples/temperature.sal
+//     25 Cel, 77 [degF], 5 K, 0 Cel을 한 줄씩 출력한다.
+//   compiler/prototype/build/salus test --engines=both examples/temperature.sal
+//     1 passed, 0 failed, 0 errors다.
+// 관련 문서: docs/usage.md#절대-온도와-온도-차이-계산하기

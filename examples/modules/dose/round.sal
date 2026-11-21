@@ -1,11 +1,11 @@
-module dose.round; // 모듈 뿌리 아래의 dose/round.sal이므로 이름도 dose.round다.
+module dose.round; // 모듈 뿌리 아래의 dose/round.sal이므로 이름도 dose.round다. 다른 이름을 선언하면 1:8에 E_MODULE_NAME이다. 실행 방법은 ../app.sal의 파일 끝 주석에 있다.
 
 // 음이 아닌 분수를 가장 가까운 정수로 반올림한다. 정확히 절반이면 올린다.
 #[req("REQ-INF-RATE")]
 export fn nearest(numerator: i32, denominator: i32) -> i32
     pre(numerator >= 0 && denominator >= 1)
 {
-    (numerator + half(denominator)) / denominator // 덧셈이 i32 범위를 넘으면 이 파일의 위치에서 실행 오류가 난다.
+    (numerator + half(denominator)) / denominator // 덧셈이 i32 범위를 넘으면 이 파일의 위치에서 실행 오류가 난다. 디버거의 b 2:8은 이 줄에서 멈춘다(2는 sources가 보여 주는 파일 번호다).
 }
 
 // 내보내지 않은 함수는 이 모듈 안에서만 부를 수 있다.

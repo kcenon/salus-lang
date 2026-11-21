@@ -1345,7 +1345,7 @@ printf 'ACK\r\n\nBUSY\nSTOP\nOK\n' > "$WORK/replies.txt"
 printf 'c\n' | "$SALUS" replay "$WORK/infusion.salrec" --debug
 ```
 
-`replies`는 기록하지 않을 때와 같이 `accepted`, `retry`, `done`을 출력하고 종료 코드 0이다. `--info`는 `{"version":1,"engine":"native","input":"embedded","events":0}`이다. 재생은 기본으로 같은 MIR을 해석하는 MIR 인터프리터를 쓰며, `--engine ast`·`--engine mir`·`--debug`도 받는다. 연결한 프로그램 `infusion`은 실제 CPU 워커 2개로 실행해 v2 기록을 남기고, 협상 질의는 `{"version":2,"engine":"native","input":"empty","events":3,"sources":6,"debugger":true}`를 쓴다. 같은 기록에 협상하지 않은 `--info`를 보내면 다른 v2와 같이 `"debugger":false`다. 디버거 재생은 같은 출력 뒤 `[program finished]`, 종료 코드 0이다.
+`replies`는 기록하지 않을 때와 같이 `accepted`, `retry`, `done`을 출력하고 종료 코드 0이다. `--info`는 `{"version":1,"engine":"native","input":"embedded","events":0}`이다. 재생은 기본으로 같은 MIR을 해석하는 MIR 인터프리터를 쓰며, `--engine ast`·`--engine mir`·`--debug`도 받는다. 연결한 프로그램 `infusion`은 실제 CPU 워커 2개로 실행해 v2 기록을 남기고, 협상 질의는 `{"version":2,"engine":"native","input":"empty","events":3,"sources":6,"debugger":true}`를 쓴다. 같은 기록에 협상하지 않은 `--info`를 보내면 다른 v2와 같이 `"debugger":false`다. 디버거 재생은 같은 출력 뒤 `[program finished]`, 종료 코드 0이다. 반환값·패닉·입력·태스크·여러 모듈·거부 경우별 예제는 [아래 소절](#반환값과-패닉을-기록하고-재생하기)부터 이어진다.
 
 | 실행 파일의 옵션 | 뜻 |
 |---|---|
@@ -1368,6 +1368,187 @@ printf 'c\n' | "$SALUS" replay "$WORK/infusion.salrec" --debug
 | 기록 옵션 없는 실행, 빌드 | 키·기록 파일을 만들지 않는다. 태스크 없는 실행 파일은 이전과 같이 인수를 읽지 않는다. |
 
 기록 파일은 `run --record`와 같은 `SALREC01`(소스 하나)·`SALREC02`(연결한 프로그램)이고, 암호화한 본문의 표지 바이트에 네이티브 생산자 표지 64를 둔다. 이 표지는 MIR(4)·리로드(16)·중단(32) 표지와 함께 오지 않으며, 그런 조합과 모르는 표지(128)는 `invalid or unsupported recording`이다. 이 판보다 이전의 CLI는 이 표지를 모르므로 네이티브 기록을 다른 종류로 오인하지 않고 같은 메시지로 거부한다. 인터프리터 기록(`run --record`, `debug --record`)과 그 `--info`는 이전과 바이트가 같다. 이전 판이 방출한 IR을 이 판의 런타임과 링크하면 이전 진입 래퍼를 그대로 쓰므로 `--record`를 받지 않는다(태스크 실행 파일은 사용법 오류, 스칼라 실행 파일은 인수를 읽지 않음). VS Code의 **실행 기록 재생**은 네이티브 v1을 디버거로 열고, 네이티브 v2는 다른 v2와 같이 질의가 받은 값에 따라 연다(협상한 `"debugger":true`는 디버거, 협상하지 않은 `"debugger":false`는 디버거 없는 재생). 실행 파일의 기록을 시작하는 편집기 메뉴, 실행 파일의 여러 판 기록과 핫 리로드는 후속 범위다. [VS Code 기록 재생](../editors/vscode/README.md#실제-실행을-기록하고-다시-재생하기)
+
+#### 반환값과 패닉을 기록하고 재생하기
+
+`examples/reply_balance.sal`은 장치 응답을 `END` 줄이나 입력의 끝까지 읽어 `(ACK 수 - NAK 수) * 100 / 응답 수`를 `i32`로 돌려준다. 응답이 하나도 없으면 `balance`의 사전 조건 `pre(count >= 1)`이 실패한다. 아래 명령은 위 절의 `"$SALUS"`와 `"$WORK"`를 그대로 쓴다. 입력은 합성 데이터이므로 `--embed-input`으로 기록에 담는다. [응답 균형 예제](../examples/reply_balance.sal)
+
+```sh
+"$SALUS" build --trace-result -o "$WORK/balance" examples/reply_balance.sal
+printf 'ACK\r\nNAK\nNAK\nEND\nACK\n' > "$WORK/negative.txt"
+printf 'ACK\nNAK\nEND\n' > "$WORK/zero.txt"
+printf 'END\n' > "$WORK/none.txt"
+"$WORK/balance" --record "$WORK/negative.salrec" --input "$WORK/negative.txt" --embed-input
+"$WORK/balance" --record "$WORK/zero.salrec" --input "$WORK/zero.txt" --embed-input
+"$WORK/balance" --record "$WORK/none.salrec" --input "$WORK/none.txt" --embed-input   # 종료 코드 1
+"$SALUS" replay "$WORK/negative.salrec" --info
+"$SALUS" replay "$WORK/negative.salrec" --trace-result
+"$SALUS" replay "$WORK/zero.salrec" --trace-result
+"$SALUS" replay "$WORK/replies.salrec" --trace-result
+"$SALUS" replay "$WORK/none.salrec" --engine ast   # 종료 코드 1
+```
+
+`--trace-result`로 빌드한 실행 파일은 성공한 `main`의 반환값을 표준 오류에 쓴다. 반환값은 프로세스의 종료 코드가 아니므로 음수를 돌려줘도 종료 코드는 0이다. 세 기록 실행의 결과는 기록하지 않는 실행과 같다.
+
+| 입력 파일 | 표준 출력 | 표준 오류 | 종료 코드 |
+|---|---|---|---|
+| `negative.txt` | `replies 3, total -1` | `result i32:-33` | 0 |
+| `zero.txt` | `replies 2, total 0` | `result i32:0` | 0 |
+| `none.txt` | `replies 0, total 0` | ``examples/reply_balance.sal:29:5: [E_RUNTIME] precondition failed in `balance` `` | 1 |
+
+세 기록의 `--info`는 모두 `{"version":1,"engine":"native","input":"embedded","events":0}`이다. 반환값과 패닉 위치는 `--info`에 나오지 않고 재생이 끝에서 대조한다. `replay --trace-result`는 기록한 실행 파일과 같은 `result i32:-33`, `result i32:0`을 쓰고, 위 절의 `replies.salrec`(반환 타입이 없는 `main`)은 `result unit`을 쓴다. 패닉 기록은 AST·MIR·`--debug` 어느 재생에서도 같은 출력과 진단, 종료 코드 1이다. 재생기는 기록한 시작 소스의 절대 경로를 다시 읽으므로 재생한 진단의 경로는 빌드할 때 준 상대 경로가 아니라 `…/examples/reply_balance.sal:29:5`다. 사전 조건은 29행 5열의 `pre`에서 실패한다. 29행을 빈 줄로 바꿔 이 계약을 없애면 같은 입력이 31행 17열의 `/`에서 `i32 division by zero`로 실패하고, 29행을 지우면 나눗셈이 한 줄 당겨져 30행 17열이다. `negative.txt`의 `END` 뒤 `ACK`는 읽지 않았으므로 기록에 들어가지 않는다.
+
+소멸자가 되감는 도중에 다시 실패하는 이중 패닉도 같은 방법으로 기록한다. `examples/cleanup_panic.sal`은 입력의 줄 수를 야간 교대의 환자 수로 쓰고, 환자가 없으면 46행의 단언이 실패한다. 그 되감기에서 `night`의 소멸자가 환자 수 0으로 나누면 두 번째 패닉이다. [정리 중 패닉 예제](../examples/cleanup_panic.sal)
+
+```sh
+"$SALUS" build -o "$WORK/shift" examples/cleanup_panic.sal
+printf 'bed 1\nbed 2\n' | "$WORK/shift" 2>&1
+"$WORK/shift" --record "$WORK/shift.salrec" < /dev/null 2>&1   # 종료 코드 1
+"$SALUS" replay "$WORK/shift.salrec" --info
+"$SALUS" replay "$WORK/shift.salrec" 2>&1   # 종료 코드 1
+```
+
+첫 실행은 `night patients 2` 뒤에 나중에 만든 `night`부터 `audit:close night`, `audit:night checks per patient 6`, `audit:close day`, `audit:day checks per patient 4`를 쓰고 종료 코드 0이다. 빈 입력의 기록 실행은 `night patients 0`, `audit:close night` 뒤에 `examples/cleanup_panic.sal:25:30: [E_RUNTIME] double panic while unwinding: i32 division by zero`를 쓰고 종료 코드 1이다. 첫 패닉(46행의 단언) 위치는 진단에도 기록에도 남지 않고 두 번째 위치만 한 번 남으며, `day`의 소멸자는 실행하지 않는다. 프로그램이 EOF만 읽었으므로 `--info`는 `{"version":1,"engine":"native","input":"empty","events":0}`이고 재생에 `--input`이 필요 없다. 재생은 같은 출력·감사와 절대 경로의 같은 진단, 종료 코드 1이다. 46행의 단언을 지우면 소멸자의 실패가 첫 패닉이 되어 되감기가 이어지므로 `day`의 감사 두 줄까지 쓰고 이중 패닉이 아닌 `i32 division by zero`로 끝난다.
+
+#### 입력을 기록하는 방식 고르기
+
+위 절의 `replies`(`examples/loops.sal`)는 `STOP`에서 반복을 끝내므로 입력 파일의 마지막 `OK` 줄을 읽지 않는다. 같은 실행 파일을 표준 입력과 `--input`으로 기록하고, 재생에 준 입력에 따라 결과가 어떻게 달라지는지 확인한다.
+
+```sh
+"$WORK/replies" --record "$WORK/stdin.salrec" < "$WORK/replies.txt"
+"$WORK/replies" --record "$WORK/file.salrec" --input "$WORK/replies.txt"
+"$SALUS" replay "$WORK/stdin.salrec" --info
+"$SALUS" replay "$WORK/stdin.salrec"   # 종료 코드 2
+"$SALUS" replay "$WORK/stdin.salrec" --input "$WORK/replies.txt"
+printf 'ACK\r\n\nBUSY\nSTOP\n' > "$WORK/no-tail.txt"
+printf 'ACK\n\nBUSY\nSTOP\nOK\n' > "$WORK/lf.txt"
+"$SALUS" replay "$WORK/file.salrec" --input "$WORK/no-tail.txt"
+"$SALUS" replay "$WORK/file.salrec" --input "$WORK/lf.txt"   # 종료 코드 2
+"$SALUS" replay "$WORK/replies.salrec" --input "$WORK/lf.txt"   # 종료 코드 2
+```
+
+두 기록 실행은 `accepted`, `retry`, `done`을 출력하고, `--info`는 둘 다 `{"version":1,"engine":"native","input":"external","events":0}`이다. 외부 입력의 기록은 소비한 바이트의 길이와 해시만 담으므로 `--input` 없이 재생하면 `salus: replay requires --input FILE with the original consumed bytes`, 종료 코드 2다. 원래 파일을 주면 같은 세 줄로 재생한다. 읽지 않은 `OK` 줄을 뺀 `no-tail.txt`도 같은 결과다. 첫 줄의 CRLF를 LF로 바꾼 `lf.txt`는 소비한 앞부분이 다르므로 프로그램 출력 전에 `salus: replay input has changed`, 종료 코드 2다. 원문을 포함한 기록(위 절의 `replies.salrec`)은 `--input` 없이 재생하며, `--input`을 주면 포함한 바이트와 대조해 다르면 같은 오류를 낸다.
+
+| 기록할 때 | `--info`의 `input` | 재생할 때 |
+|---|---|---|
+| `--record R`, 입력은 표준 입력(리디렉션·파이프·터미널) | `external` | `replay R --input 같은바이트.txt`. 터미널에 직접 입력했다면 같은 바이트를 담은 파일을 만든다. |
+| `--record R --input FILE` | `external` | `replay R --input FILE` |
+| 위 두 방식에 `--embed-input`을 더함 | `embedded` | `replay R`. 원래 입력 파일이 없어도 된다. 읽은 바이트가 없어도 `embedded`다. |
+| `--embed-input` 없이 기록했고 입력을 읽지 않거나 EOF만 읽음(`cpu_jobs`, 빈 입력의 `cleanup_panic`) | `empty` | `replay R` |
+
+#### 태스크 실행 파일의 스케줄과 워커 수
+
+`examples/cpu_jobs.sal`은 채널 태스크 하나와 등급이 다른 CPU 잡 두 개를 한 스코프에서 실행한다. 같은 실행 파일을 이름 있는 스케줄과 워커 수를 바꿔 기록한다. [타일 합계 예제](../examples/cpu_jobs.sal)
+
+```sh
+"$SALUS" build -o "$WORK/tiles" examples/cpu_jobs.sal
+"$WORK/tiles" --record "$WORK/tiles.salrec"
+"$WORK/tiles" --schedule sender-first --job-workers 0 --record "$WORK/tiles-0.salrec"
+"$WORK/tiles" --schedule sender-first --job-workers 2 --record "$WORK/tiles-2.salrec"
+"$WORK/tiles" --schedule sender-first --job-workers auto --record "$WORK/tiles-auto.salrec"
+"$SALUS" replay "$WORK/tiles-2.salrec" --info
+"$SALUS" replay "$WORK/tiles.salrec" --engine mir --trace-tasks 2>&1 | grep job-start
+"$SALUS" replay "$WORK/tiles-2.salrec" --engine mir --trace-tasks 2>&1 | grep job-start
+```
+
+네 실행 모두 `tiles 10, 100, adjusted 115`, 종료 코드 0이다. 기본 스케줄(`receiver-first`) 기록의 `--info`는 `"events":2`이고, `sender-first`의 세 기록은 워커 수(0·2·자동)와 상관없이 모두 `{"version":1,"engine":"native","input":"empty","events":4}`이다. 기록은 실제 워커로 실행한 그대로이지만 담는 것은 스케줄러의 논리 배정·시계·결과이므로 워커 수가 달라도 같다. 재생은 기록한 배정을 따르므로 `--schedule`을 다시 주지 않는다. 기본 스케줄 기록의 추적은 `task=3 job-start priority=High`, `task=2 job-start priority=Low` 순서이고, `sender-first` 기록은 각 잡이 다음 제출 전에 시작하므로 `task=2 job-start priority=Low`, `task=3 job-start priority=High` 순서다.
+
+스케줄에 따라 반환값이 달라지는 프로그램은 그 실행의 값을 기록한다. `examples/atomic.sal`은 읽기 태스크가 쓰기 전에 읽었는지에 따라 0 또는 1을 돌려준다. [원자 변수 예제](../examples/atomic.sal)
+
+```sh
+"$SALUS" build --trace-result -o "$WORK/atomic" examples/atomic.sal
+"$WORK/atomic" --schedule store-first --record "$WORK/store.salrec"
+"$WORK/atomic" --schedule load-first --record "$WORK/load.salrec"
+"$SALUS" replay "$WORK/store.salrec" --trace-result
+"$SALUS" replay "$WORK/load.salrec" --trace-result
+```
+
+두 기록 실행은 표준 오류에 각각 `result i32:1`, `result i32:0`을 쓰고 종료 코드 0이다. 두 기록의 `--info`는 `"events":1`이고, 재생은 `--schedule` 없이 기록한 배정을 따라 각각 같은 값을 쓴다.
+
+CPU 워커 풀의 한계로 멈춘 실행은 게시하지 않는다. 받는 워커가 없는 등급은 옵션 하나로 재현된다.
+
+```sh
+"$WORK/tiles" --job-worker-order High --record "$WORK/limited.salrec"   # 종료 코드 1, 기록 없음
+"$WORK/tiles" --job-workers 0 --record "$WORK/limited.salrec"
+```
+
+첫 명령은 High 잡만 받는 워커 하나로 실행하므로 Low 타일을 받을 워커가 없다. 기록하지 않는 실행과 같은 `examples/cpu_jobs.sal:20:11: [E_RUNTIME] no native worker accepts CPU job priority Low` 뒤에 `salus: no recording was saved: the native CPU worker pool stopped this run at a limit that replay does not have; the same run with --job-workers 0 does not use the pool`을 쓰고 종료 코드 1이며, `limited.salrec`을 만들지 않는다. 같은 목적지로 `--job-workers 0`을 주면 풀 없이 기준 실행기로 실행해 기록을 게시한다(`"events":2`). 두 옵션을 함께 주면 `salus: --job-workers must match the number of --job-worker-order lists`, 종료 코드 2다. 잡 256개와 캡처 64 MiB 한계도 같은 안내를 쓴다. [엔진 대조 시험](../tests/g2/test_engines.py)
+
+#### 가져온 모듈의 패닉을 디버거로 재생하기
+
+`examples/bag_timer/`는 펌프 상태 한 줄마다 400 mL 백의 남은 주입 시간을 출력하는 세 파일 프로젝트다. 로더는 시작 소스 `main.sal`을 0번, 먼저 가져온 `pump/settings.sal`을 1번, `pump/bag.sal`을 2번으로 매긴다. 속도가 0인 `PAUSE`는 2번 파일의 나눗셈에서 패닉을 낸다. [프로젝트 파일](../examples/bag_timer/bag_timer.salproj)
+
+```sh
+"$SALUS" build -o "$WORK/bag" examples/bag_timer/bag_timer.salproj
+printf 'RUN\r\nPAUSE\nFAST\n' > "$WORK/states.txt"
+"$WORK/bag" --record "$WORK/bag.salrec" --input "$WORK/states.txt"   # 종료 코드 1
+"$SALUS" replay "$WORK/bag.salrec" --info --debug-sources 1
+"$SALUS" replay "$WORK/bag.salrec" --input "$WORK/states.txt" --engine ast   # 종료 코드 1
+printf 'sources\npanic on\nc\nbt\nlocals\nc\n' |
+  "$SALUS" replay "$WORK/bag.salrec" --input "$WORK/states.txt" --debug
+```
+
+기록 실행은 `RUN 240 min` 뒤에 `…/examples/bag_timer/pump/bag.sal:8:23: [E_RUNTIME] i32 division by zero`를 쓰고 종료 코드 1이다. `.salproj`로 빌드한 실행 파일은 진단에 절대 경로를 쓴다. 기록은 v2이며 실패를 파일 번호 2와 8행 23열로 담는다. 패닉 뒤의 `FAST` 줄은 읽지 않았다. 협상 질의는 `{"version":2,"engine":"native","input":"external","events":0,"sources":3,"debugger":true}`이고, AST 재생도 같은 출력·진단·종료 코드다. 디버거 재생의 `sources`는 세 파일을 번호와 함께 보여 주고, `panic on` 뒤의 `c`는 `[panic] [E_RUNTIME] division pump.bag::minutes_left at …/pump/bag.sal:8:23`에서 멈춘다. `bt`는 `#0 pump.bag::minutes_left at …/pump/bag.sal:8:23`과 `#1 main at …/main.sal:25:23`을, `locals`는 `remaining_ml: i32 = 400`과 `rate_ml_per_hour: i32 = 0`을 보여 준다. 마지막 `c`는 기록과 같은 진단을 쓰고 종료 코드 1로 끝난다. 패닉 대신 `b 2:8 if rate_ml_per_hour == 0`처럼 모듈 파일에 조건 중단점을 걸면 `RUN` 줄의 호출은 지나가고 `PAUSE` 줄의 호출에서 8행 5열에 멈춘다.
+
+#### 소스를 옮기거나 바꾼 뒤 재생하기
+
+실행 파일에는 소스 원문이 없다. 재생기는 기록한 시작 소스의 절대 경로나 `--source`로 준 파일을 읽고, 로더가 읽은 모든 파일의 바이트가 빌드할 때와 같은지 확인한다.
+
+```sh
+MOVED_BAG="$WORK/moved-bag"
+cp -R examples/bag_timer "$MOVED_BAG"
+"$SALUS" replay "$WORK/bag.salrec" --input "$WORK/states.txt" --source "$MOVED_BAG/bag_timer.salproj"   # 종료 코드 1
+printf '\n' >> "$MOVED_BAG/pump/settings.sal"
+"$SALUS" replay "$WORK/bag.salrec" --input "$WORK/states.txt" --source "$MOVED_BAG/bag_timer.salproj"   # 종료 코드 2
+mkdir "$WORK/src"
+cp examples/reply_balance.sal "$WORK/src/"
+"$SALUS" build -o "$WORK/shipped" "$WORK/src/reply_balance.sal"
+rm "$WORK/src/reply_balance.sal"
+"$WORK/shipped" --record "$WORK/shipped.salrec" --input "$WORK/zero.txt"
+"$SALUS" replay "$WORK/shipped.salrec" --input "$WORK/zero.txt"   # 종료 코드 2
+"$SALUS" replay "$WORK/shipped.salrec" --input "$WORK/zero.txt" --source examples/reply_balance.sal
+```
+
+옮긴 사본으로 연 첫 재생은 같은 출력 뒤 사본의 경로로 `…/moved-bag/pump/bag.sal:8:23`을 진단하고, 기록한 패닉이므로 종료 코드 1이다. 사본의 1번 파일 끝에 빈 줄 하나를 더하면 프로그램 입력을 읽기 전에 `salus: replay source has changed`, 종료 코드 2다. 패닉이 난 파일이 아니어도, 공백만 바꿔도 같다. 뒤의 명령은 소스 없이 배포한 실행 파일을 흉내 낸다. 빌드한 뒤 소스를 지워도 `shipped`는 `replies 2, total 0`을 출력하고 기록한다. 기록한 위치에 소스가 없으므로 재생은 `salus: cannot read recorded source; use --source FILE`, 종료 코드 2이고, 같은 바이트의 저장소 파일을 `--source`로 주면 같은 출력으로 재생한다(종료 코드 0).
+
+#### 기록을 거부하는 경우
+
+아래 명령은 위에서 만든 실행 파일과 이미 있는 `replies.salrec`을 쓴다. `examples/lost_update.sal`의 경로는 [스케줄 탐색](#태스크-스케줄을-탐색하고-실패를-재현하기)이 찾은 실패 경로다.
+
+```sh
+"$WORK/replies" --record "$WORK/replies.salrec" --input "$WORK/replies.txt"
+"$WORK/replies" --embed-input --input "$WORK/replies.txt"
+"$WORK/replies" --input --record "$WORK/value.salrec"
+"$SALUS" build -o "$WORK/lost" examples/lost_update.sal
+"$WORK/lost" --schedule-path 'v1.0/2.0/3.0/3.1/2.1/2.2/2.2/2' --record "$WORK/lost.salrec"
+```
+
+네 실행 파일 명령은 모두 프로그램 출력 없이 종료 코드 2로 끝나고, 기록 파일을 만들거나 기존 파일을 바꾸지 않는다.
+
+| 명령 | 표준 오류 |
+|---|---|
+| 이미 있는 목적지 `replies.salrec` | `salus: recording already exists; choose a new filename` |
+| `--record` 없이 `--embed-input`만 줌 | `salus: --embed-input requires --record` |
+| `--record`가 `--input`의 값 자리에 옴 | `usage: …/replies [--record SESSION.salrec [--embed-input] [--input FILE] [--schedule ORDER]]`. 태스크 실행 파일(`tiles`)은 자기 사용법(`… [--record SESSION.salrec [--embed-input]]`)을 쓴다. |
+| `--schedule-path`로 고정한 실행 | `salus: --record requires an ordinary run with an optional named schedule`. 같은 경로를 `--record` 없이 주면 `examples/lost_update.sal:17:5: [E_RUNTIME] assertion failed`(종료 코드 1)로 실패를 재현한다. 고정한 경로의 실행은 탐색 보고서와 `--expect-replay`가 재현하므로 기록하지 않는다. |
+
+#### emit-llvm 출력을 직접 링크하기
+
+`emit-llvm` 출력을 런타임 아카이브와 직접 링크한 실행 파일도 `build`의 결과와 같이 기록한다. 아카이브 없이 링크하는 `--no-salus-runtime` IR은 기록할 수 없다.
+
+```sh
+"$SALUS" emit-llvm examples/reply_balance.sal > "$WORK/balance.ll"
+clang++ -pthread -Wno-override-module "$WORK/balance.ll" compiler/prototype/build/libsalus_rt.a -o "$WORK/balance-direct"
+"$WORK/balance-direct" --record "$WORK/direct.salrec" --input "$WORK/negative.txt"
+"$SALUS" replay "$WORK/direct.salrec" --input "$WORK/negative.txt" --trace-result
+"$SALUS" emit-llvm --no-salus-runtime examples/reply_balance.sal   # 종료 코드 2
+printf 'module quiet;\nfn main() -> i32 { -12 }\n' > "$WORK/quiet.sal"
+"$SALUS" emit-llvm --no-salus-runtime "$WORK/quiet.sal" > "$WORK/quiet.ll"
+clang++ -Wno-override-module "$WORK/quiet.ll" -o "$WORK/quiet"
+"$WORK/quiet" --record "$WORK/quiet.salrec"   # 종료 코드 2
+```
+
+직접 링크한 `balance-direct`는 `replies 3, total -1`을 출력하고 기록한다. 빌드할 때 `--trace-result`를 주지 않았으므로 `result` 줄은 없고, `--info`는 `{"version":1,"engine":"native","input":"external","events":0}`, 재생의 `--trace-result`는 `result i32:-33`이다. 입출력을 쓰는 `reply_balance`에 `--no-salus-runtime`을 주면 IR을 내지 않고 `salus: --no-salus-runtime: this program calls the Salus runtime; link the ordinary emit-llvm output with libsalus_rt.a or use salus build`, 종료 코드 2다. 런타임을 부르지 않는 `quiet`는 아카이브 없이 링크된다. 그 진입점은 각 인수를 `--record`·`--embed-input`과 비교할 뿐이므로, 두 기록 옵션이 없으면 다른 인수(`anything`, `--input x`)는 무시하고 종료 코드 0이다. 어느 자리에든 `--record`나 `--embed-input`이 있으면 `salus: this executable was emitted with --no-salus-runtime and cannot record; build it with salus build, or link emit-llvm output without that option to libsalus_rt.a`, 종료 코드 2이고 기록 파일을 만들지 않는다. 같은 `quiet.sal`을 `salus build`로 빌드하면 기록하며, 재생의 `--trace-result`는 `result i32:-12`다.
 
 ## 진단의 위치를 읽고 예제 고치기
 

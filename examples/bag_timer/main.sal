@@ -1,0 +1,38 @@
+// 펌프 상태를 한 줄에 하나씩 읽어 400 mL 백의 남은 주입 시간(분)을 출력하고, 확인한 줄 수를 i32로 돌려준다.
+// RUN은 100 mL/h, FAST는 240 mL/h다. PAUSE처럼 속도가 0인 상태는 pump/bag.sal의 나눗셈에서 패닉이 난다.
+// 로더는 import 순서대로 파일 번호를 매긴다. 0번이 이 시작 소스, 1번이 pump/settings.sal, 2번이 pump/bag.sal이다.
+//
+// 저장소 루트에서 실행한다. WORK는 새 mktemp -d 디렉터리다.
+//   compiler/prototype/build/salus build -o "$WORK/bag" examples/bag_timer/bag_timer.salproj
+//   printf 'RUN\r\nPAUSE\nFAST\n' > "$WORK/states.txt"
+//   "$WORK/bag" --record "$WORK/bag.salrec" --input "$WORK/states.txt"
+// 출력은 RUN 240 min 뒤에 …/examples/bag_timer/pump/bag.sal:8:23: [E_RUNTIME] i32 division by zero, 종료 코드 1이다.
+// 기록은 v2이고 실패 위치를 파일 번호 2와 8행 23열로 담는다. 패닉 뒤의 FAST 줄은 읽지 않았으므로 기록에 없다.
+// 'RUN\nFAST\n'이면 RUN 240 min, FAST 100 min을 출력하고 2를 돌려주며, 빈 입력이면 0을 돌려준다.
+// 사용법: docs/usage.md의 "가져온 모듈의 패닉을 디버거로 재생하기" 절. salus verify로 끝의 테스트 1건을 대조한다.
+module bag_timer;
+import pump.settings; // 상태 이름을 속도로 바꾼다. 다른 모듈에서는 export fn만 settings::rate처럼 부를 수 있다.
+import pump.bag; // 남은 시간 계산이다. 이 파일의 실패는 시작 소스가 아니라 pump/bag.sal의 위치로 보고한다.
+
+fn main() -> i32 {
+    var checked: i32 = 0;
+    while true {
+        let raw = io::read_line(); // EOF는 빈 문자열이다. 기록에는 실제로 읽은 줄까지만 들어간다.
+        if raw == "" {
+            break;
+        }
+        let state = text::field(text::field(raw, "\r\n", 0), "\n", 0); // CRLF 입력도 같은 상태 이름으로 비교한다.
+        let minutes = bag::minutes_left(400, settings::rate(state)); // 디버거의 bt는 이 호출을 main의 프레임으로 보여 준다.
+        io::println(f"{state} {minutes} min");
+        checked += 1;
+    }
+    checked
+}
+
+// verify가 AST·MIR·네이티브에서 대조하는 테스트다. 검증에는 #[test]가 하나 이상 필요하다.
+#[test]
+fn running_states_have_a_finite_time_left() {
+    assert(bag::minutes_left(400, settings::rate("RUN")) == 240);
+    assert(bag::minutes_left(400, settings::rate("FAST")) == 100); // 24000 / 240이다.
+    assert(settings::rate("PAUSE") == 0); // 이 값을 minutes_left에 넘기면 pump/bag.sal에서 패닉이다.
+}

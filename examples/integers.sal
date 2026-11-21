@@ -1,9 +1,9 @@
-module integers;
-fn half(n: i32) -> i32 { n / 2 } // 반환 타입이 i32이므로 음수의 몫도 0을 향해 절삭한다.
+module integers; // i32 문맥의 정수 나눗셈(0 방향 절삭)과 문맥이 없는 숫자식의 f64 계산을 구별한다. 실행 방법과 기대 결과는 파일 끝 주석에 있다.
+fn half(n: i32) -> i32 { n / 2 } // 반환 타입이 i32이므로 음수의 몫도 0을 향해 절삭한다. 매개변수와 반환 타입을 f64로 바꾸면 첫 출력도 -3.5가 된다.
 fn main() {
-    io::println(half(-7));
+    io::println(half(-7)); // -3을 출력한다.
     io::println(-7 / 2); // 정수 타입을 요구하는 문맥이 없어 -3.5가 출력된다.
-    let n: i32 = 10;
+    let n: i32 = 10; // 타입을 적은 바인딩이 i32 문맥을 만든다. 소수점이 있는 리터럴(10.5)을 주면 check가 이 행 18열에 E_TYPE을 낸다.
     io::println((7 / 2) + n); // 오른쪽의 i32가 왼쪽 덧셈 항에도 적용되어 3 + 10이 된다.
 }
 
@@ -13,3 +13,11 @@ fn rounds_signed_quotients_toward_zero() {
     assert(half(-7) == -3);
     assert(half(-1) == 0); // -1을 2로 나눈 정수 몫은 0이다.
 }
+
+// 실행과 기대 결과(저장소 루트에서 make -C compiler/prototype 후):
+//   compiler/prototype/build/salus run examples/integers.sal
+//     -3, -3.5, 13을 한 줄씩 출력하고 종료 코드 0이다.
+//   compiler/prototype/build/salus test --engines=both examples/integers.sal
+//     AST·MIR·네이티브의 결과가 같으면 1 passed, 0 failed, 0 errors다.
+// 실행 중 i32 범위를 넘거나 0으로 나누면 그 연산자 위치에 E_RUNTIME이 난다. i32를 요구하는 문맥의 범위 밖 정수 리터럴(let n: i32 = 2147483648)은 check의 E_TYPE이고, 문맥이 없으면 f64이므로 2147483648을 그대로 출력한다.
+// 관련 문서: docs/usage.md#부호-있는-32비트-정수로-계산하기

@@ -1,26 +1,26 @@
-module queue_events;
+module queue_events; // 상태마다 다른 값을 담는 열거형과, match 분기에서 변형의 필드를 꺼내는 방법을 보여 준다. 실행 방법은 파일 끝 주석에 있다.
 
-export enum Job {
-    Idle,
+export enum Job { // 변형은 단위형·튜플형·이름 있는 필드형 세 형태를 쓴다.
+    Idle, // 담는 값이 없는 대기 상태다.
     Queued(i32), // 대기 중인 작업은 개수 하나만 담는다.
-    Held { count: i32, retry: bool },
+    Held { count: i32, retry: bool }, // 보류 중인 개수와 재시도 여부를 필드 이름으로 꺼낸다.
 }
 
-fn describe(job: Job) -> str {
-    match job {
+fn describe(job: Job) -> str { // job의 소유권을 받아 분기에서 필드를 꺼낸다.
+    match job { // 모든 변형을 가드 없이 처리하는 경로가 필요하다. 마지막 분기를 지우면 이 위치(10:5)에 E_MATCH다.
         Job::Idle => "idle",
-        Job::Queued(count) | Job::Held { count, .. } if count < 0 => "invalid", // 두 변형에서 같은 이름으로 개수를 꺼내 재시도 판정보다 음수 검사를 먼저 한다.
-        Job::Queued(count) => f"queued {count}",
+        Job::Queued(count) | Job::Held { count, .. } if count < 0 => "invalid", // 두 변형에서 같은 이름으로 개수를 꺼내 재시도 판정보다 음수 검사를 먼저 한다. |로 묶은 대안이 같은 이름을 다른 타입으로 바인딩하면 두 번째 대안(12:30)에 E_MATCH다.
+        Job::Queued(count) => f"queued {count}", // 앞 분기의 가드가 거짓이었던 값만 여기에 온다.
         Job::Held { retry: again, .. } if again => "retry", // 재시도 가드가 거짓이면 다음 분기에서 보류 수량을 읽는다.
         Job::Held { count, .. } => f"held {count}",
     }
 }
 
 fn main() {
-    io::println(describe(Job::Idle));
-    io::println(describe(Job::Queued(3)));
-    io::println(describe(Job::Held { count: 7, retry: true }));
-    io::println(describe(Job::Held { count: 7, retry: false }));
+    io::println(describe(Job::Idle)); // idle
+    io::println(describe(Job::Queued(3))); // queued 3
+    io::println(describe(Job::Held { count: 7, retry: true })); // retry
+    io::println(describe(Job::Held { count: 7, retry: false })); // held 7
 }
 
 #[test]
@@ -36,3 +36,11 @@ fn guards_fall_through() {
     assert(describe(Job::Held { count: 7, retry: true }) == "retry");
     assert(describe(Job::Held { count: 7, retry: false }) == "held 7");
 }
+
+// 실행과 기대 결과(저장소 루트에서 make -C compiler/prototype 후):
+//   compiler/prototype/build/salus run examples/enum.sal
+//     idle, queued 3, retry, held 7을 한 줄씩 출력한다. --engine mir와 build로 만든 실행 파일도 같다.
+//   compiler/prototype/build/salus test --engines=both examples/enum.sal
+//     2 passed, 0 failed, 0 errors다.
+// 고쳐 보기: describe의 마지막 분기를 지우면 check가 10:5에 E_MATCH(missing Job::Held; add an unguarded arm)를 낸다.
+// 관련 문서: docs/usage.md#열거형의-변형과-필드-꺼내기

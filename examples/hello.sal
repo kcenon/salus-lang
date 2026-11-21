@@ -1,7 +1,13 @@
-module hello;
-import std.io; // 표준 출력의 이름을 가져온다. 파일의 첫 선언은 위 모듈 이름이다.
+module hello; // 첫 프로그램이다. 문자열 보간으로 인사말 한 줄을 출력한다. 실행 방법과 기대 출력은 파일 끝 주석에 있다.
+import std.io; // 표준 출력의 이름을 가져온다. 파일의 첫 선언은 위 모듈 이름이다. 시제품의 io::println은 이 import 없이도 쓸 수 있어, 이 줄을 지워도 출력은 같다.
 
-export fn main() {
+export fn main() { // export는 다른 모듈이 부를 수 있게 공개하는 표시다. 진입 함수 main에는 없어도 실행된다.
     let name = "Salus"; // 이 값만 바꾸면 아래 인사말에 반영된다.
-    io::println(f"안녕, {name}!"); // 문자열 안의 중괄호 자리에 name을 넣고 개행을 한 번 출력한다.
+    io::println(f"안녕, {name}!"); // 문자열 안의 중괄호 자리에 name을 넣고 개행을 한 번 출력한다. 앞의 f를 빼면 보간하지 않은 문자열이 중괄호까지 그대로 출력된다.
 }
+
+// 실행과 기대 결과(저장소 루트에서 make -C compiler/prototype 후):
+//   compiler/prototype/build/salus run examples/hello.sal
+//   compiler/prototype/build/salus run --engine mir examples/hello.sal
+//     두 실행과 build -o 출력경로 examples/hello.sal로 만든 실행 파일 모두 안녕, Salus! 한 줄을 출력하고 종료 코드 0이다.
+// 관련 문서: docs/usage.md#보간한-문자열을-세-실행기에서-출력하기

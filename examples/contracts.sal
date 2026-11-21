@@ -1,14 +1,14 @@
-module contracts;
+module contracts; // pre·post·assert 계약을 실행 중 어디서 검사하는지 보여 준다. 실행 방법과 계약을 어긴 결과는 파일 끝 주석에 있다.
 
 fn difference(upper: i32, lower: i32) -> i32 // 호출자는 두 경계의 순서를 보장하고, 함수는 정상 반환 시 차이가 음수가 아님을 보장한다.
-    pre(upper >= lower)
+    pre(upper >= lower) // 본문에 들어가기 전에 검사한다. difference(3, 7)을 부르면 4:5에 E_RUNTIME(precondition failed in `difference`)이다.
     post(result: result >= 0)
 {
-    upper - lower // i32 범위를 벗어나는 뺄셈은 실행 중 산술 오류가 된다.
+    upper - lower // i32 범위를 벗어나는 뺄셈은 실행 중 산술 오류가 된다. difference(2147483647, -2)는 7:11에서 E_RUNTIME(i32 overflow in `-`)이다.
 }
 
 fn main() {
-    let result = difference(7, 3);
+    let result = difference(7, 3); // 두 계약을 모두 통과해 4를 받는다.
     assert(result == 4); // 계약이 허용하는 여러 값 중 이 입력의 정확한 결과도 확인한다.
     io::println(result);
 }
@@ -18,3 +18,12 @@ fn accepts_equal_bounds_and_a_negative_lower_bound() {
     assert(difference(3, 3) == 0); // 같은 경계도 사전·사후 조건을 모두 만족한다.
     assert(difference(3, -4) == 7);
 }
+
+// 실행과 기대 결과(저장소 루트에서 make -C compiler/prototype 후):
+//   compiler/prototype/build/salus run examples/contracts.sal
+//     4를 출력한다.
+//   compiler/prototype/build/salus test --engines=both examples/contracts.sal
+//     1 passed, 0 failed, 0 errors다.
+// 계약 조건은 bool이어야 한다. post의 조건을 결과 이름 하나만 남기면 check가 5:18에 E_TYPE(contract predicate expects bool)을 낸다.
+// 반환값이 post를 어기는 실행은 review/g2-coverage/sources/postcondition.sal로 확인한다.
+// 관련 문서: docs/usage.md#함수에-계약-붙이기

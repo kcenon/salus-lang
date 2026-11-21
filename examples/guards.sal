@@ -1,18 +1,24 @@
-module guards;
+module guards; // 소멸자가 있는 구조체의 소유권 이동과, 블록을 벗어날 때의 해제 순서를 감사 기록으로 보여 준다. 실행 방법은 파일 끝 주석에 있다.
 
 struct Guard {
-    label: str;
+    label: str; // 감사 기록에 남길 이름이다.
     ~Guard() { trace::audit(self.label); } // 이 값을 소유한 바인딩의 수명이 끝나면 레이블을 감사 스트림에 남긴다.
 }
 
-fn hand_off(guard: Guard) -> Guard { guard }
+fn hand_off(guard: Guard) -> Guard { guard } // 받은 가드를 그대로 돌려준다. 호출자는 반환값으로 소유권을 되찾는다.
 
 fn main() {
-    let first = Guard { label: "first" };
+    let first = Guard { label: "first" }; // 아래에서 hand_off로 이동한다. 이동한 뒤의 first는 다시 해제되지 않는다.
     {
-        let second = Guard { label: "second" };
+        let second = Guard { label: "second" }; // 안쪽 블록이 소유한다.
         let owner = hand_off(first); // 소유권이 first에서 owner로 이동한다. 이후의 소멸 책임은 owner에 있다.
-        io::println(owner.label);
+        io::println(owner.label); // 이동한 이름 first를 대신 쓰면 check가 15:21에 E_MOVE(use of moved value 'first')를 낸다.
     } // 안쪽 블록의 역순으로 owner의 first, second의 second가 기록된다.
-    io::println("done");
+    io::println("done"); // 두 가드가 모두 해제된 뒤 출력한다.
 }
+
+// 실행과 기대 결과(저장소 루트에서 make -C compiler/prototype 후):
+//   compiler/prototype/build/salus run --engine mir examples/guards.sal 2>&1
+//     first, audit:first, audit:second, done이 차례로 나온다. 감사는 표준 오류에 쓰므로 2>&1로 함께 본다.
+//     AST 실행과 build로 만든 실행 파일도 같은 순서다.
+// 관련 문서: docs/usage.md#구조체의-소유권과-해제-순서-확인하기

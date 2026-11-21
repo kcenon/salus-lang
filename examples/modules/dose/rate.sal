@@ -1,10 +1,10 @@
-module dose.rate;
+module dose.rate; // 주입량과 시간에서 시간당 속도를 계산하는 모듈이다. 실행 방법은 ../app.sal의 파일 끝 주석에 있다.
 import dose.round; // dose.limit도 같은 모듈을 가져온다. 연결할 때 한 번만 읽는다.
 
 // 주입량(mL)을 주입 시간(분) 동안 넣을 때의 시간당 속도(mL/h)다. 1 mL/h 단위로 반올림한다.
 #[req("REQ-INF-RATE")]
-export fn ml_per_hour(volume_ml: i32, minutes: i32) -> i32
-    pre(volume_ml >= 0 && minutes >= 1)
+export fn ml_per_hour(volume_ml: i32, minutes: i32) -> i32 // export를 지우면 app.sal의 호출이 E_MODULE_PRIVATE다.
+    pre(volume_ml >= 0 && minutes >= 1) // 시간 0을 넘기면 이 위치(7:5)에서 E_RUNTIME(precondition failed in `ml_per_hour`)이다.
 {
     round::nearest(volume_ml * 60, minutes) // 한정자 round는 import 이름의 마지막 성분이다.
 }

@@ -7296,6 +7296,94 @@ async fn main() -> i32 {
                      ["emit-llvm", "--no-salus-runtime", "--no-salus-runtime"]):
             self.assertEqual(invoke(*args, self.source).returncode, 2, args)
 
+    # docs/usage.md "빌드한 실행 파일의 실행 기록"의 상황별 예제 파일이 문서에 적은 출력·종료 코드와 기록 결과(반환값,
+    # 패닉의 파일 번호·행·열, 소비한 입력)를 그대로 내는지 본다. 기록 형식과 옵션 규칙은 위 시험들이 인라인 소스로 확인하므로,
+    # 여기서는 예제 파일을 고치다 문서의 행·열이나 반환값이 어긋나는 회귀를 잡는다.
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_native_recording_examples_produce_the_documented_outcomes(self):
+        state = self.key_state()
+        _, unseal = self.aead()
+        work = self.source.parent
+        # 반환값(양수·0·음수)과 계약 위반: --trace-result로 빌드해 성공한 main의 i32를 표준 오류로 본다. 문서처럼 저장소
+        # 루트에서 상대 경로로 빌드하므로 실행 파일의 진단은 그 상대 경로이고, 재생기는 기록한 시작 소스의 절대 경로를 다시
+        # 읽어 진단한다.
+        balance_source = ROOT / "examples/reply_balance.sal"
+        balance = work / "balance"
+        built = subprocess.run([str(BINARY), "build", "--trace-result", "-o", str(balance), "examples/reply_balance.sal"],
+                               cwd=ROOT, capture_output=True, timeout=120)
+        self.assertEqual((built.returncode, built.stdout, built.stderr), (0, b"", b""), built)
+        failure = ":29:5: [E_RUNTIME] precondition failed in `balance`\n"
+        relative, absolute = f"examples/reply_balance.sal{failure}".encode(), f"{balance_source}{failure}".encode()
+        for name, given, consumed, stdout, result, status, outcome in [
+                ("positive", b"ACK\n", b"ACK\n", b"replies 1, total 1\n", b"result i32:100\n", 0,
+                 struct.pack("<Bi", 1, 100)),
+                ("negative", b"ACK\r\nNAK\nNAK\nEND\nACK\n", b"ACK\r\nNAK\nNAK\nEND\n", b"replies 3, total -1\n",
+                 b"result i32:-33\n", 0, struct.pack("<Bi", 1, -33)),  # END 뒤의 ACK는 읽지 않는다.
+                ("zero", b"ACK\nNAK\nEND\n", b"ACK\nNAK\nEND\n", b"replies 2, total 0\n", b"result i32:0\n", 0,
+                 struct.pack("<Bi", 1, 0)),
+                ("none", b"END\n", b"END\n", b"replies 0, total 0\n", relative, 1, struct.pack("<BII", 2, 29, 5))]:
+            with self.subTest(example="reply_balance", input=name):
+                fixture = work / f"{name}.txt"
+                fixture.write_bytes(given)
+                record = work / f"{name}.salrec"
+                ran = self.run_native(balance, "--record", record, "--input", fixture, "--embed-input", state=state)
+                self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (status, stdout, result))
+                self.assertEqual(unseal(record)[1], record_payload(str(balance_source), [balance_source.read_bytes()],
+                                                                   consumed, flags=64, embed=True, outcome=outcome))
+                info = self.recorded("replay", record, "--info", state=state)
+                self.assertEqual(json.loads(info.stdout), {"version": 1, "engine": "native", "input": "embedded",
+                                                           "events": 0})
+                replayed = absolute if status else result
+                traced = self.recorded("replay", record, "--trace-result", state=state)
+                self.assertEqual((traced.returncode, traced.stdout, traced.stderr), (status, stdout, replayed))
+                ast = self.recorded("replay", record, "--engine", "ast", state=state)
+                self.assertEqual((ast.returncode, ast.stdout, ast.stderr), (status, stdout, absolute if status else b""))
+        # 정리 중 이중 패닉: 첫 패닉(단언)은 남지 않고 소멸자의 두 번째 위치만 한 번 기록한다. day는 해제하지 않는다.
+        shift_source = ROOT / "examples/cleanup_panic.sal"
+        shift = self.build_native(shift_source, work / "shift")
+        staffed = self.run_native(shift, stdin=b"bed 1\nbed 2\n")
+        self.assertEqual((staffed.returncode, staffed.stdout, staffed.stderr),
+                         (0, b"night patients 2\n", b"audit:close night\naudit:night checks per patient 6\n"
+                                                    b"audit:close day\naudit:day checks per patient 4\n"))
+        double = (b"audit:close night\n" + f"{shift_source}:25:30: [E_RUNTIME] double panic while unwinding: "
+                  "i32 division by zero\n".encode())
+        record = work / "shift.salrec"
+        ran = self.run_native(shift, "--record", record, state=state)
+        self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (1, b"night patients 0\n", double))
+        self.assertEqual(unseal(record)[1], record_payload(str(shift_source), [shift_source.read_bytes()], flags=64,
+                                                           outcome=struct.pack("<BII", 2, 25, 30)))
+        for engine in ([], ["--engine", "ast"]):
+            again = self.recorded("replay", record, *engine, state=state)
+            self.assertEqual((again.returncode, again.stdout, again.stderr), (1, b"night patients 0\n", double), engine)
+        # 가져온 모듈의 패닉: 로더 순서로 2번인 pump/bag.sal의 8행 23열을 v2 기록에 담고, 디버거 재생이 그 파일에서 멈춘다.
+        tree = ROOT / "examples/bag_timer"
+        bag = self.build_native(tree / "bag_timer.salproj", work / "bag")
+        states = work / "states.txt"
+        states.write_bytes(b"RUN\r\nPAUSE\nFAST\n")
+        division = f"{tree / 'pump/bag.sal'}:8:23: [E_RUNTIME] i32 division by zero\n".encode()
+        record = work / "bag.salrec"
+        ran = self.run_native(bag, "--record", record, "--input", states, state=state)
+        self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (1, b"RUN 240 min\n", division))
+        texts, sources = linked_sources(tree, [("", "main.sal"), ("pump.settings", "pump/settings.sal"),
+                                               ("pump.bag", "pump/bag.sal")])
+        self.assertEqual(unseal(record)[1], record_payload(str(tree / "main.sal"), texts, b"RUN\r\nPAUSE\n", flags=64,
+                                                           sources=sources, outcome=struct.pack("<BIII", 2, 2, 8, 23)))
+        negotiated = self.recorded("replay", record, "--info", "--debug-sources", "1", state=state)
+        self.assertEqual(json.loads(negotiated.stdout), {"version": 2, "engine": "native", "input": "external",
+                                                         "events": 0, "sources": 3, "debugger": True})
+        ast = self.recorded("replay", record, "--input", states, "--engine", "ast", state=state)
+        self.assertEqual((ast.returncode, ast.stdout, ast.stderr), (1, b"RUN 240 min\n", division))
+        debug = self.recorded("replay", record, "--input", states, "--debug",
+                              stdin=b"sources\npanic on\nc\nbt\nlocals\nc\n", state=state)
+        self.assertEqual((debug.returncode, debug.stdout), (1, b"RUN 240 min\n"), debug.stderr)
+        for line in (f"2 {tree / 'pump/bag.sal'} (module pump.bag)",
+                     f"[panic] [E_RUNTIME] division pump.bag::minutes_left at {tree / 'pump/bag.sal'}:8:23",
+                     f"#1 main at {tree / 'main.sal'}:25:23", "  remaining_ml: i32 = 400",
+                     "  rate_ml_per_hour: i32 = 0"):
+            self.assertIn(line.encode(), debug.stderr)
+        self.assertTrue(debug.stderr.endswith(division), debug.stderr)
+
+
 if __name__ == "__main__":
     if len(sys.argv) > 1 and Path(sys.argv[1]).is_file():
         BINARY = Path(sys.argv.pop(1)).resolve()

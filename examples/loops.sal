@@ -1,13 +1,13 @@
-module reply_stream;
+module reply_stream; // while let으로 입력을 한 줄씩 읽고 continue·break로 반복을 제어한다. 입력 예와 기대 출력은 파일 끝 주석에 있다.
 
-enum Record {
+enum Record { // 읽기 결과다. 스트림 끝(End)과 한 줄(Line)을 구별한다.
     End,
     Line(str),
 }
 
-fn read_record() -> Record {
+fn read_record() -> Record { // 호출할 때마다 새 레코드를 만들어 돌려준다. 반복문이 매 회차 새 값을 받으므로 이동 오류가 없다.
     let raw = io::read_line(); // 입력을 한 번 읽어 다음 레코드와 스트림 끝을 구별한다.
-    if raw == "" {
+    if raw == "" { // 읽은 문자열에는 줄 끝이 남으므로 빈 문자열은 EOF뿐이다. 빈 줄은 줄 끝 문자만 있는 문자열이다.
         return Record::End;
     }
     let code = text::field(text::field(raw, "\r\n", 0), "\n", 0); // 줄 끝을 떼고 나면 빈 줄은 내용이 빈 Line으로 남는다.
@@ -22,13 +22,13 @@ fn main() {
         if let "STOP" = code {
             break; // STOP 이후의 레코드는 읽지 않고 반복을 마친다.
         }
-        io::println(match code {
+        io::println(match code { // match는 값을 내는 식이므로 출력의 인수로 바로 쓴다.
             "OK" | "ACK" => "accepted",
             "BUSY" => "retry",
-            _ => "unknown",
+            _ => "unknown", // 등록하지 않은 코드다.
         });
     }
-    io::println("done");
+    io::println("done"); // STOP이나 EOF로 반복을 마친 뒤 한 번 출력한다.
 }
 
 #[test]
@@ -42,7 +42,19 @@ fn checks_the_condition_each_time() {
 
 #[test]
 fn skips_the_body_at_end_of_stream() {
-    while let Record::Line(code) = Record::End {
+    while let Record::Line(code) = Record::End { // 패턴이 처음부터 맞지 않으면 본문을 한 번도 실행하지 않는다.
         assert(false);
     }
 }
+
+// 실행과 기대 결과(저장소 루트에서 make -C compiler/prototype 후):
+//   printf 'ACK\n\nBUSY\nSTOP\nOK\n' | compiler/prototype/build/salus run examples/loops.sal
+//     accepted, retry, done을 출력한다. 빈 줄은 건너뛰고, STOP 뒤의 OK는 읽지 않는다.
+//   printf '\r\nOK' | compiler/prototype/build/salus run examples/loops.sal
+//     CRLF만 있는 줄도 빈 줄로 건너뛰고, 줄 끝이 없는 마지막 OK까지 읽어 accepted, done을 출력한다.
+//   compiler/prototype/build/salus test --engines=both examples/loops.sal
+//     2 passed, 0 failed, 0 errors다.
+// build로 만든 실행 파일은 같은 입력을 표준 입력(리디렉션)으로 받는다. --record를 주면 실제로 읽은 바이트만 기록한다.
+// 고쳐 보기: 반복문 바로 앞에서 레코드를 한 번만 만들고 while let이 그 값을 받게 하면 매 회차 같은 값을 다시 이동한다.
+// 한 줄이 늘어난 그 사본에서 check는 while 줄(19:5)에 E_MOVE(loop may move 'record' more than once)를 낸다.
+// 관련 문서: docs/usage.md#while로-여러-줄의-입력-처리하기, docs/usage.md#빌드한-실행-파일의-실행-기록

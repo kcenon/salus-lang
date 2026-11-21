@@ -1,3 +1,5 @@
 entry "traceability.sal"; // 프로젝트 파일의 폴더를 기준으로 시작 소스를 찾는다.
 requirements "traceability.requirements.txt"; // 목록의 ID를 소스의 구현·테스트와 대조한다.
 // checks를 생략했으므로 trace와 test는 위 시작 소스를 검사한다.
+
+// compiler/prototype/build/salus verify examples/traceability.salproj는 두 ID의 연결과 두 테스트의 AST·MIR·네이티브 결과를 확인한다.

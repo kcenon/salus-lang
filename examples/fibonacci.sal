@@ -1,11 +1,11 @@
-module fibonacci;
+module fibonacci; // 계약으로 입력 범위를 제한한 재귀 함수와 i32 최댓값에 가까운 결과를 보여 준다. 실행 방법은 파일 끝 주석에 있다.
 
-struct Pair {
+struct Pair { // 연속한 두 항을 함께 돌려주는 값이다.
     previous: i32; // n번째 항을 구했을 때 이 필드에는 바로 전 항을 보관한다.
     current: i32;
 }
 
-fn fib_pair(n: i32) -> Pair
+fn fib_pair(n: i32) -> Pair // n번째 항과 그 앞 항을 함께 계산한다.
     pre(n >= 1 && n <= 46) // 47번째 항부터 i32의 최댓값을 넘는다.
 {
     match n {
@@ -17,8 +17,8 @@ fn fib_pair(n: i32) -> Pair
     }
 }
 
-fn fib(n: i32) -> i32
-    pre(n >= 0 && n <= 46)
+fn fib(n: i32) -> i32 // 0번째 항부터 받는 진입점이다.
+    pre(n >= 0 && n <= 46) // fib(47)을 부르면 본문에 들어가기 전에 21:5의 E_RUNTIME(precondition failed in `fib`)으로 끝난다.
 {
     match n {
         0 => 0, // 0번째 항을 따로 처리하면 fib_pair에는 양수만 들어간다.
@@ -27,8 +27,8 @@ fn fib(n: i32) -> i32
 }
 
 fn main() {
-    let small = fib(10);
-    let largest = fib(46);
+    let small = fib(10); // 55
+    let largest = fib(46); // 1836311903. i32 최댓값 2147483647보다 작다.
     io::println(f"fib(10) = {small}");
     io::println(f"fib(46) = {largest}");
 }
@@ -50,3 +50,11 @@ fn consecutive_terms() {
 fn largest_i32_term() {
     assert(fib(46) == 1836311903);
 }
+
+// 실행과 기대 결과(저장소 루트에서 make -C compiler/prototype 후):
+//   compiler/prototype/build/salus run examples/fibonacci.sal
+//     fib(10) = 55, fib(46) = 1836311903을 한 줄씩 출력한다.
+//   compiler/prototype/build/salus test --engines=both examples/fibonacci.sal
+//     3 passed, 0 failed, 0 errors다.
+// 30·31행의 오른쪽 식(fib 호출)을 지운 사본을 check --max-errors 50으로 검사하면 30:17과 31:19에 E_SYNTAX가 하나씩 나온다.
+// 관련 문서: docs/usage.md#여러-진단을-한-번에-확인하기

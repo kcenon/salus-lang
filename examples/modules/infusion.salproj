@@ -1,3 +1,6 @@
 entry "app.sal"; // 이 시작 소스의 디렉터리가 모든 로컬 import의 모듈 뿌리다.
 checks ".";      // 이 디렉터리의 모든 소스를 같은 뿌리에서 검사하고, 각 파일의 #[test]를 실행한다.
 requirements "infusion.requirements.txt"; // 모듈에 나뉜 구현과 시작 소스의 테스트를 같은 ID로 대조한다.
+
+// compiler/prototype/build/salus verify examples/modules/infusion.salproj는 요구사항 ID 5개의 연결과 테스트 6건을 확인한다(5 IDs, 0 issues와 6 passed).
+// 실행 방법과 기대 출력은 app.sal의 파일 끝 주석에 있다.

@@ -1,9 +1,9 @@
-module queue;
+module queue; // i32 범위 패턴·|·가드·_로 대기열 상태를 나누고, 위에서 아래로 처음 맞는 분기를 고르는 규칙을 보여 준다. 실행 방법은 파일 끝 주석에 있다.
 
-fn queue_state(count: i32, paused: bool) -> str {
-    match count {
+fn queue_state(count: i32, paused: bool) -> str { // count는 대기 중인 항목 수, paused는 대기열의 일시 정지 여부다.
+    match count { // 대상 식은 한 번만 평가한다. 모든 i32 값을 덮지 못하면 이 위치(4:5)에 E_MATCH가 난다.
         -2147483648..0 => "invalid", // 끝점 0이 제외되어 아래의 빈 큐 분기까지 가게 된다.
-        0 => "empty",
+        0 => "empty", // 첫 범위의 끝을 ..=0으로 바꾸면 이 분기에 닿을 수 없어 6:9에 E_MATCH(unreachable match arm)다.
         1..=8 if paused => "paused", // 가드가 참인 경우만 여기서 멈춘다. 거짓이면 다음 패턴을 본다.
         1..=4 | 8 => "ready", // 8은 앞 분기에도 속하므로 paused 값에 따라 결과가 달라진다.
         _ => "waiting",
@@ -11,9 +11,9 @@ fn queue_state(count: i32, paused: bool) -> str {
 }
 
 fn main() {
-    io::println(queue_state(0, false));
-    io::println(queue_state(8, true));
-    io::println(queue_state(8, false));
+    io::println(queue_state(0, false)); // empty
+    io::println(queue_state(8, true)); // paused
+    io::println(queue_state(8, false)); // ready. 가드가 거짓이라 다음 분기로 간다.
 }
 
 #[test]
@@ -33,3 +33,12 @@ fn guard_fallthrough() {
     assert(queue_state(5, true) == "paused");
     assert(queue_state(9, true) == "waiting");
 }
+
+// 실행과 기대 결과(저장소 루트에서 make -C compiler/prototype 후):
+//   compiler/prototype/build/salus run examples/match.sal
+//     empty, paused, ready를 한 줄씩 출력한다. --engine mir와 build로 만든 실행 파일도 같다.
+//   compiler/prototype/build/salus test --engines=both examples/match.sal
+//     2 passed, 0 failed, 0 errors다.
+// 고쳐 보기: 마지막 _ 분기를 지우면 check가 4:5에 E_MATCH(non-exhaustive match: missing 5; add an unguarded arm)를 낸다.
+// 가드가 있는 범위는 가드가 거짓일 때를 다시 처리해야 하므로, 처리하지 않은 첫 값으로 5를 알려 준다.
+// 관련 문서: docs/usage.md#match로-대기열-상태-분류하기

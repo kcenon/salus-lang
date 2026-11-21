@@ -1,23 +1,23 @@
-module traceability;
+module traceability; // 요구사항·위험 통제 ID를 구현과 테스트에 속성으로 붙여 정적으로 추적한다. 실행 방법은 파일 끝 주석에 있다.
 
-#[req("REQ-BATCH-SIZE")]
+#[req("REQ-BATCH-SIZE")] // 이 함수가 구현하는 요구사항 ID다. 목록에 없는 ID로 바꾸면 trace --requirements가 E_TRACE_IMPLEMENTATION·E_TRACE_TEST를 보고한다.
 #[risk_control("RC-CAPACITY", hazard = "HZ-OVERFLOW")] // 이 함수가 구현하는 용량 통제와 관련 위해를 함께 기록한다.
 export fn accepts_count(count: i32) -> bool {
     count >= 1 && count <= 8 // 최솟값 1과 최댓값 8을 모두 허용한다.
 }
 
 fn main() {
-    io::println(accepts_count(8));
+    io::println(accepts_count(8)); // true
 }
 
 #[test]
-#[verifies("REQ-BATCH-SIZE", "RC-CAPACITY")]
+#[verifies("REQ-BATCH-SIZE", "RC-CAPACITY")] // 한 테스트가 두 ID를 함께 검증한다.
 fn accepts_endpoints() {
     assert(accepts_count(1)); // 요구사항과 통제 양쪽에 연결한 테스트가 두 끝점을 검사한다.
     assert(accepts_count(8));
 }
 
-#[verifies("RC-CAPACITY")]
+#[verifies("RC-CAPACITY")] // test 속성과의 순서는 상관없다.
 #[test]
 fn rejects_outside_range() {
     assert(!accepts_count(-1)); // 허용 구간 밖의 값은 같은 위험 통제의 별도 테스트로 확인한다.
@@ -25,3 +25,14 @@ fn rejects_outside_range() {
     assert(!accepts_count(9));
     assert(!accepts_count(2147483647)); // 매우 큰 양수도 같은 용량 제한으로 거부한다.
 }
+
+// 실행과 기대 결과(저장소 루트에서 make -C compiler/prototype 후):
+//   compiler/prototype/build/salus run examples/traceability.sal
+//     true를 출력한다.
+//   compiler/prototype/build/salus trace examples/traceability.sal
+//     두 ID마다 구현과 테스트의 위치를 나열하고 2 IDs, 0 issues (static links)로 끝난다.
+//   compiler/prototype/build/salus test --verifies RC-CAPACITY --engines=both examples/traceability.sal
+//     RC-CAPACITY를 검증하는 두 테스트만 실행해 2 passed, 0 failed, 0 errors다.
+//   compiler/prototype/build/salus verify examples/traceability.salproj
+//     요구사항 목록과 대조한 추적 결과와 테스트 결과를 함께 보여 주고 종료 코드 0이다.
+// 관련 문서: docs/usage.md#요구사항과-테스트-연결-검사하기, docs/usage.md#salproj로-프로그램과-검증-자료-공유하기

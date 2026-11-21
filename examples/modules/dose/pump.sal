@@ -27,7 +27,7 @@ async fn sensor(readings: Channel<i32>, high: AtomicI32, at: i32, value: i32) {
 // 두 구간의 속도를 CPU 잡으로 계산하고, 센서 두 개의 압력을 deadline까지 받는다.
 // 기한을 넘긴 센서는 취소되며 false를 돌려준다. 실행 오류는 이 파일의 위치로 보고한다.
 #[req("REQ-INF-MONITOR")]
-export async fn monitor(deadline: i32) -> bool {
+export async fn monitor(deadline: i32) -> bool { // 기한 3이면 시각 4의 센서가 취소되어 false를 돌려준다.
     task::scope(async |s| {
         s.spawn_parallel(segment_rate(250, 120), task::Priority::Low);
         s.spawn_parallel(segment_rate(500, 30), task::Priority::High);

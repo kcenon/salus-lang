@@ -1,4 +1,4 @@
-module dose.order; // 처방과 판정을 다른 모듈에 공개하는 타입을 모았다. 다른 모듈은 order::Order처럼 한정해 쓴다.
+module dose.order; // 처방과 판정을 다른 모듈에 공개하는 타입을 모았다. 다른 모듈은 order::Order처럼 한정해 쓴다. 실행 방법은 ../app.sal의 파일 끝 주석에 있다.
 
 // 주입 처방 한 건이다. 두 필드가 모두 공개이므로 다른 모듈도 `order::Order { ... }`로 만들고 읽는다.
 export struct Order {
@@ -8,7 +8,7 @@ export struct Order {
 
 // 펌프 설정을 판정한 결과다. 공개 열거형의 변형은 모두 공개이며 단위·튜플·이름 있는 형태를 다 쓴다.
 export enum Verdict {
-    Empty,
+    Empty, // app.sal의 report가 이 변형을 빠뜨리면 E_MATCH(missing order::Verdict::Empty)다.
     Accepted(i32),
     TooFast { rate: i32, maximum: i32 },
 }
@@ -16,7 +16,7 @@ export enum Verdict {
 // 라벨의 확인 숫자는 비공개 필드다. 다른 모듈은 label()이 만든 값을 받아 넘기고 order_id만 읽는다.
 export struct Label {
     export order_id: i32;
-    check: i32;
+    check: i32; // export가 없는 필드다. 다른 모듈에서 구조체 리터럴로 직접 만들면 E_MODULE_PRIVATE다.
 }
 
 #[req("REQ-INF-LABEL")]

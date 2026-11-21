@@ -1,4 +1,4 @@
-module app;
+module app; // dose 디렉터리의 로컬 모듈을 가져와 공개 함수·구조체·열거형을 쓰는 시작 소스다. 실행 방법과 기대 출력은 파일 끝 주석에 있다.
 import std.io; // 내장 라이브러리 이름은 파일에서 찾지 않는다.
 import dose.rate; // 이 디렉터리의 dose/rate.sal을 읽고 rate::로 부른다.
 import dose.limit; // dose/limit.sal을 읽고 limit::로 부른다.
@@ -95,3 +95,18 @@ async fn a_late_sensor_is_cancelled_at_the_deadline() {
     let tied = pump::monitor(4).await; // 같은 시각이면 기한이 센서의 기상보다 먼저 만료된다.
     assert(!tied);
 }
+
+// 실행과 기대 결과(저장소 루트에서 make -C compiler/prototype 후):
+//   compiler/prototype/build/salus run examples/modules/app.sal
+//     표준 출력은 250 mL over 120 min부터 true까지 13줄이고, 마지막 네 줄은 segments 125, 1000 mL/h,
+//     pressure 40, 90 at tick 4, high pressure 1, true다. 표준 오류에는 audit:sensor 1 stopped와
+//     audit:sensor 4 stopped가 한 번씩 나온다. --engine mir와 build로 만든 실행 파일도 같다.
+//   compiler/prototype/build/salus verify examples/modules/infusion.salproj
+//     요구사항 ID 5개의 구현·테스트 연결과 테스트 6건을 확인한다(5 IDs, 0 issues와 6 passed).
+// 고쳐 보기(사본에서):
+//   main의 minutes를 0으로 바꾸면 dose/rate.sal:7:5에서 E_RUNTIME(precondition failed in `ml_per_hour`)이다.
+//   실패는 연산이 있는 모듈 파일의 위치로 보고한다.
+//   limit::maximum()처럼 export하지 않은 함수를 부르면 E_MODULE_PRIVATE다.
+//   pump::monitor(5)를 monitor(3)으로 바꾸면 시각 4의 센서가 기한에 취소되어 마지막 세 줄이
+//   sensor timeout at tick 3, high pressure 0, false가 된다.
+// 관련 문서: docs/usage.md#여러-파일을-모듈로-나누어-호출하기, docs/usage.md#로컬-모듈을-가져온-프로그램의-실행-기록

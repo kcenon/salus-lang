@@ -11,6 +11,13 @@ fn sign(n: i32) -> i32 { // 분기를 추적하기 위한 표지값이다. 0은 
 }
 
 fn main() {
-    io::println(f"return={sign(1)}"); // 함수 안의 출력이 끝난 뒤 반환값을 바깥 문자열에 넣는다.
-    io::println(f"return={sign(0)}");
+    io::println(f"return={sign(1)}"); // 함수 안의 출력이 끝난 뒤 반환값을 바깥 문자열에 넣는다. 1을 넘기면 then 경로를 지난다.
+    io::println(f"return={sign(0)}"); // 0은 조건이 거짓이므로 else 경로다.
 }
+
+// 실행과 기대 결과(저장소 루트에서 make -C compiler/prototype 후):
+//   compiler/prototype/build/salus run examples/branches.sal
+//     then, return=1, else, return=-1을 한 줄씩 출력한다.
+// if 조건에는 bool만 쓴다. 4행의 조건을 n 하나로 바꾸면 check가 4:8에 E_TYPE(`if` condition expects bool)을 낸다.
+// main 앞부분(sign 함수)은 G2 사전 등록 사례 branch-true·branch-false가 측정한 입력이므로 주석도 바꾸지 않았다.
+// 관련 문서: docs/usage.md#조건에-따라-다른-값-반환하기

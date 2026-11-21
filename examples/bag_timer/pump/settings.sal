@@ -1,0 +1,11 @@
+module pump.settings; // 모듈 뿌리 아래의 pump/settings.sal이므로 이름도 pump.settings다. 로더 순서로 1번 파일이다.
+
+// 펌프 상태 이름을 시간당 주입 속도(mL/h)로 바꾼다. 숫자는 예시다.
+// 알 수 없는 상태와 PAUSE는 0이다. 0을 걸러 내는 책임은 호출자에게 있으며, 이 예제는 일부러 거르지 않는다.
+export fn rate(state: str) -> i32 {
+    match state {
+        "RUN" => 100,
+        "FAST" => 240,
+        _ => 0, // 문자열 match는 나머지 분기가 있어야 한다. 지우면 E_MATCH다.
+    }
+}
