@@ -1686,7 +1686,7 @@ async function checkLinkedRecording(vscode, work, compiler) {
     // 종료 코드 0은 명령 채널이 닫혀 대조 없이 멈춘 세션과 구별되지 않으므로 어댑터는 일치했다고 주장하지 않는다.
     // 완주의 근거는 중단점을 지나 continue로 끝까지 진행한 이 세션의 흐름과 종료 코드 0이다.
     assert.ok(!seen(index, m => m.event === "output" && /같은 스케줄|재생을 마쳤습니다|재현했습니다|검증하지 못했습니다/.test(m.body.output)));
-    assert.deepEqual(calls()[0], ["replay", embedded.fsPath, "--info", "--debug-sources", "1"]);
+    assert.deepEqual(calls()[0], ["replay", embedded.fsPath, "--info", "--debug-sources", "1", "--summary"]);
     vscode.debug.removeBreakpoints([bp]);
     // 외부 입력 기록은 원래 입력으로 같은 패닉(ward/right.sal)에서 멈춘 뒤 종료 코드 1로 끝난다.
     index = sessions.length;
@@ -1722,9 +1722,9 @@ async function checkLinkedRecording(vscode, work, compiler) {
     fs.rmSync(log, { force: true });
     index = sessions.length;
     await vscode.commands.executeCommand("salus.replayRecording", project, { file: forged });
-    assert.deepEqual(calls(), [["replay", forged.fsPath, "--info", "--debug-sources", "1"]]);
+    assert.deepEqual(calls(), [["replay", forged.fsPath, "--info", "--debug-sources", "1", "--summary"]]);
     assert.equal(sessions.length, index);
-    // 이전 CLI와 새 확장: 협상 질의를 문법 오류로 거부하면 이전 --info로 다시 묻고 v2를 noDebug로 재생한다.
+    // 이전 CLI와 새 확장: 요약·협상 질의를 차례로 문법 오류로 거부하면 이전 --info로 다시 묻고 v2를 noDebug로 재생한다.
     fs.rmSync(log, { force: true });
     await tools.update("compilerPath", wrapper(true), target);
     index = sessions.length;
@@ -1732,8 +1732,8 @@ async function checkLinkedRecording(vscode, work, compiler) {
     assert.equal(await finished(index), 0);
     assert.equal(sessions[index].session.configuration.noDebug, true);
     assert.ok(!seen(index, m => m.event === "stopped"), "an old CLI keeps the noDebug replay");
-    assert.deepEqual(calls().slice(0, 2), [["replay", embedded.fsPath, "--info", "--debug-sources", "1"],
-      ["replay", embedded.fsPath, "--info"]]);
+    assert.deepEqual(calls().slice(0, 3), [["replay", embedded.fsPath, "--info", "--debug-sources", "1", "--summary"],
+      ["replay", embedded.fsPath, "--info", "--debug-sources", "1"], ["replay", embedded.fsPath, "--info"]]);
   } finally {
     vscode.debug.removeBreakpoints([bp]);
     fs.writeFileSync(base, original);
@@ -1829,7 +1829,7 @@ async function checkLinkedDebugRecording(vscode, work, compiler) {
     await vscode.debug.stopDebugging(sessions[waitingIndex].session);
     await until("interrupted recording published while waiting for input", () => fs.existsSync(waiting));
     assert.deepEqual(info(waiting), { ...interrupted, input: "empty", events: 0 });
-    // 실행 기록 재생: 확장이 보낸 replay 인수를 기록하는 래퍼를 컴파일러로 쓴다. 중단 기록은 협상 질의 한 번 뒤에
+    // 실행 기록 재생: 확장이 보낸 replay 인수를 기록하는 래퍼를 컴파일러로 쓴다. 중단 기록은 요약 질의 한 번 뒤에
     // 거절하므로 새 세션이 없다(입력 파일 대화 상자를 열었다면 이 명령은 끝나지 않는다).
     const log = path.join(dir, "replay calls.log");
     const wrapper = path.join(dir, "salus observer");
@@ -1841,7 +1841,7 @@ async function checkLinkedDebugRecording(vscode, work, compiler) {
     await tools.update("compilerPath", wrapper, target);
     let index = sessions.length;
     await vscode.commands.executeCommand("salus.replayRecording", project, { file: vscode.Uri.file(stopped) });
-    assert.deepEqual(calls(), [["replay", stopped, "--info", "--debug-sources", "1"]]);
+    assert.deepEqual(calls(), [["replay", stopped, "--info", "--debug-sources", "1", "--summary"]]);
     assert.equal(sessions.length, index);
     // 완주 기록은 이 판의 CLI와 확장에서 디버거로 열리며, 기록할 때 멈춘 모듈의 같은 줄에서 다시 멈춘다.
     index = sessions.length;
@@ -1856,10 +1856,10 @@ async function checkLinkedDebugRecording(vscode, work, compiler) {
     await session.customRequest("continue", { threadId: 1 });
     await until("replay of the recorded debug session", () => seen(index, m => m.event === "terminated"));
     assert.equal(sessions[index].messages.find(m => m.event === "exited").body.exitCode, 0);
-    assert.deepEqual(calls().slice(1, 2), [["replay", complete, "--info", "--debug-sources", "1"]]);
+    assert.deepEqual(calls().slice(1, 2), [["replay", complete, "--info", "--debug-sources", "1", "--summary"]]);
     // 중단·교체 필드가 replayable 없이 붙은 모순된 v2 응답은 열지 않는다. 다시 묻거나 입력을 묻거나 세션을 만들지 않는다.
     const contradictory = path.join(dir, "salus contradictory");
-    for (const extra of [{ interrupted: true }, { reloads: [{ task: "1", revision: 1, line: 2, column: 1 }] }]) {
+    for (const extra of [{ interrupted: true }, { reloadCount: 1 }, { reloads: [{ task: "1", revision: 1, line: 2, column: 1 }] }]) {
       fs.rmSync(log, { force: true });
       // 기록 메타데이터 질의(replay FILE --info ...)만 가로채 모순된 응답을 내고 한 번의 추가 쓰기로 기록한다. 린트·프로젝트
       // 검사 같은 그 밖의 호출은 실제 컴파일러로 넘긴다.
@@ -1870,7 +1870,7 @@ async function checkLinkedDebugRecording(vscode, work, compiler) {
       await tools.update("compilerPath", contradictory, target);
       const count = sessions.length;
       await vscode.commands.executeCommand("salus.replayRecording", project, { file: vscode.Uri.file(complete) });
-      assert.deepEqual(calls(), [["replay", complete, "--info", "--debug-sources", "1"]], JSON.stringify(extra));
+      assert.deepEqual(calls(), [["replay", complete, "--info", "--debug-sources", "1", "--summary"]], JSON.stringify(extra));
       assert.equal(sessions.length, count);
     }
   } finally {

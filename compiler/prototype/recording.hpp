@@ -18,9 +18,13 @@ namespace salus::replay {
 // 재생에 필요한 스케줄과 소스·입력 지문을 보관한다. 실행 도중 편집하거나 중단한 기록은 완주한 실행과 구분한다.
 //
 // v1(SALREC01)은 소스 하나의 실행이다. v2(SALREC02)는 로컬 모듈을 연결한 프로그램의 실행(run --record, 또는
-// 고정 스냅숏의 MIR 디버그 세션 debug --record)이며, 로더가 읽은 파일의 목록(sources)을 더한다. sources가 비어
-// 있으면 v1이다. 어느 쪽도 소스 원문은 담지 않는다. v2에는 핫 리로드 지점이 없고, 중단(interrupted)은 끝나기 전에
-// 멈춘 MIR 디버그 세션뿐이며 그때는 결과(result·failure)가 없다. 이전 판의 v2 판독기는 이 중단 기록을 거부한다.
+// MIR 디버그 세션 debug --record)이며, 로더가 읽은 파일의 목록(sources)을 더한다. 디버그 세션에서는 시작할 때 읽은 이
+// 파일 묶음이 판 1이고, 적용한 리로드마다 새 판을 교체 지점(reloads)으로 더한다. sources가 비어
+// 있으면 v1이다. 어느 쪽도 소스 원문은 담지 않는다. v2의 중단(interrupted)은 끝나기 전에 멈춘 MIR 디버그 세션뿐이며
+// 그때는 결과(result·failure)가 없다. v2의 핫 리로드 지점(여러 판 기록)은 기록하는 MIR 디버그 세션이 함수 본문을 바꾼
+// 지점마다 그 판의 결합 식별값과 파일별 해시를 더한다. 교체 지점이 있거나 중단한 기록은 v1과 같이 결정적으로 재생하지
+// 않는다(replayable). 여러 판 기록 이전 판의 v2 판독기는 리로드 표지(16)를 거부하므로 여러 판 기록을 열지 않는다. 그 판독기도
+// 중단 표지(32)는 결과 없는 MIR 기록(4)에서 받으며, 두 표지를 모두 거부하는 것은 중단 기록을 처음 쓴 판보다 이전의 판독기다.
 // 빌드한 네이티브 실행 파일의 기록(native)도 같은 v1·v2 형식이며, 이전 판독기는 그 표지를 거부한다.
 struct Recording {
     // 연결한 프로그램을 이루는 파일 하나다. 로더의 파일 번호(Position::file) 순서로 저장한다.
@@ -54,6 +58,8 @@ struct Recording {
         std::uint32_t file, line, column;
         bool operator==(const Failure&) const = default;
     };
+    // 편집한 판의 교체 지점이다. v1은 (태스크, 프레임 리비전, 행·열), v2는 파일 번호와 게시한 판의 식별값·파일별 해시를
+    // 더한다(ReloadPoint). v2의 파일 수·논리 이름·순서는 판 1(sources)과 같다. 리로드가 파일 묶음을 바꾸면 거부하기 때문이다.
     std::vector<ReloadPoint> reloads;
     bool interrupted = false;
     bool replayable() const { return reloads.empty() && !interrupted; }

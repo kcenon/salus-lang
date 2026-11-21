@@ -71,7 +71,7 @@ constexpr std::string_view usage_text =
     "       salus run [--engine ast|mir] --explore-schedules --fingerprint --debug-sources 1 [bounds] [--input FILE] FILE\n"
     "       salus run --record SESSION.salrec [--embed-input] [--input FILE] [--engine ast|mir] [--schedule ORDER] FILE\n"
     "       salus replay SESSION.salrec [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] | --engine ast|mir] [--trace-mir]\n"
-    "       salus replay SESSION.salrec --info [--debug-sources 1]\n"
+    "       salus replay SESSION.salrec --info [--debug-sources 1 [--summary]]\n"
     "       salus emit-llvm [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE\n"
     "       salus emit-llvm --no-salus-runtime [--sanitize-native] FILE\n"
     "       salus build -o OUTPUT [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE\n"
@@ -123,9 +123,14 @@ constexpr std::string_view usage_text =
     "         a recording saved by a built executable reports \"engine\":\"native\" and replays with MIR by default\n"
     "         (a version 2 recording keeps \"debugger\":false there for editors that replay it without a debugger)\n"
     "         --info --debug-sources 1 asks for a client that understands linked source table 1: it reports\n"
-    "         \"debugger\":true for a version 2 recording, which replay --debug can open; version 1 output is unchanged\n"
+    "         \"debugger\":true for a version 2 recording that replay --debug can open; version 1 output is unchanged\n"
     "         a debug session stopped before the program ended reports \"replayable\":false,\"interrupted\":true and\n"
     "         \"debugger\":false in both forms; replay refuses it before reading sources or input\n"
+    "         a debug session that reloaded function bodies is refused the same way and lists each revision in\n"
+    "         \"reloads\"; a version 2 recording adds the FILE_ID of the stop (\"source\") and of the files that\n"
+    "         revision edited (\"changed\")\n"
+    "         --info --debug-sources 1 --summary prints the same object with the number of reload points\n"
+    "         (\"reloadCount\") in place of the \"reloads\" list, so its size stays small\n"
     "         --source FILE reads a moved entry (its directory is the module root); a .salproj selects its entry\n"
     "         --trace-mir writes MIR hits when the replay engine is MIR\n"
     "         --debug replays read-only under the MIR debugger, with every linked file of a version 2 recording;\n"
@@ -150,11 +155,13 @@ constexpr std::string_view usage_text =
     "         (0 is the entry), b FILE_ID:LINE breaks in a module and b LINE in the entry; reload reads the\n"
     "         saved entry and loaded modules again and applies their edited bodies as one revision (a changed\n"
     "         import graph, file order or declaration needs a restart). --schedule-path with --expect-replay pins\n"
-    "         a reported order and, like --record of a linked program and replay --debug, keeps the files fixed\n"
+    "         a reported order and, like replay --debug, keeps the files fixed\n"
     "         --record retains the points of a live edit; replay --info identifies edited and interrupted sessions\n"
     "         with local modules --record saves a version 2 recording of the loaded files: a run to the end (a\n"
     "         return or the original panic) replays like run --record; q, the end of debugger commands or a closed\n"
-    "         editor channel saves an interrupted recording of the observed prefix only, which cannot be replayed\n"
+    "         editor channel saves an interrupted recording of the observed prefix only, which cannot be replayed;\n"
+    "         an applied reload adds its stop and the hashes of every file of the new revision, and such a\n"
+    "         recording cannot be replayed either\n"
     "         --editor serves an editor instead: commands on descriptor 3, JSON events on descriptor 4\n"
     "         (an editor recording a linked program must accept linked source table 1 before anything is saved)\n";
 
@@ -347,7 +354,8 @@ int compile(const std::string& path, const std::string& source, const Command& c
             return exit_usage;
         }
         // 일반 salus debug, 기록하는 디버그 세션(debug --record)과 v2 기록의 디버거 재생(replay --debug)은 로더가 읽은
-        // 파일 묶음 그대로를 고정 스냅숏으로 디버깅한다. 기록은 연결한 모든 파일을 v2로 식별한다(recording.hpp).
+        // 파일 묶음 그대로를 판 1로 디버깅한다(재생은 읽기 전용 고정 스냅숏이다). 기록은 연결한 모든 파일을 v2로
+        // 식별하고, 기록하는 세션이 적용한 리로드는 판마다 교체 지점으로 남긴다(recording.hpp).
         // 프로그램 입력·태스크와 효과보다 먼저, 로더가 읽은 파일 전체를 기록과 대조한다.
         if (playback) salus::cli::check_replay_sources(*playback, files);
         std::string source_hash;
@@ -518,10 +526,11 @@ int replay_command(int argc, char** argv) {
     Command settings;
     std::optional<std::string> source_file, engine;
     std::optional<std::string_view> protocol;
-    bool debug = false, info = false;
+    bool debug = false, info = false, summary = false;
     for (int i = 3; i < argc; ++i) {
         const std::string_view arg = argv[i];
         if (arg == "--info" && !info) info = true;
+        else if (arg == "--summary" && !summary) summary = true;
         else if (arg == "--debug-sources" && !protocol && i + 1 < argc) protocol = argv[++i];
         else if (arg == "--source" && !source_file && i + 1 < argc) source_file = argv[++i];
         else if (arg == "--input" && !settings.input_file && i + 1 < argc) settings.input_file = argv[++i];
@@ -534,8 +543,11 @@ int replay_command(int argc, char** argv) {
         else return usage_error("invalid or repeated replay option");
     }
     // --info는 단독으로(이전 판과 같은 출력), 또는 --debug-sources N 하나와만 쓴다. 다른 옵션과 섞으면 이전 판과 같이 거부한다.
+    // --summary는 협상 질의(--info --debug-sources 1)에만 붙인다. 그 질의를 이해하는 클라이언트가 묻는 크기가 유계인 판별
+    // 요약이다. 이 옵션을 모르는 이전 CLI는 옵션 문법만으로 invalid or repeated replay option(종료 코드 2)을 낸다.
     if (protocol && !info) return usage_error("--debug-sources requires --info");
-    if (info && argc != (protocol ? 6 : 4)) return usage_error("invalid or repeated replay option");
+    if (summary && !protocol) return usage_error("--summary requires --info --debug-sources 1");
+    if (info && argc != 4 + (protocol ? 2 : 0) + (summary ? 1 : 0)) return usage_error("invalid or repeated replay option");
     if (protocol && *protocol != "1") return usage_error("unsupported --debug-sources protocol (this salus supports 1)");
     if (engine && (*engine != "ast" && *engine != "mir")) return usage_error("expected --engine ast or mir");
     if (settings.hits && engine == "ast") return usage_error("--trace-mir requires a MIR backend");
@@ -547,25 +559,45 @@ int replay_command(int argc, char** argv) {
         if (info) {
             // 경로·모듈 이름·해시와 입력 원문은 내보내지 않는다. 소스나 입력 파일이 없어도 같은 결과다.
             const char* input = r.embedded_input ? "embedded" : r.input_size ? "external" : "empty";
-            // 빌드한 실행 파일이 남긴 기록의 엔진은 native다. 이 판 이전의 CLI는 그 기록을 읽지 않는다.
+            // 빌드한 실행 파일이 남긴 기록의 엔진은 native다. 네이티브 기록을 도입하기 전의 CLI는 그 기록을 읽지 않는다.
             std::cout << "{\"version\":" << r.version() << ",\"engine\":\"" << (r.native ? "native" : r.mir ? "mir" : "ast")
                       << "\",\"input\":\"" << input << "\",\"events\":" << r.events.size();
             // v2는 연결한 파일 수와 디버거 재생 여부를 알린다. v1의 필드는 이전 판과 같다.
             // 협상하지 않은 --info는 이전 클라이언트를 위해 debugger:false를 바이트 그대로 유지한다. 그 클라이언트는 v2를
             // 디버거 없이 재생하며, true를 보면 기록을 열지 않는다. 소스 목록 판 1을 이해한다고 밝힌 클라이언트
-            // (--debug-sources 1)에만 replay --debug로 열 수 있음을 true로 알린다. 끝나기 전에 멈춘 디버그 세션의 기록은
-            // 어느 질의에서도 false이고, 아래의 replayable:false·interrupted:true·reloads:[]가 붙는다.
+            // (--debug-sources 1)에만 replay --debug로 열 수 있음을 true로 알린다. 끝나기 전에 멈춘 디버그 세션이나 함수
+            // 본문을 바꾼 디버그 세션의 기록은 어느 질의에서도 false이고, 아래의 replayable:false·interrupted·reloads가 붙는다.
             if (r.version() == 2)
                 std::cout << ",\"sources\":" << r.sources.size() << ",\"debugger\":"
                           << (protocol && r.replayable() ? "true" : "false");
-            if (!r.replayable()) {
+            if (!r.replayable() && summary) {
+                // 요약은 교체 지점 목록 대신 그 수만 쓴다. 나머지는 협상 질의와 바이트가 같으므로, 재생할 수 있는 기록의
+                // 요약은 --info --debug-sources 1과 같다. 판독기가 교체 지점을 모두 검사한 뒤이므로 수만으로 판별한다.
+                std::cout << ",\"replayable\":false,\"interrupted\":" << (r.interrupted ? "true" : "false")
+                          << ",\"reloadCount\":" << r.reloads.size();
+            } else if (!r.replayable()) {
                 std::cout << ",\"replayable\":false,\"interrupted\":" << (r.interrupted ? "true" : "false")
                           << ",\"reloads\":[";
                 for (std::size_t i = 0; i < r.reloads.size(); ++i) {
                     const auto& m = r.reloads[i];
                     if (i) std::cout << ',';
-                    std::cout << "{\"task\":\"" << m.task << "\",\"revision\":" << m.revision
-                              << ",\"line\":" << m.position.line << ",\"column\":" << m.position.column << '}';
+                    std::cout << "{\"task\":\"" << m.task << "\",\"revision\":" << m.revision;
+                    // v2(여러 판 기록)는 정지 지점의 파일 번호와, 이 리로드가 바로 앞 판에서 바이트를 바꾼 파일 번호를 더한다.
+                    // 파일 번호만 내보내며 경로·모듈 이름·해시는 내보내지 않는다. v1 교체 지점의 필드는 이전 판과 같다.
+                    if (r.version() == 2) std::cout << ",\"source\":" << m.position.file;
+                    std::cout << ",\"line\":" << m.position.line << ",\"column\":" << m.position.column;
+                    if (r.version() == 2) {
+                        std::cout << ",\"changed\":[";
+                        bool first = true;
+                        for (std::size_t file = 0; file < m.digests.size(); ++file) {
+                            const auto& before = i ? r.reloads[i - 1].digests[file] : r.sources[file].digest;
+                            if (m.digests[file] == before) continue;
+                            std::cout << (first ? "" : ",") << file;
+                            first = false;
+                        }
+                        std::cout << ']';
+                    }
+                    std::cout << '}';
                 }
                 std::cout << ']';
             }

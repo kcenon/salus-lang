@@ -4,9 +4,9 @@ const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
-const { spawnSync } = require("node:child_process");
-const { makeProfile, saveRecord, removeRecord, profiles, reportFileName, validReportPath, recordingMode, readRecordingInfo,
-  exploreReport } = require("../src/replay-profiles.cjs");
+const { spawn: spawnChild, spawnSync } = require("node:child_process");
+const { makeProfile, saveRecord, removeRecord, profiles, reportFileName, validReportPath, recordingMode, summaryMode,
+  readRecordingInfo, INFO_MAX_BYTES, SUMMARY_MAX_BYTES, KILL_GRACE_MS, exploreReport } = require("../src/replay-profiles.cjs");
 
 const folder = path.resolve("스케줄 폴더");
 const program = path.join(folder, "nested", "사례 '$x'.sal");
@@ -83,7 +83,8 @@ test("recording metadata selects the debugger for v1 and negotiated v2, and the 
   for (const [bad, asked] of [[undefined], [null], ["v2"], [{...v1, input: "stdin"}], [{...v2, debugger: undefined}],
     [{...v2, sources: 1}], [{...v2, sources: 2.5}], [{...v2, sources: "4"}], [{...v2, engine: "llvm"}], [{...v2, engine: undefined}], [{...v2, events: -1}],
     [{...v2, replayable: false}], [{...v2, version: 3}], [{...v1, version: "1"}], [{...negotiated, debugger: "true"}, true],
-    [{...negotiated, replayable: false}, true], [{...negotiated, version: 3}, true], [{...negotiated, sources: 1}, true]])
+    [{...negotiated, replayable: false}, true], [{...negotiated, version: 3}, true], [{...negotiated, sources: 1}, true],
+    [{...v2, sources: 1025}], [{...negotiated, sources: 1025}, true], [{...v2, events: 1000001}], [{...v2, events: 1.5}]])
     assert.equal(recordingMode(bad, asked), undefined, JSON.stringify(bad));
 });
 
@@ -152,73 +153,493 @@ test("an interrupted v2 debug session is recognised from either query and other 
   assert.equal(recordingMode({...stopped, version: 1, sources: undefined, debugger: undefined}), "reloaded");
 });
 
-// 실제 이전 CLI가 협상 질의를 거부하는 모양(종료 2, 빈 출력, 첫 줄과 사용법)만 이전 --info로 다시 묻는다.
-const OLD_REFUSAL = "salus: invalid or repeated replay option\nusage: salus check [--library] FILE\n";
-function failure(fields) { return Object.assign(new Error("Command failed"), {stdout: "", stderr: "", ...fields}); }
-
-test("only the actual old-CLI syntax refusal falls back to the legacy query; other failures are reported", async () => {
-  const v2 = {version: 2, engine: "ast", input: "empty", events: 0, sources: 2};
-  const scripted = replies => {
-    const calls = [];
-    const exec = async (file, args, options) => {
-      calls.push(args);
-      const reply = replies.shift();
-      if (reply instanceof Error) throw reply;
-      return {stdout: reply, stderr: ""};
-    };
-    return {exec, calls};
-  };
-  const negotiated = scripted([JSON.stringify({...v2, debugger: true}) + "\n"]);
-  assert.deepEqual(await readRecordingInfo(negotiated.exec, "salus", "r.salrec", {}),
-    {info: {...v2, debugger: true}, negotiated: true, mode: "debug"});
-  assert.deepEqual(negotiated.calls, [["replay", "r.salrec", "--info", "--debug-sources", "1"]]);
-  const old = scripted([failure({code: 2, stderr: OLD_REFUSAL}), JSON.stringify({...v2, debugger: false})]);
-  assert.equal((await readRecordingInfo(old.exec, "salus", "r.salrec", {})).mode, "run");
-  assert.deepEqual(old.calls, [["replay", "r.salrec", "--info", "--debug-sources", "1"], ["replay", "r.salrec", "--info"]]);
-  // 이전 CLI의 v2 응답이 true라면(형식 밖) 열지 않는다.
-  const odd = scripted([failure({code: 2, stderr: OLD_REFUSAL}), JSON.stringify({...v2, debugger: true})]);
-  assert.equal((await readRecordingInfo(odd.exec, "salus", "r.salrec", {})).mode, undefined);
-  for (const [label, error] of [
-    ["authentication", failure({code: 2, stderr: "salus: recording authentication failed (wrong key or modified file)\n"})],
-    ["key directory", failure({code: 2, stderr: "salus: a private recording key directory owned by this user is required\n"})],
-    ["unreadable", failure({code: 2, stderr: "salus: cannot read a valid recording\n"})],
-    ["schema", failure({code: 2, stderr: "salus: invalid or unsupported recording\n"})],
-    ["unsupported protocol", failure({code: 2, stderr: "salus: unsupported --debug-sources protocol (this salus supports 1)\nusage: x\n"})],
-    ["timeout", failure({code: null, killed: true, signal: "SIGTERM", stderr: OLD_REFUSAL})],
-    ["signal", failure({code: null, signal: "SIGKILL", stderr: OLD_REFUSAL})],
-    ["other status", failure({code: 1, stderr: OLD_REFUSAL})],
-    ["unexpected output", failure({code: 2, stdout: "{}", stderr: OLD_REFUSAL})],
-    ["first line only", failure({code: 2, stderr: "salus: invalid or repeated replay option\n"})],
-    ["missing tool", Object.assign(new Error("spawn salus ENOENT"), {code: "ENOENT"})],
-    ["output limit", failure({code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER", stderr: OLD_REFUSAL})]]) {
-    const run = scripted([error, JSON.stringify({...v2, debugger: false})]);
-    await assert.rejects(readRecordingInfo(run.exec, "salus", "r.salrec", {}), err => err === error, label);
-    assert.equal(run.calls.length, 1, label);
+// 함수 본문을 바꾼 v2 디버그 세션(debug --record의 여러 판 기록)은 두 질의 모두 debugger:false이고, 교체 지점마다
+// 정지 지점의 파일 번호(source)와 그 판이 바꾼 파일 번호(changed)를 담는다. 이 판은 그 모양을 v1과 같은 "reloaded"로
+// 알아보고(중단 표지와 함께여도 같다), 교체 지점의 모양·범위·순서가 CLI 판독기가 받는 것과 조금이라도 다르면 형식 밖으로
+// 남긴다.
+test("a reloaded v2 debug session is recognised from either query and malformed revision points stay unreadable", () => {
+  const point = {task: "1", revision: 1, source: 2, line: 5, column: 5, changed: [1, 2]};
+  const early = {task: "0", revision: 1, source: 0, line: 0, column: 0, changed: [0]};
+  const revised = {version: 2, engine: "mir", input: "empty", events: 0, sources: 3, debugger: false,
+    replayable: false, interrupted: false, reloads: [point, {...point, revision: 2, changed: [0]}]};
+  for (const asked of [false, true]) {
+    assert.equal(recordingMode(revised, asked), "reloaded");
+    assert.equal(recordingMode({...revised, interrupted: true}, asked), "reloaded");
+    // CLI 판독기가 받는 경계값이다. 첫 go 전의 리로드 뒤 정지는 실행을 시작한 판(2) 이상의 프레임이다.
+    for (const reloads of [[early, {...point, revision: 2}], [early, {...early, revision: 2}, {...point, revision: 3}],
+      [{...point, task: "18446744073709551615", line: 2147483647, column: 2147483647}]])
+      assert.equal(recordingMode({...revised, reloads}, asked), "reloaded", JSON.stringify([reloads, asked]));
+    for (const bad of [{...point, source: 3}, {...point, source: undefined}, {...point, changed: []}, {...point, changed: [2, 1]},
+      {...point, changed: [1, 1]}, {...point, changed: [3]}, {...point, changed: undefined}, {...point, task: 1},
+      {...point, task: "01"}, {...point, revision: 0}, {...point, line: 0}, {...early, line: 1}, {...early, source: 1},
+      {task: "1", revision: 1, line: 5, column: 5}, null,
+      // CLI 판독기의 범위 밖: 첫 지점의 프레임 리비전은 판 1뿐이고, 행·열은 INT_MAX, 태스크는 UINT64_MAX 이하다.
+      {...point, revision: 2}, {...early, revision: 2}, {...point, line: 2147483648}, {...point, column: 2147483648},
+      {...point, task: "18446744073709551616"}])
+      assert.equal(recordingMode({...revised, reloads: [bad]}, asked), undefined, JSON.stringify([bad, asked]));
+    // 작성기가 만들 수 없는 순서: 정지 뒤의 첫 go 전 리로드, 교체 직전 판이 아닌 첫 go 전 리로드, 실행을 시작한 판보다
+    // 오래된 프레임의 정지, 바로 앞 판보다 새 프레임의 정지.
+    for (const reloads of [[point, {...early, revision: 2}], [early, {...early, revision: 1}], [early, point],
+      [early, {...early, revision: 2}, {...point, revision: 2}], [point, {...point, revision: 3}]])
+      assert.equal(recordingMode({...revised, reloads}, asked), undefined, JSON.stringify([reloads, asked]));
+    for (const bad of [{...revised, debugger: true}, {...revised, engine: "ast"}, {...revised, engine: "native"},
+      {...revised, interrupted: undefined}, {...revised, replayable: undefined}, {...revised, reloads: {}}])
+      assert.equal(recordingMode(bad, asked), undefined, JSON.stringify([bad, asked]));
   }
-  const malformed = scripted(["not json", JSON.stringify({...v2, debugger: false})]);
-  await assert.rejects(readRecordingInfo(malformed.exec, "salus", "r.salrec", {}), SyntaxError);
-  assert.equal(malformed.calls.length, 1);
+  // CLI 판독기의 수 범위다. 파일 2–1,024개, 사건 1,000,000건 이하, 교체 지점은 40 MiB 기록에 들어가는 v2 교체 지점 수
+  // (파일 1,024개면 24 + 64 × 1,025바이트씩 639개) 이하다.
+  const wide = {...revised, sources: 1024, events: 1000000, reloads: [{...point, source: 1023, changed: [1, 1023]}]};
+  const stop = {task: "1", revision: 1, source: 0, line: 1, column: 1, changed: [0]};
+  for (const asked of [false, true]) {
+    assert.equal(recordingMode(wide, asked), "reloaded");
+    assert.equal(recordingMode({...wide, reloads: Array(639).fill(stop)}, asked), "reloaded");
+    for (const bad of [{...wide, sources: 1025, reloads: [{...point, source: 1024, changed: [1024]}]},
+      {...wide, sources: 1025}, {...wide, events: 1000001}, {...revised, events: 1000001},
+      {...wide, reloads: Array(640).fill(stop)}])
+      assert.equal(recordingMode(bad, asked), undefined, JSON.stringify([bad.sources, bad.events, bad.reloads.length, asked]));
+  }
+  // 교체 지점이 없는 중단 기록의 판별은 그대로다.
+  assert.equal(recordingMode({...revised, interrupted: true, reloads: []}), "interrupted");
+  assert.equal(recordingMode({...revised, reloads: []}), undefined);
 });
 
-test("an interrupted v2 recording keeps its mode through the negotiated query and the old-CLI fallback", async () => {
-  const stopped = {version: 2, engine: "mir", input: "empty", events: 0, sources: 2, debugger: false,
-    replayable: false, interrupted: true, reloads: []};
-  const replies = [JSON.stringify(stopped) + "\n"];
-  const exec = async () => ({stdout: replies.shift(), stderr: ""});
-  assert.deepEqual(await readRecordingInfo(exec, "salus", "r.salrec", {}), {info: stopped, negotiated: true, mode: "interrupted"});
-  const fallback = [failure({code: 2, stderr: OLD_REFUSAL}), JSON.stringify(stopped)];
-  const old = async () => { const reply = fallback.shift(); if (reply instanceof Error) throw reply; return {stdout: reply, stderr: ""}; };
-  assert.equal((await readRecordingInfo(old, "salus", "r.salrec", {})).mode, "interrupted");
-  // 협상 질의가 모순된 v2(중단·교체 필드는 있고 replayable이 없음)를 내면 열지 않으며 이전 질의로 다시 묻지 않는다.
-  for (const extra of [{interrupted: true}, {reloads: [{task: "1", revision: 1, line: 2, column: 1}]}]) {
-    const calls = [];
-    const odd = async (file, args) => {
-      calls.push(args);
-      return {stdout: JSON.stringify({version: 2, engine: "mir", input: "external", sources: 4, events: 1, debugger: true, ...extra}),
-        stderr: ""};
+// 요약 질의(--info --debug-sources 1 --summary)의 응답은 협상 질의와 같되 교체 지점 목록 대신 그 수(reloadCount)를 담는다.
+// 판별은 상세 응답과 같고, 수의 범위(정수, v2는 40 MiB 기록에 들어가는 교체 지점 수 이하)만 본다. 목록이 붙으면 모순이다.
+test("the bounded summary selects the same mode as the detailed negotiated response", () => {
+  const complete = {version: 2, engine: "mir", input: "embedded", events: 1, sources: 4, debugger: true};
+  const stopped = {...complete, debugger: false, replayable: false, interrupted: true, reloadCount: 0};
+  const revised = {...stopped, interrupted: false, reloadCount: 3};
+  const v1 = {version: 1, engine: "ast", input: "empty", events: 0};
+  for (const [summary, mode] of [[complete, "debug"], [{...complete, engine: "native"}, "debug"], [stopped, "interrupted"],
+    [revised, "reloaded"], [{...revised, interrupted: true}, "reloaded"], [v1, "debug"], [{...v1, engine: "native"}, "debug"],
+    [{...v1, replayable: false, interrupted: false, reloadCount: 1}, "reloaded"], [{...complete, futureField: 1}, "debug"],
+    [{...complete, sources: 1024, events: 1000000}, "debug"],
+    // 파일 1,024개 v2의 교체 지점은 40 MiB 안에 639개(24 + 64 × 1,025바이트씩)까지 들어간다.
+    [{...revised, sources: 1024, reloadCount: 639}, "reloaded"], [{...revised, sources: 2, reloadCount: 194180}, "reloaded"]])
+    assert.equal(summaryMode(summary), mode, JSON.stringify(summary));
+  for (const bad of [undefined, null, "summary", {...complete, debugger: false}, {...complete, reloadCount: 0},
+    {...complete, replayable: true}, {...stopped, reloadCount: undefined}, {...stopped, reloadCount: -1},
+    {...stopped, reloadCount: "0"}, {...stopped, reloadCount: 1.5}, {...stopped, interrupted: false},
+    {...stopped, reloads: []}, {...revised, reloads: [{task: "1", revision: 1, source: 0, line: 1, column: 1, changed: [0]}]},
+    {...v1, reloads: []}, {...revised, engine: "ast"}, {...revised, debugger: true}, {...revised, interrupted: "false"},
+    {...revised, sources: 1025}, {...complete, sources: 1025}, {...complete, events: 1000001}, {...revised, events: 1000001},
+    {...revised, sources: 1024, reloadCount: 640}, {...revised, sources: 2, reloadCount: 194181},
+    {...complete, engine: "native", reloadCount: 0}, {...complete, engine: "native", interrupted: false}])
+    assert.equal(summaryMode(bad), undefined, JSON.stringify(bad));
+  // 요약의 표준 출력 한도는 필드마다 가장 긴 표기로 쓴 CLI 출력 한 줄이다.
+  const longest = JSON.stringify({version: 2, engine: "native", input: "embedded", events: 1000000, sources: 1024,
+    debugger: false, replayable: false, interrupted: false, reloadCount: 40 * 1024 * 1024 / 20}) + "\n";
+  assert.equal(SUMMARY_MAX_BYTES, Buffer.byteLength(longest));
+  assert.equal(SUMMARY_MAX_BYTES, 161);
+});
+
+// 정해진 응답을 내는 가짜 child_process.spawn이다. 응답은 {stdout, stderr, code, signal, chunk, hang, term, exit} 또는 시작
+// 실패(Error)다. chunk가 있으면 표준 출력을 그 바이트 수의 조각으로 나눠 쓴다. hang이면 kill될 때까지 끝나지 않는다. term은
+// SIGTERM을 받은 자식의 반응이다. 없으면 그 신호로 끝나고, "ignore"이면 무시해 SIGKILL로만 끝나며, 문자열 {stdout}이면 그
+// 출력을 쓰고 종료 코드 0으로 끝난다. exit가 있으면 출력을 쓴 뒤 그 종료 코드로 'exit'를 알린다. hang과 함께 쓰면 자식은
+// 끝났지만 후손이 물려받은 출력 파이프가 열려 있어 'close'가 오지 않는 경우다. signals는 자식마다 받은 신호(kill 호출)의
+// 목록이다.
+const { EventEmitter, once } = require("node:events");
+const { PassThrough } = require("node:stream");
+function fakeSpawn(replies) {
+  const calls = [], options = [], signals = [];
+  const spawn = (file, args, opts) => {
+    calls.push(args);
+    options.push(opts);
+    const reply = replies.shift();
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    const received = [];
+    signals.push(received);
+    let closed = false;
+    const close = (code, signal) => { if (!closed) { closed = true; child.emit("close", code, signal); } };
+    child.kill = signal => {
+      received.push(signal);
+      if (signal === "SIGTERM" && reply.term === "ignore") return true;
+      if (signal === "SIGTERM" && reply.term?.stdout !== undefined) {
+        setImmediate(() => { child.stdout.end(reply.term.stdout); child.stderr.end(); close(0, null); });
+        return true;
+      }
+      setImmediate(() => close(null, signal));
+      return true;
     };
-    assert.equal((await readRecordingInfo(odd, "salus", "r.salrec", {})).mode, undefined, JSON.stringify(extra));
-    assert.equal(calls.length, 1);
+    setImmediate(async () => {
+      if (reply instanceof Error) return child.emit("error", reply);
+      const out = Buffer.from(reply.stdout ?? "");
+      const size = reply.chunk ?? Math.max(out.length, 1);
+      for (let i = 0; i < out.length; i += size) child.stdout.write(out.subarray(i, i + size));
+      child.stderr.write(reply.stderr ?? "");
+      if ("exit" in reply) child.emit("exit", reply.exit, null);
+      if (reply.hang) return;
+      const ended = [once(child.stdout, "end"), once(child.stderr, "end")];
+      child.stdout.end();
+      child.stderr.end();
+      await Promise.all(ended);
+      close("code" in reply ? reply.code : 0, reply.signal ?? null);
+    });
+    return child;
+  };
+  return {spawn, calls, options, signals};
+}
+
+// 실제 이전 CLI가 앞 단계의 질의를 거부하는 모양(종료 2, 빈 출력, 첫 줄과 사용법)만 다음 단계로 다시 묻는다.
+const OLD_REFUSAL = "salus: invalid or repeated replay option\nusage: salus check [--library] FILE\n";
+const REFUSED = {code: 2, stderr: OLD_REFUSAL};
+const SUMMARY = ["replay", "r.salrec", "--info", "--debug-sources", "1", "--summary"];
+const NEGOTIATED = ["replay", "r.salrec", "--info", "--debug-sources", "1"];
+const LEGACY = ["replay", "r.salrec", "--info"];
+
+test("only the actual old-CLI syntax refusal falls back to the next query; other failures are reported", async () => {
+  const v2 = {version: 2, engine: "ast", input: "empty", events: 0, sources: 2};
+  const ask = async replies => {
+    const run = fakeSpawn(replies);
+    return {result: await readRecordingInfo(run.spawn, "salus", "r.salrec", {}), calls: run.calls};
+  };
+  const summary = await ask([{stdout: JSON.stringify({...v2, debugger: true}) + "\n"}]);
+  assert.deepEqual(summary, {result: {info: {...v2, debugger: true}, level: "summary", mode: "debug"}, calls: [SUMMARY]});
+  // --summary를 모르는 직전 판 CLI는 협상 질의로, --debug-sources도 모르는 그 이전 CLI는 --info로 답한다.
+  const parent = await ask([REFUSED, {stdout: JSON.stringify({...v2, debugger: true}) + "\n"}]);
+  assert.deepEqual(parent, {result: {info: {...v2, debugger: true}, level: "negotiated", mode: "debug"}, calls: [SUMMARY, NEGOTIATED]});
+  const older = await ask([REFUSED, REFUSED, {stdout: JSON.stringify({...v2, debugger: false})}]);
+  assert.deepEqual(older, {result: {info: {...v2, debugger: false}, level: "legacy", mode: "run"}, calls: [SUMMARY, NEGOTIATED, LEGACY]});
+  // 각 단계는 자기 debugger 값만 받는다.
+  assert.equal((await ask([REFUSED, REFUSED, {stdout: JSON.stringify({...v2, debugger: true})}])).result.mode, undefined);
+  assert.equal((await ask([REFUSED, {stdout: JSON.stringify({...v2, debugger: false})}])).result.mode, undefined);
+  assert.equal((await ask([{stdout: JSON.stringify({...v2, debugger: false})}])).result.mode, undefined);
+  // JSON이 아닌 응답은 다시 묻지 않고 열 수 없는 기록이다.
+  for (const replies of [[{stdout: "not json"}], [REFUSED, {stdout: "not json"}], [REFUSED, REFUSED, {stdout: ""}]]) {
+    const {result, calls} = await ask([...replies, {stdout: JSON.stringify({...v2, debugger: false})}]);
+    assert.deepEqual([result.mode, calls.length], [undefined, replies.length], JSON.stringify(replies));
+  }
+  const failures = [
+    ["authentication", {code: 2, stderr: "salus: recording authentication failed (wrong key or modified file)\n"}],
+    ["key directory", {code: 2, stderr: "salus: a private recording key directory owned by this user is required\n"}],
+    ["unreadable", {code: 2, stderr: "salus: cannot read a valid recording\n"}],
+    ["schema", {code: 2, stderr: "salus: invalid or unsupported recording\n"}],
+    ["unsupported protocol", {code: 2, stderr: "salus: unsupported --debug-sources protocol (this salus supports 1)\nusage: x\n"}],
+    ["signal", {code: null, signal: "SIGKILL", stderr: OLD_REFUSAL}],
+    ["other status", {code: 1, stderr: OLD_REFUSAL}],
+    ["unexpected output", {code: 2, stdout: "{}", stderr: OLD_REFUSAL}],
+    ["first line only", {code: 2, stderr: "salus: invalid or repeated replay option\n"}],
+    ["missing tool", Object.assign(new Error("spawn salus ENOENT"), {code: "ENOENT"})]];
+  // 어느 단계에서 실패해도 다시 묻지 않는다. 마지막 단계의 문법 거부도 그대로 알린다.
+  for (const before of [[], [REFUSED], [REFUSED, REFUSED]]) {
+    for (const [label, reply] of [...failures, ...(before.length === 2 ? [["refused again", REFUSED]] : [])]) {
+      const run = fakeSpawn([...before, reply, {stdout: JSON.stringify({...v2, debugger: false})}]);
+      await assert.rejects(readRecordingInfo(run.spawn, "salus", "r.salrec", {}), error => {
+        if (reply instanceof Error) return error === reply;
+        return error.code === reply.code && error.signal === (reply.signal ?? null) && error.stderr === reply.stderr;
+      }, label);
+      assert.equal(run.calls.length, before.length + 1, `${label} after ${before.length}`);
+    }
+  }
+  // 시간 제한은 단계마다 자식에 SIGTERM을 보내며 다시 묻지 않는다.
+  const slow = fakeSpawn([{hang: true, stderr: OLD_REFUSAL}, {stdout: JSON.stringify({...v2, debugger: true})}]);
+  await assert.rejects(readRecordingInfo(slow.spawn, "salus", "r.salrec", {timeout: 20}),
+    error => error.timedOut === true && error.killed === true && error.signal === "SIGTERM" && error.code === null);
+  assert.equal(slow.calls.length, 1);
+});
+
+// 시간 제한이 지나거나 표준 출력이 한도를 넘으면 그 순간에 질의 실패로 확정한다. 그 뒤 자식이 SIGTERM을 받고 유효한 요약을
+// 쓴 뒤 0으로 끝나도, 신호를 무시해도 결과는 같고 다시 묻지 않는다. 자식 정리는 결과와 따로 한다. SIGTERM에 끝난 자식에는
+// 더 보내지 않고, 무시한 자식에는 KILL_GRACE_MS 뒤에 SIGKILL을 보낸다. 결과를 기다리지 않고 상태만 보므로 회귀해도 멈추지
+// 않고 실패한다.
+test("a time-out or an output overrun settles the query at once and the child is still terminated", async t => {
+  t.mock.timers.enable({apis: ["setTimeout"]});
+  const turns = async () => { for (let i = 0; i < 8; i++) await new Promise(setImmediate); };
+  const valid = JSON.stringify({version: 2, engine: "mir", input: "empty", events: 0, sources: 2, debugger: true}) + "\n";
+  const over = "x".repeat(SUMMARY_MAX_BYTES + 1);
+  for (const [label, reply, timeout, code, signals] of [
+    ["exits 0 with a valid summary after SIGTERM", {hang: true, term: {stdout: valid}}, 20, null, ["SIGTERM"]],
+    ["ignores SIGTERM", {hang: true, term: "ignore"}, 20, null, ["SIGTERM", "SIGKILL"]],
+    ["overruns the summary and ignores SIGTERM", {stdout: over, hang: true, term: "ignore"}, 0,
+      "ERR_CHILD_PROCESS_STDIO_MAXBUFFER", ["SIGTERM", "SIGKILL"]],
+    ["overruns the summary and exits 0 after SIGTERM", {stdout: over, hang: true, term: {stdout: valid}}, 0,
+      "ERR_CHILD_PROCESS_STDIO_MAXBUFFER", ["SIGTERM"]]]) {
+    const run = fakeSpawn([reply, {stdout: valid}]);
+    let outcome = "pending";
+    readRecordingInfo(run.spawn, "salus", "r.salrec", {timeout}).then(value => { outcome = value; }, error => { outcome = error; });
+    await turns();
+    if (timeout) {
+      assert.equal(outcome, "pending", label);
+      t.mock.timers.tick(timeout);
+      await turns();
+    }
+    assert.ok(outcome instanceof Error, `${label}: ${JSON.stringify(outcome)}`);
+    assert.deepEqual([outcome.code, outcome.timedOut, outcome.killed, outcome.signal],
+      [code, code === null ? true : undefined, true, "SIGTERM"], label);
+    assert.deepEqual([run.calls.length, run.signals[0]], [1, ["SIGTERM"]], label);
+    t.mock.timers.tick(KILL_GRACE_MS - 1);
+    await turns();
+    assert.deepEqual(run.signals[0], ["SIGTERM"], label);
+    t.mock.timers.tick(1);
+    await turns();
+    assert.deepEqual(run.signals[0], signals, label);
+  }
+});
+
+// 실제 자식 프로세스에서도 같다. 자식은 SIGTERM 처리기를 둔 뒤 표준 오류에 ready를 쓰므로, 질의가 실패할 때 그 줄을 받았다면
+// 신호는 처리기가 받았다. SIGTERM을 받고 유효한 요약을 쓴 뒤 0으로 끝나는 자식이 있어도 질의는 시간 초과이고, SIGTERM을
+// 무시하는 자식이 있어도 질의는 시간 제한에서 끝나며 그 자식은 KILL_GRACE_MS 뒤 SIGKILL로 끝난다.
+test("a real child that answers SIGTERM with a summary or ignores it cannot change or hold a timed-out query",
+  {timeout: 30000}, async () => {
+    const valid = JSON.stringify({version: 2, engine: "mir", input: "empty", events: 0, sources: 2, debugger: true}) + "\n";
+    const ready = "process.stderr.write('ready\\n'); setInterval(() => {}, 1000);";
+    for (const [label, script, status] of [
+      ["answer", "process.stdout.on('error', () => {}); process.on('SIGTERM', () => process.stdout.write(" +
+        JSON.stringify(valid) + ", () => process.exit(0))); " + ready, [0, null]],
+      ["ignore", "process.on('SIGTERM', () => {}); " + ready, [null, "SIGKILL"]]]) {
+      let child;
+      const spawn = (file, args, options) => (child = spawnChild(process.execPath, ["-e", script], options));
+      const error = await readRecordingInfo(spawn, "salus", "r.salrec", {timeout: 1000}).then(() => undefined, e => e);
+      assert.ok(error, label);
+      assert.deepEqual([error.code, error.timedOut, error.killed, error.signal, error.stderr],
+        [null, true, true, "SIGTERM", "ready\n"], label);
+      const settled = Date.now();
+      const exit = child.exitCode !== null || child.signalCode !== null ? [child.exitCode, child.signalCode]
+        : await once(child, "exit");
+      assert.deepEqual(exit, status, label);
+      if (label === "ignore") assert.ok(Date.now() - settled >= KILL_GRACE_MS - 100, label);
+    }
+  });
+
+// 자식이 이미 끝났지만 후손이 출력 파이프를 물려받아 열어 둔 채 시간 제한이 지나면, 질의는 그 순간에 시간 초과로 끝나고 끝난
+// 자식에는 어느 신호도 보내지 않는다(kill 호출 0회, KILL_GRACE_MS 뒤에도). 오류는 timedOut 참·code null로 시간 초과임을
+// 알리고, 보낸 신호가 없으므로 killed 거짓·signal null이다. 유효한 요약을 쓰고 0으로 끝난 자식도 성공이 아니고, 이전 CLI의
+// 거부(종료 코드 2와 그 첫 줄)를 쓰고 끝난 자식도 오류가 code null이므로 다음 질의로 다시 묻지 않는다.
+test("a time-out after the child has exited with its pipes held open sends no signal and reports none", async t => {
+  t.mock.timers.enable({apis: ["setTimeout"]});
+  const turns = async () => { for (let i = 0; i < 8; i++) await new Promise(setImmediate); };
+  const valid = JSON.stringify({version: 2, engine: "mir", input: "empty", events: 0, sources: 2, debugger: true}) + "\n";
+  for (const [label, reply] of [
+    ["exits 0 with a valid summary", {stdout: valid, exit: 0, hang: true}],
+    ["exits 2 with the old-CLI refusal", {stderr: OLD_REFUSAL, exit: 2, hang: true}]]) {
+    const run = fakeSpawn([reply, {stdout: valid}]);
+    let outcome = "pending";
+    readRecordingInfo(run.spawn, "salus", "r.salrec", {timeout: 20}).then(value => { outcome = value; }, error => { outcome = error; });
+    await turns();
+    assert.equal(outcome, "pending", label);
+    t.mock.timers.tick(20);
+    await turns();
+    assert.ok(outcome instanceof Error, `${label}: ${JSON.stringify(outcome)}`);
+    assert.match(outcome.message, /^Command timed out: /, label);
+    assert.deepEqual([outcome.code, outcome.timedOut, outcome.killed, outcome.signal, outcome.stdout, outcome.stderr],
+      [null, true, false, null, reply.stdout ?? "", reply.stderr ?? ""], label);
+    assert.deepEqual([run.calls.length, run.signals[0]], [1, []], label);
+    t.mock.timers.tick(KILL_GRACE_MS);
+    await turns();
+    assert.deepEqual(run.signals[0], [], label);
+  }
+});
+
+// 실제 자식 프로세스에서도 같다. 자식은 표준 출력·오류를 물려받은 손자를 띄워 그 pid를 표준 오류에 쓰고 바로 끝난다. 손자가
+// 파이프를 열어 두므로 'exit'만 오고 'close'는 오지 않는다. 질의는 시간 제한에서 끝나고 끝난 자식의 kill은 한 번도 부르지 않는다.
+test("a real child that exits while a descendant holds its pipes is not signalled when the query times out",
+  {timeout: 30000}, async () => {
+    const script = "const g = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], " +
+      "{stdio: ['ignore', 'inherit', 'inherit']}); process.stderr.write(g.pid + '\\n'); g.unref();";
+    let child, kills = 0;
+    const spawn = (file, args, options) => {
+      child = spawnChild(process.execPath, ["-e", script], options);
+      const kill = child.kill.bind(child);
+      child.kill = signal => { kills += 1; return kill(signal); };
+      return child;
+    };
+    const error = await readRecordingInfo(spawn, "salus", "r.salrec", {timeout: 2000}).then(() => undefined, e => e);
+    const grandchild = Number(error?.stderr?.trim());
+    try {
+      assert.ok(error);
+      // 자식은 시간 제한 전에 스스로 끝났다.
+      assert.deepEqual([child.exitCode, child.signalCode], [0, null]);
+      assert.deepEqual([error.code, error.timedOut, error.killed, error.signal, kills], [null, true, false, null, 0]);
+      assert.ok(Number.isSafeInteger(grandchild) && grandchild > 0, error.stderr);
+    } finally {
+      if (grandchild > 0) try { process.kill(grandchild, "SIGKILL"); } catch { /* 이미 끝났다. */ }
+    }
+  });
+
+// 요약의 표준 출력 한도는 SUMMARY_MAX_BYTES다. 넘으면 자식을 끝내고 다시 묻지 않는다. 표준 오류는 어느 단계에서나 앞
+// SUMMARY_MAX_BYTES 바이트만 남기며, 더 긴 출력(이전 CLI가 거부하며 쓰는 사용법 전체)은 읽어서 버리므로 종료 코드를 그대로
+// 본다. 호출자의 출력 한도(maxBuffer)는 쓰지 않는다.
+test("the summary and standard error are bounded and the old-CLI refusal is still recognised", async () => {
+  const exact = JSON.stringify({version: 2, engine: "native", input: "embedded", events: 1000000, sources: 1024,
+    debugger: true}).padEnd(SUMMARY_MAX_BYTES - 1, " ") + "\n";
+  const fits = fakeSpawn([{stdout: exact}]);
+  assert.equal((await readRecordingInfo(fits.spawn, "salus", "r.salrec", {maxBuffer: 1})).mode, "debug");
+  const asked = {cwd: "/w", env: {A: "1"}, timeout: 10000, windowsHide: true, maxBuffer: 8192};
+  const over = fakeSpawn([{stdout: exact + " "}, {stdout: exact}]);
+  await assert.rejects(readRecordingInfo(over.spawn, "salus", "r.salrec", asked),
+    error => error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" && error.killed === true);
+  assert.deepEqual([over.calls.length, over.options[0]], [1, {cwd: "/w", env: {A: "1"}, windowsHide: true,
+    stdio: ["ignore", "pipe", "pipe"]}]);
+  const usage = OLD_REFUSAL + "x".repeat(1024 * 1024);
+  const old = fakeSpawn([{code: 2, stderr: usage}, {code: 2, stderr: usage},
+    {stdout: JSON.stringify({version: 1, engine: "ast", input: "empty", events: 0})}]);
+  assert.equal((await readRecordingInfo(old.spawn, "salus", "r.salrec", asked)).level, "legacy");
+  const noisy = fakeSpawn([{code: 2, stderr: "salus: invalid or unsupported recording\n" + "y".repeat(1024 * 1024)}]);
+  await assert.rejects(readRecordingInfo(noisy.spawn, "salus", "r.salrec", asked), error => error.code === 2 &&
+    error.stderr.length === SUMMARY_MAX_BYTES && error.stderr.startsWith("salus: invalid or unsupported recording\n"));
+  assert.equal(INFO_MAX_BYTES, 256 + (40 * 1024 * 1024 / 20) * 92);
+});
+
+// 이전 CLI의 상세 응답은 모으지 않고 조각마다 해석한다. 조각을 어디서 나누든(1바이트, 문자열·이스케이프·다중 바이트 문자의
+// 중간 포함) 같은 응답을 JSON.parse해 recordingMode에 준 판별과 같고, info는 reloads 대신 그 수 reloadCount를 담는다.
+test("the detailed fallback is read incrementally with the same verdict as parsing the whole response", async () => {
+  const point = {task: "1", revision: 1, source: 2, line: 5, column: 5, changed: [1, 2]};
+  const revised = {version: 2, engine: "mir", input: "empty", events: 0, sources: 3, debugger: false,
+    replayable: false, interrupted: false, reloads: [point, {...point, revision: 2, changed: [0]}]};
+  const v1 = {version: 1, engine: "mir", input: "external", events: 2, replayable: false, interrupted: true,
+    reloads: [{task: "1", revision: 1, line: 4, column: 5}, {task: "0", revision: 2, line: 0, column: 0}]};
+  const texts = [
+    JSON.stringify(revised), JSON.stringify(v1), JSON.stringify({...revised, interrupted: true, reloads: []}),
+    JSON.stringify({version: 2, engine: "native", input: "embedded", events: 3, sources: 4, debugger: true}),
+    JSON.stringify(revised, null, 2) + "\n\n", JSON.stringify({...revised, reloads: [{...point, source: 3}]}),
+    JSON.stringify({...revised, sources: 1025}), JSON.stringify({...revised, events: 1000001}),
+    // 파일 수가 목록 뒤에 와도, 모르는 필드의 문자열이 괄호·쉼표·따옴표·이스케이프·다중 바이트 문자를 담아도 같다.
+    JSON.stringify({reloads: revised.reloads, ...revised, note: "a,]}[{\\\" 병동😀", nested: {reloads: [1]}}),
+    JSON.stringify({reloads: [{...point, changed: [1, 2], note: "],[ \"x\" ,"}], ...revised}).replace("reloads", "\\u0072eloads"),
+    JSON.stringify({...revised, reloads: {}}), JSON.stringify({...revised, reloads: [point, null]})];
+  for (const text of texts) {
+    const parsed = JSON.parse(text);
+    const {reloads, ...rest} = parsed;
+    const expected = {mode: recordingMode(parsed, true),
+      info: Array.isArray(reloads) ? {...rest, reloadCount: reloads.length} : parsed};
+    for (const chunk of [1, 2, 3, 7, 64, undefined]) {
+      const run = fakeSpawn([REFUSED, {stdout: text, chunk}]);
+      const {info, level, mode} = await readRecordingInfo(run.spawn, "salus", "r.salrec", {});
+      assert.deepEqual({info, mode}, expected, `${chunk}: ${text}`);
+      assert.equal(level, "negotiated");
+    }
+  }
+  // JSON이 아니거나 모양을 벗어난 응답은 열 수 없는 기록이다. 길이·멤버 수 한도는 아래 시험이 따로 본다.
+  const malformed = [
+    "", "null", "[]", "\"v2\"", "{", "{}{}", "{} x", "{,}", "{\"version\":2,}", "{\"reloads\":[1,]}", "{\"reloads\":[,1]}",
+    "{\"reloads\":[1}", "{\"reloads\":[] []}", "{\"reloads\":[],\"reloads\":[]}", "{\"reloads\":5,\"reloads\":[]}",
+    "{\"reloads\":[],\"reloads\":5}", JSON.stringify(revised).slice(0, -1), JSON.stringify(revised) + "]"];
+  for (const text of malformed) {
+    for (const chunk of [1, 5, undefined]) {
+      const run = fakeSpawn([REFUSED, {stdout: text, chunk}]);
+      assert.equal((await readRecordingInfo(run.spawn, "salus", "r.salrec", {})).mode, undefined, `${chunk}: ${text.slice(0, 80)}`);
+    }
+  }
+  // 교체 지점이 많은 v1 응답(이전 한도 8,192바이트의 천 배가 넘는다)도 64 KiB 조각으로 읽어 판별한다.
+  const many = {version: 1, engine: "mir", input: "empty", events: 0, replayable: false, interrupted: false,
+    reloads: Array.from({length: 200000}, (_, i) => ({task: "1", revision: i + 1, line: 4, column: 5}))};
+  const text = JSON.stringify(many);
+  assert.ok(text.length > 8192 * 1000);
+  const big = fakeSpawn([REFUSED, REFUSED, {stdout: text, chunk: 65536}]);
+  const read = await readRecordingInfo(big.spawn, "salus", "r.salrec", {});
+  assert.deepEqual([read.level, read.mode, read.info.reloadCount, "reloads" in read.info], ["legacy", "reloaded", 200000, false]);
+});
+
+// 상세 판독기의 길이 한도(UTF-16 코드 단위 16,384개)는 구분 기호 사이의 원문마다(멤버 하나, reloads의 원소 하나, reloads
+// 멤버의 이름 부분과 닫은 ']' 뒤의 공백) 적용하고, 멤버 수 한도는 32개다. 각 사례는 그대로면 "reloaded"인 정상 v2 응답에서
+// 그 단위 하나만 늘렸으므로 길이·수 검사만이 거부의 원인이다. 한도와 같으면 받고 하나 넘으면 받지 않으며, 응답을 한 번에
+// 보내든 어떤 크기의 조각으로 나눠 보내든(한도 경계의 조각, 다중 바이트 문자를 가르는 조각 포함) 결과가 같다. 한도는 바이트가
+// 아니라 디코딩한 문자열의 코드 단위로 센다. 한글("가", 1단위·3바이트)이나 서로게이트 쌍("😀", 2단위·4바이트)으로 채운 멤버·
+// 원소는 UTF-8 바이트로는 한도를 넘어도 코드 단위가 16,384개이면 받고 16,385개이면 받지 않는다. 정상 교체 지점에 ASCII 24 KiB
+// 문자열 필드를 더한 응답도 어느 조각에서나 거부한다.
+test("the detailed fallback applies its code-unit length and member limits the same way at every chunk size", async () => {
+  const UNITS = 16384;
+  const point = {task: "1", revision: 1, source: 1, line: 5, column: 5, changed: [1]};
+  const revised = {version: 2, engine: "mir", input: "empty", events: 0, sources: 2, debugger: false,
+    replayable: false, interrupted: false, reloads: [point, {...point, revision: 2}]};
+  const base = JSON.stringify(revised);
+  assert.ok(base.endsWith("]}") && base.split("\"reloads\":[").length === 2);
+  // ch로 채운 n 코드 단위의 문자열이다. ch가 두 단위("😀")이고 n이 홀수이면 끝에 "x" 하나를 더한다.
+  const fill = (n, ch) => ch.repeat(Math.floor(n / ch.length)) + "x".repeat(n % ch.length);
+  const units = {
+    // 마지막 멤버 "note":"…"의 원문이 n 코드 단위다.
+    member: (n, ch = "x") => JSON.stringify({...revised, note: fill(n - 9, ch)}),
+    // 둘째 교체 지점의 원문이 n 코드 단위다(모르는 필드는 판별에 쓰지 않는다).
+    element: (n, ch = "x") => JSON.stringify({...revised, reloads: [point,
+      {...point, revision: 2, note: fill(n - JSON.stringify({...point, revision: 2, note: ""}).length, ch)}]}),
+    // reloads 멤버의 이름 부분(앞 쉼표 뒤부터 '[' 앞까지, 공백과 "reloads":)이 n자다.
+    head: n => base.replace("\"reloads\":[", " ".repeat(n - 10) + "\"reloads\":["),
+    // 닫은 reloads 뒤의 공백이 n자다.
+    tail: n => base.slice(0, -1) + " ".repeat(n) + "}"};
+  // 다중 바이트 문자로 채운 멤버·원소의 경계다. 같은 코드 단위의 ASCII 응답(그 단위가 16,384바이트)과 코드 단위 수는 같고,
+  // 늘어난 바이트만큼 그 단위의 UTF-8 바이트가 늘었다. 그래서 한도와 같아 받는 사례도 그 단위는 UTF-8로 한도를 넘는다.
+  const wide = [["가", 49134, 48992], ["😀", 32758, 32688]].flatMap(([ch, ...bytes]) =>
+    [units.member, units.element].flatMap((unit, k) => {
+      const fits = unit(UNITS, ch);
+      assert.equal(fits.length, unit(UNITS).length, ch);
+      assert.equal(UNITS + Buffer.byteLength(fits) - Buffer.byteLength(unit(UNITS)), bytes[k], ch);
+      return [[fits, "reloaded"], [unit(UNITS + 1, ch), undefined]];
+    }));
+  const cases = [[base, "reloaded"], [units.element(24 * 1024 + 300), undefined],
+    ...Object.values(units).flatMap(unit => [[unit(UNITS), "reloaded"], [unit(UNITS + 1), undefined]]), ...wide,
+    // reloads가 아닌 최상위 멤버는 32개까지다(위 응답에는 8개가 있다).
+    ...[[32, "reloaded"], [33, undefined]].map(([n, mode]) =>
+      [JSON.stringify({...revised, ...Object.fromEntries(Array.from({length: n - 8}, (_, i) => [`f${i}`, 0]))}), mode])];
+  for (const [text, mode] of cases) {
+    assert.equal(recordingMode(JSON.parse(text), true), "reloaded");
+    for (const chunk of [undefined, 65536, UNITS + 1, UNITS, 4096, 1000, 7, 3]) {
+      const run = fakeSpawn([REFUSED, {stdout: text, chunk}]);
+      assert.equal((await readRecordingInfo(run.spawn, "salus", "r.salrec", {})).mode, mode,
+        `${chunk}: ${text.length} units, ${Buffer.byteLength(text)} bytes`);
+    }
+  }
+});
+
+// 상세 응답(모든 판의 실제 CLI)에는 요약의 reloadCount가 없고, 요약 응답에는 상세의 reloads가 없다. 상세 경로는 reloadCount가
+// 붙은 응답을, 요약 경로는 reloads가 붙은 응답을 형식 밖으로 둔다. 그래서 같은 응답은 두 필드가 다 없으면 두 경로에서 같은
+// 판별이고, 다 있으면 두 경로 모두 열지 않는다. 정상 완주 v2 협상 응답에 "reloadCount":1을 넣은 응답도 두 경로 모두 열지
+// 않으며, reloads와 함께 온 reloadCount가 목록의 수로 덮어써지지도 않는다.
+test("the detailed and summary paths reject each other's reload field and agree on the rest", async () => {
+  const complete = {version: 2, engine: "mir", input: "empty", events: 0, sources: 2, debugger: true};
+  const point = {task: "1", revision: 1, source: 1, line: 5, column: 5, changed: [1]};
+  const revised = {...complete, debugger: false, replayable: false, interrupted: false};
+  const v1 = {version: 1, engine: "ast", input: "empty", events: 0};
+  const ask = async (text, before, chunk) => {
+    const run = fakeSpawn([...before, {stdout: text, chunk}]);
+    const {info, mode} = await readRecordingInfo(run.spawn, "salus", "r.salrec", {});
+    return {info, mode};
+  };
+  const detailed = text => ask(text, [REFUSED]), summary = text => ask(text, []);
+  // 상세 경로에서 reloadCount가 붙은 응답(요약 경로에서 열리는 요약 모양 포함)은 목록이 있든 없든, 어느 조각에서나 열지 않는다.
+  for (const info of [{...complete, reloadCount: 1}, {...complete, reloadCount: 0}, {...revised, reloadCount: 1},
+    {...revised, interrupted: true, reloadCount: 0}, {...v1, reloadCount: 0},
+    {...v1, replayable: false, interrupted: true, reloadCount: 0}]) {
+    assert.equal(recordingMode(info, true), undefined, JSON.stringify(info));
+    assert.equal(recordingMode(info, false), undefined, JSON.stringify(info));
+    for (const before of [[REFUSED], [REFUSED, REFUSED]])
+      for (const chunk of [undefined, 5])
+        assert.deepEqual(await ask(JSON.stringify(info), before, chunk), {info: undefined, mode: undefined}, JSON.stringify(info));
+  }
+  // 두 필드가 다 있으면 순서와 수에 상관없이 두 경로 모두 열지 않는다. 요약 한도(161바이트)를 넘는 응답은 요약 경로에서
+  // 질의 실패이며 역시 열지 않는다.
+  for (const info of [{...revised, reloads: [point], reloadCount: 1}, {...revised, reloadCount: 7, reloads: [point]},
+    {...revised, interrupted: true, reloads: [], reloadCount: 0}, {...complete, reloads: [], reloadCount: 0},
+    {...v1, reloads: [], reloadCount: 0}])
+    for (const path of [detailed, summary])
+      assert.equal((await path(JSON.stringify(info)).catch(() => ({}))).mode, undefined, JSON.stringify(info));
+  // 두 필드가 다 없으면 두 경로의 판별이 같다.
+  for (const [info, mode] of [[complete, "debug"], [{...complete, futureField: 1}, "debug"], [v1, "debug"],
+    [{...complete, debugger: false}, undefined], [{...complete, interrupted: true}, undefined], [revised, undefined]]) {
+    const text = JSON.stringify(info);
+    assert.deepEqual([(await detailed(text)).mode, (await summary(text)).mode], [mode, mode], text);
+  }
+});
+
+test("an interrupted v2 recording keeps its mode through the summary and the old-CLI fallbacks", async () => {
+  const stopped = {version: 2, engine: "mir", input: "empty", events: 0, sources: 2, debugger: false,
+    replayable: false, interrupted: true};
+  const summary = fakeSpawn([{stdout: JSON.stringify({...stopped, reloadCount: 0}) + "\n"}]);
+  assert.deepEqual(await readRecordingInfo(summary.spawn, "salus", "r.salrec", {}),
+    {info: {...stopped, reloadCount: 0}, level: "summary", mode: "interrupted"});
+  for (const before of [[REFUSED], [REFUSED, REFUSED]]) {
+    const old = fakeSpawn([...before, {stdout: JSON.stringify({...stopped, reloads: []})}]);
+    assert.deepEqual(await readRecordingInfo(old.spawn, "salus", "r.salrec", {}),
+      {info: {...stopped, reloadCount: 0}, level: before.length === 1 ? "negotiated" : "legacy", mode: "interrupted"});
+  }
+  // 요약 질의가 모순된 v2(중단·교체 필드는 있고 replayable이 없음)를 내면 열지 않으며 이전 질의로 다시 묻지 않는다.
+  for (const extra of [{interrupted: true}, {reloadCount: 1}, {reloads: []}]) {
+    const odd = fakeSpawn([{stdout: JSON.stringify({version: 2, engine: "mir", input: "external", sources: 4, events: 1,
+      debugger: true, ...extra})}]);
+    assert.equal((await readRecordingInfo(odd.spawn, "salus", "r.salrec", {})).mode, undefined, JSON.stringify(extra));
+    assert.equal(odd.calls.length, 1);
   }
 });
 

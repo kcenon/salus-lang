@@ -190,7 +190,11 @@ struct Structure {
 struct ReloadPoint {
     std::uint64_t task;
     std::uint32_t revision; // 편집 시점의 프레임 리비전이다.
-    Position position;
+    Position position;      // 단일 소스(v1)에서 file은 늘 0이고, 연결한 프로그램(v2)은 그 프레임이 실행하던 파일 번호다.
+    // 연결한 프로그램(v2)에서 이 리로드가 게시한 판(교체 지점 i이면 판 i + 2)의 결합 식별값(modules::digest)과
+    // 파일 번호 순서의 원래 바이트 SHA-256이다. 단일 소스(v1)의 교체 지점에서는 비어 있다. 소스 원문은 담지 않는다.
+    std::string identity{};
+    std::vector<std::string> digests{};
 };
 
 // 연결한 프로그램에서 소스 하나가 직접 가져온 로컬 모듈이다. 번호는 Position::file과 같다.

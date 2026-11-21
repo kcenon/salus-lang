@@ -6,9 +6,12 @@
 // `text K`로 받아 스냅숏으로 보관한다. 모든 위치는 소스 번호를 담으며 중단점은 파일마다 따로 건다.
 // 이 필드가 없는 ready(단일 소스, 또는 이전 컴파일러)는 이전 프로토콜 그대로 처리한다.
 // 연결 ready에 "linkedReload":1이 있으면(일반 세션) `sources 1` 뒤에 `revisions 1`을 보내 여러 파일 핫 리로드를 협상한다.
+// 기록하는 세션(recordFile)은 ready의 "recordReload":1을 보고 같은 명령으로 협상한다. 그 세션의 처리계는 적용한 판마다
+// 교체 지점을 v2 기록에 남긴다. 직전 판 어댑터는 이 필드를 모르므로 그 조합은 이전처럼 거부한다.
 // 그때 함수 본문 적용은 현재 판의 파일마다 디스크 바이트를 한 번 읽어 결합 식별값(linkedDigest)을 보내고, 적용되면
 // reloaded의 판별 소스 표(파일별 해시·크기·줄)를 읽은 바이트와 대조해 그 바이트를 새 판의 원문으로 보관한다. 이전 판의
-// 프레임은 그 판의 원문으로 연다. 이 필드가 없는 컴파일러(이전 판, 기록·재생·경로 고정 세션)와는 이전처럼 거부한다.
+// 프레임은 그 판의 원문으로 연다. 이 필드가 없는 컴파일러(이전 판, 재생·경로 고정 세션, 직전 판의 기록하는 세션)와는
+// 이전처럼 거부한다.
 const fs = require("node:fs");
 const os = require("node:os");
 const { createHash, randomUUID } = require("node:crypto");
@@ -21,7 +24,7 @@ const reloadErrors = {
   replay: "결정적 재생에서는 소스가 고정됩니다. 일반 F5 세션에서 적용하세요.",
   "replay-linked": "실행 기록 재생은 기록한 파일 묶음을 읽기 전용으로 고정하므로 함수 본문을 적용할 수 없습니다. 수정한 모듈은 일반 F5 디버그로 확인하고 새 실행 기록을 저장하세요.",
   linked: "이 Salus 실행 파일은 여러 파일 프로그램의 함수 본문 적용(핫 리로드)을 지원하지 않습니다. Salus를 갱신하거나, 수정한 모듈을 실행하려면 디버그 세션을 다시 시작하세요.",
-  "record-linked": "기록하는 디버그 세션은 시작할 때 읽은 파일 묶음을 기록하므로 여러 파일 프로그램의 함수 본문을 적용하지 않습니다. 기록 없이 F5로 디버깅하면 적용할 수 있습니다.",
+  "record-linked": "이 Salus 실행 파일은 기록하는 디버그 세션에서 여러 파일 프로그램의 함수 본문을 적용하지 않습니다. Salus를 갱신하거나, 기록 없이 F5로 디버깅하면 적용할 수 있습니다.",
   modules: "연결한 파일 묶음, 모듈 이름, import 또는 읽는 순서가 바뀌었습니다. 디버그 세션을 재시작하세요.",
   unreadable: "디버깅 중인 원본 파일을 읽을 수 없습니다.",
   stale: "저장한 뒤 파일이 다시 변경되었습니다. 다시 적용하세요.",
@@ -538,7 +541,8 @@ class SalusDebugSession {
     const count = message.linkedSources;
     if (!Number.isSafeInteger(count) || count < 2 || count > MAX_SOURCES || message.hotReload !== false) return this.broken();
     // 처리계가 판을 제안하면 소스 표를 승인한 바로 뒤에 협상한다. 다른 값은 모르는 판이므로 쓰지 않는다.
-    const reload = message.linkedReload === 1;
+    // 기록하는 세션의 제안(recordReload)은 이 어댑터가 기록을 요청한 세션에서만 받는다.
+    const reload = message.linkedReload === 1 || (Boolean(this.recordFile) && message.recordReload === 1);
     if (reload && (typeof message.hash !== "string" || !/^[0-9a-f]{64}$/.test(message.hash))) return this.broken();
     this.linked = { ready: message, count, pending: new Set(), reload };
     this.bridge = "sourcing";

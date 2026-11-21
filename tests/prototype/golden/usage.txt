@@ -14,7 +14,7 @@ usage: salus check [--library] [--max-errors N] [--project FILE.salproj] FILE
        salus run [--engine ast|mir] --explore-schedules --fingerprint --debug-sources 1 [bounds] [--input FILE] FILE
        salus run --record SESSION.salrec [--embed-input] [--input FILE] [--engine ast|mir] [--schedule ORDER] FILE
        salus replay SESSION.salrec [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] | --engine ast|mir] [--trace-mir]
-       salus replay SESSION.salrec --info [--debug-sources 1]
+       salus replay SESSION.salrec --info [--debug-sources 1 [--summary]]
        salus emit-llvm [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE
        salus emit-llvm --no-salus-runtime [--sanitize-native] FILE
        salus build -o OUTPUT [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE
@@ -66,9 +66,14 @@ usage: salus check [--library] [--max-errors N] [--project FILE.salproj] FILE
          a recording saved by a built executable reports "engine":"native" and replays with MIR by default
          (a version 2 recording keeps "debugger":false there for editors that replay it without a debugger)
          --info --debug-sources 1 asks for a client that understands linked source table 1: it reports
-         "debugger":true for a version 2 recording, which replay --debug can open; version 1 output is unchanged
+         "debugger":true for a version 2 recording that replay --debug can open; version 1 output is unchanged
          a debug session stopped before the program ended reports "replayable":false,"interrupted":true and
          "debugger":false in both forms; replay refuses it before reading sources or input
+         a debug session that reloaded function bodies is refused the same way and lists each revision in
+         "reloads"; a version 2 recording adds the FILE_ID of the stop ("source") and of the files that
+         revision edited ("changed")
+         --info --debug-sources 1 --summary prints the same object with the number of reload points
+         ("reloadCount") in place of the "reloads" list, so its size stays small
          --source FILE reads a moved entry (its directory is the module root); a .salproj selects its entry
          --trace-mir writes MIR hits when the replay engine is MIR
          --debug replays read-only under the MIR debugger, with every linked file of a version 2 recording;
@@ -93,10 +98,12 @@ usage: salus check [--library] [--max-errors N] [--project FILE.salproj] FILE
          (0 is the entry), b FILE_ID:LINE breaks in a module and b LINE in the entry; reload reads the
          saved entry and loaded modules again and applies their edited bodies as one revision (a changed
          import graph, file order or declaration needs a restart). --schedule-path with --expect-replay pins
-         a reported order and, like --record of a linked program and replay --debug, keeps the files fixed
+         a reported order and, like replay --debug, keeps the files fixed
          --record retains the points of a live edit; replay --info identifies edited and interrupted sessions
          with local modules --record saves a version 2 recording of the loaded files: a run to the end (a
          return or the original panic) replays like run --record; q, the end of debugger commands or a closed
-         editor channel saves an interrupted recording of the observed prefix only, which cannot be replayed
+         editor channel saves an interrupted recording of the observed prefix only, which cannot be replayed;
+         an applied reload adds its stop and the hashes of every file of the new revision, and such a
+         recording cannot be replayed either
          --editor serves an editor instead: commands on descriptor 3, JSON events on descriptor 4
          (an editor recording a linked program must accept linked source table 1 before anything is saved)

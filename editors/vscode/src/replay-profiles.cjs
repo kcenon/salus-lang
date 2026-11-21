@@ -1,4 +1,5 @@
 const { createHash, randomUUID } = require("node:crypto");
+const { StringDecoder } = require("node:string_decoder");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { fileURLToPath, pathToFileURL } = require("node:url");
@@ -125,59 +126,376 @@ async function exploreReport(run, args, source, saving = false) {
 }
 
 // salus replay의 기록 메타데이터가 정한 재생 방식이다. 형식에 맞지 않는 메타데이터는 undefined다.
-//   "debug"    v1 기록, 또는 소스 목록 판 1을 협상한 질의(--info --debug-sources 1)가 "debugger":true로 알린 v2 기록.
+//   "debug"    v1 기록, 또는 소스 목록 판 1을 협상한 질의(요약 질의 포함)가 "debugger":true로 알린 v2 기록.
 //              replay --debug --editor로 첫 문장에서 멈춘 디버거를 연다.
-//   "reloaded" 핫 리로드했거나 중도 종료한 v1 세션. 결정적 재생에서 제외한다.
-//   "run"      협상하지 않은 --info(이전 CLI)가 "debugger":false로 알린 v2 기록. 디버거 없이(noDebug) 작업 터미널에서 재생한다.
+//   "reloaded" 핫 리로드했거나 중도 종료한 v1 세션, 또는 함수 본문을 바꾼 v2 MIR 디버그 세션(debug --record의 여러 판
+//              기록, 중도 종료 포함). 결정적 재생에서 제외한다. v2는 세 질의 모두 "debugger":false, "replayable":false와
+//              교체 지점 하나 이상이다. 상세 질의는 교체 지점마다 정지 지점의 "source"와 바꾼 파일의 "changed"를 담은
+//              "reloads", 요약 질의는 그 수 "reloadCount"다.
+//   "run"      협상하지 않은 --info(이전 CLI)가 "debugger":false로 알린, 적용한 리로드 없이 완주한 v2 기록(replayable·중단·
+//              교체 필드 없음). 디버거 없이(noDebug) 작업 터미널에서 재생한다.
 //   "interrupted" 프로그램이 끝나기 전에 멈춘 v2 MIR 디버그 세션(debug --record). 관찰한 앞부분만 담겨 재생하지 않는다.
-//              두 질의 모두 "debugger":false, "replayable":false, "interrupted":true, "reloads":[]다.
-// negotiated는 협상 질의의 응답인지다. 완주한 v2에서 각 질의는 자기 값만 받는다. 이전 질의의 true나 협상 질의의 false는
-// 다른 의미일 수 있으므로 열지 않는다. 메타데이터에는 경로·모듈 이름·입력 원문이 없으므로 소스나 입력 파일이 없어도 판단한다.
-// 이 판보다 이전의 확장은 중단한 v2를 형식 밖(undefined)으로 보고 열지 않는다.
-// "engine":"native"는 빌드한 실행 파일이 --record로 남긴 기록이다. 늘 끝까지 실행한 기록이므로 중단·교체 필드가 붙으면
-// 모순이다. 그 밖에는 AST·MIR 기록과 같다. v1은 디버거로 열고(이전 확장도 v1의 모양만 보고 연다), 완주한 v2는 질의가
-// 받은 debugger 값을 따른다(협상 질의의 true는 디버거, 협상하지 않은 질의의 false는 noDebug 실행). 처리계는 같은 MIR을
-// 해석하는 MIR 인터프리터·디버거로 재생한다. 엔진 필드가 없는 v1 응답(이전 호출자)은 이전처럼 받는다.
-function recordingMode(info, negotiated = false) {
+//              세 질의 모두 "debugger":false, "replayable":false, "interrupted":true와 교체 지점 0개("reloads":[] 또는
+//              "reloadCount":0)다.
+// negotiated는 협상 질의의 응답인지다. 적용한 리로드 없이 완주한 v2에서 각 질의는 자기 값만 받는다. 이전 질의의 true나
+// 협상 질의의 false는 다른 의미일 수 있으므로 열지 않는다(리로드 뒤 완주했거나 중단한 v2는 어느 질의든 false다).
+// 메타데이터에는 경로·모듈 이름·입력 원문이 없으므로 소스나 입력 파일이 없어도 판단한다.
+// 중단한 v2를 모르는 이전 확장은 중단 기록을, 여러 판 v2를 모르는 이전 확장은 여러 판 기록을 형식 밖(undefined)으로
+// 보고 열지 않는다.
+// "engine":"native"는 빌드한 실행 파일이 --record로 남긴 기록이다. 핫 리로드 없이 늘 끝까지 실행한 기록이므로 중단·교체
+// 필드가 붙으면 모순이다. 그 밖에는 AST·MIR 기록과 같다. v1은 디버거로 열고(이전 확장도 v1의 모양만 보고 연다), v2는
+// 리로드 없이 완주한 다른 v2와 같이 질의가 받은 debugger 값을 따른다(협상 질의의 true는 디버거, 협상하지 않은 질의의
+// false는 noDebug 실행). 처리계는 같은 MIR을 해석하는 MIR 인터프리터·디버거로 재생한다. 엔진 필드가 없는 v1 응답(이전
+// 호출자)은 이전처럼 받는다.
+// v2의 수는 CLI 판독기가 받는 범위만 받는다. 파일 수는 2–1,024(modules.hpp의 max_files), 사건 수는 1,000,000 이하
+// (schedule_tape.hpp의 kMaxEvents), 교체 지점 수는 40 MiB 기록(recording.hpp의 max_record_file)에 들어가는 v2 교체
+// 지점(24 + 64 × (파일 수 + 1)바이트)의 수 이하다. v1은 이전 확장과 같이 입력 방식과 replayable만 본다.
+const MAX_RECORD_FILE = 40 * 1024 * 1024;
+const MAX_SOURCES = 1024;
+const MAX_EVENTS = 1000000;
+const linkedReloads = sources => Math.floor(MAX_RECORD_FILE / (24 + 64 * (sources + 1)));
+const INT_MAX = 2147483647;
+const UINT64_MAX = 18446744073709551615n;
+
+// 여러 판 v2 기록의 교체 지점을 하나씩 검사한다. CLI 판독기(recording.cpp의 check_revisions)와 같은 범위만 받는다. 교체
+// 지점 i는 판 i + 2를 게시한 리로드다. 태스크는 UINT64_MAX 이하의 10진 문자열이고 행·열은 INT_MAX 이하다. 첫 go 전의
+// 리로드(태스크 "0")는 목록의 앞부분에만 오고 파일·행·열이 0이며, 프레임 리비전은 교체 직전의 현재 판 i + 1이다. 그 뒤의
+// 정지 지점은 행·열이 1 이상이고, 프레임은 실행을 시작한 판(앞부분의 "0" 개수 + 1) 이후에 만들어졌으므로 프레임 리비전이
+// 그 판 이상 i + 1 이하다. changed는 그 판이 바꾼 파일 번호의 오름차순 목록이며 비어 있지 않다. 목록을 보관하지 않으므로
+// 스트리밍 판독(detailedReader)에서도 쓴다. 파일 번호가 파일 수 미만인지는 가장 큰 번호를 기억했다가 끝에서 본다.
+function revisionChecker() {
+  const coordinate = value => Number.isSafeInteger(value) && value >= 0 && value <= INT_MAX;
+  let count = 0, started = 0, top = -1, valid = true; // started는 첫 go 전에 적용한 리로드 수다.
+  const file = value => Number.isSafeInteger(value) && value >= 0 && ((top = Math.max(top, value)), true);
+  const check = (point, i) => {
+    if (!point || typeof point !== "object" || typeof point.task !== "string" || !/^(?:0|[1-9][0-9]*)$/.test(point.task) ||
+        BigInt(point.task) > UINT64_MAX || !Number.isSafeInteger(point.revision) || !file(point.source) ||
+        !coordinate(point.line) || !coordinate(point.column) ||
+        !Array.isArray(point.changed) || !point.changed.length || !point.changed.every(value => file(value)) ||
+        !point.changed.every((value, k) => k === 0 || point.changed[k - 1] < value)) return false;
+    if (point.task === "0") {
+      if (started !== i || point.revision !== i + 1 || point.source !== 0 || point.line !== 0 || point.column !== 0) return false;
+      started += 1;
+      return true;
+    }
+    return point.revision > started && point.revision <= i + 1 && point.line !== 0 && point.column !== 0;
+  };
+  return {
+    add(point) { valid = valid && check(point, count); count += 1; },
+    points: sources => ({ count, valid: valid && top < sources })
+  };
+}
+
+// 상세 응답의 reloads다. 배열이면 {count, valid}, 배열이 아니면 null, 없으면 undefined다.
+function listedPoints(reloads, sources) {
+  if (reloads === undefined) return undefined;
+  if (!Array.isArray(reloads)) return null;
+  const checker = revisionChecker();
+  for (const point of reloads) checker.add(point);
+  return checker.points(sources);
+}
+
+// 세 질의에 공통인 판별이다. points는 교체 지점의 {count, valid}이고 필드가 없으면 undefined, 모양이 틀리면 null이다.
+function classify(info, negotiated, points) {
   if (!info || typeof info !== "object" || !["external", "embedded", "empty"].includes(info.input)) return undefined;
   if (info.engine === "native" &&
-      (info.replayable !== undefined || info.interrupted !== undefined || info.reloads !== undefined)) return undefined;
+      (info.replayable !== undefined || info.interrupted !== undefined || points !== undefined)) return undefined;
   if (info.version === 1) return info.replayable === false ? "reloaded" : "debug";
-  const linked = info.version === 2 && Number.isInteger(info.sources) && info.sources >= 2 &&
-    ["ast", "mir", "native"].includes(info.engine) && Number.isInteger(info.events) && info.events >= 0;
+  const linked = info.version === 2 && Number.isInteger(info.sources) && info.sources >= 2 && info.sources <= MAX_SOURCES &&
+    ["ast", "mir", "native"].includes(info.engine) && Number.isInteger(info.events) && info.events >= 0 &&
+    info.events <= MAX_EVENTS;
   if (!linked) return undefined;
   if (info.replayable === false) {
-    const stopped = info.engine === "mir" && info.debugger === false && info.interrupted === true &&
-      Array.isArray(info.reloads) && info.reloads.length === 0;
-    return stopped ? "interrupted" : undefined;
+    if (info.engine !== "mir" || info.debugger !== false || typeof info.interrupted !== "boolean" || !points) return undefined;
+    if (!points.count) return info.interrupted ? "interrupted" : undefined;
+    return points.valid && points.count <= linkedReloads(info.sources) ? "reloaded" : undefined;
   }
-  // 완주한 v2의 응답에는 중단·교체 필드가 없다(세 판의 실제 CLI 모두). 하나라도 있으면 replayable 없이 모순된 응답이므로
-  // 다른 질의로 다시 묻지 않고 열지 않는다. 그 밖의 모르는 필드는 앞으로의 확장을 위해 무시한다.
-  if (info.replayable !== undefined || info.interrupted !== undefined || info.reloads !== undefined ||
+  // 재생할 수 있는 v2(적용한 리로드 없이 완주한 기록)의 응답에는 중단·교체 필드가 없다(모든 판의 실제 CLI). 리로드 뒤
+  // 완주한 v2는 위의 replayable:false다. 하나라도 있으면 replayable 없이 모순된 응답이므로 다른 질의로 다시 묻지 않고
+  // 열지 않는다. 그 밖의 모르는 필드는 앞으로의 확장을 위해 무시한다.
+  if (info.replayable !== undefined || info.interrupted !== undefined || points !== undefined ||
       info.debugger !== negotiated) return undefined;
   return negotiated ? "debug" : "run";
 }
 
-// 협상 질의를 모르는 이전 CLI의 거부다. 그 CLI는 기록을 열기 전에 옵션 문법만으로 종료 코드 2, 빈 표준 출력과
-// 이 첫 줄 뒤의 사용법으로 끝난다. 인증·읽기 실패, 다른 키, 시간 초과와 신호는 이 모양이 아니므로 대체하지 않는다.
+// 상세 질의(--info, --info --debug-sources 1)의 응답 객체가 정한 재생 방식이다. 상세 응답에는 요약의 reloadCount가 없으므로
+// (모든 판의 실제 CLI) 그 필드가 붙은 응답은 형식 밖이다. 요약 질의에 목록(reloads)이 붙은 응답을 받지 않는 것과 짝이다.
+function recordingMode(info, negotiated = false) {
+  if (!info || typeof info !== "object" || Object.hasOwn(info, "reloadCount")) return undefined;
+  return classify(info, negotiated, listedPoints(info.reloads, info.sources));
+}
+
+// 요약 질의(--info --debug-sources 1 --summary)의 응답이 정한 재생 방식이다. 응답은 협상 질의와 같되 교체 지점 목록
+// 대신 그 수(reloadCount)를 담는다. CLI 판독기가 교체 지점을 모두 검사한 뒤의 수이므로 수의 범위만 본다. 목록(reloads)이
+// 붙은 응답은 모순이다.
+function summaryMode(info) {
+  if (!info || typeof info !== "object" || info.reloads !== undefined) return undefined;
+  const count = info.reloadCount;
+  return classify(info, true, count === undefined ? undefined
+    : Number.isSafeInteger(count) && count >= 0 ? { count, valid: true } : null);
+}
+
+// 요약 응답의 최대 바이트 수다. 필드마다 가장 긴 표기(판 2, "native", "embedded", 사건 1,000,000건, 파일 1,024개,
+// false, 40 MiB 기록을 v1 교체 지점(20바이트)으로만 채운 수)로 쓴 CLI 출력(공백 없는 JSON과 줄바꿈)의 길이, 161바이트다.
+// 표준 오류도 이만큼만 남긴다. 이전 CLI의 거부 첫 줄과 CLI 진단 한 줄을 보기에 충분하다.
+const SUMMARY_MAX_BYTES = JSON.stringify({ version: 2, engine: "native", input: "embedded", events: MAX_EVENTS,
+  sources: MAX_SOURCES, debugger: false, replayable: false, interrupted: false, reloadCount: MAX_RECORD_FILE / 20 }).length + 1;
+
+// 상세 --info 응답이 기록 형식상 가질 수 있는 최대 바이트 수다. 길이가 정해지지 않은 부분은 교체 지점 목록(reloads)뿐이고,
+// 나머지 필드(판·엔진·입력·사건 수 1,000,000 이하·파일 수 1,024 이하·debugger·replayable·interrupted와 괄호)는 256바이트
+// 안이다. 기록 파일은 40 MiB 이하(recording.hpp의 max_record_file)이므로 평문의 v1 교체 지점(20바이트)은 40 MiB / 20개
+// 미만이고, 그 JSON 항목은 수마다 최대 자릿수(태스크 20, 리비전·행·열 10)에 고정 글자와 구분 쉼표를 더해 92바이트 이하다.
+// v2 교체 지점은 평문이 24 + 64 × (파일 수 + 1) ≥ 216바이트이고 JSON 항목(파일 번호·changed 포함)은 그보다 작으므로 v1이
+// 상한을 정한다. 이전 CLI의 상세 응답은 이 한도 안에서 모두 판별하고(모으지 않고 조각마다 읽는다), 넘는 출력은 이 형식의
+// CLI 응답이 아니다.
+const INFO_MAX_BYTES = 256 + (MAX_RECORD_FILE / 20) * 92; // 184 MiB + 256
+
+// 상세 --info 응답(이전 CLI)을 조각마다 해석하는 판독기다. 응답 전체나 교체 지점 목록을 보관하지 않는다. 최상위 객체에서
+// "reloads"가 아닌 멤버는 문자열 그대로 모았다가(32개, 멤버마다 UTF-16 코드 단위 16,384개 이하) 끝에서 한 번에 JSON.parse하고,
+// "reloads" 배열은 조각마다 끝난 원소들만 JSON.parse해 revisionChecker에 넘긴 뒤 버린다. 그래서 보관하는 것은 조각 하나와 짧은
+// 멤버들이고, 조각마다의 일은 조각 길이에 비례한다. 길이 한도는 구분 기호 사이의 원문을 UTF-8로 디코딩한 문자열의 길이, 곧
+// UTF-16 코드 단위 수(MEMBER_MAX_UNITS)에 적용한다. 바이트 수가 아니다. 판독기가 보관하고 해석하는 것이 그 문자열이므로 한도가
+// 곧 보관하는 양이고, 디코더가 조각 끝에서 잘린 다중 바이트 문자를 다음 조각과 이어 붙인 뒤에 세므로 조각 크기와 무관하다.
+// 실제 CLI의 메타데이터는 ASCII라 두 수가 같다(한글 "가"는 1단위·3바이트, "😀"는 2단위·4바이트다). 응답 전체의 바이트 수는
+// INFO_MAX_BYTES로 따로 막는다. 멤버 하나, reloads의 원소 하나, reloads 멤버의 이름 부분('[' 앞)과 닫은 ']' 뒤의 공백이 각각
+// 그 단위다. 끝난 단위마다 그 길이를 보고, 조각 끝에서 이어지는 단위의 앞부분도 같은 한도로 본다(앞부분이 넘으면 전체도
+// 넘는다). 그래서 판정은 조각 경계와 무관하다.
+// result()는 응답에서 reloads를 뺀 객체(교체 지점 목록이 있으면 그 수 reloadCount를 더한다)와 교체 지점의 검사 결과다.
+// JSON이 아니거나, 위 한도를 넘거나, reloads가 겹치거나, 상세 응답에 없는 reloadCount가 붙으면 undefined다. 그 밖에는
+// 같은 응답을 JSON.parse해 recordingMode에 준 판별과 같다.
+const MEMBER_MAX_UNITS = 16384, MEMBERS_MAX = 32;
+const SPACE = /^[ \t\n\r]*$/;
+const KEY = /^[ \t\n\r]*("(?:[^"\\\u0000-\u001f]|\\.)*")[ \t\n\r]*:[ \t\n\r]*$/;
+function detailedReader() {
+  const decoder = new StringDecoder("utf8");
+  const members = [];
+  let checker, depth = 0, string = false, escape = false, done = false, bad = false;
+  let carry = "";       // 앞 조각에서 이어지는 현재 멤버(reloads 안에서는 끝나지 않은 원소)의 앞부분
+  let list = false;     // reloads 배열 안이다
+  let closed = false;   // 현재 멤버의 reloads 배열을 닫았다(멤버가 끝날 때까지 공백만 온다)
+  let pending = false;  // reloads 안에서 쉼표 뒤의 원소를 기다린다
+  const keyOf = text => {
+    const match = KEY.exec(text);
+    try { return match ? JSON.parse(match[1]) : undefined; } catch { return undefined; }
+  };
+  // 쉼표로 이은 완전한 reloads 원소들이다. last는 배열을 닫는 ']' 앞인지다.
+  const elements = (text, last) => {
+    if (SPACE.test(text)) return last && !pending;
+    let parsed;
+    try { parsed = JSON.parse("[" + text + "]"); } catch { return false; }
+    for (const point of parsed) checker.add(point);
+    pending = !last;
+    return true;
+  };
+  // 최상위 멤버 하나다. last는 객체를 닫는 '}' 앞인지다. 빈 객체 말고는 빈 멤버(앞뒤 쉼표)가 없다.
+  const member = (text, last) => {
+    if (closed) { closed = false; return text.length <= MEMBER_MAX_UNITS && SPACE.test(text); }
+    if (SPACE.test(text)) return last && !members.length && !checker;
+    if (text.length > MEMBER_MAX_UNITS || members.length >= MEMBERS_MAX) return false;
+    members.push(text);
+    return true;
+  };
+  const write = buffer => {
+    if (bad) return;
+    const text = decoder.write(buffer);
+    // from은 reloads 안에서 지금 원소가 이 조각에서 시작한 위치다. 앞 조각에서 이어지는 원소이면 start와 같고 그 앞부분이
+    // carry에 있다. piece(i)는 i 앞에서 끝나는 그 원소의 원문 길이(UTF-16 코드 단위)다. 위치와 길이는 모두 디코딩한 문자열의
+    // 코드 단위로 센다.
+    let start = 0, cut = -1, from = 0;
+    const piece = i => i - from + (from === start ? carry.length : 0);
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i);
+      if (string) {
+        if (escape) escape = false;
+        else if (c === 92) escape = true; // 역슬래시
+        else if (c === 34) string = false;
+        continue;
+      }
+      if (depth === 0) {
+        if (c === 123 && !done) { depth = 1; start = i + 1; continue; }
+        if (c === 32 || c === 9 || c === 10 || c === 13) continue;
+        bad = true;
+        return;
+      }
+      if (c === 34) string = true;
+      else if (c === 123 || c === 91) {
+        if (c === 91 && depth === 1 && !list && !closed) {
+          const head = carry + text.slice(start, i);
+          if (keyOf(head) === "reloads") {
+            if (checker || head.length > MEMBER_MAX_UNITS) { bad = true; return; } // reloads가 겹치거나 이름 부분이 길다
+            checker = revisionChecker();
+            list = true;
+            carry = "";
+            start = from = i + 1;
+            cut = -1;
+          }
+        }
+        depth += 1;
+      } else if (c === 125 || c === 93) {
+        depth -= 1;
+        if (list && depth === 1) {
+          if (c !== 93 || piece(i) > MEMBER_MAX_UNITS || !elements(carry + text.slice(start, i), true)) { bad = true; return; }
+          list = false;
+          closed = true;
+          carry = "";
+          start = i + 1;
+          cut = -1;
+        } else if (depth === 0) {
+          if (c !== 125 || !member(carry + text.slice(start, i), true)) { bad = true; return; }
+          done = true;
+          carry = "";
+        }
+      } else if (c === 44) {
+        if (depth === 1) {
+          if (!member(carry + text.slice(start, i), false)) { bad = true; return; }
+          carry = "";
+          start = i + 1;
+        } else if (list && depth === 2) {
+          if (piece(i) > MEMBER_MAX_UNITS) { bad = true; return; }
+          cut = i;
+          from = i + 1;
+        }
+      }
+    }
+    if (depth === 0) return;
+    if (list && cut >= 0) {
+      if (!elements(carry + text.slice(start, cut), false)) { bad = true; return; }
+      carry = "";
+      start = cut + 1;
+    }
+    carry += text.slice(start);
+    if (carry.length > MEMBER_MAX_UNITS) bad = true;
+  };
+  const result = () => {
+    if (bad || !done || !SPACE.test(decoder.end())) return undefined;
+    let info;
+    try { info = JSON.parse("{" + members.join(",") + "}"); } catch { return undefined; }
+    // 요약 모양으로 바꾸기 전에 본다. 입력의 reloadCount를 받으면 목록이 없는 응답은 그 수로, 목록이 있는 응답은 목록의 수로
+    // 덮어써 요약 경로(summaryMode)와 다른 판별이 된다.
+    if (Object.hasOwn(info, "reloadCount")) return undefined;
+    if (!checker) return { info, points: listedPoints(info.reloads, info.sources) };
+    if (Object.hasOwn(info, "reloads")) return undefined;
+    const points = checker.points(info.sources);
+    return { info: { ...info, reloadCount: points.count }, points };
+  };
+  return { write, result };
+}
+
+// 질의를 실패로 확정한 뒤 자식이 SIGTERM에도 끝나지 않으면 이만큼 기다렸다가 SIGKILL을 보낸다.
+const KILL_GRACE_MS = 2000;
+
+// 자식 프로세스를 실행해 promisify(execFile)와 같은 모양({stdout, stderr}, 실패하면 code·killed·signal·stdout·stderr를
+// 단 오류)으로 끝낸다. 다른 점은 출력을 다루는 방식과 끝내는 방식이다. onStdout이 있으면 표준 출력을 모으지 않고
+// 조각(Buffer)마다 넘긴다. 표준 오류는 앞 keep 바이트만 남기고 나머지는 읽어서 버린다. 이전 CLI의 문법 거부는 사용법
+// 전체(수 KiB)를 쓰므로, 그 출력 때문에 자식을 끝내지 않고 종료 코드를 그대로 보기 위해서다. stdoutBytes는 받은 표준
+// 출력의 바이트 수다.
+// 표준 출력이 limit 바이트를 넘으면 ERR_CHILD_PROCESS_STDIO_MAXBUFFER로, onStdout이 던지면 그 오류로, timeout이 지나면
+// code null, timedOut 참인 오류로 그 순간에 실패를 확정한다. 셋은 신호를 보냈는지와 무관하게 code·timedOut·오류 자체로
+// 알아본다. killed와 signal은 이 실행이 실제로 보낸 신호만 나타낸다. 아직 끝나지 않은 자식에 SIGTERM을 보냈으면 killed 참,
+// signal "SIGTERM"이다. 자식이 이미 끝났는데 출력 파이프가 열려 있으면(후손이 파이프를 물려받아 'close'가 오지 않는 경우)
+// 신호를 보내지 않으므로 killed 거짓, signal null이다. 그 뒤 자식이 무엇을 쓰고 어떻게 끝나든(SIGTERM을 받고 0으로 끝나거나
+// 신호를 무시하더라도) 결과는 바뀌지 않는다. execFile은 시간 초과 뒤에도 자식의 종료를 기다려 그 종료 코드로 끝내므로 이 점이
+// 다르다. 자식 정리는 결과와 따로 한다. 표준 출력·오류를 놓아 주고, 끝나지 않은 자식에는 SIGTERM을 보내며 KILL_GRACE_MS 안에
+// 끝나지 않으면 SIGKILL을 보낸다. 끝난 자식에는 어느 신호도 보내지 않는다.
+function runBounded(spawn, file, args, { cwd, env, timeout, windowsHide, limit, keep, onStdout }) {
+  return new Promise((resolve, reject) => {
+    const out = [], err = [];
+    let stdoutBytes = 0, stderrBytes = 0, killed = false, settled = false, aborting = false, exited = false, timer, grace, child;
+    const finish = (error, code = null, signal = null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const fields = { stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8"), stdoutBytes };
+      if (error) return reject(Object.assign(error, { killed, signal, ...fields }));
+      if (code === 0 && !signal) return resolve(fields);
+      reject(Object.assign(new Error("Command failed: " + [file, ...args].join(" ")), { code, killed, signal, ...fields }));
+    };
+    try { child = spawn(file, args, { cwd, env, windowsHide, stdio: ["ignore", "pipe", "pipe"] }); }
+    catch (error) { finish(error); return; }
+    // 신호를 보내고, 실제로 보냈는지(ChildProcess.kill의 결과)를 돌려준다. 끝난 자식이나 보낼 수 없는 신호는 거짓이다.
+    const send = name => { try { return child.kill(name) === true; } catch { return false; } };
+    // 실패를 확정하고 자식을 끝낸다. 이후의 출력은 읽지 않는다. 보낸 신호를 오류에 담으려고 보낸 뒤에 확정하므로, 그 사이에
+    // kill이 동기로 내는 'error'(EPERM 등)가 이 실패를 대신하지 않게 aborting 동안은 'error'로 확정하지 않는다.
+    const abort = error => {
+      if (settled || aborting) return;
+      aborting = true;
+      child.stdout.destroy();
+      child.stderr.destroy();
+      if (!exited) {
+        killed = send("SIGTERM");
+        grace = setTimeout(() => { if (!exited) send("SIGKILL"); }, KILL_GRACE_MS);
+      }
+      finish(error, null, killed ? "SIGTERM" : null);
+    };
+    const gone = () => { exited = true; clearTimeout(grace); };
+    if (timeout > 0) timer = setTimeout(() => abort(Object.assign(new Error("Command timed out: " + [file, ...args].join(" ")),
+      { code: null, timedOut: true })), timeout);
+    child.stdout.on("data", chunk => {
+      if (settled) return;
+      stdoutBytes += chunk.length;
+      if (stdoutBytes > limit)
+        return abort(Object.assign(new RangeError("stdout maxBuffer length exceeded"), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }));
+      if (!onStdout) return out.push(chunk);
+      try { onStdout(chunk); } catch (error) { return abort(error); }
+      // 조각 하나를 해석한 뒤 이벤트 루프에 양보한다. libuv는 읽을 것이 있으면 한 차례에 조각을 여러 개(수 MiB) 읽으므로,
+      // 그대로 두면 그 조각들을 한 번에 해석하는 동안 다른 일을 막는다.
+      child.stdout.pause();
+      setImmediate(() => child.stdout.resume());
+    });
+    child.stderr.on("data", chunk => {
+      if (stderrBytes < keep) err.push(chunk.subarray(0, keep - stderrBytes));
+      stderrBytes += chunk.length;
+    });
+    child.on("error", error => { if (!aborting) finish(error); });
+    child.on("exit", gone);
+    child.on("close", (code, signal) => { gone(); finish(undefined, code, signal); });
+  });
+}
+
+// 요약 질의를 모르는 이전 CLI의 거부다. 그 CLI는 기록을 열기 전에 옵션 문법만으로(모르는 옵션의 위치와 상관없이) 종료
+// 코드 2, 빈 표준 출력과 이 첫 줄 뒤의 사용법으로 끝난다. 인증·읽기 실패, 다른 키, 시간 초과와 신호는 이 모양이 아니므로
+// 대체하지 않는다.
 const OLD_REPLAY_SYNTAX = "salus: invalid or repeated replay option\nusage: ";
-const oldReplaySyntax = error => error?.code === 2 && !error.killed && !error.signal && error.stdout === "" &&
+const oldReplaySyntax = error => error?.code === 2 && !error.killed && !error.signal && error.stdoutBytes === 0 &&
   typeof error.stderr === "string" && error.stderr.startsWith(OLD_REPLAY_SYNTAX);
 
-// 기록을 인증해 메타데이터만 읽는다(프로그램·소스·입력 파일 없음). 먼저 소스 목록 판 1을 협상하고, 실제 이전 CLI가
-// 그 문법을 거부한 경우에만 이전 --info로 다시 묻는다. exec는 promisify(execFile)와 같은 모양이다.
-// 돌려주는 mode가 undefined이면 열 수 없는 기록이다. 그 밖의 실패는 그대로 던진다.
-async function readRecordingInfo(exec, compiler, file, options) {
-  const query = async extra => JSON.parse((await exec(compiler, ["replay", file, "--info", ...extra], options)).stdout);
-  let info, negotiated = true;
-  try {
-    info = await query(["--debug-sources", "1"]);
-  } catch (error) {
-    if (!oldReplaySyntax(error)) throw error;
-    negotiated = false;
-    info = await query([]);
+// 기록 메타데이터를 묻는 세 단계다. 앞 단계는 뒤 단계의 옵션을 모두 포함한다.
+//   "summary"    --info --debug-sources 1 --summary. 이 판의 CLI가 크기가 유계인 요약으로 답한다.
+//   "negotiated" --info --debug-sources 1. --summary를 모르는 직전 판 CLI. 교체 지점 목록을 담은 상세 응답이다.
+//   "legacy"     --info. --debug-sources도 모르는 그 이전 CLI. v2는 "debugger":false다.
+const INFO_LEVELS = [
+  { level: "summary", extra: ["--debug-sources", "1", "--summary"] },
+  { level: "negotiated", extra: ["--debug-sources", "1"] },
+  { level: "legacy", extra: [] }];
+
+// 기록을 인증해 판별에 필요한 메타데이터만 읽는다(프로그램·소스·입력 파일 없음). 실제 이전 CLI가 앞 단계의 문법을 거부한
+// 경우에만 다음 단계로 다시 묻는다. 인증·읽기·형식 오류, 시간 초과, 신호와 출력 한도 초과는 다시 묻지 않고 그대로 던진다.
+// 요약의 표준 출력 한도는 SUMMARY_MAX_BYTES이고, 상세 응답(최대 INFO_MAX_BYTES)은 모으지 않고 detailedReader로 조각마다
+// 해석하므로 교체 지점이 많은 정상 기록도 판별하면서 확장 호스트가 응답 전체를 메모리에 두거나 한 번에 해석하지 않는다.
+// 표준 오류는 어느 단계에서나 앞 SUMMARY_MAX_BYTES 바이트만 남긴다. spawn은 child_process.spawn과 같은 모양이고 options는
+// cwd·env·timeout(단계마다)·windowsHide만 쓴다. {info, level, mode}를 돌려준다. info는 요약 모양이다(상세 응답이면 reloads
+// 대신 그 수 reloadCount). mode가 undefined이면 열 수 없는 기록이다.
+async function readRecordingInfo(spawn, compiler, file, options = {}) {
+  const { cwd, env, timeout, windowsHide } = options;
+  const base = { cwd, env, timeout, windowsHide, keep: SUMMARY_MAX_BYTES };
+  for (const [index, { level, extra }] of INFO_LEVELS.entries()) {
+    const reader = level === "summary" ? undefined : detailedReader();
+    let reply;
+    try {
+      reply = await runBounded(spawn, compiler, ["replay", file, "--info", ...extra], reader
+        ? { ...base, limit: INFO_MAX_BYTES, onStdout: reader.write } : { ...base, limit: SUMMARY_MAX_BYTES });
+    } catch (error) {
+      if (index + 1 < INFO_LEVELS.length && oldReplaySyntax(error)) continue;
+      throw error;
+    }
+    if (reader) {
+      const read = reader.result();
+      return { info: read?.info, level, mode: read && classify(read.info, level === "negotiated", read.points) };
+    }
+    let info;
+    try { info = JSON.parse(reply.stdout); } catch { return { info: undefined, level, mode: undefined }; }
+    return { info, level, mode: summaryMode(info) };
   }
-  return { info, negotiated, mode: recordingMode(info, negotiated) };
 }
 
 // 문자마다 따로 디코딩하므로 ignoreBOM이 없으면 이름 어디에 있든 U+FEFF가 BOM으로 여겨져 사라진다.
@@ -286,5 +604,5 @@ async function profiles(directory, include, folder) {
   return entries;
 }
 
-module.exports = { configPath, readConfigPath, validReportPath, validFingerprint, validPath, recordingMode, readRecordingInfo,
-  reportFileName, exploreReport, makeProfile, saveRecord, removeRecord, profiles };
+module.exports = { configPath, readConfigPath, validReportPath, validFingerprint, validPath, recordingMode, summaryMode,
+  readRecordingInfo, INFO_MAX_BYTES, SUMMARY_MAX_BYTES, KILL_GRACE_MS, reportFileName, exploreReport, makeProfile, saveRecord, removeRecord, profiles };

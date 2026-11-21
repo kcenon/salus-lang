@@ -35,7 +35,7 @@
 //   가져온 파일이 시작 소스의 줄로 잘못 표시되는 일을 막는다. 연결한 세션의 hotReload는 늘 false다(이전 클라이언트는
 //   true인 연결 ready를 형식 밖으로 본다).
 // 연결한 프로그램의 핫 리로드(리비전별 소스 표 판 1)도 선택적이다. 일반 세션(기록·재생·스케줄 경로 고정이 아님)의 연결
-// ready에만 "linkedReload":1을 붙인다. 클라이언트가 `sources 1` 뒤에 `revisions 1`을 보내야 쓰며, 보내지 않은 클라이언트의
+// ready에만 "linkedReload":1을 붙인다(기록하는 세션은 아래의 recordReload). 클라이언트가 `sources 1` 뒤에 `revisions 1`을 보내야 쓰며, 보내지 않은 클라이언트의
 // reload는 "linked"이고 이벤트·위치·원문은 이전 그대로다(새 판 이벤트를 받지 않는다). 승인한 뒤에는
 //   `reload DIGEST`의 DIGEST는 현재 판의 파일 목록 경로마다 디스크 바이트를 읽어 "salus-linked-sources-v1\n" 뒤에 파일
 //     순서대로 `길이:바이트`(읽지 못한 파일은 `!`)를 이어 붙인 SHA-256이다. 모두 읽었으면 modules::digest다. 처리계가
@@ -49,7 +49,9 @@
 // 정상 반환 뒤의 기록 대조(settle)가 통과해야 터미널이 [program finished]를 쓴다.
 // 기록하는 세션(debug --record --editor)도 명령과 이벤트가 같다. 승인한 목록을 모두 보낸 때가 세션의 성립이며, 그 전에
 // 채널이 닫히거나 승인 없이 go가 오면 기록하지 않는다. 성립한 뒤 go 전후에 채널이 닫히면 중단한 세션으로 기록한다.
-// reload는 일반 세션과 같이 "linked"로 거부하고 교체 지점을 남기지 않는다.
+// 기록하는 연결 세션의 ready에는 linkedReload 대신 "recordReload":1을 붙인다. 직전 판 클라이언트는 이 필드를 모르므로
+// 판을 협상하지 않고, 그 reload는 이전처럼 "linked"이며 교체 지점을 남기지 않는다. `sources 1` 뒤에 `revisions 1`을 보낸
+// 클라이언트에는 일반 세션과 같은 판 명령·이벤트로 본문을 적용하고, 적용한 판마다 교체 지점을 v2 기록에 남긴다.
 // 기록하는 편집기 세션(단일 소스 v1 포함)은 프로그램이 표준 입력을 기다리는 동안에도 명령 채널을 지켜본다. 그때 온 명령은
 // 다음 정지에서 처리하고, 채널의 EOF는 중지로 보아 그 입력을 더 읽지 않고 세션을 끝낸다. 표준 입력만의 EOF는 프로그램
 // 입력의 EOF다. 기록하지 않는 세션과 재생은 이전처럼 정지 지점에서만 명령 채널을 읽는다.
@@ -213,6 +215,7 @@ public:
         event += revision_fields();
         if (linked()) event += ",\"linkedSources\":" + std::to_string(files_.size());
         if (live->offers_linked_reload()) event += ",\"linkedReload\":1";
+        if (live->offers_recorded_reload()) event += ",\"recordReload\":1";
         event += '}';
         const std::lock_guard lock(mutex_);
         if (emit(event) && serve(nullptr, nullptr, nullptr)) return true;
@@ -408,7 +411,8 @@ private:
                 if (establish_) establish_();
             }
             // 연결한 프로그램의 리비전별 소스 표를 승인한다. 소스 목록 판 1을 먼저 승인해야 한다.
-            if (*command == "revisions 1" && sources_ && live->offers_linked_reload()) live->accept_linked_reload();
+            if (*command == "revisions 1" && sources_ && (live->offers_linked_reload() || live->offers_recorded_reload()))
+                live->accept_linked_reload();
             if (command->starts_with("text ") && sources_) {
                 const auto id = source_index(std::string_view(*command).substr(5), files_.size());
                 if (!id || !send_text(*id)) return false;
@@ -970,8 +974,8 @@ bool editor_channels_open() {
 }
 
 // 터미널과 편집기 모드는 같은 MIR 디버거를 서로 다른 입출력 경로로 구동한다. 프로그램 출력과 편집기 제어 메시지를 분리한다.
-// 스케줄 경로를 따르는 실행과 재생은 고정한 소스로 디버깅한다(본문 교체 없음). 연결한 프로그램은 일반 세션에서만
-// 본문을 교체하고, 기록하는 세션은 시작할 때 읽은 파일 묶음으로 고정한다.
+// 스케줄 경로를 따르는 실행과 재생은 고정한 소스로 디버깅한다(본문 교체 없음). 일반 세션과 기록하는 세션은 본문을
+// 교체하며, 기록하는 세션은 적용한 판마다 교체 지점을 reloads에 남긴다.
 bool debug(const Module& module, const Program& program, const std::vector<modules::File>& files, bool editor,
            std::ostream& out, std::ostream& audit, std::ostream* hits, const RunOptions& options, std::optional<int>* result,
            bool playback, std::vector<ReloadPoint>* reloads, const std::function<void()>& settle,

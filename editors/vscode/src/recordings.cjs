@@ -1,10 +1,8 @@
 const path = require("node:path");
-const { execFile } = require("node:child_process");
-const { promisify } = require("node:util");
+const { spawn } = require("node:child_process");
 const vscode = require("vscode");
 const { readRecordingInfo } = require("./replay-profiles.cjs");
 
-const exec = promisify(execFile);
 const recordFilter = { "Salus 실행 기록": ["salrec"] };
 
 function sessionPath(uri) {
@@ -91,15 +89,18 @@ async function replayRecording(target, supplied) {
   const replayFile = sessionPath(file);
   let info, mode;
   try {
-    ({ info, mode } = await readRecordingInfo(exec, target.compiler, replayFile, {
-      cwd: target.cwd, timeout: 10000, maxBuffer: 8192, windowsHide: true }));
+    // 먼저 크기가 유계인 요약을 묻고, 요약을 모르는 이전 CLI의 상세 응답은 모으지 않고 조각마다 판별한다. 출력 한도는
+    // readRecordingInfo가 질의마다 정한다(교체 지점이 많은 기록도 판별한다). 시간 제한은 질의마다다.
+    ({ info, mode } = await readRecordingInfo(spawn, target.compiler, replayFile, {
+      cwd: target.cwd, timeout: 10000, windowsHide: true }));
     if (!mode) throw new Error();
   } catch {
     throw new Error("기록을 열 수 없습니다. Salus 0.13 이상의 도구와 기록을 만든 사용자의 키, 파일 상태를 확인하세요.");
   }
   if (mode === "reloaded") throw new Error("핫 리로드 또는 중도 종료한 세션입니다. CLI의 replay --info에서 기록 지점을 확인하세요.");
   if (mode === "interrupted") throw new Error("프로그램이 끝나기 전에 멈춘 디버그 세션의 기록입니다. 멈출 때까지 관찰한 " +
-    "앞부분만 담겨 있어 재생할 수 없습니다. 끝까지 실행한 세션을 새 기록으로 저장하세요(CLI: replay --info).");
+    "앞부분만 담겨 있어 재생할 수 없습니다. 핫 리로드를 적용하지 않고 끝까지 실행한 세션을 새 기록으로 저장하세요" +
+    "(CLI: replay --info).");
   if (info.input === "external" && !input) {
     input = await chooseInput(target.uri, "기록할 때 사용한 입력 파일 선택");
     if (!input) return;

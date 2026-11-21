@@ -1558,21 +1558,106 @@ test("linked hot reload is negotiated only between this adapter and this compile
   assert.equal(c.stdout, "2\n2\n4\n4\n");
 });
 
-test("recorded, replayed and pinned linked sessions refuse to reload without sending a reload", async t => {
+// 기록하는 연결 세션은 ready의 recordReload로 판을 협상한다. 적용한 판마다 정지 지점과 판의 해시가 v2 기록에 남고,
+// 그 기록은 v1의 교체 지점 기록처럼 결정적 재생에서 제외한다("reloaded"). 실패한 적용은 교체 지점을 남기지 않는다.
+test("a recorded linked session negotiates revisions through recordReload and keeps each applied revision", async t => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), "salus reload state "));
+  t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  const commands = [];
+  const record = path.join(state, "revised.salrec");
+  const c = new Client(t, null, { files: twinTree(), entry: "app.sal", state,
+    observeCommands: text => commands.push(...String(text).split("\n").filter(Boolean)) });
+  const file = name => path.join(c.directory, name);
+  const left = fs.readFileSync(file("ward/left.sal"), "utf8");
+  await startLinked(c, { "ward/left.sal": [{ line: 5 }] }, { recordFile: record });
+  assert.deepEqual(commands.slice(0, 2), ["sources 1", "revisions 1"]);
+  assert.deepEqual(c.history.find(m => m.event === "salus/sources").body.files.map(f => f.path),
+    [file("app.sal"), file("ward/left.sal"), file("ward/right.sal")]);
+  await c.event("stopped");
+  assert.deepEqual(await c.request("salus/reload"), { status: "unchanged", revision: 1 });
+  fs.writeFileSync(file("ward/left.sal"), left.replace("n + n", "n +"));
+  assert.match((await c.raw("salus/reload")).message, /수정한 소스를 검사하지 못했습니다\. \[E_SYNTAX\] left\.sal 4행/);
+  fs.writeFileSync(file("ward/left.sal"), left.replace("n + n", "n * 10"));
+  assert.deepEqual(await c.request("salus/reload"), { status: "applied", revision: 2 });
+  const [active] = await c.stack();
+  assert.equal(active.source.name, "left.sal (디버그 시작 시점)");
+  await c.request("continue", { threadId: 1 });
+  await c.event("stopped");
+  assert.equal((await c.locals((await c.stack())[0])).values.k, "20");
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  assert.equal(c.stdout, "2\n2\n20\n4\n");
+  const env = { ...process.env, XDG_STATE_HOME: state };
+  const revised = { version: 2, engine: "mir", input: "empty", events: 0, sources: 3, debugger: false,
+    replayable: false, interrupted: false };
+  for (const query of [["--info"], ["--info", "--debug-sources", "1"]]) {
+    const info = JSON.parse(execFileSync(binary, ["replay", record, ...query], { encoding: "utf8", env }));
+    assert.deepEqual(info, { ...revised, reloads: [{ task: "1", revision: 1, source: 1, line: 5, column: 5, changed: [1] }] });
+    assert.equal(require("../src/replay-profiles.cjs").recordingMode(info, query.length > 1), "reloaded");
+  }
+  // 요약 질의는 교체 지점 목록 대신 그 수를 쓴다.
+  const summary = JSON.parse(execFileSync(binary, ["replay", record, "--info", "--debug-sources", "1", "--summary"],
+    { encoding: "utf8", env }));
+  assert.deepEqual(summary, { ...revised, reloadCount: 1 });
+  assert.equal(require("../src/replay-profiles.cjs").summaryMode(summary), "reloaded");
+  const refused = spawnSync(binary, ["replay", record], { encoding: "utf8", env });
+  assert.deepEqual([refused.status, refused.stdout, refused.stderr], [2, "",
+    "salus: session was reloaded or interrupted; deterministic replay unavailable (use --info)\n"]);
+});
+
+// 직전 판 어댑터(b029412)는 기록하는 세션의 recordReload를 모르므로 판을 협상하지 않고 이전처럼 거부한다. 이 어댑터는
+// recordReload를 알리지 않는 직전 처리계(SALUS_BASELINE_RECORD_RELOAD_COMPILER)와 reload를 보내지 않고 거부한다.
+// 어느 조합도 교체 지점을 남기지 않으므로 기록은 완주한 v2다.
+const RECORD_RELOAD_BASELINE = "b029412be5889baff3314d3d6bbf2df002825cf2";
+test("recorded linked reload is negotiated only between this adapter and this compiler", async t => {
+  const repo = path.resolve(__dirname, "../../..");
+  const old = spawnSync("git", ["-C", repo, "show", RECORD_RELOAD_BASELINE + ":editors/vscode/src/debug-adapter.cjs"]);
+  const runs = [];
+  if (old.status === 0) {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "salus parent adapter "));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    fs.writeFileSync(path.join(directory, "debug-adapter.cjs"), old.stdout);
+    runs.push({ label: "parent adapter", Session: require(path.join(directory, "debug-adapter.cjs")).SalusDebugSession,
+      message: /^기록하는 디버그 세션은 시작할 때 읽은 파일 묶음을 기록하므로/ });
+  }
+  const baseline = process.env.SALUS_BASELINE_RECORD_RELOAD_COMPILER;
+  if (baseline) runs.push({ label: "parent compiler", binary: baseline,
+    message: /^이 Salus 실행 파일은 기록하는 디버그 세션에서 여러 파일 프로그램의 함수 본문을 적용하지 않습니다\. Salus를 갱신하거나/ });
+  if (!runs.length) return t.skip("the parent adapter needs the repository history");
+  for (const { label, Session, binary: tool, message } of runs) {
+    const state = fs.mkdtempSync(path.join(os.tmpdir(), "salus reload state "));
+    t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+    const record = path.join(state, "fixed.salrec");
+    const sent = [];
+    const c = new Client(t, null, { files: twinTree(), entry: "app.sal", state, Session, binary: tool,
+      observeCommands: text => sent.push(...String(text).split("\n").filter(Boolean)) });
+    await startLinked(c, { "ward/left.sal": [{ line: 5 }] }, { recordFile: record });
+    await c.event("stopped");
+    fs.writeFileSync(path.join(c.directory, "ward/left.sal"), twinModule("left").replace("n + n", "n * 10"));
+    const answer = await c.raw("salus/reload");
+    assert.equal(answer.success, false, label);
+    assert.match(answer.message, message, label);
+    assert.ok(!sent.some(line => line.startsWith("revisions") || line.startsWith("reload")), label + ": " + sent.join("\n"));
+    assert.equal(c.history.some(m => m.event === "salus/sources"), false, label);
+    await c.request("continue", { threadId: 1 });
+    await c.event("stopped");
+    assert.equal((await c.locals((await c.stack())[0])).values.k, "4", label);
+    await c.request("continue", { threadId: 1 });
+    await c.event("terminated");
+    assert.equal(c.stdout, "2\n2\n4\n4\n", label);
+    const info = JSON.parse(execFileSync(binary, ["replay", record, "--info"],
+      { encoding: "utf8", env: { ...process.env, XDG_STATE_HOME: state } }));
+    assert.deepEqual(info, { version: 2, engine: "mir", input: "empty", events: 0, sources: 3, debugger: false }, label);
+  }
+});
+
+test("replayed and pinned linked sessions refuse to reload without sending a reload", async t => {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), "salus reload state "));
   t.after(() => fs.rmSync(state, { recursive: true, force: true }));
   const sent = [];
   const record = path.join(state, "linked.salrec");
-  const c = new Client(t, null, { files: twinTree(), entry: "app.sal", state,
-    observeCommands: text => sent.push(...String(text).split("\n").filter(Boolean)) });
-  await startLinked(c, { "ward/left.sal": [{ line: 5 }] }, { recordFile: record });
-  await c.event("stopped");
-  const answer = await c.raw("salus/reload");
-  assert.deepEqual([answer.success, answer.message.startsWith("기록하는 디버그 세션은")], [false, true]);
-  assert.ok(!sent.some(line => line.startsWith("revisions") || line.startsWith("reload")), sent.join("\n"));
-  await c.request("continue", { threadId: 1 });
-  await c.event("stopped");
-  await c.request("continue", { threadId: 1 });
+  const c = new Client(t, null, { files: twinTree(), entry: "app.sal", state });
+  await startLinked(c, {}, { recordFile: record });
   await c.event("terminated");
   assert.equal(c.stdout, "2\n2\n4\n4\n");
   const replay = new Client(t, null, { files: twinTree(), entry: "app.sal", state });
@@ -2465,12 +2550,13 @@ test("a replay that diverges after running exits 2 without a completion notice; 
 
 const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
-const { readRecordingInfo, recordingMode } = require("../src/replay-profiles.cjs");
+const { readRecordingInfo, recordingMode, summaryMode, SUMMARY_MAX_BYTES } = require("../src/replay-profiles.cjs");
 const repo = path.resolve(__dirname, "../../..");
 
-// 확인한 기록과 키(published synthetic key)로 실제 CLI 조합을 확인한다. 이전 CLI는 SALUS_BASELINE_REPLAY_COMPILER
-// (이 단위 직전 판)가 있으면 그것을, 없으면 같은 문법 거부를 내고 나머지를 이 CLI에 넘기는 대역을 쓴다.
-// 이전 확장은 그 판의 replay-profiles.cjs를 git에서 꺼내 협상하지 않은 --info만 읽는다.
+// 확인한 기록과 키(published synthetic key)로 실제 CLI 조합을 확인한다. 이 판의 CLI는 요약 질의로 답한다. --summary를
+// 모르는 직전 판 CLI는 SALUS_BASELINE_RECORD_RELOAD_COMPILER, --debug-sources도 모르는 그 이전 CLI는
+// SALUS_BASELINE_REPLAY_COMPILER가 있으면 그것을, 없으면 그 옵션을 같은 문법 거부로 답하고 나머지를 이 CLI에 넘기는 대역을
+// 쓴다. 이전 확장은 그 판의 replay-profiles.cjs를 git에서 꺼내 협상하지 않은 --info만 읽는다.
 const BEFORE_REPLAY_DEBUG = "14abb18db09d5ad76d543a99cca6b213af97cdf9";
 test("both generations of the CLI and the extension pick a debugger only for a negotiated v2 recording", async t => {
   const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), "salus replay info "));
@@ -2483,18 +2569,25 @@ test("both generations of the CLI and the extension pick a debugger only for a n
   for (const file of [v2, v1]) await fs.promises.copyFile(path.join(cases, path.basename(file)), file);
   const options = {env: {...process.env, XDG_STATE_HOME: state}, timeout: 10000, maxBuffer: 8192};
   const exec = promisify(execFile);
-  let oldCli = process.env.SALUS_BASELINE_REPLAY_COMPILER;
-  if (!oldCli) {
-    oldCli = path.join(directory, "salus before replay debugging");
-    await fs.promises.writeFile(oldCli, "#!/bin/sh\nfor a in \"$@\"; do if [ \"$a\" = --debug-sources ]; then " +
+  const stand = async (name, option) => {
+    const tool = path.join(directory, name);
+    await fs.promises.writeFile(tool, "#!/bin/sh\nfor a in \"$@\"; do if [ \"$a\" = " + option + " ]; then " +
       "printf 'salus: invalid or repeated replay option\\nusage: salus replay SESSION.salrec --info\\n' >&2; exit 2; fi; done\n" +
       "exec '" + binary.replace(/'/g, "'\\''") + "' \"$@\"\n", {mode: 0o755});
-  }
-  const pick = async (tool, file) => (await readRecordingInfo(exec, tool, file, options)).mode;
-  assert.equal(await pick(binary, v2), "debug");
-  assert.equal(await pick(binary, v1), "debug");
-  assert.equal(await pick(oldCli, v2), "run");
-  assert.equal(await pick(oldCli, v1), "debug");
+    return tool;
+  };
+  const parentCli = process.env.SALUS_BASELINE_RECORD_RELOAD_COMPILER || await stand("salus before summary", "--summary");
+  const oldCli = process.env.SALUS_BASELINE_REPLAY_COMPILER || await stand("salus before replay debugging", "--debug-sources");
+  const pick = async (tool, file) => {
+    const { level, mode } = await readRecordingInfo(spawn, tool, file, options);
+    return [level, mode];
+  };
+  assert.deepEqual(await pick(binary, v2), ["summary", "debug"]);
+  assert.deepEqual(await pick(binary, v1), ["summary", "debug"]);
+  assert.deepEqual(await pick(parentCli, v2), ["negotiated", "debug"]);
+  assert.deepEqual(await pick(parentCli, v1), ["negotiated", "debug"]);
+  assert.deepEqual(await pick(oldCli, v2), ["legacy", "run"]);
+  assert.deepEqual(await pick(oldCli, v1), ["legacy", "debug"]);
   const old = spawnSync("git", ["-C", repo, "show", BEFORE_REPLAY_DEBUG + ":editors/vscode/src/replay-profiles.cjs"]);
   if (old.status === 0) {
     const legacy = path.join(directory, "old-replay-profiles.cjs");
@@ -2511,7 +2604,7 @@ test("both generations of the CLI and the extension pick a debugger only for a n
   await fs.promises.mkdir(path.join(other, "salus"), {recursive: true, mode: 0o700});
   await fs.promises.writeFile(path.join(other, "salus/record.key"), Buffer.alloc(32, 7), {mode: 0o600});
   const calls = [];
-  const counted = (file, args, opts) => { calls.push(args); return exec(file, args, opts); };
+  const counted = (file, args, opts) => { calls.push(args); return spawn(file, args, opts); };
   await assert.rejects(readRecordingInfo(counted, binary, v2, {...options, env: {...options.env, XDG_STATE_HOME: other}}),
     error => error.code === 2 && /authentication failed/.test(error.stderr));
   assert.equal(calls.length, 1);
@@ -2554,11 +2647,11 @@ test("a native v2 recording from a built executable opens read-only in the repla
   assert.deepEqual([scalar.status, scalar.stdout.toString(), scalar.stderr.toString()], [0, "x\r\n\n", ""]);
   const exec = promisify(execFile);
   const options = { env, timeout: 10000, maxBuffer: 8192 };
-  const linked = await readRecordingInfo(exec, binary, v2, options);
+  const linked = await readRecordingInfo(spawn, binary, v2, options);
   assert.equal(linked.mode, "debug");
   assert.deepEqual(linked.info, { version: 2, engine: "native", input: "embedded", events: linked.info.events,
     sources: 4, debugger: true });
-  const plain = await readRecordingInfo(exec, binary, v1, options);
+  const plain = await readRecordingInfo(spawn, binary, v1, options);
   assert.deepEqual([plain.mode, plain.info], ["debug", { version: 1, engine: "native", input: "external", events: 0 }]);
   // 같은 기록의 협상하지 않은 응답은 debugger:false이고 noDebug 실행으로 연다(AST·MIR v2와 같다).
   const info = async (file, extra = []) => JSON.parse((await exec(binary, ["replay", file, "--info", ...extra], options)).stdout);
@@ -2666,10 +2759,8 @@ test("F5 with recordFile saves a linked session stopped in an imported file and 
   const stack = await c.stack();
   assert.deepEqual(frames(stack), [["ward.right::dose", file("ward/right.sal"), 4, 5], ["main", file("app.sal"), 11, 5]]);
   assert.equal((await c.locals(stack[0])).values.n, "5");
-  // 기록하는 연결 세션도 핫 리로드를 같은 이유로 거부하고 교체 지점을 남기지 않는다.
-  const reload = await c.raw("salus/reload");
-  assert.equal(reload.success, false);
-  assert.match(reload.message, /^기록하는 디버그 세션은 시작할 때 읽은 파일 묶음을 기록하므로/);
+  // 기록하는 연결 세션도 판을 협상한다. 같은 바이트의 적용은 판을 만들지 않으므로 교체 지점을 남기지 않는다.
+  assert.deepEqual(await c.request("salus/reload"), { status: "unchanged", revision: 1 });
   await c.request("continue", { threadId: 1 });
   await c.event("terminated");
   await closed(c.child);
@@ -2697,7 +2788,6 @@ test("F5 with recordFile saves a linked session stopped in an imported file and 
 // 이전 확장은 형식 밖으로 보고 열지 않는다.
 test("stopping a recorded linked session at a breakpoint or before go leaves an interrupted recording", async t => {
   const state = freshState(t);
-  const exec = promisify(execFile);
   const options = { env: { ...process.env, XDG_STATE_HOME: state }, timeout: 10000, maxBuffer: 8192 };
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "salus old extension "));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
@@ -2731,13 +2821,88 @@ test("stopping a recorded linked session at a breakpoint or before go leaves an 
     const expected = { ...STORED, input: cut === "breakpoint" ? "external" : "empty", events: cut === "breakpoint" ? 1 : 0,
       debugger: false, replayable: false, interrupted: true, reloads: [] };
     for (const extra of [[], ["--debug-sources", "1"]]) assert.deepEqual(recordInfo(record, state, extra), expected, cut);
-    assert.equal((await readRecordingInfo(exec, binary, record, options)).mode, "interrupted", cut);
+    const { reloads, ...summary } = expected;
+    assert.deepEqual(recordInfo(record, state, ["--debug-sources", "1", "--summary"]), { ...summary, reloadCount: 0 }, cut);
+    assert.deepEqual(await readRecordingInfo(spawn, binary, record, options),
+      { info: { ...summary, reloadCount: 0 }, level: "summary", mode: "interrupted" }, cut);
     assert.equal(recordingMode(expected, false), "interrupted");
     if (fs.existsSync(legacy)) {
       const { recordingMode: oldMode } = require(legacy);
       assert.equal(oldMode(expected, true), undefined, cut);
       assert.equal(oldMode(expected, false), undefined, cut);
     }
+  }
+});
+
+// 교체 지점이 많은 정상 기록도 확장의 실제 판별 경로(readRecordingInfo → 실제 CLI 자식 프로세스)에서 "reloaded"다.
+// 기록하는 세션에서 같은 정지에 멈춘 채 본문을 번갈아 저장해 적용한다(여러 파일 v2 120번, 단일 소스 v1 180번).
+// 두 상세 응답 모두 예전 출력 한도(8,192바이트)를 넘는다. 이 판의 CLI에는 교체 지점 수와 상관없이 짧은 요약으로 묻는다.
+// 요약을 모르는 직전 판 CLI(SALUS_BASELINE_RECORD_RELOAD_COMPILER, 없으면 --summary만 그 문법 거부로 답하는 대역)의
+// 상세 응답은 모으지 않고 조각마다 판별한다. 실제 직전 판 판독기는 여러 판 v2를 거부하며, 그 거부는 다시 묻지 않는다.
+test("recordings with many reload points are classified through the real --info query", async t => {
+  const state = freshState(t);
+  const exec = promisify(execFile);
+  const { INFO_MAX_BYTES } = require("../src/replay-profiles.cjs");
+  const options = { env: { ...process.env, XDG_STATE_HOME: state }, timeout: 10000, maxBuffer: 8192 };
+  const reloadMany = async (c, file, bodies, count) => {
+    for (let i = 0; i < count; ++i) {
+      fs.writeFileSync(file, bodies[i % 2]);
+      assert.deepEqual(await c.request("salus/reload"), { status: "applied", revision: i + 2 });
+    }
+  };
+  const linked = new Client(t, null, { files: twinTree(), entry: "app.sal", state });
+  const revised = path.join(linked.directory, "many revisions.salrec");
+  await startLinked(linked, { "ward/left.sal": [{ line: 5 }] }, { recordFile: revised });
+  await linked.event("stopped");
+  await reloadMany(linked, path.join(linked.directory, "ward/left.sal"),
+    [twinModule("left").replace("n + n", "n * 10"), twinModule("left")], 120);
+  await linked.request("setBreakpoints", { source: { path: path.join(linked.directory, "ward/left.sal") }, breakpoints: [] });
+  await linked.request("continue", { threadId: 1 });
+  await linked.event("terminated");
+  await closed(linked.child);
+  assert.equal(linked.stdout, "2\n2\n4\n4\n");
+  const lines = ["module solo;", "fn pick() -> i32 {", "    let n: i32 = 1;", "    n", "}", "fn main() {", "    io::println(pick());", "}"];
+  const single = new Client(t, lines, { state });
+  const edited = path.join(single.directory, "many edits.salrec");
+  const text = fs.readFileSync(single.program, "utf8");
+  await single.start([4], false, true, { recordFile: edited });
+  await single.event("stopped");
+  await reloadMany(single, single.program, [text.replace("= 1", "= 2"), text], 180);
+  await single.request("continue", { threadId: 1 });
+  await single.event("terminated");
+  await closed(single.child);
+  assert.equal(single.stdout, "1\n");
+  const baseline = process.env.SALUS_BASELINE_RECORD_RELOAD_COMPILER;
+  let parent = baseline;
+  if (!parent) {
+    parent = path.join(state, "salus before summary");
+    fs.writeFileSync(parent, "#!/bin/sh\nfor a in \"$@\"; do if [ \"$a\" = --summary ]; then " +
+      "printf 'salus: invalid or repeated replay option\\nusage: salus replay SESSION.salrec --info\\n' >&2; exit 2; fi; done\n" +
+      "exec '" + binary.replace(/'/g, "'\\''") + "' \"$@\"\n", { mode: 0o755 });
+  }
+  for (const [record, count, version] of [[revised, 120, 2], [edited, 180, 1]]) {
+    const raw = await exec(binary, ["replay", record, "--info", "--debug-sources", "1"], { ...options, maxBuffer: INFO_MAX_BYTES });
+    assert.ok(raw.stdout.length > 8192, `${version}: ${raw.stdout.length}`);
+    await assert.rejects(exec(binary, ["replay", record, "--info", "--debug-sources", "1"], options),
+      error => error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER");
+    const { reloads, ...rest } = JSON.parse(raw.stdout);
+    assert.equal(reloads.length, count);
+    const brief = await exec(binary, ["replay", record, "--info", "--debug-sources", "1", "--summary"], options);
+    assert.deepEqual(JSON.parse(brief.stdout), { ...rest, reloadCount: count });
+    assert.ok(brief.stdout.length < 160 && brief.stdout.length <= SUMMARY_MAX_BYTES, brief.stdout);
+    assert.deepEqual(await readRecordingInfo(spawn, binary, record, options),
+      { info: { ...rest, reloadCount: count }, level: "summary", mode: "reloaded" }, `${version}`);
+    const calls = [];
+    const counted = (file, args, opts) => { calls.push(args); return spawn(file, args, opts); };
+    if (version === 2 && baseline) {
+      await assert.rejects(readRecordingInfo(counted, parent, record, options),
+        error => error.code === 2 && error.stderr === "salus: invalid or unsupported recording\n");
+    } else {
+      assert.deepEqual(await readRecordingInfo(counted, parent, record, options),
+        { info: { ...rest, reloadCount: count }, level: "negotiated", mode: "reloaded" }, `${version} ${parent}`);
+    }
+    assert.deepEqual(calls.map(args => args.slice(2)), [["--info", "--debug-sources", "1", "--summary"],
+      ["--info", "--debug-sources", "1"]]);
   }
 });
 
