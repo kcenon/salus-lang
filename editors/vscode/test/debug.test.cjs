@@ -1558,8 +1558,9 @@ test("linked hot reload is negotiated only between this adapter and this compile
   assert.equal(c.stdout, "2\n2\n4\n4\n");
 });
 
-// 기록하는 연결 세션은 ready의 recordReload로 판을 협상한다. 적용한 판마다 정지 지점과 판의 해시가 v2 기록에 남고,
-// 그 기록은 v1의 교체 지점 기록처럼 결정적 재생에서 제외한다("reloaded"). 실패한 적용은 교체 지점을 남기지 않는다.
+// 기록하는 연결 세션은 ready의 recordReload로 판을 협상한다. 적용한 판마다 정지 지점과 그 정지의 실행 순번, 판의 해시가
+// v2 기록에 남는다. 이 확장은 그 기록을 다른 여러 판 기록과 같이 열지 않는다("reloaded"). CLI는 판별 원문 저장소
+// (replay --sources-from)로만 재생하며, 확장은 그 재생을 제공하지 않는다. 실패한 적용은 교체 지점을 남기지 않는다.
 test("a recorded linked session negotiates revisions through recordReload and keeps each applied revision", async t => {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), "salus reload state "));
   t.after(() => fs.rmSync(state, { recursive: true, force: true }));
@@ -1590,19 +1591,26 @@ test("a recorded linked session negotiates revisions through recordReload and ke
   const env = { ...process.env, XDG_STATE_HOME: state };
   const revised = { version: 2, engine: "mir", input: "empty", events: 0, sources: 3, debugger: false,
     replayable: false, interrupted: false };
+  let sequence;
   for (const query of [["--info"], ["--info", "--debug-sources", "1"]]) {
     const info = JSON.parse(execFileSync(binary, ["replay", record, ...query], { encoding: "utf8", env }));
-    assert.deepEqual(info, { ...revised, reloads: [{ task: "1", revision: 1, source: 1, line: 5, column: 5, changed: [1] }] });
+    sequence = info.reloads?.[0]?.sequence;
+    assert.match(String(sequence), /^[1-9][0-9]*$/);
+    assert.deepEqual(info, { ...revised, sourcesFrom: true,
+      reloads: [{ task: "1", revision: 1, source: 1, line: 5, column: 5, changed: [1], sequence }] });
     assert.equal(require("../src/replay-profiles.cjs").recordingMode(info, query.length > 1), "reloaded");
   }
   // 요약 질의는 교체 지점 목록 대신 그 수를 쓴다.
   const summary = JSON.parse(execFileSync(binary, ["replay", record, "--info", "--debug-sources", "1", "--summary"],
     { encoding: "utf8", env }));
-  assert.deepEqual(summary, { ...revised, reloadCount: 1 });
+  assert.deepEqual(summary, { ...revised, reloadCount: 1, sourcesFrom: true });
   assert.equal(require("../src/replay-profiles.cjs").summaryMode(summary), "reloaded");
+  assert.deepEqual(await require("../src/replay-profiles.cjs").readRecordingInfo(spawn, binary, record, { env }),
+    { info: summary, level: "summary", mode: "reloaded" });
   const refused = spawnSync(binary, ["replay", record], { encoding: "utf8", env });
   assert.deepEqual([refused.status, refused.stdout, refused.stderr], [2, "",
-    "salus: session was reloaded or interrupted; deterministic replay unavailable (use --info)\n"]);
+    "salus: this session reloaded function bodies; replay it with --sources-from DIR holding the sources of every " +
+    "revision (salus debug --keep-sources DIR saves them)\n"]);
 });
 
 // 직전 판 어댑터(b029412)는 기록하는 세션의 recordReload를 모르므로 판을 협상하지 않고 이전처럼 거부한다. 이 어댑터는
@@ -2889,7 +2897,13 @@ test("recordings with many reload points are classified through the real --info 
     assert.equal(reloads.length, count);
     const brief = await exec(binary, ["replay", record, "--info", "--debug-sources", "1", "--summary"], options);
     assert.deepEqual(JSON.parse(brief.stdout), { ...rest, reloadCount: count });
-    assert.ok(brief.stdout.length < 160 && brief.stdout.length <= SUMMARY_MAX_BYTES, brief.stdout);
+    // 실제 CLI가 쓴 요약 한 줄이다. 순번을 담은 v2 여러 판 기록은 끝에 "sourcesFrom"이 붙는다(입력 방식·수의 자릿수에
+    // 따라 161바이트를 넘을 수 있다. replay.test.cjs의 한도 시험을 본다).
+    const { sourcesFrom, ...head } = rest;
+    assert.equal(brief.stdout, JSON.stringify({ ...head, reloadCount: count,
+      ...(sourcesFrom === undefined ? {} : { sourcesFrom }) }) + "\n");
+    assert.ok(Buffer.byteLength(brief.stdout) <= SUMMARY_MAX_BYTES, brief.stdout);
+    assert.equal(rest.sourcesFrom, version === 2 ? true : undefined, brief.stdout);
     assert.deepEqual(await readRecordingInfo(spawn, binary, record, options),
       { info: { ...rest, reloadCount: count }, level: "summary", mode: "reloaded" }, `${version}`);
     const calls = [];

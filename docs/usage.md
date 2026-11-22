@@ -1210,7 +1210,7 @@ printf 'entry "src/app.sal";\n' > "$DEMO/twins.salproj"
 - **새 리비전이 이어 받는 것.** 진행 중인 프레임, 이미 만든 구조체·열거형·배열, 표준 입출력의 읽은 위치, 가상 시계, 태스크, 감시 중인 `AtomicI32`의 셀 번호는 그대로다. 제출한 CPU 잡은 제출한 판의 커널과 도우미로 끝난다. 함수·명목 타입·소멸자는 (정의한 파일, 이름)으로 구별하므로 두 모듈의 같은 이름은 섞이지 않는다. 터미널 `bt`·정지 알림·패닉·감시·`--trace-mir`의 위치는 그 프레임이 실행하는 판과 파일이다.
 - **재시작이 필요한 편집.** 파일별로 단일 파일과 같은 규칙을 쓴다. 서명·단위·계약·`export`·`#[test]`·추적 속성, 필드·변형의 순서와 타입, 소멸자의 유무, 함수 추가·삭제, 내장 라이브러리 import(`std.*`·`med.*`)가 바뀌면 `declarations, contracts or type layout changed; restart required`다. 가져온 파일의 모듈 선언을 바꾸면 로더의 `edited source failed checking [E_MODULE_NAME] at …/ward/left.sal:1:8`이다. 같은 파일 안에서 선언 순서만 바꾼 본문 편집은 적용한다. 새 모듈을 가져오거나 빼는 편집, 시작 소스의 모듈 선언, 파일 번호(읽는 순서)·경로·논리 이름의 변화는 `the linked source files, their module names, imports or load order changed; restart required`다.
 - **오류에서 복구.** 시작 소스가 사라지면 편집기가 확인한 바이트와 지문이 다르므로 `source changed while preparing the reload; retry`(stale)이고, 터미널이나 편집기도 시작 소스를 읽지 못한 경우에만 `cannot read the edited source`다. 구문·타입 오류는 `edited source failed checking [E_SYNTAX] at …/src/ward/right.sal:4:21`처럼 그 파일과 새 바이트의 행·열이다. 가져온 파일을 지우면 그 import 위치의 `[E_MODULE_NOT_FOUND]`, 시작 소스를 읽을 수 없으면 `cannot read the edited source`다. 바뀐 비동기 함수(그 모듈의 함수)에 실행·대기 중인 퓨처가 있으면 `an edited async function has a live or queued future; retry after it finishes`이고, 다른 모듈의 같은 이름 비동기 함수는 영향을 주지 않는다. 어느 실패든 함께 고친 다른 파일까지 적용하지 않고 원래 코드·중단점·원문으로 계속하며, 고쳐 저장한 뒤 다시 `reload`한다.
-- **기록하는 세션과 고정한 세션.** `debug --record`도 같은 규칙으로 본문을 바꾸고, 적용한 판마다 교체 지점을 기록에 남긴다. [아래 절](#기록하는-디버그-세션에서-함수-본문-바꾸기)을 본다. `replay --debug`는 `replay-linked` 사유로, `debug --schedule-path`는 `replay uses a fixed source`로 거부한다. 이 두 세션의 `ready`에는 `linkedReload`가 없고, 소스 목록 판 1만 승인한 편집기에는 이전 판과 같은 `reloaded` 상태(경로 고정은 `linked`, 재생은 `replay-linked`)로 답한다. 거부는 기록의 바이트·사건·교체 지점·실행 결과를 바꾸지 않는다. 단일 소스의 기록·재생과 핫 리로드는 이전과 같다. 네이티브 실행 파일의 핫 리로드, 여러 판 기록의 결정적 재생, 파일 묶음·타입 배치를 바꾸는 편집은 아직 지원하지 않는다.
+- **기록하는 세션과 고정한 세션.** `debug --record`도 같은 규칙으로 본문을 바꾸고, 적용한 판마다 교체 지점을 기록에 남긴다. [아래 절](#기록하는-디버그-세션에서-함수-본문-바꾸기)을 본다. `replay --debug`는 `replay-linked` 사유로, `debug --schedule-path`는 `replay uses a fixed source`로 거부한다. 이 두 세션의 `ready`에는 `linkedReload`가 없고, 소스 목록 판 1만 승인한 편집기에는 이전 판과 같은 `reloaded` 상태(경로 고정은 `linked`, 재생은 `replay-linked`)로 답한다. 거부는 기록의 바이트·사건·교체 지점·실행 결과를 바꾸지 않는다. 단일 소스의 기록·재생과 핫 리로드는 이전과 같다. 여러 판 기록은 판별 원문 저장소로 결정적으로 재생한다([아래 절](#판별-원문을-저장하고-여러-판-기록을-재생하기)). 네이티브 실행 파일의 핫 리로드, 파일 묶음·타입 배치를 바꾸는 편집은 아직 지원하지 않는다.
 
 VS Code에서는 같은 `.salproj`나 시작 소스로 F5를 누른 뒤 **수정한 함수 본문 적용**을 실행하거나, `salus.debug.reloadOnSave`가 켜진 상태에서 참여 파일을 저장한다. [VS Code 핫 리로드](../editors/vscode/README.md#디버깅-중-함수-본문-바꾸기)
 
@@ -1276,7 +1276,7 @@ printf '\n' >> "$MOVED/dose/round.sal"
 
 #### 저장한 v2 기록을 디버거로 재생하기
 
-`replay R.salrec --debug`는 AST·MIR 어느 엔진으로 저장한 v2 기록이든 적용한 리로드 없이 끝까지 실행한 기록이면 MIR 디버거 아래에서 다시 실행한다(디버그 세션의 중단 기록과 여러 판 기록은 [거부한다](#여러-파일-프로그램의-디버그-세션-기록하기)). 디버거는 [일반 여러 파일 디버거](#여러-파일-프로그램을-디버거로-따라가기)와 같다. `sources`, `b FILE_ID:LINE [hit ...] [if ...]`, 단계 실행, `panic on`, `watch`, `bt`·`locals`를 쓸 수 있고, 위치는 다시 읽은 파일의 경로로 보인다. 프로그램 입력은 기록(포함한 입력) 또는 `--input`에서, 디버거 명령은 표준 입력에서 따로 읽는다. 위 절의 `"$SALUS"`와 `"$WORK"`(새 `mktemp -d` 디렉터리)를 그대로 쓴다.
+`replay R.salrec --debug`는 AST·MIR 어느 엔진으로 저장한 v2 기록이든 적용한 리로드 없이 끝까지 실행한 기록이면 MIR 디버거 아래에서 다시 실행한다(디버그 세션의 중단 기록은 [거부하고](#여러-파일-프로그램의-디버그-세션-기록하기), 여러 판 기록은 [`--sources-from`](#판별-원문을-저장하고-여러-판-기록을-재생하기)과 함께 연다). 디버거는 [일반 여러 파일 디버거](#여러-파일-프로그램을-디버거로-따라가기)와 같다. `sources`, `b FILE_ID:LINE [hit ...] [if ...]`, 단계 실행, `panic on`, `watch`, `bt`·`locals`를 쓸 수 있고, 위치는 다시 읽은 파일의 경로로 보인다. 프로그램 입력은 기록(포함한 입력) 또는 `--input`에서, 디버거 명령은 표준 입력에서 따로 읽는다. 위 절의 `"$SALUS"`와 `"$WORK"`(새 `mktemp -d` 디렉터리)를 그대로 쓴다.
 
 ```sh
 "$SALUS" replay "$WORK/infusion.salrec" --info --debug-sources 1
@@ -1289,7 +1289,7 @@ printf 'sources\nb 2:8\nc\nbt\nlocals\nd 2:8\nc\n' | "$SALUS" replay "$WORK/infu
 |---|---|
 | `replay R.salrec --info` | 이전 판과 같은 바이트다. v2는 `"debugger":false`이며, 이 값을 보고 v2를 디버거 없이 재생하는 이전 편집기 확장도 그대로 동작한다. |
 | `replay R.salrec --info --debug-sources 1` | 소스 목록 판 1을 이해하는 클라이언트의 협상 질의다. 적용한 리로드 없이 완주한 v2이면 `"debugger":true`(`replay --debug`로 열 수 있음)다. v1의 출력은 `--info`와 같고, 리로드 뒤 완주했거나 끝나기 전에 멈춘 세션은 `--info`와 같이 `"debugger":false`(v2)와 `replayable`·`interrupted`·`reloads`를 쓴다. 두 질의 모두 기록을 인증해 메타데이터만 읽으며 소스·입력 파일이 필요 없고 프로그램을 실행하지 않는다. |
-| `replay R.salrec --info --debug-sources 1 --summary` | 기록을 여는 방식만 정하는 클라이언트의 요약 질의다(옵션 순서 무관). 협상 질의와 같되 편집·중단한 세션은 교체 지점 목록 `reloads` 대신 그 수 `reloadCount`를 쓰므로, 응답이 교체 지점 수와 상관없이 161바이트 이하다. 재생할 수 있는 기록의 요약은 협상 질의와 바이트가 같다. 기록을 읽는 검사와 오류는 두 질의와 같다. |
+| `replay R.salrec --info --debug-sources 1 --summary` | 기록을 여는 방식만 정하는 클라이언트의 요약 질의다(옵션 순서 무관). 협상 질의와 같되 편집·중단한 세션은 교체 지점 목록 `reloads` 대신 그 수 `reloadCount`를 쓰므로, 응답이 교체 지점 수와 상관없이 161바이트 이하다. 교체 지점마다 실행 순번을 담은 여러 판 기록(이 판 이후)은 끝에 `sourcesFrom`이 붙어 177바이트 이하다. 재생할 수 있는 기록의 요약은 협상 질의와 바이트가 같다. 기록을 읽는 검사와 오류는 두 질의와 같다. |
 | `--info --debug-sources 2`처럼 지원하지 않는 판(`unsupported --debug-sources protocol (this salus supports 1)`), `--info` 없이 `--debug-sources`를 줌(`--summary`가 함께 있어도 `--debug-sources requires --info`), `--debug-sources` 없이 `--summary`를 줌(`--info`가 있든 없든 `--summary requires --info --debug-sources 1`), `--info`에 다른 옵션을 섞거나 옵션을 반복함(`invalid or repeated replay option`) | 기록을 열기 전에 사용법 오류(종료 코드 2)다. 이 판보다 이전 CLI는 `--summary`를, 그보다 이전 CLI는 `--debug-sources` 자체를 `invalid or repeated replay option`으로 거부한다. |
 | 디버거 배너 전 | 키 인증, 시작 소스의 해시, 로더가 읽은 모든 파일의 논리 이름·순서·해시와 결합 식별값, 포함하거나 `--input`으로 준 입력의 소비한 앞부분을 확인한다. 하나라도 다르면 배너·첫 정지·출력·감사 없이 기존 오류(`replay source has changed`, `replay input has changed`, `recording authentication failed` 등)와 종료 코드 2다. 기록의 이름으로 파일을 찾아 열지 않는다. |
 | 자연 종료 | 남은 스케줄 사건과 소비한 입력, 반환값 또는 패닉의 파일 번호·행·열을 대조한다. 같으면 정상 0(`[program finished]`), 기록한 패닉 1이다. 종료 코드 0만으로는 아래의 중간 종료와 구별되지 않으므로, 터미널에서는 `[program finished]`가 대조를 통과했다는 표시다. 다르면 이미 실행한 출력은 남지만 `[program finished]`를 쓰지 않고 `salus: Schedule replay …` 또는 `replay input consumption or outcome differs from the recording`과 종료 코드 2다. |
@@ -1297,7 +1297,7 @@ printf 'sources\nb 2:8\nc\nbt\nlocals\nd 2:8\nc\n' | "$SALUS" replay "$WORK/infu
 | `reload` | 기록한 파일 묶음은 읽기 전용 스냅숏이므로 `this replay debugs the recorded linked files as a fixed, read-only snapshot and cannot reload`라고 답한다. 단일 소스 v1 재생의 응답은 이전과 같다. |
 | `--debug`와 `--engine`을 함께 줌 | `--debug selects the MIR debugger`, 종료 코드 2다. |
 
-VS Code의 **실행 기록 재생**은 먼저 요약 질의를 보내고, `debugger:true`이면 첫 문장과 패닉에서 멈추는 디버거로 연다. 실제 이전 CLI가 그 문법을 거부할 때(종료 코드 2, 빈 표준 출력, 첫 줄 `salus: invalid or repeated replay option`)만 협상 질의로, 그것도 거부하면 `--info`로 다시 묻고 이전처럼 디버거 없이 재생한다. 인증·읽기·형식 오류와 시간 초과는 그대로 알린다. 요약의 표준 출력과 모든 질의의 표준 오류는 161바이트까지만 받는다(더 긴 표준 오류는 읽고 버린다). 이전 CLI의 상세 응답은 교체 지점이 많으면 184 MiB 남짓까지 커지므로 모아 두지 않고 읽는 대로 해석한다. [VS Code 기록 재생](../editors/vscode/README.md#실제-실행을-기록하고-다시-재생하기)
+VS Code의 **실행 기록 재생**은 먼저 요약 질의를 보내고, `debugger:true`이면 첫 문장과 패닉에서 멈추는 디버거로 연다. 실제 이전 CLI가 그 문법을 거부할 때(종료 코드 2, 빈 표준 출력, 첫 줄 `salus: invalid or repeated replay option`)만 협상 질의로, 그것도 거부하면 `--info`로 다시 묻고 이전처럼 디버거 없이 재생한다. 인증·읽기·형식 오류와 시간 초과는 그대로 알린다. 요약의 표준 출력과 모든 질의의 표준 오류는 177바이트까지만 받는다(더 긴 표준 오류는 읽고 버린다). 이전 CLI의 상세 응답은 교체 지점이 많으면 184 MiB 남짓까지 커지므로 모아 두지 않고 읽는 대로 해석한다. [VS Code 기록 재생](../editors/vscode/README.md#실제-실행을-기록하고-다시-재생하기)
 
 #### 여러 파일 프로그램의 디버그 세션 기록하기
 
@@ -1319,7 +1319,7 @@ printf 'b 2:8\nc\nq\n' | "$SALUS" debug --record "$WORK/stopped.salrec" examples
 | 적용한 `reload` 없이 정상 반환(`unit`·음수 포함), 또는 패닉(`panic on`으로 멈춘 뒤 계속한 경우 포함) | 재생할 수 있는 완주 기록이다. 패닉이면 원래 진단과 종료 코드 1로 끝나며, 행·열이 같은 두 모듈의 실패도 파일 번호로 구별해 담는다. |
 | 첫 프롬프트를 포함한 `q`, 명령 입력의 EOF, 편집기 명령 채널(FD 3)의 EOF | 끝나기 전에 멈춘 중단 기록이다. 실제로 관찰한 스케줄 사건과 소비한 입력의 앞부분만 담고 반환값·패닉은 쓰지 않는다. `panic on`으로 패닉에서 멈춘 뒤 `q`로 끝내면 패닉을 확정하지 않은 중단 기록이다. 종료 코드 0이다. 기록하는 편집기 세션은 프로그램이 `io::read_line()`에서 입력을 기다리는 동안에도 명령 채널을 함께 지켜보므로, 그때 채널이 닫혀도 강제 종료를 기다리지 않고 같은 중단 기록으로 끝난다. 이미 읽어 간 바이트(줄 끝 없는 앞부분 포함)만 담고, 채널이 닫힌 뒤에 온 입력은 읽지 않으며 그 뒤의 출력·감사·결과도 없다. 그동안 받은 명령은 버리지 않고 다음 정지에서 처리한다. 그동안 명령이 1 MiB를 넘게 쌓이거나 두 입력을 함께 기다릴 수 없으면, 감시 없이 입력을 읽지 않고 `salus: the debug session ended: …`로 이유를 알린 뒤 같은 중단 기록으로 끝낸다. |
 | 명령 채널은 열린 채 프로그램 입력만 끝남 | 중지가 아니라 실제 입력의 EOF다. 빈 입력이나 줄 끝 없는 마지막 줄을 그대로 읽고 프로그램이 계속 실행한다. |
-| `reload`로 본문을 바꿈 | 적용한 판마다 교체 지점을 담은 여러 판 기록이다. 끝까지 실행했든 위처럼 멈췄든 재생하지 않으며, 디스크를 시작할 때의 바이트로 되돌려도 `replay`는 소스를 읽기 전에 거부한다. [아래 절](#기록하는-디버그-세션에서-함수-본문-바꾸기)을 본다. 같은 바이트이거나 거부한 `reload`는 기록을 바꾸지 않는다. 그래서 적용한 리로드가 한 번도 없이 끝까지 실행한 세션의 완주 기록은 시작할 때의 해시를 담으므로, 그 뒤 디스크의 모듈을 고쳤다면 재생은 `replay source has changed`(종료 코드 2)이고 시작할 때의 바이트로 되돌리면 재생한다. |
+| `reload`로 본문을 바꿈 | 적용한 판마다 교체 지점을 담은 여러 판 기록이다. 끝까지 실행한 기록은 판마다의 원문을 공급하는 `replay --sources-from DIR`로만 재생하고, 위처럼 멈춘 기록은 재생하지 않는다. 디스크를 시작할 때의 바이트로 되돌려도 `--sources-from` 없는 `replay`는 소스를 읽기 전에 거부한다. [아래 절](#기록하는-디버그-세션에서-함수-본문-바꾸기)을 본다. 같은 바이트이거나 거부한 `reload`는 기록을 바꾸지 않는다. 그래서 적용한 리로드가 한 번도 없이 끝까지 실행한 세션의 완주 기록은 시작할 때의 해시를 담으므로, 그 뒤 디스크의 모듈을 고쳤다면 재생은 `replay source has changed`(종료 코드 2)이고 시작할 때의 바이트로 되돌리면 재생한다. |
 | 프로세스를 강제로 끝냄 | 기록을 게시하지 않을 수 있다. 게시한 파일은 늘 완전하다. |
 
 디버거 명령(`c`, `s`, `bt`, `locals`, `watch` 등)은 프로그램 입력이나 스케줄 사건이 되지 않는다. `--input`이 없으면 프로그램과 디버거가 표준 입력을 나눠 읽지만, 기록에는 프로그램이 소비한 바이트(CRLF 포함)만 들어가고 `--embed-input`도 그 바이트만 담는다. 이름 있는 `--schedule`, `--trace-mir`, `--trace-tasks`, `--trace-result`는 함께 쓸 수 있고, `--schedule-path`·`--expect-replay`와는 이전처럼 함께 쓸 수 없다(종료 코드 2).
@@ -1350,27 +1350,70 @@ printf 'entry "src/app.sal";\n' > "$DEMO/twins.salproj"
   printf 'reload\nd 1:5\nc\n'
 } | "$SALUS" debug --record "$WORK/revised.salrec" "$DEMO/twins.salproj"
 "$SALUS" replay "$WORK/revised.salrec" --info
-"$SALUS" replay "$WORK/revised.salrec"   # 여러 판 기록은 재생하지 않는다, 종료 코드 2
+"$SALUS" replay "$WORK/revised.salrec"   # --sources-from 없이는 재생하지 않는다, 종료 코드 2
 ```
 
 첫 `reload`는 `ward.left::twice(1)`에서 멈춘 채 판 2를, 두 번째는 판 2로 시작한 `left::twice(2)`에서 판 3을 게시한다. 표준 출력은 `2`, `2`, `20`, `200`이고 `[program finished]`, 종료 코드 0이다. `--info`는 협상 질의(`--debug-sources 1`)에서도 다음과 같다.
 
 ```json
-{"version":2,"engine":"mir","input":"empty","events":0,"sources":3,"debugger":false,"replayable":false,"interrupted":false,"reloads":[{"task":"1","revision":1,"source":1,"line":5,"column":5,"changed":[1]},{"task":"1","revision":2,"source":1,"line":5,"column":5,"changed":[2]}]}
+{"version":2,"engine":"mir","input":"empty","events":0,"sources":3,"debugger":false,"replayable":false,"interrupted":false,"reloads":[{"task":"1","revision":1,"source":1,"line":5,"column":5,"changed":[1],"sequence":"3"},{"task":"1","revision":2,"source":1,"line":5,"column":5,"changed":[2],"sequence":"9"}],"sourcesFrom":true}
 ```
 
-요약 질의(`--info --debug-sources 1 --summary`)는 같은 기록에 `{"version":2,"engine":"mir","input":"empty","events":0,"sources":3,"debugger":false,"replayable":false,"interrupted":false,"reloadCount":2}`를 쓴다. `reloads`의 항목 하나가 적용한 리로드 하나다. `task`·`revision`·`line`·`column`은 단일 소스 v1 기록과 같이 멈춘 태스크, 그 프레임의 리비전과 행·열이고, `source`는 멈춘 파일 번호(`sources`의 FILE_ID), `changed`는 그 판이 바로 앞 판에서 바이트를 바꾼 파일 번호다. 첫 프롬프트에서 `c` 전에 적용하면 정지 지점이 없으므로 `task`가 `"0"`이고 `source`·`line`·`column`이 0이며, 프로그램은 처음부터 새 판으로 실행한다.
+요약 질의(`--info --debug-sources 1 --summary`)는 같은 기록에 `{"version":2,"engine":"mir","input":"empty","events":0,"sources":3,"debugger":false,"replayable":false,"interrupted":false,"reloadCount":2,"sourcesFrom":true}`를 쓴다. `reloads`의 항목 하나가 적용한 리로드 하나다. `task`·`revision`·`line`·`column`은 단일 소스 v1 기록과 같이 멈춘 태스크, 그 프레임의 리비전과 행·열이고, `source`는 멈춘 파일 번호(`sources`의 FILE_ID), `changed`는 그 판이 바로 앞 판에서 바이트를 바꾼 파일 번호, `sequence`는 그 정지의 실행 순번(10진 문자열)이다. 실행 순번은 프로그램을 시작한 뒤 디버거가 정지를 판단한 횟수(모든 문장·계약 앞의 사이트, 패닉, `AtomicI32` 값 변경을 모든 태스크에서 합산)이므로 중단점·단계 실행과 상관없이 그 순간 하나를 가리킨다. 위의 3은 `main` 5행, `left::twice` 4행에 이은 셋째 정지(`left::twice` 5행)이고, 9는 `left::twice`의 5행을 두 번째로 지나는 정지다. 같은 정지에서 연속으로 적용한 리로드는 같은 순번이다. 끝의 `"sourcesFrom":true`는 이 기록을 판별 원문 저장소로 재생할 수 있다는 뜻이다(`"replayable":false`는 추가 원문 없이 재생할 수 없다는 뜻 그대로다). 첫 프롬프트에서 `c` 전에 적용하면 정지 지점이 없으므로 `task`가 `"0"`이고 `source`·`line`·`column`·`sequence`가 0이며, 프로그램은 처음부터 새 판으로 실행한다.
 
 | 경우 | 기록 |
 |---|---|
-| 기록에 담는 것 | 교체 지점마다 멈춘 태스크·프레임 리비전·파일 번호·행·열과, 새 판을 이루는 모든 파일의 결합 식별값(`modules::digest`)·파일별 SHA-256이다. 파일 수·논리 이름·순서는 판 1과 같으므로(바뀌면 `modules`로 거부한다) 다시 담지 않는다. 소스 원문은 어느 판에도 담지 않는다. `--info`는 파일 번호만 보이고 경로·모듈 이름·해시는 보이지 않는다. |
+| 기록에 담는 것 | 교체 지점마다 멈춘 태스크·프레임 리비전·파일 번호·행·열·실행 순번과, 새 판을 이루는 모든 파일의 결합 식별값(`modules::digest`)·파일별 SHA-256이다. 파일 수·논리 이름·순서는 판 1과 같으므로(바뀌면 `modules`로 거부한다) 다시 담지 않는다. 소스 원문은 어느 판에도 담지 않는다. `--info`는 파일 번호만 보이고 경로·모듈 이름·해시는 보이지 않는다. |
 | 같은 바이트, 실패한 `reload` | `source is unchanged`, 구문·타입 오류, `interface`, `modules`, `async`, 편집기의 `stale`·`unreadable`은 판을 만들지 않으므로 기록·사건·교체 지점과 키를 바꾸지 않는다. 적용한 리로드가 하나도 없는 세션의 기록은 이전 판과 평문까지 같은 완주·중단 기록이다. |
-| 리로드한 뒤 `q`, 명령 입력의 EOF, 편집기 명령 채널의 EOF | 관찰한 앞부분과 그때까지의 교체 지점을 담은 중단 기록이다(`"interrupted":true`, 결과 없음). |
+| 리로드한 뒤 `q`, 명령 입력의 EOF, 편집기 명령 채널의 EOF | 관찰한 앞부분과 그때까지의 교체 지점을 담은 중단 기록이다(`"interrupted":true`, 결과 없음, `"sourcesFrom":false`). |
 | 판 1의 바이트로 되돌린 편집 | 새 판이다. `changed`에 되돌린 파일 번호가 다시 나온다. |
-| `replay`(엔진·`--debug`·`--editor`·`--source`·`--input`과 관계없이) | 교체 지점이 있는 기록은 v1의 편집한 세션과 같이 결정적으로 재생하지 않는다. 소스·입력을 읽거나 FD 이벤트를 쓰기 전에 `session was reloaded or interrupted; deterministic replay unavailable (use --info)`, 종료 코드 2다. 기록에 이후 판의 원문이 없고, 교체 지점은 같은 정지 위치를 몇 번째로 지났는지 담지 않으므로 같은 순간에 같은 판을 다시 적용할 수 없기 때문이다. 판마다의 해시는 그 기록이 실행한 코드를 식별하는 자료로 남는다. |
-| 이전 판 CLI | v2의 리로드 표지를 모르므로 `--info`와 재생 모두 `invalid or unsupported recording`, 종료 코드 2다. 단일 소스 기록의 교체 지점(v1)은 이전 판과 바이트가 같다. 요약 질의는 기록을 열기 전에 `invalid or repeated replay option`(종료 코드 2)으로 거부한다. |
+| `--sources-from` 없는 `replay`(엔진·`--debug`·`--editor`·`--source`·`--input`과 관계없이) | 기록에는 이후 판의 원문이 없으므로 소스·입력을 읽거나 FD 이벤트를 쓰기 전에 거부한다(종료 코드 2). 끝까지 실행한 기록은 `this session reloaded function bodies; replay it with --sources-from DIR holding the sources of every revision (salus debug --keep-sources DIR saves them)`이고, 중단 기록과 직전 판이 쓴 순번 없는 기록은 이전과 같은 `session was reloaded or interrupted; deterministic replay unavailable (use --info)`다. 판마다의 해시는 그 기록이 실행한 코드를 식별하는 자료로 남는다. [재생](#판별-원문을-저장하고-여러-판-기록을-재생하기) |
+| 이전 판 CLI | 직전 판은 순번 표지를 모르므로 이 판이 쓴 여러 판 기록을 `--info`와 재생 모두 `invalid or unsupported recording`, 종료 코드 2로 거부한다. 그보다 이전 판은 v2의 리로드 표지부터 모른다. 직전 판이 쓴 순번 없는 여러 판 기록은 이 판에서도 이전과 같은 `--info`(순번·`sourcesFrom` 없음)와 거부 문구다. 단일 소스 기록의 교체 지점(v1)과 적용한 리로드가 없는 기록은 이전 판과 헤더, 복호화한 내용과 `--info` 출력이 같다(저장할 때마다 무작위 nonce를 새로 쓰므로 암호화한 파일 전체는 같은 CLI로 다시 저장해도 같지 않다). 요약 질의는 그 질의를 모르는 판이 기록을 열기 전에 `invalid or repeated replay option`(종료 코드 2)으로 거부한다. |
 
 편집기는 기록하는 연결 세션의 `ready`에서 `"recordReload":1`을 보고 `sources 1` 뒤에 `revisions 1`을 보내 판을 협상한다. 그 뒤의 명령·이벤트는 [일반 세션](#여러-파일-프로그램에서-함수-본문-바꾸기)과 같다. 이 필드를 모르는 이전 편집기는 협상하지 않으므로 이전과 같은 `linked` 상태를 받고 교체 지점을 남기지 않는다. 직전 판 CLI는 이 세션에 `recordReload`를 알리지 않는다. [VS Code에서 기록하는 디버그 세션](../editors/vscode/README.md#실제-실행을-기록하고-다시-재생하기)
+
+#### 판별 원문을 저장하고 여러 판 기록을 재생하기
+
+여러 판 기록에는 원문이 없으므로, 세션이 게시한 판마다의 바이트를 따로 둔 **판별 원문 저장소**로 재생한다. `debug --record R.salrec --keep-sources DIR`은 세션이 성립할 때 판 1의 모든 파일을, 리로드를 적용할 때마다 그 판에서 바뀐 파일을 `DIR/<소문자 16진 SHA-256>`(확장자 없음)로 쓴다. `replay R.salrec --sources-from DIR`은 기록한 판을 그 순번의 정지에서 다시 적용하며 실행한다. 아래 명령은 [위 절](#기록하는-디버그-세션에서-함수-본문-바꾸기)과 같은 세션을 저장소와 함께 기록한 뒤 재생한다. 위 절의 `"$SALUS"`와 `"$WORK"`를 그대로 쓴다.
+
+```sh
+DEMO="$(mktemp -d "${TMPDIR:-/tmp}/salus-reload.XXXXXX")"
+mkdir -p "$DEMO/src/ward"
+for side in left right; do
+  printf 'module ward.%s;\n\nexport fn twice(n: i32) -> i32 {\n    let k: i32 = n + n;\n    k\n}\n' "$side" > "$DEMO/src/ward/$side.sal"
+done
+printf 'module app;\nimport ward.left;\nimport ward.right;\nfn main() {\n    io::println(left::twice(1));\n    io::println(right::twice(1));\n    io::println(left::twice(2));\n    io::println(right::twice(2));\n}\n' > "$DEMO/src/app.sal"
+printf 'entry "src/app.sal";\n' > "$DEMO/twins.salproj"
+{
+  printf 'b 1:5\nc\n'
+  sleep 1
+  sed -i.bak 's/n + n/n * 10/' "$DEMO/src/ward/left.sal"
+  printf 'reload\nc\n'
+  sleep 1
+  sed -i.bak 's/n + n/n * 100/' "$DEMO/src/ward/right.sal"
+  printf 'reload\nd 1:5\nc\n'
+} | "$SALUS" debug --record "$WORK/kept.salrec" --keep-sources "$WORK/kept" "$DEMO/twins.salproj"
+ls "$WORK/kept"
+"$SALUS" replay "$WORK/kept.salrec" --sources-from "$WORK/kept"
+printf 'b 1:5\nc\nlocals\nc\nlocals\nbt\nc\n' | "$SALUS" replay "$WORK/kept.salrec" --sources-from "$WORK/kept" --debug
+```
+
+`ls`는 이름이 64자리 해시인 파일 다섯 개(판 1의 세 파일, 판 2의 `left.sal`, 판 3의 `right.sal`)를 보인다. 세션이 끝난 디스크는 마지막 판이므로 첫 재생은 판 1·판 2의 파일을 저장소에서, 판 3의 파일을 원래 경로에서 읽고 `2`, `2`, `20`, `200`을 출력한 뒤 종료 코드 0이다. 표준 오류는 비어 있다. 두 번째 재생은 디버거 아래에서 같은 실행을 따라간다. 첫 정지 `[breakpoint] ward.left::twice at …/src/ward/left.sal:5:5 (task 1, frame 2)`의 `locals`는 판 1의 `k: i32 = 2`이고, `c`를 받으면 기록한 순번에서 `[recorded reload] revision 2 applied at …/src/ward/left.sal:5:5 (task 1)`을 알린 뒤 계속한다. 둘째 정지는 판 2로 시작한 호출이라 `k: i32 = 20`이고 `bt`의 호출자는 `#1 main at …/src/app.sal:7:5 (frame 1, revision 1)`이다. 그 정지를 지나면 판 3을 같은 방식으로 알리고 `[program finished]`, 종료 코드 0이다.
+
+저장소는 손으로도 만들 수 있다. 재생은 이름과 내용의 해시만 대조한다. 예를 들어 위 `sed -i.bak`이 남긴 판 1의 `left.sal`은 `cp "$DEMO/src/ward/left.sal.bak" "$WORK/kept/$(shasum -a 256 "$DEMO/src/ward/left.sal.bak" | cut -d' ' -f1)"`처럼 넣는다. 그 파일이 저장소에 없으면 재생은 `salus: replay source for revision 1, file 1 is neither at its path nor in the --sources-from directory`, 종료 코드 2다.
+
+| 경우 | 동작 |
+|---|---|
+| 실행 순번 | 교체 지점마다 그 정지의 순번(`--info`의 `sequence`)을 기록한다. 프로그램을 시작한 뒤 MIR 인터프리터가 디버거에 정지를 물은 횟수다. 모든 문장·계약 앞의 사이트, 패닉(교착 포함), 값이 바뀐 `AtomicI32` 저장에서 하나씩, 모든 태스크를 합산해 센다. 디버거는 그 안에서 멈출지만 정하므로 중단점·조건·적중 횟수·단계 실행·`panic on`·`watch`와 상관없이 같은 순간이 같은 순번이다. 첫 `go` 전의 리로드는 0이다. |
+| `--keep-sources DIR` | `debug --record`(터미널·`--editor`)와 로컬 모듈을 가져온 프로그램에만 쓴다. `--record` 없이, 단일 소스 프로그램에, 다른 명령에 주면 사용법 오류(종료 코드 2)이고 아무것도 만들지 않는다. 목적지 검사 뒤, 키 준비·배너·프로그램 효과 전에 DIR을 확인한다. 없으면 0700으로 만들고(부모는 있어야 한다), 심볼릭 링크이거나 파일이면 `--keep-sources must name a directory that is not a symbolic link`, 만들 수 없으면 `cannot create the --keep-sources directory`다. DIR에는 이 사용자의 읽기·쓰기·검색 권한이 필요하며, 없으면 `cannot write in the --keep-sources directory`다(디렉터리를 읽기용으로 열어 세션 동안 쥔다). 모두 종료 코드 2다. 끝의 `/`는 떼고 확인하므로 `LINK/`처럼 써도 디렉터리를 가리키는 링크는 거부한다. 확인할 때 DIR을 마지막 이름의 심볼릭 링크를 따르지 않고 디렉터리로 한 번 열어 세션이 끝날 때까지 쥐고, 임시 파일·게시·기존 항목 확인을 모두 그 디렉터리 기준으로 한다. 그래서 세션 중 DIR 경로를 다른 디렉터리나 그 링크로 바꿔도 원문은 처음 연 디렉터리에 들어간다. |
+| 저장하는 바이트 | 컴파일러가 읽어 그 판으로 게시한 바로 그 바이트다(디스크를 다시 읽지 않는다). 같은 디렉터리의 비공개 임시 파일에 쓰고 디스크에 내린 뒤 덮어쓰지 않는 링크로 게시하며, 권한은 0600이다. 같은 이름이 이미 있으면 링크를 따르지 않고 열어 정규 파일이고 그 내용의 해시가 이름과 같을 때만 통과한다. 같은 내용 파일의 심볼릭 링크, FIFO·디렉터리 같은 항목은 저장한 것으로 치지 않으므로 아래의 저장하지 못한 경우다(FIFO에서 기다리지 않는다). 같은 바이트이거나 실패한 `reload`는 판을 만들지 않으므로 저장소를 바꾸지 않는다. 기록 파일에는 여전히 원문이 없다. |
+| 저장하지 못함 | 판 1을 쓰지 못하면 프로그램 효과 전에 `salus: cannot keep a source in the --keep-sources directory`, 종료 코드 2다(기록 파일을 만들지 않는다). 실행 중 리로드한 판을 쓰지 못하면 리로드와 실행은 그대로 두고, 세션 끝에 기록을 게시한 뒤 `salus: the recording was saved, but the sources of a reloaded revision could not be kept in the --keep-sources directory`, 종료 코드 2다(패닉으로 끝난 세션이면 그 진단을 먼저 쓴다). |
+| 원문 공급 | 모든 판의 모든 파일에 대해, 일반 경로(기록의 시작 소스 경로 또는 `--source`의 시작 소스와 그 모듈 뿌리)의 디스크 바이트가 그 판의 해시와 같으면 그것을, 아니면 `DIR/<해시>`를 읽어 해시를 다시 확인한다. 일반 경로가 읽을 수 있는 정규 파일이 아니면(FIFO·디렉터리·소켓이거나 열 수 없으면) 기다리지 않고 저장소로 넘어간다. 저장소의 항목은 링크를 따라 읽는다(내용의 해시를 다시 확인한다). 원래 트리가 없어져도 저장소에 모든 판이 있으면 재생한다. 진단·적중·디버거의 경로 이름은 일반 경로다. |
+| 효과 전 확인 | 출력·감사·디버거 배너 전에 두 단계로 확인하고, 틀리면 종료 코드 2다. **입력을 읽기 전:** 키 인증과 기록 형식, 위의 범위 밖 조합, 판 1의 원문(로더가 읽는 순서로 파일마다 고르며 파싱·연결한다)과 결합 식별값·논리 이름·순서, 판 2 이후의 원문, 판 1의 검사·디버그 로워링, 판 2 이후의 준비(판 순서로, 일반 로더·검사·디버그 로워링과 기록하는 세션과 같은 리로드 비교 `modules`·`interface`)다. 여기서 끝나면 `--input`의 파이프·표준 입력은 한 바이트도 읽지 않는다. 빠진 원문은 `replay source for revision R, file F is neither at its path nor in the --sources-from directory`, 해시가 다른 저장소 파일은 `replay source for revision R, file F in the --sources-from directory does not match the recording`이다(경로·모듈 이름·해시는 쓰지 않는다). 판 1을 포함해 어느 판이든 다시 만들지 못하면 `recorded revision N cannot be rebuilt: …`다. 파싱·검사·로워링 실패는 `its sources failed checking [E_TYPE]`처럼 진단 코드만, 리로드 비교의 실패는 그 사유(`interface`·`modules`의 문구)를 쓰고, 판 1의 로더가 기록한 소스 표보다 많은 파일을 요구하면 그 경로를 읽지 않고 `the loader read a different set of files`다. **입력을 읽은 뒤:** 외부 입력은 그다음에 열고 읽는다. 외부 입력을 소비한 기록에 `--input`이 없으면 아무것도 읽지 않고 `replay requires --input FILE …`이다. `--input FILE`을 주면 세 경우다. 파일을 열 수 없으면(디렉터리 포함) 읽기 전에 `cannot read replay input file`, 기록한 바이트 수를 채우기 전에 EOF가 오면 그때까지 읽은 뒤 `replay input has changed`, 기록한 바이트 수를 다 읽은 뒤 입력 지문이 다르면 역시 `replay input has changed`다. 뒤의 두 경우에 파이프·표준 입력에서 읽은 바이트는 돌아오지 않는다. 포함한 입력(`--embed-input`)은 파일을 읽지 않고 기록에서 꺼내 같은 지문을 대조한다. 어느 단계의 거부든 종료 코드 2이고 프로그램 출력·감사·디버거 배너는 없다. |
+| 실행 | 디버그 로워링한 MIR을 기록한 스케줄·입력으로 실행하며 순번이 교체 지점과 같아지는 정지에서 그 판을 적용한다(같은 정지의 연속 리로드는 기록 순서대로 모두). 그 정지의 태스크·프레임 리비전·파일·행·열이 다르면 `replay reached the stop of recorded revision N at a different place than the recording`, 순번에 이르기 전에 끝나면 `replay ended before reaching the stop of every recorded revision`, 종료 코드 2다. 자연 종료에서는 기존 재생과 같이 남은 사건·소비한 입력·결과를 대조한다. 디버거 없는 재생의 표준 출력·감사·종료 코드는 원래 세션의 프로그램과 같다(정상 0, 기록한 패닉은 원래 진단과 1). `--input`, `--trace-result`, `--trace-tasks`, `--trace-mir`(디버그 로워링의 적중)를 함께 쓸 수 있다. |
+| `--debug` | [디버거 재생](#저장한-v2-기록을-디버거로-재생하기)과 같은 규칙이다. 기록한 리로드는 그 순번에서 자동으로 적용한다. 판 하나를 적용할 때마다 사용자의 중단점을 그 판에 다시 걸고(실행할 수 없는 줄이 된 중단점은 기록 세션의 `reload`처럼 `breakpoint on …: line has no executable statement`로 알린다) 표준 오류에 `[recorded reload] revision N applied at FILE:LINE:COLUMN (task T)`(첫 `go` 전이면 배너 앞에 `… applied before the program started`) 한 줄로 알린다. 같은 정지에서 여러 판을 적용하면 판마다 이 순서이므로 경고가 기록 세션과 같은 순서로 나온다. 사용자의 `reload`는 `replay-linked` 문구로 거부한다. 이전 판의 프레임은 이전 판의 원문·위치로 보인다. `q`와 명령 입력의 EOF는 대조 없이 종료 코드 0이다. |
+| 범위 밖 | `--engine ast`(`a reloaded recording replays only with the MIR engine`), `--debug --editor`(`replay --debug --editor cannot replay a reloaded recording yet; use replay --debug in a terminal`), 중단 기록(`an interrupted recording cannot be replayed, even with --sources-from`), 직전 판이 쓴 순번 없는 여러 판 기록(`this recording does not number the stops of its reloads; …`), 단일 소스(v1)의 교체 지점 기록과 여러 판이 아닌 기록(`--sources-from requires a recording of a linked debug session that reloaded function bodies`)은 소스·입력을 읽기 전에 종료 코드 2다. `--info`와 함께 쓰면 사용법 오류다. |
+| `--info` | 순번을 담은 기록은 세 질의 모두 기존 필드를 그대로 두고 교체 지점마다 `sequence`를, 객체 끝에 `"sourcesFrom":true`(중단 기록은 `false`)를 더한다. 요약 질의의 상한은 177바이트다. 순번 없는 기록의 출력은 이전 판과 바이트가 같다. VS Code 확장은 이 기록을 다른 여러 판 기록과 같이 열지 않고 알린다. |
 
 ### 빌드한 실행 파일의 실행 기록
 

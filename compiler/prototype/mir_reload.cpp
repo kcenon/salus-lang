@@ -54,7 +54,7 @@ LiveCode::LiveCode(const Module& initial, const Program& program, const std::vec
     // 단일 소스는 이전 판과 같이 원문에서 선언 표를 만든다. 핫 리로드가 새 원문과 같은 형태끼리 비교한다.
     // 연결한 프로그램의 모듈 뿌리는 드라이버와 같이 시작 소스의 디렉터리다(.salproj이면 그 entry의 디렉터리).
     declarations_ = linked_ ? program : parse(files.front().text);
-    if (offers_linked_reload() || offers_recorded_reload()) first_ = &files;
+    if (linked_) first_ = &files;
     std::vector<std::string_view> texts;
     for (const auto& file : files) {
         texts.push_back(file.text);
@@ -88,20 +88,32 @@ ReloadResult LiveCode::publish(std::unique_ptr<Module> module, const Program& pr
         next->digests.push_back(replay::source_digest(text));
         next->sizes.push_back(text.size());
     }
+    // 이 판에서 바로 앞 판과 바이트가 다른 파일이다(--keep-sources). 판 1의 해시는 드라이버가 읽은 바이트에서 센다.
+    std::vector<std::string_view> changed;
+    if (keep && linked_) {
+        for (std::size_t i = 0; i < texts.size(); ++i) {
+            const bool first = current().digests.empty();
+            if (first ? replay::source_digest((*first_)[i].text) != next->digests[i]
+                      : current().digests[i] != next->digests[i]) changed.push_back(texts[i]);
+        }
+    }
     // 실행 중인 디스패치 테이블을 교체하기 전에 예외를 던질 수 있는 모든 작업을 수행한다.
     std::erase_if(versions_, [](const auto& entry) { return entry.second.expired(); });
     versions_.insert_or_assign(next->id, next);
     if (log_) {
         // 정지 지점이 없는 리로드(첫 go 전)는 태스크·파일·행·열이 0이다. 연결한 프로그램(v2)은 게시한 판의 결합 식별값과
         // 파일별 해시를 함께 남긴다. 단일 소스(v1)의 교체 지점은 이전 판과 같다.
+        // 연결한 프로그램은 그 정지의 실행 순번(첫 go 전은 0)도 남긴다.
         ReloadPoint point{site ? site->task : 0, site ? site->revision : current().id, site ? site->pos : Position{0, 0}};
         if (linked_) {
             point.identity = next->hash;
             point.digests = next->digests;
+            point.sequence = site ? site->sequence : 0;
         }
         log_->push_back(std::move(point));
     }
     current_ = std::move(next);
+    for (const auto text : changed) keep(text);
     return {"applied", {}, {}};
 }
 
@@ -129,7 +141,7 @@ ReloadResult LiveCode::reload(std::string_view expected_hash, const DebugSite* s
     }
 }
 
-// 연결한 프로그램의 본문 교체다. 후보 전체를 읽고 연결·비교·검사·로워링하고 소스 표를 만든 뒤 한 번에 게시한다.
+// 연결한 프로그램의 본문 교체다. 후보 전체를 읽고 연결·비교·검사·로워링하고 소스 표를 만든 뒤(prepare) 한 번에 게시한다(install).
 // 기록하는 세션(Recording)은 게시할 때 교체 지점과 판의 해시를 v2 기록에 남긴다(publish). 일반 세션과 검사·거부가 같다.
 // 판을 협상하지 않은 편집기 클라이언트(소스 목록 판 1만 승인)에는 직전 판과 같은 바이트로 답한다. 재생은 "replay-linked",
 // 그 밖의 연결 세션(기록·경로 고정 포함)은 "linked"다. 사유를 구별하는 터미널과 판을 협상한 클라이언트만 새 사유를 받는다.
@@ -138,18 +150,26 @@ ReloadResult LiveCode::reload_linked(std::string_view expected_hash, const Debug
     if (!negotiated_) return {"linked", {}, {}};
     if (kind_ == SessionKind::Pinned) return {"replay", {}, {}};
     std::vector<std::optional<std::string>> texts;
-    std::map<std::string, std::size_t> listed;
-    for (std::size_t i = 0; i < sources_.size(); ++i) {
-        texts.push_back(cli::read_file(sources_[i].first));
-        listed.emplace(sources_[i].first, i);
-    }
+    for (const auto& source : sources_) texts.push_back(cli::read_file(source.first));
     // 지문 대조가 먼저다. 편집기가 확인한 바이트와 다르면 어느 파일이든(시작 소스가 사라진 경우 포함) stale이고,
     // 편집기도 시작 소스를 읽지 못해 '!'로 계산했거나 터미널처럼 지문이 없을 때만 unreadable이다.
     const auto hash = candidate_digest(texts);
     if (!expected_hash.empty() && expected_hash != hash) return {"stale", {}, {}};
     if (!texts.front()) return {"unreadable", {}, {}};
     if (hash == current().hash) return {"unchanged", {}, {}};
-    std::vector<modules::File> files{{path_, *texts.front(), {}}};
+    // 판 1의 파일별 선언은 처음 비교할 때 드라이버가 읽은 바이트에서 만든다(시작을 늦추지 않는다).
+    if (parts_.empty()) parts_ = split(*first_);
+    Candidate next;
+    auto result = prepare(texts, declarations_, parts_, next);
+    return result.status == "ready" ? install(std::move(next), site) : result;
+}
+
+ReloadResult LiveCode::prepare(const std::vector<std::optional<std::string>>& texts, const Program& base,
+                               const std::vector<Program>& base_parts, Candidate& out) const {
+    std::map<std::string, std::size_t> listed;
+    for (std::size_t i = 0; i < sources_.size(); ++i) listed.emplace(sources_[i].first, i);
+    auto& files = out.files;
+    files = {{path_, *texts.front(), {}}};
     try {
         // 로더는 import를 따라 경로를 만들고 이 함수로만 원문을 얻는다. 디스크를 다시 읽지 않는다.
         const modules::Reader read = [&](const std::string& path) -> std::optional<std::string> {
@@ -164,26 +184,18 @@ ReloadResult LiveCode::reload_linked(std::string_view expected_hash, const Debug
             std::ranges::equal(files, sources_, [](const modules::File& file, const auto& source) {
                 return file.path == source.first && file.module == source.second;
             });
-        if (!same_files || !same_graph(fresh.modules, declarations_.modules)) return {"modules", {}, {}};
+        if (!same_files || !same_graph(fresh.modules, base.modules)) return {"modules", {}, {}};
         auto parts = split(files);
-        // 판 1의 파일별 선언은 처음 비교할 때 드라이버가 읽은 바이트에서 만든다(시작을 늦추지 않는다).
-        if (parts_.empty()) parts_ = split(*first_);
-        std::set<std::pair<std::uint32_t, std::string>> changed;
         for (std::uint32_t i = 0; i < parts.size(); ++i) {
-            const auto changes = compare_reload(parts_[i], parts[i]);
+            const auto changes = compare_reload(base_parts[i], parts[i]);
             if (!changes.compatible) return {"interface", {}, {}};
-            for (const auto& name : changes.changed_async) changed.emplace(i, name);
+            for (const auto& name : changes.changed_async) out.changed.emplace(i, name);
         }
-        auto module = std::make_unique<Module>(lower(fresh, true));
-        for (const auto& file : files) module->sources.push_back(file.path);
-        std::vector<std::string_view> views;
-        for (const auto& file : files) views.push_back(file.text);
-        auto result = publish(std::move(module), fresh, views, modules::digest(files), changed, site);
-        if (result.status == "applied") {
-            declarations_ = std::move(fresh);
-            parts_ = std::move(parts);
-        }
-        return result;
+        out.module = std::make_unique<Module>(lower(fresh, true));
+        for (const auto& file : files) out.module->sources.push_back(file.path);
+        out.program = std::move(fresh);
+        out.parts = std::move(parts);
+        return {"ready", {}, {}};
     } catch (const Unlisted&) {
         return {"modules", {}, {}};
     } catch (const Diagnostic& d) {
@@ -195,6 +207,66 @@ ReloadResult LiveCode::reload_linked(std::string_view expected_hash, const Debug
         result.column = editor::EditorColumns(files[index].text).get(d.pos);
         return result;
     }
+}
+
+// 준비한 판을 게시한다. 바뀐 비동기 함수에 살아 있는 퓨처가 있으면(async) 게시하지 않고 현재 판·선언을 그대로 둔다.
+ReloadResult LiveCode::install(Candidate&& next, const DebugSite* site) {
+    std::vector<std::string_view> views;
+    for (const auto& file : next.files) views.push_back(file.text);
+    auto result = publish(std::move(next.module), next.program, views, modules::digest(next.files), next.changed, site);
+    if (result.status == "applied") {
+        declarations_ = std::move(next.program);
+        parts_ = std::move(next.parts);
+    }
+    return result;
+}
+
+void LiveCode::schedule(const std::vector<ReloadPoint>& points, std::vector<std::vector<std::string>> texts) {
+    if (!linked_ || kind_ != SessionKind::Playback || points.size() != texts.size())
+        throw std::logic_error("LiveCode::schedule: expected a linked playback session");
+    const Program* base = &declarations_;
+    const std::vector<Program> first = split(*first_);
+    const std::vector<Program>* base_parts = &first;
+    std::vector<Candidate> pending(points.size());
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        std::vector<std::optional<std::string>> candidate(std::make_move_iterator(texts[i].begin()),
+                                                          std::make_move_iterator(texts[i].end()));
+        const auto result = prepare(candidate, *base, *base_parts, pending[i]);
+        const auto revision = static_cast<unsigned>(i + 2);
+        if (result.status != "ready") throw ReplayDiverged(rebuild_failure(revision, result.status, result.diagnostic));
+        if (modules::digest(pending[i].files) != points[i].identity)
+            throw ReplayDiverged(rebuild_failure(revision, "files"));
+        base = &pending[i].program;
+        base_parts = &pending[i].parts;
+    }
+    points_ = points;
+    pending_ = std::move(pending);
+    next_ = 0;
+}
+
+void LiveCode::replay_due(const DebugSite* at, const std::function<void(unsigned)>& applied) {
+    const std::uint64_t sequence = at ? at->sequence : 0;
+    while (next_ < points_.size() && points_[next_].sequence == sequence) {
+        const auto& point = points_[next_];
+        const auto revision = std::to_string(next_ + 2);
+        const bool same = at ? point.task == at->task && point.revision == at->revision && point.position == at->pos
+                             : point.task == 0;
+        if (!same) throw ReplayDiverged("replay reached the stop of recorded revision " + revision +
+                                        " at a different place than the recording");
+        const auto result = install(std::move(pending_[next_]), at);
+        if (result.status != "applied")
+            throw ReplayDiverged("replay could not apply recorded revision " + revision + ": " +
+                                 reload_message(result.status));
+        ++next_;
+        if (applied) applied(current().id);
+    }
+}
+
+std::string rebuild_failure(unsigned revision, std::string_view status, std::string_view code) {
+    std::string message = "recorded revision " + std::to_string(revision) + " cannot be rebuilt: ";
+    if (status == "compile") return message + "its sources failed checking [" + std::string(code) + "]";
+    if (status == "files") return message + "the loader read a different set of files";
+    return message + reload_message(status);
 }
 
 const char* reload_message(std::string_view status) {

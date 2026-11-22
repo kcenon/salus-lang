@@ -235,7 +235,8 @@ private:
     void panic(const char* kind, Position pos) {
         if (!debugger_) return;
         out_.flush();
-        const DebugSite at{task_, frames_.back().debug_id, frames_.size(), pos, false, nullptr, frames_.back().revision};
+        const DebugSite at{task_, frames_.back().debug_id, frames_.size(), pos, false, nullptr, frames_.back().revision,
+                           debugger_->stop_started()};
         debugger_->panic(at, kind, unwinding_ > 0, [this, pos] { return debug_stack(pos); });
     }
 
@@ -259,7 +260,8 @@ private:
         out_.flush(); // 지금까지의 프로그램 출력이 정지보다 앞선다.
         const bool entry = previous.file != inst.pos.file || previous.line != inst.pos.line ||
                            inst.pos.column <= previous.column;
-        debugger_->site({task_, frame.debug_id, frames_.size(), inst.pos, entry, &inst, frame.revision},
+        debugger_->site({task_, frame.debug_id, frames_.size(), inst.pos, entry, &inst, frame.revision,
+                         debugger_->stop_started()},
                         [this] { return debug_stack(); },
                         [&](const DebugPredicate& predicate) { return test_condition(frame, predicate); });
     }
@@ -892,7 +894,8 @@ void Machine::step() {
         std::optional<std::int32_t> previous;
         coop::StackTasks::store(cell, value, inst.pos, debugger_ ? &previous : nullptr);
         if (previous && *previous != value) {
-            const DebugSite at{task_, frame.debug_id, frames_.size(), inst.pos, false, &inst, frame.revision};
+            const DebugSite at{task_, frame.debug_id, frames_.size(), inst.pos, false, &inst, frame.revision,
+                               debugger_->stop_started()};
             debugger_->data_change(at, cell, *previous, value, [this, &inst] { return debug_stack(inst.pos); });
         }
         break;

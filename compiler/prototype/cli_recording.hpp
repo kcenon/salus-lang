@@ -5,6 +5,8 @@
 #include "recording.hpp"
 #include "syntax.hpp"
 
+#include <filesystem>
+#include <optional>
 #include <vector>
 
 namespace salus::cli {
@@ -31,9 +33,26 @@ std::string native_template(const std::vector<modules::File>& files, const RunOp
 // 편집기 세션은 소스 목록 판 1 승인이 성립이다. 성립 전에 끝나면 아무것도 쓰지 않고, 성립한 뒤 끝나기 전에 멈추면
 // 결과 없는 중단 기록을, 자연히 끝나면(정상 반환이나 E_RUNTIME 패닉) 완주 기록을 게시한다.
 // 재생의 대조가 실패하면 RecordError나 coop::ScheduleMismatch를 던진다.
+// keep(debug --record --keep-sources DIR)은 연결한 프로그램의 판별 원문 저장소다. 목적지 검사 뒤, 키 준비 전에 DIR을
+// 검사·생성해 한 번 열고(replay::SourceStore) 세션 동안 그 디렉터리에, 세션이 성립할 때 판 1의 모든 파일을, 적용한 리로드마다
+// 그 판에서 바뀐 파일을 쓴다. 판 1을 쓰지 못하면 프로그램 효과 전에 RecordError다. 실행 중 쓰지 못하면 리로드와 실행은 그대로 두고 세션 끝에
+// 기록을 게시한 뒤 RecordError로 알린다(종료 코드 2).
+// sources_from(replay --sources-from DIR)은 순번을 담은 완주한 여러 판 기록(playback->revision_replayable())의 재생이다.
+// 판 2 이후의 모든 파일을 revision_source로 읽고, 판 1의 검사·디버그 로워링과 판 2 이후의 준비를 마친 뒤에 외부 입력을
+// 읽는다. 어느 판이든 다시 만들지 못하면 mir::rebuild_failure의 문구로 RecordError다. 디버그 로워링한 MIR을 디버거(debug)
+// 또는 무음 세션(!debug)에서 실행해 교체 지점의 순번에 이른 정지에서 기록한 판을 적용한다. 갈라지면 RecordError다.
 void recorded_run(const Program& program, const std::vector<modules::File>& files,
                   const std::optional<std::string>& destination, replay::Recording* playback,
                   const std::optional<std::string>& input_file, bool embed, bool mir,
-                  bool debug, bool editor, std::ostream* hits, RunOptions options);
+                  bool debug, bool editor, std::ostream* hits, RunOptions options,
+                  const std::optional<std::filesystem::path>& keep = {},
+                  const std::optional<std::filesystem::path>& sources_from = {});
+
+// replay --sources-from에서 판 revision의 file번 파일 원문이다. 일반 경로 path가 읽을 수 있는 정규 파일이고(FIFO 등 특수
+// 파일은 기다리지 않고 건너뛴다, replay::regular_file) 그 바이트가 digest와 같으면 그것을,
+// 아니면 저장소 store의 DIR/<digest>를 읽어 해시를 다시 확인한다. 둘 다 아니면 판 번호와 파일 번호만 말하는 RecordError다
+// (해시·경로·모듈 이름은 쓰지 않는다).
+std::string revision_source(const std::filesystem::path& store, unsigned revision, std::size_t file,
+                            const std::string& digest, const std::string& path);
 
 } // namespace salus::cli

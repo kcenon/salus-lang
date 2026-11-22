@@ -226,11 +226,40 @@ test("the bounded summary selects the same mode as the detailed negotiated respo
     {...revised, sources: 1024, reloadCount: 640}, {...revised, sources: 2, reloadCount: 194181},
     {...complete, engine: "native", reloadCount: 0}, {...complete, engine: "native", interrupted: false}])
     assert.equal(summaryMode(bad), undefined, JSON.stringify(bad));
-  // 요약의 표준 출력 한도는 필드마다 가장 긴 표기로 쓴 CLI 출력 한 줄이다.
+  // 요약의 표준 출력 한도는 필드마다 가장 긴 표기로 쓴 CLI 출력 한 줄이다. 순번을 담은 여러 판 기록의 요약(끝에
+  // "sourcesFrom", 엔진 "mir", 교체 지점 32 + 64 × (파일 수 + 1)바이트)이 더 길다.
   const longest = JSON.stringify({version: 2, engine: "native", input: "embedded", events: 1000000, sources: 1024,
     debugger: false, replayable: false, interrupted: false, reloadCount: 40 * 1024 * 1024 / 20}) + "\n";
-  assert.equal(SUMMARY_MAX_BYTES, Buffer.byteLength(longest));
-  assert.equal(SUMMARY_MAX_BYTES, 161);
+  const sequenced = JSON.stringify({version: 2, engine: "mir", input: "embedded", events: 1000000, sources: 1024,
+    debugger: false, replayable: false, interrupted: false, reloadCount: 187245, sourcesFrom: false}) + "\n";
+  assert.equal(Buffer.byteLength(longest), 161);
+  assert.equal(SUMMARY_MAX_BYTES, Buffer.byteLength(sequenced));
+  assert.equal(SUMMARY_MAX_BYTES, 177);
+});
+
+// 교체 지점마다 실행 순번("sequence", 10진 문자열)을 담고 끝에 replay --sources-from으로 재생할 수 있는지("sourcesFrom")를
+// 더한 여러 판 기록의 응답이다. 이 확장은 기능을 더하지 않고 세 질의 모두 다른 여러 판 기록과 같은 "reloaded"로 알려 열지
+// 않는다(모르는 필드는 무시한다). 요약은 161바이트를 넘을 수 있으므로 한도(177바이트) 안의 가장 긴 응답도 받는다.
+test("a revision recording with stop sequences is reported as reloaded without opening it", async () => {
+  const point = {task: "1", revision: 1, source: 1, line: 5, column: 5, changed: [1], sequence: "3"};
+  const detailed = {version: 2, engine: "mir", input: "external", events: 4, sources: 3, debugger: false,
+    replayable: false, interrupted: false, reloads: [point, {...point, revision: 2, changed: [2], sequence: "9"}],
+    sourcesFrom: true};
+  for (const asked of [false, true]) {
+    assert.equal(recordingMode(detailed, asked), "reloaded");
+    assert.equal(recordingMode({...detailed, interrupted: true, sourcesFrom: false}, asked), "reloaded");
+  }
+  const { reloads, ...rest } = detailed;
+  assert.equal(summaryMode({...rest, reloadCount: reloads.length}), "reloaded");
+  const widest = {version: 2, engine: "mir", input: "embedded", events: 1000000, sources: 1024, debugger: false,
+    replayable: false, interrupted: false, reloadCount: 187245, sourcesFrom: false};
+  const reply = JSON.stringify(widest) + "\n";
+  assert.ok(Buffer.byteLength(reply) > 161 && Buffer.byteLength(reply) <= SUMMARY_MAX_BYTES);
+  const run = fakeSpawn([{stdout: reply}]);
+  assert.deepEqual(await readRecordingInfo(run.spawn, "salus", "r.salrec"), {info: widest, level: "summary", mode: undefined});
+  const fits = {...widest, sources: 2};
+  const fitted = fakeSpawn([{stdout: JSON.stringify(fits) + "\n"}]);
+  assert.deepEqual(await readRecordingInfo(fitted.spawn, "salus", "r.salrec"), {info: fits, level: "summary", mode: "reloaded"});
 });
 
 // 정해진 응답을 내는 가짜 child_process.spawn이다. 응답은 {stdout, stderr, code, signal, chunk, hang, term, exit} 또는 시작

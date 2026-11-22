@@ -1,4 +1,5 @@
 #include "recording.hpp"
+#include "replay_fingerprint.hpp"
 #include "third_party/monocypher/monocypher.h"
 
 #include <array>
@@ -169,7 +170,119 @@ Recording load_recording(const fs::path& path) {
     return decode_recording(payload, version);
 }
 
+namespace {
+// 열린 정규 파일의 바이트 전체다. 정규 파일이 아니거나 읽지 못하면 nullopt다.
+std::optional<std::string> regular_bytes(int fd) {
+    struct stat st{};
+    if (fd < 0 || fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) return std::nullopt;
+    std::string bytes;
+    char buffer[65536];
+    for (;;) {
+        const auto n = read(fd, buffer, sizeof buffer);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return std::nullopt;
+        if (n == 0) return bytes;
+        bytes.append(buffer, static_cast<std::size_t>(n));
+    }
+}
+
+// 원문 저장소 디렉터리(directory) 안에 name으로 게시한다. publish와 같이 비공개 임시 파일에 쓰고 디스크에 내린 뒤 덮어쓰지
+// 않는 링크로 공개하되, 모든 이름을 열어 둔 디렉터리 기준으로 푼다. mkstemp는 디렉터리 디스크립터를 받지 않으므로 임시
+// 이름(".salus-src-" 뒤 무작위 16진 16자리)을 직접 고르고 O_EXCL로 만든다.
+bool publish_at(int directory, const std::string& name, const void* data, std::size_t size) {
+    std::string temp;
+    int fd = -1;
+    for (int attempt = 0; fd < 0 && attempt < 16; ++attempt) {
+        std::array<Byte, 8> noise{};
+        random_bytes(noise.data(), noise.size());
+        temp = ".salus-src-";
+        for (const auto byte : noise) {
+            temp += "0123456789abcdef"[byte >> 4];
+            temp += "0123456789abcdef"[byte & 15];
+        }
+        fd = openat(directory, temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (fd < 0 && errno != EEXIST) break;
+    }
+    Descriptor out(fd);
+    if (out.fd < 0) throw RecordError("cannot create a private file in the recording directory");
+    struct Remove {
+        int directory;
+        const std::string& path;
+        ~Remove() { unlinkat(directory, path.c_str(), 0); }
+    } cleanup{directory, temp};
+    if (fchmod(out.fd, 0600) < 0) throw RecordError("cannot write recording data"); // mkstemp와 같이 umask와 상관없이 0600이다.
+    auto* p = static_cast<const Byte*>(data);
+    while (size) {
+        const auto n = write(out.fd, p, size);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) throw RecordError("cannot write recording data");
+        p += n;
+        size -= static_cast<std::size_t>(n);
+    }
+    if (fsync(out.fd) < 0) throw RecordError("cannot flush recording data");
+    if (linkat(directory, temp.c_str(), directory, name.c_str(), 0) == 0) return true;
+    if (errno == EEXIST) return false;
+    throw RecordError("cannot publish recording data in this directory");
+}
+} // namespace
+
+std::optional<std::string> regular_file(const fs::path& path) {
+    Descriptor in(open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK));
+    return regular_bytes(in.fd);
+}
+
+SourceStore::SourceStore(const fs::path& directory) {
+    // 끝의 '/'는 떼고 연다(경로가 '/'뿐이면 그대로). 끝에 '/'가 붙은 이름은 마지막 이름이 심볼릭 링크여도 그 대상
+    // 디렉터리를 가리키므로(O_NOFOLLOW가 막지 못한다), 떼어야 링크 거부가 표기와 상관없이 성립한다.
+    std::string name = directory.string();
+    while (name.size() > 1 && name.back() == '/') name.pop_back();
+    const auto open_directory = [&] { return open(name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC); };
+    Descriptor held(open_directory());
+    if (held.fd < 0 && errno == ENOENT) {
+        if (mkdir(name.c_str(), 0700) < 0 && errno != EEXIST)
+            throw RecordError("cannot create the --keep-sources directory");
+        held.fd = open_directory();
+    }
+    // 마지막 이름이 심볼릭 링크면 O_NOFOLLOW가 ELOOP로, 디렉터리가 아니면 O_DIRECTORY가 ENOTDIR로 거부한다.
+    if (held.fd < 0 && (errno == ELOOP || errno == ENOTDIR))
+        throw RecordError("--keep-sources must name a directory that is not a symbolic link");
+    struct stat st{};
+    if (held.fd < 0 || fstat(held.fd, &st) < 0 || !S_ISDIR(st.st_mode) || faccessat(held.fd, ".", W_OK | X_OK, 0) < 0)
+        throw RecordError("cannot write in the --keep-sources directory");
+    directory_ = held.fd;
+    held.fd = -1;
+}
+
+SourceStore::~SourceStore() {
+    if (directory_ >= 0) close(directory_);
+}
+
+void SourceStore::keep(std::string_view bytes) const {
+    const auto name = source_digest(bytes);
+    // 이미 있는 항목은 링크를 따르지 않고 연다. 심볼릭 링크(ELOOP)·특수 파일·다른 내용이면 저장한 것이 아니다.
+    const auto same = [&] {
+        Descriptor in(openat(directory_, name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+        const auto existing = regular_bytes(in.fd);
+        return existing && source_digest(*existing) == name;
+    };
+    try {
+        if (same() || publish_at(directory_, name, bytes.data(), bytes.size()) || same()) return;
+    } catch (const RecordError&) {
+    }
+    throw RecordError("cannot keep a source in the --keep-sources directory");
+}
+
+std::optional<std::string> stored_source(const fs::path& directory, const std::string& digest) {
+    if (!is_digest(digest)) return std::nullopt;
+    return regular_file(directory / digest);
+}
+
 #else
+SourceStore::SourceStore(const fs::path&) { throw RecordError("recording requires macOS or Linux"); }
+SourceStore::~SourceStore() = default;
+void SourceStore::keep(std::string_view) const { throw RecordError("recording requires macOS or Linux"); }
+std::optional<std::string> stored_source(const fs::path&, const std::string&) { return std::nullopt; }
+std::optional<std::string> regular_file(const fs::path&) { return std::nullopt; }
 void prepare_destination(const fs::path&) { throw RecordError("recording requires macOS or Linux"); }
 void prepare_recording(const fs::path& path) { prepare_destination(path); }
 void save_recording(const fs::path& path, const Recording&) { prepare_recording(path); }

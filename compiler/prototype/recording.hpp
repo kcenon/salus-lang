@@ -23,7 +23,7 @@ namespace salus::replay {
 // 있으면 v1이다. 어느 쪽도 소스 원문은 담지 않는다. v2의 중단(interrupted)은 끝나기 전에 멈춘 MIR 디버그 세션뿐이며
 // 그때는 결과(result·failure)가 없다. v2의 핫 리로드 지점(여러 판 기록)은 기록하는 MIR 디버그 세션이 함수 본문을 바꾼
 // 지점마다 그 판의 결합 식별값과 파일별 해시를 더한다. 교체 지점이 있거나 중단한 기록은 v1과 같이 결정적으로 재생하지
-// 않는다(replayable). 여러 판 기록 이전 판의 v2 판독기는 리로드 표지(16)를 거부하므로 여러 판 기록을 열지 않는다. 그 판독기도
+// 않는다(replayable). 순번을 담은 완주한 여러 판 기록(sequenced)만 판별 원문 저장소로 재생한다. 여러 판 기록 이전 판의 v2 판독기는 리로드 표지(16)를 거부하므로 여러 판 기록을 열지 않는다. 그 판독기도
 // 중단 표지(32)는 결과 없는 MIR 기록(4)에서 받으며, 두 표지를 모두 거부하는 것은 중단 기록을 처음 쓴 판보다 이전의 판독기다.
 // 빌드한 네이티브 실행 파일의 기록(native)도 같은 v1·v2 형식이며, 이전 판독기는 그 표지를 거부한다.
 struct Recording {
@@ -63,6 +63,14 @@ struct Recording {
     std::vector<ReloadPoint> reloads;
     bool interrupted = false;
     bool replayable() const { return reloads.empty() && !interrupted; }
+    // 교체 지점마다 리로드를 적용한 정지의 실행 순번(ReloadPoint::sequence)을 담은 여러 판 기록이다(표지 128). 이 판 이후의
+    // CLI가 쓰는 여러 판 기록(v2, MIR, 리로드 표지 16)은 늘 이 표지를 갖고, 그 밖의 기록에는 쓰지 않는다. 그래서 적용한
+    // 리로드가 없는 기록·v1·인터프리터·네이티브 기록의 바이트는 이전 판과 같다. 이전 판의 판독기는 표지 128을 모르므로
+    // 이 기록을 invalid or unsupported recording으로 거부한다. 이전 판이 쓴 순번 없는 여러 판 기록은 이 값이 거짓이다.
+    bool sequenced = false;
+    // 순번을 담은 완주한 여러 판 기록이다. 판마다의 원문을 공급받으면(replay --sources-from) 결정적으로 재생한다.
+    // replayable()은 "추가 원문 없이 재생할 수 있음"의 뜻 그대로이므로 이 기록에서도 거짓이다.
+    bool revision_replayable() const { return sequenced && !interrupted && !reloads.empty(); }
     std::optional<Failure> failure;
     std::optional<std::int32_t> result; // unit과 패닉에서는 비어 있다.
 };
@@ -110,5 +118,36 @@ void prepare_destination(const std::filesystem::path& destination);
 void prepare_recording(const std::filesystem::path& destination);
 void save_recording(const std::filesystem::path& destination, const Recording& recording);
 Recording load_recording(const std::filesystem::path& path);
+
+// 판별 원문 저장소(debug --keep-sources DIR, replay --sources-from DIR)다. 파일 하나가 원문 하나이며 이름은 그 바이트의
+// source_digest(소문자 16진 64자리, 확장자 없음)다. 기록 파일과 따로 두며 기록에는 원문을 담지 않는다. 이름이 내용을
+// 정하므로 손으로 만든 저장소(cp FILE DIR/$(shasum -a 256 FILE | cut -d' ' -f1))도 같다.
+//
+// 기록하는 세션의 저장소(debug --keep-sources DIR)다. 만들 때 디렉터리를 준비하고(없으면 0700으로 만들고, 부모는 있어야
+// 한다) 마지막 이름의 심볼릭 링크를 따르지 않고 디렉터리로 한 번 연다(O_DIRECTORY | O_NOFOLLOW). 심볼릭 링크이거나
+// 디렉터리가 아니거나 쓸 수 없으면 RecordError다. 프로그램 효과와 키 준비보다 먼저 만든다. 세션 동안 그 디스크립터를
+// 쥐고 임시 파일 생성·게시·기존 항목 확인을 모두 그 디렉터리 기준(openat·linkat·unlinkat)으로 하므로, 세션 중 DIR 경로가
+// 다른 디렉터리나 링크로 바뀌어도 원문은 처음 연 디렉터리에 들어간다.
+class SourceStore {
+public:
+    explicit SourceStore(const std::filesystem::path& directory);
+    SourceStore(const SourceStore&) = delete;
+    SourceStore& operator=(const SourceStore&) = delete;
+    ~SourceStore();
+    // bytes를 <source_digest(bytes)>로 게시한다. 같은 디렉터리의 비공개 임시 파일에 쓰고 디스크에 내린 뒤 덮어쓰지 않는
+    // 링크로 게시한다. 같은 이름이 이미 있으면 링크를 따르지 않고 열어(O_NOFOLLOW) 정규 파일이고 내용의 해시가 이름과
+    // 같을 때만 통과한다(같은 바이트를 다시 쓰지 않는다). 심볼릭 링크나 정규 파일이 아닌 항목은 저장한 것으로 치지 않는다.
+    // 실패하면 RecordError다.
+    void keep(std::string_view bytes) const;
+
+private:
+    int directory_ = -1;
+};
+// DIR/<digest>의 바이트다(replay --sources-from). 링크는 따른다. 읽을 수 있는 정규 파일이 아니면 nullopt다. 내용이 이름의
+// 해시와 같은지는 부른 쪽이 확인한다.
+std::optional<std::string> stored_source(const std::filesystem::path& directory, const std::string& digest);
+// path의 정규 파일 바이트 전체다. 링크는 따른다. FIFO 같은 특수 파일에서 막히지 않도록 O_NONBLOCK으로 열고 종류를 먼저
+// 본다. 열 수 없거나 정규 파일이 아니면(FIFO·디렉터리·소켓 등) 기다리지 않고 nullopt다.
+std::optional<std::string> regular_file(const std::filesystem::path& path);
 
 } // namespace salus::replay

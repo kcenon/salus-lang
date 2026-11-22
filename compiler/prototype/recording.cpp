@@ -96,8 +96,8 @@ void check_sources(const std::vector<Recording::Source>& sources) {
 }
 
 // v2 교체 지점 하나의 바이트 수다. v1의 (태스크 8, 리비전 4, 행 4, 열 4) 사이에 파일 번호 4를 두고, 뒤에 게시한 판의
-// 결합 식별값과 파일별 해시(16진 64자리씩)를 붙인다.
-std::size_t linked_marker_size(std::size_t files) { return 24 + 64 * (files + 1); }
+// 결합 식별값과 파일별 해시(16진 64자리씩)를 붙인다. 순번 표지(128)가 있으면 열 뒤, 해시 앞에 실행 순번 8바이트가 온다.
+std::size_t linked_marker_size(std::size_t files, bool sequenced) { return 24 + (sequenced ? 8 : 0) + 64 * (files + 1); }
 
 // v2 교체 지점 목록이 기록하는 디버그 세션이 만들 수 있는 모양인지 본다. 교체 지점 i는 판 i + 2를 게시한 리로드다.
 // 정지 지점이 없는 리로드(태스크 0)는 첫 `go` 전에만 있으므로 목록의 앞부분에만 오고, 파일·행·열이 0이며 프레임 리비전은
@@ -106,6 +106,9 @@ std::size_t linked_marker_size(std::size_t files) { return 24 + 64 * (files + 1)
 // 판의 파일 수는 판 1과 같고(파일 묶음이 바뀌는 리로드는 거부한다), 결합 식별값과 파일별 해시는 바로 앞 판(i = 0이면
 // 판 1의 identity.source와 sources)과 달라야 한다. 같은 바이트의 reload는 판을 만들지 않기 때문이다(unchanged).
 // 앞 판으로 되돌린 편집처럼 더 이전 판과 같은 바이트는 새 판이다.
+// 순번 표지가 있으면 정지 지점 없는 리로드의 순번은 0, 정지 지점의 순번은 1 이상이고 목록 순서로 줄지 않는다. 정지 지점의
+// 같은 순번은 같은 정지이므로 앞 교체 지점과 태스크·프레임 리비전·파일·행·열이 같아야 한다(한 정지에서 연속 적용한 리로드).
+// 순번 0(첫 `go` 전)의 연속 교체 지점은 위의 규칙대로 프레임 리비전이 판마다 하나씩 오르므로 이 검사를 하지 않는다.
 void check_revisions(const Recording& r) {
     std::vector<std::string_view> previous;
     for (const auto& source : r.sources) previous.push_back(source.digest);
@@ -119,6 +122,13 @@ void check_revisions(const Recording& r) {
             ++started;
         } else if (m.revision <= started || m.revision > i + 1 || at.line <= 0 || at.column <= 0 ||
                    at.file >= r.sources.size()) invalid();
+        if (r.sequenced) {
+            const auto* before = i ? &r.reloads[i - 1] : nullptr;
+            if ((m.task == 0) != (m.sequence == 0) || (before && m.sequence < before->sequence) ||
+                (m.task && before && m.sequence == before->sequence &&
+                 (m.task != before->task || m.revision != before->revision || m.position != before->position)))
+                invalid();
+        }
         if (m.digests.size() != r.sources.size() || !is_digest(m.identity) || m.identity == identity ||
             !std::ranges::all_of(m.digests, [](const std::string& digest) { return is_digest(digest); }) ||
             std::ranges::equal(m.digests, previous)) invalid();
@@ -136,6 +146,8 @@ std::string encode_recording(const Recording& r) {
         r.input_size > max_record_input || r.events.size() > coop::ScheduleTape::kMaxEvents) invalid();
     // 연결한 프로그램의 리로드 지점과 중단은 MIR 디버그 세션에만 있고, 중단한 세션에는 결과가 없다.
     // 다른 파일의 실패 위치와 교체 지점의 판 해시는 v1에 없다.
+    // 순번 표지는 리로드를 적용한 연결 MIR 디버그 세션의 기록에만 쓴다.
+    if (r.sequenced && (!linked || r.reloads.empty() || !r.mir)) invalid();
     if (linked) {
         check_sources(r.sources);
         if ((!r.reloads.empty() && !r.mir) || (r.interrupted && (!r.mir || r.failure || r.result)) ||
@@ -159,7 +171,7 @@ std::string encode_recording(const Recording& r) {
     }
     const unsigned flags = r.child_first | (r.newest_first << 1) | (r.mir << 2) |
                            (r.embedded_input.has_value() << 3) | ((!r.reloads.empty()) << 4) | (r.interrupted << 5) |
-                           (r.native << 6);
+                           (r.native << 6) | (r.sequenced << 7);
     number(out, flags, 1);
     number(out, r.input_size);
     if (r.embedded_input) out.append(*r.embedded_input);
@@ -176,7 +188,7 @@ std::string encode_recording(const Recording& r) {
         number(out, e.width, 8);
     }
     if (!r.reloads.empty()) {
-        const std::size_t size = linked ? linked_marker_size(r.sources.size()) : 20;
+        const std::size_t size = linked ? linked_marker_size(r.sources.size(), r.sequenced) : 20;
         if (out.size() >= max_record_file || r.reloads.size() > (max_record_file - out.size()) / size) invalid();
         number(out, r.reloads.size());
         for (const auto& m : r.reloads) {
@@ -185,6 +197,7 @@ std::string encode_recording(const Recording& r) {
             if (linked) number(out, m.position.file);
             number(out, m.position.line);
             number(out, m.position.column);
+            if (r.sequenced) number(out, m.sequence, 8);
             if (linked) {
                 out.append(m.identity);
                 for (const auto& digest : m.digests) out.append(digest);
@@ -221,9 +234,12 @@ Recording decode_recording(std::string_view payload, unsigned version) {
     const auto flags = in.number(1);
     // v2의 리로드 표지(16)와 중단 표지(32)는 MIR 기록(4)에만 받는다. 이 판 이전의 v2 판독기는 리로드 표지를 받지 않으므로
     // 여러 판 기록을 다른 종류로 오인하지 않고 거부한다. v1의 조합은 이전 판과 같다.
-    // 네이티브 표지(64)는 MIR·리로드·중단 표지와 함께 오지 않는다. 그 밖의 비트는 모르는 표지이므로 거부한다.
-    if (flags > 127 || (flags & 3) == 3 || (linked && (flags & (16 | 32)) && !(flags & 4)) ||
-        ((flags & 64) && (flags & (4 | 16 | 32)))) invalid();
+    // 네이티브 표지(64)는 MIR·리로드·중단 표지와 함께 오지 않는다. 순번 표지(128)는 리로드 표지가 있는 v2 MIR 기록에만
+    // 온다. 이 판 이전의 판독기는 128 이상을 모르는 표지로 거부하므로 순번을 담은 여러 판 기록을 열지 않는다.
+    if ((flags & 3) == 3 || (linked && (flags & (16 | 32)) && !(flags & 4)) ||
+        ((flags & 64) && (flags & (4 | 16 | 32))) || ((flags & 128) && (!linked || !(flags & 16) || !(flags & 4))))
+        invalid();
+    r.sequenced = flags & 128;
     r.native = flags & 64;
     r.interrupted = flags & 32;
     r.child_first = flags & 1;
@@ -257,24 +273,26 @@ Recording decode_recording(std::string_view payload, unsigned version) {
     }
     if (flags & 16) {
         const auto markers = in.number();
-        const std::size_t size = linked ? linked_marker_size(r.sources.size()) : 20;
+        const std::size_t size = linked ? linked_marker_size(r.sources.size(), r.sequenced) : 20;
         if (!markers || markers > in.rest.size() / size) invalid();
         r.reloads.reserve(markers);
         for (std::size_t i = 0; i < markers; ++i) {
             const auto task = in.number(8), rev = in.number();
             const auto file = linked ? in.number() : 0;
             const auto line = in.number(), col = in.number();
+            const auto sequence = r.sequenced ? in.number(8) : 0;
             if (!rev || rev > i + 1 || (task ? !line || !col : line || col) ||
                 line > std::numeric_limits<int>::max() || col > std::numeric_limits<int>::max()) invalid();
             ReloadPoint point{task, static_cast<unsigned>(rev),
                               {static_cast<int>(line), static_cast<int>(col), static_cast<std::uint32_t>(file)}};
+            point.sequence = sequence;
             if (linked) {
                 point.identity = std::string(in.take(64));
                 for (std::size_t k = 0; k < r.sources.size(); ++k) point.digests.emplace_back(in.take(64));
             }
             r.reloads.push_back(std::move(point));
         }
-        // 파일 번호, 정지 지점 없는 리로드의 위치·리비전과 순서, 판의 해시 형식과 앞 판과의 차이는 인코더와 같은 규칙으로 본다.
+        // 파일 번호, 정지 지점 없는 리로드의 위치·리비전과 순서, 판의 해시 형식과 앞 판과의 차이, 순번은 인코더와 같은 규칙으로 본다.
         if (linked) check_revisions(r);
     }
     if (in.number() != 0 || !in.rest.empty()) invalid();

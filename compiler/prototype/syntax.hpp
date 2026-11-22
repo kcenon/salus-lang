@@ -195,6 +195,10 @@ struct ReloadPoint {
     // 파일 번호 순서의 원래 바이트 SHA-256이다. 단일 소스(v1)의 교체 지점에서는 비어 있다. 소스 원문은 담지 않는다.
     std::string identity{};
     std::vector<std::string> digests{};
+    // 리로드를 적용한 정지의 실행 순번이다. 프로그램을 시작한 뒤 MIR VM이 디버거의 site·panic·data_change 콜백을 부른
+    // 누적 횟수(모든 태스크 합산, 그 정지 포함)이며 첫 go 전의 리로드는 0이다(mir.hpp의 DebugSite::sequence).
+    // 같은 정지에서 연속 적용한 리로드는 같은 값이다. 연결한 프로그램(v2)의 표지 128 기록에만 담는다.
+    std::uint64_t sequence = 0;
 };
 
 // 연결한 프로그램에서 소스 하나가 직접 가져온 로컬 모듈이다. 번호는 Position::file과 같다.

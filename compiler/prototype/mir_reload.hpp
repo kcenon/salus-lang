@@ -4,8 +4,10 @@
 #include "mir_breakpoints.hpp"
 #include "modules.hpp"
 
+#include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 
 namespace salus::mir {
@@ -78,8 +80,35 @@ public:
 
     std::shared_ptr<int> retain_async(std::uint32_t file, const std::string& name);
     ReloadResult reload(std::string_view expected_hash, const DebugSite* site);
+
+    // 기록하는 연결 세션이 판을 게시할 때 그 판에서 바뀐 파일의 바이트로 부른다(mir.hpp의 Revisions::keep).
+    std::function<void(std::string_view)> keep;
+    // 저장한 여러 판 기록의 재생(Playback)이 교체 지점 points의 판을 미리 준비한다. texts[i]는 판 i + 2의 파일 번호 순서
+    // 원문이다. 판마다 앞 판에 이어 기록하는 세션의 reload와 같은 로더·검사·리로드 비교(modules·interface)·디버그 로워링을
+    // 거치고, 결합 식별값이 교체 지점과 같아야 한다. 실패하면 ReplayDiverged다. 실행 상태에 달린 검사(async)는 적용할 때 한다.
+    void schedule(const std::vector<ReloadPoint>& points, std::vector<std::vector<std::string>> texts);
+    // 정지 at(첫 go 전이면 nullptr이며 순번 0)의 순번에 기록한 판을 기록 순서대로 모두 적용한다. 판 하나를 설치할 때마다
+    // 다음 판을 설치하기 전에 applied(그 판 번호)를 부르므로, 디버거는 판마다 그 판 기준으로 중단점을 다시 건다(기록하는
+    // 세션이 reload마다 하는 것과 같은 순서). 정지의 태스크·프레임 리비전·파일·행·열이 교체 지점과 다르거나 적용하지
+    // 못하면 ReplayDiverged다(그 앞에서 적용한 판은 이미 알렸다).
+    void replay_due(const DebugSite* at, const std::function<void(unsigned)>& applied);
+    bool replaying() const { return !points_.empty(); }
+    // 기록한 판을 모두 적용했다. 자연 종료의 대조(settle)에서 본다.
+    bool replayed() const { return next_ == points_.size(); }
 private:
+    // 연결한 프로그램의 후보 판이다. 연결·비교·검사·로워링을 마쳤고 게시만 남았다.
+    struct Candidate {
+        std::vector<modules::File> files;
+        Program program;
+        std::vector<Program> parts;
+        std::unique_ptr<Module> module;
+        std::set<std::pair<std::uint32_t, std::string>> changed;
+    };
     ReloadResult reload_linked(std::string_view expected_hash, const DebugSite* site);
+    // 파일 번호 순서의 후보 바이트(texts, 0번은 있어야 한다)를 앞 판(base, base_parts)에 이어 준비한다. 성공하면 상태 "ready"다.
+    ReloadResult prepare(const std::vector<std::optional<std::string>>& texts, const Program& base,
+                         const std::vector<Program>& base_parts, Candidate& out) const;
+    ReloadResult install(Candidate&& next, const DebugSite* site);
     ReloadResult publish(std::unique_ptr<Module> module, const Program& program,
                          const std::vector<std::string_view>& texts, std::string hash,
                          const std::set<std::pair<std::uint32_t, std::string>>& changed_async, const DebugSite* site);
@@ -97,6 +126,9 @@ private:
     bool linked_;
     bool negotiated_ = false;
     std::vector<ReloadPoint>* log_;
+    std::vector<ReloadPoint> points_; // 재생할 교체 지점이다(schedule).
+    std::vector<Candidate> pending_;  // points_와 나란한 준비한 판이다.
+    std::size_t next_ = 0;            // 다음에 적용할 교체 지점이다.
 };
 
 const char* reload_message(std::string_view status);

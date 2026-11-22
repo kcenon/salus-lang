@@ -237,9 +237,16 @@ function summaryMode(info) {
 
 // 요약 응답의 최대 바이트 수다. 필드마다 가장 긴 표기(판 2, "native", "embedded", 사건 1,000,000건, 파일 1,024개,
 // false, 40 MiB 기록을 v1 교체 지점(20바이트)으로만 채운 수)로 쓴 CLI 출력(공백 없는 JSON과 줄바꿈)의 길이, 161바이트다.
+// 교체 지점마다 실행 순번을 담은 여러 판 기록(그 판 이후 CLI)의 요약은 끝에 "sourcesFrom"이 붙는다. 그 기록은 엔진이 늘
+// "mir"이고 교체 지점이 32 + 64 × (파일 수 + 1)바이트이므로(파일 2개면 40 MiB에 187,245개) 같은 방법으로 잰 177바이트다.
+// 이 확장은 그 응답을 다른 여러 판 기록과 같은 "reloaded"로 알리므로 두 모양 중 긴 쪽을 한도로 쓴다.
 // 표준 오류도 이만큼만 남긴다. 이전 CLI의 거부 첫 줄과 CLI 진단 한 줄을 보기에 충분하다.
-const SUMMARY_MAX_BYTES = JSON.stringify({ version: 2, engine: "native", input: "embedded", events: MAX_EVENTS,
-  sources: MAX_SOURCES, debugger: false, replayable: false, interrupted: false, reloadCount: MAX_RECORD_FILE / 20 }).length + 1;
+const SUMMARY_MAX_BYTES = Math.max(
+  JSON.stringify({ version: 2, engine: "native", input: "embedded", events: MAX_EVENTS, sources: MAX_SOURCES,
+    debugger: false, replayable: false, interrupted: false, reloadCount: MAX_RECORD_FILE / 20 }).length + 1,
+  JSON.stringify({ version: 2, engine: "mir", input: "embedded", events: MAX_EVENTS, sources: MAX_SOURCES,
+    debugger: false, replayable: false, interrupted: false, reloadCount: Math.floor(MAX_RECORD_FILE / (32 + 64 * 3)),
+    sourcesFrom: false }).length + 1);
 
 // 상세 --info 응답이 기록 형식상 가질 수 있는 최대 바이트 수다. 길이가 정해지지 않은 부분은 교체 지점 목록(reloads)뿐이고,
 // 나머지 필드(판·엔진·입력·사건 수 1,000,000 이하·파일 수 1,024 이하·debugger·replayable·interrupted와 괄호)는 256바이트

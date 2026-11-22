@@ -170,7 +170,25 @@ public:
         return ++tasks_;
     }
 
+    // 여러 판 기록의 재생이 기록한 판 revision을 정지 at(첫 go 전이면 nullptr)에서 적용했다. 터미널만 알린다.
+    virtual void replayed(unsigned revision, const DebugSite* at) { (void)revision; (void)at; }
+    // 재생이 기록과 갈라진 사유다. 비어 있지 않으면 세션 종료(SessionEnded)가 불일치로 끝난다.
+    const std::string& diverged() const { return diverged_; }
+
 protected:
+    // 정지마다 부른다(잠금 아래). 이 정지의 순번에 기록한 판이 있으면 위치를 대조하고 적용한다. 갈라지면 사유를 남기고
+    // 세션을 끝낸다. 그 뒤의 콜백(다른 태스크의 정리 포함)도 ended_로 곧바로 끝나므로 Salus 코드를 더 실행하지 않는다.
+    void advance(const DebugSite& at) {
+        if (!live->replaying()) return;
+        try {
+            // 판 하나를 설치할 때마다 알린다. 다음 판을 설치하기 전이므로 중단점 진단은 그 판 기준이다.
+            live->replay_due(&at, [&](unsigned revision) { replayed(revision, &at); });
+        } catch (const ReplayDiverged& error) {
+            diverged_ = error.what();
+            end();
+        }
+    }
+
     [[noreturn]] void end() {
         ended_ = true;
         throw SessionEnded{};
@@ -194,6 +212,27 @@ protected:
     std::uint64_t tasks_ = 0;
     bool ended_ = false;
     bool break_panics_ = false;
+    std::string diverged_;
+};
+
+// 디버거 없는 여러 판 기록의 재생(replay --sources-from, --debug 없음)이다. 멈추지 않고 아무것도 쓰지 않으며, 정지마다
+// 순번만 보고 기록한 판을 적용한다. 프로그램 출력·감사·결과는 디버거 없이 실행한 것과 같다.
+class Silent final : public Session {
+public:
+    using Session::Session;
+    bool launch() override { return true; }
+    void task_finished(std::uint64_t) noexcept override {}
+    void site(const DebugSite& at, const DebugStack&, const DebugEvaluate&) override { stop(at); }
+    void panic(const DebugSite& at, const char*, bool, const DebugStack&) override { stop(at); }
+    void data_change(const DebugSite& at, std::int32_t, std::int32_t, std::int32_t, const DebugStack&) override {
+        stop(at);
+    }
+private:
+    void stop(const DebugSite& at) {
+        const std::lock_guard lock(mutex_);
+        if (ended_) throw SessionEnded{};
+        advance(at);
+    }
 };
 
 // -- 에디터 브리지 ------------------------------------------------------------
@@ -633,8 +672,9 @@ public:
         const auto matches = at.revision == live->current().id ? rules().match(at, evaluate) : BreakpointMatches{};
         for (int id : matches.errors) say("condition error " + place(id) + "; skipped this visit");
         const bool breakpoint = !matches.hits.empty();
-        if (!breakpoint && !stepped(at)) return;
-        inspect(at, stack, breakpoint ? "[breakpoint]" : "[step]");
+        // 여러 판 기록의 재생은 사용자가 이 정지를 본 뒤(프로그램이 계속하기 직전에) 기록한 판을 적용한다.
+        if (breakpoint || stepped(at)) inspect(at, stack, breakpoint ? "[breakpoint]" : "[step]");
+        advance(at);
     }
 
     void panic(const DebugSite& at, const char* kind, bool unwinding, const DebugStack& stack) override {
@@ -644,6 +684,7 @@ public:
             const std::string reason = unwinding ? "[panic during unwind]" : "[panic]";
             inspect(at, stack, reason + " [E_RUNTIME] " + kind);
         }
+        advance(at);
     }
 
     void data_change(const DebugSite& at, std::int32_t cell, std::int32_t previous,
@@ -655,6 +696,14 @@ public:
             inspect(at, stack, "[data breakpoint] " + watch->second + " (#" + std::to_string(cell) + ") " +
                     std::to_string(previous) + " -> " + std::to_string(value));
         }
+        advance(at);
+    }
+
+    // 기록한 리로드를 그 순번에서 적용한 것을 한 줄로 알리고, 사용자의 중단점을 새 판에 다시 건다(reload와 같다).
+    void replayed(unsigned revision, const DebugSite* at) override {
+        rebind();
+        say("[recorded reload] revision " + std::to_string(revision) + " applied " +
+            (at ? "at " + location(at->pos) + " (task " + std::to_string(at->task) + ")" : "before the program started"));
     }
 
 private:
@@ -761,6 +810,14 @@ private:
         return "on a deleted breakpoint";
     }
 
+    // 새 판의 규칙 표에 사용자의 중단점을 다시 건다. 실행할 수 없는 줄이 된 중단점은 알린다.
+    void rebind() {
+        for (const auto& [at, rule] : breakpoints_) {
+            const auto problem = rules().set(rule.id, at.first, at.second, rule.condition, rule.hit);
+            if (!problem.empty()) say("breakpoint on " + spot(at) + ": " + rule_message(problem));
+        }
+    }
+
     bool general_command(const std::string& command, const DebugSite* site = nullptr) {
         if (command == "reload") {
             const auto result = live->reload({}, site);
@@ -768,10 +825,7 @@ private:
             if (result.status == "compile")
                 message += " [" + result.diagnostic + "] at " + location(result.error);
             if (result.status == "applied") {
-                for (const auto& [at, rule] : breakpoints_) {
-                    const auto problem = rules().set(rule.id, at.first, at.second, rule.condition, rule.hit);
-                    if (!problem.empty()) say("breakpoint on " + spot(at) + ": " + rule_message(problem));
-                }
+                rebind();
                 message += " (revision " + std::to_string(live->current().id) + ")";
             }
             say(message);
@@ -979,13 +1033,23 @@ bool editor_channels_open() {
 bool debug(const Module& module, const Program& program, const std::vector<modules::File>& files, bool editor,
            std::ostream& out, std::ostream& audit, std::ostream* hits, const RunOptions& options, std::optional<int>* result,
            bool playback, std::vector<ReloadPoint>* reloads, const std::function<void()>& settle,
-           const std::function<void()>& establish, EditorInput* input) {
+           const std::function<void()>& establish, EditorInput* input, Revisions* revisions) {
     // 기록하는 세션만 교체 지점 목록(reloads)을 넘긴다. 재생은 그 목록 없이 playback이다.
     const SessionKind kind = playback ? SessionKind::Playback : options.choices ? SessionKind::Pinned
                            : reloads ? SessionKind::Recording : SessionKind::Live;
     LiveCode code(module, program, files, kind, reloads);
+    // 여러 판 기록의 재생은 배너·프로그램 효과 전에 기록한 판을 모두 준비하고(실패하면 ReplayDiverged), 그 뒤에 외부 입력을
+    // 읽는다(Revisions::ready).
+    if (revisions) {
+        if (revisions->points && (editor || !playback)) throw std::logic_error("mir::debug: recorded revisions replay only in terminal or silent playback");
+        code.keep = revisions->keep;
+        if (revisions->points) code.schedule(*revisions->points, std::move(revisions->texts));
+        if (revisions->ready) revisions->ready();
+    }
     std::unique_ptr<Session> session;
-    if (editor) {
+    if (revisions && revisions->silent) {
+        session = std::make_unique<Silent>(code, files, out);
+    } else if (editor) {
 #if defined(_WIN32)
         throw std::logic_error("the editor debug bridge requires macOS or Linux");
 #else
@@ -1002,19 +1066,32 @@ bool debug(const Module& module, const Program& program, const std::vector<modul
         EditorInput* input;
         ~Detach() { if (input) input->await = {}; }
     } detach{editor ? input : nullptr};
+    // 첫 go 전에 적용한 기록의 판은 프로그램이 처음부터 그 판으로 실행하도록 배너 전에 적용한다.
+    if (code.replaying())
+        code.replay_due(nullptr, [&](unsigned revision) { session->replayed(revision, nullptr); });
     if (!session->launch()) {
         session->ended();
         return false;
     }
+    // 자연히 끝난 재생(정상 반환이나 패닉)은 기록한 판을 모두 적용했어야 한다. 순번에 이르기 전에 끝나면 불일치다.
+    const auto complete = [&] {
+        if (code.replaying() && !code.replayed())
+            throw ReplayDiverged("replay ended before reaching the stop of every recorded revision");
+    };
     try {
         const auto value = run(module, out, audit, hits, options, session.get());
         if (result) *result = value;
     } catch (const SessionEnded&) {
         out.flush();
+        if (!session->diverged().empty()) throw ReplayDiverged(session->diverged());
         session->ended();
         return false;
+    } catch (const Diagnostic&) {
+        complete();
+        throw;
     }
     // 재생의 대조가 실패하면 예외가 그대로 나가므로 완료를 알리지 않는다.
+    complete();
     if (settle) settle();
     session->finished();
     return true;

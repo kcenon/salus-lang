@@ -14,11 +14,12 @@ usage: salus check [--library] [--max-errors N] [--project FILE.salproj] FILE
        salus run [--engine ast|mir] --explore-schedules --fingerprint --debug-sources 1 [bounds] [--input FILE] FILE
        salus run --record SESSION.salrec [--embed-input] [--input FILE] [--engine ast|mir] [--schedule ORDER] FILE
        salus replay SESSION.salrec [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] | --engine ast|mir] [--trace-mir]
+       salus replay SESSION.salrec --sources-from DIR [--source FILE|FILE.salproj] [--input FILE] [--debug] [--trace-mir]
        salus replay SESSION.salrec --info [--debug-sources 1 [--summary]]
        salus emit-llvm [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE
        salus emit-llvm --no-salus-runtime [--sanitize-native] FILE
        salus build -o OUTPUT [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE
-       salus debug [--record SESSION.salrec [--embed-input]] [--editor] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE
+       salus debug [--record SESSION.salrec [--embed-input] [--keep-sources DIR]] [--editor] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE
        salus -h | --help
 
   check  parse and verify FILE without running it
@@ -74,6 +75,10 @@ usage: salus check [--library] [--max-errors N] [--project FILE.salproj] FILE
          revision edited ("changed")
          --info --debug-sources 1 --summary prints the same object with the number of reload points
          ("reloadCount") in place of the "reloads" list, so its size stays small
+         a recording from this salus also numbers each stop ("sequence") and ends with "sourcesFrom":true
+         when --sources-from DIR can replay it: DIR holds the bytes of every revision under their SHA-256
+         (debug --keep-sources writes it); a file whose path still has the recorded bytes is read there
+         instead. Each revision is applied again at its recorded stop, with or without --debug
          --source FILE reads a moved entry (its directory is the module root); a .salproj selects its entry
          --trace-mir writes MIR hits when the replay engine is MIR
          --debug replays read-only under the MIR debugger, with every linked file of a version 2 recording;
@@ -103,7 +108,9 @@ usage: salus check [--library] [--max-errors N] [--project FILE.salproj] FILE
          with local modules --record saves a version 2 recording of the loaded files: a run to the end (a
          return or the original panic) replays like run --record; q, the end of debugger commands or a closed
          editor channel saves an interrupted recording of the observed prefix only, which cannot be replayed;
-         an applied reload adds its stop and the hashes of every file of the new revision, and such a
-         recording cannot be replayed either
+         an applied reload adds its stop, its sequence number and the hashes of every file of the new
+         revision; such a recording replays only with replay --sources-from
+         --keep-sources DIR stores the bytes of every file of revision 1 and of each file a reload changed
+         as DIR/SHA256 for that replay (linked programs only)
          --editor serves an editor instead: commands on descriptor 3, JSON events on descriptor 4
          (an editor recording a linked program must accept linked source table 1 before anything is saved)

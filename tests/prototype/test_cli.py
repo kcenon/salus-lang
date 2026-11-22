@@ -72,13 +72,16 @@ def record_payload(path, texts, consumed=b"", *, sources=None, flags=0, embed=Fa
     return plain + (tail if tail is not None else struct.pack("<I", 0))
 
 
-def revision_tail(markers):
+def revision_tail(markers, sequences=None):
     """여러 판 v2 기록의 교체 지점 목록과 예약 개수다. markers는 (태스크, 편집 시점의 프레임 리비전, 파일 번호, 행, 열,
-    게시한 판의 파일 번호 순서 바이트)이다. 교체 지점마다 그 판의 결합 식별값과 파일별 SHA-256을 붙인다."""
+    게시한 판의 파일 번호 순서 바이트)이다. 교체 지점마다 그 판의 결합 식별값과 파일별 SHA-256을 붙인다.
+    sequences가 있으면(순번 표지 128) 교체 지점마다 열 뒤, 해시 앞에 그 정지의 실행 순번 8바이트를 넣는다."""
     tail = struct.pack("<I", len(markers))
-    for task, revision, file, line, column, texts in markers:
-        tail += struct.pack("<QIIII", task, revision, file, line, column) + linked_digest(texts)
-        tail += b"".join(sha_hex(text) for text in texts)
+    for i, (task, revision, file, line, column, texts) in enumerate(markers):
+        tail += struct.pack("<QIIII", task, revision, file, line, column)
+        if sequences is not None:
+            tail += struct.pack("<Q", sequences[i])
+        tail += linked_digest(texts) + b"".join(sha_hex(text) for text in texts)
     return tail + struct.pack("<I", 0)
 
 
@@ -3370,6 +3373,22 @@ async fn main() {
             finally:
                 if child.poll() is None: child.kill()
 
+    def site_order(self, program, *args, steps=600):
+        """단일 태스크 프로그램을 처음부터 s로 한 사이트씩 따라가며 모은 정지 (경로, 행, 열) 목록이다. 패닉과 AtomicI32 값 변경이
+        없는 프로그램에서 i번째(0부터) 정지가 실행 순번 i + 1이다. 기록을 쓰지 않고 공개 디버거만으로 순번을 세는 독립 기준이다."""
+        env = dict(os.environ, XDG_STATE_HOME=str(self.source.parent / "private state"))
+        run = subprocess.run([str(BINARY), "debug", *map(str, args), program], input=b"s\n" * steps,
+                             capture_output=True, env=env, timeout=30)
+        self.assertIn(b"[program finished]", run.stderr)
+        return [(path.decode(), int(line), int(column))
+                for path, line, column in re.findall(rb"\[step\] \S+ at (.+?):(\d+):(\d+) \(task 1,", run.stderr)]
+
+    @staticmethod
+    def sequence_of(order, path, line, column, visit=1):
+        """site_order 목록에서 (path, line, column)을 visit번째로 지나는 정지의 실행 순번이다."""
+        seen = [i + 1 for i, stop in enumerate(order) if stop == (str(path), line, column)]
+        return seen[visit - 1]
+
     @unittest.skipUnless(os.name == "posix", "interactive CLI")
     def test_hot_reload_pins_active_calls_and_marks_the_actual_recording(self):
         original = ("module reload;\nfn answer() -> i32 {\n    let value: i32 = 1;\n    value\n}\n"
@@ -4530,6 +4549,10 @@ async fn main() {
     NO_OUTCOME = struct.pack("<B", 0)
     INTERRUPTED = b"salus: session was reloaded or interrupted; deterministic replay unavailable (use --info)\n"
     UNSUPPORTED = b"salus: invalid or unsupported recording\n"
+    # 순번을 담은 완주한 여러 판 기록을 --sources-from 없이 재생할 때다.
+    NEEDS_SOURCES = (b"salus: this session reloaded function bodies; replay it with --sources-from DIR holding the "
+                     b"sources of every revision (salus debug --keep-sources DIR saves them)\n")
+    SEQUENCED = 128
 
     @staticmethod
     def baselines():
@@ -4821,9 +4844,11 @@ async fn main() {
     def twin_sources(self, texts):
         return [(name, sha_hex(text)) for name, text in zip((b"", b"ward.left", b"ward.right"), texts)]
 
-    def refuses_revised_replay(self, record, root, state):
-        """여러 판 기록은 소스·입력을 읽기 전에 거부한다. 소스 트리를 치워도 같은 안내이고 기록은 바뀌지 않는다.
+    def refuses_revised_replay(self, record, root, state, message=None):
+        """여러 판 기록은 --sources-from 없이는 소스·입력을 읽기 전에 거부한다. 소스 트리를 치워도 같은 안내이고 기록은 바뀌지
+        않는다. 순번을 담은 완주 기록은 원문 저장소가 필요하다는 안내(NEEDS_SOURCES), 중단 기록·순번 없는 기록은 이전 문구다.
         직전 판 판독기는 v2의 리로드 표지를 모르므로 메타데이터부터 안전하게 거부한다."""
+        message = message or self.INTERRUPTED
         hidden = root.with_name(root.name + " hidden")
         root.rename(hidden)
         original = record.read_bytes()
@@ -4832,9 +4857,9 @@ async fn main() {
                          ["--source", hidden / "src/app.sal"], ["--trace-tasks"]):
                 with self.subTest(record=record.name, args=args):
                     refused = self.recorded("replay", record, *args, stdin=b"c\n", state=state)
-                    self.assertEqual((refused.returncode, refused.stdout, refused.stderr), (2, b"", self.INTERRUPTED))
+                    self.assertEqual((refused.returncode, refused.stdout, refused.stderr), (2, b"", message))
             channel = self.editor("replay", record, "--debug", "--editor", state=state)
-            self.assertEqual(channel.wait(), (2, b"", self.INTERRUPTED))
+            self.assertEqual(channel.wait(), (2, b"", message))
             self.assertIsNone(channel.next())
             if baseline := self.record_reload_baseline():
                 for query in (["--info"], ["--info", "--debug-sources", "1"], [], ["--debug"]):
@@ -4864,6 +4889,7 @@ async fn main() {
         first = self.twin_texts(root)
         edited_left, edited_right = first[1].replace(b"n + n", b"n * 10"), first[2].replace(b"n + n", b"n * 100")
         record = self.source.with_name("revisions.salrec")
+        order = self.site_order(root / "twins.salproj")
         with self.live_debugger("--record", record, program=root / "twins.salproj", state=state) as (child, prompt):
             prompt("b 1:5")
             self.assertIn(f"[breakpoint] ward.left::twice at {left}:5:5 (task 1, frame", prompt("c"))
@@ -4893,13 +4919,15 @@ async fn main() {
         revisions = [(1, 1, 1, 5, 5, [first[0], edited_left, first[2]]),
                      (1, 2, 1, 5, 5, [first[0], edited_left, edited_right]),
                      (1, 2, 1, 5, 5, [first[0], first[1], edited_right])]
-        self.assertEqual(plain, record_payload(app, first, sources=self.twin_sources(first), flags=4 | 16,
-                                               outcome=self.NO_OUTCOME, tail=revision_tail(revisions)))
-        self.revised_info(record, state, events=0, interrupted=False, reloads=[
-            {"task": "1", "revision": 1, "source": 1, "line": 5, "column": 5, "changed": [1]},
-            {"task": "1", "revision": 2, "source": 1, "line": 5, "column": 5, "changed": [2]},
-            {"task": "1", "revision": 2, "source": 1, "line": 5, "column": 5, "changed": [1]}])
-        self.refuses_revised_replay(record, root, state)
+        # 실행 순번: 첫 정지는 left.sal:5:5의 첫 통과, 두 번째·세 번째 리로드는 같은 정지(두 번째 통과)다.
+        sequences = [self.sequence_of(order, left, 5, 5, 1)] + [self.sequence_of(order, left, 5, 5, 2)] * 2
+        self.assertEqual(plain, record_payload(app, first, sources=self.twin_sources(first), flags=4 | 16 | self.SEQUENCED,
+                                               outcome=self.NO_OUTCOME, tail=revision_tail(revisions, sequences)))
+        self.revised_info(record, state, events=0, interrupted=False, sourcesFrom=True, reloads=[
+            {"task": "1", "revision": 1, "source": 1, "line": 5, "column": 5, "changed": [1], "sequence": str(sequences[0])},
+            {"task": "1", "revision": 2, "source": 1, "line": 5, "column": 5, "changed": [2], "sequence": str(sequences[1])},
+            {"task": "1", "revision": 2, "source": 1, "line": 5, "column": 5, "changed": [1], "sequence": str(sequences[2])}])
+        self.refuses_revised_replay(record, root, state, self.NEEDS_SOURCES)
 
     @unittest.skipUnless(os.name == "posix", "interactive CLI")
     def test_linked_debug_record_keeps_a_reload_before_the_program_starts_and_a_reloaded_interruption(self):
@@ -4910,7 +4938,9 @@ async fn main() {
         first = self.twin_texts(root)
         edited_left, edited_right = first[1].replace(b"n + n", b"n * 10"), first[2].replace(b"n + n", b"n * 100")
         app = root / "src/app.sal"
-        # 첫 프롬프트에서 적용한 리로드는 정지 지점이 없으므로 태스크·파일·행·열이 0이고, 프로그램은 처음부터 판 2다.
+        order = self.site_order(app)
+        at_right = self.sequence_of(order, right, 5, 5)
+        # 첫 프롬프트에서 적용한 리로드는 정지 지점이 없으므로 태스크·파일·행·열·순번이 0이고, 프로그램은 처음부터 판 2다.
         early = self.source.with_name("early.salrec")
         with self.live_debugger("--record", early, program=app, state=state) as (child, prompt):
             left.write_bytes(edited_left)
@@ -4918,10 +4948,10 @@ async fn main() {
             out, err = child.communicate(b"c\n", timeout=10)
         self.assertEqual((child.returncode, out), (0, b"10\n2\n20\n4\n102\n101\n"), err)
         self.assertEqual(unseal(early)[1], record_payload(
-            app, first, sources=self.twin_sources(first), flags=4 | 16, outcome=self.NO_OUTCOME,
-            tail=revision_tail([(0, 1, 0, 0, 0, [first[0], edited_left, first[2]])])))
-        self.revised_info(early, state, events=0, interrupted=False, reloads=[
-            {"task": "0", "revision": 1, "source": 0, "line": 0, "column": 0, "changed": [1]}])
+            app, first, sources=self.twin_sources(first), flags=4 | 16 | self.SEQUENCED, outcome=self.NO_OUTCOME,
+            tail=revision_tail([(0, 1, 0, 0, 0, [first[0], edited_left, first[2]])], [0])))
+        self.revised_info(early, state, events=0, interrupted=False, sourcesFrom=True, reloads=[
+            {"task": "0", "revision": 1, "source": 0, "line": 0, "column": 0, "changed": [1], "sequence": "0"}])
         left.write_bytes(first[1])
         # 첫 프롬프트에서 적용한 뒤 정지에서 다시 적용하면 그 정지의 프레임은 실행을 시작한 판 2의 것이다. 판독기·인코더가
         # 조인 순서 규칙(태스크 0은 앞부분에만, 그 뒤 정지의 프레임 리비전은 시작한 판 이상)을 작성기의 실제 이력이 지킨다.
@@ -4937,12 +4967,12 @@ async fn main() {
             out, err = child.communicate(b"c\n", timeout=10)
         self.assertEqual((child.returncode, out), (0, b"10\n2\n20\n200\n102\n101\n"), err)
         self.assertEqual(unseal(both)[1], record_payload(
-            app, first, sources=self.twin_sources(first), flags=4 | 16, outcome=self.NO_OUTCOME,
+            app, first, sources=self.twin_sources(first), flags=4 | 16 | self.SEQUENCED, outcome=self.NO_OUTCOME,
             tail=revision_tail([(0, 1, 0, 0, 0, [first[0], edited_left, first[2]]),
-                                (1, 2, 2, 5, 5, [first[0], edited_left, edited_right])])))
-        self.revised_info(both, state, events=0, interrupted=False, reloads=[
-            {"task": "0", "revision": 1, "source": 0, "line": 0, "column": 0, "changed": [1]},
-            {"task": "1", "revision": 2, "source": 2, "line": 5, "column": 5, "changed": [2]}])
+                                (1, 2, 2, 5, 5, [first[0], edited_left, edited_right])], [0, at_right])))
+        self.revised_info(both, state, events=0, interrupted=False, sourcesFrom=True, reloads=[
+            {"task": "0", "revision": 1, "source": 0, "line": 0, "column": 0, "changed": [1], "sequence": "0"},
+            {"task": "1", "revision": 2, "source": 2, "line": 5, "column": 5, "changed": [2], "sequence": str(at_right)}])
         left.write_bytes(first[1])
         # 리로드한 뒤 q나 명령 입력의 EOF로 멈추면 관찰한 앞부분과 교체 지점을 담은 중단 기록이다(결과 없음).
         for label, ending in (("q", b"q\n"), ("eof", b"")):
@@ -4958,13 +4988,15 @@ async fn main() {
                 self.assertEqual((child.returncode, out), (0, b"2\n"), err)
                 self.assertTrue(err.endswith(b"[session ended; program stopped]\n"), err)
                 self.assertEqual(unseal(stopped)[1], record_payload(
-                    app, first, sources=self.twin_sources(first), flags=4 | 16 | 32, outcome=self.NO_OUTCOME,
-                    tail=revision_tail([(1, 1, 2, 5, 5, [first[0], first[1], edited_right])])))
-                self.revised_info(stopped, state, events=0, interrupted=True, reloads=[
-                    {"task": "1", "revision": 1, "source": 2, "line": 5, "column": 5, "changed": [2]}])
+                    app, first, sources=self.twin_sources(first), flags=4 | 16 | 32 | self.SEQUENCED,
+                    outcome=self.NO_OUTCOME,
+                    tail=revision_tail([(1, 1, 2, 5, 5, [first[0], first[1], edited_right])], [at_right])))
+                self.revised_info(stopped, state, events=0, interrupted=True, sourcesFrom=False, reloads=[
+                    {"task": "1", "revision": 1, "source": 2, "line": 5, "column": 5, "changed": [2],
+                     "sequence": str(at_right)}])
         right.write_bytes(first[2])
-        for record in (early, self.source.with_name("stopped-q.salrec")):
-            self.refuses_revised_replay(record, root, state)
+        self.refuses_revised_replay(early, root, state, self.NEEDS_SOURCES)
+        self.refuses_revised_replay(self.source.with_name("stopped-q.salrec"), root, state)
 
     @unittest.skipUnless(os.name == "posix", "editor bridge")
     def test_linked_editor_record_negotiates_revisions_with_record_reload_and_saves_them(self):
@@ -4974,6 +5006,7 @@ async fn main() {
         app, left, right = (root / "src" / name for name in ("app.sal", "ward/left.sal", "ward/right.sal"))
         first = self.twin_texts(root)
         edited_left = first[1].replace(b"n + n", b"n * 10")
+        at_left = self.sequence_of(self.site_order(app), left, 5, 5)
 
         def digest():
             return linked_digest([path.read_bytes() for path in (app, left, right)]).decode()
@@ -5047,11 +5080,11 @@ async fn main() {
         code, out, err = channel.wait()
         self.assertEqual((code, out), (0, b"2\n2\n"), err)
         self.assertEqual(unseal(record)[1], record_payload(
-            app, first, sources=self.twin_sources(first), flags=4 | 16 | 32, outcome=self.NO_OUTCOME,
-            tail=revision_tail([(1, 1, 1, 5, 5, [first[0], edited_left, first[2]])])))
+            app, first, sources=self.twin_sources(first), flags=4 | 16 | 32 | self.SEQUENCED, outcome=self.NO_OUTCOME,
+            tail=revision_tail([(1, 1, 1, 5, 5, [first[0], edited_left, first[2]])], [at_left])))
         left.write_bytes(first[1])
-        self.revised_info(record, state, events=0, interrupted=True, reloads=[
-            {"task": "1", "revision": 1, "source": 1, "line": 5, "column": 5, "changed": [1]}])
+        self.revised_info(record, state, events=0, interrupted=True, sourcesFrom=False, reloads=[
+            {"task": "1", "revision": 1, "source": 1, "line": 5, "column": 5, "changed": [1], "sequence": str(at_left)}])
         self.refuses_revised_replay(record, root, state)
 
     @unittest.skipUnless(os.name == "posix", "interactive CLI")
@@ -7865,6 +7898,1055 @@ async fn main() -> i32 {
                      "  rate_ml_per_hour: i32 = 0"):
             self.assertIn(line.encode(), debug.stderr)
         self.assertTrue(debug.stderr.endswith(division), debug.stderr)
+
+    # ----- 여러 판 기록의 결정적 재생(replay --sources-from)과 판별 원문 저장소(debug --keep-sources) --------------------
+    # usage.md 예제의 twins 트리(0 app, 1 ward.left, 2 ward.right)와 같은 바이트다.
+    USAGE_TWIN = "module ward.{0};\n\nexport fn twice(n: i32) -> i32 {{\n    let k: i32 = n + n;\n    k\n}}\n"
+    USAGE_APP = ("module app;\nimport ward.left;\nimport ward.right;\nfn main() {\n    io::println(left::twice(1));\n"
+                 "    io::println(right::twice(1));\n    io::println(left::twice(2));\n    io::println(right::twice(2));\n}\n")
+    LOOP_STEP = "module ward.step;\nexport fn scale(n: i32) -> i32 {\n    let k: i32 = n * 2;\n    k\n}\n"
+    LOOP_APP = "module app;\nimport ward.step;\nfn main() {\n    for i in 0..4 {\n        io::println(step::scale(i));\n    }\n}\n"
+
+    @staticmethod
+    def revision_replay_baseline():
+        """여러 판 기록 재생 직전 판 CLI다(SALUS_BASELINE_REVISION_REPLAY_COMPILER, 없으면 None). 기존 변수의 뜻은 그대로다."""
+        return os.environ.get("SALUS_BASELINE_REVISION_REPLAY_COMPILER") or None
+
+    def usage_twins(self, name="usage"):
+        root = self.source.parent / name
+        (root / "src/ward").mkdir(parents=True)
+        for side in ("left", "right"):
+            (root / f"src/ward/{side}.sal").write_text(self.USAGE_TWIN.format(side))
+        (root / "src/app.sal").write_text(self.USAGE_APP)
+        (root / "twins.salproj").write_text('entry "src/app.sal";\n')
+        return root
+
+    @staticmethod
+    def store_of(directory):
+        """저장소의 {이름: 바이트}다."""
+        return {path.name: path.read_bytes() for path in sorted(Path(directory).iterdir())}
+
+    @staticmethod
+    def expected_store(*texts):
+        return {sha_hex(text).decode(): text for text in texts}
+
+    def usage_session(self, root, record, state, kept=None, binary=None):
+        """usage.md 예제 세션이다. left.sal:5에서 멈춰 left를 고쳐 판 2, 다음 정지에서 right를 고쳐 판 3을 게시한다."""
+        left, right = root / "src/ward/left.sal", root / "src/ward/right.sal"
+        extra = ["--keep-sources", kept] if kept else []
+        with self.live_debugger("--record", record, *extra, program=root / "twins.salproj", state=state,
+                                binary=binary) as (child, prompt):
+            prompt("b 1:5")
+            self.assertIn("[breakpoint] ward.left::twice", prompt("c"))
+            left.write_bytes(left.read_bytes().replace(b"n + n", b"n * 10"))
+            self.assertIn("(revision 2)", prompt("reload"))
+            self.assertIn("[breakpoint] ward.left::twice", prompt("c"))
+            right.write_bytes(right.read_bytes().replace(b"n + n", b"n * 100"))
+            self.assertIn("(revision 3)", prompt("reload"))
+            prompt("d 1:5")
+            out, err = child.communicate(b"c\n", timeout=10)
+        self.assertEqual((child.returncode, out), (0, b"2\n2\n20\n200\n"), err)
+
+    def replays(self, record, kept, *args, state, stdin=b""):
+        return self.recorded("replay", record, "--sources-from", kept, *args, stdin=stdin, state=state)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_revised_recording_of_the_usage_example_replays_from_kept_sources(self):
+        state = self.key_state()
+        _, unseal = self.aead()
+        root = self.usage_twins()
+        paths = [root / "src" / name for name in ("app.sal", "ward/left.sal", "ward/right.sal")]
+        first = [path.read_bytes() for path in paths]
+        order = self.site_order(root / "twins.salproj")
+        record, kept = self.source.with_name("revised.salrec"), self.source.parent / "kept"
+        self.usage_session(root, record, state, kept)
+        last = [path.read_bytes() for path in paths]
+        second = [first[0], last[1], first[2]]
+        # 저장소는 정확히 판 1의 모든 파일과 판마다 바뀐 파일이다. 이름은 내용의 SHA-256(확장자 없음), 권한은 0600이다.
+        self.assertEqual(self.store_of(kept), self.expected_store(*first, last[1], last[2]))
+        self.assertEqual({path.stat().st_mode & 0o777 for path in kept.iterdir()}, {0o600})
+        self.assertEqual(kept.stat().st_mode & 0o777, 0o700)
+        # 교체 지점의 순번은 left.sal:5:5의 첫째·둘째 통과이며, 단계 실행으로 센 정지 순서와 같다.
+        sequences = [self.sequence_of(order, paths[1], 5, 5, 1), self.sequence_of(order, paths[1], 5, 5, 2)]
+        self.assertEqual(unseal(record)[1], record_payload(
+            paths[0], first, sources=self.twin_sources(first), flags=4 | 16 | self.SEQUENCED, outcome=self.NO_OUTCOME,
+            tail=revision_tail([(1, 1, 1, 5, 5, second), (1, 2, 1, 5, 5, last)], sequences)))
+        head = b'{"version":2,"engine":"mir","input":"empty","events":0,"sources":3,"debugger":false,"replayable":false,' \
+               b'"interrupted":false,'
+        detailed = head + (b'"reloads":[{"task":"1","revision":1,"source":1,"line":5,"column":5,"changed":[1],'
+                           b'"sequence":"%d"},{"task":"1","revision":2,"source":1,"line":5,"column":5,"changed":[2],'
+                           b'"sequence":"%d"}],"sourcesFrom":true}\n' % tuple(sequences))
+        for query in (["--info"], ["--info", "--debug-sources", "1"]):
+            info = self.recorded("replay", record, *query, state=state)
+            self.assertEqual((info.returncode, info.stdout, info.stderr), (0, detailed, b""), query)
+        brief = self.recorded("replay", record, "--info", "--debug-sources", "1", "--summary", state=state)
+        self.assertEqual((brief.returncode, brief.stdout, brief.stderr),
+                         (0, head + b'"reloadCount":2,"sourcesFrom":true}\n', b""))
+        # 재생할 때 디스크는 마지막 판이다. 판 1과 판 2의 파일은 저장소에서 온다.
+        for args in ([], ["--engine", "mir"], ["--source", root / "twins.salproj"]):
+            replayed = self.replays(record, kept, *args, state=state)
+            self.assertEqual((replayed.returncode, replayed.stdout, replayed.stderr), (0, b"2\n2\n20\n200\n", b""), args)
+        traced = self.replays(record, kept, "--trace-result", state=state)
+        self.assertEqual((traced.returncode, traced.stdout, traced.stderr), (0, b"2\n2\n20\n200\n", b"result unit\n"))
+        # 소스 트리가 없어도 저장소에 모든 판이 있으면 같다.
+        hidden = root.with_name("usage hidden")
+        root.rename(hidden)
+        try:
+            replayed = self.replays(record, kept, state=state)
+            self.assertEqual((replayed.returncode, replayed.stdout, replayed.stderr), (0, b"2\n2\n20\n200\n", b""))
+        finally:
+            hidden.rename(root)
+        self.assertEqual([path.read_bytes() for path in paths], last)
+        # 직전 판 CLI는 순번 표지(128)를 모르므로 이 기록을 열지 않는다. --sources-from은 옵션 문법으로 거부한다.
+        if baseline := self.revision_replay_baseline():
+            for query in (["--info"], ["--info", "--debug-sources", "1"], ["--info", "--debug-sources", "1", "--summary"],
+                          [], ["--debug"]):
+                old = self.old(baseline, "replay", record, *query, stdin=b"c\n", state=state)
+                self.assertEqual((old.returncode, old.stdout, old.stderr), (2, b"", self.UNSUPPORTED), query)
+            old = self.old(baseline, "replay", record, "--sources-from", kept, state=state)
+            self.assertEqual((old.returncode, old.stdout), (2, b""))
+            self.assertTrue(old.stderr.startswith(b"salus: invalid or repeated replay option\n"), old.stderr)
+
+    def loop_session(self, app, record, state, commands, kept=None):
+        """반복문 프로그램에서 commands의 마지막 명령으로 ward.step::scale에 멈춘 뒤 n * 2를 n * 10으로 고쳐 리로드한다."""
+        step = app.parent / "ward/step.sal"
+        step.write_text(self.LOOP_STEP)
+        extra = ["--keep-sources", kept] if kept else []
+        with self.live_debugger("--record", record, *extra, program=app, state=state) as (child, prompt):
+            for command in commands[:-1]:
+                prompt(command)
+            self.assertIn(f"[breakpoint] ward.step::scale at {step}:4:5", prompt(commands[-1]))
+            step.write_text(self.LOOP_STEP.replace("n * 2", "n * 10"))
+            self.assertIn("(revision 2)", prompt("reload"))
+            out, err = child.communicate(b"d 1:4\nd 0:5\nc\n", timeout=10)
+        self.assertTrue(err.endswith(b"[program finished]\n"), err)
+        return out
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_revised_replay_applies_a_reload_at_the_recorded_pass_of_a_loop_whatever_the_breakpoints(self):
+        state = self.key_state()
+        seal, unseal = self.aead()
+        root = self.source.parent / "loop"
+        (root / "ward").mkdir(parents=True)
+        app = root / "app.sal"
+        app.write_text(self.LOOP_APP)
+        step = root / "ward/step.sal"
+        step.write_text(self.LOOP_STEP)
+        order = self.site_order(app)
+        kept = self.source.parent / "kept"
+        records = {name: self.source.with_name(f"loop-{name}.salrec") for name in ("second", "configured", "third")}
+        # 둘째 통과(i = 1)에서 리로드한 두 세션은 중단점·조건·적중 횟수·panic on 설정이 달라도 같은 순번을 남긴다.
+        outputs = {
+            "second": self.loop_session(app, records["second"], state, ["b 1:4", "c", "c"], kept),
+            "configured": self.loop_session(app, records["configured"], state,
+                                            ["panic on", "b 0:5 hit 99", "b 1:4 if n == 1", "c"], kept),
+            "third": self.loop_session(app, records["third"], state, ["b 1:4 hit 3", "c"], kept)}
+        self.assertEqual(outputs, {"second": b"0\n2\n20\n30\n", "configured": b"0\n2\n20\n30\n", "third": b"0\n2\n4\n30\n"})
+        plain = {name: unseal(record)[1] for name, record in records.items()}
+        self.assertEqual(plain["configured"], plain["second"])
+        texts = [app.read_bytes(), self.LOOP_STEP.encode()]
+        edited = [texts[0], self.LOOP_STEP.replace("n * 2", "n * 10").encode()]
+        sources = [(b"", sha_hex(texts[0])), (b"ward.step", sha_hex(texts[1]))]
+        passes = {"second": 2, "third": 3}
+        sequence = {name: self.sequence_of(order, step, 4, 5, visit) for name, visit in passes.items()}
+        self.assertNotEqual(sequence["second"], sequence["third"])
+        payload = lambda at: record_payload(app, texts, sources=sources, flags=4 | 16 | self.SEQUENCED,  # noqa: E731
+                                            outcome=self.NO_OUTCOME, tail=revision_tail([(1, 1, 1, 4, 5, edited)], [at]))
+        for name in passes:
+            self.assertEqual(plain[name], payload(sequence[name]), name)
+        self.assertEqual(self.store_of(kept), self.expected_store(*texts, edited[1]))
+        # 재생은 기록한 통과에서 판 2를 적용한다. 디스크는 마지막 판(n * 10)이다.
+        for name, record in records.items():
+            replayed = self.replays(record, kept, state=state)
+            self.assertEqual((replayed.returncode, replayed.stdout, replayed.stderr), (0, outputs[name], b""), name)
+        # 순번만 바꾼 기록은 그 통과에서 적용한다. 위치(태스크·리비전·파일·행·열)가 같으므로 순번이 통과를 구별한다.
+        forged = self.source.with_name("forged.salrec")
+        seal(forged, b"SALREC02", payload(sequence["third"]))
+        replayed = self.replays(forged, kept, state=state)
+        self.assertEqual((replayed.returncode, replayed.stdout, replayed.stderr), (0, outputs["third"], b""))
+        # 그 순번의 정지가 다른 자리이거나 실행이 그 순번에 이르지 못하면 불일치다(종료 코드 2).
+        for at, message in ((sequence["second"] + 1, b"salus: replay reached the stop of recorded revision 2 at a "
+                                                       b"different place than the recording\n"),
+                            (10**9, b"salus: replay ended before reaching the stop of every recorded revision\n")):
+            with self.subTest(sequence=at):
+                seal(forged, b"SALREC02", payload(at))
+                replayed = self.replays(forged, kept, state=state)
+                self.assertEqual((replayed.returncode, replayed.stderr), (2, message))
+                self.assertTrue(b"0\n2\n4\n6\n".startswith(replayed.stdout), replayed.stdout)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_revised_replay_applies_reloads_before_the_start_and_twice_at_one_stop(self):
+        state = self.key_state()
+        _, unseal = self.aead()
+        root = self.usage_twins()
+        app, left, right = (root / "src" / name for name in ("app.sal", "ward/left.sal", "ward/right.sal"))
+        first = [path.read_bytes() for path in (app, left, right)]
+        edited_left, edited_right = first[1].replace(b"n + n", b"n * 10"), first[2].replace(b"n + n", b"n * 100")
+        order = self.site_order(app)
+        # 첫 go 전의 리로드는 순번 0이고, 재생은 디버거 배너 전에 그 판을 적용해 프로그램이 처음부터 판 2로 실행한다.
+        early, early_kept = self.source.with_name("early.salrec"), self.source.parent / "early kept"
+        with self.live_debugger("--record", early, "--keep-sources", early_kept, program=app, state=state) as (child, prompt):
+            left.write_bytes(edited_left)
+            self.assertIn("(revision 2)", prompt("reload"))
+            out, err = child.communicate(b"c\n", timeout=10)
+        self.assertEqual((child.returncode, out), (0, b"10\n2\n20\n4\n"), err)
+        info = json.loads(self.recorded("replay", early, "--info", state=state).stdout)
+        self.assertEqual((info["reloads"], info["sourcesFrom"]), ([{"task": "0", "revision": 1, "source": 0, "line": 0,
+                                                                    "column": 0, "changed": [1], "sequence": "0"}], True))
+        replayed = self.replays(early, early_kept, state=state)
+        self.assertEqual((replayed.returncode, replayed.stdout, replayed.stderr), (0, b"10\n2\n20\n4\n", b""))
+        debugged = self.replays(early, early_kept, "--debug", stdin=b"c\n", state=state)
+        self.assertEqual((debugged.returncode, debugged.stdout), (0, b"10\n2\n20\n4\n"), debugged.stderr)
+        self.assertTrue(debugged.stderr.startswith(b"[recorded reload] revision 2 applied before the program started\n"
+                                                   b"Salus debugger: "), debugged.stderr)
+        self.assertTrue(debugged.stderr.endswith(b"[program finished]\n"), debugged.stderr)
+        # 같은 정지에서 연속 적용한 두 리로드는 같은 순번이고, 재생은 그 정지에서 기록 순서대로 둘 다 적용한다.
+        left.write_bytes(first[1])
+        twice, twice_kept = self.source.with_name("twice.salrec"), self.source.parent / "twice kept"
+        with self.live_debugger("--record", twice, "--keep-sources", twice_kept, program=app, state=state) as (child, prompt):
+            prompt("b 1:5")
+            self.assertIn("[breakpoint] ward.left::twice", prompt("c"))
+            left.write_bytes(edited_left)
+            self.assertIn("(revision 2)", prompt("reload"))
+            right.write_bytes(edited_right)
+            self.assertIn("(revision 3)", prompt("reload"))
+            prompt("d 1:5")
+            out, err = child.communicate(b"c\n", timeout=10)
+        self.assertEqual((child.returncode, out), (0, b"2\n100\n20\n200\n"), err)
+        at = self.sequence_of(order, left, 5, 5)
+        self.assertEqual(unseal(twice)[1], record_payload(
+            app, first, sources=self.twin_sources(first), flags=4 | 16 | self.SEQUENCED, outcome=self.NO_OUTCOME,
+            tail=revision_tail([(1, 1, 1, 5, 5, [first[0], edited_left, first[2]]),
+                                (1, 1, 1, 5, 5, [first[0], edited_left, edited_right])], [at, at])))
+        self.assertEqual(self.store_of(twice_kept), self.expected_store(*first, edited_left, edited_right))
+        replayed = self.replays(twice, twice_kept, state=state)
+        self.assertEqual((replayed.returncode, replayed.stdout, replayed.stderr), (0, b"2\n100\n20\n200\n", b""))
+        debugged = self.replays(twice, twice_kept, "--debug", stdin=b"b 1:5\nc\nd 1:5\nc\n", state=state)
+        self.assertEqual((debugged.returncode, debugged.stdout), (0, b"2\n100\n20\n200\n"), debugged.stderr)
+        notices = re.findall(rb"\[recorded reload\] revision (\d) applied at (.+?) \(task 1\)\n", debugged.stderr)
+        self.assertEqual(notices, [(b"2", f"{left}:5:5".encode()), (b"3", f"{left}:5:5".encode())])
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_revised_replay_applies_two_reloads_before_the_start_and_one_more_while_running(self):
+        state = self.key_state()
+        _, unseal = self.aead()
+        root = self.usage_twins()
+        app, left, right = (root / "src" / name for name in ("app.sal", "ward/left.sal", "ward/right.sal"))
+        first = [path.read_bytes() for path in (app, left, right)]
+        ten, twenty = first[1].replace(b"n + n", b"n * 10"), first[1].replace(b"n + n", b"n * 20")
+        hundred = first[2].replace(b"n + n", b"n * 100")
+        at = self.sequence_of(self.site_order(app), left, 5, 5)
+        # 첫 go 전의 리로드 두 번은 둘 다 순번 0이고 프레임 리비전은 교체 직전 판(1, 2)이다. 그 뒤 실행 중 정지에서 한 번 더
+        # 적용할 수 있다. 기록은 저장되고, 재생은 두 판을 배너 전에 기록 순서대로 적용한다.
+        cases = {"early": (False, b"20\n2\n40\n4\n"), "mixed": (True, b"20\n100\n40\n200\n")}
+        for name, (running, expected) in cases.items():
+            with self.subTest(name):
+                left.write_bytes(first[1])
+                right.write_bytes(first[2])
+                record, kept = self.source.with_name(f"{name}.salrec"), self.source.parent / f"{name} kept"
+                with self.live_debugger("--record", record, "--keep-sources", kept, program=app,
+                                        state=state) as (child, prompt):
+                    left.write_bytes(ten)
+                    self.assertIn("(revision 2)", prompt("reload"))
+                    left.write_bytes(twenty)
+                    self.assertIn("(revision 3)", prompt("reload"))
+                    if running:
+                        prompt("b 1:5")
+                        self.assertIn(f"[breakpoint] ward.left::twice at {left}:5:5 (task 1,", prompt("c"))
+                        right.write_bytes(hundred)
+                        self.assertIn("(revision 4)", prompt("reload"))
+                        prompt("d 1:5")
+                    out, err = child.communicate(b"c\n", timeout=10)
+                self.assertEqual((child.returncode, out), (0, expected), err)
+                self.assertTrue(err.endswith(b"[program finished]\n"), err)
+                markers = [(0, 1, 0, 0, 0, [first[0], ten, first[2]]), (0, 2, 0, 0, 0, [first[0], twenty, first[2]])]
+                sequences = [0, 0]
+                if running:
+                    markers.append((1, 3, 1, 5, 5, [first[0], twenty, hundred]))
+                    sequences.append(at)
+                self.assertEqual(unseal(record)[1], record_payload(
+                    app, first, sources=self.twin_sources(first), flags=4 | 16 | self.SEQUENCED, outcome=self.NO_OUTCOME,
+                    tail=revision_tail(markers, sequences)))
+                info = json.loads(self.recorded("replay", record, "--info", state=state).stdout)
+                self.assertEqual([(m["task"], m["revision"], m["line"], m["changed"], m["sequence"]) for m in info["reloads"]],
+                                 [("0", 1, 0, [1], "0"), ("0", 2, 0, [1], "0")] + ([("1", 3, 5, [2], str(at))] if running else []))
+                self.assertTrue(info["sourcesFrom"])
+                self.assertEqual(self.store_of(kept), self.expected_store(*first, ten, twenty, *([hundred] if running else [])))
+                # 재생할 때 디스크는 마지막 판이다. 판 1과 판 2의 left.sal은 저장소에서 온다.
+                replayed = self.replays(record, kept, state=state)
+                self.assertEqual((replayed.returncode, replayed.stdout, replayed.stderr), (0, expected, b""))
+                debugged = self.replays(record, kept, "--debug", stdin=b"c\n", state=state)
+                self.assertEqual((debugged.returncode, debugged.stdout), (0, expected), debugged.stderr)
+                self.assertTrue(debugged.stderr.startswith(
+                    b"[recorded reload] revision 2 applied before the program started\n"
+                    b"[recorded reload] revision 3 applied before the program started\nSalus debugger: "), debugged.stderr)
+                applied = re.findall(rb"\[recorded reload\] revision (\d) applied at (.+?) \(task 1\)\n", debugged.stderr)
+                self.assertEqual(applied, [(b"4", f"{left}:5:5".encode())] if running else [])
+                self.assertTrue(debugged.stderr.endswith(b"[program finished]\n"), debugged.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_revised_replay_reproduces_a_reload_at_a_panic_stop_and_the_recorded_panic(self):
+        state = self.key_state()
+        app = self.linked_tree(self.source.parent / "linked")
+        base, right = app.parent / "ward/base.sal", app.parent / "ward/right.sal"
+        original = base.read_bytes()
+        fixture = self.source.with_name("input.txt")
+        fixture.write_bytes(b"synthetic\n")  # 길이 9: right::dose(0)이 right.sal:4:21에서 0으로 나눈다.
+        expected = self.recorded("run", "--engine", "mir", "--input", fixture, app, state=state)
+        self.assertEqual((expected.returncode, expected.stdout), (1, b"read 9\n40\n"))
+        record, kept = self.source.with_name("panic.salrec"), self.source.parent / "kept"
+        with self.live_debugger("--record", record, "--keep-sources", kept, "--input", fixture, program=app,
+                                state=state) as (child, prompt):
+            prompt("panic on")
+            self.assertIn(f"[panic] [E_RUNTIME] division ward.right::dose at {right}:4:21", prompt("c"))
+            base.write_bytes(original.replace(b"n * 2", b"n * 3"))
+            self.assertIn("(revision 2)", prompt("reload"))
+            out, err = child.communicate(b"c\n", timeout=10)
+        self.assertEqual((child.returncode, out), (1, b"read 9\n40\n"), err)
+        self.assertTrue(err.endswith(expected.stderr.splitlines(keepends=True)[-1]), err)
+        info = json.loads(self.recorded("replay", record, "--info", state=state).stdout)
+        self.assertEqual([(m["task"], m["source"], m["line"], m["column"], m["changed"]) for m in info["reloads"]],
+                         [("1", 3, 4, 21, [2])])
+        # 패닉 정지의 순번에서 판 2를 적용한 뒤 기록한 패닉으로 끝난다: 원래 진단과 종료 코드 1이다.
+        for args in ([], ["--debug"]):
+            replayed = self.replays(record, kept, "--input", fixture, *args, stdin=b"c\n", state=state)
+            self.assertEqual((replayed.returncode, replayed.stdout), (1, b"read 9\n40\n"), (args, replayed.stderr))
+            if not args:
+                self.assertEqual(replayed.stderr, expected.stderr)
+            else:
+                self.assertIn(f"[recorded reload] revision 2 applied at {right}:4:21 (task 1)".encode(), replayed.stderr)
+                self.assertTrue(replayed.stderr.endswith(expected.stderr.splitlines(keepends=True)[-1]))
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_revised_replay_follows_tasks_channels_cpu_jobs_and_input(self):
+        state = self.key_state()
+        root = self.source.parent
+        tiles = root / "work/tiles.sal"
+        tiles.parent.mkdir()
+        tiles.write_text(
+            "module work.tiles;\nexport fn tile_total(tile: [i32; 4]) -> i32 {\n    var total: i32 = 0;\n"
+            "    for value in tile {\n        total += value;\n    }\n    total\n}\n"
+            "export fn adjust(n: i32) -> i32 {\n    n + 1\n}\n"
+            "export async fn deliver(replies: Channel<i32>) {\n    time::sleep_until(2).await;\n"
+            "    replies.send(5).await;\n}\n")
+        self.write("module app;\nimport work.tiles;\nexport async fn main() {\n    let replies = channel::bounded(1);\n"
+                   "    task::scope(async |s| {\n        s.spawn(tiles::deliver(replies));\n"
+                   "        s.spawn_parallel(tiles::tile_total([1, 2, 3, 4]), task::Priority::Low);\n"
+                   "        s.spawn_parallel(tiles::tile_total([10, 20, 30, 40]), task::Priority::High);\n"
+                   "        let offset = replies.recv().await;\n        let first = s.join_next().await;\n"
+                   "        let second = s.join_next().await;\n"
+                   '        io::println(f"tiles {first}, {second}, adjusted {tiles::adjust(first + second + offset)}");\n'
+                   "    }).await;\n}\n")
+        original = tiles.read_bytes()
+        record, kept = self.source.with_name("jobs.salrec"), root / "kept"
+        # CPU 잡(태스크 4)의 여섯째 반복에서 멈춰 adjust를 고친다. 순번은 모든 태스크의 정지를 합산해 센다.
+        with self.live_debugger("--record", record, "--keep-sources", kept, state=state) as (child, prompt):
+            prompt("b 1:5 hit 6")
+            self.assertIn(f"[breakpoint] work.tiles::tile_total at {tiles}:5:9 (task 4,", prompt("c"))
+            tiles.write_bytes(original.replace(b"n + 1\n", b"n + 1000\n"))
+            self.assertIn("(revision 2)", prompt("reload"))
+            out, err = child.communicate(b"d 1:5\nc\n", timeout=10)
+        self.assertEqual((child.returncode, out), (0, b"tiles 10, 100, adjusted 1115\n"), err)
+        info = json.loads(self.recorded("replay", record, "--info", state=state).stdout)
+        self.assertEqual((info["events"] > 0, info["reloads"][0]["task"], info["sourcesFrom"]), (True, "4", True))
+        replayed = self.replays(record, kept, "--trace-tasks", state=state)
+        self.assertEqual((replayed.returncode, replayed.stdout), (0, b"tiles 10, 100, adjusted 1115\n"), replayed.stderr)
+        debugged = self.replays(record, kept, "--debug", stdin=b"c\n", state=state)
+        self.assertEqual((debugged.returncode, debugged.stdout), (0, b"tiles 10, 100, adjusted 1115\n"), debugged.stderr)
+        self.assertIn(f"[recorded reload] revision 2 applied at {tiles}:5:9 (task 4)\n".encode(), debugged.stderr)
+        # 입력을 소비하는 프로그램: base::scale에서 멈춰 고친다. 외부 입력(--input)과 포함한 입력(--embed-input) 모두다.
+        app = self.linked_tree(root / "linked")
+        base = app.parent / "ward/base.sal"
+        first = base.read_bytes()
+        fixture = root / "consumed.txt"
+        fixture.write_bytes(b"synthetic-long\nunused tail")
+        for embed in (False, True):
+            with self.subTest(embed=embed):
+                base.write_bytes(first)
+                record, kept = root / f"input-{embed}.salrec", root / f"input kept {embed}"
+                extra = ["--embed-input"] if embed else []
+                with self.live_debugger("--record", record, "--keep-sources", kept, *extra, "--input", fixture,
+                                        program=app, state=state) as (child, prompt):
+                    prompt("b 2:3")
+                    self.assertIn(f"[breakpoint] ward.base::scale at {base}:3:5", prompt("c"))
+                    base.write_bytes(first.replace(b"n * 2", b"n * 3"))
+                    self.assertIn("(revision 2)", prompt("reload"))
+                    out, err = child.communicate(b"d 2:3\nc\n", timeout=10)
+                self.assertEqual((child.returncode, out), (0, b"read 14\n20\n60\n"), err)
+                inputs = [] if embed else ["--input", fixture]
+                replayed = self.replays(record, kept, *inputs, "--trace-result", state=state)
+                self.assertEqual((replayed.returncode, replayed.stdout, replayed.stderr),
+                                 (0, b"read 14\n20\n60\n", b"audit:read 14\nresult i32:14\n"))
+                # 소비한 입력이 다르면 효과 전에 거부한다(포함한 입력은 기록이 정하므로 --input 없이 다시 묻지 않는다).
+                if not embed:
+                    other = root / "other.txt"
+                    other.write_bytes(b"synthetic-lone\n")
+                    refused = self.replays(record, kept, "--input", other, state=state)
+                    self.assertEqual((refused.returncode, refused.stdout, refused.stderr),
+                                     (2, b"", b"salus: replay input has changed\n"))
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_revised_replay_tells_two_modules_with_the_same_names_and_positions_apart(self):
+        state = self.key_state()
+        seal, unseal = self.aead()
+        app = self.linked_tree(self.source.parent / "linked")
+        texts, _ = linked_sources(app.parent)
+        left, right = app.parent / "ward/left.sal", app.parent / "ward/right.sal"
+        fixture = self.source.with_name("input.txt")
+        fixture.write_bytes(b"synthetic-long\n")
+        record, kept = self.source.with_name("twins.salrec"), self.source.parent / "kept"
+        # 두 모듈의 dose는 이름·행·열이 같다. 오른쪽(3번 파일)에서 멈춰 오른쪽을 고친다.
+        with self.live_debugger("--record", record, "--keep-sources", kept, "--embed-input", "--input", fixture,
+                                program=app, state=state) as (child, prompt):
+            prompt("b 3:4")
+            self.assertIn(f"[breakpoint] ward.right::dose at {right}:4:5", prompt("c"))
+            right.write_bytes(texts[3].replace(b"100 / n", b"300 / n"))
+            self.assertIn("(revision 2)", prompt("reload"))
+            out, err = child.communicate(b"d 3:4\nc\n", timeout=10)
+        self.assertEqual((child.returncode, out), (0, b"read 14\n20\n40\n"), err)
+        plain = unseal(record)[1]
+        info = json.loads(self.recorded("replay", record, "--info", state=state).stdout)
+        (point,) = info["reloads"]
+        self.assertEqual((point["source"], point["line"], point["column"], point["changed"]), (3, 4, 5, [3]))
+        replayed = self.replays(record, kept, state=state)
+        self.assertEqual((replayed.returncode, replayed.stdout), (0, b"read 14\n20\n40\n"), replayed.stderr)
+        # 같은 순번·행·열에 파일 번호만 왼쪽(1번)으로 바꾼 기록은 그 정지와 맞지 않는다.
+        marker = struct.pack("<QIIII", 1, 1, 3, 4, 5) + struct.pack("<Q", int(point["sequence"]))
+        self.assertEqual(plain.count(marker), 1)
+        seal(record, b"SALREC02", plain.replace(marker, struct.pack("<QIIII", 1, 1, 1, 4, 5) + marker[24:]))
+        self.assertEqual(json.loads(self.recorded("replay", record, "--info", state=state).stdout)["reloads"][0]["source"], 1)
+        diverged = self.replays(record, kept, state=state)
+        self.assertEqual((diverged.returncode, diverged.stderr),
+                         (2, b"audit:read 14\nsalus: replay reached the stop of recorded revision 2 at a different place "
+                             b"than the recording\n"))
+        self.assertEqual(diverged.stdout, b"read 14\n20\n")
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_revised_replay_refuses_before_effects(self):
+        state = self.key_state()
+        seal, unseal = self.aead()
+        root = self.usage_twins()
+        app, left, right = (root / "src" / name for name in ("app.sal", "ward/left.sal", "ward/right.sal"))
+        first = [path.read_bytes() for path in (app, left, right)]
+        record, kept = self.source.with_name("revised.salrec"), self.source.parent / "kept"
+        self.usage_session(root, record, state, kept)
+        last = [path.read_bytes() for path in (app, left, right)]
+        sealed, store = record.read_bytes(), self.store_of(kept)
+
+        def refused(target, message, *args, directory=kept, where=state):
+            result = self.recorded("replay", target, "--sources-from", directory, *args, stdin=b"c\n", state=where)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (2, b"", b"salus: " + message + b"\n"), args)
+        # 저장소에 판 1의 left.sal이 없다(디스크는 마지막 판). 판 번호와 FILE_ID만 말한다.
+        partial = self.source.parent / "partial"
+        partial.mkdir()
+        for name, data in store.items():
+            if name != sha_hex(first[1]).decode():
+                (partial / name).write_bytes(data)
+        refused(record, b"replay source for revision 1, file 1 is neither at its path nor in the --sources-from directory",
+                directory=partial)
+        # 판 3의 right.sal은 디스크에 있으면 저장소에 없어도 된다. 디스크까지 바뀌면 그 판의 FILE_ID로 거부한다.
+        (partial / sha_hex(first[1]).decode()).write_bytes(first[1])
+        (partial / sha_hex(last[2]).decode()).unlink()
+        self.assertEqual(self.replays(record, partial, state=state).returncode, 0)
+        right.write_bytes(last[2] + b"// later\n")
+        refused(record, b"replay source for revision 3, file 2 is neither at its path nor in the --sources-from directory",
+                directory=partial)
+        right.write_bytes(last[2])
+        # 저장소 파일을 바꾸면(이름과 내용의 해시가 다르면) 거부한다.
+        tampered = self.source.parent / "tampered"
+        shutil.copytree(kept, tampered)
+        (tampered / sha_hex(first[1]).decode()).write_bytes(first[1].replace(b"n + n", b"n - n"))
+        refused(record, b"replay source for revision 1, file 1 in the --sources-from directory does not match the recording",
+                directory=tampered)
+        refused(record, b"--sources-from must name a directory", directory=self.source.parent / "missing")
+        # 다른 키, AST 엔진, 편집기 재생
+        other = self.source.parent / "other state"
+        (other / "salus").mkdir(parents=True, mode=0o700)
+        (other / "salus/record.key").write_bytes(bytes(32))
+        (other / "salus/record.key").chmod(0o600)
+        refused(record, b"recording authentication failed", where=other)
+        refused(record, b"a reloaded recording replays only with the MIR engine", "--engine", "ast")
+        channel = self.editor("replay", record, "--sources-from", kept, "--debug", "--editor", state=state)
+        self.assertEqual(channel.wait(), (2, b"", b"salus: replay --debug --editor cannot replay a reloaded recording yet; "
+                                                  b"use replay --debug in a terminal\n"))
+        self.assertIsNone(channel.next())
+        # 중단 기록(리로드 뒤 q), 순번 없는 여러 판 기록(직전 판 CLI가 쓴 모양), 여러 판이 아닌 기록
+        stopped = self.source.with_name("stopped.salrec")
+        left.write_bytes(first[1])
+        with self.live_debugger("--record", stopped, program=app, state=state) as (child, prompt):
+            prompt("b 1:5")
+            prompt("c")
+            left.write_bytes(last[1])
+            self.assertIn("(revision 2)", prompt("reload"))
+            child.communicate(b"q\n", timeout=10)
+        refused(stopped, b"an interrupted recording cannot be replayed, even with --sources-from")
+        plain = unseal(record)[1]
+        unsequenced = self.source.with_name("unsequenced.salrec")
+        seal(unsequenced, b"SALREC02", record_payload(
+            app, first, sources=self.twin_sources(first), flags=4 | 16, outcome=self.NO_OUTCOME,
+            tail=revision_tail([(1, 1, 1, 5, 5, [first[0], last[1], first[2]]), (1, 2, 1, 5, 5, last)])))
+        refused(unsequenced, b"this recording does not number the stops of its reloads; record the session again with "
+                             b"this salus to replay it with --sources-from")
+        for name, args in (("plain", ["debug", "--record"]), ("run", ["run", "--engine", "mir", "--record"])):
+            target = self.source.with_name(f"{name}.salrec")
+            done = self.recorded(*args, target, app, stdin=b"c\n", state=state)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            refused(target, b"--sources-from requires a recording of a linked debug session that reloaded function bodies")
+        self.write("module solo;\nfn main() {\n    io::println(1);\n}\n")
+        solo = self.source.with_name("solo.salrec")
+        with self.live_debugger("--record", solo, state=state) as (child, prompt):
+            self.write("module solo;\nfn main() {\n    io::println(2);\n}\n")
+            self.assertIn("(revision 2)", prompt("reload"))
+            child.communicate(b"c\n", timeout=10)
+        refused(solo, b"--sources-from requires a recording of a linked debug session that reloaded function bodies")
+        # --sources-from 없이 순번 없는 기록·중단 기록을 재생하면 이전 판과 같은 문구다. --info와 함께 쓰면 사용법 오류다.
+        for target in (stopped, unsequenced, solo):
+            again = self.recorded("replay", target, state=state)
+            self.assertEqual((again.returncode, again.stdout, again.stderr), (2, b"", self.INTERRUPTED))
+        mixed = self.recorded("replay", record, "--info", "--sources-from", kept, state=state)
+        self.assertEqual((mixed.returncode, mixed.stdout), (2, b""))
+        self.assertTrue(mixed.stderr.startswith(b"salus: invalid or repeated replay option\n"), mixed.stderr)
+        self.assertEqual((record.read_bytes(), self.store_of(kept)), (sealed, store))
+        self.assertEqual(plain, unseal(record)[1])
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_revised_replay_rebuilds_every_revision_before_it_reads_the_program_input(self):
+        state = self.key_state()
+        seal, unseal = self.aead()
+        root = self.source.parent
+        app = self.linked_tree(root / "linked")
+        texts, sources = linked_sources(app.parent)
+        left, base = app.parent / "ward/left.sal", app.parent / "ward/base.sal"
+        edited = [*texts[:2], texts[2].replace(b"n * 2", b"n * 3"), texts[3]]
+        fixture = root / "consumed.txt"
+        data = b"synthetic-long\nunused tail"
+        fixture.write_bytes(data)
+        record, kept = root / "input.salrec", root / "kept"
+        with self.live_debugger("--record", record, "--keep-sources", kept, "--input", fixture, program=app,
+                                state=state) as (child, prompt):
+            prompt("b 2:3")
+            self.assertIn(f"[breakpoint] ward.base::scale at {base}:3:5", prompt("c"))
+            base.write_bytes(edited[2])
+            self.assertIn("(revision 2)", prompt("reload"))
+            out, err = child.communicate(b"d 2:3\nc\n", timeout=10)
+        self.assertEqual((child.returncode, out), (0, b"read 14\n20\n60\n"), err)
+        plain = unseal(record)[1]
+        (point,) = json.loads(self.recorded("replay", record, "--info", state=state).stdout)["reloads"]
+        at = int(point["sequence"])
+        tail = revision_tail([(1, 1, 2, 3, 5, edited)], [at])
+        self.assertTrue(plain.endswith(tail))
+
+        def piped(target, directory, *args):
+            """--input /dev/stdin으로 파이프의 바이트를 공급한 재생과, 끝난 뒤 그 파이프에 남은 바이트다."""
+            reader, writer = os.pipe()
+            with os.fdopen(reader, "rb") as source:
+                with os.fdopen(writer, "wb") as sink:
+                    sink.write(data)
+                run = subprocess.run([str(BINARY), "replay", target, "--sources-from", directory, "--input", "/dev/stdin",
+                                      *args], stdin=source, capture_output=True, timeout=12,
+                                     env=dict(os.environ, XDG_STATE_HOME=str(state)))
+                return run, source.read()
+        # 기준: 재구성할 수 있는 기록은 파이프에서 소비한 바이트(앞의 15바이트)를 읽는다.
+        run, rest = piped(record, kept)
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"read 14\n20\n60\n", b"audit:read 14\n"))
+        self.assertTrue(b"unused tail".endswith(rest), rest)
+
+        def forged(name, revision_one, revision_two, directory):
+            """판 1과 판 2의 원문만 바꾼 여러 판 기록이다. 저장소에는 원래 저장소의 파일과 두 판의 파일을 둔다."""
+            shutil.copytree(kept, directory)
+            for text in (*revision_one, *revision_two):
+                (directory / sha_hex(text).decode()).write_bytes(text)
+            target = root / f"{name}.salrec"
+            names = [name for name, _ in sources]
+            seal(target, b"SALREC02", record_payload(
+                app, revision_one, b"synthetic-long\n", sources=list(zip(names, map(sha_hex, revision_one))),
+                flags=4 | 16 | self.SEQUENCED, outcome=struct.pack("<Bi", 1, 14),
+                tail=revision_tail([(1, 1, 2, 3, 5, revision_two)], [at])))
+            return target
+        # 판 2를 다시 만들지 못하면(문법 오류, 검사 실패) 판 2 이후와 같은 문구로 종료 코드 2이고, 외부 입력을 읽기 전이다.
+        # 판 1의 파싱·연결·검사·로워링 실패도 같은 형식·종료 코드 2다(이전에는 일반 컴파일 진단과 종료 코드 1이었다).
+        typed = [texts[0], texts[1].replace(b"100 / n", b"100 / n + true"), *texts[2:]]
+        unparsed = [texts[0], texts[1].replace(b"100 / n", b"100 /"), *texts[2:]]
+        cases = {
+            "syntax-2": (texts, [*texts[:2], texts[2].replace(b"n * 2", b"n *"), texts[3]], 2, b"E_SYNTAX"),
+            "type-2": (texts, [*texts[:2], texts[2].replace(b"n * 2", b"n * 2 + true"), texts[3]], 2, b"E_TYPE"),
+            "type-1": (typed, [*typed[:2], edited[2], typed[3]], 1, b"E_TYPE"),
+            "syntax-1": (unparsed, [*unparsed[:2], edited[2], unparsed[3]], 1, b"E_SYNTAX")}
+        for name, (one, two, revision, code) in cases.items():
+            target = forged(name, one, two, root / f"{name} kept")
+            message = b"salus: recorded revision %d cannot be rebuilt: its sources failed checking [%s]\n" % (revision, code)
+            for args in ([], ["--debug"]):
+                with self.subTest(name, args=args):
+                    run, rest = piped(target, root / f"{name} kept", *args)
+                    self.assertEqual((run.returncode, run.stdout, run.stderr, rest), (2, b"", message, data))
+        # --sources-from 없는 재생은 이전과 같다: 리로드 없는 기록의 소스가 검사에 실패하면 일반 진단과 종료 코드 1이고
+        # (같은 소스의 run --engine mir와 같다), 파싱에 실패하면 replay source has changed(종료 코드 2)다.
+        baseline = self.revision_replay_baseline()
+        base.write_bytes(texts[2])
+        for name, one, expected in (("plain-type", typed, None), ("plain-syntax", unparsed, b"salus: replay source has changed\n")):
+            with self.subTest(name):
+                left.write_bytes(one[1])
+                target = root / f"{name}.salrec"
+                names = [name for name, _ in sources]
+                seal(target, b"SALREC02", record_payload(app, one, sources=list(zip(names, map(sha_hex, one))), flags=4))
+                again = self.recorded("replay", target, state=state)
+                if expected is None:
+                    direct = self.recorded("run", "--engine", "mir", app, state=state)
+                    self.assertEqual(direct.returncode, 1, direct.stderr)
+                    self.assertIn(b"[E_TYPE]", direct.stderr)
+                    self.assertEqual((again.returncode, again.stdout, again.stderr), (1, b"", direct.stderr))
+                else:
+                    self.assertEqual((again.returncode, again.stdout, again.stderr), (2, b"", expected))
+                if baseline:
+                    old = self.old(baseline, "replay", target, state=state)
+                    self.assertEqual((old.returncode, old.stdout, old.stderr), (again.returncode, b"", again.stderr))
+        left.write_bytes(texts[1])
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_revised_replay_does_not_wait_on_special_files_at_the_usual_paths(self):
+        state = self.key_state()
+        root = self.usage_twins()
+        app, left, right = (root / "src" / name for name in ("app.sal", "ward/left.sal", "ward/right.sal"))
+        record, kept = self.source.with_name("revised.salrec"), self.source.parent / "kept"
+        self.usage_session(root, record, state, kept)
+        saved = {path: path.read_bytes() for path in (app, left, right)}
+        # 일반 경로에 작성자 없는 FIFO(시작 소스와 가져온 모듈)나 디렉터리가 있으면 기다리지 않고 저장소에서 읽는다.
+        for path in (app, left):
+            path.unlink()
+            os.mkfifo(path)
+        right.unlink()
+        right.mkdir()
+        try:
+            for args in ([], ["--debug"]):
+                with self.subTest(args=args):
+                    replayed = subprocess.run([str(BINARY), "replay", record, "--sources-from", kept, *args], input=b"c\n",
+                                              capture_output=True, timeout=5, env=dict(os.environ, XDG_STATE_HOME=str(state)))
+                    self.assertEqual((replayed.returncode, replayed.stdout), (0, b"2\n2\n20\n200\n"), replayed.stderr)
+                    if not args:
+                        self.assertEqual(replayed.stderr, b"")
+        finally:
+            right.rmdir()
+            for path, data in saved.items():
+                path.unlink(missing_ok=True)
+                path.write_bytes(data)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_revised_replay_stops_before_reading_an_import_beyond_the_recorded_files(self):
+        state = self.key_state()
+        seal, _ = self.aead()
+        root = self.source.parent
+        app = self.linked_tree(root / "linked")
+        texts, sources = linked_sources(app.parent)
+        # 인증된 기록의 소스 표가 판 1 원문의 import보다 하나 적다(ward.right가 없다). 로더가 표 밖의 파일을 요구하는 순간
+        # 불일치가 정해지므로, 그 경로(작성자 없는 FIFO)를 읽지 않고 제한 시간 안에 판 2 이후와 같은 형식으로 끝난다.
+        short = texts[:3]
+        edited = [*short[:2], short[2].replace(b"n * 2", b"n * 3")]
+        record = root / "short.salrec"
+        seal(record, b"SALREC02", record_payload(
+            app, short, sources=sources[:3], flags=4 | 16 | self.SEQUENCED, outcome=struct.pack("<Bi", 1, 14),
+            tail=revision_tail([(1, 1, 2, 3, 5, edited)], [1])))
+        info = json.loads(self.recorded("replay", record, "--info", state=state).stdout)
+        self.assertEqual((info["sources"], info["sourcesFrom"]), (3, True))
+        right = app.parent / "ward/right.sal"
+        right.unlink()
+        os.mkfifo(right)
+        kept = root / "kept"
+        kept.mkdir()
+        for args in ([], ["--debug"]):
+            with self.subTest(args=args):
+                run = subprocess.run([str(BINARY), "replay", record, "--sources-from", kept, *args], input=b"c\n",
+                                     capture_output=True, timeout=5, env=dict(os.environ, XDG_STATE_HOME=str(state)))
+                self.assertEqual((run.returncode, run.stdout, run.stderr),
+                                 (2, b"", b"salus: recorded revision 1 cannot be rebuilt: the loader read a different set "
+                                          b"of files\n"))
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_revised_replay_rebinds_breakpoints_for_each_revision_applied_at_one_stop(self):
+        state = self.key_state()
+        root = self.usage_twins()
+        app, right = root / "src/app.sal", root / "src/ward/right.sal"
+        original = right.read_bytes()
+        # 같은 정지(left.sal:5의 첫 통과)에서 판 2가 right.sal 5행(중단점 자리)을 비우고 판 3이 판 1의 바이트로 되돌린다.
+        emptied = original.replace(b"    let k: i32 = n + n;\n    k\n", b"    n + n\n\n")
+        self.assertNotEqual(emptied, original)
+        record, kept = self.source.with_name("rebind.salrec"), self.source.parent / "kept"
+        with self.live_debugger("--record", record, "--keep-sources", kept, program=app, state=state) as (child, prompt):
+            log = prompt("b 1:5") + prompt("b 2:5") + prompt("c")
+            right.write_bytes(emptied)
+            log += prompt("reload")
+            right.write_bytes(original)
+            log += prompt("reload")
+            out, err = child.communicate(b"c\nc\nc\nc\n", timeout=10)
+        self.assertEqual((child.returncode, out), (0, b"2\n2\n4\n4\n"), err)
+        warning = rb"breakpoint on (.+?): line has no executable statement\n"
+        recorded = re.findall(warning + rb"|\(revision (\d)\)", log.encode() + err)
+        self.assertEqual([revision for _, revision in recorded], [b"", b"2", b"3"], recorded)
+        # 같은 중단점으로 재생하면 판마다 그 판 기준으로 다시 걸어, 기록 세션과 같은 경고가 같은 순서로 나온다.
+        replayed = self.replays(record, kept, "--debug", stdin=b"b 1:5\nb 2:5\nc\nc\nc\nc\nc\n", state=state)
+        self.assertEqual((replayed.returncode, replayed.stdout), (0, b"2\n2\n4\n4\n"), replayed.stderr)
+        self.assertEqual(re.findall(warning + rb"|\[recorded reload\] revision (\d) applied", replayed.stderr), recorded)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_revised_replay_under_the_debugger_shows_each_revision_and_applies_the_recorded_reloads(self):
+        state = self.key_state()
+        root = self.usage_twins()
+        app, left = root / "src/app.sal", root / "src/ward/left.sal"
+        record, kept = self.source.with_name("revised.salrec"), self.source.parent / "kept"
+        self.usage_session(root, record, state, kept)
+        debugged = self.replays(record, kept, "--debug", stdin=b"b 1:5\nc\nbt\nlocals\nc\nlocals\nbt\nreload\nc\n",
+                                state=state)
+        self.assertEqual((debugged.returncode, debugged.stdout), (0, b"2\n2\n20\n200\n"), debugged.stderr)
+        err = debugged.stderr.decode()
+        notice = f"[recorded reload] revision {{}} applied at {left}:5:5 (task 1)\n"
+        # 첫 정지는 판 1의 프레임이다. 계속하면 기록한 순번에서 판 2를 적용하고 알린다. 둘째 정지는 판 2로 시작한 호출이며
+        # 호출자 main은 판 1의 프레임이다. 사용자의 reload는 읽기 전용 재생의 문구로 거부하고, 판 3은 그 정지의 순번에서 적용한다.
+        expected = [f"[breakpoint] ward.left::twice at {left}:5:5 (task 1, frame 2)",
+                    "  n: i32 = 1\n  k: i32 = 2\n", notice.format(2),
+                    "  n: i32 = 2\n  k: i32 = 20\n", f"#1 main at {app}:7:5 (frame 1, revision 1)",
+                    "this replay debugs the recorded linked files as a fixed, read-only snapshot and cannot reload",
+                    notice.format(3), "[program finished]\n"]
+        position = 0
+        for piece in expected:
+            found = err.find(piece, position)
+            self.assertGreaterEqual(found, 0, (piece, err))
+            position = found + len(piece)
+        self.assertTrue(err.endswith("[program finished]\n"), err)
+        # q는 대조 없이 종료 코드 0이다. 기록과 저장소는 그대로다.
+        quit = self.replays(record, kept, "--debug", stdin=b"b 1:5\nc\nq\n", state=state)
+        self.assertEqual((quit.returncode, quit.stdout), (0, b""), quit.stderr)
+        self.assertTrue(quit.stderr.endswith(b"[session ended; program stopped]\n"), quit.stderr)
+        self.assertNotIn(b"[recorded reload]", quit.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_debug_keep_sources_stores_each_revision_and_checks_the_directory_before_effects(self):
+        state = self.key_state()
+        _, unseal = self.aead()
+        root = self.usage_twins()
+        app, left, right = (root / "src" / name for name in ("app.sal", "ward/left.sal", "ward/right.sal"))
+        first = [path.read_bytes() for path in (app, left, right)]
+        # 같은 바이트와 실패한 reload는 판을 만들지 않으므로 저장소에는 판 1만 있고, 기록은 리로드 없는 완주 기록이다.
+        record, kept = self.source.with_name("unchanged.salrec"), self.source.parent / "kept"
+        with self.live_debugger("--record", record, "--keep-sources", kept, program=app, state=state) as (child, prompt):
+            prompt("b 1:5")
+            prompt("c")
+            self.assertIn("source is unchanged", prompt("reload"))
+            right.write_bytes(first[2].replace(b"n + n;", b"n +;"))
+            self.assertIn("[E_SYNTAX]", prompt("reload"))
+            right.write_bytes(first[2])
+            out, err = child.communicate(b"d 1:5\nc\n", timeout=10)
+        self.assertEqual((child.returncode, out), (0, b"2\n2\n4\n4\n"), err)
+        self.assertEqual(self.store_of(kept), self.expected_store(*first))
+        self.assertEqual(unseal(record)[1], record_payload(app, first, sources=self.twin_sources(first), flags=4,
+                                                           outcome=self.NO_OUTCOME))
+        # 이미 있는 같은 내용의 파일은 통과하고, 저장소는 늘 판 1의 모든 파일을 다시 확인한다.
+        again = self.source.with_name("again.salrec")
+        done = self.recorded("debug", "--record", again, "--keep-sources", kept, app, stdin=b"c\n", state=state)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.store_of(kept), self.expected_store(*first))
+        # 디렉터리 검사는 효과·키 준비 전이다. 실패하면 배너·출력·기록·키가 없다.
+        fresh = self.source.parent / "fresh state"
+        target = self.source.parent / "target"
+        target.mkdir()
+        link = self.source.parent / "link"
+        link.symlink_to(target)
+        plain_file = self.source.parent / "plain"
+        plain_file.write_bytes(b"x")
+        for directory, message in ((link, b"--keep-sources must name a directory that is not a symbolic link"),
+                                   (plain_file, b"--keep-sources must name a directory that is not a symbolic link"),
+                                   (self.source.parent / "absent/kept", b"cannot create the --keep-sources directory")):
+            with self.subTest(directory=directory.name):
+                out = self.source.with_name("refused.salrec")
+                result = self.recorded("debug", "--record", out, "--keep-sources", directory, app, stdin=b"c\n", state=fresh)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (2, b"", b"salus: " + message + b"\n"))
+                self.assertFalse(out.exists() or fresh.exists())
+        self.assertEqual(list(target.iterdir()), [])
+        # 기록 목적지가 이미 있으면 저장소 디렉터리도 만들지 않는다.
+        unused = self.source.parent / "unused"
+        result = self.recorded("debug", "--record", record, "--keep-sources", unused, app, stdin=b"c\n", state=state)
+        self.assertEqual((result.returncode, result.stderr), (2, b"salus: recording already exists; choose a new filename\n"))
+        self.assertFalse(unused.exists())
+        # 실행 중 쓰지 못하면 리로드·실행은 그대로이고, 세션 끝에 기록을 게시한 뒤 종료 코드 2로 알린다.
+        stuck, stuck_kept = self.source.with_name("stuck.salrec"), self.source.parent / "stuck"
+        with self.live_debugger("--record", stuck, "--keep-sources", stuck_kept, program=app, state=state) as (child, prompt):
+            prompt("b 1:5")
+            prompt("c")
+            stuck_kept.chmod(0o500)
+            self.addCleanup(stuck_kept.chmod, 0o700)
+            left.write_bytes(first[1].replace(b"n + n", b"n * 10"))
+            self.assertIn("(revision 2)", prompt("reload"))
+            out, err = child.communicate(b"d 1:5\nc\n", timeout=10)
+        self.assertEqual((child.returncode, out), (2, b"2\n2\n20\n4\n"), err)
+        self.assertTrue(err.endswith(b"[program finished]\nsalus: the recording was saved, but the sources of a reloaded "
+                                     b"revision could not be kept in the --keep-sources directory\n"), err)
+        self.assertEqual(self.store_of(stuck_kept), self.expected_store(*first))
+        self.assertTrue(json.loads(self.recorded("replay", stuck, "--info", state=state).stdout)["sourcesFrom"])
+        left.write_bytes(first[1])
+        # 사용법 오류(효과 없음): --record 없이, 다른 명령, 단일 소스 프로그램, replay
+        self.write("module solo;\nfn main() {\n    io::println(1);\n}\n")
+        unused = self.source.parent / "never"
+        for args in (["debug", "--keep-sources", unused, app], ["run", "--record", "r.salrec", "--keep-sources", unused, app],
+                     ["debug", "--record", self.source.with_name("solo.salrec"), "--keep-sources", unused, self.source],
+                     ["replay", record, "--keep-sources", unused]):
+            with self.subTest(args=args[:2]):
+                result = self.recorded(*args, stdin=b"c\n", state=state)
+                self.assertEqual((result.returncode, result.stdout), (2, b""), result.stderr)
+                self.assertTrue(result.stderr.startswith(b"salus: "), result.stderr)
+                self.assertIn(b"\nusage: ", result.stderr)
+                self.assertFalse(unused.exists() or self.source.with_name("solo.salrec").exists())
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_debug_keep_sources_writes_into_the_directory_it_opened_and_does_not_count_links(self):
+        state = self.key_state()
+        root = self.usage_twins()
+        app, left, right = (root / "src" / name for name in ("app.sal", "ward/left.sal", "ward/right.sal"))
+        first = [path.read_bytes() for path in (app, left, right)]
+        ten, hundred = first[1].replace(b"n + n", b"n * 10"), first[2].replace(b"n + n", b"n * 100")
+        outside = self.source.parent / "outside"
+        outside.mkdir()
+        (outside / "left.sal").write_bytes(first[1])
+        (outside / "ten.sal").write_bytes(ten)
+        name = lambda text: sha_hex(text).decode()  # noqa: E731
+        # 판 1 파일의 해시 이름이 저장소 밖 같은 내용 파일의 심볼릭 링크면 저장한 것이 아니다. 효과 전에 종료 코드 2다.
+        linked = self.source.parent / "linked kept"
+        linked.mkdir()
+        (linked / name(first[1])).symlink_to(outside / "left.sal")
+        record = self.source.with_name("linked.salrec")
+        result = self.recorded("debug", "--record", record, "--keep-sources", linked, app, stdin=b"c\n", state=state)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (2, b"", b"salus: cannot keep a source in the --keep-sources directory\n"))
+        self.assertFalse(record.exists())
+        self.assertTrue((linked / name(first[1])).is_symlink())
+        # 실행 중 판의 해시 이름이 링크(같은 내용)나 작성자 없는 FIFO이면 그 판은 저장하지 못한 것이다. FIFO에서 기다리지 않고,
+        # 리로드·실행은 그대로이며 세션 끝에 기록을 게시한 뒤 종료 코드 2로 알린다. 링크와 그 대상은 그대로다.
+        special = self.source.parent / "special kept"
+        special.mkdir()
+        (special / name(ten)).symlink_to(outside / "ten.sal")
+        os.mkfifo(special / name(hundred))
+        record = self.source.with_name("special.salrec")
+        with self.live_debugger("--record", record, "--keep-sources", special, program=app, state=state) as (child, prompt):
+            prompt("b 1:5")
+            self.assertIn("[breakpoint] ward.left::twice", prompt("c"))
+            left.write_bytes(ten)
+            self.assertIn("(revision 2)", prompt("reload"))
+            self.assertIn("[breakpoint] ward.left::twice", prompt("c"))
+            right.write_bytes(hundred)
+            self.assertIn("(revision 3)", prompt("reload"))
+            out, err = child.communicate(b"d 1:5\nc\n", timeout=10)
+        self.assertEqual((child.returncode, out), (2, b"2\n2\n20\n200\n"), err)
+        self.assertTrue(err.endswith(b"[program finished]\nsalus: the recording was saved, but the sources of a reloaded "
+                                     b"revision could not be kept in the --keep-sources directory\n"), err)
+        kinds = {path.name: "link" if path.is_symlink() else "fifo" if path.is_fifo() else path.read_bytes()
+                 for path in special.iterdir()}
+        self.assertEqual(kinds, {**self.expected_store(*first), name(ten): "link", name(hundred): "fifo"})
+        self.assertEqual([(outside / file).read_bytes() for file in ("left.sal", "ten.sal")], [first[1], ten])
+        self.assertTrue(json.loads(self.recorded("replay", record, "--info", state=state).stdout)["sourcesFrom"])
+        # 세션 중 DIR 경로를 다른 디렉터리의 심볼릭 링크로 바꿔치기해도 원문은 처음 연 디렉터리에 들어간다.
+        left.write_bytes(first[1])
+        right.write_bytes(first[2])
+        opened, moved, elsewhere = (self.source.parent / f"{part} kept" for part in ("opened", "moved", "elsewhere"))
+        elsewhere.mkdir()
+        record = self.source.with_name("moved.salrec")
+        with self.live_debugger("--record", record, "--keep-sources", opened, program=app, state=state) as (child, prompt):
+            prompt("b 1:5")
+            self.assertIn("[breakpoint] ward.left::twice", prompt("c"))
+            opened.rename(moved)
+            opened.symlink_to(elsewhere, target_is_directory=True)
+            left.write_bytes(ten)
+            self.assertIn("(revision 2)", prompt("reload"))
+            out, err = child.communicate(b"d 1:5\nc\n", timeout=10)
+        self.assertEqual((child.returncode, out), (0, b"2\n2\n20\n4\n"), err)
+        self.assertEqual(self.store_of(moved), self.expected_store(*first, ten))
+        self.assertEqual(list(elsewhere.iterdir()), [])
+        replayed = self.replays(record, moved, state=state)
+        self.assertEqual((replayed.returncode, replayed.stdout, replayed.stderr), (0, b"2\n2\n20\n4\n", b""))
+        # 끝에 '/'를 붙여도 디렉터리를 가리키는 심볼릭 링크는 거부한다(효과·기록·키 없음, 대상은 비어 있다). 실제 디렉터리는
+        # 끝의 '/'와 상관없이 그대로 쓴다(있는 디렉터리, 새로 만드는 디렉터리).
+        left.write_bytes(first[1])
+        fresh = self.source.parent / "slash state"
+        target, link = self.source.parent / "slash target", self.source.parent / "slash link"
+        target.mkdir()
+        link.symlink_to(target, target_is_directory=True)
+        for spelled in (f"{link}/", f"{link}//"):
+            with self.subTest(spelled=spelled[-2:]):
+                refused = self.source.with_name("slash.salrec")
+                result = self.recorded("debug", "--record", refused, "--keep-sources", spelled, app, stdin=b"c\n", state=fresh)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (2, b"", b"salus: --keep-sources must name a directory that is not a symbolic link\n"))
+                self.assertFalse(refused.exists() or fresh.exists())
+        self.assertEqual(list(target.iterdir()), [])
+        existing, created = self.source.parent / "slash existing", self.source.parent / "slash created"
+        existing.mkdir()
+        for directory, spelled in ((existing, f"{existing}/"), (created, f"{created}//")):
+            with self.subTest(directory=directory.name):
+                record = self.source.with_name(f"{directory.name}.salrec")
+                done = self.recorded("debug", "--record", record, "--keep-sources", spelled, app, stdin=b"c\n", state=state)
+                self.assertEqual((done.returncode, done.stdout), (0, b"2\n2\n4\n4\n"), done.stderr)
+                self.assertEqual(self.store_of(directory), self.expected_store(*first))
+        self.assertEqual(created.stat().st_mode & 0o777, 0o700)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_recordings_without_sequenced_reloads_keep_their_bytes_and_wording(self):
+        state = self.key_state()
+        _, unseal = self.aead()
+        baseline = self.revision_replay_baseline()
+        if not baseline:
+            self.skipTest("SALUS_BASELINE_REVISION_REPLAY_COMPILER is not set")
+        root = self.usage_twins()
+        app, left = root / "src/app.sal", root / "src/ward/left.sal"
+        first = left.read_bytes()
+
+        def both(name, run):
+            """같은 세션을 직전 판과 이 판 CLI로 기록해 평문을 비교한다."""
+            plain = []
+            for tool in (baseline, BINARY):
+                target = self.source.with_name(f"{name}-{len(plain)}.salrec")
+                run(target, tool)
+                plain.append(unseal(target))
+                for query in (["--info"], ["--info", "--debug-sources", "1"], ["--info", "--debug-sources", "1", "--summary"]):
+                    new, old = (self.old(tool, "replay", target, *query, state=state) for tool in (BINARY, baseline))
+                    self.assertEqual((new.returncode, new.stdout, new.stderr), (old.returncode, old.stdout, old.stderr),
+                                     (name, query))
+            self.assertEqual(plain[0], plain[1], name)
+
+        def linked(target, tool):
+            with self.live_debugger("--record", target, program=app, state=state, binary=tool) as (child, prompt):
+                prompt("b 1:5")
+                prompt("c")
+                self.assertIn("source is unchanged", prompt("reload"))
+                child.communicate(b"d 1:5\nc\n", timeout=10)
+
+        def solo(target, tool):
+            self.write("module solo;\nfn main() {\n    io::println(1);\n    io::println(2);\n}\n")
+            with self.live_debugger("--record", target, state=state, binary=tool) as (child, prompt):
+                prompt("b 4")
+                prompt("c")
+                self.write("module solo;\nfn main() {\n    io::println(1);\n    io::println(3);\n}\n")
+                self.assertIn("(revision 2)", prompt("reload"))
+                child.communicate(b"c\n", timeout=10)
+
+        def interpreted(engine):
+            def run(target, tool):
+                result = self.old(tool, "run", "--engine", engine, "--record", target, app, state=state)
+                self.assertEqual(result.returncode, 0, result.stderr)
+            return run
+
+        def native(target, tool):
+            executable = target.with_suffix(".exe")
+            built = self.old(tool, "build", "-o", executable, app, state=state)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            result = self.old(executable, "--record", target, state=state)
+            self.assertEqual((result.returncode, result.stdout), (0, b"2\n2\n4\n4\n"), result.stderr)
+
+        both("linked", linked)  # 적용한 리로드가 없는 연결 세션(v2)
+        both("solo", solo)      # 단일 소스의 교체 지점 기록(v1, 20바이트 교체 지점)
+        both("ast", interpreted("ast"))
+        both("mir", interpreted("mir"))
+        both("native", native)  # 빌드한 실행 파일의 기록(실행 파일과 런타임 모두 각 판의 것)
+        # 직전 판이 쓴 순번 없는 여러 판 기록은 이전과 같은 --info와 재생 거부 문구다.
+        old_record = self.source.with_name("old-revised.salrec")
+        left.write_bytes(first)
+        (root / "src/ward/right.sal").write_text(self.USAGE_TWIN.format("right"))
+        self.usage_session(root, old_record, state, binary=baseline)
+        for query in (["--info"], ["--info", "--debug-sources", "1"], ["--info", "--debug-sources", "1", "--summary"]):
+            new, old = (self.old(tool, "replay", old_record, *query, state=state) for tool in (BINARY, baseline))
+            self.assertEqual((new.returncode, new.stdout, new.stderr), (old.returncode, old.stdout, old.stderr), query)
+            self.assertNotIn(b"sequence", new.stdout)
+        for args in ([], ["--debug"], ["--engine", "ast"]):
+            new = self.recorded("replay", old_record, *args, stdin=b"c\n", state=state)
+            self.assertEqual((new.returncode, new.stdout, new.stderr), (2, b"", self.INTERRUPTED))
+        self.assertEqual(unseal(old_record)[1][-4:], struct.pack("<I", 0))
+
+    @unittest.skipUnless(os.name == "posix", "editor bridge")
+    def test_editor_record_keeps_sources_when_established_and_replays_from_them(self):
+        state = self.key_state()
+        root = self.usage_twins()
+        app, left = root / "src/app.sal", root / "src/ward/left.sal"
+        first = [(root / "src" / name).read_bytes() for name in ("app.sal", "ward/left.sal", "ward/right.sal")]
+        edited = first[1].replace(b"n + n", b"n * 10")
+        # 소스 목록을 승인하기 전에 닫은 편집기 세션은 성립하지 않았으므로 기록도 원문도 쓰지 않는다(디렉터리만 검사한다).
+        early, early_kept = self.source.with_name("unestablished.salrec"), self.source.parent / "unestablished"
+        channel = self.editor("debug", "--editor", "--record", early, "--keep-sources", early_kept, app, state=state)
+        self.assertEqual(channel.next()["event"], "ready")
+        channel.close()
+        self.assertEqual(channel.wait()[0], 0)
+        self.assertFalse(early.exists())
+        self.assertEqual(list(early_kept.iterdir()), [])
+        # 판을 협상한 편집기 세션은 승인한 때 판 1을, 적용한 판마다 바뀐 파일을 저장한다.
+        record, kept = self.source.with_name("editor.salrec"), self.source.parent / "kept"
+        channel = self.editor("debug", "--editor", "--record", record, "--keep-sources", kept, app, state=state)
+        self.assertEqual(channel.next()["recordReload"], 1)
+        channel.send("sources 1", "revisions 1")
+        self.assertEqual([channel.next()["event"] for _ in range(3)], ["source"] * 3)
+        # 목록을 모두 보낸 뒤가 성립이다. 다음 명령의 응답(bound)이 오면 판 1은 이미 저장소에 있다.
+        channel.send("bp 1 1:5\th\tc")
+        self.assertEqual(channel.next()["event"], "bound")
+        self.assertEqual(self.store_of(kept), self.expected_store(*first))
+        channel.send("go")
+        channel.drive(lambda e: e["event"] == "site" and e.get("source") == 1 and e["line"] == 5)
+        left.write_bytes(edited)
+        channel.send("reload " + linked_digest([first[0], edited, first[2]]).decode())
+        self.assertEqual(channel.next()["status"], "applied")
+        channel.send("delbp 1", "go")
+        self.assertIsNone(channel.drive())
+        code, out, err = channel.wait()
+        self.assertEqual((code, out), (0, b"2\n2\n20\n4\n"), err)
+        self.assertEqual(self.store_of(kept), self.expected_store(*first, edited))
+        replayed = self.replays(record, kept, state=state)
+        self.assertEqual((replayed.returncode, replayed.stdout, replayed.stderr), (0, b"2\n2\n20\n4\n", b""))
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_revised_replay_applies_reloads_at_a_data_breakpoint_and_a_deadlock_panic(self):
+        state = self.key_state()
+        root = self.source.parent
+        counter = root / "care/counter.sal"
+        wait = root / "care/wait.sal"
+        self.modules({"care/counter.sal": "module care.counter;\nfn increment(cell: AtomicI32) {\n"
+                      "    let previous = cell.load();\n    cell.store(previous + 1);\n}\n"
+                      "export async fn update(cell: AtomicI32) {\n    increment(cell);\n}\n"
+                      "export fn bonus(n: i32) -> i32 {\n    n + 100\n}\n",
+                      "care/wait.sal": "module care.wait;\nexport fn label(n: i32) -> i32 {\n    n + 1\n}\n"})
+        race, stuck = root / "race.sal", root / "stuck.sal"
+        race.write_text("module race;\nimport care.counter;\nexport async fn main() -> i32 {\n"
+                        "    let cell = AtomicI32::new(0);\n    task::scope(async |s| {\n"
+                        "        s.spawn(counter::update(cell));\n        s.spawn(counter::update(cell));\n    }).await;\n"
+                        "    time::sleep_until(2).await;\n    counter::bonus(cell.load())\n}\n")
+        stuck.write_text("module stuck;\nimport care.wait;\nexport async fn main() {\n"
+                         "    let ch: Channel<i32> = channel::bounded(1);\n    io::println(wait::label(1));\n"
+                         "    let v = ch.recv().await;\n    io::println(v);\n}\n")
+        # 데이터 중단점(AtomicI32 값 변경)의 정지에서 리로드한다. 재생은 watch 없이도 그 저장을 같은 순번으로 센다.
+        original = counter.read_bytes()
+        record, kept = root / "data.salrec", root / "data kept"
+        with self.live_debugger("--record", record, "--keep-sources", kept, "--trace-result", program=race,
+                                state=state) as (child, prompt):
+            prompt("b 1:4")
+            prompt("c")
+            prompt("watch cell")
+            self.assertIn(f"[data breakpoint] cell (#1) 0 -> 1 care.counter::increment at {counter}:4:10 (task 2,",
+                          prompt("c"))
+            counter.write_bytes(original.replace(b"n + 100", b"n + 1000"))
+            self.assertIn("(revision 2)", prompt("reload"))
+            out, err = child.communicate(b"d 1:4\nc\nc\nc\nc\n", timeout=10)
+        self.assertEqual((child.returncode, out), (0, b""), err)
+        self.assertIn(b"result i32:1002\n", err)
+        info = json.loads(self.recorded("replay", record, "--info", state=state).stdout)
+        (point,) = info["reloads"]
+        self.assertEqual((point["task"], point["source"], point["line"], point["column"]), ("2", 1, 4, 10))
+        replayed = self.replays(record, kept, "--trace-result", state=state)
+        self.assertEqual((replayed.returncode, replayed.stdout, replayed.stderr), (0, b"", b"result i32:1002\n"))
+        # 교착은 패닉 정지다. 그 정지에서 리로드한 뒤 기록한 교착 진단으로 끝나고, 재생도 같은 진단과 종료 코드 1이다.
+        expected = self.recorded("run", "--engine", "mir", stuck, state=state)
+        self.assertEqual((expected.returncode, expected.stdout), (1, b"2\n"))
+        record, kept = root / "deadlock.salrec", root / "deadlock kept"
+        with self.live_debugger("--record", record, "--keep-sources", kept, program=stuck, state=state) as (child, prompt):
+            prompt("panic on")
+            self.assertIn(f"[panic] [E_RUNTIME] deadlock main at {stuck}:6:16", prompt("c"))
+            wait.write_bytes(wait.read_bytes().replace(b"n + 1", b"n + 2"))
+            self.assertIn("(revision 2)", prompt("reload"))
+            out, err = child.communicate(b"c\n", timeout=10)
+        self.assertEqual((child.returncode, out), (1, b"2\n"), err)
+        self.assertTrue(err.endswith(expected.stderr), err)
+        replayed = self.replays(record, kept, state=state)
+        self.assertEqual((replayed.returncode, replayed.stdout, replayed.stderr), (1, b"2\n", expected.stderr))
 
 
 if __name__ == "__main__":

@@ -165,6 +165,11 @@ struct DebugSite {
     bool line_entry;    // 이 프레임 안의 첫 사이트, 새 줄 또는 역방향 점프이다.
     const Instruction* instruction;
     unsigned revision = 1;
+    // 이 정지의 실행 순번이다. 프로그램을 시작한 뒤 VM이 site·panic·data_change 콜백을 부른 누적 횟수(모든 태스크 합산,
+    // 이 정지 포함)이므로 1부터 센다. VM은 디버거 설정(중단점·조건·적중 횟수·단계 실행·panic on·watch)과 상관없이 모든
+    // Site 명령, 모든 패닉(교착 포함)과 값이 바뀐 모든 AtomicI32 저장에서 콜백을 부르고, 디버거는 그 안에서 멈출지만 정한다.
+    // 그래서 같은 디버그 로워링·스케줄 테이프·입력의 재생에서 디버거 설정 없이 같은 값을 다시 센다(여러 판 기록의 교체 지점).
+    std::uint64_t sequence = 0;
 };
 
 struct DebugPredicate;
@@ -187,9 +192,12 @@ public:
     virtual void data_change(const DebugSite& at, std::int32_t cell, std::int32_t previous,
                              std::int32_t value, const DebugStack& stack) = 0;
     std::uint64_t frame_started() { return ++frames_; }
+    // VM이 콜백을 부르기 직전에 이 정지의 순번(DebugSite::sequence)을 얻는다.
+    std::uint64_t stop_started() { return ++stops_; }
 
 private:
     std::atomic<std::uint64_t> frames_{0};
+    std::atomic<std::uint64_t> stops_{0};
 };
 
 // 함수·타입 배치 등 모듈 공용 표를 소유한다. 명령에서 쓰는 인덱스는 자신이 속한 모듈 안에서 해석한다.
@@ -231,12 +239,39 @@ std::optional<int> run(const Module& module, std::ostream& out, std::ostream& au
 // 예외는 프로그램을 시작하지 않고 그대로 나간다. 터미널과 단일 소스 편집기에서는 부르지 않는다.
 // input이 있으면 편집기 세션이 그 버퍼의 기다림(EditorInput::await)을 맡아, 프로그램이 입력을 기다리는 동안에도
 // 명령 채널이 닫힌 것을 보고 세션을 끝낸다. 터미널 세션에서는 쓰지 않는다.
+// revisions는 연결한 프로그램의 여러 판 기록과 재생에 쓴다(없으면 이전 판과 같다).
+//   keep      기록하는 세션이 리로드를 적용할 때마다 그 판에서 바로 앞 판과 바이트가 다른 파일의 원문으로 부른다
+//             (debug --keep-sources). 게시한 바로 그 바이트이며 디스크를 다시 읽지 않는다. 던지지 않아야 한다.
+//   points    재생(playback)할 여러 판 기록의 교체 지점이고, texts[i]는 교체 지점 i가 게시한 판(i + 2)의 파일 번호
+//             순서 원문이다(replay --sources-from). 디버거 배너·프로그램 효과 전에 모든 판을 기록하는 세션과 같은 로더·검사·
+//             디버그 로워링·리로드 비교로 준비하고, 실패하면 ReplayDiverged다. 실행 중에는 교체 지점의 순번에 이른 정지에서
+//             그 위치(태스크·프레임 리비전·파일·행·열)를 대조한 뒤 판을 적용한다. 다르거나 적용하지 못하면 ReplayDiverged로
+//             실행을 멈춘다. 첫 go 전의 교체 지점(순번 0)은 디버거 배너 전에 적용한다. 터미널은 적용할 때마다 표준 오류에
+//             한 줄로 알린다.
+//   silent    디버거 없이 재생한다. 정지에서 멈추지 않고 배너·알림도 쓰지 않는다(replay --sources-from, --debug 없음).
+//   ready     points의 모든 판을 준비한 뒤, 첫 go 전 판의 적용·디버거 배너·프로그램 효과 전에 한 번 부른다. 재생은 여기서
+//             외부 입력을 읽고 지문을 대조하므로, 판을 다시 만들지 못하면 파이프·표준 입력의 바이트를 소비하지 않는다.
+struct Revisions {
+    std::function<void(std::string_view)> keep;
+    const std::vector<ReloadPoint>* points = nullptr;
+    std::vector<std::vector<std::string>> texts;
+    bool silent = false;
+    std::function<void()> ready;
+};
+// 여러 판 기록의 재생이 기록과 갈라졌거나 기록한 판을 다시 만들 수 없다(종료 코드 2).
+class ReplayDiverged : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+// 여러 판 기록의 재생이 기록한 판 revision(판 1 포함)을 다시 만들지 못한 사유다. status는 리로드 상태 코드(mir_reload.hpp의
+// ReloadResult)이며, 검사 실패("compile")는 진단 코드 code만 붙이고 경로·모듈 이름·해시는 쓰지 않는다.
+std::string rebuild_failure(unsigned revision, std::string_view status, std::string_view code = {});
 class EditorInput;
 bool debug(const Module& module, const salus::Program& program, const std::vector<modules::File>& files, bool editor,
            std::ostream& out, std::ostream& audit, std::ostream* hits, const RunOptions& options,
            std::optional<int>* result = nullptr, bool playback = false, std::vector<ReloadPoint>* reloads = nullptr,
            const std::function<void()>& settle = {}, const std::function<void()>& establish = {},
-           EditorInput* input = nullptr);
+           EditorInput* input = nullptr, Revisions* revisions = nullptr);
 
 // 기록하는 편집기 세션(debug --record --editor)의 프로그램 입력이다. 표준 입력(디스크립터 0)을 직접 한 덩어리씩 읽는다.
 // 이미 읽어 둔 바이트가 남아 있으면 그대로 내주고, 새로 읽으려면 기다려야 할 때만 await를 먼저 부른다. 편집기 세션은

@@ -44,6 +44,18 @@ void check_replay_sources(const replay::Recording& r, const std::vector<modules:
     if (!same || modules::digest(files) != r.identity.source) throw replay::RecordError("replay source has changed");
 }
 
+std::string revision_source(const std::filesystem::path& store, unsigned revision, std::size_t file,
+                            const std::string& digest, const std::string& path) {
+    // 일반 경로가 읽을 수 있는 정규 파일이 아니면(FIFO·디렉터리·소켓·열 수 없음) 기다리지 않고 저장소로 넘어간다.
+    if (auto disk = replay::regular_file(path); disk && replay::source_digest(*disk) == digest) return std::move(*disk);
+    const auto where = "replay source for revision " + std::to_string(revision) + ", file " + std::to_string(file);
+    auto kept = replay::stored_source(store, digest);
+    if (!kept) throw replay::RecordError(where + " is neither at its path nor in the --sources-from directory");
+    if (replay::source_digest(*kept) != digest)
+        throw replay::RecordError(where + " in the --sources-from directory does not match the recording");
+    return std::move(*kept);
+}
+
 std::string native_template(const std::vector<modules::File>& files, const RunOptions& options, bool returns_i32) {
     replay::Recording r;
     r.source_path = std::filesystem::absolute(files.front().path).string();
@@ -61,8 +73,41 @@ std::string native_template(const std::vector<modules::File>& files, const RunOp
 void recorded_run(const Program& program, const std::vector<modules::File>& files,
                   const std::optional<std::string>& destination, replay::Recording* playback,
                   const std::optional<std::string>& input_file, bool embed, bool mir,
-                  bool debug, bool editor, std::ostream* hits, RunOptions options) {
+                  bool debug, bool editor, std::ostream* hits, RunOptions options,
+                  const std::optional<std::filesystem::path>& keep,
+                  const std::optional<std::filesystem::path>& sources_from) {
     const auto& path = files.front().path;
+    // 여러 판 기록의 재생(--sources-from)은 디버거가 있든 없든 디버그 로워링한 MIR을 디버그 세션의 VM 경로로 실행한다.
+    // 교체 지점의 순번은 그 경로에서만 센다(mir.hpp의 DebugSite::sequence).
+    const bool revised = playback && sources_from;
+    mir::Revisions revisions;
+    // 판 2 이후의 모든 파일을 프로그램 효과 전에 읽고 해시를 확인한다. 경로는 판 1(로더가 읽은 파일)의 일반 경로다.
+    if (revised) {
+        revisions.points = &playback->reloads;
+        revisions.silent = !debug;
+        for (std::size_t i = 0; i < playback->reloads.size(); ++i) {
+            std::vector<std::string> texts;
+            for (std::size_t file = 0; file < files.size(); ++file)
+                texts.push_back(revision_source(*sources_from, static_cast<unsigned>(i + 2), file,
+                                                playback->reloads[i].digests[file], files[file].path));
+            revisions.texts.push_back(std::move(texts));
+        }
+    }
+    // 원문 저장소는 목적지 검사 뒤에 한 번 연 디렉터리이며, 세션이 끝날 때까지 쥔다(replay::SourceStore).
+    std::optional<replay::SourceStore> store;
+    // 세션 중 원문을 저장하지 못했다(--keep-sources). 리로드·실행은 그대로 두고 세션 끝에 알린다.
+    bool unkept = false;
+    if (keep)
+        revisions.keep = [&](std::string_view text) {
+            try {
+                store->keep(text);
+            } catch (const replay::RecordError&) {
+                unkept = true;
+            }
+        };
+    const auto keep_first = [&] {
+        if (store) for (const auto& file : files) store->keep(file.text);
+    };
     replay::Recording fresh;
     auto& r = playback ? *playback : fresh;
     std::ifstream fixture;
@@ -80,15 +125,26 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
         options.child_first = r.child_first;
         options.newest_first = r.newest_first;
         tape = coop::ScheduleTape(std::move(r.events));
-        replay_input.str(playback_input(r, input_file));
+        // 여러 판 기록의 재생은 판 1의 검사·로워링과 판 2 이후의 준비를 모두 마친 뒤(mir::Revisions::ready) 외부 입력을
+        // 읽는다. 어느 판이든 다시 만들지 못하면 파이프·표준 입력의 바이트를 소비하지 않고 끝난다.
+        if (revised) revisions.ready = [&] { replay_input.str(playback_input(r, input_file)); };
+        else replay_input.str(playback_input(r, input_file));
         input = &replay_input;
     } else {
         if (input_file) {
             if (!open_binary(fixture, *input_file)) throw replay::RecordError("cannot read program input file");
             input = &fixture;
         } else if (debug && editor) controlled.emplace();
+        // 원문 저장소는 목적지 검사 뒤, 키 준비 전에 검사·생성하고 연다.
+        if (keep) {
+            replay::prepare_destination(*destination);
+            store.emplace(*keep);
+        }
         if (negotiated) replay::prepare_destination(*destination);
-        else replay::prepare_recording(*destination);
+        else {
+            replay::prepare_recording(*destination);
+            keep_first();
+        }
         r.source_path = std::filesystem::absolute(path).string();
         // 파일이 하나면 modules::digest는 source_digest와 같으므로 v1 기록의 지문은 이전 판과 같다.
         r.identity.source = modules::digest(files);
@@ -122,18 +178,34 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
     };
     const auto establish = [&] {
         replay::prepare_recording(*destination);
+        keep_first();
         established = true;
     };
     try {
         if (mir) {
-            auto module = lower_linked(program, files, debug);
+            // 여러 판 기록의 재생에서 판 1을 검사·로워링하지 못하는 것도 재생 검증 실패다(판 2 이후와 같은 문구, 종료 코드 2).
+            auto module = [&] {
+                if (!revised) return lower_linked(program, files, debug);
+                try {
+                    return lower_linked(program, files, true);
+                } catch (const Diagnostic& d) {
+                    throw replay::RecordError(mir::rebuild_failure(1, "compile", d.code));
+                }
+            }();
             if (options.task_trace) module.tasks = true;
-            if (debug) {
-                if (!mir::debug(module, program, files, editor, std::cout, std::cerr, hits, options, &result,
-                                playback != nullptr, playback ? nullptr : &r.reloads,
-                                playback ? std::function<void()>(settle) : std::function<void()>{},
-                                negotiated ? std::function<void()>(establish) : std::function<void()>{},
-                                controlled ? &*controlled : nullptr)) {
+            if (debug || revised) {
+                bool finished = false;
+                try {
+                    finished = mir::debug(module, program, files, editor, std::cout, std::cerr, hits, options, &result,
+                                          playback != nullptr, playback ? nullptr : &r.reloads,
+                                          playback ? std::function<void()>(settle) : std::function<void()>{},
+                                          negotiated ? std::function<void()>(establish) : std::function<void()>{},
+                                          controlled ? &*controlled : nullptr, &revisions);
+                } catch (const mir::ReplayDiverged& diverged) {
+                    std::cout.flush();
+                    throw replay::RecordError(diverged.what());
+                }
+                if (!finished) {
                     // 재생은 읽기 전용이다. 끝내지 않은 나머지 사건과 결과는 확인하지 않았고 기록도 바꾸지 않는다.
                     if (playback) return;
                     if (!established) {
@@ -165,7 +237,18 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
         r.events = std::move(tape).take_events();
         r.failure = failure;
         r.result = result;
+        // 이 판의 여러 판 기록은 늘 교체 지점마다 정지의 실행 순번을 담는다(표지 128).
+        r.sequenced = r.version() == 2 && !r.reloads.empty();
         replay::save_recording(*destination, r);
+        if (unkept) {
+            // 기록은 게시했다. 패닉으로 끝난 세션이면 그 진단을 먼저 쓴 뒤 저장하지 못한 원문을 알린다(종료 코드 2).
+            if (panic) {
+                try { std::rethrow_exception(panic); }
+                catch (const Diagnostic& d) { std::cerr << diagnostic_line(modules::path_of(files, d, path), d); }
+            }
+            throw replay::RecordError("the recording was saved, but the sources of a reloaded revision could not be "
+                                      "kept in the --keep-sources directory");
+        }
     }
     if (panic) std::rethrow_exception(panic);
 }

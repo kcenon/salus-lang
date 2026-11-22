@@ -71,11 +71,12 @@ constexpr std::string_view usage_text =
     "       salus run [--engine ast|mir] --explore-schedules --fingerprint --debug-sources 1 [bounds] [--input FILE] FILE\n"
     "       salus run --record SESSION.salrec [--embed-input] [--input FILE] [--engine ast|mir] [--schedule ORDER] FILE\n"
     "       salus replay SESSION.salrec [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] | --engine ast|mir] [--trace-mir]\n"
+    "       salus replay SESSION.salrec --sources-from DIR [--source FILE|FILE.salproj] [--input FILE] [--debug] [--trace-mir]\n"
     "       salus replay SESSION.salrec --info [--debug-sources 1 [--summary]]\n"
     "       salus emit-llvm [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE\n"
     "       salus emit-llvm --no-salus-runtime [--sanitize-native] FILE\n"
     "       salus build -o OUTPUT [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE\n"
-    "       salus debug [--record SESSION.salrec [--embed-input]] [--editor] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE\n"
+    "       salus debug [--record SESSION.salrec [--embed-input] [--keep-sources DIR]] [--editor] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE\n"
     "       salus -h | --help\n"
     "\n"
     "  check  parse and verify FILE without running it\n"
@@ -131,6 +132,10 @@ constexpr std::string_view usage_text =
     "         revision edited (\"changed\")\n"
     "         --info --debug-sources 1 --summary prints the same object with the number of reload points\n"
     "         (\"reloadCount\") in place of the \"reloads\" list, so its size stays small\n"
+    "         a recording from this salus also numbers each stop (\"sequence\") and ends with \"sourcesFrom\":true\n"
+    "         when --sources-from DIR can replay it: DIR holds the bytes of every revision under their SHA-256\n"
+    "         (debug --keep-sources writes it); a file whose path still has the recorded bytes is read there\n"
+    "         instead. Each revision is applied again at its recorded stop, with or without --debug\n"
     "         --source FILE reads a moved entry (its directory is the module root); a .salproj selects its entry\n"
     "         --trace-mir writes MIR hits when the replay engine is MIR\n"
     "         --debug replays read-only under the MIR debugger, with every linked file of a version 2 recording;\n"
@@ -160,8 +165,10 @@ constexpr std::string_view usage_text =
     "         with local modules --record saves a version 2 recording of the loaded files: a run to the end (a\n"
     "         return or the original panic) replays like run --record; q, the end of debugger commands or a closed\n"
     "         editor channel saves an interrupted recording of the observed prefix only, which cannot be replayed;\n"
-    "         an applied reload adds its stop and the hashes of every file of the new revision, and such a\n"
-    "         recording cannot be replayed either\n"
+    "         an applied reload adds its stop, its sequence number and the hashes of every file of the new\n"
+    "         revision; such a recording replays only with replay --sources-from\n"
+    "         --keep-sources DIR stores the bytes of every file of revision 1 and of each file a reload changed\n"
+    "         as DIR/SHA256 for that replay (linked programs only)\n"
     "         --editor serves an editor instead: commands on descriptor 3, JSON events on descriptor 4\n"
     "         (an editor recording a linked program must accept linked source table 1 before anything is saved)\n";
 
@@ -232,6 +239,8 @@ struct Command {
     std::optional<salus::coop::SchedulePath> schedule_path;
     std::optional<std::string> input_file;
     std::optional<std::string> record;
+    // debug --record --keep-sources DIR: 연결한 프로그램의 판별 원문 저장소다(recording.hpp의 prepare_source_store).
+    std::optional<std::string> keep_sources;
     bool embed_input = false;
     bool fingerprint = false;
     // run [--engine ast|mir] --explore-schedules --fingerprint --debug-sources 1: 소스 목록 판 1을 이해하는 클라이언트가 보낸 탐색이다.
@@ -326,8 +335,11 @@ int explore_schedules(const std::vector<salus::modules::File>& files, const Comm
 // 진단은 위치가 속한 파일의 경로로 보고한다. 표준 입력의 소스(편집기의 저장하지 않은 버퍼)는 NAME이 디렉터리를
 // 포함할 때만 그 디렉터리에서 모듈을 찾는다. 시작 소스 자체는 디스크에서 다시 읽지 않는다. 디렉터리가 없는 이름은
 // 모듈 디렉터리가 없다는 뜻이며, 현재 작업 디렉터리를 대신 쓰지 않고 로컬 import를 거부한다.
+// sources_from은 순번을 담은 여러 판 기록의 재생(replay --sources-from DIR)이다. 판 1의 가져온 모듈도 일반 경로의 바이트가
+// 기록의 해시와 다르면(세션 뒤 디스크는 보통 마지막 판이다) 저장소에서 읽는다(cli::revision_source).
 int compile(const std::string& path, const std::string& source, const Command& command, const char* driver,
-            salus::replay::Recording* playback = nullptr, bool from_stdin = false) {
+            salus::replay::Recording* playback = nullptr, bool from_stdin = false,
+            const std::filesystem::path* sources_from = nullptr) {
     std::vector<salus::modules::File> files{{path, source, {}}};
     try {
         // 기록한 시작 소스와 다르면 파싱하거나 모듈을 읽기 전에 거부한다.
@@ -345,11 +357,28 @@ int compile(const std::string& path, const std::string& source, const Command& c
                 const std::filesystem::path named(path);
                 if (command.module_root) root = *command.module_root;
                 else if (!from_stdin || named.has_parent_path()) root = named.parent_path();
-                salus::modules::link(program, root, files);
+                if (sources_from && playback) {
+                    // 로더가 다음에 붙일 파일 번호의 기록한 해시로 고른다. 기록한 소스 표보다 많은 파일을 요구하면 판 1을
+                    // 다시 만들 수 없음이 이미 정해졌으므로, 그 경로를 읽지 않고(FIFO에서 기다리지 않는다) 판 2 이후와 같은
+                    // 파일 묶음 불일치로 끝낸다(종료 코드 2).
+                    const salus::modules::Reader read = [&](const std::string& module) -> std::optional<std::string> {
+                        const auto index = files.size();
+                        if (index >= playback->sources.size())
+                            throw salus::replay::RecordError(salus::mir::rebuild_failure(1, "files"));
+                        return salus::cli::revision_source(*sources_from, 1, index, playback->sources[index].digest, module);
+                    };
+                    salus::modules::link(program, root, files, read);
+                } else salus::modules::link(program, root, files);
             }
-        } catch (const salus::Diagnostic&) {
+        } catch (const salus::Diagnostic& diagnostic) {
             // 재생할 시작 소스는 위에서 확인했다. 가져온 모듈이 없어졌거나 새로 잘못된 것도 바뀐 소스다.
             if (!entry_changed && !playback) throw;
+            // 여러 판 기록의 재생은 판 1의 파일을 기록한 해시로 골랐으므로(기록한 소스 표 밖의 파일은 읽지 않는다), 그 원문을
+            // 파싱·연결하지 못한 것은 판 1을 다시 만들지 못한 것이다(판 2 이후와 같은 문구).
+            if (sources_from && playback) {
+                std::cerr << "salus: " << salus::mir::rebuild_failure(1, "compile", diagnostic.code) << '\n';
+                return exit_usage;
+            }
             std::cerr << "salus: replay source has changed\n";
             return exit_usage;
         }
@@ -365,10 +394,16 @@ int compile(const std::string& path, const std::string& source, const Command& c
             return exit_usage;
         }
         auto options = command.options;
+        // 원문 저장소는 판을 바꿀 수 있는 연결 프로그램의 기록에만 쓴다. 단일 소스는 효과 전에 사용법 오류다.
+        if (command.keep_sources && files.size() == 1)
+            return usage_error("--keep-sources requires a program that imports local modules");
         if (command.record || playback) {
+            std::optional<std::filesystem::path> keep, store;
+            if (command.keep_sources) keep = *command.keep_sources;
+            if (sources_from) store = *sources_from;
             salus::cli::recorded_run(program, files, command.record, playback, command.input_file,
                                      command.embed_input, command.action != Action::RunAst, command.action == Action::Debug,
-                                     command.editor, command.hits ? &std::cerr : nullptr, options);
+                                     command.editor, command.hits ? &std::cerr : nullptr, options, keep, store);
             return exit_ok;
         }
         if (command.expected) options.fingerprint = &*command.expected;
@@ -524,7 +559,7 @@ int project_command(const std::string& path, const char* driver, bool verify) {
 int replay_command(int argc, char** argv) {
     if (argc < 3) return usage_error("replay requires a recording");
     Command settings;
-    std::optional<std::string> source_file, engine;
+    std::optional<std::string> source_file, engine, sources_from;
     std::optional<std::string_view> protocol;
     bool debug = false, info = false, summary = false;
     for (int i = 3; i < argc; ++i) {
@@ -533,6 +568,7 @@ int replay_command(int argc, char** argv) {
         else if (arg == "--summary" && !summary) summary = true;
         else if (arg == "--debug-sources" && !protocol && i + 1 < argc) protocol = argv[++i];
         else if (arg == "--source" && !source_file && i + 1 < argc) source_file = argv[++i];
+        else if (arg == "--sources-from" && !sources_from && i + 1 < argc) sources_from = argv[++i];
         else if (arg == "--input" && !settings.input_file && i + 1 < argc) settings.input_file = argv[++i];
         else if (arg == "--engine" && !engine && i + 1 < argc) engine = argv[++i];
         else if (arg == "--debug" && !debug) debug = true;
@@ -597,20 +633,53 @@ int replay_command(int argc, char** argv) {
                         }
                         std::cout << ']';
                     }
+                    // 순번을 담은 기록(이 판 이후)은 그 정지의 실행 순번을 더한다. 태스크와 같이 u64이므로 10진 문자열이다.
+                    if (r.sequenced) std::cout << ",\"sequence\":\"" << m.sequence << '"';
                     std::cout << '}';
                 }
                 std::cout << ']';
             }
+            // 순번을 담은 여러 판 기록은 세 질의 모두 끝에 replay --sources-from으로 재생할 수 있는지를 더한다(중단 기록은
+            // false). replayable:false는 "추가 원문 없이 재생할 수 있음"의 뜻 그대로다. 순번 없는 기록의 출력은 이전 판과 같다.
+            if (r.sequenced) std::cout << ",\"sourcesFrom\":" << (r.revision_replayable() ? "true" : "false");
             std::cout << "}\n";
             return exit_ok;
         }
-        if (!r.replayable()) throw salus::replay::RecordError("session was reloaded or interrupted; deterministic replay unavailable (use --info)");
+        // 여러 판 기록은 판별 원문 저장소(--sources-from)로만 재생한다. 순번 없는(이전 판이 쓴) 여러 판 기록·중단 기록·v1의
+        // 교체 지점 기록은 --sources-from이 없으면 이전 판과 같은 문구로, 있으면 그 이유를 말하며 소스·입력을 읽기 전에 거부한다.
+        if (!r.replayable() && !sources_from) {
+            throw salus::replay::RecordError(r.revision_replayable()
+                ? "this session reloaded function bodies; replay it with --sources-from DIR holding the sources of "
+                  "every revision (salus debug --keep-sources DIR saves them)"
+                : "session was reloaded or interrupted; deterministic replay unavailable (use --info)");
+        }
+        if (sources_from) {
+            if (!r.revision_replayable())
+                throw salus::replay::RecordError(
+                    r.interrupted ? "an interrupted recording cannot be replayed, even with --sources-from"
+                    : r.version() == 2 && !r.reloads.empty()
+                        ? "this recording does not number the stops of its reloads; record the session again with "
+                          "this salus to replay it with --sources-from"
+                        : "--sources-from requires a recording of a linked debug session that reloaded function bodies");
+            if (engine == "ast") throw salus::replay::RecordError("a reloaded recording replays only with the MIR engine");
+            if (settings.editor)
+                throw salus::replay::RecordError("replay --debug --editor cannot replay a reloaded recording yet; "
+                                                 "use replay --debug in a terminal");
+            std::error_code error;
+            if (!std::filesystem::is_directory(*sources_from, error))
+                throw salus::replay::RecordError("--sources-from must name a directory");
+        }
         // 네이티브 기록은 같은 MIR을 해석하는 MIR 인터프리터로 기본 재생한다. --engine ast와 --debug도 받는다.
         const bool mir = engine ? *engine == "mir" : r.mir || r.native;
         if (settings.hits && !mir && !debug) return usage_error("--trace-mir requires a MIR backend; add --engine mir");
         settings.action = debug ? Action::Debug : mir ? Action::RunMir : Action::RunAst;
         // --source에 .salproj를 주면 그 프로젝트의 entry가 시작 소스이고 그 디렉터리가 모듈 뿌리다.
         const auto path = source_file ? entry_file(*source_file) : r.source_path;
+        if (sources_from) {
+            const std::filesystem::path store(*sources_from);
+            const auto entry = salus::cli::revision_source(store, 1, 0, r.sources.front().digest, path);
+            return compile(path, entry, settings, argv[0], &r, false, &store);
+        }
         const auto source = salus::cli::read_file(path);
         if (!source) throw salus::replay::RecordError("cannot read recorded source; use --source FILE");
         return compile(path, *source, settings, argv[0], &r);
@@ -732,6 +801,8 @@ int main(int argc, char** argv) try {
                 settings.editor = true;
             } else if (arg == "--record" && (command == "debug" || command == "run") && !settings.record && i + 1 < argc - 1) {
                 settings.record = argv[++i];
+            } else if (arg == "--keep-sources" && command == "debug" && !settings.keep_sources && i + 1 < argc - 1) {
+                settings.keep_sources = argv[++i];
             } else if (arg == "--embed-input" && (command == "debug" || command == "run") && !settings.embed_input) {
                 settings.embed_input = true;
             } else if (arg == "--explore-schedules" && command == "run" && !settings.explore) {
@@ -774,6 +845,7 @@ int main(int argc, char** argv) try {
         if (settings.record && (settings.explore || settings.schedule_path))
             return usage_error("--record requires an ordinary run with an optional named schedule");
         if (settings.embed_input && !settings.record) return usage_error("--embed-input requires --record");
+        if (settings.keep_sources && !settings.record) return usage_error("--keep-sources requires --record");
         if ((settings.explore && (schedule_set || settings.schedule_path)) || (schedule_set && settings.schedule_path))
             return usage_error("select one of --schedule, --schedule-path and --explore-schedules");
         if (!settings.explore && (settings.max_schedules || settings.schedule_depth))
