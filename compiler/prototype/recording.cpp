@@ -137,6 +137,38 @@ void check_revisions(const Recording& r) {
     }
 }
 
+// 중단 기록의 끝난 자리(recording.hpp의 Recording::end)가 기록하는 세션이 만들 수 있는 모양인지 본다. 결과 없는 연결 MIR
+// 중단 기록에만 온다. 첫 go 전(Start)은 나머지 필드가 0이고 프로그램을 시작하지 않았으므로 사건·입력이 없고 교체 지점은
+// 모두 첫 go 전의 것이다. 그 밖에는 순번·태스크·프레임 리비전·행·열이 1 이상이고(행·열은 진단 위치 int의 범위), 파일 번호가
+// 연결 목록 안이며, 끝난 때까지 관찰한 사건 수는 기록한 사건 수 이하다. 교체 지점은 모두 끝난 자리 이전(순번 이하)이고,
+// 교체 지점이 있으면 순번 표지가 있다. 프레임은 실행을 시작한 판(첫 go 전의 교체 지점 수 + 1) 이후에 만들어졌다. 정지에서
+// 끝났으면 그 정지에서 적용한 리로드는 사용자가 그 정지를 본 뒤의 일이므로 프레임 리비전은 그 정지 전에 적용한 판 이하이고,
+// 그 리로드의 교체 지점은 끝난 자리와 같은 태스크·프레임 리비전·파일·행·열이다. 입력을 기다리다 끝났으면 읽기는 정지 뒤에
+// 있으므로 그 정지까지 적용한 모든 판 이하다.
+void check_end(const Recording& r) {
+    if (!r.end) return;
+    using Kind = SessionEnd::Kind;
+    const auto& e = *r.end;
+    if (!r.interrupted || !r.mir || r.failure || r.result || (!r.reloads.empty() && !r.sequenced) ||
+        static_cast<unsigned>(e.kind) > static_cast<unsigned>(Kind::Input)) invalid();
+    const auto started = static_cast<std::size_t>(
+        std::ranges::count_if(r.reloads, [](const ReloadPoint& m) { return m.task == 0; }));
+    if (e.kind == Kind::Start) {
+        if (e != SessionEnd{} || !r.events.empty() || r.input_size || started != r.reloads.size()) invalid();
+        return;
+    }
+    const auto& at = e.position;
+    if (!e.sequence || !e.task || !e.revision || at.line <= 0 || at.column <= 0 || at.file >= r.sources.size() ||
+        e.events > r.events.size() || (!r.reloads.empty() && r.reloads.back().sequence > e.sequence)) invalid();
+    std::size_t before = 0; // 끝난 정지 전에 적용한 리로드 수다.
+    for (const auto& m : r.reloads) {
+        if (m.sequence < e.sequence) ++before;
+        else if (e.kind != Kind::Input && (m.task != e.task || m.revision != e.revision || m.position != at)) invalid();
+    }
+    const std::size_t limit = 1 + (e.kind == Kind::Input ? r.reloads.size() : before);
+    if (e.revision <= started || e.revision > limit) invalid();
+}
+
 // 기록을 다시 읽을 때 스케줄 사건과 입력·편집 상태를 복구할 수 있도록 실행 정보에 경계를 붙여 직렬화한다.
 // v2는 경로·지문 뒤에 연결 목록을, 실패 위치 앞에 파일 번호를, 교체 지점마다 파일 번호와 판의 해시를 더한다.
 // 그 밖의 필드와 순서는 v1과 같다. 교체 지점이 없는 v2는 이 판 이전과 같은 바이트다.
@@ -153,7 +185,8 @@ std::string encode_recording(const Recording& r) {
         if ((!r.reloads.empty() && !r.mir) || (r.interrupted && (!r.mir || r.failure || r.result)) ||
             (r.failure && r.failure->file >= r.sources.size())) invalid();
         check_revisions(r);
-    } else if ((r.failure && r.failure->file != 0) ||
+        check_end(r);
+    } else if (r.end || (r.failure && r.failure->file != 0) ||
                std::ranges::any_of(r.reloads, [](const ReloadPoint& m) {
                    return m.position.file || !m.identity.empty() || !m.digests.empty();
                })) invalid();
@@ -175,8 +208,20 @@ std::string encode_recording(const Recording& r) {
     number(out, flags, 1);
     number(out, r.input_size);
     if (r.embedded_input) out.append(*r.embedded_input);
-    number(out, r.failure ? 2 : r.result ? 1 : 0, 1);
-    if (r.failure) {
+    // 끝난 자리를 담은 중단 기록(v2)의 결과 바이트는 3이다. 종류(1)·순번(8)·태스크(8)·프레임 리비전(4)·파일 번호(4)·행(4)·열(4)·
+    // 끝난 때까지 관찰한 사건 수(4)가 뒤따른다.
+    number(out, r.end ? 3 : r.failure ? 2 : r.result ? 1 : 0, 1);
+    if (r.end) {
+        const auto& e = *r.end;
+        number(out, static_cast<unsigned>(e.kind), 1);
+        number(out, e.sequence, 8);
+        number(out, e.task, 8);
+        number(out, e.revision);
+        number(out, e.position.file);
+        number(out, static_cast<std::uint32_t>(e.position.line));
+        number(out, static_cast<std::uint32_t>(e.position.column));
+        number(out, e.events);
+    } else if (r.failure) {
         if (linked) number(out, r.failure->file);
         number(out, r.failure->line);
         number(out, r.failure->column);
@@ -249,9 +294,22 @@ Recording decode_recording(std::string_view payload, unsigned version) {
     if (r.input_size > max_record_input) invalid();
     if (flags & 8) r.embedded_input = std::string(in.take(r.input_size));
     const auto outcome = in.number(1);
-    // 끝나기 전에 멈춘 v2 세션은 결과를 관찰하지 않았다. 결과가 붙은 중단 기록은 만들어지지 않는다.
-    if (linked && r.interrupted && outcome != 0) invalid();
-    if (outcome == 1) r.result = std::bit_cast<std::int32_t>(static_cast<std::uint32_t>(in.number()));
+    // 끝나기 전에 멈춘 v2 세션은 결과를 관찰하지 않았다. 결과가 붙은 중단 기록은 만들어지지 않는다. 이 판 이후의 중단
+    // 기록은 결과 대신 끝난 자리(3)를 담는다. 그 전 판의 판독기는 0이 아닌 값을 거부하므로 새 중단 기록을 열지 않는다.
+    if (linked && r.interrupted && outcome != 0 && outcome != 3) invalid();
+    if (outcome == 3) {
+        if (!linked || !r.interrupted) invalid();
+        SessionEnd e;
+        e.kind = static_cast<SessionEnd::Kind>(in.number(1));
+        e.sequence = in.number(8);
+        e.task = in.number(8);
+        e.revision = static_cast<std::uint32_t>(in.number());
+        const auto file = in.number(), line = in.number(), column = in.number();
+        if (line > std::numeric_limits<int>::max() || column > std::numeric_limits<int>::max()) invalid();
+        e.position = {static_cast<int>(line), static_cast<int>(column), static_cast<std::uint32_t>(file)};
+        e.events = static_cast<std::uint32_t>(in.number());
+        r.end = e; // 교체 지점까지 읽은 뒤 인코더와 같은 규칙으로 본다(check_end).
+    } else if (outcome == 1) r.result = std::bit_cast<std::int32_t>(static_cast<std::uint32_t>(in.number()));
     else if (outcome == 2) {
         const auto file = linked ? in.number() : 0;
         const auto line = in.number(), column = in.number();
@@ -295,6 +353,7 @@ Recording decode_recording(std::string_view payload, unsigned version) {
         // 파일 번호, 정지 지점 없는 리로드의 위치·리비전과 순서, 판의 해시 형식과 앞 판과의 차이, 순번은 인코더와 같은 규칙으로 본다.
         if (linked) check_revisions(r);
     }
+    check_end(r);
     if (in.number() != 0 || !in.rest.empty()) invalid();
     return r;
 }

@@ -37,7 +37,8 @@ std::string native_template(const std::vector<modules::File>& files, const RunOp
 // 검사·생성해 한 번 열고(replay::SourceStore) 세션 동안 그 디렉터리에, 세션이 성립할 때 판 1의 모든 파일을, 적용한 리로드마다
 // 그 판에서 바뀐 파일을 쓴다. 판 1을 쓰지 못하면 프로그램 효과 전에 RecordError다. 실행 중 쓰지 못하면 리로드와 실행은 그대로 두고 세션 끝에
 // 기록을 게시한 뒤 RecordError로 알린다(종료 코드 2).
-// sources_from(replay --sources-from DIR)은 순번을 담은 완주한 여러 판 기록(playback->revision_replayable())의 재생이다.
+// sources_from(replay --sources-from DIR)은 순번을 담은 여러 판 기록(playback->revision_replayable(), 끝난 자리를 담은 중단
+// 기록 포함)의 재생이다. 끝난 자리를 담은 중단 기록(playback->end)은 그 자리까지 디버그 세션의 VM 경로로 재생한다.
 // 판 2 이후의 모든 파일을 revision_source로 읽고, 판 1의 검사·디버그 로워링과 판 2 이후의 준비를 마친 뒤에 외부 입력을
 // 읽는다. 어느 판이든 다시 만들지 못하면 mir::rebuild_failure의 문구로 RecordError다. 디버그 로워링한 MIR을 디버거(debug)
 // 또는 무음 세션(!debug)에서 실행해 교체 지점의 순번에 이른 정지에서 기록한 판을 적용한다. 갈라지면 RecordError다.

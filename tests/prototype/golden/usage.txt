@@ -69,7 +69,10 @@ usage: salus check [--library] [--max-errors N] [--project FILE.salproj] FILE
          --info --debug-sources 1 asks for a client that understands linked source table 1: it reports
          "debugger":true for a version 2 recording that replay --debug can open; version 1 output is unchanged
          a debug session stopped before the program ended reports "replayable":false,"interrupted":true and
-         "debugger":false in both forms; replay refuses it before reading sources or input
+         "debugger":false in both forms; this salus adds where it ended ("end") and replays it up to that point:
+         its stop, before the program started, or the input read it waited on. There replay writes one line to
+         standard error and exits 0; --debug stops there and refuses c, s, n and o (an earlier salus's recording
+         without "end" is refused before reading sources or input)
          a debug session that reloaded function bodies is refused the same way and lists each revision in
          "reloads"; a version 2 recording adds the FILE_ID of the stop ("source") and of the files that
          revision edited ("changed")
@@ -107,7 +110,8 @@ usage: salus check [--library] [--max-errors N] [--project FILE.salproj] FILE
          --record retains the points of a live edit; replay --info identifies edited and interrupted sessions
          with local modules --record saves a version 2 recording of the loaded files: a run to the end (a
          return or the original panic) replays like run --record; q, the end of debugger commands or a closed
-         editor channel saves an interrupted recording of the observed prefix only, which cannot be replayed;
+         editor channel saves an interrupted recording of the observed prefix and where it ended, which
+         replays up to that point;
          an applied reload adds its stop, its sequence number and the hashes of every file of the new
          revision; such a recording replays only with replay --sources-from
          --keep-sources DIR stores the bytes of every file of revision 1 and of each file a reload changed

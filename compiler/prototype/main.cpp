@@ -126,7 +126,10 @@ constexpr std::string_view usage_text =
     "         --info --debug-sources 1 asks for a client that understands linked source table 1: it reports\n"
     "         \"debugger\":true for a version 2 recording that replay --debug can open; version 1 output is unchanged\n"
     "         a debug session stopped before the program ended reports \"replayable\":false,\"interrupted\":true and\n"
-    "         \"debugger\":false in both forms; replay refuses it before reading sources or input\n"
+    "         \"debugger\":false in both forms; this salus adds where it ended (\"end\") and replays it up to that point:\n"
+    "         its stop, before the program started, or the input read it waited on. There replay writes one line to\n"
+    "         standard error and exits 0; --debug stops there and refuses c, s, n and o (an earlier salus's recording\n"
+    "         without \"end\" is refused before reading sources or input)\n"
     "         a debug session that reloaded function bodies is refused the same way and lists each revision in\n"
     "         \"reloads\"; a version 2 recording adds the FILE_ID of the stop (\"source\") and of the files that\n"
     "         revision edited (\"changed\")\n"
@@ -164,7 +167,8 @@ constexpr std::string_view usage_text =
     "         --record retains the points of a live edit; replay --info identifies edited and interrupted sessions\n"
     "         with local modules --record saves a version 2 recording of the loaded files: a run to the end (a\n"
     "         return or the original panic) replays like run --record; q, the end of debugger commands or a closed\n"
-    "         editor channel saves an interrupted recording of the observed prefix only, which cannot be replayed;\n"
+    "         editor channel saves an interrupted recording of the observed prefix and where it ended, which\n"
+    "         replays up to that point;\n"
     "         an applied reload adds its stop, its sequence number and the hashes of every file of the new\n"
     "         revision; such a recording replays only with replay --sources-from\n"
     "         --keep-sources DIR stores the bytes of every file of revision 1 and of each file a reload changed\n"
@@ -642,12 +646,29 @@ int replay_command(int argc, char** argv) {
             // 순번을 담은 여러 판 기록은 세 질의 모두 끝에 replay --sources-from으로 재생할 수 있는지를 더한다(중단 기록은
             // false). replayable:false는 "추가 원문 없이 재생할 수 있음"의 뜻 그대로다. 순번 없는 기록의 출력은 이전 판과 같다.
             if (r.sequenced) std::cout << ",\"sourcesFrom\":" << (r.revision_replayable() ? "true" : "false");
+            // 끝난 자리를 담은 중단 기록(이 판 이후)은 세 질의 모두 끝에 그 자리를 더한다. 그 자리까지 재생할 수 있다는 뜻이다.
+            // 종류, 태스크·순번(u64이므로 10진 문자열), 프레임 리비전과 파일 번호·행·열이다. 첫 go 전이면 나머지가 0이다.
+            if (r.end) {
+                static constexpr const char* kinds[] = {"start", "site", "panic", "data", "input"};
+                const auto& e = *r.end;
+                std::cout << ",\"end\":{\"kind\":\"" << kinds[static_cast<unsigned>(e.kind)] << "\",\"task\":\"" << e.task
+                          << "\",\"revision\":" << e.revision << ",\"source\":" << e.position.file
+                          << ",\"line\":" << e.position.line << ",\"column\":" << e.position.column
+                          << ",\"sequence\":\"" << e.sequence << "\"}";
+            }
             std::cout << "}\n";
             return exit_ok;
         }
-        // 여러 판 기록은 판별 원문 저장소(--sources-from)로만 재생한다. 순번 없는(이전 판이 쓴) 여러 판 기록·중단 기록·v1의
+        // 끝난 자리를 담지 않은 v2 중단 기록(이전 판이 썼다)은 이 판으로 다시 기록하면 재생할 수 있다고 알린다.
+        if (r.version() == 2 && r.interrupted && !r.end)
+            throw salus::replay::RecordError(
+                "this interrupted recording was saved by an earlier salus and does not record where its session ended; "
+                "record the session again with this salus to replay it up to that point");
+        // 여러 판 기록은 판별 원문 저장소(--sources-from)로만 재생한다. 순번 없는(이전 판이 쓴) 여러 판 기록·v1의 중단 기록과
         // 교체 지점 기록은 --sources-from이 없으면 이전 판과 같은 문구로, 있으면 그 이유를 말하며 소스·입력을 읽기 전에 거부한다.
-        if (!r.replayable() && !sources_from) {
+        // 끝난 자리를 담은 중단 기록은 그 자리까지 재생한다(교체 지점이 있으면 --sources-from과 함께).
+        const bool ending = r.ended_replayable();
+        if (!r.replayable() && !sources_from && !(ending && r.reloads.empty())) {
             throw salus::replay::RecordError(r.revision_replayable()
                 ? "this session reloaded function bodies; replay it with --sources-from DIR holding the sources of "
                   "every revision (salus debug --keep-sources DIR saves them)"
@@ -656,18 +677,23 @@ int replay_command(int argc, char** argv) {
         if (sources_from) {
             if (!r.revision_replayable())
                 throw salus::replay::RecordError(
-                    r.interrupted ? "an interrupted recording cannot be replayed, even with --sources-from"
+                    r.interrupted && !ending ? "an interrupted recording cannot be replayed, even with --sources-from"
                     : r.version() == 2 && !r.reloads.empty()
                         ? "this recording does not number the stops of its reloads; record the session again with "
                           "this salus to replay it with --sources-from"
                         : "--sources-from requires a recording of a linked debug session that reloaded function bodies");
             // 편집기 재생(--debug --editor)도 같은 효과 전 확인을 거친 뒤에야 ready를 쓴다. 기록한 판은 협상한
             // 클라이언트에게 판별 소스 표로 알린다(mir_debug.cpp).
-            if (engine == "ast") throw salus::replay::RecordError("a reloaded recording replays only with the MIR engine");
+            // 끝난 자리를 담은 여러 판 중단 기록은 중단 기록의 문구로 거부한다(아래의 --sources-from 없는 경우와 같다).
+            if (engine == "ast")
+                throw salus::replay::RecordError(ending ? "an interrupted recording replays only with the MIR engine"
+                                                        : "a reloaded recording replays only with the MIR engine");
             std::error_code error;
             if (!std::filesystem::is_directory(*sources_from, error))
                 throw salus::replay::RecordError("--sources-from must name a directory");
         }
+        // 중단 기록은 끝난 자리를 MIR 디버그 세션의 순번으로 담으므로 MIR로만 재생한다.
+        if (ending && engine == "ast") throw salus::replay::RecordError("an interrupted recording replays only with the MIR engine");
         // 네이티브 기록은 같은 MIR을 해석하는 MIR 인터프리터로 기본 재생한다. --engine ast와 --debug도 받는다.
         const bool mir = engine ? *engine == "mir" : r.mir || r.native;
         if (settings.hits && !mir && !debug) return usage_error("--trace-mir requires a MIR backend; add --engine mir");

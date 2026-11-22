@@ -17,6 +17,12 @@
 // 더해 알리고 다음 go까지 기다린다. 어댑터는 그 판별 소스 표의 해시마다 원래 경로의 디스크 바이트나 저장소의 DIR/<해시>를
 // 읽어 확인한 바이트를 그 판의 원문으로 보관하고, 판마다 중단점을 다시 건 뒤 계속한다. 이 필드가 없는 처리계와는 시작하지
 // 않는다. 그 재생에서도 함수 본문 적용 요청은 이전 읽기 전용 재생과 같이 보내지 않고 거부한다.
+// 끝난 자리를 담은 중단 기록의 재생(replayFile, sourcesFrom 유무와 무관)은 연결 ready의 "replayEnd":1을 보고 `sources 1`
+// (판을 협상하면 `revisions 1`) 뒤에 `ends 1`로 협상한다. 처리계는 끝난 정지에서 그 정지의 판을 알린 뒤 같은 site·panic·data
+// 이벤트에 "recordingEnd":"stop"(입력을 기다리던 자리면 읽기 위치의 site에 "recordingEnd":"input")을 붙여 보내고, 첫 go 전에
+// 끝난 기록이면 {"event":"recordingEnd","at":"start"}를 보낸 뒤 끝난다. 어댑터는 끝난 정지에서 중단점·필터와 상관없이 멈춰
+// 정지 사유("기록의 끝")와 디버그 콘솔로 알리고, 그 자리의 계속·단계 실행 요청은 거부 응답으로 답해 세션을 그대로 둔다
+// (go를 보내지 않는다). 이 필드가 없는 처리계(끝난 자리를 모르는 이전 판)와는 이전과 같다.
 // 디스크는 readRegular로만 읽는다. 차단하지 않고 열어 정규 파일인지와 크기를 먼저 보므로 FIFO·장치에서 이벤트 루프가 멈추지
 // 않고 크기가 다른 파일을 통째로 읽지 않는다. 시작 파일이 그런 특수 파일이면 처리계를 띄우지 않고 시작을 끝낸다.
 const fs = require("node:fs");
@@ -69,7 +75,7 @@ const unsafeText = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\
 const foldCase = process.platform === "win32";
 // 각 브리지 이벤트를 받을 수 있는 채널 상태. source와 text는 연결한 프로그램의 시작 전에만 온다.
 const expects = { ready: "starting", site: "running", panic: "running", data: "running", taskEnd: "running", stack: "stacking",
-  matches: "matching", source: "sourcing", text: "texting" };
+  matches: "matching", source: "sourcing", text: "texting", recordingEnd: "running" };
 // 컴파일러의 소스 목록 판 1(mir_debug.cpp)이다. ready의 linkedSources를 본 뒤에만 `sources 1`로 승인한다.
 const MAX_SOURCES = 1024;
 // 소스 크기에는 임의의 상한을 두지 않는다. 컴파일러가 읽은 파일이면 받되, 원문을 한 Buffer로 모으고 UTF-8 문자열로
@@ -101,6 +107,14 @@ const NOT_REGULAR = "launch 설정의 program이 일반 파일이 아닙니다(F
 const RECORDED_BREAKPOINT = "기록한 리비전의 원문입니다. 중단점은 저장된 원본 파일에 설정하세요.";
 const REPLAY_UPGRADE = "이 Salus 실행 파일은 여러 판 실행 기록의 편집기 재생을 지원하지 않습니다. Salus를 갱신하거나, " +
   "터미널에서 salus replay --sources-from DIR --debug로 재생하세요.";
+// 중단 기록의 끝난 자리에서 진행 요청(계속·단계 실행)에 답하는 거부 문구다. 세션은 그 자리에 멈춘 채 남는다.
+const END_REFUSED = "기록한 세션이 이 자리에서 끝났습니다. 계속하거나 단계 실행하면 기록에 없는 실행이 되므로 진행하지 " +
+  "않습니다. 변수와 호출 스택을 확인한 뒤 디버그 세션을 중지하세요.";
+const END_START = "기록한 세션은 프로그램을 시작하기 전에 끝났습니다. 기록에 없는 실행이 되므로 프로그램을 시작하지 않고 " +
+  "재생을 마칩니다.";
+// 끝난 자리의 정지 사유 표시(VS Code 호출 스택의 "PAUSED ON")다.
+const endLabels = { site: "기록의 끝", panic: "기록의 끝 · 런타임 패닉", data: "기록의 끝 · AtomicI32 값 변경",
+  input: "기록의 끝 · 입력 대기" };
 
 function panicText({ kind, unwinding }) {
   return panicKinds[kind] + (unwinding ? " 앞선 패닉을 정리하는 중에 발생했습니다." : "");
@@ -151,6 +165,7 @@ function validEvent(message) {
       i32(message.previous) && i32(message.value) && message.previous !== message.value;
     case "matches": return [message.ids, message.errors].every(ids => Array.isArray(ids) && ids.every(positive));
     case "taskEnd": return positive(message.task);
+    case "recordingEnd": return message.at === "start" && Object.keys(message).length === 2;
     case "source": return Number.isSafeInteger(message.id) && typeof message.path === "string" &&
       (message.pathEncoding === undefined || (message.pathEncoding === "hex" && /^(?:[0-9a-f]{2})+$/.test(message.path))) &&
       typeof message.module === "string" && (message.id === 0 ? message.module === "" : moduleName.test(message.module)) &&
@@ -361,6 +376,7 @@ class SalusDebugSession {
     this.diskChanged = false;
     this.lines = null;              // ready가 알려 준 실행 가능한 줄(연결한 프로그램에서는 시작 소스의 줄)
     this.linkedReload = false;      // 연결한 프로그램의 리비전별 소스 표를 협상했다(revisions 1).
+    this.endSupport = false;        // 중단 기록의 끝난 자리를 협상했다(ends 1).
     this.tables = new Map();        // 연결한 프로그램의 리비전 → 그 판의 소스 표(파일별 해시·줄·원문)
     this.hashes = new Map();        // 연결한 프로그램의 리비전 → 결합 식별값(modules::digest)
     this.linked = null;             // 연결한 프로그램의 ready와 아직 원문을 받지 않은 소스 번호
@@ -581,7 +597,7 @@ class SalusDebugSession {
       return;
     }
     if (typeof kind !== "string" || !Object.hasOwn(expects, kind) || this.bridge !== expects[kind] || !validEvent(message) ||
-        !this.validSources(kind, message)) {
+        !this.validSources(kind, message) || !this.validEnd(kind, message)) {
       return this.broken();
     }
     if (kind === "ready") this.onReady(message);
@@ -592,7 +608,17 @@ class SalusDebugSession {
     else if (kind === "data") this.onData(message);
     else if (kind === "matches") this.onMatches(message);
     else if (kind === "taskEnd") this.onTaskEnd(message.task);
+    else if (kind === "recordingEnd") this.notify(END_START, "console");
     else this.onStack(message.frames);
+  }
+
+  // 끝난 자리의 표시("recordingEnd")는 협상한 세션(ends 1)에서만 온다. 정지는 "stop", 입력을 기다리던 자리는 site의 "input",
+  // 첫 go 전의 끝은 recordingEnd 이벤트다.
+  validEnd(kind, message) {
+    if (kind === "recordingEnd") return this.endSupport;
+    if (message.recordingEnd === undefined) return true;
+    if (!this.endSupport || !["site", "panic", "data"].includes(kind)) return false;
+    return message.recordingEnd === "stop" || (kind === "site" && message.recordingEnd === "input");
   }
 
   // 연결한 프로그램이면 소스 표와 원문을 모두 받은 뒤에 준비를 마친다. 그 전에는 프로그램이 시작되지 않는다.
@@ -609,10 +635,13 @@ class SalusDebugSession {
     const reload = message.linkedReload === 1 || (Boolean(this.recordFile) && message.recordReload === 1) ||
       (Boolean(this.sourcesFrom) && message.replayReload === 1);
     if (reload && (typeof message.hash !== "string" || !/^[0-9a-f]{64}$/.test(message.hash))) return this.broken();
-    this.linked = { ready: message, count, pending: new Set(), reload };
+    // 끝난 자리를 담은 중단 기록의 재생이면 끝난 자리를 협상한다. 판과 같이 소스 목록을 승인한 뒤에 보낸다.
+    const end = Boolean(this.replayFile) && message.replayEnd === 1;
+    this.linked = { ready: message, count, pending: new Set(), reload, end };
     this.bridge = "sourcing";
     this.write("sources 1");
     if (reload) this.write("revisions 1");
+    if (end) this.write("ends 1");
   }
 
   // DAP 요청 경로의 키는 정규화한 어휘 경로다. 같은 경로의 목록 교체·비우기는 같은 목록을 다루며(id와 적중 횟수 유지),
@@ -735,6 +764,7 @@ class SalusDebugSession {
 
   // .salproj로 시작해도 위치와 중단점은 소스 표(0번이 컴파일러가 연 시작 소스)의 경로를 기준으로 한다.
   linkedReady() {
+    this.endSupport = this.linked.end;
     if (this.linked.reload) {
       this.linkedReload = true;
       this.tables.set(1, this.sources);
@@ -960,6 +990,7 @@ class SalusDebugSession {
     const {task, frame, depth, line, column, lineEntry, revision = 1, source = 0} = message;
     this.bridge = "paused";
     const site = { task, frame, depth, line, column, revision, source };
+    if (message.recordingEnd) return this.reachEnd({ site }, message.recordingEnd === "input" ? "input" : "site");
     const fresh = lineEntry ?? this.track(site);
     if (revision === this.revision && fresh && this.candidates(site).some(b => b.bound === "pending" || b.bound === "")) {
       this.probe = site;
@@ -974,6 +1005,8 @@ class SalusDebugSession {
     if (this.beginReload(() => this.onPanic(message))) return;
     const {task, frame, depth, line, column, kind, unwinding, source = 0} = message;
     if (!this.panicSupport) return this.broken();
+    if (message.recordingEnd)
+      return this.reachEnd({ site: { task, frame, depth, line, column, source }, exception: { kind, unwinding } }, "panic");
     if (!this.panicFilter && !this.stopOnPanic) return this.command("go");
     this.pending = { reason: "exception", site: { task, frame, depth, line, column, source }, exception: { kind, unwinding } };
     this.command("stack");
@@ -993,6 +1026,7 @@ class SalusDebugSession {
   onData(change) {
     if (!this.dataSupport) return this.broken();
     if (this.beginReload(() => this.onData(change))) return;
+    if (change.recordingEnd) return this.reachEnd({ site: change, change }, "data");
     const id = this.dataWatches.get(change.cell);
     if (!id) return this.command("go");
     this.pending = { reason: "data breakpoint", site: change, change, hits: [id] };
@@ -1013,11 +1047,19 @@ class SalusDebugSession {
     if (this.plan?.task === task) this.plan = { kind: "any" };
   }
 
+  // 중단 기록의 끝난 자리다. 중단점·필터·단계 계획과 상관없이 멈춘다(처리계는 이 정지에서 프로그램을 더 실행하지 않는다).
+  reachEnd(pending, end) {
+    this.bridge = "paused";
+    this.plan = null;
+    this.pending = { ...pending, reason: pending.exception ? "exception" : "end", end };
+    this.command("stack");
+  }
+
   onStack(frames) {
-    const { reason, hits, site, exception, change } = this.pending;
+    const { reason, hits, site, exception, change, end } = this.pending;
     this.pending = null;
-    if (exception && !this.panicFilter && !this.stopOnPanic) return this.command("go");
-    if (change && this.dataWatches.get(change.cell) !== hits[0]) return this.command("go");
+    if (!end && exception && !this.panicFilter && !this.stopOnPanic) return this.command("go");
+    if (!end && change && this.dataWatches.get(change.cell) !== hits[0]) return this.command("go");
     if (exception) this.stopOnPanic = false;
     this.bridge = "paused";
     this.plan = null;
@@ -1025,6 +1067,7 @@ class SalusDebugSession {
     this.stop = {
       site,
       exception,
+      end,
       frames: frames.map(frame => ({
         // 연결한 프로그램의 이름에는 논리 모듈 이름(`ward.left::twice`)이 붙으므로 더 긴 이름을 받는다.
         id: ++this.handles, ref: ++this.handles, nativeId: frame.id, name: clean(frame.name, this.sources.length ? 512 : 128),
@@ -1038,6 +1081,14 @@ class SalusDebugSession {
     if (exception) {
       body.description = exception.unwinding ? "해제 중 발생한 두 번째 패닉" : "런타임 패닉";
       body.text = panicText(exception);
+    }
+    if (end) {
+      body.description = endLabels[end];
+      const where = `${this.sourceLabel(this.sources[site.source])} ${site.line}행 ${site.column}열(작업 ${site.task})`;
+      const what = { site: "이 자리", panic: "런타임 패닉에서 멈춘 이 자리", data: "AtomicI32 값이 바뀐 이 자리",
+        input: "프로그램이 입력을 기다리던 이 자리" }[end];
+      this.notify(`기록한 세션은 ${what}(${where})에서 끝났습니다. 계속·단계 실행은 기록에 없는 실행이라 받지 않습니다. ` +
+        "변수와 호출 스택을 확인한 뒤 디버그 세션을 중지하세요.", "console");
     }
     this.event("stopped", body);
     this.beginReload();
@@ -1128,7 +1179,9 @@ class SalusDebugSession {
 
   resume(args, kind) {
     if (this.reload?.sent) fail("함수 본문을 적용하고 있습니다.");
-    const { site, frames } = this.stopped(args.threadId);
+    const { site, frames, end } = this.stopped(args.threadId);
+    // 끝난 자리에서는 go를 보내지 않는다. 멈춘 상태와 참조를 그대로 둔다.
+    if (end) fail(END_REFUSED);
     this.stop = null;
     // 같은 식의 두 번째 호출은 첫 호출이 반환된 뒤 같은 깊이를 재사용할 수 있다.
     // 원래 호출과 그 실제 호출자만 step-over 목적지가 된다.

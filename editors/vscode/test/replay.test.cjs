@@ -69,7 +69,10 @@ test("recording metadata selects the debugger for v1 and negotiated v2, and the 
   const negotiated = {...v2, debugger: true};
   for (const asked of [false, true]) {
     assert.equal(recordingMode(v1, asked), "debug");
-    assert.equal(recordingMode({...v1, replayable: false, interrupted: true, reloads: []}, asked), "reloaded");
+    // 본문을 바꾸지 않고 중단한 v1은 재생할 수 없는 중단 기록("stopped")이다. 본문을 바꾼 v1은 중단했어도 "reloaded"다.
+    assert.equal(recordingMode({...v1, replayable: false, interrupted: true, reloads: []}, asked), "stopped");
+    assert.equal(recordingMode({...v1, replayable: false, interrupted: true, reloads: [{task: "1", revision: 1, line: 2, column: 3}]},
+      asked), "reloaded");
   }
   assert.equal(recordingMode(v2), "run");
   assert.equal(recordingMode(negotiated, true), "debug");
@@ -120,7 +123,7 @@ test("native recordings follow the reported debugger capability and reject contr
     const legacy = {version: 1, input: "external", events: 1};
     assert.equal(recordingMode(legacy, asked), "debug");
     assert.equal(recordingMode({...legacy, engine: "llvm"}, asked), "debug");
-    assert.equal(recordingMode({...legacy, replayable: false, interrupted: true, reloads: []}, asked), "reloaded");
+    assert.equal(recordingMode({...legacy, replayable: false, interrupted: true, reloads: []}, asked), "stopped");
     assert.equal(recordingMode({...legacy, replayable: false, interrupted: false, reloads: [{task: "1", revision: 1, line: 2, column: 3}]}, asked), "reloaded");
   }
 });
@@ -149,8 +152,8 @@ test("an interrupted v2 debug session is recognised from either query and other 
       assert.equal(recordingMode({...complete, debugger: shown, ...extra}, asked), undefined, JSON.stringify([extra, asked]));
     assert.equal(recordingMode({...complete, debugger: shown, futureField: 1}, asked), asked ? "debug" : "run");
   }
-  // v1의 편집·중단 기록은 이전과 같이 "reloaded"다.
-  assert.equal(recordingMode({...stopped, version: 1, sources: undefined, debugger: undefined}), "reloaded");
+  // 본문을 바꾸지 않고 중단한 v1은 재생할 수 없는 중단 기록("stopped")이다.
+  assert.equal(recordingMode({...stopped, version: 1, sources: undefined, debugger: undefined}), "stopped");
 });
 
 // 함수 본문을 바꾼 v2 디버그 세션(debug --record의 여러 판 기록)은 두 질의 모두 debugger:false이고, 교체 지점마다
@@ -164,7 +167,8 @@ test("a reloaded v2 debug session is recognised from either query and malformed 
     replayable: false, interrupted: false, reloads: [point, {...point, revision: 2, changed: [0]}]};
   for (const asked of [false, true]) {
     assert.equal(recordingMode(revised, asked), "reloaded");
-    assert.equal(recordingMode({...revised, interrupted: true}, asked), "reloaded");
+    // 끝난 자리("end")가 없는 여러 판 중단 기록은 이전 판 CLI가 썼다. 다시 기록하라고 알리는 "interrupted"다.
+    assert.equal(recordingMode({...revised, interrupted: true}, asked), "interrupted");
     // CLI 판독기가 받는 경계값이다. 첫 go 전의 리로드 뒤 정지는 실행을 시작한 판(2) 이상의 프레임이다.
     for (const reloads of [[early, {...point, revision: 2}], [early, {...early, revision: 2}, {...point, revision: 3}],
       [{...point, task: "18446744073709551615", line: 2147483647, column: 2147483647}]])
@@ -211,7 +215,7 @@ test("the bounded summary selects the same mode as the detailed negotiated respo
   const revised = {...stopped, interrupted: false, reloadCount: 3};
   const v1 = {version: 1, engine: "ast", input: "empty", events: 0};
   for (const [summary, mode] of [[complete, "debug"], [{...complete, engine: "native"}, "debug"], [stopped, "interrupted"],
-    [revised, "reloaded"], [{...revised, interrupted: true}, "reloaded"], [v1, "debug"], [{...v1, engine: "native"}, "debug"],
+    [revised, "reloaded"], [{...revised, interrupted: true}, "interrupted"], [v1, "debug"], [{...v1, engine: "native"}, "debug"],
     [{...v1, replayable: false, interrupted: false, reloadCount: 1}, "reloaded"], [{...complete, futureField: 1}, "debug"],
     [{...complete, sources: 1024, events: 1000000}, "debug"],
     // 파일 1,024개 v2의 교체 지점은 40 MiB 안에 639개(24 + 64 × 1,025바이트씩)까지 들어간다.
@@ -227,14 +231,20 @@ test("the bounded summary selects the same mode as the detailed negotiated respo
     {...complete, engine: "native", reloadCount: 0}, {...complete, engine: "native", interrupted: false}])
     assert.equal(summaryMode(bad), undefined, JSON.stringify(bad));
   // 요약의 표준 출력 한도는 필드마다 가장 긴 표기로 쓴 CLI 출력 한 줄이다. 순번을 담은 여러 판 기록의 요약(끝에
-  // "sourcesFrom", 엔진 "mir", 교체 지점 32 + 64 × (파일 수 + 1)바이트)이 더 길다.
+  // "sourcesFrom", 엔진 "mir", 교체 지점 32 + 64 × (파일 수 + 1)바이트)이 더 길고, 끝난 자리를 담은 여러 판 중단 기록의
+  // 요약(끝에 "end", 태스크·순번 UINT64_MAX, 프레임 리비전 = 교체 지점 수 + 1, 파일 번호 1,023, 행·열 INT_MAX)이 가장 길다.
   const longest = JSON.stringify({version: 2, engine: "native", input: "embedded", events: 1000000, sources: 1024,
     debugger: false, replayable: false, interrupted: false, reloadCount: 40 * 1024 * 1024 / 20}) + "\n";
   const sequenced = JSON.stringify({version: 2, engine: "mir", input: "embedded", events: 1000000, sources: 1024,
     debugger: false, replayable: false, interrupted: false, reloadCount: 187245, sourcesFrom: false}) + "\n";
+  const ended = JSON.stringify({version: 2, engine: "mir", input: "embedded", events: 1000000, sources: 1024,
+    debugger: false, replayable: false, interrupted: true, reloadCount: 187245, sourcesFrom: true,
+    end: {kind: "input", task: "18446744073709551615", revision: 187246, source: 1023, line: 2147483647, column: 2147483647,
+      sequence: "18446744073709551615"}}) + "\n";
   assert.equal(Buffer.byteLength(longest), 161);
-  assert.equal(SUMMARY_MAX_BYTES, Buffer.byteLength(sequenced));
-  assert.equal(SUMMARY_MAX_BYTES, 177);
+  assert.equal(Buffer.byteLength(sequenced), 177);
+  assert.equal(SUMMARY_MAX_BYTES, Buffer.byteLength(ended));
+  assert.equal(SUMMARY_MAX_BYTES, 332);
 });
 
 // 교체 지점마다 실행 순번("sequence", 10진 문자열)을 담고 끝에 replay --sources-from으로 재생할 수 있는지("sourcesFrom")를
@@ -249,7 +259,8 @@ test("a finished revision recording with stop sequences opens from its source st
     sourcesFrom: true};
   for (const asked of [false, true]) {
     assert.equal(recordingMode(detailed, asked), "sources");
-    assert.equal(recordingMode({...detailed, interrupted: true, sourcesFrom: false}, asked), "reloaded");
+    // 끝난 자리가 없는 순번 있는 중단 기록(3363f6b·8efb95b의 CLI)은 다시 기록하라고 알린다.
+    assert.equal(recordingMode({...detailed, interrupted: true, sourcesFrom: false}, asked), "interrupted");
     // 순번 없는 이전 판의 여러 판 기록은 이전과 같이 "reloaded"다.
     const { sourcesFrom: _, ...unsequenced } = detailed;
     assert.equal(recordingMode({...unsequenced, reloads: unsequenced.reloads.map(({sequence, ...p}) => p)}, asked), "reloaded");
@@ -263,7 +274,7 @@ test("a finished revision recording with stop sequences opens from its source st
   assert.equal(recordingMode({...complete, debugger: false, sourcesFrom: false}, false), undefined);
   const { reloads, ...rest } = detailed;
   assert.equal(summaryMode({...rest, reloadCount: reloads.length}), "sources");
-  assert.equal(summaryMode({...rest, reloadCount: reloads.length, interrupted: true, sourcesFrom: false}), "reloaded");
+  assert.equal(summaryMode({...rest, reloadCount: reloads.length, interrupted: true, sourcesFrom: false}), "interrupted");
   assert.equal(summaryMode({...rest, reloadCount: reloads.length, interrupted: true}), undefined);
   assert.equal(summaryMode({...rest, reloadCount: 0}), undefined);
   const widest = {version: 2, engine: "mir", input: "embedded", events: 1000000, sources: 1024, debugger: false,
@@ -688,6 +699,71 @@ test("an interrupted v2 recording keeps its mode through the summary and the old
 });
 
 // 메뉴 when 절 중 이 테스트에 필요한 부분(==, >, &&, ||, 괄호, 단독 키)만 평가한다. 모르는 토큰은 실패로 드러낸다.
+// 끝난 자리("end")를 담은 v2 중단 기록이다(0.35.0과 함께 나온 CLI부터). 교체 지점이 없으면 "ended", 순번을 담은 여러 판
+// 기록이면 "sourcesFrom":true와 함께 "endedSources"이고, 세 질의 어디서든 같은 판별이다. 끝난 자리의 모양·범위가 CLI 판독기가
+// 받는 것과 다르거나 다른 필드와 모순되면 형식 밖이다. 끝난 자리가 없는 중단 기록(이전 판 CLI)은 "interrupted"다.
+test("an interrupted recording that records where it ended opens up to there; malformed ends stay unreadable", async () => {
+  const end = {kind: "site", task: "1", revision: 1, source: 3, line: 4, column: 5, sequence: "10"};
+  const stopped = {version: 2, engine: "mir", input: "external", events: 1, sources: 4, debugger: false,
+    replayable: false, interrupted: true, reloads: [], end};
+  const start = {kind: "start", task: "0", revision: 0, source: 0, line: 0, column: 0, sequence: "0"};
+  const { reloads: _, ...brief } = stopped;
+  for (const asked of [false, true]) {
+    assert.equal(recordingMode(stopped, asked), "ended");
+    for (const kind of ["site", "panic", "data", "input"])
+      assert.equal(recordingMode({...stopped, end: {...end, kind}}, asked), "ended", kind);
+    assert.equal(recordingMode({...stopped, input: "empty", events: 0, end: start}, asked), "ended");
+    assert.equal(recordingMode({...stopped, end: {...end, task: "18446744073709551615", sequence: "18446744073709551615",
+      line: 2147483647, column: 2147483647}}, asked), "ended");
+    for (const bad of [{...end, kind: "stop"}, {...end, kind: undefined}, {...end, task: 1}, {...end, task: "01"},
+      {...end, task: "18446744073709551616"}, {...end, task: "0"}, {...end, sequence: "0"}, {...end, sequence: 10},
+      {...end, revision: 0}, {...end, revision: 2}, {...end, source: 4}, {...end, source: -1}, {...end, line: 0},
+      {...end, column: 2147483648}, {...end, extra: 1}, (({ column: _c, ...rest }) => rest)(end), null, [], "end"])
+      assert.equal(recordingMode({...stopped, end: bad}, asked), undefined, JSON.stringify([bad, asked]));
+    // 첫 go 전의 끝은 나머지가 모두 0이고 사건·입력이 없다.
+    for (const bad of [{...start, task: "1"}, {...start, line: 1}, {...start, revision: 1}, {...start, sequence: "1"}])
+      assert.equal(recordingMode({...stopped, input: "empty", events: 0, end: bad}, asked), undefined, JSON.stringify(bad));
+    assert.equal(recordingMode({...stopped, end: start}, asked), undefined);
+    assert.equal(recordingMode({...stopped, input: "empty", end: start}, asked), undefined);
+    // 끝난 자리는 중단 기록에만 붙고, 교체 지점이 없으면 sourcesFrom이 없다.
+    for (const bad of [{...stopped, interrupted: false}, {...stopped, sourcesFrom: true}, {...stopped, sourcesFrom: false},
+      {...stopped, debugger: true}, {...stopped, engine: "ast"}])
+      assert.equal(recordingMode(bad, asked), undefined, JSON.stringify(bad));
+    // 완주 기록(replayable 없음)에 붙은 끝난 자리는 모순이다.
+    assert.equal(recordingMode({version: 2, engine: "mir", input: "empty", events: 0, sources: 4, debugger: asked, end},
+      asked), undefined);
+    // 끝난 자리가 없는 중단 기록은 이전 판 CLI가 썼다.
+    const { end: _e, ...old } = stopped;
+    assert.equal(recordingMode(old, asked), "interrupted");
+  }
+  // 여러 판 중단 기록: 순번을 담은 교체 지점과 sourcesFrom:true다. 끝난 정지의 프레임 리비전은 기록한 판 수 이하다.
+  const point = {task: "1", revision: 1, source: 1, line: 5, column: 5, changed: [1], sequence: "3"};
+  const revised = {version: 2, engine: "mir", input: "empty", events: 0, sources: 3, debugger: false, replayable: false,
+    interrupted: true, reloads: [point], sourcesFrom: true, end: {...end, source: 1, line: 5, revision: 2, sequence: "9"}};
+  for (const asked of [false, true]) {
+    assert.equal(recordingMode(revised, asked), "endedSources");
+    for (const bad of [{...revised, sourcesFrom: false}, {...revised, sourcesFrom: undefined},
+      {...revised, end: {...revised.end, revision: 3}}, {...revised, reloads: [{...point, source: 3}]}])
+      assert.equal(recordingMode(bad, asked), undefined, JSON.stringify(bad));
+  }
+  // 요약 질의와 상세 응답의 조각 판독도 같은 판별이다. 요약은 이전 한도(177바이트)를 넘을 수 있다.
+  assert.equal(summaryMode({...brief, reloadCount: 0}), "ended");
+  const { reloads: list, ...rest } = revised;
+  assert.equal(summaryMode({...rest, reloadCount: list.length}), "endedSources");
+  assert.equal(summaryMode({...rest, reloadCount: 0}), undefined);
+  const reply = JSON.stringify({...brief, reloadCount: 0}) + "\n";
+  assert.ok(Buffer.byteLength(reply) > 177 && Buffer.byteLength(reply) <= SUMMARY_MAX_BYTES);
+  const summary = fakeSpawn([{stdout: reply}]);
+  assert.deepEqual(await readRecordingInfo(summary.spawn, "salus", "r.salrec"),
+    {info: {...brief, reloadCount: 0}, level: "summary", mode: "ended"});
+  for (const chunk of [1, 7, 4096]) {
+    const old = fakeSpawn([{code: 2, stderr: "salus: invalid or repeated replay option\nusage: salus check "},
+      {stdout: JSON.stringify(revised) + "\n", chunk}]);
+    const read = await readRecordingInfo(old.spawn, "salus", "r.salrec");
+    assert.deepEqual([read.level, read.mode, read.info.end], ["negotiated", "endedSources", revised.end], String(chunk));
+  }
+});
+
 function evaluateWhen(clause, context) {
   const tokens = clause.match(/\(|\)|&&|\|\||==|>|[\w.-]+/g);
   assert.equal(tokens.join(""), clause.replace(/\s+/g, ""), clause);

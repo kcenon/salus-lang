@@ -23,7 +23,7 @@ namespace salus::replay {
 // 있으면 v1이다. 어느 쪽도 소스 원문은 담지 않는다. v2의 중단(interrupted)은 끝나기 전에 멈춘 MIR 디버그 세션뿐이며
 // 그때는 결과(result·failure)가 없다. v2의 핫 리로드 지점(여러 판 기록)은 기록하는 MIR 디버그 세션이 함수 본문을 바꾼
 // 지점마다 그 판의 결합 식별값과 파일별 해시를 더한다. 교체 지점이 있거나 중단한 기록은 v1과 같이 결정적으로 재생하지
-// 않는다(replayable). 순번을 담은 완주한 여러 판 기록(sequenced)만 판별 원문 저장소로 재생한다. 여러 판 기록 이전 판의 v2 판독기는 리로드 표지(16)를 거부하므로 여러 판 기록을 열지 않는다. 그 판독기도
+// 않는다(replayable). 순번을 담은 여러 판 기록(sequenced)은 판별 원문 저장소로, 끝난 자리를 담은 중단 기록(end)은 그 자리까지 재생한다. 여러 판 기록 이전 판의 v2 판독기는 리로드 표지(16)를 거부하므로 여러 판 기록을 열지 않는다. 그 판독기도
 // 중단 표지(32)는 결과 없는 MIR 기록(4)에서 받으며, 두 표지를 모두 거부하는 것은 중단 기록을 처음 쓴 판보다 이전의 판독기다.
 // 빌드한 네이티브 실행 파일의 기록(native)도 같은 v1·v2 형식이며, 이전 판독기는 그 표지를 거부한다.
 struct Recording {
@@ -68,9 +68,15 @@ struct Recording {
     // 리로드가 없는 기록·v1·인터프리터·네이티브 기록의 바이트는 이전 판과 같다. 이전 판의 판독기는 표지 128을 모르므로
     // 이 기록을 invalid or unsupported recording으로 거부한다. 이전 판이 쓴 순번 없는 여러 판 기록은 이 값이 거짓이다.
     bool sequenced = false;
-    // 순번을 담은 완주한 여러 판 기록이다. 판마다의 원문을 공급받으면(replay --sources-from) 결정적으로 재생한다.
-    // replayable()은 "추가 원문 없이 재생할 수 있음"의 뜻 그대로이므로 이 기록에서도 거짓이다.
-    bool revision_replayable() const { return sequenced && !interrupted && !reloads.empty(); }
+    // 중단 기록(v2)이 끝난 자리다(결과 바이트 3). 이 판 이후의 CLI가 쓰는 v2 중단 기록은 늘 담고, 그 자리까지 결정적으로
+    // 재생한다(ended_replayable). 이전 판의 판독기는 중단 기록의 결과 바이트가 0이 아니면 거부하므로 이 기록을 invalid or
+    // unsupported recording으로 열지 않는다. 이전 판이 쓴 중단 기록과 단일 소스(v1)의 중단 기록에는 없다.
+    std::optional<SessionEnd> end;
+    // 끝난 자리까지 재생할 수 있는 중단 기록이다. 교체 지점이 있으면 순번 표지(128)도 있고 판별 원문 저장소로 재생한다.
+    bool ended_replayable() const { return interrupted && end.has_value(); }
+    // 순번을 담은 여러 판 기록이다. 판마다의 원문을 공급받으면(replay --sources-from) 결정적으로 재생한다(중단 기록은 끝난
+    // 자리까지). replayable()은 "추가 원문 없이 재생할 수 있음"의 뜻 그대로이므로 이 기록에서도 거짓이다.
+    bool revision_replayable() const { return sequenced && !reloads.empty() && (!interrupted || end.has_value()); }
     std::optional<Failure> failure;
     std::optional<std::int32_t> result; // unit과 패닉에서는 비어 있다.
 };

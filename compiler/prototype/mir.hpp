@@ -9,6 +9,7 @@
 #include <functional>
 #include <iosfwd>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <streambuf>
 #include <string>
@@ -194,8 +195,21 @@ public:
     std::uint64_t frame_started() { return ++frames_; }
     // VM이 콜백을 부르기 직전에 이 정지의 순번(DebugSite::sequence)을 얻는다.
     std::uint64_t stop_started() { return ++stops_; }
+    // 지금까지 VM이 부른 정지 콜백의 수(가장 최근 정지의 순번)다.
+    std::uint64_t stops() const { return stops_; }
+    // 프로그램이 표준 입력을 읽는 동안(io::read_line) 그 읽기 명령의 위치와 스택이다. VM이 읽기 전에 at·stack으로, 읽기를
+    // 마치거나 예외로 나갈 때 nullptr로 부른다. 정지가 아니므로 순번을 세지 않고(at의 sequence는 stops()), 디버거는 그 사이에
+    // 입력을 기다리다 끝난 자리(SessionEnd::Kind::Input)를 기록하거나 재생한다. 기본은 아무것도 하지 않는다.
+    virtual void reading(const DebugSite* at, const DebugStack* stack) { (void)at; (void)stack; }
+    // VM이 reading을 불러야 하는지다. 입력을 기다리던 자리를 기록·재생하는 세션만 켠다. 꺼져 있으면 VM은 위치·스택을 만들지
+    // 않고 디버거 없는 실행과 같이 읽는다(기록 없는 디버그 세션의 읽기 경로는 이전 판과 같다). 프로그램 시작 전에 정한다.
+    bool watches_reading() const { return watches_reading_; }
+
+protected:
+    void watch_reading(bool on) { watches_reading_ = on; }
 
 private:
+    bool watches_reading_ = false;
     std::atomic<std::uint64_t> frames_{0};
     std::atomic<std::uint64_t> stops_{0};
 };
@@ -267,11 +281,33 @@ public:
 // ReloadResult)이며, 검사 실패("compile")는 진단 코드 code만 붙이고 경로·모듈 이름·해시는 쓰지 않는다.
 std::string rebuild_failure(unsigned revision, std::string_view status, std::string_view code = {});
 class EditorInput;
+class ReplayInput;
+// 중단 기록의 끝난 자리(recording.hpp의 Recording::end, syntax.hpp의 SessionEnd)다.
+//   observed  기록하는 세션: 끝나기 전에 멈추면 처음 끝난 자리를 쓴다(첫 go 전이면 Start). 기록할지는 부른 쪽이 정한다.
+//   expected  재생: 기록한 끝난 자리다. 그 순번의 정지에 이르면 종류·태스크·프레임 리비전·파일·행·열을 대조하고, 입력을
+//             기다리던 자리(Input)이면 그 순번 뒤에 기록한 입력을 다 읽고 한 바이트를 더 요구한 읽기를 대조한다. 같으면
+//             reach로 소비한 입력·사건을 대조하고, 그 정지에서 적용한 기록의 판을 적용한 뒤 프런트엔드가 끝을 알리고 세션을
+//             끝낸다. 프로그램을 더 실행하지 않는다. 다르거나 그 자리를 지나거나 이르기 전에 프로그램이 끝나면 ReplayDiverged다.
+//   events    지금까지 관찰(기록)하거나 소비(재생)한 스케줄 사건 수다. 끝난 자리에서 부른다.
+//   reach     재생이 끝난 자리에 이르렀을 때 부른다. 다르면 던진다(그 문구가 불일치 사유다).
+//   input     재생의 프로그램 입력이다. 입력을 기다리던 자리에서 끝난 기록이면 그 읽기에서 끝내도록 디버거가 훅을 단다.
+//   reached   재생이 끝난 자리에 이르러 세션을 끝냈다(출력). 부른 쪽은 그 뒤에 남은 사건이 없는지 본다.
+//   message   끝난 자리에 이르러 디버거 없이(또는 편집기가 go로) 끝났을 때 표준 오류에 쓸 한 줄이다(salus: 접두사 없음).
+//             터미널 디버거는 정지에서 알렸으므로 비어 있다.
+struct Ending {
+    std::optional<SessionEnd> observed;
+    const SessionEnd* expected = nullptr;
+    std::function<std::size_t()> events;
+    std::function<void()> reach;
+    ReplayInput* input = nullptr;
+    bool reached = false;
+    std::string message;
+};
 bool debug(const Module& module, const salus::Program& program, const std::vector<modules::File>& files, bool editor,
            std::ostream& out, std::ostream& audit, std::ostream* hits, const RunOptions& options,
            std::optional<int>* result = nullptr, bool playback = false, std::vector<ReloadPoint>* reloads = nullptr,
            const std::function<void()>& settle = {}, const std::function<void()>& establish = {},
-           EditorInput* input = nullptr, Revisions* revisions = nullptr);
+           EditorInput* input = nullptr, Revisions* revisions = nullptr, Ending* ending = nullptr);
 
 // 기록하는 편집기 세션(debug --record --editor)의 프로그램 입력이다. 표준 입력(디스크립터 0)을 직접 한 덩어리씩 읽는다.
 // 이미 읽어 둔 바이트가 남아 있으면 그대로 내주고, 새로 읽으려면 기다려야 할 때만 await를 먼저 부른다. 편집기 세션은
@@ -284,6 +320,18 @@ public:
 private:
     int_type underflow() override;
     char buffer_[4096];
+};
+// 중단 기록을 재생하는 프로그램 입력이다. 기록한 앞부분(source)을 그대로 내주고, 다 읽은 뒤 한 바이트를 더 요구할 때마다
+// exhausted를 먼저 부른다. 디버거는 입력을 기다리던 자리에서 끝난 기록이면 그 순번에서 세션을 끝내고(예외), 그 밖에는
+// 돌아와 기록 세션과 같은 EOF가 된다. 이 버퍼를 읽는 istream은 EditorInput과 같이 badbit 예외를 켜야 한다.
+class ReplayInput : public std::streambuf {
+public:
+    explicit ReplayInput(std::streambuf* source) : source_(source) {}
+    std::function<void()> exhausted;
+private:
+    int_type underflow() override;
+    int_type uflow() override;
+    std::streambuf* source_;
 };
 // --editor용으로 디스크립터 3(읽기 가능)과 4(쓰기 가능)가 열려 있으면 true이다.
 bool editor_channels_open();

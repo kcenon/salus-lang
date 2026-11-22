@@ -201,6 +201,26 @@ struct ReloadPoint {
     std::uint64_t sequence = 0;
 };
 
+// 끝나기 전에 멈춘 MIR 디버그 세션(debug --record의 중단 기록)이 끝난 자리다. 연결한 프로그램(v2)의 중단 기록에만 담는다.
+//   Start  첫 go 전에 끝났다(프로그램을 시작하지 않았다). 나머지 필드는 0이다.
+//   Site·Panic·Data  그 정지(디버거의 site·panic·data_change 콜백)에서 끝났다. 터미널의 q·명령 EOF, 편집기 명령 채널의
+//          EOF처럼 사용자가 본 정지이거나, 이벤트 채널이 닫힌 뒤 처음 온 정지다. 그 콜백이 하는 일(패닉의 정리 등)은 하지 않았다.
+//   Input  프로그램이 표준 입력을 기다리는 동안(io::read_line) 편집기 명령 채널이 닫혔다. 소비한 입력을 다 읽은 뒤 한 바이트를
+//          더 요구한 순간이다. 위치는 그 읽기 명령이다.
+// sequence는 그 정지의 실행 순번(ReloadPoint::sequence와 같다)이고 Input은 그때까지의 정지 수다. task·revision·position은
+// 정지(Input은 읽기)의 태스크·프레임 리비전·파일 번호와 행·열이다. events는 끝난 때까지 관찰한 스케줄 사건 수다(세션을 끝낸
+// 뒤의 되감기가 남긴 사건은 세지 않는다).
+struct SessionEnd {
+    enum class Kind : std::uint8_t { Start = 0, Site = 1, Panic = 2, Data = 3, Input = 4 };
+    Kind kind = Kind::Start;
+    std::uint64_t sequence = 0;
+    std::uint64_t task = 0;
+    std::uint32_t revision = 0;
+    Position position{0, 0};
+    std::uint32_t events = 0;
+    bool operator==(const SessionEnd&) const = default;
+};
+
 // 연결한 프로그램에서 소스 하나가 직접 가져온 로컬 모듈이다. 번호는 Position::file과 같다.
 struct LinkedModule {
     std::string name;                              // 소스가 선언한 모듈 이름이다.

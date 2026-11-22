@@ -774,10 +774,59 @@ test("replayRecording: a finished revision recording asks for its source store f
   const supplied = await run({ supplied: { sourcesFrom: folder } });
   await supplied.result;
   assert.deepEqual([supplied.log.dialogs, supplied.log.started[0].config.sourcesFrom], [[], "/r/kept"]);
-  // 중단한 여러 판 기록은 이전처럼 열지 않고, 폴더도 묻지 않는다.
+  // 끝난 자리를 담지 않은 이전 판의 여러 판 중단 기록은 열지 않고, 폴더도 묻지 않는다(다시 기록하라고 알린다).
   const interrupted = await run({ fields: { interrupted: true, sourcesFrom: false }, openDialog: [folder] });
-  await assert.rejects(interrupted.result, { message: "핫 리로드 또는 중도 종료한 세션입니다. CLI의 replay --info에서 기록 지점을 확인하세요." });
+  await assert.rejects(interrupted.result, { message: "이전 판 Salus가 저장한 중단 기록이라 세션이 멈춘 자리를 담고 있지 않아 " +
+    "재생할 수 없습니다. Salus를 갱신한 뒤 같은 세션을 다시 기록하면 멈춘 자리까지 재생할 수 있습니다(CLI: replay --info)." });
   assert.deepEqual([interrupted.log.dialogs, interrupted.log.started], [[], []]);
+});
+
+// 끝난 자리를 담은 중단 기록("ended")은 입력 파일만 물은 뒤 첫 문장과 패닉에서 멈추는 디버거로 그 자리까지 연다. 여러 판이면
+// ("endedSources") 끝까지 실행한 여러 판 기록과 같이 저장소 폴더를 먼저 고른다(취소하면 시작하지 않는다). 끝난 자리가 없는
+// 이전 판의 중단 기록과 재생할 수 없는 단일 소스 중단 기록은 서로 다른 문구로 알리고 아무것도 묻거나 시작하지 않는다.
+test("replayRecording: an interrupted recording opens up to where it ended; the other interrupted kinds are refused apart", async t => {
+  const dir = scratch(t);
+  const record = Uri.file(path.join(dir, "stopped.salrec"));
+  const end = { kind: "site", task: "1", revision: 1, source: 1, line: 5, column: 5, sequence: "9" };
+  const shapes = {
+    ended: { version: 2, engine: "mir", input: "external", events: 0, sources: 3, debugger: false, replayable: false,
+      interrupted: true, reloadCount: 0, end },
+    endedSources: { version: 2, engine: "mir", input: "empty", events: 0, sources: 3, debugger: false, replayable: false,
+      interrupted: true, reloadCount: 1, sourcesFrom: true, end: { ...end, revision: 2 } },
+    old: { version: 2, engine: "mir", input: "empty", events: 0, sources: 3, debugger: false, replayable: false,
+      interrupted: true, reloadCount: 0 },
+    single: { version: 1, engine: "mir", input: "empty", events: 0, replayable: false, interrupted: true, reloadCount: 0 }
+  };
+  let serial = 0;
+  const tool = reply => writeExecutable(path.join(dir, `salus-${++serial}`), `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify(reply)}'\n`);
+  const run = async (shape, openDialog) => {
+    const { vscode, log } = fakeVscode({ openDialog });
+    const { replayRecording } = fresh("recordings.cjs", { vscode });
+    const target = { uri: Uri.file("/w/app.sal"), source: "/w/app.sal", compiler: tool(shapes[shape]), cwd: dir };
+    return { log, result: replayRecording(target, { file: record }) };
+  };
+  const base = { name: "Salus 기록 재생 · stopped.salrec", type: "salus", request: "launch", program: "/w/app.sal",
+    replayFile: record.fsPath, stopOnEntry: true, stopOnPanic: true };
+  const ended = await run("ended", [Uri.file("/r/input.txt")]);
+  await ended.result;
+  assert.deepEqual(ended.log.dialogs.map(([, options]) => options.title), ["기록할 때 사용한 입력 파일 선택"]);
+  assert.deepEqual(ended.log.started.map(s => [s.config, s.options]), [[{ ...base, replayInput: "/r/input.txt" }, undefined]]);
+  const cancelled = await run("endedSources", undefined);
+  await cancelled.result;
+  assert.deepEqual([cancelled.log.dialogs.map(([, options]) => options.title), cancelled.log.started],
+    [["기록한 세션의 판별 원문 저장소(keepSources) 폴더 선택"], []]);
+  const stored = await run("endedSources", [Uri.file("/r/kept")]);
+  await stored.result;
+  assert.deepEqual(stored.log.started.map(s => s.config), [{ ...base, sourcesFrom: "/r/kept" }]);
+  for (const [shape, message] of [
+    ["old", "이전 판 Salus가 저장한 중단 기록이라 세션이 멈춘 자리를 담고 있지 않아 재생할 수 없습니다. Salus를 갱신한 뒤 " +
+      "같은 세션을 다시 기록하면 멈춘 자리까지 재생할 수 있습니다(CLI: replay --info)."],
+    ["single", "단일 소스 프로그램의 디버그 세션을 끝나기 전에 멈춘 기록입니다. 멈출 때까지 관찰한 앞부분만 담겨 있어 재생할 " +
+      "수 없습니다. 끝까지 실행한 세션을 새 기록으로 저장하세요(CLI: replay --info)."]]) {
+    const refused = await run(shape, [Uri.file("/r/kept")]);
+    await assert.rejects(refused.result, { message }, shape);
+    assert.deepEqual([refused.log.dialogs, refused.log.started], [[], []], shape);
+  }
 });
 
 // ----- tasks.cjs: activateTasks -----------------------------------------------------------------------

@@ -134,9 +134,15 @@ async function exploreReport(run, args, source, saving = false) {
 //              "reloads", 요약 질의는 그 수 "reloadCount"다.
 //   "run"      협상하지 않은 --info(이전 CLI)가 "debugger":false로 알린, 적용한 리로드 없이 완주한 v2 기록(replayable·중단·
 //              교체 필드 없음). 디버거 없이(noDebug) 작업 터미널에서 재생한다.
-//   "interrupted" 프로그램이 끝나기 전에 멈춘 v2 MIR 디버그 세션(debug --record). 관찰한 앞부분만 담겨 재생하지 않는다.
-//              세 질의 모두 "debugger":false, "replayable":false, "interrupted":true와 교체 지점 0개("reloads":[] 또는
-//              "reloadCount":0)다.
+//   "interrupted" 끝난 자리("end")를 담지 않은 v2 중단 기록이다. 이전 판 CLI(8efb95b까지)가 쓴 중단 기록으로, 이 판의
+//              CLI도 그 자리를 모르므로 재생하지 않는다. 세 질의 모두 "debugger":false, "replayable":false, "interrupted":true
+//              이고 "end"가 없다. 교체 지점이 있어도 같다(이전 판의 여러 판 중단 기록, "sourcesFrom":false이거나 없음).
+//   "stopped"  본문을 바꾸지 않고 끝나기 전에 멈춘 단일 소스(v1) 디버그 세션이다("interrupted":true, 교체 지점 0개). 어느
+//              판의 CLI도 재생하지 않는다.
+//   "ended"    끝난 자리를 담은 v2 중단 기록(0.35.0과 함께 나온 CLI부터)이다. 교체 지점이 없고 "sourcesFrom"이 없다.
+//              replay --debug --editor로 그 자리까지 재생한다(처리계가 끝난 자리를 알린다, ready의 replayEnd).
+//   "endedSources" 끝난 자리를 담은 여러 판 v2 중단 기록이다. 교체 지점마다 순번을 담고 "sourcesFrom":true다. 판별 원문
+//              저장소를 골라 replay --sources-from DIR --debug --editor로 그 자리까지 재생한다.
 //   "sources"  교체 지점마다 실행 순번을 담고 끝까지 실행한 여러 판 v2 기록(3363f6b부터의 CLI)이다. "reloaded"의 모양에
 //              "interrupted":false와 끝의 "sourcesFrom":true가 붙는다. 판별 원문 저장소를 골라
 //              replay --sources-from DIR --debug --editor로 연다. 같은 모양의 중단 기록은 "sourcesFrom":false이고
@@ -160,6 +166,28 @@ const MAX_EVENTS = 1000000;
 const linkedReloads = sources => Math.floor(MAX_RECORD_FILE / (24 + 64 * (sources + 1)));
 const INT_MAX = 2147483647;
 const UINT64_MAX = 18446744073709551615n;
+const decimal = value => typeof value === "string" && /^(?:0|[1-9][0-9]*)$/.test(value) && BigInt(value) <= UINT64_MAX;
+const END_KINDS = ["start", "site", "panic", "data", "input"];
+
+// 중단 기록의 끝난 자리("end")가 CLI 판독기(recording.cpp의 check_end)가 받는 모양인지 본다. 종류, 태스크·순번(u64 10진
+// 문자열), 프레임 리비전과 파일 번호·행·열이다. 첫 go 전("start")은 나머지가 0이고 사건·소비한 입력이 없다. CLI는 소비한
+// 입력이 0바이트이면 "empty"를, --embed-input으로 기록했으면 바이트 수와 상관없이 저장 방식 "embedded"를 알리므로 둘 다
+// 받고, 소비한 바이트가 있다는 "external"만 거부한다. 그 밖에는 순번·태스크·
+// 리비전·행·열이 1 이상(행·열은 INT_MAX 이하)이고 파일 번호가 파일 수 미만이며, 프레임 리비전은 기록한 판 수(교체 지점 + 1)
+// 이하다. 교체 지점과의 관계(순서·같은 정지의 위치)는 상세 응답에만 있으므로 CLI 판독기가 이미 본 것으로 둔다.
+function validEnd(end, info, count) {
+  if (!end || typeof end !== "object" || Array.isArray(end)) return false;
+  const keys = ["kind", "task", "revision", "source", "line", "column", "sequence"];
+  const coordinate = value => Number.isSafeInteger(value) && value >= 0 && value <= INT_MAX;
+  if (Object.keys(end).length !== keys.length || !keys.every(key => Object.hasOwn(end, key)) ||
+      !END_KINDS.includes(end.kind) || !decimal(end.task) || !decimal(end.sequence) ||
+      !Number.isSafeInteger(end.revision) || !Number.isSafeInteger(end.source) || !coordinate(end.line) ||
+      !coordinate(end.column)) return false;
+  if (end.kind === "start") return end.task === "0" && end.sequence === "0" && end.revision === 0 && end.source === 0 &&
+    end.line === 0 && end.column === 0 && info.events === 0 && info.input !== "external";
+  return end.task !== "0" && end.sequence !== "0" && end.revision >= 1 && end.revision <= count + 1 && end.source >= 0 &&
+    end.source < info.sources && end.line >= 1 && end.column >= 1;
+}
 
 // 여러 판 v2 기록의 교체 지점을 하나씩 검사한다. CLI 판독기(recording.cpp의 check_revisions)와 같은 범위만 받는다. 교체
 // 지점 i는 판 i + 2를 게시한 리로드다. 태스크는 UINT64_MAX 이하의 10진 문자열이고 행·열은 INT_MAX 이하다. 첫 go 전의
@@ -204,7 +232,12 @@ function classify(info, negotiated, points) {
   if (!info || typeof info !== "object" || !["external", "embedded", "empty"].includes(info.input)) return undefined;
   if (info.engine === "native" &&
       (info.replayable !== undefined || info.interrupted !== undefined || points !== undefined)) return undefined;
-  if (info.version === 1) return info.replayable === false ? "reloaded" : "debug";
+  // v1은 이전 확장과 같이 입력 방식과 replayable만 본다. 본문을 바꾸지 않고 끝나기 전에 멈춘 v1 세션만 재생할 수 없는 중단
+  // 기록("stopped")으로 따로 알린다. 본문을 바꾼 v1은 중단했어도 이전과 같은 "reloaded"다.
+  if (info.version === 1) {
+    if (info.replayable !== false) return "debug";
+    return info.interrupted === true && points?.count === 0 ? "stopped" : "reloaded";
+  }
   const linked = info.version === 2 && Number.isInteger(info.sources) && info.sources >= 2 && info.sources <= MAX_SOURCES &&
     ["ast", "mir", "native"].includes(info.engine) && Number.isInteger(info.events) && info.events >= 0 &&
     info.events <= MAX_EVENTS;
@@ -213,17 +246,27 @@ function classify(info, negotiated, points) {
     if (info.engine !== "mir" || info.debugger !== false || typeof info.interrupted !== "boolean" || !points) return undefined;
     const sourced = info.sourcesFrom;
     if (sourced !== undefined && typeof sourced !== "boolean") return undefined;
-    if (!points.count) return info.interrupted && !sourced ? "interrupted" : undefined;
+    // 끝난 자리를 담은 중단 기록은 그 자리까지 재생한다. 교체 지점이 있으면 순번과 저장소("sourcesFrom":true)가 함께다.
+    if (info.end !== undefined) {
+      if (!info.interrupted || !validEnd(info.end, info, points.count)) return undefined;
+      if (!points.count) return sourced === undefined ? "ended" : undefined;
+      if (!points.valid || points.count > linkedReloads(info.sources)) return undefined;
+      return sourced === true ? "endedSources" : undefined;
+    }
+    // 끝난 자리가 없는 중단 기록은 이전 판 CLI가 썼다. 교체 지점과 상관없이 다시 기록해야 그 자리까지 재생할 수 있다.
+    if (info.interrupted) {
+      if (points.count && (!points.valid || points.count > linkedReloads(info.sources))) return undefined;
+      return sourced ? undefined : "interrupted";
+    }
+    if (!points.count) return undefined;
     if (!points.valid || points.count > linkedReloads(info.sources)) return undefined;
-    // 판별 원문 저장소로 여는 것은 끝까지 실행한 기록뿐이다. 중단 기록이 true를 알리면 모순이므로 열지 않는다.
-    if (sourced) return info.interrupted ? undefined : "sources";
-    return "reloaded";
+    return sourced ? "sources" : "reloaded";
   }
   // 재생할 수 있는 v2(적용한 리로드 없이 완주한 기록)의 응답에는 중단·교체 필드가 없다(모든 판의 실제 CLI). 리로드 뒤
   // 완주한 v2는 위의 replayable:false다. 하나라도 있으면 replayable 없이 모순된 응답이므로 다른 질의로 다시 묻지 않고
   // 열지 않는다. 그 밖의 모르는 필드는 앞으로의 확장을 위해 무시한다.
   if (info.replayable !== undefined || info.interrupted !== undefined || points !== undefined ||
-      info.sourcesFrom !== undefined || info.debugger !== negotiated) return undefined;
+      info.sourcesFrom !== undefined || info.end !== undefined || info.debugger !== negotiated) return undefined;
   return negotiated ? "debug" : "run";
 }
 
@@ -248,14 +291,21 @@ function summaryMode(info) {
 // false, 40 MiB 기록을 v1 교체 지점(20바이트)으로만 채운 수)로 쓴 CLI 출력(공백 없는 JSON과 줄바꿈)의 길이, 161바이트다.
 // 교체 지점마다 실행 순번을 담은 여러 판 기록(그 판 이후 CLI)의 요약은 끝에 "sourcesFrom"이 붙는다. 그 기록은 엔진이 늘
 // "mir"이고 교체 지점이 32 + 64 × (파일 수 + 1)바이트이므로(파일 2개면 40 MiB에 187,245개) 같은 방법으로 잰 177바이트다.
-// 응답의 모양은 이 확장이 그 기록을 판별 원문 저장소로 여는 판("sources")에서도 같으므로 두 모양 중 긴 쪽을 한도로 쓴다.
-// 표준 오류도 이만큼만 남긴다. 이전 CLI의 거부 첫 줄과 CLI 진단 한 줄을 보기에 충분하다.
+// 응답의 모양은 이 확장이 그 기록을 판별 원문 저장소로 여는 판("sources")에서도 같다. 끝난 자리를 담은 중단 기록(그 뒤
+// 판의 CLI)의 요약은 끝에 "end"가 붙는다. 엔진 "mir", "interrupted":true, 교체 지점이 있으면 "sourcesFrom":true이고, 끝난
+// 자리는 가장 긴 종류("input" 등 5글자), 태스크·순번 UINT64_MAX, 프레임 리비전은 교체 지점 수 + 1, 파일 번호 1,023, 행·열
+// INT_MAX로 쓴 332바이트다. 세 모양 중 가장 긴 쪽을 한도로 쓴다. 표준 오류도 이만큼만 남긴다. 이전 CLI의 거부 첫 줄과 CLI
+// 진단 한 줄을 보기에 충분하다.
+const SEQUENCED_RELOADS = Math.floor(MAX_RECORD_FILE / (32 + 64 * 3));
 const SUMMARY_MAX_BYTES = Math.max(
   JSON.stringify({ version: 2, engine: "native", input: "embedded", events: MAX_EVENTS, sources: MAX_SOURCES,
     debugger: false, replayable: false, interrupted: false, reloadCount: MAX_RECORD_FILE / 20 }).length + 1,
   JSON.stringify({ version: 2, engine: "mir", input: "embedded", events: MAX_EVENTS, sources: MAX_SOURCES,
-    debugger: false, replayable: false, interrupted: false, reloadCount: Math.floor(MAX_RECORD_FILE / (32 + 64 * 3)),
-    sourcesFrom: false }).length + 1);
+    debugger: false, replayable: false, interrupted: false, reloadCount: SEQUENCED_RELOADS, sourcesFrom: false }).length + 1,
+  JSON.stringify({ version: 2, engine: "mir", input: "embedded", events: MAX_EVENTS, sources: MAX_SOURCES,
+    debugger: false, replayable: false, interrupted: true, reloadCount: SEQUENCED_RELOADS, sourcesFrom: true,
+    end: { kind: "input", task: String(UINT64_MAX), revision: SEQUENCED_RELOADS + 1, source: MAX_SOURCES - 1, line: INT_MAX,
+      column: INT_MAX, sequence: String(UINT64_MAX) } }).length + 1);
 
 // 상세 --info 응답이 기록 형식상 가질 수 있는 최대 바이트 수다. 길이가 정해지지 않은 부분은 교체 지점 목록(reloads)뿐이고,
 // 나머지 필드(판·엔진·입력·사건 수 1,000,000 이하·파일 수 1,024 이하·debugger·replayable·interrupted와 괄호)는 256바이트

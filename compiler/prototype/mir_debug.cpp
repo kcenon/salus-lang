@@ -61,6 +61,12 @@
 // 정지(구독하지 않은 패닉과 데이터 변경)도 순번에 들어가므로 그 정지의 판도 같은 방식으로 알린다. 프레임과 위치의
 // "revision"은 그 프레임이 시작한 판이고, 클라이언트는 판별 소스 표의 해시로 그 판의 원문을 고른다(디스크 바이트가
 // 그 해시와 같으면 원래 경로, 아니면 원문 저장소의 그 해시). 처리계는 판 2 이후의 원문을 보내지 않는다.
+// 끝난 자리를 담은 중단 기록의 재생(replay R [--sources-from DIR] --debug --editor)은 연결 ready에 "replayEnd":1을 붙인다.
+// `sources 1` 뒤에 `ends 1`을 보낸 클라이언트에게만 끝난 정지를 기존 site·panic·data 이벤트에 "recordingEnd":"stop"(입력을
+// 기다리던 자리는 읽기 위치의 site에 "input")을 붙여 구독과 상관없이 알리고, 첫 go 전의 끝은 {"event":"recordingEnd","at":"start"}
+// 뒤에 끝낸다. 그 정지의 판은 이 이벤트보다 먼저 알린다. 끝난 정지의 go는 협상과 상관없이 끝난 자리의 한 줄(표준 오류)과
+// 종료 코드 0으로 세션을 끝내므로, 협상하지 않은 이전 클라이언트도 기록에 없는 실행을 보이지 않는다. 끝난 자리에 이른 뒤
+// (그 정지의 이벤트를 받은 뒤)에 보낸 `ends 1`은 무시하므로, 늦게 협상한 클라이언트도 그 정지의 go 한 번으로 끝난다.
 // 기록하는 세션(debug --record --editor)도 명령과 이벤트가 같다. 승인한 목록을 모두 보낸 때가 세션의 성립이며, 그 전에
 // 채널이 닫히거나 승인 없이 go가 오면 기록하지 않는다. 성립한 뒤 go 전후에 채널이 닫히면 중단한 세션으로 기록한다.
 // 기록하는 연결 세션의 ready에는 linkedReload 대신 "recordReload":1을 붙인다. 직전 판 클라이언트는 이 필드를 모르므로
@@ -189,7 +195,134 @@ public:
     // 재생이 기록과 갈라진 사유다. 비어 있지 않으면 세션 종료(SessionEnded)가 불일치로 끝난다.
     const std::string& diverged() const { return diverged_; }
 
+    // 중단 기록의 끝난 자리(mir.hpp의 Ending)다. 기록하는 세션은 끝난 자리를 남기고, 재생은 그 자리에서 끝낸다.
+    // 끝난 자리를 다루는 세션(기록하는 세션과 중단 기록의 재생)만 VM에 읽기 훅(reading)을 요청한다.
+    void attach(Ending* ending) {
+        ending_ = ending;
+        watch_reading(ending != nullptr);
+    }
+
+    // VM이 표준 입력을 읽는 동안의 위치와 스택이다(mir.hpp의 Debugger::reading). 입력을 기다리던 자리를 기록·재생한다.
+    void reading(const DebugSite* at, const DebugStack* stack) override {
+        const std::lock_guard lock(mutex_);
+        reading_at_ = at;
+        reading_stack_ = stack;
+    }
+
+    // 재생 입력이 기록한 앞부분을 다 읽은 뒤 한 바이트를 더 요구했다(mir.hpp의 ReplayInput). 입력을 기다리던 자리에서
+    // 끝난 기록의 순번에 이르렀으면 그 읽기를 대조한 뒤 끝을 알리고 세션을 끝낸다. 그 전에는 기록 세션과 같은 EOF이므로
+    // 돌아온다(그 순번을 지난 정지는 이미 불일치로 끝났다).
+    void exhausted() {
+        const std::lock_guard lock(mutex_);
+        if (ended_) throw SessionEnded{};
+        const auto* end = expected();
+        if (!end || end->kind != SessionEnd::Kind::Input || stops() < end->sequence) return;
+        if (!reading_at_ || !reading_stack_) diverge(elsewhere);
+        const auto& at = *reading_at_;
+        if (SessionEnd{SessionEnd::Kind::Input, at.sequence, at.task, at.revision, at.pos, end->events} != *end)
+            diverge(elsewhere);
+        arrive();
+        conclude_input(at, *reading_stack_);
+    }
+
+    // 첫 go 전에 끝난 중단 기록의 재생이다(디버거 없는 재생과 편집기). 시작 전의 판을 적용한 뒤, 프로그램을 시작하지 않고
+    // 끝을 알리고 세션을 끝낸다. 터미널은 배너 뒤의 첫 프롬프트에서 알린다(launch).
+    virtual void conclude_start() {
+        const std::lock_guard lock(mutex_);
+        arrive();
+        settled();
+        ending_->message = reached(nullptr, SessionEnd::Kind::Start);
+        end();
+    }
+
 protected:
+    using Kind = SessionEnd::Kind;
+
+    // 끝난 자리를 알리는 문구다. 재생의 진행 거부·편집기의 go와 디버거 없는 재생이 쓴다.
+    static constexpr const char* elsewhere =
+        "replay reached the end of the interrupted recording at a different place than the recording";
+
+    // 콜백마다 잠금 아래 맨 앞에서 부른다. 이 정지를 기록 세션이 끝날 자리의 후보로 기억하고, 세션이 이미 끝났으면(다른
+    // 태스크에서, 또는 이벤트 채널이 닫힌 뒤) 이 정지를 끝난 자리로 남기고 끝낸다.
+    void enter(const DebugSite& at, Kind kind) {
+        last_ = SessionEnd{kind, at.sequence, at.task, at.revision, at.pos, 0};
+        if (ended_) {
+            note_end(last_);
+            throw SessionEnded{};
+        }
+    }
+
+    // 기록하는 세션이 처음 끝난 자리를 남긴다(그때까지 관찰한 스케줄 사건 수와 함께). 재생에서는 아무것도 하지 않는다.
+    void note_end(SessionEnd point) {
+        if (!ending_ || ending_->expected || ending_->observed) return;
+        if (ending_->events) point.events = static_cast<std::uint32_t>(ending_->events());
+        ending_->observed = point;
+    }
+
+    // 기록하는 세션이 프로그램의 입력 읽기 중에 끝났다(편집기 명령 채널의 EOF 등). 그 읽기 명령을 끝난 자리로 남긴다.
+    void note_reading() {
+        if (!reading_at_) return;
+        const auto& at = *reading_at_;
+        note_end({Kind::Input, at.sequence, at.task, at.revision, at.pos, 0});
+    }
+
+    const SessionEnd* expected() const { return ending_ ? ending_->expected : nullptr; }
+
+    // 재생할 중단 기록의 끝난 정지인지 본다(콜백마다 잠금 아래, enter 뒤). 그 순번의 정지가 종류·태스크·프레임 리비전·
+    // 파일·행·열까지 같으면 true다. 다르거나, 입력을 기다리던 자리에서 끝난 기록의 순번을 지나면 갈라진 것이다.
+    bool final_stop(const DebugSite& at, Kind kind) {
+        const auto* end = expected();
+        if (!end || end->kind == Kind::Start) return false;
+        if (end->kind == Kind::Input) {
+            if (at.sequence > end->sequence) diverge("replay ran past the end of the interrupted recording");
+            return false;
+        }
+        if (at.sequence < end->sequence) return false;
+        if (SessionEnd{kind, at.sequence, at.task, at.revision, at.pos, end->events} != *end) diverge(elsewhere);
+        return true;
+    }
+
+    // 끝난 자리에 이르렀다. 그때까지 소비한 입력과 스케줄 사건을 대조한다(Ending::reach). 다르면 갈라진 것이다.
+    void arrive() {
+        try {
+            if (ending_->reach) ending_->reach();
+        } catch (const std::exception& error) {
+            diverge(error.what());
+        }
+        ending_->reached = true;
+    }
+
+    // 끝난 자리의 정지에서 적용한 판까지 적용한 뒤에 부른다. 기록한 판은 모두 끝난 자리 이전의 것이다.
+    void settled() {
+        if (live->replaying() && !live->replayed())
+            diverge("replay ended before reaching the stop of every recorded revision");
+    }
+
+    // 표준 오류에 쓸 끝난 자리의 한 줄이다(salus: 접두사 없음). 위치는 그 파일의 진단 경로와 행·열이다. 경로의 줄 끝 문자는
+    // 공백으로 바꾼다.
+    std::string reached(const DebugSite* at, Kind kind) const {
+        std::string text = "reached the end of the interrupted recording: ";
+        if (kind == Kind::Start || !at) return text + "the session ended before the program started";
+        // 한 줄을 지키도록 경로의 LF·CR은 공백으로 바꾼다(cli_file.hpp의 diagnostic_line이 메시지에 하는 것과 같다).
+        auto path = path_of(at->pos.file);
+        for (char& c : path) if (c == '\n' || c == '\r') c = ' ';
+        const auto where = path + ':' + std::to_string(at->pos.line) + ':' + std::to_string(at->pos.column) +
+                           " (task " + std::to_string(at->task) + ")";
+        if (kind == Kind::Input) return text + "the program was waiting for input at " + where;
+        if (kind == Kind::Panic) return text + "the session stopped at the panic at " + where;
+        if (kind == Kind::Data) return text + "the session stopped at a data change at " + where;
+        return text + "the session stopped at " + where;
+    }
+
+    [[noreturn]] void diverge(std::string reason) {
+        diverged_ = std::move(reason);
+        end();
+    }
+
+    // 입력을 기다리던 자리에서 끝난 기록의 재생이 그 읽기에 이르렀다(잠금 아래, 대조를 마친 뒤). 프런트엔드가 알리고
+    // 세션을 끝낸다.
+    [[noreturn]] virtual void conclude_input(const DebugSite& at, const DebugStack& stack) = 0;
+
     // 정지마다 부른다(잠금 아래). 이 정지의 순번에 기록한 판이 있으면 위치를 대조하고 적용한다. 갈라지면 사유를 남기고
     // 세션을 끝낸다. 그 뒤의 콜백(다른 태스크의 정리 포함)도 ended_로 곧바로 끝나므로 Salus 코드를 더 실행하지 않는다.
     void advance(const DebugSite& at) {
@@ -204,6 +337,7 @@ protected:
     }
 
     [[noreturn]] void end() {
+        note_end(last_);
         ended_ = true;
         throw SessionEnded{};
     }
@@ -227,26 +361,41 @@ protected:
     bool ended_ = false;
     bool break_panics_ = false;
     std::string diverged_;
+    Ending* ending_ = nullptr;
+    SessionEnd last_{};                    // 지금 처리하는 정지다(enter).
+    const DebugSite* reading_at_ = nullptr; // 프로그램이 입력을 읽는 동안의 위치와 스택이다(reading).
+    const DebugStack* reading_stack_ = nullptr;
 };
 
 // 디버거 없는 여러 판 기록의 재생(replay --sources-from, --debug 없음)이다. 멈추지 않고 아무것도 쓰지 않으며, 정지마다
 // 순번만 보고 기록한 판을 적용한다. 프로그램 출력·감사·결과는 디버거 없이 실행한 것과 같다.
+// 중단 기록의 재생(--debug 없음)도 이 세션이다. 끝난 자리에 이르면 그 정지의 판까지 적용한 뒤 아무것도 쓰지 않고 끝내며,
+// 부른 쪽이 남은 사건을 대조한 뒤 끝난 자리의 한 줄(Ending::message)을 표준 오류에 쓴다.
 class Silent final : public Session {
 public:
     using Session::Session;
     bool launch() override { return true; }
     void task_finished(std::uint64_t) noexcept override {}
-    void site(const DebugSite& at, const DebugStack&, const DebugEvaluate&) override { stop(at); }
-    void panic(const DebugSite& at, const char*, bool, const DebugStack&) override { stop(at); }
+    void site(const DebugSite& at, const DebugStack&, const DebugEvaluate&) override { stop(at, Kind::Site); }
+    void panic(const DebugSite& at, const char*, bool, const DebugStack&) override { stop(at, Kind::Panic); }
     void data_change(const DebugSite& at, std::int32_t, std::int32_t, std::int32_t, const DebugStack&) override {
-        stop(at);
+        stop(at, Kind::Data);
     }
 private:
-    void stop(const DebugSite& at) {
+    void stop(const DebugSite& at, Kind kind) {
         const std::lock_guard lock(mutex_);
-        if (ended_) throw SessionEnded{};
+        enter(at, kind);
+        const bool last = final_stop(at, kind);
+        if (last) arrive();
         advance(at);
+        if (last) close(at, kind);
     }
+    [[noreturn]] void close(const DebugSite& at, Kind kind) {
+        settled();
+        ending_->message = reached(&at, kind);
+        end();
+    }
+    [[noreturn]] void conclude_input(const DebugSite& at, const DebugStack&) override { close(at, Kind::Input); }
 };
 
 // -- 에디터 브리지 ------------------------------------------------------------
@@ -270,6 +419,7 @@ public:
         if (live->offers_linked_reload()) event += ",\"linkedReload\":1";
         if (live->offers_recorded_reload()) event += ",\"recordReload\":1";
         if (live->offers_replayed_reload()) event += ",\"replayReload\":1";
+        if (offers_end()) event += ",\"replayEnd\":1";
         event += '}';
         const std::lock_guard lock(mutex_);
         if (emit(event) && serve(nullptr, nullptr, nullptr)) return true;
@@ -279,42 +429,66 @@ public:
 
     // 여러 판 기록의 재생은 클라이언트가 정지를 처리한 뒤(go) 그 정지의 순번에 기록한 판을 적용한다(advance). 정지
     // 이벤트를 보내지 않은 정지도 같다.
+    // 중단 기록을 재생하면 끝난 정지(final_stop)에서 프로그램을 더 실행하지 않는다. 끝난 자리를 협상한 클라이언트(ends 1)에는
+    // 그 정지의 판을 알린 뒤(advance) 구독과 상관없이 같은 정지 이벤트에 "recordingEnd":"stop"을 붙여 보내고 명령을 받는다.
+    // 협상하지 않은 클라이언트에는 이전과 같은 이벤트·판을 보낸다. 어느 쪽이든 그 정지의 go는 끝난 자리의 한 줄과 종료 코드
+    // 0으로 세션을 끝내고(close_stop), 명령 채널의 EOF는 이전처럼 대조 없이 0이다.
     void site(const DebugSite& at, const DebugStack& stack, const DebugEvaluate& evaluate) override {
         const std::lock_guard lock(mutex_);
-        if (ended_) throw SessionEnded{};
-        const std::string event = R"({"event":"site")" + coordinates(at) +
-                                  ",\"lineEntry\":" + (at.line_entry ? "true}" : "false}");
-        if (!emit(event) || !serve(&stack, &at, &evaluate)) end();
+        enter(at, Kind::Site);
+        const bool last = final_stop(at, Kind::Site);
+        if (last) arrive();
+        // 끝난 자리 이벤트는 그 정지의 판을 적용한 뒤에 다시 만든다(판이 바뀌면 위치에 revision이 붙는다).
+        const auto event = [&] {
+            return R"({"event":"site")" + coordinates(at) + ",\"lineEntry\":" + (at.line_entry ? "true" : "false");
+        };
+        if ((!last || !ends_) && (!emit(event() + '}') || !serve(&stack, &at, &evaluate))) end();
         advance(at);
+        if (last) close_stop(at, Kind::Site, event, &stack, &evaluate);
     }
 
     void panic(const DebugSite& at, const char* kind, bool unwinding, const DebugStack& stack) override {
         const std::lock_guard lock(mutex_);
-        if (ended_) throw SessionEnded{};
-        if (!break_panics_) {
-            advance(at);
-            return;
-        }
-        std::string event = R"({"event":"panic")" + coordinates(at) + ",\"kind\":";
-        json_string(event, kind);
-        event += unwinding ? ",\"unwinding\":true}" : ",\"unwinding\":false}";
-        if (!emit(event) || !serve(&stack, &at, nullptr)) end();
+        enter(at, Kind::Panic);
+        const bool last = final_stop(at, Kind::Panic);
+        if (last) arrive();
+        const auto event = [&] {
+            std::string text = R"({"event":"panic")" + coordinates(at) + ",\"kind\":";
+            json_string(text, kind);
+            return text + (unwinding ? ",\"unwinding\":true" : ",\"unwinding\":false");
+        };
+        if (break_panics_ && (!last || !ends_) && (!emit(event() + '}') || !serve(&stack, &at, nullptr))) end();
         advance(at);
+        if (last) close_stop(at, Kind::Panic, event, &stack, nullptr);
     }
 
     void data_change(const DebugSite& at, std::int32_t cell, std::int32_t previous,
                      std::int32_t value, const DebugStack& stack) override {
         const std::lock_guard lock(mutex_);
-        if (ended_) throw SessionEnded{};
-        if (!observed_cells_.contains(cell)) {
-            advance(at);
-            return;
+        enter(at, Kind::Data);
+        const bool last = final_stop(at, Kind::Data);
+        if (last) arrive();
+        const auto event = [&] {
+            return R"({"event":"data")" + coordinates(at) + ",\"cell\":" + std::to_string(cell) +
+                   ",\"previous\":" + std::to_string(previous) + ",\"value\":" + std::to_string(value);
+        };
+        if (observed_cells_.contains(cell) && (!last || !ends_)) {
+            out_.flush();
+            if (!emit(event() + '}') || !serve(&stack, &at, nullptr)) end();
         }
-        out_.flush();
-        const auto event = R"({"event":"data")" + coordinates(at) + ",\"cell\":" + std::to_string(cell) +
-                           ",\"previous\":" + std::to_string(previous) + ",\"value\":" + std::to_string(value) + '}';
-        if (!emit(event) || !serve(&stack, &at, nullptr)) end();
         advance(at);
+        if (last) close_stop(at, Kind::Data, event, &stack, nullptr);
+    }
+
+    // 첫 go 전에 끝난 기록이다. 시작하는 go와 시작 전의 판 뒤에, 협상한 클라이언트에는 {"event":"recordingEnd","at":"start"}를
+    // 보내고 프로그램을 시작하지 않은 채 세션을 끝낸다(명령을 더 받지 않는다).
+    void conclude_start() override {
+        const std::lock_guard lock(mutex_);
+        arrive();
+        settled();
+        if (ends_) emit(R"({"event":"recordingEnd","at":"start"})");
+        ending_->message = reached(nullptr, Kind::Start);
+        end();
     }
 
     // 기록한 판 하나를 적용했다(정지 at, 첫 go 전이면 nullptr). 판별 소스 표를 실은 reloaded로 알리고 다음 go까지 명령을
@@ -341,6 +515,7 @@ public:
                 const std::lock_guard lock(mutex_);
                 if (ended_ || eof_) {
                     ended_ = true;
+                    note_reading(); // 이미 정지에서 끝났으면 그 자리가 남아 있다.
                     throw SessionEnded{};
                 }
             }
@@ -375,6 +550,32 @@ public:
     }
 
 private:
+    // 끝난 자리를 담은 중단 기록의 연결 재생만 끝난 자리를 협상할 수 있다(ready의 replayEnd).
+    bool offers_end() const { return linked() && expected(); }
+
+    // 끝난 정지에서 그 정지의 판까지 적용했다. 협상한 클라이언트에는 끝난 자리임을 표시한 정지 이벤트(event가 지금 판 기준으로
+    // 만든다. 닫는 '}' 없음)를
+    // 보내고 명령을 받는다. go를 받으면(협상하지 않은 클라이언트는 이미 그 정지의 이벤트에 go를 보냈다) 끝난 자리의 한 줄을
+    // 남기고 끝내며, 명령 채널의 EOF는 이전처럼 아무것도 쓰지 않고 끝낸다.
+    [[noreturn]] void close_stop(const DebugSite& at, Kind kind, const std::function<std::string()>& event,
+                                 const DebugStack* stack, const DebugEvaluate* evaluate) {
+        settled();
+        out_.flush();
+        if (ends_ && (!emit(event() + R"(,"recordingEnd":"stop"})") || !serve(stack, &at, evaluate))) end();
+        ending_->message = reached(&at, kind);
+        end();
+    }
+
+    // 입력을 기다리던 자리에서 끝난 기록이다. 협상한 클라이언트에는 그 읽기 위치의 site 이벤트에 "recordingEnd":"input"을
+    // 붙여 보내고 명령을 받는다(stack은 읽기 중의 스택이고 match에는 답하지 않는다). 협상하지 않은 클라이언트에는 보내지 않는다.
+    [[noreturn]] void conclude_input(const DebugSite& at, const DebugStack& stack) override {
+        settled();
+        if (ends_ && (!emit(R"({"event":"site")" + coordinates(at) + R"(,"lineEntry":false,"recordingEnd":"input"})") ||
+                      !serve(&stack, &at, nullptr))) end();
+        ending_->message = reached(&at, Kind::Input);
+        end();
+    }
+
     std::string revision_fields() const {
         const auto& image = live->current();
         return ",\"revision\":" + std::to_string(image.id) + ",\"hash\":\"" + image.hash +
@@ -500,6 +701,9 @@ private:
                 live->accept_linked_reload();
                 revisions_ = true;
             }
+            // 중단 기록의 끝난 자리를 승인한다. 판과 같이 소스 목록 판 1을 먼저 승인해야 한다. 끝난 자리에 이른 뒤(그 정지의
+            // 이벤트를 받은 뒤)의 승인은 무시한다. 그 정지는 이미 협상하지 않은 클라이언트의 정지로 보냈으므로 그 go로 끝난다.
+            if (*command == "ends 1" && sources_ && offers_end() && !ending_->reached) ends_ = true;
             if (command->starts_with("text ") && sources_) {
                 const auto id = source_index(std::string_view(*command).substr(5), files_.size());
                 if (!id || !send_text(*id)) return false;
@@ -585,6 +789,7 @@ private:
     [[noreturn]] void stop_waiting(const char* reason) {
         std::cerr << "salus: the debug session ended: " << reason << '\n' << std::flush;
         ended_ = true;
+        note_reading();
         throw SessionEnded{};
     }
 
@@ -635,6 +840,7 @@ private:
     Position refused_at_;  // 이전 클라이언트를 거부할 때 보고할 시작 소스의 첫 로컬 import다.
     bool sources_ = false; // 클라이언트가 소스 목록 판 1을 승인했다.
     bool revisions_ = false; // 클라이언트가 리비전별 소스 표 판 1을 승인했다(revisions 1).
+    bool ends_ = false;      // 클라이언트가 중단 기록의 끝난 자리를 승인했다(ends 1).
     std::function<void()> establish_; // 승인한 목록을 모두 보낸 뒤 한 번 부른다(mir.hpp의 debug).
 };
 #endif
@@ -678,11 +884,22 @@ public:
             << (lines == 1 ? " executable line" : " executable lines");
         if (linked()) ui_ << " in " << files_.size() << " linked source files (type 'sources')";
         ui_ << ". Type 'help' for commands; 'c' starts the program.\n";
+        // 첫 go 전에 끝난 중단 기록의 재생은 시작 전의 판을 적용한 이 프롬프트가 끝난 자리다. 프로그램을 시작하지 않는다.
+        const auto* end = expected();
+        const bool final = end && end->kind == Kind::Start;
+        if (final) {
+            arrive();
+            say("[end of recording] the session ended before the program started");
+        }
         for (;;) {
             const auto input = prompt();
             if (!input) break;
             const auto [command, argument] = split(*input);
             if (command.empty()) continue;
+            if (final && proceeds(command)) {
+                say(past_end);
+                continue;
+            }
             if (command == "c" || command == "continue") return true;
             if (command == "s" || command == "step" || command == "n" || command == "next") {
                 mode_ = Mode::Step; // 프로그램의 첫 문장이다.
@@ -715,9 +932,11 @@ public:
         }
     }
 
+    // 중단 기록을 재생하면 끝난 정지(final_stop)에서 중단점 설정과 상관없이 그 정지의 판까지 적용한 뒤 끝난 자리로 멈춘다.
     void site(const DebugSite& at, const DebugStack& stack, const DebugEvaluate& evaluate) override {
         const std::lock_guard lock(mutex_);
-        if (ended_) throw SessionEnded{};
+        enter(at, Kind::Site);
+        if (final_stop(at, Kind::Site)) close(at, stack, "");
         const auto matches = at.revision == live->current().id ? rules().match(at, evaluate) : BreakpointMatches{};
         for (int id : matches.errors) say("condition error " + place(id) + "; skipped this visit");
         const bool breakpoint = !matches.hits.empty();
@@ -728,18 +947,20 @@ public:
 
     void panic(const DebugSite& at, const char* kind, bool unwinding, const DebugStack& stack) override {
         const std::lock_guard lock(mutex_);
-        if (ended_) throw SessionEnded{};
-        if (break_panics_) {
-            const std::string reason = unwinding ? "[panic during unwind]" : "[panic]";
-            inspect(at, stack, reason + " [E_RUNTIME] " + kind);
-        }
+        enter(at, Kind::Panic);
+        const std::string reason = std::string(unwinding ? "[panic during unwind]" : "[panic]") + " [E_RUNTIME] " + kind;
+        if (final_stop(at, Kind::Panic)) close(at, stack, reason);
+        if (break_panics_) inspect(at, stack, reason);
         advance(at);
     }
 
     void data_change(const DebugSite& at, std::int32_t cell, std::int32_t previous,
                      std::int32_t value, const DebugStack& stack) override {
         const std::lock_guard lock(mutex_);
-        if (ended_) throw SessionEnded{};
+        enter(at, Kind::Data);
+        if (final_stop(at, Kind::Data))
+            close(at, stack, "[data change] (#" + std::to_string(cell) + ") " + std::to_string(previous) + " -> " +
+                                 std::to_string(value));
         const auto watch = watches_.find(cell);
         if (watch != watches_.end()) {
             inspect(at, stack, "[data breakpoint] " + watch->second + " (#" + std::to_string(cell) + ") " +
@@ -759,17 +980,48 @@ private:
     enum class Mode { Run, Step, Over, Out };
     using Line = std::pair<std::uint32_t, int>; // (파일 번호, 줄)
 
-    void inspect(const DebugSite& at, const DebugStack& stack, const std::string& reason) {
+    static constexpr const char* past_end =
+        "the interrupted recording ends here; c, s, n and o would run the program past it (q ends the replay)";
+
+    static bool proceeds(const std::string& command) {
+        return command == "c" || command == "continue" || command == "s" || command == "step" || command == "n" ||
+               command == "next" || command == "o" || command == "out";
+    }
+
+    // 끝난 정지다(잠금 아래, final_stop 뒤). 소비한 입력·사건을 대조하고 그 정지에서 기록한 판까지 적용해 알린 뒤(기록
+    // 세션의 사용자가 마지막에 본 판), [end of recording]으로 멈춘다. 스택·지역·감시는 보이고 진행 명령은 거부한다.
+    [[noreturn]] void close(const DebugSite& at, const DebugStack& stack, const std::string& reason) {
+        arrive();
+        advance(at);
+        settled();
+        inspect(at, stack, reason, true);
+        end(); // inspect는 끝난 자리에서 돌아오지 않는다.
+    }
+
+    [[noreturn]] void conclude_input(const DebugSite& at, const DebugStack& stack) override {
+        settled();
+        inspect(at, stack, "[waiting for input]", true);
+        end();
+    }
+
+    // final이면 재생한 중단 기록의 끝난 자리다. 사유 앞에 [end of recording]을 붙이고, 진행 명령(c·s·n·o)은 기록에 없는
+    // 실행이므로 거부하며 q와 명령 입력의 EOF로만 끝난다.
+    void inspect(const DebugSite& at, const DebugStack& stack, const std::string& reason, bool final = false) {
         mode_ = Mode::Run;
         std::vector<DebugFrame> frames = stack();
         out_.flush();
-        ui_ << reason << ' ' << (frames.empty() ? "?" : label(frames.front()))
+        const std::string head = !final ? reason : reason.empty() ? "[end of recording]" : "[end of recording] " + reason;
+        ui_ << head << ' ' << (frames.empty() ? "?" : label(frames.front()))
             << " at " << location(at.pos) << " (task " << at.task << ", frame " << at.frame << ")\n";
         for (;;) {
             const auto input = prompt();
             if (!input) end();
             const auto [command, argument] = split(*input);
             if (command.empty()) continue;
+            if (final && proceeds(command)) {
+                say(past_end);
+                continue;
+            }
             Mode mode = Mode::Run;
             if (command == "c" || command == "continue") {
                 mode = Mode::Run;
@@ -1065,6 +1317,18 @@ EditorInput::int_type EditorInput::underflow() {
 #endif
 }
 
+ReplayInput::int_type ReplayInput::underflow() {
+    const auto c = source_->sgetc();
+    if (traits_type::eq_int_type(c, traits_type::eof()) && exhausted) exhausted();
+    return c;
+}
+
+ReplayInput::int_type ReplayInput::uflow() {
+    const auto c = source_->sbumpc();
+    if (traits_type::eq_int_type(c, traits_type::eof()) && exhausted) exhausted();
+    return c;
+}
+
 bool editor_channels_open() {
 #if defined(_WIN32)
     return false;
@@ -1082,7 +1346,8 @@ bool editor_channels_open() {
 bool debug(const Module& module, const Program& program, const std::vector<modules::File>& files, bool editor,
            std::ostream& out, std::ostream& audit, std::ostream* hits, const RunOptions& options, std::optional<int>* result,
            bool playback, std::vector<ReloadPoint>* reloads, const std::function<void()>& settle,
-           const std::function<void()>& establish, EditorInput* input, Revisions* revisions) {
+           const std::function<void()>& establish, EditorInput* input, Revisions* revisions, Ending* ending) {
+    if (ending && ending->expected && !playback) throw std::logic_error("mir::debug: a recorded end replays only in playback");
     // 기록하는 세션만 교체 지점 목록(reloads)을 넘긴다. 재생은 그 목록 없이 playback이다.
     const SessionKind kind = playback ? SessionKind::Playback : options.choices ? SessionKind::Pinned
                            : reloads ? SessionKind::Recording : SessionKind::Live;
@@ -1110,26 +1375,47 @@ bool debug(const Module& module, const Program& program, const std::vector<modul
     } else {
         session = std::make_unique<Terminal>(code, files, out, std::cin, std::cerr);
     }
+    session->attach(ending);
+    // 입력을 기다리던 자리에서 끝난 중단 기록의 재생은 기록한 입력을 다 읽은 뒤의 읽기에서 끝낸다(Session::exhausted).
+    if (ending && ending->input) ending->input->exhausted = [raw = session.get()] { raw->exhausted(); };
     // 세션보다 먼저 사라져 입력 버퍼가 끝난 세션을 가리키지 않게 한다.
     struct Detach {
         EditorInput* input;
-        ~Detach() { if (input) input->await = {}; }
-    } detach{editor ? input : nullptr};
+        ReplayInput* replay;
+        ~Detach() {
+            if (input) input->await = {};
+            if (replay) replay->exhausted = {};
+        }
+    } detach{editor ? input : nullptr, ending ? ending->input : nullptr};
     // 첫 go 전에 적용한 기록의 판은 프로그램이 처음부터 그 판으로 실행하도록 적용한다. 터미널은 배너 전에 적용한다.
     // 편집기는 소스 목록(판 1)을 받은 클라이언트가 시작하는 go를 보낸 뒤, 프로그램 효과 전에 판마다 알리고 명령을 받는다.
     const auto start = [&] { code.replay_due(nullptr, [&](unsigned revision) { session->replayed(revision, nullptr); }); };
     if (code.replaying() && !editor) start();
-    if (!session->launch()) {
+    // 첫 go 전에 끝난 중단 기록의 터미널 재생은 배너 뒤의 프롬프트에서 끝난 자리를 대조하므로 거기서 갈라질 수 있다.
+    bool launched = false;
+    try {
+        launched = session->launch();
+    } catch (const SessionEnded&) {
+        launched = false;
+    }
+    if (!launched) {
+        if (!session->diverged().empty()) throw ReplayDiverged(session->diverged());
+        // 기록하는 세션이 첫 go 전에 끝났다(성립했는지는 부른 쪽이 본다).
+        if (ending && !ending->expected && !ending->observed) ending->observed = SessionEnd{};
         session->ended();
         return false;
     }
     // 자연히 끝난 재생(정상 반환이나 패닉)은 기록한 판을 모두 적용했어야 한다. 순번에 이르기 전에 끝나면 불일치다.
+    // 중단 기록의 재생은 끝난 자리에서 세션을 끝내므로, 프로그램이 끝났다면 그 자리에 이르지 못한 것이다.
     const auto complete = [&] {
+        if (ending && ending->expected)
+            throw ReplayDiverged("replay ended before reaching the end of the interrupted recording");
         if (code.replaying() && !code.replayed())
             throw ReplayDiverged("replay ended before reaching the stop of every recorded revision");
     };
     try {
         if (code.replaying() && editor) start();
+        if (ending && ending->expected && ending->expected->kind == SessionEnd::Kind::Start) session->conclude_start();
         const auto value = run(module, out, audit, hits, options, session.get());
         if (result) *result = value;
     } catch (const SessionEnded&) {

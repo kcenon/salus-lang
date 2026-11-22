@@ -985,7 +985,22 @@ void Machine::step() {
     case Op::ReadLine: {
         out_.flush(); // 블로킹하기 전에 프롬프트가 보이게 한다.
         std::string line;
-        if (!salus::read_text_line(coop::StackTasks::input(), line)) {
+        bool read = false;
+        if (debugger_ && debugger_->watches_reading()) {
+            // 읽는 동안의 위치와 스택을 디버거에 알린다(정지가 아니므로 순번을 세지 않는다). 입력을 기다리던 자리에서 끝난
+            // 세션을 기록하거나 그 자리까지 재생한다(mir.hpp의 Debugger::reading).
+            const DebugSite at{task_, frame.debug_id, frames_.size(), inst.pos, false, &inst, frame.revision,
+                               debugger_->stops()};
+            const DebugStack stack = [this, pos = inst.pos] { return debug_stack(pos); };
+            struct Reading {
+                Debugger& debugger;
+                ~Reading() { debugger.reading(nullptr, nullptr); }
+            };
+            debugger_->reading(&at, &stack);
+            const Reading scope{*debugger_};
+            read = salus::read_text_line(coop::StackTasks::input(), line);
+        } else read = salus::read_text_line(coop::StackTasks::input(), line);
+        if (!read) {
             fail("input", inst.pos, "cannot read a UTF-8 input line");
         }
         store(frame, inst.dst, std::move(line));

@@ -3,6 +3,7 @@
 #include "analysis.hpp"
 #include "cli_file.hpp"
 #include "mir.hpp"
+#include "schedule_path.hpp"
 
 #include <exception>
 #include <functional>
@@ -10,13 +11,57 @@
 #include <optional>
 #include <sstream>
 
+#if !defined(_WIN32)
+#include <cerrno>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 namespace salus::cli {
 namespace {
+
+// 중단 기록의 재생이 외부 입력에서 기록이 소비한 size바이트만 읽는다. ifstream은 버퍼를 채우느라 FIFO·파이프·/dev/stdin에서
+// 그 뒤의 바이트까지 가져가므로, 버퍼 없는 read로 짧은 읽기와 EINTR을 다시 시도하며 그 수를 넘겨 읽지 않는다. 열 수 없으면
+// nullopt이고, 그 수에 이르기 전의 EOF·읽기 오류는 그때까지 읽은(더 짧은) 바이트다. 정규 파일에서는 ifstream과 같은 바이트다.
+std::optional<std::string> consumed_prefix(const std::string& path, std::size_t size) {
+    std::error_code error;
+    if (std::filesystem::is_directory(path, error)) return std::nullopt;
+#if defined(_WIN32)
+    std::ifstream in(path, std::ios::binary);
+    if (!in.is_open()) return std::nullopt;
+    std::string bytes(size, '\0');
+    in.read(bytes.data(), static_cast<std::streamsize>(size));
+    bytes.resize(static_cast<std::size_t>(in.gcount()));
+    return bytes;
+#else
+    // 할당이 예외를 던져도 연 디스크립터가 남지 않도록 열기 전에 할당한다.
+    std::string bytes(size, '\0');
+    int fd = -1;
+    do fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC); while (fd < 0 && errno == EINTR);
+    if (fd < 0) return std::nullopt;
+    std::size_t got = 0;
+    while (got < size) {
+        const auto n = ::read(fd, bytes.data() + got, size - got);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        got += static_cast<std::size_t>(n);
+    }
+    ::close(fd);
+    bytes.resize(got);
+    return bytes;
+#endif
+}
 
 // 외부 파일 또는 기록이 보유한 입력을 선택한다. 실행 전에 입력 지문을 비교해야 다른 데이터에 과거 스케줄을 적용하는 일을 막을 수 있다.
 std::string playback_input(const replay::Recording& r, const std::optional<std::string>& file) {
     std::string bytes;
-    if (file) {
+    if (file && r.end) {
+        // 끝난 자리를 담은 중단 기록은 소비한 앞부분만 읽는다. 문구와 순서는 완주 기록과 같다.
+        auto prefix = consumed_prefix(*file, r.input_size);
+        if (!prefix) throw replay::RecordError("cannot read replay input file");
+        if (prefix->size() != r.input_size) throw replay::RecordError("replay input has changed");
+        bytes = std::move(*prefix);
+    } else if (file) {
         std::ifstream in;
         if (!open_binary(in, *file)) throw replay::RecordError("cannot read replay input file");
         bytes.resize(r.input_size);
@@ -80,7 +125,10 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
     // 여러 판 기록의 재생(--sources-from)은 디버거가 있든 없든 디버그 로워링한 MIR을 디버그 세션의 VM 경로로 실행한다.
     // 교체 지점의 순번은 그 경로에서만 센다(mir.hpp의 DebugSite::sequence).
     const bool revised = playback && sources_from;
+    // 끝난 자리를 담은 중단 기록의 재생도 같은 경로로 실행해 그 순번에서 끝낸다(mir.hpp의 Ending).
+    const bool ending = playback && playback->end.has_value();
     mir::Revisions revisions;
+    if (ending) revisions.silent = !debug;
     // 판 2 이후의 모든 파일을 프로그램 효과 전에 읽고 해시를 확인한다. 경로는 판 1(로더가 읽은 파일)의 일반 경로다.
     if (revised) {
         revisions.points = &playback->reloads;
@@ -155,11 +203,15 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
         r.mir = mir;
     }
 
-    replay::CaptureInput capture(controlled ? &*controlled : input->rdbuf());
+    // 입력을 기다리던 자리에서 끝난 중단 기록의 재생은 기록한 앞부분을 다 읽은 뒤의 읽기에서 끝낸다(mir.hpp의 ReplayInput).
+    std::optional<mir::ReplayInput> waiting;
+    std::streambuf* source = controlled ? &*controlled : input->rdbuf();
+    if (ending && playback->end->kind == SessionEnd::Kind::Input) source = &waiting.emplace(source);
+    replay::CaptureInput capture(source);
     std::istream observed(&capture);
     observed.tie(&std::cout); // 프로그램이 입력을 기다리며 블록되기 전에 대화형 프롬프트가 보인다.
     // 입력을 기다리다 끝난 세션의 예외를 getline이 입력 오류로 바꾸지 않고 그대로 내보낸다. 소비한 바이트는 이미 캡처했다.
-    if (controlled) observed.exceptions(std::ios::badbit);
+    if (controlled || waiting) observed.exceptions(std::ios::badbit);
     options.input = &observed;
     options.tape = &tape;
     std::optional<int> result;
@@ -181,11 +233,27 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
         keep_first();
         established = true;
     };
+    // 기록하는 MIR 디버그 세션은 끝나기 전에 멈춘 자리를, 끝난 자리를 담은 중단 기록의 재생은 그 자리와 대조를 넘긴다.
+    // 끝난 자리에서는 그때까지 관찰한 사건 수(세션을 끝낸 뒤 되감기가 남기는 사건은 세지 않는다)와 소비한 입력을 대조하고,
+    // 되감기 뒤에는 완주 기록과 같이 남은 사건이 없는지 본다.
+    mir::Ending interruption;
+    interruption.events = [&] { return tape.position(); };
+    if (ending) {
+        interruption.expected = &*playback->end;
+        interruption.input = waiting ? &*waiting : nullptr;
+        interruption.reach = [&] {
+            if (tape.position() != r.end->events)
+                throw coop::ScheduleMismatch("Schedule replay mismatch: the scheduling events before the end of the "
+                                             "interrupted recording differ from the recording.");
+            if (replay::input_digest(r.identity.source, capture.bytes()) != r.identity.input)
+                throw replay::RecordError("replay input consumption differs from the interrupted recording at its end");
+        };
+    }
     try {
         if (mir) {
             // 여러 판 기록의 재생에서 판 1을 검사·로워링하지 못하는 것도 재생 검증 실패다(판 2 이후와 같은 문구, 종료 코드 2).
             auto module = [&] {
-                if (!revised) return lower_linked(program, files, debug);
+                if (!revised) return lower_linked(program, files, debug || ending);
                 try {
                     return lower_linked(program, files, true);
                 } catch (const Diagnostic& d) {
@@ -193,21 +261,28 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
                 }
             }();
             if (options.task_trace) module.tasks = true;
-            if (debug || revised) {
+            if (debug || revised || ending) {
                 bool finished = false;
                 try {
                     finished = mir::debug(module, program, files, editor, std::cout, std::cerr, hits, options, &result,
                                           playback != nullptr, playback ? nullptr : &r.reloads,
                                           playback ? std::function<void()>(settle) : std::function<void()>{},
                                           negotiated ? std::function<void()>(establish) : std::function<void()>{},
-                                          controlled ? &*controlled : nullptr, &revisions);
+                                          controlled ? &*controlled : nullptr, &revisions,
+                                          ending || !playback ? &interruption : nullptr);
                 } catch (const mir::ReplayDiverged& diverged) {
                     std::cout.flush();
                     throw replay::RecordError(diverged.what());
                 }
                 if (!finished) {
                     // 재생은 읽기 전용이다. 끝내지 않은 나머지 사건과 결과는 확인하지 않았고 기록도 바꾸지 않는다.
-                    if (playback) return;
+                    // 중단 기록의 끝난 자리에 이른 재생은 되감기 뒤 남은 사건이 없는지 본 뒤에 그 자리를 한 줄로 알린다.
+                    if (playback) {
+                        if (!interruption.reached) return;
+                        tape.finish();
+                        if (!interruption.message.empty()) std::cerr << "salus: " << interruption.message << '\n';
+                        return;
+                    }
                     if (!established) {
                         // 프로그램을 시작하지 않았으므로 효과·입력이 없다. 이전 디버그 세션의 종료와 같이 0으로 끝낸다.
                         std::cerr << "salus: no recording was saved: the editor closed the debug session before "
@@ -215,7 +290,9 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
                         return;
                     }
                     // 끝나기 전에 멈춘 세션이다. 관찰한 사건과 소비한 입력의 앞부분만 남기고 결과는 쓰지 않는다.
+                    // 연결한 프로그램(v2)은 끝난 자리를 담아 그 자리까지 재생한다. 단일 소스(v1)의 중단 기록은 이전 판과 같다.
                     r.interrupted = true;
+                    if (r.version() == 2) r.end = interruption.observed;
                 }
             } else result = mir::run(module, std::cout, std::cerr, hits, options);
         } else result = detail::execute_checked(detail::analyze(program), std::cout, std::cerr, options);

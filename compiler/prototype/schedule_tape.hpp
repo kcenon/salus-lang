@@ -36,6 +36,8 @@ public:
     std::uint64_t dispatch(const std::deque<std::uint64_t>& ready, std::uint64_t actual);
     void clock(std::int32_t tick);
     void finish() const;
+    // 기록하면 지금까지 남긴 사건 수, 재생하면 지금까지 소비한 사건 수다(중단 기록의 끝난 자리에서 대조한다).
+    std::size_t position() const { return replaying_ ? cursor_ : events_.size(); }
     std::vector<TapeEvent> take_events() &&;
 
 private:
