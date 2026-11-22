@@ -47,6 +47,20 @@
 //   `text K`는 늘 판 1(처리계가 처음 읽은 바이트)이다. 새 판의 바이트는 클라이언트가 DIGEST로 확인한 그 바이트다.
 // 저장한 v2 기록의 읽기 전용 재생(replay --debug [--editor])도 같은 판과 명령을 쓴다. 그때 reload는 "replay-linked"이고,
 // 정상 반환 뒤의 기록 대조(settle)가 통과해야 터미널이 [program finished]를 쓴다.
+// 여러 판 기록의 재생(replay --sources-from DIR --debug --editor)은 연결 ready에 "replayReload":1을 붙인다. `sources 1`
+// 뒤에 `revisions 1`을 보낸 클라이언트에게만 기록한 판을 알린다. 시작하는 go에서 두 단계를 차례로 본다. 소스 목록을
+// 승인하지 않았으면 다른 연결 세션과 같이 E_MODULE_UNSUPPORTED(종료 코드 1)가 먼저이고, 소스 목록만 승인하고 판을
+// 협상하지 않았으면 프로그램 효과 전에 판 거부로 끝낸다(종료 코드 2). 소스 목록보다 먼저 온 `revisions 1`은 무시한다.
+// 이전 판의 원문으로 새 판의 위치를 보이는 일을 막는다. 협상한 뒤에는 기록하는 세션의 판
+// 게시와 같은 applied인 reloaded(판별 소스 표, revision, hash, lines)에 "recorded"를 더해 사용자가 요청하지 않은 기록한
+// 판의 적용임을 알린다. 값은 그 판을 적용한 정지의 {"task":T,"source":K,"line":L,"column":C}(열은 그 프레임의 판 원문으로
+// 센다)이고, 첫 go 전에 적용한 판은 {}이다. "recorded"를 빼면 기록 세션의 이벤트와 바이트가 같다. 터미널 재생과 같이
+// 사용자가 그 정지를 본 뒤(그 정지의 go 뒤) 적용하고, 첫 go 전의 판은 시작하는 go 뒤·프로그램 효과 전에 적용한다.
+// 판마다 이 이벤트를 쓴 뒤 다음 go까지 명령을 받으므로 클라이언트는 다음 판을 설치하기 전에 그 판 기준으로 중단점을
+// 다시 건다(새 판의 규칙 표는 비어 있다). 그동안의 stack은 빈 목록이다. 정지 이벤트(site·panic·data)를 보내지 않은
+// 정지(구독하지 않은 패닉과 데이터 변경)도 순번에 들어가므로 그 정지의 판도 같은 방식으로 알린다. 프레임과 위치의
+// "revision"은 그 프레임이 시작한 판이고, 클라이언트는 판별 소스 표의 해시로 그 판의 원문을 고른다(디스크 바이트가
+// 그 해시와 같으면 원래 경로, 아니면 원문 저장소의 그 해시). 처리계는 판 2 이후의 원문을 보내지 않는다.
 // 기록하는 세션(debug --record --editor)도 명령과 이벤트가 같다. 승인한 목록을 모두 보낸 때가 세션의 성립이며, 그 전에
 // 채널이 닫히거나 승인 없이 go가 오면 기록하지 않는다. 성립한 뒤 go 전후에 채널이 닫히면 중단한 세션으로 기록한다.
 // 기록하는 연결 세션의 ready에는 linkedReload 대신 "recordReload":1을 붙인다. 직전 판 클라이언트는 이 필드를 모르므로
@@ -255,6 +269,7 @@ public:
         if (linked()) event += ",\"linkedSources\":" + std::to_string(files_.size());
         if (live->offers_linked_reload()) event += ",\"linkedReload\":1";
         if (live->offers_recorded_reload()) event += ",\"recordReload\":1";
+        if (live->offers_replayed_reload()) event += ",\"replayReload\":1";
         event += '}';
         const std::lock_guard lock(mutex_);
         if (emit(event) && serve(nullptr, nullptr, nullptr)) return true;
@@ -262,33 +277,56 @@ public:
         return false;
     }
 
+    // 여러 판 기록의 재생은 클라이언트가 정지를 처리한 뒤(go) 그 정지의 순번에 기록한 판을 적용한다(advance). 정지
+    // 이벤트를 보내지 않은 정지도 같다.
     void site(const DebugSite& at, const DebugStack& stack, const DebugEvaluate& evaluate) override {
         const std::lock_guard lock(mutex_);
         if (ended_) throw SessionEnded{};
         const std::string event = R"({"event":"site")" + coordinates(at) +
                                   ",\"lineEntry\":" + (at.line_entry ? "true}" : "false}");
         if (!emit(event) || !serve(&stack, &at, &evaluate)) end();
+        advance(at);
     }
 
     void panic(const DebugSite& at, const char* kind, bool unwinding, const DebugStack& stack) override {
         const std::lock_guard lock(mutex_);
         if (ended_) throw SessionEnded{};
-        if (!break_panics_) return;
+        if (!break_panics_) {
+            advance(at);
+            return;
+        }
         std::string event = R"({"event":"panic")" + coordinates(at) + ",\"kind\":";
         json_string(event, kind);
         event += unwinding ? ",\"unwinding\":true}" : ",\"unwinding\":false}";
         if (!emit(event) || !serve(&stack, &at, nullptr)) end();
+        advance(at);
     }
 
     void data_change(const DebugSite& at, std::int32_t cell, std::int32_t previous,
                      std::int32_t value, const DebugStack& stack) override {
         const std::lock_guard lock(mutex_);
         if (ended_) throw SessionEnded{};
-        if (!observed_cells_.contains(cell)) return;
+        if (!observed_cells_.contains(cell)) {
+            advance(at);
+            return;
+        }
         out_.flush();
         const auto event = R"({"event":"data")" + coordinates(at) + ",\"cell\":" + std::to_string(cell) +
                            ",\"previous\":" + std::to_string(previous) + ",\"value\":" + std::to_string(value) + '}';
         if (!emit(event) || !serve(&stack, &at, nullptr)) end();
+        advance(at);
+    }
+
+    // 기록한 판 하나를 적용했다(정지 at, 첫 go 전이면 nullptr). 판별 소스 표를 실은 reloaded로 알리고 다음 go까지 명령을
+    // 받는다. 정지에서는 잠금 아래, 첫 go 전에는 프로그램을 시작하기 전(다른 스레드 없음)에 부른다.
+    void replayed(unsigned, const DebugSite* at) override {
+        std::string event = R"({"event":"reloaded","status":"applied","recorded":{)";
+        if (at) {
+            event += "\"task\":" + std::to_string(at->task) + source_field(at->pos) + ",\"line\":" +
+                     std::to_string(at->pos.line) + ",\"column\":" +
+                     std::to_string(live->revision(at->revision)->column(at->pos));
+        }
+        if (!emit(event + '}' + revision_sources() + revision_fields() + '}') || !serve(nullptr, nullptr, nullptr)) end();
     }
 
     // 기록하는 세션의 프로그램이 표준 입력을 기다리는 동안 명령 채널도 지켜본다(EditorInput::await). 두 디스크립터는
@@ -440,6 +478,13 @@ private:
                                      "this editor debugger cannot show the files of a program that imports local "
                                      "modules; update the Salus extension, or run salus debug in a terminal"};
                 }
+                // 여러 판 기록의 재생에서 판을 협상하지 않은 클라이언트는 기록한 판을 받지 못하므로 판 1의 원문으로 이후
+                // 판의 위치를 보일 것이다. 프로그램 효과 전에 재생 실패(종료 코드 2)로 끝낸다.
+                if (live->offers_replayed_reload() && !revisions_) {
+                    ended_ = true;
+                    throw ReplayDiverged("this editor debugger cannot show the recorded revisions of this replay; update "
+                                         "the Salus extension, or run salus replay --sources-from DIR --debug in a terminal");
+                }
                 return true;
             }
             if (*command == "sources 1" && linked() && !sources_) {
@@ -450,8 +495,11 @@ private:
                 if (establish_) establish_();
             }
             // 연결한 프로그램의 리비전별 소스 표를 승인한다. 소스 목록 판 1을 먼저 승인해야 한다.
-            if (*command == "revisions 1" && sources_ && (live->offers_linked_reload() || live->offers_recorded_reload()))
+            if (*command == "revisions 1" && sources_ && (live->offers_linked_reload() || live->offers_recorded_reload() ||
+                                                          live->offers_replayed_reload())) {
                 live->accept_linked_reload();
+                revisions_ = true;
+            }
             if (command->starts_with("text ") && sources_) {
                 const auto id = source_index(std::string_view(*command).substr(5), files_.size());
                 if (!id || !send_text(*id)) return false;
@@ -586,6 +634,7 @@ private:
     std::set<std::int32_t> observed_cells_;
     Position refused_at_;  // 이전 클라이언트를 거부할 때 보고할 시작 소스의 첫 로컬 import다.
     bool sources_ = false; // 클라이언트가 소스 목록 판 1을 승인했다.
+    bool revisions_ = false; // 클라이언트가 리비전별 소스 표 판 1을 승인했다(revisions 1).
     std::function<void()> establish_; // 승인한 목록을 모두 보낸 뒤 한 번 부른다(mir.hpp의 debug).
 };
 #endif
@@ -1041,7 +1090,7 @@ bool debug(const Module& module, const Program& program, const std::vector<modul
     // 여러 판 기록의 재생은 배너·프로그램 효과 전에 기록한 판을 모두 준비하고(실패하면 ReplayDiverged), 그 뒤에 외부 입력을
     // 읽는다(Revisions::ready).
     if (revisions) {
-        if (revisions->points && (editor || !playback)) throw std::logic_error("mir::debug: recorded revisions replay only in terminal or silent playback");
+        if (revisions->points && !playback) throw std::logic_error("mir::debug: recorded revisions replay only in playback");
         code.keep = revisions->keep;
         if (revisions->points) code.schedule(*revisions->points, std::move(revisions->texts));
         if (revisions->ready) revisions->ready();
@@ -1066,9 +1115,10 @@ bool debug(const Module& module, const Program& program, const std::vector<modul
         EditorInput* input;
         ~Detach() { if (input) input->await = {}; }
     } detach{editor ? input : nullptr};
-    // 첫 go 전에 적용한 기록의 판은 프로그램이 처음부터 그 판으로 실행하도록 배너 전에 적용한다.
-    if (code.replaying())
-        code.replay_due(nullptr, [&](unsigned revision) { session->replayed(revision, nullptr); });
+    // 첫 go 전에 적용한 기록의 판은 프로그램이 처음부터 그 판으로 실행하도록 적용한다. 터미널은 배너 전에 적용한다.
+    // 편집기는 소스 목록(판 1)을 받은 클라이언트가 시작하는 go를 보낸 뒤, 프로그램 효과 전에 판마다 알리고 명령을 받는다.
+    const auto start = [&] { code.replay_due(nullptr, [&](unsigned revision) { session->replayed(revision, nullptr); }); };
+    if (code.replaying() && !editor) start();
     if (!session->launch()) {
         session->ended();
         return false;
@@ -1079,6 +1129,7 @@ bool debug(const Module& module, const Program& program, const std::vector<modul
             throw ReplayDiverged("replay ended before reaching the stop of every recorded revision");
     };
     try {
+        if (code.replaying() && editor) start();
         const auto value = run(module, out, audit, hits, options, session.get());
         if (result) *result = value;
     } catch (const SessionEnded&) {

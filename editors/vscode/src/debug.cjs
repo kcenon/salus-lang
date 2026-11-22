@@ -6,7 +6,7 @@ const { SalusDebugSession, participates } = require("./debug-adapter.cjs");
 const { resolveSchedule, scheduleArgs } = require("./schedules.cjs");
 const { readConfigPath } = require("./replay-profiles.cjs");
 
-const { replayArgs, resolveRecording } = require("./recordings.cjs");
+const { recordArgs, replayArgs, resolveRecording } = require("./recordings.cjs");
 
 function sourceUri(program, folder) {
   const open = vscode.workspace.textDocuments.find(document =>
@@ -18,10 +18,11 @@ function sourceUri(program, folder) {
 }
 
 // 프로그램의 stdin/stdout은 터미널에 남는다. 추가 파이프 두 개는 디버거만 사용한다.
-// 재생 시에는 녹화 파일을 열고, 새 세션에서는 선택한 스케줄과 녹화 경로를 debug --editor에 전달한다.
+// 재생 시에는 녹화 파일(여러 판 기록이면 판별 원문 저장소도)을 열고, 새 세션에서는 선택한 스케줄과 녹화 경로(판별 원문
+// 저장소 포함)를 debug --editor에 전달한다.
 function launchProgram(compiler, config) {
   const { program } = config;
-  const args = config.replayFile ? replayArgs(config, true) : ["debug", "--editor", ...(config.recordFile ? ["--record", config.recordFile] : []), ...scheduleArgs(config), program];
+  const args = config.replayFile ? replayArgs(config, true) : ["debug", "--editor", ...recordArgs(config), ...scheduleArgs(config), program];
   const child = spawn(compiler, args, {
     cwd: programDirectory(program), stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"], windowsHide: true
   });

@@ -71,7 +71,7 @@ constexpr std::string_view usage_text =
     "       salus run [--engine ast|mir] --explore-schedules --fingerprint --debug-sources 1 [bounds] [--input FILE] FILE\n"
     "       salus run --record SESSION.salrec [--embed-input] [--input FILE] [--engine ast|mir] [--schedule ORDER] FILE\n"
     "       salus replay SESSION.salrec [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] | --engine ast|mir] [--trace-mir]\n"
-    "       salus replay SESSION.salrec --sources-from DIR [--source FILE|FILE.salproj] [--input FILE] [--debug] [--trace-mir]\n"
+    "       salus replay SESSION.salrec --sources-from DIR [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor]] [--trace-mir]\n"
     "       salus replay SESSION.salrec --info [--debug-sources 1 [--summary]]\n"
     "       salus emit-llvm [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE\n"
     "       salus emit-llvm --no-salus-runtime [--sanitize-native] FILE\n"
@@ -135,7 +135,7 @@ constexpr std::string_view usage_text =
     "         a recording from this salus also numbers each stop (\"sequence\") and ends with \"sourcesFrom\":true\n"
     "         when --sources-from DIR can replay it: DIR holds the bytes of every revision under their SHA-256\n"
     "         (debug --keep-sources writes it); a file whose path still has the recorded bytes is read there\n"
-    "         instead. Each revision is applied again at its recorded stop, with or without --debug\n"
+    "         instead. Each revision is applied again at its recorded stop, with or without --debug [--editor]\n"
     "         --source FILE reads a moved entry (its directory is the module root); a .salproj selects its entry\n"
     "         --trace-mir writes MIR hits when the replay engine is MIR\n"
     "         --debug replays read-only under the MIR debugger, with every linked file of a version 2 recording;\n"
@@ -661,10 +661,9 @@ int replay_command(int argc, char** argv) {
                         ? "this recording does not number the stops of its reloads; record the session again with "
                           "this salus to replay it with --sources-from"
                         : "--sources-from requires a recording of a linked debug session that reloaded function bodies");
+            // 편집기 재생(--debug --editor)도 같은 효과 전 확인을 거친 뒤에야 ready를 쓴다. 기록한 판은 협상한
+            // 클라이언트에게 판별 소스 표로 알린다(mir_debug.cpp).
             if (engine == "ast") throw salus::replay::RecordError("a reloaded recording replays only with the MIR engine");
-            if (settings.editor)
-                throw salus::replay::RecordError("replay --debug --editor cannot replay a reloaded recording yet; "
-                                                 "use replay --debug in a terminal");
             std::error_code error;
             if (!std::filesystem::is_directory(*sources_from, error))
                 throw salus::replay::RecordError("--sources-from must name a directory");

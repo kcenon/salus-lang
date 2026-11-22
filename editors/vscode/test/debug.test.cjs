@@ -55,12 +55,18 @@ class Client {
         this.pending.push(message);
         this.bus.emit("message");
       },
-      launch: ({ program, schedulePath, scheduleInput, scheduleFingerprint, replayFile, replayInput, recordFile }) => {
-        // 실행 기록 재생은 확장과 같은 인수(replay FILE --source PROGRAM [--input FILE] --debug --editor)로, 기록하는
-        // 세션은 debug --editor --record FILE로 시작한다(debug.cjs). 키는 시험이 소유한 상태 디렉터리(options.state)에서만 쓴다.
-        const args = replayFile
-          ? ["replay", replayFile, "--source", program, ...(replayInput ? ["--input", replayInput] : []), "--debug", "--editor"]
+      launch: config => {
+        const { program, schedulePath, scheduleInput, scheduleFingerprint, replayFile, replayInput, recordFile, keepSources,
+          sourcesFrom } = config;
+        // 실행 기록 재생은 확장과 같은 인수(replay FILE --source PROGRAM [--input FILE] [--sources-from DIR] --debug
+        // --editor)로, 기록하는 세션은 debug --editor --record FILE [--keep-sources DIR]로 시작한다(recordings.cjs의
+        // replayArgs·recordArgs). options.argv가 있으면 그 함수가 구성에서 만든 인수(이전 판 확장의 replayArgs 등)를 쓴다.
+        // 키는 시험이 소유한 상태 디렉터리(options.state)에서만 쓴다.
+        const args = options.argv ? options.argv(config) : replayFile
+          ? ["replay", replayFile, "--source", program, ...(replayInput ? ["--input", replayInput] : []),
+            ...(sourcesFrom ? ["--sources-from", sourcesFrom] : []), "--debug", "--editor"]
           : ["debug", "--editor", ...(recordFile ? ["--record", recordFile] : []),
+            ...(keepSources ? ["--keep-sources", keepSources] : []),
             ...(schedulePath ? ["--schedule-path", schedulePath] : []),
             ...(scheduleFingerprint ? ["--expect-replay", scheduleFingerprint] : []),
             ...(scheduleInput ? ["--input", scheduleInput] : []), program];
@@ -1559,8 +1565,8 @@ test("linked hot reload is negotiated only between this adapter and this compile
 });
 
 // 기록하는 연결 세션은 ready의 recordReload로 판을 협상한다. 적용한 판마다 정지 지점과 그 정지의 실행 순번, 판의 해시가
-// v2 기록에 남는다. 이 확장은 그 기록을 다른 여러 판 기록과 같이 열지 않는다("reloaded"). CLI는 판별 원문 저장소
-// (replay --sources-from)로만 재생하며, 확장은 그 재생을 제공하지 않는다. 실패한 적용은 교체 지점을 남기지 않는다.
+// v2 기록에 남는다. 이 확장은 그 기록을 판별 원문 저장소로 여는 "sources"로 판별한다(재생은 아래의 sourcesFrom 시험들).
+// CLI는 그 저장소(replay --sources-from) 없이는 재생하지 않는다. 실패한 적용은 교체 지점을 남기지 않는다.
 test("a recorded linked session negotiates revisions through recordReload and keeps each applied revision", async t => {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), "salus reload state "));
   t.after(() => fs.rmSync(state, { recursive: true, force: true }));
@@ -1598,15 +1604,15 @@ test("a recorded linked session negotiates revisions through recordReload and ke
     assert.match(String(sequence), /^[1-9][0-9]*$/);
     assert.deepEqual(info, { ...revised, sourcesFrom: true,
       reloads: [{ task: "1", revision: 1, source: 1, line: 5, column: 5, changed: [1], sequence }] });
-    assert.equal(require("../src/replay-profiles.cjs").recordingMode(info, query.length > 1), "reloaded");
+    assert.equal(require("../src/replay-profiles.cjs").recordingMode(info, query.length > 1), "sources");
   }
   // 요약 질의는 교체 지점 목록 대신 그 수를 쓴다.
   const summary = JSON.parse(execFileSync(binary, ["replay", record, "--info", "--debug-sources", "1", "--summary"],
     { encoding: "utf8", env }));
   assert.deepEqual(summary, { ...revised, reloadCount: 1, sourcesFrom: true });
-  assert.equal(require("../src/replay-profiles.cjs").summaryMode(summary), "reloaded");
+  assert.equal(require("../src/replay-profiles.cjs").summaryMode(summary), "sources");
   assert.deepEqual(await require("../src/replay-profiles.cjs").readRecordingInfo(spawn, binary, record, { env }),
-    { info: summary, level: "summary", mode: "reloaded" });
+    { info: summary, level: "summary", mode: "sources" });
   const refused = spawnSync(binary, ["replay", record], { encoding: "utf8", env });
   assert.deepEqual([refused.status, refused.stdout, refused.stderr], [2, "",
     "salus: this session reloaded function bodies; replay it with --sources-from DIR holding the sources of every " +
@@ -2904,8 +2910,10 @@ test("recordings with many reload points are classified through the real --info 
       ...(sourcesFrom === undefined ? {} : { sourcesFrom }) }) + "\n");
     assert.ok(Buffer.byteLength(brief.stdout) <= SUMMARY_MAX_BYTES, brief.stdout);
     assert.equal(rest.sourcesFrom, version === 2 ? true : undefined, brief.stdout);
+    // 끝까지 실행한 v2 여러 판 기록은 판별 원문 저장소로 연다("sources"). 단일 소스(v1)의 교체 지점 기록은 열지 않는다.
+    const mode = version === 2 ? "sources" : "reloaded";
     assert.deepEqual(await readRecordingInfo(spawn, binary, record, options),
-      { info: { ...rest, reloadCount: count }, level: "summary", mode: "reloaded" }, `${version}`);
+      { info: { ...rest, reloadCount: count }, level: "summary", mode }, `${version}`);
     const calls = [];
     const counted = (file, args, opts) => { calls.push(args); return spawn(file, args, opts); };
     if (version === 2 && baseline) {
@@ -2913,7 +2921,7 @@ test("recordings with many reload points are classified through the real --info 
         error => error.code === 2 && error.stderr === "salus: invalid or unsupported recording\n");
     } else {
       assert.deepEqual(await readRecordingInfo(counted, parent, record, options),
-        { info: { ...rest, reloadCount: count }, level: "negotiated", mode: "reloaded" }, `${version} ${parent}`);
+        { info: { ...rest, reloadCount: count }, level: "negotiated", mode }, `${version} ${parent}`);
     }
     assert.deepEqual(calls.map(args => args.slice(2)), [["--info", "--debug-sources", "1", "--summary"],
       ["--info", "--debug-sources", "1"]]);
@@ -3007,6 +3015,473 @@ test("Stop while a recorded linked program waits for input publishes the interru
 // 끝나며 그동안 반환값 1과 2를 찾는다. 시작 파일은 .salproj에서 떨어진 src/에 있고, 경로에 공백·한글·문자 그대로의 ${...}가 있다.
 const SCHEDULE_ROOT = "탐색 ${workspaceFolder} 폴더";
 const checkModule = name => `module lib.${name};\nexport fn check(count: i32) {\n    assert(count == 2);\n}\n`;
+// ----- 여러 판 기록의 편집기 재생(sourcesFrom) -----------------------------------------------------------------
+// 기록하는 F5 세션(recordFile + keepSources)이 판을 게시하고, 실행 기록 재생(replayFile + sourcesFrom)이 실제 CLI로 그
+// 기록을 기록한 정지에서 다시 적용한다. 프레임은 그 프레임이 시작한 판의 원문으로 연다. 디스크 바이트가 그 판과 같으면
+// 원래 경로, 아니면 그 판의 원문 참조(저장소의 바이트)다.
+const lines = (c, name) => c.history.filter(m => m.event === "output" && m.body.output.startsWith(name)).map(m => m.body);
+
+async function recordUsageRevisions(t, state) {
+  const c = new Client(t, null, { files: twinTree(), entry: "app.sal", state });
+  const file = name => path.join(c.directory, name);
+  const record = path.join(state, "revised.salrec"), kept = path.join(state, "kept");
+  const original = { left: twinModule("left"), right: twinModule("right") };
+  const edited = { left: original.left.replace("n + n", "n * 10"), right: original.right.replace("n + n", "n * 100") };
+  await startLinked(c, { "ward/left.sal": [{ line: 5 }] }, { recordFile: record, keepSources: kept });
+  await c.event("stopped");
+  fs.writeFileSync(file("ward/left.sal"), edited.left);
+  assert.deepEqual(await c.request("salus/reload"), { status: "applied", revision: 2 });
+  await c.step("continue");
+  fs.writeFileSync(file("ward/right.sal"), edited.right);
+  assert.deepEqual(await c.request("salus/reload"), { status: "applied", revision: 3 });
+  await c.request("setBreakpoints", { source: { path: file("ward/left.sal") }, breakpoints: [] });
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  await closed(c.child);
+  assert.equal(c.stdout, "2\n2\n20\n200\n");
+  // 저장소에는 판 1의 세 파일과 판 2의 left.sal, 판 3의 right.sal이 해시 이름으로 있다.
+  const texts = [fs.readFileSync(file("app.sal"), "utf8"), original.left, original.right, edited.left, edited.right];
+  assert.deepEqual(fs.readdirSync(kept).sort(), texts.map(sha256).sort());
+  return { record, kept, original, edited };
+}
+
+test("a kept revision recording replays from its source store and every frame opens the text of its own revision", async t => {
+  const state = freshState(t);
+  const { record, kept, original, edited } = await recordUsageRevisions(t, state);
+  // 디스크가 판 1인 트리다. 판 2·3의 바뀐 파일은 저장소에서 온다.
+  const commands = [];
+  const c = new Client(t, null, { files: twinTree(), entry: "app.sal", state,
+    observeCommands: text => commands.push(...String(text).split("\n").filter(Boolean)) });
+  const file = name => path.join(c.directory, name);
+  const early = await startLinked(c, { "ward/left.sal": [{ line: 5 }], "ward/right.sal": [{ line: 5, condition: "n == 2" }] },
+    { replayFile: record, sourcesFrom: kept });
+  assert.deepEqual(commands.slice(0, 2), ["sources 1", "revisions 1"]);
+  // 재생 세션은 저장 시 적용의 참여 파일을 알리지 않는다.
+  assert.equal(c.history.some(m => m.event === "salus/sources"), false);
+  assert.deepEqual((await c.event("stopped")).body.hitBreakpointIds, [early["ward/left.sal"][0].id]);
+  assert.deepEqual(frames(await c.stack()), [["ward.left::twice", file("ward/left.sal"), 5, 5], ["main", file("app.sal"), 5, 5]]);
+  assert.equal((await c.stack())[0].source.sourceReference, undefined);
+  // 함수 본문 적용은 보내지 않고 이전 읽기 전용 재생과 같이 거부한다.
+  assert.match((await c.raw("salus/reload")).message, /^실행 기록 재생은 기록한 파일 묶음을 읽기 전용으로 고정/);
+  assert.ok(!commands.some(line => line.startsWith("reload")), commands.join("\n"));
+  // 계속하면 기록한 순번에서 판 2를 적용해 디버그 콘솔에 알린다. 다음 정지는 판 2로 시작한 left::twice(2)다.
+  assert.deepEqual((await c.step("continue")).hitBreakpointIds, [early["ward/left.sal"][0].id]);
+  assert.deepEqual(lines(c, "기록한 함수 본문"), [{ category: "console",
+    output: "기록한 함수 본문을 left.sal 5행 5열(작업 1)에서 적용했습니다. 리비전 2\n" }]);
+  const [active, caller] = await c.stack();
+  assert.deepEqual([active.name, active.source.name, active.source.path], ["ward.left::twice", "left.sal (기록한 리비전 2)",
+    file("ward/left.sal")]);
+  assert.ok(positive(active.source.sourceReference));
+  assert.equal((await c.request("source", { sourceReference: active.source.sourceReference })).content, edited.left);
+  assert.deepEqual([caller.name, caller.source.path, caller.source.sourceReference, caller.line], ["main", file("app.sal"),
+    undefined, 7]);
+  assert.equal((await c.locals(active)).values.k, "20");
+  // 판 3은 이 정지에서 적용한다. right::twice(2)는 판 3으로 실행되며 판마다 다시 건 조건 중단점(n == 2)에서 멈춘다.
+  assert.deepEqual((await c.step("continue")).hitBreakpointIds, [early["ward/right.sal"][0].id]);
+  const [right] = await c.stack();
+  assert.equal(right.source.name, "right.sal (기록한 리비전 3)");
+  assert.equal((await c.request("source", { sourceReference: right.source.sourceReference })).content, edited.right);
+  assert.equal((await c.locals(right)).values.k, "200");
+  assert.equal(commands.filter(line => /^bp \d+ 2:5\th\tcn == 2$/.test(line)).length, 3, commands.join("\n"));
+  // 판의 원문 참조는 읽기 전용이며 중단점을 받지 않는다. 공개하지 않은 (판, 파일)의 참조는 열지 않는다.
+  const refused = await c.request("setBreakpoints", { source: { sourceReference: right.source.sourceReference },
+    breakpoints: [{ line: 5 }] });
+  assert.deepEqual([refused.breakpoints[0].verified, refused.breakpoints[0].message],
+    [false, "기록한 리비전의 원문입니다. 중단점은 저장된 원본 파일에 설정하세요."]);
+  assert.equal((await c.raw("source", { sourceReference: 2 * 3 + 1 })).success, false);
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  assert.equal(c.stdout, "2\n2\n20\n200\n");
+  assert.equal(c.history.find(m => m.event === "exited").body.exitCode, 0);
+  assert.equal(lines(c, "기록한 함수 본문").length, 2);
+  assert.ok(!said(c, NO_CLAIM));
+  // 디스크가 마지막 판인 트리에서는 판 1의 left.sal이 처리계가 보낸 원문(저장소의 바이트)이고 판 2의 left.sal은 원래 경로다.
+  const last = new Client(t, null, { files: { ...twinTree(), "ward/left.sal": edited.left, "ward/right.sal": edited.right },
+    entry: "app.sal", state });
+  await startLinked(last, { "ward/left.sal": [{ line: 5 }] }, { replayFile: record, sourcesFrom: kept });
+  await last.event("stopped");
+  const [historic] = await last.stack();
+  assert.equal(historic.source.name, "left.sal (기록한 리비전 1)");
+  assert.equal((await last.request("source", { sourceReference: historic.source.sourceReference })).content, original.left);
+  // 판 1의 원문 참조는 이전과 같은 문구로 중단점을 거부한다.
+  assert.equal((await last.request("setBreakpoints", { source: { sourceReference: historic.source.sourceReference },
+    breakpoints: [{ line: 5 }] })).breakpoints[0].message, "디버그를 시작할 때 읽은 원문입니다. 중단점은 저장된 원본 파일에 설정하세요.");
+  await last.step("continue");
+  const leftPath = path.join(last.directory, "ward/left.sal");
+  const [current] = await last.stack();
+  assert.deepEqual([current.source.path, current.source.sourceReference], [leftPath, undefined]);
+  // 원래 경로를 작성자 없는 FIFO로 바꿔도 스택 응답은 기다리지 않고 메모리에 있는 판 2의 원문 참조다. 차단 읽기라면 아래의
+  // 지연 작성자가 3초 뒤 FIFO를 열 때까지 이벤트 루프가 멈춘다.
+  fs.rmSync(leftPath);
+  execFileSync("mkfifo", [leftPath]);
+  const writer = spawn(process.execPath, ["-e", "setTimeout(() => { const fs = require('node:fs'); const fd = fs.openSync(" +
+    "process.argv[1], fs.constants.O_RDWR | fs.constants.O_NONBLOCK); fs.writeSync(fd, 'x'); fs.closeSync(fd); }, 3000)",
+    leftPath], { stdio: "ignore" });
+  t.after(() => writer.kill());
+  const asked = Date.now();
+  const [piped] = await last.stack();
+  assert.ok(Date.now() - asked < 1000, `stackTrace waited ${Date.now() - asked} ms on a FIFO`);
+  assert.equal(piped.source.name, "left.sal (기록한 리비전 2)");
+  assert.equal((await last.request("source", { sourceReference: piped.source.sourceReference })).content, edited.left);
+  // 크기가 다른 큰 일반 파일은 읽지 않고(해시가 같을 수 없다) 같은 원문 참조로 연다.
+  fs.rmSync(leftPath);
+  fs.writeFileSync(leftPath, Buffer.alloc(8 << 20, 0x20));
+  const sizes = [];
+  const readFileSync = fs.readFileSync;
+  fs.readFileSync = (file, ...rest) => {
+    sizes.push(typeof file === "number" ? fs.fstatSync(file).size : fs.statSync(file).size);
+    return readFileSync(file, ...rest);
+  };
+  let large;
+  try { [large] = await last.stack(); } finally { fs.readFileSync = readFileSync; }
+  assert.equal(large.source.name, "left.sal (기록한 리비전 2)");
+  assert.ok(!sizes.includes(8 << 20), sizes.join(","));
+  await last.request("continue", { threadId: 1 });
+  await last.event("terminated");
+  assert.equal(last.stdout, "2\n2\n20\n200\n");
+});
+
+test("revisions recorded before the first go and twice at one stop are announced in order and reverted bytes open at their path", async t => {
+  const state = freshState(t);
+  const c = new Client(t, null, { files: twinTree(), entry: "app.sal", state });
+  const file = name => path.join(c.directory, name);
+  const record = path.join(state, "early.salrec"), kept = path.join(state, "kept");
+  const ten = twinModule("left").replace("n + n", "n * 10");
+  // 구성을 마치기 전(첫 go 전)에 판 2를 적용한 뒤, left.sal:5의 첫 정지에서 판 3(right)과 판 4(left를 판 1로 되돌림)를 적용한다.
+  await c.request("initialize", { adapterID: "salus", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path" });
+  const launch = c.raw("launch", { program: c.program, recordFile: record, keepSources: kept });
+  await c.event("initialized");
+  await c.request("setBreakpoints", { source: { path: file("ward/left.sal") }, breakpoints: [{ line: 5 }] });
+  assert.equal((await launch).success, true);
+  fs.writeFileSync(file("ward/left.sal"), ten);
+  assert.deepEqual(await c.request("salus/reload"), { status: "applied", revision: 2 });
+  await c.request("configurationDone");
+  await c.event("stopped");
+  fs.writeFileSync(file("ward/right.sal"), twinModule("right").replace("n + n", "n * 100"));
+  assert.deepEqual(await c.request("salus/reload"), { status: "applied", revision: 3 });
+  fs.writeFileSync(file("ward/left.sal"), twinModule("left"));
+  assert.deepEqual(await c.request("salus/reload"), { status: "applied", revision: 4 });
+  await c.request("setBreakpoints", { source: { path: file("ward/left.sal") }, breakpoints: [] });
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  await closed(c.child);
+  assert.equal(c.stdout, "10\n100\n4\n200\n");
+  const sequence = recordInfo(record, state).reloads.map(point => point.sequence);
+  assert.deepEqual([sequence[0], sequence[1] === sequence[2]], ["0", true]);
+  // 디스크는 판 1(= 판 4의 left.sal)이다. 첫 문장에서 멈추는 재생이다.
+  const replay = new Client(t, null, { files: twinTree(), entry: "app.sal", state });
+  const at = name => path.join(replay.directory, name);
+  const early = await startLinked(replay, { "ward/left.sal": [{ line: 5 }] }, { replayFile: record, sourcesFrom: kept,
+    stopOnEntry: true });
+  assert.equal((await replay.event("stopped")).body.reason, "entry");
+  assert.deepEqual(lines(replay, "기록한 함수 본문").map(body => body.output),
+    ["기록한 함수 본문을 프로그램 시작 전에 적용했습니다. 리비전 2\n"]);
+  // main은 처음부터 판 2로 실행한다. app.sal의 판 2 바이트는 디스크와 같으므로 원래 경로다.
+  const [entry] = await replay.stack();
+  assert.deepEqual([entry.name, entry.source.path, entry.source.sourceReference], ["main", at("app.sal"), undefined]);
+  assert.deepEqual((await replay.step("continue")).hitBreakpointIds, [early["ward/left.sal"][0].id]);
+  const [stopped] = await replay.stack();
+  assert.equal(stopped.source.name, "left.sal (기록한 리비전 2)");
+  assert.equal((await replay.request("source", { sourceReference: stopped.source.sourceReference })).content, ten);
+  assert.equal((await replay.locals(stopped)).values.k, "10");
+  // 같은 정지에서 판 3과 판 4를 차례로 알린다. 판 4로 시작한 left::twice(2)는 디스크와 같은 바이트이므로 원래 경로다.
+  await replay.step("continue");
+  assert.deepEqual(lines(replay, "기록한 함수 본문").slice(1).map(body => body.output),
+    ["기록한 함수 본문을 left.sal 5행 5열(작업 1)에서 적용했습니다. 리비전 3\n",
+     "기록한 함수 본문을 left.sal 5행 5열(작업 1)에서 적용했습니다. 리비전 4\n"]);
+  const [reverted] = await replay.stack();
+  assert.deepEqual([reverted.source.path, reverted.source.sourceReference], [at("ward/left.sal"), undefined]);
+  assert.equal((await replay.locals(reverted)).values.k, "4");
+  await replay.request("continue", { threadId: 1 });
+  await replay.event("terminated");
+  assert.equal(replay.stdout, "10\n100\n4\n200\n");
+});
+
+// CLI가 사용법 오류로 거부하는 판별 원문 저장소 조합(로컬 모듈이 없는 프로그램)은 기존 시작 실패 경로로 알리고, 디버그
+// 터미널에는 CLI의 진단이 그대로 남는다. 기록 파일과 저장소 디렉터리는 만들지 않는다.
+test("keepSources for a program without local modules fails the launch with the CLI's own usage diagnostic", async t => {
+  const state = freshState(t);
+  const c = new Client(t, ["module solo;", "fn main() {", "    io::println(1);", "}"], { state, input: "" });
+  const record = path.join(state, "solo.salrec"), kept = path.join(state, "kept");
+  await c.request("initialize", { adapterID: "salus", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path" });
+  const launch = c.raw("launch", { program: c.program, recordFile: record, keepSources: kept });
+  await c.event("initialized");
+  await c.request("configurationDone");
+  const answer = await launch;
+  assert.deepEqual([answer.success, answer.message], [false, "기록하는 디버그 세션을 시작하지 못했습니다. 기록 파일이 이미 있거나 " +
+    "그 디렉터리·암호화 키에 쓸 수 없는지, 입력 파일을 읽을 수 있는지, 판별 원문 저장소(keepSources) 디렉터리를 쓸 수 있는지와 " +
+    "로컬 모듈을 가져온 프로그램인지 디버그 터미널의 salus 메시지를 확인하세요. 기록은 저장하지 않았습니다."]);
+  await c.event("terminated");
+  assert.ok(c.stderr.startsWith("salus: --keep-sources requires a program that imports local modules\n"), c.stderr);
+  assert.deepEqual([fs.existsSync(record), fs.existsSync(kept)], [false, false]);
+});
+
+// keepSources 없는 기록 구성의 시작 실패는 0.33.0과 같은 문구다. 이미 있는 기록 파일을 목적지로 주어 두 판의 어댑터를 같은
+// CLI로 나란히 시작한다.
+test("a recording launch without keepSources keeps the 0.33.0 failure wording", async t => {
+  const parent = extensionAt(t, EDITOR_REPLAY_BASELINE);
+  const sessions = [["current", SalusDebugSession], ...(parent ? [["0.33.0", parent["debug-adapter"].SalusDebugSession]] : [])];
+  const answers = [];
+  for (const [label, Session] of sessions) {
+    const state = freshState(t);
+    const c = new Client(t, ["module solo;", "fn main() {", "    io::println(1);", "}"], { state, input: "", Session });
+    const record = path.join(state, "taken.salrec");
+    fs.writeFileSync(record, "already here");
+    await c.request("initialize", { adapterID: "salus", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path" });
+    const launch = c.raw("launch", { program: c.program, recordFile: record });
+    await c.event("initialized");
+    await c.request("configurationDone");
+    const answer = await launch;
+    await c.event("terminated");
+    assert.equal(fs.readFileSync(record, "utf8"), "already here", label);
+    answers.push([answer.success, answer.message]);
+  }
+  assert.deepEqual(answers[0], [false, "기록하는 디버그 세션을 시작하지 못했습니다. 기록 파일이 이미 있거나 그 디렉터리·암호화 " +
+    "키에 쓸 수 없는지, 입력 파일을 읽을 수 있는지 디버그 터미널의 salus 메시지를 확인하세요. 기록은 저장하지 않았습니다."]);
+  if (parent) assert.deepEqual(answers[1], answers[0]);
+});
+
+// 시작 파일이 FIFO나 장치 파일이면 어댑터는 그 읽기를 기다리지 않고(처리계도 그 경로에서 기다리게 된다) 처리계를 띄우기
+// 전에 정의된 오류로 시작을 끝낸다. 종류는 열지 않고 stat으로 보므로 읽기 권한이 없는(000) FIFO와 열 수 없을 수 있는
+// /dev/tty도 같고, 여러 판 재생 구성(저장소에 시작 소스가 있어 CLI라면 재생할 수 있다)도 같다. 차단 읽기라면 FIFO에서는
+// 아래의 지연 작성자가 열 때까지 멈추고, 열기만 검사하면 000 FIFO는 CLI를 띄우며 /dev/null은 빈 원문으로 처리계를 띄운다.
+const NOT_REGULAR = "launch 설정의 program이 일반 파일이 아닙니다(FIFO나 장치 파일). Salus 원본 파일이나 .salproj를 지정하세요.";
+function delayedWriter(t, fifo) {
+  const writer = spawn(process.execPath, ["-e", "setTimeout(() => { try { const fs = require('node:fs'); const fd = " +
+    "fs.openSync(process.argv[1], fs.constants.O_RDWR | fs.constants.O_NONBLOCK); fs.writeSync(fd, 'x'); fs.closeSync(fd); " +
+    "} catch {} }, 3000)", fifo], { stdio: "ignore" });
+  t.after(() => writer.kill());
+}
+async function refusedLaunch(c, config) {
+  await c.request("initialize", { adapterID: "salus", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path" });
+  const asked = Date.now();
+  const answer = await c.raw("launch", config);
+  const waited = Date.now() - asked;
+  await c.event("terminated");
+  return { answer, waited };
+}
+test("a FIFO or device file as the program fails the launch at once without starting the compiler", async t => {
+  const fifo = new Client(t, ["module solo;", "fn main() {}"], {});
+  fs.rmSync(fifo.program);
+  execFileSync("mkfifo", [fifo.program]);
+  delayedWriter(t, fifo.program);
+  const locked = new Client(t, ["module solo;", "fn main() {}"], {});
+  fs.rmSync(locked.program);
+  execFileSync("mkfifo", [locked.program]);
+  fs.chmodSync(locked.program, 0);
+  const cases = [[fifo, { program: fifo.program }], [locked, { program: locked.program }],
+    [new Client(t, ["module solo;", "fn main() {}"], {}), { program: "/dev/null" }],
+    [new Client(t, ["module solo;", "fn main() {}"], {}), { program: "/dev/tty" }]];
+  // 여러 판 기록의 재생 구성에서도 읽기 권한이 없는 시작 FIFO는 같은 문구다(CLI는 시작 소스를 저장소에서 읽을 수 있다).
+  const state = freshState(t);
+  const { record, kept } = await recordUsageRevisions(t, state);
+  const replay = new Client(t, null, { files: twinTree(), entry: "app.sal", state });
+  fs.rmSync(replay.program);
+  execFileSync("mkfifo", [replay.program]);
+  fs.chmodSync(replay.program, 0);
+  cases.push([replay, { program: replay.program, replayFile: record, sourcesFrom: kept }]);
+  for (const [c, config] of cases) {
+    const { answer, waited } = await refusedLaunch(c, config);
+    assert.ok(waited < 1000, `launch waited ${waited} ms on ${config.program}`);
+    assert.deepEqual([answer.success, answer.message], [false, NOT_REGULAR], JSON.stringify(config));
+    assert.equal(c.child, undefined, config.program);
+  }
+  // 디렉터리·없는 경로·읽기 권한 없는 정규 파일은 어댑터가 거르지 않고 처리계를 띄워 그 진단으로 시작 실패를 알린다.
+  // 권한 비트를 우회해 읽을 수 있는 계정이면 000 정규 파일은 읽기 실패의 전제가 성립하지 않으므로 대조하지 않는다.
+  const unreadable = new Client(t, ["module solo;", "fn main() {}"], { input: "" });
+  fs.chmodSync(unreadable.program, 0);
+  let readable = true;
+  try { fs.closeSync(fs.openSync(unreadable.program, "r")); } catch { readable = false; }
+  for (const [c, program] of [[new Client(t, ["module solo;"], { input: "" }), os.tmpdir()],
+    [new Client(t, ["module solo;"], { input: "" }), path.join(os.tmpdir(), "salus missing " + process.pid + ".sal")],
+    ...(readable ? [] : [[unreadable, unreadable.program]])]) {
+    const { answer } = await refusedLaunch(c, { program });
+    assert.equal(answer.success, false, program);
+    assert.notEqual(answer.message, NOT_REGULAR, program);
+    assert.ok(c.child, program);
+    assert.match(c.stderr, /^salus: cannot read/, program);
+  }
+});
+
+// 실시간 리로드의 후보 파일이 작성자 없는 FIFO로 바뀌어도 어댑터와 처리계 모두 기다리지 않는다. 그 파일은 읽을 수 없는
+// 파일과 같으므로(어댑터는 '!'로 세고 처리계도 정규 파일만 읽는다) 지운 경우와 같은 답이다. 단일 소스는 어댑터가 요청을
+// 보내지 않고 읽을 수 없다고 답한다. 처리계가 차단 읽기라면 지연 작성자가 열 때까지(3초) 답이 없다.
+test("a hot reload whose candidate became a FIFO answers at once like one whose file was deleted", async t => {
+  const answers = {};
+  for (const kind of ["deleted", "fifo"]) {
+    const c = new Client(t, null, { files: twinTree(), entry: "app.sal" });
+    await startLinked(c, { "ward/left.sal": [{ line: 5 }] });
+    await c.event("stopped");
+    const left = path.join(c.directory, "ward/left.sal");
+    fs.rmSync(left);
+    if (kind === "fifo") {
+      execFileSync("mkfifo", [left]);
+      delayedWriter(t, left);
+    }
+    const asked = Date.now();
+    const answer = await c.raw("salus/reload");
+    answers[kind] = { success: answer.success, message: answer.message, waited: Date.now() - asked };
+    // 실패한 적용은 판을 바꾸지 않는다. 멈춘 호출과 다음 호출 모두 판 1로 끝난다.
+    await c.step("continue");
+    await c.request("continue", { threadId: 1 });
+    await c.event("terminated");
+    assert.equal(c.stdout, "2\n2\n4\n4\n", kind);
+  }
+  assert.ok(answers.fifo.waited < 1000, `salus/reload waited ${answers.fifo.waited} ms on a FIFO`);
+  assert.deepEqual([answers.fifo.success, answers.fifo.message], [answers.deleted.success, answers.deleted.message]);
+  assert.match(answers.fifo.message, /^수정한 소스를 검사하지 못했습니다\. \[E_MODULE_NOT_FOUND\] app\.sal 2행 8열$/);
+  const solo = new Client(t, ["module solo;", "fn main() {", "    io::println(1);", "}"], {});
+  await solo.start([3]);
+  await solo.event("stopped");
+  fs.rmSync(solo.program);
+  execFileSync("mkfifo", [solo.program]);
+  delayedWriter(t, solo.program);
+  const asked = Date.now();
+  const refused = await solo.raw("salus/reload");
+  assert.ok(Date.now() - asked < 1000, `single-source salus/reload waited ${Date.now() - asked} ms`);
+  assert.deepEqual([refused.success, refused.message], [false, "디버깅 중인 원본 파일을 읽을 수 없습니다."]);
+  await solo.request("continue", { threadId: 1 });
+  await solo.event("terminated");
+  assert.equal(solo.stdout, "1\n");
+});
+
+test("a missing revision text ends the replay instead of showing another revision as that one", async t => {
+  const state = freshState(t);
+  const { record, kept, edited } = await recordUsageRevisions(t, state);
+  // 처리계가 판 2를 확인한 뒤 저장소의 그 파일이 사라졌다. 어댑터는 디스크(판 1)를 판 2로 보이지 않고 끝낸다.
+  const c = new Client(t, null, { files: twinTree(), entry: "app.sal", state });
+  await startLinked(c, { "ward/left.sal": [{ line: 5 }] }, { replayFile: record, sourcesFrom: kept });
+  await c.event("stopped");
+  const moved = path.join(state, "moved");
+  fs.renameSync(path.join(kept, sha256(edited.left)), moved);
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  assert.ok(said(c, /^기록한 리비전 2의 left\.sal 원문이 원래 경로에도 판별 원문 저장소에도 없어 디버깅을 중단했습니다\.\n$/));
+  assert.equal(c.history.filter(m => m.event === "stopped").length, 1);
+  assert.equal(lines(c, "기록한 함수 본문").length, 0);
+});
+
+// 어느 조합도 조용히 다른 판의 원문을 보이지 않는다. 아래 세 시험이 조합마다 그 끝을 고정한다.
+const EDITOR_REPLAY_BASELINE = "3363f6b";
+const NEEDS_SOURCES = "salus: this session reloaded function bodies; replay it with --sources-from DIR holding the sources " +
+  "of every revision (salus debug --keep-sources DIR saves them)\n";
+
+// 이전 판 확장의 세 모듈(어댑터, 기록 판별, 기록 명령)을 git에서 꺼낸다. 기록 명령이 require하는 vscode는 빈 대역이다.
+// 저장소 기록이 없으면 undefined다.
+function extensionAt(t, commit) {
+  const files = ["debug-adapter.cjs", "replay-profiles.cjs", "recordings.cjs"];
+  const shown = files.map(name => spawnSync("git", ["-C", repo, "show", commit + ":editors/vscode/src/" + name]));
+  if (shown.some(result => result.status !== 0)) return undefined;
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "salus parent extension "));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  files.forEach((name, i) => fs.writeFileSync(path.join(directory, name), shown[i].stdout));
+  fs.mkdirSync(path.join(directory, "node_modules/vscode"), { recursive: true });
+  fs.writeFileSync(path.join(directory, "node_modules/vscode/index.js"), "module.exports = {};\n");
+  return Object.fromEntries(files.map(name => [name.slice(0, -4), require(path.join(directory, name))]));
+}
+
+// 0.33.0 확장 + 이 판의 CLI: 실행 기록 재생 명령은 요약을 "reloaded"로 판별해 열지 않는다. 손으로 쓴 시작 구성(0.33.0이
+// 모르는 sourcesFrom을 적어도)은 0.33.0의 replayArgs가 --sources-from 없이 넘기므로, 처리계가 ready 전에 원문 저장소가
+// 필요하다는 문구와 종료 코드 2로 거부하고 0.33.0 어댑터는 시작 실패로 알린다. 프로그램 출력·정지는 없다.
+test("the 0.33.0 extension never opens a revision recording: its command reports it and its own arguments are refused before ready", async t => {
+  const parent = extensionAt(t, EDITOR_REPLAY_BASELINE);
+  if (!parent) return t.skip("the parent extension needs the repository history");
+  const state = freshState(t);
+  const { record, kept } = await recordUsageRevisions(t, state);
+  const summary = recordInfo(record, state, ["--debug-sources", "1", "--summary"]);
+  assert.equal(parent["replay-profiles"].summaryMode(summary), "reloaded");
+  assert.equal(summaryMode(summary), "sources");
+  const argv = config => parent.recordings.replayArgs(config, true);
+  const c = new Client(t, null, { files: twinTree(), entry: "app.sal", state, input: "",
+    Session: parent["debug-adapter"].SalusDebugSession, argv });
+  assert.deepEqual(argv({ replayFile: record, program: c.program, sourcesFrom: kept }),
+    ["replay", record, "--source", c.program, "--debug", "--editor"]);
+  await c.request("initialize", { adapterID: "salus", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path" });
+  const launch = c.raw("launch", { program: c.program, replayFile: record, sourcesFrom: kept });
+  await c.event("initialized");
+  await c.request("configurationDone");
+  const answer = await launch;
+  assert.deepEqual([answer.success, answer.message],
+    [false, "실행 기록 재생을 시작하지 못했습니다. 터미널에서 소스, 입력 또는 암호화 키의 진단을 확인하세요."]);
+  await c.event("terminated");
+  assert.deepEqual([c.stdout, c.stderr], ["", NEEDS_SOURCES]);
+  assert.equal(c.history.some(m => m.event === "stopped"), false);
+});
+
+// 판을 협상하지 않는 클라이언트의 처리계 쪽 규칙이다. 0.33.0 어댑터의 FD 대화를 이 시험 도우미가 만든 이 판의 인수
+// (--sources-from 포함)로 돌린다. 0.33.0 확장 자체는 이 인수를 만들지 않는다(위 시험). 그 어댑터는 replayReload를 모르므로
+// sources 1만 승인하고 go를 보내며, 처리계는 기록한 판을 알리지 않고 프로그램 효과 전에 종료 코드 2로 끝낸다.
+test("a client that accepts the source table but not revisions is stopped before any effect even when given --sources-from", async t => {
+  const parent = extensionAt(t, EDITOR_REPLAY_BASELINE);
+  if (!parent) return t.skip("the parent adapter needs the repository history");
+  const state = freshState(t);
+  const { record, kept } = await recordUsageRevisions(t, state);
+  const sent = [];
+  const c = new Client(t, null, { files: twinTree(), entry: "app.sal", state, Session: parent["debug-adapter"].SalusDebugSession,
+    observeCommands: text => sent.push(...String(text).split("\n").filter(Boolean)) });
+  await startLinked(c, { "ward/left.sal": [{ line: 5 }] }, { replayFile: record, sourcesFrom: kept });
+  await c.event("terminated");
+  assert.ok(sent.includes("sources 1") && !sent.includes("revisions 1"), sent.join("\n"));
+  assert.equal(c.history.some(m => m.event === "stopped"), false);
+  assert.equal(c.stdout, "");
+  assert.equal(c.stderr, "salus: this editor debugger cannot show the recorded revisions of this replay; update the " +
+    "Salus extension, or run salus replay --sources-from DIR --debug in a terminal\n");
+});
+
+// 이 판의 어댑터는 기록한 판을 알리는 처리계와만 연다. 이전 CLI(SALUS_BASELINE_EDITOR_REVISION_REPLAY_COMPILER, 없으면 그
+// 거부를 흉내 내는 대역)는 ready 전에 거부하므로 시작이 실패하고, 판을 알리지 않는 처리계와는 시작하지 않는다.
+test("this adapter starts a revision replay only with a compiler that announces the recorded revisions", async t => {
+  const state = freshState(t);
+  const { record, kept } = await recordUsageRevisions(t, state);
+  const tools = fs.mkdtempSync(path.join(os.tmpdir(), "salus old cli "));
+  t.after(() => fs.rmSync(tools, { recursive: true, force: true }));
+  const quoted = "'" + binary.replace(/'/g, "'\\''") + "'";
+  let parentCli = process.env.SALUS_BASELINE_EDITOR_REVISION_REPLAY_COMPILER;
+  if (!parentCli) {
+    parentCli = path.join(tools, "salus before editor revision replay");
+    fs.writeFileSync(parentCli, "#!/bin/sh\nfor a in \"$@\"; do if [ \"$a\" = --sources-from ]; then for b in \"$@\"; do " +
+      "if [ \"$b\" = --editor ]; then printf 'salus: replay --debug --editor cannot replay a reloaded recording yet; use " +
+      "replay --debug in a terminal\\n' >&2; exit 2; fi; done; fi; done\nexec " + quoted + " \"$@\"\n", { mode: 0o755 });
+  }
+  const refused = new Client(t, null, { files: twinTree(), entry: "app.sal", state, binary: parentCli, input: "" });
+  await refused.request("initialize", { adapterID: "salus", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path" });
+  const launch = refused.raw("launch", { program: refused.program, replayFile: record, sourcesFrom: kept });
+  await refused.event("initialized");
+  await refused.request("configurationDone");
+  const answer = await launch;
+  assert.equal(answer.success, false);
+  assert.match(answer.message, /^여러 판 실행 기록 재생을 시작하지 못했습니다\./);
+  await refused.event("terminated");
+  assert.equal(refused.stderr, "salus: replay --debug --editor cannot replay a reloaded recording yet; use replay --debug in a terminal\n");
+  // 판을 알리지 않는 처리계(여기서는 --sources-from을 빼고 여러 판이 아닌 기록을 재생하는 대역)와는 시작하지 않는다.
+  const complete = path.join(state, "complete.salrec");
+  const plain = new Client(t, null, { files: twinTree(), entry: "app.sal", state });
+  execFileSync(binary, ["run", "--engine", "mir", "--record", complete, plain.program],
+    { env: { ...process.env, XDG_STATE_HOME: state } });
+  const silent = path.join(tools, "salus without revisions");
+  fs.writeFileSync(silent, "#!/bin/sh\nskip=0\nfor a in \"$@\"; do shift; if [ $skip = 1 ]; then skip=0; continue; fi; " +
+    "if [ \"$a\" = --sources-from ]; then skip=1; continue; fi; set -- \"$@\" \"$a\"; done\nexec " + quoted + " \"$@\"\n",
+    { mode: 0o755 });
+  const guarded = new Client(t, null, { files: twinTree(), entry: "app.sal", state, binary: silent });
+  await guarded.request("initialize", { adapterID: "salus", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path" });
+  const started = guarded.raw("launch", { program: guarded.program, replayFile: complete, sourcesFrom: kept });
+  await guarded.event("initialized");
+  await guarded.request("configurationDone");
+  const result = await started;
+  assert.deepEqual([result.success, result.message], [false, "이 Salus 실행 파일은 여러 판 실행 기록의 편집기 재생을 지원하지 " +
+    "않습니다. Salus를 갱신하거나, 터미널에서 salus replay --sources-from DIR --debug로 재생하세요."]);
+  await guarded.event("terminated");
+  assert.equal(guarded.stdout, "");
+  // sourcesFrom은 replayFile과 함께 절대 경로로만 받는다.
+  const bad = new Client(t, null, { files: twinTree(), entry: "app.sal", state });
+  await bad.request("initialize", { adapterID: "salus", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path" });
+  for (const args of [{ replayFile: record, sourcesFrom: "kept" }, { sourcesFrom: kept }, { replayFile: record, sourcesFrom: 3 }]) {
+    const reply = await bad.raw("launch", { program: bad.program, ...args });
+    assert.deepEqual([reply.success, reply.message], [false, "sourcesFrom에는 replayFile과 함께 판별 원문 저장소 디렉터리의 " +
+      "절대 경로를 지정하세요."], JSON.stringify(args));
+  }
+});
+
 const scheduleTree = () => ({
   [SCHEDULE_ROOT + "/src/lib/race.sal"]: "module lib.race;\n\nexport fn increment(cell: AtomicI32) {\n    let previous = cell.load();\n" +
     "    cell.store(previous + 1);\n}\n\nexport async fn update(cell: AtomicI32) { increment(cell); }\n",

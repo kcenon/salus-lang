@@ -137,11 +137,15 @@ async function exploreReport(run, args, source, saving = false) {
 //   "interrupted" 프로그램이 끝나기 전에 멈춘 v2 MIR 디버그 세션(debug --record). 관찰한 앞부분만 담겨 재생하지 않는다.
 //              세 질의 모두 "debugger":false, "replayable":false, "interrupted":true와 교체 지점 0개("reloads":[] 또는
 //              "reloadCount":0)다.
+//   "sources"  교체 지점마다 실행 순번을 담고 끝까지 실행한 여러 판 v2 기록(3363f6b부터의 CLI)이다. "reloaded"의 모양에
+//              "interrupted":false와 끝의 "sourcesFrom":true가 붙는다. 판별 원문 저장소를 골라
+//              replay --sources-from DIR --debug --editor로 연다. 같은 모양의 중단 기록은 "sourcesFrom":false이고
+//              "reloaded"다. 중단 기록이나 교체 지점 없는 응답의 "sourcesFrom":true와 불리언이 아닌 값은 형식 밖이다.
 // negotiated는 협상 질의의 응답인지다. 적용한 리로드 없이 완주한 v2에서 각 질의는 자기 값만 받는다. 이전 질의의 true나
 // 협상 질의의 false는 다른 의미일 수 있으므로 열지 않는다(리로드 뒤 완주했거나 중단한 v2는 어느 질의든 false다).
 // 메타데이터에는 경로·모듈 이름·입력 원문이 없으므로 소스나 입력 파일이 없어도 판단한다.
 // 중단한 v2를 모르는 이전 확장은 중단 기록을, 여러 판 v2를 모르는 이전 확장은 여러 판 기록을 형식 밖(undefined)으로
-// 보고 열지 않는다.
+// 보고 열지 않는다. "sources"를 모르는 이전 확장(0.33.0)은 그 기록을 "reloaded"로 알리고 열지 않는다.
 // "engine":"native"는 빌드한 실행 파일이 --record로 남긴 기록이다. 핫 리로드 없이 늘 끝까지 실행한 기록이므로 중단·교체
 // 필드가 붙으면 모순이다. 그 밖에는 AST·MIR 기록과 같다. v1은 디버거로 열고(이전 확장도 v1의 모양만 보고 연다), v2는
 // 리로드 없이 완주한 다른 v2와 같이 질의가 받은 debugger 값을 따른다(협상 질의의 true는 디버거, 협상하지 않은 질의의
@@ -207,14 +211,19 @@ function classify(info, negotiated, points) {
   if (!linked) return undefined;
   if (info.replayable === false) {
     if (info.engine !== "mir" || info.debugger !== false || typeof info.interrupted !== "boolean" || !points) return undefined;
-    if (!points.count) return info.interrupted ? "interrupted" : undefined;
-    return points.valid && points.count <= linkedReloads(info.sources) ? "reloaded" : undefined;
+    const sourced = info.sourcesFrom;
+    if (sourced !== undefined && typeof sourced !== "boolean") return undefined;
+    if (!points.count) return info.interrupted && !sourced ? "interrupted" : undefined;
+    if (!points.valid || points.count > linkedReloads(info.sources)) return undefined;
+    // 판별 원문 저장소로 여는 것은 끝까지 실행한 기록뿐이다. 중단 기록이 true를 알리면 모순이므로 열지 않는다.
+    if (sourced) return info.interrupted ? undefined : "sources";
+    return "reloaded";
   }
   // 재생할 수 있는 v2(적용한 리로드 없이 완주한 기록)의 응답에는 중단·교체 필드가 없다(모든 판의 실제 CLI). 리로드 뒤
   // 완주한 v2는 위의 replayable:false다. 하나라도 있으면 replayable 없이 모순된 응답이므로 다른 질의로 다시 묻지 않고
   // 열지 않는다. 그 밖의 모르는 필드는 앞으로의 확장을 위해 무시한다.
   if (info.replayable !== undefined || info.interrupted !== undefined || points !== undefined ||
-      info.debugger !== negotiated) return undefined;
+      info.sourcesFrom !== undefined || info.debugger !== negotiated) return undefined;
   return negotiated ? "debug" : "run";
 }
 
@@ -239,7 +248,7 @@ function summaryMode(info) {
 // false, 40 MiB 기록을 v1 교체 지점(20바이트)으로만 채운 수)로 쓴 CLI 출력(공백 없는 JSON과 줄바꿈)의 길이, 161바이트다.
 // 교체 지점마다 실행 순번을 담은 여러 판 기록(그 판 이후 CLI)의 요약은 끝에 "sourcesFrom"이 붙는다. 그 기록은 엔진이 늘
 // "mir"이고 교체 지점이 32 + 64 × (파일 수 + 1)바이트이므로(파일 2개면 40 MiB에 187,245개) 같은 방법으로 잰 177바이트다.
-// 이 확장은 그 응답을 다른 여러 판 기록과 같은 "reloaded"로 알리므로 두 모양 중 긴 쪽을 한도로 쓴다.
+// 응답의 모양은 이 확장이 그 기록을 판별 원문 저장소로 여는 판("sources")에서도 같으므로 두 모양 중 긴 쪽을 한도로 쓴다.
 // 표준 오류도 이만큼만 남긴다. 이전 CLI의 거부 첫 줄과 CLI 진단 한 줄을 보기에 충분하다.
 const SUMMARY_MAX_BYTES = Math.max(
   JSON.stringify({ version: 2, engine: "native", input: "embedded", events: MAX_EVENTS, sources: MAX_SOURCES,

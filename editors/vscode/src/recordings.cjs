@@ -12,29 +12,47 @@ function sessionPath(uri) {
   return uri.fsPath;
 }
 
+const blank = value => typeof value !== "string" || !value.trim();
+
 // 디버그 구성이 가리키는 기록 파일과 입력의 경로를 해석한다. 지금 여는 소스와 같은 실행을 재생할 수 있도록 경로 기준을 유지한다.
+// keepSources는 기록하는 세션(recordFile)의 판별 원문 저장소(debug --keep-sources), sourcesFrom은 여러 판 기록을 재생할
+// 저장소(replay --sources-from)이며 둘 다 작업 폴더 기준의 디렉터리다. 짝 없이 주면 다른 구성 오류와 같이 거부한다.
 function resolveRecording(config, folder, program) {
+  const base = folder?.uri.fsPath || path.dirname(program);
   if (config.recordFile !== undefined) {
-    if (typeof config.recordFile !== "string" || !config.recordFile.trim() || config.replayFile !== undefined ||
-        config.schedulePath !== undefined || config.replayInput !== undefined)
+    if (blank(config.recordFile) || config.replayFile !== undefined || config.schedulePath !== undefined ||
+        config.replayInput !== undefined || config.sourcesFrom !== undefined)
       throw new Error("recordFile에 새 기록 파일 경로를 지정하고 재생 설정을 제거하세요.");
-    return { ...config, recordFile: path.resolve(folder?.uri.fsPath || path.dirname(program), config.recordFile) };
+    if (config.keepSources !== undefined && blank(config.keepSources))
+      throw new Error("keepSources에 판별 원문을 저장할 디렉터리 경로를 지정하세요.");
+    return { ...config, recordFile: path.resolve(base, config.recordFile),
+      ...(config.keepSources !== undefined ? { keepSources: path.resolve(base, config.keepSources) } : {}) };
   }
-  if (config.replayFile === undefined && config.replayInput === undefined) return config;
+  if (config.keepSources !== undefined) throw new Error("keepSources는 recordFile과 함께 지정하세요.");
+  if (config.replayFile === undefined && config.replayInput === undefined && config.sourcesFrom === undefined) return config;
   if (typeof config.replayFile !== "string" || !config.replayFile.trim())
     throw new Error("replayFile에 .salrec 파일 경로를 지정하세요.");
   if ([config.schedulePath, config.scheduleFingerprint, config.scheduleInput].some(value => value !== undefined))
     throw new Error("실행 기록은 자체 스케줄을 사용합니다. 스케줄 탐색 설정을 제거하세요.");
   if (config.replayInput !== undefined && (typeof config.replayInput !== "string" || !config.replayInput.trim()))
     throw new Error("replayInput에 기록한 프로그램의 입력 파일을 지정하세요.");
-  const base = folder?.uri.fsPath || path.dirname(program);
+  if (config.sourcesFrom !== undefined && blank(config.sourcesFrom))
+    throw new Error("sourcesFrom에 기록한 판별 원문 저장소 디렉터리를 지정하세요.");
   return { ...config, replayFile: path.resolve(base, config.replayFile),
-    ...(config.replayInput !== undefined ? { replayInput: path.resolve(base, config.replayInput) } : {}) };
+    ...(config.replayInput !== undefined ? { replayInput: path.resolve(base, config.replayInput) } : {}),
+    ...(config.sourcesFrom !== undefined ? { sourcesFrom: path.resolve(base, config.sourcesFrom) } : {}) };
+}
+
+// 디버그 세션(debug --editor)의 기록 인수다. 판별 원문 저장소는 기록과 함께만 넘긴다.
+function recordArgs(config) {
+  if (!config.recordFile) return [];
+  return ["--record", config.recordFile, ...(config.keepSources ? ["--keep-sources", config.keepSources] : [])];
 }
 
 function replayArgs(config, debug) {
   const args = ["replay", config.replayFile, "--source", config.program];
   if (config.replayInput) args.push("--input", config.replayInput);
+  if (config.sourcesFrom) args.push("--sources-from", config.sourcesFrom);
   if (debug) args.push("--debug", "--editor");
   else if (config.runMode) {
     if (!["ast", "mir"].includes(config.runMode)) throw new Error("실행 기록 재생에는 AST 또는 MIR 인터프리터를 선택하세요.");
@@ -46,6 +64,13 @@ function replayArgs(config, debug) {
 async function chooseInput(uri, title) {
   const files = await vscode.window.showOpenDialog({ title, defaultUri: uri, canSelectMany: false });
   return files?.[0];
+}
+
+// 입력 파일을 고르는 것과 같은 열기 대화 상자로 폴더 하나를 고른다. 취소하면 undefined다.
+async function chooseFolder(uri, title) {
+  const folders = await vscode.window.showOpenDialog({ title, defaultUri: uri, canSelectFiles: false,
+    canSelectFolders: true, canSelectMany: false });
+  return folders?.[0];
 }
 
 async function recordRun(target, runTask, supplied) {
@@ -77,9 +102,11 @@ async function recordRun(target, runTask, supplied) {
 // v1 기록과, 소스 목록 판 1을 협상한 CLI가 디버거로 열 수 있다고 알린 v2 기록은 첫 문장과 패닉에서 멈추는 디버거로
 // 연다(replay --debug --editor). 협상 질의를 모르는 이전 CLI의 v2 기록은 같은 시작 구성을 noDebug로 시작해 작업
 // 터미널에서 salus replay를 실행한다. 프로그램 출력·진단과 종료 코드는 그 터미널에 남는다. 핫 리로드·중도 종료한
-// 기록은 입력 파일을 묻거나 세션을 열기 전에 그 이유를 알리고 끝낸다.
+// 기록은 입력 파일을 묻거나 세션을 열기 전에 그 이유를 알리고 끝낸다. 판별 원문 저장소로 재생할 수 있는 여러 판 기록
+// ("sources")은 그 저장소 폴더를 고르게 한 뒤(입력 파일보다 먼저, 취소하면 아무것도 시작하지 않는다) 같은 디버거로
+// 연다(replay --sources-from DIR --debug --editor).
 async function replayRecording(target, supplied) {
-  let { file, input } = supplied || {};
+  let { file, input, sourcesFrom } = supplied || {};
   if (!file) {
     const files = await vscode.window.showOpenDialog({ title: "재생할 Salus 실행 기록 선택",
       filters: recordFilter, defaultUri: target.uri, canSelectMany: false });
@@ -98,6 +125,11 @@ async function replayRecording(target, supplied) {
     throw new Error("기록을 열 수 없습니다. Salus 0.13 이상의 도구와 기록을 만든 사용자의 키, 파일 상태를 확인하세요.");
   }
   if (mode === "reloaded") throw new Error("핫 리로드 또는 중도 종료한 세션입니다. CLI의 replay --info에서 기록 지점을 확인하세요.");
+  if (mode === "sources" && !sourcesFrom) {
+    // 저장소는 보통 기록 파일 곁에 둔다. 기록 파일의 디렉터리에서 시작한다.
+    sourcesFrom = await chooseFolder(vscode.Uri.joinPath(file, ".."), "기록한 세션의 판별 원문 저장소(keepSources) 폴더 선택");
+    if (!sourcesFrom) return;
+  }
   if (mode === "interrupted") throw new Error("프로그램이 끝나기 전에 멈춘 디버그 세션의 기록입니다. 멈출 때까지 관찰한 " +
     "앞부분만 담겨 있어 재생할 수 없습니다. 핫 리로드를 적용하지 않고 끝까지 실행한 세션을 새 기록으로 저장하세요" +
     "(CLI: replay --info).");
@@ -107,11 +139,12 @@ async function replayRecording(target, supplied) {
   }
   const config = {
     name: "Salus 기록 재생 · " + path.basename(replayFile), type: "salus", request: "launch",
-    program: target.source, replayFile, ...(input ? { replayInput: sessionPath(input) } : {})
+    program: target.source, replayFile, ...(input ? { replayInput: sessionPath(input) } : {}),
+    ...(mode === "sources" ? { sourcesFrom: sessionPath(sourcesFrom) } : {})
   };
   const folder = vscode.workspace.getWorkspaceFolder(target.uri);
   if (mode === "run") return vscode.debug.startDebugging(folder, config, { noDebug: true });
   return vscode.debug.startDebugging(folder, { ...config, stopOnEntry: true, stopOnPanic: true });
 }
 
-module.exports = { recordRun, replayRecording, replayArgs, resolveRecording };
+module.exports = { recordRun, replayRecording, recordArgs, replayArgs, resolveRecording };

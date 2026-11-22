@@ -12,6 +12,13 @@
 // reloaded의 판별 소스 표(파일별 해시·크기·줄)를 읽은 바이트와 대조해 그 바이트를 새 판의 원문으로 보관한다. 이전 판의
 // 프레임은 그 판의 원문으로 연다. 이 필드가 없는 컴파일러(이전 판, 재생·경로 고정 세션, 직전 판의 기록하는 세션)와는
 // 이전처럼 거부한다.
+// 여러 판 기록의 재생(sourcesFrom, replay --sources-from DIR --debug --editor)은 ready의 "replayReload":1을 보고 같은
+// 명령으로 협상한다. 처리계는 기록한 판을 적용할 때마다 applied인 reloaded에 "recorded"(정지 위치, 첫 go 전이면 {})를
+// 더해 알리고 다음 go까지 기다린다. 어댑터는 그 판별 소스 표의 해시마다 원래 경로의 디스크 바이트나 저장소의 DIR/<해시>를
+// 읽어 확인한 바이트를 그 판의 원문으로 보관하고, 판마다 중단점을 다시 건 뒤 계속한다. 이 필드가 없는 처리계와는 시작하지
+// 않는다. 그 재생에서도 함수 본문 적용 요청은 이전 읽기 전용 재생과 같이 보내지 않고 거부한다.
+// 디스크는 readRegular로만 읽는다. 차단하지 않고 열어 정규 파일인지와 크기를 먼저 보므로 FIFO·장치에서 이벤트 루프가 멈추지
+// 않고 크기가 다른 파일을 통째로 읽지 않는다. 시작 파일이 그런 특수 파일이면 처리계를 띄우지 않고 시작을 끝낸다.
 const fs = require("node:fs");
 const os = require("node:os");
 const { createHash, randomUUID } = require("node:crypto");
@@ -44,9 +51,12 @@ function linkedDigest(files) {
   return hash.digest("hex");
 }
 
+// 단일 소스 세션의 원문 스냅숏이다. FIFO·장치 같은 항목에서 기다리지 않도록 readRegular로 읽는다. 정규 파일이 아니면
+// 던진다(디렉터리는 EISDIR, 그 밖의 특수 파일은 ENOTREG). 정규 파일의 결과는 이전 판과 같다.
 function snapshot(program) {
-  const bytes = fs.readFileSync(program);
-  return { hash: sourceHash(bytes), content: bytes.toString("utf8") };
+  const { stat, bytes } = readRegular(program);
+  if (!bytes) throw Object.assign(new Error("not a regular file"), { code: stat.isDirectory() ? "EISDIR" : "ENOTREG" });
+  return { hash: sourceHash(bytes), size: bytes.length, content: bytes.toString("utf8") };
 }
 
 const THREAD = 1;
@@ -87,6 +97,10 @@ const panicKinds = {
   runtime: "런타임 오류가 발생했습니다."
 };
 const PANIC_UPGRADE = "런타임 패닉 중단점을 지원하는 Salus로 실행 파일을 갱신하세요.";
+const NOT_REGULAR = "launch 설정의 program이 일반 파일이 아닙니다(FIFO나 장치 파일). Salus 원본 파일이나 .salproj를 지정하세요.";
+const RECORDED_BREAKPOINT = "기록한 리비전의 원문입니다. 중단점은 저장된 원본 파일에 설정하세요.";
+const REPLAY_UPGRADE = "이 Salus 실행 파일은 여러 판 실행 기록의 편집기 재생을 지원하지 않습니다. Salus를 갱신하거나, " +
+  "터미널에서 salus replay --sources-from DIR --debug로 재생하세요.";
 
 function panicText({ kind, unwinding }) {
   return panicKinds[kind] + (unwinding ? " 앞선 패닉을 정리하는 중에 발생했습니다." : "");
@@ -199,6 +213,36 @@ function decodeSource(name, bytes) {
   return text.length > limit ? { problem: tooLong(`(${text.length}${units})`) } : { text };
 }
 
+// 기록한 판을 적용한 정지다(reloaded의 recorded). 첫 go 전이면 빈 객체이고, 정지이면 태스크·소스 번호·행·열이다.
+function recordedStop(stop, count) {
+  if (!stop || typeof stop !== "object" || Array.isArray(stop)) return false;
+  const keys = Object.keys(stop);
+  return !keys.length || (keys.length === 4 && positive(stop.task) && Number.isSafeInteger(stop.source) &&
+    stop.source >= 0 && stop.source < count && positive(stop.line) && positive(stop.column));
+}
+
+// 어댑터의 모든 디스크 읽기가 쓴다. 차단하지 않고 열어(FIFO도 작성자를 기다리지 않는다) fstat으로 연 항목의 종류를 먼저
+// 본다. 정규 파일이고 size가 없거나 크기가 size와 같을 때만 읽는다. 그래서 FIFO·장치에서 이벤트 루프가 멈추지 않고, 크기가
+// 다른(해시가 같을 수 없는) 큰 파일을 통째로 읽지 않는다. {stat, bytes}이며 읽지 않았으면 bytes가 없다. 열 수 없으면 던진다.
+function readRegular(file, size) {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0));
+  try {
+    const stat = fs.fstatSync(fd);
+    return { stat, bytes: stat.isFile() && (size === undefined || stat.size === size) ? fs.readFileSync(fd) : undefined };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// readRegular의 바이트다. 열 수 없거나 정규 파일이 아니거나 크기가 다르면 undefined다.
+function regularBytes(file, size) {
+  try {
+    return readRegular(file, size).bytes;
+  } catch {
+    return undefined;
+  }
+}
+
 const foldKey = file => foldCase ? file.toLowerCase() : file;
 const lexicalKey = file => foldKey(path.resolve(file));
 
@@ -249,11 +293,18 @@ function launchFailure(error) {
   return text && clean(text, 300) === text ? text : "Salus 디버거를 시작하지 못했습니다.";
 }
 
-function earlyExit(code, signal, fingerprint, replayFile, recordFile) {
+function earlyExit(code, signal, fingerprint, replayFile, recordFile, sourcesFrom, keepSources) {
   if (code === 1) return "Salus가 프로그램을 시작하기 전에 오류를 보고했습니다. 문제 패널이나 터미널의 진단을 확인하세요.";
   if (code === 2) {
+    // 여러 판 기록의 재생은 모든 판의 원문과 재구성을 확인한 뒤에야 ready를 쓴다. 이 기능 이전의 CLI도 ready 전에 거부한다.
+    if (sourcesFrom) return "여러 판 실행 기록 재생을 시작하지 못했습니다. 판별 원문 저장소에 기록한 모든 리비전의 원문이 " +
+      "있는지, 소스·입력·암호화 키와 편집기 재생을 지원하는 Salus인지 터미널의 salus 진단을 확인하세요.";
     if (replayFile) return "실행 기록 재생을 시작하지 못했습니다. 터미널에서 소스, 입력 또는 암호화 키의 진단을 확인하세요.";
     // 기록 파일·키를 준비하지 못하면 프로그램을 시작하지 않고 끝나며 아무것도 저장하지 않는다.
+    // 판별 원문 저장소(keepSources)를 준 구성만 그 디렉터리를 함께 안내한다. 주지 않은 구성은 0.33.0과 같은 문구다.
+    if (recordFile && keepSources) return "기록하는 디버그 세션을 시작하지 못했습니다. 기록 파일이 이미 있거나 그 디렉터리·" +
+      "암호화 키에 쓸 수 없는지, 입력 파일을 읽을 수 있는지, 판별 원문 저장소(keepSources) 디렉터리를 쓸 수 있는지와 로컬 " +
+      "모듈을 가져온 프로그램인지 디버그 터미널의 salus 메시지를 확인하세요. 기록은 저장하지 않았습니다.";
     if (recordFile) return "기록하는 디버그 세션을 시작하지 못했습니다. 기록 파일이 이미 있거나 그 디렉터리·암호화 키에 쓸 수 " +
       "없는지, 입력 파일을 읽을 수 있는지 디버그 터미널의 salus 메시지를 확인하세요. 기록은 저장하지 않았습니다.";
     if (fingerprint) return "스케줄 재현을 시작하지 못했습니다. 터미널에서 소스·입력 파일의 변경 또는 Salus 버전을 확인하세요.";
@@ -447,10 +498,19 @@ class SalusDebugSession {
 
   async start(args) {
     if (this.requested) return this.abortLaunch(CANCELLED);
+    // 시작 파일이 FIFO·장치 같은 특수 파일이면 처리계도 그 경로에서 기다리거나 다른 바이트를 읽으므로 처리계를 띄우지 않고
+    // 끝낸다. 종류는 파일을 열지 않는 stat(링크를 따른다)으로 보므로 읽기 권한이 없는 FIFO나 열 수 없는 장치(제어 터미널 없는
+    // /dev/tty)도 같다. 그 뒤의 스냅숏도 차단하지 않고 열어 종류를 다시 본다(그 사이 바뀐 경우). 디렉터리·없는 경로·읽을 수
+    // 없는 정규 파일 같은 그 밖의 소스 I/O 실패는 이전처럼 컴파일러가 보고한다.
+    let kind;
+    try { kind = fs.statSync(args.program); } catch { /* 컴파일러가 보고한다. */ }
+    if (kind && !kind.isFile() && !kind.isDirectory()) return this.abortLaunch(NOT_REGULAR);
+    // 사용자가 원본 파일을 덮어써 저장해도 이전 프레임의 정확한 소스를 유지한다.
+    try { this.snapshots.set(1, snapshot(args.program)); } catch (error) {
+      if (error?.code === "ENOTREG") return this.abortLaunch(NOT_REGULAR);
+    }
     let child;
     try {
-      // 사용자가 원본 파일을 덮어써 저장해도 이전 프레임의 정확한 소스를 유지한다.
-      try { this.snapshots.set(1, snapshot(args.program)); } catch { /* 소스 I/O 실패는 컴파일러가 보고한다. */ }
       child = await this.spawn(args);
       if (typeof child?.once !== "function" || typeof child.kill !== "function") throw new TypeError();
     } catch (error) {
@@ -507,7 +567,7 @@ class SalusDebugSession {
 
   bridgeEvent(message) {
     const kind = message?.event;
-    if (kind === "reloaded") return this.onReloaded(message);
+    if (kind === "reloaded") return message.recorded !== undefined ? this.onRecordedReload(message) : this.onReloaded(message);
     if (kind === "bound") {
       if (!this.ruleSupport || !positive(message.id) || typeof message.problem !== "string" ||
           (message.problem !== "" && !Object.hasOwn(ruleProblems, message.problem))) return this.broken();
@@ -537,12 +597,17 @@ class SalusDebugSession {
 
   // 연결한 프로그램이면 소스 표와 원문을 모두 받은 뒤에 준비를 마친다. 그 전에는 프로그램이 시작되지 않는다.
   onReady(message) {
+    // 여러 판 기록의 재생은 기록한 판을 알리는 처리계(replayReload)와만 연다. 판을 알리지 않는 처리계와는 판 1의 원문으로
+    // 이후 판의 위치를 보이게 되므로 시작하지 않는다.
+    if (this.sourcesFrom && (message.linkedSources === undefined || message.replayReload !== 1)) return this.broken(REPLAY_UPGRADE);
     if (message.linkedSources === undefined) return this.ready(message);
     const count = message.linkedSources;
     if (!Number.isSafeInteger(count) || count < 2 || count > MAX_SOURCES || message.hotReload !== false) return this.broken();
     // 처리계가 판을 제안하면 소스 표를 승인한 바로 뒤에 협상한다. 다른 값은 모르는 판이므로 쓰지 않는다.
-    // 기록하는 세션의 제안(recordReload)은 이 어댑터가 기록을 요청한 세션에서만 받는다.
-    const reload = message.linkedReload === 1 || (Boolean(this.recordFile) && message.recordReload === 1);
+    // 기록하는 세션의 제안(recordReload)은 이 어댑터가 기록을 요청한 세션에서만, 기록한 판의 제안(replayReload)은 원문
+    // 저장소로 재생하는 세션에서만 받는다.
+    const reload = message.linkedReload === 1 || (Boolean(this.recordFile) && message.recordReload === 1) ||
+      (Boolean(this.sourcesFrom) && message.replayReload === 1);
     if (reload && (typeof message.hash !== "string" || !/^[0-9a-f]{64}$/.test(message.hash))) return this.broken();
     this.linked = { ready: message, count, pending: new Set(), reload };
     this.bridge = "sourcing";
@@ -633,12 +698,9 @@ class SalusDebugSession {
   // 디스크의 바이트가 컴파일러가 읽은 해시와 같으면 그대로 쓰고, 다르거나 읽을 수 없으면 컴파일러의 원문을 받는다.
   loadTexts() {
     for (const source of this.sources) {
-      let bytes;
-      try {
-        // 크기가 다르면 해시도 다르므로 읽지 않는다. 바뀐 큰 파일을 통째로 메모리에 올리지 않는다.
-        bytes = source.read !== undefined && fs.statSync(source.read).size === source.size
-          ? fs.readFileSync(source.read) : undefined;
-      } catch { /* 컴파일러의 원문으로 대신한다. */ }
+      // 크기가 다르면 해시도 다르므로 읽지 않는다. 바뀐 큰 파일을 통째로 메모리에 올리지 않고, 특수 파일에서 기다리지 않는다.
+      // 읽지 못하면 컴파일러의 원문으로 대신한다.
+      const bytes = source.read !== undefined ? regularBytes(source.read, source.size) : undefined;
       // 같은 바이트는 컴파일러에게 받아도 같은 결과이므로, 확인한 바이트를 디코딩하지 못하면 그대로 끝낸다.
       if (bytes && sourceHash(bytes) === source.hash) {
         if (!this.keepText(source, bytes)) return;
@@ -677,7 +739,8 @@ class SalusDebugSession {
       this.linkedReload = true;
       this.tables.set(1, this.sources);
       this.hashes.set(1, this.linked.ready.hash);
-      this.announceSources();
+      // 재생 세션은 함수 본문을 적용하지 않으므로 저장 시 적용(reloadOnSave)의 참여 파일을 알리지 않는다.
+      if (!this.replayFile) this.announceSources();
     }
     this.ready(this.linked.ready);
   }
@@ -835,6 +898,61 @@ class SalusDebugSession {
     this.respond(job.request, error && new RequestError(error), { status: message.status, revision: this.revision });
     if (this.stop && this.client.invalidated) this.event("invalidated", { areas: ["stacks"] });
     job.after?.();
+  }
+
+  // 여러 판 기록의 재생(sourcesFrom)에서 처리계가 기록한 판 하나를 적용했다. 판별 소스 표의 파일마다 바로 앞 판과 해시가
+  // 같으면 그 원문을 그대로 쓰고, 다르면 원래 경로의 디스크 바이트(그 해시일 때)나 원문 저장소의 DIR/<해시>를 읽어 해시·
+  // 크기를 확인한 바이트를 그 판의 원문으로 보관한다. 어느 쪽도 그 판의 바이트가 아니면 다른 판의 원문을 그 판으로 보이지
+  // 않도록 세션을 끝낸다. 판마다 중단점을 그 판의 줄로 다시 확인하고 조건 규칙을 다시 건 뒤 go로 계속한다(처리계는 다음
+  // 판을 설치하기 전에 이 명령들을 처리한다). 적용은 디버그 콘솔에 알린다.
+  onRecordedReload(message) {
+    const { recorded, sources: list } = message;
+    if (!this.sourcesFrom || !this.linkedReload || this.bridge !== "running" || message.status !== "applied" ||
+        message.revision !== this.revision + 1 || typeof message.hash !== "string" || !/^[0-9a-f]{64}$/.test(message.hash) ||
+        !Array.isArray(message.lines) || !message.lines.every(positive) || !recordedStop(recorded, this.sources.length) ||
+        !Array.isArray(list) || list.length !== this.sources.length) return this.broken();
+    const table = [];
+    for (const [id, entry] of list.entries()) {
+      const previous = this.sources[id];
+      if (entry?.id !== id || typeof entry.hash !== "string" || !/^[0-9a-f]{64}$/.test(entry.hash) ||
+          !Number.isSafeInteger(entry.size) || entry.size < 0 || !Array.isArray(entry.lines) || !entry.lines.every(positive))
+        return this.broken();
+      let text = previous.content;
+      if (entry.hash !== previous.hash) {
+        const problem = sizeProblem(previous.name, entry.size);
+        if (problem) return this.broken(problem);
+        let bytes;
+        for (const file of [previous.read, path.join(this.sourcesFrom, entry.hash)]) {
+          const found = file === undefined ? undefined : regularBytes(file, entry.size);
+          if (found && sourceHash(found) === entry.hash) { bytes = found; break; }
+        }
+        if (!bytes) {
+          return this.broken(`기록한 리비전 ${message.revision}의 ${this.sourceLabel(previous)} 원문이 원래 경로에도 판별 원문 ` +
+            "저장소에도 없어 디버깅을 중단했습니다.");
+        }
+        const decoded = decodeSource(previous.name, bytes);
+        if (decoded.problem) return this.broken(decoded.problem);
+        text = decoded.text;
+      }
+      table.push({ ...previous, hash: entry.hash, size: entry.size, lines: new Set(entry.lines), content: text,
+        chunks: [], received: entry.size });
+    }
+    this.revision = message.revision;
+    this.tables.set(this.revision, table);
+    this.hashes.set(this.revision, message.hash);
+    this.sources = table;
+    this.lines = new Set(message.lines);
+    // 새 판의 규칙은 비어 있다. 파일마다 남은 목록을 새 판의 줄로 다시 확인하고 조건 규칙을 다시 건다.
+    for (const [target, list] of this.breakpoints) {
+      if (!target.startsWith("source:")) continue;
+      for (const b of list) delete b.bound;
+      this.syncRules(target, [], list);
+      for (const b of list) this.event("breakpoint", { reason: "changed", breakpoint: this.describe(b, target) });
+    }
+    const at = recorded.task === undefined ? "프로그램 시작 전에" : `${this.sourceLabel(table[recorded.source])} ` +
+      `${recorded.line}행 ${recorded.column}열(작업 ${recorded.task})에서`;
+    this.notify(`기록한 함수 본문을 ${at} 적용했습니다. 리비전 ${this.revision}`, "console");
+    this.command("go");
   }
 
   onSite(message) {
@@ -1053,7 +1171,9 @@ class SalusDebugSession {
     if (source.file && fresh.get(revision + ":" + source.id)) return { name: source.name, path: source.file };
     const reference = (revision - 1) * this.sources.length + source.id + 1;
     this.publishedSources.add(reference);
-    const label = revision === 1 ? " (디버그 시작 시점)" : " (리비전 " + revision + ")";
+    // 원문 저장소로 재생하는 세션의 원문은 디스크가 아니라 기록한 그 판의 바이트다.
+    const label = this.sourcesFrom ? " (기록한 리비전 " + revision + ")"
+      : revision === 1 ? " (디버그 시작 시점)" : " (리비전 " + revision + ")";
     const result = { name: source.name + label, sourceReference: reference };
     if (source.file) result.path = source.file;
     return result;
@@ -1164,7 +1284,8 @@ class SalusDebugSession {
     const problem = failure || this.problem;
     if (this.launchRequest) {
       this.settleLaunch(this.requested ? CANCELLED
-        : problem || earlyExit(code, signal, this.fingerprint, this.replayFile, this.recordFile));
+        : problem || earlyExit(code, signal, this.fingerprint, this.replayFile, this.recordFile, this.sourcesFrom,
+          this.keepSources));
     } else if (!this.requested) {
       const replayed = this.replayFile && this.sources.length && !problem && !signal ? replayExit(code) : undefined;
       if (problem) this.notify(problem);
@@ -1204,11 +1325,18 @@ const requests = {
     if (typeof args.program !== "string" || !path.isAbsolute(args.program)) {
       fail("launch 설정의 program에 Salus 원본 파일의 절대 경로를 지정하세요.");
     }
+    // 여러 판 기록을 재생할 판별 원문 저장소의 절대 경로다(replay --sources-from). replayFile과 함께만 쓴다.
+    if (args.sourcesFrom !== undefined && (typeof args.sourcesFrom !== "string" || !path.isAbsolute(args.sourcesFrom) ||
+        typeof args.replayFile !== "string")) {
+      fail("sourcesFrom에는 replayFile과 함께 판별 원문 저장소 디렉터리의 절대 경로를 지정하세요.");
+    }
     this.program = args.program;
     this.fingerprint = args.scheduleFingerprint;
     this.schedulePath = args.schedulePath;
     this.replayFile = args.replayFile;
     this.recordFile = args.recordFile;
+    this.sourcesFrom = args.sourcesFrom;
+    this.keepSources = args.keepSources;
     this.programKey = this.requestKey(args.program);
     this.noDebug = args.noDebug === true;
     this.stopOnPanic = args.stopOnPanic === true && !this.noDebug;
@@ -1228,8 +1356,11 @@ const requests = {
     const specs = Array.isArray(args.breakpoints) ? args.breakpoints
       : Array.isArray(args.lines) ? args.lines.map(line => ({ line })) : [];
     if (positive(args.source?.sourceReference)) {
+      // 원문 저장소로 재생하는 세션에서 판 2 이후의 참조는 기록한 리비전의 원문이다. 판 1과 그 밖의 세션은 이전 문구 그대로다.
+      const recorded = this.sources.length && this.sourcesFrom &&
+        Math.floor((args.source.sourceReference - 1) / this.sources.length) + 1 > 1;
       return {breakpoints: specs.map(spec => ({verified: false, line: spec?.line,
-        message: this.sources.length ? SNAPSHOT_BREAKPOINT
+        message: recorded ? RECORDED_BREAKPOINT : this.sources.length ? SNAPSHOT_BREAKPOINT
           : "이전 리비전에서는 스텝으로 이동할 수 있습니다. 새 중단점은 현재 원본에 설정하세요."}))};
     }
     const target = key !== undefined && this.lines ? this.destination(key) : undefined;
@@ -1321,14 +1452,15 @@ const requests = {
 
   "salus/reload"(args, request) {
     if (this.sources.length && !this.ended && !this.requested && !this.noDebug) {
-      if (!this.linkedReload) {
+      // 원문 저장소로 재생하는 세션은 판을 협상했어도 기록한 판만 적용하므로 이전 읽기 전용 재생과 같이 보내지 않고 거부한다.
+      if (!this.linkedReload || this.replayFile) {
         fail(this.replayFile ? reloadErrors["replay-linked"] : this.recordFile ? reloadErrors["record-linked"]
           : this.fingerprint || this.schedulePath ? reloadErrors.replay : reloadErrors.linked);
       }
       if (this.reload) fail("이미 함수 본문 적용을 기다리고 있습니다.");
       // 현재 판의 파일마다 저장된 바이트를 한 번 읽는다. 컴파일러가 읽은 후보가 이 바이트와 다르면 stale이다.
       const files = this.sources.map(source => {
-        try { return source.read !== undefined ? fs.readFileSync(source.read) : undefined; } catch { return undefined; }
+        return source.read !== undefined ? regularBytes(source.read) : undefined;
       });
       this.reload = { request, source: { hash: linkedDigest(files) }, files, sent: false };
       if (this.stop || this.bridge === "ready") this.beginReload();
@@ -1356,8 +1488,11 @@ const requests = {
     const { frames } = this.stopped(args.threadId);
     // 저장은 다시 불러오기와 경합하거나, 저장 시 다시 불러오기가 꺼진 상태에서 일어날 수 있다.
     if (this.reloadSupport) {
-      try { this.diskChanged = sourceHash(fs.readFileSync(this.program)) !== this.snapshots.get(this.revision).hash; }
-      catch { this.diskChanged = true; }
+      try {
+        const current = this.snapshots.get(this.revision);
+        const bytes = regularBytes(this.program, current.size);
+        this.diskChanged = !bytes || sourceHash(bytes) !== current.hash;
+      } catch { this.diskChanged = true; }
     }
     // 연결한 소스는 이 응답의 프레임이 가리키는 파일만 한 번씩 읽어, 각 프레임의 판이 가진 해시와 비교한다.
     const fresh = new Map();
@@ -1367,11 +1502,14 @@ const requests = {
       const source = (this.tables.get(revision) || this.sources)[frame.source];
       const key = revision + ":" + frame.source;
       if (!source || fresh.has(key)) continue;
-      if (!disk.has(source.id)) {
-        try { disk.set(source.id, source.file ? sourceHash(fs.readFileSync(source.file)) : undefined); }
-        catch { disk.set(source.id, undefined); }
+      // 그 판의 크기와 같은 정규 파일만 읽어 해시를 본다. 다른 크기·특수 파일·읽을 수 없는 경로는 그 판과 다르므로 그 판의
+      // 원문 참조로 연다. 판의 원문은 이미 메모리에 있다. 같은 파일·크기는 이 응답에서 한 번만 읽는다.
+      const probe = source.id + ":" + source.size;
+      if (!disk.has(probe)) {
+        const bytes = source.file ? regularBytes(source.file, source.size) : undefined;
+        disk.set(probe, bytes && sourceHash(bytes));
       }
-      fresh.set(key, !!source.file && disk.get(source.id) === source.hash);
+      fresh.set(key, !!source.file && disk.get(probe) === source.hash);
     }
     const start = Number.isSafeInteger(args.startFrame) && args.startFrame > 0 ? args.startFrame : 0;
     const end = Number.isSafeInteger(args.levels) && args.levels > 0 ? start + args.levels : frames.length;

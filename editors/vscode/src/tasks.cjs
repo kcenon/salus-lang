@@ -152,8 +152,10 @@ function activateTasks(context) {
     if (options?.recordFile) {
       mode ??= "mir";
       if (!["ast", "mir"].includes(mode)) throw new Error("실행을 기록하려면 AST 또는 MIR 인터프리터를 선택하세요.");
+      // 디버거 없는 실행은 리로드하지 않는다. keepSources는 salus run이 받지 않으므로 넘겨서 CLI의 사용법 오류를 보인다.
       return startTask(task(target, "실행 기록", target.compiler,
-        ["run", "--engine", mode, "--record", options.recordFile, target.source]), options);
+        ["run", "--engine", mode, "--record", options.recordFile,
+          ...(options.keepSources ? ["--keep-sources", options.keepSources] : []), target.source]), options);
     }
     if (mode === undefined) mode = vscode.workspace.getConfiguration("salus.run", target.uri).get("engine", "ast");
     if (mode === "ast" || mode === "mir") {

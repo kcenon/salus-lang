@@ -238,19 +238,34 @@ test("the bounded summary selects the same mode as the detailed negotiated respo
 });
 
 // 교체 지점마다 실행 순번("sequence", 10진 문자열)을 담고 끝에 replay --sources-from으로 재생할 수 있는지("sourcesFrom")를
-// 더한 여러 판 기록의 응답이다. 이 확장은 기능을 더하지 않고 세 질의 모두 다른 여러 판 기록과 같은 "reloaded"로 알려 열지
-// 않는다(모르는 필드는 무시한다). 요약은 161바이트를 넘을 수 있으므로 한도(177바이트) 안의 가장 긴 응답도 받는다.
-test("a revision recording with stop sequences is reported as reloaded without opening it", async () => {
+// 더한 여러 판 기록의 응답이다. 끝까지 실행한 기록("sourcesFrom":true)은 세 질의 모두 판별 원문 저장소로 여는 "sources"이고,
+// 중단 기록("sourcesFrom":false)은 다른 여러 판 기록과 같은 "reloaded"로 알려 열지 않는다. 여는 판단에 쓰는 값이 모순되면
+// (중단 기록의 true, 교체 지점 없는 true, 불리언이 아닌 값, 재생할 수 있는 기록에 붙은 필드) 형식 밖이다. 요약은 161바이트를
+// 넘을 수 있으므로 한도(177바이트) 안의 가장 긴 응답도 받는다.
+test("a finished revision recording with stop sequences opens from its source store; an interrupted one stays closed", async () => {
   const point = {task: "1", revision: 1, source: 1, line: 5, column: 5, changed: [1], sequence: "3"};
   const detailed = {version: 2, engine: "mir", input: "external", events: 4, sources: 3, debugger: false,
     replayable: false, interrupted: false, reloads: [point, {...point, revision: 2, changed: [2], sequence: "9"}],
     sourcesFrom: true};
   for (const asked of [false, true]) {
-    assert.equal(recordingMode(detailed, asked), "reloaded");
+    assert.equal(recordingMode(detailed, asked), "sources");
     assert.equal(recordingMode({...detailed, interrupted: true, sourcesFrom: false}, asked), "reloaded");
+    // 순번 없는 이전 판의 여러 판 기록은 이전과 같이 "reloaded"다.
+    const { sourcesFrom: _, ...unsequenced } = detailed;
+    assert.equal(recordingMode({...unsequenced, reloads: unsequenced.reloads.map(({sequence, ...p}) => p)}, asked), "reloaded");
+    for (const bad of [{...detailed, interrupted: true}, {...detailed, sourcesFrom: "true"}, {...detailed, sourcesFrom: 1},
+      {...detailed, reloads: [], interrupted: true}, {...detailed, reloads: []}])
+      assert.equal(recordingMode(bad, asked), undefined, JSON.stringify(bad));
   }
+  const complete = {version: 2, engine: "mir", input: "empty", events: 0, sources: 3, debugger: true};
+  assert.equal(recordingMode(complete, true), "debug");
+  assert.equal(recordingMode({...complete, sourcesFrom: true}, true), undefined);
+  assert.equal(recordingMode({...complete, debugger: false, sourcesFrom: false}, false), undefined);
   const { reloads, ...rest } = detailed;
-  assert.equal(summaryMode({...rest, reloadCount: reloads.length}), "reloaded");
+  assert.equal(summaryMode({...rest, reloadCount: reloads.length}), "sources");
+  assert.equal(summaryMode({...rest, reloadCount: reloads.length, interrupted: true, sourcesFrom: false}), "reloaded");
+  assert.equal(summaryMode({...rest, reloadCount: reloads.length, interrupted: true}), undefined);
+  assert.equal(summaryMode({...rest, reloadCount: 0}), undefined);
   const widest = {version: 2, engine: "mir", input: "embedded", events: 1000000, sources: 1024, debugger: false,
     replayable: false, interrupted: false, reloadCount: 187245, sourcesFrom: false};
   const reply = JSON.stringify(widest) + "\n";

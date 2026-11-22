@@ -612,7 +612,23 @@ const REPLAY_ARGS_CASES = [
     config: { replayFile: "/r/a.salrec", program: "/w/app.sal", runMode: "mir" }, debug: false,
     expect: ["replay", "/r/a.salrec", "--source", "/w/app.sal", "--engine", "mir"] },
   { id: "native", pins: "네이티브 재생은 없다", config: { replayFile: "/r/a.salrec", program: "/w/app.sal", runMode: "native" },
-    debug: false, throws: "실행 기록 재생에는 AST 또는 MIR 인터프리터를 선택하세요." }
+    debug: false, throws: "실행 기록 재생에는 AST 또는 MIR 인터프리터를 선택하세요." },
+  { id: "sources-debug", pins: "판별 원문 저장소는 --sources-from으로 넘기고 디버거 재생은 --debug --editor다",
+    config: { replayFile: "/r/a.salrec", program: "/w/app.sal", replayInput: "/r/in.txt", sourcesFrom: "/r/kept" }, debug: true,
+    expect: ["replay", "/r/a.salrec", "--source", "/w/app.sal", "--input", "/r/in.txt", "--sources-from", "/r/kept", "--debug", "--editor"] },
+  { id: "sources-run", pins: "디버거 없는 재생도 저장소를 넘기고 runMode를 --engine으로 넘긴다(AST는 CLI가 거부한다)",
+    config: { replayFile: "/r/a.salrec", program: "/w/app.sal", sourcesFrom: "/r/kept", runMode: "ast" }, debug: false,
+    expect: ["replay", "/r/a.salrec", "--source", "/w/app.sal", "--sources-from", "/r/kept", "--engine", "ast"] }
+];
+
+// 각 행: 디버그 구성 → debug --editor의 기록 인수.
+const RECORD_ARGS_CASES = [
+  { id: "none", pins: "기록하지 않으면 인수가 없다", config: { program: "/w/app.sal" }, expect: [] },
+  { id: "record", pins: "기록 파일만 준다", config: { recordFile: "/r/a.salrec" }, expect: ["--record", "/r/a.salrec"] },
+  { id: "keep", pins: "판별 원문 저장소는 기록 뒤에 --keep-sources로 넘긴다", config: { recordFile: "/r/a.salrec", keepSources: "/r/kept" },
+    expect: ["--record", "/r/a.salrec", "--keep-sources", "/r/kept"] },
+  { id: "keep-alone", pins: "기록 없이 저장소만 있으면 넘기지 않는다(구성 해석이 먼저 거부한다)", config: { keepSources: "/r/kept" },
+    expect: [] }
 ];
 
 // 각 행: 디버그 구성·작업 폴더·프로그램 → 경로를 해석한 구성 또는 예외. same은 받은 객체를 그대로 돌려준다는 뜻이다.
@@ -635,16 +651,34 @@ const RESOLVE_RECORDING_CASES = [
   { id: "replay-schedule", pins: "기록은 자체 스케줄을 쓰므로 스케줄 설정과 함께 쓸 수 없다",
     config: { replayFile: "a.salrec", scheduleFingerprint: "v1" }, throws: "실행 기록은 자체 스케줄을 사용합니다. 스케줄 탐색 설정을 제거하세요." },
   { id: "replay-blank-input", pins: "빈 replayInput은 거부한다", config: { replayFile: "a.salrec", replayInput: "" },
-    throws: "replayInput에 기록한 프로그램의 입력 파일을 지정하세요." }
+    throws: "replayInput에 기록한 프로그램의 입력 파일을 지정하세요." },
+  { id: "keep-folder", pins: "keepSources는 recordFile과 같이 작업 폴더 기준이다", config: { recordFile: "a.salrec", keepSources: "kept" },
+    folder: "/w", expect: { recordFile: "/w/a.salrec", keepSources: "/w/kept" } },
+  { id: "keep-without-record", pins: "recordFile 없는 keepSources는 거부한다", config: { keepSources: "kept" },
+    throws: "keepSources는 recordFile과 함께 지정하세요." },
+  { id: "keep-with-replay", pins: "재생 구성의 keepSources도 거부한다", config: { replayFile: "a.salrec", keepSources: "kept" },
+    throws: "keepSources는 recordFile과 함께 지정하세요." },
+  { id: "keep-blank", pins: "빈 keepSources는 거부한다", config: { recordFile: "a.salrec", keepSources: " " },
+    throws: "keepSources에 판별 원문을 저장할 디렉터리 경로를 지정하세요." },
+  { id: "sources-folder", pins: "sourcesFrom은 replayFile과 같이 작업 폴더 기준이다", config: { replayFile: "r/a.salrec", sourcesFrom: "r/kept" },
+    folder: "/w", expect: { replayFile: "/w/r/a.salrec", sourcesFrom: "/w/r/kept" } },
+  { id: "sources-without-replay", pins: "replayFile 없는 sourcesFrom은 기록 파일을 요구한다", config: { sourcesFrom: "kept" },
+    throws: "replayFile에 .salrec 파일 경로를 지정하세요." },
+  { id: "sources-with-record", pins: "기록하는 구성에는 sourcesFrom을 쓸 수 없다", config: { recordFile: "a.salrec", sourcesFrom: "kept" },
+    throws: "recordFile에 새 기록 파일 경로를 지정하고 재생 설정을 제거하세요." },
+  { id: "sources-blank", pins: "빈 sourcesFrom은 거부한다", config: { replayFile: "a.salrec", sourcesFrom: "" },
+    throws: "sourcesFrom에 기록한 판별 원문 저장소 디렉터리를 지정하세요." }
 ];
 
-tableTest("replayArgs·resolveRecording: 구성 → 인수와 경로 표", { REPLAY_ARGS_CASES, RESOLVE_RECORDING_CASES }, async () => {
+tableTest("replayArgs·recordArgs·resolveRecording: 구성 → 인수와 경로 표",
+  { REPLAY_ARGS_CASES, RECORD_ARGS_CASES, RESOLVE_RECORDING_CASES }, async () => {
   const { vscode } = fakeVscode();
-  const { replayArgs, resolveRecording } = fresh("recordings.cjs", { vscode });
+  const { replayArgs, recordArgs, resolveRecording } = fresh("recordings.cjs", { vscode });
   await each(REPLAY_ARGS_CASES, async c => {
     if (c.throws) assert.throws(() => replayArgs(c.config, c.debug), { message: c.throws }, c.id);
     else assert.deepEqual(replayArgs(c.config, c.debug), c.expect, c.id);
   });
+  await each(RECORD_ARGS_CASES, async c => assert.deepEqual(recordArgs(c.config), c.expect, c.id));
   await each(RESOLVE_RECORDING_CASES, async c => {
     const folder = c.folder && { uri: Uri.file(c.folder) };
     const run = () => resolveRecording(c.config, folder, "/p/src/app.sal");
@@ -694,6 +728,56 @@ tableTest("recordRun: 입력 → 실행 기록 작업 표", { RECORD_RUN_CASES }
       assert.deepEqual(log.picks[0].items.map(i => i.label), c.choices, c.id);
     }
   });
+});
+
+// 판별 원문 저장소로 재생할 수 있는 여러 판 기록("sources")은 입력 파일을 고르는 것과 같은 열기 대화 상자로 저장소 폴더를
+// 고른 뒤(외부 입력 기록이면 그다음에 입력 파일) 첫 문장과 패닉에서 멈추는 디버거로 연다. 취소하면 아무것도 시작하지
+// 않는다. 대역 CLI는 요약 질의에 실제 CLI가 쓰는 모양(replay --info --debug-sources 1 --summary)으로 답한다. 실제 CLI와
+// 어댑터의 재생은 debug.test.cjs가 확인한다.
+test("replayRecording: a finished revision recording asks for its source store folder before it starts the debugger", async t => {
+  const dir = scratch(t);
+  const record = Uri.file(path.join(dir, "revised.salrec"));
+  const reply = fields => JSON.stringify({ version: 2, engine: "mir", input: "empty", events: 0, sources: 3, debugger: false,
+    replayable: false, interrupted: false, reloadCount: 2, sourcesFrom: true, ...fields });
+  let serial = 0;
+  const tool = fields => writeExecutable(path.join(dir, `salus-${++serial}`), `#!/bin/sh\nprintf '%s\\n' '${reply(fields)}'\n`);
+  const run = async ({ fields = {}, openDialog, supplied = {} }) => {
+    const { vscode, log } = fakeVscode({ openDialog });
+    const { replayRecording } = fresh("recordings.cjs", { vscode });
+    const target = { uri: Uri.file("/w/app.sal"), source: "/w/app.sal", compiler: tool(fields), cwd: dir };
+    const result = replayRecording(target, { file: record, ...supplied });
+    return { log, result };
+  };
+  const folder = Uri.file("/r/kept");
+  const base = { name: "Salus 기록 재생 · revised.salrec", type: "salus", request: "launch", program: "/w/app.sal",
+    replayFile: record.fsPath };
+  // 폴더 선택을 취소하면 디버거를 시작하지 않는다.
+  const cancelled = await run({ openDialog: undefined });
+  await cancelled.result;
+  assert.deepEqual(cancelled.log.started, []);
+  assert.deepEqual(cancelled.log.dialogs.map(([kind, options]) => [kind, options.title, options.canSelectFiles,
+    options.canSelectFolders, options.canSelectMany, options.defaultUri.fsPath]),
+    [["open", "기록한 세션의 판별 원문 저장소(keepSources) 폴더 선택", false, true, false, dir]]);
+  // 고르면 sourcesFrom을 실은 디버거 재생이다.
+  const picked = await run({ openDialog: [folder] });
+  await picked.result;
+  assert.deepEqual(picked.log.started.map(s => [s.config, s.options]),
+    [[{ ...base, sourcesFrom: "/r/kept", stopOnEntry: true, stopOnPanic: true }, undefined]]);
+  // 외부 입력을 읽은 기록은 저장소 폴더를 고른 뒤 입력 파일을 고른다.
+  const external = await run({ fields: { input: "external" }, openDialog: [folder] });
+  await external.result;
+  assert.deepEqual(external.log.dialogs.map(([, options]) => options.title),
+    ["기록한 세션의 판별 원문 저장소(keepSources) 폴더 선택", "기록할 때 사용한 입력 파일 선택"]);
+  assert.deepEqual(external.log.started[0].config, { ...base, replayInput: "/r/kept", sourcesFrom: "/r/kept",
+    stopOnEntry: true, stopOnPanic: true });
+  // 넘겨받은 저장소는 다시 묻지 않는다.
+  const supplied = await run({ supplied: { sourcesFrom: folder } });
+  await supplied.result;
+  assert.deepEqual([supplied.log.dialogs, supplied.log.started[0].config.sourcesFrom], [[], "/r/kept"]);
+  // 중단한 여러 판 기록은 이전처럼 열지 않고, 폴더도 묻지 않는다.
+  const interrupted = await run({ fields: { interrupted: true, sourcesFrom: false }, openDialog: [folder] });
+  await assert.rejects(interrupted.result, { message: "핫 리로드 또는 중도 종료한 세션입니다. CLI의 replay --info에서 기록 지점을 확인하세요." });
+  assert.deepEqual([interrupted.log.dialogs, interrupted.log.started], [[], []]);
 });
 
 // ----- tasks.cjs: activateTasks -----------------------------------------------------------------------
@@ -801,6 +885,14 @@ const TASK_CASES = [
     act: ({ runProgram, names }) => runProgram(SRC_URI(names), undefined, { recordFile: "/r/a.salrec" }), result: 0,
     tasks: [{ ...RUN_VIEW, name: "실행 기록: app.sal", command: "$SALUS",
       args: ["run", "--engine", "mir", "--record", "/r/a.salrec", "$WS/src/app.sal"] }] },
+  { id: "program-record-keep", pins: "디버거 없는 기록도 keepSources를 넘겨 salus run의 사용법 오류를 그대로 보인다",
+    act: ({ runProgram, names }) => runProgram(SRC_URI(names), undefined, { recordFile: "/r/a.salrec", keepSources: "/r/kept" }),
+    result: 0, tasks: [{ ...RUN_VIEW, name: "실행 기록: app.sal", command: "$SALUS",
+      args: ["run", "--engine", "mir", "--record", "/r/a.salrec", "--keep-sources", "/r/kept", "$WS/src/app.sal"] }] },
+  { id: "program-replay-sources", pins: "디버거 없는 여러 판 재생은 --sources-from을 넘긴다",
+    act: ({ runProgram, names }) => runProgram(SRC_URI(names), "mir", { replayFile: "/r/a.salrec", sourcesFrom: "/r/kept" }),
+    result: 0, tasks: [{ ...RUN_VIEW, name: "실행 기록 재생: app.sal", command: "$SALUS",
+      args: ["replay", "/r/a.salrec", "--source", "$WS/src/app.sal", "--sources-from", "/r/kept", "--engine", "mir"] }] },
   { id: "program-record-native", pins: "네이티브로는 기록하지 않는다",
     act: ({ runProgram, names }) => runProgram(SRC_URI(names), "native", { recordFile: "/r/a.salrec" }),
     rejects: "실행을 기록하려면 AST 또는 MIR 인터프리터를 선택하세요.", tasks: [] },
@@ -1035,6 +1127,12 @@ const DEBUG_SUBSTITUTED_CASES = [
   { id: "record", pins: "program과 recordFile을 작업 폴더 기준 절대 경로로 바꾼다", folder: true,
     config: { program: "src/app.sal", recordFile: "out.salrec" },
     expect: { program: "$WS/src/app.sal", recordFile: "$WS/out.salrec" } },
+  { id: "record-keep", pins: "keepSources도 작업 폴더 기준 절대 경로로 바꾼다", folder: true,
+    config: { program: "src/app.sal", recordFile: "out.salrec", keepSources: "kept" },
+    expect: { program: "$WS/src/app.sal", recordFile: "$WS/out.salrec", keepSources: "$WS/kept" } },
+  { id: "replay-sources", pins: "sourcesFrom도 작업 폴더 기준 절대 경로로 바꾼다", folder: true,
+    config: { program: "src/app.sal", replayFile: "a.salrec", sourcesFrom: "kept" },
+    expect: { program: "$WS/src/app.sal", replayFile: "$WS/a.salrec", sourcesFrom: "$WS/kept" } },
   { id: "file-url", pins: "file:./ 형식의 program은 작업 폴더 기준으로 읽는다", folder: true, config: { program: "file:./src/app.sal" },
     expect: { program: "$WS/src/app.sal" } },
   { id: "schedule-input", pins: "scheduleInput은 작업 폴더 기준이다", folder: true,

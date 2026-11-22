@@ -1,5 +1,6 @@
 #include "mir_reload.hpp"
 #include "cli_file.hpp"
+#include "recording.hpp"
 #include "reload_interface.hpp"
 #include "replay_fingerprint.hpp"
 
@@ -10,6 +11,17 @@ namespace {
 
 // 후보 로더가 현재 판의 파일 목록에 없는 경로를 읽으려 했다. 새 모듈을 가져오는 편집이므로 파일 묶음이 바뀐다.
 struct Unlisted {};
+
+// 리로드 후보 파일의 바이트다(터미널·편집기의 reload, 단일 소스와 연결한 프로그램). 정규 파일만 읽는다. FIFO·장치처럼
+// 정규 파일이 아닌 경로는 작성자를 기다리지 않고 읽을 수 없는 파일과 같다(replay::regular_file은 O_NONBLOCK으로 열어
+// 종류를 먼저 보고, 링크는 따른다). 정규 파일의 바이트와 읽지 못하는 경우는 이전의 cli::read_file과 같다.
+std::optional<std::string> read_candidate(const std::string& path) {
+#if defined(_WIN32)
+    return cli::read_file(path);
+#else
+    return replay::regular_file(path);
+#endif
+}
 
 // 현재 판의 파일 목록 경로에서 읽은 후보 바이트 전체의 식별값이다. 모두 읽었으면 modules::digest와 같다. 읽지 못한
 // 파일은 길이 대신 '!' 하나로 표시한다(길이 표기는 숫자로 시작하므로 겹치지 않는다). 편집기는 같은 규칙으로 계산한
@@ -121,7 +133,7 @@ ReloadResult LiveCode::publish(std::unique_ptr<Module> module, const Program& pr
 ReloadResult LiveCode::reload(std::string_view expected_hash, const DebugSite* site) {
     if (linked_) return reload_linked(expected_hash, site);
     if (kind_ == SessionKind::Playback || kind_ == SessionKind::Pinned) return {"replay", {}, {}};
-    const auto source = cli::read_file(path_);
+    const auto source = read_candidate(path_);
     if (!source) return {"unreadable", {}, {}};
     const auto hash = replay::source_digest(*source);
     if (!expected_hash.empty() && expected_hash != hash) return {"stale", {}, {}};
@@ -150,7 +162,7 @@ ReloadResult LiveCode::reload_linked(std::string_view expected_hash, const Debug
     if (!negotiated_) return {"linked", {}, {}};
     if (kind_ == SessionKind::Pinned) return {"replay", {}, {}};
     std::vector<std::optional<std::string>> texts;
-    for (const auto& source : sources_) texts.push_back(cli::read_file(source.first));
+    for (const auto& source : sources_) texts.push_back(read_candidate(source.first));
     // 지문 대조가 먼저다. 편집기가 확인한 바이트와 다르면 어느 파일이든(시작 소스가 사라진 경우 포함) stale이고,
     // 편집기도 시작 소스를 읽지 못해 '!'로 계산했거나 터미널처럼 지문이 없을 때만 unreadable이다.
     const auto hash = candidate_digest(texts);

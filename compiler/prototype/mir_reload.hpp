@@ -53,7 +53,7 @@ enum class SessionKind { Live, Recording, Playback, Pinned };
 // 소유 집합체는 모든 MIR 인덱스에 대해 원래 모듈의 해석을 유지한다.
 // 단일 소스는 이전 판과 같다. Live·Recording에서 리로드하고, Playback·Pinned는 "replay"다.
 // 로컬 모듈을 연결한 프로그램(files가 둘 이상)은 Live·Recording에서 리로드한다. 후보는 처음 고른 시작 소스와 모듈
-// 뿌리에서, 현재 판의 파일 목록 경로를 한 번씩 읽은 바이트이며, 일반 로더(modules::link)가 그 바이트만으로 다시 연결하고
+// 뿌리에서, 현재 판의 파일 목록 경로를 한 번씩 읽은 바이트이며(정규 파일만 기다리지 않고 읽는다. 단일 소스도 같다), 일반 로더(modules::link)가 그 바이트만으로 다시 연결하고
 // 일반 검사·디버그 로워링을 거친다. 파일 수·번호·경로·논리 이름이나 직접 import 바인딩이 바뀌면 "modules"(재시작),
 // 파일별 선언·내장 import 머리가 바뀌면 "interface"다(파일마다 기존 단일 소스 비교를 쓴다). 그 밖의 거부는
 // Playback "replay-linked", Pinned "replay", 판을 협상하지 않은 편집기 "linked"다.
@@ -74,6 +74,10 @@ public:
     // 기록하는 연결 세션도 같은 소스 표로 리로드를 협상할 수 있다(ready의 recordReload). 직전 판 클라이언트는 이 세션의
     // linkedReload를 본 적이 없으므로 다른 필드로 알린다. 그 클라이언트는 협상하지 않고 이전처럼 거부한다.
     bool offers_recorded_reload() const { return linked_ && kind_ == SessionKind::Recording; }
+    // 여러 판 기록의 재생(replay --sources-from --debug --editor)은 기록한 판을 같은 소스 표로 알린다(ready의
+    // replayReload). 판을 협상하지 않은 클라이언트는 이전 판의 원문으로 새 판의 위치를 보일 것이므로 프로그램 효과 전에
+    // 거부한다(mir_debug.cpp). 사용자의 reload는 이 세션에서도 "replay-linked"다.
+    bool offers_replayed_reload() const { return linked_ && kind_ == SessionKind::Playback && replaying(); }
     // 새 거부 사유를 이해하는 상대다. 터미널은 늘 부르고, 편집기는 판을 제안한 세션(위의 두 판정)에서 클라이언트가
     // 승인한 뒤에만 부른다. 부르지 않은 편집기 세션의 reload는 직전 판의 바이트("linked", 재생은 "replay-linked")다.
     void accept_linked_reload() { negotiated_ = linked_; }
