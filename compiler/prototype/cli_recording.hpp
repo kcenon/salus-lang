@@ -33,7 +33,7 @@ std::string native_template(const std::vector<modules::File>& files, const RunOp
 // 편집기 세션은 소스 목록 판 1 승인이 성립이다. 성립 전에 끝나면 아무것도 쓰지 않고, 성립한 뒤 끝나기 전에 멈추면
 // 결과 없는 중단 기록을, 자연히 끝나면(정상 반환이나 E_RUNTIME 패닉) 완주 기록을 게시한다.
 // 재생의 대조가 실패하면 RecordError나 coop::ScheduleMismatch를 던진다.
-// keep(debug --record --keep-sources DIR)은 연결한 프로그램의 판별 원문 저장소다. 목적지 검사 뒤, 키 준비 전에 DIR을
+// keep(debug --record --keep-sources DIR)은 판별 원문 저장소다(단일 소스와 연결한 프로그램). 목적지 검사 뒤, 키 준비 전에 DIR을
 // 검사·생성해 한 번 열고(replay::SourceStore) 세션 동안 그 디렉터리에, 세션이 성립할 때 판 1의 모든 파일을, 적용한 리로드마다
 // 그 판에서 바뀐 파일을 쓴다. 판 1을 쓰지 못하면 프로그램 효과 전에 RecordError다. 실행 중 쓰지 못하면 리로드와 실행은 그대로 두고 세션 끝에
 // 기록을 게시한 뒤 RecordError로 알린다(종료 코드 2).

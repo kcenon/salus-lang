@@ -50,7 +50,7 @@
 // 여러 판 기록의 재생(replay --sources-from DIR --debug --editor)은 연결 ready에 "replayReload":1을 붙인다. `sources 1`
 // 뒤에 `revisions 1`을 보낸 클라이언트에게만 기록한 판을 알린다. 시작하는 go에서 두 단계를 차례로 본다. 소스 목록을
 // 승인하지 않았으면 다른 연결 세션과 같이 E_MODULE_UNSUPPORTED(종료 코드 1)가 먼저이고, 소스 목록만 승인하고 판을
-// 협상하지 않았으면 프로그램 효과 전에 판 거부로 끝낸다(종료 코드 2). 소스 목록보다 먼저 온 `revisions 1`은 무시한다.
+// 협상하지 않았으면 프로그램 출력·태스크 시작 전에 판 거부로 끝낸다(종료 코드 2. 외부 입력은 ready 전에 이미 읽었다). 소스 목록보다 먼저 온 `revisions 1`은 무시한다.
 // 이전 판의 원문으로 새 판의 위치를 보이는 일을 막는다. 협상한 뒤에는 기록하는 세션의 판
 // 게시와 같은 applied인 reloaded(판별 소스 표, revision, hash, lines)에 "recorded"를 더해 사용자가 요청하지 않은 기록한
 // 판의 적용임을 알린다. 값은 그 판을 적용한 정지의 {"task":T,"source":K,"line":L,"column":C}(열은 그 프레임의 판 원문으로
@@ -72,6 +72,12 @@
 // 기록하는 연결 세션의 ready에는 linkedReload 대신 "recordReload":1을 붙인다. 직전 판 클라이언트는 이 필드를 모르므로
 // 판을 협상하지 않고, 그 reload는 이전처럼 "linked"이며 교체 지점을 남기지 않는다. `sources 1` 뒤에 `revisions 1`을 보낸
 // 클라이언트에는 일반 세션과 같은 판 명령·이벤트로 본문을 적용하고, 적용한 판마다 교체 지점을 v2 기록에 남긴다.
+// 단일 소스 프로그램(소스 목록이 없는 세션)의 재생도 같은 필드로 판과 끝난 자리를 협상한다. 소스 목록이 없으므로
+// `sources 1` 없이 `revisions 1`(ready의 replayReload)과 `ends 1`(ready의 replayEnd)을 받는다. 기록한 판의 알림은 단일 소스
+// 핫 리로드의 applied인 reloaded(revision, hash, lines, 판별 소스 표 없음)에 "recorded"(그 정지의 {"task":T,"line":L,
+// "column":C}, 첫 go 전이면 {})를 더한 것이고, hash가 그 판의 원래 바이트 SHA-256이다. 판을 협상하지 않은 클라이언트의
+// 시작하는 go는 연결한 프로그램과 같이 프로그램 출력·태스크 시작 전에(외부 입력은 ready 전에 읽었다) 재생 실패(종료 코드 2)로 끝나고, 끝난 정지의 go는 협상과
+// 상관없이 끝난 자리의 한 줄과 종료 코드 0이다. 이 필드는 그 재생에만 붙으므로 그 밖의 단일 소스 세션의 바이트는 그대로다.
 // 기록하는 편집기 세션(단일 소스 v1 포함)은 프로그램이 표준 입력을 기다리는 동안에도 명령 채널을 지켜본다. 그때 온 명령은
 // 다음 정지에서 처리하고, 채널의 EOF는 중지로 보아 그 입력을 더 읽지 않고 세션을 끝낸다. 표준 입력만의 EOF는 프로그램
 // 입력의 EOF다. 기록하지 않는 세션과 재생은 이전처럼 정지 지점에서만 명령 채널을 읽는다.
@@ -500,7 +506,9 @@ public:
                      std::to_string(at->pos.line) + ",\"column\":" +
                      std::to_string(live->revision(at->revision)->column(at->pos));
         }
-        if (!emit(event + '}' + revision_sources() + revision_fields() + '}') || !serve(nullptr, nullptr, nullptr)) end();
+        // 단일 소스의 판은 판별 소스 표 없이 판의 해시(revision_fields의 hash)로 알린다(단일 소스 핫 리로드와 같은 모양).
+        if (!emit(event + '}' + (linked() ? revision_sources() : std::string{}) + revision_fields() + '}') ||
+            !serve(nullptr, nullptr, nullptr)) end();
     }
 
     // 기록하는 세션의 프로그램이 표준 입력을 기다리는 동안 명령 채널도 지켜본다(EditorInput::await). 두 디스크립터는
@@ -550,8 +558,11 @@ public:
     }
 
 private:
-    // 끝난 자리를 담은 중단 기록의 연결 재생만 끝난 자리를 협상할 수 있다(ready의 replayEnd).
-    bool offers_end() const { return linked() && expected(); }
+    // 끝난 자리를 담은 중단 기록의 재생만 끝난 자리를 협상할 수 있다(ready의 replayEnd, 단일 소스 포함).
+    bool offers_end() const { return expected() != nullptr; }
+
+    // 판과 끝난 자리의 협상은 연결한 프로그램이면 소스 목록 판 1을 승인한 뒤에, 단일 소스이면 그 목록 없이 받는다.
+    bool listed() const { return sources_ || !linked(); }
 
     // 끝난 정지에서 그 정지의 판까지 적용했다. 협상한 클라이언트에는 끝난 자리임을 표시한 정지 이벤트(event가 지금 판 기준으로
     // 만든다. 닫는 '}' 없음)를
@@ -680,7 +691,8 @@ private:
                                      "modules; update the Salus extension, or run salus debug in a terminal"};
                 }
                 // 여러 판 기록의 재생에서 판을 협상하지 않은 클라이언트는 기록한 판을 받지 못하므로 판 1의 원문으로 이후
-                // 판의 위치를 보일 것이다. 프로그램 효과 전에 재생 실패(종료 코드 2)로 끝낸다.
+                // 판의 위치를 보일 것이다. 프로그램 출력·태스크 시작 전에 재생 실패(종료 코드 2)로 끝낸다(외부 입력은 ready 전에
+                // 이미 읽었다).
                 if (live->offers_replayed_reload() && !revisions_) {
                     ended_ = true;
                     throw ReplayDiverged("this editor debugger cannot show the recorded revisions of this replay; update "
@@ -696,14 +708,14 @@ private:
                 if (establish_) establish_();
             }
             // 연결한 프로그램의 리비전별 소스 표를 승인한다. 소스 목록 판 1을 먼저 승인해야 한다.
-            if (*command == "revisions 1" && sources_ && (live->offers_linked_reload() || live->offers_recorded_reload() ||
+            if (*command == "revisions 1" && listed() && (live->offers_linked_reload() || live->offers_recorded_reload() ||
                                                           live->offers_replayed_reload())) {
                 live->accept_linked_reload();
                 revisions_ = true;
             }
             // 중단 기록의 끝난 자리를 승인한다. 판과 같이 소스 목록 판 1을 먼저 승인해야 한다. 끝난 자리에 이른 뒤(그 정지의
             // 이벤트를 받은 뒤)의 승인은 무시한다. 그 정지는 이미 협상하지 않은 클라이언트의 정지로 보냈으므로 그 go로 끝난다.
-            if (*command == "ends 1" && sources_ && offers_end() && !ending_->reached) ends_ = true;
+            if (*command == "ends 1" && listed() && offers_end() && !ending_->reached) ends_ = true;
             if (command->starts_with("text ") && sources_) {
                 const auto id = source_index(std::string_view(*command).substr(5), files_.size());
                 if (!id || !send_text(*id)) return false;
@@ -972,8 +984,11 @@ public:
     // 기록한 리로드를 그 순번에서 적용한 것을 한 줄로 알리고, 사용자의 중단점을 새 판에 다시 건다(reload와 같다).
     void replayed(unsigned revision, const DebugSite* at) override {
         rebind();
+        // 끝난 자리 진단과 같이 한 줄을 지키도록 경로의 LF·CR은 공백으로 바꾼다.
+        auto where = at ? location(at->pos) : std::string{};
+        for (char& c : where) if (c == '\n' || c == '\r') c = ' ';
         say("[recorded reload] revision " + std::to_string(revision) + " applied " +
-            (at ? "at " + location(at->pos) + " (task " + std::to_string(at->task) + ")" : "before the program started"));
+            (at ? "at " + where + " (task " + std::to_string(at->task) + ")" : "before the program started"));
     }
 
 private:

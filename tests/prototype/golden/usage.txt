@@ -107,14 +107,13 @@ usage: salus check [--library] [--max-errors N] [--project FILE.salproj] FILE
          saved entry and loaded modules again and applies their edited bodies as one revision (a changed
          import graph, file order or declaration needs a restart). --schedule-path with --expect-replay pins
          a reported order and, like replay --debug, keeps the files fixed
-         --record retains the points of a live edit; replay --info identifies edited and interrupted sessions
-         with local modules --record saves a version 2 recording of the loaded files: a run to the end (a
+         --record saves a recording of the loaded files (version 2 with local modules): a run to the end (a
          return or the original panic) replays like run --record; q, the end of debugger commands or a closed
          editor channel saves an interrupted recording of the observed prefix and where it ended, which
          replays up to that point;
          an applied reload adds its stop, its sequence number and the hashes of every file of the new
          revision; such a recording replays only with replay --sources-from
          --keep-sources DIR stores the bytes of every file of revision 1 and of each file a reload changed
-         as DIR/SHA256 for that replay (linked programs only)
+         as DIR/SHA256 for that replay
          --editor serves an editor instead: commands on descriptor 3, JSON events on descriptor 4
          (an editor recording a linked program must accept linked source table 1 before anything is saved)

@@ -20,9 +20,11 @@
 namespace salus::cli {
 namespace {
 
-// 중단 기록의 재생이 외부 입력에서 기록이 소비한 size바이트만 읽는다. ifstream은 버퍼를 채우느라 FIFO·파이프·/dev/stdin에서
-// 그 뒤의 바이트까지 가져가므로, 버퍼 없는 read로 짧은 읽기와 EINTR을 다시 시도하며 그 수를 넘겨 읽지 않는다. 열 수 없으면
-// nullopt이고, 그 수에 이르기 전의 EOF·읽기 오류는 그때까지 읽은(더 짧은) 바이트다. 정규 파일에서는 ifstream과 같은 바이트다.
+// 재생이 외부 입력에서 기록이 소비한 size바이트만 읽는다(모든 기록: 완주·중단·여러 판, v1·v2). ifstream은 버퍼를 채우느라
+// FIFO·파이프·/dev/stdin에서 그 뒤의 바이트까지 가져가므로, 버퍼 없는 read로 짧은 읽기와 EINTR을 다시 시도하며 그 수를 넘겨
+// 읽지 않는다. 열 수 없으면(디렉터리 포함) nullopt이고, 그 수에 이르기 전의 EOF·읽기 오류는 그때까지 읽은(더 짧은) 바이트다.
+// 정규 파일에서는 이전의 ifstream 읽기와 같은 바이트·진단이다. 소비한 바이트가 0이면 읽지 않으므로 O_NONBLOCK으로 열어 열 수
+// 있는지만 본다(작성자 없는 FIFO에서 기다리지 않는다. 없는 파일·권한 없음은 이전과 같이 열 수 없음이다).
 std::optional<std::string> consumed_prefix(const std::string& path, std::size_t size) {
     std::error_code error;
     if (std::filesystem::is_directory(path, error)) return std::nullopt;
@@ -37,7 +39,8 @@ std::optional<std::string> consumed_prefix(const std::string& path, std::size_t 
     // 할당이 예외를 던져도 연 디스크립터가 남지 않도록 열기 전에 할당한다.
     std::string bytes(size, '\0');
     int fd = -1;
-    do fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC); while (fd < 0 && errno == EINTR);
+    const int flags = O_RDONLY | O_CLOEXEC | (size == 0 ? O_NONBLOCK : 0);
+    do fd = ::open(path.c_str(), flags); while (fd < 0 && errno == EINTR);
     if (fd < 0) return std::nullopt;
     std::size_t got = 0;
     while (got < size) {
@@ -55,18 +58,12 @@ std::optional<std::string> consumed_prefix(const std::string& path, std::size_t 
 // 외부 파일 또는 기록이 보유한 입력을 선택한다. 실행 전에 입력 지문을 비교해야 다른 데이터에 과거 스케줄을 적용하는 일을 막을 수 있다.
 std::string playback_input(const replay::Recording& r, const std::optional<std::string>& file) {
     std::string bytes;
-    if (file && r.end) {
-        // 끝난 자리를 담은 중단 기록은 소비한 앞부분만 읽는다. 문구와 순서는 완주 기록과 같다.
+    if (file) {
+        // 소비한 앞부분만 읽는다. 문구와 순서는 이전 판의 ifstream 읽기와 같다(열 수 없음, 그다음 길이·지문).
         auto prefix = consumed_prefix(*file, r.input_size);
         if (!prefix) throw replay::RecordError("cannot read replay input file");
         if (prefix->size() != r.input_size) throw replay::RecordError("replay input has changed");
         bytes = std::move(*prefix);
-    } else if (file) {
-        std::ifstream in;
-        if (!open_binary(in, *file)) throw replay::RecordError("cannot read replay input file");
-        bytes.resize(r.input_size);
-        if (!in.read(bytes.data(), static_cast<std::streamsize>(bytes.size())))
-            throw replay::RecordError("replay input has changed");
     } else if (r.embedded_input) bytes = *r.embedded_input;
     else if (r.input_size) throw replay::RecordError("replay requires --input FILE with the original consumed bytes");
     if (replay::input_digest(r.identity.source, bytes) != r.identity.input)
@@ -290,9 +287,9 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
                         return;
                     }
                     // 끝나기 전에 멈춘 세션이다. 관찰한 사건과 소비한 입력의 앞부분만 남기고 결과는 쓰지 않는다.
-                    // 연결한 프로그램(v2)은 끝난 자리를 담아 그 자리까지 재생한다. 단일 소스(v1)의 중단 기록은 이전 판과 같다.
+                    // 끝난 자리를 담아 그 자리까지 재생한다(연결한 프로그램 v2와 단일 소스 v1).
                     r.interrupted = true;
-                    if (r.version() == 2) r.end = interruption.observed;
+                    r.end = interruption.observed;
                 }
             } else result = mir::run(module, std::cout, std::cerr, hits, options);
         } else result = detail::execute_checked(detail::analyze(program), std::cout, std::cerr, options);
@@ -314,8 +311,8 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
         r.events = std::move(tape).take_events();
         r.failure = failure;
         r.result = result;
-        // 이 판의 여러 판 기록은 늘 교체 지점마다 정지의 실행 순번을 담는다(표지 128).
-        r.sequenced = r.version() == 2 && !r.reloads.empty();
+        // 이 판의 여러 판 기록은 늘 교체 지점마다 정지의 실행 순번과 게시한 판의 해시를 담는다(표지 128, v1·v2).
+        r.sequenced = !r.reloads.empty();
         replay::save_recording(*destination, r);
         if (unkept) {
             // 기록은 게시했다. 패닉으로 끝난 세션이면 그 진단을 먼저 쓴 뒤 저장하지 못한 원문을 알린다(종료 코드 2).

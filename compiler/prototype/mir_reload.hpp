@@ -76,8 +76,9 @@ public:
     bool offers_recorded_reload() const { return linked_ && kind_ == SessionKind::Recording; }
     // 여러 판 기록의 재생(replay --sources-from --debug --editor)은 기록한 판을 같은 소스 표로 알린다(ready의
     // replayReload). 판을 협상하지 않은 클라이언트는 이전 판의 원문으로 새 판의 위치를 보일 것이므로 프로그램 효과 전에
-    // 거부한다(mir_debug.cpp). 사용자의 reload는 이 세션에서도 "replay-linked"다.
-    bool offers_replayed_reload() const { return linked_ && kind_ == SessionKind::Playback && replaying(); }
+    // 거부한다(mir_debug.cpp). 사용자의 reload는 이 세션에서도 "replay-linked"(단일 소스는 "replay")다. 단일 소스의 재생도
+    // 같은 필드로 알리며, 그 판은 판별 소스 표 없이 판의 해시(hash)로 알린다.
+    bool offers_replayed_reload() const { return kind_ == SessionKind::Playback && replaying(); }
     // 새 거부 사유를 이해하는 상대다. 터미널은 늘 부르고, 편집기는 판을 제안한 세션(위의 두 판정)에서 클라이언트가
     // 승인한 뒤에만 부른다. 부르지 않은 편집기 세션의 reload는 직전 판의 바이트("linked", 재생은 "replay-linked")다.
     void accept_linked_reload() { negotiated_ = linked_; }
@@ -90,6 +91,7 @@ public:
     // 저장한 여러 판 기록의 재생(Playback)이 교체 지점 points의 판을 미리 준비한다. texts[i]는 판 i + 2의 파일 번호 순서
     // 원문이다. 판마다 앞 판에 이어 기록하는 세션의 reload와 같은 로더·검사·리로드 비교(modules·interface)·디버그 로워링을
     // 거치고, 결합 식별값이 교체 지점과 같아야 한다. 실패하면 ReplayDiverged다. 실행 상태에 달린 검사(async)는 적용할 때 한다.
+    // 단일 소스(v1)는 단일 소스 reload와 같은 파싱·선언 비교(interface)·디버그 로워링을 거친다.
     void schedule(const std::vector<ReloadPoint>& points, std::vector<std::vector<std::string>> texts);
     // 정지 at(첫 go 전이면 nullptr이며 순번 0)의 순번에 기록한 판을 기록 순서대로 모두 적용한다. 판 하나를 설치할 때마다
     // 다음 판을 설치하기 전에 applied(그 판 번호)를 부르므로, 디버거는 판마다 그 판 기준으로 중단점을 다시 건다(기록하는
@@ -112,6 +114,8 @@ private:
     // 파일 번호 순서의 후보 바이트(texts, 0번은 있어야 한다)를 앞 판(base, base_parts)에 이어 준비한다. 성공하면 상태 "ready"다.
     ReloadResult prepare(const std::vector<std::optional<std::string>>& texts, const Program& base,
                          const std::vector<Program>& base_parts, Candidate& out) const;
+    // 단일 소스의 원문 text를 앞 판의 선언 base에 이어 준비한다. 성공하면 상태 "ready"다.
+    ReloadResult prepare_single(std::string text, const Program& base, Candidate& out) const;
     ReloadResult install(Candidate&& next, const DebugSite* site);
     ReloadResult publish(std::unique_ptr<Module> module, const Program& program,
                          const std::vector<std::string_view>& texts, std::string hash,

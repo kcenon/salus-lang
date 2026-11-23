@@ -1,4 +1,5 @@
-const { constants, promises: fs } = require("node:fs");
+const fsSync = require("node:fs");
+const { constants, promises: fs } = fsSync;
 const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
 const path = require("node:path");
@@ -64,8 +65,23 @@ async function targetDocument(arg) {
     if (!document) throw new Error("실행할 Salus 파일을 여세요.");
     return document;
   }
-  return vscode.workspace.textDocuments.find(d => d.uri.toString() === uri.toString()) ||
-    vscode.workspace.openTextDocument(uri);
+  const open = openDocument(uri);
+  if (open) return open;
+  // 열려 있지 않은 문서를 열기 전에 종류를 본다(열지 않는 stat). FIFO·장치·소켓은 문서 열기가 작성자를 기다리거나 장치를
+  // 읽으므로 열지 않고 정의된 오류로 끝낸다. 없는 파일·디렉터리·권한 없음은 이전처럼 문서 열기의 오류다.
+  if (schemes.includes(uri.scheme) && specialFile(uri.fsPath)) throw new Error(NOT_A_FILE + uri.fsPath);
+  return vscode.workspace.openTextDocument(uri);
+}
+
+const NOT_A_FILE = "Salus 파일이 일반 파일이 아닙니다(FIFO나 장치 파일): ";
+const openDocument = uri => vscode.workspace.textDocuments.find(d => d.uri.toString() === uri.toString());
+function specialFile(file) {
+  try {
+    const stat = fsSync.statSync(file);
+    return !stat.isFile() && !stat.isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 // 저장된 URI를 반환하며, 사용자가 제목 없는 문서의 저장을 취소하면 undefined를 반환한다.
@@ -108,7 +124,14 @@ async function projectEntry(project, context) {
 }
 
 // 실행할 때는 저장한 소스를 사용한다. 프로젝트를 선택했다면 선언을 읽어 시작 파일을 찾아야 디버거의 위치도 실제 소스를 가리킨다.
-async function savedProgram(arg, context) {
+// pathOnly이면(실행 기록 재생 명령과 F5의 ${file} 해석) 열려 있지 않은 시작 파일이 읽을 수 있는 정규 파일이 아닐 때 그 문서를
+// 열지 않고 경로만 돌려준다. 판별 원문 저장소로 재생하면 처리계가 저장소의 원문을 쓰고, 그 밖의 재생·디버깅은 다음 단계(구성
+// 해석·어댑터·처리계)가 정의된 오류로 끝낸다. 원본을 옮기거나 지운 뒤의 재생이 저장소의 주된 용도이기 때문이다.
+async function savedProgram(arg, context, { pathOnly = false } = {}) {
+  // 신뢰하지 않는 작업 공간에서는 경로만 돌려주지 않고 이전과 같은 단계(문서 열기, savedSource의 신뢰 검사)로 끝낸다.
+  const unopened = uri => pathOnly && vscode.workspace.isTrusted && uri instanceof vscode.Uri &&
+    schemes.includes(uri.scheme) && !openDocument(uri) && !readableFile(uri.fsPath);
+  if (unopened(arg)) return { uri: arg };
   const doc = await targetDocument(arg);
   if (doc.languageId !== "salus-project") {
     const uri = await savedSource(doc.uri);
@@ -117,6 +140,7 @@ async function savedProgram(arg, context) {
   const project = await savedSource(doc.uri, "salus-project");
   if (!project) return;
   const { compiler, entry } = await projectEntry(project, context);
+  if (unopened(entry)) return { uri: entry, compiler, project };
   const uri = await savedSource(entry);
   return uri && { uri, compiler, project };
 }
@@ -126,4 +150,37 @@ function programDirectory(source) {
   return vscode.workspace.workspaceFolders?.length ? path.dirname(source) : os.homedir();
 }
 
-module.exports = { resolveCompiler, resolveClang, savedSource, savedProgram, projectEntry, programDirectory };
+// 경로가 이 사용자가 읽을 수 있는 정규 파일인지 본다. 파일을 열지 않으므로(stat·access) FIFO에서 기다리지 않는다.
+function readableFile(file) {
+  try {
+    if (!fsSync.statSync(file).isFile()) return false;
+    fsSync.accessSync(file, fsSync.constants.R_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// 판별 원문 저장소로 재생하는 처리계의 작업 디렉터리다. 원래 시작 소스의 디렉터리가 없어졌을 수 있으므로 programDirectory가
+// 고른 디렉터리에서 위로 올라가며 처음 있는 디렉터리를 쓴다(없으면 홈 디렉터리). 재생 인수(기록·소스·저장소·입력)는 모두
+// 절대 경로이고 처리계는 모듈 뿌리를 시작 소스의 경로에서 정하므로, 작업 디렉터리는 결과를 바꾸지 않는다.
+function replayDirectory(source) {
+  for (let directory = programDirectory(source); ; directory = path.dirname(directory)) {
+    if (enterableDirectory(directory)) return directory;
+    if (path.dirname(directory) === directory) return os.homedir();
+  }
+}
+
+// 작업 디렉터리로 쓸 수 있는 디렉터리인지 본다. 있고 디렉터리이며 이 사용자가 들어갈 수 있어야 한다(X_OK).
+function enterableDirectory(directory) {
+  try {
+    if (typeof directory !== "string" || !fsSync.statSync(directory).isDirectory()) return false;
+    fsSync.accessSync(directory, fsSync.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+module.exports = { resolveCompiler, resolveClang, savedSource, savedProgram, projectEntry, programDirectory, readableFile,
+  replayDirectory, enterableDirectory };

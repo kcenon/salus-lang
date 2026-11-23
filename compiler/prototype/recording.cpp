@@ -99,6 +99,13 @@ void check_sources(const std::vector<Recording::Source>& sources) {
 // 결합 식별값과 파일별 해시(16진 64자리씩)를 붙인다. 순번 표지(128)가 있으면 열 뒤, 해시 앞에 실행 순번 8바이트가 온다.
 std::size_t linked_marker_size(std::size_t files, bool sequenced) { return 24 + (sequenced ? 8 : 0) + 64 * (files + 1); }
 
+// v1 교체 지점 하나의 바이트 수다. 이전 판은 (태스크 8, 리비전 4, 행 4, 열 4)다. 순번 표지(128)가 있으면 열 뒤에 실행 순번
+// 8바이트와 게시한 판의 원래 바이트 SHA-256(16진 64자리)이 온다. 파일이 하나이므로 결합 식별값은 그 해시와 같다(modules::digest).
+std::size_t single_marker_size(bool sequenced) { return sequenced ? 92 : 20; }
+
+// 기록한 프로그램의 파일 수다. v1은 시작 소스 하나다.
+std::size_t file_count(const Recording& r) { return r.sources.empty() ? 1 : r.sources.size(); }
+
 // v2 교체 지점 목록이 기록하는 디버그 세션이 만들 수 있는 모양인지 본다. 교체 지점 i는 판 i + 2를 게시한 리로드다.
 // 정지 지점이 없는 리로드(태스크 0)는 첫 `go` 전에만 있으므로 목록의 앞부분에만 오고, 파일·행·열이 0이며 프레임 리비전은
 // 교체 직전의 현재 판 i + 1이다(mir_reload.cpp의 publish). 그 뒤의 교체 지점은 실행 중의 정지 지점이다. 행·열이 1 이상이고,
@@ -109,9 +116,12 @@ std::size_t linked_marker_size(std::size_t files, bool sequenced) { return 24 + 
 // 순번 표지가 있으면 정지 지점 없는 리로드의 순번은 0, 정지 지점의 순번은 1 이상이고 목록 순서로 줄지 않는다. 정지 지점의
 // 같은 순번은 같은 정지이므로 앞 교체 지점과 태스크·프레임 리비전·파일·행·열이 같아야 한다(한 정지에서 연속 적용한 리로드).
 // 순번 0(첫 `go` 전)의 연속 교체 지점은 위의 규칙대로 프레임 리비전이 판마다 하나씩 오르므로 이 검사를 하지 않는다.
+// 순번을 담은 v1 기록도 같은 규칙으로 본다. 판 1의 해시는 identity.source(시작 소스의 source_digest)이고 파일 번호는 늘 0이다.
 void check_revisions(const Recording& r) {
     std::vector<std::string_view> previous;
     for (const auto& source : r.sources) previous.push_back(source.digest);
+    if (r.sources.empty()) previous.push_back(r.identity.source);
+    const std::size_t files = file_count(r);
     std::string_view identity = r.identity.source;
     std::size_t started = 0; // 첫 `go` 전에 적용한 리로드 수다.
     for (std::size_t i = 0; i < r.reloads.size(); ++i) {
@@ -121,7 +131,7 @@ void check_revisions(const Recording& r) {
             if (started != i || m.revision != i + 1 || at.file || at.line || at.column) invalid();
             ++started;
         } else if (m.revision <= started || m.revision > i + 1 || at.line <= 0 || at.column <= 0 ||
-                   at.file >= r.sources.size()) invalid();
+                   at.file >= files) invalid();
         if (r.sequenced) {
             const auto* before = i ? &r.reloads[i - 1] : nullptr;
             if ((m.task == 0) != (m.sequence == 0) || (before && m.sequence < before->sequence) ||
@@ -129,7 +139,8 @@ void check_revisions(const Recording& r) {
                  (m.task != before->task || m.revision != before->revision || m.position != before->position)))
                 invalid();
         }
-        if (m.digests.size() != r.sources.size() || !is_digest(m.identity) || m.identity == identity ||
+        if (m.digests.size() != files || !is_digest(m.identity) || m.identity == identity ||
+            (r.sources.empty() && m.identity != m.digests.front()) ||
             !std::ranges::all_of(m.digests, [](const std::string& digest) { return is_digest(digest); }) ||
             std::ranges::equal(m.digests, previous)) invalid();
         previous.assign(m.digests.begin(), m.digests.end());
@@ -137,8 +148,8 @@ void check_revisions(const Recording& r) {
     }
 }
 
-// 중단 기록의 끝난 자리(recording.hpp의 Recording::end)가 기록하는 세션이 만들 수 있는 모양인지 본다. 결과 없는 연결 MIR
-// 중단 기록에만 온다. 첫 go 전(Start)은 나머지 필드가 0이고 프로그램을 시작하지 않았으므로 사건·입력이 없고 교체 지점은
+// 중단 기록의 끝난 자리(recording.hpp의 Recording::end)가 기록하는 세션이 만들 수 있는 모양인지 본다. 결과 없는 MIR 중단
+// 기록(연결한 프로그램 v2와 단일 소스 v1)에만 온다. 첫 go 전(Start)은 나머지 필드가 0이고 프로그램을 시작하지 않았으므로 사건·입력이 없고 교체 지점은
 // 모두 첫 go 전의 것이다. 그 밖에는 순번·태스크·프레임 리비전·행·열이 1 이상이고(행·열은 진단 위치 int의 범위), 파일 번호가
 // 연결 목록 안이며, 끝난 때까지 관찰한 사건 수는 기록한 사건 수 이하다. 교체 지점은 모두 끝난 자리 이전(순번 이하)이고,
 // 교체 지점이 있으면 순번 표지가 있다. 프레임은 실행을 시작한 판(첫 go 전의 교체 지점 수 + 1) 이후에 만들어졌다. 정지에서
@@ -158,7 +169,7 @@ void check_end(const Recording& r) {
         return;
     }
     const auto& at = e.position;
-    if (!e.sequence || !e.task || !e.revision || at.line <= 0 || at.column <= 0 || at.file >= r.sources.size() ||
+    if (!e.sequence || !e.task || !e.revision || at.line <= 0 || at.column <= 0 || at.file >= file_count(r) ||
         e.events > r.events.size() || (!r.reloads.empty() && r.reloads.back().sequence > e.sequence)) invalid();
     std::size_t before = 0; // 끝난 정지 전에 적용한 리로드 수다.
     for (const auto& m : r.reloads) {
@@ -178,18 +189,27 @@ std::string encode_recording(const Recording& r) {
         r.input_size > max_record_input || r.events.size() > coop::ScheduleTape::kMaxEvents) invalid();
     // 연결한 프로그램의 리로드 지점과 중단은 MIR 디버그 세션에만 있고, 중단한 세션에는 결과가 없다.
     // 다른 파일의 실패 위치와 교체 지점의 판 해시는 v1에 없다.
-    // 순번 표지는 리로드를 적용한 연결 MIR 디버그 세션의 기록에만 쓴다.
-    if (r.sequenced && (!linked || r.reloads.empty() || !r.mir)) invalid();
+    // 순번 표지는 리로드를 적용한 MIR 디버그 세션의 기록에만 쓴다(연결한 프로그램 v2와 단일 소스 v1).
+    if (r.sequenced && (r.reloads.empty() || !r.mir)) invalid();
     if (linked) {
         check_sources(r.sources);
         if ((!r.reloads.empty() && !r.mir) || (r.interrupted && (!r.mir || r.failure || r.result)) ||
             (r.failure && r.failure->file >= r.sources.size())) invalid();
         check_revisions(r);
         check_end(r);
-    } else if (r.end || (r.failure && r.failure->file != 0) ||
-               std::ranges::any_of(r.reloads, [](const ReloadPoint& m) {
-                   return m.position.file || !m.identity.empty() || !m.digests.empty();
-               })) invalid();
+    } else {
+        // v1의 교체 지점은 파일 번호가 0이다. 순번 표지가 있으면 게시한 판의 해시 하나를 담고(결합 식별값은 그 해시와 같다),
+        // 없으면 이전 판과 같이 해시를 담지 않는다. 끝난 자리와 판의 해시·순번은 인코더와 같은 규칙으로 본다.
+        if ((r.failure && r.failure->file != 0) ||
+            std::ranges::any_of(r.reloads, [&](const ReloadPoint& m) {
+                return m.position.file ||
+                       (r.sequenced ? m.digests.size() != 1 : !m.identity.empty() || !m.digests.empty());
+            })) invalid();
+        if (r.sequenced) check_revisions(r);
+        check_end(r);
+        // 단일 소스의 순번 표지와 끝난 자리는 같은 판에 도입했으므로, 순번을 담은 v1 중단 기록은 늘 끝난 자리를 담는다.
+        if (r.sequenced && r.interrupted && !r.end) invalid();
+    }
     // 네이티브 실행 파일은 MIR 인터프리터가 아니며 본문을 교체하거나 도중에 멈춘 세션을 남기지 않는다.
     if (r.native && (r.mir || !r.reloads.empty() || r.interrupted)) invalid();
     std::string out;
@@ -233,7 +253,7 @@ std::string encode_recording(const Recording& r) {
         number(out, e.width, 8);
     }
     if (!r.reloads.empty()) {
-        const std::size_t size = linked ? linked_marker_size(r.sources.size(), r.sequenced) : 20;
+        const std::size_t size = linked ? linked_marker_size(r.sources.size(), r.sequenced) : single_marker_size(r.sequenced);
         if (out.size() >= max_record_file || r.reloads.size() > (max_record_file - out.size()) / size) invalid();
         number(out, r.reloads.size());
         for (const auto& m : r.reloads) {
@@ -246,7 +266,7 @@ std::string encode_recording(const Recording& r) {
             if (linked) {
                 out.append(m.identity);
                 for (const auto& digest : m.digests) out.append(digest);
-            }
+            } else if (r.sequenced) out.append(m.digests.front());
         }
     }
     number(out, 0); // 향후 외부 입력 이벤트용으로 예약된 개수다.
@@ -281,8 +301,9 @@ Recording decode_recording(std::string_view payload, unsigned version) {
     // 여러 판 기록을 다른 종류로 오인하지 않고 거부한다. v1의 조합은 이전 판과 같다.
     // 네이티브 표지(64)는 MIR·리로드·중단 표지와 함께 오지 않는다. 순번 표지(128)는 리로드 표지가 있는 v2 MIR 기록에만
     // 온다. 이 판 이전의 판독기는 128 이상을 모르는 표지로 거부하므로 순번을 담은 여러 판 기록을 열지 않는다.
+    // 단일 소스(v1)의 순번 표지도 리로드 표지가 있는 MIR 기록에만 온다. 직전 판까지의 판독기는 v1의 128을 거부한다.
     if ((flags & 3) == 3 || (linked && (flags & (16 | 32)) && !(flags & 4)) ||
-        ((flags & 64) && (flags & (4 | 16 | 32))) || ((flags & 128) && (!linked || !(flags & 16) || !(flags & 4))))
+        ((flags & 64) && (flags & (4 | 16 | 32))) || ((flags & 128) && (!(flags & 16) || !(flags & 4))))
         invalid();
     r.sequenced = flags & 128;
     r.native = flags & 64;
@@ -296,9 +317,10 @@ Recording decode_recording(std::string_view payload, unsigned version) {
     const auto outcome = in.number(1);
     // 끝나기 전에 멈춘 v2 세션은 결과를 관찰하지 않았다. 결과가 붙은 중단 기록은 만들어지지 않는다. 이 판 이후의 중단
     // 기록은 결과 대신 끝난 자리(3)를 담는다. 그 전 판의 판독기는 0이 아닌 값을 거부하므로 새 중단 기록을 열지 않는다.
+    // 단일 소스(v1)의 중단 기록도 이 판부터 끝난 자리를 담는다. 직전 판까지의 판독기는 v1의 결과 3을 거부한다.
     if (linked && r.interrupted && outcome != 0 && outcome != 3) invalid();
     if (outcome == 3) {
-        if (!linked || !r.interrupted) invalid();
+        if (!r.interrupted) invalid();
         SessionEnd e;
         e.kind = static_cast<SessionEnd::Kind>(in.number(1));
         e.sequence = in.number(8);
@@ -331,7 +353,7 @@ Recording decode_recording(std::string_view payload, unsigned version) {
     }
     if (flags & 16) {
         const auto markers = in.number();
-        const std::size_t size = linked ? linked_marker_size(r.sources.size(), r.sequenced) : 20;
+        const std::size_t size = linked ? linked_marker_size(r.sources.size(), r.sequenced) : single_marker_size(r.sequenced);
         if (!markers || markers > in.rest.size() / size) invalid();
         r.reloads.reserve(markers);
         for (std::size_t i = 0; i < markers; ++i) {
@@ -347,13 +369,20 @@ Recording decode_recording(std::string_view payload, unsigned version) {
             if (linked) {
                 point.identity = std::string(in.take(64));
                 for (std::size_t k = 0; k < r.sources.size(); ++k) point.digests.emplace_back(in.take(64));
+            } else if (r.sequenced) {
+                // 단일 소스의 판 해시 하나다. 결합 식별값도 같은 값이다(modules::digest).
+                point.identity = std::string(in.take(64));
+                point.digests.push_back(point.identity);
             }
             r.reloads.push_back(std::move(point));
         }
         // 파일 번호, 정지 지점 없는 리로드의 위치·리비전과 순서, 판의 해시 형식과 앞 판과의 차이, 순번은 인코더와 같은 규칙으로 본다.
-        if (linked) check_revisions(r);
+        if (linked || r.sequenced) check_revisions(r);
     }
     check_end(r);
+    // 순번을 담은 v1 중단 기록은 늘 끝난 자리를 담는다(인코더와 같다). v2의 순번 있는 중단 기록은 끝난 자리 이전 판(3363f6b·
+    // 8efb95b)이 끝난 자리 없이 썼으므로 받는다.
+    if (!linked && r.sequenced && r.interrupted && !r.end) invalid();
     if (in.number() != 0 || !in.rest.empty()) invalid();
     return r;
 }

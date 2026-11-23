@@ -137,13 +137,17 @@ async function exploreReport(run, args, source, saving = false) {
 //   "interrupted" 끝난 자리("end")를 담지 않은 v2 중단 기록이다. 이전 판 CLI(8efb95b까지)가 쓴 중단 기록으로, 이 판의
 //              CLI도 그 자리를 모르므로 재생하지 않는다. 세 질의 모두 "debugger":false, "replayable":false, "interrupted":true
 //              이고 "end"가 없다. 교체 지점이 있어도 같다(이전 판의 여러 판 중단 기록, "sourcesFrom":false이거나 없음).
-//   "stopped"  본문을 바꾸지 않고 끝나기 전에 멈춘 단일 소스(v1) 디버그 세션이다("interrupted":true, 교체 지점 0개). 어느
-//              판의 CLI도 재생하지 않는다.
-//   "ended"    끝난 자리를 담은 v2 중단 기록(0.35.0과 함께 나온 CLI부터)이다. 교체 지점이 없고 "sourcesFrom"이 없다.
+//              끝난 자리를 담지 않은 단일 소스(v1) 중단 기록(0.36.0과 함께 나온 CLI 이전의 판이 썼다)도 같다.
+//   "unnumbered" 교체 지점마다 순번을 담지 않은 단일 소스(v1) 여러 판 기록(0.36.0과 함께 나온 CLI 이전의 판이 썼다)이다.
+//              이 판의 CLI도 재생하지 않으므로 다시 기록하라고 알린다. 연결한 프로그램의 순번 없는 기록은 이전처럼 "reloaded"다.
+//   "ended"    끝난 자리를 담은 v2 중단 기록(0.35.0과 함께 나온 CLI부터)이나 v1 중단 기록(0.36.0과 함께 나온 CLI부터)이다.
+//              교체 지점이 없고 "sourcesFrom"이 없다.
 //              replay --debug --editor로 그 자리까지 재생한다(처리계가 끝난 자리를 알린다, ready의 replayEnd).
-//   "endedSources" 끝난 자리를 담은 여러 판 v2 중단 기록이다. 교체 지점마다 순번을 담고 "sourcesFrom":true다. 판별 원문
+//   "endedSources" 끝난 자리를 담은 여러 판 중단 기록(v2, 또는 0.36.0과 함께 나온 CLI부터의 v1)이다. 교체 지점마다 순번을
+//              담고 "sourcesFrom":true다. 판별 원문
 //              저장소를 골라 replay --sources-from DIR --debug --editor로 그 자리까지 재생한다.
-//   "sources"  교체 지점마다 실행 순번을 담고 끝까지 실행한 여러 판 v2 기록(3363f6b부터의 CLI)이다. "reloaded"의 모양에
+//   "sources"  교체 지점마다 실행 순번을 담고 끝까지 실행한 여러 판 v2 기록(3363f6b부터의 CLI)이나 v1 기록(0.36.0과 함께
+//              나온 CLI부터)이다. "reloaded"의 모양에
 //              "interrupted":false와 끝의 "sourcesFrom":true가 붙는다. 판별 원문 저장소를 골라
 //              replay --sources-from DIR --debug --editor로 연다. 같은 모양의 중단 기록은 "sourcesFrom":false이고
 //              "reloaded"다. 중단 기록이나 교체 지점 없는 응답의 "sourcesFrom":true와 불리언이 아닌 값은 형식 밖이다.
@@ -164,6 +168,8 @@ const MAX_RECORD_FILE = 40 * 1024 * 1024;
 const MAX_SOURCES = 1024;
 const MAX_EVENTS = 1000000;
 const linkedReloads = sources => Math.floor(MAX_RECORD_FILE / (24 + 64 * (sources + 1)));
+// 순번을 담은 v1 교체 지점은 태스크 8, 리비전 4, 행 4, 열 4, 순번 8과 판의 SHA-256 64바이트, 92바이트다(recording.cpp).
+const SINGLE_SEQUENCED_RELOADS = Math.floor(MAX_RECORD_FILE / 92);
 const INT_MAX = 2147483647;
 const UINT64_MAX = 18446744073709551615n;
 const decimal = value => typeof value === "string" && /^(?:0|[1-9][0-9]*)$/.test(value) && BigInt(value) <= UINT64_MAX;
@@ -185,8 +191,10 @@ function validEnd(end, info, count) {
       !coordinate(end.column)) return false;
   if (end.kind === "start") return end.task === "0" && end.sequence === "0" && end.revision === 0 && end.source === 0 &&
     end.line === 0 && end.column === 0 && info.events === 0 && info.input !== "external";
+  // v1(단일 소스)의 파일 번호는 늘 0이다.
+  const files = info.version === 1 ? 1 : info.sources;
   return end.task !== "0" && end.sequence !== "0" && end.revision >= 1 && end.revision <= count + 1 && end.source >= 0 &&
-    end.source < info.sources && end.line >= 1 && end.column >= 1;
+    end.source < files && end.line >= 1 && end.column >= 1;
 }
 
 // 여러 판 v2 기록의 교체 지점을 하나씩 검사한다. CLI 판독기(recording.cpp의 check_revisions)와 같은 범위만 받는다. 교체
@@ -195,10 +203,25 @@ function validEnd(end, info, count) {
 // 정지 지점은 행·열이 1 이상이고, 프레임은 실행을 시작한 판(앞부분의 "0" 개수 + 1) 이후에 만들어졌으므로 프레임 리비전이
 // 그 판 이상 i + 1 이하다. changed는 그 판이 바꾼 파일 번호의 오름차순 목록이며 비어 있지 않다. 목록을 보관하지 않으므로
 // 스트리밍 판독(detailedReader)에서도 쓴다. 파일 번호가 파일 수 미만인지는 가장 큰 번호를 기억했다가 끝에서 본다.
+// v1(단일 소스)의 교체 지점에는 파일 번호("source")와 바꾼 파일("changed")이 없다. 그 밖의 범위는 같다. 응답의 판을 목록보다
+// 늦게 알 수 있으므로 두 모양을 따로 세고(single은 v1 모양으로 검사한 결과다), 판별할 때 판에 맞는 결과를 쓴다. 순번을
+// 담은 기록이면 교체 지점마다 "sequence"(u64 10진 문자열)가 있다(sequenced).
 function revisionChecker() {
   const coordinate = value => Number.isSafeInteger(value) && value >= 0 && value <= INT_MAX;
   let count = 0, started = 0, top = -1, valid = true; // started는 첫 go 전에 적용한 리로드 수다.
+  let single = true, singleStarted = 0, sequenced = true;
   const file = value => Number.isSafeInteger(value) && value >= 0 && ((top = Math.max(top, value)), true);
+  const checkSingle = (point, i) => {
+    if (!point || typeof point !== "object" || typeof point.task !== "string" || !/^(?:0|[1-9][0-9]*)$/.test(point.task) ||
+        BigInt(point.task) > UINT64_MAX || !Number.isSafeInteger(point.revision) || point.source !== undefined ||
+        point.changed !== undefined || !coordinate(point.line) || !coordinate(point.column)) return false;
+    if (point.task === "0") {
+      if (singleStarted !== i || point.revision !== i + 1 || point.line !== 0 || point.column !== 0) return false;
+      singleStarted += 1;
+      return true;
+    }
+    return point.revision > singleStarted && point.revision <= i + 1 && point.line !== 0 && point.column !== 0;
+  };
   const check = (point, i) => {
     if (!point || typeof point !== "object" || typeof point.task !== "string" || !/^(?:0|[1-9][0-9]*)$/.test(point.task) ||
         BigInt(point.task) > UINT64_MAX || !Number.isSafeInteger(point.revision) || !file(point.source) ||
@@ -213,8 +236,13 @@ function revisionChecker() {
     return point.revision > started && point.revision <= i + 1 && point.line !== 0 && point.column !== 0;
   };
   return {
-    add(point) { valid = valid && check(point, count); count += 1; },
-    points: sources => ({ count, valid: valid && top < sources })
+    add(point) {
+      valid = valid && check(point, count);
+      single = single && checkSingle(point, count);
+      sequenced = sequenced && decimal(point?.sequence);
+      count += 1;
+    },
+    points: sources => ({ count, valid: valid && top < sources, single, sequenced })
   };
 }
 
@@ -232,11 +260,12 @@ function classify(info, negotiated, points) {
   if (!info || typeof info !== "object" || !["external", "embedded", "empty"].includes(info.input)) return undefined;
   if (info.engine === "native" &&
       (info.replayable !== undefined || info.interrupted !== undefined || points !== undefined)) return undefined;
-  // v1은 이전 확장과 같이 입력 방식과 replayable만 본다. 본문을 바꾸지 않고 끝나기 전에 멈춘 v1 세션만 재생할 수 없는 중단
-  // 기록("stopped")으로 따로 알린다. 본문을 바꾼 v1은 중단했어도 이전과 같은 "reloaded"다.
+  // v1은 이전 확장과 같이 입력 방식과 replayable만 보고 재생할 수 있으면 디버거로 연다. 재생할 수 없는 v1은 v2와 같은 규칙으로
+  // 나눈다(끝난 자리를 담은 중단 기록, 순번을 담은 여러 판 기록, 이전 판이 쓴 중단 기록). v1의 교체 지점은 파일 번호가 없는
+  // 모양(points.single)이고 순번을 담은 기록의 수는 40 MiB에 들어가는 92바이트 교체 지점의 수 이하다.
   if (info.version === 1) {
     if (info.replayable !== false) return "debug";
-    return info.interrupted === true && points?.count === 0 ? "stopped" : "reloaded";
+    return classifySingle(info, points);
   }
   const linked = info.version === 2 && Number.isInteger(info.sources) && info.sources >= 2 && info.sources <= MAX_SOURCES &&
     ["ast", "mir", "native"].includes(info.engine) && Number.isInteger(info.events) && info.events >= 0 &&
@@ -270,6 +299,31 @@ function classify(info, negotiated, points) {
   return negotiated ? "debug" : "run";
 }
 
+// 재생할 수 없다고 알린 v1(단일 소스) 응답이다. 이전 확장은 교체 지점 수만 보고 "stopped"(교체 지점 없는 중단 기록) 또는
+// "reloaded"로 알렸다. 이 판은 끝난 자리("end")와 "sourcesFrom"이 붙은 응답을 v2와 같은 방식으로 열고, 그 필드가 없는 이전
+// 판의 중단 기록은 "interrupted", 순번 없는 여러 판 기록은 "unnumbered"로 알린다. 끝난 자리·순번 필드의 모양이 틀리거나
+// 그 밖에 모순되면 형식 밖이다. 교체 지점 목록이 없고 수도 모르는 응답은 이전 확장과 같이 "reloaded"다.
+function classifySingle(info, points) {
+  const sourced = info.sourcesFrom;
+  if (sourced !== undefined && typeof sourced !== "boolean") return undefined;
+  const count = points?.count;
+  if (info.end !== undefined || sourced !== undefined) {
+    if (info.engine !== "mir" || typeof info.interrupted !== "boolean" || !points ||
+        (points.single === false || (count && points.sequenced === false))) return undefined;
+    if (count > SINGLE_SEQUENCED_RELOADS) return undefined;
+    if (info.end !== undefined) {
+      if (!info.interrupted || !validEnd(info.end, info, count)) return undefined;
+      if (!count) return sourced === undefined ? "ended" : undefined;
+      return sourced === true ? "endedSources" : undefined;
+    }
+    // 순번을 담은 기록은 늘 끝난 자리도 담으므로(중단 기록), 끝난 자리 없는 sourcesFrom은 끝까지 실행한 여러 판 기록뿐이다.
+    return !info.interrupted && count && sourced === true ? "sources" : undefined;
+  }
+  if (info.interrupted === true) return "interrupted";
+  if (points?.sequenced === true && count) return undefined; // 순번이 있으면 sourcesFrom도 있다.
+  return count ? "unnumbered" : "reloaded";
+}
+
 // 상세 질의(--info, --info --debug-sources 1)의 응답 객체가 정한 재생 방식이다. 상세 응답에는 요약의 reloadCount가 없으므로
 // (모든 판의 실제 CLI) 그 필드가 붙은 응답은 형식 밖이다. 요약 질의에 목록(reloads)이 붙은 응답을 받지 않는 것과 짝이다.
 function recordingMode(info, negotiated = false) {
@@ -294,7 +348,8 @@ function summaryMode(info) {
 // 응답의 모양은 이 확장이 그 기록을 판별 원문 저장소로 여는 판("sources")에서도 같다. 끝난 자리를 담은 중단 기록(그 뒤
 // 판의 CLI)의 요약은 끝에 "end"가 붙는다. 엔진 "mir", "interrupted":true, 교체 지점이 있으면 "sourcesFrom":true이고, 끝난
 // 자리는 가장 긴 종류("input" 등 5글자), 태스크·순번 UINT64_MAX, 프레임 리비전은 교체 지점 수 + 1, 파일 번호 1,023, 행·열
-// INT_MAX로 쓴 332바이트다. 세 모양 중 가장 긴 쪽을 한도로 쓴다. 표준 오류도 이만큼만 남긴다. 이전 CLI의 거부 첫 줄과 CLI
+// INT_MAX로 쓴 332바이트다. 세 모양 중 가장 긴 쪽을 한도로 쓴다. 0.36.0과 함께 나온 CLI부터 단일 소스(v1)의 요약에도
+// "sourcesFrom"·"end"가 붙지만 "sources"·"debugger"가 없고 교체 지점이 92바이트이므로 가장 긴 v1 요약도 이보다 짧다. 표준 오류도 이만큼만 남긴다. 이전 CLI의 거부 첫 줄과 CLI
 // 진단 한 줄을 보기에 충분하다.
 const SEQUENCED_RELOADS = Math.floor(MAX_RECORD_FILE / (32 + 64 * 3));
 const SUMMARY_MAX_BYTES = Math.max(

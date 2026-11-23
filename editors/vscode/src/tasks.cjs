@@ -2,7 +2,7 @@ const path = require("node:path");
 const os = require("node:os");
 const fs = require("node:fs/promises");
 const vscode = require("vscode");
-const { resolveCompiler, resolveClang, savedProgram, programDirectory } = require("./compiler.cjs");
+const { resolveCompiler, resolveClang, savedProgram, programDirectory, readableFile, replayDirectory } = require("./compiler.cjs");
 const { exploreSchedules, replaySaved, registerProfiles, scheduleArgs } = require("./schedules.cjs");
 const { registerProjectLaunch } = require("./launch.cjs");
 const { taskProcess } = require("./task-process.cjs");
@@ -14,8 +14,8 @@ const exe = process.platform === "win32" ? ".exe" : "";
 const foldCase = process.platform === "win32" || process.platform === "darwin";
 let sequence = 0;
 
-async function prepare(arg, context) {
-  const program = await savedProgram(arg, context);
+async function prepare(arg, context, options) {
+  const program = await savedProgram(arg, context, options);
   if (!program) return undefined;
   const { uri, project } = program;
   const compiler = program.compiler || await resolveCompiler({ uri, isUntitled: false }, context);
@@ -236,7 +236,10 @@ function activateTasks(context) {
         }
         const blank = name === "salus.startRepl" && !(arg instanceof vscode.Uri) &&
           vscode.window.activeTextEditor?.document.languageId !== "salus";
-        const target = blank ? await emptyConsole(context) : await prepare(uri, context);
+        // 실행 기록 재생은 원본을 옮기거나 지운 뒤에도 판별 원문 저장소로 재생하므로, 열 수 없는 시작 파일(.salproj의 entry
+        // 포함)을 열지 않고 경로만으로 기록 질의까지 간다(compiler.cjs의 savedProgram pathOnly).
+        const target = blank ? await emptyConsole(context)
+          : await prepare(uri, context, { pathOnly: name === "salus.replayRecording" });
         if (target) await handler(target, name === "salus.runFileWith" ? mode : supplied);
       } catch (error) {
         vscode.window.showErrorMessage(error.message);
@@ -244,8 +247,21 @@ function activateTasks(context) {
     }));
   }
 
+  // 판별 원문 저장소로 재생하는 noDebug 구성(Ctrl+F5)은 원래 시작 소스가 없거나 특수 파일·읽을 수 없는 파일이어도 처리계가
+  // 저장소로 재생하므로, 그 문서를 열지 않고(prepare는 문서를 열어 저장한다) 경로 그대로 작업을 만든다. 작업 디렉터리는 있는
+  // 디렉터리다(replayDirectory).
+  async function storedTarget(uri) {
+    const source = uri.fsPath;
+    const compiler = await resolveCompiler({ uri, isUntitled: false }, context);
+    return { uri, source, compiler, name: path.basename(source), cwd: replayDirectory(source),
+      scope: vscode.workspace.getWorkspaceFolder(uri) || vscode.TaskScope.Global };
+  }
+
   return async (uri, mode, options) => {
-    const target = await prepare(uri, context);
+    const stored = options?.replayFile && options?.sourcesFrom;
+    // 신뢰하지 않는 작업 공간에서는 문서를 여는 이전 경로(prepare의 신뢰 검사)로 끝낸다.
+    const target = stored && vscode.workspace.isTrusted && !readableFile(uri.fsPath) ? await storedTarget(uri)
+      : await prepare(uri, context);
     if (!target) throw new Error("실행을 취소했습니다.");
     const job = await startProgram(target, mode, options);
     return job.done;

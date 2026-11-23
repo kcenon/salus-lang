@@ -1,12 +1,16 @@
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const vscode = require("vscode");
-const { resolveCompiler, savedSource, savedProgram, programDirectory } = require("./compiler.cjs");
+const { resolveCompiler, savedSource, savedProgram, projectEntry, programDirectory, readableFile, replayDirectory } =
+  require("./compiler.cjs");
 const { SalusDebugSession, participates } = require("./debug-adapter.cjs");
 const { resolveSchedule, scheduleArgs } = require("./schedules.cjs");
 const { readConfigPath } = require("./replay-profiles.cjs");
 
 const { recordArgs, replayArgs, resolveRecording } = require("./recordings.cjs");
+
+// 판별 원문 저장소로 재생하는 구성인지 본다. 이 구성은 원래 경로가 없거나 특수 파일이어도 처리계가 저장소로 재생한다.
+const storedReplay = config => Boolean(config.replayFile && config.sourcesFrom);
 
 function sourceUri(program, folder) {
   const open = vscode.workspace.textDocuments.find(document =>
@@ -24,7 +28,8 @@ function launchProgram(compiler, config) {
   const { program } = config;
   const args = config.replayFile ? replayArgs(config, true) : ["debug", "--editor", ...recordArgs(config), ...scheduleArgs(config), program];
   const child = spawn(compiler, args, {
-    cwd: programDirectory(program), stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"], windowsHide: true
+    cwd: storedReplay(config) ? replayDirectory(program) : programDirectory(program),
+    stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"], windowsHide: true
   });
   const writes = new vscode.EventEmitter();
   const streams = [child.stdout, child.stderr];
@@ -109,7 +114,9 @@ function activateDebug(context, runProgram) {
         config = { ...config, type: "salus", request: "launch", name: "Salus 파일 디버그" };
       }
       if (!config.program || config.program === "${file}") {
-        const uri = (await savedProgram(undefined, context))?.uri;
+        // 열 수 없는 시작 파일(.salproj의 entry 포함)은 열지 않고 경로만 넘긴다. 저장소 재생이면 다음 단계가 처리계에 맡기고,
+        // 그 밖에는 다음 단계의 문서 열기·어댑터·처리계가 정의된 오류로 끝낸다.
+        const uri = (await savedProgram(undefined, context, { pathOnly: true }))?.uri;
         if (!uri) return null;
         return { ...config, program: uri.fsPath };
       }
@@ -121,6 +128,19 @@ function activateDebug(context, runProgram) {
         throw new Error("디버그할 Salus 파일의 절대 경로를 지정하세요.");
       }
       const program = path.resolve(folder?.uri.fsPath || "", file);
+      // 판별 원문 저장소로 재생하는 구성은 시작 소스를 저장소에서도 얻는다. 원래 경로(.salproj이면 그 entry도)가 없거나 FIFO·
+      // 장치·디렉터리이거나 읽을 수 없으면 그 문서를 열지 않고(열기는 실패하거나 FIFO에서 기다린다) 경로 그대로 처리계에
+      // 넘긴다. 읽을 수 있는 .salproj의 entry는 문서를 열지 않고 처리계에 물어 정한다. 처리계는 그 경로들을 기다리지 않고
+      // 읽는다. 시작 소스가 읽을 수 있는 정규 파일이면 이전과 같이 저장한 문서를 쓴다.
+      if (config.replayFile !== undefined && config.sourcesFrom !== undefined) {
+        let start = program;
+        if (path.extname(program) === ".salproj" && readableFile(program))
+          start = (await projectEntry(sourceUri(program, folder), context)).entry.fsPath;
+        if (!readableFile(program) || !readableFile(start)) {
+          const resolved = resolveRecording({ ...config, program: start }, folder, start);
+          return resolveSchedule(resolved, folder, start);
+        }
+      }
       const uri = (await savedProgram(sourceUri(program, folder), context))?.uri;
       if (!uri) return null;
       const resolved = resolveRecording({ ...config, program: uri.fsPath }, folder, uri.fsPath);

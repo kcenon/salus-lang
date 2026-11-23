@@ -23,6 +23,11 @@
 // 끝난 기록이면 {"event":"recordingEnd","at":"start"}를 보낸 뒤 끝난다. 어댑터는 끝난 정지에서 중단점·필터와 상관없이 멈춰
 // 정지 사유("기록의 끝")와 디버그 콘솔로 알리고, 그 자리의 계속·단계 실행 요청은 거부 응답으로 답해 세션을 그대로 둔다
 // (go를 보내지 않는다). 이 필드가 없는 처리계(끝난 자리를 모르는 이전 판)와는 이전과 같다.
+// 단일 소스 프로그램의 재생은 소스 목록이 없으므로 `sources 1` 없이 같은 필드로 협상한다. 여러 판 기록의 재생(sourcesFrom)은
+// ready의 "replayReload":1을 보고 `revisions 1`을, 끝난 자리를 담은 중단 기록의 재생은 "replayEnd":1을 보고 `ends 1`을
+// 시작하는 go 전에 보낸다. 판 1의 원문은 ready의 hash로 원래 경로의 디스크 바이트나 저장소의 DIR/<해시>에서 찾아 보관하고,
+// 기록한 판은 applied인 reloaded의 hash(단일 소스 핫 리로드와 같이 판별 소스 표가 없다)로 같은 방식으로 찾는다. 프레임은
+// 그 판의 해시가 지금 디스크 바이트와 같으면 원래 경로로, 다르면 그 판의 원문 참조(기록한 리비전 N, 읽기 전용)로 연다.
 // 디스크는 readRegular로만 읽는다. 차단하지 않고 열어 정규 파일인지와 크기를 먼저 보므로 FIFO·장치에서 이벤트 루프가 멈추지
 // 않고 크기가 다른 파일을 통째로 읽지 않는다. 시작 파일이 그런 특수 파일이면 처리계를 띄우지 않고 시작을 끝낸다.
 const fs = require("node:fs");
@@ -258,6 +263,9 @@ function regularBytes(file, size) {
   }
 }
 
+// 디버그 콘솔의 한 줄 알림에 넣는 파일 이름이다. 이름의 LF·CR은 공백으로 바꾼다(처리계의 끝난 자리 진단과 같다).
+const oneLine = text => text.replace(/[\r\n]/g, " ");
+
 const foldKey = file => foldCase ? file.toLowerCase() : file;
 const lexicalKey = file => foldKey(path.resolve(file));
 
@@ -317,9 +325,11 @@ function earlyExit(code, signal, fingerprint, replayFile, recordFile, sourcesFro
     if (replayFile) return "실행 기록 재생을 시작하지 못했습니다. 터미널에서 소스, 입력 또는 암호화 키의 진단을 확인하세요.";
     // 기록 파일·키를 준비하지 못하면 프로그램을 시작하지 않고 끝나며 아무것도 저장하지 않는다.
     // 판별 원문 저장소(keepSources)를 준 구성만 그 디렉터리를 함께 안내한다. 주지 않은 구성은 0.33.0과 같은 문구다.
+    // 로컬 모듈이 없는 프로그램의 저장소는 0.36.0과 함께 나온 CLI부터 받는다(그 이전 CLI는 사용법 오류로 거부한다).
     if (recordFile && keepSources) return "기록하는 디버그 세션을 시작하지 못했습니다. 기록 파일이 이미 있거나 그 디렉터리·" +
       "암호화 키에 쓸 수 없는지, 입력 파일을 읽을 수 있는지, 판별 원문 저장소(keepSources) 디렉터리를 쓸 수 있는지와 로컬 " +
-      "모듈을 가져온 프로그램인지 디버그 터미널의 salus 메시지를 확인하세요. 기록은 저장하지 않았습니다.";
+      "모듈이 없는 프로그램이면 그 저장소를 지원하는 Salus인지 디버그 터미널의 salus 메시지를 확인하세요. 기록은 저장하지 " +
+      "않았습니다.";
     if (recordFile) return "기록하는 디버그 세션을 시작하지 못했습니다. 기록 파일이 이미 있거나 그 디렉터리·암호화 키에 쓸 수 " +
       "없는지, 입력 파일을 읽을 수 있는지 디버그 터미널의 salus 메시지를 확인하세요. 기록은 저장하지 않았습니다.";
     if (fingerprint) return "스케줄 재현을 시작하지 못했습니다. 터미널에서 소스·입력 파일의 변경 또는 Salus 버전을 확인하세요.";
@@ -377,6 +387,8 @@ class SalusDebugSession {
     this.lines = null;              // ready가 알려 준 실행 가능한 줄(연결한 프로그램에서는 시작 소스의 줄)
     this.linkedReload = false;      // 연결한 프로그램의 리비전별 소스 표를 협상했다(revisions 1).
     this.endSupport = false;        // 중단 기록의 끝난 자리를 협상했다(ends 1).
+    this.singleRevisions = false;   // 단일 소스의 여러 판 기록을 재생한다(revisions 1). 판마다 원문을 snapshots에 둔다.
+    this.singleKept = false;        // 단일 소스 재생이 판 1(과 기록한 판)의 원문을 snapshots에 보관한다.
     this.tables = new Map();        // 연결한 프로그램의 리비전 → 그 판의 소스 표(파일별 해시·줄·원문)
     this.hashes = new Map();        // 연결한 프로그램의 리비전 → 결합 식별값(modules::digest)
     this.linked = null;             // 연결한 프로그램의 ready와 아직 원문을 받지 않은 소스 번호
@@ -518,12 +530,17 @@ class SalusDebugSession {
     // 끝낸다. 종류는 파일을 열지 않는 stat(링크를 따른다)으로 보므로 읽기 권한이 없는 FIFO나 열 수 없는 장치(제어 터미널 없는
     // /dev/tty)도 같다. 그 뒤의 스냅숏도 차단하지 않고 열어 종류를 다시 본다(그 사이 바뀐 경우). 디렉터리·없는 경로·읽을 수
     // 없는 정규 파일 같은 그 밖의 소스 I/O 실패는 이전처럼 컴파일러가 보고한다.
+    // 판별 원문 저장소로 재생하는 구성(replayFile·sourcesFrom)은 시작 소스를 저장소에서도 얻으므로 이 검사를 하지 않고 처리계에
+    // 맡긴다(처리계는 그 경로를 기다리지 않고 읽는다). 판 1의 원문은 ready에서 그 해시로 찾는다(readySingle).
+    const stored = Boolean(args.replayFile && args.sourcesFrom);
     let kind;
-    try { kind = fs.statSync(args.program); } catch { /* 컴파일러가 보고한다. */ }
-    if (kind && !kind.isFile() && !kind.isDirectory()) return this.abortLaunch(NOT_REGULAR);
-    // 사용자가 원본 파일을 덮어써 저장해도 이전 프레임의 정확한 소스를 유지한다.
-    try { this.snapshots.set(1, snapshot(args.program)); } catch (error) {
-      if (error?.code === "ENOTREG") return this.abortLaunch(NOT_REGULAR);
+    if (!stored) {
+      try { kind = fs.statSync(args.program); } catch { /* 컴파일러가 보고한다. */ }
+      if (kind && !kind.isFile() && !kind.isDirectory()) return this.abortLaunch(NOT_REGULAR);
+      // 사용자가 원본 파일을 덮어써 저장해도 이전 프레임의 정확한 소스를 유지한다.
+      try { this.snapshots.set(1, snapshot(args.program)); } catch (error) {
+        if (error?.code === "ENOTREG") return this.abortLaunch(NOT_REGULAR);
+      }
     }
     let child;
     try {
@@ -625,8 +642,8 @@ class SalusDebugSession {
   onReady(message) {
     // 여러 판 기록의 재생은 기록한 판을 알리는 처리계(replayReload)와만 연다. 판을 알리지 않는 처리계와는 판 1의 원문으로
     // 이후 판의 위치를 보이게 되므로 시작하지 않는다.
-    if (this.sourcesFrom && (message.linkedSources === undefined || message.replayReload !== 1)) return this.broken(REPLAY_UPGRADE);
-    if (message.linkedSources === undefined) return this.ready(message);
+    if (this.sourcesFrom && message.replayReload !== 1) return this.broken(REPLAY_UPGRADE);
+    if (message.linkedSources === undefined) return this.readySingle(message);
     const count = message.linkedSources;
     if (!Number.isSafeInteger(count) || count < 2 || count > MAX_SOURCES || message.hotReload !== false) return this.broken();
     // 처리계가 판을 제안하면 소스 표를 승인한 바로 뒤에 협상한다. 다른 값은 모르는 판이므로 쓰지 않는다.
@@ -642,6 +659,64 @@ class SalusDebugSession {
     this.write("sources 1");
     if (reload) this.write("revisions 1");
     if (end) this.write("ends 1");
+  }
+
+  // 단일 소스 세션의 ready다. 재생이면 소스 목록 없이 판과 끝난 자리를 협상한다(시작하는 go보다 먼저 보낸다). 여러 판 기록의
+  // 재생은 판 1의 원문을 찾아 보관한 뒤에만 시작하고, 찾지 못하면 다른 판의 원문을 그 판으로 보이지 않도록 시작하지 않는다.
+  // 재생(replayFile)은 저장소 유무와 상관없이 ready의 hash와 같은 판 1의 원문을 보관한다. 재생 중 디스크 파일이 바뀌면 그 판의
+  // 프레임을 바뀐 파일이 아니라 보관한 원문의 읽기 전용 참조로 연다. 저장소 없는 재생은 디스크 바이트만 쓴다(처리계가 그
+  // 해시를 확인했다). 그 사이 디스크가 바뀌었으면 다른 원문을 보이지 않도록 시작하지 않는다.
+  // ready에 hash가 없는 이전 처리계(0.13의 실행 기록 도입부터 핫 리로드 도입 전까지)는 판 1의 해시를 알리지 않으므로 보관을
+  // 요구하지 않고 b699fef 어댑터와 같이 그대로 연다(그 처리계는 여러 판·중단 기록을 재생하지 않는다).
+  readySingle(message) {
+    let kept;
+    if (this.replayFile && (message.hash !== undefined || this.sourcesFrom)) {
+      if (message.hotReload !== false || typeof message.hash !== "string" || !/^[0-9a-f]{64}$/.test(message.hash))
+        return this.broken();
+      kept = this.recordedText(message.hash, 1);
+      if (!kept) return;
+      this.singleKept = true;
+    }
+    if (this.sourcesFrom) {
+      this.singleRevisions = true;
+      this.linkedReload = true;
+      this.write("revisions 1");
+    }
+    if (this.replayFile && message.replayEnd === 1) {
+      this.endSupport = true;
+      this.write("ends 1");
+    }
+    this.ready(message);
+    if (kept) this.snapshots.set(1, kept);
+  }
+
+  // 단일 소스의 판 revision 원문이다. 원래 경로의 디스크 바이트가 그 해시이면 그것을, 아니면 저장소의 DIR/<해시>를 읽어
+  // 해시를 확인한 바이트를 {hash, size, content}로 돌려준다. 어느 쪽도 아니면 세션을 끝내고 undefined다.
+  recordedText(hash, revision) {
+    const name = oneLine(path.basename(this.program));
+    let bytes;
+    const files = this.sourcesFrom ? [this.program, path.join(this.sourcesFrom, hash)] : [this.program];
+    for (const file of files) {
+      const found = regularBytes(file);
+      if (found && sourceHash(found) === hash) { bytes = found; break; }
+    }
+    if (!bytes) {
+      this.broken(this.sourcesFrom
+        ? `기록한 리비전 ${revision}의 ${name} 원문이 원래 경로에도 판별 원문 저장소에도 없어 디버깅을 중단했습니다.`
+        : "디버거를 시작하는 동안 소스가 변경되었습니다. 다시 시작하세요.");
+      return undefined;
+    }
+    const decoded = decodeSource(name, bytes);
+    if (decoded.problem) {
+      this.broken(decoded.problem);
+      return undefined;
+    }
+    return { hash, size: bytes.length, content: decoded.text };
+  }
+
+  // 위치를 사용자에게 보일 파일 이름이다. 단일 소스는 program의 이름이다.
+  placeName(source) {
+    return oneLine(this.sources.length ? this.sourceLabel(this.sources[source]) : path.basename(this.program));
   }
 
   // DAP 요청 경로의 키는 정규화한 어휘 경로다. 같은 경로의 목록 교체·비우기는 같은 목록을 다루며(id와 적중 횟수 유지),
@@ -813,6 +888,7 @@ class SalusDebugSession {
 
   ready({ lines, breakpointRules, panicBreakpoints, dataBreakpoints, hotReload, hash }) {
     this.reloadSupport = hotReload === true;
+    // 단일 소스의 여러 판 재생은 판 1의 원문을 readySingle이 다시 넣는다.
     if (!this.reloadSupport) this.snapshots.clear();
     if (this.reloadSupport && this.snapshots.get(1)?.hash !== hash) {
       try { this.snapshots.set(1, snapshot(this.program)); } catch { /* 아래에서 비교한다. */ }
@@ -936,6 +1012,7 @@ class SalusDebugSession {
   // 않도록 세션을 끝낸다. 판마다 중단점을 그 판의 줄로 다시 확인하고 조건 규칙을 다시 건 뒤 go로 계속한다(처리계는 다음
   // 판을 설치하기 전에 이 명령들을 처리한다). 적용은 디버그 콘솔에 알린다.
   onRecordedReload(message) {
+    if (this.singleRevisions) return this.onSingleRecordedReload(message);
     const { recorded, sources: list } = message;
     if (!this.sourcesFrom || !this.linkedReload || this.bridge !== "running" || message.status !== "applied" ||
         message.revision !== this.revision + 1 || typeof message.hash !== "string" || !/^[0-9a-f]{64}$/.test(message.hash) ||
@@ -979,7 +1056,33 @@ class SalusDebugSession {
       this.syncRules(target, [], list);
       for (const b of list) this.event("breakpoint", { reason: "changed", breakpoint: this.describe(b, target) });
     }
-    const at = recorded.task === undefined ? "프로그램 시작 전에" : `${this.sourceLabel(table[recorded.source])} ` +
+    const at = recorded.task === undefined ? "프로그램 시작 전에" : `${oneLine(this.sourceLabel(table[recorded.source]))} ` +
+      `${recorded.line}행 ${recorded.column}열(작업 ${recorded.task})에서`;
+    this.notify(`기록한 함수 본문을 ${at} 적용했습니다. 리비전 ${this.revision}`, "console");
+    this.command("go");
+  }
+
+  // 단일 소스 여러 판 재생에서 처리계가 기록한 판 하나를 적용했다. 판별 소스 표 대신 판의 hash로 원래 경로의 디스크 바이트나
+  // 저장소의 DIR/<해시>를 찾아 그 판의 원문으로 보관하고, 중단점을 그 판의 줄로 다시 확인한 뒤 디버그 콘솔에 알리고 go로
+  // 계속한다. recorded는 첫 go 전이면 {}, 정지이면 태스크·행·열이다(소스 번호 없음).
+  onSingleRecordedReload(message) {
+    const { recorded } = message;
+    const keys = recorded && typeof recorded === "object" && !Array.isArray(recorded) ? Object.keys(recorded) : undefined;
+    if (!this.linkedReload || this.bridge !== "running" || message.status !== "applied" || message.sources !== undefined ||
+        message.revision !== this.revision + 1 || typeof message.hash !== "string" || !/^[0-9a-f]{64}$/.test(message.hash) ||
+        !Array.isArray(message.lines) || !message.lines.every(positive) || !keys ||
+        (keys.length && (keys.length !== 3 || !positive(recorded.task) || !positive(recorded.line) ||
+          !positive(recorded.column)))) return this.broken();
+    const text = this.recordedText(message.hash, message.revision);
+    if (!text) return;
+    this.revision = message.revision;
+    this.snapshots.set(this.revision, text);
+    this.lines = new Set(message.lines);
+    const list = this.breakpoints.get("program") || [];
+    for (const b of list) delete b.bound;
+    this.syncRules("program", [], list);
+    for (const b of list) this.event("breakpoint", { reason: "changed", breakpoint: this.describe(b, "program") });
+    const at = recorded.task === undefined ? "프로그램 시작 전에" : `${this.placeName(0)} ` +
       `${recorded.line}행 ${recorded.column}열(작업 ${recorded.task})에서`;
     this.notify(`기록한 함수 본문을 ${at} 적용했습니다. 리비전 ${this.revision}`, "console");
     this.command("go");
@@ -1084,7 +1187,7 @@ class SalusDebugSession {
     }
     if (end) {
       body.description = endLabels[end];
-      const where = `${this.sourceLabel(this.sources[site.source])} ${site.line}행 ${site.column}열(작업 ${site.task})`;
+      const where = `${this.placeName(site.source)} ${site.line}행 ${site.column}열(작업 ${site.task})`;
       const what = { site: "이 자리", panic: "런타임 패닉에서 멈춘 이 자리", data: "AtomicI32 값이 바뀐 이 자리",
         input: "프로그램이 입력을 기다리던 이 자리" }[end];
       this.notify(`기록한 세션은 ${what}(${where})에서 끝났습니다. 계속·단계 실행은 기록에 없는 실행이라 받지 않습니다. ` +
@@ -1252,6 +1355,15 @@ class SalusDebugSession {
       return this.linkedSource((this.tables.get(revision) || this.sources)[frame.source], fresh, revision);
     }
     const name = path.basename(this.program);
+    // 단일 소스 재생은 그 프레임의 판 해시가 지금 디스크 바이트와 같으면 원래 경로를, 다르면 보관한 그 판의 원문 참조를 쓴다.
+    // 저장소로 재생하면 "기록한 리비전 N", 저장소 없는 재생(판 1뿐)은 "디버그 시작 시점"이다.
+    if (this.singleKept) {
+      const kept = this.snapshots.get(frame.revision);
+      if (!kept || fresh.get("program:" + kept.size) === kept.hash) return { name, path: this.program };
+      this.publishedSources.add(frame.revision);
+      const label = this.sourcesFrom ? " (기록한 리비전 " + frame.revision + ")" : " (디버그 시작 시점)";
+      return { name: name + label, path: this.program, sourceReference: frame.revision };
+    }
     if (this.snapshots.has(frame.revision) && (frame.revision !== this.revision || this.diskChanged)) {
       this.publishedSources.add(frame.revision);
       return { name: name + " (리비전 " + frame.revision + ")", path: this.program, sourceReference: frame.revision };
@@ -1410,10 +1522,11 @@ const requests = {
       : Array.isArray(args.lines) ? args.lines.map(line => ({ line })) : [];
     if (positive(args.source?.sourceReference)) {
       // 원문 저장소로 재생하는 세션에서 판 2 이후의 참조는 기록한 리비전의 원문이다. 판 1과 그 밖의 세션은 이전 문구 그대로다.
-      const recorded = this.sources.length && this.sourcesFrom &&
-        Math.floor((args.source.sourceReference - 1) / this.sources.length) + 1 > 1;
+      // 판 1의 참조는 디버그를 시작할 때 읽은(보관한) 원문, 판 2 이후는 기록한 리비전의 원문이다(단일·연결 같다).
+      const recorded = (this.singleRevisions && args.source.sourceReference > 1) || (this.sources.length &&
+        this.sourcesFrom && Math.floor((args.source.sourceReference - 1) / this.sources.length) + 1 > 1);
       return {breakpoints: specs.map(spec => ({verified: false, line: spec?.line,
-        message: recorded ? RECORDED_BREAKPOINT : this.sources.length ? SNAPSHOT_BREAKPOINT
+        message: recorded ? RECORDED_BREAKPOINT : this.sources.length || this.singleKept ? SNAPSHOT_BREAKPOINT
           : "이전 리비전에서는 스텝으로 이동할 수 있습니다. 새 중단점은 현재 원본에 설정하세요."}))};
     }
     const target = key !== undefined && this.lines ? this.destination(key) : undefined;
@@ -1550,6 +1663,16 @@ const requests = {
     // 연결한 소스는 이 응답의 프레임이 가리키는 파일만 한 번씩 읽어, 각 프레임의 판이 가진 해시와 비교한다.
     const fresh = new Map();
     const disk = new Map();
+    // 단일 소스 재생은 이 응답의 프레임이 가리키는 판의 크기마다 원래 경로를 한 번 읽어 그 해시를 둔다. 크기가 다른 파일은
+    // 읽지 않는다(다르다고 본다). 읽지 못하면 없음이다.
+    if (this.singleKept) {
+      for (const frame of frames) {
+        const kept = this.snapshots.get(frame.revision);
+        if (!kept || fresh.has("program:" + kept.size)) continue;
+        const bytes = regularBytes(this.program, kept.size);
+        fresh.set("program:" + kept.size, bytes && sourceHash(bytes));
+      }
+    }
     for (const frame of frames) {
       const revision = this.frameRevision(frame);
       const source = (this.tables.get(revision) || this.sources)[frame.source];

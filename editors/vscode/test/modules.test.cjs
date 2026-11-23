@@ -9,6 +9,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const Module = require("node:module");
+const { execFileSync } = require("node:child_process");
 
 const SRC = path.resolve(__dirname, "../src");
 const REPO = path.resolve(__dirname, "../../..");
@@ -782,8 +783,9 @@ test("replayRecording: a finished revision recording asks for its source store f
 });
 
 // 끝난 자리를 담은 중단 기록("ended")은 입력 파일만 물은 뒤 첫 문장과 패닉에서 멈추는 디버거로 그 자리까지 연다. 여러 판이면
-// ("endedSources") 끝까지 실행한 여러 판 기록과 같이 저장소 폴더를 먼저 고른다(취소하면 시작하지 않는다). 끝난 자리가 없는
-// 이전 판의 중단 기록과 재생할 수 없는 단일 소스 중단 기록은 서로 다른 문구로 알리고 아무것도 묻거나 시작하지 않는다.
+// ("endedSources") 끝까지 실행한 여러 판 기록과 같이 저장소 폴더를 먼저 고른다(취소하면 시작하지 않는다). 단일 소스(v1)의
+// 같은 기록도 같은 방식으로 연다. 끝난 자리가 없는 이전 판의 중단 기록(단일 소스 포함)과 순번 없는 이전 판의 단일 소스 여러 판
+// 기록은 서로 다른 문구로 알리고 아무것도 묻거나 시작하지 않는다.
 test("replayRecording: an interrupted recording opens up to where it ended; the other interrupted kinds are refused apart", async t => {
   const dir = scratch(t);
   const record = Uri.file(path.join(dir, "stopped.salrec"));
@@ -795,7 +797,14 @@ test("replayRecording: an interrupted recording opens up to where it ended; the 
       interrupted: true, reloadCount: 1, sourcesFrom: true, end: { ...end, revision: 2 } },
     old: { version: 2, engine: "mir", input: "empty", events: 0, sources: 3, debugger: false, replayable: false,
       interrupted: true, reloadCount: 0 },
-    single: { version: 1, engine: "mir", input: "empty", events: 0, replayable: false, interrupted: true, reloadCount: 0 }
+    single: { version: 1, engine: "mir", input: "empty", events: 0, replayable: false, interrupted: true, reloadCount: 0 },
+    singleEnded: { version: 1, engine: "mir", input: "external", events: 0, replayable: false, interrupted: true,
+      reloadCount: 0, end: { ...end, source: 0 } },
+    singleSources: { version: 1, engine: "mir", input: "empty", events: 0, replayable: false, interrupted: true,
+      reloadCount: 1, sourcesFrom: true, end: { ...end, source: 0, revision: 2 } },
+    singleRevised: { version: 1, engine: "mir", input: "empty", events: 0, replayable: false, interrupted: false,
+      reloadCount: 2, sourcesFrom: true },
+    unnumbered: { version: 1, engine: "mir", input: "empty", events: 0, replayable: false, interrupted: false, reloadCount: 1 }
   };
   let serial = 0;
   const tool = reply => writeExecutable(path.join(dir, `salus-${++serial}`), `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify(reply)}'\n`);
@@ -818,11 +827,22 @@ test("replayRecording: an interrupted recording opens up to where it ended; the 
   const stored = await run("endedSources", [Uri.file("/r/kept")]);
   await stored.result;
   assert.deepEqual(stored.log.started.map(s => s.config), [{ ...base, sourcesFrom: "/r/kept" }]);
+  // 단일 소스 프로그램의 끝난 자리를 담은 중단 기록·여러 판 기록도 연결한 프로그램의 것과 같이 연다.
+  const single = await run("singleEnded", [Uri.file("/r/input.txt")]);
+  await single.result;
+  assert.deepEqual(single.log.started.map(s => s.config), [{ ...base, replayInput: "/r/input.txt" }]);
+  for (const shape of ["singleSources", "singleRevised"]) {
+    const opened = await run(shape, [Uri.file("/r/kept")]);
+    await opened.result;
+    assert.deepEqual([opened.log.dialogs.map(([, options]) => options.title), opened.log.started.map(s => s.config)],
+      [["기록한 세션의 판별 원문 저장소(keepSources) 폴더 선택"], [{ ...base, sourcesFrom: "/r/kept" }]], shape);
+  }
+  const interrupted = "이전 판 Salus가 저장한 중단 기록이라 세션이 멈춘 자리를 담고 있지 않아 재생할 수 없습니다. Salus를 갱신한 " +
+    "뒤 같은 세션을 다시 기록하면 멈춘 자리까지 재생할 수 있습니다(CLI: replay --info).";
   for (const [shape, message] of [
-    ["old", "이전 판 Salus가 저장한 중단 기록이라 세션이 멈춘 자리를 담고 있지 않아 재생할 수 없습니다. Salus를 갱신한 뒤 " +
-      "같은 세션을 다시 기록하면 멈춘 자리까지 재생할 수 있습니다(CLI: replay --info)."],
-    ["single", "단일 소스 프로그램의 디버그 세션을 끝나기 전에 멈춘 기록입니다. 멈출 때까지 관찰한 앞부분만 담겨 있어 재생할 " +
-      "수 없습니다. 끝까지 실행한 세션을 새 기록으로 저장하세요(CLI: replay --info)."]]) {
+    ["old", interrupted], ["single", interrupted],
+    ["unnumbered", "이전 판 Salus가 저장한 여러 판 기록이라 함수 본문을 적용한 정지의 순번을 담고 있지 않아 재생할 수 없습니다. " +
+      "Salus를 갱신한 뒤 keepSources를 지정해 같은 세션을 다시 기록하면 판별 원문 저장소로 재생할 수 있습니다(CLI: replay --info)."]]) {
     const refused = await run(shape, [Uri.file("/r/kept")]);
     await assert.rejects(refused.result, { message }, shape);
     assert.deepEqual([refused.log.dialogs, refused.log.started], [[], []], shape);
@@ -1210,6 +1230,99 @@ tableTest("activateDebug: 시작 구성 해석 표", { DEBUG_RESOLVE_CASES, DEBU
   });
 });
 
+// 판별 원문 저장소로 재생하는 구성은 원래 경로가 없거나 FIFO·디렉터리·읽을 수 없는 파일이면 그 문서를 열지 않고(열기는
+// 실패하거나 FIFO에서 기다린다) 경로 그대로 넘긴다. 처리계가 저장소의 원문을 쓴다. 읽을 수 있는 정규 파일이면 이전처럼 저장한
+// 문서를 쓰고, 저장소 없는 재생과 일반 디버깅은 이전처럼 문서를 연다(없는 파일은 열기 실패).
+test("activateDebug: a replay from a source store resolves a missing or special start path without opening it", async t => {
+  const { provider, folder, ws } = debugSetup(t, () => ({}));
+  const fifo = path.join(ws, "src/fifo.sal"), gone = path.join(ws, "src/gone.sal"), locked = path.join(ws, "src/locked.sal");
+  execFileSync("mkfifo", [fifo]);
+  fs.writeFileSync(locked, "module locked;\n");
+  fs.chmodSync(locked, 0);
+  const programs = [fifo, gone, path.join(ws, "src"), locked];
+  for (const program of programs) {
+    const asked = Date.now();
+    const resolved = await provider.resolveDebugConfigurationWithSubstitutedVariables(folder,
+      { program, replayFile: "a.salrec", sourcesFrom: "kept" });
+    assert.ok(Date.now() - asked < 1000, program);
+    assert.deepEqual(resolved, { program, replayFile: path.join(ws, "a.salrec"), sourcesFrom: path.join(ws, "kept") }, program);
+  }
+  const regular = await provider.resolveDebugConfigurationWithSubstitutedVariables(folder,
+    { program: "src/app.sal", replayFile: "a.salrec", sourcesFrom: "kept" });
+  assert.equal(regular.program, path.join(ws, "src/app.sal"));
+  await assert.rejects(provider.resolveDebugConfigurationWithSubstitutedVariables(folder, { program: gone, replayFile: "a.salrec" }));
+  await assert.rejects(provider.resolveDebugConfigurationWithSubstitutedVariables(folder, { program: gone }));
+});
+
+// 판별 원문 저장소로 재생하는 구성에서 .salproj의 entry가 없거나 FIFO·디렉터리·읽을 수 없는 파일이면, entry 문서를 열지
+// 않고 처리계에 물은 entry 경로를 그대로 넘긴다. 읽을 수 있는 entry면 이전처럼 저장한 문서다. 매니페스트 자체가 특수 파일이면
+// 매니페스트 경로 그대로다(처리계가 기다리지 않고 E_PROJECT_IO로 끝낸다).
+test("activateDebug: a replay from a source store resolves the entry of a project whose entry file is gone or special", async t => {
+  const binary = process.env.SALUS_TEST_COMPILER || path.resolve(__dirname, "../../../compiler/prototype/build/salus");
+  const { provider, folder, ws } = debugSetup(t, () => ({ settings: { "salus.compilerPath": binary } }));
+  const manifest = path.join(ws, "app.salproj"), entry = path.join(ws, "src/entry.sal");
+  fs.writeFileSync(manifest, 'entry "src/entry.sal";\n');
+  const config = { program: manifest, replayFile: "a.salrec", sourcesFrom: "kept" };
+  const expected = program => ({ program, replayFile: path.join(ws, "a.salrec"), sourcesFrom: path.join(ws, "kept") });
+  const kinds = {
+    missing: () => {}, fifo: () => execFileSync("mkfifo", [entry]), directory: () => fs.mkdirSync(entry),
+    unreadable: () => { fs.writeFileSync(entry, "module entry;\n"); fs.chmodSync(entry, 0); }
+  };
+  for (const [kind, make] of Object.entries(kinds)) {
+    fs.rmSync(entry, { recursive: true, force: true });
+    make();
+    const asked = Date.now();
+    assert.deepEqual(await provider.resolveDebugConfigurationWithSubstitutedVariables(folder, config), expected(entry), kind);
+    assert.ok(Date.now() - asked < 3000, kind);
+  }
+  fs.rmSync(entry, { recursive: true, force: true });
+  fs.rmSync(manifest);
+  execFileSync("mkfifo", [manifest]);
+  assert.deepEqual(await provider.resolveDebugConfigurationWithSubstitutedVariables(folder, config), expected(manifest));
+});
+
+// 저장소 재생의 처리계는 원래 시작 소스의 디렉터리가 없어졌으면 그 위의 있는 디렉터리에서 시작한다(인수는 모두 절대 경로다).
+// 일반 디버깅과 저장소 없는 재생의 작업 디렉터리는 이전과 같은 시작 소스의 디렉터리다. Ctrl+F5(noDebug)의 저장소 재생도
+// 문서를 열지 않고 있는 디렉터리에서 작업을 만든다.
+test("activateDebug and activateTasks: a replay from a source store runs in an existing directory when the source directory is gone", async t => {
+  const real = require("node:child_process");
+  const calls = [];
+  const spawn = (file, args, options) => { calls.push({ args, cwd: options.cwd }); throw Object.assign(new Error("stub"), { code: "EACCES" }); };
+  const dir = scratch(t);
+  const ws = path.join(dir, "ws");
+  fs.mkdirSync(path.join(ws, "src"), { recursive: true });
+  const folder = { uri: Uri.file(ws), name: "ws" };
+  const harness = fakeVscode({ settings: { "salus.compilerPath": "salus" }, folders: [folder] });
+  fresh("debug.cjs", { vscode: harness.vscode, "node:child_process": { ...real, spawn } })
+    .activateDebug(context(dir), async () => 0);
+  const factory = harness.log.debugFactories[0].factory;
+  const launch = config => new Promise(resolve => {
+    const descriptor = factory.createDebugAdapterDescriptor({ workspaceFolder: folder });
+    descriptor.impl.onDidSendMessage(message => {
+      if (message.type === "response" && message.command === "launch") { descriptor.impl.dispose(); resolve(message); }
+    });
+    descriptor.impl.handleMessage({ seq: 1, type: "request", command: "initialize", arguments: { adapterID: "salus" } });
+    descriptor.impl.handleMessage({ seq: 2, type: "request", command: "launch", arguments: config });
+    descriptor.impl.handleMessage({ seq: 3, type: "request", command: "configurationDone", arguments: {} });
+  });
+  const gone = path.join(ws, "src/gone/deeper/app.sal");
+  const kept = { replayFile: path.join(ws, "a.salrec"), sourcesFrom: path.join(ws, "kept") };
+  for (const [config, cwd] of [[{ program: gone, ...kept }, path.join(ws, "src")],
+    [{ program: path.join(ws, "src/app.sal"), ...kept }, path.join(ws, "src")],
+    [{ program: gone }, path.dirname(gone)], [{ program: gone, replayFile: kept.replayFile }, path.dirname(gone)]]) {
+    calls.length = 0;
+    const answer = await launch(config);
+    assert.equal(answer.success, false, JSON.stringify(config));
+    assert.deepEqual(calls.map(call => call.cwd), [cwd], JSON.stringify(config));
+  }
+  // Ctrl+F5: 저장소 재생의 작업은 문서를 열지 않고 있는 디렉터리에서 실행한다.
+  const tasks = fakeVscode({ settings: { "salus.compilerPath": "salus" }, folders: [folder] });
+  const runProgram = fresh("tasks.cjs", { vscode: tasks.vscode }).activateTasks(context(dir));
+  await runProgram(Uri.file(gone), undefined, kept);
+  assert.deepEqual(tasks.log.executed.map(task => [task.execution.options.cwd, task.execution.args]),
+    [[path.join(ws, "src"), ["replay", kept.replayFile, "--source", gone, "--sources-from", kept.sourcesFrom]]]);
+});
+
 test("activateDebug: 등록 내용과 디버그 명령", async t => {
   const { log, doc, names } = debugSetup(t, () => ({}));
   assert.deepEqual(log.debugProviders.map(p => [p.type, p.trigger]), [["salus", undefined]]);
@@ -1437,4 +1550,156 @@ test("사례 표: 정의한 표는 모두 그 표를 끝까지 한 번 도는 �
   const tables = [...code.matchAll(/^const\s+([A-Z][A-Z0-9_]*_CASES)\s*=/gm)].map(m => m[1]);
   assert.deepEqual(rowTables.filter(name => !name.endsWith("_CASES")), [], "행 표의 이름은 _CASES로 끝낸다");
   assert.deepEqual([...REGISTERED].sort(), tables.sort(), "정의한 _CASES 표를 그 표를 도는 tableTest에 한 번 적는다");
+});
+
+// 실행 기록 재생 명령의 기록 질의는 시작 소스의 디렉터리가 없어졌으면 그 위의 있는 디렉터리에서 묻는다(인수는 절대 경로).
+test("replayRecording: the recording query runs in an existing directory when the source directory is gone", async t => {
+  const dir = scratch(t);
+  const reply = { version: 1, engine: "mir", input: "empty", events: 0, replayable: false, interrupted: false, reloadCount: 1,
+    sourcesFrom: true };
+  const tool = writeExecutable(path.join(dir, "salus"), `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify(reply)}'\n`);
+  const gone = path.join(dir, "gone/deeper");
+  const { vscode, log } = fakeVscode({ openDialog: [Uri.file(path.join(dir, "kept"))], folders: [{ uri: Uri.file(dir), name: "w" }] });
+  const { replayRecording } = fresh("recordings.cjs", { vscode });
+  const target = { uri: Uri.file(path.join(gone, "app.sal")), source: path.join(gone, "app.sal"), compiler: tool, cwd: gone };
+  await replayRecording(target, { file: Uri.file(path.join(dir, "r.salrec")) });
+  assert.deepEqual(log.started.map(s => s.config.sourcesFrom), [path.join(dir, "kept")]);
+});
+
+// 활성 문서가 .salproj이고 그 entry가 없거나 FIFO·디렉터리·권한 없음이면, 등록된 실행 기록 재생 명령과 F5의 ${file} 해석은
+// entry 문서를 열지 않고 경로만으로 진행한다. 저장소 재생이면 처리계에 맡기고, 저장소 없는 재생·일반 디버깅은 다음 단계가
+// 정의된 오류로 끝낸다(멈추지 않는다). 활성 .sal 문서가 디스크에서 지워진 경우도 같다.
+const ENTRY_KINDS = {
+  missing: () => {}, fifo: file => execFileSync("mkfifo", [file]), directory: file => fs.mkdirSync(file),
+  unreadable: file => { fs.writeFileSync(file, "module entry;\n"); fs.chmodSync(file, 0); }
+};
+function storedWorkspace(t, kind) {
+  const dir = scratch(t);
+  const ws = path.join(dir, "ws");
+  fs.mkdirSync(path.join(ws, "src"), { recursive: true });
+  const manifest = path.join(ws, "app.salproj"), entry = path.join(ws, "src/entry.sal");
+  fs.writeFileSync(manifest, 'entry "src/entry.sal";\n');
+  ENTRY_KINDS[kind](entry);
+  const summary = { version: 1, engine: "mir", input: "empty", events: 0, replayable: false, interrupted: false,
+    reloadCount: 1, sourcesFrom: true };
+  const salus = writeExecutable(path.join(dir, "salus"), "#!/bin/sh\n" +
+    `[ "$1" = project ] && printf '%s\\n' ${shellQuote(JSON.stringify({ salusProject: 1, entry }))} && exit 0\n` +
+    `[ "$1" = replay ] && printf '%s\\n' ${shellQuote(JSON.stringify(summary))} && exit 0\nexit 9\n`);
+  const doc = textDocument(Uri.file(manifest), 'entry "src/entry.sal";\n', { languageId: "salus-project" });
+  return { dir, ws, manifest, entry, salus, doc, folder: { uri: Uri.file(ws), name: "ws" } };
+}
+
+test("the registered replay command opens a project whose entry file is gone or special from its source store", async t => {
+  for (const kind of Object.keys(ENTRY_KINDS)) {
+    const w = storedWorkspace(t, kind);
+    const kept = Uri.file(path.join(w.dir, "kept"));
+    const { vscode, log } = fakeVscode({ settings: { "salus.compilerPath": w.salus }, folders: [w.folder], documents: [w.doc],
+      editor: { document: w.doc }, openDialog: [kept] });
+    fresh("tasks.cjs", { vscode }).activateTasks(context(w.dir));
+    const asked = Date.now();
+    await log.commands.get("salus.replayRecording")(undefined, { file: Uri.file(path.join(w.dir, "r.salrec")) });
+    assert.ok(Date.now() - asked < 3000, kind);
+    assert.deepEqual(log.errors, [], kind);
+    assert.deepEqual(log.started.map(s => [s.config.program, s.config.sourcesFrom]), [[w.entry, kept.fsPath]], kind);
+  }
+  // 활성 .sal 문서가 디스크에서 지워져도 같다(열린 문서는 다시 열지 않는다).
+  const w = storedWorkspace(t, "missing");
+  const doc = textDocument(Uri.file(w.entry), "module entry;\n");
+  const { vscode, log } = fakeVscode({ settings: { "salus.compilerPath": w.salus }, folders: [w.folder], documents: [doc],
+    editor: { document: doc }, openDialog: [Uri.file(path.join(w.dir, "kept"))] });
+  fresh("tasks.cjs", { vscode }).activateTasks(context(w.dir));
+  await log.commands.get("salus.replayRecording")(undefined, { file: Uri.file(path.join(w.dir, "r.salrec")) });
+  assert.deepEqual([log.errors, log.started.map(s => s.config.program)], [[], [w.entry]]);
+});
+
+test("activateDebug: ${file} on a project whose entry file is gone or special resolves without opening the entry", async t => {
+  for (const kind of Object.keys(ENTRY_KINDS)) {
+    const w = storedWorkspace(t, kind);
+    const harness = fakeVscode({ settings: { "salus.compilerPath": w.salus }, folders: [w.folder], documents: [w.doc],
+      editor: { document: w.doc } });
+    fresh("debug.cjs", { vscode: harness.vscode }).activateDebug(context(w.dir), async () => 0);
+    const provider = harness.log.debugProviders[0].provider;
+    const base = { type: "salus", request: "launch", name: "x", program: "${file}" };
+    const asked = Date.now();
+    const first = await provider.resolveDebugConfiguration(w.folder, base);
+    assert.equal(first.program, w.entry, kind);
+    // 저장소 재생: 처리계에 맡긴다.
+    const stored = await provider.resolveDebugConfigurationWithSubstitutedVariables(w.folder,
+      { ...first, replayFile: "r.salrec", sourcesFrom: "kept" });
+    assert.equal(stored.program, w.entry, kind);
+    // 저장소 없는 재생과 일반 디버깅: 멈추지 않고 정의된 오류로 끝난다.
+    for (const extra of [{ replayFile: "r.salrec" }, {}])
+      await assert.rejects(provider.resolveDebugConfigurationWithSubstitutedVariables(w.folder, { ...first, ...extra }),
+        `${kind} ${JSON.stringify(extra)}`);
+    assert.ok(Date.now() - asked < 3000, kind);
+  }
+});
+
+// 작업 디렉터리로 들어갈 수 없는 디렉터리(권한 000)는 고르지 않고 그 위의 들어갈 수 있는 디렉터리를 쓴다. 권한 비트를
+// 우회하는 계정에서는 전제가 성립하지 않으므로 건너뛴다.
+test("a replay from a source store does not pick a directory it cannot enter as the working directory", async t => {
+  const dir = scratch(t);
+  const locked = path.join(dir, "ws/src/locked");
+  fs.mkdirSync(locked, { recursive: true });
+  fs.chmodSync(locked, 0);
+  try { fs.accessSync(locked, fs.constants.X_OK); fs.chmodSync(locked, 0o700);
+    return t.skip("this account enters directories regardless of permissions"); }
+  catch { /* 아래로 진행한다. */ }
+  try { await enterLocked(dir, locked); } finally { fs.chmodSync(locked, 0o700); }
+});
+async function enterLocked(dir, locked) {
+  const { vscode } = fakeVscode({ folders: [{ uri: Uri.file(path.join(dir, "ws")), name: "ws" }] });
+  const { replayDirectory, enterableDirectory } = fresh("compiler.cjs", { vscode });
+  assert.equal(enterableDirectory(locked), false);
+  assert.equal(replayDirectory(path.join(locked, "app.sal")), path.join(dir, "ws/src"));
+  // 실행 기록 재생 명령의 기록 질의도 같은 규칙이다(대상의 cwd가 들어갈 수 없는 디렉터리).
+  const reply = { version: 1, engine: "mir", input: "empty", events: 0, replayable: false, interrupted: false, reloadCount: 1,
+    sourcesFrom: true };
+  const tool = writeExecutable(path.join(dir, "salus"), `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify(reply)}'\n`);
+  const harness = fakeVscode({ openDialog: [Uri.file(path.join(dir, "kept"))], folders: [{ uri: Uri.file(dir), name: "w" }] });
+  const { replayRecording } = fresh("recordings.cjs", { vscode: harness.vscode });
+  await replayRecording({ uri: Uri.file(path.join(locked, "app.sal")), source: path.join(locked, "app.sal"), compiler: tool,
+    cwd: locked }, { file: Uri.file(path.join(dir, "r.salrec")) });
+  assert.equal(harness.log.started.length, 1);
+}
+
+// 신뢰하지 않는 작업 공간에서 등록된 실행 기록 재생 명령을 직접 부르면, 열 수 없는 시작 파일이어도 경로만으로 진행하지 않고
+// b699fef와 같은 단계(지워진 URI는 문서 열기, 활성 .salproj는 신뢰 검사)의 같은 오류로 끝나며 컴파일러를 실행하지 않는다.
+// 신뢰하는 작업 공간에서는 경로만으로 기록 질의까지 간다.
+test("the replay command in an untrusted workspace stops like b699fef before running any compiler", async t => {
+  const repo = path.resolve(__dirname, "../../..");
+  const holder = scratch(t);
+  const parent = path.join(holder, "parent src");
+  fs.mkdirSync(parent);
+  fs.symlinkSync(path.resolve(__dirname, "../node_modules"), path.join(holder, "node_modules")); // 의존 모듈(jsonc-parser 등)
+  for (const name of fs.readdirSync(SRC)) {
+    const shown = require("node:child_process").spawnSync("git", ["-C", repo, "show", "b699fef:editors/vscode/src/" + name]);
+    if (shown.status === 0) fs.writeFileSync(path.join(parent, name), shown.stdout);
+  }
+  if (!fs.existsSync(path.join(parent, "tasks.cjs"))) return t.skip("the parent extension needs the repository history");
+  const load = (directory, vscode) => {
+    fakes = { vscode };
+    for (const key of Object.keys(require.cache)) if (key.startsWith(directory + path.sep)) delete require.cache[key];
+    return require(path.join(directory, "tasks.cjs"));
+  };
+  const outcome = async (directory, trusted, kind) => {
+    const w = storedWorkspace(t, "missing");
+    const marker = path.join(w.dir, "ran");
+    const salus = writeExecutable(path.join(w.dir, "salus marked"), `#!/bin/sh\n: > ${shellQuote(marker)}\nexec ${shellQuote(w.salus)} "$@"\n`);
+    const gone = Uri.file(path.join(w.ws, "src/gone.sal"));
+    const state = { trusted, settings: { "salus.compilerPath": salus }, folders: [w.folder],
+      openDialog: [Uri.file(path.join(w.dir, "kept"))], ...(kind === "project" ? { documents: [w.doc], editor: { document: w.doc } } : {}) };
+    const { vscode, log } = fakeVscode(state);
+    load(directory, vscode).activateTasks(context(w.dir));
+    await log.commands.get("salus.replayRecording")(kind === "project" ? undefined : gone,
+      { file: Uri.file(path.join(w.dir, "r.salrec")) });
+    return { errors: log.errors.map(e => e.replace(w.dir, "$DIR")), ran: fs.existsSync(marker), started: log.started.length };
+  };
+  for (const kind of ["uri", "project"]) {
+    const now = await outcome(SRC, false, kind);
+    assert.deepEqual([now.ran, now.started, now.errors.length], [false, 0, 1], kind);
+    assert.deepEqual(now, await outcome(parent, false, kind), kind);
+    const trusted = await outcome(SRC, true, kind);
+    assert.deepEqual([trusted.errors, trusted.ran, trusted.started], [[], true, 1], kind);
+  }
 });

@@ -66,7 +66,7 @@ LiveCode::LiveCode(const Module& initial, const Program& program, const std::vec
     // 단일 소스는 이전 판과 같이 원문에서 선언 표를 만든다. 핫 리로드가 새 원문과 같은 형태끼리 비교한다.
     // 연결한 프로그램의 모듈 뿌리는 드라이버와 같이 시작 소스의 디렉터리다(.salproj이면 그 entry의 디렉터리).
     declarations_ = linked_ ? program : parse(files.front().text);
-    if (linked_) first_ = &files;
+    first_ = &files;
     std::vector<std::string_view> texts;
     for (const auto& file : files) {
         texts.push_back(file.text);
@@ -102,7 +102,7 @@ ReloadResult LiveCode::publish(std::unique_ptr<Module> module, const Program& pr
     }
     // 이 판에서 바로 앞 판과 바이트가 다른 파일이다(--keep-sources). 판 1의 해시는 드라이버가 읽은 바이트에서 센다.
     std::vector<std::string_view> changed;
-    if (keep && linked_) {
+    if (keep) {
         for (std::size_t i = 0; i < texts.size(); ++i) {
             const bool first = current().digests.empty();
             if (first ? replay::source_digest((*first_)[i].text) != next->digests[i]
@@ -113,15 +113,12 @@ ReloadResult LiveCode::publish(std::unique_ptr<Module> module, const Program& pr
     std::erase_if(versions_, [](const auto& entry) { return entry.second.expired(); });
     versions_.insert_or_assign(next->id, next);
     if (log_) {
-        // 정지 지점이 없는 리로드(첫 go 전)는 태스크·파일·행·열이 0이다. 연결한 프로그램(v2)은 게시한 판의 결합 식별값과
-        // 파일별 해시를 함께 남긴다. 단일 소스(v1)의 교체 지점은 이전 판과 같다.
-        // 연결한 프로그램은 그 정지의 실행 순번(첫 go 전은 0)도 남긴다.
+        // 정지 지점이 없는 리로드(첫 go 전)는 태스크·파일·행·열이 0이다. 게시한 판의 결합 식별값과 파일별 해시(단일 소스는
+        // 그 바이트의 해시 하나), 그 정지의 실행 순번(첫 go 전은 0)을 함께 남긴다(표지 128, recording.cpp).
         ReloadPoint point{site ? site->task : 0, site ? site->revision : current().id, site ? site->pos : Position{0, 0}};
-        if (linked_) {
-            point.identity = next->hash;
-            point.digests = next->digests;
-            point.sequence = site ? site->sequence : 0;
-        }
+        point.identity = next->hash;
+        point.digests = next->digests;
+        point.sequence = site ? site->sequence : 0;
         log_->push_back(std::move(point));
     }
     current_ = std::move(next);
@@ -233,9 +230,44 @@ ReloadResult LiveCode::install(Candidate&& next, const DebugSite* site) {
     return result;
 }
 
+// 단일 소스의 후보 판이다. 기록하는 세션의 reload(단일 소스)와 같이 원문을 파싱하고 앞 판의 선언과 비교(compare_reload)한 뒤
+// 디버그 로워링한다. 파일 묶음은 시작 소스 하나다.
+ReloadResult LiveCode::prepare_single(std::string text, const Program& base, Candidate& out) const {
+    try {
+        Program fresh = parse(text);
+        const auto changes = compare_reload(base, fresh);
+        if (!changes.compatible) return {"interface", {}, {}};
+        for (const auto& name : changes.changed_async) out.changed.emplace(0, name);
+        out.module = std::make_unique<Module>(lower(fresh, true));
+        out.files = {{path_, std::move(text), {}}};
+        out.program = std::move(fresh);
+        return {"ready", {}, {}};
+    } catch (const Diagnostic& d) {
+        return {"compile", d.pos, d.code};
+    }
+}
+
 void LiveCode::schedule(const std::vector<ReloadPoint>& points, std::vector<std::vector<std::string>> texts) {
-    if (!linked_ || kind_ != SessionKind::Playback || points.size() != texts.size())
-        throw std::logic_error("LiveCode::schedule: expected a linked playback session");
+    if (kind_ != SessionKind::Playback || points.size() != texts.size())
+        throw std::logic_error("LiveCode::schedule: expected a playback session");
+    if (!linked_) {
+        // 단일 소스는 판마다 앞 판의 선언에 이어 준비한다. 원문의 해시는 부른 쪽이 교체 지점과 대조했다.
+        const Program* base = &declarations_;
+        std::vector<Candidate> pending(points.size());
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            const auto revision = static_cast<unsigned>(i + 2);
+            if (texts[i].size() != 1) throw std::logic_error("LiveCode::schedule: expected one source per revision");
+            const auto result = prepare_single(std::move(texts[i].front()), *base, pending[i]);
+            if (result.status != "ready") throw ReplayDiverged(rebuild_failure(revision, result.status, result.diagnostic));
+            if (modules::digest(pending[i].files) != points[i].identity)
+                throw ReplayDiverged(rebuild_failure(revision, "files"));
+            base = &pending[i].program;
+        }
+        points_ = points;
+        pending_ = std::move(pending);
+        next_ = 0;
+        return;
+    }
     const Program* base = &declarations_;
     const std::vector<Program> first = split(*first_);
     const std::vector<Program>* base_parts = &first;

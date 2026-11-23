@@ -164,15 +164,14 @@ constexpr std::string_view usage_text =
     "         saved entry and loaded modules again and applies their edited bodies as one revision (a changed\n"
     "         import graph, file order or declaration needs a restart). --schedule-path with --expect-replay pins\n"
     "         a reported order and, like replay --debug, keeps the files fixed\n"
-    "         --record retains the points of a live edit; replay --info identifies edited and interrupted sessions\n"
-    "         with local modules --record saves a version 2 recording of the loaded files: a run to the end (a\n"
+    "         --record saves a recording of the loaded files (version 2 with local modules): a run to the end (a\n"
     "         return or the original panic) replays like run --record; q, the end of debugger commands or a closed\n"
     "         editor channel saves an interrupted recording of the observed prefix and where it ended, which\n"
     "         replays up to that point;\n"
     "         an applied reload adds its stop, its sequence number and the hashes of every file of the new\n"
     "         revision; such a recording replays only with replay --sources-from\n"
     "         --keep-sources DIR stores the bytes of every file of revision 1 and of each file a reload changed\n"
-    "         as DIR/SHA256 for that replay (linked programs only)\n"
+    "         as DIR/SHA256 for that replay\n"
     "         --editor serves an editor instead: commands on descriptor 3, JSON events on descriptor 4\n"
     "         (an editor recording a linked program must accept linked source table 1 before anything is saved)\n";
 
@@ -243,7 +242,7 @@ struct Command {
     std::optional<salus::coop::SchedulePath> schedule_path;
     std::optional<std::string> input_file;
     std::optional<std::string> record;
-    // debug --record --keep-sources DIR: 연결한 프로그램의 판별 원문 저장소다(recording.hpp의 prepare_source_store).
+    // debug --record --keep-sources DIR: 판별 원문 저장소다(recording.hpp의 SourceStore, 단일 소스와 연결한 프로그램).
     std::optional<std::string> keep_sources;
     bool embed_input = false;
     bool fingerprint = false;
@@ -398,9 +397,6 @@ int compile(const std::string& path, const std::string& source, const Command& c
             return exit_usage;
         }
         auto options = command.options;
-        // 원문 저장소는 판을 바꿀 수 있는 연결 프로그램의 기록에만 쓴다. 단일 소스는 효과 전에 사용법 오류다.
-        if (command.keep_sources && files.size() == 1)
-            return usage_error("--keep-sources requires a program that imports local modules");
         if (command.record || playback) {
             std::optional<std::filesystem::path> keep, store;
             if (command.keep_sources) keep = *command.keep_sources;
@@ -659,11 +655,17 @@ int replay_command(int argc, char** argv) {
             std::cout << "}\n";
             return exit_ok;
         }
-        // 끝난 자리를 담지 않은 v2 중단 기록(이전 판이 썼다)은 이 판으로 다시 기록하면 재생할 수 있다고 알린다.
-        if (r.version() == 2 && r.interrupted && !r.end)
+        // 끝난 자리를 담지 않은 중단 기록(이전 판이 썼다. v1은 이 판부터 담는다)은 이 판으로 다시 기록하면 재생할 수 있다고 알린다.
+        if (r.interrupted && !r.end)
             throw salus::replay::RecordError(
                 "this interrupted recording was saved by an earlier salus and does not record where its session ended; "
                 "record the session again with this salus to replay it up to that point");
+        // 순번 없는 단일 소스(v1)의 여러 판 기록(이전 판이 썼다)도 다시 기록하라고 알린다. --sources-from과 상관없이 같은 문구이며
+        // 연결한 프로그램의 순번 없는 기록에 --sources-from을 준 경우와 같다. 연결한 프로그램의 문구는 이전 판 그대로다.
+        if (r.version() == 1 && !r.reloads.empty() && !r.sequenced)
+            throw salus::replay::RecordError(
+                "this recording does not number the stops of its reloads; record the session again with "
+                "this salus to replay it with --sources-from");
         // 여러 판 기록은 판별 원문 저장소(--sources-from)로만 재생한다. 순번 없는(이전 판이 쓴) 여러 판 기록·v1의 중단 기록과
         // 교체 지점 기록은 --sources-from이 없으면 이전 판과 같은 문구로, 있으면 그 이유를 말하며 소스·입력을 읽기 전에 거부한다.
         // 끝난 자리를 담은 중단 기록은 그 자리까지 재생한다(교체 지점이 있으면 --sources-from과 함께).
@@ -678,7 +680,7 @@ int replay_command(int argc, char** argv) {
             if (!r.revision_replayable())
                 throw salus::replay::RecordError(
                     r.interrupted && !ending ? "an interrupted recording cannot be replayed, even with --sources-from"
-                    : r.version() == 2 && !r.reloads.empty()
+                    : !r.reloads.empty()
                         ? "this recording does not number the stops of its reloads; record the session again with "
                           "this salus to replay it with --sources-from"
                         : "--sources-from requires a recording of a linked debug session that reloaded function bodies");
@@ -702,7 +704,7 @@ int replay_command(int argc, char** argv) {
         const auto path = source_file ? entry_file(*source_file) : r.source_path;
         if (sources_from) {
             const std::filesystem::path store(*sources_from);
-            const auto entry = salus::cli::revision_source(store, 1, 0, r.sources.front().digest, path);
+            const auto entry = salus::cli::revision_source(store, 1, 0, r.entry_digest(), path);
             return compile(path, entry, settings, argv[0], &r, false, &store);
         }
         const auto source = salus::cli::read_file(path);

@@ -2,6 +2,7 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 const vscode = require("vscode");
 const { readRecordingInfo } = require("./replay-profiles.cjs");
+const { replayDirectory, enterableDirectory } = require("./compiler.cjs");
 
 const recordFilter = { "Salus 실행 기록": ["salrec"] };
 
@@ -105,9 +106,10 @@ async function recordRun(target, runTask, supplied) {
 // 기록은 입력 파일을 묻거나 세션을 열기 전에 그 이유를 알리고 끝낸다. 판별 원문 저장소로 재생할 수 있는 여러 판 기록
 // ("sources")은 그 저장소 폴더를 고르게 한 뒤(입력 파일보다 먼저, 취소하면 아무것도 시작하지 않는다) 같은 디버거로
 // 연다(replay --sources-from DIR --debug --editor). 끝난 자리를 담은 중단 기록("ended", 여러 판이면 "endedSources")도 같은
-// 디버거로 그 자리까지 연다(여러 판이면 같은 저장소 폴더 선택). 끝난 자리는 어댑터가 처리계와 협상해 알린다. 끝난 자리를
-// 담지 않은 이전 판의 중단 기록("interrupted")과 재생할 수 없는 단일 소스 중단 기록("stopped")은 서로 다른 문구로 알리고
-// 열지 않는다.
+// 디버거로 그 자리까지 연다(여러 판이면 같은 저장소 폴더 선택). 끝난 자리는 어댑터가 처리계와 협상해 알린다. 단일 소스
+// 프로그램(v1)의 여러 판 기록과 중단 기록도 연결한 프로그램의 것과 같은 방식으로 연다. 끝난 자리를 담지 않은 이전 판의
+// 중단 기록("interrupted", 단일 소스 포함)과 순번을 담지 않은 이전 판의 단일 소스 여러 판 기록("unnumbered")은 서로 다른
+// 문구로 알리고 열지 않는다.
 async function replayRecording(target, supplied) {
   let { file, input, sourcesFrom } = supplied || {};
   if (!file) {
@@ -121,15 +123,19 @@ async function replayRecording(target, supplied) {
   try {
     // 먼저 크기가 유계인 요약을 묻고, 요약을 모르는 이전 CLI의 상세 응답은 모으지 않고 조각마다 판별한다. 출력 한도는
     // readRecordingInfo가 질의마다 정한다(교체 지점이 많은 기록도 판별한다). 시간 제한은 질의마다다.
+    // 질의 인수는 절대 경로다. 시작 소스의 디렉터리가 없어졌거나 들어갈 수 없으면 그 위의 들어갈 수 있는 디렉터리에서 묻는다
+    // (저장소 재생과 같은 규칙).
     ({ info, mode } = await readRecordingInfo(spawn, target.compiler, replayFile, {
-      cwd: target.cwd, timeout: 10000, windowsHide: true }));
+      cwd: enterableDirectory(target.cwd) || !target.source ? target.cwd : replayDirectory(target.source), timeout: 10000,
+      windowsHide: true }));
     if (!mode) throw new Error();
   } catch {
     throw new Error("기록을 열 수 없습니다. Salus 0.13 이상의 도구와 기록을 만든 사용자의 키, 파일 상태를 확인하세요.");
   }
   if (mode === "reloaded") throw new Error("핫 리로드 또는 중도 종료한 세션입니다. CLI의 replay --info에서 기록 지점을 확인하세요.");
-  if (mode === "stopped") throw new Error("단일 소스 프로그램의 디버그 세션을 끝나기 전에 멈춘 기록입니다. 멈출 때까지 관찰한 " +
-    "앞부분만 담겨 있어 재생할 수 없습니다. 끝까지 실행한 세션을 새 기록으로 저장하세요(CLI: replay --info).");
+  if (mode === "unnumbered") throw new Error("이전 판 Salus가 저장한 여러 판 기록이라 함수 본문을 적용한 정지의 순번을 담고 " +
+    "있지 않아 재생할 수 없습니다. Salus를 갱신한 뒤 keepSources를 지정해 같은 세션을 다시 기록하면 판별 원문 저장소로 " +
+    "재생할 수 있습니다(CLI: replay --info).");
   if (mode === "interrupted") throw new Error("이전 판 Salus가 저장한 중단 기록이라 세션이 멈춘 자리를 담고 있지 않아 재생할 " +
     "수 없습니다. Salus를 갱신한 뒤 같은 세션을 다시 기록하면 멈춘 자리까지 재생할 수 있습니다(CLI: replay --info).");
   const stored = mode === "sources" || mode === "endedSources";

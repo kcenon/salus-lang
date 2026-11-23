@@ -26,6 +26,8 @@ namespace salus::replay {
 // 않는다(replayable). 순번을 담은 여러 판 기록(sequenced)은 판별 원문 저장소로, 끝난 자리를 담은 중단 기록(end)은 그 자리까지 재생한다. 여러 판 기록 이전 판의 v2 판독기는 리로드 표지(16)를 거부하므로 여러 판 기록을 열지 않는다. 그 판독기도
 // 중단 표지(32)는 결과 없는 MIR 기록(4)에서 받으며, 두 표지를 모두 거부하는 것은 중단 기록을 처음 쓴 판보다 이전의 판독기다.
 // 빌드한 네이티브 실행 파일의 기록(native)도 같은 v1·v2 형식이며, 이전 판독기는 그 표지를 거부한다.
+// 단일 소스(v1)의 기록하는 디버그 세션도 b699fef 다음 판부터 같은 순번 표지(128, 교체 지점 92바이트)와 끝난 자리(결과 바이트 3)를
+// 담아 같은 방식으로 재생한다. 그 전의 판독기는 v1의 두 값을 거부한다.
 struct Recording {
     // 연결한 프로그램을 이루는 파일 하나다. 로더의 파일 번호(Position::file) 순서로 저장한다.
     // module은 모듈 뿌리에 대한 논리 이름(`import dose.rate;`의 dose.rate)이고 시작 소스(0번)에서는 비어 있다.
@@ -64,13 +66,14 @@ struct Recording {
     bool interrupted = false;
     bool replayable() const { return reloads.empty() && !interrupted; }
     // 교체 지점마다 리로드를 적용한 정지의 실행 순번(ReloadPoint::sequence)을 담은 여러 판 기록이다(표지 128). 이 판 이후의
-    // CLI가 쓰는 여러 판 기록(v2, MIR, 리로드 표지 16)은 늘 이 표지를 갖고, 그 밖의 기록에는 쓰지 않는다. 그래서 적용한
-    // 리로드가 없는 기록·v1·인터프리터·네이티브 기록의 바이트는 이전 판과 같다. 이전 판의 판독기는 표지 128을 모르므로
-    // 이 기록을 invalid or unsupported recording으로 거부한다. 이전 판이 쓴 순번 없는 여러 판 기록은 이 값이 거짓이다.
+    // CLI가 쓰는 여러 판 기록(MIR, 리로드 표지 16)은 늘 이 표지를 갖고, 그 밖의 기록에는 쓰지 않는다. v2는 3363f6b부터, 단일
+    // 소스 v1은 b699fef 다음 판부터다. 그래서 적용한 리로드가 없는 기록·인터프리터·네이티브 기록의 바이트는
+    // 이전 판과 같다. 이전 판의 판독기는 그 판의 표지 128을 모르므로 이 기록을 invalid or unsupported recording으로 거부한다.
+    // 이전 판이 쓴 순번 없는 여러 판 기록은 이 값이 거짓이다.
     bool sequenced = false;
-    // 중단 기록(v2)이 끝난 자리다(결과 바이트 3). 이 판 이후의 CLI가 쓰는 v2 중단 기록은 늘 담고, 그 자리까지 결정적으로
-    // 재생한다(ended_replayable). 이전 판의 판독기는 중단 기록의 결과 바이트가 0이 아니면 거부하므로 이 기록을 invalid or
-    // unsupported recording으로 열지 않는다. 이전 판이 쓴 중단 기록과 단일 소스(v1)의 중단 기록에는 없다.
+    // 중단 기록이 끝난 자리다(결과 바이트 3). 이 판 이후의 CLI가 쓰는 중단 기록(v2는 b699fef부터, 단일 소스 v1은 그다음
+    // 판부터)은 늘 담고, 그 자리까지 결정적으로 재생한다(ended_replayable). 이전 판의 판독기는 그 판의 결과 바이트 3을
+    // 거부하므로 이 기록을 invalid or unsupported recording으로 열지 않는다. 이전 판이 쓴 중단 기록에는 없다.
     std::optional<SessionEnd> end;
     // 끝난 자리까지 재생할 수 있는 중단 기록이다. 교체 지점이 있으면 순번 표지(128)도 있고 판별 원문 저장소로 재생한다.
     bool ended_replayable() const { return interrupted && end.has_value(); }
@@ -103,7 +106,8 @@ private:
     bool overflow_ = false;
 };
 
-// recording.version()에 맞는 평문 페이로드다. v1 기록은 이전 판과 같은 바이트를 만든다.
+// recording.version()에 맞는 평문 페이로드다. 리로드도 중단도 없는 v1 기록(run --record와 디버그 세션)은 이전 판과 같은
+// 바이트를 만든다. 리로드하거나 중단한 v1 디버그 기록은 b699fef 다음 판부터 순번 표지(128)·끝난 자리(결과 3)를 담으므로 다르다.
 std::string encode_recording(const Recording& recording);
 // version은 파일 머리(SALREC01 또는 SALREC02)가 정한다. 페이로드가 다른 판의 형식이면 거부한다.
 Recording decode_recording(std::string_view payload, unsigned version = 1);

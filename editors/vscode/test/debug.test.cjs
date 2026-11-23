@@ -2921,14 +2921,14 @@ test("recordings with many reload points are classified through the real --info 
     assert.equal(brief.stdout, JSON.stringify({ ...head, reloadCount: count,
       ...(sourcesFrom === undefined ? {} : { sourcesFrom }) }) + "\n");
     assert.ok(Buffer.byteLength(brief.stdout) <= SUMMARY_MAX_BYTES, brief.stdout);
-    assert.equal(rest.sourcesFrom, version === 2 ? true : undefined, brief.stdout);
-    // 끝까지 실행한 v2 여러 판 기록은 판별 원문 저장소로 연다("sources"). 단일 소스(v1)의 교체 지점 기록은 열지 않는다.
-    const mode = version === 2 ? "sources" : "reloaded";
+    assert.equal(rest.sourcesFrom, true, brief.stdout);
+    // 끝까지 실행한 여러 판 기록은 판별 원문 저장소로 연다("sources"). 0.36.0과 함께 나온 CLI부터 단일 소스(v1)도 같다.
+    const mode = "sources";
     assert.deepEqual(await readRecordingInfo(spawn, binary, record, options),
       { info: { ...rest, reloadCount: count }, level: "summary", mode }, `${version}`);
     const calls = [];
     const counted = (file, args, opts) => { calls.push(args); return spawn(file, args, opts); };
-    if (version === 2 && baseline) {
+    if (baseline) {
       await assert.rejects(readRecordingInfo(counted, parent, record, options),
         error => error.code === 2 && error.stderr === "salus: invalid or unsupported recording\n");
     } else {
@@ -3211,25 +3211,6 @@ test("revisions recorded before the first go and twice at one stop are announced
   assert.equal(replay.stdout, "10\n100\n4\n200\n");
 });
 
-// CLI가 사용법 오류로 거부하는 판별 원문 저장소 조합(로컬 모듈이 없는 프로그램)은 기존 시작 실패 경로로 알리고, 디버그
-// 터미널에는 CLI의 진단이 그대로 남는다. 기록 파일과 저장소 디렉터리는 만들지 않는다.
-test("keepSources for a program without local modules fails the launch with the CLI's own usage diagnostic", async t => {
-  const state = freshState(t);
-  const c = new Client(t, ["module solo;", "fn main() {", "    io::println(1);", "}"], { state, input: "" });
-  const record = path.join(state, "solo.salrec"), kept = path.join(state, "kept");
-  await c.request("initialize", { adapterID: "salus", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path" });
-  const launch = c.raw("launch", { program: c.program, recordFile: record, keepSources: kept });
-  await c.event("initialized");
-  await c.request("configurationDone");
-  const answer = await launch;
-  assert.deepEqual([answer.success, answer.message], [false, "기록하는 디버그 세션을 시작하지 못했습니다. 기록 파일이 이미 있거나 " +
-    "그 디렉터리·암호화 키에 쓸 수 없는지, 입력 파일을 읽을 수 있는지, 판별 원문 저장소(keepSources) 디렉터리를 쓸 수 있는지와 " +
-    "로컬 모듈을 가져온 프로그램인지 디버그 터미널의 salus 메시지를 확인하세요. 기록은 저장하지 않았습니다."]);
-  await c.event("terminated");
-  assert.ok(c.stderr.startsWith("salus: --keep-sources requires a program that imports local modules\n"), c.stderr);
-  assert.deepEqual([fs.existsSync(record), fs.existsSync(kept)], [false, false]);
-});
-
 // keepSources 없는 기록 구성의 시작 실패는 0.33.0과 같은 문구다. 이미 있는 기록 파일을 목적지로 주어 두 판의 어댑터를 같은
 // CLI로 나란히 시작한다.
 test("a recording launch without keepSources keeps the 0.33.0 failure wording", async t => {
@@ -3286,14 +3267,7 @@ test("a FIFO or device file as the program fails the launch at once without star
   const cases = [[fifo, { program: fifo.program }], [locked, { program: locked.program }],
     [new Client(t, ["module solo;", "fn main() {}"], {}), { program: "/dev/null" }],
     [new Client(t, ["module solo;", "fn main() {}"], {}), { program: "/dev/tty" }]];
-  // 여러 판 기록의 재생 구성에서도 읽기 권한이 없는 시작 FIFO는 같은 문구다(CLI는 시작 소스를 저장소에서 읽을 수 있다).
-  const state = freshState(t);
-  const { record, kept } = await recordUsageRevisions(t, state);
-  const replay = new Client(t, null, { files: twinTree(), entry: "app.sal", state });
-  fs.rmSync(replay.program);
-  execFileSync("mkfifo", [replay.program]);
-  fs.chmodSync(replay.program, 0);
-  cases.push([replay, { program: replay.program, replayFile: record, sourcesFrom: kept }]);
+  // 판별 원문 저장소로 재생하는 구성(replayFile·sourcesFrom)에는 이 검사를 하지 않는다(0.36.0, 아래 시험).
   for (const [c, config] of cases) {
     const { answer, waited } = await refusedLaunch(c, config);
     assert.ok(waited < 1000, `launch waited ${waited} ms on ${config.program}`);
@@ -4002,4 +3976,509 @@ test("the real CLI summaries of recordings that ended before the start open for 
   const forged = { ...recordInfo((await recordBeforeStart(t, state, () => [], false)).record, state,
     ["--debug-sources", "1", "--summary"]), input: "external" };
   assert.equal(summaryMode(forged), undefined);
+});
+
+// ----- 단일 소스 프로그램의 여러 판·중단 기록 재생(0.36.0) ------------------------------------------------------------------
+// 단일 소스 프로그램(v1)의 기록하는 세션도 keepSources로 판별 원문을 저장하고, 실행 기록 재생은 그 여러 판 기록과 끝난 자리를
+// 담은 중단 기록을 연결한 프로그램과 같은 방식으로 연다. 처리계는 소스 목록 없이 revisions 1·ends 1로 협상한다.
+const SOLO = ["module solo;", "fn step(n: i32) -> i32 {", "    let k: i32 = n + 1;", "    k", "}", "fn main() {",
+  "    var i: i32 = 0;", "    var total: i32 = 0;", "    while i < 3 {", "        total = total + step(i);", "        i = i + 1;",
+  "    }", "    io::println(total);", "}"];
+const ASK = ["module ask;", "fn step(n: i32) -> i32 {", "    let k: i32 = n + 1;", "    k", "}", "fn main() {",
+  "    let line = io::read_line();", "    var i: i32 = 0;", "    var total: i32 = text::byte_len(line);", "    while i < 3 {",
+  "        total = total + step(i);", "        i = i + 1;", "    }", "    io::println(total);", "}"];
+const SINGLE_BASELINE = process.env.SALUS_BASELINE_SINGLE_SOURCE_REPLAY_COMPILER;
+const SINGLE_PARENT_EXTENSION = "b699fef";
+const RECORDED_BREAKPOINT_TEXT = "기록한 리비전의 원문입니다. 중단점은 저장된 원본 파일에 설정하세요.";
+
+// SOLO를 어댑터의 기록하는 세션(recordFile·keepSources)으로 기록한다. 두 번째 반복의 10행 정지에서 step 본문을 바꾼다.
+async function recordSoloRevision(t, state) {
+  const c = new Client(t, SOLO, { state, input: "" });
+  const record = path.join(state, "solo.salrec"), kept = path.join(state, "solo kept");
+  const first = fs.readFileSync(c.program);
+  const edited = Buffer.from(first.toString("utf8").replace("n + 1", "n * 10"));
+  await c.start([10], false, true, { recordFile: record, keepSources: kept });
+  await c.event("stopped");
+  await c.request("continue", { threadId: 1 });
+  await c.event("stopped");
+  fs.writeFileSync(c.program, edited);
+  assert.deepEqual(await c.request("salus/reload"), { status: "applied", revision: 2 });
+  await c.request("setBreakpoints", { source: { path: c.program }, breakpoints: [] });
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  await closed(c.child);
+  assert.equal(c.stdout, "31\n");
+  return { record, kept, first, edited };
+}
+
+test("keepSources records a single-file session whose replay from the store shows each recorded revision read-only", async t => {
+  const state = freshState(t);
+  const { record, kept, first, edited } = await recordSoloRevision(t, state);
+  assert.deepEqual(fs.readdirSync(kept).sort(), [sha256(first), sha256(edited)].sort());
+  // 실제 CLI의 요약·상세 응답이 모두 "sources"다.
+  const summary = recordInfo(record, state, ["--debug-sources", "1", "--summary"]);
+  assert.deepEqual(summary, { version: 1, engine: "mir", input: "empty", events: 0, replayable: false, interrupted: false,
+    reloadCount: 1, sourcesFrom: true });
+  assert.equal(summaryMode(summary), "sources");
+  for (const extra of [[], ["--debug-sources", "1"]])
+    assert.equal(recordingMode(recordInfo(record, state, extra), extra.length > 0), "sources");
+  assert.equal((await readRecordingInfo(spawn, binary, record, { env: { ...process.env, XDG_STATE_HOME: state },
+    timeout: 10000 })).mode, "sources");
+  // 다른 위치의 같은 판 1 원문으로 재생한다. 판 1은 그 디스크 바이트, 판 2는 저장소의 원문이다.
+  const replay = new Client(t, SOLO, { state, input: "" });
+  const name = path.basename(replay.program);
+  await replay.start([3], false, true, { replayFile: record, sourcesFrom: kept });
+  assert.equal((await replay.event("stopped")).body.reason, "breakpoint");
+  const [entry] = await replay.stack();
+  assert.deepEqual([entry.source, entry.line], [{ name, path: replay.program }, 3]);
+  await replay.request("continue", { threadId: 1 });
+  assert.equal((await replay.event("stopped")).body.reason, "breakpoint");
+  assert.deepEqual(lines(replay, "기록한 함수 본문").map(body => [body.output, body.category]),
+    [[`기록한 함수 본문을 ${name} 10행 9열(작업 1)에서 적용했습니다. 리비전 2\n`, "console"]]);
+  const stack = await replay.stack();
+  assert.deepEqual(stack.map(frame => [frame.name, frame.source.name, frame.source.sourceReference, frame.line]),
+    [["step", `${name} (기록한 리비전 2)`, 2, 3], ["main", name, undefined, 10]]);
+  assert.equal((await replay.request("source", { source: stack[0].source, sourceReference: 2 })).content,
+    edited.toString("utf8"));
+  const refused = await replay.request("setBreakpoints", { source: stack[0].source, breakpoints: [{ line: 3 }] });
+  assert.deepEqual(refused.breakpoints.map(b => [b.verified, b.message]), [[false, RECORDED_BREAKPOINT_TEXT]]);
+  assert.equal((await replay.raw("salus/reload")).success, false);
+  // 디스크가 판 2의 바이트가 되면 판 2의 프레임은 원래 경로로, 판 1의 프레임은 그 판의 원문 참조로 연다.
+  fs.writeFileSync(replay.program, edited);
+  const swapped = await replay.stack();
+  assert.deepEqual(swapped.map(frame => [frame.source.name, frame.source.sourceReference]),
+    [[name, undefined], [`${name} (기록한 리비전 1)`, 1]]);
+  assert.equal((await replay.request("source", { source: swapped[1].source, sourceReference: 1 })).content,
+    first.toString("utf8"));
+  await replay.request("setBreakpoints", { source: { path: replay.program }, breakpoints: [] });
+  await replay.request("continue", { threadId: 1 });
+  await replay.event("terminated");
+  await closed(replay.child);
+  assert.deepEqual([replay.stdout, replay.child.exitCode], ["31\n", 0]);
+  // 판 1의 원문이 디스크에도 저장소에도 없으면 처리계가 ready 전에 거부해 시작하지 못한다.
+  const moved = new Client(t, [...SOLO, "// moved"], { state, input: "" });
+  const empty = fs.mkdtempSync(path.join(state, "empty "));
+  await moved.request("initialize", { adapterID: "salus", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path" });
+  const launch = moved.raw("launch", { program: moved.program, replayFile: record, sourcesFrom: empty });
+  await moved.event("initialized");
+  await moved.request("configurationDone");
+  assert.equal((await launch).success, false);
+  assert.match(moved.stderr, /replay source for revision 1, file 0 is neither at its path nor in the --sources-from directory/);
+  assert.equal(moved.stdout, "");
+});
+
+// 실제 CLI가 쓴 단일 소스 중단 기록의 요약을 입력 방식(empty·embedded·external)과 끝난 자리 종류(start·site·panic·data·input)
+// 마다 판정기에 넣는다. 모두 "ended"(여러 판이면 "endedSources")이고, 0.35.0 확장은 같은 요약을 "stopped"·"reloaded"로 보고
+// 열지 않는다.
+test("the real CLI summaries of single-file interrupted recordings open for every input mode and kind of end", async t => {
+  const state = freshState(t);
+  const env = { ...process.env, XDG_STATE_HOME: state };
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "salus single ends "));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const write = (name, text) => { const file = path.join(directory, name); fs.writeFileSync(file, text); return file; };
+  const solo = write("solo.sal", SOLO.join("\n") + "\n"), ask = write("ask.sal", ASK.join("\n") + "\n");
+  const boom = write("boom.sal", "module boom;\nfn ratio(n: i32) -> i32 {\n    100 / n\n}\nfn main() {\n" +
+    "    io::println(ratio(4));\n    io::println(ratio(0));\n}\n");
+  const race = write("race.sal", "module race;\nfn increment(cell: AtomicI32) {\n    let previous = cell.load();\n" +
+    "    cell.store(previous + 1);\n}\nasync fn update(cell: AtomicI32) {\n    increment(cell);\n}\n" +
+    "export async fn main() -> i32 {\n    let cell = AtomicI32::new(0);\n    task::scope(async |s| {\n" +
+    "        s.spawn(update(cell));\n        s.spawn(update(cell));\n    }).await;\n    io::println(cell.load());\n    cell.load()\n}\n");
+  const input = write("input.txt", "synthetic-long\nunused tail");
+  const cases = [
+    ["start", "empty", solo, [], "q\n"], ["start", "embedded", ask, ["--embed-input", "--input", input], "q\n"],
+    ["site", "empty", solo, [], "b 10\nc\nq\n"], ["site", "external", ask, ["--input", input], "b 11\nc\nq\n"],
+    ["site", "embedded", ask, ["--embed-input", "--input", input], "b 11\nc\nq\n"],
+    ["panic", "empty", boom, [], "panic on\nc\nq\n"], ["data", "empty", race, ["--schedule", "sender-first"], "b 3\nc\nwatch cell\nc\nq\n"]];
+  const parent = extensionAt(t, SINGLE_PARENT_EXTENSION);
+  let serial = 0;
+  const check = async (record, kind, mode, label) => {
+    const summary = recordInfo(record, state, ["--debug-sources", "1", "--summary"]);
+    assert.equal(summary.end.kind, kind, label);
+    assert.equal(summaryMode(summary), mode, label);
+    for (const extra of [[], ["--debug-sources", "1"]])
+      assert.equal(recordingMode(recordInfo(record, state, extra), extra.length > 0), mode, label);
+    assert.equal((await readRecordingInfo(spawn, binary, record, { env, timeout: 10000 })).mode, mode, label);
+    if (parent) assert.ok(["stopped", "reloaded"].includes(parent["replay-profiles"].summaryMode(summary)), label);
+    return summary;
+  };
+  for (const [kind, mode, program, args, commands] of cases) {
+    const label = `${kind} ${mode}`;
+    const record = path.join(directory, `${++serial}.salrec`);
+    const session = spawnSync(binary, ["debug", "--record", record, ...args, program], { input: commands, env, encoding: "utf8" });
+    assert.equal(session.status, 0, label + ": " + session.stderr);
+    assert.equal((await check(record, kind, "ended", label)).input, mode, label);
+  }
+  // 입력을 기다리던 자리의 끝은 기록하는 편집기 세션의 중지(FD 3 EOF)로 만든다.
+  const waiting = new Client(t, ASK, { state, input: null });
+  const record = path.join(state, "waiting.salrec");
+  await waiting.start([], false, true, { recordFile: record });
+  await new Promise(resolve => setTimeout(resolve, 200));
+  await waiting.request("disconnect", { terminateDebuggee: true });
+  await waiting.event("terminated");
+  await closed(waiting.child);
+  assert.equal(waiting.child.exitCode, 0, waiting.stderr);
+  await check(record, "input", "ended", "input");
+  // 여러 판 중단 기록(리로드 뒤 q)은 "endedSources"다.
+  const revised = path.join(directory, "revised.salrec");
+  const original = fs.readFileSync(solo, "utf8");
+  const live = spawn(binary, ["debug", "--record", revised, "--keep-sources", path.join(directory, "kept"), solo],
+    { env, stdio: ["pipe", "pipe", "pipe"] });
+  let transcript = "";
+  live.stderr.setEncoding("utf8").on("data", text => { transcript += text; });
+  const prompts = async count => { while ((transcript.match(/\(salus\) /g) || []).length < count) await new Promise(r => setTimeout(r, 10)); };
+  await prompts(1);
+  live.stdin.write("b 10\nc\nc\n");
+  await prompts(4);
+  fs.writeFileSync(solo, original.replace("n + 1", "n * 10"));
+  live.stdin.end("reload\nq\n");
+  await closed(live);
+  assert.match(transcript, /\(revision 2\)/);
+  await check(revised, "site", "endedSources", "revised");
+});
+
+// 기록의 끝난 자리에서 어댑터는 중단점과 상관없이 멈추고(정지 사유 "기록의 끝"), 계속·단계 실행을 거부한다. 협상하지 않은
+// 0.35.0 어댑터도 처리계가 그 정지의 go에서 끝내므로 기록에 없는 실행을 보이지 않는다.
+test("a single-file interrupted recording replays up to its end in this adapter and stops there in the 0.35.0 adapter", async t => {
+  const state = freshState(t);
+  const c = new Client(t, SOLO, { state, input: "" });
+  const record = path.join(state, "stopped.salrec");
+  await c.start([10], false, true, { recordFile: record });
+  await c.event("stopped");
+  await c.request("continue", { threadId: 1 });
+  await c.event("stopped");
+  await c.request("disconnect", { terminateDebuggee: true });
+  await c.event("terminated");
+  await closed(c.child);
+  assert.equal(c.child.exitCode, 0, c.stderr);
+  const end = recordInfo(record, state).end;
+  assert.deepEqual([end.kind, end.source, end.line, end.column], ["site", 0, 10, 9]);
+  const replay = new Client(t, SOLO, { state, input: "" });
+  const name = path.basename(replay.program);
+  await replay.start([], false, true, { replayFile: record });
+  const stopped = (await replay.event("stopped")).body;
+  assert.deepEqual([stopped.reason, stopped.description], ["end", "기록의 끝"]);
+  assert.ok(said(replay, new RegExp(`기록한 세션은 이 자리\\(${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} 10행 9열\\(작업 1\\)\\)에서 끝났습니다`)));
+  const [frame] = await replay.stack();
+  assert.deepEqual([frame.name, frame.source.path, frame.line], ["main", replay.program, 10]);
+  const step = await replay.raw("next", { threadId: 1 });
+  assert.equal(step.success, false);
+  assert.match(step.message, /기록한 세션이 이 자리에서 끝났습니다/);
+  await replay.request("disconnect", { terminateDebuggee: true });
+  await replay.event("terminated");
+  await closed(replay.child);
+  assert.equal(replay.stdout, "");
+  const parent = extensionAt(t, SINGLE_PARENT_EXTENSION);
+  if (!parent) return t.skip("the parent extension needs the repository history");
+  // 0.35.0 어댑터는 ends 1을 보내지 않는다. 처음 정지(stopOnEntry)에서 계속하면 처리계가 끝난 정지의 go에서 한 줄과 0으로 끝낸다.
+  const old = new Client(t, SOLO, { state, input: "", Session: parent["debug-adapter"].SalusDebugSession });
+  await old.start([], true, true, { replayFile: record });
+  await old.event("stopped");
+  await old.request("continue", { threadId: 1 });
+  await old.event("terminated");
+  await closed(old.child);
+  assert.deepEqual([old.stdout, old.child.exitCode], ["", 0]);
+  assert.match(old.stderr, /salus: reached the end of the interrupted recording: the session stopped at .*:10:9 \(task 1\)\n$/);
+});
+
+// 조합: 이 판의 확장과 직전 판 CLI(SALUS_BASELINE_SINGLE_SOURCE_REPLAY_COMPILER), 0.35.0 확장과 이 판의 CLI. 어느 조합도
+// 기록에 없는 실행이나 다른 판의 원문을 보이지 않는다.
+test("single-file revision replays end safely in both combinations with the previous extension and CLI", async t => {
+  const state = freshState(t);
+  const { record, kept } = await recordSoloRevision(t, state);
+  const summary = recordInfo(record, state, ["--debug-sources", "1", "--summary"]);
+  const parent = extensionAt(t, SINGLE_PARENT_EXTENSION);
+  if (parent) {
+    // 0.35.0 확장: 실행 기록 재생 명령은 "reloaded"로 알리고 열지 않는다. 손으로 쓴 sourcesFrom 구성은 그 어댑터가 판을
+    // 알리는 연결 ready만 받으므로 시작하지 않는다(go를 보내지 않는다).
+    assert.equal(parent["replay-profiles"].summaryMode(summary), "reloaded");
+    const old = new Client(t, SOLO, { state, input: "", Session: parent["debug-adapter"].SalusDebugSession,
+      argv: config => parent.recordings.replayArgs(config, true) });
+    await old.request("initialize", { adapterID: "salus", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path" });
+    const launch = old.raw("launch", { program: old.program, replayFile: record, sourcesFrom: kept });
+    await old.event("initialized");
+    await old.request("configurationDone");
+    const answer = await launch;
+    assert.equal(answer.success, false);
+    assert.match(answer.message, /여러 판 실행 기록의 편집기 재생을 지원하지 않습니다/);
+    await old.event("terminated");
+    await closed(old.child);
+    assert.equal(old.stdout, "");
+  }
+  if (!SINGLE_BASELINE) return t.skip("SALUS_BASELINE_SINGLE_SOURCE_REPLAY_COMPILER is not set");
+  // 이 판의 확장 + 직전 판 CLI: 새 단일 소스 기록은 그 CLI가 메타데이터부터 거부해 열지 않는다. 손으로 쓴 구성도 ready 전에
+  // 끝나 시작하지 못한다. keepSources는 그 CLI의 사용법 오류로 시작하지 못하고 아무것도 만들지 않는다.
+  await assert.rejects(readRecordingInfo(spawn, SINGLE_BASELINE, record, { env: { ...process.env, XDG_STATE_HOME: state },
+    timeout: 10000 }), error => error.code === 2 && error.stderr === "salus: invalid or unsupported recording\n");
+  const replay = new Client(t, SOLO, { state, input: "", binary: SINGLE_BASELINE });
+  await replay.request("initialize", { adapterID: "salus", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path" });
+  const launch = replay.raw("launch", { program: replay.program, replayFile: record, sourcesFrom: kept });
+  await replay.event("initialized");
+  await replay.request("configurationDone");
+  assert.equal((await launch).success, false);
+  assert.equal(replay.stdout, "");
+  const fresh = new Client(t, SOLO, { state, input: "", binary: SINGLE_BASELINE });
+  const target = path.join(state, "never.salrec"), store = path.join(state, "never kept");
+  await fresh.request("initialize", { adapterID: "salus", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path" });
+  const started = fresh.raw("launch", { program: fresh.program, recordFile: target, keepSources: store });
+  await fresh.event("initialized");
+  await fresh.request("configurationDone");
+  const answer = await started;
+  assert.equal(answer.success, false);
+  assert.match(answer.message, /로컬 모듈이 없는 프로그램이면 그 저장소를 지원하는 Salus인지/);
+  await fresh.event("terminated");
+  assert.ok(fresh.stderr.startsWith("salus: --keep-sources requires a program that imports local modules\n"), fresh.stderr);
+  assert.deepEqual([fs.existsSync(target), fs.existsSync(store)], [false, false]);
+});
+
+// 판별 원문 저장소로 재생하는 구성은 시작 파일의 종류를 어댑터가 거르지 않고 처리계에 맡긴다(처리계는 그 경로를 기다리지
+// 않고 읽고 저장소의 원문을 쓴다). 원래 경로가 FIFO·권한 없는 FIFO·디렉터리·없는 경로·읽기 권한 없는 파일·링크 고리여도
+// 단일 소스와 연결한 프로그램 모두 재생하며, 그 경로의 프레임은 기록한 판의 읽기 전용 원문으로 연다. 저장소 없는 단일 소스
+// 재생은 이전 검사 그대로다(FIFO는 시작하지 않고, 그 밖의 경로는 처리계의 진단으로 시작 실패).
+const SPECIAL_PATHS = {
+  fifo: file => execFileSync("mkfifo", [file]),
+  "locked fifo": file => { execFileSync("mkfifo", [file]); fs.chmodSync(file, 0); },
+  directory: file => fs.mkdirSync(file),
+  missing: () => {},
+  unreadable: file => { fs.writeFileSync(file, "module locked;\n"); fs.chmodSync(file, 0); },
+  loop: file => fs.symlinkSync(path.basename(file), file)
+};
+const readsAnyway = () => { // 권한 비트를 우회하는 계정이면 권한 없는 경로의 전제가 성립하지 않는다.
+  const probe = path.join(os.tmpdir(), "salus probe " + process.pid);
+  fs.writeFileSync(probe, "x"); fs.chmodSync(probe, 0);
+  try { fs.closeSync(fs.openSync(probe, "r")); return true; } catch { return false; } finally { fs.rmSync(probe, { force: true }); }
+};
+
+test("a replay from a source store leaves a special or missing start file to the CLI and shows the recorded text", async t => {
+  const state = freshState(t);
+  const privileged = readsAnyway();
+  const solo = await recordSoloRevision(t, state);
+  const linked = await recordUsageRevisions(t, state);
+  for (const [kind, make] of Object.entries(SPECIAL_PATHS)) {
+    if (privileged && (kind === "unreadable" || kind === "locked fifo")) continue;
+    // 단일 소스: 두 판 모두 저장소에서 온다. 끝까지 재생하고 두 판의 프레임이 원문 참조다.
+    const single = new Client(t, SOLO, { state, input: "" });
+    fs.rmSync(single.program);
+    make(single.program);
+    const asked = Date.now();
+    await single.start([3], false, true, { replayFile: solo.record, sourcesFrom: solo.kept });
+    assert.ok(Date.now() - asked < 3000, kind);
+    await single.event("stopped");
+    const [first] = await single.stack();
+    assert.deepEqual([first.source.sourceReference, first.source.name], [1, `${path.basename(single.program)} (기록한 리비전 1)`],
+      kind);
+    assert.equal((await single.request("source", { source: first.source, sourceReference: 1 })).content,
+      solo.first.toString("utf8"), kind);
+    await single.request("setBreakpoints", { source: { path: single.program }, breakpoints: [] });
+    await single.request("continue", { threadId: 1 });
+    await single.event("terminated");
+    await closed(single.child);
+    assert.deepEqual([single.stdout, single.child.exitCode], ["31\n", 0], kind + ": " + single.stderr);
+    // 연결한 프로그램: 시작 소스(app.sal)만 바꾼다. 처리계가 판 1의 app.sal을 저장소에서 읽고 어댑터는 text로 받는다.
+    const c = new Client(t, null, { files: twinTree(), entry: "app.sal", state, input: "" });
+    fs.rmSync(c.program);
+    make(c.program);
+    await startLinked(c, {}, { replayFile: linked.record, sourcesFrom: linked.kept });
+    await c.event("terminated");
+    await closed(c.child);
+    assert.deepEqual([c.stdout, c.child.exitCode], ["2\n2\n20\n200\n", 0], kind + ": " + c.stderr);
+  }
+});
+
+test("a single-file replay without a source store keeps the start file checks and reports each open failure", async t => {
+  const state = freshState(t);
+  const recorder = new Client(t, SOLO, { state, input: "" });
+  const record = path.join(state, "stopped.salrec");
+  await recorder.start([10], false, true, { recordFile: record });
+  await recorder.event("stopped");
+  await recorder.request("disconnect", { terminateDebuggee: true });
+  await recorder.event("terminated");
+  await closed(recorder.child);
+  const privileged = readsAnyway();
+  for (const [kind, make] of Object.entries(SPECIAL_PATHS)) {
+    if (privileged && (kind === "unreadable" || kind === "locked fifo")) continue;
+    const c = new Client(t, SOLO, { state, input: "" });
+    fs.rmSync(c.program);
+    make(c.program);
+    const asked = Date.now();
+    const { answer } = await refusedLaunch(c, { program: c.program, replayFile: record });
+    assert.ok(Date.now() - asked < 3000, kind);
+    assert.equal(answer.success, false, kind);
+    if (kind === "fifo" || kind === "locked fifo") {
+      assert.deepEqual([answer.message, c.child], [NOT_REGULAR, undefined], kind);
+    } else {
+      assert.ok(c.child, kind);
+      await closed(c.child);
+      assert.equal(c.child.exitCode, 2, kind);
+      assert.equal(c.stderr, "salus: cannot read recorded source; use --source FILE\n", kind);
+    }
+  }
+});
+
+// 저장소 없는 재생도 ready의 hash와 같은 판 1의 원문을 보관한다. 끝난 자리에서 디스크 파일을 덮어쓰면 그 프레임은 바뀐
+// 파일이 아니라 보관한 원문의 읽기 전용 참조(디버그 시작 시점)로 열린다. 연결한 프로그램도 같다.
+test("after the disk changes at the end of an interrupted recording the stack opens the replayed text, not the new file", async t => {
+  const state = freshState(t);
+  const recorder = new Client(t, SOLO, { state, input: "" });
+  const record = path.join(state, "stopped.salrec");
+  await recorder.start([10], false, true, { recordFile: record });
+  await recorder.event("stopped");
+  await recorder.request("disconnect", { terminateDebuggee: true });
+  await recorder.event("terminated");
+  await closed(recorder.child);
+  const replay = new Client(t, SOLO, { state, input: "" });
+  const name = path.basename(replay.program);
+  const original = fs.readFileSync(replay.program, "utf8");
+  await replay.start([], false, true, { replayFile: record });
+  assert.equal((await replay.event("stopped")).body.reason, "end");
+  const [before] = await replay.stack();
+  assert.deepEqual([before.source.path, before.source.sourceReference], [replay.program, undefined]);
+  fs.writeFileSync(replay.program, "// 다른 파일\n");
+  const [after] = await replay.stack();
+  assert.deepEqual([after.source.name, after.source.sourceReference, after.line], [`${name} (디버그 시작 시점)`, 1, 10]);
+  assert.equal((await replay.request("source", { source: after.source, sourceReference: 1 })).content, original);
+  const refused = await replay.request("setBreakpoints", { source: after.source, breakpoints: [{ line: 3 }] });
+  assert.equal(refused.breakpoints[0].verified, false);
+  // 같은 크기의 같은 바이트로 되돌리면 다시 원래 경로다.
+  fs.writeFileSync(replay.program, original);
+  assert.equal((await replay.stack())[0].source.sourceReference, undefined);
+  await replay.request("disconnect", { terminateDebuggee: true });
+  await replay.event("terminated");
+  // 연결한 프로그램의 리로드 없는 중단 기록도 같다.
+  const linkedRecorder = new Client(t, null, { files: twinTree(), entry: "app.sal", state, input: "" });
+  const linkedRecord = path.join(state, "linked stopped.salrec");
+  await startLinked(linkedRecorder, { "ward/left.sal": [{ line: 5 }] }, { recordFile: linkedRecord });
+  await linkedRecorder.event("stopped");
+  await linkedRecorder.request("disconnect", { terminateDebuggee: true });
+  await linkedRecorder.event("terminated");
+  await closed(linkedRecorder.child);
+  const c = new Client(t, null, { files: twinTree(), entry: "app.sal", state, input: "" });
+  const left = path.join(c.directory, "ward/left.sal");
+  await startLinked(c, {}, { replayFile: linkedRecord });
+  assert.equal((await c.event("stopped")).body.reason, "end");
+  assert.deepEqual((await c.stack()).map(f => [f.source.path, f.source.sourceReference]),
+    [[left, undefined], [c.program, undefined]]);
+  fs.writeFileSync(left, "// 다른 파일\n");
+  const [moved] = await c.stack();
+  assert.deepEqual([moved.source.name, typeof moved.source.sourceReference], ["left.sal (디버그 시작 시점)", "number"]);
+  assert.equal((await c.request("source", { source: moved.source, sourceReference: moved.source.sourceReference })).content,
+    twinModule("left"));
+  await c.request("disconnect", { terminateDebuggee: true });
+  await c.event("terminated");
+});
+
+// 디버그 콘솔의 판 적용·끝난 자리 알림은 파일 이름에 LF가 있어도 한 줄이다.
+test("console notices of a recorded revision and of the end stay on one line for a file name with a line break", async t => {
+  const state = freshState(t);
+  const { record, kept } = await recordSoloRevision(t, state);
+  const replay = new Client(t, SOLO, { state, input: "" });
+  const broken = path.join(replay.directory, "two\nlines.sal");
+  fs.renameSync(replay.program, broken);
+  replay.program = broken;
+  await replay.start([3], false, true, { replayFile: record, sourcesFrom: kept });
+  await replay.event("stopped");
+  await replay.request("continue", { threadId: 1 });
+  await replay.event("stopped");
+  const [notice] = lines(replay, "기록한 함수 본문");
+  assert.equal(notice.output, "기록한 함수 본문을 two lines.sal 10행 9열(작업 1)에서 적용했습니다. 리비전 2\n");
+  await replay.request("setBreakpoints", { source: { path: replay.program }, breakpoints: [] });
+  await replay.request("continue", { threadId: 1 });
+  await replay.event("terminated");
+});
+
+// 출시한 처리계가 보낸 ready 형식마다(139923a: lines, 03ef4fa: +breakpointRules, a6d8cea·f3c0e3f(0.13, 실행 기록 도입):
+// +panicBreakpoints, 1b8ce43: +hotReload·revision·hash, 75c7080 이후: +dataBreakpoints) 일반 디버깅과 완주 기록 재생을 대역
+// 처리계로 열어 b699fef 어댑터와 결과(시작 성공, 정지, 프레임의 경로·줄, 종료)가 같은지 본다. hash를 알리는 형식은 실제
+// 처리계와 같이 그 파일의 해시를 보낸다. 이 판이 더한 조건(재생의 판 1 보관)은 hash를 알린 처리계에만 적용한다. 출시한 적이
+// 없는 필드 조합(잘못된 해시, hotReload 없이 hash만, hotReload:true인 재생 등)과의 호환은 주장하지 않는다(그런 ready는 이
+// 어댑터가 형식 밖으로 거부할 수 있다).
+test("ready events of the released CLI formats open general and finished replay sessions like the b699fef adapter", async t => {
+  const parent = extensionAt(t, SINGLE_PARENT_EXTENSION);
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "salus ready formats "));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const script = path.join(directory, "bridge.cjs");
+  fs.writeFileSync(script, `
+const fs = require("node:fs");
+const send = event => fs.writeSync(4, JSON.stringify(event) + "\\n");
+send(JSON.parse(fs.readFileSync(process.argv[2], "utf8")));
+const sites = [{event: "site", task: 1, frame: 1, depth: 1, line: 2, column: 5, lineEntry: true}];
+let buffer = "";
+fs.createReadStream(null, {fd: 3, encoding: "utf8"}).on("data", text => {
+  buffer += text;
+  for (let end; (end = buffer.indexOf("\\n")) >= 0; buffer = buffer.slice(end + 1)) {
+    const line = buffer.slice(0, end);
+    if (line.startsWith("bp ")) send({event: "bound", id: Number(line.split(" ")[1]), problem: ""});
+    if (line === "match") send({event: "matches", ids: [], errors: []});
+    if (line === "stack") send({event: "stack", frames: [{id: 1, name: "main", line: 2, column: 5, locals: []}]});
+    if (line === "go") { if (sites.length) send(sites.shift()); else process.exit(0); }
+  }
+});`);
+  const lines = ["module solo;", "fn main() {", "    io::println(1);", "}"];
+  const formats = (hash) => ({
+    "139923a": { event: "ready", lines: [3] },
+    "03ef4fa": { event: "ready", breakpointRules: true, lines: [3] },
+    "f3c0e3f": { event: "ready", breakpointRules: true, panicBreakpoints: true, lines: [3] },
+    "1b8ce43": { event: "ready", breakpointRules: true, panicBreakpoints: true, hotReload: false, revision: 1, hash, lines: [3] },
+    "75c7080": { event: "ready", breakpointRules: true, panicBreakpoints: true, dataBreakpoints: true, hotReload: false,
+      revision: 1, hash, lines: [3] }
+  });
+  const run = async (Session, ready, launch) => {
+    const c = new Client(t, lines, { binary: process.execPath, prefix: [script, ready], input: "",
+      ...(Session ? { Session } : {}) });
+    const readyFile = ready;
+    const event = JSON.parse(fs.readFileSync(readyFile, "utf8"));
+    if (event.hash === "HASH") fs.writeFileSync(readyFile, JSON.stringify({ ...event, hash: sha256(fs.readFileSync(c.program)) }));
+    await c.request("initialize", { adapterID: "salus", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path" });
+    const answer = c.raw("launch", { program: c.program, stopOnEntry: true, ...launch });
+    await c.event("initialized");
+    await c.request("configurationDone");
+    const response = await answer;
+    if (!response.success) { await c.event("terminated"); return { success: false, message: response.message }; }
+    const reason = (await c.event("stopped")).body.reason;
+    const [frame] = await c.stack();
+    await c.request("continue", { threadId: 1 });
+    await c.event("terminated");
+    return { success: true, reason, frame: [frame.name, frame.source.path === c.program, frame.source.sourceReference, frame.line] };
+  };
+  let serial = 0;
+  for (const [commit, ready] of Object.entries(formats("HASH"))) {
+    for (const launch of [{}, { replayFile: path.join(directory, "finished.salrec") }]) {
+      const file = path.join(directory, `ready-${++serial}.json`);
+      fs.writeFileSync(file, JSON.stringify(ready));
+      const now = await run(undefined, file, launch);
+      assert.deepEqual(now, { success: true, reason: "entry", frame: ["main", true, undefined, 2] }, `${commit} ${launch.replayFile}`);
+      if (!parent) continue;
+      const before = path.join(directory, `ready-${++serial}.json`);
+      fs.writeFileSync(before, JSON.stringify(ready));
+      assert.deepEqual(await run(parent["debug-adapter"].SalusDebugSession, before, launch), now, `${commit} parent`);
+    }
+  }
+});
+
+// 프레임의 원문은 디스크 바이트 기준이다(일반 디버깅·연결 재생·b699fef의 단일 소스 완주 재생 모두). 어댑터는 편집기의 저장하지
+// 않은 버퍼를 보지 않으므로, 디스크가 기록한 판과 같으면 버퍼와 상관없이 원래 경로를 돌려준다. 이 판과 b699fef 어댑터의 응답이
+// 같은지 단일 소스 완주 재생과 일반 디버깅에서 대조한다(남긴 경계: 확장 README).
+test("the frame source follows the disk bytes like the b699fef adapter, whatever an unsaved editor buffer holds", async t => {
+  const parent = extensionAt(t, SINGLE_PARENT_EXTENSION);
+  if (!parent) return t.skip("the parent extension needs the repository history");
+  const state = freshState(t);
+  const program = ["module solo;", "fn main() {", "    io::println(1);", "}"];
+  const recorder = new Client(t, program, { state, input: "" });
+  const record = path.join(state, "done.salrec");
+  await recorder.start([], false, true, { recordFile: record });
+  await recorder.event("terminated");
+  await closed(recorder.child);
+  const answers = [];
+  for (const Session of [SalusDebugSession, parent["debug-adapter"].SalusDebugSession]) {
+    for (const launch of [{ replayFile: record }, {}]) {
+      const c = new Client(t, program, { state, input: "", Session });
+      await c.start([3], false, true, launch);
+      await c.event("stopped");
+      const [frame] = await c.stack();
+      answers.push([JSON.stringify(launch), frame.source.path === c.program, frame.source.sourceReference]);
+      await c.request("continue", { threadId: 1 });
+      await c.event("terminated");
+    }
+  }
+  assert.deepEqual(answers.slice(0, 2), answers.slice(2));
+  assert.deepEqual(answers.slice(0, 2).map(a => a.slice(1)), [[true, undefined], [true, undefined]]);
 });
