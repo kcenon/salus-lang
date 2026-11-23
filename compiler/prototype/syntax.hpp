@@ -76,7 +76,7 @@ struct Pattern {
     std::string path{}; // 한정된 변형 또는 값 전체 바인딩의 이름이다.
     Position variant_pos{};
     VariantForm form = VariantForm::Unit;
-    std::vector<PatternField> fields{};
+    std::vector<PatternField> fields; // 여기서는 PatternField가 불완전한 타입이다. 생략하면 빈 벡터로 초기화한다.
     bool rest = false; // 레코드 패턴 안의 '..'이다.
     std::string literal{}; // 문자열 패턴을 디코딩한 바이트이며, 내장된 NUL도 포함한다.
 

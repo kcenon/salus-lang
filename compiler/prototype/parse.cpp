@@ -1978,7 +1978,8 @@ private:
             if (patterned) {
                 node.implicit_else = node.args.size() == 2;
                 if (node.implicit_else) node.args.push_back(make_node(Expr::Kind::Block, fallback, {}));
-                node.arms.push_back(MatchArm{{Pattern{Pattern::Kind::Wildcard, fallback}}, std::nullopt, 2});
+                node.arms.push_back(MatchArm{{{.kind = Pattern::Kind::Wildcard, .pos = fallback, .fields = {}}},
+                                             std::nullopt, 2});
             }
         }
         seal(node);
@@ -2092,16 +2093,16 @@ private:
         const Position pos = cur_.pos;
         if (is_word("_")) {
             advance();
-            return {Pattern::Kind::Wildcard, pos};
+            return {.kind = Pattern::Kind::Wildcard, .pos = pos, .fields = {}};
         }
         if (is_word("true") || is_word("false")) {
             const auto value = is_word("true") ? 1 : 0;
             advance();
-            return {Pattern::Kind::Boolean, pos, value, value};
+            return {.kind = Pattern::Kind::Boolean, .pos = pos, .lo = value, .hi = value, .fields = {}};
         }
         constexpr const char* string_range = "range patterns require i32 literals";
         if (cur_.kind == Tok::String) {
-            Pattern pattern{Pattern::Kind::String, pos};
+            Pattern pattern{.kind = Pattern::Kind::String, .pos = pos, .fields = {}};
             pattern.literal = std::move(cur_.text);
             advance();
             if (is_range_op()) syntax_error(cur_.pos, string_range);
@@ -2117,7 +2118,7 @@ private:
                                    : "a boolean, string literal, signed i32 literal, i32 range, "
                                      "qualified variant or '_' pattern");
         const auto lo = pattern_integer();
-        if (!is_range_op()) return {Pattern::Kind::Integer, pos, lo, lo};
+        if (!is_range_op()) return {.kind = Pattern::Kind::Integer, .pos = pos, .lo = lo, .hi = lo, .fields = {}};
         const bool inclusive = is_punct("..=");
         mark(formatting::Role::Range);
         advance();
@@ -2125,7 +2126,7 @@ private:
         const auto end = pattern_integer();
         if (end < lo || (!inclusive && end == lo))
             throw Diagnostic{pos, "E_MATCH", "match range contains no i32 value"};
-        return {Pattern::Kind::Integer, pos, lo, inclusive ? end : end - 1};
+        return {.kind = Pattern::Kind::Integer, .pos = pos, .lo = lo, .hi = inclusive ? end : end - 1, .fields = {}};
     }
 
     // `Type::Variant`, `Type::Variant(a, _)` 또는
@@ -2133,7 +2134,7 @@ private:
     // 타입 이름 위치에 놓이고 변형 이름을 따로 기록하며,
     // 둘의 해석은 검사기에 맡긴다.
     Pattern parse_variant_pattern(bool conditional, int depth = 0) {
-        Pattern pattern{Pattern::Kind::Variant, cur_.pos};
+        Pattern pattern{.kind = Pattern::Kind::Variant, .pos = cur_.pos, .fields = {}};
         const std::string type = expect_name("an enum type name in the pattern");
         if (is_punct("<")) {
             syntax_error(cur_.pos, "generic arguments are not supported in variant patterns");
@@ -2213,7 +2214,8 @@ private:
                 }
                 if (cur_.kind == Tok::End) unexpected("'}' to close the record pattern");
                 FieldName field{cur_.pos, expect_name("a field name or '..' in the record pattern")};
-                Pattern child{field.name == "_" ? Pattern::Kind::Wildcard : Pattern::Kind::Binding, field.pos};
+                Pattern child{.kind = field.name == "_" ? Pattern::Kind::Wildcard : Pattern::Kind::Binding,
+                              .pos = field.pos, .fields = {}};
                 if (child.kind == Pattern::Kind::Binding) child.path = field.name;
                 if (is_punct(":")) {
                     advance();

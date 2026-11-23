@@ -291,3 +291,9 @@ readelf -h compiler/prototype/build/salus
 ```
 
 기준판의 기본 Clang 계측 런타임 빌드는 `syntax.hpp`의 미완성 `PatternField` 형식 때문에 컴파일에 실패했다. `make -C compiler/prototype -j1 CXX=g++ CXXFLAGS=-O1 SALUS_RT_CXX=g++ sanitized-runtime`으로 계측 런타임을 만들고, 오브젝트 21개가 모두 GCC 13.3.0으로 생성됐음을 확인했다. 이어 `python3 -IB review/g2-coverage/measure.py --sanitize-native`를 새니타이저 기본 옵션으로 실행했다. 실행 파일은 생성됐지만 네이티브 16건 모두 종료 상태 `-9`로 최종 관측을 남기지 못했다. VM 커널이 메모리 부족으로 해당 프로세스를 종료했고, 이 실행에서는 0/16이 인정됐으며 하한 24개가 모두 미충족이다. 당시 VM 메모리는 3.8 GiB였고 스왑 없이 별도 컴파일이 진행 중이었다. [계측 시도 JSON](../../review/g2-coverage/evidence/c864010-linux-x86-64/sanitized.json) · [VM 커널 OOM 기록](../../review/g2-coverage/evidence/c864010-linux-x86-64/sanitized-oom.txt)
+
+### 재귀 패턴 헤더 수정판
+
+같은 Linux 환경의 별도 소스 트리에서 새 단위 검사가 기준판 Clang 18.1.3에서 실패하고, 재귀 `Pattern`에 대한 벡터 초기화 수정 뒤 통과했다. 단위 검사는 집합체 형태와 기본·중첩 패턴의 생성을 확인한다. 새 트리에서 `make -C compiler/prototype -j3 CXX=g++ CXXFLAGS=-O1 all sanitized-runtime`이 성공했고, 계측 런타임 오브젝트 21개는 모두 기본 Clang 18.1.3으로 빌드됐다. 일반 빌드의 두 엔진 측정은 16/16과 하한 24/24를 충족했고, 새 검사를 포함한 프런트엔드 하네스 3개 시험이 통과했다. [단위 하네스](../../tests/unit/test_frontend.py) · [검증한 변경 파일 해시](../../review/g2-coverage/evidence/pattern-header-fix-linux-x86-64/changed-source.sha256)
+
+다른 빌드가 끝나고 가용 메모리가 3519 MiB인 상태에서 기본 새니타이저 옵션으로 등록 사례 `argument-order`의 계측 x86-64 ELF를 단독 실행했다. 출력 없이 `-9`로 끝났고 컨테이너의 `oom_kill`은 32에서 33으로 늘었다. 수정판의 계측 실행은 이 사례에서 중단했다. [단독 실행 관측](../../review/g2-coverage/evidence/pattern-header-fix-linux-x86-64/sanitized-smoke.json)

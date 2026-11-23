@@ -182,6 +182,31 @@ class FrontendUnit(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout.decode("utf-8"), result.stderr.decode("utf-8")),
                          (0, EXPECTED_STDOUT, ""))
 
+    def test_pattern_header_with_native_compiler(self):
+        # GCC가 만든 목적 파일과 무관하게 네이티브 런타임용 Clang에서도 공개 헤더를 읽는다.
+        native_cxx = os.environ.get("SALUS_CLANGXX") or "clang++"
+        self.assertIsNotNone(shutil.which(native_cxx), f"네이티브 C++ 컴파일러를 찾을 수 없다: {native_cxx}")
+        exe = self.dir / "pattern"
+        source = """\
+#include "syntax.hpp"
+#include <type_traits>
+
+using salus::Pattern;
+static_assert(std::is_aggregate_v<Pattern>);
+
+int main() {
+    const Pattern leaf{.kind = Pattern::Kind::Integer, .lo = 7, .hi = 7};
+    const Pattern parent{.kind = Pattern::Kind::Variant, .fields = {{{}, leaf}}};
+    return !Pattern{}.fields.empty() || !leaf.fields.empty() ||
+           parent.fields.size() != 1 || parent.fields.front().pattern.lo != 7;
+}
+"""
+        build = subprocess.run([native_cxx, "-std=c++20", "-I", str(PROTOTYPE), "-x", "c++", "-", "-o", str(exe)],
+                               input=source, capture_output=True, text=True, timeout=60)
+        self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
+        run = subprocess.run([exe], capture_output=True, text=True, timeout=60)
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "", ""))
+
     def test_every_table_is_run(self):
         """frontend.cpp에 정의만 하고 돌지 않는 행 표가 없다. 행 표는 이 파일에서 정의한 구조체(행 형식)를 원소로 하는
         배열 선언이다: `행형식 이름[…]` 또는 `std::array<행형식, N> 이름`. 줄바꿈·공백의 위치, 배열 크기, `=` 유무, 앞의
