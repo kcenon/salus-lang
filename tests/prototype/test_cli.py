@@ -4590,7 +4590,8 @@ async fn main() {
         at = plain.index(end)
         return plain[:at] + self.NO_OUTCOME + plain[at + len(end):]
 
-    PAST_END = b"the interrupted recording ends here; c, s, n and o would run the program past it (q ends the replay)\n"
+    PAST_END = (b"the interrupted recording ends here; c, s, n and o would run the program past it (resume runs it on for "
+                b"real; q ends the replay)\n")
 
     @staticmethod
     def interrupted_replay_baseline():
@@ -11490,6 +11491,594 @@ async fn main() -> i32 {
         again = subprocess.run([str(BINARY), "replay", linked, "--sources-from", linked_kept], capture_output=True, timeout=10,
                                cwd="/", env=dict(os.environ, XDG_STATE_HOME=str(state)))
         self.assertEqual((again.returncode, again.stdout, again.stderr), (0, b"2\n2\n20\n200\n", b""))
+
+    # ----- 끝난 자리에서 실제 실행으로 이어 가기(터미널 resume, 편집기 resumes 1·resume) ------------------------------------------
+    # 중단 기록의 디버거 재생(replay --debug [--editor])은 사용자가 요청할 때만 끝난 자리에서 실제 실행으로 이어 간다. 이어 간 뒤의
+    # 출력·종료 코드는 같은 프로그램을 중단 없이 debug로 실행한 것과 같고(I4), 경계는 터미널의 한 줄과 편집기의 resumed 이벤트로
+    # 알린다(I3). 끝난 자리 전에는 기존 재생과 같은 대조를 거친다(I2). 기준은 기록을 쓰지 않는 공개 debug 세션이다.
+
+    RESUMED = (b"[resumed] past the end of the recording the program runs for real: nothing from here on is replayed or "
+               b"checked against the recording\n")
+    OLD_PAST_END = b"the interrupted recording ends here; c, s, n and o would run the program past it (q ends the replay)\n"
+    TWICE = ("module twice;\nfn step(n: i32) -> i32 {\n    let k: i32 = n + 1;\n    k\n}\nfn main() {\n"
+             "    let first = io::read_line();\n    io::println(first);\n    var i: i32 = 0;\n    var total: i32 = 0;\n"
+             "    while i < 3 {\n        total = total + step(i);\n        i = i + 1;\n    }\n"
+             "    let second = io::read_line();\n    io::println(second);\n    io::println(total);\n}\n")
+
+    @staticmethod
+    def resume_baseline():
+        """이어 가기 직전 판 CLI다(SALUS_BASELINE_RESUME_COMPILER, eca9b21. 없으면 None)."""
+        return os.environ.get("SALUS_BASELINE_RESUME_COMPILER") or None
+
+    def through(self, *args, state):
+        """같은 프로그램을 중단 없이 터미널 debug로 끝까지 실행한 (종료 코드, 표준 출력, 디버거 기록의 마지막 줄)이다."""
+        run = self.recorded("debug", *args, stdin=b"c\n", state=state)
+        return run.returncode, run.stdout, run.stderr.replace(b"(salus) ", b"").splitlines()[-1]
+
+    def resumed_terminal(self, record, *args, state, before=b"c\n"):
+        """중단 기록을 터미널로 재생해 끝난 자리에서 resume과 c로 이어 간 ((종료 코드, 표준 출력, 디버거 기록의 마지막 줄), 디버거
+        기록)이다. before는 끝난 자리까지 가는 명령이다(시작 전에 끝난 기록이면 빈 바이트)."""
+        run = self.recorded("replay", record, *args, "--debug", stdin=before + b"resume\nc\n", state=state)
+        text = run.stderr.replace(b"(salus) ", b"")
+        return (run.returncode, run.stdout, text.splitlines()[-1]), text
+
+    @staticmethod
+    def accept_sources(channel, ready):
+        """연결한 프로그램이면 소스 목록 판 1을 승인하고 source 이벤트를 받는다."""
+        if ready.get("linkedSources"):
+            channel.send("sources 1")
+            for _ in range(ready["linkedSources"]): channel.next()
+
+    def editor_through(self, *args, state, stdin=b""):
+        """같은 프로그램을 중단 없이 편집기 debug로 끝까지 실행한 (종료 코드, 표준 출력, 표준 오류)다."""
+        channel = self.editor("debug", "--editor", *args, state=state, stdin=stdin)
+        self.accept_sources(channel, channel.next())
+        channel.send("go")
+        channel.drive()
+        return channel.wait()
+
+    def editor_resumed(self, record, *args, state, stdin=b""):
+        """중단 기록을 편집기로 재생해 끝난 자리와 이어 가기를 협상하고(ends 1, resumes 1), 끝난 자리에서 resume과 go로 끝까지 간다.
+        (끝난 자리 이벤트, resume의 응답, 그 뒤의 (site 수, 이벤트) 목록, (종료 코드, 표준 출력, 표준 오류))다."""
+        channel = self.editor("replay", record, *args, "--debug", "--editor", state=state, stdin=stdin)
+        ready = channel.next()
+        self.accept_sources(channel, ready)
+        if ready.get("replayReload"): channel.send("revisions 1")
+        channel.send("ends 1", "resumes 1", "go")
+        while (event := channel.next()) is not None:
+            if "recordingEnd" in event or event["event"] == "recordingEnd": break
+            if event["event"] in ("site", "panic", "data") or "recorded" in event: channel.send("go")
+        channel.send("resume")
+        answer = channel.next()
+        channel.send("go")
+        return event, answer, self.follow(channel), channel.wait()
+
+    def assert_resumed_once(self, text):
+        """디버거 기록에 끝난 자리의 머리와 이어 간 경계의 한 줄이 꼭 한 번씩, 그 순서로 있다."""
+        self.assertEqual((text.count(b"[end of recording]"), text.count(self.RESUMED)), (1, 1), text)
+        self.assertLess(text.index(b"[end of recording]"), text.index(self.RESUMED))
+
+    @unittest.skipUnless(os.name == "posix", "editor descriptors are supported on macOS and Linux")
+    def test_resume_after_end_continues_each_kind_of_end_like_the_uninterrupted_debug_session(self):
+        state = self.key_state()
+        root = self.source.parent
+        programs = {
+            "solo": self.SOLO,
+            "boom": "module boom;\nfn ratio(n: i32) -> i32 {\n    100 / n\n}\nfn main() {\n    io::println(ratio(4));\n"
+                    "    io::println(ratio(0));\n}\n",
+            "race": "module race;\nfn increment(cell: AtomicI32) {\n    let previous = cell.load();\n    cell.store(previous + 1);\n}\n"
+                    "async fn update(cell: AtomicI32) {\n    increment(cell);\n}\nexport async fn main() -> i32 {\n"
+                    "    let cell = AtomicI32::new(0);\n    task::scope(async |s| {\n        s.spawn(update(cell));\n"
+                    "        s.spawn(update(cell));\n    }).await;\n    io::println(cell.load());\n    cell.load()\n}\n"}
+        for name, text in programs.items():
+            (root / f"{name}.sal").write_text(text, encoding="utf-8")
+        solo, boom, race = (root / f"{name}.sal" for name in programs)
+        # (시작 소스, 기록·기준 실행의 추가 인수, 기록 세션의 명령, 끝난 자리까지 가는 재생 명령, 기준 실행의 결과)
+        cases = {"start": (solo, [], b"q\n", b"", (0, b"6\n", b"[program finished]")),
+                 "site": (solo, [], b"b 10\nc\nc\nq\n", b"c\n", (0, b"6\n", b"[program finished]")),
+                 "panic": (boom, [], b"panic on\nc\nq\n", b"c\n",
+                           (1, b"25\n", os.fsencode(f"{boom}:3:9: [E_RUNTIME] i32 division by zero"))),
+                 "data": (race, ["--schedule", "sender-first"], b"b 3\nc\nwatch cell\nc\nq\n", b"c\n",
+                          (0, b"2\n", b"[program finished]"))}
+        for label, (program, extra, commands, before, expected) in cases.items():
+            with self.subTest(label):
+                record = root / f"{label}.salrec"
+                session = self.recorded("debug", "--record", record, *extra, program, stdin=commands, state=state)
+                self.assertEqual(session.returncode, 0, session.stderr)
+                self.assertEqual(json.loads(self.recorded("replay", record, "--info", state=state).stdout)["end"]["kind"],
+                                 label)
+                self.assertEqual(self.through(*extra, program, state=state), expected)
+                result, text = self.resumed_terminal(record, state=state, before=before)
+                self.assertEqual(result, expected, text)
+                self.assert_resumed_once(text)
+                end, answer, _, finished = self.editor_resumed(record, state=state)
+                if label == "start":
+                    self.assertEqual(end, {"event": "recordingEnd", "at": "start", "resumable": True})
+                else:
+                    self.assertEqual((end["event"], end["recordingEnd"], end["resumable"]),
+                                     ({"site": "site", "panic": "panic", "data": "data"}[label], "stop", True))
+                self.assertEqual(answer, {"event": "resumed"})
+                self.assertEqual(finished, self.editor_through(*extra, program, state=state))
+                self.assertEqual(finished[:2], expected[:2])
+
+    @unittest.skipUnless(os.name == "posix", "editor descriptors are supported on macOS and Linux")
+    def test_resume_after_end_reads_the_rest_of_the_input_file_and_eof_for_embedded_input(self):
+        state = self.key_state()
+        root = self.source.parent
+        self.write(self.TWICE)
+        fixture, consumed = root / "input.txt", root / "consumed.txt"
+        fixture.write_bytes(b"alpha\nbeta\ngamma\n")
+        consumed.write_bytes(b"alpha\n")
+        # 두 번째 반복의 12행 정지에서 끝낸 세션은 첫 줄만 소비했다. 이어 간 뒤의 두 번째 읽기는 --input의 나머지 첫 줄이다.
+        record, embedded = root / "twice.salrec", root / "embedded.salrec"
+        for target, extra in ((record, []), (embedded, ["--embed-input"])):
+            session = self.recorded("debug", "--record", target, *extra, "--input", fixture, self.source,
+                                    stdin=b"b 12\nc\nc\nq\n", state=state)
+            self.assertEqual((session.returncode, session.stdout), (0, b"alpha\n\n"), session.stderr)
+        expected = (0, b"alpha\n\nbeta\n\n6\n", b"[program finished]")
+        self.assertEqual(self.through("--input", fixture, self.source, state=state), expected)
+        result, text = self.resumed_terminal(record, "--input", fixture, state=state)
+        self.assertEqual(result, expected, text)
+        self.assert_resumed_once(text)
+        _, answer, _, finished = self.editor_resumed(record, "--input", fixture, state=state)
+        self.assertEqual((answer, finished), ({"event": "resumed"}, self.editor_through("--input", fixture, self.source,
+                                                                                         state=state)))
+        # 소비한 바이트만 담은 파일, 내장 입력은 더 읽을 것이 없으므로 이어 간 읽기가 EOF다(소비한 바이트만 준 debug와 같다).
+        short = self.through("--input", consumed, self.source, state=state)
+        self.assertEqual(short, (0, b"alpha\n\n\n6\n", b"[program finished]"))
+        for target, args in ((record, ["--input", consumed]), (embedded, [])):
+            with self.subTest(target.name, args=args):
+                result, text = self.resumed_terminal(target, *args, state=state)
+                self.assertEqual(result, short, text)
+                self.assertEqual(self.editor_resumed(target, *args, state=state)[3],
+                                 self.editor_through("--input", consumed, self.source, state=state))
+        # 입력을 기다리던 자리에서 끝난 기록(편집기 명령 채널의 EOF): 그 읽기가 --input의 소비한 뒤 바이트부터 받는다.
+        entry, _, _ = self.waiting_tree(False)
+        _, waited, _ = self.waiting_end(entry)
+        target = entry.parent / "waiting.salrec"
+        channel = self.editor("debug", "--editor", "--record", target, entry, state=state, stdin=None)
+        channel.next()
+        channel.send("go")
+        self.assertIsNotNone(channel.drive(lambda e: e["event"] == "site" and e["line"] == 5))
+        channel.send("go")
+        channel.feed(b"ha")
+        channel.drained()
+        channel.close()
+        self.assertEqual(channel.wait(), (0, b"waiting\n", b""))
+        self.assertEqual(json.loads(self.recorded("replay", target, "--info", state=state).stdout)["end"], waited)
+        rest = entry.with_name("rest.txt")
+        rest.write_bytes(b"hapless\n")
+        expected = self.through("--input", rest, entry, state=state)
+        self.assertEqual(expected[1], b"waiting\nhapless\n\nafter\n")
+        result, text = self.resumed_terminal(target, "--input", rest, state=state)
+        self.assertEqual(result, expected, text)
+        self.assertIn(b"[end of recording] [waiting for input] main at ", text)
+        self.assert_resumed_once(text)
+        end, answer, _, finished = self.editor_resumed(target, "--input", rest, state=state)
+        self.assertEqual((end["recordingEnd"], end["resumable"], answer), ("input", True, {"event": "resumed"}))
+        self.assertEqual(finished, self.editor_through("--input", rest, entry, state=state))
+
+    @unittest.skipUnless(os.name == "posix", "editor descriptors are supported on macOS and Linux")
+    def test_resume_after_end_of_linked_and_revised_recordings_keeps_the_end_state_and_its_revision(self):
+        state = self.key_state()
+        # 연결한 프로그램(v2): 가상 시각을 옮기기 전(0:8)에 끝낸 세션이다. 이어 간 뒤의 시각 사건은 대조하지 않는다.
+        app = self.linked_tree(self.source.parent / "linked")
+        fixture = self.source.with_name("input.txt")
+        fixture.write_bytes(b"synthetic-long\nunused tail")
+        record = self.source.with_name("linked.salrec")
+        session = self.recorded("debug", "--record", record, "--input", fixture, app, stdin=b"b 0:8\nc\nq\n", state=state)
+        self.assertEqual((session.returncode, session.stdout), (0, b""), session.stderr)
+        expected = self.through("--input", fixture, app, state=state)
+        self.assertEqual(expected, (0, b"read 14\n20\n40\n", b"[program finished]"))
+        result, text = self.resumed_terminal(record, "--input", fixture, state=state)
+        self.assertEqual(result, expected, text)
+        self.assert_resumed_once(text)
+        end, answer, _, finished = self.editor_resumed(record, "--input", fixture, state=state)
+        self.assertEqual((end["source"], end["line"], end["resumable"], answer), (0, 8, True, {"event": "resumed"}))
+        self.assertEqual(finished, self.editor_through("--input", fixture, app, state=state))
+        # 여러 판 중단 기록(--sources-from): 첫 정지에서 판 2를 적용하고 둘째 정지에서 끝냈다. 이어 간 실행은 판 2 그대로이며,
+        # 같은 세션을 끝내지 않고 계속한 기록 세션의 출력과 같다.
+        root = self.usage_twins()
+        left = root / "src/ward/left.sal"
+        first = left.read_bytes()
+        outputs = {}
+        for name, last in (("stopped", b"q\n"), ("full", b"d 1:5\nc\n")):
+            left.write_bytes(first)
+            target, kept = self.source.with_name(f"{name}.salrec"), self.source.parent / f"{name}-kept"
+            with self.live_debugger("--record", target, "--keep-sources", kept, program=root / "twins.salproj",
+                                    state=state) as (child, prompt):
+                prompt("b 1:5")
+                prompt("c")
+                left.write_bytes(first.replace(b"n + n", b"n * 10"))
+                self.assertIn("(revision 2)", prompt("reload"))
+                prompt("c")
+                out, err = child.communicate(last, timeout=10)
+            self.assertEqual(child.returncode, 0, err)
+            outputs[name] = (target, kept, out)
+        stopped, kept, out = outputs["stopped"]
+        self.assertEqual((out, outputs["full"][2]), (b"2\n2\n", b"2\n2\n20\n4\n"))
+        left.write_bytes(first)
+        result, text = self.resumed_terminal(stopped, "--sources-from", kept, state=state, before=b"c\n")
+        self.assertEqual(result, (0, b"2\n2\n20\n4\n", b"[program finished]"), text)
+        self.assert_resumed_once(text)
+        self.assertLess(text.index(b"[recorded reload] revision 2 applied"), text.index(b"[end of recording]"))
+        end, answer, later, finished = self.editor_resumed(stopped, "--sources-from", kept, state=state)
+        self.assertEqual((end["recordingEnd"], end["revision"], end["resumable"], answer), ("stop", 2, True, {"event": "resumed"}))
+        self.assertEqual(finished, (0, b"2\n2\n20\n4\n", b""))
+        # 이어 간 뒤에는 기록한 판을 더 알리지 않는다(판 2의 프레임으로 계속한다).
+        self.assertEqual([e for _, e in later if e["event"] == "reloaded"], [])
+        # 단일 소스(v1)의 여러 판 중단 기록: 두 번째 반복에서 판 2(n * 10)를 적용하고 판 2로 부른 step(1)의 3행에서 끝냈다.
+        self.write(self.SOLO)
+        solo = self.source.read_bytes()
+        edited = solo.replace(b"n + 1", b"n * 10")
+        script = [("b 10", None), ("c", None), ("c", None), ("reload", edited.decode()), ("d 10", None), ("b 3", None),
+                  ("c", None)]
+        single, single_kept = self.source.with_name("single.salrec"), self.source.parent / "single kept"
+        code, out, err = self.solo_session(single, single_kept, state, script + [("q", None)])
+        self.assertEqual((code, out), (0, b""), err)
+        self.source.write_bytes(solo)
+        code, out, err = self.solo_session(self.source.with_name("single-full.salrec"), self.source.parent / "full kept",
+                                           state, script + [("d 3\nc", None)])
+        self.assertEqual((code, out), (0, b"31\n"), err)
+        self.source.write_bytes(solo)
+        result, text = self.resumed_terminal(single, "--sources-from", single_kept, state=state)
+        self.assertEqual(result, (0, b"31\n", b"[program finished]"), text)
+        self.assert_resumed_once(text)
+        end, answer, _, finished = self.editor_resumed(single, "--sources-from", single_kept, state=state)
+        self.assertEqual((end["line"], end["revision"], end["resumable"], answer), (3, 2, True, {"event": "resumed"}))
+        self.assertEqual(finished, (0, b"31\n", b""))
+
+    @unittest.skipUnless(os.name == "posix", "editor descriptors are supported on macOS and Linux")
+    def test_resume_requested_before_a_divergent_end_still_ends_with_the_replay_mismatch(self):
+        state = self.key_state()
+        seal, _ = self.aead()
+        app = self.linked_tree(self.source.parent / "linked")
+        texts, sources = linked_sources(app.parent)
+        fixture = self.source.with_name("input.txt")
+        fixture.write_bytes(b"synthetic-long\n")
+        order = self.site_order(app, "--input", fixture)
+        at_main = self.sequence_of(order, app, 10, 5)
+
+        def crafted(name, outcome):
+            target = self.source.with_name(name + ".salrec")
+            seal(target, b"SALREC02", record_payload(app, texts, b"synthetic-long\n", sources=sources, flags=4 | 32, embed=True,
+                                                     outcome=outcome, events=[(1, 3, 0)]))
+            return target
+        mismatch = b"salus: replay reached the end of the interrupted recording at a different place than the recording"
+        # 끝난 자리에 이르기 전(그 자리를 대조할 때)의 불일치는 resume을 보내도 같은 진단과 종료 코드 2다. 이어 가지 않는다.
+        for label, outcome, out, message in (
+                ("an earlier sequence", self.end_outcome("site", at_main - 1, 1, 1, 0, 10, 5, events=1), b"read 14\n", mismatch),
+                ("another column", self.end_outcome("site", at_main, 1, 1, 0, 10, 6, events=1), b"read 14\n", mismatch),
+                ("fewer events", self.end_outcome("site", at_main, 1, 1, 0, 10, 5, events=0), b"read 14\n",
+                 b"salus: Schedule replay mismatch: the scheduling events before the end of the interrupted recording "
+                 b"differ from the recording."),
+                ("beyond the program", self.end_outcome("site", len(order) + 1, 1, 1, 0, 10, 5, events=1),
+                 b"read 14\n20\n40\n", b"salus: replay ended before reaching the end of the interrupted recording")):
+            with self.subTest(label):
+                target = crafted(label.replace(" ", "-"), outcome)
+                plain = self.recorded("replay", target, "--debug", stdin=b"c\nc\n", state=state)
+                asked = self.recorded("replay", target, "--debug", stdin=b"resume\nc\nresume\nc\nresume\nc\n", state=state)
+                self.assertEqual((asked.returncode, asked.stdout, asked.stderr.splitlines()[-1]), (2, out, message), asked.stderr)
+                self.assertEqual(asked.stderr.count(b"resume works only at the end of the interrupted recording\n"),
+                                 asked.stderr.count(b"(salus) ") - plain.stderr.count(b"(salus) "))
+                self.assertEqual(asked.stderr.count(self.RESUMED), 0)
+                self.assertEqual(asked.stderr.replace(b"resume works only at the end of the interrupted recording\n", b"")
+                                 .replace(b"(salus) ", b""), plain.stderr.replace(b"(salus) ", b""))
+                # 편집기: 이어 가기를 협상하고 정지마다 resume을 보내도 끝난 자리가 아니므로 무시한다. 협상하지 않은 세션과 같다.
+                runs = []
+                for negotiation in (("ends 1", "resumes 1"), ("ends 1",)):
+                    channel = self.editor("replay", target, "--debug", "--editor", state=state)
+                    self.accept_sources(channel, channel.next())
+                    channel.send(*negotiation, "go")
+                    while (event := channel.next()) is not None:
+                        if event["event"] in ("site", "panic", "data"):
+                            channel.send(*(["resume"] if len(negotiation) == 2 else []), "go")
+                    runs.append((channel.raw, channel.wait()))
+                self.assertEqual(runs[0], runs[1])
+                self.assertEqual(runs[0][1][:2], (2, out))
+                self.assertEqual(runs[0][1][2].splitlines()[-1], message)
+
+    @unittest.skipUnless(os.name == "posix", "editor descriptors are supported on macOS and Linux")
+    def test_resume_is_explicit_refuses_progress_before_it_and_keeps_the_replay_read_only_after_it(self):
+        state = self.key_state()
+        self.write(self.SOLO)
+        record = self.source.with_name("stopped.salrec")
+        self.assertEqual(self.recorded("debug", "--record", record, self.source, stdin=b"b 10\nc\nc\nq\n",
+                                       state=state).returncode, 0)
+        # 끝난 자리 전의 resume, 끝난 자리의 진행 명령(새 거부 문구가 resume을 안내한다), resume, 두 번째 resume, 이어 간 뒤의
+        # reload(기존 재생 문구), 단계 실행이 차례로 동작한다.
+        fixed = self.recorded("replay", record, "--debug", stdin=b"reload\nq\n", state=state)
+        refusal = fixed.stderr.replace(b"(salus) ", b"").splitlines()[1]
+        self.assertTrue(refusal.startswith(b"replay uses a fixed source"), refusal)
+        run = self.recorded("replay", record, "--debug", stdin=b"resume\nc\nc\ns\nn\no\nresume\nresume\nreload\ns\nbt\nc\n",
+                            state=state)
+        lines = run.stderr.replace(b"(salus) ", b"").splitlines(keepends=True)
+        self.assertEqual((run.returncode, run.stdout), (0, b"6\n"), run.stderr)
+        self.assertEqual(lines[1:], [
+            b"resume works only at the end of the interrupted recording\n",
+            os.fsencode(f"[end of recording] main at {self.source}:10:9 (task 1, frame 1)\n"),
+            *[self.PAST_END] * 4, self.RESUMED, b"the replay already runs past the end of the recording\n", refusal + b"\n",
+            os.fsencode(f"[step] step at {self.source}:3:5 (task 1, frame 3)\n"),
+            os.fsencode(f"#0 step at {self.source}:3:5 (frame 3)\n"), os.fsencode(f"#1 main at {self.source}:10:9 (frame 1)\n"),
+            b"[program finished]\n"])
+        # q로 끝내면 이어 간 뒤에도 기록하지 않는 debug와 같은 마지막 줄(종료 코드 0)이고 끝난 자리의 한 줄은 없다.
+        quit = self.recorded("replay", record, "--debug", stdin=b"c\nresume\nq\n", state=state)
+        self.assertEqual((quit.returncode, quit.stdout, quit.stderr.replace(b"(salus) ", b"").splitlines()[-1]),
+                         (0, b"", b"[session ended; program stopped]"))
+        # 무음 재생에는 이어 가기가 없다(표준 입력을 명령으로 읽지 않는다).
+        silent = self.recorded("replay", record, stdin=b"resume\nc\n", state=state)
+        self.assertEqual((silent.returncode, silent.stdout, silent.stderr), (0, b"", self.reached("site", f"{self.source}:10:9")))
+        # 기록하지 않는 일반 debug에서 resume은 이전과 같이 알 수 없는 명령이다.
+        plain = self.recorded("debug", self.source, stdin=b"resume\nc\n", state=state)
+        self.assertEqual(plain.stderr.replace(b"(salus) ", b"").splitlines()[1], b"unknown command; type 'help'")
+
+        def opened(*negotiation):
+            channel = self.editor("replay", record, "--debug", "--editor", state=state)
+            channel.next()
+            channel.send(*negotiation, "go")
+            return channel
+        line = self.reached("site", f"{self.source}:10:9")
+        # 협상하지 않으면(ends 1만, 또는 ends 1 없이 resumes 1) resume은 무시되고 끝난 정지의 go가 이전과 같이 끝낸다.
+        for negotiation in (("ends 1",), ("resumes 1", "ends 1"), ("resumes 1",)):
+            with self.subTest(negotiation=negotiation):
+                channel = opened(*negotiation)
+                last = channel.drive(lambda e: "recordingEnd" in e)
+                if "ends 1" in negotiation:
+                    self.assertEqual((last["recordingEnd"], "resumable" in last), ("stop", False))
+                    channel.send("resume", "stack")
+                    self.assertEqual(channel.next()["event"], "stack")
+                    channel.send("go")
+                self.assertIsNone(channel.next())
+                self.assertEqual(channel.wait(), (0, b"", line))
+        # 끝난 자리 이벤트를 받은 뒤의 늦은 resumes 1도 무시한다.
+        channel = opened("ends 1")
+        channel.drive(lambda e: "recordingEnd" in e)
+        channel.send("resumes 1", "resume", "stack")
+        self.assertEqual(channel.next()["event"], "stack")
+        channel.send("go")
+        self.assertIsNone(channel.next())
+        self.assertEqual(channel.wait(), (0, b"", line))
+        # 협상한 클라이언트가 resume 없이 go를 보내면 이전과 같이 끝나고, 명령 채널의 EOF는 아무것도 쓰지 않는다.
+        channel = opened("ends 1", "resumes 1")
+        self.assertEqual(channel.drive(lambda e: "recordingEnd" in e)["resumable"], True)
+        channel.send("go")
+        self.assertIsNone(channel.next())
+        self.assertEqual(channel.wait(), (0, b"", line))
+        channel = opened("ends 1", "resumes 1")
+        channel.drive(lambda e: "recordingEnd" in e)
+        channel.close()
+        self.assertEqual(channel.wait(), (0, b"", b""))
+        # 이어 간 뒤의 reload는 이어 가기 전과 같은 재생 거부다. 두 번째 resume은 무시한다.
+        channel = opened("ends 1", "resumes 1")
+        first = channel.next()
+        channel.send("reload unchecked")
+        self.assertEqual(channel.next()["event"], "reloaded")
+        before = channel.raw[-1]
+        channel.send("go")
+        channel.drive(lambda e: "recordingEnd" in e)
+        channel.send("resume")
+        self.assertEqual(channel.next(), {"event": "resumed"})
+        channel.send("resume", "reload unchecked")
+        self.assertEqual(channel.next()["event"], "reloaded")
+        self.assertEqual((first["event"], channel.raw[-1]), ("site", before))
+        channel.send("go")
+        self.assertIsNone(channel.drive())
+        self.assertEqual(channel.wait(), (0, b"6\n", b""))
+
+    @unittest.skipUnless(os.name == "posix", "editor descriptors are supported on macOS and Linux")
+    def test_resume_keeps_the_parent_cli_bytes_when_it_is_not_requested(self):
+        baseline = self.resume_baseline()
+        if not baseline:
+            self.skipTest("SALUS_BASELINE_RESUME_COMPILER is not set")
+        state = self.key_state()
+        _, unseal = self.aead()
+        root = self.source.parent
+        programs = {
+            "solo": self.SOLO,
+            "boom": "module boom;\nfn ratio(n: i32) -> i32 {\n    100 / n\n}\nfn main() {\n    io::println(ratio(4));\n"
+                    "    io::println(ratio(0));\n}\n",
+            "race": "module race;\nfn increment(cell: AtomicI32) {\n    let previous = cell.load();\n    cell.store(previous + 1);\n}\n"
+                    "async fn update(cell: AtomicI32) {\n    increment(cell);\n}\nexport async fn main() -> i32 {\n"
+                    "    let cell = AtomicI32::new(0);\n    task::scope(async |s| {\n        s.spawn(update(cell));\n"
+                    "        s.spawn(update(cell));\n    }).await;\n    io::println(cell.load());\n    cell.load()\n}\n"}
+        for name, text in programs.items():
+            (root / f"{name}.sal").write_text(text, encoding="utf-8")
+        solo, boom, race = (root / f"{name}.sal" for name in programs)
+        cases = {"start": (solo, [], b"q\n"), "site": (solo, [], b"b 10\nc\nc\nq\n"), "full": (solo, [], b"b 10\nc\nc\nc\nc\n"),
+                 "panic": (boom, [], b"panic on\nc\nq\n"),
+                 "data": (race, ["--schedule", "sender-first"], b"b 3\nc\nwatch cell\nc\nq\n")}
+        records = {}
+        # 새 명령을 쓰지 않은 기록 세션은 평문까지 직전 판과 같다. resume을 친 일반 debug도 직전 판과 같은 알 수 없는 명령이다.
+        for label, (program, extra, commands) in cases.items():
+            with self.subTest(record=label):
+                made = []
+                for tool in (baseline, BINARY):
+                    target = root / f"{label}-{tool == BINARY}.salrec"
+                    result = self.old(tool, "debug", "--record", target, *extra, program, stdin=commands, state=state)
+                    made.append((target, (result.returncode, result.stdout, result.stderr)))
+                self.assertEqual(made[1][1], made[0][1])
+                self.assertEqual(unseal(made[1][0]), unseal(made[0][0]))
+                records[label] = made[1][0]
+                a, b = (self.old(tool, "debug", *extra, program, stdin=b"resume\nb 3\nc\nresume\nc\nc\nc\nc\nc\nc\n",
+                                 state=state) for tool in (baseline, BINARY))
+                self.assertEqual((b.returncode, b.stdout, b.stderr), (a.returncode, a.stdout, a.stderr))
+        entry, _, _ = self.waiting_tree(False)
+        records["input"] = entry.parent / "waiting.salrec"
+        channel = self.waiting_session(entry, records["input"], state)
+        channel.feed(b"ha")
+        channel.drained()
+        channel.close()
+        self.assertEqual(channel.wait(), (0, b"waiting\n", b""))
+        # 재생(무음·터미널·편집기)과 --info는 직전 판과 같다. 끝난 자리의 진행 거부만 resume을 안내하는 새 문구다.
+        for label, record in records.items():
+            with self.subTest(replay=label):
+                for args, stdin in (([], b""), (["--debug"], b"c\nbt\nlocals\nq\n"), (["--debug"], b"panic on\nc\nc\n"),
+                                    (["--info"], b""), (["--info", "--debug-sources", "1", "--summary"], b"")):
+                    a, b = (self.old(tool, "replay", record, *args, stdin=stdin, state=state) for tool in (baseline, BINARY))
+                    self.assertEqual((b.returncode, b.stdout, b.stderr),
+                                     (a.returncode, a.stdout, a.stderr.replace(self.OLD_PAST_END, self.PAST_END)), args)
+                    if label not in ("full",) and stdin == b"panic on\nc\nc\n":
+                        self.assertEqual(a.stderr.count(self.OLD_PAST_END), 2 if label == "start" else 1, a.stderr)
+                for negotiation in (["ends 1"], [], ["panic on", "ends 1"]):
+                    replayed = []
+                    for tool in (baseline, BINARY):
+                        channel = self.editor("replay", record, "--debug", "--editor", state=state, binary=tool)
+                        channel.next()
+                        channel.send(*negotiation, "bp 1 3\th\tc", "go")
+                        channel.drive()
+                        replayed.append((channel.raw, channel.wait()))
+                    self.assertEqual(replayed[1], replayed[0], negotiation)
+        # 기록하지 않는 편집기 세션과 기록하는 편집기 세션의 채널 바이트도 같다(모르는 명령 resume·resumes 1은 무시한다).
+        for args in (["debug", "--editor", solo], ["debug", "--editor", "--record", root / "editor-{}.salrec", solo]):
+            sessions = []
+            for tool in (baseline, BINARY):
+                channel = self.editor(*[str(a).format(tool == BINARY) for a in args], state=state, binary=tool)
+                channel.next()
+                channel.send("resumes 1", "bp 1 10\th\tc", "go")
+                visits = 0
+                while (event := channel.next()) is not None:
+                    if event["event"] != "site": continue
+                    visits += event["line"] == 10
+                    if visits == 2:
+                        channel.close()
+                        break
+                    channel.send("resume", "stack", "go")
+                sessions.append((channel.raw, channel.wait()))
+            self.assertEqual(sessions[1], sessions[0], args)
+        self.assertEqual(unseal(root / "editor-True.salrec"), unseal(root / "editor-False.salrec"))
+
+    FIVE = ("module five;\nfn main() {\n    var i: i32 = 0;\n    var total: i32 = 0;\n    while i < 5 {\n"
+            "        total = total + i;\n        i = i + 1;\n    }\n    io::println(total);\n}\n")
+
+    def piped_input(self, *args, data, stdin, state):
+        """--input /dev/fd/N으로 파이프의 바이트를 공급한 실행이다(터미널 명령은 표준 입력)."""
+        reader, writer = os.pipe()
+        try:
+            os.write(writer, data)
+            os.close(writer)
+            return subprocess.run([str(BINARY), *map(str, args), "--input", f"/dev/fd/{reader}"], input=stdin,
+                                  capture_output=True, timeout=12, pass_fds=(reader,),
+                                  env=dict(os.environ, XDG_STATE_HOME=str(state)))
+        finally:
+            os.close(reader)
+
+    @unittest.skipUnless(os.name == "posix", "editor descriptors are supported on macOS and Linux")
+    def test_resume_after_end_reads_on_after_an_eof_seen_at_the_end_of_the_consumed_prefix(self):
+        state = self.key_state()
+        root = self.source.parent
+        self.write(self.TWICE)
+        # 줄 중간: 기록 세션의 첫 읽기가 줄 끝 없는 `alpha`에서 EOF를 보았다. 이어 간 두 번째 읽기는 나머지 `beta\n`이다.
+        # 줄 끝: 첫 읽기가 `alpha\n`에서 끝났다. 두 경우 모두 정규 파일과 파이프가 같다.
+        middle, whole = root / "middle.txt", root / "whole.txt"
+        middle.write_bytes(b"alpha")
+        whole.write_bytes(b"alphabeta\n")
+        lines = root / "lines.txt"
+        lines.write_bytes(b"alpha\nbeta\n")
+        cases = {"middle": (middle, b"alphabeta\n", b"alpha\nbeta\n\n6\n"),
+                 "line end": (lines, b"alpha\nbeta\n", b"alpha\n\nbeta\n\n6\n")}
+        for label, (recorded_input, data, expected) in cases.items():
+            with self.subTest(label):
+                record = root / f"{label}.salrec"
+                session = self.recorded("debug", "--record", record, "--input", recorded_input, self.source,
+                                        stdin=b"b 12\nc\nc\nq\n", state=state)
+                self.assertEqual(session.returncode, 0, session.stderr)
+                given = root / f"{label}-given.txt"
+                given.write_bytes(data)
+                result, text = self.resumed_terminal(record, "--input", given, state=state)
+                self.assertEqual(result, (0, expected, b"[program finished]"), text)
+                piped = self.piped_input("replay", record, "--debug", data=data, stdin=b"c\nresume\nc\n", state=state)
+                self.assertEqual((piped.returncode, piped.stdout), (0, expected), piped.stderr)
+                self.assertEqual(self.editor_resumed(record, "--input", given, state=state)[3], (0, expected, b""))
+                # 이어 가지 않는 재생은 그대로다(앞부분의 끝에서 끝난다).
+                plain = self.recorded("replay", record, "--input", given, "--debug", stdin=b"c\nq\n", state=state)
+                self.assertEqual((plain.returncode, plain.stdout), (0, expected[:len(b"alpha\n") + (label == "line end")]))
+        # 줄 끝에서 끝난 기록은 같은 파일로 중단 없이 debug한 것과도 같다.
+        self.assertEqual(self.through("--input", lines, self.source, state=state),
+                         (0, b"alpha\n\nbeta\n\n6\n", b"[program finished]"))
+        # 입력 대기의 끝(편집기 명령 채널의 EOF): 파이프로 준 나머지도 정규 파일과 같다.
+        entry, _, _ = self.waiting_tree(False)
+        target = entry.parent / "waiting.salrec"
+        channel = self.editor("debug", "--editor", "--record", target, entry, state=state, stdin=None)
+        channel.next()
+        channel.send("go")
+        self.assertIsNotNone(channel.drive(lambda e: e["event"] == "site" and e["line"] == 5))
+        channel.send("go")
+        channel.feed(b"ha")
+        channel.drained()
+        channel.close()
+        self.assertEqual(channel.wait(), (0, b"waiting\n", b""))
+        rest = entry.with_name("rest.txt")
+        rest.write_bytes(b"hapless\n")
+        expected = self.through("--input", rest, entry, state=state)
+        self.assertEqual(expected[1], b"waiting\nhapless\n\nafter\n")
+        piped = self.piped_input("replay", target, "--debug", data=b"hapless\n", stdin=b"c\nresume\nc\n", state=state)
+        self.assertEqual((piped.returncode, piped.stdout, piped.stderr.replace(b"(salus) ", b"").splitlines()[-1]),
+                         expected)
+
+    def breakpoint_values(self, text):
+        """디버거 기록의 locals에 나온 i 값 목록이다."""
+        return [int(value) for value in re.findall(rb"  i: i32 = (-?\d+)\n", text)]
+
+    @unittest.skipUnless(os.name == "posix", "editor descriptors are supported on macOS and Linux")
+    def test_resume_after_end_counts_the_end_stop_as_a_breakpoint_visit_like_the_uninterrupted_session(self):
+        state = self.key_state()
+        baseline = self.resume_baseline()
+        self.write(self.FIVE)
+        record = self.source.with_name("five.salrec")
+        # 6행의 두 번째 방문(i = 1)에서 끝낸 세션이다.
+        self.assertEqual(self.recorded("debug", "--record", record, self.source, stdin=b"b 6\nc\nc\nq\n",
+                                       state=state).returncode, 0)
+        # (중단점 규칙, 편집기 bp의 적중·조건 필드, 끝난 자리 뒤의 정지에서 본 i)
+        cases = {"hit %2": ("%2", "", [3]), "hit >=2": (">=2", "", [2, 3, 4]), "hit >=4": (">=4", "", [3, 4]),
+                 "if i == 3": ("", "i == 3", [3]), "hit %2 if i >= 1": ("%2", "i >= 1", [2, 4])}
+        for spec, (hit, condition, after) in cases.items():
+            with self.subTest(spec):
+                plain = self.recorded("debug", self.source, stdin=f"b 6 {spec}\n".encode() + b"c\nlocals\n" * 8, state=state)
+                values = self.breakpoint_values(plain.stderr)
+                self.assertEqual([v for v in values if v > 1], after, plain.stderr)
+                run = self.recorded("replay", record, "--debug", stdin=f"b 6 {spec}\nc\nlocals\nresume\n".encode() +
+                                    b"c\nlocals\n" * 8, state=state)
+                self.assertEqual((run.returncode, run.stdout), (0, b"10\n"), run.stderr)
+                self.assertEqual(self.breakpoint_values(run.stderr), [1] + after, run.stderr)
+                # 편집기: 정지마다 match를 묻는 클라이언트(확장과 같다)의 정지 순서도 일반 debug와 같다.
+                stops = []
+                for args, resume in ((["debug", "--editor", self.source], False),
+                                     (["replay", record, "--debug", "--editor"], True)):
+                    channel = self.editor(*args, state=state)
+                    channel.next()
+                    channel.send(*(["ends 1", "resumes 1"] if resume else []), f"bp 1 6\th{hit}\tc{condition}", "go")
+                    seen = []
+                    while (event := channel.next()) is not None:
+                        if event["event"] == "bound":
+                            continue
+                        if event["event"] == "site" and event["line"] == 6:
+                            channel.send("match")
+                            matched = channel.next()
+                            channel.send("stack")
+                            frame = channel.next()["frames"][0]
+                            value = int(next(l["value"] for l in frame["locals"] if l["name"] == "i"))
+                            if matched["ids"] or "recordingEnd" in event: seen.append(value)
+                            if "recordingEnd" in event:
+                                channel.send("resume")
+                                self.assertEqual(channel.next(), {"event": "resumed"})
+                        if event["event"] in ("site", "panic", "data"): channel.send("go")
+                    self.assertEqual(channel.wait()[:2], (0, b"10\n"))
+                    stops.append(seen)
+                self.assertEqual([[v for v in stops[0] if v > 1], stops[1]], [after, [1] + after])
+        # 끝난 정지 방문의 조건 오류는 이어 갈 때 한 번 알린다. 이어 가지 않으면 이전과 같이 알리지 않는다.
+        broken = b"b 6 if total / (i - 1) > 100\n"
+        error = b"condition error on line 6; skipped this visit\n"
+        plain = self.recorded("debug", self.source, stdin=broken + b"c\n", state=state)
+        self.assertEqual(plain.stderr.count(error), 1, plain.stderr)
+        run = self.recorded("replay", record, "--debug", stdin=broken + b"c\nresume\nc\n", state=state)
+        self.assertEqual(run.stderr.count(error), 1, run.stderr)
+        self.assertLess(run.stderr.index(self.RESUMED), run.stderr.index(error))
+        quiet = self.recorded("replay", record, "--debug", stdin=broken + b"c\nq\n", state=state)
+        self.assertEqual(quiet.stderr.count(error), 0, quiet.stderr)
+        if baseline:
+            old = self.old(baseline, "replay", record, "--debug", stdin=broken + b"c\nlocals\nq\n", state=state)
+            new = self.recorded("replay", record, "--debug", stdin=broken + b"c\nlocals\nq\n", state=state)
+            self.assertEqual((new.returncode, new.stdout, new.stderr), (old.returncode, old.stdout, old.stderr))
 
 
 if __name__ == "__main__":

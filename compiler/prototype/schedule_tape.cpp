@@ -30,7 +30,7 @@ ScheduleTape::ScheduleTape(std::vector<TapeEvent> expected)
 
 // 기록 모드는 실제로 고른 태스크를 남기고 재생 모드는 기록된 선택이 지금도 가능한지 확인한다.
 std::uint64_t ScheduleTape::dispatch(const std::deque<std::uint64_t>& ready, std::uint64_t actual) {
-    if (ready.size() <= 1) {
+    if (ready.size() <= 1 || detached_) {
         return actual;
     }
     const auto width = static_cast<std::uint64_t>(ready.size());
@@ -50,6 +50,7 @@ std::uint64_t ScheduleTape::dispatch(const std::deque<std::uint64_t>& ready, std
 }
 
 void ScheduleTape::clock(std::int32_t tick) {
+    if (detached_) return;
     const TapeEvent event{TapeEvent::Kind::Clock, static_cast<std::uint64_t>(tick), 0};
     if (!replaying_) {
         append(event);
@@ -63,7 +64,7 @@ void ScheduleTape::clock(std::int32_t tick) {
 
 // 실행이 끝났을 때 소비하지 않은 사건이 남았는지도 검사해 일부만 일치하는 재생을 감지한다.
 void ScheduleTape::finish() const {
-    if (replaying_ && cursor_ != events_.size()) {
+    if (replaying_ && !detached_ && cursor_ != events_.size()) {
         throw ScheduleMismatch("Schedule replay unfinished: recorded events remain unconsumed.");
     }
 }

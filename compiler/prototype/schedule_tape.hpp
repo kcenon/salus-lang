@@ -38,6 +38,9 @@ public:
     void finish() const;
     // 기록하면 지금까지 남긴 사건 수, 재생하면 지금까지 소비한 사건 수다(중단 기록의 끝난 자리에서 대조한다).
     std::size_t position() const { return replaying_ ? cursor_ : events_.size(); }
+    // 중단 기록의 끝난 자리에서 실제 실행으로 이어 갔다(mir.hpp의 Ending::resume). 그 뒤로는 기록한 사건과 대조하지도 새 사건을
+    // 남기지도 않고 스케줄러의 선택을 그대로 돌려준다(기록하지 않는 debug와 같은 스케줄). 남은 사건도 검사하지 않는다.
+    void detach() { detached_ = true; }
     std::vector<TapeEvent> take_events() &&;
 
 private:
@@ -45,6 +48,7 @@ private:
     const TapeEvent& expect(TapeEvent::Kind kind) const;
 
     bool replaying_ = false;
+    bool detached_ = false;
     std::vector<TapeEvent> events_;
     std::size_t cursor_ = 0;
 };

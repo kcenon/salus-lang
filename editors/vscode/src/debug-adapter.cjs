@@ -28,6 +28,12 @@
 // 시작하는 go 전에 보낸다. 판 1의 원문은 ready의 hash로 원래 경로의 디스크 바이트나 저장소의 DIR/<해시>에서 찾아 보관하고,
 // 기록한 판은 applied인 reloaded의 hash(단일 소스 핫 리로드와 같이 판별 소스 표가 없다)로 같은 방식으로 찾는다. 프레임은
 // 그 판의 해시가 지금 디스크 바이트와 같으면 원래 경로로, 다르면 그 판의 원문 참조(기록한 리비전 N, 읽기 전용)로 연다.
+// 재생 구성의 resumeAfterEnd가 참이면 `ends 1` 바로 뒤에 `resumes 1`을 보내 끝난 자리에서 이어 가기를 협상한다. 그것을 아는
+// 처리계는 끝난 자리 이벤트(정지의 "recordingEnd", 시작 전의 recordingEnd 이벤트)에 "resumable":true를 붙인다. 그 자리에서
+// 계속·단계 실행을 요청하면 어댑터는 디버그 콘솔에 실제 실행으로 넘어감을 알리고 `resume`을 보내며, {"event":"resumed"}를
+// 받은 뒤에 go를 보내 그 요청대로 진행한다. 첫 go 전에 끝난 기록은 시작 요청을 계속으로 보아 같은 방식으로 프로그램을 처음부터
+// 실행한다. 그 뒤의 정지는 일반 디버그 세션과 같다. 구성 속성이 꺼져 있으면 이전처럼 거부하고 `resumes 1`을 보내지 않으며,
+// 켜져 있어도 "resumable"을 붙이지 않는 처리계(이전 판)와는 이어 가기를 거부한다.
 // 디스크는 readRegular로만 읽는다. 차단하지 않고 열어 정규 파일인지와 크기를 먼저 보므로 FIFO·장치에서 이벤트 루프가 멈추지
 // 않고 크기가 다른 파일을 통째로 읽지 않는다. 시작 파일이 그런 특수 파일이면 처리계를 띄우지 않고 시작을 끝낸다.
 const fs = require("node:fs");
@@ -80,7 +86,7 @@ const unsafeText = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\
 const foldCase = process.platform === "win32";
 // 각 브리지 이벤트를 받을 수 있는 채널 상태. source와 text는 연결한 프로그램의 시작 전에만 온다.
 const expects = { ready: "starting", site: "running", panic: "running", data: "running", taskEnd: "running", stack: "stacking",
-  matches: "matching", source: "sourcing", text: "texting", recordingEnd: "running" };
+  matches: "matching", source: "sourcing", text: "texting", recordingEnd: "running", resumed: "resuming" };
 // 컴파일러의 소스 목록 판 1(mir_debug.cpp)이다. ready의 linkedSources를 본 뒤에만 `sources 1`로 승인한다.
 const MAX_SOURCES = 1024;
 // 소스 크기에는 임의의 상한을 두지 않는다. 컴파일러가 읽은 파일이면 받되, 원문을 한 Buffer로 모으고 UTF-8 문자열로
@@ -117,6 +123,14 @@ const END_REFUSED = "기록한 세션이 이 자리에서 끝났습니다. 계�
   "않습니다. 변수와 호출 스택을 확인한 뒤 디버그 세션을 중지하세요.";
 const END_START = "기록한 세션은 프로그램을 시작하기 전에 끝났습니다. 기록에 없는 실행이 되므로 프로그램을 시작하지 않고 " +
   "재생을 마칩니다.";
+// 재생 구성의 resumeAfterEnd를 켰을 때 끝난 자리에서 실제 실행으로 넘어가는 순간의 알림이다(디버그 콘솔).
+const RESUMED = "기록의 끝에서 실제 실행으로 넘어갑니다. 이제부터의 출력·입력·스케줄은 기록에 없는 실제 실행이며 기록과 " +
+  "대조하지 않습니다.";
+const RESUMED_START = "기록한 세션은 프로그램을 시작하기 전에 끝났습니다. resumeAfterEnd에 따라 프로그램을 처음부터 실제로 " +
+  "실행합니다. 출력·입력·스케줄은 기록에 없는 실제 실행이며 기록과 대조하지 않습니다.";
+// resumeAfterEnd를 켰지만 처리계가 이어 가기를 알리지 않았다(이전 판 Salus).
+const RESUME_UPGRADE = "이 Salus 실행 파일은 기록의 끝에서 이어 가기를 지원하지 않습니다. 계속하거나 단계 실행하면 기록에 없는 " +
+  "실행이 되므로 진행하지 않습니다. Salus를 갱신하거나 디버그 세션을 중지하세요.";
 // 끝난 자리의 정지 사유 표시(VS Code 호출 스택의 "PAUSED ON")다.
 const endLabels = { site: "기록의 끝", panic: "기록의 끝 · 런타임 패닉", data: "기록의 끝 · AtomicI32 값 변경",
   input: "기록의 끝 · 입력 대기" };
@@ -170,7 +184,9 @@ function validEvent(message) {
       i32(message.previous) && i32(message.value) && message.previous !== message.value;
     case "matches": return [message.ids, message.errors].every(ids => Array.isArray(ids) && ids.every(positive));
     case "taskEnd": return positive(message.task);
-    case "recordingEnd": return message.at === "start" && Object.keys(message).length === 2;
+    case "recordingEnd": return message.at === "start" && (Object.keys(message).length === 2 ||
+      (Object.keys(message).length === 3 && message.resumable === true));
+    case "resumed": return Object.keys(message).length === 1;
     case "source": return Number.isSafeInteger(message.id) && typeof message.path === "string" &&
       (message.pathEncoding === undefined || (message.pathEncoding === "hex" && /^(?:[0-9a-f]{2})+$/.test(message.path))) &&
       typeof message.module === "string" && (message.id === 0 ? message.module === "" : moduleName.test(message.module)) &&
@@ -387,6 +403,8 @@ class SalusDebugSession {
     this.lines = null;              // ready가 알려 준 실행 가능한 줄(연결한 프로그램에서는 시작 소스의 줄)
     this.linkedReload = false;      // 연결한 프로그램의 리비전별 소스 표를 협상했다(revisions 1).
     this.endSupport = false;        // 중단 기록의 끝난 자리를 협상했다(ends 1).
+    this.resumeAfterEnd = false;    // 재생 구성의 resumeAfterEnd다. 참이면 ends 1 뒤에 resumes 1을 보낸다.
+    this.resumeAsked = false;       // resumes 1을 보냈다(끝난 자리 이벤트의 "resumable"을 받는다).
     this.singleRevisions = false;   // 단일 소스의 여러 판 기록을 재생한다(revisions 1). 판마다 원문을 snapshots에 둔다.
     this.singleKept = false;        // 단일 소스 재생이 판 1(과 기록한 판)의 원문을 snapshots에 보관한다.
     this.tables = new Map();        // 연결한 프로그램의 리비전 → 그 판의 소스 표(파일별 해시·줄·원문)
@@ -406,6 +424,7 @@ class SalusDebugSession {
     this.issuedData = new Map();    // dataId → 이 세션에서 선택된 셀이다.
     this.dataWatches = new Map();   // 런타임 셀 → 활성 DAP 중단점 id이다.
     this.probe = null;              // 현재 프레임의 조건 판정을 기다리는 위치
+    this.ending = null;             // match 응답을 기다리는 끝난 정지(resumeAfterEnd)
     // 목적지(destination) → [{ id, line, clientLine, problem }]. 한 파일에는 어떤 경로로 요청해도 목록이 하나뿐이다.
     this.breakpoints = new Map();
     this.early = new Map();         // 준비 전 요청 키 → 마지막 목록(빈 목록 포함). Map 순서가 마지막 요청 순서다.
@@ -625,16 +644,28 @@ class SalusDebugSession {
     else if (kind === "data") this.onData(message);
     else if (kind === "matches") this.onMatches(message);
     else if (kind === "taskEnd") this.onTaskEnd(message.task);
-    else if (kind === "recordingEnd") this.notify(END_START, "console");
+    else if (kind === "recordingEnd") this.onStartEnd(message);
+    else if (kind === "resumed") this.command("go");
     else this.onStack(message.frames);
+  }
+
+  // 첫 go 전에 끝난 기록이다. resumeAfterEnd를 켰고 처리계가 이어 갈 수 있다고 알렸으면 시작 요청을 계속으로 보아 실제 실행으로
+  // 넘어가고(resumed 뒤에 go), 아니면 이전처럼 알리고 처리계가 끝내기를 기다린다.
+  onStartEnd(message) {
+    if (message.resumable !== true) return this.notify(END_START, "console");
+    this.notify(RESUMED_START, "console");
+    this.bridge = "resuming";
+    this.write("resume");
   }
 
   // 끝난 자리의 표시("recordingEnd")는 협상한 세션(ends 1)에서만 온다. 정지는 "stop", 입력을 기다리던 자리는 site의 "input",
   // 첫 go 전의 끝은 recordingEnd 이벤트다.
   validEnd(kind, message) {
-    if (kind === "recordingEnd") return this.endSupport;
-    if (message.recordingEnd === undefined) return true;
+    if (kind === "recordingEnd") return this.endSupport && (message.resumable === undefined || this.resumeAsked);
+    if (kind === "resumed") return this.resumeAsked;
+    if (message.recordingEnd === undefined) return message.resumable === undefined;
     if (!this.endSupport || !["site", "panic", "data"].includes(kind)) return false;
+    if (message.resumable !== undefined && (!this.resumeAsked || message.resumable !== true)) return false;
     return message.recordingEnd === "stop" || (kind === "site" && message.recordingEnd === "input");
   }
 
@@ -659,6 +690,13 @@ class SalusDebugSession {
     this.write("sources 1");
     if (reload) this.write("revisions 1");
     if (end) this.write("ends 1");
+    if (end && this.resumeAfterEnd) this.askResume();
+  }
+
+  // 끝난 자리에서 이어 가기를 협상한다(ends 1 바로 뒤). 처리계는 응답하지 않고 끝난 자리 이벤트에 "resumable"을 붙인다.
+  askResume() {
+    this.resumeAsked = true;
+    this.write("resumes 1");
   }
 
   // 단일 소스 세션의 ready다. 재생이면 소스 목록 없이 판과 끝난 자리를 협상한다(시작하는 go보다 먼저 보낸다). 여러 판 기록의
@@ -685,6 +723,7 @@ class SalusDebugSession {
     if (this.replayFile && message.replayEnd === 1) {
       this.endSupport = true;
       this.write("ends 1");
+      if (this.resumeAfterEnd) this.askResume();
     }
     this.ready(message);
     if (kept) this.snapshots.set(1, kept);
@@ -1093,7 +1132,22 @@ class SalusDebugSession {
     const {task, frame, depth, line, column, lineEntry, revision = 1, source = 0} = message;
     this.bridge = "paused";
     const site = { task, frame, depth, line, column, revision, source };
-    if (message.recordingEnd) return this.reachEnd({ site }, message.recordingEnd === "input" ? "input" : "site");
+    if (message.recordingEnd) {
+      const pending = { site, resumable: message.resumable === true };
+      if (message.recordingEnd === "input") return this.reachEnd(pending, "input");
+      // 이어 갈 수 있는 끝난 정지도 일반 정지와 같이 이 방문을 센다(처리계의 조건·적중 횟수 규칙은 match로 센다). 그래야 이어
+      // 간 뒤의 적중이 같은 자리까지 일반 디버그로 온 세션과 같다. 이어 가기를 켜지 않은 세션은 이전처럼 match를 보내지 않는다.
+      if (this.resumeAfterEnd && pending.resumable) {
+        const fresh = lineEntry ?? this.track(site);
+        if (revision === this.revision && fresh && this.candidates(site).some(b => b.bound === "pending" || b.bound === "")) {
+          this.probe = site;
+          this.ending = pending;
+          this.bridge = "matching";
+          return this.write("match");
+        }
+      }
+      return this.reachEnd(pending, "site");
+    }
     const fresh = lineEntry ?? this.track(site);
     if (revision === this.revision && fresh && this.candidates(site).some(b => b.bound === "pending" || b.bound === "")) {
       this.probe = site;
@@ -1109,7 +1163,8 @@ class SalusDebugSession {
     const {task, frame, depth, line, column, kind, unwinding, source = 0} = message;
     if (!this.panicSupport) return this.broken();
     if (message.recordingEnd)
-      return this.reachEnd({ site: { task, frame, depth, line, column, source }, exception: { kind, unwinding } }, "panic");
+      return this.reachEnd({ site: { task, frame, depth, line, column, source }, exception: { kind, unwinding },
+        resumable: message.resumable === true }, "panic");
     if (!this.panicFilter && !this.stopOnPanic) return this.command("go");
     this.pending = { reason: "exception", site: { task, frame, depth, line, column, source }, exception: { kind, unwinding } };
     this.command("stack");
@@ -1118,6 +1173,13 @@ class SalusDebugSession {
   onMatches({ ids, errors }) {
     const site = this.probe;
     this.probe = null;
+    // 끝난 정지의 방문이다. 조건 오류의 알림은 이어 갈 때 쓴다(이어 가지 않으면 보이지 않는다).
+    if (this.ending) {
+      const pending = this.ending;
+      this.ending = null;
+      pending.errors = this.candidates(site).some(b => errors.includes(b.id));
+      return this.reachEnd(pending, "site");
+    }
     if (this.candidates(site).some(b => errors.includes(b.id))) {
       const where = this.sources.length ? `${this.sourceLabel(this.sources[site.source])} ${site.line}행` : `${site.line}행`;
       this.notify(`${where} 중단점 조건을 계산할 수 없어 해당 적중을 건너뛰었습니다.`);
@@ -1129,7 +1191,7 @@ class SalusDebugSession {
   onData(change) {
     if (!this.dataSupport) return this.broken();
     if (this.beginReload(() => this.onData(change))) return;
-    if (change.recordingEnd) return this.reachEnd({ site: change, change }, "data");
+    if (change.recordingEnd) return this.reachEnd({ site: change, change, resumable: change.resumable === true }, "data");
     const id = this.dataWatches.get(change.cell);
     if (!id) return this.command("go");
     this.pending = { reason: "data breakpoint", site: change, change, hits: [id] };
@@ -1159,7 +1221,7 @@ class SalusDebugSession {
   }
 
   onStack(frames) {
-    const { reason, hits, site, exception, change, end } = this.pending;
+    const { reason, hits, site, exception, change, end, resumable, errors } = this.pending;
     this.pending = null;
     if (!end && exception && !this.panicFilter && !this.stopOnPanic) return this.command("go");
     if (!end && change && this.dataWatches.get(change.cell) !== hits[0]) return this.command("go");
@@ -1171,6 +1233,8 @@ class SalusDebugSession {
       site,
       exception,
       end,
+      resumable,
+      errors,
       frames: frames.map(frame => ({
         // 연결한 프로그램의 이름에는 논리 모듈 이름(`ward.left::twice`)이 붙으므로 더 긴 이름을 받는다.
         id: ++this.handles, ref: ++this.handles, nativeId: frame.id, name: clean(frame.name, this.sources.length ? 512 : 128),
@@ -1190,8 +1254,10 @@ class SalusDebugSession {
       const where = `${this.placeName(site.source)} ${site.line}행 ${site.column}열(작업 ${site.task})`;
       const what = { site: "이 자리", panic: "런타임 패닉에서 멈춘 이 자리", data: "AtomicI32 값이 바뀐 이 자리",
         input: "프로그램이 입력을 기다리던 이 자리" }[end];
-      this.notify(`기록한 세션은 ${what}(${where})에서 끝났습니다. 계속·단계 실행은 기록에 없는 실행이라 받지 않습니다. ` +
-        "변수와 호출 스택을 확인한 뒤 디버그 세션을 중지하세요.", "console");
+      this.notify(`기록한 세션은 ${what}(${where})에서 끝났습니다. ` + (this.resumeAfterEnd && resumable
+        ? "계속하거나 단계 실행하면 이 자리에서 기록에 없는 실제 실행으로 이어 갑니다(resumeAfterEnd)."
+        : "계속·단계 실행은 기록에 없는 실행이라 받지 않습니다. 변수와 호출 스택을 확인한 뒤 디버그 세션을 중지하세요."),
+      "console");
     }
     this.event("stopped", body);
     this.beginReload();
@@ -1282,15 +1348,24 @@ class SalusDebugSession {
 
   resume(args, kind) {
     if (this.reload?.sent) fail("함수 본문을 적용하고 있습니다.");
-    const { site, frames, end } = this.stopped(args.threadId);
-    // 끝난 자리에서는 go를 보내지 않는다. 멈춘 상태와 참조를 그대로 둔다.
-    if (end) fail(END_REFUSED);
+    const { site, frames, end, resumable, errors } = this.stopped(args.threadId);
+    // 끝난 자리에서는 go를 보내지 않는다. 멈춘 상태와 참조를 그대로 둔다. resumeAfterEnd를 켰고 처리계가 이어 갈 수 있다고
+    // 알렸으면 실제 실행으로 넘어감을 알리고 resume을 보낸 뒤, resumed를 받으면 이 요청대로 go를 보낸다.
+    if (end && !this.resumeAfterEnd) fail(END_REFUSED);
+    if (end && !resumable) fail(RESUME_UPGRADE);
     this.stop = null;
     // 같은 식의 두 번째 호출은 첫 호출이 반환된 뒤 같은 깊이를 재사용할 수 있다.
     // 원래 호출과 그 실제 호출자만 step-over 목적지가 된다.
     const targets = kind === "out" ? frames.slice(1) : frames;
     this.plan = kind && { kind, task: site.task, frames: new Set(targets.map(frame => frame.nativeId)) };
-    this.command("go");
+    if (!end) return this.command("go");
+    this.notify(RESUMED, "console");
+    if (errors) {
+      const where = this.sources.length ? `${this.sourceLabel(this.sources[site.source])} ${site.line}행` : `${site.line}행`;
+      this.notify(`${where} 중단점 조건을 계산할 수 없어 해당 적중을 건너뛰었습니다.`);
+    }
+    this.bridge = "resuming";
+    this.write("resume");
   }
 
   stopped(threadId) {
@@ -1502,6 +1577,8 @@ const requests = {
     this.recordFile = args.recordFile;
     this.sourcesFrom = args.sourcesFrom;
     this.keepSources = args.keepSources;
+    // 중단 기록의 끝난 자리에서 계속·단계 실행을 실제 실행으로 이어 간다(replayFile과 함께만 뜻이 있다).
+    this.resumeAfterEnd = args.resumeAfterEnd === true && typeof args.replayFile === "string";
     this.programKey = this.requestKey(args.program);
     this.noDebug = args.noDebug === true;
     this.stopOnPanic = args.stopOnPanic === true && !this.noDebug;

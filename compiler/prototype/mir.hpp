@@ -10,6 +10,7 @@
 #include <iosfwd>
 #include <limits>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <streambuf>
 #include <string>
@@ -294,6 +295,11 @@ class ReplayInput;
 //   reached   재생이 끝난 자리에 이르러 세션을 끝냈다(출력). 부른 쪽은 그 뒤에 남은 사건이 없는지 본다.
 //   message   끝난 자리에 이르러 디버거 없이(또는 편집기가 go로) 끝났을 때 표준 오류에 쓸 한 줄이다(salus: 접두사 없음).
 //             터미널 디버거는 정지에서 알렸으므로 비어 있다.
+//   resume    디버거 재생(터미널 resume, 편집기 resume)이 끝난 자리에서 실제 실행으로 이어 갈 때 한 번 부른다. 부른 쪽은 스케줄
+//             테이프를 대조에서 떼고(ScheduleTape::detach) 프로그램 입력을 기록이 소비한 뒤의 바이트로 바꾼다(ReplayInput::resume).
+//             비어 있으면(무음 재생) 이어 갈 수 없다.
+//   resumed   이어 갔다. 그 뒤로 디버거는 끝난 자리를 대조하지 않고(expected를 보지 않는다), 부른 쪽은 기록과의 대조(남은 사건,
+//             소비한 입력, 결과)를 하지 않는다. 세션은 기록하지 않는 debug와 같이 끝난다.
 struct Ending {
     std::optional<SessionEnd> observed;
     const SessionEnd* expected = nullptr;
@@ -302,6 +308,8 @@ struct Ending {
     ReplayInput* input = nullptr;
     bool reached = false;
     std::string message;
+    std::function<void()> resume;
+    bool resumed = false;
 };
 bool debug(const Module& module, const salus::Program& program, const std::vector<modules::File>& files, bool editor,
            std::ostream& out, std::ostream& audit, std::ostream* hits, const RunOptions& options,
@@ -324,14 +332,19 @@ private:
 // 중단 기록을 재생하는 프로그램 입력이다. 기록한 앞부분(source)을 그대로 내주고, 다 읽은 뒤 한 바이트를 더 요구할 때마다
 // exhausted를 먼저 부른다. 디버거는 입력을 기다리던 자리에서 끝난 기록이면 그 순번에서 세션을 끝내고(예외), 그 밖에는
 // 돌아와 기록 세션과 같은 EOF가 된다. 이 버퍼를 읽는 istream은 EditorInput과 같이 badbit 예외를 켜야 한다.
+// 끝난 자리에서 이어 가면(Ending::resume) resume이 그 뒤의 바이트(rest, nullptr이면 곧바로 EOF)로 바꾼다. exhausted가 돌아온
+// 뒤에는 그 원천을 다시 읽으므로, 입력을 기다리던 자리에서 이어 간 읽기는 rest의 첫 바이트부터 받는다. 바꾸지 않았으면 다시
+// 읽어도 앞부분의 EOF다.
 class ReplayInput : public std::streambuf {
 public:
     explicit ReplayInput(std::streambuf* source) : source_(source) {}
     std::function<void()> exhausted;
+    void resume(std::streambuf* rest) { source_ = rest ? rest : &empty_; }
 private:
     int_type underflow() override;
     int_type uflow() override;
     std::streambuf* source_;
+    std::stringbuf empty_;
 };
 // --editor용으로 디스크립터 3(읽기 가능)과 4(쓰기 가능)가 열려 있으면 true이다.
 bool editor_channels_open();

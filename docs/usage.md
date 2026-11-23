@@ -1464,7 +1464,7 @@ tail -n 1 "$WORK/stopped-events.jsonl"
 {"version":2,"engine":"mir","input":"empty","events":0,"sources":6,"debugger":false,"replayable":false,"interrupted":true,"reloads":[],"end":{"kind":"site","task":"1","revision":1,"source":2,"line":8,"column":5,"sequence":"7"}}
 ```
 
-두 번째 명령은 그 정지까지 실행한다. 이 프로그램은 그 전에 아무것도 출력하지 않으므로 표준 출력은 비어 있고, 표준 오류에 `salus: reached the end of the interrupted recording: the session stopped at …/examples/modules/dose/round.sal:8:5 (task 1)` 한 줄을 쓴 뒤 종료 코드 0이다(기록 세션의 종료 코드와 같다). 세 번째 명령은 첫 `c` 뒤에 중단점과 상관없이 `[end of recording] dose.round::nearest at …/dose/round.sal:8:5 (task 1, frame 3)`으로 멈춘다. `bt`는 `dose.round::nearest`·`dose.rate::ml_per_hour`·`main`을, `locals`는 `numerator: i32 = 15000`과 `denominator: i32 = 120`을 보인다. 그 자리의 `c`는 기록에 없는 실행이므로 `the interrupted recording ends here; c, s, n and o would run the program past it (q ends the replay)`로 거부하고 세션은 그대로이며, `q`는 `[session ended; program stopped]`와 종료 코드 0이다.
+두 번째 명령은 그 정지까지 실행한다. 이 프로그램은 그 전에 아무것도 출력하지 않으므로 표준 출력은 비어 있고, 표준 오류에 `salus: reached the end of the interrupted recording: the session stopped at …/examples/modules/dose/round.sal:8:5 (task 1)` 한 줄을 쓴 뒤 종료 코드 0이다(기록 세션의 종료 코드와 같다). 세 번째 명령은 첫 `c` 뒤에 중단점과 상관없이 `[end of recording] dose.round::nearest at …/dose/round.sal:8:5 (task 1, frame 3)`으로 멈춘다. `bt`는 `dose.round::nearest`·`dose.rate::ml_per_hour`·`main`을, `locals`는 `numerator: i32 = 15000`과 `denominator: i32 = 120`을 보인다. 그 자리의 `c`는 기록에 없는 실행이므로 `the interrupted recording ends here; c, s, n and o would run the program past it (resume runs it on for real; q ends the replay)`로 거부하고 세션은 그대로이며, `q`는 `[session ended; program stopped]`와 종료 코드 0이다. 먼저 `resume`을 치면 그 자리에서 실제 실행으로 이어 간다([이어 가기 절](#중단-기록의-끝난-자리에서-실제-실행으로-이어-가기)).
 네 번째 명령의 이벤트 파일은 `ready`(끝에 `"linkedSources":6,"replayEnd":1`), 소스 여섯 개, 사이트 여섯 개, 끝난 자리의 14줄이다. 마지막 줄은 기존 `site` 이벤트에 `"recordingEnd":"stop"`을 더한 것이다. 그 정지의 `go`는 두 번째 명령과 같은 한 줄과 종료 코드 0으로 세션을 끝낸다.
 
 ```json
@@ -1475,9 +1475,9 @@ tail -n 1 "$WORK/stopped-events.jsonl"
 |---|---|
 | 끝난 자리(기록) | 이 판의 `debug --record`가 쓰는 v2 중단 기록은 늘 담는다. 정지에서 끝나면 그 정지(`site`·`panic`·`data`)의 실행 순번·태스크·프레임 리비전·파일·행·열이다. 사용자가 본 정지(`q`·명령 EOF·편집기 명령 채널의 EOF)이거나, 편집기 이벤트 채널이 닫힌 뒤의 정지다. 처리계는 채널 폐쇄를 이벤트 전송이 실패할 때 알게 되므로, 이벤트를 보내지 않는 정지(구독하지 않은 `panic`·`data`)는 그대로 지나가고, 닫힌 뒤 처음 전송을 시도해 실패한 지점(`taskEnd` 같은 정지가 아닌 이벤트 포함) 다음에 처음 온 정지가 끝난 자리다. 예를 들어 자식 태스크의 `cell.store(5)` 직전 `site`에서 이벤트 채널만 닫으면 그 저장의 데이터 변경은 지나가고, 끝난 자리는 부모의 다음 `site`다. 첫 `go` 전에 끝나면 `start`이고 나머지가 0이다. 기록하는 편집기 세션이 `io::read_line()`에서 입력을 기다리는 동안 끝나면(명령 채널의 EOF, 1 MiB를 넘는 명령, 두 입력을 함께 기다릴 수 없음) `input`이다. 위치는 그 읽기 명령이고 순번은 그때까지의 정지 수다. 끝난 때까지 관찰한 스케줄 사건 수도 담는다(`--info`에는 내보내지 않는다). 단일 소스(v1)의 중단 기록도 다음 단위부터 같은 끝난 자리를 담아 재생한다([단일 소스 절](#단일-소스-프로그램의-여러-판중단-디버그-기록-재생하기)). |
 | 재생(디버거 없음) | 디버그 로워링한 MIR을 디버그 세션의 VM 경로로 기록한 스케줄·입력 그대로 실행하고, 끝난 자리에서 프로그램을 더 실행하지 않는다. 표준 출력은 기록 세션의 프로그램 출력과 바이트가 같다. 표준 오류에 `salus: reached the end of the interrupted recording: ` 뒤에 `the session stopped at FILE:L:C (task T)`, `the session stopped at the panic at …`, `the session stopped at a data change at …`, `the program was waiting for input at …`, `the session ended before the program started` 중 하나를 쓰고 종료 코드 0이다. 경로의 LF·CR은 공백으로 바꿔 늘 한 줄이다(편집기의 `go`도 같은 줄이다). 패닉에서 끝난 기록은 그 패닉의 정리(소멸자·감사)를 하지 않는다. |
-| `--debug` | 일반 디버거 재생과 같이 중단점·단계 실행을 쓴다. 끝난 정지에 이르면 중단점 설정과 상관없이 멈춘다. 그 정지에서 기록한 판이 있으면 먼저 적용해 알린 뒤(기록 세션의 사용자가 마지막에 본 판) `[end of recording]` 뒤에 정지 사유를 쓴다. 사유는 정지면 없고, 패닉은 `[panic] [E_RUNTIME] KIND`, 데이터 변경은 `[data change] (#CELL) P -> V`, 입력 대기는 `[waiting for input]`이다. 첫 `go` 전에 끝난 기록은 배너 바로 뒤에 `[end of recording] the session ended before the program started`다. 그 자리에서 `bt`·`locals`·`watch`·`b`·`sources`를 쓸 수 있다. `c`·`s`·`n`·`o`는 위의 문구로 거부하며 세션은 그대로다. `reload`는 기존 읽기 전용 문구이고, `q`와 명령 입력의 EOF는 종료 코드 0이다. |
-| `--debug --editor` | 연결 `ready`에 `"replayEnd":1`을 붙인다. `sources 1` 뒤에 `ends 1`을 보낸 클라이언트(여러 판 기록이면 `revisions 1`도)에게만 끝난 자리를 표시한다. 소스 목록보다 먼저 보낸 `ends 1`과, 끝난 자리에 이른 뒤(끝난 정지의 이벤트를 받은 뒤, 입력 대기의 끝에 이른 뒤) 보낸 `ends 1`은 무시한다. 늦게 보낸 클라이언트에게 그 정지는 협상하지 않은 클라이언트의 정지이므로 그 정지의 `go` 한 번으로 끝난다(같은 정지를 `recordingEnd`와 함께 다시 보내지 않는다). 협상한 클라이언트에는 끝난 정지에서 그 정지의 판을 알린 뒤(`reloaded`의 `recorded`), 구독과 상관없이(`panic on`·`watch` 없이도) 기존 `site`·`panic`·`data` 이벤트에 `"recordingEnd":"stop"`을 붙여 보내고 명령을 받는다. 입력을 기다리던 자리는 읽기 위치의 `site` 이벤트에 `"lineEntry":false,"recordingEnd":"input"`이다(`stack`은 읽는 중의 스택이고 `match`에는 답하지 않는다). 첫 `go` 전에 끝난 기록은 시작하는 `go`와 시작 전의 판 뒤에 `{"event":"recordingEnd","at":"start"}`를 보내고, 프로그램을 시작하지 않은 채 끝난다. |
-| 편집기의 `go`와 협상하지 않은 클라이언트 | 끝난 자리의 `go`는 디버거 없는 재생과 같은 한 줄과 종료 코드 0으로 끝내고, 명령 채널의 EOF는 한 줄 없이 0이다. 협상하지 않은 클라이언트(확장 0.34.0의 어댑터 등)에는 이전과 같은 바이트의 이벤트를 보낸다. 끝난 정지의 `go`(구독하지 않은 패닉·데이터 변경과 입력 대기에서는 그 자리에 이른 때)에서 같은 한 줄과 종료 코드 0으로 끝낸다. 어느 쪽이든 끝난 자리 뒤의 프로그램 효과는 없다. |
+| `--debug` | 일반 디버거 재생과 같이 중단점·단계 실행을 쓴다. 끝난 정지에 이르면 중단점 설정과 상관없이 멈춘다. 그 정지에서 기록한 판이 있으면 먼저 적용해 알린 뒤(기록 세션의 사용자가 마지막에 본 판) `[end of recording]` 뒤에 정지 사유를 쓴다. 사유는 정지면 없고, 패닉은 `[panic] [E_RUNTIME] KIND`, 데이터 변경은 `[data change] (#CELL) P -> V`, 입력 대기는 `[waiting for input]`이다. 첫 `go` 전에 끝난 기록은 배너 바로 뒤에 `[end of recording] the session ended before the program started`다. 그 자리에서 `bt`·`locals`·`watch`·`b`·`sources`를 쓸 수 있다. `c`·`s`·`n`·`o`는 위의 문구로 거부하며 세션은 그대로다. 그 자리에서 `resume`을 치면 실제 실행으로 이어 가고 그 뒤의 `c`·`s`·`n`·`o`는 일반 정지와 같다([이어 가기 절](#중단-기록의-끝난-자리에서-실제-실행으로-이어-가기)). `reload`는 기존 읽기 전용 문구이고, `q`와 명령 입력의 EOF는 종료 코드 0이다. |
+| `--debug --editor` | 연결 `ready`에 `"replayEnd":1`을 붙인다. `sources 1` 뒤에 `ends 1`을 보낸 클라이언트(여러 판 기록이면 `revisions 1`도)에게만 끝난 자리를 표시한다. 소스 목록보다 먼저 보낸 `ends 1`과, 끝난 자리에 이른 뒤(끝난 정지의 이벤트를 받은 뒤, 입력 대기의 끝에 이른 뒤) 보낸 `ends 1`은 무시한다. 늦게 보낸 클라이언트에게 그 정지는 협상하지 않은 클라이언트의 정지이므로 그 정지의 `go` 한 번으로 끝난다(같은 정지를 `recordingEnd`와 함께 다시 보내지 않는다). 협상한 클라이언트에는 끝난 정지에서 그 정지의 판을 알린 뒤(`reloaded`의 `recorded`), 구독과 상관없이(`panic on`·`watch` 없이도) 기존 `site`·`panic`·`data` 이벤트에 `"recordingEnd":"stop"`을 붙여 보내고 명령을 받는다. 입력을 기다리던 자리는 읽기 위치의 `site` 이벤트에 `"lineEntry":false,"recordingEnd":"input"`이다(`stack`은 읽는 중의 스택이고 `match`에는 답하지 않는다). 첫 `go` 전에 끝난 기록은 시작하는 `go`와 시작 전의 판 뒤에 `{"event":"recordingEnd","at":"start"}`를 보내고, 프로그램을 시작하지 않은 채 끝난다. `ends 1` 뒤에 `resumes 1`도 보낸 클라이언트에는 이 끝난 자리 이벤트들에 `"resumable":true`가 붙고, 그 자리의 `resume`으로 실제 실행으로 이어 갈 수 있다([이어 가기 절](#중단-기록의-끝난-자리에서-실제-실행으로-이어-가기)). |
+| 편집기의 `go`와 협상하지 않은 클라이언트 | 끝난 자리의 `go`는 디버거 없는 재생과 같은 한 줄과 종료 코드 0으로 끝내고, 명령 채널의 EOF는 한 줄 없이 0이다. 협상하지 않은 클라이언트(확장 0.34.0의 어댑터 등)에는 이전과 같은 바이트의 이벤트를 보낸다. 끝난 정지의 `go`(구독하지 않은 패닉·데이터 변경과 입력 대기에서는 그 자리에 이른 때)에서 같은 한 줄과 종료 코드 0으로 끝낸다. 어느 쪽이든 `resume` 없이는 끝난 자리 뒤의 프로그램 효과가 없다. |
 | 여러 판 중단 기록 | 교체 지점이 있으면 `"sourcesFrom":true`이고 `--sources-from DIR`로 재생한다(없으면 원문 저장소가 필요하다는 기존 문구, 종료 코드 2). 끝난 자리 전의 판은 기록한 순번에서 적용하고, 끝난 정지에서 적용한 판은 끝을 알리기 전에 적용한다. 그래서 끝난 정지의 현재 판은 기록 세션의 사용자가 마지막에 본 판이고, 그 전 판으로 시작한 프레임은 `bt`에 그 판 번호가 붙는다. |
 | 대조 | 효과 전 확인(키 인증, 범위 밖 조합, 판 재구성, 입력)은 다른 재생과 같은 순서·문구다. 입력은 소비한 앞부분만 대조한다. `--input FILE`에서는 (다른 기록의 재생과 같이) 기록이 소비한 바이트 수만큼만 버퍼 없이 읽으므로(짧은 읽기·`EINTR`은 다시 읽는다) FIFO·파이프·`/dev/stdin`에 그 뒤의 바이트가 그대로 남는다. 정규 파일의 결과는 이전과 같고, 그 수에 못 미치면 `replay input has changed`다. `--input /dev/stdin --debug`이면 그 뒤의 바이트를 디버거 명령으로 읽는다. 내장 입력(`--embed-input`)을 담은 기록은 재생에서 `--input`을 생략하면 외부 입력을 읽지 않는다. `--input`을 주면 이전처럼 그 파일이 우선하고, 그 파일에서 소비한 바이트 수만큼만 읽는다(초과 소비 없음). 끝난 자리에서는 정지의 종류·순번·태스크·프레임 리비전·파일·행·열과, 그때까지 소비한 스케줄 사건 수·입력을 대조한다. 세션을 끝낸 뒤에는(다른 태스크의 되감기가 소비하는 사건 포함) 완주 기록과 같이 남은 사건이 없는지 본다. 다르면 `replay reached the end of the interrupted recording at a different place than the recording`, `replay ran past the end of the interrupted recording`(입력 대기 기록의 순번을 지남), `replay ended before reaching the end of the interrupted recording`(프로그램이 먼저 끝남), `replay input consumption differs from the interrupted recording at its end`, `Schedule replay …` 중 하나와 종료 코드 2다. 그 전까지의 출력은 남는다. |
 | 범위 밖 | `--engine ast`는 교체 지점이 있어도(`--sources-from`과 함께, 첫 `go` 전의 리로드 포함) `an interrupted recording replays only with the MIR engine`(종료 코드 2, 소스·입력을 읽기 전), 교체 지점이 없는 중단 기록의 `--sources-from`은 기존 `--sources-from requires …` 문구다. 직전 판(8efb95b)과 그 이전 CLI가 쓴 v2 중단 기록은 끝난 자리가 없다. 그래서 `this interrupted recording was saved by an earlier salus and does not record where its session ended; record the session again with this salus to replay it up to that point`(종료 코드 2, 소스·입력을 읽기 전)이고, `--info`는 이전과 같은 바이트다. |
@@ -1498,7 +1498,7 @@ printf 'module waiting;\nimport care.reply;\nfn main() -> i32 {\n    io::println
 printf 'c\nbt\nn\nq\n' | "$SALUS" replay "$WORK/waited.salrec" --debug
 ```
 
-기록 세션은 `waiting`을 쓰고 종료 코드 0이다. `--info`는 `"input":"embedded"`이고 끝에 `"end":{"kind":"input","task":"1","revision":1,"source":0,"line":5,"column":16,"sequence":"2"}`다. 5행 16열은 `io::read_line()`이고, 그 전의 정지는 4·5행의 두 사이트다. 재생은 `waiting`을 쓴 뒤 `salus: reached the end of the interrupted recording: the program was waiting for input at …/app.sal:5:16 (task 1)`과 종료 코드 0이다. `ha`를 읽은 줄도, 그 뒤의 출력도 없다. `--debug`는 `[end of recording] [waiting for input] main at …/app.sal:5:16 (task 1, frame 1)`에서 멈추고, `bt`는 그 읽기의 위치를 보이며 `n`은 거부한다.
+기록 세션은 `waiting`을 쓰고 종료 코드 0이다. `--info`는 `"input":"embedded"`이고 끝에 `"end":{"kind":"input","task":"1","revision":1,"source":0,"line":5,"column":16,"sequence":"2"}`다. 5행 16열은 `io::read_line()`이고, 그 전의 정지는 4·5행의 두 사이트다. 재생은 `waiting`을 쓴 뒤 `salus: reached the end of the interrupted recording: the program was waiting for input at …/app.sal:5:16 (task 1)`과 종료 코드 0이다. `ha`를 읽은 줄도, 그 뒤의 출력도 없다. `--debug`는 `[end of recording] [waiting for input] main at …/app.sal:5:16 (task 1, frame 1)`에서 멈추고, `bt`는 그 읽기의 위치를 보이며 `resume` 없는 `n`은 거부한다.
 
 여러 판 중단 기록도 판별 원문 저장소로 그 자리까지 재생한다. 아래 명령은 [여러 판 기록 절](#판별-원문을-저장하고-여러-판-기록을-재생하기)의 `twins.salproj`를 새 `"$DEMO"`에 처음 상태로 만든다. 그 뒤 `left::twice(1)`에서 판 2를 적용하고, 다음 정지(판 2로 시작한 `left::twice(2)`)에서 `q`로 끝낸다.
 
@@ -1522,7 +1522,7 @@ printf 'c\nlocals\nbt\nq\n' | "$SALUS" replay "$WORK/cut.salrec" --sources-from 
 
 기록 세션과 두 재생의 표준 출력은 `2`, `2`다. `--info`는 교체 지점 하나(`"sequence":"3"`)와 `"sourcesFrom":true`, `"end":{"kind":"site","task":"1","revision":2,"source":1,"line":5,"column":5,"sequence":"9"}`를 쓴다. 첫 재생은 `salus: reached the end of the interrupted recording: the session stopped at …/src/ward/left.sal:5:5 (task 1)`과 종료 코드 0이다. 디버거 재생은 순번 3에서 `[recorded reload] revision 2 applied at …/left.sal:5:5 (task 1)`을 알리고, 순번 9에서 `[end of recording] ward.left::twice at …/left.sal:5:5 (task 1, frame 4)`로 멈춘다. `locals`는 판 2의 `k: i32 = 20`이고 `bt`의 호출자는 `#1 main at …/src/app.sal:7:5 (frame 1, revision 1)`이다. `--sources-from` 없이 재생하면 원문 저장소가 필요하다는 문구와 종료 코드 2다.
 
-VS Code의 **실행 기록 재생**(확장 0.35.0)은 끝난 자리를 담은 중단 기록을 디버거로 연다. 여러 판 기록이면 저장소 폴더를 먼저 고르고, 취소하면 시작하지 않는다. 어댑터는 `ready`의 `replayEnd`를 보고 `ends 1`로 협상한다. 끝난 자리에서는 중단점과 상관없이 정지 사유 **기록의 끝**으로 멈추고 디버그 콘솔에 알린다. 그 자리의 계속·단계 실행은 거부 알림으로 답하고 세션은 멈춘 채 남는다. 멈춘 자리가 없는 이전 판의 중단 기록은 다시 기록하라는 문구로 알리고 열지 않는다(0.36.0부터 단일 소스 중단 기록도 같은 방식으로 연다). 확장 0.34.0은 이 기록의 요약이 그 확장의 한도(177바이트)를 넘으므로 **기록을 열 수 없습니다**로 알리고 열지 않는다. 그 확장의 어댑터에 손으로 쓴 구성으로 열면 협상하지 않으므로, 끝난 정지의 계속에서 처리계가 종료 코드 0으로 끝낸다. [VS Code 기록 재생](../editors/vscode/README.md#실제-실행을-기록하고-다시-재생하기)
+VS Code의 **실행 기록 재생**(확장 0.35.0)은 끝난 자리를 담은 중단 기록을 디버거로 연다. 여러 판 기록이면 저장소 폴더를 먼저 고르고, 취소하면 시작하지 않는다. 어댑터는 `ready`의 `replayEnd`를 보고 `ends 1`로 협상한다. 끝난 자리에서는 중단점과 상관없이 정지 사유 **기록의 끝**으로 멈추고 디버그 콘솔에 알린다. 그 자리의 계속·단계 실행은 거부 알림으로 답하고 세션은 멈춘 채 남는다(확장 0.37.0부터 재생 구성의 `resumeAfterEnd`를 켜면 실제 실행으로 이어 간다). 멈춘 자리가 없는 이전 판의 중단 기록은 다시 기록하라는 문구로 알리고 열지 않는다(0.36.0부터 단일 소스 중단 기록도 같은 방식으로 연다). 확장 0.34.0은 이 기록의 요약이 그 확장의 한도(177바이트)를 넘으므로 **기록을 열 수 없습니다**로 알리고 열지 않는다. 그 확장의 어댑터에 손으로 쓴 구성으로 열면 협상하지 않으므로, 끝난 정지의 계속에서 처리계가 종료 코드 0으로 끝낸다. [VS Code 기록 재생](../editors/vscode/README.md#실제-실행을-기록하고-다시-재생하기)
 
 ### 단일 소스 프로그램의 여러 판·중단 디버그 기록 재생하기
 
@@ -1568,7 +1568,7 @@ printf 'b 10\nc\nc\nq\n' | "$SALUS" debug --record "$SOLO/stopped.salrec" "$SOLO
 printf 'c\nbt\nc\nq\n' | "$SALUS" replay "$SOLO/stopped.salrec" --debug
 ```
 
-`--info`의 끝은 `"end":{"kind":"site","task":"1","revision":1,"source":0,"line":10,"column":9,"sequence":"9"}`다(단일 소스의 `source`는 늘 0이다). 디버거 없는 재생은 출력 없이 `salus: reached the end of the interrupted recording: the session stopped at …/solo.sal:10:9 (task 1)`과 종료 코드 0이고, `--debug`는 `[end of recording] main at …/solo.sal:10:9 (task 1, frame 1)`에서 멈춰 `c`를 거부한다. 편집기 재생의 `ready`는 `"replayEnd":1`을 붙이고, `ends 1`을 보낸 클라이언트에 끝난 정지를 `"recordingEnd":"stop"`(입력 대기는 `"input"`, 시작 전은 `{"event":"recordingEnd","at":"start"}`)으로 알린다. 위치에는 `source`가 없다.
+`--info`의 끝은 `"end":{"kind":"site","task":"1","revision":1,"source":0,"line":10,"column":9,"sequence":"9"}`다(단일 소스의 `source`는 늘 0이다). 디버거 없는 재생은 출력 없이 `salus: reached the end of the interrupted recording: the session stopped at …/solo.sal:10:9 (task 1)`과 종료 코드 0이고, `--debug`는 `[end of recording] main at …/solo.sal:10:9 (task 1, frame 1)`에서 멈춰 `resume` 전의 `c`를 거부한다. 편집기 재생의 `ready`는 `"replayEnd":1`을 붙이고, `ends 1`을 보낸 클라이언트에 끝난 정지를 `"recordingEnd":"stop"`(입력 대기는 `"input"`, 시작 전은 `{"event":"recordingEnd","at":"start"}`)으로 알린다. 위치에는 `source`가 없다.
 
 | 경우 | 동작 |
 |---|---|
@@ -1581,9 +1581,54 @@ printf 'c\nbt\nc\nq\n' | "$SALUS" replay "$SOLO/stopped.salrec" --debug
 | 이전 판의 기록 | 직전 판(`b699fef`)과 그 이전 CLI가 쓴 단일 소스 중단 기록(끝난 자리 없음)은 `this interrupted recording was saved by an earlier salus and does not record where its session ended; record the session again with this salus to replay it up to that point`, 순번 없는 단일 소스 여러 판 기록은 `this recording does not number the stops of its reloads; record the session again with this salus to replay it with --sources-from`이다. 둘 다 소스·입력을 읽기 전에 종료 코드 2이고(`--sources-from`·`--debug`·`--editor`·`--engine ast`와 상관없이), `--info`는 이전과 같은 바이트다. |
 | 이전 CLI | 직전 판과 그 이전 판독기는 v1의 순번 표지(128)와 v1 중단 기록의 결과 바이트 3을 거부한다. 그래서 이 판이 쓴 단일 소스 여러 판·중단 기록을 `--info`와 재생 모두 `invalid or unsupported recording`(종료 코드 2)으로 거부하며, 다른 종류로 읽어 재생하지 않는다. |
 | 형식 | 순번 표지(128)가 있는 v1 기록(리로드 표지 16·MIR 표지 4와 함께)의 교체 지점은 태스크(8), 프레임 리비전(4), 행(4), 열(4), 순번(8), 게시한 판의 SHA-256(소문자 16진 64자리) 92바이트다. 중단 기록의 결과 바이트 3 뒤의 끝난 자리 37바이트는 v2와 같고 파일 번호는 0이다. 판독기는 v2와 같은 규칙(순번 순서·같은 정지의 같은 자리·바로 앞 판과 다른 해시·끝난 자리와 교체 지점의 관계)으로 본다. |
-| 범위 밖 | `--engine ast`(`a reloaded recording replays only with the MIR engine`, 중단 기록은 `an interrupted recording replays only with the MIR engine`), 끝난 자리 뒤로 이어서 실행하기, AST 엔진의 재생, 네이티브 실행 파일의 기록. |
+| 범위 밖 | `--engine ast`(`a reloaded recording replays only with the MIR engine`, 중단 기록은 `an interrupted recording replays only with the MIR engine`), AST 엔진의 재생, 네이티브 실행 파일의 기록. 끝난 자리 뒤로 이어서 실행하기는 다음 절에서 연결했다. |
 
 VS Code 확장 0.36.0의 **실행 기록 재생**은 이 기록들을 연결한 프로그램의 것과 같은 방식으로 연다(여러 판이면 저장소 폴더 선택, 끝난 자리 표시와 진행 요청 거부, 판의 원문은 `solo.sal (기록한 리비전 2)`처럼 읽기 전용). [VS Code 기록 재생](../editors/vscode/README.md#함수-본문을-바꾼-세션을-판마다-다시-재생하기)
+
+### 중단 기록의 끝난 자리에서 실제 실행으로 이어 가기
+
+중단 기록의 디버거 재생(`replay R [--sources-from DIR] [--input FILE] --debug`, `--debug --editor`)은 사용자가 요청할 때만 끝난 자리에서 실제 실행으로 이어 간다. 멈춘 디버깅을 그 자리에서 다시 시작하는 용도다. 끝난 자리까지는 기존 재생과 같은 대조(스케줄 사건, 소비한 입력, 순번, 판)를 거치고, 그 뒤의 실행은 기록에 없으며 기록과 대조하지 않는다. 아래 명령은 저장소 루트에서 새 디렉터리에 두 줄을 읽는 프로그램을 만들고, 두 번째 반복의 12행 정지에서 `q`로 끝낸 세션을 기록한 뒤 그 자리에서 이어 간다. 마지막 명령은 비교용으로 같은 프로그램을 중단 없이 디버그한다.
+
+```sh
+SALUS=./compiler/prototype/build/salus
+GO="$(mktemp -d "${TMPDIR:-/tmp}/salus-resume.XXXXXX")"
+printf 'module twice;\nfn step(n: i32) -> i32 {\n    let k: i32 = n + 1;\n    k\n}\nfn main() {\n    let first = io::read_line();\n    io::println(first);\n    var i: i32 = 0;\n    var total: i32 = 0;\n    while i < 3 {\n        total = total + step(i);\n        i = i + 1;\n    }\n    let second = io::read_line();\n    io::println(second);\n    io::println(total);\n}\n' > "$GO/twice.sal"
+printf 'alpha\nbeta\ngamma\n' > "$GO/input.txt"
+printf 'b 12\nc\nc\nq\n' | "$SALUS" debug --record "$GO/stopped.salrec" --input "$GO/input.txt" "$GO/twice.sal"
+printf 'c\nc\nresume\nbt\nc\n' | "$SALUS" replay "$GO/stopped.salrec" --input "$GO/input.txt" --debug
+"$SALUS" replay "$GO/stopped.salrec" --input "$GO/input.txt" --debug --editor \
+  3< <(printf 'ends 1\nresumes 1\n'; yes "$(printf 'resume\ngo')" | head -n 80) 4> "$GO/events.jsonl"
+grep resum "$GO/events.jsonl"
+printf 'c\n' | "$SALUS" debug --input "$GO/input.txt" "$GO/twice.sal"
+```
+
+기록 세션은 첫 줄 `alpha`(읽은 줄 끝 포함)만 쓰고 종료 코드 0이다. 기록은 소비한 6바이트 `alpha\n`의 지문만 담는다. 두 번째 명령은 첫 `c`로 `[end of recording] main at …/twice.sal:12:9 (task 1, frame 1)`에 멈추고, 그 자리의 `c`를 `the interrupted recording ends here; c, s, n and o would run the program past it (resume runs it on for real; q ends the replay)`로 거부한다. `resume`은 다음 한 줄을 쓴 뒤 같은 정지에 머문다. `bt`는 그 자리의 스택(`#0 main at …/twice.sal:12:9 (frame 1)`)이다. 그 뒤의 `c`가 프로그램을 실제로 계속해 `beta`와 `6`을 쓰고 `[program finished]`와 종료 코드 0이다.
+
+```text
+[resumed] past the end of the recording the program runs for real: nothing from here on is replayed or checked against the recording
+```
+
+편집기 재생의 이벤트 파일에서 끝난 정지와 그 응답은 다음 두 줄이다. 끝난 자리 전의 정지에 보낸 `resume`은 무시하므로 같은 명령 줄을 반복해 보내도 된다. 마지막 명령(중단 없는 `debug`)의 표준 출력은 두 재생과 바이트가 같다.
+
+```json
+{"event":"site","task":1,"frame":1,"depth":1,"line":12,"column":9,"lineEntry":true,"recordingEnd":"stop","resumable":true}
+{"event":"resumed"}
+```
+
+| 경우 | 동작 |
+|---|---|
+| 요청하지 않음 | `resume`(터미널)이나 `resumes 1`·`resume`(편집기)을 쓰지 않은 재생·디버그·기록의 출력, 편집기 채널 바이트, `--info`, 기록 파일은 직전 판(`eca9b21`)과 같다. 터미널의 끝난 자리 거부 문구만 `resume`을 안내하도록 바뀌었다. 무음 재생(`--debug` 없음)에는 이어 가기가 없다. |
+| 터미널 `resume` | 중단 기록을 재생하는 `--debug` 세션의 끝난 자리에서만 이어 간다. 그 자리는 정지(`site`), 패닉 정지, 데이터 변경 정지, 입력 대기, 시작 전(배너 뒤의 첫 프롬프트)의 다섯 종류 모두다. 끝난 자리에 이르기 전에는 `resume works only at the end of the interrupted recording`, 이어 간 뒤에는 `the replay already runs past the end of the recording`을 쓰고 아무것도 바꾸지 않는다. 중단 기록의 재생이 아닌 세션(일반 `debug`, 완주 기록의 재생)에서는 이전과 같이 `unknown command; type 'help'`다. `help` 문구는 바꾸지 않았다. |
+| 종류별 정의 | 정지·데이터 변경 정지는 그 정지에서 계속하고, 패닉 정지는 그 패닉을 실제로 되감아 일반 `debug`와 같은 진단(`FILE:L:C: [E_RUNTIME] …`)과 종료 코드 1로 끝난다. 입력 대기는 그 읽기가 아래 입력 규칙의 첫 바이트를 받는다. 시작 전은 기록한 시작 전 판을 적용한 상태로 프로그램을 처음부터 실행한다. 모든 태스크, 지역 변수, 적용한 판, 가상 시각은 끝난 자리 그대로이며 그 뒤의 스케줄은 같은 상태에서 일반 `debug`를 계속한 것과 같다(같은 `--schedule` 선택, 기록하지 않는 테이프). 끝난 정지(`site`)도 일반 정지와 같이 판을 적용하기 전에 중단점 방문으로 센다(`hit N`·`hit >=N`·`hit %N`과 조건). 그래서 이어 간 뒤의 적중은 같은 자리까지 일반 `debug`로 온 세션과 같다. 그 방문의 조건 오류(`condition error … skipped this visit`, 편집기는 디버그 콘솔의 조건 알림)는 이어 갈 때 쓴다. 이어 가지 않으면 이 계산은 보이지 않는다. 끝난 자리에서 준 진행 명령(`c`·`s`·`n`·`o`)이 그 뒤의 단계 실행 상태를 정하는 것도 일반 정지와 같다. 패닉·데이터 변경·입력 대기·시작 전의 끝에는 일반 `debug`에서도 세는 디버거 상태가 없다. 정의할 수 없어 거부하는 종류는 없다. |
+| 입력 | 이어 간 뒤의 프로그램 입력은 `--input FILE`이면 그 파일에서 기록이 소비한 바이트 바로 뒤부터다(정규 파일·파이프·FIFO·`/dev/stdin` 모두 소비한 앞부분을 읽은 디스크립터를 그대로 이어 읽는다). 내장 입력(`--embed-input`)이나 입력 없는 기록은 더 읽을 것이 없으므로 곧바로 EOF다(소비한 바이트만 담은 파일을 준 것과 같다). 앞부분의 끝에서 읽기가 EOF를 보았어도(줄 끝 없이 끝난 앞부분, 앞부분을 다 읽은 읽기) 그 EOF는 앞부분의 끝일 뿐이므로 이어 간 뒤의 읽기는 나머지를 읽는다(이어 갈 때 입력 스트림의 EOF 상태를 지운다). 터미널의 표준 입력은 디버거 명령으로만 읽고 프로그램 입력으로 쓰지 않는다. `--input /dev/stdin --debug`이면 명령과 같은 스트림이므로 그 뒤의 바이트를 누가 읽는지는 정하지 않는다. |
+| 경계 | 이어 간 뒤에는 스케줄 테이프가 기록과 대조하지도 새 사건을 남기지도 않고, 세션이 끝날 때 남은 사건·소비한 입력·결과를 대조하지 않는다. 끝난 자리의 한 줄(`salus: reached the end …`)도 쓰지 않는다. 정상 종료는 `[program finished]`와 종료 코드 0, 패닉은 진단과 1, `q`·명령 EOF는 `[session ended; program stopped]`와 0이다(시작 전의 끝에서 이어 간 뒤 프로그램을 시작하기 전이면 일반 시작 프롬프트와 같은 `[session ended]`와 0이다. 모두 일반 `debug`와 같다). |
+| 읽기 전용 | 이어 간 뒤의 `reload`(편집기의 `reload DIGEST` 포함)는 이어 가기 전과 같은 재생 거부 문구다. 이어 간 실행을 새 기록으로 저장하지 않는다. |
+| 끝난 자리 전의 불일치 | 이어 가기를 요청해도 끝난 자리에 이르기 전의 실행은 기존 재생과 같다. 그 자리를 대조하다 갈라지면(다른 자리, 사건 수, 소비한 입력, 프로그램이 먼저 끝남) 기존 문구와 종료 코드 2로 끝나고 이어 가지 않는다. |
+| 편집기 협상 | 기존 `ends 1` 뒤에, 끝난 자리에 이르기 전에 `resumes 1`을 보낸다(늦거나 `ends 1` 없는 `resumes 1`은 무시한다). 처리계는 응답하지 않고, 끝난 자리 이벤트(`"recordingEnd":"stop"`·`"input"`을 붙인 정지 이벤트, `{"event":"recordingEnd","at":"start"}`)의 끝에 `"resumable":true`를 붙인다. 이 필드로 이 명령을 아는 처리계를 구별한다. 시작 전의 끝도 그 뒤에 명령을 받는다. |
+| 편집기 `resume` | 협상한 클라이언트가 끝난 자리에서 보낸 `resume`에 `{"event":"resumed"}`로 답하고 `go`까지 명령을 더 받는다. 그 `go`가 프로그램을 계속한다(시작 전이면 처음부터 실행한다). 그 뒤의 정지·패닉·데이터 이벤트는 일반 디버그 세션과 같다. 협상한 클라이언트가 `resume` 없이 `go`를 보내면 이전과 같이 끝난 자리의 한 줄과 종료 코드 0이고, 명령 채널의 EOF는 한 줄 없이 0이다. 협상하지 않은 클라이언트(확장 0.36.0)의 `resume`·`resumes 1`은 모르는 줄로 무시하므로 바이트와 종료가 이전과 같다. |
+| 범위 밖 | 이어 간 실행을 새 기록으로 저장하기, 이어 간 뒤의 리로드, 무음 재생의 이어 가기, 네이티브 기록, AST 엔진, 완주 기록(끝난 자리가 없다). |
+
+VS Code 확장 0.37.0은 재생 구성의 `resumeAfterEnd`(기본 `false`)로 이 기능을 쓴다. [VS Code 기록 재생](../editors/vscode/README.md#실제-실행을-기록하고-다시-재생하기)
 
 ### 빌드한 실행 파일의 실행 기록
 

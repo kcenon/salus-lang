@@ -25,7 +25,9 @@ namespace {
 // 읽지 않는다. 열 수 없으면(디렉터리 포함) nullopt이고, 그 수에 이르기 전의 EOF·읽기 오류는 그때까지 읽은(더 짧은) 바이트다.
 // 정규 파일에서는 이전의 ifstream 읽기와 같은 바이트·진단이다. 소비한 바이트가 0이면 읽지 않으므로 O_NONBLOCK으로 열어 열 수
 // 있는지만 본다(작성자 없는 FIFO에서 기다리지 않는다. 없는 파일·권한 없음은 이전과 같이 열 수 없음이다).
-std::optional<std::string> consumed_prefix(const std::string& path, std::size_t size) {
+// rest를 주면(중단 기록의 디버거 재생) 닫지 않고 그 디스크립터를 넘긴다. 읽기 위치는 소비한 바이트 바로 뒤이며(정규 파일·
+// 파이프·FIFO 같다), 끝난 자리에서 이어 가면 프로그램이 그 뒤를 읽는다. 차단하지 않게 연 디스크립터는 차단 모드로 되돌린다.
+std::optional<std::string> consumed_prefix(const std::string& path, std::size_t size, int* rest = nullptr) {
     std::error_code error;
     if (std::filesystem::is_directory(path, error)) return std::nullopt;
 #if defined(_WIN32)
@@ -49,18 +51,47 @@ std::optional<std::string> consumed_prefix(const std::string& path, std::size_t 
         if (n <= 0) break;
         got += static_cast<std::size_t>(n);
     }
-    ::close(fd);
+    if (rest) {
+        if (size == 0) (void)::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) & ~O_NONBLOCK);
+        *rest = fd;
+    } else {
+        ::close(fd);
+    }
     bytes.resize(got);
     return bytes;
 #endif
 }
 
+#if !defined(_WIN32)
+// 끝난 자리에서 이어 간 프로그램이 읽는 --input의 나머지다(consumed_prefix의 rest). 디스크립터를 쥐고 닫는다.
+class RestInput : public std::streambuf {
+public:
+    explicit RestInput(int fd) : fd_(fd) {}
+    ~RestInput() override { ::close(fd_); }
+    RestInput(const RestInput&) = delete;
+    RestInput& operator=(const RestInput&) = delete;
+private:
+    int_type underflow() override {
+        if (gptr() < egptr()) return traits_type::to_int_type(*gptr());
+        ssize_t n;
+        do n = ::read(fd_, buffer_, sizeof buffer_); while (n < 0 && errno == EINTR);
+        if (n <= 0) return traits_type::eof();
+        setg(buffer_, buffer_, buffer_ + n);
+        return traits_type::to_int_type(*gptr());
+    }
+    int fd_;
+    char buffer_[4096];
+};
+#endif
+
 // 외부 파일 또는 기록이 보유한 입력을 선택한다. 실행 전에 입력 지문을 비교해야 다른 데이터에 과거 스케줄을 적용하는 일을 막을 수 있다.
-std::string playback_input(const replay::Recording& r, const std::optional<std::string>& file) {
+// rest를 주고 --input이 있으면 그 파일의 나머지를 읽을 디스크립터를 받는다(consumed_prefix). 진단 전에 닫지 않으므로 부른
+// 쪽이 쥐고 닫는다.
+std::string playback_input(const replay::Recording& r, const std::optional<std::string>& file, int* rest = nullptr) {
     std::string bytes;
     if (file) {
         // 소비한 앞부분만 읽는다. 문구와 순서는 이전 판의 ifstream 읽기와 같다(열 수 없음, 그다음 길이·지문).
-        auto prefix = consumed_prefix(*file, r.input_size);
+        auto prefix = consumed_prefix(*file, r.input_size, rest);
         if (!prefix) throw replay::RecordError("cannot read replay input file");
         if (prefix->size() != r.input_size) throw replay::RecordError("replay input has changed");
         bytes = std::move(*prefix);
@@ -157,6 +188,19 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
     auto& r = playback ? *playback : fresh;
     std::ifstream fixture;
     std::istringstream replay_input;
+    // 끝난 자리를 담은 중단 기록의 디버거 재생(--debug, 터미널·편집기)은 사용자가 요청하면 끝난 자리에서 실제 실행으로 이어
+    // 간다(mir.hpp의 Ending::resume). 그 뒤의 프로그램 입력은 --input의 소비한 뒤 부분이고, 내장 입력이나 입력 없는 기록이면
+    // 더 읽을 것이 없으므로 곧바로 EOF다. 명령을 읽는 터미널 표준 입력은 프로그램 입력으로 쓰지 않는다.
+    const bool resumable = ending && debug;
+    int rest_fd = -1;
+#if !defined(_WIN32)
+    std::optional<RestInput> rest;
+    struct Owner {
+        int& fd;
+        std::optional<RestInput>& rest;
+        ~Owner() { if (!rest && fd >= 0) ::close(fd); }
+    } owner{rest_fd, rest};
+#endif
     std::istream* input = &std::cin;
     // 기록하는 편집기 세션은 표준 입력을 직접 읽어, 입력을 기다리는 동안 편집기의 중지(명령 채널 EOF)도 본다(mir.hpp).
     std::optional<mir::EditorInput> controlled;
@@ -172,8 +216,9 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
         tape = coop::ScheduleTape(std::move(r.events));
         // 여러 판 기록의 재생은 판 1의 검사·로워링과 판 2 이후의 준비를 모두 마친 뒤(mir::Revisions::ready) 외부 입력을
         // 읽는다. 어느 판이든 다시 만들지 못하면 파이프·표준 입력의 바이트를 소비하지 않고 끝난다.
-        if (revised) revisions.ready = [&] { replay_input.str(playback_input(r, input_file)); };
-        else replay_input.str(playback_input(r, input_file));
+        int* keep_rest = resumable ? &rest_fd : nullptr;
+        if (revised) revisions.ready = [&, keep_rest] { replay_input.str(playback_input(r, input_file, keep_rest)); };
+        else replay_input.str(playback_input(r, input_file, keep_rest));
         input = &replay_input;
     } else {
         if (input_file) {
@@ -201,14 +246,16 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
     }
 
     // 입력을 기다리던 자리에서 끝난 중단 기록의 재생은 기록한 앞부분을 다 읽은 뒤의 읽기에서 끝낸다(mir.hpp의 ReplayInput).
+    // 이어 갈 수 있는 재생도 같은 버퍼로 앞부분을 내주고, 이어 갈 때 원천을 나머지로 바꾼다(ReplayInput::resume).
+    const bool reading = ending && playback->end->kind == SessionEnd::Kind::Input;
     std::optional<mir::ReplayInput> waiting;
     std::streambuf* source = controlled ? &*controlled : input->rdbuf();
-    if (ending && playback->end->kind == SessionEnd::Kind::Input) source = &waiting.emplace(source);
+    if (reading || resumable) source = &waiting.emplace(source);
     replay::CaptureInput capture(source);
     std::istream observed(&capture);
     observed.tie(&std::cout); // 프로그램이 입력을 기다리며 블록되기 전에 대화형 프롬프트가 보인다.
     // 입력을 기다리다 끝난 세션의 예외를 getline이 입력 오류로 바꾸지 않고 그대로 내보낸다. 소비한 바이트는 이미 캡처했다.
-    if (controlled || waiting) observed.exceptions(std::ios::badbit);
+    if (controlled || reading) observed.exceptions(std::ios::badbit);
     options.input = &observed;
     options.tape = &tape;
     std::optional<int> result;
@@ -237,7 +284,22 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
     interruption.events = [&] { return tape.position(); };
     if (ending) {
         interruption.expected = &*playback->end;
-        interruption.input = waiting ? &*waiting : nullptr;
+        interruption.input = reading ? &*waiting : nullptr;
+        // 이어 간 뒤에는 테이프가 대조하지도 기록하지도 않고, 프로그램 입력이 기록이 소비한 뒤의 바이트가 된다.
+        if (resumable)
+            interruption.resume = [&] {
+                tape.detach();
+                // 기록이 소비한 앞부분의 끝에서 읽기가 EOF를 보았으면(줄 끝 없이 끝난 앞부분, 끝까지 읽은 입력) 그 스트림 상태가
+                // 남아 다음 읽기가 원천을 보지 않고 빈 값이 된다. 그 EOF는 앞부분의 끝일 뿐 실제 입력의 끝이 아니므로 지운다.
+                // 이어 가지 않는 재생은 부르지 않으므로 상태가 그대로다.
+                observed.clear();
+#if !defined(_WIN32)
+                if (rest_fd >= 0) rest.emplace(rest_fd);
+                waiting->resume(rest ? &*rest : nullptr);
+#else
+                waiting->resume(nullptr);
+#endif
+            };
         interruption.reach = [&] {
             if (tape.position() != r.end->events)
                 throw coop::ScheduleMismatch("Schedule replay mismatch: the scheduling events before the end of the "
@@ -275,7 +337,8 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
                     // 재생은 읽기 전용이다. 끝내지 않은 나머지 사건과 결과는 확인하지 않았고 기록도 바꾸지 않는다.
                     // 중단 기록의 끝난 자리에 이른 재생은 되감기 뒤 남은 사건이 없는지 본 뒤에 그 자리를 한 줄로 알린다.
                     if (playback) {
-                        if (!interruption.reached) return;
+                        // 끝난 자리에서 이어 간 재생은 기록하지 않는 debug와 같이 끝난다(대조도 끝난 자리의 한 줄도 없다).
+                        if (!interruption.reached || interruption.resumed) return;
                         tape.finish();
                         if (!interruption.message.empty()) std::cerr << "salus: " << interruption.message << '\n';
                         return;
@@ -301,7 +364,7 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
     }
 
     if (playback) {
-        if (!settled) settle();
+        if (!settled && !interruption.resumed) settle();
     } else {
         tape.finish();
         const auto& bytes = capture.bytes();

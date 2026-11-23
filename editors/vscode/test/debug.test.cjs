@@ -4482,3 +4482,210 @@ test("the frame source follows the disk bytes like the b699fef adapter, whatever
   assert.deepEqual(answers.slice(0, 2), answers.slice(2));
   assert.deepEqual(answers.slice(0, 2).map(a => a.slice(1)), [[true, undefined], [true, undefined]]);
 });
+
+// ----- 끝난 자리에서 실제 실행으로 이어 가기(재생 구성의 resumeAfterEnd, resumes 1·resume) ------------------------------------
+// 재생 구성의 resumeAfterEnd를 켜면 어댑터는 ends 1 뒤에 resumes 1로 협상하고, 끝난 자리에서 계속·단계 실행을 실제 실행으로
+// 이어 간다. 넘어가는 순간 디버그 콘솔에 알린다. 끄면(기본값) 이전과 같이 거부하고 resumes 1을 보내지 않는다. 기준은 같은
+// 프로그램을 중단 없이 디버그한 출력이다.
+const RESUMED_NOTICE = "기록의 끝에서 실제 실행으로 넘어갑니다. 이제부터의 출력·입력·스케줄은 기록에 없는 실제 실행이며 기록과 " +
+  "대조하지 않습니다.";
+const RESUMED_START_NOTICE = "기록한 세션은 프로그램을 시작하기 전에 끝났습니다. resumeAfterEnd에 따라 프로그램을 처음부터 " +
+  "실제로 실행합니다. 출력·입력·스케줄은 기록에 없는 실제 실행이며 기록과 대조하지 않습니다.";
+const RESUME_UPGRADE_TEXT = "이 Salus 실행 파일은 기록의 끝에서 이어 가기를 지원하지 않습니다. 계속하거나 단계 실행하면 기록에 " +
+  "없는 실행이 되므로 진행하지 않습니다. Salus를 갱신하거나 디버그 세션을 중지하세요.";
+const RESUME_BASELINE = process.env.SALUS_BASELINE_RESUME_COMPILER;
+const consoleLines = c => c.history.filter(m => m.event === "output" && m.body.category === "console").map(m => m.body.output);
+// 이전 판의 어댑터 모듈 하나만 git에서 꺼낸다(그 어댑터는 Node 기본 모듈만 쓴다). 저장소 기록이 없으면 undefined다.
+function adapterAt(t, commit) {
+  const shown = spawnSync("git", ["-C", repo, "show", commit + ":editors/vscode/src/debug-adapter.cjs"]);
+  if (shown.status !== 0) return undefined;
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "salus parent adapter "));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(directory, "debug-adapter.cjs"), shown.stdout);
+  return require(path.join(directory, "debug-adapter.cjs"));
+}
+// 서로 다른 임시 디렉터리에서 실행한 두 세션의 표준 오류를 비교할 수 있게 디렉터리를 같은 자리표시로 바꾼다.
+// 보낸 명령 가운데 끝난 자리·이어 가기의 협상과 요청이다.
+const protocol = word => ["ends 1", "resumes 1", "resume"].includes(word);
+const relative = c => c.stderr.replaceAll(c.directory, "<directory>");
+
+// SOLO를 어댑터의 기록하는 세션으로 기록하고 10행의 두 번째 정지에서 중지한다(끝난 자리는 그 정지).
+async function recordSoloStop(t, state) {
+  const c = new Client(t, SOLO, { state, input: "" });
+  const record = path.join(state, `solo-stop-${++interruptedSerial}.salrec`);
+  await c.start([10], false, true, { recordFile: record });
+  await c.event("stopped");
+  await c.request("continue", { threadId: 1 });
+  await c.event("stopped");
+  await c.request("disconnect", { terminateDebuggee: true });
+  await c.event("terminated");
+  await closed(c.child);
+  assert.equal(c.stdout, "");
+  return record;
+}
+
+test("resumeAfterEnd continues or steps past the end of an interrupted recording for real and says so", async t => {
+  const state = freshState(t);
+  const record = await recordSoloStop(t, state);
+  for (const request of ["continue", "next"]) {
+    const sent = [];
+    const c = new Client(t, SOLO, { state, input: "",
+      observeCommands: text => sent.push(...String(text).split("\n").filter(Boolean)) });
+    await c.start([], false, true, { replayFile: record, resumeAfterEnd: true });
+    const stop = (await c.event("stopped")).body;
+    assert.deepEqual([stop.reason, stop.description], ["end", "기록의 끝"]);
+    assert.deepEqual(sent.filter(protocol), ["ends 1", "resumes 1"]);
+    assert.ok(said(c, /에서 끝났습니다\. 계속하거나 단계 실행하면 이 자리에서 기록에 없는 실제 실행으로 이어 갑니다\(resumeAfterEnd\)\.\n$/));
+    assert.equal(consoleLines(c).includes(RESUMED_NOTICE + "\n"), false);
+    const before = sent.length;
+    await c.request(request, { threadId: 1 });
+    if (request === "next") {
+      const step = (await c.event("stopped")).body;
+      assert.equal(step.reason, "step");
+      const [frame] = await c.stack();
+      assert.deepEqual([frame.name, frame.line], ["main", 11]);
+      await c.request("continue", { threadId: 1 });
+    }
+    await c.event("terminated");
+    await closed(c.child);
+    assert.deepEqual(sent.slice(before, before + 2), ["resume", "go"]);
+    assert.deepEqual(sent.filter(protocol), ["ends 1", "resumes 1", "resume"]);
+    assert.equal(consoleLines(c).filter(line => line === RESUMED_NOTICE + "\n").length, 1);
+    assert.deepEqual([c.stdout, c.stderr, c.child.exitCode], ["6\n", "", 0]);
+  }
+  // 끄면(기본값, 참이 아닌 값) resumes 1을 보내지 않고 이전과 같이 거부한다.
+  for (const resumeAfterEnd of [undefined, false, "yes"]) {
+    const sent = [];
+    const c = new Client(t, SOLO, { state, input: "",
+      observeCommands: text => sent.push(...String(text).split("\n").filter(Boolean)) });
+    await c.start([], false, true, { replayFile: record, resumeAfterEnd });
+    await c.event("stopped");
+    assert.deepEqual((await c.raw("continue", { threadId: 1 })).message, END_REFUSED);
+    assert.deepEqual(sent.filter(protocol), ["ends 1"]);
+    await c.request("disconnect", { terminateDebuggee: true });
+    await c.event("terminated");
+    assert.equal(c.stdout, "");
+  }
+});
+
+test("resumeAfterEnd runs a recording that ended before the start from the beginning and resumes a panic stop", async t => {
+  const state = freshState(t);
+  const full = new Client(t, null, { files: recordedTree(), entry: "app.sal", state, input: "" });
+  await startLinked(full, {}, {});
+  await full.event("terminated");
+  await closed(full.child);
+  const early = recordInterrupted(t, state, recordedTree(), "q\n");
+  const s = new Client(t, null, { files: recordedTree(), entry: "app.sal", state, input: "" });
+  await startLinked(s, {}, { replayFile: early.record, resumeAfterEnd: true });
+  await s.event("terminated");
+  await closed(s.child);
+  assert.deepEqual(consoleLines(s).filter(line => line.startsWith("기록한 세션은")), [RESUMED_START_NOTICE + "\n"]);
+  assert.deepEqual([s.stdout, relative(s), s.child.exitCode], [full.stdout, relative(full), full.child.exitCode]);
+  // 패닉에서 멈춘 세션: 이어 간 계속은 그 패닉을 실제로 되감아 중단 없는 디버그와 같은 출력·종료 코드로 끝난다.
+  const panic = recordInterrupted(t, state, recordedTree(), "panic on\nc\nq\n", { input: "synthetic\n" });
+  const whole = new Client(t, null, { files: recordedTree(), entry: "app.sal", state, input: "" });
+  await startLinked(whole, {}, { scheduleInput: panic.fixture });
+  await whole.event("terminated");
+  await closed(whole.child);
+  const p = new Client(t, null, { files: recordedTree(), entry: "app.sal", state, input: "" });
+  await startLinked(p, {}, { replayFile: panic.record, replayInput: panic.fixture, resumeAfterEnd: true });
+  const stop = (await p.event("stopped")).body;
+  assert.deepEqual([stop.reason, stop.description], ["exception", "기록의 끝 · 런타임 패닉"]);
+  await p.request("continue", { threadId: 1 });
+  await p.event("terminated");
+  await closed(p.child);
+  assert.equal(whole.child.exitCode, 1);
+  assert.deepEqual([p.stdout, relative(p), p.child.exitCode], [whole.stdout, relative(whole), whole.child.exitCode]);
+});
+
+// 조합: 0.36.0 확장(eca9b21)과 이 판의 CLI, 이 판의 확장과 직전 판 CLI(SALUS_BASELINE_RESUME_COMPILER). 어느 조합도 이어 가지
+// 않는다. 0.36.0 어댑터는 resumeAfterEnd를 모르므로 resumes 1을 보내지 않고 이전과 같이 거부하며, 이 판의 어댑터는
+// "resumable"이 없는 끝난 자리에서 이어 가기를 거부한다.
+test("resumeAfterEnd never runs past the end with the 0.36.0 adapter or with the previous CLI", async t => {
+  const state = freshState(t);
+  const record = await recordSoloStop(t, state);
+  const parent = adapterAt(t, "eca9b21");
+  if (parent) {
+    const sent = [];
+    const old = new Client(t, SOLO, { state, input: "", Session: parent.SalusDebugSession,
+      observeCommands: text => sent.push(...String(text).split("\n").filter(Boolean)) });
+    await old.start([], false, true, { replayFile: record, resumeAfterEnd: true });
+    assert.equal((await old.event("stopped")).body.reason, "end");
+    assert.equal((await old.raw("continue", { threadId: 1 })).message, END_REFUSED);
+    assert.deepEqual(sent.filter(protocol), ["ends 1"]);
+    await old.request("disconnect", { terminateDebuggee: true });
+    await old.event("terminated");
+    assert.equal(old.stdout, "");
+  }
+  if (!RESUME_BASELINE) return t.skip("SALUS_BASELINE_RESUME_COMPILER is not set");
+  const sent = [];
+  const c = new Client(t, SOLO, { state, input: "", binary: RESUME_BASELINE,
+    observeCommands: text => sent.push(...String(text).split("\n").filter(Boolean)) });
+  await c.start([], false, true, { replayFile: record, resumeAfterEnd: true });
+  assert.equal((await c.event("stopped")).body.reason, "end");
+  assert.ok(said(c, /계속·단계 실행은 기록에 없는 실행이라 받지 않습니다/));
+  for (const command of ["continue", "next"]) {
+    const refused = await c.raw(command, { threadId: 1 });
+    assert.deepEqual([refused.success, refused.message], [false, RESUME_UPGRADE_TEXT]);
+  }
+  assert.deepEqual(sent.filter(protocol), ["ends 1", "resumes 1"]);
+  await c.request("disconnect", { terminateDebuggee: true });
+  await c.event("terminated");
+  assert.equal(c.stdout, "");
+  if (!parent) t.skip("the parent extension needs the repository history");
+});
+
+// 끝난 정지도 중단점 방문으로 센다: 6행의 두 번째 방문(i = 1)에서 끝낸 기록을 resumeAfterEnd로 이어 가면, 적중·조건 중단점의
+// 다음 정지가 같은 중단점으로 처음부터 디버그한 세션과 같다(끝난 정지에서 match를 묻는다). 끄면 이전처럼 묻지 않는다.
+const FIVE = ["module five;", "fn main() {", "    var i: i32 = 0;", "    var total: i32 = 0;", "    while i < 5 {",
+  "        total = total + i;", "        i = i + 1;", "    }", "    io::println(total);", "}"];
+test("resumeAfterEnd counts the end stop as a breakpoint visit so later hits match an uninterrupted debug session", async t => {
+  const state = freshState(t);
+  const r = new Client(t, FIVE, { state, input: "" });
+  const record = path.join(state, "five.salrec");
+  await r.start([6], false, true, { recordFile: record });
+  await r.event("stopped");
+  await r.request("continue", { threadId: 1 });
+  await r.event("stopped");
+  await r.request("disconnect", { terminateDebuggee: true });
+  await r.event("terminated");
+  await closed(r.child);
+  const valueOf = async c => (await c.locals((await c.stack())[0])).values.i;
+  async function stops(c) {
+    const seen = [];
+    let done = false;
+    const ended = c.event("terminated").then(() => { done = true; });
+    for (;;) {
+      const stopped = c.take("stopped", m => m.type === "event" && m.event === "stopped");
+      stopped.catch(() => {}); // 세션이 끝나면 기다리던 정지는 오지 않는다.
+      await Promise.race([stopped, ended]);
+      if (done) return seen;
+      seen.push(await valueOf(c));
+      await c.request("continue", { threadId: 1 });
+    }
+  }
+  for (const [spec, after] of [[{ line: 6, hitCondition: "%2" }, ["3"]], [{ line: 6, hitCondition: ">=4" }, ["3", "4"]],
+    [{ line: 6, hitCondition: "%2", condition: "i >= 1" }, ["2", "4"]]]) {
+    const plain = new Client(t, FIVE, { state, input: "" });
+    await plain.start([spec], false, true, {});
+    const all = await stops(plain);
+    assert.deepEqual(all.filter(v => Number(v) > 1), after, JSON.stringify(spec));
+    const sent = [];
+    const c = new Client(t, FIVE, { state, input: "",
+      observeCommands: text => sent.push(...String(text).split("\n").filter(Boolean)) });
+    await c.start([spec], false, true, { replayFile: record, resumeAfterEnd: true });
+    assert.deepEqual(await stops(c), ["1", ...after], JSON.stringify(spec));
+    assert.equal(c.stdout, "10\n");
+    assert.deepEqual(sent.filter(word => word === "match").length > 0, true);
+  }
+  // resumeAfterEnd를 끈 재생은 끝난 정지에서 match를 보내지 않는다(이전과 같은 명령).
+  const sent = [];
+  const off = new Client(t, FIVE, { state, input: "",
+    observeCommands: text => sent.push(...String(text).split("\n").filter(Boolean)) });
+  await off.start([{ line: 6, hitCondition: "%2" }], false, true, { replayFile: record });
+  assert.equal((await off.event("stopped")).body.reason, "end");
+  await off.stack();
+  assert.deepEqual(sent.filter(word => word === "match"), ["match"]);
+  await off.request("disconnect", { terminateDebuggee: true });
+  await off.event("terminated");
+});
