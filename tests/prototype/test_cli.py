@@ -3132,7 +3132,7 @@ fn run(boom: bool) -> i32 {
         for source, status, message in (
             ('fn f() { io::println(Phi::new("PRIVATE-NATIVE-SENTINEL")); }', 1, "[E_PHI]"),
             ('fn f() { io::println(f"{Phi::new(\"PRIVATE-NATIVE-SENTINEL\")}"); }', 1, "[E_PHI]"),
-            ('fn f() { let point = Point3::<Lps>::new(0[mm], 0[mm], 0[mm]); }', 2,
+            ('fn f() { let protected = Phi::new("PRIVATE-NATIVE-SENTINEL"); }', 2,
              "integer range values inside functions"),
             ('fn f() { text::field(Phi::new("PRIVATE-NATIVE-SENTINEL"), "|", 0); }', 1, "[E_PHI]"),
             ('fn f() { text::field_count("ok", Phi::new("PRIVATE-NATIVE-SENTINEL")); }', 1, "[E_PHI]"),
@@ -3524,6 +3524,137 @@ export fn shift(point: f64[Cel], enabled: bool, size: i32, label: str, delta: f6
         self.assertIn(b"Native breakpoint cleared.", err)
 
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_spatial_values_match_ast_and_compiled_programs(self):
+        self.write('''module geometry;
+fn point(x: i32) -> Point3<Lps> {
+    Point3::<Lps>::new((x as f64) * 1[mm], 4[mm], 12[mm])
+}
+fn forward() -> Affine<Lps,Ras> { Affine::<Lps,Ras>::flip_xy() }
+fn reverse() -> Affine<Ras,Lps> { Affine::<Ras,Lps>::flip_xy() }
+fn apply(transform: Affine<Lps,Ras>, p: Point3<Lps>) -> Point3<Ras> { transform * p }
+fn undo(transform: Affine<Ras,Lps>, p: Point3<Ras>) -> Point3<Lps> { transform * p }
+fn main() {
+    let origin = Point3::<Ras>::new(0[mm], 0[mm], 0[mm]);
+    let original = point(3);
+    let flip = forward();
+    let flipped = apply(flip, original);
+    io::println(original);
+    io::println(flip);
+    io::println(f"{flip}: {flipped}");
+    io::println(flipped.distance(origin));
+}
+''')
+        commands = '''point(3)
+point(1 + 2)
+var p = point(3);
+let flip = forward();
+var back = reverse();
+back = Affine::<Ras,Lps>::flip_xy();
+let q = apply(flip, p);
+:type apply(flip, p)
+:type back
+q
+io::println(back)
+io::println(q)
+undo(back, q).distance(p)
+q.distance(Point3::<Ras>::new(-3[mm], -4[mm], 12[mm]))
+q.distance(Point3::<Ras>::new(0[mm], 0[mm], 0[mm]))
+f"{back}: {q}" == "Affine<Ras,Lps>::flip_xy: Point3<Ras>(-3 mm, -4 mm, 12 mm)"
+p = q;
+p.distance(q)
+apply(back, p)
+Point3::<Lps>::new(3[cm], 4[mm], 12[mm])
+p
+'''
+        ast = self.repl(commands, self.source)
+        native = self.repl(commands, "--engine", "native", self.source)
+        lps = "Point3<Lps>(3 mm, 4 mm, 12 mm)"
+        ras = "Point3<Ras>(-3 mm, -4 mm, 12 mm)"
+        expected = (f"{lps}\n{lps}\np : Point3<Lps>\nflip : Affine<Lps,Ras>\nback : Affine<Ras,Lps>\n"
+                    f"q : Point3<Ras>\nPoint3<Ras>\nAffine<Ras,Lps>\n{ras}\n"
+                    f"Affine<Ras,Lps>::flip_xy\n{ras}\n0 mm\n0 mm\n13 mm\ntrue\n{lps}\n")
+        self.assertEqual((ast.returncode, ast.stdout), (0, expected), ast.stderr)
+        self.assertEqual(ast.stderr.count("[E_SPACE]"), 3, ast.stderr)
+        self.assertEqual(ast.stderr.count("[E_UNIT]"), 1, ast.stderr)
+        self.assertEqual((native.returncode, native.stdout, native.stderr), (0, expected, ast.stderr))
+
+        binary = self.source.with_name("geometry")
+        built = invoke("build", "-o", binary, self.source)
+        self.assertEqual(built.returncode, 0, built)
+        expected_bytes = (f"{lps}\nAffine<Lps,Ras>::flip_xy\nAffine<Lps,Ras>::flip_xy: {ras}\n13 mm\n").encode()
+        for args, stdin in (
+            ([BINARY, "run", "--engine", "ast", self.source], b""),
+            ([BINARY, "run", "--engine", "mir", self.source], b""),
+            ([binary], b""),
+            (self.repl_command("--engine", "native", self.source), b"main()\n"),
+        ):
+            run = subprocess.run(args, input=stdin, capture_output=True, timeout=12)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected_bytes, b""), args)
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_spatial_bindings_and_frames_survive_linked_hot_reload(self):
+        entry = """module geometry;
+import facade as changes;
+fn caller(p: Point3<Lps>, flip: Affine<Lps,Ras>, count: i32, label: str, distance: f64[mm]) -> Point3<Ras> {
+    let held = flip * p;
+    let replacement = changes::mapped(p, flip, count, label, held, distance);
+    if held.distance(replacement) == distance { replacement } else { held }
+}
+"""
+        original = """module worker;
+export fn shift(p: Point3<Lps>, flip: Affine<Lps,Ras>, count: i32, label: str,
+                held: Point3<Ras>, distance: f64[mm]) -> Point3<Ras> {
+    if text::byte_len(label) == count && (flip * p).distance(held) == 0[mm] && distance == 13[mm] {
+        Point3::<Ras>::new(1[mm], 2[mm], 3[mm])
+    } else { held }
+}
+"""
+        self.write(entry)
+        worker = self.source.with_name("worker.sal")
+        worker.write_text(original)
+        self.source.with_name("facade.sal").write_text("module facade; export import worker.{shift as mapped};")
+        with self.live_native_repl(self.source) as (child, console, _, log):
+            console("var tracked = Point3::<Lps>::new(2[mm], 0[mm], 0[mm]);\n", "tracked : Point3<Lps>")
+            console("let flip = Affine::<Lps,Ras>::flip_xy();\n", "flip : Affine<Lps,Ras>")
+            call = 'caller(tracked, flip, 3, "한", 13[mm])'
+            compile_log = log.read_text()
+            console(":type " + call + "\n", "Point3<Ras>")
+            self.assertEqual(log.read_text(), compile_log)
+            pending = "let selected = { tracked = Point3::<Lps>::new(0[mm], 0[mm], 0[mm]); " + call + " };\n"
+            self.native_pause(child, ":break changes::mapped\n" + pending, "worker::shift", 2)
+            for incompatible in (
+                original.replace("p: Point3<Lps>", "p: Point3<Ras>"),
+                original.replace("flip: Affine<Lps,Ras>", "flip: Affine<Ras,Lps>"),
+                original.replace("-> Point3<Ras>", "-> Point3<Lps>"),
+            ):
+                worker.write_text(incompatible)
+                rejected = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
+                self.assertIn(b"module interface changed", rejected)
+
+            worker.write_text(original.replace("1[mm], 2[mm], 3[mm]", "3[mm], 4[mm], 12[mm]"))
+            self.write(entry.replace("== distance", "== 14[mm]"))
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+            console(":continue\n", "selected : Point3<Ras>")
+            console("selected\n", "Point3<Ras>(3 mm, 4 mm, 12 mm)")
+            console("tracked\n", "Point3<Lps>(0 mm, 0 mm, 0 mm)")
+
+            error = self.native_repl_diagnostic(
+                child, "let discarded = { tracked = Point3::<Lps>::new(1e308[mm], 0[mm], 0[mm]); "
+                "tracked.distance(Point3::<Lps>::new(-1e308[mm], 0[mm], 0[mm])) };\n",
+                b"distance is not a finite f64")
+            self.assertIn(b"[E_RUNTIME]", error)
+            self.native_repl_diagnostic(child, "discarded\n", b"[E_NAME]")
+            console("tracked\n", "Point3<Lps>(0 mm, 0 mm, 0 mm)")
+            cancelled = pending.replace("selected", "cancelled").replace("new(0[mm]", "new(8[mm]")
+            self.native_pause(child, cancelled, "worker::shift", 2)
+            self.native_repl_diagnostic(child, ":cancel\n", b"Native call cancelled.")
+            console("tracked\n", "Point3<Lps>(0 mm, 0 mm, 0 mm)")
+            console(":clear\n" + call + "\n", "Point3<Ras>(0 mm, 0 mm, 0 mm)")
+            out, err = child.communicate(timeout=10)
+        self.assertEqual((child.returncode, out), (0, b""), err)
+        self.assertIn(b"Native breakpoint cleared.", err)
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
     def test_repl_native_cell_calls_use_latest_revision_without_a_cell_frame(self):
         self.write("""module cells;
 import facade as api;
@@ -3689,8 +3820,8 @@ fn failed(value: str) { let message = f"owned {value}"; assert(false); }
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
     def test_repl_native_rejects_unsupported_module_interfaces_and_options(self):
         for source, message in (
-            ("module sample; fn bad(x: Point3<Lps>) -> Point3<Lps> { x }",
-             "requires i32, f64, bool or str parameters"),
+            ("module sample; fn bad(x: Phi<str>) -> Phi<str> { x }",
+             "requires i32, f64, bool, str, Point3 or Affine parameters"),
             ("module sample; struct Data { value: i32; } fn f() -> i32 { 1 }", "does not support nominal types"),
             ("module sample; async fn f() -> i32 { 1 }", "only synchronous scalar modules"),
         ):

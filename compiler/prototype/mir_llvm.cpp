@@ -520,11 +520,16 @@ const StructShape& structure_of(const Module& module, Type type) {
 int repl_value_field(Type type) {
     if (type == Type::Text) return 1;
     if (type == Type::F64) return 2;
+    if (is_point(type)) return 3;
     return 0;
 }
 
+bool repl_widen_bit(Type type) {
+    return type == Type::Bool || is_affine(type);
+}
+
 std::string repl_value_type(Type type) {
-    return type == Type::Bool ? "i32" : llvm_type(type);
+    return repl_widen_bit(type) ? "i32" : llvm_type(type);
 }
 
 class FunctionEmitter {
@@ -1733,13 +1738,13 @@ private:
     void repl_call(const Instruction& ins, const Function& callee, const std::vector<std::string>& values,
                    const std::string& depth) {
         for (std::size_t k = 0; k < values.size(); ++k) {
+            const Type type = callee.slots[k];
             std::string value = values[k];
-            if (callee.slots[k] == Type::Bool) {
+            if (repl_widen_bit(type)) {
                 value = temp();
                 line(value + " = zext i1 " + values[k] + " to i32");
             }
             const std::string slot = temp();
-            const Type type = callee.slots[k];
             line(slot + " = getelementptr %salus.repl.value, ptr %repl.args, i64 " + std::to_string(k) +
                  ", i32 " + std::to_string(repl_value_field(type)));
             line("store " + repl_value_type(type) + ' ' + value + ", ptr " + slot);
@@ -1755,7 +1760,7 @@ private:
         line(field + " = getelementptr %salus.repl.value, ptr %repl.result, i64 0, i32 " +
              std::to_string(repl_value_field(callee.result)));
         line(result + " = load " + repl_value_type(callee.result) + ", ptr " + field);
-        if (callee.result == Type::Bool) {
+        if (repl_widen_bit(callee.result)) {
             const std::string decoded = temp();
             line(decoded + " = trunc i32 " + result + " to i1");
             assign(ins.dst, callee.result, decoded, true);
@@ -1829,16 +1834,15 @@ private:
             const auto [x, y, z] = point_parts(value);
             const std::string label = spatial_label(type);
             ctx_.runtime.write_point = true;
-            line("call void @salus_write_point(double " + x + ", double " + y + ", double " + z + ", ptr " +
-                 ctx_.pool.bytes(label) + ", i64 " + std::to_string(label.size()) + ")");
+            print_call("@salus_write_point", "double " + x + ", double " + y + ", double " + z + ", ptr " +
+                       ctx_.pool.bytes(label) + ", i64 " + std::to_string(label.size()));
             return;
         }
         case Type::AffineLpsRas:
         case Type::AffineRasLps: {
             const std::string label = spatial_label(type);
             ctx_.runtime.write_text = true;
-            line("call void @salus_write_text(ptr " + ctx_.pool.bytes(label) + ", i64 " +
-                 std::to_string(label.size()) + ")");
+            print_call("@salus_write_text", "ptr " + ctx_.pool.bytes(label) + ", i64 " + std::to_string(label.size()));
             return;
         }
         case Type::Unit:
@@ -2087,7 +2091,7 @@ private:
             const auto type = slot_type(slot);
             auto value = load(slot);
             if (type == Type::Text) retain(value, type);
-            if (type == Type::Bool) {
+            if (repl_widen_bit(type)) {
                 auto encoded = temp();
                 line(encoded + " = zext i1 " + value + " to i32");
                 value = std::move(encoded);
@@ -2566,12 +2570,12 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     ir << body.str();
 }
 
-static void emit_repl_text_bridges(std::ostream& ir, std::string_view sanitize) {
+static void emit_repl_runtime_bridges(std::ostream& ir, std::string_view sanitize) {
     struct Bridge {
         std::string_view symbol, result, parameters;
         bool host_context = false;
     };
-    // In the same order as NativeReplLibrary's typed set_text call.
+    // In the same order as NativeReplLibrary's typed set_runtime call.
     constexpr Bridge bridges[] = {
         {"salus_repl_text_literal", "ptr", "ptr %bytes, i64 %size"},
         {"salus_text_retain", "void", "ptr %text"},
@@ -2584,9 +2588,10 @@ static void emit_repl_text_bridges(std::ostream& ir, std::string_view sanitize) 
         {"salus_text_field_count", "i32", "ptr %value, ptr %separator"},
         {"salus_text_byte_len", "i32", "ptr %value"},
         {"salus_text_contains_only", "i32", "ptr %value, ptr %alphabet"},
+        {"salus_hypot3", "double", "double %x, double %y, double %z"},
     };
     for (const auto& bridge : bridges) ir << '@' << bridge.symbol << ".host = internal global ptr null\n";
-    ir << "\ndefine void @salus_repl_set_text(";
+    ir << "\ndefine void @salus_repl_set_runtime(";
     for (std::size_t i = 0; i < std::size(bridges); ++i) ir << (i ? ", " : "") << "ptr %p" << i;
     ir << ')' << sanitize << " {\n";
     for (std::size_t i = 0; i < std::size(bridges); ++i)
@@ -2617,7 +2622,8 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
                           sanitize_native ? " sanitize_address uwtable" : " uwtable", true};
     std::ostringstream body;
     const auto value_type = [](Type type) {
-        return type == Type::I32 || type == Type::Bool || type == Type::Text || type == Type::F64;
+        return type == Type::I32 || type == Type::Bool || type == Type::Text || type == Type::F64 ||
+               is_point(type) || is_affine(type);
     };
     const Index count = cell ? 1 : module.functions.size();
     for (Index index = 0; index < count; ++index) {
@@ -2625,16 +2631,16 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
         if (fn.parameters > fn.slots.size()) invalid("function has more parameters than slots");
         if ((fn.result != Type::Unit && !value_type(fn.result)) ||
             !std::all_of(fn.slots.begin(), fn.slots.begin() + fn.parameters, value_type))
-            throw std::runtime_error("native REPL requires i32, f64, bool or str parameters and i32, f64, bool, str or unit results");
+            throw std::runtime_error("native REPL requires i32, f64, bool, str, Point3 or Affine parameters and results (or unit results)");
         if (!std::all_of(fn.slots.begin(), fn.slots.end(), [&](Type type) {
                 return value_type(type) || type == Type::Unit || type == Type::Range;
-            })) throw std::runtime_error("native REPL supports only i32, f64, bool, str and integer range values inside functions");
+            })) throw std::runtime_error("native REPL supports only i32, f64, bool, str, Point3, Affine and integer range values inside functions");
         for (const auto& ins : fn.code) {
             if (ins.op != Op::Print) continue;
             if (!ins.println)
                 throw std::runtime_error("native REPL module requires unsupported runtime operations");
             if (!value_type(fn.slots.at(ins.args.at(0))))
-                throw std::runtime_error("native REPL println requires i32, f64, bool or str");
+                throw std::runtime_error("native REPL println requires i32, f64, bool, str, Point3 or Affine");
         }
         FunctionEmitter(context, index, body).emit();
         body << "define void @salus_repl_call_" << index << "(i32 %depth, ptr %args, ptr %out)" << sanitize
@@ -2646,9 +2652,9 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
             body << "  %addr" << p << " = getelementptr %salus.repl.value, ptr %args, i64 " << p << ", i32 "
                  << repl_value_field(type) << '\n'
                  << "  %arg" << p << " = load " << repl_value_type(type) << ", ptr %addr" << p << '\n';
-            if (type == Type::Bool) {
-                body << "  %bool" << p << " = trunc i32 %arg" << p << " to i1\n";
-                arguments += ", i1 %bool" + std::to_string(p);
+            if (repl_widen_bit(type)) {
+                body << "  %bit" << p << " = trunc i32 %arg" << p << " to i1\n";
+                arguments += ", i1 %bit" + std::to_string(p);
             } else arguments += ", " + llvm_type(type) + " %arg" + std::to_string(p);
         }
         body << (fn.result == Type::Unit ? "  call " : "  %result = call ") << llvm_type(fn.result) << ' '
@@ -2656,7 +2662,7 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
         if (fn.result != Type::Unit) {
             body << "  %field = getelementptr %salus.repl.value, ptr %out, i64 0, i32 "
                  << repl_value_field(fn.result) << '\n';
-            if (fn.result == Type::Bool)
+            if (repl_widen_bit(fn.result))
                 body << "  %encoded = zext i1 %result to i32\n  store i32 %encoded, ptr %field\n";
             else body << "  store " << llvm_type(fn.result) << " %result, ptr %field\n";
         }
@@ -2668,13 +2674,15 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     const bool write_quantity = std::exchange(runtime.write_quantity, false);
     const bool write_bool = std::exchange(runtime.write_bool, false);
     const bool write_text = std::exchange(runtime.write_text, false);
+    const bool write_point = std::exchange(runtime.write_point, false);
+    runtime.hypot3 = false;
     runtime.text_retain = runtime.text_release = runtime.format_new = runtime.format_append = false;
     runtime.text_equal = runtime.read_line = false;
     runtime.text_field = runtime.text_field_count = runtime.text_byte_len = runtime.text_contains_only = false;
     if (runtime.needs_runtime())
         throw std::runtime_error("native REPL module requires unsupported runtime operations");
 
-    ir << "%salus.repl.value = type { i32, ptr, double }\n\n";
+    ir << "%salus.repl.value = type { i32, ptr, double, " << kPointType << " }\n\n";
 #if defined(__APPLE__)
     // Keep ASan global metadata and redzones, but place pooled bytes in a data segment.
     // On Darwin, the automatic __TEXT,__asan_cstring layout can break on dylib reload.
@@ -2710,14 +2718,17 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
               "  call void %handler(ptr %context, i32 " << static_cast<std::int32_t>(type) << ", " << args << ")\n"
               "  ret void\n}\n\n";
     };
-    if (write_i32) writer("i32(i32 %value)", NativeReplOutput::I32, "i32 %value, ptr null, i64 0, double 0.0");
-    if (write_f64) writer("f64(double %value)", NativeReplOutput::F64, "i32 0, ptr null, i64 0, double %value");
+    if (write_i32) writer("i32(i32 %value)", NativeReplOutput::I32, "i32 %value, ptr null, i64 0, double 0.0, double 0.0, double 0.0");
+    if (write_f64) writer("f64(double %value)", NativeReplOutput::F64, "i32 0, ptr null, i64 0, double %value, double 0.0, double 0.0");
     if (write_quantity)
         writer("quantity(double %value, ptr %unit, i64 %size)", NativeReplOutput::F64,
-               "i32 0, ptr %unit, i64 %size, double %value");
-    if (write_bool) writer("bool(i32 %value)", NativeReplOutput::Bool, "i32 %value, ptr null, i64 0, double 0.0");
-    if (write_text) writer("text(ptr %data, i64 %size)", NativeReplOutput::Text, "i32 0, ptr %data, i64 %size, double 0.0");
-    emit_repl_text_bridges(ir, sanitize);
+               "i32 0, ptr %unit, i64 %size, double %value, double 0.0, double 0.0");
+    if (write_bool) writer("bool(i32 %value)", NativeReplOutput::Bool, "i32 %value, ptr null, i64 0, double 0.0, double 0.0, double 0.0");
+    if (write_text) writer("text(ptr %data, i64 %size)", NativeReplOutput::Text, "i32 0, ptr %data, i64 %size, double 0.0, double 0.0, double 0.0");
+    if (write_point)
+        writer("point(double %x, double %y, double %z, ptr %label, i64 %size)", NativeReplOutput::Point,
+               "i32 0, ptr %label, i64 %size, double %x, double %y, double %z");
+    emit_repl_runtime_bridges(ir, sanitize);
     ir << body.str();
 }
 

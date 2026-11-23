@@ -121,14 +121,15 @@ void check_native_cell_support(const detail::Analysis& analysis) {
         const auto kind = info.type.kind;
         const bool protected_value = kind == Kind::Phi || kind == Kind::PatientId;
         const bool supported_type = kind == Kind::Void || kind == Kind::Never || kind == Kind::Int32 ||
-            kind == Kind::Bool || kind == Kind::Text || kind == Kind::Range || kind == Kind::Number;
+            kind == Kind::Bool || kind == Kind::Text || kind == Kind::Range || kind == Kind::Number ||
+            kind == Kind::Point || kind == Kind::Affine;
         // Modules have already passed native checks. Only effects introduced by the cell need checking.
         const auto builtin = info.builtin;
         const bool supported_call = builtin == Builtin::None || builtin == Builtin::Println ||
             builtin == Builtin::Assert || builtin == Builtin::ReadLine ||
             builtin == Builtin::TextField || builtin == Builtin::TextFieldCount ||
             builtin == Builtin::TextByteLen || builtin == Builtin::TextContainsOnly ||
-            builtin == Builtin::FromAbsolute;
+            builtin == Builtin::FromAbsolute || builtin == Builtin::PointNew || builtin == Builtin::AffineFlip;
         if ((!supported_type || !supported_call) &&
             (!unsupported || std::pair{expr->pos.line, expr->pos.column} <
                              std::pair{unsupported->pos.line, unsupported->pos.column})) {
@@ -278,8 +279,8 @@ struct NativeSession {
         if (declaration) {
             const auto& type = staged.types.locals.at(root.name);
             if (type.kind != detail::Kind::Int32 && type.kind != detail::Kind::Bool && type.kind != detail::Kind::Text &&
-                type.kind != detail::Kind::Number)
-                throw Diagnostic{cell.pos, "E_TYPE", "native prompt bindings require i32, bool, str or f64"};
+                type.kind != detail::Kind::Number && type.kind != detail::Kind::Point && type.kind != detail::Kind::Affine)
+                throw Diagnostic{cell.pos, "E_TYPE", "native prompt bindings require i32, bool, str, f64, Point3 or Affine"};
         }
         NativeBindingFrame returned;
         const auto direct = declaration ? std::nullopt :
@@ -322,6 +323,9 @@ struct NativeSession {
                 print_native_number(output, result.number,
                                     result_detail.unit.symbols.empty() ? std::string{} : unit_text(result_detail.unit));
             else if (result_type == mir::Type::Text) output << "<masked>\n";
+            else if (mir::is_point(result_type))
+                output << format_point(mir::spatial_label(result_type), result.point) << '\n';
+            else if (mir::is_affine(result_type)) output << mir::spatial_label(result_type) << '\n';
         }
         if (!type_only && !direct) {
             if (!output.flush()) throw NativeCallInterrupted{true};
@@ -348,12 +352,15 @@ extern "C" native::Text* read_native_input(void* context) {
 }
 
 extern "C" void write_native_output(void* context, std::int32_t kind, std::int32_t value,
-                                    const char* data, std::uint64_t size, double number) {
+                                    const char* data, std::uint64_t size, double x, double y, double z) {
     auto& out = static_cast<NativeCallbacks*>(context)->output;
     switch (static_cast<mir::NativeReplOutput>(kind)) {
     case mir::NativeReplOutput::I32: out << std::to_string(value) << '\n'; break;
     case mir::NativeReplOutput::F64:
-        print_native_number(out, number, size ? std::string_view(data, size) : std::string_view{});
+        print_native_number(out, x, size ? std::string_view(data, size) : std::string_view{});
+        break;
+    case mir::NativeReplOutput::Point:
+        out << format_point(std::string_view(data, size), {x, y, z}) << '\n';
         break;
     case mir::NativeReplOutput::Bool: out << (value ? "true\n" : "false\n"); break;
     case mir::NativeReplOutput::Text:

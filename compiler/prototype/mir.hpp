@@ -3,6 +3,7 @@
 #include "syntax.hpp"
 #include "native_text.hpp"
 
+#include <array>
 #include <atomic>
 #include <compare>
 #include <cstddef>
@@ -387,22 +388,26 @@ struct NativeReplPanic {
     Diagnostic diagnostic;
 };
 
-enum class NativeReplOutput : std::int32_t { I32, Bool, Text, F64 };
+enum class NativeReplOutput : std::int32_t { I32, Bool, Text, F64, Point };
 
-// Matches LLVM %salus.repl.value = type { i32, ptr, double }. Text arguments borrow, results transfer ownership.
+// Matches LLVM %salus.repl.value = type { i32, ptr, double, [3 x double] }.
+// Frames/directions are checked statically. Text arguments borrow, results transfer ownership.
 struct NativeReplValue {
     std::int32_t scalar = 0;
     native::Text* text = nullptr;
     double number = 0;
+    std::array<double, 3> point{};
 };
 static_assert(std::is_standard_layout_v<NativeReplValue>);
+static_assert(sizeof(std::array<double, 3>) == 3 * sizeof(double) &&
+              alignof(std::array<double, 3>) == alignof(double));
 
 // One development-only native generation. Calls use separate lib-private code and a uniform scalar ABI.
 class NativeReplLibrary {
 public:
     using Dispatch = void (*)(void*, std::uint32_t, const char*, std::int32_t, const NativeReplValue*, std::uint64_t,
                               NativeReplValue*);
-    using Write = void (*)(void*, std::int32_t, std::int32_t, const char*, std::uint64_t, double);
+    using Write = void (*)(void*, std::int32_t, std::int32_t, const char*, std::uint64_t, double, double, double);
     using Read = native::Text* (*)(void*);
     NativeReplLibrary(const Module& module, void* context, Dispatch dispatch, Write write, Read read,
                       bool sanitize_native, bool cell = false);

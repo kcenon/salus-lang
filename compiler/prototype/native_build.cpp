@@ -1,4 +1,5 @@
 #include "mir.hpp"
+#include "spatial.hpp"
 
 #include <stdexcept>
 
@@ -318,12 +319,13 @@ __attribute__((destructor)) static void unregister_globals() {
     using SetOutput = void (*)(Write);
     const auto set_output = reinterpret_cast<SetOutput>(dlsym(candidate.get(), "salus_repl_set_output"));
     if (!set_output) throw std::runtime_error("native REPL module is missing its output entry point");
-    using SetText = void (*)(decltype(&repl_text_literal), decltype(&salus_text_retain), decltype(&salus_text_release),
-                             decltype(&salus_format_new), decltype(&salus_format_append), decltype(&repl_text_equal), Read,
-                             decltype(&salus_text_field), decltype(&salus_text_field_count),
-                             decltype(&salus_text_byte_len), decltype(&salus_text_contains_only));
-    const auto set_text = reinterpret_cast<SetText>(dlsym(candidate.get(), "salus_repl_set_text"));
-    if (!set_text) throw std::runtime_error("native REPL module is missing its text runtime entry point");
+    using Hypot3 = double (*)(double, double, double);
+    using SetRuntime = void (*)(decltype(&repl_text_literal), decltype(&salus_text_retain), decltype(&salus_text_release),
+                                decltype(&salus_format_new), decltype(&salus_format_append), decltype(&repl_text_equal), Read,
+                                decltype(&salus_text_field), decltype(&salus_text_field_count),
+                                decltype(&salus_text_byte_len), decltype(&salus_text_contains_only), Hypot3);
+    const auto set_runtime = reinterpret_cast<SetRuntime>(dlsym(candidate.get(), "salus_repl_set_runtime"));
+    if (!set_runtime) throw std::runtime_error("native REPL module is missing its runtime entry point");
     const Index count = cell ? 1 : module.functions.size();
     for (Index i = 0; i < count; ++i) {
         const auto name = "salus_repl_call_" + std::to_string(i);
@@ -334,9 +336,9 @@ __attribute__((destructor)) static void unregister_globals() {
     set_panic(repl_panic);
     set_dispatch(context, dispatch);
     set_output(write);
-    set_text(repl_text_literal, salus_text_retain, salus_text_release, salus_format_new, salus_format_append,
-             repl_text_equal, read, salus_text_field, salus_text_field_count, salus_text_byte_len,
-             salus_text_contains_only);
+    set_runtime(repl_text_literal, salus_text_retain, salus_text_release, salus_format_new, salus_format_append,
+                repl_text_equal, read, salus_text_field, salus_text_field_count, salus_text_byte_len,
+                salus_text_contains_only, salus_hypot3);
     handle_ = candidate.release();
 #else
     (void)module;
