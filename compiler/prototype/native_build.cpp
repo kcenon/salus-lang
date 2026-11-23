@@ -1,5 +1,5 @@
 #include "mir.hpp"
-#include "native_cell.hpp"
+#include "native_object.hpp"
 #include "spatial.hpp"
 
 #include <stdexcept>
@@ -321,12 +321,15 @@ __attribute__((destructor)) static void unregister_globals() {
     const auto set_output = reinterpret_cast<SetOutput>(dlsym(candidate.get(), "salus_repl_set_output"));
     if (!set_output) throw std::runtime_error("native REPL module is missing its output entry point");
     using Hypot3 = double (*)(double, double, double);
+    using DropObject = void (*)(native::Object*, std::int32_t);
     using SetRuntime = void (*)(decltype(&repl_text_literal), decltype(&salus_text_retain), decltype(&salus_text_release),
                                 decltype(&salus_format_new), decltype(&salus_format_append), decltype(&repl_text_equal), Read,
                                 decltype(&salus_text_field), decltype(&salus_text_field_count),
                                 decltype(&salus_text_byte_len), decltype(&salus_text_contains_only), Hypot3,
                                 decltype(&salus_array_new), decltype(&salus_array_at),
-                                decltype(&salus_array_retain), decltype(&salus_array_release));
+                                decltype(&salus_array_retain), decltype(&salus_array_release),
+                                decltype(&salus_owned_new), decltype(&salus_owned_cell),
+                                decltype(&salus_owned_tag), DropObject);
     const auto set_runtime = reinterpret_cast<SetRuntime>(dlsym(candidate.get(), "salus_repl_set_runtime"));
     if (!set_runtime) throw std::runtime_error("native REPL module is missing its runtime entry point");
     const Index count = cell ? 1 : module.functions.size();
@@ -342,7 +345,8 @@ __attribute__((destructor)) static void unregister_globals() {
     set_runtime(repl_text_literal, salus_text_retain, salus_text_release, salus_format_new, salus_format_append,
                 repl_text_equal, read, salus_text_field, salus_text_field_count, salus_text_byte_len,
                 salus_text_contains_only, salus_hypot3, salus_array_new, salus_array_at,
-                salus_array_retain, salus_array_release);
+                salus_array_retain, salus_array_release, salus_owned_new, salus_owned_cell, salus_owned_tag,
+                native::drop_repl_object);
     handle_ = candidate.release();
 #else
     (void)module;

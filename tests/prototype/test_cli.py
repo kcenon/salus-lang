@@ -4280,10 +4280,142 @@ fn failed(value: str) { let message = f"owned {value}"; assert(false); }
         self.assertEqual(len(log.read_text().splitlines()), 4)
 
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_nominal_examples_run_the_published_tests(self):
+        for module, tests, expected in (
+            ("enum", ("rejects_negative_counts", "guards_fall_through"), b"idle\nqueued 3\nretry\nheld 7\n"),
+            ("pattern_bindings", ("both_variants_supply_a_count", "handles_the_other_paths"),
+             b"idle\nready 2\nempty\nreview\n"),
+        ):
+            example = ROOT / "examples" / (module + ".sal")
+            binary = self.source.with_name(module)
+            built = invoke("build", "-o", binary, example)
+            self.assertEqual(built.returncode, 0, built)
+            commands = "".join(test + "()\n" for test in tests) + "main()\n"
+            for args, stdin in (
+                ([BINARY, "run", "--engine", "ast", example], b""),
+                ([BINARY, "run", "--engine", "mir", example], b""),
+                ([binary], b""),
+                (self.repl_command("--engine", "native", example), commands.encode()),
+            ):
+                run = subprocess.run(args, input=stdin, capture_output=True, timeout=12)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, b""), args)
+            cases = self.suite("--engines=both", target=example)["cases"]
+            self.assertEqual({case["name"]: case["status"] for case in cases},
+                             dict.fromkeys(tests, "passed"))
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_nominal_cells_keep_privacy_and_move_checks(self):
+        self.write("module sample; import left; import right; fn ready() -> bool { true }")
+        module = """module NAME;
+export struct Box { export label: str; secret: Phi<str>; }
+export fn make(label: str) -> Box { Box { label, secret: Phi::new("PRIVATE-FIELD") } }
+export fn read(box: Box) -> str { box.label }
+export fn protected(box: Box) -> Phi<str> { box.secret }
+"""
+        for name in ("left", "right"):
+            self.source.with_name(name + ".sal").write_text(module.replace("NAME", name))
+        fixture = self.source.with_suffix(".input")
+        fixture.write_bytes(b"unread\n")
+        commands = '''ready()
+:type left::make("type query")
+left::make("PRIVATE-RESULT")
+[left::make("PRIVATE-RESULT")]
+left::protected(left::make("PRIVATE-RESULT"))
+io::println(left::make("visible").label)
+let retained = left::make("PRIVATE-DECL");
+var retained_array = [left::make("PRIVATE-DECL")];
+:own retained
+:own retained_array
+left::make("PRIVATE-OUTPUT").secret
+{ io::read_line(); io::println(left::protected(left::make("PRIVATE-OUTPUT"))) }
+{ io::read_line(); io::println(left::read(right::make("PRIVATE-OTHER-MODULE"))) }
+{ io::read_line(); let b = left::make("PRIVATE-REUSED"); left::read(b); left::read(b) }
+text::byte_len(io::read_line())
+'''
+        run = self.repl(commands, "--engine", "native", "--input", fixture, self.source)
+        self.assertEqual((run.returncode, run.stdout),
+                         (0, "true\nleft::Box\n<left::Box>\n<[left::Box; 1]>\n<masked>\nvisible\n7\n"), run.stderr)
+        for code, count in (("E_NAME", 2), ("E_MODULE_PRIVATE", 1), ("E_MOVE", 1), ("E_PHI", 1), ("E_TYPE", 3)):
+            self.assertEqual(run.stderr.count(f"[{code}]"), count, run.stderr)
+        self.assertNotIn("PRIVATE-", run.stdout + run.stderr)
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_nominal_owners_move_only_on_entered_calls(self):
+        import select
+
+        self.write("""module sample;
+import worker as api;
+fn flow(value: str) -> str {
+    let first = api::step([api::seed(value), api::seed("unused-first")]);
+    let second = api::step([api::seed("second"), api::seed("unused-second")]);
+    io::println(api::label(second));
+    api::label(first)
+}
+fn zero() -> i32 { 0 }
+""")
+        worker = self.source.with_name("worker.sal")
+        first = r'''module worker;
+export struct Packet { label: str; notes: [str; 2]; }
+export fn seed(label: str) -> Packet { Packet { label, notes: [f"keep-{label}"; 2] } }
+export fn step(packets: [Packet; 2]) -> Packet {
+    for item in packets { return Packet { label: f"A:{item.label}", notes: item.notes }; }
+    assert(false)
+}
+export fn label(item: Packet) -> str { f"{item.label}/{item.notes[1]}" }
+export fn crash(item: Packet) { assert(false); }
+export fn combine(item: Packet, n: i32) -> i32 { n }
+'''
+        worker.write_text(first)
+        with self.live_native_repl(self.source) as (child, console, _, _):
+            def output(expected):
+                seen = b""
+                while len(seen) < len(expected):
+                    self.assertTrue(select.select([child.stdout], [], [], 10)[0], seen)
+                    chunk = os.read(child.stdout.fileno(), 4096)
+                    self.assertTrue(chunk, seen)
+                    seen += chunk
+                self.assertEqual(seen, expected)
+
+            console("var kept: i32 = 2;\n", "kept : i32")
+            cell = '{ kept = 9; io::println(flow("first")); }\n'
+            self.native_pause(child, ":break api::step\n" + cell, "worker::step", 2)
+            self.native_repl_diagnostic(child, ":cancel\n", b"Native call cancelled.")
+            console("kept\n", "2")
+
+            self.native_pause(child, cell, "worker::step", 2)
+            worker.write_text(first.replace("label: str; notes: [str; 2];", "notes: [str; 2]; label: str;"))
+            refused = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
+            self.assertIn(b"module interface changed", refused)
+            worker.write_text(first.replace("notes: [str; 2]; }",
+                                            'notes: [str; 2]; ~Packet() { log::info("unexpected cleanup"); } }'))
+            refused = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
+            self.assertIn(b"does not support user-defined destructors", refused)
+            worker.write_text(first.replace('f"A:{item.label}"', r'f"B:{item.label}\0"'))
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+            self.native_pause(child, ":continue\n", "worker::step", 2)
+            worker.write_text(first.replace('f"A:{item.label}"', 'f"C:{item.label}"'))
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+            self.native_repl_diagnostic(child, ":continue\n:clear\n", b"Native breakpoint cleared.")
+            output(b"C:second/keep-second\nB:first\x00/keep-first\n")
+            console("kept\n", "9")
+
+            failure = self.native_repl_diagnostic(child, '{ kept = 7; api::crash(api::seed("discard")); }\n',
+                                                 b"assertion failed")
+            self.assertIn(f"{worker}:9:".encode(), failure)
+            self.native_repl_diagnostic(child, 'api::combine(api::seed("discard"), 1/zero())\n',
+                                        b"i32 division by zero")
+            console("kept\n", "9")
+            console('api::label(api::seed("recovered")) == "recovered/keep-recovered"\n', "true")
+            self.native_pause(child, ":break api::step\n" + cell, "worker::step", 2)
+            out, err = child.communicate(timeout=12)  # EOF unwinds a still-unclaimed move-only argument.
+        self.assertEqual((child.returncode, out, err), (0, b"", b""))
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
     def test_repl_native_rejects_unsupported_module_interfaces_and_options(self):
         for source, message in (
-            ("module sample; struct Data { value: i32; } fn f() -> i32 { 1 }", "does not support nominal types"),
-            ("module sample; async fn f() -> i32 { 1 }", "requires synchronous modules without nominal types"),
+            ("module sample; struct Data { value: i32; ~Data() {} } fn f() -> i32 { 1 }",
+             "does not support user-defined destructors"),
+            ("module sample; async fn f() -> i32 { 1 }", "requires synchronous modules"),
         ):
             self.write(source)
             rejected = self.repl(":help\n", "--engine", "native", self.source)

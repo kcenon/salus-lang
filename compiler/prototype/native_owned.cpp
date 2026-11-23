@@ -1,4 +1,4 @@
-#include "native_cell.hpp"
+#include "native_object.hpp"
 #include "native_error.hpp"
 #include "native_record.hpp"
 #include "schedule_path.hpp"
@@ -12,26 +12,10 @@
 #include <memory>
 #include <string>
 #include <utility>
-#include <vector>
 
 namespace {
 
-using Destructor = void (*)(std::int32_t, void*);
-using DropHit = void (*)(std::int32_t, std::int32_t, std::int32_t);
-using salus::native::OwnedChild;
-
-struct Member {
-    salus::native::Cell cell;
-    OwnedChild kind = OwnedChild::Scalar;
-};
-
-struct Object {
-    std::vector<Member> members;
-    Destructor destructor;
-    DropHit hit;
-    salus::Position created;
-};
-
+using salus::native::Object;
 using salus::native::Panic;
 
 thread_local unsigned destructor_depth = 0;
@@ -65,32 +49,11 @@ bool unwinding() { return child_unwind_depth != 0 || std::uncaught_exceptions() 
 
 extern "C" {
 
-Object* salus_owned_new(std::int32_t count, Destructor destructor, DropHit hit,
-                        std::int32_t line, std::int32_t col) {
-    return new Object{std::vector<Member>(static_cast<std::size_t>(count)), destructor, hit, {line, col}};
-}
-
-void* salus_owned_cell(Object* object, std::int32_t i) { return &object->members.at(i).cell; }
-
-void salus_owned_tag(Object* object, std::int32_t i, std::int32_t kind) {
-    object->members.at(i).kind = static_cast<OwnedChild>(kind);
-}
-
 // 소멸자와 자식 필드의 정리를 수행한다. 정상 종료와 패닉 언와인드에서 같은 객체를 두 번 정리하지 않도록 소유권을 따른다.
 void salus_owned_drop(Object* ptr, std::int32_t depth) {
     if (!ptr) return;
     std::unique_ptr<Object> object(ptr);
     std::size_t remaining = object->members.size();
-    auto drop_children = [&] {
-        while (remaining > 0) {
-            const Member& field = object->members[--remaining];
-            if (field.kind == OwnedChild::Owned) salus_owned_drop(static_cast<Object*>(field.cell.handle()), depth);
-            if (field.kind == OwnedChild::SharedArray)
-                salus_array_release(static_cast<salus::native::Array*>(field.cell.handle()));
-            if (field.kind == OwnedChild::SharedText)
-                salus_text_release(static_cast<salus::native::Text*>(field.cell.handle()));
-        }
-    };
     try {
         if (object->destructor) {
             if (object->hit) object->hit(unwinding(), object->created.line, object->created.column);
@@ -98,12 +61,12 @@ void salus_owned_drop(Object* ptr, std::int32_t depth) {
             salus::coop::detail::SyncRegion synchronous;
             object->destructor(depth, object.get());
         }
-        drop_children();
+        object->drop_children(remaining, salus_owned_drop, depth);
     } catch (const Panic&) {
         // 커서는 이미 실패한 자식을 지나갔다. 첫 패닉이 전파되는 동안
         // 나머지 필드는 여전히 이 객체에 속한다.
         Depth unwind(child_unwind_depth);
-        drop_children();
+        object->drop_children(remaining, salus_owned_drop, depth);
         throw;
     }
 }

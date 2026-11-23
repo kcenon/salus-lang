@@ -517,7 +517,10 @@ const StructShape& structure_of(const Module& module, Type type) {
     return module.structures[type.shape];
 }
 
-int repl_value_field(Type type) {
+constexpr int repl_owner_field = 6;
+
+int repl_value_field(const Module& module, Type type) {
+    if (module.owns(type)) return 5;
     if (is_text_like(type)) return 1;
     if (type == Type::F64) return 2;
     if (is_point(type)) return 3;
@@ -1384,9 +1387,11 @@ private:
     std::string owned_new(std::int32_t count, const std::string& destructor, const std::string& drop_hit,
                           Position pos) {
         ctx_.runtime.owned_new = true;
+        const std::string args = "i32 " + std::to_string(count) + ", ptr " + destructor +
+            ", ptr " + drop_hit + ", " + position_args(pos);
+        if (ctx_.repl) return throwing_call("ptr", "@salus_owned_new", args);
         const std::string object = temp();
-        line(object + " = call ptr @salus_owned_new(i32 " + std::to_string(count) + ", ptr " + destructor +
-             ", ptr " + drop_hit + ", " + position_args(pos) + ")");
+        line(object + " = call ptr @salus_owned_new(" + args + ")");
         return object;
     }
 
@@ -1756,9 +1761,11 @@ private:
                 value = temp();
                 line(value + " = zext i1 " + values[k] + " to i32");
             }
+            const bool owned = owns_type(type);
+            if (owned) value = slot_name(ins.args[k]);
             const std::string slot = temp();
             line(slot + " = getelementptr %salus.repl.value, ptr %repl.args, i64 " + std::to_string(k) +
-                 ", i32 " + std::to_string(repl_value_field(type)));
+                 ", i32 " + std::to_string(owned ? repl_owner_field : repl_value_field(ctx_.module, type)));
             line("store " + repl_value_type(type) + ' ' + value + ", ptr " + slot);
         }
         const std::string dispatch = temp(), context = temp();
@@ -1771,9 +1778,11 @@ private:
         if (callee.result == Type::Unit) return;
         const std::string field = temp(), result = temp();
         line(field + " = getelementptr %salus.repl.value, ptr %repl.result, i64 0, i32 " +
-             std::to_string(repl_value_field(callee.result)));
+             std::to_string(repl_value_field(ctx_.module, callee.result)));
         line(result + " = load " + repl_value_type(callee.result) + ", ptr " + field);
-        if (repl_widen_bit(callee.result)) {
+        if (owns_type(callee.result)) {
+            place_owned(ins.dst, callee.result, result);
+        } else if (repl_widen_bit(callee.result)) {
             const std::string decoded = temp();
             line(decoded + " = trunc i32 " + result + " to i1");
             assign(ins.dst, callee.result, decoded, true);
@@ -2102,6 +2111,7 @@ private:
         for (Index i = 0; i < ctx_.module.repl_binding_outputs.size(); ++i) {
             const auto slot = ctx_.module.repl_binding_outputs[i];
             const auto type = slot_type(slot);
+            if (owns_type(type)) invalid("persistent native REPL bindings must be copyable");
             auto value = load(slot);
             if (is_counted(type)) retain(value, type);
             if (repl_widen_bit(type)) {
@@ -2111,7 +2121,7 @@ private:
             }
             const auto address = temp();
             line(address + " = getelementptr %salus.repl.value, ptr %bindings_out, i64 " +
-                 std::to_string(i + 1) + ", i32 " + std::to_string(repl_value_field(type)));
+                 std::to_string(i + 1) + ", i32 " + std::to_string(repl_value_field(ctx_.module, type)));
             line("store " + repl_value_type(type) + ' ' + value + ", ptr " + address);
         }
     }
@@ -2606,6 +2616,10 @@ static void emit_repl_runtime_bridges(std::ostream& ir, std::string_view sanitiz
         {"salus_array_at", "ptr", "ptr %array, i32 %index"},
         {"salus_array_retain", "void", "ptr %array"},
         {"salus_array_release", "void", "ptr %array"},
+        {"salus_owned_new", "ptr", "i32 %count, ptr %destructor, ptr %hit, i32 %line, i32 %column"},
+        {"salus_owned_cell", "ptr", "ptr %object, i32 %field"},
+        {"salus_owned_tag", "void", "ptr %object, i32 %field, i32 %kind"},
+        {"salus_owned_drop", "void", "ptr %object, i32 %depth"},
     };
     for (const auto& bridge : bridges) ir << '@' << bridge.symbol << ".host = internal global ptr null\n";
     ir << "\ndefine void @salus_repl_set_runtime(";
@@ -2626,8 +2640,9 @@ static void emit_repl_runtime_bridges(std::ostream& ir, std::string_view sanitiz
 }
 
 void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native, bool cell) {
-    if (module.tasks || !module.structures.empty())
-        throw std::runtime_error("native REPL requires synchronous modules without nominal types");
+    if (module.tasks) throw std::runtime_error("native REPL requires synchronous modules");
+    if (std::ranges::any_of(module.structures, [](const auto& shape) { return shape.destructor != none; }))
+        throw std::runtime_error("native REPL does not support user-defined destructors");
     ConstantPool pool;
     RuntimeUse runtime;
     const std::vector<bool> ahead(module.functions.size());
@@ -2641,7 +2656,7 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     const auto value_type = [&](Type type) {
         while (is_array(type)) type = shape_of(module, type).element;
         return type == Type::I32 || type == Type::Bool || is_text_like(type) || type == Type::F64 ||
-               is_point(type) || is_affine(type);
+               is_point(type) || is_affine(type) || type.kind == Type::Struct;
     };
     const Index count = cell ? 1 : module.functions.size();
     for (Index index = 0; index < count; ++index) {
@@ -2656,7 +2671,7 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
         for (const auto& ins : fn.code) {
             if (ins.op != Op::Print) continue;
             const auto type = fn.slots.at(ins.args.at(0));
-            if (!value_type(type) || is_array(type) || type == Type::Phi || type == Type::PatientId)
+            if (!value_type(type) || is_array(type) || module.owns(type) || type == Type::Phi || type == Type::PatientId)
                 throw std::runtime_error("native REPL output requires an unprotected displayable value");
         }
         FunctionEmitter(context, index, body).emit();
@@ -2666,10 +2681,16 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
         if (cell && !module.repl_binding_outputs.empty()) arguments += ", ptr %out";
         for (Index p = 0; p < fn.parameters; ++p) {
             const Type type = fn.slots[p];
+            const bool owned = module.owns(type);
             body << "  %addr" << p << " = getelementptr %salus.repl.value, ptr %args, i64 " << p << ", i32 "
-                 << repl_value_field(type) << '\n'
+                 << (owned ? repl_owner_field : repl_value_field(module, type)) << '\n'
                  << "  %arg" << p << " = load " << repl_value_type(type) << ", ptr %addr" << p << '\n';
-            if (repl_widen_bit(type)) {
+            if (owned) {
+                // A breakpoint or cancellation can prevent entry. Only the entered wrapper claims ownership.
+                body << "  %object" << p << " = load ptr, ptr %arg" << p << '\n'
+                     << "  store ptr null, ptr %arg" << p << '\n';
+                arguments += ", ptr %object" + std::to_string(p);
+            } else if (repl_widen_bit(type)) {
                 body << "  %bit" << p << " = trunc i32 %arg" << p << " to i1\n";
                 arguments += ", i1 %bit" + std::to_string(p);
             } else arguments += ", " + llvm_type(type) + " %arg" + std::to_string(p);
@@ -2678,7 +2699,7 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
              << function_symbol(index) << '(' << arguments << ")\n";
         if (fn.result != Type::Unit) {
             body << "  %field = getelementptr %salus.repl.value, ptr %out, i64 0, i32 "
-                 << repl_value_field(fn.result) << '\n';
+                 << repl_value_field(module, fn.result) << '\n';
             if (repl_widen_bit(fn.result))
                 body << "  %encoded = zext i1 %result to i32\n  store i32 %encoded, ptr %field\n";
             else body << "  store " << llvm_type(fn.result) << " %result, ptr %field\n";
@@ -2698,10 +2719,11 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     runtime.text_equal = runtime.read_line = false;
     runtime.text_field = runtime.text_field_count = runtime.text_byte_len = runtime.text_contains_only = false;
     runtime.array_new = runtime.array_at = runtime.array_retain = runtime.array_release = false;
+    runtime.owned_new = runtime.owned_cell = runtime.owned_tag = runtime.owned_drop = false;
     if (runtime.needs_runtime())
         throw std::runtime_error("native REPL module requires unsupported runtime operations");
 
-    ir << "%salus.repl.value = type { i32, ptr, double, " << kPointType << ", ptr }\n\n";
+    ir << "%salus.repl.value = type { i32, ptr, double, " << kPointType << ", ptr, ptr, ptr }\n\n";
 #if defined(__APPLE__)
     // Keep ASan global metadata and redzones, but place pooled bytes in a data segment.
     // On Darwin, the automatic __TEXT,__asan_cstring layout can break on dylib reload.
