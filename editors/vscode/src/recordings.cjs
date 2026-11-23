@@ -1,10 +1,12 @@
 const path = require("node:path");
-const { spawn } = require("node:child_process");
+const { execFile, spawn } = require("node:child_process");
+const { promisify } = require("node:util");
 const vscode = require("vscode");
 const { readRecordingInfo } = require("./replay-profiles.cjs");
-const { replayDirectory, enterableDirectory } = require("./compiler.cjs");
+const { resolveCompiler, replayDirectory, enterableDirectory } = require("./compiler.cjs");
 
 const recordFilter = { "Salus 실행 기록": ["salrec"] };
+const execute = promisify(execFile);
 
 function sessionPath(uri) {
   if (!(uri instanceof vscode.Uri) || !["file", "vscode-remote"].includes(uri.scheme)) {
@@ -83,6 +85,22 @@ async function chooseFolder(uri, title) {
   const folders = await vscode.window.showOpenDialog({ title, defaultUri: uri, canSelectFiles: false,
     canSelectFolders: true, canSelectMany: false });
   return folders?.[0];
+}
+
+async function chooseKeptRecordings(store) {
+  const kept = new Set();
+  let defaultUri = vscode.Uri.joinPath(store, "..");
+  const preview = "미리 보기", add = "다른 폴더에서 기록 더 선택…";
+  for (;;) {
+    const files = await vscode.window.showOpenDialog({ title: "이 저장소를 사용하는 기록 중 남길 모든 기록 선택",
+      defaultUri, filters: recordFilter, canSelectMany: true });
+    if (!files?.length) return;
+    files.forEach(file => kept.add(sessionPath(file)));
+    const action = await vscode.window.showQuickPick([preview, add], { title: `남길 Salus 기록 ${kept.size}개 선택됨` });
+    if (action === preview) return [...kept];
+    if (action !== add) return;
+    defaultUri = vscode.Uri.joinPath(files[files.length - 1], "..");
+  }
 }
 
 async function recordRun(target, runTask, supplied) {
@@ -169,4 +187,105 @@ async function replayRecording(target, supplied) {
   return vscode.debug.startDebugging(folder, { ...config, stopOnEntry: true, stopOnPanic: true });
 }
 
-module.exports = { recordRun, replayRecording, recordArgs, replayArgs, resolveRecording };
+// 미리 보기는 읽기만 하므로 취소할 수 있다. 정리는 종료할 때까지 보고와 진단을 출력 패널에 보낸다.
+function previewSources(compiler, args, cwd) {
+  return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
+    title: "Salus 원문 저장소 검사", cancellable: true }, async (_, token) => {
+    if (token.isCancellationRequested) return;
+    const controller = new AbortController();
+    const cancelled = token.onCancellationRequested(() => controller.abort());
+    try {
+      const result = await execute(compiler, args, { cwd, windowsHide: true, maxBuffer: 64 * 1024 * 1024,
+        signal: controller.signal });
+      if (!controller.signal.aborted) return result;
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+    } finally {
+      cancelled.dispose();
+    }
+  });
+}
+
+function pruneSources(compiler, args, cwd, output) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(compiler, [...args, "--prune"], { cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    const diagnostics = [];
+    child.stdout.setEncoding("utf8").on("data", text => output.append(text));
+    child.stderr.setEncoding("utf8").on("data", text => diagnostics.push(text));
+    child.once("error", reject);
+    child.once("close", code => {
+      if (diagnostics.length) output.append("\n" + diagnostics.join(""));
+      resolve(code);
+    });
+  });
+}
+
+function activateSourceStore(context) {
+  const output = vscode.window.createOutputChannel("Salus 원문 저장소 정리");
+  let running = false;
+  context.subscriptions.push(output, vscode.commands.registerCommand("salus.cleanSourceStore", async () => {
+    if (running) return;
+    running = true;
+    try {
+      if (!vscode.workspace.isTrusted) throw new Error("원문 저장소를 정리하려면 작업 공간을 신뢰하세요.");
+      const active = vscode.window.activeTextEditor?.document.uri;
+      const folders = vscode.workspace.workspaceFolders || [];
+      const current = (active && vscode.workspace.getWorkspaceFolder(active)) || (folders.length === 1 ? folders[0] : undefined);
+      const store = await chooseFolder(current?.uri, "정리할 Salus 판별 원문 저장소 폴더 선택");
+      if (!store) return;
+      const directory = sessionPath(store);
+      const kept = await chooseKeptRecordings(store);
+      if (!kept) return;
+      const folder = vscode.workspace.getWorkspaceFolder(store) || current;
+      const compiler = await resolveCompiler({ uri: folder?.uri || store, isUntitled: false }, context);
+      const cwd = enterableDirectory(folder?.uri.fsPath) ? folder.uri.fsPath : replayDirectory(directory);
+      const args = ["sources", directory, ...kept.flatMap(file => ["--keep", file])];
+      output.clear();
+      output.appendLine(`저장소 ${JSON.stringify(directory)}`);
+      kept.forEach((file, index) => output.appendLine(`남길 기록 ${index + 1}  ${JSON.stringify(file)}`));
+      output.appendLine("\n미리 보기");
+      output.show(true);
+      let report;
+      try {
+        const result = await previewSources(compiler, args, cwd);
+        if (!result) return;
+        if (result.stderr) output.append(result.stderr);
+        try { report = JSON.parse(result.stdout); }
+        catch (error) { output.append(result.stdout); throw error; }
+        output.appendLine(JSON.stringify(report, null, 2));
+        if (!Array.isArray(report?.unneeded) || !Array.isArray(report.ignored) || !Number.isSafeInteger(report.stored) ||
+          !Array.isArray(report.recordings) || report.recordings.length !== kept.length)
+          throw new Error("Salus 원문 저장소 보고서의 형식이 올바르지 않습니다.");
+      } catch (error) {
+        if (error.stdout) output.append(error.stdout);
+        if (error.stderr) output.append(error.stderr);
+        else output.appendLine(error.message);
+        throw new Error("Salus 원문 저장소를 검사하지 못했습니다. 출력 패널의 보고서와 처리계 설정을 확인하세요.");
+      }
+      if (!report.unneeded.length) {
+        vscode.window.showInformationMessage("Salus 원문 저장소에 지울 후보가 없습니다. 출력 패널에서 보고서를 확인하세요.");
+        return;
+      }
+      const review = "정리 계속…";
+      if (await vscode.window.showInformationMessage(`Salus 원문 ${report.unneeded.length}개가 지울 후보입니다. ` +
+          "출력 패널에서 보고서를 확인하세요.", review) !== review) return;
+      const confirm = "원문 삭제";
+      const choice = await vscode.window.showWarningMessage("Salus 판별 원문 저장소를 정리할까요?", { modal: true,
+        detail: "이 저장소에 쓰는 기록 세션을 모두 끝내고, 저장소를 사용하는 기록 중 남길 모든 기록을 선택했는지 확인하세요. " +
+          "Salus는 저장소를 다시 검사해 선택한 기록에 필요하지 않은 원문을 지웁니다. 정리한 원문은 휴지통에 남지 않습니다." }, confirm);
+      if (choice !== confirm) return;
+      output.appendLine("\n정리 결과");
+      output.show(true);
+      const code = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
+        title: "Salus 원문 저장소 정리" }, () => pruneSources(compiler, args, cwd, output));
+      if (code !== 0) throw new Error("Salus 원문 저장소 정리를 완료하지 못했습니다. 출력 패널에서 정리 결과와 진단을 확인하세요.");
+      vscode.window.showInformationMessage("Salus 원문 저장소 정리를 마쳤습니다. 출력 패널에서 정리 결과를 확인하세요.");
+    } catch (error) {
+      vscode.window.showErrorMessage(error.message);
+    } finally {
+      running = false;
+    }
+  }));
+}
+
+module.exports = { recordRun, replayRecording, recordArgs, replayArgs, resolveRecording, activateSourceStore };

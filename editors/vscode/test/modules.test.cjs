@@ -1003,12 +1003,157 @@ test("activateTasks: 등록하는 명령·디버그 구성 제공자·출력 채
   const dir = scratch(t);
   const { vscode, log } = fakeVscode();
   fresh("tasks.cjs", { vscode }).activateTasks(context(dir));
-  assert.deepEqual([...log.commands.keys()].sort(), ["salus.addLaunchConfiguration", "salus.buildAndRunFile", "salus.buildFile",
+  assert.deepEqual([...log.commands.keys()].sort(), ["salus.addLaunchConfiguration", "salus.buildAndRunFile", "salus.buildFile", "salus.cleanSourceStore",
     "salus.exploreSchedules", "salus.recordRun", "salus.replayRecording", "salus.replaySavedSchedule", "salus.runFile",
     "salus.runFileWith", "salus.runProject", "salus.saveSchedule", "salus.startRepl", "salus.traceFile", "salus.traceImpact",
     "salus.verifyProject"]);
   assert.deepEqual(log.debugProviders.map(p => [p.type, p.trigger]), [["salus", 2]]);
-  assert.deepEqual(log.outputs, ["Salus 변경 영향"]);
+  assert.deepEqual(log.outputs, ["Salus 변경 영향", "Salus 원문 저장소 정리"]);
+});
+
+function sourceStoreCommand(dir, store, batches, { folders = [], active, trusted = true, cancel, settings, marker } = {}) {
+  const { vscode, log } = fakeVscode({ folders, trusted, editor: active && { document: { uri: active } } });
+  if (settings) vscode.workspace.getConfiguration = (_section, uri) => ({ get: (key, fallback) => settings(uri, key) ?? fallback });
+  const calls = { dialogs: [], info: [], warnings: [], errors: [], output: "", shown: 0 };
+  let batch = 0;
+  vscode.window.showOpenDialog = async options => {
+    calls.dialogs.push(options);
+    if (options.canSelectFolders) return cancel === "store" ? undefined : [Uri.file(store)];
+    if (cancel === "records" || (cancel === "more records" && batch === 1)) return;
+    return batches[batch++].map(Uri.file);
+  };
+  vscode.window.showQuickPick = async choices => cancel === "selection" ? undefined : choices[batch < batches.length ? 1 : 0];
+  vscode.window.createOutputChannel = () => ({ clear() { calls.output = ""; }, append: text => { calls.output += text; },
+    appendLine: text => { calls.output += text + "\n"; }, show: () => { calls.shown++; }, dispose() {} });
+  vscode.window.showInformationMessage = async (message, action) => {
+    calls.info.push(message);
+    assert.ok(calls.shown);
+    return cancel === "review" ? undefined : action;
+  };
+  vscode.window.showWarningMessage = async (message, options, action) => {
+    calls.warnings.push({ message, options, action });
+    assert.ok(calls.output.includes("미리 보기"));
+    return cancel === "confirm" ? undefined : action;
+  };
+  vscode.window.showErrorMessage = async message => { calls.errors.push(message); };
+  if (cancel === "preview") vscode.window.withProgress = (options, task) => {
+    assert.equal(options.cancellable, true);
+    return task({}, { isCancellationRequested: true });
+  };
+  if (marker) vscode.window.withProgress = (options, task) => {
+    assert.equal(options.cancellable, true);
+    return task({}, { isCancellationRequested: false, onCancellationRequested: callback => {
+      const poll = setInterval(() => { if (fs.existsSync(marker)) callback(); }, 10);
+      const deadline = setTimeout(callback, 3000);
+      return { dispose() { clearInterval(poll); clearTimeout(deadline); } };
+    } });
+  };
+  fresh("recordings.cjs", { vscode }).activateSourceStore(context(dir));
+  return { calls, run: () => log.commands.get("salus.cleanSourceStore")() };
+}
+
+test("source store clean-up selects the store's workspace, previews before confirmation and retains partial results", async t => {
+  const dir = scratch(t);
+  const first = path.join(dir, "active workspace");
+  const second = path.join(dir, "store workspace");
+  const store = path.join(second, "source store");
+  const kept = [path.join(second, "one.salrec"), path.join(dir, "two.salrec")];
+  fs.mkdirSync(store, { recursive: true });
+  fs.mkdirSync(first);
+  const invoked = path.join(dir, "invoked");
+  const hash = "a".repeat(64), other = "b".repeat(64);
+  const report = { recordings: [{ needed: 1, missing: [] }, { needed: 1, missing: [] }], stored: 3,
+    unneeded: [hash, other], ignored: [] };
+  const partial = { ...report, removed: [hash], failed: other, isolated: ".salus-prune-test" };
+  const script = (preview, failure) => `#!/bin/sh\nprintf '%s\n' "$PWD" "$@" >>${shellQuote(invoked)}\n` +
+    (failure ? "printf '%s\\n' 'cannot determine the sources' >&2\nexit 2\n"
+      : `if [ "$7" = --prune ]; then\nprintf '%s\n' ${shellQuote(JSON.stringify(partial))}\n` +
+        "printf '%s\\n' 'cannot remove a source' >&2\nexit 2\nfi\n" +
+        `printf '%s\n' ${shellQuote(JSON.stringify(preview))}\n`);
+  const tool = opts => writeExecutable(path.join(second, "bin", "salus"), script(opts?.preview ?? report, opts?.failure));
+  const args = [second, "sources", store, "--keep", kept[0], "--keep", kept[1]];
+  const flow = options => sourceStoreCommand(dir, store, [[kept[0]], [kept[1]]], {
+    folders: [{ uri: Uri.file(first) }, { uri: Uri.file(second) }], active: Uri.file(path.join(first, "app.sal")),
+    settings: (uri, key) => key === "compilerPath" && uri.fsPath === second ? "bin/salus" : undefined, ...options
+  });
+  const invocations = () => fs.existsSync(invoked) ? fs.readFileSync(invoked, "utf8").trimEnd().split("\n") : [];
+  tool();
+  for (const exit of ["store", "records", "more records", "selection", "preview", "review", "confirm"]) {
+    const command = flow({ cancel: exit });
+    await command.run();
+    assert.deepEqual(invocations(), ["review", "confirm"].includes(exit) ? args : [], exit);
+    assert.deepEqual(command.calls.errors, [], exit);
+    assert.equal(command.calls.warnings.length, exit === "confirm" ? 1 : 0, exit);
+    fs.rmSync(invoked, { force: true });
+  }
+  const untrusted = flow({ trusted: false });
+  await untrusted.run();
+  assert.deepEqual([invocations(), untrusted.calls.dialogs.length, untrusted.calls.errors.length], [[], 0, 1]);
+
+  const command = flow();
+  await command.run();
+  assert.deepEqual(invocations(), [...args, ...args, "--prune"]);
+  assert.deepEqual(command.calls.dialogs.map(item => [item.canSelectMany, item.defaultUri.fsPath]),
+    [[false, first], [true, second], [true, second]]);
+  assert.equal(command.calls.warnings.length, 1);
+  assert.equal(command.calls.warnings[0].options.modal, true);
+  assert.match(command.calls.warnings[0].options.detail, /모두 끝내고.*모든 기록을 선택했는지.*다시 검사/);
+  assert.ok(command.calls.output.includes(JSON.stringify(partial)));
+  assert.match(command.calls.output, /cannot remove a source/);
+  assert.match(command.calls.errors[0], /정리를 완료하지 못했습니다/);
+
+  for (const preview of [{ failure: true }, { preview: { ...report, unneeded: [] } }, { preview: {} }]) {
+    fs.rmSync(invoked);
+    tool(preview);
+    const command = flow();
+    await command.run();
+    assert.deepEqual(invocations(), args);
+    assert.equal(command.calls.warnings.length, 0);
+    if (preview.failure) assert.match(command.calls.output, /cannot determine the sources/);
+    else if (preview.preview.unneeded) assert.match(command.calls.info[0], /지울 후보가 없습니다/);
+    else assert.match(command.calls.errors[0], /저장소를 검사하지 못했습니다/);
+  }
+  const absent = flow({ settings: (_, key) => key === "compilerPath" ? "salus-test-absent-compiler" : undefined });
+  await absent.run();
+  assert.match(absent.calls.output, /ENOENT/);
+  assert.equal(absent.calls.warnings.length, 0);
+
+  const marker = path.join(dir, "preview started");
+  writeExecutable(path.join(second, "bin", "salus"), `#!/bin/sh\n: >${shellQuote(marker)}\nexec sleep 30\n`);
+  const cancelled = flow({ marker });
+  await cancelled.run();
+  assert.ok(fs.existsSync(marker));
+  assert.deepEqual([cancelled.calls.warnings, cancelled.calls.errors, cancelled.calls.info], [[], [], []]);
+});
+
+test("source store clean-up uses the bundled CLI and inherited recording key without an open program", async t => {
+  const dir = scratch(t);
+  const state = path.join(dir, "key home");
+  const previousState = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = state;
+  t.after(() => { if (previousState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previousState; });
+  const store = path.join(dir, "source store");
+  const kept = [path.join(dir, "keep one.salrec"), path.join(dir, "keep two.salrec")];
+  const dropped = path.join(dir, "drop.salrec");
+  const digests = [...kept, dropped].map((record, i) => {
+    const source = path.join(dir, `source ${i}.sal`);
+    const contents = `module store;\nfn main() { io::println(${i}); }\n`;
+    fs.writeFileSync(source, contents);
+    execFileSync(compiler, ["debug", "--record", record, "--keep-sources", store, source], { input: "c\n", stdio: "pipe" });
+    return require("node:crypto").createHash("sha256").update(contents).digest("hex");
+  });
+  writeExecutable(path.join(dir, "extension", "bin", "salus"), `#!/bin/sh\nexec ${shellQuote(compiler)} "$@"\n`);
+  const cancelled = sourceStoreCommand(dir, store, [kept], { cancel: "confirm" });
+  await cancelled.run();
+  assert.deepEqual(cancelled.calls.errors, []);
+  assert.deepEqual(fs.readdirSync(store), [...digests].sort());
+  const run = sourceStoreCommand(dir, store, [kept]);
+  await run.run();
+  assert.deepEqual(run.calls.errors, []);
+  assert.deepEqual(fs.readdirSync(store), digests.slice(0, 2).sort());
+  assert.match(run.calls.output, new RegExp(`"removed":\\["${digests[2]}"\\]`));
+  assert.match(run.calls.info.at(-1), /정리를 마쳤습니다/);
+  assert.ok(kept.every(file => fs.existsSync(file)));
 });
 
 tableTest("activateTasks: 명령 → 실행한 작업 표", { TASK_CASES }, async t => {
@@ -1499,7 +1644,7 @@ function extensionSetup(t, documents = d => [], settings = {}) {
 test("activate: package.json이 내보낸 명령을 모두 등록하고 각 기능을 한 번씩 연다", async t => {
   const { log, clients, extension } = extensionSetup(t);
   const registered = [...log.commands.keys()].sort();
-  assert.deepEqual(registered, ["salus.addLaunchConfiguration", "salus.buildAndRunFile", "salus.buildFile", "salus.debugFile",
+  assert.deepEqual(registered, ["salus.addLaunchConfiguration", "salus.buildAndRunFile", "salus.buildFile", "salus.cleanSourceStore", "salus.debugFile",
     "salus.exploreSchedules", "salus.insertModuleDeclaration", "salus.lintDocument", "salus.recordRun", "salus.reloadFunctions",
     "salus.replayRecording", "salus.replaySavedSchedule", "salus.runFile", "salus.runFileWith", "salus.runProject",
     "salus.saveSchedule", "salus.startRepl", "salus.testById", "salus.testFile", "salus.traceFile", "salus.traceImpact",
@@ -1510,7 +1655,7 @@ test("activate: package.json이 내보낸 명령을 모두 등록하고 각 기�
   assert.deepEqual(log.debugProviders.map(p => [p.type, p.trigger]), [["salus", 2], ["salus", undefined]]);
   assert.deepEqual(log.debugFactories.map(f => f.type), ["salus"]);
   assert.deepEqual(log.controllers.map(c => [c.id, c.label]), [["salus-tests", "Salus"]]);
-  assert.deepEqual(log.outputs, ["Salus 변경 영향"]);
+  assert.deepEqual(log.outputs, ["Salus 변경 영향", "Salus 원문 저장소 정리"]);
   assert.deepEqual(log.watchers, ["**/*.sal"]);
   assert.deepEqual(clients.map(c => [c.id, c.running]), [["salusNavigation", true]]);
   await extension.deactivate();

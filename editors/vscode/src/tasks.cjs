@@ -8,7 +8,7 @@ const { registerProjectLaunch } = require("./launch.cjs");
 const { taskProcess } = require("./task-process.cjs");
 const { activateImpact } = require("./impact.cjs");
 
-const { recordRun, replayRecording, replayArgs } = require("./recordings.cjs");
+const { recordRun, replayRecording, replayArgs, activateSourceStore } = require("./recordings.cjs");
 
 const exe = process.platform === "win32" ? ".exe" : "";
 const foldCase = process.platform === "win32" || process.platform === "darwin";
@@ -105,6 +105,7 @@ function activateTasks(context) {
   registerProfiles(context, savedSchedules);
   registerProjectLaunch(context, savedSchedules);
   activateImpact(context);
+  activateSourceStore(context);
 
   function task(target, label, command, args, { build = false, compiler = true, clang } = {}) {
     const definition = { type: "salus", id: `${process.pid}-${++sequence}` };
