@@ -98,6 +98,39 @@ def cli(*args, future=False, env=None):
                           capture_output=True, text=True, timeout=300, env=env)
 
 
+class CargoArtifactLayout(unittest.TestCase):
+    def test_prepare_and_rustc_use_reported_dependency_directories_in_both_layouts(self):
+        for separate in (False, True):
+            with self.subTest(separate=separate), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                comparison = root / "debug" / "libsalus_comparison.rlib"
+                libraries = {name: root / (name if separate else "deps") / f"lib{name}-hash.rlib"
+                             for name in ("uom", "num_traits", "typenum")}
+                artifacts = {"salus_comparison": comparison, **libraries}
+                messages = []
+                for name, library in artifacts.items():
+                    library.parent.mkdir(parents=True, exist_ok=True)
+                    library.touch()
+                    messages.append({"reason": "compiler-artifact", "target": {"name": name, "kind": ["lib"]},
+                                     "filenames": [str(library), str(library.with_suffix(".rmeta"))]})
+                messages.append({"reason": "build-finished", "success": True})
+                built = subprocess.CompletedProcess([], 0, "\n".join(map(json.dumps, messages)).encode(), b"")
+                executable = Path(sys.executable).resolve()
+                with patch.object(bench, "_build_step", return_value=built), \
+                     patch.object(bench, "_build_salus", return_value=executable), \
+                     patch.object(bench, "_resolve_rustc", return_value=executable), \
+                     patch.object(bench, "_require_executable", return_value=str(executable)), \
+                     patch.object(bench, "_verify_rust"):
+                    saved = bench.prepare()
+                self.assertEqual(saved["dependency_dir"], str(libraries["uom"].parent))
+                self.assertEqual(len([k for k in saved if k.startswith("dependency_dir_")]), 2 if separate else 0)
+                tools = bench._validated_toolchain(json.loads(json.dumps(saved)))
+                args = bench._rustc_command(tools, root / "task.rs", root / "task")
+                searched = [Path(arg[len("-Ldependency="):]) for arg in args if arg.startswith("-Ldependency=")]
+                self.assertEqual(sorted(searched), sorted({library.parent for library in libraries.values()}))
+                self.assertIn(f"salus_comparison={comparison}", args)
+
+
 class Cases(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

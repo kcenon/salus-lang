@@ -302,8 +302,8 @@ def _resolve_rustc(env: Mapping[str, str]) -> Path:
     return real
 
 
-def _build_comparison_crate(env: Mapping[str, str], rustc: Path) -> Tuple[Path, Path]:
-    """비교용 크레이트를 빌드하고, Cargo가 보고한 그 크레이트와 uom의 rlib를 반환한다."""
+def _build_comparison_crate(env: Mapping[str, str], rustc: Path) -> Tuple[Path, Path, Tuple[Path, ...]]:
+    """Cargo가 보고한 비교용 rlib와 의존 rlib들의 디렉터리를 돌려준다."""
     if not RUST_MANIFEST.is_file():
         raise RuntimeError(f"Rust comparison manifest not found: {RUST_MANIFEST}")
     cargo = _require_executable("cargo")
@@ -319,6 +319,7 @@ def _build_comparison_crate(env: Mapping[str, str], rustc: Path) -> Tuple[Path, 
     )
 
     rlibs: Dict[str, Path] = {}
+    dependency_dirs = set()
     succeeded = False
     for line in _text(result.stdout).splitlines():
         line = line.strip()
@@ -333,20 +334,22 @@ def _build_comparison_crate(env: Mapping[str, str], rustc: Path) -> Tuple[Path, 
         elif message.get("reason") == "compiler-artifact":
             target = message.get("target") or {}
             name = str(target.get("name", "")).replace("-", "_")
-            if name not in (COMPARISON_CRATE, DEPENDENCY_CRATE):
-                continue
             if not any(kind in ("lib", "rlib") for kind in target.get("kind") or ()):
                 continue
             for filename in message.get("filenames") or ():
                 if filename.endswith(".rlib"):
-                    rlibs[name] = Path(os.path.abspath(filename))
+                    library = Path(os.path.abspath(filename))
+                    if name in (COMPARISON_CRATE, DEPENDENCY_CRATE):
+                        rlibs[name] = library
+                    if name != COMPARISON_CRATE:
+                        dependency_dirs.add(library.parent)
 
     if not succeeded:
         raise RuntimeError("cargo did not report a successful build")
     for name in (COMPARISON_CRATE, DEPENDENCY_CRATE):
         if name not in rlibs or not rlibs[name].is_file():
             raise RuntimeError(f"cargo did not produce a {name} rlib")
-    return rlibs[COMPARISON_CRATE], rlibs[DEPENDENCY_CRATE]
+    return rlibs[COMPARISON_CRATE], rlibs[DEPENDENCY_CRATE], tuple(sorted(dependency_dirs))
 
 
 def _verify_rust(toolchain: Mapping[str, str]) -> None:
@@ -363,7 +366,7 @@ def prepare() -> Dict[str, str]:
     salus = _build_salus(env)
     rustc = _resolve_rustc(env)
     linker = _require_executable("cc")
-    comparison_rlib, uom_rlib = _build_comparison_crate(env, rustc)
+    comparison_rlib, uom_rlib, dependency_dirs = _build_comparison_crate(env, rustc)
 
     toolchain = {
         "salus": str(salus),
@@ -373,6 +376,9 @@ def prepare() -> Dict[str, str]:
         "uom": str(uom_rlib),
         "dependency_dir": str(uom_rlib.parent),
     }
+    # 이전 스터디의 단일 의존 경로를 그대로 읽는다. 추가 디렉터리도 각각 절대 경로로 저장한다.
+    additional = (directory for directory in dependency_dirs if directory != uom_rlib.parent)
+    toolchain.update((f"dependency_dir_{number}", str(directory)) for number, directory in enumerate(additional, 2))
     _verify_rust(toolchain)
     return toolchain
 
@@ -387,14 +393,15 @@ def _validated_toolchain(toolchain: Mapping[str, str]) -> Dict[str, Path]:
     if not isinstance(toolchain, Mapping):
         raise RuntimeError("toolchain must be the dictionary returned by prepare()")
     tools: Dict[str, Path] = {}
-    for key in TOOLCHAIN_KEYS:
+    extra_dirs = sorted(key for key in toolchain if isinstance(key, str) and re.fullmatch(r"dependency_dir_[0-9]+", key))
+    for key in (*TOOLCHAIN_KEYS, *extra_dirs):
         value = toolchain.get(key)
         if not isinstance(value, str) or not value:
             raise RuntimeError(f"toolchain entry {key!r} is missing")
         path = Path(value)
         if not path.is_absolute():
             raise RuntimeError(f"toolchain entry {key!r} is not an absolute path")
-        if key == "dependency_dir":
+        if key == "dependency_dir" or key in extra_dirs:
             if not path.is_dir():
                 raise RuntimeError(f"toolchain dependency directory does not exist: {path}")
         elif key in ("salus_comparison", "uom"):
@@ -488,8 +495,7 @@ def _rustc_command(tools: Mapping[str, Path], source: Path, output: Path) -> Lis
         "--color=never",
         "--extern",
         f"{COMPARISON_CRATE}={tools['salus_comparison']}",
-        "-L",
-        f"dependency={tools['dependency_dir']}",
+        *(f"-Ldependency={directory}" for key, directory in tools.items() if key.startswith("dependency_dir")),
         "-C",
         f"linker={tools['linker']}",
         "-o",

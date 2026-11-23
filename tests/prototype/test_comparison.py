@@ -26,8 +26,10 @@ class Comparison(unittest.TestCase):
         cls.rlib = next(Path(path) for obj in artifacts if obj.get("reason") == "compiler-artifact"
                         and obj["target"]["name"] == "salus_comparison"
                         for path in obj["filenames"] if path.endswith(".rlib"))
-        cls.deps = next(Path(path).parent for obj in artifacts if obj.get("reason") == "compiler-artifact"
-                        and obj["target"]["name"] == "uom" for path in obj["filenames"] if path.endswith(".rlib"))
+        # Cargo가 의존 크레이트를 한 디렉터리에 두는지에 상관없이 실제 rlib 위치를 쓴다.
+        cls.deps = sorted({Path(path).parent for obj in artifacts if obj.get("reason") == "compiler-artifact"
+                           and obj["target"]["name"] != "salus_comparison"
+                           for path in obj["filenames"] if path.endswith(".rlib")})
         cls.demo = next(Path(obj["executable"]) for obj in artifacts
                         if obj.get("executable") and obj["target"]["name"] == "salus-comparison")
 
@@ -47,7 +49,8 @@ class Comparison(unittest.TestCase):
                 rs.write_text("fn main() {\n" + rust_setup + "\n" + rs_action + "\n}\n")
                 sal_result = run(SALUS, "run", sal)
                 rust = run("rustc", "--edition=2021", "--error-format=json", "--extern",
-                           f"salus_comparison={self.rlib}", "-L", f"dependency={self.deps}", rs, "-o", exe)
+                           f"salus_comparison={self.rlib}", *(f"-Ldependency={directory}" for directory in self.deps),
+                           rs, "-o", exe)
                 if valid:
                     self.assertEqual((sal_result.returncode, sal_result.stdout), (0, output), sal_result.stderr)
                     self.assertEqual(rust.returncode, 0, rust.stderr)
