@@ -772,6 +772,41 @@ fn main() {
                 run = subprocess.run(cmd, input=b"cleanup|ok\n" + bad, capture_output=True, timeout=20)
                 self.assertEqual((run.returncode, run.stdout, run.stderr), (1, b"", error))
 
+    def test_native_input_stream_failure_is_distinct_from_eof(self):
+        self.src.write_text('''module stream;
+struct Guard { ~Guard() { trace::audit("cleanup"); } }
+fn main() {
+    let guard = Guard {};
+    io::println("before");
+    let first = io::read_line();
+    io::println(f"first=[{first}]");
+    let second = io::read_line();
+    io::println(f"second=[{second}]");
+}
+''', encoding="utf-8")
+        sanitize = ["--sanitize-native"] if SANITIZE_NATIVE else []
+        ir = self.run_command(SALUS, "emit-llvm", *sanitize, self.src)
+        self.assertEqual((ir.returncode, ir.stderr), (0, ""))
+        signature = "define i32 @main(i32 %argc, ptr %argv)"
+        self.assertEqual(ir.stdout.count(signature), 1)
+        ll = self.dir / "input.ll"
+        ll.write_text(ir.stdout.replace(signature, signature.replace("@main", "@salus_test_main")), encoding="utf-8")
+
+        flags = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"] if SANITIZE_NATIVE else []
+        library = "libsalus_rt_sanitized.a" if SANITIZE_NATIVE else "libsalus_rt.a"
+        build = self.run_command(os.environ.get("SALUS_CLANGXX") or "clang++", "-std=c++20", "-O1", "-pthread",
+                                 "-Wno-override-module", *flags, ll, ROOT / "tests/g2/read_line_stream.cpp",
+                                 SALUS.parent / library, "-o", self.bin)
+        self.assertEqual(build.returncode, 0, build.stderr)
+
+        failure = (1, "before\n", f"audit:cleanup\n{self.src}:6:17: [E_RUNTIME] cannot read a UTF-8 input line\n")
+        for mode, expected in (("bad", failure), ("fail", failure), ("bad-eof", failure),
+                               ("empty-eof", (0, "before\nfirst=[]\nsecond=[]\n", "audit:cleanup\n")),
+                               ("tail", (0, "before\nfirst=[tail]\nsecond=[]\n", "audit:cleanup\n"))):
+            with self.subTest(mode=mode):
+                run = self.run_command(self.bin, mode)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), expected)
+
     def test_input_and_split_text_are_released_without_a_format_operation(self):
         template = '''module lifetime;
 struct Bag { fields: [str; 2]; }

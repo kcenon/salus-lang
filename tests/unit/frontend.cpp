@@ -1289,6 +1289,59 @@ void test_mir_guards() {
     }
 }
 
+struct MirInputRow {
+    const char* id;
+    const char* bytes;
+    std::ios::iostate state;
+    const char* expected;
+    const char* pins;
+};
+
+constexpr const char* kReadFailure =
+    "6:17: [E_RUNTIME] cannot read a UTF-8 input line\nstdout:\nbefore\naudit:\naudit:cleanup\n";
+
+const MirInputRow kMirInput[] = {
+    {"read-badbit", "tail", std::ios::badbit, kReadFailure,
+     "읽을 바이트가 남아 있어도 badbit는 읽기 위치에서 패닉을 일으킨다"},
+    {"read-failbit", "tail", std::ios::failbit, kReadFailure,
+     "EOF 없이 설정된 failbit는 정상 EOF를 뜻하지 않는다"},
+    {"read-badbit-at-eof", "tail", std::ios::badbit | std::ios::eofbit, kReadFailure,
+     "eofbit가 함께 있어도 badbit의 실패 경로를 우선한다"},
+    {"read-empty-eof", "", std::ios::failbit | std::ios::eofbit,
+     "return unit\nstdout:\nbefore\nfirst=[]\nsecond=[]\naudit:\naudit:cleanup\n",
+     "EOF와 failbit가 함께 있으며 새 바이트가 없으면 빈 문자열을 반환한다"},
+    {"read-tail-then-eof", "tail", std::ios::goodbit,
+     "return unit\nstdout:\nbefore\nfirst=[tail]\nsecond=[]\naudit:\naudit:cleanup\n",
+     "개행 없는 마지막 줄은 보존하고 다음 EOF 읽기에서 빈 문자열을 반환한다"},
+};
+
+void test_mir_input() {
+    Table table("mir_input", "compiler/prototype/scalar_io.cpp (스트림 상태), mir_vm.cpp (ReadLine의 실패와 정리)");
+    const auto module = salus::mir::lower(salus::parse(
+        "module stream;\n"
+        "struct Guard { ~Guard() { trace::audit(\"cleanup\"); } }\n"
+        "fn main() {\n"
+        "    let guard = Guard {};\n"
+        "    io::println(\"before\");\n"
+        "    let first = io::read_line();\n"
+        "    io::println(f\"first=[{first}]\");\n"
+        "    let second = io::read_line();\n"
+        "    io::println(f\"second=[{second}]\");\n"
+        "}\n"));
+    for (const MirInputRow& row : kMirInput) {
+        std::istringstream input(row.bytes);
+        input.setstate(row.state);
+        std::ostringstream out, audit;
+        salus::RunOptions options;
+        options.input = &input;
+        const auto ending = attempt([&] {
+            const auto result = salus::mir::run(module, out, audit, nullptr, options);
+            return result ? "return " + std::to_string(*result) : "return unit";
+        });
+        table.check(row.id, row.pins, row.expected, ending + "\nstdout:\n" + out.str() + "audit:\n" + audit.str());
+    }
+}
+
 constexpr std::string_view kProjectionSource =
     "module projections;\n"
     "struct Guard { label: str; ~Guard() { trace::audit(self.label); } }\n"
@@ -1430,6 +1483,7 @@ int main() {
     run_probes("syntax_helpers", kSyntaxFunctions);
     test_ownership();
     test_mir_guards();
+    test_mir_input();
     test_mir_projections();
     std::cout << (g_failures ? "FAILED\n" : "OK\n");
     return g_failures ? 1 : 0;

@@ -82,7 +82,7 @@
 | 반환 조건 | `panic.post` · `postcondition`의 본문 출력 뒤 거짓 반환 조건 | `test_timeout_cleans_partial_construction_and_skips_cancelled_postconditions`는 취소된 호출이 반환 조건과 정상 흐름을 건너뛰는지를 본다. |
 | 단언 | `panic.assert` · `unwind-assert`의 거짓 단언과 가드 두 개의 정리 | `test_panicking_destructor_finishes_children_and_a_second_panic_stops_cleanup`은 정상 소멸 중 첫 패닉에서 남은 정리를 수행하고, 언와인드 중 두 번째 패닉에서 추가 정리를 멈추고 두 번째 패닉 위치·진단으로 끝나는지를 대조한다. |
 | f64와 환산·거리 | 등록 패닉 ID 없음. `mir.arithmetic`은 연산 도달 적중이다. | 런타임 진단 표가 +0 나눗셈·비유한 리터럴·비유한 산술·단위 환산·거리를 세 실행 경로에서 검사한다. `test_numeric_comparisons_checked_boundaries_and_recursion`은 −0과 산술도, `test_array_units_conversions_and_protected_elements`와 `test_distance_preserves_extreme_magnitudes_and_reports_overflow_before_cleanup`은 각각 환산 위치와 거리 패닉 전후 효과를 대조한다. |
-| 입력·바이너리 I/O | 등록 패닉 ID 없음 | `test_invalid_utf8_input_panics_at_read_and_unwinds_live_resources`는 잘리거나 잘못된 UTF-8과 해제 순서를 본다. EOF에서 개행 없이 남은 유효한 줄은 그대로 반환하고, 읽을 새 바이트가 없으면 빈 문자열을 반환한다. 범위 밖 `TextField`도 빈 문자열을 반환한다. 하위 스트림 `badbit`·EOF가 아닌 `failbit`도 읽기 진단으로 합쳐지지만, 이 입력 오류를 두 엔진에서 주입하는 사례는 이 대조에서 확인하지 못했다. `LiveIo`의 오류·할당 실패와 실제 장비 I/O는 결정적 입력 사례와 구분한다. |
+| 입력·바이너리 I/O | 등록 패닉 ID 없음 | `test_invalid_utf8_input_panics_at_read_and_unwinds_live_resources`는 잘리거나 잘못된 UTF-8과 해제 순서를 본다. 필수 `mir_input`은 VM의 입력 스트림에, `test_native_input_stream_failure_is_distinct_from_eof`는 생성한 네이티브 진입점의 표준 입력에 상태를 주입한다. `badbit`, EOF 없는 `failbit`, `badbit\|eofbit`는 읽기 위치의 패닉·이전 출력·정리와 대조한다. `failbit\|eofbit`에 새 바이트가 없으면 빈 문자열, 개행 없는 유효한 마지막 줄은 그대로, 다음 EOF에서는 빈 문자열인지 확인한다. 범위 밖 `TextField`도 빈 문자열을 반환한다. 상태 주입과 실제 OS 파일·장비 오류, `LiveIo` 오류·할당 실패의 검증은 범위가 다르다. |
 | 호출 한도·태스크 오류 | 등록 패닉 ID 없음 | `test_recursion_depth_boundaries`는 일반·비동기·태스크·잡·계약의 256 한도와 소멸 경로의 288 한도를 대조한다. 채널 비양수 용량, 음수 수면·기한, 교착, 빈 잡 수거와 미수거 잡 상한은 별도 런타임 진단·엔진 시험에 있다. 교착에서는 가장 이른 채널 대기를 우선하고, 없으면 다른 대기의 위치를 고른다. |
 | 호스트 자원·내부 실패 | 등록 패닉 ID 없음 | `Scheduler::fail_host`는 풀의 실행 대기·캡처 한도와 워커 등급 불일치를 호스트 한도로 표시한 뒤 `fail`을 통해 `E_RUNTIME`을 낸다. 스코프당 미수거 결과 상한은 호스트 표시 없이 `fail`을 호출한다. 워커 시작 실패는 호스트 한도를 표시하고, 외부 OOM·시그널은 프로세스를 종료시킬 수 있다. 잘못된 MIR에서 `Unreachable`에 진입하면 VM은 내부 오류, 네이티브 IR은 `unreachable` 경로다. 이들 호스트·내부 실패와 비교 경계는 정식 검토에서 판단한다. |
 
@@ -109,6 +109,6 @@ CPU 잡의 `task.spawn-job`, `task.job-start`, `task.collect`는 등록 ID가 �
 
 ## 정식 하한을 검토할 때
 
-- 명령 대조표와 위 두 표는 현재 코드에서 보이는 변형의 목록과 근거다. `read_line`의 하위 스트림 오류 주입과 같은 근거 공백, 또 f64·이중 패닉·취소 깨움·잡 제출/시작/수거처럼 기존 회귀는 있지만 등록 위치와 하한이 없는 변형을 따로 남겼다. 관측 ID가 없거나 별도 시험에 있다는 이유만으로 정식 비교 범위에서 빠지지 않는다.
+- 명령 대조표와 위 두 표는 현재 코드에서 보이는 변형의 목록과 근거다. `read_line` 상태 주입은 두 실행 경로에서 확인했다. f64·입력 오류·이중 패닉·취소 깨움·잡 제출/시작/수거에는 별도 회귀가 있고, 등록 위치와 하한은 남아 있다. 실제 OS 입력 오류를 유발하는 환경은 별도로 검토한다. 관측 ID가 없거나 별도 시험에 있다는 이유만으로 정식 비교 범위에서 빠지지 않는다.
 - 기술 작업은 비교 후보마다 실제 소스·계측 위치, 독립 기대 효과·결과, 기존 시험의 엔진·스케줄 범위와 누락 변형을 연결하는 것이다. 현 측정기는 미등록 적중을 오류로 보고하므로 등록안을 바꿀 때 수집과 판정도 대조한다. 등록할 변형과 하한, 호스트 조건의 적용 경계와 개별 제외는 사람이 [의미 비교 범위](../04-dual-execution.md#46-의미-일치-보장)와 대조해 결정한다. 제외마다 근거와 독립 검토자 승인이 필요하다. 처리계 담당이 아닌 사람이 승인한 시험 세트를 P2 시작 전에 고정한다.
 - [드리프트 시험](../../tests/g2/test_coverage.py)은 enum과 명령 표의 이름, 계획과 명령 표의 관측 ID를 양방향으로 검사한다. 변형이나 기대 결과에 대한 판단은 별도로 기록한다. [동결 규칙](g2-coverage.md#정식-시험으로-옮기는-조건) · [G0 검토 기록](g0-review.md)
