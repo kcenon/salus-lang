@@ -428,6 +428,7 @@ struct Context {
     const std::vector<bool>& ahead_kernels;
     // LLVM 함수 속성은 선택적 personality 절보다 앞에 온다.
     std::string_view attributes;
+    bool repl = false;
 
     // 실행 오류를 보고할 파일 경로다. 가져온 모듈의 위치는 그 모듈의 경로로 보고한다.
     std::string_view source_of(Position pos) const {
@@ -560,6 +561,13 @@ public:
             if (fn_.slots[s] != Type::Unit) {
                 line(slot_name(s) + " = alloca " + llvm_type(fn_.slots[s]));
             }
+        }
+        if (ctx_.repl) {
+            // Reuse one argument buffer per active function, including calls in loops.
+            std::size_t arity = 0;
+            for (const auto& ins : fn_.code)
+                if (ins.op == Op::Call) arity = std::max(arity, ins.args.size());
+            if (arity != 0) line("%repl.args = alloca i32, i64 " + std::to_string(arity));
         }
         if (format_slot_) {
             line(std::string(kFormatSlot) + " = alloca ptr");
@@ -1662,7 +1670,7 @@ private:
             if (slot_type(src) != callee.slots[k]) {
                 invalid("call argument type mismatch");
             }
-            values.push_back(llvm_type(callee.slots[k]) + ' ' + load(src));
+            values.push_back(load(src));
         }
         hit("mir.call", ins.pos);
         if (ctx_.owning) {
@@ -1685,17 +1693,45 @@ private:
         }
         const std::string depth = temp();
         line(depth + " = add nuw nsw i32 %depth, 1");
-        std::string list = "i32 " + depth;
-        for (const std::string& value : values) {
-            list += ", " + value;
-        }
         if (callee.result == Type::Unit && ins.dst != none) {
             invalid("unit call with destination slot");
         }
+        if (ctx_.repl) {
+            repl_call(ins, callee, values, depth);
+            return;
+        }
+        std::string list = "i32 " + depth;
+        for (std::size_t k = 0; k < values.size(); ++k)
+            list += ", " + llvm_type(callee.slots[k]) + ' ' + values[k];
         const std::string result = throwing_call(llvm_type(callee.result), function_symbol(ins.target), list);
         if (callee.result == Type::Unit) return;
         if (owns_type(callee.result)) place_owned(ins.dst, callee.result, result);
         else assign(ins.dst, callee.result, result, true);
+    }
+
+    void repl_call(const Instruction& ins, const Function& callee, const std::vector<std::string>& values,
+                   const std::string& depth) {
+        for (std::size_t k = 0; k < values.size(); ++k) {
+            std::string value = values[k];
+            if (callee.slots[k] == Type::Bool) {
+                value = temp();
+                line(value + " = zext i1 " + values[k] + " to i32");
+            }
+            const std::string slot = temp();
+            line(slot + " = getelementptr i32, ptr %repl.args, i64 " + std::to_string(k));
+            line("store i32 " + value + ", ptr " + slot);
+        }
+        const std::string dispatch = temp(), context = temp(), result = temp();
+        line(dispatch + " = load ptr, ptr @salus_repl_dispatch");
+        line(context + " = load ptr, ptr @salus_repl_context");
+        line(result + " = call i32 " + dispatch + "(ptr " + context + ", i32 " + std::to_string(callee.pos.file) +
+             ", ptr " + ctx_.pool.c_string(callee.name) + ", i32 " + depth + ", ptr " +
+             (values.empty() ? "null" : "%repl.args") + ", i64 " + std::to_string(values.size()) + ')');
+        if (callee.result == Type::Bool) {
+            const std::string decoded = temp();
+            line(decoded + " = trunc i32 " + result + " to i1");
+            assign(ins.dst, callee.result, decoded, true);
+        } else if (callee.result != Type::Unit) assign(ins.dst, callee.result, result, true);
     }
 
     void print(const Instruction& ins) {
@@ -2480,7 +2516,7 @@ void emit_repl_llvm(const Module& module, std::ostream& ir) {
     const std::vector<bool> ahead(module.functions.size());
     // Scalar functions have no owned values to clean up. Keep unwind tables so a checked panic can reach the host.
     const std::string_view entry = module.sources.empty() ? "module" : std::string_view(module.sources.front());
-    const Context context{module, entry, false, false, false, pool, runtime, ahead, " uwtable"};
+    const Context context{module, entry, false, false, false, pool, runtime, ahead, " uwtable", true};
     std::ostringstream body;
     const auto scalar = [](Type type) { return type == Type::I32 || type == Type::Bool; };
     for (Index index = 0; index < module.functions.size(); ++index) {
@@ -2493,8 +2529,8 @@ void emit_repl_llvm(const Module& module, std::ostream& ir) {
                 return scalar(type) || type == Type::Unit || type == Type::Range;
             })) throw std::runtime_error("native REPL supports only i32, bool and integer range values inside functions");
         FunctionEmitter(context, index, body).emit();
-        body << "define i32 @salus_repl_call_" << index << "(ptr %args) uwtable {\nentry:\n";
-        std::string arguments = "i32 1";
+        body << "define i32 @salus_repl_call_" << index << "(i32 %depth, ptr %args) uwtable {\nentry:\n";
+        std::string arguments = "i32 %depth";
         for (Index p = 0; p < fn.parameters; ++p) {
             body << "  %addr" << p << " = getelementptr i32, ptr %args, i64 " << p << '\n'
                  << "  %arg" << p << " = load i32, ptr %addr" << p << '\n';
@@ -2516,6 +2552,11 @@ void emit_repl_llvm(const Module& module, std::ostream& ir) {
     pool.emit(ir);
     runtime.emit(ir);
     ir << "@salus_repl_panic = internal global ptr null\n\n"
+          "@salus_repl_dispatch = internal global ptr null\n"
+          "@salus_repl_context = internal global ptr null\n\n"
+          "define void @salus_repl_set_dispatch(ptr %context, ptr %handler) {\n"
+          "  store ptr %context, ptr @salus_repl_context\n"
+          "  store ptr %handler, ptr @salus_repl_dispatch\n  ret void\n}\n\n"
           "define void @salus_repl_set_panic(ptr %handler) {\n"
           "  store ptr %handler, ptr @salus_repl_panic\n  ret void\n}\n\n";
     if (needs_panic)

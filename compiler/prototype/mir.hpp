@@ -384,14 +384,15 @@ struct NativeReplPanic {
 // One development-only native generation. Calls use separate lib-private code and a uniform scalar ABI.
 class NativeReplLibrary {
 public:
-    explicit NativeReplLibrary(const Module& module);
+    using Dispatch = std::int32_t (*)(void*, std::uint32_t, const char*, std::int32_t, const std::int32_t*, std::uint64_t);
+    NativeReplLibrary(const Module& module, void* context, Dispatch dispatch);
     ~NativeReplLibrary();
     NativeReplLibrary(const NativeReplLibrary&) = delete;
     NativeReplLibrary& operator=(const NativeReplLibrary&) = delete;
-    std::int32_t call(Index function, const std::vector<std::int32_t>& args) const;
+    std::int32_t call(Index function, std::int32_t depth, const std::int32_t* args) const;
 
 private:
-    using Call = std::int32_t (*)(const std::int32_t*);
+    using Call = std::int32_t (*)(std::int32_t, const std::int32_t*);
     std::vector<Call> calls_;
     void* handle_ = nullptr;
 };

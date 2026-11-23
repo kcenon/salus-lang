@@ -14,11 +14,11 @@ void build_native(const Module&, const std::string&, const std::string&, const s
 NativeTestOutput run_native_test(const Module&, const std::string&, const std::string&, const std::string&, const RunOptions&) {
     throw std::runtime_error("native tests require the POSIX Salus linker driver");
 }
-NativeReplLibrary::NativeReplLibrary(const Module&) {
+NativeReplLibrary::NativeReplLibrary(const Module&, void*, Dispatch) {
     throw std::runtime_error("native REPL is supported on macOS and Linux");
 }
 NativeReplLibrary::~NativeReplLibrary() = default;
-std::int32_t NativeReplLibrary::call(Index, const std::vector<std::int32_t>&) const {
+std::int32_t NativeReplLibrary::call(Index, std::int32_t, const std::int32_t*) const {
     throw std::logic_error("native REPL library is unavailable");
 }
 } // namespace salus::mir
@@ -237,7 +237,7 @@ NativeTestOutput run_native_test(const Module& module, const std::string& source
     return {status, read_all(out.fd), read_all(err.fd)};
 }
 
-NativeReplLibrary::NativeReplLibrary(const Module& module) {
+NativeReplLibrary::NativeReplLibrary(const Module& module, void* context, Dispatch dispatch) {
 #if defined(__APPLE__) || defined(__linux__)
     BuildDirectory tmp(fs::temp_directory_path());
     const auto ll = tmp.path / "module.ll", library = tmp.path / "module.so";
@@ -259,6 +259,9 @@ NativeReplLibrary::NativeReplLibrary(const Module& module) {
     using SetPanic = void (*)(decltype(&repl_panic));
     const auto set_panic = reinterpret_cast<SetPanic>(dlsym(candidate.get(), "salus_repl_set_panic"));
     if (!set_panic) throw std::runtime_error("native REPL module is missing its panic entry point");
+    using SetDispatch = void (*)(void*, Dispatch);
+    const auto set_dispatch = reinterpret_cast<SetDispatch>(dlsym(candidate.get(), "salus_repl_set_dispatch"));
+    if (!set_dispatch) throw std::runtime_error("native REPL module is missing its dispatch entry point");
     for (Index i = 0; i < module.functions.size(); ++i) {
         const auto name = "salus_repl_call_" + std::to_string(i);
         const auto call = reinterpret_cast<Call>(dlsym(candidate.get(), name.c_str()));
@@ -266,9 +269,12 @@ NativeReplLibrary::NativeReplLibrary(const Module& module) {
         calls_.push_back(call);
     }
     set_panic(repl_panic);
+    set_dispatch(context, dispatch);
     handle_ = candidate.release();
 #else
     (void)module;
+    (void)context;
+    (void)dispatch;
     throw std::runtime_error("native REPL is supported on macOS and Linux");
 #endif
 }
@@ -277,8 +283,8 @@ NativeReplLibrary::~NativeReplLibrary() {
     if (handle_) dlclose(handle_);
 }
 
-std::int32_t NativeReplLibrary::call(Index function, const std::vector<std::int32_t>& args) const {
-    return calls_.at(function)(args.data());
+std::int32_t NativeReplLibrary::call(Index function, std::int32_t depth, const std::int32_t* args) const {
+    return calls_.at(function)(depth, args);
 }
 
 } // namespace salus::mir

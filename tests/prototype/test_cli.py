@@ -2823,6 +2823,153 @@ fn secret() -> i32 { 9 }
         self.assertEqual(failed.returncode, 2)
         self.assertIn("[E_PROJECT_IO]", failed.stderr)
 
+    def native_repl_diagnostic(self, child, commands, marker):
+        import select
+
+        child.stdin.write(commands.encode())
+        child.stdin.flush()
+        seen = b""
+        while marker not in seen:
+            self.assertTrue(select.select([child.stderr], [], [], 10)[0], commands)
+            chunk = os.read(child.stderr.fileno(), 4096)
+            self.assertTrue(chunk, seen)
+            seen += chunk
+        return seen
+
+    def native_pause(self, child, commands, target, depth):
+        marker = f"Paused before native call: {target} (depth {depth}).\n".encode()
+        return self.native_repl_diagnostic(child, commands, marker)
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_reloads_at_nested_call_without_replacing_active_frames(self):
+
+        entry = self.source
+        model, twin, facade = (entry.with_name(name + ".sal") for name in ("model", "twin", "facade"))
+        caller = """module entry;
+import model as left;
+import twin as right;
+import facade as front;
+fn run(n: i32) -> i32 { body(n) }
+fn body(n: i32) -> i32 {
+    let r = right::work(n, true);
+    let a = front::revised(n, true);
+    let kept = 1000 + n;
+    let b = left::work(n, false);
+    marker();
+    kept + (r + a) * 10 + b
+}
+fn marker() {}
+fn recurse(n: i32) -> i32 { if n == 0 { 0 } else { recurse(n - 1) + 1 } }
+"""
+        original = """module model;
+export fn work(n: i32, first: bool) -> i32 {
+    if gate(first) { n + 1 } else { n + 2 }
+}
+fn secret() -> i32 { 9 }
+fn gate(value: bool) -> bool { value }
+"""
+        entry.write_text(caller)
+        model.write_text(original)
+        twin.write_text("module twin; export fn work(n: i32, first: bool) -> i32 { n + 100 }")
+        facade.write_text("module facade; export import model.{work as revised};")
+        transcript = bytearray()
+        with self.live_native_repl(entry) as (child, console, mode, log):
+            def pause(commands, target="model::work", depth=3):
+                transcript.extend(self.native_pause(child, commands, target, depth))
+
+            pause(":break front::revised\n:break left::secret\n:break indirect::work\nrun(2)\n")
+            pause(":continue\n")
+            for path, bad in (
+                (model, original.replace("n + 1", "n + ;")),
+                (model, original.replace("fn work(", "fn renamed(")),
+                (model, "\n".join(original.splitlines()[0:1] + original.splitlines()[4:])),
+                (model, original.replace("first: bool", "first: i32")),
+                (entry, caller.replace("import model as left;\nimport twin as right;",
+                                       "import twin as right;\nimport model as left;")),
+            ):
+                old = path.read_bytes()
+                path.write_text(bad)
+                transcript.extend(self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept\n"))
+                path.write_bytes(old)
+            console(":continue\n", "2056")
+
+            # The old caller's first callee and local computation survive the swap. The pending call enters 2.
+            pause("run(2)\n")
+            pause(":continue\n")
+            model.write_text(original.replace("n + 1", "n + 10").replace("n + 2", "n + 20"))
+            entry.write_text(caller.replace("1000 + n", "2000 + n"))
+            mode.write_text("unloadable")
+            console(":reload\n:continue\n", "2056")
+            mode.unlink()
+            pause("run(2)\n")
+            pause(":continue\n")
+            console(":reload\n:continue\n", "2074")
+
+            # A fresh caller now uses generation 2 for its locals and both calls.
+            pause("run(2)\n")
+            pause(":continue\n")
+            console(":continue\n", "3164")
+
+            # Cancel unwinds the invocation but keeps an accepted reload. Direct calls do not stop.
+            pause("run(2)\n")
+            model.write_text(original.replace("n + 1", "n + 100").replace("n + 2", "n + 200")
+                             .replace("    if gate(first)", "    if n == 0 { 1 / n } else if gate(first)"))
+            console(":reload\n:cancel\nfront::revised(2,false)\n", "202")
+            pause("run(0)\n")
+            console(":continue\nfront::revised(2,true)\n", "102")
+
+            pause(":break recurse\nrecurse(2)\n", "entry::recurse", 2)
+            pause(":continue\n", "entry::recurse", 3)
+            console(":continue\n", "2")
+            console(":clear\nrecurse(300)\nrecurse(0)\n", "0")
+            out, err = child.communicate(timeout=10)
+        report = (transcript + err).decode()
+        self.assertEqual((child.returncode, out), (0, b""), report)
+        self.assertEqual(report.count("Native module reloaded."), 2, report)
+        self.assertEqual(report.count("previous native module kept"), 6, report)
+        self.assertEqual(report.count("Native call cancelled."), 1, report)
+        self.assertEqual(report.count("Paused before native call: model::work (depth 3)."), 10, report)
+        self.assertIn(f"{model}:3:19: [E_RUNTIME] i32 division by zero", report)
+        self.assertIn("recursion limit of 256", report)
+        self.assertIn("[E_MODULE_PRIVATE]", report)
+        self.assertIn("[E_NAME]", report)
+        self.assertEqual(len(log.read_text().splitlines()), 4)
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_keeps_multiple_active_generations_until_unwind(self):
+        def version(caller, next_step, base):
+            return ("module live;\n"
+                    f"fn run() -> i32 {{ {caller} + step(1) }}\n"
+                    f"fn step(n: i32) -> i32 {{ if n == 0 {{ {base} }} else {{ {next_step} + step(n - 1) }} }}")
+
+        self.write(version(100, 10, 1))
+        with self.live_native_repl(self.source) as (child, console, _, log):
+            first = self.native_pause(child, ":break step\nrun()\n", "live::step", 2)
+            self.write(version(200, 20, 2))
+            second = self.native_pause(child, ":reload\n:continue\n", "live::step", 3)
+            self.write(version(300, 30, 7))
+            console(":reload\n:continue\n", "127")
+            console(":clear\nrun()\n", "337")
+            out, err = child.communicate(timeout=10)
+        self.assertEqual((child.returncode, out), (0, b""), err)
+        self.assertEqual((first + second + err).count(b"Native module reloaded."), 2)
+        self.assertEqual(len(log.read_text().splitlines()), 3)
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_pause_quit_or_eof_unwinds_without_entering_pending_call(self):
+        clang = os.environ.get("SALUS_CLANGXX") or "clang++"
+        if not shutil.which(clang):
+            self.skipTest("clang++ is not available")
+        self.write("module entry; fn panic(n: i32) -> i32 { 1 / n } fn outer() -> i32 { panic(0) }")
+        for ending in ("", ":quit\n", "panic(0)\n:help\n"):
+            result = self.repl(":break panic\nouter()\n" + ending, "--engine", "native", self.source)
+            self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
+            self.assertEqual(result.stderr.count("Paused before native call: entry::panic (depth 2)."), 1, result.stderr)
+            self.assertNotIn("[E_RUNTIME]", result.stderr)
+            if ending.startswith("panic"):
+                self.assertIn("invalid paused command", result.stderr)
+                self.assertIn(":continue", result.stderr)
+
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
     def test_repl_native_rejects_unsupported_module_interfaces_and_options(self):
         for source, message in (

@@ -10,6 +10,8 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <functional>
+#include <map>
 #include <memory>
 #include <ostream>
 #include <sstream>
@@ -84,8 +86,17 @@ constexpr std::string_view native_help =
     "NAME(ARGS)       call an entry function or QUALIFIER::NAME with i32 or bool literals\n"
     ":type CALL       show the result type without calling it\n"
     ":reload          compile and load updated function bodies\n"
+    ":break NAME      pause before nested calls to an entry or qualified function\n"
+    ":clear           clear the native call breakpoint\n"
     ":help            show commands\n"
     ":quit            leave the REPL (EOF also quits)\n";
+
+constexpr std::string_view native_pause_help =
+    ":reload    compile and load updated function bodies\n"
+    ":continue  enter the pending call and continue execution\n"
+    ":cancel    unwind the current invocation\n"
+    ":help      show paused commands\n"
+    ":quit      unwind the invocation and leave the REPL (EOF also quits)\n";
 
 const char* native_type(mir::Type type) {
     if (type == mir::Type::I32) return "i32";
@@ -99,11 +110,38 @@ struct NativeSession {
     std::vector<Program> interfaces;
     mir::Module module;
     mir::NativeReplLibrary library;
+    std::map<std::pair<std::uint32_t, std::string_view>, mir::Index> functions;
 
     NativeSession(std::vector<modules::File> sources, std::vector<LinkedModule> modules, std::vector<Program> parts,
-                  mir::Module code)
+                  mir::Module code, void* context, mir::NativeReplLibrary::Dispatch dispatch)
         : files(std::move(sources)), graph(std::move(modules)), interfaces(std::move(parts)),
-          module(std::move(code)), library(module) {}
+          module(std::move(code)), library(module, context, dispatch) {
+        for (mir::Index i = 0; i < module.functions.size(); ++i) {
+            const auto& function = module.functions[i];
+            functions.emplace(std::pair{function.pos.file, std::string_view(function.name)}, i);
+        }
+    }
+
+    mir::Index resolve(std::string_view path, Position pos) const {
+        const auto separator = path.find("::");
+        const bool qualified = separator != std::string::npos;
+        const std::string name(qualified ? path.substr(separator + 2) : path);
+        std::pair<std::uint32_t, std::string> origin{0, name};
+        if (qualified) {
+            const auto& imports = graph.front().imports;
+            const auto target = imports.find(std::string(path.substr(0, separator)));
+            if (target == imports.end() || name.find(':') != std::string::npos)
+                throw Diagnostic{pos, "E_NAME", "unknown native function"};
+            origin = modules::member_origin(graph, target->second, name, LinkedExport::Kind::Function);
+            const auto& declarations_here = interfaces.at(origin.first).functions;
+            const auto declared = std::ranges::find(declarations_here, origin.second, &Function::name);
+            if (declared != declarations_here.end() && !declared->exported)
+                throw Diagnostic{pos, "E_MODULE_PRIVATE", "native function is private to its defining module"};
+        }
+        const auto found = functions.find({origin.first, origin.second});
+        if (found == functions.end()) throw Diagnostic{pos, "E_NAME", "unknown native function"};
+        return found->second;
+    }
 
     void submit(std::string_view text, bool type_only, std::ostream& output) const {
         const auto cell = parse_repl_cell(text);
@@ -111,54 +149,45 @@ struct NativeSession {
             cell.values.front().kind != Expr::Kind::Call)
             throw Diagnostic{cell.pos, "E_TYPE", "expected a direct native function call"};
         const auto& call = cell.values.front();
-        const auto separator = call.text.find("::");
-        const bool qualified = separator != std::string::npos;
-        const std::string name = qualified ? call.text.substr(separator + 2) : call.text;
-        std::pair<std::uint32_t, std::string> origin{0, name};
-        if (qualified) {
-            const auto& imports = graph.front().imports;
-            const auto target = imports.find(call.text.substr(0, separator));
-            if (target == imports.end() || name.find(':') != std::string::npos)
-                throw Diagnostic{call.pos, "E_NAME", "unknown native function"};
-            origin = modules::member_origin(graph, target->second, name, LinkedExport::Kind::Function);
-            const auto& declarations_here = interfaces.at(origin.first).functions;
-            const auto declared = std::ranges::find(declarations_here, origin.second, &Function::name);
-            if (declared != declarations_here.end() && !declared->exported)
-                throw Diagnostic{call.pos, "E_MODULE_PRIVATE", "native function is private to its defining module"};
-        }
-        const auto& functions = module.functions;
-        const auto found = std::ranges::find_if(functions, [&](const mir::Function& function) {
-            return function.pos.file == origin.first && function.name == origin.second;
-        });
-        if (found == functions.end()) throw Diagnostic{call.pos, "E_NAME", "unknown native function"};
-        if (call.args.size() != found->parameters)
+        const auto index = resolve(call.text, call.pos);
+        const auto& function = module.functions[index];
+        if (call.args.size() != function.parameters)
             throw Diagnostic{call.pos, "E_TYPE", "wrong number of arguments"};
 
         std::vector<std::int32_t> args;
-        for (std::size_t i = 0; i < found->parameters; ++i) {
+        for (std::size_t i = 0; i < function.parameters; ++i) {
             const auto& value = call.args[i];
-            if (found->slots[i] == mir::Type::Bool && value.kind == Expr::Kind::Boolean) {
+            if (function.slots[i] == mir::Type::Bool && value.kind == Expr::Kind::Boolean) {
                 args.push_back(value.text == "true");
                 continue;
             }
             const bool negative = value.kind == Expr::Kind::Unary && value.text == "-";
             const auto& digits = negative ? value.args.front() : value;
-            if (found->slots[i] != mir::Type::I32 || digits.kind != Expr::Kind::Number ||
+            if (function.slots[i] != mir::Type::I32 || digits.kind != Expr::Kind::Number ||
                 !digits.unit.empty() || !is_decimal_integer(digits.text))
                 throw Diagnostic{value.pos, "E_TYPE", "expected a literal matching the parameter type"};
             args.push_back(parse_i32_literal(digits.text, negative, value.pos));
         }
 
-        if (type_only) output << native_type(found->result) << '\n';
+        if (type_only) output << native_type(function.result) << '\n';
         else {
-            const auto result = library.call(static_cast<mir::Index>(found - functions.begin()), args);
+            const auto result = library.call(index, 1, args.data());
             if (cell.kind == Statement::Kind::Tail) {
-                if (found->result == mir::Type::I32) output << result << '\n';
-                else if (found->result == mir::Type::Bool) output << (result ? "true\n" : "false\n");
+                if (function.result == mir::Type::I32) output << result << '\n';
+                else if (function.result == mir::Type::Bool) output << (result ? "true\n" : "false\n");
             }
         }
     }
 };
+
+struct NativeCallInterrupted { bool quit; };
+using NativeDispatch = std::function<std::int32_t(std::uint32_t, std::string_view, std::int32_t,
+                                                  const std::int32_t*, std::uint64_t)>;
+
+extern "C" std::int32_t dispatch_native_call(void* context, std::uint32_t file, const char* name, std::int32_t depth,
+                                             const std::int32_t* args, std::uint64_t arity) {
+    return (*static_cast<NativeDispatch*>(context))(file, name, depth, args, arity);
+}
 
 int run_native_repl(const std::string& path, std::istream& commands, std::ostream& output,
                     std::ostream& diagnostics, bool interactive) {
@@ -167,7 +196,9 @@ int run_native_repl(const std::string& path, std::istream& commands, std::ostrea
     diagnostics << "salus repl: native REPL is supported on macOS and Linux\n";
     return 2;
 #else
-    std::unique_ptr<NativeSession> session;
+    NativeDispatch dispatch;
+    std::shared_ptr<const NativeSession> session;
+    std::optional<std::pair<std::uint32_t, std::string>> breakpoint;
     std::vector<modules::File> files;
     const bool project_file = project::is_manifest(path);
     auto load = [&] {
@@ -209,9 +240,8 @@ int run_native_repl(const std::string& path, std::istream& commands, std::ostrea
         auto code = mir::lower(declarations, detail::analyze(declarations, false));
         if (files.size() > 1 || project_file)
             for (const auto& file : files) code.sources.push_back(file.path);
-        auto candidate = std::make_unique<NativeSession>(std::move(files), std::move(declarations.modules),
-                                                         std::move(interfaces), std::move(code));
-        session.swap(candidate);
+        session = std::make_shared<NativeSession>(std::move(files), std::move(declarations.modules),
+                                                  std::move(interfaces), std::move(code), &dispatch, dispatch_native_call);
         return true;
     };
     auto report_load = [&](const std::exception& error) { diagnostics << "salus repl: " << error.what() << '\n'; };
@@ -224,6 +254,46 @@ int run_native_repl(const std::string& path, std::istream& commands, std::ostrea
     };
     auto report_project = [&](const project::LoadError& error) {
         report_native_detail(diagnostics, error.diagnostic, error.file);
+    };
+    auto reload = [&] {
+        try {
+            diagnostics << (load() ? "Native module reloaded.\n" : "Native module unchanged.\n");
+            return;
+        } catch (const Diagnostic& d) { report_source(d); }
+        catch (const project::LoadError& error) { report_project(error); }
+        catch (const std::exception& error) { report_load(error); }
+        diagnostics << "previous native module kept\n";
+    };
+    auto report_cell = [&](const Diagnostic& d) {
+        if (d.code == "E_MODULE_PRIVATE") report_native_detail(diagnostics, d, "cell");
+        else report(diagnostics, d, "cell");
+    };
+    dispatch = [&](std::uint32_t file, std::string_view name, std::int32_t depth,
+                   const std::int32_t* args, std::uint64_t arity) {
+        if (breakpoint && breakpoint->first == file && breakpoint->second == name) {
+            diagnostics << "Paused before native call: " << session->graph.at(file).name << "::" << name
+                        << " (depth " << depth << ").\n" << std::flush;
+            std::string line;
+            for (;;) {
+                if (interactive) diagnostics << "native paused> " << std::flush;
+                if (!diagnostics || !std::getline(commands, line)) throw NativeCallInterrupted{true};
+                const auto command = trim(line);
+                if (command.empty()) continue;
+                if (command == ":continue") break;
+                if (command == ":cancel") throw NativeCallInterrupted{false};
+                if (command == ":quit") throw NativeCallInterrupted{true};
+                if (command == ":reload") reload();
+                else if (command == ":help") diagnostics << native_pause_help;
+                else diagnostics << "invalid paused command; type :help for commands\n";
+            }
+        }
+        // Pin the generation after the pause so a pending call sees the newest code. On return or unwind the
+        // caller's own pin still protects its suspended native instructions and data.
+        const auto generation = session;
+        const auto index = generation->functions.at({file, name});
+        if (generation->module.functions[index].parameters != arity)
+            throw std::logic_error("native REPL call signature changed");
+        return generation->library.call(index, depth, args);
     };
     try { load(); }
     catch (const Diagnostic& d) { report_source(d); return 1; }
@@ -241,28 +311,38 @@ int run_native_repl(const std::string& path, std::istream& commands, std::ostrea
         const auto text = trim(line);
         if (text.empty()) continue;
         if (text == ":quit") break;
+        const auto split = text.find_first_of(whitespace);
+        const auto command = text.substr(0, split);
         if (text == ":help") {
             diagnostics << native_help;
         } else if (text == ":reload") {
+            reload();
+        } else if (text == ":clear") {
+            breakpoint.reset();
+            diagnostics << "Native breakpoint cleared.\n";
+        } else if (command == ":break" && split != text.npos) {
             try {
-                diagnostics << (load() ? "Native module reloaded.\n" : "Native module unchanged.\n");
-                continue;
-            } catch (const Diagnostic& d) { report_source(d); }
-            catch (const project::LoadError& error) { report_project(error); }
-            catch (const std::exception& error) { report_load(error); }
-            diagnostics << "previous native module kept\n";
+                const auto index = session->resolve(trim(text.substr(split)), {});
+                const auto& function = session->module.functions[index];
+                breakpoint = std::pair{function.pos.file, function.name};
+                diagnostics << "Native breakpoint set: " << session->graph.at(function.pos.file).name << "::"
+                            << function.name << ".\n";
+            } catch (const Diagnostic& d) { report_cell(d); }
         } else {
-            const auto split = text.find_first_of(whitespace);
-            const bool type_only = split != text.npos && text.substr(0, split) == ":type";
+            const bool type_only = split != text.npos && command == ":type";
             if (!type_only && text.starts_with(':')) {
                 diagnostics << "invalid command or arguments; type :help for commands\n";
                 continue;
             }
-            try { session->submit(type_only ? trim(text.substr(split)) : text, type_only, output); }
+            try {
+                const auto generation = session;
+                generation->submit(type_only ? trim(text.substr(split)) : text, type_only, output);
+            }
             catch (const mir::NativeReplPanic& panic) { report_native_detail(diagnostics, panic.diagnostic, panic.source); }
-            catch (const Diagnostic& d) {
-                if (d.code == "E_MODULE_PRIVATE") report_native_detail(diagnostics, d, "cell");
-                else report(diagnostics, d, "cell");
+            catch (const Diagnostic& d) { report_cell(d); }
+            catch (const NativeCallInterrupted& interrupted) {
+                if (interrupted.quit) break;
+                diagnostics << "Native call cancelled.\n";
             }
             output.flush();
         }
