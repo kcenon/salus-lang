@@ -4355,8 +4355,7 @@ struct ReplSession::Impl {
     coop::Scheduler scheduler;
     std::ostream& audit;
     Interpreter interpreter;
-    detail::Bindings<BindingType> types;
-    BindingMoves moves;
+    detail::CellBindings bindings;
     Interpreter::Env values;
 
     Impl(Program program, std::istream& in, std::ostream& out, std::ostream& errors)
@@ -4370,8 +4369,7 @@ struct ReplSession::Impl {
 
     void clear_bindings() {
         values.locals.clear();
-        types.locals.clear();
-        moves.clear();
+        bindings = {};
     }
 };
 
@@ -4385,9 +4383,9 @@ std::string ReplSession::submit(std::string_view source, bool type_only) {
     if (type_only && cell.kind != Statement::Kind::Tail && cell.kind != Statement::Kind::Expression)
         fail(cell.pos, "E_TYPE", "expected an expression after :type");
     CellMetadata metadata{s.analysis, cell};
-    auto types = s.types;
+    auto types = s.bindings.types;
     const auto type = s.checker.check_cell(cell, types, s.console);
-    auto moves = check_cell_moves(cell, s.moves, [&](const Expr& e) { return s.checker.move_facts(e); });
+    auto moves = check_cell_moves(cell, s.bindings.moves, [&](const Expr& e) { return s.checker.move_facts(e); });
     if (type_only) return type_text(type);
 
     std::string result;
@@ -4400,8 +4398,8 @@ std::string ReplSession::submit(std::string_view source, bool type_only) {
         s.clear_bindings();
         throw;
     }
-    s.types = std::move(types);
-    s.moves = std::move(moves);
+    s.bindings.types = std::move(types);
+    s.bindings.moves = std::move(moves);
     if (cell.kind == Statement::Kind::Let) return cell.name + " : " + type_text(type);
     if (cell.kind == Statement::Kind::LetElse) {
         const auto entry = s.analysis.patterns.find(&cell.patterns.front());
@@ -4414,10 +4412,14 @@ std::string ReplSession::submit(std::string_view source, bool type_only) {
 }
 
 std::string ReplSession::ownership(std::string_view name) const {
+    return detail::binding_ownership(impl_->bindings, name);
+}
+
+std::string detail::binding_ownership(const CellBindings& bindings, std::string_view name) {
     const std::string key(name);
-    const auto* type = impl_->types.find(key);
+    const auto* type = bindings.types.find(key);
     if (!type) fail({}, "E_NAME", "unknown binding");
-    const auto& paths = impl_->moves.at(key);
+    const auto& paths = bindings.moves.at(key);
     const char* status = paths.contains(std::vector<std::string>{}) ? "moved" :
                          !paths.empty() ? "partially moved" : is_owned(*type) ? "owned" : "copy";
     return key + " : " + type_text(*type) + " (" + status + ")";

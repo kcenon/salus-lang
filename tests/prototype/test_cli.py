@@ -2692,6 +2692,185 @@ esac
                     child.kill()
 
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_session_commands_match_ast(self):
+        self.write("module start; fn version() -> i32 { 1 }")
+        replacement = self.source.with_name("모듈 replacement.sal")
+        replacement.write_text("module replacement; fn version() -> i32 { 2 }")
+        fixture = self.source.with_suffix(".input")
+        fixture.write_bytes(b"first\nsecond\nthird\n")
+        commands = f'''var state = [11[mg], 22[mg]];
+:own state
+:{{
+{{ let grams = state[1] as f64[g];
+grams }}
+:}}
+:load {replacement.with_name("missing module.sal")}
+state[0]
+text::byte_len(io::read_line())
+:reset
+:own state
+version()
+text::byte_len(io::read_line())
+:load {replacement}
+version()
+text::byte_len(io::read_line())
+:{{
+{{ io::println("not-submitted");
+'''
+        commands = commands.replace("\n", "\r\n")
+        args = ("--input", fixture, self.source)
+        ast = self.repl(commands, *args)
+        native = self.repl(commands, "--engine", "native", *args)
+        self.assertEqual((native.returncode, native.stdout, native.stderr),
+                         (0, "state : [f64[mg]; 2]\nstate : [f64[mg]; 2] (copy)\n0.022 g\n11 mg\n6\n1\n7\n2\n6\n",
+                          "cannot read module file; previous session kept\n"
+                          "cell:1:1: [E_NAME] unknown or duplicate name\n"
+                          "unterminated multiline cell discarded\n"))
+        self.assertEqual((ast.returncode, ast.stdout, ast.stderr),
+                         (native.returncode, native.stdout, native.stderr))
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_load_is_atomic_and_reset_preserves_breakpoint_and_revision(self):
+        original = "module sample; fn leaf() -> i32 { 11 } fn run() -> i32 { leaf() }"
+        self.write(original)
+        project = self.source.with_name("새 project.salproj")
+        folder = self.source.with_name("linked files")
+        folder.mkdir()
+        project.write_text(f'entry "{folder.name}/entry.sal";\n')
+        entry = folder / "entry.sal"
+        entry.write_text("module sample; import worker; fn leaf() -> i32 { worker::value() } "
+                         "fn run() -> i32 { leaf() }")
+        worker = folder / "worker.sal"
+        worker.write_text("module worker; export fn value() -> i32 { 33 }")
+        malformed = self.source.with_name("bad project.salproj")
+        malformed.write_text('entry "@@PRIVATE-CANDIDATE@@"; extra;')
+        broken = self.source.with_name("broken module.sal")
+        broken.write_text('module broken; fn leak() { log::info("PRIVATE-CANDIDATE"); let value = ; }')
+        unchecked = self.source.with_name("unchecked module.sal")
+        unchecked.write_text('module unchecked; fn leak() { log::info(Phi::new("PRIVATE-CANDIDATE")); }')
+        unlinked = self.source.with_name("unlinked module.sal")
+        unlinked.write_text('module unlinked; import missing; fn probe() {}')
+        with self.live_native_repl(self.source) as (child, console, mode, log):
+            console('var state = [[f"heap-{1}"; 2]; 2];\n', "state : [[str; 2]; 2]")
+            console(":own state\n", "state : [[str; 2]; 2] (copy)")
+            self.native_repl_diagnostic(child, ":break leaf\n", b"Native breakpoint set: sample::leaf")
+            for candidate, error in ((malformed, b"E_PROJECT"), (broken, b"[E_SYNTAX]"),
+                                     (unchecked, b"[E_PHI]"), (unlinked, b"[E_MODULE_NOT_FOUND]")):
+                failure = self.native_repl_diagnostic(child, f":load {candidate}\n", b"previous session kept")
+                self.assertIn(error, failure)
+                self.assertNotIn(b"PRIVATE-CANDIDATE", failure)
+            for failed_mode, message in (("cell-fail", b"native compilation or linking failed"),
+                                         ("missing", b"missing its panic entry point")):
+                mode.write_text(failed_mode)
+                failure = self.native_repl_diagnostic(child, f":load {project}\n", b"previous session kept")
+                self.assertIn(message, failure)
+                self.assertNotIn(b"PRIVATE-DRIVER-CANARY", failure)
+            mode.unlink()
+
+            console('state[0][0] == "heap-1"\n', "true")
+            self.native_pause(child, "{ state = [[\"staged\"; 2]; 2]; run() }\n", "sample::leaf", 2)
+            for command in (f":load {project}", ":reset", ":own state", ":{", ":}"):
+                self.native_repl_diagnostic(child, command + "\n", b"invalid paused command")
+            self.native_repl_diagnostic(child, ":cancel\n", b"Native call cancelled.")
+            console('state[0][0] == "heap-1"\n', "true")
+
+            # Changed disk bytes do not affect reset, which also keeps the old breakpoint.
+            self.write(original.replace("11", "22"))
+            compilations = len(log.read_text().splitlines())
+            self.native_repl_diagnostic(child, ":reset\n:own state\n", b"[E_NAME]")
+            self.assertEqual(len(log.read_text().splitlines()), compilations)
+            self.native_pause(child, "run()\n", "sample::leaf", 2)
+            console(":continue\n", "11")
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+            self.native_pause(child, "run()\n", "sample::leaf", 2)
+            console(":continue\n", "22")
+
+            console('let forgotten = [Phi::new("private"); 2];\n', "forgotten : [Phi<str>; 2]")
+            # Both sources have a local leaf, so an uncleared breakpoint would still fire here.
+            console(f":load {project}\nrun()\n", "33")
+            self.native_repl_diagnostic(child, ":own forgotten\n", b"[E_NAME]")
+            worker.write_text(worker.read_text().replace("33", "44"))
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+            console("run()\n", "44")
+            # An explicit new load may accept a different entry that a normal reload rejects.
+            next_entry = folder / "new entry.sal"
+            next_entry.write_text("module other; fn run() -> i32 { 55 }")
+            project.write_text(f'entry "{folder.name}/{next_entry.name}";\n')
+            refused = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
+            self.assertIn(b"project entry changed", refused)
+            console("run()\n", "44")
+            console(f":load {project}\nrun()\n", "55")
+            out, err = child.communicate(timeout=12)
+        self.assertEqual((child.returncode, out, err), (0, b"", b""))
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_multiline_cells_keep_positions_and_transaction_boundaries(self):
+        self.write("module sample; fn marker() -> i32 { 79 }")
+        fixture = self.source.with_suffix(".input")
+        fixture.write_bytes(b"unread\n")
+        commands = '''var state = [3[mg], 4[mg]];
+:{
+let batch = [
+    7[mg],
+    8[mg]
+];
+:}
+:{
+{
+    state = batch;
+    io::println(712);
+    state[-1]
+}
+:}
+state[0]
+:{
+{
+    io::read_line();
+    :reset
+}
+:}
+:own state
+:{
+{
+    state = batch;
+    state[1]
+}
+:}
+state[0]
+text::byte_len(io::read_line())
+:{
+io::println(999)
+'''
+        run = self.repl(commands, "--engine", "native", "--input", fixture, self.source)
+        self.assertEqual((run.returncode, run.stdout),
+                         (0, "state : [f64[mg]; 2]\nbatch : [f64[mg]; 2]\n712\n3 mg\n"
+                          "state : [f64[mg]; 2] (copy)\n8 mg\n7 mg\n7\n"), run.stderr)
+        self.assertEqual(run.stderr, "cell:4:10: [E_RUNTIME] array index out of bounds\n"
+                                     "cell:3:5: [E_SYNTAX] invalid Salus syntax\n"
+                                     "unterminated multiline cell discarded\n")
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_session_commands_show_interactive_prompts(self):
+        self.write("module sample; fn version() -> i32 { 1 }")
+        master, terminal = os.openpty()
+        try:
+            with subprocess.Popen(self.repl_command("--engine", "native", self.source),
+                                  stdin=terminal, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                try:
+                    os.write(master, f":help\n:{{\nversion()\n:}}\n:reset\n:load {self.source}\n:quit\n".encode())
+                    out, err = child.communicate(timeout=12)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+        finally:
+            os.close(terminal)
+            os.close(master)
+        self.assertEqual((child.returncode, out), (0, b"1\n"), err)
+        for command in (b":own NAME", b":load PATH", b":reset", b":{ ... :}"):
+            self.assertIn(command, err)
+        self.assertIn(b"salus>   ...>   ...> salus> Bindings cleared.\nsalus> Module loaded.\nsalus> ", err)
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
     def test_repl_native_swaps_complete_generations_and_retains_the_last_good_module(self):
         self.source = self.source.with_name("native module 한국어.sal")
         def declarations(functions):
@@ -2826,7 +3005,7 @@ fn secret() -> i32 { 9 }
         self.assertIn(f"{manifest}:1:", report)
         self.assertEqual(report.count("[E_MODULE_PRIVATE]"), 2, report)
         self.assertEqual(report.count("cell:1:1: [E_NAME]"), 4, report)
-        for message in ("module graph changed", "project entry changed", f"interface changed; restart the native REPL ({west})",
+        for message in ("module graph changed", "project entry changed", f"interface changed; use :load at the prompt ({west})",
                         "[E_PROJECT_IO]", "[E_MODULE_NOT_FOUND]",
                         "[E_SYNTAX]", "native compilation or linking failed", "cannot load the native REPL module",
                         "Native module unchanged", "Native module reloaded"):

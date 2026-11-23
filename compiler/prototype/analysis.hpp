@@ -172,6 +172,8 @@ struct CellBindings {
     BindingMoves moves;
 };
 
+std::string binding_ownership(const CellBindings& bindings, std::string_view name);
+
 using Callers = std::unordered_map<const Function*, std::vector<const Function*>>;
 using FunctionSet = std::unordered_set<const Function*>;
 FunctionSet reaching_callers(const Callers& callers, const FunctionSet& seeds);

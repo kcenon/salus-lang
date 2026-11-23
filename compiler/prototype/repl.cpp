@@ -41,6 +41,35 @@ std::string_view trim(std::string_view s) {
     return s.substr(first, s.find_last_not_of(whitespace) - first + 1);
 }
 
+enum class PromptLine { Single, Multiline };
+
+// A multiline cell is collected as source. Only its closing line is interpreted as a command.
+std::optional<PromptLine> read_prompt_line(std::istream& commands, std::ostream& diagnostics, bool interactive,
+                                     std::string& line) {
+    const auto read = [&](std::string_view prompt) {
+        if (interactive) diagnostics << prompt << std::flush;
+        if (!diagnostics) return false;
+        if (!std::getline(commands, line)) {
+            if (interactive) diagnostics << '\n';
+            return false;
+        }
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        return true;
+    };
+    if (!read("salus> ")) return std::nullopt;
+    if (trim(line) != ":{") return PromptLine::Single;
+    std::string block;
+    while (read("  ...> ")) {
+        if (trim(line) == ":}") {
+            line.swap(block);
+            return PromptLine::Multiline;
+        }
+        block.append(line).push_back('\n');
+    }
+    diagnostics << "unterminated multiline cell discarded\n";
+    return std::nullopt;
+}
+
 struct Options { std::optional<std::string> module, input; bool native = false, sanitize_native = false; };
 
 std::optional<Options> parse_options(int argc, char** argv, std::ostream& diagnostics) {
@@ -94,6 +123,10 @@ constexpr std::string_view native_help =
     "EXPR             evaluate a checked expression (end with ; to discard the result)\n"
     "let NAME = EXPR  keep an immutable binding (var declares a mutable binding)\n"
     ":type EXPR       show the type without evaluating the expression\n"
+    ":own NAME        inspect the binding's ownership\n"
+    ":load PATH       load a Salus module or project into a fresh scope\n"
+    ":reset           clear bindings and keep the loaded module and breakpoint\n"
+    ":{ ... :}        enter one cell on multiple lines\n"
     ":reload          compile and load updated function bodies\n"
     ":break NAME      pause before nested calls to an entry or qualified function\n"
     ":clear           clear the native call breakpoint\n"
@@ -175,6 +208,13 @@ struct NativePrompt {
     detail::CellBindings bindings;
     std::vector<std::string> names;
     NativeBindingFrame frame;
+
+    void reset() {
+        bindings = {};
+        names.clear();
+        for (auto& value : frame.values) release_native_value(value);
+        frame.values.resize(1);
+    }
 };
 
 struct ActiveNativeCell {
@@ -205,6 +245,7 @@ struct ActiveNativePredicate {
 
 struct NativeCallInterrupted { bool quit; };
 struct NativePredicateEffect {};
+struct NativeModuleReadError : std::runtime_error { using std::runtime_error::runtime_error; };
 using NativeDispatch = std::function<void(std::uint32_t, std::string_view, std::int32_t, bool,
                                           const mir::NativeReplValue*, std::uint64_t, mir::NativeReplValue*)>;
 struct NativeCallbacks {
@@ -430,40 +471,41 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
     std::shared_ptr<const NativeSession> session;
     std::optional<std::pair<std::uint32_t, std::string>> breakpoint;
     std::vector<modules::File> files;
-    const bool project_file = project::is_manifest(path);
-    auto load = [&] {
+    std::string source_path = path;
+    constexpr const char* changed_graph = "module graph changed; use :load at the prompt";
+    auto build = [&](const std::string& request, const NativeSession* previous) -> std::shared_ptr<const NativeSession> {
         files.clear();
-        std::string entry = std::filesystem::absolute(path).string();
+        const bool project_file = project::is_manifest(request);
+        std::string entry = std::filesystem::absolute(request).string();
         if (project_file) {
             const auto manifest = replay::regular_file(entry);
             if (!manifest) throw project::LoadError{entry, {{}, "E_PROJECT_IO", "cannot read the project manifest"}, 2};
             entry = project::load(entry, *manifest).entry;
         }
-        if (session && entry != session->files.front().path)
-            throw std::runtime_error("project entry changed; restart the native REPL");
+        if (previous && entry != previous->files.front().path)
+            throw std::runtime_error("project entry changed; use :load at the prompt");
         auto bytes = replay::regular_file(entry);
-        if (!bytes) throw std::runtime_error(project_file ? "cannot read module file: " + entry : "cannot read module file");
+        if (!bytes) throw NativeModuleReadError(project_file ? "cannot read module file: " + entry : "cannot read module file");
         files.push_back({entry, std::move(*bytes), {}});
         auto declarations = parse(files.front().text);
-        constexpr const char* changed_graph = "module graph changed; restart the native REPL";
         modules::link(declarations, std::filesystem::path(entry).parent_path(), files, [&](const std::string& imported) {
-            if (session && std::ranges::find(session->files, imported, &modules::File::path) == session->files.end())
+            if (previous && std::ranges::find(previous->files, imported, &modules::File::path) == previous->files.end())
                 throw std::runtime_error(changed_graph);
             return replay::regular_file(imported);
         });
-        if (session) {
-            if (!std::ranges::equal(files, session->files, [](const auto& a, const auto& b) {
+        if (previous) {
+            if (!std::ranges::equal(files, previous->files, [](const auto& a, const auto& b) {
                     return a.path == b.path && a.module == b.module;
-                }) || !mir::same_reload_graph(declarations.modules, session->program.modules))
+                }) || !mir::same_reload_graph(declarations.modules, previous->program.modules))
                 throw std::runtime_error(changed_graph);
-            if (std::ranges::equal(files, session->files, {}, &modules::File::text, &modules::File::text)) return false;
+            if (std::ranges::equal(files, previous->files, {}, &modules::File::text, &modules::File::text)) return {};
         }
         if (!declarations.structures.empty()) throw std::runtime_error("native REPL does not support nominal types");
         auto interfaces = mir::split_reload_interfaces(files);
-        if (session) {
+        if (previous) {
             for (std::size_t i = 0; i < interfaces.size(); ++i) {
-                if (!mir::compare_reload(session->interfaces[i], interfaces[i]).compatible)
-                    throw std::runtime_error("module interface changed; restart the native REPL" +
+                if (!mir::compare_reload(previous->interfaces[i], interfaces[i]).compatible)
+                    throw std::runtime_error("module interface changed; use :load at the prompt" +
                         (files.size() > 1 ? " (" + files[i].path + ')' : std::string{}));
             }
         }
@@ -491,17 +533,16 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
         auto code = mir::lower(declarations, analysis);
         if (files.size() > 1 || project_file)
             for (const auto& file : files) code.sources.push_back(file.path);
-        session = std::make_shared<NativeSession>(std::move(files), std::move(declarations),
-                                                  std::move(interfaces), std::move(effects), std::move(code), &callbacks,
-                                                  dispatch_native_call, write_native_output, read_native_input,
-                                                  sanitize_native);
+        auto candidate = std::make_shared<NativeSession>(
+            std::move(files), std::move(declarations), std::move(interfaces), std::move(effects), std::move(code),
+            &callbacks, dispatch_native_call, write_native_output, read_native_input, sanitize_native);
         if (callbacks.active) callbacks.active->required_pure = std::move(required_pure);
-        return true;
+        return candidate;
     };
     auto report_load = [&](const std::exception& error) { diagnostics << "salus repl: " << error.what() << '\n'; };
-    auto report_source = [&](const Diagnostic& d) {
-        const bool named = project_file || files.size() > 1 || (session && session->files.size() > 1);
-        const std::string fallback = named ? path : "module";
+    auto report_source = [&](const Diagnostic& d, const std::string& request, const NativeSession* previous) {
+        const bool named = project::is_manifest(request) || files.size() > 1 || (previous && previous->files.size() > 1);
+        const std::string fallback = named ? request : "module";
         const auto& where = named ? modules::path_of(files, d, fallback) : fallback;
         if (d.code.starts_with("E_" "MODULE_")) report_native_detail(diagnostics, d, where);
         else report(diagnostics, d, where);
@@ -511,12 +552,36 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
     };
     auto reload = [&] {
         try {
-            diagnostics << (load() ? "Native module reloaded.\n" : "Native module unchanged.\n");
+            if (auto candidate = build(source_path, session.get())) {
+                session = std::move(candidate);
+                diagnostics << "Native module reloaded.\n";
+            } else diagnostics << "Native module unchanged.\n";
             return;
-        } catch (const Diagnostic& d) { report_source(d); }
+        } catch (const Diagnostic& d) { report_source(d, source_path, session.get()); }
         catch (const project::LoadError& error) { report_project(error); }
         catch (const std::exception& error) { report_load(error); }
         diagnostics << "previous native module kept\n";
+    };
+    auto switch_source = [&](std::string request) {
+        try {
+            auto candidate = build(request, nullptr);
+            prompt.reset();
+            source_path.swap(request);
+            session = std::move(candidate);
+            breakpoint.reset();
+            if (interactive) diagnostics << "Module loaded.\n";
+            return;
+        } catch (const Diagnostic& d) { report_source(d, request, nullptr); }
+        catch (const project::LoadError& error) { report_project(error); }
+        catch (const NativeModuleReadError& error) {
+            if (project::is_manifest(request)) report_load(error);
+            else {
+                diagnostics << "cannot read module file; previous session kept\n";
+                return;
+            }
+        }
+        catch (const std::exception& error) { report_load(error); }
+        diagnostics << "previous session kept\n";
     };
     auto report_cell = [&](const Diagnostic& d) {
         if (d.code == "E_MODULE_PRIVATE")
@@ -570,48 +635,56 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
         }
         generation->library.call(index, std::max(depth, 1), args, result);
     };
-    try { load(); }
-    catch (const Diagnostic& d) { report_source(d); return 1; }
+    try { session = build(source_path, nullptr); }
+    catch (const Diagnostic& d) { report_source(d, source_path, nullptr); return 1; }
     catch (const project::LoadError& error) { report_project(error); return error.status; }
     catch (const std::exception& error) { report_load(error); return 2; }
 
     if (interactive) diagnostics << "Salus native REPL. Type :help for commands.\n";
     std::string line;
     while (output && diagnostics) {
-        if (interactive) diagnostics << "salus> " << std::flush;
-        if (!std::getline(commands, line)) {
-            if (interactive) diagnostics << '\n';
-            break;
-        }
+        const auto read = read_prompt_line(commands, diagnostics, interactive, line);
+        if (!read) break;
+        const bool multiline = *read == PromptLine::Multiline;
         const auto text = trim(line);
         if (text.empty()) continue;
-        if (text == ":quit") break;
+        if (!multiline && text == ":quit") break;
         const auto split = text.find_first_of(whitespace);
-        const auto command = text.substr(0, split);
-        if (text == ":help") {
+        const auto command = multiline ? std::string_view{} : text.substr(0, split);
+        const auto arg = split == text.npos ? std::string_view{} : trim(text.substr(split));
+        if (command == ":help" && arg.empty()) {
             diagnostics << native_help;
-        } else if (text == ":reload") {
+        } else if (command == ":reload" && arg.empty()) {
             reload();
-        } else if (text == ":clear") {
+        } else if (command == ":clear" && arg.empty()) {
             breakpoint.reset();
             diagnostics << "Native breakpoint cleared.\n";
-        } else if (command == ":break" && split != text.npos) {
+        } else if (command == ":load" && !arg.empty()) {
+            switch_source(std::string(arg));
+        } else if (command == ":reset" && arg.empty()) {
+            prompt.reset();
+            if (interactive) diagnostics << "Bindings cleared.\n";
+        } else if (command == ":own" && !arg.empty()) {
+            try { output << detail::binding_ownership(prompt.bindings, arg) << '\n' << std::flush; }
+            catch (const Diagnostic& d) { report_cell(d); }
+        } else if (command == ":break" && !arg.empty()) {
             try {
-                const auto index = session->resolve(trim(text.substr(split)), {});
+                const auto index = session->resolve(arg, {});
                 const auto& function = session->module.functions[index];
                 breakpoint = std::pair{function.pos.file, function.name};
                 diagnostics << "Native breakpoint set: " << session->program.modules.at(function.pos.file).name << "::"
                             << function.name << ".\n";
             } catch (const Diagnostic& d) { report_cell(d); }
         } else {
-            const bool type_only = split != text.npos && command == ":type";
-            if (!type_only && text.starts_with(':')) {
+            const bool type_only = command == ":type" && !arg.empty();
+            if (!multiline && !type_only && text.starts_with(':')) {
                 diagnostics << "invalid command or arguments; type :help for commands\n";
                 continue;
             }
             try {
                 const auto generation = session;
-                generation->submit(type_only ? trim(text.substr(split)) : text, type_only, output, callbacks, prompt,
+                const auto cell = multiline ? std::string_view(line) : type_only ? arg : text;
+                generation->submit(cell, type_only, output, callbacks, prompt,
                                    dispatch_native_call, write_native_output, read_native_input, sanitize_native);
             }
             catch (const mir::NativeReplPanic& panic) {
@@ -686,28 +759,13 @@ int run_repl(int argc, char** argv, std::istream& commands, std::ostream& output
         }
     };
     if (interactive) diagnostics << "Salus REPL. Type :help for commands.\n";
-    std::optional<std::string> block;
     std::string line;
     while (output && diagnostics) {
-        if (interactive) diagnostics << (block ? "  ...> " : "salus> ") << std::flush;
-        if (!std::getline(commands, line)) {
-            if (interactive) diagnostics << '\n';
-            if (block) diagnostics << "unterminated multiline cell discarded\n";
-            break;
-        }
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        std::string_view text = trim(line);
-        const bool multiline = block.has_value();
-        if (multiline) {
-            if (text != ":}") {
-                block->append(line).push_back('\n');
-                continue;
-            }
-            line = std::move(*block);
-            block.reset();
-            text = line;
-        }
-        if (trim(text).empty()) continue;
+        const auto read = read_prompt_line(commands, diagnostics, interactive, line);
+        if (!read) break;
+        const bool multiline = *read == PromptLine::Multiline;
+        const auto text = trim(line);
+        if (text.empty()) continue;
         std::string_view where = "cell";
         try {
             std::string result;
@@ -719,7 +777,6 @@ int run_repl(int argc, char** argv, std::istream& commands, std::ostream& output
                 const auto arg = end == text.npos ? std::string_view{} : trim(text.substr(end));
                 if (name == ":quit" && arg.empty()) break;
                 if (name == ":help" && arg.empty()) diagnostics << help;
-                else if (name == ":{" && arg.empty()) block.emplace();
                 else if (name == ":type" && !arg.empty()) result = session->submit(arg, true);
                 else if (name == ":own" && !arg.empty()) result = session->ownership(arg);
                 else if (name == ":trace" && (arg == "on" || arg == "off")) {
