@@ -665,6 +665,37 @@ REPLAY_CASES = (
         prepare=RECORD),
 )
 
+# ----- sources(원문 저장소의 정리)의 인수 -------------------------------------------------------
+
+SOURCES_NEED = "sources requires a source store directory and at least one --keep SESSION.salrec"
+SOURCES_CASES = (
+    Cli("sources-no-directory", "sources 뒤에 저장소가 없다", "docs/usage.md#원문-저장소를-정리하기",
+        ("sources",), 2, "", usage(SOURCES_NEED)),
+    Cli("sources-no-keep", "남길 기록이 없으면 사용법 오류다(모든 항목을 지우는 형태가 없다)",
+        "docs/usage.md#원문-저장소를-정리하기", ("sources", "kept"), 2, "", usage(SOURCES_NEED)),
+    Cli("sources-prune-without-keep", "--prune만 주어도 같은 문구다", "docs/usage.md#원문-저장소를-정리하기",
+        ("sources", "kept", "--prune"), 2, "", usage(SOURCES_NEED)),
+    Cli("sources-option-first", "저장소 자리의 옵션은 저장소가 아니다", "docs/usage.md#원문-저장소를-정리하기",
+        ("sources", "--keep", "r.salrec"), 2, "", usage(SOURCES_NEED)),
+    Cli("sources-keep-without-recording", "--keep 뒤에 기록이 없다", "docs/usage.md#원문-저장소를-정리하기",
+        ("sources", "kept", "--keep"), 2, "", usage("invalid or repeated sources option")),
+    Cli("sources-prune-repeated", "--prune 반복", "docs/usage.md#원문-저장소를-정리하기",
+        ("sources", "kept", "--keep", "r.salrec", "--prune", "--prune"), 2, "",
+        usage("invalid or repeated sources option")),
+    Cli("sources-option-unknown", "모르는 sources 옵션", "docs/usage.md#원문-저장소를-정리하기",
+        ("sources", "kept", "--keep", "r.salrec", "--bogus"), 2, "", usage("invalid or repeated sources option")),
+    Cli("sources-unreadable-recording", "읽을 수 없는 기록은 사용법 본문 없이 2이고 저장소를 열지 않는다",
+        "docs/usage.md#원문-저장소를-정리하기", ("sources", "missing-store", "--keep", "missing.salrec"), 2, "",
+        "salus: cannot determine the sources --keep recording 1 needs: cannot read a valid recording; nothing was "
+        "removed\n"),
+    Cli("sources-missing-store", "없는 저장소는 만들지 않고 2다", "docs/usage.md#원문-저장소를-정리하기",
+        ("sources", "missing-store", "--keep", "r.salrec"), 2, "", "salus: cannot open the source store directory\n",
+        A, prepare=RECORD),
+    Cli("sources-store-is-a-file", "파일인 저장소는 거부한다", "docs/usage.md#원문-저장소를-정리하기",
+        ("sources", "app.sal", "--keep", "r.salrec", "--prune"), 2, "",
+        "salus: sources requires a directory that is not a symbolic link\n", A, prepare=RECORD),
+)
+
 # ----- salus test ------------------------------------------------------------------------------
 
 TEST_CASES = (
@@ -991,6 +1022,7 @@ SUITES = {
     "test_project_and_verify": (PROJECT_CASES,),
     "test_unreadable_inputs": (IO_CASES,),
     "test_replay_arguments": (REPLAY_CASES,),
+    "test_sources_arguments": (SOURCES_CASES,),
     "test_unit_test_runner": (TEST_CASES,),
     "test_engine_divergence": (DIFF_CASES,),
     "test_trace": (TRACE_CASES,),
@@ -1096,6 +1128,9 @@ class CliContract(unittest.TestCase):
         self.check_cases()
 
     def test_replay_arguments(self):
+        self.check_cases()
+
+    def test_sources_arguments(self):
         self.check_cases()
 
     def test_unit_test_runner(self):

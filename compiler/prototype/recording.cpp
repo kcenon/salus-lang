@@ -419,4 +419,18 @@ NativeTemplate decode_native_template(std::string_view bytes) {
     return t;
 }
 
+
+std::optional<std::vector<std::string>> needed_sources(const Recording& r) {
+    // 판 1은 시작 소스(v1은 identity.source, v2는 sources[0])와 가져온 모듈이다. 판 2 이후는 교체 지점의 파일별 해시다.
+    std::vector<std::string> needed{r.entry_digest()};
+    for (const auto& source : r.sources) needed.push_back(source.digest);
+    for (const auto& point : r.reloads) {
+        if (point.digests.empty()) return std::nullopt;
+        needed.insert(needed.end(), point.digests.begin(), point.digests.end());
+    }
+    std::ranges::sort(needed);
+    needed.erase(std::unique(needed.begin(), needed.end()), needed.end());
+    return needed;
+}
+
 } // namespace salus::replay

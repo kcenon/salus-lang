@@ -4832,6 +4832,27 @@ test("resumeRecordFile refuses an existing file and a configuration without resu
   assert.equal(fs.existsSync(path.join(state, "a.salrec")), false);
 });
 
+// 세션 도중 다른 프로세스가 resumeRecordFile을 먼저 만들면 처리계는 게시하지 못하고(덮어쓰지 않는다) 종료 코드 2로 끝난다.
+// 어댑터는 목적지가 있다는 것만으로 저장했다고 하지 않고 처리계의 결과로 저장하지 못했다고 알린다(0.38.1).
+test("resumeRecordFile reports the CLI's failed publish when another process created the file during the session", async t => {
+  const state = freshState(t);
+  const record = await recordSoloStop(t, state);
+  const next = path.join(state, "raced.salrec");
+  const c = new Client(t, SOLO, { state, input: "" });
+  await c.start([], false, true, { replayFile: record, resumeAfterEnd: true, resumeRecordFile: next });
+  assert.equal((await c.event("stopped")).body.reason, "end");
+  fs.writeFileSync(next, "other");
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  await closed(c.child);
+  assert.deepEqual([c.stdout, c.stderr, c.child.exitCode],
+    ["6\n", "salus: recording already exists; choose a new filename\n", 2]);
+  assert.equal(fs.readFileSync(next, "utf8"), "other");
+  const lines = consoleLines(c);
+  assert.deepEqual([lines.includes(RESUMED_SAVED + "\n"), lines.filter(line => line === RESUMED_UNSAVED + "\n").length],
+    [false, 1]);
+});
+
 // 조합: 0.37.0 확장(96f646e)과 이 판의 CLI는 resumeRecordFile을 모르므로 --record 없이 이어 가고 아무것도 저장하지 않는다.
 // 이 판의 확장과 직전 판 CLI(SALUS_BASELINE_RECORD_RESUMED_COMPILER)는 그 CLI가 모르는 --record를 사용법 오류로 거부하므로
 // 프로그램을 시작하지 않고 시작 실패로 알린다.

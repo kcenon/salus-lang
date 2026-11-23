@@ -12646,6 +12646,577 @@ async fn main() -> i32 {
         self.assertEqual(unseal(root / "editor-True.salrec"), unseal(root / "editor-False.salrec"))
 
 
+    # ----- 원문 저장소의 정리(salus sources DIR --keep R… [--prune]) ---------------------------------------------------
+    # 남긴 기록들이 --sources-from으로 읽을 수 있는 원문(모든 판의 모든 파일)은 지우지 않고 바이트가 같다(I2). 읽을 수 없는
+    # 기록이나 이 저장소가 만들지 않은 항목은 지우지 않는다(I3). --prune 없이는 저장소를 바꾸지 않고(I4), 보고한 후보와 지운
+    # 항목·없는 항목이 정확히 같다(I5). 명령을 쓰지 않은 동작은 직전 판과 같다(I1, SALUS_BASELINE_STORE_PRUNE_COMPILER).
+
+    @staticmethod
+    def store_prune_baseline():
+        """원문 저장소 정리 직전 판 CLI다(SALUS_BASELINE_STORE_PRUNE_COMPILER, 2ad45b1. 없으면 None)."""
+        return os.environ.get("SALUS_BASELINE_STORE_PRUNE_COMPILER") or None
+
+    def sources_run(self, store, *records, prune=False, state):
+        args = ["sources", store]
+        for record in records: args += ["--keep", record]
+        return self.recorded(*args, *(["--prune"] if prune else []), state=state)
+
+    def sources_report(self, store, *records, prune=False, state):
+        """정리 명령이 0으로 끝나고 표준 오류가 비었음을 보고 그 JSON 보고를 돌려준다. 보고는 한 줄이다."""
+        run = self.sources_run(store, *records, prune=prune, state=state)
+        self.assertEqual((run.returncode, run.stderr, run.stdout.count(b"\n")), (0, b"", 1), run.stderr)
+        return json.loads(run.stdout)
+
+    @staticmethod
+    def store_entries(directory):
+        """저장소 항목의 {이름 바이트: 종류와 내용}이다. 링크·디렉터리·FIFO를 따르거나 열지 않는다."""
+        import stat
+        seen = {}
+        for name in sorted(os.listdir(os.fsencode(directory))):
+            path = os.path.join(os.fsencode(directory), name)
+            mode = os.lstat(path).st_mode
+            if stat.S_ISLNK(mode): seen[name] = ("link", os.readlink(path))
+            elif stat.S_ISDIR(mode): seen[name] = ("directory",)
+            elif stat.S_ISREG(mode):
+                with open(path, "rb") as handle: seen[name] = ("file", handle.read())
+            else: seen[name] = ("special",)
+        return seen
+
+    def replay_without(self, record, kept, moved, *, state):
+        """moved(소스 트리나 시작 소스)를 치운 채 --sources-from 무음 재생과 --debug 재생의 결과다."""
+        hidden = moved.with_name(moved.name + " hidden")
+        moved.rename(hidden)
+        try:
+            runs = [self.replays(record, kept, state=state), self.replays(record, kept, "--debug", state=state, stdin=b"c\n")]
+        finally:
+            hidden.rename(moved)
+        return [(run.returncode, run.stdout, run.stderr) for run in runs]
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_sources_prune_keeps_every_revision_of_the_kept_recordings_and_removes_only_the_rest(self):
+        state = self.key_state()
+        kept = self.source.parent / "shared kept"
+        # 두 v2 여러 판 기록은 ward 파일의 모든 판을 함께 쓰고 시작 소스만 다르다. v1 여러 판 기록은 따로다.
+        first, second = self.usage_twins("first"), self.usage_twins("second")
+        (second / "src/app.sal").write_text(self.USAGE_APP + "\n")
+        files = lambda root: [root / "src" / name for name in ("app.sal", "ward/left.sal", "ward/right.sal")]
+        opening = {root: [path.read_bytes() for path in files(root)] for root in (first, second)}
+        one, two = self.source.with_name("first.salrec"), self.source.with_name("second.salrec")
+        self.usage_session(first, one, state, kept)
+        self.usage_session(second, two, state, kept)
+        edited = [path.read_bytes() for path in files(first)][1:]
+        self.write(self.SOLO)
+        solo = self.source.read_bytes()
+        solo_edited = solo.replace(b"n + 1", b"n * 10")
+        three = self.source.with_name("solo.salrec")
+        code, out, err = self.solo_session(three, kept, state, [("b 10", None), ("c", None), ("c", None),
+                                                                ("reload", solo_edited.decode()), ("d 10\nc", None)])
+        self.assertEqual((code, out), (0, b"31\n"), err)
+        digest = lambda text: sha_hex(text).decode()
+        need_one = sorted({digest(text) for text in opening[first] + edited})
+        need_two = sorted({digest(text) for text in opening[second] + edited})
+        need_three = sorted({digest(solo), digest(solo_edited)})
+        before = self.store_of(kept)
+        self.assertEqual(sorted(before), sorted(set(need_one) | set(need_two) | set(need_three)))
+        self.assertEqual((len(need_one), len(before)), (5, 8))
+        # 원래 경로의 소스를 치워도 저장소로 재생한다. 정리 뒤 남긴 기록의 재생은 이 결과와 같아야 한다.
+        expected = self.replay_without(one, kept, first, state=state)
+        self.assertEqual(expected[0], (0, b"2\n2\n20\n200\n", b""))
+        self.assertEqual(self.replay_without(three, kept, self.source, state=state)[0], (0, b"31\n", b""))
+        # 셋을 모두 남기면 지울 것이 없다. 둘을 남기면 v1 기록만 쓰던 두 원문이 후보다. 보고는 저장소를 바꾸지 않는다(I4).
+        everything = self.sources_report(kept, one, two, three, state=state)
+        self.assertEqual(everything, {"recordings": [{"needed": 5, "missing": []}, {"needed": 5, "missing": []},
+                                                     {"needed": 2, "missing": []}],
+                                      "stored": 8, "unneeded": [], "ignored": []})
+        both = self.sources_report(kept, two, one, state=state)
+        self.assertEqual(both, {"recordings": [{"needed": 5, "missing": []}, {"needed": 5, "missing": []}], "stored": 8,
+                                "unneeded": need_three, "ignored": []})
+        candidates = sorted((set(need_two) - set(need_one)) | set(need_three))
+        report = self.sources_report(kept, one, state=state)
+        self.assertEqual(report, {"recordings": [{"needed": 5, "missing": []}], "stored": 8, "unneeded": candidates,
+                                  "ignored": []})
+        self.assertEqual(self.store_of(kept), before)
+        # 정리는 보고한 후보를 정확히 지우고(I5), 남긴 기록의 모든 판은 바이트가 같으며(I2) 재생도 같다. 다시 하면 지울 것이 없다.
+        pruned = self.sources_report(kept, one, prune=True, state=state)
+        self.assertEqual(pruned, dict(report, removed=candidates))
+        self.assertEqual(self.store_of(kept), {name: before[name] for name in need_one})
+        self.assertEqual(self.sources_report(kept, one, prune=True, state=state),
+                         {"recordings": [{"needed": 5, "missing": []}], "stored": 5, "unneeded": [], "ignored": [],
+                          "removed": []})
+        self.assertEqual(self.store_of(kept), {name: before[name] for name in need_one})
+        self.assertEqual(self.replay_without(one, kept, first, state=state), expected)
+        # 남기지 않은 기록이 쓰던 원문은 이제 없다고 보고한다(I5).
+        self.assertEqual(self.sources_report(kept, two, three, state=state)["recordings"],
+                         [{"needed": 5, "missing": sorted(set(need_two) - set(need_one))},
+                          {"needed": 2, "missing": need_three}])
+        self.assertEqual(self.replay_without(two, kept, second, state=state)[0],
+                         (2, b"", b"salus: replay source for revision 1, file 0 is neither at its path nor in the "
+                                  b"--sources-from directory\n"))
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_sources_counts_revision_one_of_every_kind_of_recording_and_prunes_around_them(self):
+        state = self.key_state()
+        kept = self.source.parent / "kinds kept"
+        self.write(self.SOLO)
+        solo = self.source.read_bytes()
+        digest = lambda text: sha_hex(text).decode()
+        root = self.source.parent
+        # v1: run --record(저장소 없음), 끝난 자리를 담은 중단 기록(정지에서 q), 그 기록을 이어 간 새 기록(완주).
+        plain, stop, resumed = (root / f"{name}.salrec" for name in ("plain", "stop", "resumed"))
+        self.assertEqual(self.recorded("run", "--record", plain, self.source, state=state).returncode, 0)
+        session = self.recorded("debug", "--record", stop, "--keep-sources", kept, self.source, stdin=b"b 10\nc\nq\n",
+                                state=state)
+        self.assertEqual(session.returncode, 0, session.stderr)
+        run = self.resumed_record(stop, resumed, state=state)
+        self.assertEqual((run.returncode, run.stdout), (0, b"6\n"), run.stderr)
+        # v2: 판 2를 적용한 뒤 그 정지에서 q로 끝낸 여러 판 중단 기록이다.
+        tree = self.usage_twins("stopped")
+        left = tree / "src/ward/left.sal"
+        opening = [(tree / "src" / name).read_bytes() for name in ("app.sal", "ward/left.sal", "ward/right.sal")]
+        cut = root / "cut.salrec"
+        with self.live_debugger("--record", cut, "--keep-sources", kept, program=tree / "twins.salproj",
+                                state=state) as (child, prompt):
+            prompt("b 1:5")
+            self.assertIn("[breakpoint] ward.left::twice", prompt("c"))
+            left.write_bytes(left.read_bytes().replace(b"n + n", b"n * 10"))
+            self.assertIn("(revision 2)", prompt("reload"))
+            child.communicate(b"q\n", timeout=10)
+        self.assertEqual(child.returncode, 0)
+        revised = left.read_bytes()
+        kinds = [json.loads(self.recorded("replay", record, "--info", state=state).stdout)
+                 for record in (plain, stop, resumed, cut)]
+        self.assertEqual([(info["version"], "end" in info, info.get("sourcesFrom")) for info in kinds],
+                         [(1, False, None), (1, True, None), (1, False, None), (2, True, True)])
+        # 남기지 않을 기록의 원문 하나다.
+        other = root / "other.sal"
+        other.write_bytes(solo.replace(b"n + 1", b"n + 2"))
+        spare = root / "spare.salrec"
+        self.assertEqual(self.recorded("debug", "--record", spare, "--keep-sources", kept, other, stdin=b"c\n",
+                                       state=state).returncode, 0)
+        need_cut = sorted({digest(text) for text in opening + [revised]})
+        before = self.store_of(kept)
+        self.assertEqual(sorted(before), sorted({digest(solo), digest(other.read_bytes())} | set(need_cut)))
+        # 여러 판이 아닌 기록도 판 1의 해시를 필요한 것으로 본다. 저장소가 없던 run --record 기록도 같은 원문을 쓴다.
+        empty = root / "empty kept"
+        empty.mkdir()
+        self.assertEqual(self.sources_report(empty, plain, cut, state=state),
+                         {"recordings": [{"needed": 1, "missing": [digest(solo)]}, {"needed": 4, "missing": need_cut}],
+                          "stored": 0, "unneeded": [], "ignored": []})
+        expected = {"recordings": [{"needed": 1, "missing": []}] * 3 + [{"needed": 4, "missing": []}], "stored": 6,
+                    "unneeded": [digest(other.read_bytes())], "ignored": []}
+        self.assertEqual(self.sources_report(kept, plain, stop, resumed, cut, state=state), expected)
+        self.assertEqual(self.store_of(kept), before)
+        replays = [self.replay_without(cut, kept, tree, state=state),
+                   [(r.returncode, r.stdout, r.stderr) for r in (self.recorded("replay", stop, state=state),
+                                                                 self.recorded("replay", resumed, state=state))]]
+        self.assertEqual(replays[1][1], (0, b"6\n", b""))
+        self.assertEqual(self.sources_report(kept, plain, stop, resumed, cut, prune=True, state=state),
+                         dict(expected, removed=expected["unneeded"]))
+        self.assertEqual(self.store_of(kept), {name: text for name, text in before.items() if name != digest(other.read_bytes())})
+        self.assertEqual([self.replay_without(cut, kept, tree, state=state),
+                          [(r.returncode, r.stdout, r.stderr) for r in (self.recorded("replay", stop, state=state),
+                                                                        self.recorded("replay", resumed, state=state))]],
+                         replays)
+        # 중단 기록 하나만 남기면 v2 여러 판 기록의 원문이 모두 후보다.
+        only = self.sources_report(kept, stop, state=state)
+        self.assertEqual(only["unneeded"], need_cut)
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_sources_leaves_unknown_entries_and_removes_nothing_when_a_recording_cannot_be_read(self):
+        state = self.key_state()
+        kept = self.source.parent / "odd kept"
+        self.write(self.SOLO)
+        solo = self.source.read_bytes()
+        record = self.source.with_name("solo-run.salrec")
+        done = self.recorded("debug", "--record", record, "--keep-sources", kept, self.source, stdin=b"c\n", state=state)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        other = self.source.with_name("other.sal")
+        other.write_bytes(solo.replace(b"n + 1", b"n + 2"))
+        spare_record = self.source.with_name("spare.salrec")
+        self.assertEqual(self.recorded("debug", "--record", spare_record, "--keep-sources", kept, other, stdin=b"c\n",
+                                       state=state).returncode, 0)
+        digest = lambda text: sha_hex(text).decode()
+        spare = digest(other.read_bytes())
+        # 이 저장소가 만든 것이 아닌 항목들이다. 해시 이름의 디렉터리·링크(따르면 이름과 같은 내용이다)·FIFO, 내용과 이름이
+        # 다른 파일, 해시가 아닌 이름(세션의 임시 이름, 출력할 수 없는 바이트 포함)이다.
+        target = self.source.with_name("linked")
+        target.write_bytes(b"linked")
+        (kept / digest(b"dir")).mkdir()
+        (kept / digest(b"dir") / "inside").write_bytes(b"inside")
+        os.symlink(target, kept / digest(b"linked"))
+        os.mkfifo(kept / digest(b"fifo"))
+        (kept / digest(b"elsewhere")).write_bytes(b"not elsewhere")
+        (kept / "notes.txt").write_bytes(b"notes")
+        (kept / ".salus-src-0123456789abcdef").write_bytes(b"partial")
+        odd = b"caf\xc3\xa9\x01"
+        with open(os.path.join(os.fsencode(kept), odd), "wb") as handle: handle.write(b"odd")
+        reasons = {os.fsencode(digest(b"dir")): "directory", os.fsencode(digest(b"linked")): "link",
+                   os.fsencode(digest(b"fifo")): "special", os.fsencode(digest(b"elsewhere")): "content",
+                   b"notes.txt": "name", b".salus-src-0123456789abcdef": "name", odd: "name"}
+        ignored = [{"nameHex": name.hex(), "reason": reasons[name]} if name == odd else
+                   {"name": name.decode(), "reason": reasons[name]} for name in sorted(reasons)]
+        before = self.store_entries(kept)
+        expected = {"recordings": [{"needed": 1, "missing": []}], "stored": 2, "unneeded": [spare], "ignored": ignored}
+        self.assertEqual(self.sources_report(kept, record, state=state), expected)
+        self.assertEqual(self.store_entries(kept), before)
+        # 읽을 수 없는 기록(키 없음, 손상, 모르는 형식, 없는 파일)이 하나라도 있으면 저장소를 열지 않고 아무것도 지우지 않는다.
+        corrupt, unknown = self.source.with_name("corrupt.salrec"), self.source.with_name("unknown.salrec")
+        sealed = record.read_bytes()
+        corrupt.write_bytes(sealed[:-1] + bytes([sealed[-1] ^ 1]))
+        unknown.write_bytes(b"SALREC09" + bytes(100))
+        keyless = self.source.parent / "keyless state"
+        cases = [((record,), keyless, 1, b"a private recording key directory owned by this user is required"),
+                 ((record, corrupt), state, 2, b"recording authentication failed"),
+                 ((unknown, record), state, 1, b"invalid or unsupported recording"),
+                 ((record, self.source.with_name("absent.salrec")), state, 2, b"cannot read a valid recording")]
+        for records, owner, index, why in cases:
+            for prune in (False, True):
+                run = self.sources_run(kept, *records, prune=prune, state=owner)
+                self.assertEqual((run.returncode, run.stdout, run.stderr),
+                                 (2, b"", b"salus: cannot determine the sources --keep recording %d needs: %s; nothing was "
+                                          b"removed\n" % (index, why)), (records, prune))
+                self.assertEqual(self.store_entries(kept), before)
+        self.assertFalse(keyless.exists())
+        # 저장소 경로가 심볼릭 링크이면 표기와 상관없이 거부한다.
+        link = self.source.parent / "store link"
+        os.symlink(kept, link)
+        for spelled in (link, str(link) + "/", str(link) + "//"):
+            run = self.sources_run(spelled, record, prune=True, state=state)
+            self.assertEqual((run.returncode, run.stdout, run.stderr),
+                             (2, b"", b"salus: sources requires a directory that is not a symbolic link\n"), spelled)
+        self.assertEqual(self.store_entries(kept), before)
+        # 지우지 못하면 그때까지 지운 것(없다)과 멈춘 항목을 보고하고 2다. 그 뒤의 정리는 후보만 지우고 낯선 항목은 그대로다.
+        if os.geteuid() != 0:
+            kept.chmod(0o500)
+            try:
+                run = self.sources_run(kept, record, prune=True, state=state)
+            finally:
+                kept.chmod(0o700)
+            self.assertEqual((run.returncode, json.loads(run.stdout), run.stderr),
+                             (2, dict(expected, removed=[], failed=spare),
+                              b'salus: cannot remove a source from the store; "removed" lists the sources removed before '
+                              b'it\n'))
+            self.assertEqual(self.store_entries(kept), before)
+        self.assertEqual(self.sources_report(kept, record, prune=True, state=state), dict(expected, removed=[spare]))
+        del before[os.fsencode(spare)]
+        self.assertEqual(self.store_entries(kept), before)
+        self.assertEqual(self.sources_report(kept, record, prune=True, state=state),
+                         dict(expected, stored=1, unneeded=[], removed=[]))
+        # 교체 지점의 해시를 담지 않은 이전 판의 단일 소스 여러 판 기록은 판 2 이후를 정할 수 없으므로 거부한다.
+        if baseline := self.single_source_replay_baseline():
+            old = self.source.with_name("old.salrec")
+            code, out, err = self.solo_session(old, None, state, [("b 10", None), ("c", None), ("c", None),
+                                                                  ("reload", solo.replace(b"n + 1", b"n * 10").decode()),
+                                                                  ("d 10\nc", None)], binary=baseline)
+            self.assertEqual((code, out), (0, b"31\n"), err)
+            self.write(self.SOLO)
+            run = self.sources_run(kept, record, old, prune=True, state=state)
+            self.assertEqual((run.returncode, run.stdout, run.stderr),
+                             (2, b"", b"salus: cannot determine the sources --keep recording 2 needs: it does not record "
+                                      b"the hashes of its reloaded revisions; nothing was removed\n"))
+            self.assertEqual(self.store_entries(kept), before)
+        else:
+            self.skipTest("SALUS_BASELINE_SINGLE_SOURCE_REPLAY_COMPILER is not set")
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_sources_protects_kept_recording_and_key_by_inode(self):
+        state = self.key_state()
+        kept = state / "salus"
+        self.write(self.SOLO)
+        record = self.source.with_suffix(".salrec")
+        edited = self.SOLO.replace("n + 1", "n * 10")
+        code, out, err = self.solo_session(record, kept, state, [("b 10", None), ("c", None), ("c", None),
+                                                                 ("reload", edited), ("d 10\nc", None)])
+        self.assertEqual((code, out), (0, b"31\n"), err)
+        self.source.unlink()
+        sealed = record.read_bytes()
+        stored_record = kept / sha_hex(sealed).decode()
+        record.rename(stored_record)
+        os.link(stored_record, record)
+        key = kept / "record.key"
+        stored_key = kept / sha_hex(key.read_bytes()).decode()
+        os.link(key, stored_key)
+        spare = kept / sha_hex(b"spare").decode()
+        spare.write_bytes(b"spare")
+        reasons = {stored_record.name: "kept-recording", key.name: "recording-key", stored_key.name: "recording-key"}
+        ignored = [{"name": name, "reason": reasons[name]} for name in sorted(reasons)]
+        expected = {"recordings": [{"needed": 2, "missing": []}], "stored": 3, "unneeded": [spare.name], "ignored": ignored}
+        before = self.store_entries(kept)
+        self.assertEqual(self.sources_report(kept, stored_record, state=state), expected)
+        # 저장소 밖의 하드 링크로 기록을 지정해도 저장소 안에 있는 같은 inode를 보호한다.
+        self.assertEqual(self.sources_report(kept, record, state=state), expected)
+        self.assertEqual(self.store_entries(kept), before)
+        self.assertEqual(self.sources_report(kept, stored_record, prune=True, state=state),
+                         dict(expected, removed=[spare.name]))
+        del before[os.fsencode(spare.name)]
+        self.assertEqual(self.store_entries(kept), before)
+        replay = self.replays(stored_record, kept, state=state)
+        self.assertEqual((replay.returncode, replay.stdout, replay.stderr), (0, b"31\n", b""))
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_sources_missing_matches_replay_for_links_fifo_and_wrong_content(self):
+        state = self.key_state()
+        kept = self.source.parent / "kept"
+        self.write(self.SOLO)
+        original = self.source.read_bytes()
+        record = self.source.with_suffix(".salrec")
+        edited = self.SOLO.replace("n + 1", "n * 10")
+        code, out, err = self.solo_session(record, kept, state, [("b 10", None), ("c", None), ("c", None),
+                                                                 ("reload", edited), ("d 10\nc", None)])
+        self.assertEqual((code, out), (0, b"31\n"), err)
+        self.source.unlink()
+        good = self.source.with_name("good")
+        good.write_bytes(original)
+        bad = self.source.with_name("bad")
+        bad.write_bytes(b"wrong")
+        entry = kept / sha_hex(original).decode()
+        entry.unlink()
+        for case, reason, status in (("good link", "link", 0), ("bad link", "link", 2),
+                                     ("FIFO", "special", 2), ("wrong bytes", "content", 2)):
+            with self.subTest(case=case):
+                if case.endswith("link"):
+                    entry.symlink_to("../" + (good if status == 0 else bad).name)
+                elif case == "FIFO":
+                    os.mkfifo(entry)
+                else:
+                    entry.write_bytes(bad.read_bytes())
+                try:
+                    replay = self.replays(record, kept, state=state)
+                    self.assertEqual(replay.returncode, status, replay.stderr)
+                    if status == 0: self.assertEqual(replay.stdout, b"31\n")
+                    report = self.sources_report(kept, record, state=state)
+                    self.assertEqual(report["recordings"], [{"needed": 2, "missing": [entry.name] if status else []}])
+                    self.assertEqual(report["ignored"], [{"name": entry.name, "reason": reason}])
+                    self.assertEqual(report["unneeded"], [])
+                finally:
+                    entry.unlink()
+
+    def prune_interposer(self, state, candidate_name):
+        probe = self.source.with_name("replace.c")
+        probe.write_text(r"""
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#ifdef __APPLE__
+#define INTERPOSE(wrapper, original) \
+    __attribute__((used, section("__DATA,__interpose"))) \
+    static const void *const binding_##original[] = {wrapper, original}
+#else
+#define intercept_renameat renameat
+#define intercept_rename_exclusive renameat2
+#define intercept_unlinkat unlinkat
+#endif
+
+typedef int (*rename_at)(int, const char *, int, const char *);
+typedef int (*rename_exclusive)(int, const char *, int, const char *, unsigned int);
+typedef int (*unlink_at)(int, const char *, int);
+
+static int candidate(const char *name) {
+    const char *target = getenv("SALUS_TEST_PRUNE_TARGET");
+    return target && strcmp(name, target) == 0;
+}
+
+int intercept_renameat(int from, const char *name, int to, const char *temp) {
+#ifdef __APPLE__
+    rename_at real = renameat;
+#else
+    rename_at real = (rename_at)dlsym(RTLD_NEXT, "renameat");
+#endif
+    if (!real) _exit(98);
+    int inject = candidate(name);
+    if (inject && getenv("SALUS_TEST_PRUNE_UNSUPPORTED")) return real(from, name, to, temp);
+    if (inject && getenv("SALUS_TEST_PRUNE_COLLISION")) {
+        // 수정 전 구현이 예약한 파일을 격리 직전에 다른 파일로 바꾼다.
+        if (real(to, "../collision", to, temp) != 0) _exit(99);
+        return real(from, name, to, temp);
+    }
+    if (inject && real(from, "replacement", from, name) != 0) _exit(99);
+    int result = real(from, name, to, temp);
+    if (inject && result == 0 && getenv("SALUS_TEST_PRUNE_OCCUPIED") &&
+        real(from, "new-original", from, name) != 0) _exit(99);
+    return result;
+}
+
+int intercept_rename_exclusive(int from, const char *name, int to, const char *temp, unsigned int flags) {
+#ifdef __APPLE__
+    rename_exclusive real = renameatx_np;
+    rename_at move = renameat;
+#else
+    rename_exclusive real = (rename_exclusive)dlsym(RTLD_NEXT, "renameat2");
+    rename_at move = (rename_at)dlsym(RTLD_NEXT, "renameat");
+#endif
+    if (!real || !move) _exit(98);
+    if (!candidate(name)) return real(from, name, to, temp, flags);
+    if (getenv("SALUS_TEST_PRUNE_UNSUPPORTED")) {
+        errno = ENOTSUP;
+        return -1;
+    }
+    const char *collision = getenv("SALUS_TEST_PRUNE_COLLISION");
+    if (collision) {
+        static int injected;
+        if ((!injected || strcmp(collision, "always") == 0) &&
+            linkat(to, "../collision", to, temp, 0) != 0 && errno != EEXIST) _exit(99);
+        injected = 1;
+        return real(from, name, to, temp, flags);
+    }
+    if (move(from, "replacement", from, name) != 0) _exit(99);
+    int result = real(from, name, to, temp, flags);
+    if (result == 0 && getenv("SALUS_TEST_PRUNE_OCCUPIED") &&
+        move(from, "new-original", from, name) != 0) _exit(99);
+    return result;
+}
+
+int intercept_unlinkat(int dir, const char *name, int flags) {
+#ifdef __APPLE__
+    unlink_at real = unlinkat;
+    rename_at move = renameat;
+#else
+    unlink_at real = (unlink_at)dlsym(RTLD_NEXT, "unlinkat");
+    rename_at move = (rename_at)dlsym(RTLD_NEXT, "renameat");
+#endif
+    if (!real || !move) _exit(98);
+    if (candidate(name) && move(dir, "replacement", dir, name) != 0) _exit(99);
+    return real(dir, name, flags);
+}
+
+#ifdef __APPLE__
+INTERPOSE(intercept_renameat, renameat);
+INTERPOSE(intercept_rename_exclusive, renameatx_np);
+INTERPOSE(intercept_unlinkat, unlinkat);
+#endif
+""", encoding="utf-8")
+        mac = sys.platform == "darwin"
+        library = probe.with_suffix(".dylib" if mac else ".so")
+        compile_probe = subprocess.run(["cc", "-dynamiclib" if mac else "-shared", "-fPIC", str(probe),
+                                        "-o", str(library), *([] if mac else ["-ldl"])], capture_output=True,
+                                       timeout=12)
+        self.assertEqual(compile_probe.returncode, 0, compile_probe.stderr)
+        env = dict(os.environ, XDG_STATE_HOME=str(state), SALUS_TEST_PRUNE_TARGET=candidate_name)
+        env["DYLD_INSERT_LIBRARIES" if mac else "LD_PRELOAD"] = str(library)
+        return env
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "dynamic linker interposition")
+    def test_sources_prune_restores_a_candidate_replaced_before_isolation(self):
+        state = self.key_state()
+        self.write(self.SOLO)
+        record = self.source.with_suffix(".salrec")
+        run = self.recorded("run", "--record", record, self.source, state=state)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        kept = self.source.parent / "kept"
+        kept.mkdir()
+        candidate = kept / sha_hex(b"spare").decode()
+        # 격리 직전 호출에서 후보를 교체한다.
+        env = self.prune_interposer(state, candidate.name)
+        for occupied in (False, True):
+            with self.subTest(occupied=occupied):
+                candidate.write_bytes(b"spare")
+                (kept / "replacement").write_bytes(b"replacement bytes")
+                if occupied:
+                    (kept / "new-original").write_bytes(b"new original")
+                    env["SALUS_TEST_PRUNE_OCCUPIED"] = "1"
+                run = subprocess.run([str(BINARY), "sources", str(kept), "--keep", str(record), "--prune"],
+                                     capture_output=True, env=env, timeout=12)
+                self.assertEqual(run.returncode, 2, (run.stdout, run.stderr))
+                report = json.loads(run.stdout)
+                self.assertEqual((report["unneeded"], report["removed"], report["failed"]),
+                                 ([candidate.name], [], candidate.name))
+                if occupied:
+                    isolated = report["isolated"]
+                    self.assertRegex(isolated, r"^\.salus-prune-[0-9a-f]{32}$")
+                    self.assertEqual(candidate.read_bytes(), b"new original")
+                    self.assertEqual((kept / isolated).read_bytes(), b"replacement bytes")
+                    again = self.sources_report(kept, record, prune=True, state=state)
+                    self.assertIn({"name": isolated, "reason": "name"}, again["ignored"])
+                    self.assertEqual((kept / isolated).read_bytes(), b"replacement bytes")
+                else:
+                    self.assertNotIn("isolated", report)
+                    self.assertEqual(candidate.read_bytes(), b"replacement bytes")
+                    self.assertEqual(list(kept.iterdir()), [candidate])
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "dynamic linker interposition")
+    def test_sources_prune_preserves_occupied_isolation_names(self):
+        state = self.key_state()
+        self.write(self.SOLO)
+        record = self.source.with_suffix(".salrec")
+        run = self.recorded("run", "--record", record, self.source, state=state)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        collision = self.source.with_name("collision")
+        candidate_name = sha_hex(b"spare").decode()
+        probe_env = self.prune_interposer(state, candidate_name)
+        for mode in ("always", "once", "unsupported"):
+            with self.subTest(mode=mode):
+                kept = self.source.with_name(mode)
+                kept.mkdir()
+                candidate = kept / candidate_name
+                candidate.write_bytes(b"spare")
+                collision.write_bytes(b"other bytes")
+                env = dict(probe_env)
+                if mode == "unsupported":
+                    env["SALUS_TEST_PRUNE_UNSUPPORTED"] = "1"
+                else:
+                    env["SALUS_TEST_PRUNE_COLLISION"] = mode
+                run = subprocess.run([str(BINARY), "sources", str(kept), "--keep", str(record), "--prune"],
+                                     capture_output=True, env=env, timeout=12)
+                self.assertTrue(run.stdout, run.stderr)
+                report = json.loads(run.stdout)
+                self.assertEqual(report["unneeded"], [candidate.name])
+                self.assertNotIn("isolated", report)
+                occupied = list(kept.glob(".salus-prune-*"))
+                if mode == "always":
+                    self.assertGreater(len(occupied), 1, (run.stdout, run.stderr))
+                else:
+                    self.assertEqual(len(occupied), int(mode == "once"), (run.stdout, run.stderr))
+                for name in occupied:
+                    self.assertEqual(name.read_bytes(), b"other bytes")
+                if mode == "once":
+                    self.assertEqual((run.returncode, report["removed"], run.stderr), (0, [candidate.name], b""))
+                    self.assertNotIn("failed", report)
+                    self.assertFalse(candidate.exists())
+                else:
+                    self.assertEqual((run.returncode, report["removed"], report.get("failed")), (2, [], candidate.name))
+                    self.assertEqual(candidate.read_bytes(), b"spare")
+                    self.assertEqual(b"exclusive rename is not supported" in run.stderr, mode == "unsupported")
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_sources_leaves_recording_and_replay_as_in_the_previous_cli(self):
+        baseline = self.store_prune_baseline()
+        if not baseline: self.skipTest("SALUS_BASELINE_STORE_PRUNE_COMPILER is not set")
+        state = self.key_state()
+        _, unseal = self.aead()
+        # 같은 여러 판 세션을 두 CLI로 기록하면 저장소가 같고, 서로의 기록을 같은 출력으로 읽고 재생한다.
+        made = {}
+        for tool in (baseline, BINARY):
+            root = self.usage_twins(f"tree {tool == BINARY}")
+            record, kept = root.with_suffix(".salrec"), root.with_name(root.name + " kept")
+            self.usage_session(root, record, state, kept, binary=tool)
+            made[tool] = (root, record, kept)
+        self.assertEqual(self.store_of(made[baseline][2]), self.store_of(made[BINARY][2]))
+        for root, record, kept in made.values():
+            for args in (["--info"], ["--info", "--debug-sources", "1", "--summary"], ["--sources-from", kept],
+                         ["--sources-from", kept, "--debug"]):
+                a, b = (self.old(tool, "replay", record, *args, stdin=b"c\n", state=state) for tool in (baseline, BINARY))
+                self.assertEqual((b.returncode, b.stdout, b.stderr), (a.returncode, a.stdout, a.stderr), args)
+        # 단일 소스의 기록·디버그·중단 기록의 재생과 이어 가기도 같다.
+        self.write(self.SOLO)
+        records = []
+        for tool in (baseline, BINARY):
+            record, kept = self.source.with_name(f"solo {tool == BINARY}.salrec"), self.source.parent / f"solo {tool == BINARY}"
+            run = self.old(tool, "debug", "--record", record, "--keep-sources", kept, self.source, stdin=b"b 10\nc\nq\n",
+                           state=state)
+            records.append((record, kept, (run.returncode, run.stdout, run.stderr)))
+        self.assertEqual(records[0][2], records[1][2])
+        self.assertEqual(unseal(records[0][0]), unseal(records[1][0]))
+        self.assertEqual(self.store_of(records[0][1]), self.store_of(records[1][1]))
+        for args, stdin in (([], b""), (["--debug"], b"c\nresume\nc\n"), (["--info"], b"")):
+            a, b = (self.old(tool, "replay", records[0][0], *args, stdin=stdin, state=state) for tool in (baseline, BINARY))
+            self.assertEqual((b.returncode, b.stdout, b.stderr), (a.returncode, a.stdout, a.stderr), args)
+
+
 if __name__ == "__main__":
     if len(sys.argv) > 1 and Path(sys.argv[1]).is_file():
         BINARY = Path(sys.argv.pop(1)).resolve()

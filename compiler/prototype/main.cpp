@@ -38,6 +38,7 @@
 #include <map>
 #include <cstddef>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -73,6 +74,7 @@ constexpr std::string_view usage_text =
     "       salus replay SESSION.salrec [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] [--record NEW.salrec] | --engine ast|mir] [--trace-mir]\n"
     "       salus replay SESSION.salrec --sources-from DIR [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] [--record NEW.salrec]] [--trace-mir]\n"
     "       salus replay SESSION.salrec --info [--debug-sources 1 [--summary]]\n"
+    "       salus sources DIR --keep SESSION.salrec [--keep SESSION.salrec]... [--prune]\n"
     "       salus emit-llvm [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE\n"
     "       salus emit-llvm --no-salus-runtime [--sanitize-native] FILE\n"
     "       salus build -o OUTPUT [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE\n"
@@ -147,6 +149,14 @@ constexpr std::string_view usage_text =
     "         --record NEW.salrec (with --debug, for an interrupted recording that records where it ended) saves the\n"
     "         session as a new recording once it resumes past that end: the replayed part and what ran after it, up\n"
     "         to a run to the end or a new interruption; a session that does not resume saves nothing\n"
+    "  sources  reports which files of a source store (debug --keep-sources DIR) the recordings named by --keep\n"
+    "         need for replay --sources-from: every file of every revision, revision 1 included (a recording without\n"
+    "         reloads needs its revision 1), as one JSON line with each recording's \"needed\" count and \"missing\"\n"
+    "         hashes, the stored sources no kept recording needs (\"unneeded\") and the entries it leaves alone\n"
+    "         (\"ignored\": a name that is not a SHA-256, a link, a directory, a special file or bytes that do not match\n"
+    "         the name). It removes nothing unless --prune is given; then it removes exactly the \"unneeded\" sources\n"
+    "         and lists them in \"removed\". A recording it cannot read stops it before the store is opened\n"
+    "         (exit 2). Do not prune a store that a recording session is still writing\n"
     "  emit-llvm  write LLVM IR lowered from checked MIR to standard output; link it with libsalus_rt.a\n"
     "         --no-salus-runtime emits an entry that links without libsalus_rt.a for a program that calls none of it\n"
     "         (output, input, panics, tasks or traces need the runtime and are refused); that executable cannot record\n"
@@ -735,6 +745,140 @@ int replay_body(int argc, char** argv, salus::cli::ResumedRecordNotice& notice) 
     }
 }
 
+// salus sources DIR --keep SESSION.salrec [--keep ...] [--prune]: 원문 저장소의 정리다. 남길 기록(--keep, 하나 이상)을 모두
+// 읽고 그 기록들이 replay --sources-from으로 읽을 수 있는 해시(replay::needed_sources)를 모은 뒤, 저장소의 항목을 판정해
+// 한 줄의 JSON으로 보고한다. 기본은 지우지 않는다. --prune이면 어느 기록에도 필요하지 않은 원문(보고의 "unneeded")만
+// 지운다. 기록 하나라도 읽을 수 없거나 필요한 항목을 정할 수 없으면 저장소를 열기 전에 종료 코드 2로 끝난다(아무것도 지우지
+// 않는다). 이 저장소가 만든 원문이 아닌 항목은 지우지 않고 "ignored"에 이유와 함께 적는다. 경로는 내보내지 않는다.
+int sources_command(int argc, char** argv) {
+    static constexpr const char* need =
+        "sources requires a source store directory and at least one --keep SESSION.salrec";
+    if (argc < 3 || std::string_view(argv[2]).starts_with("--")) return usage_error(need);
+    std::vector<std::string> keep;
+    bool prune = false;
+    for (int i = 3; i < argc; ++i) {
+        const std::string_view arg = argv[i];
+        if (arg == "--keep" && i + 1 < argc) keep.emplace_back(argv[++i]);
+        else if (arg == "--prune" && !prune) prune = true;
+        else return usage_error("invalid or repeated sources option");
+    }
+    if (keep.empty()) return usage_error(need);
+    std::vector<std::vector<std::string>> needed;
+    std::vector<salus::replay::RecordingFiles> protected_files;
+    for (std::size_t i = 0; i < keep.size(); ++i) {
+        const auto failed = [&](std::string_view why) {
+            std::cerr << "salus: cannot determine the sources --keep recording " << i + 1 << " needs: " << why
+                      << "; nothing was removed\n";
+            return exit_usage;
+        };
+        try {
+            salus::replay::RecordingFiles files{};
+            auto hashes = salus::replay::needed_sources(salus::replay::load_recording(keep[i], &files));
+            if (!hashes) return failed("it does not record the hashes of its reloaded revisions");
+            needed.push_back(std::move(*hashes));
+            protected_files.push_back(files);
+        } catch (const std::exception& error) {
+            return failed(error.what());
+        }
+    }
+    try {
+        const salus::replay::StoreDirectory store(argv[2], std::move(protected_files));
+        const auto entries = store.entries();
+        std::set<std::string> stored, wanted, unavailable;
+        for (const auto& entry : entries)
+            if (entry.kind == salus::replay::StoreEntry::Kind::Source) stored.insert(entry.name);
+        std::string out = "{\"recordings\":[";
+        const auto list = [&](const auto& names) {
+            out += '[';
+            bool first = true;
+            for (const auto& name : names) {
+                if (!first) out += ',';
+                salus::editor::json_string(out, name);
+                first = false;
+            }
+            out += ']';
+        };
+        for (std::size_t i = 0; i < needed.size(); ++i) {
+            std::vector<std::string> missing;
+            for (const auto& hash : needed[i]) {
+                if (wanted.insert(hash).second && !store.has_source(hash)) unavailable.insert(hash);
+                if (unavailable.contains(hash)) missing.push_back(hash);
+            }
+            out += (i ? ",{\"needed\":" : "{\"needed\":") + std::to_string(needed[i].size()) + ",\"missing\":";
+            list(missing);
+            out += '}';
+        }
+        std::vector<std::string> unneeded;
+        for (const auto& name : stored)
+            if (!wanted.contains(name)) unneeded.push_back(name);
+        out += "],\"stored\":" + std::to_string(stored.size()) + ",\"unneeded\":";
+        list(unneeded);
+        out += ",\"ignored\":[";
+        static constexpr const char* reasons[] = {"source", "name", "link", "directory", "special", "content", "unreadable",
+                                                  "kept-recording", "recording-key"};
+        bool first = true;
+        for (const auto& entry : entries) {
+            if (entry.kind == salus::replay::StoreEntry::Kind::Source) continue;
+            // 이름이 출력할 수 있는 ASCII가 아니면 바이트를 16진으로 적는다(JSON 문자열이 원래 이름을 바꾸지 않게).
+            const bool plain = std::ranges::all_of(entry.name, [](char c) { return c >= 0x20 && c < 0x7F; });
+            out += first ? "{" : ",{";
+            out += plain ? "\"name\":" : "\"nameHex\":";
+            std::string hex;
+            if (!plain)
+                for (const char c : entry.name) {
+                    hex += "0123456789abcdef"[static_cast<unsigned char>(c) >> 4];
+                    hex += "0123456789abcdef"[static_cast<unsigned char>(c) & 15];
+                }
+            salus::editor::json_string(out, plain ? entry.name : hex);
+            out += ",\"reason\":\"";
+            out += reasons[static_cast<unsigned>(entry.kind)];
+            out += "\"}";
+            first = false;
+        }
+        out += ']';
+        if (!prune) {
+            std::cout << out << "}\n";
+            return std::cout ? exit_ok : exit_usage;
+        }
+        // 지울 후보만 보고한 순서로 격리해 검증하고 지운다. 실패하면 그때까지 지운 것("removed")과 멈춘 항목("failed"),
+        // 정리하지 못한 임시 이름이 있으면 그 이름("isolated")을 보고한 뒤 종료 코드 2다.
+        std::vector<std::string> removed;
+        std::optional<std::string> failed;
+        std::string isolated;
+        using Removal = salus::replay::StoreDirectory::Removal;
+        auto removal = Removal::Removed;
+        for (const auto& name : unneeded) {
+            removal = store.remove(name, isolated);
+            if (removal != Removal::Removed) {
+                failed = name;
+                break;
+            }
+            removed.push_back(name);
+        }
+        out += ",\"removed\":";
+        list(removed);
+        if (failed) {
+            out += ",\"failed\":";
+            salus::editor::json_string(out, *failed);
+            if (!isolated.empty()) {
+                out += ",\"isolated\":";
+                salus::editor::json_string(out, isolated);
+            }
+        }
+        std::cout << out << "}\n" << std::flush;
+        if (failed) {
+            std::cerr << "salus: cannot remove a source from the store";
+            if (removal == Removal::Unsupported) std::cerr << ": exclusive rename is not supported";
+            std::cerr << "; \"removed\" lists the sources removed before it\n";
+            return exit_usage;
+        }
+        return std::cout ? exit_ok : exit_usage;
+    } catch (const salus::replay::RecordError& error) {
+        std::cerr << "salus: " << error.what() << '\n';
+        return exit_usage;
+    }
+}
+
 // replay 명령이다. replay --debug --record가 새 기록을 남기지 않고 끝나면 그 사실을 표준 오류의 마지막 줄로 알린다
 // (cli_recording.hpp의 ResumedRecordNotice). 그 전에 나가는 예외(매니페스트 등)는 main의 바깥 처리와 같은 문구·종료 코드로
 // 여기서 쓴 뒤 한 줄을 더한다. 알림을 켜지 않은 명령의 바이트와 종료 코드는 이전과 같다.
@@ -778,6 +922,7 @@ int main(int argc, char** argv) try {
     if (argc >= 2 && std::string_view(argv[1]) == "test") return salus::cli::test_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "trace") return salus::cli::trace_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "replay") return replay_command(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "sources") return sources_command(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "repl") {
 #ifdef _WIN32
         const bool interactive = _isatty(_fileno(stdin));

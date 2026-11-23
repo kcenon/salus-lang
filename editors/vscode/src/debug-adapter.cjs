@@ -132,7 +132,7 @@ const RESUMED = "기록의 끝에서 실제 실행으로 넘어갑니다. 이제
 const RESUMED_START = "기록한 세션은 프로그램을 시작하기 전에 끝났습니다. resumeAfterEnd에 따라 프로그램을 처음부터 실제로 " +
   "실행합니다. 출력·입력·스케줄은 기록에 없는 실제 실행이며 기록과 대조하지 않습니다.";
 // resumeRecordFile을 준 재생의 알림이다. 처리계는 이어 간 세션만 게시하고, 이어 가지 않았으면 아무것도 쓰지 않는다. 끝난 뒤
-// 목적지가 새로 생겼는지(게시했는지)로 고른다.
+// 처리계의 종료 코드(게시하지 못하면 2)로 고른다(exited).
 const RESUMED_SAVED = "이어 간 세션을 새 기록(resumeRecordFile)으로 저장했습니다.";
 const RESUMED_NOT_RECORDED = "기록의 끝에서 이어 가지 않았으므로 새 기록(resumeRecordFile)을 저장하지 않았습니다.";
 // 이어 갈 때 처리계가 "inputEnded":true를 붙였다. 기록의 끝 전에 입력의 끝을 읽은 세션이다.
@@ -1580,7 +1580,11 @@ class SalusDebugSession {
     }
     // 시작한 뒤 이어 가지 않고 끝난 재생(사용자의 중지 포함)은 새 기록을 남기지 않았다.
     if (!launching && this.resumeRecordFile) {
-      const saved = !this.resumeRecordExisted && present(this.resumeRecordFile);
+      // 게시 여부는 처리계의 실제 결과로 정한다. 이어 간 처리계는 게시하면 0(완주·중단)이나 1(기록한 패닉)로, 게시하지 못하면
+      // 표준 오류에 이유를 쓰고 2로 끝난다. 그 사이 다른 프로세스가 목적지를 먼저 만들어도 파일이 있다는 것만으로 저장했다고
+      // 하지 않는다. 신호로 끝난 처리계는 결과를 알리지 않으므로 시작할 때 없던 목적지가 생겼는지로 고른다(이전과 같다).
+      const saved = signal ? !this.resumeRecordExisted && present(this.resumeRecordFile)
+        : this.resumedRun && (code === 0 || code === 1);
       this.notify(saved ? RESUMED_SAVED : this.resumedRun ? RESUMED_UNSAVED : RESUMED_NOT_RECORDED, "console");
     }
     if (this.lines && !this.ended) this.event("exited", { exitCode: exitCode(code, signal) });

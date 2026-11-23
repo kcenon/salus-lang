@@ -127,7 +127,17 @@ void prepare_destination(const std::filesystem::path& destination);
 // prepare_destination에 더해 사용자의 기록 키를 준비한다(없으면 만든다). 프로그램 효과보다 먼저 부른다.
 void prepare_recording(const std::filesystem::path& destination);
 void save_recording(const std::filesystem::path& destination, const Recording& recording);
-Recording load_recording(const std::filesystem::path& path);
+// 정리 명령은 실제로 읽은 기록과 키의 장치 번호와 inode를 보관한다.
+struct FileIdentity {
+    std::uintmax_t device, inode;
+    bool operator==(const FileIdentity&) const = default;
+};
+
+struct RecordingFiles {
+    FileIdentity recording, key;
+};
+
+Recording load_recording(const std::filesystem::path& path, RecordingFiles* files = nullptr);
 
 // 판별 원문 저장소(debug --keep-sources DIR, replay --sources-from DIR)다. 파일 하나가 원문 하나이며 이름은 그 바이트의
 // source_digest(소문자 16진 64자리, 확장자 없음)다. 기록 파일과 따로 두며 기록에는 원문을 담지 않는다. 이름이 내용을
@@ -159,5 +169,44 @@ std::optional<std::string> stored_source(const std::filesystem::path& directory,
 // path의 정규 파일 바이트 전체다. 링크는 따른다. FIFO 같은 특수 파일에서 막히지 않도록 O_NONBLOCK으로 열고 종류를 먼저
 // 본다. 열 수 없거나 정규 파일이 아니면(FIFO·디렉터리·소켓 등) 기다리지 않고 nullopt다.
 std::optional<std::string> regular_file(const std::filesystem::path& path);
+
+// 기록을 replay --sources-from DIR로 재생할 때 저장소에서 읽을 수 있는 원문의 해시다(salus sources의 "필요한 항목",
+// 정렬하고 중복을 없앤다). 판 1의 모든 파일(시작 소스 포함, 원래 경로의 파일이 없어지면 저장소에서 읽는다)과 교체 지점마다
+// 그 판의 모든 파일이다. 여러 판 기록이 아니어서 재생이 저장소를 읽지 않는 기록(완주·중단, 리로드 없음)도 판 1의 해시를
+// 필요한 것으로 본다. 교체 지점의 해시를 담지 않은 이전 판의 단일 소스 여러 판 기록은 판 2 이후를 정할 수 없으므로 nullopt다.
+std::optional<std::vector<std::string>> needed_sources(const Recording& recording);
+
+// 원문 저장소의 항목 하나를 정리 명령(salus sources)이 본 결과다. Source만 이 저장소가 만든 원문으로 보며(이름이 소문자 16진
+// 64자리이고 링크가 아닌 정규 파일이며 내용의 source_digest가 이름과 같다), 나머지는 지우지 않고 그 이유로 보고한다.
+struct StoreEntry {
+    enum class Kind { Source, Name, Link, Directory, Special, Content, Unreadable, KeptRecording, RecordingKey };
+    std::string name;
+    Kind kind;
+};
+
+// 정리 명령의 저장소다. 디렉터리를 만들지 않고 SourceStore와 같이 마지막 이름의 심볼릭 링크를 따르지 않고 한 번 열어
+// (O_DIRECTORY | O_NOFOLLOW) 그 디스크립터 기준으로만 읽고 지운다. 심볼릭 링크이거나 디렉터리가 아니면
+// RecordError("sources requires a directory that is not a symbolic link"), 열 수 없으면
+// RecordError("cannot open the source store directory")다.
+class StoreDirectory {
+public:
+    StoreDirectory(const std::filesystem::path& directory, std::vector<RecordingFiles> protected_files);
+    StoreDirectory(const StoreDirectory&) = delete;
+    StoreDirectory& operator=(const StoreDirectory&) = delete;
+    ~StoreDirectory();
+    // 디렉터리의 모든 항목('.'과 '..' 제외)을 이름 순으로 판정한다. 읽지 못하면 RecordError다.
+    std::vector<StoreEntry> entries() const;
+    // 재생과 같이 링크를 따라 읽을 수 있고 해시가 맞는지 본다.
+    bool has_source(const std::string& digest) const;
+    enum class Removal { Removed, Failed, Unsupported };
+    // 덮어쓰지 않고 임시 이름으로 옮긴 뒤 검증해 지운다. 정리할 수 없었던 임시 이름은 isolated에 남긴다.
+    Removal remove(const std::string& name, std::string& isolated) const;
+
+private:
+    StoreEntry::Kind classify(const std::string& name) const;
+    std::optional<StoreEntry::Kind> protected_kind(FileIdentity file) const;
+    std::vector<RecordingFiles> protected_files_;
+    int directory_ = -1;
+};
 
 } // namespace salus::replay

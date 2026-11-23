@@ -1400,7 +1400,7 @@ printf 'b 1:5\nc\nlocals\nc\nlocals\nbt\nc\n' | "$SALUS" replay "$WORK/kept.salr
 
 `ls`는 이름이 64자리 해시인 파일 다섯 개(판 1의 세 파일, 판 2의 `left.sal`, 판 3의 `right.sal`)를 보인다. 세션이 끝난 디스크는 마지막 판이므로 첫 재생은 판 1·판 2의 파일을 저장소에서, 판 3의 파일을 원래 경로에서 읽고 `2`, `2`, `20`, `200`을 출력한 뒤 종료 코드 0이다. 표준 오류는 비어 있다. 두 번째 재생은 디버거 아래에서 같은 실행을 따라간다. 첫 정지 `[breakpoint] ward.left::twice at …/src/ward/left.sal:5:5 (task 1, frame 2)`의 `locals`는 판 1의 `k: i32 = 2`이고, `c`를 받으면 기록한 순번에서 `[recorded reload] revision 2 applied at …/src/ward/left.sal:5:5 (task 1)`을 알린 뒤 계속한다. 둘째 정지는 판 2로 시작한 호출이라 `k: i32 = 20`이고 `bt`의 호출자는 `#1 main at …/src/app.sal:7:5 (frame 1, revision 1)`이다. 그 정지를 지나면 판 3을 같은 방식으로 알리고 `[program finished]`, 종료 코드 0이다.
 
-저장소는 손으로도 만들 수 있다. 재생은 이름과 내용의 해시만 대조한다. 예를 들어 위 `sed -i.bak`이 남긴 판 1의 `left.sal`은 `cp "$DEMO/src/ward/left.sal.bak" "$WORK/kept/$(shasum -a 256 "$DEMO/src/ward/left.sal.bak" | cut -d' ' -f1)"`처럼 넣는다. 그 파일이 저장소에 없으면 재생은 `salus: replay source for revision 1, file 1 is neither at its path nor in the --sources-from directory`, 종료 코드 2다.
+저장소는 손으로도 만들 수 있다. 재생은 이름과 내용의 해시만 대조한다. 예를 들어 위 `sed -i.bak`이 남긴 판 1의 `left.sal`은 `cp "$DEMO/src/ward/left.sal.bak" "$WORK/kept/$(shasum -a 256 "$DEMO/src/ward/left.sal.bak" | cut -d' ' -f1)"`처럼 넣는다. 그 파일이 저장소에 없으면 재생은 `salus: replay source for revision 1, file 1 is neither at its path nor in the --sources-from directory`, 종료 코드 2다. 어느 기록에도 필요하지 않은 원문은 [`salus sources`](#원문-저장소를-정리하기)로 확인하고 지운다.
 
 | 경우 | 동작 |
 |---|---|
@@ -1665,8 +1665,8 @@ salus: no recording was saved: the replay did not resume past the end of the int
 | 입력 | 새 기록의 입력 지문과 바이트 수는 세션 전체에서 소비한 바이트 기준이다(끝난 자리까지 소비한 앞부분과 이어 간 뒤 읽은 바이트). 원 기록이 외부 입력이면 새 기록도 외부 입력이며 재생에 같은 내용의 `--input`이 필요하다. 원 기록이 입력을 담았으면(`--embed-input`) 새 기록도 소비한 바이트를 담는다. 원 기록이 담은 입력만으로 재생할 수 있었던 것처럼 새 기록도 `--input` 없이 재생하게 하기 위해서다. `--input` 없는 이어 간 읽기는 EOF이므로 담는 바이트가 원 기록과 같고, `--input`을 주면 그 나머지에서 읽은 바이트까지 담는다. 입력을 기다리던 자리에서 끝난 기록은 한 읽기가 이음매에 걸쳐도 그 읽기가 받은 바이트 전체가 한 번씩 담긴다. |
 | 게시하지 않는 경우 | 이어 가지 않고 끝난 세션(끝난 자리 전의 `q`·EOF, 끝난 자리의 `q`·EOF, 편집기의 `resume` 없는 `go`나 채널 EOF, 끝난 자리 전에만 보낸 `resume`)은 새 기록을 남기지 않고 위의 한 줄을 표준 오류 끝에 더한다. 종료 코드·표준 출력과 그 밖의 표준 오류는 `--record` 없는 재생과 같다. 끝난 자리 전의 불일치도 같은 진단과 종료 코드 2이며, 그 한 줄을 진단 뒤의 마지막 줄로 쓴다(어떤 실패에 붙는지는 아래 표). 기록 세션의 읽기가 기록한 앞부분의 끝을 EOF로 본 뒤(줄 끝 없이 끝난 입력 등) 이어 간 세션이 그 나머지를 더 읽었으면, 새 기록의 재생에서는 그 바이트가 앞의 읽기에 붙어 같은 세션이 되지 않는다. 이 형식은 앞부분 중간의 EOF를 담지 않으므로 그 세션은 게시하지 않고 `no recording was saved: before the end of the interrupted recording the program had read to the end of the recorded input, so a new recording could not replay the input it read after resuming`과 종료 코드 2로 끝난다(세션의 출력은 그대로다). 더 읽지 않았으면 게시한다. 외부 입력이 있고 이어 가기 전에 이미 입력의 끝을 본 세션은 `resume` 때 `[resumed]` 줄 바로 뒤에 `[new recording] the program already read to the end of the recorded input; if it reads more input from here on, the new recording cannot be saved`를 한 번 쓴다(편집기는 그 세션의 `resumed` 이벤트에만 `"inputEnded":true`를 붙인다). `--record` 없는 재생에는 없다. |
 | 여러 판 | `--sources-from` 재생의 새 기록은 원 기록의 교체 지점(순번·판·해시)을 그대로 담는 여러 판 기록이다. 이어 간 뒤의 `reload`는 계속 거부하므로 교체 지점이 늘지 않는다. 새 기록의 재생에도 같은 원문 저장소(`--sources-from DIR`)가 필요하다. |
-| 편집기 | VS Code 확장 0.38.0은 재생 구성의 `resumeRecordFile`(`resumeAfterEnd`와 함께)로 이 옵션을 넘긴다. 이어 간 뒤의 중지는 명령 채널만 닫아 중단 기록으로 게시한다. [VS Code 기록 재생](../editors/vscode/README.md#이어-간-세션을-새-기록으로-남기기) |
-| 범위 밖 | 이어 간 뒤의 리로드와 그 판의 기록, 무음 재생, 완주 기록, 네이티브 기록, AST 엔진, 저장소 정리·키 인증. Windows 빌드는 기록을 지원하지 않는다. |
+| 편집기 | VS Code 확장 0.38.0은 재생 구성의 `resumeRecordFile`(`resumeAfterEnd`와 함께)로 이 옵션을 넘긴다. 이어 간 뒤의 중지는 명령 채널만 닫아 중단 기록으로 게시한다. 0.38.1부터 저장 여부는 처리계의 종료 코드로 알린다(세션 도중 다른 프로세스가 목적지를 먼저 만들면 저장하지 못했다고 알린다). [VS Code 기록 재생](../editors/vscode/README.md#이어-간-세션을-새-기록으로-남기기) |
+| 범위 밖 | 이어 간 뒤의 리로드와 그 판의 기록, 무음 재생, 완주 기록, 네이티브 기록, AST 엔진, 저장소 키 인증. Windows 빌드는 기록을 지원하지 않는다. 저장소 정리는 다음 단위의 [`salus sources`](#원문-저장소를-정리하기)다. |
 
 `--record`를 준 재생이 실패로 끝날 때 위의 미저장 한 줄(`salus: no recording was saved: the replay did not resume past the end of the interrupted recording`)이 붙는지는 다음과 같다. 붙으면 그 줄이 표준 오류의 마지막 줄이고, 그 밖의 바이트와 종료 코드는 `--record` 없는 같은 재생과 같다.
 
@@ -1682,6 +1682,44 @@ salus: no recording was saved: the replay did not resume past the end of the int
 | 끝난 자리 전의 불일치(스케줄·입력·위치·판, 프로그램이 먼저 끝남) | 있음 |
 | 이어 가지 않고 끝남(종료 코드 0) | 있음 |
 | 이어 간 뒤의 실패(입력의 끝을 본 뒤 더 읽음, 게시 실패) | 없음(그 문구가 이유다) |
+
+### 원문 저장소를 정리하기
+
+판별 원문 저장소(`--keep-sources DIR`)는 내용 주소이므로 여러 기록이 같은 원문을 함께 쓰고, 세션이 늘면 쌓이기만 한다. `salus sources DIR --keep R.salrec [--keep R2.salrec]… [--prune]`은 남길 기록을 하나 이상 지정받아, 그 기록들이 `replay --sources-from DIR`로 읽을 수 있는 원문이 무엇인지와 어느 기록에도 필요하지 않은 원문이 무엇인지를 JSON 한 줄로 보고한다. 기본은 아무것도 지우지 않는다. `--prune`을 주면 보고한 후보만 지운다. 아래 명령은 [판별 원문 절](#판별-원문을-저장하고-여러-판-기록을-재생하기)의 `"$SALUS"`, `"$WORK"`, `kept.salrec`과 저장소 `"$WORK/kept"`를 그대로 쓴다.
+
+```sh
+"$SALUS" sources "$WORK/kept" --keep "$WORK/kept.salrec"
+printf 'module extra;\nfn main() {\n    io::println(7);\n}\n' > "$WORK/extra.sal"
+printf 'c\n' | "$SALUS" debug --record "$WORK/extra.salrec" --keep-sources "$WORK/kept" "$WORK/extra.sal"
+"$SALUS" sources "$WORK/kept" --keep "$WORK/kept.salrec" --keep "$WORK/extra.salrec"
+"$SALUS" sources "$WORK/kept" --keep "$WORK/kept.salrec"
+printf 'notes\n' > "$WORK/kept/README"
+"$SALUS" sources "$WORK/kept" --keep "$WORK/kept.salrec" --prune
+"$SALUS" sources "$WORK/kept" --keep "$WORK/kept.salrec" --prune
+"$SALUS" replay "$WORK/kept.salrec" --sources-from "$WORK/kept"
+```
+
+첫 명령은 `kept.salrec`이 다섯 원문(판 1의 세 파일, 판 2의 `left.sal`, 판 3의 `right.sal`)을 모두 쓰므로 지울 것이 없다고 보고한다. 종료 코드 0이다.
+
+```json
+{"recordings":[{"needed":5,"missing":[]}],"stored":5,"unneeded":[],"ignored":[]}
+```
+
+둘째·셋째 명령은 같은 저장소에 단일 소스 프로그램 하나를 더 기록한다. 두 기록을 남기면 `"stored":6`, `"unneeded":[]`이고, `kept.salrec`만 남기면 `extra.sal`의 원문 하나(이름은 `shasum -a 256 "$WORK/extra.sal"`의 해시)가 `"unneeded"`에 나온다. 여기까지 저장소는 바뀌지 않는다. `README`를 둔 뒤의 `--prune`은 그 후보만 지우고 `"removed"`에 같은 이름을 적으며, `README`는 지우지 않고 `"ignored":[{"name":"README","reason":"name"}]`로 보고한다. 같은 명령을 다시 실행하면 `"unneeded":[]`, `"removed":[]`이다(멱등). 마지막 재생은 정리 전과 같이 `2`, `2`, `20`, `200`과 종료 코드 0이다.
+
+| 경우 | 동작 |
+|---|---|
+| 필요한 원문 | 기록을 `--sources-from`으로 재생할 때 저장소에서 읽을 수 있는 모든 해시다. 판 1의 모든 파일(시작 소스 포함. 원래 경로의 파일이 없어지면 저장소에서 읽는다)과 교체 지점마다 그 판의 모든 파일이다. v1·v2, 완주·중단, 이어 간 세션의 새 기록(`replay --record`)이 모두 같은 규칙이다. 여러 판이 아닌 기록(리로드 없는 완주·중단 기록, `run --record`, 빌드한 실행 파일의 기록)은 재생이 저장소를 읽지 않지만, 필요한 원문을 0개로 보지 않고 판 1의 해시를 필요한 것으로 본다. 그 기록을 남기겠다는 뜻에는 그 프로그램의 원문을 남기는 것이 맞고, 판 1이 같은 여러 판 기록과 원문을 함께 쓰기 때문이다. |
+| 보고 | 표준 출력의 JSON 한 줄이다. `recordings`는 `--keep`의 순서대로 기록마다 필요한 원문 수(`needed`)와 그중 저장소에 없는 해시(`missing`)다. `stored`는 이 저장소가 만든 원문으로 판정한 항목 수, `unneeded`는 그중 어느 기록에도 필요하지 않은 해시(지울 후보, 이름 순)다. `ignored`는 지우지 않는 항목의 이름과 이유다. 이름이 출력할 수 있는 ASCII가 아니면 `name` 대신 바이트의 16진 `nameHex`다. `--prune`을 주면 끝에 지운 해시(`removed`)를 더한다. 경로·모듈 이름은 내보내지 않는다. |
+| 이 저장소가 만든 원문 | 이름이 소문자 16진 64자리이고, 링크를 따르지 않고 본 종류가 정규 파일이며, 내용의 SHA-256이 이름과 같은 항목뿐이다. 나머지는 지우지 않는다. 이유는 `name`(해시가 아닌 이름. `.salus-src-*`·`.salus-prune-*` 임시 파일 포함), `link`, `directory`, `special`(FIFO·소켓 등), `content`(내용과 이름이 다르다), `unreadable`(읽을 수 없다)이다. 실제로 읽은 기록이나 키와 장치 번호·inode가 같은 항목은 하드 링크까지 제외하고 각각 `kept-recording`, `recording-key`로 보고한다. |
+| 원문 가용성 | `missing`에는 재생이 저장소에서 읽을 때 그 해시와 같은 바이트를 얻을 수 없는 해시만 넣는다. 재생과 같이 링크를 따라가되 FIFO의 입력을 기다리지 않고 정규 파일의 해시를 확인한다. 올바른 원문을 가리키는 링크는 `ignored`에만 나오고, 내용이 다른 파일이나 그 파일을 가리키는 링크, FIFO는 필요한 해시를 제공하지 못한다. |
+| 읽을 수 없는 기록 | `--keep`의 기록 중 하나라도 읽을 수 없으면(키 없음, 손상, 모르는 형식, 없는 파일) 저장소를 열기 전에 `salus: cannot determine the sources --keep recording N needs: 이유; nothing was removed`와 종료 코드 2로 끝난다. N은 `--keep`의 순서(1부터)다. 키가 없어도 키를 만들지 않는다. 교체 지점의 해시를 담지 않은 이전 판의 단일 소스 여러 판 기록(`b699fef`까지)은 판 2 이후를 정할 수 없으므로 같은 문구에 `it does not record the hashes of its reloaded revisions`다. |
+| 저장소 | 만들지 않는다. 끝의 `/`를 떼고 마지막 이름의 심볼릭 링크를 따르지 않고 디렉터리로 한 번 열어(`debug --keep-sources`와 같다) 그 디스크립터 기준으로만 읽고 지운다. 링크이거나 디렉터리가 아니면 `sources requires a directory that is not a symbolic link`, 없거나 열 수 없으면 `cannot open the source store directory`, 종료 코드 2다. |
+| 지우기 | `--prune`일 때 `unneeded` 순서로 후보를 같은 디렉터리의 무작위 임시 이름(`.salus-prune-*`)으로 덮어쓰지 않는 이름 변경을 한다(macOS의 `renameatx_np`와 `RENAME_EXCL`, Linux의 `renameat2`와 `RENAME_NOREPLACE`). 목적지가 이미 있으면 새 이름으로 다시 시도한다(최대 8회 시도). 옮긴 항목을 링크를 따르지 않고 열어 정규 파일인지, 기록·키와 같은 파일인지, SHA-256이 원래 이름과 같은지 확인한다. 조건을 통과하면 임시 이름으로 지운다. 확인이나 삭제가 실패하면 가능한 경우 `linkat`으로 기존 이름을 덮어쓰지 않고 되돌린 뒤 임시 이름을 지운다. 원래 이름이 이미 생겼거나 임시 이름을 정리할 수 없으면 그 임시 이름을 `isolated`에 보고한다. 실패 시 `removed`(그때까지 지운 것)와 `failed`(멈춘 항목)를 담은 보고를 쓴 뒤 `salus: cannot remove a source from the store; "removed" lists the sources removed before it`와 종료 코드 2다. 모든 시도가 이름 충돌로 실패하거나 플랫폼 또는 파일 시스템이 이 연산을 지원하지 않으면 후보를 그대로 두고 같은 방식으로 보고한다. 지원하지 않을 때는 오류 문구의 `store` 뒤에 `: exclusive rename is not supported`를 덧붙인다. |
+| 사용법 오류 | 저장소나 `--keep`이 없으면 `sources requires a source store directory and at least one --keep SESSION.salrec`, 모르는 옵션·`--keep` 뒤의 빈자리·`--prune` 반복은 `invalid or repeated sources option`이며 사용법과 종료 코드 2다. 모든 항목을 지우는 형태는 없다. |
+| 동시성 | 잠그지 않는다. POSIX에서 임시 이름·내용의 검증과 삭제, 복구 링크 생성과 임시 이름 제거는 각각 별도 연산이다. 검증 뒤 임시 이름이나 파일 내용이 바뀌면 검증한 파일이나 바이트와 다른 것을 지울 수 있다. 복구 링크를 만든 뒤 다른 프로세스가 원래 이름을 다시 바꾸면 임시 이름을 지울 때 복구한 항목의 이름도 남지 않을 수 있다. 격리 중에는 원래 이름이 잠시 비고, 중단되면 임시 이름(복구 중에는 원래 이름과 임시 이름 모두)이 남을 수 있다. 다음 정리는 남은 임시 항목을 `ignored`로 보고한다. 같은 저장소에 쓰는 기록 세션(`debug --record --keep-sources`)이 진행 중일 때 정리하면 그 세션이 방금 저장했거나 이미 있어 다시 쓰지 않은 원문(그 세션의 기록은 아직 게시 전이라 `--keep`으로 지정할 수 없다)을 지울 수 있고, 그 기록은 그 판을 재생하지 못한다. 기록 세션이 모두 끝난 뒤에 정리한다. |
+| 범위 밖 | 저장소의 키 인증(원문의 무결성은 이름과 내용의 해시 대조뿐이다), 잠금, 여러 저장소의 병합, 기록 파일의 삭제, VS Code 확장의 정리 UI, 네이티브 기록. Windows 빌드는 기록을 지원하지 않는다. |
+| 기존 동작 | 이 명령을 쓰지 않은 기록·재생·디버그·`--info`·편집기 채널 바이트·기록 파일은 직전 판(`2ad45b1`)과 같다. 사용법 문구에 이 명령의 한 줄과 설명 여덟 줄을 더했다. |
 
 ### 빌드한 실행 파일의 실행 기록
 

@@ -2,10 +2,14 @@
 #include "replay_fingerprint.hpp"
 #include "third_party/monocypher/monocypher.h"
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
+#include <utility>
 #ifndef _WIN32
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -31,6 +35,10 @@ struct Descriptor {
     Descriptor(const Descriptor&) = delete;
     ~Descriptor() { if (fd >= 0) close(fd); }
 };
+
+FileIdentity identity_of(const struct stat& st) {
+    return {static_cast<std::uintmax_t>(st.st_dev), static_cast<std::uintmax_t>(st.st_ino)};
+}
 
 void read_exactly(int fd, void* bytes, std::size_t size, const char* error) {
     auto* p = static_cast<Byte*>(bytes);
@@ -78,7 +86,7 @@ fs::path key_directory() {
 }
 
 // 사용자 키 파일에서 인증 암호화에 쓸 바이트를 가져온다. 새 기록용 키 생성과 기존 기록을 열 때의 조건을 구별한다.
-void key_bytes(Key& key, bool create) {
+void key_bytes(Key& key, bool create, FileIdentity* identity = nullptr) {
     const auto dir = key_directory();
     if (create) {
         std::error_code error;
@@ -101,6 +109,7 @@ void key_bytes(Key& key, bool create) {
         (st.st_mode & 077) || st.st_size != static_cast<off_t>(key.size()))
         throw RecordError("recording key unavailable or permissions are unsafe");
     read_exactly(in.fd, key.data(), key.size(), "cannot read the recording key");
+    if (identity) *identity = identity_of(st);
 }
 
 struct LocalKey {
@@ -145,7 +154,7 @@ void save_recording(const fs::path& path, const Recording& recording) {
     if (!publish(path, file.data(), file.size())) throw RecordError("recording already exists; choose a new filename");
 }
 
-Recording load_recording(const fs::path& path) {
+Recording load_recording(const fs::path& path, RecordingFiles* files) {
     Descriptor in(open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK));
     struct stat st{};
     const auto overhead = header_size + nonce_size + mac_size;
@@ -161,7 +170,8 @@ Recording load_recording(const fs::path& path) {
     if (extra != 0 || !version) throw RecordError("invalid or unsupported recording");
     const auto header = std::string_view(file).substr(0, header_size);
     LocalKey key;
-    key_bytes(key.bytes, false);
+    if (files) files->recording = identity_of(st);
+    key_bytes(key.bytes, false, files ? &files->key : nullptr);
     const auto* nonce = data(file) + header_size;
     const auto* mac = nonce + nonce_size;
     std::string payload(file.size() - overhead, '\0');
@@ -172,8 +182,7 @@ Recording load_recording(const fs::path& path) {
 
 namespace {
 // 열린 정규 파일의 바이트 전체다. 정규 파일이 아니거나 읽지 못하면 nullopt다.
-std::optional<std::string> regular_bytes(int fd) {
-    struct stat st{};
+std::optional<std::string> regular_bytes(int fd, struct stat& st) {
     if (fd < 0 || fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) return std::nullopt;
     std::string bytes;
     char buffer[65536];
@@ -184,6 +193,16 @@ std::optional<std::string> regular_bytes(int fd) {
         if (n == 0) return bytes;
         bytes.append(buffer, static_cast<std::size_t>(n));
     }
+}
+
+std::optional<std::string> regular_bytes(int fd) {
+    struct stat st{};
+    return regular_bytes(fd, st);
+}
+
+std::optional<std::string> regular_file_at(int directory, const fs::path& path) {
+    Descriptor in(openat(directory, path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK));
+    return regular_bytes(in.fd);
 }
 
 // 원문 저장소 디렉터리(directory) 안에 name으로 게시한다. publish와 같이 비공개 임시 파일에 쓰고 디스크에 내린 뒤 덮어쓰지
@@ -227,8 +246,7 @@ bool publish_at(int directory, const std::string& name, const void* data, std::s
 } // namespace
 
 std::optional<std::string> regular_file(const fs::path& path) {
-    Descriptor in(open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK));
-    return regular_bytes(in.fd);
+    return regular_file_at(AT_FDCWD, path);
 }
 
 SourceStore::SourceStore(const fs::path& directory) {
@@ -277,15 +295,159 @@ std::optional<std::string> stored_source(const fs::path& directory, const std::s
     return regular_file(directory / digest);
 }
 
+StoreDirectory::StoreDirectory(const fs::path& directory, std::vector<RecordingFiles> protected_files)
+    : protected_files_(std::move(protected_files)) {
+    // SourceStore와 같이 끝의 '/'를 떼고 연다. 정리 명령은 디렉터리를 만들지 않는다.
+    std::string name = directory.string();
+    while (name.size() > 1 && name.back() == '/') name.pop_back();
+    Descriptor held(open(name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    if (held.fd < 0 && (errno == ELOOP || errno == ENOTDIR))
+        throw RecordError("sources requires a directory that is not a symbolic link");
+    struct stat st{};
+    if (held.fd < 0 || fstat(held.fd, &st) < 0 || !S_ISDIR(st.st_mode))
+        throw RecordError("cannot open the source store directory");
+    directory_ = held.fd;
+    held.fd = -1;
+}
+
+StoreDirectory::~StoreDirectory() {
+    if (directory_ >= 0) close(directory_);
+}
+
+std::optional<StoreEntry::Kind> StoreDirectory::protected_kind(FileIdentity file) const {
+    for (const auto& files : protected_files_) {
+        if (file == files.recording) return StoreEntry::Kind::KeptRecording;
+        if (file == files.key) return StoreEntry::Kind::RecordingKey;
+    }
+    return std::nullopt;
+}
+
+StoreEntry::Kind StoreDirectory::classify(const std::string& name) const {
+    // 종류를 링크를 따르지 않고 먼저 본다. 이름이 해시 형식인 정규 파일만 열어 내용을 확인한다.
+    struct stat st{};
+    if (fstatat(directory_, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) < 0) return StoreEntry::Kind::Unreadable;
+    if (const auto kind = protected_kind(identity_of(st))) return *kind;
+    if (S_ISLNK(st.st_mode)) return StoreEntry::Kind::Link;
+    if (S_ISDIR(st.st_mode)) return StoreEntry::Kind::Directory;
+    if (!S_ISREG(st.st_mode)) return StoreEntry::Kind::Special;
+    if (!is_digest(name)) return StoreEntry::Kind::Name;
+    Descriptor in(openat(directory_, name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+    const auto bytes = regular_bytes(in.fd, st);
+    if (!bytes) return StoreEntry::Kind::Unreadable;
+    if (const auto kind = protected_kind(identity_of(st))) return *kind;
+    return source_digest(*bytes) == name ? StoreEntry::Kind::Source : StoreEntry::Kind::Content;
+}
+
+std::vector<StoreEntry> StoreDirectory::entries() const {
+    // 열어 둔 디스크립터의 사본으로 읽는다(closedir이 사본을 닫는다). 경로를 다시 풀지 않는다.
+    const int copy = fcntl(directory_, F_DUPFD_CLOEXEC, 0);
+    DIR* listing = copy < 0 ? nullptr : fdopendir(copy);
+    if (!listing) {
+        if (copy >= 0) close(copy);
+        throw RecordError("cannot read the source store directory");
+    }
+    rewinddir(listing);
+    std::vector<std::string> names;
+    for (;;) {
+        errno = 0;
+        const dirent* item = readdir(listing);
+        if (!item) break;
+        const std::string_view name = item->d_name;
+        if (name != "." && name != "..") names.emplace_back(name);
+    }
+    const bool failed = errno != 0;
+    closedir(listing);
+    if (failed) throw RecordError("cannot read the source store directory");
+    std::ranges::sort(names);
+    std::vector<StoreEntry> result;
+    for (auto& name : names) {
+        const auto kind = classify(name);
+        result.push_back({std::move(name), kind});
+    }
+    return result;
+}
+
+bool StoreDirectory::has_source(const std::string& digest) const {
+    if (!is_digest(digest)) return false;
+    const auto bytes = regular_file_at(directory_, digest);
+    return bytes && source_digest(*bytes) == digest;
+}
+
+namespace {
+
+int rename_exclusive(int dir, const char* name, const char* temp) {
+#if defined(__APPLE__) && defined(RENAME_EXCL)
+    return renameatx_np(dir, name, dir, temp, RENAME_EXCL);
+#elif defined(__linux__) && defined(RENAME_NOREPLACE)
+    return renameat2(dir, name, dir, temp, RENAME_NOREPLACE);
+#else
+    (void)dir;
+    (void)name;
+    (void)temp;
+    errno = ENOTSUP;
+    return -1;
+#endif
+}
+
+} // namespace
+
+StoreDirectory::Removal StoreDirectory::remove(const std::string& name, std::string& isolated) const {
+    // 목적지가 없는 경우에만 옮긴다. 충돌하면 새 무작위 이름으로 다시 시도한다.
+    constexpr int max_attempts = 8;
+    std::string temp;
+    for (int attempt = 1; attempt <= max_attempts; ++attempt) {
+        std::array<Byte, 16> noise{};
+        try {
+            random_bytes(noise.data(), noise.size());
+        } catch (const RecordError&) {
+            return Removal::Failed;
+        }
+        temp = ".salus-prune-";
+        for (const auto byte : noise) {
+            temp += "0123456789abcdef"[byte >> 4];
+            temp += "0123456789abcdef"[byte & 15];
+        }
+        if (rename_exclusive(directory_, name.c_str(), temp.c_str()) == 0) break;
+        const int error = errno;
+        if (error == ENOTSUP || error == EOPNOTSUPP || error == EINVAL || error == ENOSYS)
+            return Removal::Unsupported;
+        if (error != EEXIST || attempt == max_attempts) return Removal::Failed;
+    }
+    const auto still_at_temp = [&](const struct stat& expected) {
+        struct stat current{};
+        return fstatat(directory_, temp.c_str(), &current, AT_SYMLINK_NOFOLLOW) == 0 &&
+               identity_of(expected) == identity_of(current);
+    };
+    // 원래 이름은 검증과 삭제에 쓰지 않는다. 링크나 FIFO로 바뀌었어도 따르거나 입력을 기다리지 않는다.
+    struct stat moved{}, opened{};
+    const bool identified = fstatat(directory_, temp.c_str(), &moved, AT_SYMLINK_NOFOLLOW) == 0;
+    Descriptor in(openat(directory_, temp.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+    const auto bytes = regular_bytes(in.fd, opened);
+    if (identified && bytes && identity_of(moved) == identity_of(opened) &&
+        !protected_kind(identity_of(opened)) && source_digest(*bytes) == name &&
+        still_at_temp(opened) && unlinkat(directory_, temp.c_str(), 0) == 0) return Removal::Removed;
+
+    // 링크 자체를 되돌린다. 그 사이 원래 이름이 다시 생겼거나 링크할 수 없으면 임시 이름에 남긴다.
+    if (!identified || !still_at_temp(moved) || linkat(directory_, temp.c_str(), directory_, name.c_str(), 0) < 0 ||
+        !still_at_temp(moved) || unlinkat(directory_, temp.c_str(), 0) < 0) isolated = std::move(temp);
+    return Removal::Failed;
+}
+
 #else
 SourceStore::SourceStore(const fs::path&) { throw RecordError("recording requires macOS or Linux"); }
 SourceStore::~SourceStore() = default;
 void SourceStore::keep(std::string_view) const { throw RecordError("recording requires macOS or Linux"); }
 std::optional<std::string> stored_source(const fs::path&, const std::string&) { return std::nullopt; }
 std::optional<std::string> regular_file(const fs::path&) { return std::nullopt; }
+StoreDirectory::StoreDirectory(const fs::path&, std::vector<RecordingFiles>) { throw RecordError("recording requires macOS or Linux"); }
+StoreDirectory::~StoreDirectory() = default;
+std::vector<StoreEntry> StoreDirectory::entries() const { return {}; }
+bool StoreDirectory::has_source(const std::string&) const { return false; }
+StoreDirectory::Removal StoreDirectory::remove(const std::string&, std::string&) const { return Removal::Unsupported; }
+StoreEntry::Kind StoreDirectory::classify(const std::string&) const { return StoreEntry::Kind::Unreadable; }
 void prepare_destination(const fs::path&) { throw RecordError("recording requires macOS or Linux"); }
 void prepare_recording(const fs::path& path) { prepare_destination(path); }
 void save_recording(const fs::path& path, const Recording&) { prepare_recording(path); }
-Recording load_recording(const fs::path&) { throw RecordError("replay requires macOS or Linux"); }
+Recording load_recording(const fs::path&, RecordingFiles*) { throw RecordError("replay requires macOS or Linux"); }
 #endif
 } // namespace salus::replay
