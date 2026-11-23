@@ -876,6 +876,35 @@ async function checkNavigation(vscode, work) {
   }
 }
 
+async function checkImportedDefinitions(vscode, work) {
+  const directory = path.join(work, "정의 # 100%");
+  fs.mkdirSync(path.join(directory, "ward"), { recursive: true });
+  const origin = vscode.Uri.file(path.join(directory, "source.sal"));
+  const target = vscode.Uri.file(path.join(directory, "ward", "rate.sal"));
+  const library = "module ward.rate; /* 😀 */ export fn get() -> Dose { Dose { value: 6 } }\r\n" +
+    "export struct Dose { /* 😀 */ export value: i32; }\r\n";
+  const source = "module client; import ward.rate;\nfn main() { let d: rate::Dose = rate::get(); io::println(d.value); }\n";
+  fs.writeFileSync(origin.fsPath, source);
+  fs.writeFileSync(target.fsPath, "\ufeff" + library);
+  const main = await vscode.workspace.openTextDocument(origin);
+  await vscode.window.showTextDocument(main);
+  const query = word => vscode.commands.executeCommand("vscode.executeDefinitionProvider", origin,
+    main.positionAt(source.indexOf(word)));
+  const matches = (definitions, row, name) => definitions?.some(item => item.uri?.toString() === target.toString() &&
+    item.range.start.isEqual(new vscode.Position(row, library.split("\r\n")[row].indexOf(name))) &&
+    item.range.end.character === item.range.start.character + name.length);
+  await until("imported function definition", async () => matches(await query("get"), 0, "get"));
+  assert.ok(matches(await query("Dose"), 1, "Dose"));
+  assert.ok(matches(await query("value"), 1, "value"));
+  const doc = await vscode.workspace.openTextDocument(target);
+  const editor = await vscode.window.showTextDocument(doc);
+  assert.ok(await editor.edit(edit => edit.insert(new vscode.Position(0, 0), "/* unsaved shift */\n")));
+  await until("stale imported definition suppressed", async () => (await query("get"))?.length === 0);
+  assert.equal(fs.readFileSync(target.fsPath, "utf8"), "\ufeff" + library);
+  assert.ok(await editor.edit(edit => edit.delete(doc.lineAt(0).rangeIncludingLineBreak)));
+  await until("definition restored after undoing the target edit", async () => matches(await query("get"), 0, "get"));
+}
+
 // 래퍼 스크립트가 test 호출 인자를 JSONL로 기록한다. 입력 파일 설정이 실제로 전달되는지 확인한다.
 async function checkTests(vscode, work, compiler) {
   const file = path.join(work, "검사 모음.sal"), uri = vscode.Uri.file(file);
@@ -1174,6 +1203,7 @@ async function checkRunAndBuild(vscode, work, extension) {
   await checkTests(vscode, work, compiler);
   await checkProjectTests(vscode, work, compiler);
   await checkNavigation(vscode, work);
+  await checkImportedDefinitions(vscode, work);
   await checkEnumEditing(vscode, work);
   await checkPatternBindings(vscode, work);
   await checkLoopEditing(vscode, work);

@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
 const { once } = require("node:events");
+const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -149,7 +150,7 @@ test("stdio navigation uses the live buffer and saved transitive modules from th
   const library = (type, value) => `module ward.inner; export struct Dose { export value: ${type}; } ` +
     `export fn make() -> Dose { Dose { value: ${value} } }\n`;
   fs.writeFileSync(inner, library("i32", "4"));
-  const documentUri = "vscode-remote://ssh-remote+test/checks/sample.sal";
+  const documentUri = "vscode-remote://ssh-remote+first@Test.Host/checks/sample.sal";
   const ls = await connect(t, { documentUri, resolve: params => {
     assert.deepEqual(params, { uri: documentUri, navigation: true });
     return { executable: tool, name, workspace: dir };
@@ -161,7 +162,20 @@ test("stdio navigation uses the live buffer and saved transitive modules from th
   assert.equal((await ask("hover", 3, "sample")).contents.value, "let sample: ward.inner::Dose");
   assert.equal((await ask("hover", 4, "value")).contents.value, "value: i32");
   assert.deepEqual(await ask("definition", 4, "value"), []);
+  const outer = fs.readFileSync(path.join(parts, "outer.sal"), "utf8");
+  const make = outer.indexOf("make");
+  const targetUri = "vscode-remote://ssh-remote+first@Test.Host/src/ward/outer.sal";
+  const definition = [{ uri: targetUri, range: { start: { line: 0, character: make }, end: { line: 0, character: make + 4 } } }];
+  assert.deepEqual(await ask("definition", 3, "make"), definition);
+  const differentUser = targetUri.replace("first@", "second@");
+  const sameUser = targetUri.replace("ssh-remote+first@", "ssh-remote%2Bfirst%40");
+  const dirty = "// unsaved edit\n" + outer;
+  await ls.rpc.sendNotification("textDocument/didOpen", { textDocument: { uri: differentUser, languageId: "salus", version: 1, text: dirty } });
+  assert.deepEqual(await ask("definition", 3, "make"), definition);
+  await ls.rpc.sendNotification("textDocument/didOpen", { textDocument: { uri: sameUser, languageId: "salus", version: 1, text: dirty } });
   assert.deepEqual(await ask("definition", 3, "make"), []);
+  await ls.rpc.sendNotification("textDocument/didClose", { textDocument: { uri: sameUser } });
+  assert.deepEqual(await ask("definition", 3, "make"), definition);
   assert.deepEqual((await ls.ask("documentSymbol")).map(s => s.name), ["Dose", "work"]);
 
   fs.writeFileSync(inner, library("str", '"new"'));
@@ -188,6 +202,81 @@ test("stdio navigation uses the live buffer and saved transitive modules from th
   await ls.rpc.sendNotification("salus/configurationChanged");
   assert.equal((await ask("hover", 4, "value")).contents.value, "value: f64");
   assert.deepEqual(queried(), [manifest, manifest, manifest, manifest]);
+});
+
+test("imported definitions preserve encoded file paths and avoid stale open target buffers", async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "salus 정의 # 100% "));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const target = path.join(dir, "ward", "rate.sal"), name = path.join(dir, "live.sal");
+  fs.mkdirSync(path.dirname(target));
+  const declaration = "module ward.rate; /* 😀 */ export fn get() -> Dose { Dose { value: 4, secret: 3 } }";
+  const fields = "export struct Dose { /* 😀 */ export value: i32; secret: i32; }";
+  const content = "\ufeff" + declaration + "\r\n" + fields + "\r\n";
+  fs.writeFileSync(target, content);
+  const targetUri = pathToFileURL(target).href;
+  const openedUri = targetUri.replace(/rate\.sal$/, "%72ate.sal");
+  const documentUri = pathToFileURL(name).href;
+  const ls = await connect(t, { documentUri });
+  const lines = ["module live; import ward.rate;", "fn work(x: rate::Dose) {", "  let a = rate::get();",
+    "  let v = a.value;", "}", "fn private_field(x: rate::Dose) { let q = x.secret; }"];
+  await ls.open(lines.join("\n"));
+  const ask = (method, line, word, more = {}) => ls.ask(method, { position: position(lines, line, word), ...more });
+  const location = (uri, line, start, length) => [{ uri, range: { start: { line, character: start },
+    end: { line, character: start + length } } }];
+  assert.deepEqual(await ask("definition", 1, "Dose"), location(targetUri, 1, fields.indexOf("Dose"), 4));
+  assert.deepEqual(await ask("definition", 2, "get"), location(targetUri, 0, declaration.indexOf("get"), 3));
+  assert.deepEqual(await ask("definition", 3, "value"), location(targetUri, 1, fields.indexOf("value"), 5));
+  assert.deepEqual(await ask("definition", 5, "secret"), []);
+  assert.deepEqual(await ask("references", 2, "get", { context: { includeDeclaration: true } }), []);
+  assert.deepEqual((await ls.ask("documentSymbol")).map(s => s.name), ["work", "private_field"]);
+  await ls.rpc.sendNotification("textDocument/didOpen", {
+    textDocument: { uri: openedUri, languageId: "salus", version: 1, text: content } });
+  assert.deepEqual(await ask("definition", 2, "get"), location(openedUri, 0, declaration.indexOf("get") + 1, 3));
+  const changed = content.replace("\ufeff", "\ufeff/* 한 줄 이동 */\r\n");
+  await ls.rpc.sendNotification("textDocument/didChange", {
+    textDocument: { uri: openedUri, version: 2 }, contentChanges: [{ text: changed }] });
+  assert.deepEqual(await ask("definition", 2, "get"), []);
+  assert.equal((await ask("hover", 2, "get")).contents.value, "rate::get -> ward.rate::Dose");
+  fs.writeFileSync(target, changed);
+  assert.deepEqual(await ask("definition", 2, "get"), location(openedUri, 1, declaration.indexOf("get"), 3));
+
+  // Windows and some macOS filesystems can open the same file under a different case.
+  await ls.rpc.sendNotification("textDocument/didClose", { textDocument: { uri: openedUri } });
+  const upper = path.join(path.dirname(target), "RATE.sal");
+  let aliasesTarget = false;
+  try { fs.writeFileSync(upper, "module unrelated;\n", { flag: "wx" }); }
+  catch (error) { if (error.code !== "EEXIST") throw error; aliasesTarget = true; }
+  await ls.rpc.sendNotification("textDocument/didOpen", {
+    textDocument: { uri: pathToFileURL(upper).href, languageId: "salus", version: 1, text: "module unsaved;" } });
+  assert.deepEqual(await ask("definition", 2, "get"), aliasesTarget ? [] : location(targetUri, 1, declaration.indexOf("get"), 3));
+});
+
+test("definition paths from a tool must name a directly imported source below the module root", { skip: process.platform === "win32" }, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "salus malformed navigation "));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const tool = path.join(dir, "compiler"), payload = path.join(dir, "response.json");
+  const quote = s => "'" + s.replaceAll("'", "'\\''") + "'";
+  fs.writeFileSync(tool, `#!/bin/sh\ncat ${quote(payload)}\n`, { mode: 0o755 });
+  const ls = await connect(t, { documentUri: pathToFileURL(path.join(dir, "live.sal")).href, resolve: () => tool });
+  const line = "module live; import ward.rate; fn local() { rate::get(); }";
+  const start = line.indexOf("get"), range = { start: { line: 0, character: start }, end: { line: 0, character: start + 3 } };
+  const definition = "module ward.rate; export fn get() {}\n";
+  const target = path.join(dir, "ward", "rate.sal"), column = definition.indexOf("get");
+  const definitionRange = { start: { line: 0, character: column }, end: { line: 0, character: column + 3 } };
+  fs.mkdirSync(path.dirname(target));
+  fs.writeFileSync(target, definition);
+  const sha256 = createHash("sha256").update(definition).digest("hex");
+  const reply = (path, targetRange = definitionRange) => fs.writeFileSync(payload, JSON.stringify({ version: 1, symbols: [],
+    occurrences: [{ range, definition: { source: 1, range: targetRange } }], definitionSources: { 1: { path, sha256 } } }));
+  await ls.open(line);
+  reply("ward/rate.sal");
+  assert.deepEqual(await ls.ask("definition", { position: range.start }), [{ uri: pathToFileURL(target).href, range: definitionRange }]);
+  for (const path of ["../rate.sal", "/ward/rate.sal", "ward/%2e%2e/rate.sal", "ward/other.sal", "https://outside/rate.sal"]) {
+    reply(path);
+    assert.deepEqual(await ls.ask("definition", { position: range.start }), [], path);
+  }
+  reply("ward/rate.sal", { start: { line: -1, character: 0 }, end: { line: -1, character: 3 } });
+  assert.deepEqual(await ls.ask("definition", { position: range.start }), []);
 });
 
 test("named LSP inspection retries only the old compiler's exact argument refusal", { skip: process.platform === "win32" }, async t => {

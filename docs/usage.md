@@ -306,7 +306,9 @@ VS Code에서 `examples/prototype.sal`을 열고 `main`이 호출하는 `total` 
 
 실행 진입점 없이 함수만 담은 모듈은 `salus check --library 모듈.sal`로 검사한다. 편집기에서는 해당 작업 폴더의 `salus.lint.requireMain`을 `false`로 설정하면 같은 검사를 적용한다. `salus inspect FILE` 또는 `salus inspect --stdin [NAME]`은 편집기가 사용하는 선언, 타입과 참조 위치를 버전 1 JSON으로 출력한다. 구문 오류가 있어도 경계를 찾을 수 있는 다음 선언부터 탐색을 이어 간다. 코드의 유효성 판정에는 `check`를 사용한다.
 
-`inspect FILE`은 그 파일의 디렉터리에서 로컬 모듈을 찾는다. `FILE`에 `.salproj`를 주면 지정한 시작 소스를 본다. 디렉터리를 포함한 `--stdin NAME`은 현재 버퍼를 읽으면서 `NAME`의 디렉터리에서 가져온 모듈을 찾는다. `inspect --project FILE.salproj --stdin NAME`처럼 `--project`를 앞에 두면 그 프로젝트 시작 소스의 디렉터리에서 찾는다. 이름이 없거나 디렉터리를 담지 않은 표준 입력은 기본으로 현재 버퍼만 본다. 가져온 모듈은 저장된 정규 파일에서 읽고, 연결할 수 없으면 현재 버퍼에서 얻을 수 있는 결과를 반환한다. JSON의 심볼과 범위는 검사한 파일이나 버퍼에 한정된다.
+`inspect FILE`은 그 파일의 디렉터리에서 로컬 모듈을 찾는다. `FILE`에 `.salproj`를 주면 지정한 시작 소스를 본다. 디렉터리를 포함한 `--stdin NAME`은 현재 버퍼를 읽으면서 `NAME`의 디렉터리에서 가져온 모듈을 찾는다. `inspect --project FILE.salproj --stdin NAME`처럼 `--project`를 앞에 두면 그 프로젝트 시작 소스의 디렉터리에서 찾는다. 이름이 없거나 디렉터리를 담지 않은 표준 입력은 기본으로 현재 버퍼만 본다. 가져온 모듈은 저장된 정규 파일에서 읽고, 연결할 수 없으면 현재 버퍼에서 얻을 수 있는 결과를 반환한다.
+
+버전 1 JSON의 `symbols`와 `occurrences`에 있는 기본 범위는 검사한 파일이나 버퍼의 범위다. 직접 가져온 모듈에서 정의를 찾을 수 있는 사용 위치에는 `definition`을 더한다. 대상은 공개 함수 호출, 공개 명목 타입의 표기, 구조체 리터럴의 타입 이름과 접근 가능한 구조체 필드다. 열거형 변형 경로는 이 범위 밖이다. `definition.source`는 `definitionSources`의 항목을 고르고, `definition.range`는 그 항목의 파일에서 이름의 UTF-16 범위를 가리킨다. `definitionSources`의 `path`는 모듈 뿌리 기준의 상대 경로다. `sha256`과 범위는 선두 UTF-8 BOM을 제외하고 줄바꿈을 LF로 통일한 저장본을 기준으로 한다. 언어 서버는 같은 방식으로 열린 대상 버퍼의 해시를 대조하고, 버퍼가 선두 BOM을 문자로 보관하면 첫 줄 정의 범위의 열에 한 칸을 더한다.
 
 ## 소스 서식 지정하기
 

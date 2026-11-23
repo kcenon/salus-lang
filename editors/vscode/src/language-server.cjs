@@ -1,10 +1,11 @@
 'use strict';
 const { createConnection, CancellationTokenSource, TextDocuments, TextDocumentSyncKind } = require('vscode-languageserver/node');
 const { TextDocument } = require('vscode-languageserver-textdocument');
-const { access } = require('node:fs/promises');
+const { createHash } = require('node:crypto');
+const { access, stat } = require('node:fs/promises');
 const { constants } = require('node:fs');
 const path = require('node:path');
-const { fileURLToPath } = require('node:url');
+const { fileURLToPath, pathToFileURL } = require('node:url');
 const { inspectSource } = require('./inspect.cjs');
 const { formatEdits } = require('./formatting.cjs');
 const { fileStamp, findProject, localImports } = require('./lint.cjs');
@@ -20,7 +21,7 @@ let hierarchical = false;
 let reportedFailure = false;
 let reportedFormatFailure = false;
 
-const isInt = (n) => Number.isInteger(n) && n >= 0;
+const isInt = (n) => Number.isSafeInteger(n) && n >= 0;
 const isPos = (p) => !!p && isInt(p.line) && isInt(p.character);
 const cmp = (a, b) => a.line - b.line || a.character - b.character;
 const isRange = (r) => !!r && isPos(r.start) && isPos(r.end) && cmp(r.start, r.end) <= 0;
@@ -86,7 +87,7 @@ function compile(doc) {
   if (same && !(hit.refresh && hit.settled)) return hit;
   if (hit && !same) invalidate(doc.uri);
   const source = doc.getText();
-  const imports = localImports(source.replace(/\r\n?/g, '\n')).length > 0;
+  const imports = localImports(source.replace(/\r\n?/g, '\n'));
   const controller = new AbortController();
   const entry = { version: doc.version, controller, stamp: same ? hit.stamp : controller };
   const lookup = new CancellationTokenSource();
@@ -94,9 +95,9 @@ function compile(doc) {
     controller.signal.addEventListener('abort', () => { lookup.cancel(); resolve(null); }, { once: true });
   });
   const inspecting = (async () => {
-    const { executable, name, workspace } = await compilerContext(doc.uri, lookup.token, imports);
+    const { executable, name, workspace } = await compilerContext(doc.uri, lookup.token, imports.length > 0);
     if (controller.signal.aborted) throw new Error('aborted');
-    if (!imports || typeof name !== 'string' || !path.isAbsolute(name))
+    if (!imports.length || typeof name !== 'string' || !path.isAbsolute(name))
       return inspectSource(executable, source, controller.signal);
     entry.refresh = true;
     const tool = await toolCache(executable, controller.signal);
@@ -105,6 +106,8 @@ function compile(doc) {
     const top = typeof workspace === 'string' && path.isAbsolute(workspace) ? workspace : undefined;
     const project = await findProject(executable, name, top, controller.signal, tool.projects);
     if (controller.signal.aborted) throw new Error('aborted');
+    entry.definitionContext = { name, root: project?.root || path.dirname(name),
+      paths: new Set(imports.map(part => part.name.replaceAll('.', '/') + '.sal')) };
     return inspectSource(executable, source, controller.signal, { name, manifest: project?.manifest,
       onLegacy: () => { tool.legacy = true; } });
   })().finally(() => lookup.dispose());
@@ -135,7 +138,7 @@ async function analyze(uri, token) {
   });
   const current = documents.get(uri);
   if (!data || token.isCancellationRequested || cache.get(uri)?.stamp !== entry.stamp || current?.version !== entry.version) return null;
-  return data;
+  return { data, entry };
 }
 
 const sym = (data, id) => {
@@ -145,7 +148,7 @@ const sym = (data, id) => {
 
 connection.onRequest('salus/missingModule', safe(async ({ uri, version }, token) => {
   if (documents.get(uri)?.version !== version) return null;
-  const data = await analyze(uri, token);
+  const data = (await analyze(uri, token))?.data;
   return documents.get(uri)?.version === version && isPos(data?.missingModule) ? data.missingModule : null;
 }, null));
 const at = (data, pos) => data.occurrences.filter((o) => o && isRange(o.range)
@@ -153,14 +156,94 @@ const at = (data, pos) => data.occurrences.filter((o) => o && isRange(o.range)
 const targets = (data, pos) => [...new Set(at(data, pos).map((o) => o.symbol).filter((id) => sym(data, id)))];
 const unique = (locations) => {
   const seen = new Set();
-  return locations.filter(({range}) => {
-    const location = key(range);
+  return locations.filter(({uri, range}) => {
+    const location = `${uri}:${key(range)}`;
     if (seen.has(location)) return false;
     seen.add(location);
     return true;
   })
     .sort((a, b) => cmp(a.range.start, b.range.start));
 };
+
+function documentAddress(uri) {
+  try {
+    if (uri.startsWith('file:')) {
+      const url = new URL(uri);
+      if (url.username || url.password || url.search || url.hash) return undefined;
+      const file = localPath(uri);
+      return file && !file.includes('\0') ? { file: path.normalize(file) } : undefined;
+    }
+    // vscode-remote의 권한은 SSH 사용자 이름과 호스트를 포함할 수 있는 불투명한 식별자다.
+    const remote = /^vscode-remote:\/\/([^/?#]+)(\/[^?#]*)$/.exec(uri);
+    if (!remote || /%2f/i.test(remote[2]) || /[\u0000-\u0020\u007f]/.test(uri)) return undefined;
+    const authority = decodeURIComponent(remote[1]), displayPath = decodeURIComponent(remote[2]);
+    if (/[\u0000-\u001f\u007f/?#\\]/.test(authority) || displayPath.includes('\0')) return undefined;
+    return { authority, encodedAuthority: remote[1], displayPath };
+  } catch { /* 해석할 수 없는 URI는 정의의 대상으로 쓰지 않는다. */ }
+}
+
+function definitionUri(origin, name, target) {
+  const address = documentAddress(origin);
+  if (!address) return undefined;
+  if (address.file) return pathToFileURL(target).href;
+  // URI의 원격 권한과 편집기 쪽 경로를 유지한 채 확장 호스트 경로의 상대 이동만 옮긴다.
+  const relative = path.relative(path.dirname(name), target);
+  if (path.isAbsolute(relative)) return undefined;
+  const displayPath = path.posix.resolve(path.posix.dirname(address.displayPath), ...relative.split(path.sep));
+  return 'vscode-remote://' + address.encodedAuthority + displayPath.split('/').map(encodeURIComponent).join('/');
+}
+
+async function fileIdentity(file) {
+  try {
+    const entry = await stat(file, { bigint: true });
+    if (entry.isFile()) return `${entry.dev}:${entry.ino}`;
+  } catch { /* 읽을 수 있는 편집기 파일만 비교한다. */ }
+}
+
+async function openDefinitionDocument(uri) {
+  const open = documents.get(uri);
+  if (open) return open;
+  const target = documentAddress(uri);
+  if (!target) return undefined;
+  const caseAliases = [];
+  for (const doc of documents.all()) {
+    const current = documentAddress(doc.uri);
+    if (!current) continue;
+    if (!target.file && current.authority === target.authority && current.displayPath === target.displayPath) return doc;
+    if (!target.file || !current.file) continue;
+    if (current.file === target.file) return doc;
+    if (current.file.toLowerCase() === target.file.toLowerCase()) caseAliases.push({ doc, file: current.file });
+  }
+  // 대소문자만 다른 경로는 파일 시스템에서 같은 파일일 때만 같은 열린 버퍼로 본다.
+  if (caseAliases.length) {
+    const identity = await fileIdentity(target.file);
+    for (const { doc, file } of caseAliases) if (identity && await fileIdentity(file) === identity) return documents.get(doc.uri);
+  }
+}
+
+async function externalDefinition(data, context, origin, occurrence) {
+  const link = occurrence.definition;
+  if (!context || !Number.isSafeInteger(link?.source) || link.source <= 0 || !isRange(link.range) ||
+      link.range.start.line !== link.range.end.line || cmp(link.range.start, link.range.end) >= 0) return undefined;
+  const source = data.definitionSources?.[link.source];
+  if (!source || typeof source.path !== 'string' || typeof source.sha256 !== 'string' ||
+      !/^(?:[A-Za-z_][A-Za-z_0-9]*\/)*[A-Za-z_][A-Za-z_0-9]*\.sal$/.test(source.path) ||
+      !context.paths.has(source.path) || !/^[a-f0-9]{64}$/.test(source.sha256)) return undefined;
+  const uri = definitionUri(origin, context.name, path.join(context.root, source.path));
+  if (!uri) return undefined;
+  const open = await openDefinitionDocument(uri);
+  if (!open) return { uri, range: link.range };
+  // 가져온 모듈은 저장된 바이트로 검사한다. 탭이 다른 내용을 보여 줄 때에는 그 범위로 이동하지 않는다.
+  const buffer = open.getText();
+  const bom = buffer.startsWith('\uFEFF');
+  const normalized = (bom ? buffer.slice(1) : buffer).replace(/\r\n?/g, '\n');
+  if (createHash('sha256').update(normalized).digest('hex') !== source.sha256) return undefined;
+  const { start, end } = link.range;
+  const shift = bom && start.line === 0 ? 1 : 0;
+  if (end.character > (normalized.split('\n')[end.line]?.length ?? -1)) return undefined;
+  return { uri: open.uri, range: { start: { line: start.line, character: start.character + shift },
+    end: { line: end.line, character: end.character + shift } } };
+}
 
 connection.onInitialize(({ initializationOptions, capabilities }) => {
   options = initializationOptions && typeof initializationOptions === 'object' ? initializationOptions : {};
@@ -209,7 +292,7 @@ connection.onDocumentFormatting(safe(async ({ textDocument, options }, token) =>
 }, []));
 
 connection.onHover(safe(async ({ textDocument, position }, token) => {
-  const data = isPos(position) && await analyze(textDocument && textDocument.uri, token);
+  const data = isPos(position) && (await analyze(textDocument && textDocument.uri, token))?.data;
   if (!data) return null;
   const rank = (o) => ((sym(data, o.symbol) || {}).kind === 8 ? 1 : 0); // 로컬 우선, 필드는 나중
   for (const o of at(data, position).sort((a, b) => rank(a) - rank(b))) {
@@ -220,14 +303,19 @@ connection.onHover(safe(async ({ textDocument, position }, token) => {
 }, null));
 
 connection.onDefinition(safe(async ({ textDocument, position }, token) => {
-  const data = isPos(position) && await analyze(textDocument && textDocument.uri, token);
-  if (!data) return null;
+  const result = isPos(position) && await analyze(textDocument && textDocument.uri, token);
+  if (!result) return null;
+  const { data, entry } = result;
   const uri = textDocument.uri;
-  return unique(targets(data, position).map((id) => ({ uri, range: sym(data, id).selectionRange })));
+  const local = targets(data, position).map((id) => ({ uri, range: sym(data, id).selectionRange }));
+  const external = await Promise.all(at(data, position).map(o => externalDefinition(data, entry.definitionContext, uri, o)));
+  if (token.isCancellationRequested || cache.get(uri)?.stamp !== entry.stamp || documents.get(uri)?.version !== entry.version)
+    return null;
+  return unique([...local, ...external.filter(Boolean)]);
 }, null));
 
 connection.onReferences(safe(async ({ textDocument, position, context }, token) => {
-  const data = isPos(position) && await analyze(textDocument && textDocument.uri, token);
+  const data = isPos(position) && (await analyze(textDocument && textDocument.uri, token))?.data;
   if (!data) return [];
   const ids = new Set(targets(data, position));
   const withDecl = !!context && context.includeDeclaration === true;
@@ -238,7 +326,7 @@ connection.onReferences(safe(async ({ textDocument, position, context }, token) 
 }, []));
 
 connection.onDocumentSymbol(safe(async ({ textDocument }, token) => {
-  const data = await analyze(textDocument && textDocument.uri, token);
+  const data = (await analyze(textDocument && textDocument.uri, token))?.data;
   if (!data) return [];
   const nodes = new Map();
   data.symbols.forEach((s, id) => {

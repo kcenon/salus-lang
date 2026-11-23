@@ -4,6 +4,8 @@
 #include "editor_text.hpp"
 #include "modules.hpp"
 #include "recording.hpp"
+#include "replay_fingerprint.hpp"
+#include "scalar_io.hpp"
 
 #include <ostream>
 
@@ -25,6 +27,7 @@ struct Occurrence {
     int symbol; // 소스 정의가 없는 타입 지정 토큰(예: 내장 항목)이면 -1이다.
     bool declaration;
     std::string detail;
+    std::optional<Span> definition;
 };
 
 std::optional<std::string> module_source(const std::string& path) {
@@ -38,7 +41,7 @@ std::optional<std::string> module_source(const std::string& path) {
 }
 
 Span token(Position p, std::size_t length) {
-    return {p, {p.line, p.column + static_cast<int>(length)}}; // Salus 식별자는 ASCII다.
+    return {p, {p.line, p.column + static_cast<int>(length), p.file}}; // Salus 식별자는 ASCII다.
 }
 
 std::string signature(const Function& fn) {
@@ -94,7 +97,10 @@ public:
         std::map<std::string, const detail::StructInfo*> imported_types;
         if (!program.modules.empty()) {
             std::map<std::uint32_t, std::string> qualifiers;
-            for (const auto& [name, file] : program.modules.front().imports) qualifiers.emplace(file, name);
+            for (const auto& [name, file] : program.modules.front().imports) {
+                qualifiers.emplace(file, name);
+                direct_.insert(file);
+            }
             for (const auto& [_, info] : analysis_.structures) {
                 if (!info.decl || !info.decl->exported) continue;
                 const auto qualifier = qualifiers.find(info.decl->pos.file);
@@ -107,7 +113,7 @@ public:
             else {
                 const auto& info = *found->second;
                 use(type.pos, info.decl->name, -1, (info.decl->variants ? "enum " : "struct ") +
-                    info.module + "::" + info.decl->name);
+                    info.module + "::" + info.decl->name, token(info.decl->pos, info.decl->name.size()));
             }
         }
         for (const Function& fn : program.functions) if (fn.pos.file == 0) body(fn);
@@ -124,9 +130,14 @@ private:
         const auto found = syntax_.names.find(key);
         return found == syntax_.names.end() ? key : found->second;
     }
-    const detail::Type* resolved(const Expr& e) const {
+    const detail::ExprInfo* checked(const Expr& e) const {
         const auto it = analysis_.exprs.find(&e);
-        return it == analysis_.exprs.end() ? nullptr : &it->second.type;
+        return it == analysis_.exprs.end() ? nullptr : &it->second;
+    }
+    std::optional<Span> foreign_field(const Structure& structure, std::size_t index) const {
+        if (!direct_.contains(structure.pos.file) || index >= structure.fields.size()) return std::nullopt;
+        const Parameter& member = structure.fields[index];
+        return member.exported ? std::optional{token(member.pos, member.name.size())} : std::nullopt;
     }
 
     int add(const std::string& name, std::string description, SymbolKind kind, Position key, int parent = -1) {
@@ -135,12 +146,12 @@ private:
         const int id = static_cast<int>(symbols.size());
         symbols.push_back({name, std::move(description), kind, selection,
                            extent == syntax_.declarations.end() ? selection : extent->second, parent, false, {}});
-        occurrences.push_back({selection, id, true, {}});
+        occurrences.push_back({selection, id, true, {}, {}});
         return id;
     }
-    void use(Position p, const std::string& name, int id, std::string description = {}) {
-        if (id >= 0 || !description.empty())
-            occurrences.push_back({token(p, name.size()), id, false, std::move(description)});
+    void use(Position p, const std::string& name, int id, std::string description = {}, std::optional<Span> definition = {}) {
+        if (id >= 0 || !description.empty() || definition)
+            occurrences.push_back({token(p, name.size()), id, false, std::move(description), definition});
     }
     void add_function(const Function& fn, int parent) {
         const int id = add(fn.name, signature(fn), parent < 0 ? FunctionSymbol : Method, fn.pos, parent);
@@ -250,7 +261,8 @@ private:
             return;
         }
         for (const Expr& arg : e.args) expression(arg, scope, parent);
-        const detail::Type* type = resolved(e);
+        const detail::ExprInfo* info = checked(e);
+        const detail::Type* type = info ? &info->type : nullptr;
         if ((e.kind == K::Name || e.kind == K::Call || e.kind == K::Construct) && variants_.contains(e.text)) {
             use_variant(e.text, e.pos, name_pos(e.pos));
             for (const FieldName& f : e.fields) use(f.pos, f.name, field(e.text, f.name));
@@ -258,20 +270,34 @@ private:
             if (const int* id = scope.find(e.text))
                 use(e.pos, e.text, *id, e.text == "self" && type ? "self: " + detail::type_spelling(*type) : "");
         } else if (e.kind == K::Construct) {
-            if (type && type->kind == detail::Kind::Struct && type->structure->decl->pos.file != 0)
-                use(name_pos(e.pos), last_name(e.text), -1, detail::type_spelling(*type));
-            else use(e.pos, e.text, lookup(structures_, e.text));
-            for (const FieldName& f : e.fields) use(f.pos, f.name, field(e.text, f.name));
+            if (type && type->kind == detail::Kind::Struct && type->structure->decl->pos.file != 0) {
+                const Structure& decl = *type->structure->decl;
+                const bool imported_struct = !info->variant && decl.exported && direct_.contains(decl.pos.file);
+                use(name_pos(e.pos), last_name(e.text), -1, detail::type_spelling(*type),
+                    imported_struct ? std::optional{token(decl.pos, decl.name.size())} : std::nullopt);
+                if (imported_struct) for (std::size_t i = 0; i < e.fields.size(); ++i) {
+                    const auto& f = e.fields[i];
+                    use(f.pos, f.name, -1, {}, foreign_field(decl, info->field_indices.at(i)));
+                }
+            } else {
+                use(e.pos, e.text, lookup(structures_, e.text));
+                for (const FieldName& f : e.fields) use(f.pos, f.name, field(e.text, f.name));
+            }
         } else if (e.kind == K::Field) {
-            const auto* receiver = resolved(e.args.front());
-            if (receiver && receiver->kind == detail::Kind::Struct) {
-                if (receiver->structure->decl->pos.file == 0)
-                    use(e.pos, e.text, field(receiver->structure->decl->name, e.text));
-                else if (type) use(e.pos, e.text, -1, e.text + ": " + detail::type_spelling(*type));
+            const auto* receiver = checked(e.args.front());
+            if (receiver && receiver->type.kind == detail::Kind::Struct) {
+                const Structure& decl = *receiver->type.structure->decl;
+                if (decl.pos.file == 0) use(e.pos, e.text, field(decl.name, e.text));
+                else if (type) use(e.pos, e.text, -1, e.text + ": " + detail::type_spelling(*type),
+                                   foreign_field(decl, info->field_index));
             }
         } else if (e.kind == K::Call || e.kind == K::Method) {
             const int target = e.kind == K::Call ? lookup(functions_, e.text) : -1;
-            use(name_pos(e.pos), last_name(e.text), target, target < 0 && type ? e.text + " -> " + detail::type_spelling(*type) : "");
+            std::optional<Span> definition;
+            if (info && info->callee && info->callee->exported && direct_.contains(info->callee->pos.file))
+                definition = token(info->callee->pos, info->callee->name.size());
+            use(name_pos(e.pos), last_name(e.text), target,
+                target < 0 && type ? e.text + " -> " + detail::type_spelling(*type) : "", definition);
         } else if (type && (e.kind == K::Number || e.kind == K::Boolean)) {
             use(e.pos, e.text, -1, detail::type_spelling(*type));
         }
@@ -280,8 +306,44 @@ private:
     const Syntax& syntax_;
     const detail::Analysis& analysis_;
     Names functions_, structures_, variants_;
+    std::set<std::uint32_t> direct_;
     std::map<std::string, Names> fields_;
     std::map<const Function*, int> function_ids_;
+};
+
+std::string json_position(Position p) {
+    return "{\"line\":" + std::to_string(p.line - 1) + ",\"character\":" + std::to_string(p.column - 1) + "}";
+}
+
+struct DefinitionSource {
+    std::map<Position, Position> positions;
+    std::string digest;
+
+    void locate(std::string_view saved, std::uint32_t file) {
+        if (!valid_utf8(saved)) return;
+        if (saved.starts_with("\xEF\xBB\xBF")) saved.remove_prefix(3);
+        Position parsed{1, 1, file}, view;
+        auto next = positions.begin();
+        const auto record = [&] {
+            if (next != positions.end() && next->first == parsed) (next++)->second = view;
+        };
+        std::string normalized;
+        normalized.reserve(saved.size());
+        for (std::size_t i = 0; i < saved.size(); ++i) {
+            const auto byte = static_cast<unsigned char>(saved[i]);
+            const bool crlf = byte == '\r' && i + 1 < saved.size() && saved[i + 1] == '\n';
+            if (!crlf) normalized += byte == '\r' ? '\n' : saved[i];
+            if ((byte & 0xC0) == 0x80) continue;
+            record();
+            // 컴파일러는 LF만 줄바꿈으로 세고, 편집기는 단독 CR도 줄바꿈으로 센다.
+            if (byte == '\n') { ++parsed.line; parsed.column = 1; }
+            else ++parsed.column;
+            if (byte == '\n' || (byte == '\r' && !crlf)) { ++view.line; view.column = 1; }
+            else if (!crlf) view.column += byte >= 0xF0 ? 2 : 1;
+        }
+        record();
+        if (next == positions.end()) digest = replay::source_digest(normalized);
+    }
 };
 
 } // namespace
@@ -302,9 +364,9 @@ void inspect(std::string_view source, std::ostream& output, const std::optional<
     Syntax syntax;
     Program program = parse_document(source, syntax);
     const auto local_functions = program.functions.size(), local_structures = program.structures.size();
+    std::vector<modules::File> files(1);
     if (module_root && modules::first_local_import(program)) {
         // 방문이 모두 끝난 뒤에만 로더가 선언을 합친다. 실패하면 편집 버퍼의 부분 구문을 그대로 검사한다.
-        std::vector<modules::File> files(1);
         try { modules::link(program, module_root, files, module_source); }
         catch (const Diagnostic&) { /* 편집 중 없거나 깨진 의존성이 있을 수 있다. */ }
     }
@@ -318,11 +380,19 @@ void inspect(std::string_view source, std::ostream& output, const std::optional<
         detail::analyze_document(program, analysis);
     }
     const Index index(program, syntax, analysis);
+    std::map<std::uint32_t, DefinitionSource> definitions;
+    for (const Occurrence& o : index.occurrences) if (o.definition) {
+        auto& locations = definitions[o.definition->start.file].positions;
+        locations.try_emplace(o.definition->start);
+        locations.try_emplace(o.definition->end);
+    }
+    for (auto& [file, def] : definitions) def.locate(files.at(file).text, file);
+    std::erase_if(definitions, [](const auto& item) { return item.second.digest.empty(); });
     const editor::EditorColumns columns(source);
     const bool bom = source.starts_with("\xEF\xBB\xBF");
     auto position = [&](Position p) {
-        const int offset = columns.get(p) - 1 + (bom && p.line == 1 ? 1 : 0);
-        return "{\"line\":" + std::to_string(p.line - 1) + ",\"character\":" + std::to_string(offset) + "}";
+        p.column = columns.get(p) + (bom && p.line == 1 ? 1 : 0);
+        return json_position(p);
     };
     auto range = [&](Span span) {
         return "{\"start\":" + position(span.start) + ",\"end\":" + position(span.end) + "}";
@@ -346,6 +416,8 @@ void inspect(std::string_view source, std::ostream& output, const std::optional<
     output << "],\"occurrences\":[";
     first = true;
     for (const Occurrence& o : index.occurrences) {
+        const auto found = o.definition ? definitions.find(o.definition->start.file) : definitions.end();
+        if (o.symbol < 0 && o.detail.empty() && found == definitions.end()) continue;
         if (!first) output << ',';
         first = false;
         output << "{\"range\":" << range(o.range);
@@ -356,10 +428,29 @@ void inspect(std::string_view source, std::ostream& output, const std::optional<
             editor::json_string(text, o.detail);
             output << ",\"detail\":" << text;
         }
+        if (found != definitions.end()) {
+            const auto& positions = found->second.positions;
+            output << ",\"definition\":{\"source\":" << found->first << ",\"range\":{\"start\":"
+                   << json_position(positions.at(o.definition->start)) << ",\"end\":"
+                   << json_position(positions.at(o.definition->end)) << "}}";
+        }
         output << '}';
     }
     output << ']';
     if (syntax.missing_module) output << ",\"missingModule\":" << position(*syntax.missing_module);
+    if (!definitions.empty()) {
+        output << ",\"definitionSources\":{";
+        first = true;
+        for (const auto& [file, def] : definitions) {
+            std::string relative = files.at(file).module;
+            std::replace(relative.begin(), relative.end(), '.', '/');
+            if (!first) output << ',';
+            first = false;
+            output << '"' << file << "\":{\"path\":" << editor::json_quoted(relative + ".sal")
+                   << ",\"sha256\":" << editor::json_quoted(def.digest) << '}';
+        }
+        output << '}';
+    }
     output << "}\n";
 }
 

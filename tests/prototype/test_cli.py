@@ -2358,6 +2358,53 @@ async fn later() { time::sleep_until(3).await; assert(true); }''')
             os.mkfifo(library)
             self.assertEqual(indexed("--stdin", self.source, stdin=source), anonymous)
 
+    def test_inspect_foreign_definitions_use_exact_utf16_identifier_ranges(self):
+        library = self.source.parent / "ward" / "rate.sal"
+        library.parent.mkdir()
+        saved = ["module ward.rate; /* 😀 */ export fn get() -> Dose { Dose { value: 1, secret: 2 } }",
+                 "export struct Dose { /* 😀 */ export value: i32; secret: i32; }",
+                 "export enum Mode { Ready }", "export struct Open { export value: i32; }",
+                 "fn hidden() {} struct Secret;"]
+        disk = "\ufeff" + "\r".join(saved[:2]) + "\r\n" + "\r\n".join(saved[2:])
+        library.write_bytes(disk.encode())
+        lines = ["module current;", "import ward.rate;", "fn get() -> bool { true }",
+                 "struct Dose { value: bool; }", "fn work(mode: rate::Mode) {", "  let local = get();",
+                 "  let foreign = rate::get();", "  let amount = foreign.value;", "  let explicit = rate::Open { value: 3 };", "}",
+                 "fn inaccessible(x: rate::Dose) { let wrong = x.secret; }", "fn hidden_call() { rate::hidden(); }",
+                 "fn private_type() { let wrong: rate::Secret = false; }"]
+
+        def indexed():
+            result = subprocess.run([str(BINARY), "inspect", "--stdin", str(self.source)], input="\n".join(lines),
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual((result.returncode, result.stderr), (0, ""), result.stderr)
+            return json.loads(result.stdout)
+
+        def at(index, line, name, content):
+            offset = content.index(name)
+            return [item for item in index["occurrences"] if item["range"]["start"] == {"line": line, "character": offset}]
+
+        index = indexed()
+        self.assertEqual(index["version"], 1)
+        self.assertEqual(index["definitionSources"], {"1": {"path": "ward/rate.sal",
+                         "sha256": hashlib.sha256("\n".join(saved).encode()).hexdigest()}})
+        for use_line, token, decl_line, decl_token in [(4, "Mode", 2, "Mode"), (6, "get", 0, "get"),
+                                                      (7, "value", 1, "value"), (8, "Open", 3, "Open"),
+                                                      (8, "value", 3, "value"), (10, "Dose", 1, "Dose")]:
+            [item] = at(index, use_line, token, lines[use_line])
+            prefix = saved[decl_line][:saved[decl_line].index(decl_token)]
+            start = len(prefix.encode("utf-16-le")) // 2
+            self.assertNotIn("symbol", item)
+            self.assertEqual(item["definition"], {"source": 1, "range": {
+                "start": {"line": decl_line, "character": start},
+                "end": {"line": decl_line, "character": start + len(decl_token)}}})
+        [local] = at(index, 5, "get", lines[5])
+        self.assertNotIn("definition", local)
+        self.assertEqual(index["symbols"][local["symbol"]]["name"], "get")
+        for line, token in [(10, "secret"), (11, "hidden"), (12, "Secret")]:
+            self.assertFalse(any("definition" in item for item in at(index, line, token, lines[line])))
+        library.write_bytes(disk.encode().replace("😀".encode(), b"\xff"))
+        self.assertNotIn("definitionSources", indexed())
+
     # inspect는 assert(false)를 실행하지 않는다. 닫히지 않은 문자열 뒤에도 앞 선언의 심볼을 유지한다.
     def test_inspect_recovers_valid_declarations_without_executing(self):
         valid = "module nav; fn danger() { assert(false); } fn good(n: i32) -> i32 { let k = n + 1; k }"
