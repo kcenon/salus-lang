@@ -66,7 +66,7 @@ public:
     void run(const Function& fn) {
         scopes_.push_back({});
         std::vector<int> params;
-        for (const Parameter& p : fn.params) params.push_back(declare(p.name, p.name == "self"));
+        for (const Parameter& p : fn.params) params.push_back(declare(p.name, p.name == "self" || is_live_handle_borrow(p.type.name)));
         parameter_count_ = static_cast<int>(bindings_.size());
 
         const State initial = state_;
@@ -120,6 +120,7 @@ private:
         State possible;
     };
     std::vector<TimedFlow> timeouts_;
+    std::vector<Place> call_borrows_;
     std::vector<Place> indexed_; // 자신의 인덱스를 평가하는 동안 살아남아야 하는 소유 수신자들이다.
     struct LoopFlow {
         State exits{false, {}};
@@ -287,6 +288,24 @@ private:
                 borrowed_until_ = previous;
                 break;
             }
+            if (const auto* borrowed = facts_(e).borrowed_args; borrowed && !borrowed->empty()) {
+                const auto base = call_borrows_.size();
+                for (std::size_t i = 0; i < e.args.size(); ++i) {
+                    const Expr& argument = e.args[i];
+                    const bool borrow = borrowed->at(i);
+                    expr(argument, borrow ? Mode::Borrow : Mode::Move);
+                    if (borrow) {
+                        const Place place = *place_of(argument);
+                        for (const Place& held : call_borrows_)
+                            if (held.var == place.var && overlaps(held.path, place.path))
+                                fail(argument.pos, "cannot borrow '" + describe(place.root, place.path) +
+                                                   "' while it is already borrowed by this call");
+                        call_borrows_.push_back(place);
+                    }
+                }
+                call_borrows_.resize(base);
+                break;
+            }
             [[fallthrough]];
         case K::Unary:
         case K::Cast:
@@ -433,6 +452,10 @@ private:
     }
 
     void require_writable(const Place& place, Position pos) const {
+        for (const Place& held : call_borrows_)
+            if (held.var == place.var && overlaps(held.path, place.path))
+                fail(pos, "cannot change '" + describe(place.root, place.path) +
+                          "' while it is borrowed by this call");
         for (const Place& held : indexed_)
             if (held.var == place.var && overlaps(held.path, place.path))
                 fail(pos, "cannot change '" + describe(place.root, place.path) +

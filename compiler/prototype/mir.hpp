@@ -1,6 +1,7 @@
 #pragma once
 
 #include "syntax.hpp"
+#include "live_io.hpp"
 #include "native_text.hpp"
 
 #include <array>
@@ -71,7 +72,7 @@ enum class Op {
     ChannelNew, Send, Receive, ScopeOpen, TimedOpen, ScopeJoin, ScopeClose, Spawn, SpawnJob, NextJob,
     ClockNow, SleepUntil, AtomicNew, AtomicLoad, AtomicStore, JumpExpired, JumpCancelled, CancelReturn,
     Call, Print, Format, Audit, Guard, Branch, Jump, Return,
-    ReadLine, TextField, TextFieldCount, TextByteLen, TextContainsOnly,
+    LiveIo, ReadLine, TextField, TextFieldCount, TextByteLen, TextContainsOnly,
     Site, Unreachable, MakeRange, RangeHasNext, RangeTake
 };
 
@@ -224,6 +225,7 @@ private:
 struct Module {
     std::vector<Function> functions;
     Index entry = none;
+    bool live_io = false;
     bool tasks = false; // 진입점을 협력적 스케줄러를 통해 실행한다.
     std::vector<ArrayShape> arrays;
     std::vector<StructShape> structures;

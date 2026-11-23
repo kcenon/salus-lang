@@ -169,8 +169,13 @@ const Type& leaf_type(const Type& type) {
     return *t;
 }
 
+bool is_live_handle(Kind kind) {
+    return kind == Kind::Bytes || kind == Kind::TcpListener || kind == Kind::TcpStream;
+}
+
 bool is_owned(const Type& type) {
-    return leaf_type(type).kind == Kind::Struct;
+    const auto kind = leaf_type(type).kind;
+    return kind == Kind::Struct || is_live_handle(kind);
 }
 
 Type void_type() { return Type{}; }
@@ -273,6 +278,9 @@ std::string type_text(const Type& t) {
         return "f64[" + unit_text(t.unit) + "]";
     case Kind::Int32:
         return "i32";
+    case Kind::Bytes: return "Bytes";
+    case Kind::TcpListener: return "TcpListener";
+    case Kind::TcpStream: return "TcpStream";
     case Kind::Range:
         return "Range<i32>";
     case Kind::JobPriority:
@@ -359,6 +367,8 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named, int 
         return number_type(parse_unit(inner, pos), true);
     }
 
+    if (is_live_handle_borrow(raw))
+        fail(pos, "E_TYPE", "a resource borrow is only allowed as a synchronous parameter");
     const std::string s = compact(raw);
     if (const StructInfo* info = named(s, pos)) return struct_type(*info);
     if (s.empty() || s == "void") {
@@ -370,6 +380,9 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named, int 
     if (s == "i32") {
         return simple_type(Kind::Int32);
     }
+    if (s == "Bytes") return simple_type(Kind::Bytes);
+    if (s == "TcpListener") return simple_type(Kind::TcpListener);
+    if (s == "TcpStream") return simple_type(Kind::TcpStream);
     if (s == "task::Priority") return simple_type(Kind::JobPriority);
     if (s == "Range<i32>") return simple_type(Kind::Range);
     if (s == "Range" || s.starts_with("Range<"))
@@ -550,7 +563,8 @@ public:
 
     FunctionSet restricted_targets() const {
         FunctionSet targets;
-        for (const auto& call : restricted_calls_) targets.insert(call.callee);
+        for (const auto& call : restricted_calls_)
+            if (std::string_view(call.context) != "REPL call") targets.insert(call.callee);
         return targets;
     }
 
@@ -585,7 +599,7 @@ public:
             if (first && end) iterations = I32Range::bounded(*first, *end, is_inclusive_range(expr.text)).count();
         }
         return MoveFacts{is_owned(t), t.kind == Kind::Struct && t.structure->decl->destructor.has_value(),
-                         t.kind == Kind::Never, info.pattern_exhaustive, iterations};
+                         t.kind == Kind::Never, info.pattern_exhaustive, &info.borrowed_args, iterations};
     }
 
 private:
@@ -815,7 +829,7 @@ private:
     void collect_structures() {
         static const std::unordered_set<std::string> builtin_names = {
             "void", "f64", "i32", "bool", "str", "String", "PatientId", "Point3", "Affine", "Phi",
-            atomic_name
+            atomic_name, "Bytes", "TcpListener", "TcpStream"
         };
         for (const Structure& decl : program_.structures) {
             if (builtin_names.contains(decl.name)) {
@@ -880,7 +894,12 @@ private:
                     fail(param.pos, "E_TYPE",
                          "parameter `" + param.name + "` of `" + fn.name + "` needs a type");
                 }
-                Type t = resolve_type(param.type);
+                TypeRef type = param.type;
+                if (is_live_handle_borrow(type.name)) {
+                    if (fn.is_async) fail(type.pos, "E_TYPE", "a resource borrow requires a synchronous function");
+                    type.name.erase(0, 5);
+                }
+                Type t = resolve_type(type);
                 if (t.kind == Kind::Void) {
                     fail(param.type.pos, "E_TYPE",
                          "parameter `" + param.name + "` of `" + fn.name +
@@ -935,6 +954,7 @@ private:
         in_contract_ = false;
         predicate_outer_ = nullptr;
         const Signature& sig = analysis_.signatures.at(&fn);
+        uses_owned_ = std::any_of(sig.params.begin(), sig.params.end(), is_owned);
         Scope scope;
         for (std::size_t i = 0; i < fn.params.size(); ++i) {
             scope.locals.emplace(fn.params[i].name, sig.params[i]);
@@ -952,7 +972,7 @@ private:
                  "`" + fn.name + "` must return " + type_text(sig.result) +
                      " but can reach the end without a value; add `return value;` or a final expression");
         }
-        if (!analysis_.structures.empty()) {
+        if (uses_owned_ || !analysis_.structures.empty()) {
             check_moves(fn, [this](const Expr& e) { return move_facts(e); });
         }
     }
@@ -968,6 +988,7 @@ private:
     }
 
     void note_call(const Function& callee, Position at) {
+        if (in_cell_) restricted_calls_.push_back({at, &callee, "REPL call"});
         // 콘솔 셀에는 호출자가 없다. 검사된 모듈의 효과 그래프를 셀 간에 유지한다.
         if (!in_cell_) callers_[&callee].push_back(current_function_);
         if (in_contract_) restricted_calls_.push_back({at, &callee, "contract predicate"});
@@ -983,15 +1004,17 @@ private:
     // 보조 함수, 암묵적 소멸자의 간접 효과도 찾는다.
     Effects module_effects() const {
         return {reaching_callers(callers_, writes_output_), reaching_callers(callers_, reads_input_),
-                reaching_callers(callers_, task_effects_), {}};
+                reaching_callers(callers_, task_effects_), reaching_callers(callers_, live_io_effects_), {}};
     }
 
     void check_effects(const Effects* loaded_effects = nullptr) {
         if (restricted_calls_.empty()) return;
         const auto checked = loaded_effects ? Effects{} : module_effects();
-        const auto& [output, input, tasks, callees] = loaded_effects ? *loaded_effects : checked;
+        const auto& [output, input, tasks, live_io, callees] = loaded_effects ? *loaded_effects : checked;
         for (const auto& [pos, callee, context] : restricted_calls_) {
             const std::string who = std::string(context) + " calls `" + callee->name + "`, which can ";
+            if (live_io.contains(callee)) fail(pos, "E_TYPE", who + "perform binary I/O");
+            if (std::string_view(context) == "REPL call") continue;
             if (output.contains(callee)) {
                 fail(pos, "E_TYPE", who + "write output");
             }
@@ -1235,6 +1258,7 @@ private:
     // -- 식 --------------------------------------------------------
 
     Type record(const Expr& e, ExprInfo info) {
+        uses_owned_ = uses_owned_ || is_owned(info.type);
         // 이 구문들은 값을 만들기 전에 모든 인자의 평가를 끝내야 한다.
         if (e.kind == Expr::Kind::Call || e.kind == Expr::Kind::Method ||
             e.kind == Expr::Kind::Format || e.kind == Expr::Kind::Construct) {
@@ -2212,6 +2236,7 @@ private:
             return record(e, std::move(info));
         }
 
+        if (auto live = check_live_call(e, path, scope)) return *live;
         if (path == "text::field" || path == "text::field_count" || path == "text::byte_len" ||
             path == "text::contains_only") {
             return check_text_call(e, path, scope);
@@ -2334,6 +2359,13 @@ private:
                                "argument " + std::to_string(i + 1) + " (`" + fn.params[i].name +
                                    "`) of `" + path + "`");
         }
+        for (std::size_t i = 0; i < e.args.size(); ++i) {
+            if (is_live_handle_borrow(fn.params[i].type.name)) {
+                check_live_borrow(e.args[i]);
+                info.borrowed_args.resize(e.args.size());
+                info.borrowed_args[i] = true;
+            }
+        }
         info.callee = &fn;
         info.predicate_call = in_contract_;
         note_call(fn, e.pos);
@@ -2380,6 +2412,66 @@ private:
                 hint += (hint.empty() ? "; an imported module exports it as `" : "` or `") + qualifier + "::" + name;
         }
         return hint.empty() ? hint : hint + "`";
+    }
+
+    static void check_live_borrow(const Expr& arg) {
+        if (arg.kind != Expr::Kind::Name || arg.text.find("::") != std::string::npos)
+            fail(arg.pos, "E_MOVE", "borrow requires a named local resource; bind the value before this call");
+    }
+
+    std::optional<Type> check_live_call(const Expr& e, const std::string& path, const Scope& scope) {
+        using enum Kind;
+        using L = live_io::Op;
+        struct LiveCall {
+            std::string_view name;
+            L op;
+            Kind result;
+            std::initializer_list<Kind> params;
+            bool consumes = false;
+        };
+        static const LiveCall calls[] = {
+            {"bytes::new", L::BytesNew, Bytes, {Int32}},
+            {"bytes::from_text", L::BytesFromText, Bytes, {Text, Int32}},
+            {"bytes::to_text", L::BytesToText, Text, {Bytes}},
+            {"file::read", L::FileRead, Int32, {Text, Bytes}},
+            {"file::publish_new", L::FilePublishNew, Int32, {Text, Bytes}},
+            {"bytes::len", L::BytesLen, Int32, {Bytes}},
+            {"bytes::get", L::BytesGet, Int32, {Bytes, Int32}},
+            {"bytes::push", L::BytesPush, Void, {Bytes, Int32}},
+            {"bytes::clear", L::BytesClear, Void, {Bytes}},
+            {"bytes::drop", L::BytesClear, Void, {Bytes}, true},
+            {"tcp::listen_loopback_plaintext", L::Listen, TcpListener, {Int32}},
+            {"tcp::port", L::Port, Int32, {TcpListener}},
+            {"tcp::accept", L::Accept, TcpStream, {TcpListener, Int32}},
+            {"tcp::connect_loopback_plaintext", L::Connect, TcpStream, {Int32, Int32}},
+            {"tcp::read", L::Read, Int32, {TcpStream, Bytes, Int32, Int32}},
+            {"tcp::write", L::Write, Int32, {TcpStream, Bytes, Int32}},
+            {"tcp::close_stream", L::Write, Void, {TcpStream}, true},
+            {"tcp::close_listener", L::Listen, Void, {TcpListener}, true},
+        };
+        const auto call = std::find_if(std::begin(calls), std::end(calls),
+                                       [&](const LiveCall& candidate) { return path == candidate.name; });
+        if (call == std::end(calls)) return std::nullopt;
+        if (in_contract_ || in_cell_)
+            fail(e.pos, "E_TYPE", "binary I/O is unavailable in a contract, assert predicate or REPL");
+        require_arity(e, path, call->params.size(), e.args.size());
+        ExprInfo info;
+        std::size_t i = 0;
+        for (const auto kind : call->params) {
+            const Type expected = simple_type(kind);
+            const auto& arg = e.args[i++];
+            const bool borrowed = !call->consumes && is_live_handle(kind);
+            require_assignable(expected, check_expected(arg, scope, expected), arg.pos,
+                               "argument " + std::to_string(i) + " of `" + path + "`");
+            if (borrowed) check_live_borrow(arg);
+            info.borrowed_args.push_back(borrowed);
+        }
+        live_io_effects_.insert(current_function_);
+        analysis_.live_io = true;
+        info.builtin = call->consumes ? Builtin::LiveDrop : Builtin::LiveIo;
+        info.live_op = call->op;
+        info.type = simple_type(call->result);
+        return record(e, std::move(info));
     }
 
     // 순수 텍스트 내장 함수이다. 모든 인자를 순서대로 매개변수 타입(필드 인덱스는
@@ -3213,6 +3305,8 @@ private:
     bool* loop_break_ = nullptr;     // break가 현재 루프를 대상으로 할 때 설정된다.
     Callers callers_;
     std::unordered_set<const Function*> writes_output_;
+    bool uses_owned_ = false;
+    FunctionSet live_io_effects_;
     std::unordered_set<const Function*> reads_input_; // io::read_line을 직접 호출하는 함수다.
     std::unordered_set<const Function*> task_effects_; // 태스크, 채널, 원자 변수 또는 시계에 대한 관찰 가능한 연산이다.
     struct RestrictedCall { Position pos; const Function* callee; const char* context; };
@@ -3258,6 +3352,7 @@ struct Object {
     std::uint64_t owner = 0;               // 유일한 현재 소유자의 토큰이다.
     std::uint64_t children = 0;            // 슬롯에 보관된 객체들의 소유자 토큰이다.
     bool released = false;
+    std::unique_ptr<live_io::Resource> resource;
 };
 
 // 소유권을 등록할 때의 토큰을 보관한다. 소유자가 바뀌면 기존 토큰으로 객체를 해제할 수 없다.
@@ -3459,6 +3554,7 @@ private:
         Object& object = *entry.object;
         object.released = true;
         object.owner = 0;
+        object.resource.reset();
         const Function* destructor = nullptr;
         if (object.structure && object.structure->decl->destructor) {
             destructor = &*object.structure->decl->destructor;
@@ -3525,7 +3621,7 @@ private:
         const std::size_t frame = owned_.size();
         Env env;
         for (std::size_t i = 0; i < fn.params.size(); ++i) {
-            adopt(args[i]);
+            if (!is_live_handle_borrow(fn.params[i].type.name)) adopt(args[i]);
             env.locals.emplace(fn.params[i].name, std::move(args[i]));
         }
         co_return co_await invoke(fn, env, frame);
@@ -4084,6 +4180,42 @@ private:
 
     coop::Routine<Value> eval_call(const Expr& e, const ExprInfo& meta, Env& env) {
         switch (meta.builtin) {
+        case Builtin::LiveDrop: {
+            const Value value = co_await eval(e.args[0], env);
+            release(Owned{value.object, value.object->owner});
+            co_return Value{};
+        }
+        case Builtin::LiveIo: {
+            live_io::Scalars scalars{};
+            live_io::Resources resources{};
+            std::string text;
+            for (std::size_t i = 0; i < e.args.size(); ++i) {
+                const Expr& arg = e.args[i];
+                Value value;
+                if (i < meta.borrowed_args.size() && meta.borrowed_args[i]) value = co_await borrow(arg, env);
+                else value = co_await eval(arg, env);
+                scalars[i] = value.integer;
+                if (value.object) resources[i] = value.object->resource.get();
+                if (info(arg).type.kind == Kind::Text) text = std::move(value.text);
+            }
+            if (live_io::may_block(meta.live_op)) out_.flush();
+            try {
+                auto result = live_io::call(meta.live_op, scalars, resources, text);
+                if (result.resource) {
+                    Value value = own(nullptr, {});
+                    value.object->resource = std::move(result.resource);
+                    co_return value;
+                }
+                Value value;
+                value.integer = result.integer;
+                if (result.text) value.text = std::move(*result.text);
+                co_return value;
+            } catch (const live_io::Error& error) {
+                fail(e.pos, "E_RUNTIME", error.what());
+            } catch (const std::bad_alloc&) {
+                fail(e.pos, "E_RUNTIME", "binary I/O allocation failed");
+            }
+        }
         case Builtin::Assert: {
             const Value holds = co_await eval(e.args[0], env);
             if (!holds.boolean) fail(e.pos, "E_RUNTIME", "assertion failed");
@@ -4187,8 +4319,11 @@ private:
         if (meta.callee == nullptr) fail(e.pos, "E_RUNTIME", "missing checked callee");
         std::vector<Value> args;
         args.reserve(e.args.size());
-        for (const Expr& arg : e.args) {
-            Value value = co_await eval(arg, env);
+        for (std::size_t i = 0; i < e.args.size(); ++i) {
+            const Expr& arg = e.args[i];
+            Value value;
+            if (i < meta.borrowed_args.size() && meta.borrowed_args[i]) value = co_await borrow(arg, env);
+            else value = co_await eval(arg, env);
             args.push_back(std::move(value));
         }
         co_return co_await call(*meta.callee, std::move(args), e.pos);
@@ -4509,6 +4644,8 @@ void execute(const Program& checked_program, std::ostream& out, std::ostream& au
 
 std::optional<int> detail::execute_checked(const Analysis& analysis, std::ostream& out, std::ostream& audit,
                                            const RunOptions& options) {
+    if (analysis.live_io && (options.tape || options.choices))
+        fail(analysis.main->pos, "E_RUNTIME", "binary I/O is unavailable in recording, replay or schedule exploration");
     coop::Scheduler scheduler(options);
     const Function& main = *analysis.main;
     auto& in = options.input ? *options.input : std::cin;

@@ -149,6 +149,10 @@ std::int32_t salus_native_main(int argc, const char* const* argv, std::int32_t (
     bool wanted = false;
     for (int i = 1; i < argc; ++i) wanted |= recording_option(argv[i]);
     std::optional<RecordSession> session;
+    if (wanted && size == 0) {
+        std::cerr << "salus: binary I/O is unavailable in recording or replay\n";
+        return 2;
+    }
     if (wanted) {
         const char *destination = nullptr, *input = nullptr;
         bool embed = false, order_set = false;

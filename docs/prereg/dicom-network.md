@@ -10,6 +10,16 @@ Salus 소스가 Association 상태, Presentation Context 선택, PDU·PDV 구성
 
 시험 리스너는 `127.0.0.1`만 바인딩하고, 시험 SCU도 같은 주소에만 연결한다. 평문 사용은 이름에 드러내고 생성한 합성 데이터로 시험한다. 운영 환경으로 확장할 때에는 `std.net` 설계의 TLS 기본값, mTLS 피어 인증, 명시적인 평문 예외 및 PHI 정책을 적용한다. AE 제목은 호출 라우팅에 쓰며 노드 인증은 인증서와 연결한다. [네트워크 기본값](../05-network-hl7.md#51-network-보안이-기본값)
 
+## P3b 시제품 결과
+
+Salus Verification SCU·SCP와 CT Image Storage SCU·SCP가 Association을 협상하고 DIMSE 메시지를 주고받는다. CT SCU는 경로를 지정한 로컬 PS3.10 파일을 읽으며, SCP는 지정 디렉터리에 UID별 PS3.10 파일을 게시한다. 합성 루프백 SCU는 P3b 수신 경로 및 외부 PACS의 동작을 확인하는 시험 도구다. 제품용 C-STORE SCU는 P4 범위에 둔다. [실행 방법과 입력 계약](../../examples/dicom/README.md)
+
+macOS에서 AST·MIR·네이티브와 pynetdicom 3.0.4를 양방향으로 실행했다. C-ECHO의 ID·성공 상태·release, CT의 두 전송 구문, Explicit 파일의 Implicit 전송 대안, 512×512 16비트 픽셀을 대조했다. 분할된 TCP·PDV, 지원하지 않는 문맥, 길이 초과·중단에서의 종료 상태도 확인했다. pydicom 3.0.2로 보관 파일의 전송 구문, SOP UID, 위치·방향·간격과 픽셀 바이트를 다시 읽었다. 동일 재전송은 한 파일을 유지하고, UID 충돌과 저장 실패에서는 성공 응답을 하지 않는다. [독립 Verification 피어 시험](../../tests/dicom/test_echo.py) · [CT 저장과 재전송 시험](../../tests/dicom/test_store.py)
+
+Linux 공유 루프백에서는 `dcmtk-docker` 리비전 `3ff75935d622039c0317ffb44fdd7df96c10cfbd`의 DCMTK 3.6.9 Test SCU와 PACS를 사용했다. 각 Salus 엔진에서 C-ECHO 양방향을 확인했다. C-STORE는 엔진·방향·전송 구문을 조합한 12건이 성공했고, 독립 파일 검사에서 양쪽 보관본의 SOP UID, 전송 구문, 영상 위치·방향, 치수와 합성 픽셀 바이트가 기대값과 일치했다. 참조한 DICOM 표준은 PS3.5·PS3.7·PS3.8·PS3.10 2026e 판이다. [Docker 상호운용 검사](../../tests/dicom/test_dcmtk.sh) · [DCMTK 시험 환경](https://github.com/kcenon/dcmtk-docker)
+
+시제품 CT 프로필은 Implicit VR Little Endian과 Explicit VR Little Endian의 비압축 데이터셋으로 제한한다. 압축 전송 구문 및 미정 길이 데이터셋은 지원 범위 밖이다. 운영 TLS·mTLS, PHI 정책, 지속 수신 서비스, 영상 게이트웨이의 저널·복구 통합과 제품 관문의 퍼징은 후속 검증 범위에 둔다. [P3b 관문](../08-roadmap.md#833-관문)
+
 ## 구현 순서와 통과 기준
 
 | 단계 | 구현 | 통과 기준 |

@@ -9,6 +9,7 @@
 #include "task_runtime.hpp"
 #include "trace_hit.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -65,6 +66,7 @@ struct Object {
     Position created;            // MakeStruct 위치(또는 배열 생성 위치)이다.
     std::vector<Value> children; // 선언 순서대로 나열한 구조체 필드 또는 배열 요소이다.
     bool released = false;
+    std::unique_ptr<live_io::Resource> resource;
 };
 
 struct Frame {
@@ -360,6 +362,7 @@ private:
             return;
         }
         object->released = true;
+        object->resource.reset();
         Index destructor = none;
         if (object->type.kind == Type::Struct) {
             destructor = object->origin->structures.at(object->type.shape).destructor;
@@ -933,7 +936,8 @@ void Machine::step() {
         std::vector<Value> arguments;
         arguments.reserve(inst.args.size());
         for (std::size_t i = 0; i < inst.args.size(); ++i) {
-            arguments.push_back(transfer(frame, inst.args[i]));
+            const bool transfer_owner = std::find(callee.owners.begin(), callee.owners.end(), i) != callee.owners.end();
+            arguments.push_back(transfer_owner ? transfer(frame, inst.args[i]) : slot(frame, inst.args[i]));
         }
         frame.pc = next;
         push_frame(*frame.image, inst.target, inst.dst);
@@ -985,6 +989,39 @@ void Machine::step() {
         audit_ << salus::audit_line(as<std::string>(arg(frame, inst, 0)));
         audit_.flush();
         break;
+    case Op::LiveIo: {
+        live_io::Scalars scalars{};
+        live_io::Resources resources{};
+        std::string_view text;
+        for (std::size_t i = 0; i < inst.args.size(); ++i) {
+            const Value& value = arg(frame, inst, i);
+            if (const auto* scalar = std::get_if<std::int32_t>(&value)) scalars[i] = *scalar;
+            else if (const auto* object = std::get_if<ObjectHandle>(&value)) resources[i] = (*object)->resource.get();
+            else text = as<std::string>(value);
+        }
+        const auto op = static_cast<live_io::Op>(inst.integer);
+        if (live_io::may_block(op)) out_.flush();
+        try {
+            auto result = live_io::call(op, scalars, resources, text);
+            if (result.resource) {
+                auto object = std::make_shared<Object>();
+                object->origin = frame.image;
+                object->type = frame.function->slots.at(inst.dst);
+                object->created = inst.pos;
+                object->resource = std::move(result.resource);
+                store(frame, inst.dst, std::move(object));
+            } else if (result.text) {
+                store(frame, inst.dst, std::move(*result.text));
+            } else if (inst.dst != none) {
+                store(frame, inst.dst, result.integer);
+            }
+        } catch (const live_io::Error& error) {
+            fail("binary_io", inst.pos, error.what());
+        } catch (const std::bad_alloc&) {
+            fail("binary_io", inst.pos, "binary I/O allocation failed");
+        }
+        break;
+    }
     case Op::ReadLine: {
         out_.flush(); // 블로킹하기 전에 프롬프트가 보이게 한다.
         if (before_input_) (*before_input_)();
@@ -1107,6 +1144,8 @@ Value Machine::run_task(Index function_index, std::vector<Value> arguments) {
 std::optional<int> run(const Module& module, std::ostream& out, std::ostream& audit,
          std::ostream* hits, const RunOptions& options, Debugger* debugger) {
     const auto& entry = module.functions.at(module.entry);
+    if (module.live_io && (options.tape || options.choices || debugger))
+        throw Diagnostic{entry.pos, "E_RUNTIME", "binary I/O is unavailable in recording, replay, debugging or schedule exploration"};
     auto main = [&] {
         Machine machine(module, out, audit, hits, debugger, options.before_input ? &options.before_input : nullptr);
         Value value = machine.run_task(module.entry, {});

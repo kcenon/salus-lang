@@ -10871,6 +10871,27 @@ async fn main() -> i32 {
         self.assertEqual(plain, unseal(record)[1])
 
     @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_live_io_replay_rejects_before_reading_external_input(self):
+        state = self.key_state()
+        seal, _ = self.aead()
+        source = program('io::println("started"); let data = bytes::new(1);')
+        self.write(source)
+        target = self.source.with_name("external.salrec")
+        consumed = b"fixture\n"
+        seal(target, b"SALREC01", record_payload(self.source, [source.encode()], consumed, flags=4))
+        env = dict(os.environ, XDG_STATE_HOME=str(state))
+        for args in ((), ("--engine", "ast"), ("--debug",)):
+            with self.subTest(args=args):
+                reader, writer = os.pipe()
+                with os.fdopen(reader, "rb") as fixture:
+                    with os.fdopen(writer, "wb") as source_stream:
+                        source_stream.write(consumed + b"unused")
+                    run = subprocess.run([str(BINARY), "replay", target, "--input", "/dev/stdin", *args],
+                                         stdin=fixture, capture_output=True, timeout=12, env=env)
+                    self.assertEqual((run.returncode, run.stdout, run.stderr),
+                                     (2, b"", b"salus: binary I/O is unavailable in recording or replay\n"))
+                    self.assertEqual(fixture.read(), consumed + b"unused")
+
     def test_revised_replay_rebuilds_every_revision_before_it_reads_the_program_input(self):
         state = self.key_state()
         seal, unseal = self.aead()
@@ -16038,6 +16059,168 @@ INTERPOSE(intercept_unlinkat, unlinkat);
         for args, stdin in (([], b""), (["--debug"], b"c\nresume\nc\n"), (["--info"], b"")):
             a, b = (self.old(tool, "replay", records[0][0], *args, stdin=stdin, state=state) for tool in (baseline, BINARY))
             self.assertEqual((b.returncode, b.stdout, b.stderr), (a.returncode, a.stdout, a.stderr), args)
+
+
+class LiveIoTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.source = self.root / "main.sal"
+
+    def commands(self, source):
+        self.source.write_text(source, encoding="utf-8")
+        yield [str(BINARY), "run", "--engine", "ast", str(self.source)]
+        yield [str(BINARY), "run", "--engine", "mir", str(self.source)]
+        executable = self.root / "native"
+        build = invoke("build", "-o", executable, self.source)
+        self.assertEqual(build.returncode, 0, build.stderr)
+        yield [str(executable)]
+
+    def test_live_io_loopback_short_read_deadline_capacity_and_eof(self):
+        import socket
+
+        source = """module test;
+fn send_back(stream: &mut TcpStream, data: &mut Bytes) {
+    let count = tcp::write(stream, data, 1000);
+    io::println(count);
+}
+fn main() {
+    let listener = tcp::listen_loopback_plaintext(0);
+    io::println(tcp::port(listener));
+    let stream = tcp::accept(listener, 3000);
+    tcp::close_listener(listener);
+    let bytes = bytes::new(4);
+    io::println(tcp::read(stream, bytes, 5, 1000));
+    io::println(tcp::read(stream, bytes, 1, 20));
+    var read: i32 = 0;
+    while read < 4 {
+        let count = tcp::read(stream, bytes, 1, 1000);
+        assert(count == 1);
+        read += count;
+    }
+    send_back(stream, bytes);
+    io::println(bytes::get(bytes, 0));
+    io::println(bytes::get(bytes, 1));
+    io::println(bytes::get(bytes, 2));
+    io::println(bytes::get(bytes, 3));
+    bytes::clear(bytes);
+    io::println(tcp::read(stream, bytes, 1, 1000));
+}
+"""
+        for command in self.commands(source):
+            with self.subTest(command=command), subprocess.Popen(
+                command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+            ) as process:
+                try:
+                    ready = process.stdout.readline()
+                    self.assertTrue(ready.strip().isdigit(), ready)
+                    with socket.create_connection(("127.0.0.1", int(ready)), timeout=3) as peer:
+                        self.assertEqual(process.stdout.readline(), "-3\n")
+                        self.assertEqual(process.stdout.readline(), "-2\n")
+                        payload = b"\x00\x7f\x80\xff"
+                        peer.sendall(payload)
+                        peer.shutdown(socket.SHUT_WR)
+                        with peer.makefile("rb") as received:
+                            self.assertEqual(received.read(), payload)
+                    stdout, stderr = process.communicate(timeout=3)
+                    self.assertEqual((process.returncode, stdout, stderr), (0, "4\n0\n127\n128\n255\n0\n", ""))
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+
+    def test_live_io_lexical_release_and_bounded_file_publication(self):
+        source = """module test;
+fn fill(output: &mut Bytes) {
+    bytes::push(output, 0);
+    bytes::push(output, 128);
+    bytes::push(output, 255);
+}
+fn main() {
+    for i in 0..12 {
+        let temporary = bytes::new(1048576);
+        fill(temporary);
+    }
+    let bytes = bytes::new(3);
+    fill(bytes);
+    io::println(file::publish_new("image.dcm", bytes));
+    io::println(file::publish_new("image.dcm", bytes));
+    io::println(file::publish_new("missing/image.dcm", bytes));
+    let text = bytes::from_text("synthetic", 9);
+    io::println(bytes::to_text(text));
+    io::println(file::publish_new("image.dcm", text));
+    let small = bytes::new(2);
+    io::println(file::read("image.dcm", small));
+    io::println(bytes::len(small));
+    let loaded = bytes::new(3);
+    io::println(file::read("image.dcm", loaded));
+    io::println(bytes::get(loaded, 2));
+}
+"""
+        for index, command in enumerate(self.commands(source)):
+            directory = self.root / str(index)
+            directory.mkdir()
+            result = subprocess.run(command, cwd=directory, capture_output=True, text=True, timeout=10)
+            self.assertEqual((result.returncode, result.stdout, result.stderr),
+                             (0, "0\n1\n-1\nsynthetic\n-4\n-3\n0\n3\n255\n", ""))
+            self.assertEqual([p.name for p in directory.iterdir()], ["image.dcm"])
+            self.assertEqual((directory / "image.dcm").read_bytes(), b"\x00\x80\xff")
+
+    def test_live_io_borrow_cannot_move_alias_or_escape(self):
+        samples = (
+            ("fn f(input: &Bytes) {} fn main() {}", "E_SYNTAX"),
+            ("fn f(input: &mut Bytes) { let alias = input; } fn main() {}", "E_MOVE"),
+            ("fn f(input: &mut Bytes) -> Bytes { input } fn main() {}", "E_MOVE"),
+            ("fn f(input: &mut Bytes) { bytes::drop(input); } fn main() {}", "E_MOVE"),
+            ("fn f(a: &mut Bytes, b: &mut Bytes) {} "
+             "fn main() { let x = bytes::new(1); f(x, x); }", "E_MOVE"),
+            ("fn main() { let x = bytes::new(1); bytes::push(x, bytes::get(x, 0)); }", "E_MOVE"),
+            ("fn main() { let x = bytes::new(1); let y = x; bytes::drop(x); }", "E_MOVE"),
+            ("fn main() { let x = bytes::new(1); bytes::drop(x); bytes::clear(x); }", "E_MOVE"),
+            ("fn count(x: &mut Bytes) -> i32 { bytes::len(x) } "
+             "fn main() { let x = bytes::new(1); assert(count(x) == 0); }", "E_TYPE"),
+            ("async fn f(x: &mut Bytes) {} fn main() {}", "E_TYPE"),
+            ("fn allocate() -> i32 { let data = bytes::new(1); bytes::len(data) } "
+             "async fn main() { task::scope(async |s| { "
+             "s.spawn_parallel(allocate(), task::Priority::Normal); }).await; }", "E_TYPE"),
+        )
+        for body, diagnostic in samples:
+            with self.subTest(body=body):
+                self.source.write_text("module test; " + body, encoding="utf-8")
+                result = invoke("check", self.source)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"[{diagnostic}]", result.stderr)
+
+    def test_live_io_recording_is_refused_before_execution(self):
+        source = program('io::println("started"); let bytes = bytes::new(1);')
+        record = self.root / "run.salrec"
+        fixture = self.root / "unopened-fifo"
+        os.mkfifo(fixture)
+        key_state = self.root / "new-state"
+        env = dict(os.environ, XDG_STATE_HOME=str(key_state))
+        for command in self.commands(source):
+            flags = ["--record", str(record), "--input", str(fixture)]
+            if command[0] == str(BINARY):
+                command[-1:-1] = flags
+            else:
+                command += flags
+            result = subprocess.run(command, capture_output=True, text=True, timeout=10, env=env)
+            self.assertEqual((result.returncode, result.stdout), (2, ""), result.stderr)
+            self.assertIn("binary I/O is unavailable in recording or replay", result.stderr)
+            self.assertFalse(record.exists())
+            self.assertFalse(key_state.exists())
+
+        debug = invoke("debug", self.source)
+        self.assertEqual((debug.returncode, debug.stdout), (1, ""))
+        self.assertIn("binary I/O is unavailable in debugging", debug.stderr)
+
+        self.source.write_text('module job; async fn main() { let data = bytes::new(1); }', encoding="utf-8")
+        executable = self.root / "task-native"
+        build = invoke("build", "-o", executable, self.source)
+        self.assertEqual(build.returncode, 0, build.stderr)
+        result = subprocess.run([executable, "--schedule-path", "1"], capture_output=True, text=True, timeout=10)
+        self.assertEqual((result.returncode, result.stdout), (2, ""), result.stderr)
+        self.assertIn("binary I/O is unavailable in recording or replay", result.stderr)
 
 
 if __name__ == "__main__":

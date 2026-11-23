@@ -1,7 +1,7 @@
 """examples/의 모든 파일과 tests/ 아래 P0 픽스처의 현재 동작을 표로 고정한다.
 
 사례마다 입력(대상 경로·인수·표준 입력)과 기대 출력(종료 코드·stdout·stderr 전체)을 손으로 적은 리터럴로 둔다.
-기대값은 예제의 주석과 docs/usage.md에 적힌 값과 대조해 적었다. 다른 시험(tools/verify.py,
+기대값은 예제의 주석, 실습 안내와 docs/usage.md에 적힌 값과 대조해 적었다. 다른 시험(tools/verify.py,
 tests/prototype/test_cli.py)이 행·열·바이트를 고정하므로 이 시험은 예제 파일을 읽기만 한다.
 
 실행: python3 -IB tests/prototype/test_examples.py [컴파일러 경로]
@@ -38,6 +38,8 @@ STATIC = ("check", "run", "run --engine mir", "build")
 #   project      .salproj. PROJECT_COMMANDS에서 project·verify·test를 실행한다.
 #   requirements .salproj가 가리키는 요구사항 ID 목록. project 출력과 verify 결과로 확인한다.
 #   design       제품용 언어 설계 예제. 시제품은 아직 문법을 받지 않으므로 REJECTS에서 현재 진단을 고정한다.
+#   docs         저장소 README에서 연결한 실습 안내.
+#   network      실소켓 시험(tests/dicom)에서 실행하는 시작 소스. 이 목록에서는 정적 검사와 서식을 확인한다.
 INVENTORY = {
     "arrays.sal": "run",
     "atomic.sal": "run",
@@ -81,8 +83,27 @@ INVENTORY = {
     "bag_timer/pump/bag.sal": "library",
     "bag_timer/pump/settings.sal": "library",
     "bag_timer/bag_timer.salproj": "project",
+    "language/README.md": "docs",
+    "language/cold_storage.sal": "run",
+    "language/inspection_log.sal": "run",
+    "language/packing_plan.sal": "run",
+    "dicom/README.md": "docs",
+    "dicom/ct_fixture.sal": "network",
+    "dicom/dicom.salproj": "project",
+    "dicom/dicom/dataset.sal": "library",
+    "dicom/dicom/dimse.sal": "library",
+    "dicom/dicom/storage.sal": "library",
+    "dicom/dicom/ul.sal": "library",
+    "dicom/dicom/verification.sal": "library",
+    "dicom/dicom/wire.sal": "library",
+    "dicom/echo_scp.sal": "network",
+    "dicom/echo_scu.sal": "network",
+    "dicom/store_scp.sal": "network",
+    "dicom/store_scu.sal": "network",
 }
 TOP_LEVEL_SAL = 28  # examples/ 바로 아래의 .sal 수(실행 25, 설계 3)
+NETWORK_SOURCES = ("examples/dicom/ct_fixture.sal", "examples/dicom/echo_scp.sal", "examples/dicom/echo_scu.sal",
+                   "examples/dicom/store_scp.sal", "examples/dicom/store_scu.sal")
 
 # ----- 실행 가능한 예제 -----------------------------------------------------------------------------
 
@@ -340,6 +361,19 @@ RUNS = (
     Run("bag-timer-empty", "빈 입력은 0을 돌려준다",
         "examples/bag_timer/main.sal:11", "examples/bag_timer/main.sal", (0, "", "result i32:0\n"),
         flags=("--trace-result",)),
+    Run("packing-plan", "주문마다 채운 상자와 남은 낱개를 세고 마지막 상자까지 번호를 붙인다",
+        "examples/language/README.md#주문별-포장-계획", "examples/language/packing_plan.sal",
+        (0, "box 1\nbox 2\nbox 3\nmanual: 6 loose\n", "")),
+    Run("cold-storage", "온도점을 화씨로 환산하고 온도 차이가 한도와 같으면 검토한다",
+        "examples/language/README.md#냉장고-온도-기록", "examples/language/cold_storage.sal",
+        (0, "end 7 Cel (44.6 [degF])\nchange 3 K\nreview true\n", "")),
+    Run("inspection-log", "빈 줄을 건너뛰고 재시도를 한 번만 허용하며 END 이후를 읽지 않는다",
+        "examples/language/README.md#검사-기록-분류", "examples/language/inspection_log.sal",
+        (0, "accepted\nretry\nhold\nignored\nreview\ndone\n", ""),
+        stdin=b"SCAN|PASS\n\nSCAN|BUSY\nSCAN|BUSY\nNOTE|OK\nSCAN|NEW\nEND\nSCAN|OK\n"),
+    Run("inspection-log-eof", "CRLF 빈 줄을 건너뛰고 개행이 없는 마지막 레코드를 분류한다",
+        "examples/language/inspection_log.sal:8-13,28-45", "examples/language/inspection_log.sal",
+        (0, "accepted\ndone\n", ""), stdin=b"\r\nSCAN|OK"),
     Run("p0-panic-cleanup", "피호출 함수의 단언 실패 뒤 두 가드를 안쪽부터 한 번씩 해제하고 호출자의 다음 문장을 건너뛴다",
         "spec/p0-hazards.md (HZ-P0-06); docs/usage.md:52; tools/verify.py (panic-cleanup)",
         "tests/run/p0-panic-cleanup.sal",
@@ -415,6 +449,8 @@ NOT_FOUND = ("{0}:2:8: [E_MODULE_NOT_FOUND] cannot read module `{1}` from `{2}`;
 NO_MAIN = "{0}:1:1: [E_NAME] the program has no entry point; add `fn main() {{ ... }}`\n"
 INFUSION = "examples/modules/infusion.salproj"
 BAG = "examples/bag_timer/bag_timer.salproj"
+DICOM = "examples/dicom/dicom.salproj"
+DICOM_MODULE_NOT_FOUND = NOT_FOUND.replace(":2:8:", ":3:8:")
 
 LIBRARIES = (
     Library("dose-limit", "파일 하나로 주면 dose.round를 dose/dose/round.sal에서 찾아 실패한다",
@@ -439,6 +475,28 @@ LIBRARIES = (
     Library("pump-settings", "가져오는 모듈이 없고 main·#[test]도 없어 단독 check는 진입점 없음이다",
             "examples/bag_timer/pump/settings.sal:1", "examples/bag_timer/pump/settings.sal", BAG,
             (1, "", NO_MAIN.format("examples/bag_timer/pump/settings.sal"))),
+    Library("dicom-dataset", "연결된 데이터셋 코덱은 진입 파일과 같은 모듈 뿌리를 쓴다",
+            "examples/dicom/README.md", "examples/dicom/dicom/dataset.sal", DICOM,
+            (1, "", DICOM_MODULE_NOT_FOUND.format("examples/dicom/dicom/dataset.sal", "dicom.wire",
+                                                 "examples/dicom/dicom/dicom/wire.sal"))),
+    Library("dicom-dimse", "연결된 명령 코덱은 진입 파일과 같은 모듈 뿌리를 쓴다",
+            "examples/dicom/README.md", "examples/dicom/dicom/dimse.sal", DICOM,
+            (1, "", DICOM_MODULE_NOT_FOUND.format("examples/dicom/dicom/dimse.sal", "dicom.wire",
+                                                 "examples/dicom/dicom/dicom/wire.sal"))),
+    Library("dicom-storage", "연결된 Storage 모듈은 진입 파일과 같은 모듈 뿌리를 쓴다",
+            "examples/dicom/README.md", "examples/dicom/dicom/storage.sal", DICOM,
+            (1, "", DICOM_MODULE_NOT_FOUND.format("examples/dicom/dicom/storage.sal", "dicom.wire",
+                                                 "examples/dicom/dicom/dicom/wire.sal"))),
+    Library("dicom-ul", "연결된 Association 코덱은 진입 파일과 같은 모듈 뿌리를 쓴다",
+            "examples/dicom/README.md", "examples/dicom/dicom/ul.sal", DICOM,
+            (1, "", DICOM_MODULE_NOT_FOUND.format("examples/dicom/dicom/ul.sal", "dicom.wire",
+                                                 "examples/dicom/dicom/dicom/wire.sal"))),
+    Library("dicom-verification", "연결된 Verification 모듈은 진입 파일과 같은 모듈 뿌리를 쓴다",
+            "examples/dicom/README.md", "examples/dicom/dicom/verification.sal", DICOM,
+            (1, "", DICOM_MODULE_NOT_FOUND.format("examples/dicom/dicom/verification.sal", "dicom.wire",
+                                                 "examples/dicom/dicom/dicom/wire.sal"))),
+    Library("dicom-wire", "바이트 단위 테스트가 있는 라이브러리는 check 단독 입력으로도 검사한다",
+            "examples/dicom/README.md", "examples/dicom/dicom/wire.sal", DICOM, QUIET),
 )
 
 # ----- 테스트·프로젝트 명령 --------------------------------------------------------------------------
@@ -522,6 +580,15 @@ TEST_COMMANDS = (
                 "passed verdicts_keep_their_payload_across_modules (examples/modules/app.sal:75)\n"
                 "passed a_late_sensor_is_cancelled_at_the_deadline (examples/modules/app.sal:92)\n"
                 "passed rounds_half_up (examples/modules/dose/round.sal:18)\n6 passed, 0 failed, 0 errors\n", "")),
+    Command("test-language-dir", "언어 실습의 테스트 6건을 세 엔진에서 대조한다",
+            "examples/language/README.md#다른-실행기에서-결과-확인", ("test", "--engines=both", "examples/language"),
+            (0, "passed measures_signed_change (examples/language/cold_storage.sal:25)\n"
+                "passed includes_the_limit (examples/language/cold_storage.sal:31)\n"
+                "passed uses_the_guard_before_the_fallback (examples/language/inspection_log.sal:48)\n"
+                "passed classifies_exact_codes (examples/language/inspection_log.sal:54)\n"
+                "passed keeps_remainders_with_each_order (examples/language/packing_plan.sal:41)\n"
+                "passed allocates_only_full_boxes (examples/language/packing_plan.sal:48)\n"
+                "6 passed, 0 failed, 0 errors\n", "")),
     Command("test-dose-round-alone", "가져오는 모듈이 없는 round.sal은 파일 하나로도 테스트할 수 있다",
             "docs/usage.md:167", ("test", "--engines=both", "examples/modules/dose/round.sal"),
             (0, "passed rounds_half_up (examples/modules/dose/round.sal:18)\n1 passed, 0 failed, 0 errors\n", "")),
@@ -634,6 +701,18 @@ PROJECT_COMMANDS = (
             ("test", "--project", BAG, "--engines=both", "examples/bag_timer/main.sal"),
             (0, "passed running_states_have_a_finite_time_left (examples/bag_timer/main.sal:34)\n"
                 "1 passed, 0 failed, 0 errors\n", "")),
+    Command("dicom-project-check", "DICOM 실습 프로젝트를 검사한다",
+            "examples/dicom/dicom.salproj", ("project", "--check", DICOM), QUIET),
+    Command("dicom-project-verify", "이진 경계, 연결 협상, 명령 및 데이터셋의 테스트 일곱 건을 세 엔진에서 대조한다",
+            "examples/dicom/README.md", ("verify", DICOM),
+            (0, "passed validates_uid_in_both_transfer_syntaxes ($ROOT/examples/dicom/dicom/dataset.sal:418)\n"
+                "passed distinguishes_disallowed_and_unsupported_undefined_lengths ($ROOT/examples/dicom/dicom/dataset.sal:432)\n"
+                "passed correlates_echo_command_and_response_by_message_id ($ROOT/examples/dicom/dicom/dimse.sal:268)\n"
+                "passed parses_store_command_and_optional_response_uids ($ROOT/examples/dicom/dicom/storage.sal:291)\n"
+                "passed negotiates_verification_context_and_received_maximum ($ROOT/examples/dicom/dicom/ul.sal:425)\n"
+                "passed checks_signed_integer_boundary_in_both_byte_orders ($ROOT/examples/dicom/dicom/wire.sal:201)\n"
+                "passed preserves_non_text_bytes ($ROOT/examples/dicom/dicom/wire.sal:230)\n"
+                "7 passed, 0 failed, 0 errors\n", "")),
 )
 
 # ----- 정식 서식 -----------------------------------------------------------------------------------
@@ -643,6 +722,10 @@ CANONICAL = (
     "hello.sal", "logic.sal", "loops.sal", "match.sal", "pattern_bindings.sal", "prototype.sal", "string_patterns.sal",
     "temperature.sal", "traceability.sal", "windowed_jobs.sal", "modules/app.sal", "modules/dose/order.sal",
     "modules/dose/pump.sal", "bag_timer/main.sal", "bag_timer/pump/bag.sal", "bag_timer/pump/settings.sal",
+    "language/cold_storage.sal", "language/inspection_log.sal", "language/packing_plan.sal",
+    "dicom/dicom/dataset.sal", "dicom/dicom/dimse.sal", "dicom/dicom/storage.sal", "dicom/dicom/ul.sal",
+    "dicom/dicom/verification.sal", "dicom/dicom/wire.sal", "dicom/ct_fixture.sal",
+    "dicom/echo_scp.sal", "dicom/echo_scu.sal", "dicom/store_scp.sal", "dicom/store_scu.sal",
 )
 
 
@@ -954,11 +1037,15 @@ class Examples(unittest.TestCase):
             "project": {a for c in PROJECT_COMMANDS for a in c.argv},
             "requirements": {line for c in PROJECT_COMMANDS for line in c.expect[1].split('"')},
             "design": {c.target for c in REJECTS},
+            "network": set(NETWORK_SOURCES),
         }
         for rel, role in INVENTORY.items():
             with self.subTest(rel, role=role):
                 path = f"examples/{rel}"
-                self.assertIn(f"$JSON_ROOT/{path}" if role == "requirements" else path, covered[role])
+                if role == "docs":
+                    self.assertIn(f"({path})", (ROOT / "README.md").read_text(encoding="utf-8"))
+                else:
+                    self.assertIn(f"$JSON_ROOT/{path}" if role == "requirements" else path, covered[role])
         self.assertEqual(sorted(CANONICAL + tuple(f.target for f in NOT_CANONICAL)),
                          sorted(k for k, role in INVENTORY.items() if k.endswith(".sal") and role != "design"))
         tests = {c.argv[-1] for c in TEST_COMMANDS} | set(NO_TESTS)
@@ -981,7 +1068,7 @@ class Examples(unittest.TestCase):
                     self.assertEqual(case.engines, ENGINES, "엔진을 일부만 쓰려면 partial에 이유를 적는다")
 
     def test_runnable_examples_check_quietly(self):
-        for target in sorted({c.target for c in RUNS}):
+        for target in sorted({c.target for c in RUNS}.union(NETWORK_SOURCES)):
             with self.subTest(target):
                 self.assertEqual(self.call([BINARY, "check", target]), QUIET)
 

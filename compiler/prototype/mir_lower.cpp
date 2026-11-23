@@ -38,6 +38,13 @@ public:
         case Kind::Never: return Type::Unit;
         case Kind::Int32: case Kind::JobPriority: return Type::I32;
         case Kind::Range: return Type::Range;
+        case Kind::Bytes:
+        case Kind::TcpListener:
+        case Kind::TcpStream: {
+            const auto [it, added] = resources_.try_emplace(type.kind, module_.structures.size());
+            if (added) module_.structures.emplace_back();
+            return {Type::Struct, it->second};
+        }
         case Kind::Bool: return Type::Bool;
         case Kind::Text: return Type::Text;
         case Kind::Phi: return Type::Phi;
@@ -91,6 +98,7 @@ private:
     Module& module_;
     FunctionIds& ids_;
     std::vector<const salus::Function*>& declarations_;
+    std::map<detail::Kind, Index> resources_;
     std::map<std::pair<Type, std::int32_t>, Index> shapes_;
     std::unordered_map<const detail::StructInfo*, Index> structs_;
 };
@@ -908,7 +916,8 @@ private:
         }
         for (Index n = 0; n < e.args.size(); ++n) {
             const bool receiver = n == 0 && (e.kind == K::Field || e.kind == K::Index || e.kind == K::Method);
-            args.push_back(expression(e.args[n], scope, receiver));
+            const bool borrowed = n < meta.borrowed_args.size() && meta.borrowed_args[n];
+            args.push_back(expression(e.args[n], scope, receiver || borrowed));
             if (!live_) return none;
         }
         Op op;
@@ -967,6 +976,8 @@ private:
             case B::AtomicNew: op = Op::AtomicNew; break;
             case B::PointNew: op = Op::MakePoint; break;
             case B::AffineFlip: op = Op::AffineFlip; break;
+            case B::LiveIo: op = Op::LiveIo; break;
+            case B::LiveDrop: op = Op::Drop; break;
             case B::ReadLine: op = Op::ReadLine; break;
             case B::TextField: op = Op::TextField; break;
             case B::TextFieldCount: op = Op::TextFieldCount; break;
@@ -987,6 +998,7 @@ private:
         }
         const Index dst = slot(type, op == Op::Field || op == Op::IndexArray);
         Instruction& i = fn_.code[append(op, e.pos, dst, std::move(args))];
+        if (op == Op::LiveIo) i.integer = static_cast<std::int32_t>(meta.live_op);
         if (op == Op::Unary || op == Op::Binary) i.text = e.text;
         if (op == Op::MakeRange) i.integer = is_inclusive_range(e.text);
         if (op == Op::Call) {
@@ -1059,6 +1071,10 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
         }
     }
     Types types(module, ids, declarations);
+    module.live_io = analysis.live_io;
+    if (debug && module.live_io)
+        throw Diagnostic{analysis.main ? analysis.main->pos : Position{}, "E_RUNTIME",
+                         "binary I/O is unavailable in debugging"};
     bool timed = false;
     for (const auto& [expr, info] : analysis.exprs) {
         if (expr->kind == Expr::Kind::Timeout) timed = true;
@@ -1075,7 +1091,8 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
         for (Index i = 0; i < f.params.size(); ++i) {
             const Type type = types.lower(sig.params[i], f.params[i].type.pos);
             fn.slots.push_back(type);
-            if (types.owns(type) && !f.name.starts_with('~')) fn.owners.push_back(i);
+            if (types.owns(type) && !f.name.starts_with('~') && !is_live_handle_borrow(f.params[i].type.name))
+                fn.owners.push_back(i);
         }
         Lowerer(analysis, ids, types, fn, timed && f.is_async, debug).body(f);
         module.functions.push_back(std::move(fn));

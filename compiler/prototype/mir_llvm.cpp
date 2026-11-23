@@ -310,6 +310,8 @@ struct RuntimeUse {
     bool format_new = false;
     bool format_append = false;
     bool args_keep_text = false;
+    bool live_call = false;
+    bool live_task_options = false;
     bool read_line = false;
     bool text_field = false;
     bool text_field_count = false;
@@ -391,6 +393,8 @@ struct RuntimeUse {
             {format_new, "declare ptr @salus_format_new()"},
             {format_append, "declare void @salus_format_append(ptr, i32, ptr, ptr, i64)"},
             {args_keep_text, "declare void @salus_args_keep_text(ptr, i32, ptr)"},
+            {live_call, "declare i32 @salus_live_call(i32, i32, i32, i32, i32, ptr, ptr, ptr, ptr, ptr, i32, i32)"},
+            {live_task_options, "declare i32 @salus_live_task_options(i32, ptr)"},
             {read_line, "declare ptr @salus_read_line()"},
             {text_field, "declare ptr @salus_text_field(ptr, ptr, i32)"},
             {text_field_count, "declare i32 @salus_text_field_count(ptr, ptr)"},
@@ -928,6 +932,9 @@ private:
             return;
         case Op::Format:
             format(ins);
+            return;
+        case Op::LiveIo:
+            live_call(ins);
             return;
         case Op::ReadLine:
             text_call(ins, "@salus_read_line", ctx_.runtime.read_line, Type::Text, {});
@@ -1723,7 +1730,8 @@ private:
                               ctx_.pool.c_string(ctx_.source_of(ins.pos)) + ", " + position_args(ins.pos));
             // 피호출자가 소유하는 이동 전용 인수를 이전한다.
             for (std::size_t k = 0; k < ins.args.size(); ++k) {
-                if (owns_type(callee.slots[k])) {
+                if (owns_type(callee.slots[k]) &&
+                    std::find(callee.owners.begin(), callee.owners.end(), k) != callee.owners.end()) {
                     clear(ins.args[k]);
                 }
             }
@@ -1917,6 +1925,42 @@ private:
         }
         line("store ptr null, ptr " + parked); // 소유권이 빌더 슬롯을 떠난다.
         assign(ins.dst, Type::Text, builder, true);
+    }
+
+    void live_call(const Instruction& ins) {
+        ctx_.runtime.live_call = true;
+        std::array<std::string, 4> scalars{"0", "0", "0", "0"};
+        std::array<std::string, 2> resources{"null", "null"};
+        std::string text = "null";
+        for (Index i = 0; i < ins.args.size(); ++i) {
+            const Index source = arg(ins, i);
+            const Type type = slot_type(source);
+            if (type == Type::I32) scalars.at(i) = load(source);
+            else if (type == Type::Text) text = load(source);
+            else if (owns_type(type)) resources.at(i) = load(source);
+            else invalid("binary I/O operand type mismatch");
+        }
+        const bool resource_result = ins.dst != none && owns_type(slot_type(ins.dst));
+        const bool text_result = ins.dst != none && slot_type(ins.dst) == Type::Text;
+        std::string output = "null";
+        if (resource_result) {
+            const std::string previous = load(ins.dst);
+            clear(ins.dst);
+            drop_owned(previous);
+            output = slot_name(ins.dst);
+        } else if (text_result) {
+            const std::string previous = load(ins.dst);
+            clear(ins.dst);
+            release(previous, Type::Text);
+            output = slot_name(ins.dst);
+        }
+        std::string args = "i32 " + std::to_string(ins.integer);
+        for (const auto& scalar : scalars) args += ", i32 " + scalar;
+        for (const auto& resource : resources) args += ", ptr " + resource;
+        args += ", ptr " + text + ", ptr " + output + ", ptr " +
+                ctx_.pool.c_string(ctx_.source_of(ins.pos)) + ", " + position_args(ins.pos);
+        const std::string result = throwing_call("i32", "@salus_live_call", args);
+        if (ins.dst != none && !resource_result && !text_result) store(ins.dst, Type::I32, result);
     }
 
     // 텍스트 피연산자는 호출 동안 빌려진다. 텍스트 결과는 새 참조 하나를 가진다.
@@ -2523,6 +2567,13 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, const std::s
         runtime.tasks_main = true;
     }
     out << "define i32 @main(i32 %argc, ptr %argv)" << ctx.attributes << " {\nentry:\n";
+    if (module.live_io) {
+        runtime.live_task_options = true;
+        out << "  %option_ok = call i32 @salus_live_task_options(i32 %argc, ptr %argv)\n"
+            << "  %allowed = icmp ne i32 %option_ok, 0\n"
+            << "  br i1 %allowed, label %run, label %refused\n"
+            << "refused:\n  ret i32 2\nrun:\n";
+    }
     out << "  %status = call i32 " << wrapper << "(i32 %argc, ptr %argv, ptr " << kEntryThunk << ", "
         << source_arg << ", " << position_args(entry.pos) << ", i32 " << order << ", i32 "
         << trace << ", ptr " << hit_hook << ", ptr " << result_hook << path_arg << ")\n";
@@ -2551,10 +2602,12 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
             if (ins.op == Op::Spawn || ins.op == Op::SpawnJob) spawn_targets.insert(ins.target);
             if (ins.op == Op::SpawnJob) job_targets.push_back(ins.target);
             // 소유된 동적 텍스트를 생성하는 모든 생산자는 계수 텍스트 슬롯을 활성화한다.
-            if (ins.op == Op::Format || ins.op == Op::ReadLine || ins.op == Op::TextField) dynamic_text = true;
+            if (ins.op == Op::Format || ins.op == Op::ReadLine || ins.op == Op::TextField ||
+                (ins.op == Op::LiveIo && ins.dst != none && function.slots.at(ins.dst) == Type::Text))
+                dynamic_text = true;
         }
     }
-    const bool owning = !module.structures.empty() || module.tasks || dynamic_text;
+    const bool owning = module.live_io || !module.structures.empty() || module.tasks || dynamic_text;
     const auto ahead = ahead_kernels(module, std::move(job_targets));
     const Context context{module, source, hits, owning, dynamic_text, pool, runtime, ahead,
                           sanitize_native ? " sanitize_address" : ""};
@@ -2580,9 +2633,10 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
                                  "emit-llvm output with libsalus_rt.a or use salus build");
         emit_self_contained_main(context, body);
     } else if (module.tasks) {
-        emit_tasks_main(context, options, recording ? &recording->template_bytes : nullptr, body);
+        emit_tasks_main(context, options, recording && !module.live_io ? &recording->template_bytes : nullptr, body);
     } else if (recording) {
-        emit_recordable_main(context, options.result_trace != nullptr, options, recording->template_bytes, body);
+        emit_recordable_main(context, options.result_trace != nullptr, options,
+                             module.live_io ? std::string{} : recording->template_bytes, body);
     } else {
         emit_main(context, options.result_trace != nullptr, body);
     }
@@ -2640,6 +2694,7 @@ static void emit_repl_runtime_bridges(std::ostream& ir, std::string_view sanitiz
 }
 
 void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native, bool cell) {
+    if (module.live_io) throw std::runtime_error("binary I/O is unavailable in the REPL");
     if (module.tasks) throw std::runtime_error("native REPL requires synchronous modules");
     if (std::ranges::any_of(module.structures, [](const auto& shape) { return shape.destructor != none; }))
         throw std::runtime_error("native REPL does not support user-defined destructors");

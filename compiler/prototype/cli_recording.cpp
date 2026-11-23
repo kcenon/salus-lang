@@ -201,6 +201,10 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
     // 여러 판 기록의 재생(--sources-from)은 디버거가 있든 없든 디버그 로워링한 MIR을 디버그 세션의 VM 경로로 실행한다.
     // 교체 지점의 순번은 그 경로에서만 센다(mir.hpp의 DebugSite::sequence).
     const bool revised = playback && !playback->reloads.empty() && sources_from;
+    // 여러 판의 재생은 리비전별 검사에서 기존 진단을 유지하며 모든 판의 준비가 끝난 뒤 입력을 연다.
+    // 그 밖의 기록과 재생에서는 외부 입력이나 새 기록 목적지를 열기 전에 이진 I/O를 거부한다.
+    if (!revised && detail::analyze(program).live_io)
+        throw replay::RecordError("binary I/O is unavailable in recording or replay");
     const bool authenticated_input = sources_from && sources_from->authenticated();
     // 끝난 자리를 담은 중단 기록의 재생도 같은 경로로 실행해 그 순번에서 끝낸다(mir.hpp의 Ending).
     const bool ending = playback && playback->end.has_value();
@@ -461,6 +465,7 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
                     throw replay::RecordError(mir::rebuild_failure(1, "compile", d.code));
                 }
             }();
+            if (module.live_io) throw replay::RecordError("binary I/O is unavailable in recording or replay");
             if (options.task_trace) module.tasks = true;
             if (debug || revised || ending) {
                 bool finished = false;
@@ -502,7 +507,11 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
                     r.end = interruption.observed;
                 }
             } else result = mir::run(module, std::cout, std::cerr, hits, options);
-        } else result = detail::execute_checked(detail::analyze(program), std::cout, std::cerr, options);
+        } else {
+            const auto analysis = detail::analyze(program);
+            if (analysis.live_io) throw replay::RecordError("binary I/O is unavailable in recording or replay");
+            result = detail::execute_checked(analysis, std::cout, std::cerr, options);
+        }
     } catch (const Diagnostic& diagnostic) {
         if (diagnostic.code != "E_RUNTIME") throw;
         failure = replay::Recording::Failure{diagnostic.pos.file, static_cast<std::uint32_t>(diagnostic.pos.line),

@@ -20,11 +20,11 @@ STD_FLAGS  := -std=c++20 -pthread
 WARN_FLAGS := -Wall -Wextra -Wpedantic
 DEP_FLAGS   = -MMD -MP
 
-SOURCES := parse.cpp project.cpp modules.cpp format.cpp units.cpp i32.cpp scalar_io.cpp spatial.cpp ownership.cpp replay_fingerprint.cpp schedule_path.cpp schedule_tape.cpp recording.cpp recording_file.cpp cli_recording.cpp cli_test.cpp cli_trace.cpp cli_impact.cpp git_history.cpp scheduler.cpp cpu_job_pool.cpp task_runtime.cpp engine.cpp repl.cpp navigation.cpp mir_lower.cpp mir_vm.cpp mir_breakpoints.cpp reload_interface.cpp mir_reload.cpp mir_debug.cpp mir_llvm.cpp native_build.cpp native_text.cpp native_arrays.cpp native_object.cpp main.cpp
+SOURCES := parse.cpp project.cpp modules.cpp format.cpp units.cpp i32.cpp scalar_io.cpp live_io.cpp spatial.cpp ownership.cpp replay_fingerprint.cpp schedule_path.cpp schedule_tape.cpp recording.cpp recording_file.cpp cli_recording.cpp cli_test.cpp cli_trace.cpp cli_impact.cpp git_history.cpp scheduler.cpp cpu_job_pool.cpp task_runtime.cpp engine.cpp repl.cpp navigation.cpp mir_lower.cpp mir_vm.cpp mir_breakpoints.cpp reload_interface.cpp mir_reload.cpp mir_debug.cpp mir_llvm.cpp native_build.cpp native_text.cpp native_arrays.cpp native_object.cpp main.cpp
 OBJECTS := $(addprefix $(BUILD_DIR)/,$(SOURCES:.cpp=.o)) $(BUILD_DIR)/monocypher.o
 # 빌드한 실행 파일이 --record로 기록을 게시하므로 런타임에도 기록 직렬화·파일(recording*.cpp, native_record.cpp)과
 # 인증 암호화(monocypher)가 들어간다. 정적 아카이브라 기록 진입 래퍼나 패닉 경로를 부르는 실행 파일만 링크한다.
-RT_SOURCES := native_runtime.cpp native_arrays.cpp native_object.cpp native_owned.cpp native_observe.cpp native_tasks.cpp native_text.cpp native_record.cpp recording.cpp recording_file.cpp replay_fingerprint.cpp schedule_path.cpp schedule_tape.cpp scheduler.cpp cpu_job_pool.cpp task_runtime.cpp scalar_io.cpp spatial.cpp
+RT_SOURCES := native_runtime.cpp native_live_io.cpp native_arrays.cpp native_object.cpp native_owned.cpp native_observe.cpp native_tasks.cpp native_text.cpp native_record.cpp recording.cpp recording_file.cpp replay_fingerprint.cpp schedule_path.cpp schedule_tape.cpp scheduler.cpp cpu_job_pool.cpp task_runtime.cpp scalar_io.cpp live_io.cpp spatial.cpp
 RT_OBJS := $(addprefix $(BUILD_DIR)/rt-,$(RT_SOURCES:.cpp=.o)) $(BUILD_DIR)/rt-monocypher.o
 SAN_RT_OBJS := $(addprefix $(BUILD_DIR)/san-rt-,$(RT_SOURCES:.cpp=.o)) $(BUILD_DIR)/san-rt-monocypher.o
 DEPS    := $(OBJECTS:.o=.d) $(RT_OBJS:.o=.d) $(SAN_RT_OBJS:.o=.d)

@@ -276,6 +276,10 @@ Apple M1에서 수동 카운터로 작성한 타일 예제(`beba0a6`)의 4096×1
 
 ### 언어 실험 시제품 실행
 
+[언어 실습](examples/language/README.md)에서는 포장 계획, 온도 기록, 입력 분류로 Salus 문법과 단위 타입을 익힌다.
+
+[DICOM 루프백 실습](examples/dicom/README.md)은 Salus SCU와 SCP로 C-ECHO를 주고받고 로컬 CT 파일을 C-STORE로 전송하고 보관한다.
+
 직접 작성한 예제·구현·테스트의 설명 주석과 문서 문자열은 한국어로 쓴다. 함수명, 명령줄 옵션, 진단 코드는 소스와 실행 결과에서 같은 표기로 찾을 수 있게 원문을 쓴다.
 
 `examples/` 바로 아래의 Salus 소스 28개 중 25개는 시제품에서 실행한다. 소스의 한국어 주석에서 단위, 입력 경계, 잡의 배정·회수 순서와 기대 결과를 확인할 수 있다. 예를 들어 `salus test --engines=both examples/integers.sal`은 음수 정수 나눗셈을, 같은 명령에 `examples/windowed_jobs.sal`을 주면 한글·빈 필드의 바이트 수를 세 실행기에서 검증한다. [정수 예제](examples/integers.sal) · [입력 창을 둔 잡 예제](examples/windowed_jobs.sal)

@@ -1615,9 +1615,16 @@ private:
 
         if (is_punct("&")) {
             advance();
-            if (!is_word("str")) unexpected("'str' after '&' (only &str is supported)");
+            if (is_word("mut")) {
+                advance();
+                if (cur_.kind != Tok::Ident || !is_live_handle_name(cur_.text))
+                    unexpected("Bytes, TcpListener or TcpStream after '&mut'");
+                type.name = "&mut " + cur_.text;
+            } else {
+                if (!is_word("str")) unexpected("'str' after '&', or '&mut' for a binary I/O resource");
+                type.name = "&str";
+            }
             advance();
-            type.name = "&str";
             return type;
         }
         if (is_punct("[")) {

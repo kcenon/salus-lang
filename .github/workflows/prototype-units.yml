@@ -18,6 +18,12 @@ jobs:
       - name: Build Salus prototype and test the CLI
         run: make -C compiler/prototype test
 
+      - name: Compare Salus and pynetdicom Verification and Storage peers
+        run: |
+          python3 -m venv "$RUNNER_TEMP/dicom-venv"
+          "$RUNNER_TEMP/dicom-venv/bin/python" -m pip install -r tests/dicom/requirements.txt
+          "$RUNNER_TEMP/dicom-venv/bin/python" -IB -m unittest discover -s tests/dicom -v
+
       - name: Test the VS Code extension with the Salus toolchain
         run: |
           npm --prefix editors/vscode ci
@@ -43,6 +49,32 @@ jobs:
       # 일반 빌드에서 맞는 출력이라도 자원 수명 오류는 남을 수 있으므로 새니타이저로 생성한 네이티브 프로그램까지 실행한다.
       - name: Measure all registered G2 cases and native lifetimes with sanitizers
         run: python3 -IB tests/g2/test_engines.py compiler/prototype/build-sanitize/salus --sanitize-native
+
+  dcmtk-interop:
+    runs-on: ubuntu-latest
+    env:
+      SALUS_DOCKER_TOOLCHAIN: salus-test-toolchain:trixie
+      SALUS_DCMTK_IMAGE: salus-dcmtk-validation:3ff7593
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Build the Salus toolchain image and pinned DCMTK PACS peer image
+        run: |
+          docker build -t "$SALUS_DOCKER_TOOLCHAIN" - <<'EOF'
+          FROM debian:trixie-slim
+          RUN apt-get update && apt-get install -y --no-install-recommends g++ clang make python3 \
+              && rm -rf /var/lib/apt/lists/*
+          EOF
+          peer="$RUNNER_TEMP/dcmtk-docker"
+          git init "$peer"
+          git -C "$peer" fetch --depth=1 https://github.com/kcenon/dcmtk-docker.git 3ff75935d622039c0317ffb44fdd7df96c10cfbd
+          git -C "$peer" checkout --detach FETCH_HEAD
+          docker build -t "$SALUS_DCMTK_IMAGE" "$peer"
+
+      - name: Verify C-ECHO and C-STORE in both directions against DCMTK
+        run: bash tests/dicom/test_dcmtk.sh
 
   native-repl-sanitizers:
     runs-on: macos-26

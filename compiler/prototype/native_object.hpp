@@ -1,6 +1,7 @@
 #pragma once
 
 #include "native_cell.hpp"
+#include "live_io.hpp"
 #include "syntax.hpp"
 
 #include <cstddef>
@@ -22,6 +23,7 @@ struct Object {
     Destructor destructor;
     DropHit hit;
     Position created;
+    std::unique_ptr<live_io::Resource> resource{};
 
     void drop_children(std::size_t& remaining, void (*drop)(Object*, std::int32_t), std::int32_t depth);
 };

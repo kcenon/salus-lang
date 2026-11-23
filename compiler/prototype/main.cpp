@@ -451,6 +451,9 @@ int compile(const std::string& path, const std::string& source, const Command& c
         if (command.input_file || choices) options.input = &input;
         auto lower = [&](bool debug) {
             auto module = salus::cli::lower_linked(program, files, debug);
+            if (module.live_io && (debug || command.explore || choices))
+                throw salus::Diagnostic{module.functions.at(module.entry).pos, "E_RUNTIME",
+                    "binary I/O is unavailable in debugging or schedule exploration"};
             if (options.task_trace || choices) module.tasks = true;
             return module;
         };
@@ -465,6 +468,8 @@ int compile(const std::string& path, const std::string& source, const Command& c
         if (command.explore) {
             if (command.action == Action::RunAst) {
                 const auto analysis = salus::detail::analyze(program);
+                if (analysis.live_io)
+                    throw salus::Diagnostic{analysis.main->pos, "E_RUNTIME", "binary I/O is unavailable in schedule exploration"};
                 return explore_schedules(files, command, input, fingerprint, [&](const auto& opts, auto& sink) {
                     return salus::detail::execute_checked(analysis, sink, sink, opts);
                 });

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ownership.hpp"
+#include "live_io.hpp"
 #include "syntax.hpp"
 #include "units.hpp"
 
@@ -24,7 +25,7 @@ enum class Frame { Lps, Ras };
 // Atomic은 공유되는 순차 일관 i32 셀(AtomicI32)의 불투명한 Copy 핸들이다.
 // 복사본과 복제본은 같은 셀을 공유한다.
 enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId, Array, Struct,
-                  Channel, TaskScope, Atomic, JobPriority, Range };
+                  Channel, TaskScope, Atomic, JobPriority, Range, Bytes, TcpListener, TcpStream };
 
 struct StructInfo;
 
@@ -83,7 +84,7 @@ enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNe
                      // Cel::from_absolute(T) / DegF::from_absolute(T): 보호되지 않은 비율 온도 양(예: K, [degR])을
                      // 아핀 점으로 바꾸는 유일한 변환이다. ExprInfo::number와 ::offset이
                      // 정확한 변환 값을 담는다.
-                     FromAbsolute };
+                     FromAbsolute, LiveIo, LiveDrop };
 
 // ChannelSend / ChannelRecv는 항상 Await의 피연산자다. Spawn의 유일한
 // 인수는 비동기 피호출자를 ExprInfo에 담은 사용자 Call이다. AtomicLoad /
@@ -100,6 +101,8 @@ struct ExprInfo {
     double number = 1.0;              // 리터럴 값, 또는 숫자 캐스트 / FromAbsolute의 척도 계수다.
     double offset = 0.0;              // 숫자 캐스트 / FromAbsolute의 덧셈 오프셋이다(아핀 단위).
     Builtin builtin = Builtin::None;  // Call의 해석된 내장 함수다.
+    live_io::Op live_op = live_io::Op::BytesNew;
+    std::vector<bool> borrowed_args;
     bool predicate_call = false;
     const Function* callee = nullptr; // Call의 해석된 사용자 함수다.
     const VariantInfo* variant = nullptr; // 단위, 튜플 또는 이름 있는 열거형 생성자다.
@@ -140,6 +143,7 @@ struct Analysis {
     std::unordered_map<const Statement*, Type> locals; // 주석(annotation)을 적용한 뒤의 바인딩 타입이다.
     std::unordered_map<const Pattern*, PatternInfo> patterns;
     const Function* main = nullptr;
+    bool live_io = false;
 };
 
 // 함수는 새 스코프를 시작한다. 분기는 끝날 때까지 부모 스코프를 본다.
@@ -178,7 +182,7 @@ using Callers = std::unordered_map<const Function*, std::vector<const Function*>
 using FunctionSet = std::unordered_set<const Function*>;
 FunctionSet reaching_callers(const Callers& callers, const FunctionSet& seeds);
 struct Effects {
-    FunctionSet output, input, tasks;
+    FunctionSet output, input, tasks, live_io;
     Callers callees;
 };
 Analysis analyze(const Program& program, bool require_main = true, Callers* callers = nullptr, Effects* effects = nullptr);
