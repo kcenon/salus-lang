@@ -518,7 +518,7 @@ const StructShape& structure_of(const Module& module, Type type) {
 }
 
 int repl_value_field(Type type) {
-    if (type == Type::Text) return 1;
+    if (is_text_like(type)) return 1;
     if (type == Type::F64) return 2;
     if (is_point(type)) return 3;
     return 0;
@@ -1077,9 +1077,14 @@ private:
             if (slot_type(src) != Type::Text) {
                 invalid("Audit operand must be text");
             }
-            const auto [data, size] = text_parts(load(src));
             ctx_.runtime.audit = true;
-            line("call void @salus_audit(ptr " + data + ", i64 " + size + ")");
+            if (ctx_.repl) {
+                // The label expression has already executed. Native prompt audit output is masked.
+                throwing_call("void", "@salus_write_audit", "");
+            } else {
+                const auto [data, size] = text_parts(load(src));
+                line("call void @salus_audit(ptr " + data + ", i64 " + size + ")");
+            }
             return;
         }
         case Op::Guard:
@@ -1753,7 +1758,8 @@ private:
         line(dispatch + " = load ptr, ptr @salus_repl_dispatch");
         line(context + " = load ptr, ptr @salus_repl_context");
         throwing_call("void", dispatch, "ptr " + context + ", i32 " + std::to_string(callee.pos.file) +
-            ", ptr " + ctx_.pool.c_string(callee.name) + ", i32 " + (ins.direct_repl_call ? "0" : depth) + ", ptr " +
+            ", ptr " + ctx_.pool.c_string(callee.name) + ", i32 " + (ins.direct_repl_call ? "0" : depth) +
+            ", i32 " + (ins.predicate_call ? "1" : "0") + ", ptr " +
             (values.empty() ? "null" : "%repl.args") + ", i64 " + std::to_string(values.size()) + ", ptr %repl.result");
         if (callee.result == Type::Unit) return;
         const std::string field = temp(), result = temp();
@@ -2090,7 +2096,7 @@ private:
             const auto slot = ctx_.module.repl_binding_outputs[i];
             const auto type = slot_type(slot);
             auto value = load(slot);
-            if (type == Type::Text) retain(value, type);
+            if (is_counted_text(type)) retain(value, type);
             if (repl_widen_bit(type)) {
                 auto encoded = temp();
                 line(encoded + " = zext i1 " + value + " to i32");
@@ -2622,7 +2628,7 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
                           sanitize_native ? " sanitize_address uwtable" : " uwtable", true};
     std::ostringstream body;
     const auto value_type = [](Type type) {
-        return type == Type::I32 || type == Type::Bool || type == Type::Text || type == Type::F64 ||
+        return type == Type::I32 || type == Type::Bool || is_text_like(type) || type == Type::F64 ||
                is_point(type) || is_affine(type);
     };
     const Index count = cell ? 1 : module.functions.size();
@@ -2631,16 +2637,15 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
         if (fn.parameters > fn.slots.size()) invalid("function has more parameters than slots");
         if ((fn.result != Type::Unit && !value_type(fn.result)) ||
             !std::all_of(fn.slots.begin(), fn.slots.begin() + fn.parameters, value_type))
-            throw std::runtime_error("native REPL requires i32, f64, bool, str, Point3 or Affine parameters and results (or unit results)");
+            throw std::runtime_error("native REPL parameters and results require numbers, booleans, spatial values, strings or protected values (or unit results)");
         if (!std::all_of(fn.slots.begin(), fn.slots.end(), [&](Type type) {
                 return value_type(type) || type == Type::Unit || type == Type::Range;
-            })) throw std::runtime_error("native REPL supports only i32, f64, bool, str, Point3, Affine and integer range values inside functions");
+            })) throw std::runtime_error("native REPL function values must be numbers, booleans, spatial values, strings, protected values or integer ranges");
         for (const auto& ins : fn.code) {
             if (ins.op != Op::Print) continue;
-            if (!ins.println)
-                throw std::runtime_error("native REPL module requires unsupported runtime operations");
-            if (!value_type(fn.slots.at(ins.args.at(0))))
-                throw std::runtime_error("native REPL println requires i32, f64, bool, str, Point3 or Affine");
+            const auto type = fn.slots.at(ins.args.at(0));
+            if (!value_type(type) || type == Type::Phi || type == Type::PatientId)
+                throw std::runtime_error("native REPL output requires an unprotected displayable value");
         }
         FunctionEmitter(context, index, body).emit();
         body << "define void @salus_repl_call_" << index << "(i32 %depth, ptr %args, ptr %out)" << sanitize
@@ -2675,6 +2680,7 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     const bool write_bool = std::exchange(runtime.write_bool, false);
     const bool write_text = std::exchange(runtime.write_text, false);
     const bool write_point = std::exchange(runtime.write_point, false);
+    const bool audit = std::exchange(runtime.audit, false);
     runtime.hypot3 = false;
     runtime.text_retain = runtime.text_release = runtime.format_new = runtime.format_append = false;
     runtime.text_equal = runtime.read_line = false;
@@ -2728,6 +2734,8 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     if (write_point)
         writer("point(double %x, double %y, double %z, ptr %label, i64 %size)", NativeReplOutput::Point,
                "i32 0, ptr %label, i64 %size, double %x, double %y, double %z");
+    if (audit)
+        writer("audit()", NativeReplOutput::Audit, "i32 0, ptr null, i64 0, double 0.0, double 0.0, double 0.0");
     emit_repl_runtime_bridges(ir, sanitize);
     ir << body.str();
 }

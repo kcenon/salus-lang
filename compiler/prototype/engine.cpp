@@ -2335,6 +2335,7 @@ private:
                                    "`) of `" + path + "`");
         }
         info.callee = &fn;
+        info.predicate_call = in_contract_;
         note_call(fn, e.pos);
         info.type = sig.result;
         return record(e, std::move(info));

@@ -100,6 +100,7 @@ struct ExprInfo {
     double number = 1.0;              // 리터럴 값, 또는 숫자 캐스트 / FromAbsolute의 척도 계수다.
     double offset = 0.0;              // 숫자 캐스트 / FromAbsolute의 덧셈 오프셋이다(아핀 단위).
     Builtin builtin = Builtin::None;  // Call의 해석된 내장 함수다.
+    bool predicate_call = false;
     const Function* callee = nullptr; // Call의 해석된 사용자 함수다.
     const VariantInfo* variant = nullptr; // 단위, 튜플 또는 이름 있는 열거형 생성자다.
     Method method = Method::None;     // Method 표현식의 해석된 메서드다.

@@ -95,7 +95,7 @@ public:
 
 // 생성한 LLVM과 이 실행기에 맞는 런타임 아카이브를 함께 연결한다. 새니타이저 옵션도 링크에 전달해야 실행 시 검사 코드가 동작한다.
 void link(const fs::path& ll, const fs::path& archive, const fs::path& output, bool sanitize,
-          bool cell = false, const fs::path& companion = {}) {
+          const fs::path& companion = {}) {
     const char* configured = std::getenv("SALUS_CLANGXX");
     std::vector<std::string> words{configured && *configured ? configured : "clang++"};
     if (sanitize) {
@@ -116,13 +116,13 @@ void link(const fs::path& ll, const fs::path& archive, const fs::path& output, b
     for (std::string& word : words) argv.push_back(word.data());
     argv.push_back(nullptr);
     std::optional<FileActions> files;
-    if (cell) {
-        // Clang diagnostics can quote generated IR containing private cell literals.
+    if (archive.empty()) {
+        // Clang diagnostics can quote generated IR containing protected prompt or module literals.
         files.emplace();
         for (const int fd : {STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO})
             check_spawn(posix_spawn_file_actions_addopen(&files->actions, fd, "/dev/null",
                                                         fd == STDIN_FILENO ? O_RDONLY : O_WRONLY, 0),
-                        "native cell compiler stream");
+                        "native REPL compiler stream");
     }
     pid_t pid;
     int error = posix_spawnp(&pid, argv[0], files ? &files->actions : nullptr, nullptr, argv.data(), environ);
@@ -302,7 +302,7 @@ __attribute__((destructor)) static void unregister_globals() {
         source.close();
     }
 #endif
-    link(ll, {}, library, sanitize_native, cell, companion);
+    link(ll, {}, library, sanitize_native, companion);
     const auto close_library = [](void* handle) { dlclose(handle); };
     std::unique_ptr<void, decltype(close_library)> candidate(dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL), close_library);
     if (!candidate) {

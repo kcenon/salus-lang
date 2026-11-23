@@ -112,32 +112,35 @@ void print_native_number(std::ostream& output, double number, std::string_view u
     output.put('\n');
 }
 
+bool is_native_prompt_value(detail::Kind kind) {
+    using detail::Kind;
+    return kind == Kind::Int32 || kind == Kind::Bool || kind == Kind::Text || kind == Kind::Number ||
+           kind == Kind::Point || kind == Kind::Affine || kind == Kind::Phi || kind == Kind::PatientId;
+}
+
 void check_native_cell_support(const detail::Analysis& analysis) {
     const Expr* unsupported = nullptr;
-    std::string_view code;
     for (const auto& [expr, info] : analysis.exprs) {
         using detail::Builtin;
         using detail::Kind;
         const auto kind = info.type.kind;
-        const bool protected_value = kind == Kind::Phi || kind == Kind::PatientId;
-        const bool supported_type = kind == Kind::Void || kind == Kind::Never || kind == Kind::Int32 ||
-            kind == Kind::Bool || kind == Kind::Text || kind == Kind::Range || kind == Kind::Number ||
-            kind == Kind::Point || kind == Kind::Affine;
+        const bool supported_type = is_native_prompt_value(kind) ||
+            kind == Kind::Void || kind == Kind::Never || kind == Kind::Range;
         // Modules have already passed native checks. Only effects introduced by the cell need checking.
         const auto builtin = info.builtin;
         const bool supported_call = builtin == Builtin::None || builtin == Builtin::Println ||
             builtin == Builtin::Assert || builtin == Builtin::ReadLine ||
             builtin == Builtin::TextField || builtin == Builtin::TextFieldCount ||
             builtin == Builtin::TextByteLen || builtin == Builtin::TextContainsOnly ||
-            builtin == Builtin::FromAbsolute || builtin == Builtin::PointNew || builtin == Builtin::AffineFlip;
+            builtin == Builtin::FromAbsolute || builtin == Builtin::PointNew || builtin == Builtin::AffineFlip ||
+            builtin == Builtin::PhiNew || builtin == Builtin::LogInfo || builtin == Builtin::TraceAudit;
         if ((!supported_type || !supported_call) &&
             (!unsupported || std::pair{expr->pos.line, expr->pos.column} <
                              std::pair{unsupported->pos.line, unsupported->pos.column})) {
             unsupported = expr;
-            code = protected_value ? "E_PHI" : "E_TYPE";
         }
     }
-    if (unsupported) throw Diagnostic{unsupported->pos, std::string(code), "unsupported native expression"};
+    if (unsupported) throw Diagnostic{unsupported->pos, "E_TYPE", "unsupported native expression"};
 }
 
 using PureFunctions = std::set<std::pair<std::uint32_t, std::string>>;
@@ -170,14 +173,37 @@ struct ActiveNativeCell {
     PureFunctions required_pure;
 };
 
+bool changes_required_effects(const detail::Effects& effects, const PureFunctions& required) {
+    for (const auto* functions : {&effects.output, &effects.input, &effects.tasks})
+        for (const auto* fn : *functions)
+            if (required.contains({fn->pos.file, fn->name})) return true;
+    return false;
+}
+
+struct NativeSession;
+
+struct ActiveNativePredicate {
+    ActiveNativePredicate*& top;
+    ActiveNativePredicate* outer;
+    const NativeSession* generation = nullptr;
+    PureFunctions required_pure;
+
+    explicit ActiveNativePredicate(ActiveNativePredicate*& stack)
+        : top(stack), outer(std::exchange(stack, this)) {}
+    ~ActiveNativePredicate() { top = outer; }
+};
+
 struct NativeCallInterrupted { bool quit; };
-using NativeDispatch = std::function<void(std::uint32_t, std::string_view, std::int32_t,
+struct NativePredicateEffect {};
+using NativeDispatch = std::function<void(std::uint32_t, std::string_view, std::int32_t, bool,
                                           const mir::NativeReplValue*, std::uint64_t, mir::NativeReplValue*)>;
 struct NativeCallbacks {
     std::istream& input;
     std::ostream& output;
+    std::ostream& diagnostics;
     NativeDispatch dispatch;
     ActiveNativeCell* active = nullptr;
+    ActiveNativePredicate* predicate = nullptr;
 };
 
 struct NativeSession {
@@ -199,6 +225,14 @@ struct NativeSession {
             const auto& function = module.functions[i];
             functions.emplace(std::pair{function.pos.file, std::string_view(function.name)}, i);
         }
+    }
+
+    const Function* declaration(std::uint32_t file, std::string_view name) const {
+        const auto fn = std::ranges::find_if(program.functions, [&](const auto& function) {
+            return function.pos.file == file && function.name == name;
+        });
+        if (fn == program.functions.end()) throw std::logic_error("missing native declaration");
+        return &*fn;
     }
 
     mir::Index resolve(std::string_view path, Position pos) const {
@@ -276,12 +310,8 @@ struct NativeSession {
                                                        type_only ? nullptr : &required_pure);
         check_native_cell_support(analysis);
         const auto& root = cell.body.front();
-        if (declaration) {
-            const auto& type = staged.types.locals.at(root.name);
-            if (type.kind != detail::Kind::Int32 && type.kind != detail::Kind::Bool && type.kind != detail::Kind::Text &&
-                type.kind != detail::Kind::Number && type.kind != detail::Kind::Point && type.kind != detail::Kind::Affine)
-                throw Diagnostic{cell.pos, "E_TYPE", "native prompt bindings require i32, bool, str, f64, Point3 or Affine"};
-        }
+        if (declaration && !is_native_prompt_value(staged.types.locals.at(root.name).kind))
+            throw Diagnostic{cell.pos, "E_TYPE", "native prompt bindings require numbers, booleans, spatial values, strings or protected values"};
         NativeBindingFrame returned;
         const auto direct = declaration ? std::nullopt :
             direct_call(root.values.front(), analysis, type_only, returned.values.front());
@@ -322,7 +352,8 @@ struct NativeSession {
             else if (result_type == mir::Type::F64)
                 print_native_number(output, result.number,
                                     result_detail.unit.symbols.empty() ? std::string{} : unit_text(result_detail.unit));
-            else if (result_type == mir::Type::Text) output << "<masked>\n";
+            else if (result_type == mir::Type::Text || result_type == mir::Type::Phi ||
+                     result_type == mir::Type::PatientId) output << "<masked>\n";
             else if (mir::is_point(result_type))
                 output << format_point(mir::spatial_label(result_type), result.point) << '\n';
             else if (mir::is_affine(result_type)) output << mir::spatial_label(result_type) << '\n';
@@ -339,8 +370,9 @@ struct NativeSession {
 };
 
 extern "C" void dispatch_native_call(void* context, std::uint32_t file, const char* name, std::int32_t depth,
-                                     const mir::NativeReplValue* args, std::uint64_t arity, mir::NativeReplValue* result) {
-    static_cast<NativeCallbacks*>(context)->dispatch(file, name, depth, args, arity, result);
+                                     std::int32_t predicate, const mir::NativeReplValue* args,
+                                     std::uint64_t arity, mir::NativeReplValue* result) {
+    static_cast<NativeCallbacks*>(context)->dispatch(file, name, depth, predicate != 0, args, arity, result);
 }
 
 extern "C" native::Text* read_native_input(void* context) {
@@ -353,7 +385,8 @@ extern "C" native::Text* read_native_input(void* context) {
 
 extern "C" void write_native_output(void* context, std::int32_t kind, std::int32_t value,
                                     const char* data, std::uint64_t size, double x, double y, double z) {
-    auto& out = static_cast<NativeCallbacks*>(context)->output;
+    auto& callbacks = *static_cast<NativeCallbacks*>(context);
+    auto& out = callbacks.output;
     switch (static_cast<mir::NativeReplOutput>(kind)) {
     case mir::NativeReplOutput::I32: out << std::to_string(value) << '\n'; break;
     case mir::NativeReplOutput::F64:
@@ -362,6 +395,10 @@ extern "C" void write_native_output(void* context, std::int32_t kind, std::int32
     case mir::NativeReplOutput::Point:
         out << format_point(std::string_view(data, size), {x, y, z}) << '\n';
         break;
+    case mir::NativeReplOutput::Audit:
+        if (!out.flush() || !(callbacks.diagnostics << audit_line("<masked>")).flush())
+            throw NativeCallInterrupted{true};
+        return;
     case mir::NativeReplOutput::Bool: out << (value ? "true\n" : "false\n"); break;
     case mir::NativeReplOutput::Text:
         if (size) out.write(data, static_cast<std::streamsize>(size));
@@ -378,7 +415,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
     diagnostics << "salus repl: native REPL is supported on macOS and Linux\n";
     return 2;
 #else
-    NativeCallbacks callbacks{input, output, {}};
+    NativeCallbacks callbacks{input, output, diagnostics, {}};
     NativePrompt prompt;
     std::shared_ptr<const NativeSession> session;
     std::optional<std::pair<std::uint32_t, std::string>> breakpoint;
@@ -425,10 +462,8 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
         PureFunctions required_pure;
         if (const auto* active = callbacks.active) {
             required_pure = active->required_pure;
-            for (const auto* set : {&effects.output, &effects.input, &effects.tasks})
-                for (const auto* fn : *set)
-                    if (required_pure.contains({fn->pos.file, fn->name}))
-                        throw std::runtime_error("reload would change effects required by the active native cell");
+            if (changes_required_effects(effects, required_pure))
+                throw std::runtime_error("reload would change effects required by the active native cell");
             // Check the new call graph too. An older frame can still use its original transitive callees.
             detail::FunctionSet new_requirements;
             try {
@@ -440,6 +475,9 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
             }
             add_pure_functions(required_pure, new_requirements);
         }
+        for (auto* predicate = callbacks.predicate; predicate; predicate = predicate->outer)
+            if (changes_required_effects(effects, predicate->required_pure))
+                throw std::runtime_error("reload would change effects required by an active native predicate");
         auto code = mir::lower(declarations, analysis);
         if (files.size() > 1 || project_file)
             for (const auto& file : files) code.sources.push_back(file.path);
@@ -475,8 +513,17 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
             report_native_detail(diagnostics, {d.pos, d.code, "name is private to its defining module"}, "cell");
         else report(diagnostics, d, "cell");
     };
-    callbacks.dispatch = [&](std::uint32_t file, std::string_view name, std::int32_t depth,
+    callbacks.dispatch = [&](std::uint32_t file, std::string_view name, std::int32_t depth, bool predicate,
                              const mir::NativeReplValue* args, std::uint64_t arity, mir::NativeReplValue* result) {
+        std::optional<ActiveNativePredicate> restricted;
+        if (predicate || callbacks.predicate) {
+            restricted.emplace(callbacks.predicate);
+            restricted->required_pure.emplace(file, name);
+        }
+        // A reload outside a predicate may have removed an assertion from a suspended caller.
+        // If that old caller later reaches its assertion, do not enter a now-impure callee.
+        if (restricted && changes_required_effects(session->effects, restricted->required_pure))
+            throw NativePredicateEffect{};
         // Depth zero is the dispatch marker for the outer prompt call. The real function still starts at one.
         if (depth != 0 && breakpoint && breakpoint->first == file && breakpoint->second == name) {
             if (!output.flush()) throw NativeCallInterrupted{true};
@@ -502,6 +549,15 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
         const auto index = generation->functions.at({file, name});
         if (generation->module.functions[index].parameters != arity)
             throw std::logic_error("native REPL call signature changed");
+        if (restricted) {
+            restricted->generation = generation.get();
+            if (!restricted->outer || restricted->outer->generation != generation.get()) {
+                // A new generation can introduce callees absent from the suspended frame's graph.
+                const auto* fn = generation->declaration(file, name);
+                add_pure_functions(restricted->required_pure,
+                                   detail::reaching_callers(generation->effects.callees, {fn}));
+            }
+        }
         generation->library.call(index, std::max(depth, 1), args, result);
     };
     try { load(); }
@@ -553,6 +609,9 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
                 report_native_detail(diagnostics, panic.diagnostic, panic.source);
             }
             catch (const Diagnostic& d) { report_cell(d); }
+            catch (const NativePredicateEffect&) {
+                diagnostics << "salus repl: a suspended native predicate would call a function with effects\n";
+            }
             catch (const std::runtime_error&) { diagnostics << "salus repl: cannot compile or load the native cell\n"; }
             catch (const NativeCallInterrupted& interrupted) {
                 if (interrupted.quit) break;

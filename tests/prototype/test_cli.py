@@ -2714,7 +2714,7 @@ esac
                 original.replace("n + 10", "n + ;"),
                 original.replace("n + 10", "undefined"),
                 original.replace("fn adjust(n: i32)", "fn adjust(n: bool)"),
-                original.replace("n + 10", "log::info(n); n + 1"),
+                original.replace("n + 10", "io::println(1..3); n + 1"),
             ):
                 self.write(bad)
                 console(":reload\nsum(2,true)\n", "12")
@@ -2733,7 +2733,7 @@ esac
         for message in (b"i32 division by zero", b"i32 overflow", b"precondition failed", b"recursion limit",
                         b"module interface changed", b"cannot read module file", b"native compilation or linking failed",
                         b"cannot load the native REPL module: ", b"missing its panic entry point",
-                        b"unsupported runtime operations", b"Native module unchanged",
+                        b"native REPL output requires an unprotected displayable value", b"Native module unchanged",
                         b"Native module reloaded"):
             self.assertIn(message, err)
         self.assertEqual(err.count(b"previous native module kept"), 8, err)
@@ -3128,18 +3128,17 @@ fn run(boom: bool) -> i32 {
         self.assertIn(b"console input/output failed", diagnostics)
 
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
-    def test_repl_native_keeps_protected_values_and_out_of_scope_effects_unavailable(self):
+    def test_repl_native_checks_module_protected_observations_and_unsupported_output(self):
         for source, status, message in (
             ('fn f() { io::println(Phi::new("PRIVATE-NATIVE-SENTINEL")); }', 1, "[E_PHI]"),
             ('fn f() { io::println(f"{Phi::new(\"PRIVATE-NATIVE-SENTINEL\")}"); }', 1, "[E_PHI]"),
-            ('fn f() { let protected = Phi::new("PRIVATE-NATIVE-SENTINEL"); }', 2,
-             "integer range values inside functions"),
+            ('fn f() { io::println(1..3); }', 2, "native REPL output requires an unprotected displayable value"),
             ('fn f() { text::field(Phi::new("PRIVATE-NATIVE-SENTINEL"), "|", 0); }', 1, "[E_PHI]"),
             ('fn f() { text::field_count("ok", Phi::new("PRIVATE-NATIVE-SENTINEL")); }', 1, "[E_PHI]"),
             ('fn f() { text::byte_len(Phi::new("PRIVATE-NATIVE-SENTINEL")); }', 1, "[E_PHI]"),
             ('fn f() { text::contains_only("ok", Phi::new("PRIVATE-NATIVE-SENTINEL")); }', 1, "[E_PHI]"),
-            ('fn f() { trace::audit("line"); }', 2, "unsupported runtime operations"),
-            ('fn f() { log::info(true); }', 2, "unsupported runtime operations"),
+            ('fn f() { trace::audit(Phi::new("PRIVATE-NATIVE-SENTINEL")); }', 1, "[E_PHI]"),
+            ('fn f() { log::info(Phi::new("PRIVATE-NATIVE-SENTINEL")); }', 1, "[E_PHI]"),
         ):
             with self.subTest(source=source):
                 self.write("module sample; " + source)
@@ -3147,6 +3146,144 @@ fn run(boom: bool) -> i32 {
                 self.assertEqual((run.returncode, run.stdout), (status, ""), run.stderr)
                 self.assertIn(message, run.stderr)
                 self.assertNotIn("PRIVATE-NATIVE-SENTINEL", run.stderr)
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_prototype_and_masked_audit(self):
+        source = ROOT / "examples/prototype.sal"
+        binary = self.source.with_suffix(".native")
+        built = invoke("build", "-o", binary, source)
+        self.assertEqual(built.returncode, 0, built)
+        expected = b"1 g\n0 mm\naccepted\n"
+        for args, commands in (
+            ([BINARY, "run", source], b""),
+            ([BINARY, "run", "--engine", "mir", source], b""),
+            ([binary], b""),
+            (self.repl_command("--engine", "native", source), b"main()\n"),
+        ):
+            run = subprocess.run(args, input=commands, capture_output=True, timeout=12)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, b""), args)
+
+        self.write('module sample; fn label() -> str { log::info(22); "PRIVATE-AUDIT-LABEL" }')
+        run = subprocess.run(self.repl_command("--engine", "native", self.source),
+                             input=b":type trace::audit(label())\nlog::info(11)\ntrace::audit(label())\nlog::info(33)\n",
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=12)
+        self.assertEqual((run.returncode, run.stdout), (0, b"unit\n11\n22\naudit:<masked>\n33\n"))
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_protected_bindings_reject_observation_before_effects(self):
+        self.write("""module sample;
+fn wrap(label: str) -> Phi<str> { Phi::new(label) }
+fn relay(value: Phi<str>) -> Phi<str> { value.clone() }
+fn keep_id(value: PatientId) -> PatientId { value }
+""")
+        fixture = self.source.with_suffix(".input")
+        fixture.write_bytes(b"PRIVATE-INPUT\x00\r\nsecond\n")
+        rejected = (
+            "io::println(token)", "log::info(token)", "trace::audit(token)", 'f"{token}"',
+            "token == stored", 'text::field(token, "|", 0)', 'text::field_count("|", token)',
+            "text::byte_len(token)", 'text::contains_only("abc", token)',
+            'match token { "PRIVATE-PATTERN" => true, _ => false, }', "token as str",
+        )
+        commands = ("var token = wrap(io::read_line());\nlet stored = relay(token.clone());\n"
+                    ':type relay(token)\nstored\ntoken = Phi::new("PRIVATE-NEW");\ntoken\n')
+        commands += "".join("{ log::info(812); io::read_line(); " + expr + " }\n" for expr in rejected)
+        commands += ':type PatientId::new("PRIVATE-ID")\ntext::byte_len(io::read_line())\n'
+        run = self.repl(commands, "--engine", "native", "--input", fixture, self.source)
+        self.assertEqual((run.returncode, run.stdout),
+                         (0, "token : Phi<str>\nstored : Phi<str>\nPhi<str>\n<masked>\n<masked>\n7\n"), run.stderr)
+        self.assertEqual(run.stderr.count("[E_PHI]"), len(rejected), run.stderr)
+        self.assertEqual(run.stderr.count("[E_NAME]"), 1, run.stderr)
+        self.assertNotIn("PRIVATE-", run.stdout + run.stderr)
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_protected_values_survive_linked_reload_and_cancel(self):
+        self.write("""module sample;
+import worker as api;
+fn handoff(value: Phi<str>, literal: bool) -> Phi<str> {
+    let held = value.clone();
+    let next = api::pick(held, literal);
+    log::info(100);
+    next
+}
+""")
+        worker = self.source.with_name("worker.sal")
+        first = """module worker;
+export fn pick(value: Phi<str>, literal: bool) -> Phi<str> {
+    if literal { Phi::new("PRIVATE-LITERAL") } else { value.clone() }
+}
+"""
+        worker.write_text(first)
+        with self.live_native_repl(self.source) as (child, console, mode, _):
+            console('var token = Phi::new(f"PRIVATE-HEAP-{7}");\n', "token : Phi<str>")
+            cell = 'let saved = { token = Phi::new("PRIVATE-STAGED"); handoff(token, false) };\n'
+            self.native_pause(child, ":break api::pick\n" + cell, "worker::pick", 2)
+            worker.write_text(first.replace("-> Phi<str>", "-> str").replace(
+                'if literal { Phi::new("PRIVATE-LITERAL") } else { value.clone() }', '"PRIVATE-CHANGED"'))
+            failed = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
+            self.assertIn(b"module interface changed", failed)
+            self.assertNotIn(b"PRIVATE-", failed)
+            worker.write_text(first.replace('if literal {', 'log::info(22); if !literal {'))
+            mode.write_text("cell-fail")
+            failed = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
+            self.assertIn(b"native compilation or linking failed", failed)
+            self.assertNotIn(b"PRIVATE-", failed)
+            mode.unlink()
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+            self.native_repl_diagnostic(child, ":cancel\n", b"Native call cancelled.")
+            self.native_repl_diagnostic(child, "saved\n", b"[E_NAME]")
+            self.native_pause(child, cell, "worker::pick", 2)
+            child.stdin.write(b":continue\n:clear\nsaved\ntoken\n:quit\n")
+            child.stdin.flush()
+            out, err = child.communicate(timeout=12)
+        self.assertEqual((child.returncode, out), (0, b"22\n100\nsaved : Phi<str>\n<masked>\n<masked>\n"), err)
+        self.assertEqual(err, b"Native breakpoint cleared.\n")
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_predicates_preserve_effect_requirements_across_revisions(self):
+        first = """module sample;
+fn leaf() -> bool { true }
+fn bridge() -> bool { true }
+fn gate() -> bool { true }
+fn midway() -> bool { bridge() }
+fn start() -> i32 { gate(); assert(midway()); 7 }
+"""
+        second = first.replace("fn bridge() -> bool { true }", "fn bridge() -> bool { gate(); leaf() }").replace(
+            "gate(); assert(midway()); 7", "9")
+        third = second.replace("fn bridge() -> bool { gate(); leaf() }", "fn bridge() -> bool { true }").replace(
+            "fn leaf() -> bool { true }", 'fn leaf() -> bool { log::info(812); trace::audit("PRIVATE"); true }')
+        self.write(first)
+        fixture = self.source.with_suffix(".input")
+        fixture.write_text("unread\n")
+        with self.live_native_repl(self.source, fixture) as (child, console, _, _):
+            self.native_pause(child, ":break midway\nstart()\n", "sample::midway", 2)
+            self.write(third.replace("fn midway() -> bool { bridge() }", "fn midway() -> bool { leaf() }"))
+            failed = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
+            self.assertIn(b"effects required by an active native predicate", failed)
+            console(":continue\n", "7")
+
+            self.native_pause(child, ":break gate\nstart()\n", "sample::gate", 2)
+            self.write(second)
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+            self.native_pause(child, ":continue\n", "sample::gate", 4)
+            self.write(third)
+            failed = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
+            self.assertIn(b"effects required by an active native predicate", failed)
+            console(":continue\n", "7")
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+            console("start()\n", "9")
+
+            self.write(first)
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+            console("var n: i32 = 3;\n", "n : i32")
+            self.native_pause(child, "n = start()\n", "sample::gate", 2)
+            self.write(third.replace("fn midway() -> bool { bridge() }", "fn midway() -> bool { leaf() }").replace(
+                'trace::audit("PRIVATE");', 'trace::audit("PRIVATE"); io::read_line();'))
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+            self.native_repl_diagnostic(child, ":continue\n", b"predicate would call a function with effects")
+            console("n\n", "3")
+            console("text::byte_len(io::read_line())\n", "7")
+            out, err = child.communicate(timeout=12)
+        self.assertEqual((child.returncode, out, err), (0, b"", b""))
 
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
     def test_repl_native_text_and_file_input_match_mir_and_built_program(self):
@@ -3274,8 +3411,8 @@ fn effect() -> bool { io::println(io::read_line()); true }
             console(":type text::byte_len(io::read_line());\n", "i32")
             self.native_repl_diagnostic(child, '{ io::println("PRIVATE-CELL"); missing() }\n', b"[E_NAME]")
             self.native_repl_diagnostic(child, 'text::byte_len(Phi::new("PRIVATE-CELL"))\n', b"[E_PHI]")
-            self.native_repl_diagnostic(child, 'Phi::new("PRIVATE-CELL")\n', b"[E_PHI]")
-            self.native_repl_diagnostic(child, 'log::info("PRIVATE-CELL")\n', b"[E_TYPE]")
+            self.native_repl_diagnostic(child, 'Phi::new("PRIVATE-CELL") as str\n', b"[E_PHI]")
+            self.native_repl_diagnostic(child, 'log::info(Phi::new("PRIVATE-CELL"))\n', b"[E_PHI]")
             self.native_repl_diagnostic(child, "1[mg] + 2[s]\n", b"[E_UNIT]")
             self.assertEqual(len(log.read_text().splitlines()), 1)
 
@@ -3820,8 +3957,7 @@ fn failed(value: str) { let message = f"owned {value}"; assert(false); }
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
     def test_repl_native_rejects_unsupported_module_interfaces_and_options(self):
         for source, message in (
-            ("module sample; fn bad(x: Phi<str>) -> Phi<str> { x }",
-             "requires i32, f64, bool, str, Point3 or Affine parameters"),
+            ("module sample; fn bad(x: [i32; 1]) -> [i32; 1] { x }", "only synchronous scalar modules"),
             ("module sample; struct Data { value: i32; } fn f() -> i32 { 1 }", "does not support nominal types"),
             ("module sample; async fn f() -> i32 { 1 }", "only synchronous scalar modules"),
         ):
