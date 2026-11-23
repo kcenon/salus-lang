@@ -512,15 +512,19 @@ class Checker {
 public:
     Checker(const Program& program, Analysis& analysis) : program_(program), analysis_(analysis) {}
 
+    void collect_declarations() {
+        mm_ = parse_unit("mm", Position{});
+        collect_structures();
+        collect_signatures();
+    }
+
     void check_module(ModuleCheck mode, Callers* callers = nullptr,
-                      std::vector<Diagnostic>* diagnostics = nullptr, std::size_t limit = 1) {
+                      std::vector<Diagnostic>* diagnostics = nullptr, std::size_t limit = 1, Effects* effects = nullptr) {
         if (mode != ModuleCheck::Editor && program_.modules.empty())
             for (const auto& imported : program_.imports)
                 if (!imported.reexports.empty())
                     fail(imported.pos, "E_MODULE_UNSUPPORTED", "this command does not load local module re-exports");
-        mm_ = parse_unit("mm", Position{});
-        collect_structures();
-        collect_signatures();
+        collect_declarations();
         const auto independent = [&](auto inspect) {
             try { inspect(); }
             catch (const Diagnostic& diagnostic) {
@@ -541,10 +545,22 @@ public:
         }
         // 함수 간 효과를 분석하려면 검사된 본문 전체 집합이 필요하다.
         if (mode != ModuleCheck::Editor && (!diagnostics || diagnostics->empty())) check_effects();
+        if (effects) {
+            *effects = module_effects();
+            for (const auto& [callee, sources] : callers_)
+                for (const auto* caller : sources) effects->callees[caller].push_back(callee);
+        }
         if (callers) *callers = std::move(callers_);
     }
 
-    Type check_cell(const Statement& st, Bindings<BindingType>& scope, const Function& console) {
+    FunctionSet restricted_targets() const {
+        FunctionSet targets;
+        for (const auto& call : restricted_calls_) targets.insert(call.callee);
+        return targets;
+    }
+
+    Type check_cell(const Statement& st, Bindings<BindingType>& scope, const Function& console,
+                    const Effects* loaded_effects = nullptr) {
         current_function_ = &console;
         in_cell_ = true;
         in_contract_ = false;
@@ -555,7 +571,7 @@ public:
         const Type result = st.kind == Statement::Kind::Let ? check_let(st, scope) :
                             st.kind == Statement::Kind::LetElse ? check_pattern_let(st, scope) :
                             check_expr(single_value(st), scope);
-        check_effects();
+        check_effects(loaded_effects);
         return st.kind == Statement::Kind::Let ? scope.locals.at(st.name) : result;
     }
 
@@ -970,11 +986,15 @@ private:
 
     // 관찰 가능한 연산에서 거꾸로 추적한다. 이렇게 하면 상호 재귀 보조 함수와 전방 선언된
     // 보조 함수, 암묵적 소멸자의 간접 효과도 찾는다.
-    void check_effects() {
+    Effects module_effects() const {
+        return {reaching_callers(callers_, writes_output_), reaching_callers(callers_, reads_input_),
+                reaching_callers(callers_, task_effects_), {}};
+    }
+
+    void check_effects(const Effects* loaded_effects = nullptr) {
         if (restricted_calls_.empty()) return;
-        const auto output = reaching_callers(callers_, writes_output_);
-        const auto tasks = reaching_callers(callers_, task_effects_);
-        const auto input = reaching_callers(callers_, reads_input_);
+        const auto checked = loaded_effects ? Effects{} : module_effects();
+        const auto& [output, input, tasks, callees] = loaded_effects ? *loaded_effects : checked;
         for (const auto& [pos, callee, context] : restricted_calls_) {
             const std::string who = std::string(context) + " calls `" + callee->name + "`, which can ";
             if (output.contains(callee)) {
@@ -4434,9 +4454,23 @@ detail::FunctionSet detail::reaching_callers(const Callers& callers, const Funct
     return result;
 }
 
-detail::Analysis detail::analyze(const Program& program, bool require_main, Callers* callers) {
+detail::Analysis detail::analyze(const Program& program, bool require_main, Callers* callers, Effects* effects) {
     Analysis analysis;
-    Checker(program, analysis).check_module(require_main ? ModuleCheck::Program : ModuleCheck::Library, callers);
+    Checker(program, analysis).check_module(require_main ? ModuleCheck::Program : ModuleCheck::Library,
+                                           callers, nullptr, 1, effects);
+    return analysis;
+}
+
+detail::Analysis detail::analyze_repl_cell(const Program& program, const Effects& effects, const Function& cell,
+                                          FunctionSet* required_pure) {
+    Analysis analysis;
+    Checker checker(program, analysis);
+    checker.collect_declarations();
+    auto& signature = analysis.signatures.emplace(&cell, Signature{{}, void_type()}).first->second;
+    Bindings<BindingType> scope;
+    signature.result = checker.check_cell(cell.body.front(), scope, cell, &effects);
+    check_cell_moves(cell.body.front(), {}, [&](const Expr& expr) { return checker.move_facts(expr); });
+    if (required_pure) *required_pure = reaching_callers(effects.callees, checker.restricted_targets());
     return analysis;
 }
 

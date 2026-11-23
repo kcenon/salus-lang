@@ -101,8 +101,9 @@ using FunctionIds = Types::FunctionIds;
 class Lowerer {
 public:
     Lowerer(const detail::Analysis& analysis, const FunctionIds& ids, Types& types, Function& fn,
-            bool cancellable, bool debug)
-        : analysis_(analysis), ids_(ids), types_(types), fn_(fn), cancellable_(cancellable), debug_(debug) {}
+            bool cancellable, bool debug, const Expr* repl_root = nullptr)
+        : analysis_(analysis), ids_(ids), types_(types), fn_(fn), cancellable_(cancellable), debug_(debug),
+          repl_root_(repl_root) {}
 
     // 본문에서 아직 대상을 모르는 취소 분기를 모아 함수의 정리 경로에 연결한다. 소유 값과 반환 예정 값도 이 경로에서 정리한다.
     void body(const salus::Function& decl) {
@@ -986,7 +987,10 @@ private:
         Instruction& i = fn_.code[append(op, e.pos, dst, std::move(args))];
         if (op == Op::Unary || op == Op::Binary) i.text = e.text;
         if (op == Op::MakeRange) i.integer = is_inclusive_range(e.text);
-        if (op == Op::Call) i.target = ids_.at(meta.callee);
+        if (op == Op::Call) {
+            i.target = ids_.at(meta.callee);
+            i.direct_repl_call = &e == repl_root_;
+        }
         if (op == Op::Field || op == Op::TakeField) i.target = meta.field_index;
         if (op == Op::Guard) i.text = "assert";
         if (op == Op::Scale) {
@@ -1025,6 +1029,7 @@ private:
     std::vector<Index> escape_;         // 함수를 떠나는 취소 검사다.
     std::vector<Index>* handler_ = &escape_; // 가장 안쪽 둘러싼 스코프의 검사다.
     bool debug_;              // 디버그 세션을 위한 지점과 바인딩을 생성한다.
+    const Expr* repl_root_;
     Index visible_ = none;    // 가장 안쪽의 보이는 바인딩이다(디버그 낮추기 전용).
 };
 
@@ -1073,6 +1078,31 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
         Lowerer(analysis, ids, types, fn, timed && f.is_async, debug).body(f);
         module.functions.push_back(std::move(fn));
     }
+    return module;
+}
+
+Module lower_repl_cell(const salus::Function& cell, const detail::Analysis& analysis) {
+    Module module;
+    FunctionIds ids{{&cell, 0}};
+    std::vector<const salus::Function*> declarations{&cell};
+    for (const auto& [name, fn] : analysis.functions) {
+        ids.emplace(fn, declarations.size());
+        declarations.push_back(fn);
+    }
+    Types types(module, ids, declarations);
+    for (const auto* decl : declarations) {
+        const auto& signature = analysis.signatures.at(decl);
+        Function fn{decl->name, decl->pos, types.lower(signature.result, decl->result.pos),
+                    signature.params.size(), {}, {}, {}, none, {}, {}};
+        for (Index i = 0; i < fn.parameters; ++i)
+            fn.slots.push_back(types.lower(signature.params[i], decl->params[i].type.pos));
+        // Imported function bodies stay in the running generation. A cell needs only their signatures.
+        if (decl == &cell)
+            Lowerer(analysis, ids, types, fn, false, false, &cell.body.front().values.front()).body(cell);
+        module.functions.push_back(std::move(fn));
+    }
+    for (const auto& [expr, info] : analysis.exprs)
+        if (expr->kind == Expr::Kind::Timeout || info.builtin == detail::Builtin::ClockNow) module.tasks = true;
     return module;
 }
 

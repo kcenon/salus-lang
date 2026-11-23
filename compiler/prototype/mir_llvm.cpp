@@ -1737,7 +1737,7 @@ private:
         line(dispatch + " = load ptr, ptr @salus_repl_dispatch");
         line(context + " = load ptr, ptr @salus_repl_context");
         throwing_call("void", dispatch, "ptr " + context + ", i32 " + std::to_string(callee.pos.file) +
-            ", ptr " + ctx_.pool.c_string(callee.name) + ", i32 " + depth + ", ptr " +
+            ", ptr " + ctx_.pool.c_string(callee.name) + ", i32 " + (ins.direct_repl_call ? "0" : depth) + ", ptr " +
             (values.empty() ? "null" : "%repl.args") + ", i64 " + std::to_string(values.size()) + ", ptr %repl.result");
         if (callee.result == Type::Unit) return;
         const std::string field = temp(), result = temp();
@@ -1777,7 +1777,7 @@ private:
             const std::string value = load(src);
             if (ins.text.empty()) {
                 ctx_.runtime.write_f64 = true;
-                line("call void @salus_write_f64(double " + value + ")");
+                print_call("@salus_write_f64", "double " + value);
             } else {
                 ctx_.runtime.write_quantity = true;
                 const std::string unit = ctx_.pool.bytes(ins.text);
@@ -2567,33 +2567,36 @@ static void emit_repl_text_bridges(std::ostream& ir, std::string_view sanitize) 
     }
 }
 
-void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native) {
+void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native, bool cell) {
     if (module.tasks || !module.arrays.empty() || !module.structures.empty())
         throw std::runtime_error("native REPL supports only synchronous scalar modules");
     ConstantPool pool;
     RuntimeUse runtime;
     const std::vector<bool> ahead(module.functions.size());
-    const std::string_view entry = module.sources.empty() ? "module" : std::string_view(module.sources.front());
+    const std::string_view entry = cell ? "cell" :
+        module.sources.empty() ? "module" : std::string_view(module.sources.front());
     // Use the native text ownership and unwind paths even in generations with only text literals.
     const std::string_view sanitize = sanitize_native ? " sanitize_address" : "";
     const Context context{module, entry, false, true, true, pool, runtime, ahead,
                           sanitize_native ? " sanitize_address uwtable" : " uwtable", true};
     std::ostringstream body;
     const auto value_type = [](Type type) { return type == Type::I32 || type == Type::Bool || type == Type::Text; };
-    for (Index index = 0; index < module.functions.size(); ++index) {
+    const Index count = cell ? 1 : module.functions.size();
+    for (Index index = 0; index < count; ++index) {
         const auto& fn = module.functions[index];
         if (fn.parameters > fn.slots.size()) invalid("function has more parameters than slots");
-        if ((fn.result != Type::Unit && !value_type(fn.result)) ||
+        const auto cell_value = [&](Type type) { return value_type(type) || (cell && type == Type::F64); };
+        if ((fn.result != Type::Unit && !cell_value(fn.result)) ||
             !std::all_of(fn.slots.begin(), fn.slots.begin() + fn.parameters, value_type))
             throw std::runtime_error("native REPL requires i32, bool or str parameters and i32, bool, str or unit results");
         if (!std::all_of(fn.slots.begin(), fn.slots.end(), [&](Type type) {
-                return value_type(type) || type == Type::Unit || type == Type::Range;
+                return cell_value(type) || type == Type::Unit || type == Type::Range;
             })) throw std::runtime_error("native REPL supports only i32, bool, str and integer range values inside functions");
         for (const auto& ins : fn.code) {
             if (ins.op != Op::Print) continue;
             if (!ins.println)
                 throw std::runtime_error("native REPL module requires unsupported runtime operations");
-            if (!value_type(fn.slots.at(ins.args.at(0))))
+            if (!cell_value(fn.slots.at(ins.args.at(0))))
                 throw std::runtime_error("native REPL println requires i32, bool or str");
         }
         FunctionEmitter(context, index, body).emit();
@@ -2615,7 +2618,8 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
              << function_symbol(index) << '(' << arguments << ")\n";
         if (fn.result != Type::Unit) {
             const bool text = fn.result == Type::Text;
-            body << "  %field = getelementptr %salus.repl.value, ptr %out, i64 0, i32 " << (text ? 1 : 0) << '\n';
+            body << "  %field = getelementptr %salus.repl.value, ptr %out, i64 0, i32 "
+                 << (text ? 1 : fn.result == Type::F64 ? 2 : 0) << '\n';
             if (fn.result == Type::Bool)
                 body << "  %encoded = zext i1 %result to i32\n  store i32 %encoded, ptr %field\n";
             else body << "  store " << llvm_type(fn.result) << " %result, ptr %field\n";
@@ -2624,6 +2628,7 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     }
     const bool needs_panic = std::exchange(runtime.fail, false);
     const bool write_i32 = std::exchange(runtime.write_i32, false);
+    const bool write_f64 = std::exchange(runtime.write_f64, false);
     const bool write_bool = std::exchange(runtime.write_bool, false);
     const bool write_text = std::exchange(runtime.write_text, false);
     runtime.text_retain = runtime.text_release = runtime.format_new = runtime.format_append = false;
@@ -2632,11 +2637,15 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     if (runtime.needs_runtime())
         throw std::runtime_error("native REPL module requires unsupported runtime operations");
 
-    ir << "%salus.repl.value = type { i32, ptr }\n\n";
+    ir << "%salus.repl.value = type { i32, ptr, double }\n\n";
 #if defined(__APPLE__)
     // Keep ASan global metadata and redzones, but place pooled bytes in a data segment.
     // On Darwin, the automatic __TEXT,__asan_cstring layout can break on dylib reload.
     pool.emit(ir, sanitize_native ? ", section \"__DATA_CONST,__salus_const\"" : "");
+    // A constant-only cell can otherwise have no globals after optimization. Keep its actual
+    // dispatch context so the ASan pass emits the shared image registration flag.
+    if (sanitize_native)
+        ir << "@llvm.compiler.used = appending global [1 x ptr] [ptr @salus_repl_context], section \"llvm.metadata\"\n";
 #else
     pool.emit(ir);
 #endif
@@ -2664,9 +2673,10 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
               "  call void %handler(ptr %context, i32 " << static_cast<std::int32_t>(type) << ", " << args << ")\n"
               "  ret void\n}\n\n";
     };
-    if (write_i32) writer("i32(i32 %value)", NativeReplOutput::I32, "i32 %value, ptr null, i64 0");
-    if (write_bool) writer("bool(i32 %value)", NativeReplOutput::Bool, "i32 %value, ptr null, i64 0");
-    if (write_text) writer("text(ptr %data, i64 %size)", NativeReplOutput::Text, "i32 0, ptr %data, i64 %size");
+    if (write_i32) writer("i32(i32 %value)", NativeReplOutput::I32, "i32 %value, ptr null, i64 0, double 0.0");
+    if (write_f64) writer("f64(double %value)", NativeReplOutput::F64, "i32 0, ptr null, i64 0, double %value");
+    if (write_bool) writer("bool(i32 %value)", NativeReplOutput::Bool, "i32 %value, ptr null, i64 0, double 0.0");
+    if (write_text) writer("text(ptr %data, i64 %size)", NativeReplOutput::Text, "i32 0, ptr %data, i64 %size, double 0.0");
     emit_repl_text_bridges(ir, sanitize);
     ir << body.str();
 }

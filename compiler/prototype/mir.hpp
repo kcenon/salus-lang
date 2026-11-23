@@ -116,6 +116,7 @@ struct Instruction {
     // 또는 그 밖의 모든 피연산자에 대해서는 빈 문자열이다.
     std::vector<std::string> format_units;
     bool println = false; // Op::Print originated at io::println (rather than log::info).
+    bool direct_repl_call = false; // The outermost program call of a native cell bypasses its breakpoint.
 };
 
 // 디버그 하향 변환 전용: 이름 있는 소스 바인딩이다. 각각은 같은 지점에서 보이는
@@ -238,6 +239,7 @@ struct Module {
 // Site를 추가하고, 그것들이 관찰할 수 있는 바인딩도 함께 추가한다.
 Module lower(const salus::Program& program, bool debug = false);
 Module lower(const salus::Program& program, const detail::Analysis& analysis, bool debug = false);
+Module lower_repl_cell(const salus::Function& cell, const detail::Analysis& analysis);
 std::optional<int> run(const Module& module, std::ostream& out, std::ostream& audit,
          std::ostream* hits, const RunOptions& options, Debugger* debugger = nullptr);
 
@@ -376,19 +378,20 @@ public:
 void emit_llvm(const Module& module, const std::string& source, std::ostream& ir,
                bool hits, const RunOptions& options, bool sanitize_native,
                const NativeRecording* recording = nullptr);
-void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native);
+void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native, bool cell = false);
 
 struct NativeReplPanic {
     std::string source;
     Diagnostic diagnostic;
 };
 
-enum class NativeReplOutput : std::int32_t { I32, Bool, Text };
+enum class NativeReplOutput : std::int32_t { I32, Bool, Text, F64 };
 
-// Matches LLVM %salus.repl.value = type { i32, ptr }. Text arguments borrow, text results transfer ownership.
+// Matches LLVM %salus.repl.value = type { i32, ptr, double }. Text arguments borrow, results transfer ownership.
 struct NativeReplValue {
     std::int32_t scalar = 0;
     native::Text* text = nullptr;
+    double number = 0;
 };
 static_assert(std::is_standard_layout_v<NativeReplValue>);
 
@@ -397,9 +400,10 @@ class NativeReplLibrary {
 public:
     using Dispatch = void (*)(void*, std::uint32_t, const char*, std::int32_t, const NativeReplValue*, std::uint64_t,
                               NativeReplValue*);
-    using Write = void (*)(void*, std::int32_t, std::int32_t, const char*, std::uint64_t);
+    using Write = void (*)(void*, std::int32_t, std::int32_t, const char*, std::uint64_t, double);
     using Read = native::Text* (*)(void*);
-    NativeReplLibrary(const Module& module, void* context, Dispatch dispatch, Write write, Read read, bool sanitize_native);
+    NativeReplLibrary(const Module& module, void* context, Dispatch dispatch, Write write, Read read,
+                      bool sanitize_native, bool cell = false);
     ~NativeReplLibrary();
     NativeReplLibrary(const NativeReplLibrary&) = delete;
     NativeReplLibrary& operator=(const NativeReplLibrary&) = delete;

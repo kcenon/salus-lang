@@ -14,7 +14,7 @@ void build_native(const Module&, const std::string&, const std::string&, const s
 NativeTestOutput run_native_test(const Module&, const std::string&, const std::string&, const std::string&, const RunOptions&) {
     throw std::runtime_error("native tests require the POSIX Salus linker driver");
 }
-NativeReplLibrary::NativeReplLibrary(const Module&, void*, Dispatch, Write, Read, bool) {
+NativeReplLibrary::NativeReplLibrary(const Module&, void*, Dispatch, Write, Read, bool, bool) {
     throw std::runtime_error("native REPL is supported on macOS and Linux");
 }
 NativeReplLibrary::~NativeReplLibrary() = default;
@@ -33,6 +33,7 @@ void NativeReplLibrary::call(Index, std::int32_t, const NativeReplValue*, Native
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <spawn.h>
 #include <system_error>
 #include <utility>
@@ -78,8 +79,22 @@ public:
     fs::path path;
 };
 
+void check_spawn(int error, const char* what) {
+    if (error != 0) throw std::system_error(error, std::generic_category(), what);
+}
+
+class FileActions {
+public:
+    FileActions() { check_spawn(posix_spawn_file_actions_init(&actions), "native compiler file actions"); }
+    ~FileActions() { posix_spawn_file_actions_destroy(&actions); }
+    FileActions(const FileActions&) = delete;
+    FileActions& operator=(const FileActions&) = delete;
+    posix_spawn_file_actions_t actions;
+};
+
 // 생성한 LLVM과 이 실행기에 맞는 런타임 아카이브를 함께 연결한다. 새니타이저 옵션도 링크에 전달해야 실행 시 검사 코드가 동작한다.
-void link(const fs::path& ll, const fs::path& archive, const fs::path& output, bool sanitize) {
+void link(const fs::path& ll, const fs::path& archive, const fs::path& output, bool sanitize,
+          bool cell = false, const fs::path& companion = {}) {
     const char* configured = std::getenv("SALUS_CLANGXX");
     std::vector<std::string> words{configured && *configured ? configured : "clang++"};
     if (sanitize) {
@@ -94,12 +109,22 @@ void link(const fs::path& ll, const fs::path& archive, const fs::path& output, b
     if (archive.empty()) words.insert(words.end(), {"-shared", "-fPIC"});
     words.insert(words.end(), {"-pthread", "-Wno-override-module", ll.string()});
     if (!archive.empty()) words.push_back(archive.string());
+    if (!companion.empty()) words.push_back(companion.string());
     words.insert(words.end(), {"-o", output.string()});
     std::vector<char*> argv;
     for (std::string& word : words) argv.push_back(word.data());
     argv.push_back(nullptr);
+    std::optional<FileActions> files;
+    if (cell) {
+        // Clang diagnostics can quote generated IR containing private cell literals.
+        files.emplace();
+        for (const int fd : {STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO})
+            check_spawn(posix_spawn_file_actions_addopen(&files->actions, fd, "/dev/null",
+                                                        fd == STDIN_FILENO ? O_RDONLY : O_WRONLY, 0),
+                        "native cell compiler stream");
+    }
     pid_t pid;
-    int error = posix_spawnp(&pid, argv[0], nullptr, nullptr, argv.data(), environ);
+    int error = posix_spawnp(&pid, argv[0], files ? &files->actions : nullptr, nullptr, argv.data(), environ);
     if (error != 0) throw std::system_error(error, std::generic_category(), "starting " + words.front());
     int status;
     while (waitpid(pid, &status, 0) < 0) {
@@ -108,10 +133,6 @@ void link(const fs::path& ll, const fs::path& archive, const fs::path& output, b
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
         throw std::runtime_error("native compilation or linking failed");
 }
-void check_spawn(int error, const char* what) {
-    if (error != 0) throw std::system_error(error, std::generic_category(), what);
-}
-
 class FileDescriptor {
 public:
     explicit FileDescriptor(int fd) : fd(fd) {}
@@ -172,15 +193,6 @@ extern "C" std::int32_t repl_text_equal(const char* a, std::int64_t an, const ch
     return std::string_view(a, an) == std::string_view(b, bn);
 }
 #endif
-
-class FileActions {
-public:
-    FileActions() { check_spawn(posix_spawn_file_actions_init(&actions), "native test file actions"); }
-    ~FileActions() { posix_spawn_file_actions_destroy(&actions); }
-    FileActions(const FileActions&) = delete;
-    FileActions& operator=(const FileActions&) = delete;
-    posix_spawn_file_actions_t actions;
-};
 
 // 자식의 입력·표준 출력·표준 오류를 분리해 네이티브 테스트의 결과와 감사·진단을 각각 비교할 수 있게 한다.
 int run_child(const fs::path& program, int in, int out, int err) {
@@ -249,7 +261,7 @@ NativeTestOutput run_native_test(const Module& module, const std::string& source
 }
 
 NativeReplLibrary::NativeReplLibrary(const Module& module, void* context, Dispatch dispatch, Write write,
-                                     Read read, bool sanitize_native) {
+                                     Read read, bool sanitize_native, bool cell) {
 #if defined(__APPLE__) || defined(__linux__)
 #if defined(__clang__)
     constexpr bool host_has_asan = __has_feature(address_sanitizer);
@@ -264,10 +276,32 @@ NativeReplLibrary::NativeReplLibrary(const Module& module, void* context, Dispat
         std::ofstream ir;
         ir.exceptions(std::ios::badbit | std::ios::failbit);
         ir.open(ll);
-        emit_repl_llvm(module, ir, sanitize_native);
+        emit_repl_llvm(module, ir, sanitize_native, cell);
         ir.close();
     }
-    link(ll, {}, library, sanitize_native);
+    fs::path companion;
+#if defined(__APPLE__)
+    if (sanitize_native) {
+        companion = tmp.path / "unregister.cpp";
+        std::ofstream source;
+        source.exceptions(std::ios::badbit | std::ios::failbit);
+        source.open(companion);
+        // Dyld may skip the LLVM ASan pass's legacy module destructor section. A Clang C++
+        // destructor is registered with __cxa_atexit and runs on image unload. The ASan hook
+        // uses its own registration flag, making the normal and fallback hooks idempotent.
+        source << R"(#include <cstdint>
+extern "C" {
+__attribute__((visibility("hidden"))) extern std::uintptr_t ___asan_globals_registered;
+void __asan_unregister_image_globals(std::uintptr_t*);
+}
+__attribute__((destructor)) static void unregister_globals() {
+    __asan_unregister_image_globals(&___asan_globals_registered);
+}
+)";
+        source.close();
+    }
+#endif
+    link(ll, {}, library, sanitize_native, cell, companion);
     const auto close_library = [](void* handle) { dlclose(handle); };
     std::unique_ptr<void, decltype(close_library)> candidate(dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL), close_library);
     if (!candidate) {
@@ -290,7 +324,8 @@ NativeReplLibrary::NativeReplLibrary(const Module& module, void* context, Dispat
                              decltype(&salus_text_byte_len), decltype(&salus_text_contains_only));
     const auto set_text = reinterpret_cast<SetText>(dlsym(candidate.get(), "salus_repl_set_text"));
     if (!set_text) throw std::runtime_error("native REPL module is missing its text runtime entry point");
-    for (Index i = 0; i < module.functions.size(); ++i) {
+    const Index count = cell ? 1 : module.functions.size();
+    for (Index i = 0; i < count; ++i) {
         const auto name = "salus_repl_call_" + std::to_string(i);
         const auto call = reinterpret_cast<Call>(dlsym(candidate.get(), name.c_str()));
         if (!call) throw std::runtime_error("native REPL module is missing a call entry point");
@@ -310,6 +345,7 @@ NativeReplLibrary::NativeReplLibrary(const Module& module, void* context, Dispat
     (void)write;
     (void)read;
     (void)sanitize_native;
+    (void)cell;
     throw std::runtime_error("native REPL is supported on macOS and Linux");
 #endif
 }

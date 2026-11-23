@@ -2659,6 +2659,10 @@ done
 printf '%s\n' "$*" >> {shlex.quote(str(log))}
 case "$(cat {shlex.quote(str(mode))} 2>/dev/null)" in
   fail) exit 1 ;;
+  cell-fail)
+    printf '%s\n' 'PRIVATE-DRIVER-CANARY'
+    printf '%s\n' 'PRIVATE-DRIVER-CANARY' >&2
+    exit 1 ;;
   missing|unloadable)
     for word in "$@"; do destination=$word; done
     if [ "$(cat {shlex.quote(str(mode))})" = unloadable ]; then
@@ -2704,7 +2708,7 @@ esac
             console("quotient(2,0)\nsum(3,true)\n", "13")
             console("sum(2147483647,true)\nsum(3,false)\n", "3")
             console("checked(-1)\nrecurse(0)\nnegate(true)\n", "false")
-            console("sum(true,false)\nsum(2 + 2,true)\nlet n = sum(2,true);\nmissing()\nnegate(false)\n", "true")
+            console("sum(true,false)\nsum(2 + true,true)\nlet n = sum(2,true);\nmissing()\nnegate(false)\n", "true")
             console(":reload\nsum(2,true)\n", "12")
             for bad in (
                 original.replace("n + 10", "n + ;"),
@@ -3250,8 +3254,132 @@ export fn report(value: str) {
             'text::contains_only("한", "한글")\n',
             "--engine", "native", self.source,
         )
-        self.assertEqual((direct.returncode, direct.stdout), (0, ""), direct.stderr)
-        self.assertEqual(direct.stderr.count("[E_NAME]"), 4, direct.stderr)
+        self.assertEqual((direct.returncode, direct.stdout, direct.stderr), (0, "<masked>\ni32\n3\ntrue\n", ""))
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_cells_check_every_expression_before_effects_and_type_never_compiles(self):
+        self.write("""module cells;
+fn bump(value: i32) -> i32 { value + 10 }
+fn effect() -> bool { io::println(io::read_line()); true }
+""")
+        fixture = self.source.with_suffix(".input")
+        fixture.write_bytes("한\0글\nnext\n".encode())
+        with self.live_native_repl(self.source, fixture) as (child, console, mode, log):
+            console("bump(0)\n", "10")
+            self.source.unlink()
+            mode.write_text("cell-fail")
+            console(':type { io::println("PRIVATE-CELL"); effect() }\n', "bool")
+            console(":type 1 + 2\n", "f64")
+            console(":type text::byte_len(io::read_line());\n", "i32")
+            self.native_repl_diagnostic(child, '{ io::println("PRIVATE-CELL"); missing() }\n', b"[E_NAME]")
+            self.native_repl_diagnostic(child, 'text::byte_len(Phi::new("PRIVATE-CELL"))\n', b"[E_PHI]")
+            self.native_repl_diagnostic(child, 'Phi::new("PRIVATE-CELL")\n', b"[E_PHI]")
+            self.native_repl_diagnostic(child, 'log::info("PRIVATE-CELL")\n', b"[E_TYPE]")
+            self.native_repl_diagnostic(child, "1[mg] + 2[mg]\n", b"[E_TYPE]")
+            self.assertEqual(len(log.read_text().splitlines()), 1)
+
+            error = self.native_repl_diagnostic(child, 'text::byte_len("PRIVATE-CELL")\n',
+                                                b"cannot compile or load the native cell")
+            self.assertNotIn(b"PRIVATE-", error)
+            self.assertEqual(len(log.read_text().splitlines()), 2)
+            mode.unlink()
+            console("false && effect()\n", "false")
+            console("true || effect()\n", "true")
+            console("text::byte_len(io::read_line())\n", "8")
+            console("text::byte_len(io::read_line())\n", "5")
+            console("io::println(1 + 2)\n", "3")
+            console("bump((2 + 3) * 2)\n", "20")
+            console("1 / 8\n", "0.125")
+            console('f"PRIVATE-CELL {bump(2)}"\n', "<masked>")
+            console('f"PRIVATE-CELL {bump(2)}";\n{ let x: i32 = 2; bump(x) }\n', "12")
+            self.native_repl_diagnostic(child, "x\n", b"[E_NAME]")
+            failure = self.native_repl_diagnostic(child, "1 / 0\n", b"division by zero")
+            self.assertIn(b"cell:1:3: [E_RUNTIME]", failure)
+            console("1 + 2\n", "3")
+            out, err = child.communicate(timeout=10)
+        self.assertEqual((child.returncode, out, err), (0, b"", b""))
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_cell_calls_use_latest_revision_without_a_cell_frame(self):
+        self.write("""module cells;
+import facade as api;
+import worker as implementation;
+fn left(n: i32) -> i32 { n + 10 }
+fn right(n: i32) -> i32 { n + 20 }
+""")
+        worker = self.source.with_name("worker.sal")
+        original = """module worker;
+export fn work(n: i32) -> i32 { n + 30 }
+fn private_value() -> i32 { 1 }
+"""
+        worker.write_text(original)
+        self.source.with_name("facade.sal").write_text("module facade; export import worker.{work as adjusted};")
+        expression = "left(2) + api::adjusted(left(1)) + right(4)"
+        with self.live_native_repl(self.source) as (child, console, mode, log):
+            console(":type " + expression + "\n", "i32")
+            self.native_repl_diagnostic(child, "left(2) + implementation::private_value()\n", b"[E_MODULE_PRIVATE]")
+            self.assertEqual(len(log.read_text().splitlines()), 1)
+            console(":break left\nleft(1 + 1)\n", "12")
+            self.native_pause(child, "left(left(1))\n", "cells::left", 1)
+            console(":continue\n", "21")
+            paused = self.native_pause(child, ":break api::adjusted\n" + expression + "\n", "worker::work", 1)
+            self.assertNotIn(b"<repl>", paused)
+            worker.write_text(original.replace("n + 30", "n + 300"))
+            self.write(self.source.read_text().replace("n + 10", "n + 100").replace("n + 20", "n + 200"))
+            mode.write_text("fail")
+            self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
+            mode.unlink()
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+            # First left value and the pending work argument came from the old module. Right runs in the new one.
+            console(":continue\n", "527")
+            self.native_pause(child, expression + "\n", "worker::work", 1)
+            self.native_repl_diagnostic(child, ":cancel\n", b"Native call cancelled.")
+            console(":clear\n" + expression + "\n", "707")
+            out, err = child.communicate(timeout=10)
+        self.assertEqual((child.returncode, out), (0, b""), err)
+        self.assertIn(b"Native breakpoint cleared.", err)
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_cell_predicates_keep_old_and_new_transitive_effect_requirements(self):
+        original = """module cells;
+fn noisy() -> bool { io::println(io::read_line()); true }
+fn wrapping() -> bool { noisy() }
+fn predicate() -> bool { leaf() }
+fn leaf() -> bool { true }
+fn unrelated() -> bool { false }
+"""
+        self.write(original)
+        fixture = self.source.with_suffix(".input")
+        fixture.write_bytes(b"first\nsecond\n")
+        checks = "assert(wrapping())\n:type assert(wrapping())\n"
+        ast = self.repl(checks, "--input", fixture, self.source)
+        self.assertEqual((ast.returncode, ast.stdout), (0, ""), ast.stderr)
+        self.assertEqual(ast.stderr.count("[E_TYPE]"), 2, ast.stderr)
+        with self.live_native_repl(self.source, fixture) as (child, console, _, log):
+            console("predicate()\n", "true")
+            for command in checks.splitlines(keepends=True):
+                self.native_repl_diagnostic(child, command, b"[E_TYPE]")
+            self.assertEqual(len(log.read_text().splitlines()), 1)
+
+            self.native_pause(child, ":break predicate\nassert(predicate())\n", "cells::predicate", 1)
+            self.write(original.replace("{ leaf() }", "{ wrapping() }"))
+            failed = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
+            self.assertIn(b"reload would change effects required by the active native cell", failed)
+            console(":continue\ntext::byte_len(io::read_line())\n", "6")
+
+            self.native_pause(child, ":break leaf\nassert(predicate())\n", "cells::leaf", 2)
+            # Old predicate still calls leaf even though the candidate predicate no longer does.
+            self.write(original.replace("{ leaf() }", "{ true }").replace(
+                "fn leaf() -> bool { true }", "fn leaf() -> bool { noisy() }"))
+            failed = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
+            self.assertIn(b"reload would change effects required by the active native cell", failed)
+
+            # An unrelated function may gain effects without changing the active predicate.
+            self.write(original.replace("fn unrelated() -> bool { false }", "fn unrelated() -> bool { noisy() }"))
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+            console(":continue\ntext::byte_len(io::read_line())\n", "7")
+            out, err = child.communicate(timeout=10)
+        self.assertEqual((child.returncode, out, err), (0, b"", b""))
 
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
     def test_repl_native_text_survives_producer_unload_and_input_survives_unwind(self):
