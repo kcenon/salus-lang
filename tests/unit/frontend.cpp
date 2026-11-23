@@ -27,6 +27,7 @@
 // reload_interface.hpp의 Function 선언은 AST 형식을 가리킨다.
 #include "mir.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <exception>
 #include <iostream>
@@ -1288,6 +1289,132 @@ void test_mir_guards() {
     }
 }
 
+constexpr std::string_view kProjectionSource =
+    "module projections;\n"
+    "struct Guard { label: str; ~Guard() { trace::audit(self.label); } }\n"
+    "struct Pair { left: Guard; right: Guard; }\n"
+    "fn fields(stop: bool) {\n"
+    "    let pair = Pair { left: Guard { label: \"left\" }, right: Guard { label: \"right\" } };\n"
+    "    io::println(pair.left.label);\n"
+    "    let chosen = pair.left;\n"
+    "    io::println(chosen.label); trace::audit(\"field-taken\");\n"
+    "    assert(!stop);\n"
+    "    io::println(pair.right.label); trace::audit(\"field-complete\");\n"
+    "}\n"
+    "fn elements(stop: bool) {\n"
+    "    let values = [Guard { label: \"first\" }, Guard { label: \"second\" }, Guard { label: \"third\" }];\n"
+    "    io::println(values[0].label);\n"
+    "    for item in values {\n"
+    "        io::println(item.label); trace::audit(\"loop-item\");\n"
+    "        assert(!stop);\n"
+    "        break;\n"
+    "    }\n"
+    "    trace::audit(\"after-loop\");\n"
+    "}\n"
+    "fn scalars() {\n"
+    "    for item in [5 as i32, 11] { io::println(item); break; }\n"
+    "}\n";
+
+struct ProjectionRow {
+    const char* id;
+    const char* function;
+    Position pos;
+    const char* expected;
+    const char* pins;
+};
+
+const ProjectionRow kProjections[] = {
+    {"field-borrow", "fields", {6, 22}, "Field source=1 result=0 ownable=true",
+     "중첩 필드 읽기는 이동 전용 Guard를 빌리며 별도 소유 슬롯을 만들지 않는다"},
+    {"field-take", "fields", {7, 23}, "TakeField source=1 result=1 ownable=true",
+     "필드를 소비하면 이동 전용 결과를 소유하고 원본도 남은 필드의 소유 슬롯이다"},
+    {"array-index-borrow", "elements", {14, 23}, "IndexArray source=1 result=0 ownable=true",
+     "일반 인덱싱으로 이동 전용 원소를 빌리며 원본 배열의 소유권을 유지한다"},
+    {"array-for-take", "elements", {15, 5}, "TakeElement source=1 result=1 ownable=true",
+     "이동 전용 배열의 for는 소유한 스냅숏에서 원소를 꺼내 별도로 소유한다"},
+    {"array-for-copy", "scalars", {23, 5}, "IndexArray source=0 result=0 ownable=false",
+     "복사 가능한 정수 배열의 for는 일반 인덱싱을 쓰며 소유 슬롯을 만들지 않는다"},
+};
+
+std::string_view projection_name(salus::mir::Op op) {
+    using salus::mir::Op;
+    switch (op) {
+        case Op::Field: return "Field";
+        case Op::TakeField: return "TakeField";
+        case Op::IndexArray: return "IndexArray";
+        case Op::TakeElement: return "TakeElement";
+        default: return {};
+    }
+}
+
+std::string observe_projection(const salus::mir::Module& module, const ProjectionRow& row) {
+    const auto function = std::find_if(module.functions.begin(), module.functions.end(),
+        [&](const salus::mir::Function& fn) { return fn.name == row.function; });
+    if (function == module.functions.end()) return "missing function";
+    const salus::mir::Instruction* projection = nullptr;
+    for (const auto& ins : function->code) {
+        if (ins.pos != row.pos || projection_name(ins.op).empty()) continue;
+        if (projection) return "multiple projections at source position";
+        projection = &ins;
+    }
+    if (!projection) return "no projection at source position";
+    const auto owner_count = [&](salus::mir::Index slot) {
+        return std::to_string(std::count(function->owners.begin(), function->owners.end(), slot));
+    };
+    return std::string(projection_name(projection->op)) + " source=" + owner_count(projection->args.at(0)) +
+           " result=" + owner_count(projection->dst) + " ownable=" + yes(module.owns(function->slots.at(projection->dst)));
+}
+
+struct ProjectionRunRow {
+    const char* id;
+    const char* call;
+    const char* expected;
+    const char* pins;
+};
+
+const ProjectionRunRow kProjectionRuns[] = {
+    {"field-return", "fields(false)",
+     "return unit\nleft\nleft\naudit:field-taken\nright\naudit:field-complete\naudit:left\naudit:right\n",
+     "대여→이동→형제 읽기 뒤 이동한 필드와 남은 형제를 각각 한 번 해제한다"},
+    {"field-unwind", "fields(true)",
+     "9:5: [E_RUNTIME] assertion failed\nleft\nleft\naudit:field-taken\naudit:left\naudit:right\n",
+     "이동 뒤 패닉은 후속 읽기를 건너뛰고 이동한 필드와 남은 형제를 한 번씩 되감는다"},
+    {"array-break", "elements(false)",
+     "return unit\nfirst\nfirst\naudit:loop-item\naudit:first\naudit:third\naudit:second\naudit:after-loop\n",
+     "break에서 이동한 첫 원소를 먼저, 미방문 원소를 역순으로 한 번씩 해제한다"},
+    {"array-unwind", "elements(true)",
+     "17:9: [E_RUNTIME] assertion failed\nfirst\nfirst\naudit:loop-item\naudit:first\naudit:third\naudit:second\n",
+     "첫 원소를 꺼낸 뒤 패닉에서도 이동한 원소와 미방문 원소를 한 번씩 되감는다"},
+    {"array-copy-return", "scalars()", "return unit\n5\n",
+     "복사 배열은 첫 값을 출력하고 소멸 감사 없이 끝난다"},
+};
+
+salus::mir::Module lower_projections(std::string_view call) {
+    const std::string source = std::string(kProjectionSource) + "fn main() { " + std::string(call) + "; }\n";
+    return salus::mir::lower(salus::parse(source));
+}
+
+void test_mir_projections() {
+    Table table("mir_projections", "compiler/prototype/mir_lower.cpp (투영과 for), mir.hpp (소유 슬롯), mir_vm.cpp (이동·정리)");
+    // 세 함수를 모두 호출하므로 일반 main에서 도달하는 함수만 내려도 관측 대상이 남는다.
+    for (const ProjectionRow& row : kProjections) {
+        table.check(row.id, row.pins, row.expected, attempt([&] {
+            return observe_projection(lower_projections("fields(false); elements(false); scalars()"), row);
+        }));
+    }
+    for (const ProjectionRunRow& row : kProjectionRuns) {
+        table.check(row.id, row.pins, row.expected, attempt([&] {
+            const auto module = lower_projections(row.call);
+            std::ostringstream effects;
+            const auto ending = attempt([&] {
+                const auto result = salus::mir::run(module, effects, effects, nullptr, {});
+                return result ? "return " + std::to_string(*result) : "return unit";
+            });
+            return ending + '\n' + effects.str();
+        }));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1303,6 +1430,7 @@ int main() {
     run_probes("syntax_helpers", kSyntaxFunctions);
     test_ownership();
     test_mir_guards();
+    test_mir_projections();
     std::cout << (g_failures ? "FAILED\n" : "OK\n");
     return g_failures ? 1 : 0;
 }
