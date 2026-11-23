@@ -28,7 +28,7 @@ G0 착수는 승인되지 않았다. 판정에 쓸 근거와 남은 결정을 [�
 
 [계획 파일](../../review/g2-coverage/plan.json)의 SHA-256은 `64a2f9ec1ab15fb4cea28c39f47e5d5ba83071c165a70e8a6bc11575eef63909`다. `096c95b`에 도입한 계획과 같은 바이트다. 현재 macOS arm64의 일반 빌드에서 MIR과 네이티브로 등록 사례 16/16을 실측했고, 24개 지점의 하한을 모두 충족했다. [하한 회귀 시험](../../tests/g2/test_coverage.py)은 24개 하한 값을 독립 기대값으로 확인하고, [두 엔진 시험](../../tests/g2/test_engines.py)은 실제 관측·효과·결과와 계획을 대조한다. [실측 범위와 플랫폼](g2-coverage.md#가상-시간과-원자-연산까지-포함한-16건-실측)
 
-G0에서 하한을 확정하려면 [의미 비교 범위](../04-dual-execution.md#46-의미-일치-보장)에 해당하는 전체 [MIR 명령](../../compiler/prototype/mir.hpp), 실행 중 패닉 경로, 동시성 연산·스케줄 경로를 목록으로 만들어 24개 지점과 대조한다. 지점마다 실제 명령 또는 소스 위치, 덮는 동작 변형, 빠진 변형과 추가할 사례·하한을 기록한다. 범위에서 제외하거나 밖으로 옮기는 사례는 근거와 독립 검토자 승인을 남긴다. 처리계 담당이 아닌 사람이 P2 시작 전에 승인된 사례·계측 위치·기대값을 묶어 커밋으로 고정한다. G2 판정에서는 고정한 세트의 불일치, 독립 단위 오라클 및 unsafe 계측 조건까지 확인한다. [동결 조건](g2-coverage.md#정식-시험으로-옮기는-조건) · [G2 통과 기준](../08-roadmap.md#833-관문)
+[현재 MIR 명령 대조표](g2-mir-inventory.md)는 모든 `mir::Op`를 24개 지점의 직접 적중·간접 효과·등록 관측 없음으로 구분한다. G0에서 하한을 확정하려면 이 초안을 바탕으로 [의미 비교 범위](../04-dual-execution.md#46-의미-일치-보장)에 드는 전체 실행 중 패닉과 동시성 연산·스케줄 경로까지 대조한다. 지점마다 실제 명령 또는 소스 위치, 덮는 동작 변형, 빠진 변형과 추가할 사례·하한을 기록한다. 범위에서 제외하거나 밖으로 옮기는 사례는 근거와 독립 검토자 승인을 남긴다. 처리계 담당이 아닌 사람이 P2 시작 전에 승인된 사례·계측 위치·기대값을 묶어 커밋으로 고정한다. G2 판정에서는 고정한 세트의 불일치, 독립 단위 오라클 및 unsafe 계측 조건까지 확인한다. [동결 조건](g2-coverage.md#정식-시험으로-옮기는-조건) · [G2 통과 기준](../08-roadmap.md#833-관문)
 
 ## 저장소에서 다시 확인하기
 
@@ -42,6 +42,7 @@ python3 -B tools/doccheck/check.py --syntax
 python3 -IB -m unittest discover -s tests/doc -p 'test_*.py'
 make -C compiler/prototype
 python3 -IB review/g2-coverage/measure.py
+python3 -IB tests/g2/test_coverage.py
 python3 -IB -m unittest discover -s tests/g2 -p 'test_*.py' -k 'registered_'
 python3 -IB -m unittest discover -s tests/m2 -p 'test_equivalence.py'
 ```

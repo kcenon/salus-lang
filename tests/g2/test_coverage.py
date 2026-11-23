@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,71 @@ def write(path, data):
 
 def row(rows, case_id):
     return next(item for item in rows if item["id"] == case_id)
+
+
+class OpcodeInventory(unittest.TestCase):
+    def setUp(self):
+        repo = ROOT.parents[1]
+        self.header = (repo / "compiler/prototype/mir.hpp").read_text(encoding="utf-8")
+        self.inventory = (repo / "docs/prereg/g2-mir-inventory.md").read_text(encoding="utf-8")
+        self.points = [point["id"] for point in read(ROOT / "plan.json")["points"]]
+
+    def check_inventory(self, header, inventory, points):
+        source = re.sub(r"/\*.*?\*/|//[^\n]*", "", header, flags=re.S)
+        enums = re.findall(r"\benum\s+class\s+Op\s*\{([^{}]*)\}\s*;", source)
+        self.assertEqual(len(enums), 1, "expected one mir::Op enum")
+        entries = enums[0].strip().removesuffix(",").split(",")
+        opcodes = [name.strip() for name in entries]
+        self.assertTrue(all(re.fullmatch(r"[A-Za-z_]\w*", name) for name in opcodes),
+                        "unexpected mir::Op declaration")
+        self.assertEqual(len(opcodes), len(set(opcodes)), "duplicate mir::Op name")
+
+        heading = "\n| MIR 명령 | 분류 | 등록 지점 | 현재 근거와 한계 |\n|---|---|---|---|\n"
+        self.assertEqual(inventory.count(heading), 1, "expected one MIR inventory table")
+        table = inventory.split(heading, 1)[1].split("\n\n", 1)[0]
+        names = set()
+        referenced = set()
+        for line in table.splitlines():
+            match = re.fullmatch(r"\| `([A-Za-z_]\w*)` \| (직접|간접|없음) \| ([^|]+) \| ([^|]+) \|", line)
+            self.assertIsNotNone(match, f"invalid MIR inventory row: {line}")
+            name, coverage, refs, _ = match.groups()
+            self.assertNotIn(name, names, f"duplicate inventory opcode: {name}")
+            names.add(name)
+            if coverage == "직접":
+                cells = refs.split(", ")
+                self.assertTrue(all(re.fullmatch(r"`[a-z][a-z0-9.-]*`", cell) for cell in cells),
+                                f"invalid registered points for {name}: {refs}")
+                self.assertEqual(len(cells), len(set(cells)), f"duplicate point reference for {name}")
+                referenced.update(cell[1:-1] for cell in cells)
+            else:
+                self.assertEqual(refs, "—", f"registered hits require direct coverage for {name}")
+        self.assertSetEqual(names, set(opcodes), "MIR opcode inventory drift")
+        self.assertSetEqual(referenced, set(points), "G2 point reference drift")
+
+    def test_mir_opcodes_and_registered_points_match_inventory(self):
+        self.check_inventory(self.header, self.inventory, self.points)
+
+    def test_mir_inventory_rejects_opcode_and_point_drift(self):
+        for replacement, expected in [
+            ("Integer, NewOpcode,", "MIR opcode inventory drift"),
+            ("", "MIR opcode inventory drift"),
+            ("RenamedInteger,", "MIR opcode inventory drift"),
+            ("Integer, Integer,", "duplicate mir::Op name"),
+        ]:
+            with self.subTest(replacement=replacement):
+                header, count = re.subn(r"\bInteger\s*,", replacement, self.header, count=1)
+                self.assertEqual(count, 1)
+                with self.assertRaisesRegex(AssertionError, expected):
+                    self.check_inventory(header, self.inventory, self.points)
+        duplicate = next(line for line in self.inventory.splitlines() if line.startswith("| `Integer`"))
+        for inventory, expected in [
+            (self.inventory.replace(duplicate, f"{duplicate}\n{duplicate}", 1), "duplicate inventory opcode"),
+            (self.inventory.replace("`mir.bind` |", "`mir.missing` |", 1), "G2 point reference drift"),
+        ]:
+            with self.subTest(expected=expected):
+                self.assertNotEqual(inventory, self.inventory)
+                with self.assertRaisesRegex(AssertionError, expected):
+                    self.check_inventory(self.header, inventory, self.points)
 
 
 class CoverageCLI(unittest.TestCase):
