@@ -376,7 +376,7 @@ public:
 void emit_llvm(const Module& module, const std::string& source, std::ostream& ir,
                bool hits, const RunOptions& options, bool sanitize_native,
                const NativeRecording* recording = nullptr);
-void emit_repl_llvm(const Module& module, std::ostream& ir);
+void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native);
 
 struct NativeReplPanic {
     std::string source;
@@ -399,7 +399,7 @@ public:
                               NativeReplValue*);
     using Write = void (*)(void*, std::int32_t, std::int32_t, const char*, std::uint64_t);
     using Read = native::Text* (*)(void*);
-    NativeReplLibrary(const Module& module, void* context, Dispatch dispatch, Write write, Read read);
+    NativeReplLibrary(const Module& module, void* context, Dispatch dispatch, Write write, Read read, bool sanitize_native);
     ~NativeReplLibrary();
     NativeReplLibrary(const NativeReplLibrary&) = delete;
     NativeReplLibrary& operator=(const NativeReplLibrary&) = delete;

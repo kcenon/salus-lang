@@ -18,6 +18,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 BINARY = ROOT / "compiler/prototype/build/salus"
+SANITIZE_NATIVE_REPL = os.environ.get("SALUS_TEST_NATIVE_REPL_SANITIZE") == "1"
 GUARDS = '''module resources;
 struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
 fn make(label: str) -> Guard { Guard { label } }
@@ -2613,9 +2614,13 @@ async fn later() { time::sleep_until(3).await; assert(true); }''')
             self.assertIn("buffer.sal:1:", p.stderr)
             self.assertIn(code, p.stderr)
 
+    def repl_command(self, *args):
+        if SANITIZE_NATIVE_REPL and args[:2] == ("--engine", "native"):
+            args = (*args[:2], "--sanitize-native", *args[2:])
+        return [str(BINARY), "repl", *map(str, args)]
+
     def repl(self, cells, *args):
-        return subprocess.run([str(BINARY), "repl", *map(str, args)], input=cells,
-                              text=True, capture_output=True, timeout=12)
+        return subprocess.run(self.repl_command(*args), input=cells, text=True, capture_output=True, timeout=12)
 
     NATIVE_REPL_FUNCTIONS = [
         "fn adjust(n: i32) -> i32 { n + 10 }",
@@ -2628,7 +2633,7 @@ async fn later() { time::sleep_until(3).await; assert(true); }''')
     ]
 
     @contextmanager
-    def live_native_repl(self, program, input_file=None):
+    def live_native_repl(self, program, input_file=None, *, ir_snapshot=None):
         import select
         import shlex
 
@@ -2642,6 +2647,14 @@ async fn later() { time::sleep_until(3).await; assert(true); }''')
         missing = self.source.with_name("missing.c")
         missing.write_text("int only_unrelated_symbol(void) { return 1; }\n")
         driver = self.source.with_name("clang++ wrapper")
+        snapshot = ""
+        if ir_snapshot is not None:
+            snapshot = f"""for word in "$@"; do
+  case "$word" in
+    *.ll) cp "$word" {shlex.quote(str(ir_snapshot))} ;;
+  esac
+done
+"""
         driver.write_text(f"""#!/bin/sh
 printf '%s\n' "$*" >> {shlex.quote(str(log))}
 case "$(cat {shlex.quote(str(mode))} 2>/dev/null)" in
@@ -2654,12 +2667,12 @@ case "$(cat {shlex.quote(str(mode))} 2>/dev/null)" in
     fi
     exec {shlex.quote(clang)} -shared -fPIC -x c {shlex.quote(str(missing))} -o "$destination" ;;
 esac
-exec {shlex.quote(clang)} "$@"
+{snapshot}exec {shlex.quote(clang)} "$@"
 """)
         driver.chmod(0o700)
         env = dict(os.environ, TMPDIR=str(scratch), SALUS_CLANGXX=str(driver))
         input_args = ["--input", input_file] if input_file is not None else []
-        with subprocess.Popen([BINARY, "repl", "--engine", "native", *input_args, program], stdin=subprocess.PIPE,
+        with subprocess.Popen(self.repl_command("--engine", "native", *input_args, program), stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as child:
             def console(commands, expected):
                 child.stdin.write(commands.encode())
@@ -2874,7 +2887,8 @@ fn gate(value: bool) -> bool { value }
         twin.write_text("module twin; export fn work(n: i32, first: bool) -> i32 { n + 100 }")
         facade.write_text("module facade; export import model.{work as revised};")
         transcript = bytearray()
-        with self.live_native_repl(entry) as (child, console, mode, log):
+        snapshot = entry.with_name("generated LLVM.ll")
+        with self.live_native_repl(entry, ir_snapshot=snapshot) as (child, console, mode, log):
             def pause(commands, target="model::work", depth=3):
                 transcript.extend(self.native_pause(child, commands, target, depth))
 
@@ -2934,7 +2948,22 @@ fn gate(value: bool) -> bool { value }
         self.assertIn("recursion limit of 256", report)
         self.assertIn("[E_MODULE_PRIVATE]", report)
         self.assertIn("[E_NAME]", report)
-        self.assertEqual(len(log.read_text().splitlines()), 4)
+        generations = log.read_text().splitlines()
+        self.assertEqual(len(generations), 4)
+        for generation in generations:
+            self.assertEqual("-fsanitize=address,undefined" in generation.split(), SANITIZE_NATIVE_REPL)
+
+        ir = snapshot.read_text().splitlines()
+        functions = [line for line in ir if line.startswith("define ")]
+        for name in ("@salus.fn.", "@salus_repl_call_", "@salus_repl_set_dispatch(", "@salus_read_line(", "@salus_fail("):
+            self.assertTrue(any(name in definition for definition in functions), name)
+        for definition in functions:
+            self.assertEqual(" sanitize_address " in definition, SANITIZE_NATIVE_REPL, definition)
+        pooled_bytes = [line for line in ir if line.startswith("@.str.")]
+        self.assertTrue(pooled_bytes)
+        for constant in pooled_bytes:
+            self.assertEqual('section "__DATA_CONST,__salus_const"' in constant,
+                             SANITIZE_NATIVE_REPL and sys.platform == "darwin", constant)
 
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
     def test_repl_native_keeps_multiple_active_generations_until_unwind(self):
@@ -2993,7 +3022,7 @@ fn main() { emit(-2147483648, true); emit(2147483647, false); }
         for args, stdin, prefix in (
             ([BINARY, "run", "--engine", "mir", self.source], b"", b""),
             ([binary], b"", b""),
-            ([BINARY, "repl", "--engine", "native", self.source], b":type main()\nmain()\n", b"unit\n"),
+            (self.repl_command("--engine", "native", self.source), b":type main()\nmain()\n", b"unit\n"),
         ):
             run = subprocess.run(args, input=stdin, capture_output=True, timeout=12)
             self.assertEqual((run.returncode, run.stdout, run.stderr), (0, prefix + expected, b""), args)
@@ -3080,7 +3109,7 @@ fn run(boom: bool) -> i32 {
         unavailable = self.source.with_suffix(".out")
         unavailable.touch()
         with unavailable.open("rb") as read_only:
-            with subprocess.Popen([BINARY, "repl", "--engine", "native", self.source], stdin=subprocess.PIPE,
+            with subprocess.Popen(self.repl_command("--engine", "native", self.source), stdin=subprocess.PIPE,
                                   stdout=read_only, stderr=subprocess.PIPE) as child:
                 try:
                     child.stdin.write(b":break leaf\nrun()\n")
@@ -3139,7 +3168,7 @@ fn main() {
         for args, stdin, prefix in (
             ([BINARY, "run", "--engine", "mir", self.source], contents, b""),
             ([binary], contents, b""),
-            ([BINARY, "repl", "--engine", "native", "--input", fixture, self.source],
+            (self.repl_command("--engine", "native", "--input", fixture, self.source),
              b':type decorate("check",1,true)\nidentity("hidden")\nidentity("also hidden");\nmain()\n',
              b"str\n<masked>\n"),
         ):
@@ -3238,11 +3267,13 @@ fn failed(value: str) { let message = f"owned {value}"; assert(false); }
         for args in ((), ("--input", self.source)):
             rejected = self.repl("", "--engine", "native", *args)
             self.assertEqual((rejected.returncode, rejected.stdout, rejected.stderr),
-                             (2, "", "usage: salus repl --engine native [--input FILE] MODULE.sal|FILE.salproj\n"))
-        for args in (("--engine",), ("--engine", "unknown"), ("--engine", "native", "--engine", "native")):
+                             (2, "", "usage: salus repl --engine native [--sanitize-native] [--input FILE] MODULE.sal|FILE.salproj\n"))
+        for args in (("--engine",), ("--engine", "unknown"), ("--engine", "native", "--engine", "native"),
+                     ("--sanitize-native", self.source),
+                     ("--sanitize-native", "--engine", "native", "--sanitize-native", self.source)):
             rejected = self.repl("", *args)
             self.assertEqual((rejected.returncode, rejected.stdout, rejected.stderr),
-                             (2, "", "usage: salus repl --engine native [--input FILE] MODULE.sal|FILE.salproj\n"))
+                             (2, "", "usage: salus repl --engine native [--sanitize-native] [--input FILE] MODULE.sal|FILE.salproj\n"))
 
     def test_repl_loads_functions_and_preserves_checked_bindings(self):
         result = self.repl("let mass = total(250[mg], 750[mg]);\n:type mass\nmass\n:own mass\n"
@@ -14855,4 +14886,7 @@ INTERPOSE(intercept_unlinkat, unlinkat);
 if __name__ == "__main__":
     if len(sys.argv) > 1 and Path(sys.argv[1]).is_file():
         BINARY = Path(sys.argv.pop(1)).resolve()
-    unittest.main(verbosity=2)
+    run = unittest.main(verbosity=2, exit=not SANITIZE_NATIVE_REPL)
+    if not run.result.testsRun or run.result.skipped:
+        sys.exit("native REPL sanitizer verification requires a nonempty suite with no skipped tests")
+    sys.exit(0 if run.result.wasSuccessful() else 1)

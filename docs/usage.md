@@ -420,6 +420,23 @@ salus> :quit
 
 호출 직전 정지나 패닉을 알리기 전에 그때까지의 프로그램 출력을 내보낸다. 리로드, 취소, 패닉 뒤에도 이미 쓴 줄은 남으며 해당 호출에서 한 번만 출력된다. 문자열은 값을 만든 네이티브 라이브러리가 해제된 뒤에도, 그 값을 가진 호출에서 계속 사용할 수 있다.
 
+#### 새니타이저로 리로드 검사하기
+
+`--sanitize-native`는 네이티브 REPL이 시작할 때와 리로드할 때 생성하는 공유 라이브러리에 AddressSanitizer 검사를 넣는다. 이 옵션을 쓰려면 Salus도 Clang의 AddressSanitizer를 켜고 빌드해야 한다. Salus 빌드의 `CXX`와 공유 라이브러리를 만드는 `SALUS_CLANGXX`는 같은 Clang을 사용한다.
+
+```sh
+make -C compiler/prototype BUILD_DIR=build-sanitize CXX=clang++ \
+  CXXFLAGS='-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all' all
+SALUS_CLANGXX=clang++ compiler/prototype/build-sanitize/salus repl --engine native --sanitize-native arithmetic.sal
+```
+
+위 빌드에서 Salus의 C++ 코드는 ASan과 UBSan으로, 리로드한 LLVM 코드는 ASan으로 검사한다. Salus 언어의 패닉은 REPL에서 보고하고 다음 명령을 받는다. 새니타이저가 감지한 오류는 검사 도구의 설정에 따라 보고한다. 기존 명령줄 시나리오 전체를 같은 모드에서 검사하려면 다음을 실행한다.
+
+```sh
+SALUS_CLANGXX=clang++ SALUS_TEST_NATIVE_REPL_SANITIZE=1 \
+  python3 -IB tests/prototype/test_cli.py compiler/prototype/build-sanitize/salus -k repl_native
+```
+
 ## 중단점에서 MIR 실행 살펴보기
 
 VS Code에서 `examples/prototype.sal`의 9행에 중단점을 두고 **F5**를 누른다. **F11**로 `total`에 들어가 두 인수의 값을 확인하고 **Shift+F11**로 `main`으로 돌아온다. [편집기 디버그 사용법](../editors/vscode/README.md#중단점에서-값-확인하기)

@@ -207,7 +207,7 @@ public:
         return "@.text." + std::to_string(index);
     }
 
-    void emit(std::ostream& out) const {
+    void emit(std::ostream& out, std::string_view bytes_section = {}) const {
         for (const auto i : text_headers_) {
             out << "@.text." << i << " = private unnamed_addr constant " << kTextHeader << " { i64 0, ptr @.str."
                 << i << ", i64 " << entries_[i].size() << " }\n";
@@ -220,7 +220,7 @@ public:
             } else {
                 out << "c\"" << escape_bytes(data) << '"';
             }
-            out << ", align 1\n";
+            out << bytes_section << ", align 1\n";
         }
         if (!entries_.empty()) {
             out << '\n';
@@ -2530,7 +2530,7 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     ir << body.str();
 }
 
-static void emit_repl_text_bridges(std::ostream& ir) {
+static void emit_repl_text_bridges(std::ostream& ir, std::string_view sanitize) {
     struct Bridge {
         std::string_view symbol, result, parameters;
         bool host_context = false;
@@ -2548,12 +2548,13 @@ static void emit_repl_text_bridges(std::ostream& ir) {
     for (const auto& bridge : bridges) ir << '@' << bridge.symbol << ".host = internal global ptr null\n";
     ir << "\ndefine void @salus_repl_set_text(";
     for (std::size_t i = 0; i < std::size(bridges); ++i) ir << (i ? ", " : "") << "ptr %p" << i;
-    ir << ") {\n";
+    ir << ')' << sanitize << " {\n";
     for (std::size_t i = 0; i < std::size(bridges); ++i)
         ir << "  store ptr %p" << i << ", ptr @" << bridges[i].symbol << ".host\n";
     ir << "  ret void\n}\n\n";
     for (const auto& bridge : bridges) {
-        ir << "define internal " << bridge.result << " @" << bridge.symbol << '(' << bridge.parameters << ") uwtable {\n"
+        ir << "define internal " << bridge.result << " @" << bridge.symbol << '(' << bridge.parameters << ')'
+           << sanitize << " uwtable {\n"
               "  %callback = load ptr, ptr @" << bridge.symbol << ".host\n";
         if (bridge.host_context) ir << "  %context = load ptr, ptr @salus_repl_context\n";
         ir << (bridge.result == "void" ? "  call " : "  %result = call ") << bridge.result << " %callback("
@@ -2562,7 +2563,7 @@ static void emit_repl_text_bridges(std::ostream& ir) {
     }
 }
 
-void emit_repl_llvm(const Module& module, std::ostream& ir) {
+void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native) {
     if (module.tasks || !module.arrays.empty() || !module.structures.empty())
         throw std::runtime_error("native REPL supports only synchronous scalar modules");
     ConstantPool pool;
@@ -2570,7 +2571,9 @@ void emit_repl_llvm(const Module& module, std::ostream& ir) {
     const std::vector<bool> ahead(module.functions.size());
     const std::string_view entry = module.sources.empty() ? "module" : std::string_view(module.sources.front());
     // Use the native text ownership and unwind paths even in generations with only text literals.
-    const Context context{module, entry, false, true, true, pool, runtime, ahead, " uwtable", true};
+    const std::string_view sanitize = sanitize_native ? " sanitize_address" : "";
+    const Context context{module, entry, false, true, true, pool, runtime, ahead,
+                          sanitize_native ? " sanitize_address uwtable" : " uwtable", true};
     std::ostringstream body;
     const auto value_type = [](Type type) { return type == Type::I32 || type == Type::Bool || type == Type::Text; };
     for (Index index = 0; index < module.functions.size(); ++index) {
@@ -2590,7 +2593,8 @@ void emit_repl_llvm(const Module& module, std::ostream& ir) {
                 throw std::runtime_error("native REPL println requires i32, bool or str");
         }
         FunctionEmitter(context, index, body).emit();
-        body << "define void @salus_repl_call_" << index << "(i32 %depth, ptr %args, ptr %out) uwtable {\nentry:\n";
+        body << "define void @salus_repl_call_" << index << "(i32 %depth, ptr %args, ptr %out)" << sanitize
+             << " uwtable {\nentry:\n";
         std::string arguments = "i32 %depth";
         for (Index p = 0; p < fn.parameters; ++p) {
             const Type type = fn.slots[p];
@@ -2624,25 +2628,32 @@ void emit_repl_llvm(const Module& module, std::ostream& ir) {
         throw std::runtime_error("native REPL module requires unsupported runtime operations");
 
     ir << "%salus.repl.value = type { i32, ptr }\n\n";
+#if defined(__APPLE__)
+    // Keep ASan global metadata and redzones, but place pooled bytes in a data segment.
+    // On Darwin, the automatic __TEXT,__asan_cstring layout can break on dylib reload.
+    pool.emit(ir, sanitize_native ? ", section \"__DATA_CONST,__salus_const\"" : "");
+#else
     pool.emit(ir);
+#endif
     runtime.emit(ir);
     ir << "@salus_repl_panic = internal global ptr null\n\n"
           "@salus_repl_dispatch = internal global ptr null\n"
           "@salus_repl_context = internal global ptr null\n\n"
           "@salus_repl_output = internal global ptr null\n\n"
-          "define void @salus_repl_set_dispatch(ptr %context, ptr %handler) {\n"
+          "define void @salus_repl_set_dispatch(ptr %context, ptr %handler)" << sanitize << " {\n"
           "  store ptr %context, ptr @salus_repl_context\n"
           "  store ptr %handler, ptr @salus_repl_dispatch\n  ret void\n}\n\n"
-          "define void @salus_repl_set_output(ptr %handler) {\n"
+          "define void @salus_repl_set_output(ptr %handler)" << sanitize << " {\n"
           "  store ptr %handler, ptr @salus_repl_output\n  ret void\n}\n\n"
-          "define void @salus_repl_set_panic(ptr %handler) {\n"
+          "define void @salus_repl_set_panic(ptr %handler)" << sanitize << " {\n"
           "  store ptr %handler, ptr @salus_repl_panic\n  ret void\n}\n\n";
     if (needs_panic)
-        ir << "define internal void @salus_fail(ptr %source, i32 %line, i32 %col, ptr %message) noreturn uwtable {\n"
+        ir << "define internal void @salus_fail(ptr %source, i32 %line, i32 %col, ptr %message)"
+           << sanitize << " noreturn uwtable {\n"
               "  %handler = load ptr, ptr @salus_repl_panic\n"
               "  call void %handler(ptr %source, i32 %line, i32 %col, ptr %message)\n  unreachable\n}\n\n";
     const auto writer = [&](std::string_view signature, NativeReplOutput type, std::string_view args) {
-        ir << "define internal void @salus_write_" << signature << " uwtable {\n"
+        ir << "define internal void @salus_write_" << signature << sanitize << " uwtable {\n"
               "  %handler = load ptr, ptr @salus_repl_output\n"
               "  %context = load ptr, ptr @salus_repl_context\n"
               "  call void %handler(ptr %context, i32 " << static_cast<std::int32_t>(type) << ", " << args << ")\n"
@@ -2651,7 +2662,7 @@ void emit_repl_llvm(const Module& module, std::ostream& ir) {
     if (write_i32) writer("i32(i32 %value)", NativeReplOutput::I32, "i32 %value, ptr null, i64 0");
     if (write_bool) writer("bool(i32 %value)", NativeReplOutput::Bool, "i32 %value, ptr null, i64 0");
     if (write_text) writer("text(ptr %data, i64 %size)", NativeReplOutput::Text, "i32 0, ptr %data, i64 %size");
-    emit_repl_text_bridges(ir);
+    emit_repl_text_bridges(ir, sanitize);
     ir << body.str();
 }
 

@@ -14,7 +14,7 @@ void build_native(const Module&, const std::string&, const std::string&, const s
 NativeTestOutput run_native_test(const Module&, const std::string&, const std::string&, const std::string&, const RunOptions&) {
     throw std::runtime_error("native tests require the POSIX Salus linker driver");
 }
-NativeReplLibrary::NativeReplLibrary(const Module&, void*, Dispatch, Write, Read) {
+NativeReplLibrary::NativeReplLibrary(const Module&, void*, Dispatch, Write, Read, bool) {
     throw std::runtime_error("native REPL is supported on macOS and Linux");
 }
 NativeReplLibrary::~NativeReplLibrary() = default;
@@ -83,8 +83,11 @@ void link(const fs::path& ll, const fs::path& archive, const fs::path& output, b
     const char* configured = std::getenv("SALUS_CLANGXX");
     std::vector<std::string> words{configured && *configured ? configured : "clang++"};
     if (sanitize) {
-        words.insert(words.end(), {"-O1", "-g", "-fsanitize=address,undefined",
-                                   "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"});
+        words.push_back("-O1");
+        // REPL IR has no debug information for Darwin's dsymutil to collect.
+        if (!archive.empty()) words.push_back("-g");
+        words.insert(words.end(), {"-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                                   "-fno-omit-frame-pointer"});
     } else {
         words.push_back("-O2");
     }
@@ -245,18 +248,26 @@ NativeTestOutput run_native_test(const Module& module, const std::string& source
     return {status, read_all(out.fd), read_all(err.fd)};
 }
 
-NativeReplLibrary::NativeReplLibrary(const Module& module, void* context, Dispatch dispatch, Write write, Read read) {
+NativeReplLibrary::NativeReplLibrary(const Module& module, void* context, Dispatch dispatch, Write write,
+                                     Read read, bool sanitize_native) {
 #if defined(__APPLE__) || defined(__linux__)
+#if defined(__clang__)
+    constexpr bool host_has_asan = __has_feature(address_sanitizer);
+#else
+    constexpr bool host_has_asan = false;
+#endif
+    if (sanitize_native && !host_has_asan)
+        throw std::runtime_error("--sanitize-native requires Salus built with Clang and -fsanitize=address");
     BuildDirectory tmp(fs::temp_directory_path());
     const auto ll = tmp.path / "module.ll", library = tmp.path / "module.so";
     {
         std::ofstream ir;
         ir.exceptions(std::ios::badbit | std::ios::failbit);
         ir.open(ll);
-        emit_repl_llvm(module, ir);
+        emit_repl_llvm(module, ir, sanitize_native);
         ir.close();
     }
-    link(ll, {}, library, false);
+    link(ll, {}, library, sanitize_native);
     const auto close_library = [](void* handle) { dlclose(handle); };
     std::unique_ptr<void, decltype(close_library)> candidate(dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL), close_library);
     if (!candidate) {
@@ -295,6 +306,7 @@ NativeReplLibrary::NativeReplLibrary(const Module& module, void* context, Dispat
     (void)dispatch;
     (void)write;
     (void)read;
+    (void)sanitize_native;
     throw std::runtime_error("native REPL is supported on macOS and Linux");
 #endif
 }

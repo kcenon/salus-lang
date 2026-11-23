@@ -64,7 +64,7 @@ constexpr std::string_view usage_text =
     "       salus verify FILE.salproj\n"
     "       salus fmt [--check] [--indent-width N | --use-tabs] FILE | --stdin\n"
     "       salus repl [--input FILE] [MODULE.sal]\n"
-    "       salus repl --engine native [--input FILE] MODULE.sal|FILE.salproj\n"
+    "       salus repl --engine native [--sanitize-native] [--input FILE] MODULE.sal|FILE.salproj\n"
     "       salus test [--list] [--json] [--filter NAME] [--verifies ID] [--engines=ast|mir|native|both] [--input FILE] [--project FILE.salproj] [FILE|DIR]\n"
     "       salus trace [--json] [--requirements IDS.txt] [FILE|DIR]\n"
     "       salus trace --impact REV|BASE..TIP|BASE...TIP [--json] [FILE|DIR]\n"

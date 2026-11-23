@@ -43,3 +43,23 @@ jobs:
       # 일반 빌드에서 맞는 출력이라도 자원 수명 오류는 남을 수 있으므로 새니타이저로 생성한 네이티브 프로그램까지 실행한다.
       - name: Measure all registered G2 cases and native lifetimes with sanitizers
         run: python3 -IB tests/g2/test_engines.py compiler/prototype/build-sanitize/salus --sanitize-native
+
+  native-repl-sanitizers:
+    runs-on: macos-26
+    env:
+      SALUS_CLANGXX: /usr/bin/clang++
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Build the native REPL host with ASan and UBSan
+        run: |
+          "$SALUS_CLANGXX" --version
+          make -C compiler/prototype -j3 BUILD_DIR=build-repl-sanitize CXX="$SALUS_CLANGXX" \
+            CXXFLAGS='-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all' all
+
+      - name: Test native REPL reloads with ASan-instrumented libraries
+        env:
+          SALUS_TEST_NATIVE_REPL_SANITIZE: "1"
+        run: python3 -IB tests/prototype/test_cli.py compiler/prototype/build-repl-sanitize/salus -k repl_native

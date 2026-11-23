@@ -32,7 +32,7 @@ constexpr std::string_view help =
     ":quit            leave the REPL (EOF also quits)\n";
 
 constexpr std::string_view whitespace = " \t\n\v\f\r";
-constexpr std::string_view native_usage = "usage: salus repl --engine native [--input FILE] MODULE.sal|FILE.salproj\n";
+constexpr std::string_view native_usage = "usage: salus repl --engine native [--sanitize-native] [--input FILE] MODULE.sal|FILE.salproj\n";
 
 std::string_view trim(std::string_view s) {
     const auto first = s.find_first_not_of(whitespace);
@@ -40,7 +40,7 @@ std::string_view trim(std::string_view s) {
     return s.substr(first, s.find_last_not_of(whitespace) - first + 1);
 }
 
-struct Options { std::optional<std::string> module, input; bool native = false; };
+struct Options { std::optional<std::string> module, input; bool native = false, sanitize_native = false; };
 
 std::optional<Options> parse_options(int argc, char** argv, std::ostream& diagnostics) {
     Options options;
@@ -48,6 +48,8 @@ std::optional<Options> parse_options(int argc, char** argv, std::ostream& diagno
         const std::string_view arg = argv[i];
         if (arg == "--input" && !options.input && i + 1 < argc) {
             options.input = argv[++i];
+        } else if (arg == "--sanitize-native" && !options.sanitize_native) {
+            options.sanitize_native = true;
         } else if (arg == "--engine") {
             if (options.native || i + 1 == argc || std::string_view(argv[i + 1]) != "native") {
                 diagnostics << native_usage;
@@ -61,6 +63,10 @@ std::optional<Options> parse_options(int argc, char** argv, std::ostream& diagno
         } else {
             options.module = arg;
         }
+    }
+    if (options.sanitize_native && !options.native) {
+        diagnostics << native_usage;
+        return std::nullopt;
     }
     return options;
 }
@@ -116,9 +122,9 @@ struct NativeSession {
 
     NativeSession(std::vector<modules::File> sources, std::vector<LinkedModule> modules, std::vector<Program> parts,
                   mir::Module code, void* context, mir::NativeReplLibrary::Dispatch dispatch,
-                  mir::NativeReplLibrary::Write write, mir::NativeReplLibrary::Read read)
+                  mir::NativeReplLibrary::Write write, mir::NativeReplLibrary::Read read, bool sanitize_native)
         : files(std::move(sources)), graph(std::move(modules)), interfaces(std::move(parts)),
-          module(std::move(code)), library(module, context, dispatch, write, read) {
+          module(std::move(code)), library(module, context, dispatch, write, read, sanitize_native) {
         for (mir::Index i = 0; i < module.functions.size(); ++i) {
             const auto& function = module.functions[i];
             functions.emplace(std::pair{function.pos.file, std::string_view(function.name)}, i);
@@ -233,9 +239,9 @@ extern "C" void write_native_output(void* context, std::int32_t kind, std::int32
 }
 
 int run_native_repl(const std::string& path, std::istream& commands, std::istream& input, std::ostream& output,
-                    std::ostream& diagnostics, bool interactive) {
+                    std::ostream& diagnostics, bool interactive, bool sanitize_native) {
 #if !defined(__APPLE__) && !defined(__linux__)
-    (void)path; (void)commands; (void)input; (void)output; (void)interactive;
+    (void)path; (void)commands; (void)input; (void)output; (void)interactive; (void)sanitize_native;
     diagnostics << "salus repl: native REPL is supported on macOS and Linux\n";
     return 2;
 #else
@@ -285,7 +291,8 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
             for (const auto& file : files) code.sources.push_back(file.path);
         session = std::make_shared<NativeSession>(std::move(files), std::move(declarations.modules),
                                                   std::move(interfaces), std::move(code), &callbacks,
-                                                  dispatch_native_call, write_native_output, read_native_input);
+                                                  dispatch_native_call, write_native_output, read_native_input,
+                                                  sanitize_native);
         return true;
     };
     auto report_load = [&](const std::exception& error) { diagnostics << "salus repl: " << error.what() << '\n'; };
@@ -421,7 +428,9 @@ int run_repl(int argc, char** argv, std::istream& commands, std::ostream& output
         return 2;
     }
     std::istream& input = options->input ? static_cast<std::istream&>(input_file) : empty_input;
-    if (options->native) return run_native_repl(*options->module, commands, input, output, diagnostics, interactive);
+    if (options->native)
+        return run_native_repl(*options->module, commands, input, output, diagnostics, interactive,
+                               options->sanitize_native);
     std::optional<std::string> source;
     if (options->module && !(source = cli::read_file(*options->module))) {
         diagnostics << "salus repl: cannot read module file\n";
