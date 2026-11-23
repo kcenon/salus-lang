@@ -69,8 +69,46 @@
 | `RangeHasNext` | 없음 | — | 반복의 계속·종료 판정은 등록 세트 밖이다. |
 | `RangeTake` | 없음 | — | 범위 진행과 정수 경계는 등록 세트 밖이다. |
 
+## 패닉 종류와 가드 변형
+
+등록 패닉은 아래 여섯 개다. 측정기는 적중 이름과 소스 위치, 패닉 전 효과, 허용된 정리, 마지막 진단과 종료 상태 1을 각각 대조한다. VM의 `fail`·디버거 패닉 분류와 네이티브의 검사·오류 보고 경로에는 적중을 내지 않는 경우도 있다. 같은 `E_RUNTIME`이나 적중 이름을 쓰는 변형은 개별 증거로 읽는다. [계획과 측정기](../../review/g2-coverage/measure.py) · [VM](../../compiler/prototype/mir_vm.cpp) · [LLVM 생성기](../../compiler/prototype/mir_llvm.cpp) · [네이티브 오류·정리](../../compiler/prototype/native_owned.cpp)
+
+| 패닉 또는 가드 | 등록 직접 관측 | 별도 회귀와 남은 범위 |
+|---|---|---|
+| i32 0으로 나누기 | `panic.integer-div-zero` · `div-zero`에서 피연산자 출력 두 줄 뒤 나눗셈 위치와 진단 | `test_i32_oracle_grid_in_every_engine`은 여러 분자와 실패 뒤 실행 금지까지 대조한다. f64 0 나눗셈은 별도다. |
+| i32 넘침 | `panic.integer-overflow` · `overflow-add`의 덧셈 | 같은 ID를 쓰는 빼기·곱하기·최솟값을 −1로 나누기·최솟값 부정은 `test_numeric_comparisons_checked_boundaries_and_recursion`과 정수 오라클의 별도 사례다. |
+| 배열 첨자 | `panic.index` · `out-of-bounds`에서 길이와 같은 첨자로 읽기 실패 | `test_array_bounds_stop_at_the_bracket_for_signed_and_empty_indices`는 음수·최솟값·빈 배열·최대 길이, 단위 `mir_guards`는 마지막 유효 첨자도 대조한다. `TakeElement`는 검사 ID를 공유하고, 단위 `mir_projections`는 유효한 `for` 이동과 해제를 검증한다. 일반 소스 인덱싱과 내부 이동을 따로 센다. |
+| 진입 조건 | `panic.pre` · `precondition`의 거짓 진입 조건, 본문 출력 없음 | `test_drop_order_contracts_units_and_coordinates`의 성공·실패 계약 사례와 `test_recursion_depth_boundaries`의 계약 안 호출 한도는 별도다. |
+| 반환 조건 | `panic.post` · `postcondition`의 본문 출력 뒤 거짓 반환 조건 | `test_timeout_cleans_partial_construction_and_skips_cancelled_postconditions`는 취소된 호출이 반환 조건과 정상 흐름을 건너뛰는지를 본다. |
+| 단언 | `panic.assert` · `unwind-assert`의 거짓 단언과 가드 두 개의 정리 | `test_panicking_destructor_finishes_children_and_a_second_panic_stops_cleanup`은 정상 소멸 중 첫 패닉에서 남은 정리를 수행하고, 언와인드 중 두 번째 패닉에서 추가 정리를 멈추고 두 번째 패닉 위치·진단으로 끝나는지를 대조한다. |
+| f64와 환산·거리 | 등록 패닉 ID 없음. `mir.arithmetic`은 연산 도달 적중이다. | 런타임 진단 표가 +0 나눗셈·비유한 리터럴·비유한 산술·단위 환산·거리를 세 실행 경로에서 검사한다. `test_numeric_comparisons_checked_boundaries_and_recursion`은 −0과 산술도, `test_array_units_conversions_and_protected_elements`와 `test_distance_preserves_extreme_magnitudes_and_reports_overflow_before_cleanup`은 각각 환산 위치와 거리 패닉 전후 효과를 대조한다. |
+| 입력·바이너리 I/O | 등록 패닉 ID 없음 | `test_invalid_utf8_input_panics_at_read_and_unwinds_live_resources`는 잘리거나 잘못된 UTF-8과 해제 순서를 본다. EOF에서 개행 없이 남은 유효한 줄은 그대로 반환하고, 읽을 새 바이트가 없으면 빈 문자열을 반환한다. 범위 밖 `TextField`도 빈 문자열을 반환한다. 하위 스트림 `badbit`·EOF가 아닌 `failbit`도 읽기 진단으로 합쳐지지만, 이 입력 오류를 두 엔진에서 주입하는 사례는 이 대조에서 확인하지 못했다. `LiveIo`의 오류·할당 실패와 실제 장비 I/O는 결정적 입력 사례와 구분한다. |
+| 호출 한도·태스크 오류 | 등록 패닉 ID 없음 | `test_recursion_depth_boundaries`는 일반·비동기·태스크·잡·계약의 256 한도와 소멸 경로의 288 한도를 대조한다. 채널 비양수 용량, 음수 수면·기한, 교착, 빈 잡 수거와 미수거 잡 상한은 별도 런타임 진단·엔진 시험에 있다. 교착에서는 가장 이른 채널 대기를 우선하고, 없으면 다른 대기의 위치를 고른다. |
+| 호스트 자원·내부 실패 | 등록 패닉 ID 없음 | `Scheduler::fail_host`는 풀의 실행 대기·캡처 한도와 워커 등급 불일치를 호스트 한도로 표시한 뒤 `fail`을 통해 `E_RUNTIME`을 낸다. 스코프당 미수거 결과 상한은 호스트 표시 없이 `fail`을 호출한다. 워커 시작 실패는 호스트 한도를 표시하고, 외부 OOM·시그널은 프로세스를 종료시킬 수 있다. 잘못된 MIR에서 `Unreachable`에 진입하면 VM은 내부 오류, 네이티브 IR은 `unreachable` 경로다. 이들 호스트·내부 실패와 비교 경계는 정식 검토에서 판단한다. |
+
+[차등 엔진 시험](../../tests/g2/test_engines.py) · [패리티 표](../../tests/g2/test_engine_parity.py) · [런타임 진단 표](../../tests/prototype/test_diagnostics_catalog.py) · [필수 MIR 단위 시험](../../tests/unit/frontend.cpp) · [텍스트 읽기](../../compiler/prototype/scalar_io.cpp) · [바이너리 I/O 런타임](../../compiler/prototype/native_live_io.cpp)
+
+## 스케줄러 연산과 결과 변형
+
+VM과 네이티브는 스택 태스크 API를 거쳐 스케줄러를 공유한다. `Scheduler::emit`은 지점 ID가 있을 때 적중을 내고 별도로 사건 스트림을 쓴다. 두 엔진의 기록과 사전 기대 순서가 모두 맞아야 통과하며, 공용 스케줄러 결함은 엔진끼리 비교하는 것만으로 드러나지 않는다. [스택 태스크 경로](../../compiler/prototype/task_runtime.cpp) · [네이티브 태스크 래퍼](../../compiler/prototype/native_tasks.cpp) · [스케줄러](../../compiler/prototype/scheduler.cpp) · [등록 결과 대조](../../review/g2-coverage/measure.py)
+
+| 등록 지점 | 직접 적중과 등록 기대 결과 | 별도 회귀 또는 미등록 변형 |
+|---|---|---|
+| `task.spawn` | 두 채널 실행의 자식 생성 위치와 뒤따르는 송수신 순서 | 여러 자식과 중첩 스코프는 패리티 표의 `nested-scope-join-order`에 있다. CPU 잡 제출은 별도 ID다. |
+| `task.scope-join` | 두 채널에서 자식이 끝난 뒤 즉시 합류 | 원자 연산의 대기·정상 깨움과 타임아웃에서 만료 스코프를 다시 합류하는 사건은 등록 사례의 보조 순서로 본다. `ScopeClose`도 합류 위치를 낼 수 있어 합류 적중만으로 닫기 결과를 판정할 수 없다. |
+| `task.send` | 두 채널 실행에서 즉시 송신. 수신보다 앞서 버퍼에 넣는 경우와 이미 잠든 수신자에게 넘기는 경우 | 꽉 찬 채널의 송신 대기와 대기 송신자의 FIFO 재개는 `test_channel_backpressure_fifo_and_nested_await_preserve_owners` 사례를 따른다. |
+| `task.receive` | 즉시 수신과 송신에 의해 깨워진 뒤 수신, 둘 다 값 7 | 여러 수신 대기자의 FIFO와 여러 채널의 결과는 패리티 표와 별도 회귀에서 본다. 취소된 수신자가 나중에 도착한 값을 가져가지 않는지는 패리티 표 `cancelled-waiters-leave-the-channel`이 확인한다. |
+| `task.await-ready` · `task.await-suspend` | 두 채널 사례의 송수신·합류 첫 폴링. 수신은 즉시와 중단으로 갈린다. | 적중은 폴링 상태다. 정상·취소·전역 중단 깨움과 뒤이은 재개는 사건·효과로 구별한다. 하한은 지점마다 등록된 서로 다른 스케줄을 센다. 송신 대기·합류 대기·잡 수거·수면의 폴링 상태별 하한은 설정하지 않았다. |
+| `task.timer` | `timeout-cancel`에서 기한 3틱과 대기 수면 5틱을 등록하고 시계 3·5틱과 남은 수면의 정상 깨움을 대조한다. | 같은 적중 이름으로 기한·수면의 등록을 표시한다. 이미 지난 수면·기한, 성공해 해제된 기한, 동일 틱의 경합은 패리티 표 `clock-monotonic-and-expired-scope`, `deadline-equal-to-now`, `wake-before-deadline-and-tie`에 있다. |
+| `task.cancel` | `timeout-cancel`에서 3틱 기한 만료, 합류·수면의 취소 깨움, 자식의 정리·취소 종료, 부모의 재합류 | 취소 적중은 스코프 사건이다. 개별 `JumpCancelled`·`CancelReturn` 적중은 없다. 별도 시험은 이미 만료한 기한, 중첩·형제 격리, 대기열에서 취소된 송수신자 제거, 취소 정리 중 첫·두 번째 패닉을 대조한다. 자식 패닉의 전역 중단은 별도 경로다. |
+| `task.seqcst-store` · `task.seqcst-load` | 한 셀의 저장 우선과 읽기 우선, 소스 위치·순서 및 읽은 값 1·0 | 생성과 `time::now`는 직접 등록 지점이 없다. 채널을 사이에 둔 여러 셀의 효과는 별도 패리티 표, 취소와 정리 중 원자 핸들은 `test_clock_and_atomic_handles_survive_cancelled_cleanup`에서 확인한다. |
+
+`wake`, `finish`, `clock tick`은 사건 스트림으로 관측한다. 취소 깨움(`reason=cancel`)과 전역 중단 깨움(`reason=abort`)은 다르며, 아직 시작하지 않은 작업은 중단 때 실행 없이 폐기할 수 있다. [엔진 시험과 패리티 표](../../tests/g2/test_engines.py) · [독립 기대 결과](../../tests/g2/test_engine_parity.py)
+
+CPU 잡의 `task.spawn-job`, `task.job-start`, `task.collect`는 등록 ID가 없다. 스코프 안 제출·논리 시작·가장 오래된 결과 수거와 빈 수거·미수거 상한·미수거 패닉은 별도 회귀에 있다. 가상 스케줄과 별도로 네이티브 워커 풀의 병렬 실행·클레임·자원 한도는 네이티브 전용 시험에서 본다. 가상 시계에서 같은 효과를 얻는 범위와 실제 워커 수·경합·성능까지 재는 범위를 구분한다. [CPU 잡 회귀 시험](../../tests/g2/test_engines.py)
+
 ## 정식 하한을 검토할 때
 
-- 등록 세트 밖의 후보를 고를 때는 [두 엔진 회귀 시험](../../tests/g2/test_engines.py)의 `test_array_units_conversions_and_protected_elements`, `test_starter_program_and_both_coordinate_transforms`, `test_array_for_moves_each_pattern_and_drops_unvisited_suffix`, `test_i32_ranges_keep_their_bounds_and_stop_at_integer_extremes`, `test_utf8_input_preserves_line_terminators_and_exact_field_boundaries`, `test_native_cpu_pool_overlaps_reuses_and_cancels_workers`의 입력과 단언부터 확인한다. 네이티브 전용 시험과 독립 기대값을 대조하는 두 엔진 시험은 증거 범위가 다르다.
-- 별도 패닉·스케줄 경로도 검토한다. 예를 들어 스택 한도와 이중 패닉, 정상·음수·빈 배열 접근, 이미 지난 기한과 동시 기한, 채널 송신 대기·재개, CPU 잡의 시작·수거는 등록 ID의 같은 이름이나 적중 수만으로 판정하기 어렵다. [관찰 범위](../04-dual-execution.md#46-의미-일치-보장)와 맞춰 변형마다 독립 기대값 또는 제외 근거를 남긴다.
-- [드리프트 시험](../../tests/g2/test_coverage.py)은 enum과 표의 명령을, 계획과 표의 관측 ID를 양방향으로 대조한다. 명령과 관측 ID 이름의 일치 여부를 검사하는 시험이다. 등록 근거의 타당성, 새로운 패닉·스케줄 경로와 변형, 하한과 제외 사유는 독립 검토자가 판단한다. [동결 규칙](g2-coverage.md#정식-시험으로-옮기는-조건) · [G0 검토 기록](g0-review.md)
+- 명령 대조표와 위 두 표는 현재 코드에서 보이는 변형의 목록과 근거다. `read_line`의 하위 스트림 오류 주입과 같은 근거 공백, 또 f64·이중 패닉·취소 깨움·잡 제출/시작/수거처럼 기존 회귀는 있지만 등록 위치와 하한이 없는 변형을 따로 남겼다. 관측 ID가 없거나 별도 시험에 있다는 이유만으로 정식 비교 범위에서 빠지지 않는다.
+- 기술 작업은 비교 후보마다 실제 소스·계측 위치, 독립 기대 효과·결과, 기존 시험의 엔진·스케줄 범위와 누락 변형을 연결하는 것이다. 현 측정기는 미등록 적중을 오류로 보고하므로 등록안을 바꿀 때 수집과 판정도 대조한다. 등록할 변형과 하한, 호스트 조건의 적용 경계와 개별 제외는 사람이 [의미 비교 범위](../04-dual-execution.md#46-의미-일치-보장)와 대조해 결정한다. 제외마다 근거와 독립 검토자 승인이 필요하다. 처리계 담당이 아닌 사람이 승인한 시험 세트를 P2 시작 전에 고정한다.
+- [드리프트 시험](../../tests/g2/test_coverage.py)은 enum과 명령 표의 이름, 계획과 명령 표의 관측 ID를 양방향으로 검사한다. 변형이나 기대 결과에 대한 판단은 별도로 기록한다. [동결 규칙](g2-coverage.md#정식-시험으로-옮기는-조건) · [G0 검토 기록](g0-review.md)
