@@ -207,6 +207,29 @@ class CommandTests(unittest.TestCase):
         self.put("docs/snippet.md", "~~~salus\nlet n: i32 = true; // expect-error: E_TYPE\n~~~\n")
         self.assertEqual(self.run_cli("--syntax").returncode, 0)
 
+    def test_example_readme_blocks_are_checked_like_other_docs(self):
+        path = "examples/nested/README.md"
+        (self.root / path).parent.mkdir()
+        prefix = "# 예제\n참고 [CL-98].\n> ~~~salus\n> // 참고 [CL-99].\n"
+        suffix = "\n> ~~~\n"
+        self.put(path, prefix + "> let n: i32 = true; // expect-error: E_TYPE" + suffix)
+        result = self.run_cli("--syntax", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        data = json.loads(result.stdout)
+        item, = data["examples"]["items"]
+        self.assertEqual((item["path"], item["kind"], item["line"]), (path, "block", 4))
+        self.assertEqual(item["expectations"], [{"code": "E_TYPE", "line": 5}])
+        self.assertEqual(data["syntax"]["passed"], 1)
+
+        bad_line = "> let n = ; // expect-error: E_INVENTED"
+        self.put(path, prefix + bad_line + suffix)
+        result = self.run_cli("--syntax", "--json")
+        self.assertEqual(result.returncode, 1, result.stderr + result.stdout)
+        errors = {e["code"]: e for e in json.loads(result.stdout)["errors"]}
+        self.assertEqual(set(errors), {"design-syntax", "invalid-expectation"})
+        self.assertTrue(all((e["path"], e["line"]) == (path, 5) for e in errors.values()))
+        self.assertEqual(errors["design-syntax"]["column"], bad_line.index(";") + 1)
+
     def test_invalid_and_missing_grammar(self):
         self.put("spec/grammar.ebnf", 'file = "x";\nunresolved = missing;\n')
         result = self.run_cli("--syntax", "--json")

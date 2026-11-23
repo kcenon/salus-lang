@@ -1,6 +1,6 @@
 # 문서의 주장과 Salus 예제 검사하기
 
-문서 검사기는 보장 문장의 태그와 주장 대장을 양방향으로 대조하고, 예제의 표지와 예상 진단이 붙은 원본 행을 확인한다. `README.md`, `docs/**/*.md`의 본문과 Salus 코드 블록, `examples/**/*.sal` 파일을 읽는다. 저장소 루트에서 Python 3.9 이상으로 실행하며 표준 라이브러리만 사용한다. [주장 대장](../../spec/claims.md) · [진단 ID 목록](../../spec/diagnostics.md)
+문서 검사기는 보장 문장의 태그와 주장 대장을 양방향으로 대조하고, 예제의 표지와 예상 진단이 붙은 원본 행을 확인한다. 루트 `README.md`와 `docs/`·`examples/` 아래의 Markdown에 있는 Salus 코드 블록, `examples/` 아래의 독립 `.sal` 파일을 예제로 읽는다. 주장 태그는 루트 `README.md`, `docs/` 아래의 Markdown, 독립 `.sal` 예제의 주석에서 검사한다. 저장소 루트에서 Python 3.9 이상으로 실행하며 표준 라이브러리만 사용한다. [주장 대장](../../spec/claims.md) · [진단 ID 목록](../../spec/diagnostics.md)
 
 ## 변경한 문서 검사하기
 

@@ -1,6 +1,6 @@
 """Salus 설계 문서와 예제를 찾아 스캔한다.
 
-scan(root)는 README.md, docs/**/*.md, examples/**/*.sal을 순회하며
+scan(root)는 README.md, docs/**/*.md, examples/**/*.{md,sal}을 순회하며
 산문/주석 줄(주장 검사용), Salus 코드 조각(표식 검사용)과
 스캔 수준 문제를 반환한다. Salus 코드는 절대 실행하지 않는다.
 """
@@ -41,12 +41,12 @@ def discover(root: Path) -> List[str]:
     found = []
     if (root / "README.md").is_file():
         found.append("README.md")
-    for sub, pattern in (("docs", "*.md"), ("examples", "*.sal")):
+    for sub, patterns in (("docs", ("*.md",)), ("examples", ("*.md", "*.sal"))):
         base = root / sub
         if base.is_dir():
             found.extend(sorted(
                 p.relative_to(root).as_posix()
-                for p in base.rglob(pattern) if p.is_file()
+                for pattern in patterns for p in base.rglob(pattern) if p.is_file()
             ))
     return found
 
@@ -85,7 +85,9 @@ def scan(root: Path) -> Tuple[List[Line], List[Snippet], List[dict]]:
             snippets.append(Snippet(rel, 1, "file", rows))
             _emit_comments(rel, 1, "", rows, lines)
         else:
-            _scan_markdown(rel, rows, lines, snippets, issues)
+            # 예제 안내 문서에서는 코드 블록만 검사한다.
+            claim_lines = [] if rel.startswith("examples/") else lines
+            _scan_markdown(rel, rows, claim_lines, snippets, issues)
     return lines, snippets, issues
 
 
