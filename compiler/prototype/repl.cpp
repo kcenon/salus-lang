@@ -126,20 +126,24 @@ constexpr std::string_view native_help =
     ":type EXPR       show the type without evaluating the expression\n"
     ":own NAME        inspect the binding's ownership\n"
     ":load PATH       load a Salus module or project into a fresh scope\n"
-    ":reset           clear bindings and keep the loaded module and breakpoint\n"
+    ":reset           clear bindings and keep the loaded module and breakpoints\n"
     ":{ ... :}        enter one cell on multiple lines\n"
     ":reload          compile and load updated function bodies\n"
-    ":break NAME      pause before nested calls to an entry or qualified function\n"
-    ":clear           clear the native call breakpoint\n"
+    ":break NAME      add a breakpoint before nested calls to an entry or qualified function\n"
+    ":breaks          list native call breakpoints\n"
+    ":clear [NAME]    clear one native call breakpoint or all of them\n"
     ":help            show commands\n"
     ":quit            leave the REPL (EOF also quits)\n";
 
 constexpr std::string_view native_pause_help =
-    ":reload    compile and load updated function bodies\n"
-    ":continue  enter the pending call and continue execution\n"
-    ":cancel    unwind the current invocation\n"
-    ":help      show paused commands\n"
-    ":quit      unwind the invocation and leave the REPL (EOF also quits)\n";
+    ":reload        compile and load updated function bodies\n"
+    ":break NAME    add a native call breakpoint\n"
+    ":breaks        list native call breakpoints\n"
+    ":clear [NAME]  clear one native call breakpoint or all of them\n"
+    ":continue      enter the pending call and continue execution\n"
+    ":cancel        unwind the current invocation\n"
+    ":help          show paused commands\n"
+    ":quit          unwind the invocation and leave the REPL (EOF also quits)\n";
 
 void print_native_number(std::ostream& output, double number, std::string_view unit) {
     output << format_number(number);
@@ -562,7 +566,8 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
     NativeCallbacks callbacks{input, output, diagnostics, {}};
     NativePrompt prompt;
     std::shared_ptr<const NativeSession> session;
-    std::optional<std::pair<std::uint32_t, std::string>> breakpoint;
+    // 같은 import나 재수출 이름으로 중단점을 지울 수 있도록 설정할 때 입력한 이름을 보관한다.
+    std::map<std::uint32_t, std::map<std::string, std::string, std::less<>>> breakpoints;
     std::vector<modules::File> files;
     std::string source_path = path;
     constexpr const char* changed_graph = "module graph changed; use :load at the prompt";
@@ -666,7 +671,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
             prompt.reset();
             source_path.swap(request);
             session = std::move(candidate);
-            breakpoint.reset();
+            breakpoints.clear();
             if (interactive) diagnostics << "Module loaded.\n";
             return;
         } catch (const Diagnostic& d) { report_source(d, request, nullptr); }
@@ -686,6 +691,45 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
             report_native_detail(diagnostics, {d.pos, d.code, "name is private to its defining module"}, "cell");
         else report(diagnostics, d, "cell");
     };
+    auto breakpoint_name = [&](std::uint32_t file, const std::string& name) {
+        return session->program.modules.at(file).name + "::" + name;
+    };
+    auto breakpoint_command = [&](std::string_view command, std::string_view arg) {
+        if (command == ":breaks" && arg.empty()) {
+            if (breakpoints.empty()) diagnostics << "No native breakpoints set.\n";
+            else {
+                diagnostics << "Native breakpoints:\n";
+                for (const auto& [file, names] : breakpoints) {
+                    for (const auto& [name, spelling] : names) {
+                        const auto qualified = breakpoint_name(file, name);
+                        diagnostics << "  " << qualified;
+                        if (qualified != spelling) diagnostics << " (clear with " << spelling << ')';
+                        diagnostics << '\n';
+                    }
+                }
+            }
+        } else if (command == ":clear" && arg.empty()) {
+            breakpoints.clear();
+            diagnostics << "Native breakpoint cleared.\n";
+        } else if ((command == ":break" || command == ":clear") && !arg.empty()) {
+            try {
+                const auto index = session->resolve(arg, {});
+                const auto& function = session->module.functions[index];
+                const auto file = function.pos.file;
+                if (command == ":break") {
+                    breakpoints[file].try_emplace(function.name, arg);
+                    diagnostics << "Native breakpoint set: ";
+                } else {
+                    const auto found = breakpoints.find(file);
+                    const bool removed = found != breakpoints.end() && found->second.erase(function.name);
+                    if (removed && found->second.empty()) breakpoints.erase(found);
+                    diagnostics << (removed ? "Native breakpoint cleared: " : "No native breakpoint set: ");
+                }
+                diagnostics << breakpoint_name(file, function.name) << ".\n";
+            } catch (const Diagnostic& d) { report_cell(d); }
+        } else return false;
+        return true;
+    };
     callbacks.destroy = [&](const native::DestructorIdentity& destructor, native::Object* self, std::int32_t depth) {
         const auto generation = session;
         const auto index = generation->functions.at({destructor.file, destructor.name});
@@ -703,7 +747,8 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
         if (restricted && changes_required_effects(session->effects, restricted->required_pure))
             throw NativePredicateEffect{};
         // Depth zero is the dispatch marker for the outer prompt call. The real function still starts at one.
-        if (!callbacks.cleanup_depth && depth != 0 && breakpoint && breakpoint->first == file && breakpoint->second == name) {
+        const auto stopped = breakpoints.find(file);
+        if (!callbacks.cleanup_depth && depth != 0 && stopped != breakpoints.end() && stopped->second.contains(name)) {
             if (!output.flush()) throw NativeCallInterrupted{true};
             diagnostics << "Paused before native call: " << session->program.modules.at(file).name << "::" << name
                         << " (depth " << depth << ").\n" << std::flush;
@@ -716,6 +761,9 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
                 if (command == ":continue") break;
                 if (command == ":cancel") throw NativeCallInterrupted{false};
                 if (command == ":quit") throw NativeCallInterrupted{true};
+                const auto split = command.find_first_of(whitespace);
+                const auto arg = split == command.npos ? std::string_view{} : trim(command.substr(split));
+                if (breakpoint_command(command.substr(0, split), arg)) continue;
                 if (command == ":reload") reload();
                 else if (command == ":help") diagnostics << native_pause_help;
                 else diagnostics << "invalid paused command; type :help for commands\n";
@@ -755,13 +803,11 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
         const auto split = text.find_first_of(whitespace);
         const auto command = multiline ? std::string_view{} : text.substr(0, split);
         const auto arg = split == text.npos ? std::string_view{} : trim(text.substr(split));
+        if (breakpoint_command(command, arg)) continue;
         if (command == ":help" && arg.empty()) {
             diagnostics << native_help;
         } else if (command == ":reload" && arg.empty()) {
             reload();
-        } else if (command == ":clear" && arg.empty()) {
-            breakpoint.reset();
-            diagnostics << "Native breakpoint cleared.\n";
         } else if (command == ":load" && !arg.empty()) {
             switch_source(std::string(arg));
         } else if (command == ":reset" && arg.empty()) {
@@ -770,14 +816,6 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
         } else if (command == ":own" && !arg.empty()) {
             try { output << detail::binding_ownership(prompt.bindings, arg) << '\n' << std::flush; }
             catch (const Diagnostic& d) { report_cell(d); }
-        } else if (command == ":break" && !arg.empty()) {
-            try {
-                const auto index = session->resolve(arg, {});
-                const auto& function = session->module.functions[index];
-                breakpoint = std::pair{function.pos.file, function.name};
-                diagnostics << "Native breakpoint set: " << session->program.modules.at(function.pos.file).name << "::"
-                            << function.name << ".\n";
-            } catch (const Diagnostic& d) { report_cell(d); }
         } else {
             const bool type_only = command == ":type" && !arg.empty();
             if (!multiline && !type_only && text.starts_with(':')) {

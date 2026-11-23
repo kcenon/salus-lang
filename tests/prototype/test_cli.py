@@ -3038,6 +3038,45 @@ fn secret() -> i32 { 9 }
         return self.native_repl_diagnostic(child, commands, marker)
 
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_manages_multiple_breakpoints_across_modules_and_reload(self):
+        self.write("""module demo;
+import left as first;
+import right as left;
+import facade;
+fn run() -> i32 { first::value() + left::value() + first::value() }
+""")
+        left = self.source.with_name("left.sal")
+        right = self.source.with_name("right.sal")
+        left.write_text("module left; export fn value() -> i32 { 1 }")
+        right.write_text("module right; export fn value() -> i32 { 20 }")
+        self.source.with_name("facade.sal").write_text("module facade; export import left.{value as forwarded};")
+        listing = (b"Native breakpoints:\n  left::value (clear with first::value)\n"
+                   b"  right::value (clear with left::value)\n")
+
+        with self.live_native_repl(self.source) as (child, console, _, _):
+            self.native_repl_diagnostic(child, ":breaks\n", b"No native breakpoints set.\n")
+            first = self.native_pause(child, ":break left::value\n:break first::value\n"
+                                      ":break facade::forwarded\n:reset\n:breaks\nrun()\n", "left::value", 2)
+            self.assertIn(listing, first)
+            second = self.native_pause(child, ":clear facade::forwarded\n:breaks\n:continue\n", "right::value", 2)
+            self.assertIn(b"Native breakpoint cleared: left::value.\n", second)
+            self.assertIn(b"Native breakpoints:\n  right::value (clear with left::value)\n", second)
+
+            left.write_text(left.read_text().replace("{ 1 }", "{ 10 }"))
+            right.write_text(right.read_text().replace("{ 20 }", "{ 200 }"))
+            reloaded = self.native_repl_diagnostic(child, ":break first::value\n:reload\n:breaks\n", listing)
+            self.assertIn(b"Native module reloaded.\n", reloaded)
+            third = self.native_pause(child, ":clear left::value\n:clear left::value\n:continue\n", "left::value", 2)
+            self.assertIn(b"Native breakpoint cleared: right::value.\n", third)
+            self.assertIn(b"No native breakpoint set: right::value.\n", third)
+            console(":clear\n:continue\n", "211")
+            cleared = self.native_repl_diagnostic(child, ":breaks\n", b"No native breakpoints set.\n")
+            self.assertIn(b"Native breakpoint cleared.\n", cleared)
+            console("run()\n", "220")
+            out, err = child.communicate(timeout=12)
+        self.assertEqual((child.returncode, out, err), (0, b"", b""))
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
     def test_repl_native_reloads_at_nested_call_without_replacing_active_frames(self):
 
         entry = self.source
@@ -3116,7 +3155,7 @@ fn gate(value: bool) -> bool { value }
             pause("run(0)\n")
             console(":continue\nfront::revised(2,true)\n", "102")
 
-            pause(":break recurse\nrecurse(2)\n", "entry::recurse", 2)
+            pause(":clear front::revised\n:break recurse\nrecurse(2)\n", "entry::recurse", 2)
             pause(":continue\n", "entry::recurse", 3)
             console(":continue\n", "2")
             console(":clear\nrecurse(300)\nrecurse(0)\n", "0")
@@ -3440,7 +3479,7 @@ fn start() -> i32 { gate(); assert(midway()); 7 }
             self.assertIn(b"effects required by an active native predicate", failed)
             console(":continue\n", "7")
 
-            self.native_pause(child, ":break gate\nstart()\n", "sample::gate", 2)
+            self.native_pause(child, ":clear midway\n:break gate\nstart()\n", "sample::gate", 2)
             self.write(second)
             self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
             self.native_pause(child, ":continue\n", "sample::gate", 4)
@@ -4139,7 +4178,8 @@ fn private_value() -> i32 { 1 }
             console(":break left\nleft(1 + 1)\n", "12")
             self.native_pause(child, "left(left(1))\n", "cells::left", 1)
             console(":continue\n", "21")
-            paused = self.native_pause(child, ":break api::adjusted\n" + expression + "\n", "worker::work", 1)
+            paused = self.native_pause(child, ":clear left\n:break api::adjusted\n" + expression + "\n",
+                                       "worker::work", 1)
             self.assertNotIn(b"<repl>", paused)
             worker.write_text(original.replace("n + 30", "n + 300"))
             self.write(self.source.read_text().replace("n + 10", "n + 100").replace("n + 20", "n + 200"))
@@ -4184,7 +4224,7 @@ fn unrelated() -> bool { false }
             self.assertIn(b"reload would change effects required by the active native cell", failed)
             console(":continue\ntext::byte_len(io::read_line())\n", "6")
 
-            self.native_pause(child, ":break leaf\nassert(predicate())\n", "cells::leaf", 2)
+            self.native_pause(child, ":clear predicate\n:break leaf\nassert(predicate())\n", "cells::leaf", 2)
             # Old predicate still calls leaf even though the candidate predicate no longer does.
             self.write(original.replace("{ leaf() }", "{ true }").replace(
                 "fn leaf() -> bool { true }", "fn leaf() -> bool { noisy() }"))
