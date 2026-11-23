@@ -49,6 +49,8 @@ EXPECTED_STDOUT = (
     "reload_interface: 8 passed\n"
     "editor_and_hits: 15 passed\n"
     "syntax_helpers: 9 passed\n"
+    "ownership: 5 passed\n"
+    "mir_guards: 7 passed\n"
     "OK\n"
 )
 
@@ -127,6 +129,8 @@ def stale_objects(objects):
 
 
 class FrontendUnit(unittest.TestCase):
+    maxDiff = None
+
     def setUp(self):
         scratch = tempfile.TemporaryDirectory(prefix="salus unit ")
         self.addCleanup(scratch.cleanup)

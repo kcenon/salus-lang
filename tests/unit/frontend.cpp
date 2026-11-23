@@ -1,4 +1,4 @@
-// 프런트엔드 내부 함수의 단위 시험이다. compiler/prototype/build의 목적 파일(main.o와 런타임 rt-*·san-rt-* 제외)과
+// 프런트엔드와 MIR 내부 함수의 단위 시험이다. compiler/prototype/build의 목적 파일(main.o와 런타임 rt-*·san-rt-* 제외)과
 // 링크해 헤더에 공개된 함수를 직접 부른다. 빌드와 실행은 tests/unit/test_frontend.py가 맡는다.
 //
 // 표의 행 하나가 사례 하나다: { id, 입력, 기대값, pins(무엇을 고정하는가), basis(근거) }.
@@ -24,6 +24,8 @@
 #include "trace_hit.hpp"
 #include "trace_links.hpp"
 #include "units.hpp"
+// reload_interface.hpp의 Function 선언은 AST 형식을 가리킨다.
+#include "mir.hpp"
 
 #include <cstdio>
 #include <exception>
@@ -1188,6 +1190,104 @@ void test_parsers() {
     }
 }
 
+struct OwnershipRow {
+    const char* id;
+    std::string_view source;
+    const char* expected;
+    const char* pins;
+};
+
+constexpr OwnershipRow kOwnership[] = {
+    {"move-before-live-join", "fn inspect(flag: bool, g: Token) {\n"
+     "    if flag { let moved = g; }\n    let again = g;\n}\n",
+     "6:17: [E_MOVE] use of moved value 'g'", "살아 있는 두 경로 중 하나에서 소비하면 합류 뒤 재사용할 수 없다"},
+    {"move-before-return", "fn inspect(flag: bool, g: Token) {\n"
+     "    if flag { let moved = g; return; }\n    let again = g;\n}\n",
+     "accepted", "반환한 경로의 이동은 합류 뒤 살아 있는 경로에 전파되지 않는다"},
+    {"move-field-then-sibling", "fn inspect(p: Pair) {\n"
+     "    let left = p.left;\n    let right = p.right;\n}\n",
+     "accepted", "서로 겹치지 않는 필드는 따로 이동할 수 있다"},
+    {"move-field-then-whole", "fn inspect(p: Pair) {\n"
+     "    let left = p.left;\n    let whole = p;\n}\n",
+     "6:17: [E_MOVE] use of partially moved value 'p': field 'p.left' was moved",
+     "부모 재사용 진단은 옮긴 필드와 부모를 다시 쓴 위치를 보고한다"},
+    {"move-nested-field-twice", "fn inspect(p: Pair) {\n"
+     "    let left = p.left;\n    io::println(p.left.id);\n}\n",
+     "6:19: [E_MOVE] use of moved value 'p.left'", "더 깊은 필드 조회는 먼저 이동된 접두 경로를 진단한다"},
+};
+
+void test_ownership() {
+    Table table("ownership", "compiler/prototype/ownership.cpp (합류와 투영의 이동 상태), spec/claims.md (CL-31)");
+    for (const OwnershipRow& row : kOwnership) {
+        const std::string source = "module ownership;\nstruct Token { id: i32; }\n"
+                                   "struct Pair { left: Token; right: Token; }\n" +
+                                   std::string(row.source) + "fn main() {}\n";
+        table.check(row.id, row.pins, row.expected, attempt([&] {
+            salus::check(salus::parse(source));
+            return "accepted";
+        }));
+    }
+}
+
+struct MirGuardRow {
+    const char* id;
+    const char* statement;
+    const char* expected;
+    const char* pins;
+};
+
+constexpr MirGuardRow kMirGuards[] = {
+    {"i32-add-at-max", "let value: i32 = 2147483646 + 1;",
+     "return 2147483647\nstdout:\nbefore\nafter\naudit:\naudit:cleanup\nresult:\nresult i32:2147483647\n",
+     "경계 안의 덧셈은 결과를 반환하고 정상 소멸을 실행한다"},
+    {"i32-add-overflow", "let value: i32 = 2147483647 + 1;",
+     "6:33: [E_RUNTIME] i32 overflow in `+`\nstdout:\nbefore\naudit:\naudit:cleanup\nresult:\n"
+     "hit panic.integer-overflow 6:33\n", "넘침은 연산자 위치를 쓰고 결과를 게시하지 않은 채 소멸자를 실행한다"},
+    {"i32-divide-zero", "let value: i32 = 9 / 0;",
+     "6:24: [E_RUNTIME] i32 division by zero\nstdout:\nbefore\naudit:\naudit:cleanup\nresult:\n"
+     "hit panic.integer-div-zero 6:24\n", "0으로 나누기는 정수 넘침과 다른 적중을 보고한다"},
+    {"array-last-index", "let value = [5 as i32, 11][1];",
+     "return 11\nstdout:\nbefore\nafter\naudit:\naudit:cleanup\nresult:\nresult i32:11\n",
+     "마지막 유효 인덱스의 원소를 반환한다"},
+    {"array-negative-index", "let value = [5 as i32, 11][-1];",
+     "6:31: [E_RUNTIME] array index out of bounds\nstdout:\nbefore\naudit:\naudit:cleanup\nresult:\n"
+     "hit panic.index 6:31\n", "음수 인덱스는 여는 대괄호 위치에서 패닉한다"},
+    {"array-past-end", "let value = [5 as i32, 11][2];",
+     "6:31: [E_RUNTIME] array index out of bounds\nstdout:\nbefore\naudit:\naudit:cleanup\nresult:\n"
+     "hit panic.index 6:31\n", "길이와 같은 인덱스는 원소를 읽기 전에 패닉한다"},
+    {"array-empty", "let value = [5 as i32; 0][0];",
+     "6:30: [E_RUNTIME] array index out of bounds\nstdout:\nbefore\naudit:\naudit:cleanup\nresult:\n"
+     "hit panic.index 6:30\n", "길이 0인 반복 배열의 첫 인덱스도 차단한다"},
+};
+
+std::string observe_mir(const MirGuardRow& row) {
+    const std::string source = "module guards;\nstruct Guard { ~Guard() { trace::audit(\"cleanup\"); } }\n"
+                               "fn main() -> i32 {\n    let guard = Guard {};\n    io::println(\"before\");\n    " +
+                               std::string(row.statement) + "\n    io::println(\"after\");\n    value\n}\n";
+    const auto module = salus::mir::lower(salus::parse(source));
+    std::ostringstream out, audit, hits, result_trace;
+    salus::RunOptions options;
+    options.result_trace = &result_trace;
+    const auto ending = attempt([&] {
+        const auto result = salus::mir::run(module, out, audit, &hits, options);
+        return result ? "return " + std::to_string(*result) : "return unit";
+    });
+    std::string observation = ending + "\nstdout:\n" + out.str() + "audit:\n" + audit.str() +
+                              "result:\n" + result_trace.str();
+    std::istringstream hit_lines(hits.str());
+    for (std::string hit; std::getline(hit_lines, hit);) {
+        if (hit.starts_with("hit panic.")) observation += hit + '\n';
+    }
+    return observation;
+}
+
+void test_mir_guards() {
+    Table table("mir_guards", "compiler/prototype/mir.hpp (명령 위치), compiler/prototype/mir_vm.cpp (검사·패닉·되감기)");
+    for (const MirGuardRow& row : kMirGuards) {
+        table.check(row.id, row.pins, row.expected, attempt([&] { return observe_mir(row); }));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1201,6 +1301,8 @@ int main() {
     test_parsers();
     run_probes("editor_and_hits", kEditorFunctions);
     run_probes("syntax_helpers", kSyntaxFunctions);
+    test_ownership();
+    test_mir_guards();
     std::cout << (g_failures ? "FAILED\n" : "OK\n");
     return g_failures ? 1 : 0;
 }
