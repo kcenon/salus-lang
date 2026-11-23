@@ -2544,6 +2544,10 @@ static void emit_repl_text_bridges(std::ostream& ir, std::string_view sanitize) 
         {"salus_format_append", "void", "ptr %out, i32 %kind, ptr %slot, ptr %label, i64 %size"},
         {"salus_text_equal", "i32", "ptr %a, i64 %an, ptr %b, i64 %bn"},
         {"salus_read_line", "ptr", "", true},
+        {"salus_text_field", "ptr", "ptr %value, ptr %separator, i32 %index"},
+        {"salus_text_field_count", "i32", "ptr %value, ptr %separator"},
+        {"salus_text_byte_len", "i32", "ptr %value"},
+        {"salus_text_contains_only", "i32", "ptr %value, ptr %alphabet"},
     };
     for (const auto& bridge : bridges) ir << '@' << bridge.symbol << ".host = internal global ptr null\n";
     ir << "\ndefine void @salus_repl_set_text(";
@@ -2624,6 +2628,7 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     const bool write_text = std::exchange(runtime.write_text, false);
     runtime.text_retain = runtime.text_release = runtime.format_new = runtime.format_append = false;
     runtime.text_equal = runtime.read_line = false;
+    runtime.text_field = runtime.text_field_count = runtime.text_byte_len = runtime.text_contains_only = false;
     if (runtime.needs_runtime())
         throw std::runtime_error("native REPL module requires unsupported runtime operations");
 

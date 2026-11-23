@@ -3129,7 +3129,10 @@ fn run(boom: bool) -> i32 {
             ('fn f() { io::println(Phi::new("PRIVATE-NATIVE-SENTINEL")); }', 1, "[E_PHI]"),
             ('fn f() { io::println(f"{Phi::new(\"PRIVATE-NATIVE-SENTINEL\")}"); }', 1, "[E_PHI]"),
             ('fn f() { io::println(1.5); }', 2, "integer range values inside functions"),
-            ('fn f() { let count = text::byte_len("abc"); }', 2, "unsupported runtime operations"),
+            ('fn f() { text::field(Phi::new("PRIVATE-NATIVE-SENTINEL"), "|", 0); }', 1, "[E_PHI]"),
+            ('fn f() { text::field_count("ok", Phi::new("PRIVATE-NATIVE-SENTINEL")); }', 1, "[E_PHI]"),
+            ('fn f() { text::byte_len(Phi::new("PRIVATE-NATIVE-SENTINEL")); }', 1, "[E_PHI]"),
+            ('fn f() { text::contains_only("ok", Phi::new("PRIVATE-NATIVE-SENTINEL")); }', 1, "[E_PHI]"),
             ('fn f() { trace::audit("line"); }', 2, "unsupported runtime operations"),
             ('fn f() { log::info(true); }', 2, "unsupported runtime operations"),
         ):
@@ -3182,12 +3185,90 @@ fn main() {
                          (0, "EOF:한\0글:true\nEOF:tail:false\nEOF::false\n😀\0\n", ""))
 
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_text_field_patterns_run_the_published_example(self):
+        example = ROOT / "examples/string_patterns.sal"
+        binary = self.source.with_name("string-patterns")
+        built = invoke("build", "-o", binary, example)
+        self.assertEqual(built.returncode, 0, built)
+        expected = b"accepted\nretry\nhold\nunknown\nempty\nskipped\n"
+        for args, commands in (
+            ([BINARY, "run", "--engine", "ast", example], b""),
+            ([BINARY, "run", "--engine", "mir", example], b""),
+            ([binary], b""),
+            (self.repl_command("--engine", "native", example),
+             b"main()\nreads_exact_codes()\nhandles_empty_codes_and_other_records()\n"),
+        ):
+            run = subprocess.run(args, input=commands, capture_output=True, timeout=12)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, b""), args)
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_text_helpers_match_linked_dynamic_input_across_engines(self):
+        self.write('''module sample;
+import details as helpers;
+fn main() {
+    helpers::report(io::read_line());
+    helpers::report(io::read_line());
+    helpers::report(io::read_line());
+}
+''')
+        self.source.with_name("details.sal").write_text(r'''module details;
+export fn report(value: str) {
+    let segment = text::field(value, "💡", 1);
+    let count = text::field_count(value, "💡");
+    let size = text::byte_len(segment);
+    let allowed = text::contains_only(segment, "한\0");
+    let only_letters = text::contains_only(segment, "한");
+    io::println(f"{count}:{size}:{allowed}:{only_letters}:{segment}");
+    assert(text::field(value, "💡", -1) == "");
+    assert(text::field(value, "💡", 99) == "");
+    assert(text::field(value, "", 0) == value);
+    assert(text::field(value, "", 1) == "");
+    assert(text::field_count(value, "") == 1);
+    assert(text::contains_only("", ""));
+}
+''', encoding="utf-8")
+        binary = self.source.with_name("text-helpers")
+        built = invoke("build", "-o", binary, self.source)
+        self.assertEqual(built.returncode, 0, built)
+        contents = "α💡한\0💡💡\r\n💡".encode()
+        fixture = self.source.with_suffix(".input")
+        fixture.write_bytes(contents)
+        expected = "4:4:true:false:한\0\n2:0:true:true:\n1:0:true:true:\n".encode()
+        for args, stdin in (
+            ([BINARY, "run", "--engine", "ast", self.source], contents),
+            ([BINARY, "run", "--engine", "mir", self.source], contents),
+            ([binary], contents),
+            (self.repl_command("--engine", "native", "--input", fixture, self.source), b"main()\n"),
+        ):
+            run = subprocess.run(args, input=stdin, capture_output=True, timeout=12)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, b""), args)
+
+        direct = self.repl(
+            'text::field("left|right", "|", 1)\n'
+            ':type text::field_count("left|right", "|")\n'
+            'text::byte_len("한")\n'
+            'text::contains_only("한", "한글")\n',
+            "--engine", "native", self.source,
+        )
+        self.assertEqual((direct.returncode, direct.stdout), (0, ""), direct.stderr)
+        self.assertEqual(direct.stderr.count("[E_NAME]"), 4, direct.stderr)
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
     def test_repl_native_text_survives_producer_unload_and_input_survives_unwind(self):
         import select
 
         original = r'''module live;
 fn harvest(prefix: str, literal: bool) -> str {
-    if literal { "A-literal\0" } else { f"A[{prefix}|{io::read_line()}]" }
+    if literal {
+        "A-literal\0"
+    } else {
+        let value = f"A[{prefix}|{io::read_line()}]";
+        if prefix == "한\0글" {
+            text::field(f"discard⟪{value}⟪trailer", "⟪", 1)
+        } else {
+            value
+        }
+    }
 }
 fn run() {
     let literal = harvest("label", true);
@@ -3226,7 +3307,7 @@ fn failed(value: str) { let message = f"owned {value}"; assert(false); }
             self.write(version("B"))
             pause(":reload\n:continue\n")
             pause(":continue\n")
-            # The A caller holds B's literal and heap results while B unloads. Pass B's heap to C.
+            # The A caller holds B's literal and owned substring after B unloads. Pass the substring to C.
             self.write(version("C"))
             mode.write_text("unloadable")
             self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept\n")

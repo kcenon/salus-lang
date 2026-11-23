@@ -400,9 +400,11 @@ salus> adjust(2, true)
 salus> :quit
 ```
 
-모듈은 진입점 `main` 없이 열 수 있다. 호출 인수에는 `i32`, `bool`, `str` 리터럴을 쓰며 결과는 `i32`, `bool`, `str`, `unit` 중 하나다. `:type CALL`은 인수를 검사하고 결과의 타입만 표시한다. 콘솔에 표시하는 `str` 결과는 `<masked>`다. `unit` 결과와 세미콜론을 붙인 호출은 반환값을 표시하지 않는다. 함수 본문에서는 정수, 불리언, 정수 범위, 불변 문자열을 쓸 수 있다. 문자열은 지역 변수와 함수 사이에서 전달할 수 있으며, 문자열 비교와 지원하는 값의 보간 문자열(`f"…"`)을 쓸 수 있다. 명목 타입, 배열, 부동소수점, 태스크, REPL 바인딩과 일반 식 평가는 이 모드의 범위 밖이다.
+모듈은 진입점 `main` 없이 열 수 있다. 호출 인수에는 `i32`, `bool`, `str` 리터럴을 쓰며 결과는 `i32`, `bool`, `str`, `unit` 중 하나다. `:type CALL`은 인수를 검사하고 결과의 타입만 표시한다. 콘솔에 표시하는 `str` 결과는 `<masked>`다. `unit` 결과와 세미콜론을 붙인 호출은 반환값을 표시하지 않는다. 함수 본문에서는 정수, 불리언, 정수 범위, 불변 문자열을 쓸 수 있다. 문자열은 지역 변수와 함수 사이에서 전달할 수 있으며 비교와 보간 문자열(`f"…"`)을 지원한다. 명목 타입, 배열, 부동소수점, 태스크, REPL 바인딩과 일반 식 평가는 이 모드의 범위 밖이다.
 
-`io::println`은 `i32`, `bool` 또는 일반 `str` 값을 표준 출력에 쓰고 줄바꿈을 덧붙인다. UTF-8과 `\0`을 포함한 문자열 바이트는 그대로 쓴다. 보호 데이터에는 일반 Salus와 같은 출력 검사를 적용한다. `text::field` 등 문자열 내장 함수와 로그·감사 연산은 이 모드의 범위 밖이다. REPL의 안내와 진단은 표준 오류에 나온다.
+`text::field`, `text::field_count`, `text::byte_len`, `text::contains_only`는 로드한 모듈의 함수 본문에서 쓴다. 프롬프트에서 이 내장 함수를 직접 호출하면 `E_NAME`이 나온다. [문자열 패턴으로 응답 분류하기](#문자열-패턴으로-응답-분류하기)
+
+`io::println`은 `i32`, `bool` 또는 일반 `str` 값을 표준 출력에 쓰고 줄바꿈을 덧붙인다. UTF-8과 `\0`을 포함한 문자열 바이트는 그대로 쓴다. 보호 데이터에는 일반 Salus와 같은 출력 검사를 적용한다. 로그와 감사 연산은 이 모드의 범위 밖이다. REPL의 안내와 진단은 표준 오류에 나온다.
 
 `salus repl --engine native --input FILE MODULE.sal`은 `io::read_line()`에 별도 입력 파일을 준다. 입력 파일을 열 수 없으면 세션을 시작하지 않는다. `io::read_line()`은 직전 출력을 먼저 내보내고 UTF-8 한 줄을 읽으며, 있는 줄 끝은 그대로 반환한다. EOF에서는 빈 문자열을 반환한다. `--input`을 생략하면 처음부터 EOF다. `:type`과 `:reload`는 입력을 읽지 않는다. 실행이 중간에 취소되거나 패닉이 나도 이미 읽은 부분은 되감지 않는다. 잘못된 UTF-8 줄에서는 읽기 위치에 패닉을 보고하며, 이후 호출은 다음 줄에서 계속 읽을 수 있다.
 
@@ -803,7 +805,7 @@ compiler/prototype/build/salus run examples/string_patterns.sal
 compiler/prototype/build/salus test --engines=both examples/string_patterns.sal
 ```
 
-첫 실행은 `accepted`, `retry`, `hold`, `unknown`, `empty`, `skipped`를 한 줄씩 출력한다. 패턴은 이스케이프를 해석한 뒤 UTF-8 바이트를 비교한다. `"A"`와 `"\u{41}"`는 같은 패턴이고, `"ACK"`와 `"ack"`는 서로 다른 패턴이다. 한글, 빈 문자열, 문자열 안의 `\0`도 같은 규칙을 따른다.
+첫 실행은 `accepted`, `retry`, `hold`, `unknown`, `empty`, `skipped`를 한 줄씩 출력한다. 네이티브 REPL에서도 `salus repl --engine native examples/string_patterns.sal`로 열고 `main()`을 입력하면 같은 결과가 나온다. 패턴은 이스케이프를 해석한 뒤 UTF-8 바이트를 비교한다. `"A"`와 `"\u{41}"`는 같은 패턴이고, `"ACK"`와 `"ack"`는 서로 다른 패턴이다. 한글, 빈 문자열, 문자열 안의 `\0`도 같은 규칙을 따른다.
 
 등록한 코드 이외의 입력은 가드 없는 `_` 분기로 처리한다. 마지막 분기를 지우면 CLI와 VS Code가 `E_MATCH`를 표시한다. 이미 처리한 리터럴을 뒤의 독립된 분기에서 다시 쓰면 그 분기도 `E_MATCH`가 된다. `Phi`·`PatientId`에 리터럴 패턴으로 접근하면 `E_PHI`가 발생한다.
 

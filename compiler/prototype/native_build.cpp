@@ -285,7 +285,9 @@ NativeReplLibrary::NativeReplLibrary(const Module& module, void* context, Dispat
     const auto set_output = reinterpret_cast<SetOutput>(dlsym(candidate.get(), "salus_repl_set_output"));
     if (!set_output) throw std::runtime_error("native REPL module is missing its output entry point");
     using SetText = void (*)(decltype(&repl_text_literal), decltype(&salus_text_retain), decltype(&salus_text_release),
-                             decltype(&salus_format_new), decltype(&salus_format_append), decltype(&repl_text_equal), Read);
+                             decltype(&salus_format_new), decltype(&salus_format_append), decltype(&repl_text_equal), Read,
+                             decltype(&salus_text_field), decltype(&salus_text_field_count),
+                             decltype(&salus_text_byte_len), decltype(&salus_text_contains_only));
     const auto set_text = reinterpret_cast<SetText>(dlsym(candidate.get(), "salus_repl_set_text"));
     if (!set_text) throw std::runtime_error("native REPL module is missing its text runtime entry point");
     for (Index i = 0; i < module.functions.size(); ++i) {
@@ -298,7 +300,8 @@ NativeReplLibrary::NativeReplLibrary(const Module& module, void* context, Dispat
     set_dispatch(context, dispatch);
     set_output(write);
     set_text(repl_text_literal, salus_text_retain, salus_text_release, salus_format_new, salus_format_append,
-             repl_text_equal, read);
+             repl_text_equal, read, salus_text_field, salus_text_field_count, salus_text_byte_len,
+             salus_text_contains_only);
     handle_ = candidate.release();
 #else
     (void)module;
