@@ -920,7 +920,7 @@ private:
 
 // -- 터미널 프런트엔드 ----------------------------------------------------------
 
-constexpr std::string_view help_text =
+constexpr std::string_view help_commands =
     "commands:\n"
     "  c, continue   run until a breakpoint or the end of the program\n"
     "  s, step       step in: stop at the next statement of this task\n"
@@ -936,7 +936,9 @@ constexpr std::string_view help_text =
     "  reload        check and apply saved function bodies of the entry and its linked modules as one revision;\n"
     "                existing calls finish in their revision\n"
     "  bt            show the call stack of the stopped task\n"
-    "  locals        show the visible locals of the current frame\n"
+    "  locals        show the visible locals of the current frame\n";
+
+constexpr std::string_view help_footer =
     "  q, quit       stop the program and end the session\n"
     "  h, help       show this help\n"
     "program output stays on standard output; strings are shown as <masked>\n";
@@ -1248,7 +1250,10 @@ private:
             return true;
         }
         if (command != "h" && command != "help") return false;
-        ui_ << help_text << std::flush;
+        ui_ << help_commands;
+        if (interrupted_replay() && !ending_->resumed)
+            ui_ << "  resume        switch to live execution at the end of the interrupted recording\n";
+        ui_ << help_footer << std::flush;
         return true;
     }
 

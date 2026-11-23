@@ -11558,6 +11558,30 @@ async fn main() -> i32 {
         self.assertEqual((text.count(b"[end of recording]"), text.count(self.RESUMED)), (1, 1), text)
         self.assertLess(text.index(b"[end of recording]"), text.index(self.RESUMED))
 
+    def test_terminal_help_lists_resume_only_during_interrupted_replay_before_resuming(self):
+        state = self.key_state()
+        self.write(self.SOLO)
+        complete = self.source.with_name("complete.salrec")
+        stopped = self.source.with_name("stopped.salrec")
+        live = self.recorded("debug", "--record", complete, self.source, stdin=b"help\nc\n", state=state)
+        self.assertEqual((live.returncode, live.stdout), (0, b"6\n"), live.stderr)
+        full = self.recorded("replay", complete, "--debug", stdin=b"help\nc\n", state=state)
+        self.assertEqual((full.returncode, full.stdout), (0, b"6\n"), full.stderr)
+        for run in (live, full):
+            self.assertIn(b"commands:\n", run.stderr)
+            self.assertNotIn(b"\n  resume ", run.stderr)
+
+        saved = self.recorded("debug", "--record", stopped, self.source, stdin=b"b 10\nc\nc\nq\n", state=state)
+        self.assertEqual(saved.returncode, 0, saved.stderr)
+        replay = self.recorded("replay", stopped, "--debug", stdin=b"help\nc\nh\nresume\nhelp\nc\n", state=state)
+        self.assertEqual((replay.returncode, replay.stdout), (0, b"6\n"), replay.stderr)
+        self.assert_resumed_once(replay.stderr)
+        before, at_end, resumed = replay.stderr.split(b"commands:\n")[1:]
+        line = b"  resume        switch to live execution at the end of the interrupted recording\n"
+        self.assertIn(line, before)
+        self.assertIn(line, at_end)
+        self.assertNotIn(b"\n  resume ", resumed)
+
     @unittest.skipUnless(os.name == "posix", "editor descriptors are supported on macOS and Linux")
     def test_resume_after_end_continues_each_kind_of_end_like_the_uninterrupted_debug_session(self):
         state = self.key_state()
