@@ -91,6 +91,7 @@ void report_native_detail(std::ostream& out, const Diagnostic& d, std::string_vi
 
 constexpr std::string_view native_help =
     "EXPR             evaluate a checked expression (end with ; to discard the result)\n"
+    "let NAME = EXPR  keep an immutable binding (var declares a mutable binding)\n"
     ":type EXPR       show the type without evaluating the expression\n"
     ":reload          compile and load updated function bodies\n"
     ":break NAME      pause before nested calls to an entry or qualified function\n"
@@ -146,8 +147,27 @@ void add_pure_functions(PureFunctions& names, const detail::FunctionSet& functio
     for (const auto* fn : functions) names.emplace(fn->pos.file, fn->name);
 }
 
+struct NativeBindingFrame {
+    // Slot zero is reserved for the expression result and is empty between cells.
+    std::vector<mir::NativeReplValue> values{mir::NativeReplValue{}};
+
+    NativeBindingFrame() = default;
+    NativeBindingFrame(const NativeBindingFrame&) = delete;
+    NativeBindingFrame& operator=(const NativeBindingFrame&) = delete;
+    ~NativeBindingFrame() {
+        for (auto& value : values) salus_text_release(value.text);
+    }
+};
+
+struct NativePrompt {
+    detail::CellBindings bindings;
+    std::vector<std::string> names;
+    NativeBindingFrame frame;
+};
+
 struct ActiveNativeCell {
     const Function& expression;
+    const detail::CellBindings& prior_bindings;
     PureFunctions required_pure;
 };
 
@@ -236,25 +256,39 @@ struct NativeSession {
     }
 
     void submit(std::string_view text, bool type_only, std::ostream& output, NativeCallbacks& callbacks,
-                mir::NativeReplLibrary::Dispatch dispatch, mir::NativeReplLibrary::Write write,
+                NativePrompt& prompt, mir::NativeReplLibrary::Dispatch dispatch, mir::NativeReplLibrary::Write write,
                 mir::NativeReplLibrary::Read read, bool sanitize_native) const {
         auto statement = parse_repl_cell(text);
-        if (statement.kind != Statement::Kind::Tail && statement.kind != Statement::Kind::Expression)
-            throw Diagnostic{statement.pos, "E_TYPE", "expected a native expression"};
+        const bool declaration = statement.kind == Statement::Kind::Let;
         const bool show_result = statement.kind == Statement::Kind::Tail;
-        statement.kind = Statement::Kind::Tail;
+        if ((!declaration && !show_result && statement.kind != Statement::Kind::Expression) ||
+            (declaration && type_only))
+            throw Diagnostic{statement.pos, "E_TYPE", "expected a native expression or named binding"};
+        if (!declaration) statement.kind = Statement::Kind::Tail;
         Function cell{};
         cell.pos = cell.result.pos = statement.pos;
         cell.name = "<repl>";
+        for (const auto& name : prompt.names) cell.params.push_back({cell.pos, name, {}});
         cell.body.push_back(std::move(statement));
 
+        auto staged = prompt.bindings;
         detail::FunctionSet required_pure;
-        const auto analysis = detail::analyze_repl_cell(program, effects, cell, type_only ? nullptr : &required_pure);
+        const auto analysis = detail::analyze_repl_cell(program, effects, cell, staged,
+                                                       type_only ? nullptr : &required_pure);
         check_native_cell_support(analysis);
-        const auto& expression = cell.body.front().values.front();
-        mir::NativeReplValue result;
+        const auto& root = cell.body.front();
+        if (declaration) {
+            const auto& type = staged.types.locals.at(root.name);
+            if (type.kind != detail::Kind::Int32 && type.kind != detail::Kind::Bool && type.kind != detail::Kind::Text &&
+                (type.kind != detail::Kind::Number || type.quantity))
+                throw Diagnostic{cell.pos, "E_TYPE", "native prompt bindings require i32, bool, str or unitless f64"};
+        }
+        NativeBindingFrame returned;
+        const auto direct = declaration ? std::nullopt :
+            direct_call(root.values.front(), analysis, type_only, returned.values.front());
+        std::vector<std::string> staged_names;
         mir::Type result_type;
-        if (const auto direct = direct_call(expression, analysis, type_only, result)) {
+        if (direct) {
             result_type = *direct;
         } else {
             const auto code = mir::lower_repl_cell(cell, analysis);
@@ -266,23 +300,35 @@ struct NativeSession {
                 std::ostringstream ir;
                 mir::emit_repl_llvm(code, ir, sanitize_native, true);
             } else {
+                staged_names = prompt.names;
+                if (declaration) staged_names.push_back(root.name);
+                returned.values.resize(staged_names.size() + 1);
                 const mir::NativeReplLibrary compiled(code, &callbacks, dispatch, write, read, sanitize_native, true);
-                ActiveNativeCell active{cell, {}};
+                ActiveNativeCell active{cell, prompt.bindings, {}};
                 add_pure_functions(active.required_pure, required_pure);
                 callbacks.active = &active;
                 const auto clear_cell = [](NativeCallbacks* context) { context->active = nullptr; };
                 const std::unique_ptr<NativeCallbacks, decltype(clear_cell)> active_scope(&callbacks, clear_cell);
-                // The cell is not an entered program function. Its first program call starts at depth one.
-                compiled.call(0, 0, nullptr, &result);
+                // A cell starts at depth zero. Its first program call starts at one.
+                compiled.call(0, 0, prompt.frame.values.data() + 1, returned.values.data());
             }
         }
-        const OwnedText owned(result.text, salus_text_release);
+        const auto& result = returned.values.front();
         if (type_only) output << native_type(result_type) << '\n';
+        else if (declaration) output << root.name << " : " << detail::type_spelling(staged.types.locals.at(root.name)) << '\n';
         else if (show_result) {
             if (result_type == mir::Type::I32) output << result.scalar << '\n';
             else if (result_type == mir::Type::Bool) output << (result.scalar ? "true\n" : "false\n");
             else if (result_type == mir::Type::F64) output << format_number(result.number) << '\n';
             else if (result_type == mir::Type::Text) output << "<masked>\n";
+        }
+        if (!type_only && !direct) {
+            if (!output.flush()) throw NativeCallInterrupted{true};
+            salus_text_release(result.text);
+            returned.values.front() = {};
+            std::swap(prompt.bindings, staged);
+            prompt.names.swap(staged_names);
+            prompt.frame.values.swap(returned.values);
         }
     }
 };
@@ -323,6 +369,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
     return 2;
 #else
     NativeCallbacks callbacks{input, output, {}};
+    NativePrompt prompt;
     std::shared_ptr<const NativeSession> session;
     std::optional<std::pair<std::uint32_t, std::string>> breakpoint;
     std::vector<modules::File> files;
@@ -375,7 +422,9 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
             // Check the new call graph too. An older frame can still use its original transitive callees.
             detail::FunctionSet new_requirements;
             try {
-                (void)detail::analyze_repl_cell(declarations, effects, active->expression, &new_requirements);
+                auto checked_bindings = active->prior_bindings;
+                (void)detail::analyze_repl_cell(declarations, effects, active->expression,
+                                                checked_bindings, &new_requirements);
             } catch (const Diagnostic&) {
                 throw std::runtime_error("reload would change effects required by the active native cell");
             }
@@ -486,7 +535,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
             }
             try {
                 const auto generation = session;
-                generation->submit(type_only ? trim(text.substr(split)) : text, type_only, output, callbacks,
+                generation->submit(type_only ? trim(text.substr(split)) : text, type_only, output, callbacks, prompt,
                                    dispatch_native_call, write_native_output, read_native_input, sanitize_native);
             }
             catch (const mir::NativeReplPanic& panic) {

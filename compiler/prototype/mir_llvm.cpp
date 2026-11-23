@@ -517,6 +517,16 @@ const StructShape& structure_of(const Module& module, Type type) {
     return module.structures[type.shape];
 }
 
+int repl_value_field(Type type) {
+    if (type == Type::Text) return 1;
+    if (type == Type::F64) return 2;
+    return 0;
+}
+
+std::string repl_value_type(Type type) {
+    return type == Type::Bool ? "i32" : llvm_type(type);
+}
+
 class FunctionEmitter {
 public:
     FunctionEmitter(const Context& context, Index index, std::ostream& out)
@@ -546,6 +556,7 @@ public:
 
         out_ << "define internal " << llvm_type(fn_.result) << ' ' << function_symbol(index_)
              << "(i32 %depth";
+        if (exports_repl_bindings()) out_ << ", ptr %bindings_out";
         for (Index p = 0; p < fn_.parameters; ++p) {
             if (fn_.slots[p] == Type::Unit) {
                 invalid("unit parameter");
@@ -2064,6 +2075,30 @@ private:
         open_ = false;
     }
 
+    bool exports_repl_bindings() const {
+        return ctx_.repl && index_ == 0 && !ctx_.module.repl_binding_outputs.empty();
+    }
+
+    void export_repl_bindings() {
+        // The first output is reserved for the expression result. These writes happen only on
+        // successful return, before shared frame cleanup releases the value held by each slot.
+        for (Index i = 0; i < ctx_.module.repl_binding_outputs.size(); ++i) {
+            const auto slot = ctx_.module.repl_binding_outputs[i];
+            const auto type = slot_type(slot);
+            auto value = load(slot);
+            if (type == Type::Text) retain(value, type);
+            if (type == Type::Bool) {
+                auto encoded = temp();
+                line(encoded + " = zext i1 " + value + " to i32");
+                value = std::move(encoded);
+            }
+            const auto address = temp();
+            line(address + " = getelementptr %salus.repl.value, ptr %bindings_out, i64 " +
+                 std::to_string(i + 1) + ", i32 " + std::to_string(repl_value_field(type)));
+            line("store " + repl_value_type(type) + ' ' + value + ", ptr " + address);
+        }
+    }
+
     void ret(const Instruction& ins) {
         if (ins.args.size() != (fn_.result == Type::Unit ? 0u : 1u)) {
             invalid("return operand count does not match the function result");
@@ -2077,6 +2112,7 @@ private:
             if (owns_type(fn_.result)) clear(src);       // 호출자에게 이동된다.
             if (has_counted_slots_) line("store " + llvm_type(fn_.result) + ' ' + value + ", ptr %retval");
         }
+        if (exports_repl_bindings()) export_repl_bindings();
         hit("mir.return", ins.pos);
         if (has_counted_slots_) {
             exit_used_ = true;
@@ -2587,7 +2623,7 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
         if (fn.parameters > fn.slots.size()) invalid("function has more parameters than slots");
         const auto cell_value = [&](Type type) { return value_type(type) || (cell && type == Type::F64); };
         if ((fn.result != Type::Unit && !cell_value(fn.result)) ||
-            !std::all_of(fn.slots.begin(), fn.slots.begin() + fn.parameters, value_type))
+            !std::all_of(fn.slots.begin(), fn.slots.begin() + fn.parameters, cell_value))
             throw std::runtime_error("native REPL requires i32, bool or str parameters and i32, bool, str or unit results");
         if (!std::all_of(fn.slots.begin(), fn.slots.end(), [&](Type type) {
                 return cell_value(type) || type == Type::Unit || type == Type::Range;
@@ -2603,12 +2639,12 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
         body << "define void @salus_repl_call_" << index << "(i32 %depth, ptr %args, ptr %out)" << sanitize
              << " uwtable {\nentry:\n";
         std::string arguments = "i32 %depth";
+        if (cell && !module.repl_binding_outputs.empty()) arguments += ", ptr %out";
         for (Index p = 0; p < fn.parameters; ++p) {
             const Type type = fn.slots[p];
-            const bool text = type == Type::Text;
             body << "  %addr" << p << " = getelementptr %salus.repl.value, ptr %args, i64 " << p << ", i32 "
-                 << (text ? 1 : 0) << '\n'
-                 << "  %arg" << p << " = load " << (text ? "ptr" : "i32") << ", ptr %addr" << p << '\n';
+                 << repl_value_field(type) << '\n'
+                 << "  %arg" << p << " = load " << repl_value_type(type) << ", ptr %addr" << p << '\n';
             if (type == Type::Bool) {
                 body << "  %bool" << p << " = trunc i32 %arg" << p << " to i1\n";
                 arguments += ", i1 %bool" + std::to_string(p);
@@ -2617,9 +2653,8 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
         body << (fn.result == Type::Unit ? "  call " : "  %result = call ") << llvm_type(fn.result) << ' '
              << function_symbol(index) << '(' << arguments << ")\n";
         if (fn.result != Type::Unit) {
-            const bool text = fn.result == Type::Text;
             body << "  %field = getelementptr %salus.repl.value, ptr %out, i64 0, i32 "
-                 << (text ? 1 : fn.result == Type::F64 ? 2 : 0) << '\n';
+                 << repl_value_field(fn.result) << '\n';
             if (fn.result == Type::Bool)
                 body << "  %encoded = zext i1 %result to i32\n  store i32 %encoded, ptr %field\n";
             else body << "  store " << llvm_type(fn.result) << " %result, ptr %field\n";

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ownership.hpp"
 #include "syntax.hpp"
 #include "units.hpp"
 
@@ -10,6 +11,7 @@
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace salus::detail {
 
@@ -159,6 +161,16 @@ private:
     }
 };
 
+struct BindingType : Type {
+    explicit BindingType(Type type, bool writable = false) : Type(std::move(type)), is_mutable(writable) {}
+    bool is_mutable;
+};
+
+struct CellBindings {
+    Bindings<BindingType> types;
+    BindingMoves moves;
+};
+
 using Callers = std::unordered_map<const Function*, std::vector<const Function*>>;
 using FunctionSet = std::unordered_set<const Function*>;
 FunctionSet reaching_callers(const Callers& callers, const FunctionSet& seeds);
@@ -169,7 +181,7 @@ struct Effects {
 Analysis analyze(const Program& program, bool require_main = true, Callers* callers = nullptr, Effects* effects = nullptr);
 // Check a synchronous expression against already accepted module declarations and transitive effects.
 Analysis analyze_repl_cell(const Program& program, const Effects& effects, const Function& cell,
-                           FunctionSet* required_pure = nullptr);
+                           CellBindings& staged, FunctionSet* required_pure = nullptr);
 void collect_diagnostics(const Program& program, bool require_main, std::size_t limit,
                          std::vector<Diagnostic>& diagnostics);
 // 선언 전체를 모으는 단계에서 분석을 중단했으면 false다. 본문 오류는 각 본문에서 복구한다.

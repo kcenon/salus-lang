@@ -101,9 +101,10 @@ using FunctionIds = Types::FunctionIds;
 class Lowerer {
 public:
     Lowerer(const detail::Analysis& analysis, const FunctionIds& ids, Types& types, Function& fn,
-            bool cancellable, bool debug, const Expr* repl_root = nullptr)
+            bool cancellable, bool debug, const Statement* repl_root = nullptr,
+            std::vector<Index>* repl_binding_outputs = nullptr)
         : analysis_(analysis), ids_(ids), types_(types), fn_(fn), cancellable_(cancellable), debug_(debug),
-          repl_root_(repl_root) {}
+          repl_root_(repl_root), repl_binding_outputs_(repl_binding_outputs) {}
 
     // 본문에서 아직 대상을 모르는 취소 분기를 모아 함수의 정리 경로에 연결한다. 소유 값과 반환 예정 값도 이 경로에서 정리한다.
     void body(const salus::Function& decl) {
@@ -487,6 +488,7 @@ private:
             case Statement::Kind::Let: {
                 append(Op::Bind, st.pos, local, {v});
                 scope.locals.emplace(st.name, local);
+                if (&st == repl_root_) repl_binding_outputs_->push_back(local);
                 bind(st.name, local, analysis_.locals.at(&st));
                 break;
             }
@@ -989,7 +991,8 @@ private:
         if (op == Op::MakeRange) i.integer = is_inclusive_range(e.text);
         if (op == Op::Call) {
             i.target = ids_.at(meta.callee);
-            i.direct_repl_call = &e == repl_root_;
+            i.direct_repl_call = repl_root_ && repl_root_->kind == Statement::Kind::Tail &&
+                                 &e == &repl_root_->values.front();
         }
         if (op == Op::Field || op == Op::TakeField) i.target = meta.field_index;
         if (op == Op::Guard) i.text = "assert";
@@ -1029,7 +1032,8 @@ private:
     std::vector<Index> escape_;         // 함수를 떠나는 취소 검사다.
     std::vector<Index>* handler_ = &escape_; // 가장 안쪽 둘러싼 스코프의 검사다.
     bool debug_;              // 디버그 세션을 위한 지점과 바인딩을 생성한다.
-    const Expr* repl_root_;
+    const Statement* repl_root_;
+    std::vector<Index>* repl_binding_outputs_;
     Index visible_ = none;    // 가장 안쪽의 보이는 바인딩이다(디버그 낮추기 전용).
 };
 
@@ -1097,8 +1101,10 @@ Module lower_repl_cell(const salus::Function& cell, const detail::Analysis& anal
         for (Index i = 0; i < fn.parameters; ++i)
             fn.slots.push_back(types.lower(signature.params[i], decl->params[i].type.pos));
         // Imported function bodies stay in the running generation. A cell needs only their signatures.
-        if (decl == &cell)
-            Lowerer(analysis, ids, types, fn, false, false, &cell.body.front().values.front()).body(cell);
+        if (decl == &cell) {
+            for (Index i = 0; i < fn.parameters; ++i) module.repl_binding_outputs.push_back(i);
+            Lowerer(analysis, ids, types, fn, false, false, &cell.body.front(), &module.repl_binding_outputs).body(cell);
+        }
         module.functions.push_back(std::move(fn));
     }
     for (const auto& [expr, info] : analysis.exprs)

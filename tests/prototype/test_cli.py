@@ -2708,7 +2708,7 @@ esac
             console("quotient(2,0)\nsum(3,true)\n", "13")
             console("sum(2147483647,true)\nsum(3,false)\n", "3")
             console("checked(-1)\nrecurse(0)\nnegate(true)\n", "false")
-            console("sum(true,false)\nsum(2 + true,true)\nlet n = sum(2,true);\nmissing()\nnegate(false)\n", "true")
+            console("sum(true,false)\nsum(2 + true,true)\nlet _ = sum(2,true);\nmissing()\nnegate(false)\n", "true")
             console(":reload\nsum(2,true)\n", "12")
             for bad in (
                 original.replace("n + 10", "n + ;"),
@@ -3296,6 +3296,109 @@ fn effect() -> bool { io::println(io::read_line()); true }
             failure = self.native_repl_diagnostic(child, "1 / 0\n", b"division by zero")
             self.assertIn(b"cell:1:3: [E_RUNTIME]", failure)
             console("1 + 2\n", "3")
+            out, err = child.communicate(timeout=10)
+        self.assertEqual((child.returncode, out, err), (0, b"", b""))
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_prompt_bindings_match_ast_for_supported_values_and_scopes(self):
+        self.write("module bindings; fn add(n: i32) -> i32 { n + 10 }")
+        commands = r'''var number: i32 = 2;
+let message = f"한\0{number}";
+let enabled = true;
+var ratio = 1.5;
+number += 3;
+number *= 2;
+ratio /= 2;
+number
+message
+enabled
+ratio
+:type { number += 7; number }
+number
+{ var number: i32 = 40; number += 2; number }
+number
+let number = 8;
+message = "private replacement";
+text::byte_len(message)
+add(number)
+'''
+        ast = self.repl(commands, self.source)
+        native = self.repl(commands, "--engine", "native", self.source)
+        expected = ("number : i32\nmessage : str\nenabled : bool\nratio : f64\n"
+                    "10\n<masked>\ntrue\n0.75\ni32\n10\n42\n10\n5\n20\n")
+        self.assertEqual((native.returncode, native.stdout, native.stderr), (0, expected, ast.stderr))
+        self.assertEqual((ast.returncode, ast.stdout), (0, expected))
+        self.assertIn("[E_NAME]", native.stderr)
+        self.assertIn("[E_TYPE]", native.stderr)
+        self.assertNotIn("private replacement", native.stderr)
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_prompt_binding_panics_keep_state_and_preserve_io(self):
+        import select
+
+        self.write("module bindings; fn loaded() -> i32 { 1 }")
+        fixture = self.source.with_suffix(".input")
+        fixture.write_bytes(b"first\nsecond\n")
+        with self.live_native_repl(self.source, fixture) as (child, console, mode, log):
+            console("var count: i32 = 2;\n", "count : i32")
+            console('var text = "old";\n', "text : str")
+            baseline = log.read_text().splitlines()
+            mode.write_text("cell-fail")
+            console(":type { count += 100; text = io::read_line(); count }\n", "i32")
+            self.assertEqual(log.read_text().splitlines(), baseline)
+            failure = self.native_repl_diagnostic(child, 'text = "compiler secret";\n',
+                                                 b"cannot compile or load the native cell")
+            self.assertNotIn(b"PRIVATE-DRIVER-CANARY", failure)
+            mode.unlink()
+
+            # The draft assigns both existing slots and would declare another. Its I/O stays observable.
+            error = self.native_repl_diagnostic(
+                child, "let unpublished = { count += 5; text = io::read_line(); "
+                "io::println(text::byte_len(text)); assert(count < 0); text };\n", b"[E_RUNTIME]")
+            self.assertIn(b"assertion failed", error)
+            self.assertTrue(select.select([child.stdout], [], [], 10)[0])
+            self.assertEqual(child.stdout.readline(), b"6\n")
+            self.native_repl_diagnostic(child, "unpublished\n", b"[E_NAME]")
+            console("count\n", "2")
+            console('text == "old"\n', "true")
+            console('text = io::read_line();\ntext == "second\\n"\n', "true")
+            # A successful write and a new declaration in one cell publish together.
+            console("let committed = { count += 4; text };\n", "committed : str")
+            console("count\n", "6")
+            console("committed == text\n", "true")
+            out, err = child.communicate(timeout=10)
+        self.assertEqual((child.returncode, out, err), (0, b"", b""))
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_prompt_bindings_commit_after_resume_and_survive_generation_unload(self):
+        original = r'''module bindings;
+fn step(n: i32) -> i32 { n + 1 }
+fn stamp(n: i32) -> str { f"generation-one:{n}\0" }
+'''
+        self.write(original)
+        with self.live_native_repl(self.source) as (child, console, _, _):
+            console("var count: i32 = 2;\n", "count : i32")
+            console("var text = stamp(count);\n", "text : str")
+            pending = 'let new_value = { count += 3; text = stamp(count); step(count) };\n'
+            self.native_pause(child, ":break step\n" + pending, "bindings::step", 1)
+            self.write(original.replace("n + 1", "n + ;"))
+            self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
+            second = original.replace("n + 1", "n + 100").replace("generation-one", "generation-two")
+            self.write(second)
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+            self.native_repl_diagnostic(child, ":cancel\n", b"Native call cancelled.")
+            self.native_repl_diagnostic(child, "new_value\n", b"[E_NAME]")
+            console("count\n", "2")
+            console('text == "generation-one:2\\0"\n', "true")
+            console("step(count)\n", "102")
+
+            self.native_pause(child, pending, "bindings::step", 1)
+            self.write(second.replace("n + 100", "n + 1000").replace("generation-two", "generation-three"))
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+            console(":continue\n", "new_value : i32")
+            console("new_value\n", "1005")
+            console("count\n", "5")
+            console('text == "generation-two:5\\0"\n', "true")
             out, err = child.communicate(timeout=10)
         self.assertEqual((child.returncode, out, err), (0, b"", b""))
 

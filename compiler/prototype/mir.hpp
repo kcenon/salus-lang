@@ -228,6 +228,8 @@ struct Module {
     // Position::file 번호별 진단 경로다. 네이티브 코드가 가져온 모듈의 실행 오류를 원래 파일로 보고할 때 쓴다.
     // 비어 있으면 emit_llvm·build_native에 넘긴 경로 하나를 모든 위치에 쓴다.
     std::vector<std::string> sources;
+    // Slots exported by a native REPL cell on successful return, in prompt binding order.
+    std::vector<Index> repl_binding_outputs{};
 
     bool owns(Type type) const {
         while (type.kind == Type::Array) type = arrays.at(type.shape).element;

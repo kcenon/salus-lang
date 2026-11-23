@@ -503,11 +503,6 @@ bool is_integer_literal_tree(const Expr& e) {
 
 enum class ModuleCheck { Program, Library, Editor };
 
-struct BindingType : Type {
-    explicit BindingType(Type type, bool writable = false) : Type(std::move(type)), is_mutable(writable) {}
-    bool is_mutable;
-};
-
 class Checker {
 public:
     Checker(const Program& program, Analysis& analysis) : program_(program), analysis_(analysis) {}
@@ -4462,14 +4457,16 @@ detail::Analysis detail::analyze(const Program& program, bool require_main, Call
 }
 
 detail::Analysis detail::analyze_repl_cell(const Program& program, const Effects& effects, const Function& cell,
-                                          FunctionSet* required_pure) {
+                                          CellBindings& staged, FunctionSet* required_pure) {
     Analysis analysis;
     Checker checker(program, analysis);
     checker.collect_declarations();
     auto& signature = analysis.signatures.emplace(&cell, Signature{{}, void_type()}).first->second;
-    Bindings<BindingType> scope;
-    signature.result = checker.check_cell(cell.body.front(), scope, cell, &effects);
-    check_cell_moves(cell.body.front(), {}, [&](const Expr& expr) { return checker.move_facts(expr); });
+    for (const auto& param : cell.params) signature.params.push_back(staged.types.locals.at(param.name));
+    const auto& statement = cell.body.front();
+    const Type result = checker.check_cell(statement, staged.types, cell, &effects);
+    if (statement.kind != Statement::Kind::Let) signature.result = result;
+    staged.moves = check_cell_moves(statement, staged.moves, [&](const Expr& expr) { return checker.move_facts(expr); });
     if (required_pure) *required_pure = reaching_callers(effects.callees, checker.restricted_targets());
     return analysis;
 }
