@@ -106,12 +106,10 @@ constexpr std::string_view native_pause_help =
     ":help      show paused commands\n"
     ":quit      unwind the invocation and leave the REPL (EOF also quits)\n";
 
-const char* native_type(mir::Type type) {
-    if (type == mir::Type::I32) return "i32";
-    if (type == mir::Type::Bool) return "bool";
-    if (type == mir::Type::Text) return "str";
-    if (type == mir::Type::F64) return "f64";
-    return "unit";
+void print_native_number(std::ostream& output, double number, std::string_view unit) {
+    output << format_number(number);
+    if (!unit.empty()) output << ' ' << unit;
+    output.put('\n');
 }
 
 void check_native_cell_support(const detail::Analysis& analysis) {
@@ -123,14 +121,14 @@ void check_native_cell_support(const detail::Analysis& analysis) {
         const auto kind = info.type.kind;
         const bool protected_value = kind == Kind::Phi || kind == Kind::PatientId;
         const bool supported_type = kind == Kind::Void || kind == Kind::Never || kind == Kind::Int32 ||
-            kind == Kind::Bool || kind == Kind::Text || kind == Kind::Range ||
-            (kind == Kind::Number && !info.type.quantity);
+            kind == Kind::Bool || kind == Kind::Text || kind == Kind::Range || kind == Kind::Number;
         // Modules have already passed native checks. Only effects introduced by the cell need checking.
         const auto builtin = info.builtin;
         const bool supported_call = builtin == Builtin::None || builtin == Builtin::Println ||
             builtin == Builtin::Assert || builtin == Builtin::ReadLine ||
             builtin == Builtin::TextField || builtin == Builtin::TextFieldCount ||
-            builtin == Builtin::TextByteLen || builtin == Builtin::TextContainsOnly;
+            builtin == Builtin::TextByteLen || builtin == Builtin::TextContainsOnly ||
+            builtin == Builtin::FromAbsolute;
         if ((!supported_type || !supported_call) &&
             (!unsupported || std::pair{expr->pos.line, expr->pos.column} <
                              std::pair{unsupported->pos.line, unsupported->pos.column})) {
@@ -280,8 +278,8 @@ struct NativeSession {
         if (declaration) {
             const auto& type = staged.types.locals.at(root.name);
             if (type.kind != detail::Kind::Int32 && type.kind != detail::Kind::Bool && type.kind != detail::Kind::Text &&
-                (type.kind != detail::Kind::Number || type.quantity))
-                throw Diagnostic{cell.pos, "E_TYPE", "native prompt bindings require i32, bool, str or unitless f64"};
+                type.kind != detail::Kind::Number)
+                throw Diagnostic{cell.pos, "E_TYPE", "native prompt bindings require i32, bool, str or f64"};
         }
         NativeBindingFrame returned;
         const auto direct = declaration ? std::nullopt :
@@ -314,12 +312,15 @@ struct NativeSession {
             }
         }
         const auto& result = returned.values.front();
-        if (type_only) output << native_type(result_type) << '\n';
+        const auto& result_detail = analysis.signatures.at(&cell).result;
+        if (type_only) output << (result_type == mir::Type::Unit ? "unit" : detail::type_spelling(result_detail)) << '\n';
         else if (declaration) output << root.name << " : " << detail::type_spelling(staged.types.locals.at(root.name)) << '\n';
         else if (show_result) {
             if (result_type == mir::Type::I32) output << result.scalar << '\n';
             else if (result_type == mir::Type::Bool) output << (result.scalar ? "true\n" : "false\n");
-            else if (result_type == mir::Type::F64) output << format_number(result.number) << '\n';
+            else if (result_type == mir::Type::F64)
+                print_native_number(output, result.number,
+                                    result_detail.unit.symbols.empty() ? std::string{} : unit_text(result_detail.unit));
             else if (result_type == mir::Type::Text) output << "<masked>\n";
         }
         if (!type_only && !direct) {
@@ -351,7 +352,9 @@ extern "C" void write_native_output(void* context, std::int32_t kind, std::int32
     auto& out = static_cast<NativeCallbacks*>(context)->output;
     switch (static_cast<mir::NativeReplOutput>(kind)) {
     case mir::NativeReplOutput::I32: out << std::to_string(value) << '\n'; break;
-    case mir::NativeReplOutput::F64: out << format_number(number) << '\n'; break;
+    case mir::NativeReplOutput::F64:
+        print_native_number(out, number, size ? std::string_view(data, size) : std::string_view{});
+        break;
     case mir::NativeReplOutput::Bool: out << (value ? "true\n" : "false\n"); break;
     case mir::NativeReplOutput::Text:
         if (size) out.write(data, static_cast<std::streamsize>(size));

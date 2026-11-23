@@ -3132,7 +3132,8 @@ fn run(boom: bool) -> i32 {
         for source, status, message in (
             ('fn f() { io::println(Phi::new("PRIVATE-NATIVE-SENTINEL")); }', 1, "[E_PHI]"),
             ('fn f() { io::println(f"{Phi::new(\"PRIVATE-NATIVE-SENTINEL\")}"); }', 1, "[E_PHI]"),
-            ('fn f() { io::println(1.5); }', 2, "integer range values inside functions"),
+            ('fn f() { let point = Point3::<Lps>::new(0[mm], 0[mm], 0[mm]); }', 2,
+             "integer range values inside functions"),
             ('fn f() { text::field(Phi::new("PRIVATE-NATIVE-SENTINEL"), "|", 0); }', 1, "[E_PHI]"),
             ('fn f() { text::field_count("ok", Phi::new("PRIVATE-NATIVE-SENTINEL")); }', 1, "[E_PHI]"),
             ('fn f() { text::byte_len(Phi::new("PRIVATE-NATIVE-SENTINEL")); }', 1, "[E_PHI]"),
@@ -3275,7 +3276,7 @@ fn effect() -> bool { io::println(io::read_line()); true }
             self.native_repl_diagnostic(child, 'text::byte_len(Phi::new("PRIVATE-CELL"))\n', b"[E_PHI]")
             self.native_repl_diagnostic(child, 'Phi::new("PRIVATE-CELL")\n', b"[E_PHI]")
             self.native_repl_diagnostic(child, 'log::info("PRIVATE-CELL")\n', b"[E_TYPE]")
-            self.native_repl_diagnostic(child, "1[mg] + 2[mg]\n", b"[E_TYPE]")
+            self.native_repl_diagnostic(child, "1[mg] + 2[s]\n", b"[E_UNIT]")
             self.assertEqual(len(log.read_text().splitlines()), 1)
 
             error = self.native_repl_diagnostic(child, 'text::byte_len("PRIVATE-CELL")\n',
@@ -3401,6 +3402,126 @@ fn stamp(n: i32) -> str { f"generation-one:{n}\0" }
             console('text == "generation-two:5\\0"\n', "true")
             out, err = child.communicate(timeout=10)
         self.assertEqual((child.returncode, out, err), (0, b"", b""))
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_quantities_run_the_published_temperature_example(self):
+        example = ROOT / "examples/temperature.sal"
+        binary = self.source.with_name("temperature")
+        built = invoke("build", "-o", binary, example)
+        self.assertEqual(built.returncode, 0, built)
+        expected = b"25 Cel\n77 [degF]\n5 K\n0 Cel\n"
+        for args, stdin in (
+            ([BINARY, "run", "--engine", "ast", example], b""),
+            ([BINARY, "run", "--engine", "mir", example], b""),
+            ([binary], b""),
+            (self.repl_command("--engine", "native", example),
+             b"main()\nmoving_a_point_recovers_the_signed_interval()\n"),
+        ):
+            run = subprocess.run(args, input=stdin, capture_output=True, timeout=12)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, b""), args)
+        for engine in ("ast", "both"):
+            cases = self.suite("--engines=" + engine, target=example)["cases"]
+            self.assertEqual([(case["name"], case["status"]) for case in cases],
+                             [("moving_a_point_recovers_the_signed_interval", "passed")])
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_quantities_match_ast_for_scaled_and_dimensionless_values(self):
+        self.write("""module measurements;
+fn grams(mass: f64[mg]) -> f64[g] { mass as f64[g] }
+fn double_mass(mass: f64[mg]) -> f64[mg] { mass * 2 }
+fn fraction(percentage: f64[%]) -> f64[1] { percentage as f64[1] }
+fn either(scale: f64, value: f64[mg], enabled: bool) -> f64[mg] {
+    if enabled { scale * value } else { value }
+}
+""")
+        commands = '''var dose: f64[mg] = 500[mg];
+dose += 250[mg];
+dose
+:type grams(double_mass(dose))
+grams(double_mass(dose))
+dose += 1[g];
+dose = 2[s];
+dose
+let share = fraction(25[%]);
+:type share
+share
+io::println(share)
+let ratio = 2[mg] / 4[mg];
+:type ratio
+ratio
+ratio as f64[%]
+var plain = 0.25;
+:type plain
+plain = share;
+plain
+either(plain, dose, true)
+f"{dose} / {ratio} / {ratio as f64[%]}" == "750 mg / 0.5 / 50 %"
+20[Cel] + 20[Cel]
+Cel::from_absolute(273.15[K])
+'''
+        ast = self.repl(commands, self.source)
+        native = self.repl(commands, "--engine", "native", self.source)
+        expected = ("dose : f64[mg]\n750 mg\nf64[g]\n1.5 g\n750 mg\nshare : f64[1]\n"
+                    "f64[1]\n0.25\n0.25\nratio : f64[1]\nf64[1]\n0.5\n50 %\nplain : f64\n"
+                    "f64\n0.25\n187.5 mg\ntrue\n0 Cel\n")
+        self.assertEqual((ast.returncode, ast.stdout), (0, expected), ast.stderr)
+        self.assertEqual(ast.stderr.count("[E_UNIT]"), 4, ast.stderr)
+        self.assertEqual((native.returncode, native.stdout, native.stderr), (0, expected, ast.stderr))
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_quantities_keep_typed_values_across_linked_hot_reload(self):
+        entry = """module temperatures;
+import facade as adjustments;
+fn caller(point: f64[Cel], enabled: bool, size: i32, label: str, delta: f64[K]) -> f64[Cel] {
+    let prior = point + 1[K];
+    let moved = adjustments::heat(prior, enabled, size, label, delta);
+    moved + (prior - point)
+}
+"""
+        original = """module worker;
+export fn shift(point: f64[Cel], enabled: bool, size: i32, label: str, delta: f64[K]) -> f64[Cel] {
+    if enabled && text::byte_len(label) == size { point + delta + 1[K] } else { point }
+}
+"""
+        self.write(entry)
+        worker = self.source.with_name("worker.sal")
+        worker.write_text(original)
+        self.source.with_name("facade.sal").write_text("module facade; export import worker.{shift as heat};")
+        with self.live_native_repl(self.source) as (child, console, _, log):
+            console("var room = 20[Cel];\n", "room : f64[Cel]")
+            console('let label = "한";\n', "label : str")
+            call = "caller(room, true, 3, label, 5[K])"
+            before = log.read_text()
+            console(":type " + call + "\n", "f64[Cel]")
+            self.assertEqual(log.read_text(), before)
+            pending = "let snapshot = { room += 1[K]; " + call + " };\n"
+            self.native_pause(child, ":break adjustments::heat\n" + pending, "worker::shift", 2)
+            # A different quantity still occupies the same double ABI slot. It is an incompatible interface.
+            worker.write_text(original.replace("-> f64[Cel]", "-> f64[[degF]]"))
+            rejected = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
+            self.assertIn(b"module interface changed", rejected)
+            worker.write_text(original.replace("delta: f64[K]", "delta: f64[1]"))
+            rejected = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
+            self.assertIn(b"module interface changed", rejected)
+            worker.write_text(original.replace("+ 1[K]", "+ 10[K]"))
+            self.write(entry.replace("+ 1[K]", "+ 100[K]"))
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+            console(":continue\n", "snapshot : f64[Cel]")
+            console("snapshot\n", "38 Cel")
+            console("room\n", "21 Cel")
+
+            error = self.native_repl_diagnostic(
+                child, "var discarded = { room += 5[K]; 2[K] / 0 };\n", b"division by zero")
+            self.assertIn(b"[E_RUNTIME]", error)
+            console("room\n", "21 Cel")
+            self.native_repl_diagnostic(child, "discarded\n", b"[E_NAME]")
+            self.native_pause(child, pending.replace("snapshot", "cancelled"), "worker::shift", 2)
+            self.native_repl_diagnostic(child, ":cancel\n", b"Native call cancelled.")
+            console("room\n", "21 Cel")
+            console(":clear\n" + call + "\n", "236 Cel")
+            out, err = child.communicate(timeout=10)
+        self.assertEqual((child.returncode, out), (0, b""), err)
+        self.assertIn(b"Native breakpoint cleared.", err)
 
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
     def test_repl_native_cell_calls_use_latest_revision_without_a_cell_frame(self):
@@ -3568,7 +3689,8 @@ fn failed(value: str) { let message = f"owned {value}"; assert(false); }
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
     def test_repl_native_rejects_unsupported_module_interfaces_and_options(self):
         for source, message in (
-            ("module sample; fn bad(x: f64) -> f64 { x }", "requires i32, bool or str parameters"),
+            ("module sample; fn bad(x: Point3<Lps>) -> Point3<Lps> { x }",
+             "requires i32, f64, bool or str parameters"),
             ("module sample; struct Data { value: i32; } fn f() -> i32 { 1 }", "does not support nominal types"),
             ("module sample; async fn f() -> i32 { 1 }", "only synchronous scalar modules"),
         ):

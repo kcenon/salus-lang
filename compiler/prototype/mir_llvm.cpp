@@ -1739,10 +1739,10 @@ private:
                 line(value + " = zext i1 " + values[k] + " to i32");
             }
             const std::string slot = temp();
-            const bool text = callee.slots[k] == Type::Text;
+            const Type type = callee.slots[k];
             line(slot + " = getelementptr %salus.repl.value, ptr %repl.args, i64 " + std::to_string(k) +
-                 (text ? ", i32 1" : ", i32 0"));
-            line(std::string(text ? "store ptr " : "store i32 ") + value + ", ptr " + slot);
+                 ", i32 " + std::to_string(repl_value_field(type)));
+            line("store " + repl_value_type(type) + ' ' + value + ", ptr " + slot);
         }
         const std::string dispatch = temp(), context = temp();
         line(dispatch + " = load ptr, ptr @salus_repl_dispatch");
@@ -1752,9 +1752,9 @@ private:
             (values.empty() ? "null" : "%repl.args") + ", i64 " + std::to_string(values.size()) + ", ptr %repl.result");
         if (callee.result == Type::Unit) return;
         const std::string field = temp(), result = temp();
-        const bool text = callee.result == Type::Text;
-        line(field + " = getelementptr %salus.repl.value, ptr %repl.result, i64 0, i32 " + (text ? "1" : "0"));
-        line(result + (text ? " = load ptr, ptr " : " = load i32, ptr ") + field);
+        line(field + " = getelementptr %salus.repl.value, ptr %repl.result, i64 0, i32 " +
+             std::to_string(repl_value_field(callee.result)));
+        line(result + " = load " + repl_value_type(callee.result) + ", ptr " + field);
         if (callee.result == Type::Bool) {
             const std::string decoded = temp();
             line(decoded + " = trunc i32 " + result + " to i1");
@@ -1792,8 +1792,8 @@ private:
             } else {
                 ctx_.runtime.write_quantity = true;
                 const std::string unit = ctx_.pool.bytes(ins.text);
-                line("call void @salus_write_quantity(double " + value + ", ptr " + unit + ", i64 " +
-                     std::to_string(ins.text.size()) + ")");
+                print_call("@salus_write_quantity", "double " + value + ", ptr " + unit + ", i64 " +
+                           std::to_string(ins.text.size()));
             }
             return;
         }
@@ -2616,24 +2616,25 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     const Context context{module, entry, false, true, true, pool, runtime, ahead,
                           sanitize_native ? " sanitize_address uwtable" : " uwtable", true};
     std::ostringstream body;
-    const auto value_type = [](Type type) { return type == Type::I32 || type == Type::Bool || type == Type::Text; };
+    const auto value_type = [](Type type) {
+        return type == Type::I32 || type == Type::Bool || type == Type::Text || type == Type::F64;
+    };
     const Index count = cell ? 1 : module.functions.size();
     for (Index index = 0; index < count; ++index) {
         const auto& fn = module.functions[index];
         if (fn.parameters > fn.slots.size()) invalid("function has more parameters than slots");
-        const auto cell_value = [&](Type type) { return value_type(type) || (cell && type == Type::F64); };
-        if ((fn.result != Type::Unit && !cell_value(fn.result)) ||
-            !std::all_of(fn.slots.begin(), fn.slots.begin() + fn.parameters, cell_value))
-            throw std::runtime_error("native REPL requires i32, bool or str parameters and i32, bool, str or unit results");
+        if ((fn.result != Type::Unit && !value_type(fn.result)) ||
+            !std::all_of(fn.slots.begin(), fn.slots.begin() + fn.parameters, value_type))
+            throw std::runtime_error("native REPL requires i32, f64, bool or str parameters and i32, f64, bool, str or unit results");
         if (!std::all_of(fn.slots.begin(), fn.slots.end(), [&](Type type) {
-                return cell_value(type) || type == Type::Unit || type == Type::Range;
-            })) throw std::runtime_error("native REPL supports only i32, bool, str and integer range values inside functions");
+                return value_type(type) || type == Type::Unit || type == Type::Range;
+            })) throw std::runtime_error("native REPL supports only i32, f64, bool, str and integer range values inside functions");
         for (const auto& ins : fn.code) {
             if (ins.op != Op::Print) continue;
             if (!ins.println)
                 throw std::runtime_error("native REPL module requires unsupported runtime operations");
-            if (!cell_value(fn.slots.at(ins.args.at(0))))
-                throw std::runtime_error("native REPL println requires i32, bool or str");
+            if (!value_type(fn.slots.at(ins.args.at(0))))
+                throw std::runtime_error("native REPL println requires i32, f64, bool or str");
         }
         FunctionEmitter(context, index, body).emit();
         body << "define void @salus_repl_call_" << index << "(i32 %depth, ptr %args, ptr %out)" << sanitize
@@ -2664,6 +2665,7 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     const bool needs_panic = std::exchange(runtime.fail, false);
     const bool write_i32 = std::exchange(runtime.write_i32, false);
     const bool write_f64 = std::exchange(runtime.write_f64, false);
+    const bool write_quantity = std::exchange(runtime.write_quantity, false);
     const bool write_bool = std::exchange(runtime.write_bool, false);
     const bool write_text = std::exchange(runtime.write_text, false);
     runtime.text_retain = runtime.text_release = runtime.format_new = runtime.format_append = false;
@@ -2710,6 +2712,9 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     };
     if (write_i32) writer("i32(i32 %value)", NativeReplOutput::I32, "i32 %value, ptr null, i64 0, double 0.0");
     if (write_f64) writer("f64(double %value)", NativeReplOutput::F64, "i32 0, ptr null, i64 0, double %value");
+    if (write_quantity)
+        writer("quantity(double %value, ptr %unit, i64 %size)", NativeReplOutput::F64,
+               "i32 0, ptr %unit, i64 %size, double %value");
     if (write_bool) writer("bool(i32 %value)", NativeReplOutput::Bool, "i32 %value, ptr null, i64 0, double 0.0");
     if (write_text) writer("text(ptr %data, i64 %size)", NativeReplOutput::Text, "i32 0, ptr %data, i64 %size, double 0.0");
     emit_repl_text_bridges(ir, sanitize);
