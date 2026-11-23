@@ -1,0 +1,45 @@
+# Salus의 C·C++ 의존성
+
+Salus 시제품의 컴파일러와 실행기는 C++20으로 구현되어 있다. 소스에서 빌드하려면 C++20 컴파일러와 표준 라이브러리, C99 컴파일러, GNU Make 3.81 이상, 정적 아카이브 도구 `ar`가 필요하다. 빌드된 `salus`로 검사·서식 지정·AST·MIR 실행을 할 때는 C·C++ 컴파일러를 호출하지 않는다. Salus를 네이티브 코드로 빌드하거나 네이티브 REPL을 시작할 때는 Clang 드라이버가 필요하다. [시제품 빌드 정의](../compiler/prototype/Makefile) · [네이티브 빌드 구현](../compiler/prototype/native_build.cpp)
+
+## 컴파일러와 런타임
+
+문법 분석, 소유권 검사, 단위 계산, AST 평가, MIR 변환과 MIR 가상 머신이 C++로 구현되어 있다. 입력으로 받는 프로그램은 Salus 소스다. [문법 분석](../compiler/prototype/parse.cpp) · [소유권 검사](../compiler/prototype/ownership.cpp) · [단위 계산](../compiler/prototype/units.cpp) · [AST 평가](../compiler/prototype/engine.cpp) · [MIR 변환](../compiler/prototype/mir_lower.cpp) · [MIR 가상 머신](../compiler/prototype/mir_vm.cpp)
+
+`make -C compiler/prototype`는 `CXX`로 C++20 소스를 컴파일하고 `CC`로 Monocypher의 C 소스를 컴파일한다. `CXX`는 C++20을 지원하는 `clang++` 또는 `g++`를 사용할 수 있다. Makefile은 C++ 컴파일과 링크에 `-pthread`를 사용하며 Linux에서 처리계의 공유 라이브러리 로더를 위해 `-ldl`을 추가한다. 산출물은 CLI `build/salus`와 생성 프로그램용 정적 런타임 `build/libsalus_rt.a`다. 배포된 실행 파일에는 대상 운영체제와 CPU에 맞는 시스템 및 C++ 런타임이 필요하다. [빌드와 링크 규칙](../compiler/prototype/Makefile)
+
+- **표준 라이브러리와 운영체제 API.** CPU 잡 풀은 C++ 표준 라이브러리의 스레드·뮤텍스·조건 변수를 쓴다. 실시간 TCP와 파일 입출력은 POSIX 소켓과 파일 API를 쓴다. 네이티브 빌드와 REPL은 macOS·Linux에서 실행한다. Windows 분기의 `salus build`는 IR을 내보내 직접 링크하라는 오류를 반환하며 네이티브 테스트와 REPL도 그 분기에서 오류를 반환한다. [잡 풀 구현](../compiler/prototype/cpu_job_pool.cpp) · [TCP와 파일 입출력](../compiler/prototype/live_io.cpp) · [네이티브 실행 구현](../compiler/prototype/native_build.cpp)
+- **저장소에 포함한 코드.** Monocypher 4.0.3(C99, BSD-2-Clause 또는 CC0-1.0)은 `.salrec`의 XChaCha20-Poly1305 인증 암호화에 쓰인다. 헤더만 사용하는 PicoSHA2 1.0.1(MIT)는 재생 입력과 연결된 소스의 SHA-256 지문을 계산한다. 두 소스가 저장소에 들어 있어 따로 내려받거나 공유 라이브러리를 설치할 필요가 없다. [Monocypher 소스와 고지](../compiler/prototype/third_party/monocypher/monocypher.c) · [기록 파일 구현](../compiler/prototype/recording_file.cpp) · [PicoSHA2 헤더](../compiler/prototype/third_party/picosha2.h) · [배포 고지](../editors/vscode/THIRD-PARTY-NOTICES.txt) · [지문 구현](../compiler/prototype/replay_fingerprint.cpp)
+- **Git을 사용하는 기능.** `salus trace --impact`는 커밋된 소스 버전을 비교하기 위해 `PATH`의 `git`을 호출한다. [Git 호출 구현](../compiler/prototype/git_history.cpp) · [영향 분석 사용법](usage.md#커밋-사이의-변경-영향-분석하기)
+
+## Clang을 호출하는 경로
+
+| 작업 | 필요한 도구와 산출물 |
+| --- | --- |
+| `salus run --engine ast` 또는 `--engine mir`, 기본 REPL, AST 또는 MIR만 선택한 `salus test` | 빌드된 `salus`에서 해석해 실행한다. |
+| `salus emit-llvm` | Salus의 MIR 코드 생성기가 텍스트 LLVM IR을 출력한다. LLVM 라이브러리 링크나 Clang 호출 없이 IR을 생성한다. |
+| `salus build`, 네이티브를 포함한 `salus test`, 프로젝트 `salus verify` | 호스트용 `clang++`(LLVM 16 이상 권장)가 IR을 컴파일하고 `salus` 실행 파일 옆의 `libsalus_rt.a`를 링크한다. `SALUS_CLANGXX`로 드라이버 실행 파일을 지정할 수 있다. 생성된 프로그램은 해당 시스템 라이브러리로 실행된다. |
+| `salus repl --engine native` | `clang++`가 시작·리로드·콘솔 식에 사용할 공유 라이브러리를 만들고 REPL이 운영체제의 `dlopen`으로 적재한다. 호출할 런타임 함수는 REPL 호스트가 제공하므로 이 경로에는 `libsalus_rt.a`가 필요 없다. |
+| `salus build --sanitize-native` | `make sanitized-runtime`으로 같은 빌드 디렉터리에 `libsalus_rt_sanitized.a`를 먼저 만든다. 이 대상도 `SALUS_CLANGXX` 또는 `clang++`를 사용한다. 생성 LLVM 코드는 ASan으로, C++ 런타임은 ASan·UBSan으로 검사한다. |
+| `salus repl --engine native --sanitize-native` | REPL 호스트를 Clang의 ASan을 켜고 빌드하고 같은 Clang을 `SALUS_CLANGXX`로 사용한다. macOS에서는 공유 라이브러리의 ASan 등록 해제를 돕는 C++ 소스도 생성해 함께 링크한다. |
+
+[CLI 구현](../compiler/prototype/main.cpp) · [LLVM IR 생성기](../compiler/prototype/mir_llvm.cpp) · [네이티브 빌드·REPL 구현](../compiler/prototype/native_build.cpp) · [검사 전용 아카이브 빌드](../compiler/prototype/Makefile)
+
+런타임을 호출하지 않는 프로그램은 `salus emit-llvm --no-salus-runtime`으로 얻은 IR을 Clang에서 아카이브 없이 직접 링크할 수 있다. macOS arm64에서 `quiet.sal`의 IR을 C 드라이버 `clang`으로 링크해 실행했다. 이 예제는 종료 코드 0을 반환했고 `otool -L`은 `libSystem.B.dylib`만 보고했다. 이 형태의 실행 파일에 `--record` 또는 `--embed-input`을 주면 운영체제 C 런타임을 사용해 이유를 알리고 종료 코드 2를 반환한다. 입출력을 하는 `examples/reply_balance.sal`에 이 옵션을 주면 IR을 생성하지 않고 종료 코드 2를 반환한다. [LLVM IR 직접 링크와 기록 범위](usage.md#emit-llvm-출력을-직접-링크하기)
+
+커밋 `70ba101`의 macOS arm64 빌드에서 명령을 찾을 수 없는 `PATH`로 `examples/prototype.sal`의 AST·MIR과 미리 빌드한 네이티브 실행 파일을 실행했다. 세 실행이 모두 `1 g`, `0 mm`, `accepted`를 출력했고 MIR의 `examples/logic.sal` 테스트 두 개가 통과했다. 같은 환경에서 기본 REPL과 네이티브 REPL 모두 `1 + 2`에 `3`을 반환했다. 네이티브 REPL은 `salus`만 복사한 임시 디렉터리에서도 `SALUS_CLANGXX=/usr/bin/clang++`를 지정해 같은 결과를 냈다. `otool -L`은 처리계와 예제 실행 파일 모두에서 `libc++.1.dylib`와 `libSystem.B.dylib`를 보고했다. [실행 예제](../examples/prototype.sal) · [테스트 예제](../examples/logic.sal)
+
+## DICOM·PACS와 영상 검증
+
+- **DICOM 실습.** C-ECHO와 비압축 CT C-STORE의 Association 협상, DIMSE와 데이터셋 처리는 Salus 모듈에 있다. C++ 런타임은 루프백 TCP, 바이트 버퍼, 파일 읽기와 게시를 제공한다. Salus끼리 AST·MIR로 송수신할 때는 기존 `salus`로 실행하고, 네이티브 모드에서는 송수신기를 Clang으로 빌드한다. [DICOM 실습](../examples/dicom/README.md) · [Association 구현](../examples/dicom/dicom/ul.sal) · [CT 저장 구현](../examples/dicom/dicom/storage.sal) · [런타임 입출력](../compiler/prototype/live_io.cpp)
+- **독립 DICOM 피어.** DCMTK 3.6.9는 Docker 상호운용 실험에서 SCU·PACS 피어와 `dcmdump` 파일 검사기로 쓰인다. 이 실험은 고정된 `dcmtk-docker` 리비전과 Salus용 빌드 컨테이너에서 실행한다. 별도의 Python 피어 검증에는 pynetdicom과 pydicom을 사용한다. Salus 실습용 빌드와 실행은 두 검증 환경 없이 가능하다. [독립 피어 실행 절차](../examples/dicom/README.md#독립-피어와-양방향-검증) · [DCMTK 시험 스크립트](../tests/dicom/test_dcmtk.sh) · [Python 요구 사항](../tests/dicom/requirements.txt)
+- **CPU 풀과 JPEG-LS 비교.** `review/thread-pool`의 별도 C++20 실행 파일은 CMake 3.20 이상과 `thread_system` 소스 체크아웃을 사용한다. 기록된 재현 구성은 `thread_system`·`common_system` 커밋과 simdutf 9.3.3을 사용한다. 선택적 JPEG-LS 비교는 CharLS 2.4.5 이상과 같은 아키텍처의 `libsalus_rt.a`를 추가로 링크한다. 시제품의 CPU 풀은 자체 구현을 사용하고, 코덱 통합과 미니 PACS·DICOMweb은 제품 로드맵에 있다. [비교 도구 빌드 정의](../review/thread-pool/CMakeLists.txt) · [재현 방법](prereg/thread-pool-jobs.md#재현-방법) · [코덱 실험](prereg/thread-pool-jobs.md#jpeg-ls-프레임-복호화-비교) · [PACS와 코덱 계획](06-pacs-3d.md)
+
+## VS Code와 저장소 검증
+
+- **VS Code 확장.** 대상 운영체제와 CPU에 맞는 VSIX에는 `salus`와 `libsalus_rt.a`가 포함된다. 린트, 코드 탐색, AST·MIR 실행과 MIR 디버거는 확장에 포함된 처리계를 쓴다. 네이티브 빌드·테스트에는 로컬 또는 원격 확장 호스트의 `clang++`가 필요하다. 경로는 `salus.native.clangPath`, `SALUS_CLANGXX`, `PATH` 순으로 결정된다. 확장을 소스에서 패키징하려면 Node.js 22 이상, npm과 시제품 빌드 도구가 필요하다. 패키지 스크립트는 macOS·Linux의 arm64·x64 호스트에서 시제품을 빌드하고 확장 코드를 번들링한 뒤 VSIX를 만든다. [확장 사용 및 빌드 방법](../editors/vscode/README.md) · [VSIX 패키징 구현](../editors/vscode/scripts/package.cjs)
+- **테스트와 CI.** `make test`는 Python 3의 회귀 테스트를 실행한다. C++ 프런트엔드 단위 시험은 같은 빌드의 목적 파일을 사용하며, 네이티브 대조를 하는 시험은 Clang도 호출한다. `python3 tools/verify.py --full`에는 ASan·UBSan을 지원하는 C++ 컴파일러, Clang, Git, Cargo·`rustc`, Node.js 22 이상이 필요하다. Linux 시제품 CI는 ASan·UBSan과 네이티브 G2 검사를 실행하고, macOS CI는 Clang으로 네이티브 REPL의 리로드를 검사한다. 독립 DICOM 피어 검증은 별도 명령과 CI 단계에서 실행한다. [Make 테스트 대상](../compiler/prototype/Makefile) · [C++ 단위 시험 실행기](../tests/unit/test_frontend.py) · [전체 검증 사용법](usage.md#한-번에-검증하기) · [시제품 CI](../.github/workflows/prototype-units.yml) · [Python 사용 범위](python-dependencies.md)
+
+조사 기준은 커밋 `70ba101`이다. Git 추적 파일에서 `.cpp`와 `.hpp`는 95개다. `compiler/prototype/`에 85개, `review/thread-pool/`에 5개, `tests/g2/`에 4개, `tests/unit/`에 1개가 있다. 시제품에 함께 들어 있는 `.c` 1개와 `.h` 2개는 Monocypher의 소스·헤더와 PicoSHA2 헤더다. [시제품 소스](../compiler/prototype/) · [C++ 비교 도구](../review/thread-pool/) · [G2 시험](../tests/g2/) · [프런트엔드 단위 시험](../tests/unit/)
+
+Salus 프로그램이 외부 라이브러리를 호출하는 제품 설계는 v1에서 C ABI 바인딩과 안전 래퍼를 사용한다. 3D 렌더링 설계는 VTK·ITK 같은 C++ 라이브러리를 C ABI 래퍼로 연결하는 방안을 다룬다. C++ 헤더를 직접 읽는 `import cpp`는 장기 로드맵에 있다. [외부 라이브러리 상호운용 설계](02-syntax.md#213-unsafe와-cc-상호운용) · [3D 렌더링 설계](06-pacs-3d.md#66-3d-view-rendering-좌표계를-타입으로) · [장기 로드맵](08-roadmap.md#813-장기-로드맵)
