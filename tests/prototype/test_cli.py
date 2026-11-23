@@ -3541,6 +3541,152 @@ fn stamp(n: i32) -> str { f"generation-one:{n}\0" }
         self.assertEqual((child.returncode, out, err), (0, b"", b""))
 
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_arrays_run_the_published_example(self):
+        example = ROOT / "examples/arrays.sal"
+        binary = self.source.with_suffix(".native")
+        built = invoke("build", "-o", binary, example)
+        self.assertEqual(built.returncode, 0, built)
+        expected = b"5 mg\n9 mg\n"
+        for args, stdin in (
+            ([BINARY, "run", "--engine", "ast", example], b""),
+            ([BINARY, "run", "--engine", "mir", example], b""),
+            ([binary], b""),
+            (self.repl_command("--engine", "native", example), b"main()\nreads_each_end_in_milligrams()\n"),
+        ):
+            run = subprocess.run(args, input=stdin, capture_output=True, timeout=12)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, b""), args)
+        cases = self.suite("--engines=both", target=example)["cases"]
+        self.assertEqual([(case["name"], case["status"]) for case in cases],
+                         [("reads_each_end_in_milligrams", "passed")])
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_arrays_match_ast_cells_and_protected_elements(self):
+        self.write("""module sample;
+fn total(values: [i32; 3]) -> i32 {
+    var sum: i32 = 0;
+    for n in values { sum += n; }
+    sum
+}
+fn overwritten() -> i32 {
+    var values: [i32; 3] = [1, 2, 3];
+    var sum: i32 = 0;
+    for n in values { values = [8; 3]; sum += n; }
+    sum + values[1]
+}
+fn bits() -> [bool; 2] { [true, false] }
+fn relay(values: [[str; 2]; 3]) -> [[str; 2]; 3] { values }
+fn skip(value: str) -> str { value }
+fn last(values: [[str; 2]; 3]) -> str { values[2][1] }
+fn protected(values: [Phi<str>; 2]) -> Phi<str> { values[1].clone() }
+fn at(values: [f64[mg]; 2], n: i32) -> f64[mg] { values[n] }
+""")
+        fixture = self.source.with_suffix(".input")
+        fixture.write_bytes("skip\n한\0\nremain\n".encode())
+        commands = r'''
+var numbers: [i32; 3] = [7; 3];
+let alias = numbers;
+numbers = [1, 2, 3];
+numbers[0] = 88;
+total(alias)
+total(numbers)
+overwritten()
+let empty: [str; 0] = [];
+empty.len()
+let zero = [skip(io::read_line()); 0];
+zero.len()
+:type [io::read_line(); 9]
+let matrix = [[io::read_line(); 2]; 3];
+matrix
+relay(matrix)
+[[["temporary"; 2]; 3]; 4]
+text::byte_len(last(matrix))
+bits()
+let flags = bits();
+flags[1]
+let points = [Point3::<Lps>::new(3[mm], 4[mm], 12[mm]); 2];
+points[0].distance(Point3::<Lps>::new(0[mm], 0[mm], 0[mm]))
+let flips = [Affine::<Lps,Ras>::flip_xy(); 2];
+(flips[1] * points[1]).distance(Point3::<Ras>::new(-3[mm], -4[mm], 12[mm]))
+var masses = [9[mg], 10[mg]];
+masses = [3[g], 4[g]];
+masses = [3[mg]; 1];
+at(masses, 0)
+let guarded = [Phi::new("PRIVATE-ARRAY"); 2];
+guarded
+protected(guarded)
+{ io::read_line(); io::println(guarded) }
+f"{guarded[0]}"
+log::info(guarded[1])
+text::byte_len(guarded[0])
+text::byte_len(io::read_line())
+'''
+        args = ("--input", fixture, self.source)
+        ast = self.repl(commands, *args)
+        native = self.repl(commands, "--engine", "native", *args)
+        expected = ("numbers : [i32; 3]\nalias : [i32; 3]\n21\n6\n14\nempty : [str; 0]\n0\n"
+                    "zero : [str; 0]\n0\n[str; 9]\nmatrix : [[str; 2]; 3]\n<[[str; 2]; 3]>\n"
+                    "<[[str; 2]; 3]>\n<[[[str; 2]; 3]; 4]>\n5\n"
+                    "<[bool; 2]>\nflags : [bool; 2]\nfalse\n"
+                    "points : [Point3<Lps>; 2]\n13 mm\nflips : [Affine<Lps,Ras>; 2]\n0 mm\n"
+                    "masses : [f64[mg]; 2]\n9 mg\nguarded : [Phi<str>; 2]\n<[Phi<str>; 2]>\n<masked>\n7\n")
+        self.assertEqual((ast.returncode, ast.stdout), (0, expected), ast.stderr)
+        self.assertEqual((native.returncode, native.stdout, native.stderr), (0, expected, ast.stderr))
+        for category, count in (("E_TYPE", 2), ("E_UNIT", 1), ("E_PHI", 4)):
+            self.assertEqual(native.stderr.count(f"[{category}]"), count, native.stderr)
+        self.assertNotIn("PRIVATE-", native.stdout + native.stderr)
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_nested_arrays_survive_reload_and_unwind(self):
+        self.write("""module sample;
+import worker as api;
+fn handoff() -> [[str; 2]; 2] {
+    let earlier = api::make();
+    let later = api::make();
+    io::println(later[0][0]);
+    earlier
+}
+""")
+        worker = self.source.with_name("worker.sal")
+        first = r'''module worker;
+export fn make() -> [[str; 2]; 2] { [["original"; 2]; 2] }
+export fn at(values: [[str; 2]; 2], n: i32) -> str {
+    values[n][0]
+}
+export fn typed(values: [f64[mg]; 2], points: [Point3<Lps>; 2]) -> f64[mg] { values[0] }
+'''
+        worker.write_text(first)
+        with self.live_native_repl(self.source) as (child, console, _, _):
+            console('var saved = [["prior"; 2]; 2];\n', "saved : [[str; 2]; 2]")
+            cell = 'let pending = { saved = [["staged"; 2]; 2]; handoff() };\n'
+            self.native_pause(child, ":break api::make\n" + cell, "worker::make", 2)
+            self.native_repl_diagnostic(child, ":cancel\n", b"Native call cancelled.")
+            self.native_repl_diagnostic(child, "pending\n", b"[E_NAME]")
+            console("text::byte_len(saved[1][1])\n", "5")
+            self.native_pause(child, cell, "worker::make", 2)
+            for candidate in (first.replace("[[str; 2]; 2]", "[[str; 2]; 1]"),
+                              first.replace("[f64[mg]; 2]", "[f64[g]; 2]"),
+                              first.replace("[Point3<Lps>; 2]", "[Point3<Ras>; 2]")):
+                worker.write_text(candidate)
+                failed = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
+                self.assertIn(b"module interface changed", failed)
+            worker.write_text(first.replace('"original"', r'f"한\0{42}"'))
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+            self.native_pause(child, ":continue\n", "worker::make", 2)
+            worker.write_text(first.replace('"original"', '"newest"'))
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+            child.stdin.write(b':continue\n:clear\nio::println(pending[1][1])\n'
+                              b'{ saved = [["panic"; 2]; 2]; pending[-1][0] }\n'
+                              b'io::println(saved[1][1])\napi::at(pending, 2)\n'
+                              b'io::println(pending[1][0])\n:quit\n')
+            child.stdin.flush()
+            out, err = child.communicate(timeout=12)
+        self.assertEqual((child.returncode, out),
+                         (0, "newest\npending : [[str; 2]; 2]\n한\0" "42\nstaged\n한\0" "42\n".encode()), err)
+        self.assertIn(b"cell:1:", err)
+        self.assertIn(f"{worker}:4:11:".encode(), err)
+        self.assertEqual(err.count(b"array index out of bounds"), 2, err)
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
     def test_repl_native_quantities_run_the_published_temperature_example(self):
         example = ROOT / "examples/temperature.sal"
         binary = self.source.with_name("temperature")
@@ -3957,9 +4103,8 @@ fn failed(value: str) { let message = f"owned {value}"; assert(false); }
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
     def test_repl_native_rejects_unsupported_module_interfaces_and_options(self):
         for source, message in (
-            ("module sample; fn bad(x: [i32; 1]) -> [i32; 1] { x }", "only synchronous scalar modules"),
             ("module sample; struct Data { value: i32; } fn f() -> i32 { 1 }", "does not support nominal types"),
-            ("module sample; async fn f() -> i32 { 1 }", "only synchronous scalar modules"),
+            ("module sample; async fn f() -> i32 { 1 }", "requires synchronous modules without nominal types"),
         ):
             self.write(source)
             rejected = self.repl(":help\n", "--engine", "native", self.source)

@@ -21,6 +21,7 @@
 
 namespace salus::detail { struct Analysis; }
 namespace salus::modules { struct File; }
+namespace salus::native { struct Array; }
 
 namespace salus::mir {
 
@@ -390,19 +391,20 @@ struct NativeReplPanic {
 
 enum class NativeReplOutput : std::int32_t { I32, Bool, Text, F64, Point, Audit };
 
-// Matches LLVM %salus.repl.value = type { i32, ptr, double, [3 x double] }.
-// Frames/directions are checked statically. Text arguments borrow, results transfer ownership.
+// Matches LLVM %salus.repl.value = type { i32, ptr, double, [3 x double], ptr }.
+// Frames/directions are checked statically. Text and array arguments borrow, results transfer ownership.
 struct NativeReplValue {
     std::int32_t scalar = 0;
     native::Text* text = nullptr;
     double number = 0;
     std::array<double, 3> point{};
+    native::Array* array = nullptr;
 };
 static_assert(std::is_standard_layout_v<NativeReplValue>);
 static_assert(sizeof(std::array<double, 3>) == 3 * sizeof(double) &&
               alignof(std::array<double, 3>) == alignof(double));
 
-// One development-only native generation. Calls use separate lib-private code and a uniform scalar ABI.
+// One development-only native generation. Calls use separate lib-private code and a uniform value ABI.
 class NativeReplLibrary {
 public:
     using Dispatch = void (*)(void*, std::uint32_t, const char*, std::int32_t, std::int32_t,

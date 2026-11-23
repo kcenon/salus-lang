@@ -521,6 +521,7 @@ int repl_value_field(Type type) {
     if (is_text_like(type)) return 1;
     if (type == Type::F64) return 2;
     if (is_point(type)) return 3;
+    if (is_array(type)) return 4;
     return 0;
 }
 
@@ -1438,12 +1439,18 @@ private:
             return;
         }
         ctx_.runtime.array_new = true;
-        const std::string handle = temp();
         using salus::native::ArrayElement;
         const auto element = is_array(shape.element) ? ArrayElement::NestedArray :
                              is_counted_text(shape.element) ? ArrayElement::SharedText : ArrayElement::Scalar;
-        line(handle + " = call ptr @salus_array_new(i32 " + std::to_string(count) + ", i32 " +
-             std::to_string(static_cast<std::int32_t>(element)) + ")");
+        const std::string args = "i32 " + std::to_string(count) + ", i32 " +
+            std::to_string(static_cast<std::int32_t>(element));
+        std::string handle;
+        if (ctx_.repl) {
+            handle = throwing_call("ptr", "@salus_array_new", args);
+        } else {
+            handle = temp();
+            line(handle + " = call ptr @salus_array_new(" + args + ")");
+        }
         for (std::int32_t i = 0; i < count; ++i) {
             const Index src = arg(ins, i);
             if (slot_type(src) != shape.element) {
@@ -2096,7 +2103,7 @@ private:
             const auto slot = ctx_.module.repl_binding_outputs[i];
             const auto type = slot_type(slot);
             auto value = load(slot);
-            if (is_counted_text(type)) retain(value, type);
+            if (is_counted(type)) retain(value, type);
             if (repl_widen_bit(type)) {
                 auto encoded = temp();
                 line(encoded + " = zext i1 " + value + " to i32");
@@ -2595,6 +2602,10 @@ static void emit_repl_runtime_bridges(std::ostream& ir, std::string_view sanitiz
         {"salus_text_byte_len", "i32", "ptr %value"},
         {"salus_text_contains_only", "i32", "ptr %value, ptr %alphabet"},
         {"salus_hypot3", "double", "double %x, double %y, double %z"},
+        {"salus_array_new", "ptr", "i32 %count, i32 %element"},
+        {"salus_array_at", "ptr", "ptr %array, i32 %index"},
+        {"salus_array_retain", "void", "ptr %array"},
+        {"salus_array_release", "void", "ptr %array"},
     };
     for (const auto& bridge : bridges) ir << '@' << bridge.symbol << ".host = internal global ptr null\n";
     ir << "\ndefine void @salus_repl_set_runtime(";
@@ -2615,8 +2626,8 @@ static void emit_repl_runtime_bridges(std::ostream& ir, std::string_view sanitiz
 }
 
 void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native, bool cell) {
-    if (module.tasks || !module.arrays.empty() || !module.structures.empty())
-        throw std::runtime_error("native REPL supports only synchronous scalar modules");
+    if (module.tasks || !module.structures.empty())
+        throw std::runtime_error("native REPL requires synchronous modules without nominal types");
     ConstantPool pool;
     RuntimeUse runtime;
     const std::vector<bool> ahead(module.functions.size());
@@ -2627,7 +2638,8 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     const Context context{module, entry, false, true, true, pool, runtime, ahead,
                           sanitize_native ? " sanitize_address uwtable" : " uwtable", true};
     std::ostringstream body;
-    const auto value_type = [](Type type) {
+    const auto value_type = [&](Type type) {
+        while (is_array(type)) type = shape_of(module, type).element;
         return type == Type::I32 || type == Type::Bool || is_text_like(type) || type == Type::F64 ||
                is_point(type) || is_affine(type);
     };
@@ -2637,14 +2649,14 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
         if (fn.parameters > fn.slots.size()) invalid("function has more parameters than slots");
         if ((fn.result != Type::Unit && !value_type(fn.result)) ||
             !std::all_of(fn.slots.begin(), fn.slots.begin() + fn.parameters, value_type))
-            throw std::runtime_error("native REPL parameters and results require numbers, booleans, spatial values, strings or protected values (or unit results)");
+            throw std::runtime_error("unsupported native REPL parameter or result type");
         if (!std::all_of(fn.slots.begin(), fn.slots.end(), [&](Type type) {
                 return value_type(type) || type == Type::Unit || type == Type::Range;
-            })) throw std::runtime_error("native REPL function values must be numbers, booleans, spatial values, strings, protected values or integer ranges");
+            })) throw std::runtime_error("unsupported native REPL function value type");
         for (const auto& ins : fn.code) {
             if (ins.op != Op::Print) continue;
             const auto type = fn.slots.at(ins.args.at(0));
-            if (!value_type(type) || type == Type::Phi || type == Type::PatientId)
+            if (!value_type(type) || is_array(type) || type == Type::Phi || type == Type::PatientId)
                 throw std::runtime_error("native REPL output requires an unprotected displayable value");
         }
         FunctionEmitter(context, index, body).emit();
@@ -2685,10 +2697,11 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     runtime.text_retain = runtime.text_release = runtime.format_new = runtime.format_append = false;
     runtime.text_equal = runtime.read_line = false;
     runtime.text_field = runtime.text_field_count = runtime.text_byte_len = runtime.text_contains_only = false;
+    runtime.array_new = runtime.array_at = runtime.array_retain = runtime.array_release = false;
     if (runtime.needs_runtime())
         throw std::runtime_error("native REPL module requires unsupported runtime operations");
 
-    ir << "%salus.repl.value = type { i32, ptr, double, " << kPointType << " }\n\n";
+    ir << "%salus.repl.value = type { i32, ptr, double, " << kPointType << ", ptr }\n\n";
 #if defined(__APPLE__)
     // Keep ASan global metadata and redzones, but place pooled bytes in a data segment.
     // On Darwin, the automatic __TEXT,__asan_cstring layout can break on dylib reload.

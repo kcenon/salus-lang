@@ -3,6 +3,7 @@
 #include "cli_file.hpp"
 #include "mir.hpp"
 #include "modules.hpp"
+#include "native_cell.hpp"
 #include "project.hpp"
 #include "recording.hpp"
 #include "reload_interface.hpp"
@@ -112,8 +113,11 @@ void print_native_number(std::ostream& output, double number, std::string_view u
     output.put('\n');
 }
 
-bool is_native_prompt_value(detail::Kind kind) {
+bool is_native_prompt_value(const detail::Type& type) {
     using detail::Kind;
+    const auto* leaf = &type;
+    while (leaf->kind == Kind::Array) leaf = leaf->element.get();
+    const auto kind = leaf->kind;
     return kind == Kind::Int32 || kind == Kind::Bool || kind == Kind::Text || kind == Kind::Number ||
            kind == Kind::Point || kind == Kind::Affine || kind == Kind::Phi || kind == Kind::PatientId;
 }
@@ -124,7 +128,7 @@ void check_native_cell_support(const detail::Analysis& analysis) {
         using detail::Builtin;
         using detail::Kind;
         const auto kind = info.type.kind;
-        const bool supported_type = is_native_prompt_value(kind) ||
+        const bool supported_type = is_native_prompt_value(info.type) ||
             kind == Kind::Void || kind == Kind::Never || kind == Kind::Range;
         // Modules have already passed native checks. Only effects introduced by the cell need checking.
         const auto builtin = info.builtin;
@@ -149,6 +153,12 @@ void add_pure_functions(PureFunctions& names, const detail::FunctionSet& functio
     for (const auto* fn : functions) names.emplace(fn->pos.file, fn->name);
 }
 
+void release_native_value(mir::NativeReplValue& value) {
+    salus_text_release(value.text);
+    salus_array_release(value.array);
+    value = {};
+}
+
 struct NativeBindingFrame {
     // Slot zero is reserved for the expression result and is empty between cells.
     std::vector<mir::NativeReplValue> values{mir::NativeReplValue{}};
@@ -157,7 +167,7 @@ struct NativeBindingFrame {
     NativeBindingFrame(const NativeBindingFrame&) = delete;
     NativeBindingFrame& operator=(const NativeBindingFrame&) = delete;
     ~NativeBindingFrame() {
-        for (auto& value : values) salus_text_release(value.text);
+        for (auto& value : values) release_native_value(value);
     }
 };
 
@@ -310,8 +320,8 @@ struct NativeSession {
                                                        type_only ? nullptr : &required_pure);
         check_native_cell_support(analysis);
         const auto& root = cell.body.front();
-        if (declaration && !is_native_prompt_value(staged.types.locals.at(root.name).kind))
-            throw Diagnostic{cell.pos, "E_TYPE", "native prompt bindings require numbers, booleans, spatial values, strings or protected values"};
+        if (declaration && !is_native_prompt_value(staged.types.locals.at(root.name)))
+            throw Diagnostic{cell.pos, "E_TYPE", "unsupported native prompt binding type"};
         NativeBindingFrame returned;
         const auto direct = declaration ? std::nullopt :
             direct_call(root.values.front(), analysis, type_only, returned.values.front());
@@ -354,14 +364,14 @@ struct NativeSession {
                                     result_detail.unit.symbols.empty() ? std::string{} : unit_text(result_detail.unit));
             else if (result_type == mir::Type::Text || result_type == mir::Type::Phi ||
                      result_type == mir::Type::PatientId) output << "<masked>\n";
+            else if (result_type.kind == mir::Type::Array) output << '<' << detail::type_spelling(result_detail) << ">\n";
             else if (mir::is_point(result_type))
                 output << format_point(mir::spatial_label(result_type), result.point) << '\n';
             else if (mir::is_affine(result_type)) output << mir::spatial_label(result_type) << '\n';
         }
         if (!type_only && !direct) {
             if (!output.flush()) throw NativeCallInterrupted{true};
-            salus_text_release(result.text);
-            returned.values.front() = {};
+            release_native_value(returned.values.front());
             std::swap(prompt.bindings, staged);
             prompt.names.swap(staged_names);
             prompt.frame.values.swap(returned.values);
