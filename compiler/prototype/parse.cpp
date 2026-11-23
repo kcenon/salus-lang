@@ -91,7 +91,7 @@
 //   record-pat := '{' [ field-pat { ',' field-pat } [ ',' ] ] '}'
 //               | '{' { field-pat ',' } '..' [ ',' ] '}'
 //   field-pat  := ident [ ':' binder ]      (축약형은 필드 자신의 이름을 바인딩한다)
-//   binder     := ident | '_'               (중첩 패턴과 리터럴은 거부된다)
+//   binder     := ident | '_' | variant     (페이로드 리터럴은 거부된다)
 //   cond       := expr이다. 단, 괄호, 대괄호, 인자 목록, 블록 또는
 //                 다른 구조체 리터럴 밖에서는 그 안에 구조체 리터럴이 나타날 수 없다
 //                 (따라서 'if flag { ... }'의 중괄호는 블록이고
@@ -2095,7 +2095,7 @@ private:
     // `Type::Variant { field, field: name, field: _, .. }`를 구문 분석한다.  패턴은
     // 타입 이름 위치에 놓이고 변형 이름을 따로 기록하며,
     // 둘의 해석은 검사기에 맡긴다.
-    Pattern parse_variant_pattern(bool conditional) {
+    Pattern parse_variant_pattern(bool conditional, int depth = 0) {
         Pattern pattern{Pattern::Kind::Variant, cur_.pos};
         const std::string type = expect_name("an enum type name in the pattern");
         if (is_punct("<")) {
@@ -2116,6 +2116,8 @@ private:
                                           "::Variant'; bare name patterns are not supported "
                                           "(use '_' to match any value)");
         }
+        if (depth >= kMaxNesting)
+            syntax_error(pattern.pos, "pattern nesting is too deep; bind the payload and match it separately");
         advance();  // '::'
         if (is_punct("<")) {
             syntax_error(cur_.pos, "generic arguments are not supported in variant patterns");
@@ -2150,10 +2152,8 @@ private:
             pattern.form = VariantForm::Tuple;
             advance();  // '('
             while (!is_punct(")")) {
-                // 튜플 칸에는 필드 이름이 없으며 바인더만 기록한다.
-                PatternField slot;
-                slot.binder = pattern_binder("a binder name or '_' in the tuple pattern");
-                pattern.fields.push_back(std::move(slot));
+                auto child = payload_pattern("an enum variant, a binder name or '_' in the tuple pattern", depth + 1);
+                pattern.fields.push_back({{}, std::move(child)});
                 if (is_punct(",")) {
                     advance();
                     continue;
@@ -2175,17 +2175,14 @@ private:
                     break;
                 }
                 if (cur_.kind == Tok::End) unexpected("'}' to close the record pattern");
-                PatternField entry;
-                entry.field.pos = cur_.pos;
-                entry.field.name = expect_name("a field name or '..' in the record pattern");
+                FieldName field{cur_.pos, expect_name("a field name or '..' in the record pattern")};
+                Pattern child{field.name == "_" ? Pattern::Kind::Wildcard : Pattern::Kind::Binding, field.pos};
+                if (child.kind == Pattern::Kind::Binding) child.path = field.name;
                 if (is_punct(":")) {
-                    advance();  // ':'
-                    entry.binder = pattern_binder("a binder name or '_' after the field name");
-                } else {
-                    // 축약형: 필드 토큰 자체가 바인더다.
-                    entry.binder = entry.field;
+                    advance();
+                    child = payload_pattern("an enum variant, a binder name or '_' after the field name", depth + 1);
                 }
-                pattern.fields.push_back(std::move(entry));
+                pattern.fields.push_back({std::move(field), std::move(child)});
                 if (is_punct(",")) {
                     advance();
                     continue;
@@ -2197,9 +2194,7 @@ private:
         return pattern;
     }
 
-    // 페이로드 바인더 하나를 구문 분석한다: 이름, 또는 칸을 버리는 '_'.  이
-    // 단계는 페이로드 안의 리터럴 패턴과 중첩 패턴을 거부한다.
-    FieldName pattern_binder(std::string_view what) {
+    Pattern payload_pattern(std::string_view what, int depth) {
         if (cur_.kind == Tok::Number || cur_.kind == Tok::String ||
             cur_.kind == Tok::FormatStart || is_punct("-") || is_word("true") ||
             is_word("false")) {
@@ -2211,15 +2206,16 @@ private:
             syntax_error(cur_.pos, "'..' is only supported as the last entry of a record "
                                    "pattern, e.g. Type::Variant { field, .. }");
         }
-        FieldName binder;
-        binder.pos = cur_.pos;
-        binder.name = expect_name(what);
-        if (is_punct("::") || is_punct("(") || is_punct("{")) {
-            syntax_error(cur_.pos, "nested patterns are not supported inside a variant "
-                                   "payload; bind the value to a name and match it "
-                                   "separately");
+        if (is_word("_")) {
+            const Position pos = cur_.pos;
+            advance();
+            return {Pattern::Kind::Wildcard, pos};
         }
-        return binder;
+        if (cur_.kind != Tok::Ident || is_reserved(cur_.text)) expect_name(what);
+        Pattern child = parse_variant_pattern(true, depth);
+        if (child.kind == Pattern::Kind::JobPriority)
+            syntax_error(child.pos, "payload patterns support enum variants, bindings and '_'");
+        return child;
     }
 
     Expr parse_match() {

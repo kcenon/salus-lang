@@ -6933,6 +6933,118 @@ fn main() {
             with self.subTest(source=source):
                 self.reject("module m; " + source + " fn main() {}", code)
 
+    def test_nested_enum_patterns_preserve_ownership_and_choose_the_matching_alternative(self):
+        source = GUARDS + """
+enum Leaf { Empty, Pick(i32, Guard), Spare { payload: Guard, n: i32 } }
+enum Middle { Slot(Leaf), Blank }
+enum Outer { Wrap { left: Middle, right: Middle, extra: i32 }, None }
+fn consume(g: Guard) { io::println(g.label); }
+fn use_it(o: Outer) {
+    match o {
+        Outer::Wrap { right: Middle::Slot(Leaf::Pick(x, g)), left: Middle::Slot(Leaf::Empty), .. }
+            if x == 0 => consume(g),
+        Outer::Wrap { right: Middle::Slot(Leaf::Pick(x, g)), left: Middle::Slot(Leaf::Empty), .. }
+        | Outer::Wrap { left: Middle::Slot(Leaf::Spare { payload: g, n: x }), right: Middle::Blank, .. } => {
+            io::println(x);
+            consume(g);
+        },
+        _ => {},
+    }
+}
+fn main() {
+    use_it(Outer::Wrap { left: Middle::Slot(Leaf::Empty), right: Middle::Slot(Leaf::Pick(1, make("right"))), extra: 0 });
+    use_it(Outer::Wrap { left: Middle::Slot(Leaf::Spare { payload: make("left"), n: 2 }), right: Middle::Blank, extra: 0 });
+    use_it(Outer::Wrap { left: Middle::Blank, right: Middle::Slot(Leaf::Pick(3, make("discarded"))), extra: 0 });
+}
+"""
+        formatted = self.fmt(source.encode())
+        self.assertEqual(formatted.returncode, 0, formatted.stderr)
+        self.assertEqual(self.fmt(formatted.stdout).stdout, formatted.stdout)
+        self.write(formatted.stdout.decode())
+        expected = (0, "1\nright\n2\nleft\n", "audit:right\naudit:left\naudit:discarded\n")
+        for run in (invoke("run", "--engine", "ast", self.source), invoke("run", "--engine", "mir", self.source),
+                    self.native(self.source)):
+            self.assertEqual((run.returncode, run.stdout, run.stderr), expected)
+        steals = source.replace("fn use_it", "fn steal(g: Guard) -> bool { true }\nfn use_it")
+        self.reject(steals.replace("if x == 0", "if steal(g)"), "E_MOVE")
+
+    def test_nested_enum_pattern_totality_in_match_and_bindings(self):
+        decl = "module m; enum Flag { A, B } enum Pair { Both(Flag, Flag) } "
+        bad = "Pair::Both(Flag::A, Flag::A) => 1, Pair::Both(Flag::B, Flag::B) => 2"
+        self.assertIn("missing a payload of Pair::Both",
+                      self.reject(decl + f"fn f(v: Pair) -> i32 {{ match v {{ {bad} }} }} fn main() {{}}", "E_MATCH"))
+        self.assertIn("missing a payload of Pair::Both", self.reject(
+            decl + "fn f(v: Pair) { let Pair::Both(Flag::A, Flag::A) | Pair::Both(Flag::B, Flag::B) = v; } fn main() {}",
+            "E_MATCH"))
+        self.assertIn("refutable for pattern", self.reject(
+            decl + "fn f(v: [Pair; 1]) { for Pair::Both(Flag::A, Flag::A) in v {} } fn main() {}", "E_MATCH"))
+        self.assertIn("unreachable match arm", self.reject(
+            decl + "fn f(v: Pair) -> i32 { match v { Pair::Both(Flag::A, _) => 1, Pair::Both(Flag::B, _) => 2, "
+                   "_ => 3 } } fn main() {}", "E_MATCH"))
+        self.assertIn("unreachable match arm", self.reject(
+            decl + "fn f(v: Pair) -> i32 { match v { Pair::Both(Flag::A, _) => 1, Pair::Both(Flag::A, Flag::B) => 2, "
+                   "_ => 3 } } fn main() {}", "E_MATCH"))
+        self.assertIn("missing a payload of Pair::Both", self.reject(
+            decl + "fn f(v: Pair) -> i32 { match v { Pair::Both(Flag::A, _) if true => 1, Pair::Both(Flag::B, _) => 2 } } "
+                   "fn main() {}", "E_MATCH"))
+        self.assertIn("duplicate pattern binding `x`", self.reject(
+            "module m; enum Leaf { Item(i32) } enum Pair { Both(Leaf, i32) } "
+            "fn f(v: Pair) { match v { Pair::Both(Leaf::Item(x), x) => {}, _ => {} } } fn main() {}", "E_NAME"))
+        text = """
+module m;
+enum Inner { A(i32), B { n: i32 } }
+enum Outer { Wrap(Inner) }
+fn print_a(item: Outer) {
+    let Outer::Wrap(Inner::A(n)) = item else { io::println("else"); return; };
+    io::println(n);
+}
+fn main() {
+    let Outer::Wrap(Inner::A(x)) | Outer::Wrap(Inner::B { n: x }) = Outer::Wrap(Inner::A(1));
+    io::println(x);
+    if let Outer::Wrap(Inner::A(n)) = Outer::Wrap((Inner::B { n: 2 })) {
+        io::println(n);
+    } else { io::println("miss"); }
+    print_a(Outer::Wrap((Inner::B { n: 2 })));
+    while let Outer::Wrap(Inner::A(n)) = Outer::Wrap(Inner::A(3)) { io::println(n); break; }
+    for Outer::Wrap(Inner::A(n)) | Outer::Wrap(Inner::B { n }) in
+        [Outer::Wrap(Inner::A(4)), Outer::Wrap(Inner::B { n: 5 })] { io::println(n); }
+}
+"""
+        self.valid(text, "1\nmiss\nelse\n3\n4\n5\n")
+        native = self.native(self.source)
+        self.assertEqual((native.returncode, native.stdout, native.stderr), (0, "1\nmiss\nelse\n3\n4\n5\n", ""))
+
+    def test_nested_enum_coverage_work_limit_allows_an_unguarded_fallback(self):
+        width = 270
+        types = ", ".join(["Flag"] * width)
+        slots = ", ".join(["Flag::Only"] * width)
+        header = f"module m; enum Flag {{ Only }} enum Wide {{ Payload({types}) }} "
+        arm = f"Wide::Payload({slots}) => 1"
+        self.assertIn("cannot prove match covers all payloads of Wide::Payload; add an unguarded `_` arm", self.reject(
+            header + f"fn f(w: Wide) -> i32 {{ match w {{ {arm} }} }} fn main() {{}}", "E_MATCH"))
+        self.write(header + f"fn f(w: Wide) -> i32 {{ match w {{ {arm}, _ => 2 }} }} fn main() {{}}")
+        checked = invoke("check", self.source)
+        self.assertEqual((checked.returncode, checked.stderr), (0, ""))
+
+    def test_nested_enum_pattern_recursion_limit(self):
+        deep = "Flag::A(" * 201 + "_" + ")" * 201
+        self.assertIn("pattern nesting is too deep", self.reject(
+            "module m; enum Flag { A(i32) } " + f"fn f(v: Flag) {{ match v {{ {deep} => {{}}, _ => {{}} }} }} fn main() {{}}",
+            "E_SYNTAX"))
+
+    def test_nested_enum_patterns_respect_module_visibility(self):
+        self.modules({"lib/item.sal": """module lib.item;
+export enum Visible { A(i32), B }
+enum Hidden { H(i32) }
+export enum Outer { Public(Visible), Private(Hidden) }
+export fn make() -> Outer { Outer::Public(Visible::A(7)) }
+"""})
+        prefix = "module m; import lib.item as data; "
+        self.valid(prefix + "fn main() { let o = data::make(); match o { "
+                   "data::Outer::Public(data::Visible::A(n)) => io::println(n), _ => {} } }", "7\n")
+        self.assertIn("`lib.item::Hidden`", self.reject(prefix + "fn main() { let o = data::make(); match o { "
+            "data::Outer::Private(data::Hidden::H(n)) => io::println(n), _ => {} } }", "E_MODULE_PRIVATE"))
+
     def test_enum_moves_protected_payload_and_forward_declarations(self):
         decl = GUARDS + "enum Msg { Empty, Owned(Guard) } fn consume(g: Guard) -> bool { true } "
         self.reject(decl + "fn f(m:Msg) { match m { Msg::Owned(g) if consume(g) => {}, _ => {} } } fn main() {}", "E_MOVE")

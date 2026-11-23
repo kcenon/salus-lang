@@ -389,8 +389,7 @@ private:
 
     void declare_pattern(const Pattern& pattern, bool borrowed) {
         if (pattern.kind == Pattern::Kind::Binding) declare(pattern.path, borrowed);
-        for (const PatternField& f : pattern.fields)
-            if (f.binder.name != "_") declare(f.binder.name, borrowed);
+        for (const PatternField& f : pattern.fields) declare_pattern(f.pattern, borrowed);
     }
 
     void arm_expression(const MatchArm& arm, const Expr& value, bool borrowed) {

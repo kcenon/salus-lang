@@ -106,15 +106,21 @@ struct ExprInfo {
     std::optional<std::int32_t> i32_literal; // 즉시 음수 리터럴의 부호를 포함한다.
 };
 
+struct PatternStep {
+    const VariantInfo* variant;
+    std::size_t field;
+};
+
 struct PatternBinding {
     std::string name;
-    std::size_t index; // 태그를 제외한 페이로드 인덱스다. 값 전체 바인딩에서는 사용하지 않는다.
+    std::vector<PatternStep> path; // Empty for a binding of the whole subject.
     Type type;
 };
 
 struct PatternInfo {
     const VariantInfo* variant = nullptr;
     std::vector<PatternBinding> bindings;
+    std::vector<std::size_t> fields; // Payload indices, in source order.
 };
 
 struct Signature {

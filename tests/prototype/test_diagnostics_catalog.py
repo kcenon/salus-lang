@@ -248,11 +248,10 @@ PARSER_CASES = (
          "fn main() { let e = E::A { x: 1, y: 2 }; match e { E::A { .., x } => {} } }\n",
          (1, "", "$SRC:3:63: [E_SYNTAX] expected '}' after '..' (the rest pattern must come last), "
                  "found identifier 'x'\n")),
-    Case("E_SYNTAX-nested-variant-pattern", "변형 페이로드 안의 중첩 패턴은 거부한다",
-         "compiler/prototype/parse.cpp:2208",
+    Case("E_TYPE-nested-variant-non-enum", "변형 패턴으로 정수 페이로드를 검사할 수 없다",
+         "spec/diagnostics.md (중첩 변형 패턴의 페이로드 타입)",
          "module m;\nenum E { A(i32) }\nfn main() { let e = E::A(1); match e { E::A(E::A(x)) => {} } }\n",
-         (1, "", "$SRC:3:46: [E_SYNTAX] nested patterns are not supported inside a variant payload; bind the value "
-                 "to a name and match it separately\n")),
+         (1, "", "$SRC:3:45: [E_TYPE] a nested variant pattern needs an enum payload, got i32\n")),
     Case("E_SYNTAX-await-call", "'.await()'처럼 괄호를 붙이면 메서드가 아니라고 안내한다",
          "compiler/prototype/parse.cpp:2357", "module m;\nasync fn f() {}\nasync fn main() { f().await(); }\n",
          (1, "", "$SRC:3:28: [E_SYNTAX] '.await' is not a method; write 'expr.await' without parentheses\n")),

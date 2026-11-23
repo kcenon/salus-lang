@@ -44,7 +44,7 @@ bool same_pattern(const ast::Pattern& a, const ast::Pattern& b) {
     return a.kind == b.kind && a.lo == b.lo && a.hi == b.hi && a.path == b.path
         && a.form == b.form && a.rest == b.rest && a.literal == b.literal
         && std::ranges::equal(a.fields, b.fields, [](const ast::PatternField& x, const ast::PatternField& y) {
-            return x.field.name == y.field.name && x.binder.name == y.binder.name;
+            return x.field.name == y.field.name && same_pattern(x.pattern, y.pattern);
         });
 }
 

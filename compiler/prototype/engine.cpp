@@ -1380,7 +1380,7 @@ private:
         const VariantInfo& v = lookup_variant(owner, p.path, p.variant_pos);
         const bool foreign = owner.decl->pos.file != p.pos.file;
         if (p.form != v.decl->form) fail(p.pos, "E_TYPE", "pattern form does not match variant `" + p.path + "`");
-        PatternInfo info{&v, {}};
+        PatternInfo info{&v, {}, {}};
         if (p.fields.size() > v.fields.size() && p.form == VariantForm::Tuple)
             fail(p.pos, "E_TYPE", "too many slots in tuple pattern `" + p.path + "`");
         std::vector<bool> seen(v.fields.size());
@@ -1394,11 +1394,28 @@ private:
                 if (seen[index]) fail(f.field.pos, "E_NAME", "repeated pattern field `" + f.field.name + "`");
             }
             seen[index] = true;
-            if (f.binder.name == "_") continue; // 버린 칸은 값을 드러내지 않는다.
-            if (foreign) require_visible(v.fields[index], f.binder.pos, "pattern binding `" + f.binder.name + "`");
-            if (!names.locals.emplace(f.binder.name, v.fields[index]).second)
-                fail(f.binder.pos, "E_NAME", "duplicate pattern binding `" + f.binder.name + "`");
-            info.bindings.push_back({f.binder.name, index, v.fields[index]});
+            info.fields.push_back(index);
+            const Pattern& child = f.pattern;
+            const Type& type = v.fields[index];
+            if (child.kind == Pattern::Kind::Wildcard) continue;
+            if (child.kind == Pattern::Kind::Binding) {
+                if (foreign) require_visible(type, child.pos, "pattern binding `" + child.path + "`");
+                if (!names.locals.emplace(child.path, type).second)
+                    fail(child.pos, "E_NAME", "duplicate pattern binding `" + child.path + "`");
+                info.bindings.push_back({child.path, {{&v, index}}, type});
+            } else {
+                if (foreign) require_visible(type, child.pos, "nested pattern");
+                if (!is_enum(type))
+                    fail(child.pos, is_protected(type) ? "E_PHI" : "E_TYPE",
+                         "a nested variant pattern needs an enum payload, got " + type_text(type));
+                auto nested = resolve_variant_pattern(child, *type.structure, names);
+                for (auto& binding : nested.bindings) {
+                    binding.path.insert(binding.path.begin(), PatternStep{&v, index});
+                    info.bindings.push_back(std::move(binding));
+                }
+                nested.bindings.clear();
+                analysis_.patterns[&child] = std::move(nested);
+            }
         }
         if (!p.rest && p.fields.size() != v.fields.size())
             fail(p.pos, "E_TYPE", "missing payload in pattern `" + p.path + "`; bind or discard each field");
@@ -1406,13 +1423,28 @@ private:
     }
 
     struct PatternDomain {
+        using Row = std::vector<const Pattern*>; // nullptr matches any value in this field.
+        static constexpr std::size_t coverage_budget = 100000;
+        enum class Coverage { Covered, Missing, Unknown };
+        struct PayloadCoverage {
+            std::vector<Row> rows;
+            bool truncated = false;
+        };
+        struct Gap {
+            std::int64_t value;
+            bool uncertain = false;
+        };
         Type type;
         std::string spelling; // 열거형을 패턴의 파일에서 쓰는 표기다(예: model::Event).
+        const Analysis& analysis;
         std::int32_t low = 0, high = 0;
         PatternCoverage covered;
         std::unordered_set<std::string_view> strings;
+        std::map<std::int32_t, PayloadCoverage> payloads;
+        std::size_t stored_cells = 0;
 
-        PatternDomain(Type t, std::string enum_spelling) : type(std::move(t)), spelling(std::move(enum_spelling)) {
+        PatternDomain(Type t, std::string enum_spelling, const Analysis& checked)
+            : type(std::move(t)), spelling(std::move(enum_spelling)), analysis(checked) {
             if (is_enum(type)) high = static_cast<std::int32_t>(type.structure->variants.size()) - 1;
             else if (type.kind == Kind::Bool) high = 1;
             else if (type.kind == Kind::JobPriority) high = static_cast<std::int32_t>(JobPriority::High);
@@ -1422,22 +1454,118 @@ private:
             }
         }
 
+        Row row(const Pattern* p, const VariantInfo& v) const {
+            Row cells(v.fields.size(), nullptr);
+            if (p) {
+                const auto& info = analysis.patterns.at(p);
+                for (std::size_t i = 0; i < p->fields.size(); ++i)
+                    if (p->fields[i].pattern.kind == Pattern::Kind::Variant) cells[info.fields[i]] = &p->fields[i].pattern;
+            }
+            return cells;
+        }
+
+        const VariantInfo& variant(const Pattern* p) const { return *analysis.patterns.at(p).variant; }
+
+        // Keep constraints on sibling fields together while specializing one enum column.
+        // Treat a search that exceeds the work bound as possibly uncovered.
+        Coverage uncovered(const Row& candidate, const std::vector<Row>& prior, const std::vector<const Type*>& types,
+                           std::size_t& work, unsigned depth) const {
+            if (prior.empty()) return Coverage::Missing;
+            const auto width = std::max<std::size_t>(candidate.size(), 1);
+            if (depth == 256 || work / width < prior.size()) return Coverage::Unknown;
+            work -= width * prior.size();
+            const auto concrete = [](const Pattern* p) { return p != nullptr; };
+            if (std::ranges::any_of(prior, [&](const Row& r) { return std::ranges::none_of(r, concrete); }))
+                return Coverage::Covered;
+            std::size_t col = 0;
+            while (!candidate[col] && std::ranges::none_of(prior, [&](const Row& r) { return r[col] != nullptr; })) ++col;
+            const auto test = [&](const VariantInfo& v) {
+                const auto expanded_width = std::max<std::size_t>(types.size() - 1 + v.fields.size(), 1);
+                if (work / expanded_width <= prior.size()) return Coverage::Unknown;
+                work -= expanded_width * (prior.size() + 1);
+                std::vector<const Type*> fields = types;
+                fields.erase(fields.begin() + col);
+                for (const Type& field : v.fields) fields.push_back(&field);
+                const auto expand = [&](const Row& r) {
+                    Row child = r;
+                    child.erase(child.begin() + col);
+                    auto slots = row(r[col], v);
+                    child.insert(child.end(), slots.begin(), slots.end());
+                    return child;
+                };
+                std::vector<Row> matching;
+                for (const Row& r : prior)
+                    if (!r[col] || &variant(r[col]) == &v) matching.push_back(expand(r));
+                return uncovered(expand(candidate), matching, fields, work, depth + 1);
+            };
+            if (candidate[col]) return test(variant(candidate[col]));
+            for (const auto& v : types[col]->structure->variants) {
+                const auto result = test(v);
+                if (result != Coverage::Covered) return result;
+            }
+            return Coverage::Covered;
+        }
+
+        Coverage coverage(const Row& candidate, const PayloadCoverage& prior, const VariantInfo& v) const {
+            std::vector<const Type*> types;
+            for (const auto& type : v.fields) types.push_back(&type);
+            std::size_t work = coverage_budget;
+            const auto result = uncovered(candidate, prior.rows, types, work, 0);
+            return result == Coverage::Missing && prior.truncated ? Coverage::Unknown : result;
+        }
+
         // str에서는 구간 [0, 0]이 열린 나머지를 나타낸다. 이는 catch-all만이
         // 덮을 수 있다. 리터럴 키는 파싱된 프로그램의 바이트를 빌린다.
         bool include(const Pattern& pattern, std::int32_t lo, std::int32_t hi, bool guarded) {
             if (lo > hi || !covered.first_missing(lo, hi)) return false;
             if (pattern.kind == Pattern::Kind::String)
                 return guarded ? !strings.contains(pattern.literal) : strings.insert(pattern.literal).second;
+            if (is_enum(type)) {
+                if (pattern.kind == Pattern::Kind::Variant) {
+                    const bool nested = std::ranges::any_of(pattern.fields, [](const PatternField& f) {
+                        return f.pattern.kind == Pattern::Kind::Variant;
+                    });
+                    if (const auto prior = payloads.find(lo); prior != payloads.end()) {
+                        const auto& v = variant(&pattern);
+                        if (coverage(row(&pattern, v), prior->second, v) == Coverage::Covered) return false;
+                    }
+                    if (nested) {
+                        if (!guarded) {
+                            auto& prior = payloads[lo];
+                            const auto& v = variant(&pattern);
+                            if (v.fields.size() <= coverage_budget - stored_cells) {
+                                stored_cells += v.fields.size();
+                                prior.rows.push_back(row(&pattern, v));
+                            } else prior.truncated = true;
+                        }
+                        return true;
+                    }
+                } else if (!missing()) return false;
+            }
             if (!guarded) covered.add(lo, hi);
             return true;
         }
 
-        std::optional<std::int64_t> missing() const {
-            return low <= high ? covered.first_missing(low, high) : std::nullopt;
+        std::optional<Gap> missing() const {
+            if (low > high) return std::nullopt;
+            for (auto first = covered.first_missing(low, high); first; first = covered.first_missing(*first + 1, high)) {
+                const auto it = payloads.find(*first);
+                if (it == payloads.end()) return Gap{*first};
+                const auto& v = type.structure->variants.at(*first);
+                const auto result = coverage(row(nullptr, v), it->second, v);
+                if (result != Coverage::Covered) return Gap{*first, result == Coverage::Unknown};
+                if (*first == high) break;
+            }
+            return std::nullopt;
         }
 
-        std::string witness(std::int64_t value) const {
-            if (is_enum(type)) return spelling + "::" + type.structure->variants.at(value).decl->name.name;
+        std::string witness(Gap gap) const {
+            const auto value = gap.value;
+            if (is_enum(type)) {
+                const auto name = spelling + "::" + type.structure->variants.at(value).decl->name.name;
+                const auto it = payloads.find(value);
+                return it != payloads.end() ? (gap.uncertain ? "all payloads of " : "a payload of ") + name : name;
+            }
             if (type.kind == Kind::Bool) return value ? "true" : "false";
             if (type.kind == Kind::JobPriority)
                 return "task::Priority::" + std::string(job_priority_names.at(value));
@@ -1449,7 +1577,7 @@ private:
     // 누락된 변형은 패턴을 쓴 파일의 표기로 알려 준다.
     PatternDomain domain_for(Type type, Position at) const {
         std::string spelling = is_enum(type) ? spelled(*type.structure, at.file) : std::string();
-        return PatternDomain(std::move(type), std::move(spelling));
+        return PatternDomain(std::move(type), std::move(spelling), analysis_);
     }
 
     static bool integer_patterns(const std::vector<Pattern>& patterns) {
@@ -1478,10 +1606,14 @@ private:
         if (names.locals.empty()) return;
         // 대안들이 필드를 서로 다른 순서로 나열하더라도 선언/해제 순서는 하나로 유지한다.
         auto& current = analysis_.patterns.at(&p).bindings;
-        std::unordered_map<std::string, std::size_t> offsets;
-        for (const auto& binding : current) offsets.emplace(binding.name, binding.index);
-        current = analysis_.patterns.at(&first).bindings;
-        for (auto& binding : current) binding.index = offsets.at(binding.name);
+        std::unordered_map<std::string, PatternBinding> bindings;
+        for (auto& binding : current) {
+            const auto name = binding.name;
+            bindings.emplace(name, std::move(binding));
+        }
+        current.clear();
+        for (const auto& binding : analysis_.patterns.at(&first).bindings)
+            current.push_back(std::move(bindings.at(binding.name)));
     }
 
     Scope check_alternatives(const std::vector<Pattern>& patterns, PatternDomain& domain,
@@ -1492,7 +1624,7 @@ private:
             auto lo = domain.low, hi = domain.high;
             if (p.kind == Pattern::Kind::Binding) {
                 names.locals.emplace(p.path, domain.type);
-                analysis_.patterns[&p] = {nullptr, {{p.path, 0, domain.type}}};
+                analysis_.patterns[&p] = {nullptr, {{p.path, {}, domain.type}}, {}};
             } else if (p.kind != Pattern::Kind::Wildcard) {
                 const Type& t = domain.type;
                 if (is_enum(t) && p.kind == Pattern::Kind::Variant) {
@@ -1570,8 +1702,9 @@ private:
         bool reachable = false;
         const Scope body = check_alternatives(patterns, domain, scope, false, reachable);
         if (const auto missing = domain.missing()) {
-            fail(patterns.front().pos, "E_MATCH", "refutable for pattern: missing " +
-                 domain.witness(*missing) + ". Use `if let` in the loop body to filter elements");
+            fail(patterns.front().pos, "E_MATCH", (missing->uncertain ? "cannot prove for pattern covers " :
+                 "refutable for pattern: missing ") + domain.witness(*missing) +
+                 ". Use `if let` in the loop body to filter elements");
         }
         bool has_break = false;
         const LoopTarget target(loop_break_, &has_break);
@@ -1599,8 +1732,8 @@ private:
                 fail(fallback.pos, "E_MATCH", std::string("the `else` block of a pattern binding must exit. ") + hint);
             }
         } else if (missing) {
-            fail(st.patterns.front().pos, "E_MATCH", "refutable let pattern: missing " + domain.witness(*missing) +
-                 ". Add an `else` block that exits");
+            fail(st.patterns.front().pos, "E_MATCH", (missing->uncertain ? "cannot prove let pattern covers " :
+                 "refutable let pattern: missing ") + domain.witness(*missing) + ". Add an `else` block that exits");
         }
         for (const auto& [name, bound] : names.locals) {
             require_new_binding(name, scope, st.patterns.front().pos);
@@ -1635,8 +1768,9 @@ private:
         }
         if (!conditional) {
             if (const auto missing = domain.missing())
-                fail(e.pos, "E_MATCH", "non-exhaustive match: missing " + domain.witness(*missing) +
-                     (type.kind == Kind::Text ? "; add an unguarded `_` arm" : "; add an unguarded arm"));
+                fail(e.pos, "E_MATCH", (missing->uncertain ? "cannot prove match covers " : "non-exhaustive match: missing ") +
+                     domain.witness(*missing) + (missing->uncertain || type.kind == Kind::Text ?
+                     "; add an unguarded `_` arm" : "; add an unguarded arm"));
         }
 
         std::vector<Type> values;
@@ -3495,23 +3629,28 @@ private:
         co_return own(structure, std::move(slots));
     }
 
-    const Pattern* selected(const std::vector<Pattern>& patterns, const Value& subject) const {
-        for (const Pattern& p : patterns) {
-            switch (p.kind) {
-            case Pattern::Kind::Wildcard: case Pattern::Kind::Binding: return &p;
-            case Pattern::Kind::String:
-                if (subject.text == p.literal) return &p;
-                break;
-            case Pattern::Kind::Variant:
-                if (subject.object->slots.front().integer == analysis_.patterns.at(&p).variant->tag) return &p;
-                break;
-            case Pattern::Kind::Boolean: case Pattern::Kind::Integer: case Pattern::Kind::JobPriority: {
-                const auto tag = p.kind == Pattern::Kind::Boolean ? subject.boolean : subject.integer;
-                if (p.lo <= tag && tag <= p.hi) return &p;
-                break;
-            }
-            }
+    bool matches(const Pattern& p, const Value& subject) const {
+        switch (p.kind) {
+        case Pattern::Kind::Wildcard: case Pattern::Kind::Binding: return true;
+        case Pattern::Kind::String: return subject.text == p.literal;
+        case Pattern::Kind::Variant: {
+            const auto& info = analysis_.patterns.at(&p);
+            const auto& slots = subject.object->slots;
+            if (slots.front().integer != info.variant->tag) return false;
+            for (std::size_t i = 0; i < p.fields.size(); ++i)
+                if (!matches(p.fields[i].pattern, slots.at(1 + info.fields[i]))) return false;
+            return true;
         }
+        case Pattern::Kind::Boolean: case Pattern::Kind::Integer: case Pattern::Kind::JobPriority: {
+            const auto tag = p.kind == Pattern::Kind::Boolean ? subject.boolean : subject.integer;
+            return p.lo <= tag && tag <= p.hi;
+        }
+        }
+        return false;
+    }
+
+    const Pattern* selected(const std::vector<Pattern>& patterns, const Value& subject) const {
+        for (const Pattern& p : patterns) if (matches(p, subject)) return &p;
         return nullptr;
     }
 
@@ -3521,11 +3660,12 @@ private:
         const auto entry = analysis_.patterns.find(&pattern);
         if (entry == analysis_.patterns.end()) return keep;
         for (const auto& b : entry->second.bindings) {
-            auto& field = entry->second.variant ? subject.object->slots.at(1 + b.index) : subject;
-            env.locals.emplace(b.name, Local(field, keep));
-            if (!borrow && field.object) {
-                adopt_at(keep++, field);
-                field = Value{};
+            Value* field = &subject;
+            for (const auto& step : b.path) field = &field->object->slots.at(1 + step.field);
+            env.locals.emplace(b.name, Local(*field, keep));
+            if (!borrow && field->object) {
+                adopt_at(keep++, *field);
+                *field = Value{};
             }
         }
         return keep;

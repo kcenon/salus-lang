@@ -209,33 +209,29 @@ private:
         use(owner, name, lookup(structures_, name));
         use(member, path.substr(sep + 2), lookup(variants_, path));
     }
-    void pattern_locals(const std::vector<Pattern>& patterns, Scope& scope, int parent, bool writable = false) {
-        for (const Pattern& p : patterns) {
-            if (p.kind == Pattern::Kind::Variant) use_variant(p.path, p.pos, p.variant_pos);
-            const auto checked = analysis_.patterns.find(&p);
-            const auto binder = [&](const FieldName& name, const detail::Type* type) {
-                if (name.name == "_") return;
-                if (const auto known = scope.locals.find(name.name); known != scope.locals.end()) {
-                    use(name.pos, name.name, known->second);
-                    return;
-                }
-                const auto description = type ? name.name + ": " + detail::type_spelling(*type) : name.name;
-                local(scope, name.name, writable ? "var " + description : description, name.pos, parent);
-            };
-            if (p.kind == Pattern::Kind::Binding) {
-                binder({p.pos, p.path}, checked == analysis_.patterns.end() ? nullptr : &checked->second.bindings.front().type);
+    void pattern_local(const Pattern& p, Scope& scope, int parent, bool writable, const detail::Type* type = nullptr) {
+        const auto checked = analysis_.patterns.find(&p);
+        if (p.kind == Pattern::Kind::Binding) {
+            if (const auto known = scope.locals.find(p.path); known != scope.locals.end()) {
+                use(p.pos, p.path, known->second);
+                return;
             }
-            for (std::size_t i = 0; i < p.fields.size(); ++i) {
-                const auto& f = p.fields[i];
-                if (!f.field.name.empty()) use(f.field.pos, f.field.name, field(p.path, f.field.name));
-                const detail::Type* type = nullptr;
-                if (checked != analysis_.patterns.end()) {
-                    const auto& v = *checked->second.variant;
-                    type = &v.fields.at(p.form == VariantForm::Record ? v.field_indices.at(f.field.name) : i);
-                }
-                binder(f.binder, type);
-            }
+            if (!type && checked != analysis_.patterns.end()) type = &checked->second.bindings.front().type;
+            const auto description = type ? p.path + ": " + detail::type_spelling(*type) : p.path;
+            local(scope, p.path, writable ? "var " + description : description, p.pos, parent);
         }
+        if (p.kind == Pattern::Kind::Variant) use_variant(p.path, p.pos, p.variant_pos);
+        for (std::size_t i = 0; i < p.fields.size(); ++i) {
+            const auto& f = p.fields[i];
+            if (!f.field.name.empty()) use(f.field.pos, f.field.name, field(p.path, f.field.name));
+            const detail::Type* child = checked == analysis_.patterns.end() ? nullptr :
+                &checked->second.variant->fields.at(checked->second.fields[i]);
+            pattern_local(f.pattern, scope, parent, writable, child);
+        }
+    }
+
+    void pattern_locals(const std::vector<Pattern>& patterns, Scope& scope, int parent, bool writable = false) {
+        for (const Pattern& p : patterns) pattern_local(p, scope, parent, writable);
     }
     void expression(const Expr& e, const Scope& scope, int parent) {
         using K = Expr::Kind;

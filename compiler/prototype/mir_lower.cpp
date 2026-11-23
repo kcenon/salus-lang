@@ -335,7 +335,7 @@ private:
             if (patterned) {
                 const auto& patterns = e.arms.front().patterns;
                 const Index tag = pattern_tag(init, value);
-                if (!analysis_.exprs.at(&init).pattern_exhaustive) match_patterns(tag, patterns, misses);
+                if (!analysis_.exprs.at(&init).pattern_exhaustive) match_patterns(value, tag, patterns, misses);
                 project(patterns, slots, value, tag, false);
                 publish_bindings(patterns.front(), slots, body);
             } else if (init.kind != Expr::Kind::Boolean || init.text != "true") {
@@ -547,13 +547,47 @@ private:
         branches.clear();
     }
 
+    static bool nested_pattern(const Pattern& pattern) {
+        return std::ranges::any_of(pattern.fields, [](const PatternField& field) {
+            return field.pattern.kind == Pattern::Kind::Variant;
+        });
+    }
+
+    Index borrowed_payload(Index subject, detail::PatternStep step, Position pos) {
+        const Index dst = slot(types_.lower(step.variant->fields[step.field], pos), true);
+        auto& load = fn_.code[append(Op::Field, pos, dst, {subject})];
+        load.target = 1 + step.field;
+        load.integer = step.variant->tag;
+        return dst;
+    }
+
+    void test_variant(Index subject, Index tag, const Pattern& p, std::vector<Index>& misses) {
+        const auto& info = analysis_.patterns.at(&p);
+        const auto test = pattern_branch(tag, p, info.variant->tag, "==");
+        fn_.code[test].target = fn_.code.size();
+        misses.push_back(test);
+        for (std::size_t i = 0; i < p.fields.size(); ++i) {
+            const Pattern& child = p.fields[i].pattern;
+            if (child.kind != Pattern::Kind::Variant) continue;
+            const std::size_t field = info.fields[i];
+            const Index value = borrowed_payload(subject, {info.variant, field}, child.pos);
+            test_variant(value, pattern_tag(info.variant->fields[field], value, child.pos), child, misses);
+        }
+    }
+
     // 성공한 대안은 공유되는 하나의 guard/본문으로 점프한다. 실패한
     // 비교는 다음 대안이나 다음 arm으로 흘러내린다.
-    void match_patterns(Index subject, const std::vector<Pattern>& patterns, std::vector<Index>& misses) {
+    void match_patterns(Index value, Index subject, const std::vector<Pattern>& patterns, std::vector<Index>& misses) {
         std::vector<Index> hits;
+        std::vector<Index> jumps;
         for (const Pattern& p : patterns) {
             patch_misses(misses);
             if (p.kind == Pattern::Kind::Wildcard || p.kind == Pattern::Kind::Binding) break;
+            if (nested_pattern(p)) {
+                test_variant(value, subject, p, misses);
+                jumps.push_back(append(Op::Jump, p.pos));
+                continue;
+            }
             Index hit;
             if (p.kind == Pattern::Kind::String) {
                 const Index literal = slot(Type::Text);
@@ -574,6 +608,7 @@ private:
             misses.push_back(hit);
         }
         for (Index at : hits) fn_.code[at].target = fn_.code.size();
+        for (Index at : jumps) fn_.code[at].target = fn_.code.size();
     }
 
     // 데이터를 담은 열거형은 활성 변형 태그를 먼저 읽는다. 정수·불리언 등은 원래 값을 바로 패턴과 비교한다.
@@ -615,22 +650,23 @@ private:
                 if (slots.front() != subject) copy(slots.front(), subject, p.pos);
                 break;
             }
-            const auto variant = info.variant->tag;
-            Index test = none;
-            if (&p != &patterns.back()) {
-                test = pattern_branch(tag, p, variant, "==");
-                fn_.code[test].target = fn_.code.size();
-            }
+            std::vector<Index> misses;
+            if (&p != &patterns.back()) test_variant(subject, tag, p, misses);
             for (Index i = 0; i < slots.size(); ++i) {
                 const Index dst = slots[i];
                 const bool move = !guard && types_.owns(fn_.slots.at(dst));
-                auto& load = fn_.code[append(move ? Op::TakeField : Op::Field, p.pos, dst, {subject})];
-                load.target = 1 + info.bindings[i].index;
-                load.integer = variant;
+                const auto& path = info.bindings[i].path;
+                Index parent = subject;
+                for (std::size_t depth = 0; depth + 1 < path.size(); ++depth)
+                    parent = borrowed_payload(parent, path[depth], p.pos);
+                const auto& leaf = path.back();
+                auto& load = fn_.code[append(move ? Op::TakeField : Op::Field, p.pos, dst, {parent})];
+                load.target = 1 + leaf.field;
+                load.integer = leaf.variant->tag;
             }
-            if (test != none) {
+            if (!misses.empty()) {
                 exits.push_back(append(Op::Jump, p.pos));
-                fn_.code[test].otherwise = fn_.code.size();
+                patch_misses(misses);
             }
         }
         for (Index at : exits) fn_.code[at].target = fn_.code.size();
@@ -644,7 +680,7 @@ private:
         if (!live_) return;
         const Index tag = pattern_tag(init, subject);
         std::vector<Index> misses;
-        if (st.values.size() == 2) match_patterns(tag, st.patterns, misses);
+        if (st.values.size() == 2) match_patterns(subject, tag, st.patterns, misses);
         project(st.patterns, slots, subject, tag, false);
         drop_from(temps, st.pos);
         if (!misses.empty()) {
@@ -678,7 +714,7 @@ private:
             patch_misses(misses);
             // 완전성 검사는 마지막 arm에 도달하면 일치함을 증명한다.
             const bool fallback = &arm == &e.arms.back();
-            if (!fallback) match_patterns(tag, arm.patterns, misses);
+            if (!fallback) match_patterns(subject, tag, arm.patterns, misses);
             else if (conditional) drop_from(head, e.pos);
             if (arm.guard) {
                 const Visible restore(visible_);

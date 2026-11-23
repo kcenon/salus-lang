@@ -66,10 +66,7 @@ struct FieldName {
 
 enum class VariantForm { Unit, Tuple, Record };
 
-struct PatternField {
-    FieldName field;   // 이름 있는 필드이며, 튜플 슬롯이면 비어 있다.
-    FieldName binder;  // "_"는 해당 슬롯을 버린다.
-};
+struct PatternField;
 
 struct Pattern {
     enum class Kind { Wildcard, Boolean, Integer, Variant, Binding, String, JobPriority };
@@ -82,6 +79,11 @@ struct Pattern {
     std::vector<PatternField> fields{};
     bool rest = false; // 레코드 패턴 안의 '..'이다.
     std::string literal{}; // 문자열 패턴을 디코딩한 바이트이며, 내장된 NUL도 포함한다.
+};
+
+struct PatternField {
+    FieldName field;   // 이름 있는 필드이며, 튜플 슬롯이면 비어 있다.
+    Pattern pattern;
 };
 
 struct MatchArm {

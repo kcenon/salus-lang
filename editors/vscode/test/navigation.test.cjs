@@ -126,6 +126,30 @@ test("stdio navigation uses checked bindings, fields, type annotations and safe 
   assert.deepEqual(await ls.ask("documentSymbol"), []);
 });
 
+test("nested enum pattern bindings and variant names retain UTF-16 navigation ranges", async t => {
+  const ls = await connect(t);
+  const lines = [
+    "module patterns;",
+    "enum Leaf { Empty, Number(i32) }",
+    "enum Envelope { Wrapped { item: Leaf, stamp: i32 } }",
+    "fn get(value: Envelope) -> i32 {",
+    "  match value {",
+    "    Envelope::Wrapped { item: /* 😀 */ Leaf::Number(count), .. } if count > 0 => count,",
+    "    _ => 0,",
+    "  }",
+    "}",
+  ];
+  await ls.open(lines.join("\n"));
+  const ask = (method, token, add = 0) => ls.ask(method, { position: position(lines, 5, token, add) });
+  const binder = position(lines, 5, "count)");
+  assert.deepEqual((await ask("definition", "count >")).map(loc => loc.range), [{
+    start: binder, end: { line: binder.line, character: binder.character + "count".length },
+  }]);
+  assert.equal((await ask("hover", "count >")).contents.value, "count: i32");
+  assert.deepEqual((await ask("definition", "Number(")).map(loc => loc.range.start),
+    [position(lines, 1, "Number(")]);
+});
+
 test("stdio navigation uses the live buffer and saved transitive modules from the project root", { skip: process.platform === "win32" }, async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "salus navigation "));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
