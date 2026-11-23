@@ -85,6 +85,19 @@ std::shared_ptr<int> LiveCode::retain_async(std::uint32_t file, const std::strin
     return lease;
 }
 
+bool LiveCode::resume_live(bool allow_reload) {
+    if (log_ && keep) {
+        // Retain the verified prefix from memory, even if the files on disk changed during replay.
+        for (const auto& file : *first_) keep(file.text);
+        for (const auto& revision : pending_)
+            for (const auto& file : revision.files) keep(file.text);
+        retain_before_reload_ = true;
+    }
+    if (!allow_reload || (log_ && !keep)) return false;
+    kind_ = log_ ? SessionKind::Recording : SessionKind::Live;
+    return true;
+}
+
 // 예외를 던질 수 있는 작업이 모두 끝난 뒤에 부른다. 바뀐 비동기 함수에 살아 있는 퓨처가 있으면 게시하지 않는다.
 ReloadResult LiveCode::publish(std::unique_ptr<Module> module, const Program& program,
                                const std::vector<std::string_view>& texts, std::string hash,
@@ -102,17 +115,24 @@ ReloadResult LiveCode::publish(std::unique_ptr<Module> module, const Program& pr
     }
     // 이 판에서 바로 앞 판과 바이트가 다른 파일이다(--keep-sources). 판 1의 해시는 드라이버가 읽은 바이트에서 센다.
     std::vector<std::string_view> changed;
-    if (keep) {
+    if (keep && kind_ != SessionKind::Playback) {
         for (std::size_t i = 0; i < texts.size(); ++i) {
             const bool first = current().digests.empty();
             if (first ? replay::source_digest((*first_)[i].text) != next->digests[i]
                       : current().digests[i] != next->digests[i]) changed.push_back(texts[i]);
         }
     }
+    if (retain_before_reload_) {
+        try {
+            for (const auto text : changed) keep(text);
+        } catch (const replay::RecordError&) {
+            return {"store", {}, {}};
+        }
+    }
     // 실행 중인 디스패치 테이블을 교체하기 전에 예외를 던질 수 있는 모든 작업을 수행한다.
     std::erase_if(versions_, [](const auto& entry) { return entry.second.expired(); });
     versions_.insert_or_assign(next->id, next);
-    if (log_) {
+    if (log_ && kind_ != SessionKind::Playback) {
         // 정지 지점이 없는 리로드(첫 go 전)는 태스크·파일·행·열이 0이다. 게시한 판의 결합 식별값과 파일별 해시(단일 소스는
         // 그 바이트의 해시 하나), 그 정지의 실행 순번(첫 go 전은 0)을 함께 남긴다(표지 128, recording.cpp).
         ReloadPoint point{site ? site->task : 0, site ? site->revision : current().id, site ? site->pos : Position{0, 0}};
@@ -122,14 +142,18 @@ ReloadResult LiveCode::publish(std::unique_ptr<Module> module, const Program& pr
         log_->push_back(std::move(point));
     }
     current_ = std::move(next);
-    for (const auto text : changed) keep(text);
+    if (!retain_before_reload_) for (const auto text : changed) keep(text);
     return {"applied", {}, {}};
 }
 
 // 파일 해시와 인터페이스 호환 여부를 확인하고 새 판을 게시한다. 실행 중인 프레임이 가리키는 이전 판은 참조가 남는 동안 보존한다.
 ReloadResult LiveCode::reload(std::string_view expected_hash, const DebugSite* site) {
+    if (kind_ == SessionKind::Playback) return {linked_ ? "replay-linked" : "replay", {}, {}};
+    if (linked_ && !negotiated_) return {"linked", {}, {}};
+    if (kind_ == SessionKind::Pinned) return {"replay", {}, {}};
+    // A waiting read uses the previous stop's sequence, so a reload here could not be replayed at that sequence.
+    if (site && site->instruction && site->instruction->op == Op::ReadLine) return {"input", {}, {}};
     if (linked_) return reload_linked(expected_hash, site);
-    if (kind_ == SessionKind::Playback || kind_ == SessionKind::Pinned) return {"replay", {}, {}};
     const auto source = read_candidate(path_);
     if (!source) return {"unreadable", {}, {}};
     const auto hash = replay::source_digest(*source);
@@ -155,9 +179,6 @@ ReloadResult LiveCode::reload(std::string_view expected_hash, const DebugSite* s
 // 판을 협상하지 않은 편집기 클라이언트(소스 목록 판 1만 승인)에는 직전 판과 같은 바이트로 답한다. 재생은 "replay-linked",
 // 그 밖의 연결 세션(기록·경로 고정 포함)은 "linked"다. 사유를 구별하는 터미널과 판을 협상한 클라이언트만 새 사유를 받는다.
 ReloadResult LiveCode::reload_linked(std::string_view expected_hash, const DebugSite* site) {
-    if (kind_ == SessionKind::Playback) return {"replay-linked", {}, {}};
-    if (!negotiated_) return {"linked", {}, {}};
-    if (kind_ == SessionKind::Pinned) return {"replay", {}, {}};
     std::vector<std::optional<std::string>> texts;
     for (const auto& source : sources_) texts.push_back(read_candidate(source.first));
     // 지문 대조가 먼저다. 편집기가 확인한 바이트와 다르면 어느 파일이든(시작 소스가 사라진 경우 포함) stale이고,
@@ -329,6 +350,8 @@ const char* reload_message(std::string_view status) {
                "debug edited modules with salus debug, then save a new run with salus run --record";
     if (status == "stale") return "source changed while preparing the reload; retry";
     if (status == "compile") return "edited source failed checking";
+    if (status == "input") return "continue to a debugger stop before reloading";
+    if (status == "store") return "cannot keep the edited source in the source store";
     return "cannot read the edited source";
 }
 

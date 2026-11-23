@@ -151,6 +151,7 @@ function activateDebug(context, runProgram) {
   const reloads = new WeakMap();
   // 여러 파일 핫 리로드를 협상한 세션의 참여 파일이다(어댑터의 salus/sources 이벤트). 없으면 이전처럼 program만 본다.
   const participants = new Map(); // 세션 id → 참여 파일
+  const resumedWithReload = new Set();
   // 저장한 문서가 세션의 소스인지 본다. 연결 세션은 시작 소스와 실제로 읽은 모듈 파일만 해당한다.
   function related(session, file) {
     const files = participants.get(session.id);
@@ -180,7 +181,8 @@ function activateDebug(context, runProgram) {
   function liveSession() {
     const session = vscode.debug.activeDebugSession;
     return vscode.workspace.isTrusted && session?.type === "salus" && !session.configuration.noDebug &&
-      !session.configuration.replayFile && !session.configuration.schedulePath ? session : undefined;
+      (!session.configuration.replayFile || resumedWithReload.has(session.id)) && !session.configuration.schedulePath
+      ? session : undefined;
   }
   const factory = {
     createDebugAdapterDescriptor(debugSession) {
@@ -207,10 +209,15 @@ function activateDebug(context, runProgram) {
     vscode.debug.registerDebugConfigurationProvider("salus", provider),
     vscode.debug.registerDebugAdapterDescriptorFactory("salus", factory),
     vscode.debug.onDidReceiveDebugSessionCustomEvent(event => {
-      if (event.session?.type === "salus" && event.event === "salus/sources" && Array.isArray(event.body?.files))
+      if (event.session?.type !== "salus") return;
+      if (event.event === "salus/sources" && Array.isArray(event.body?.files))
         participants.set(event.session.id, event.body.files);
+      if (event.event === "salus/resumeReload") resumedWithReload.add(event.session.id);
     }),
-    vscode.debug.onDidTerminateDebugSession(session => participants.delete(session.id)),
+    vscode.debug.onDidTerminateDebugSession(session => {
+      participants.delete(session.id);
+      resumedWithReload.delete(session.id);
+    }),
     // 저장한 파일이 세션의 소스일 때만 적용한다. 무관한 파일을 저장하면 요청을 보내지 않는다. 연결 세션은 저장된 참여
     // 파일 전체를 한 판으로 적용하며, 편집 중인 다른 문서를 저장하지 않는다.
     vscode.workspace.onDidSaveTextDocument(doc => {

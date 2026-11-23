@@ -625,6 +625,11 @@ const REPLAY_ARGS_CASES = [
       resumeAfterEnd: true, resumeRecordFile: "/r/next.salrec" }, debug: true,
     expect: ["replay", "/r/a.salrec", "--source", "/w/app.sal", "--input", "/r/in.txt", "--sources-from", "/r/kept", "--debug",
       "--editor", "--record", "/r/next.salrec"] },
+  { id: "resume-keep-debug", pins: "재생할 저장소와 새 판을 쓸 저장소를 별도 인수로 넘긴다",
+    config: { replayFile: "/r/a.salrec", program: "/w/app.sal", sourcesFrom: "/r/kept",
+      resumeAfterEnd: true, resumeRecordFile: "/r/next.salrec", resumeKeepSources: "/r/next kept" }, debug: true,
+    expect: ["replay", "/r/a.salrec", "--source", "/w/app.sal", "--sources-from", "/r/kept", "--debug", "--editor",
+      "--record", "/r/next.salrec", "--keep-sources", "/r/next kept"] },
   { id: "resume-record-run", pins: "디버거 없는 재생에도 그대로 넘겨 CLI의 사용법 오류를 보인다",
     config: { replayFile: "/r/a.salrec", program: "/w/app.sal", resumeAfterEnd: true, resumeRecordFile: "/r/next.salrec" },
     debug: false, expect: ["replay", "/r/a.salrec", "--source", "/w/app.sal", "--record", "/r/next.salrec"] }
@@ -678,8 +683,11 @@ const RESOLVE_RECORDING_CASES = [
   { id: "sources-blank", pins: "빈 sourcesFrom은 거부한다", config: { replayFile: "a.salrec", sourcesFrom: "" },
     throws: "sourcesFrom에 기록한 판별 원문 저장소 디렉터리를 지정하세요." },
   { id: "resume-record-folder", pins: "resumeRecordFile은 replayFile과 같이 작업 폴더 기준이다",
-    config: { replayFile: "r/a.salrec", resumeAfterEnd: true, resumeRecordFile: "r/next.salrec" }, folder: "/w",
-    expect: { replayFile: "/w/r/a.salrec", resumeRecordFile: "/w/r/next.salrec" } },
+    config: { replayFile: "r/a.salrec", resumeAfterEnd: true, resumeRecordFile: "r/next.salrec", resumeKeepSources: "r/kept" },
+    folder: "/w", expect: { replayFile: "/w/r/a.salrec", resumeRecordFile: "/w/r/next.salrec", resumeKeepSources: "/w/r/kept" } },
+  { id: "resume-keep-without-record", pins: "resumeKeepSources는 새 기록과 함께 쓴다",
+    config: { replayFile: "r/a.salrec", resumeAfterEnd: true, resumeKeepSources: "r/kept" },
+    throws: "resumeKeepSources에는 resumeRecordFile과 함께 판별 원문 저장소 디렉터리 경로를 지정하세요." },
   { id: "resume-record-no-folder", pins: "폴더가 없으면 프로그램의 디렉터리 기준이다",
     config: { replayFile: "/abs/a.salrec", resumeAfterEnd: true, resumeRecordFile: "next.salrec" },
     expect: { resumeRecordFile: "/p/src/next.salrec" } },
@@ -1507,6 +1515,33 @@ test("activateDebug: 등록 내용과 디버그 명령", async t => {
   const descriptor = log.debugFactories[0].factory.createDebugAdapterDescriptor({ workspaceFolder: undefined });
   assert.deepEqual(Object.keys(descriptor.impl), ["onDidSendMessage", "handleMessage", "dispose"]);
   descriptor.impl.dispose();
+});
+
+test("activateDebug enables manual and on-save replay reload only for the resumed session", async t => {
+  const { state, doc, log, listeners, ws } = debugSetup(t, () => ({ settings: { "salus.debug.reloadOnSave": true } }));
+  const requests = [];
+  const session = state.session = { id: "replay", type: "salus",
+    configuration: { program: doc.uri.fsPath, replayFile: path.join(ws, "first.salrec") },
+    async customRequest(command) { requests.push(command); return { status: "applied", revision: 2 }; } };
+  const mod = { uri: Uri.file(path.join(ws, "src/step.sal")) };
+  const reload = log.commands.get("salus.reloadFunctions");
+  const [receive] = listeners.onDidReceiveDebugSessionCustomEvent;
+  const [save] = listeners.onDidSaveTextDocument;
+  const [terminate] = listeners.onDidTerminateDebugSession;
+  receive({ session, event: "salus/sources", body: { files: [{ path: mod.uri.fsPath }] } });
+  save(mod);
+  assert.equal(await reload(), false);
+  assert.deepEqual(requests, []);
+  receive({ session, event: "salus/resumeReload" });
+  save(doc);
+  assert.deepEqual(await reload(), { status: "applied", revision: 2 });
+  save(mod);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(requests, ["salus/reload", "salus/reload"]);
+  terminate(session);
+  save(mod);
+  assert.equal(await reload(), false);
+  assert.deepEqual(requests, ["salus/reload", "salus/reload"]);
 });
 
 // ----- language-client.cjs: activateNavigation --------------------------------------------------------

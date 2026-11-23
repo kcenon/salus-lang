@@ -57,7 +57,7 @@ class Client {
       },
       launch: config => {
         const { program, schedulePath, scheduleInput, scheduleFingerprint, replayFile, replayInput, recordFile, keepSources,
-          sourcesFrom, resumeRecordFile } = config;
+          sourcesFrom, resumeRecordFile, resumeKeepSources } = config;
         // 실행 기록 재생은 확장과 같은 인수(replay FILE --source PROGRAM [--input FILE] [--sources-from DIR] --debug
         // --editor)로, 기록하는 세션은 debug --editor --record FILE [--keep-sources DIR]로 시작한다(recordings.cjs의
         // replayArgs·recordArgs). 재생 구성의 resumeRecordFile은 replayArgs와 같이 --editor 뒤의 --record다.
@@ -66,7 +66,8 @@ class Client {
         const args = options.argv ? options.argv(config) : replayFile
           ? ["replay", replayFile, "--source", program, ...(replayInput ? ["--input", replayInput] : []),
             ...(sourcesFrom ? ["--sources-from", sourcesFrom] : []), "--debug", "--editor",
-            ...(resumeRecordFile ? ["--record", resumeRecordFile] : [])]
+            ...(resumeRecordFile ? ["--record", resumeRecordFile] : []),
+            ...(resumeKeepSources ? ["--keep-sources", resumeKeepSources] : [])]
           : ["debug", "--editor", ...(recordFile ? ["--record", recordFile] : []),
             ...(keepSources ? ["--keep-sources", keepSources] : []),
             ...(schedulePath ? ["--schedule-path", schedulePath] : []),
@@ -4741,6 +4742,58 @@ async function replayToTheEnd(t, state, record) {
   return [c.stdout, c.child.exitCode];
 }
 
+test("resumed editor reload preserves the active frame and records the new linked revision", async t => {
+  const state = freshState(t);
+  const files = {
+    "app.sal": "module app;\nimport ward.step;\nfn main() {\n    io::println(step::run(1));\n    io::println(step::run(2));\n}\n",
+    "ward/step.sal": "module ward.step;\nexport fn run(n: i32) -> i32 {\n    let value: i32 = n + 1;\n    value\n}\n",
+  };
+  const options = { state, input: "", files, entry: "app.sal" };
+  const childSource = client => path.join(client.directory, "ward/step.sal");
+  const start = new Client(t, null, options);
+  const record = path.join(state, "parent.salrec");
+  await startLinked(start, { "ward/step.sal": [{ line: 3 }] }, { recordFile: record });
+  assert.equal((await start.event("stopped")).body.reason, "breakpoint");
+  await start.request("disconnect", { terminateDebuggee: true });
+  await start.event("terminated");
+  await closed(start.child);
+  assert.equal(start.child.exitCode, 0);
+  const parent = fs.readFileSync(record);
+
+  const c = new Client(t, null, options);
+  const child = childSource(c);
+  const next = path.join(state, "child.salrec");
+  const kept = path.join(state, "child sources");
+  await startLinked(c, {}, { replayFile: record, resumeAfterEnd: true, resumeRecordFile: next, resumeKeepSources: kept });
+  assert.equal((await c.event("stopped")).body.reason, "end");
+  assert.equal((await c.raw("salus/reload")).success, false);
+  assert.equal(fs.existsSync(kept), false);
+  await c.request("next", { threadId: 1 });
+  await c.event("salus/resumeReload");
+  assert.equal((await c.event("stopped")).body.reason, "step");
+  assert.equal((await c.stack())[0].line, 4);
+  const first = files["ward/step.sal"];
+  const edited = first.replace("n + 1", "n * 10");
+  fs.writeFileSync(child, edited);
+  assert.deepEqual(await c.request("salus/reload"), { status: "applied", revision: 2 });
+  const frame = (await c.stack())[0];
+  assert.equal(frame.source.path, child);
+  assert.equal((await c.request("source", { sourceReference: frame.source.sourceReference })).content, first);
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  await closed(c.child);
+  assert.deepEqual([c.child.exitCode, c.stdout], [0, "2\n20\n"]);
+  assert.deepEqual(fs.readFileSync(record), parent);
+  assert.deepEqual(recordInfo(next, state).reloads.map(point => point.changed), [[1]]);
+  assert.equal(fs.readFileSync(path.join(kept, sha256(edited)), "utf8"), edited);
+
+  fs.writeFileSync(child, "no longer matches any revision");
+  fs.unlinkSync(c.program);
+  assert.equal(execFileSync(binary, ["replay", next, "--sources-from", kept], {
+    encoding: "utf8", env: { ...process.env, XDG_STATE_HOME: state }
+  }), "2\n20\n");
+});
+
 test("resumeRecordFile saves the resumed session as a recording that replays like the uninterrupted run", async t => {
   const state = freshState(t);
   const record = await recordSoloStop(t, state);
@@ -4953,7 +5006,7 @@ test("resumeRecordFile stops gracefully even before the adapter handles resumed 
   assert.equal(fs.existsSync(next), true);
   assert.deepEqual(recordInfo(next, state).end, recordInfo(record, state).end);
   assert.deepEqual(consoleLines(c).filter(line => line.includes("resumeRecordFile")), [RESUMED_SAVED + "\n"]);
-  // resumeRecordFile 없는 재생의 끝난 자리에서의 중지는 0.37.0 어댑터와 같은 종료(신호)와 명령이다.
+  // resumeRecordFile 없는 재생의 끝난 자리에서의 중지는 0.37.0 어댑터와 같은 종료(신호)다.
   const load = extensionSourcesAt(t, "96f646e");
   if (!load) return t.skip("the parent extension needs the repository history");
   const stops = [];
@@ -4968,6 +5021,9 @@ test("resumeRecordFile stops gracefully even before the adapter handles resumed 
     await closed(s.child);
     stops.push([s.child.exitCode, s.child.signalCode, sent, s.stdout, consoleLines(s)]);
   }
+  const currentCommands = stops[1][2];
+  assert.equal(currentCommands[currentCommands.indexOf("resumes 1") + 1], "resumeload 1");
+  stops[1][2] = currentCommands.filter(command => command !== "resumeload 1");
   assert.deepEqual(stops[1], stops[0]);
   assert.equal(stops[0][1], "SIGTERM");
 });
@@ -5000,7 +5056,7 @@ test("resumeRecordFile accepts resumed without inputEnded and saves after readin
     await c.event("terminated");
     await closed(c.child);
     const resumed = bridge.trim().split("\n").map(JSON.parse).filter(message => message.event === "resumed");
-    assert.deepEqual(resumed, [{ event: "resumed" }]);
+    assert.deepEqual(resumed, [resumeRecordFile ? { event: "resumed" } : { event: "resumed", hotReload: true }]);
     runs.push([c.stdout, c.child.exitCode, consoleLines(c).filter(line => line.includes("resumeRecordFile"))]);
     if (resumeRecordFile) assert.equal(fs.existsSync(resumeRecordFile), true);
   }

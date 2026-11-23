@@ -72,6 +72,7 @@
 // 그 자리의 `resume`에는 {"event":"resumed"}로 답하고 go까지 명령을 더 받으며, 그 go부터 프로그램이 기록에 없는 실제 실행을
 // 한다(스케줄 테이프를 떼고 입력은 --input의 소비한 뒤 부분, 그 밖에는 EOF). 그 밖의 자리, 협상하지 않은 클라이언트,
 // 두 번째 `resume`은 무시한다. ready의 바이트는 바뀌지 않으므로 협상하지 않은 클라이언트에게 세션은 이전과 같다.
+// Send `resumeload 1` after `resumes 1` to opt into live reload. The resume reply adds "hotReload":true if available.
 // 기록하는 세션(debug --record --editor)도 명령과 이벤트가 같다. 승인한 목록을 모두 보낸 때가 세션의 성립이며, 그 전에
 // 채널이 닫히거나 승인 없이 go가 오면 기록하지 않는다. 성립한 뒤 go 전후에 채널이 닫히면 중단한 세션으로 기록한다.
 // 기록하는 연결 세션의 ready에는 linkedReload 대신 "recordReload":1을 붙인다. 직전 판 클라이언트는 이 필드를 모르므로
@@ -290,10 +291,12 @@ protected:
 
     // 끝난 자리(잠금 아래, 그 자리의 대조와 판 적용을 마친 뒤)에서 사용자가 요청해 실제 실행으로 이어 간다. 끝난 자리까지 기록한
     // 판을 모두 적용했는지 다시 본 뒤, 부른 쪽이 테이프를 떼고 입력을 바꾼다(Ending::resume). 그 뒤로는 끝난 자리를 대조하지 않는다.
-    void resume_replay() {
+    bool resume_replay(bool allow_reload) {
         settled();
-        ending_->resumed = true;
+        const bool reload = live->resume_live(allow_reload);
         ending_->resume();
+        ending_->resumed = true;
+        return reload;
     }
 
     // 재생할 중단 기록의 끝난 정지인지 본다(콜백마다 잠금 아래, enter 뒤). 그 순번의 정지가 종류·태스크·프레임 리비전·
@@ -768,11 +771,13 @@ private:
             // 끝난 자리에서 이어 가기를 승인한다. ends 1 뒤에, 끝난 자리에 이르기 전에 보내야 한다(늦은 승인은 무시한다). 승인한
             // 클라이언트의 끝난 자리 이벤트에만 "resumable":true가 붙으므로 이 명령을 모르는 처리계와 구별할 수 있다.
             if (*command == "resumes 1" && ends_ && !ending_->reached && ending_->resume) resumes_ = true;
+            if (*command == "resumeload 1" && resumes_ && !ending_->reached) resume_reload_ = true;
             // 끝난 자리에서 실제 실행으로 이어 간다. {"event":"resumed"}로 답하고 go까지 명령을 더 받는다(그 go가 프로그램을
             // 계속한다). 승인하지 않았거나 끝난 자리가 아니거나 이미 이어 갔으면 이전처럼 무시한다.
             if (*command == "resume" && resumes_ && at_end_ && !ending_->resumed) {
-                resume_replay();
-                if (!emit(R"({"event":"resumed"})"))
+                const bool reload = resume_replay(resume_reload_);
+                if (reload) live->accept_linked_reload();
+                if (!emit(reload ? R"({"event":"resumed","hotReload":true})" : R"({"event":"resumed"})"))
                     return false;
             }
             if (command->starts_with("text ") && sources_) {
@@ -913,6 +918,7 @@ private:
     bool revisions_ = false; // 클라이언트가 리비전별 소스 표 판 1을 승인했다(revisions 1).
     bool ends_ = false;      // 클라이언트가 중단 기록의 끝난 자리를 승인했다(ends 1).
     bool resumes_ = false;   // 클라이언트가 끝난 자리에서 이어 가기를 승인했다(resumes 1).
+    bool resume_reload_ = false;
     bool at_end_ = false;    // 끝난 자리에서 명령을 받고 있다(serve_end).
     std::function<void()> establish_; // 승인한 목록을 모두 보낸 뒤 한 번 부른다(mir.hpp의 debug).
 };
@@ -1080,7 +1086,7 @@ private:
         } else if (!final) {
             say("resume works only at the end of the interrupted recording");
         } else {
-            resume_replay();
+            resume_replay(true);
             final = false;
             say(resumed_line);
             // 끝난 정지에서 센 방문의 조건 오류다. 일반 debug는 그 정지를 보이기 전에 알린다.
@@ -1470,7 +1476,7 @@ bool debug(const Module& module, const Program& program, const std::vector<modul
            bool playback, std::vector<ReloadPoint>* reloads, const std::function<void()>& settle,
            const std::function<void()>& establish, EditorInput* input, Revisions* revisions, Ending* ending) {
     if (ending && ending->expected && !playback) throw std::logic_error("mir::debug: a recorded end replays only in playback");
-    // 기록하는 세션만 교체 지점 목록(reloads)을 넘긴다. 재생은 그 목록 없이 playback이다.
+    // A resumed session can supply a new reload log while starting in read-only Playback.
     const SessionKind kind = playback ? SessionKind::Playback : options.choices ? SessionKind::Pinned
                            : reloads ? SessionKind::Recording : SessionKind::Live;
     LiveCode code(module, program, files, kind, reloads);

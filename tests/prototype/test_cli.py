@@ -3449,11 +3449,12 @@ async fn main() {
             self.assertEqual(invoke(*args, self.source).returncode, 2)
 
     @contextmanager
-    def live_debugger(self, *args, program=None, state=None, binary=None):
+    def live_debugger(self, *args, program=None, state=None, binary=None, replay=None):
         import select
         import time
         env = dict(os.environ, XDG_STATE_HOME=str(state or self.source.parent / "private state"))
-        with subprocess.Popen([binary or BINARY, "debug", *map(str, args), program or self.source], env=env, stdin=subprocess.PIPE,
+        command = ["replay", replay, "--debug", *args] if replay else ["debug", *args, program or self.source]
+        with subprocess.Popen([binary or BINARY, *map(str, command)], env=env, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
             def prompt(command=None):
                 if command is not None:
@@ -11902,14 +11903,14 @@ async fn main() -> i32 {
                 self.assertEqual(runs[0][1][2].splitlines()[-1], message)
 
     @unittest.skipUnless(os.name == "posix", "editor descriptors are supported on macOS and Linux")
-    def test_resume_is_explicit_refuses_progress_before_it_and_keeps_the_replay_read_only_after_it(self):
+    def test_resume_is_explicit_and_enables_live_terminal_reload_only_after_it(self):
         state = self.key_state()
         self.write(self.SOLO)
         record = self.source.with_name("stopped.salrec")
         self.assertEqual(self.recorded("debug", "--record", record, self.source, stdin=b"b 10\nc\nc\nq\n",
                                        state=state).returncode, 0)
         # 끝난 자리 전의 resume, 끝난 자리의 진행 명령(새 거부 문구가 resume을 안내한다), resume, 두 번째 resume, 이어 간 뒤의
-        # reload(기존 재생 문구), 단계 실행이 차례로 동작한다.
+        # reload(실제 실행의 reload 문구), 단계 실행이 차례로 동작한다.
         fixed = self.recorded("replay", record, "--debug", stdin=b"reload\nq\n", state=state)
         refusal = fixed.stderr.replace(b"(salus) ", b"").splitlines()[1]
         self.assertTrue(refusal.startswith(b"replay uses a fixed source"), refusal)
@@ -11920,7 +11921,7 @@ async fn main() -> i32 {
         self.assertEqual(lines[1:], [
             b"resume works only at the end of the interrupted recording\n",
             os.fsencode(f"[end of recording] main at {self.source}:10:9 (task 1, frame 1)\n"),
-            *[self.PAST_END] * 4, self.RESUMED, b"the replay already runs past the end of the recording\n", refusal + b"\n",
+            *[self.PAST_END] * 4, self.RESUMED, b"the replay already runs past the end of the recording\n", b"source is unchanged\n",
             os.fsencode(f"[step] step at {self.source}:3:5 (task 1, frame 3)\n"),
             os.fsencode(f"#0 step at {self.source}:3:5 (frame 3)\n"), os.fsencode(f"#1 main at {self.source}:10:9 (frame 1)\n"),
             b"[program finished]\n"])
@@ -12329,6 +12330,17 @@ async fn main() -> i32 {
                 self.assertEqual(stopped.returncode, 0, stopped.stderr)
                 self.assertEqual(unseal(again), unseal(record))
                 self.assertEqual(self.bytes_under(record, state), kept)
+                if label == "input":
+                    with self.live_debugger(*given, replay=record, state=state) as (child, prompt):
+                        self.assertIn("[end of recording]", prompt("c"))
+                        self.assertIn("[resumed]", prompt("resume"))
+                        self.assertIn("continue to a debugger stop before reloading", prompt("reload"))
+                        prompt("b 8")
+                        self.assertIn("[breakpoint]", prompt("c"))
+                        entry.write_bytes(entry.read_bytes().replace(b"100 / (n - 5) - 25", b"105 / (n - 5) - 25"))
+                        self.assertIn("(revision 2)", prompt("reload"))
+                        out, err = child.communicate(b"c\n", timeout=10)
+                    self.assertEqual((child.returncode, out), expected[:2], err)
 
     @unittest.skipUnless(os.name == "posix", "editor descriptors are supported on macOS and Linux")
     def test_record_resumed_chains_interruptions_of_a_multi_task_session_until_the_run_to_the_end(self):
@@ -12672,6 +12684,69 @@ async fn main() -> i32 {
         self.assertEqual((info["version"], info["sourcesFrom"]), (1, True))
         self.assertEqual({replay[:2] for replay in replays}, {(0, b"31\n")})
         self.assertEqual(unseal(target)[0], b"SALREC01")
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_resumed_reload_records_old_and_new_revisions_at_the_same_stop(self):
+        state = self.key_state()
+        self.write(self.SOLO)
+        first = self.source.read_bytes()
+        second = first.replace(b"n + 1", b"n * 10")
+        third = first.replace(b"n + 1", b"n * 100")
+        parent = self.source.with_name("parent.salrec")
+        parent_store = self.source.parent / "parent-sources"
+        with self.live_debugger("--record", parent, "--keep-sources", parent_store, state=state) as (child, prompt):
+            prompt("b 3")
+            self.assertIn("[breakpoint] step", prompt("c"))
+            self.source.write_bytes(second)
+            self.assertIn("(revision 2)", prompt("reload"))
+            child.communicate(b"q\n", timeout=10)
+        self.assertEqual(child.returncode, 0)
+        def info(record):
+            return json.loads(self.recorded("replay", record, "--info", state=state).stdout)
+
+        earlier = info(parent)["reloads"][0]
+        before = self.bytes_under(parent, parent_store)
+        invalid_store = self.source.with_name("not-a-directory")
+        invalid_store.touch()
+        failed = self.source.with_name("failed.salrec")
+        bad = self.resumed_record(parent, failed, "--sources-from", parent_store, "--keep-sources", invalid_store, state=state)
+        self.assertEqual((bad.returncode, bad.stdout, failed.exists()), (2, b"", False), bad.stderr)
+        self.assertIn(b"--keep-sources must name a directory", bad.stderr)
+        self.assertIn(b"no recording was saved", bad.stderr)
+        self.assertNotIn(self.RESUMED, bad.stderr)
+        chained = self.source.with_name("chained.salrec")
+        kept = self.source.parent / "chained-sources"
+        with self.live_debugger("--sources-from", parent_store, "--record", chained, "--keep-sources", kept,
+                                replay=parent, state=state) as (child, prompt):
+            self.assertIn("[end of recording] step", prompt("c"))
+            self.assertIn("fixed source", prompt("reload"))
+            self.assertFalse(kept.exists())
+            self.source.write_bytes(third)
+            self.assertIn("[resumed]", prompt("resume"))
+            # Temporarily put invalid bytes at revision 3's content address.
+            poisoned = kept / hashlib.sha256(third).hexdigest()
+            poisoned.write_bytes(b"bad retained bytes")
+            self.assertIn("cannot keep the edited source", prompt("reload"))
+            poisoned.unlink()
+            self.assertIn("(revision 3)", prompt("reload"))
+            self.assertIn("revision 1", prompt("bt"))
+            out, err = child.communicate(b"q\n", timeout=10)
+        self.assertEqual((child.returncode, out), (0, b""), err)
+        self.assertEqual(info(chained)["reloads"], [earlier, earlier])
+        self.assertEqual(info(chained)["end"], info(parent)["end"])
+        self.assertEqual(self.bytes_under(parent, parent_store), before)
+        self.assertEqual({file.read_bytes() for file in kept.iterdir()}, {first, second, third})
+        for file in parent_store.iterdir():
+            file.unlink()
+        parent_store.rmdir()
+        self.source.unlink()
+        self.assertEqual([run[:2] for run in self.replays_of(chained, "--sources-from", kept, state=state)], [(0, b"")] * 3)
+        whole = self.source.with_name("whole.salrec")
+        resumed = self.resumed_record(chained, whole, "--sources-from", kept, state=state)
+        self.assertEqual((resumed.returncode, resumed.stdout), (0, b"301\n"), resumed.stderr)
+        self.assertEqual(info(whole)["reloads"], [earlier, earlier])
+        for run in self.replays_of(whole, "--sources-from", kept, state=state):
+            self.assertEqual(run[:2], (0, b"301\n"), run)
 
     @unittest.skipUnless(os.name == "posix", "editor descriptors are supported on macOS and Linux")
     def test_record_resumed_saves_nothing_without_resuming_and_refuses_other_combinations_before_effects(self):

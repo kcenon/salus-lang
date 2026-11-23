@@ -13,8 +13,8 @@ usage: salus check [--library] [--max-errors N] [--project FILE.salproj] FILE
        salus run [--engine ast|mir] --explore-schedules [--max-schedules N] [--schedule-depth N] [--input FILE] FILE
        salus run [--engine ast|mir] --explore-schedules --fingerprint --debug-sources 1 [bounds] [--input FILE] FILE
        salus run --record SESSION.salrec [--embed-input] [--input FILE] [--engine ast|mir] [--schedule ORDER] FILE
-       salus replay SESSION.salrec [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] [--record NEW.salrec] | --engine ast|mir] [--trace-mir]
-       salus replay SESSION.salrec --sources-from DIR [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] [--record NEW.salrec]] [--trace-mir]
+       salus replay SESSION.salrec [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] [--record NEW.salrec [--keep-sources DIR]] | --engine ast|mir] [--trace-mir]
+       salus replay SESSION.salrec --sources-from DIR [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] [--record NEW.salrec [--keep-sources DIR]]] [--trace-mir]
        salus replay SESSION.salrec --info [--debug-sources 1 [--summary]]
        salus sources DIR --keep SESSION.salrec [--keep SESSION.salrec]... [--prune]
        salus emit-llvm [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE
@@ -92,6 +92,8 @@ usage: salus check [--library] [--max-errors N] [--project FILE.salproj] FILE
          --record NEW.salrec (with --debug, for an interrupted recording that records where it ended) saves the
          session as a new recording once it resumes past that end: the replayed part and what ran after it, up
          to a run to the end or a new interruption; a session that does not resume saves nothing
+         resume enables hot reload at debugger stops; also pass --keep-sources DIR with --record to
+         enable reloads and retain the sources of every revision for the new recording
   sources  reports which files of a source store (debug --keep-sources DIR) the recordings named by --keep
          need for replay --sources-from: every file of every revision, revision 1 included (a recording without
          reloads needs its revision 1), as one JSON line with each recording's "needed" count and "missing"

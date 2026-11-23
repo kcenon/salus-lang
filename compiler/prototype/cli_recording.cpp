@@ -217,10 +217,15 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
     }
     // 원문 저장소는 목적지 검사 뒤에 한 번 연 디렉터리이며, 세션이 끝날 때까지 쥔다(replay::SourceStore).
     std::optional<replay::SourceStore> store;
-    // 세션 중 원문을 저장하지 못했다(--keep-sources). 리로드·실행은 그대로 두고 세션 끝에 알린다.
+    // Ordinary debug reports a failed keep at exit. A resumed recording requires retention before accepting each reload.
     bool unkept = false;
     if (keep)
         revisions.keep = [&](std::string_view text) {
+            if (playback) {
+                if (!store) store.emplace(*keep);
+                store->keep(text);
+                return;
+            }
             try {
                 store->keep(text);
             } catch (const replay::RecordError&) {
@@ -242,6 +247,8 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
     // 그 밖의 조합을 거부한다). 새 기록은 프로그램 시작부터 세션의 끝까지다. 끝난 자리까지는 원 기록과 대조한 같은 사건·입력을,
     // 이어 간 뒤에는 실제 실행의 사건·입력을 이어 적는다. 원 기록 파일·키·저장소는 읽기만 한다.
     const bool chained = resumable && destination.has_value();
+    std::vector<ReloadPoint> chained_reloads;
+    if (chained) chained_reloads = r.reloads;
     // 이어 가지 않고 끝난 세션(끝난 자리 전의 q·EOF·불일치, 끝난 자리의 q·EOF·resume 없는 go)은 새 기록을 남기지 않는다.
     // 그 한 줄은 명령이 끝날 때 main.cpp가 쓴다(ResumedRecordNotice). 여기서는 알리지 않을 경우만 정한다.
     // 이어 가기 전에 프로그램의 읽기가 앞부분의 EOF를 보았으면 이음매의 위치와 읽기 수를 기억한다.
@@ -387,7 +394,7 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
                 throw replay::RecordError("replay input consumption differs from the interrupted recording at its end");
         };
     }
-    // 이어 간 세션의 새 기록을 게시한다. 원 기록의 소스 식별·파일 목록·스케줄 선택·교체 지점(순번·판)을 그대로 담고, 입력은 세션
+    // 이어 간 세션의 새 기록을 게시한다. 원 기록의 소스 식별·파일 목록·스케줄 선택·교체 지점(순번·판)을 그대로 담고 새 교체 지점을 잇는다. 입력은 세션
     // 전체에서 소비한 바이트다(원 기록이 입력을 담았으면 새 기록도 담는다. 이어 간 뒤의 입력은 --input이 없으면 EOF다).
     // stopped이면 이어 간 뒤에 처음 끝난 자리를 담은 중단 기록, 아니면 결과(반환값 또는 패닉 위치)를 담은 완주 기록이다.
     const auto save_chained = [&](bool stopped) {
@@ -407,7 +414,7 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
         next.identity.input = replay::input_digest(next.identity.source, bytes);
         if (r.embedded_input) next.embedded_input = bytes;
         next.events = std::move(tape).take_events();
-        next.reloads = r.reloads;
+        next.reloads = std::move(chained_reloads);
         next.sequenced = !next.reloads.empty();
         if (stopped) {
             if (!interruption.observed) throw replay::RecordError("the resumed session did not record where it ended");
@@ -435,7 +442,7 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
                 bool finished = false;
                 try {
                     finished = mir::debug(module, program, files, editor, std::cout, std::cerr, hits, options, &result,
-                                          playback != nullptr, playback ? nullptr : &r.reloads,
+                                          playback != nullptr, chained ? &chained_reloads : playback ? nullptr : &r.reloads,
                                           playback ? std::function<void()>(settle) : std::function<void()>{},
                                           negotiated ? std::function<void()>(establish) : std::function<void()>{},
                                           controlled ? &*controlled : nullptr, &revisions,

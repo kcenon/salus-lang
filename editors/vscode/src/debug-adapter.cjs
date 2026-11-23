@@ -35,8 +35,8 @@
 // 실행한다. 그 뒤의 정지는 일반 디버그 세션과 같다. 구성 속성이 꺼져 있으면 이전처럼 거부하고 `resumes 1`을 보내지 않으며,
 // 켜져 있어도 "resumable"을 붙이지 않는 처리계(이전 판)와는 이어 가기를 거부한다.
 // 재생 구성의 resumeRecordFile(resumeAfterEnd와 함께)은 처리계 인수 --record로 이어 간 세션 전체를 새 기록으로 남긴다
-// (recordings.cjs). 채널의 협상·이벤트는 같다. 중지는 이어 갔는지와
-// 상관없이 명령 채널만 닫아 처리계가 게시 여부를 정하게 하고, 끝난 뒤 목적지가 생겼는지로 저장 결과를 알린다.
+// (recordings.cjs). 중지는 이어 갔는지와 상관없이 명령 채널만 닫아 처리계가 게시 여부를 정하게 한다.
+// `resumeload 1` opts into live reload after a positive resumed.hotReload response. Recording reloads also requires resumeKeepSources.
 // 디스크는 readRegular로만 읽는다. 차단하지 않고 열어 정규 파일인지와 크기를 먼저 보므로 FIFO·장치에서 이벤트 루프가 멈추지
 // 않고 크기가 다른 파일을 통째로 읽지 않는다. 시작 파일이 그런 특수 파일이면 처리계를 띄우지 않고 시작을 끝낸다.
 const fs = require("node:fs");
@@ -54,6 +54,8 @@ const reloadErrors = {
   "record-linked": "이 Salus 실행 파일은 기록하는 디버그 세션에서 여러 파일 프로그램의 함수 본문을 적용하지 않습니다. Salus를 갱신하거나, 기록 없이 F5로 디버깅하면 적용할 수 있습니다.",
   modules: "연결한 파일 묶음, 모듈 이름, import 또는 읽는 순서가 바뀌었습니다. 디버그 세션을 재시작하세요.",
   unreadable: "디버깅 중인 원본 파일을 읽을 수 없습니다.",
+  input: "함수 본문을 적용하려면 다음 디버거 정지점으로 진행하세요.",
+  store: "편집한 원문을 판별 원문 저장소에 저장할 수 없습니다.",
   stale: "저장한 뒤 파일이 다시 변경되었습니다. 다시 적용하세요.",
   compile: "수정한 소스를 검사하지 못했습니다."
 };
@@ -200,7 +202,7 @@ function validEvent(message) {
       (Object.keys(message).length === 3 && message.resumable === true));
     // 이전 CLI가 resumeRecordFile 재생에서 보낸 "inputEnded":true도 받는다(validEnd가 구성을 본다).
     case "resumed": return Object.keys(message).length === 1 ||
-      (Object.keys(message).length === 2 && message.inputEnded === true);
+      (Object.keys(message).length === 2 && (message.inputEnded === true || message.hotReload === true));
     case "source": return Number.isSafeInteger(message.id) && typeof message.path === "string" &&
       (message.pathEncoding === undefined || (message.pathEncoding === "hex" && /^(?:[0-9a-f]{2})+$/.test(message.path))) &&
       typeof message.module === "string" && (message.id === 0 ? message.module === "" : moduleName.test(message.module)) &&
@@ -670,6 +672,20 @@ class SalusDebugSession {
     else if (kind === "recordingEnd") this.onStartEnd(message);
     else if (kind === "resumed") {
       this.resumedRun = true;
+      if (message.hotReload) {
+        this.resumedRevision = this.revision;
+        if (this.linked) {
+          if (!this.linkedReload) {
+            this.linkedReload = true;
+            this.tables.set(1, this.sources);
+            this.hashes.set(1, this.linked.ready.hash);
+          }
+          this.announceSources();
+        } else {
+          this.reloadSupport = true;
+        }
+        this.event("salus/resumeReload");
+      }
       this.command("go");
     }
     else this.onStack(message.frames);
@@ -688,7 +704,10 @@ class SalusDebugSession {
   // 첫 go 전의 끝은 recordingEnd 이벤트다.
   validEnd(kind, message) {
     if (kind === "recordingEnd") return this.endSupport && (message.resumable === undefined || this.resumeAsked);
-    if (kind === "resumed") return this.resumeAsked && (message.inputEnded === undefined || Boolean(this.resumeRecordFile));
+    if (kind === "resumed") return this.resumeAsked &&
+      (message.inputEnded === undefined || Boolean(this.resumeRecordFile)) &&
+      (!message.hotReload || ((!this.resumeRecordFile || this.resumeKeepSources) &&
+        (this.linked ? /^[0-9a-f]{64}$/.test(this.linked.ready.hash) : this.singleKept)));
     if (message.recordingEnd === undefined) return message.resumable === undefined;
     if (!this.endSupport || !["site", "panic", "data"].includes(kind)) return false;
     if (message.resumable !== undefined && (!this.resumeAsked || message.resumable !== true)) return false;
@@ -723,6 +742,7 @@ class SalusDebugSession {
   askResume() {
     this.resumeAsked = true;
     this.write("resumes 1");
+    if (!this.resumeRecordFile || this.resumeKeepSources) this.write("resumeload 1");
   }
 
   // 단일 소스 세션의 ready다. 재생이면 소스 목록 없이 판과 끝난 자리를 협상한다(시작하는 go보다 먼저 보낸다). 여러 판 기록의
@@ -1429,7 +1449,7 @@ class SalusDebugSession {
     const reference = (revision - 1) * this.sources.length + source.id + 1;
     this.publishedSources.add(reference);
     // 원문 저장소로 재생하는 세션의 원문은 디스크가 아니라 기록한 그 판의 바이트다.
-    const label = this.sourcesFrom ? " (기록한 리비전 " + revision + ")"
+    const label = this.sourcesFrom && revision <= (this.resumedRevision ?? Infinity) ? " (기록한 리비전 " + revision + ")"
       : revision === 1 ? " (디버그 시작 시점)" : " (리비전 " + revision + ")";
     const result = { name: source.name + label, sourceReference: reference };
     if (source.file) result.path = source.file;
@@ -1457,12 +1477,14 @@ class SalusDebugSession {
     }
     const name = path.basename(this.program);
     // 단일 소스 재생은 그 프레임의 판 해시가 지금 디스크 바이트와 같으면 원래 경로를, 다르면 보관한 그 판의 원문 참조를 쓴다.
-    // 저장소로 재생하면 "기록한 리비전 N", 저장소 없는 재생(판 1뿐)은 "디버그 시작 시점"이다.
+    // 저장소에서 읽은 판, 디버그 시작 판, 이어 간 뒤 편집한 판을 구별한다.
     if (this.singleKept) {
       const kept = this.snapshots.get(frame.revision);
       if (!kept || fresh.get("program:" + kept.size) === kept.hash) return { name, path: this.program };
       this.publishedSources.add(frame.revision);
-      const label = this.sourcesFrom ? " (기록한 리비전 " + frame.revision + ")" : " (디버그 시작 시점)";
+      const label = this.sourcesFrom && frame.revision <= (this.resumedRevision ?? Infinity)
+        ? " (기록한 리비전 " + frame.revision + ")"
+        : frame.revision === 1 ? " (디버그 시작 시점)" : " (리비전 " + frame.revision + ")";
       return { name: name + label, path: this.program, sourceReference: frame.revision };
     }
     if (this.snapshots.has(frame.revision) && (frame.revision !== this.revision || this.diskChanged)) {
@@ -1560,11 +1582,14 @@ class SalusDebugSession {
     } else if (!this.requested) {
       // 이어 간 뒤의 종료 코드 2는 재생의 불일치가 아니라 새 기록을 게시하지 못한 것이다(이어 간 뒤에는 대조하지 않는다).
       const unsaved = this.resumeRecordFile && this.resumedRun && code === 2 && !problem && !signal;
-      const replayed = this.replayFile && this.sources.length && !problem && !signal && !unsaved ? replayExit(code)
+      const resumeFailed = resumePending && this.resumeKeepSources && code === 2 && !problem && !signal;
+      const replayed = this.replayFile && this.sources.length && !problem && !signal && !unsaved && !resumeFailed
+        ? replayExit(code)
         : undefined;
       if (problem) this.notify(problem);
       else if (signal) this.notify(`Salus 프로그램이 신호로 종료했습니다(${signal}).`);
       else if (unsaved) { /* 아래에서 저장 결과로 알린다. */ }
+      else if (resumeFailed) this.notify("기록의 끝에서 실제 실행으로 이어 가지 못했습니다. 터미널의 진단을 확인하세요.", "important");
       else if (replayed) this.notify(...replayed);
       else if (this.recordFile && code === 2) this.notify(UNSAVED);
       else if (code) this.notify(`Salus 프로그램이 끝났습니다(종료 코드 ${code}).`, "console");
@@ -1619,6 +1644,9 @@ const requests = {
       fail("resumeRecordFile에는 replayFile·resumeAfterEnd(true)와 함께 이어 간 세션을 저장할 새 기록 파일의 절대 경로를 " +
         "지정하세요.");
     }
+    if (args.resumeKeepSources !== undefined && (typeof args.resumeKeepSources !== "string" ||
+        !path.isAbsolute(args.resumeKeepSources) || !args.resumeRecordFile))
+      fail("resumeKeepSources에는 resumeRecordFile과 함께 판별 원문 저장소 디렉터리의 절대 경로를 지정하세요.");
     this.program = args.program;
     this.fingerprint = args.scheduleFingerprint;
     this.schedulePath = args.schedulePath;
@@ -1629,6 +1657,7 @@ const requests = {
     // 중단 기록의 끝난 자리에서 계속·단계 실행을 실제 실행으로 이어 간다(replayFile과 함께만 뜻이 있다).
     this.resumeAfterEnd = args.resumeAfterEnd === true && typeof args.replayFile === "string";
     this.resumeRecordFile = args.resumeRecordFile;
+    this.resumeKeepSources = args.resumeKeepSources;
     this.programKey = this.requestKey(args.program);
     this.noDebug = args.noDebug === true;
     this.stopOnPanic = args.stopOnPanic === true && !this.noDebug;
@@ -1650,8 +1679,9 @@ const requests = {
     if (positive(args.source?.sourceReference)) {
       // 원문 저장소로 재생하는 세션에서 판 2 이후의 참조는 기록한 리비전의 원문이다. 판 1과 그 밖의 세션은 이전 문구 그대로다.
       // 판 1의 참조는 디버그를 시작할 때 읽은(보관한) 원문, 판 2 이후는 기록한 리비전의 원문이다(단일·연결 같다).
-      const recorded = (this.singleRevisions && args.source.sourceReference > 1) || (this.sources.length &&
-        this.sourcesFrom && Math.floor((args.source.sourceReference - 1) / this.sources.length) + 1 > 1);
+      const revision = this.sources.length ? Math.floor((args.source.sourceReference - 1) / this.sources.length) + 1
+        : args.source.sourceReference;
+      const recorded = this.sourcesFrom && revision > 1 && revision <= (this.resumedRevision ?? Infinity);
       return {breakpoints: specs.map(spec => ({verified: false, line: spec?.line,
         message: recorded ? RECORDED_BREAKPOINT : this.sources.length || this.singleKept ? SNAPSHOT_BREAKPOINT
           : "이전 리비전에서는 스텝으로 이동할 수 있습니다. 새 중단점은 현재 원본에 설정하세요."}))};
@@ -1746,7 +1776,7 @@ const requests = {
   "salus/reload"(args, request) {
     if (this.sources.length && !this.ended && !this.requested && !this.noDebug) {
       // 원문 저장소로 재생하는 세션은 판을 협상했어도 기록한 판만 적용하므로 이전 읽기 전용 재생과 같이 보내지 않고 거부한다.
-      if (!this.linkedReload || this.replayFile) {
+      if (!this.linkedReload || (this.replayFile && this.resumedRevision === undefined)) {
         fail(this.replayFile ? reloadErrors["replay-linked"] : this.recordFile ? reloadErrors["record-linked"]
           : this.fingerprint || this.schedulePath ? reloadErrors.replay : reloadErrors.linked);
       }

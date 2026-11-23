@@ -71,8 +71,8 @@ constexpr std::string_view usage_text =
     "       salus run [--engine ast|mir] --explore-schedules [--max-schedules N] [--schedule-depth N] [--input FILE] FILE\n"
     "       salus run [--engine ast|mir] --explore-schedules --fingerprint --debug-sources 1 [bounds] [--input FILE] FILE\n"
     "       salus run --record SESSION.salrec [--embed-input] [--input FILE] [--engine ast|mir] [--schedule ORDER] FILE\n"
-    "       salus replay SESSION.salrec [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] [--record NEW.salrec] | --engine ast|mir] [--trace-mir]\n"
-    "       salus replay SESSION.salrec --sources-from DIR [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] [--record NEW.salrec]] [--trace-mir]\n"
+    "       salus replay SESSION.salrec [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] [--record NEW.salrec [--keep-sources DIR]] | --engine ast|mir] [--trace-mir]\n"
+    "       salus replay SESSION.salrec --sources-from DIR [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] [--record NEW.salrec [--keep-sources DIR]]] [--trace-mir]\n"
     "       salus replay SESSION.salrec --info [--debug-sources 1 [--summary]]\n"
     "       salus sources DIR --keep SESSION.salrec [--keep SESSION.salrec]... [--prune]\n"
     "       salus emit-llvm [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE\n"
@@ -150,6 +150,8 @@ constexpr std::string_view usage_text =
     "         --record NEW.salrec (with --debug, for an interrupted recording that records where it ended) saves the\n"
     "         session as a new recording once it resumes past that end: the replayed part and what ran after it, up\n"
     "         to a run to the end or a new interruption; a session that does not resume saves nothing\n"
+    "         resume enables hot reload at debugger stops; also pass --keep-sources DIR with --record to\n"
+    "         enable reloads and retain the sources of every revision for the new recording\n"
     "  sources  reports which files of a source store (debug --keep-sources DIR) the recordings named by --keep\n"
     "         need for replay --sources-from: every file of every revision, revision 1 included (a recording without\n"
     "         reloads needs its revision 1), as one JSON line with each recording's \"needed\" count and \"missing\"\n"
@@ -622,6 +624,7 @@ int replay_body(int argc, char** argv, salus::cli::ResumedRecordNotice& notice) 
         else if (arg == "--trace-tasks" && !settings.options.task_trace) settings.options.task_trace = &std::cerr;
         else if (arg == "--trace-mir" && !settings.hits) settings.hits = true;
         else if (arg == "--record" && !settings.record && i + 1 < argc) settings.record = argv[++i];
+        else if (arg == "--keep-sources" && !settings.keep_sources && i + 1 < argc) settings.keep_sources = argv[++i];
         else return usage_error("invalid or repeated replay option");
     }
     // --info는 단독으로(이전 판과 같은 출력), 또는 --debug-sources N 하나와만 쓴다. 다른 옵션과 섞으면 이전 판과 같이 거부한다.
@@ -639,6 +642,7 @@ int replay_body(int argc, char** argv, salus::cli::ResumedRecordNotice& notice) 
     static constexpr const char* record_resumed =
         "replay --record requires --debug and an interrupted recording that records where it ended";
     if (settings.record && !debug) return usage_error(record_resumed);
+    if (settings.keep_sources && !settings.record) return usage_error("--keep-sources requires --record");
     if (settings.editor && (!debug || !salus::mir::editor_channels_open()))
         return usage_error("--editor requires --debug and editor descriptors 3 and 4");
     try {

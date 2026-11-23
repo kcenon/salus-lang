@@ -85,6 +85,7 @@ public:
 
     std::shared_ptr<int> retain_async(std::uint32_t file, const std::string& name);
     ReloadResult reload(std::string_view expected_hash, const DebugSite* site);
+    bool resume_live(bool allow_reload);
 
     // 기록하는 연결 세션이 판을 게시할 때 그 판에서 바뀐 파일의 바이트로 부른다(mir.hpp의 Revisions::keep).
     std::function<void(std::string_view)> keep;
@@ -133,6 +134,7 @@ private:
     SessionKind kind_;
     bool linked_;
     bool negotiated_ = false;
+    bool retain_before_reload_ = false;
     std::vector<ReloadPoint>* log_;
     std::vector<ReloadPoint> points_; // 재생할 교체 지점이다(schedule).
     std::vector<Candidate> pending_;  // points_와 나란한 준비한 판이다.

@@ -29,6 +29,8 @@ function resolveRecording(config, folder, program) {
       config.resumeAfterEnd !== true))
     throw new Error("resumeRecordFile에는 replayFile·resumeAfterEnd(true)와 함께 이어 간 세션을 저장할 새 기록 파일 경로를 " +
       "지정하세요.");
+  if (config.resumeKeepSources !== undefined && (blank(config.resumeKeepSources) || config.resumeRecordFile === undefined))
+    throw new Error("resumeKeepSources에는 resumeRecordFile과 함께 판별 원문 저장소 디렉터리 경로를 지정하세요.");
   if (config.recordFile !== undefined) {
     if (blank(config.recordFile) || config.replayFile !== undefined || config.schedulePath !== undefined ||
         config.replayInput !== undefined || config.sourcesFrom !== undefined)
@@ -51,7 +53,8 @@ function resolveRecording(config, folder, program) {
   return { ...config, replayFile: path.resolve(base, config.replayFile),
     ...(config.replayInput !== undefined ? { replayInput: path.resolve(base, config.replayInput) } : {}),
     ...(config.sourcesFrom !== undefined ? { sourcesFrom: path.resolve(base, config.sourcesFrom) } : {}),
-    ...(config.resumeRecordFile !== undefined ? { resumeRecordFile: path.resolve(base, config.resumeRecordFile) } : {}) };
+    ...(config.resumeRecordFile !== undefined ? { resumeRecordFile: path.resolve(base, config.resumeRecordFile) } : {}),
+    ...(config.resumeKeepSources !== undefined ? { resumeKeepSources: path.resolve(base, config.resumeKeepSources) } : {}) };
 }
 
 // 디버그 세션(debug --editor)의 기록 인수다. 판별 원문 저장소는 기록과 함께만 넘긴다.
@@ -72,6 +75,7 @@ function replayArgs(config, debug) {
     args.push("--engine", config.runMode);
   }
   if (config.resumeRecordFile) args.push("--record", config.resumeRecordFile);
+  if (config.resumeKeepSources) args.push("--keep-sources", config.resumeKeepSources);
   return args;
 }
 
