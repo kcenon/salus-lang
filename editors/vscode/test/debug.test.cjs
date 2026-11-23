@@ -57,14 +57,16 @@ class Client {
       },
       launch: config => {
         const { program, schedulePath, scheduleInput, scheduleFingerprint, replayFile, replayInput, recordFile, keepSources,
-          sourcesFrom } = config;
+          sourcesFrom, resumeRecordFile } = config;
         // 실행 기록 재생은 확장과 같은 인수(replay FILE --source PROGRAM [--input FILE] [--sources-from DIR] --debug
         // --editor)로, 기록하는 세션은 debug --editor --record FILE [--keep-sources DIR]로 시작한다(recordings.cjs의
-        // replayArgs·recordArgs). options.argv가 있으면 그 함수가 구성에서 만든 인수(이전 판 확장의 replayArgs 등)를 쓴다.
+        // replayArgs·recordArgs). 재생 구성의 resumeRecordFile은 replayArgs와 같이 --editor 뒤의 --record다.
+        // options.argv가 있으면 그 함수가 구성에서 만든 인수(이전 판 확장의 replayArgs 등)를 쓴다.
         // 키는 시험이 소유한 상태 디렉터리(options.state)에서만 쓴다.
         const args = options.argv ? options.argv(config) : replayFile
           ? ["replay", replayFile, "--source", program, ...(replayInput ? ["--input", replayInput] : []),
-            ...(sourcesFrom ? ["--sources-from", sourcesFrom] : []), "--debug", "--editor"]
+            ...(sourcesFrom ? ["--sources-from", sourcesFrom] : []), "--debug", "--editor",
+            ...(resumeRecordFile ? ["--record", resumeRecordFile] : [])]
           : ["debug", "--editor", ...(recordFile ? ["--record", recordFile] : []),
             ...(keepSources ? ["--keep-sources", keepSources] : []),
             ...(schedulePath ? ["--schedule-path", schedulePath] : []),
@@ -4688,4 +4690,268 @@ test("resumeAfterEnd counts the end stop as a breakpoint visit so later hits mat
   assert.deepEqual(sent.filter(word => word === "match"), ["match"]);
   await off.request("disconnect", { terminateDebuggee: true });
   await off.event("terminated");
+});
+
+// ----- 이어 간 세션을 새 기록으로 남기기(재생 구성의 resumeRecordFile, replay --debug --editor --record) ------------------------
+// resumeAfterEnd와 함께 준 resumeRecordFile은 처리계 인수 --record로 끝난 자리에서 이어 간 세션 전체를 새 기록으로 남긴다.
+// 채널 협상은 resumeAfterEnd와 같다. 이어 가지 않고 끝내면 아무것도 저장하지 않고 디버그 콘솔에 알린다.
+const RESUMED_NOT_RECORDED = "기록의 끝에서 이어 가지 않았으므로 새 기록(resumeRecordFile)을 저장하지 않았습니다.";
+const RESUMED_SAVED = "이어 간 세션을 새 기록(resumeRecordFile)으로 저장했습니다.";
+const RESUMED_UNSAVED = "이어 간 세션의 새 기록(resumeRecordFile)을 저장하지 못했습니다. 같은 이름의 파일이 먼저 생겼거나, 기록의 " +
+  "끝 전에 입력의 끝을 읽은 세션이 이어 간 뒤 입력을 더 읽어 같은 세션으로 재생할 수 없습니다. 디버그 터미널의 salus 메시지를 " +
+  "확인하세요.";
+const RESUME_INPUT_ENDED = "프로그램이 기록의 끝 전에 입력의 끝을 읽었습니다. 이어 간 뒤 입력을 더 읽으면 새 기록" +
+  "(resumeRecordFile)을 저장할 수 없습니다.";
+const RESUME_RECORD_EARLY = "실행 기록 재생을 시작하지 못했습니다. 새 기록 파일(resumeRecordFile)이 이미 있거나 그 디렉터리에 " +
+  "쓸 수 없는지, 이를 지원하는 Salus인지, 소스·입력·암호화 키의 진단을 터미널에서 확인하세요.";
+const RESUME_RECORD_CONFIG = "resumeRecordFile에는 replayFile·resumeAfterEnd(true)와 함께 이어 간 세션을 저장할 새 기록 파일의 " +
+  "절대 경로를 지정하세요.";
+const RECORD_RESUMED_BASELINE = process.env.SALUS_BASELINE_RECORD_RESUMED_COMPILER;
+// 이전 판 확장의 src 전체를 git에서 꺼낸다(vscode 모듈은 빈 대역). 저장소 기록이 없으면 undefined다.
+function extensionSourcesAt(t, commit) {
+  const listed = spawnSync("git", ["-C", repo, "ls-tree", "--name-only", commit, "editors/vscode/src/"], { encoding: "utf8" });
+  if (listed.status !== 0 || !listed.stdout.trim()) return undefined;
+  const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "salus parent sources ")));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  for (const file of listed.stdout.trim().split("\n")) {
+    const shown = spawnSync("git", ["-C", repo, "show", commit + ":" + file]);
+    if (shown.status !== 0) return undefined;
+    fs.writeFileSync(path.join(directory, path.basename(file)), shown.stdout);
+  }
+  fs.mkdirSync(path.join(directory, "node_modules/vscode"), { recursive: true });
+  fs.writeFileSync(path.join(directory, "node_modules/vscode/index.js"), "module.exports = {};\n");
+  return name => require(path.join(directory, name));
+}
+// 처리계가 ready 전에 끝나는 시작이다. 편집기와 같은 순서(initialize, launch, configurationDone)로 보내고 launch 응답을 받는다.
+async function earlyLaunch(c, config) {
+  await c.request("initialize", { adapterID: "salus", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path" });
+  const launch = c.raw("launch", { program: c.program, ...config });
+  await c.event("initialized");
+  await c.request("configurationDone");
+  const answer = await launch;
+  await c.event("terminated");
+  await closed(c.child);
+  return answer;
+}
+
+// 기록 파일을 편집기 재생(go)으로 끝까지 연 (표준 출력, 종료 코드)다. 끝난 자리가 없는 완주 기록이면 일반 재생과 같다.
+async function replayToTheEnd(t, state, record) {
+  const c = new Client(t, SOLO, { state, input: "" });
+  await c.start([], false, true, { replayFile: record });
+  await c.event("terminated");
+  await closed(c.child);
+  return [c.stdout, c.child.exitCode];
+}
+
+test("resumeRecordFile saves the resumed session as a recording that replays like the uninterrupted run", async t => {
+  const state = freshState(t);
+  const record = await recordSoloStop(t, state);
+  const before = fs.readFileSync(record);
+  for (const request of ["continue", "next"]) {
+    const next = path.join(state, `resumed-${request}.salrec`);
+    const sent = [];
+    const c = new Client(t, SOLO, { state, input: "",
+      observeCommands: text => sent.push(...String(text).split("\n").filter(Boolean)) });
+    await c.start([], false, true, { replayFile: record, resumeAfterEnd: true, resumeRecordFile: next });
+    assert.equal((await c.event("stopped")).body.reason, "end");
+    await c.request(request, { threadId: 1 });
+    if (request === "next") {
+      assert.equal((await c.event("stopped")).body.reason, "step");
+      await c.request("continue", { threadId: 1 });
+    }
+    await c.event("terminated");
+    await closed(c.child);
+    assert.deepEqual([c.stdout, c.stderr, c.child.exitCode], ["6\n", "", 0]);
+    assert.deepEqual(sent.filter(protocol), ["ends 1", "resumes 1", "resume"]);
+    assert.equal(consoleLines(c).includes(RESUMED_NOT_RECORDED + "\n"), false);
+    // 새 기록은 끝까지 간 기록이다. 끝난 자리 없이 재생되고 이어 간 세션과 같은 출력이다. 원 기록은 그대로다.
+    const info = recordInfo(next, state);
+    assert.deepEqual([info.version, info.engine, info.input, info.interrupted], [1, "mir", "empty", undefined]);
+    assert.deepEqual(await replayToTheEnd(t, state, next), ["6\n", 0]);
+    assert.deepEqual(fs.readFileSync(record), before);
+  }
+  // 이어 간 뒤 다시 멈춘 정지에서 중지하면 명령 채널만 닫아(기록하는 세션과 같다) 그 정지를 끝난 자리로 담은 새 중단 기록을
+  // 남긴다. 그 기록도 그 자리까지 재생하고, 재생 구성으로 또 이어 갈 수 있다.
+  const again = path.join(state, "again.salrec");
+  const s = new Client(t, SOLO, { state, input: "" });
+  await s.start([10], false, true, { replayFile: record, resumeAfterEnd: true, resumeRecordFile: again });
+  assert.equal((await s.event("stopped")).body.reason, "breakpoint");
+  await s.request("continue", { threadId: 1 });
+  assert.equal((await s.event("stopped")).body.reason, "end");
+  await s.request("continue", { threadId: 1 });
+  assert.equal((await s.event("stopped")).body.reason, "breakpoint");
+  await s.request("disconnect", { terminateDebuggee: true });
+  await s.event("terminated");
+  await closed(s.child);
+  assert.deepEqual([s.stdout, s.child.exitCode, s.child.signalCode], ["", 0, null]);
+  const stopped = recordInfo(again, state);
+  assert.deepEqual([stopped.interrupted, stopped.end.kind, stopped.end.line], [true, "site", 10]);
+  const chained = path.join(state, "chained.salrec");
+  const r = new Client(t, SOLO, { state, input: "" });
+  await r.start([], false, true, { replayFile: again, resumeAfterEnd: true, resumeRecordFile: chained });
+  assert.equal((await r.event("stopped")).body.reason, "end");
+  assert.deepEqual((await r.stack())[0].line, 10);
+  await r.request("continue", { threadId: 1 });
+  await r.event("terminated");
+  await closed(r.child);
+  assert.deepEqual([r.stdout, r.child.exitCode], ["6\n", 0]);
+  assert.deepEqual(await replayToTheEnd(t, state, chained), ["6\n", 0]);
+  // 이어 가지 않고 끝내면(끝난 자리에서 중지) 새 기록을 남기지 않고 디버그 콘솔에 알린다.
+  const unused = path.join(state, "unused.salrec");
+  const c = new Client(t, SOLO, { state, input: "" });
+  await c.start([], false, true, { replayFile: record, resumeAfterEnd: true, resumeRecordFile: unused });
+  assert.equal((await c.event("stopped")).body.reason, "end");
+  await c.request("disconnect", { terminateDebuggee: true });
+  await c.event("terminated");
+  await closed(c.child);
+  assert.equal(fs.existsSync(unused), false);
+  assert.deepEqual(consoleLines(c).filter(line => line === RESUMED_NOT_RECORDED + "\n").length, 1);
+  assert.deepEqual(fs.readFileSync(record), before);
+});
+
+test("resumeRecordFile refuses an existing file and a configuration without resumeAfterEnd before the program runs", async t => {
+  const state = freshState(t);
+  const record = await recordSoloStop(t, state);
+  const existing = path.join(state, "existing.salrec");
+  fs.writeFileSync(existing, "keep");
+  const c = new Client(t, SOLO, { state, input: "" });
+  const answer = await earlyLaunch(c, { replayFile: record, resumeAfterEnd: true, resumeRecordFile: existing });
+  assert.deepEqual([answer.success, answer.message], [false, RESUME_RECORD_EARLY]);
+  assert.deepEqual([c.stdout, c.stderr], ["", "salus: recording already exists; choose a new filename\n"]);
+  assert.equal(fs.readFileSync(existing, "utf8"), "keep");
+  for (const config of [{ replayFile: record, resumeRecordFile: path.join(state, "a.salrec") },
+    { replayFile: record, resumeAfterEnd: "yes", resumeRecordFile: path.join(state, "a.salrec") },
+    { replayFile: record, resumeAfterEnd: true, resumeRecordFile: "a.salrec" },
+    { resumeAfterEnd: true, resumeRecordFile: path.join(state, "a.salrec") }]) {
+    const d = new Client(t, SOLO, { state, input: "" });
+    await d.request("initialize", { adapterID: "salus", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path" });
+    const refused = await d.raw("launch", { program: d.program, ...config });
+    assert.deepEqual([refused.success, refused.message], [false, RESUME_RECORD_CONFIG], JSON.stringify(config));
+    assert.equal(d.child, undefined);
+  }
+  assert.equal(fs.existsSync(path.join(state, "a.salrec")), false);
+});
+
+// 조합: 0.37.0 확장(96f646e)과 이 판의 CLI는 resumeRecordFile을 모르므로 --record 없이 이어 가고 아무것도 저장하지 않는다.
+// 이 판의 확장과 직전 판 CLI(SALUS_BASELINE_RECORD_RESUMED_COMPILER)는 그 CLI가 모르는 --record를 사용법 오류로 거부하므로
+// 프로그램을 시작하지 않고 시작 실패로 알린다.
+test("resumeRecordFile with the 0.37.0 extension saves nothing and with the previous CLI never starts", async t => {
+  const state = freshState(t);
+  const record = await recordSoloStop(t, state);
+  const load = extensionSourcesAt(t, "96f646e");
+  const parent = load && { recordings: load("recordings.cjs"), "debug-adapter": load("debug-adapter.cjs") };
+  if (parent) {
+    const next = path.join(state, "parent.salrec");
+    const argv = config => parent.recordings.replayArgs(config, true);
+    const config = { replayFile: record, resumeAfterEnd: true, resumeRecordFile: next };
+    const old = new Client(t, SOLO, { state, input: "", Session: parent["debug-adapter"].SalusDebugSession, argv });
+    assert.deepEqual(argv({ ...config, program: old.program }), ["replay", record, "--source", old.program, "--debug", "--editor"]);
+    await old.start([], false, true, config);
+    assert.equal((await old.event("stopped")).body.reason, "end");
+    await old.request("continue", { threadId: 1 });
+    await old.event("terminated");
+    await closed(old.child);
+    assert.deepEqual([old.stdout, old.stderr, old.child.exitCode], ["6\n", "", 0]);
+    assert.equal(fs.existsSync(next), false);
+  }
+  if (!RECORD_RESUMED_BASELINE) return t.skip("SALUS_BASELINE_RECORD_RESUMED_COMPILER is not set");
+  const next = path.join(state, "baseline.salrec");
+  const c = new Client(t, SOLO, { state, input: "", binary: RECORD_RESUMED_BASELINE });
+  const answer = await earlyLaunch(c, { replayFile: record, resumeAfterEnd: true, resumeRecordFile: next });
+  assert.deepEqual([answer.success, answer.message], [false, RESUME_RECORD_EARLY]);
+  assert.equal(c.stdout, "");
+  assert.ok(c.stderr.startsWith("salus: invalid or repeated replay option\n"), c.stderr);
+  assert.equal(fs.existsSync(next), false);
+  if (!parent) t.skip("the parent extension needs the repository history");
+});
+
+// 어댑터가 처리계의 {"event":"resumed"}를 처리하기 전에 중지가 와도(그 줄을 대역 스트림에 붙잡아 재현한다) resumeRecordFile이
+// 있으면 명령 채널만 닫으므로, 이미 이어 간 처리계가 그 자리를 담은 새 중단 기록을 게시하고 콘솔은 저장했다고 알린다.
+// resumeRecordFile 없는 재생의 중지는 0.37.0 어댑터와 같다(신호로 끝낸다).
+test("resumeRecordFile stops gracefully even before the adapter handles resumed so the resumed session is saved", async t => {
+  const { PassThrough } = require("node:stream");
+  const state = freshState(t);
+  const record = await recordSoloStop(t, state);
+  const next = path.join(state, "racing.salrec");
+  const held = [];
+  let holding = true, ended = false, relay;
+  const release = () => {
+    holding = false;
+    for (const chunk of held.splice(0)) relay.write(chunk);
+    if (ended) relay.end();
+  };
+  const c = new Client(t, SOLO, { state, input: "", onSpawn: child => {
+    const real = child.stdio[4];
+    relay = new PassThrough();
+    real.on("data", chunk => {
+      if (holding && String(chunk).includes('{"event":"resumed"')) held.push(chunk);
+      else if (held.length) held.push(chunk);
+      else relay.write(chunk);
+    });
+    real.on("end", () => { ended = true; if (!holding) relay.end(); });
+    child.stdio[4] = relay;
+  } });
+  await c.start([], false, true, { replayFile: record, resumeAfterEnd: true, resumeRecordFile: next });
+  assert.equal((await c.event("stopped")).body.reason, "end");
+  await c.request("continue", { threadId: 1 });
+  await eventually("the held resumed event", () => held.length > 0);
+  await c.request("disconnect", { terminateDebuggee: true });
+  release();
+  await c.event("terminated");
+  await closed(c.child);
+  assert.deepEqual([c.child.exitCode, c.child.signalCode, c.stdout], [0, null, ""]);
+  assert.equal(fs.existsSync(next), true);
+  assert.deepEqual(recordInfo(next, state).end, recordInfo(record, state).end);
+  assert.deepEqual(consoleLines(c).filter(line => line.includes("resumeRecordFile")), [RESUMED_SAVED + "\n"]);
+  // resumeRecordFile 없는 재생의 끝난 자리에서의 중지는 0.37.0 어댑터와 같은 종료(신호)와 명령이다.
+  const load = extensionSourcesAt(t, "96f646e");
+  if (!load) return t.skip("the parent extension needs the repository history");
+  const stops = [];
+  for (const Session of [load("debug-adapter.cjs").SalusDebugSession, SalusDebugSession]) {
+    const sent = [];
+    const s = new Client(t, SOLO, { state, input: "", Session,
+      observeCommands: text => sent.push(...String(text).split("\n").filter(Boolean)) });
+    await s.start([], false, true, { replayFile: record, resumeAfterEnd: true });
+    assert.equal((await s.event("stopped")).body.reason, "end");
+    await s.request("disconnect", { terminateDebuggee: true });
+    await s.event("terminated");
+    await closed(s.child);
+    stops.push([s.child.exitCode, s.child.signalCode, sent, s.stdout, consoleLines(s)]);
+  }
+  assert.deepEqual(stops[1], stops[0]);
+  assert.equal(stops[0][1], "SIGTERM");
+});
+
+// 기록의 끝 전에 입력의 끝을 읽은 세션(줄 끝 없는 입력을 나중에 늘린 파일)을 resumeRecordFile로 이어 가면, 처리계의
+// "inputEnded":true를 보고 이어 갈 때 한 번 알리고, 이어 간 뒤 더 읽어 저장하지 못했음을 끝에 알린다.
+const READS = ["module reads;", "fn main() {", "    let first = io::read_line();", "    io::println(first);",
+  "    var i: i32 = 0;", "    while i < 2 {", "        i = i + 1;", "    }", "    let second = io::read_line();",
+  "    io::println(second);", "}"];
+test("resumeRecordFile warns once when the input ended before the end and reports the unsaved session", async t => {
+  const state = freshState(t);
+  const middle = path.join(state, "middle.txt"), longer = path.join(state, "longer.txt");
+  fs.writeFileSync(middle, "alpha");
+  fs.writeFileSync(longer, "alphabeta\n");
+  const r = new Client(t, READS, { state, input: "" });
+  const cut = path.join(state, "cut.salrec");
+  await r.start([7], false, true, { recordFile: cut, scheduleInput: middle });
+  assert.equal((await r.event("stopped")).body.reason, "breakpoint");
+  await r.request("disconnect", { terminateDebuggee: true });
+  await r.event("terminated");
+  await closed(r.child);
+  const runs = [];
+  for (const resumeRecordFile of [undefined, path.join(state, "cut-next.salrec")]) {
+    const c = new Client(t, READS, { state, input: "" });
+    c.program = r.program;
+    await c.start([], false, true, { replayFile: cut, replayInput: longer, resumeAfterEnd: true,
+      ...(resumeRecordFile ? { resumeRecordFile } : {}) });
+    assert.equal((await c.event("stopped")).body.reason, "end");
+    await c.request("continue", { threadId: 1 });
+    await c.event("terminated");
+    await closed(c.child);
+    runs.push([c.stdout, c.child.exitCode, consoleLines(c).filter(line => line.includes("resumeRecordFile"))]);
+    if (resumeRecordFile) assert.equal(fs.existsSync(resumeRecordFile), false);
+  }
+  assert.deepEqual(runs[0], ["alpha\nbeta\n\n", 0, []]);
+  assert.deepEqual(runs[1], ["alpha\nbeta\n\n", 2, [RESUME_INPUT_ENDED + "\n", RESUMED_UNSAVED + "\n"]]);
 });

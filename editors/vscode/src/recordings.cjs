@@ -18,8 +18,15 @@ const blank = value => typeof value !== "string" || !value.trim();
 // 디버그 구성이 가리키는 기록 파일과 입력의 경로를 해석한다. 지금 여는 소스와 같은 실행을 재생할 수 있도록 경로 기준을 유지한다.
 // keepSources는 기록하는 세션(recordFile)의 판별 원문 저장소(debug --keep-sources), sourcesFrom은 여러 판 기록을 재생할
 // 저장소(replay --sources-from)이며 둘 다 작업 폴더 기준의 디렉터리다. 짝 없이 주면 다른 구성 오류와 같이 거부한다.
+// resumeRecordFile은 재생 구성(replayFile + resumeAfterEnd)에서 끝난 자리부터 이어 간 세션 전체를 남길 새 기록의 경로다
+// (replay --debug --record). 기록 구성의 recordFile은 재생 설정과 함께 쓸 수 없고 어댑터가 기록하는 세션으로 다루므로 따로
+// 이름을 둔다. resumeAfterEnd가 참이 아닌 구성이나 기록 구성에 주면 구성 오류다.
 function resolveRecording(config, folder, program) {
   const base = folder?.uri.fsPath || path.dirname(program);
+  if (config.resumeRecordFile !== undefined && (blank(config.resumeRecordFile) || typeof config.replayFile !== "string" ||
+      config.resumeAfterEnd !== true))
+    throw new Error("resumeRecordFile에는 replayFile·resumeAfterEnd(true)와 함께 이어 간 세션을 저장할 새 기록 파일 경로를 " +
+      "지정하세요.");
   if (config.recordFile !== undefined) {
     if (blank(config.recordFile) || config.replayFile !== undefined || config.schedulePath !== undefined ||
         config.replayInput !== undefined || config.sourcesFrom !== undefined)
@@ -41,7 +48,8 @@ function resolveRecording(config, folder, program) {
     throw new Error("sourcesFrom에 기록한 판별 원문 저장소 디렉터리를 지정하세요.");
   return { ...config, replayFile: path.resolve(base, config.replayFile),
     ...(config.replayInput !== undefined ? { replayInput: path.resolve(base, config.replayInput) } : {}),
-    ...(config.sourcesFrom !== undefined ? { sourcesFrom: path.resolve(base, config.sourcesFrom) } : {}) };
+    ...(config.sourcesFrom !== undefined ? { sourcesFrom: path.resolve(base, config.sourcesFrom) } : {}),
+    ...(config.resumeRecordFile !== undefined ? { resumeRecordFile: path.resolve(base, config.resumeRecordFile) } : {}) };
 }
 
 // 디버그 세션(debug --editor)의 기록 인수다. 판별 원문 저장소는 기록과 함께만 넘긴다.
@@ -54,11 +62,14 @@ function replayArgs(config, debug) {
   const args = ["replay", config.replayFile, "--source", config.program];
   if (config.replayInput) args.push("--input", config.replayInput);
   if (config.sourcesFrom) args.push("--sources-from", config.sourcesFrom);
+  // 이어 간 세션의 새 기록은 디버거 재생에서만 뜻이 있다. 디버깅 없는 재생(Ctrl+F5)에도 그대로 넘겨 Salus의 사용법 오류를 보인다
+  // (keepSources와 같다).
   if (debug) args.push("--debug", "--editor");
   else if (config.runMode) {
     if (!["ast", "mir"].includes(config.runMode)) throw new Error("실행 기록 재생에는 AST 또는 MIR 인터프리터를 선택하세요.");
     args.push("--engine", config.runMode);
   }
+  if (config.resumeRecordFile) args.push("--record", config.resumeRecordFile);
   return args;
 }
 

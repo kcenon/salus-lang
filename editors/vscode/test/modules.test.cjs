@@ -619,7 +619,15 @@ const REPLAY_ARGS_CASES = [
     expect: ["replay", "/r/a.salrec", "--source", "/w/app.sal", "--input", "/r/in.txt", "--sources-from", "/r/kept", "--debug", "--editor"] },
   { id: "sources-run", pins: "디버거 없는 재생도 저장소를 넘기고 runMode를 --engine으로 넘긴다(AST는 CLI가 거부한다)",
     config: { replayFile: "/r/a.salrec", program: "/w/app.sal", sourcesFrom: "/r/kept", runMode: "ast" }, debug: false,
-    expect: ["replay", "/r/a.salrec", "--source", "/w/app.sal", "--sources-from", "/r/kept", "--engine", "ast"] }
+    expect: ["replay", "/r/a.salrec", "--source", "/w/app.sal", "--sources-from", "/r/kept", "--engine", "ast"] },
+  { id: "resume-record-debug", pins: "이어 간 세션의 새 기록은 디버거 재생의 --debug --editor 뒤에 --record로 넘긴다",
+    config: { replayFile: "/r/a.salrec", program: "/w/app.sal", replayInput: "/r/in.txt", sourcesFrom: "/r/kept",
+      resumeAfterEnd: true, resumeRecordFile: "/r/next.salrec" }, debug: true,
+    expect: ["replay", "/r/a.salrec", "--source", "/w/app.sal", "--input", "/r/in.txt", "--sources-from", "/r/kept", "--debug",
+      "--editor", "--record", "/r/next.salrec"] },
+  { id: "resume-record-run", pins: "디버거 없는 재생에도 그대로 넘겨 CLI의 사용법 오류를 보인다",
+    config: { replayFile: "/r/a.salrec", program: "/w/app.sal", resumeAfterEnd: true, resumeRecordFile: "/r/next.salrec" },
+    debug: false, expect: ["replay", "/r/a.salrec", "--source", "/w/app.sal", "--record", "/r/next.salrec"] }
 ];
 
 // 각 행: 디버그 구성 → debug --editor의 기록 인수.
@@ -668,7 +676,23 @@ const RESOLVE_RECORDING_CASES = [
   { id: "sources-with-record", pins: "기록하는 구성에는 sourcesFrom을 쓸 수 없다", config: { recordFile: "a.salrec", sourcesFrom: "kept" },
     throws: "recordFile에 새 기록 파일 경로를 지정하고 재생 설정을 제거하세요." },
   { id: "sources-blank", pins: "빈 sourcesFrom은 거부한다", config: { replayFile: "a.salrec", sourcesFrom: "" },
-    throws: "sourcesFrom에 기록한 판별 원문 저장소 디렉터리를 지정하세요." }
+    throws: "sourcesFrom에 기록한 판별 원문 저장소 디렉터리를 지정하세요." },
+  { id: "resume-record-folder", pins: "resumeRecordFile은 replayFile과 같이 작업 폴더 기준이다",
+    config: { replayFile: "r/a.salrec", resumeAfterEnd: true, resumeRecordFile: "r/next.salrec" }, folder: "/w",
+    expect: { replayFile: "/w/r/a.salrec", resumeRecordFile: "/w/r/next.salrec" } },
+  { id: "resume-record-no-folder", pins: "폴더가 없으면 프로그램의 디렉터리 기준이다",
+    config: { replayFile: "/abs/a.salrec", resumeAfterEnd: true, resumeRecordFile: "next.salrec" },
+    expect: { resumeRecordFile: "/p/src/next.salrec" } },
+  { id: "resume-record-without-resume", pins: "resumeAfterEnd 없는 resumeRecordFile은 구성 오류다",
+    config: { replayFile: "a.salrec", resumeRecordFile: "next.salrec" }, throws: "resumeRecordFile에는 replayFile·resumeAfterEnd(true)와 함께 이어 간 세션을 저장할 새 기록 파일 경로를 지정하세요." },
+  { id: "resume-record-not-true", pins: "resumeAfterEnd가 true가 아니면(문자열 포함) 구성 오류다",
+    config: { replayFile: "a.salrec", resumeAfterEnd: "yes", resumeRecordFile: "next.salrec" }, throws: "resumeRecordFile에는 replayFile·resumeAfterEnd(true)와 함께 이어 간 세션을 저장할 새 기록 파일 경로를 지정하세요." },
+  { id: "resume-record-without-replay", pins: "replayFile 없는 resumeRecordFile은 구성 오류다",
+    config: { resumeAfterEnd: true, resumeRecordFile: "next.salrec" }, throws: "resumeRecordFile에는 replayFile·resumeAfterEnd(true)와 함께 이어 간 세션을 저장할 새 기록 파일 경로를 지정하세요." },
+  { id: "resume-record-with-record", pins: "기록하는 구성(recordFile)에는 resumeRecordFile을 쓸 수 없다",
+    config: { recordFile: "a.salrec", resumeAfterEnd: true, resumeRecordFile: "next.salrec" }, throws: "resumeRecordFile에는 replayFile·resumeAfterEnd(true)와 함께 이어 간 세션을 저장할 새 기록 파일 경로를 지정하세요." },
+  { id: "resume-record-blank", pins: "빈 resumeRecordFile은 거부한다",
+    config: { replayFile: "a.salrec", resumeAfterEnd: true, resumeRecordFile: " " }, throws: "resumeRecordFile에는 replayFile·resumeAfterEnd(true)와 함께 이어 간 세션을 저장할 새 기록 파일 경로를 지정하세요." }
 ];
 
 tableTest("replayArgs·recordArgs·resolveRecording: 구성 → 인수와 경로 표",

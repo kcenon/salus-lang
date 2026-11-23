@@ -41,6 +41,10 @@ public:
     // 중단 기록의 끝난 자리에서 실제 실행으로 이어 갔다(mir.hpp의 Ending::resume). 그 뒤로는 기록한 사건과 대조하지도 새 사건을
     // 남기지도 않고 스케줄러의 선택을 그대로 돌려준다(기록하지 않는 debug와 같은 스케줄). 남은 사건도 검사하지 않는다.
     void detach() { detached_ = true; }
+    // 끝난 자리에서 이어 간 세션을 새 기록으로 남긴다(replay --debug --record, cli_recording.cpp). 그 자리까지 소비한 사건만
+    // 남기고(기록 세션이 끝난 뒤의 되감기가 남긴 나머지는 이 실행에 일어나지 않는다) 기록 모드로 바뀐다. 그 뒤로는 기록하는
+    // 세션과 같이 실제 선택을 남기므로, 앞부분과 이어 간 실행의 사건이 빠지거나 겹치지 않고 하나의 테이프가 된다.
+    void record_from_here();
     std::vector<TapeEvent> take_events() &&;
 
 private:

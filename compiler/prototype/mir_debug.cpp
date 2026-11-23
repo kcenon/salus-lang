@@ -72,6 +72,8 @@
 // 그 자리의 `resume`에는 {"event":"resumed"}로 답하고 go까지 명령을 더 받으며, 그 go부터 프로그램이 기록에 없는 실제 실행을
 // 한다(스케줄 테이프를 떼고 입력은 --input의 소비한 뒤 부분, 그 밖에는 EOF). 그 밖의 자리, 협상하지 않은 클라이언트,
 // 두 번째 `resume`은 무시한다. ready의 바이트는 바뀌지 않으므로 협상하지 않은 클라이언트에게 세션은 이전과 같다.
+// 새 기록을 요청한 재생(replay --debug --editor --record)에서 이어 가기 전에 프로그램이 기록한 입력의 끝을 EOF로 읽었고 외부
+// 입력의 나머지가 있으면 그 응답만 {"event":"resumed","inputEnded":true}다(그 뒤 더 읽으면 새 기록을 게시할 수 없다).
 // 기록하는 세션(debug --record --editor)도 명령과 이벤트가 같다. 승인한 목록을 모두 보낸 때가 세션의 성립이며, 그 전에
 // 채널이 닫히거나 승인 없이 go가 오면 기록하지 않는다. 성립한 뒤 go 전후에 채널이 닫히면 중단한 세션으로 기록한다.
 // 기록하는 연결 세션의 ready에는 linkedReload 대신 "recordReload":1을 붙인다. 직전 판 클라이언트는 이 필드를 모르므로
@@ -233,6 +235,9 @@ public:
         const auto& at = *reading_at_;
         if (SessionEnd{SessionEnd::Kind::Input, at.sequence, at.task, at.revision, at.pos, end->events} != *end)
             diverge(elsewhere);
+        // 이 읽기가 지금 처리하는 자리다. 이어 간 뒤 이 자리에서 세션이 끝나면(명령 입력의 EOF, q, 채널의 EOF) 같은 입력 대기를
+        // 끝난 자리로 남긴다. 이어 가지 않으면 note_end가 아무것도 하지 않는다.
+        last_ = SessionEnd{SessionEnd::Kind::Input, at.sequence, at.task, at.revision, at.pos, 0};
         arrive();
         conclude_input(at, *reading_stack_);
     }
@@ -265,8 +270,9 @@ protected:
     }
 
     // 기록하는 세션이 처음 끝난 자리를 남긴다(그때까지 관찰한 스케줄 사건 수와 함께). 재생에서는 아무것도 하지 않는다.
+    // 끝난 자리에서 이어 간 재생은 그 뒤에 처음 끝난 자리를 같은 규칙으로 남긴다(이어 간 세션의 새 기록이 쓴다).
     void note_end(SessionEnd point) {
-        if (!ending_ || ending_->expected || ending_->observed) return;
+        if (!ending_ || expected() || ending_->observed) return;
         if (ending_->events) point.events = static_cast<std::uint32_t>(ending_->events());
         ending_->observed = point;
     }
@@ -768,7 +774,8 @@ private:
             // 계속한다). 승인하지 않았거나 끝난 자리가 아니거나 이미 이어 갔으면 이전처럼 무시한다.
             if (*command == "resume" && resumes_ && at_end_ && !ending_->resumed) {
                 resume_replay();
-                if (!emit(R"({"event":"resumed"})")) return false;
+                if (!emit(ending_->input_ended ? R"({"event":"resumed","inputEnded":true})" : R"({"event":"resumed"})"))
+                    return false;
             }
             if (command->starts_with("text ") && sources_) {
                 const auto id = source_index(std::string_view(*command).substr(5), files_.size());
@@ -1063,6 +1070,9 @@ private:
     static constexpr const char* resumed_line =
         "[resumed] past the end of the recording the program runs for real: nothing from here on is replayed or checked "
         "against the recording";
+    static constexpr const char* input_caution =
+        "[new recording] the program already read to the end of the recorded input; if it reads more input from here "
+        "on, the new recording cannot be saved";
 
     // resume은 중단 기록을 재생하는 세션에서만 명령이다(그 밖에는 이전처럼 알 수 없는 명령이다). 끝난 자리(final)에서만
     // 실제 실행으로 이어 가고 그 뒤의 c·s·n·o를 받는다. 그 밖의 자리에서는 이유를 한 줄로 알린다.
@@ -1076,6 +1086,7 @@ private:
             resume_replay();
             final = false;
             say(resumed_line);
+            if (ending_->input_ended) say(input_caution);
             // 끝난 정지에서 센 방문의 조건 오류다. 일반 debug는 그 정지를 보이기 전에 알린다.
             for (int id : deferred_) say("condition error " + place(id) + "; skipped this visit");
             deferred_.clear();
@@ -1427,6 +1438,7 @@ ReplayInput::int_type ReplayInput::underflow() {
         exhausted();
         c = source_->sgetc();
     }
+    if (traits_type::eq_int_type(c, traits_type::eof())) drained_ = true;
     return c;
 }
 
@@ -1436,6 +1448,7 @@ ReplayInput::int_type ReplayInput::uflow() {
         exhausted();
         c = source_->sbumpc();
     }
+    if (traits_type::eq_int_type(c, traits_type::eof())) drained_ = true;
     return c;
 }
 
@@ -1510,8 +1523,9 @@ bool debug(const Module& module, const Program& program, const std::vector<modul
     }
     if (!launched) {
         if (!session->diverged().empty()) throw ReplayDiverged(session->diverged());
-        // 기록하는 세션이 첫 go 전에 끝났다(성립했는지는 부른 쪽이 본다).
-        if (ending && !ending->expected && !ending->observed) ending->observed = SessionEnd{};
+        // 기록하는 세션이 첫 go 전에 끝났다(성립했는지는 부른 쪽이 본다). 시작 전의 끝에서 이어 간 터미널 재생이 프로그램을
+        // 시작하기 전에 끝난 것도 같다.
+        if (ending && (!ending->expected || ending->resumed) && !ending->observed) ending->observed = SessionEnd{};
         session->ended();
         return false;
     }

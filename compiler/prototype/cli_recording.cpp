@@ -148,7 +148,7 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
                   const std::optional<std::string>& input_file, bool embed, bool mir,
                   bool debug, bool editor, std::ostream* hits, RunOptions options,
                   const std::optional<std::filesystem::path>& keep,
-                  const std::optional<std::filesystem::path>& sources_from) {
+                  const std::optional<std::filesystem::path>& sources_from, ResumedRecordNotice* notice) {
     const auto& path = files.front().path;
     // 여러 판 기록의 재생(--sources-from)은 디버거가 있든 없든 디버그 로워링한 MIR을 디버그 세션의 VM 경로로 실행한다.
     // 교체 지점의 순번은 그 경로에서만 센다(mir.hpp의 DebugSite::sequence).
@@ -192,6 +192,14 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
     // 간다(mir.hpp의 Ending::resume). 그 뒤의 프로그램 입력은 --input의 소비한 뒤 부분이고, 내장 입력이나 입력 없는 기록이면
     // 더 읽을 것이 없으므로 곧바로 EOF다. 명령을 읽는 터미널 표준 입력은 프로그램 입력으로 쓰지 않는다.
     const bool resumable = ending && debug;
+    // 이어 간 세션을 새 기록으로 남기는 재생이다(replay R --debug [--editor] --record NEW, 끝난 자리를 담은 중단 기록만. main.cpp가
+    // 그 밖의 조합을 거부한다). 새 기록은 프로그램 시작부터 세션의 끝까지다. 끝난 자리까지는 원 기록과 대조한 같은 사건·입력을,
+    // 이어 간 뒤에는 실제 실행의 사건·입력을 이어 적는다. 원 기록 파일·키·저장소는 읽기만 한다.
+    const bool chained = resumable && destination.has_value();
+    // 이어 가지 않고 끝난 세션(끝난 자리 전의 q·EOF·불일치, 끝난 자리의 q·EOF·resume 없는 go)은 새 기록을 남기지 않는다.
+    // 그 한 줄은 명령이 끝날 때 main.cpp가 쓴다(ResumedRecordNotice). 여기서는 알리지 않을 경우만 정한다.
+    // 이어 가기 전에 프로그램의 읽기가 기록한 앞부분의 끝을 EOF로 보았다(ReplayInput::drained).
+    bool drained_at_end = false;
     int rest_fd = -1;
 #if !defined(_WIN32)
     std::optional<RestInput> rest;
@@ -211,6 +219,19 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
     const bool negotiated = !playback && debug && editor && files.size() > 1;
     bool established = !negotiated;
     if (playback) {
+        // 목적지 검사와 키 준비는 debug --record와 같이 프로그램 효과(와 외부 입력 읽기) 전이다. 키 파일은 원 기록을 열 때 읽었으므로
+        // 보통 있고, 게시할 때 다시 읽는다(세션 도중 바뀐 키면 새 기록은 바뀐 키로 쓴다). 게시는 세션이 끝난 뒤 덮어쓰지 않는
+        // 링크다(replay::save_recording).
+        // 목적지 검사의 실패는 그 문구가 이유이므로 미저장 한 줄을 더하지 않는다. 키 준비의 실패는 더한다.
+        if (chained) {
+            try {
+                replay::prepare_destination(*destination);
+            } catch (...) {
+                if (notice) notice->settled = true;
+                throw;
+            }
+            replay::prepare_recording(*destination);
+        }
         options.child_first = r.child_first;
         options.newest_first = r.newest_first;
         tape = coop::ScheduleTape(std::move(r.events));
@@ -288,7 +309,18 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
         // 이어 간 뒤에는 테이프가 대조하지도 기록하지도 않고, 프로그램 입력이 기록이 소비한 뒤의 바이트가 된다.
         if (resumable)
             interruption.resume = [&] {
-                tape.detach();
+                if (chained) {
+                    if (notice) notice->settled = true;
+                    drained_at_end = waiting->drained();
+                    // 외부 입력의 나머지가 있는데 앞부분의 끝을 EOF로 본 읽기가 있었다. 이어 간 뒤 더 읽으면 새 기록을 게시할 수
+                    // 없으므로(save_chained) 디버거가 이어 갈 때 한 번 미리 알린다.
+#if !defined(_WIN32)
+                    interruption.input_ended = drained_at_end && rest_fd >= 0;
+#endif
+                    tape.record_from_here();
+                } else {
+                    tape.detach();
+                }
                 // 기록이 소비한 앞부분의 끝에서 읽기가 EOF를 보았으면(줄 끝 없이 끝난 앞부분, 끝까지 읽은 입력) 그 스트림 상태가
                 // 남아 다음 읽기가 원천을 보지 않고 빈 값이 된다. 그 EOF는 앞부분의 끝일 뿐 실제 입력의 끝이 아니므로 지운다.
                 // 이어 가지 않는 재생은 부르지 않으므로 상태가 그대로다.
@@ -308,6 +340,46 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
                 throw replay::RecordError("replay input consumption differs from the interrupted recording at its end");
         };
     }
+    // 이어 간 세션의 새 기록을 게시한다. 원 기록의 소스 식별·파일 목록·스케줄 선택·교체 지점(순번·판)을 그대로 담고, 입력은 세션
+    // 전체에서 소비한 바이트다(원 기록이 입력을 담았으면 새 기록도 담는다. 이어 간 뒤의 입력은 --input이 없으면 EOF다).
+    // stopped이면 이어 간 뒤에 처음 끝난 자리를 담은 중단 기록, 아니면 결과(반환값 또는 패닉 위치)를 담은 완주 기록이다.
+    const auto save_chained = [&](bool stopped) {
+        tape.finish();
+        const auto& bytes = capture.bytes();
+        // 앞부분의 끝을 EOF로 본 읽기가 있었는데 이어 간 뒤 더 읽었으면, 새 기록의 재생에서는 그 바이트가 앞의 읽기에 붙는다.
+        // 이 형식은 앞부분 중간의 EOF를 담지 않으므로 같은 세션으로 재생할 수 없는 기록을 게시하지 않는다.
+        if (drained_at_end && bytes.size() > r.input_size) {
+            if (panic) {
+                try { std::rethrow_exception(panic); }
+                catch (const Diagnostic& d) { std::cerr << diagnostic_line(modules::path_of(files, d, path), d); }
+            }
+            throw replay::RecordError("no recording was saved: before the end of the interrupted recording the program "
+                                      "had read to the end of the recorded input, so a new recording could not replay "
+                                      "the input it read after resuming");
+        }
+        replay::Recording next;
+        next.source_path = std::filesystem::absolute(path).string();
+        next.identity.source = r.identity.source;
+        next.sources = r.sources;
+        next.child_first = r.child_first;
+        next.newest_first = r.newest_first;
+        next.mir = r.mir;
+        next.input_size = static_cast<std::uint32_t>(bytes.size());
+        next.identity.input = replay::input_digest(next.identity.source, bytes);
+        if (r.embedded_input) next.embedded_input = bytes;
+        next.events = std::move(tape).take_events();
+        next.reloads = r.reloads;
+        next.sequenced = !next.reloads.empty();
+        if (stopped) {
+            if (!interruption.observed) throw replay::RecordError("the resumed session did not record where it ended");
+            next.interrupted = true;
+            next.end = interruption.observed;
+        } else {
+            next.failure = failure;
+            next.result = result;
+        }
+        replay::save_recording(*destination, next);
+    };
     try {
         if (mir) {
             // 여러 판 기록의 재생에서 판 1을 검사·로워링하지 못하는 것도 재생 검증 실패다(판 2 이후와 같은 문구, 종료 코드 2).
@@ -338,7 +410,12 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
                     // 중단 기록의 끝난 자리에 이른 재생은 되감기 뒤 남은 사건이 없는지 본 뒤에 그 자리를 한 줄로 알린다.
                     if (playback) {
                         // 끝난 자리에서 이어 간 재생은 기록하지 않는 debug와 같이 끝난다(대조도 끝난 자리의 한 줄도 없다).
-                        if (!interruption.reached || interruption.resumed) return;
+                        // 새 기록을 남기면 이어 간 뒤에 처음 끝난 자리를 담은 중단 기록이다(debug --record의 중단과 같다).
+                        if (interruption.resumed) {
+                            if (chained) save_chained(true);
+                            return;
+                        }
+                        if (!interruption.reached) return;
                         tape.finish();
                         if (!interruption.message.empty()) std::cerr << "salus: " << interruption.message << '\n';
                         return;
@@ -365,6 +442,8 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
 
     if (playback) {
         if (!settled && !interruption.resumed) settle();
+        // 이어 간 세션이 자연히 끝났다(정상 반환이나 E_RUNTIME 패닉). 완주 기록이다.
+        if (chained && interruption.resumed) save_chained(false);
     } else {
         tape.finish();
         const auto& bytes = capture.bytes();

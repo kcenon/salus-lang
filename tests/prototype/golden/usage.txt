@@ -13,8 +13,8 @@ usage: salus check [--library] [--max-errors N] [--project FILE.salproj] FILE
        salus run [--engine ast|mir] --explore-schedules [--max-schedules N] [--schedule-depth N] [--input FILE] FILE
        salus run [--engine ast|mir] --explore-schedules --fingerprint --debug-sources 1 [bounds] [--input FILE] FILE
        salus run --record SESSION.salrec [--embed-input] [--input FILE] [--engine ast|mir] [--schedule ORDER] FILE
-       salus replay SESSION.salrec [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] | --engine ast|mir] [--trace-mir]
-       salus replay SESSION.salrec --sources-from DIR [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor]] [--trace-mir]
+       salus replay SESSION.salrec [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] [--record NEW.salrec] | --engine ast|mir] [--trace-mir]
+       salus replay SESSION.salrec --sources-from DIR [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] [--record NEW.salrec]] [--trace-mir]
        salus replay SESSION.salrec --info [--debug-sources 1 [--summary]]
        salus emit-llvm [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE
        salus emit-llvm --no-salus-runtime [--sanitize-native] FILE
@@ -87,6 +87,9 @@ usage: salus check [--library] [--max-errors N] [--project FILE.salproj] FILE
          --debug replays read-only under the MIR debugger, with every linked file of a version 2 recording;
          after a run to the end it exits 0 when the outcome matches, 1 for the recorded panic and 2 when the
          replay diverges; q or the end of debugger commands also exits 0 without checking the rest
+         --record NEW.salrec (with --debug, for an interrupted recording that records where it ended) saves the
+         session as a new recording once it resumes past that end: the replayed part and what ran after it, up
+         to a run to the end or a new interruption; a session that does not resume saves nothing
   emit-llvm  write LLVM IR lowered from checked MIR to standard output; link it with libsalus_rt.a
          --no-salus-runtime emits an entry that links without libsalus_rt.a for a program that calls none of it
          (output, input, panics, tasks or traces need the runtime and are refused); that executable cannot record

@@ -25,7 +25,9 @@ void check_replay_sources(const replay::Recording& recording, const std::vector<
 // 소스 원문은 없다. 실행 파일은 이 틀에 실제로 소비한 입력·스케줄·결과를 더해 같은 형식의 기록을 게시한다.
 std::string native_template(const std::vector<modules::File>& files, const RunOptions& options, bool returns_i32);
 
-// destination과 playback 중 정확히 하나가 제공된다. 디버거 연결이 끊기면 정상적으로 반환한다.
+// destination과 playback 중 하나가 제공된다. 둘 다면 끝난 자리를 담은 중단 기록의 디버거 재생(replay --debug --record)이며,
+// 끝난 자리에서 이어 간 세션 전체를 destination에 새 기록으로 게시한다(이어 가지 않으면 게시하지 않고 한 줄로 알린다).
+// 디버거 연결이 끊기면 정상적으로 반환한다.
 // 실행에 넘긴 소스·입력과 선택한 엔진의 스케줄을 한 기록에 묶는다. 입력 원문을 포함하는 옵션은 지문 기록과 따로 전달한다.
 // files는 로더가 이미 읽은 바이트다. 기록은 이 바이트의 해시만 저장하고 실행도 같은 프로그램으로 한다.
 // 파일이 둘 이상이면 v2 기록이다. debug이면 새 기록과 재생 모두 로더가 읽은 파일 묶음을 판 1로 여는 MIR 디버거이고,
@@ -42,12 +44,22 @@ std::string native_template(const std::vector<modules::File>& files, const RunOp
 // 판 2 이후의 모든 파일을 revision_source로 읽고, 판 1의 검사·디버그 로워링과 판 2 이후의 준비를 마친 뒤에 외부 입력을
 // 읽는다. 어느 판이든 다시 만들지 못하면 mir::rebuild_failure의 문구로 RecordError다. 디버그 로워링한 MIR을 디버거(debug)
 // 또는 무음 세션(!debug)에서 실행해 교체 지점의 순번에 이른 정지에서 기록한 판을 적용한다. 갈라지면 RecordError다.
+// replay --debug --record의 미저장 알림 상태다. main.cpp가 기록 종류와 옵션 조합을 승인한 뒤 armed를 세우고, 그 명령이
+// 끝날 때 settled가 아니면 "새 기록을 남기지 않았다"는 한 줄을 표준 오류의 마지막 줄로 쓴다. recorded_run은 목적지 검사에
+// 실패했을 때(그 문구가 이유를 말한다)와 끝난 자리에서 이어 갔을 때(그 뒤의 결과는 게시나 그 실패의 문구가 말한다)
+// settled를 세운다.
+struct ResumedRecordNotice {
+    bool armed = false;
+    bool settled = false;
+};
+
 void recorded_run(const Program& program, const std::vector<modules::File>& files,
                   const std::optional<std::string>& destination, replay::Recording* playback,
                   const std::optional<std::string>& input_file, bool embed, bool mir,
                   bool debug, bool editor, std::ostream* hits, RunOptions options,
                   const std::optional<std::filesystem::path>& keep = {},
-                  const std::optional<std::filesystem::path>& sources_from = {});
+                  const std::optional<std::filesystem::path>& sources_from = {},
+                  ResumedRecordNotice* notice = nullptr);
 
 // replay --sources-from에서 판 revision의 file번 파일 원문이다. 일반 경로 path가 읽을 수 있는 정규 파일이고(FIFO 등 특수
 // 파일은 기다리지 않고 건너뛴다, replay::regular_file) 그 바이트가 digest와 같으면 그것을,

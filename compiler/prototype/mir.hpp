@@ -285,6 +285,8 @@ class EditorInput;
 class ReplayInput;
 // 중단 기록의 끝난 자리(recording.hpp의 Recording::end, syntax.hpp의 SessionEnd)다.
 //   observed  기록하는 세션: 끝나기 전에 멈추면 처음 끝난 자리를 쓴다(첫 go 전이면 Start). 기록할지는 부른 쪽이 정한다.
+//             끝난 자리에서 이어 간 재생(resumed)도 그 뒤에 처음 끝난 자리를 같은 규칙으로 쓴다(순번은 세션 처음부터 센다).
+//             이어 간 세션을 새 기록으로 남기는 재생(replay --debug --record)이 그 자리를 새 중단 기록의 끝난 자리로 담는다.
 //   expected  재생: 기록한 끝난 자리다. 그 순번의 정지에 이르면 종류·태스크·프레임 리비전·파일·행·열을 대조하고, 입력을
 //             기다리던 자리(Input)이면 그 순번 뒤에 기록한 입력을 다 읽고 한 바이트를 더 요구한 읽기를 대조한다. 같으면
 //             reach로 소비한 입력·사건을 대조하고, 그 정지에서 적용한 기록의 판을 적용한 뒤 프런트엔드가 끝을 알리고 세션을
@@ -297,9 +299,11 @@ class ReplayInput;
 //             터미널 디버거는 정지에서 알렸으므로 비어 있다.
 //   resume    디버거 재생(터미널 resume, 편집기 resume)이 끝난 자리에서 실제 실행으로 이어 갈 때 한 번 부른다. 부른 쪽은 스케줄
 //             테이프를 대조에서 떼고(ScheduleTape::detach) 프로그램 입력을 기록이 소비한 뒤의 바이트로 바꾼다(ReplayInput::resume).
+//             이어 간 세션을 새 기록으로 남기면 테이프를 떼지 않고 기록 모드로 바꾼다(ScheduleTape::record_from_here).
 //             비어 있으면(무음 재생) 이어 갈 수 없다.
 //   resumed   이어 갔다. 그 뒤로 디버거는 끝난 자리를 대조하지 않고(expected를 보지 않는다), 부른 쪽은 기록과의 대조(남은 사건,
-//             소비한 입력, 결과)를 하지 않는다. 세션은 기록하지 않는 debug와 같이 끝난다.
+//             소비한 입력, 결과)를 하지 않는다. 세션은 기록하지 않는 debug와 같이 끝난다. 새 기록을 요청한 재생
+//             (replay --debug --record)은 그 세션을 기록하는 debug --record와 같이 끝내 게시한다.
 struct Ending {
     std::optional<SessionEnd> observed;
     const SessionEnd* expected = nullptr;
@@ -310,6 +314,10 @@ struct Ending {
     std::string message;
     std::function<void()> resume;
     bool resumed = false;
+    // 새 기록을 요청한 재생(replay --debug --record)이 이어 갈 때 resume이 세운다. 그 전에 프로그램이 기록한 입력의 끝을 EOF로
+    // 읽었고 외부 입력의 나머지가 있다. 이어 간 뒤 입력을 더 읽으면 새 기록을 게시할 수 없으므로 프런트엔드가 이어 갈 때 한 번
+    // 알린다(터미널의 한 줄, 편집기 resumed 이벤트의 "inputEnded":true).
+    bool input_ended = false;
 };
 bool debug(const Module& module, const salus::Program& program, const std::vector<modules::File>& files, bool editor,
            std::ostream& out, std::ostream& audit, std::ostream* hits, const RunOptions& options,
@@ -340,11 +348,15 @@ public:
     explicit ReplayInput(std::streambuf* source) : source_(source) {}
     std::function<void()> exhausted;
     void resume(std::streambuf* rest) { source_ = rest ? rest : &empty_; }
+    // 프로그램의 읽기가 이 버퍼에서 EOF를 받은 적이 있다. 이어 가기 전이면 기록한 앞부분의 끝을 EOF로 본 읽기가 있었다는
+    // 뜻이다(줄 끝 없이 끝난 앞부분 등). 그 뒤에 이어 읽은 바이트는 새 기록의 재생에서 그 읽기에 붙으므로 같은 실행이 아니다.
+    bool drained() const { return drained_; }
 private:
     int_type underflow() override;
     int_type uflow() override;
     std::streambuf* source_;
     std::stringbuf empty_;
+    bool drained_ = false;
 };
 // --editor용으로 디스크립터 3(읽기 가능)과 4(쓰기 가능)가 열려 있으면 true이다.
 bool editor_channels_open();

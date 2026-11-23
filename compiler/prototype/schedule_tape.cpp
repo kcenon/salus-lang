@@ -69,6 +69,11 @@ void ScheduleTape::finish() const {
     }
 }
 
+void ScheduleTape::record_from_here() {
+    events_.resize(cursor_);
+    replaying_ = false;
+}
+
 std::vector<TapeEvent> ScheduleTape::take_events() && {
     return std::move(events_);
 }

@@ -70,8 +70,8 @@ constexpr std::string_view usage_text =
     "       salus run [--engine ast|mir] --explore-schedules [--max-schedules N] [--schedule-depth N] [--input FILE] FILE\n"
     "       salus run [--engine ast|mir] --explore-schedules --fingerprint --debug-sources 1 [bounds] [--input FILE] FILE\n"
     "       salus run --record SESSION.salrec [--embed-input] [--input FILE] [--engine ast|mir] [--schedule ORDER] FILE\n"
-    "       salus replay SESSION.salrec [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] | --engine ast|mir] [--trace-mir]\n"
-    "       salus replay SESSION.salrec --sources-from DIR [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor]] [--trace-mir]\n"
+    "       salus replay SESSION.salrec [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] [--record NEW.salrec] | --engine ast|mir] [--trace-mir]\n"
+    "       salus replay SESSION.salrec --sources-from DIR [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] [--record NEW.salrec]] [--trace-mir]\n"
     "       salus replay SESSION.salrec --info [--debug-sources 1 [--summary]]\n"
     "       salus emit-llvm [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE\n"
     "       salus emit-llvm --no-salus-runtime [--sanitize-native] FILE\n"
@@ -144,6 +144,9 @@ constexpr std::string_view usage_text =
     "         --debug replays read-only under the MIR debugger, with every linked file of a version 2 recording;\n"
     "         after a run to the end it exits 0 when the outcome matches, 1 for the recorded panic and 2 when the\n"
     "         replay diverges; q or the end of debugger commands also exits 0 without checking the rest\n"
+    "         --record NEW.salrec (with --debug, for an interrupted recording that records where it ended) saves the\n"
+    "         session as a new recording once it resumes past that end: the replayed part and what ran after it, up\n"
+    "         to a run to the end or a new interruption; a session that does not resume saves nothing\n"
     "  emit-llvm  write LLVM IR lowered from checked MIR to standard output; link it with libsalus_rt.a\n"
     "         --no-salus-runtime emits an entry that links without libsalus_rt.a for a program that calls none of it\n"
     "         (output, input, panics, tasks or traces need the runtime and are refused); that executable cannot record\n"
@@ -242,6 +245,8 @@ struct Command {
     std::optional<salus::coop::SchedulePath> schedule_path;
     std::optional<std::string> input_file;
     std::optional<std::string> record;
+    // replay --debug --record의 미저장 알림 상태다(replay_command가 쥔다, cli_recording.hpp).
+    salus::cli::ResumedRecordNotice* resumed_notice = nullptr;
     // debug --record --keep-sources DIR: 판별 원문 저장소다(recording.hpp의 SourceStore, 단일 소스와 연결한 프로그램).
     std::optional<std::string> keep_sources;
     bool embed_input = false;
@@ -403,7 +408,8 @@ int compile(const std::string& path, const std::string& source, const Command& c
             if (sources_from) store = *sources_from;
             salus::cli::recorded_run(program, files, command.record, playback, command.input_file,
                                      command.embed_input, command.action != Action::RunAst, command.action == Action::Debug,
-                                     command.editor, command.hits ? &std::cerr : nullptr, options, keep, store);
+                                     command.editor, command.hits ? &std::cerr : nullptr, options, keep, store,
+                                     command.resumed_notice);
             return exit_ok;
         }
         if (command.expected) options.fingerprint = &*command.expected;
@@ -556,7 +562,7 @@ int project_command(const std::string& path, const char* driver, bool verify) {
     return salus::cli::project_tests(project.checks, driver, salus::project::module_root(project));
 }
 
-int replay_command(int argc, char** argv) {
+int replay_body(int argc, char** argv, salus::cli::ResumedRecordNotice& notice) {
     if (argc < 3) return usage_error("replay requires a recording");
     Command settings;
     std::optional<std::string> source_file, engine, sources_from;
@@ -576,6 +582,7 @@ int replay_command(int argc, char** argv) {
         else if (arg == "--trace-result" && !settings.options.result_trace) settings.options.result_trace = &std::cerr;
         else if (arg == "--trace-tasks" && !settings.options.task_trace) settings.options.task_trace = &std::cerr;
         else if (arg == "--trace-mir" && !settings.hits) settings.hits = true;
+        else if (arg == "--record" && !settings.record && i + 1 < argc) settings.record = argv[++i];
         else return usage_error("invalid or repeated replay option");
     }
     // --info는 단독으로(이전 판과 같은 출력), 또는 --debug-sources N 하나와만 쓴다. 다른 옵션과 섞으면 이전 판과 같이 거부한다.
@@ -588,6 +595,11 @@ int replay_command(int argc, char** argv) {
     if (engine && (*engine != "ast" && *engine != "mir")) return usage_error("expected --engine ast or mir");
     if (settings.hits && engine == "ast") return usage_error("--trace-mir requires a MIR backend");
     if (debug && engine) return usage_error("--debug selects the MIR debugger");
+    // 끝난 자리에서 이어 간 세션을 새 기록으로 남긴다. 디버거 재생에서만 이어 갈 수 있으므로 --debug가 필요하고, 기록의 종류는
+    // 읽은 뒤에 본다(아래). 어느 쪽이든 소스·입력을 읽기 전에 거부한다.
+    static constexpr const char* record_resumed =
+        "replay --record requires --debug and an interrupted recording that records where it ended";
+    if (settings.record && !debug) return usage_error(record_resumed);
     if (settings.editor && (!debug || !salus::mir::editor_channels_open()))
         return usage_error("--editor requires --debug and editor descriptors 3 and 4");
     try {
@@ -670,6 +682,13 @@ int replay_command(int argc, char** argv) {
         // 교체 지점 기록은 --sources-from이 없으면 이전 판과 같은 문구로, 있으면 그 이유를 말하며 소스·입력을 읽기 전에 거부한다.
         // 끝난 자리를 담은 중단 기록은 그 자리까지 재생한다(교체 지점이 있으면 --sources-from과 함께).
         const bool ending = r.ended_replayable();
+        if (settings.record && !ending) return usage_error(record_resumed);
+        // 기록 종류와 옵션 조합을 승인했다. 이 뒤의 실패(소스·모듈·매니페스트·저장소·입력·키의 효과 전 확인, 끝난 자리 전의
+        // 불일치)와 이어 가지 않은 끝은 새 기록을 남기지 않았다는 한 줄로 끝난다(replay_command).
+        if (settings.record) {
+            notice.armed = true;
+            settings.resumed_notice = &notice;
+        }
         if (!r.replayable() && !sources_from && !(ending && r.reloads.empty())) {
             throw salus::replay::RecordError(r.revision_replayable()
                 ? "this session reloaded function bodies; replay it with --sources-from DIR holding the sources of "
@@ -714,6 +733,29 @@ int replay_command(int argc, char** argv) {
         std::cerr << "salus: " << error.what() << '\n';
         return exit_usage;
     }
+}
+
+// replay 명령이다. replay --debug --record가 새 기록을 남기지 않고 끝나면 그 사실을 표준 오류의 마지막 줄로 알린다
+// (cli_recording.hpp의 ResumedRecordNotice). 그 전에 나가는 예외(매니페스트 등)는 main의 바깥 처리와 같은 문구·종료 코드로
+// 여기서 쓴 뒤 한 줄을 더한다. 알림을 켜지 않은 명령의 바이트와 종료 코드는 이전과 같다.
+int replay_command(int argc, char** argv) {
+    salus::cli::ResumedRecordNotice notice;
+    int status = exit_usage;
+    try {
+        status = replay_body(argc, argv, notice);
+    } catch (const salus::project::LoadError& error) {
+        if (!notice.armed) throw;
+        report(error.file, error.diagnostic);
+        status = error.status;
+    } catch (const std::exception& error) {
+        if (!notice.armed) throw;
+        std::cerr << "salus: " << error.what() << '\n';
+        status = exit_usage;
+    }
+    if (notice.armed && !notice.settled)
+        std::cerr << "salus: no recording was saved: the replay did not resume past the end of the interrupted "
+                     "recording\n";
+    return status;
 }
 
 } // namespace
