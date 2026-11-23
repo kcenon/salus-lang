@@ -4699,6 +4699,7 @@ const RESUMED_NOT_RECORDED = "기록의 끝에서 이어 가지 않았으므로 
 const RESUMED_SAVED = "이어 간 세션을 새 기록(resumeRecordFile)으로 저장했습니다.";
 const RESUMED_UNSAVED = "이어 간 세션의 새 기록(resumeRecordFile)을 저장하지 못했습니다. 같은 이름의 파일이 먼저 " +
   "생겼는지 디버그 터미널의 salus 메시지를 확인하세요.";
+const RESUMED_UNCONFIRMED = "Salus가 신호로 종료하여 이어 간 세션의 새 기록(resumeRecordFile) 저장 여부를 확인할 수 없습니다.";
 const RESUME_RECORD_EARLY = "실행 기록 재생을 시작하지 못했습니다. 새 기록 파일(resumeRecordFile)이 이미 있거나 그 디렉터리에 " +
   "쓸 수 없는지, 이를 지원하는 Salus인지, 소스·입력·암호화 키의 진단을 터미널에서 확인하세요.";
 const RESUME_RECORD_CONFIG = "resumeRecordFile에는 replayFile·resumeAfterEnd(true)와 함께 이어 간 세션을 저장할 새 기록 파일의 " +
@@ -4850,6 +4851,36 @@ test("resumeRecordFile reports the CLI's failed publish when another process cre
     [false, 1]);
 });
 
+test("resumeRecordFile does not report a foreign destination as saved after signal termination", async t => {
+  const state = freshState(t);
+  const record = await recordSoloStop(t, state);
+  for (const stage of ["before resume", "awaiting resumed", "after resumed"]) await t.test(stage, async t => {
+    const next = path.join(state, `${stage}.salrec`);
+    const c = new Client(t, SOLO, { state, input: "" });
+    await c.start([], false, true, { replayFile: record, resumeAfterEnd: true, resumeRecordFile: next });
+    assert.equal((await c.event("stopped")).body.reason, "end");
+    if (stage === "after resumed") {
+      await c.request("next", { threadId: 1 });
+      assert.equal((await c.event("stopped")).body.reason, "step");
+    } else if (stage === "awaiting resumed") {
+      const receive = c.session.receive.bind(c.session);
+      let held = "";
+      c.session.receive = chunk => { held += chunk; };
+      await c.request("continue", { threadId: 1 });
+      await eventually("the undelivered resumed event", () => held.includes('{"event":"resumed"}\n'));
+      c.session.receive = receive;
+    }
+    fs.writeFileSync(next, "other", { flag: "wx" });
+    assert.equal(c.child.kill("SIGKILL"), true);
+    await c.event("terminated");
+    await closed(c.child);
+    assert.deepEqual([c.child.exitCode, c.child.signalCode], [null, "SIGKILL"]);
+    assert.equal(fs.readFileSync(next, "utf8"), "other");
+    const notice = stage === "before resume" ? RESUMED_NOT_RECORDED : RESUMED_UNCONFIRMED;
+    assert.deepEqual(consoleLines(c).filter(line => line.includes("resumeRecordFile")), [notice + "\n"]);
+  });
+});
+
 // 조합: 0.37.0 확장(96f646e)과 이 판의 CLI는 resumeRecordFile을 모르므로 --record 없이 이어 가고 아무것도 저장하지 않는다.
 // 이 판의 확장과 직전 판 CLI(SALUS_BASELINE_RECORD_RESUMED_COMPILER)는 그 CLI가 모르는 --record를 사용법 오류로 거부하므로
 // 프로그램을 시작하지 않고 시작 실패로 알린다.
@@ -4895,7 +4926,8 @@ test("resumeRecordFile stops gracefully even before the adapter handles resumed 
   let holding = true, ended = false, relay;
   const release = () => {
     holding = false;
-    for (const chunk of held.splice(0)) relay.write(chunk);
+    // 중지 후에는 앞선 이벤트를 무시해도 같은 청크 안의 이어 가기 응답까지 읽어야 한다.
+    relay.write(Buffer.concat([Buffer.from('{"event":"taskEnd","task":2}\n'), ...held.splice(0)]));
     if (ended) relay.end();
   };
   const c = new Client(t, SOLO, { state, input: "", onSpawn: child => {

@@ -132,11 +132,12 @@ const RESUMED = "기록의 끝에서 실제 실행으로 넘어갑니다. 이제
 const RESUMED_START = "기록한 세션은 프로그램을 시작하기 전에 끝났습니다. resumeAfterEnd에 따라 프로그램을 처음부터 실제로 " +
   "실행합니다. 출력·입력·스케줄은 기록에 없는 실제 실행이며 기록과 대조하지 않습니다.";
 // resumeRecordFile을 준 재생의 알림이다. 처리계는 이어 간 세션만 게시하고, 이어 가지 않았으면 아무것도 쓰지 않는다. 끝난 뒤
-// 처리계의 종료 코드(게시하지 못하면 2)로 고른다(exited).
+// 처리계의 종료 코드(게시하지 못하면 2)로 고른다. 이어 가기를 요청한 뒤 신호로 끝나면 저장 결과를 알 수 없다(exited).
 const RESUMED_SAVED = "이어 간 세션을 새 기록(resumeRecordFile)으로 저장했습니다.";
 const RESUMED_NOT_RECORDED = "기록의 끝에서 이어 가지 않았으므로 새 기록(resumeRecordFile)을 저장하지 않았습니다.";
 const RESUMED_UNSAVED = "이어 간 세션의 새 기록(resumeRecordFile)을 저장하지 못했습니다. 같은 이름의 파일이 먼저 " +
   "생겼는지 디버그 터미널의 salus 메시지를 확인하세요.";
+const RESUMED_UNCONFIRMED = "Salus가 신호로 종료하여 이어 간 세션의 새 기록(resumeRecordFile) 저장 여부를 확인할 수 없습니다.";
 const RESUME_RECORD_EARLY = "실행 기록 재생을 시작하지 못했습니다. 새 기록 파일(resumeRecordFile)이 이미 있거나 그 디렉터리에 " +
   "쓸 수 없는지, 이를 지원하는 Salus인지, 소스·입력·암호화 키의 진단을 터미널에서 확인하세요.";
 // resumeAfterEnd를 켰지만 처리계가 이어 가기를 알리지 않았다(이전 판 Salus).
@@ -384,16 +385,6 @@ function replayExit(code) {
 const UNSAVED = "실행 기록을 저장하지 못했습니다(종료 코드 2). 같은 이름의 파일이 먼저 생겼거나 기록 디렉터리·암호화 키에 " +
   "쓸 수 없습니다. 기존 파일은 바꾸지 않았습니다. 디버그 터미널의 salus 메시지를 확인하세요.";
 
-// 경로에 무엇이든(링크 포함) 있는지다. 따라가지 않는다.
-function present(file) {
-  try {
-    fs.lstatSync(file);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function exitCode(code, signal) {
   return Number.isInteger(code) ? code : 128 + (os.constants.signals[signal] || 0);
 }
@@ -430,7 +421,6 @@ class SalusDebugSession {
     this.resumeAsked = false;       // resumes 1을 보냈다(끝난 자리 이벤트의 "resumable"을 받는다).
     this.resumeRecordFile = undefined; // 재생 구성의 resumeRecordFile이다(처리계 인수 --record).
     this.resumedRun = false;        // 처리계가 끝난 자리에서 이어 갔다고 답했다(resumed, 중지한 뒤에 받은 것 포함).
-    this.resumeRecordExisted = false; // 시작할 때 resumeRecordFile에 이미 무엇이 있었다(처리계가 거부한다).
     this.singleRevisions = false;   // 단일 소스의 여러 판 기록을 재생한다(revisions 1). 판마다 원문을 snapshots에 둔다.
     this.singleKept = false;        // 단일 소스 재생이 판 1(과 기록한 판)의 원문을 snapshots에 보관한다.
     this.tables = new Map();        // 연결한 프로그램의 리비전 → 그 판의 소스 표(파일별 해시·줄·원문)
@@ -632,9 +622,14 @@ class SalusDebugSession {
     while ((end = this.buffer.indexOf("\n")) >= 0) {
       const line = this.buffer.slice(0, end);
       this.buffer = this.buffer.slice(end + 1);
-      // 중지한 뒤에 받은 resumed도 이어 간 상태로 남긴다(처리계는 이미 이어 갔으므로 끝날 때 게시한다).
-      if (this.requested && this.resumeRecordFile && /^\{"event":"resumed"[,}]/.test(line)) this.resumedRun = true;
-      if (this.exit || this.requested || this.problem) return;
+      if (this.exit) return;
+      if (this.requested) {
+        if (!this.resumeRecordFile) return;
+        // 중지 뒤에도 한 청크의 나머지 줄을 읽어 뒤에 도착한 resumed를 놓치지 않는다.
+        if (this.bridge === "resuming" && /^\{"event":"resumed"[,}]/.test(line)) this.resumedRun = true;
+        continue;
+      }
+      if (this.problem) return;
       let message;
       try {
         message = JSON.parse(line);
@@ -1545,6 +1540,7 @@ class SalusDebugSession {
 
   exited(code, signal, failure) {
     if (this.exit) return;
+    const resumePending = this.bridge === "resuming";
     this.exit = true;
     clearTimeout(this.killTimer);
     clearTimeout(this.exitTimer);
@@ -1573,14 +1569,13 @@ class SalusDebugSession {
       else if (this.recordFile && code === 2) this.notify(UNSAVED);
       else if (code) this.notify(`Salus 프로그램이 끝났습니다(종료 코드 ${code}).`, "console");
     }
-    // 시작한 뒤 이어 가지 않고 끝난 재생(사용자의 중지 포함)은 새 기록을 남기지 않았다.
     if (!launching && this.resumeRecordFile) {
       // 게시 여부는 처리계의 실제 결과로 정한다. 이어 간 처리계는 게시하면 0(완주·중단)이나 1(기록한 패닉)로, 게시하지 못하면
-      // 표준 오류에 이유를 쓰고 2로 끝난다. 그 사이 다른 프로세스가 목적지를 먼저 만들어도 파일이 있다는 것만으로 저장했다고
-      // 하지 않는다. 신호로 끝난 처리계는 결과를 알리지 않으므로 시작할 때 없던 목적지가 생겼는지로 고른다(이전과 같다).
-      const saved = signal ? !this.resumeRecordExisted && present(this.resumeRecordFile)
-        : this.resumedRun && (code === 0 || code === 1);
-      this.notify(saved ? RESUMED_SAVED : this.resumedRun ? RESUMED_UNSAVED : RESUMED_NOT_RECORDED, "console");
+      // 표준 오류에 이유를 쓰고 2로 끝난다. 신호가 응답보다 먼저 와도 resume을 보냈으면 게시했을 수 있다.
+      let notice = RESUMED_NOT_RECORDED;
+      if (signal && (resumePending || this.resumedRun)) notice = RESUMED_UNCONFIRMED;
+      else if (this.resumedRun) notice = code === 0 || code === 1 ? RESUMED_SAVED : RESUMED_UNSAVED;
+      this.notify(notice, "console");
     }
     if (this.lines && !this.ended) this.event("exited", { exitCode: exitCode(code, signal) });
     this.finish();
@@ -1634,7 +1629,6 @@ const requests = {
     // 중단 기록의 끝난 자리에서 계속·단계 실행을 실제 실행으로 이어 간다(replayFile과 함께만 뜻이 있다).
     this.resumeAfterEnd = args.resumeAfterEnd === true && typeof args.replayFile === "string";
     this.resumeRecordFile = args.resumeRecordFile;
-    this.resumeRecordExisted = this.resumeRecordFile !== undefined && present(this.resumeRecordFile);
     this.programKey = this.requestKey(args.program);
     this.noDebug = args.noDebug === true;
     this.stopOnPanic = args.stopOnPanic === true && !this.noDebug;
