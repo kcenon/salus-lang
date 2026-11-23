@@ -71,7 +71,7 @@ void declare(Names& names, const std::string& name, int id) {
 class Index {
 public:
     Index(const Program& program, const Syntax& syntax, const detail::Analysis& analysis)
-        : syntax_(syntax), analysis_(analysis) {
+        : program_(program), syntax_(syntax), analysis_(analysis) {
         for (const Structure& s : program.structures) {
             if (s.pos.file != 0) continue;
             const int id = add(s.name, (s.variants ? "enum " : "struct ") + s.name, s.variants ? Enum : Struct, s.pos);
@@ -101,11 +101,38 @@ public:
                 qualifiers.emplace(file, name);
                 direct_.insert(file);
             }
+            std::map<std::pair<std::uint32_t, std::string>, const detail::StructInfo*> nominal_types;
             for (const auto& [_, info] : analysis_.structures) {
                 if (!info.decl || !info.decl->exported) continue;
+                nominal_types.emplace(std::pair{info.decl->pos.file, info.decl->name}, &info);
                 const auto [first, last] = qualifiers.equal_range(info.decl->pos.file);
                 for (auto it = first; it != last; ++it)
                     imported_types.emplace(it->second + "::" + info.decl->name, &info);
+            }
+            for (const auto& [qualifier, target] : program.modules.front().imports)
+                for (const auto& [name, item] : program.modules.at(target).reexports) {
+                    if (item.kind != LinkedExport::Kind::Type) continue;
+                    const auto origin = nominal_types.find({item.owner, item.member});
+                    if (origin != nominal_types.end()) imported_types.emplace(qualifier + "::" + name, origin->second);
+                }
+            for (const auto& [name, item] : program.modules.front().reexports) {
+                std::optional<Span> definition;
+                if (item.via == item.owner || direct_.contains(item.owner)) {
+                    if (item.kind == LinkedExport::Kind::Type) {
+                        const auto origin = nominal_types.find({item.owner, item.member});
+                        if (origin != nominal_types.end()) definition = token(origin->second->decl->pos, item.member.size());
+                    } else {
+                        const auto fn = std::ranges::find_if(program.functions, [&](const Function& f) {
+                            return f.exported && f.pos.file == item.owner && f.name == item.member;
+                        });
+                        if (fn != program.functions.end()) definition = token(fn->pos, item.member.size());
+                    }
+                } else {
+                    const auto& next = program.modules.at(item.via).reexports.at(item.imported.name);
+                    definition = token(next.binding, item.imported.name.size());
+                }
+                use(item.imported.pos, item.imported.name, -1, {}, definition);
+                if (item.binding != item.imported.pos) use(item.binding, name, -1, {}, definition);
             }
         }
         for (const FieldName& type : syntax_.type_names) {
@@ -113,8 +140,8 @@ public:
             if (found == imported_types.end()) use(type.pos, type.name, lookup(structures_, type.name));
             else {
                 const auto& info = *found->second;
-                use(type.pos, info.decl->name, -1, (info.decl->variants ? "enum " : "struct ") +
-                    info.module + "::" + info.decl->name, token(info.decl->pos, info.decl->name.size()));
+                use(type.pos, last_name(type.name), -1, (info.decl->variants ? "enum " : "struct ") +
+                    info.module + "::" + info.decl->name, foreign_definition(type.name, info.decl->pos, info.decl->name));
             }
         }
         for (const Function& fn : program.functions) if (fn.pos.file == 0) body(fn);
@@ -134,6 +161,21 @@ private:
     const detail::ExprInfo* checked(const Expr& e) const {
         const auto it = analysis_.exprs.find(&e);
         return it == analysis_.exprs.end() ? nullptr : &it->second;
+    }
+    // From another module, reveal at most a directly imported facade. If the original
+    // declaration is independently imported, the editor can validate its path directly.
+    std::optional<Span> foreign_definition(const std::string& path, Position original, const std::string& name) const {
+        if (direct_.contains(original.file)) return token(original, name.size());
+        const auto sep = path.find("::");
+        if (sep == path.npos || program_.modules.empty()) return std::nullopt;
+        const auto& imports = program_.modules.front().imports;
+        const auto module = imports.find(path.substr(0, sep));
+        if (module == imports.end()) return std::nullopt;
+        const auto& exports = program_.modules.at(module->second).reexports;
+        const auto member = path.substr(sep + 2);
+        const auto item = exports.find(member);
+        if (item == exports.end()) return std::nullopt;
+        return token(item->second.binding, member.size());
     }
     std::optional<Span> foreign_field(const Structure& structure, std::size_t index) const {
         if (!direct_.contains(structure.pos.file) || index >= structure.fields.size()) return std::nullopt;
@@ -269,9 +311,9 @@ private:
         } else if (e.kind == K::Construct) {
             if (type && type->kind == detail::Kind::Struct && type->structure->decl->pos.file != 0) {
                 const Structure& decl = *type->structure->decl;
-                const bool imported_struct = !info->variant && decl.exported && direct_.contains(decl.pos.file);
+                const bool imported_struct = !info->variant && decl.exported;
                 use(name_pos(e.pos), last_name(e.text), -1, detail::type_spelling(*type),
-                    imported_struct ? std::optional{token(decl.pos, decl.name.size())} : std::nullopt);
+                    imported_struct ? foreign_definition(e.text, decl.pos, decl.name) : std::nullopt);
                 if (imported_struct) for (std::size_t i = 0; i < e.fields.size(); ++i) {
                     const auto& f = e.fields[i];
                     use(f.pos, f.name, -1, {}, foreign_field(decl, info->field_indices.at(i)));
@@ -291,8 +333,8 @@ private:
         } else if (e.kind == K::Call || e.kind == K::Method) {
             const int target = e.kind == K::Call ? lookup(functions_, e.text) : -1;
             std::optional<Span> definition;
-            if (info && info->callee && info->callee->exported && direct_.contains(info->callee->pos.file))
-                definition = token(info->callee->pos, info->callee->name.size());
+            if (info && info->callee && info->callee->exported)
+                definition = foreign_definition(e.text, info->callee->pos, info->callee->name);
             use(name_pos(e.pos), last_name(e.text), target,
                 target < 0 && type ? e.text + " -> " + detail::type_spelling(*type) : "", definition);
         } else if (type && (e.kind == K::Number || e.kind == K::Boolean)) {
@@ -300,6 +342,7 @@ private:
         }
     }
 
+    const Program& program_;
     const Syntax& syntax_;
     const detail::Analysis& analysis_;
     Names functions_, structures_, variants_;

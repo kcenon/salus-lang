@@ -310,6 +310,53 @@ test("definition resolves each module alias to the original function, type, and 
   }
 });
 
+test("named re-exports navigate through a facade and preserve direct origins", async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "salus re-exports # "));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const docs = new Map();
+  const write = (relative, lines) => {
+    const name = path.join(dir, relative);
+    fs.mkdirSync(path.dirname(name), { recursive: true });
+    fs.writeFileSync(name, lines.join("\n") + "\n");
+    const uri = pathToFileURL(name).href;
+    docs.set(uri, name);
+    return uri;
+  };
+  const origin = ["module lib.model;", "export struct Dose { /* 😀 */ export value: i32; }",
+    "export fn make() -> Dose { Dose { value: 6 } }"];
+  const bridge = ["module api.core;", "export import lib.model.{ /* 😀 */ make as supply, Dose as Item };"];
+  const facade = ["module api.public_api;", "export import api.core.{ /* 😀 */ supply as get, Item as Reading };"];
+  const consumer = ["module app;", "import api.public_api as api;",
+    "fn main() { let x: api::Reading = api::get(); io::println(x.value); }"];
+  const originalUri = write("lib/model.sal", origin);
+  const bridgeUri = write("api/core.sal", bridge);
+  const facadeUri = write("api/public_api.sal", facade);
+  const documentUri = write("app.sal", consumer);
+  write("program.salproj", ['entry "app.sal";', 'checks ".";']);
+  const ls = await connect(t, { documentUri, resolve: ({ uri }) => ({ executable: compiler, name: docs.get(uri), workspace: dir }) });
+  await ls.open(consumer.join("\n"));
+  for (const [uri, lines] of [[bridgeUri, bridge], [facadeUri, facade]])
+    await ls.rpc.sendNotification("textDocument/didOpen", { textDocument: { uri, version: 1, languageId: "salus",
+      text: lines.join("\n") + "\n" } });
+  const ask = (uri, lines, row, word) => ls.ask("definition", { textDocument: { uri }, position: position(lines, row, word) });
+  const loc = (uri, lines, row, word) => {
+    const start = position(lines, row, word);
+    return [{ uri, range: { start, end: { line: row, character: start.character + word.length } } }];
+  };
+  assert.deepEqual(await ask(documentUri, consumer, 2, "get"), loc(facadeUri, facade, 1, "get"));
+  assert.deepEqual(await ask(documentUri, consumer, 2, "Reading"), loc(facadeUri, facade, 1, "Reading"));
+  assert.deepEqual(await ask(documentUri, consumer, 2, "value"), []);
+  assert.deepEqual(await ask(facadeUri, facade, 1, "get"), loc(bridgeUri, bridge, 1, "supply"));
+  assert.deepEqual(await ask(bridgeUri, bridge, 1, "supply"), loc(originalUri, origin, 2, "make"));
+  assert.deepEqual(await ask(bridgeUri, bridge, 1, "Item"), loc(originalUri, origin, 1, "Dose"));
+  const direct = [...consumer];
+  direct[1] += " import lib.model;";
+  await ls.change(2, { text: direct.join("\n") });
+  assert.deepEqual(await ask(documentUri, direct, 2, "get"), loc(originalUri, origin, 2, "make"));
+  assert.deepEqual(await ask(documentUri, direct, 2, "Reading"), loc(originalUri, origin, 1, "Dose"));
+  assert.deepEqual(await ask(documentUri, direct, 2, "value"), loc(originalUri, origin, 1, "value"));
+});
+
 test("definition paths from a tool must name a directly imported source below the module root", { skip: process.platform === "win32" }, async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "salus malformed navigation "));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

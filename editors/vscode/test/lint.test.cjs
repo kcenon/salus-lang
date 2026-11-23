@@ -115,6 +115,8 @@ test("finds only real header imports at the compiler's UTF-16 positions", async 
     ["module app;\nimport /* normal comment */ lib.util;\nfn main() {}", [["lib.util", "lib.util"]]],
     ["module app;\nimport east.rate /* 😀 */ as /* 한 */ clinic;\nimport west.rate as lab;\nfn main() {}",
       [["east.rate", "east.rate"], ["west.rate", "west.rate"]]],
+    ["module app;\nexport /* 😀 */ import lib.rate.{public_rate as current, Dose,};\nimport lib.other;\nfn main() {}",
+      [["lib.rate", "lib.rate"], ["lib.other", "lib.other"]]],
     ["﻿/* 한 /* import nested.x; */ 😀 */ module app;\nimport std.io;\n/* 😀 */ import lib /* a */ . /* /* b */ */ " +
       "util; // import other.z;\nimport med.dose;\nimport dose.rate;\nfn main() { let s = \"import fake.z;\"; }\n",
     [["lib.util", "lib /* a */ . /* /* b */ */ util"], ["dose.rate", "dose.rate"]]],

@@ -227,11 +227,19 @@ struct SessionEnd {
     bool operator==(const SessionEnd&) const = default;
 };
 
+struct Reexport {
+    FieldName member;
+    FieldName alias;
+
+    const FieldName& binding() const { return alias.name.empty() ? member : alias; }
+};
+
 struct Import {
     std::string name;
     std::string alias;
     Position pos{};
     Position alias_pos{};
+    std::vector<Reexport> reexports{};
 
     std::string_view qualifier() const {
         if (!alias.empty()) return alias;
@@ -240,10 +248,27 @@ struct Import {
     }
 };
 
+struct LinkedExport {
+    enum class Kind { Function, Type };
+    Kind kind;
+    std::uint32_t owner;
+    std::string member;
+    std::uint32_t via;
+    FieldName imported;
+    Position binding;
+
+    // Moving a declaration changes navigation positions without changing the linked interface.
+    bool operator==(const LinkedExport& that) const {
+        return kind == that.kind && owner == that.owner && member == that.member &&
+               via == that.via && imported.name == that.imported.name;
+    }
+};
+
 // 연결한 프로그램에서 소스 하나가 직접 가져온 로컬 모듈이다. 번호는 Position::file과 같다.
 struct LinkedModule {
     std::string name;                              // 소스가 선언한 모듈 이름이다.
     std::map<std::string, std::uint32_t> imports;  // import 한정자 → 모듈 번호
+    std::map<std::string, LinkedExport> reexports{};
 };
 
 struct Program {

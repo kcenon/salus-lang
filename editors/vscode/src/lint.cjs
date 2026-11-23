@@ -141,7 +141,7 @@ function localImports(text) {
   const word = () => { identifier.lastIndex = at; return identifier.exec(text)?.[0]; };
   const keyword = name => word() === name && ((at += name.length), true);
   // `a.b.c`를 읽는다. 구성 요소 사이에 주석이 와도 된다. `..`는 별도 토큰이므로 구분점이 아니다.
-  const dotted = () => {
+  const dotted = (exported = false) => {
     const start = at, parts = [];
     let end;
     for (;;) {
@@ -153,18 +153,34 @@ function localImports(text) {
       if (!trivia() || text[at] !== "." || text[at + 1] === ".") return { name: parts.join("."), start, end };
       at++;
       if (!trivia()) return undefined;
+      if (exported && text[at] === "{") return { name: parts.join("."), start, end };
     }
+  };
+  const nameToken = () => {
+    const name = trivia() && word();
+    if (!name || reserved.has(name)) return false;
+    at += name.length;
+    return trivia();
+  };
+  const reexports = () => {
+    if (text[at] !== "{") return false;
+    at++;
+    do {
+      if (!nameToken() || (keyword("as") && !nameToken())) return false;
+      if (text[at] !== ",") break;
+      at++;
+      if (!trivia()) return false;
+    } while (text[at] !== "}");
+    return text[at] === "}" && ++at > 0;
   };
   const end = () => trivia() && text[at] === ";" && ++at > 0;
   if (!trivia() || (keyword("module") && !(trivia() && dotted() && end()))) return found;
-  while (trivia() && keyword("import")) {
-    const name = trivia() && dotted();
+  while (trivia()) {
+    const exported = keyword("export");
+    if ((exported && !trivia()) || !keyword("import")) break;
+    const name = trivia() && dotted(exported);
     if (!name) break;
-    if (keyword("as")) {
-      const alias = trivia() && word();
-      if (!alias || reserved.has(alias)) break;
-      at += alias.length;
-    }
+    if (exported ? !reexports() : keyword("as") && !nameToken()) break;
     // `;`가 빠지면 컴파일러처럼 그 import까지 읽고 멈춘다.
     if (!/^(?:std|med)(?:\.|$)/.test(name.name)) found.push(name);
     if (!end()) break;

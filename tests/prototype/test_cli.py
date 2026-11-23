@@ -730,6 +730,129 @@ class PrototypeCLI(unittest.TestCase):
                 out, err = child.communicate(b"c\n", timeout=10)
                 self.assertEqual((child.returncode, out.decode()), expected[:2], err)
 
+    def test_named_reexports_preserve_identity_and_original_execution_across_engines(self):
+        root = self.modules({
+            "lib/model.sal": """module lib.model;
+export struct Dose { export n: i32; secret: i32; }
+export struct Plain { export n: i32; }
+export enum Mode { Data(Dose), Idle }
+export fn make() -> Dose { Dose { n: 7, secret: 99 } }
+export fn crash() { assert(false); }
+fn hidden() {}
+struct Secret { n: i32; }
+export fn exposes_secret() -> Secret { Secret { n: 1 } }
+""",
+            "api/core.sal": ("module api.core;\n"
+                             "export import lib.model.{make as obtain, Dose as Reading, Mode, Plain, crash, exposes_secret};\n"),
+            "api/report.sal": ("module api.report;\n"
+                               "export import api.core.{obtain as get, Reading as Dose, Mode as Status, Plain, crash, exposes_secret};\n"),
+        })
+        manifest = root / "example.salproj"
+        manifest.write_text(f'entry "{self.source.name}";\n', encoding="utf-8")
+        original = """module experiment;
+import api.report as front;
+fn transport(d: front::Dose) -> front::Status { front::Status::Data(d) }
+fn main() {
+    io::println(front::Plain { n: 3 }.n);
+    match transport(front::get()) {
+        front::Status::Data(x) => io::println(x.n),
+        front::Status::Idle => io::println(0),
+    }
+}
+"""
+        self.write(original)
+        self.assertEqual(invoke("check", self.source).returncode, 0)
+        for document, token, target in (
+            (self.source, "get()", "api/report.sal"),
+            (root / "api/report.sal", "obtain", "api/core.sal"),
+            (root / "api/core.sal", "make", "lib/model.sal"),
+        ):
+            with self.subTest(document=document):
+                inspected = invoke("inspect", "--project", manifest, document)
+                self.assertEqual(inspected.returncode, 0, inspected.stderr)
+                data = json.loads(inspected.stdout)
+                row, column = next((i, line.index(token)) for i, line in enumerate(document.read_text().splitlines())
+                                   if token in line)
+                target_def = next(o["definition"] for o in data["occurrences"]
+                                  if o["range"]["start"] == {"line": row, "character": column} and "definition" in o)
+                self.assertEqual(data["definitionSources"][str(target_def["source"])]["path"], target)
+        for run in (invoke("run", "--engine", "ast", self.source), invoke("run", "--engine", "mir", self.source),
+                    self.native(self.source)):
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "3\n7\n", ""))
+        self.write(original.replace("fn transport", "import lib.model as origin;\n"
+                                    "fn same(value: origin::Dose) -> front::Dose { value }\nfn transport")
+                   .replace("transport(front::get())", "transport(same(front::get()))"))
+        self.assertEqual(invoke("run", self.source).stdout, "3\n7\n")
+        for body, code, hint in (
+            ("front::hidden();", "E_NAME", "api.report"),
+            ("get();", "E_NAME", "front::get"),
+            ("model::make();", "E_NAME", "not a built-in namespace"),
+            ("let n = front::get().secret;", "E_MODULE_PRIVATE", "field `secret` of `front::Dose`"),
+            ("let n = front::exposes_secret();", "E_MODULE_PRIVATE", "`lib.model::Secret`"),
+        ):
+            self.entry("import api.report as front;", body)
+            run = invoke("run", self.source)
+            self.assertEqual((run.returncode, run.stdout), (1, ""), run.stderr)
+            self.assertIn(f"[{code}]", run.stderr)
+            self.assertIn(hint, run.stderr)
+
+        self.write("module experiment;\nimport api.report as front;\nfn main() { front::crash(); }\n")
+        for run in (invoke("run", "--engine", "ast", self.source), invoke("run", "--engine", "mir", self.source),
+                    self.native(self.source)):
+            self.assertEqual((run.returncode, run.stdout), (1, ""), run.stderr)
+            self.assertRegex(run.stderr, r"lib/model\.sal:6:\d+: \[E_RUNTIME\]")
+
+        self.write(original)
+        report = root / "api/report.sal"
+        unformatted = report.read_bytes().replace(b".{", b" .  {  ").replace(b" as ", b"  as  ")
+        formatted = self.fmt(unformatted)
+        self.assertEqual(formatted.returncode, 0, formatted.stderr)
+        self.assertIn(b"export import api.core.{ obtain as get, Reading as Dose,", formatted.stdout)
+        self.assertEqual(self.fmt(formatted.stdout).stdout, formatted.stdout)
+        report.write_bytes(formatted.stdout)
+        self.assertEqual(invoke("run", manifest).stdout, "3\n7\n")
+        self.assertEqual(invoke("check", "--library", "--project", manifest, report).returncode, 0)
+        if os.name == "posix":
+            with self.live_debugger(program=manifest) as (child, prompt):
+                origin = root / "lib/model.sal"
+                origin.write_bytes(origin.read_bytes().replace(b"n: 7", b"n: 8"))
+                self.assertIn("(revision 2)", prompt("reload"))
+                report.write_bytes(formatted.stdout.replace(b"as get", b"as changed"))
+                self.assertIn("linked source files, their module names, imports or load order changed", prompt("reload"))
+                out, err = child.communicate(b"c\n", timeout=10)
+                self.assertEqual((child.returncode, out), (0, b"3\n8\n"), err)
+
+    def test_named_reexport_diagnostics_use_exposed_and_requested_names(self):
+        self.modules({
+            "origin.sal": ("module origin;\nexport fn show() {}\nfn hidden() {}\n"
+                           "export struct Ambiguous { value: i32; }\nexport fn Ambiguous() {}\n"),
+            "bridge.sal": "module bridge;\nimport origin;\nexport fn local() {}\n",
+            "cycle.sal": "module cycle;\nexport import experiment.{x};\n",
+        })
+        for declaration, code, hint in (
+            ("export import origin.{hidden};", "E_MODULE_PRIVATE", "private to module `origin`"),
+            ("export import origin.{missing};", "E_NAME", "no member `missing` to re-export"),
+            ("export import bridge.{show};", "E_NAME", "no member `show` to re-export"),
+            ("export import origin.{Ambiguous};", "E_NAME", "both a function and a type"),
+            ("export import origin.{show as x, show as x};", "E_NAME", "re-export `x` conflicts"),
+            ("export import origin.{show as main};", "E_NAME", "re-export `main` conflicts"),
+            ("export import cycle.{x};", "E_MODULE_CYCLE", "`experiment` -> `cycle` -> `experiment`"),
+            ("export import std.io.{println};", "E_MODULE_UNSUPPORTED", "only supported for local modules"),
+            ("export import origin;", "E_SYNTAX", "named re-exports"),
+            ("export import origin.{};", "E_SYNTAX", "a name to re-export"),
+            ("export import origin.*;", "E_SYNTAX", "import name"),
+        ):
+            with self.subTest(declaration=declaration):
+                self.entry(declaration)
+                run = invoke("run", self.source)
+                self.assertEqual((run.returncode, run.stdout), (1, ""), run.stderr)
+                self.assertIn(f"[{code}]", run.stderr)
+                self.assertIn(hint, run.stderr)
+                if "origin.{hidden}" in declaration or "as main" in declaration:
+                    token = "hidden" if "origin.{hidden}" in declaration else "main"
+                    self.assertTrue(run.stderr.startswith(f"{self.source}:2:{declaration.index(token) + 1}: "),
+                                    run.stderr)
+
     def test_project_checks_resolve_from_the_entry_directory_and_link_a_diamond_once(self):
         root = self.modules({
             "lib/base.sal": "module lib.base;\nexport fn one() -> i32 { 1 }\n",

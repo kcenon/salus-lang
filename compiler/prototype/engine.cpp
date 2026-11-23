@@ -513,6 +513,10 @@ public:
 
     void check_module(ModuleCheck mode, Callers* callers = nullptr,
                       std::vector<Diagnostic>* diagnostics = nullptr, std::size_t limit = 1) {
+        if (mode != ModuleCheck::Editor && program_.modules.empty())
+            for (const auto& imported : program_.imports)
+                if (!imported.reexports.empty())
+                    fail(imported.pos, "E_MODULE_UNSUPPORTED", "this command does not load local module re-exports");
         mm_ = parse_unit("mm", Position{});
         collect_structures();
         collect_signatures();
@@ -607,7 +611,7 @@ private:
                                                  Position pos) const {
         if (program_.modules.empty()) {
             for (const Import& imported : program_.imports) {
-                if (!is_library_import(imported.name) && imported.qualifier() == qualifier) {
+                if (imported.reexports.empty() && !is_library_import(imported.name) && imported.qualifier() == qualifier) {
                     fail(pos, "E_MODULE_UNSUPPORTED",
                          "`" + path + "` uses local module `" + imported.name +
                              "`, which this command does not load; check, run, build or test the source file by its path");
@@ -633,7 +637,7 @@ private:
         };
         if (program_.modules.empty()) {
             for (const Import& imported : program_.imports)
-                if (!is_library_import(imported.name)) mention(imported.name, imported.qualifier());
+                if (imported.reexports.empty() && !is_library_import(imported.name)) mention(imported.name, imported.qualifier());
         } else {
             for (const auto& [binding, target] : program_.modules.at(pos.file).imports)
                 mention(program_.modules.at(target).name, binding);
@@ -643,13 +647,20 @@ private:
                " for imports with that last name component";
     }
 
+    std::string member_key(std::uint32_t target, const std::string& name, LinkedExport::Kind kind) const {
+        const auto& exports = program_.modules.at(target).reexports;
+        if (const auto found = exports.find(name); found != exports.end() && found->second.kind == kind)
+            return scoped_name(found->second.owner, found->second.member);
+        return scoped_name(target, name);
+    }
+
     // `한정자::name`이 가리키는 다른 모듈의 공개 구조체·열거형이다. 한정자가 이 소스의 로컬 import가 아니면 nullptr.
     const StructInfo* foreign_type(const std::string& qualifier, const std::string& name, const std::string& path,
                                    Position pos) const {
         const auto module = imported_module(qualifier, path, pos);
         if (!module) return nullptr;
         const std::string& owner = program_.modules.at(*module).name;
-        const auto it = analysis_.structures.find(scoped_name(*module, name));
+        const auto it = analysis_.structures.find(member_key(*module, name, LinkedExport::Kind::Type));
         if (it == analysis_.structures.end())
             fail(pos, "E_NAME", "module `" + owner + "` has no struct or enum `" + name + "`");
         const Structure& decl = *it->second.decl;
@@ -691,7 +702,7 @@ private:
         if (program_.modules.empty()) return {};
         std::string hint;
         for (const auto& [qualifier, target] : program_.modules.at(file).imports) {
-            const auto it = analysis_.structures.find(scoped_name(target, name));
+            const auto it = analysis_.structures.find(member_key(target, name, LinkedExport::Kind::Type));
             if (it != analysis_.structures.end() && it->second.decl->exported)
                 hint += (hint.empty() ? "; an imported module exports it as `" : "` or `") + qualifier + "::" + name;
         }
@@ -710,6 +721,10 @@ private:
         if (!program_.modules.empty()) {
             for (const auto& [qualifier, target] : program_.modules.at(file).imports)
                 if (target == owner) return qualifier + "::" + info.decl->name;
+            for (const auto& [qualifier, target] : program_.modules.at(file).imports)
+                for (const auto& [name, item] : program_.modules.at(target).reexports)
+                    if (item.kind == LinkedExport::Kind::Type && item.owner == owner && item.member == info.decl->name)
+                        return qualifier + "::" + name;
         }
         return type_text(struct_type(info));
     }
@@ -2321,7 +2336,7 @@ private:
         if (!target) return nullptr;
         const LinkedModule& module = program_.modules.at(*target);
         const auto it = member.find(':') == std::string::npos
-            ? analysis_.functions.find(scoped_name(*target, member)) : analysis_.functions.end();
+            ? analysis_.functions.find(member_key(*target, member, LinkedExport::Kind::Function)) : analysis_.functions.end();
         if (it == analysis_.functions.end())
             fail(e.pos, "E_NAME", "module `" + module.name + "` has no function `" + member + "`");
         const Function& fn = *it->second;
@@ -2345,7 +2360,7 @@ private:
         if (program_.modules.empty() || name.find(':') != std::string::npos) return {};
         std::string hint;
         for (const auto& [qualifier, target] : program_.modules.at(file).imports) {
-            const auto it = analysis_.functions.find(scoped_name(target, name));
+            const auto it = analysis_.functions.find(member_key(target, name, LinkedExport::Kind::Function));
             if (it != analysis_.functions.end() && it->second->exported)
                 hint += (hint.empty() ? "; an imported module exports it as `" : "` or `") + qualifier + "::" + name;
         }

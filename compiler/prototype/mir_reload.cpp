@@ -43,7 +43,7 @@ std::vector<Program> split(const std::vector<modules::File>& files) {
 // 로더가 만든 직접 import 바인딩(한정자 → 파일 번호)과 파일별 모듈 이름이 같은지 본다.
 bool same_graph(const std::vector<LinkedModule>& a, const std::vector<LinkedModule>& b) {
     return std::ranges::equal(a, b, [](const LinkedModule& x, const LinkedModule& y) {
-        return x.name == y.name && x.imports == y.imports;
+        return x.name == y.name && x.imports == y.imports && x.reexports == y.reexports;
     });
 }
 

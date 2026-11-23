@@ -658,8 +658,8 @@ public:
     }
 
     void parse_after_module(Program& program) {
-        while (is_word("import")) parse_import(program);
-        require_declaration();
+        while (begins_import()) parse_import(program);
+        require_declaration(program);
         while (cur_.kind != Tok::End) {
             if (!locations_) { parse_item(program); continue; }
             const Lexer saved = lexer_;
@@ -681,8 +681,8 @@ public:
     void check_program(Program& program) {
         try { advance(); } catch (const Diagnostic& d) { report(d); }
         checked_header([&] { parse_module(program); });
-        while (is_word("import")) checked_header([&] { parse_import(program); });
-        try { require_declaration(); } catch (const Diagnostic& d) { report(d); }
+        while (begins_import()) checked_header([&] { parse_import(program); });
+        try { require_declaration(program); } catch (const Diagnostic& d) { report(d); }
         while (cur_.kind != Tok::End) {
             const Lexer saved = lexer_;
             const Token first = cur_;
@@ -710,13 +710,41 @@ private:
         expect_punct(";", "after the module declaration");
     }
 
+    bool begins_import() const {
+        if (is_word("import")) return true;
+        if (!is_word("export")) return false;
+        Lexer probe = lexer_;
+        try {
+            const Token next = probe.next();
+            return next.kind == Tok::Ident && next.text == "import";
+        }
+        catch (const Diagnostic&) { return false; }
+    }
+
     void parse_import(Program& program) {
         start_line(formatting::Before::Line);
+        const bool exporting = is_word("export");
+        if (exporting) advance();
         advance();
         Import imported;
         imported.pos = cur_.pos;
-        imported.name = parse_dotted_name("import name");
-        if (is_word("as")) {
+        imported.name = parse_dotted_name("import name", exporting);
+        if (exporting) {
+            if (is_library_import(imported.name))
+                throw Diagnostic{imported.pos, "E_MODULE_UNSUPPORTED", "re-exports are only supported for local modules"};
+            advance(); // '{'
+            do {
+                Reexport item{FieldName{cur_.pos, expect_name("a name to re-export")}, {}};
+                if (is_word("as")) {
+                    advance();
+                    item.alias = {cur_.pos, expect_name("a re-export alias")};
+                }
+                imported.reexports.push_back(std::move(item));
+                if (!is_punct(",")) break;
+                advance();
+            } while (!is_punct("}"));
+            expect_punct("}", "after the named re-exports");
+        } else if (is_word("as")) {
             advance();
             imported.alias_pos = cur_.pos;
             imported.alias = expect_name("an import alias");
@@ -727,8 +755,8 @@ private:
         expect_punct(";", "after the import");
     }
 
-    void require_declaration() const {
-        if (cur_.kind == Tok::End) {
+    void require_declaration(const Program& program) const {
+        if (cur_.kind == Tok::End && std::ranges::none_of(program.imports, [](const Import& i) { return !i.reexports.empty(); })) {
             syntax_error(cur_.pos, "expected at least one function declaration "
                                    "('fn name() { ... }')");
         }
@@ -1173,12 +1201,14 @@ private:
         unexpected("'>' " + std::string(context));
     }
 
-    std::string parse_dotted_name(std::string_view what) {
+    std::string parse_dotted_name(std::string_view what, bool reexport = false) {
         std::string name = expect_name(what);
         while (is_punct(".")) {
             advance();
+            if (reexport && is_punct("{")) return name;
             name += "." + expect_name(what);
         }
+        if (reexport) unexpected("'.{' followed by named re-exports");
         return name;
     }
 

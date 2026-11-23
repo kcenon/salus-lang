@@ -16,6 +16,7 @@ module_decl     = "module" module_path ";" ;
 module_path     = IDENT { "." IDENT } ;                  (* 모듈 경로는 '.', 코드 안 한정 이름은 '::' *)
 
 import_decl     = "import" module_path [ "." import_tail ] [ "as" IDENT ] ";"
+                | "export" "import" module_path "." "{" import_item { "," import_item } [ "," ] "}" ";"
                 | "import" "cpp" STRING "as" IDENT ";" ;  (* C++ 헤더 상호운용(전부 unsafe). 장기 로드맵(08 8.13): 파서는 받아들이지만 v1의 sema는 진단으로 거부한다 *)
 import_tail     = "*" | "{" import_item { "," import_item } [ "," ] "}" ;
 import_item     = IDENT [ "as" IDENT ] ;

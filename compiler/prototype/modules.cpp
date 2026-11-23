@@ -68,6 +68,43 @@ private:
 
     Program& program(std::uint32_t index) { return index == 0 ? entry_ : *libraries_.at(index - 1); }
 
+    void require_root(const Import& imported) const {
+        if (!root_)
+            fail(imported.pos, "E_MODULE_UNSUPPORTED",
+                 "a source read from standard input under a name without a directory has no module "
+                 "directory, so local module `" + imported.name + "` cannot be loaded; name the buffer by its saved "
+                 "path (`--stdin DIR/FILE.sal`) or check the file");
+    }
+
+    void reexport(const Program& source, LinkedModule& link, std::uint32_t target, const Reexport& item) {
+        const auto& binding = item.binding();
+        if (declares_type(source, binding.name) ||
+            std::ranges::any_of(source.functions, [&](const Function& fn) { return fn.name == binding.name; }) ||
+            link.reexports.contains(binding.name))
+            fail(binding.pos, "E_NAME", "re-export `" + binding.name + "` conflicts with another declaration in this module");
+        const auto& module = modules_[target];
+        const auto& name = item.member.name;
+        if (const auto prior = module.reexports.find(name); prior != module.reexports.end()) {
+            const auto& origin = prior->second;
+            link.reexports.emplace(binding.name, LinkedExport{origin.kind, origin.owner, origin.member, target, item.member, binding.pos});
+            return;
+        }
+        const Program& imported = program(target);
+        const auto fn = std::ranges::find(imported.functions, name, &Function::name);
+        const auto type = std::ranges::find(imported.structures, name, &Structure::name);
+        const bool exported_fn = fn != imported.functions.end() && fn->exported;
+        const bool exported_type = type != imported.structures.end() && type->exported;
+        if (exported_fn && exported_type)
+            fail(item.member.pos, "E_NAME", "module `" + module.name + "` exports both a function and a type named `" + name + "`");
+        if (!exported_fn && !exported_type) {
+            if (fn != imported.functions.end() || type != imported.structures.end())
+                fail(item.member.pos, "E_MODULE_PRIVATE", "`" + name + "` is private to module `" + module.name + "` and cannot be re-exported");
+            fail(item.member.pos, "E_NAME", "module `" + module.name + "` has no member `" + name + "` to re-export");
+        }
+        link.reexports.emplace(binding.name, LinkedExport{exported_fn ? LinkedExport::Kind::Function : LinkedExport::Kind::Type,
+                                                          target, name, target, item.member, binding.pos});
+    }
+
     void visit(std::uint32_t index) {
         states_[index] = State::Visiting;
         stack_.push_back(index);
@@ -79,6 +116,12 @@ private:
             const Program& source = program(index);
             const Import& imported = source.imports[i];
             const std::string& name = imported.name;
+            if (!imported.reexports.empty()) {
+                require_root(imported);
+                const auto target = resolve(name, imported.pos);
+                for (const auto& item : imported.reexports) reexport(source, link, target, item);
+                continue;
+            }
             const bool library = is_library_import(name);
             const Position qualifier_pos = imported.alias.empty() ? imported.pos : imported.alias_pos;
             const std::string qualifier(imported.qualifier());
@@ -104,12 +147,7 @@ private:
                      "the qualifier `" + qualifier + "` of " + import_text(imported) +
                          " is also a struct or enum declared in this file; choose another import alias with `as`");
             }
-            if (!root_) {
-                fail(imported.pos, "E_MODULE_UNSUPPORTED",
-                     "a source read from standard input under a name without a directory has no module "
-                     "directory, so local module `" + name + "` cannot be loaded; name the buffer by its saved "
-                     "path (`--stdin DIR/FILE.sal`) or check the file");
-            }
+            require_root(imported);
             link.imports.emplace(qualifier, resolve(name, imported.pos));
         }
         modules_[index] = std::move(link);

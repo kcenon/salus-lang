@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <map>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -96,8 +97,11 @@ bool same_structure_layout(const ast::Structure& a, const ast::Structure& b) {
 
 bool same_module_header(const ast::Program& a, const ast::Program& b) {
     const auto bindings = [](const ast::Program& program) {
-        std::multiset<std::pair<std::string_view, std::string_view>> names;
-        for (const auto& imported : program.imports) names.emplace(imported.name, imported.qualifier());
+        std::multiset<std::tuple<std::string_view, std::string_view, std::string_view>> names;
+        for (const auto& imported : program.imports) {
+            if (imported.reexports.empty()) names.emplace(imported.name, "", imported.qualifier());
+            for (const auto& item : imported.reexports) names.emplace(imported.name, item.member.name, item.binding().name);
+        }
         return names;
     };
     return a.module_name == b.module_name && bindings(a) == bindings(b);
