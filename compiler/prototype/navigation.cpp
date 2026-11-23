@@ -96,15 +96,16 @@ public:
         }
         std::map<std::string, const detail::StructInfo*> imported_types;
         if (!program.modules.empty()) {
-            std::map<std::uint32_t, std::string> qualifiers;
+            std::multimap<std::uint32_t, std::string> qualifiers;
             for (const auto& [name, file] : program.modules.front().imports) {
                 qualifiers.emplace(file, name);
                 direct_.insert(file);
             }
             for (const auto& [_, info] : analysis_.structures) {
                 if (!info.decl || !info.decl->exported) continue;
-                const auto qualifier = qualifiers.find(info.decl->pos.file);
-                if (qualifier != qualifiers.end()) imported_types.emplace(qualifier->second + "::" + info.decl->name, &info);
+                const auto [first, last] = qualifiers.equal_range(info.decl->pos.file);
+                for (auto it = first; it != last; ++it)
+                    imported_types.emplace(it->second + "::" + info.decl->name, &info);
             }
         }
         for (const FieldName& type : syntax_.type_names) {

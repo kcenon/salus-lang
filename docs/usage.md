@@ -158,7 +158,9 @@ high pressure 1
 true
 ```
 
-다른 모듈의 함수는 `rate::ml_per_hour(...)`처럼 그 파일이 직접 쓴 import 이름의 마지막 성분을 붙여 부른다. 함수는 기본적으로 모듈 비공개이며, 다른 모듈에서는 `export fn`만 부를 수 있다. 한정자 없는 호출은 그 파일의 함수만 찾으므로 세 파일의 `describe`가 섞이지 않는다. 진입점은 시작 소스의 `main`이며, 가져온 모듈의 `main`과 `#[test]`는 그 역할을 대신하지 않는다. `std`·`med`로 시작하는 import는 내장 라이브러리 이름이라 파일에서 찾지 않는다.
+다른 모듈의 함수는 `rate::ml_per_hour(...)`처럼 기본으로 그 파일이 직접 쓴 import 이름의 마지막 성분을 붙여 부른다. 함수는 기본적으로 모듈 비공개이며, 다른 모듈에서는 `export fn`만 부를 수 있다. 한정자 없는 호출은 그 파일의 함수만 찾으므로 세 파일의 `describe`가 섞이지 않는다. 진입점은 시작 소스의 `main`이며, 가져온 모듈의 `main`과 `#[test]`는 그 역할을 대신하지 않는다. `std`·`med`로 시작하는 import는 내장 라이브러리 이름이라 파일에서 찾지 않는다.
+
+마지막 성분이 같은 두 로컬 모듈은 `import clinic.rate as clinic_rate;`와 `import lab.rate as lab_rate;`처럼 구별한다. 이 파일에서는 `clinic_rate::`와 `lab_rate::`를 쓰고, 파일 이름(`clinic/rate.sal`, `lab/rate.sal`)과 각 파일의 `module` 선언은 그대로다. 별칭을 붙인 import는 원래 마지막 성분을 한정자로 추가하지 않는다. 별칭은 같은 파일의 다른 import, 내장 이름 공간, 로컬 구조체·열거형 이름과 겹칠 수 없다. 한 모듈을 여러 별칭으로 가져와도 선언과 타입의 식별은 같다. 별칭의 이름을 바꾸면 디버거 세션을 다시 시작한다.
 
 다른 모듈의 `export struct`·`export enum`도 같은 한정자로 쓴다. 예제의 `app.sal`은 `order::Order { volume_ml: 500, minutes: 30 }`로 처방을 만들어 `limit::judge`에 넘기고, 돌려받은 `order::Verdict`를 `order::Verdict::TooFast { rate, maximum }` 같은 패턴으로 나눈다. 두 파일이 각자 `dose.order`를 가져와도 `order::Verdict`는 `dose/order.sal`의 선언 하나다. 반대로 이름과 필드가 같아도 다른 모듈의 선언은 다른 타입이며, 섞어 쓰면 `E_TYPE` 진단이 두 정의 모듈과 행을 알려 준다. `order::Label`처럼 비공개 필드가 있는 타입은 그 모듈의 `order::label(17)`이 만들고, `app.sal`은 공개 필드 `order_id`만 읽은 뒤 값을 `order::genuine`에 넘긴다. 비공개 필드를 읽거나 리터럴로 채우거나, 비공개 타입이 드러나는 공개 함수·필드·변형 페이로드를 다른 모듈에서 쓰면 그 위치에서 `E_MODULE_PRIVATE`다. 다른 모듈을 거쳐 받은 값은 타입 모듈을 가져오지 않아도 다루지만, 타입 이름·리터럴·변형을 직접 쓰려면 그 모듈을 직접 가져와야 한다. [문법 규칙](02-syntax.md#212-모듈-패키지-가시성)
 

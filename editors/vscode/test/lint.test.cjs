@@ -89,7 +89,7 @@ test("finds the project that owns a check source and uses its module root", asyn
   };
   write("lib/base.sal", "module lib.base;\nexport fn one() -> i32 { 1 }\n");
   const entry = write("app.sal", "module app;\nimport lib.base;\nfn main() { let x = base::one(); }\n");
-  const check = write("checks/more checks/extra.sal", "module extra;\nimport lib.base;\n#[test]\nfn one() { assert(base::one() == 1); }\n");
+  const check = write("checks/more checks/extra.sal", "module extra;\nimport lib.base as origin;\n#[test]\nfn one() { assert(origin::one() == 1); }\n");
   const outside = write("other/loose.sal", "module loose;\nfn main() {}\n");
   const manifest = write("demo.salproj", 'entry "app.sal";\nchecks "checks";\n');
   const cache = new Map();
@@ -113,6 +113,8 @@ test("finds only real header imports at the compiler's UTF-16 positions", async 
   const cases = [
     ["module app;\n// import lib.util;\nimport lib.util;\nfn main() {}", [["lib.util", "lib.util"]]],
     ["module app;\nimport /* normal comment */ lib.util;\nfn main() {}", [["lib.util", "lib.util"]]],
+    ["module app;\nimport east.rate /* 😀 */ as /* 한 */ clinic;\nimport west.rate as lab;\nfn main() {}",
+      [["east.rate", "east.rate"], ["west.rate", "west.rate"]]],
     ["﻿/* 한 /* import nested.x; */ 😀 */ module app;\nimport std.io;\n/* 😀 */ import lib /* a */ . /* /* b */ */ " +
       "util; // import other.z;\nimport med.dose;\nimport dose.rate;\nfn main() { let s = \"import fake.z;\"; }\n",
     [["lib.util", "lib /* a */ . /* /* b */ */ util"], ["dose.rate", "dose.rate"]]],
@@ -130,7 +132,8 @@ test("finds only real header imports at the compiler's UTF-16 positions", async 
   // 문자열·뒤따르는 항목·닫히지 않은 주석·깨진 이름의 같은 철자는 import가 아니다. 표준 라이브러리도 제외한다.
   for (const source of ["module app;\nfn main() { let s = \"import lib.util;\"; }\n", "module app;\nfn main() {}\nimport lib.util;\n",
     "module app;\n/* /* */ import lib.util;\n", "module app;\nimport std.io;\nimport med;\n",
-    "module app;\nimport fn.util;\n", "module app;\nimportlib.util;\n", "module app;\n\"x\" import lib.util;\n"]) {
+    "module app;\nimport fn.util;\n", "module app;\nimportlib.util;\n", "module app;\n\"x\" import lib.util;\n",
+    "module app;\nimport lib.util as fn;\nimport lib.other;\n", "module app;\nimport lib.util as ;\nimport lib.other;\n"]) {
     assert.deepEqual(localImports(source), [], JSON.stringify(source));
   }
   // 모듈 선언이 없어도 컴파일러처럼 머리의 import를 읽고, `;`가 빠진 import는 그 이름까지만 읽는다.

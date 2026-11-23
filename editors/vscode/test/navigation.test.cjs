@@ -251,6 +251,41 @@ test("imported definitions preserve encoded file paths and avoid stale open targ
   assert.deepEqual(await ask("definition", 2, "get"), aliasesTarget ? [] : location(targetUri, 1, declaration.indexOf("get"), 3));
 });
 
+test("definition resolves each module alias to the original function, type, and field", async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "salus aliases "));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const modules = {};
+  for (const zone of ["east", "west"]) {
+    const target = path.join(dir, zone, "rate.sal");
+    const lines = [`module ${zone}.rate;`, "export struct Dose { export value: i32; }",
+      "export fn get() -> Dose { Dose { value: 3 } }"];
+    fs.mkdirSync(path.dirname(target));
+    fs.writeFileSync(target, lines.join("\n") + "\n");
+    modules[zone] = { uri: pathToFileURL(target).href, lines };
+  }
+  const documentUri = pathToFileURL(path.join(dir, "app.sal")).href;
+  const ls = await connect(t, { documentUri });
+  const lines = [
+    "module app; import east.rate as clinic; import west.rate as lab; import east.rate as duplicate;",
+    "fn use_all(dose: duplicate::Dose) {",
+    "  let a: clinic::Dose = clinic::get();",
+    "  let b: lab::Dose = lab::get();",
+    "  let x = a.value;",
+    "  let y = b.value;",
+    "}",
+  ];
+  await ls.open(lines.join("\n"));
+  for (const [line, name, zone, targetLine] of [
+    [1, "Dose", "east", 1], [2, "Dose", "east", 1], [3, "Dose", "west", 1],
+    [2, "get", "east", 2], [3, "get", "west", 2], [4, "value", "east", 1], [5, "value", "west", 1],
+  ]) {
+    const { uri, lines: target } = modules[zone];
+    const character = target[targetLine].indexOf(name);
+    assert.deepEqual(await ls.ask("definition", { position: position(lines, line, name) }),
+      [{ uri, range: { start: { line: targetLine, character }, end: { line: targetLine, character: character + name.length } } }]);
+  }
+});
+
 test("definition paths from a tool must name a directly imported source below the module root", { skip: process.platform === "win32" }, async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "salus malformed navigation "));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

@@ -223,19 +223,31 @@ struct SessionEnd {
     bool operator==(const SessionEnd&) const = default;
 };
 
+struct Import {
+    std::string name;
+    std::string alias;
+    Position pos{};
+    Position alias_pos{};
+
+    std::string_view qualifier() const {
+        if (!alias.empty()) return alias;
+        const auto dot = name.rfind('.');
+        return std::string_view(name).substr(dot == std::string::npos ? 0 : dot + 1);
+    }
+};
+
 // 연결한 프로그램에서 소스 하나가 직접 가져온 로컬 모듈이다. 번호는 Position::file과 같다.
 struct LinkedModule {
     std::string name;                              // 소스가 선언한 모듈 이름이다.
-    std::map<std::string, std::uint32_t> imports;  // import 이름의 마지막 성분(한정자) → 모듈 번호
+    std::map<std::string, std::uint32_t> imports;  // import 한정자 → 모듈 번호
 };
 
 struct Program {
     std::vector<Function> functions;
     std::vector<Structure> structures;
     std::string module_name;
-    std::vector<std::string> imports;
+    std::vector<Import> imports;
     Position module_pos{};                // 모듈 이름의 첫 성분 위치다.
-    std::vector<Position> import_positions; // imports와 같은 순서로 각 import 이름의 첫 성분 위치를 담는다.
     // 모듈 로더가 채운다. 비어 있으면 로컬 import를 따라가지 않은 단일 소스다. 채워져 있으면
     // functions와 structures에 시작 소스(0번)의 선언이 먼저 오고, 가져온 모듈의 선언이 번호 순서로 뒤따른다.
     std::vector<LinkedModule> modules;
@@ -254,11 +266,6 @@ inline bool is_builtin_namespace(std::string_view qualifier) {
                                   "DegF", "Phi", "Point3", "Affine"})
         if (qualifier == name) return true;
     return false;
-}
-
-inline std::string_view import_qualifier(std::string_view name) {
-    const auto dot = name.rfind('.');
-    return dot == std::string_view::npos ? name : name.substr(dot + 1);
 }
 
 inline bool is_comparison(std::string_view op) {

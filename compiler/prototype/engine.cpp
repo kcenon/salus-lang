@@ -606,10 +606,10 @@ private:
     std::optional<std::uint32_t> imported_module(const std::string& qualifier, const std::string& path,
                                                  Position pos) const {
         if (program_.modules.empty()) {
-            for (const std::string& name : program_.imports) {
-                if (!is_library_import(name) && import_qualifier(name) == qualifier) {
+            for (const Import& imported : program_.imports) {
+                if (!is_library_import(imported.name) && imported.qualifier() == qualifier) {
                     fail(pos, "E_MODULE_UNSUPPORTED",
-                         "`" + path + "` uses local module `" + name +
+                         "`" + path + "` uses local module `" + imported.name +
                              "`, which this command does not load; check, run, build or test the source file by its path");
                 }
             }
@@ -619,6 +619,28 @@ private:
         const auto target = imports.find(qualifier);
         if (target == imports.end()) return std::nullopt;
         return target->second;
+    }
+
+    std::string direct_import_hint(const std::string& qualifier, Position pos) const {
+        const std::string suffix = "." + qualifier;
+        std::string aliases;
+        const auto mention = [&](std::string_view module, std::string_view binding) {
+            if (binding == qualifier || (module != qualifier && !module.ends_with(suffix))) return;
+            if (!aliases.empty()) aliases += ", ";
+            aliases += "`";
+            aliases += binding;
+            aliases += "`";
+        };
+        if (program_.modules.empty()) {
+            for (const Import& imported : program_.imports)
+                if (!is_library_import(imported.name)) mention(imported.name, imported.qualifier());
+        } else {
+            for (const auto& [binding, target] : program_.modules.at(pos.file).imports)
+                mention(program_.modules.at(target).name, binding);
+        }
+        if (aliases.empty()) return "a direct import whose last name component is `" + qualifier + "`";
+        return "a direct import with qualifier `" + qualifier + "`; this file uses " + aliases +
+               " for imports with that last name component";
     }
 
     // `한정자::name`이 가리키는 다른 모듈의 공개 구조체·열거형이다. 한정자가 이 소스의 로컬 import가 아니면 nullptr.
@@ -660,7 +682,7 @@ private:
         if (is_builtin_namespace(qualifier)) return nullptr; // task::Priority 같은 내장 표기다.
         fail(pos, "E_NAME",
              "unknown type `" + path + "`; `" + qualifier + "` is not the qualifier of a module imported by this "
-             "file; a type of another module needs a direct import whose last name component is `" + qualifier + "`");
+             "file; a type of another module needs " + direct_import_hint(qualifier, pos));
     }
 
     // 직접 가져온 모듈이 name이라는 공개 구조체·열거형을 내보내면 한정한 표기를 알려 준다. 비공개 타입과
@@ -1716,7 +1738,7 @@ private:
                 !is_identifier(path.substr(sep + 2, last - sep - 2)) || !is_identifier(path.substr(last + 2)))
                 return {};
             return "; `" + qualifier + "` is not the qualifier of a module imported by this file; a variant of another "
-                   "module's enum needs a direct import whose last name component is `" + qualifier + "`";
+                   "module's enum needs " + direct_import_hint(qualifier, pos);
         }
         const std::string head = path.substr(0, sep);
         if (!is_identifier(head) || analysis_.structures.contains(scoped_name(pos.file, head))) return {};
@@ -2076,8 +2098,7 @@ private:
                     fail(e.pos, "E_NAME",
                          "unknown function `" + path + "`; `" + qualifier +
                              "` is not a built-in namespace, an enum of this file or the qualifier of a module "
-                             "imported by this file; a call into another module needs a direct import whose last "
-                             "name component is `" + qualifier + "`");
+                             "imported by this file; a call into another module needs " + direct_import_hint(qualifier, e.pos));
                 }
                 fail(e.pos, "E_NAME",
                      "unknown function `" + path +

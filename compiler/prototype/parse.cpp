@@ -2,7 +2,7 @@
 //
 // 아래 규칙은 시제품이 허용하는 문법이다. 구문 오류는 E_SYNTAX로 보고한다.
 //
-//   program    := 'module' dotted ';' { 'import' dotted ';' } decl { decl }
+//   program    := 'module' dotted ';' { 'import' dotted [ 'as' identifier ] ';' } decl { decl }
 //   decl       := { function-attribute } [ 'export' ] [ 'async' ] function | [ 'export' ] structure
 //               | [ 'export' ] enumeration
 //   dotted     := ident { '.' ident }
@@ -713,9 +713,17 @@ private:
     void parse_import(Program& program) {
         start_line(formatting::Before::Line);
         advance();
-        const Position at = cur_.pos; // 모듈 로더는 이 위치에서 누락·순환·한정자 충돌을 보고한다.
-        program.imports.push_back(parse_dotted_name("import name"));
-        program.import_positions.push_back(at);
+        Import imported;
+        imported.pos = cur_.pos;
+        imported.name = parse_dotted_name("import name");
+        if (is_word("as")) {
+            advance();
+            imported.alias_pos = cur_.pos;
+            imported.alias = expect_name("an import alias");
+            if (is_library_import(imported.name))
+                throw Diagnostic{imported.alias_pos, "E_MODULE_UNSUPPORTED", "import aliases are only supported for local modules"};
+        }
+        program.imports.push_back(std::move(imported));
         expect_punct(";", "after the import");
     }
 

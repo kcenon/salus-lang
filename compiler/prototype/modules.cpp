@@ -25,6 +25,10 @@ bool declares_type(const Program& program, std::string_view name) {
     return std::ranges::any_of(program.structures, [&](const Structure& s) { return s.name == name; });
 }
 
+std::string import_text(const Import& imported) {
+    return "`import " + imported.name + (imported.alias.empty() ? "" : " as " + imported.alias) + ";`";
+}
+
 // 점으로 구분한 모듈 이름을 뿌리 아래의 상대 경로로 바꾼다. 각 성분은 파서가 검사한 식별자이므로
 // '..'이나 경로 구분자가 들어올 수 없다.
 fs::path relative_file(const std::string& name) {
@@ -73,37 +77,40 @@ private:
         for (std::size_t i = 0; i < count; ++i) {
             // 재귀 중 libraries_가 늘어도 Program 객체 자체는 옮겨지지 않는다.
             const Program& source = program(index);
-            const std::string name = source.imports[i];
-            const Position at = source.import_positions.at(i);
-            const std::string qualifier(import_qualifier(name));
+            const Import& imported = source.imports[i];
+            const std::string& name = imported.name;
+            const bool library = is_library_import(name);
+            const Position qualifier_pos = imported.alias.empty() ? imported.pos : imported.alias_pos;
+            const std::string qualifier(imported.qualifier());
             // 내장 라이브러리 import끼리는 시제품이 해석하지 않으므로 기존처럼 겹쳐도 된다.
             const auto prior = seen.find(qualifier);
-            if (prior != seen.end() && !(is_library_import(name) && is_library_import(source.imports[prior->second]))) {
-                fail(at, "E_MODULE_QUALIFIER",
-                     "`import " + name + ";` reuses the qualifier `" + qualifier + "` of `import " +
-                         source.imports[prior->second] + ";` on line " +
-                         std::to_string(source.import_positions.at(prior->second).line) +
-                         "; the imports of one file need distinct last name components");
+            if (prior != seen.end()) {
+                const Import& earlier = source.imports[prior->second];
+                if (!(library && is_library_import(earlier.name)))
+                    fail(qualifier_pos, "E_MODULE_QUALIFIER",
+                         import_text(imported) + " reuses the qualifier `" + qualifier + "` of " +
+                             import_text(earlier) + " on line " + std::to_string(earlier.pos.line) +
+                             "; choose a distinct local import alias with `as`");
             }
             seen.emplace(qualifier, i);
-            if (is_library_import(name)) continue;
+            if (library) continue;
             if (is_builtin_namespace(qualifier)) {
-                fail(at, "E_MODULE_QUALIFIER",
+                fail(qualifier_pos, "E_MODULE_QUALIFIER",
                      "the qualifier `" + qualifier + "` of local module `" + name +
-                         "` is a built-in namespace; rename the module so that its last component differs");
+                         "` is a built-in namespace; choose another import alias with `as`");
             }
             if (declares_type(source, qualifier)) {
-                fail(at, "E_MODULE_QUALIFIER",
-                     "the qualifier `" + qualifier + "` of `import " + name +
-                         ";` is also a struct or enum declared in this file; rename one of them");
+                fail(qualifier_pos, "E_MODULE_QUALIFIER",
+                     "the qualifier `" + qualifier + "` of " + import_text(imported) +
+                         " is also a struct or enum declared in this file; choose another import alias with `as`");
             }
             if (!root_) {
-                fail(at, "E_MODULE_UNSUPPORTED",
+                fail(imported.pos, "E_MODULE_UNSUPPORTED",
                      "a source read from standard input under a name without a directory has no module "
                      "directory, so local module `" + name + "` cannot be loaded; name the buffer by its saved "
                      "path (`--stdin DIR/FILE.sal`) or check the file");
             }
-            link.imports.emplace(qualifier, resolve(name, at));
+            link.imports.emplace(qualifier, resolve(name, imported.pos));
         }
         modules_[index] = std::move(link);
         stack_.pop_back();
@@ -179,8 +186,8 @@ Program load(const std::string& path, std::string text, const std::optional<std:
 }
 
 std::optional<Position> first_local_import(const Program& program) {
-    for (std::size_t i = 0; i < program.imports.size(); ++i)
-        if (!is_library_import(program.imports[i])) return program.import_positions.at(i);
+    for (const auto& imported : program.imports)
+        if (!is_library_import(imported.name)) return imported.pos;
     return std::nullopt;
 }
 

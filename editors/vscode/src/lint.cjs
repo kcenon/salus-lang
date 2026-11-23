@@ -113,7 +113,7 @@ const reserved = new Set(["module", "import", "fn", "export", "let", "var", "ret
   "crate", "super", "extern"]);
 
 // 소스 머리의 로컬 import 선언을 컴파일러 렉서·파서와 같은 규칙으로 읽는다. 맨 앞 BOM, 공백, `//` 주석,
-// 중첩된 `/* */` 주석을 건너뛰고 `module 이름;` 뒤의 `import 이름;`만 차례로 본다. 문법에 맞지 않는 토큰
+// 중첩된 `/* */` 주석을 건너뛰고 `module 이름;` 뒤의 `import 이름 [as 별칭];`을 차례로 본다. 문법에 맞지 않는 토큰
 // (문자열, 첫 선언 등)에서 멈추므로 주석·문자열·뒤따르는 항목 안의 같은 철자는 import로 보지 않는다.
 // 반환값의 start·end는 첫 구성 요소의 시작과 마지막 구성 요소의 끝을 가리키는 UTF-16 오프셋이다.
 function localImports(text) {
@@ -158,9 +158,14 @@ function localImports(text) {
   const end = () => trivia() && text[at] === ";" && ++at > 0;
   if (!trivia() || (keyword("module") && !(trivia() && dotted() && end()))) return found;
   while (trivia() && keyword("import")) {
-    // 컴파일러처럼 이름을 읽은 즉시 기록한다. `;`가 빠지면 그 import까지만 보고 멈춘다.
     const name = trivia() && dotted();
     if (!name) break;
+    if (keyword("as")) {
+      const alias = trivia() && word();
+      if (!alias || reserved.has(alias)) break;
+      at += alias.length;
+    }
+    // `;`가 빠지면 컴파일러처럼 그 import까지 읽고 멈춘다.
     if (!/^(?:std|med)(?:\.|$)/.test(name.name)) found.push(name);
     if (!end()) break;
   }

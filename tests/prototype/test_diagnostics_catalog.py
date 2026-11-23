@@ -901,18 +901,39 @@ MODULE_CASES = (
     Case("E_MODULE_QUALIFIER-reused", "두 import의 마지막 성분이 같으면 앞 import의 행을 알려 준다",
          "spec/diagnostics.md:51", "module app;\nimport x.util;\nimport y.util;\nfn main() {}\n",
          (1, "", "$SRC:3:8: [E_MODULE_QUALIFIER] `import y.util;` reuses the qualifier `util` of `import x.util;` on "
-                 "line 2; the imports of one file need distinct last name components\n"),
+                 "line 2; choose a distinct local import alias with `as`\n"),
          files=(("x/util.sal", "module x.util;\nexport fn f() {}\n"), ("y/util.sal", "module y.util;\nexport fn f() {}\n")),
          name="app.sal"),
     Case("E_MODULE_QUALIFIER-builtin-namespace", "한정자가 내장 이름 공간(io)이면 파일을 읽기 전에 거부한다",
          "spec/diagnostics.md:51", "module app;\nimport lib.io;\nfn main() {}\n",
          (1, "", "$SRC:2:8: [E_MODULE_QUALIFIER] the qualifier `io` of local module `lib.io` is a built-in namespace; "
-                 "rename the module so that its last component differs\n"), name="app.sal"),
+                 "choose another import alias with `as`\n"), name="app.sal"),
     Case("E_MODULE_QUALIFIER-local-type", "한정자가 같은 파일의 구조체 이름과 같다",
          "spec/diagnostics.md:51", "module app;\nimport lib.sample;\nstruct sample { x: i32; }\nfn main() {}\n",
          (1, "", "$SRC:2:8: [E_MODULE_QUALIFIER] the qualifier `sample` of `import lib.sample;` is also a struct or "
-                 "enum declared in this file; rename one of them\n"),
+                 "enum declared in this file; choose another import alias with `as`\n"),
          files=(("lib/sample.sal", "module lib.sample;\nexport fn f() {}\n"),), name="app.sal"),
+    Case("E_MODULE_QUALIFIER-alias-reused", "별칭이 겹치면 두 선언과 별칭 토큰을 가리킨다",
+         "spec/diagnostics.md:53", "module app;\nimport x.util as chosen;\nimport y.util as chosen;\nfn main() {}\n",
+         (1, "", "$SRC:3:18: [E_MODULE_QUALIFIER] `import y.util as chosen;` reuses the qualifier `chosen` of "
+                 "`import x.util as chosen;` on line 2; choose a distinct local import alias with `as`\n"),
+         files=(("x/util.sal", "module x.util;\nexport fn f() {}\n"),), name="app.sal"),
+    Case("E_MODULE_QUALIFIER-alias-matches-default", "별칭이 앞의 기본 한정자와 겹친다",
+         "spec/diagnostics.md:53", "module app;\nimport x.util;\nimport y.rate as util;\nfn main() {}\n",
+         (1, "", "$SRC:3:18: [E_MODULE_QUALIFIER] `import y.rate as util;` reuses the qualifier `util` of "
+                 "`import x.util;` on line 2; choose a distinct local import alias with `as`\n"),
+         files=(("x/util.sal", "module x.util;\nexport fn f() {}\n"),), name="app.sal"),
+    Case("E_MODULE_QUALIFIER-alias-builtin", "별칭은 내장 이름 공간을 가릴 수 없다",
+         "spec/diagnostics.md:53", "module app;\nimport lib.util as io;\nfn main() {}\n",
+         (1, "", "$SRC:2:20: [E_MODULE_QUALIFIER] the qualifier `io` of local module `lib.util` is a built-in namespace; "
+                 "choose another import alias with `as`\n"), name="app.sal"),
+    Case("E_MODULE_QUALIFIER-alias-type", "별칭은 로컬 열거형 이름과 충돌할 수 없다",
+         "spec/diagnostics.md:53", "module app;\nimport lib.util as Mode;\nenum Mode { On }\nfn main() {}\n",
+         (1, "", "$SRC:2:20: [E_MODULE_QUALIFIER] the qualifier `Mode` of `import lib.util as Mode;` is also a struct "
+                 "or enum declared in this file; choose another import alias with `as`\n"), name="app.sal"),
+    Case("E_MODULE_UNSUPPORTED-library-alias", "내장 라이브러리에는 별칭을 붙일 수 없다",
+         "spec/diagnostics.md:55", "module app;\nimport std.io as console;\nfn main() {}\n",
+         (1, "", "$SRC:2:18: [E_MODULE_UNSUPPORTED] import aliases are only supported for local modules\n"), name="app.sal"),
     Case("E_MODULE_PRIVATE-function", "export하지 않은 함수 호출",
          "spec/diagnostics.md:52", "module app;\nimport lib.util;\nfn main() { util::hidden(); }\n",
          (1, "", "$SRC:3:13: [E_MODULE_PRIVATE] `hidden` is private to module `lib.util`; declare it `export fn hidden` "

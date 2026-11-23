@@ -673,6 +673,63 @@ class PrototypeCLI(unittest.TestCase):
         self.assertEqual(invoke("check", self.source).returncode, 1)
         self.assertEqual(invoke("check", "--library", self.source).returncode, 0)
 
+    def test_import_aliases_distinguish_equal_suffixes_and_preserve_nominal_identity(self):
+        def rate(module, n):
+            return (f"module {module};\nexport struct Dose {{ export value: i32; secret: i32; }}\n"
+                    f"export fn get() -> Dose {{ Dose {{ value: {n}, secret: 0 }} }}\n"
+                    "fn hidden() {}\nexport enum Mode { Off, On(i32) }\n")
+
+        self.modules({
+            "east/rate.sal": rate("east.rate", 2),
+            "west/rate.sal": rate("west.rate", 33),
+            "helper.sal": ("module helper;\nimport east.rate as upstream;\n"
+                           "export fn forward() -> upstream::Dose { upstream::get() }\n"),
+        })
+        header = "import east.rate as clinic;\nimport west.rate as lab;\nimport east.rate as again;\nimport helper;"
+        def entry(body):
+            self.entry(header, body)
+
+        entry("let a: again::Dose = helper::forward(); let b: lab::Dose = lab::get();\n"
+              "    let mode: clinic::Mode = again::Mode::On(a.value);\n"
+              "    let value = match mode { clinic::Mode::Off => 0, again::Mode::On(n) => n };\n"
+              "    io::println(value); io::println(clinic::get().value); io::println(b.value);")
+        good = self.source.read_bytes()
+        formatted = self.fmt(good.replace(b"east.rate as clinic", b"east . rate /* bind */as   clinic"))
+        self.assertEqual(formatted.returncode, 0, formatted.stderr)
+        self.assertIn(b"import east.rate /* bind */ as clinic;\n", formatted.stdout)
+        self.assertEqual(self.fmt(formatted.stdout).stdout, formatted.stdout)
+        self.source.write_bytes(formatted.stdout)
+        self.assertEqual(invoke("check", self.source).returncode, 0)
+        expected = (0, "OUTPUT-CANARY\n2\n2\n33\n", "")
+        for run in (invoke("run", "--engine", "ast", self.source), invoke("run", "--engine", "mir", self.source),
+                    self.native(self.source)):
+            self.assertEqual((run.returncode, run.stdout, run.stderr), expected)
+
+        alias_hint = "this file uses `again`, `clinic`, `lab` for imports with that last name component"
+        for body, code, clue in (
+            ("rate::get();", "E_NAME", alias_hint),
+            ("let x: rate::Dose = clinic::get();", "E_NAME", alias_hint),
+            ("let x = rate::Mode::On(3);", "E_NAME", alias_hint),
+            ("upstream::get();", "E_NAME", "`upstream`"),
+            ("clinic::hidden();", "E_MODULE_PRIVATE", "`east.rate`"),
+            ("let x = lab::get().secret;", "E_MODULE_PRIVATE", "`lab::Dose`"),
+            ("let x: clinic::Dose = lab::get();", "E_TYPE", "east.rate::Dose but receives west.rate::Dose"),
+        ):
+            with self.subTest(body=body):
+                entry(body)
+                run = invoke("run", self.source)
+                self.assertEqual((run.returncode, run.stdout), (1, ""), run.stderr)
+                self.assertIn(f"[{code}]", run.stderr)
+                self.assertIn(clue, run.stderr)
+
+        if os.name == "posix":
+            self.source.write_bytes(good)
+            with self.live_debugger() as (child, prompt):
+                self.source.write_bytes(good.replace(b"clinic", b"renamed"))
+                self.assertIn("the linked source files, their module names, imports or load order changed", prompt("reload"))
+                out, err = child.communicate(b"c\n", timeout=10)
+                self.assertEqual((child.returncode, out.decode()), expected[:2], err)
+
     def test_project_checks_resolve_from_the_entry_directory_and_link_a_diamond_once(self):
         root = self.modules({
             "lib/base.sal": "module lib.base;\nexport fn one() -> i32 { 1 }\n",

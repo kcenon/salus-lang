@@ -883,7 +883,8 @@ async function checkImportedDefinitions(vscode, work) {
   const target = vscode.Uri.file(path.join(directory, "ward", "rate.sal"));
   const library = "module ward.rate; /* 😀 */ export fn get() -> Dose { Dose { value: 6 } }\r\n" +
     "export struct Dose { /* 😀 */ export value: i32; }\r\n";
-  const source = "module client; import ward.rate;\nfn main() { let d: rate::Dose = rate::get(); io::println(d.value); }\n";
+  const source = "module client; import ward.rate as clinic;\n" +
+    "fn main() { let d: clinic::Dose = clinic::get(); io::println(d.value); }\n";
   fs.writeFileSync(origin.fsPath, source);
   fs.writeFileSync(target.fsPath, "\ufeff" + library);
   const main = await vscode.workspace.openTextDocument(origin);

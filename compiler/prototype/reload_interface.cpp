@@ -95,8 +95,12 @@ bool same_structure_layout(const ast::Structure& a, const ast::Structure& b) {
 }
 
 bool same_module_header(const ast::Program& a, const ast::Program& b) {
-    return a.module_name == b.module_name && std::multiset<std::string>(a.imports.begin(), a.imports.end())
-        == std::multiset<std::string>(b.imports.begin(), b.imports.end());
+    const auto bindings = [](const ast::Program& program) {
+        std::multiset<std::pair<std::string_view, std::string_view>> names;
+        for (const auto& imported : program.imports) names.emplace(imported.name, imported.qualifier());
+        return names;
+    };
+    return a.module_name == b.module_name && bindings(a) == bindings(b);
 }
 
 // 리로드 호환성에 필요한 외부 계약:
