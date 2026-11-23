@@ -8,6 +8,7 @@
 #include <exception>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <sstream>
 
@@ -101,6 +102,51 @@ std::string playback_input(const replay::Recording& r, const std::optional<std::
         throw replay::RecordError("replay input has changed");
     return bytes;
 }
+
+constexpr const char* playback_mismatch = "replay input consumption or outcome differs from the recording";
+
+// 기록 중간의 EOF는 ReplayInput의 끝난 자리 감지까지 전달하지 않는다. 해당 읽기가 실제로 EOF를 받은 뒤, 기록한 수만큼
+// 읽기가 끝나면 다음 읽기 직전에 스트림 상태를 지우고 같은 원천에서 이어 읽는다.
+class BoundaryInput : public std::streambuf {
+public:
+    BoundaryInput(std::streambuf* source, const std::vector<replay::InputBoundary>& boundaries)
+        : source_(source), boundaries_(boundaries) {}
+
+    void before_read(std::istream& stream) {
+        if (!finished() && reads_ == boundaries_[next_].reads) {
+            if (!hit_) throw replay::RecordError(playback_mismatch);
+            ++next_;
+            hit_ = false;
+            stream.clear();
+        }
+        if (reads_ == std::numeric_limits<std::uint64_t>::max())
+            throw replay::RecordError(playback_mismatch);
+        ++reads_;
+    }
+    bool finished() const { return next_ == boundaries_.size(); }
+    std::uint64_t reads() const { return reads_; }
+
+private:
+    bool at_boundary() {
+        if (finished() || offset_ != boundaries_[next_].offset) return false;
+        hit_ = true;
+        return true;
+    }
+    int_type underflow() override { return at_boundary() ? traits_type::eof() : source_->sgetc(); }
+    int_type uflow() override {
+        if (at_boundary()) return traits_type::eof();
+        const auto c = source_->sbumpc();
+        if (!finished() && !traits_type::eq_int_type(c, traits_type::eof())) ++offset_;
+        return c;
+    }
+
+    std::streambuf* source_;
+    const std::vector<replay::InputBoundary>& boundaries_;
+    std::size_t next_ = 0;
+    std::uint32_t offset_ = 0;
+    std::uint64_t reads_ = 0;
+    bool hit_ = false;
+};
 
 } // namespace
 
@@ -198,8 +244,8 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
     const bool chained = resumable && destination.has_value();
     // 이어 가지 않고 끝난 세션(끝난 자리 전의 q·EOF·불일치, 끝난 자리의 q·EOF·resume 없는 go)은 새 기록을 남기지 않는다.
     // 그 한 줄은 명령이 끝날 때 main.cpp가 쓴다(ResumedRecordNotice). 여기서는 알리지 않을 경우만 정한다.
-    // 이어 가기 전에 프로그램의 읽기가 기록한 앞부분의 끝을 EOF로 보았다(ReplayInput::drained).
-    bool drained_at_end = false;
+    // 이어 가기 전에 프로그램의 읽기가 앞부분의 EOF를 보았으면 이음매의 위치와 읽기 수를 기억한다.
+    std::optional<replay::InputBoundary> resumed_boundary;
     int rest_fd = -1;
 #if !defined(_WIN32)
     std::optional<RestInput> rest;
@@ -272,12 +318,15 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
     std::optional<mir::ReplayInput> waiting;
     std::streambuf* source = controlled ? &*controlled : input->rdbuf();
     if (reading || resumable) source = &waiting.emplace(source);
+    std::optional<BoundaryInput> boundaries;
+    if (chained || !r.input_boundaries.empty()) source = &boundaries.emplace(source, r.input_boundaries);
     replay::CaptureInput capture(source);
     std::istream observed(&capture);
     observed.tie(&std::cout); // 프로그램이 입력을 기다리며 블록되기 전에 대화형 프롬프트가 보인다.
     // 입력을 기다리다 끝난 세션의 예외를 getline이 입력 오류로 바꾸지 않고 그대로 내보낸다. 소비한 바이트는 이미 캡처했다.
     if (controlled || reading) observed.exceptions(std::ios::badbit);
     options.input = &observed;
+    if (boundaries) options.before_input = [&] { boundaries->before_read(observed); };
     options.tape = &tape;
     std::optional<int> result;
     std::optional<replay::Recording::Failure> failure;
@@ -289,9 +338,10 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
     const auto settle = [&] {
         settled = true;
         tape.finish();
-        if (replay::input_digest(r.identity.source, capture.bytes()) != r.identity.input || failure != r.failure ||
+        if ((boundaries && !boundaries->finished()) ||
+            replay::input_digest(r.identity.source, capture.bytes()) != r.identity.input || failure != r.failure ||
             result != r.result)
-            throw replay::RecordError("replay input consumption or outcome differs from the recording");
+            throw replay::RecordError(playback_mismatch);
     };
     const auto establish = [&] {
         replay::prepare_recording(*destination);
@@ -306,17 +356,13 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
     if (ending) {
         interruption.expected = &*playback->end;
         interruption.input = reading ? &*waiting : nullptr;
-        // 이어 간 뒤에는 테이프가 대조하지도 기록하지도 않고, 프로그램 입력이 기록이 소비한 뒤의 바이트가 된다.
+        // 이어 갈 때 테이프의 대조를 끝낸다. 새 기록을 요청했으면 실제 선택을 이어 적고, 입력은 소비한 뒤의 바이트가 된다.
         if (resumable)
             interruption.resume = [&] {
                 if (chained) {
                     if (notice) notice->settled = true;
-                    drained_at_end = waiting->drained();
-                    // 외부 입력의 나머지가 있는데 앞부분의 끝을 EOF로 본 읽기가 있었다. 이어 간 뒤 더 읽으면 새 기록을 게시할 수
-                    // 없으므로(save_chained) 디버거가 이어 갈 때 한 번 미리 알린다.
-#if !defined(_WIN32)
-                    interruption.input_ended = drained_at_end && rest_fd >= 0;
-#endif
+                    if (waiting->drained())
+                        resumed_boundary = replay::InputBoundary{r.input_size, boundaries->reads()};
                     tape.record_from_here();
                 } else {
                     tape.detach();
@@ -336,7 +382,8 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
             if (tape.position() != r.end->events)
                 throw coop::ScheduleMismatch("Schedule replay mismatch: the scheduling events before the end of the "
                                              "interrupted recording differ from the recording.");
-            if (replay::input_digest(r.identity.source, capture.bytes()) != r.identity.input)
+            if ((boundaries && !boundaries->finished()) ||
+                replay::input_digest(r.identity.source, capture.bytes()) != r.identity.input)
                 throw replay::RecordError("replay input consumption differs from the interrupted recording at its end");
         };
     }
@@ -346,17 +393,6 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
     const auto save_chained = [&](bool stopped) {
         tape.finish();
         const auto& bytes = capture.bytes();
-        // 앞부분의 끝을 EOF로 본 읽기가 있었는데 이어 간 뒤 더 읽었으면, 새 기록의 재생에서는 그 바이트가 앞의 읽기에 붙는다.
-        // 이 형식은 앞부분 중간의 EOF를 담지 않으므로 같은 세션으로 재생할 수 없는 기록을 게시하지 않는다.
-        if (drained_at_end && bytes.size() > r.input_size) {
-            if (panic) {
-                try { std::rethrow_exception(panic); }
-                catch (const Diagnostic& d) { std::cerr << diagnostic_line(modules::path_of(files, d, path), d); }
-            }
-            throw replay::RecordError("no recording was saved: before the end of the interrupted recording the program "
-                                      "had read to the end of the recorded input, so a new recording could not replay "
-                                      "the input it read after resuming");
-        }
         replay::Recording next;
         next.source_path = std::filesystem::absolute(path).string();
         next.identity.source = r.identity.source;
@@ -365,6 +401,9 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
         next.newest_first = r.newest_first;
         next.mir = r.mir;
         next.input_size = static_cast<std::uint32_t>(bytes.size());
+        next.input_boundaries = r.input_boundaries;
+        // 이어 간 뒤 소비한 바이트가 있어야 앞부분의 EOF를 별도로 재현할 필요가 있다.
+        if (resumed_boundary && bytes.size() > r.input_size) next.input_boundaries.push_back(*resumed_boundary);
         next.identity.input = replay::input_digest(next.identity.source, bytes);
         if (r.embedded_input) next.embedded_input = bytes;
         next.events = std::move(tape).take_events();

@@ -35,7 +35,7 @@
 // 실행한다. 그 뒤의 정지는 일반 디버그 세션과 같다. 구성 속성이 꺼져 있으면 이전처럼 거부하고 `resumes 1`을 보내지 않으며,
 // 켜져 있어도 "resumable"을 붙이지 않는 처리계(이전 판)와는 이어 가기를 거부한다.
 // 재생 구성의 resumeRecordFile(resumeAfterEnd와 함께)은 처리계 인수 --record로 이어 간 세션 전체를 새 기록으로 남긴다
-// (recordings.cjs). 채널의 협상·이벤트는 같다(그 세션의 resumed에만 "inputEnded":true가 붙을 수 있다). 중지는 이어 갔는지와
+// (recordings.cjs). 채널의 협상·이벤트는 같다. 중지는 이어 갔는지와
 // 상관없이 명령 채널만 닫아 처리계가 게시 여부를 정하게 하고, 끝난 뒤 목적지가 생겼는지로 저장 결과를 알린다.
 // 디스크는 readRegular로만 읽는다. 차단하지 않고 열어 정규 파일인지와 크기를 먼저 보므로 FIFO·장치에서 이벤트 루프가 멈추지
 // 않고 크기가 다른 파일을 통째로 읽지 않는다. 시작 파일이 그런 특수 파일이면 처리계를 띄우지 않고 시작을 끝낸다.
@@ -135,12 +135,8 @@ const RESUMED_START = "기록한 세션은 프로그램을 시작하기 전에 �
 // 처리계의 종료 코드(게시하지 못하면 2)로 고른다(exited).
 const RESUMED_SAVED = "이어 간 세션을 새 기록(resumeRecordFile)으로 저장했습니다.";
 const RESUMED_NOT_RECORDED = "기록의 끝에서 이어 가지 않았으므로 새 기록(resumeRecordFile)을 저장하지 않았습니다.";
-// 이어 갈 때 처리계가 "inputEnded":true를 붙였다. 기록의 끝 전에 입력의 끝을 읽은 세션이다.
-const RESUME_INPUT_ENDED = "프로그램이 기록의 끝 전에 입력의 끝을 읽었습니다. 이어 간 뒤 입력을 더 읽으면 새 기록" +
-  "(resumeRecordFile)을 저장할 수 없습니다.";
 const RESUMED_UNSAVED = "이어 간 세션의 새 기록(resumeRecordFile)을 저장하지 못했습니다. 같은 이름의 파일이 먼저 " +
-  "생겼거나, 기록의 끝 전에 입력의 끝을 읽은 세션이 이어 간 뒤 입력을 더 읽어 같은 세션으로 재생할 수 없습니다. 디버그 " +
-  "터미널의 salus 메시지를 확인하세요.";
+  "생겼는지 디버그 터미널의 salus 메시지를 확인하세요.";
 const RESUME_RECORD_EARLY = "실행 기록 재생을 시작하지 못했습니다. 새 기록 파일(resumeRecordFile)이 이미 있거나 그 디렉터리에 " +
   "쓸 수 없는지, 이를 지원하는 Salus인지, 소스·입력·암호화 키의 진단을 터미널에서 확인하세요.";
 // resumeAfterEnd를 켰지만 처리계가 이어 가기를 알리지 않았다(이전 판 Salus).
@@ -201,7 +197,7 @@ function validEvent(message) {
     case "taskEnd": return positive(message.task);
     case "recordingEnd": return message.at === "start" && (Object.keys(message).length === 2 ||
       (Object.keys(message).length === 3 && message.resumable === true));
-    // --record를 준 재생(resumeRecordFile)만 "inputEnded":true를 더한다(validEnd가 구성을 본다).
+    // 이전 CLI가 resumeRecordFile 재생에서 보낸 "inputEnded":true도 받는다(validEnd가 구성을 본다).
     case "resumed": return Object.keys(message).length === 1 ||
       (Object.keys(message).length === 2 && message.inputEnded === true);
     case "source": return Number.isSafeInteger(message.id) && typeof message.path === "string" &&
@@ -679,7 +675,6 @@ class SalusDebugSession {
     else if (kind === "recordingEnd") this.onStartEnd(message);
     else if (kind === "resumed") {
       this.resumedRun = true;
-      if (message.inputEnded === true) this.notify(RESUME_INPUT_ENDED, "console");
       this.command("go");
     }
     else this.onStack(message.frames);

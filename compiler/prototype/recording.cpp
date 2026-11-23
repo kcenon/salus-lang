@@ -180,6 +180,19 @@ void check_end(const Recording& r) {
     if (e.revision <= started || e.revision > limit) invalid();
 }
 
+static void check_input_boundaries(const Recording& r) {
+    if (r.input_boundaries.empty()) return;
+    if (!r.mir || r.input_boundaries.size() > max_input_boundaries) invalid();
+    std::uint64_t reads = 0;
+    std::uint32_t offset = 0;
+    for (const auto& boundary : r.input_boundaries) {
+        if (boundary.offset >= r.input_size || (reads && boundary.offset <= offset) ||
+            boundary.reads <= reads || boundary.reads == std::numeric_limits<std::uint64_t>::max()) invalid();
+        reads = boundary.reads;
+        offset = boundary.offset;
+    }
+}
+
 // 기록을 다시 읽을 때 스케줄 사건과 입력·편집 상태를 복구할 수 있도록 실행 정보에 경계를 붙여 직렬화한다.
 // v2는 경로·지문 뒤에 연결 목록을, 실패 위치 앞에 파일 번호를, 교체 지점마다 파일 번호와 판의 해시를 더한다.
 // 그 밖의 필드와 순서는 v1과 같다. 교체 지점이 없는 v2는 이 판 이전과 같은 바이트다.
@@ -212,6 +225,7 @@ std::string encode_recording(const Recording& r) {
     }
     // 네이티브 실행 파일은 MIR 인터프리터가 아니며 본문을 교체하거나 도중에 멈춘 세션을 남기지 않는다.
     if (r.native && (r.mir || !r.reloads.empty() || r.interrupted)) invalid();
+    check_input_boundaries(r);
     std::string out;
     field(out, r.source_path);
     field(out, r.identity.encode());
@@ -269,7 +283,12 @@ std::string encode_recording(const Recording& r) {
             } else if (r.sequenced) out.append(m.digests.front());
         }
     }
-    number(out, 0); // 향후 외부 입력 이벤트용으로 예약된 개수다.
+    // v1·v2 끝의 예약 개수를 쓴다. 이전 판독기는 0이 아니면 거부한다.
+    number(out, r.input_boundaries.size());
+    for (const auto& boundary : r.input_boundaries) {
+        number(out, boundary.offset);
+        number(out, boundary.reads, 8);
+    }
     return out;
 }
 
@@ -383,7 +402,13 @@ Recording decode_recording(std::string_view payload, unsigned version) {
     // 순번을 담은 v1 중단 기록은 늘 끝난 자리를 담는다(인코더와 같다). v2의 순번 있는 중단 기록은 끝난 자리 이전 판(3363f6b·
     // 8efb95b)이 끝난 자리 없이 썼으므로 받는다.
     if (!linked && r.sequenced && r.interrupted && !r.end) invalid();
-    if (in.number() != 0 || !in.rest.empty()) invalid();
+    const auto boundaries = in.number();
+    if (boundaries > max_input_boundaries || boundaries > in.rest.size() / 12) invalid();
+    r.input_boundaries.reserve(boundaries);
+    for (std::size_t i = 0; i < boundaries; ++i)
+        r.input_boundaries.push_back({static_cast<std::uint32_t>(in.number()), in.number(8)});
+    if (!in.rest.empty()) invalid();
+    check_input_boundaries(r);
     return r;
 }
 

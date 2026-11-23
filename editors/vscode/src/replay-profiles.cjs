@@ -348,7 +348,7 @@ function summaryMode(info) {
 // 응답의 모양은 이 확장이 그 기록을 판별 원문 저장소로 여는 판("sources")에서도 같다. 끝난 자리를 담은 중단 기록(그 뒤
 // 판의 CLI)의 요약은 끝에 "end"가 붙는다. 엔진 "mir", "interrupted":true, 교체 지점이 있으면 "sourcesFrom":true이고, 끝난
 // 자리는 가장 긴 종류("input" 등 5글자), 태스크·순번 UINT64_MAX, 프레임 리비전은 교체 지점 수 + 1, 파일 번호 1,023, 행·열
-// INT_MAX로 쓴 332바이트다. 세 모양 중 가장 긴 쪽을 한도로 쓴다. 0.36.0과 함께 나온 CLI부터 단일 소스(v1)의 요약에도
+// INT_MAX로 쓴 332바이트다. 입력 경계가 있으면 "inputBoundaries"(최대 65,535)가 붙어 356바이트다. 0.36.0과 함께 나온 CLI부터 단일 소스(v1)의 요약에도
 // "sourcesFrom"·"end"가 붙지만 "sources"·"debugger"가 없고 교체 지점이 92바이트이므로 가장 긴 v1 요약도 이보다 짧다. 표준 오류도 이만큼만 남긴다. 이전 CLI의 거부 첫 줄과 CLI
 // 진단 한 줄을 보기에 충분하다.
 const SEQUENCED_RELOADS = Math.floor(MAX_RECORD_FILE / (32 + 64 * 3));
@@ -360,7 +360,7 @@ const SUMMARY_MAX_BYTES = Math.max(
   JSON.stringify({ version: 2, engine: "mir", input: "embedded", events: MAX_EVENTS, sources: MAX_SOURCES,
     debugger: false, replayable: false, interrupted: true, reloadCount: SEQUENCED_RELOADS, sourcesFrom: true,
     end: { kind: "input", task: String(UINT64_MAX), revision: SEQUENCED_RELOADS + 1, source: MAX_SOURCES - 1, line: INT_MAX,
-      column: INT_MAX, sequence: String(UINT64_MAX) } }).length + 1);
+      column: INT_MAX, sequence: String(UINT64_MAX) }, inputBoundaries: 65535 }).length + 1);
 
 // 상세 --info 응답이 기록 형식상 가질 수 있는 최대 바이트 수다. 길이가 정해지지 않은 부분은 교체 지점 목록(reloads)뿐이고,
 // 나머지 필드(판·엔진·입력·사건 수 1,000,000 이하·파일 수 1,024 이하·debugger·replayable·interrupted와 괄호)는 256바이트

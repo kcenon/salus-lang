@@ -674,6 +674,7 @@ int replay_body(int argc, char** argv, salus::cli::ResumedRecordNotice& notice) 
                           << ",\"line\":" << e.position.line << ",\"column\":" << e.position.column
                           << ",\"sequence\":\"" << e.sequence << "\"}";
             }
+            if (!r.input_boundaries.empty()) std::cout << ",\"inputBoundaries\":" << r.input_boundaries.size();
             std::cout << "}\n";
             return exit_ok;
         }
@@ -725,6 +726,8 @@ int replay_body(int argc, char** argv, salus::cli::ResumedRecordNotice& notice) 
         }
         // 중단 기록은 끝난 자리를 MIR 디버그 세션의 순번으로 담으므로 MIR로만 재생한다.
         if (ending && engine == "ast") throw salus::replay::RecordError("an interrupted recording replays only with the MIR engine");
+        if (!r.input_boundaries.empty() && engine == "ast")
+            throw salus::replay::RecordError("a recording with input boundaries replays only with the MIR engine");
         // 네이티브 기록은 같은 MIR을 해석하는 MIR 인터프리터로 기본 재생한다. --engine ast와 --debug도 받는다.
         const bool mir = engine ? *engine == "mir" : r.mir || r.native;
         if (settings.hits && !mir && !debug) return usage_error("--trace-mir requires a MIR backend; add --engine mir");

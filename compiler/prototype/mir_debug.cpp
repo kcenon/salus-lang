@@ -72,8 +72,6 @@
 // 그 자리의 `resume`에는 {"event":"resumed"}로 답하고 go까지 명령을 더 받으며, 그 go부터 프로그램이 기록에 없는 실제 실행을
 // 한다(스케줄 테이프를 떼고 입력은 --input의 소비한 뒤 부분, 그 밖에는 EOF). 그 밖의 자리, 협상하지 않은 클라이언트,
 // 두 번째 `resume`은 무시한다. ready의 바이트는 바뀌지 않으므로 협상하지 않은 클라이언트에게 세션은 이전과 같다.
-// 새 기록을 요청한 재생(replay --debug --editor --record)에서 이어 가기 전에 프로그램이 기록한 입력의 끝을 EOF로 읽었고 외부
-// 입력의 나머지가 있으면 그 응답만 {"event":"resumed","inputEnded":true}다(그 뒤 더 읽으면 새 기록을 게시할 수 없다).
 // 기록하는 세션(debug --record --editor)도 명령과 이벤트가 같다. 승인한 목록을 모두 보낸 때가 세션의 성립이며, 그 전에
 // 채널이 닫히거나 승인 없이 go가 오면 기록하지 않는다. 성립한 뒤 go 전후에 채널이 닫히면 중단한 세션으로 기록한다.
 // 기록하는 연결 세션의 ready에는 linkedReload 대신 "recordReload":1을 붙인다. 직전 판 클라이언트는 이 필드를 모르므로
@@ -774,7 +772,7 @@ private:
             // 계속한다). 승인하지 않았거나 끝난 자리가 아니거나 이미 이어 갔으면 이전처럼 무시한다.
             if (*command == "resume" && resumes_ && at_end_ && !ending_->resumed) {
                 resume_replay();
-                if (!emit(ending_->input_ended ? R"({"event":"resumed","inputEnded":true})" : R"({"event":"resumed"})"))
+                if (!emit(R"({"event":"resumed"})"))
                     return false;
             }
             if (command->starts_with("text ") && sources_) {
@@ -1070,9 +1068,6 @@ private:
     static constexpr const char* resumed_line =
         "[resumed] past the end of the recording the program runs for real: nothing from here on is replayed or checked "
         "against the recording";
-    static constexpr const char* input_caution =
-        "[new recording] the program already read to the end of the recorded input; if it reads more input from here "
-        "on, the new recording cannot be saved";
 
     // resume은 중단 기록을 재생하는 세션에서만 명령이다(그 밖에는 이전처럼 알 수 없는 명령이다). 끝난 자리(final)에서만
     // 실제 실행으로 이어 가고 그 뒤의 c·s·n·o를 받는다. 그 밖의 자리에서는 이유를 한 줄로 알린다.
@@ -1086,7 +1081,6 @@ private:
             resume_replay();
             final = false;
             say(resumed_line);
-            if (ending_->input_ended) say(input_caution);
             // 끝난 정지에서 센 방문의 조건 오류다. 일반 debug는 그 정지를 보이기 전에 알린다.
             for (int id : deferred_) say("condition error " + place(id) + "; skipped this visit");
             deferred_.clear();

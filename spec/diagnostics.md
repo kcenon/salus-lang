@@ -33,6 +33,8 @@
 
 `io::read_line()`이 잘못된 UTF-8을 읽거나 입력 스트림에서 오류가 나면 호출 위치의 `E_RUNTIME`을 보고한다. 계약이나 `assert` 조건식에서 직접 또는 간접으로 읽으면 정적 검사에서 `E_TYPE`이 발생한다. 보호된 값을 `text::field` 등 일반 문자열 연산에 전달하면 `E_PHI`가 발생한다. [실행 중 표준 입력 읽기](../docs/usage.md#실행-중-표준-입력에서-읽기)
 
+입력 경계를 담은 기록에 `replay --engine ast`를 지정하면 프로그램 효과 전에 종료 코드 2로 거부한다. 완주 기록의 문구는 `salus: a recording with input boundaries replays only with the MIR engine`이다. 중단·여러 판 기록의 MIR 제한에는 기존 문구를 쓴다. 범위나 순서가 잘못된 경계는 `invalid or unsupported recording`으로 거부하고, 재생 중 필요한 경계에 이르지 못하면 기존 입력 불일치 문구를 쓴다. [입력 경계의 기록과 재생](../docs/usage.md#eof를-본-뒤-입력이-늘어난-세션)
+
 ## 프로젝트 파일과 검증 진단
 
 `.salproj`의 `entry`, `checks`, `requirements`에 오타가 있거나 같은 지시어를 두 번 쓰면 `E_PROJECT`가 선언 위치를 가리킨다. 문자열이나 주석 자체를 읽을 수 없으면 Salus 렉서의 `E_SYNTAX`가 나온다. `salus project --check 파일.salproj`로 선언만 검사하고, `salus check 파일.salproj`로 시작 소스까지 검사한다.

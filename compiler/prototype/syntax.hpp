@@ -6,6 +6,7 @@
 #include <compare>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <iosfwd>
 #include <map>
 #include <optional>
@@ -286,6 +287,7 @@ struct RunOptions {
     coop::ScheduleRun* choices = nullptr; // 협력형 스케줄링 지점에서 선택적으로 탐색하거나 재생한다.
     coop::ScheduleTape* tape = nullptr;    // 실제 디스패치와 시계 점프를 관찰하거나 재생한다.
     std::istream* input = nullptr;        // 이번 실행의 고정 입력이다. 없으면 프로그램 stdin을 사용한다.
+    std::function<void()> before_input;   // MIR의 읽기마다 호출한다. 재생에서 입력 경계를 되살린다.
     const replay::Fingerprint* fingerprint = nullptr; // 검사된 네이티브 재생에 포함되는 식별 정보다.
     unsigned job_workers = 0;             // 0이면 단일 태스크 참조 실행기를 선택한다.
     std::ostream* job_stats = nullptr;    // 선택적인 네이티브 풀 측정값으로, 코디네이터가 기록한다.

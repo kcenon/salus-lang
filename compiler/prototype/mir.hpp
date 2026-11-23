@@ -314,10 +314,6 @@ struct Ending {
     std::string message;
     std::function<void()> resume;
     bool resumed = false;
-    // 새 기록을 요청한 재생(replay --debug --record)이 이어 갈 때 resume이 세운다. 그 전에 프로그램이 기록한 입력의 끝을 EOF로
-    // 읽었고 외부 입력의 나머지가 있다. 이어 간 뒤 입력을 더 읽으면 새 기록을 게시할 수 없으므로 프런트엔드가 이어 갈 때 한 번
-    // 알린다(터미널의 한 줄, 편집기 resumed 이벤트의 "inputEnded":true).
-    bool input_ended = false;
 };
 bool debug(const Module& module, const salus::Program& program, const std::vector<modules::File>& files, bool editor,
            std::ostream& out, std::ostream& audit, std::ostream* hits, const RunOptions& options,
@@ -349,7 +345,7 @@ public:
     std::function<void()> exhausted;
     void resume(std::streambuf* rest) { source_ = rest ? rest : &empty_; }
     // 프로그램의 읽기가 이 버퍼에서 EOF를 받은 적이 있다. 이어 가기 전이면 기록한 앞부분의 끝을 EOF로 본 읽기가 있었다는
-    // 뜻이다(줄 끝 없이 끝난 앞부분 등). 그 뒤에 이어 읽은 바이트는 새 기록의 재생에서 그 읽기에 붙으므로 같은 실행이 아니다.
+    // 뜻이다(줄 끝 없이 끝난 앞부분 등). 이어 간 뒤 바이트를 더 읽으면 새 기록은 이 위치에 입력 경계를 남긴다.
     bool drained() const { return drained_; }
 private:
     int_type underflow() override;

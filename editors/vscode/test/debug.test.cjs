@@ -4697,11 +4697,8 @@ test("resumeAfterEnd counts the end stop as a breakpoint visit so later hits mat
 // 채널 협상은 resumeAfterEnd와 같다. 이어 가지 않고 끝내면 아무것도 저장하지 않고 디버그 콘솔에 알린다.
 const RESUMED_NOT_RECORDED = "기록의 끝에서 이어 가지 않았으므로 새 기록(resumeRecordFile)을 저장하지 않았습니다.";
 const RESUMED_SAVED = "이어 간 세션을 새 기록(resumeRecordFile)으로 저장했습니다.";
-const RESUMED_UNSAVED = "이어 간 세션의 새 기록(resumeRecordFile)을 저장하지 못했습니다. 같은 이름의 파일이 먼저 생겼거나, 기록의 " +
-  "끝 전에 입력의 끝을 읽은 세션이 이어 간 뒤 입력을 더 읽어 같은 세션으로 재생할 수 없습니다. 디버그 터미널의 salus 메시지를 " +
-  "확인하세요.";
-const RESUME_INPUT_ENDED = "프로그램이 기록의 끝 전에 입력의 끝을 읽었습니다. 이어 간 뒤 입력을 더 읽으면 새 기록" +
-  "(resumeRecordFile)을 저장할 수 없습니다.";
+const RESUMED_UNSAVED = "이어 간 세션의 새 기록(resumeRecordFile)을 저장하지 못했습니다. 같은 이름의 파일이 먼저 " +
+  "생겼는지 디버그 터미널의 salus 메시지를 확인하세요.";
 const RESUME_RECORD_EARLY = "실행 기록 재생을 시작하지 못했습니다. 새 기록 파일(resumeRecordFile)이 이미 있거나 그 디렉터리에 " +
   "쓸 수 없는지, 이를 지원하는 Salus인지, 소스·입력·암호화 키의 진단을 터미널에서 확인하세요.";
 const RESUME_RECORD_CONFIG = "resumeRecordFile에는 replayFile·resumeAfterEnd(true)와 함께 이어 간 세션을 저장할 새 기록 파일의 " +
@@ -4943,12 +4940,11 @@ test("resumeRecordFile stops gracefully even before the adapter handles resumed 
   assert.equal(stops[0][1], "SIGTERM");
 });
 
-// 기록의 끝 전에 입력의 끝을 읽은 세션(줄 끝 없는 입력을 나중에 늘린 파일)을 resumeRecordFile로 이어 가면, 처리계의
-// "inputEnded":true를 보고 이어 갈 때 한 번 알리고, 이어 간 뒤 더 읽어 저장하지 못했음을 끝에 알린다.
+// 입력의 끝을 본 뒤 더 읽은 세션은 일반 resumed 응답으로 이어 가며 저장 결과만 알린다.
 const READS = ["module reads;", "fn main() {", "    let first = io::read_line();", "    io::println(first);",
   "    var i: i32 = 0;", "    while i < 2 {", "        i = i + 1;", "    }", "    let second = io::read_line();",
   "    io::println(second);", "}"];
-test("resumeRecordFile warns once when the input ended before the end and reports the unsaved session", async t => {
+test("resumeRecordFile accepts resumed without inputEnded and saves after reading past EOF", async t => {
   const state = freshState(t);
   const middle = path.join(state, "middle.txt"), longer = path.join(state, "longer.txt");
   fs.writeFileSync(middle, "alpha");
@@ -4962,7 +4958,8 @@ test("resumeRecordFile warns once when the input ended before the end and report
   await closed(r.child);
   const runs = [];
   for (const resumeRecordFile of [undefined, path.join(state, "cut-next.salrec")]) {
-    const c = new Client(t, READS, { state, input: "" });
+    let bridge = "";
+    const c = new Client(t, READS, { state, input: "", observeBridge: chunk => { bridge += chunk; } });
     c.program = r.program;
     await c.start([], false, true, { replayFile: cut, replayInput: longer, resumeAfterEnd: true,
       ...(resumeRecordFile ? { resumeRecordFile } : {}) });
@@ -4970,9 +4967,11 @@ test("resumeRecordFile warns once when the input ended before the end and report
     await c.request("continue", { threadId: 1 });
     await c.event("terminated");
     await closed(c.child);
+    const resumed = bridge.trim().split("\n").map(JSON.parse).filter(message => message.event === "resumed");
+    assert.deepEqual(resumed, [{ event: "resumed" }]);
     runs.push([c.stdout, c.child.exitCode, consoleLines(c).filter(line => line.includes("resumeRecordFile"))]);
-    if (resumeRecordFile) assert.equal(fs.existsSync(resumeRecordFile), false);
+    if (resumeRecordFile) assert.equal(fs.existsSync(resumeRecordFile), true);
   }
   assert.deepEqual(runs[0], ["alpha\nbeta\n\n", 0, []]);
-  assert.deepEqual(runs[1], ["alpha\nbeta\n\n", 2, [RESUME_INPUT_ENDED + "\n", RESUMED_UNSAVED + "\n"]]);
+  assert.deepEqual(runs[1], ["alpha\nbeta\n\n", 0, [RESUMED_SAVED + "\n"]]);
 });

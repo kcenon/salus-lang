@@ -12089,10 +12089,6 @@ async fn main() -> i32 {
     NOT_SAVED = b"salus: no recording was saved: the replay did not resume past the end of the interrupted recording\n"
     RECORD_RESUMED_USAGE = (b"salus: replay --record requires --debug and an interrupted recording that records where it "
                             b"ended\n")
-    DRAINED = (b"salus: no recording was saved: before the end of the interrupted recording the program had read to the end "
-               b"of the recorded input, so a new recording could not replay the input it read after resuming\n")
-    INPUT_CAUTION = (b"[new recording] the program already read to the end of the recorded input; if it reads more input "
-                     b"from here on, the new recording cannot be saved\n")
     RACE = ("module race;\nfn increment(cell: AtomicI32) {\n    let previous = cell.load();\n    cell.store(previous + 1);\n}\n"
             "async fn update(cell: AtomicI32) {\n    increment(cell);\n}\nexport async fn main() -> i32 {\n"
             "    let cell = AtomicI32::new(0);\n    task::scope(async |s| {\n        s.spawn(update(cell));\n"
@@ -12263,7 +12259,7 @@ async fn main() -> i32 {
         self.assertEqual(unseal(stopped), unseal(references["second"]))
 
     @unittest.skipUnless(os.name == "posix", "editor descriptors are supported on macOS and Linux")
-    def test_record_resumed_keeps_every_consumed_byte_and_refuses_a_session_it_could_not_replay(self):
+    def test_record_resumed_keeps_every_consumed_byte_without_a_boundary(self):
         state = self.key_state()
         _, unseal = self.aead()
         root = self.source.parent
@@ -12309,39 +12305,165 @@ async fn main() -> i32 {
                                                            state=state, unseal=unseal)
                 self.assertEqual(info["input"], "embedded")
                 self.assertEqual({replay[:2] for replay in replays}, {(0, run.stdout)})
-        # 줄 중간: 기록 세션의 첫 읽기가 줄 끝 없는 `alpha`에서 EOF를 보았다. 이어 간 뒤 더 읽은 세션은 이 형식으로 재생할 수
-        # 없으므로(새 기록의 재생에서는 그 바이트가 첫 읽기에 붙는다) 게시하지 않고 종료 코드 2다. 더 읽지 않은 세션은 게시한다.
+        # EOF를 보았어도 그 뒤 소비한 바이트가 없으면 이전 평문과 같다.
         middle = root / "middle.txt"
         middle.write_bytes(b"alpha")
-        cut = root / "cut.salrec"
+        cut, target = root / "cut.salrec", root / "cut-same.salrec"
         session = self.recorded("debug", "--record", cut, "--input", middle, self.source, stdin=stop, state=state)
-        self.assertEqual(session.returncode, 0, session.stderr)
-        longer = root / "longer.txt"
-        longer.write_bytes(b"alphabeta\n")
-        kept = self.bytes_under(cut, state)
-        target = root / "cut-longer.salrec"
-        run = self.resumed_record(cut, target, "--input", longer, state=state)
-        self.assertEqual((run.returncode, run.stdout), (2, b"alpha\nbeta\n\n6\n"), run.stderr)
-        self.assertTrue(run.stderr.endswith(b"[program finished]\n" + self.DRAINED), run.stderr)
-        # 이어 갈 때 [resumed] 바로 뒤에 한 번 미리 알린다. --record 없는 재생에는 없다. 편집기는 resumed 이벤트의 필드다.
-        self.assertEqual(run.stderr.count(self.INPUT_CAUTION), 1, run.stderr)
-        self.assertIn(self.RESUMED + self.INPUT_CAUTION + b"(salus) [program finished]\n", run.stderr)
-        plain = self.recorded("replay", cut, "--input", longer, "--debug", stdin=b"c\nresume\nc\n", state=state)
-        self.assertEqual((plain.returncode, plain.stdout), (0, b"alpha\nbeta\n\n6\n"))
-        self.assertNotIn(b"[new recording]", plain.stderr)
-        for extra in (["--record", root / "cut-editor.salrec"], []):
-            _, answer, _, finished = self.editor_resumed(cut, "--input", longer, *extra, state=state)
-            self.assertEqual(answer, {"event": "resumed", "inputEnded": True} if extra else {"event": "resumed"})
-            self.assertEqual(finished[:2], (2 if extra else 0, b"alpha\nbeta\n\n6\n"))
-        self.assertFalse((root / "cut-editor.salrec").exists())
-        self.assertFalse(target.exists())
-        self.assertEqual(self.bytes_under(cut, state), kept)
-        target = root / "cut-same.salrec"
+        self.assertEqual((session.returncode, session.stdout), (0, b"alpha\n"), session.stderr)
+        plain = self.recorded("replay", cut, "--input", middle, "--debug", stdin=b"c\nresume\nc\n", state=state)
         run = self.resumed_record(cut, target, "--input", middle, state=state)
-        self.assertEqual(run.stderr.count(self.INPUT_CAUTION), 1, run.stderr)
-        self.assertEqual((run.returncode, run.stdout), (0, b"alpha\n\n6\n"), run.stderr)
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"alpha\n\n6\n", plain.stderr))
         self.assert_same_recording(target, reference("cut", "--input", middle), "--input", middle, state=state,
                                    unseal=unseal)
+
+    def boundary_program(self, reads, *, linked=False):
+        """읽기 하나를 한 줄에 놓고, 그 줄 번호로 중단할 수 있게 한다."""
+        header = "module input_session;\n"
+        if linked:
+            self.source.with_name("emit.sal").write_text(
+                "module emit;\nexport fn show(line: str) { io::println(line); }\n", encoding="utf-8")
+            header += "import emit;\n"
+        show = "emit::show" if linked else "io::println"
+        self.write(header + "fn main() {\n" + f"    {show}(io::read_line());\n" * reads + "}\n")
+        return header.count("\n") + 2
+
+    @staticmethod
+    def boundary_tail(*boundaries):
+        return struct.pack("<I", len(boundaries)) + b"".join(struct.pack("<IQ", *pair) for pair in boundaries)
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_record_resumed_replays_input_boundaries_in_all_frontends(self):
+        state = self.key_state()
+        _, unseal = self.aead()
+        root = self.source.parent
+        for prefix, reads, expected in ((b"alpha", 1, b"alpha\nbeta\n\n"),
+                                        (b"alpha\n", 3, b"alpha\n\n\n\nbeta\n\n"),
+                                        (b"", 1, b"\nbeta\n\n")):
+            for linked, embed in itertools.product((False, True), repeat=2):
+                with self.subTest(prefix=prefix, linked=linked, embed=embed):
+                    line = self.boundary_program(reads + 1, linked=linked) + reads
+                    stem = f"boundary-{len(prefix)}-{linked}-{embed}"
+                    early, full = root / f"{stem}.early", root / f"{stem}.full"
+                    early.write_bytes(prefix)
+                    full.write_bytes(prefix + b"beta\nunused\n")
+                    cut, new, editor_new = (root / f"{stem}-{name}.salrec" for name in ("cut", "new", "editor"))
+                    session = self.recorded("debug", "--record", cut, *(["--embed-input"] if embed else []),
+                                            "--input", early, self.source, stdin=f"b {line}\nc\nq\n".encode(),
+                                            state=state)
+                    self.assertEqual(session.returncode, 0, session.stderr)
+                    kept = self.bytes_under(cut, state)
+                    plain = self.recorded("replay", cut, "--input", full, "--debug", stdin=b"c\nresume\nc\n", state=state)
+                    run = self.resumed_record(cut, new, "--input", full, state=state)
+                    self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, plain.stderr))
+                    end, answer, _, finished = self.editor_resumed(cut, "--input", full, "--record", editor_new,
+                                                                   state=state)
+                    self.assertEqual((end["recordingEnd"], end["line"], answer, finished),
+                                     ("stop", line, {"event": "resumed"}, (0, expected, b"")))
+                    self.assertEqual(unseal(editor_new), unseal(new))
+                    given = [] if embed else ["--input", full]
+                    self.assertEqual(self.replays_of(new, *given, state=state),
+                                     [(0, expected, b""), (0, expected, b"[program finished]"), (0, expected, b"")])
+                    info = self.recorded("replay", new, "--info", state=state)
+                    want = {"version": 2 if linked else 1, "engine": "mir",
+                            "input": "embedded" if embed else "external", "events": 0}
+                    if linked:
+                        want.update(sources=2, debugger=False)
+                    want["inputBoundaries"] = 1
+                    self.assertEqual((info.returncode, info.stdout, info.stderr),
+                                     (0, (json.dumps(want, separators=(",", ":")) + "\n").encode(), b""))
+                    self.assertEqual(unseal(new)[1][-16:], self.boundary_tail((len(prefix), reads)))
+                    self.assertEqual(self.bytes_under(cut, state), kept)
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_record_resumed_chains_multiple_input_boundaries_and_keeps_sources(self):
+        state = self.key_state()
+        _, unseal = self.aead()
+        root = self.source.parent
+        first = self.boundary_program(3)
+        input_file = root / "input.txt"
+        input_file.write_bytes(b"alpha")
+        cut, again, final = (root / f"{name}.salrec" for name in ("cut", "again", "final"))
+        run = self.recorded("debug", "--record", cut, "--input", input_file, self.source,
+                            stdin=f"b {first + 1}\nc\nq\n".encode(), state=state)
+        self.assertEqual((run.returncode, run.stdout), (0, b"alpha\n"), run.stderr)
+        input_file.write_bytes(b"alphabet")
+        run = self.resumed_record(cut, again, "--input", input_file, state=state,
+                                  after=f"b {first + 2}\nc\nq\n".encode())
+        self.assertEqual((run.returncode, run.stdout), (0, b"alpha\nbet\n"), run.stderr)
+        stopped = self.recorded("replay", again, "--input", input_file, state=state)
+        where = f"{self.source}:{first + 2}:5"
+        self.assertEqual((stopped.returncode, stopped.stdout, stopped.stderr),
+                         (0, b"alpha\nbet\n", self.reached("site", where)))
+        input_file.write_bytes(b"alphabetgamma\n")
+        run = self.resumed_record(again, final, "--input", input_file, state=state)
+        expected = b"alpha\nbet\ngamma\n\n"
+        self.assertEqual((run.returncode, run.stdout), (0, expected), run.stderr)
+        self.assertEqual(self.replays_of(final, "--input", input_file, state=state),
+                         [(0, expected, b""), (0, expected, b"[program finished]"), (0, expected, b"")])
+        self.assertEqual(unseal(final)[1][-28:], self.boundary_tail((5, 1), (8, 2)))
+        store = root / "store"
+        store.mkdir()
+        (store / sha_hex(self.source.read_bytes()).decode()).write_bytes(self.source.read_bytes())
+        report = self.recorded("sources", store, "--keep", again, "--keep", final, "--prune", state=state)
+        self.assertEqual((report.returncode, report.stderr), (0, b""))
+        self.assertEqual(list(store.iterdir()), [store / sha_hex(self.source.read_bytes()).decode()])
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_input_boundaries_are_rejected_by_the_parent_reader(self):
+        baseline = os.environ.get("SALUS_BASELINE_INPUT_BOUNDARIES_COMPILER")
+        if not baseline:
+            self.skipTest("SALUS_BASELINE_INPUT_BOUNDARIES_COMPILER is not set")
+        state = self.key_state()
+        seal, _ = self.aead()
+        for linked in (False, True):
+            self.boundary_program(2, linked=linked)
+            texts = [self.source.read_bytes()]
+            if linked:
+                texts.append(self.source.with_name("emit.sal").read_bytes())
+            sources = [(name, sha_hex(text)) for name, text in zip((b"", b"emit"), texts)] if linked else None
+            record = self.source.with_suffix(".salrec")
+            seal(record, b"SALREC02" if linked else b"SALREC01",
+                 record_payload(self.source, texts, b"alphabeta\n", sources=sources, flags=4, embed=True,
+                                outcome=self.NO_OUTCOME, tail=self.boundary_tail((5, 1))))
+            for args in ((), ("--info",), ("--debug",)):
+                old = self.old(baseline, "replay", record, *args, state=state)
+                self.assertEqual((old.returncode, old.stdout, old.stderr), (2, b"", self.UNSUPPORTED))
+            run = self.recorded("replay", record, state=state)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b"alpha\nbeta\n\n", b""))
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_input_boundaries_reject_invalid_positions_order_and_unread_boundaries(self):
+        state = self.key_state()
+        seal, _ = self.aead()
+        self.boundary_program(1)
+        record = self.source.with_suffix(".salrec")
+        data = b"one\ntwo\n"
+
+        def forge(tail, flags=4):
+            seal(record, b"SALREC01", record_payload(self.source, [self.source.read_bytes()], data, flags=flags,
+                                                       embed=True, outcome=self.NO_OUTCOME, tail=tail))
+
+        for tail in (self.boundary_tail((len(data), 1)), self.boundary_tail((2**32 - 1, 1)),
+                     self.boundary_tail((5, 1), (4, 2)), self.boundary_tail((4, 1), (4, 2)),
+                     self.boundary_tail((4, 2), (5, 1)), self.boundary_tail((4, 1), (5, 1)),
+                     self.boundary_tail((4, 0)), self.boundary_tail((4, 2**64 - 1)), self.boundary_tail((4, 1))[:-1],
+                     struct.pack("<I", 65536) + struct.pack("<IQ", 0, 1) * 65536):
+            forge(tail)
+            run = self.recorded("replay", record, state=state)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (2, b"", self.UNSUPPORTED))
+        forge(self.boundary_tail((4, 1)), flags=0)
+        run = self.recorded("replay", record, state=state)
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (2, b"", self.UNSUPPORTED))
+        # 줄 끝에서 멈춘 프로그램은 그 위치에서 EOF를 요구한 적이 없다.
+        forge(self.boundary_tail((4, 1)))
+        run = self.recorded("replay", record, state=state)
+        self.assertEqual((run.returncode, run.stdout, run.stderr),
+                         (2, b"one\n\n", b"salus: replay input consumption or outcome differs from the recording\n"))
+        self.boundary_program(2)
+        forge(self.boundary_tail((4, 1)))
+        self.assertEqual(self.replays_of(record, state=state),
+                         [(2, b"one\n\n", b"salus: replay input consumption or outcome differs from the recording")] * 3)
 
     @unittest.skipUnless(os.name == "posix", "editor descriptors are supported on macOS and Linux")
     def test_record_resumed_of_linked_and_revised_recordings_keeps_the_sources_and_reload_points(self):
@@ -12569,6 +12691,44 @@ async fn main() -> i32 {
         baseline = self.record_resumed_baseline()
         if not baseline:
             self.skipTest("SALUS_BASELINE_RECORD_RESUMED_COMPILER is not set")
+        self.assert_boundary_free_cli_bytes(baseline)
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_boundary_free_recordings_keep_c92232d_cli_bytes(self):
+        baseline = os.environ.get("SALUS_BASELINE_INPUT_BOUNDARIES_COMPILER")
+        if not baseline:
+            self.skipTest("SALUS_BASELINE_INPUT_BOUNDARIES_COMPILER is not set")
+        self.assert_boundary_free_cli_bytes(baseline)
+        state = self.key_state()
+        _, unseal = self.aead()
+        root = self.source.parent
+        for linked, eof in itertools.product((False, True), repeat=2):
+            with self.subTest(linked=linked, eof=eof):
+                line = self.boundary_program(2, linked=linked) + 1
+                early, full = root / "early.txt", root / "full.txt"
+                early.write_bytes(b"alpha" if eof else b"alpha\n")
+                full.write_bytes(b"alpha" if eof else b"alpha\nbeta\n")
+                cut = root / f"cut-{linked}-{eof}.salrec"
+                run = self.recorded("debug", "--record", cut, "--input", early, self.source,
+                                    stdin=f"b {line}\nc\nq\n".encode(), state=state)
+                self.assertEqual((run.returncode, run.stdout), (0, b"alpha\n" if eof else b"alpha\n\n"), run.stderr)
+                runs, records = [], []
+                for tool in (baseline, BINARY):
+                    target = root / f"next-{linked}-{eof}-{tool == BINARY}.salrec"
+                    run = self.old(tool, "replay", cut, "--input", full, "--debug", "--record", target,
+                                   stdin=b"c\nresume\nc\n", state=state)
+                    self.assertEqual((run.returncode, run.stdout),
+                                     (0, b"alpha\n\n" if eof else b"alpha\n\nbeta\n\n"), run.stderr)
+                    runs.append(run.stderr)
+                    records.append(unseal(target))
+                # EOF 뒤 새 바이트가 없는 경우에도 c92232d는 예고했다. 그 한 줄만 정확히 떼고 나머지를 대조한다.
+                caution = (b"[new recording] the program already read to the end of the recorded input; if it reads "
+                           b"more input from here on, the new recording cannot be saved\n")
+                self.assertEqual(runs[0].count(caution), int(eof))
+                self.assertEqual(runs[1], runs[0].replace(caution, b""))
+                self.assertEqual(records[1], records[0])
+
+    def assert_boundary_free_cli_bytes(self, baseline):
         state = self.key_state()
         _, unseal = self.aead()
         root = self.source.parent
@@ -12598,6 +12758,7 @@ async fn main() -> i32 {
             with self.subTest(replay=label):
                 for args, stdin in (([], b""), (["--debug"], b"c\nbt\nlocals\nq\n"), (["--debug"], b"c\nresume\nc\nc\nc\n"),
                                     (["--debug"], b"resume\nc\nresume\nbt\nq\n"), (["--info"], b""),
+                                    (["--info", "--debug-sources", "1"], b""),
                                     (["--info", "--debug-sources", "1", "--summary"], b"")):
                     extra = given if "--info" not in args else []
                     a, b = (self.old(tool, "replay", record, *extra, *args, stdin=stdin, state=state)

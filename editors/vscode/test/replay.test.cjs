@@ -246,8 +246,12 @@ test("the bounded summary selects the same mode as the detailed negotiated respo
       sequence: "18446744073709551615"}}) + "\n";
   assert.equal(Buffer.byteLength(longest), 161);
   assert.equal(Buffer.byteLength(sequenced), 177);
-  assert.equal(SUMMARY_MAX_BYTES, Buffer.byteLength(ended));
-  assert.equal(SUMMARY_MAX_BYTES, 332);
+  assert.equal(Buffer.byteLength(ended), 332);
+  const bounded = { ...JSON.parse(ended), inputBoundaries: 65535 };
+  assert.equal(summaryMode({ ...bounded, reloadCount: 639,
+    end: { ...bounded.end, revision: 640 } }), "endedSources");
+  assert.equal(SUMMARY_MAX_BYTES, Buffer.byteLength(JSON.stringify(bounded) + "\n"));
+  assert.equal(SUMMARY_MAX_BYTES, 356);
 });
 
 // 교체 지점마다 실행 순번("sequence", 10진 문자열)을 담고 끝에 replay --sources-from으로 재생할 수 있는지("sourcesFrom")를

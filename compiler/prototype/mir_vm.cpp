@@ -103,9 +103,10 @@ void write_hit(const Module& module, std::ostream& out, std::ostream& hits, std:
 class Machine {
 public:
     Machine(const Module& module, std::ostream& out, std::ostream& audit, std::ostream* hits,
-            Debugger* debugger, std::shared_ptr<const CodeRevision> job_image = {})
+            Debugger* debugger, const std::function<void()>* before_input = nullptr,
+            std::shared_ptr<const CodeRevision> job_image = {})
         : module_(module), out_(out), audit_(audit), hits_(hits), debugger_(debugger),
-          job_image_(std::move(job_image)) {}
+          before_input_(before_input), job_image_(std::move(job_image)) {}
 
     // 주어진 인수로 `function_index`를 새 태스크 루트로 실행한다.
     Value run_task(Index function_index, std::vector<Value> arguments);
@@ -116,6 +117,7 @@ private:
     std::ostream& audit_;
     std::ostream* hits_;
     Debugger* debugger_;       // 디버그 세션 밖에서는 null이다.
+    const std::function<void()>* before_input_;
     std::shared_ptr<const CodeRevision> job_image_; // CPU 작업 제출 시 검사한 리비전이다.
     std::uint64_t task_ = 0;   // 이 머신의 디버그 태스크 id이다.
     std::deque<Frame> frames_; // push 이후에도 안정적인 참조이다.
@@ -734,10 +736,11 @@ private:
         std::ostream* hits = hits_;
         Debugger* debugger = debugger_;
         const Index target = inst.target;
-        auto body = [&module, &out, &audit, hits, debugger, target, job, retained = frame.retained,
+        auto body = [&module, &out, &audit, before_input = before_input_, hits, debugger, target, job,
+                     retained = frame.retained,
                      lease = std::move(lease), arguments = std::move(captured)]() mutable {
             (void)lease; // 제출된 future는 완료되거나 취소될 때까지 살아 있다.
-            Machine child(module, out, audit, hits, debugger, job ? retained : nullptr);
+            Machine child(module, out, audit, hits, debugger, before_input, job ? retained : nullptr);
             Value result = child.run_task(target, std::move(arguments));
             return job ? std::get<std::int32_t>(result) : 0;
         };
@@ -984,6 +987,7 @@ void Machine::step() {
         break;
     case Op::ReadLine: {
         out_.flush(); // 블로킹하기 전에 프롬프트가 보이게 한다.
+        if (before_input_) (*before_input_)();
         std::string line;
         bool read = false;
         if (debugger_ && debugger_->watches_reading()) {
@@ -1104,7 +1108,7 @@ std::optional<int> run(const Module& module, std::ostream& out, std::ostream& au
          std::ostream* hits, const RunOptions& options, Debugger* debugger) {
     const auto& entry = module.functions.at(module.entry);
     auto main = [&] {
-        Machine machine(module, out, audit, hits, debugger);
+        Machine machine(module, out, audit, hits, debugger, options.before_input ? &options.before_input : nullptr);
         Value value = machine.run_task(module.entry, {});
         if (entry.result != Type::I32 || coop::StackTasks::cancelled()) return 0;
         return std::get<std::int32_t>(value);

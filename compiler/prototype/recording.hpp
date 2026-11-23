@@ -14,6 +14,12 @@
 
 namespace salus::replay {
 
+// 소비한 입력 앞부분의 바이트 수와, 다음 입력을 받기 전에 시작한 읽기 수다.
+struct InputBoundary {
+    std::uint32_t offset;
+    std::uint64_t reads;
+};
+
 // 기록은 일반적인 인터프리터 실행 하나를 기술한다.
 // 재생에 필요한 스케줄과 소스·입력 지문을 보관한다. 실행 도중 편집하거나 중단한 기록은 완주한 실행과 구분한다.
 //
@@ -53,6 +59,7 @@ struct Recording {
     bool native = false;
     std::uint32_t input_size = 0;
     std::optional<std::string> embedded_input;
+    std::vector<InputBoundary> input_boundaries;
     std::vector<coop::TapeEvent> events;
     // 실행이 성공하면 비어 있고, 그렇지 않으면 E_RUNTIME의 파일 번호, 줄과 열(유니코드 스칼라 값 단위, 진단과 같다)이다.
     // v1에서 file은 항상 0이다. v2는 같은 행·열에서 실패한 서로 다른 모듈을 file로 구별한다.
@@ -90,6 +97,7 @@ public:
 };
 
 constexpr std::size_t max_record_input = 16 * 1024 * 1024;
+constexpr std::size_t max_input_boundaries = 65535;
 constexpr std::size_t max_record_file = 40 * 1024 * 1024;
 
 // 터미널에서 EOF를 기다리지 않고 getline이 실제로 소비한 바이트를 캡처한다.
