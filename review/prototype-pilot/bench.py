@@ -30,7 +30,7 @@
 
 ``matches(case, stage, stdout) -> bool``
     *stdout*이 ``expected_<stage>``에 대한 올바른 답인지 판정한다.
-    ``"phi"`` 사례에서는 텍스트가 동일해야 한다.  ``"unit"``과
+    ``"phi"``와 검토자용 ``"ownership"`` 사례에서는 텍스트가 동일해야 한다.  ``"unit"``과
     ``"frame"`` 사례에서는 두 텍스트 모두 ``"<number> <unit>\\n"`` 레코드의 나열이며,
     레코드 개수, 순서, 단위 기호가 동일해야 하고
     각 수는 유한하며 기댓값과
@@ -562,7 +562,7 @@ def evaluate(
 # --------------------------------------------------------------------------
 
 QUANTITY_DOMAINS = ("unit", "frame")
-EXACT_DOMAINS = ("phi",)
+EXACT_DOMAINS = ("phi", "ownership")
 REL_TOL = 1e-12
 ABS_TOL = 1e-12
 
