@@ -795,7 +795,9 @@ private:
     // 정상 경로에서 소유된 객체를 파괴한다(null이면 아무 일도 하지 않는다).
     void drop_owned(const std::string& handle) {
         ctx_.runtime.owned_drop = true;
-        throwing_call("void", "@salus_owned_drop", "ptr " + handle + ", i32 %depth");
+        const auto args = "ptr " + handle + ", i32 %depth";
+        if (ctx_.repl) throwing_call("void", "@salus_repl_owned_drop", args + ", i32 0");
+        else throwing_call("void", "@salus_owned_drop", args);
     }
 
     // 임의 타입의 값을 저장한다. 복사 배열 값은 슬롯의
@@ -1392,11 +1394,16 @@ private:
     }
 
     std::string owned_new(std::int32_t count, const std::string& destructor, const std::string& drop_hit,
-                          Position pos) {
+                          Position pos, Index destructor_index = none) {
         ctx_.runtime.owned_new = true;
+        if (ctx_.repl) {
+            const auto* fn = destructor_index == none ? nullptr : &ctx_.module.functions.at(destructor_index);
+            const auto name = fn ? ctx_.pool.c_string(fn->name) : "null";
+            return throwing_call("ptr", "@salus_repl_owned_new", "i32 " + std::to_string(count) +
+                ", i32 " + std::to_string(fn ? fn->pos.file : 0) + ", ptr " + name + ", " + position_args(pos));
+        }
         const std::string args = "i32 " + std::to_string(count) + ", ptr " + destructor +
             ", ptr " + drop_hit + ", " + position_args(pos);
-        if (ctx_.repl) return throwing_call("ptr", "@salus_owned_new", args);
         const std::string object = temp();
         line(object + " = call ptr @salus_owned_new(" + args + ")");
         return object;
@@ -1544,7 +1551,7 @@ private:
             }
         }
         const std::string object =
-            owned_new(static_cast<std::int32_t>(fields.size()), destructor, drop_hit, ins.pos);
+            owned_new(static_cast<std::int32_t>(fields.size()), destructor, drop_hit, ins.pos, shape.destructor);
         for (std::size_t i = 0; i < fields.size(); ++i) {
             store_child(object, static_cast<std::int32_t>(i), fields[i], ins.args[i]);
         }
@@ -1723,16 +1730,18 @@ private:
             values.push_back(load(src));
         }
         hit("mir.call", ins.pos);
-        if (ctx_.owning && !ctx_.repl) {
+        if (ctx_.owning) {
             ctx_.runtime.check_call = true;
             throwing_call("void", "@salus_check_call",
                           "i32 %depth, ptr " + ctx_.pool.c_string(callee.name) + ", ptr " +
                               ctx_.pool.c_string(ctx_.source_of(ins.pos)) + ", " + position_args(ins.pos));
-            // 피호출자가 소유하는 이동 전용 인수를 이전한다.
-            for (std::size_t k = 0; k < ins.args.size(); ++k) {
-                if (owns_type(callee.slots[k]) &&
-                    std::find(callee.owners.begin(), callee.owners.end(), k) != callee.owners.end()) {
-                    clear(ins.args[k]);
+            // 실행 파일은 피호출자가 소유하는 인수만 옮긴다. REPL은 실제 진입을 확인한 뒤 디스패처에서 옮긴다.
+            if (!ctx_.repl) {
+                for (std::size_t k = 0; k < ins.args.size(); ++k) {
+                    if (owns_type(callee.slots[k]) &&
+                        std::find(callee.owners.begin(), callee.owners.end(), k) != callee.owners.end()) {
+                        clear(ins.args[k]);
+                    }
                 }
             }
         } else {
@@ -2232,7 +2241,8 @@ private:
         line(value + " = load ptr, ptr " + slot_name(slot));
         clear(slot);
         ctx_.runtime.owned_drop = true;
-        line("call void @salus_owned_drop(ptr " + value + ", i32 %depth)");
+        if (ctx_.repl) line("call void @salus_repl_owned_drop(ptr " + value + ", i32 %depth, i32 1)");
+        else line("call void @salus_owned_drop(ptr " + value + ", i32 %depth)");
     }
 
     // 예외 프레임 정리: 살아 있는 소유자를 할당 역순으로 해제하고,
@@ -2267,7 +2277,9 @@ void emit_destructor_callback(const Context& ctx, Index function, std::ostream& 
     ctx.runtime.check_call = true;
     const std::string name = ctx.pool.c_string(dtor.name);
     const std::string source = ctx.pool.c_string(ctx.source_of(dtor.pos));
-    out << "define internal void " << destructor_symbol(function) << "(i32 %parent, ptr %self)" << ctx.attributes
+    out << (ctx.repl ? "define void @salus_repl_destroy_" + std::to_string(function) :
+                      "define internal void " + destructor_symbol(function))
+        << "(i32 %parent, ptr %self)" << ctx.attributes
         << " {\nentry:\n";
     out << "  call void @salus_check_call(i32 %parent, ptr " << name << ", ptr " << source << ", "
         << position_args(dtor.pos) << ")\n";
@@ -2670,10 +2682,11 @@ static void emit_repl_runtime_bridges(std::ostream& ir, std::string_view sanitiz
         {"salus_array_at", "ptr", "ptr %array, i32 %index"},
         {"salus_array_retain", "void", "ptr %array"},
         {"salus_array_release", "void", "ptr %array"},
-        {"salus_owned_new", "ptr", "i32 %count, ptr %destructor, ptr %hit, i32 %line, i32 %column"},
+        {"salus_repl_owned_new", "ptr", "i32 %count, i32 %file, ptr %name, i32 %line, i32 %column"},
         {"salus_owned_cell", "ptr", "ptr %object, i32 %field"},
         {"salus_owned_tag", "void", "ptr %object, i32 %field, i32 %kind"},
-        {"salus_owned_drop", "void", "ptr %object, i32 %depth"},
+        {"salus_repl_owned_drop", "void", "ptr %object, i32 %depth, i32 %unwind", true},
+        {"salus_check_call", "void", "i32 %depth, ptr %name, ptr %source, i32 %line, i32 %col", true},
     };
     for (const auto& bridge : bridges) ir << '@' << bridge.symbol << ".host = internal global ptr null\n";
     ir << "\ndefine void @salus_repl_set_runtime(";
@@ -2687,8 +2700,9 @@ static void emit_repl_runtime_bridges(std::ostream& ir, std::string_view sanitiz
            << sanitize << " uwtable {\n"
               "  %callback = load ptr, ptr @" << bridge.symbol << ".host\n";
         if (bridge.host_context) ir << "  %context = load ptr, ptr @salus_repl_context\n";
-        ir << (bridge.result == "void" ? "  call " : "  %result = call ") << bridge.result << " %callback("
-           << (bridge.host_context ? "ptr %context" : bridge.parameters) << ")\n"
+        ir << (bridge.result == "void" ? "  call " : "  %result = call ") << bridge.result << " %callback(";
+        if (bridge.host_context) ir << "ptr %context" << (bridge.parameters.empty() ? "" : ", ");
+        ir << bridge.parameters << ")\n"
            << "  ret " << bridge.result << (bridge.result == "void" ? "" : " %result") << "\n}\n\n";
     }
 }
@@ -2696,8 +2710,6 @@ static void emit_repl_runtime_bridges(std::ostream& ir, std::string_view sanitiz
 void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native, bool cell) {
     if (module.live_io) throw std::runtime_error("binary I/O is unavailable in the REPL");
     if (module.tasks) throw std::runtime_error("native REPL requires synchronous modules");
-    if (std::ranges::any_of(module.structures, [](const auto& shape) { return shape.destructor != none; }))
-        throw std::runtime_error("native REPL does not support user-defined destructors");
     ConstantPool pool;
     RuntimeUse runtime;
     const std::vector<bool> ahead(module.functions.size());
@@ -2730,6 +2742,10 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
                 throw std::runtime_error("native REPL output requires an unprotected displayable value");
         }
         FunctionEmitter(context, index, body).emit();
+        if (fn.name.starts_with('~')) {
+            emit_destructor_callback(context, index, body);
+            continue;
+        }
         body << "define void @salus_repl_call_" << index << "(i32 %depth, ptr %args, ptr %out)" << sanitize
              << " uwtable {\nentry:\n";
         std::string arguments = "i32 %depth";
@@ -2774,7 +2790,7 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     runtime.text_equal = runtime.read_line = false;
     runtime.text_field = runtime.text_field_count = runtime.text_byte_len = runtime.text_contains_only = false;
     runtime.array_new = runtime.array_at = runtime.array_retain = runtime.array_release = false;
-    runtime.owned_new = runtime.owned_cell = runtime.owned_tag = runtime.owned_drop = false;
+    runtime.owned_new = runtime.owned_cell = runtime.owned_tag = runtime.owned_drop = runtime.check_call = false;
     if (runtime.needs_runtime())
         throw std::runtime_error("native REPL module requires unsupported runtime operations");
 
@@ -2806,7 +2822,8 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
         ir << "define internal void @salus_fail(ptr %source, i32 %line, i32 %col, ptr %message)"
            << sanitize << " noreturn uwtable {\n"
               "  %handler = load ptr, ptr @salus_repl_panic\n"
-              "  call void %handler(ptr %source, i32 %line, i32 %col, ptr %message)\n  unreachable\n}\n\n";
+              "  %context = load ptr, ptr @salus_repl_context\n"
+              "  call void %handler(ptr %context, ptr %source, i32 %line, i32 %col, ptr %message)\n  unreachable\n}\n\n";
     const auto writer = [&](std::string_view signature, NativeReplOutput type, std::string_view args) {
         ir << "define internal void @salus_write_" << signature << sanitize << " uwtable {\n"
               "  %handler = load ptr, ptr @salus_repl_output\n"

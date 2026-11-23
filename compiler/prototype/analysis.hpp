@@ -184,6 +184,7 @@ FunctionSet reaching_callers(const Callers& callers, const FunctionSet& seeds);
 struct Effects {
     FunctionSet output, input, tasks, live_io;
     Callers callees;
+    FunctionSet predicate_targets;
 };
 Analysis analyze(const Program& program, bool require_main = true, Callers* callers = nullptr, Effects* effects = nullptr);
 // Check a synchronous expression against already accepted module declarations and transitive effects.

@@ -6,6 +6,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <string>
 #include <vector>
 
 namespace salus::native {
@@ -18,6 +20,11 @@ struct Member {
     OwnedChild kind = OwnedChild::Scalar;
 };
 
+struct DestructorIdentity {
+    std::uint32_t file;
+    std::string name;
+};
+
 struct Object {
     std::vector<Member> members;
     Destructor destructor;
@@ -25,11 +32,18 @@ struct Object {
     Position created;
     std::unique_ptr<live_io::Resource> resource{};
 
-    void drop_children(std::size_t& remaining, void (*drop)(Object*, std::int32_t), std::int32_t depth);
-};
+    std::unique_ptr<DestructorIdentity> repl_destructor{};
 
-// The native REPL only constructs objects without destructor or tracing callbacks.
-void drop_repl_object(Object* ptr, std::int32_t depth) noexcept;
+    template<class Drop>
+    void drop_children(std::size_t& remaining, Drop drop) {
+        while (remaining > 0) {
+            const Member& field = members[--remaining];
+            if (field.kind == OwnedChild::Owned) drop(static_cast<Object*>(field.cell.handle()));
+            if (field.kind == OwnedChild::SharedArray) salus_array_release(static_cast<Array*>(field.cell.handle()));
+            if (field.kind == OwnedChild::SharedText) salus_text_release(static_cast<Text*>(field.cell.handle()));
+        }
+    }
+};
 
 } // namespace salus::native
 

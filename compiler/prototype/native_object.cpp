@@ -1,18 +1,5 @@
 #include "native_object.hpp"
 
-namespace salus::native {
-
-void Object::drop_children(std::size_t& remaining, void (*drop)(Object*, std::int32_t), std::int32_t depth) {
-    while (remaining > 0) {
-        const Member& field = members[--remaining];
-        if (field.kind == OwnedChild::Owned) drop(static_cast<Object*>(field.cell.handle()), depth);
-        if (field.kind == OwnedChild::SharedArray) salus_array_release(static_cast<Array*>(field.cell.handle()));
-        if (field.kind == OwnedChild::SharedText) salus_text_release(static_cast<Text*>(field.cell.handle()));
-    }
-}
-
-} // namespace salus::native
-
 using salus::native::Destructor;
 using salus::native::DropHit;
 using salus::native::Member;

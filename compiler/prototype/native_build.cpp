@@ -16,11 +16,15 @@ void build_native(const Module&, const std::string&, const std::string&, const s
 NativeTestOutput run_native_test(const Module&, const std::string&, const std::string&, const std::string&, const RunOptions&) {
     throw std::runtime_error("native tests require the POSIX Salus linker driver");
 }
-NativeReplLibrary::NativeReplLibrary(const Module&, void*, Dispatch, Write, Read, bool, bool) {
+NativeReplLibrary::NativeReplLibrary(const Module&, void*, Dispatch, Write, Read, Panic, CheckCall,
+                                     NewObject, DropObject, bool, bool) {
     throw std::runtime_error("native REPL is supported on macOS and Linux");
 }
 NativeReplLibrary::~NativeReplLibrary() = default;
 void NativeReplLibrary::call(Index, std::int32_t, const NativeReplValue*, NativeReplValue*) const {
+    throw std::logic_error("native REPL library is unavailable");
+}
+void NativeReplLibrary::destroy(Index, std::int32_t, native::Object*) const {
     throw std::logic_error("native REPL library is unavailable");
 }
 } // namespace salus::mir
@@ -183,10 +187,6 @@ std::string read_all(int fd) {
 }
 
 #if defined(__APPLE__) || defined(__linux__)
-extern "C" [[noreturn]] void repl_panic(const char* source, std::int32_t line, std::int32_t column, const char* message) {
-    throw NativeReplPanic{source, {{line, column}, "E_RUNTIME", message}};
-}
-
 extern "C" native::Text* repl_text_literal(const char* bytes, std::int64_t size) {
     return native::make_text(std::string(bytes, size));
 }
@@ -263,7 +263,8 @@ NativeTestOutput run_native_test(const Module& module, const std::string& source
 }
 
 NativeReplLibrary::NativeReplLibrary(const Module& module, void* context, Dispatch dispatch, Write write,
-                                     Read read, bool sanitize_native, bool cell) {
+                                     Read read, Panic panic, CheckCall check_call, NewObject new_object,
+                                     DropObject drop_object, bool sanitize_native, bool cell) {
 #if defined(__APPLE__) || defined(__linux__)
 #if defined(__clang__)
     constexpr bool host_has_asan = __has_feature(address_sanitizer);
@@ -311,7 +312,7 @@ __attribute__((destructor)) static void unregister_globals() {
         if (const char* reason = dlerror()) message += ": " + std::string(reason);
         throw std::runtime_error(message);
     }
-    using SetPanic = void (*)(decltype(&repl_panic));
+    using SetPanic = void (*)(Panic);
     const auto set_panic = reinterpret_cast<SetPanic>(dlsym(candidate.get(), "salus_repl_set_panic"));
     if (!set_panic) throw std::runtime_error("native REPL module is missing its panic entry point");
     using SetDispatch = void (*)(void*, Dispatch);
@@ -321,32 +322,40 @@ __attribute__((destructor)) static void unregister_globals() {
     const auto set_output = reinterpret_cast<SetOutput>(dlsym(candidate.get(), "salus_repl_set_output"));
     if (!set_output) throw std::runtime_error("native REPL module is missing its output entry point");
     using Hypot3 = double (*)(double, double, double);
-    using DropObject = void (*)(native::Object*, std::int32_t);
     using SetRuntime = void (*)(decltype(&repl_text_literal), decltype(&salus_text_retain), decltype(&salus_text_release),
                                 decltype(&salus_format_new), decltype(&salus_format_append), decltype(&repl_text_equal), Read,
                                 decltype(&salus_text_field), decltype(&salus_text_field_count),
                                 decltype(&salus_text_byte_len), decltype(&salus_text_contains_only), Hypot3,
                                 decltype(&salus_array_new), decltype(&salus_array_at),
                                 decltype(&salus_array_retain), decltype(&salus_array_release),
-                                decltype(&salus_owned_new), decltype(&salus_owned_cell),
-                                decltype(&salus_owned_tag), DropObject);
+                                NewObject, decltype(&salus_owned_cell), decltype(&salus_owned_tag),
+                                DropObject, CheckCall);
     const auto set_runtime = reinterpret_cast<SetRuntime>(dlsym(candidate.get(), "salus_repl_set_runtime"));
     if (!set_runtime) throw std::runtime_error("native REPL module is missing its runtime entry point");
     const Index count = cell ? 1 : module.functions.size();
+    calls_.resize(count);
+    destructors_.resize(count);
     for (Index i = 0; i < count; ++i) {
+        if (module.functions[i].name.starts_with('~')) {
+            const auto name = "salus_repl_destroy_" + std::to_string(i);
+            const auto destroy = reinterpret_cast<Destroy>(dlsym(candidate.get(), name.c_str()));
+            if (!destroy) throw std::runtime_error("native REPL module is missing a destructor entry point");
+            destructors_[i] = destroy;
+            continue;
+        }
         const auto name = "salus_repl_call_" + std::to_string(i);
         const auto call = reinterpret_cast<Call>(dlsym(candidate.get(), name.c_str()));
         if (!call) throw std::runtime_error("native REPL module is missing a call entry point");
-        calls_.push_back(call);
+        calls_[i] = call;
     }
-    set_panic(repl_panic);
+    set_panic(panic);
     set_dispatch(context, dispatch);
     set_output(write);
     set_runtime(repl_text_literal, salus_text_retain, salus_text_release, salus_format_new, salus_format_append,
                 repl_text_equal, read, salus_text_field, salus_text_field_count, salus_text_byte_len,
                 salus_text_contains_only, salus_hypot3, salus_array_new, salus_array_at,
-                salus_array_retain, salus_array_release, salus_owned_new, salus_owned_cell, salus_owned_tag,
-                native::drop_repl_object);
+                salus_array_retain, salus_array_release, new_object, salus_owned_cell, salus_owned_tag,
+                drop_object, check_call);
     handle_ = candidate.release();
 #else
     (void)module;
@@ -354,6 +363,10 @@ __attribute__((destructor)) static void unregister_globals() {
     (void)dispatch;
     (void)write;
     (void)read;
+    (void)panic;
+    (void)check_call;
+    (void)new_object;
+    (void)drop_object;
     (void)sanitize_native;
     (void)cell;
     throw std::runtime_error("native REPL is supported on macOS and Linux");
@@ -366,6 +379,10 @@ NativeReplLibrary::~NativeReplLibrary() {
 
 void NativeReplLibrary::call(Index function, std::int32_t depth, const NativeReplValue* args, NativeReplValue* result) const {
     calls_.at(function)(depth, args, result);
+}
+
+void NativeReplLibrary::destroy(Index function, std::int32_t depth, native::Object* self) const {
+    destructors_.at(function)(depth, self);
 }
 
 } // namespace salus::mir

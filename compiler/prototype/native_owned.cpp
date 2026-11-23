@@ -61,12 +61,12 @@ void salus_owned_drop(Object* ptr, std::int32_t depth) {
             salus::coop::detail::SyncRegion synchronous;
             object->destructor(depth, object.get());
         }
-        object->drop_children(remaining, salus_owned_drop, depth);
+        object->drop_children(remaining, [depth](Object* child) { salus_owned_drop(child, depth); });
     } catch (const Panic&) {
         // 커서는 이미 실패한 자식을 지나갔다. 첫 패닉이 전파되는 동안
         // 나머지 필드는 여전히 이 객체에 속한다.
         Depth unwind(child_unwind_depth);
-        object->drop_children(remaining, salus_owned_drop, depth);
+        object->drop_children(remaining, [depth](Object* child) { salus_owned_drop(child, depth); });
         throw;
     }
 }

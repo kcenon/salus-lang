@@ -20,18 +20,6 @@
 #include <sstream>
 #include <utility>
 
-namespace salus::native {
-
-void drop_repl_object(Object* ptr, std::int32_t depth) noexcept {
-    if (!ptr) return;
-    std::unique_ptr<Object> object(ptr);
-    if (object->destructor || object->hit) std::terminate();
-    std::size_t remaining = object->members.size();
-    object->drop_children(remaining, drop_repl_object, depth);
-}
-
-} // namespace salus::native
-
 namespace salus {
 namespace {
 
@@ -200,10 +188,17 @@ void add_pure_functions(PureFunctions& names, const detail::FunctionSet& functio
     for (const auto* fn : functions) names.emplace(fn->pos.file, fn->name);
 }
 
+void discard_native_object(native::Object* ptr) noexcept {
+    if (!ptr) return;
+    std::unique_ptr<native::Object> object(ptr);
+    auto remaining = object->members.size();
+    object->drop_children(remaining, discard_native_object);
+}
+
 void release_native_value(mir::NativeReplValue& value) {
     salus_text_release(value.text);
     salus_array_release(value.array);
-    native::drop_repl_object(value.object, 0);
+    discard_native_object(value.object);
     value = {};
 }
 
@@ -263,14 +258,90 @@ struct NativePredicateEffect {};
 struct NativeModuleReadError : std::runtime_error { using std::runtime_error::runtime_error; };
 using NativeDispatch = std::function<void(std::uint32_t, std::string_view, std::int32_t, bool,
                                           const mir::NativeReplValue*, std::uint64_t, mir::NativeReplValue*)>;
+void add_predicate_destructors(PureFunctions& result, const detail::Effects& effects) {
+    for (const auto* fn : detail::reaching_callers(effects.callees, effects.predicate_targets))
+        if (fn->name.starts_with('~')) result.emplace(fn->pos.file, fn->name);
+}
+
 struct NativeCallbacks {
     std::istream& input;
     std::ostream& output;
     std::ostream& diagnostics;
     NativeDispatch dispatch;
+    std::function<void(const native::DestructorIdentity&, native::Object*, std::int32_t)> destroy{};
+    std::exception_ptr cleanup_failure{};
+    PureFunctions required_destructors{};
+    unsigned cleanup_depth = 0;
+    bool submitting = false;
+    bool panic_seen = false;
+    bool double_panic = false;
+    bool skip_destructors = false;
     ActiveNativeCell* active = nullptr;
     ActiveNativePredicate* predicate = nullptr;
 };
+
+extern "C" [[noreturn]] void native_repl_panic(void* context, const char* source, std::int32_t line,
+                                                std::int32_t column, const char* message) {
+    auto& callbacks = *static_cast<NativeCallbacks*>(context);
+    mir::NativeReplPanic panic{source, {{line, column}, "E_RUNTIME", message}};
+    if (std::exchange(callbacks.panic_seen, true) && !callbacks.double_panic) {
+        // 호출자가 두 번째 패닉을 잡기 전에 실패한 소멸자 내부의 예외 정리 코드가 먼저 실행된다.
+        callbacks.double_panic = callbacks.skip_destructors = true;
+        callbacks.cleanup_failure = std::make_exception_ptr(panic);
+    }
+    throw panic;
+}
+
+extern "C" void native_repl_check_call(void* context, std::int32_t depth, const char* name, const char* source,
+                                       std::int32_t line, std::int32_t column) {
+    const auto& callbacks = *static_cast<NativeCallbacks*>(context);
+    const int limit = call_limit + (callbacks.cleanup_depth ? cleanup_call_reserve : 0);
+    if (depth >= limit) {
+        const auto message = "recursion limit of " + std::to_string(limit) + " nested calls exceeded in `" + name + "`";
+        native_repl_panic(context, source, line, column, message.c_str());
+    }
+}
+
+extern "C" native::Object* native_repl_new_object(std::int32_t count, std::uint32_t file, const char* name,
+                                                   std::int32_t line, std::int32_t column) {
+    std::unique_ptr<native::Object> object(salus_owned_new(count, nullptr, nullptr, line, column));
+    if (name) object->repl_destructor = std::make_unique<native::DestructorIdentity>(file, name);
+    return object.release();
+}
+
+extern "C" void native_repl_drop_object(void* context, native::Object* ptr, std::int32_t depth,
+                                         std::int32_t unwinding) {
+    if (!ptr) return;
+    auto& callbacks = *static_cast<NativeCallbacks*>(context);
+    std::unique_ptr<native::Object> object(ptr);
+    auto remaining = object->members.size();
+    const auto drop_children = [&](std::int32_t mode) {
+        object->drop_children(remaining, [&](native::Object* child) {
+            native_repl_drop_object(context, child, depth, mode);
+        });
+    };
+    try {
+        if (object->repl_destructor && !callbacks.skip_destructors) {
+            struct CleanupDepth {
+                unsigned& value;
+                explicit CleanupDepth(unsigned& count) : value(count) { ++value; }
+                ~CleanupDepth() { --value; }
+            } cleanup(callbacks.cleanup_depth);
+            callbacks.destroy(*object->repl_destructor, object.get(), depth);
+        }
+        drop_children(unwinding);
+    } catch (const mir::NativeReplPanic&) {
+        // LLVM landing pads must resume the original exception. Save cleanup failures for the host.
+        if (unwinding && !callbacks.double_panic) callbacks.cleanup_failure = std::current_exception();
+        drop_children(1);
+        if (!unwinding) throw;
+    } catch (...) {
+        callbacks.skip_destructors = true;
+        if (unwinding && !callbacks.cleanup_failure) callbacks.cleanup_failure = std::current_exception();
+        drop_children(1);
+        if (!unwinding) throw;
+    }
+}
 
 struct NativeSession {
     std::vector<modules::File> files;
@@ -279,6 +350,7 @@ struct NativeSession {
     std::vector<Program> interfaces;
     mir::Module module;
     mir::NativeReplLibrary library;
+    PureFunctions predicate_destructors;
     std::map<std::pair<std::uint32_t, std::string_view>, mir::Index> functions;
 
     NativeSession(std::vector<modules::File> sources, Program declarations, std::vector<Program> parts,
@@ -286,7 +358,9 @@ struct NativeSession {
                   mir::NativeReplLibrary::Write write, mir::NativeReplLibrary::Read read, bool sanitize_native)
         : files(std::move(sources)), program(std::move(declarations)), effects(std::move(checked_effects)),
           interfaces(std::move(parts)),
-          module(std::move(code)), library(module, context, dispatch, write, read, sanitize_native) {
+          module(std::move(code)), library(module, context, dispatch, write, read, native_repl_panic, native_repl_check_call,
+                                           native_repl_new_object, native_repl_drop_object, sanitize_native) {
+        add_predicate_destructors(predicate_destructors, effects);
         for (mir::Index i = 0; i < module.functions.size(); ++i) {
             const auto& function = module.functions[i];
             functions.emplace(std::pair{function.pos.file, std::string_view(function.name)}, i);
@@ -317,6 +391,7 @@ struct NativeSession {
             if (declared != declarations_here.end() && !declared->exported)
                 throw Diagnostic{pos, "E_MODULE_PRIVATE", "native function is private to its defining module"};
         }
+        if (origin.second.starts_with('~')) throw Diagnostic{pos, "E_NAME", "unknown native function"};
         const auto found = functions.find({origin.first, origin.second});
         if (found == functions.end()) throw Diagnostic{pos, "E_NAME", "unknown native function"};
         return found->second;
@@ -398,7 +473,9 @@ struct NativeSession {
                 staged_names = prompt.names;
                 if (declaration) staged_names.push_back(root.name);
                 returned.values.resize(staged_names.size() + 1);
-                const mir::NativeReplLibrary compiled(code, &callbacks, dispatch, write, read, sanitize_native, true);
+                const mir::NativeReplLibrary compiled(code, &callbacks, dispatch, write, read,
+                    native_repl_panic, native_repl_check_call, native_repl_new_object, native_repl_drop_object,
+                    sanitize_native, true);
                 ActiveNativeCell active{cell, prompt.bindings, {}};
                 add_pure_functions(active.required_pure, required_pure);
                 callbacks.active = &active;
@@ -408,7 +485,8 @@ struct NativeSession {
                 compiled.call(0, 0, prompt.frame.values.data() + 1, returned.values.data());
             }
         }
-        const auto& result = returned.values.front();
+        auto& result = returned.values.front();
+        native_repl_drop_object(&callbacks, std::exchange(result.object, nullptr), 0, 0);
         const auto& result_detail = analysis.signatures.at(&cell).result;
         if (type_only) output << (result_type == mir::Type::Unit ? "unit" : detail::type_spelling(result_detail)) << '\n';
         else if (declaration) output << root.name << " : " << detail::type_spelling(staged.types.locals.at(root.name)) << '\n';
@@ -515,8 +593,6 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
                 throw std::runtime_error(changed_graph);
             if (std::ranges::equal(files, previous->files, {}, &modules::File::text, &modules::File::text)) return {};
         }
-        if (std::ranges::any_of(declarations.structures, [](const auto& type) { return type.destructor.has_value(); }))
-            throw std::runtime_error("native REPL does not support user-defined destructors");
         auto interfaces = mir::split_reload_interfaces(files);
         if (previous) {
             for (std::size_t i = 0; i < interfaces.size(); ++i) {
@@ -527,6 +603,8 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
         }
         detail::Effects effects;
         const auto analysis = detail::analyze(declarations, false, nullptr, &effects);
+        if (callbacks.submitting && changes_required_effects(effects, callbacks.required_destructors))
+            throw std::runtime_error("reload would change destructor effects required by native predicates");
         PureFunctions required_pure;
         if (const auto* active = callbacks.active) {
             required_pure = active->required_pure;
@@ -546,13 +624,17 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
         for (auto* predicate = callbacks.predicate; predicate; predicate = predicate->outer)
             if (changes_required_effects(effects, predicate->required_pure))
                 throw std::runtime_error("reload would change effects required by an active native predicate");
-        auto code = mir::lower(declarations, analysis);
+        // Active frames can still drop values whose last constructor was removed.
+        auto code = mir::lower(declarations, analysis, false, true);
         if (files.size() > 1 || project_file)
             for (const auto& file : files) code.sources.push_back(file.path);
         auto candidate = std::make_shared<NativeSession>(
             std::move(files), std::move(declarations), std::move(interfaces), std::move(effects), std::move(code),
             &callbacks, dispatch_native_call, write_native_output, read_native_input, sanitize_native);
         if (callbacks.active) callbacks.active->required_pure = std::move(required_pure);
+        if (callbacks.submitting)
+            callbacks.required_destructors.insert(candidate->predicate_destructors.begin(),
+                                                  candidate->predicate_destructors.end());
         return candidate;
     };
     auto report_load = [&](const std::exception& error) { diagnostics << "salus repl: " << error.what() << '\n'; };
@@ -604,6 +686,11 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
             report_native_detail(diagnostics, {d.pos, d.code, "name is private to its defining module"}, "cell");
         else report(diagnostics, d, "cell");
     };
+    callbacks.destroy = [&](const native::DestructorIdentity& destructor, native::Object* self, std::int32_t depth) {
+        const auto generation = session;
+        const auto index = generation->functions.at({destructor.file, destructor.name});
+        generation->library.destroy(index, depth, self);
+    };
     callbacks.dispatch = [&](std::uint32_t file, std::string_view name, std::int32_t depth, bool predicate,
                              const mir::NativeReplValue* args, std::uint64_t arity, mir::NativeReplValue* result) {
         std::optional<ActiveNativePredicate> restricted;
@@ -616,7 +703,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
         if (restricted && changes_required_effects(session->effects, restricted->required_pure))
             throw NativePredicateEffect{};
         // Depth zero is the dispatch marker for the outer prompt call. The real function still starts at one.
-        if (depth != 0 && breakpoint && breakpoint->first == file && breakpoint->second == name) {
+        if (!callbacks.cleanup_depth && depth != 0 && breakpoint && breakpoint->first == file && breakpoint->second == name) {
             if (!output.flush()) throw NativeCallInterrupted{true};
             diagnostics << "Paused before native call: " << session->program.modules.at(file).name << "::" << name
                         << " (depth " << depth << ").\n" << std::flush;
@@ -697,17 +784,39 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
                 diagnostics << "invalid command or arguments; type :help for commands\n";
                 continue;
             }
+            callbacks.cleanup_failure = {};
+            callbacks.panic_seen = callbacks.double_panic = callbacks.skip_destructors = false;
+            callbacks.required_destructors = session->predicate_destructors;
+            std::exception_ptr failure;
+            bool quit = false;
+            callbacks.submitting = true;
             try {
                 const auto generation = session;
                 const auto cell = multiline ? std::string_view(line) : type_only ? arg : text;
                 generation->submit(cell, type_only, output, callbacks, prompt,
                                    dispatch_native_call, write_native_output, read_native_input, sanitize_native);
+            } catch (const NativeCallInterrupted& interrupted) {
+                quit = interrupted.quit;
+                failure = std::current_exception();
+            } catch (...) {
+                failure = std::current_exception();
             }
-            catch (const mir::NativeReplPanic& panic) {
+            callbacks.submitting = false;
+            if (callbacks.cleanup_failure) failure = std::exchange(callbacks.cleanup_failure, {});
+            callbacks.required_destructors.clear();
+            try {
+                if (failure) std::rethrow_exception(failure);
+            } catch (const mir::NativeReplPanic& panic) {
                 output.flush();
+                if (callbacks.double_panic) {
+                    auto diagnostic = panic.diagnostic;
+                    diagnostic.message = "double panic while unwinding: " + diagnostic.message;
+                    report_native_detail(diagnostics, diagnostic, panic.source);
+                    return 1;
+                }
                 report_native_detail(diagnostics, panic.diagnostic, panic.source);
-            }
-            catch (const Diagnostic& d) { report_cell(d); }
+                if (quit) return 1;
+            } catch (const Diagnostic& d) { report_cell(d); }
             catch (const NativePredicateEffect&) {
                 diagnostics << "salus repl: a suspended native predicate would call a function with effects\n";
             }
@@ -716,6 +825,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
                 if (interrupted.quit) break;
                 diagnostics << "Native call cancelled.\n";
             }
+            if (quit) break;
             output.flush();
         }
     }

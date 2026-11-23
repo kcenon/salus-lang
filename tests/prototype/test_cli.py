@@ -4389,7 +4389,7 @@ export fn combine(item: Packet, n: i32) -> i32 { n }
             worker.write_text(first.replace("notes: [str; 2]; }",
                                             'notes: [str; 2]; ~Packet() { log::info("unexpected cleanup"); } }'))
             refused = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
-            self.assertIn(b"does not support user-defined destructors", refused)
+            self.assertIn(b"module interface changed", refused)
             worker.write_text(first.replace('f"A:{item.label}"', r'f"B:{item.label}\0"'))
             self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
             self.native_pause(child, ":continue\n", "worker::step", 2)
@@ -4411,10 +4411,174 @@ export fn combine(item: Packet, n: i32) -> i32 { n }
         self.assertEqual((child.returncode, out, err), (0, b"", b""))
 
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_destructor_examples_and_terminal_double_panic(self):
+        guards = ROOT / "examples/guards.sal"
+        commands = (b':type Guard { label: "PRIVATE-QUERY" }\n'
+                    b'main()\nGuard { label: "PRIVATE-TRANSIENT" }\n')
+        run = subprocess.run(self.repl_command("--engine", "native", guards), input=commands,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
+        self.assertEqual((run.returncode, run.stdout),
+                         (0, b"Guard\nfirst\naudit:<masked>\naudit:<masked>\ndone\naudit:<masked>\n<Guard>\n"))
+
+        panic = ROOT / "examples/cleanup_panic.sal"
+        fixture = self.source.with_suffix(".input")
+        fixture.write_bytes(b"one\ntwo\n")
+        run = subprocess.run(self.repl_command("--engine", "native", "--input", fixture, panic),
+                             input=b"main()\n", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
+        self.assertEqual((run.returncode, run.stdout),
+                         (0, b"night patients 2\n" + b"audit:<masked>\n" * 4))
+        run = self.repl("main()\n:help\n", "--engine", "native", panic)
+        self.assertEqual((run.returncode, run.stdout, run.stderr),
+                         (1, "night patients 0\n", "audit:<masked>\n"
+                          "module:25:30: [E_RUNTIME] double panic while unwinding: i32 division by zero\n"))
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_double_panic_skips_locals_of_failing_destructor(self):
+        self.write("""module demo;
+struct Marker {
+    label: i32;
+    ~Marker() { io::println(self.label); }
+}
+struct Local {
+    label: i32;
+    fails: bool;
+    ~Local() {
+        let late = Marker { label: 444 };
+        io::println(self.label);
+        if self.fails { assert(false); }
+    }
+}
+struct Guard {
+    divisor: i32;
+    fails_cleanup: bool;
+    ~Guard() {
+        let local = Local { label: 123, fails: self.fails_cleanup };
+        io::println(321);
+        let quotient = 1 / self.divisor;
+    }
+}
+fn gate() {}
+fn run(fails: bool, fails_cleanup: bool) {
+    let older = Marker { label: 555 };
+    let guard = Guard { divisor: 0, fails_cleanup };
+    gate();
+    if fails { assert(false); }
+}
+""")
+        first = self.repl("run(false, false)\n9\n", "--engine", "native", self.source)
+        self.assertEqual((first.returncode, first.stdout, first.stderr),
+                         (0, "321\n123\n444\n555\n9\n", "module:21:26: [E_RUNTIME] i32 division by zero\n"))
+        second = self.repl("run(true, false)\n9\n", "--engine", "native", self.source)
+        self.assertEqual((second.returncode, second.stdout, second.stderr),
+                         (1, "321\n", "module:21:26: [E_RUNTIME] double panic while unwinding: i32 division by zero\n"))
+        cancelled = self.repl(":break gate\nrun(false, true)\n:cancel\n9\n", "--engine", "native", self.source)
+        self.assertEqual((cancelled.returncode, cancelled.stdout, cancelled.stderr),
+                         (1, "321\n123\n", "Native breakpoint set: demo::gate.\n"
+                          "Paused before native call: demo::gate (depth 2).\n"
+                          "module:12:25: [E_RUNTIME] double panic while unwinding: assertion failed\n"))
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_destructors_use_latest_same_module_identity_without_pausing(self):
+        self.write("""module demo;
+import left;
+import right;
+fn run() {
+    let old = left::make(1);
+    left::gate();
+    let retired = right::make(2);
+    left::gate();
+    io::println(10);
+}
+""")
+        first = """module NAME;
+export struct Token { id: i32; ~Token() { io::println(tag(self.id)); AFTER } }
+export fn make(id: i32) -> Token { Token { id } }
+fn tag(id: i32) -> i32 { BASE + id }
+export fn gate() {}
+"""
+        left = self.source.with_name("left.sal")
+        right = self.source.with_name("right.sal")
+        left.write_text(first.replace("NAME", "left").replace("AFTER", "gate();").replace("BASE", "100"))
+        right.write_text(first.replace("NAME", "right").replace("AFTER", "").replace("BASE", "200"))
+        with self.live_native_repl(self.source) as (child, _, _, _):
+            self.native_pause(child, ":break left::gate\nrun()\n", "left::gate", 2)
+            right.write_text(right.read_text().replace("200", "400"))
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+            self.native_pause(child, ":continue\n", "left::gate", 2)
+            left.write_text(left.read_text().replace("100", "500").replace("io::println(tag(self.id))",
+                                                                            "io::println(tag(self.id) + 1)"))
+            right.write_text(right.read_text().replace("400", "600").replace("io::println(tag(self.id))",
+                                                                              "io::println(tag(self.id) + 2)"))
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+            child.stdin.write(b":continue\n:quit\n")
+            child.stdin.flush()
+            out, err = child.communicate(timeout=15)
+        self.assertEqual((child.returncode, out, err), (0, b"10\n604\n502\n", b""))
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_destructors_keep_old_predicate_obligations_through_reload(self):
+        first = """module demo;
+struct Token { id: i32; ~Token() { cleanup(self.id); } }
+fn cleanup(n: i32) {}
+fn gate() -> bool { true }
+fn test() -> i32 { assert({ let token = Token { id: 12 }; gate() }); 70 }
+"""
+        self.write(first)
+        with self.live_native_repl(self.source) as (child, console, _, _):
+            self.native_pause(child, ":break gate\ntest()\n", "demo::gate", 2)
+            second = first.replace("assert({ let token = Token { id: 12 }; gate() }); 70", "72")
+            self.write(second)
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+            third = second.replace("fn cleanup(n: i32) {}", "fn cleanup(n: i32) { io::println(n); }")
+            self.write(third)
+            refused = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
+            self.assertIn(b"destructor effects required by native predicates", refused)
+            console(":continue\n", "70")
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+            console("test()\n", "72")
+            out, err = child.communicate(timeout=12)
+        self.assertEqual((child.returncode, out, err), (0, b"", b""))
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_destructor_panic_during_cancellation_is_primary(self):
+        self.write("""module demo;
+struct Guard {
+    label: i32;
+    fails: bool;
+    ~Guard() { io::println(self.label); if self.fails { assert(false); } }
+}
+fn gate() {}
+fn run(fails: bool) {
+    let older = Guard { label: 11, fails: false };
+    let newer = Guard { label: 22, fails };
+    gate();
+}
+""")
+        with self.live_native_repl(self.source) as (child, console, _, _):
+            console("var value: i32 = 3;\n", "value : i32")
+            self.native_pause(child, ":break gate\n{ value = 8; run(true); }\n", "demo::gate", 2)
+            failure = self.native_repl_diagnostic(child, ":cancel\n", b"assertion failed")
+            self.assertIn(b"module:5:", failure)
+            self.assertNotIn(b"double panic", failure)
+            self.assertEqual(child.stdout.read(6), b"22\n11\n")
+            console("value\n", "3")
+            failure = self.native_repl_diagnostic(child, "Guard { label: 33, fails: true }\n", b"assertion failed")
+            self.assertNotIn(b"double panic", failure)
+            self.assertEqual(child.stdout.read(3), b"33\n")
+            console("value\n", "3")
+            self.native_pause(child, "run(false)\n", "demo::gate", 2)
+            end, err = child.communicate(timeout=12)
+        self.assertEqual((child.returncode, end, err), (0, b"22\n11\n", b""))
+        for close in ("", ":quit\n"):
+            run = self.repl(":break gate\nrun(true)\n" + close, "--engine", "native", self.source)
+            self.assertEqual((run.returncode, run.stdout), (1, "22\n11\n"), run.stderr)
+            self.assertEqual(run.stderr.count("[E_RUNTIME]"), 1, run.stderr)
+            self.assertIn("module:5:", run.stderr)
+            self.assertNotIn("double panic", run.stderr)
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
     def test_repl_native_rejects_unsupported_module_interfaces_and_options(self):
         for source, message in (
-            ("module sample; struct Data { value: i32; ~Data() {} } fn f() -> i32 { 1 }",
-             "does not support user-defined destructors"),
             ("module sample; async fn f() -> i32 { 1 }", "requires synchronous modules"),
         ):
             self.write(source)

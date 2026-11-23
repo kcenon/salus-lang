@@ -244,7 +244,8 @@ struct Module {
 // 공통 전체 프로그램 검사기를 먼저 실행한다. 디버그 로워링은 모든 문장과 계약 앞에
 // Site를 추가하고, 그것들이 관찰할 수 있는 바인딩도 함께 추가한다.
 Module lower(const salus::Program& program, bool debug = false);
-Module lower(const salus::Program& program, const detail::Analysis& analysis, bool debug = false);
+Module lower(const salus::Program& program, const detail::Analysis& analysis, bool debug = false,
+             bool retain_destructors = false);
 Module lower_repl_cell(const salus::Function& cell, const detail::Analysis& analysis);
 std::optional<int> run(const Module& module, std::ostream& out, std::ostream& audit,
          std::ostream* hits, const RunOptions& options, Debugger* debugger = nullptr);
@@ -394,7 +395,7 @@ struct NativeReplPanic {
 enum class NativeReplOutput : std::int32_t { I32, Bool, Text, F64, Point, Audit };
 
 // Matches LLVM %salus.repl.value = type { i32, ptr, double, [3 x double], ptr, ptr, ptr }.
-// Frames/directions are checked statically. Text and array arguments borrow, results transfer ownership.
+// Frames/directions are checked statically. Copyable text and arrays borrow on entry. Move-only objects and arrays transfer at callee entry.
 struct NativeReplValue {
     std::int32_t scalar = 0;
     native::Text* text = nullptr;
@@ -415,16 +416,24 @@ public:
                               const NativeReplValue*, std::uint64_t, NativeReplValue*);
     using Write = void (*)(void*, std::int32_t, std::int32_t, const char*, std::uint64_t, double, double, double);
     using Read = native::Text* (*)(void*);
+    using Panic = void (*)(void*, const char*, std::int32_t, std::int32_t, const char*);
+    using CheckCall = void (*)(void*, std::int32_t, const char*, const char*, std::int32_t, std::int32_t);
+    using NewObject = native::Object* (*)(std::int32_t, std::uint32_t, const char*, std::int32_t, std::int32_t);
+    using DropObject = void (*)(void*, native::Object*, std::int32_t, std::int32_t);
     NativeReplLibrary(const Module& module, void* context, Dispatch dispatch, Write write, Read read,
+                      Panic panic, CheckCall check_call, NewObject new_object, DropObject drop_object,
                       bool sanitize_native, bool cell = false);
     ~NativeReplLibrary();
     NativeReplLibrary(const NativeReplLibrary&) = delete;
     NativeReplLibrary& operator=(const NativeReplLibrary&) = delete;
     void call(Index function, std::int32_t depth, const NativeReplValue* args, NativeReplValue* result) const;
+    void destroy(Index function, std::int32_t depth, native::Object* self) const;
 
 private:
     using Call = void (*)(std::int32_t, const NativeReplValue*, NativeReplValue*);
+    using Destroy = void (*)(std::int32_t, native::Object*);
     std::vector<Call> calls_;
+    std::vector<Destroy> destructors_;
     void* handle_ = nullptr;
 };
 void build_native(const Module& module, const std::string& source, const std::string& output,

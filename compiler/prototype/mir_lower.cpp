@@ -1054,7 +1054,7 @@ Module lower(const salus::Program& program, bool debug) {
 }
 
 // 호출 명령과 소멸자에서 쓸 함수 인덱스를 먼저 정한다. 개별 본문을 변환할 때 아직 변환되지 않은 함수도 가리킬 수 있다.
-Module lower(const salus::Program& program, const detail::Analysis& analysis, bool debug) {
+Module lower(const salus::Program& program, const detail::Analysis& analysis, bool debug, bool retain_destructors) {
     Module module;
     FunctionIds ids;
     std::vector<const salus::Function*> declarations;
@@ -1063,7 +1063,7 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
         declarations.push_back(&f);
     }
     // 살아 있는 객체는 편집된 소스에서 그 타입의 마지막 생성보다 오래 남을 수 있다.
-    if (debug) {
+    if (debug || retain_destructors) {
         for (const auto& structure : program.structures) {
             if (!structure.destructor) continue;
             ids.emplace(&*structure.destructor, declarations.size());
@@ -1109,7 +1109,8 @@ Module lower_repl_cell(const salus::Function& cell, const detail::Analysis& anal
         declarations.push_back(fn);
     }
     Types types(module, ids, declarations);
-    for (const auto* decl : declarations) {
+    for (Index index = 0; index < declarations.size(); ++index) {
+        const auto* decl = declarations[index]; // Lowering a nominal type can append its destructor.
         const auto& signature = analysis.signatures.at(decl);
         Function fn{decl->name, decl->pos, types.lower(signature.result, decl->result.pos),
                     signature.params.size(), {}, {}, {}, none, {}, {}};

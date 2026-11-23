@@ -555,6 +555,7 @@ public:
         if (mode != ModuleCheck::Editor && (!diagnostics || diagnostics->empty())) check_effects();
         if (effects) {
             *effects = module_effects();
+            effects->predicate_targets = restricted_targets();
             for (const auto& [callee, sources] : callers_)
                 for (const auto* caller : sources) effects->callees[caller].push_back(callee);
         }
@@ -1004,24 +1005,24 @@ private:
     // 보조 함수, 암묵적 소멸자의 간접 효과도 찾는다.
     Effects module_effects() const {
         return {reaching_callers(callers_, writes_output_), reaching_callers(callers_, reads_input_),
-                reaching_callers(callers_, task_effects_), reaching_callers(callers_, live_io_effects_), {}};
+                reaching_callers(callers_, task_effects_), reaching_callers(callers_, live_io_effects_), {}, {}};
     }
 
     void check_effects(const Effects* loaded_effects = nullptr) {
         if (restricted_calls_.empty()) return;
         const auto checked = loaded_effects ? Effects{} : module_effects();
-        const auto& [output, input, tasks, live_io, callees] = loaded_effects ? *loaded_effects : checked;
+        const auto& effects = loaded_effects ? *loaded_effects : checked;
         for (const auto& [pos, callee, context] : restricted_calls_) {
             const std::string who = std::string(context) + " calls `" + callee->name + "`, which can ";
-            if (live_io.contains(callee)) fail(pos, "E_TYPE", who + "perform binary I/O");
+            if (effects.live_io.contains(callee)) fail(pos, "E_TYPE", who + "perform binary I/O");
             if (std::string_view(context) == "REPL call") continue;
-            if (output.contains(callee)) {
+            if (effects.output.contains(callee)) {
                 fail(pos, "E_TYPE", who + "write output");
             }
-            if (input.contains(callee)) {
+            if (effects.input.contains(callee)) {
                 fail(pos, "E_TYPE", who + "read input");
             }
-            if (tasks.contains(callee)) {
+            if (effects.tasks.contains(callee)) {
                 fail(pos, "E_TYPE", who + "run tasks, create channels, access atomics or read the clock");
             }
         }
