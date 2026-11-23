@@ -14,7 +14,7 @@ void build_native(const Module&, const std::string&, const std::string&, const s
 NativeTestOutput run_native_test(const Module&, const std::string&, const std::string&, const std::string&, const RunOptions&) {
     throw std::runtime_error("native tests require the POSIX Salus linker driver");
 }
-NativeReplLibrary::NativeReplLibrary(const Module&, void*, Dispatch) {
+NativeReplLibrary::NativeReplLibrary(const Module&, void*, Dispatch, Write) {
     throw std::runtime_error("native REPL is supported on macOS and Linux");
 }
 NativeReplLibrary::~NativeReplLibrary() = default;
@@ -237,7 +237,7 @@ NativeTestOutput run_native_test(const Module& module, const std::string& source
     return {status, read_all(out.fd), read_all(err.fd)};
 }
 
-NativeReplLibrary::NativeReplLibrary(const Module& module, void* context, Dispatch dispatch) {
+NativeReplLibrary::NativeReplLibrary(const Module& module, void* context, Dispatch dispatch, Write write) {
 #if defined(__APPLE__) || defined(__linux__)
     BuildDirectory tmp(fs::temp_directory_path());
     const auto ll = tmp.path / "module.ll", library = tmp.path / "module.so";
@@ -262,6 +262,9 @@ NativeReplLibrary::NativeReplLibrary(const Module& module, void* context, Dispat
     using SetDispatch = void (*)(void*, Dispatch);
     const auto set_dispatch = reinterpret_cast<SetDispatch>(dlsym(candidate.get(), "salus_repl_set_dispatch"));
     if (!set_dispatch) throw std::runtime_error("native REPL module is missing its dispatch entry point");
+    using SetOutput = void (*)(Write);
+    const auto set_output = reinterpret_cast<SetOutput>(dlsym(candidate.get(), "salus_repl_set_output"));
+    if (!set_output) throw std::runtime_error("native REPL module is missing its output entry point");
     for (Index i = 0; i < module.functions.size(); ++i) {
         const auto name = "salus_repl_call_" + std::to_string(i);
         const auto call = reinterpret_cast<Call>(dlsym(candidate.get(), name.c_str()));
@@ -270,11 +273,13 @@ NativeReplLibrary::NativeReplLibrary(const Module& module, void* context, Dispat
     }
     set_panic(repl_panic);
     set_dispatch(context, dispatch);
+    set_output(write);
     handle_ = candidate.release();
 #else
     (void)module;
     (void)context;
     (void)dispatch;
+    (void)write;
     throw std::runtime_error("native REPL is supported on macOS and Linux");
 #endif
 }

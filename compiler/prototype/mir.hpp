@@ -114,6 +114,7 @@ struct Instruction {
     // Format 전용이며 args와 나란하다: 수량 피연산자의 표준 unit_text,
     // 또는 그 밖의 모든 피연산자에 대해서는 빈 문자열이다.
     std::vector<std::string> format_units;
+    enum class PrintKind { Log, Println, PrintlnLiteral } print = PrintKind::Log;
 };
 
 // 디버그 하향 변환 전용: 이름 있는 소스 바인딩이다. 각각은 같은 지점에서 보이는
@@ -381,11 +382,14 @@ struct NativeReplPanic {
     Diagnostic diagnostic;
 };
 
+enum class NativeReplOutput : std::int32_t { I32, Bool, Text };
+
 // One development-only native generation. Calls use separate lib-private code and a uniform scalar ABI.
 class NativeReplLibrary {
 public:
     using Dispatch = std::int32_t (*)(void*, std::uint32_t, const char*, std::int32_t, const std::int32_t*, std::uint64_t);
-    NativeReplLibrary(const Module& module, void* context, Dispatch dispatch);
+    using Write = void (*)(void*, std::int32_t, std::int32_t, const char*, std::uint64_t);
+    NativeReplLibrary(const Module& module, void* context, Dispatch dispatch, Write write);
     ~NativeReplLibrary();
     NativeReplLibrary(const NativeReplLibrary&) = delete;
     NativeReplLibrary& operator=(const NativeReplLibrary&) = delete;

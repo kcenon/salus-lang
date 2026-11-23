@@ -2525,9 +2525,30 @@ void emit_repl_llvm(const Module& module, std::ostream& ir) {
         if ((fn.result != Type::Unit && !scalar(fn.result)) ||
             !std::all_of(fn.slots.begin(), fn.slots.begin() + fn.parameters, scalar))
             throw std::runtime_error("native REPL requires i32 or bool parameters and i32, bool or unit results");
-        if (!std::all_of(fn.slots.begin(), fn.slots.end(), [&](Type type) {
-                return scalar(type) || type == Type::Unit || type == Type::Range;
-            })) throw std::runtime_error("native REPL supports only i32, bool and integer range values inside functions");
+        std::set<Index> literal_slots;
+        for (const auto& ins : fn.code) {
+            if (ins.op != Op::Print) continue;
+            const Index slot = ins.args.at(0);
+            const Type type = fn.slots.at(slot);
+            if (ins.print == Instruction::PrintKind::Log)
+                throw std::runtime_error("native REPL module requires unsupported runtime operations");
+            if (type == Type::Text && ins.print == Instruction::PrintKind::PrintlnLiteral) literal_slots.insert(slot);
+            else if (!scalar(type)) throw std::runtime_error("native REPL println requires i32, bool or a string literal");
+        }
+        for (Index slot = 0; slot < fn.slots.size(); ++slot) {
+            const Type type = fn.slots[slot];
+            if (type == Type::Text && !literal_slots.contains(slot))
+                throw std::runtime_error("native REPL supports text only in a direct println string literal");
+            if (!scalar(type) && type != Type::Unit && type != Type::Range && type != Type::Text)
+                throw std::runtime_error("native REPL supports only i32, bool and integer range values inside functions");
+        }
+        // No text value may escape the generation that owns the literal's immutable bytes.
+        for (const auto& ins : fn.code) {
+            if ((literal_slots.contains(ins.dst) && ins.op != Op::String) ||
+                (std::ranges::any_of(ins.args, [&](Index slot) { return literal_slots.contains(slot); }) &&
+                 !(ins.op == Op::Print && ins.print == Instruction::PrintKind::PrintlnLiteral)))
+                invalid("native REPL string literal outside println");
+        }
         FunctionEmitter(context, index, body).emit();
         body << "define i32 @salus_repl_call_" << index << "(i32 %depth, ptr %args) uwtable {\nentry:\n";
         std::string arguments = "i32 %depth";
@@ -2546,6 +2567,9 @@ void emit_repl_llvm(const Module& module, std::ostream& ir) {
         body << "}\n\n";
     }
     const bool needs_panic = std::exchange(runtime.fail, false);
+    const bool write_i32 = std::exchange(runtime.write_i32, false);
+    const bool write_bool = std::exchange(runtime.write_bool, false);
+    const bool write_text = std::exchange(runtime.write_text, false);
     if (runtime.needs_runtime())
         throw std::runtime_error("native REPL module requires unsupported runtime operations");
 
@@ -2554,15 +2578,28 @@ void emit_repl_llvm(const Module& module, std::ostream& ir) {
     ir << "@salus_repl_panic = internal global ptr null\n\n"
           "@salus_repl_dispatch = internal global ptr null\n"
           "@salus_repl_context = internal global ptr null\n\n"
+          "@salus_repl_output = internal global ptr null\n\n"
           "define void @salus_repl_set_dispatch(ptr %context, ptr %handler) {\n"
           "  store ptr %context, ptr @salus_repl_context\n"
           "  store ptr %handler, ptr @salus_repl_dispatch\n  ret void\n}\n\n"
+          "define void @salus_repl_set_output(ptr %handler) {\n"
+          "  store ptr %handler, ptr @salus_repl_output\n  ret void\n}\n\n"
           "define void @salus_repl_set_panic(ptr %handler) {\n"
           "  store ptr %handler, ptr @salus_repl_panic\n  ret void\n}\n\n";
     if (needs_panic)
         ir << "define internal void @salus_fail(ptr %source, i32 %line, i32 %col, ptr %message) noreturn uwtable {\n"
               "  %handler = load ptr, ptr @salus_repl_panic\n"
               "  call void %handler(ptr %source, i32 %line, i32 %col, ptr %message)\n  unreachable\n}\n\n";
+    const auto writer = [&](std::string_view signature, NativeReplOutput type, std::string_view args) {
+        ir << "define internal void @salus_write_" << signature << " uwtable {\n"
+              "  %handler = load ptr, ptr @salus_repl_output\n"
+              "  %context = load ptr, ptr @salus_repl_context\n"
+              "  call void %handler(ptr %context, i32 " << static_cast<std::int32_t>(type) << ", " << args << ")\n"
+              "  ret void\n}\n\n";
+    };
+    if (write_i32) writer("i32(i32 %value)", NativeReplOutput::I32, "i32 %value, ptr null, i64 0");
+    if (write_bool) writer("bool(i32 %value)", NativeReplOutput::Bool, "i32 %value, ptr null, i64 0");
+    if (write_text) writer("text(ptr %data, i64 %size)", NativeReplOutput::Text, "i32 0, ptr %data, i64 %size");
     ir << body.str();
 }
 

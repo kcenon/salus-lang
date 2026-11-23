@@ -2696,7 +2696,7 @@ exec {shlex.quote(clang)} "$@"
                 original.replace("n + 10", "n + ;"),
                 original.replace("n + 10", "undefined"),
                 original.replace("fn adjust(n: i32)", "fn adjust(n: bool)"),
-                original.replace("n + 10", "io::println(n); n + 1"),
+                original.replace("n + 10", "log::info(n); n + 1"),
             ):
                 self.write(bad)
                 console(":reload\nsum(2,true)\n", "12")
@@ -2969,6 +2969,148 @@ fn gate(value: bool) -> bool { value }
             if ending.startswith("panic"):
                 self.assertIn("invalid paused command", result.stderr)
                 self.assertIn(":continue", result.stderr)
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_output_matches_mir_and_built_program_bytes(self):
+        clang = os.environ.get("SALUS_CLANGXX") or "clang++"
+        if not shutil.which(clang):
+            self.skipTest("clang++ is not available")
+        self.write(r'''module sample;
+fn emit(n: i32, yes: bool) {
+    io::println(n);
+    io::println(yes);
+    io::println("한\0글 😀\r\nline");
+    io::println("");
+}
+fn main() { emit(-2147483648, true); emit(2147483647, false); }
+''')
+        binary = self.source.with_name("native")
+        built = invoke("build", "-o", binary, self.source)
+        self.assertEqual(built.returncode, 0, built)
+        expected = ("-2147483648\ntrue\n한\0글 😀\r\nline\n\n"
+                    "2147483647\nfalse\n한\0글 😀\r\nline\n\n").encode()
+        for args, stdin, prefix in (
+            ([BINARY, "run", "--engine", "mir", self.source], b"", b""),
+            ([binary], b"", b""),
+            ([BINARY, "repl", "--engine", "native", self.source], b":type main()\nmain()\n", b"unit\n"),
+        ):
+            run = subprocess.run(args, input=stdin, capture_output=True, timeout=12)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, prefix + expected, b""), args)
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_flushes_output_before_pause_and_never_repeats_it_on_reload_or_unwind(self):
+        import select
+
+        old = r'''module live;
+fn emit(n: i32, boom: bool) -> i32 {
+    io::println("판1\0leaf");
+    io::println(n);
+    io::println(boom);
+    if boom { assert(false); }
+    n
+}
+fn run(boom: bool) -> i32 {
+    io::println("caller-old");
+    let first = emit(1, false);
+    let last = emit(2, boom);
+    io::println("tail-old");
+    first + last
+}
+'''
+        new = old.replace("판1", "판2").replace("caller-old", "caller-new").replace("tail-old", "tail-new")
+        self.write(old)
+        with self.live_native_repl(self.source) as (child, _, mode, log):
+            def got_output(expected):
+                actual = b""
+                while len(actual) < len(expected):
+                    self.assertTrue(select.select([child.stdout], [], [], 10)[0], (expected, actual))
+                    data = os.read(child.stdout.fileno(), 8192)
+                    self.assertTrue(data, (expected, actual))
+                    actual += data
+                self.assertEqual(actual, expected)
+
+            def send(commands):
+                child.stdin.write(commands.encode())
+                child.stdin.flush()
+
+            def paused(commands, already_printed):
+                self.native_pause(child, commands, "live::emit", 2)
+                got_output(already_printed)
+
+            def output(version, value, boom):
+                return f"판{version}\0leaf\n{value}\n{'true' if boom else 'false'}\n".encode()
+
+            send(":type run(false)\n")
+            got_output(b"i32\n")
+            paused(":break emit\nrun(false)\n", b"caller-old\n")
+            paused(":continue\n", output(1, 1, False))
+            self.write(new)
+            mode.write_text("unloadable")
+            self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept\n")
+            mode.unlink()
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.\n")
+            self.assertFalse(select.select([child.stdout], [], [], 0)[0], "loading emitted program output")
+            send(":continue\n")
+            got_output(output(2, 2, False) + b"tail-old\n3\n")
+
+            paused("run(false)\n", b"caller-new\n")
+            self.native_repl_diagnostic(child, ":cancel\n", b"Native call cancelled.\n")
+            send("emit(9,false)\n")
+            got_output(output(2, 9, False) + b"9\n")
+
+            paused("run(true)\n", b"caller-new\n")
+            paused(":continue\n", output(2, 1, False))
+            self.native_repl_diagnostic(child, ":continue\n", b"[E_RUNTIME]")
+            got_output(output(2, 2, True))
+            send(":type run(true)\n")
+            got_output(b"i32\n")
+
+            paused("run(false)\n", b"caller-new\n")
+            remaining, diagnostics = child.communicate(timeout=10)
+        self.assertEqual((child.returncode, remaining, diagnostics), (0, b"", b""))
+        self.assertEqual(len(log.read_text().splitlines()), 3)
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_output_failure_unwinds_without_waiting_at_a_breakpoint(self):
+        clang = os.environ.get("SALUS_CLANGXX") or "clang++"
+        if not shutil.which(clang):
+            self.skipTest("clang++ is not available")
+        self.write('module sample; fn leaf() {} fn run() { io::println("before"); leaf(); }')
+        unavailable = self.source.with_suffix(".out")
+        unavailable.touch()
+        with unavailable.open("rb") as read_only:
+            with subprocess.Popen([BINARY, "repl", "--engine", "native", self.source], stdin=subprocess.PIPE,
+                                  stdout=read_only, stderr=subprocess.PIPE) as child:
+                try:
+                    child.stdin.write(b":break leaf\nrun()\n")
+                    child.stdin.flush()
+                    # Leave the command pipe open so an accidental pause will not see EOF.
+                    self.assertEqual(child.wait(timeout=10), 1)
+                    _, diagnostics = child.communicate(timeout=5)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+        self.assertNotIn(b"Paused before native call", diagnostics)
+        self.assertIn(b"console input/output failed", diagnostics)
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_keeps_text_and_effects_outside_the_print_subset_unavailable(self):
+        for source, status, message in (
+            ('fn f() { io::println(Phi::new("PRIVATE-NATIVE-SENTINEL")); }', 1, "[E_PHI]"),
+            ('fn f() { let s = "literal binding"; io::println(s); }', 2, "println requires i32, bool or a string literal"),
+            ('fn f() { io::println(f"dynamic {true}"); }', 2, "println requires i32, bool or a string literal"),
+            ('fn f(s: str) { io::println(s); }', 2, "requires i32 or bool parameters"),
+            ('fn f() -> str { "returned" }', 2, "requires i32 or bool parameters"),
+            ('fn f() { let s = io::read_line(); }', 2, "direct println string literal"),
+            ('fn f() { io::println(1.5); }', 2, "println requires i32, bool or a string literal"),
+            ('fn f() { log::info(true); }', 2, "unsupported runtime operations"),
+        ):
+            with self.subTest(source=source):
+                self.write("module sample; " + source)
+                run = self.repl("f()\n", "--engine", "native", self.source)
+                self.assertEqual((run.returncode, run.stdout), (status, ""), run.stderr)
+                self.assertIn(message, run.stderr)
+                self.assertNotIn("PRIVATE-NATIVE-SENTINEL", run.stderr)
 
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
     def test_repl_native_rejects_unsupported_module_interfaces_and_options(self):

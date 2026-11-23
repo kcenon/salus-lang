@@ -113,9 +113,10 @@ struct NativeSession {
     std::map<std::pair<std::uint32_t, std::string_view>, mir::Index> functions;
 
     NativeSession(std::vector<modules::File> sources, std::vector<LinkedModule> modules, std::vector<Program> parts,
-                  mir::Module code, void* context, mir::NativeReplLibrary::Dispatch dispatch)
+                  mir::Module code, void* context, mir::NativeReplLibrary::Dispatch dispatch,
+                  mir::NativeReplLibrary::Write write)
         : files(std::move(sources)), graph(std::move(modules)), interfaces(std::move(parts)),
-          module(std::move(code)), library(module, context, dispatch) {
+          module(std::move(code)), library(module, context, dispatch, write) {
         for (mir::Index i = 0; i < module.functions.size(); ++i) {
             const auto& function = module.functions[i];
             functions.emplace(std::pair{function.pos.file, std::string_view(function.name)}, i);
@@ -183,10 +184,28 @@ struct NativeSession {
 struct NativeCallInterrupted { bool quit; };
 using NativeDispatch = std::function<std::int32_t(std::uint32_t, std::string_view, std::int32_t,
                                                   const std::int32_t*, std::uint64_t)>;
+struct NativeCallbacks {
+    std::ostream& output;
+    NativeDispatch dispatch;
+};
 
 extern "C" std::int32_t dispatch_native_call(void* context, std::uint32_t file, const char* name, std::int32_t depth,
                                              const std::int32_t* args, std::uint64_t arity) {
-    return (*static_cast<NativeDispatch*>(context))(file, name, depth, args, arity);
+    return static_cast<NativeCallbacks*>(context)->dispatch(file, name, depth, args, arity);
+}
+
+extern "C" void write_native_output(void* context, std::int32_t kind, std::int32_t value,
+                                    const char* data, std::uint64_t size) {
+    auto& out = static_cast<NativeCallbacks*>(context)->output;
+    switch (static_cast<mir::NativeReplOutput>(kind)) {
+    case mir::NativeReplOutput::I32: out << std::to_string(value) << '\n'; break;
+    case mir::NativeReplOutput::Bool: out << (value ? "true\n" : "false\n"); break;
+    case mir::NativeReplOutput::Text:
+        if (size) out.write(data, static_cast<std::streamsize>(size));
+        out.put('\n');
+        break;
+    }
+    if (!out) throw NativeCallInterrupted{true};
 }
 
 int run_native_repl(const std::string& path, std::istream& commands, std::ostream& output,
@@ -196,7 +215,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::ostrea
     diagnostics << "salus repl: native REPL is supported on macOS and Linux\n";
     return 2;
 #else
-    NativeDispatch dispatch;
+    NativeCallbacks callbacks{output, {}};
     std::shared_ptr<const NativeSession> session;
     std::optional<std::pair<std::uint32_t, std::string>> breakpoint;
     std::vector<modules::File> files;
@@ -241,7 +260,8 @@ int run_native_repl(const std::string& path, std::istream& commands, std::ostrea
         if (files.size() > 1 || project_file)
             for (const auto& file : files) code.sources.push_back(file.path);
         session = std::make_shared<NativeSession>(std::move(files), std::move(declarations.modules),
-                                                  std::move(interfaces), std::move(code), &dispatch, dispatch_native_call);
+                                                  std::move(interfaces), std::move(code), &callbacks,
+                                                  dispatch_native_call, write_native_output);
         return true;
     };
     auto report_load = [&](const std::exception& error) { diagnostics << "salus repl: " << error.what() << '\n'; };
@@ -268,9 +288,10 @@ int run_native_repl(const std::string& path, std::istream& commands, std::ostrea
         if (d.code == "E_MODULE_PRIVATE") report_native_detail(diagnostics, d, "cell");
         else report(diagnostics, d, "cell");
     };
-    dispatch = [&](std::uint32_t file, std::string_view name, std::int32_t depth,
-                   const std::int32_t* args, std::uint64_t arity) {
+    callbacks.dispatch = [&](std::uint32_t file, std::string_view name, std::int32_t depth,
+                             const std::int32_t* args, std::uint64_t arity) {
         if (breakpoint && breakpoint->first == file && breakpoint->second == name) {
+            if (!output.flush()) throw NativeCallInterrupted{true};
             diagnostics << "Paused before native call: " << session->graph.at(file).name << "::" << name
                         << " (depth " << depth << ").\n" << std::flush;
             std::string line;
@@ -338,7 +359,10 @@ int run_native_repl(const std::string& path, std::istream& commands, std::ostrea
                 const auto generation = session;
                 generation->submit(type_only ? trim(text.substr(split)) : text, type_only, output);
             }
-            catch (const mir::NativeReplPanic& panic) { report_native_detail(diagnostics, panic.diagnostic, panic.source); }
+            catch (const mir::NativeReplPanic& panic) {
+                output.flush();
+                report_native_detail(diagnostics, panic.diagnostic, panic.source);
+            }
             catch (const Diagnostic& d) { report_cell(d); }
             catch (const NativeCallInterrupted& interrupted) {
                 if (interrupted.quit) break;
