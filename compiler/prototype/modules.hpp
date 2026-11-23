@@ -14,6 +14,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace salus::modules {
@@ -48,6 +49,11 @@ std::optional<Position> first_local_import(const Program& program);
 
 // 연결한 모든 소스의 내용을 식별한다. 소스가 하나면 replay::source_digest와 같다.
 std::string digest(const std::vector<File>& files);
+
+// Resolve a member of an already-linked module through its named re-export, if present.
+// The caller still checks the originating declaration and its visibility.
+std::pair<std::uint32_t, std::string> member_origin(const std::vector<LinkedModule>& graph, std::uint32_t module,
+                                                   const std::string& name, LinkedExport::Kind kind);
 
 // 진단의 file 번호에 해당하는 경로다. 번호가 범위를 벗어나면 fallback을 쓴다.
 const std::string& path_of(const std::vector<File>& files, const Diagnostic& d, const std::string& fallback);

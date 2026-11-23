@@ -2479,7 +2479,8 @@ void emit_repl_llvm(const Module& module, std::ostream& ir) {
     RuntimeUse runtime;
     const std::vector<bool> ahead(module.functions.size());
     // Scalar functions have no owned values to clean up. Keep unwind tables so a checked panic can reach the host.
-    const Context context{module, "module", false, false, false, pool, runtime, ahead, " uwtable"};
+    const std::string_view entry = module.sources.empty() ? "module" : std::string_view(module.sources.front());
+    const Context context{module, entry, false, false, false, pool, runtime, ahead, " uwtable"};
     std::ostringstream body;
     const auto scalar = [](Type type) { return type == Type::I32 || type == Type::Bool; };
     for (Index index = 0; index < module.functions.size(); ++index) {

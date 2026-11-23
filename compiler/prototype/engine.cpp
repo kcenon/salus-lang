@@ -16,6 +16,7 @@
 
 #include "analysis.hpp"
 #include "i32.hpp"
+#include "modules.hpp"
 #include "ownership.hpp"
 #include "pattern_coverage.hpp"
 #include "repl.hpp"
@@ -648,10 +649,8 @@ private:
     }
 
     std::string member_key(std::uint32_t target, const std::string& name, LinkedExport::Kind kind) const {
-        const auto& exports = program_.modules.at(target).reexports;
-        if (const auto found = exports.find(name); found != exports.end() && found->second.kind == kind)
-            return scoped_name(found->second.owner, found->second.member);
-        return scoped_name(target, name);
+        const auto [file, member] = modules::member_origin(program_.modules, target, name, kind);
+        return scoped_name(file, member);
     }
 
     // `한정자::name`이 가리키는 다른 모듈의 공개 구조체·열거형이다. 한정자가 이 소스의 로컬 import가 아니면 nullptr.

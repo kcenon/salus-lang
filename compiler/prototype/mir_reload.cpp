@@ -32,21 +32,6 @@ std::string candidate_digest(const std::vector<std::optional<std::string>>& text
     return replay::source_digest(framed);
 }
 
-// 파일마다 따로 파싱한 선언이다. 연결한 프로그램은 선언을 합치므로, 파일별 모듈 머리(내장 import 포함)와 그 파일이
-// 정의한 함수·명목 타입·소멸자를 기존 단일 소스 비교(compare_reload)에 그대로 넘기려고 나눈다.
-std::vector<Program> split(const std::vector<modules::File>& files) {
-    std::vector<Program> parts;
-    for (std::uint32_t i = 0; i < files.size(); ++i) parts.push_back(i == 0 ? parse(files[i].text) : parse(files[i].text, i));
-    return parts;
-}
-
-// 로더가 만든 직접 import 바인딩(한정자 → 파일 번호)과 파일별 모듈 이름이 같은지 본다.
-bool same_graph(const std::vector<LinkedModule>& a, const std::vector<LinkedModule>& b) {
-    return std::ranges::equal(a, b, [](const LinkedModule& x, const LinkedModule& y) {
-        return x.name == y.name && x.imports == y.imports && x.reexports == y.reexports;
-    });
-}
-
 } // namespace
 
 CodeRevision::CodeRevision(const Module& module, std::unique_ptr<Module> storage, unsigned number,
@@ -188,7 +173,7 @@ ReloadResult LiveCode::reload_linked(std::string_view expected_hash, const Debug
     if (!texts.front()) return {"unreadable", {}, {}};
     if (hash == current().hash) return {"unchanged", {}, {}};
     // 판 1의 파일별 선언은 처음 비교할 때 드라이버가 읽은 바이트에서 만든다(시작을 늦추지 않는다).
-    if (parts_.empty()) parts_ = split(*first_);
+    if (parts_.empty()) parts_ = split_reload_interfaces(*first_);
     Candidate next;
     auto result = prepare(texts, declarations_, parts_, next);
     return result.status == "ready" ? install(std::move(next), site) : result;
@@ -214,8 +199,8 @@ ReloadResult LiveCode::prepare(const std::vector<std::optional<std::string>>& te
             std::ranges::equal(files, sources_, [](const modules::File& file, const auto& source) {
                 return file.path == source.first && file.module == source.second;
             });
-        if (!same_files || !same_graph(fresh.modules, base.modules)) return {"modules", {}, {}};
-        auto parts = split(files);
+        if (!same_files || !same_reload_graph(fresh.modules, base.modules)) return {"modules", {}, {}};
+        auto parts = split_reload_interfaces(files);
         for (std::uint32_t i = 0; i < parts.size(); ++i) {
             const auto changes = compare_reload(base_parts[i], parts[i]);
             if (!changes.compatible) return {"interface", {}, {}};
@@ -290,7 +275,7 @@ void LiveCode::schedule(const std::vector<ReloadPoint>& points, std::vector<std:
         return;
     }
     const Program* base = &declarations_;
-    const std::vector<Program> first = split(*first_);
+    const std::vector<Program> first = split_reload_interfaces(*first_);
     const std::vector<Program>* base_parts = &first;
     std::vector<Candidate> pending(points.size());
     for (std::size_t i = 0; i < points.size(); ++i) {

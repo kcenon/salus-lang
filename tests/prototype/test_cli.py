@@ -2627,20 +2627,14 @@ async fn later() { time::sleep_until(3).await; assert(true); }''')
         "fn series(n: i32) -> i32 { var total: i32 = 0; for i in 1..=n { total += i; } total }",
     ]
 
-    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
-    def test_repl_native_swaps_complete_generations_and_retains_the_last_good_module(self):
+    @contextmanager
+    def live_native_repl(self, program):
         import select
         import shlex
 
         clang = os.environ.get("SALUS_CLANGXX") or "clang++"
         if not shutil.which(clang):
             self.skipTest("clang++ is not available")
-        self.source = self.source.with_name("native module 한국어.sal")
-        def declarations(functions):
-            return "module live;\n" + "\n".join(functions) + "\n"
-        original = declarations(self.NATIVE_REPL_FUNCTIONS)
-        new = declarations(reversed(self.NATIVE_REPL_FUNCTIONS)).replace("n + 10", "n * 10")
-        self.write(original)
         scratch = self.source.with_name("build temp")
         scratch.mkdir()
         mode = self.source.with_name("driver mode")
@@ -2664,7 +2658,7 @@ exec {shlex.quote(clang)} "$@"
 """)
         driver.chmod(0o700)
         env = dict(os.environ, TMPDIR=str(scratch), SALUS_CLANGXX=str(driver))
-        with subprocess.Popen([BINARY, "repl", "--engine", "native", self.source], stdin=subprocess.PIPE,
+        with subprocess.Popen([BINARY, "repl", "--engine", "native", program], stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as child:
             def console(commands, expected):
                 child.stdin.write(commands.encode())
@@ -2673,6 +2667,21 @@ exec {shlex.quote(clang)} "$@"
                 self.assertEqual(child.stdout.readline(), (expected + "\n").encode(), commands)
                 self.assertEqual(list(scratch.iterdir()), [], "temporary generation files must be removed")
 
+            try:
+                yield child, console, mode, log
+            finally:
+                if child.poll() is None:
+                    child.kill()
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_swaps_complete_generations_and_retains_the_last_good_module(self):
+        self.source = self.source.with_name("native module 한국어.sal")
+        def declarations(functions):
+            return "module live;\n" + "\n".join(functions) + "\n"
+        original = declarations(self.NATIVE_REPL_FUNCTIONS)
+        new = declarations(reversed(self.NATIVE_REPL_FUNCTIONS)).replace("n + 10", "n * 10")
+        self.write(original)
+        with self.live_native_repl(self.source) as (child, console, mode, log):
             console("sum(2,true)\n", "12")
             console("sum(-2147483648, false)\n", "-2147483648")
             console(":type quotient(2, 0)\n", "i32")
@@ -2711,13 +2720,114 @@ exec {shlex.quote(clang)} "$@"
             self.assertIn(message, err)
         self.assertEqual(err.count(b"previous native module kept"), 8, err)
         self.assertEqual(len(log.read_text().splitlines()), 5)
-        self.assertEqual(list(scratch.iterdir()), [])
+        self.assertEqual(list(self.source.with_name("build temp").iterdir()), [])
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_links_project_qualifiers_and_reexports_and_rolls_back_failed_reloads(self):
+        src = self.source.parent / "모듈 sources"
+        lib = src / "lib"
+        lib.mkdir(parents=True)
+        manifest = self.source.with_name("sample project.salproj")
+        entry, east, west, bridge, facade = src / "entry.sal", *(lib / (name + ".sal")
+                                 for name in ("east", "west", "bridge", "facade"))
+        original_manifest = f'entry "{src.name}/entry.sal";\n'
+        original_entry = """module project;
+import lib.east as left;
+import lib.west as right;
+import lib.facade as front;
+fn adjust(n: i32) -> i32 { n + 1 }
+fn both(n: i32) -> i32 { left::adjust(n) + right::adjust(n) }
+"""
+        original_east = """module lib.east;
+export fn adjust(n: i32) -> i32 { n + 10 }
+export fn alternate(n: i32) -> i32 { n + 40 }
+export fn checked(n: i32) -> i32 { 10 / n }
+fn secret() -> i32 { 9 }
+"""
+        original_bridge = ("module lib.bridge;\n"
+                           "export import lib.east.{adjust as step, checked as checked_again};\n")
+        original_facade = ("module lib.facade;\n"
+                           "export import lib.bridge.{step as revised, checked_again as verify};\n")
+        for file, text in ((manifest, original_manifest), (entry, original_entry), (east, original_east),
+                           (west, "module lib.west; export fn adjust(n: i32) -> i32 { n + 100 }"),
+                           (bridge, original_bridge), (facade, original_facade)):
+            file.write_text(text)
+
+        with self.live_native_repl(manifest) as (child, console, mode, log):
+            for call, result in (("adjust(2)", "3"), ("left::adjust(2)", "12"), ("right::adjust(2)", "102"),
+                                 ("both(2)", "114"), ("front::revised(2)", "12"), (":type front::verify(0)", "i32")):
+                console(call + "\n", result)
+            console("left::secret()\nsecret()\nbridge::step(2)\nlib::east::adjust(2)\nrevised(2)\n"
+                    'left::adjust("synthetic-cell-literal")\n'
+                    "front::verify(0)\nleft::adjust(2)\n", "12")
+            console(":reload\nleft::adjust(2)\n", "12")
+
+            def reject(path, bad):
+                original = path.read_bytes()
+                path.write_text(bad)
+                console(":reload\nboth(2)\n", "114")
+                path.write_bytes(original)
+
+            reject(manifest, 'entry "broken.sal"')
+            reject(manifest, f'entry "{src.name}/another.sal";')
+            reject(entry, original_entry.replace("lib.east as left", "lib.east as renamed"))
+            reject(entry, original_entry.replace("import lib.east as left;", "import lib.missing as left;"))
+            reject(entry, original_entry.replace("import lib.east as left;\nimport lib.west as right;",
+                                                "import lib.west as right;\nimport lib.east as left;"))
+            reject(bridge, original_bridge.replace("adjust as step", "alternate as step"))
+            reject(east, original_east.replace("n + 10", "n + ;"))
+            reject(east, original_east.replace("n + 10", "unknown"))
+            reject(west, "module lib.west; export fn adjust(n: i32, extra: i32) -> i32 { n + extra }")
+            reject(east, original_east.replace("export fn adjust", "fn adjust").replace("n + 10", "n + 50"))
+            # The runtime reader must neither wait on an unreadable FIFO nor publish a partial candidate.
+            for blocked_path in (manifest, west):
+                original = blocked_path.read_bytes()
+                blocked_path.unlink()
+                os.mkfifo(blocked_path)
+                console(":reload\nfront::revised(2)\n", "12")
+                blocked_path.unlink()
+                blocked_path.write_bytes(original)
+            # An editor can atomically replace the source inode without changing the file's logical identity.
+            candidate = east.with_suffix(".tmp")
+            candidate.write_text(original_east.replace("n + 10", "n * 10").replace("export fn checked", "\nexport fn checked"))
+            candidate.replace(east)
+            for failure in ("fail", "unloadable"):
+                mode.write_text(failure)
+                console(":reload\nfront::revised(2)\n", "12")
+            mode.unlink()
+            console(":reload\nfront::revised(2)\n", "20")
+            console("both(2)\n", "122")
+            console("front::verify(0)\nfront::verify(5)\n", "2")
+            out, err = child.communicate(input=b":quit\n", timeout=10)
+        self.assertEqual((child.returncode, out), (0, b""), err)
+        report = err.decode()
+        self.assertNotIn("synthetic-cell-literal", report)
+        self.assertIn(f"{east}:4:39: [E_RUNTIME] i32 division by zero", report)
+        self.assertIn(f"{east}:5:39: [E_RUNTIME] i32 division by zero", report)
+        self.assertIn(f"{east}:2:", report)
+        self.assertIn(f"{manifest}:1:", report)
+        self.assertEqual(report.count("[E_MODULE_PRIVATE]"), 2, report)
+        self.assertEqual(report.count("cell:1:1: [E_NAME]"), 4, report)
+        for message in ("module graph changed", "project entry changed", f"interface changed; restart the native REPL ({west})",
+                        "[E_PROJECT_IO]", "[E_MODULE_NOT_FOUND]",
+                        "[E_SYNTAX]", "native compilation or linking failed", "cannot load the native REPL module",
+                        "Native module unchanged", "Native module reloaded"):
+            self.assertIn(message, report)
+        self.assertEqual(report.count("previous native module kept"), 14, report)
+        self.assertEqual(len(log.read_text().splitlines()), 4)
+
+        # Direct .sal uses the entry's directory for the same graph, without a manifest.
+        direct = self.repl("front::revised(2)\nboth(2)\n", "--engine", "native", entry)
+        self.assertEqual((direct.returncode, direct.stdout, direct.stderr), (0, "20\n122\n", ""))
+        failed = self.repl("", "--engine", "native", manifest.with_name("missing.salproj"))
+        self.assertEqual(failed.returncode, 2)
+        self.assertIn("[E_PROJECT_IO]", failed.stderr)
 
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
     def test_repl_native_rejects_unsupported_module_interfaces_and_options(self):
         for source, message in (
             ("module sample; fn bad(x: f64) -> f64 { x }", "requires i32 or bool parameters"),
-            ("module sample; import local.mod; fn f() -> i32 { 1 }", "requires one module without imports"),
+            ("module sample; struct Data { value: i32; } fn f() -> i32 { 1 }", "does not support nominal types"),
             ("module sample; async fn f() -> i32 { 1 }", "only synchronous scalar modules"),
         ):
             self.write(source)
@@ -2727,11 +2837,11 @@ exec {shlex.quote(clang)} "$@"
         for args in ((), ("--input", self.source, self.source)):
             rejected = self.repl("", "--engine", "native", *args)
             self.assertEqual((rejected.returncode, rejected.stdout, rejected.stderr),
-                             (2, "", "usage: salus repl --engine native MODULE.sal\n"))
+                             (2, "", "usage: salus repl --engine native MODULE.sal|FILE.salproj\n"))
         for args in (("--engine",), ("--engine", "unknown"), ("--engine", "native", "--engine", "native")):
             rejected = self.repl("", *args)
             self.assertEqual((rejected.returncode, rejected.stdout, rejected.stderr),
-                             (2, "", "usage: salus repl --engine native MODULE.sal\n"))
+                             (2, "", "usage: salus repl --engine native MODULE.sal|FILE.salproj\n"))
 
     def test_repl_loads_functions_and_preserves_checked_bindings(self):
         result = self.repl("let mass = total(250[mg], 750[mg]);\n:type mass\nmass\n:own mass\n"

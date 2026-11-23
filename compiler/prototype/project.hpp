@@ -29,6 +29,8 @@ Manifest parse(std::string_view source);
 
 // 상대 경로를 매니페스트의 디렉터리에 고정한다. 실패하면 LoadError를 던진다.
 Manifest load(const std::string& path);
+// 동기 파일 열기 대신 호출자가 이미 읽어 둔 매니페스트 원문을 해석한다.
+Manifest load(const std::string& path, std::string_view source);
 
 bool is_manifest(const std::string& path);
 

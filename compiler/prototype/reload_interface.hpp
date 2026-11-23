@@ -3,8 +3,10 @@
 
 #include <set>
 #include <string>
+#include <vector>
 
 #include "syntax.hpp"
+#include "modules.hpp"
 
 namespace salus::mir {
 
@@ -20,6 +22,10 @@ struct ReloadChanges {
 // 함수/구조체 선언 순서와 모든 소스 위치(Position)는 결과에 영향을 주지 않는다.
 // 실행 중인 모듈은 이미 검사되었고, 후보 모듈의 타입 검사는 게시 전에 끝낸다.
 [[nodiscard]] ReloadChanges compare_reload(const salus::Program& running, const salus::Program& fresh);
+
+// Reload checks use the loader's per-file declarations and resolved module graph for both MIR and native code.
+std::vector<Program> split_reload_interfaces(const std::vector<modules::File>& files);
+bool same_reload_graph(const std::vector<LinkedModule>& a, const std::vector<LinkedModule>& b);
 
 // 소스 정의를 위치와 표기상의 부수 요소와 무관하게 비교한다.
 bool same_function_definition(const Function& a, const Function& b);

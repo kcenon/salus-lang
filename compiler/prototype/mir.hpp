@@ -376,6 +376,11 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
                const NativeRecording* recording = nullptr);
 void emit_repl_llvm(const Module& module, std::ostream& ir);
 
+struct NativeReplPanic {
+    std::string source;
+    Diagnostic diagnostic;
+};
+
 // One development-only native generation. Calls use separate lib-private code and a uniform scalar ABI.
 class NativeReplLibrary {
 public:

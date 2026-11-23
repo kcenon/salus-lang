@@ -229,6 +229,14 @@ std::optional<Position> first_local_import(const Program& program) {
     return std::nullopt;
 }
 
+std::pair<std::uint32_t, std::string> member_origin(const std::vector<LinkedModule>& graph, std::uint32_t module,
+                                                   const std::string& name, LinkedExport::Kind kind) {
+    const auto& exports = graph.at(module).reexports;
+    if (const auto found = exports.find(name); found != exports.end() && found->second.kind == kind)
+        return {found->second.owner, found->second.member};
+    return {module, name};
+}
+
 std::string digest(const std::vector<File>& files) {
     if (files.size() == 1) return replay::source_digest(files.front().text);
     // 소스 경계를 길이로 표시해, 내용을 다른 파일로 옮긴 경우도 다른 프로그램으로 식별한다.

@@ -3,10 +3,13 @@
 #include "cli_file.hpp"
 #include "i32.hpp"
 #include "mir.hpp"
+#include "modules.hpp"
+#include "project.hpp"
 #include "recording.hpp"
 #include "reload_interface.hpp"
 
 #include <algorithm>
+#include <filesystem>
 #include <memory>
 #include <ostream>
 #include <sstream>
@@ -26,7 +29,7 @@ constexpr std::string_view help =
     ":quit            leave the REPL (EOF also quits)\n";
 
 constexpr std::string_view whitespace = " \t\n\v\f\r";
-constexpr std::string_view native_usage = "usage: salus repl --engine native MODULE.sal\n";
+constexpr std::string_view native_usage = "usage: salus repl --engine native MODULE.sal|FILE.salproj\n";
 
 std::string_view trim(std::string_view s) {
     const auto first = s.find_first_not_of(whitespace);
@@ -73,8 +76,12 @@ void report(std::ostream& out, const Diagnostic& d, std::string_view where) {
     out << '\n';
 }
 
+void report_native_detail(std::ostream& out, const Diagnostic& d, std::string_view where) {
+    out << where << ':' << d.pos.line << ':' << d.pos.column << ": [" << d.code << "] " << d.message << '\n';
+}
+
 constexpr std::string_view native_help =
-    "NAME(ARGS)       call a function with i32 or bool literals\n"
+    "NAME(ARGS)       call an entry function or QUALIFIER::NAME with i32 or bool literals\n"
     ":type CALL       show the result type without calling it\n"
     ":reload          compile and load updated function bodies\n"
     ":help            show commands\n"
@@ -87,12 +94,16 @@ const char* native_type(mir::Type type) {
 }
 
 struct NativeSession {
-    Program declarations;
+    std::vector<modules::File> files;
+    std::vector<LinkedModule> graph;
+    std::vector<Program> interfaces;
     mir::Module module;
     mir::NativeReplLibrary library;
 
-    explicit NativeSession(Program program) : declarations(std::move(program)),
-        module(mir::lower(declarations, detail::analyze(declarations, false))), library(module) {}
+    NativeSession(std::vector<modules::File> sources, std::vector<LinkedModule> modules, std::vector<Program> parts,
+                  mir::Module code)
+        : files(std::move(sources)), graph(std::move(modules)), interfaces(std::move(parts)),
+          module(std::move(code)), library(module) {}
 
     void submit(std::string_view text, bool type_only, std::ostream& output) const {
         const auto cell = parse_repl_cell(text);
@@ -100,8 +111,25 @@ struct NativeSession {
             cell.values.front().kind != Expr::Kind::Call)
             throw Diagnostic{cell.pos, "E_TYPE", "expected a direct native function call"};
         const auto& call = cell.values.front();
+        const auto separator = call.text.find("::");
+        const bool qualified = separator != std::string::npos;
+        const std::string name = qualified ? call.text.substr(separator + 2) : call.text;
+        std::pair<std::uint32_t, std::string> origin{0, name};
+        if (qualified) {
+            const auto& imports = graph.front().imports;
+            const auto target = imports.find(call.text.substr(0, separator));
+            if (target == imports.end() || name.find(':') != std::string::npos)
+                throw Diagnostic{call.pos, "E_NAME", "unknown native function"};
+            origin = modules::member_origin(graph, target->second, name, LinkedExport::Kind::Function);
+            const auto& declarations_here = interfaces.at(origin.first).functions;
+            const auto declared = std::ranges::find(declarations_here, origin.second, &Function::name);
+            if (declared != declarations_here.end() && !declared->exported)
+                throw Diagnostic{call.pos, "E_MODULE_PRIVATE", "native function is private to its defining module"};
+        }
         const auto& functions = module.functions;
-        const auto found = std::ranges::find(functions, call.text, &mir::Function::name);
+        const auto found = std::ranges::find_if(functions, [&](const mir::Function& function) {
+            return function.pos.file == origin.first && function.name == origin.second;
+        });
         if (found == functions.end()) throw Diagnostic{call.pos, "E_NAME", "unknown native function"};
         if (call.args.size() != found->parameters)
             throw Diagnostic{call.pos, "E_TYPE", "wrong number of arguments"};
@@ -140,24 +168,66 @@ int run_native_repl(const std::string& path, std::istream& commands, std::ostrea
     return 2;
 #else
     std::unique_ptr<NativeSession> session;
-    std::string source;
+    std::vector<modules::File> files;
+    const bool project_file = project::is_manifest(path);
     auto load = [&] {
-        auto bytes = replay::regular_file(path);
-        if (!bytes) throw std::runtime_error("cannot read module file");
-        if (session && *bytes == source) return false;
-        auto declarations = parse(*bytes);
-        if (!declarations.imports.empty() || !declarations.structures.empty())
-            throw std::runtime_error("native REPL requires one module without imports or nominal types");
-        if (session && !mir::compare_reload(session->declarations, declarations).compatible)
-            throw std::runtime_error("module interface changed; restart the native REPL");
-        auto candidate = std::make_unique<NativeSession>(std::move(declarations));
-        source = std::move(*bytes);
+        files.clear();
+        std::string entry = std::filesystem::absolute(path).string();
+        if (project_file) {
+            const auto manifest = replay::regular_file(entry);
+            if (!manifest) throw project::LoadError{entry, {{}, "E_PROJECT_IO", "cannot read the project manifest"}, 2};
+            entry = project::load(entry, *manifest).entry;
+        }
+        if (session && entry != session->files.front().path)
+            throw std::runtime_error("project entry changed; restart the native REPL");
+        auto bytes = replay::regular_file(entry);
+        if (!bytes) throw std::runtime_error(project_file ? "cannot read module file: " + entry : "cannot read module file");
+        files.push_back({entry, std::move(*bytes), {}});
+        auto declarations = parse(files.front().text);
+        constexpr const char* changed_graph = "module graph changed; restart the native REPL";
+        modules::link(declarations, std::filesystem::path(entry).parent_path(), files, [&](const std::string& imported) {
+            if (session && std::ranges::find(session->files, imported, &modules::File::path) == session->files.end())
+                throw std::runtime_error(changed_graph);
+            return replay::regular_file(imported);
+        });
+        if (session) {
+            if (!std::ranges::equal(files, session->files, [](const auto& a, const auto& b) {
+                    return a.path == b.path && a.module == b.module;
+                }) || !mir::same_reload_graph(declarations.modules, session->graph))
+                throw std::runtime_error(changed_graph);
+            if (std::ranges::equal(files, session->files, {}, &modules::File::text, &modules::File::text)) return false;
+        }
+        if (!declarations.structures.empty()) throw std::runtime_error("native REPL does not support nominal types");
+        auto interfaces = mir::split_reload_interfaces(files);
+        if (session) {
+            for (std::size_t i = 0; i < interfaces.size(); ++i) {
+                if (!mir::compare_reload(session->interfaces[i], interfaces[i]).compatible)
+                    throw std::runtime_error("module interface changed; restart the native REPL" +
+                        (files.size() > 1 ? " (" + files[i].path + ')' : std::string{}));
+            }
+        }
+        auto code = mir::lower(declarations, detail::analyze(declarations, false));
+        if (files.size() > 1 || project_file)
+            for (const auto& file : files) code.sources.push_back(file.path);
+        auto candidate = std::make_unique<NativeSession>(std::move(files), std::move(declarations.modules),
+                                                         std::move(interfaces), std::move(code));
         session.swap(candidate);
         return true;
     };
     auto report_load = [&](const std::exception& error) { diagnostics << "salus repl: " << error.what() << '\n'; };
+    auto report_source = [&](const Diagnostic& d) {
+        const bool named = project_file || files.size() > 1 || (session && session->files.size() > 1);
+        const std::string fallback = named ? path : "module";
+        const auto& where = named ? modules::path_of(files, d, fallback) : fallback;
+        if (d.code.starts_with("E_" "MODULE_")) report_native_detail(diagnostics, d, where);
+        else report(diagnostics, d, where);
+    };
+    auto report_project = [&](const project::LoadError& error) {
+        report_native_detail(diagnostics, error.diagnostic, error.file);
+    };
     try { load(); }
-    catch (const Diagnostic& d) { report(diagnostics, d, "module"); return 1; }
+    catch (const Diagnostic& d) { report_source(d); return 1; }
+    catch (const project::LoadError& error) { report_project(error); return error.status; }
     catch (const std::exception& error) { report_load(error); return 2; }
 
     if (interactive) diagnostics << "Salus native REPL. Type :help for commands.\n";
@@ -177,7 +247,8 @@ int run_native_repl(const std::string& path, std::istream& commands, std::ostrea
             try {
                 diagnostics << (load() ? "Native module reloaded.\n" : "Native module unchanged.\n");
                 continue;
-            } catch (const Diagnostic& d) { report(diagnostics, d, "module"); }
+            } catch (const Diagnostic& d) { report_source(d); }
+            catch (const project::LoadError& error) { report_project(error); }
             catch (const std::exception& error) { report_load(error); }
             diagnostics << "previous native module kept\n";
         } else {
@@ -188,9 +259,9 @@ int run_native_repl(const std::string& path, std::istream& commands, std::ostrea
                 continue;
             }
             try { session->submit(type_only ? trim(text.substr(split)) : text, type_only, output); }
+            catch (const mir::NativeReplPanic& panic) { report_native_detail(diagnostics, panic.diagnostic, panic.source); }
             catch (const Diagnostic& d) {
-                if (d.code == "E_RUNTIME")
-                    diagnostics << "module:" << d.pos.line << ':' << d.pos.column << ": [E_RUNTIME] " << d.message << '\n';
+                if (d.code == "E_MODULE_PRIVATE") report_native_detail(diagnostics, d, "cell");
                 else report(diagnostics, d, "cell");
             }
             output.flush();

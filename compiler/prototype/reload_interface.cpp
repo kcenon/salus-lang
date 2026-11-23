@@ -169,6 +169,18 @@ bool same_module_layout(const Program& a, const Program& b) {
     return same_module_header(a, b) && compare_by_name(a.structures, b.structures, same_structure_layout);
 }
 
+std::vector<Program> split_reload_interfaces(const std::vector<modules::File>& files) {
+    std::vector<Program> parts;
+    for (std::uint32_t i = 0; i < files.size(); ++i) parts.push_back(parse(files[i].text, i));
+    return parts;
+}
+
+bool same_reload_graph(const std::vector<LinkedModule>& a, const std::vector<LinkedModule>& b) {
+    return std::ranges::equal(a, b, [](const LinkedModule& x, const LinkedModule& y) {
+        return x.name == y.name && x.imports == y.imports && x.reexports == y.reexports;
+    });
+}
+
 // 함수 본문의 변화와 호출자·저장된 값의 해석을 바꾸는 인터페이스 변화를 분류한다. 기존 프레임과 안전하게 공존할 판을 고르는 데 쓰인다.
 ReloadChanges compare_reload(const salus::Program& running, const salus::Program& fresh) {
     if (!same_module_header(running, fresh)) return {false, {}};

@@ -18,10 +18,13 @@ std::string anchored(const std::filesystem::path& base, const std::string& text)
 Manifest load(const std::string& path) {
     const std::optional<std::string> source = cli::read_file(path);
     if (!source) throw LoadError{path, {{}, "E_PROJECT_IO", "cannot read the project manifest"}, 2};
+    return load(path, *source);
+}
 
+Manifest load(const std::string& path, std::string_view source) {
     Manifest manifest;
     try {
-        manifest = parse(*source);
+        manifest = parse(source);
     } catch (const Diagnostic& d) {
         throw LoadError{path, d, 1};
     }

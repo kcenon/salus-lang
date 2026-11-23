@@ -157,8 +157,8 @@ std::string read_all(int fd) {
 }
 
 #if defined(__APPLE__) || defined(__linux__)
-extern "C" [[noreturn]] void repl_panic(const char*, std::int32_t line, std::int32_t column, const char* message) {
-    throw Diagnostic{{line, column}, "E_RUNTIME", message};
+extern "C" [[noreturn]] void repl_panic(const char* source, std::int32_t line, std::int32_t column, const char* message) {
+    throw NativeReplPanic{source, {{line, column}, "E_RUNTIME", message}};
 }
 #endif
 
