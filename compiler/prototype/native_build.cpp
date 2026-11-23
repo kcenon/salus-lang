@@ -14,11 +14,11 @@ void build_native(const Module&, const std::string&, const std::string&, const s
 NativeTestOutput run_native_test(const Module&, const std::string&, const std::string&, const std::string&, const RunOptions&) {
     throw std::runtime_error("native tests require the POSIX Salus linker driver");
 }
-NativeReplLibrary::NativeReplLibrary(const Module&, void*, Dispatch, Write) {
+NativeReplLibrary::NativeReplLibrary(const Module&, void*, Dispatch, Write, Read) {
     throw std::runtime_error("native REPL is supported on macOS and Linux");
 }
 NativeReplLibrary::~NativeReplLibrary() = default;
-std::int32_t NativeReplLibrary::call(Index, std::int32_t, const std::int32_t*) const {
+void NativeReplLibrary::call(Index, std::int32_t, const NativeReplValue*, NativeReplValue*) const {
     throw std::logic_error("native REPL library is unavailable");
 }
 } // namespace salus::mir
@@ -160,6 +160,14 @@ std::string read_all(int fd) {
 extern "C" [[noreturn]] void repl_panic(const char* source, std::int32_t line, std::int32_t column, const char* message) {
     throw NativeReplPanic{source, {{line, column}, "E_RUNTIME", message}};
 }
+
+extern "C" native::Text* repl_text_literal(const char* bytes, std::int64_t size) {
+    return native::make_text(std::string(bytes, size));
+}
+
+extern "C" std::int32_t repl_text_equal(const char* a, std::int64_t an, const char* b, std::int64_t bn) {
+    return std::string_view(a, an) == std::string_view(b, bn);
+}
 #endif
 
 class FileActions {
@@ -237,7 +245,7 @@ NativeTestOutput run_native_test(const Module& module, const std::string& source
     return {status, read_all(out.fd), read_all(err.fd)};
 }
 
-NativeReplLibrary::NativeReplLibrary(const Module& module, void* context, Dispatch dispatch, Write write) {
+NativeReplLibrary::NativeReplLibrary(const Module& module, void* context, Dispatch dispatch, Write write, Read read) {
 #if defined(__APPLE__) || defined(__linux__)
     BuildDirectory tmp(fs::temp_directory_path());
     const auto ll = tmp.path / "module.ll", library = tmp.path / "module.so";
@@ -265,6 +273,10 @@ NativeReplLibrary::NativeReplLibrary(const Module& module, void* context, Dispat
     using SetOutput = void (*)(Write);
     const auto set_output = reinterpret_cast<SetOutput>(dlsym(candidate.get(), "salus_repl_set_output"));
     if (!set_output) throw std::runtime_error("native REPL module is missing its output entry point");
+    using SetText = void (*)(decltype(&repl_text_literal), decltype(&salus_text_retain), decltype(&salus_text_release),
+                             decltype(&salus_format_new), decltype(&salus_format_append), decltype(&repl_text_equal), Read);
+    const auto set_text = reinterpret_cast<SetText>(dlsym(candidate.get(), "salus_repl_set_text"));
+    if (!set_text) throw std::runtime_error("native REPL module is missing its text runtime entry point");
     for (Index i = 0; i < module.functions.size(); ++i) {
         const auto name = "salus_repl_call_" + std::to_string(i);
         const auto call = reinterpret_cast<Call>(dlsym(candidate.get(), name.c_str()));
@@ -274,12 +286,15 @@ NativeReplLibrary::NativeReplLibrary(const Module& module, void* context, Dispat
     set_panic(repl_panic);
     set_dispatch(context, dispatch);
     set_output(write);
+    set_text(repl_text_literal, salus_text_retain, salus_text_release, salus_format_new, salus_format_append,
+             repl_text_equal, read);
     handle_ = candidate.release();
 #else
     (void)module;
     (void)context;
     (void)dispatch;
     (void)write;
+    (void)read;
     throw std::runtime_error("native REPL is supported on macOS and Linux");
 #endif
 }
@@ -288,8 +303,8 @@ NativeReplLibrary::~NativeReplLibrary() {
     if (handle_) dlclose(handle_);
 }
 
-std::int32_t NativeReplLibrary::call(Index function, std::int32_t depth, const std::int32_t* args) const {
-    return calls_.at(function)(depth, args);
+void NativeReplLibrary::call(Index function, std::int32_t depth, const NativeReplValue* args, NativeReplValue* result) const {
+    calls_.at(function)(depth, args, result);
 }
 
 } // namespace salus::mir

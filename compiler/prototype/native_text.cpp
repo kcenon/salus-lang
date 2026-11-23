@@ -49,6 +49,8 @@ std::string_view view(const Text* text) {
 
 } // namespace
 
+salus::native::Text* salus::native::make_text(std::string bytes) { return new Builder(std::move(bytes)); }
+
 extern "C" {
 
 void salus_write_range(const void* slot) {
@@ -115,7 +117,7 @@ Text* salus_read_line() {
     std::cout.flush();
     std::string line;
     if (!salus::read_text_line(salus::coop::StackTasks::input(), line)) return nullptr;
-    return new Builder(std::move(line));
+    return salus::native::make_text(std::move(line));
 }
 
 // 구분자와 번호로 찾은 필드를 네이티브 텍스트 값으로 돌려준다. 반환값이 원본 버퍼보다 오래 살아도 내용을 쓸 수 있어야 한다.

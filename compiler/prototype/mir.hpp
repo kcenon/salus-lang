@@ -1,6 +1,7 @@
 #pragma once
 
 #include "syntax.hpp"
+#include "native_text.hpp"
 
 #include <atomic>
 #include <compare>
@@ -114,7 +115,7 @@ struct Instruction {
     // Format 전용이며 args와 나란하다: 수량 피연산자의 표준 unit_text,
     // 또는 그 밖의 모든 피연산자에 대해서는 빈 문자열이다.
     std::vector<std::string> format_units;
-    enum class PrintKind { Log, Println, PrintlnLiteral } print = PrintKind::Log;
+    bool println = false; // Op::Print originated at io::println (rather than log::info).
 };
 
 // 디버그 하향 변환 전용: 이름 있는 소스 바인딩이다. 각각은 같은 지점에서 보이는
@@ -384,19 +385,28 @@ struct NativeReplPanic {
 
 enum class NativeReplOutput : std::int32_t { I32, Bool, Text };
 
+// Matches LLVM %salus.repl.value = type { i32, ptr }. Text arguments borrow, text results transfer ownership.
+struct NativeReplValue {
+    std::int32_t scalar = 0;
+    native::Text* text = nullptr;
+};
+static_assert(std::is_standard_layout_v<NativeReplValue>);
+
 // One development-only native generation. Calls use separate lib-private code and a uniform scalar ABI.
 class NativeReplLibrary {
 public:
-    using Dispatch = std::int32_t (*)(void*, std::uint32_t, const char*, std::int32_t, const std::int32_t*, std::uint64_t);
+    using Dispatch = void (*)(void*, std::uint32_t, const char*, std::int32_t, const NativeReplValue*, std::uint64_t,
+                              NativeReplValue*);
     using Write = void (*)(void*, std::int32_t, std::int32_t, const char*, std::uint64_t);
-    NativeReplLibrary(const Module& module, void* context, Dispatch dispatch, Write write);
+    using Read = native::Text* (*)(void*);
+    NativeReplLibrary(const Module& module, void* context, Dispatch dispatch, Write write, Read read);
     ~NativeReplLibrary();
     NativeReplLibrary(const NativeReplLibrary&) = delete;
     NativeReplLibrary& operator=(const NativeReplLibrary&) = delete;
-    std::int32_t call(Index function, std::int32_t depth, const std::int32_t* args) const;
+    void call(Index function, std::int32_t depth, const NativeReplValue* args, NativeReplValue* result) const;
 
 private:
-    using Call = std::int32_t (*)(std::int32_t, const std::int32_t*);
+    using Call = void (*)(std::int32_t, const NativeReplValue*, NativeReplValue*);
     std::vector<Call> calls_;
     void* handle_ = nullptr;
 };

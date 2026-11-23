@@ -2628,7 +2628,7 @@ async fn later() { time::sleep_until(3).await; assert(true); }''')
     ]
 
     @contextmanager
-    def live_native_repl(self, program):
+    def live_native_repl(self, program, input_file=None):
         import select
         import shlex
 
@@ -2658,7 +2658,8 @@ exec {shlex.quote(clang)} "$@"
 """)
         driver.chmod(0o700)
         env = dict(os.environ, TMPDIR=str(scratch), SALUS_CLANGXX=str(driver))
-        with subprocess.Popen([BINARY, "repl", "--engine", "native", program], stdin=subprocess.PIPE,
+        input_args = ["--input", input_file] if input_file is not None else []
+        with subprocess.Popen([BINARY, "repl", "--engine", "native", *input_args, program], stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as child:
             def console(commands, expected):
                 child.stdin.write(commands.encode())
@@ -3094,15 +3095,13 @@ fn run(boom: bool) -> i32 {
         self.assertIn(b"console input/output failed", diagnostics)
 
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
-    def test_repl_native_keeps_text_and_effects_outside_the_print_subset_unavailable(self):
+    def test_repl_native_keeps_protected_values_and_out_of_scope_effects_unavailable(self):
         for source, status, message in (
             ('fn f() { io::println(Phi::new("PRIVATE-NATIVE-SENTINEL")); }', 1, "[E_PHI]"),
-            ('fn f() { let s = "literal binding"; io::println(s); }', 2, "println requires i32, bool or a string literal"),
-            ('fn f() { io::println(f"dynamic {true}"); }', 2, "println requires i32, bool or a string literal"),
-            ('fn f(s: str) { io::println(s); }', 2, "requires i32 or bool parameters"),
-            ('fn f() -> str { "returned" }', 2, "requires i32 or bool parameters"),
-            ('fn f() { let s = io::read_line(); }', 2, "direct println string literal"),
-            ('fn f() { io::println(1.5); }', 2, "println requires i32, bool or a string literal"),
+            ('fn f() { io::println(f"{Phi::new(\"PRIVATE-NATIVE-SENTINEL\")}"); }', 1, "[E_PHI]"),
+            ('fn f() { io::println(1.5); }', 2, "integer range values inside functions"),
+            ('fn f() { let count = text::byte_len("abc"); }', 2, "unsupported runtime operations"),
+            ('fn f() { trace::audit("line"); }', 2, "unsupported runtime operations"),
             ('fn f() { log::info(true); }', 2, "unsupported runtime operations"),
         ):
             with self.subTest(source=source):
@@ -3113,9 +3112,122 @@ fn run(boom: bool) -> i32 {
                 self.assertNotIn("PRIVATE-NATIVE-SENTINEL", run.stderr)
 
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_text_and_file_input_match_mir_and_built_program(self):
+        clang = os.environ.get("SALUS_CLANGXX") or "clang++"
+        if not shutil.which(clang):
+            self.skipTest("clang++ is not available")
+        self.write(r'''module sample;
+fn decorate(label: str, count: i32, ok: bool) -> str {
+    let line = io::read_line();
+    if line == "" { f"EOF:{label}:{ok}" } else { f"{label}:{count}:{ok}:{line}" }
+}
+fn identity(value: str) -> str { value }
+fn main() {
+    io::println(decorate("한\0글", 7, true));
+    io::println(decorate("tail", -8, false));
+    io::println(decorate("", 0, false));
+    io::println(identity("😀\0"));
+}
+''')
+        binary = self.source.with_name("native")
+        built = invoke("build", "-o", binary, self.source)
+        self.assertEqual(built.returncode, 0, built)
+        contents = "line\0😀\r\nlast".encode()
+        fixture = self.source.with_name("입력 test.txt")
+        fixture.write_bytes(contents)
+        expected = ("한\0글:7:true:line\0😀\r\n\ntail:-8:false:last\nEOF::false\n😀\0\n").encode()
+        for args, stdin, prefix in (
+            ([BINARY, "run", "--engine", "mir", self.source], contents, b""),
+            ([binary], contents, b""),
+            ([BINARY, "repl", "--engine", "native", "--input", fixture, self.source],
+             b':type decorate("check",1,true)\nidentity("hidden")\nidentity("also hidden");\nmain()\n',
+             b"str\n<masked>\n"),
+        ):
+            run = subprocess.run(args, input=stdin, capture_output=True, timeout=12)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, prefix + expected, b""), args)
+        unavailable = self.repl("main()\n", "--engine", "native", "--input", fixture.with_suffix(".missing"), self.source)
+        self.assertEqual((unavailable.returncode, unavailable.stdout), (2, ""))
+        self.assertIn("cannot open program input file", unavailable.stderr)
+        empty = self.repl("main()\n", "--engine", "native", self.source)
+        self.assertEqual((empty.returncode, empty.stdout, empty.stderr),
+                         (0, "EOF:한\0글:true\nEOF:tail:false\nEOF::false\n😀\0\n", ""))
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_text_survives_producer_unload_and_input_survives_unwind(self):
+        import select
+
+        original = r'''module live;
+fn harvest(prefix: str, literal: bool) -> str {
+    if literal { "A-literal\0" } else { f"A[{prefix}|{io::read_line()}]" }
+}
+fn run() {
+    let literal = harvest("label", true);
+    let heap = harvest("한\0글", false);
+    let tail = harvest(heap, false);
+    io::println(f"A caller:{literal}|{heap}|{tail}");
+}
+fn echo() { io::println(io::read_line()); }
+fn failed(value: str) { let message = f"owned {value}"; assert(false); }
+'''
+        self.write(original)
+        fixture = self.source.with_name("program input")
+        fixture.write_bytes("first\0😀\r\nsecond\nconsumed\nretained\n".encode() + b"\xff\nlast")
+        with self.live_native_repl(self.source, fixture) as (child, _, mode, log):
+            def pause(commands):
+                self.native_pause(child, commands, "live::harvest", 2)
+
+            def send(commands):
+                child.stdin.write(commands.encode())
+                child.stdin.flush()
+
+            def output(expected):
+                expected = expected.encode()
+                got = b""
+                while len(got) < len(expected):
+                    self.assertTrue(select.select([child.stdout], [], [], 10)[0], (expected, got))
+                    chunk = os.read(child.stdout.fileno(), 8192)
+                    self.assertTrue(chunk, (expected, got))
+                    got += chunk
+                self.assertEqual(got, expected)
+
+            def version(label):
+                return original.replace("A-literal", label + "-literal").replace("A[", label + "[").replace("A caller", label + " caller")
+
+            pause(":break harvest\nrun()\n")
+            self.write(version("B"))
+            pause(":reload\n:continue\n")
+            pause(":continue\n")
+            # The A caller holds B's literal and heap results while B unloads. Pass B's heap to C.
+            self.write(version("C"))
+            mode.write_text("unloadable")
+            self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept\n")
+            mode.unlink()
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.\n")
+            send(":continue\n")
+            heap = "B[한\0글|first\0😀\r\n]"
+            output(f"A caller:B-literal\0|{heap}|C[{heap}|second\n]\n")
+
+            pause("run()\n")
+            pause(":continue\n")
+            pause(":continue\n")  # The first read during this call consumed "consumed".
+            self.native_repl_diagnostic(child, ":cancel\n", b"Native call cancelled.\n")
+            send("echo()\n")
+            output("retained\n\n")
+            self.native_repl_diagnostic(child, "echo()\n", b"cannot read a UTF-8 input line")
+            self.native_repl_diagnostic(child, 'failed("literal argument")\n', b"assertion failed")
+            send("echo()\necho()\n")
+            output("last\n\n")
+
+            pause("run()\n")
+            pause(":continue\n")  # EOF during the pause unwinds the caller holding a literal.
+            end, err = child.communicate(timeout=10)
+        self.assertEqual((child.returncode, end, err), (0, b"", b""))
+        self.assertEqual(len(log.read_text().splitlines()), 4)
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
     def test_repl_native_rejects_unsupported_module_interfaces_and_options(self):
         for source, message in (
-            ("module sample; fn bad(x: f64) -> f64 { x }", "requires i32 or bool parameters"),
+            ("module sample; fn bad(x: f64) -> f64 { x }", "requires i32, bool or str parameters"),
             ("module sample; struct Data { value: i32; } fn f() -> i32 { 1 }", "does not support nominal types"),
             ("module sample; async fn f() -> i32 { 1 }", "only synchronous scalar modules"),
         ):
@@ -3123,14 +3235,14 @@ fn run(boom: bool) -> i32 {
             rejected = self.repl(":help\n", "--engine", "native", self.source)
             self.assertEqual((rejected.returncode, rejected.stdout), (2, ""))
             self.assertIn(message, rejected.stderr)
-        for args in ((), ("--input", self.source, self.source)):
+        for args in ((), ("--input", self.source)):
             rejected = self.repl("", "--engine", "native", *args)
             self.assertEqual((rejected.returncode, rejected.stdout, rejected.stderr),
-                             (2, "", "usage: salus repl --engine native MODULE.sal|FILE.salproj\n"))
+                             (2, "", "usage: salus repl --engine native [--input FILE] MODULE.sal|FILE.salproj\n"))
         for args in (("--engine",), ("--engine", "unknown"), ("--engine", "native", "--engine", "native")):
             rejected = self.repl("", *args)
             self.assertEqual((rejected.returncode, rejected.stdout, rejected.stderr),
-                             (2, "", "usage: salus repl --engine native MODULE.sal|FILE.salproj\n"))
+                             (2, "", "usage: salus repl --engine native [--input FILE] MODULE.sal|FILE.salproj\n"))
 
     def test_repl_loads_functions_and_preserves_checked_bindings(self):
         result = self.repl("let mass = total(250[mg], 750[mg]);\n:type mass\nmass\n:own mass\n"

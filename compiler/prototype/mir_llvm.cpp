@@ -567,7 +567,9 @@ public:
             std::size_t arity = 0;
             for (const auto& ins : fn_.code)
                 if (ins.op == Op::Call) arity = std::max(arity, ins.args.size());
-            if (arity != 0) line("%repl.args = alloca i32, i64 " + std::to_string(arity));
+            if (arity != 0) line("%repl.args = alloca %salus.repl.value, i64 " + std::to_string(arity));
+            if (std::ranges::any_of(fn_.code, [](const auto& ins) { return ins.op == Op::Call; }))
+                line("%repl.result = alloca %salus.repl.value");
         }
         if (format_slot_) {
             line(std::string(kFormatSlot) + " = alloca ptr");
@@ -842,12 +844,13 @@ private:
         const std::string source = ctx_.pool.c_string(ctx_.source_of(pos));
         const std::string text = ctx_.pool.c_string(message);
         const std::string arguments = "ptr " + source + ", " + position_args(pos) + ", ptr " + text;
-        if (ctx_.owning) {
+        if (ctx_.owning && !ctx_.repl) {
             ctx_.runtime.raise = true;
             throwing_call("void", "@salus_raise", arguments);
         } else {
             ctx_.runtime.fail = true;
-            line("call void @salus_fail(" + arguments + ")");
+            if (ctx_.repl) throwing_call("void", "@salus_fail", arguments);
+            else line("call void @salus_fail(" + arguments + ")");
         }
         line("unreachable");
         open_ = false;
@@ -893,8 +896,15 @@ private:
             store(ins.dst, Type::Bool, ins.integer != 0 ? "true" : "false");
             return;
         case Op::String:
-            // 불멸 리터럴 헤더이므로 소유권 이전은 아무 일도 하지 않는다.
-            assign(ins.dst, Type::Text, ctx_.pool.text(ins.text), true);
+            if (ctx_.repl) {
+                // Copy into host ownership before a result can outlive the DSO's literal bytes.
+                const auto value = throwing_call("ptr", "@salus_repl_text_literal",
+                    "ptr " + ctx_.pool.bytes(ins.text) + ", i64 " + std::to_string(ins.text.size()));
+                assign(ins.dst, Type::Text, value, true);
+            } else {
+                // 불멸 리터럴 헤더이므로 소유권 이전은 아무 일도 하지 않는다.
+                assign(ins.dst, Type::Text, ctx_.pool.text(ins.text), true);
+            }
             return;
         case Op::Format:
             format(ins);
@@ -1673,7 +1683,7 @@ private:
             values.push_back(load(src));
         }
         hit("mir.call", ins.pos);
-        if (ctx_.owning) {
+        if (ctx_.owning && !ctx_.repl) {
             ctx_.runtime.check_call = true;
             throwing_call("void", "@salus_check_call",
                           "i32 %depth, ptr " + ctx_.pool.c_string(callee.name) + ", ptr " +
@@ -1718,20 +1728,32 @@ private:
                 line(value + " = zext i1 " + values[k] + " to i32");
             }
             const std::string slot = temp();
-            line(slot + " = getelementptr i32, ptr %repl.args, i64 " + std::to_string(k));
-            line("store i32 " + value + ", ptr " + slot);
+            const bool text = callee.slots[k] == Type::Text;
+            line(slot + " = getelementptr %salus.repl.value, ptr %repl.args, i64 " + std::to_string(k) +
+                 (text ? ", i32 1" : ", i32 0"));
+            line(std::string(text ? "store ptr " : "store i32 ") + value + ", ptr " + slot);
         }
-        const std::string dispatch = temp(), context = temp(), result = temp();
+        const std::string dispatch = temp(), context = temp();
         line(dispatch + " = load ptr, ptr @salus_repl_dispatch");
         line(context + " = load ptr, ptr @salus_repl_context");
-        line(result + " = call i32 " + dispatch + "(ptr " + context + ", i32 " + std::to_string(callee.pos.file) +
-             ", ptr " + ctx_.pool.c_string(callee.name) + ", i32 " + depth + ", ptr " +
-             (values.empty() ? "null" : "%repl.args") + ", i64 " + std::to_string(values.size()) + ')');
+        throwing_call("void", dispatch, "ptr " + context + ", i32 " + std::to_string(callee.pos.file) +
+            ", ptr " + ctx_.pool.c_string(callee.name) + ", i32 " + depth + ", ptr " +
+            (values.empty() ? "null" : "%repl.args") + ", i64 " + std::to_string(values.size()) + ", ptr %repl.result");
+        if (callee.result == Type::Unit) return;
+        const std::string field = temp(), result = temp();
+        const bool text = callee.result == Type::Text;
+        line(field + " = getelementptr %salus.repl.value, ptr %repl.result, i64 0, i32 " + (text ? "1" : "0"));
+        line(result + (text ? " = load ptr, ptr " : " = load i32, ptr ") + field);
         if (callee.result == Type::Bool) {
             const std::string decoded = temp();
             line(decoded + " = trunc i32 " + result + " to i1");
             assign(ins.dst, callee.result, decoded, true);
-        } else if (callee.result != Type::Unit) assign(ins.dst, callee.result, result, true);
+        } else assign(ins.dst, callee.result, result, true);
+    }
+
+    void print_call(const char* symbol, const std::string& args) {
+        if (ctx_.repl) throwing_call("void", symbol, args);
+        else line("call void " + std::string(symbol) + '(' + args + ')');
     }
 
     void print(const Instruction& ins) {
@@ -1744,7 +1766,7 @@ private:
         case Type::I32: {
             const std::string value = load(src);
             ctx_.runtime.write_i32 = true;
-            line("call void @salus_write_i32(i32 " + value + ")");
+            print_call("@salus_write_i32", "i32 " + value);
             return;
         }
         case Type::Range:
@@ -1769,14 +1791,14 @@ private:
             ctx_.runtime.write_bool = true;
             const std::string wide = temp();
             line(wide + " = zext i1 " + value + " to i32");
-            line("call void @salus_write_bool(i32 " + wide + ")");
+            print_call("@salus_write_bool", "i32 " + wide);
             return;
         }
         case Type::Text: {
             const std::string value = load(src);
             ctx_.runtime.write_text = true;
             const auto [data, size] = text_parts(value);
-            line("call void @salus_write_text(ptr " + data + ", i64 " + size + ")");
+            print_call("@salus_write_text", "ptr " + data + ", i64 " + size);
             return;
         }
         case Type::Phi:
@@ -2508,71 +2530,100 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     ir << body.str();
 }
 
+static void emit_repl_text_bridges(std::ostream& ir) {
+    struct Bridge {
+        std::string_view symbol, result, parameters;
+        bool host_context = false;
+    };
+    // In the same order as NativeReplLibrary's typed set_text call.
+    constexpr Bridge bridges[] = {
+        {"salus_repl_text_literal", "ptr", "ptr %bytes, i64 %size"},
+        {"salus_text_retain", "void", "ptr %text"},
+        {"salus_text_release", "void", "ptr %text"},
+        {"salus_format_new", "ptr", ""},
+        {"salus_format_append", "void", "ptr %out, i32 %kind, ptr %slot, ptr %label, i64 %size"},
+        {"salus_text_equal", "i32", "ptr %a, i64 %an, ptr %b, i64 %bn"},
+        {"salus_read_line", "ptr", "", true},
+    };
+    for (const auto& bridge : bridges) ir << '@' << bridge.symbol << ".host = internal global ptr null\n";
+    ir << "\ndefine void @salus_repl_set_text(";
+    for (std::size_t i = 0; i < std::size(bridges); ++i) ir << (i ? ", " : "") << "ptr %p" << i;
+    ir << ") {\n";
+    for (std::size_t i = 0; i < std::size(bridges); ++i)
+        ir << "  store ptr %p" << i << ", ptr @" << bridges[i].symbol << ".host\n";
+    ir << "  ret void\n}\n\n";
+    for (const auto& bridge : bridges) {
+        ir << "define internal " << bridge.result << " @" << bridge.symbol << '(' << bridge.parameters << ") uwtable {\n"
+              "  %callback = load ptr, ptr @" << bridge.symbol << ".host\n";
+        if (bridge.host_context) ir << "  %context = load ptr, ptr @salus_repl_context\n";
+        ir << (bridge.result == "void" ? "  call " : "  %result = call ") << bridge.result << " %callback("
+           << (bridge.host_context ? "ptr %context" : bridge.parameters) << ")\n"
+           << "  ret " << bridge.result << (bridge.result == "void" ? "" : " %result") << "\n}\n\n";
+    }
+}
+
 void emit_repl_llvm(const Module& module, std::ostream& ir) {
     if (module.tasks || !module.arrays.empty() || !module.structures.empty())
         throw std::runtime_error("native REPL supports only synchronous scalar modules");
     ConstantPool pool;
     RuntimeUse runtime;
     const std::vector<bool> ahead(module.functions.size());
-    // Scalar functions have no owned values to clean up. Keep unwind tables so a checked panic can reach the host.
     const std::string_view entry = module.sources.empty() ? "module" : std::string_view(module.sources.front());
-    const Context context{module, entry, false, false, false, pool, runtime, ahead, " uwtable", true};
+    // Use the native text ownership and unwind paths even in generations with only text literals.
+    const Context context{module, entry, false, true, true, pool, runtime, ahead, " uwtable", true};
     std::ostringstream body;
-    const auto scalar = [](Type type) { return type == Type::I32 || type == Type::Bool; };
+    const auto value_type = [](Type type) { return type == Type::I32 || type == Type::Bool || type == Type::Text; };
     for (Index index = 0; index < module.functions.size(); ++index) {
         const auto& fn = module.functions[index];
         if (fn.parameters > fn.slots.size()) invalid("function has more parameters than slots");
-        if ((fn.result != Type::Unit && !scalar(fn.result)) ||
-            !std::all_of(fn.slots.begin(), fn.slots.begin() + fn.parameters, scalar))
-            throw std::runtime_error("native REPL requires i32 or bool parameters and i32, bool or unit results");
-        std::set<Index> literal_slots;
+        if ((fn.result != Type::Unit && !value_type(fn.result)) ||
+            !std::all_of(fn.slots.begin(), fn.slots.begin() + fn.parameters, value_type))
+            throw std::runtime_error("native REPL requires i32, bool or str parameters and i32, bool, str or unit results");
+        if (!std::all_of(fn.slots.begin(), fn.slots.end(), [&](Type type) {
+                return value_type(type) || type == Type::Unit || type == Type::Range;
+            })) throw std::runtime_error("native REPL supports only i32, bool, str and integer range values inside functions");
         for (const auto& ins : fn.code) {
             if (ins.op != Op::Print) continue;
-            const Index slot = ins.args.at(0);
-            const Type type = fn.slots.at(slot);
-            if (ins.print == Instruction::PrintKind::Log)
+            if (!ins.println)
                 throw std::runtime_error("native REPL module requires unsupported runtime operations");
-            if (type == Type::Text && ins.print == Instruction::PrintKind::PrintlnLiteral) literal_slots.insert(slot);
-            else if (!scalar(type)) throw std::runtime_error("native REPL println requires i32, bool or a string literal");
-        }
-        for (Index slot = 0; slot < fn.slots.size(); ++slot) {
-            const Type type = fn.slots[slot];
-            if (type == Type::Text && !literal_slots.contains(slot))
-                throw std::runtime_error("native REPL supports text only in a direct println string literal");
-            if (!scalar(type) && type != Type::Unit && type != Type::Range && type != Type::Text)
-                throw std::runtime_error("native REPL supports only i32, bool and integer range values inside functions");
-        }
-        // No text value may escape the generation that owns the literal's immutable bytes.
-        for (const auto& ins : fn.code) {
-            if ((literal_slots.contains(ins.dst) && ins.op != Op::String) ||
-                (std::ranges::any_of(ins.args, [&](Index slot) { return literal_slots.contains(slot); }) &&
-                 !(ins.op == Op::Print && ins.print == Instruction::PrintKind::PrintlnLiteral)))
-                invalid("native REPL string literal outside println");
+            if (!value_type(fn.slots.at(ins.args.at(0))))
+                throw std::runtime_error("native REPL println requires i32, bool or str");
         }
         FunctionEmitter(context, index, body).emit();
-        body << "define i32 @salus_repl_call_" << index << "(i32 %depth, ptr %args) uwtable {\nentry:\n";
+        body << "define void @salus_repl_call_" << index << "(i32 %depth, ptr %args, ptr %out) uwtable {\nentry:\n";
         std::string arguments = "i32 %depth";
         for (Index p = 0; p < fn.parameters; ++p) {
-            body << "  %addr" << p << " = getelementptr i32, ptr %args, i64 " << p << '\n'
-                 << "  %arg" << p << " = load i32, ptr %addr" << p << '\n';
-            if (fn.slots[p] == Type::Bool) {
+            const Type type = fn.slots[p];
+            const bool text = type == Type::Text;
+            body << "  %addr" << p << " = getelementptr %salus.repl.value, ptr %args, i64 " << p << ", i32 "
+                 << (text ? 1 : 0) << '\n'
+                 << "  %arg" << p << " = load " << (text ? "ptr" : "i32") << ", ptr %addr" << p << '\n';
+            if (type == Type::Bool) {
                 body << "  %bool" << p << " = trunc i32 %arg" << p << " to i1\n";
                 arguments += ", i1 %bool" + std::to_string(p);
-            } else arguments += ", i32 %arg" + std::to_string(p);
+            } else arguments += ", " + llvm_type(type) + " %arg" + std::to_string(p);
         }
         body << (fn.result == Type::Unit ? "  call " : "  %result = call ") << llvm_type(fn.result) << ' '
              << function_symbol(index) << '(' << arguments << ")\n";
-        if (fn.result == Type::Bool) body << "  %encoded = zext i1 %result to i32\n  ret i32 %encoded\n";
-        else body << (fn.result == Type::Unit ? "  ret i32 0\n" : "  ret i32 %result\n");
-        body << "}\n\n";
+        if (fn.result != Type::Unit) {
+            const bool text = fn.result == Type::Text;
+            body << "  %field = getelementptr %salus.repl.value, ptr %out, i64 0, i32 " << (text ? 1 : 0) << '\n';
+            if (fn.result == Type::Bool)
+                body << "  %encoded = zext i1 %result to i32\n  store i32 %encoded, ptr %field\n";
+            else body << "  store " << llvm_type(fn.result) << " %result, ptr %field\n";
+        }
+        body << "  ret void\n}\n\n";
     }
     const bool needs_panic = std::exchange(runtime.fail, false);
     const bool write_i32 = std::exchange(runtime.write_i32, false);
     const bool write_bool = std::exchange(runtime.write_bool, false);
     const bool write_text = std::exchange(runtime.write_text, false);
+    runtime.text_retain = runtime.text_release = runtime.format_new = runtime.format_append = false;
+    runtime.text_equal = runtime.read_line = false;
     if (runtime.needs_runtime())
         throw std::runtime_error("native REPL module requires unsupported runtime operations");
 
+    ir << "%salus.repl.value = type { i32, ptr }\n\n";
     pool.emit(ir);
     runtime.emit(ir);
     ir << "@salus_repl_panic = internal global ptr null\n\n"
@@ -2600,6 +2651,7 @@ void emit_repl_llvm(const Module& module, std::ostream& ir) {
     if (write_i32) writer("i32(i32 %value)", NativeReplOutput::I32, "i32 %value, ptr null, i64 0");
     if (write_bool) writer("bool(i32 %value)", NativeReplOutput::Bool, "i32 %value, ptr null, i64 0");
     if (write_text) writer("text(ptr %data, i64 %size)", NativeReplOutput::Text, "i32 0, ptr %data, i64 %size");
+    emit_repl_text_bridges(ir);
     ir << body.str();
 }
 

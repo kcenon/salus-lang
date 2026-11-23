@@ -996,9 +996,7 @@ private:
         if (op == Op::Integer) i.integer = analysis_.exprs.at(&e.args.front()).type.length;
         if (op == Op::Print) {
             i.text = display_unit(e.args.front());
-            if (meta.builtin == B::Println)
-                i.print = e.args.front().kind == Expr::Kind::String ? Instruction::PrintKind::PrintlnLiteral
-                                                                 : Instruction::PrintKind::Println;
+            i.println = meta.builtin == B::Println;
         }
         if (op == Op::Format) {
             for (const Expr& part : e.args) i.format_units.push_back(display_unit(part));

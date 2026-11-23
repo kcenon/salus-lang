@@ -6,7 +6,7 @@ usage: salus check [--library] [--max-errors N] [--project FILE.salproj] FILE
        salus verify FILE.salproj
        salus fmt [--check] [--indent-width N | --use-tabs] FILE | --stdin
        salus repl [--input FILE] [MODULE.sal]
-       salus repl --engine native MODULE.sal|FILE.salproj
+       salus repl --engine native [--input FILE] MODULE.sal|FILE.salproj
        salus test [--list] [--json] [--filter NAME] [--verifies ID] [--engines=ast|mir|native|both] [--input FILE] [--project FILE.salproj] [FILE|DIR]
        salus trace [--json] [--requirements IDS.txt] [FILE|DIR]
        salus trace --impact REV|BASE..TIP|BASE...TIP [--json] [FILE|DIR]

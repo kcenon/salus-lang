@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <type_traits>
 
 namespace salus::native {
@@ -15,6 +16,7 @@ struct Text {
     std::int64_t size;
 };
 static_assert(std::is_standard_layout_v<Text>);
+Text* make_text(std::string bytes);
 
 enum class FormatKind : std::int32_t { Text = 0, I32 = 1, F64 = 2, Bool = 3, Point = 4, Affine = 5, Range = 6 };
 

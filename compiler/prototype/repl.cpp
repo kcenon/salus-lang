@@ -7,6 +7,7 @@
 #include "project.hpp"
 #include "recording.hpp"
 #include "reload_interface.hpp"
+#include "scalar_io.hpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -31,7 +32,7 @@ constexpr std::string_view help =
     ":quit            leave the REPL (EOF also quits)\n";
 
 constexpr std::string_view whitespace = " \t\n\v\f\r";
-constexpr std::string_view native_usage = "usage: salus repl --engine native MODULE.sal|FILE.salproj\n";
+constexpr std::string_view native_usage = "usage: salus repl --engine native [--input FILE] MODULE.sal|FILE.salproj\n";
 
 std::string_view trim(std::string_view s) {
     const auto first = s.find_first_not_of(whitespace);
@@ -83,7 +84,7 @@ void report_native_detail(std::ostream& out, const Diagnostic& d, std::string_vi
 }
 
 constexpr std::string_view native_help =
-    "NAME(ARGS)       call an entry function or QUALIFIER::NAME with i32 or bool literals\n"
+    "NAME(ARGS)       call an entry function or QUALIFIER::NAME with i32, bool or str literals\n"
     ":type CALL       show the result type without calling it\n"
     ":reload          compile and load updated function bodies\n"
     ":break NAME      pause before nested calls to an entry or qualified function\n"
@@ -101,6 +102,7 @@ constexpr std::string_view native_pause_help =
 const char* native_type(mir::Type type) {
     if (type == mir::Type::I32) return "i32";
     if (type == mir::Type::Bool) return "bool";
+    if (type == mir::Type::Text) return "str";
     return "unit";
 }
 
@@ -114,9 +116,9 @@ struct NativeSession {
 
     NativeSession(std::vector<modules::File> sources, std::vector<LinkedModule> modules, std::vector<Program> parts,
                   mir::Module code, void* context, mir::NativeReplLibrary::Dispatch dispatch,
-                  mir::NativeReplLibrary::Write write)
+                  mir::NativeReplLibrary::Write write, mir::NativeReplLibrary::Read read)
         : files(std::move(sources)), graph(std::move(modules)), interfaces(std::move(parts)),
-          module(std::move(code)), library(module, context, dispatch, write) {
+          module(std::move(code)), library(module, context, dispatch, write, read) {
         for (mir::Index i = 0; i < module.functions.size(); ++i) {
             const auto& function = module.functions[i];
             functions.emplace(std::pair{function.pos.file, std::string_view(function.name)}, i);
@@ -155,11 +157,21 @@ struct NativeSession {
         if (call.args.size() != function.parameters)
             throw Diagnostic{call.pos, "E_TYPE", "wrong number of arguments"};
 
-        std::vector<std::int32_t> args;
+        using OwnedText = std::unique_ptr<native::Text, decltype(&salus_text_release)>;
+        std::vector<OwnedText> text_args;
+        std::vector<mir::NativeReplValue> args(function.parameters);
         for (std::size_t i = 0; i < function.parameters; ++i) {
             const auto& value = call.args[i];
             if (function.slots[i] == mir::Type::Bool && value.kind == Expr::Kind::Boolean) {
-                args.push_back(value.text == "true");
+                args[i].scalar = value.text == "true";
+                continue;
+            }
+            if (function.slots[i] == mir::Type::Text && value.kind == Expr::Kind::String) {
+                if (!type_only) {
+                    OwnedText text(native::make_text(value.text), salus_text_release);
+                    args[i].text = text.get();
+                    text_args.push_back(std::move(text));
+                }
                 continue;
             }
             const bool negative = value.kind == Expr::Kind::Unary && value.text == "-";
@@ -167,31 +179,43 @@ struct NativeSession {
             if (function.slots[i] != mir::Type::I32 || digits.kind != Expr::Kind::Number ||
                 !digits.unit.empty() || !is_decimal_integer(digits.text))
                 throw Diagnostic{value.pos, "E_TYPE", "expected a literal matching the parameter type"};
-            args.push_back(parse_i32_literal(digits.text, negative, value.pos));
+            args[i].scalar = parse_i32_literal(digits.text, negative, value.pos);
         }
 
         if (type_only) output << native_type(function.result) << '\n';
         else {
-            const auto result = library.call(index, 1, args.data());
+            mir::NativeReplValue result;
+            library.call(index, 1, args.data(), &result);
+            const OwnedText owned(result.text, salus_text_release);
             if (cell.kind == Statement::Kind::Tail) {
-                if (function.result == mir::Type::I32) output << result << '\n';
-                else if (function.result == mir::Type::Bool) output << (result ? "true\n" : "false\n");
+                if (function.result == mir::Type::I32) output << result.scalar << '\n';
+                else if (function.result == mir::Type::Bool) output << (result.scalar ? "true\n" : "false\n");
+                else if (function.result == mir::Type::Text) output << "<masked>\n";
             }
         }
     }
 };
 
 struct NativeCallInterrupted { bool quit; };
-using NativeDispatch = std::function<std::int32_t(std::uint32_t, std::string_view, std::int32_t,
-                                                  const std::int32_t*, std::uint64_t)>;
+using NativeDispatch = std::function<void(std::uint32_t, std::string_view, std::int32_t,
+                                          const mir::NativeReplValue*, std::uint64_t, mir::NativeReplValue*)>;
 struct NativeCallbacks {
+    std::istream& input;
     std::ostream& output;
     NativeDispatch dispatch;
 };
 
-extern "C" std::int32_t dispatch_native_call(void* context, std::uint32_t file, const char* name, std::int32_t depth,
-                                             const std::int32_t* args, std::uint64_t arity) {
-    return static_cast<NativeCallbacks*>(context)->dispatch(file, name, depth, args, arity);
+extern "C" void dispatch_native_call(void* context, std::uint32_t file, const char* name, std::int32_t depth,
+                                     const mir::NativeReplValue* args, std::uint64_t arity, mir::NativeReplValue* result) {
+    static_cast<NativeCallbacks*>(context)->dispatch(file, name, depth, args, arity, result);
+}
+
+extern "C" native::Text* read_native_input(void* context) {
+    auto& callbacks = *static_cast<NativeCallbacks*>(context);
+    if (!callbacks.output.flush()) throw NativeCallInterrupted{true};
+    std::string line;
+    if (!read_text_line(callbacks.input, line)) return nullptr;
+    return native::make_text(std::move(line));
 }
 
 extern "C" void write_native_output(void* context, std::int32_t kind, std::int32_t value,
@@ -208,14 +232,14 @@ extern "C" void write_native_output(void* context, std::int32_t kind, std::int32
     if (!out) throw NativeCallInterrupted{true};
 }
 
-int run_native_repl(const std::string& path, std::istream& commands, std::ostream& output,
+int run_native_repl(const std::string& path, std::istream& commands, std::istream& input, std::ostream& output,
                     std::ostream& diagnostics, bool interactive) {
 #if !defined(__APPLE__) && !defined(__linux__)
-    (void)path; (void)commands; (void)output; (void)interactive;
+    (void)path; (void)commands; (void)input; (void)output; (void)interactive;
     diagnostics << "salus repl: native REPL is supported on macOS and Linux\n";
     return 2;
 #else
-    NativeCallbacks callbacks{output, {}};
+    NativeCallbacks callbacks{input, output, {}};
     std::shared_ptr<const NativeSession> session;
     std::optional<std::pair<std::uint32_t, std::string>> breakpoint;
     std::vector<modules::File> files;
@@ -261,7 +285,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::ostrea
             for (const auto& file : files) code.sources.push_back(file.path);
         session = std::make_shared<NativeSession>(std::move(files), std::move(declarations.modules),
                                                   std::move(interfaces), std::move(code), &callbacks,
-                                                  dispatch_native_call, write_native_output);
+                                                  dispatch_native_call, write_native_output, read_native_input);
         return true;
     };
     auto report_load = [&](const std::exception& error) { diagnostics << "salus repl: " << error.what() << '\n'; };
@@ -289,7 +313,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::ostrea
         else report(diagnostics, d, "cell");
     };
     callbacks.dispatch = [&](std::uint32_t file, std::string_view name, std::int32_t depth,
-                             const std::int32_t* args, std::uint64_t arity) {
+                             const mir::NativeReplValue* args, std::uint64_t arity, mir::NativeReplValue* result) {
         if (breakpoint && breakpoint->first == file && breakpoint->second == name) {
             if (!output.flush()) throw NativeCallInterrupted{true};
             diagnostics << "Paused before native call: " << session->graph.at(file).name << "::" << name
@@ -314,7 +338,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::ostrea
         const auto index = generation->functions.at({file, name});
         if (generation->module.functions[index].parameters != arity)
             throw std::logic_error("native REPL call signature changed");
-        return generation->library.call(index, depth, args);
+        generation->library.call(index, depth, args, result);
     };
     try { load(); }
     catch (const Diagnostic& d) { report_source(d); return 1; }
@@ -371,7 +395,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::ostrea
             output.flush();
         }
     }
-    if (commands.bad() || (!commands && !commands.eof()) || !output.flush() || !diagnostics) {
+    if (commands.bad() || (!commands && !commands.eof()) || input.bad() || !output.flush() || !diagnostics) {
         diagnostics << "salus repl: console input/output failed\n";
         return 1;
     }
@@ -386,12 +410,9 @@ int run_repl(int argc, char** argv, std::istream& commands, std::ostream& output
              std::ostream& diagnostics, bool interactive) {
     const auto options = parse_options(argc, argv, diagnostics);
     if (!options) return 2;
-    if (options->native) {
-        if (!options->module || options->input) {
-            diagnostics << native_usage;
-            return 2;
-        }
-        return run_native_repl(*options->module, commands, output, diagnostics, interactive);
+    if (options->native && !options->module) {
+        diagnostics << native_usage;
+        return 2;
     }
     std::ifstream input_file;
     std::istringstream empty_input;
@@ -400,6 +421,7 @@ int run_repl(int argc, char** argv, std::istream& commands, std::ostream& output
         return 2;
     }
     std::istream& input = options->input ? static_cast<std::istream&>(input_file) : empty_input;
+    if (options->native) return run_native_repl(*options->module, commands, input, output, diagnostics, interactive);
     std::optional<std::string> source;
     if (options->module && !(source = cli::read_file(*options->module))) {
         diagnostics << "salus repl: cannot read module file\n";
