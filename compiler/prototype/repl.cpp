@@ -1,6 +1,13 @@
 #include "repl.hpp"
+#include "analysis.hpp"
 #include "cli_file.hpp"
+#include "i32.hpp"
+#include "mir.hpp"
+#include "recording.hpp"
+#include "reload_interface.hpp"
 
+#include <algorithm>
+#include <memory>
 #include <ostream>
 #include <sstream>
 #include <utility>
@@ -19,6 +26,7 @@ constexpr std::string_view help =
     ":quit            leave the REPL (EOF also quits)\n";
 
 constexpr std::string_view whitespace = " \t\n\v\f\r";
+constexpr std::string_view native_usage = "usage: salus repl --engine native MODULE.sal\n";
 
 std::string_view trim(std::string_view s) {
     const auto first = s.find_first_not_of(whitespace);
@@ -26,15 +34,23 @@ std::string_view trim(std::string_view s) {
     return s.substr(first, s.find_last_not_of(whitespace) - first + 1);
 }
 
-struct Options { std::optional<std::string> module, input; };
+struct Options { std::optional<std::string> module, input; bool native = false; };
 
-std::optional<Options> parse_options(int argc, char** argv) {
+std::optional<Options> parse_options(int argc, char** argv, std::ostream& diagnostics) {
     Options options;
     for (int i = 0; i < argc; ++i) {
         const std::string_view arg = argv[i];
         if (arg == "--input" && !options.input && i + 1 < argc) {
             options.input = argv[++i];
+        } else if (arg == "--engine") {
+            if (options.native || i + 1 == argc || std::string_view(argv[i + 1]) != "native") {
+                diagnostics << native_usage;
+                return std::nullopt;
+            }
+            options.native = true;
+            ++i;
         } else if (arg.empty() || arg.starts_with('-') || options.module) {
+            diagnostics << (options.native ? native_usage : "usage: salus repl [--input FILE] [MODULE.sal]\n");
             return std::nullopt;
         } else {
             options.module = arg;
@@ -57,15 +73,150 @@ void report(std::ostream& out, const Diagnostic& d, std::string_view where) {
     out << '\n';
 }
 
+constexpr std::string_view native_help =
+    "NAME(ARGS)       call a function with i32 or bool literals\n"
+    ":type CALL       show the result type without calling it\n"
+    ":reload          compile and load updated function bodies\n"
+    ":help            show commands\n"
+    ":quit            leave the REPL (EOF also quits)\n";
+
+const char* native_type(mir::Type type) {
+    if (type == mir::Type::I32) return "i32";
+    if (type == mir::Type::Bool) return "bool";
+    return "unit";
+}
+
+struct NativeSession {
+    Program declarations;
+    mir::Module module;
+    mir::NativeReplLibrary library;
+
+    explicit NativeSession(Program program) : declarations(std::move(program)),
+        module(mir::lower(declarations, detail::analyze(declarations, false))), library(module) {}
+
+    void submit(std::string_view text, bool type_only, std::ostream& output) const {
+        const auto cell = parse_repl_cell(text);
+        if ((cell.kind != Statement::Kind::Tail && cell.kind != Statement::Kind::Expression) ||
+            cell.values.front().kind != Expr::Kind::Call)
+            throw Diagnostic{cell.pos, "E_TYPE", "expected a direct native function call"};
+        const auto& call = cell.values.front();
+        const auto& functions = module.functions;
+        const auto found = std::ranges::find(functions, call.text, &mir::Function::name);
+        if (found == functions.end()) throw Diagnostic{call.pos, "E_NAME", "unknown native function"};
+        if (call.args.size() != found->parameters)
+            throw Diagnostic{call.pos, "E_TYPE", "wrong number of arguments"};
+
+        std::vector<std::int32_t> args;
+        for (std::size_t i = 0; i < found->parameters; ++i) {
+            const auto& value = call.args[i];
+            if (found->slots[i] == mir::Type::Bool && value.kind == Expr::Kind::Boolean) {
+                args.push_back(value.text == "true");
+                continue;
+            }
+            const bool negative = value.kind == Expr::Kind::Unary && value.text == "-";
+            const auto& digits = negative ? value.args.front() : value;
+            if (found->slots[i] != mir::Type::I32 || digits.kind != Expr::Kind::Number ||
+                !digits.unit.empty() || !is_decimal_integer(digits.text))
+                throw Diagnostic{value.pos, "E_TYPE", "expected a literal matching the parameter type"};
+            args.push_back(parse_i32_literal(digits.text, negative, value.pos));
+        }
+
+        if (type_only) output << native_type(found->result) << '\n';
+        else {
+            const auto result = library.call(static_cast<mir::Index>(found - functions.begin()), args);
+            if (cell.kind == Statement::Kind::Tail) {
+                if (found->result == mir::Type::I32) output << result << '\n';
+                else if (found->result == mir::Type::Bool) output << (result ? "true\n" : "false\n");
+            }
+        }
+    }
+};
+
+int run_native_repl(const std::string& path, std::istream& commands, std::ostream& output,
+                    std::ostream& diagnostics, bool interactive) {
+#if !defined(__APPLE__) && !defined(__linux__)
+    (void)path; (void)commands; (void)output; (void)interactive;
+    diagnostics << "salus repl: native REPL is supported on macOS and Linux\n";
+    return 2;
+#else
+    std::unique_ptr<NativeSession> session;
+    std::string source;
+    auto load = [&] {
+        auto bytes = replay::regular_file(path);
+        if (!bytes) throw std::runtime_error("cannot read module file");
+        if (session && *bytes == source) return false;
+        auto declarations = parse(*bytes);
+        if (!declarations.imports.empty() || !declarations.structures.empty())
+            throw std::runtime_error("native REPL requires one module without imports or nominal types");
+        if (session && !mir::compare_reload(session->declarations, declarations).compatible)
+            throw std::runtime_error("module interface changed; restart the native REPL");
+        auto candidate = std::make_unique<NativeSession>(std::move(declarations));
+        source = std::move(*bytes);
+        session.swap(candidate);
+        return true;
+    };
+    auto report_load = [&](const std::exception& error) { diagnostics << "salus repl: " << error.what() << '\n'; };
+    try { load(); }
+    catch (const Diagnostic& d) { report(diagnostics, d, "module"); return 1; }
+    catch (const std::exception& error) { report_load(error); return 2; }
+
+    if (interactive) diagnostics << "Salus native REPL. Type :help for commands.\n";
+    std::string line;
+    while (output && diagnostics) {
+        if (interactive) diagnostics << "salus> " << std::flush;
+        if (!std::getline(commands, line)) {
+            if (interactive) diagnostics << '\n';
+            break;
+        }
+        const auto text = trim(line);
+        if (text.empty()) continue;
+        if (text == ":quit") break;
+        if (text == ":help") {
+            diagnostics << native_help;
+        } else if (text == ":reload") {
+            try {
+                diagnostics << (load() ? "Native module reloaded.\n" : "Native module unchanged.\n");
+                continue;
+            } catch (const Diagnostic& d) { report(diagnostics, d, "module"); }
+            catch (const std::exception& error) { report_load(error); }
+            diagnostics << "previous native module kept\n";
+        } else {
+            const auto split = text.find_first_of(whitespace);
+            const bool type_only = split != text.npos && text.substr(0, split) == ":type";
+            if (!type_only && text.starts_with(':')) {
+                diagnostics << "invalid command or arguments; type :help for commands\n";
+                continue;
+            }
+            try { session->submit(type_only ? trim(text.substr(split)) : text, type_only, output); }
+            catch (const Diagnostic& d) {
+                if (d.code == "E_RUNTIME")
+                    diagnostics << "module:" << d.pos.line << ':' << d.pos.column << ": [E_RUNTIME] " << d.message << '\n';
+                else report(diagnostics, d, "cell");
+            }
+            output.flush();
+        }
+    }
+    if (commands.bad() || (!commands && !commands.eof()) || !output.flush() || !diagnostics) {
+        diagnostics << "salus repl: console input/output failed\n";
+        return 1;
+    }
+    return 0;
+#endif
+}
+
 } // namespace
 
 // 명령 스트림과 프로그램 입력을 분리한다. 여러 줄 셀을 모은 뒤 같은 세션에 제출하므로 이전 바인딩을 다음 셀에서도 사용할 수 있다.
 int run_repl(int argc, char** argv, std::istream& commands, std::ostream& output,
              std::ostream& diagnostics, bool interactive) {
-    const auto options = parse_options(argc, argv);
-    if (!options) {
-        diagnostics << "usage: salus repl [--input FILE] [MODULE.sal]\n";
-        return 2;
+    const auto options = parse_options(argc, argv, diagnostics);
+    if (!options) return 2;
+    if (options->native) {
+        if (!options->module || options->input) {
+            diagnostics << native_usage;
+            return 2;
+        }
+        return run_native_repl(*options->module, commands, output, diagnostics, interactive);
     }
     std::ifstream input_file;
     std::istringstream empty_input;

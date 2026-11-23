@@ -6,6 +6,7 @@ usage: salus check [--library] [--max-errors N] [--project FILE.salproj] FILE
        salus verify FILE.salproj
        salus fmt [--check] [--indent-width N | --use-tabs] FILE | --stdin
        salus repl [--input FILE] [MODULE.sal]
+       salus repl --engine native MODULE.sal
        salus test [--list] [--json] [--filter NAME] [--verifies ID] [--engines=ast|mir|native|both] [--input FILE] [--project FILE.salproj] [FILE|DIR]
        salus trace [--json] [--requirements IDS.txt] [FILE|DIR]
        salus trace --impact REV|BASE..TIP|BASE...TIP [--json] [FILE|DIR]
@@ -39,6 +40,7 @@ usage: salus check [--library] [--max-errors N] [--project FILE.salproj] FILE
   fmt    print formatted source. --check returns 1 when formatting would change it
          default indent is 4 spaces; --indent-width accepts 1 to 16
   repl   open a checked interactive session; type :help to list commands
+         --engine native compiles one scalar module on macOS/Linux; :reload replaces function bodies between calls
   test   run #[test] functions (default ast); both compares AST, MIR and native outcomes
          list or filter tests by name and verification ID; default path is the current directory
          --project FILE.salproj runs only the given entry or checks source/directory with the project's module root

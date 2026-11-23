@@ -9,6 +9,9 @@
 BUILD_DIR ?= build
 CXXFLAGS  ?= -O2 -g
 LDFLAGS   ?=
+ifeq ($(shell uname -s),Linux)
+NATIVE_LOADER_LIBS := -ldl
+endif
 # 설정된 실행 파일 경로를 공백과 달러 기호까지 포함해 문자 그대로 유지한다.
 export SALUS_RT_CXX := $(value SALUS_CLANGXX)
 
@@ -38,7 +41,7 @@ quote = $(foreach f,$(1),"$(f)")
 
 # 처리계 실행 파일과 생성될 프로그램의 런타임은 별도 산출물이다. 실행 파일을 쓸 때 바로 네이티브 프로그램도 링크할 수 있도록 둘 다 준비한다.
 $(BINARY): $(OBJECTS) | $(RUNTIME)
-	$(CXX) -pthread $(CXXFLAGS) $(LDFLAGS) -o "$@" $(call quote,$(OBJECTS))
+	$(CXX) -pthread $(CXXFLAGS) $(LDFLAGS) -o "$@" $(call quote,$(OBJECTS)) $(NATIVE_LOADER_LIBS)
 
 $(BUILD_DIR)/monocypher.o: third_party/monocypher/monocypher.c third_party/monocypher/monocypher.h | $(BUILD_DIR)
 	$(CC) -std=c99 -O2 $(CPPFLAGS) $(CFLAGS) -c -o "$@" "$<"

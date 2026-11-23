@@ -368,6 +368,42 @@ REPL은 AST 인터프리터를 사용한다. 타입·소유권 오류가 난 입
 
 문자열과 보호 값의 평가 결과는 `<masked>`로 표시한다. 함수·자식 태스크의 문자열 출력과 감사 이벤트에도 마스킹을 적용하며, 구조체와 배열은 타입만 표시한다. 터미널에 직접 입력하는 명령은 화면에 보인다.
 
+### 네이티브 REPL에서 함수 본문 교체하기
+
+macOS 또는 Linux에서 LLVM 16 이상의 `clang++`로 작은 모듈을 네이티브 코드로 시험할 수 있다. `SALUS_CLANGXX`로 `clang++` 실행 파일을 지정할 수 있다. Linux에서 임시 디렉터리가 `noexec`로 마운트되어 있으면 실행 가능한 파일 매핑을 허용하는 디렉터리를 `TMPDIR`로 지정한다. 다음 내용을 `arithmetic.sal`에 저장한다.
+
+```salus
+module arithmetic;
+fn adjust(n: i32, enabled: bool) -> i32 {
+    if enabled { n + 10 } else { n }
+}
+```
+
+```sh
+compiler/prototype/build/salus repl --engine native arithmetic.sal
+```
+
+```text
+salus> :type adjust(2, true)
+i32
+salus> adjust(2, true)
+12
+```
+
+REPL을 열어 둔 채 `n + 10`을 `n * 10`으로 바꾸어 저장한다. 이어서 다음 명령을 입력한다.
+
+```text
+salus> :reload
+Native module reloaded.
+salus> adjust(2, true)
+20
+salus> :quit
+```
+
+모듈은 진입점 `main` 없이 열 수 있다. 호출 인수에는 `i32`와 `bool` 리터럴을 쓰며 결과는 `i32`, `bool`, `unit` 중 하나다. `:type CALL`은 인수를 검사하고 결과의 타입만 표시한다. `unit` 결과와 세미콜론을 붙인 호출은 값을 표시하지 않는다. 함수 본문은 정수·불리언 값과 정수 범위의 동기 연산을 지원한다. 가져온 모듈, 명목 타입, 배열, 문자열, 부동소수점, 태스크, 입출력과 그 밖의 런타임 연산, REPL 바인딩과 일반 식 평가는 이 모드의 범위 밖이다.
+
+`:reload`는 저장한 파일을 읽고 기존 모듈 인터페이스와 비교한 뒤 새 본문을 검사하고 컴파일한다. 새 라이브러리를 열고 호출 진입점까지 확인한 뒤에 다음 호출부터 적용한다. 인터페이스 변경이나 읽기·구문·검사·컴파일·로드 오류가 있으면 이전 모듈을 계속 쓴다. 검사된 나눗셈 오류나 계약 위반, 호출 깊이 제한에 이른 호출은 진단을 표시하고 다음 명령을 받는다. 호출이 실행 중일 때 본문을 교체하지 않는다. 임시 빌드 파일은 각 컴파일이 끝날 때 정리한다. 이 기능은 개발용 REPL이며 일반 `salus build` 실행 파일에는 리로드 진입점이 없다.
+
 ## 중단점에서 MIR 실행 살펴보기
 
 VS Code에서 `examples/prototype.sal`의 9행에 중단점을 두고 **F5**를 누른다. **F11**로 `total`에 들어가 두 인수의 값을 확인하고 **Shift+F11**로 `main`으로 돌아온다. [편집기 디버그 사용법](../editors/vscode/README.md#중단점에서-값-확인하기)

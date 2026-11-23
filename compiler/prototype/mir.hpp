@@ -374,6 +374,22 @@ public:
 void emit_llvm(const Module& module, const std::string& source, std::ostream& ir,
                bool hits, const RunOptions& options, bool sanitize_native,
                const NativeRecording* recording = nullptr);
+void emit_repl_llvm(const Module& module, std::ostream& ir);
+
+// One development-only native generation. Calls use separate lib-private code and a uniform scalar ABI.
+class NativeReplLibrary {
+public:
+    explicit NativeReplLibrary(const Module& module);
+    ~NativeReplLibrary();
+    NativeReplLibrary(const NativeReplLibrary&) = delete;
+    NativeReplLibrary& operator=(const NativeReplLibrary&) = delete;
+    std::int32_t call(Index function, const std::vector<std::int32_t>& args) const;
+
+private:
+    using Call = std::int32_t (*)(const std::int32_t*);
+    std::vector<Call> calls_;
+    void* handle_ = nullptr;
+};
 void build_native(const Module& module, const std::string& source, const std::string& output,
                   const std::string& driver, bool hits, const RunOptions& options, bool sanitize_native,
                   const NativeRecording* recording = nullptr);

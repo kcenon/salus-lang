@@ -14,16 +14,25 @@ void build_native(const Module&, const std::string&, const std::string&, const s
 NativeTestOutput run_native_test(const Module&, const std::string&, const std::string&, const std::string&, const RunOptions&) {
     throw std::runtime_error("native tests require the POSIX Salus linker driver");
 }
+NativeReplLibrary::NativeReplLibrary(const Module&) {
+    throw std::runtime_error("native REPL is supported on macOS and Linux");
+}
+NativeReplLibrary::~NativeReplLibrary() = default;
+std::int32_t NativeReplLibrary::call(Index, const std::vector<std::int32_t>&) const {
+    throw std::logic_error("native REPL library is unavailable");
+}
 } // namespace salus::mir
 
 #else
 
 #include <algorithm>
 #include <cerrno>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <spawn.h>
 #include <system_error>
 #include <utility>
@@ -79,7 +88,10 @@ void link(const fs::path& ll, const fs::path& archive, const fs::path& output, b
     } else {
         words.push_back("-O2");
     }
-    words.insert(words.end(), {"-pthread", "-Wno-override-module", ll.string(), archive.string(), "-o", output.string()});
+    if (archive.empty()) words.insert(words.end(), {"-shared", "-fPIC"});
+    words.insert(words.end(), {"-pthread", "-Wno-override-module", ll.string()});
+    if (!archive.empty()) words.push_back(archive.string());
+    words.insert(words.end(), {"-o", output.string()});
     std::vector<char*> argv;
     for (std::string& word : words) argv.push_back(word.data());
     argv.push_back(nullptr);
@@ -143,6 +155,12 @@ std::string read_all(int fd) {
             throw std::system_error(errno, std::generic_category(), "reading native test output");
     }
 }
+
+#if defined(__APPLE__) || defined(__linux__)
+extern "C" [[noreturn]] void repl_panic(const char*, std::int32_t line, std::int32_t column, const char* message) {
+    throw Diagnostic{{line, column}, "E_RUNTIME", message};
+}
+#endif
 
 class FileActions {
 public:
@@ -217,6 +235,50 @@ NativeTestOutput run_native_test(const Module& module, const std::string& source
     write_all(in.fd, input);
     const int status = run_child(program, in.fd, out.fd, err.fd);
     return {status, read_all(out.fd), read_all(err.fd)};
+}
+
+NativeReplLibrary::NativeReplLibrary(const Module& module) {
+#if defined(__APPLE__) || defined(__linux__)
+    BuildDirectory tmp(fs::temp_directory_path());
+    const auto ll = tmp.path / "module.ll", library = tmp.path / "module.so";
+    {
+        std::ofstream ir;
+        ir.exceptions(std::ios::badbit | std::ios::failbit);
+        ir.open(ll);
+        emit_repl_llvm(module, ir);
+        ir.close();
+    }
+    link(ll, {}, library, false);
+    const auto close_library = [](void* handle) { dlclose(handle); };
+    std::unique_ptr<void, decltype(close_library)> candidate(dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL), close_library);
+    if (!candidate) {
+        std::string message = "cannot load the native REPL module";
+        if (const char* reason = dlerror()) message += ": " + std::string(reason);
+        throw std::runtime_error(message);
+    }
+    using SetPanic = void (*)(decltype(&repl_panic));
+    const auto set_panic = reinterpret_cast<SetPanic>(dlsym(candidate.get(), "salus_repl_set_panic"));
+    if (!set_panic) throw std::runtime_error("native REPL module is missing its panic entry point");
+    for (Index i = 0; i < module.functions.size(); ++i) {
+        const auto name = "salus_repl_call_" + std::to_string(i);
+        const auto call = reinterpret_cast<Call>(dlsym(candidate.get(), name.c_str()));
+        if (!call) throw std::runtime_error("native REPL module is missing a call entry point");
+        calls_.push_back(call);
+    }
+    set_panic(repl_panic);
+    handle_ = candidate.release();
+#else
+    (void)module;
+    throw std::runtime_error("native REPL is supported on macOS and Linux");
+#endif
+}
+
+NativeReplLibrary::~NativeReplLibrary() {
+    if (handle_) dlclose(handle_);
+}
+
+std::int32_t NativeReplLibrary::call(Index function, const std::vector<std::int32_t>& args) const {
+    return calls_.at(function)(args.data());
 }
 
 } // namespace salus::mir

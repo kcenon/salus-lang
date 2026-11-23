@@ -2472,4 +2472,56 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     ir << body.str();
 }
 
+void emit_repl_llvm(const Module& module, std::ostream& ir) {
+    if (module.tasks || !module.arrays.empty() || !module.structures.empty())
+        throw std::runtime_error("native REPL supports only synchronous scalar modules");
+    ConstantPool pool;
+    RuntimeUse runtime;
+    const std::vector<bool> ahead(module.functions.size());
+    // Scalar functions have no owned values to clean up. Keep unwind tables so a checked panic can reach the host.
+    const Context context{module, "module", false, false, false, pool, runtime, ahead, " uwtable"};
+    std::ostringstream body;
+    const auto scalar = [](Type type) { return type == Type::I32 || type == Type::Bool; };
+    for (Index index = 0; index < module.functions.size(); ++index) {
+        const auto& fn = module.functions[index];
+        if (fn.parameters > fn.slots.size()) invalid("function has more parameters than slots");
+        if ((fn.result != Type::Unit && !scalar(fn.result)) ||
+            !std::all_of(fn.slots.begin(), fn.slots.begin() + fn.parameters, scalar))
+            throw std::runtime_error("native REPL requires i32 or bool parameters and i32, bool or unit results");
+        if (!std::all_of(fn.slots.begin(), fn.slots.end(), [&](Type type) {
+                return scalar(type) || type == Type::Unit || type == Type::Range;
+            })) throw std::runtime_error("native REPL supports only i32, bool and integer range values inside functions");
+        FunctionEmitter(context, index, body).emit();
+        body << "define i32 @salus_repl_call_" << index << "(ptr %args) uwtable {\nentry:\n";
+        std::string arguments = "i32 1";
+        for (Index p = 0; p < fn.parameters; ++p) {
+            body << "  %addr" << p << " = getelementptr i32, ptr %args, i64 " << p << '\n'
+                 << "  %arg" << p << " = load i32, ptr %addr" << p << '\n';
+            if (fn.slots[p] == Type::Bool) {
+                body << "  %bool" << p << " = trunc i32 %arg" << p << " to i1\n";
+                arguments += ", i1 %bool" + std::to_string(p);
+            } else arguments += ", i32 %arg" + std::to_string(p);
+        }
+        body << (fn.result == Type::Unit ? "  call " : "  %result = call ") << llvm_type(fn.result) << ' '
+             << function_symbol(index) << '(' << arguments << ")\n";
+        if (fn.result == Type::Bool) body << "  %encoded = zext i1 %result to i32\n  ret i32 %encoded\n";
+        else body << (fn.result == Type::Unit ? "  ret i32 0\n" : "  ret i32 %result\n");
+        body << "}\n\n";
+    }
+    const bool needs_panic = std::exchange(runtime.fail, false);
+    if (runtime.needs_runtime())
+        throw std::runtime_error("native REPL module requires unsupported runtime operations");
+
+    pool.emit(ir);
+    runtime.emit(ir);
+    ir << "@salus_repl_panic = internal global ptr null\n\n"
+          "define void @salus_repl_set_panic(ptr %handler) {\n"
+          "  store ptr %handler, ptr @salus_repl_panic\n  ret void\n}\n\n";
+    if (needs_panic)
+        ir << "define internal void @salus_fail(ptr %source, i32 %line, i32 %col, ptr %message) noreturn uwtable {\n"
+              "  %handler = load ptr, ptr @salus_repl_panic\n"
+              "  call void %handler(ptr %source, i32 %line, i32 %col, ptr %message)\n  unreachable\n}\n\n";
+    ir << body.str();
+}
+
 } // namespace salus::mir

@@ -63,7 +63,7 @@ UNIT_OBJECTS := $(filter-out $(BUILD_DIR)/main.o,$(OBJECTS))
 .PHONY: salus-frontend-unit
 salus-frontend-unit:
 \t$(CXX) $(STD_FLAGS) $(WARN_FLAGS) $(CXXFLAGS) -I. -c -o "$$SALUS_UNIT_OUT.o" "$$SALUS_UNIT_SOURCE"
-\t$(CXX) -pthread $(CXXFLAGS) $(LDFLAGS) -o "$$SALUS_UNIT_OUT" "$$SALUS_UNIT_OUT.o" $(call quote,$(UNIT_OBJECTS))
+\t$(CXX) -pthread $(CXXFLAGS) $(LDFLAGS) -o "$$SALUS_UNIT_OUT" "$$SALUS_UNIT_OUT.o" $(call quote,$(UNIT_OBJECTS)) $(NATIVE_LOADER_LIBS)
 """
 # Makefile의 OBJECTS(addprefix)와 quote(큰따옴표)가 그대로 다루지 못하는 빌드 디렉터리 경로 글자다.
 UNSAFE_BUILD_PATH = re.compile(r'[$\s"\\`]')

@@ -2617,6 +2617,122 @@ async fn later() { time::sleep_until(3).await; assert(true); }''')
         return subprocess.run([str(BINARY), "repl", *map(str, args)], input=cells,
                               text=True, capture_output=True, timeout=12)
 
+    NATIVE_REPL_FUNCTIONS = [
+        "fn adjust(n: i32) -> i32 { n + 10 }",
+        "fn sum(n: i32, choose: bool) -> i32 { if choose { adjust(n) } else { n } }",
+        "fn negate(yes: bool) -> bool { !yes }",
+        "fn quotient(n: i32, d: i32) -> i32 { n / d }",
+        "fn recurse(n: i32) -> i32 { recurse(n) }",
+        "fn checked(n: i32) pre(n >= 0) {}",
+        "fn series(n: i32) -> i32 { var total: i32 = 0; for i in 1..=n { total += i; } total }",
+    ]
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_swaps_complete_generations_and_retains_the_last_good_module(self):
+        import select
+        import shlex
+
+        clang = os.environ.get("SALUS_CLANGXX") or "clang++"
+        if not shutil.which(clang):
+            self.skipTest("clang++ is not available")
+        self.source = self.source.with_name("native module 한국어.sal")
+        def declarations(functions):
+            return "module live;\n" + "\n".join(functions) + "\n"
+        original = declarations(self.NATIVE_REPL_FUNCTIONS)
+        new = declarations(reversed(self.NATIVE_REPL_FUNCTIONS)).replace("n + 10", "n * 10")
+        self.write(original)
+        scratch = self.source.with_name("build temp")
+        scratch.mkdir()
+        mode = self.source.with_name("driver mode")
+        log = self.source.with_name("driver log")
+        missing = self.source.with_name("missing.c")
+        missing.write_text("int only_unrelated_symbol(void) { return 1; }\n")
+        driver = self.source.with_name("clang++ wrapper")
+        driver.write_text(f"""#!/bin/sh
+printf '%s\n' "$*" >> {shlex.quote(str(log))}
+case "$(cat {shlex.quote(str(mode))} 2>/dev/null)" in
+  fail) exit 1 ;;
+  missing|unloadable)
+    for word in "$@"; do destination=$word; done
+    if [ "$(cat {shlex.quote(str(mode))})" = unloadable ]; then
+      printf '%s' 'invalid native module' > "$destination"
+      exit 0
+    fi
+    exec {shlex.quote(clang)} -shared -fPIC -x c {shlex.quote(str(missing))} -o "$destination" ;;
+esac
+exec {shlex.quote(clang)} "$@"
+""")
+        driver.chmod(0o700)
+        env = dict(os.environ, TMPDIR=str(scratch), SALUS_CLANGXX=str(driver))
+        with subprocess.Popen([BINARY, "repl", "--engine", "native", self.source], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as child:
+            def console(commands, expected):
+                child.stdin.write(commands.encode())
+                child.stdin.flush()
+                self.assertTrue(select.select([child.stdout], [], [], 10)[0], commands)
+                self.assertEqual(child.stdout.readline(), (expected + "\n").encode(), commands)
+                self.assertEqual(list(scratch.iterdir()), [], "temporary generation files must be removed")
+
+            console("sum(2,true)\n", "12")
+            console("sum(-2147483648, false)\n", "-2147483648")
+            console(":type quotient(2, 0)\n", "i32")
+            console(":type checked(-1)\n", "unit")
+            console("checked(0)\nseries(4)\n", "10")
+            console("quotient(2,0)\nsum(3,true)\n", "13")
+            console("sum(2147483647,true)\nsum(3,false)\n", "3")
+            console("checked(-1)\nrecurse(0)\nnegate(true)\n", "false")
+            console("sum(true,false)\nsum(2 + 2,true)\nlet n = sum(2,true);\nmissing()\nnegate(false)\n", "true")
+            console(":reload\nsum(2,true)\n", "12")
+            for bad in (
+                original.replace("n + 10", "n + ;"),
+                original.replace("n + 10", "undefined"),
+                original.replace("fn adjust(n: i32)", "fn adjust(n: bool)"),
+                original.replace("n + 10", "io::println(n); n + 1"),
+            ):
+                self.write(bad)
+                console(":reload\nsum(2,true)\n", "12")
+            self.source.unlink()
+            console(":reload\nsum(2,true)\n", "12")
+            self.write(new)
+            for failure in ("fail", "unloadable", "missing"):
+                mode.write_text(failure)
+                console(":reload\nsum(2,true)\n", "12")
+            mode.unlink()
+            console(":reload\nsum(2,true)\n", "20")
+            console("sum(2,true);\nnegate(true)\n", "false")
+            out, err = child.communicate(timeout=10)
+        self.assertEqual((child.returncode, out), (0, b""), err)
+        self.assertEqual(err.count(b"[E_RUNTIME]"), 4, err)
+        for message in (b"i32 division by zero", b"i32 overflow", b"precondition failed", b"recursion limit",
+                        b"module interface changed", b"cannot read module file", b"native compilation or linking failed",
+                        b"cannot load the native REPL module: ", b"missing its panic entry point",
+                        b"unsupported runtime operations", b"Native module unchanged",
+                        b"Native module reloaded"):
+            self.assertIn(message, err)
+        self.assertEqual(err.count(b"previous native module kept"), 8, err)
+        self.assertEqual(len(log.read_text().splitlines()), 5)
+        self.assertEqual(list(scratch.iterdir()), [])
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_rejects_unsupported_module_interfaces_and_options(self):
+        for source, message in (
+            ("module sample; fn bad(x: f64) -> f64 { x }", "requires i32 or bool parameters"),
+            ("module sample; import local.mod; fn f() -> i32 { 1 }", "requires one module without imports"),
+            ("module sample; async fn f() -> i32 { 1 }", "only synchronous scalar modules"),
+        ):
+            self.write(source)
+            rejected = self.repl(":help\n", "--engine", "native", self.source)
+            self.assertEqual((rejected.returncode, rejected.stdout), (2, ""))
+            self.assertIn(message, rejected.stderr)
+        for args in ((), ("--input", self.source, self.source)):
+            rejected = self.repl("", "--engine", "native", *args)
+            self.assertEqual((rejected.returncode, rejected.stdout, rejected.stderr),
+                             (2, "", "usage: salus repl --engine native MODULE.sal\n"))
+        for args in (("--engine",), ("--engine", "unknown"), ("--engine", "native", "--engine", "native")):
+            rejected = self.repl("", *args)
+            self.assertEqual((rejected.returncode, rejected.stdout, rejected.stderr),
+                             (2, "", "usage: salus repl --engine native MODULE.sal\n"))
+
     def test_repl_loads_functions_and_preserves_checked_bindings(self):
         result = self.repl("let mass = total(250[mg], 750[mg]);\n:type mass\nmass\n:own mass\n"
                            "mass + 2[s]\nmass\n:{\n{ let n = 2;\n n * 3 }\n:}\n:quit\n",
