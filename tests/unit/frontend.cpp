@@ -1016,8 +1016,10 @@ constexpr Probe kSyntaxFunctions[] = {
          return out;
      }, "yyynn", "내장 이름 공간은 대소문자를 구분한다", kSyntaxBasis},
     {"import-qualifier", [] {
-         return std::string(salus::import_qualifier("a.b.c")) + " " + std::string(salus::import_qualifier("single"));
-     }, "c single", "import 한정자는 마지막 성분이다", kSyntaxBasis},
+         const salus::Import dotted{"a.b.c", {}}, single{"single", {}}, renamed{"d.e.c", "dose"};
+         return std::string(dotted.qualifier()) + " " + std::string(single.qualifier()) + " " +
+                std::string(renamed.qualifier());
+     }, "c single dose", "import 한정자는 별칭 또는 경로의 마지막 성분이다", kSyntaxBasis},
     {"select-schedule", [] {
          std::string out;
          for (std::string_view order : {"receiver-first"sv, "sender-first"sv, "deadline-first"sv, "store-first"sv,
