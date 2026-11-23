@@ -1680,18 +1680,20 @@ private:
     }
 
     // 사용자 정의 구조체 또는 열거형 이름이며, 검사기가 해석한다. `한정자::이름`은 이 파일이 직접
-    // 가져온 모듈의 공개 타입이다. 편집기 탐색은 한 파일만 보므로 한정한 이름은 지역 타입과 잇지 않는다.
+    // 가져온 모듈의 공개 타입이다. 편집기 탐색은 마지막 이름 토큰의 범위를 따로 수집한다.
     void parse_named_type(TypeRef& type, bool in_cast) {
         const std::string name = cur_.text;
         advance();
         type.name = name;
         if (is_punct("::")) {
             advance();  // '::'
+            const Position member = cur_.pos;
             type.name += "::" + expect_name("a type name after '" + name + "::'");
             if (is_punct("::")) {
                 syntax_error(cur_.pos, "a type path is written Type or module::Type; longer "
                                        "paths are not supported");
             }
+            if (locations_) locations_->type_names.push_back(FieldName{member, type.name});
         } else if (locations_) {
             locations_->type_names.push_back(FieldName{type.pos, name});
         }

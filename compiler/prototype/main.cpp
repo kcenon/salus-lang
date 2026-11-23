@@ -58,7 +58,7 @@ constexpr int exit_limited = 3;
 constexpr std::string_view usage_text =
     "usage: salus check [--library] [--max-errors N] [--project FILE.salproj] FILE\n"
     "       salus check [--library] [--max-errors N] [--project FILE.salproj] --stdin NAME\n"
-    "       salus inspect FILE | --stdin\n"
+    "       salus inspect [--project FILE.salproj] (FILE | --stdin [NAME])\n"
     "       salus project FILE.salproj\n"
     "       salus project --check FILE.salproj | --stdin NAME\n"
     "       salus verify FILE.salproj\n"
@@ -88,6 +88,7 @@ constexpr std::string_view usage_text =
     "         a directory, local imports are read from that directory (a bare NAME cannot import local modules)\n"
     "         --project FILE.salproj reads local imports from the project entry's directory, as test and verify do\n"
     "  inspect  emit editor symbols, types and references as JSON; --stdin reads the current buffer\n"
+    "           FILE or --stdin NAME reads local imports as check does; anonymous --stdin uses only the buffer\n"
     "  project  print resolved entry, checks and requirements paths as JSON\n"
     "  verify   check the project entry, trace requirements, then compare AST, MIR and native tests\n"
     "           check, run, build, debug and emit-llvm also accept a .salproj as FILE; test and trace use its checks\n"
@@ -552,6 +553,34 @@ std::string entry_file(const std::string& path) {
     return salus::project::is_manifest(path) ? salus::project::load(path).entry : path;
 }
 
+int inspect_source(int argc, char** argv) {
+    constexpr std::string_view expected = "expected inspect [--project FILE.salproj] (FILE | --stdin [NAME])";
+    int i = 2;
+    const char* manifest = nullptr;
+    if (i < argc && std::string_view(argv[i]) == "--project") {
+        if (i + 2 >= argc) return usage_error(expected);
+        manifest = argv[i + 1];
+        i += 2;
+    }
+    if (i == argc) return usage_error(expected);
+    const bool from_stdin = std::string_view(argv[i]) == "--stdin";
+    if (from_stdin) ++i;
+    if (i + 1 < argc || (i < argc && std::string_view(argv[i]).starts_with("--")))
+        return usage_error(expected);
+    std::optional<std::filesystem::path> root;
+    if (manifest) {
+        if (!salus::project::is_manifest(manifest)) return usage_error("--project expects a .salproj file");
+        root = salus::project::module_root(salus::project::load(manifest));
+    }
+    const std::string path = i == argc ? "" : from_stdin ? argv[i] : entry_file(argv[i]);
+    const std::filesystem::path named(path);
+    if (!root && (!from_stdin || named.has_parent_path())) root = named.parent_path();
+    const auto source = from_stdin ? salus::read_bytes(std::cin) : salus::cli::read_file(path);
+    if (!source) return usage_error("cannot read document to inspect");
+    salus::navigation::inspect(*source, std::cout, root);
+    return std::cout ? exit_ok : exit_usage;
+}
+
 // 프로젝트 검증은 시작 소스 검사, 지정된 요구사항 목록 대조, 테스트 순으로 진행한다. 앞 단계 실패 시 그 종료 코드를 그대로 돌려준다.
 int project_command(const std::string& path, const char* driver, bool verify) {
     if (!salus::project::is_manifest(path)) return usage_error("expected a .salproj file");
@@ -942,14 +971,7 @@ int main(int argc, char** argv) try {
         }
     }
     if (argc >= 2 && std::string_view(argv[1]) == "fmt") return format_source(argc, argv);
-    if (argc >= 2 && std::string_view(argv[1]) == "inspect") {
-        if (argc != 3) return usage_error("expected inspect FILE or inspect --stdin");
-        const auto source = std::string_view(argv[2]) == "--stdin" ? salus::read_bytes(std::cin)
-                                                                  : salus::cli::read_file(argv[2]);
-        if (!source) return usage_error("cannot read document to inspect");
-        salus::navigation::inspect(*source, std::cout);
-        return std::cout ? exit_ok : exit_usage;
-    }
+    if (argc >= 2 && std::string_view(argv[1]) == "inspect") return inspect_source(argc, argv);
     if (argc >= 2 && std::string_view(argv[1]) == "check") {
         Command settings;
         int index = 2;

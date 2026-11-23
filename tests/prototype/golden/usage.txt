@@ -1,6 +1,6 @@
 usage: salus check [--library] [--max-errors N] [--project FILE.salproj] FILE
        salus check [--library] [--max-errors N] [--project FILE.salproj] --stdin NAME
-       salus inspect FILE | --stdin
+       salus inspect [--project FILE.salproj] (FILE | --stdin [NAME])
        salus project FILE.salproj
        salus project --check FILE.salproj | --stdin NAME
        salus verify FILE.salproj
@@ -30,6 +30,7 @@ usage: salus check [--library] [--max-errors N] [--project FILE.salproj] FILE
          a directory, local imports are read from that directory (a bare NAME cannot import local modules)
          --project FILE.salproj reads local imports from the project entry's directory, as test and verify do
   inspect  emit editor symbols, types and references as JSON; --stdin reads the current buffer
+           FILE or --stdin NAME reads local imports as check does; anonymous --stdin uses only the buffer
   project  print resolved entry, checks and requirements paths as JSON
   verify   check the project entry, trace requirements, then compare AST, MIR and native tests
            check, run, build, debug and emit-llvm also accept a .salproj as FILE; test and trace use its checks

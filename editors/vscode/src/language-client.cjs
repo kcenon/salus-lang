@@ -25,10 +25,14 @@ function activateNavigation(context) {
       documentSelector: selector,
       initializationOptions: { clientResolvesCompiler: true }
     });
-    client.onRequest("salus/resolveCompiler", async ({ uri }) => {
+    client.onRequest("salus/resolveCompiler", async ({ uri, navigation }) => {
       if (!vscode.workspace.isTrusted) return null;
       const doc = vscode.workspace.textDocuments.find(d => d.uri.toString() === uri && d.languageId === "salus");
-      return doc ? resolveCompiler(doc, context) : null;
+      if (!doc) return null;
+      const executable = await resolveCompiler(doc, context);
+      if (navigation !== true) return executable;
+      if (doc.isUntitled || !["file", "vscode-remote"].includes(doc.uri.scheme)) return { executable };
+      return { executable, name: doc.uri.fsPath, workspace: vscode.workspace.getWorkspaceFolder(doc.uri)?.uri.fsPath };
     });
     starting = client.start().catch(() => {
       vscode.window.showErrorMessage("Salus 언어 서버를 시작하지 못했습니다. 출력 패널의 Salus Language Server를 확인하세요.");

@@ -4237,9 +4237,10 @@ void detail::collect_diagnostics(const Program& program, bool require_main, std:
     }
 }
 
-void detail::analyze_document(const Program& program, Analysis& analysis) {
+bool detail::analyze_document(const Program& program, Analysis& analysis) {
     try { Checker(program, analysis).check_module(ModuleCheck::Editor); }
-    catch (const Diagnostic&) { /* 잘못된 선언도 여전히 구문상의 위치를 가진다. */ }
+    catch (const Diagnostic&) { return false; } // 잘못된 선언도 여전히 구문상의 위치를 가진다.
+    return true;
 }
 
 std::string detail::type_spelling(const Type& type) {

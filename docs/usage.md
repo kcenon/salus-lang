@@ -304,7 +304,9 @@ JSON의 `changes`에는 함수별 이전·이후 위치, 영향받는 `ids`, 해
 
 VS Code에서 `examples/prototype.sal`을 열고 `main`이 호출하는 `total` 위에서 **F12**를 누른다. 함수 선언에서 **Shift+F12**로 사용 위치를 확인할 수 있다. `let mass = total(...)`의 `mass`를 가리키면 컴파일러가 추론한 `f64[g]`가 표시된다. 파일의 함수와 구조체를 훑어볼 때는 탐색기의 **개요**를 연다. [편집기 사용법](../editors/vscode/README.md#정의와-타입-찾아보기)
 
-실행 진입점 없이 함수만 담은 모듈은 `salus check --library 모듈.sal`로 검사한다. 편집기에서는 해당 작업 폴더의 `salus.lint.requireMain`을 `false`로 설정하면 같은 검사를 적용한다. `salus inspect 모듈.sal` 또는 `salus inspect --stdin`은 편집기가 사용하는 선언, 타입과 참조 위치를 JSON으로 출력한다. 구문 오류가 있어도 경계를 찾을 수 있는 다음 선언부터 탐색을 이어 간다. 코드의 유효성 판정에는 `check`를 사용한다.
+실행 진입점 없이 함수만 담은 모듈은 `salus check --library 모듈.sal`로 검사한다. 편집기에서는 해당 작업 폴더의 `salus.lint.requireMain`을 `false`로 설정하면 같은 검사를 적용한다. `salus inspect FILE` 또는 `salus inspect --stdin [NAME]`은 편집기가 사용하는 선언, 타입과 참조 위치를 버전 1 JSON으로 출력한다. 구문 오류가 있어도 경계를 찾을 수 있는 다음 선언부터 탐색을 이어 간다. 코드의 유효성 판정에는 `check`를 사용한다.
+
+`inspect FILE`은 그 파일의 디렉터리에서 로컬 모듈을 찾는다. `FILE`에 `.salproj`를 주면 지정한 시작 소스를 본다. 디렉터리를 포함한 `--stdin NAME`은 현재 버퍼를 읽으면서 `NAME`의 디렉터리에서 가져온 모듈을 찾는다. `inspect --project FILE.salproj --stdin NAME`처럼 `--project`를 앞에 두면 그 프로젝트 시작 소스의 디렉터리에서 찾는다. 이름이 없거나 디렉터리를 담지 않은 표준 입력은 기본으로 현재 버퍼만 본다. 가져온 모듈은 저장된 정규 파일에서 읽고, 연결할 수 없으면 현재 버퍼에서 얻을 수 있는 결과를 반환한다. JSON의 심볼과 범위는 검사한 파일이나 버퍼에 한정된다.
 
 ## 소스 서식 지정하기
 

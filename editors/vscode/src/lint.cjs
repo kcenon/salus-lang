@@ -172,29 +172,36 @@ function inside(directory, file) {
   return relative !== "" && relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
 }
 
-// 저장된 .salproj의 entry·checks를 컴파일러에게 묻는다. 같은 크기·수정 시각의 선언은 다시 묻지 않는다.
-async function projectInfo(executable, manifest, signal, cache) {
-  let stamp;
+async function fileStamp(file) {
   try {
-    const stat = await fs.stat(manifest);
-    if (!stat.isFile()) return undefined;
-    stamp = stat.size + ":" + stat.mtimeMs;
-  } catch { return undefined; }
+    const stat = await fs.stat(file, { bigint: true });
+    if (stat.isFile()) return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  } catch { /* 열 수 없는 파일은 캐시하지 않는다. */ }
+}
+
+// 저장된 .salproj의 entry·checks를 컴파일러에게 묻는다. 같은 파일과 처리계의 정상 결과를 재사용한다.
+async function projectInfo(executable, manifest, signal, cache) {
+  const stamp = await fileStamp(manifest);
+  if (!stamp) return undefined;
   const known = cache.get(manifest);
-  if (known?.stamp === stamp) return known.info;
-  const info = await new Promise(resolve => execFile(executable, ["project", manifest],
+  if (known?.stamp === stamp && known.executable === executable) return known.info;
+  const result = await new Promise(resolve => execFile(executable, ["project", manifest],
     { encoding: "utf8", signal, timeout: 10000, killSignal: "SIGKILL", maxBuffer: 64 * 1024, windowsHide: true },
-    (error, stdout) => {
-      if (error) return resolve(undefined);
+    (error, stdout, stderr) => {
+      if (error) {
+        if (error.code === 1 && !error.signal && stdout === "" && /:\d+:\d+: \[E_PROJECT\]/.test(stderr))
+          return resolve({ info: undefined });
+        return resolve(undefined);
+      }
       try {
         const value = JSON.parse(stdout);
         resolve(value?.salusProject === 1 && typeof value.entry === "string" && path.isAbsolute(value.entry) &&
-          typeof value.checks === "string" && path.isAbsolute(value.checks) ? value : undefined);
+          typeof value.checks === "string" && path.isAbsolute(value.checks) ? { info: value } : undefined);
       } catch { resolve(undefined); }
     }));
   if (signal?.aborted) throw new Error("검사가 취소되었습니다.");
-  cache.set(manifest, { stamp, info });
-  return info;
+  if (result) cache.set(manifest, { stamp, executable, info: result.info });
+  return result?.info;
 }
 
 // 저장된 소스 file이 속한 프로젝트를 찾는다. file의 디렉터리부터 상위로 top(작업 폴더)까지 올라가며, 각
@@ -207,6 +214,7 @@ async function findProject(executable, file, top, signal, cache = new Map()) {
     let names = [];
     try { names = (await fs.readdir(directory)).filter(name => name.endsWith(".salproj")).sort(); }
     catch { names = []; }
+    if (signal?.aborted) throw new Error("검사가 취소되었습니다.");
     for (const name of names) {
       const manifest = path.join(directory, name);
       const info = await projectInfo(executable, manifest, signal, cache);
@@ -219,4 +227,4 @@ async function findProject(executable, file, top, signal, cache = new Map()) {
   }
 }
 
-module.exports = { checkSource, diagnosticOffsets, findProject, localImports };
+module.exports = { checkSource, diagnosticOffsets, fileStamp, findProject, localImports };

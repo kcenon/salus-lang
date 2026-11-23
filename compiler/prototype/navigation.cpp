@@ -1,6 +1,9 @@
 #include "navigation.hpp"
 #include "analysis.hpp"
+#include "cli_file.hpp"
 #include "editor_text.hpp"
+#include "modules.hpp"
+#include "recording.hpp"
 
 #include <ostream>
 
@@ -24,6 +27,16 @@ struct Occurrence {
     std::string detail;
 };
 
+std::optional<std::string> module_source(const std::string& path) {
+#ifdef _WIN32
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(path, error)) return std::nullopt;
+    return cli::read_file(path);
+#else
+    return replay::regular_file(path);
+#endif
+}
+
 Span token(Position p, std::size_t length) {
     return {p, {p.line, p.column + static_cast<int>(length)}}; // Salus 식별자는 ASCII다.
 }
@@ -43,6 +56,10 @@ int lookup(const Names& names, const std::string& name) {
     const auto it = names.find(name);
     return it == names.end() ? -1 : it->second;
 }
+std::string last_name(const std::string& path) {
+    const auto separator = path.rfind("::");
+    return separator == path.npos ? path : path.substr(separator + 2);
+}
 void declare(Names& names, const std::string& name, int id) {
     const auto [it, added] = names.emplace(name, id);
     if (!added) it->second = -1; // 유효하지 않은 중복 항목에는 고유한 목적지가 없다.
@@ -53,6 +70,7 @@ public:
     Index(const Program& program, const Syntax& syntax, const detail::Analysis& analysis)
         : syntax_(syntax), analysis_(analysis) {
         for (const Structure& s : program.structures) {
+            if (s.pos.file != 0) continue;
             const int id = add(s.name, (s.variants ? "enum " : "struct ") + s.name, s.variants ? Enum : Struct, s.pos);
             declare(structures_, s.name, id);
             if (s.variants) for (const EnumVariant& v : *s.variants) {
@@ -67,16 +85,33 @@ public:
             }
             if (s.destructor) add_function(*s.destructor, id);
         }
-        for (const Function& fn : program.functions) add_function(fn, -1);
+        for (const Function& fn : program.functions) if (fn.pos.file == 0) add_function(fn, -1);
         for (const auto& [pos, test] : syntax.incomplete_tests) {
             auto& symbol = symbols[add(test.name, "#[test] fn " + test.name, FunctionSymbol, pos)];
             symbol.test = true;
             symbol.verifies = test.verifies;
         }
-        for (const FieldName& type : syntax_.type_names)
-            use(type.pos, type.name, lookup(structures_, type.name));
-        for (const Function& fn : program.functions) body(fn);
-        for (const Structure& s : program.structures) if (s.destructor) body(*s.destructor);
+        std::map<std::string, const detail::StructInfo*> imported_types;
+        if (!program.modules.empty()) {
+            std::map<std::uint32_t, std::string> qualifiers;
+            for (const auto& [name, file] : program.modules.front().imports) qualifiers.emplace(file, name);
+            for (const auto& [_, info] : analysis_.structures) {
+                if (!info.decl || !info.decl->exported) continue;
+                const auto qualifier = qualifiers.find(info.decl->pos.file);
+                if (qualifier != qualifiers.end()) imported_types.emplace(qualifier->second + "::" + info.decl->name, &info);
+            }
+        }
+        for (const FieldName& type : syntax_.type_names) {
+            const auto found = imported_types.find(type.name);
+            if (found == imported_types.end()) use(type.pos, type.name, lookup(structures_, type.name));
+            else {
+                const auto& info = *found->second;
+                use(type.pos, info.decl->name, -1, (info.decl->variants ? "enum " : "struct ") +
+                    info.module + "::" + info.decl->name);
+            }
+        }
+        for (const Function& fn : program.functions) if (fn.pos.file == 0) body(fn);
+        for (const Structure& s : program.structures) if (s.pos.file == 0 && s.destructor) body(*s.destructor);
     }
 
     std::vector<Symbol> symbols;
@@ -223,17 +258,20 @@ private:
             if (const int* id = scope.find(e.text))
                 use(e.pos, e.text, *id, e.text == "self" && type ? "self: " + detail::type_spelling(*type) : "");
         } else if (e.kind == K::Construct) {
-            use(e.pos, e.text, lookup(structures_, e.text));
+            if (type && type->kind == detail::Kind::Struct && type->structure->decl->pos.file != 0)
+                use(name_pos(e.pos), last_name(e.text), -1, detail::type_spelling(*type));
+            else use(e.pos, e.text, lookup(structures_, e.text));
             for (const FieldName& f : e.fields) use(f.pos, f.name, field(e.text, f.name));
         } else if (e.kind == K::Field) {
             const auto* receiver = resolved(e.args.front());
-            if (receiver && receiver->kind == detail::Kind::Struct)
-                use(e.pos, e.text, field(receiver->structure->decl->name, e.text));
+            if (receiver && receiver->kind == detail::Kind::Struct) {
+                if (receiver->structure->decl->pos.file == 0)
+                    use(e.pos, e.text, field(receiver->structure->decl->name, e.text));
+                else if (type) use(e.pos, e.text, -1, e.text + ": " + detail::type_spelling(*type));
+            }
         } else if (e.kind == K::Call || e.kind == K::Method) {
             const int target = e.kind == K::Call ? lookup(functions_, e.text) : -1;
-            const auto separator = e.text.rfind("::");
-            const std::string name = separator == e.text.npos ? e.text : e.text.substr(separator + 2);
-            use(name_pos(e.pos), name, target, target < 0 && type ? e.text + " -> " + detail::type_spelling(*type) : "");
+            use(name_pos(e.pos), last_name(e.text), target, target < 0 && type ? e.text + " -> " + detail::type_spelling(*type) : "");
         } else if (type && (e.kind == K::Number || e.kind == K::Boolean)) {
             use(e.pos, e.text, -1, detail::type_spelling(*type));
         }
@@ -249,7 +287,7 @@ private:
 } // namespace
 
 // 현재 편집 버퍼를 파싱해 선언과 사용 범위를 연결한다. 이름 가리기와 UTF-16 열을 반영한 결과를 편집기에 돌려준다.
-void inspect(std::string_view source, std::ostream& output) {
+void inspect(std::string_view source, std::ostream& output, const std::optional<std::filesystem::path>& module_root) {
     // LSP는 CR, LF, CRLF를 줄 경계로 취급한다. 이 메모리 내 편집기 스냅샷만
     // 정규화한다. 명령줄 컴파일은 여전히 저장된 그대로의 파일을 본다.
     std::string normalized;
@@ -262,9 +300,23 @@ void inspect(std::string_view source, std::ostream& output) {
         source = normalized;
     }
     Syntax syntax;
-    const Program program = parse_document(source, syntax);
+    Program program = parse_document(source, syntax);
+    const auto local_functions = program.functions.size(), local_structures = program.structures.size();
+    if (module_root && modules::first_local_import(program)) {
+        // 방문이 모두 끝난 뒤에만 로더가 선언을 합친다. 실패하면 편집 버퍼의 부분 구문을 그대로 검사한다.
+        std::vector<modules::File> files(1);
+        try { modules::link(program, module_root, files, module_source); }
+        catch (const Diagnostic&) { /* 편집 중 없거나 깨진 의존성이 있을 수 있다. */ }
+    }
     detail::Analysis analysis;
-    detail::analyze_document(program, analysis);
+    if (!detail::analyze_document(program, analysis) && !program.modules.empty()) {
+        // 가져온 선언이 전체 분석을 막아도 현재 문서의 구문과 독립적으로 검사할 수 있는 본문은 보존한다.
+        analysis = {};
+        program.functions.resize(local_functions);
+        program.structures.resize(local_structures);
+        program.modules.clear();
+        detail::analyze_document(program, analysis);
+    }
     const Index index(program, syntax, analysis);
     const editor::EditorColumns columns(source);
     const bool bom = source.starts_with("\xEF\xBB\xBF");

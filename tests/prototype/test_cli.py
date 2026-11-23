@@ -2306,6 +2306,58 @@ async fn later() { time::sleep_until(3).await; assert(true); }''')
         self.assertEqual(json.loads(invoke("inspect", self.source).stdout), doc)
         self.assertEqual(self.inspect(source.replace("\r\n", "\r")), doc)
 
+    def test_named_inspect_types_local_imports_without_foreign_navigation_ranges(self):
+        root = self.source.parent
+        library = root / "ward" / "rate.sal"
+        library.parent.mkdir()
+        library.write_text("module ward.rate; export struct Dose { export value: i32; } "
+                           "export fn get() -> Dose { Dose { value: 7 } } fn foreign() {}\n")
+        source = ("module app;\nimport ward.rate;\nstruct Dose { value: bool; }\n"
+                  "fn work(d: rate:: Dose) {\n  let sample = rate::get();\n  let amount = sample.value;\n}\n"
+                  "fn solo() { let stable = true; }\n")
+        self.write(source)
+        manifest = root / "program.salproj"
+        manifest.write_text(f'entry "{self.source.name}";\n')
+
+        def indexed(*args, stdin=None):
+            result = subprocess.run([str(BINARY), "inspect", *map(str, args)], input=stdin, text=True,
+                                    capture_output=True, cwd=root, timeout=4)
+            self.assertEqual((result.returncode, result.stderr), (0, ""), result)
+            return json.loads(result.stdout)
+
+        linked = indexed(self.source)
+        self.assertEqual(indexed(self.source.name), linked)
+        self.assertEqual(indexed(manifest), linked)
+        self.write("module saved; fn saved_only() {}\n")
+        self.assertEqual(indexed("--stdin", self.source, stdin=source), linked)
+        self.assertEqual(indexed("--stdin", "./" + self.source.name, stdin=source), linked)
+        self.assertEqual(indexed("--project", manifest, "--stdin", root / "nested" / "open.sal", stdin=source), linked)
+        self.assertEqual(indexed("--stdin", self.source, stdin=source + 'fn broken() { "'), linked)
+        self.assertEqual(linked["version"], 1)
+        self.assertEqual([symbol["name"] for symbol in linked["symbols"]],
+                         ["Dose", "value", "work", "solo", "d", "sample", "amount", "stable"])
+        self.assertEqual({symbol["name"]: symbol["detail"] for symbol in linked["symbols"]}["sample"], "let sample: ward.rate::Dose")
+        self.assertIn("let amount: i32", [symbol["detail"] for symbol in linked["symbols"]])
+        details = {item.get("detail"): item for item in linked["occurrences"]}
+        for name in ("struct ward.rate::Dose", "rate::get -> ward.rate::Dose", "value: i32"):
+            self.assertNotIn("symbol", details[name])
+        self.assertEqual(details["struct ward.rate::Dose"]["range"]["start"], {"line": 3, "character": 18})
+
+        anonymous = self.inspect(source)
+        self.assertEqual(indexed("--stdin", self.source.name, stdin=source), anonymous)
+        self.assertNotIn("let amount: i32", [symbol["detail"] for symbol in anonymous["symbols"]])
+        independent_source = source.replace("work(d: rate:: Dose)", "work()")
+        independent = self.inspect(independent_source)
+        self.assertIn("let stable: bool", [symbol["detail"] for symbol in independent["symbols"]])
+        for invalid in ("struct Broken { item: Nope; }", "export fn bad() -> Nope { 2 }"):
+            library.write_text("module ward.rate; " + invalid + "\n")
+            self.assertEqual(indexed("--stdin", self.source, stdin=independent_source), independent)
+        library.unlink()
+        self.assertEqual(indexed("--stdin", self.source, stdin=source), anonymous)
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(library)
+            self.assertEqual(indexed("--stdin", self.source, stdin=source), anonymous)
+
     # inspect는 assert(false)를 실행하지 않는다. 닫히지 않은 문자열 뒤에도 앞 선언의 심볼을 유지한다.
     def test_inspect_recovers_valid_declarations_without_executing(self):
         valid = "module nav; fn danger() { assert(false); } fn good(n: i32) -> i32 { let k = n + 1; k }"

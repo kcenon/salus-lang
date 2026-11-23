@@ -1554,9 +1554,14 @@ test("activateNavigation: 언어 서버 클라이언트 구성과 신뢰·설정
     requests: ["salus/resolveCompiler"] });
   // 서버가 묻는 컴파일러: 열린 Salus 문서면 설정에 따른 경로, 아니면 null이다.
   const doc = textDocument(Uri.file("/w/a.sal"), "module a;\n");
-  state.documents = [doc, textDocument(Uri.file("/w/b.txt"), "", { languageId: "plaintext" })];
-  const ask = uri => client.requests.get("salus/resolveCompiler")({ uri });
+  const remote = textDocument(new Uri("vscode-remote", "/remote/src/a.sal"), "module a;\n");
+  const untitled = textDocument(new Uri("untitled", "/remote/scratch.sal"), "module a;\n", { isUntitled: true });
+  state.folders = [{ uri: new Uri("vscode-remote", "/remote"), name: "remote" }];
+  state.documents = [doc, remote, untitled, textDocument(Uri.file("/w/b.txt"), "", { languageId: "plaintext" })];
+  const ask = (uri, navigation) => client.requests.get("salus/resolveCompiler")({ uri, navigation });
   assert.deepEqual([await ask("file:///w/a.sal"), await ask("file:///w/b.txt"), await ask("file:///w/c.sal")], ["salus-dev", null, null]);
+  assert.deepEqual(await ask(remote.uri.toString(), true), { executable: "salus-dev", name: "/remote/src/a.sal", workspace: "/remote" });
+  assert.deepEqual(await ask(untitled.uri.toString(), true), { executable: "salus-dev" });
   // 컴파일러 설정과 작업 폴더가 바뀌면 서버에 알리고, 관련 없는 설정은 알리지 않는다.
   for (const key of ["editor.tabSize", "salus.compilerPath", "salus.lint.compilerPath"])
     listeners.onDidChangeConfiguration.forEach(l => l({ affectsConfiguration: name => name === key }));

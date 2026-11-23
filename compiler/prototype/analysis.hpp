@@ -159,7 +159,8 @@ FunctionSet reaching_callers(const Callers& callers, const FunctionSet& seeds);
 Analysis analyze(const Program& program, bool require_main = true, Callers* callers = nullptr);
 void collect_diagnostics(const Program& program, bool require_main, std::size_t limit,
                          std::vector<Diagnostic>& diagnostics);
-void analyze_document(const Program& program, Analysis& analysis);
+// 선언 전체를 모으는 단계에서 분석을 중단했으면 false다. 본문 오류는 각 본문에서 복구한다.
+bool analyze_document(const Program& program, Analysis& analysis);
 std::optional<int> execute_checked(const Analysis& analysis, std::ostream& out, std::ostream& audit,
                                    const RunOptions& options);
 

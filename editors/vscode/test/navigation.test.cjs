@@ -1,7 +1,10 @@
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
 const { once } = require("node:events");
+const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
+const { pathToFileURL } = require("node:url");
 const test = require("node:test");
 const { TextDocument } = require("vscode-languageserver-textdocument");
 const { createMessageConnection, StreamMessageReader, StreamMessageWriter, CancellationTokenSource } =
@@ -12,8 +15,8 @@ const server = process.env.SALUS_TEST_LANGUAGE_SERVER || path.resolve(__dirname,
 const uri = "file:///workspace/%ED%95%9C%EA%B8%80%20scratch.sal";
 const textDocument = { uri };
 
-async function connect(t, { resolve, hierarchical = true } = {}) {
-  const child = spawn(process.execPath, [server, "--stdio"], { stdio: ["pipe", "pipe", "pipe"] });
+async function connect(t, { resolve, hierarchical = true, documentUri = uri, env } = {}) {
+  const child = spawn(process.execPath, [server, "--stdio"], { env, stdio: ["pipe", "pipe", "pipe"] });
   const exited = once(child, "exit");
   const rpc = createMessageConnection(new StreamMessageReader(child.stdout), new StreamMessageWriter(child.stdin));
   let stderr = "";
@@ -45,14 +48,15 @@ async function connect(t, { resolve, hierarchical = true } = {}) {
     "documentFormattingProvider"])
     assert.equal(capabilities[feature], true);
   await rpc.sendNotification("initialized", {});
+  const target = { uri: documentUri };
   return {
     rpc, warnings,
     open: (text, version = 1) => rpc.sendNotification("textDocument/didOpen", {
-      textDocument: { uri, languageId: "salus", version, text } }),
+      textDocument: { ...target, languageId: "salus", version, text } }),
     change: (version, ...contentChanges) => rpc.sendNotification("textDocument/didChange", {
-      textDocument: { uri, version }, contentChanges }),
+      textDocument: { ...target, version }, contentChanges }),
     ask: (name, params = {}, token) => rpc.sendRequest("textDocument/" + name,
-      { textDocument, ...params }, ...(token ? [token] : [])),
+      { textDocument: target, ...params }, ...(token ? [token] : [])),
   };
 }
 
@@ -119,6 +123,121 @@ test("stdio navigation uses checked bindings, fields, type annotations and safe 
   assert.equal((await ls.ask("hover", { position: { line: 5, character: 2 } })).contents.value, "let fresh: Dose");
   await ls.rpc.sendNotification("textDocument/didClose", { textDocument });
   assert.deepEqual(await ls.ask("documentSymbol"), []);
+});
+
+test("stdio navigation uses the live buffer and saved transitive modules from the project root", { skip: process.platform === "win32" }, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "salus navigation "));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const src = path.join(dir, "src"), checks = path.join(dir, "checks");
+  const parts = path.join(src, "ward"), name = path.join(checks, "sample.sal");
+  const manifest = path.join(dir, "program.salproj"), tool = path.join(dir, "salus"), queries = path.join(dir, "queries");
+  const quote = s => "'" + s.replaceAll("'", "'\\''") + "'";
+  const install = (comment = "") => fs.writeFileSync(tool, `#!/bin/sh\n${comment}\n` +
+    `if [ "$1" = project ]; then printf '%s\n' "$2" >> ${quote(queries)}; fi\n` +
+    `exec ${quote(compiler)} "$@"\n`, { mode: 0o755 });
+  install();
+  fs.mkdirSync(parts, { recursive: true });
+  fs.mkdirSync(checks);
+  fs.writeFileSync(name, "module checks; fn saved_only() {}\n");
+  fs.writeFileSync(manifest, 'entry "src/entry.sal"; checks "checks";\n');
+  const manifestTime = new Date(1700000000000);
+  fs.utimesSync(manifest, manifestTime, manifestTime);
+  fs.writeFileSync(path.join(src, "entry.sal"), "module entry; fn main() {}\n");
+  fs.writeFileSync(path.join(parts, "outer.sal"), "module ward.outer; import ward.inner; " +
+    "export fn make() -> inner::Dose { inner::make() }\n");
+  const inner = path.join(parts, "inner.sal");
+  const library = (type, value) => `module ward.inner; export struct Dose { export value: ${type}; } ` +
+    `export fn make() -> Dose { Dose { value: ${value} } }\n`;
+  fs.writeFileSync(inner, library("i32", "4"));
+  const documentUri = "vscode-remote://ssh-remote+test/checks/sample.sal";
+  const ls = await connect(t, { documentUri, resolve: params => {
+    assert.deepEqual(params, { uri: documentUri, navigation: true });
+    return { executable: tool, name, workspace: dir };
+  } });
+  const lines = ["module checks; import ward.outer;", "struct Dose { value: bool; }", "fn work() {",
+    "  let sample = outer::make();", "  let amount = sample.value;", "}"];
+  await ls.open(lines.join("\r\n"));
+  const ask = (kind, line, word) => ls.ask(kind, { position: position(lines, line, word) });
+  assert.equal((await ask("hover", 3, "sample")).contents.value, "let sample: ward.inner::Dose");
+  assert.equal((await ask("hover", 4, "value")).contents.value, "value: i32");
+  assert.deepEqual(await ask("definition", 4, "value"), []);
+  assert.deepEqual(await ask("definition", 3, "make"), []);
+  assert.deepEqual((await ls.ask("documentSymbol")).map(s => s.name), ["Dose", "work"]);
+
+  fs.writeFileSync(inner, library("str", '"new"'));
+  assert.equal((await ask("hover", 4, "amount")).contents.value, "let amount: str");
+  fs.unlinkSync(inner);
+  assert.equal((await ask("hover", 4, "amount")).contents.value, "let amount");
+  assert.deepEqual((await ls.ask("documentSymbol")).map(s => s.name), ["Dose", "work"]);
+  fs.writeFileSync(inner, library("bool", "true"));
+  assert.equal((await ask("hover", 4, "value")).contents.value, "value: bool");
+  const queried = () => fs.readFileSync(queries, "utf8").trimEnd().split("\n");
+  assert.deepEqual(queried(), [manifest]);
+
+  const replacement = path.join(dir, "new");
+  fs.cpSync(src, replacement, { recursive: true });
+  fs.writeFileSync(path.join(replacement, "ward", "inner.sal"), library("f64", "4"));
+  fs.writeFileSync(manifest, 'entry "new/entry.sal"; checks "checks";\n');
+  fs.utimesSync(manifest, manifestTime, manifestTime);
+  assert.equal((await ask("hover", 4, "value")).contents.value, "value: f64");
+  assert.deepEqual(queried(), [manifest, manifest]);
+
+  install("# updated compiler wrapper");
+  assert.equal((await ask("hover", 4, "value")).contents.value, "value: f64");
+  assert.deepEqual(queried(), [manifest, manifest, manifest]);
+  await ls.rpc.sendNotification("salus/configurationChanged");
+  assert.equal((await ask("hover", 4, "value")).contents.value, "value: f64");
+  assert.deepEqual(queried(), [manifest, manifest, manifest, manifest]);
+});
+
+test("named LSP inspection retries only the old compiler's exact argument refusal", { skip: process.platform === "win32" }, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "salus previous inspect "));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const log = path.join(dir, "calls"), tool = path.join(dir, "compiler");
+  const quote = s => "'" + s.replaceAll("'", "'\\''") + "'";
+  const install = diagnostic => fs.writeFileSync(tool, `#!/bin/sh\nprintf '%s\n' "$#" >> ${quote(log)}\n` +
+    `if [ "$#" -gt 2 ]; then printf '%s\n' ${quote(diagnostic)} >&2; exit 2; fi\n` +
+    `exec ${quote(compiler)} "$@"\n`, { mode: 0o755 });
+  install("salus: expected inspect FILE or inspect --stdin\nusage: salus check FILE");
+  const documentUri = pathToFileURL(path.join(dir, "live.sal")).href;
+  const ls = await connect(t, { documentUri, resolve: () => path.basename(tool),
+    env: { ...process.env, PATH: dir + path.delimiter + process.env.PATH } });
+  const source = "module live; import ward.never; fn local() { let answer = 42; }";
+  const at = { position: { line: 0, character: source.indexOf("answer") } };
+  await ls.open(source);
+  assert.equal((await ls.ask("hover", at)).contents.value, "let answer: f64");
+  assert.equal(fs.readFileSync(log, "utf8"), "3\n2\n");
+  assert.equal((await ls.ask("hover", at)).contents.value, "let answer: f64");
+  assert.equal(fs.readFileSync(log, "utf8"), "3\n2\n2\n");
+  install("salus: PRIVATE-SENTINEL runtime failure");
+  assert.equal(await ls.ask("hover", at), null);
+  assert.equal(fs.readFileSync(log, "utf8"), "3\n2\n2\n3\n");
+  assert.equal(ls.warnings.length, 1);
+});
+
+test("editing aborts an outstanding named inspection shared by navigation requests", { timeout: 15000, skip: process.platform === "win32" }, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "salus inspect cancellation "));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const tool = path.join(dir, "compiler"), marker = path.join(dir, "started");
+  const quote = s => "'" + s.replaceAll("'", "'\\''") + "'";
+  fs.writeFileSync(tool, `#!/bin/sh\nif [ "$#" -gt 2 ]; then : > ${quote(marker)}; exec sleep 30; fi\n` +
+    `exec ${quote(compiler)} "$@"\n`, { mode: 0o755 });
+  const started = deferred();
+  const watcher = fs.watch(dir, () => { if (fs.existsSync(marker)) started.resolve(); });
+  t.after(() => watcher.close());
+  const ls = await connect(t, { documentUri: pathToFileURL(path.join(dir, "live.sal")).href, resolve: () => tool });
+  await ls.open("module live; import ward.old; fn old() {}\n");
+  const cancellation = new CancellationTokenSource();
+  const canceled = ls.ask("hover", { position: { line: 0, character: 33 } }, cancellation.token);
+  const stale = ls.ask("documentSymbol");
+  await started.promise;
+  cancellation.cancel();
+  assert.equal(await canceled, null);
+  await ls.change(2, { text: "module live; fn fresh() {}\n" });
+  assert.deepEqual(await stale, []);
+  assert.deepEqual((await ls.ask("documentSymbol")).map(s => s.name), ["fresh"]);
+  assert.deepEqual(ls.warnings, []);
+  cancellation.dispose();
 });
 
 test("stale edits, request cancellation and tool changes cannot reuse an old symbol snapshot", { timeout: 15000 }, async t => {
