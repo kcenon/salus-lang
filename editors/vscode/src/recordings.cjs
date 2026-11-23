@@ -275,7 +275,8 @@ function activateSourceStore(context) {
           "출력 패널에서 보고서를 확인하세요.", review) !== review) return;
       const confirm = "원문 삭제";
       const choice = await vscode.window.showWarningMessage("Salus 판별 원문 저장소를 정리할까요?", { modal: true,
-        detail: "이 저장소에 쓰는 기록 세션을 모두 끝내고, 저장소를 사용하는 기록 중 남길 모든 기록을 선택했는지 확인하세요. " +
+        detail: "최신 Salus는 기록 중인 저장소의 정리를 거부합니다. 이전 Salus로 기록하는 세션은 모두 끝내고, " +
+          "저장소를 사용하는 기록 중 남길 모든 기록을 선택했는지 확인하세요. " +
           "Salus는 저장소를 다시 검사해 선택한 기록에 필요하지 않은 원문을 지웁니다. 정리한 원문은 휴지통에 남지 않습니다." }, confirm);
       if (choice !== confirm) return;
       output.appendLine("\n정리 결과");

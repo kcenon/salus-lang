@@ -1106,6 +1106,7 @@ test("source store clean-up selects the store's workspace, previews before confi
   assert.equal(command.calls.warnings.length, 1);
   assert.equal(command.calls.warnings[0].options.modal, true);
   assert.match(command.calls.warnings[0].options.detail, /모두 끝내고.*모든 기록을 선택했는지.*다시 검사/);
+  assert.match(command.calls.warnings[0].options.detail, /기록 중인 저장소의 정리를 거부/);
   assert.ok(command.calls.output.includes(JSON.stringify(partial)));
   assert.match(command.calls.output, /cannot remove a source/);
   assert.match(command.calls.errors[0], /정리를 완료하지 못했습니다/);

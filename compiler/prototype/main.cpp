@@ -818,7 +818,7 @@ int sources_command(int argc, char** argv) {
         }
     }
     try {
-        const salus::replay::StoreDirectory store(argv[2], std::move(protected_files));
+        const salus::replay::StoreDirectory store(argv[2], std::move(protected_files), prune);
         const auto entries = store.entries();
         std::set<std::string> stored, wanted, unavailable;
         for (const auto& entry : entries)

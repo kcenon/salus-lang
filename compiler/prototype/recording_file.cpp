@@ -11,6 +11,7 @@
 #ifndef _WIN32
 #include <dirent.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -35,6 +36,16 @@ struct Descriptor {
     Descriptor(const Descriptor&) = delete;
     ~Descriptor() { if (fd >= 0) close(fd); }
 };
+
+// Lock the open store itself so aliases share the lock and a process exit releases it.
+void lock_store(int directory, int mode) {
+    while (flock(directory, mode | LOCK_NB) < 0) {
+        if (errno == EINTR) continue;
+        if (errno == EWOULDBLOCK || errno == EAGAIN)
+            throw RecordError("source store is busy; retry after recording or pruning finishes");
+        throw RecordError("cannot lock the source store directory");
+    }
+}
 
 FileIdentity identity_of(const struct stat& st) {
     return {static_cast<std::uintmax_t>(st.st_dev), static_cast<std::uintmax_t>(st.st_ino)};
@@ -267,6 +278,7 @@ SourceStore::SourceStore(const fs::path& directory) {
     struct stat st{};
     if (held.fd < 0 || fstat(held.fd, &st) < 0 || !S_ISDIR(st.st_mode) || faccessat(held.fd, ".", W_OK | X_OK, 0) < 0)
         throw RecordError("cannot write in the --keep-sources directory");
+    lock_store(held.fd, LOCK_SH);
     directory_ = held.fd;
     held.fd = -1;
 }
@@ -295,7 +307,7 @@ std::optional<std::string> stored_source(const fs::path& directory, const std::s
     return regular_file(directory / digest);
 }
 
-StoreDirectory::StoreDirectory(const fs::path& directory, std::vector<RecordingFiles> protected_files)
+StoreDirectory::StoreDirectory(const fs::path& directory, std::vector<RecordingFiles> protected_files, bool prune)
     : protected_files_(std::move(protected_files)) {
     // SourceStore와 같이 끝의 '/'를 떼고 연다. 정리 명령은 디렉터리를 만들지 않는다.
     std::string name = directory.string();
@@ -306,6 +318,7 @@ StoreDirectory::StoreDirectory(const fs::path& directory, std::vector<RecordingF
     struct stat st{};
     if (held.fd < 0 || fstat(held.fd, &st) < 0 || !S_ISDIR(st.st_mode))
         throw RecordError("cannot open the source store directory");
+    if (prune) lock_store(held.fd, LOCK_EX);
     directory_ = held.fd;
     held.fd = -1;
 }
@@ -439,7 +452,9 @@ SourceStore::~SourceStore() = default;
 void SourceStore::keep(std::string_view) const { throw RecordError("recording requires macOS or Linux"); }
 std::optional<std::string> stored_source(const fs::path&, const std::string&) { return std::nullopt; }
 std::optional<std::string> regular_file(const fs::path&) { return std::nullopt; }
-StoreDirectory::StoreDirectory(const fs::path&, std::vector<RecordingFiles>) { throw RecordError("recording requires macOS or Linux"); }
+StoreDirectory::StoreDirectory(const fs::path&, std::vector<RecordingFiles>, bool) {
+    throw RecordError("recording requires macOS or Linux");
+}
 StoreDirectory::~StoreDirectory() = default;
 std::vector<StoreEntry> StoreDirectory::entries() const { return {}; }
 bool StoreDirectory::has_source(const std::string&) const { return false; }

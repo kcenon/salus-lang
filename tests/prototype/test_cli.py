@@ -13052,6 +13052,76 @@ async fn main() -> i32 {
         return [(run.returncode, run.stdout, run.stderr) for run in runs]
 
     @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_sources_prune_refuses_overlapping_writers_even_through_store_aliases(self):
+        state = self.key_state()
+        self.write(self.SOLO)
+        baseline = self.source.with_name("baseline.salrec")
+        root = self.source.parent / "stores"
+        root.mkdir()
+        kept = root / "revisions"
+        saved = self.recorded("debug", "--record", baseline, "--keep-sources", kept, self.source, stdin=b"c\n", state=state)
+        self.assertEqual(saved.returncode, 0, saved.stderr)
+        parent_alias = self.source.parent / "alias"
+        parent_alias.symlink_to(root, target_is_directory=True)
+        alias = parent_alias / kept.name
+        source_a, source_b = (self.source.with_name(f"{name}.sal") for name in ("a", "b"))
+        record_a, record_b = (self.source.with_name(f"{name}.salrec") for name in ("a", "b"))
+        source_a.write_text(self.SOLO + "\n// Writer A\n", encoding="utf-8")
+        source_b.write_text(self.SOLO + "\n// Writer B\n", encoding="utf-8")
+        digests = [sha_hex(src.read_bytes()).decode() for src in (source_a, source_b)]
+        busy = (2, b"", b"salus: source store is busy; retry after recording or pruning finishes\n")
+        with self.live_debugger("--record", record_a, "--keep-sources", kept, program=source_a, state=state) as (a, _):
+            with self.live_debugger("--record", record_b, "--keep-sources", alias, program=source_b, state=state) as (b, _):
+                both = self.store_entries(kept)
+                for spelling in (kept, str(alias) + "/"):
+                    refused = self.sources_run(spelling, baseline, prune=True, state=state)
+                    self.assertEqual((refused.returncode, refused.stdout, refused.stderr), busy)
+                preview = self.sources_report(alias, baseline, state=state)
+                self.assertEqual(preview["unneeded"], sorted(digests))
+                self.assertEqual(self.store_entries(kept), both)
+                a.kill()
+                a.communicate(timeout=10)
+                self.assertFalse(record_a.exists())
+                refused = self.sources_run(kept, baseline, prune=True, state=state)
+                self.assertEqual((refused.returncode, refused.stdout, refused.stderr), busy)
+                self.assertEqual(self.store_entries(kept), both)
+                out, err = b.communicate(b"c\n", timeout=10)
+                self.assertEqual((b.returncode, out), (0, b"6\n"), err)
+        self.assertEqual(self.sources_report(alias, baseline, record_b, prune=True, state=state)["removed"], digests[:1])
+        self.assertEqual(set(os.listdir(kept)), {sha_hex(self.source.read_bytes()).decode(), digests[1]})
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_sources_prune_refuses_resumed_writers_after_retaining_the_prefix(self):
+        state = self.key_state()
+        self.write(self.SOLO)
+        parent = self.source.with_name("parent.salrec")
+        stopped = self.recorded("debug", "--record", parent, self.source, stdin=b"b 3\nc\nq\n", state=state)
+        self.assertEqual(stopped.returncode, 0, stopped.stderr)
+        kept = self.source.parent / "resumed kept"
+        kept.mkdir()
+        next_record = self.source.with_name("next.salrec")
+        initial = self.source.read_bytes()
+        edited = initial.replace(b"n + 1", b"n * 10")
+        with self.live_debugger("--record", next_record, "--keep-sources", kept, replay=parent, state=state) as (child, prompt):
+            self.assertIn("[end of recording]", prompt("c"))
+            self.assertEqual(self.sources_report(kept, parent, prune=True, state=state)["removed"], [])
+            self.assertIn("[resumed]", prompt("resume"))
+            self.source.write_bytes(edited)
+            self.assertIn("(revision 2)", prompt("reload"))
+            self.assertEqual({file.read_bytes() for file in kept.iterdir()}, {initial, edited})
+            refused = self.sources_run(kept, parent, prune=True, state=state)
+            self.assertEqual((refused.returncode, refused.stdout), (2, b""), refused.stderr)
+            self.assertIn(b"source store is busy", refused.stderr)
+            self.assertEqual({file.read_bytes() for file in kept.iterdir()}, {initial, edited})
+            self.assertEqual(self.sources_report(kept, parent, state=state)["unneeded"], [sha_hex(edited).decode()])
+            out, err = child.communicate(b"c\n", timeout=10)
+            self.assertEqual((child.returncode, out), (0, b"31\n"), err)
+        self.assertEqual(self.sources_report(kept, next_record, prune=True, state=state)["removed"], [])
+        self.source.unlink()
+        replayed = self.recorded("replay", next_record, "--sources-from", kept, state=state)
+        self.assertEqual((replayed.returncode, replayed.stdout), (0, b"31\n"), replayed.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
     def test_sources_prune_keeps_every_revision_of_the_kept_recordings_and_removes_only_the_rest(self):
         state = self.key_state()
         kept = self.source.parent / "shared kept"
@@ -13411,6 +13481,13 @@ int intercept_rename_exclusive(int from, const char *name, int to, const char *t
 #endif
     if (!real || !move) _exit(98);
     if (!candidate(name)) return real(from, name, to, temp, flags);
+    if (getenv("SALUS_TEST_PRUNE_PAUSE")) {
+        static const char ready[] = "prune ready\n";
+        char go;
+        if (write(STDERR_FILENO, ready, sizeof(ready) - 1) != sizeof(ready) - 1 || read(STDIN_FILENO, &go, 1) != 1)
+            _exit(99);
+        return real(from, name, to, temp, flags);
+    }
     if (getenv("SALUS_TEST_PRUNE_UNSUPPORTED")) {
         errno = ENOTSUP;
         return -1;
@@ -13458,6 +13535,38 @@ INTERPOSE(intercept_unlinkat, unlinkat);
         env = dict(os.environ, XDG_STATE_HOME=str(state), SALUS_TEST_PRUNE_TARGET=candidate_name)
         env["DYLD_INSERT_LIBRARIES" if mac else "LD_PRELOAD"] = str(library)
         return env
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "dynamic linker interposition")
+    def test_sources_prune_holds_its_lock_through_removal_and_releases_it_on_crash(self):
+        import select
+        state = self.key_state()
+        self.write(self.SOLO)
+        baseline = self.source.with_suffix(".salrec")
+        self.assertEqual(self.recorded("run", "--record", baseline, self.source, state=state).returncode, 0)
+        kept = self.source.parent / "kept"
+        kept.mkdir()
+        candidate = kept / sha_hex(b"spare").decode()
+        candidate.write_bytes(b"spare")
+        env = dict(self.prune_interposer(state, candidate.name), SALUS_TEST_PRUNE_PAUSE="1")
+        args = [str(BINARY), "sources", str(kept), "--keep", str(baseline), "--prune"]
+        with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as child:
+            try:
+                self.assertTrue(select.select([child.stderr], [], [], 10)[0], "prune did not reach isolation")
+                self.assertEqual(child.stderr.readline(), b"prune ready\n")
+                busy = (2, b"", b"salus: source store is busy; retry after recording or pruning finishes\n")
+                prune = self.sources_run(kept, baseline, prune=True, state=state)
+                self.assertEqual((prune.returncode, prune.stdout, prune.stderr), busy)
+                target = self.source.with_name("blocked.salrec")
+                writer = self.recorded("debug", "--record", target, "--keep-sources", kept, self.source, stdin=b"c\n", state=state)
+                self.assertEqual((writer.returncode, writer.stdout, writer.stderr), busy)
+                self.assertFalse(target.exists())
+                self.assertEqual(self.sources_report(kept, baseline, state=state)["unneeded"], [candidate.name])
+                self.assertEqual(self.store_entries(kept), {os.fsencode(candidate.name): ("file", b"spare")})
+            finally:
+                child.kill()
+                child.communicate(timeout=10)
+        self.assertEqual(self.sources_report(kept, baseline, prune=True, state=state)["removed"], [candidate.name])
+        self.assertEqual(list(kept.iterdir()), [])
 
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "dynamic linker interposition")
     def test_sources_prune_restores_a_candidate_replaced_before_isolation(self):
