@@ -435,8 +435,9 @@ private:
 class EditorBridge final : public Session {
 public:
     EditorBridge(LiveCode& code, const std::vector<modules::File>& files, Position refused_at, std::ostream& out,
-                 const std::function<void()>& establish)
-        : Session(code, files, out), refused_at_(refused_at), establish_(establish) {
+                 const std::function<void()>& establish, bool authenticated_sources)
+        : Session(code, files, out), refused_at_(refused_at), establish_(establish),
+          authenticated_sources_(authenticated_sources) {
 #ifdef F_SETNOSIGPIPE
         (void)fcntl(event_fd, F_SETNOSIGPIPE, 1);
 #endif
@@ -450,6 +451,7 @@ public:
         if (live->offers_linked_reload()) event += ",\"linkedReload\":1";
         if (live->offers_recorded_reload()) event += ",\"recordReload\":1";
         if (live->offers_replayed_reload()) event += ",\"replayReload\":1";
+        if (authenticated_sources_) event += ",\"authenticatedSources\":1";
         if (offers_end()) event += ",\"replayEnd\":1";
         event += '}';
         const std::lock_guard lock(mutex_);
@@ -921,6 +923,7 @@ private:
     bool resume_reload_ = false;
     bool at_end_ = false;    // 끝난 자리에서 명령을 받고 있다(serve_end).
     std::function<void()> establish_; // 승인한 목록을 모두 보낸 뒤 한 번 부른다(mir.hpp의 debug).
+    bool authenticated_sources_;
 };
 #endif
 
@@ -1496,7 +1499,8 @@ bool debug(const Module& module, const Program& program, const std::vector<modul
         throw std::logic_error("the editor debug bridge requires macOS or Linux");
 #else
         const auto import = files.size() > 1 ? modules::first_local_import(program) : std::nullopt;
-        auto bridge = std::make_unique<EditorBridge>(code, files, import.value_or(Position{}), out, establish);
+        auto bridge = std::make_unique<EditorBridge>(code, files, import.value_or(Position{}), out, establish,
+                                                     revisions && revisions->authenticated_sources);
         if (input) input->await = [raw = bridge.get()] { raw->await_input(); };
         session = std::move(bridge);
 #endif

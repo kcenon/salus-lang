@@ -57,7 +57,7 @@ class Client {
       },
       launch: config => {
         const { program, schedulePath, scheduleInput, scheduleFingerprint, replayFile, replayInput, recordFile, keepSources,
-          sourcesFrom, resumeRecordFile, resumeKeepSources } = config;
+          sourcesFrom, resumeRecordFile, resumeKeepSources, authenticateSources, requireSourceAuth } = config;
         // 실행 기록 재생은 확장과 같은 인수(replay FILE --source PROGRAM [--input FILE] [--sources-from DIR] --debug
         // --editor)로, 기록하는 세션은 debug --editor --record FILE [--keep-sources DIR]로 시작한다(recordings.cjs의
         // replayArgs·recordArgs). 재생 구성의 resumeRecordFile은 replayArgs와 같이 --editor 뒤의 --record다.
@@ -65,11 +65,14 @@ class Client {
         // 키는 시험이 소유한 상태 디렉터리(options.state)에서만 쓴다.
         const args = options.argv ? options.argv(config) : replayFile
           ? ["replay", replayFile, "--source", program, ...(replayInput ? ["--input", replayInput] : []),
-            ...(sourcesFrom ? ["--sources-from", sourcesFrom] : []), "--debug", "--editor",
+            ...(sourcesFrom ? ["--sources-from", sourcesFrom] : []),
+            ...(requireSourceAuth ? ["--require-source-auth"] : []), "--debug", "--editor",
             ...(resumeRecordFile ? ["--record", resumeRecordFile] : []),
-            ...(resumeKeepSources ? ["--keep-sources", resumeKeepSources] : [])]
+            ...(resumeKeepSources ? ["--keep-sources", resumeKeepSources] : []),
+            ...(authenticateSources ? ["--authenticate-sources"] : [])]
           : ["debug", "--editor", ...(recordFile ? ["--record", recordFile] : []),
             ...(keepSources ? ["--keep-sources", keepSources] : []),
+            ...(authenticateSources ? ["--authenticate-sources"] : []),
             ...(schedulePath ? ["--schedule-path", schedulePath] : []),
             ...(scheduleFingerprint ? ["--expect-replay", scheduleFingerprint] : []),
             ...(scheduleInput ? ["--input", scheduleInput] : []), program];
@@ -3038,13 +3041,13 @@ const checkModule = name => `module lib.${name};\nexport fn check(count: i32) {\
 // 원래 경로, 아니면 그 판의 원문 참조(저장소의 바이트)다.
 const lines = (c, name) => c.history.filter(m => m.event === "output" && m.body.output.startsWith(name)).map(m => m.body);
 
-async function recordUsageRevisions(t, state) {
+async function recordUsageRevisions(t, state, authenticateSources = false) {
   const c = new Client(t, null, { files: twinTree(), entry: "app.sal", state });
   const file = name => path.join(c.directory, name);
   const record = path.join(state, "revised.salrec"), kept = path.join(state, "kept");
   const original = { left: twinModule("left"), right: twinModule("right") };
   const edited = { left: original.left.replace("n + n", "n * 10"), right: original.right.replace("n + n", "n * 100") };
-  await startLinked(c, { "ward/left.sal": [{ line: 5 }] }, { recordFile: record, keepSources: kept });
+  await startLinked(c, { "ward/left.sal": [{ line: 5 }] }, { recordFile: record, keepSources: kept, authenticateSources });
   await c.event("stopped");
   fs.writeFileSync(file("ward/left.sal"), edited.left);
   assert.deepEqual(await c.request("salus/reload"), { status: "applied", revision: 2 });
@@ -3058,9 +3061,55 @@ async function recordUsageRevisions(t, state) {
   assert.equal(c.stdout, "2\n2\n20\n200\n");
   // 저장소에는 판 1의 세 파일과 판 2의 left.sal, 판 3의 right.sal이 해시 이름으로 있다.
   const texts = [fs.readFileSync(file("app.sal"), "utf8"), original.left, original.right, edited.left, edited.right];
-  assert.deepEqual(fs.readdirSync(kept).sort(), texts.map(sha256).sort());
+  assert.deepEqual(fs.readdirSync(kept).sort(), [...texts.map(sha256), ...(authenticateSources ? [".salus-source-auth"] : [])].sort());
   return { record, kept, original, edited };
 }
+
+test("a real authenticated single-source recording without reloads replays and displays the retained source", async t => {
+  const state = freshState(t);
+  const recordFile = path.join(state, "session.salrec"), keepSources = path.join(state, "kept");
+  const first = ["module auth;", "fn main() {", "    io::println(7);", "}"];
+  const record = new Client(t, first, { state });
+  const original = fs.readFileSync(record.program, "utf8");
+  await record.start([], false, true, { recordFile, keepSources, authenticateSources: true });
+  await record.event("terminated");
+  await closed(record.child);
+  assert.equal(record.stdout, "7\n");
+  const replay = new Client(t, first.map(line => line.replace("println(7)", "println(99)")), { state });
+  await replay.start([], true, true, { replayFile: recordFile, sourcesFrom: keepSources, requireSourceAuth: true });
+  await replay.event("stopped");
+  const [frame] = await replay.stack();
+  assert.ok(positive(frame.source.sourceReference));
+  assert.equal((await replay.request("source", { sourceReference: frame.source.sourceReference })).content, original);
+  await replay.request("continue", { threadId: 1 });
+  await replay.event("terminated");
+  await closed(replay.child);
+  assert.equal(replay.stdout, "7\n");
+});
+
+test("a real authenticated linked replay opens retained revisions after the working tree changes", async t => {
+  const state = freshState(t);
+  const { record, kept, original, edited } = await recordUsageRevisions(t, state, true);
+  const c = new Client(t, null, { files: twinTree(), entry: "app.sal", state });
+  const left = path.join(c.directory, "ward/left.sal");
+  fs.writeFileSync(left, original.left.replace("n + n", "n * 99"));
+  await startLinked(c, { "ward/left.sal": [{ line: 5 }] },
+    { replayFile: record, sourcesFrom: kept, requireSourceAuth: true });
+  await c.event("stopped");
+  const [first] = await c.stack();
+  assert.ok(positive(first.source.sourceReference));
+  assert.equal((await c.request("source", { sourceReference: first.source.sourceReference })).content, original.left);
+  await c.step("continue");
+  const [second] = await c.stack();
+  assert.ok(positive(second.source.sourceReference));
+  assert.notEqual(second.source.sourceReference, first.source.sourceReference);
+  assert.equal((await c.request("source", { sourceReference: second.source.sourceReference })).content, edited.left);
+  await c.request("setBreakpoints", { source: { path: left }, breakpoints: [] });
+  await c.request("continue", { threadId: 1 });
+  await c.event("terminated");
+  await closed(c.child);
+  assert.equal(c.stdout, "2\n2\n20\n200\n");
+});
 
 test("a kept revision recording replays from its source store and every frame opens the text of its own revision", async t => {
   const state = freshState(t);
@@ -3463,6 +3512,18 @@ test("this adapter starts a revision replay only with a compiler that announces 
     "않습니다. Salus를 갱신하거나, 터미널에서 salus replay --sources-from DIR --debug로 재생하세요."]);
   await guarded.event("terminated");
   assert.equal(guarded.stdout, "");
+  const strict = new Client(t, null, { files: twinTree(), entry: "app.sal", state, binary: silent,
+    argv: config => ["replay", config.replayFile, "--source", config.program, "--debug", "--editor"] });
+  await strict.request("initialize", { adapterID: "salus", pathFormat: "path" });
+  const unauthenticated = strict.raw("launch", { program: strict.program, replayFile: complete, sourcesFrom: kept,
+    requireSourceAuth: true });
+  await strict.event("initialized");
+  await strict.request("configurationDone");
+  const blocked = await unauthenticated;
+  assert.equal(blocked.success, false);
+  assert.match(blocked.message, /^Salus가 원문 저장소의 인증을 확인하지 않았습니다\./);
+  await strict.event("terminated");
+  assert.equal(strict.stdout, "");
   // sourcesFrom은 replayFile과 함께 절대 경로로만 받는다.
   const bad = new Client(t, null, { files: twinTree(), entry: "app.sal", state });
   await bad.request("initialize", { adapterID: "salus", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path" });

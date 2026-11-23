@@ -250,8 +250,15 @@ test("the bounded summary selects the same mode as the detailed negotiated respo
   const bounded = { ...JSON.parse(ended), inputBoundaries: 65535 };
   assert.equal(summaryMode({ ...bounded, reloadCount: 639,
     end: { ...bounded.end, revision: 640 } }), "endedSources");
-  assert.equal(SUMMARY_MAX_BYTES, Buffer.byteLength(JSON.stringify(bounded) + "\n"));
-  assert.equal(SUMMARY_MAX_BYTES, 356);
+  const authenticated = { ...bounded, authenticatedSources: true };
+  assert.equal(SUMMARY_MAX_BYTES, Buffer.byteLength(JSON.stringify(authenticated) + "\n"));
+  assert.equal(SUMMARY_MAX_BYTES, 384);
+  const whole = { version: 1, engine: "mir", input: "empty", events: 1, authenticatedSources: true };
+  assert.equal(summaryMode(whole), "sources");
+  assert.equal(summaryMode({ ...whole, authenticatedSources: false }), undefined);
+  assert.equal(summaryMode({ ...whole, engine: "native" }), undefined);
+  assert.equal(summaryMode({ ...authenticated, reloadCount: 639,
+    end: { ...bounded.end, revision: 640 } }), "endedSources");
 });
 
 // 교체 지점마다 실행 순번("sequence", 10진 문자열)을 담고 끝에 replay --sources-from으로 재생할 수 있는지("sourcesFrom")를

@@ -630,6 +630,11 @@ const REPLAY_ARGS_CASES = [
       resumeAfterEnd: true, resumeRecordFile: "/r/next.salrec", resumeKeepSources: "/r/next kept" }, debug: true,
     expect: ["replay", "/r/a.salrec", "--source", "/w/app.sal", "--sources-from", "/r/kept", "--debug", "--editor",
       "--record", "/r/next.salrec", "--keep-sources", "/r/next kept"] },
+  { id: "resume-auth", pins: "입력 인증 요구와 출력 저장소 초기화 옵션을 별도로 넘긴다",
+    config: { replayFile: "/r/a.salrec", program: "/w/app.sal", sourcesFrom: "/r/kept", requireSourceAuth: true,
+      resumeAfterEnd: true, resumeRecordFile: "/r/next.salrec", resumeKeepSources: "/r/new", authenticateSources: true }, debug: true,
+    expect: ["replay", "/r/a.salrec", "--source", "/w/app.sal", "--sources-from", "/r/kept", "--require-source-auth",
+      "--debug", "--editor", "--record", "/r/next.salrec", "--keep-sources", "/r/new", "--authenticate-sources"] },
   { id: "resume-record-run", pins: "디버거 없는 재생에도 그대로 넘겨 CLI의 사용법 오류를 보인다",
     config: { replayFile: "/r/a.salrec", program: "/w/app.sal", resumeAfterEnd: true, resumeRecordFile: "/r/next.salrec" },
     debug: false, expect: ["replay", "/r/a.salrec", "--source", "/w/app.sal", "--record", "/r/next.salrec"] }
@@ -641,6 +646,9 @@ const RECORD_ARGS_CASES = [
   { id: "record", pins: "기록 파일만 준다", config: { recordFile: "/r/a.salrec" }, expect: ["--record", "/r/a.salrec"] },
   { id: "keep", pins: "판별 원문 저장소는 기록 뒤에 --keep-sources로 넘긴다", config: { recordFile: "/r/a.salrec", keepSources: "/r/kept" },
     expect: ["--record", "/r/a.salrec", "--keep-sources", "/r/kept"] },
+  { id: "authenticate", pins: "기록에서 인증 저장소를 요청한다",
+    config: { recordFile: "/r/a.salrec", keepSources: "/r/kept", authenticateSources: true },
+    expect: ["--record", "/r/a.salrec", "--keep-sources", "/r/kept", "--authenticate-sources"] },
   { id: "keep-alone", pins: "기록 없이 저장소만 있으면 넘기지 않는다(구성 해석이 먼저 거부한다)", config: { keepSources: "/r/kept" },
     expect: [] }
 ];
@@ -648,6 +656,10 @@ const RECORD_ARGS_CASES = [
 // 각 행: 디버그 구성·작업 폴더·프로그램 → 경로를 해석한 구성 또는 예외. same은 받은 객체를 그대로 돌려준다는 뜻이다.
 const RESOLVE_RECORDING_CASES = [
   { id: "untouched", pins: "기록·재생 설정이 없으면 같은 객체다", config: { program: "/w/app.sal" }, same: true },
+  { id: "authenticate-without-store", pins: "출력 저장소가 없는 인증 설정은 거부한다", config: { authenticateSources: true },
+    throws: "authenticateSources는 keepSources 또는 resumeKeepSources와 함께 쓰는 불리언입니다." },
+  { id: "require-auth-without-store", pins: "입력 저장소가 없는 인증 요구는 거부한다", config: { requireSourceAuth: true },
+    throws: "requireSourceAuth는 sourcesFrom과 함께 쓰는 불리언입니다." },
   { id: "record-folder", pins: "recordFile은 작업 폴더 기준이다", config: { recordFile: "out/a.salrec" }, folder: "/w",
     expect: { recordFile: "/w/out/a.salrec" } },
   { id: "record-no-folder", pins: "폴더가 없으면 프로그램의 디렉터리 기준이다", config: { recordFile: "a.salrec" },
@@ -1075,7 +1087,7 @@ test("source store clean-up selects the store's workspace, previews before confi
   const partial = { ...report, removed: [hash], failed: other, isolated: ".salus-prune-test" };
   const script = (preview, failure) => `#!/bin/sh\nprintf '%s\n' "$PWD" "$@" >>${shellQuote(invoked)}\n` +
     (failure ? "printf '%s\\n' 'cannot determine the sources' >&2\nexit 2\n"
-      : `if [ "$7" = --prune ]; then\nprintf '%s\n' ${shellQuote(JSON.stringify(partial))}\n` +
+      : `if [ "$7" = --prune ] || [ "$8" = --prune ]; then\nprintf '%s\n' ${shellQuote(JSON.stringify(partial))}\n` +
         "printf '%s\\n' 'cannot remove a source' >&2\nexit 2\nfi\n" +
         `printf '%s\n' ${shellQuote(JSON.stringify(preview))}\n`);
   const tool = opts => writeExecutable(path.join(second, "bin", "salus"), script(opts?.preview ?? report, opts?.failure));
@@ -1121,6 +1133,21 @@ test("source store clean-up selects the store's workspace, previews before confi
     if (preview.failure) assert.match(command.calls.output, /cannot determine the sources/);
     else if (preview.preview.unneeded) assert.match(command.calls.info[0], /지울 후보가 없습니다/);
     else assert.match(command.calls.errors[0], /저장소를 검사하지 못했습니다/);
+  }
+  for (const strict of [false, true]) {
+    fs.rmSync(invoked);
+    tool({ preview: { ...report, authenticated: true } });
+    const command = flow({ settings: (uri, key) => {
+      if (key === "compilerPath" && uri.fsPath === second) return "bin/salus";
+      if (key === "sources.requireAuthentication") {
+        assert.equal(uri.fsPath, store);
+        return strict;
+      }
+    } });
+    await command.run();
+    assert.deepEqual(invocations(), [...args, ...(strict ? ["--require-source-auth"] : []), ...args,
+      "--require-source-auth", "--prune"]);
+    assert.match(command.calls.errors[0], /정리를 완료하지 못했습니다/);
   }
   const absent = flow({ settings: (_, key) => key === "compilerPath" ? "salus-test-absent-compiler" : undefined });
   await absent.run();

@@ -289,6 +289,11 @@ std::string encode_recording(const Recording& r) {
         number(out, boundary.offset);
         number(out, boundary.reads, 8);
     }
+    if (r.source_store_id) {
+        if (r.source_store_id->size() != source_store_id_size || !r.mir || r.native) invalid();
+        out += "SALST001";
+        out += *r.source_store_id;
+    }
     return out;
 }
 
@@ -407,7 +412,11 @@ Recording decode_recording(std::string_view payload, unsigned version) {
     r.input_boundaries.reserve(boundaries);
     for (std::size_t i = 0; i < boundaries; ++i)
         r.input_boundaries.push_back({static_cast<std::uint32_t>(in.number()), in.number(8)});
-    if (!in.rest.empty()) invalid();
+    if (!in.rest.empty()) {
+        if (in.rest.size() != 8 + source_store_id_size || in.take(8) != "SALST001" || !r.mir || r.native)
+            invalid();
+        r.source_store_id = std::string(in.take(source_store_id_size));
+    }
     check_input_boundaries(r);
     return r;
 }

@@ -295,6 +295,18 @@ function regularBytes(file, size) {
   }
 }
 
+// The compiler authenticates the store before launch. Verify the bytes read for display against its digest.
+const sourceEnvelope = Buffer.from("SALSB001");
+const sourceEnvelopeSize = sourceEnvelope.length + 32;
+function storedBytes(file, hash, size, authenticated) {
+  const bytes = regularBytes(file, size === undefined ? undefined : size + (authenticated ? sourceEnvelopeSize : 0));
+  if (!bytes) return undefined;
+  if (!authenticated) return sourceHash(bytes) === hash ? bytes : undefined;
+  if (bytes.length < sourceEnvelopeSize || !bytes.subarray(0, sourceEnvelope.length).equals(sourceEnvelope)) return undefined;
+  const source = bytes.subarray(sourceEnvelopeSize);
+  return sourceHash(source) === hash ? source : undefined;
+}
+
 // 디버그 콘솔의 한 줄 알림에 넣는 파일 이름이다. 이름의 LF·CR은 공백으로 바꾼다(처리계의 끝난 자리 진단과 같다).
 const oneLine = text => text.replace(/[\r\n]/g, " ");
 
@@ -718,7 +730,11 @@ class SalusDebugSession {
   onReady(message) {
     // 여러 판 기록의 재생은 기록한 판을 알리는 처리계(replayReload)와만 연다. 판을 알리지 않는 처리계와는 판 1의 원문으로
     // 이후 판의 위치를 보이게 되므로 시작하지 않는다.
-    if (this.sourcesFrom && message.replayReload !== 1) return this.broken(REPLAY_UPGRADE);
+    this.authenticatedSources = Boolean(this.sourcesFrom) && message.authenticatedSources === 1;
+    if (this.requireSourceAuth && !this.authenticatedSources)
+      return this.broken("Salus가 원문 저장소의 인증을 확인하지 않았습니다. sourcesFrom 경로를 확인하고 인증 저장소를 지원하는 " +
+        "Salus를 사용하세요.");
+    if (this.sourcesFrom && message.replayReload !== 1 && !this.authenticatedSources) return this.broken(REPLAY_UPGRADE);
     if (message.linkedSources === undefined) return this.readySingle(message);
     const count = message.linkedSources;
     if (!Number.isSafeInteger(count) || count < 2 || count > MAX_SOURCES || message.hotReload !== false) return this.broken();
@@ -761,7 +777,7 @@ class SalusDebugSession {
       if (!kept) return;
       this.singleKept = true;
     }
-    if (this.sourcesFrom) {
+    if (this.sourcesFrom && message.replayReload === 1) {
       this.singleRevisions = true;
       this.linkedReload = true;
       this.write("revisions 1");
@@ -779,12 +795,9 @@ class SalusDebugSession {
   // 해시를 확인한 바이트를 {hash, size, content}로 돌려준다. 어느 쪽도 아니면 세션을 끝내고 undefined다.
   recordedText(hash, revision) {
     const name = oneLine(path.basename(this.program));
-    let bytes;
-    const files = this.sourcesFrom ? [this.program, path.join(this.sourcesFrom, hash)] : [this.program];
-    for (const file of files) {
-      const found = regularBytes(file);
-      if (found && sourceHash(found) === hash) { bytes = found; break; }
-    }
+    const disk = regularBytes(this.program);
+    const bytes = disk && sourceHash(disk) === hash ? disk : this.sourcesFrom
+      ? storedBytes(path.join(this.sourcesFrom, hash), hash, undefined, this.authenticatedSources) : undefined;
     if (!bytes) {
       this.broken(this.sourcesFrom
         ? `기록한 리비전 ${revision}의 ${name} 원문이 원래 경로에도 판별 원문 저장소에도 없어 디버깅을 중단했습니다.`
@@ -1113,11 +1126,9 @@ class SalusDebugSession {
       if (entry.hash !== previous.hash) {
         const problem = sizeProblem(previous.name, entry.size);
         if (problem) return this.broken(problem);
-        let bytes;
-        for (const file of [previous.read, path.join(this.sourcesFrom, entry.hash)]) {
-          const found = file === undefined ? undefined : regularBytes(file, entry.size);
-          if (found && sourceHash(found) === entry.hash) { bytes = found; break; }
-        }
+        const disk = previous.read === undefined ? undefined : regularBytes(previous.read, entry.size);
+        const bytes = disk && sourceHash(disk) === entry.hash ? disk
+          : storedBytes(path.join(this.sourcesFrom, entry.hash), entry.hash, entry.size, this.authenticatedSources);
         if (!bytes) {
           return this.broken(`기록한 리비전 ${message.revision}의 ${this.sourceLabel(previous)} 원문이 원래 경로에도 판별 원문 ` +
             "저장소에도 없어 디버깅을 중단했습니다.");
@@ -1653,6 +1664,7 @@ const requests = {
     this.replayFile = args.replayFile;
     this.recordFile = args.recordFile;
     this.sourcesFrom = args.sourcesFrom;
+    this.requireSourceAuth = args.requireSourceAuth === true;
     this.keepSources = args.keepSources;
     // 중단 기록의 끝난 자리에서 계속·단계 실행을 실제 실행으로 이어 간다(replayFile과 함께만 뜻이 있다).
     this.resumeAfterEnd = args.resumeAfterEnd === true && typeof args.replayFile === "string";

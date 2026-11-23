@@ -163,13 +163,15 @@ void check_replay_sources(const replay::Recording& r, const std::vector<modules:
     if (!same || modules::digest(files) != r.identity.source) throw replay::RecordError("replay source has changed");
 }
 
-std::string revision_source(const std::filesystem::path& store, unsigned revision, std::size_t file,
+std::string revision_source(const replay::SourceReader& store, unsigned revision, std::size_t file,
                             const std::string& digest, const std::string& path) {
     // 일반 경로가 읽을 수 있는 정규 파일이 아니면(FIFO·디렉터리·소켓·열 수 없음) 기다리지 않고 저장소로 넘어간다.
-    if (auto disk = replay::regular_file(path); disk && replay::source_digest(*disk) == digest) return std::move(*disk);
+    if (!store.authenticated())
+        if (auto disk = replay::regular_file(path); disk && replay::source_digest(*disk) == digest) return std::move(*disk);
     const auto where = "replay source for revision " + std::to_string(revision) + ", file " + std::to_string(file);
-    auto kept = replay::stored_source(store, digest);
-    if (!kept) throw replay::RecordError(where + " is neither at its path nor in the --sources-from directory");
+    auto kept = store.read(digest);
+    if (!kept) throw replay::RecordError(where + (store.authenticated() ? " is missing from the authenticated source store"
+                                          : " is neither at its path nor in the --sources-from directory"));
     if (replay::source_digest(*kept) != digest)
         throw replay::RecordError(where + " in the --sources-from directory does not match the recording");
     return std::move(*kept);
@@ -194,14 +196,16 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
                   const std::optional<std::string>& input_file, bool embed, bool mir,
                   bool debug, bool editor, std::ostream* hits, RunOptions options,
                   const std::optional<std::filesystem::path>& keep,
-                  const std::optional<std::filesystem::path>& sources_from, ResumedRecordNotice* notice) {
+                  const replay::SourceReader* sources_from, ResumedRecordNotice* notice, bool authenticate) {
     const auto& path = files.front().path;
     // 여러 판 기록의 재생(--sources-from)은 디버거가 있든 없든 디버그 로워링한 MIR을 디버그 세션의 VM 경로로 실행한다.
     // 교체 지점의 순번은 그 경로에서만 센다(mir.hpp의 DebugSite::sequence).
-    const bool revised = playback && sources_from;
+    const bool revised = playback && !playback->reloads.empty() && sources_from;
+    const bool authenticated_input = sources_from && sources_from->authenticated();
     // 끝난 자리를 담은 중단 기록의 재생도 같은 경로로 실행해 그 순번에서 끝낸다(mir.hpp의 Ending).
     const bool ending = playback && playback->end.has_value();
     mir::Revisions revisions;
+    revisions.authenticated_sources = authenticated_input;
     if (ending) revisions.silent = !debug;
     // 판 2 이후의 모든 파일을 프로그램 효과 전에 읽고 해시를 확인한다. 경로는 판 1(로더가 읽은 파일)의 일반 경로다.
     if (revised) {
@@ -222,7 +226,7 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
     if (keep)
         revisions.keep = [&](std::string_view text) {
             if (playback) {
-                if (!store) store.emplace(*keep);
+                if (!store) store.emplace(*keep, authenticate || authenticated_input);
                 store->keep(text);
                 return;
             }
@@ -302,7 +306,7 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
         // 원문 저장소는 목적지 검사 뒤, 키 준비 전에 검사·생성하고 연다.
         if (keep) {
             replay::prepare_destination(*destination);
-            store.emplace(*keep);
+            if (!authenticate || !negotiated) store.emplace(*keep, authenticate);
         }
         if (negotiated) replay::prepare_destination(*destination);
         else {
@@ -352,6 +356,7 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
     };
     const auto establish = [&] {
         replay::prepare_recording(*destination);
+        if (keep && !store) store.emplace(*keep, authenticate);
         keep_first();
         established = true;
     };
@@ -394,6 +399,25 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
                 throw replay::RecordError("replay input consumption differs from the interrupted recording at its end");
         };
     }
+    const auto report_panic = [&] {
+        if (panic) {
+            try { std::rethrow_exception(panic); }
+            catch (const Diagnostic& d) { std::cerr << diagnostic_line(modules::path_of(files, d, path), d); }
+        }
+    };
+    const auto save = [&](replay::Recording& recording, bool inherit_store = false) {
+        const bool authenticated_output = store ? store->authenticated() : inherit_store;
+        try {
+            if (unkept && authenticated_output)
+                throw replay::RecordError("no recording was saved: cannot retain all authenticated source revisions");
+            if (store) store->save(*destination, recording);
+            else if (inherit_store) sources_from->save(*destination, recording);
+            else replay::save_recording(*destination, recording);
+        } catch (const replay::RecordError&) {
+            if (authenticated_output) report_panic();
+            throw;
+        }
+    };
     // 이어 간 세션의 새 기록을 게시한다. 원 기록의 소스 식별·파일 목록·스케줄 선택·교체 지점(순번·판)을 그대로 담고 새 교체 지점을 잇는다. 입력은 세션
     // 전체에서 소비한 바이트다(원 기록이 입력을 담았으면 새 기록도 담는다. 이어 간 뒤의 입력은 --input이 없으면 EOF다).
     // stopped이면 이어 간 뒤에 처음 끝난 자리를 담은 중단 기록, 아니면 결과(반환값 또는 패닉 위치)를 담은 완주 기록이다.
@@ -424,7 +448,7 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
             next.failure = failure;
             next.result = result;
         }
-        replay::save_recording(*destination, next);
+        save(next, authenticated_input);
     };
     try {
         if (mir) {
@@ -501,13 +525,10 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
         r.result = result;
         // 이 판의 여러 판 기록은 늘 교체 지점마다 정지의 실행 순번과 게시한 판의 해시를 담는다(표지 128, v1·v2).
         r.sequenced = !r.reloads.empty();
-        replay::save_recording(*destination, r);
+        save(r);
         if (unkept) {
             // 기록은 게시했다. 패닉으로 끝난 세션이면 그 진단을 먼저 쓴 뒤 저장하지 못한 원문을 알린다(종료 코드 2).
-            if (panic) {
-                try { std::rethrow_exception(panic); }
-                catch (const Diagnostic& d) { std::cerr << diagnostic_line(modules::path_of(files, d, path), d); }
-            }
+            report_panic();
             throw replay::RecordError("the recording was saved, but the sources of a reloaded revision could not be "
                                       "kept in the --keep-sources directory");
         }

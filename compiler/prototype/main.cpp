@@ -71,14 +71,14 @@ constexpr std::string_view usage_text =
     "       salus run [--engine ast|mir] --explore-schedules [--max-schedules N] [--schedule-depth N] [--input FILE] FILE\n"
     "       salus run [--engine ast|mir] --explore-schedules --fingerprint --debug-sources 1 [bounds] [--input FILE] FILE\n"
     "       salus run --record SESSION.salrec [--embed-input] [--input FILE] [--engine ast|mir] [--schedule ORDER] FILE\n"
-    "       salus replay SESSION.salrec [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] [--record NEW.salrec [--keep-sources DIR]] | --engine ast|mir] [--trace-mir]\n"
-    "       salus replay SESSION.salrec --sources-from DIR [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] [--record NEW.salrec [--keep-sources DIR]]] [--trace-mir]\n"
+    "       salus replay SESSION.salrec [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] [--record NEW.salrec [--keep-sources DIR [--authenticate-sources]]] | --engine ast|mir] [--trace-mir]\n"
+    "       salus replay SESSION.salrec --sources-from DIR [--require-source-auth] [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] [--record NEW.salrec [--keep-sources DIR [--authenticate-sources]]]] [--trace-mir]\n"
     "       salus replay SESSION.salrec --info [--debug-sources 1 [--summary]]\n"
-    "       salus sources DIR --keep SESSION.salrec [--keep SESSION.salrec]... [--prune]\n"
+    "       salus sources DIR --keep SESSION.salrec [--keep SESSION.salrec]... [--require-source-auth] [--prune]\n"
     "       salus emit-llvm [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE\n"
     "       salus emit-llvm --no-salus-runtime [--sanitize-native] FILE\n"
     "       salus build -o OUTPUT [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE\n"
-    "       salus debug [--record SESSION.salrec [--embed-input] [--keep-sources DIR]] [--editor] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE\n"
+    "       salus debug [--record SESSION.salrec [--embed-input] [--keep-sources DIR [--authenticate-sources]]] [--editor] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE\n"
     "       salus -h | --help\n"
     "\n"
     "  check  parse and verify FILE without running it\n"
@@ -142,6 +142,8 @@ constexpr std::string_view usage_text =
     "         when --sources-from DIR can replay it: DIR holds the bytes of every revision under their SHA-256\n"
     "         (debug --keep-sources writes it); a file whose path still has the recorded bytes is read there\n"
     "         instead. Each revision is applied again at its recorded stop, with or without --debug [--editor]\n"
+    "         --require-source-auth checks that the --sources-from store is authenticated. A recording bound to a\n"
+    "         store always requires that store, with or without reloads. --info reports \"authenticatedSources\":true\n"
     "         --source FILE reads a moved entry (its directory is the module root); a .salproj selects its entry\n"
     "         --trace-mir writes MIR hits when the replay engine is MIR\n"
     "         --debug replays read-only under the MIR debugger, with every linked file of a version 2 recording;\n"
@@ -187,7 +189,8 @@ constexpr std::string_view usage_text =
     "         an applied reload adds its stop, its sequence number and the hashes of every file of the new\n"
     "         revision; such a recording replays only with replay --sources-from\n"
     "         --keep-sources DIR stores the bytes of every file of revision 1 and of each file a reload changed\n"
-    "         as DIR/SHA256 for that replay\n"
+    "         as DIR/SHA256 for that replay. --authenticate-sources initializes an empty store or reuses a store\n"
+    "         authenticated with the recording key. It binds the resulting recording to that store\n"
     "         --editor serves an editor instead: commands on descriptor 3, JSON events on descriptor 4\n"
     "         (an editor recording a linked program must accept linked source table 1 before anything is saved)\n";
 
@@ -262,6 +265,7 @@ struct Command {
     salus::cli::ResumedRecordNotice* resumed_notice = nullptr;
     // debug --record --keep-sources DIR: 판별 원문 저장소다(recording.hpp의 SourceStore, 단일 소스와 연결한 프로그램).
     std::optional<std::string> keep_sources;
+    bool authenticate_sources = false;
     bool embed_input = false;
     bool fingerprint = false;
     // run [--engine ast|mir] --explore-schedules --fingerprint --debug-sources 1: 소스 목록 판 1을 이해하는 클라이언트가 보낸 탐색이다.
@@ -360,7 +364,7 @@ int explore_schedules(const std::vector<salus::modules::File>& files, const Comm
 // 기록의 해시와 다르면(세션 뒤 디스크는 보통 마지막 판이다) 저장소에서 읽는다(cli::revision_source).
 int compile(const std::string& path, const std::string& source, const Command& command, const char* driver,
             salus::replay::Recording* playback = nullptr, bool from_stdin = false,
-            const std::filesystem::path* sources_from = nullptr) {
+            const salus::replay::SourceReader* sources_from = nullptr) {
     std::vector<salus::modules::File> files{{path, source, {}}};
     try {
         // 기록한 시작 소스와 다르면 파싱하거나 모듈을 읽기 전에 거부한다.
@@ -416,13 +420,12 @@ int compile(const std::string& path, const std::string& source, const Command& c
         }
         auto options = command.options;
         if (command.record || playback) {
-            std::optional<std::filesystem::path> keep, store;
+            std::optional<std::filesystem::path> keep;
             if (command.keep_sources) keep = *command.keep_sources;
-            if (sources_from) store = *sources_from;
             salus::cli::recorded_run(program, files, command.record, playback, command.input_file,
                                      command.embed_input, command.action != Action::RunAst, command.action == Action::Debug,
-                                     command.editor, command.hits ? &std::cerr : nullptr, options, keep, store,
-                                     command.resumed_notice);
+                                     command.editor, command.hits ? &std::cerr : nullptr, options, keep, sources_from,
+                                     command.resumed_notice, command.authenticate_sources);
             return exit_ok;
         }
         if (command.expected) options.fingerprint = &*command.expected;
@@ -608,7 +611,7 @@ int replay_body(int argc, char** argv, salus::cli::ResumedRecordNotice& notice) 
     Command settings;
     std::optional<std::string> source_file, engine, sources_from;
     std::optional<std::string_view> protocol;
-    bool debug = false, info = false, summary = false;
+    bool debug = false, info = false, summary = false, require_auth = false;
     for (int i = 3; i < argc; ++i) {
         const std::string_view arg = argv[i];
         if (arg == "--info" && !info) info = true;
@@ -625,6 +628,8 @@ int replay_body(int argc, char** argv, salus::cli::ResumedRecordNotice& notice) 
         else if (arg == "--trace-mir" && !settings.hits) settings.hits = true;
         else if (arg == "--record" && !settings.record && i + 1 < argc) settings.record = argv[++i];
         else if (arg == "--keep-sources" && !settings.keep_sources && i + 1 < argc) settings.keep_sources = argv[++i];
+        else if (arg == "--authenticate-sources" && !settings.authenticate_sources) settings.authenticate_sources = true;
+        else if (arg == "--require-source-auth" && !require_auth) require_auth = true;
         else return usage_error("invalid or repeated replay option");
     }
     // --info는 단독으로(이전 판과 같은 출력), 또는 --debug-sources N 하나와만 쓴다. 다른 옵션과 섞으면 이전 판과 같이 거부한다.
@@ -643,6 +648,9 @@ int replay_body(int argc, char** argv, salus::cli::ResumedRecordNotice& notice) 
         "replay --record requires --debug and an interrupted recording that records where it ended";
     if (settings.record && !debug) return usage_error(record_resumed);
     if (settings.keep_sources && !settings.record) return usage_error("--keep-sources requires --record");
+    if (settings.authenticate_sources && !settings.keep_sources)
+        return usage_error("--authenticate-sources requires --keep-sources");
+    if (require_auth && !sources_from) return usage_error("--require-source-auth requires --sources-from");
     if (settings.editor && (!debug || !salus::mir::editor_channels_open()))
         return usage_error("--editor requires --debug and editor descriptors 3 and 4");
     try {
@@ -708,6 +716,7 @@ int replay_body(int argc, char** argv, salus::cli::ResumedRecordNotice& notice) 
                           << ",\"sequence\":\"" << e.sequence << "\"}";
             }
             if (!r.input_boundaries.empty()) std::cout << ",\"inputBoundaries\":" << r.input_boundaries.size();
+            if (r.source_store_id) std::cout << ",\"authenticatedSources\":true";
             std::cout << "}\n";
             return exit_ok;
         }
@@ -733,29 +742,39 @@ int replay_body(int argc, char** argv, salus::cli::ResumedRecordNotice& notice) 
             notice.armed = true;
             settings.resumed_notice = &notice;
         }
+        if (r.source_store_id && !sources_from)
+            throw salus::replay::RecordError("this recording requires its authenticated source store; use --sources-from DIR");
         if (!r.replayable() && !sources_from && !(ending && r.reloads.empty())) {
             throw salus::replay::RecordError(r.revision_replayable()
                 ? "this session reloaded function bodies; replay it with --sources-from DIR holding the sources of "
                   "every revision (salus debug --keep-sources DIR saves them)"
                 : "session was reloaded or interrupted; deterministic replay unavailable (use --info)");
         }
+        std::optional<salus::replay::SourceReader> store;
         if (sources_from) {
-            if (!r.revision_replayable())
+            std::error_code error;
+            const bool directory = std::filesystem::is_directory(*sources_from, error);
+            const auto unsupported = [&] {
                 throw salus::replay::RecordError(
                     r.interrupted && !ending ? "an interrupted recording cannot be replayed, even with --sources-from"
                     : !r.reloads.empty()
                         ? "this recording does not number the stops of its reloads; record the session again with "
                           "this salus to replay it with --sources-from"
                         : "--sources-from requires a recording of a linked debug session that reloaded function bodies");
+            };
+            if (!r.revision_replayable() &&
+                (!r.reloads.empty() || (r.interrupted && !ending) || (!directory && !require_auth && !r.source_store_id)))
+                unsupported();
             // 편집기 재생(--debug --editor)도 같은 효과 전 확인을 거친 뒤에야 ready를 쓴다. 기록한 판은 협상한
             // 클라이언트에게 판별 소스 표로 알린다(mir_debug.cpp).
             // 끝난 자리를 담은 여러 판 중단 기록은 중단 기록의 문구로 거부한다(아래의 --sources-from 없는 경우와 같다).
-            if (engine == "ast")
+            if (engine == "ast" && !r.reloads.empty())
                 throw salus::replay::RecordError(ending ? "an interrupted recording replays only with the MIR engine"
                                                         : "a reloaded recording replays only with the MIR engine");
-            std::error_code error;
-            if (!std::filesystem::is_directory(*sources_from, error))
+            if (!directory)
                 throw salus::replay::RecordError("--sources-from must name a directory");
+            store.emplace(*sources_from, require_auth, r.source_store_id);
+            if (!r.revision_replayable() && !store->authenticated()) unsupported();
         }
         // 중단 기록은 끝난 자리를 MIR 디버그 세션의 순번으로 담으므로 MIR로만 재생한다.
         if (ending && engine == "ast") throw salus::replay::RecordError("an interrupted recording replays only with the MIR engine");
@@ -767,10 +786,9 @@ int replay_body(int argc, char** argv, salus::cli::ResumedRecordNotice& notice) 
         settings.action = debug ? Action::Debug : mir ? Action::RunMir : Action::RunAst;
         // --source에 .salproj를 주면 그 프로젝트의 entry가 시작 소스이고 그 디렉터리가 모듈 뿌리다.
         const auto path = source_file ? entry_file(*source_file) : r.source_path;
-        if (sources_from) {
-            const std::filesystem::path store(*sources_from);
-            const auto entry = salus::cli::revision_source(store, 1, 0, r.entry_digest(), path);
-            return compile(path, entry, settings, argv[0], &r, false, &store);
+        if (store) {
+            const auto entry = salus::cli::revision_source(*store, 1, 0, r.entry_digest(), path);
+            return compile(path, entry, settings, argv[0], &r, false, &*store);
         }
         const auto source = salus::cli::read_file(path);
         if (!source) throw salus::replay::RecordError("cannot read recorded source; use --source FILE");
@@ -791,16 +809,18 @@ int sources_command(int argc, char** argv) {
         "sources requires a source store directory and at least one --keep SESSION.salrec";
     if (argc < 3 || std::string_view(argv[2]).starts_with("--")) return usage_error(need);
     std::vector<std::string> keep;
-    bool prune = false;
+    bool prune = false, require_auth = false;
     for (int i = 3; i < argc; ++i) {
         const std::string_view arg = argv[i];
         if (arg == "--keep" && i + 1 < argc) keep.emplace_back(argv[++i]);
         else if (arg == "--prune" && !prune) prune = true;
+        else if (arg == "--require-source-auth" && !require_auth) require_auth = true;
         else return usage_error("invalid or repeated sources option");
     }
     if (keep.empty()) return usage_error(need);
     std::vector<std::vector<std::string>> needed;
     std::vector<salus::replay::RecordingFiles> protected_files;
+    std::optional<std::string> expected_store;
     for (std::size_t i = 0; i < keep.size(); ++i) {
         const auto failed = [&](std::string_view why) {
             std::cerr << "salus: cannot determine the sources --keep recording " << i + 1 << " needs: " << why
@@ -809,7 +829,13 @@ int sources_command(int argc, char** argv) {
         };
         try {
             salus::replay::RecordingFiles files{};
-            auto hashes = salus::replay::needed_sources(salus::replay::load_recording(keep[i], &files));
+            const auto recording = salus::replay::load_recording(keep[i], &files);
+            if (recording.source_store_id) {
+                if (expected_store && expected_store != recording.source_store_id)
+                    return failed("it belongs to a different authenticated source store");
+                expected_store = recording.source_store_id;
+            }
+            auto hashes = salus::replay::needed_sources(recording);
             if (!hashes) return failed("it does not record the hashes of its reloaded revisions");
             needed.push_back(std::move(*hashes));
             protected_files.push_back(files);
@@ -818,7 +844,7 @@ int sources_command(int argc, char** argv) {
         }
     }
     try {
-        const salus::replay::StoreDirectory store(argv[2], std::move(protected_files), prune);
+        const salus::replay::StoreDirectory store(argv[2], std::move(protected_files), prune, require_auth, expected_store);
         const auto entries = store.entries();
         std::set<std::string> stored, wanted, unavailable;
         for (const auto& entry : entries)
@@ -851,7 +877,7 @@ int sources_command(int argc, char** argv) {
         list(unneeded);
         out += ",\"ignored\":[";
         static constexpr const char* reasons[] = {"source", "name", "link", "directory", "special", "content", "unreadable",
-                                                  "kept-recording", "recording-key"};
+                                                  "kept-recording", "recording-key", "authentication-marker", "authentication"};
         bool first = true;
         for (const auto& entry : entries) {
             if (entry.kind == salus::replay::StoreEntry::Kind::Source) continue;
@@ -872,6 +898,7 @@ int sources_command(int argc, char** argv) {
             first = false;
         }
         out += ']';
+        if (store.authenticated()) out += ",\"authenticated\":true";
         if (!prune) {
             std::cout << out << "}\n";
             return std::cout ? exit_ok : exit_usage;
@@ -1046,6 +1073,8 @@ int main(int argc, char** argv) try {
                 settings.record = argv[++i];
             } else if (arg == "--keep-sources" && command == "debug" && !settings.keep_sources && i + 1 < argc - 1) {
                 settings.keep_sources = argv[++i];
+            } else if (arg == "--authenticate-sources" && command == "debug" && !settings.authenticate_sources) {
+                settings.authenticate_sources = true;
             } else if (arg == "--embed-input" && (command == "debug" || command == "run") && !settings.embed_input) {
                 settings.embed_input = true;
             } else if (arg == "--explore-schedules" && command == "run" && !settings.explore) {
@@ -1089,6 +1118,8 @@ int main(int argc, char** argv) try {
             return usage_error("--record requires an ordinary run with an optional named schedule");
         if (settings.embed_input && !settings.record) return usage_error("--embed-input requires --record");
         if (settings.keep_sources && !settings.record) return usage_error("--keep-sources requires --record");
+        if (settings.authenticate_sources && !settings.keep_sources)
+            return usage_error("--authenticate-sources requires --keep-sources");
         if ((settings.explore && (schedule_set || settings.schedule_path)) || (schedule_set && settings.schedule_path))
             return usage_error("select one of --schedule, --schedule-path and --explore-schedules");
         if (!settings.explore && (settings.max_schedules || settings.schedule_depth))

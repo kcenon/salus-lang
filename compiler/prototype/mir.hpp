@@ -271,6 +271,7 @@ struct Revisions {
     const std::vector<ReloadPoint>* points = nullptr;
     std::vector<std::vector<std::string>> texts;
     bool silent = false;
+    bool authenticated_sources = false;
     std::function<void()> ready;
 };
 // 여러 판 기록의 재생이 기록과 갈라졌거나 기록한 판을 다시 만들 수 없다(종료 코드 2).

@@ -25,6 +25,12 @@ const blank = value => typeof value !== "string" || !value.trim();
 // 이름을 둔다. resumeAfterEnd가 참이 아닌 구성이나 기록 구성에 주면 구성 오류다.
 function resolveRecording(config, folder, program) {
   const base = folder?.uri.fsPath || path.dirname(program);
+  if (config.authenticateSources !== undefined && (typeof config.authenticateSources !== "boolean" ||
+      (config.authenticateSources && config.keepSources === undefined && config.resumeKeepSources === undefined)))
+    throw new Error("authenticateSources는 keepSources 또는 resumeKeepSources와 함께 쓰는 불리언입니다.");
+  if (config.requireSourceAuth !== undefined && (typeof config.requireSourceAuth !== "boolean" ||
+      (config.requireSourceAuth && config.sourcesFrom === undefined)))
+    throw new Error("requireSourceAuth는 sourcesFrom과 함께 쓰는 불리언입니다.");
   if (config.resumeRecordFile !== undefined && (blank(config.resumeRecordFile) || typeof config.replayFile !== "string" ||
       config.resumeAfterEnd !== true))
     throw new Error("resumeRecordFile에는 replayFile·resumeAfterEnd(true)와 함께 이어 간 세션을 저장할 새 기록 파일 경로를 " +
@@ -60,13 +66,15 @@ function resolveRecording(config, folder, program) {
 // 디버그 세션(debug --editor)의 기록 인수다. 판별 원문 저장소는 기록과 함께만 넘긴다.
 function recordArgs(config) {
   if (!config.recordFile) return [];
-  return ["--record", config.recordFile, ...(config.keepSources ? ["--keep-sources", config.keepSources] : [])];
+  return ["--record", config.recordFile, ...(config.keepSources ? ["--keep-sources", config.keepSources] : []),
+    ...(config.authenticateSources ? ["--authenticate-sources"] : [])];
 }
 
 function replayArgs(config, debug) {
   const args = ["replay", config.replayFile, "--source", config.program];
   if (config.replayInput) args.push("--input", config.replayInput);
   if (config.sourcesFrom) args.push("--sources-from", config.sourcesFrom);
+  if (config.requireSourceAuth) args.push("--require-source-auth");
   // 이어 간 세션의 새 기록은 디버거 재생에서만 뜻이 있다. 디버깅 없는 재생(Ctrl+F5)에도 그대로 넘겨 Salus의 사용법 오류를 보인다
   // (keepSources와 같다).
   if (debug) args.push("--debug", "--editor");
@@ -76,6 +84,7 @@ function replayArgs(config, debug) {
   }
   if (config.resumeRecordFile) args.push("--record", config.resumeRecordFile);
   if (config.resumeKeepSources) args.push("--keep-sources", config.resumeKeepSources);
+  if (config.authenticateSources) args.push("--authenticate-sources");
   return args;
 }
 
@@ -184,7 +193,8 @@ async function replayRecording(target, supplied) {
   const config = {
     name: "Salus 기록 재생 · " + path.basename(replayFile), type: "salus", request: "launch",
     program: target.source, replayFile, ...(input ? { replayInput: sessionPath(input) } : {}),
-    ...(stored ? { sourcesFrom: sessionPath(sourcesFrom) } : {})
+    ...(stored ? { sourcesFrom: sessionPath(sourcesFrom) } : {}),
+    ...(info.authenticatedSources ? { requireSourceAuth: true } : {})
   };
   const folder = vscode.workspace.getWorkspaceFolder(target.uri);
   if (mode === "run") return vscode.debug.startDebugging(folder, config, { noDebug: true });
@@ -244,6 +254,8 @@ function activateSourceStore(context) {
       const compiler = await resolveCompiler({ uri: folder?.uri || store, isUntitled: false }, context);
       const cwd = enterableDirectory(folder?.uri.fsPath) ? folder.uri.fsPath : replayDirectory(directory);
       const args = ["sources", directory, ...kept.flatMap(file => ["--keep", file])];
+      if (vscode.workspace.getConfiguration("salus", store).get("sources.requireAuthentication", false))
+        args.push("--require-source-auth");
       output.clear();
       output.appendLine(`저장소 ${JSON.stringify(directory)}`);
       kept.forEach((file, index) => output.appendLine(`남길 기록 ${index + 1}  ${JSON.stringify(file)}`));
@@ -281,6 +293,7 @@ function activateSourceStore(context) {
       if (choice !== confirm) return;
       output.appendLine("\n정리 결과");
       output.show(true);
+      if (report.authenticated === true && !args.includes("--require-source-auth")) args.push("--require-source-auth");
       const code = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
         title: "Salus 원문 저장소 정리" }, () => pruneSources(compiler, args, cwd, output));
       if (code !== 0) throw new Error("Salus 원문 저장소 정리를 완료하지 못했습니다. 출력 패널에서 정리 결과와 진단을 확인하세요.");

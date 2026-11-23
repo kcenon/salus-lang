@@ -13436,6 +13436,161 @@ async fn main() -> i32 {
             hidden.rename(moved)
         return [(run.returncode, run.stdout, run.stderr) for run in runs]
 
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_authenticated_source_store_binds_recording_without_reloads_and_supports_prune(self):
+        state = self.key_state()
+        original = program("io::println(7);").encode()
+        self.source.write_bytes(original)
+        store = self.source.with_name("authenticated store")
+        store.mkdir()
+        (store / ".salus-auth-init-0123456789abcdef").write_bytes(b"interrupted initialization")
+        record = self.source.with_suffix(".salrec")
+        made = self.recorded("debug", "--record", record, "--keep-sources", store, "--authenticate-sources",
+                             self.source, stdin=b"c\n", state=state)
+        self.assertEqual((made.returncode, made.stdout), (0, b"7\n"), made.stderr)
+        marker_path = store / ".salus-source-auth"
+        marker = marker_path.read_bytes()
+        digest = hashlib.sha256(original).hexdigest()
+        object_path = store / digest
+        blob = object_path.read_bytes()
+        key = hashlib.blake2b(b"salus-source-auth-key-v1", key=FIXTURE_KEY, digest_size=32).digest()
+        self.assertEqual(len(marker), 72)
+        self.assertEqual(marker[:8], b"SALSAU01")
+        self.assertEqual(marker[40:], hashlib.blake2b(marker[:40], key=key, digest_size=32).digest())
+        self.assertEqual(blob, b"SALSB001" + hashlib.blake2b(b"SALSB001" + marker[8:40] + digest.encode(),
+                                                           key=key, digest_size=32).digest() + original)
+        _, unseal = self.aead()
+        self.assertEqual(unseal(record)[1][-40:], b"SALST001" + marker[8:40])
+        info = self.recorded("replay", record, "--info", "--debug-sources", "1", "--summary", state=state)
+        self.assertTrue(json.loads(info.stdout)["authenticatedSources"])
+        required = self.recorded("replay", record, state=state)
+        self.assertEqual(required.returncode, 2)
+        self.assertIn(b"requires its authenticated source store", required.stderr)
+
+        self.source.write_text(program("io::println(99);"))
+        extra_record = self.source.with_name("extra.salrec")
+        extra = self.recorded("debug", "--record", extra_record, "--keep-sources", store, self.source,
+                              stdin=b"c\n", state=state)
+        self.assertEqual((extra.returncode, extra.stdout), (0, b"99\n"), extra.stderr)
+        self.assertEqual(unseal(extra_record)[1][-40:], b"SALST001" + marker[8:40])
+        extra_digest = hashlib.sha256(self.source.read_bytes()).hexdigest()
+        self.source.unlink()
+        clone = self.source.with_name("clone")
+        shutil.copytree(store, clone)
+        for directory in (store, clone):
+            again = self.recorded("replay", record, "--sources-from", directory, "--require-source-auth", state=state)
+            self.assertEqual((again.returncode, again.stdout, again.stderr), (0, b"7\n", b""))
+        report = self.sources_report(store, record, state=state)
+        self.assertEqual((report["authenticated"], report["recordings"], report["unneeded"]),
+                         (True, [{"needed": 1, "missing": []}], [extra_digest]))
+        self.assertTrue((store / extra_digest).exists())
+        pruned = self.sources_report(store, record, prune=True, state=state)
+        self.assertEqual(pruned["removed"], [extra_digest])
+        self.assertEqual((marker_path.read_bytes(), object_path.read_bytes()), (marker, blob))
+
+        # A valid digest in the working tree cannot stand in for missing or unauthenticated retained bytes.
+        self.source.write_bytes(original)
+        for bad_blob in (original, blob[:8] + bytes([blob[8] ^ 1]) + blob[9:], blob[:-1] + b"?"):
+            object_path.write_bytes(bad_blob)
+            denied = self.recorded("replay", record, "--sources-from", store, state=state)
+            self.assertEqual((denied.returncode, denied.stdout), (2, b""))
+            self.assertIn(b"object authentication failed", denied.stderr)
+            self.assertEqual(self.sources_report(store, record, state=state)["recordings"],
+                             [{"needed": 1, "missing": [digest]}])
+        object_path.write_bytes(blob)
+        for bad_marker in (None, marker[:-1], marker[:-1] + bytes([marker[-1] ^ 1])):
+            if bad_marker is None:
+                marker_path.unlink()
+            else:
+                marker_path.write_bytes(bad_marker)
+            denied = self.recorded("replay", record, "--sources-from", store, state=state)
+            prune = self.sources_run(store, record, prune=True, state=state)
+            for result in (denied, prune):
+                self.assertEqual((result.returncode, result.stdout), (2, b""))
+                self.assertRegex(result.stderr, rb"authenticat(?:ion|ed)")
+            self.assertEqual(object_path.read_bytes(), blob)
+
+        other = self.source.with_name("different store")
+        other_record = self.source.with_name("different.salrec")
+        made = self.recorded("debug", "--record", other_record, "--keep-sources", other, "--authenticate-sources",
+                             self.source, stdin=b"c\n", state=state)
+        self.assertEqual(made.returncode, 0, made.stderr)
+        denied = self.recorded("replay", record, "--sources-from", other, state=state)
+        self.assertIn(b"source store does not match the recording", denied.stderr)
+        self.assertEqual(denied.returncode, 2)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_authenticated_source_store_resumed_record_pins_new_store_and_retains_old_and_new_revisions(self):
+        state = self.key_state()
+        self.write(self.SOLO)
+        first = self.source.read_bytes()
+        next_source = first.replace(b"n + 1", b"n * 10")
+        parent, new = (self.source.with_name(name + ".salrec") for name in ("parent", "new"))
+        old_store, new_store = (self.source.with_name(name + " store") for name in ("old", "new"))
+        with self.live_debugger("--record", parent, "--keep-sources", old_store, "--authenticate-sources",
+                                state=state) as (child, prompt):
+            prompt("b 10")
+            prompt("c")
+            child.communicate(b"q\n", timeout=10)
+        self.assertEqual(child.returncode, 0)
+        with self.live_debugger("--sources-from", old_store, "--record", new, "--keep-sources", new_store,
+                                replay=parent, state=state) as (child, prompt):
+            self.assertIn("[end of recording]", prompt("c"))
+            prompt("resume")
+            self.source.write_bytes(next_source)
+            self.assertIn("(revision 2)", prompt("reload"))
+            out, err = child.communicate(b"c\n", timeout=10)
+        self.assertEqual((child.returncode, out), (0, b"30\n"), err)
+        _, unseal = self.aead()
+        self.assertNotEqual(unseal(parent)[1][-32:], unseal(new)[1][-32:])
+        self.assertEqual(set(self.sources_report(new_store, new, state=state)["unneeded"]), set())
+        self.source.unlink()
+        replayed = self.recorded("replay", new, "--sources-from", new_store, state=state)
+        self.assertEqual((replayed.returncode, replayed.stdout), (0, out), replayed.stderr)
+        refused = self.recorded("replay", new, "--sources-from", old_store, state=state)
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn(b"source store does not match the recording", refused.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_authenticated_source_store_never_publishes_a_recording_with_missing_objects(self):
+        state = self.key_state()
+        self.write(self.SOLO)
+        record, store = self.source.with_suffix(".salrec"), self.source.with_name("kept")
+        with self.live_debugger("--record", record, "--keep-sources", store, "--authenticate-sources",
+                                state=state) as (child, _):
+            (store / hashlib.sha256(self.source.read_bytes()).hexdigest()).unlink()
+            out, err = child.communicate(b"c\n", timeout=10)
+        self.assertEqual(child.returncode, 2, (out, err))
+        self.assertIn(b"source store object is missing", err)
+        self.assertFalse(record.exists())
+        # A plaintext store is left untouched when authentication was requested.
+        legacy = self.source.with_name("legacy")
+        legacy.mkdir()
+        (legacy / "anything").touch()
+        refused = self.recorded("debug", "--record", record, "--keep-sources", legacy, "--authenticate-sources",
+                                self.source, stdin=b"c\n", state=state)
+        self.assertEqual((refused.returncode, refused.stdout), (2, b""))
+        self.assertIn(b"empty directory", refused.stderr)
+        self.assertEqual([entry.name for entry in legacy.iterdir()], ["anything"])
+        self.assertEqual(self.recorded("debug", "--record", record, "--keep-sources", legacy, self.source,
+                                       stdin=b"c\n", state=state).returncode, 0)
+        preview = self.recorded("sources", legacy, "--keep", record, "--require-source-auth", state=state)
+        self.assertEqual((preview.returncode, preview.stdout), (2, b""))
+        self.assertIn(b"authenticated source store marker is missing", preview.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_authenticated_source_store_reports_panic_before_retention_failure(self):
+        state = self.key_state()
+        self.write(program("assert(false);"))
+        record, store = self.source.with_suffix(".salrec"), self.source.with_name("kept")
+        with self.live_debugger("--record", record, "--keep-sources", store, "--authenticate-sources",
+                                state=state) as (child, _):
+            (store / hashlib.sha256(self.source.read_bytes()).hexdigest()).unlink()
+            out, err = child.communicate(b"c\n", timeout=10)
+        self.assertEqual((child.returncode, out, record.exists()), (2, b"", False), err)
+        self.assertIn(b"[E_RUNTIME]", err)
+        self.assertLess(err.index(b"[E_RUNTIME]"), err.index(b"source store object is missing"))
+
     @unittest.skipUnless(os.name == "posix", "interactive CLI")
     def test_sources_prune_refuses_overlapping_writers_even_through_store_aliases(self):
         state = self.key_state()

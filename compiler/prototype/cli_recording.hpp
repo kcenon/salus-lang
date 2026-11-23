@@ -58,14 +58,14 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
                   const std::optional<std::string>& input_file, bool embed, bool mir,
                   bool debug, bool editor, std::ostream* hits, RunOptions options,
                   const std::optional<std::filesystem::path>& keep = {},
-                  const std::optional<std::filesystem::path>& sources_from = {},
-                  ResumedRecordNotice* notice = nullptr);
+                  const replay::SourceReader* sources_from = nullptr,
+                  ResumedRecordNotice* notice = nullptr, bool authenticate = false);
 
 // replay --sources-from에서 판 revision의 file번 파일 원문이다. 일반 경로 path가 읽을 수 있는 정규 파일이고(FIFO 등 특수
 // 파일은 기다리지 않고 건너뛴다, replay::regular_file) 그 바이트가 digest와 같으면 그것을,
 // 아니면 저장소 store의 DIR/<digest>를 읽어 해시를 다시 확인한다. 둘 다 아니면 판 번호와 파일 번호만 말하는 RecordError다
 // (해시·경로·모듈 이름은 쓰지 않는다).
-std::string revision_source(const std::filesystem::path& store, unsigned revision, std::size_t file,
+std::string revision_source(const replay::SourceReader& store, unsigned revision, std::size_t file,
                             const std::string& digest, const std::string& path);
 
 } // namespace salus::cli

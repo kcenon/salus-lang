@@ -1722,9 +1722,28 @@ printf 'c\nresume\nc\n' | "$SALUS" replay "$GO/eof-stopped.salrec" --input "$GO/
 
 외부 입력 재생은 기록이 소비한 바이트까지만 읽는다. 내장 입력으로 저장하려면 기록을 만드는 `debug` 명령에 `--embed-input`을 더한다. 이어 갈 때는 늘어난 파일을 `--input`으로 주고, 새 기록을 재생할 때는 `--input`을 생략할 수 있다. 경계 수 상한은 65,535개다. 터미널의 이어 가기 알림은 기존 `[resumed]` 한 줄이고, 편집기의 응답은 `{"event":"resumed"}`다(핫 리로드를 협상했으면 `"hotReload":true`가 붙는다). 일반 `debug --record`에서 입력 장치가 EOF 뒤 다시 데이터를 내주는 동작은 이 기능의 범위 밖이다.
 
+### 실행 기록 키로 원문 저장소를 인증하기
+
+새 디렉터리나 빈 디렉터리에 `--authenticate-sources`로 인증 저장소를 시작한다. 실행 기록 암호화와 같은 로컬 `record.key`를 쓴다. 기존 인증 저장소를 `--keep-sources`로 사용하면 이 옵션을 생략해도 인증을 유지한다. 원문이 있는 일반 저장소에서 인증 모드로 바꾸려면 새 디렉터리로 다시 기록한다.
+
+```sh
+printf 'c\n' | salus debug --record session.salrec --keep-sources kept-auth --authenticate-sources app.sal
+salus replay session.salrec --info
+salus replay session.salrec --sources-from kept-auth
+salus sources kept-auth --keep session.salrec --require-source-auth
+```
+
+인증 저장소의 `.salus-source-auth`에는 임의의 저장소 ID와 인증 태그가 있다. 각 `DIR/<SHA-256>` 파일은 인증 태그와 평문 원문을 함께 저장한다. 파일 이름은 원문의 SHA-256이고, 읽을 때 인증 태그와 해시를 둘 다 확인한다. 태그는 실행 기록 키에서 별도로 파생한 키를 쓰며, 원문 해시를 저장소 ID에 결합한다. 저장소를 읽을 수 있는 사용자는 원문의 내용과 해시도 볼 수 있다. 파일 삭제나 유효한 저장소 복사본으로의 되돌리기는 방지 범위 밖이다. 같은 ID와 키를 가진 복사본을 다른 경로에서 열 수 있다.
+
+인증 저장소에 쓴 세션은 실행 기록 안에 그 저장소 ID를 담는다. `--info`는 `"authenticatedSources":true`를 보고한다. 리로드 없는 기록도 `replay --sources-from DIR`로 그 저장소를 열어야 하며, 모든 원문을 인증 저장소에서 읽는다. 원래 경로의 파일이 그대로 있어도 인증된 원문이 없으면 실행하지 않는다. 저장소 ID가 없는 이전 기록에 대해서도 `--require-source-auth`로 저장소 인증을 요구할 수 있다. 저장소 표식이 없거나, 태그가 틀리거나, 기록에 든 ID와 다르면 거부한다. 이 옵션이나 기록의 ID가 없고 저장소 표식도 없으면 일반 저장소 규칙을 쓴다. 이전 Salus는 저장소 ID가 든 기록을 열 수 없다.
+
+중단 기록을 `replay --debug --record NEW.salrec`으로 이어 가며 `--keep-sources`를 지정하면 출력 저장소에 기존 판과 이어 간 뒤의 판을 함께 쓴다. 입력이 인증 저장소이면 출력 저장소도 인증해야 한다. 같은 저장소를 사용하거나 새 인증 저장소를 만들 수 있다. 새 기록은 출력 저장소의 ID를 담는다. 출력 저장소를 생략하면 기존 인증 저장소에 묶인 새 기록을 쓰며, 기록하는 동안 새 판을 적용하려면 출력 `--keep-sources`가 필요하다. 필요한 판의 원문을 모두 보관하지 못하면 인증된 새 기록을 남기지 않는다. Linux에서 검색 권한만 있는 입력 저장소는 재생할 수 있다. 그 저장소를 새 기록에도 쓰려면 잠금용으로 디렉터리를 읽을 수 있어야 한다. 입력 저장소의 권한을 유지하려면 읽고 쓸 수 있는 별도 출력 저장소를 `--keep-sources`로 지정한다.
+
+VS Code의 실행 구성은 `keepSources` 또는 `resumeKeepSources`와 `authenticateSources: true`로 인증 저장소를 만든다. 재생은 `sourcesFrom`과 `requireSourceAuth: true`로 저장소 인증을 요구할 수 있다. **실행 기록 재생** 명령은 인증 정보를 담은 기록에서 저장소 폴더를 자동으로 묻는다. 정리 명령의 `salus.sources.requireAuthentication` 설정은 모든 미리 보기와 정리에 인증 저장소를 요구한다. [VS Code 사용법](../editors/vscode/README.md#판별-원문-저장소-정리하기)
+
 ### 원문 저장소를 정리하기
 
-판별 원문 저장소(`--keep-sources DIR`)는 내용 주소이므로 여러 기록이 같은 원문을 함께 쓰고, 세션이 늘면 쌓이기만 한다. `salus sources DIR --keep R.salrec [--keep R2.salrec]… [--prune]`은 남길 기록을 하나 이상 지정받아, 그 기록들이 `replay --sources-from DIR`로 읽을 수 있는 원문이 무엇인지와 어느 기록에도 필요하지 않은 원문이 무엇인지를 JSON 한 줄로 보고한다. 기본은 아무것도 지우지 않는다. `--prune`을 주면 보고한 후보만 지운다. 아래 명령은 [판별 원문 절](#판별-원문을-저장하고-여러-판-기록을-재생하기)의 `"$SALUS"`, `"$WORK"`, `kept.salrec`과 저장소 `"$WORK/kept"`를 그대로 쓴다.
+판별 원문 저장소(`--keep-sources DIR`)는 내용 주소이므로 여러 기록이 같은 원문을 함께 쓰고, 세션이 늘면 쌓이기만 한다. `salus sources DIR --keep R.salrec [--keep R2.salrec]… [--require-source-auth] [--prune]`은 남길 기록을 하나 이상 지정받아, 그 기록들이 `replay --sources-from DIR`로 읽을 수 있는 원문이 무엇인지와 어느 기록에도 필요하지 않은 원문이 무엇인지를 JSON 한 줄로 보고한다. 기본은 아무것도 지우지 않는다. `--prune`을 주면 보고한 후보만 지운다. 아래 명령은 [판별 원문 절](#판별-원문을-저장하고-여러-판-기록을-재생하기)의 `"$SALUS"`, `"$WORK"`, `kept.salrec`과 저장소 `"$WORK/kept"`를 그대로 쓴다.
 
 ```sh
 "$SALUS" sources "$WORK/kept" --keep "$WORK/kept.salrec"
@@ -1750,8 +1769,9 @@ printf 'notes\n' > "$WORK/kept/README"
 |---|---|
 | 필요한 원문 | 기록을 `--sources-from`으로 재생할 때 저장소에서 읽을 수 있는 모든 해시다. 판 1의 모든 파일(시작 소스 포함. 원래 경로의 파일이 없어지면 저장소에서 읽는다)과 교체 지점마다 그 판의 모든 파일이다. v1·v2, 완주·중단, 이어 간 세션의 새 기록(`replay --record`)이 모두 같은 규칙이다. 여러 판이 아닌 기록(리로드 없는 완주·중단 기록, `run --record`, 빌드한 실행 파일의 기록)은 재생이 저장소를 읽지 않지만, 필요한 원문을 0개로 보지 않고 판 1의 해시를 필요한 것으로 본다. 그 기록을 남기겠다는 뜻에는 그 프로그램의 원문을 남기는 것이 맞고, 판 1이 같은 여러 판 기록과 원문을 함께 쓰기 때문이다. |
 | 보고 | 표준 출력의 JSON 한 줄이다. `recordings`는 `--keep`의 순서대로 기록마다 필요한 원문 수(`needed`)와 그중 저장소에 없는 해시(`missing`)다. `stored`는 이 저장소가 만든 원문으로 판정한 항목 수, `unneeded`는 그중 어느 기록에도 필요하지 않은 해시(지울 후보, 이름 순)다. `ignored`는 지우지 않는 항목의 이름과 이유다. 이름이 출력할 수 있는 ASCII가 아니면 `name` 대신 바이트의 16진 `nameHex`다. `--prune`을 주면 끝에 지운 해시(`removed`)를 더한다. 경로·모듈 이름은 내보내지 않는다. |
-| 이 저장소가 만든 원문 | 이름이 소문자 16진 64자리이고, 링크를 따르지 않고 본 종류가 정규 파일이며, 내용의 SHA-256이 이름과 같은 항목뿐이다. 나머지는 지우지 않는다. 이유는 `name`(해시가 아닌 이름. `.salus-src-*`·`.salus-prune-*` 임시 파일 포함), `link`, `directory`, `special`(FIFO·소켓 등), `content`(내용과 이름이 다르다), `unreadable`(읽을 수 없다)이다. 실제로 읽은 기록이나 키와 장치 번호·inode가 같은 항목은 하드 링크까지 제외하고 각각 `kept-recording`, `recording-key`로 보고한다. |
-| 원문 가용성 | `missing`에는 재생이 저장소에서 읽을 때 그 해시와 같은 바이트를 얻을 수 없는 해시만 넣는다. 재생과 같이 링크를 따라가되 FIFO의 입력을 기다리지 않고 정규 파일의 해시를 확인한다. 올바른 원문을 가리키는 링크는 `ignored`에만 나오고, 내용이 다른 파일이나 그 파일을 가리키는 링크, FIFO는 필요한 해시를 제공하지 못한다. |
+| 이 저장소가 만든 원문 | 일반 저장소에서는 이름이 소문자 16진 64자리이고, 링크를 따르지 않고 본 종류가 정규 파일이며, 내용의 SHA-256이 이름과 같은 항목뿐이다. 나머지는 지우지 않는다. 이유는 `name`(해시가 아닌 이름. `.salus-src-*`·`.salus-prune-*` 임시 파일 포함), `link`, `directory`, `special`(FIFO·소켓 등), `content`(내용과 이름이 다르다), `unreadable`(읽을 수 없다)이다. 실제로 읽은 기록이나 키와 장치 번호·inode가 같은 항목은 하드 링크까지 제외하고 각각 `kept-recording`, `recording-key`로 보고한다. |
+| 원문 가용성 | 일반 저장소의 `missing`에는 재생이 저장소에서 읽을 때 그 해시와 같은 바이트를 얻을 수 없는 해시만 넣는다. 재생과 같이 링크를 따라가되 FIFO의 입력을 기다리지 않고 정규 파일의 해시를 확인한다. 올바른 원문을 가리키는 링크는 `ignored`에만 나오고, 내용이 다른 파일이나 그 파일을 가리키는 링크, FIFO는 필요한 해시를 제공하지 못한다. |
+| 인증 저장소 | `--require-source-auth`를 주거나 `--keep` 기록에 저장소 ID가 있으면 인증을 요구한다. 여러 기록에 저장소 ID가 있으면 서로 같아야 한다. 보고서에 `"authenticated":true`가 붙고 인증된 정규 파일만 삭제 후보다. 표식은 `authentication-marker`, 인증에 실패한 항목은 `authentication`으로 보고하고 보존한다. 인증 모드의 `missing`은 심볼릭 링크를 따라가지 않는다. |
 | 읽을 수 없는 기록 | `--keep`의 기록 중 하나라도 읽을 수 없으면(키 없음, 손상, 모르는 형식, 없는 파일) 저장소를 열기 전에 `salus: cannot determine the sources --keep recording N needs: 이유; nothing was removed`와 종료 코드 2로 끝난다. N은 `--keep`의 순서(1부터)다. 키가 없어도 키를 만들지 않는다. 교체 지점의 해시를 담지 않은 이전 판의 단일 소스 여러 판 기록(`b699fef`까지)은 판 2 이후를 정할 수 없으므로 같은 문구에 `it does not record the hashes of its reloaded revisions`다. |
 | 저장소 | 만들지 않는다. 끝의 `/`를 떼고 마지막 이름의 심볼릭 링크를 따르지 않고 디렉터리로 한 번 열어(`debug --keep-sources`와 같다) 그 디스크립터 기준으로만 읽고 지운다. 링크이거나 디렉터리가 아니면 `sources requires a directory that is not a symbolic link`, 없거나 열 수 없으면 `cannot open the source store directory`, 종료 코드 2다. |
 | 지우기 | `--prune`일 때 `unneeded` 순서로 후보를 같은 디렉터리의 무작위 임시 이름(`.salus-prune-*`)으로 덮어쓰지 않는 이름 변경을 한다(macOS의 `renameatx_np`와 `RENAME_EXCL`, Linux의 `renameat2`와 `RENAME_NOREPLACE`). 목적지가 이미 있으면 새 이름으로 다시 시도한다(최대 8회 시도). 옮긴 항목을 링크를 따르지 않고 열어 정규 파일인지, 기록·키와 같은 파일인지, SHA-256이 원래 이름과 같은지 확인한다. 조건을 통과하면 임시 이름으로 지운다. 확인이나 삭제가 실패하면 가능한 경우 `linkat`으로 기존 이름을 덮어쓰지 않고 되돌린 뒤 임시 이름을 지운다. 원래 이름이 이미 생겼거나 임시 이름을 정리할 수 없으면 그 임시 이름을 `isolated`에 보고한다. 실패 시 `removed`(그때까지 지운 것)와 `failed`(멈춘 항목)를 담은 보고를 쓴 뒤 `salus: cannot remove a source from the store; "removed" lists the sources removed before it`와 종료 코드 2다. 모든 시도가 이름 충돌로 실패하거나 플랫폼 또는 파일 시스템이 이 연산을 지원하지 않으면 후보를 그대로 두고 같은 방식으로 보고한다. 지원하지 않을 때는 오류 문구의 `store` 뒤에 `: exclusive rename is not supported`를 덧붙인다. |
@@ -1759,7 +1779,7 @@ printf 'notes\n' > "$WORK/kept/README"
 | 동시성 | `debug --record --keep-sources`와 `replay --debug --record --keep-sources`는 원문을 저장하기 전부터 새 기록을 게시하거나 세션을 끝낼 때까지 저장소 디렉터리에 공유 잠금(`flock`)을 유지한다. 같은 디렉터리에 여러 기록 세션을 열 수 있다. `--prune`은 읽을 수 있는 `--keep` 기록을 확인한 뒤 후보를 검사하기 전부터 삭제가 끝날 때까지 배타 잠금을 유지한다. 경로 표기가 달라도 같은 디렉터리에는 같은 잠금이 적용되고, 프로세스가 끝나면 잠금이 풀린다. 잠금이 겹치면 기다리지 않고 `source store is busy; retry after recording or pruning finishes`와 종료 코드 2를 반환한다. 정리가 잠금을 얻지 못하면 JSON을 쓰거나 원문을 지우지 않는다. 파일 시스템이 잠금을 제공하지 않으면 해당 기록 또는 정리는 `cannot lock the source store directory`로 중단한다. |
 | 읽기와 외부 변경 | 미리 보기와 `replay --sources-from`은 잠금을 잡지 않는다. 미리 본 뒤 새로 게시된 기록도 남기려면 `--keep`에 추가한다. 잠금을 쓰지 않는 이전 Salus의 기록 세션이나 외부 도구와 정리를 동시에 실행하지 않는다. 외부 도구는 잠금과 무관하게 이름이나 내용을 바꿀 수 있다. 격리 중에는 원래 이름이 잠시 비고, 중단되면 임시 이름이 남을 수 있다. 다음 정리는 남은 임시 항목을 `ignored`로 보고한다. |
 | VS Code | **Salus: 원문 저장소 정리**에서 저장소와 남길 기록 모두를 고른다. **다른 폴더에서 기록 더 선택…**으로 기록을 추가할 수 있다. **미리 보기**를 골라 출력 패널의 보고서를 확인한다. **정리 계속…**과 **원문 삭제**를 차례로 누르면 현재 저장소를 다시 검사해 선택한 기록에 필요하지 않은 원문을 지운다. 저장소가 사용 중이면 기록이나 정리가 끝난 뒤 다시 시도한다. 도중에 실패해도 출력 패널에 그때까지의 정리 결과와 진단을 표시한다. [VS Code에서 정리하기](../editors/vscode/README.md#판별-원문-저장소-정리하기) |
-| 범위 밖 | 저장소의 키 인증(원문의 무결성은 이름과 내용의 해시 대조뿐이다), 여러 저장소의 병합, 기록 파일의 삭제, 네이티브 기록. Windows 빌드는 기록을 지원하지 않는다. |
+| 범위 밖 | 여러 저장소의 병합, 기록 파일의 삭제, 네이티브 기록의 저장소 인증. Windows 빌드는 기록을 지원하지 않는다. |
 | 기존 동작 | 이 명령을 쓰지 않은 기록·재생·디버그·`--info`·편집기 채널 바이트·기록 파일은 직전 판(`2ad45b1`)과 같다. 사용법 문구에 이 명령의 한 줄과 설명 여덟 줄을 더했다. |
 
 ### 빌드한 실행 파일의 실행 기록

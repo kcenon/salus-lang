@@ -13,14 +13,14 @@ usage: salus check [--library] [--max-errors N] [--project FILE.salproj] FILE
        salus run [--engine ast|mir] --explore-schedules [--max-schedules N] [--schedule-depth N] [--input FILE] FILE
        salus run [--engine ast|mir] --explore-schedules --fingerprint --debug-sources 1 [bounds] [--input FILE] FILE
        salus run --record SESSION.salrec [--embed-input] [--input FILE] [--engine ast|mir] [--schedule ORDER] FILE
-       salus replay SESSION.salrec [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] [--record NEW.salrec [--keep-sources DIR]] | --engine ast|mir] [--trace-mir]
-       salus replay SESSION.salrec --sources-from DIR [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] [--record NEW.salrec [--keep-sources DIR]]] [--trace-mir]
+       salus replay SESSION.salrec [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] [--record NEW.salrec [--keep-sources DIR [--authenticate-sources]]] | --engine ast|mir] [--trace-mir]
+       salus replay SESSION.salrec --sources-from DIR [--require-source-auth] [--source FILE|FILE.salproj] [--input FILE] [--debug [--editor] [--record NEW.salrec [--keep-sources DIR [--authenticate-sources]]]] [--trace-mir]
        salus replay SESSION.salrec --info [--debug-sources 1 [--summary]]
-       salus sources DIR --keep SESSION.salrec [--keep SESSION.salrec]... [--prune]
+       salus sources DIR --keep SESSION.salrec [--keep SESSION.salrec]... [--require-source-auth] [--prune]
        salus emit-llvm [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE
        salus emit-llvm --no-salus-runtime [--sanitize-native] FILE
        salus build -o OUTPUT [--sanitize-native] [--schedule ORDER | --schedule-path TOKEN] [trace options] FILE
-       salus debug [--record SESSION.salrec [--embed-input] [--keep-sources DIR]] [--editor] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE
+       salus debug [--record SESSION.salrec [--embed-input] [--keep-sources DIR [--authenticate-sources]]] [--editor] [--schedule ORDER | --schedule-path TOKEN] [--input FILE] [trace options] FILE
        salus -h | --help
 
   check  parse and verify FILE without running it
@@ -84,6 +84,8 @@ usage: salus check [--library] [--max-errors N] [--project FILE.salproj] FILE
          when --sources-from DIR can replay it: DIR holds the bytes of every revision under their SHA-256
          (debug --keep-sources writes it); a file whose path still has the recorded bytes is read there
          instead. Each revision is applied again at its recorded stop, with or without --debug [--editor]
+         --require-source-auth checks that the --sources-from store is authenticated. A recording bound to a
+         store always requires that store, with or without reloads. --info reports "authenticatedSources":true
          --source FILE reads a moved entry (its directory is the module root); a .salproj selects its entry
          --trace-mir writes MIR hits when the replay engine is MIR
          --debug replays read-only under the MIR debugger, with every linked file of a version 2 recording;
@@ -129,6 +131,7 @@ usage: salus check [--library] [--max-errors N] [--project FILE.salproj] FILE
          an applied reload adds its stop, its sequence number and the hashes of every file of the new
          revision; such a recording replays only with replay --sources-from
          --keep-sources DIR stores the bytes of every file of revision 1 and of each file a reload changed
-         as DIR/SHA256 for that replay
+         as DIR/SHA256 for that replay. --authenticate-sources initializes an empty store or reuses a store
+         authenticated with the recording key. It binds the resulting recording to that store
          --editor serves an editor instead: commands on descriptor 3, JSON events on descriptor 4
          (an editor recording a linked program must accept linked source table 1 before anything is saved)

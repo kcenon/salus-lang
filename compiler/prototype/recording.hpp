@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <streambuf>
@@ -14,6 +15,7 @@
 
 namespace salus::replay {
 
+inline constexpr std::size_t source_store_id_size = 32;
 // 소비한 입력 앞부분의 바이트 수와, 다음 입력을 받기 전에 시작한 읽기 수다.
 struct InputBoundary {
     std::uint32_t offset;
@@ -60,6 +62,7 @@ struct Recording {
     std::uint32_t input_size = 0;
     std::optional<std::string> embedded_input;
     std::vector<InputBoundary> input_boundaries;
+    std::optional<std::string> source_store_id; // Raw 32-byte ID of an authenticated source store.
     std::vector<coop::TapeEvent> events;
     // 실행이 성공하면 비어 있고, 그렇지 않으면 E_RUNTIME의 파일 번호, 줄과 열(유니코드 스칼라 값 단위, 진단과 같다)이다.
     // v1에서 file은 항상 0이다. v2는 같은 행·열에서 실패한 서로 다른 모듈을 file로 구별한다.
@@ -157,9 +160,11 @@ Recording load_recording(const std::filesystem::path& path, RecordingFiles* file
 // 쥐고 임시 파일 생성·게시·기존 항목 확인을 모두 그 디렉터리 기준(openat·linkat·unlinkat)으로 하므로, 세션 중 DIR 경로가
 // 다른 디렉터리나 링크로 바뀌어도 원문은 처음 연 디렉터리에 들어간다.
 // The writer holds a shared directory lock until the recording is published or abandoned.
+struct SourceAuthentication;
+
 class SourceStore {
 public:
-    explicit SourceStore(const std::filesystem::path& directory);
+    explicit SourceStore(const std::filesystem::path& directory, bool authenticate = false);
     SourceStore(const SourceStore&) = delete;
     SourceStore& operator=(const SourceStore&) = delete;
     ~SourceStore();
@@ -168,13 +173,28 @@ public:
     // 같을 때만 통과한다(같은 바이트를 다시 쓰지 않는다). 심볼릭 링크나 정규 파일이 아닌 항목은 저장한 것으로 치지 않는다.
     // 실패하면 RecordError다.
     void keep(std::string_view bytes) const;
+    bool authenticated() const { return bool(authentication_); }
+    void save(const std::filesystem::path& path, Recording& recording) const;
 
 private:
     int directory_ = -1;
+    std::shared_ptr<SourceAuthentication> authentication_;
 };
-// DIR/<digest>의 바이트다(replay --sources-from). 링크는 따른다. 읽을 수 있는 정규 파일이 아니면 nullopt다. 내용이 이름의
-// 해시와 같은지는 부른 쪽이 확인한다.
-std::optional<std::string> stored_source(const std::filesystem::path& directory, const std::string& digest);
+
+class SourceReader {
+public:
+    SourceReader(const std::filesystem::path& directory, bool required, const std::optional<std::string>& expected);
+    SourceReader(const SourceReader&) = delete;
+    SourceReader& operator=(const SourceReader&) = delete;
+    ~SourceReader();
+    bool authenticated() const { return bool(authentication_); }
+    std::optional<std::string> read(const std::string& digest) const;
+    void save(const std::filesystem::path& path, Recording& recording) const;
+private:
+    std::filesystem::path path_;
+    int directory_ = -1;
+    std::shared_ptr<SourceAuthentication> authentication_;
+};
 // path의 정규 파일 바이트 전체다. 링크는 따른다. FIFO 같은 특수 파일에서 막히지 않도록 O_NONBLOCK으로 열고 종류를 먼저
 // 본다. 열 수 없거나 정규 파일이 아니면(FIFO·디렉터리·소켓 등) 기다리지 않고 nullopt다.
 std::optional<std::string> regular_file(const std::filesystem::path& path);
@@ -188,7 +208,8 @@ std::optional<std::vector<std::string>> needed_sources(const Recording& recordin
 // 원문 저장소의 항목 하나를 정리 명령(salus sources)이 본 결과다. Source만 이 저장소가 만든 원문으로 보며(이름이 소문자 16진
 // 64자리이고 링크가 아닌 정규 파일이며 내용의 source_digest가 이름과 같다), 나머지는 지우지 않고 그 이유로 보고한다.
 struct StoreEntry {
-    enum class Kind { Source, Name, Link, Directory, Special, Content, Unreadable, KeptRecording, RecordingKey };
+    enum class Kind { Source, Name, Link, Directory, Special, Content, Unreadable, KeptRecording, RecordingKey,
+                      AuthenticationMarker, Authentication };
     std::string name;
     Kind kind;
 };
@@ -200,7 +221,8 @@ struct StoreEntry {
 // Pruning holds an exclusive directory lock from before the scan through removal. Preview does not lock.
 class StoreDirectory {
 public:
-    StoreDirectory(const std::filesystem::path& directory, std::vector<RecordingFiles> protected_files, bool prune);
+    StoreDirectory(const std::filesystem::path& directory, std::vector<RecordingFiles> protected_files, bool prune,
+                   bool required = false, const std::optional<std::string>& expected = {});
     StoreDirectory(const StoreDirectory&) = delete;
     StoreDirectory& operator=(const StoreDirectory&) = delete;
     ~StoreDirectory();
@@ -208,6 +230,7 @@ public:
     std::vector<StoreEntry> entries() const;
     // 재생과 같이 링크를 따라 읽을 수 있고 해시가 맞는지 본다.
     bool has_source(const std::string& digest) const;
+    bool authenticated() const { return bool(authentication_); }
     enum class Removal { Removed, Failed, Unsupported };
     // 덮어쓰지 않고 임시 이름으로 옮긴 뒤 검증해 지운다. 정리할 수 없었던 임시 이름은 isolated에 남긴다.
     Removal remove(const std::string& name, std::string& isolated) const;
@@ -217,6 +240,7 @@ private:
     std::optional<StoreEntry::Kind> protected_kind(FileIdentity file) const;
     std::vector<RecordingFiles> protected_files_;
     int directory_ = -1;
+    std::shared_ptr<SourceAuthentication> authentication_;
 };
 
 } // namespace salus::replay
