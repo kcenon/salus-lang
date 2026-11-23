@@ -1,0 +1,8 @@
+test_every_table_is_run (__main__.FrontendUnit.test_every_table_is_run)
+frontend.cpp에 정의만 하고 돌지 않는 행 표가 없다. 행 표는 이 파일에서 정의한 구조체(행 형식)를 원소로 하는 ... ok
+test_frontend_tables (__main__.FrontendUnit.test_frontend_tables) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 26.900s
+
+OK

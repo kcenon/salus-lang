@@ -264,3 +264,30 @@ MIR 변환·실행, 네이티브 문자열 런타임, LLVM 생성을 Claude Code
 ```sh
 python3 -IB review/g2-coverage/linked.py
 ```
+
+## 2026-11-24 QEMU의 Linux x86-64 재현
+
+커밋 `c8640104d8873f548749dcfab9d6ea60feb6ac2f`의 Git 아카이브와 컨테이너의 추적 파일 447개를 바이트 단위로 대조했다. Apple Silicon의 Colima aarch64 VM에서 QEMU 7.0.0 사용자 모드로 Ubuntu 24.04.5 LTS `linux/amd64` 컨테이너를 실행했다. 컨테이너는 `Linux x86_64`를 보고했다. 도구는 GCC 13.3.0, Clang 18.1.3, Python 3.12.3, GNU Make 4.3이다. Salus는 GCC `-O1`과 2병렬, 일반 런타임은 Makefile 기본 `-O2`로 빌드했다. Salus가 낸 LLVM IR을 ELF로 컴파일하고 링크할 때는 Clang을 썼다.
+
+일반 빌드는 등록 사례 **16/16**, 관측 지점 하한 **24/24**를 충족했다. 단위 하네스의 두 시험도 통과했다. 여기에는 `TakeField`·`TakeElement`와 대여·복사 및 해제 순서를 확인하는 10개 행이 포함된다. 측정기 임시 디렉터리의 생성물을 보존해 Salus와 네이티브 실행 파일 14개를 `file`·`readelf -h`로 확인했다. 모두 ELF64 x86-64이며, 14개 해시를 16건의 JSON 관측에 연결했다. 채널·원자 연산의 두 스케줄 쌍은 각각 한 실행 파일을 공유한다. [측정기](../../review/g2-coverage/measure.py) · [단위 시험](../../tests/unit/frontend.cpp)
+
+| 산출물 | 실행 당시 SHA-256 |
+|---|---|
+| `review/g2-coverage/plan.json` | `64a2f9ec1ab15fb4cea28c39f47e5d5ba83071c165a70e8a6bc11575eef63909` |
+| `compiler/prototype/build/salus` | `630874ff93f87099dc9e9bbda0b3ae68a742449a48cdce15ecba31f11be305fc` |
+| `libsalus_rt.a` | `897353643d52586f17b0eaed52b50f61b0d5a037ce6c038947f9a2432e2f9c1a` |
+| `timeout.out` | `45637cd106e56277b323fd380a14544f8ab4a74b8d6a9e315e38c64e99f2281e` |
+| 일반 측정 JSON | `058800470cb3af901d7afa3c5b63115bd6f891a1d5f4d1d547b9ef5d5d04aeee` |
+| GCC 계측 런타임 `libsalus_rt_sanitized.a` | `ded47cb92a9846769310a3197d3a3424c2ef6f0678c52073fb5f33a5c8e1bdcc` |
+
+같은 버전의 소스와 도구를 준비한 컨테이너의 저장소 루트에서 실행한다. 원본 JSON에는 사례별 소스·실행 파일 해시와 두 엔진의 기록이 있다. 위 해시는 이 실행의 산출물에 해당한다. 독립 재실행에서도 소스 해시·관측·하한은 일치했고, 임시 경로가 내장된 네이티브 ELF 14개의 해시는 달라졌다. [측정 JSON](../../review/g2-coverage/evidence/c864010-linux-x86-64/normal.json) · [ELF 대조](../../review/g2-coverage/evidence/c864010-linux-x86-64/normal-elf.txt) · [단위 하네스 로그](../../review/g2-coverage/evidence/c864010-linux-x86-64/unit.txt) 사람 독립 검토와 정식 동결은 [G0 검토 자료](g0-review.md)의 절차를 따른다.
+
+```sh
+make -C compiler/prototype -j2 CXX=g++ CXXFLAGS=-O1
+python3 -IB review/g2-coverage/measure.py > g2-linux-x86-64.json
+CXX=g++ CXXFLAGS=-O1 python3 -IB tests/unit/test_frontend.py compiler/prototype/build/salus
+file compiler/prototype/build/salus
+readelf -h compiler/prototype/build/salus
+```
+
+기준판의 기본 Clang 계측 런타임 빌드는 `syntax.hpp`의 미완성 `PatternField` 형식 때문에 컴파일에 실패했다. `make -C compiler/prototype -j1 CXX=g++ CXXFLAGS=-O1 SALUS_RT_CXX=g++ sanitized-runtime`으로 계측 런타임을 만들고, 오브젝트 21개가 모두 GCC 13.3.0으로 생성됐음을 확인했다. 이어 `python3 -IB review/g2-coverage/measure.py --sanitize-native`를 새니타이저 기본 옵션으로 실행했다. 실행 파일은 생성됐지만 네이티브 16건 모두 종료 상태 `-9`로 최종 관측을 남기지 못했다. VM 커널이 메모리 부족으로 해당 프로세스를 종료했고, 이 실행에서는 0/16이 인정됐으며 하한 24개가 모두 미충족이다. 당시 VM 메모리는 3.8 GiB였고 스왑 없이 별도 컴파일이 진행 중이었다. [계측 시도 JSON](../../review/g2-coverage/evidence/c864010-linux-x86-64/sanitized.json) · [VM 커널 OOM 기록](../../review/g2-coverage/evidence/c864010-linux-x86-64/sanitized-oom.txt)

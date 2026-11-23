@@ -1,0 +1,40 @@
+Container memory.events after measurement
+low 0
+high 0
+max 0
+oom 0
+oom_kill 32
+oom_group_kill 0
+
+Available VM kernel OOM kills during measurement
+[  785.317658] Out of memory: Killed process 9092 (argument-order.) total-vm:15052428760kB, anon-rss:3099512kB, file-rss:0kB, shmem-rss:0kB, UID:0 pgtables:6156kB oom_score_adj:0
+[  791.975121] Out of memory: Killed process 9221 (nested-call.san) total-vm:15052324816kB, anon-rss:2994176kB, file-rss:128kB, shmem-rss:0kB, UID:0 pgtables:5960kB oom_score_adj:0
+[  795.348840] Out of memory: Killed process 9225 (nested-call.san) total-vm:15052252108kB, anon-rss:2921724kB, file-rss:0kB, shmem-rss:0kB, UID:0 pgtables:5816kB oom_score_adj:0
+[  801.316325] Out of memory: Killed process 9312 (branch-true.san) total-vm:15052241864kB, anon-rss:2911356kB, file-rss:128kB, shmem-rss:0kB, UID:0 pgtables:5792kB oom_score_adj:0
+[  804.043995] Out of memory: Killed process 9327 (branch-true.san) total-vm:15052111040kB, anon-rss:2780924kB, file-rss:128kB, shmem-rss:0kB, UID:0 pgtables:5540kB oom_score_adj:0
+[  810.464473] Out of memory: Killed process 9372 (branch-false.sa) total-vm:15052520928kB, anon-rss:3190656kB, file-rss:0kB, shmem-rss:0kB, UID:0 pgtables:6340kB oom_score_adj:0
+[  814.800761] Out of memory: Killed process 9375 (branch-false.sa) total-vm:15052410840kB, anon-rss:3080444kB, file-rss:128kB, shmem-rss:0kB, UID:0 pgtables:6124kB oom_score_adj:0
+[  824.486241] Out of memory: Killed process 9435 (drop-normal.san) total-vm:15052124916kB, anon-rss:2792592kB, file-rss:256kB, shmem-rss:0kB, UID:0 pgtables:5564kB oom_score_adj:0
+[  827.823045] Out of memory: Killed process 9458 (drop-normal.san) total-vm:15052043504kB, anon-rss:2711184kB, file-rss:0kB, shmem-rss:0kB, UID:0 pgtables:5408kB oom_score_adj:0
+[  834.622047] Out of memory: Killed process 9506 (div-zero.saniti) total-vm:15051887792kB, anon-rss:2557564kB, file-rss:256kB, shmem-rss:0kB, UID:0 pgtables:5104kB oom_score_adj:0
+[  837.279736] Out of memory: Killed process 9509 (div-zero.saniti) total-vm:15051776036kB, anon-rss:2445692kB, file-rss:0kB, shmem-rss:0kB, UID:0 pgtables:4880kB oom_score_adj:0
+[  844.226567] Out of memory: Killed process 9564 (out-of-bounds.s) total-vm:15051633660kB, anon-rss:2304260kB, file-rss:0kB, shmem-rss:0kB, UID:0 pgtables:4608kB oom_score_adj:0
+[  847.118444] Out of memory: Killed process 9567 (out-of-bounds.s) total-vm:15052027032kB, anon-rss:2697604kB, file-rss:256kB, shmem-rss:0kB, UID:0 pgtables:5372kB oom_score_adj:0
+[  853.569349] Out of memory: Killed process 9647 (overflow-add.sa) total-vm:15052266956kB, anon-rss:2936576kB, file-rss:128kB, shmem-rss:0kB, UID:0 pgtables:5840kB oom_score_adj:0
+[  856.277987] Out of memory: Killed process 9662 (overflow-add.sa) total-vm:15052110528kB, anon-rss:2780028kB, file-rss:0kB, shmem-rss:0kB, UID:0 pgtables:5536kB oom_score_adj:0
+[  862.203173] Out of memory: Killed process 9683 (precondition.sa) total-vm:15051907248kB, anon-rss:2577020kB, file-rss:256kB, shmem-rss:0kB, UID:0 pgtables:5136kB oom_score_adj:0
+[  865.618860] Out of memory: Killed process 9686 (precondition.sa) total-vm:15051851948kB, anon-rss:2521468kB, file-rss:256kB, shmem-rss:0kB, UID:0 pgtables:5028kB oom_score_adj:0
+[  871.270256] Out of memory: Killed process 9707 (postcondition.s) total-vm:15051700256kB, anon-rss:2370556kB, file-rss:0kB, shmem-rss:0kB, UID:0 pgtables:4728kB oom_score_adj:0
+[  874.053746] Out of memory: Killed process 9710 (postcondition.s) total-vm:15051673116kB, anon-rss:2343676kB, file-rss:0kB, shmem-rss:0kB, UID:0 pgtables:4684kB oom_score_adj:0
+[  881.120325] Out of memory: Killed process 9780 (unwind-assert.s) total-vm:15051788892kB, anon-rss:2457364kB, file-rss:0kB, shmem-rss:0kB, UID:0 pgtables:4912kB oom_score_adj:0
+[  883.615136] Out of memory: Killed process 9783 (unwind-assert.s) total-vm:15051756632kB, anon-rss:2425364kB, file-rss:256kB, shmem-rss:0kB, UID:0 pgtables:4844kB oom_score_adj:0
+[  890.908790] Out of memory: Killed process 9808 (channel.sanitiz) total-vm:15052013516kB, anon-rss:2681236kB, file-rss:256kB, shmem-rss:0kB, UID:0 pgtables:5348kB oom_score_adj:0
+[  893.416817] Out of memory: Killed process 9851 (channel.sanitiz) total-vm:15051913156kB, anon-rss:2580624kB, file-rss:0kB, shmem-rss:0kB, UID:0 pgtables:5148kB oom_score_adj:0
+[  897.043784] Out of memory: Killed process 9864 (channel.sanitiz) total-vm:15052125140kB, anon-rss:2792720kB, file-rss:0kB, shmem-rss:0kB, UID:0 pgtables:5568kB oom_score_adj:0
+[  899.983589] Out of memory: Killed process 9879 (channel.sanitiz) total-vm:15052584696kB, anon-rss:3252116kB, file-rss:0kB, shmem-rss:0kB, UID:0 pgtables:6460kB oom_score_adj:0
+[  907.323977] Out of memory: Killed process 9920 (timeout.sanitiz) total-vm:15052460356kB, anon-rss:3127828kB, file-rss:128kB, shmem-rss:0kB, UID:0 pgtables:6228kB oom_score_adj:0
+[  910.206701] Out of memory: Killed process 9975 (timeout.sanitiz) total-vm:15052341560kB, anon-rss:3008784kB, file-rss:0kB, shmem-rss:0kB, UID:0 pgtables:5988kB oom_score_adj:0
+[  917.441819] Out of memory: Killed process 10002 (atomic.sanitize) total-vm:15052048336kB, anon-rss:2715664kB, file-rss:0kB, shmem-rss:0kB, UID:0 pgtables:5412kB oom_score_adj:0
+[  920.625125] Out of memory: Killed process 10037 (atomic.sanitize) total-vm:15051959752kB, anon-rss:2627216kB, file-rss:128kB, shmem-rss:0kB, UID:0 pgtables:5244kB oom_score_adj:0
+[  924.476879] Out of memory: Killed process 10097 (atomic.sanitize) total-vm:15051828156kB, anon-rss:2495504kB, file-rss:0kB, shmem-rss:0kB, UID:0 pgtables:4984kB oom_score_adj:0
+[  927.668113] Out of memory: Killed process 10100 (atomic.sanitize) total-vm:15051793852kB, anon-rss:2461200kB, file-rss:0kB, shmem-rss:0kB, UID:0 pgtables:4924kB oom_score_adj:0
