@@ -91,7 +91,7 @@
 //   record-pat := '{' [ field-pat { ',' field-pat } [ ',' ] ] '}'
 //               | '{' { field-pat ',' } '..' [ ',' ] '}'
 //   field-pat  := ident [ ':' binder ]      (축약형은 필드 자신의 이름을 바인딩한다)
-//   binder     := ident | '_' | variant     (페이로드 리터럴은 거부된다)
+//   binder     := ident | pattern           (페이로드에서는 '|'로 대안을 직접 잇지 않는다)
 //   cond       := expr이다. 단, 괄호, 대괄호, 인자 목록, 블록 또는
 //                 다른 구조체 리터럴 밖에서는 그 안에 구조체 리터럴이 나타날 수 없다
 //                 (따라서 'if flag { ... }'의 중괄호는 블록이고
@@ -2051,7 +2051,7 @@ private:
         return value;
     }
 
-    Pattern parse_pattern(bool conditional = false) {
+    Pattern parse_pattern(bool conditional = false, int depth = 0) {
         const Position pos = cur_.pos;
         if (is_word("_")) {
             advance();
@@ -2072,7 +2072,7 @@ private:
         }
         if (cur_.kind == Tok::FormatStart)
             syntax_error(pos, "use a plain string literal in a pattern");
-        if (cur_.kind == Tok::Ident && !is_reserved(cur_.text)) return parse_variant_pattern(conditional);
+        if (cur_.kind == Tok::Ident && !is_reserved(cur_.text)) return parse_variant_pattern(conditional, depth);
         if (conditional && cur_.kind == Tok::Ident) expect_name("a variable name");  // 예약어
         if (cur_.kind != Tok::Number && !is_punct("-"))
             unexpected(conditional ? "a variable name, boolean, string literal, signed i32 literal, "
@@ -2152,7 +2152,7 @@ private:
             pattern.form = VariantForm::Tuple;
             advance();  // '('
             while (!is_punct(")")) {
-                auto child = payload_pattern("an enum variant, a binder name or '_' in the tuple pattern", depth + 1);
+                auto child = payload_pattern(depth + 1);
                 pattern.fields.push_back({{}, std::move(child)});
                 if (is_punct(",")) {
                     advance();
@@ -2180,7 +2180,7 @@ private:
                 if (child.kind == Pattern::Kind::Binding) child.path = field.name;
                 if (is_punct(":")) {
                     advance();
-                    child = payload_pattern("an enum variant, a binder name or '_' after the field name", depth + 1);
+                    child = payload_pattern(depth + 1);
                 }
                 pattern.fields.push_back({std::move(field), std::move(child)});
                 if (is_punct(",")) {
@@ -2194,28 +2194,12 @@ private:
         return pattern;
     }
 
-    Pattern payload_pattern(std::string_view what, int depth) {
-        if (cur_.kind == Tok::Number || cur_.kind == Tok::String ||
-            cur_.kind == Tok::FormatStart || is_punct("-") || is_word("true") ||
-            is_word("false")) {
-            syntax_error(cur_.pos, "literal patterns are not supported inside a variant "
-                                   "payload; bind the value to a name and test it in an "
-                                   "'if' guard");
-        }
+    Pattern payload_pattern(int depth) {
         if (is_range_op()) {
             syntax_error(cur_.pos, "'..' is only supported as the last entry of a record "
                                    "pattern, e.g. Type::Variant { field, .. }");
         }
-        if (is_word("_")) {
-            const Position pos = cur_.pos;
-            advance();
-            return {Pattern::Kind::Wildcard, pos};
-        }
-        if (cur_.kind != Tok::Ident || is_reserved(cur_.text)) expect_name(what);
-        Pattern child = parse_variant_pattern(true, depth);
-        if (child.kind == Pattern::Kind::JobPriority)
-            syntax_error(child.pos, "payload patterns support enum variants, bindings and '_'");
-        return child;
+        return parse_pattern(true, depth);
     }
 
     Expr parse_match() {

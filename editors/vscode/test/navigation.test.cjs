@@ -130,11 +130,11 @@ test("nested enum pattern bindings and variant names retain UTF-16 navigation ra
   const ls = await connect(t);
   const lines = [
     "module patterns;",
-    "enum Leaf { Empty, Number(i32) }",
+    "enum Leaf { Empty, Number(i32, i32) }",
     "enum Envelope { Wrapped { item: Leaf, stamp: i32 } }",
     "fn get(value: Envelope) -> i32 {",
     "  match value {",
-    "    Envelope::Wrapped { item: /* 😀 */ Leaf::Number(count), .. } if count > 0 => count,",
+    "    Envelope::Wrapped { item: /* 😀 */ Leaf::Number(-1..=0, count), .. } if count > 0 => count,",
     "    _ => 0,",
     "  }",
     "}",

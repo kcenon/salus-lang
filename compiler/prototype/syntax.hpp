@@ -79,6 +79,8 @@ struct Pattern {
     std::vector<PatternField> fields{};
     bool rest = false; // 레코드 패턴 안의 '..'이다.
     std::string literal{}; // 문자열 패턴을 디코딩한 바이트이며, 내장된 NUL도 포함한다.
+
+    bool tests_value() const { return kind != Kind::Wildcard && kind != Kind::Binding; }
 };
 
 struct PatternField {

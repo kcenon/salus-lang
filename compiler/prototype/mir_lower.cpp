@@ -549,7 +549,7 @@ private:
 
     static bool nested_pattern(const Pattern& pattern) {
         return std::ranges::any_of(pattern.fields, [](const PatternField& field) {
-            return field.pattern.kind == Pattern::Kind::Variant;
+            return field.pattern.tests_value();
         });
     }
 
@@ -561,6 +561,20 @@ private:
         return dst;
     }
 
+    Index test_scalar(Index subject, const Pattern& p, std::vector<Index>& misses) {
+        if (p.kind == Pattern::Kind::String) {
+            const Index literal = slot(Type::Text);
+            fn_.code[append(Op::String, p.pos, literal)].text = p.literal;
+            return compare_branch(subject, literal, p.pos, "==");
+        }
+        if (p.lo != p.hi) {
+            const Index lower = pattern_branch(subject, p, p.lo, ">=");
+            fn_.code[lower].target = fn_.code.size();
+            misses.push_back(lower);
+        }
+        return pattern_branch(subject, p, p.hi, p.lo == p.hi ? "==" : "<=");
+    }
+
     void test_variant(Index subject, Index tag, const Pattern& p, std::vector<Index>& misses) {
         const auto& info = analysis_.patterns.at(&p);
         const auto test = pattern_branch(tag, p, info.variant->tag, "==");
@@ -568,10 +582,16 @@ private:
         misses.push_back(test);
         for (std::size_t i = 0; i < p.fields.size(); ++i) {
             const Pattern& child = p.fields[i].pattern;
-            if (child.kind != Pattern::Kind::Variant) continue;
+            if (!child.tests_value()) continue;
             const std::size_t field = info.fields[i];
             const Index value = borrowed_payload(subject, {info.variant, field}, child.pos);
-            test_variant(value, pattern_tag(info.variant->fields[field], value, child.pos), child, misses);
+            if (child.kind == Pattern::Kind::Variant) {
+                test_variant(value, pattern_tag(info.variant->fields[field], value, child.pos), child, misses);
+            } else {
+                const Index last = test_scalar(value, child, misses);
+                fn_.code[last].target = fn_.code.size();
+                misses.push_back(last);
+            }
         }
     }
 
@@ -589,20 +609,11 @@ private:
                 continue;
             }
             Index hit;
-            if (p.kind == Pattern::Kind::String) {
-                const Index literal = slot(Type::Text);
-                fn_.code[append(Op::String, p.pos, literal)].text = p.literal;
-                hit = compare_branch(subject, literal, p.pos, "==");
-            } else if (p.kind == Pattern::Kind::Variant) {
+            if (p.kind == Pattern::Kind::Variant) {
                 const auto tag = analysis_.patterns.at(&p).variant->tag;
                 hit = pattern_branch(subject, p, tag, "==");
             } else {
-                if (p.lo != p.hi) {
-                    const Index lower = pattern_branch(subject, p, p.lo, ">=");
-                    fn_.code[lower].target = fn_.code.size();
-                    misses.push_back(lower);
-                }
-                hit = pattern_branch(subject, p, p.hi, p.lo == p.hi ? "==" : "<=");
+                hit = test_scalar(subject, p, misses);
             }
             hits.push_back(hit);
             misses.push_back(hit);

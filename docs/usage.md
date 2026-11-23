@@ -744,7 +744,7 @@ compiler/prototype/build/salus test --engines=both examples/string_patterns.sal
 
 `match job`은 열거형 값의 소유권을 가져온다. 가드는 바인딩한 필드를 빌려 읽는다. 가드가 거짓이면 다음 분기가 원래 필드를 받고, 선택된 분기의 본문에서 소유한 필드를 이동할 수 있다. 바인딩한 이름은 그 분기의 가드와 본문에서만 보인다. 가드 없는 분기들이 모든 변형과 페이로드 조합을 처리해야 한다. 예를 들어 `Envelope::Pair(Flag::On, Flag::On)`과 `Envelope::Pair(Flag::Off, Flag::Off)`만 쓰면 두 필드의 값이 서로 다른 경우가 남는다. 복잡한 조합에서 검사 한도에 이르면 `cannot prove match covers …`를 표시한다. 가드 없는 `_`를 추가해 남은 값을 처리한다.
 
-튜플과 이름 있는 필드에 중첩 변형 패턴을 쓸 수 있다. `Envelope::Data { item: Reply::Queued(count), .. }`는 안쪽 변형도 일치할 때 `count`를 바인딩한다. `match`, `if let`, `let`, `while let`, `for`에서 같은 문법을 쓴다. 안쪽 패턴은 한정한 열거형 변형, 바인딩, `_`를 받는다. 한 경로에서 변형 패턴을 최대 200층까지 쓴다. `|`는 패턴 전체를 잇고, 리터럴·범위와 내장 작업 우선순위는 바깥 패턴에만 쓴다. 제네릭 열거형은 후속 범위다.
+튜플과 이름 있는 필드에 중첩 변형 패턴을 쓸 수 있다. `Envelope::Data { item: Reply::Queued(count), .. }`는 안쪽 변형도 일치할 때 `count`를 바인딩한다. `match`, `if let`, `let`, `while let`, `for`에서 같은 문법을 쓴다. 안쪽 패턴은 한정한 열거형 변형, 바인딩, `_`, `true`·`false`, 부호 있는 `i32` 리터럴과 `..`·`..=` 범위, 문자열 리터럴 및 `task::Priority` 상수를 받는다. 예를 들어 `Envelope::Data { item: Reply::Queued(1..=3), .. }`는 대기열 값이 1부터 3일 때만 일치한다. 문자열은 이스케이프를 해석한 바이트로 비교하므로 한정된 리터럴 목록으로는 모든 문자열을 처리할 수 없다. 한 경로에서 변형 패턴을 최대 200층까지 쓴다. `|`는 패턴 전체를 잇는다. 제네릭 열거형은 후속 범위다.
 
 ```sh
 compiler/prototype/build/salus run examples/enum.sal

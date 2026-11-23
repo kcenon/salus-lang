@@ -7032,6 +7032,99 @@ fn main() {
             "module m; enum Flag { A(i32) } " + f"fn f(v: Flag) {{ match v {{ {deep} => {{}}, _ => {{}} }} }} fn main() {{}}",
             "E_SYNTAX"))
 
+    def test_nested_scalar_payloads_select_correct_alternatives_and_preserve_owned_fields(self):
+        source = GUARDS + r"""
+enum Mark { Value(i32), Other }
+enum Parcel { Send { mark: Mark, ready: bool, word: str, level: task::Priority, left: Guard, right: Guard } }
+fn take(g: Guard) { io::println(g.label); }
+fn use_it(item: Parcel, gate: bool) {
+    match item {
+        Parcel::Send { mark: Mark::Value(-2 ..=0), ready: true, word: "A\0", level: task::Priority::Low, left: g, .. }
+            if gate => take(g),
+        Parcel::Send { mark: Mark::Value(-2..=0), ready: true, word: "\u{41}\0", level: task::Priority::Low, left: g, .. }
+        | Parcel::Send { word: "한", level: task::Priority::High, mark: Mark::Value(1..4), ready: false, right: g, .. }
+            => take(g),
+        _ => io::println("miss"),
+    }
+}
+fn main() {
+    use_it(Parcel::Send { mark: Mark::Value(0), ready: true, word: "A\0", level: task::Priority::Low,
+                          left: make("left"), right: make("right_unused") }, false);
+    use_it(Parcel::Send { mark: Mark::Value(3), ready: false, word: "한", level: task::Priority::High,
+                          left: make("left_unused"), right: make("right") }, true);
+    use_it(Parcel::Send { mark: Mark::Value(4), ready: false, word: "한", level: task::Priority::High,
+                          left: make("miss_left"), right: make("miss_right") }, true);
+}
+"""
+        formatted = self.fmt(source.encode())
+        self.assertEqual(formatted.returncode, 0, formatted.stderr)
+        self.assertIn(b"Mark::Value(-2..=0)", formatted.stdout)
+        self.assertEqual(self.fmt(formatted.stdout).stdout, formatted.stdout)
+        self.write(formatted.stdout.decode())
+        runs = (invoke("run", "--engine", "ast", self.source), invoke("run", "--engine", "mir", self.source),
+                self.native(self.source))
+        for run in runs:
+            self.assertEqual((run.returncode, run.stdout), (0, "left\nright\nmiss\n"), run.stderr)
+            self.assertEqual(run.stderr, runs[0].stderr)
+            self.assertCountEqual(run.stderr.splitlines(),
+                                  ["audit:" + label for label in ("left", "right_unused", "left_unused", "right",
+                                                                  "miss_left", "miss_right")])
+
+    def test_nested_scalar_coverage_preserves_products_and_open_string_domains(self):
+        types = "module m; enum Item { Pair(bool, i32), Text(bool, str) } "
+        def match(arms):
+            return types + f"fn f(v: Item) -> i32 {{ match v {{ {arms} }} }} fn main() {{}}"
+
+        self.assertIn("missing a payload of Item::Pair", self.reject(match(
+            "Item::Pair(true, -2147483648..0) => 1, Item::Pair(false, 0..=2147483647) => 2, Item::Text(_, _) => 3"),
+            "E_MATCH"))
+        self.assertIn("missing a payload of Item::Pair", self.reject(match(
+            "Item::Pair(true, _) if true => 1, Item::Pair(false, _) => 2, Item::Text(_, _) => 3"), "E_MATCH"))
+        self.assertIn("missing a payload of Item::Text", self.reject(match(
+            "Item::Pair(_, _) => 1, Item::Text(true, _) => 2, Item::Text(false, \"a\") => 3"), "E_MATCH"))
+        self.assertIn("unreachable match arm", self.reject(match(
+            "Item::Pair(true, -2..0) => 1, Item::Pair(true, 0..2) => 2, Item::Pair(true, -2..=1) => 3, _ => 4"),
+            "E_MATCH"))
+        self.assertIn("unreachable match arm", self.reject(match(
+            r'Item::Text(false, "A\0") => 1, Item::Text(false, "\u{41}\0") => 2, _ => 3'), "E_MATCH"))
+        self.assertIn("expected a bool pattern", self.reject(match("Item::Pair(0, _) => 1, _ => 2"), "E_TYPE"))
+        self.assertIn("match range contains no i32 value", self.reject(match(
+            "Item::Pair(false, 1..1) => 1, _ => 2"), "E_MATCH"))
+        self.assertIn("a pattern cannot inspect a protected value", self.reject(
+            'module m; enum E { A(Phi<str>) } fn f(v: E) { match v { E::A("x") => {}, _ => {} } } fn main() {}', "E_PHI"))
+
+        program = types + """
+enum Job { At(task::Priority, i32, i32) }
+fn score(item: Item) -> i32 {
+    match item {
+        Item::Pair(true, -2147483648..0) => 1,
+        Item::Pair(true, 0..=2147483647) => 2,
+        Item::Pair(false, _) => 3,
+        Item::Text(false, "x") => 4,
+        Item::Text(false, _) => 5,
+        Item::Text(true, _) => 6,
+    }
+}
+fn job(item: Job) -> i32 {
+    match item {
+        Job::At(task::Priority::Low, _, x) | Job::At(task::Priority::Normal, x, _) => x,
+        Job::At(task::Priority::High, _, _) => 0,
+    }
+}
+fn main() {
+    io::println(score(Item::Pair(true, -2147483648)));
+    io::println(score(Item::Pair(true, 2147483647)));
+    io::println(job(Job::At(task::Priority::Normal, 5, 9)));
+    io::println(score(Item::Text(false, "open")));
+    io::println(score(Item::Text(true, "x")));
+    let Item::Pair(false, n) = Item::Pair(true, 6) else { return; };
+    io::println(n);
+}
+"""
+        self.valid(program, "1\n2\n5\n5\n6\n")
+        native = self.native(self.source)
+        self.assertEqual((native.returncode, native.stdout, native.stderr), (0, "1\n2\n5\n5\n6\n", ""))
+
     def test_nested_enum_patterns_respect_module_visibility(self):
         self.modules({"lib/item.sal": """module lib.item;
 export enum Visible { A(i32), B }

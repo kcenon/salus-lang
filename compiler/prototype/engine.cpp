@@ -1365,6 +1365,19 @@ private:
         return record(e, condition.kind == Kind::Never ? condition : result);
     }
 
+    void check_scalar_pattern(const Pattern& p, const Type& t) {
+        if ((t.kind == Kind::Bool && p.kind == Pattern::Kind::Boolean) ||
+            (t.kind == Kind::JobPriority && p.kind == Pattern::Kind::JobPriority) ||
+            (t.kind == Kind::Int32 && p.kind == Pattern::Kind::Integer) ||
+            (t.kind == Kind::Text && p.kind == Pattern::Kind::String)) return;
+        if (is_protected(t) && !is_enum(t))
+            fail(p.pos, "E_PHI", "a pattern cannot inspect a protected value");
+        fail(p.pos, "E_TYPE", is_enum(t) ? "expected a variant of `" + type_text(t) + "` or `_`" :
+             t.kind == Kind::Bool ? "expected a bool pattern" :
+             t.kind == Kind::Int32 ? "expected an i32 pattern" :
+             t.kind == Kind::Text ? "expected a string literal or `_`" : "cannot inspect " + type_text(t) + " with this pattern");
+    }
+
     // 이름 있는 변형은 필드 이름으로, 튜플 변형은 순서로 슬롯을 결정한다. 같은 필드를 두 번 바인딩하는 패턴도 검사한다.
     PatternInfo resolve_variant_pattern(const Pattern& p, const StructInfo& owner, Scope& names) {
         if (const StructInfo* written = enum_owner(p.path, p.pos); written != &owner) {
@@ -1403,7 +1416,7 @@ private:
                 if (!names.locals.emplace(child.path, type).second)
                     fail(child.pos, "E_NAME", "duplicate pattern binding `" + child.path + "`");
                 info.bindings.push_back({child.path, {{&v, index}}, type});
-            } else {
+            } else if (child.kind == Pattern::Kind::Variant) {
                 if (foreign) require_visible(type, child.pos, "nested pattern");
                 if (!is_enum(type))
                     fail(child.pos, is_protected(type) ? "E_PHI" : "E_TYPE",
@@ -1415,6 +1428,9 @@ private:
                 }
                 nested.bindings.clear();
                 analysis_.patterns[&child] = std::move(nested);
+            } else {
+                if (foreign) require_visible(type, child.pos, "nested pattern");
+                check_scalar_pattern(child, type);
             }
         }
         if (!p.rest && p.fields.size() != v.fields.size())
@@ -1443,15 +1459,18 @@ private:
         std::map<std::int32_t, PayloadCoverage> payloads;
         std::size_t stored_cells = 0;
 
+        static std::pair<std::int32_t, std::int32_t> scalar_bounds(Kind kind) {
+            if (kind == Kind::Bool) return {0, 1};
+            if (kind == Kind::JobPriority) return {0, static_cast<std::int32_t>(JobPriority::High)};
+            if (kind == Kind::Int32) return {std::numeric_limits<std::int32_t>::min(),
+                                            std::numeric_limits<std::int32_t>::max()};
+            return {0, 0};
+        }
+
         PatternDomain(Type t, std::string enum_spelling, const Analysis& checked)
             : type(std::move(t)), spelling(std::move(enum_spelling)), analysis(checked) {
             if (is_enum(type)) high = static_cast<std::int32_t>(type.structure->variants.size()) - 1;
-            else if (type.kind == Kind::Bool) high = 1;
-            else if (type.kind == Kind::JobPriority) high = static_cast<std::int32_t>(JobPriority::High);
-            else if (type.kind == Kind::Int32) {
-                low = std::numeric_limits<std::int32_t>::min();
-                high = std::numeric_limits<std::int32_t>::max();
-            }
+            else std::tie(low, high) = scalar_bounds(type.kind);
         }
 
         Row row(const Pattern* p, const VariantInfo& v) const {
@@ -1459,14 +1478,14 @@ private:
             if (p) {
                 const auto& info = analysis.patterns.at(p);
                 for (std::size_t i = 0; i < p->fields.size(); ++i)
-                    if (p->fields[i].pattern.kind == Pattern::Kind::Variant) cells[info.fields[i]] = &p->fields[i].pattern;
+                    if (p->fields[i].pattern.tests_value()) cells[info.fields[i]] = &p->fields[i].pattern;
             }
             return cells;
         }
 
         const VariantInfo& variant(const Pattern* p) const { return *analysis.patterns.at(p).variant; }
 
-        // Keep constraints on sibling fields together while specializing one enum column.
+        // Keep constraints on sibling fields together while specializing one column.
         // Treat a search that exceeds the work bound as possibly uncovered.
         Coverage uncovered(const Row& candidate, const std::vector<Row>& prior, const std::vector<const Type*>& types,
                            std::size_t& work, unsigned depth) const {
@@ -1479,28 +1498,58 @@ private:
                 return Coverage::Covered;
             std::size_t col = 0;
             while (!candidate[col] && std::ranges::none_of(prior, [&](const Row& r) { return r[col] != nullptr; })) ++col;
-            const auto test = [&](const VariantInfo& v) {
-                const auto expanded_width = std::max<std::size_t>(types.size() - 1 + v.fields.size(), 1);
+            const auto specialize = [&](const auto& accepts, const VariantInfo* v = nullptr) {
+                const auto expanded_width = std::max<std::size_t>(types.size() - 1 + (v ? v->fields.size() : 0), 1);
                 if (work / expanded_width <= prior.size()) return Coverage::Unknown;
                 work -= expanded_width * (prior.size() + 1);
                 std::vector<const Type*> fields = types;
                 fields.erase(fields.begin() + col);
-                for (const Type& field : v.fields) fields.push_back(&field);
+                if (v) for (const Type& field : v->fields) fields.push_back(&field);
                 const auto expand = [&](const Row& r) {
                     Row child = r;
                     child.erase(child.begin() + col);
-                    auto slots = row(r[col], v);
-                    child.insert(child.end(), slots.begin(), slots.end());
+                    if (v) {
+                        auto slots = row(r[col], *v);
+                        child.insert(child.end(), slots.begin(), slots.end());
+                    }
                     return child;
                 };
                 std::vector<Row> matching;
                 for (const Row& r : prior)
-                    if (!r[col] || &variant(r[col]) == &v) matching.push_back(expand(r));
+                    if (!r[col] || accepts(*r[col])) matching.push_back(expand(r));
                 return uncovered(expand(candidate), matching, fields, work, depth + 1);
             };
-            if (candidate[col]) return test(variant(candidate[col]));
-            for (const auto& v : types[col]->structure->variants) {
-                const auto result = test(v);
+            const Pattern* chosen = candidate[col];
+            const Type& subject = *types[col];
+            if (is_enum(subject)) {
+                const auto test = [&](const VariantInfo& v) {
+                    return specialize([&](const Pattern& p) { return &variant(&p) == &v; }, &v);
+                };
+                if (chosen) return test(variant(chosen));
+                for (const auto& v : subject.structure->variants) {
+                    const auto result = test(v);
+                    if (result != Coverage::Covered) return result;
+                }
+                return Coverage::Covered;
+            }
+            if (subject.kind == Kind::Text) {
+                // For a wildcard only rows that also accept every other string can cover the open remainder.
+                // If those rows cover it, the same rows also cover every literal in this column.
+                return specialize([&](const Pattern& p) { return chosen && p.literal == chosen->literal; });
+            }
+            const auto [lo, hi] = chosen ? std::pair{chosen->lo, chosen->hi} : scalar_bounds(subject.kind);
+            if (work / 2 < prior.size()) return Coverage::Unknown;
+            work -= 2 * prior.size();
+            std::vector<std::int32_t> boundaries{lo};
+            for (const Row& r : prior) if (const Pattern* p = r[col]) {
+                if (lo < p->lo && p->lo <= hi) boundaries.push_back(p->lo);
+                if (lo <= p->hi && p->hi < hi) boundaries.push_back(p->hi + 1);
+            }
+            // Membership in any interval stays constant between boundaries.
+            std::ranges::sort(boundaries);
+            boundaries.erase(std::unique(boundaries.begin(), boundaries.end()), boundaries.end());
+            for (const auto value : boundaries) {
+                const auto result = specialize([&](const Pattern& p) { return p.lo <= value && value <= p.hi; });
                 if (result != Coverage::Covered) return result;
             }
             return Coverage::Covered;
@@ -1523,7 +1572,7 @@ private:
             if (is_enum(type)) {
                 if (pattern.kind == Pattern::Kind::Variant) {
                     const bool nested = std::ranges::any_of(pattern.fields, [](const PatternField& f) {
-                        return f.pattern.kind == Pattern::Kind::Variant;
+                        return f.pattern.tests_value();
                     });
                     if (const auto prior = payloads.find(lo); prior != payloads.end()) {
                         const auto& v = variant(&pattern);
@@ -1631,19 +1680,10 @@ private:
                     PatternInfo info = resolve_variant_pattern(p, *t.structure, names);
                     lo = hi = info.variant->tag;
                     analysis_.patterns[&p] = std::move(info);
-                } else if ((t.kind == Kind::Bool && p.kind == Pattern::Kind::Boolean) ||
-                           (t.kind == Kind::JobPriority && p.kind == Pattern::Kind::JobPriority) ||
-                           (t.kind == Kind::Int32 && p.kind == Pattern::Kind::Integer) ||
-                           (t.kind == Kind::Text && p.kind == Pattern::Kind::String)) {
+                } else {
+                    check_scalar_pattern(p, t);
                     lo = p.lo;
                     hi = p.hi;
-                } else if (is_protected(t) && !is_enum(t)) {
-                    fail(p.pos, "E_PHI", "a pattern cannot inspect a protected value");
-                } else {
-                    fail(p.pos, "E_TYPE", is_enum(t) ? "expected a variant of `" + type_text(t) + "` or `_`" :
-                         t.kind == Kind::Bool ? "expected a bool pattern" :
-                         t.kind == Kind::Int32 ? "expected an i32 pattern" :
-                         t.kind == Kind::Text ? "expected a string literal or `_`" : "cannot inspect " + type_text(t) + " with this pattern");
                 }
             }
             if (&p == &patterns.front()) common.locals = std::move(names.locals);
