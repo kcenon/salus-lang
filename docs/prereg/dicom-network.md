@@ -50,3 +50,29 @@ AST·MIR·네이티브에서 `00`, `7F`, `80`, `FF`가 각각 `0`, `127`, `128`,
 내장 호출은 `engine.cpp`의 타입 검사와 AST 실행기, `mir_lower.cpp`·`mir_vm.cpp`의 MIR 경로, `mir_llvm.cpp`의 C ABI 호출로 연결한다. 세 실행기의 소켓·파일 동작은 공통 런타임을 사용한다. Makefile의 컴파일러, 일반 런타임, 새니타이저 런타임 대상에 같은 진입점이 있게 한다. 입출력에 부수 효과가 있으므로 계약과 `assert` 조건식, CPU 잡에서 호출할 수 없다. 첫 버전에서는 라이브 네트워크·파일 효과를 기록·재생하거나 네이티브 REPL에서 실행하는 요청을 효과 발생 전에 진단한다. [타입 검사와 AST](../../compiler/prototype/engine.cpp) · [MIR 변환](../../compiler/prototype/mir_lower.cpp) · [MIR 실행](../../compiler/prototype/mir_vm.cpp) · [LLVM 방출](../../compiler/prototype/mir_llvm.cpp) · [빌드 대상](../../compiler/prototype/Makefile)
 
 단위 시험에서 Salus 모듈에 바이트 픽스처를 넣어 엔진별 상태 및 출력 바이트를 대조하고, 실소켓 시험은 독립 외부 피어로 수행한다. 루프백 C-ECHO 통과를 먼저 판정한 뒤 CT 수신으로 넘어간다. 제품 P3b 관문에서는 두 외부 DICOM 구현과의 상호운용, UL·파서 퍼징 및 게이트웨이 복구 시나리오를 추가로 검증한다. [DCMTK SCU API](https://support.dcmtk.org/docs/classDcmSCU.html) · [pynetdicom SCP 문서](https://pydicom.github.io/pynetdicom/stable/tutorials/create_scp.html) · [G3b 관문](../08-roadmap.md#833-관문)
+
+## M1 PS3.6 태그 사전 생성
+
+M1은 게시자의 변경 없는 PS3.6 **2026d** DocBook XML을 입력으로 받는다. SHA-256 `fa9f0f8d67eba692dcf95cfeae0a8f4e071beeb7844215a860bc4b9d5dfaad25`와 본문 판을 확인한다. 상호운용 절의 2026e 인용은 그 검토의 출처이고, 여기서는 바이트를 고정한 2026d를 사전 재현에 사용한다. [고정 원본 XML](https://dicom.nema.org/medical/dicom/2026d/source/docbook/part06/part06.xml) · [사전 생성기](../../review/m1-dicom/generate_dictionary.py)
+
+| 원문 표 | JSON 레지스트리 | 출력 행 |
+|---|---|---:|
+| 6-1 데이터 요소 | `data_elements` | 5,268 |
+| 7-1 파일 메타 | `file_meta` | 22 |
+| 8-1 디렉터리 구조 | `directory` | 19 |
+| 9-1 RTP | `rtp` | 1 |
+
+스키마 1의 `source`가 판·원본 해시·출처와 표 번호를 적는다. 레지스트리 안에서는 태그순으로 정렬한다. `tag`는 그룹·요소를 잇는 8자리이고 반복 자리는 `x`다. `tag_value`와 `tag_mask`는 태그의 고정 4비트 자리를 나타내는 16진 문자열이다. 이 마스크는 표의 표기를 보존한다. 실제 Overlay 그룹 제한(짝수 `6000–601E`)이나 사설 태그의 사용 판단은 PS3.5의 별도 규칙을 따른다. [PS3.5 §7.6 반복 그룹](https://dicom.nema.org/medical/dicom/current/output/chtml/part05/sect_7.6.html)
+
+`vr`은 대안의 순서를 보존하고 공란과 주석 참조를 각각 `unspecified`, `see_note`로 표시한다. `vm_expression`에는 원문 VM 표기, `vm`에는 각 대안의 최소값·최대값·배수 조건을 담는다. `max: null`은 상한이 없는 대안이고 `vm: null`은 원문 공란이다. `status`에는 폐기 표지, 해당 요소가 마지막으로 문서화된 판, 주석 참조와 DICOS·DICONDE 표식을 구분해 둔다. IOD의 필수 여부, 실제 VR 선택과 메시지 해석은 이 사전에서 판정하지 않는다.
+
+```sh
+dicom_work=$(mktemp -d)
+curl -fsSL https://dicom.nema.org/medical/dicom/2026d/source/docbook/part06/part06.xml -o "$dicom_work/part06.xml"
+python3 -IB review/m1-dicom/generate_dictionary.py "$dicom_work/part06.xml" > "$dicom_work/salus-ps36.json"
+SALUS_DICOM_PS36_XML="$dicom_work/part06.xml" python3 -IB -m unittest discover -s tests/m1 -p test_dicom_dictionary.py
+```
+
+2026-11-24에 `eaa18d6` 기준판 위에서 기대값을 먼저 적었다. 합성 원본의 다섯 시험이 빈 생성기에서 실패하고 구현 뒤 통과했다. 고정 원본으로 실행한 시험은 총 5,310행의 표별 건수를 확인하고, 기존 PACS 소스의 CT 데이터 요소 38개·파일 메타 요소 7개·참조 시퀀스 4개의 태그와 VR을 대조했다. 별도 Sol 검토에서는 다른 XML 파서로 5,310행의 출력 필드를 원문과 각각 대조했다. 출력 두 번의 SHA-256은 `29fdf21aaac8674746cb41be6fb8c7f19583bcce8e71ffb4cbb6d30fd29055d1`이다. 오프라인 기본 CI는 합성 XML을 쓰며 원본을 내려받지 않는다. [합성 및 원본 확인](../../tests/m1/test_dicom_dictionary.py) · [비교 대상 PACS 예제](../../examples/dicom/dicom/dataset.sal)
+
+NEMA의 DICOM 위원회 절차 §8.8은 변경 없는 발췌의 사용 및 공표에 출처·유지관리·책임 및 보증 조건을 둔다. 저장소에는 생성기와 합성 시험만 두며 원본 XML·생성 JSON은 로컬에서 이용한다. 배포하려면 실제 산출물에 적용되는 권한을 확인한다. 현재 생성기의 범위는 네 요소 표다. UID와 컨텍스트 목록, PS3.7 명령 필드, 사설 태그, 전송 파서, 실제 DICOM 적합성은 별도다. HL7 사전과 M1의 다른 산출물도 별도로 남아 있다. [NEMA DICOM 위원회 절차 §8.8](https://dicom.nema.org/dicom/geninfo/procedures.pdf)
