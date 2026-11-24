@@ -1,0 +1,12 @@
+{
+  "resourceType": "Observation",
+  "id": "observation-m1",
+  "status": "final",
+  "code": { "text": "Synthetic length" },
+  "valueQuantity": {
+    "value": "1.50",
+    "unit": "mm",
+    "system": "http://unitsofmeasure.org",
+    "code": "mm"
+  }
+}

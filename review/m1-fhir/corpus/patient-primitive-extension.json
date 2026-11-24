@@ -1,0 +1,19 @@
+{
+  "resourceType": "Patient",
+  "id": "patient-extension-m1",
+  "active": true,
+  "extension": [
+    {
+      "url": "https://salus.example/fhir/StructureDefinition/synthetic-marker",
+      "valueString": "synthetic"
+    }
+  ],
+  "_birthDate": {
+    "extension": [
+      {
+        "url": "http://hl7.org/fhir/StructureDefinition/data-absent-reason",
+        "valueCode": "unknown"
+      }
+    ]
+  }
+}

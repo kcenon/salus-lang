@@ -178,6 +178,8 @@ fn adt_to_patient(adt: &v251::AdtA01) -> Result<r4::Patient> {
 
 ## 5.3 FHIR
 
+저장된 합성 R4 자료에서 필수 구조, 값 없는 원시 확장과 decimal 철자의 기대값을 대조한다. 공개 JSON Schema와 StructureDefinition의 관찰 범위도 구분한다. [M1 FHIR 말뭉치](../review/m1-fhir/README.md)
+
 ### 리소스 타입
 
 - 리소스 타입은 공식 StructureDefinition에서 생성한다.

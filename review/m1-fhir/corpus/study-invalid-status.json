@@ -1,0 +1,14 @@
+{
+  "resourceType": "ImagingStudy",
+  "id": "study-m1",
+  "identifier": [
+    {
+      "system": "urn:dicom:uid",
+      "value": "urn:oid:2.25.321001"
+    }
+  ],
+  "status": "complete",
+  "subject": {
+    "reference": "Patient/p-71"
+  }
+}
