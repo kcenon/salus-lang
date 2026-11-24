@@ -57,6 +57,37 @@ _original = a01_journal.Journal.finish
 
 
 def finish(self, intent):
+    if boundary in ("finish_busy", "finish_commit_busy"):
+        path = self.db.execute("PRAGMA database_list").fetchone()[2]
+        blocker = sqlite3.connect(Path(path).as_uri() + "?mode=rw", uri=True,
+                                  isolation_level=None, timeout=0)
+        timeout = self.db.execute("PRAGMA busy_timeout").fetchone()[0]
+        phase = "begin"
+
+        def track(sql):
+            nonlocal phase
+            if sql == "COMMIT":
+                phase = "commit"
+
+        try:
+            if boundary == "finish_busy":
+                blocker.execute("BEGIN IMMEDIATE")
+            else:
+                blocker.execute("BEGIN")
+                blocker.execute("SELECT v FROM meta").fetchone()
+            self.db.execute("PRAGMA busy_timeout=0")
+            self.db.set_trace_callback(track)
+            try:
+                return _original(self, intent)
+            except a01_journal.JournalError as exc:
+                if isinstance(exc.__cause__, sqlite3.OperationalError):
+                    Path(marker).write_text(f"{phase}: {exc.__cause__}", encoding="utf-8")
+                raise
+        finally:
+            self.db.set_trace_callback(None)
+            blocker.close()
+            self.db.execute(f"PRAGMA busy_timeout={timeout}")
+
     def pause():
         partial = marker + ".partial"
         with open(partial, "wb") as handle:
@@ -655,6 +686,29 @@ class CrashRestart(unittest.TestCase):
 
 
     def test_audit_insert_failure_preserves_remote_version_and_recovers_once(self):
+        self.check_finish_recovery("audit_insert_failure", "interrupted audit", 7)
+
+    def test_finish_write_contention_returns_correlated_rejection_and_recovers_once(self):
+        self.check_finish_recovery("finish_busy", "begin: database is locked", 4)
+
+    def test_finish_commit_contention_fails_closed_and_recovers_once(self):
+        self.check_finish_recovery("finish_commit_busy", "commit: database is locked", 7)
+
+    def test_finish_busy_requires_specific_sqlite_evidence(self):
+        from a01_journal import _is_sqlite_busy
+
+        for exc in (sqlite3.OperationalError("database table is locked"),
+                    sqlite3.OperationalError("disk I/O error"),
+                    sqlite3.IntegrityError("database is locked")):
+            with self.subTest(exc=exc):
+                self.assertFalse(_is_sqlite_busy(exc))
+        without_code = sqlite3.OperationalError("database is locked")
+        self.assertEqual(_is_sqlite_busy(without_code), sys.version_info < (3, 11))
+        if sys.version_info >= (3, 11):
+            without_code.sqlite_errorcode = sqlite3.SQLITE_LOCKED
+            self.assertFalse(_is_sqlite_busy(without_code))
+
+    def check_finish_recovery(self, fault, expected_error, exit_code):
         from http.client import HTTPConnection
         from rehearse import parse_ack
 
@@ -675,10 +729,17 @@ class CrashRestart(unittest.TestCase):
                 http = self.fixture()
                 journal = self.state / (name + "-audit.sqlite3")
                 marker = self.root / (name + "-audit-error")
-                first = self.start(journal, http.base, worker, marker, "audit_insert_failure")
-                self.assertEqual(self.exchange(first.ready(), MESSAGE), b"")
-                self.assertEqual(first.finish(), 7, first.diag())
-                self.assertEqual(marker.read_text(encoding="utf-8"), "interrupted audit")
+                first = self.start(journal, http.base, worker, marker, fault)
+                reply = self.exchange(first.ready(), MESSAGE)
+                if fault == "finish_busy":
+                    self.assertTrue(reply.startswith(START) and reply.endswith(END), reply)
+                    parsed = parse_ack(reply, MESSAGE.decode("ascii"))
+                    self.assertEqual((parsed["MSA-1"], parsed["MSA-2"], parsed["MSH-11"]),
+                                     ("AR", "IN-A01-01", "T"))
+                else:
+                    self.assertEqual(reply, b"")
+                self.assertEqual(first.finish(), exit_code, first.diag())
+                self.assertEqual(marker.read_text(encoding="utf-8"), expected_error)
                 self.assertEqual(list(first.capture.iterdir()), [])
 
                 rid, = http.puts
@@ -694,6 +755,18 @@ class CrashRestart(unittest.TestCase):
                     self.assertEqual(db.execute("SELECT * FROM kv").fetchall(), [])
                     self.assertEqual(db.execute("SELECT * FROM audit").fetchall(), [])
                     (staged_event,), = db.execute("SELECT row FROM intent_audit")
+                if fault == "finish_busy":
+                    self.assertEqual(reply, START + planned_ack.replace(b"\rMSA|AA|", b"\rMSA|AR|") + END)
+                    # A busy startup has no sender to acknowledge; the intent remains pending.
+                    startup_marker = self.root / (name + "-busy-startup")
+                    startup = self.start(journal, http.base, worker, startup_marker, fault)
+                    startup.ready()
+                    self.assertEqual(startup.finish(), 4, startup.diag())
+                    self.assertEqual(startup_marker.read_text(encoding="utf-8"), expected_error)
+                    self.assertEqual(list(startup.capture.iterdir()), [])
+                    with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as db:
+                        self.assertEqual(db.execute("SELECT ack FROM intents").fetchall(), [(planned_ack,)])
+                        self.assertEqual(db.execute("SELECT row FROM audit").fetchall(), [])
 
                 recovered = self.start(journal, http.base, worker)
                 address = recovered.ready()

@@ -93,6 +93,14 @@ python3 -IB review/m2-equivalence/rehearse.py --engine all --fhir-base "$m2_base
 
 `python3 -IB tests/m2/test_network.py`는 Docker 없이 로컬 시험 서버로 저장 지연, TCP 연결 중단, HTTP 503, 저장 직후 응답 유실과 재전송을 재현한다. 기본 TCP 리허설은 임시 저널을 사용한다. 수신기 복구 시험은 아래 절차로 재현할 수 있으며 공통 입력과 별도 기대값을 적용한 정식 M2 구현 비교는 후속 검증 범위다. [TCP 수신기](../../review/m2-equivalence/tcp_transport.py) · [장애 회귀 시험](../../tests/m2/test_network.py)
 
+## M2 로컬 확정 시작 경합
+
+합성 TCP 리허설에서는 FHIR 내용을 확인한 뒤 `Journal.finish`의 `BEGIN IMMEDIATE`가 SQLite 쓰기 잠금 경합으로 실패하면 상관 `AR`을 반환한다. 연결에 시작 전후 모두 활성 트랜잭션이 없을 때만 이 경우로 분류한다. 준비한 의도와 원격 Patient를 보존하므로 같은 요청이 도착하거나 수신기가 다시 시작할 때 조회 후 확정을 다시 시도한다. 시작 중 경합에는 응답을 받을 요청이 없고 작업은 보류 상태로 남는다. 보류가 남은 채 결과를 수집하면 `not_quiescent`다. COMMIT 단계의 BUSY, 감사 INSERT 무결성 오류, 저널의 다른 실패와 롤백 불확실성에는 이 AR 분류를 적용하지 않는다. [SQLite 트랜잭션](https://www.sqlite.org/lang_transaction.html) · [M3 감사 실패 경계](m3-mvp-hazards.md#a01-로컬-감사-쓰기-실패와-복구)
+
+Python 3.11 이상은 이 문장의 `sqlite_errorcode`가 기본 코드 `SQLITE_BUSY`와 정확히 같아야 한다. 코드가 없거나 다른 코드면 이 AR로 처리하지 않는다. 코드 속성이 없는 Python 3.9·3.10에서는 같은 문장의 `OperationalError` 인자 하나가 정확히 `database is locked`일 때만 분류한다. 리허설의 SQLite 연결은 기본 잠금 대기 5초를 유지한다. 회귀 시험에서만 `busy_timeout=0`을 써서 읽기·쓰기 경합의 끝을 제어한다. 수집기의 전체 기한·요청별 ACK 기한이 이 대기보다 짧으면 발신자가 AR보다 먼저 시간 초과를 볼 수 있다. 250 ms 적합성 관측에는 넣지 않는다. [Python 3.11 sqlite3 오류 속성](https://docs.python.org/3.11/library/sqlite3.html#sqlite3.Error) · [Python 연결 대기](https://docs.python.org/3.9/library/sqlite3.html#sqlite3.connect) · [SQLite busy_timeout](https://www.sqlite.org/pragma.html#pragma_busy_timeout)
+
+2026-11-24 기준판 `c4088aa`에서 시험을 먼저 추가했다. 별도 SQLite 쓰기 연결이 고정 잠금을 잡은 네 실행에서 ACK 없이 끝나 기존 동작이 새 기대에 어긋났다. 수정 뒤 같은 자극은 상관 AR, 미확정 종료 후 재시작과 바이트가 같은 AA 재전송, 원격 PUT·영수증·감사 각 한 건을 확인한다. 별도 읽기 연결 때문에 COMMIT에서 난 경합은 ACK 없는 종료 코드 7로 남는다. macOS arm64의 Python 3.9.6/SQLite 3.54.0과 Python 3.13.18/SQLite 3.54.1에서 각각 M2 71건이 통과했다. [쓰기 잠금 회귀](../../tests/m2/test_restart.py#L691) · [커밋 경합 회귀](../../tests/m2/test_restart.py#L694)
+
 ## M1 시뮬레이터 대조
 
 | 도구 | 재현한 범위 | 별도 검증 |
