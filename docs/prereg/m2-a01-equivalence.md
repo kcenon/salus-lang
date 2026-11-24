@@ -63,6 +63,8 @@ python3 -IB review/m2-equivalence/compare.py "$m2_dir/captures/rust.json" "$m2_d
 python3 -IB -m unittest discover -s tests/m2 -p 'test_*.py'
 ```
 
+터미널에서 stderr를 볼 수 있는 실행은 인자를 확인한 뒤 합성 시연의 훈련·디버깅 전용 표지를 한 줄 표시한다. stdout은 JSON 보고서 전용이다. stderr를 파이프나 파일로 받는 실행에는 표지를 쓰지 않는다. [시연 표지의 시험과 범위](m3-mvp-hazards.md#a01-시연-시작-표지)
+
 보고서의 `expected`에는 네 실행과 고정 기대값의 대조 결과가, `against_rust`에는 Rust와 각 Salus 실행 사이의 대조 결과가 들어간다. 일곱 대조가 모두 일치하면 종료 코드는 0이다. 어느 한 대조에서 차이가 나면 1이고, 한 실행이라도 관측이 불완전하면 2다. 네 실행이 같은 잘못된 ACK를 반환하면 `against_rust`의 세 항목이 일치해도 `expected`에서 차이가 검출된다. `--output`은 단일 실행에서는 새 관측 파일, 전체 비교에서는 `rust.json`, `ast.json`, `mir.json`, `native.json`을 담을 새 디렉터리 경로다. [실행기별 검증 시험](../../tests/m2/test_salus.py)
 
 Salus는 세그먼트와 필드를 해석하고, 송신처·원본 ID로 재전송 여부를 판정하고, ACK 원문과 FHIR Patient·감사 JSON을 직접 만든다. Python 어댑터는 원문 한 건마다 같은 Salus 프로그램을 호출한다. 조회와 쓰기는 키·값으로 주고받고, 어댑터는 처리기가 마지막 ACK를 출력하고 정상 종료한 뒤 쓰기와 감사 전달을 함께 반영한다. 처리 중 실패하면 해당 ACK를 보내지 않는다. 기본 파이프 모드는 해당 프로세스의 최종 파일을 관측한다. [Salus 처리기](../../review/m2-equivalence/admission.sal) · [전송·저장 어댑터](../../review/m2-equivalence/salus_transport.py)
