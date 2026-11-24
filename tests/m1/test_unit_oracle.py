@@ -88,7 +88,7 @@ class PrototypeComparison(unittest.TestCase):
         self.addCleanup(session.cleanup)
         self.work = Path(session.name)
 
-    def rehearse(self, case=None, binary=None, script=None, *, both=False):
+    def rehearse(self, case=None, binary=None, script=None, *, both=False, pressure_pairs=False):
         args = []
         if binary is not None:
             args.extend(["--salus", binary])
@@ -96,6 +96,8 @@ class PrototypeComparison(unittest.TestCase):
             args.extend(["--case", case])
         if both:
             args.extend(["--engines", "both"])
+        if pressure_pairs:
+            args.append("--pressure-pairs")
         return invoke(script or TOOLS / "rehearse.py", *args, cwd=self.work,
                       timeout=300 if both and case is None else 90)
 
@@ -128,6 +130,20 @@ class PrototypeComparison(unittest.TestCase):
         self.assertEqual((report["total"], report["passed"]), (398, 398))
         self.assertEqual(report["engine_passed"], {"mir": 398, "native": 398})
         self.assertEqual(report["counts"], {"convert": 88, "dimension": 302, "precision": 3, "absolute-required": 5})
+
+    def test_pressure_atom_pairs_separately_against_mir_and_native(self):
+        code, report = self.rehearse(both=True, pressure_pairs=True)
+        self.assertEqual((code, report["status"], report["failures"]), (0, "pass", []))
+        self.assertEqual((report["total"], report["passed"]), (39, 39))
+        self.assertEqual(report["engine_passed"], {"mir": 39, "native": 39})
+        self.assertEqual(report["counts"], {"convert": 1, "dimension": 38, "precision": 0, "absolute-required": 0})
+
+    def test_pressure_pair_rejects_an_unrelated_unit_diagnostic(self):
+        fake = self.stub((1, "", "FILE:3:17: [E_UNIT] unknown unit symbol\n"), (0, "", ""))
+        code, report = self.rehearse("atom:mm[Hg]:mm", fake, pressure_pairs=True)
+        self.assertEqual((code, report["total"], report["passed"]), (1, 1, 0))
+        failure, = report["failures"]
+        self.assertEqual(failure["reason"], "expected the diagnostic reason for incompatible dimensions")
 
     def test_fractional_rate_requires_runtime_rounding_not_one_round_of_exact_result(self):
         binary = self.stub((0, "", ""), (0, "0.027777777777777776 mg/s\n", ""))

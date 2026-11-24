@@ -5,6 +5,7 @@
 //   질량          : ug, mg, g, kg
 //   시간          : ms, s, min, h            (min = 60 s, h = 3600 s)
 //   길이/부피     : mm, cm, m, mL, L         (mL = 1e-6 m^3, L = 1e-3 m^3)
+//   압력          : mm[Hg]                   (UCUM 2.2: 133322 g/(m·s²))
 //   온도          : K, [degR]                비율 단위 ([degR] = 5/9 K)
 //                   Cel, [degF]              오프셋 눈금의 점 단위
 //
@@ -20,7 +21,7 @@
 // 대괄호 안에서 연산자 주변의 공백을 허용한다. 두 기호를 곱할 때는
 // 아래 문법처럼 점을 명시한다. 공백만 두면 구문 오류가 난다.
 //   unit   := [ '/' ] symbol { ( '.' | '/' ) symbol }
-//   symbol := atom | '[' name ']'            ([degF] 같은 UCUM 기호의
+//   symbol := atom | '[' name ']' | 'mm[Hg]' ([degF] 같은 UCUM 기호의
 //                                             대괄호 안에는 공백을 쓸 수 없다)
 // 연산자는 엄격히 왼쪽에서 오른쪽으로 적용되므로 "mg/kg/h" == mg * kg^-1 * h^-1이다.
 //
@@ -31,14 +32,13 @@
 // 점 원자는 항상 지수 1로 단독으로만 나타난다.
 //
 // unit_text는 분자 원자를 '.'으로 이어 쓰고(없으면 "1"), 이어서 음의 거듭제곱마다
-// "/sym"을 하나씩 쓰며, 순서는 %, 질량, 길이/부피, 온도, 시간이다:
+// "/sym"을 하나씩 쓰며, 순서는 %, 질량, 길이/부피, 압력, 온도, 시간이다:
 // "mg/kg/h", "ug/mL", "mL/h", "1/h", "[degR]/h". 결과는 parse_unit을 거쳐
 // 원래대로 왕복 변환된다.
 //
-// 모든 원자 스케일은 (g, s, m, K)에 대해 2^a 3^b 5^c이므로 변환
-// 스케일은 정확한 유리수 num/den이다. 오프셋은 위의 두 UCUM 원점에서 유도한
-// 정확한 유리수이며, 작은 정수 잔여값(30과 서로소)에
-// 2, 3, 5의 거듭제곱을 곱한 형태로 유지되므로 단위 스케일로 나누는 것은
+// 모든 원자 스케일은 (g, s, m, K)에 대해 아래 소인수들의 거듭제곱 곱이다.
+// 변환 스케일과 두 UCUM 온도 원점에서 유도한 오프셋은 정확한 유리수다.
+// 오프셋 유리수의 공통 인자도 먼저 소거하므로 단위 스케일로 나누는 것은
 // 순수한 지수 연산이고 기약 분수를 정확히 알 수 있다. scale과
 // offset은 각각 기약 분자와 분모가 모두 53비트에 들어가면 올바르게 반올림된
 // 한 번의 나눗셈으로 반환되고, 그렇지 않으면 E_UNIT을
@@ -76,15 +76,13 @@ struct Dimension {
     bool operator==(const Dimension&) const = default;
 };
 
-// (g, s, m, K)에 대한 스케일을 2^p2 * 3^p3 * 5^p5로 나타낸다.
-struct PrimeScale {
-    long long p2 = 0;
-    long long p3 = 0;
-    long long p5 = 0;
-};
+// 각 소인수의 (g, s, m, K) 기준 단위 환산 척도에 대한 지수다.
+constexpr std::array<std::uint64_t, 6> kScalePrimes{2, 3, 5, 7, 89, 107};
+using PrimeScale = std::array<long long, kScalePrimes.size()>;
 
-PrimeScale operator-(const PrimeScale& a, const PrimeScale& b) {
-    return {a.p2 - b.p2, a.p3 - b.p3, a.p5 - b.p5};
+PrimeScale operator-(PrimeScale a, const PrimeScale& b) {
+    for (std::size_t i = 0; i < a.size(); ++i) a[i] -= b[i];
+    return a;
 }
 
 // 컴파일 시점 오프셋 상수에만 쓰는 작은 정확한 유리수다.
@@ -99,23 +97,22 @@ constexpr Rational operator-(Rational a, Rational b) {
     return {a.num * b.den - b.num * a.den, a.den * b.den};
 }
 
-// residual * 2^p2 * 3^p3 * 5^p5를 binary64 반올림 한 번으로 반환한다.
+// residual에 소인수들의 거듭제곱을 곱한 비율을 binary64 반올림 한 번으로 반환한다.
 // 기존 2^53 제한을 적용하기 전에 모든 공약수를 소거한다.
 std::optional<double> exact_ratio(PrimeScale scale, Rational residual = {1, 1}) {
     if (residual.num == 0) return 0.0;
     const auto gcd = std::gcd(residual.num, residual.den);
     std::uint64_t num = static_cast<std::uint64_t>(std::abs(residual.num) / gcd);
     std::uint64_t den = static_cast<std::uint64_t>(residual.den / gcd);
-    std::array<std::pair<std::uint64_t, long long>, 3> powers{{
-        {2, scale.p2}, {3, scale.p3}, {5, scale.p5}
-    }};
-    for (auto& [base, exp] : powers) {
-        while (num % base == 0) { num /= base; ++exp; }
-        while (den % base == 0) { den /= base; --exp; }
+    for (std::size_t i = 0; i < scale.size(); ++i) {
+        const auto base = kScalePrimes[i];
+        while (num % base == 0) { num /= base; ++scale[i]; }
+        while (den % base == 0) { den /= base; --scale[i]; }
     }
-    for (const auto& [base, exp] : powers) {
-        auto& value = exp >= 0 ? num : den;
-        for (auto i = std::abs(exp); i > 0; --i) {
+    for (std::size_t i = 0; i < scale.size(); ++i) {
+        const auto base = kScalePrimes[i];
+        auto& value = scale[i] >= 0 ? num : den;
+        for (auto remaining = std::abs(scale[i]); remaining > 0; --remaining) {
             if (value > kExactLimit / base) return std::nullopt;
             value *= base;
         }
@@ -133,10 +130,10 @@ struct Atom {
     std::string_view constructor{};
 };
 
-// unit_text 출력 순서대로 나열한다: %, 질량, 길이/부피, 온도, 시간.
+// unit_text 출력 순서대로 나열한다: %, 질량, 길이/부피, 압력, 온도, 시간.
 // Dimension은 {mass, time, length, temperature}이다.
 // 100 = 2^2 5^2, 1000 = 2^3 5^3, 60 = 2^2 3 5, 3600 = 2^4 3^2 5^2, 5/9 = 3^-2 5.
-constexpr std::array<Atom, 18> kAtoms{{
+constexpr std::array<Atom, 19> kAtoms{{
     {"%", {0, 0, 0, 0}, {-2, 0, -2}},
     {"ug", {1, 0, 0, 0}, {-6, 0, -6}},
     {"mg", {1, 0, 0, 0}, {-3, 0, -3}},
@@ -147,6 +144,8 @@ constexpr std::array<Atom, 18> kAtoms{{
     {"m", {0, 0, 1, 0}, {0, 0, 0}},
     {"mL", {0, 0, 3, 0}, {-6, 0, -6}},
     {"L", {0, 0, 3, 0}, {-3, 0, -3}},
+    // UCUM 2.2 §44: 1 m[Hg] = 133.3220 kPa. 1 mm[Hg]는 2·7·89·107 g/(m·s²).
+    {"mm[Hg]", {1, -2, -1, 0}, {1, 0, 0, 1, 1, 1}},
     {"K", {0, 0, 0, 1}, {0, 0, 0}},
     {"[degR]", {0, 0, 0, 1}, {0, -2, 1}},
     {"Cel", {0, 0, 0, 1}, {0, 0, 0}, {27315, 100}, "K", "Cel::from_absolute"},
@@ -158,7 +157,7 @@ constexpr std::array<Atom, 18> kAtoms{{
 }};
 
 constexpr const char* kSupportedList =
-    "1, %, ug, mg, g, kg, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR]";
+    "1, %, ug, mg, g, kg, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg]";
 
 const Atom* find_atom(std::string_view symbol) {
     for (const Atom& atom : kAtoms) {
@@ -319,6 +318,10 @@ private:
         const std::size_t start = index_;
         if (!at_end() && peek() == '[') return read_bracketed(start);
         while (!at_end() && is_symbol_char(peek())) ++index_;
+        // mm[Hg]에서 안쪽 대괄호는 같은 원자의 일부다. 떨어진 '['는
+        // 별도 기호이며 인접 단위를 자동으로 곱하지 않는다.
+        if (!at_end() && peek() == '[' && text_.substr(start, index_ - start) == "mm")
+            read_bracketed(index_);
         return text_.substr(start, index_ - start);
     }
 
@@ -413,7 +416,7 @@ private:
 
 struct Analysis {
     Dimension dim;
-    PrimeScale scale;
+    PrimeScale scale{};
 };
 
 std::string dimension_text(const Dimension& d) {
@@ -439,9 +442,8 @@ Analysis analyse(const Unit& unit) {
         r.dim.time += atom.dim.time * exponent;
         r.dim.length += atom.dim.length * exponent;
         r.dim.temperature += atom.dim.temperature * exponent;
-        r.scale.p2 += atom.scale.p2 * exponent;
-        r.scale.p3 += atom.scale.p3 * exponent;
-        r.scale.p5 += atom.scale.p5 * exponent;
+        for (std::size_t i = 0; i < r.scale.size(); ++i)
+            r.scale[i] += atom.scale[i] * exponent;
     }
     return r;
 }

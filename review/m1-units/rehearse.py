@@ -130,6 +130,20 @@ def load_cases(path):
     return cases
 
 
+def pressure_pairs(baseline):
+    """고정 말뭉치의 원자와 별도로 추가된 압력 원자를 쌍으로 대조한다."""
+    original = [case["from"] for case in baseline
+                if case["id"].startswith("atom:") and case["from"] == case["to"]]
+    pressure = "mm[Hg]"
+    pairs = [(pressure, pressure)]
+    for atom in original:
+        pairs.extend(((pressure, atom), (atom, pressure)))
+    return [{"id": "atom:%s:%s" % (src, dst), "value": "1", "from": src, "to": dst,
+             "outcome": "convert" if src == dst else "dimension", "exact": Fraction(1) if src == dst else None,
+             "diagnostic_reason": None if src == dst else "the units measure different quantities"}
+            for src, dst in pairs]
+
+
 def check_oracle(cases):
     """수학적 계수, Salus 캐스트 정책, binary64 반올림을 검사한다."""
     sys.path.insert(0, HERE)
@@ -287,6 +301,9 @@ def judge_negative(case, phase, rc, out, err, path):
         return fail("expected exactly one stderr line")
     if not pattern.fullmatch(line):
         return fail("expected an E_UNIT diagnostic at line 3")
+    if (reason := case.get("diagnostic_reason")) and reason not in line:
+        expected["reason_text"] = reason
+        return fail("expected the diagnostic reason for incompatible dimensions")
     return None
 
 
@@ -339,6 +356,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--salus", help="path to the salus executable")
     parser.add_argument("--case", help="run only the case with this ID")
+    parser.add_argument("--pressure-pairs", action="store_true",
+                        help="run only the supplemental mm[Hg] ordered atom pairs")
     parser.add_argument("--engines", choices=("ast", "both"), default="ast",
                         help="use the AST interpreter (default) or compare MIR and native execution")
     args = parser.parse_args(argv)
@@ -349,6 +368,8 @@ def main(argv=None):
     salus = os.path.abspath(args.salus if args.salus is not None else DEFAULT_SALUS)
     try:
         cases = load_cases(CORPUS)
+        if args.pressure_pairs:
+            cases = pressure_pairs(cases)
         if args.case is not None:
             cases = [c for c in cases if c["id"] == args.case]
             if not cases:

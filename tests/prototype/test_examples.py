@@ -424,7 +424,7 @@ REJECTS = (
            "spec/p0-hazards.md:16,33 (cc는 거부하며 mL을 제시한다; 시제품은 알 수 없는 단위로 처리)",
            "tests/ui/p0-forbidden-unit.sal",
            (1, "", "tests/ui/p0-forbidden-unit.sal:5:18: [E_UNIT] unknown unit symbol 'cc' at character 1 of unit 'cc'; "
-                   "supported symbols are 1, %, ug, mg, g, kg, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR]\n")),
+                   "supported symbols are 1, %, ug, mg, g, kg, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg]\n")),
     Reject("p0-integer-unit", "HZ-P0-12 미구현: 정수 단위 i32[ms]를 구문 단계에서 거부한다(설계는 큰 단위로의 정수 as를 거부). "
                               "구현되면 실패해 검토 신호가 된다",
            "spec/p0-hazards.md (HZ-P0-12)", "tests/ui/p0-integer-unit.sal",

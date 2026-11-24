@@ -452,6 +452,11 @@ constexpr UnitRow kUnits[] = {
     {"unit-blanks", "  mg  ", "mg", "앞뒤 공백·탭을 건너뛴다"},
     {"unit-percent", "%", "%", "%는 무차원 기호다"},
     {"unit-bracketed", "[degR]/h", "[degR]/h", "대괄호 기호는 대괄호를 유지한다"},
+    {"unit-mercury-column", "mm[Hg]", "mm[Hg]", "수은주 압력의 접두어·대괄호 전체가 원자 하나다"},
+    {"unit-mercury-column-cancel", "mm[Hg]/mm[Hg]", "1", "같은 압력 원자는 정확히 상쇄된다"},
+    {"unit-mercury-column-split", "mm [Hg]",
+     "3:7: [E_UNIT] missing operator at character 4 of unit 'mm [Hg]'; separate unit symbols with '.' to multiply or "
+     "'/' to divide, e.g. mg/kg/h", "공백으로 분리된 표기는 단일 압력 원자가 아니다"},
     {"unit-celsius-point", "Cel", "Cel", "온도 점 Cel은 단독으로 쓸 수 있다"},
     {"unit-point-compound", "Cel/h",
      "3:7: [E_UNIT] temperature point 'Cel' cannot be part of the compound unit 'Cel/h' (not even with a leading '/', "
@@ -469,7 +474,7 @@ constexpr UnitRow kUnits[] = {
      "지수 표기는 아직 받지 않으며 단위 안의 위치를 1부터 센 문자 번호로 알린다"},
     {"unit-parentheses", "mg/(kg.h)",
      "3:7: [E_UNIT] parentheses are not supported at character 4 of unit 'mg/(kg.h)'; units are read left to right, "
-     "e.g. mg/kg/h; expected a unit symbol (1, %, ug, mg, g, kg, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR])",
+     "e.g. mg/kg/h; expected a unit symbol (1, %, ug, mg, g, kg, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg])",
      "괄호는 받지 않는다(기호 자리에서 만난 경우)"},
     {"unit-hint-ml", "ml", "3:7: [E_UNIT] unknown unit symbol 'ml' at character 1 of unit 'ml'; did you mean 'mL'?",
      "흔한 대소문자 혼동은 바른 기호를 제안한다"},
@@ -477,7 +482,7 @@ constexpr UnitRow kUnits[] = {
      "비ASCII 철자도 제안을 받고, 메시지 안의 비ASCII 바이트는 '?'로 바꾼다"},
     {"unit-unknown", "x",
      "3:7: [E_UNIT] unknown unit symbol 'x' at character 1 of unit 'x'; supported symbols are 1, %, ug, mg, g, kg, ms, "
-     "s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR]",
+     "s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg]",
      "제안이 없으면 지원 기호 목록을 보인다"},
     {"unit-numeric-factor", "12",
      "3:7: [E_UNIT] numeric factor '12' at character 1 of unit '12' is not allowed in a unit; only '1' may appear, "
@@ -528,6 +533,15 @@ constexpr ConversionRow kConversions[] = {
     {"conv-rate", "mL/h", "L/h", false, 500, "scale 0.001 offset 0 value 0.5", "복합 단위도 차원이 같으면 환산한다"},
     {"conv-same-scale", "ug/mL", "mg/L", false, 3, "scale 1 offset 0 value 3", "배율이 정확히 1인 환산"},
     {"conv-percent", "%", "1", false, 50, "scale 0.01 offset 0 value 0.5", "%는 1/100이다"},
+    {"conv-pressure-to-base", "mm[Hg]", "g/m/s/s", false, 1,
+     "scale 133322 offset 0 value 133322", "UCUM 수은주 압력은 g/(m·s²) 척도에서 정확히 133322다"},
+    {"conv-pressure-square", "mm[Hg].mm[Hg]", "g.g/m/m/s/s/s/s", false, 1,
+     "scale 17774755684 offset 0 value 17774755684", "배율의 새 소수 인자도 복합 단위에서 지수를 합산한다"},
+    {"conv-pressure-limit", "mm[Hg].mm[Hg].mm[Hg].mm[Hg]", "g.g.g.g/m/m/m/m/s/s/s/s/s/s/s/s", false, 1,
+     "9:4: [E_UNIT] conversion from f64[mm[Hg].mm[Hg].mm[Hg].mm[Hg]] to f64[g.g.g.g/m/m/m/m/s/s/s/s/s/s/s/s] "
+     "has a scale factor too extreme to compute as a single correctly rounded ratio; simplify the units (cancel "
+     "repeated factors or use closer prefixes)",
+     "압력 배율의 네제곱은 기존 53비트 정밀도 한계에서 거부한다"},
     {"conv-cel-k", "Cel", "K", false, 37, "scale 1 offset 273.15 value 310.15", "Cel→K는 c=1이라 덧셈만 한다"},
     {"conv-degf-cel", "[degF]", "Cel", false, 100,
      "scale 0.5555555555555556 offset -17.77777777777778 value 37.77777777777778",
@@ -603,6 +617,12 @@ void test_units() {
     table.check("combine-point", "온도 점은 곱하거나 나눌 수 없고 위치는 연산 위치다",
                 "8:2: [E_UNIT] cannot multiply or divide a temperature point; use K or [degR] for differences and rates",
                 combine("Cel", "s", false));
+    table.check("conv-pressure-from-si", "압력의 역방향 기약 분수와 한 번 곱한 결과", "true true",
+                attempt([] {
+                    const auto c = salus::unit_conversion(salus::parse_unit("kg/m/s/s", {}), salus::parse_unit("mm[Hg]", {}), {});
+                    return yes(c.scale == 500.0 / 66661.0 && c.offset == 0.0) + " " +
+                           yes(salus::convert_unit_value(66661.0, c.scale, c.offset) == 500.0);
+                }), kConversionBasis);
     const auto kind = [](const char* text) {
         const salus::Unit unit = salus::parse_unit(text, {});
         return yes(salus::is_affine_unit(unit)) + " " + salus::unit_text(salus::difference_unit(unit));

@@ -473,6 +473,19 @@ fn f(n: i32) -> i32 pre(even(n)) pre(n != 4) pre(10 / (n - 4) > 0) { io::println
 '''
 
 SCALAR_RUNS = (
+    Run("ucum-mercury-pressure", "원시 압력 부착과 양방향 환산, 정확히 상쇄되는 압력 비율",
+        "docs/03-safety.md#35-단위-타입ucum",
+        r'''module pressure;
+fn main() {
+    let raw: f64 = 1.0;
+    let pressure: f64[mm[Hg]] = raw as f64[mm[Hg]];
+    io::println(pressure);
+    io::println(pressure as f64[g/m/s/s]);
+    io::println(pressure as f64[kg/m/s/s]);
+    io::println(66661.0[kg/m/s/s] as f64[mm[Hg]]);
+    io::println(pressure / pressure);
+}
+''', 0, lines("1 mm[Hg]", "133322 g/m/s/s", "133.322 kg/m/s/s", "500 mm[Hg]", "1")),
     Run("drop-nested-complete", "완성된 구조체는 자기 소멸자 뒤에 필드를 선언 역순으로 해제한다. 배열 필드는 뒤 원소부터, "
         "안쪽 구조체는 자기 소멸자 뒤 필드 역순이다(초기화 순서와 무관)", DROP_DOC, NESTED + '''fn main() {
     let o = Outer { tail: [make("t0"), make("t1")], inner: Inner { y: make("y"), x: make("x") }, first: make("first") };

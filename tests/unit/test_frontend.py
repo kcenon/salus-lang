@@ -39,7 +39,7 @@ EXPECTED_STDOUT = (
     "i32: 30 passed\n"
     "scalar_text: 24 passed\n"
     "text_functions: 20 passed\n"
-    "units: 53 passed\n"
+    "units: 60 passed\n"
     "schedule_path: 27 passed\n"
     "fingerprint: 13 passed\n"
     "project_manifest: 16 passed\n"
