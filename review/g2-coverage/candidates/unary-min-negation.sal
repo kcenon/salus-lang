@@ -1,0 +1,21 @@
+module probe.unary_min_negation;
+
+struct Guard {
+    label: str;
+    ~Guard() { trace::audit(self.label); }
+}
+
+fn negate(value: i32) -> i32 {
+    let inner = Guard { label: "drop-inner" };
+    trace::audit("before-negation");
+    let result = -value;
+    trace::audit("after-negation");
+    result
+}
+
+fn main() -> i32 {
+    let outer = Guard { label: "drop-outer" };
+    let result = negate(-2147483648);
+    trace::audit("after-call");
+    result
+}
