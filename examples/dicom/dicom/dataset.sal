@@ -1,0 +1,455 @@
+module dicom.dataset;
+
+import dicom.wire;
+
+struct Element {
+    group: i32;
+    number: i32;
+    vr: i32;
+    start: i32;
+    end: i32;
+    error: i32;
+}
+
+export struct Image {
+    export instance: str;
+    export explicit: bool;
+    export error: i32;
+}
+
+export fn maximum_dataset() -> i32 {
+    // 파일을 읽을 때 공통 바이트 상한 1 MiB 안에 메타 헤더를 둘 자리를 남긴다.
+    1044480
+}
+
+export fn ct_sop_class() -> str {
+    "1.2.840.10008.5.1.4.1.1.2"
+}
+
+export fn transfer_syntax(explicit: bool) -> str {
+    if explicit {
+        "1.2.840.10008.1.2.1"
+    } else {
+        "1.2.840.10008.1.2"
+    }
+}
+
+export fn read_uid(input: &mut Bytes, start: i32, count: i32) -> str {
+    if count < 2 || count > 64 || wire::remainder(count, 2) != 0 {
+        return "";
+    }
+
+    var length = count;
+    if bytes::get(input, start + count - 1) == 0 {
+        length -= 1;
+    }
+    var component_size: i32 = 0;
+    var leading_zero = false;
+    var separator_seen = false;
+    for offset in 0..length {
+        let digit = bytes::get(input, start + offset);
+        if digit == 46 {
+            if component_size == 0 {
+                return "";
+            }
+            component_size = 0;
+            separator_seen = true;
+        } else {
+            if digit < 48 || digit > 57 || (component_size > 0 && leading_zero) {
+                return "";
+            }
+            if component_size == 0 {
+                leading_zero = digit == 48;
+            }
+            component_size += 1;
+        }
+    }
+    if component_size == 0 || !separator_seen {
+        return "";
+    }
+
+    let value = bytes::new(length);
+    wire::append_slice(value, input, start, length);
+    let uid = bytes::to_text(value);
+    bytes::drop(value);
+    uid
+}
+
+// Explicit VR LE의 두 글자를 big-endian 정수로 읽어 값 길이 필드의 종류를 정한다.
+fn short_vr(vr: i32) -> bool {
+    match vr {
+        16709 | 16723 | 16724 | 17235 | 17473 | 17491 | 17492 |
+        17996 | 17988 | 18771 | 19535 | 19540 | 20558 | 21320 |
+        21324 | 21331 | 21332 | 21581 | 21833 | 21836 | 21843 => true,
+        _ => false,
+    }
+}
+
+fn implicit_sequence(group: i32, number: i32) -> bool {
+    // 시험 CT에서 구분하는 PS3.6의 참조 시퀀스 태그다.
+    group == 8 && (number == 4368 || number == 4373 || number == 4416 || number == 8466)
+}
+
+fn undefined_length(input: &mut Bytes, start: i32) -> bool {
+    bytes::get(input, start) == 255 && bytes::get(input, start + 1) == 255 &&
+    bytes::get(input, start + 2) == 255 && bytes::get(input, start + 3) == 255
+}
+
+fn malformed() -> Element {
+    Element { group: 0, number: 0, vr: 0, start: 0, end: 0, error: 1 }
+}
+
+fn element(input: &mut Bytes, offset: i32, end: i32, explicit: bool) -> Element {
+    if end - offset < 8 {
+        return malformed();
+    }
+    let group = wire::integer(input, offset, 2, true, 65535);
+    let number = wire::integer(input, offset + 2, 2, true, 65535);
+    var vr: i32 = 0;
+    var width: i32 = 4;
+    var length_at = offset + 4;
+    if explicit {
+        vr = wire::integer(input, offset + 4, 2, false, 65535);
+        let a = vr / 256;
+        let b = wire::remainder(vr, 256);
+        if a < 65 || a > 90 || b < 65 || b > 90 {
+            return malformed();
+        }
+        if short_vr(vr) {
+            width = 2;
+            length_at = offset + 6;
+        } else {
+            length_at = offset + 8;
+        }
+    }
+    let start = length_at + width;
+    if start > end {
+        return malformed();
+    }
+    if width == 4 && undefined_length(input, length_at) {
+        let allowed = if explicit {
+            vr == 21329 || vr == 21838
+        } else {
+            implicit_sequence(group, number)
+        };
+        let error: i32 = if allowed {
+            2
+        } else {
+            3
+        };
+        return Element { group, number, vr, start, end: start, error };
+    }
+    let length = wire::integer(input, length_at, width, true, end - start);
+    if length < 0 || wire::remainder(length, 2) != 0 {
+        return malformed();
+    }
+    Element { group, number, vr, start, end: start + length, error: 0 }
+}
+
+// 0은 통과, 1은 형식, 2는 지원하지 않는 미정 길이, 3은 허용되지 않는 미정 길이,
+// 4는 협상·명령과 데이터셋의 UID 불일치다.
+export fn validate(input: &mut Bytes, explicit: bool, instance: str) -> i32 {
+    let size = bytes::len(input);
+    if size > maximum_dataset() {
+        return 1;
+    }
+    var offset: i32 = 0;
+    var previous_group: i32 = 6;
+    var previous_number: i32 = 65535;
+    var class_seen = false;
+    var instance_seen = false;
+    while offset < size {
+        let entry = element(input, offset, size, explicit);
+        if entry.error != 0 {
+            return entry.error;
+        }
+        if entry.group < previous_group ||
+        (entry.group == previous_group && entry.number <= previous_number) ||
+        entry.group == 65534 || entry.group == 65535 {
+            return 1;
+        }
+        if entry.group == 8 && (entry.number == 22 || entry.number == 24) {
+            if explicit && entry.vr != 21833 {
+                return 1;
+            }
+            let uid = read_uid(input, entry.start, entry.end - entry.start);
+            if entry.number == 22 {
+                if uid != ct_sop_class() {
+                    return 4;
+                }
+                class_seen = true;
+            } else {
+                if uid != instance {
+                    return 4;
+                }
+                instance_seen = true;
+            }
+        }
+        previous_group = entry.group;
+        previous_number = entry.number;
+        offset = entry.end;
+    }
+    if class_seen && instance_seen {
+        0
+    } else {
+        4
+    }
+}
+
+fn header(output: &mut Bytes, explicit: bool, group: i32, number: i32, vr: str, length: i32) {
+    wire::append_integer(output, group, 2, true);
+    wire::append_integer(output, number, 2, true);
+    if !explicit {
+        wire::append_integer(output, length, 4, true);
+        return;
+    }
+
+    let encoding = bytes::from_text(vr, 2);
+    let code = wire::integer(encoding, 0, 2, false, 65535);
+    wire::append_slice(output, encoding, 0, 2);
+    bytes::drop(encoding);
+    if short_vr(code) {
+        wire::append_integer(output, length, 2, true);
+    } else {
+        wire::append_zeros(output, 2);
+        wire::append_integer(output, length, 4, true);
+    }
+}
+
+fn text_element(output: &mut Bytes, explicit: bool, group: i32, number: i32, vr: str, value: str) {
+    let data = bytes::from_text(value, 128);
+    let length = bytes::len(data);
+    let padding = wire::remainder(length, 2);
+    header(output, explicit, group, number, vr, length + padding);
+    wire::append_slice(output, data, 0, length);
+    if padding == 1 {
+        let pad: i32 = if vr == "UI" {
+            0
+        } else {
+            32
+        };
+        bytes::push(output, pad);
+    }
+    bytes::drop(data);
+}
+
+fn unsigned_short(output: &mut Bytes, explicit: bool, group: i32, number: i32, value: i32) {
+    header(output, explicit, group, number, "US", 2);
+    wire::append_integer(output, value, 2, true);
+}
+
+export fn fixture_uid() -> str {
+    "2.25.251823734814795433188356063467571808540"
+}
+
+// 2x2 비압축 정수 픽셀과 고정 DICOM LPS 기하 입력을 가진 합성 CT다.
+export fn synthetic_ct(output: &mut Bytes, explicit: bool, instance: str) {
+    text_element(output, explicit, 8, 8, "CS", "ORIGINAL\\PRIMARY\\AXIAL");
+    text_element(output, explicit, 8, 22, "UI", ct_sop_class());
+    text_element(output, explicit, 8, 24, "UI", instance);
+    text_element(output, explicit, 8, 32, "DA", "20260101");
+    text_element(output, explicit, 8, 48, "TM", "120000");
+    text_element(output, explicit, 8, 80, "SH", "");
+    text_element(output, explicit, 8, 96, "CS", "CT");
+    text_element(output, explicit, 8, 112, "LO", "SALUS");
+    text_element(output, explicit, 8, 144, "PN", "");
+    text_element(output, explicit, 16, 16, "PN", "SYNTHETIC^CT");
+    text_element(output, explicit, 16, 32, "LO", "SALUS_SYNTHETIC");
+    text_element(output, explicit, 16, 48, "DA", "");
+    text_element(output, explicit, 16, 64, "CS", "");
+    text_element(output, explicit, 24, 80, "DS", "1");
+    text_element(output, explicit, 24, 96, "DS", "120");
+    text_element(output, explicit, 32, 13, "UI", "2.25.251823734814795433188356063467571808541");
+    text_element(output, explicit, 32, 14, "UI", "2.25.251823734814795433188356063467571808542");
+    text_element(output, explicit, 32, 16, "SH", "1");
+    text_element(output, explicit, 32, 17, "IS", "1");
+    text_element(output, explicit, 32, 19, "IS", "1");
+    text_element(output, explicit, 32, 50, "DS", "10\\20\\30");
+    text_element(output, explicit, 32, 55, "DS", "1\\0\\0\\0\\1\\0");
+    text_element(output, explicit, 32, 82, "UI", "2.25.251823734814795433188356063467571808543");
+    text_element(output, explicit, 32, 4160, "LO", "");
+    unsigned_short(output, explicit, 40, 2, 1);
+    text_element(output, explicit, 40, 4, "CS", "MONOCHROME2");
+    unsigned_short(output, explicit, 40, 16, 2);
+    unsigned_short(output, explicit, 40, 17, 2);
+    text_element(output, explicit, 40, 48, "DS", "0.5\\0.5");
+    unsigned_short(output, explicit, 40, 256, 16);
+    unsigned_short(output, explicit, 40, 257, 16);
+    unsigned_short(output, explicit, 40, 258, 15);
+    unsigned_short(output, explicit, 40, 259, 0);
+    text_element(output, explicit, 40, 769, "CS", "NO");
+    text_element(output, explicit, 40, 4178, "DS", "-1024");
+    text_element(output, explicit, 40, 4179, "DS", "1");
+    text_element(output, explicit, 40, 4180, "LO", "HU");
+
+    header(output, explicit, 32736, 16, "OW", 8);
+    wire::append_integer(output, 0, 2, true);
+    wire::append_integer(output, 127, 2, true);
+    wire::append_integer(output, 128, 2, true);
+    wire::append_integer(output, 65535, 2, true);
+}
+
+export fn publish(path: str, dataset: &mut Bytes, explicit: bool, instance: str) -> i32 {
+    let size = bytes::len(dataset);
+    let meta = bytes::new(512);
+    header(meta, true, 2, 1, "OB", 2);
+    bytes::push(meta, 0);
+    bytes::push(meta, 1);
+    text_element(meta, true, 2, 2, "UI", ct_sop_class());
+    text_element(meta, true, 2, 3, "UI", instance);
+    text_element(meta, true, 2, 16, "UI", transfer_syntax(explicit));
+    text_element(meta, true, 2, 18, "UI", "2.25.251823734814795433188356063467571808539");
+    text_element(meta, true, 2, 19, "SH", "SALUS_DICOM_1");
+    let meta_size = bytes::len(meta);
+
+    let output = bytes::new(144 + meta_size + size);
+    wire::append_zeros(output, 128);
+    let marker = bytes::from_text("DICM", 4);
+    wire::append_slice(output, marker, 0, 4);
+    bytes::drop(marker);
+    header(output, true, 2, 0, "UL", 4);
+    wire::append_integer(output, meta_size, 4, true);
+    wire::append_slice(output, meta, 0, meta_size);
+    bytes::drop(meta);
+    wire::append_slice(output, dataset, 0, size);
+    let result = file::publish_new(path, output);
+    bytes::drop(output);
+    result
+}
+
+export fn load(path: str, output: &mut Bytes) -> Image {
+    let malformed = Image { instance: "", explicit: false, error: 1 };
+    let input = bytes::new(maximum_dataset() + 4096);
+    let size = file::read(path, input);
+    if size < 0 {
+        return Image { instance: "", explicit: false, error: 2 };
+    }
+    if size < 144 || !wire::matches_text(input, 128, 4, "DICM") {
+        return malformed;
+    }
+    let group_length = element(input, 132, size, true);
+    if group_length.error != 0 || group_length.group != 2 || group_length.number != 0 ||
+    group_length.vr != 21836 || group_length.end != 144 {
+        return malformed;
+    }
+    let group_size = wire::integer(input, group_length.start, 4, true, size - 144);
+    if group_size < 0 || group_size > 4096 - 144 {
+        return malformed;
+    }
+    let dataset_begin = 144 + group_size;
+    let dataset_size = size - dataset_begin;
+    if dataset_size > maximum_dataset() {
+        return malformed;
+    }
+
+    var offset: i32 = 144;
+    var previous: i32 = 0;
+    var version = false;
+    var class_uid = "";
+    var instance = "";
+    var syntax = "";
+    var implementation = "";
+    while offset < dataset_begin {
+        let entry = element(input, offset, dataset_begin, true);
+        if entry.error != 0 || entry.group != 2 || entry.number <= previous {
+            return malformed;
+        }
+        let length = entry.end - entry.start;
+        if entry.number == 1 {
+            if entry.vr != 20290 || length != 2 {
+                return malformed;
+            }
+            let low = bytes::get(input, entry.start + 1);
+            version = wire::remainder(low, 2) == 1;
+        }
+        if entry.number == 2 || entry.number == 3 || entry.number == 16 || entry.number == 18 {
+            if entry.vr != 21833 {
+                return malformed;
+            }
+            let uid = read_uid(input, entry.start, length);
+            if entry.number == 2 {
+                class_uid = uid;
+            }
+            if entry.number == 3 {
+                instance = uid;
+            }
+            if entry.number == 16 {
+                syntax = uid;
+            }
+            if entry.number == 18 {
+                implementation = uid;
+            }
+        }
+        previous = entry.number;
+        offset = entry.end;
+    }
+    let explicit = syntax == transfer_syntax(true);
+    if !version || class_uid != ct_sop_class() || instance == "" || implementation == "" ||
+    (!explicit && syntax != transfer_syntax(false)) {
+        return malformed;
+    }
+    wire::append_slice(output, input, dataset_begin, dataset_size);
+    bytes::drop(input);
+    if validate(output, explicit, instance) != 0 {
+        return malformed;
+    }
+    Image { instance, explicit, error: 0 }
+}
+
+// 두 전송 구문은 모두 LE이므로 단순 요소의 값 바이트를 그대로 옮길 수 있다.
+// 정의 길이 시퀀스와 Unknown VR은 이 변환에서 지원하지 않는다.
+export fn to_implicit(input: &mut Bytes, output: &mut Bytes) -> bool {
+    let size = bytes::len(input);
+    var offset: i32 = 0;
+    while offset < size {
+        let entry = element(input, offset, size, true);
+        if entry.error != 0 || entry.vr == 21329 || entry.vr == 21838 {
+            return false;
+        }
+        let length = entry.end - entry.start;
+        header(output, false, entry.group, entry.number, "", length);
+        wire::append_slice(output, input, entry.start, length);
+        offset = entry.end;
+    }
+    true
+}
+
+#[test]
+fn validates_uid_in_both_transfer_syntaxes() {
+    let data = bytes::new(2048);
+    for syntax in 0..2 {
+        let explicit = syntax == 1;
+        bytes::clear(data);
+        synthetic_ct(data, explicit, fixture_uid());
+        let valid = validate(data, explicit, fixture_uid());
+        let mismatch = validate(data, explicit, "1.2.3");
+        assert(valid == 0 && mismatch == 4);
+    }
+    bytes::drop(data);
+}
+
+#[test]
+fn distinguishes_disallowed_and_unsupported_undefined_lengths() {
+    let data = bytes::new(12);
+    wire::append_integer(data, 8, 2, true);
+    wire::append_integer(data, 4368, 2, true);
+    bytes::push(data, 83);
+    bytes::push(data, 81);
+    wire::append_zeros(data, 2);
+    for _ in 0..4 {
+        bytes::push(data, 255);
+    }
+    let sequence = validate(data, true, fixture_uid());
+    bytes::clear(data);
+    wire::append_integer(data, 32736, 2, true);
+    wire::append_integer(data, 16, 2, true);
+    bytes::push(data, 79);
+    bytes::push(data, 66);
+    wire::append_zeros(data, 2);
+    for _ in 0..4 {
+        bytes::push(data, 255);
+    }
+    let native_pixels = validate(data, true, fixture_uid());
+    bytes::drop(data);
+    assert(sequence == 2 && native_pixels == 3);
+}

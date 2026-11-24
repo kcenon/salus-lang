@@ -1,0 +1,46 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <stdexcept>
+#include <string_view>
+
+namespace salus::live_io {
+
+enum class Op : std::int32_t {
+    BytesNew, BytesFromText, BytesLen, BytesGet, BytesPush, BytesClear,
+    Listen, Port, Accept, Connect, Read, Write,
+    BytesToText, FileRead, FilePublishNew,
+};
+
+constexpr bool may_block(Op op) {
+    return op == Op::Accept || op == Op::Connect || op == Op::Read || op == Op::Write ||
+           op == Op::FileRead || op == Op::FilePublishNew;
+}
+
+enum class Kind { Bytes, Listener, Stream };
+
+struct Resource {
+    explicit Resource(Kind type) : kind(type) {}
+    virtual ~Resource() = default;
+    const Kind kind;
+};
+
+struct Error : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+struct Result {
+    std::int32_t integer = 0;
+    std::unique_ptr<Resource> resource;
+    std::optional<std::string> text{};
+};
+
+using Scalars = std::array<std::int32_t, 4>;
+using Resources = std::array<Resource*, 4>;
+Result call(Op op, const Scalars& scalars, const Resources& resources, std::string_view bytes);
+
+} // namespace salus::live_io

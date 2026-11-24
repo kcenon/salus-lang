@@ -6,6 +6,7 @@ import sys
 rundir, draft, out = sys.argv[1:4]
 
 
+# 원시 실행 블록에서 모드·상태 수·위반을 읽는다. 출력에 남은 상한 도달 여부도 표를 만들 때 함께 보존한다.
 def parse(path):
     runs, cur = [], None
     lines = open(path, encoding='utf-8').read().split('\n')

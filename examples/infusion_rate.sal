@@ -1,10 +1,11 @@
+// doc: roadmap(Class C 제품 적용, Class C 안전 등급의 설계 예시다, Codex)
 // 주입 속도 계산(IEC 62304 Class C 예시)
 // 단위 타입, 범위 타입, 계약, 추적성 어트리뷰트를 함께 쓰는 모습을 보여 준다.
 // 외부 입력은 범위 타입(Result)으로 거르고, 계약은 내부 불변식에만 쓴다(docs/07 7.2).
 // 설계 시연용이다. Class C 기기 제어는 v1의 제품 적용 대상이 아니다(docs/01 1.6).
 //
-// 실행
-//   salus test infusion_rate.sal --engines=both   (인터프리터·네이티브 결과 비교 + MC/DC 커버리지)
+// 저장소 루트에서 python3 -IB tools/doccheck/check.py --syntax 로 이 설계 예제의 문법을 확인한다.
+// 제품 단계의 시험은 아래 경계값과 오류를 엔진별로 비교하고 MC/DC 커버리지를 별도로 측정한다.
 #![safety_class(C)]
 module pump.dosing;
 
@@ -63,12 +64,7 @@ export fn infusion_rate_ug(dose: f64[ug/kg/min], weight: Weight, conc: Concentra
     infusion_rate(dose, weight, conc)
 }
 
-// 컴파일러가 거부하는 코드:
-//   infusion_rate(dose_ug, w, c)          ❌ 타입 불일치: Dose가 필요하다(ug 처방은 as로 환산한 뒤 Dose::new로 검증)
-//   Dose::new(5.0[mg/h])                  ❌ 차원 불일치: mg/h ≠ mg/kg/h
-//   Weight::new(raw).unwrap()             ❌ Class C: unwrap 금지. Result를 처리할 것
-//   history.push(rate)                    ❌ Class C: 초기화 이후 동적 할당 금지(#[init] 구간 밖의 Vec 확장)
-//   export fn raw(..) -> f64[mL/h]        ❌ Class C: 공개 함수가 내보내는 실수는 Finite이거나 범위 타입이어야 한다
+// 이 모듈을 잘못 사용하는 다섯 사례와 각 줄의 예상 진단은 docs/07-regulatory.md 7.2에 있다.
 
 #[test]
 #[verifies("SRS-PUMP-010")]
@@ -103,6 +99,9 @@ fn microgram_prescription_is_scaled_exactly() -> Result<void> {
 
 #[test]
 fn weight_out_of_range_is_rejected() {
+    // 예제에서 선언한 닫힌 구간은 양 끝값을 허용한다. 실제 기기의 한계는 제품별 입력 조건이다.
+    assert(Weight::new(0.1[kg]).is_ok());
+    assert(Weight::new(700.0[kg]).is_ok());
     assert(Weight::new(0.05[kg]).is_err());     // 범위 타입: 물리적으로 있을 수 없는 값은 생성할 수 없다
     assert(Weight::new(800.0[kg]).is_err());
     assert(Weight::new(0.26[kg]).is_ok());      // 초미숙아의 체중도 계산할 수 있어야 한다

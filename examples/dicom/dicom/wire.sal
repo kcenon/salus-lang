@@ -1,0 +1,239 @@
+module dicom.wire;
+
+export fn maximum_pdu() -> i32 {
+    16384
+}
+
+fn timeout_ms() -> i32 {
+    3000
+}
+
+export fn remainder(value: i32, divisor: i32) -> i32 {
+    value - (value / divisor) * divisor
+}
+
+// 길이와 숫자 필드는 인덱스 연산과 곱셈에 앞서 입력 폭과 상한을 확인한다.
+export fn integer(input: &mut Bytes, start: i32, width: i32, little_endian: bool, maximum: i32) -> i32 {
+    let size = bytes::len(input);
+    if start < 0 || width < 1 || width > 4 || start > size - width || maximum < 0 {
+        return -1;
+    }
+
+    let high = maximum / 256;
+    let low = remainder(maximum, 256);
+    var value: i32 = 0;
+    for offset in 0..width {
+        let index = if little_endian {
+            start + width - 1 - offset
+        } else {
+            start + offset
+        };
+        let digit = bytes::get(input, index);
+        if value > high || (value == high && digit > low) {
+            return -1;
+        }
+        value = value * 256 + digit;
+    }
+    value
+}
+
+export fn append_integer(output: &mut Bytes, value: i32, width: i32, little_endian: bool) {
+    // 사용하는 최댓값은 i32 양의 범위에 있으므로 첫 바이트의 자릿값도 i32에 든다.
+    let places: [i32; 4] = [1, 256, 65536, 16777216];
+    for offset in 0..width {
+        let index = if little_endian {
+            offset
+        } else {
+            width - 1 - offset
+        };
+        bytes::push(output, remainder(value / places[index], 256));
+    }
+}
+
+export fn append_slice(output: &mut Bytes, input: &mut Bytes, start: i32, count: i32) {
+    for offset in 0..count {
+        bytes::push(output, bytes::get(input, start + offset));
+    }
+}
+
+export fn equals_slice(input: &mut Bytes, start: i32, count: i32, expected: &mut Bytes) -> bool {
+    let size = bytes::len(input);
+    let other_size = bytes::len(expected);
+    if start < 0 || count < 0 || start > size - count || count != other_size {
+        return false;
+    }
+    for offset in 0..count {
+        if bytes::get(input, start + offset) != bytes::get(expected, offset) {
+            return false;
+        }
+    }
+    true
+}
+
+export fn matches_text(input: &mut Bytes, start: i32, count: i32, expected: str) -> bool {
+    let reference = bytes::from_text(expected, 64);
+    let matches = equals_slice(input, start, count, reference);
+    bytes::drop(reference);
+    matches
+}
+
+export fn append_zeros(output: &mut Bytes, count: i32) {
+    for _ in 0..count {
+        bytes::push(output, 0);
+    }
+}
+
+fn read_exact(stream: &mut TcpStream, output: &mut Bytes, count: i32) -> i32 {
+    var received: i32 = 0;
+    while received < count {
+        let length = tcp::read(stream, output, count - received, timeout_ms());
+        if length == 0 {
+            if received == 0 {
+                return -1;
+            }
+            return -2;
+        }
+        if length == -2 {
+            return -5;
+        }
+        if length < 0 {
+            return -4;
+        }
+        received += length;
+    }
+    0
+}
+
+// 결과 1..255는 PDU 종류, -1은 헤더 시작에서 EOF, -2는 미완성 프레임이다.
+// -3은 PDU 형식/길이, -4는 전송 오류, -5는 읽기 기한 초과다.
+export fn receive_pdu(stream: &mut TcpStream, body: &mut Bytes) -> i32 {
+    bytes::clear(body);
+    let header = read_exact(stream, body, 6);
+    if header < 0 {
+        return header;
+    }
+    let kind = bytes::get(body, 0);
+    let length = integer(body, 2, 4, false, maximum_pdu());
+    if kind == 0 || length < 0 {
+        return -3;
+    }
+    bytes::clear(body);
+    let result = read_exact(stream, body, length);
+    if result == -1 {
+        return -2;
+    }
+    if result < 0 {
+        return result;
+    }
+    kind
+}
+
+export fn send_pdu(stream: &mut TcpStream, kind: i32, body: &mut Bytes) -> bool {
+    let length = bytes::len(body);
+    let frame = bytes::new(length + 6);
+    bytes::push(frame, kind);
+    bytes::push(frame, 0);
+    append_integer(frame, length, 4, false);
+    append_slice(frame, body, 0, length);
+    let sent = tcp::write(stream, frame, timeout_ms());
+    bytes::drop(frame);
+    sent == length + 6
+}
+
+export fn input_line() -> str {
+    let line = io::read_line();
+    text::field(text::field(line, "\r\n", 0), "\n", 0)
+}
+
+export fn read_port() -> i32 {
+    let line = input_line();
+    let length = text::byte_len(line);
+    if length < 1 || length > 5 {
+        return 0;
+    }
+    let digits = bytes::from_text(line, 5);
+    var port: i32 = 0;
+    for index in 0..length {
+        let digit = bytes::get(digits, index);
+        if digit < 48 || digit > 57 {
+            bytes::drop(digits);
+            return 0;
+        }
+        port = port * 10 + digit - 48;
+    }
+    bytes::drop(digits);
+    if port > 65535 {
+        return 0;
+    }
+    port
+}
+
+export fn read_called_title() -> str {
+    let title = input_line();
+    let size = text::byte_len(title);
+    if size == 0 {
+        return "SALUS";
+    }
+    if size > 16 {
+        return "";
+    }
+    let data = bytes::from_text(title, 16);
+    var nonspace = false;
+    for index in 0..size {
+        let digit = bytes::get(data, index);
+        if digit < 32 || digit > 126 || digit == 92 {
+            bytes::drop(data);
+            return "";
+        }
+        if digit != 32 {
+            nonspace = true;
+        }
+    }
+    bytes::drop(data);
+    if nonspace {
+        title
+    } else {
+        ""
+    }
+}
+
+#[test]
+fn checks_signed_integer_boundary_in_both_byte_orders() {
+    for order in 0..2 {
+        let little = order == 1;
+        let data = bytes::new(4);
+        append_integer(data, 2147483647, 4, little);
+        let accepted = integer(data, 0, 4, little, 2147483647);
+        let lower_limit = integer(data, 0, 4, little, 16384);
+        let truncated = integer(data, 1, 4, little, 2147483647);
+        assert(accepted == 2147483647 && lower_limit == -1 && truncated == -1);
+        bytes::clear(data);
+        if little {
+            append_integer(data, 0, 3, false);
+            bytes::push(data, 128);
+        } else {
+            bytes::push(data, 128);
+            append_integer(data, 0, 3, false);
+        }
+        let above_i32 = integer(data, 0, 4, little, 2147483647);
+        bytes::clear(data);
+        for _ in 0..4 {
+            bytes::push(data, 255);
+        }
+        let all_ones = integer(data, 0, 4, little, 2147483647);
+        bytes::drop(data);
+        assert(above_i32 == -1 && all_ones == -1);
+    }
+}
+
+#[test]
+fn preserves_non_text_bytes() {
+    let data = bytes::new(4);
+    append_integer(data, 8356095, 4, false);
+    let zero = bytes::get(data, 0);
+    let ascii_max = bytes::get(data, 1);
+    let high = bytes::get(data, 2);
+    let max = bytes::get(data, 3);
+    bytes::drop(data);
+    assert(zero == 0 && ascii_max == 127 && high == 128 && max == 255);
+}

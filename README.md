@@ -1,14 +1,20 @@
-# Salus 언어 설계안 (v0.1 초안)
+# Salus 언어 설계와 시제품
 
 > **Salus**(라틴어): *건강*이자 *안전*.
 > 설계 표어: **Primum non nocere**(먼저, 해를 끼치지 말라)
 
 Salus는 의료 시스템(Network, PACS, 3D View Rendering, HL7)을 1차 대상으로 삼는 **안전 우선 시스템 프로그래밍 언어**다.
 
-- **뼈대**: Modern C++의 실행 모델(제로 비용 추상화, RAII, 값 의미론, 템플릿·컨셉)을 쓴다.
-- **안전장치**: Rust의 소유권·대여·`Result` 체계로 safe 코드에서 정의되지 않은 동작(UB)을 없앤다 [CL-05] [CL-25]. `unsafe`와 FFI 구간은 따로 격리하고 근거를 남긴다.
-- **개발할 때**: **인터프리터**로 돌리며 실시간으로 디버깅하고 추적한다.
-- **배포할 때**: **네이티브 기계어로 컴파일**한다. 이 바이너리에는 언어가 제공하는 디버깅·추적 수단이 처음부터 없다 [CL-01]. 외부 도구로 관찰하는 것까지 막을 수는 없고, 그 비용을 높일 뿐이다.
+언어 설계 초안은 v0.1.6이고, VS Code 설치용 확장은 **0.33.0**이다. 로컬 프로젝트는 `.salproj`에 진입 소스와 검증 범위를 적어 실행한다. 이 문서의 제품 요구사항과 보장 대장에는 후속 구현도 포함된다. [현재 구현과 인계](docs/08-roadmap.md#다음-세션에서-이어갈-위치)
+
+[시제품으로 첫 프로그램 실행하기](docs/usage.md) · [VS Code에서 Salus 실행·디버깅·빌드하기](editors/vscode/README.md) · [REPL에서 함수 시험하기](docs/usage.md#대화형-인터프리터에서-함수-시험하기) · [문서 예제와 주장 검사하기](tools/doccheck/README.md)
+
+- **실행 모델**은 C++의 값 의미론과 수명에 따른 자원 해제(RAII)를 따른다. 시제품은 정상 반환과 패닉에서 자원 해제 순서를 검증한다. 제로 비용 추상화와 템플릿·컨셉은 제품 설계 목표다.
+- **작성 문법**은 C++ 개발자가 AI와 함께 쓰고 검수할 수 있는 짧은 표기를 택한다. 함수 경계에 타입을 쓰고 지역에서는 추론을 활용한다. 배열은 `for value in tile`, 인덱스는 `for i in 0..jobs`로 순회한다. 커밋 `15be51c`에서 측정한 영상 타일 예제는 수동 카운터 네 개를 없애 기본 서식 기준 1,803바이트에서 1,661바이트가 됐다. 잡 등급과 결과를 기다리는 `.await`는 호출부에서 읽을 수 있다. [작성 기준](docs/02-syntax.md#c-개발자에게-익숙한-문법인가) · [범위 사용법](docs/usage.md#정수-범위로-작업-나누기)
+- **AI에 코드를 맡길 때**는 파일 첫 줄에 쓸 `module study;`처럼 모듈 선언 예시를 제공한다. Opus 리허설에서는 이 한 줄을 안내한 여덟 초안 모두 첫 검사와 실행 시험을 통과했다. 지연 집계와 잡 제출을 두 번씩 작성했을 때 `for` 소스는 `while`보다 네 쌍 합계 25.0% 짧았고 모델 출력 토큰은 29.3% 적었다. [요청 예시](docs/usage.md#ai에-salus-함수-작성을-맡기기) · [첫 응답과 과제별 측정값](docs/prereg/ai-authoring.md)
+- **안전 모델**은 소유권·대여·`Result`와 격리된 `unsafe`·FFI를 기반으로 safe 코드에서 UB를 제거하는 것을 목표로 한다 [CL-05] [CL-25]. 시제품에서는 소유 값의 이동·해제, 단위, 좌표계와 보호 문자열의 오용을 실행 사례로 검증한다.
+- **개발 중에는** 인터프리터로 소스를 실행하고, MIR 디버거에서 중단점·변수·태스크 순서를 확인한다.
+- **배포 설계**는 네이티브 릴리스 바이너리에서 언어 디버그·추적 훅을 제거하는 것을 목표로 한다 [CL-01]. 현재 `salus build -o`는 MIR을 LLVM으로 내려 호스트 실행 파일을 만들며, 개발용 추적과 새니타이저 시험도 지원한다.
 
 설계는 마츠모토 유키히로의 『まつもとゆきひろ 言語のしくみ』(日経BP, 2016)를 참고했다. 요청에 나온 『마츠모토 유키히로의 프로그래밍 언어 만들기』를 이 책의 한국어판으로 보았지만, 한국어판의 서지는 확인하지 못했다. 원서 1장 「さあ、どんな言語を作ろう」와 2장 「新言語『Streem』の設計と実装」의 구성을 바탕으로, Salus는 다음 순서로 진행한다.
 
@@ -18,6 +24,8 @@ Salus는 의료 시스템(Network, PACS, 3D View Rendering, HL7)을 1차 대상�
 4. 라이브러리로 넓힌다.
 
 ## 1. 요구사항과 설계 대응
+
+아래 표는 제품이 도달할 목표다. 현재 실행할 수 있는 명령과 검증 수준은 [툴체인](#5-툴체인)과 [주장 대장](spec/claims.md)에서 확인할 수 있다.
 
 | 요구사항 | Salus의 답 | 문서 |
 |---|---|---|
@@ -33,6 +41,8 @@ Salus는 의료 시스템(Network, PACS, 3D View Rendering, HL7)을 1차 대상�
 
 ## 2. 맛보기
 
+아래 영상 게이트웨이와 `--trace`·`build --release` 명령은 제품용 처리계의 설계 예시다. 현재 시제품으로 실행할 수 있는 예제와 출력은 [5절](#언어-실험-시제품-실행)에 있다.
+
 ```salus
 // doc: requires borrowck-2
 module radiology.gateway;
@@ -47,17 +57,18 @@ import med.workflow.{WorkflowDb, MatchKeys};
 // CT/MR 영상을 받아 두고, 오더와 대조해 보관한 뒤, 검사 단위로 모아 FHIR 서버에 ImagingStudy로 등록한다.
 // 대조, 격리, 보관, 등록은 작업 저널이 단계마다 커밋하며 진행한다. 전체 예제는 examples/radiology_gateway.sal에 있다.
 export async fn main() -> Result<void> {
-    let quarantine = Quarantine::open(env::var("QUARANTINE_DIR")?)?;   // 본 보관소와 분리한 저장소. 보관할 때까지(격리되면 조정이 끝날 때까지) 원본을 둔다
-    let journal    = WorkflowDb::open(env::var("WORKFLOW_DB")?)?;      // 작업 저널. 재시작하면 끝나지 않은 작업부터 이어 간다
+    let quarantine = Quarantine::open(env::get("QUARANTINE_DIR")?)?;   // 본 보관소와 분리한 저장소. 보관할 때까지(격리되면 조정이 끝날 때까지) 원본을 둔다
+    let journal    = WorkflowDb::open(env::get("WORKFLOW_DB")?)?;      // 작업 저널. 재시작하면 끝나지 않은 작업부터 이어 간다
 
     Scp::bind("0.0.0.0:11112", ae: "SALUS_GW", tls: Tls::from_env()?)?
         .accept([sop::CT_IMAGE_STORAGE, sop::MR_IMAGE_STORAGE])
-        .on_store(async |req| {                          // 요청마다 태스크 하나. 지역 값을 대여하므로 서버와 같은 스레드에서 병행으로 돈다 [CL-15]
+        .on_store(async |req| {                          // 요청마다 태스크 하나. 지역 값을 대여하므로 서버와 같은 스레드에서 병행으로 돈다 [CL-15] // expect-error: E_BORROW
             let (inst, _issues) = req.dataset().parse_lenient()?;   // 파싱할 수 없는 데이터만 거부한다
             let stored = quarantine.put(&inst).await?;   // 원본부터 쓴다. fsync까지 하고, 같은 인스턴스를 다시 받아도 한 번만 남는다
             let keys = MatchKeys::of(&inst);             // 대조 키(검사 번호, 환자 식별자). 실패하지 않고, 형식이 틀린 값은 격리 사유가 된다
             // 작업과 수신 감사를 한 트랜잭션으로 커밋한다. 이 뒤에 멈춰도 재시작하면 이어진다 [CL-29]
             journal.receive(&stored, keys, audit: Event::InstanceReceived { instance: stored.key(), source: req.calling_ae() }).await?;
+            Ok(())
             // Ok이면 Success(0000)로 응답한다. 대조와 등록은 별도 태스크가 작업 저널에서 이어 간다.
             // Err이면 오류 종류에 맞는 DIMSE 실패 상태로 그 요청에만 응답한다.
         })
@@ -69,8 +80,10 @@ export async fn main() -> Result<void> {
 ```text
 $ salus run   gateway.sal --trace=net,phi      # 인터프리터: 실시간 추적, 중단점 사용 가능
 $ salus test  --engines=both                   # 인터프리터와 네이티브의 결과가 같은지 비교
-$ salus build --release                        # 네이티브: 서명된 바이너리, 디버깅·추적 수단을 싣지 않음 [CL-01]
+$ salus build --release
 ```
+
+릴리스 설계에서는 네이티브 바이너리에 서명하고 언어의 디버깅·추적 수단을 제거한다. 제품이 켠 봉인 진단과 입력 캡처에는 대장의 예외 조건을 적용한다 [CL-01].
 
 ## 3. 언어 차원의 의료 안전장치 다섯 가지
 
@@ -88,6 +101,7 @@ $ salus build --release                        # 네이티브: 서명된 바이�
 | [02-syntax](docs/02-syntax.md) | 문법 투어, C++/Rust 대응표 |
 | [03-safety](docs/03-safety.md) | 소유권, UB 제거, 계약, 단위·범위·PHI 타입, 실패 모델 |
 | [04-dual-execution](docs/04-dual-execution.md) | 공통 MIR, 인터프리터·디버거·트레이서, 네이티브 컴파일·하드닝, 의미 일치 |
+| [CPU 잡과 워커 풀 도입 검토](docs/prereg/thread-pool-jobs.md) | 개별 잡의 우선순위·대기 승급·결과 순서, `thread_system`의 큐 동작, 잡 크기별 실측과 재현 방법 |
 | [05-network-hl7](docs/05-network-hl7.md) | `std.net`, HL7 v2, FHIR, 감사 로그 |
 | [06-pacs-3d](docs/06-pacs-3d.md) | DICOM/PACS, 볼륨 구성, MPR·볼륨 렌더링 |
 | [07-regulatory](docs/07-regulatory.md) | 안전 등급 프로파일, 추적성, SOUP/SBOM, 증거 패키지 |
@@ -95,11 +109,218 @@ $ salus build --release                        # 네이티브: 서명된 바이�
 | [09-conservative-review](docs/09-conservative-review.md) | 보수적 재검토: 발견 사항, 심각도, 결정, 반영 내역, 다시 세운 계획의 재검증(9.12) |
 | [spec/grammar.ebnf](spec/grammar.ebnf) | 핵심 문법(EBNF) 초안 |
 | [spec/claims.md](spec/claims.md) | 주장 대장: 보장 문장, 조건과 한계, 검증 수단, 상태 |
+| [spec/diagnostics.md](spec/diagnostics.md) | 예제에서 기대하는 진단 ID와 각 진단을 구현하는 단계 |
 | [spec/gateway-transitions.md](spec/gateway-transitions.md) | 영상 게이트웨이 전이표: 상태 × 사건, 검사 반영 기록, 고정한 반례와 기대 결과 |
 | [review/gateway-model/](review/gateway-model/README.md) | 전이표의 사전 점검 모델, 실행 스크립트, 원시 출력(시험이 아니다) |
-| [examples/](examples/) | 영상 게이트웨이, 4-패널 뷰어(장기 로드맵), 주입 속도 계산(Class C, 설계 시연) |
+| [examples/](examples/) | 실행 가능한 의료 진단·정수 계산·분기·함수 계약·배열·가드 해제 예제와 영상 게이트웨이·4패널 뷰어·주입 속도 계산의 설계 예제 |
+
+개발 작업 하나를 완료할 때마다 루트 `README.md`의 해당 절에 변경 내용과 확인 방법을 함께 반영한다. 세부 사용법이나 검증 기록이 별도 문서에 있으면 그 위치를 연결한다.
+
+문서나 예제를 고친 뒤 저장소 루트에서 `python3 -B tools/doccheck/check.py --syntax`를 실행한다. CI도 같은 명령으로 주장 태그·예제 표지를 확인하고, `spec/grammar.ebnf`에서 생성한 파서로 Markdown의 Salus 블록과 `examples/**/*.sal`을 모두 읽는다. 2026-11-20 기준 블록 43개와 파일 26개의 통과 결과는 `design syntax: 69/69 passed`다. `total += ;`처럼 피연산자가 빠지거나 수명 이름에 예약어를 쓰면 오류에 원본 경로·행·열이 표시된다. [검사 결과 읽기와 CI 오류 해결](tools/doccheck/README.md)
 
 ## 5. 툴체인
+
+### VS Code에서 프로젝트 실행하기
+
+Salus 프로젝트에는 `.salproj`를 쓴다. `entry "main.sal";` 한 줄로 시작하고, 요구사항 ID 목록을 지정하면 팀과 CI가 같은 자료로 검증할 수 있다. 아래 예제는 `true`를 출력하며, 검증에서는 요구사항·위험 통제 2건의 연결과 AST·MIR·네이티브 테스트 2건을 확인한다. VS Code에서 예제 프로젝트를 열면 **프로젝트 실행**과 **프로젝트 검증**을 선택할 수 있다. [프로젝트 파일](examples/traceability.salproj) · [지시어와 사용법](docs/usage.md#salproj로-프로그램과-검증-자료-공유하기)
+
+```sh
+compiler/prototype/build/salus run examples/traceability.salproj
+compiler/prototype/build/salus verify examples/traceability.salproj
+```
+
+### 여러 파일로 나눈 프로그램 실행하기
+
+시작 소스의 `import dose.rate;`는 같은 디렉터리의 `dose/rate.sal`을 읽고, 호출은 `rate::ml_per_hour(...)`처럼 마지막 이름 성분을 붙여 쓴다. 다른 모듈에서는 `export fn`만 부를 수 있다. 공개 구조체·열거형은 `order::Order { ... }`, `order::Verdict::Accepted(r)`처럼 같은 한정자로 만들고 패턴으로 나누며, 이름이 같아도 정의 모듈이 다르면 다른 타입이다. 다른 모듈의 비공개 필드와 비공개 타입은 `E_MODULE_PRIVATE`로 막는다. 가져온 모듈 `dose.pump`는 자기 파일에서 태스크 스코프·CPU 잡·채널·가상 기한·원자 변수를 쓴다. 아래 예제는 세 실행 방식과 다섯 스케줄 순서에서 같은 열세 줄을 출력하며, 마지막 네 줄은 `segments 125, 1000 mL/h`, `pressure 40, 90 at tick 4`, `high pressure 1`, `true`다. 검증에서는 모듈에 나뉜 구현과 테스트의 요구사항 ID 5개와 테스트 6건을 확인한다. 누락된 모듈, 비공개 함수 호출, 가져온 모듈 안의 오류는 태스크 연산의 실패와 교착 상태를 포함해 원래 파일의 행·열로 보고한다. VS Code 린트는 저장하지 않은 버퍼를 디스크의 모듈과 함께 검사하고, 모듈의 진단은 그 모듈 파일에 표시한다. `--trace-mir`는 MIR 실행과 네이티브 빌드에서 적중마다 `hit ` 뒤에 `point`·`file`·`path`·`line`·`column`을 담은 JSON 객체가 오는 한 줄을 써서, 행·열이 같은 두 파일의 적중도 파일 번호(시작 소스는 0)와 경로로 구별한다. 파일 하나인 프로그램의 `hit 지점 행:열` 형식은 그대로다. 디버거 없는 실행 기록(`run --record`)과 재생(`replay`)은 연결한 모든 파일의 논리 이름과 해시를 v2 기록에 담아 AST·MIR에서 서로 바꿔 재생하고, 가져온 모듈이 바뀌면 실행 전에 거부한다. MIR 소스 디버거(`debug`, VS Code의 F5)는 로더가 읽은 파일 묶음을 판 1로 디버깅해, 파일마다 중단점·적중 횟수·조건을 따로 걸고 스택·패닉·데이터 중단점의 위치를 원래 파일로 보여 준다. 탐색한 스케줄도 `debug --schedule-path 경로 --expect-replay 식별값`으로 고정한다. VS Code에서는 **태스크 스케줄 탐색** 결과에서 고른 경로를 바로 MIR 디버거로 열거나, 소스·입력 지문과 함께 저장해 두었다가 창을 다시 연 뒤에도 **저장한 스케줄 재현**으로 다시 열 수 있다. 저장한 v2 기록은 같은 디버거로 읽기 전용 재생(`replay --debug`, VS Code의 **실행 기록 재생**)하며, 기록한 스케줄·가상 시계를 따르고 끝에서 결과를 대조한다. 디버그 세션 자체도 기록한다(`debug --record`, VS Code F5 구성의 `recordFile`). 적용한 리로드 없이 끝까지 실행한 세션은 디버거 없는 기록과 같은 v2 기록으로 재생하고, 끝나기 전에 멈춘 세션은 관찰한 앞부분과 멈춘 자리를 담은 중단 기록이 되고, 재생은 그 자리까지 실행한다(직전 판까지가 쓴 중단 기록과 단일 소스 중단 기록은 재생하지 않는다). 일반 디버그 세션과 기록하는 디버그 세션(터미널 `reload`, VS Code의 **수정한 함수 본문 적용**과 참여 파일의 저장 시 적용)에서는 시작 소스와 가져온 모듈의 함수 본문 편집을 한 리비전으로 적용하고, 이미 시작한 호출은 원래 본문으로 끝난다. 기록하는 세션은 적용한 판마다 교체 지점을 기록에 남긴다. 재생·경로 고정 세션은 시작할 때의 파일 묶음으로 고정한다. [여러 파일 핫 리로드](docs/usage.md#여러-파일-프로그램에서-함수-본문-바꾸기) [여러 파일 디버깅](docs/usage.md#여러-파일-프로그램을-디버거로-따라가기) · [여러 파일 실행 기록](docs/usage.md#로컬-모듈을-가져온-프로그램의-실행-기록) · [v2 기록의 디버거 재생](docs/usage.md#저장한-v2-기록을-디버거로-재생하기) · [디버그 세션 기록](docs/usage.md#여러-파일-프로그램의-디버그-세션-기록하기) · [탐색 결과 디버그와 저장](editors/vscode/README.md#여러-파일-프로그램의-탐색-결과-디버그하고-저장하기) [예제 프로젝트](examples/modules/infusion.salproj) · [규칙과 제한](docs/usage.md#여러-파일을-모듈로-나누어-호출하기)
+
+```sh
+compiler/prototype/build/salus run examples/modules/app.sal
+compiler/prototype/build/salus verify examples/modules/infusion.salproj
+```
+
+AI가 `fn`으로 시작하는 완전한 함수만 반환했을 때는 VS Code의 첫 문법 진단에서 **빠른 수정 → 모듈 선언 추가**를 선택한다. 선택된 `demo`를 프로젝트에서 사용할 모듈 이름으로 바꿀 수 있다. [편집 중 오류 수정](editors/vscode/README.md#편집-중-오류-확인하기)
+
+Salus 확장 0.33.0에는 AST·MIR 인터프리터와 CPU 잡 워커 풀을 지원하는 네이티브 컴파일러가 들어 있다. 폴더로 연 저장소에서 `examples/prototype.sal`을 열고 **▶ 현재 파일 실행**을 누르면 터미널에 `1 g`, `0 mm`, `accepted`가 차례로 표시된다. 네이티브 빌드에는 `clang++`가 필요하다. [확장 설치와 실행 예제](editors/vscode/README.md#편집기에서-실행하고-빌드하기)
+
+시작 파일을 고정하려면 편집기 **… → 프로젝트 실행 구성에 추가**에서 실행 방식을 고른다. **실행 및 디버그** 목록에서 추가한 구성을 선택하면 다른 파일을 편집하는 중에도 **Ctrl+F5**로 그 프로그램을 실행하고 **F5**로 디버깅한다. 저장한 태스크 스케줄도 같은 명령으로 `.vscode/launch.json`에 추가할 수 있다. [프로젝트 실행 구성](editors/vscode/README.md#프로젝트의-시작-파일과-실행-방식-지정하기) · [스케줄 재현](editors/vscode/README.md#탐색한-결과를-저장하고-다시-열기)
+
+확장 회귀 시험은 저장소 루트에서 `make -C compiler/prototype`, `npm --prefix editors/vscode ci`, `npm --prefix editors/vscode test` 순서로 실행한다. 실제 편집기 시험은 창을 다시 열고 다른 실행 구성을 추가한 뒤에도 F5가 저장한 스케줄의 패닉에서 멈추는지 확인한다. [실제 VS Code에서 검증하기](editors/vscode/README.md#소스에서-패키지-만들기)
+
+### 편집 중 여러 오류 고치기
+
+VS Code에서 `examples/fibonacci.sal`을 열고 `main`의 두 대입문에서 `fib(10)`과 `fib(46)`을 지워 세미콜론만 남긴다. **보기 → 문제**에 두 줄의 `E_SYNTAX`가 표시된다. 한 식을 복원하면 남은 오류만 보인다. 두 식을 모두 복원하고 **▶ 현재 파일 실행**을 누르면 `fib(10) = 55`와 `fib(46) = 1836311903`이 차례로 출력된다. 편집기는 한 번에 최대 50개의 진단을 요청한다. [피보나치 예제](examples/fibonacci.sal) · [린트 설정](editors/vscode/README.md#편집-중-오류-확인하기)
+
+저장소 루트에서 아래 명령으로 같은 파일을 검사하고 재귀 호출·구조체·`match`를 AST·MIR·네이티브에서 대조할 수 있다. 예제에 포함된 세 테스트의 기대 결과는 `3 passed, 0 failed, 0 errors`다. [터미널에서 오류 두 개 재현하기](docs/usage.md#여러-진단을-한-번에-확인하기)
+
+```sh
+make -C compiler/prototype
+compiler/prototype/build/salus check --max-errors 50 examples/fibonacci.sal
+compiler/prototype/build/salus test --engines=both examples/fibonacci.sal
+```
+
+0.27.0의 구현 커밋 `250176f`에서 `python3 -IB tools/verify.py --full`의 기본 사례 38개와 전체 검증 24단계가 통과했다. 설치한 확장에서도 폴더와 단일 파일 창 양쪽에서 진단 두 개를 하나씩 고치는 동작을 확인했다.
+
+### 패턴 분기 실행하기
+
+`examples/match.sal`을 열고 **▶ 현재 파일 실행**을 누르면 대기열 상태 `empty`, `paused`, `ready`가 차례로 나온다. 이 예제는 `bool`과 `i32`를 리터럴, 정수 범위, `|`, `_`와 `if` 가드로 분류한다. 예제에서 마지막 `_ => "waiting",` 행을 지우면 VS Code의 **문제** 패널에 처리하지 않은 첫 값 `5`가 표시된다. [대기열 예제](examples/match.sal) · [패턴 문법과 실행 방법](docs/usage.md#match로-대기열-상태-분류하기)
+
+저장소 루트에서 다음 명령으로 경계값과 가드 동작을 AST·MIR·네이티브에서 대조한다. 예제에 포함된 두 테스트가 통과하면 `2 passed, 0 failed, 0 errors`가 나온다.
+
+```sh
+make -C compiler/prototype
+compiler/prototype/build/salus test --engines=both examples/match.sal
+```
+
+### 열거형에서 값 꺼내기
+
+`examples/enum.sal`의 `Job`은 대기 중인 `Idle`, 개수를 담는 `Queued(i32)`, 개수와 재시도 여부를 담는 `Held`를 구분한다. VS Code에서 **▶ 현재 파일 실행**을 누르면 `idle`, `queued 3`, `retry`, `held 7`이 출력된다. 마지막 `Job::Held` 분기를 지우면 린트가 누락된 변형을 이름으로 알려 준다. [예제 소스](examples/enum.sal) · [선언·분해·디버깅 실습](docs/usage.md#열거형의-변형과-필드-꺼내기)
+
+저장소 루트에서 `make -C compiler/prototype` 후 `compiler/prototype/build/salus test --engines=both examples/enum.sal`을 실행하면 AST·MIR·네이티브에서 음수 입력과 가드 분기를 대조한다. 두 테스트의 기대 결과는 `2 passed, 0 failed, 0 errors`다.
+
+### 패턴이 맞으면 계속하고 실패하면 반환하기
+
+`examples/pattern_bindings.sal`을 열고 **▶ 현재 파일 실행**을 누르면 `idle`, `ready 2`, `empty`, `review`가 차례로 나온다. `let … else`는 대기 중인 항목에서 일찍 반환하고, 두 다른 변형에서는 같은 이름 `count`를 다음 문장에 전달한다. 이어지는 `if let 1..=3 = count`는 해당 범위만 처리한다. 예제 11행의 `return`을 지우면 VS Code가 계속 진행할 수 있는 실패 블록을 `E_MATCH`로 표시한다. [예제 소스](examples/pattern_bindings.sal) · [패턴 바인딩 실습](docs/usage.md#패턴이-맞을-때-변수-바인딩하기)
+
+13행의 중단점 조건에 `if let 1..=3 = count { true } else { false }`를 넣으면 `ready 2`를 출력하기 직전에 멈춘다. 저장소 루트에서 빌드한 뒤 `compiler/prototype/build/salus test --engines=both examples/pattern_bindings.sal`로 같은 두 테스트를 AST·MIR·네이티브에서 대조할 수 있다. 기대 결과는 `2 passed, 0 failed, 0 errors`다.
+
+### 문자열 코드로 응답 분류하기
+
+VS Code에서 `examples/string_patterns.sal`을 열고 **▶ 현재 파일 실행**을 누른다. `REPLY|ACK`는 `accepted`, `REPLY|ack`는 `unknown`으로 분류된다. `match`의 마지막 `_ => "unknown",`을 지우면 린트가 나머지 문자열을 처리할 분기가 필요하다는 `E_MATCH`를 표시한다. 새 분기문은 `sal-match-str` 스니펫으로 시작할 수 있다. [실행 예제](examples/string_patterns.sal) · [예상 출력과 패턴 규칙](docs/usage.md#문자열-패턴으로-응답-분류하기)
+
+저장소 루트에서 `make -C compiler/prototype` 후 `compiler/prototype/build/salus test --engines=both examples/string_patterns.sal`을 실행하면 AST·MIR·네이티브에서 두 테스트를 대조한다. 기대 결과는 `2 passed, 0 failed, 0 errors`다.
+
+### 응답을 한 줄씩 반복해서 읽기
+
+VS Code에서 `examples/loops.sal`을 열고 **▶ 현재 파일 실행**을 누른다. 터미널에 `ACK`, 빈 줄, `BUSY`, `STOP`을 한 줄씩 입력하면 `accepted`, `retry`, `done`이 차례로 출력된다. `while let`은 매번 새 레코드를 읽고, 빈 줄에서는 `continue`로 다음 줄을 읽으며, `STOP`에서는 `break`로 끝난다. [실행 예제](examples/loops.sal) · [입력 파일·디버깅·소유권 실습](docs/usage.md#while로-여러-줄의-입력-처리하기)
+
+```sh
+make -C compiler/prototype
+printf 'ACK\n\nBUSY\nSTOP\n' | compiler/prototype/build/salus run examples/loops.sal
+compiler/prototype/build/salus test --engines=both examples/loops.sal
+```
+
+마지막 명령은 조건을 매회 확인하는 경우와 입력이 처음부터 비어 있는 경우를 AST·MIR·네이티브에서 시험한다. 기대 결과는 `2 passed, 0 failed, 0 errors`다.
+
+### 배치의 지연 시간 집계하기
+
+`examples/batch_latency.sal`은 네 응답을 `for elapsed in samples`로 순회해 지연 시간을 합하고 200 ms 이상인 응답을 센다. `var total = 0[ms];`는 시간 단위를 유지하고, `var slow: i32 = 0;`는 조건을 만족할 때마다 `slow += 1;`로 갱신한다. VS Code에서 예제를 열고 **▶ 현재 파일 실행**을 누르면 `total 600 ms, slow 2`가 출력된다. [전체 예제](examples/batch_latency.sal) · [배열 순회와 소유권](docs/usage.md#for로-고정-길이-배열-순회하기) · [재대입과 단위 오류 확인하기](docs/usage.md#var로-배치의-지연-시간-집계하기)
+
+```sh
+make -C compiler/prototype
+compiler/prototype/build/salus run examples/batch_latency.sal
+compiler/prototype/build/salus test --engines=both examples/batch_latency.sal
+```
+
+마지막 명령은 경계값 200 ms를 포함하는 배치와 모든 값이 0 ms인 배치를 세 실행기에서 비교한다. 기대 결과는 `2 passed, 0 failed, 0 errors`다.
+
+### 요구사항 ID로 구현을 찾고 테스트 실행하기
+
+`examples/traceability.sal`을 열고 편집기 **… → 현재 파일 요구사항 추적**을 선택한다. 결과에는 배치 크기 요구사항 `REQ-BATCH-SIZE`와 용량 초과 통제 `RC-CAPACITY`를 구현한 함수, 각 ID에 연결한 테스트의 위치가 나온다. **… → ID로 테스트 실행**에서 `RC-CAPACITY`를 고르면 범위의 양 끝값과 범위 밖 값을 검사하는 두 테스트가 실행된다. [예제 소스](examples/traceability.sal) · [확장 사용법](editors/vscode/README.md#요구사항별로-테스트하기)
+
+저장소 루트에서 같은 연결을 확인하고 세 실행기의 실제 결과를 비교할 수 있다.
+
+```sh
+make -C compiler/prototype
+compiler/prototype/build/salus trace examples/traceability.sal
+compiler/prototype/build/salus test --verifies RC-CAPACITY --engines=both examples/traceability.sal
+```
+
+첫 명령으로 빌드한 뒤 추적 결과에서 `2 IDs, 0 issues (static links)`, 테스트 결과에서 `2 passed, 0 failed, 0 errors`를 확인한다. 여러 파일을 검사할 때는 디렉터리를 지정한다. 요구사항 목록과 대조하려면 `trace --requirements`를 사용한다. [목록 형식과 누락 진단](docs/usage.md#요구사항과-테스트-연결-검사하기)
+
+### 두 커밋 사이에 다시 실행할 테스트 찾기
+
+저장소 루트에서 다음 명령을 실행하면 배치 크기 예제를 추가한 커밋을 그 부모와 비교한다. `accepts_count`에 연결된 요구사항과 위험 통제, 다시 실행할 `accepts_endpoints`와 `rejects_outside_range`가 나온다. 마지막 줄은 `4 changed functions, 2 IDs, 2 tests to rerun`이다.
+
+```sh
+make -C compiler/prototype
+compiler/prototype/build/salus trace --impact 970f286..b6912f6 examples/traceability.sal
+```
+
+VS Code에서는 예제 파일의 **… → Git 변경 영향 분석**에서 같은 범위를 입력한다. **출력 → Salus 변경 영향**에 비교한 커밋의 소스 위치와 테스트 목록이 나온다. 저장 전 편집을 유지한 채 분석할 수 있다. 여러 파일의 연결을 확인하려면 탐색기에서 폴더를 우클릭해 같은 명령을 실행한다. [커밋 범위와 결과 판독](docs/usage.md#커밋-사이의-변경-영향-분석하기) · [편집기에서 비교하기](editors/vscode/README.md#git-변경-영향-분석하기)
+
+### 위해 통제별로 검증하기
+
+저장소 루트에서 위해 ID를 지정하면 연결된 시제품 사례와 관찰 결과를 확인할 수 있다. [P0 위해 분석표](spec/p0-hazards.md) · [보고서 읽는 법](docs/usage.md#위해-통제-하나를-검증하기)
+
+```sh
+python3 -IB tools/verify.py --hazard HZ-P0-06
+python3 -IB tools/verify.py --hazard HZ-P0-08 --json
+```
+
+첫 명령은 정상 종료와 패닉의 자원 해제 사례 3개를 실행한다. 작업 함수에서 패닉을 일으킨 사례는 `begin`, `audit:worker`, `audit:caller` 다음에 오류 위치를 출력해야 통과한다. 둘째 명령은 NaN 시험 소스의 설계 문법을 확인하고 `design_only`를 반환한다. 이 동작의 실행 검증과 위해 통제에 대한 사람 검토는 남아 있다.
+
+### 잡만 구성하는 CPU 병렬 처리
+
+채널을 기다리는 태스크는 `s.spawn`으로 실행하고 독립 계산은 `s.spawn_parallel`로 제출한다. 두 번째 인수로 개별 잡의 우선순위 `task::Priority::Low`, `Normal`, `High`를 선택한다. 기본값은 `Normal`이다. 참조 실행기는 준비된 CPU 잡에서 우선순위와 대기 순서로 다음 잡을 고른다. `s.join_next().await`는 제출 순서대로 결과를 돌려준다. [동작하는 예제](examples/cpu_jobs.sal) · [우선순위와 스코프 사용법](docs/usage.md#cpu-잡의-우선순위와-결과-확인하기)
+
+네이티브 실행 파일은 **워커마다 먼저 처리할 잡 등급과 차순위**를 받을 수 있다. `--job-worker-order High,Normal --job-worker-order Low,Normal`은 워커 두 개를 만든다. 첫 워커는 High, 둘째 워커는 Low를 먼저 꺼낸다. 각자 선호하는 큐가 비면 Normal을 처리한다. 잡이 도착하면 해당 등급을 맡은 유휴 워커가 깨어난다. [설정과 실제 배정 순서 확인](docs/usage.md#워커별로-잡-등급-선택하기) · [원본 C++ 풀과의 비교](docs/prereg/thread-pool-jobs.md#워커별-선호-등급과-차순위)
+
+입력 길이를 미리 모를 때는 한 스코프에 제출하고 아직 회수하지 않은 잡 수를 제한할 수 있다. 스트림 예제는 입력 한 줄을 잡 하나로 제출하고 여덟 번째 제출 직후 가장 오래된 결과를 출력한다. 이후 한 자리씩 재사용하고 EOF에서 남은 결과를 회수하므로 256줄이 넘는 입력도 순서대로 처리한다. [스트림 예제](examples/windowed_jobs.sal) · [실행 및 검증 방법](docs/usage.md#큰-입력을-일정한-수의-잡으로-처리하기)
+
+JPEG-LS 무손실 프레임 65장을 한 장씩 맡긴 Apple M1 실험에서 배치 중앙값은 순차 67.66 ms, 등급별 Salus 4워커 19.32 ms, 원본 `thread_system` 4워커 19.02 ms였다. 9장을 8장과 1장으로 나누면 워커 두 개만 동시에 일할 수 있었다. 시제품은 자체 풀을 유지하며, 같은 코덱과 픽셀 정답으로 44개 구성을 다시 검증할 수 있다. [측정 조건·두 차례의 결과·재현 명령](docs/prereg/thread-pool-jobs.md#jpeg-ls-프레임-복호화-비교)
+
+```sh
+make -C compiler/prototype
+compiler/prototype/build/salus run --trace-tasks examples/cpu_jobs.sal
+workdir=$(mktemp -d)
+compiler/prototype/build/salus build --trace-tasks -o "$workdir/jobs" examples/cpu_jobs.sal
+"$workdir/jobs" --job-stats
+"$workdir/jobs" --job-worker-order Low,High --job-stats
+```
+
+일반 네이티브 실행 파일은 첫 CPU 잡에서 최대 4개의 워커를 자동으로 시작해 재사용한다. 첫 명령의 기본 배정에서는 합계가 100인 `High`를 먼저 워커에 보낸다. 둘째 명령의 단일 워커는 합계가 10인 `Low`를 먼저 꺼낸다. 프로그램은 먼저 제출한 10부터 받아 `tiles 10, 100, adjusted 115`를 출력한다. `--job-workers 0`은 순차 참조 실행을, `--job-workers 1`부터 `64`까지는 고정 크기 풀을 선택한다. VS Code의 **네이티브 빌드 후 실행**에도 같은 기본값이 적용된다. [워커 수 설정과 검수 방법](docs/usage.md#네이티브-워커-풀로-잡-실행하기)
+
+Apple M1에서 수동 카운터로 작성한 타일 예제(`beba0a6`)의 4096×1024 영상 집계 중앙값은 순차 직접 호출 33.64 ms, 256행씩 묶은 4워커 실행 12.59 ms였다. 512×256 영상을 4행씩 128개 잡으로 나눈 경우에는 순차 4.28 ms, 4워커 5.29 ms였다. 범위 순회로 바꾼 예제는 18개 구성에서 이전 버전과 픽셀 집계 결과가 일치했다. [측정 당시 소스와 재현 명령](docs/prereg/thread-pool-jobs.md#salus-네이티브-잡의-실측)
+
+외부 C++ 풀의 합성 16,384행 실험에서 전체 배치의 중앙값은 순차 2.117 ms, 워커 4개에 128행씩 제출하면 0.642 ms, 같은 워커에 한 행씩 제출하면 13.024 ms였다. 측정 프로그램은 매회 계산한 합을 순차 기대값과 직접 대조하고 용량 1인 큐의 초과 제출도 검사한다. CSV의 `checksum`은 두 실행에서 같은 기준 입력을 사용했는지 확인하는 값이다. [빌드·재현 명령](docs/prereg/thread-pool-jobs.md#재현-방법) · [두 번 실행한 측정값](review/thread-pool/observed-macos-arm64.csv)
+
+### 언어 실험 시제품 실행
+
+[언어 실습](examples/language/README.md)에서는 포장 계획, 온도 기록, 입력 분류로 Salus 문법과 단위 타입을 익힌다.
+
+[DICOM 루프백 실습](examples/dicom/README.md)은 Salus SCU와 SCP로 C-ECHO를 주고받고 로컬 CT 파일을 C-STORE로 전송하고 보관한다.
+
+직접 작성한 예제·구현·테스트의 설명 주석과 문서 문자열은 한국어로 쓴다. 함수명, 명령줄 옵션, 진단 코드는 소스와 실행 결과에서 같은 표기로 찾을 수 있게 원문을 쓴다.
+
+`examples/` 바로 아래의 Salus 소스 28개 중 25개는 시제품에서 실행한다. 소스의 한국어 주석에서 단위, 입력 경계, 잡의 배정·회수 순서와 기대 결과를 확인할 수 있다. 예를 들어 `salus test --engines=both examples/integers.sal`은 음수 정수 나눗셈을, 같은 명령에 `examples/windowed_jobs.sal`을 주면 한글·빈 필드의 바이트 수를 세 실행기에서 검증한다. [정수 예제](examples/integers.sal) · [입력 창을 둔 잡 예제](examples/windowed_jobs.sal)
+
+주입 속도, 영상 게이트웨이, 4분할 뷰어는 제품 설계 예제다. 세 파일의 첫 주석에는 검증 방법이 있다. 저장소 루트에서 `python3 -IB tools/doccheck/check.py --syntax`를 실행하면 문서 예제와 함께 문법을 검사한다. [주입 속도](examples/infusion_rate.sal) · [영상 게이트웨이](examples/radiology_gateway.sal) · [4분할 뷰어](examples/viewer_4panel.sal)
+
+검수할 때는 저장소 루트에서 `python3 tools/verify.py`를 실행한다. 정수 문맥, 조건 분기의 출력과 반환값, 오류 발생 시점, 의료 진단과 수정 결과를 확인한다. `--full`로 Rust 비교와 자동 파일럿까지 실행할 수 있다. [준비물과 결과 읽는 법](docs/usage.md#한-번에-검증하기)
+
+C++20 컴파일러와 GNU Make가 있으면 저장소 루트에서 시제품을 빌드할 수 있다. 예제는 질량을 더해 g으로 환산하고, RAS 좌표를 LPS로 변환해 거리를 구한 뒤 일반 로그를 남긴다.
+
+```sh
+make -C compiler/prototype
+compiler/prototype/build/salus check examples/prototype.sal
+compiler/prototype/build/salus run examples/prototype.sal
+```
+
+예상 출력은 차례로 `1 g`, `0 mm`, `accepted`다. 같은 파일을 `run --engine mir` 또는 `build`로도 실행할 수 있다. `check`는 성공하면 조용히 끝난다. 진단을 보려면 `compiler/prototype/build/salus check tests/prototype/cases/frame.sal`을 실행한다. 좌표 변환을 생략한 줄에 `E_SPACE`가 나온다. [MIR과 네이티브에서 좌표 예제 실행하기](docs/usage.md#ras와-lps를-맞춰-거리-계산하기) · [정상 예제](examples/prototype.sal) · [세 가지 오류 예제](tests/prototype/cases)
+
+Salus에서 작성한 단위 테스트는 `compiler/prototype/build/salus test --engines=both examples/logic.sal`로 실행한다. VS Code의 **테스트** 보기에서는 함수 하나만 선택하거나 같은 테스트를 세 실행기에서 비교할 수 있다. [단위 테스트 사용법](docs/usage.md#salus-단위-테스트-실행하기)
+
+단위 환산을 검증하려면 빌드 후 `python3 -B review/m1-units/rehearse.py`를 실행한다. UCUM 정의에서 분수로 구한 값과 시제품 출력을 대조하고, 차원이 다른 식에는 예상 진단이 나오는지 확인한다. [환산 사례와 결과 판독](docs/prereg/m1-unit-oracle.md)
+
+독립 CLI 시험은 `make -C compiler/prototype test`로 실행한다(Python 3). 메모리 오류와 정의되지 않은 동작을 검사하려면 아래의 새니타이저 빌드를 사용한다. Rust와의 비교에는 Cargo와 rustc가 필요하다.
+
+```sh
+make -C compiler/prototype BUILD_DIR=build-sanitize CXXFLAGS='-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined' test
+cargo test --locked --manifest-path review/prototype-rust/Cargo.toml
+python3 tests/prototype/test_comparison.py
+```
+
+진단 비교 파일럿에서는 두 언어로 결함을 고치는 과제를 실행하고, 수정 시간과 결과를 로컬에 기록할 수 있다. 리허설을 재현하려면 저장소 루트에서 `python3 tests/prototype/test_pilot.py`를 실행한다. [진행 절차](docs/prereg/prototype-diagnostics-pilot.md) · [참가자용 안내](review/prototype-pilot/participant.md)
+
+M2의 A01 리허설은 `make -C compiler/prototype` 후 `python3 -IB review/m2-equivalence/rehearse.py --engine all`로 실행한다. 같은 합성 메시지 8건을 Rust와 Salus의 AST·MIR·네이티브 처리기에 보내고, 실제 ACK·최종 FHIR Patient·감사 기록을 기대값과 대조한다. 로컬 FHIR R4 서버 주소를 `--fhir-base`로 지정하면 실제 TCP로 메시지를 보내고 서버에서 Patient를 다시 읽는다. [실행 방법과 종료 코드](docs/prereg/m2-a01-equivalence.md#rust와-salus의-실행-비교) · [HAPI FHIR로 재현하기](docs/prereg/m2-a01-equivalence.md#tcp와-fhir-r4로-재현하기) · [수신기 재시작과 재전송](docs/prereg/m2-a01-equivalence.md#수신기-재시작과-재전송)
+
+G2 계획의 관측 지점별 사례 수는 `python3 -B review/g2-coverage/audit.py plan review/g2-coverage/plan.json`으로 확인한다. 시제품은 함수 호출·분기, 정수·계약·배열 경계 오류, 자원 해제와 동시성 사례를 실행한다. 채널 수신과 원자적 읽기는 같은 소스에서 스케줄만 바꿔 비교할 수 있다. [채널 실행과 추적](docs/usage.md#채널의-수신-순서-확인하기) · [가상 시계와 타임아웃](docs/usage.md#가상-시계로-타임아웃-재현하기) · [원자 연산과 반환값](docs/usage.md#원자적-읽기의-반환값-확인하기) · [G2 실행 기록](docs/prereg/g2-coverage.md)
+
+MIR 인터프리터와 네이티브 실행 파일에서 G2 사전 등록 16건을 모두 실행할 수 있다. `make -C compiler/prototype` 후 `python3 -IB review/g2-coverage/measure.py`를 실행하면 사례별 출력·반환값·패닉 위치와 24개 관측 지점의 커버리지 하한을 확인한다. 타임아웃 사례는 자식의 가드 해제부터 부모의 재개까지 대조한다. 원자적 읽기 두 사례는 같은 네이티브 실행 파일에 스케줄만 바꿔 각각 1과 0을 얻는다. [두 엔진 사용법](docs/usage.md#같은-소스를-mir과-네이티브로-실행하기) · [16건 실측 결과](docs/prereg/g2-coverage.md#가상-시간과-원자-연산까지-포함한-16건-실측)
+
+온도 환산과 정적 거부를 포함한 시제품 단위 시험 398건을 두 엔진 경로에서 오라클과 대조하려면 `python3 -IB review/m1-units/rehearse.py --engines both`를 실행한다. G2의 네이티브 메모리 검사는 `make -C compiler/prototype all sanitized-runtime`으로 준비하고 `python3 -IB review/g2-coverage/measure.py --sanitize-native`로 실행한다. [재현 방법과 JSON 판독법](docs/usage.md#단위-환산과-네이티브-메모리-검사-재현하기)
+
+### 제품 툴체인 설계
 
 ```text
 salus new | run | repl | debug | replay | test [--engines=both] | build [--release]
@@ -108,4 +329,8 @@ salus new | run | repl | debug | replay | test [--engines=both] | build [--relea
 
 ## 6. 상태
 
-설계 초안(v0.1.6)이다. 2026-11-17에 보수적 재검토를 거쳐 과장된 보장과 문서 사이의 모순을 고쳤다([09](docs/09-conservative-review.md)). 같은 날 그 결과로 계획을 다시 세우고, AI 검토 에이전트로 사전 검증했다([08](docs/08-roadmap.md), 09 §9.12). 이어서 외부 검토의 지적(대조 뒤의 오더 변경, 중간 크래시 복구, 감사의 적용 시점, 원점이 다른 단위의 환산, 문서 코드와 문법의 불일치)을 반영했다(09 §9.13). 두 번째 외부 검토의 반례(정정 중인 검사의 새 영상, 응답 유실, 착수 시점, 감사 전달 지연)는 영상 게이트웨이의 전이표([spec/gateway-transitions.md](spec/gateway-transitions.md))로 고정했다(09 §9.14). 세 번째 외부 검토가 사전 점검 모델의 검사 누락을 찾아, 모델과 본 보관소의 쓰기 규칙을 고쳤다(09 §9.15). 네 번째 외부 검토의 지적(알 수 없는 보관 내용과 원본의 수명, 오더 0개·여러 개의 등록)을 반영했다(09 §9.16). 다섯 번째 외부 검토의 지적(조회의 분류, 원본이 남은 철회됨의 폐기, 오더 없는 해제의 무효화)을 반영했다(09 §9.17). 저장소는 이때부터 Git으로 관리한다. 사람인 독립 검토자의 재검토는 관문 G0 전에 한다. 보장 문장은 조건과 검증 수단을 붙여 주장 대장([spec/claims.md](spec/claims.md))에 모았다. 아직 구현은 없고, 다음 단계는 착수 관문 G0이다. 이름(상표 검토 전)과 문법은 가칭이며, P0(문법 실험) 단계에서 예제 코드를 직접 써 보며 다듬는다.
+개발 작업을 하나 마칠 때마다 같은 커밋에서 루트 `README.md`를 갱신한다. 달라진 동작과 직접 확인할 명령이나 예제, 기대 결과를 해당 절에 적는다.
+
+2026-11-20 기능 기준 커밋은 `55d3840`이다. CLI와 확장에서 예제 프로젝트를 실행하고, 요구사항·위험 통제의 연결과 세 엔진의 테스트를 대조했다. macOS arm64 설치본은 폴더와 단일 파일 창에서 시험했고, Linux x86-64 VSIX에 담긴 `salus`는 QEMU에서 실행했다. [프로젝트 예제](examples/traceability.salproj) · [전체 검수 방법](docs/usage.md#한-번에-검증하기)
+
+세 실행 엔진과 `.salproj` 검증은 모듈 간 공개 함수 호출과 공개 구조체·열거형 값의 전달을 지원한다. 가져온 모듈에서도 `async fn`·`.await`, 태스크 스코프와 `spawn`, CPU 잡, 채널·가상 시계·원자 연산을 쓸 수 있고, 그 실패는 세 엔진에서 연산이 있는 파일의 위치로 보고한다. `salus trace`는 실행 엔진을 고르지 않고 여러 파일 프로젝트의 요구사항 연결을 정적으로 검사한다. 파일 번호·경로를 담은 동적 적중 추적(`--trace-mir`)은 MIR 실행과 네이티브 빌드에서 나온다. 디버거 없는 실행 기록·재생과 일반 MIR 디버거(터미널과 DAP)도 여러 파일 프로그램을 지원한다. 저장한 v2 기록의 디버거 재생과 여러 파일 디버그 세션의 기록(완주·중단), 일반 디버그 세션과 기록하는 디버그 세션의 여러 파일 핫 리로드도 지원한다. 기록하는 세션은 적용한 판마다 정지 위치·실행 순번과 그 판의 파일별 해시를 v2 기록에 남긴다. `debug --record R.salrec --keep-sources DIR`이 판마다의 원문을 해시 이름으로 저장하면 `salus replay R.salrec --sources-from DIR [--debug]`가 기록한 순번의 정지에서 같은 판을 다시 적용하며 결정적으로 재생한다. 예제 세션의 재생은 세션 뒤의 디스크가 마지막 판이어도 `2`, `2`, `20`, `200`과 종료 코드 0이다. 같은 재생을 `--debug --editor`로 열면 편집기 채널에 기록한 판마다 그 판별 소스 표를 알리고, VS Code(확장 0.34.0)는 기록하는 시작 구성의 `keepSources`로 원문을 저장한 뒤 **실행 기록 재생**에서 그 저장소 폴더를 골라 같은 판을 같은 정지에서 다시 적용한다. 호출 스택의 프레임은 그 프레임이 시작한 판의 원문으로 열리며, 디스크와 다른 판은 읽기 전용 리비전 원문이다. 디버거와 확장은 리로드·호출 스택에서 소스를 정규 파일만 기다리지 않고 읽으므로, 소스가 FIFO 같은 특수 파일로 바뀌면 지운 파일과 같이 답하고 시작 파일이 특수 파일이면 디버그를 시작하지 않는다. [기록하는 세션의 본문 교체](docs/usage.md#기록하는-디버그-세션에서-함수-본문-바꾸기) · [여러 판 기록의 재생](docs/usage.md#판별-원문을-저장하고-여러-판-기록을-재생하기) · [편집기 재생](docs/usage.md#편집기에서-여러-판-기록을-재생하기) 끝나기 전에 멈춘 디버그 세션의 기록은 멈춘 자리(정지, 프로그램 시작 전, 입력을 기다리던 읽기)도 담는다. `salus replay`(여러 판이면 `--sources-from DIR`)는 기록 세션과 같은 출력으로 그 자리까지 실행한 뒤 한 줄로 알리고 종료 코드 0으로 끝난다. 외부 입력(`--input`)은 어느 기록의 재생이든 기록이 소비한 바이트만 읽으므로 파이프·FIFO에는 그 뒤가 남는다. `--debug`와 VS Code(확장 0.35.0)는 그 자리에서 멈춰 변수와 스택을 보이고, 기록에 없는 실행이 되는 계속·단계 실행은 거부한다. 사용자가 명시적으로 요청하면(터미널 재생의 `resume`, VS Code 확장 0.37.0 재생 구성의 `resumeAfterEnd`) 그 자리의 상태에서 기록에 없는 실제 실행으로 이어 가고, 넘어가는 경계를 터미널의 한 줄과 디버그 콘솔로 알린다. 그 뒤의 프로그램 입력은 `--input` 파일에서 기록이 소비한 뒤의 바이트이고, 출력·종료 코드는 같은 프로그램을 중단 없이 디버그한 것과 같다. [끝난 자리에서 이어 가기](docs/usage.md#중단-기록의-끝난-자리에서-실제-실행으로-이어-가기) 그 재생에 `--record NEW.salrec`(VS Code 확장 0.38.0은 재생 구성의 `resumeRecordFile`)을 주면 이어 간 세션 전체를 새 기록으로 남긴다. 끝까지 가면 완주 기록, 다시 멈추면 그 자리까지 재생해 또 이어 갈 수 있는 중단 기록이다. 이미 EOF를 본 뒤 이어 가서 입력을 더 읽으면 새 기록에 입력 경계를 담으므로 재생에서도 각 읽기가 같은 바이트를 받는다. 이어 가지 않은 세션은 아무것도 남기지 않는다. [이어 간 세션의 새 기록](docs/usage.md#이어-간-세션을-새-기록으로-남기기) 여러 기록이 함께 쓰는 원문 저장소는 `salus sources DIR --keep R.salrec [--keep …] [--prune]`으로 정리한다. 남길 기록들이 `--sources-from`으로 읽을 수 있는 모든 판의 원문은 지우지 않고, 어느 기록에도 필요하지 않은 원문을 JSON으로 보고하며 `--prune`을 줄 때만 그것을 지운다. 기록 하나라도 읽을 수 없으면 아무것도 지우지 않는다. VS Code 확장 0.38.1은 이어 간 세션의 새 기록을 저장했는지 처리계의 종료 코드로 알린다. [원문 저장소 정리](docs/usage.md#원문-저장소를-정리하기) [중단한 세션의 재생](docs/usage.md#중단한-디버그-세션의-기록을-그-자리까지-재생하기) `salus build`로 만든 실행 파일은 컴파일러와 소스 없이 `./프로그램 --record R.salrec [--input FILE] [--embed-input]`으로 실제 실행(소비한 입력, 실제 워커 수로 실행한 스케줄, 반환값 또는 패닉의 파일·행·열)을 같은 형식에 기록하고, `salus replay`가 MIR·AST·디버거로 재생한다. CPU 워커 풀에만 있는 한계로 멈춘 실행은 기록하지 않고 그 이유를 알린다. [빌드한 실행 파일의 기록](docs/usage.md#빌드한-실행-파일의-실행-기록) 로컬 모듈이 없는 단일 소스 프로그램(v1 기록)의 기록하는 디버그 세션도 같은 방식이다. 적용한 판마다 정지의 실행 순번과 그 판의 해시를, 끝나기 전에 멈춘 세션은 멈춘 자리를 담고, `--keep-sources`·`--sources-from`과 VS Code(확장 0.36.0)의 **실행 기록 재생**으로 같은 판을 같은 정지에서 다시 적용하거나 그 자리까지 재생한다. 이전 판이 쓴 단일 소스 중단·여러 판 기록은 이 판으로 다시 기록하라고 알린다. 저장소로 재생하면 원래 시작 소스·모듈이 없거나 특수 파일이어도, 그 디렉터리가 없어도 CLI와 확장 모두 저장소의 원문으로 재생한다. 저장소 없는 재생의 소스 읽기는 `run`과 같은 일반 읽기여서 파이프로 준 소스를 읽고, 작성자 없는 FIFO에서는 기다린다. [단일 소스 기록의 재생](docs/usage.md#단일-소스-프로그램의-여러-판중단-디버그-기록-재생하기) 네이티브 핫 리로드는 후속 작업이다. 현재 검증 범위, 수용 조건과 과거 승인 버전은 로드맵에 모았다. 의료 제품 착수 관문 G0와 참가자 비교 실험은 별도의 판단 단계다. [다음 세션 인계](docs/08-roadmap.md#다음-세션에서-이어갈-위치) · [보수적 검토와 게이트웨이 전이표 이력](docs/09-conservative-review.md)

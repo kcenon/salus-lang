@@ -1,0 +1,20 @@
+module store_scp;
+
+import dicom.wire;
+import dicom.storage;
+
+fn main() {
+    let directory = wire::input_line();
+    if directory == "" {
+        io::println("invalid output directory");
+        return;
+    }
+    let listener = tcp::listen_loopback_plaintext(0);
+    let port = tcp::port(listener);
+    io::println(f"ready {port}");
+    let stream = tcp::accept(listener, 10000);
+    tcp::close_listener(listener);
+    let outcome = storage::serve(stream, directory);
+    tcp::close_stream(stream);
+    io::println(outcome);
+}

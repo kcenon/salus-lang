@@ -1,0 +1,9 @@
+module ward.right;
+import care.res;
+
+export fn twice(n: i32) -> i32 {
+    if n > 0 { n + n } else { 0 }
+}
+export fn make(label: str) -> res::Guard { res::Guard { label } }
+export fn keep(g: res::Guard) -> res::Guard { g }
+export fn check(g: res::Guard, ok: bool) -> res::Guard { assert(ok); g }

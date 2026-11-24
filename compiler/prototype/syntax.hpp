@@ -1,0 +1,364 @@
+#pragma once
+
+#include "trace_links.hpp"
+
+#include <array>
+#include <compare>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <iosfwd>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace salus {
+
+namespace coop {
+class ScheduleRun;
+class ScheduleTape;
+inline constexpr std::size_t kJobLimit = 256; // 스코프별 미수집 작업과 네이티브 풀의 미처리 작업.
+}
+namespace replay { struct Fingerprint; }
+
+enum class JobPriority : std::int32_t { Low, Normal, High };
+inline constexpr std::array<std::string_view, 3> job_priority_names{"Low", "Normal", "High"};
+using WorkerPriorities = std::vector<std::vector<JobPriority>>; // 네이티브 작업자마다 허용 등급을 순서대로 담은 목록 하나를 둔다.
+
+inline std::optional<JobPriority> job_priority_named(std::string_view variant) {
+    for (std::size_t i = 0; i < job_priority_names.size(); ++i)
+        if (variant == job_priority_names[i]) return static_cast<JobPriority>(i);
+    return std::nullopt;
+}
+
+inline constexpr int call_limit = 256; // 모든 실행 엔진에서 진입 프레임을 포함한다.
+inline constexpr int cleanup_call_reserve = 32; // 소멸자와 그 피호출자가 쓸 수 있는 추가 프레임이다.
+
+// 진단과 관측에 쓰는 소스의 행·열이다. 편집기의 UTF-16 위치로 바꾸는 일은 편집기와 통신하는 경계에서 한다.
+// file은 연결한 프로그램 안의 소스 번호다. 0은 시작 소스이고, 단일 파일 프로그램의 위치는 모두 0이다.
+struct Position {
+    int line = 1;
+    int column = 1;
+    std::uint32_t file = 0;
+    auto operator<=>(const Position&) const = default;
+};
+
+struct Diagnostic {
+    Position pos;
+    std::string code;
+    std::string message;
+};
+
+// 파서가 읽은 타입 표기를 보존한다. 단위와 사용자 선언 등 의미에 관한 판정은 후속 타입 검사에서 이루어진다.
+struct TypeRef {
+    Position pos;
+    std::string name; // 정규화된 표기이며, 단위 식 안의 토큰 경계는 보존한다.
+};
+
+struct Statement;
+
+struct FieldName {
+    Position pos;
+    std::string name;
+};
+
+enum class VariantForm { Unit, Tuple, Record };
+
+struct PatternField;
+
+struct Pattern {
+    enum class Kind { Wildcard, Boolean, Integer, Variant, Binding, String, JobPriority };
+    Kind kind;
+    Position pos;
+    std::int32_t lo = 0, hi = 0; // 양 끝을 포함하는 범위이며, false와 true는 0과 1이다.
+    std::string path{}; // 한정된 변형 또는 값 전체 바인딩의 이름이다.
+    Position variant_pos{};
+    VariantForm form = VariantForm::Unit;
+    std::vector<PatternField> fields; // 여기서는 PatternField가 불완전한 타입이다. 생략하면 빈 벡터로 초기화한다.
+    bool rest = false; // 레코드 패턴 안의 '..'이다.
+    std::string literal{}; // 문자열 패턴을 디코딩한 바이트이며, 내장된 NUL도 포함한다.
+
+    bool tests_value() const { return kind != Kind::Wildcard && kind != Kind::Binding; }
+};
+
+struct PatternField {
+    FieldName field;   // 이름 있는 필드이며, 튜플 슬롯이면 비어 있다.
+    Pattern pattern;
+};
+
+struct MatchArm {
+    std::vector<Pattern> patterns;
+    std::optional<std::size_t> guard; // match 식의 args를 가리키는 인덱스다.
+    std::size_t value;
+};
+
+struct Expr {
+    enum class Kind {
+        Number, String, Name, Format, Call, Method, Unary, Binary, Cast,
+        Boolean, // text는 정확히 "true" 또는 "false"이고, pos는 키워드 위치다.
+        If,      // args = 조건, 그다음 Block, 선택적 else(Block 또는 중첩된 If)이며, pos는 'if' 위치다.
+        Match,   // args[0]은 대상이고, 그 뒤에 가드와 값이 소스 순서대로 온다.
+        IfLet,   // match 갈래는 두 개로, 작성된 패턴과 대체 갈래(생략하면 빈 블록)이다.
+        Block,   // 문장은 body에 있고, pos는 여는 중괄호 위치다.
+        Array,   // [a, b, ...]; args는 원소들(없을 수도 있음)이고, pos는 '[' 위치다.
+        Repeat,  // [value; N]; args = 초기화 식, text = 리터럴 길이 숫자이며, pos는 '[' 위치다.
+        Index,   // receiver[index]; args = receiver, index이며, pos는 여는 '[' 위치다.
+        Construct, // text는 구조체 이름이고, 필드와 초기화 인자는 소스 순서를 따른다.
+        Field,     // text는 필드 이름이고, args[0]은 수신자다.
+        Await,     // operand.await; args[0]은 피연산자이고, pos는 'await' 위치다.
+        Scope,     // task::scope(async |text| block); args[0]은 Block이고, pos는 'task' 위치다.
+        Timeout,   // task::timeout_at(deadline, async |text| block); text = 바인더 이름,
+                   // args[0] = 절대 i32 마감 시각, args[1] = Block이며, pos는 'task' 위치다.
+        While,     // args = 조건, Block이며, 갈래는 없고, pos는 'while' 위치다.
+        WhileLet,  // args = 대상, Block이며, 갈래는 하나(작성된 패턴, 가드 없음, 값 1)이고,
+                   // pos는 'while' 위치다.
+        For,       // for pattern in iterable block: args = iterable, Block이며, 갈래는 하나(작성된
+                   // 패턴, 가드 없음, 값 1)이고, pos는 'for' 위치다. 동기 방식만 지원한다.
+        Break,     // args와 text가 없고, pos는 'break' 위치다. 루프 안에서의 적법성은 나중에 검사한다.
+        Continue,  // args와 text가 없고, pos는 'continue' 위치다. 루프 안에서의 적법성은 나중에 검사한다.
+        Assign,    // args = 대상, 값이며, text = 작성된 그대로의 "=", "+=", "-=", "*=" 또는 "/="이다
+                   // (복합 형태는 풀어 쓰지 않는다). pos는 연산자 위치다. 검사기가
+                   // 대상을 검증하며, 대입 자체의 값은 unit이다.
+        Range,     // lower..upper 또는 lower..=upper: args = lower, upper(둘 다 항상 존재한다)이고,
+                   // text는 정확히 ".." 또는 "..="이며, pos는 연산자 위치다. 결합성이 없고
+                   // '||'보다 우선순위가 낮다. 원소 타입(Range<i32>)은 검사기가 결정한다.
+    };
+    Kind kind;
+    Position pos;
+    std::string text; // 숫자 표기, 디코딩된 문자열, 경로, 메서드, 연산자 또는 캐스트 타입이다.
+    std::string unit; // 단위가 붙은 숫자이면 대괄호 안의 내용이다.
+    std::vector<Expr> args; // 메서드 수신자가 먼저 온다. Format은 텍스트 조각과 구멍을 순서대로 담는다.
+    int height = 1; // 트리 높이(잎 = 1)이며, 파서가 유지하고 한도를 둔다.
+    std::vector<Statement> body; // 블록 문장이다(Kind::Block에만 해당).
+    std::vector<FieldName> fields; // 이름 있는 초기화 식이다(Kind::Construct에만 해당).
+    std::vector<MatchArm> arms; // Match, IfLet, WhileLet, For에 쓴다.
+    bool implicit_else = false; // 실패 블록을 작성하지 않은 IfLet은 불일치 시 void를 낸다.
+};
+
+struct Statement {
+    enum class Kind { Let, Expression, Return, Tail, LetElse };
+    Kind kind;
+    Position pos;
+    std::string name;
+    TypeRef annotation; // 추론된 바인딩이면 비어 있다.
+    std::vector<Expr> values; // LetElse: 대상, 그다음 선택적 실패 블록이다.
+    std::vector<Pattern> patterns{}; // LetElse에만 해당하며, else 없는 let은 반박 불가능해야 한다.
+    bool is_mutable = false; // 'var'로 작성한 Let 또는 LetElse이며, 바인딩하는 모든 이름이 가변이다.
+};
+
+struct Parameter {
+    Position pos;
+    std::string name;
+    TypeRef type;
+    bool exported = false; // 구조체 필드는 내보낼 수 있다.
+};
+
+struct Contract {
+    enum class Kind { Pre, Post };
+    Kind kind;
+    Position pos;        // 'pre' / 'post' 키워드의 위치다.
+    std::string binding; // 선택적인 post 바인더 이름이며, 없으면 비어 있다(Pre에서는 항상 비어 있다).
+    Expr predicate;
+};
+
+struct Function {
+    Position pos;
+    std::string name;
+    std::vector<Parameter> params;
+    TypeRef result; // 생략하면 "void"이다.
+    std::vector<Statement> body;
+    std::vector<Contract> contracts; // 선언 순서를 따른다.
+    bool is_async = false;           // 'async fn'으로 선언되었다.
+    bool exported = false;
+    bool is_test = false;            // 최상위 #[test] 진입점이다.
+    TraceLinks trace;
+};
+
+struct EnumVariant {
+    FieldName name;
+    VariantForm form = VariantForm::Unit;
+    std::vector<Parameter> fields;
+};
+
+struct Structure {
+    Position pos;
+    std::string name;
+    std::vector<Parameter> fields;
+    std::optional<Function> destructor; // ~Name이며, 타입이 Name인 암시적 self 매개변수를 가진다.
+    bool exported = false;
+    // 열거형은 구조체와 같은 명목 집합체 이름 공간과 이동 의미론을 공유한다.
+    std::optional<std::vector<EnumVariant>> variants;
+};
+
+struct ReloadPoint {
+    std::uint64_t task;
+    std::uint32_t revision; // 편집 시점의 프레임 리비전이다.
+    Position position;      // 단일 소스(v1)에서 file은 늘 0이고, 연결한 프로그램(v2)은 그 프레임이 실행하던 파일 번호다.
+    // 이 리로드가 게시한 판(교체 지점 i이면 판 i + 2)의 결합 식별값(modules::digest)과 파일 번호 순서의 원래 바이트
+    // SHA-256이다. 단일 소스(v1)는 파일이 하나이므로 둘이 같은 값이며 기록에는 해시 하나만 담는다(순번 표지 128 기록).
+    // 순번 없는 이전 판의 v1 교체 지점에서는 비어 있다. 소스 원문은 담지 않는다.
+    std::string identity{};
+    std::vector<std::string> digests{};
+    // 리로드를 적용한 정지의 실행 순번이다. 프로그램을 시작한 뒤 MIR VM이 디버거의 site·panic·data_change 콜백을 부른
+    // 누적 횟수(모든 태스크 합산, 그 정지 포함)이며 첫 go 전의 리로드는 0이다(mir.hpp의 DebugSite::sequence).
+    // 같은 정지에서 연속 적용한 리로드는 같은 값이다. 표지 128 기록(v1·v2)에만 담는다.
+    std::uint64_t sequence = 0;
+};
+
+// 끝나기 전에 멈춘 MIR 디버그 세션(debug --record의 중단 기록)이 끝난 자리다. 중단 기록(v1·v2)에 담는다. v1의 파일 번호는 0이다.
+//   Start  첫 go 전에 끝났다(프로그램을 시작하지 않았다). 나머지 필드는 0이다.
+//   Site·Panic·Data  그 정지(디버거의 site·panic·data_change 콜백)에서 끝났다. 터미널의 q·명령 EOF, 편집기 명령 채널의
+//          EOF처럼 사용자가 본 정지이거나, 이벤트 채널이 닫힌 뒤 처음 온 정지다. 그 콜백이 하는 일(패닉의 정리 등)은 하지 않았다.
+//   Input  프로그램이 표준 입력을 기다리는 동안(io::read_line) 편집기 명령 채널이 닫혔다. 소비한 입력을 다 읽은 뒤 한 바이트를
+//          더 요구한 순간이다. 위치는 그 읽기 명령이다.
+// sequence는 그 정지의 실행 순번(ReloadPoint::sequence와 같다)이고 Input은 그때까지의 정지 수다. task·revision·position은
+// 정지(Input은 읽기)의 태스크·프레임 리비전·파일 번호와 행·열이다. events는 끝난 때까지 관찰한 스케줄 사건 수다(세션을 끝낸
+// 뒤의 되감기가 남긴 사건은 세지 않는다).
+struct SessionEnd {
+    enum class Kind : std::uint8_t { Start = 0, Site = 1, Panic = 2, Data = 3, Input = 4 };
+    Kind kind = Kind::Start;
+    std::uint64_t sequence = 0;
+    std::uint64_t task = 0;
+    std::uint32_t revision = 0;
+    Position position{0, 0};
+    std::uint32_t events = 0;
+    bool operator==(const SessionEnd&) const = default;
+};
+
+struct Reexport {
+    FieldName member;
+    FieldName alias;
+
+    const FieldName& binding() const { return alias.name.empty() ? member : alias; }
+};
+
+struct Import {
+    std::string name;
+    std::string alias;
+    Position pos{};
+    Position alias_pos{};
+    std::vector<Reexport> reexports{};
+
+    std::string_view qualifier() const {
+        if (!alias.empty()) return alias;
+        const auto dot = name.rfind('.');
+        return std::string_view(name).substr(dot == std::string::npos ? 0 : dot + 1);
+    }
+};
+
+struct LinkedExport {
+    enum class Kind { Function, Type };
+    Kind kind;
+    std::uint32_t owner;
+    std::string member;
+    std::uint32_t via;
+    FieldName imported;
+    Position binding;
+
+    // Moving a declaration changes navigation positions without changing the linked interface.
+    bool operator==(const LinkedExport& that) const {
+        return kind == that.kind && owner == that.owner && member == that.member &&
+               via == that.via && imported.name == that.imported.name;
+    }
+};
+
+// 연결한 프로그램에서 소스 하나가 직접 가져온 로컬 모듈이다. 번호는 Position::file과 같다.
+struct LinkedModule {
+    std::string name;                              // 소스가 선언한 모듈 이름이다.
+    std::map<std::string, std::uint32_t> imports;  // import 한정자 → 모듈 번호
+    std::map<std::string, LinkedExport> reexports{};
+};
+
+struct Program {
+    std::vector<Function> functions;
+    std::vector<Structure> structures;
+    std::string module_name;
+    std::vector<Import> imports;
+    Position module_pos{};                // 모듈 이름의 첫 성분 위치다.
+    // 모듈 로더가 채운다. 비어 있으면 로컬 import를 따라가지 않은 단일 소스다. 채워져 있으면
+    // functions와 structures에 시작 소스(0번)의 선언이 먼저 오고, 가져온 모듈의 선언이 번호 순서로 뒤따른다.
+    std::vector<LinkedModule> modules;
+};
+
+// std와 med로 시작하는 import는 내장·의료 라이브러리 이름이다. 시제품은 이 이름을 파일에서 찾지 않는다.
+inline bool is_library_import(std::string_view name) {
+    const auto root = name.substr(0, name.find('.'));
+    return root == "std" || root == "med";
+}
+
+// 내장 호출 경로의 첫 성분이다. 로컬 모듈의 한정자로 허용하면 `io::println` 같은 호출이
+// 내장 함수인지 모듈 함수인지 이름만으로 구별할 수 없다.
+inline bool is_live_handle_name(std::string_view name) {
+    return name == "Bytes" || name == "TcpListener" || name == "TcpStream";
+}
+
+inline bool is_live_handle_borrow(std::string_view name) {
+    return name.starts_with("&mut ") && is_live_handle_name(name.substr(5));
+}
+
+inline bool is_builtin_namespace(std::string_view qualifier) {
+    if (qualifier == "bytes" || qualifier == "tcp" || qualifier == "file") return true;
+    for (std::string_view name : {"io", "log", "trace", "channel", "time", "text", "task", "AtomicI32", "Cel",
+                                  "DegF", "Phi", "Point3", "Affine"})
+        if (qualifier == name) return true;
+    return false;
+}
+
+inline bool is_comparison(std::string_view op) {
+    return op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">=";
+}
+
+inline bool is_short_circuit(std::string_view op) {
+    return op == "&&" || op == "||";
+}
+
+// Expr::Kind::Range 노드의 text이며, "..="는 상한을 포함한다.
+inline bool is_range_operator(std::string_view op) {
+    return op == ".." || op == "..=";
+}
+
+inline bool is_inclusive_range(std::string_view op) {
+    return op == "..=";
+}
+
+// 협력형 태스크 런타임의 스케줄링 옵션이며, 드라이버가 소유한다.
+struct RunOptions {
+    bool child_first = false;            // 생성된 자식을 부모를 재개하기 전에 실행한다.
+    std::ostream* task_trace = nullptr;  // 선택적인 스케줄러 추적 싱크다.
+    bool newest_first = false;           // 새로 생성된 자식을 더 오래된 준비 태스크보다 앞에 넣는다.
+    std::ostream* result_trace = nullptr; // 선택적인 진입점 성공 결과다.
+    coop::ScheduleRun* choices = nullptr; // 협력형 스케줄링 지점에서 선택적으로 탐색하거나 재생한다.
+    coop::ScheduleTape* tape = nullptr;    // 실제 디스패치와 시계 점프를 관찰하거나 재생한다.
+    std::istream* input = nullptr;        // 이번 실행의 고정 입력이다. 없으면 프로그램 stdin을 사용한다.
+    std::function<void()> before_input;   // MIR의 읽기마다 호출한다. 재생에서 입력 경계를 되살린다.
+    const replay::Fingerprint* fingerprint = nullptr; // 검사된 네이티브 재생에 포함되는 식별 정보다.
+    unsigned job_workers = 0;             // 0이면 단일 태스크 참조 실행기를 선택한다.
+    std::ostream* job_stats = nullptr;    // 선택적인 네이티브 풀 측정값으로, 코디네이터가 기록한다.
+    WorkerPriorities worker_priorities{}; // 비어 있으면 원래의 공유 디스패치 큐를 선택한다.
+};
+
+inline bool select_schedule(std::string_view order, RunOptions& options) {
+    if (order != "receiver-first" && order != "sender-first" && order != "deadline-first" &&
+        order != "store-first" && order != "load-first") return false;
+    options.child_first = order == "sender-first";
+    options.newest_first = order == "load-first";
+    return true;
+}
+
+Program parse(std::string_view source);
+// 연결할 모듈 소스를 파싱한다. 모든 위치에 소스 번호 file을 기록한다.
+Program parse(std::string_view source, std::uint32_t file);
+// 편집기 검사: 유효한 소스에서는 parse()와 같은 Program을 반환한다. 그렇지 않으면 최대 `limit`개의
+// 진단을 소스 순서대로 덧붙이며, 첫 진단은 parse()가 던지는 것이고, 다음 문장·import·선언에서
+// 재개한다. 진단과 함께 반환된 Program은 분석하면 안 된다.
+Program parse_for_check(std::string_view source, std::vector<Diagnostic>& diagnostics, std::size_t limit);
+Expr parse_expression(std::string_view source); // 디버거 조건에서 쓰는 하나의 완전한 식이다.
+Statement parse_repl_cell(std::string_view source);
+void check(const Program& program, bool require_main = true);
+void execute(const Program& program, std::ostream& out); // main을 실행하기 전에 모든 함수를 검사한다.
+void execute(const Program& program, std::ostream& out, std::ostream& audit);
+void execute(const Program& program, std::ostream& out, std::ostream& audit, RunOptions options);
+
+} // namespace salus

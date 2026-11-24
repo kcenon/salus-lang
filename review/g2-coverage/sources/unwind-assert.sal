@@ -1,0 +1,16 @@
+module probe.unwind;
+
+struct Guard {
+    label: str;
+    ~Guard() { trace::audit(self.label); }
+}
+
+fn main() {
+    let outer = Guard { label: "drop-outer" };
+    {
+        let inner = Guard { label: "drop-inner" };
+        io::println("body");
+        assert(false); // 패닉이 흐름을 끊은 뒤에도 inner, outer 순서의 정리 감사가 남아야 한다.
+        io::println("after");
+    }
+}

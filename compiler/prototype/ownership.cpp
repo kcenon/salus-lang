@@ -1,0 +1,526 @@
+#include "ownership.hpp"
+
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace salus {
+namespace {
+
+using Path = std::vector<std::string>; // 변수 아래의 필드 이름들이다. 비어 있으면 값 전체를 뜻한다.
+
+// 빈 필드 경로는 변수 전체를 나타낸다. 변수를 통째로 이동하면 그 안의 어떤 필드 접근과도 경로가 겹친다.
+bool is_prefix(const Path& a, const Path& b) {
+    if (a.size() > b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i)
+        if (a[i] != b[i]) return false;
+    return true;
+}
+
+bool overlaps(const Path& a, const Path& b) { return is_prefix(a, b) || is_prefix(b, a); }
+
+// 흐름 상태: 여기에 도달하는 어떤 경로에서 어떤 바인딩의 어떤 경로가 이동되었을 수 있는지를 나타낸다.
+struct State {
+    bool live = true;
+    std::map<int, std::set<Path>> moved;
+};
+
+State merge(State a, const State& b) {
+    if (!a.live) return b;
+    if (!b.live) return a;
+    for (const auto& [var, paths] : b.moved) {
+        auto& into = a.moved[var];
+        into.insert(paths.begin(), paths.end());
+    }
+    return a;
+}
+
+// 변수를 뿌리로 하는 필드 프로젝션 연쇄다(예: `x.a.b`).
+struct Place {
+    int var = -1; // 뿌리 이름이 지역 바인딩이 아니면 -1이다.
+    std::string root;
+    Path path;
+    std::vector<const Expr*> receivers; // 각 프로젝션의 수신자를 뿌리에서 바깥쪽 순으로 담는다.
+};
+
+enum class Mode { Move, Borrow };
+
+std::string describe(std::string_view root, const Path& path) {
+    std::string s(root);
+    for (const std::string& f : path) s += "." + f;
+    return s;
+}
+
+[[noreturn]] void fail(Position pos, std::string message) {
+    throw Diagnostic{pos, "E_MOVE", std::move(message)};
+}
+
+class MoveChecker {
+public:
+    explicit MoveChecker(const std::function<MoveFacts(const Expr&)>& facts) : facts_(facts) {}
+
+    void run(const Function& fn) {
+        scopes_.push_back({});
+        std::vector<int> params;
+        for (const Parameter& p : fn.params) params.push_back(declare(p.name, p.name == "self" || is_live_handle_borrow(p.type.name)));
+        parameter_count_ = static_cast<int>(bindings_.size());
+
+        const State initial = state_;
+        block(fn.body);
+        if (state_.live) record_return();
+
+        // 계약은 함수의 자원을 관찰할 뿐이며 결코 이동시킬 수 없다.
+        in_contract_ = true;
+        for (int id : params) bindings_[id].borrowed = true;
+        for (const Contract& c : fn.contracts) {
+            if (c.kind == Contract::Kind::Pre) {
+                state_ = initial;
+            } else if (returned_) {
+                state_ = *returned_;
+            } else {
+                state_ = State{};
+                state_.live = false; // 정상 반환이 없다: 사후 조건은 결코 평가되지 않는다.
+            }
+            scopes_.push_back({});
+            if (!c.binding.empty()) declare(c.binding, true);
+            expr(c.predicate, Mode::Borrow);
+            scopes_.pop_back();
+        }
+        scopes_.pop_back();
+    }
+
+    BindingMoves cell(const Statement& statement, const BindingMoves& before) {
+        scopes_.emplace_back();
+        for (const auto& [name, paths] : before) {
+            const int id = declare(name, false);
+            if (!paths.empty()) state_.moved.emplace(id, paths);
+        }
+        visit_statement(statement);
+        BindingMoves after;
+        for (const auto& [name, id] : scopes_.back()) after.emplace(name, std::move(state_.moved[id]));
+        return after;
+    }
+
+private:
+    const std::function<MoveFacts(const Expr&)>& facts_;
+    struct Binding {
+        std::string_view name;
+        bool borrowed;
+        bool reassigned = false;
+    };
+    std::vector<Binding> bindings_;
+    std::vector<std::unordered_map<std::string, int>> scopes_;
+    // 타임아웃은 본문을 건너뛰거나, 캡처된 값이 이동된 상태로 중단 지점에서 취소할 수 있다.
+    struct TimedFlow {
+        int first_local;
+        State possible;
+    };
+    std::vector<TimedFlow> timeouts_;
+    std::vector<Place> call_borrows_;
+    std::vector<Place> indexed_; // 자신의 인덱스를 평가하는 동안 살아남아야 하는 소유 수신자들이다.
+    struct LoopFlow {
+        State exits{false, {}};
+        State repeats{false, {}};
+    };
+    LoopFlow* loop_ = nullptr;
+    State state_;
+    std::optional<State> returned_; // 모든 정상 반환에 대한 합집합이다.
+    bool in_contract_ = false;
+    int parameter_count_ = 0;
+    int borrowed_until_ = 0; // assert 술어 시작 시점에 이미 스코프에 있는 바인딩들이다.
+
+    int declare(const std::string& name, bool borrowed_only) {
+        int id = static_cast<int>(bindings_.size());
+        bindings_.push_back({name, borrowed_only});
+        scopes_.back().emplace(name, id);
+        return id;
+    }
+
+    int lookup(const std::string& name) const {
+        for (auto scope = scopes_.rbegin(); scope != scopes_.rend(); ++scope) {
+            auto found = scope->find(name);
+            if (found != scope->end()) return found->second;
+        }
+        return -1;
+    }
+
+    void record_return() {
+        if (in_contract_ || !state_.live) return;
+        if (!returned_) returned_.emplace();
+        for (const auto& [id, paths] : state_.moved) {
+            if (id >= parameter_count_) break;
+            auto& moved = returned_->moved[id];
+            moved.insert(paths.begin(), paths.end());
+        }
+    }
+
+    void block(const std::vector<Statement>& body) {
+        scopes_.push_back({});
+        for (const Statement& s : body) {
+            if (!state_.live) break; // 나머지는 도달할 수 없다.
+            visit_statement(s);
+        }
+        for (const auto& entry : scopes_.back()) state_.moved.erase(entry.second);
+        scopes_.pop_back();
+    }
+
+    void visit_statement(const Statement& s) {
+        if (!s.values.empty()) expr(s.values[0], Mode::Move);
+        if (s.kind == Statement::Kind::Let) {
+            declare(s.name, false); // 초기화식은 바깥 바인딩을 본다.
+        } else if (s.kind == Statement::Kind::LetElse) {
+            if (s.values.size() == 2 && !facts_(s.values.front()).pattern_exhaustive) {
+                State success = state_;
+                expr(s.values[1], Mode::Move); // 실패 경로에서 가능한 함수 반환을 기록한다.
+                state_ = std::move(success);
+            }
+            declare_pattern(s.patterns.front(), false);
+        } else if (s.kind == Statement::Kind::Return) {
+            record_return();
+            state_.live = false;
+        }
+    }
+
+    void expr(const Expr& e, Mode mode) {
+        if (!state_.live) return;
+        using K = Expr::Kind;
+        switch (e.kind) {
+        case K::Number:
+        case K::String:
+        case K::Boolean:
+            return; // 일반 리터럴: 소유권도 사실 정보도 필요 없다.
+        case K::Name:
+            if (e.text.find("::") != std::string::npos) break; // 검사된 단위 변형은 새 값을 생성한다.
+            [[fallthrough]];
+        case K::Field:
+            projection(e, mode);
+            break;
+        case K::Index:
+            if (mode == Mode::Move && facts_(e).owned)
+                fail(e.pos, "cannot move a non-Copy element out of an indexed array; move the whole array instead");
+            index(e);
+            break;
+        case K::Assign: {
+            const Expr& target = e.args.front();
+            if (e.text != "=") expr(target, Mode::Borrow);
+            expr(e.args[1], Mode::Move);
+            if (!state_.live) return;
+            const Place place = *place_of(target);
+            require_writable(place, target.pos);
+            bindings_[place.var].reassigned = true;
+            state_.moved.erase(place.var); // 완전한 새 값은 모든 필드를 복원한다.
+            break;
+        }
+        case K::Format:
+            for (const Expr& a : e.args) expr(a, Mode::Borrow);
+            break;
+        case K::Method:
+            expr(e.args[0], Mode::Borrow);
+            for (std::size_t i = 1; i < e.args.size(); ++i) expr(e.args[i], Mode::Move);
+            if (e.text == "spawn" || e.text == "spawn_parallel") suspension();
+            break;
+        case K::Binary:
+            if (is_short_circuit(e.text)) {
+                conditional(e); // 오른쪽의 이동이나 반환은 그 경로를 택한 경우에만 영향을 준다.
+            } else {
+                for (const Expr& arg : e.args) expr(arg, is_comparison(e.text) ? Mode::Borrow : Mode::Move);
+            }
+            break;
+        case K::If:
+            conditional(e);
+            break;
+        case K::While: case K::WhileLet:
+            while_loop(e);
+            break;
+        case K::For:
+            for_loop(e);
+            break;
+        case K::Break: case K::Continue: {
+            State& edge = e.kind == K::Break ? loop_->exits : loop_->repeats;
+            edge = merge(std::move(edge), state_);
+            state_.live = false;
+            return;
+        }
+        case K::Match: case K::IfLet: {
+            expr(e.args.front(), Mode::Move);
+            State completed{false, {}};
+            for (const MatchArm& arm : e.arms) {
+                if (e.kind == K::IfLet && &arm == &e.arms.back() && facts_(e.args.front()).pattern_exhaustive) break;
+                State next = state_; // 패턴이 일치하지 않으면 가드와 본문을 모두 건너뛴다.
+                if (arm.guard) {
+                    arm_expression(arm, e.args[*arm.guard], true);
+                    next = merge(std::move(next), state_); // 거짓인 가드는 그 이동을 유지한다.
+                }
+                arm_expression(arm, e.args[arm.value], false);
+                completed = merge(std::move(completed), state_);
+                state_ = std::move(next);
+            }
+            state_ = std::move(completed);
+            break;
+        }
+        case K::Block:
+            block(e.body);
+            break;
+        case K::Await:
+            expr(e.args[0], Mode::Move);
+            suspension();
+            break;
+        case K::Scope:
+            scope_body(e);
+            break;
+        case K::Timeout: {
+            expr(e.args.front(), Mode::Move); // 기한은 둘러싼 바인딩을 본다.
+            if (!state_.live) return;
+            timeouts_.push_back({static_cast<int>(bindings_.size()), state_});
+            scope_body(e);
+            state_ = merge(std::move(timeouts_.back().possible), state_);
+            timeouts_.pop_back();
+            break;
+        }
+        case K::Call:
+            if (e.text == "assert") {
+                const int previous = std::exchange(borrowed_until_, static_cast<int>(bindings_.size()));
+                expr(e.args.front(), Mode::Borrow);
+                borrowed_until_ = previous;
+                break;
+            }
+            if (const auto* borrowed = facts_(e).borrowed_args; borrowed && !borrowed->empty()) {
+                const auto base = call_borrows_.size();
+                for (std::size_t i = 0; i < e.args.size(); ++i) {
+                    const Expr& argument = e.args[i];
+                    const bool borrow = borrowed->at(i);
+                    expr(argument, borrow ? Mode::Borrow : Mode::Move);
+                    if (borrow) {
+                        const Place place = *place_of(argument);
+                        for (const Place& held : call_borrows_)
+                            if (held.var == place.var && overlaps(held.path, place.path))
+                                fail(argument.pos, "cannot borrow '" + describe(place.root, place.path) +
+                                                   "' while it is already borrowed by this call");
+                        call_borrows_.push_back(place);
+                    }
+                }
+                call_borrows_.resize(base);
+                break;
+            }
+            [[fallthrough]];
+        case K::Unary:
+        case K::Cast:
+        case K::Range:
+        case K::Array:
+        case K::Repeat:
+        case K::Construct:
+            for (const Expr& a : e.args) expr(a, Mode::Move);
+            break;
+        }
+        if (state_.live && facts_(e).diverges) state_.live = false;
+    }
+
+    void while_loop(const Expr& e) {
+        const Expr& head = e.args.front();
+        const bool patterned = e.kind == Expr::Kind::WhileLet;
+        const bool constant = !patterned && head.kind == Expr::Kind::Boolean;
+        const bool always = patterned ? facts_(head).pattern_exhaustive : constant && head.text == "true";
+        analyze_loop(e, true, [&](LoopFlow& flow) {
+            expr(head, Mode::Move);
+            if (!always && state_.live) flow.exits = state_;
+            if (!constant || always) {
+                if (patterned) arm_expression(e.arms.front(), e.args.back(), false);
+                else expr(e.args.back(), Mode::Move);
+                if (state_.live) flow.repeats = merge(std::move(flow.repeats), state_);
+            }
+        });
+    }
+
+    // 반복문은 한 번도 실행되지 않을 수 있다. 가능한 종료 경로의 이동 상태를 합쳐 이후에 안전하게 쓸 수 있는 값만 남긴다.
+    void for_loop(const Expr& e) {
+        const Expr& iterable = e.args.front();
+        expr(iterable, Mode::Move);
+        const auto length = facts_(iterable).iterations;
+        if (!state_.live || length == 0) return;
+        // 동적 범위는 이동된 바인딩을 복원하는 본문을 건너뛸 수 있다.
+        const State skipped = length ? State{false, {}} : state_;
+        analyze_loop(e, !length || *length > 1, [&](LoopFlow& flow) {
+            arm_expression(e.arms.front(), e.args.back(), false);
+            flow.repeats = merge(std::move(flow.repeats), state_);
+            // 모든 정상 간선이나 continue 간선은 마지막 반복의 끝이 될 수 있다.
+            flow.exits = merge(std::move(flow.exits), flow.repeats);
+        });
+        state_ = merge(std::move(state_), skipped);
+    }
+
+    template<class Step>
+    void analyze_loop(const Expr& e, bool can_repeat, Step step) {
+        State header = state_;
+        const int first_local = static_cast<int>(bindings_.size());
+        for (;;) {
+            LoopFlow flow;
+            LoopFlow* outer = std::exchange(loop_, &flow);
+            state_ = header;
+            step(flow);
+            loop_ = outer;
+            bindings_.resize(first_local);
+            flow.repeats.moved.erase(flow.repeats.moved.lower_bound(first_local), flow.repeats.moved.end());
+            flow.exits.moved.erase(flow.exits.moved.lower_bound(first_local), flow.exits.moved.end());
+            State next = merge(header, flow.repeats);
+            if (!can_repeat || next.moved == header.moved) {
+                state_ = std::move(flow.exits);
+                return;
+            }
+            // 건드리지 않은 바인딩은 다음 읽기 전에 복구될 수 없다.
+            // 재할당되는 var에 대해서는 continue 또는 정상 역방향 간선으로 도달할 수 있는
+            // 추가 이동을 반영해 헤드와 모든 출구를 다시 검사한다.
+            for (const auto& [id, paths] : flow.repeats.moved) {
+                if (bindings_[id].reassigned) continue;
+                const auto before = header.moved.find(id);
+                for (const Path& path : paths) {
+                    if (before == header.moved.end() || !before->second.contains(path))
+                        fail(e.pos, "loop may move '" + describe(bindings_[id].name, path) + "' more than once");
+                }
+            }
+            header = std::move(next);
+        }
+    }
+
+    void suspension() {
+        if (!state_.live) return;
+        for (auto& timeout : timeouts_) {
+            for (const auto& [id, paths] : state_.moved) {
+                if (id >= timeout.first_local) break;
+                auto& captured = timeout.possible.moved[id];
+                captured.insert(paths.begin(), paths.end());
+            }
+        }
+    }
+
+    void conditional(const Expr& e) {
+        expr(e.args[0], Mode::Move);
+        State before = state_;
+        expr(e.args[1], Mode::Move);
+        State taken = std::move(state_);
+        state_ = std::move(before);
+        if (e.args.size() > 2) expr(e.args[2], Mode::Move);
+        state_ = merge(std::move(taken), state_);
+    }
+
+    void declare_pattern(const Pattern& pattern, bool borrowed) {
+        if (pattern.kind == Pattern::Kind::Binding) declare(pattern.path, borrowed);
+        for (const PatternField& f : pattern.fields) declare_pattern(f.pattern, borrowed);
+    }
+
+    void arm_expression(const MatchArm& arm, const Expr& value, bool borrowed) {
+        scopes_.emplace_back();
+        declare_pattern(arm.patterns.front(), borrowed);
+        expr(value, Mode::Move);
+        for (const auto& [name, id] : scopes_.back()) state_.moved.erase(id);
+        scopes_.pop_back();
+    }
+
+    void scope_body(const Expr& e) {
+        scopes_.push_back({});
+        declare(e.text, true); // 스코프 바인더는 빌릴 수만 있다.
+        expr(e.args.back(), Mode::Move);
+        scopes_.pop_back();
+    }
+
+    // 이름과 필드 접근만 장소로 인정하며, path는 변수에 가까운 필드부터 쌓인다.
+    std::optional<Place> place_of(const Expr& e) const {
+        if (e.kind == Expr::Kind::Name) return Place{lookup(e.text), e.text, {}, {}};
+        if (e.kind != Expr::Kind::Field) return std::nullopt;
+        auto p = place_of(e.args[0]);
+        if (!p) return std::nullopt;
+        p->receivers.push_back(&e.args[0]);
+        p->path.push_back(e.text);
+        return p;
+    }
+
+    void index(const Expr& e) {
+        const Expr* receiver = &e.args.front();
+        expr(*receiver, Mode::Borrow);
+        std::optional<Place> held;
+        if (facts_(*receiver).owned) {
+            while (!(held = place_of(*receiver)) &&
+                   (receiver->kind == Expr::Kind::Field || receiver->kind == Expr::Kind::Index))
+                receiver = &receiver->args.front();
+        }
+        if (held) indexed_.push_back(*held);
+        expr(e.args[1], Mode::Move);
+        if (held) indexed_.pop_back();
+    }
+
+    void require_writable(const Place& place, Position pos) const {
+        for (const Place& held : call_borrows_)
+            if (held.var == place.var && overlaps(held.path, place.path))
+                fail(pos, "cannot change '" + describe(place.root, place.path) +
+                          "' while it is borrowed by this call");
+        for (const Place& held : indexed_)
+            if (held.var == place.var && overlaps(held.path, place.path))
+                fail(pos, "cannot change '" + describe(place.root, place.path) +
+                          "' while evaluating an index into its owned value");
+    }
+
+    void projection(const Expr& e, Mode mode) {
+        const bool moving = mode == Mode::Move && facts_(e).owned;
+        if (auto p = place_of(e)) {
+            if (moving) move_place(*p, e);
+            else use_place(*p, e);
+            return;
+        }
+        // 임시 값이나 인덱싱된 요소에서 프로젝션한 필드다.
+        if (moving) {
+            const Expr* cur = &e.args[0];
+            while (true) {
+                if (cur->kind == Expr::Kind::Index)
+                    fail(e.pos, "cannot move field '" + e.text + "' out of an indexed array element");
+                if (facts_(*cur).has_destructor)
+                    fail(e.pos, "cannot move field '" + e.text + "' out of a value whose type has a destructor");
+                if (cur->kind != Expr::Kind::Field) break;
+                cur = &cur->args[0];
+            }
+        }
+        expr(e.args[0], Mode::Borrow);
+    }
+
+    void use_place(const Place& p, const Expr& e) const {
+        if (!state_.live || p.var < 0) return;
+        auto it = state_.moved.find(p.var);
+        if (it == state_.moved.end()) return;
+        for (const Path& m : it->second) {
+            if (!overlaps(m, p.path)) continue;
+            if (m.size() > p.path.size())
+                fail(e.pos, "use of partially moved value '" + describe(p.root, p.path) + "': field '" +
+                                describe(p.root, m) + "' was moved");
+            const Position moved_at = m.size() < p.receivers.size() ? p.receivers[m.size()]->pos : e.pos;
+            fail(moved_at, "use of moved value '" + describe(p.root, m) + "'");
+        }
+    }
+
+    void move_place(const Place& p, const Expr& e) {
+        const std::string what = describe(p.root, p.path);
+        if (p.var < 0 || p.var < borrowed_until_ || bindings_[p.var].borrowed)
+            fail(e.pos, "cannot move '" + what + "': it is only borrowed here");
+        for (const Expr* r : p.receivers)
+            if (facts_(*r).has_destructor)
+                fail(e.pos, "cannot move field '" + what + "' out of a value whose type has a destructor");
+        require_writable(p, e.pos);
+        use_place(p, e);
+        state_.moved[p.var].insert(p.path);
+    }
+};
+
+} // namespace
+
+void check_moves(const Function& fn, const std::function<MoveFacts(const Expr&)>& facts) {
+    MoveChecker(facts).run(fn);
+}
+
+// REPL은 셀마다 새 구문을 검사하지만 앞 셀의 이동 상태는 유지한다. 이미 소비한 바인딩이 다음 입력에서 다시 살아나면 안 된다.
+BindingMoves check_cell_moves(const Statement& cell, const BindingMoves& before,
+                              const std::function<MoveFacts(const Expr&)>& facts) {
+    return MoveChecker(facts).cell(cell, before);
+}
+
+} // namespace salus

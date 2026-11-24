@@ -1,0 +1,394 @@
+#include "live_io.hpp"
+#include "scalar_io.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <utility>
+#include <vector>
+
+#ifndef _WIN32
+#include <arpa/inet.h>
+#include <cerrno>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+namespace salus::live_io {
+namespace {
+
+constexpr std::int32_t max_buffer = 1024 * 1024;
+constexpr std::int32_t max_total_buffer = 8 * max_buffer;
+constexpr std::int32_t max_buffers = 128;
+std::atomic<std::int32_t> allocated_bytes{0};
+std::atomic<std::int32_t> allocated_buffers{0};
+
+class Reservation {
+public:
+    Reservation(std::atomic<std::int32_t>& amount, std::int32_t requested, std::int32_t limit)
+        : amount_(amount), reserved_(requested) {
+        auto previous = amount_.load();
+        do {
+            if (requested > limit - previous) throw Error("binary buffer budget exceeded");
+        } while (!amount_.compare_exchange_weak(previous, previous + requested));
+    }
+    ~Reservation() { amount_.fetch_sub(reserved_); }
+    Reservation(const Reservation&) = delete;
+    Reservation& operator=(const Reservation&) = delete;
+private:
+    std::atomic<std::int32_t>& amount_;
+    std::int32_t reserved_;
+};
+
+struct Buffer : Resource {
+    Buffer(std::int32_t capacity, std::string_view initial)
+        : Resource(Kind::Bytes), capacity(capacity), count(allocated_buffers, 1, max_buffers),
+          budget(allocated_bytes, capacity, max_total_buffer) {
+        data.reserve(static_cast<std::size_t>(capacity));
+        data.insert(data.end(), initial.begin(), initial.end());
+    }
+    const std::int32_t capacity;
+    Reservation count, budget;
+    std::vector<std::uint8_t> data;
+
+    std::int32_t remaining() const { return capacity - static_cast<std::int32_t>(data.size()); }
+};
+
+template<class T>
+T& resource(Resource* ptr, Kind expected) {
+    if (!ptr || ptr->kind != expected) throw Error("invalid binary I/O resource");
+    return static_cast<T&>(*ptr);
+}
+
+#ifndef _WIN32
+constexpr std::int32_t io_error = -1;
+constexpr std::int32_t io_timeout = -2;
+constexpr std::int32_t no_capacity = -3;
+
+class Fd {
+public:
+    explicit Fd(int value) : value_(value) {}
+    ~Fd() { if (value_ >= 0) ::close(value_); }
+    Fd(Fd&& other) noexcept : value_(std::exchange(other.value_, -1)) {}
+    Fd(const Fd&) = delete;
+    Fd& operator=(const Fd&) = delete;
+    int get() const { return value_; }
+    bool close() { return ::close(std::exchange(value_, -1)) == 0; }
+private:
+    int value_;
+};
+
+struct Socket : Resource {
+    Socket(Kind kind, Fd descriptor, std::int32_t port = 0)
+        : Resource(kind), descriptor(std::move(descriptor)), port(port) {}
+    Fd descriptor;
+    std::int32_t port;
+    bool failed = false;
+};
+
+using Clock = std::chrono::steady_clock;
+using Deadline = Clock::time_point;
+
+Deadline deadline(std::int32_t milliseconds) {
+    if (milliseconds < 1 || milliseconds > 60000) throw Error("TCP timeout must be in 1..60000 ms");
+    return Clock::now() + std::chrono::milliseconds(milliseconds);
+}
+
+std::int32_t wait_for(int fd, short events, Deadline at) {
+    for (;;) {
+        const auto left = std::chrono::ceil<std::chrono::milliseconds>(at - Clock::now()).count();
+        if (left <= 0) return io_timeout;
+        pollfd descriptor{fd, events, 0};
+        const int ready = ::poll(&descriptor, 1, static_cast<int>(left));
+        if (ready > 0) return (descriptor.revents & POLLNVAL) ? io_error : 0;
+        if (ready == 0) return io_timeout;
+        if (errno != EINTR) return io_error;
+    }
+}
+
+bool retryable(int error) { return error == EINTR || error == EAGAIN || error == EWOULDBLOCK; }
+
+Fd configure(Fd fd) {
+    if (fd.get() < 0) throw Error("cannot create a loopback TCP socket");
+    if (::fcntl(fd.get(), F_SETFD, FD_CLOEXEC) < 0 || ::fcntl(fd.get(), F_SETFL, O_NONBLOCK) < 0)
+        throw Error("cannot configure the loopback TCP socket");
+#ifdef SO_NOSIGPIPE
+    const int enabled = 1;
+    if (::setsockopt(fd.get(), SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled)) < 0)
+        throw Error("cannot configure the loopback TCP socket");
+#endif
+    return fd;
+}
+
+sockaddr_in loopback(std::int32_t port) {
+    if (port < 0 || port > 65535) throw Error("TCP port must be in 0..65535");
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(static_cast<std::uint16_t>(port));
+    return address;
+}
+
+std::unique_ptr<Resource> listen(std::int32_t port) {
+    auto address = loopback(port);
+    auto fd = configure(Fd(::socket(AF_INET, SOCK_STREAM, 0)));
+    if (::bind(fd.get(), reinterpret_cast<const sockaddr*>(&address), sizeof(address)) < 0 ||
+        ::listen(fd.get(), 8) < 0) throw Error("cannot listen on loopback TCP");
+    socklen_t length = sizeof(address);
+    if (::getsockname(fd.get(), reinterpret_cast<sockaddr*>(&address), &length) < 0)
+        throw Error("cannot get the loopback TCP port");
+    return std::make_unique<Socket>(Kind::Listener, std::move(fd), ntohs(address.sin_port));
+}
+
+std::unique_ptr<Resource> accept(Socket& listener, std::int32_t timeout) {
+    const auto end = deadline(timeout);
+    for (;;) {
+        const auto ready = wait_for(listener.descriptor.get(), POLLIN, end);
+        if (ready != 0) throw Error(ready == io_timeout ? "loopback TCP accept timed out" : "loopback TCP accept failed");
+        const int fd = ::accept(listener.descriptor.get(), nullptr, nullptr);
+        if (fd >= 0) return std::make_unique<Socket>(Kind::Stream, configure(Fd(fd)));
+        if (!retryable(errno) && errno != ECONNABORTED
+#ifdef EPROTO
+            && errno != EPROTO
+#endif
+        ) throw Error("loopback TCP accept failed");
+    }
+}
+
+std::unique_ptr<Resource> connect(std::int32_t port, std::int32_t timeout) {
+    if (port == 0) throw Error("TCP connect requires a nonzero port");
+    const auto address = loopback(port);
+    const auto end = deadline(timeout);
+    auto fd = configure(Fd(::socket(AF_INET, SOCK_STREAM, 0)));
+    if (::connect(fd.get(), reinterpret_cast<const sockaddr*>(&address), sizeof(address)) < 0) {
+        if (errno != EINPROGRESS && errno != EINTR) throw Error("loopback TCP connect failed");
+        const auto ready = wait_for(fd.get(), POLLOUT, end);
+        if (ready != 0) throw Error(ready == io_timeout ? "loopback TCP connect timed out" : "loopback TCP connect failed");
+        int status = 0;
+        socklen_t length = sizeof(status);
+        if (::getsockopt(fd.get(), SOL_SOCKET, SO_ERROR, &status, &length) < 0 || status != 0)
+            throw Error("loopback TCP connect failed");
+    }
+    return std::make_unique<Socket>(Kind::Stream, std::move(fd));
+}
+
+std::int32_t read(Socket& stream, Buffer& buffer, std::int32_t count, std::int32_t timeout) {
+    const auto end = deadline(timeout);
+    if (count <= 0) throw Error("TCP read count must be positive");
+    if (count > buffer.remaining()) return no_capacity;
+    if (stream.failed) return io_error;
+    const auto before = buffer.data.size();
+    buffer.data.resize(before + static_cast<std::size_t>(count));
+    auto result = io_error;
+    for (;;) {
+        result = wait_for(stream.descriptor.get(), POLLIN, end);
+        if (result != 0) break;
+        const auto got = ::recv(stream.descriptor.get(), buffer.data.data() + before, count, 0);
+        if (got >= 0) {
+            result = static_cast<std::int32_t>(got);
+            break;
+        }
+        if (!retryable(errno)) {
+            result = io_error;
+            break;
+        }
+    }
+    buffer.data.resize(before + (result > 0 ? static_cast<std::size_t>(result) : 0u));
+    return result;
+}
+
+std::int32_t write(Socket& stream, const Buffer& buffer, std::int32_t timeout) {
+    const auto end = deadline(timeout);
+    if (stream.failed) return io_error;
+    std::size_t sent = 0;
+    while (sent < buffer.data.size()) {
+        const auto ready = wait_for(stream.descriptor.get(), POLLOUT, end);
+        if (ready != 0) {
+            if (sent > 0 || ready == io_error) stream.failed = true;
+            return ready;
+        }
+#ifdef MSG_NOSIGNAL
+        constexpr int flags = MSG_NOSIGNAL;
+#else
+        constexpr int flags = 0;
+#endif
+        const auto count = ::send(stream.descriptor.get(), buffer.data.data() + sent, buffer.data.size() - sent, flags);
+        if (count > 0) sent += static_cast<std::size_t>(count);
+        else if (count == 0 || !retryable(errno)) {
+            stream.failed = true;
+            return io_error;
+        }
+    }
+    return static_cast<std::int32_t>(sent);
+}
+// 호출자가 호스트 경로를 지정한다. 파일 이름에 해당하는 심볼릭 링크는 따라가지 않는다.
+bool valid_file_path(std::string_view path) {
+    return !path.empty() && path.size() <= 4096 && path.find('\0') == std::string_view::npos;
+}
+
+std::int32_t read_file(std::string_view path, Buffer& output) {
+    if (!valid_file_path(path)) return io_error;
+    const Fd file(::open(std::string(path).c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+    struct stat info{};
+    if (file.get() < 0 || ::fstat(file.get(), &info) < 0 || !S_ISREG(info.st_mode)) return io_error;
+    if (info.st_size > output.remaining()) return no_capacity;
+
+    const auto before = output.data.size();
+    const auto available = static_cast<std::size_t>(output.remaining());
+    output.data.resize(before + available);
+    std::size_t read = 0;
+    while (read < available) {
+        const auto count = ::read(file.get(), output.data.data() + before + read, available - read);
+        if (count > 0) read += static_cast<std::size_t>(count);
+        else if (count == 0) break;
+        else if (errno != EINTR) {
+            output.data.resize(before);
+            return io_error;
+        }
+    }
+    if (read == available) {
+        std::uint8_t extra;
+        ssize_t count;
+        do count = ::read(file.get(), &extra, 1); while (count < 0 && errno == EINTR);
+        if (count != 0) {
+            output.data.resize(before);
+            return count > 0 ? no_capacity : io_error;
+        }
+    }
+    output.data.resize(before + read);
+    return static_cast<std::int32_t>(read);
+}
+
+constexpr std::int32_t file_conflict = -4;
+
+std::int32_t compare_existing(int directory, const std::string& name, const Buffer& expected) {
+    const Fd current(::openat(directory, name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+    if (current.get() < 0) return errno == ELOOP ? file_conflict : io_error;
+    struct stat info{};
+    if (::fstat(current.get(), &info) < 0) return io_error;
+    if (!S_ISREG(info.st_mode) || info.st_size != static_cast<off_t>(expected.data.size())) return file_conflict;
+
+    std::array<std::uint8_t, 8192> chunk{};
+    std::size_t checked = 0;
+    for (;;) {
+        const auto count = ::read(current.get(), chunk.data(), chunk.size());
+        if (count == 0) return checked == expected.data.size() ? 1 : file_conflict;
+        if (count < 0) {
+            if (errno == EINTR) continue;
+            return io_error;
+        }
+        const auto size = static_cast<std::size_t>(count);
+        if (size > expected.data.size() - checked ||
+            !std::equal(chunk.begin(), chunk.begin() + size, expected.data.begin() + checked)) return file_conflict;
+        checked += size;
+    }
+}
+
+std::int32_t publish_file(std::string_view path, const Buffer& bytes) {
+    if (!valid_file_path(path)) return io_error;
+    const auto slash = path.rfind('/');
+    const auto directory_name = slash == std::string_view::npos ? "." :
+        slash == 0 ? "/" : std::string(path.substr(0, slash));
+    const auto name = std::string(path.substr(slash == std::string_view::npos ? 0 : slash + 1));
+    if (name.empty() || name == "." || name == "..") return io_error;
+    const Fd directory(::open(directory_name.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC));
+    if (directory.get() < 0) return io_error;
+
+    static std::atomic<std::uint64_t> sequence{0};
+    for (int tries = 0; tries < 64; ++tries) {
+        const auto temporary = ".salus-store-" + std::to_string(::getpid()) + "-" +
+                               std::to_string(sequence.fetch_add(1));
+        if (temporary == name) continue;
+        Fd file(::openat(directory.get(), temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600));
+        if (file.get() < 0) {
+            if (errno == EEXIST) continue;
+            return io_error;
+        }
+        struct RemoveTemporary {
+            int directory;
+            const std::string& name;
+            bool active = true;
+            ~RemoveTemporary() { if (active) ::unlinkat(directory, name.c_str(), 0); }
+            bool remove() {
+                if (::unlinkat(directory, name.c_str(), 0) < 0) return false;
+                active = false;
+                return true;
+            }
+        } cleanup{directory.get(), temporary};
+
+        std::size_t written = 0;
+        while (written < bytes.data.size()) {
+            const auto size = ::write(file.get(), bytes.data.data() + written, bytes.data.size() - written);
+            if (size > 0) written += static_cast<std::size_t>(size);
+            else if (size == 0 || errno != EINTR) return io_error;
+        }
+        if (::fsync(file.get()) < 0 || !file.close()) return io_error;
+        if (::linkat(directory.get(), temporary.c_str(), directory.get(), name.c_str(), 0) == 0)
+            return cleanup.remove() && ::fsync(directory.get()) == 0 ? 0 : io_error;
+        if (errno == EEXIST) {
+            const auto existing = compare_existing(directory.get(), name, bytes);
+            if (!cleanup.remove() || (existing == 1 && ::fsync(directory.get()) < 0)) return io_error;
+            return existing;
+        }
+        return io_error;
+    }
+    return io_error;
+}
+#endif
+
+} // namespace
+
+Result call(Op op, const Scalars& ints, const Resources& objects, std::string_view text) {
+    switch (op) {
+    case Op::BytesNew:
+    case Op::BytesFromText: {
+        const auto limit = ints[op == Op::BytesNew ? 0 : 1];
+        if (limit < 0 || limit > max_buffer) throw Error("binary buffer capacity must be in 0..1048576");
+        if (text.size() > static_cast<std::size_t>(limit)) throw Error("text exceeds binary buffer capacity");
+        return {0, std::make_unique<Buffer>(limit, text)};
+    }
+    case Op::BytesLen:
+        return {static_cast<std::int32_t>(resource<Buffer>(objects[0], Kind::Bytes).data.size()), {}};
+    case Op::BytesGet: {
+        auto& data = resource<Buffer>(objects[0], Kind::Bytes).data;
+        if (ints[1] < 0 || static_cast<std::size_t>(ints[1]) >= data.size()) throw Error("binary buffer index out of bounds");
+        return {data[static_cast<std::size_t>(ints[1])], {}};
+    }
+    case Op::BytesPush: {
+        auto& buffer = resource<Buffer>(objects[0], Kind::Bytes);
+        if (ints[1] < 0 || ints[1] > 255) throw Error("byte must be in 0..255");
+        if (buffer.remaining() == 0) throw Error("binary buffer capacity exceeded");
+        buffer.data.push_back(static_cast<std::uint8_t>(ints[1]));
+        return {};
+    }
+    case Op::BytesToText: {
+        const auto& data = resource<Buffer>(objects[0], Kind::Bytes).data;
+        std::string value(data.begin(), data.end());
+        if (!valid_utf8(value)) throw Error("binary buffer is not valid UTF-8");
+        return {0, {}, std::move(value)};
+    }
+    case Op::BytesClear:
+        resource<Buffer>(objects[0], Kind::Bytes).data.clear();
+        return {};
+#ifndef _WIN32
+    case Op::Listen: return {0, listen(ints[0])};
+    case Op::Port: return {resource<Socket>(objects[0], Kind::Listener).port, {}};
+    case Op::Accept: return {0, accept(resource<Socket>(objects[0], Kind::Listener), ints[1])};
+    case Op::Connect: return {0, connect(ints[0], ints[1])};
+    case Op::Read: return {read(resource<Socket>(objects[0], Kind::Stream),
+                                resource<Buffer>(objects[1], Kind::Bytes), ints[2], ints[3]), {}};
+    case Op::Write: return {write(resource<Socket>(objects[0], Kind::Stream),
+                                  resource<Buffer>(objects[1], Kind::Bytes), ints[2]), {}};
+    case Op::FileRead: return {read_file(text, resource<Buffer>(objects[1], Kind::Bytes)), {}};
+    case Op::FilePublishNew: return {publish_file(text, resource<Buffer>(objects[1], Kind::Bytes)), {}};
+#else
+    default: throw Error("loopback TCP is supported on macOS and Linux");
+#endif
+    }
+    throw std::logic_error("unknown binary I/O operation");
+}
+
+} // namespace salus::live_io

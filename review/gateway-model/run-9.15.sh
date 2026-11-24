@@ -11,6 +11,7 @@ run() {
   python3 -I gwmodel.py "$@" --cap=9000000 2>/dev/null | grep -v '^  \.\.\.'
   echo "elapsed=$(( $(date +%s) - t0 ))s"
 }
+# 기본 규칙의 실행을 모아 별도 출력에 둔다. 규칙을 하나씩 제거한 변형의 결과와 대조할 기준이다.
 base() {
   run old --oc=1 --rs=0 --hm=0 --dl=0 --infl=0
   run new --oc=1 --rs=0 --hm=1 --dl=0 --infl=1 --fu=2

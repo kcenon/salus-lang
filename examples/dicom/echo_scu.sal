@@ -1,0 +1,22 @@
+module echo_scu;
+
+import dicom.wire;
+import dicom.verification;
+
+fn main() {
+    let port = wire::read_port();
+    let title = wire::read_called_title();
+    if port == 0 || title == "" {
+        io::println("invalid endpoint");
+        return;
+    }
+    let stream = tcp::connect_loopback_plaintext(port, 3000);
+    let id: i32 = 51966;
+    let status = verification::echo(stream, title, id);
+    tcp::close_stream(stream);
+    if status >= 0 {
+        io::println(f"status {status} id {id} released");
+    } else {
+        io::println(f"echo failed {status}");
+    }
+}

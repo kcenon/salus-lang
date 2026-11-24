@@ -1,0 +1,34 @@
+module cold_storage;
+
+fn warming(before: f64[Cel], after: f64[Cel]) -> f64[K] {
+    // 같은 온도 눈금의 두 점을 빼면 온도 차이를 얻는다.
+    after - before
+}
+
+fn needs_review(start: f64[Cel], end: f64[Cel], limit: f64[K]) -> bool
+pre(limit >= 0[K])
+{
+    // 한도에 정확히 도달한 경우도 검토 대상으로 분류한다.
+    warming(start, end) >= limit
+}
+
+fn main() {
+    let start = 4[Cel];
+    let end = start + 3[K];
+    let fahrenheit = end as f64[[degF]];
+    io::println(f"end {end} ({fahrenheit})");
+    io::println(f"change {warming(start, end)}");
+    io::println(f"review {needs_review(start, end, 3[K])}");
+}
+
+#[test]
+fn measures_signed_change() {
+    assert(warming(4[Cel], 7[Cel]) == 3[K]);
+    assert(warming(7[Cel], 4[Cel]) == -3[K]);
+}
+
+#[test]
+fn includes_the_limit() {
+    assert(needs_review(4[Cel], 7[Cel], 3[K]));
+    assert(!needs_review(4[Cel], 6[Cel], 3[K]));
+}

@@ -1,0 +1,306 @@
+module dicom.storage;
+
+import dicom.wire;
+import dicom.ul;
+import dicom.dimse;
+import dicom.dataset;
+import dicom.verification;
+
+struct Store {
+    id: i32;
+    status: i32;
+    instance: str;
+}
+
+fn store_command(output: &mut Bytes, id: i32, instance: str, status: i32) {
+    let response = status >= 0;
+    let elements = bytes::new(dimse::maximum_command());
+    dimse::append_uid(elements, 2, dataset::ct_sop_class());
+    if response {
+        dimse::append_us(elements, 256, 32769); // C-STORE-RSP 8001H
+        dimse::append_us(elements, 288, id);
+        dimse::append_us(elements, 2048, 257); // 데이터셋 없음
+        dimse::append_us(elements, 2304, status);
+    } else {
+        dimse::append_us(elements, 256, 1); // C-STORE-RQ 0001H
+        dimse::append_us(elements, 272, id);
+        dimse::append_us(elements, 1792, 0); // 보통 우선순위
+        dimse::append_us(elements, 2048, 0); // 데이터셋 있음
+    }
+    dimse::append_uid(elements, 4096, instance);
+    dimse::append_group(output, elements);
+    bytes::drop(elements);
+}
+
+fn parse_store(input: &mut Bytes, response: bool) -> Store {
+    let invalid = Store { id: -1, status: -1, instance: "" };
+    let size = bytes::len(input);
+    if !dimse::valid_group_header(input) {
+        return invalid;
+    }
+    let command_field: i32 = if response {
+        32769
+    } else {
+        1
+    };
+    let id_element: i32 = if response {
+        288
+    } else {
+        272
+    };
+    var offset: i32 = 12;
+    var previous: i32 = 0;
+    var class_seen = false;
+    var command_seen = false;
+    var dataset_seen = false;
+    var priority_seen = false;
+    var id: i32 = -1;
+    var status: i32 = -1;
+    var instance = "";
+    while offset < size {
+        if size - offset < 8 || wire::integer(input, offset, 2, true, 0) != 0 {
+            return invalid;
+        }
+        let number = wire::integer(input, offset + 2, 2, true, 65535);
+        let start = offset + 8;
+        let length = wire::integer(input, offset + 4, 4, true, size - start);
+        if number <= previous || length < 0 || wire::remainder(length, 2) != 0 {
+            return invalid;
+        }
+        if number == 2 {
+            if dataset::read_uid(input, start, length) != dataset::ct_sop_class() {
+                return invalid;
+            }
+            class_seen = true;
+        }
+        if number == 4096 {
+            instance = dataset::read_uid(input, start, length);
+            if instance == "" {
+                return invalid;
+            }
+        }
+        if number == 256 || number == id_element || number == 2048 ||
+        (!response && number == 1792) || (response && number == 2304) {
+            if length != 2 {
+                return invalid;
+            }
+            let numeric = wire::integer(input, start, 2, true, 65535);
+            if number == 256 {
+                command_seen = numeric == command_field;
+            }
+            if number == id_element {
+                id = numeric;
+            }
+            if number == 2048 {
+                dataset_seen = (numeric == 257) == response;
+            }
+            if number == 1792 {
+                priority_seen = numeric <= 2;
+            }
+            if number == 2304 {
+                status = numeric;
+            }
+        }
+        previous = number;
+        offset = start + length;
+    }
+    if !command_seen || !dataset_seen || id < 0 ||
+    (!response && (!class_seen || instance == "" || !priority_seen)) || (response && status < 0) {
+        return invalid;
+    }
+    Store { id, status, instance }
+}
+
+fn save(image: &mut Bytes, directory: str, instance: str, explicit: bool) -> i32 {
+    let checked = dataset::validate(image, explicit, instance);
+    if checked == 4 {
+        return 43264; // A900H, SOP 일치 오류
+    }
+    if checked != 0 {
+        return 49680; // C210H, 데이터셋 구문 오류
+    }
+    // 인스턴스 UID는 명령에서 점과 숫자만 통과시켰으므로 파일 이름으로 쓸 수 있다.
+    let path = f"{directory}/{instance}.dcm";
+    let published = dataset::publish(path, image, explicit, instance);
+    if published >= 0 {
+        return 0;
+    }
+    if published == -4 {
+        return 49681; // C211H, 같은 인스턴스 UID의 다른 내용
+    }
+    42752 // A700H, 보관 자원 오류
+}
+
+export fn serve(stream: &mut TcpStream, directory: str) -> str {
+    let pdu = bytes::new(wire::maximum_pdu());
+    let contexts = bytes::new(256);
+    let handshake = verification::negotiate(stream, pdu, contexts, true);
+    if handshake.maximum < 0 {
+        return handshake.outcome;
+    }
+
+    let command = bytes::new(dimse::maximum_command());
+    let image = bytes::new(dataset::maximum_dataset());
+    var context_id: i32 = 0;
+    var request_id: i32 = -1;
+    var instance = "";
+    var explicit = false;
+    while true {
+        let kind = wire::receive_pdu(stream, pdu);
+        if kind < 0 {
+            return verification::receive_failure(stream, kind);
+        }
+        if kind == 7 && bytes::len(pdu) == 4 {
+            return "peer-abort";
+        }
+        if kind == 5 && context_id == 0 && bytes::len(pdu) == 4 {
+            return verification::accept_release(stream, pdu);
+        }
+        if kind != 4 {
+            return verification::abort_association(stream, 2);
+        }
+        let size = bytes::len(pdu);
+        if size == 0 {
+            return verification::abort_association(stream, 6);
+        }
+        var offset: i32 = 0;
+        while offset < size {
+            let part = dimse::fragment(pdu, offset, size);
+            if part.context_id < 0 || (context_id != 0 && part.context_id != context_id) {
+                return verification::abort_association(stream, 6);
+            }
+            if context_id == 0 {
+                let syntax = ul::negotiated_syntax(contexts, part.context_id);
+                if syntax < 0 {
+                    return verification::abort_association(stream, 6);
+                }
+                context_id = part.context_id;
+                explicit = syntax == 1;
+            }
+            let length = part.end - part.start;
+            if request_id < 0 {
+                let assembled = bytes::len(command);
+                if !part.is_command || length > dimse::maximum_command() - assembled {
+                    return verification::abort_association(stream, 6);
+                }
+                wire::append_slice(command, pdu, part.start, length);
+                if part.final {
+                    let request = parse_store(command, false);
+                    if request.id < 0 {
+                        return verification::abort_association(stream, 6);
+                    }
+                    request_id = request.id;
+                    instance = request.instance;
+                }
+            } else {
+                let assembled = bytes::len(image);
+                if part.is_command || length > dataset::maximum_dataset() - assembled ||
+                (part.final && part.end != size) {
+                    return verification::abort_association(stream, 6);
+                }
+                wire::append_slice(image, pdu, part.start, length);
+                if part.final {
+                    let status = save(image, directory, instance, explicit);
+                    bytes::clear(command);
+                    store_command(command, request_id, instance, status);
+                    if !dimse::send_command(stream, command, context_id, handshake.maximum) {
+                        return "transport-error";
+                    }
+                    bytes::clear(command);
+                    bytes::clear(image);
+                    context_id = 0;
+                    request_id = -1;
+                }
+            }
+            offset = part.end;
+        }
+    }
+    "protocol-error"
+}
+
+fn send_request(stream: &mut TcpStream, command: &mut Bytes, image: &mut Bytes, context_id: i32, maximum: i32) -> bool {
+    dimse::send_command(stream, command, context_id, maximum) &&
+    dimse::send_fragments(stream, image, context_id, maximum, false)
+}
+
+export fn send(stream: &mut TcpStream, called_title: str, id: i32, image: &mut Bytes,
+    instance: str, explicit: bool) -> i32 {
+    let pdu = bytes::new(wire::maximum_pdu());
+    let primary_context: i32 = 1;
+    ul::request(pdu, primary_context, called_title, true, explicit);
+    if !wire::send_pdu(stream, 1, pdu) {
+        return -1;
+    }
+    let kind = wire::receive_pdu(stream, pdu);
+    if kind != 2 {
+        if kind != 3 {
+            verification::unexpected_response(stream, kind);
+        }
+        return -1;
+    }
+    let handshake = ul::parse_accept(pdu, primary_context, explicit);
+    if handshake.maximum < 0 {
+        ul::send_control(stream, 7, 0, 0, 0);
+        return -1;
+    }
+    let context_id = handshake.context_id;
+    let command = bytes::new(dimse::maximum_command());
+    store_command(command, id, instance, -1);
+    let sent = if explicit && !handshake.explicit {
+        let converted = bytes::new(dataset::maximum_dataset());
+        if !dataset::to_implicit(image, converted) {
+            verification::initiate_release(stream, pdu);
+            return -5;
+        }
+        send_request(stream, command, converted, context_id, handshake.maximum)
+    } else {
+        send_request(stream, command, image, context_id, handshake.maximum)
+    };
+    if !sent {
+        ul::send_control(stream, 7, 0, 0, 0);
+        return -2;
+    }
+    bytes::clear(command);
+    while true {
+        let kind = wire::receive_pdu(stream, pdu);
+        if kind != 4 {
+            verification::unexpected_response(stream, kind);
+            return -3;
+        }
+        let progress = dimse::append_command(pdu, command, context_id);
+        if progress.context_id < 0 {
+            verification::abort_association(stream, 6);
+            return -3;
+        }
+        if progress.complete {
+            break;
+        }
+    }
+    let reply = parse_store(command, true);
+    if reply.id != id || (reply.instance != "" && reply.instance != instance) {
+        verification::abort_association(stream, 6);
+        return -3;
+    }
+    if !verification::initiate_release(stream, pdu) {
+        return -4;
+    }
+    reply.status
+}
+
+#[test]
+fn parses_store_command_and_optional_response_uids() {
+    let output = bytes::new(dimse::maximum_command());
+    store_command(output, 51966, "1.2.3", -1);
+    let request = parse_store(output, false);
+    assert(request.id == 51966 && request.instance == "1.2.3");
+
+    let fields = bytes::new(dimse::maximum_command());
+    dimse::append_us(fields, 256, 32769);
+    dimse::append_us(fields, 288, request.id);
+    dimse::append_us(fields, 2048, 257);
+    dimse::append_us(fields, 2304, 0);
+    bytes::clear(output);
+    dimse::append_group(output, fields);
+    let reply = parse_store(output, true);
+    assert(reply.id == 51966 && reply.instance == "" && reply.status == 0);
+}

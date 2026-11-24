@@ -1,0 +1,4671 @@
+// 파서가 만든 Program을 정적으로 검사하고 실행한다.
+//
+// 설계 개요
+// ---------------
+// * `Checker`는 모든 정적 규칙(이름, 인수 개수, 타입, 단위, 프레임
+//   및 PHI 보호)을 수행하고 `Analysis`를 만든다. 이는 함수 시그니처와
+//   각 `Expr*`를 해석된 타입 및 호출/메서드/캐스트 정보에 대응시키는
+//   부가 테이블로 이루어진다.
+// * `Interpreter`는 그 부가 테이블만 사용해 프로그램을 평가한다. 타입을
+//   다시 계산하지 않으므로 검사와 평가가 어긋날 수 없다.
+// * `execute`는 실행할 바로 그 프로그램에 대해 항상 검사기를 먼저 실행하므로,
+//   정적으로 잘못된 프로그램은 아무 출력도 내지 않는다.
+//
+// 진단에는 소스 줄, 문자열 리터럴 내용 또는 보호된 데이터의 값이 절대 포함되지 않는다.
+// 타입, 단위, 프레임 및 식별자만 언급한다.
+
+#include "analysis.hpp"
+#include "i32.hpp"
+#include "modules.hpp"
+#include "ownership.hpp"
+#include "pattern_coverage.hpp"
+#include "repl.hpp"
+#include "scalar_io.hpp"
+#include "scheduler.hpp"
+#include "spatial.hpp"
+#include "syntax.hpp"
+#include "units.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <clocale>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <functional>
+#include <iostream>
+#include <iterator>
+#include <limits>
+#include <map>
+#include <memory>
+#include <optional>
+#include <ostream>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+namespace salus {
+namespace {
+
+using namespace detail;
+
+// ---------------------------------------------------------------------------
+// 작은 보조 함수
+// ---------------------------------------------------------------------------
+
+[[noreturn]] void fail(Position pos, const char* code, std::string message) {
+    throw Diagnostic{pos, code, std::move(message)};
+}
+
+bool is_space(char c) {
+    return std::isspace(static_cast<unsigned char>(c)) != 0;
+}
+
+bool is_word_char(char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_';
+}
+
+bool is_blank(std::string_view text) {
+    for (char c : text) {
+        if (!is_space(c)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// 경로, 연산자 또는 타입 표기에서 의미 없는 공백을 제거한다.
+// 두 단어 문자 사이의 공백은 실제 경계이므로 공백 하나로 유지하며,
+// 따라서 `Point3<L ps>`가 `Point3<Lps>`로 합쳐지는 일은 없다.
+// 단위 텍스트는 절대 압축하지 않으며, 그대로 parse_unit에 전달한다.
+std::string compact(std::string_view text) {
+    std::string result;
+    result.reserve(text.size());
+    bool gap = false;
+    for (char c : text) {
+        if (is_space(c)) {
+            gap = true;
+            continue;
+        }
+        if (gap && !result.empty() && is_word_char(result.back()) && is_word_char(c)) {
+            result.push_back(' ');
+        }
+        gap = false;
+        result.push_back(c);
+    }
+    return result;
+}
+
+[[noreturn]] void fail_empty_unit(Position pos) {
+    fail(pos, "E_UNIT",
+         "empty unit brackets; write [1] for an explicit dimensionless quantity or omit the "
+         "brackets for a bare f64");
+}
+
+std::string position_text(Position pos) {
+    return std::to_string(pos.line) + ":" + std::to_string(pos.column);
+}
+
+std::string plural_arguments(std::size_t count) {
+    return std::to_string(count) + (count == 1 ? " argument" : " arguments");
+}
+
+// "Base<A,B>rest" 또는 "Base::<A,B>rest"를 구성 요소로 나눈다.
+// 표기에 제네릭 인자 목록이 없으면 false를 반환한다.
+bool split_generic(const std::string& spelling, std::string& base,
+                   std::vector<std::string>& params, std::string& rest) {
+    const auto open = spelling.find('<');
+    if (open == std::string::npos) {
+        return false;
+    }
+    const auto close = spelling.find('>', open);
+    if (close == std::string::npos) {
+        return false;
+    }
+    base = spelling.substr(0, open);
+    if (base.size() >= 2 && base.compare(base.size() - 2, 2, "::") == 0) {
+        base.erase(base.size() - 2);
+    }
+    params.clear();
+    const std::string inside = spelling.substr(open + 1, close - open - 1);
+    std::size_t start = 0;
+    while (true) {
+        const auto comma = inside.find(',', start);
+        params.push_back(inside.substr(start, comma == std::string::npos ? std::string::npos
+                                                                          : comma - start));
+        if (comma == std::string::npos) {
+            break;
+        }
+        start = comma + 1;
+    }
+    rest = spelling.substr(close + 1);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// 타입
+// ---------------------------------------------------------------------------
+
+constexpr int max_array_rank = 256;
+constexpr const char* atomic_name = "AtomicI32";
+
+Type struct_type(const StructInfo& structure) {
+    Type t;
+    t.kind = Kind::Struct;
+    t.structure = &structure;
+    return t;
+}
+
+bool is_enum(const Type& type) {
+    return type.kind == Kind::Struct && type.structure->decl->variants.has_value();
+}
+
+const Type& leaf_type(const Type& type) {
+    const Type* t = &type;
+    while (t->kind == Kind::Array) t = t->element.get();
+    return *t;
+}
+
+bool is_live_handle(Kind kind) {
+    return kind == Kind::Bytes || kind == Kind::TcpListener || kind == Kind::TcpStream;
+}
+
+bool is_owned(const Type& type) {
+    const auto kind = leaf_type(type).kind;
+    return kind == Kind::Struct || is_live_handle(kind);
+}
+
+Type void_type() { return Type{}; }
+
+Type number_type(Unit unit, bool quantity) {
+    Type t;
+    t.kind = Kind::Number;
+    t.unit = std::move(unit);
+    t.quantity = quantity;
+    return t;
+}
+
+Type simple_type(Kind kind) {
+    Type t;
+    t.kind = kind;
+    return t;
+}
+
+Type point_type(Frame frame) {
+    Type t;
+    t.kind = Kind::Point;
+    t.frame = frame;
+    return t;
+}
+
+Type affine_type(Frame from, Frame to) {
+    Type t;
+    t.kind = Kind::Affine;
+    t.frame = from;
+    t.target = to;
+    return t;
+}
+
+Type array_type(Type element, std::int32_t length, Position pos) {
+    if (element.rank >= max_array_rank) fail(pos, "E_TYPE", "array type is nested too deeply");
+    Type t;
+    t.kind = Kind::Array;
+    t.rank = element.rank + 1;
+    t.element = std::make_shared<const Type>(std::move(element));
+    t.length = length;
+    return t;
+}
+
+// 배열 리터럴에 쓰이는 기대 타입 문맥이며, 다른 타입은 문맥을 주지 않는다.
+const Type* array_context(const Type& t) {
+    return t.kind == Kind::Array ? &t : nullptr;
+}
+
+bool same_type(const Type& a, const Type& b) {
+    if (a.kind != b.kind) {
+        return false;
+    }
+    switch (a.kind) {
+    case Kind::Number:
+        return a.unit == b.unit;
+    case Kind::Point:
+        return a.frame == b.frame;
+    case Kind::Affine:
+        return a.frame == b.frame && a.target == b.target;
+    case Kind::Array:
+        return a.length == b.length && same_type(*a.element, *b.element);
+    case Kind::Struct:
+        return a.structure == b.structure;
+    default:
+        return true;
+    }
+}
+
+// 이미 같다고 알려진 두 타입을 결합하되, 어느 한쪽에서라도 양(quantity)인
+// 모든 무차원 수의 quantity 플래그를 유지한다.
+Type join_types(Type a, const Type& b) {
+    if (a.kind != b.kind) return a; // 다른 분기는 조기에 반환할 수 있다.
+    if (a.kind == Kind::Number) a.quantity = a.quantity || b.quantity;
+    if (a.kind == Kind::Array && a.element != b.element) {
+        a.element = std::make_shared<const Type>(join_types(*a.element, *b.element));
+    }
+    return a;
+}
+
+bool is_protected(const Type& t) {
+    const Type& leaf = leaf_type(t);
+    if (leaf.kind == Kind::Struct) return leaf.structure->protected_fields;
+    return leaf.kind == Kind::Phi || leaf.kind == Kind::PatientId;
+}
+
+std::string frame_name(Frame frame) {
+    return frame == Frame::Lps ? "Lps" : "Ras";
+}
+
+std::string type_text(const Type& t) {
+    switch (t.kind) {
+    case Kind::Void:
+        return "void";
+    case Kind::Never:
+        return "never"; // 자신의 함수에서 반환하는 식의 내부 타입이다.
+    case Kind::Number:
+        if (!t.quantity && t.unit.symbols.empty()) {
+            return "f64";
+        }
+        return "f64[" + unit_text(t.unit) + "]";
+    case Kind::Int32:
+        return "i32";
+    case Kind::Bytes: return "Bytes";
+    case Kind::TcpListener: return "TcpListener";
+    case Kind::TcpStream: return "TcpStream";
+    case Kind::Range:
+        return "Range<i32>";
+    case Kind::JobPriority:
+        return "task::Priority";
+    case Kind::Bool:
+        return "bool";
+    case Kind::Text:
+        return "str";
+    case Kind::Point:
+        return "Point3<" + frame_name(t.frame) + ">";
+    case Kind::Affine:
+        return "Affine<" + frame_name(t.frame) + "," + frame_name(t.target) + ">";
+    case Kind::Phi:
+        return "Phi<str>";
+    case Kind::PatientId:
+        return "PatientId";
+    case Kind::Array:
+        return "[" + type_text(*t.element) + "; " + std::to_string(t.length) + "]";
+    case Kind::Struct:
+        // 가져온 모듈의 타입은 정의 모듈의 전체 이름을 붙인다. 이름이 같은 다른 선언과 진단에서 구별된다.
+        return t.structure->module.empty() ? t.structure->decl->name
+                                           : t.structure->module + "::" + t.structure->decl->name;
+    case Kind::Channel:
+        return "Channel<i32>";
+    case Kind::TaskScope:
+        return "task scope";
+    case Kind::Atomic:
+        return atomic_name;
+    }
+    return "?";
+}
+
+Frame parse_frame(const std::string& name, Position pos) {
+    if (name == "Lps") {
+        return Frame::Lps;
+    }
+    if (name == "Ras") {
+        return Frame::Ras;
+    }
+    fail(pos, "E_TYPE",
+         "unsupported coordinate frame `" + name +
+             "`; this prototype supports only the frames Lps and Ras");
+}
+
+// 함수·구조체 표의 키다. 시작 소스(0번)는 단일 파일 프로그램과 같은 이름을 쓴다. 가져온 모듈의 선언은
+// 소스 번호를 앞에 붙여, 같은 이름이 여러 모듈에 있어도 섞이지 않고 소스에서 직접 쓸 수도 없게 한다.
+std::string scoped_name(std::uint32_t file, std::string_view name) {
+    return file == 0 ? std::string(name) : std::to_string(file) + ":" + std::string(name);
+}
+
+// 구조체·열거형 표기(`Name` 또는 `한정자::Name`)를 표기가 있는 위치에서 해석한다. 사용자 타입이 아니면
+// nullptr을 돌려주어 내장 타입 표기로 넘긴다. 다른 모듈의 비공개 타입처럼 잘못 쓴 이름은 직접 진단한다.
+using NamedType = std::function<const StructInfo*(const std::string&, Position)>;
+
+// 타입 표기를 파싱한다. `void`는 Kind::Void로 반환하며, 호출자가 자기 위치에서
+// void를 허용할지 결정한다. 구조체 이름은 표기가 있는 소스(pos.file)를 기준으로 named가 찾는다.
+Type parse_type(std::string_view raw, Position pos, const NamedType& named, int rank = 0) {
+    if (raw.starts_with('[')) {
+        if (rank >= max_array_rank) fail(pos, "E_TYPE", "array type is nested too deeply");
+        // 파서는 배열을 [T;N]으로 표기한다. T가 다른 배열이거나 단위 식을 포함하더라도
+        // 바깥 구분자는 항상 마지막에 있다.
+        const auto semi = raw.rfind(';');
+        if (semi == std::string_view::npos || !raw.ends_with(']')) {
+            fail(pos, "E_TYPE", "malformed array type; write `[T;N]`, e.g. `[f64[mg];3]`");
+        }
+        Type element = parse_type(raw.substr(1, semi - 1), pos, named, rank + 1);
+        if (element.kind == Kind::Void) {
+            fail(pos, "E_TYPE", "array elements cannot have type void; use a value type such as f64");
+        }
+        const auto length = parse_i32_literal(raw.substr(semi + 1, raw.size() - semi - 2), false, pos);
+        return array_type(std::move(element), length, pos);
+    }
+
+    // f64[unit]: 대괄호 내용은 변경 없이 parse_unit에 전달하므로, 두 원자를 구분하는
+    // 공백(예: `m L`)은 합쳐지지 않고 진단된다.
+    const std::size_t open = raw.find('[');
+    const std::size_t close = raw.rfind(']');
+    if (open != std::string_view::npos && close != std::string_view::npos && open < close &&
+        compact(raw.substr(0, open)) == "f64" && is_blank(raw.substr(close + 1))) {
+        const std::string_view inner = raw.substr(open + 1, close - open - 1);
+        if (is_blank(inner)) {
+            fail_empty_unit(pos);
+        }
+        return number_type(parse_unit(inner, pos), true);
+    }
+
+    if (is_live_handle_borrow(raw))
+        fail(pos, "E_TYPE", "a resource borrow is only allowed as a synchronous parameter");
+    const std::string s = compact(raw);
+    if (const StructInfo* info = named(s, pos)) return struct_type(*info);
+    if (s.empty() || s == "void") {
+        return void_type();
+    }
+    if (s == "f64") {
+        return number_type(Unit{}, false);
+    }
+    if (s == "i32") {
+        return simple_type(Kind::Int32);
+    }
+    if (s == "Bytes") return simple_type(Kind::Bytes);
+    if (s == "TcpListener") return simple_type(Kind::TcpListener);
+    if (s == "TcpStream") return simple_type(Kind::TcpStream);
+    if (s == "task::Priority") return simple_type(Kind::JobPriority);
+    if (s == "Range<i32>") return simple_type(Kind::Range);
+    if (s == "Range" || s.starts_with("Range<"))
+        fail(pos, "E_TYPE", "unsupported range type `" + s + "`; write Range<i32>");
+    if (s == "bool") {
+        return simple_type(Kind::Bool);
+    }
+    if (s == "&str" || s == "str" || s == "String") {
+        return simple_type(Kind::Text);
+    }
+    if (s == "PatientId") {
+        return simple_type(Kind::PatientId);
+    }
+    if (s.starts_with("Channel<") && s.ends_with('>')) {
+        const std::string element = s.substr(8, s.size() - 9);
+        if (element == "i32") return simple_type(Kind::Channel);
+        fail(pos, "E_TYPE",
+             "unsupported channel type `" + s + "`; channels carry only i32, write Channel<i32>");
+    }
+    if (s == "Channel") {
+        fail(pos, "E_TYPE", "`Channel` needs its element type; write Channel<i32>");
+    }
+    if (s == atomic_name) {
+        return simple_type(Kind::Atomic);
+    }
+    std::string base;
+    std::string rest;
+    std::vector<std::string> params;
+    if (split_generic(s, base, params, rest) && rest.empty()) {
+        if (base == "Point3" && params.size() == 1) {
+            return point_type(parse_frame(params[0], pos));
+        }
+        if (base == "Phi" && params.size() == 1) {
+            if (params[0] == "str" || params[0] == "&str" || params[0] == "String") {
+                return simple_type(Kind::Phi);
+            }
+            fail(pos, "E_TYPE",
+                 "unsupported type `" + s + "`; protected data is only available as Phi<str>");
+        }
+        if (base == "Affine" && params.size() == 2) {
+            const Frame from = parse_frame(params[0], pos);
+            const Frame to = parse_frame(params[1], pos);
+            if (from == to) {
+                fail(pos, "E_SPACE",
+                     "Affine<" + params[0] + "," + params[1] +
+                         "> would map a frame onto itself; flip_xy transforms between "
+                         "different frames, e.g. Affine<Ras,Lps> or Affine<Lps,Ras>");
+            }
+            return affine_type(from, to);
+        }
+    }
+    fail(pos, "E_TYPE",
+         "unsupported type `" + s +
+             "`; supported types are f64, f64[unit], i32 (without a unit), bool, str, &str, String, void, "
+             "Point3<Lps>, Point3<Ras>, Affine<From,To>, Phi<str>, PatientId, Channel<i32>, AtomicI32, arrays [T;N] and declared structs or enums");
+}
+
+// 숫자 리터럴 표기를 double로 파싱한다. 잘못된 표기에는 std::nullopt를 반환한다.
+// 범위를 벗어난 리터럴은 무한대가 되며, 이는 리터럴을 평가할 때
+// 런타임 오류로 보고된다.
+std::optional<double> parse_number(std::string_view spelling) {
+    std::string digits;
+    for (char c : spelling) {
+        if (c == '_') {
+            continue;
+        }
+        if (std::isdigit(static_cast<unsigned char>(c)) || c == '.' || c == 'e' || c == 'E' ||
+            c == '+' || c == '-') {
+            digits.push_back(c);
+            continue;
+        }
+        return std::nullopt;
+    }
+    if (digits.empty()) {
+        return std::nullopt;
+    }
+    // strtod는 C 로캘의 소수점 구분자를 따르므로, 결과가 호스트 로캘에
+    // 의존하지 않도록 그에 맞춰 조정한다.
+    const std::lconv* conv = std::localeconv();
+    if (conv != nullptr && conv->decimal_point != nullptr && conv->decimal_point[0] != '\0' &&
+        conv->decimal_point[0] != '.') {
+        for (char& c : digits) {
+            if (c == '.') {
+                c = conv->decimal_point[0];
+            }
+        }
+    }
+    char* end = nullptr;
+    const double value = std::strtod(digits.c_str(), &end);
+    if (end != digits.c_str() + digits.size()) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+// ---------------------------------------------------------------------------
+// 검사기와 인터프리터가 공유하는 분석 결과
+// ---------------------------------------------------------------------------
+
+// 태그가 없고 숫자로만 된 숫자 리터럴이다.
+bool is_bare_integer(const Expr& e) {
+    return e.kind == Expr::Kind::Number && e.unit.empty() && is_decimal_integer(e.text);
+}
+
+// 리터럴 결과는 상대 피연산자의 정수 문맥에서 다시 검사할 수 있다.
+// 이름, 호출 또는 캐스트는 자기 타입을 스스로 확정한다.
+bool is_integer_literal_tree(const Expr& e) {
+    if (e.kind == Expr::Kind::Unary) {
+        return e.text == "-" && is_integer_literal_tree(e.args.front());
+    }
+    if (e.kind == Expr::Kind::Binary && !is_comparison(e.text)) {
+        return is_integer_literal_tree(e.args[0]) && is_integer_literal_tree(e.args[1]);
+    }
+    if (e.kind == Expr::Kind::Block && !e.body.empty() && e.body.back().kind == Statement::Kind::Tail) {
+        return is_integer_literal_tree(e.body.back().values.front());
+    }
+    if (e.kind == Expr::Kind::If && e.args.size() == 3) {
+        return is_integer_literal_tree(e.args[1]) && is_integer_literal_tree(e.args[2]);
+    }
+    if (e.kind == Expr::Kind::Match || e.kind == Expr::Kind::IfLet) {
+        return std::ranges::all_of(e.arms, [&](const MatchArm& arm) {
+            return is_integer_literal_tree(e.args[arm.value]);
+        });
+    }
+    return is_bare_integer(e);
+}
+
+// ---------------------------------------------------------------------------
+// 검사기
+// ---------------------------------------------------------------------------
+
+enum class ModuleCheck { Program, Library, Editor };
+
+class Checker {
+public:
+    Checker(const Program& program, Analysis& analysis) : program_(program), analysis_(analysis) {}
+
+    void collect_declarations() {
+        mm_ = parse_unit("mm", Position{});
+        collect_structures();
+        collect_signatures();
+    }
+
+    void check_module(ModuleCheck mode, Callers* callers = nullptr,
+                      std::vector<Diagnostic>* diagnostics = nullptr, std::size_t limit = 1, Effects* effects = nullptr) {
+        if (mode != ModuleCheck::Editor && program_.modules.empty())
+            for (const auto& imported : program_.imports)
+                if (!imported.reexports.empty())
+                    fail(imported.pos, "E_MODULE_UNSUPPORTED", "this command does not load local module re-exports");
+        collect_declarations();
+        const auto independent = [&](auto inspect) {
+            try { inspect(); }
+            catch (const Diagnostic& diagnostic) {
+                if (diagnostics) diagnostics->push_back(diagnostic);
+                else if (mode != ModuleCheck::Editor) throw;
+            }
+        };
+        const auto full = [&] { return diagnostics && diagnostics->size() >= limit; };
+        if (mode == ModuleCheck::Program || (mode == ModuleCheck::Library && analysis_.functions.contains("main")))
+            independent([&] { check_main(); });
+        for (const Function& fn : program_.functions) {
+            if (full()) return;
+            independent([&] { check_body(fn); });
+        }
+        for (const Structure& structure : program_.structures) {
+            if (full()) return;
+            if (structure.destructor) independent([&] { check_body(*structure.destructor); });
+        }
+        // 함수 간 효과를 분석하려면 검사된 본문 전체 집합이 필요하다.
+        if (mode != ModuleCheck::Editor && (!diagnostics || diagnostics->empty())) check_effects();
+        if (effects) {
+            *effects = module_effects();
+            effects->predicate_targets = restricted_targets();
+            for (const auto& [callee, sources] : callers_)
+                for (const auto* caller : sources) effects->callees[caller].push_back(callee);
+        }
+        if (callers) *callers = std::move(callers_);
+    }
+
+    FunctionSet restricted_targets() const {
+        FunctionSet targets;
+        for (const auto& call : restricted_calls_)
+            if (std::string_view(call.context) != "REPL call") targets.insert(call.callee);
+        return targets;
+    }
+
+    Type check_cell(const Statement& st, Bindings<BindingType>& scope, const Function& console,
+                    const Effects* loaded_effects = nullptr) {
+        current_function_ = &console;
+        in_cell_ = true;
+        in_contract_ = false;
+        immediate_ = nullptr;
+        scope_depth_ = 0;
+        restricted_calls_.clear();
+        if (st.kind == Statement::Kind::Return) fail(st.pos, "E_TYPE", "return requires a function");
+        const Type result = st.kind == Statement::Kind::Let ? check_let(st, scope) :
+                            st.kind == Statement::Kind::LetElse ? check_pattern_let(st, scope) :
+                            check_expr(single_value(st), scope);
+        check_effects(loaded_effects);
+        return st.kind == Statement::Kind::Let ? scope.locals.at(st.name) : result;
+    }
+
+    MoveFacts move_facts(const Expr& expr) const {
+        if (expr.kind == Expr::Kind::Number) {
+            const auto it = analysis_.exprs.find(&expr);
+            return {false, false, false, it != analysis_.exprs.end() && it->second.pattern_exhaustive};
+        }
+        const auto& info = analysis_.exprs.at(&expr);
+        const auto& t = info.type;
+        std::optional<std::int64_t> iterations;
+        if (t.kind == Kind::Array) iterations = t.length;
+        if (t.kind == Kind::Range && expr.kind == Expr::Kind::Range) {
+            const auto first = analysis_.exprs.at(&expr.args[0]).i32_literal;
+            const auto end = analysis_.exprs.at(&expr.args[1]).i32_literal;
+            if (first && end) iterations = I32Range::bounded(*first, *end, is_inclusive_range(expr.text)).count();
+        }
+        return MoveFacts{is_owned(t), t.kind == Kind::Struct && t.structure->decl->destructor.has_value(),
+                         t.kind == Kind::Never, info.pattern_exhaustive, &info.borrowed_args, iterations};
+    }
+
+private:
+    using Scope = Bindings<BindingType>;
+
+    // 태스크 본문이나 술어는 새로운 제어 흐름 경계를 시작한다. 그 안의 루프는
+    // 여전히 자신의 점프를 스스로 처리할 수 있다.
+    struct LoopTarget {
+        bool*& target;
+        bool* previous;
+        LoopTarget(bool*& current, bool* next) : target(current), previous(std::exchange(current, next)) {}
+        ~LoopTarget() { target = previous; }
+    };
+
+    // -- 선언 -------------------------------------------------------
+
+    Type resolve_type(const TypeRef& ref) const {
+        return parse_type(ref.name, ref.pos, named_type());
+    }
+
+    NamedType named_type() const {
+        return [this](const std::string& path, Position pos) { return nominal(path, pos); };
+    }
+
+    // -- 모듈 사이의 이름 ---------------------------------------------
+    //
+    // 한정하지 않은 구조체·열거형 이름은 그 표기가 있는 소스의 선언만 가리킨다. `한정자::Name`은 그 소스가 직접
+    // 가져온 모듈의 `export struct`·`export enum`이다. 타입의 식별은 선언 하나(StructInfo)이므로, 다른 모듈을
+    // 거쳐 받은 값도 정의 모듈의 타입을 유지하고, 다이아몬드로 두 번 보이는 모듈도 같은 선언을 가리킨다.
+
+    // 한정자가 file이 직접 가져온 로컬 모듈이면 그 모듈 번호다. 다른 소스가 가져온 모듈은 보이지 않는다.
+    // 로더를 거치지 않은 소스(REPL, 영향 분석, 편집기 탐색)에서 로컬 import의 한정자를 쓰면 다른 이름으로
+    // 해석하지 않고 거부한다.
+    std::optional<std::uint32_t> imported_module(const std::string& qualifier, const std::string& path,
+                                                 Position pos) const {
+        if (program_.modules.empty()) {
+            for (const Import& imported : program_.imports) {
+                if (imported.reexports.empty() && !is_library_import(imported.name) && imported.qualifier() == qualifier) {
+                    fail(pos, "E_MODULE_UNSUPPORTED",
+                         "`" + path + "` uses local module `" + imported.name +
+                             "`, which this command does not load; check, run, build or test the source file by its path");
+                }
+            }
+            return std::nullopt;
+        }
+        const auto& imports = program_.modules.at(pos.file).imports;
+        const auto target = imports.find(qualifier);
+        if (target == imports.end()) return std::nullopt;
+        return target->second;
+    }
+
+    std::string direct_import_hint(const std::string& qualifier, Position pos) const {
+        const std::string suffix = "." + qualifier;
+        std::string aliases;
+        const auto mention = [&](std::string_view module, std::string_view binding) {
+            if (binding == qualifier || (module != qualifier && !module.ends_with(suffix))) return;
+            if (!aliases.empty()) aliases += ", ";
+            aliases += "`";
+            aliases += binding;
+            aliases += "`";
+        };
+        if (program_.modules.empty()) {
+            for (const Import& imported : program_.imports)
+                if (imported.reexports.empty() && !is_library_import(imported.name)) mention(imported.name, imported.qualifier());
+        } else {
+            for (const auto& [binding, target] : program_.modules.at(pos.file).imports)
+                mention(program_.modules.at(target).name, binding);
+        }
+        if (aliases.empty()) return "a direct import whose last name component is `" + qualifier + "`";
+        return "a direct import with qualifier `" + qualifier + "`; this file uses " + aliases +
+               " for imports with that last name component";
+    }
+
+    std::string member_key(std::uint32_t target, const std::string& name, LinkedExport::Kind kind) const {
+        const auto [file, member] = modules::member_origin(program_.modules, target, name, kind);
+        return scoped_name(file, member);
+    }
+
+    // `한정자::name`이 가리키는 다른 모듈의 공개 구조체·열거형이다. 한정자가 이 소스의 로컬 import가 아니면 nullptr.
+    const StructInfo* foreign_type(const std::string& qualifier, const std::string& name, const std::string& path,
+                                   Position pos) const {
+        const auto module = imported_module(qualifier, path, pos);
+        if (!module) return nullptr;
+        const std::string& owner = program_.modules.at(*module).name;
+        const auto it = analysis_.structures.find(member_key(*module, name, LinkedExport::Kind::Type));
+        if (it == analysis_.structures.end())
+            fail(pos, "E_NAME", "module `" + owner + "` has no struct or enum `" + name + "`");
+        const Structure& decl = *it->second.decl;
+        if (!decl.exported) {
+            fail(pos, "E_MODULE_PRIVATE",
+                 "`" + name + "` is private to module `" + owner + "`; declare it `export " +
+                     (decl.variants ? "enum " : "struct ") + name + "` to use it from another module");
+        }
+        return &it->second;
+    }
+
+    // 타입 표기 `Name` 또는 `한정자::Name`을 path가 있는 위치(pos.file)에서 해석한다. 사용자 타입이 아니면 nullptr.
+    const StructInfo* nominal(const std::string& path, Position pos) const {
+        const auto sep = path.find("::");
+        if (sep == std::string::npos) {
+            const auto it = analysis_.structures.find(scoped_name(pos.file, path));
+            if (it != analysis_.structures.end()) return &it->second;
+            // 내장 타입 이름이 아닌데 직접 가져온 모듈이 같은 이름을 공개하면 한정한 표기를 알려 준다.
+            static const std::unordered_set<std::string_view> builtin = {
+                "void", "f64", "i32", "bool", "str", "String", "PatientId", "Range", "Channel", atomic_name};
+            if (is_identifier(path) && !builtin.contains(path)) {
+                if (const std::string hint = imported_type_hint(pos.file, path); !hint.empty())
+                    fail(pos, "E_NAME", "unknown type `" + path + "` in this file" + hint);
+            }
+            return nullptr;
+        }
+        const std::string qualifier = path.substr(0, sep), name = path.substr(sep + 2);
+        if (!is_identifier(qualifier) || !is_identifier(name)) return nullptr;
+        if (const StructInfo* info = foreign_type(qualifier, name, path, pos)) return info;
+        if (is_builtin_namespace(qualifier)) return nullptr; // task::Priority 같은 내장 표기다.
+        fail(pos, "E_NAME",
+             "unknown type `" + path + "`; `" + qualifier + "` is not the qualifier of a module imported by this "
+             "file; a type of another module needs " + direct_import_hint(qualifier, pos));
+    }
+
+    // 직접 가져온 모듈이 name이라는 공개 구조체·열거형을 내보내면 한정한 표기를 알려 준다. 비공개 타입과
+    // 간접으로 연결된 모듈의 이름은 드러내지 않는다.
+    std::string imported_type_hint(std::uint32_t file, const std::string& name) const {
+        if (program_.modules.empty()) return {};
+        std::string hint;
+        for (const auto& [qualifier, target] : program_.modules.at(file).imports) {
+            const auto it = analysis_.structures.find(member_key(target, name, LinkedExport::Kind::Type));
+            if (it != analysis_.structures.end() && it->second.decl->exported)
+                hint += (hint.empty() ? "; an imported module exports it as `" : "` or `") + qualifier + "::" + name;
+        }
+        return hint.empty() ? hint : hint + "`";
+    }
+
+    static bool is_identifier(std::string_view text) {
+        return !text.empty() && std::ranges::all_of(text, is_word_char);
+    }
+
+    // 진단에서 file의 작성자가 이 타입을 쓰는 표기다. 직접 가져온 모듈의 타입은 한정자를 붙이고, 이 파일에서
+    // 이름을 쓸 수 없는 타입은 정의 모듈의 전체 이름으로 쓴다.
+    std::string spelled(const StructInfo& info, std::uint32_t file) const {
+        const std::uint32_t owner = info.decl->pos.file;
+        if (owner == file) return info.decl->name;
+        if (!program_.modules.empty()) {
+            for (const auto& [qualifier, target] : program_.modules.at(file).imports)
+                if (target == owner) return qualifier + "::" + info.decl->name;
+            for (const auto& [qualifier, target] : program_.modules.at(file).imports)
+                for (const auto& [name, item] : program_.modules.at(target).reexports)
+                    if (item.kind == LinkedExport::Kind::Type && item.owner == owner && item.member == info.decl->name)
+                        return qualifier + "::" + name;
+        }
+        return type_text(struct_type(info));
+    }
+
+    std::string module_of(const StructInfo& info) const {
+        if (!info.module.empty()) return "module `" + info.module + "`";
+        return program_.module_name.empty() ? std::string("the entry source") : "module `" + program_.module_name + "`";
+    }
+
+    // 다른 모듈의 비공개 구조체·열거형 값이 그 모듈 밖의 식에 나타나지 않게 한다. 배열은 원소 타입까지 본다.
+    // 공개 구조체 안의 비공개 필드 타입은 그 구조체를 통째로 넘기는 일을 막지 않는다. 값이 그 타입으로
+    // 드러나는 지점(다른 모듈의 함수 서명, 필드 읽기, 변형의 생성과 분해)에서만 부른다.
+    void require_visible(const Type& type, Position at, const std::string& what) const {
+        const Type& leaf = leaf_type(type);
+        if (leaf.kind != Kind::Struct) return;
+        const Structure& decl = *leaf.structure->decl;
+        if (decl.exported || decl.pos.file == at.file) return;
+        fail(at, "E_MODULE_PRIVATE",
+             what + " exposes `" + type_text(type) + "`, whose " + (decl.variants ? "enum" : "struct") +
+                 " is private to its module; the module must declare `export " + (decl.variants ? "enum " : "struct ") +
+                 decl.name + "` or keep such values inside the module");
+    }
+
+    // 소멸자 호출 가능성을 셀 때는 배열의 원소 타입까지 내려간다. 길이가 0인 배열에는 실제로 해제할 원소가 없다.
+    const std::vector<const Function*>* destructors_of(const Type& type) const {
+        const Type* t = &type;
+        while (t->kind == Kind::Array) {
+            if (t->length == 0) return nullptr;
+            t = t->element.get();
+        }
+        return t->kind == Kind::Struct ? &t->structure->destructors : nullptr;
+    }
+
+    void resolve_layout(StructInfo& info, int nesting) {
+        if (info.state == StructInfo::State::Ready) return;
+        if (info.state == StructInfo::State::Resolving) {
+            fail(info.decl->pos, "E_TYPE", "recursive by-value field in struct `" + info.decl->name + "`");
+        }
+        if (nesting >= max_array_rank) fail(info.decl->pos, "E_TYPE", "struct fields are nested too deeply");
+        info.state = StructInfo::State::Resolving;
+        info.depth = 1;
+        std::unordered_set<const Function*> seen;
+        if (info.decl->destructor) info.destructors.push_back(&*info.decl->destructor);
+        const auto include = [&](const Type& field) {
+            const Type& leaf = leaf_type(field);
+            int levels = field.rank + 1;
+            if (leaf.kind == Kind::Struct) {
+                const Structure& decl = *leaf.structure->decl;
+                auto& child = analysis_.structures.at(scoped_name(decl.pos.file, decl.name));
+                resolve_layout(child, nesting + 1);
+                levels += child.depth;
+            }
+            if (levels > max_array_rank) fail(info.decl->pos, "E_TYPE", "struct fields are nested too deeply");
+            if (levels > info.depth) info.depth = levels;
+            info.protected_fields |= is_protected(field);
+            if (const auto* targets = destructors_of(field)) {
+                for (const Function* dtor : *targets) {
+                    if (seen.insert(dtor).second) info.destructors.push_back(dtor);
+                }
+            }
+        };
+        for (const Type& field : info.fields) include(field);
+        for (const VariantInfo& variant : info.variants)
+            for (const Type& field : variant.fields) include(field);
+        info.state = StructInfo::State::Ready;
+    }
+
+    void collect_fields(FieldLayout& layout, const std::vector<Parameter>& fields, const std::string& name) {
+        for (const Parameter& field : fields) {
+            if (!field.name.empty() && !layout.field_indices.emplace(field.name, layout.fields.size()).second)
+                fail(field.pos, "E_NAME", "duplicate field `" + field.name + "` in `" + name + "`");
+            Type type = resolve_type(field.type);
+            if (type.kind == Kind::Void) fail(field.pos, "E_TYPE", "a field cannot have type void");
+            layout.fields.push_back(std::move(type));
+        }
+    }
+
+    void collect_structures() {
+        static const std::unordered_set<std::string> builtin_names = {
+            "void", "f64", "i32", "bool", "str", "String", "PatientId", "Point3", "Affine", "Phi",
+            atomic_name, "Bytes", "TcpListener", "TcpStream"
+        };
+        for (const Structure& decl : program_.structures) {
+            if (builtin_names.contains(decl.name)) {
+                fail(decl.pos, "E_NAME", "type `" + decl.name + "` conflicts with a built-in type");
+            }
+            // 선언마다 표의 항목 하나가 타입 하나다. 다른 모듈은 `한정자::이름`으로 공개 타입만 가리킨다.
+            auto [entry, inserted] = analysis_.structures.try_emplace(scoped_name(decl.pos.file, decl.name));
+            if (!inserted) fail(decl.pos, "E_NAME", "type `" + decl.name + "` is declared twice");
+            entry->second.decl = &decl;
+            if (decl.pos.file != 0 && decl.pos.file < program_.modules.size())
+                entry->second.module = program_.modules[decl.pos.file].name;
+        }
+        for (const Structure& decl : program_.structures) {
+            StructInfo& info = analysis_.structures.at(scoped_name(decl.pos.file, decl.name));
+            collect_fields(info, decl.fields, decl.name);
+            if (!decl.variants) continue;
+            for (const EnumVariant& variant : *decl.variants) {
+                const auto tag = info.variants.size();
+                if (tag >= static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()))
+                    fail(variant.name.pos, "E_TYPE", "too many enum variants");
+                if (!info.variant_indices.emplace(variant.name.name, tag).second)
+                    fail(variant.name.pos, "E_NAME", "duplicate variant `" + variant.name.name + "` in `" + decl.name + "`");
+                VariantInfo& layout = info.variants.emplace_back();
+                layout.decl = &variant;
+                layout.tag = static_cast<std::int32_t>(tag);
+                collect_fields(layout, variant.fields, decl.name + "::" + variant.name.name);
+            }
+        }
+        for (auto& entry : analysis_.structures) {
+            auto& info = entry.second;
+            resolve_layout(info, 0);
+            if (info.decl->destructor) {
+                analysis_.signatures.emplace(&*info.decl->destructor,
+                                             Signature{{struct_type(info)}, void_type()});
+            }
+        }
+    }
+
+    void collect_signatures() {
+        for (const Function& fn : program_.functions) {
+            if (fn.name == "assert") fail(fn.pos, "E_NAME", "`assert` is a built-in function; choose another name");
+            // 가져온 모듈도 async fn을 선언하고 태스크 연산을 쓸 수 있다. 이름은 모듈마다 따로 있다(scoped_name).
+            const auto existing = analysis_.functions.find(scoped_name(fn.pos.file, fn.name));
+            if (existing != analysis_.functions.end()) {
+                fail(fn.pos, "E_NAME",
+                     "function `" + fn.name + "` is defined more than once (first definition at " +
+                         position_text(existing->second->pos) + "); rename or remove one of them");
+            }
+
+            Signature sig;
+            std::map<std::string, Position> seen;
+            for (const Parameter& param : fn.params) {
+                const auto dup = seen.find(param.name);
+                if (dup != seen.end()) {
+                    fail(param.pos, "E_NAME",
+                         "parameter `" + param.name + "` of `" + fn.name +
+                             "` is declared twice (first at " + position_text(dup->second) +
+                             "); give each parameter a distinct name");
+                }
+                seen.emplace(param.name, param.pos);
+                if (is_blank(param.type.name)) {
+                    fail(param.pos, "E_TYPE",
+                         "parameter `" + param.name + "` of `" + fn.name + "` needs a type");
+                }
+                TypeRef type = param.type;
+                if (is_live_handle_borrow(type.name)) {
+                    if (fn.is_async) fail(type.pos, "E_TYPE", "a resource borrow requires a synchronous function");
+                    type.name.erase(0, 5);
+                }
+                Type t = resolve_type(type);
+                if (t.kind == Kind::Void) {
+                    fail(param.type.pos, "E_TYPE",
+                         "parameter `" + param.name + "` of `" + fn.name +
+                             "` cannot have type void; use a value type such as f64 or str");
+                }
+                sig.params.push_back(std::move(t));
+            }
+            sig.result = resolve_type(fn.result);
+            if (fn.is_test && (!sig.params.empty() || (sig.result.kind != Kind::Void && sig.result.kind != Kind::Int32)))
+                fail(fn.pos, "E_TYPE", "#[test] functions must take no parameters and return void or i32");
+
+            analysis_.functions.emplace(scoped_name(fn.pos.file, fn.name), &fn);
+            analysis_.signatures.emplace(&fn, std::move(sig));
+        }
+    }
+
+    void check_main() {
+        const auto it = analysis_.functions.find("main");
+        if (it == analysis_.functions.end()) {
+            fail(Position{}, "E_NAME",
+                 "the program has no entry point; add `fn main() { ... }`");
+        }
+        const Function& fn = *it->second;
+        const Signature& sig = analysis_.signatures.at(&fn);
+        if (!fn.params.empty()) {
+            fail(fn.pos, "E_TYPE",
+                 "`main` must take no parameters but declares " + plural_arguments(fn.params.size()) +
+                     "; declare it as `fn main()`");
+        }
+        if (sig.result.kind != Kind::Void && sig.result.kind != Kind::Int32) {
+            fail(fn.result.pos, "E_TYPE",
+                 "`main` must return void or i32 but is declared to return " + type_text(sig.result) +
+                     "; remove the `-> " + type_text(sig.result) + "` annotation or declare `-> i32`");
+        }
+        analysis_.main = &fn;
+    }
+
+    // -- 본문 -------------------------------------------------------------
+
+    static const Expr& single_value(const Statement& st) {
+        if (st.values.size() != 1) {
+            fail(st.pos, "E_TYPE", "malformed statement: exactly one expression was expected");
+        }
+        return st.values.front();
+    }
+
+    void check_body(const Function& fn) {
+        current_function_ = &fn;
+        // 같은 편집기 검사에서 앞선 본문이 술어나 태스크 안에서 실패했을 수 있다.
+        immediate_ = nullptr;
+        scope_depth_ = 0;
+        in_contract_ = false;
+        predicate_outer_ = nullptr;
+        const Signature& sig = analysis_.signatures.at(&fn);
+        uses_owned_ = std::any_of(sig.params.begin(), sig.params.end(), is_owned);
+        Scope scope;
+        for (std::size_t i = 0; i < fn.params.size(); ++i) {
+            scope.locals.emplace(fn.params[i].name, sig.params[i]);
+            if (fn.params[i].name != "self") note_drops(sig.params[i], fn.params[i].pos);
+        }
+        for (const Contract& clause : fn.contracts) {
+            Scope predicate_scope{&scope, {}};
+            if (!clause.binding.empty()) predicate_scope.locals.emplace(clause.binding, sig.result);
+            check_predicate(clause.predicate, predicate_scope);
+        }
+        const Type result = check_statements(fn.body, scope, sig.result.kind == Kind::Int32, true,
+                                             array_context(sig.result));
+        if (result.kind == Kind::Void && sig.result.kind != Kind::Void) {
+            fail(fn.pos, "E_TYPE",
+                 "`" + fn.name + "` must return " + type_text(sig.result) +
+                     " but can reach the end without a value; add `return value;` or a final expression");
+        }
+        if (uses_owned_ || !analysis_.structures.empty()) {
+            check_moves(fn, [this](const Expr& e) { return move_facts(e); });
+        }
+    }
+
+    void check_predicate(const Expr& predicate, const Scope& scope) {
+        const LoopTarget boundary(loop_break_, nullptr);
+        const bool previous = std::exchange(in_contract_, true);
+        const Scope* outer = std::exchange(predicate_outer_, &scope);
+        const Type type = check_expr(predicate, scope);
+        predicate_outer_ = outer;
+        in_contract_ = previous;
+        require_assignable(simple_type(Kind::Bool), type, predicate.pos, "contract predicate");
+    }
+
+    void note_call(const Function& callee, Position at) {
+        if (in_cell_) restricted_calls_.push_back({at, &callee, "REPL call"});
+        // 콘솔 셀에는 호출자가 없다. 검사된 모듈의 효과 그래프를 셀 간에 유지한다.
+        if (!in_cell_) callers_[&callee].push_back(current_function_);
+        if (in_contract_) restricted_calls_.push_back({at, &callee, "contract predicate"});
+    }
+
+    void note_drops(const Type& type, Position at) {
+        if (const auto* targets = destructors_of(type)) {
+            for (const Function* dtor : *targets) note_call(*dtor, at);
+        }
+    }
+
+    // 관찰 가능한 연산에서 거꾸로 추적한다. 이렇게 하면 상호 재귀 보조 함수와 전방 선언된
+    // 보조 함수, 암묵적 소멸자의 간접 효과도 찾는다.
+    Effects module_effects() const {
+        return {reaching_callers(callers_, writes_output_), reaching_callers(callers_, reads_input_),
+                reaching_callers(callers_, task_effects_), reaching_callers(callers_, live_io_effects_), {}, {}};
+    }
+
+    void check_effects(const Effects* loaded_effects = nullptr) {
+        if (restricted_calls_.empty()) return;
+        const auto checked = loaded_effects ? Effects{} : module_effects();
+        const auto& effects = loaded_effects ? *loaded_effects : checked;
+        for (const auto& [pos, callee, context] : restricted_calls_) {
+            const std::string who = std::string(context) + " calls `" + callee->name + "`, which can ";
+            if (effects.live_io.contains(callee)) fail(pos, "E_TYPE", who + "perform binary I/O");
+            if (std::string_view(context) == "REPL call") continue;
+            if (effects.output.contains(callee)) {
+                fail(pos, "E_TYPE", who + "write output");
+            }
+            if (effects.input.contains(callee)) {
+                fail(pos, "E_TYPE", who + "read input");
+            }
+            if (effects.tasks.contains(callee)) {
+                fail(pos, "E_TYPE", who + "run tasks, create channels, access atomics or read the clock");
+            }
+        }
+    }
+
+    Type check_statements(const std::vector<Statement>& statements, Scope& scope,
+                          bool want_i32, bool function_body = false,
+                          const Type* expect = nullptr) {
+        const Function& fn = *current_function_;
+        const Signature& sig = analysis_.signatures.at(&fn);
+        bool exits = false;
+        Type tail = void_type();
+        for (const Statement& st : statements) {
+            Type value;
+            switch (st.kind) {
+            case Statement::Kind::Let:
+                value = check_let(st, scope);
+                break;
+            case Statement::Kind::LetElse:
+                value = check_pattern_let(st, scope);
+                break;
+            case Statement::Kind::Expression:
+                value = check_expr(single_value(st), scope);
+                break;
+            case Statement::Kind::Return:
+                if (in_cell_) fail(st.pos, "E_TYPE", "return requires a function");
+                if (in_contract_) fail(st.pos, "E_TYPE", "a contract predicate cannot return from its enclosing function");
+                if (scope_depth_ > 0) {
+                    fail(st.pos, "E_TYPE",
+                         "`return` inside a `task::scope` or `task::timeout_at` body is not supported; "
+                         "let the body finish and return after the awaited scope");
+                }
+                if (st.values.empty()) {
+                    if (sig.result.kind != Kind::Void) {
+                        fail(st.pos, "E_TYPE",
+                             "bare `return;` in `" + fn.name + "`, which must return " +
+                                 type_text(sig.result) + "; return a value of that type");
+                    }
+                } else {
+                    const Expr& expr = single_value(st);
+                    const Type returned = check_expected(expr, scope, sig.result);
+                    require_function_result(fn, sig, returned, expr.pos);
+                }
+                exits = true;
+                break;
+            case Statement::Kind::Tail: {
+                const Expr& expr = single_value(st);
+                tail = check_expr(expr, scope, want_i32, expect);
+                if (function_body) require_function_result(fn, sig, tail, expr.pos);
+                break;
+            }
+            }
+            if (value.kind == Kind::Never) exits = true;
+        }
+        return exits ? simple_type(Kind::Never) : tail;
+    }
+
+    void require_new_binding(const std::string& name, const Scope& scope, Position pos) const {
+        if (scope.locals.contains(name))
+            fail(pos, "E_NAME", "`" + name + "` is already declared in `" + current_function_->name +
+                 "`; choose a new name for a second binding in the same scope");
+    }
+
+    Type binding_type(const Statement& st, const Scope& scope, bool want_i32) {
+        const Expr& value = st.values.front();
+        const std::string label = std::string(st.is_mutable ? "var " : "let ") + (st.name.empty() ? "pattern" : st.name);
+        if (st.annotation.name.empty()) {
+            const Type type = check_expr(value, scope, want_i32);
+            if (type.kind == Kind::Void)
+                fail(value.pos, "E_TYPE", "`" + label + "` cannot bind a void value; the expression produces no result");
+            return type;
+        }
+        Type bound = resolve_type(st.annotation);
+        if (bound.kind == Kind::Void)
+            fail(st.annotation.pos, "E_TYPE", "`" + label + "` cannot be annotated as void; use a value type");
+        const Type actual = check_expected(value, scope, bound);
+        require_assignable(bound, actual, value.pos, label);
+        return bound.kind == Kind::Array || st.is_mutable ? join_types(bound, actual) : bound;
+    }
+
+    Type check_let(const Statement& st, Scope& scope) {
+        require_new_binding(st.name, scope, st.pos);
+        Type bound = binding_type(st, scope, false);
+        analysis_.locals.insert_or_assign(&st, bound);
+        scope.locals.emplace(st.name, BindingType(std::move(bound), st.is_mutable));
+        return analysis_.exprs.at(&st.values.front()).type;
+    }
+
+    void require_function_result(const Function& fn, const Signature& sig, const Type& actual,
+                                 Position pos) const {
+        if (actual.kind == Kind::Never) return;
+        if (sig.result.kind == Kind::Void) {
+            if (actual.kind != Kind::Void) {
+                fail(pos, "E_TYPE",
+                     "`" + fn.name + "` returns void but this produces " + type_text(actual) +
+                         "; remove the value or declare `-> " + type_text(actual) + "`");
+            }
+            return;
+        }
+        require_signature_type(sig.result, actual, pos, "return value of `" + fn.name + "`");
+    }
+
+    // -- 호환성 규칙 --------------------------------------------------
+
+    // `have` 타입의 값이 왜 `want`가 아닌지 설명한다(둘 다 단위가 다른
+    // Number인 경우). 정확한 변환이 없으면 단위 라이브러리 자체의
+    // 진단(차원 불일치 또는 표현 불가능한 배율)을 조언으로 쓴다.
+    static std::string unit_advice(const Type& want, const Type& have, Position pos) {
+        if (!have.quantity) {
+            return "a bare f64 carries no unit; write the literal with a unit (e.g. 1.0[" +
+                   unit_text(want.unit) + "]) or attach one explicitly with `as " +
+                   type_text(want) + "`";
+        }
+        try {
+            static_cast<void>(unit_conversion(have.unit, want.unit, pos));
+        } catch (const Diagnostic& d) {
+            return d.message;
+        }
+        return "both measure the same dimension at a different scale and Salus never converts "
+               "implicitly; convert explicitly with `as " +
+               type_text(want) + "`";
+    }
+
+    // 아핀(점) 단위를 가진 Number: Cel 또는 [degF].
+    static bool is_point_quantity(const Type& t) {
+        return t.kind == Kind::Number && is_affine_unit(t.unit);
+    }
+
+    void require_assignable(const Type& expected, const Type& actual, Position pos,
+                            const std::string& what) const {
+        if (actual.kind == Kind::Never || same_type(expected, actual)) {
+            return;
+        }
+        if (actual.kind == Kind::Void) {
+            fail(pos, "E_TYPE",
+                 what + " expects " + type_text(expected) +
+                     ", but the expression produces no value (void)");
+        }
+        if (is_protected(actual) && !is_protected(expected) && expected.kind != Kind::Void) {
+            fail(pos, "E_PHI",
+                 what + " expects unprotected " + type_text(expected) + " but receives protected " +
+                     type_text(actual) +
+                     "; this would leak patient data, so keep the value protected");
+        }
+        if (expected.kind == actual.kind) {
+            switch (expected.kind) {
+            case Kind::Number:
+                fail(pos, "E_UNIT",
+                     what + " expects " + type_text(expected) + " but receives " +
+                         type_text(actual) + "; " + unit_advice(expected, actual, pos));
+            case Kind::Point:
+                fail(pos, "E_SPACE",
+                     what + " expects " + type_text(expected) + " but receives " +
+                         type_text(actual) + "; transform it explicitly, e.g. `Affine::<" +
+                         frame_name(actual.frame) + "," + frame_name(expected.frame) +
+                         ">::flip_xy() * point`");
+            case Kind::Affine:
+                fail(pos, "E_SPACE",
+                     what + " expects " + type_text(expected) + " but receives " +
+                         type_text(actual) + "; use a transform between the intended frames");
+            case Kind::Array:
+                // 길이가 같으면 원소 불일치로 진단을 결정한다.
+                if (expected.length == actual.length) {
+                    require_assignable(*expected.element, *actual.element, pos, what + " element");
+                }
+                break;
+            default:
+                break;
+            }
+        }
+        const std::string note = expected.kind == Kind::Struct && actual.kind == Kind::Struct
+            ? distinct_note(*expected.structure, *actual.structure) : std::string();
+        fail(pos, "E_TYPE",
+             what + " expects " + type_text(expected) + " but receives " + type_text(actual) + note);
+    }
+
+    // 같은 이름의 다른 선언이다. 레이아웃이 같아도 섞지 않으며, 두 정의 위치를 알려 준다.
+    std::string distinct_note(const StructInfo& expected, const StructInfo& actual) const {
+        if (&expected == &actual || expected.decl->name != actual.decl->name) return {};
+        return "; these are distinct types declared in " + module_of(expected) + " (line " +
+               std::to_string(expected.decl->pos.line) + ") and " + module_of(actual) + " (line " +
+               std::to_string(actual.decl->pos.line) + ")";
+    }
+
+    static void require_value(const Type& t, Position pos, const std::string& what) {
+        if (t.kind == Kind::Void) {
+            fail(pos, "E_TYPE", what + " needs a value, but the expression produces no value (void)");
+        }
+    }
+
+    void require_signature_type(const Type& expected, const Type& actual, Position pos,
+                                const std::string& what) const {
+        require_assignable(expected, actual, pos, what);
+        if (expected.kind != Kind::Array || actual.kind != Kind::Array) return;
+        // 별도로 검사되는 함수는 선언된 원소 타입만 본다.
+        // f64[1]과 태그 없는 f64의 구분을 유지해야 한다.
+        const Type* want = &expected;
+        const Type* have = &actual;
+        while (want->kind == Kind::Array) {
+            want = want->element.get();
+            have = have->element.get();
+        }
+        if (have->quantity && !want->quantity) {
+            fail(pos, "E_UNIT", what + " would erase the array element's dimensionless unit; "
+                 "declare the element type as f64[1]");
+        }
+    }
+
+    static void require_displayable(const Type& t, Position pos, const std::string& what) {
+        if (t.kind == Kind::Struct) fail(pos, "E_TYPE", what + " needs a displayable field of " + type_text(t));
+        if (t.kind == Kind::Atomic) {
+            fail(pos, "E_TYPE",
+                 what + " cannot display opaque " + type_text(t) + "; display its value with `.load()`");
+        }
+        if (t.kind == Kind::Channel || t.kind == Kind::TaskScope || t.kind == Kind::JobPriority) {
+            fail(pos, "E_TYPE", what + " cannot display opaque " + type_text(t));
+        }
+        if (t.kind == Kind::Array) {
+            fail(pos, "E_TYPE",
+                 what + " cannot display " + type_text(t) +
+                     " directly; display an element such as `values[0]` or the length `values.len()`");
+        }
+    }
+
+    static void require_arity(const Expr& e, const std::string& name, std::size_t expected,
+                              std::size_t given) {
+        if (expected != given) {
+            fail(e.pos, "E_TYPE",
+                 "`" + name + "` expects " + plural_arguments(expected) + " but " +
+                     std::to_string(given) + (given == 1 ? " was" : " were") + " given");
+        }
+    }
+
+    // -- 식 --------------------------------------------------------
+
+    Type record(const Expr& e, ExprInfo info) {
+        uses_owned_ = uses_owned_ || is_owned(info.type);
+        // 이 구문들은 값을 만들기 전에 모든 인자의 평가를 끝내야 한다.
+        if (e.kind == Expr::Kind::Call || e.kind == Expr::Kind::Method ||
+            e.kind == Expr::Kind::Format || e.kind == Expr::Kind::Construct) {
+            for (const Expr& arg : e.args) {
+                if (analysis_.exprs.at(&arg).type.kind == Kind::Never) {
+                    info.type = simple_type(Kind::Never);
+                    break;
+                }
+            }
+        }
+        Type t = info.type;
+        analysis_.exprs[&e] = std::move(info);
+        return t;
+    }
+
+    Type record(const Expr& e, Type t) {
+        ExprInfo info;
+        info.type = std::move(t);
+        return record(e, std::move(info));
+    }
+
+    Type record_i32_literal(const Expr& e, std::string_view digits, bool negative) {
+        ExprInfo info;
+        info.type = simple_type(Kind::Int32);
+        info.i32_literal = parse_i32_literal(digits, negative, e.pos);
+        return record(e, std::move(info));
+    }
+
+    // `want_i32`는 정수 문맥이다. 설정되면 태그 없는 10진 정수
+    // 리터럴(및 그것만으로 된 리터럴 산술)은 i32 타입이 된다. 그 밖의
+    // 모든 식은 자기가 확정한 타입을 유지한다.
+    // `expect`는 값의 기대 배열 타입(타입 있는 let, 인자,
+    // 반환, 분기 또는 블록 끝, 둘러싼 배열)이며, 없으면 null이다.
+    // 이는 배열 리터럴과 그 안의 리터럴만 안내한다.
+    Type check_expr(const Expr& e, const Scope& scope, bool want_i32 = false,
+                    const Type* expect = nullptr) {
+        // 노드는 항상 같은 어휘적 바인딩을 가진다. 정수 문맥에서 분기를 다시 방문할 때는
+        // 문맥이 바뀐 결과만 타입을 다시 매기면 된다.
+        // 특히 조건과 지역 let 초기화식은 확정된 상태로 유지된다.
+        const auto known = analysis_.exprs.find(&e);
+        if (known != analysis_.exprs.end()) {
+            const bool same_context = known->second.i32_context == want_i32 &&
+                                      expect == nullptr && !known->second.had_array_context;
+            // 루프의 결과는 주변 값 문맥과 무관하다.
+            if (same_context || e.kind == Expr::Kind::While || e.kind == Expr::Kind::WhileLet ||
+                e.kind == Expr::Kind::For)
+                return known->second.type;
+        }
+        const Type result = resolve_expr(e, scope, want_i32, expect);
+        ExprInfo& info = analysis_.exprs.at(&e);
+        info.i32_context = want_i32;
+        info.had_array_context = expect != nullptr;
+        return result;
+    }
+
+    Type check_expected(const Expr& e, const Scope& scope, const Type& expected) {
+        return check_expr(e, scope, expected.kind == Kind::Int32, array_context(expected));
+    }
+
+    Type resolve_expr(const Expr& e, const Scope& scope, bool want_i32, const Type* expect) {
+        switch (e.kind) {
+        case Expr::Kind::Number:
+            return check_number(e, want_i32);
+        case Expr::Kind::Boolean:
+            return record(e, simple_type(Kind::Bool));
+        case Expr::Kind::If:
+            return check_if(e, scope, want_i32, expect);
+        case Expr::Kind::While: case Expr::Kind::WhileLet:
+            return check_while(e, scope);
+        case Expr::Kind::For:
+            return check_for(e, scope);
+        case Expr::Kind::Break: case Expr::Kind::Continue: {
+            const bool stop = e.kind == Expr::Kind::Break;
+            if (!loop_break_) fail(e.pos, "E_TYPE", std::string(stop ? "`break`" : "`continue`") +
+                                   " requires an enclosing loop in the same function, task body or predicate");
+            if (stop) *loop_break_ = true;
+            return record(e, simple_type(Kind::Never));
+        }
+        case Expr::Kind::Match: case Expr::Kind::IfLet:
+            return check_match(e, scope, want_i32, expect);
+        case Expr::Kind::Block: {
+            Scope local{&scope, {}};
+            return record(e, check_statements(e.body, local, want_i32, false, expect));
+        }
+        case Expr::Kind::Array:
+        case Expr::Kind::Repeat:
+            return check_array(e, scope, expect);
+        case Expr::Kind::Range: {
+            const Type i32 = simple_type(Kind::Int32);
+            const Type first = check_expected(e.args[0], scope, i32);
+            require_assignable(i32, first, e.args[0].pos, "range start");
+            const Type end = check_expected(e.args[1], scope, i32);
+            require_assignable(i32, end, e.args[1].pos, "range end");
+            return record(e, simple_type(first.kind == Kind::Never || end.kind == Kind::Never ? Kind::Never : Kind::Range));
+        }
+        case Expr::Kind::Index:
+            return check_index(e, scope);
+        case Expr::Kind::Construct:
+            return check_construct(e, scope);
+        case Expr::Kind::Field:
+            return check_field(e, scope);
+        case Expr::Kind::String:
+            return record(e, simple_type(Kind::Text));
+        case Expr::Kind::Name:
+            return check_name(e, scope);
+        case Expr::Kind::Format:
+            return check_format(e, scope);
+        case Expr::Kind::Call:
+            return check_call(e, scope);
+        case Expr::Kind::Method:
+            return check_method(e, scope);
+        case Expr::Kind::Unary:
+            return check_unary(e, scope, want_i32);
+        case Expr::Kind::Binary:
+            return check_binary(e, scope, want_i32, e.text);
+        case Expr::Kind::Assign:
+            return check_assign(e, scope);
+        case Expr::Kind::Cast:
+            return check_cast(e, scope);
+        case Expr::Kind::Await:
+            return check_await(e, scope);
+        case Expr::Kind::Scope:
+            return check_scope(e, scope);
+        case Expr::Kind::Timeout:
+            return check_timeout(e, scope);
+        }
+        fail(e.pos, "E_TYPE", "unsupported expression");
+    }
+
+    Type check_if(const Expr& e, const Scope& scope, bool want_i32, const Type* expect) {
+        const Type condition = check_expr(e.args[0], scope);
+        require_assignable(simple_type(Kind::Bool), condition, e.args[0].pos, "`if` condition");
+        const Expr& then_arm = e.args[1];
+        Type first = check_expr(then_arm, scope, want_i32, expect);
+        Type result = void_type();
+        if (e.args.size() == 2) {
+            require_assignable(result, first, then_arm.pos, "`if` without `else`");
+        } else {
+            const Expr& else_arm = e.args[2];
+            // 바깥 문맥이 없으면 배열 타입인 첫 분기가 둘째 분기를 안내한다.
+            const Type second = check_expr(else_arm, scope, want_i32 || first.kind == Kind::Int32,
+                                           expect ? expect : array_context(first));
+            if (!want_i32 && first.kind == Kind::Number && second.kind == Kind::Int32 &&
+                is_integer_literal_tree(then_arm)) {
+                first = check_expr(then_arm, scope, true);
+            }
+            if (first.kind == Kind::Never) {
+                result = second;
+            } else {
+                if (second.kind != Kind::Never && is_protected(first) != is_protected(second)) {
+                    fail(else_arm.pos, "E_PHI", "both branches of an `if` must keep patient data protected");
+                }
+                require_assignable(first, second, else_arm.pos, "`else` branch");
+                result = join_types(first, second);
+            }
+        }
+        return record(e, condition.kind == Kind::Never ? condition : result);
+    }
+
+    void check_scalar_pattern(const Pattern& p, const Type& t) {
+        if ((t.kind == Kind::Bool && p.kind == Pattern::Kind::Boolean) ||
+            (t.kind == Kind::JobPriority && p.kind == Pattern::Kind::JobPriority) ||
+            (t.kind == Kind::Int32 && p.kind == Pattern::Kind::Integer) ||
+            (t.kind == Kind::Text && p.kind == Pattern::Kind::String)) return;
+        if (is_protected(t) && !is_enum(t))
+            fail(p.pos, "E_PHI", "a pattern cannot inspect a protected value");
+        fail(p.pos, "E_TYPE", is_enum(t) ? "expected a variant of `" + type_text(t) + "` or `_`" :
+             t.kind == Kind::Bool ? "expected a bool pattern" :
+             t.kind == Kind::Int32 ? "expected an i32 pattern" :
+             t.kind == Kind::Text ? "expected a string literal or `_`" : "cannot inspect " + type_text(t) + " with this pattern");
+    }
+
+    // 이름 있는 변형은 필드 이름으로, 튜플 변형은 순서로 슬롯을 결정한다. 같은 필드를 두 번 바인딩하는 패턴도 검사한다.
+    PatternInfo resolve_variant_pattern(const Pattern& p, const StructInfo& owner, Scope& names) {
+        if (const StructInfo* written = enum_owner(p.path, p.pos); written != &owner) {
+            // 경로를 이 파일에서 열거형으로 해석하지 못했고 고칠 import·한정이 있으면 식의 변형 경로와 같은 이름
+            // 진단이다. 기대한 타입은 이 파일에서 보이지 않는 모듈일 수 있으므로 메시지에 넣지 않는다.
+            if (!written) {
+                if (const std::string hint = enum_path_hint(p.path, p.pos); !hint.empty())
+                    fail(p.pos, "E_NAME", "unknown enum variant `" + p.path + "`" + hint);
+            }
+            fail(p.pos, "E_TYPE", "expected a variant of `" + spelled(owner, p.pos.file) + "`, got `" + p.path + "`" +
+                                      (written ? distinct_note(owner, *written) : std::string()));
+        }
+        const VariantInfo& v = lookup_variant(owner, p.path, p.variant_pos);
+        const bool foreign = owner.decl->pos.file != p.pos.file;
+        if (p.form != v.decl->form) fail(p.pos, "E_TYPE", "pattern form does not match variant `" + p.path + "`");
+        PatternInfo info{&v, {}, {}};
+        if (p.fields.size() > v.fields.size() && p.form == VariantForm::Tuple)
+            fail(p.pos, "E_TYPE", "too many slots in tuple pattern `" + p.path + "`");
+        std::vector<bool> seen(v.fields.size());
+        for (std::size_t i = 0; i < p.fields.size(); ++i) {
+            const PatternField& f = p.fields[i];
+            std::size_t index = i;
+            if (p.form == VariantForm::Record) {
+                const auto it = v.field_indices.find(f.field.name);
+                if (it == v.field_indices.end()) fail(f.field.pos, "E_NAME", "unknown pattern field `" + f.field.name + "`");
+                index = it->second;
+                if (seen[index]) fail(f.field.pos, "E_NAME", "repeated pattern field `" + f.field.name + "`");
+            }
+            seen[index] = true;
+            info.fields.push_back(index);
+            const Pattern& child = f.pattern;
+            const Type& type = v.fields[index];
+            if (child.kind == Pattern::Kind::Wildcard) continue;
+            if (child.kind == Pattern::Kind::Binding) {
+                if (foreign) require_visible(type, child.pos, "pattern binding `" + child.path + "`");
+                if (!names.locals.emplace(child.path, type).second)
+                    fail(child.pos, "E_NAME", "duplicate pattern binding `" + child.path + "`");
+                info.bindings.push_back({child.path, {{&v, index}}, type});
+            } else if (child.kind == Pattern::Kind::Variant) {
+                if (foreign) require_visible(type, child.pos, "nested pattern");
+                if (!is_enum(type))
+                    fail(child.pos, is_protected(type) ? "E_PHI" : "E_TYPE",
+                         "a nested variant pattern needs an enum payload, got " + type_text(type));
+                auto nested = resolve_variant_pattern(child, *type.structure, names);
+                for (auto& binding : nested.bindings) {
+                    binding.path.insert(binding.path.begin(), PatternStep{&v, index});
+                    info.bindings.push_back(std::move(binding));
+                }
+                nested.bindings.clear();
+                analysis_.patterns[&child] = std::move(nested);
+            } else {
+                if (foreign) require_visible(type, child.pos, "nested pattern");
+                check_scalar_pattern(child, type);
+            }
+        }
+        if (!p.rest && p.fields.size() != v.fields.size())
+            fail(p.pos, "E_TYPE", "missing payload in pattern `" + p.path + "`; bind or discard each field");
+        return info;
+    }
+
+    struct PatternDomain {
+        using Row = std::vector<const Pattern*>; // nullptr matches any value in this field.
+        static constexpr std::size_t coverage_budget = 100000;
+        enum class Coverage { Covered, Missing, Unknown };
+        struct PayloadCoverage {
+            std::vector<Row> rows;
+            bool truncated = false;
+        };
+        struct Gap {
+            std::int64_t value;
+            bool uncertain = false;
+        };
+        Type type;
+        std::string spelling; // 열거형을 패턴의 파일에서 쓰는 표기다(예: model::Event).
+        const Analysis& analysis;
+        std::int32_t low = 0, high = 0;
+        PatternCoverage covered;
+        std::unordered_set<std::string_view> strings;
+        std::map<std::int32_t, PayloadCoverage> payloads;
+        std::size_t stored_cells = 0;
+
+        static std::pair<std::int32_t, std::int32_t> scalar_bounds(Kind kind) {
+            if (kind == Kind::Bool) return {0, 1};
+            if (kind == Kind::JobPriority) return {0, static_cast<std::int32_t>(JobPriority::High)};
+            if (kind == Kind::Int32) return {std::numeric_limits<std::int32_t>::min(),
+                                            std::numeric_limits<std::int32_t>::max()};
+            return {0, 0};
+        }
+
+        PatternDomain(Type t, std::string enum_spelling, const Analysis& checked)
+            : type(std::move(t)), spelling(std::move(enum_spelling)), analysis(checked) {
+            if (is_enum(type)) high = static_cast<std::int32_t>(type.structure->variants.size()) - 1;
+            else std::tie(low, high) = scalar_bounds(type.kind);
+        }
+
+        Row row(const Pattern* p, const VariantInfo& v) const {
+            Row cells(v.fields.size(), nullptr);
+            if (p) {
+                const auto& info = analysis.patterns.at(p);
+                for (std::size_t i = 0; i < p->fields.size(); ++i)
+                    if (p->fields[i].pattern.tests_value()) cells[info.fields[i]] = &p->fields[i].pattern;
+            }
+            return cells;
+        }
+
+        const VariantInfo& variant(const Pattern* p) const { return *analysis.patterns.at(p).variant; }
+
+        // Keep constraints on sibling fields together while specializing one column.
+        // Treat a search that exceeds the work bound as possibly uncovered.
+        Coverage uncovered(const Row& candidate, const std::vector<Row>& prior, const std::vector<const Type*>& types,
+                           std::size_t& work, unsigned depth) const {
+            if (prior.empty()) return Coverage::Missing;
+            const auto width = std::max<std::size_t>(candidate.size(), 1);
+            if (depth == 256 || work / width < prior.size()) return Coverage::Unknown;
+            work -= width * prior.size();
+            const auto concrete = [](const Pattern* p) { return p != nullptr; };
+            if (std::ranges::any_of(prior, [&](const Row& r) { return std::ranges::none_of(r, concrete); }))
+                return Coverage::Covered;
+            std::size_t col = 0;
+            while (!candidate[col] && std::ranges::none_of(prior, [&](const Row& r) { return r[col] != nullptr; })) ++col;
+            const auto specialize = [&](const auto& accepts, const VariantInfo* v = nullptr) {
+                const auto expanded_width = std::max<std::size_t>(types.size() - 1 + (v ? v->fields.size() : 0), 1);
+                if (work / expanded_width <= prior.size()) return Coverage::Unknown;
+                work -= expanded_width * (prior.size() + 1);
+                std::vector<const Type*> fields = types;
+                fields.erase(fields.begin() + col);
+                if (v) for (const Type& field : v->fields) fields.push_back(&field);
+                const auto expand = [&](const Row& r) {
+                    Row child = r;
+                    child.erase(child.begin() + col);
+                    if (v) {
+                        auto slots = row(r[col], *v);
+                        child.insert(child.end(), slots.begin(), slots.end());
+                    }
+                    return child;
+                };
+                std::vector<Row> matching;
+                for (const Row& r : prior)
+                    if (!r[col] || accepts(*r[col])) matching.push_back(expand(r));
+                return uncovered(expand(candidate), matching, fields, work, depth + 1);
+            };
+            const Pattern* chosen = candidate[col];
+            const Type& subject = *types[col];
+            if (is_enum(subject)) {
+                const auto test = [&](const VariantInfo& v) {
+                    return specialize([&](const Pattern& p) { return &variant(&p) == &v; }, &v);
+                };
+                if (chosen) return test(variant(chosen));
+                for (const auto& v : subject.structure->variants) {
+                    const auto result = test(v);
+                    if (result != Coverage::Covered) return result;
+                }
+                return Coverage::Covered;
+            }
+            if (subject.kind == Kind::Text) {
+                // For a wildcard only rows that also accept every other string can cover the open remainder.
+                // If those rows cover it, the same rows also cover every literal in this column.
+                return specialize([&](const Pattern& p) { return chosen && p.literal == chosen->literal; });
+            }
+            const auto [lo, hi] = chosen ? std::pair{chosen->lo, chosen->hi} : scalar_bounds(subject.kind);
+            if (work / 2 < prior.size()) return Coverage::Unknown;
+            work -= 2 * prior.size();
+            std::vector<std::int32_t> boundaries{lo};
+            for (const Row& r : prior) if (const Pattern* p = r[col]) {
+                if (lo < p->lo && p->lo <= hi) boundaries.push_back(p->lo);
+                if (lo <= p->hi && p->hi < hi) boundaries.push_back(p->hi + 1);
+            }
+            // Membership in any interval stays constant between boundaries.
+            std::ranges::sort(boundaries);
+            boundaries.erase(std::unique(boundaries.begin(), boundaries.end()), boundaries.end());
+            for (const auto value : boundaries) {
+                const auto result = specialize([&](const Pattern& p) { return p.lo <= value && value <= p.hi; });
+                if (result != Coverage::Covered) return result;
+            }
+            return Coverage::Covered;
+        }
+
+        Coverage coverage(const Row& candidate, const PayloadCoverage& prior, const VariantInfo& v) const {
+            std::vector<const Type*> types;
+            for (const auto& type : v.fields) types.push_back(&type);
+            std::size_t work = coverage_budget;
+            const auto result = uncovered(candidate, prior.rows, types, work, 0);
+            return result == Coverage::Missing && prior.truncated ? Coverage::Unknown : result;
+        }
+
+        // str에서는 구간 [0, 0]이 열린 나머지를 나타낸다. 이는 catch-all만이
+        // 덮을 수 있다. 리터럴 키는 파싱된 프로그램의 바이트를 빌린다.
+        bool include(const Pattern& pattern, std::int32_t lo, std::int32_t hi, bool guarded) {
+            if (lo > hi || !covered.first_missing(lo, hi)) return false;
+            if (pattern.kind == Pattern::Kind::String)
+                return guarded ? !strings.contains(pattern.literal) : strings.insert(pattern.literal).second;
+            if (is_enum(type)) {
+                if (pattern.kind == Pattern::Kind::Variant) {
+                    const bool nested = std::ranges::any_of(pattern.fields, [](const PatternField& f) {
+                        return f.pattern.tests_value();
+                    });
+                    if (const auto prior = payloads.find(lo); prior != payloads.end()) {
+                        const auto& v = variant(&pattern);
+                        if (coverage(row(&pattern, v), prior->second, v) == Coverage::Covered) return false;
+                    }
+                    if (nested) {
+                        if (!guarded) {
+                            auto& prior = payloads[lo];
+                            const auto& v = variant(&pattern);
+                            if (v.fields.size() <= coverage_budget - stored_cells) {
+                                stored_cells += v.fields.size();
+                                prior.rows.push_back(row(&pattern, v));
+                            } else prior.truncated = true;
+                        }
+                        return true;
+                    }
+                } else if (!missing()) return false;
+            }
+            if (!guarded) covered.add(lo, hi);
+            return true;
+        }
+
+        std::optional<Gap> missing() const {
+            if (low > high) return std::nullopt;
+            for (auto first = covered.first_missing(low, high); first; first = covered.first_missing(*first + 1, high)) {
+                const auto it = payloads.find(*first);
+                if (it == payloads.end()) return Gap{*first};
+                const auto& v = type.structure->variants.at(*first);
+                const auto result = coverage(row(nullptr, v), it->second, v);
+                if (result != Coverage::Covered) return Gap{*first, result == Coverage::Unknown};
+                if (*first == high) break;
+            }
+            return std::nullopt;
+        }
+
+        std::string witness(Gap gap) const {
+            const auto value = gap.value;
+            if (is_enum(type)) {
+                const auto name = spelling + "::" + type.structure->variants.at(value).decl->name.name;
+                const auto it = payloads.find(value);
+                return it != payloads.end() ? (gap.uncertain ? "all payloads of " : "a payload of ") + name : name;
+            }
+            if (type.kind == Kind::Bool) return value ? "true" : "false";
+            if (type.kind == Kind::JobPriority)
+                return "task::Priority::" + std::string(job_priority_names.at(value));
+            if (type.kind == Kind::Text) return "other strings";
+            return std::to_string(value);
+        }
+    };
+
+    // 누락된 변형은 패턴을 쓴 파일의 표기로 알려 준다.
+    PatternDomain domain_for(Type type, Position at) const {
+        std::string spelling = is_enum(type) ? spelled(*type.structure, at.file) : std::string();
+        return PatternDomain(std::move(type), std::move(spelling), analysis_);
+    }
+
+    static bool integer_patterns(const std::vector<Pattern>& patterns) {
+        return std::ranges::any_of(patterns, [](const Pattern& p) { return p.kind == Pattern::Kind::Integer; });
+    }
+
+    // 반환하는 대상에는 런타임 값이 없다. 그래도 작성된 패턴이 각 갈래의 타입을 결정한다.
+    void infer_pattern_type(Type& type, const std::vector<Pattern>& patterns) const {
+        for (const Pattern& p : patterns) {
+            if (p.kind == Pattern::Kind::Boolean) type = simple_type(Kind::Bool);
+            if (p.kind == Pattern::Kind::JobPriority) type = simple_type(Kind::JobPriority);
+            if (p.kind == Pattern::Kind::String) type = simple_type(Kind::Text);
+            if (p.kind == Pattern::Kind::Variant)
+                if (const auto* owner = enum_owner(p.path, p.pos)) type = struct_type(*owner);
+        }
+    }
+
+    void align_alternatives(const Pattern& p, const Pattern& first, const Scope& names, const Scope& expected) {
+        const auto mismatch = [&] { fail(p.pos, "E_MATCH", "match alternatives must bind the same names and types"); };
+        if (expected.locals.size() != names.locals.size()) mismatch();
+        for (const auto& [name, type] : names.locals) {
+            const auto it = expected.locals.find(name);
+            if (it == expected.locals.end() || !same_type(it->second, type) ||
+                leaf_type(it->second).quantity != leaf_type(type).quantity) mismatch();
+        }
+        if (names.locals.empty()) return;
+        // 대안들이 필드를 서로 다른 순서로 나열하더라도 선언/해제 순서는 하나로 유지한다.
+        auto& current = analysis_.patterns.at(&p).bindings;
+        std::unordered_map<std::string, PatternBinding> bindings;
+        for (auto& binding : current) {
+            const auto name = binding.name;
+            bindings.emplace(name, std::move(binding));
+        }
+        current.clear();
+        for (const auto& binding : analysis_.patterns.at(&first).bindings)
+            current.push_back(std::move(bindings.at(binding.name)));
+    }
+
+    Scope check_alternatives(const std::vector<Pattern>& patterns, PatternDomain& domain,
+                             const Scope& outer, bool guarded, bool& reachable) {
+        Scope common{&outer, {}};
+        for (const Pattern& p : patterns) {
+            Scope names{&outer, {}};
+            auto lo = domain.low, hi = domain.high;
+            if (p.kind == Pattern::Kind::Binding) {
+                names.locals.emplace(p.path, domain.type);
+                analysis_.patterns[&p] = {nullptr, {{p.path, {}, domain.type}}, {}};
+            } else if (p.kind != Pattern::Kind::Wildcard) {
+                const Type& t = domain.type;
+                if (is_enum(t) && p.kind == Pattern::Kind::Variant) {
+                    PatternInfo info = resolve_variant_pattern(p, *t.structure, names);
+                    lo = hi = info.variant->tag;
+                    analysis_.patterns[&p] = std::move(info);
+                } else {
+                    check_scalar_pattern(p, t);
+                    lo = p.lo;
+                    hi = p.hi;
+                }
+            }
+            if (&p == &patterns.front()) common.locals = std::move(names.locals);
+            else align_alternatives(p, patterns.front(), names, common);
+            if (domain.include(p, lo, hi, guarded)) reachable = true;
+        }
+        return common;
+    }
+
+    Type check_while(const Expr& e, const Scope& scope) {
+        bool has_break = false;
+        const LoopTarget target(loop_break_, &has_break);
+        const Expr& head = e.args.front();
+        const bool patterned = e.kind == Expr::Kind::WhileLet;
+        const Type subject = check_expr(head, scope, patterned && integer_patterns(e.arms.front().patterns));
+        Scope body{&scope, {}};
+        bool always = head.kind == Expr::Kind::Boolean && head.text == "true";
+        if (patterned) {
+            if (subject.kind == Kind::Void) fail(head.pos, "E_TYPE", "a pattern requires a value");
+            const auto& patterns = e.arms.front().patterns;
+            Type type = subject;
+            if (type.kind == Kind::Never) {
+                type = simple_type(Kind::Int32);
+                infer_pattern_type(type, patterns);
+            }
+            PatternDomain domain = domain_for(type, head.pos);
+            bool reachable = false;
+            body = check_alternatives(patterns, domain, scope, false, reachable);
+            always = !domain.missing();
+            analysis_.exprs.at(&head).pattern_exhaustive = always;
+        } else {
+            require_assignable(simple_type(Kind::Bool), subject, head.pos, "`while` condition");
+        }
+        const Expr& block = e.args.back();
+        require_assignable(void_type(), check_expr(block, body), block.pos, "loop body");
+        return record(e, !has_break && (always || subject.kind == Kind::Never) ? simple_type(Kind::Never) : void_type());
+    }
+
+    Type check_for(const Expr& e, const Scope& scope) {
+        const Expr& iterable = e.args.front();
+        const Type sequence = check_expr(iterable, scope);
+        const auto& patterns = e.arms.front().patterns;
+        Type element;
+        if (sequence.kind == Kind::Array) {
+            element = *sequence.element;
+        } else if (sequence.kind == Kind::Range) {
+            element = simple_type(Kind::Int32);
+        } else if (sequence.kind == Kind::Never) {
+            element = simple_type(Kind::Int32);
+            infer_pattern_type(element, patterns);
+        } else {
+            fail(iterable.pos, is_protected(sequence) ? "E_PHI" : "E_TYPE",
+                 "`for` expects a fixed array [T; N] or Range<i32>, found " + type_text(sequence));
+        }
+        PatternDomain domain = domain_for(element, iterable.pos);
+        bool reachable = false;
+        const Scope body = check_alternatives(patterns, domain, scope, false, reachable);
+        if (const auto missing = domain.missing()) {
+            fail(patterns.front().pos, "E_MATCH", (missing->uncertain ? "cannot prove for pattern covers " :
+                 "refutable for pattern: missing ") + domain.witness(*missing) +
+                 ". Use `if let` in the loop body to filter elements");
+        }
+        bool has_break = false;
+        const LoopTarget target(loop_break_, &has_break);
+        const Expr& block = e.args.back();
+        require_assignable(void_type(), check_expr(block, body), block.pos, "loop body");
+        return record(e, sequence.kind == Kind::Never ? sequence : void_type());
+    }
+
+    Type check_pattern_let(const Statement& st, Scope& scope) {
+        Type type = binding_type(st, scope, integer_patterns(st.patterns));
+        if (type.kind == Kind::Never) {
+            type = simple_type(Kind::Int32);
+            infer_pattern_type(type, st.patterns);
+        }
+        PatternDomain domain = domain_for(type, st.pos);
+        bool reachable = false;
+        const Scope names = check_alternatives(st.patterns, domain, scope, false, reachable);
+        const auto missing = domain.missing();
+        analysis_.exprs.at(&st.values.front()).pattern_exhaustive = !missing;
+        if (st.values.size() == 2) {
+            const Expr& fallback = st.values[1];
+            if (check_expr(fallback, scope).kind != Kind::Never) {
+                const char* hint = loop_break_ ? "Use a break, continue or return, or use `if let`" :
+                                                 "Add a return or use `if let`";
+                fail(fallback.pos, "E_MATCH", std::string("the `else` block of a pattern binding must exit. ") + hint);
+            }
+        } else if (missing) {
+            fail(st.patterns.front().pos, "E_MATCH", (missing->uncertain ? "cannot prove let pattern covers " :
+                 "refutable let pattern: missing ") + domain.witness(*missing) + ". Add an `else` block that exits");
+        }
+        for (const auto& [name, bound] : names.locals) {
+            require_new_binding(name, scope, st.patterns.front().pos);
+            scope.locals.emplace(name, BindingType(bound, st.is_mutable));
+        }
+        return analysis_.exprs.at(&st.values.front()).type;
+    }
+
+    Type check_match(const Expr& e, const Scope& scope, bool want_i32, const Type* expect) {
+        const bool conditional = e.kind == Expr::Kind::IfLet;
+        const Type subject = check_expr(e.args.front(), scope, !conditional || integer_patterns(e.arms.front().patterns));
+        if (!conditional && is_protected(subject) && !is_enum(subject))
+            fail(e.args.front().pos, "E_PHI", "match cannot inspect a protected subject");
+        if (!conditional && subject.kind != Kind::Bool && subject.kind != Kind::Int32 && subject.kind != Kind::Text &&
+            subject.kind != Kind::Never && subject.kind != Kind::JobPriority && !is_enum(subject))
+            fail(e.args.front().pos, "E_TYPE", "match subject must be bool, i32, str or an enum, got " + type_text(subject));
+        if (subject.kind == Kind::Void) fail(e.args.front().pos, "E_TYPE", "a pattern requires a value");
+        Type type = subject;
+        if (type.kind == Kind::Never) {
+            if (e.arms.empty()) return record(e, subject);
+            type = simple_type(Kind::Int32);
+            for (const MatchArm& arm : e.arms) infer_pattern_type(type, arm.patterns);
+        }
+        PatternDomain domain = domain_for(type, e.pos);
+        std::vector<Scope> scopes;
+        for (const MatchArm& arm : e.arms) {
+            bool reachable = false;
+            scopes.push_back(check_alternatives(arm.patterns, domain, scope, arm.guard.has_value(), reachable));
+            if (conditional && &arm == &e.arms.front())
+                analysis_.exprs.at(&e.args.front()).pattern_exhaustive = !domain.missing();
+            if (!reachable && !conditional) fail(arm.patterns.front().pos, "E_MATCH", "unreachable match arm");
+        }
+        if (!conditional) {
+            if (const auto missing = domain.missing())
+                fail(e.pos, "E_MATCH", (missing->uncertain ? "cannot prove match covers " : "non-exhaustive match: missing ") +
+                     domain.witness(*missing) + (missing->uncertain || type.kind == Kind::Text ?
+                     "; add an unguarded `_` arm" : "; add an unguarded arm"));
+        }
+
+        std::vector<Type> values;
+        const Type* array = expect;
+        bool integer = want_i32;
+        for (const MatchArm& arm : e.arms) {
+            const Scope& local = scopes[values.size()];
+            if (arm.guard) {
+                const Expr& guard = e.args[*arm.guard];
+                require_assignable(simple_type(Kind::Bool), check_expr(guard, local), guard.pos, "match guard");
+            }
+            values.push_back(check_expr(e.args[arm.value], local, integer, array));
+            const Type& value = values.back();
+            integer |= value.kind == Kind::Int32;
+            if (!array && value.kind == Kind::Array) array = &analysis_.exprs.at(&e.args[arm.value]).type;
+        }
+        Type result = simple_type(Kind::Never);
+        if (e.implicit_else)
+            require_assignable(void_type(), values.front(), e.args[1].pos, "`if let` without `else`");
+        for (std::size_t i = 0; i < e.arms.size(); ++i) {
+            const Expr& arm = e.args[e.arms[i].value];
+            Type value = values[i];
+            if (integer && value.kind == Kind::Number && is_integer_literal_tree(arm))
+                value = check_expr(arm, scopes[i], true);
+            if (value.kind == Kind::Never) continue;
+            if (result.kind == Kind::Never) { result = value; continue; }
+            if (is_protected(result) != is_protected(value))
+                fail(arm.pos, "E_PHI", conditional ? "both branches of an `if let` must keep patient data protected" :
+                                                   "all match arms must keep patient data protected");
+            require_assignable(result, value, arm.pos, conditional ? "`if let` branch" : "match arm");
+            result = join_types(result, value);
+        }
+        return record(e, subject.kind == Kind::Never ? subject : result);
+    }
+
+    Type check_number(const Expr& e, bool want_i32) {
+        if (want_i32 && is_bare_integer(e)) {
+            return record_i32_literal(e, e.text, false);
+        }
+        const std::optional<double> value = parse_number(e.text);
+        if (!value) {
+            fail(e.pos, "E_TYPE", "malformed numeric literal; use a decimal such as 1.5 or 2e3");
+        }
+        ExprInfo info;
+        if (e.unit.empty()) {
+            info.type = number_type(Unit{}, false); // 단위 대괄호가 없는 f64 리터럴이다.
+        } else {
+            if (is_blank(e.unit)) {
+                fail_empty_unit(e.pos);
+            }
+            // `1[m L]`이 mL로 읽히지 않고 거부되도록 그대로 전달한다.
+            info.type = number_type(parse_unit(e.unit, e.pos), true);
+        }
+        info.number = *value;
+        return record(e, std::move(info));
+    }
+
+    // 변형 경로 `Enum::Variant`(경로를 쓴 소스의 열거형) 또는 `한정자::Enum::Variant`(그 소스가 직접 가져온
+    // 모듈의 공개 열거형)의 열거형이다. 열거형 경로가 아니면 nullptr이다. 공개 열거형의 변형은 모두 공개다.
+    const StructInfo* enum_owner(const std::string& path, Position pos) const {
+        const auto sep = path.find("::");
+        if (sep == std::string::npos) return nullptr;
+        const auto last = path.rfind("::");
+        if (sep == last) {
+            const auto it = analysis_.structures.find(scoped_name(pos.file, path.substr(0, sep)));
+            return it != analysis_.structures.end() && it->second.decl->variants ? &it->second : nullptr;
+        }
+        if (path.find("::", sep + 2) != last) return nullptr;
+        const std::string qualifier = path.substr(0, sep), name = path.substr(sep + 2, last - sep - 2);
+        // `Point3::<Lps>::new` 같은 내장 경로는 식별자 셋으로 이루어지지 않는다.
+        if (!is_identifier(qualifier) || !is_identifier(name) || !is_identifier(path.substr(last + 2))) return nullptr;
+        const StructInfo* owner = foreign_type(qualifier, name, path, pos);
+        if (owner && !owner->decl->variants) {
+            fail(pos, "E_TYPE",
+                 "`" + qualifier + "::" + name + "` is a struct; only an enum variant is written `module::Type::Variant`");
+        }
+        return owner;
+    }
+
+    const VariantInfo& lookup_variant(const StructInfo& owner, const std::string& path, Position pos) const {
+        const auto it = owner.variant_indices.find(variant_name(path));
+        if (it == owner.variant_indices.end()) fail(pos, "E_NAME", "unknown enum variant `" + path + "`");
+        return owner.variants[it->second];
+    }
+
+    static std::string variant_name(const std::string& path) { return path.substr(path.rfind("::") + 2); }
+
+    // 열거형으로 해석하지 못한 변형 경로를 설명한다. `Enum::Variant`의 Enum이 이 파일의 타입이 아니고 직접 가져온
+    // 모듈의 공개 타입이면 한정한 표기를, `q::Enum::Variant`의 q가 이 파일의 import가 아니면 직접 import가
+    // 필요하다는 것을 알린다. Enum이 이 파일의 import 한정자이면 모듈 경로이므로 알리지 않는다. 다른 소스가
+    // 가져온 모듈은 드러내지 않는다.
+    std::string enum_path_hint(const std::string& path, Position pos) const {
+        const auto sep = path.find("::");
+        if (sep == std::string::npos) return {};
+        const auto last = path.rfind("::");
+        if (last != sep) {
+            const std::string qualifier = path.substr(0, sep);
+            if (path.find("::", sep + 2) != last || !is_identifier(qualifier) || is_builtin_namespace(qualifier) ||
+                !is_identifier(path.substr(sep + 2, last - sep - 2)) || !is_identifier(path.substr(last + 2)))
+                return {};
+            return "; `" + qualifier + "` is not the qualifier of a module imported by this file; a variant of another "
+                   "module's enum needs " + direct_import_hint(qualifier, pos);
+        }
+        const std::string head = path.substr(0, sep);
+        if (!is_identifier(head) || analysis_.structures.contains(scoped_name(pos.file, head))) return {};
+        // `한정자::이름`은 그 모듈의 구조체·함수를 가리킨다. 다른 모듈이 한정자와 같은 이름의 열거형을 공개해도
+        // 힌트로 실제 해석을 가리지 않는다.
+        if (!program_.modules.empty() && program_.modules.at(pos.file).imports.contains(head)) return {};
+        const std::string hint = imported_type_hint(pos.file, head);
+        return hint.empty() ? hint : "; `" + head + "` is not a type of this file" + hint;
+    }
+
+    Type check_name(const Expr& e, const Scope& scope) {
+        constexpr std::string_view prefix = "task::Priority::";
+        if (e.text.starts_with(prefix)) {
+            const auto level = job_priority_named(std::string_view(e.text).substr(prefix.size()));
+            if (!level) fail(e.pos, "E_NAME", "unknown job priority; use task::Priority::Low, Normal or High");
+            ExprInfo info;
+            info.type = simple_type(Kind::JobPriority);
+            info.i32_literal = static_cast<std::int32_t>(*level);
+            return record(e, std::move(info));
+        }
+        if (const auto* owner = enum_owner(e.text, e.pos)) return check_variant(e, scope, *owner, VariantForm::Unit);
+        if (const std::string hint = enum_path_hint(e.text, e.pos); !hint.empty())
+            fail(e.pos, "E_NAME", "unknown enum variant `" + e.text + "`" + hint);
+        if (e.text.find("::") != std::string::npos)
+            fail(e.pos, "E_SYNTAX", "qualified function path `" + e.text + "` requires an argument list");
+        if (const auto* type = scope.find(e.text)) {
+            if (type->kind == Kind::TaskScope) {
+                fail(e.pos, "E_TYPE",
+                     "task scope `" + e.text + "` can only be used as the receiver of a scope method; "
+                     "it cannot be copied, stored, passed, returned or used as a value");
+            }
+            ExprInfo info;
+            info.type = *type;
+            info.mutable_binding = type->is_mutable;
+            return record(e, std::move(info));
+        }
+        if (analysis_.functions.count(scoped_name(e.pos.file, e.text)) != 0) {
+            fail(e.pos, "E_NAME",
+                 "`" + e.text + "` is a function, not a value; call it with `" + e.text + "(...)`");
+        }
+        fail(e.pos, "E_NAME",
+             "unknown name `" + e.text + "`; declare it with `let` or as a parameter before use");
+    }
+
+    Type check_construct(const Expr& e, const Scope& scope) {
+        if (const auto* owner = enum_owner(e.text, e.pos)) return check_variant(e, scope, *owner, VariantForm::Record);
+        if (const std::string hint = enum_path_hint(e.text, e.pos); !hint.empty())
+            fail(e.pos, "E_NAME", "unknown enum variant `" + e.text + "`" + hint);
+        const StructInfo* found = nominal(e.text, e.pos);
+        if (!found) fail(e.pos, "E_NAME", "unknown struct `" + e.text + "`");
+        const StructInfo& structure = *found;
+        if (structure.decl->variants) fail(e.pos, "E_TYPE", "construct an enum through one of its named variants");
+        if (structure.decl->pos.file != e.pos.file) {
+            // 다른 모듈의 구조체 리터럴은 모든 필드가 공개일 때만 쓸 수 있다. 비공개 필드가 있으면 그 모듈의 공개
+            // 함수가 값을 만든다.
+            for (std::size_t i = 0; i < structure.fields.size(); ++i) {
+                const Parameter& field = structure.decl->fields[i];
+                if (!field.exported) {
+                    fail(e.pos, "E_MODULE_PRIVATE",
+                         "`" + e.text + "` has the private field `" + field.name + "`, so only " +
+                             module_of(structure) + " can construct it; call a function that the module exports");
+                }
+                require_visible(structure.fields[i], e.pos, "field `" + field.name + "` of `" + e.text + "`");
+            }
+        }
+        ExprInfo info;
+        info.type = struct_type(structure);
+        check_initializers(e, scope, structure, structure.decl->fields, info);
+        note_drops(info.type, e.pos);
+        return record(e, std::move(info));
+    }
+
+    Type check_variant(const Expr& e, const Scope& scope, const StructInfo& owner, VariantForm form) {
+        const VariantInfo& variant = lookup_variant(owner, e.text, e.pos);
+        if (variant.decl->form != form) fail(e.pos, "E_TYPE", "constructor form does not match variant `" + e.text + "`");
+        if (owner.decl->pos.file != e.pos.file) {
+            for (std::size_t i = 0; i < variant.fields.size(); ++i) {
+                const std::string& field = variant.decl->fields[i].name;
+                require_visible(variant.fields[i], e.pos,
+                                (field.empty() ? "payload " + std::to_string(i + 1) : "field `" + field + "`") +
+                                    " of `" + e.text + "`");
+            }
+        }
+        ExprInfo info;
+        info.type = struct_type(owner);
+        info.variant = &variant;
+        check_initializers(e, scope, variant, variant.decl->fields, info);
+        note_drops(info.type, e.pos);
+        return record(e, std::move(info));
+    }
+
+    void check_initializers(const Expr& e, const Scope& scope, const FieldLayout& layout,
+                            const std::vector<Parameter>& fields, ExprInfo& info) {
+        if (e.kind == Expr::Kind::Call) require_arity(e, e.text, layout.fields.size(), e.args.size());
+        std::vector<bool> initialized(layout.fields.size());
+        for (std::size_t i = 0; i < e.args.size(); ++i) {
+            std::size_t index = i;
+            if (e.kind == Expr::Kind::Construct) {
+                const FieldName& field = e.fields.at(i);
+                const auto found = layout.field_indices.find(field.name);
+                if (found == layout.field_indices.end())
+                    fail(field.pos, "E_NAME", "`" + e.text + "` has no field `" + field.name + "`");
+                index = found->second;
+                if (initialized[index]) fail(field.pos, "E_NAME", "field `" + field.name + "` is initialized twice");
+            }
+            initialized[index] = true;
+            const Type& target = layout.fields[index];
+            const Type value = check_expected(e.args[i], scope, target);
+            const std::string label = fields[index].name.empty() ? "payload " + std::to_string(index + 1)
+                                                                 : "field `" + fields[index].name + "`";
+            require_signature_type(target, value, e.args[i].pos, label);
+            if (target.kind == Kind::Number && value.quantity && !target.quantity)
+                fail(e.args[i].pos, "E_UNIT", "declare " + label + " as f64[1] to retain its unit");
+            info.field_indices.push_back(index);
+        }
+        for (std::size_t i = 0; i < initialized.size(); ++i) {
+            if (!initialized[i]) {
+                fail(e.pos, "E_TYPE", "missing field `" + fields[i].name + "` in `" + e.text + "`");
+            }
+        }
+    }
+
+    Type check_field(const Expr& e, const Scope& scope) {
+        const Type receiver = check_expr(e.args.front(), scope);
+        if (receiver.kind == Kind::Never) return record(e, receiver);
+        if (receiver.kind != Kind::Struct) {
+            fail(e.pos, is_protected(receiver) ? "E_PHI" : "E_TYPE",
+                 "field `" + e.text + "` is not available on " + type_text(receiver));
+        }
+        const auto& structure = *receiver.structure;
+        const auto found = structure.field_indices.find(e.text);
+        if (found == structure.field_indices.end()) {
+            fail(e.pos, "E_NAME", "`" + spelled(structure, e.pos.file) + "` has no field `" + e.text + "`");
+        }
+        ExprInfo info;
+        info.field_index = found->second;
+        info.type = structure.fields[info.field_index];
+        // 다른 모듈의 구조체는 `export` 필드만 읽을 수 있다. 값의 타입을 적었는지 추론했는지와 무관하다.
+        if (structure.decl->pos.file != e.pos.file) {
+            const std::string what = "field `" + e.text + "` of `" + spelled(structure, e.pos.file) + "`";
+            if (!structure.decl->fields.at(info.field_index).exported) {
+                fail(e.pos, "E_MODULE_PRIVATE",
+                     what + " is private to its module; the module must declare it `export " + e.text +
+                         ": ...` to let other modules read it");
+            }
+            require_visible(info.type, e.pos, what);
+        }
+        return record(e, std::move(info));
+    }
+
+    Type check_format(const Expr& e, const Scope& scope) {
+        for (const Expr& part : e.args) {
+            if (part.kind == Expr::Kind::String) {
+                record(part, simple_type(Kind::Text));
+                continue;
+            }
+            const Type t = check_expr(part, scope);
+            require_value(t, part.pos, "an f-string placeholder");
+            if (is_protected(t)) {
+                fail(part.pos, "E_PHI",
+                     "f-string placeholder would render protected " + type_text(t) +
+                         " as text; remove the protected value from the message");
+            }
+            require_displayable(t, part.pos, "an f-string placeholder");
+        }
+        return record(e, simple_type(Kind::Text));
+    }
+
+    std::vector<Type> check_args(const Expr& e, std::size_t first, const Scope& scope) {
+        std::vector<Type> types;
+        for (std::size_t i = first; i < e.args.size(); ++i) {
+            types.push_back(check_expr(e.args[i], scope));
+        }
+        return types;
+    }
+
+    Type check_call(const Expr& e, const Scope& scope) {
+        const std::string path = compact(e.text);
+        const auto* owner = enum_owner(path, e.pos);
+        if (owner && owner->variant_indices.contains(variant_name(path)))
+            return check_variant(e, scope, *owner, VariantForm::Tuple);
+        ExprInfo info;
+
+        if (path == "assert") {
+            require_arity(e, path, 1, e.args.size());
+            check_predicate(e.args[0], scope);
+            info.builtin = Builtin::Assert;
+            const Expr& test = e.args.front();
+            info.type = test.kind == Expr::Kind::Boolean && test.text == "false" ? simple_type(Kind::Never) : void_type();
+            return record(e, std::move(info));
+        }
+        if (path == "io::println" || path == "log::info" || path == "trace::audit") {
+            require_arity(e, path, 1, e.args.size());
+            const Type t = check_expr(e.args[0], scope);
+            require_value(t, e.args[0].pos, "`" + path + "`");
+            if (is_protected(t)) {
+                fail(e.args[0].pos, "E_PHI",
+                     "`" + path + "` would output protected " + type_text(t) +
+                         "; remove the protected value from the output");
+            }
+            if (path == "trace::audit") {
+                require_assignable(simple_type(Kind::Text), t, e.args[0].pos, "audit event label");
+                info.builtin = Builtin::TraceAudit;
+            } else {
+                require_displayable(t, e.args[0].pos, "`" + path + "`");
+                info.builtin = path == "io::println" ? Builtin::Println : Builtin::LogInfo;
+            }
+            if (in_contract_) fail(e.pos, "E_TYPE", "a contract predicate cannot write output");
+            writes_output_.insert(current_function_);
+            info.type = void_type();
+            return record(e, std::move(info));
+        }
+
+        if (path == "channel::bounded") {
+            require_arity(e, path, 1, e.args.size());
+            const Type i32 = simple_type(Kind::Int32);
+            const Type t = check_expected(e.args[0], scope, i32);
+            require_assignable(i32, t, e.args[0].pos, "capacity of `channel::bounded`");
+            // 용량의 유효성은 평가할 때 검사한다.
+            if (in_contract_) fail(e.pos, "E_TYPE", "a contract predicate cannot create a channel");
+            note_task_effect();
+            info.builtin = Builtin::ChannelBounded;
+            info.type = simple_type(Kind::Channel);
+            return record(e, std::move(info));
+        }
+
+        if (path == "time::sleep_until") {
+            require_arity(e, path, 1, e.args.size());
+            if (immediate_ != &e) {
+                fail(e.pos, "E_TYPE",
+                     "`time::sleep_until(...)` must be awaited directly in an async function: write "
+                     "`time::sleep_until(deadline).await`; a sleep is not a value and cannot be stored, "
+                     "passed or spawned");
+            }
+            if (in_contract_) fail(e.pos, "E_TYPE", "a contract or assert predicate cannot sleep");
+            const Type i32 = simple_type(Kind::Int32);
+            const Type t = check_expected(e.args[0], scope, i32);
+            require_assignable(i32, t, e.args[0].pos, "deadline of `time::sleep_until`");
+            // 음수 마감 시각은 평가할 때 보고한다.
+            note_task_effect();
+            info.builtin = Builtin::SleepUntil;
+            info.type = void_type();
+            return record(e, std::move(info));
+        }
+
+        if (path == "time::now") {
+            require_arity(e, path, 0, e.args.size());
+            // 시계 읽기는 절대 일시 중단하지 않지만 스케줄러를 관찰한다.
+            if (in_contract_) {
+                fail(e.pos, "E_TYPE",
+                     "a contract or assert predicate cannot read the clock with `time::now()`");
+            }
+            note_task_effect();
+            info.builtin = Builtin::ClockNow;
+            info.type = simple_type(Kind::Int32);
+            return record(e, std::move(info));
+        }
+
+        if (path == "io::read_line") {
+            require_arity(e, path, 0, e.args.size());
+            if (in_contract_) {
+                fail(e.pos, "E_TYPE",
+                     "a contract or assert predicate cannot read input with `io::read_line()`");
+            }
+            reads_input_.insert(current_function_);
+            info.builtin = Builtin::ReadLine;
+            info.type = simple_type(Kind::Text);
+            return record(e, std::move(info));
+        }
+
+        if (auto live = check_live_call(e, path, scope)) return *live;
+        if (path == "text::field" || path == "text::field_count" || path == "text::byte_len" ||
+            path == "text::contains_only") {
+            return check_text_call(e, path, scope);
+        }
+
+        if (path == "AtomicI32::new") {
+            require_arity(e, path, 1, e.args.size());
+            const Type i32 = simple_type(Kind::Int32);
+            const Type t = check_expected(e.args[0], scope, i32);
+            require_assignable(i32, t, e.args[0].pos, "initial value of `AtomicI32::new`");
+            note_atomic_effect(e.pos, "create an AtomicI32");
+            info.builtin = Builtin::AtomicNew;
+            info.type = simple_type(Kind::Atomic);
+            return record(e, std::move(info));
+        }
+        if (path == "Cel::from_absolute" || path == "DegF::from_absolute") {
+            return check_from_absolute(e, path, scope);
+        }
+        if (path == "Phi::new") {
+            check_protect_constructor(e, path, scope);
+            info.builtin = Builtin::PhiNew;
+            info.type = simple_type(Kind::Phi);
+            return record(e, std::move(info));
+        }
+
+        std::string base;
+        std::string rest;
+        std::vector<std::string> params;
+        if (split_generic(path, base, params, rest)) {
+            if (base == "Phi" && rest == "::new" && params.size() == 1 &&
+                (params[0] == "str" || params[0] == "&str" || params[0] == "String")) {
+                check_protect_constructor(e, path, scope);
+                info.builtin = Builtin::PhiNew;
+                info.type = simple_type(Kind::Phi);
+                return record(e, std::move(info));
+            }
+            if (base == "Point3" && rest == "::new" && params.size() == 1) {
+                const Frame frame = parse_frame(params[0], e.pos);
+                require_arity(e, path, 3, e.args.size());
+                const Type mm = number_type(mm_, true);
+                static const char* const axis[] = {"x", "y", "z"};
+                for (std::size_t i = 0; i < 3; ++i) {
+                    const Type t = check_expr(e.args[i], scope);
+                    require_assignable(mm, t, e.args[i].pos,
+                                       std::string("coordinate ") + axis[i] + " of `" + path + "`");
+                }
+                info.builtin = Builtin::PointNew;
+                info.type = point_type(frame);
+                return record(e, std::move(info));
+            }
+            if (base == "Affine" && rest == "::flip_xy" && params.size() == 2) {
+                const Frame from = parse_frame(params[0], e.pos);
+                const Frame to = parse_frame(params[1], e.pos);
+                if (from == to) {
+                    fail(e.pos, "E_SPACE",
+                         "`" + path +
+                             "` would map a frame onto itself; flip_xy converts between different "
+                             "frames, e.g. Affine::<Ras,Lps>::flip_xy() or Affine::<Lps,Ras>::flip_xy()");
+                }
+                require_arity(e, path, 0, e.args.size());
+                info.builtin = Builtin::AffineFlip;
+                info.type = affine_type(from, to);
+                return record(e, std::move(info));
+            }
+            fail(e.pos, "E_NAME",
+                 "unknown function `" + path +
+                     "`; available generic builtins are Phi::<str>::new, Point3::<Frame>::new and "
+                     "Affine::<From,To>::flip_xy");
+        }
+
+        if (path == "Point3::new") {
+            fail(e.pos, "E_TYPE",
+                 "`Point3::new` needs an explicit frame; write `Point3::<Lps>::new(...)` or "
+                 "`Point3::<Ras>::new(...)`");
+        }
+
+        if (const Function* imported = module_callee(e, path, owner)) return check_user_call(e, *imported, path, scope);
+        const auto it = analysis_.functions.find(scoped_name(e.pos.file, path));
+        if (it == analysis_.functions.end()) {
+            if (owner) fail(e.pos, "E_NAME", "unknown enum variant `" + path + "`");
+            if (const std::string hint = enum_path_hint(path, e.pos); !hint.empty())
+                fail(e.pos, "E_NAME", "unknown enum variant `" + path + "`" + hint);
+            if (const auto sep = path.find("::"); sep != std::string::npos) {
+                const std::string qualifier = path.substr(0, sep);
+                // 다른 소스가 가져온 모듈인지는 알리지 않는다. 이 소스에서 보이는 이름만으로 설명한다.
+                if (!is_builtin_namespace(qualifier) && path.find('<') == std::string::npos) {
+                    fail(e.pos, "E_NAME",
+                         "unknown function `" + path + "`; `" + qualifier +
+                             "` is not a built-in namespace, an enum of this file or the qualifier of a module "
+                             "imported by this file; a call into another module needs " + direct_import_hint(qualifier, e.pos));
+                }
+                fail(e.pos, "E_NAME",
+                     "unknown function `" + path +
+                         "`; available builtins include io::println, io::read_line, text::field, text::field_count, "
+                         "text::byte_len, text::contains_only, log::info, Phi::new, "
+                         "Point3::<Frame>::new, Affine::<From,To>::flip_xy, channel::bounded, "
+                         "AtomicI32::new, time::now, time::sleep_until, Cel::from_absolute and "
+                         "DegF::from_absolute");
+            }
+            fail(e.pos, "E_NAME",
+                 "unknown function `" + path + "`; define it with `fn " + path +
+                     "(...)` or check the spelling" + imported_hint(e.pos.file, path));
+        }
+        return check_user_call(e, *it->second, path, scope);
+    }
+
+    // 인자와 결과는 같은 모듈 안의 호출과 같은 규칙으로 검사한다. path는 작성한 호출 경로이며 진단에 그대로 쓴다.
+    Type check_user_call(const Expr& e, const Function& fn, const std::string& path, const Scope& scope) {
+        ExprInfo info;
+        const Signature& sig = analysis_.signatures.at(&fn);
+        if (fn.is_async && immediate_ != &e) {
+            fail(e.pos, "E_TYPE",
+                 "`" + path + "` is an async function; await the call directly (`" + path +
+                     "(...).await`) or spawn it in a task scope, futures are not values");
+        }
+        require_arity(e, path, sig.params.size(), e.args.size());
+        for (std::size_t i = 0; i < e.args.size(); ++i) {
+            const Type t = check_expected(e.args[i], scope, sig.params[i]);
+            require_signature_type(sig.params[i], t, e.args[i].pos,
+                               "argument " + std::to_string(i + 1) + " (`" + fn.params[i].name +
+                                   "`) of `" + path + "`");
+        }
+        for (std::size_t i = 0; i < e.args.size(); ++i) {
+            if (is_live_handle_borrow(fn.params[i].type.name)) {
+                check_live_borrow(e.args[i]);
+                info.borrowed_args.resize(e.args.size());
+                info.borrowed_args[i] = true;
+            }
+        }
+        info.callee = &fn;
+        info.predicate_call = in_contract_;
+        note_call(fn, e.pos);
+        info.type = sig.result;
+        return record(e, std::move(info));
+    }
+
+    // `한정자::함수` 호출을 이 소스가 직접 가져온 모듈의 공개 함수로 해석한다. 한정자가 이 소스의 로컬 import가
+    // 아니면 nullptr을 돌려주어 내장 함수와 같은 일반 진단으로 넘긴다. 다른 소스가 가져온 모듈은 여기서 보이지 않는다.
+    const Function* module_callee(const Expr& e, const std::string& path, const StructInfo* owner) const {
+        const auto sep = path.find("::");
+        if (sep == std::string::npos || owner) return nullptr;
+        const std::string qualifier = path.substr(0, sep), member = path.substr(sep + 2);
+        const auto target = imported_module(qualifier, path, e.pos);
+        if (!target) return nullptr;
+        const LinkedModule& module = program_.modules.at(*target);
+        const auto it = member.find(':') == std::string::npos
+            ? analysis_.functions.find(member_key(*target, member, LinkedExport::Kind::Function)) : analysis_.functions.end();
+        if (it == analysis_.functions.end())
+            fail(e.pos, "E_NAME", "module `" + module.name + "` has no function `" + member + "`");
+        const Function& fn = *it->second;
+        if (!fn.exported) {
+            fail(e.pos, "E_MODULE_PRIVATE",
+                 "`" + member + "` is private to module `" + module.name + "`; declare it `export fn " + member +
+                     "` to call it from another module");
+        }
+        // 공개 함수의 서명은 호출하는 쪽에 값의 타입을 드러낸다. 비공개 타입이 있는 공개 함수는 선언해도 되지만,
+        // 다른 모듈에서 부를 수는 없다. 공개 타입의 값은 호출하는 쪽이 그 타입의 모듈을 가져오지 않아도 받는다.
+        const Signature& sig = analysis_.signatures.at(&fn);
+        require_visible(sig.result, e.pos, "the result of `" + path + "`");
+        for (std::size_t i = 0; i < sig.params.size(); ++i)
+            require_visible(sig.params[i], e.pos, "parameter `" + fn.params[i].name + "` of `" + path + "`");
+        return &fn;
+    }
+
+    // 직접 가져온 모듈이 같은 이름의 함수를 공개하면 한정자를 붙인 호출을 알려 준다. 비공개 함수와
+    // 간접으로 연결된 모듈의 이름은 드러내지 않는다.
+    std::string imported_hint(std::uint32_t file, const std::string& name) const {
+        if (program_.modules.empty() || name.find(':') != std::string::npos) return {};
+        std::string hint;
+        for (const auto& [qualifier, target] : program_.modules.at(file).imports) {
+            const auto it = analysis_.functions.find(member_key(target, name, LinkedExport::Kind::Function));
+            if (it != analysis_.functions.end() && it->second->exported)
+                hint += (hint.empty() ? "; an imported module exports it as `" : "` or `") + qualifier + "::" + name;
+        }
+        return hint.empty() ? hint : hint + "`";
+    }
+
+    static void check_live_borrow(const Expr& arg) {
+        if (arg.kind != Expr::Kind::Name || arg.text.find("::") != std::string::npos)
+            fail(arg.pos, "E_MOVE", "borrow requires a named local resource; bind the value before this call");
+    }
+
+    std::optional<Type> check_live_call(const Expr& e, const std::string& path, const Scope& scope) {
+        using enum Kind;
+        using L = live_io::Op;
+        struct LiveCall {
+            std::string_view name;
+            L op;
+            Kind result;
+            std::initializer_list<Kind> params;
+            bool consumes = false;
+        };
+        static const LiveCall calls[] = {
+            {"bytes::new", L::BytesNew, Bytes, {Int32}},
+            {"bytes::from_text", L::BytesFromText, Bytes, {Text, Int32}},
+            {"bytes::to_text", L::BytesToText, Text, {Bytes}},
+            {"file::read", L::FileRead, Int32, {Text, Bytes}},
+            {"file::publish_new", L::FilePublishNew, Int32, {Text, Bytes}},
+            {"bytes::len", L::BytesLen, Int32, {Bytes}},
+            {"bytes::get", L::BytesGet, Int32, {Bytes, Int32}},
+            {"bytes::push", L::BytesPush, Void, {Bytes, Int32}},
+            {"bytes::clear", L::BytesClear, Void, {Bytes}},
+            {"bytes::drop", L::BytesClear, Void, {Bytes}, true},
+            {"tcp::listen_loopback_plaintext", L::Listen, TcpListener, {Int32}},
+            {"tcp::port", L::Port, Int32, {TcpListener}},
+            {"tcp::accept", L::Accept, TcpStream, {TcpListener, Int32}},
+            {"tcp::connect_loopback_plaintext", L::Connect, TcpStream, {Int32, Int32}},
+            {"tcp::read", L::Read, Int32, {TcpStream, Bytes, Int32, Int32}},
+            {"tcp::write", L::Write, Int32, {TcpStream, Bytes, Int32}},
+            {"tcp::close_stream", L::Write, Void, {TcpStream}, true},
+            {"tcp::close_listener", L::Listen, Void, {TcpListener}, true},
+        };
+        const auto call = std::find_if(std::begin(calls), std::end(calls),
+                                       [&](const LiveCall& candidate) { return path == candidate.name; });
+        if (call == std::end(calls)) return std::nullopt;
+        if (in_contract_ || in_cell_)
+            fail(e.pos, "E_TYPE", "binary I/O is unavailable in a contract, assert predicate or REPL");
+        require_arity(e, path, call->params.size(), e.args.size());
+        ExprInfo info;
+        std::size_t i = 0;
+        for (const auto kind : call->params) {
+            const Type expected = simple_type(kind);
+            const auto& arg = e.args[i++];
+            const bool borrowed = !call->consumes && is_live_handle(kind);
+            require_assignable(expected, check_expected(arg, scope, expected), arg.pos,
+                               "argument " + std::to_string(i) + " of `" + path + "`");
+            if (borrowed) check_live_borrow(arg);
+            info.borrowed_args.push_back(borrowed);
+        }
+        live_io_effects_.insert(current_function_);
+        analysis_.live_io = true;
+        info.builtin = call->consumes ? Builtin::LiveDrop : Builtin::LiveIo;
+        info.live_op = call->op;
+        info.type = simple_type(call->result);
+        return record(e, std::move(info));
+    }
+
+    // 순수 텍스트 내장 함수이다. 모든 인자를 순서대로 매개변수 타입(필드 인덱스는
+    // i32 문맥)에 대해 검사하므로, 보호된 데이터는 E_PHI로 거부되고
+    // 조기 반환하는 인자가 있으면 호출은 never가 된다.
+    Type check_text_call(const Expr& e, const std::string& path, const Scope& scope) {
+        const Type str = simple_type(Kind::Text);
+        const Type i32 = simple_type(Kind::Int32);
+        ExprInfo info;
+        std::vector<Type> params;
+        if (path == "text::field") {
+            params = {str, str, i32};
+            info.builtin = Builtin::TextField;
+            info.type = str;
+        } else if (path == "text::field_count") {
+            params = {str, str};
+            info.builtin = Builtin::TextFieldCount;
+            info.type = i32;
+        } else if (path == "text::byte_len") {
+            params = {str};
+            info.builtin = Builtin::TextByteLen;
+            info.type = i32;
+        } else {
+            params = {str, str};
+            info.builtin = Builtin::TextContainsOnly;
+            info.type = simple_type(Kind::Bool);
+        }
+        require_arity(e, path, params.size(), e.args.size());
+        for (std::size_t i = 0; i < params.size(); ++i) {
+            const Type t = check_expected(e.args[i], scope, params[i]);
+            require_assignable(params[i], t, e.args[i].pos,
+                               "argument " + std::to_string(i + 1) + " of `" + path + "`");
+        }
+        return record(e, std::move(info));
+    }
+
+    // `Cel::from_absolute(t)`의 결과는 f64[Cel]이고 `DegF::from_absolute(t)`의 결과는 f64[[degF]]다.
+    // f64[K]나 f64[[degR]]로 표현한 절대 온도를 온도점으로 바꿀 때 이 두 생성자 중 하나를 쓴다.
+    // 인자는 하나이며, 온도 차원의 비율 척도 값이어야 한다.
+    // 보호된 값, 단위 없는 f64, 이미 변환한 온도점, 다른 차원의 값은 거부한다.
+    // 엔진은 인자를 한 번만 평가한 뒤 배율과 오프셋을 적용한다.
+    // 변환에는 각 단위에 정의된 정확한 계수를 사용한다.
+    Type check_from_absolute(const Expr& e, const std::string& path, const Scope& scope) {
+        require_arity(e, path, 1, e.args.size());
+        const Expr& arg = e.args[0];
+        const Type t = check_expr(arg, scope);
+        require_value(t, arg.pos, "`" + path + "`");
+        ExprInfo info;
+        info.builtin = Builtin::FromAbsolute;
+        info.type = number_type(parse_unit(path == "Cel::from_absolute" ? "Cel" : "[degF]", e.pos), true);
+        if (t.kind == Kind::Never) return record(e, std::move(info));
+        if (is_protected(t)) {
+            fail(arg.pos, "E_PHI",
+                 "`" + path + "` expects an unprotected ratio temperature but receives protected " +
+                     type_text(t) + "; patient data must stay opaque");
+        }
+        if (t.kind != Kind::Number) {
+            fail(arg.pos, "E_TYPE",
+                 "`" + path + "` expects a ratio temperature quantity such as f64[K] but receives " +
+                     type_text(t));
+        }
+        if (!t.quantity) {
+            fail(arg.pos, "E_UNIT",
+                 "`" + path + "` expects a ratio temperature quantity but receives a bare f64 without a unit; "
+                 "write the value with its unit, e.g. 310.15[K]");
+        }
+        const UnitConversion conversion = unit_conversion(t.unit, info.type.unit, arg.pos, true);
+        info.number = conversion.scale;
+        info.offset = conversion.offset;
+        return record(e, std::move(info));
+    }
+
+    // 원자적 연산은 동기적이지만 관찰 가능하므로 순수하지 않다.
+    // 원자적 연산은 외부에서 관측할 수 있는 효과다. 계약식에서 수행하지 못하게 하고 함수의 효과 정보에도 기록한다.
+    void note_atomic_effect(Position pos, const std::string& what) {
+        if (in_contract_) fail(pos, "E_TYPE", "a contract or assert predicate cannot " + what);
+        note_task_effect();
+    }
+
+    // 스코프·spawn·채널·타이머·시계·원자 연산은 함수의 태스크 효과다. 가져온 모듈에서도 같은 규칙으로 쓰며,
+    // 연산의 위치(파일·행·열)는 세 엔진의 태스크 런타임까지 그대로 전달되어 실패를 그 파일의 경로로 보고한다.
+    void note_task_effect() {
+        task_effects_.insert(current_function_);
+    }
+
+    // `.load()` => i32 및 `.store(i32)` => void이며, 둘 다 순차적 일관성을 따른다.
+    Type check_atomic_method(const Expr& e, const Scope& scope) {
+        const std::string& name = e.text;
+        ExprInfo info;
+        if (name == "load") {
+            require_arity(e, ".load", 0, e.args.size() - 1);
+            note_atomic_effect(e.pos, "load an AtomicI32");
+            info.method = Method::AtomicLoad;
+            info.type = simple_type(Kind::Int32);
+        } else {
+            require_arity(e, ".store", 1, e.args.size() - 1);
+            const Type i32 = simple_type(Kind::Int32);
+            const Type t = check_expected(e.args[1], scope, i32);
+            require_assignable(i32, t, e.args[1].pos, "value stored in AtomicI32");
+            note_atomic_effect(e.pos, "store an AtomicI32");
+            info.method = Method::AtomicStore;
+            info.type = void_type();
+        }
+        return record(e, std::move(info));
+    }
+
+    void check_protect_constructor(const Expr& e, const std::string& path, const Scope& scope) {
+        require_arity(e, path, 1, e.args.size());
+        const Type t = check_expr(e.args[0], scope);
+        if (is_protected(t)) {
+            fail(e.args[0].pos, "E_TYPE",
+                 "`" + path + "` expects str but receives already protected " + type_text(t) +
+                     "; use `.clone()` to copy a protected value");
+        }
+        if (t.kind != Kind::Text && t.kind != Kind::Never) {
+            require_value(t, e.args[0].pos, "`" + path + "`");
+            fail(e.args[0].pos, "E_TYPE",
+                 "`" + path + "` expects str but receives " + type_text(t));
+        }
+    }
+
+    Type check_method(const Expr& e, const Scope& scope) {
+        if (e.args.empty()) {
+            fail(e.pos, "E_TYPE", "malformed method call without a receiver");
+        }
+        // 스코프 메서드는 자신의 어휘적 바인더를 직접 빌린다.
+        if (e.args[0].kind == Expr::Kind::Name) {
+            const Type* bound = scope.find(e.args[0].text);
+            if (bound != nullptr && bound->kind == Kind::TaskScope) return check_scope_method(e, scope, *bound);
+        }
+        const Type receiver = check_expr(e.args[0], scope);
+        require_value(receiver, e.args[0].pos, "method `." + e.text + "()`");
+        const std::string& name = e.text;
+        if (receiver.kind == Kind::Channel && (name == "send" || name == "recv")) {
+            return check_channel_method(e, scope);
+        }
+        if (receiver.kind == Kind::Atomic && (name == "load" || name == "store")) {
+            return check_atomic_method(e, scope);
+        }
+        const std::vector<Type> args = check_args(e, 1, scope);
+        ExprInfo info;
+
+        if (receiver.kind == Kind::Never) return record(e, receiver);
+        if (name == "clone") {
+            require_arity(e, "." + name, 0, args.size());
+            if (is_owned(receiver)) fail(e.pos, "E_MOVE", "cannot clone move-only " + type_text(receiver));
+            info.method = Method::Clone;
+            info.type = receiver;
+            return record(e, std::move(info));
+        }
+
+        if (name == "len" && receiver.kind == Kind::Array) {
+            // 길이만 보고하므로 보호된 원소에도 허용된다.
+            require_arity(e, "." + name, 0, args.size());
+            info.method = Method::Len;
+            info.type = simple_type(Kind::Int32);
+            return record(e, std::move(info));
+        }
+
+        if (name == "distance" && receiver.kind == Kind::Point) {
+            require_arity(e, "." + name, 1, args.size());
+            const Type& other = args[0];
+            if (other.kind == Kind::Point && other.frame != receiver.frame) {
+                fail(e.args[1].pos, "E_SPACE",
+                     "cannot measure distance between " + type_text(receiver) + " and " +
+                         type_text(other) + "; transform one point explicitly first, e.g. `Affine::<" +
+                         frame_name(other.frame) + "," + frame_name(receiver.frame) +
+                         ">::flip_xy() * point`");
+            }
+            require_assignable(receiver, other, e.args[1].pos, "argument of `.distance()`");
+            info.method = Method::Distance;
+            info.type = number_type(mm_, true);
+            return record(e, std::move(info));
+        }
+
+        if (is_protected(receiver)) {
+            fail(e.pos, "E_PHI",
+                 type_text(receiver) + " has no method `." + name +
+                     "()`; protected patient data cannot be extracted or inspected, only cloned");
+        }
+        fail(e.pos, "E_NAME", type_text(receiver) + " has no method `." + name + "()`");
+    }
+
+    // -- 태스크와 채널 ---------------------------------------------------
+
+    // `.await`, task::scope 및 spawn은 async fn의 본문에서만 쓸 수 있으며,
+    // 계약이나 assert 술어, 소멸자에서는 절대 쓸 수 없다.
+    void require_task_context(Position pos, const std::string& what) {
+        if (in_contract_) {
+            fail(pos, "E_TYPE", "a contract or assert predicate cannot use " + what);
+        }
+        const Function& fn = *current_function_;
+        if (!fn.name.empty() && fn.name.front() == '~') {
+            fail(pos, "E_TYPE", "a destructor cannot use " + what);
+        }
+        if (!fn.is_async) {
+            fail(pos, "E_TYPE",
+                 what + " is only available in an async function; declare `async fn " + fn.name + "`");
+        }
+        note_task_effect();
+    }
+
+    // 피연산자는 즉시 소비되는 비동기 연산으로 검사한다.
+    Type check_operand(const Expr& operand, const Scope& scope) {
+        const Expr* saved = std::exchange(immediate_, &operand);
+        const Type t = check_expr(operand, scope);
+        immediate_ = saved;
+        return t;
+    }
+
+    Type check_await(const Expr& e, const Scope& scope) {
+        if (e.args.size() != 1) fail(e.pos, "E_TYPE", "malformed `.await` expression");
+        require_task_context(e.pos, "`.await`");
+        const Expr& operand = e.args[0];
+        const Type t = check_operand(operand, scope);
+        if (t.kind != Kind::Never) {
+            const ExprInfo& inner = analysis_.exprs.at(&operand);
+            const bool awaitable =
+                (operand.kind == Expr::Kind::Call && inner.callee != nullptr && inner.callee->is_async) ||
+                (operand.kind == Expr::Kind::Call && inner.builtin == Builtin::SleepUntil) ||
+                (operand.kind == Expr::Kind::Method &&
+                 (inner.method == Method::ChannelSend || inner.method == Method::ChannelRecv ||
+                  inner.method == Method::NextJob)) ||
+                operand.kind == Expr::Kind::Scope || operand.kind == Expr::Kind::Timeout;
+            if (!awaitable && operand.kind == Expr::Kind::Call && inner.builtin == Builtin::ClockNow) {
+                fail(e.pos, "E_TYPE",
+                     "`time::now()` reads the clock immediately and returns i32; remove the `.await`");
+            }
+            if (!awaitable) {
+                fail(e.pos, "E_TYPE",
+                     "`.await` applies only to a call of an async function, a channel `.send(value)` or "
+                     "`.recv()`, a scope's `.join_next()`, `time::sleep_until(deadline)`, `task::scope(...)` or "
+                     "`task::timeout_at(...)`");
+            }
+        }
+        return record(e, t);
+    }
+
+    // 직접 await되지 않으면 거부한다. 본문은 블록 하나여야 하며 결과는 void다.
+    Type check_scope(const Expr& e, const Scope& scope) {
+        if (immediate_ != &e) {
+            fail(e.pos, "E_TYPE",
+                 "`task::scope(...)` must be awaited directly: write `task::scope(async |" + e.text +
+                     "| { ... }).await`");
+        }
+        require_task_context(e.pos, "`task::scope`");
+        if (e.args.size() != 1 || e.args[0].kind != Expr::Kind::Block) {
+            fail(e.pos, "E_TYPE", "malformed `task::scope` expression");
+        }
+        check_scope_body(e, e.args[0], scope, "task::scope");
+        return record(e, void_type());
+    }
+
+    // task::scope 또는 task::timeout_at의 본문을 바깥 이름을 가리는 새
+    // 바인더(타입 TaskScope) 아래에서 검사하며, 본문은 void이다.
+    void check_scope_body(const Expr& e, const Expr& block, const Scope& scope, const char* what) {
+        const LoopTarget boundary(loop_break_, nullptr);
+        Scope binder{&scope, {}};
+        binder.locals.emplace(e.text, simple_type(Kind::TaskScope));
+        ++scope_depth_;
+        const Type body = check_expr(block, binder);
+        --scope_depth_;
+        if (body.kind != Kind::Void && body.kind != Kind::Never) {
+            const Position at = !block.body.empty() && block.body.back().kind == Statement::Kind::Tail
+                                    ? single_value(block.body.back()).pos
+                                    : block.pos;
+            fail(at, "E_TYPE",
+                 std::string("a `") + what + "` body returns void but this produces " + type_text(body) +
+                     "; end the final expression with `;`");
+        }
+    }
+
+    // `task::timeout_at(deadline, async |s| { ... }).await` => bool: 본문이 완료되면
+    // true, 마감 시각이 먼저 지나면 false이다. 마감 시각은
+    // 바인더가 생기기 전에 호출자의 스코프에서 검사되는 절대 i32 틱이며,
+    // 그 범위는 평가할 때 검증한다.
+    Type check_timeout(const Expr& e, const Scope& scope) {
+        if (immediate_ != &e) {
+            fail(e.pos, "E_TYPE",
+                 "`task::timeout_at(...)` must be awaited directly: write `task::timeout_at(deadline, "
+                 "async |" + e.text + "| { ... }).await`, which yields a bool");
+        }
+        require_task_context(e.pos, "`task::timeout_at`");
+        if (e.args.size() != 2 || e.args[1].kind != Expr::Kind::Block) {
+            fail(e.pos, "E_TYPE", "malformed `task::timeout_at` expression");
+        }
+        const Expr& deadline = e.args[0];
+        const Type i32 = simple_type(Kind::Int32);
+        const Type when = check_expected(deadline, scope, i32);
+        require_assignable(i32, when, deadline.pos, "deadline of `task::timeout_at`");
+        check_scope_body(e, e.args[1], scope, "task::timeout_at");
+        return record(e, when.kind == Kind::Never ? when : simple_type(Kind::Bool));
+    }
+
+    Type check_channel_method(const Expr& e, const Scope& scope) {
+        const std::string& name = e.text;
+        if (immediate_ != &e) {
+            fail(e.pos, "E_TYPE",
+                 "channel `." + name + "(...)` must be awaited directly, e.g. `channel." + name +
+                     (name == "send" ? "(value)" : "()") + ".await`");
+        }
+        ExprInfo info;
+        if (name == "send") {
+            require_arity(e, ".send", 1, e.args.size() - 1);
+            const Type i32 = simple_type(Kind::Int32);
+            const Type t = check_expected(e.args[1], scope, i32);
+            require_assignable(i32, t, e.args[1].pos, "value sent on Channel<i32>");
+            info.method = Method::ChannelSend;
+            info.type = void_type();
+        } else {
+            require_arity(e, ".recv", 0, e.args.size() - 1);
+            info.method = Method::ChannelRecv;
+            info.type = simple_type(Kind::Int32);
+        }
+        note_task_effect();
+        return record(e, std::move(info));
+    }
+
+    Type check_scope_method(const Expr& e, const Scope& scope, const Type& binder) {
+        const std::string& scope_name = e.args[0].text;
+        record(e.args[0], binder);
+        if (e.text == "join_next") {
+            require_task_context(e.pos, "`.join_next()`");
+            require_arity(e, ".join_next", 0, e.args.size() - 1);
+            if (immediate_ != &e)
+                fail(e.pos, "E_TYPE", "collect a CPU job with `" + scope_name + ".join_next().await`");
+            ExprInfo info;
+            info.method = Method::NextJob;
+            info.type = simple_type(Kind::Int32);
+            return record(e, std::move(info));
+        }
+        const bool job = e.text == "spawn_parallel";
+        if (e.text != "spawn" && !job) {
+            fail(e.pos, "E_TYPE",
+                 "task scope `" + scope_name + "` has no method `." + e.text +
+                     "()`; use `.spawn(...)`, `.spawn_parallel(...)` or `.join_next().await`");
+        }
+        require_task_context(e.pos, "`." + e.text + "(...)`");
+        if (job && e.args.size() > 3)
+            fail(e.pos, "E_TYPE", "`.spawn_parallel` accepts a CPU job and one optional task::Priority");
+        if (!job || e.args.size() != 3) require_arity(e, "." + e.text, 1, e.args.size() - 1);
+        const Expr& task = e.args[1];
+        if (task.kind != Expr::Kind::Call) {
+            if (job) fail(task.pos, "E_TYPE", "a CPU job needs a direct call of a synchronous function returning i32");
+            fail(task.pos, "E_TYPE",
+                 "`.spawn` needs a direct call of an async function returning void, e.g. `" + scope_name +
+                     ".spawn(worker(channel))`");
+        }
+        check_operand(task, scope);
+        const ExprInfo& inner = analysis_.exprs.at(&task);
+        if (job) {
+            if (!inner.callee || inner.callee->is_async || inner.type.kind != Kind::Int32)
+                fail(task.pos, "E_TYPE", "a CPU job needs a synchronous Salus function returning i32");
+            restricted_calls_.push_back({task.pos, inner.callee, "CPU job submission"});
+        } else if (inner.callee == nullptr || !inner.callee->is_async) {
+            fail(task.pos, "E_TYPE",
+                 "`.spawn` needs a call of an async function; `" + compact(task.text) + "` is not async");
+        }
+        const Signature& sig = analysis_.signatures.at(inner.callee);
+        if (!job && sig.result.kind != Kind::Void) {
+            fail(task.pos, "E_TYPE",
+                 "a spawned task must return void, but `" + inner.callee->name + "` returns " +
+                     type_text(sig.result) + "; await it directly instead");
+        }
+        // 어떻게 도달하든 소유 구조체 및 소유 원소의 배열이다.
+        for (std::size_t i = 0; i < task.args.size() && i < sig.params.size(); ++i) {
+            const Kind leaf = leaf_type(sig.params[i]).kind;
+            if (job && inner.callee->params[i].type.name.find('&') != std::string::npos)
+                fail(task.args[i].pos, "E_TYPE", "a CPU job requires a value parameter; use str instead of &str");
+            if (job && (leaf == Kind::Channel || leaf == Kind::Atomic))
+                fail(task.args[i].pos, "E_TYPE", "a CPU job cannot capture a shared " + type_text(sig.params[i]));
+            if (is_owned(sig.params[i])) {
+                fail(task.args[i].pos, "E_MOVE",
+                     "cannot pass move-only " + type_text(sig.params[i]) +
+                         (job ? " to a CPU job in the reference executor" :
+                                " to a spawned task; spawned tasks receive copies only"));
+            }
+        }
+        ExprInfo info;
+        if (job && e.args.size() == 3) {
+            const auto priority = simple_type(Kind::JobPriority);
+            const Expr& arg = e.args[2];
+            require_assignable(priority, check_expected(arg, scope, priority), arg.pos, "CPU job priority");
+        }
+        info.method = job ? Method::SpawnJob : Method::Spawn;
+        info.type = void_type();
+        return record(e, std::move(info));
+    }
+
+    Type check_unary(const Expr& e, const Scope& scope, bool want_i32) {
+        const std::string op = compact(e.text);
+        if (e.args.size() != 1) {
+            fail(e.pos, "E_TYPE", "malformed unary expression");
+        }
+        const Expr& operand = e.args[0];
+        // 단항 마이너스만 정수 문맥을 리터럴 피연산자에 전달한다.
+        const bool negate = op == "-";
+        if (negate && want_i32 && is_bare_integer(operand)) {
+            // INT32_MIN의 부호 없는 크기 자체는 i32 값이 아니다.
+            return record_i32_literal(e, operand.text, true);
+        }
+        const Type t = check_expr(operand, scope, negate && want_i32);
+        if (t.kind == Kind::Never) return record(e, t);
+        if (op == "!") {
+            require_assignable(simple_type(Kind::Bool), t, e.pos, "unary `!`");
+            return record(e, t);
+        }
+        if (op != "-" && op != "+") {
+            fail(e.pos, "E_TYPE", "unsupported unary operator `" + op + "`");
+        }
+        require_value(t, e.args[0].pos, "unary `" + op + "`");
+        if (is_protected(t)) {
+            fail(e.pos, "E_PHI",
+                 "arithmetic on protected " + type_text(t) + " is not allowed; patient data must stay opaque");
+        }
+        if (t.kind != Kind::Number && t.kind != Kind::Int32) {
+            fail(e.pos, "E_TYPE",
+                 "unary `" + op + "` requires an f64 or i32 operand but got " + type_text(t));
+        }
+        // 아핀 척도 위의 점에는 덧셈 역원이 없다. 계산된 값으로서 -(10[Cel])은
+        // 무엇의 -10 °C도 아니다. -40[Cel] 같은 음의 절대 리터럴만
+        // 마이너스로 쓰며, `+`는 항등 연산이다.
+        if (negate && is_point_quantity(t) && operand.kind != Expr::Kind::Number) {
+            fail(e.pos, "E_UNIT",
+                 "unary `-` cannot negate a computed " + type_text(t) +
+                     " temperature point; write a negative point as a literal (e.g. -40[Cel]), "
+                     "or subtract points to get a " + type_text(number_type(difference_unit(t.unit), true)) +
+                     " difference and negate that");
+        }
+        return record(e, t);
+    }
+
+    Type check_assign(const Expr& e, const Scope& scope) {
+        const Expr& target = e.args.front();
+        if (target.kind != Expr::Kind::Name || target.text.find("::") != std::string::npos)
+            fail(target.pos, "E_TYPE", "assignment requires a named local declared with `var`");
+        const Type expected = check_expr(target, scope);
+        const auto* binding = scope.find(target.text);
+        if (!binding->is_mutable)
+            fail(target.pos, "E_TYPE", "cannot assign to immutable binding `" + target.text + "`; declare it with `var`");
+        if (in_contract_ && predicate_outer_->find(target.text) == binding)
+            fail(target.pos, "E_TYPE", "a contract or assert predicate cannot assign to an enclosing binding");
+        const Type actual = e.text == "=" ? check_expected(e.args[1], scope, expected) :
+            check_binary(e, scope, expected.kind == Kind::Int32, e.text.substr(0, 1));
+        const std::string label = "assignment to `" + target.text + "`";
+        require_signature_type(expected, actual, e.pos, label);
+        if (actual.kind == Kind::Number && actual.quantity && !expected.quantity)
+            fail(e.pos, "E_UNIT", label + " would erase a dimensionless unit; declare the binding as f64[1]");
+        return record(e, actual.kind == Kind::Never ? actual : void_type());
+    }
+
+    Type check_binary(const Expr& e, const Scope& scope, bool want_i32, const std::string& op) {
+        if (e.args.size() != 2) {
+            fail(e.pos, "E_TYPE", "malformed binary expression");
+        }
+        const Expr& lhs = e.args[0];
+        const Expr& rhs = e.args[1];
+        if (is_short_circuit(op)) {
+            const Type boolean = simple_type(Kind::Bool);
+            const Type left = check_expr(lhs, scope);
+            require_assignable(boolean, left, lhs.pos, "left operand of `" + op + "`");
+            const Type right = check_expr(rhs, scope);
+            require_assignable(boolean, right, rhs.pos, "right operand of `" + op + "`");
+            // 발산하는 오른쪽 피연산자도 여전히 단락 평가 경로를 벗어난다.
+            return record(e, left.kind == Kind::Never ? left : boolean);
+        }
+        const bool comparison = is_comparison(op);
+        const bool integer_context = want_i32 && !comparison;
+        Type left = check_expr(lhs, scope, integer_context);
+        const Type right = check_expr(rhs, scope, integer_context || left.kind == Kind::Int32);
+        if (!integer_context && left.kind == Kind::Number && right.kind == Kind::Int32 &&
+            is_integer_literal_tree(lhs)) {
+            // 리터럴로만 된 왼쪽 피연산자는 타입이 있는 오른쪽 피연산자에서 i32를 받는다.
+            // 이를 문맥 안에서 다시 검사하는 것은 선형이며 연쇄적으로 번지지 않는다.
+            // 다시 하는 검사 자체가 정수 문맥이기 때문이다.
+            left = check_expr(lhs, scope, true);
+        }
+        if (!comparison && op != "+" && op != "-" && op != "*" && op != "/") {
+            fail(e.pos, "E_TYPE", "unsupported operator `" + op + "`");
+        }
+        require_value(left, e.args[0].pos, "operator `" + op + "`");
+        require_value(right, e.args[1].pos, "operator `" + op + "`");
+        if (is_protected(left) || is_protected(right)) {
+            const Type& p = is_protected(left) ? left : right;
+            fail(e.pos, "E_PHI",
+                 "operator `" + op + "` cannot be applied to protected " + type_text(p) +
+                     "; patient data must stay opaque, remove it from the computation");
+        }
+        if (left.kind == Kind::Never || right.kind == Kind::Never) return record(e, simple_type(Kind::Never));
+
+        if (comparison) {
+            require_assignable(left, right, e.pos, "comparison `" + op + "`");
+            const bool equality = op == "==" || op == "!=";
+            if (left.kind != Kind::Int32 && left.kind != Kind::Number &&
+                !(equality && (left.kind == Kind::Bool || left.kind == Kind::Text || left.kind == Kind::JobPriority))) {
+                fail(e.pos, "E_TYPE", "comparison `" + op + "` is not defined for " + type_text(left));
+            }
+            return record(e, simple_type(Kind::Bool));
+        }
+
+        if (left.kind == Kind::Int32 || right.kind == Kind::Int32) {
+            if (left.kind != right.kind) {
+                fail(e.pos, "E_TYPE",
+                     "operator `" + op + "` needs two i32 operands for integer arithmetic, got " +
+                         type_text(left) + " and " + type_text(right));
+            }
+            return record(e, simple_type(Kind::Int32));
+        }
+
+        if (left.kind == Kind::Affine) {
+            if (op == "*" && right.kind == Kind::Point) {
+                if (right.frame != left.frame) {
+                    fail(e.pos, "E_SPACE",
+                         type_text(left) + " transforms points in " + frame_name(left.frame) +
+                             " but the point is " + type_text(right) + "; use `Affine::<" +
+                             frame_name(right.frame) + "," + frame_name(left.target) +
+                             ">::flip_xy()` or transform the point into " + frame_name(left.frame) +
+                             " first");
+                }
+                return record(e, point_type(left.target));
+            }
+            fail(e.pos, "E_TYPE",
+                 "an affine transform can only be applied as `transform * point`, not `" +
+                     type_text(left) + " " + op + " " + type_text(right) + "`");
+        }
+
+        if (left.kind == Kind::Point || right.kind == Kind::Point) {
+            if (left.kind == Kind::Point && right.kind == Kind::Point && left.frame != right.frame) {
+                fail(e.pos, "E_SPACE",
+                     "operator `" + op + "` mixes " + type_text(left) + " and " + type_text(right) +
+                         "; points from different frames must be transformed explicitly, e.g. with "
+                         "Affine::<From,To>::flip_xy()");
+            }
+            fail(e.pos, "E_TYPE",
+                 "operator `" + op + "` is not defined for " + type_text(left) + " and " +
+                     type_text(right) + "; use `.distance()` or an Affine transform");
+        }
+
+        if (left.kind != Kind::Number || right.kind != Kind::Number) {
+            fail(e.pos, "E_TYPE",
+                 "operator `" + op + "` requires f64 operands but got " + type_text(left) + " and " +
+                     type_text(right) + (left.kind == Kind::Text || right.kind == Kind::Text
+                                             ? "; build text with an f-string instead"
+                                             : ""));
+        }
+
+        if ((op == "+" || op == "-") && (is_point_quantity(left) || is_point_quantity(right))) {
+            return record(e, check_point_arithmetic(e, op, left, right));
+        }
+
+        // 단위가 완전히 상쇄되더라도 어느 한 피연산자가 양이면 결과는 양이다
+        // (mg/mg는 단순한 f64가 아니라 f64[1]이다).
+        const bool quantity = left.quantity || right.quantity;
+        if (op == "+" || op == "-") {
+            if (!(left.unit == right.unit)) {
+                const std::string verb = op == "+" ? "add" : "subtract";
+                const std::string advice = left.quantity ? unit_advice(left, right, e.pos)
+                                                         : unit_advice(right, left, e.pos);
+                fail(e.pos, "E_UNIT",
+                     "cannot " + verb + " " + type_text(left) + " and " + type_text(right) + "; " +
+                         advice);
+            }
+            return record(e, number_type(left.unit, quantity));
+        }
+        return record(e, number_type(combine_units(left.unit, right.unit, op == "/", e.pos),
+                                     quantity));
+    }
+
+    // 온도 점(아핀 단위: Cel 또는 [degF])이 관여하는 산술이다.
+    // 두 피연산자는 모두 수이고 적어도 하나는 점이다. 허용되는 것은 다음뿐이다.
+    //   P - P => P의 고유 간격 (Cel => K, [degF] => [degR])
+    //   P + D, D + P, P - D => P, 여기서 D는 정확히 P의 고유 간격이다.
+    // 그 밖의 점 합과 차는 거부한다. 양쪽 모두 P의 척도 위에 있으므로
+    // 값은 일반 f64 `+`/`-`로 결합한다.
+    // 두 온도 점의 덧셈과 눈금이 다른 점끼리의 연산은 E_UNIT으로 거부한다.
+    static Type check_point_arithmetic(const Expr& e, const std::string& op, const Type& left,
+                                       const Type& right) {
+        const Type& point = is_point_quantity(left) ? left : right;
+        const Type interval = number_type(difference_unit(point.unit), true);
+        const std::string pair = type_text(left) + " and " + type_text(right);
+        const bool left_point = is_point_quantity(left);
+        const bool right_point = is_point_quantity(right);
+        if (left_point && right_point) {
+            if (!(left.unit == right.unit)) {
+                fail(e.pos, "E_UNIT",
+                     "cannot " + std::string(op == "+" ? "add " : "subtract ") + pair +
+                         ": the temperature points are on different scales and Salus never converts "
+                         "implicitly; convert one explicitly with `as " + type_text(left) + "`");
+            }
+            if (op == "+") {
+                fail(e.pos, "E_UNIT",
+                     "cannot add two " + type_text(left) +
+                         " temperature points; subtract them to get a " + type_text(interval) +
+                         " difference, or add a " + type_text(interval) + " difference to one point");
+            }
+            return interval; // P - P
+        }
+        if (right_point && op == "-") {
+            fail(e.pos, "E_UNIT",
+                 "cannot subtract temperature point " + type_text(right) + " from " + type_text(left) +
+                     "; only `point - point` and `point - " + type_text(interval) + "` are defined");
+        }
+        const Type& other = left_point ? right : left;
+        if (!(other.unit == interval.unit) || !other.quantity) {
+            std::string advice;
+            if (!other.quantity) {
+                advice = "a bare f64 carries no unit; write the difference with its unit, e.g. 1.0[" +
+                         unit_text(interval.unit) + "]";
+            } else {
+                try {
+                    static_cast<void>(unit_conversion(other.unit, interval.unit, e.pos));
+                    advice = "a " + type_text(point) + " point only moves by its native " + type_text(interval) +
+                             " difference; convert the difference explicitly with `as " + type_text(interval) +
+                             "`";
+                } catch (const Diagnostic& d) {
+                    advice = d.message;
+                }
+            }
+            fail(e.pos, "E_UNIT",
+                 std::string("cannot ") + (op == "+" ? "add " : "subtract ") + pair + "; " + advice);
+        }
+        return point; // P + D, D + P, P - D
+    }
+
+    // -- 배열 ---------------------------------------------------------------
+
+    // 배열 원소 하나를 검사한다. `want`는 (문맥이나 앞선 원소에서 온) 기대 원소 타입이며,
+    // 아무것도 이를 제약하지 않으면 null이다.
+    Type check_element(const Expr& arg, const Scope& scope, const Type* want) {
+        const Type t = want ? check_expected(arg, scope, *want) : check_expr(arg, scope);
+        require_value(t, arg.pos, "an array element");
+        return t;
+    }
+
+    Type check_array(const Expr& e, const Scope& scope, const Type* expect) {
+        const Type* want = expect != nullptr ? expect->element.get() : nullptr;
+        if (e.args.size() > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
+            fail(e.pos, "E_TYPE", "array literal has too many elements");
+        }
+        // 반복은 논리적 길이와 관계없이 초기화식이 하나다.
+        const auto length = e.kind == Expr::Kind::Repeat ? parse_i32_literal(e.text, false, e.pos)
+                                                        : static_cast<std::int32_t>(e.args.size());
+        if (e.args.empty()) {
+            if (want == nullptr) {
+                fail(e.pos, "E_TYPE",
+                     "cannot infer the element type of the empty array `[]`; give it a type, e.g. "
+                     "`let values: [f64;0] = [];`");
+            }
+            return record(e, array_type(*want, 0, e.pos));
+        }
+        Type element = want ? *want : simple_type(Kind::Never);
+        bool exits = false;
+        bool earlier_integer_literals = true;
+        for (std::size_t i = 0; i < e.args.size(); ++i) {
+            const Expr& arg = e.args[i];
+            const Type* peer = element.kind == Kind::Never ? nullptr : &element;
+            const Type t = check_element(arg, scope, peer);
+            if (t.kind == Kind::Never) {
+                exits = true;
+                continue;
+            }
+            if (element.kind == Kind::Never) {
+                element = t;
+            } else if (!want && earlier_integer_literals &&
+                       element.kind == Kind::Number && t.kind == Kind::Int32) {
+                // 뒤에 오는 i32는 앞선 i32 동료와 같은 문맥을 제공한다.
+                for (std::size_t j = 0; j < i; ++j) {
+                    if (analysis_.exprs.at(&e.args[j]).type.kind == Kind::Number) {
+                        check_expr(e.args[j], scope, true);
+                    }
+                }
+                element = t;
+            } else {
+                if (!want && is_protected(element) != is_protected(t)) {
+                    fail(arg.pos, "E_PHI", "all elements of an array must keep patient data protected");
+                }
+                require_assignable(element, t, arg.pos, "array element");
+                element = join_types(element, t);
+            }
+            earlier_integer_literals = earlier_integer_literals && t.kind == Kind::Number &&
+                                       is_integer_literal_tree(arg);
+        }
+        if (exits) return record(e, simple_type(Kind::Never));
+        if (e.kind == Expr::Kind::Repeat && length > 1 && is_owned(element)) {
+            fail(e.pos, "E_MOVE", "array repetition would copy move-only " + type_text(element));
+        }
+        return record(e, array_type(std::move(element), length, e.pos));
+    }
+
+    Type check_index(const Expr& e, const Scope& scope) {
+        if (e.args.size() != 2) {
+            fail(e.pos, "E_TYPE", "malformed index expression");
+        }
+        // 한쪽이 일찍 반환되더라도 두 피연산자를 모두 검사한다.
+        const Type receiver = check_expr(e.args[0], scope);
+        const Type index = check_expr(e.args[1], scope, true);
+        require_value(receiver, e.args[0].pos, "indexing");
+        if (receiver.kind != Kind::Never && receiver.kind != Kind::Array) {
+            if (is_protected(receiver)) {
+                fail(e.pos, "E_PHI",
+                     "protected " + type_text(receiver) +
+                         " cannot be indexed; patient data cannot be extracted or inspected");
+            }
+            fail(e.pos, "E_TYPE",
+                 "cannot index " + type_text(receiver) + "; only arrays `[T;N]` can be indexed");
+        }
+        require_assignable(simple_type(Kind::Int32), index, e.args[1].pos, "array index");
+        if (receiver.kind == Kind::Never || index.kind == Kind::Never) {
+            return record(e, simple_type(Kind::Never));
+        }
+        return record(e, *receiver.element);
+    }
+
+    Type check_cast(const Expr& e, const Scope& scope) {
+        if (e.args.size() != 1) {
+            fail(e.pos, "E_TYPE", "malformed cast expression");
+        }
+        // `as i32`는 리터럴 산술에 정수 문맥을 제공하고,
+        // 배열 대상은 배열 리터럴의 기대 타입 문맥이 된다.
+        const Type target = parse_type(e.text, e.pos, named_type());
+        const Type source = check_expected(e.args[0], scope, target);
+        if (target.kind == Kind::Void) {
+            fail(e.pos, "E_TYPE", "cannot cast to void");
+        }
+        require_value(source, e.args[0].pos, "a cast");
+        if (source.kind == Kind::Never) return record(e, source);
+
+        ExprInfo info;
+        info.type = target;
+        info.number = 1.0;
+
+        if (is_protected(source)) {
+            if (same_type(source, target)) {
+                return record(e, std::move(info));
+            }
+            if (!is_protected(target)) {
+                fail(e.pos, "E_PHI",
+                     "casting protected " + type_text(source) + " to " + type_text(target) +
+                         " would expose patient data; keep it protected");
+            }
+            fail(e.pos, "E_TYPE",
+                 "cannot cast " + type_text(source) + " to " + type_text(target));
+        }
+        if (is_protected(target)) {
+            fail(e.pos, "E_TYPE",
+                 "a cast cannot create protected data from " + type_text(source) +
+                     "; construct it with `Phi::new(...)`");
+        }
+        if (source.kind == Kind::JobPriority || target.kind == Kind::JobPriority) {
+            require_assignable(target, source, e.pos, "job priority cast");
+            return record(e, std::move(info));
+        }
+        if ((source.kind == Kind::Atomic) != (target.kind == Kind::Atomic)) {
+            fail(e.pos, "E_TYPE",
+                 "cannot cast " + type_text(source) + " to " + type_text(target) +
+                     "; AtomicI32 is opaque, use `AtomicI32::new(value)` and `.load()`");
+        }
+
+        if (source.kind == Kind::Range || target.kind == Kind::Range ||
+            source.kind == Kind::Array || target.kind == Kind::Array ||
+            source.kind == Kind::Struct || target.kind == Kind::Struct) {
+            require_assignable(target, source, e.pos, "aggregate cast");
+            info.type = join_types(target, source);
+            return record(e, std::move(info));
+        }
+
+        if (target.kind == Kind::Int32) {
+            if (source.kind == Kind::Int32) {
+                return record(e, std::move(info)); // 항등 변환이다.
+            }
+            fail(e.pos, "E_TYPE",
+                 "cannot cast " + type_text(source) +
+                     " to i32; only integer literals and i32 values can be used as i32, "
+                     "f64 values and quantities are never narrowed");
+        }
+        if (source.kind == Kind::Int32) {
+            if (target.kind == Kind::Number) {
+                // 정확한 확장이다. 그다음 f64[unit]이 지정된 단위를 붙인다.
+                return record(e, std::move(info));
+            }
+            fail(e.pos, "E_TYPE", "cannot cast i32 to " + type_text(target));
+        }
+
+        if (source.kind == Kind::Point && target.kind == Kind::Point) {
+            if (source.frame != target.frame) {
+                fail(e.pos, "E_SPACE",
+                     "`as` cannot relabel " + type_text(source) + " as " + type_text(target) +
+                         "; transform it explicitly with `Affine::<" + frame_name(source.frame) + "," +
+                         frame_name(target.frame) + ">::flip_xy() * point`");
+            }
+            return record(e, std::move(info));
+        }
+
+        if (source.kind == Kind::Affine && target.kind == Kind::Affine) {
+            if (!same_type(source, target)) {
+                fail(e.pos, "E_SPACE",
+                     "`as` cannot relabel " + type_text(source) + " as " + type_text(target) +
+                         "; construct the intended transform directly");
+            }
+            return record(e, std::move(info));
+        }
+
+        if (source.kind == Kind::Number && target.kind == Kind::Number) {
+            // 단순한 f64는 척도가 없으므로 `as`는 대상 단위를 그대로 붙인다.
+            // 양(f64[1] 포함)은 정확하게 변환되며, 단위 라이브러리는
+            // 차원 불일치나 표현할 수 없는 척도 계수를 보고한다.
+            // 온도 점(Cel, [degF])은 정확한 척도와 오프셋으로
+            // 다른 척도로 변환된다. 비율 양은 차원이 일치하더라도 `as`를 통해
+            // 점이 되지 않는다. 그러려면 명시적인
+            // Cel::from_absolute / DegF::from_absolute 생성자가 필요하다.
+            if (source.quantity && !(source.unit == target.unit)) {
+                const UnitConversion conversion = unit_conversion(source.unit, target.unit, e.pos);
+                info.number = conversion.scale;
+                info.offset = conversion.offset;
+            }
+            info.type.quantity = source.quantity || target.quantity;
+            return record(e, std::move(info));
+        }
+
+        if (source.kind == target.kind) {
+            return record(e, std::move(info)); // str as String처럼 내부 타입 종류가 같은 변환이다.
+        }
+
+        fail(e.pos, "E_TYPE", "cannot cast " + type_text(source) + " to " + type_text(target));
+    }
+
+    const Program& program_;
+    const Function* current_function_ = nullptr;
+    bool in_contract_ = false;
+    const Scope* predicate_outer_ = nullptr; // 실행 중인 술어가 관찰만 할 수 있는 바인딩이다.
+    bool* loop_break_ = nullptr;     // break가 현재 루프를 대상으로 할 때 설정된다.
+    Callers callers_;
+    std::unordered_set<const Function*> writes_output_;
+    bool uses_owned_ = false;
+    FunctionSet live_io_effects_;
+    std::unordered_set<const Function*> reads_input_; // io::read_line을 직접 호출하는 함수다.
+    std::unordered_set<const Function*> task_effects_; // 태스크, 채널, 원자 변수 또는 시계에 대한 관찰 가능한 연산이다.
+    struct RestrictedCall { Position pos; const Function* callee; const char* context; };
+    std::vector<RestrictedCall> restricted_calls_;
+    const Expr* immediate_ = nullptr; // `.await` 또는 `.spawn(...)`이 소비하는 피연산자다.
+    int scope_depth_ = 0;             // 현재 함수를 감싸는 task::scope 본문들이다.
+    Analysis& analysis_;
+    bool in_cell_ = false;
+    Unit mm_;
+};
+
+// ---------------------------------------------------------------------------
+// 인터프리터
+// ---------------------------------------------------------------------------
+
+struct Object;
+
+struct Value {
+    double number = 0.0;
+    std::int32_t integer = 0; // i32 값이며 절대 double을 거치지 않는다.
+    I32Range range{};
+    bool boolean = false;
+    std::string text; // 일반 텍스트 또는 보호된 데이터의 (절대 표시되지 않는) 내용이다.
+    std::array<double, 3> xyz{};
+    // 소유 원소가 없는 배열의 원소로, 공유되고 불변이므로
+    // 복사는 얕다. 반복 `[v; N]`은 단일 값 v를 저장하며,
+    // 논리적 길이는 타입에 있다.
+    std::shared_ptr<const std::vector<Value>> items;
+    // 구조체 또는 소유 원소의 배열이다. 정확히 소유된 값만 객체를
+    // 가진다. 소유권은 명시적이며(Object::owner), 공유 포인터는 대여와 낡은 등록을 위해
+    // 저장소를 살려 둘 뿐 절대 해제하지 않는다.
+    std::shared_ptr<Object> object;
+    // 복사 가능한 태스크 핸들이다. 공유되므로 모든 보유자가 대상을 살려 둔다.
+    std::shared_ptr<coop::Channel> channel;
+    std::shared_ptr<coop::Group> group;
+    std::shared_ptr<coop::AtomicI32> atomic; // 복사본과 복제본은 셀을 공유한다.
+};
+
+// 소유권이 이동하면 객체의 소유자 토큰을 바꾼다. 예전 정리 목록에 항목이 남아도 토큰이 맞는 소유자만 실제 해제를 수행한다.
+struct Object {
+    const StructInfo* structure = nullptr; // 소유 원소의 배열이면 null이다.
+    std::vector<Value> slots;              // 선언 순서의 필드 또는 원소다.
+    std::uint64_t owner = 0;               // 유일한 현재 소유자의 토큰이다.
+    std::uint64_t children = 0;            // 슬롯에 보관된 객체들의 소유자 토큰이다.
+    bool released = false;
+    std::unique_ptr<live_io::Resource> resource;
+};
+
+// 소유권을 등록할 때의 토큰을 보관한다. 소유자가 바뀌면 기존 토큰으로 객체를 해제할 수 없다.
+struct Owned {
+    std::shared_ptr<Object> object;
+    std::uint64_t token = 0;
+    bool live() const { return object && object->owner == token && !object->released; }
+};
+
+using coop::Halt;
+
+// 한 줄에 감사 이벤트 하나다. 백슬래시와 모든 제어 바이트를 이스케이프한다.
+std::string display(const Value& value, const Type& type) {
+    switch (type.kind) {
+    case Kind::Number: {
+        std::string s = format_number(value.number);
+        if (!type.unit.symbols.empty()) {
+            s += " " + unit_text(type.unit);
+        }
+        return s;
+    }
+    case Kind::Int32:
+        return std::to_string(value.integer);
+    case Kind::Range:
+        return value.range.text();
+    case Kind::Bool:
+        return value.boolean ? "true" : "false";
+    case Kind::Text:
+        return value.text;
+    case Kind::Point:
+        return format_point(type_text(type), value.xyz);
+    case Kind::Affine:
+        return "Affine<" + frame_name(type.frame) + "," + frame_name(type.target) + ">::flip_xy";
+    default:
+        // 검사된 프로그램에서는 도달할 수 없다. 보호된 내용을 절대 드러내지 않는다.
+        return "<redacted>";
+    }
+}
+
+std::string console_value(const Value& value, const Type& type) {
+    switch (type.kind) {
+    case Kind::Number: case Kind::Int32: case Kind::Range: case Kind::Bool: case Kind::Point: case Kind::Affine:
+        return display(value, type);
+    case Kind::Void: return {};
+    case Kind::JobPriority: return "task::Priority::" + std::string(job_priority_names.at(value.integer));
+    case Kind::Text: case Kind::Phi: case Kind::PatientId: return "<masked>";
+    default: return "<" + type_text(type) + ">"; // 불투명한 복합 값과 핸들이다.
+    }
+}
+
+// 생성된 각 태스크는 인터프리터를 하나 소유한다. 스케줄러, 스트림,
+// 콘솔 출력 정책만 공유한다. 생성 시 모든 인수가 Copy인지 검사한다.
+class Interpreter {
+public:
+    struct Local {
+        Local(Value initial, std::size_t registration = 0)
+            : value(std::move(initial)), owner_slot(registration) {}
+        Value value;
+        std::size_t owner_slot; // 소유된 var는 어휘적 해제 순서에서 고정된 등록을 유지한다.
+    };
+    using Env = Bindings<Local, true>;
+    Interpreter(const Analysis& analysis, std::istream& in, std::ostream& out, std::ostream& audit,
+                coop::Scheduler& scheduler, bool mask_output = false)
+        : analysis_(analysis), in_(in), out_(out), audit_(audit), scheduler_(scheduler), mask_output_(mask_output) {}
+
+    static coop::Routine<int> task(const Analysis& analysis, std::istream& in, std::ostream& out, std::ostream& audit,
+                                   coop::Scheduler& scheduler, const Function& fn,
+                                   std::vector<Value> args, Position pos, bool mask_output = false) {
+        Interpreter interpreter(analysis, in, out, audit, scheduler, mask_output);
+        const Value result = co_await interpreter.call(fn, std::move(args), pos);
+        interpreter.drain(0);
+        // i32 결과는 그대로 반환하고, void(생성된 자식 포함)는 0을 낸다.
+        co_return result.integer;
+    }
+
+    coop::Routine<int> run_cell(const Statement& st, Env& env, std::string& result) {
+        try {
+            const std::size_t mark = owned_.size();
+            const Expr& e = st.values.front();
+            if (st.kind == Statement::Kind::LetElse) {
+                co_await pattern_let(st, env, mark);
+            } else {
+                Value v = co_await eval(e, env);
+                if (st.kind == Statement::Kind::Let) bind(st, env, mark, std::move(v));
+                else {
+                    if (st.kind == Statement::Kind::Tail) result = console_value(v, info(e).type);
+                    drain(mark);
+                }
+            }
+        } catch (const Diagnostic& d) {
+            unwind_scope(d, 0);
+            throw;
+        }
+        co_return 0;
+    }
+
+    coop::Routine<int> close_cell_scope() { drain(0); co_return 0; }
+    bool has_registrations() const { return !owned_.empty(); }
+    void abandon_after_panic() { owned_.clear(); }
+
+private:
+    // 예외가 전파되는 동안 값의 소유 부분은 returns_에 보관된다.
+    struct FunctionReturn { Value value; };
+    enum class LoopJump { Break, Continue };
+
+    const ExprInfo& info(const Expr& e) const { return analysis_.exprs.at(&e); }
+
+    static double finite(double value, Position pos, const std::string& what) {
+        if (!std::isfinite(value)) {
+            fail(pos, "E_RUNTIME", "numeric overflow: " + what + " is not a finite f64");
+        }
+        return value;
+    }
+
+    // -- 소유권 ------------------------------------------------------------
+    //
+    // owned_는 소유 등록을 생성 순서대로 쌓아 두는 스택이다.
+    // 함수 프레임, 블록, 문장은 시작할 때 스택의 현재 위치를 기록한다.
+    // 해당 영역은 그 위치 위에 쌓인 등록을 소유하며 종료할 때 역순으로 해제한다.
+    // 표현식이 만든 소유 값은 먼저 임시값으로 등록한다.
+    // let 바인딩, 함수 호출, 반환, 배열, 구조체 필드로 값이 이동하면
+    // 객체에 새 소유자 토큰을 부여한다. 이전 토큰으로는 객체를 해제할 수 없다.
+    // 다른 객체 안에 저장한 객체의 수명은 이를 담은 객체가 관리한다.
+
+    struct ScopedCount {
+        int& count;
+        explicit ScopedCount(int& c) : count(c) { ++count; }
+        ~ScopedCount() { --count; }
+        ScopedCount(const ScopedCount&) = delete;
+        ScopedCount& operator=(const ScopedCount&) = delete;
+    };
+
+    // 이미 패닉을 정리하는 중에 새 패닉이 나면 별도의 종료 경로로 전환한다. 원래의 정리 절차에 다시 진입하지 않게 한다.
+    static Halt double_panic(const Diagnostic& secondary) {
+        return Halt{Diagnostic{secondary.pos, "E_RUNTIME",
+                               "double panic while unwinding: " + secondary.message}};
+    }
+
+    std::uint64_t claim(Object& object) {
+        object.owner = next_token_++;
+        return object.owner;
+    }
+
+    // 소유 값을 현재 영역의 가장 새로운 임시값으로 등록한다.
+    void adopt(const Value& v) {
+        if (v.object) owned_.push_back(Owned{v.object, claim(*v.object)});
+    }
+
+    // 소유 값을 `mark` 위치, 즉 그 위 등록들의 아래에 등록하여
+    // 그것들을 비울 때도 살아남게 한다. 활성 내부 영역이 없을 때만 쓴다.
+    void adopt_at(std::size_t mark, const Value& v) {
+        if (v.object) {
+            owned_.insert(owned_.begin() + static_cast<std::ptrdiff_t>(mark),
+                          Owned{v.object, claim(*v.object)});
+        }
+    }
+
+    // 슬롯의 소유권을 가져가는 구조체나 소유 배열을 만든다.
+    Value own(const StructInfo* structure, std::vector<Value> slots) {
+        auto object = std::make_shared<Object>();
+        object->structure = structure;
+        object->children = next_token_++;
+        for (const Value& slot : slots) {
+            if (slot.object) slot.object->owner = object->children;
+        }
+        object->slots = std::move(slots);
+        Value v;
+        v.object = std::move(object);
+        adopt(v);
+        return v;
+    }
+
+    // 각 정리 단계를 순서대로 한 번씩 실행한다. 기존 패닉 밖에서 처음 일어난
+    // 패닉이 주 패닉이 된다. 그러면 나머지 단계는 되감기로 실행되고,
+    // 패닉이 전파된다. 되감기 중 패닉이 나면 모든 것이 중단된다.
+    template<class Step>
+    void cleanup(std::size_t count, Step&& step) {
+        std::optional<Diagnostic> primary;
+        std::optional<ScopedCount> unwinding;
+        for (std::size_t i = 0; i < count; ++i) {
+            try {
+                step(i);
+            } catch (const Diagnostic& d) {
+                if (unwinding_ > 0) throw double_panic(d);
+                primary = d;
+                unwinding.emplace(unwinding_);
+            }
+        }
+        if (primary) {
+            unwinding.reset();
+            throw *primary;
+        }
+    }
+
+    // 구조체는 대여한 self로 소멸자를 실행한 뒤 소유 필드를
+    // 선언 역순으로 해제한다. 배열은 역순으로 해제한다.
+    void release(Owned entry) {
+        if (!entry.live()) return;
+        Object& object = *entry.object;
+        object.released = true;
+        object.owner = 0;
+        object.resource.reset();
+        const Function* destructor = nullptr;
+        if (object.structure && object.structure->decl->destructor) {
+            destructor = &*object.structure->decl->destructor;
+        }
+        const std::size_t n = object.slots.size();
+        cleanup(n + 1, [&](std::size_t i) {
+            if (i == 0) {
+                if (destructor) destroy(*destructor, entry.object);
+                return;
+            }
+            const std::shared_ptr<Object> child = object.slots[n - i].object;
+            if (child) release(Owned{child, object.children});
+        });
+    }
+
+    // 등록 역순으로 해제해 나중에 등록된 값이 먼저 정리된다.
+    void release_all(std::vector<Owned> region) {
+        cleanup(region.size(), [&](std::size_t i) { release(region[region.size() - 1 - i]); });
+    }
+
+    void unwind_all(std::vector<Owned> region) {
+        ScopedCount unwinding(unwinding_);
+        release_all(std::move(region));
+    }
+
+    std::vector<Owned> take_from(std::size_t mark) {
+        if (mark >= owned_.size()) return {};
+        std::vector<Owned> region(
+            std::make_move_iterator(owned_.begin() + static_cast<std::ptrdiff_t>(mark)),
+            std::make_move_iterator(owned_.end()));
+        owned_.resize(mark);
+        return region;
+    }
+
+    // 영역의 정상 종료다.
+    void drain(std::size_t mark) { release_all(take_from(mark)); }
+
+    // `mark`에서 시작하는 영역을 벗어나는 패닉에 대해 핸들러에서 호출된다.
+    void unwind_scope(const Diagnostic& d, std::size_t mark) {
+        if (unwinding_ > 0) throw double_panic(d);
+        unwind_all(take_from(mark));
+    }
+
+    // -- 호출 ----------------------------------------------------------------
+
+    struct Depth {
+        int& depth;
+        Depth(int& d, const Function& fn, Position pos, int limit) : depth(d) {
+            if (depth >= limit) {
+                fail(pos, "E_RUNTIME",
+                     "recursion limit of " + std::to_string(limit) +
+                         " nested calls exceeded in `" + fn.name + "`");
+            }
+            ++depth;
+        }
+        ~Depth() { --depth; }
+        Depth(const Depth&) = delete;
+        Depth& operator=(const Depth&) = delete;
+    };
+
+    // 피호출자는 모든 소유 인수의 소유권을 가져간다.
+    coop::Routine<Value> call(const Function& fn, std::vector<Value> args, Position pos) {
+        const Depth depth(depth_, fn, pos, cleanup_calls_ ? call_limit + cleanup_call_reserve : call_limit);
+        const std::size_t frame = owned_.size();
+        Env env;
+        for (std::size_t i = 0; i < fn.params.size(); ++i) {
+            if (!is_live_handle_borrow(fn.params[i].type.name)) adopt(args[i]);
+            env.locals.emplace(fn.params[i].name, std::move(args[i]));
+        }
+        co_return co_await invoke(fn, env, frame);
+    }
+
+    // 대여한 self로 소멸자를 실행한다.
+    void destroy(const Function& destructor, const std::shared_ptr<Object>& self) {
+        const ScopedCount cleanup_call(cleanup_calls_);
+        const Depth depth(depth_, destructor, destructor.pos, call_limit + cleanup_call_reserve);
+        const std::size_t frame = owned_.size();
+        Env env;
+        Value borrowed;
+        borrowed.object = self;
+        env.locals.emplace("self", std::move(borrowed));
+        // 소멸자는 정적으로 동기적이므로 절대 중단되지 않는다.
+        invoke(destructor, env, frame).sync();
+    }
+
+    // 결과는 본문 정리와 사후 조건 동안 매개변수 아래에서 보호되며,
+    // 성공했을 때만 임시값으로 호출자에게 넘겨진다.
+    coop::Routine<Value> invoke(const Function& fn, Env& env, std::size_t frame) {
+        returns_.emplace_back();
+        struct Pop {
+            std::vector<Owned>& returns;
+            ~Pop() { returns.pop_back(); }
+        } pop{returns_};
+        try {
+            for (const Contract& clause : fn.contracts) {
+                if (clause.kind == Contract::Kind::Pre && !condition(clause.predicate, env)) {
+                    fail(clause.pos, "E_RUNTIME", "precondition failed in `" + fn.name + "`");
+                }
+            }
+            Value result;
+            try {
+                Env body{&env, {}};
+                result = co_await eval_block(fn.body, body);
+                adopt_at(frame, result);
+            } catch (FunctionReturn& returned) {
+                result = std::move(returned.value);
+                const Owned pending = std::exchange(returns_.back(), Owned{});
+                if (result.object) {
+                    owned_.insert(owned_.begin() + static_cast<std::ptrdiff_t>(frame), pending);
+                }
+            }
+            for (const Contract& clause : fn.contracts) {
+                if (clause.kind != Contract::Kind::Post) continue;
+                Env predicate_scope{&env, {}};
+                // 바인더는 보호된 결과를 대여한다.
+                if (!clause.binding.empty()) predicate_scope.locals.emplace(clause.binding, result);
+                if (!condition(clause.predicate, predicate_scope)) {
+                    fail(clause.pos, "E_RUNTIME", "postcondition failed in `" + fn.name + "`");
+                }
+            }
+            drain(frame + (result.object ? 1 : 0));
+            co_return result;
+        } catch (const coop::Cancelled&) {
+            drain(frame); // 취소는 패닉을 시작하지 않고 매개변수를 해제한다.
+            throw;
+        } catch (const Diagnostic& d) {
+            const Owned pending = std::exchange(returns_.back(), Owned{});
+            unwind_scope(d, frame);
+            if (pending.object) unwind_all({pending});
+            throw;
+        }
+    }
+
+    // 계약 술어는 독립된 문처럼 평가된다.
+    // 계약 술어는 정적으로 동기적이므로 절대 중단되지 않는다.
+    bool condition(const Expr& predicate, Env& env) {
+        const std::size_t temps = owned_.size();
+        const bool holds = eval(predicate, env).sync().boolean;
+        drain(temps);
+        return holds;
+    }
+
+    void bind(const Statement& st, Env& env, std::size_t mark, Value v) {
+        adopt_at(mark, v);
+        drain(mark + (v.object ? 1 : 0));
+        env.locals.emplace(st.name, Local(std::move(v), mark));
+    }
+
+    // 문 임시값은 각 문의 끝에서 비워지고, 꼬리 임시값은
+    // 블록의 지역 변수보다 먼저, 지역 변수는 가장 새로운 것부터 비워진다.
+    coop::Routine<Value> eval_block(const std::vector<Statement>& statements, Env& env) {
+        const std::size_t mark = owned_.size();
+        try {
+            Value result;
+            for (const Statement& st : statements) {
+                const std::size_t temps = owned_.size();
+                switch (st.kind) {
+                case Statement::Kind::Let: {
+                    Value v = co_await eval(st.values.front(), env);
+                    bind(st, env, temps, std::move(v));
+                    break;
+                }
+                case Statement::Kind::LetElse:
+                    co_await pattern_let(st, env, temps);
+                    break;
+                case Statement::Kind::Expression: {
+                    co_await eval(st.values.front(), env);
+                    drain(temps);
+                    break;
+                }
+                case Statement::Kind::Return: {
+                    Value v;
+                    if (!st.values.empty()) v = co_await eval(st.values.front(), env);
+                    if (v.object) returns_.back() = Owned{v.object, claim(*v.object)};
+                    throw FunctionReturn{std::move(v)};
+                }
+                case Statement::Kind::Tail:
+                    result = co_await eval(st.values.front(), env);
+                    break;
+                }
+            }
+            adopt_at(mark, result);
+            drain(mark + (result.object ? 1 : 0));
+            co_return result;
+        } catch (FunctionReturn&) {
+            drain(mark);
+            throw;
+        } catch (LoopJump) {
+            drain(mark);
+            throw;
+        } catch (const coop::Cancelled&) {
+            drain(mark);
+            throw;
+        } catch (const Diagnostic& d) {
+            unwind_scope(d, mark);
+            throw;
+        }
+    }
+
+    // 소유권을 가져가지 않고 수신자를 평가한다. 바인딩, 필드,
+    // 원소는 제자리에서 대여하고, 다른 표현식은 임시값을 낸다.
+    coop::Routine<Value> borrow(const Expr& e, Env& env) {
+        if (info(e).variant) co_return co_await eval(e, env);
+        switch (e.kind) {
+        case Expr::Kind::Name:
+            if (const Local* local = env.find(e.text)) {
+                Value copy = local->value;
+                co_return copy;
+            }
+            fail(e.pos, "E_RUNTIME", "no value for checked binding `" + e.text + "`");
+        case Expr::Kind::Field: {
+            const Value receiver = co_await borrow(e.args[0], env);
+            Value slot = receiver.object->slots.at(info(e).field_index);
+            co_return slot;
+        }
+        case Expr::Kind::Index: {
+            co_return co_await eval_index(e, env);
+        }
+        default: {
+            co_return co_await eval(e, env);
+        }
+        }
+        co_return Value{};
+    }
+
+    coop::Routine<Value> construct(const Expr& e, const ExprInfo& meta, Env& env) {
+        std::vector<Value> values;
+        for (const Expr& arg : e.args) {
+            Value value = co_await eval(arg, env); // 부분 생성은 소스의 평가 순서를 유지한다.
+            values.push_back(std::move(value));
+        }
+        const auto* structure = meta.type.structure;
+        const std::size_t header = meta.variant ? 1 : 0;
+        std::vector<Value> slots(header + values.size());
+        if (meta.variant) slots.front().integer = meta.variant->tag;
+        for (std::size_t i = 0; i < values.size(); ++i)
+            slots.at(header + meta.field_indices.at(i)) = std::move(values[i]);
+        co_return own(structure, std::move(slots));
+    }
+
+    bool matches(const Pattern& p, const Value& subject) const {
+        switch (p.kind) {
+        case Pattern::Kind::Wildcard: case Pattern::Kind::Binding: return true;
+        case Pattern::Kind::String: return subject.text == p.literal;
+        case Pattern::Kind::Variant: {
+            const auto& info = analysis_.patterns.at(&p);
+            const auto& slots = subject.object->slots;
+            if (slots.front().integer != info.variant->tag) return false;
+            for (std::size_t i = 0; i < p.fields.size(); ++i)
+                if (!matches(p.fields[i].pattern, slots.at(1 + info.fields[i]))) return false;
+            return true;
+        }
+        case Pattern::Kind::Boolean: case Pattern::Kind::Integer: case Pattern::Kind::JobPriority: {
+            const auto tag = p.kind == Pattern::Kind::Boolean ? subject.boolean : subject.integer;
+            return p.lo <= tag && tag <= p.hi;
+        }
+        }
+        return false;
+    }
+
+    const Pattern* selected(const std::vector<Pattern>& patterns, const Value& subject) const {
+        for (const Pattern& p : patterns) if (matches(p, subject)) return &p;
+        return nullptr;
+    }
+
+    // 투영된 소유자를 초기화식의 임시값 아래에 둔다. 가드는 대여만 한다.
+    // 패턴 가드는 필드를 빌려 읽고, 선택한 분기가 소유권을 가져갈 때만 원래 슬롯을 비운다.
+    std::size_t project(const Pattern& pattern, Value& subject, Env& env, std::size_t keep, bool borrow) {
+        const auto entry = analysis_.patterns.find(&pattern);
+        if (entry == analysis_.patterns.end()) return keep;
+        for (const auto& b : entry->second.bindings) {
+            Value* field = &subject;
+            for (const auto& step : b.path) field = &field->object->slots.at(1 + step.field);
+            env.locals.emplace(b.name, Local(*field, keep));
+            if (!borrow && field->object) {
+                adopt_at(keep++, *field);
+                *field = Value{};
+            }
+        }
+        return keep;
+    }
+
+    coop::Routine<Value> pattern_let(const Statement& st, Env& env, std::size_t mark) {
+        Value subject = co_await eval(st.values.front(), env);
+        if (const Pattern* p = selected(st.patterns, subject)) {
+            drain(project(*p, subject, env, mark, false));
+        } else {
+            drain(mark); // 실패 블록에 들어가기 전에 일치하지 않은 값을 해제한다.
+            co_await eval(st.values.at(1), env);
+            throw std::logic_error("checked let-else failure block returned");
+        }
+        co_return Value{};
+    }
+
+    coop::Routine<Value> eval_while(const Expr& e, Env& env) {
+        const std::size_t mark = owned_.size();
+        for (;;) {
+            try {
+                Value subject = co_await eval(e.args.front(), env);
+                Env local{&env, {}};
+                if (e.kind == Expr::Kind::WhileLet) {
+                    const Pattern* p = selected(e.arms.front().patterns, subject);
+                    if (!p) { drain(mark); break; }
+                    drain(project(*p, subject, local, mark, false));
+                } else {
+                    drain(mark);
+                    if (!subject.boolean) break;
+                }
+                co_await eval(e.args.back(), local);
+            } catch (LoopJump jump) {
+                drain(mark);
+                if (jump == LoopJump::Break) break;
+                continue;
+            }
+            drain(mark);
+        }
+        co_return Value{};
+    }
+
+    coop::Routine<Value> eval_for(const Expr& e, Env& env) {
+        const std::size_t base = owned_.size();
+        const Expr& iterable = e.args.front();
+        Value sequence = co_await eval(iterable, env);
+        adopt_at(base, sequence);
+        const std::size_t iteration = base + (sequence.object ? 1 : 0);
+        drain(iteration);
+        const auto& patterns = e.arms.front().patterns;
+        const Type& type = info(iterable).type;
+        const bool range = type.kind == Kind::Range;
+        const std::int64_t past = range ? sequence.range.past : type.length;
+        for (std::int64_t i = range ? sequence.range.first : 0; i < past; ++i) {
+            Value item;
+            if (range) {
+                item.integer = static_cast<std::int32_t>(i);
+            } else if (sequence.object) {
+                item = std::exchange(sequence.object->slots.at(i), Value{});
+                adopt(item); // 패턴 투영이 끝날 때까지 버려진 필드도 소유한다.
+            } else {
+                item = sequence.items->at(sequence.items->size() == 1 ? 0 : i);
+            }
+            Env local{&env, {}};
+            const Pattern* pattern = selected(patterns, item);
+            if (!pattern) throw std::logic_error("checked for pattern did not match");
+            drain(project(*pattern, item, local, iteration, false));
+            try {
+                co_await eval(e.args.back(), local);
+            } catch (LoopJump jump) {
+                drain(iteration);
+                if (jump == LoopJump::Break) break;
+                continue;
+            }
+            drain(iteration);
+        }
+        drain(base);
+        co_return Value{};
+    }
+
+    coop::Routine<Value> eval_match(const Expr& e, Env& env) {
+        const std::size_t head = owned_.size();
+        Value subject = co_await eval(e.args.front(), env);
+        const bool conditional = e.kind == Expr::Kind::IfLet;
+        for (const MatchArm& arm : e.arms) {
+            const Pattern* p = selected(arm.patterns, subject);
+            if (!p) continue;
+            if (conditional && &arm == &e.arms.back()) drain(head);
+            Env local{&env, {}};
+            if (arm.guard) {
+                project(*p, subject, local, owned_.size(), true);
+                const Value guard = co_await eval(e.args[*arm.guard], local);
+                if (!guard.boolean) continue;
+            }
+            const std::size_t mark = conditional ? head : owned_.size();
+            project(*p, subject, local, owned_.size(), false);
+            Value result = co_await eval(e.args[arm.value], local);
+            // 바인딩이 없는 arm에는 기존 match arm 임시값 수명을 유지한다.
+            const auto info = analysis_.patterns.find(p);
+            if (conditional || (info != analysis_.patterns.end() && !info->second.bindings.empty())) {
+                adopt_at(mark, result);
+                drain(mark + (result.object ? 1 : 0));
+            }
+            co_return result;
+        }
+        throw std::logic_error("checked exhaustive match has no matching arm");
+    }
+
+    coop::Routine<Value> eval(const Expr& e, Env& env) {
+        const ExprInfo& meta = info(e);
+        if (meta.variant) co_return co_await construct(e, meta, env);
+        if (meta.i32_literal) {
+            Value v;
+            v.integer = *meta.i32_literal;
+            co_return v;
+        }
+        switch (e.kind) {
+        case Expr::Kind::Boolean: {
+            Value v;
+            v.boolean = e.text == "true";
+            co_return v;
+        }
+        case Expr::Kind::If: {
+            const Value test = co_await eval(e.args[0], env);
+            if (test.boolean) {
+                co_return co_await eval(e.args[1], env);
+            }
+            if (e.args.size() == 3) {
+                co_return co_await eval(e.args[2], env);
+            }
+            co_return Value{};
+        }
+        case Expr::Kind::Match: case Expr::Kind::IfLet: co_return co_await eval_match(e, env);
+        case Expr::Kind::While: case Expr::Kind::WhileLet: co_return co_await eval_while(e, env);
+        case Expr::Kind::For: co_return co_await eval_for(e, env);
+        case Expr::Kind::Range: {
+            const Value first = co_await eval(e.args[0], env);
+            const Value end = co_await eval(e.args[1], env);
+            Value result;
+            result.range = I32Range::bounded(first.integer, end.integer, is_inclusive_range(e.text));
+            co_return result;
+        }
+        case Expr::Kind::Break: throw LoopJump::Break;
+        case Expr::Kind::Continue: throw LoopJump::Continue;
+        case Expr::Kind::Block: {
+            Env local{&env, {}};
+            co_return co_await eval_block(e.body, local);
+        }
+        case Expr::Kind::Number: {
+            Value v;
+            v.number = finite(meta.number, e.pos, "the numeric literal");
+            co_return v;
+        }
+        case Expr::Kind::String: {
+            Value v;
+            v.text = e.text;
+            co_return v;
+        }
+        case Expr::Kind::Name: {
+            Value v = co_await borrow(e, env);
+            adopt(v); // 소유 값은 바인딩에서 이동해 나간다.
+            co_return v;
+        }
+        case Expr::Kind::Field: {
+            const Value receiver = co_await borrow(e.args[0], env);
+            Value& slot = receiver.object->slots.at(meta.field_index);
+            if (!slot.object) {
+                Value copy = slot;
+                co_return copy;
+            }
+            // 일반 구조체에서 소유 필드를 이동해 내면 그 슬롯을 비운다.
+            Value moved = std::exchange(slot, Value{});
+            adopt(moved);
+            co_return moved;
+        }
+        case Expr::Kind::Await: {
+            // 검사된 async 호출이나 메서드는 일반 평가 경로에서 실행된다.
+            // 이를 await하는 것은 위임한 뒤 그 결과로 재개할 뿐이다.
+            co_return co_await eval(e.args.at(0), env);
+        }
+        case Expr::Kind::Scope:
+        case Expr::Kind::Timeout: {
+            co_return co_await eval_scope(e, env);
+        }
+        case Expr::Kind::Construct: co_return co_await construct(e, meta, env);
+        case Expr::Kind::Format: {
+            Value v;
+            for (const Expr& part : e.args) {
+                if (part.kind == Expr::Kind::String) {
+                    v.text += part.text;
+                } else {
+                    const Value shown = co_await eval(part, env);
+                    v.text += display(shown, info(part).type);
+                }
+            }
+            co_return v;
+        }
+        case Expr::Kind::Call: {
+            co_return co_await eval_call(e, meta, env);
+        }
+        case Expr::Kind::Method: {
+            co_return co_await eval_method(e, meta, env);
+        }
+        case Expr::Kind::Unary: {
+            Value v = co_await eval(e.args[0], env);
+            if (e.text == "!") {
+                v.boolean = !v.boolean;
+            } else if (e.text == "-") {
+                if (meta.type.kind == Kind::Int32) {
+                    v.integer = eval_i32('-', 0, v.integer, e.pos);
+                } else {
+                    v.number = -v.number;
+                }
+            }
+            co_return v;
+        }
+        case Expr::Kind::Binary:
+            co_return co_await eval_binary(e, env, e.text, meta.type.kind);
+        case Expr::Kind::Assign: {
+            const Expr& target = e.args.front();
+            Value next;
+            if (e.text == "=") next = co_await eval(e.args[1], env);
+            else next = co_await eval_binary(e, env, e.text.substr(0, 1), info(target).type.kind);
+            Local& local = *env.find(target.text);
+            if (next.object) {
+                // 기존 소멸자가 성공할 때까지 RHS를 임시값으로 등록된 상태로 유지한다.
+                // 자기 자신으로의 이동은 이미 기존 등록을 무효화했다.
+                release(std::exchange(owned_.at(local.owner_slot), Owned{}));
+                owned_.at(local.owner_slot) = Owned{next.object, claim(*next.object)};
+            }
+            local.value = std::move(next);
+            co_return Value{};
+        }
+        case Expr::Kind::Cast: {
+            Value v = co_await eval(e.args[0], env);
+            if (info(e.args[0]).type.kind == Kind::Int32) {
+                if (meta.type.kind == Kind::Number) {
+                    v.number = static_cast<double>(v.integer); // 모든 i32에 대해 정확하다.
+                }
+                co_return v;
+            }
+            if (meta.type.kind == Kind::Number) {
+                // 별도로 반올림한 곱셈 뒤에 아핀 오프셋을 더한다(결코 융합하지 않는다).
+                v.number = finite(convert_unit_value(v.number, meta.number, meta.offset), e.pos,
+                                  "the unit conversion result");
+            }
+            co_return v;
+        }
+        case Expr::Kind::Array:
+        case Expr::Kind::Repeat: {
+            // Repeat는 길이가 0이어도 평가할 인수가 하나 있다.
+            std::vector<Value> elements;
+            elements.reserve(e.args.size());
+            for (const Expr& element : e.args) {
+                Value value = co_await eval(element, env); // 왼쪽에서 오른쪽으로, 각각 한 번씩 평가한다.
+                elements.push_back(std::move(value));
+            }
+            if (is_owned(meta.type)) {
+                // [r; 1]은 r을 안으로 이동하고, [r; 0]은 r을 문장의 임시값으로 남긴다.
+                if (e.kind == Expr::Kind::Repeat && meta.type.length == 0) elements.clear();
+                co_return own(nullptr, std::move(elements));
+            }
+            Value v;
+            v.items = std::make_shared<const std::vector<Value>>(std::move(elements));
+            co_return v;
+        }
+        case Expr::Kind::Index: {
+            co_return co_await eval_index(e, env);
+        }
+        }
+        co_return Value{};
+    }
+
+    // 마감 시한은 인라인 본문과 그 후손을 포괄하며, 합류에 쓴 시간도 포함한다.
+    // 시간 초과는 그 후손의 정리가 끝난 뒤 호출자에게 반환된다.
+    coop::Routine<Value> eval_scope(const Expr& e, Env& env) {
+        std::optional<std::int32_t> deadline;
+        if (e.kind == Expr::Kind::Timeout) {
+            const Value tick = co_await eval(e.args.front(), env);
+            deadline = tick.integer;
+        }
+        Value binder;
+        binder.group = scheduler_.open_scope(deadline, e.pos);
+        try {
+            if (!binder.group->expired) {
+                Env local{&env, {{e.text, binder}}};
+                co_await eval(e.args.back(), local);
+                co_await scheduler_.join(binder.group, e.pos);
+            }
+        } catch (const coop::Cancelled& cancelled) {
+            if (cancelled.group != binder.group) {
+                scheduler_.leave_scope(binder.group);
+                throw;
+            }
+        } catch (...) {
+            scheduler_.leave_scope(binder.group);
+            throw;
+        }
+        scheduler_.leave_scope(binder.group);
+        if (binder.group->expired) co_await scheduler_.join(binder.group, e.pos);
+        Value result;
+        result.boolean = !binder.group->expired;
+        co_return result;
+    }
+
+    // 부모는 인수를 소스 순서대로 한 번 평가한다. 자식은
+    // 스케줄러가 처음 폴링할 때 검사된 비동기 함수를 시작한다.
+    coop::Routine<Value> eval_spawn(const Expr& e, Env& env) {
+        const Value scope = co_await borrow(e.args[0], env);
+        const Expr& call = e.args[1];
+        std::vector<Value> args;
+        args.reserve(call.args.size());
+        for (const Expr& arg : call.args) {
+            args.push_back(co_await eval(arg, env));
+        }
+        auto child = task(analysis_, in_, out_, audit_, scheduler_, *info(call).callee, std::move(args), call.pos,
+                          mask_output_);
+        if (info(e).method == Method::SpawnJob) {
+            JobPriority priority = JobPriority::Normal;
+            if (e.args.size() == 3) {
+                const auto level = co_await eval(e.args[2], env);
+                priority = static_cast<JobPriority>(level.integer);
+            }
+            co_await scheduler_.spawn_job(scope.group, std::move(child), e.pos, priority);
+        } else
+            co_await scheduler_.spawn(scope.group, std::move(child), e.pos);
+        co_return Value{};
+    }
+
+    coop::Routine<Value> eval_index(const Expr& e, Env& env) {
+        const Value receiver = co_await borrow(e.args[0], env);
+        const Value index = co_await eval(e.args[1], env);
+        const std::int32_t length = info(e.args[0]).type.length;
+        if (index.integer < 0 || index.integer >= length) {
+            fail(e.pos, "E_RUNTIME", "array index out of bounds");
+        }
+        if (receiver.object) {
+            Value element = receiver.object->slots.at(static_cast<std::size_t>(index.integer));
+            co_return element;
+        }
+        const std::vector<Value>& items = *receiver.items;
+        const std::size_t slot = items.size() == 1 ? 0 : static_cast<std::size_t>(index.integer);
+        Value element = items.at(slot);
+        co_return element;
+    }
+
+    coop::Routine<Value> eval_call(const Expr& e, const ExprInfo& meta, Env& env) {
+        switch (meta.builtin) {
+        case Builtin::LiveDrop: {
+            const Value value = co_await eval(e.args[0], env);
+            release(Owned{value.object, value.object->owner});
+            co_return Value{};
+        }
+        case Builtin::LiveIo: {
+            live_io::Scalars scalars{};
+            live_io::Resources resources{};
+            std::string text;
+            for (std::size_t i = 0; i < e.args.size(); ++i) {
+                const Expr& arg = e.args[i];
+                Value value;
+                if (i < meta.borrowed_args.size() && meta.borrowed_args[i]) value = co_await borrow(arg, env);
+                else value = co_await eval(arg, env);
+                scalars[i] = value.integer;
+                if (value.object) resources[i] = value.object->resource.get();
+                if (info(arg).type.kind == Kind::Text) text = std::move(value.text);
+            }
+            if (live_io::may_block(meta.live_op)) out_.flush();
+            try {
+                auto result = live_io::call(meta.live_op, scalars, resources, text);
+                if (result.resource) {
+                    Value value = own(nullptr, {});
+                    value.object->resource = std::move(result.resource);
+                    co_return value;
+                }
+                Value value;
+                value.integer = result.integer;
+                if (result.text) value.text = std::move(*result.text);
+                co_return value;
+            } catch (const live_io::Error& error) {
+                fail(e.pos, "E_RUNTIME", error.what());
+            } catch (const std::bad_alloc&) {
+                fail(e.pos, "E_RUNTIME", "binary I/O allocation failed");
+            }
+        }
+        case Builtin::Assert: {
+            const Value holds = co_await eval(e.args[0], env);
+            if (!holds.boolean) fail(e.pos, "E_RUNTIME", "assertion failed");
+            co_return Value{};
+        }
+        case Builtin::Println:
+        case Builtin::LogInfo: {
+            const Value v = co_await eval(e.args[0], env);
+            const Type& type = info(e.args[0]).type;
+            out_ << (mask_output_ ? console_value(v, type) : display(v, type)) << '\n';
+            co_return Value{};
+        }
+        case Builtin::TraceAudit: {
+            const Value label = co_await eval(e.args[0], env);
+            out_.flush(); // 앞선 출력이 먼저 온다.
+            audit_ << audit_line(mask_output_ ? "<masked>" : label.text);
+            audit_.flush();
+            co_return Value{};
+        }
+        case Builtin::PhiNew: {
+            co_return co_await eval(e.args[0], env);
+        }
+        case Builtin::PointNew: {
+            Value p;
+            for (std::size_t i = 0; i < 3; ++i) {
+                const Value coordinate = co_await eval(e.args[i], env);
+                p.xyz[i] = coordinate.number;
+            }
+            co_return p;
+        }
+        case Builtin::AffineFlip:
+            co_return Value{};
+        case Builtin::ChannelBounded: {
+            const Value capacity = co_await eval(e.args.at(0), env);
+            if (capacity.integer <= 0) fail(e.pos, "E_RUNTIME", "channel capacity must be positive");
+            Value v;
+            v.channel = std::make_shared<coop::Channel>(capacity.integer);
+            co_return v;
+        }
+        case Builtin::SleepUntil: {
+            const Value tick = co_await eval(e.args.front(), env);
+            co_await scheduler_.sleep_until(tick.integer, e.pos);
+            co_return Value{};
+        }
+        case Builtin::ClockNow: {
+            Value tick;
+            tick.integer = scheduler_.now();
+            co_return tick;
+        }
+        case Builtin::AtomicNew: {
+            const Value initial = co_await eval(e.args.front(), env);
+            Value v;
+            v.atomic = std::make_shared<coop::AtomicI32>(initial.integer);
+            co_return v;
+        }
+        case Builtin::ReadLine: {
+            out_.flush(); // 블로킹하기 전에 프롬프트가 보이게 한다.
+            Value v;
+            if (!read_text_line(in_, v.text)) {
+                fail(e.pos, "E_RUNTIME", "cannot read a UTF-8 input line");
+            }
+            co_return v;
+        }
+        case Builtin::TextField: {
+            const Value value = co_await eval(e.args[0], env);
+            const Value separator = co_await eval(e.args[1], env);
+            const Value index = co_await eval(e.args[2], env);
+            Value v;
+            v.text = std::string(text_field(value.text, separator.text, index.integer));
+            co_return v;
+        }
+        case Builtin::TextFieldCount: {
+            const Value value = co_await eval(e.args[0], env);
+            const Value separator = co_await eval(e.args[1], env);
+            Value v;
+            v.integer = text_field_count(value.text, separator.text);
+            co_return v;
+        }
+        case Builtin::TextByteLen: {
+            const Value value = co_await eval(e.args[0], env);
+            Value v;
+            v.integer = text_byte_len(value.text);
+            co_return v;
+        }
+        case Builtin::TextContainsOnly: {
+            const Value value = co_await eval(e.args[0], env);
+            const Value alphabet = co_await eval(e.args[1], env);
+            Value v;
+            v.boolean = text_contains_only(value.text, alphabet.text);
+            co_return v;
+        }
+        case Builtin::FromAbsolute: {
+            Value v = co_await eval(e.args.front(), env); // 정확히 한 번 평가된다.
+            v.number = finite(convert_unit_value(v.number, meta.number, meta.offset), e.pos,
+                              "the unit conversion result");
+            co_return v;
+        }
+        case Builtin::None:
+            break;
+        }
+        if (meta.callee == nullptr) fail(e.pos, "E_RUNTIME", "missing checked callee");
+        std::vector<Value> args;
+        args.reserve(e.args.size());
+        for (std::size_t i = 0; i < e.args.size(); ++i) {
+            const Expr& arg = e.args[i];
+            Value value;
+            if (i < meta.borrowed_args.size() && meta.borrowed_args[i]) value = co_await borrow(arg, env);
+            else value = co_await eval(arg, env);
+            args.push_back(std::move(value));
+        }
+        co_return co_await call(*meta.callee, std::move(args), e.pos);
+    }
+
+    coop::Routine<Value> eval_method(const Expr& e, const ExprInfo& meta, Env& env) {
+        if (meta.method == Method::Spawn || meta.method == Method::SpawnJob) {
+            // 여기서 자식 호출을 평가하기 전에 가로챈다.
+            co_return co_await eval_spawn(e, env);
+        }
+        Value receiver = co_await borrow(e.args[0], env); // 수신자는 빌려 쓰며 결코 이동하지 않는다.
+        std::vector<Value> args;
+        for (std::size_t i = 1; i < e.args.size(); ++i) {
+            Value value = co_await eval(e.args[i], env);
+            args.push_back(std::move(value));
+        }
+        switch (meta.method) {
+        case Method::Distance: {
+            const Value& other = args.at(0);
+            Value d;
+            d.number = finite(salus_hypot3(receiver.xyz[0] - other.xyz[0],
+                                          receiver.xyz[1] - other.xyz[1],
+                                          receiver.xyz[2] - other.xyz[2]),
+                              e.pos, "the distance");
+            co_return d;
+        }
+        case Method::Len: {
+            Value n;
+            n.integer = info(e.args[0]).type.length;
+            co_return n;
+        }
+        case Method::ChannelSend: {
+            const std::int32_t payload = args.at(0).integer;
+            co_await scheduler_.send(receiver.channel, payload, e.pos);
+            co_return Value{};
+        }
+        case Method::ChannelRecv: {
+            Value v;
+            v.integer = co_await scheduler_.receive(receiver.channel, e.pos);
+            co_return v;
+        }
+        case Method::NextJob: {
+            Value v;
+            v.integer = co_await scheduler_.next_job(receiver.group, e.pos);
+            co_return v;
+        }
+        case Method::AtomicLoad: {
+            Value v;
+            v.integer = co_await scheduler_.load(*receiver.atomic, e.pos);
+            co_return v;
+        }
+        case Method::AtomicStore: {
+            co_await scheduler_.store(*receiver.atomic, args.at(0).integer, e.pos);
+            co_return Value{};
+        }
+        case Method::Clone:
+        case Method::None:
+            break;
+        case Method::Spawn: case Method::SpawnJob: // 그 인수들은 자식을 위해 캡처된다.
+            break;
+        }
+        co_return receiver;
+    }
+
+    template<class T>
+    static bool compare_numbers(std::string_view op, T left, T right) {
+        if (op == "==") return left == right;
+        if (op == "!=") return left != right;
+        if (op == "<") return left < right;
+        if (op == "<=") return left <= right;
+        if (op == ">") return left > right;
+        return left >= right;
+    }
+
+    coop::Routine<Value> eval_binary(const Expr& e, Env& env, std::string op, Kind result) {
+        const Value left = co_await eval(e.args[0], env);
+        if (is_short_circuit(op)) {
+            if ((op == "&&" && !left.boolean) || (op == "||" && left.boolean)) co_return left;
+            co_return co_await eval(e.args[1], env);
+        }
+        const Value right = co_await eval(e.args[1], env);
+
+        const Kind operand = info(e.args[0]).type.kind;
+        if (operand == Kind::Affine) {
+            Value p;
+            p.xyz = {-right.xyz[0], -right.xyz[1], right.xyz[2]};
+            co_return p;
+        }
+
+        Value v;
+        if (result == Kind::Bool) {
+            if (operand == Kind::Int32 || operand == Kind::JobPriority)
+                v.boolean = compare_numbers(op, left.integer, right.integer);
+            else if (operand == Kind::Number) v.boolean = compare_numbers(op, left.number, right.number);
+            else {
+                const bool equal = operand == Kind::Bool ? left.boolean == right.boolean : left.text == right.text;
+                v.boolean = op == "==" ? equal : !equal;
+            }
+            co_return v;
+        }
+        if (result == Kind::Int32) {
+            v.integer = eval_i32(op.front(), left.integer, right.integer, e.pos);
+            co_return v;
+        }
+        if (op == "+") {
+            v.number = left.number + right.number;
+        } else if (op == "-") {
+            v.number = left.number - right.number;
+        } else if (op == "*") {
+            v.number = left.number * right.number;
+        } else {
+            if (right.number == 0.0) {
+                fail(e.pos, "E_RUNTIME", "division by zero");
+            }
+            v.number = left.number / right.number;
+        }
+        v.number = finite(v.number, e.pos, "the result of `" + op + "`");
+        co_return v;
+    }
+
+    const Analysis& analysis_;
+    std::istream& in_;
+    std::ostream& out_;
+    std::ostream& audit_;
+    coop::Scheduler& scheduler_;
+    bool mask_output_;
+    std::uint64_t next_token_ = 1;
+    int depth_ = 0;
+    std::vector<Owned> owned_;   // 모든 활성 영역의 소유권 등록이며, 오래된 것부터 나열한다.
+    std::vector<Owned> returns_; // 활성 호출마다: 반환 중인 소유 값이다.
+    int unwinding_ = 0;         // 패닉이 되감기는 동안 0이 아니다.
+    int cleanup_calls_ = 0;      // 현재 호출 스택에 있는 소멸자이다.
+};
+
+// 모듈 표현식 메타데이터는 모듈만큼 오래 유지된다. 콘솔 셀의
+// 트리는 부분 타입 검사 후를 포함해 submit이 반환될 때까지만 유지된다.
+struct CellMetadata {
+    Analysis& analysis;
+    const Statement& cell;
+
+    void erase(const Expr& e) {
+        analysis.exprs.erase(&e);
+        for (const MatchArm& arm : e.arms)
+            for (const Pattern& pattern : arm.patterns) analysis.patterns.erase(&pattern);
+        for (const Expr& arg : e.args) erase(arg);
+        for (const Statement& st : e.body) erase(st);
+    }
+    void erase(const Statement& st) {
+        analysis.locals.erase(&st);
+        for (const Pattern& pattern : st.patterns) analysis.patterns.erase(&pattern);
+        for (const Expr& value : st.values) erase(value);
+    }
+    ~CellMetadata() { erase(cell); }
+};
+
+} // namespace
+
+// 생성 시 모듈을 Library 모드로 검사하고, 콘솔은 비동기 <repl> 함수로 등록한다.
+struct ReplSession::Impl {
+    Program module;
+    detail::Analysis analysis;
+    Function console;
+    Checker checker;
+    coop::Scheduler scheduler;
+    std::ostream& audit;
+    Interpreter interpreter;
+    detail::CellBindings bindings;
+    Interpreter::Env values;
+
+    Impl(Program program, std::istream& in, std::ostream& out, std::ostream& errors)
+        : module(std::move(program)), checker(module, analysis), scheduler(RunOptions{}), audit(errors),
+          interpreter(analysis, in, out, errors, scheduler, true) {
+        checker.check_module(ModuleCheck::Library);
+        console.name = "<repl>";
+        console.is_async = true;
+        analysis.signatures.emplace(&console, detail::Signature{{}, void_type()});
+    }
+
+    void clear_bindings() {
+        values.locals.clear();
+        bindings = {};
+    }
+};
+
+ReplSession::ReplSession(Program module, std::istream& in, std::ostream& out, std::ostream& audit)
+    : impl_(std::make_unique<Impl>(std::move(module), in, out, audit)) {}
+ReplSession::~ReplSession() = default;
+
+std::string ReplSession::submit(std::string_view source, bool type_only) {
+    Impl& s = *impl_;
+    const Statement cell = parse_repl_cell(source);
+    if (type_only && cell.kind != Statement::Kind::Tail && cell.kind != Statement::Kind::Expression)
+        fail(cell.pos, "E_TYPE", "expected an expression after :type");
+    CellMetadata metadata{s.analysis, cell};
+    auto types = s.bindings.types;
+    const auto type = s.checker.check_cell(cell, types, s.console);
+    auto moves = check_cell_moves(cell, s.bindings.moves, [&](const Expr& e) { return s.checker.move_facts(e); });
+    if (type_only) return type_text(type);
+
+    std::string result;
+    try {
+        s.scheduler.run(s.interpreter.run_cell(cell, s.values, result), cell.pos, s.scheduler.now());
+    } catch (const Diagnostic&) {
+        // 이중 패닉은 루트가 재개되기 전에 모든 태스크를 멈출 수 있다. 그
+        // 남은 등록은 언어의 정지 규칙에 따라 버려진다.
+        s.interpreter.abandon_after_panic();
+        s.clear_bindings();
+        throw;
+    }
+    s.bindings.types = std::move(types);
+    s.bindings.moves = std::move(moves);
+    if (cell.kind == Statement::Kind::Let) return cell.name + " : " + type_text(type);
+    if (cell.kind == Statement::Kind::LetElse) {
+        const auto entry = s.analysis.patterns.find(&cell.patterns.front());
+        if (entry != s.analysis.patterns.end()) for (const auto& b : entry->second.bindings) {
+            if (!result.empty()) result += ", ";
+            result += b.name + " : " + type_text(b.type);
+        }
+    }
+    return result;
+}
+
+std::string ReplSession::ownership(std::string_view name) const {
+    return detail::binding_ownership(impl_->bindings, name);
+}
+
+std::string detail::binding_ownership(const CellBindings& bindings, std::string_view name) {
+    const std::string key(name);
+    const auto* type = bindings.types.find(key);
+    if (!type) fail({}, "E_NAME", "unknown binding");
+    const auto& paths = bindings.moves.at(key);
+    const char* status = paths.contains(std::vector<std::string>{}) ? "moved" :
+                         !paths.empty() ? "partially moved" : is_owned(*type) ? "owned" : "copy";
+    return key + " : " + type_text(*type) + " (" + status + ")";
+}
+
+void ReplSession::set_trace(bool enabled) {
+    impl_->scheduler.set_trace(enabled ? &impl_->audit : nullptr);
+}
+
+void ReplSession::close() {
+    Impl& s = *impl_;
+    s.clear_bindings(); // 등록은 비워질 때까지 모든 살아 있는 소유 값을 유지한다.
+    if (s.interpreter.has_registrations())
+        s.scheduler.run(s.interpreter.close_cell_scope(), {}, s.scheduler.now());
+}
+
+// 시드 함수와, 그중 하나를 전이적으로 호출할 수 있는 모든 함수이다.
+detail::FunctionSet detail::reaching_callers(const Callers& callers, const FunctionSet& seeds) {
+    FunctionSet result = seeds;
+    std::vector<const Function*> pending(seeds.begin(), seeds.end());
+    while (!pending.empty()) {
+        const Function* callee = pending.back();
+        pending.pop_back();
+        const auto it = callers.find(callee);
+        if (it == callers.end()) continue;
+        for (const Function* caller : it->second) {
+            if (result.insert(caller).second) pending.push_back(caller);
+        }
+    }
+    return result;
+}
+
+detail::Analysis detail::analyze(const Program& program, bool require_main, Callers* callers, Effects* effects) {
+    Analysis analysis;
+    Checker(program, analysis).check_module(require_main ? ModuleCheck::Program : ModuleCheck::Library,
+                                           callers, nullptr, 1, effects);
+    return analysis;
+}
+
+detail::Analysis detail::analyze_repl_cell(const Program& program, const Effects& effects, const Function& cell,
+                                          CellBindings& staged, FunctionSet* required_pure) {
+    Analysis analysis;
+    Checker checker(program, analysis);
+    checker.collect_declarations();
+    auto& signature = analysis.signatures.emplace(&cell, Signature{{}, void_type()}).first->second;
+    for (const auto& param : cell.params) signature.params.push_back(staged.types.locals.at(param.name));
+    const auto& statement = cell.body.front();
+    const Type result = checker.check_cell(statement, staged.types, cell, &effects);
+    if (statement.kind != Statement::Kind::Let) signature.result = result;
+    staged.moves = check_cell_moves(statement, staged.moves, [&](const Expr& expr) { return checker.move_facts(expr); });
+    if (required_pure) *required_pure = reaching_callers(effects.callees, checker.restricted_targets());
+    return analysis;
+}
+
+void detail::collect_diagnostics(const Program& program, bool require_main, std::size_t limit,
+                                 std::vector<Diagnostic>& diagnostics) {
+    Analysis analysis;
+    try {
+        Checker(program, analysis).check_module(require_main ? ModuleCheck::Program : ModuleCheck::Library,
+                                                nullptr, &diagnostics, limit);
+    } catch (const Diagnostic& diagnostic) {
+        // 선언 또는 모듈 전체의 효과 검사는 본문별로 복구할 수 없다.
+        diagnostics.push_back(diagnostic);
+    }
+}
+
+bool detail::analyze_document(const Program& program, Analysis& analysis) {
+    try { Checker(program, analysis).check_module(ModuleCheck::Editor); }
+    catch (const Diagnostic&) { return false; } // 잘못된 선언도 여전히 구문상의 위치를 가진다.
+    return true;
+}
+
+std::string detail::type_spelling(const Type& type) {
+    return type_text(type);
+}
+
+void check(const Program& program, bool require_main) {
+    detail::analyze(program, require_main);
+}
+
+// 완전한 정적 검사를 스스로 수행하므로 호출자는 먼저 check()를 호출하면 안 된다.
+// 잘못된 프로그램은 어떤 출력도 만들기 전에 거부된다.
+void execute(const Program& checked_program, std::ostream& out, std::ostream& audit,
+             RunOptions options) {
+    detail::execute_checked(detail::analyze(checked_program), out, audit, options);
+}
+
+std::optional<int> detail::execute_checked(const Analysis& analysis, std::ostream& out, std::ostream& audit,
+                                           const RunOptions& options) {
+    if (analysis.live_io && (options.tape || options.choices))
+        fail(analysis.main->pos, "E_RUNTIME", "binary I/O is unavailable in recording, replay or schedule exploration");
+    coop::Scheduler scheduler(options);
+    const Function& main = *analysis.main;
+    auto& in = options.input ? *options.input : std::cin;
+    const int result = scheduler.run(Interpreter::task(analysis, in, out, audit, scheduler, main, {}, main.pos), main.pos);
+    const bool returns_i32 = analysis.signatures.at(&main).result.kind == Kind::Int32;
+    if (options.result_trace != nullptr) {
+        out.flush(); // 프로그램 출력이 먼저 온다.
+        *options.result_trace << (returns_i32 ? "result i32:" + std::to_string(result) + "\n" : "result unit\n");
+        options.result_trace->flush();
+    }
+    return returns_i32 ? std::optional{result} : std::nullopt;
+}
+
+void execute(const Program& checked_program, std::ostream& out, std::ostream& audit) {
+    execute(checked_program, out, audit, RunOptions{});
+}
+
+void execute(const Program& checked_program, std::ostream& out) {
+    execute(checked_program, out, std::cerr);
+}
+
+} // namespace salus

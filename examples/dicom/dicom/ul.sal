@@ -1,0 +1,441 @@
+module dicom.ul;
+
+import dicom.wire;
+import dicom.dataset;
+
+struct Item {
+    kind: i32;
+    start: i32;
+    length: i32;
+    end: i32;
+}
+
+fn item(input: &mut Bytes, offset: i32, end: i32) -> Item {
+    if end - offset < 4 {
+        return Item { kind: -1, start: offset, length: 0, end };
+    }
+    let start = offset + 4;
+    let length = wire::integer(input, offset + 2, 2, false, end - start);
+    if length < 0 {
+        return Item { kind: -1, start, length: 0, end };
+    }
+    let kind = bytes::get(input, offset);
+    Item { kind, start, length, end: start + length }
+}
+
+fn application_context() -> str {
+    "1.2.840.10008.3.1.1.1"
+}
+
+export fn verification_sop_class() -> str {
+    "1.2.840.10008.1.1"
+}
+
+fn implicit_vr_little_endian() -> str {
+    "1.2.840.10008.1.2"
+}
+
+fn append_item(output: &mut Bytes, kind: i32, value: &mut Bytes) {
+    bytes::push(output, kind);
+    bytes::push(output, 0);
+    let length = bytes::len(value);
+    wire::append_integer(output, length, 2, false);
+    wire::append_slice(output, value, 0, length);
+}
+
+fn append_text_item(output: &mut Bytes, kind: i32, value: str) {
+    let data = bytes::from_text(value, 64);
+    append_item(output, kind, data);
+    bytes::drop(data);
+}
+
+fn append_user_information(output: &mut Bytes) {
+    let data = bytes::new(96);
+    let maximum = bytes::new(4);
+    wire::append_integer(maximum, wire::maximum_pdu(), 4, false);
+    append_item(data, 81, maximum);
+    bytes::drop(maximum);
+    // 문서의 예제 구현 식별자다.
+    append_text_item(data, 82, "2.25.251823734814795433188356063467571808539");
+    append_text_item(data, 85, "SALUS_ECHO_1");
+    append_item(output, 80, data);
+    bytes::drop(data);
+}
+
+fn maximum_received(input: &mut Bytes, start: i32, end: i32) -> i32 {
+    var offset = start;
+    var maximum: i32 = -1;
+    while offset < end {
+        let subitem = item(input, offset, end);
+        if subitem.kind < 0 {
+            return -1;
+        }
+        if subitem.kind == 81 {
+            if maximum >= 0 || subitem.length != 4 {
+                return -1;
+            }
+            maximum = wire::integer(input, subitem.start, 4, false, 2147483647);
+            if maximum < 0 {
+                return -1;
+            }
+        }
+        offset = subitem.end;
+    }
+    // 값 0은 송신자가 적용할 상대 피어의 한도가 없다는 뜻이다.
+    maximum
+}
+
+fn contains_context(contexts: &mut Bytes, id: i32) -> bool {
+    let count = bytes::len(contexts);
+    for offset in 0..count / 2 {
+        if bytes::get(contexts, offset * 2) == id {
+            return true;
+        }
+    }
+    false
+}
+
+export fn negotiated_syntax(contexts: &mut Bytes, id: i32) -> i32 {
+    let count = bytes::len(contexts);
+    for offset in 0..count / 2 {
+        if bytes::get(contexts, offset * 2) == id {
+            let syntax = bytes::get(contexts, offset * 2 + 1);
+            if syntax < 2 {
+                return syntax;
+            }
+            return -1;
+        }
+    }
+    return -1;
+}
+
+export fn is_accepted(contexts: &mut Bytes, id: i32) -> bool {
+    negotiated_syntax(contexts, id) >= 0
+}
+
+fn request_result(input: &mut Bytes, start: i32, end: i32, storage: bool) -> i32 {
+    var offset = start + 4;
+    var abstract_seen = false;
+    var supported_class = false;
+    var transfer_seen = false;
+    var implicit_vr = false;
+    var explicit_vr = false;
+    let sop_class = if storage {
+        dataset::ct_sop_class()
+    } else {
+        verification_sop_class()
+    };
+    while offset < end {
+        let subitem = item(input, offset, end);
+        if subitem.kind < 0 {
+            return -1;
+        }
+        if subitem.kind == 48 {
+            if abstract_seen || transfer_seen || subitem.length < 1 || subitem.length > 64 {
+                return -1;
+            }
+            abstract_seen = true;
+            supported_class = wire::matches_text(input, subitem.start, subitem.length, sop_class);
+        }
+        if subitem.kind == 64 {
+            if !abstract_seen || subitem.length < 1 || subitem.length > 64 {
+                return -1;
+            }
+            transfer_seen = true;
+            if wire::matches_text(input, subitem.start, subitem.length, implicit_vr_little_endian()) {
+                implicit_vr = true;
+            }
+            if storage && wire::matches_text(input, subitem.start, subitem.length, dataset::transfer_syntax(true)) {
+                explicit_vr = true;
+            }
+        }
+        offset = subitem.end;
+    }
+    if !abstract_seen || !transfer_seen {
+        return -1;
+    }
+    if !supported_class {
+        return 3;
+    }
+    if explicit_vr {
+        return 1;
+    }
+    if !implicit_vr {
+        return 4;
+    }
+    0
+}
+
+fn called_title_matches(input: &mut Bytes) -> bool {
+    var start: i32 = 4;
+    var end: i32 = 20;
+    while start < end && bytes::get(input, start) == 32 {
+        start += 1;
+    }
+    while end > start && bytes::get(input, end - 1) == 32 {
+        end -= 1;
+    }
+    wire::matches_text(input, start, end - start, "SALUS")
+}
+
+fn valid_calling_title(input: &mut Bytes) -> bool {
+    var nonspace = false;
+    for index in 20..36 {
+        let digit = bytes::get(input, index);
+        if digit < 32 || digit > 126 || digit == 92 {
+            return false;
+        }
+        if digit != 32 {
+            nonspace = true;
+        }
+    }
+    nonspace
+}
+
+// 결과 0 이상은 상대 피어의 P-DATA-TF 최대 본문 크기다.
+// -1은 형식 오류, -2는 UL 버전, -3은 애플리케이션 문맥, -4와 -5는 AE 제목 오류다.
+// contexts는 ID와 문맥 결과를 담는다. 0과 1은 수락한 Implicit/Explicit VR LE, 3과 4는 거절 이유다.
+export fn parse_request(input: &mut Bytes, contexts: &mut Bytes, storage: bool) -> i32 {
+    let size = bytes::len(input);
+    if size < 68 {
+        return -1;
+    }
+    if wire::remainder(bytes::get(input, 1), 2) != 1 {
+        return -2;
+    }
+    if !called_title_matches(input) {
+        return -4;
+    }
+    if !valid_calling_title(input) {
+        return -5;
+    }
+
+    var offset: i32 = 68;
+    var application_seen = false;
+    var maximum: i32 = -1;
+    while offset < size {
+        let entry = item(input, offset, size);
+        if entry.kind < 0 {
+            return -1;
+        }
+        if entry.kind == 16 {
+            if application_seen {
+                return -1;
+            }
+            if !wire::matches_text(input, entry.start, entry.length, application_context()) {
+                return -3;
+            }
+            application_seen = true;
+        }
+        if entry.kind == 32 {
+            if !application_seen || maximum >= 0 || entry.length < 4 {
+                return -1;
+            }
+            let id = bytes::get(input, entry.start);
+            if wire::remainder(id, 2) != 1 || contains_context(contexts, id) {
+                return -1;
+            }
+            let result = request_result(input, entry.start, entry.end, storage);
+            if result < 0 {
+                return -1;
+            }
+            bytes::push(contexts, id);
+            bytes::push(contexts, result);
+        }
+        if entry.kind == 80 {
+            if maximum >= 0 {
+                return -1;
+            }
+            maximum = maximum_received(input, entry.start, entry.end);
+            if maximum < 0 {
+                return -1;
+            }
+        }
+        offset = entry.end;
+    }
+    let count = bytes::len(contexts);
+    if !application_seen || count == 0 {
+        return -1;
+    }
+    maximum
+}
+
+fn append_title(output: &mut Bytes, value: str) {
+    let data = bytes::from_text(value, 16);
+    let size = bytes::len(data);
+    wire::append_slice(output, data, 0, size);
+    for _ in size..16 {
+        bytes::push(output, 32);
+    }
+    bytes::drop(data);
+}
+
+fn append_proposal(output: &mut Bytes, context_id: i32, sop_class: str, explicit: bool) {
+    let presentation = bytes::new(128);
+    bytes::push(presentation, context_id);
+    wire::append_zeros(presentation, 3);
+    append_text_item(presentation, 48, sop_class);
+    append_text_item(presentation, 64, dataset::transfer_syntax(explicit));
+    append_item(output, 32, presentation);
+    bytes::drop(presentation);
+}
+
+export fn request(output: &mut Bytes, context_id: i32, called_title: str, storage: bool, explicit: bool) {
+    wire::append_integer(output, 1, 2, false);
+    wire::append_zeros(output, 2);
+    append_title(output, called_title);
+    append_title(output, "SALUS_SCU");
+    wire::append_zeros(output, 32);
+    append_text_item(output, 16, application_context());
+
+    let sop_class = if storage {
+        dataset::ct_sop_class()
+    } else {
+        verification_sop_class()
+    };
+    append_proposal(output, context_id, sop_class, explicit);
+    if explicit {
+        append_proposal(output, context_id + 2, sop_class, false);
+    }
+    append_user_information(output);
+}
+
+export fn accept(output: &mut Bytes, input: &mut Bytes, contexts: &mut Bytes) {
+    wire::append_integer(output, 1, 2, false);
+    wire::append_zeros(output, 2);
+    wire::append_slice(output, input, 4, 32);
+    wire::append_zeros(output, 32);
+    append_text_item(output, 16, application_context());
+
+    let presentation = bytes::new(32);
+    let count = bytes::len(contexts);
+    for offset in 0..count / 2 {
+        bytes::clear(presentation);
+        bytes::push(presentation, bytes::get(contexts, offset * 2));
+        bytes::push(presentation, 0);
+        let result = bytes::get(contexts, offset * 2 + 1);
+        if result < 2 {
+            bytes::push(presentation, 0);
+        } else {
+            bytes::push(presentation, result);
+        }
+        bytes::push(presentation, 0);
+        append_text_item(presentation, 64, dataset::transfer_syntax(result == 1));
+        append_item(output, 33, presentation);
+    }
+    bytes::drop(presentation);
+    append_user_information(output);
+}
+
+fn accepted_transfer(input: &mut Bytes, start: i32, end: i32, explicit: bool) -> bool {
+    let syntax = item(input, start + 4, end);
+    if syntax.kind != 64 || syntax.end != end {
+        return false;
+    }
+    wire::matches_text(input, syntax.start, syntax.length, dataset::transfer_syntax(explicit))
+}
+
+export struct Accepted {
+    export context_id: i32;
+    export explicit: bool;
+    export maximum: i32;
+}
+
+export fn parse_accept(input: &mut Bytes, expected_id: i32, proposed_explicit: bool) -> Accepted {
+    let invalid = Accepted { context_id: 0, explicit: false, maximum: -1 };
+    let size = bytes::len(input);
+    if size < 68 || wire::remainder(bytes::get(input, 1), 2) != 1 {
+        return invalid;
+    }
+    var offset: i32 = 68;
+    var application_seen = false;
+    var primary_seen = false;
+    var fallback_seen = false;
+    var primary_accepted = false;
+    var fallback_accepted = false;
+    var maximum: i32 = -1;
+    while offset < size {
+        let entry = item(input, offset, size);
+        if entry.kind < 0 {
+            return invalid;
+        }
+        if entry.kind == 16 {
+            if application_seen || !wire::matches_text(input, entry.start, entry.length, application_context()) {
+                return invalid;
+            }
+            application_seen = true;
+        }
+        if entry.kind == 33 {
+            if !application_seen || maximum >= 0 || entry.length < 4 {
+                return invalid;
+            }
+            let id = bytes::get(input, entry.start);
+            let result = bytes::get(input, entry.start + 2);
+            let primary = id == expected_id && !primary_seen;
+            let fallback = id == expected_id + 2 && proposed_explicit && !fallback_seen;
+            if (!primary && !fallback) || result > 4 {
+                return invalid;
+            }
+            if result == 0 && !accepted_transfer(input, entry.start, entry.end, primary && proposed_explicit) {
+                return invalid;
+            }
+            if primary {
+                primary_seen = true;
+                primary_accepted = result == 0;
+            } else {
+                fallback_seen = true;
+                fallback_accepted = result == 0;
+            }
+        }
+        if entry.kind == 80 {
+            if maximum >= 0 {
+                return invalid;
+            }
+            maximum = maximum_received(input, entry.start, entry.end);
+            if maximum < 0 {
+                return invalid;
+            }
+        }
+        offset = entry.end;
+    }
+    if !application_seen || !primary_seen || (proposed_explicit && !fallback_seen) || maximum < 0 {
+        return invalid;
+    }
+    if primary_accepted {
+        return Accepted { context_id: expected_id, explicit: proposed_explicit, maximum };
+    }
+    if fallback_accepted {
+        return Accepted { context_id: expected_id + 2, explicit: false, maximum };
+    }
+    invalid
+}
+
+export fn send_control(stream: &mut TcpStream, kind: i32, second: i32, third: i32, fourth: i32) -> bool {
+    let body = bytes::new(4);
+    bytes::push(body, 0);
+    bytes::push(body, second);
+    bytes::push(body, third);
+    bytes::push(body, fourth);
+    let sent = wire::send_pdu(stream, kind, body);
+    bytes::drop(body);
+    sent
+}
+
+#[test]
+fn negotiates_verification_context_and_received_maximum() {
+    let proposal = bytes::new(wire::maximum_pdu());
+    let contexts = bytes::new(256);
+    let answer = bytes::new(wire::maximum_pdu());
+    request(proposal, 13, "SALUS", false, false);
+    let maximum = parse_request(proposal, contexts, false);
+    let selected = is_accepted(contexts, 13);
+    let absent = is_accepted(contexts, 1);
+    assert(maximum == 16384 && selected && !absent);
+    accept(answer, proposal, contexts);
+    let confirmed = parse_accept(answer, 13, false);
+    let wrong_context = parse_accept(answer, 1, false);
+    bytes::drop(answer);
+    bytes::drop(contexts);
+    bytes::drop(proposal);
+    assert(confirmed.maximum == 16384 && wrong_context.maximum == -1);
+}

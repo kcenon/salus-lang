@@ -1,0 +1,33 @@
+#pragma once
+
+#include <functional>
+#include <map>
+#include <optional>
+#include <set>
+
+#include "syntax.hpp"
+
+namespace salus {
+
+// 타입 검사기가 한 표현식에 대해 확정한 사실 정보다.
+// 타입 검사 결과 중 이동 분석에 필요한 사실만 전달한다. 소유 구조체나 그 배열은 경로별로 추적해야 이중 해제를 막을 수 있다.
+struct MoveFacts {
+    bool owned;          // 복사 대신 이동하는 값이다.
+    bool has_destructor; // 값의 정확한 타입이 소멸자를 선언한 struct다.
+    bool diverges;       // 표현식이 내부 never 타입을 가진다.
+    bool pattern_exhaustive = false; // 가능한 모든 값이 연관된 조건부 패턴과 일치한다.
+    const std::vector<bool>* borrowed_args = nullptr;
+    std::optional<std::int64_t> iterations = std::nullopt; // 배열과 리터럴 i32 범위에 대해 알려져 있다.
+};
+
+// 일반 함수나 소멸자 하나에 대한 흐름 민감 아핀 이동 분석이다.
+// 첫 번째 정적 오용에서 Diagnostic{pos, "E_MOVE", ...}를 던진다.
+void check_moves(const Function& fn, const std::function<MoveFacts(const Expr&)>& facts);
+
+// 보이는 모든 콘솔 바인딩과 거기서 이동된 필드 경로들이다. 집합 안의
+// 빈 경로는 바인딩 전체의 이동을 나타낸다.
+using BindingMoves = std::map<std::string, std::set<std::vector<std::string>>>;
+BindingMoves check_cell_moves(const Statement& cell, const BindingMoves& before,
+                              const std::function<MoveFacts(const Expr&)>& facts);
+
+} // namespace salus

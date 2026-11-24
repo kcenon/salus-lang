@@ -1,0 +1,18 @@
+module p0.cleanup;
+
+struct Guard {
+    label: str;
+    ~Guard() { trace::audit(self.label); }
+}
+
+fn worker() {
+    let resource = Guard { label: "worker" };
+    assert(false);
+}
+
+fn main() {
+    let resource = Guard { label: "caller" };
+    io::println("begin");
+    worker(); // 호출자가 소유한 자원도 자식에서 발생한 패닉이 되감길 때 해제되어야 한다.
+    io::println("after");
+}

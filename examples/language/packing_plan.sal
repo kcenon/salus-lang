@@ -1,0 +1,52 @@
+module packing_plan;
+
+struct Plan {
+    full: i32;
+    loose: i32;
+}
+
+fn plan(orders: [i32; 3], capacity: i32) -> Plan
+pre(capacity > 0)
+{
+    var full: i32 = 0;
+    var loose: i32 = 0;
+    for order in orders {
+        let boxes = order / capacity;
+        // 주문별로 상자를 채우므로 남은 낱개는 주문 사이에 합치지 않는다.
+        full += boxes;
+        loose += order - boxes * capacity;
+    }
+    Plan { full, loose }
+}
+
+fn labels(count: i32) {
+    // 번호는 1부터 매기므로 상자가 하나면 라벨도 하나다.
+    for number in 1..=count {
+        io::println(f"box {number}");
+    }
+}
+
+fn main() {
+    let result = plan([10, 6, 2], 4);
+    labels(result.full);
+    let handoff = if result.loose > 0 {
+        "manual"
+    } else {
+        "ready"
+    };
+    io::println(f"{handoff}: {result.loose} loose");
+}
+
+#[test]
+fn keeps_remainders_with_each_order() {
+    let result = plan([3, 3, 4], 4);
+    assert(result.full == 1);
+    assert(result.loose == 6);
+}
+
+#[test]
+fn allocates_only_full_boxes() {
+    let result = plan([0, 4, 8], 4);
+    assert(result.full == 3);
+    assert(result.loose == 0);
+}

@@ -8,6 +8,8 @@
 
 ## 6.1 DICOM 데이터 모델
 
+시제품에서 재현할 수 있는 영상 관련 연산은 LPS·RAS 좌표 변환과 거리 계산, 정수 배열을 나눠 처리하는 타일 잡이다. JPEG-LS 프레임 복호화 실험은 C++ 비교 도구에서 잡 크기와 워커 배정을 바꿔 측정했다. DICOM 파일 파서, PACS 서비스와 화면 렌더러는 아래 제품 단계에 속한다. [좌표 실습](usage.md#ras와-lps를-맞춰-거리-계산하기) · [코덱 실험의 조건](prereg/thread-pool-jobs.md#jpeg-ls-프레임-복호화-비교)
+
 ```salus
 import med.dicom.{Dataset, Tag, tag};
 
@@ -19,14 +21,14 @@ let modality = ds.get(tag::Modality)?;         // 타입: Modality?         ← 
 let csa      = ds.get_private("SIEMENS CSA HEADER", 0x0029, 0x10)?;   // 사설 태그: 사설 생성자로 블록을 찾는다
 ```
 
-- **사전**은 DICOM 표준(PS3.6) XML에서 생성한 컴파일 타임 상수다. `tag::PatientName`은 `Tag<PN>` 타입이어서, 대부분의 태그는 **태그가 곧 반환 타입을 결정**한다. 예외는 셋이다.
+- **사전**은 DICOM 표준(PS3.6) XML에서 생성한 컴파일 타임 상수다. `tag::PatientName`은 `Tag<PN>` 타입이어서, 대부분의 태그는 **태그가 곧 반환 타입을 결정**한다. [CL-56] 예외는 셋이다.
   - **VR이 여럿인 태그**: Pixel Data(OB/OW), Smallest Image Pixel Value(US/SS) 같은 태그는 `Tag<OneOf<US, SS>>`로 두고, 실제 VR은 Pixel Representation이나 전송 구문으로 정한다.
   - **사설 태그와 UN**: 사설 생성자(private creator)로 블록을 찾은 뒤, 원시 바이트와 VR로 다룬다. 요소 번호만으로 읽으면 다른 회사의 블록을 읽을 수 있다.
   - **사전과 다른 VR**: 실제 파일의 VR이 사전과 다를 수 있다. 읽을 때는 파일의 VR을 따르고, 불일치는 `ParseReport`에 남긴다.
 - **CS 정의어**(Defined Terms)는 표준이 개정될 때 새 값이 추가된다. 그래서 닫힌 열거형이 아니라 `Other(String)`을 포함한 열린 열거형이 된다.
-- **`Result`와 `T?`의 역할 분담**: `Result`는 값을 디코딩하다 생긴 오류를, 반환 타입의 `T?`는 값이 없음을 나타낸다. `get()`은 속성이 없거나 값이 비어 있으면 `None`을 돌려준다. Type 2 속성처럼 "비어 있음"과 "없음"을 구분해야 하면 `attr()`을 쓴다. 결과는 `Absent`, `Empty`, `Value(T)` 가운데 하나다.
+- **`Result`와 `T?`의 역할 분담**: `Result`는 값을 디코딩하다 생긴 오류를, 반환 타입의 `T?`는 값이 없음을 나타낸다. `get()`은 속성이 없거나 값이 비어 있으면 `None`을 돌려준다. Type 2 속성처럼 "비어 있음"과 "없음"을 구분해야 하면 `attr()`을 쓴다. 결과는 `Absent`, `Empty`, `Value(T)` 가운데 하나다. [CL-56]
 - **단위가 정해진 속성**(Slice Thickness, Pixel Spacing 등)은 단위 타입으로 돌려준다. 같은 mm라도 기준면이 다를 수 있다. 예를 들어 투사 영상의 Imager Pixel Spacing은 검출기 면에서 잰 값이라, 확대 보정 없이 환자 크기로 쓰면 안 된다. 그래서 측정 API는 Pixel Spacing Calibration Type 같은 기준 정보를 함께 받는다.
-- **식별 속성**(PS3.15 Annex E 기준)은 자동으로 `Phi<…>`가 된다. 식별자처럼 비교·해시에 쓰는 값은 전용 접근자가 `#[phi]` 뉴타입으로 돌려준다. 예를 들어 `inst.patient_id()`는 `PatientId`를, `inst.accession()`은 `AccessionNo`를 돌려준다. 태그별 반환 타입 표는 사전 생성기가 함께 만든다.
+- **식별 속성**(PS3.15 Annex E 기준)은 자동으로 `Phi<…>`가 된다. 식별자처럼 비교·해시에 쓰는 값은 전용 접근자가 `#[phi]` 뉴타입으로 돌려준다. 예를 들어 `inst.patient_id()`는 `PatientId`를, `inst.accession()`은 `AccessionNo`를 돌려준다. 태그별 반환 타입 표는 사전 생성기가 함께 만든다. [CL-56]
 
 ### 문자셋
 
@@ -34,7 +36,7 @@ let csa      = ds.get_private("SIEMENS CSA HEADER", 0x0029, 0x10)?;   // 사설 
 - PN 값의 세 표기 그룹을 모두 다룬다. 알파벳, 한자, 한글 표기를 `=`로 구분한다(예: `Hong^Gildong=洪^吉洞=홍^길동`).
 - Specific Character Set이 빠졌거나 틀린 국내 장비가 있다. 그래서 AE별로 기본 문자셋을 설정으로 덮어쓸 수 있다.
 - KS X 1001(`ISO 2022 IR 149`)에는 완성형 한글이 2,350자만 들어 있다. 이 밖의 음절은 표현할 수 없으므로, 송신할 때는 `ISO_IR 192`(UTF-8)를 권장한다.
-- 디코딩에 실패하면 대체 문자를 넣지 않고 오류로 보고한다.
+- 디코딩에 실패하면 대체 문자를 넣지 않고 오류로 보고한다. [CL-50]
 - 국내 장비에서 환자 이름이 깨지는 문제를 라이브러리 한 곳에서 다룬다. 다만 원본의 문자셋 정보가 빠졌거나 틀리면, 설정 없이 자동으로 해결할 수는 없다.
 
 ### IOD를 구조체에 매핑
@@ -47,13 +49,13 @@ struct CtSlice {
     #[tag(ImagePositionPatient)]    position: Point3<Lps>;     // 좌표계 타입으로 바로 받는다
     #[tag(ImageOrientationPatient)] orient:   [Vec3<Lps>; 2];
     #[tag(PixelSpacing)]            spacing:  PixelSpacing;    // { row, col }. 값의 순서는 행 간격, 열 간격이다
-    rescale: Rescale;     // Slope, Intercept, Rescale Type. 출력 단위는 Rescale Type이 정한다
+    rescale: Rescale;     // Slope, Intercept, Rescale Type과 IOD 규칙
     pixels:  PixelData;   // 저장값의 타입(i16/u16 등)은 Pixel Representation과 Bits Stored로 정한다
 }
 ```
 
 - **이름 있는 필드**: Pixel Spacing은 이름 없는 배열이 아니라 `{ row, col }` 구조체로 받는다. 픽셀이 정사각형이 아닐 때 두 축을 바꿔 쓰는 실수를 막기 위해서다.
-- **출력 단위**: CT라도 출력 값이 HU가 아닐 수 있다. 다중 에너지 CT는 Rescale Type(0028,1054)으로 `MGML`, `Z_EFF` 같은 단위를 알린다. 그래서 결과는 `RescaledValue`이고, 단위는 Rescale Type으로 정한다. Rescale Type이 없으면 IOD 규칙을 따른다.
+- **출력 단위**: classic CT에서 Image Type 첫째 값이 `ORIGINAL`이고 셋째 값이 `LOCALIZER` 이외이며 Multi-energy CT Acquisition이 없거나 `NO`이면 출력은 HU다. 출력이 HU 외의 값이거나 다중 에너지 획득이 `YES`이면 Rescale Type(0028,1054)이 필요하다. `RescaledValue`의 단위는 각 IOD 조건과 선언을 함께 확인한다. P3b의 classic CT 선형 경로에서 Bits Stored 밖의 비트를 버리고 Pixel Representation으로 부호를 해석한다. 저장값에 Rescale Slope를 곱하고 Rescale Intercept를 더하며, HU 조건과 선언이 모순되는 결과는 HU로 내보내지 않는다. [CL-77] [DICOM PS3.3 C.8.2.1 표 C.8-3](https://dicom.nema.org/medical/dicom/current/output/chtml/part03/sect_C.8.2.html)
 - **저장값 타입**: CT Image 모듈은 Pixel Representation을 제한하지 않는다. 따라서 부호 없는 16비트 저장값을 `i16`으로 가정하면 넘친다.
 - **HU와 종류 꼬리표**: HU는 UCUM `[hnsf'U]`의 별칭이다. UCUM에서 `[hnsf'U]`는 값이 1인 무차원 단위여서, 차원만으로는 %나 다른 무차원 값과 구분되지 않는다. 그래서 HU, SUV, Z_EFF 같은 임상 무차원 양을 종류 꼬리표로 구분해 서로 섞이지 않게 하는 것이 목표다 [CL-14]. 종류 꼬리표는 연구 과제이고, 들어오기 전까지는 뉴타입(`Hu` 등)으로 감싼다([03](03-safety.md) 3.5).
 
@@ -72,6 +74,7 @@ struct CtSlice {
 ### 미니 PACS(SCP)
 
 ```salus
+// doc: requires borrowck-2
 module pacs.mini;
 
 import std.net.Tls;
@@ -86,20 +89,20 @@ export async fn main() -> Result<void> {
         .accept(sop::STORAGE_ALL)                        // 모든 저장 SOP 클래스
         .accept_transfer_syntaxes(ts::PREFERRED_LOSSLESS)
         .allow_callers(["CT01", "MR02", "VIEWER"])       // AE 허용 목록은 라우팅 필터다. 인증은 mTLS가 맡는다
-        .on_store(async |req| {
+        .on_store(async |req| { // expect-error: E_BORROW
             let (inst, issues) = req.dataset().parse_lenient()?;   // 파싱할 수 없는 데이터만 거부한다
             archive.put(&inst).await?;                   // SOP Instance UID 기준으로 멱등이다
             index.insert(&inst, &issues).await?;         // 표준 위반은 색인에 표시해 둔다
         })
-        .on_find(async |q: Query| index.search(&q))      // C-FIND: Stream<Dataset>을 반환
+        .on_find(async |q: Query| index.search(&q))      // C-FIND: Stream<Dataset>을 반환 // expect-error: E_BORROW
         .serve()
         .await
 }
 ```
 
 - **보관할 때는 원본 보존이 우선이다.** 실제 장비가 보내는 영상에는 표준 위반이 흔하다. 보관 단계에서 거부하면 영상을 잃을 수 있다. 그래서 파싱할 수 없는 경우만 거부하고, 나머지는 받아서 표시해 둔다. 엄격한 검증은 뷰어와 측정처럼 영상을 사용하는 시점에 한다.
-- **AE 허용 목록은 인증이 아니다.** AE 제목은 호출자가 A-ASSOCIATE-RQ에 스스로 적는 값이라 위조할 수 있다. 인증은 mTLS가 맡고, 인증서 주체와 AE 제목을 묶어 확인한다.
-- **보관과 색인 사이에서 멈출 때**: 원본을 먼저 쓰고 색인을 나중에 넣는다. 둘 사이에서 프로세스가 멈추면 색인에 없는 원본이 남아 C-FIND로 찾을 수 없다. 그래서 시작할 때 색인에 없는 원본을 찾아 색인한다. 영상 게이트웨이의 작업 저널([05](05-network-hl7.md) 5.8)과 같은 문제이며, 세부 규칙은 P4에서 정한다.
+- **AE 허용 목록은 인증이 아니다.** AE 제목은 호출자가 A-ASSOCIATE-RQ에 스스로 적는 값이라 위조할 수 있다. 인증은 mTLS가 맡고, 인증서 주체와 AE 제목을 묶어 확인한다. [CL-49]
+- **보관과 색인 사이에서 멈출 때**: 원본을 먼저 쓰고 색인을 나중에 넣는다. 둘 사이에서 프로세스가 멈추면 색인에 없는 원본이 남아 C-FIND로 찾을 수 없다. 그래서 시작할 때 색인에 없는 원본을 찾아 색인한다 [CL-74]. 영상 게이트웨이의 작업 저널([05](05-network-hl7.md) 5.8)과 같은 문제이며, 세부 규칙은 P4에서 정한다.
 
 ### SCU: 이전 검사 가져오기
 
@@ -125,9 +128,9 @@ assoc.close().await?;   // 정상 종료(A-RELEASE). 닫지 않고 스코프를 
 ```salus
 // 사용자가 쓰는 앱은 SMART App Launch로 받은 토큰을 쓴다(서버 간 접근은 Backend Services, 05 5.3)
 let web = dicomweb::Client::connect("https://pacs.hospital.local/dicomweb", auth: launch.token())?;
-let hits   = web.qido_studies().patient_id(&pid).send().await?;   // QIDO-RS
-let series = web.wado_series(&study_uid, &series_uid).await?;     // WADO-RS(multipart)
-web.stow(&[ds1, ds2]).await?;                                      // STOW-RS
+let hits   = web.qido_studies().patient_id(&pid).send().await?;   // QIDO-RS로 조건에 맞는 검사를 조회한다.
+let series = web.wado_series(&study_uid, &series_uid).await?;     // WADO-RS의 multipart 응답으로 시리즈에 속한 인스턴스를 받는다.
+web.stow(&[ds1, ds2]).await?;                                      // STOW-RS로 두 데이터셋을 보관한다.
 ```
 
 같은 저장소(`Archive`/`Index`)를 DIMSE와 DICOMweb으로 동시에 서비스하도록 서버를 구성할 수 있다.
@@ -147,10 +150,10 @@ let pseudo = ds.deidentify(
 - **결과 타입**: 적용한 프로파일과 옵션이 결과 타입에 담긴다.
   - 재식별 키(`uid_map` 등)를 보관하면 `Dataset<Pseudonymized>`이고, 키를 파기하면 `Dataset<Anonymized>`다.
   - 가명처리한 데이터는 법적으로 가명정보다. 그래서 분리 보관, 처리 기록, 재식별 금지 의무가 따른다(개인정보 보호법 제28조의2 이하).
-  - 연구용 내보내기 API는 이 두 타입만 받는다. 그래서 비식별화를 건너뛸 수 없다(타입 상태 패턴).
+  - 연구용 내보내기 API는 이 두 타입만 받는다. 그래서 비식별화를 건너뛸 수 없다(타입 상태 패턴). [CL-57]
 - **Modified Dates 옵션의 표시**: 이 옵션을 쓰면 Longitudinal Temporal Information Modified(0028,0303)를 채우고, 적합성 선언에도 적는다.
 - **Burned In Annotation(0028,0301)**: Type 3이라 자주 빠진다.
-  - 값이 없으면 "알 수 없음"으로 보고, `YES`일 때처럼 막는다.
+  - 값이 없으면 "알 수 없음"으로 보고, `YES`일 때처럼 막는다. [CL-57]
   - 초음파(US)와 secondary capture(SC)처럼 픽셀에 글자가 새겨지는 일이 흔한 모달리티는 픽셀 정리와 사람의 검토를 반드시 거친다.
   - 자동 검출만으로 완전한 결과를 낸 방법은 아직 보고되지 않았다(MIDI 보고서).
 
@@ -160,7 +163,7 @@ let pseudo = ds.deidentify(
   - Implicit/Explicit VR Little Endian, Deflate
   - JPEG Baseline, JPEG Lossless, JPEG-LS, JPEG 2000, HTJ2K, RLE
 - 영상 코덱은 역사적으로 취약점이 많았던 영역이다. 그래서 다음 세 가지를 지킨다.
-  - 기본은 검증된 공개 코덱(SOUP)을 **별도 프로세스의 샌드박스**에서 돌리는 것이다. 디코더가 공격을 받아도 본 프로세스는 다치지 않는다.
+  - 기본은 검증된 공개 코덱(SOUP)을 **별도 프로세스의 샌드박스**에서 돌리는 것이다. 디코더의 오류와 종료를 본 프로세스와 분리해 처리한다. 파일·네트워크 등 접근 제한의 범위는 플랫폼의 샌드박스와 배포 권한 설정에 따른다 [CL-75].
   - safe Salus로 코덱을 다시 구현하는 것은 장기 과제다. JPEG 2000처럼 큰 코덱은 적합성 시험과 성능 검증의 부담이 크다.
   - 모든 코덱은 CI에서 상시 퍼징한다.
 
@@ -176,9 +179,9 @@ struct Screen;   // 화면 픽셀
 
 let p: Point3<Lps> = slice.position;
 let q: Point3<Ras> = nifti.origin;
-let d = p.distance(q);                           // ❌ 오류: Point3<Lps>와 Point3<Ras>는 섞을 수 없음 [CL-11]
+let d = p.distance(q);                           // ❌ 오류: Point3<Lps>와 Point3<Ras>는 섞을 수 없음 [CL-11] // expect-error: E_SPACE
 let q_lps = Affine::<Ras, Lps>::flip_xy() * q;   // ✅ 변환은 명시적으로
-let d = p.distance(q_lps);                       // f64[mm]
+let d = p.distance(q_lps);                       // 같은 LPS 좌표계의 두 점 사이 거리를 f64[mm]로 얻는다.
 ```
 
 `Volume`은 `voxel_to_patient: Affine<Voxel, Lps>`를 가진다. 이 행렬은 IOP, IPP, Pixel Spacing으로부터 **표준 라이브러리 한 곳에서만** 계산한다. 앱마다 같은 계산을 다시 구현하다가 좌우·상하가 뒤집히는 일을 막기 위해서다.
@@ -186,14 +189,15 @@ let d = p.distance(q_lps);                       // f64[mm]
 ## 6.7 볼륨 구성과 검증
 
 ```salus
+// doc: roadmap(3D 렌더링, 볼륨 구성 API를 사용한다, Codex)
 let (vol, report) = Volume::from_series(&instances, VolumeOptions {
-    spacing_tolerance: 0.01[mm],
+    spacing_tolerance: 0.01[mm], // 슬라이스 간격의 허용 편차도 길이 단위로 전달한다.
     gantry_tilt: TiltPolicy::Resample,           // 기울어진 획득은 명시적으로 처리한다
     ..VolumeOptions::default()
 })?;
 ```
 
-다음 항목을 검사한다. 실패하면 `Err`이고, 허용 범위 안의 이상은 `report.warnings`에 담긴다.
+다음 항목을 검사한다. 실패하면 `Err`이고, 허용 범위 안의 이상은 `report.warnings`에 담긴다. [CL-58]
 
 - **슬라이스 정렬**: Instance Number가 아니라 **IPP를 슬라이스 법선에 투영한 값**으로 정렬한다.
 - **간격**: 간격이 균일한지, 누락되거나 중복된 슬라이스가 없는지 본다.
@@ -202,8 +206,8 @@ let (vol, report) = Volume::from_series(&instances, VolumeOptions {
   - 갠트리 틸트(전단)
   - 다중 프레임(Enhanced CT/MR의 Functional Groups)
   - 4D(시간축) 시리즈 분리
-- **Modality LUT**: 저장값 × Rescale Slope + Rescale Intercept로 계산한다. 결과의 단위는 Rescale Type으로 정한다(CT의 기본값은 HU).
-- **보간 금지**: 누락된 슬라이스를 **조용히 보간하지 않는다.** 보간은 호출자가 명시적으로 요청할 때만 한다.
+- **Modality LUT**: 선형 경로는 저장값 × Rescale Slope + Rescale Intercept를 계산한다. Modality LUT Sequence를 쓰는 경우에는 표를 적용한다. CT의 단위 판정은 6.1 조건을 적용한다. [DICOM PS3.3 C.11.1](https://dicom.nema.org/medical/dicom/current/output/chtml/part03/sect_C.11.html) · [G3b CT HU 대조 제안](prereg/g3b-ct-hu.md)
+- **보간 금지**: 누락된 슬라이스를 **조용히 보간하지 않는다.** 보간은 호출자가 명시적으로 요청할 때만 한다. [CL-58]
 
 ## 6.8 뷰와 렌더링 기능
 
@@ -222,13 +226,14 @@ let (vol, report) = Volume::from_series(&instances, VolumeOptions {
 
 GPU 렌더링 결과는 드라이버와 하드웨어에 따라 부동소수점 값이 달라질 수 있다. 그래서 역할을 나눈다.
 
-- **진단 수치**(거리, HU, ROI 평균, SUV)는 CPU의 결정적 경로(`measure::*`)로만 계산한다.
-- **GPU가 만든 픽셀**은 표시 전용인 `Displayed` 타입이다.
+- **진단 수치**(거리, HU, ROI 평균, SUV)는 CPU의 결정적 경로(`measure::*`)로만 계산한다. [CL-68]
+- **GPU가 만든 픽셀**은 표시 전용인 `Displayed` 타입이다. 이 값을 측정 API에 넘기면 타입 오류가 난다 [CL-33].
 
 ```salus
+// doc: roadmap(3D 렌더링, 표시 픽셀과 측정 입력의 타입을 대조한다, Codex)
 let v             = measure::sample(&vol, cursor.position());  // ✅ 결정적. 단위는 Rescale Type이 정한다(RescaledValue)
 let px: Displayed = view.pick(mouse);                          // 화면에 보이는 값
-let bad = measure::roi_mean(&px);                              // ❌ 오류: Displayed는 측정 입력이 될 수 없음
+let bad = measure::roi_mean(&px);                              // ❌ 오류: Displayed는 측정 입력이 될 수 없음 // expect-error: E_TYPE
 ```
 
 - 볼륨 구성 경고가 있으면 측정값에 표지를 붙이고 화면에도 띄운다. 로그에만 남은 경고는 판독자가 보지 못한다.
@@ -250,5 +255,5 @@ let bad = measure::roi_mean(&px);                              // ❌ 오류: Di
 
 - **핫 리로드**: 실행 중인 뷰어에서 전달 함수, 프리셋, 셰이더를 고칠 수 있다. 색이나 불투명도 곡선을 바꾸면 다음 프레임에 반영된다. 이때 전달 함수는 코드가 아니라 데이터(LUT, 제어점)로 다룬다. 레이캐스팅 샘플마다 인터프리터로 콜백하면 프레임마다 수천만 번 호출되어 실시간 렌더링이 불가능하기 때문이다.
 - **GPU 트레이스**: `--trace=gpu`로 프레임 시간, 패스별 시간, 텍스처 업로드량, GPU 메모리 사용량을 본다.
-- **프레임 캡처**: RenderDoc과 연동한다. "프레임 시간이 33 ms를 넘으면 캡처"처럼 이벤트 중단점을 걸 수 있다. 캡처에는 환자 영상과 화면의 글자가 그대로 들어가고, 픽셀은 가명화할 수 없다. 그래서 원시 바이트 덤프와 같은 규칙을 쓴다. 기본은 꺼짐이고, 명시적으로 승인해야 켜지며, 저장할 때 암호화하고 보존 기간을 둔다. 캡처한 사실은 감사에 남긴다. GPU 디버깅은 합성 데이터나 비식별 데이터로 하는 것을 기본으로 한다.
+- **프레임 캡처**: RenderDoc과 연동한다. "프레임 시간이 33 ms를 넘으면 캡처"처럼 이벤트 중단점을 걸 수 있다. 캡처에는 환자 영상과 화면의 글자가 그대로 들어갈 수 있다. 메시지 기록에 쓰는 가명 값 치환만으로는 이 픽셀을 보호할 수 없다. 그래서 원시 바이트 덤프와 같은 규칙을 쓴다. 기본은 꺼짐이고, 명시적으로 승인해야 켜지며, 저장할 때 암호화하고 보존 기간을 둔다. 캡처한 사실은 감사에 남긴다. GPU 디버깅은 합성 데이터나 비식별 데이터로 하는 것을 기본으로 한다. [CL-66]
 - **DIMSE 트레이스**: A-ASSOCIATE 협상 결과(수락된 프레젠테이션 컨텍스트와 전송 구문), DIMSE 명령과 상태 코드를 보여 준다.

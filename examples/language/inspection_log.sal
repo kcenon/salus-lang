@@ -1,0 +1,59 @@
+module inspection_log;
+
+enum Entry {
+    End,
+    Line(str),
+}
+
+fn next_entry() -> Entry {
+    let raw = io::read_line();
+    if raw == "" {
+        return Entry::End;
+    }
+    Entry::Line(text::field(text::field(raw, "\r\n", 0), "\n", 0))
+}
+
+fn decision(line: str, allow_retry: bool) -> str {
+    let "SCAN" = text::field(line, "|", 0) else {
+        return "ignored";
+    };
+    match text::field(line, "|", 1) {
+        "OK" | "PASS" => "accepted",
+        "BUSY" if allow_retry => "retry",
+        "BUSY" => "hold",
+        _ => "review",
+    }
+}
+
+fn main() {
+    var allow_retry = true;
+    while let Entry::Line(line) = next_entry() {
+        if let "" = line {
+            continue;
+        }
+        if let "END" = line {
+            break;
+        }
+        let result = decision(line, allow_retry);
+        io::println(result);
+        // 검사 기록 전체에서 재시도는 한 번만 허용한다.
+        if result == "retry" {
+            allow_retry = false;
+        }
+    }
+    io::println("done");
+}
+
+#[test]
+fn uses_the_guard_before_the_fallback() {
+    assert(decision("SCAN|BUSY", true) == "retry");
+    assert(decision("SCAN|BUSY", false) == "hold");
+}
+
+#[test]
+fn classifies_exact_codes() {
+    assert(decision("SCAN|OK", false) == "accepted");
+    assert(decision("SCAN|PASS", false) == "accepted");
+    assert(decision("SCAN|ok", true) == "review");
+    assert(decision("NOTE|OK", true) == "ignored");
+}

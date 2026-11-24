@@ -1,0 +1,390 @@
+#include "mir.hpp"
+#include "native_object.hpp"
+#include "spatial.hpp"
+
+#include <stdexcept>
+
+#ifdef _WIN32
+
+// 이 프로토타입이 사용하는 POSIX 링커 드라이버를 제공하지 않는 호스트에서도
+// 이식 가능한 검사기, VM, LLVM 방출기를 사용할 수 있게 한다.
+namespace salus::mir {
+void build_native(const Module&, const std::string&, const std::string&, const std::string&, bool, const RunOptions&, bool,
+                  const NativeRecording*) {
+    throw std::runtime_error("use emit-llvm and link the .ll file with libsalus_rt.a using clang++ on Windows");
+}
+NativeTestOutput run_native_test(const Module&, const std::string&, const std::string&, const std::string&, const RunOptions&) {
+    throw std::runtime_error("native tests require the POSIX Salus linker driver");
+}
+NativeReplLibrary::NativeReplLibrary(const Module&, void*, Dispatch, Write, Read, Panic, CheckCall,
+                                     NewObject, DropObject, bool, bool) {
+    throw std::runtime_error("native REPL is supported on macOS and Linux");
+}
+NativeReplLibrary::~NativeReplLibrary() = default;
+void NativeReplLibrary::call(Index, std::int32_t, const NativeReplValue*, NativeReplValue*) const {
+    throw std::logic_error("native REPL library is unavailable");
+}
+void NativeReplLibrary::destroy(Index, std::int32_t, native::Object*) const {
+    throw std::logic_error("native REPL library is unavailable");
+}
+} // namespace salus::mir
+
+#else
+
+#include <algorithm>
+#include <cerrno>
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <optional>
+#include <spawn.h>
+#include <system_error>
+#include <utility>
+#include <sys/wait.h>
+#include <unistd.h>
+
+extern char** environ;
+
+namespace salus::mir {
+namespace {
+namespace fs = std::filesystem;
+
+fs::path compiler_path(const fs::path& driver) {
+    fs::path binary = driver;
+    if (!driver.has_parent_path()) {
+        const char* search = std::getenv("PATH");
+        const std::string paths = search ? search : "";
+        for (std::size_t start = 0; start <= paths.size();) {
+            const auto end = paths.find(':', start);
+            const fs::path candidate = fs::path(paths.substr(start, end - start)) / driver;
+            if (access(candidate.c_str(), X_OK) == 0 && fs::is_regular_file(candidate)) {
+                binary = candidate;
+                break;
+            }
+            if (end == std::string::npos) break;
+            start = end + 1;
+        }
+    }
+    return fs::canonical(binary);
+}
+
+class BuildDirectory {
+public:
+    explicit BuildDirectory(const fs::path& parent) {
+        auto pattern = (parent / ".salus-build-XXXXXX").string();
+        if (!mkdtemp(pattern.data())) throw std::system_error(errno, std::generic_category(), "native build directory");
+        path = std::move(pattern);
+    }
+    ~BuildDirectory() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+    fs::path path;
+};
+
+void check_spawn(int error, const char* what) {
+    if (error != 0) throw std::system_error(error, std::generic_category(), what);
+}
+
+class FileActions {
+public:
+    FileActions() { check_spawn(posix_spawn_file_actions_init(&actions), "native compiler file actions"); }
+    ~FileActions() { posix_spawn_file_actions_destroy(&actions); }
+    FileActions(const FileActions&) = delete;
+    FileActions& operator=(const FileActions&) = delete;
+    posix_spawn_file_actions_t actions;
+};
+
+// 생성한 LLVM과 이 실행기에 맞는 런타임 아카이브를 함께 연결한다. 새니타이저 옵션도 링크에 전달해야 실행 시 검사 코드가 동작한다.
+void link(const fs::path& ll, const fs::path& archive, const fs::path& output, bool sanitize,
+          const fs::path& companion = {}) {
+    const char* configured = std::getenv("SALUS_CLANGXX");
+    std::vector<std::string> words{configured && *configured ? configured : "clang++"};
+    if (sanitize) {
+        words.push_back("-O1");
+        // REPL IR has no debug information for Darwin's dsymutil to collect.
+        if (!archive.empty()) words.push_back("-g");
+        words.insert(words.end(), {"-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                                   "-fno-omit-frame-pointer"});
+    } else {
+        words.push_back("-O2");
+    }
+    if (archive.empty()) words.insert(words.end(), {"-shared", "-fPIC"});
+    words.insert(words.end(), {"-pthread", "-Wno-override-module", ll.string()});
+    if (!archive.empty()) words.push_back(archive.string());
+    if (!companion.empty()) words.push_back(companion.string());
+    words.insert(words.end(), {"-o", output.string()});
+    std::vector<char*> argv;
+    for (std::string& word : words) argv.push_back(word.data());
+    argv.push_back(nullptr);
+    std::optional<FileActions> files;
+    if (archive.empty()) {
+        // Clang diagnostics can quote generated IR containing protected prompt or module literals.
+        files.emplace();
+        for (const int fd : {STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO})
+            check_spawn(posix_spawn_file_actions_addopen(&files->actions, fd, "/dev/null",
+                                                        fd == STDIN_FILENO ? O_RDONLY : O_WRONLY, 0),
+                        "native REPL compiler stream");
+    }
+    pid_t pid;
+    int error = posix_spawnp(&pid, argv[0], files ? &files->actions : nullptr, nullptr, argv.data(), environ);
+    if (error != 0) throw std::system_error(error, std::generic_category(), "starting " + words.front());
+    int status;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) throw std::system_error(errno, std::generic_category(), "waiting for clang++");
+    }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+        throw std::runtime_error("native compilation or linking failed");
+}
+class FileDescriptor {
+public:
+    explicit FileDescriptor(int fd) : fd(fd) {}
+    FileDescriptor(FileDescriptor&& other) noexcept : fd(std::exchange(other.fd, -1)) {}
+    ~FileDescriptor() {
+        if (fd >= 0) close(fd);
+    }
+    int fd;
+};
+
+FileDescriptor anonymous_file(const fs::path& name) {
+    FileDescriptor file(open(name.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600));
+    if (file.fd < 0) throw std::system_error(errno, std::generic_category(), "native test temporary file");
+    if (unlink(name.c_str()) != 0)
+        throw std::system_error(errno, std::generic_category(), "native test temporary file");
+    if (file.fd <= STDERR_FILENO) {
+        FileDescriptor moved(fcntl(file.fd, F_DUPFD_CLOEXEC, STDERR_FILENO + 1));
+        if (moved.fd < 0) throw std::system_error(errno, std::generic_category(), "native test temporary file");
+        return moved;
+    }
+    return file;
+}
+
+void write_all(int fd, const std::string& data) {
+    for (std::size_t done = 0; done < data.size();) {
+        const std::size_t chunk = std::min<std::size_t>(data.size() - done, std::size_t{1} << 20);
+        const ssize_t n = pwrite(fd, data.data() + done, chunk, static_cast<off_t>(done));
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0)
+            throw std::system_error(n < 0 ? errno : EIO, std::generic_category(), "writing native test input");
+        done += static_cast<std::size_t>(n);
+    }
+}
+
+std::string read_all(int fd) {
+    std::string data;
+    char buffer[1 << 16];
+    for (;;) {
+        const ssize_t n = pread(fd, buffer, sizeof buffer, static_cast<off_t>(data.size()));
+        if (n == 0) return data;
+        if (n > 0)
+            data.append(buffer, static_cast<std::size_t>(n));
+        else if (errno != EINTR)
+            throw std::system_error(errno, std::generic_category(), "reading native test output");
+    }
+}
+
+#if defined(__APPLE__) || defined(__linux__)
+extern "C" native::Text* repl_text_literal(const char* bytes, std::int64_t size) {
+    return native::make_text(std::string(bytes, size));
+}
+
+extern "C" std::int32_t repl_text_equal(const char* a, std::int64_t an, const char* b, std::int64_t bn) {
+    return std::string_view(a, an) == std::string_view(b, bn);
+}
+#endif
+
+// 자식의 입력·표준 출력·표준 오류를 분리해 네이티브 테스트의 결과와 감사·진단을 각각 비교할 수 있게 한다.
+int run_child(const fs::path& program, int in, int out, int err) {
+    FileActions files;
+    check_spawn(posix_spawn_file_actions_adddup2(&files.actions, in, STDIN_FILENO), "native test stdin");
+    check_spawn(posix_spawn_file_actions_adddup2(&files.actions, out, STDOUT_FILENO), "native test stdout");
+    check_spawn(posix_spawn_file_actions_adddup2(&files.actions, err, STDERR_FILENO), "native test stderr");
+    std::string path = program.string();
+    char* argv[] = {path.data(), nullptr};
+    pid_t pid;
+    check_spawn(posix_spawn(&pid, path.c_str(), &files.actions, nullptr, argv, environ), "starting native test");
+    int status;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) throw std::system_error(errno, std::generic_category(), "waiting for native test");
+    }
+    if (WIFSIGNALED(status)) throw std::runtime_error("native test terminated by a signal");
+    if (!WIFEXITED(status) || WEXITSTATUS(status) > 1)
+        throw std::runtime_error("native test exited with an unexpected status");
+    return WEXITSTATUS(status);
+}
+} // namespace
+
+void build_native(const Module& module, const std::string& source, const std::string& output,
+                  const std::string& driver, bool hits, const RunOptions& options, bool sanitize_native,
+                  const NativeRecording* recording) {
+    const fs::path dest = fs::absolute(output);
+    const fs::path compiler = compiler_path(driver);
+    const fs::path runtime = compiler.parent_path() / "libsalus_rt.a";
+    const fs::path sanitized = compiler.parent_path() / "libsalus_rt_sanitized.a";
+    const fs::path& archive = sanitize_native ? sanitized : runtime;
+    if (!fs::is_regular_file(archive)) {
+        const char* hint = sanitize_native ? " (run make sanitized-runtime with the compiler's BUILD_DIR)" : "";
+        throw std::runtime_error("native runtime missing: " + archive.string() + hint);
+    }
+    const fs::path resolved_dest = fs::weakly_canonical(dest);
+    std::vector<fs::path> inputs{fs::path(source), compiler, runtime, sanitized};
+    for (const auto& imported : module.sources) inputs.emplace_back(imported); // 가져온 모듈도 덮어쓰지 않는다.
+    for (const auto& input : inputs) {
+        if (resolved_dest == input || (fs::exists(dest) && fs::exists(input) && fs::equivalent(input, dest)))
+            throw std::runtime_error("output would overwrite the source, compiler or runtime");
+    }
+    BuildDirectory tmp(dest.parent_path());
+    const fs::path ll = tmp.path / "program.ll", bin = tmp.path / "program";
+    {
+        std::ofstream ir;
+        ir.exceptions(std::ios::badbit | std::ios::failbit);
+        ir.open(ll);
+        emit_llvm(module, source, ir, hits, options, sanitize_native, recording);
+        ir.close();
+    }
+    link(ll, archive, bin, sanitize_native);
+    fs::rename(bin, dest);
+}
+
+NativeTestOutput run_native_test(const Module& module, const std::string& source, const std::string& driver,
+                                 const std::string& input, const RunOptions& options) {
+    BuildDirectory tmp(fs::temp_directory_path());
+    const fs::path program = tmp.path / "program";
+    build_native(module, source, program.string(), driver, false, options, false);
+    const auto in = anonymous_file(tmp.path / "in");
+    const auto out = anonymous_file(tmp.path / "out");
+    const auto err = anonymous_file(tmp.path / "err");
+    write_all(in.fd, input);
+    const int status = run_child(program, in.fd, out.fd, err.fd);
+    return {status, read_all(out.fd), read_all(err.fd)};
+}
+
+NativeReplLibrary::NativeReplLibrary(const Module& module, void* context, Dispatch dispatch, Write write,
+                                     Read read, Panic panic, CheckCall check_call, NewObject new_object,
+                                     DropObject drop_object, bool sanitize_native, bool cell) {
+#if defined(__APPLE__) || defined(__linux__)
+#if defined(__clang__)
+    constexpr bool host_has_asan = __has_feature(address_sanitizer);
+#else
+    constexpr bool host_has_asan = false;
+#endif
+    if (sanitize_native && !host_has_asan)
+        throw std::runtime_error("--sanitize-native requires Salus built with Clang and -fsanitize=address");
+    BuildDirectory tmp(fs::temp_directory_path());
+    const auto ll = tmp.path / "module.ll", library = tmp.path / "module.so";
+    {
+        std::ofstream ir;
+        ir.exceptions(std::ios::badbit | std::ios::failbit);
+        ir.open(ll);
+        emit_repl_llvm(module, ir, sanitize_native, cell);
+        ir.close();
+    }
+    fs::path companion;
+#if defined(__APPLE__)
+    if (sanitize_native) {
+        companion = tmp.path / "unregister.cpp";
+        std::ofstream source;
+        source.exceptions(std::ios::badbit | std::ios::failbit);
+        source.open(companion);
+        // Dyld may skip the LLVM ASan pass's legacy module destructor section. A Clang C++
+        // destructor is registered with __cxa_atexit and runs on image unload. The ASan hook
+        // uses its own registration flag, making the normal and fallback hooks idempotent.
+        source << R"(#include <cstdint>
+extern "C" {
+__attribute__((visibility("hidden"))) extern std::uintptr_t ___asan_globals_registered;
+void __asan_unregister_image_globals(std::uintptr_t*);
+}
+__attribute__((destructor)) static void unregister_globals() {
+    __asan_unregister_image_globals(&___asan_globals_registered);
+}
+)";
+        source.close();
+    }
+#endif
+    link(ll, {}, library, sanitize_native, companion);
+    const auto close_library = [](void* handle) { dlclose(handle); };
+    std::unique_ptr<void, decltype(close_library)> candidate(dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL), close_library);
+    if (!candidate) {
+        std::string message = "cannot load the native REPL module";
+        if (const char* reason = dlerror()) message += ": " + std::string(reason);
+        throw std::runtime_error(message);
+    }
+    using SetPanic = void (*)(Panic);
+    const auto set_panic = reinterpret_cast<SetPanic>(dlsym(candidate.get(), "salus_repl_set_panic"));
+    if (!set_panic) throw std::runtime_error("native REPL module is missing its panic entry point");
+    using SetDispatch = void (*)(void*, Dispatch);
+    const auto set_dispatch = reinterpret_cast<SetDispatch>(dlsym(candidate.get(), "salus_repl_set_dispatch"));
+    if (!set_dispatch) throw std::runtime_error("native REPL module is missing its dispatch entry point");
+    using SetOutput = void (*)(Write);
+    const auto set_output = reinterpret_cast<SetOutput>(dlsym(candidate.get(), "salus_repl_set_output"));
+    if (!set_output) throw std::runtime_error("native REPL module is missing its output entry point");
+    using Hypot3 = double (*)(double, double, double);
+    using SetRuntime = void (*)(decltype(&repl_text_literal), decltype(&salus_text_retain), decltype(&salus_text_release),
+                                decltype(&salus_format_new), decltype(&salus_format_append), decltype(&repl_text_equal), Read,
+                                decltype(&salus_text_field), decltype(&salus_text_field_count),
+                                decltype(&salus_text_byte_len), decltype(&salus_text_contains_only), Hypot3,
+                                decltype(&salus_array_new), decltype(&salus_array_at),
+                                decltype(&salus_array_retain), decltype(&salus_array_release),
+                                NewObject, decltype(&salus_owned_cell), decltype(&salus_owned_tag),
+                                DropObject, CheckCall);
+    const auto set_runtime = reinterpret_cast<SetRuntime>(dlsym(candidate.get(), "salus_repl_set_runtime"));
+    if (!set_runtime) throw std::runtime_error("native REPL module is missing its runtime entry point");
+    const Index count = cell ? 1 : module.functions.size();
+    calls_.resize(count);
+    destructors_.resize(count);
+    for (Index i = 0; i < count; ++i) {
+        if (module.functions[i].name.starts_with('~')) {
+            const auto name = "salus_repl_destroy_" + std::to_string(i);
+            const auto destroy = reinterpret_cast<Destroy>(dlsym(candidate.get(), name.c_str()));
+            if (!destroy) throw std::runtime_error("native REPL module is missing a destructor entry point");
+            destructors_[i] = destroy;
+            continue;
+        }
+        const auto name = "salus_repl_call_" + std::to_string(i);
+        const auto call = reinterpret_cast<Call>(dlsym(candidate.get(), name.c_str()));
+        if (!call) throw std::runtime_error("native REPL module is missing a call entry point");
+        calls_[i] = call;
+    }
+    set_panic(panic);
+    set_dispatch(context, dispatch);
+    set_output(write);
+    set_runtime(repl_text_literal, salus_text_retain, salus_text_release, salus_format_new, salus_format_append,
+                repl_text_equal, read, salus_text_field, salus_text_field_count, salus_text_byte_len,
+                salus_text_contains_only, salus_hypot3, salus_array_new, salus_array_at,
+                salus_array_retain, salus_array_release, new_object, salus_owned_cell, salus_owned_tag,
+                drop_object, check_call);
+    handle_ = candidate.release();
+#else
+    (void)module;
+    (void)context;
+    (void)dispatch;
+    (void)write;
+    (void)read;
+    (void)panic;
+    (void)check_call;
+    (void)new_object;
+    (void)drop_object;
+    (void)sanitize_native;
+    (void)cell;
+    throw std::runtime_error("native REPL is supported on macOS and Linux");
+#endif
+}
+
+NativeReplLibrary::~NativeReplLibrary() {
+    if (handle_) dlclose(handle_);
+}
+
+void NativeReplLibrary::call(Index function, std::int32_t depth, const NativeReplValue* args, NativeReplValue* result) const {
+    calls_.at(function)(depth, args, result);
+}
+
+void NativeReplLibrary::destroy(Index function, std::int32_t depth, native::Object* self) const {
+    destructors_.at(function)(depth, self);
+}
+
+} // namespace salus::mir
+
+#endif

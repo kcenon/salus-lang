@@ -84,6 +84,7 @@ prev = {r['args']: r for r in pbase + pforeign + pmuts}
 same, diff, nocmp = [], [], []
 
 
+# 이전 실험의 대응 행을 찾아 현재 상태 수와 비교한다. 조건이 다른 실행을 같은 표의 전후 수치로 취급하지 않게 한다.
 def prev_cell(r):
     p = prev.get(r['args'])
     if p is None:

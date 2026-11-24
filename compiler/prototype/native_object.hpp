@@ -1,0 +1,53 @@
+#pragma once
+
+#include "native_cell.hpp"
+#include "live_io.hpp"
+#include "syntax.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace salus::native {
+
+using Destructor = void (*)(std::int32_t, void*);
+using DropHit = void (*)(std::int32_t, std::int32_t, std::int32_t);
+
+struct Member {
+    Cell cell;
+    OwnedChild kind = OwnedChild::Scalar;
+};
+
+struct DestructorIdentity {
+    std::uint32_t file;
+    std::string name;
+};
+
+struct Object {
+    std::vector<Member> members;
+    Destructor destructor;
+    DropHit hit;
+    Position created;
+    std::unique_ptr<live_io::Resource> resource{};
+
+    std::unique_ptr<DestructorIdentity> repl_destructor{};
+
+    template<class Drop>
+    void drop_children(std::size_t& remaining, Drop drop) {
+        while (remaining > 0) {
+            const Member& field = members[--remaining];
+            if (field.kind == OwnedChild::Owned) drop(static_cast<Object*>(field.cell.handle()));
+            if (field.kind == OwnedChild::SharedArray) salus_array_release(static_cast<Array*>(field.cell.handle()));
+            if (field.kind == OwnedChild::SharedText) salus_text_release(static_cast<Text*>(field.cell.handle()));
+        }
+    }
+};
+
+} // namespace salus::native
+
+extern "C" salus::native::Object* salus_owned_new(std::int32_t count, salus::native::Destructor destructor,
+                                                 salus::native::DropHit hit, std::int32_t line, std::int32_t col);
+extern "C" void* salus_owned_cell(salus::native::Object* object, std::int32_t i);
+extern "C" void salus_owned_tag(salus::native::Object* object, std::int32_t i, std::int32_t kind);

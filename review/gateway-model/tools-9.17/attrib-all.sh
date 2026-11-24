@@ -17,6 +17,7 @@ run() {
   python3 -I tools-9.17/attrib.py "$@" --cap=9000000 2>&1
   echo "elapsed=$(( $(date +%s) - t0 ))s"
 }
+# 규칙 조합을 바꿔가며 상태 수의 차이를 측정한다. 어떤 묶음을 되돌렸는지가 각 실행의 결과에 함께 남는다.
 combos() {
   run new "$@" $A
   run new "$@" $B

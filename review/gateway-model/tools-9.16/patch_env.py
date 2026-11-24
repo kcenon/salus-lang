@@ -30,6 +30,7 @@ R = [
     ("              oc=OC, rs=RS, hm=HM, mg=(1 if MERGE else 0), dl=DLB, tep=0, dseq=0, lreq=(), fu=FU)",
      "              oc=OC, rs=RS, hm=HM, mg=(1 if MERGE else 0), dl=DLB, tep=0, dseq=0, lreq=(), fu=FU, fw=FW)"),
 ]
+# 다른 시스템이 같은 UID의 객체를 쓰는 환경 사건을 추가한 역사적 패치다. 치환 전의 모델 조각까지 보관해 변경이 적용되는 판을 특정한다.
 for a, b in R:
     n = t.count(a)
     assert n == 1, (n, a[:60])

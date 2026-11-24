@@ -1,0 +1,30 @@
+module store_scu;
+
+import dicom.wire;
+import dicom.dataset;
+import dicom.storage;
+
+fn main() {
+    let port = wire::read_port();
+    let title = wire::read_called_title();
+    let path = wire::input_line();
+    if port == 0 || title == "" || path == "" {
+        io::println("invalid endpoint or file");
+        return;
+    }
+    let image = bytes::new(dataset::maximum_dataset());
+    let file_image = dataset::load(path, image);
+    if file_image.error != 0 {
+        io::println(f"invalid DICOM file {file_image.error}");
+        return;
+    }
+    let stream = tcp::connect_loopback_plaintext(port, 3000);
+    let id: i32 = 51966;
+    let status = storage::send(stream, title, id, image, file_image.instance, file_image.explicit);
+    tcp::close_stream(stream);
+    if status >= 0 {
+        io::println(f"status {status} id {id} released");
+    } else {
+        io::println(f"store failed {status}");
+    }
+}

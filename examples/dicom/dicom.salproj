@@ -1,0 +1,2 @@
+entry "echo_scp.sal";
+checks ".";

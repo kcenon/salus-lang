@@ -1,0 +1,1177 @@
+#include "mir.hpp"
+#include "mir_reload.hpp"
+
+#include "i32.hpp"
+#include "mir_breakpoints.hpp"
+#include "scalar_io.hpp"
+#include "units.hpp"
+#include "spatial.hpp"
+#include "task_runtime.hpp"
+#include "trace_hit.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <deque>
+#include <iostream>
+#include <memory>
+#include <optional>
+#include <ostream>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace salus::mir {
+
+namespace {
+
+// 불투명한 보호 바이트(Phi 또는 PatientId)이다. print/audit/compare가 이를 받아들이지 못하도록
+// 출력 가능한 std::string과 의도적으로 구별한다.
+struct Protected {
+    std::string bytes;
+};
+
+// 검사된 슬롯 타입이 프레임 또는 변환 방향을 담는다.
+using Point = std::array<double, 3>;
+struct Affine {};
+
+struct ArrayValue;
+using ArrayHandle = std::shared_ptr<const ArrayValue>;
+
+// 변경 가능한 소유 집합체로, 구조체이거나 구조체에 도달하는 배열이다. 소유
+// 슬롯은 유일한 소유 핸들을 가진다. 빌린 투영(필드, 인덱스로 접근한
+// 요소, 소멸자 self)은 결코 해제되지 않는 추가 공유 핸들을 가진다.
+struct Object;
+using ObjectHandle = std::shared_ptr<Object>;
+
+using Value = std::variant<std::monostate, std::int32_t, double, bool, std::string, Protected,
+                           ArrayHandle, ObjectHandle, Point, Affine, I32Range>;
+
+// 불변 복사 배열이다. 반복 배열은 논리적 길이와 관계없이 물리적 요소를
+// 최대 하나만 저장한다. 리터럴 배열은 모든 요소를 저장한다.
+struct ArrayValue {
+    std::vector<Value> elements;
+};
+
+struct Object {
+    std::shared_ptr<const CodeRevision> retained;
+    const Module* origin; // 이 값의 형태와 소멸자 인덱스를 정의한다.
+    Type type;
+    Position created;            // MakeStruct 위치(또는 배열 생성 위치)이다.
+    std::vector<Value> children; // 선언 순서대로 나열한 구조체 필드 또는 배열 요소이다.
+    bool released = false;
+    std::unique_ptr<live_io::Resource> resource;
+};
+
+struct Frame {
+    const Module* image;
+    const Function* function;
+    unsigned revision;
+    std::shared_ptr<const CodeRevision> retained;
+    std::shared_ptr<int> async_lease;
+    std::vector<Value> slots;
+    Index pc = 0;
+    Index result_slot = none; // 반환값을 받는 호출자 슬롯이다.
+    std::uint64_t debug_id = 0; // 디버거 아래에서 호출마다 고유하다.
+    Index site = none;          // 이 프레임의 가장 최근 Site이다(디버그 lowering).
+    Index debug_pc = none;      // 중단된 호출이나 채널 연산을 포함한 활성 명령이다.
+};
+
+// 이미 되감기 중에 발생한 패닉은 이후의 모든 정리를 건너뛰고,
+// 공유 coop::Halt를 통해 모든 협조적 태스크를 즉시 정지시킨다.
+using Halt = coop::Halt;
+
+constexpr int destructor_call_limit = call_limit + cleanup_call_reserve;
+
+// 일반 출력을 먼저 flush해 히트 로그와 출력의 순서를 맞춘다. 로컬 모듈을 연결한 모듈(sources가 있음)은
+// 모든 적중을 파일 번호와 진단 경로가 있는 JSON 줄로 쓰고, 단일 파일 모듈은 이전 형식을 그대로 쓴다.
+void write_hit(const Module& module, std::ostream& out, std::ostream& hits, std::string_view point, Position pos) {
+    out.flush();
+    if (module.sources.empty()) {
+        hits << legacy_hit_line(point, pos.line, pos.column);
+    } else {
+        const std::uint32_t file = pos.file < module.sources.size() ? pos.file : 0;
+        hits << linked_hit_line(point, file, module.sources[file], pos.line, pos.column);
+    }
+    hits.flush();
+}
+
+class Machine {
+public:
+    Machine(const Module& module, std::ostream& out, std::ostream& audit, std::ostream* hits,
+            Debugger* debugger, const std::function<void()>* before_input = nullptr,
+            std::shared_ptr<const CodeRevision> job_image = {})
+        : module_(module), out_(out), audit_(audit), hits_(hits), debugger_(debugger),
+          before_input_(before_input), job_image_(std::move(job_image)) {}
+
+    // 주어진 인수로 `function_index`를 새 태스크 루트로 실행한다.
+    Value run_task(Index function_index, std::vector<Value> arguments);
+
+private:
+    const Module& module_;
+    std::ostream& out_;
+    std::ostream& audit_;
+    std::ostream* hits_;
+    Debugger* debugger_;       // 디버그 세션 밖에서는 null이다.
+    const std::function<void()>* before_input_;
+    std::shared_ptr<const CodeRevision> job_image_; // CPU 작업 제출 시 검사한 리비전이다.
+    std::uint64_t task_ = 0;   // 이 머신의 디버그 태스크 id이다.
+    std::deque<Frame> frames_; // push 이후에도 안정적인 참조이다.
+    Value final_result_;
+    int unwinding_ = 0;
+    int in_destructor_ = 0;
+
+    // 소멸 적중의 pos는 값을 만든 위치(Object::created)이므로 다른 파일에서 옮기거나 해제해도 생성 파일을 쓴다.
+    void hit(std::string_view event, Position pos) {
+        if (hits_ != nullptr) write_hit(module_, out_, *hits_, event, pos);
+    }
+
+    [[noreturn]] void fail(const char* kind, Position pos, std::string message) {
+        out_.flush();
+        panic(kind, pos);
+        throw Diagnostic{pos, "E_RUNTIME", std::move(message)};
+    }
+
+    [[noreturn]] void halt(const Diagnostic& secondary) {
+        out_.flush();
+        throw Halt{Diagnostic{secondary.pos, "E_RUNTIME",
+                              "double panic while unwinding: " + secondary.message}};
+    }
+
+    void push_frame(const Module& origin, Index index, Index result_slot) {
+        const Module* image = &origin;
+        unsigned revision = 1;
+        std::shared_ptr<int> lease;
+        auto retained = job_image_;
+        if (debugger_ && debugger_->live) {
+            auto& live = *debugger_->live;
+            const Function& declared = origin.functions.at(index);
+            if (!retained) {
+                retained = live.image();
+                lease = live.retain_async(declared.pos.file, declared.name);
+            }
+            image = &retained->code;
+            // 가져온 여러 모듈이 같은 이름의 함수를 정의하므로 정의한 파일까지 맞춰 찾는다.
+            index = retained->functions.at({declared.pos.file, declared.name});
+            revision = retained->id;
+        }
+        const Function& fn = image->functions.at(index);
+        frames_.push_back(Frame{image, &fn, revision, std::move(retained), std::move(lease), std::vector<Value>(fn.slots.size()),
+                                0, result_slot, debugger_ ? debugger_->frame_started() : 0, none});
+    }
+
+    // -- 디버깅 -------------------------------------------------------------
+
+    // 바인딩의 표시 텍스트이다. 모든 종류의 문자열은 어떤 세션이든 직렬화하기 전에
+    // 여기서 마스킹된다. 집합체와 태스크 핸들은 불투명하다.
+    std::string render(const Frame& frame, const Binding& binding) const {
+        if (binding.slot == none) return "()";
+        const Type type = frame.function->slots.at(binding.slot);
+        const Value& value = slot(frame, binding.slot);
+        if (std::holds_alternative<std::monostate>(value)) {
+            return frame.image->owns(type) ? "<moved>" : "<uninitialized>";
+        }
+        if (binding.type == "task::Priority")
+            return "task::Priority::" + std::string(job_priority_names.at(std::get<std::int32_t>(value)));
+        switch (type.kind) {
+        case Type::Text:
+        case Type::Phi:
+        case Type::PatientId: return "<masked>";
+        case Type::I32:
+        case Type::Range:
+        case Type::Bool:
+        case Type::F64:
+        case Type::PointLps:
+        case Type::PointRas:
+        case Type::AffineLpsRas:
+        case Type::AffineRasLps: {
+            std::string text;
+            display(text, type, binding.unit, value);
+            return text;
+        }
+        default: return "<opaque>";
+        }
+    }
+
+    // 이 태스크의 프레임을 가장 안쪽부터 나열한다. 호출자는 자신이 중단된
+    // site를 보고한다. 보이는 각 이름의 가장 안쪽 바인딩만
+    // 선언 순서대로 나열한다.
+    // 오류로 멈춘 경우 가장 위 프레임에 실제 실패 위치를 표시한다. 호출자의 다음 명령 위치와 혼동하지 않게 한다.
+    std::vector<DebugFrame> debug_stack(std::optional<Position> fault = std::nullopt) const {
+        std::vector<DebugFrame> stack;
+        for (auto frame = frames_.rbegin(); frame != frames_.rend(); ++frame) {
+            const Function& fn = *frame->function;
+            DebugFrame entry{frame->debug_id, fn.name, fn.pos, {}, frame->revision, fn.pos.file};
+            Index scope = fn.parameters > 0 && fn.bindings.size() >= fn.parameters ? fn.parameters - 1 : none;
+            if (fault && frame->debug_pc != none) {
+                entry.pos = frame == frames_.rbegin() ? *fault : fn.code.at(frame->debug_pc).pos;
+                scope = fn.debug_scopes.at(frame->debug_pc);
+            } else if (frame->site != none) {
+                entry.pos = fn.code.at(frame->site).pos;
+                scope = fn.code.at(frame->site).target;
+            }
+            std::vector<const Binding*> visible;
+            for (Index b = scope; b != none; b = fn.bindings.at(b).previous) {
+                const Binding& binding = fn.bindings.at(b);
+                bool shadowed = false;
+                for (const Binding* inner : visible) shadowed = shadowed || inner->name == binding.name;
+                if (!shadowed) visible.push_back(&binding);
+            }
+            for (auto it = visible.rbegin(); it != visible.rend(); ++it) {
+                const auto& binding = **it;
+                DebugLocal local{binding.name, binding.type, render(*frame, binding)};
+                if (binding.slot != none && fn.slots.at(binding.slot) == Type::Atomic) {
+                    if (auto cell = std::get_if<std::int32_t>(&slot(*frame, binding.slot))) local.atomic = *cell;
+                }
+                entry.locals.push_back(std::move(local));
+            }
+            stack.push_back(std::move(entry));
+        }
+        return stack;
+    }
+
+    void panic(const char* kind, Position pos) {
+        if (!debugger_) return;
+        out_.flush();
+        const DebugSite at{task_, frames_.back().debug_id, frames_.size(), pos, false, nullptr, frames_.back().revision,
+                           debugger_->stop_started()};
+        debugger_->panic(at, kind, unwinding_ > 0, [this, pos] { return debug_stack(pos); });
+    }
+
+    bool test_condition(const Frame& frame, const DebugPredicate& predicate) const {
+        std::vector<Value> arguments;
+        for (Index index : predicate.inputs) {
+            const Value& value = slot(frame, index);
+            if (!std::holds_alternative<std::int32_t>(value) && !std::holds_alternative<double>(value) &&
+                !std::holds_alternative<bool>(value)) throw Diagnostic{{}, "E_DEBUG", "scalar unavailable"};
+            arguments.push_back(value);
+        }
+        std::ostringstream sink;
+        Machine isolated(predicate.code, sink, sink, nullptr, nullptr);
+        return std::get<bool>(isolated.run_task(predicate.code.entry, std::move(arguments)));
+    }
+
+    void site(Frame& frame, const Instruction& inst) {
+        const Position previous = frame.site == none ? Position{0, 0} : frame.function->code.at(frame.site).pos;
+        frame.site = frame.pc;
+        if (!debugger_) return;
+        out_.flush(); // 지금까지의 프로그램 출력이 정지보다 앞선다.
+        const bool entry = previous.file != inst.pos.file || previous.line != inst.pos.line ||
+                           inst.pos.column <= previous.column;
+        debugger_->site({task_, frame.debug_id, frames_.size(), inst.pos, entry, &inst, frame.revision,
+                         debugger_->stop_started()},
+                        [this] { return debug_stack(); },
+                        [&](const DebugPredicate& predicate) { return test_condition(frame, predicate); });
+    }
+
+    static const Value& slot(const Frame& frame, Index index) {
+        if (index >= frame.slots.size()) {
+            throw std::logic_error("mir::run: slot index out of range");
+        }
+        return frame.slots[index];
+    }
+
+    static const Value& arg(const Frame& frame, const Instruction& inst, std::size_t i) {
+        if (i >= inst.args.size()) {
+            throw std::logic_error("mir::run: missing instruction operand");
+        }
+        return slot(frame, inst.args[i]);
+    }
+
+    static void store(Frame& frame, Index dst, Value value) {
+        if (dst == none) {
+            return;
+        }
+        if (dst >= frame.slots.size()) {
+            throw std::logic_error("mir::run: destination slot out of range");
+        }
+        frame.slots[dst] = std::move(value);
+    }
+
+    template <typename T>
+    static const T& as(const Value& value) {
+        if (const T* p = std::get_if<T>(&value)) {
+            return *p;
+        }
+        throw std::logic_error("mir::run: operand has unexpected type");
+    }
+
+    // -- 소유권: 이동과 비우기 -------------------------------------
+
+    bool move_only(const Frame& frame, Index index) const {
+        return frame.image->owns(frame.function->slots.at(index));
+    }
+
+    // 슬롯에서 값을 이동하고 슬롯을 비워 둔다.
+    static Value take(Frame& frame, Index index) {
+        if (index >= frame.slots.size()) {
+            throw std::logic_error("mir::run: slot index out of range");
+        }
+        return std::exchange(frame.slots[index], Value{});
+    }
+
+    // 이동 전용 값은 이동하고, 그 밖의 값은 복사한다.
+    Value transfer(Frame& frame, Index index) {
+        if (move_only(frame, index)) {
+            return take(frame, index);
+        }
+        return slot(frame, index);
+    }
+
+    // 각 정리 단계를 순서대로 한 번씩 실행한다. 기존 되감기 밖에서 처음 발생한
+    // 패닉이 주 패닉이 된다. 이후 나머지 단계는 되감기 상태에서 실행되고
+    // 주 패닉이 전파된다. 되감기 중 패닉이 발생하면 정지한다.
+    template <class StepFn>
+    // 정리 단계에서 예외가 발생해도 남은 정리 항목을 처리한다. 최초 실패를 보존해 정리가 끝난 뒤 호출자에게 전달한다.
+    void cleanup(std::size_t count, StepFn&& fn) {
+        std::optional<Diagnostic> primary;
+        for (std::size_t i = 0; i < count; ++i) {
+            try {
+                fn(i);
+            } catch (const Diagnostic& d) {
+                if (unwinding_ > 0) {
+                    halt(d);
+                }
+                primary = d;
+                ++unwinding_;
+            }
+        }
+        if (primary) {
+            --unwinding_;
+            throw *primary;
+        }
+    }
+
+    void drop_value(Value value) {
+        if (auto* object = std::get_if<ObjectHandle>(&value)) {
+            release(*object);
+        }
+        // null, 스칼라, 불변 복사 배열은 소멸이 필요 없다.
+    }
+
+    // 구조체는 빌린 self로 소멸자를 실행한 뒤 자식을 선언의 역순으로
+    // 해제한다. 배열은 인덱스의 역순으로 해제한다.
+    void release(const ObjectHandle& object) {
+        if (!object || object->released) {
+            return;
+        }
+        object->released = true;
+        object->resource.reset();
+        Index destructor = none;
+        if (object->type.kind == Type::Struct) {
+            destructor = object->origin->structures.at(object->type.shape).destructor;
+        }
+        const std::size_t n = object->children.size();
+        cleanup(n + 1, [&](std::size_t i) {
+            if (i == 0) {
+                if (destructor != none) {
+                    invoke_destructor(destructor, object);
+                }
+                return;
+            }
+            Value child = std::exchange(object->children[n - i], Value{});
+            drop_value(std::move(child));
+        });
+    }
+
+    struct Counter {
+        int& count;
+        explicit Counter(int& c) : count(c) { ++count; }
+        ~Counter() { --count; }
+        Counter(const Counter&) = delete;
+        Counter& operator=(const Counter&) = delete;
+    };
+
+    // lowering된 소멸자 프레임을 빌린 self에 대해 동기적으로 실행한다.
+    void invoke_destructor(Index function_index, const ObjectHandle& self) {
+        const Function& fn = self->origin->functions.at(function_index);
+        hit(unwinding_ > 0 ? "mir.drop.unwind" : "mir.drop.normal", self->created);
+        if (frames_.size() >= static_cast<std::size_t>(destructor_call_limit)) {
+            fail("recursion", fn.pos, "recursion limit of " + std::to_string(destructor_call_limit) +
+                             " nested calls exceeded in `" + fn.name + "`");
+        }
+        if (fn.parameters < 1 || fn.slots.empty()) {
+            throw std::logic_error("mir::run: destructor `" + fn.name + "` lacks a self parameter");
+        }
+        const std::size_t base = frames_.size();
+        const Counter active(in_destructor_);
+        coop::detail::SyncRegion synchronous;
+        push_frame(*self->origin, function_index, none);
+        frames_.back().slots[0] = ObjectHandle(self); // 빌린 것이므로 owners에 절대 들어가지 않는다.
+        run_frames(base);
+    }
+
+    // `base` 위의 프레임에서 살아 있는 모든 소유 슬롯을 가장 새 프레임부터 해제하며,
+    // 각 프레임에서는 할당의 역순으로 해제하고 보호된 결과는 마지막에 해제한다.
+    void unwind_frames(std::size_t base) {
+        const Counter unwinding(unwinding_);
+        while (frames_.size() > base) {
+            Frame& frame = frames_.back();
+            const Function& fn = *frame.function;
+            try {
+                for (auto it = fn.owners.rbegin(); it != fn.owners.rend(); ++it) {
+                    if (*it != fn.protected_result) drop_value(take(frame, *it));
+                }
+                if (fn.protected_result != none) drop_value(take(frame, fn.protected_result));
+            } catch (const Diagnostic& secondary) {
+                halt(secondary);
+            }
+            frames_.pop_back();
+        }
+    }
+
+    // 이 호출이 추가한 프레임 범위만 되감는다. 언와인드 중 또 실패하면 이중 패닉 경로로 처리한다.
+    void run_frames(std::size_t base) {
+        while (frames_.size() > base) {
+            try {
+                step();
+            } catch (const Diagnostic& d) {
+                if (unwinding_ > 0) {
+                    halt(d);
+                }
+                unwind_frames(base);
+                throw;
+            }
+        }
+    }
+
+    // -- 스칼라 -------------------------------------------------------------
+
+    std::int32_t checked_i32(char op, std::int32_t left, std::int32_t right, Position pos) {
+        try {
+            return salus::eval_i32(op, left, right, pos);
+        } catch (const Diagnostic&) {
+            const bool zero = op == '/' && right == 0;
+            hit(zero ? "panic.integer-div-zero" : "panic.integer-overflow", pos);
+            out_.flush();
+            panic(zero ? "division" : "overflow", pos);
+            throw;
+        }
+    }
+
+    Value unary(const Instruction& inst, const Value& operand) {
+        if (inst.text == "!") {
+            return !as<bool>(operand);
+        }
+        if (inst.text == "+") {
+            if (std::holds_alternative<std::int32_t>(operand) || std::holds_alternative<double>(operand)) {
+                return operand;
+            }
+            throw std::logic_error("mir::run: unary + on non-numeric operand");
+        }
+        if (inst.text == "-") {
+            if (const auto* i = std::get_if<std::int32_t>(&operand)) {
+                return checked_i32('-', 0, *i, inst.pos);
+            }
+            return -as<double>(operand);
+        }
+        throw std::logic_error("mir::run: unsupported unary operator " + inst.text);
+    }
+
+    template <typename T>
+    static Value compare(std::string_view op, const T& a, const T& b) {
+        if (op == "==") return a == b;
+        if (op == "!=") return a != b;
+        if constexpr (std::is_same_v<T, std::int32_t> || std::is_same_v<T, double>) {
+            if (op == "<") return a < b;
+            if (op == "<=") return a <= b;
+            if (op == ">") return a > b;
+            if (op == ">=") return a >= b;
+        }
+        throw std::logic_error("mir::run: unsupported comparison " + std::string(op));
+    }
+
+    static bool is_arithmetic(std::string_view op) {
+        return op == "+" || op == "-" || op == "*" || op == "/";
+    }
+
+    Value binary(const Instruction& inst, const Value& left, const Value& right) {
+        const std::string& op = inst.text;
+        if (is_arithmetic(op)) {
+            hit("mir.arithmetic", inst.pos);
+            const char c = op.front();
+            if (const auto* a = std::get_if<std::int32_t>(&left)) {
+                return checked_i32(c, *a, as<std::int32_t>(right), inst.pos);
+            }
+            const double a = as<double>(left);
+            const double b = as<double>(right);
+            double r = 0;
+            switch (c) {
+            case '+': r = a + b; break;
+            case '-': r = a - b; break;
+            case '*': r = a * b; break;
+            default:
+                if (b == 0) {
+                    fail("division", inst.pos, "division by zero");
+                }
+                r = a / b;
+                break;
+            }
+            if (!std::isfinite(r)) {
+                fail("overflow", inst.pos, "numeric overflow: the result of `" + op + "` is not a finite f64");
+            }
+            return r;
+        }
+        if (!salus::is_comparison(op)) {
+            throw std::logic_error("mir::run: unsupported binary operator " + op);
+        }
+        return std::visit(
+            [&](const auto& a) -> Value {
+                using T = std::decay_t<decltype(a)>;
+                if constexpr (std::is_same_v<T, std::int32_t> || std::is_same_v<T, double> ||
+                              std::is_same_v<T, bool> || std::is_same_v<T, std::string>) {
+                    return compare<T>(op, a, as<T>(right));
+                } else {
+                    throw std::logic_error("mir::run: operands cannot be compared");
+                }
+            },
+            left);
+    }
+
+    // Print와 Format이 사용하는 단일 스칼라 표시이다. 검사된 슬롯
+    // 타입이 렌더링 방식을 고른다. 보호 바이트, 집합체, 핸들,
+    // unit 값은 절대 렌더링하지 않는다. 텍스트 바이트는 그대로 덧붙인다.
+    static void display(std::string& text, Type type, std::string_view unit, const Value& value) {
+        if (!unit.empty() && type != Type::F64) throw std::logic_error("mir::run: unit suffix on non-f64 display");
+        switch (type.kind) {
+        case Type::I32: text += std::to_string(as<std::int32_t>(value)); return;
+        case Type::Range: text += as<I32Range>(value).text(); return;
+        case Type::Bool: text += as<bool>(value) ? "true" : "false"; return;
+        case Type::Text: text += as<std::string>(value); return;
+        case Type::F64:
+            text += salus::format_number(as<double>(value));
+            if (!unit.empty()) {
+                text += ' ';
+                text += unit;
+            }
+            return;
+        case Type::PointRas:
+        case Type::PointLps:
+            text += salus::format_point(spatial_label(type), as<Point>(value));
+            return;
+        case Type::AffineRasLps:
+        case Type::AffineLpsRas:
+            (void)as<Affine>(value);
+            text += spatial_label(type);
+            return;
+        default: throw std::logic_error("mir::run: value cannot be displayed");
+        }
+    }
+
+    void print(const Frame& frame, const Instruction& inst, const Value& value) {
+        std::string line;
+        display(line, frame.function->slots.at(inst.args.at(0)), inst.text, value);
+        out_ << line << '\n';
+    }
+
+    void format(Frame& frame, const Instruction& inst) {
+        if (inst.format_units.size() != inst.args.size()) {
+            throw std::logic_error("mir::run: format units do not match its operands");
+        }
+        std::string text;
+        for (std::size_t i = 0; i < inst.args.size(); ++i) {
+            display(text, frame.function->slots.at(inst.args[i]), inst.format_units[i], arg(frame, inst, i));
+        }
+        store(frame, inst.dst, std::move(text));
+    }
+
+    // -- 집합체 ------------------------------------------------------------
+
+    const ArrayShape& array_shape(const Frame& frame, Index slot) const {
+        const Type type = frame.function->slots.at(slot);
+        if (type.kind != Type::Array) {
+            throw std::logic_error("mir::run: expected an array slot");
+        }
+        return frame.image->arrays.at(type.shape);
+    }
+
+    void make_object(Frame& frame, const Instruction& inst, std::size_t count) {
+        auto object = std::make_shared<Object>();
+        object->origin = frame.image;
+        object->retained = frame.retained;
+        object->type = frame.function->slots.at(inst.dst);
+        object->created = inst.pos;
+        object->children.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            object->children.push_back(transfer(frame, inst.args[i]));
+        }
+        store(frame, inst.dst, std::move(object));
+    }
+
+    void make_array(Frame& frame, const Instruction& inst) {
+        const ArrayShape& shape = array_shape(frame, inst.dst);
+        const bool repeat = inst.op == Op::RepeatArray;
+        const auto operands = repeat ? std::size_t{1} : static_cast<std::size_t>(shape.length);
+        if (inst.args.size() != operands) {
+            throw std::logic_error("mir::run: array initializer count does not match its shape");
+        }
+        const Type type = frame.function->slots.at(inst.dst);
+        if (frame.image->owns(type)) {
+            if (repeat && shape.length > 1) {
+                throw std::logic_error("mir::run: repeat of a move-only value");
+            }
+            // 길이가 0인 반복은 초기화 값을 문장 정리에 맡긴다.
+            make_object(frame, inst, shape.length == 0 ? 0 : operands);
+            return;
+        }
+        auto array = std::make_shared<ArrayValue>();
+        if (shape.length > 0) {
+            array->elements.reserve(operands);
+            for (Index src : inst.args) {
+                array->elements.push_back(slot(frame, src));
+            }
+        }
+        store(frame, inst.dst, ArrayHandle(std::move(array)));
+    }
+
+    void index_array(Frame& frame, const Instruction& inst) {
+        const Value& receiver = arg(frame, inst, 0);
+        const std::int32_t index = as<std::int32_t>(arg(frame, inst, 1));
+        const auto& shape = array_shape(frame, inst.args[0]);
+        if (index < 0 || index >= shape.length) {
+            hit("panic.index", inst.pos);
+            fail("bounds", inst.pos, "array index out of bounds");
+        }
+        if (const auto* object = std::get_if<ObjectHandle>(&receiver)) {
+            auto& cell = (*object)->children.at(static_cast<std::size_t>(index));
+            Value element = inst.op == Op::TakeElement ? std::exchange(cell, Value{}) : cell;
+            store(frame, inst.dst, std::move(element));
+            return;
+        }
+        if (inst.op == Op::TakeElement) throw std::logic_error("mir::run: taking a Copy array element");
+        const auto& array = as<ArrayHandle>(receiver);
+        const auto physical = array->elements.size() == 1 ? 0 : static_cast<std::size_t>(index);
+        Value element = array->elements.at(physical);
+        store(frame, inst.dst, std::move(element));
+    }
+
+    void make_struct(Frame& frame, const Instruction& inst) {
+        const Type type = frame.function->slots.at(inst.dst);
+        if (type.kind != Type::Struct) {
+            throw std::logic_error("mir::run: expected a struct slot");
+        }
+        const StructShape& shape = frame.image->structures.at(type.shape);
+        const auto& fields = shape.layout(inst.integer);
+        if (inst.args.size() != fields.size()) {
+            throw std::logic_error("mir::run: struct initializer count does not match its shape");
+        }
+        make_object(frame, inst, fields.size());
+    }
+
+    Object& struct_operand(const Frame& frame, const Instruction& inst) {
+        const auto& object = as<ObjectHandle>(arg(frame, inst, 0));
+        if (!object || object->type.kind != Type::Struct) {
+            throw std::logic_error("mir::run: field access on a non-struct value");
+        }
+        if (inst.target >= object->children.size()) {
+            throw std::logic_error("mir::run: field index out of range");
+        }
+        return *object;
+    }
+
+    void field(Frame& frame, const Instruction& inst) {
+        Object& object = struct_operand(frame, inst);
+        // 이동 전용 필드는 빌리고(공유 핸들), 복사 필드는 복사한다.
+        Value value = object.children[inst.target];
+        store(frame, inst.dst, std::move(value));
+    }
+
+    // 소유 필드를 꺼낸 뒤 원래 슬롯을 빈 값으로 만든다. 이후 구조체가 해제될 때 꺼내 간 필드까지 다시 정리하지 않게 한다.
+    void take_field(Frame& frame, const Instruction& inst) {
+        Object& object = struct_operand(frame, inst);
+        Value value = std::exchange(object.children[inst.target], Value{});
+        store(frame, inst.dst, std::move(value));
+    }
+
+    void guard(const Instruction& inst, const Frame& frame) {
+        if (as<bool>(arg(frame, inst, 0))) {
+            return;
+        }
+        const std::string& name = frame.function->name;
+        if (inst.text == "pre") {
+            hit("panic.pre", inst.pos);
+            fail("pre", inst.pos, "precondition failed in `" + name + "`");
+        }
+        if (inst.text == "post") {
+            hit("panic.post", inst.pos);
+            fail("post", inst.pos, "postcondition failed in `" + name + "`");
+        }
+        if (inst.text == "assert") {
+            hit("panic.assert", inst.pos);
+            fail("assert", inst.pos, "assertion failed");
+        }
+        throw std::logic_error("mir::run: unknown guard kind " + inst.text);
+    }
+
+    // -- 태스크 ---------------------------------------------------------------
+
+    // 자식의 인수를 왼쪽에서 오른쪽으로 즉시 캡처한 뒤 새 태스크
+    // Machine을 스케줄러에 넘긴다. 자식 본문은 실행 전체에 걸친
+    // 객체(모듈과 스트림)만 참조하며, 이 Machine이나 프레임은 절대 참조하지 않는다.
+    void spawn(Frame& frame, const Instruction& inst) {
+        if (inst.args.empty()) {
+            throw std::logic_error("mir::run: spawn lacks a scope operand");
+        }
+        if (inst.target >= frame.image->functions.size()) {
+            throw std::logic_error("mir::run: spawn target out of range");
+        }
+        const Function& callee = frame.image->functions[inst.target];
+        const bool job = inst.op == Op::SpawnJob;
+        if (inst.args.size() != 1 + callee.parameters + job || callee.parameters > callee.slots.size()) {
+            throw std::logic_error("mir::run: spawn arity mismatch for `" + callee.name + "`");
+        }
+        const std::int32_t scope = as<std::int32_t>(arg(frame, inst, 0));
+        std::vector<Value> captured;
+        captured.reserve(callee.parameters);
+        for (std::size_t i = 1; i <= callee.parameters; ++i) {
+            captured.push_back(transfer(frame, inst.args[i]));
+        }
+        const Module& module = *frame.image;
+        auto lease = debugger_ && debugger_->live ? debugger_->live->retain_async(callee.pos.file, callee.name) : nullptr;
+        std::ostream& out = out_;
+        std::ostream& audit = audit_;
+        std::ostream* hits = hits_;
+        Debugger* debugger = debugger_;
+        const Index target = inst.target;
+        auto body = [&module, &out, &audit, before_input = before_input_, hits, debugger, target, job,
+                     retained = frame.retained,
+                     lease = std::move(lease), arguments = std::move(captured)]() mutable {
+            (void)lease; // 제출된 future는 완료되거나 취소될 때까지 살아 있다.
+            Machine child(module, out, audit, hits, debugger, before_input, job ? retained : nullptr);
+            Value result = child.run_task(target, std::move(arguments));
+            return job ? std::get<std::int32_t>(result) : 0;
+        };
+        if (job) {
+            const auto priority = as<std::int32_t>(arg(frame, inst, inst.args.size() - 1));
+            coop::StackTasks::spawn_job(scope, std::move(body), inst.pos, static_cast<JobPriority>(priority));
+        } else coop::StackTasks::spawn(scope, std::move(body), inst.pos);
+    }
+
+    void step();
+};
+
+void Machine::step() {
+    Frame& frame = frames_.back();
+    const auto& code = frame.function->code;
+    if (frame.pc >= code.size()) {
+        throw std::logic_error("mir::run: control fell off the end of `" + frame.function->name + "`");
+    }
+    const Instruction& inst = code[frame.pc];
+    if (debugger_) frame.debug_pc = frame.pc;
+    Index next = frame.pc + 1;
+
+    switch (inst.op) {
+    case Op::Integer:
+        store(frame, inst.dst, inst.integer);
+        break;
+    case Op::Float:
+        if (!std::isfinite(inst.number)) {
+            fail("overflow", inst.pos, "numeric overflow: the numeric literal is not a finite f64");
+        }
+        store(frame, inst.dst, inst.number);
+        break;
+    case Op::Boolean:
+        store(frame, inst.dst, inst.integer != 0);
+        break;
+    case Op::String:
+        store(frame, inst.dst, inst.text);
+        break;
+    case Op::Copy:
+    case Op::Bind:
+        if (inst.op == Op::Bind) hit("mir.bind", inst.pos);
+        store(frame, inst.dst, transfer(frame, inst.args.at(0)));
+        break;
+    case Op::Unary:
+        store(frame, inst.dst, unary(inst, arg(frame, inst, 0)));
+        break;
+    case Op::Binary:
+        store(frame, inst.dst, binary(inst, arg(frame, inst, 0), arg(frame, inst, 1)));
+        break;
+    case Op::ToFloat:
+        store(frame, inst.dst, static_cast<double>(as<std::int32_t>(arg(frame, inst, 0))));
+        break;
+    case Op::Scale: {
+        // AST 인터프리터와 같이 각각 반올림되는 곱셈 후 덧셈이다.
+        const double r = convert_unit_value(as<double>(arg(frame, inst, 0)), inst.number, inst.offset);
+        if (!std::isfinite(r)) {
+            fail("overflow", inst.pos, "numeric overflow: the unit conversion result is not a finite f64");
+        }
+        store(frame, inst.dst, r);
+        break;
+    }
+    case Op::Protect:
+        store(frame, inst.dst, Protected{as<std::string>(arg(frame, inst, 0))});
+        break;
+    case Op::MakeRange:
+        store(frame, inst.dst, I32Range::bounded(as<std::int32_t>(arg(frame, inst, 0)),
+                                                 as<std::int32_t>(arg(frame, inst, 1)), inst.integer != 0));
+        break;
+    case Op::RangeHasNext: {
+        const auto& range = as<I32Range>(arg(frame, inst, 0));
+        store(frame, inst.dst, range.first < range.past);
+        break;
+    }
+    case Op::RangeTake: {
+        auto& cursor = std::get<I32Range>(frame.slots.at(inst.args.at(0)));
+        store(frame, inst.dst, static_cast<std::int32_t>(cursor.first++));
+        break;
+    }
+    case Op::MakeArray:
+    case Op::RepeatArray:
+        make_array(frame, inst);
+        break;
+    case Op::IndexArray: case Op::TakeElement:
+        index_array(frame, inst);
+        break;
+    case Op::MakeStruct:
+        make_struct(frame, inst);
+        break;
+    case Op::Field:
+        field(frame, inst);
+        break;
+    case Op::TakeField:
+        take_field(frame, inst);
+        break;
+    case Op::Drop:
+        // 각 슬롯의 값을 해제하기 직전에 그 슬롯을 비운다.
+        cleanup(inst.args.size(), [&](std::size_t i) { drop_value(take(frame, inst.args[i])); });
+        break;
+    case Op::ChannelNew: {
+        const std::int32_t capacity = as<std::int32_t>(arg(frame, inst, 0));
+        store(frame, inst.dst, coop::StackTasks::channel(capacity, inst.pos));
+        break;
+    }
+    case Op::Send: {
+        const std::int32_t channel = as<std::int32_t>(arg(frame, inst, 0));
+        const std::int32_t value = as<std::int32_t>(arg(frame, inst, 1));
+        coop::StackTasks::send(channel, value, inst.pos);
+        break;
+    }
+    case Op::Receive: {
+        const std::int32_t channel = as<std::int32_t>(arg(frame, inst, 0));
+        const std::int32_t value = coop::StackTasks::receive(channel, inst.pos);
+        store(frame, inst.dst, value);
+        break;
+    }
+    case Op::ScopeOpen:
+        store(frame, inst.dst, coop::StackTasks::open(inst.pos));
+        break;
+    case Op::TimedOpen: {
+        const std::int32_t deadline = as<std::int32_t>(arg(frame, inst, 0));
+        store(frame, inst.dst, coop::StackTasks::timed_open(deadline, inst.pos));
+        break;
+    }
+    case Op::ScopeJoin:
+        coop::StackTasks::join(as<std::int32_t>(arg(frame, inst, 0)), inst.pos);
+        break;
+    case Op::NextJob:
+        store(frame, inst.dst, coop::StackTasks::next_job(as<std::int32_t>(arg(frame, inst, 0)), inst.pos));
+        break;
+    case Op::ScopeClose: {
+        const bool completed = coop::StackTasks::close(as<std::int32_t>(arg(frame, inst, 0)), inst.pos);
+        store(frame, inst.dst, completed);
+        break;
+    }
+    case Op::ClockNow:
+        store(frame, inst.dst, coop::StackTasks::now());
+        break;
+    case Op::SleepUntil:
+        coop::StackTasks::sleep_until(as<std::int32_t>(arg(frame, inst, 0)), inst.pos);
+        break;
+    case Op::AtomicNew: {
+        const std::int32_t initial = as<std::int32_t>(arg(frame, inst, 0));
+        store(frame, inst.dst, coop::StackTasks::atomic(initial, inst.pos));
+        break;
+    }
+    case Op::AtomicLoad: {
+        const std::int32_t cell = as<std::int32_t>(arg(frame, inst, 0));
+        store(frame, inst.dst, coop::StackTasks::load(cell, inst.pos));
+        break;
+    }
+    case Op::AtomicStore: {
+        const std::int32_t cell = as<std::int32_t>(arg(frame, inst, 0));
+        const std::int32_t value = as<std::int32_t>(arg(frame, inst, 1));
+        std::optional<std::int32_t> previous;
+        coop::StackTasks::store(cell, value, inst.pos, debugger_ ? &previous : nullptr);
+        if (previous && *previous != value) {
+            const DebugSite at{task_, frame.debug_id, frames_.size(), inst.pos, false, &inst, frame.revision,
+                               debugger_->stop_started()};
+            debugger_->data_change(at, cell, *previous, value, [this, &inst] { return debug_stack(inst.pos); });
+        }
+        break;
+    }
+    case Op::JumpExpired:
+        if (coop::StackTasks::expired(as<std::int32_t>(arg(frame, inst, 0)))) {
+            next = inst.target;
+        }
+        break;
+    case Op::JumpCancelled:
+        if (coop::StackTasks::cancelled()) {
+            next = inst.target;
+        }
+        break;
+    case Op::Spawn: case Op::SpawnJob:
+        spawn(frame, inst);
+        break;
+    case Op::Call: {
+        hit("mir.call", inst.pos);
+        if (inst.target >= frame.image->functions.size()) {
+            throw std::logic_error("mir::run: call target out of range");
+        }
+        const Function& callee = frame.image->functions[inst.target];
+        const int limit = in_destructor_ > 0 ? destructor_call_limit : call_limit;
+        if (frames_.size() >= static_cast<std::size_t>(limit)) {
+            fail("recursion", inst.pos, "recursion limit of " + std::to_string(limit) +
+                               " nested calls exceeded in `" + callee.name + "`");
+        }
+        if (inst.args.size() != callee.parameters || callee.parameters > callee.slots.size()) {
+            throw std::logic_error("mir::run: call arity mismatch for `" + callee.name + "`");
+        }
+        std::vector<Value> arguments;
+        arguments.reserve(inst.args.size());
+        for (std::size_t i = 0; i < inst.args.size(); ++i) {
+            const bool transfer_owner = std::find(callee.owners.begin(), callee.owners.end(), i) != callee.owners.end();
+            arguments.push_back(transfer_owner ? transfer(frame, inst.args[i]) : slot(frame, inst.args[i]));
+        }
+        frame.pc = next;
+        push_frame(*frame.image, inst.target, inst.dst);
+        Frame& callee_frame = frames_.back();
+        for (std::size_t i = 0; i < arguments.size(); ++i) {
+            callee_frame.slots[i] = std::move(arguments[i]);
+        }
+        return;
+    }
+    case Op::Print:
+        print(frame, inst, arg(frame, inst, 0));
+        break;
+    case Op::Format:
+        format(frame, inst);
+        break;
+    case Op::MakePoint: {
+        if (inst.args.size() != 3) {
+            throw std::logic_error("mir::run: make_point expects three operands");
+        }
+        Point p{as<double>(arg(frame, inst, 0)), as<double>(arg(frame, inst, 1)),
+                as<double>(arg(frame, inst, 2))};
+        store(frame, inst.dst, p);
+        break;
+    }
+    case Op::AffineFlip:
+        store(frame, inst.dst, Affine{});
+        break;
+    case Op::ApplyAffine: {
+        hit("mir.arithmetic", inst.pos);
+        (void)as<Affine>(arg(frame, inst, 0));
+        const Point& p = as<Point>(arg(frame, inst, 1));
+        Point r{-p[0], -p[1], p[2]};
+        store(frame, inst.dst, r);
+        break;
+    }
+    case Op::Distance: {
+        hit("mir.arithmetic", inst.pos);
+        const Point& a = as<Point>(arg(frame, inst, 0));
+        const Point& b = as<Point>(arg(frame, inst, 1));
+        const double d = salus_hypot3(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+        if (!std::isfinite(d)) {
+            fail("overflow", inst.pos, "numeric overflow: the distance is not a finite f64");
+        }
+        store(frame, inst.dst, d);
+        break;
+    }
+    case Op::Audit:
+        out_.flush();
+        audit_ << salus::audit_line(as<std::string>(arg(frame, inst, 0)));
+        audit_.flush();
+        break;
+    case Op::LiveIo: {
+        live_io::Scalars scalars{};
+        live_io::Resources resources{};
+        std::string_view text;
+        for (std::size_t i = 0; i < inst.args.size(); ++i) {
+            const Value& value = arg(frame, inst, i);
+            if (const auto* scalar = std::get_if<std::int32_t>(&value)) scalars[i] = *scalar;
+            else if (const auto* object = std::get_if<ObjectHandle>(&value)) resources[i] = (*object)->resource.get();
+            else text = as<std::string>(value);
+        }
+        const auto op = static_cast<live_io::Op>(inst.integer);
+        if (live_io::may_block(op)) out_.flush();
+        try {
+            auto result = live_io::call(op, scalars, resources, text);
+            if (result.resource) {
+                auto object = std::make_shared<Object>();
+                object->origin = frame.image;
+                object->type = frame.function->slots.at(inst.dst);
+                object->created = inst.pos;
+                object->resource = std::move(result.resource);
+                store(frame, inst.dst, std::move(object));
+            } else if (result.text) {
+                store(frame, inst.dst, std::move(*result.text));
+            } else if (inst.dst != none) {
+                store(frame, inst.dst, result.integer);
+            }
+        } catch (const live_io::Error& error) {
+            fail("binary_io", inst.pos, error.what());
+        } catch (const std::bad_alloc&) {
+            fail("binary_io", inst.pos, "binary I/O allocation failed");
+        }
+        break;
+    }
+    case Op::ReadLine: {
+        out_.flush(); // 블로킹하기 전에 프롬프트가 보이게 한다.
+        if (before_input_) (*before_input_)();
+        std::string line;
+        bool read = false;
+        if (debugger_ && debugger_->watches_reading()) {
+            // 읽는 동안의 위치와 스택을 디버거에 알린다(정지가 아니므로 순번을 세지 않는다). 입력을 기다리던 자리에서 끝난
+            // 세션을 기록하거나 그 자리까지 재생한다(mir.hpp의 Debugger::reading).
+            const DebugSite at{task_, frame.debug_id, frames_.size(), inst.pos, false, &inst, frame.revision,
+                               debugger_->stops()};
+            const DebugStack stack = [this, pos = inst.pos] { return debug_stack(pos); };
+            struct Reading {
+                Debugger& debugger;
+                ~Reading() { debugger.reading(nullptr, nullptr); }
+            };
+            debugger_->reading(&at, &stack);
+            const Reading scope{*debugger_};
+            read = salus::read_text_line(coop::StackTasks::input(), line);
+        } else read = salus::read_text_line(coop::StackTasks::input(), line);
+        if (!read) {
+            fail("input", inst.pos, "cannot read a UTF-8 input line");
+        }
+        store(frame, inst.dst, std::move(line));
+        break;
+    }
+    case Op::TextField: {
+        // 어떤 슬롯에든 덮어써 저장하기 전에 뷰를 소유 문자열로 복사한다.
+        std::string field(salus::text_field(as<std::string>(arg(frame, inst, 0)),
+                                            as<std::string>(arg(frame, inst, 1)),
+                                            as<std::int32_t>(arg(frame, inst, 2))));
+        store(frame, inst.dst, std::move(field));
+        break;
+    }
+    case Op::TextFieldCount: {
+        const std::int32_t count = salus::text_field_count(as<std::string>(arg(frame, inst, 0)),
+                                                           as<std::string>(arg(frame, inst, 1)));
+        store(frame, inst.dst, count);
+        break;
+    }
+    case Op::TextByteLen: {
+        const std::int32_t length = salus::text_byte_len(as<std::string>(arg(frame, inst, 0)));
+        store(frame, inst.dst, length);
+        break;
+    }
+    case Op::TextContainsOnly: {
+        const bool only = salus::text_contains_only(as<std::string>(arg(frame, inst, 0)),
+                                                    as<std::string>(arg(frame, inst, 1)));
+        store(frame, inst.dst, only);
+        break;
+    }
+    case Op::Guard:
+        guard(inst, frame);
+        break;
+    case Op::Site:
+        site(frame, inst);
+        break;
+    case Op::Branch:
+        if (as<bool>(arg(frame, inst, 0))) {
+            hit("mir.branch.true", inst.pos);
+            next = inst.target;
+        } else {
+            hit("mir.branch.false", inst.pos);
+            next = inst.otherwise;
+        }
+        break;
+    case Op::Jump:
+        next = inst.target;
+        break;
+    case Op::Unreachable:
+        throw std::logic_error("entered an unreachable MIR instruction");
+    case Op::CancelReturn:
+    case Op::Return: {
+        // 취소된 호출은 빈 결과를 담는다. 호출자는 그 슬롯을 읽기 전에 토큰을
+        // 검사한다. 정상적인 소유 결과는 호출자에게 이전된다.
+        if (inst.op == Op::Return) hit("mir.return", inst.pos);
+        Value value = inst.args.empty() ? Value{} : transfer(frame, inst.args[0]);
+        const Index result_slot = frame.result_slot;
+        frames_.pop_back(); // `frame`을 무효화한다.
+        if (frames_.empty()) {
+            final_result_ = std::move(value);
+            return;
+        }
+        store(frames_.back(), result_slot, std::move(value));
+        return;
+    }
+    }
+    frame.pc = next;
+}
+
+Value Machine::run_task(Index function_index, std::vector<Value> arguments) {
+    // 디버그 중인 태스크는 반환, 패닉, 취소 중 어떤 방식으로 끝나든 종료를 보고한다.
+    struct Finish {
+        Debugger* debugger;
+        std::uint64_t task;
+        ~Finish() {
+            if (debugger) debugger->task_finished(task);
+        }
+    };
+    if (debugger_) {
+        task_ = debugger_->task_started();
+        if (module_.tasks || debugger_->live) coop::StackTasks::observe_panics([this](const char* kind, Position pos) {
+            panic(kind, pos); // 조정자가 프레임을 검사하는 동안 이 워커는 대기한다.
+        });
+    }
+    const Finish finish{debugger_, task_};
+    push_frame(module_, function_index, none);
+    Frame& root = frames_.back();
+    if (arguments.size() != root.function->parameters) {
+        throw std::logic_error("mir::run: task arity mismatch for `" + root.function->name + "`");
+    }
+    for (std::size_t i = 0; i < arguments.size(); ++i) {
+        root.slots[i] = std::move(arguments[i]);
+    }
+    run_frames(0);
+    return std::move(final_result_);
+}
+
+} // namespace
+
+std::optional<int> run(const Module& module, std::ostream& out, std::ostream& audit,
+         std::ostream* hits, const RunOptions& options, Debugger* debugger) {
+    const auto& entry = module.functions.at(module.entry);
+    if (module.live_io && (options.tape || options.choices || debugger))
+        throw Diagnostic{entry.pos, "E_RUNTIME", "binary I/O is unavailable in recording, replay, debugging or schedule exploration"};
+    auto main = [&] {
+        Machine machine(module, out, audit, hits, debugger, options.before_input ? &options.before_input : nullptr);
+        Value value = machine.run_task(module.entry, {});
+        if (entry.result != Type::I32 || coop::StackTasks::cancelled()) return 0;
+        return std::get<std::int32_t>(value);
+    };
+    int value;
+    try {
+        if (module.tasks || options.choices || options.input || (debugger && debugger->live)) {
+            coop::TaskHit observe;
+            // 스케줄러가 고른 대기자·타이머·취소·원자 연산의 위치는 그 연산의 원래 파일을 유지한다.
+            if (hits) observe = [&](const char* name, Position pos) { write_hit(module, out, *hits, name, pos); };
+            value = coop::StackTasks::run(options, std::move(observe), entry.pos, main);
+        } else {
+            value = main();
+        }
+    } catch (const coop::Halt& halted) {
+        throw halted.diagnostic;
+    }
+    out.flush();
+    if (options.result_trace) {
+        if (entry.result == Type::I32) *options.result_trace << "result i32:" << value << '\n';
+        else *options.result_trace << "result unit\n";
+        options.result_trace->flush();
+    }
+    return entry.result == Type::I32 ? std::optional{value} : std::nullopt;
+}
+
+} // namespace salus::mir

@@ -1,0 +1,287 @@
+module dicom.dimse;
+
+import dicom.wire;
+import dicom.ul;
+
+export struct Echo {
+    export id: i32;
+    export status: i32;
+}
+
+export struct CommandProgress {
+    export context_id: i32;
+    export complete: bool;
+}
+
+export struct Fragment {
+    export context_id: i32;
+    export start: i32;
+    export end: i32;
+    export is_command: bool;
+    export final: bool;
+}
+
+export fn maximum_command() -> i32 {
+    1024
+}
+
+fn append_element_header(output: &mut Bytes, element: i32, size: i32) {
+    // 명령 집합은 협상한 데이터셋 전송 구문과 별도로 Implicit VR Little Endian이다.
+    wire::append_integer(output, 0, 2, true);
+    wire::append_integer(output, element, 2, true);
+    wire::append_integer(output, size, 4, true);
+}
+
+export fn append_us(output: &mut Bytes, element: i32, value: i32) {
+    append_element_header(output, element, 2);
+    wire::append_integer(output, value, 2, true);
+}
+
+export fn append_uid(output: &mut Bytes, element: i32, uid: str) {
+    let value = bytes::from_text(uid, 64);
+    let length = bytes::len(value);
+    let padding = wire::remainder(length, 2);
+    append_element_header(output, element, length + padding);
+    wire::append_slice(output, value, 0, length);
+    wire::append_zeros(output, padding);
+    bytes::drop(value);
+}
+
+export fn append_group(output: &mut Bytes, command: &mut Bytes) {
+    let size = bytes::len(command);
+    append_element_header(output, 0, 4);
+    wire::append_integer(output, size, 4, true);
+    wire::append_slice(output, command, 0, size);
+}
+
+fn echo_command(output: &mut Bytes, message_id: i32, response: bool, class_uid: str) {
+    let command = bytes::new(maximum_command());
+    if class_uid != "" {
+        append_uid(command, 2, class_uid);
+    }
+    if response {
+        append_us(command, 256, 32816); // (0000,0100): C-ECHO-RSP 8030H
+        append_us(command, 288, message_id); // (0000,0120): 응답 대상 Message ID
+    } else {
+        append_us(command, 256, 48); // (0000,0100): C-ECHO-RQ 0030H
+        append_us(command, 272, message_id); // (0000,0110): Message ID
+    }
+    append_us(command, 2048, 257); // (0000,0800): 데이터셋 없음 0101H
+    if response {
+        append_us(command, 2304, 0); // (0000,0900): 성공 0000H
+    }
+    append_group(output, command);
+    bytes::drop(command);
+}
+
+export fn echo_request(output: &mut Bytes, id: i32) {
+    echo_command(output, id, false, ul::verification_sop_class());
+}
+
+export fn echo_response(output: &mut Bytes, id: i32) {
+    echo_command(output, id, true, ul::verification_sop_class());
+}
+
+fn has_verification_uid(input: &mut Bytes, start: i32, length: i32) -> bool {
+    if length != 18 || bytes::get(input, start + length - 1) != 0 {
+        return false;
+    }
+    wire::matches_text(input, start, length - 1, ul::verification_sop_class())
+}
+
+export fn valid_group_header(input: &mut Bytes) -> bool {
+    let size = bytes::len(input);
+    size >= 12 && wire::integer(input, 0, 4, true, 0) == 0 &&
+    wire::integer(input, 4, 4, true, 4) == 4 &&
+    wire::integer(input, 8, 4, true, maximum_command()) == size - 12
+}
+
+export fn parse_echo(input: &mut Bytes, response: bool) -> Echo {
+    let invalid = Echo { id: -1, status: -1 };
+    let size = bytes::len(input);
+    if !valid_group_header(input) {
+        return invalid;
+    }
+    let id_element: i32 = if response {
+        288
+    } else {
+        272
+    };
+    let command_field: i32 = if response {
+        32816
+    } else {
+        48
+    };
+    var offset: i32 = 12;
+    var previous: i32 = 0;
+    var sop_seen = false;
+    var command_seen = false;
+    var no_dataset = false;
+    var id: i32 = -1;
+    var status: i32 = -1;
+    while offset < size {
+        if size - offset < 8 || wire::integer(input, offset, 2, true, 0) != 0 {
+            return invalid;
+        }
+        let element = wire::integer(input, offset + 2, 2, true, 65535);
+        let value_at = offset + 8;
+        let length = wire::integer(input, offset + 4, 4, true, size - value_at);
+        if element <= previous || length < 0 || wire::remainder(length, 2) != 0 {
+            return invalid;
+        }
+        if element == 2 {
+            if !has_verification_uid(input, value_at, length) {
+                return invalid;
+            }
+            sop_seen = true;
+        }
+        if element == 256 || element == id_element || element == 2048 || (response && element == 2304) {
+            if length != 2 {
+                return invalid;
+            }
+            let numeric = wire::integer(input, value_at, 2, true, 65535);
+            if element == 256 {
+                command_seen = numeric == command_field;
+            }
+            if element == id_element {
+                id = numeric;
+            }
+            if element == 2048 {
+                no_dataset = numeric == 257;
+            }
+            if element == 2304 {
+                status = numeric;
+            }
+        }
+        previous = element;
+        offset = value_at + length;
+    }
+    // Affected SOP Class UID는 RQ에서 필수이고 RSP에서는 선택이다.
+    if (!response && !sop_seen) || !command_seen || !no_dataset || id < 0 || (response && status < 0) {
+        return invalid;
+    }
+    Echo { id, status }
+}
+
+export fn fragment(input: &mut Bytes, offset: i32, size: i32) -> Fragment {
+    let invalid = Fragment { context_id: -1, start: 0, end: 0, is_command: false, final: false };
+    if size - offset < 6 {
+        return invalid;
+    }
+    let length = wire::integer(input, offset, 4, false, size - offset - 4);
+    if length < 2 || wire::remainder(length, 2) != 0 {
+        return invalid;
+    }
+    let id = bytes::get(input, offset + 4);
+    if wire::remainder(id, 2) != 1 {
+        return invalid;
+    }
+    let flags = wire::remainder(bytes::get(input, offset + 5), 4);
+    Fragment {
+        context_id: id,
+        start: offset + 6,
+        end: offset + 4 + length,
+        is_command: wire::remainder(flags, 2) == 1,
+        final: flags >= 2,
+    }
+}
+
+// 하나의 PDU에는 같은 DIMSE 메시지의 PDV만 들어간다. 명령은 여러 PDU에 걸칠 수 있다.
+export fn append_command(data: &mut Bytes, output: &mut Bytes, prior_context: i32) -> CommandProgress {
+    let invalid = CommandProgress { context_id: -1, complete: false };
+    let size = bytes::len(data);
+    if size == 0 {
+        return invalid;
+    }
+    var offset: i32 = 0;
+    var context_id = prior_context;
+    var complete = false;
+    while offset < size {
+        if complete {
+            return invalid;
+        }
+        let part = fragment(data, offset, size);
+        if part.context_id < 0 || !part.is_command || (context_id != 0 && part.context_id != context_id) {
+            return invalid;
+        }
+        let length = part.end - part.start;
+        let assembled = bytes::len(output);
+        if length > maximum_command() - assembled {
+            return invalid;
+        }
+        wire::append_slice(output, data, part.start, length);
+        context_id = part.context_id;
+        complete = part.final;
+        offset = part.end;
+    }
+    CommandProgress { context_id, complete }
+}
+
+export fn send_fragments(stream: &mut TcpStream, data: &mut Bytes, context_id: i32, peer_maximum: i32, is_command: bool) -> bool {
+    var maximum = wire::maximum_pdu();
+    if peer_maximum > 0 && peer_maximum < maximum {
+        maximum = peer_maximum;
+    }
+    let payload = maximum - 6;
+    let chunk = payload - wire::remainder(payload, 2);
+    if chunk < 2 {
+        return false;
+    }
+    let size = bytes::len(data);
+    let body = bytes::new(maximum);
+    var offset: i32 = 0;
+    while offset < size {
+        var count = size - offset;
+        if count > chunk {
+            count = chunk;
+        }
+        bytes::clear(body);
+        wire::append_integer(body, count + 2, 4, false);
+        bytes::push(body, context_id);
+        let fragment_kind: i32 = if is_command {
+            1
+        } else {
+            0
+        };
+        let final_flag: i32 = if offset + count == size {
+            2
+        } else {
+            0
+        };
+        bytes::push(body, fragment_kind + final_flag);
+        wire::append_slice(body, data, offset, count);
+        if !wire::send_pdu(stream, 4, body) {
+            bytes::drop(body);
+            return false;
+        }
+        offset += count;
+    }
+    bytes::drop(body);
+    true
+}
+
+export fn send_command(stream: &mut TcpStream, command: &mut Bytes, context_id: i32, peer_maximum: i32) -> bool {
+    send_fragments(stream, command, context_id, peer_maximum, true)
+}
+
+#[test]
+fn correlates_echo_command_and_response_by_message_id() {
+    let command = bytes::new(maximum_command());
+    echo_request(command, 51966);
+    let request = parse_echo(command, false);
+    let not_response = parse_echo(command, true);
+    assert(request.id == 51966 && not_response.id == -1);
+    bytes::clear(command);
+    echo_response(command, request.id);
+    let response = parse_echo(command, true);
+    bytes::clear(command);
+    echo_command(command, request.id, true, "");
+    let optional_uid = parse_echo(command, true);
+    bytes::clear(command);
+    echo_command(command, request.id, true, "1.2.3");
+    let wrong_uid = parse_echo(command, true);
+    bytes::drop(command);
+    assert(response.id == 51966 && response.status == 0);
+    assert(optional_uid.id == 51966 && optional_uid.status == 0);
+    assert(wrong_uid.id == -1);
+}

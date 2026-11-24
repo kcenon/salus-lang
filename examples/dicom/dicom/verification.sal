@@ -1,0 +1,210 @@
+module dicom.verification;
+
+import dicom.wire;
+import dicom.ul;
+import dicom.dimse;
+
+export fn abort_association(stream: &mut TcpStream, reason: i32) -> str {
+    if ul::send_control(stream, 7, 0, 2, reason) {
+        return "protocol-error";
+    }
+    "transport-error"
+}
+
+export fn receive_failure(stream: &mut TcpStream, code: i32) -> str {
+    match code {
+        -1 => "peer-eof",
+        -2 => "truncated-pdu",
+        -3 => abort_association(stream, 6),
+        -5 => "timeout",
+        _ => "transport-error",
+    }
+}
+
+fn reject_association(stream: &mut TcpStream, result: i32) -> str {
+    let source: i32 = if result == -2 {
+        2
+    } else {
+        1
+    };
+    let reason: i32 = match result {
+        -2 | -3 => 2,
+        -4 => 7,
+        -5 => 3,
+        _ => 1,
+    };
+    if ul::send_control(stream, 3, 1, source, reason) {
+        return "rejected";
+    }
+    "transport-error"
+}
+
+export fn accept_release(stream: &mut TcpStream, pdu: &mut Bytes) -> str {
+    if !ul::send_control(stream, 6, 0, 0, 0) {
+        return "transport-error";
+    }
+    // release를 요청한 피어가 먼저 TCP 연결을 닫는다.
+    bytes::clear(pdu);
+    let trailing = tcp::read(stream, pdu, 1, 3000);
+    if trailing == 0 {
+        return "released";
+    }
+    if trailing == -2 {
+        return "timeout";
+    }
+    if trailing > 0 {
+        return abort_association(stream, 2);
+    }
+    "transport-error"
+}
+
+fn receive_commands(stream: &mut TcpStream, pdu: &mut Bytes, contexts: &mut Bytes, peer_maximum: i32) -> str {
+    let command = bytes::new(dimse::maximum_command());
+    var context_id: i32 = 0;
+    while true {
+        let kind = wire::receive_pdu(stream, pdu);
+        if kind < 0 {
+            return receive_failure(stream, kind);
+        }
+        if kind == 7 && bytes::len(pdu) == 4 {
+            return "peer-abort";
+        }
+        if kind == 5 && context_id == 0 && bytes::len(pdu) == 4 {
+            return accept_release(stream, pdu);
+        }
+        if kind != 4 {
+            return abort_association(stream, 2);
+        }
+
+        let progress = dimse::append_command(pdu, command, context_id);
+        if progress.context_id < 0 || !ul::is_accepted(contexts, progress.context_id) {
+            return abort_association(stream, 6);
+        }
+        context_id = progress.context_id;
+        if progress.complete {
+            let request = dimse::parse_echo(command, false);
+            if request.id < 0 {
+                return abort_association(stream, 6);
+            }
+            bytes::clear(command);
+            dimse::echo_response(command, request.id);
+            if !dimse::send_command(stream, command, context_id, peer_maximum) {
+                return "transport-error";
+            }
+            bytes::clear(command);
+            context_id = 0;
+        }
+    }
+    "protocol-error"
+}
+
+export struct Handshake {
+    export maximum: i32;
+    export outcome: str;
+}
+
+export fn negotiate(stream: &mut TcpStream, request: &mut Bytes, contexts: &mut Bytes, storage: bool) -> Handshake {
+    let kind = wire::receive_pdu(stream, request);
+    if kind < 0 {
+        return Handshake { maximum: -1, outcome: receive_failure(stream, kind) };
+    }
+    if kind == 7 && bytes::len(request) == 4 {
+        return Handshake { maximum: -1, outcome: "peer-abort" };
+    }
+    if kind != 1 {
+        return Handshake { maximum: -1, outcome: abort_association(stream, 2) };
+    }
+
+    let peer_maximum = ul::parse_request(request, contexts, storage);
+    if peer_maximum == -1 {
+        return Handshake { maximum: -1, outcome: abort_association(stream, 6) };
+    }
+    if peer_maximum < 0 {
+        return Handshake { maximum: -1, outcome: reject_association(stream, peer_maximum) };
+    }
+
+    let response = bytes::new(wire::maximum_pdu());
+    ul::accept(response, request, contexts);
+    let accepted = wire::send_pdu(stream, 2, response);
+    bytes::drop(response);
+    if !accepted {
+        return Handshake { maximum: -1, outcome: "transport-error" };
+    }
+    Handshake { maximum: peer_maximum, outcome: "" }
+}
+
+export fn serve(stream: &mut TcpStream) -> str {
+    let request = bytes::new(wire::maximum_pdu());
+    let contexts = bytes::new(256);
+    let handshake = negotiate(stream, request, contexts, false);
+    if handshake.maximum < 0 {
+        return handshake.outcome;
+    }
+    receive_commands(stream, request, contexts, handshake.maximum)
+}
+
+export fn initiate_release(stream: &mut TcpStream, pdu: &mut Bytes) -> bool {
+    if !ul::send_control(stream, 5, 0, 0, 0) {
+        return false;
+    }
+    let kind = wire::receive_pdu(stream, pdu);
+    if kind == 6 && bytes::len(pdu) == 4 {
+        return true;
+    }
+    if kind == 6 {
+        abort_association(stream, 6);
+    } else {
+        unexpected_response(stream, kind);
+    }
+    false
+}
+
+export fn unexpected_response(stream: &mut TcpStream, kind: i32) {
+    if kind == -3 {
+        abort_association(stream, 6);
+    } else if kind > 0 && kind != 7 {
+        abort_association(stream, 2);
+    }
+}
+
+// 외부 피어의 응답을 검사하고 정상 release 뒤에 그 DIMSE 상태를 돌려준다.
+// 음수는 순서대로 연결 협상, 송신, 응답 검증, release 실패다.
+export fn echo(stream: &mut TcpStream, called_title: str, id: i32) -> i32 {
+    let pdu = bytes::new(wire::maximum_pdu());
+    let context_id: i32 = 1;
+    ul::request(pdu, context_id, called_title, false, false);
+    if !wire::send_pdu(stream, 1, pdu) || wire::receive_pdu(stream, pdu) != 2 {
+        return -1;
+    }
+    let handshake = ul::parse_accept(pdu, context_id, false);
+    if handshake.maximum < 0 {
+        return -1;
+    }
+
+    let command = bytes::new(dimse::maximum_command());
+    dimse::echo_request(command, id);
+    if !dimse::send_command(stream, command, context_id, handshake.maximum) {
+        return -2;
+    }
+    bytes::clear(command);
+    while true {
+        if wire::receive_pdu(stream, pdu) != 4 {
+            return -3;
+        }
+        let progress = dimse::append_command(pdu, command, context_id);
+        if progress.context_id < 0 {
+            return -3;
+        }
+        if progress.complete {
+            break;
+        }
+    }
+    let reply = dimse::parse_echo(command, true);
+    if reply.id != id {
+        return -3;
+    }
+    if !initiate_release(stream, pdu) {
+        return -4;
+    }
+    reply.status
+}

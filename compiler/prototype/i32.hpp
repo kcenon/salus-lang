@@ -1,0 +1,31 @@
+#pragma once
+
+#include "syntax.hpp"
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+
+namespace salus {
+
+// 넓힌 배타적 끝값은 INT32_MAX + 1을 표현할 수 있다. 함수를 거쳐 전달된 범위도
+// 충실하게 출력되도록 소스의 경계 관례를 유지한다.
+// 포함 구간의 끝이 INT32_MAX여도 다음 값을 나타낼 수 있도록 종료 경계를 넓은 정수로 보관한다.
+struct I32Range {
+    std::int64_t first, past, inclusive;
+
+    static I32Range bounded(std::int32_t first, std::int32_t end, bool inclusive) {
+        return {first, static_cast<std::int64_t>(end) + inclusive, inclusive};
+    }
+    std::int64_t count() const { return first < past ? past - first : 0; }
+    std::string text() const {
+        return std::to_string(first) + (inclusive ? "..=" : "..") + std::to_string(past - inclusive);
+    }
+};
+static_assert(sizeof(I32Range) == 3 * sizeof(std::int64_t)); // 네이티브 LLVM [3 x i64].
+
+bool is_decimal_integer(std::string_view text);
+std::int32_t parse_i32_literal(std::string_view digits, bool negative, Position pos);
+std::int32_t eval_i32(char op, std::int32_t left, std::int32_t right, Position pos);
+
+} // namespace salus

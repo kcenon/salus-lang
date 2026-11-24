@@ -1,0 +1,160 @@
+module admission;
+import std.io;
+import std.text;
+
+struct Decision { code: str; identifier: str; }
+
+fn reject(code: str) -> Decision { Decision { code, identifier: "" } }
+
+fn token(value: str) -> bool {
+    if value == "" { return false; }
+    text::contains_only(value, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-")
+}
+
+// MSH-1은 구분자 자체다. MSH-2는 세그먼트 태그 다음의 첫 필드다.
+fn msh(header: str, number: i32) -> str { text::field(header, "|", number - 1) }
+
+fn validate_header(header: str) {
+    assert(text::field(header, "|", 0) == "MSH");
+    assert(msh(header, 2) == "^~\\&");
+    assert(token(msh(header, 3)));
+    assert(token(msh(header, 4)));
+    assert(token(msh(header, 5)));
+    assert(token(msh(header, 6)));
+    assert(token(msh(header, 10)));
+    assert(token(msh(header, 11)));
+    let kind = msh(header, 9);
+    let parts = text::field_count(kind, "^");
+    assert(parts >= 2);
+    assert(parts <= 3);
+    assert(token(text::field(kind, "^", 0)));
+    assert(token(text::field(kind, "^", 1)));
+    if parts == 3 { assert(token(text::field(kind, "^", 2))); }
+}
+
+// 호출 스택이 로그 규모로 커지도록 범위를 절반으로 나눈다.
+fn empty_fields(value: str, separator: str, first: i32, end: i32) -> bool { // 검사할 필드 구간을 반으로 나눠 긴 레코드에서도 최대 재귀 깊이를 제한한다.
+    let size = end - first;
+    if size <= 0 { return true; }
+    if size == 1 { return text::field(value, separator, first) == ""; }
+    let mid = first + size / 2;
+    if !empty_fields(value, separator, first, mid) { return false; }
+    empty_fields(value, separator, mid, end)
+}
+
+// 실제 세그먼트는 PID로 시작한다. 빈 값은 누락을, "!"는 모호하거나 형식이 잘못됨을 뜻한다.
+fn find_pid(raw: str, first: i32, end: i32) -> str {
+    let size = end - first;
+    if size == 0 { return ""; }
+    if size == 1 {
+        let segment = text::field(raw, "\r", first);
+        let tag = text::field(segment, "|", 0);
+        if tag == "MSH" { return "!"; }
+        if text::byte_len(tag) != 3 { return "!"; }
+        if !text::contains_only(tag, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") { return "!"; }
+        if tag == "PID" { return segment; }
+        return "";
+    }
+    let mid = first + size / 2;
+    let left = find_pid(raw, first, mid);
+    if left == "!" { return "!"; }
+    let right = find_pid(raw, mid, end);
+    if left == "" { return right; }
+    if right == "" { return left; }
+    "!"
+}
+
+fn classify(raw: str, header: str, count: i32) -> Decision {
+    if msh(header, 9) != "ADT^A01^ADT_A01" { return reject("AR"); }
+    let mode = msh(header, 11);
+    if mode != "T" { if mode != "D" { return reject("AR"); } }
+    if msh(header, 12) != "2.5.1" { return reject("AR"); }
+    if msh(header, 8) != "" { return reject("AR"); }
+    if !empty_fields(header, "|", 12, text::field_count(header, "|")) { return reject("AR"); }
+
+    let pid = find_pid(raw, 1, count);
+    if pid == "!" { return reject("AR"); }
+    let cx = text::field(pid, "|", 3);
+    if text::field_count(cx, "~") != 1 { return reject("AR"); }
+    if text::field_count(cx, "&") != 1 { return reject("AR"); }
+    if text::field_count(cx, "\\") != 1 { return reject("AR"); }
+    let identifier = text::field(cx, "^", 0);
+    if identifier == "" { return reject("AE"); }
+    if !token(identifier) { return reject("AR"); }
+    if text::field(cx, "^", 1) != "" { return reject("AR"); }
+    if text::field(cx, "^", 2) != "" { return reject("AR"); }
+    if text::field(cx, "^", 3) != "SYNTH" { return reject("AR"); }
+    if text::field(cx, "^", 4) != "MR" { return reject("AR"); }
+    if !empty_fields(cx, "^", 5, text::field_count(cx, "^")) { return reject("AR"); }
+    Decision { code: "AA", identifier }
+}
+
+fn make_ack(header: str, ordinal: str, code: str) -> str {
+    let source = msh(header, 3);
+    let site = msh(header, 4);
+    let receiver = msh(header, 5);
+    let destination = msh(header, 6);
+    let trigger = text::field(msh(header, 9), "^", 1);
+    let control = msh(header, 10);
+    let mode = msh(header, 11);
+    let ack = f"MSH|^~\\&|{receiver}|{destination}|{source}|{site}|20261119020000+0000||ACK^{trigger}^ACK|sal-ack-{ordinal}|{mode}|2.5.1\rMSA|{code}|{control}\r";
+    if code == "AE" { f"{ack}ERR|||101^Required field missing^HL70357\r" } else { ack }
+}
+
+fn read_record() -> str {
+    let line = io::read_line();
+    assert(text::field_count(line, "\n") == 2);
+    text::field(line, "\n", 0)
+}
+
+fn lookup(key: str) -> str {
+    io::println(f"GET\t{key}");
+    read_record()
+}
+
+fn register(identifier: str, ordinal: str) { // 기존 환자에 배정된 ID를 먼저 조회해 같은 환자의 새 수신 건이 중복 환자를 만들지 않게 한다.
+    let key = f"patient:{identifier}";
+    let prior = lookup(key);
+    let id = if prior == "" {
+        let fresh = f"sal-p-{ordinal}";
+        io::println(f"PUT\t{key}\t{fresh}");
+        fresh
+    } else {
+        assert(token(prior));
+        prior
+    };
+    let at = "2026-11-19T02:00:00Z";
+    let patient = f"{{\"resourceType\":\"Patient\",\"id\":\"{id}\",\"meta\":{{\"versionId\":\"{ordinal}\",\"lastUpdated\":\"{at}\",\"tag\":[{{\"system\":\"urn:salus:example:kind\",\"code\":\"synthetic\"}}]}},\"identifier\":[{{\"system\":\"urn:salus:example:patient\",\"value\":\"{identifier}\"}}],\"active\":true}}";
+    let event = f"{{\"record_id\":\"sal-audit-{ordinal}\",\"recorded_at\":\"{at}\",\"body\":{{\"event\":\"patient-registered\",\"subject\":{{\"reference\":\"Patient/{id}\"}},\"outcome\":\"success\"}}}}";
+    io::println(f"PATIENT\t{patient}");
+    io::println(f"AUDIT\t{event}");
+}
+
+fn main() { // 처리 결과의 ACK·환자·감사를 비교판과 대조할 수 있도록 동일한 요청 순서로 소비한다.
+    let raw = read_record();
+    let ordinal = read_record();
+    assert(ordinal != "");
+    assert(text::contains_only(ordinal, "0123456789"));
+    let count = text::field_count(raw, "\r") - 1;
+    assert(count >= 1);
+    assert(text::field(raw, "\r", count) == "");
+    assert(text::field_count(raw, "\t") == 1);
+    let header = text::field(raw, "\r", 0);
+    validate_header(header);
+    let key = f"msg:{msh(header, 3)}:{msh(header, 4)}:{msh(header, 10)}";
+    let receipt = lookup(key);
+    if receipt != "" {
+        assert(text::field_count(receipt, "\t") == 2);
+        assert(text::field(receipt, "\t", 0) == raw);
+        let cached = text::field(receipt, "\t", 1);
+        io::println(f"ACK\t{cached}");
+        return;
+    }
+    let decision = classify(raw, header, count);
+    let ack = make_ack(header, ordinal, decision.code);
+    if decision.code == "AA" {
+        register(decision.identifier, ordinal);
+        io::println(f"PUT\t{key}\t{raw}\t{ack}");
+    }
+    io::println(f"ACK\t{ack}");
+}

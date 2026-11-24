@@ -39,6 +39,7 @@ def state_match(s, succ):
     return None
 
 
+# 어떤 관측은 상태 하나로 구분되지 않는다. 전이 전후 상태와 전이 이름을 함께 보아 찾는 사건을 식별한다.
 def trans_match(s, lab, ns):
     if COND != 'claim-on-foreign' or not lab.startswith('claimA'):
         return None

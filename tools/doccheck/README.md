@@ -1,0 +1,90 @@
+# 문서의 주장과 Salus 예제 검사하기
+
+문서 검사기는 보장 문장의 태그와 주장 대장을 양방향으로 대조하고, 예제의 표지와 예상 진단이 붙은 원본 행을 확인한다. 루트 `README.md`와 `docs/`·`examples/` 아래의 Markdown에 있는 Salus 코드 블록, `examples/` 아래의 독립 `.sal` 파일을 예제로 읽는다. 주장 태그는 루트 `README.md`, `docs/` 아래의 Markdown, 독립 `.sal` 예제의 주석에서 검사한다. 저장소 루트에서 Python 3.9 이상으로 실행하며 표준 라이브러리만 사용한다. [주장 대장](../../spec/claims.md) · [진단 ID 목록](../../spec/diagnostics.md)
+
+## 변경한 문서 검사하기
+
+```sh
+python3 -B tools/doccheck/check.py --syntax
+```
+
+`design syntax` 행에 설계 문법을 통과한 예제 수와 검사한 예제 수가 나온다. 마지막 줄이 `OK: no findings`이면 문법·주장·표지 검사를 모두 통과했다. 종료 코드 0은 통과, 1은 문서나 문법에서 발견한 오류, 2는 명령 인수나 복구할 수 없는 파일 읽기 문제를 뜻한다.
+
+| 하려는 일 | 저장소 루트에서 실행할 명령 |
+|---|---|
+| 시니어가 검토할 보장 후보 문장과 위치 보기 | `python3 -B tools/doccheck/check.py --candidates` |
+| 예제별 문법 결과, 표지, 예상 진단 행을 JSON으로 보기 | `python3 -B tools/doccheck/check.py --syntax --json` |
+| 사본의 문법과 예제 함께 검사하기 | `python3 -B tools/doccheck/check.py --syntax --root /path/to/salus-lang` |
+| 주장·표지만 빠르게 확인하기 | `python3 -B tools/doccheck/check.py` |
+
+`--candidates`는 README와 설계 문서 01~07에서 보장처럼 읽히는 문장을 추린다. 후보가 있어도 구조 검사를 통과할 수 있다. 검토자는 각 문장을 읽고 실제 보장을 선언하는지, 대장에 등록할 조건이나 예외가 있는지 판정한다.
+
+JSON에서는 `errors`의 `path`, `line`, `code`, `message`를 먼저 본다. 보장 후보의 원문과 위치는 `claims.candidates`에 있다. 각 예제의 경로·시작 행·표지는 `examples.items`에, 같은 항목의 `expectations`에는 예상 진단별 `line`과 `code`가 있다.
+
+## 문법 오류 찾기
+
+문법 검사는 실행할 때마다 지정한 저장소의 EBNF에서 파서를 생성한다. 독립 `.sal` 파일에는 `module` 선언이 필요하다. Markdown에서는 `module`을 선언한 블록을 파일로 읽고, 선언만 모은 블록에는 모듈을 붙인다. 문장이 있으면 최상위 `import`를 모듈에 모으고 나머지를 `async fn` 본문에 넣는다. 마지막 식은 `Ok(식)`으로, 값이 없는 본문은 `Ok(())`로 끝낸다. [설계 문법](../../spec/grammar.ebnf) · [문서 예제를 읽는 규칙](../../docs/08-roadmap.md#실행되는-문서)
+
+Markdown에서는 함수·제어문·구조체 본문 전체를 `{ ... }`로 생략할 수 있다. 생략한 구조체의 필드에 의존하는 예제는 작성자가 `fragment`로 표시한다. `fragment`, `roadmap`, `requires`, `expect-error`를 붙인 코드도 문법 검사를 받는다. 예를 들어 대입의 오른쪽 값이 빠지면 `// expect-error: E_TYPE`가 있어도 해당 행에서 실패한다.
+
+`design-syntax` 오류에는 원본의 `경로:행:열`이 나온다. 행과 열은 1부터 세며, 열은 Markdown 인용·목록의 접두사까지 포함한 유니코드 문자 위치다. JSON의 `syntax.items`에는 예제마다 `status`가 있고, 통과한 예제에는 `wrapper`(`file`, `module`, `async-body`), 마지막 값을 감쌌는지 나타내는 `value_tail`, 모듈로 옮긴 import 수 `hoisted_imports`가 있다.
+
+## 보장 문장을 추가하거나 옮길 때
+
+1. 주장 대장에서 같은 보장을 찾는다. 새 보장이면 ID·구분·주장·조건과 한계·검증 수단·시험할 수 있는 단계·상태·선언 위치를 채운다. 최초 상태는 `설계만`이다.
+2. 대장에 적은 **각 선언 위치**에서 해당 보장을 말하는 문장 끝에 `[CL-32]` 형식의 태그를 붙인다. 예를 들어 손실이 있는 수치 변환에 관한 주장의 선언 위치는 `02 2.3`이다. 다른 절에서도 이 ID를 인용할 수 있다. 태그 표기 자체를 설명할 때는 인라인 코드로 감싼다. [실제 선언 문장](../../docs/02-syntax.md#23-바인딩과-기본-타입) · [대장](../../spec/claims.md)
+3. 검사를 다시 실행한다. 예를 들어 2.3절에서 선언 태그를 지우면 다음과 같이 **대장의 행**이 표시된다. 행 번호는 파일을 편집하면 달라질 수 있다.
+
+```text
+spec/claims.md:50: missing-declaration: CL-32 declared in docs/02-syntax.md 2.3 but no [CL-32] tag found there
+```
+
+이 경우 대장 행의 `02 2.3`을 따라가 그 절이나 하위 절에서 보장 문장과 태그를 확인한다. 보장 문장 자체를 다른 절로 옮겼다면 대장의 선언 위치도 함께 고친다.
+
+## 예제에 표지와 예상 진단 붙이기
+
+Markdown에서는 코드 블록의 언어를 `salus`로 지정하고, 독립 예제는 `examples/`에 `.sal` 파일로 저장한다. 일반 예제는 코드만 쓴다. 아래 경우에는 블록이나 파일마다 표지 하나를 첫 번째 비어 있지 않은 줄의 주석 또는 실제 코드 줄 끝의 주석에 붙인다.
+
+| 표지 형식 | 언제 쓰나 |
+|---|---|
+| `// doc: requires borrowck-2` | 2차 대여 검사기가 필요한 예제. 1차에서 거부할 대여 위치에 `// expect-error: E_BORROW`를 단다. 2차에서는 이 단계 한정 기대를 적용하지 않는다. |
+| `// doc: fragment(사유, 검토자)` | 필요한 문맥이 생략되어 조각으로 취급할 예제. Markdown Salus 블록 전체의 20%까지 허용하며, 독립 파일은 분모에서 제외한다. |
+| `// doc: roadmap(과제, 사유, 검토자)` | 장기 기능을 실제로 쓰는 예제. 코드에 맞는 과제명 `import cpp`, `3D 렌더링`, `Class C 제품 적용` 중 하나를 쓴다. |
+
+오류가 나야 하는 코드는 실행문으로 남겨 두고 그 줄 끝에 등록된 진단 ID를 적는다. 블록의 용도를 정하는 `// doc:`와 달리, `// expect-error:`는 오류가 날 줄마다 붙인다. [장기 기능 표지 예제](../../examples/viewer_4panel.sal) · [예상 진단을 단 예제](../../docs/07-regulatory.md)
+
+```salus
+// 오른쪽 값을 mg으로 먼저 환산해야 하므로 덧셈 위치에 진단을 기대한다.
+let total = 250.0[mg] + 0.75[g]; // expect-error: E_UNIT
+```
+
+## CI에서 실패한 경우
+
+GitHub Actions의 `design-docs` 작업 요약에서 오류 수를 확인하고, `Show design-docs report` 단계 로그를 열어 전체 JSON을 본다. 로컬에서도 같은 검사기와 아래 단위 시험을 실행할 수 있다. [워크플로 정의](../../.github/workflows/design-docs.yml)
+
+| 오류 코드 | 확인하고 고칠 곳 |
+|---|---|
+| `unknown-claim` | 표시된 행의 ID 철자를 대장과 대조한다. 새 보장이면 선언과 대장 행을 함께 추가한다. |
+| `roadmap-required` / `roadmap-evidence` | 코드에 쓴 장기 기능과 표지의 과제명을 맞춘다. 기능 이름이 주석이나 문자열에만 있으면 해당 기능 사용으로 집계되지 않는다. |
+| `missing-expectation` / `invalid-expectation` | 오류를 설명한 실행문의 줄 끝에 등록된 `// expect-error: E_…` 하나를 붙인다. `❌`만 적거나 실행문 전체를 주석 처리한 줄도 확인한다. |
+| `fragment-limit` | 빠진 문맥을 보완해 일반 예제로 실행할 수 있는 블록부터 조각 표지를 걷고 다시 검사한다. |
+| `design-syntax` | 원본의 행과 열에서 누락된 피연산자·구분자, 예약어, 단위 주석을 확인한다. |
+| `design-grammar` | `spec/grammar.ebnf`의 표시된 행에서 닫히지 않은 규칙이나 정의되지 않은 기호를 고친다. |
+
+```sh
+python3 -IB -m unittest discover -s tests/doc -p 'test_*.py'
+```
+
+시제품이 지원하는 파일은 `salus check`로 타입과 소유권 진단까지 확인할 수 있다. 전체 설계 예제의 외부 API 이름·타입을 해석하고 실제 진단을 `expect-error`와 대조하는 작업은 P1a에 진행한다. 보장 문장의 내용과 적용 범위는 시니어 검토 대상이다. [시제품 사용법](../../docs/usage.md) · [개발 로드맵](../../docs/08-roadmap.md)
+
+## 프로젝트 선언이 있는 문서 검토하기
+
+Markdown의 `salproj` 블록은 프로젝트 선언 예제다. `--syntax`는 `salus` 블록과 독립 `.sal` 파일을 설계 문법으로 파싱한다. `.salproj` 예제는 시제품 파서로 검사하고, 문서에 적은 결과까지 확인할 때는 같은 파일로 `verify`를 실행한다. 저장소 루트에서 다음 명령을 사용할 수 있다.
+
+```sh
+make -C compiler/prototype
+compiler/prototype/build/salus project --check examples/traceability.salproj
+compiler/prototype/build/salus verify examples/traceability.salproj
+```
+
+선언 검사는 출력 없이 종료 코드 0을 반환한다. 실행 예제의 검증 결과는 추적 ID 두 개, 누락 0건, 테스트 두 개 통과다. [예제 파일](../../examples/traceability.salproj)

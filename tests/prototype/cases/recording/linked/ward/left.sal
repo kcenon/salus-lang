@@ -1,0 +1,5 @@
+module ward.left; // 두 병동 모듈은 이름만 다르고 같은 행·열에서 0으로 나눌 수 있다.
+import ward.base;
+export fn dose(n: i32) -> i32 {
+    base::scale(100 / n)
+}

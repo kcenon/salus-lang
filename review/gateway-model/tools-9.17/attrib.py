@@ -14,6 +14,7 @@ from collections import deque
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import gwmodel as g  # noqa: E402
 
+# 각 규칙 묶음을 바꾼 경우에도 같은 초기 상태에서 탐색해야 방문 상태 수의 차이를 그 묶음과 연결할 수 있다.
 init = g.initial()
 seen = {init}
 q = deque([init])

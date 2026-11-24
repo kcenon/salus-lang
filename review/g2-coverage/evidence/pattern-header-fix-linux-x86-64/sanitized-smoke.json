@@ -1,0 +1,13 @@
+{
+  "case": "argument-order",
+  "elf": "ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), dynamically linked, interpreter /lib64/ld-linux-x86-64.so.2, BuildID[sha1]=0649df3e8c20bf8b190a02663ba4fd5d2a64f5d4, for GNU/Linux 3.2.0, with debug_info, not stripped",
+  "exit": -9,
+  "memory_before": "low 0\nhigh 0\nmax 0\noom 0\noom_kill 32\noom_group_kill 0\n",
+  "memory_after": "low 0\nhigh 0\nmax 0\noom 0\noom_kill 33\noom_group_kill 0\n",
+  "stdout": "",
+  "stderr": "",
+  "compiler_sha256": "964460dbabbe13efcef9b7c18fd1b5bfd92586949c871a7acf0cbcf55ba24335",
+  "source_sha256": "c145c97a357d9eb778a5f1bbee361da39819732dda20a29964dc599c18efc474",
+  "native_sha256": "b1fe1c8df715db78cd3e6758375315ba42140f159f80bce5f37a2ae5ed81d3e5",
+  "runtime_sha256": "463033f070ab9b104830d2aa7f89d741c0c493dd9ea60cc3f45db5ea63f64e14"
+}

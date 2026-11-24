@@ -35,6 +35,7 @@ def arg(a, k):
     return int(m.group(1)) if m else None
 
 
+# 실행에 주어진 상한을 결과와 함께 표시한다. 제한에서 멈춘 탐색과 전체 상태를 소진한 탐색은 해석이 다르다.
 def bounds(a):
     parts = []
     for k, name in [('oc', '오더 변경'), ('rs', '재시작'), ('hm', '사람의 정정'), ('dl', '사장 큐'), ('infl', '늦게 도착하는 요청')]:

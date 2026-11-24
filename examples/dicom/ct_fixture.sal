@@ -1,0 +1,23 @@
+module ct_fixture;
+
+import dicom.wire;
+import dicom.dataset;
+
+fn main() {
+    let path = wire::input_line();
+    let syntax = wire::input_line();
+    if path == "" || (syntax != "explicit" && syntax != "implicit") {
+        io::println("invalid file or transfer syntax");
+        return;
+    }
+    let explicit = syntax == "explicit";
+    let data = bytes::new(2048);
+    let uid = dataset::fixture_uid();
+    dataset::synthetic_ct(data, explicit, uid);
+    let status = dataset::publish(path, data, explicit, uid);
+    if status >= 0 {
+        io::println("fixture written");
+    } else {
+        io::println(f"fixture failed {status}");
+    }
+}

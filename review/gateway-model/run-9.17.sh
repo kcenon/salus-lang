@@ -28,6 +28,7 @@ lane1() {
   run new --oc=2 --rs=0 --hm=1 --dl=1 --infl=1 --fu=1
   echo ALL-DONE
 }
+# 외부 쓰기와 규칙 제거 조건을 이 실행 묶음에서 확인한다. 기본 규칙의 결과와 섞이지 않도록 출력을 분리한다.
 lane2() {
   run new --oc=1 --rs=0 --hm=1 --dl=0 --infl=1 --fu=2 --foreign=1
   run new --oc=1 --rs=0 --hm=1 --dl=1 --infl=1 --fu=1 --foreign=1

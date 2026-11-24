@@ -1,0 +1,9 @@
+module recorded.single; // 변경 전 컴파일러가 만든 v1 기록의 회귀 자료다. 내장 라이브러리만 쓴다.
+import std.io;
+async fn main() -> i32 {
+    let line = text::field(io::read_line(), "\n", 0);
+    time::sleep_until(2).await;
+    io::println(f"read {text::byte_len(line)}");
+    assert(text::byte_len(line) == 99);
+    0
+}

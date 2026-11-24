@@ -6,6 +6,7 @@ import sys
 root = sys.argv[1]
 
 
+# 정정 절차의 같은 변경을 여러 설계 문서에 반영한다. 각 파일에서 당시 문장이 발견되는지 확인한 다음 저장한다.
 def edit(rel, pairs):
     p = os.path.join(root, rel)
     t = open(p, encoding='utf-8').read()

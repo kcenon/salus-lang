@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "kind": "synthetic",
+  "engine": "native",
+  "plan_sha256": "64a2f9ec1ab15fb4cea28c39f47e5d5ba83071c165a70e8a6bc11575eef63909",
+  "clock": "virtual",
+  "io": "scripted",
+  "runs": [
+    {"id": "atomic-after", "schedule": "load-first", "hits": ["task.seqcst-load", "task.seqcst-store"], "effects": [], "outcome": {"return": "i32:0"}},
+    {"id": "atomic-before", "schedule": "store-first", "hits": ["task.seqcst-store", "task.seqcst-load"], "effects": [], "outcome": {"return": "i32:1"}},
+    {"id": "timeout-cancel", "schedule": "deadline-first", "hits": ["task.timer", "task.cancel"], "effects": ["audit:drop-child", "stdout:timeout"], "outcome": {"return": "unit"}},
+    {"id": "channel-suspend", "schedule": "receiver-first", "hits": ["task.spawn", "task.await-suspend", "task.send", "task.receive", "task.scope-join"], "effects": ["stdout:7"], "outcome": {"return": "unit"}},
+    {"id": "channel-ready", "schedule": "sender-first", "hits": ["task.spawn", "task.send", "task.receive", "task.await-ready", "task.scope-join"], "effects": ["stdout:7"], "outcome": {"return": "unit"}},
+    {"id": "unwind-assert", "schedule": "serial", "hits": ["panic.assert", "mir.drop.unwind"], "effects": ["stdout:body", "audit:drop-inner", "audit:drop-outer"], "outcome": {"panic": {"code": "assert", "site": "check-state"}}},
+    {"id": "postcondition", "schedule": "serial", "hits": ["panic.post"], "effects": ["stdout:body"], "outcome": {"panic": {"code": "post", "site": "positive-result"}}},
+    {"id": "precondition", "schedule": "serial", "hits": ["panic.pre"], "effects": [], "outcome": {"panic": {"code": "pre", "site": "positive-input"}}},
+    {"id": "overflow-add", "schedule": "serial", "hits": ["panic.integer-overflow"], "effects": [], "outcome": {"panic": {"code": "overflow", "site": "checked-add"}}},
+    {"id": "out-of-bounds", "schedule": "serial", "hits": ["panic.index"], "effects": ["stdout:before"], "outcome": {"panic": {"code": "bounds", "site": "read-index"}}},
+    {"id": "div-zero", "schedule": "serial", "hits": ["panic.integer-div-zero"], "effects": ["stdout:first", "stdout:second"], "outcome": {"panic": {"code": "integer-div-zero", "site": "divide"}}},
+    {"id": "drop-normal", "schedule": "serial", "hits": ["mir.drop.normal"], "effects": ["stdout:body", "audit:drop-inner", "audit:drop-outer"], "outcome": {"return": "unit"}},
+    {"id": "branch-false", "schedule": "serial", "hits": ["mir.branch.false"], "effects": ["stdout:else"], "outcome": {"return": "i32:-1"}},
+    {"id": "branch-true", "schedule": "serial", "hits": ["mir.branch.true", "mir.return"], "effects": ["stdout:then"], "outcome": {"return": "i32:1"}},
+    {"id": "nested-call", "schedule": "serial", "hits": ["mir.call", "mir.return", "mir.arithmetic"], "effects": ["stdout:inner", "stdout:outer", "stdout:7"], "outcome": {"return": "unit"}},
+    {"id": "argument-order", "schedule": "serial", "hits": ["mir.return", "mir.call", "mir.arithmetic", "mir.bind"], "effects": ["stdout:left", "stdout:right", "stdout:23"], "outcome": {"return": "unit"}}
+  ]
+}
