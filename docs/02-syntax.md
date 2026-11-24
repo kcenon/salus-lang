@@ -285,8 +285,8 @@ async fn fetch_priors(pacs: &PacsClient, pid: &PatientId) -> Result<Vec<Study>> 
 }
 
 task::scope(async |s| {                // 스코프가 끝나기 전에 모든 자식 태스크가 끝난다
-    s.spawn(prefetch(&pacs, &pid));    // 그래서 스코프 밖의 값을 안전하게 대여할 수 있다 [CL-15]. 2차 대여 검사기부터 컴파일된다
-    s.spawn(load_reports(&ris, &pid));
+    s.spawn(fetch_priors(&pacs, &pid)); // 스코프 밖의 대여는 2차부터 허용된다 [CL-15] // expect-error: E_BORROW
+    s.spawn(load_reports(&ris, &pid)); // expect-error: E_BORROW
 }).await?;
 
 for await msg in mllp_stream { ... }   // 비동기 스트림 순회

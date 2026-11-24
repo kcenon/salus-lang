@@ -103,7 +103,7 @@ export async fn main() -> Result<void> {
 #[risk_control("RC-013", hazard = "HAZ-004")]        // 대조 뒤에 오더가 바뀌었는데 이전 환자로 보관·등록되는 위험
 async fn orders_listener(ctx: Ctx) -> Result<void> {
     mllp::Server::bind("0.0.0.0:2575", tls: ctx.tls.clone())?
-        .on_message(async |msg: Message| {             // ctx를 대여하므로 서버와 같은 스레드에서 병행으로 돈다(docs/02 2.10)
+        .on_message(async |msg: Message| {             // ctx를 대여하므로 같은 스레드에서 병행한다(docs/02 2.10) // expect-error: E_BORROW
             let v251::Message::OrmO01(orm) = msg.typed::<v251::Message>()? else {
                 return Ok(Ack::reject(&msg, "이 인터페이스는 ORM^O01만 처리한다"));   // AR은 수신한 요청을 거부한다는 응답이다.
             };
@@ -148,7 +148,7 @@ async fn dicom_receiver(ctx: Ctx) -> Result<void> {
         .accept([sop::CT_IMAGE_STORAGE, sop::ENHANCED_CT_IMAGE_STORAGE, sop::MR_IMAGE_STORAGE])
         .accept_transfer_syntaxes(ts::PREFERRED_LOSSLESS)
         .allow_callers(["CT01", "CT02", "MR01"])       // AE 허용 목록은 인증이 아니다. 인증은 mTLS가 맡는다
-        .on_store(async |req: StoreRequest| ingest(&ctx, req).await)
+        .on_store(async |req: StoreRequest| ingest(&ctx, req).await) // expect-error: E_BORROW
         .serve()
         .await
 }
