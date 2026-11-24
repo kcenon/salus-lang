@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "prototype_commit": "4b227a9b4ae08bdeb69c522213cf9428f965e97f",
+  "cases": [
+    {
+      "case": "E_UNIT-different-dimension",
+      "code": "E_UNIT",
+      "line": 3,
+      "column": 17,
+      "anchor": "+",
+      "source_sha256": "6af277c3339a08b581d38937c695cfc18849e8843bd3514b4acae79e8a68a2aa",
+      "stderr_template_sha256": "70c236d6b625c548a8aa7835d6080b2ed6303edc984e0f09d9d8b4526db103ea",
+      "repair": {
+        "before": "2.0[s]",
+        "after": "(2.0[s] * 3.0[mg/s])"
+      }
+    },
+    {
+      "case": "E_SPACE-distance-frames",
+      "code": "E_SPACE",
+      "line": 3,
+      "column": 134,
+      "anchor": "b",
+      "source_sha256": "18a13bf04c2409f5c92c019a9430171ffbefd2d8d6a405b51f034ffbceff4451",
+      "stderr_template_sha256": "7064260287dddd8f770a63e92913883f9e0bb3f5455eb106cb9d01e584a5776e",
+      "repair": {
+        "before": "a.distance(b)",
+        "after": "a.distance(Affine::<Ras,Lps>::flip_xy() * b)"
+      }
+    },
+    {
+      "case": "E_PHI-println",
+      "code": "E_PHI",
+      "line": 3,
+      "column": 41,
+      "anchor": "id",
+      "source_sha256": "1b93751175af72ed1cca45f20d140b31f712fe5c5b65c2c7f3dfb0991c69f37f",
+      "stderr_template_sha256": "1072ff58711ed266001f6f40db1c6cf09d777f36c1a605d11eaba0e184a7dd80",
+      "repair": {
+        "before": "io::println(id)",
+        "after": "io::println(\"received\")"
+      }
+    },
+    {
+      "case": "E_MOVE-use-after-move",
+      "code": "E_MOVE",
+      "line": 4,
+      "column": 53,
+      "anchor": "g",
+      "source_sha256": "232d74d1372dabc65b6d3ee470cfeba228d033da63c7aeec2981077328181dd5",
+      "stderr_template_sha256": "684b47adb8a6dcbef9abea0a018227e884e4009e985f578f5757949782eaf50f",
+      "repair": {
+        "before": "take(g); take(g);",
+        "after": "take(g); take(G { label: \"b\" });"
+      }
+    }
+  ]
+}

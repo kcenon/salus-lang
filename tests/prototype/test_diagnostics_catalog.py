@@ -13,7 +13,9 @@
 실행: python3 -IB tests/prototype/test_diagnostics_catalog.py [컴파일러 경로]
 """
 import contextlib
+from hashlib import sha256
 import importlib.util
+import json
 import re
 import subprocess
 import sys
@@ -1615,6 +1617,34 @@ class DiagnosticsCatalog(unittest.TestCase):
         """MIR_CASES: 네 열거형의 현재 값 각각의 대표 구성 하나가 MIR에서 E_MIR 없이 정해진 출력을 낸다. 어떤 입력으로도
         E_MIR에 닿지 않는다는 보장은 아니다(같은 값의 다른 구성이나 이 행들이 지나지 않는 경로는 보지 않는다)."""
         self.run_registered()
+
+    def test_p1a_ui_baseline(self):
+        manifest = json.loads((ROOT / "tests/ui/p1a-baseline.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["version"], 1)
+        self.assertRegex(manifest["prototype_commit"], r"\A[0-9a-f]{40}\Z")
+        self.assertCountEqual([row["code"] for row in manifest["cases"]],
+                              ["E_UNIT", "E_SPACE", "E_PHI", "E_MOVE"])
+        cases = {case.id: case for case in all_cases()}
+        for row in manifest["cases"]:
+            with self.subTest(row["case"]):
+                case = cases[row["case"]]
+                self.assertIn("check", case.commands)
+                self.assertEqual(sha256(case.source.encode("utf-8")).hexdigest(), row["source_sha256"])
+                code, stdout, stderr = case.expect
+                self.assertEqual((code, stdout), (1, ""))
+                self.assertEqual(sha256(stderr.encode("utf-8")).hexdigest(), row["stderr_template_sha256"])
+                line, column = row["line"], row["column"]
+                self.assertTrue(case.source.splitlines()[line - 1][column - 1:].startswith(row["anchor"]))
+                self.assertTrue(stderr.startswith(f"$SRC:{line}:{column}: [{row['code']}] "))
+                root, entry = self.prepare(case)
+                want = (code, stdout, substitute(stderr, {"$SRC": str(entry)}))
+                self.assertEqual(self.outcome("check", root, entry, case), want)
+
+                repair = row["repair"]
+                self.assertEqual(case.source.count(repair["before"]), 1)
+                repaired = case.source.replace(repair["before"], repair["after"])
+                entry.write_bytes(repaired.encode("utf-8"))
+                self.assertEqual(self.outcome("check", root, entry, case), (0, "", ""))
 
     # ----- 메타 시험 ---------------------------------------------------------------------------------
 
