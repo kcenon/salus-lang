@@ -351,6 +351,7 @@ struct NativeSession {
     std::vector<modules::File> files;
     Program program;
     detail::Effects effects;
+    detail::MarkerIdentities markers;
     std::vector<Program> interfaces;
     mir::Module module;
     mir::NativeReplLibrary library;
@@ -358,9 +359,11 @@ struct NativeSession {
     std::map<std::pair<std::uint32_t, std::string_view>, mir::Index> functions;
 
     NativeSession(std::vector<modules::File> sources, Program declarations, std::vector<Program> parts,
-                  detail::Effects checked_effects, mir::Module code, void* context, mir::NativeReplLibrary::Dispatch dispatch,
+                  detail::Effects checked_effects, detail::MarkerIdentities identities, mir::Module code,
+                  void* context, mir::NativeReplLibrary::Dispatch dispatch,
                   mir::NativeReplLibrary::Write write, mir::NativeReplLibrary::Read read, bool sanitize_native)
         : files(std::move(sources)), program(std::move(declarations)), effects(std::move(checked_effects)),
+          markers(std::move(identities)),
           interfaces(std::move(parts)),
           module(std::move(code)), library(module, context, dispatch, write, read, native_repl_panic, native_repl_check_call,
                                            native_repl_new_object, native_repl_drop_object, sanitize_native) {
@@ -457,7 +460,7 @@ struct NativeSession {
         auto staged = prompt.bindings;
         detail::FunctionSet required_pure;
         const auto analysis = detail::analyze_repl_cell(program, effects, cell, staged,
-                                                       type_only ? nullptr : &required_pure);
+                                                       type_only ? nullptr : &required_pure, &markers);
         check_native_cell_support(analysis);
         const auto& root = cell.body.front();
         if (declaration && !is_native_value(staged.types.locals.at(root.name), false))
@@ -612,7 +615,14 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
             }
         }
         detail::Effects effects;
-        const auto analysis = detail::analyze(declarations, false, nullptr, &effects);
+        const auto analysis = detail::analyze(declarations, false, nullptr, &effects, previous ? &previous->markers : nullptr);
+        detail::MarkerIdentities markers;
+        if (!analysis.inferred_results.empty()) {
+            for (const auto& marker : analysis.local_markers) {
+                const auto& identity = marker->info.coordinate_marker;
+                markers.emplace(identity->qualified_name, identity);
+            }
+        }
         if (callbacks.submitting && changes_required_effects(effects, callbacks.required_destructors))
             throw std::runtime_error("reload would change destructor effects required by native predicates");
         PureFunctions required_pure;
@@ -625,7 +635,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
             try {
                 auto checked_bindings = active->prior_bindings;
                 (void)detail::analyze_repl_cell(declarations, effects, active->expression,
-                                                checked_bindings, &new_requirements);
+                                                checked_bindings, &new_requirements, &markers);
             } catch (const Diagnostic&) {
                 throw std::runtime_error("reload would change effects required by the active native cell");
             }
@@ -636,10 +646,13 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
                 throw std::runtime_error("reload would change effects required by an active native predicate");
         // Active frames can still drop values whose last constructor was removed.
         auto code = mir::lower(declarations, analysis, false, true);
+        if (previous && code.inferred_results != previous->module.inferred_results)
+            throw std::runtime_error("inferred result type changed; use :load at the prompt");
         if (files.size() > 1 || project_file)
             for (const auto& file : files) code.sources.push_back(file.path);
         auto candidate = std::make_shared<NativeSession>(
-            std::move(files), std::move(declarations), std::move(interfaces), std::move(effects), std::move(code),
+            std::move(files), std::move(declarations), std::move(interfaces), std::move(effects), std::move(markers),
+            std::move(code),
             &callbacks, dispatch_native_call, write_native_output, read_native_input, sanitize_native);
         if (callbacks.active) callbacks.active->required_pure = std::move(required_pure);
         if (callbacks.submitting)

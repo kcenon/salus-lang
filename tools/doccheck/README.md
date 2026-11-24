@@ -87,7 +87,7 @@ python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build
 
 `import_prelude`를 지정한 §6.6에서는 래퍼가 합성 입력의 모듈도 가져와 `slice`와 `nifti`의 매개변수 타입을 해석한다. 표준 `med.geometry`는 원문과 합성 입력 모듈이 각각 평소의 로더로 가져온다. [좌표 입력 선언](../../tests/doc/prelude/med/doc_coordinates.sal)
 
-`compiler.items`의 `diagnostics`는 물리적 원본 행·열, 감싸는 코드 또는 연결된 파일의 위치를 구별한다. `expectations`는 행과 ID가 일치했는지, 다른 코드가 나왔는지, 그 행의 진단을 관측하지 못했는지 적는다. 지정 진단과 별도로 나온 오류가 있으면 항목을 통과시키지 않는다. 반환할 마지막 식이 없는 본문은 실제 `async fn … -> Result<void>` 래퍼(`async-result-void`)에서 검사한다. 값이 있는 마지막 식은 임시 본문에서 검사하며, 통과나 기대 진단 관측은 `body-only`로 표시한다. 일반 `Result<T>` 래퍼와 문서별 API 전제는 남아 있다.
+`compiler.items`의 `diagnostics`는 물리적 원본 행·열, 감싸는 코드 또는 연결된 파일의 위치를 구별한다. `expectations`는 행과 ID가 일치했는지, 다른 코드가 나왔는지, 그 행의 진단을 관측하지 못했는지 적는다. 지정 진단과 별도로 나온 오류가 있으면 항목을 통과시키지 않는다. 마지막 식이 없는 본문은 `async fn … -> Result<void>`(`async-result-void`)로 감싼다. 마지막 식이 있으면 그 식을 `Result::Ok(…)`의 인자로 두고 `async fn … -> Result<_>`(`async-result-inferred`)에서 검사한다. 시제품은 함수 반환 위치의 `Result<_>`에서 성공 타입을 추론하고 기본 `Error`를 사용한다. 문서별 매개변수와 합성 모듈은 두 래퍼에 적용된다.
 
 현재 원본에는 검사 미완료와 미관측 기대 진단이 남아 있으므로 이 명령은 1을 반환한다. JSON에서 개별 진단과 기대값을 확인할 수 있다. `--compiler` 없이 실행하면 기존 문법·표지 검사만 수행한다. [실제 98건 대조와 다음 범위](../../docs/prereg/p1a-doc-typecheck.md)
 

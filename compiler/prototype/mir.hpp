@@ -243,6 +243,8 @@ struct Module {
     std::vector<std::string> sources;
     // Slots exported by a native REPL cell on successful return, in prompt binding order.
     std::vector<Index> repl_binding_outputs{};
+    // The annotated underscore stays unchanged when reloading a function body.
+    std::map<std::pair<std::uint32_t, std::string>, std::string> inferred_results{};
 
     std::string_view spatial_label(Type type) const {
         if (type.kind == Type::PointSpace) return point_spaces.at(type.shape);

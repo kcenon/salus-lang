@@ -2746,6 +2746,93 @@ async fn later() { time::sleep_until(3).await; assert(true); }''')
     def repl(self, cells, *args):
         return subprocess.run(self.repl_command(*args), input=cells, text=True, capture_output=True, timeout=12)
 
+    def test_inferred_result_moves_owned_success_and_checks_each_return(self):
+        self.write('''module proof;
+struct Token { n: i32; ~Token() { io::println(self.n); } }
+fn make() -> Result < _ > { Result::Ok(Token { n: 7 }) }
+fn pass() -> Result<_> { let t = make()?; Result::Ok(t) }
+fn main() {
+    match pass() { Result::Ok(t) => io::println(t.n + 1), Result::Err(_) => io::println("error") };
+}
+''')
+        self.assert_engines((0, "8\n7\n", ""))
+        for body, code, message in (
+            ("if ok { return Result::Ok(1[mg]); } Result::Ok(1[mL])", "E_UNIT", "payload"),
+            ("if ok { Result::Ok(true) } else { Result::Ok(1) }", "E_TYPE", "payload"),
+            ("Result::Err(Error::OutOfRange(0, 0, 0))", "E_TYPE", "cannot infer the success type"),
+            ("bad(ok)", "E_TYPE", "recursive result inference"),
+            ("if ok { return Result::Ok(2); } u8::try_from(1)", "E_TYPE", "expects Result<f64>"),
+            ("let value = Result::Ok(2); value", "E_TYPE", "needs an expected Result type"),
+        ):
+            with self.subTest(body=body):
+                source = f"module proof; fn bad(ok: bool) -> Result<_> {{ {body} }} fn main() {{}}"
+                self.assertIn(message, self.reject(source, code))
+
+    def test_inferred_result_joins_concrete_and_contextual_branches_in_both_orders(self):
+        sources = ["module proof;", "fn one() -> Result<_> { Result::Ok(1[mg]) }"]
+        calls = []
+        expected = []
+        for concrete, contextual, outputs in (
+            ("one()", "Result::Err(Error::OutOfRange(0, 0, 0))", ("1 mg", "range")),
+            ("u8::try_from(1)", "Result::Ok(2)", ("1", "2")),
+        ):
+            for branches in ("if b {{ {0} }} else {{ {1} }}",
+                             "match b {{ true => {0}, false => {1} }}"):
+                for left, right, values in ((concrete, contextual, outputs), (contextual, concrete, outputs[::-1])):
+                    name = f"branch_{len(sources)}"
+                    body = branches.format(left, right)
+                    sources.append(f"fn {name}(b: bool) -> Result<_> {{ {body} }}")
+                    for flag, value in zip(("true", "false"), values):
+                        calls.append(f'match {name}({flag}) {{ Result::Ok(v) => io::println(v),'
+                                     ' Result::Err(_) => io::println("range") };')
+                        expected.append(value + "\n")
+        self.write("\n".join(sources) + "\nfn main() {\n" + "\n".join(calls) + "\n}\n")
+        self.assert_engines((0, "".join(expected), ""))
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_inferred_result_repl_keeps_payload_identity_and_checks_reload(self):
+        source = '''module proof;
+fn measure() -> Result<_> { Result::Ok(2[mg]) }
+fn sample() -> Result<_> { struct Local; Result::Ok(Point3::<Local>::new(1[mm], 2[mm], 3[mm])) }
+'''
+        self.write(source)
+        binding = "let held = match sample() { Result::Ok(p) => p, Result::Err(_) => assert(false) };\n"
+        distance = "match sample() { Result::Ok(p) => p.distance(held), Result::Err(_) => 0[mm] }\n"
+        marker = "held : Point3<proof::Local@3:35>"
+        ast = self.repl(":type measure()\n" + binding + distance, self.source)
+        self.assertEqual((ast.returncode, ast.stdout.splitlines(), ast.stderr),
+                         (0, ["Result<f64[mg]>", marker, "0 mm"], ""))
+        with self.live_native_repl(self.source) as (child, console, _, _):
+            console(":type measure()\n", "Result<f64[mg]>")
+            console(binding, marker)
+            console(distance, "0 mm")
+            self.write(source.replace("2[mg]", "2[g]"))
+            refused = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
+            self.assertIn(b"inferred result type changed", refused)
+            console(":type measure()\n", "Result<f64[mg]>")
+            self.write(source.replace("new(1[mm]", "new(4[mm]"))
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+            console(distance, "3 mm")
+            out, err = child.communicate(timeout=12)
+        self.assertEqual((child.returncode, out, err), (0, b"", b""))
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_inferred_result_debug_reload_preserves_the_checked_signature(self):
+        source = '''module proof;
+fn measure() -> Result<_> { Result::Ok(2[mg]) }
+fn main() {
+    match measure() { Result::Ok(value) => io::println(value), Result::Err(_) => {} };
+}
+'''
+        self.write(source)
+        with self.live_debugger() as (child, prompt):
+            self.write(source.replace("2[mg]", "2[g]"))
+            self.assertIn("type layout changed", prompt("reload"))
+            self.write(source.replace("2[mg]", "5[mg]"))
+            self.assertIn("updated function bodies", prompt("reload"))
+            out, err = child.communicate(b"c\n", timeout=12)
+        self.assertEqual((child.returncode, out), (0, b"5 mg\n"), err)
+
     NATIVE_REPL_FUNCTIONS = [
         "fn adjust(n: i32) -> i32 { n + 10 }",
         "fn sum(n: i32, choose: bool) -> i32 { if choose { adjust(n) } else { n } }",

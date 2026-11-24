@@ -82,8 +82,16 @@ public:
         }
         case Kind::Struct: {
             const auto& info = *type.structure;
-            const auto [it, added] = structs_.try_emplace(&info, module_.structures.size());
-            const Index id = it->second;
+            const auto [id, added] = [&]() -> std::pair<Index, bool> {
+                if (detail::is_checked_result(type)) {
+                    const auto& payload = info.variants.front().fields;
+                    const Type shape = payload.empty() ? Type::Unit : lower(payload.front(), pos);
+                    const auto [it, fresh] = results_.try_emplace(shape, module_.structures.size());
+                    return {it->second, fresh};
+                }
+                const auto [it, fresh] = structs_.try_emplace(&info, module_.structures.size());
+                return {it->second, fresh};
+            }();
             if (added) {
                 module_.structures.emplace_back();
                 StructShape layout;
@@ -117,6 +125,7 @@ private:
     std::map<detail::Kind, Index> resources_;
     std::map<std::pair<Type, std::int32_t>, Index> shapes_;
     std::unordered_map<const detail::StructInfo*, Index> structs_;
+    std::map<Type, Index> results_;
     std::map<PointKey, Index> point_spaces_;
 };
 
@@ -194,7 +203,7 @@ private:
             if (clause.kind == Contract::Kind::Pre) guard(clause, params, "pre");
         }
         Scope locals{&params, {}};
-        const bool implicit_ok = signature.result.structure == detail::checked_result_type(false).structure &&
+        const bool implicit_ok = detail::is_unit_result(signature.result) &&
             (decl.body.empty() || decl.body.back().kind != Statement::Kind::Tail ||
              analysis_.exprs.at(&decl.body.back().values.front()).type.kind == detail::Kind::Void);
         Index tail = statements(decl.body, locals, implicit_ok ? Type::Unit : fn_.result, decl.pos);
@@ -908,7 +917,9 @@ private:
         live_ = true;
         if (type == Type::Unit) return none;
         const Index success = slot(type);
-        fn_.code[append(Op::Field, e.pos, success, {value})].target = 1;
+        auto& extract = fn_.code[append(types_.owns(type) ? Op::TakeField : Op::Field, e.pos, success, {value})];
+        extract.target = 1;
+        extract.integer = 0;
         return success;
     }
 
@@ -919,6 +930,10 @@ private:
         const Type type = types_.lower(meta.type, e.pos);
         if (e.kind == K::Propagate) return propagate(e, scope, type);
         if (meta.builtin == B::TryFromU8) return checked_byte(e, scope, type);
+        if (meta.unit_result_argument) {
+            const Index value = expression(e.args.front(), scope);
+            return live_ && meta.variant ? make_variant(type, meta.variant->tag, {}, e.pos) : value;
+        }
         if (meta.variant || e.kind == K::Construct) {
             const Index header = meta.variant ? 1 : 0;
             std::vector<Index> fields(header + e.args.size());
@@ -1259,6 +1274,8 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
         const auto& f = *declarations[n];
         if (f.is_async) module.tasks = true;
         const auto& sig = analysis.signatures.at(&f);
+        if (analysis.inferred_results.contains(&f))
+            module.inferred_results.emplace(std::pair{f.pos.file, f.name}, detail::type_identity(sig.result));
         Function fn{f.name, f.pos, types.lower(sig.result, f.result.pos), f.params.size(), {}, {}, {}, none, {}, {}};
         for (Index i = 0; i < f.params.size(); ++i) {
             const Type type = types.lower(sig.params[i], f.params[i].type.pos);

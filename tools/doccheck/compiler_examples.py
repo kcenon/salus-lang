@@ -102,14 +102,16 @@ def section_for(snippet, sections):
 def compiler_pieces(layout, parameters="", prelude_import=""):
     if layout.wrapper != "async-body":
         return layout.pieces
-    *prefix, body = layout.pieces
+    *prefix, (body, offset) = layout.pieces
+    if prelude_import:
+        prefix.append((f"import {prelude_import};\n", -1))
+    result = "_" if layout.value_tail else "void"
+    prefix.append((f"async fn __doc_example({parameters}) -> Result<{result}> {{\n", -1))
     if not layout.value_tail:
-        if prelude_import:
-            prefix.append((f"import {prelude_import};\n", -1))
-        return [*prefix, (f"async fn __doc_example({parameters}) -> Result<void> {{\n", -1), body, ("\n}", -1)]
-    # A value tail needs a Result with the inferred success type. The
-    # fallback only checks the expression statement and remains body-only.
-    return [*prefix, ("async fn __doc_example() {\n", -1), body, ("\n;\n}", -1)]
+        return [*prefix, (body, offset), ("\n}", -1)]
+    tail = layout.tail_offset
+    return [*prefix, (body[:tail], offset), ("Result::Ok(", -1),
+            (body[tail:], offset + tail), ("\n)\n}", -1)]
 
 
 def mapped_position(snippet, pieces, line, column):
@@ -198,12 +200,14 @@ def check_snippet(root, salus, snippet, marker, grammar, projects, contexts, sec
             return dict(item, status="design-invalid",
                         preparation_error=dict(line=line, column=column, message=str(error)),
                         expectations=[dict(e, status="missing") for e in expectations])
-        if section and (layout.wrapper != "async-body" or layout.value_tail):
+        if section and layout.wrapper != "async-body":
             raise ValueError(f"document fixture needs a statement body at {snippet.path}:{snippet.line}")
         prelude_import = section["module"] if section and section.get("import_prelude") else ""
         pieces = compiler_pieces(layout, section["parameters"] if section else "", prelude_import)
         source = "".join(part for part, _ in pieces).encode("utf-8")
-        wrapper = "async-result-void" if layout.wrapper == "async-body" and not layout.value_tail else layout.wrapper
+        wrapper = layout.wrapper
+        if wrapper == "async-body":
+            wrapper = "async-result-inferred" if layout.value_tail else "async-result-void"
         item.update(wrapper=wrapper, value_tail=layout.value_tail,
                     hoisted_imports=layout.hoisted_imports)
         if layout.module is not None:
@@ -227,9 +231,6 @@ def check_snippet(root, salus, snippet, marker, grammar, projects, contexts, sec
     stdout = result.stdout.decode("utf-8")
     diagnostics, other = read_diagnostics(root, snippet, pieces, result.stderr.decode("utf-8"))
     status, observed, unmatched = classify(result.returncode, stdout, diagnostics, other, expectations)
-    if item["wrapper"] == "async-body" and status in ("accepted", "expected-errors"):
-        item["prototype_outcome"] = status
-        status = "body-only"
     item.update(status=status, source_sha256=sha256(source).hexdigest(), check_exit=result.returncode,
                 diagnostics=diagnostics, expectations=observed, unexpected_diagnostics=unmatched)
     if stdout or other:

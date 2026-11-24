@@ -93,7 +93,7 @@ class CompilerExamples(unittest.TestCase):
             ("module demo;\nfn f() { let value: i32 = true; }", 3, "expected-errors", "matched"),
             ("let value: i32 = true;", 2, "expected-errors", "matched"),
             ("let n: i32 = 300;\nlet b: u8 = u8::try_from(n)?;", None, "accepted", None),
-            ("let value: i32 = 8;\nvalue", None, "body-only", None),
+            ("let value: i32 = 8;\nvalue", None, "accepted", None),
             ("fn broken() -> i32 { ... }", None, "blocked", None),
         )
         for text, line, status, expected in inputs:
@@ -105,8 +105,76 @@ class CompilerExamples(unittest.TestCase):
                 }
                 item = audit.check_snippet(self.root, SALUS, snippet, markers, self.grammar, [], {})
                 self.assertEqual(item["status"], status, item)
+                if text.endswith("\nvalue"):
+                    self.assertEqual(item["wrapper"], "async-result-inferred")
                 if expected:
                     self.assertEqual(item["expectations"], [{"line": line, "code": "E_TYPE", "status": expected}])
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_actual_value_tail_preserves_section_parameters_import_and_coordinates(self):
+        project = self.put("fixture.salproj", 'entry "entry.sal";\n')
+        self.put("entry.sal", "module fixture;\n")
+        fixture = self.put("sensor.sal", """module med.units;
+export struct Sensor { raw: f64; }
+export fn read_f64(sensor: Sensor) -> f64 { sensor.raw }
+""")
+        section = {"project": project.name, "source": fixture.name, "module": "med.units",
+                   "import_prelude": True, "parameters": "sensor: units::Sensor, n: i32"}
+        prefix = '> let label = "한글";'
+        for before, tail, code, token in (
+            ("", "sensor.read_f64() as f64[mm[Hg]]", None, None),
+            ("", "u8::try_from(n)?", None, None),
+            ("", "unknown + 1", "E_NAME", "unknown"),
+            ("", "sensor.read_f64() + true", "E_TYPE", "+"),
+            (" let bad: i32 = true;", "n", "E_TYPE", "true"),
+        ):
+            with self.subTest(tail=tail):
+                raw = f"{prefix}{before} {tail}"
+                snippet = self.snippet("> ~~~salus\n> import med.units.{read_f64};\n" + raw + "\n> ~~~\n")
+                marker = {"path": snippet.path, "kind": snippet.kind, "line": snippet.line,
+                          "mode": "normal", "detail": "normal",
+                          "expectations": [] if code is None else [{"line": 3, "code": code}]}
+                result = audit.check_snippet(self.root, SALUS, snippet, marker, self.grammar, [], {}, section)
+                self.assertEqual(result["wrapper"], "async-result-inferred", result)
+                self.assertEqual(result["doc_prelude"], fixture.name, result)
+                self.assertEqual(result["status"], "accepted" if code is None else "expected-errors", result)
+                self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in result["diagnostics"]],
+                                 [] if code is None else [(3, raw.index(token) + 1, code, "source")])
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_actual_inferred_result_executes_value_and_propagation_in_all_engines(self):
+        snippet = self.snippet("~~~salus\nlet byte = u8::try_from(n)?;\n2.5[mg]\n~~~\n")
+        layout = snippet_layout(self.grammar, snippet)
+        wrapped = "".join(text for text, _ in audit.compiler_pieces(layout, "n: i32"))
+        source = self.put("proof.sal", wrapped + '''
+async fn main() {
+    match choose(true).await {
+        Result::Ok(value) => io::println(value),
+        Result::Err(_) => io::println("unexpected"),
+    };
+    match choose(false).await {
+        Result::Ok(_) => io::println("unexpected"),
+        Result::Err(Error::OutOfRange(_, _, _)) => io::println("range"),
+    };
+    match empty() {
+        Result::Ok => io::println("ok"),
+        Result::Err(_) => io::println("unexpected"),
+    };
+}
+async fn choose(valid: bool) -> Result<_> {
+    if valid { return __doc_example(1).await; }
+    if valid { other() } else { __doc_example(300).await }
+}
+fn other() -> Result<_> { Result::Ok(1.0[mg]) }
+fn empty() -> Result<_> { Result::Ok(io::println("effect")) }
+''')
+        native = self.root / "proof"
+        build = subprocess.run([SALUS, "build", "-o", native, source], capture_output=True, timeout=30)
+        self.assertEqual((build.returncode, build.stdout, build.stderr), (0, b"", b""))
+        for command in ([SALUS, "run", source], [SALUS, "run", "--engine", "mir", source], [native]):
+            with self.subTest(command=command):
+                result = subprocess.run(command, capture_output=True, timeout=10)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"2.5 mg\nrange\neffect\nok\n", b""))
 
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")

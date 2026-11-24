@@ -96,6 +96,7 @@ ReloadResult LiveCode::publish(std::unique_ptr<Module> module, const Program& pr
                                const std::vector<std::string_view>& texts, std::string hash,
                                const std::set<std::pair<std::uint32_t, std::string>>& changed_async,
                                const DebugSite* site) {
+    if (module->inferred_results != current().code.inferred_results) return {"interface", {}, {}};
     for (const auto& key : changed_async) {
         const auto it = active_.find(key);
         if (it != active_.end() && !it->second.expired()) return {"async", {}, {}};
@@ -215,6 +216,7 @@ ReloadResult LiveCode::prepare(const std::vector<std::optional<std::string>>& te
             for (const auto& name : changes.changed_async) out.changed.emplace(i, name);
         }
         out.module = std::make_unique<Module>(lower(fresh, true));
+        if (out.module->inferred_results != current().code.inferred_results) return {"interface", {}, {}};
         for (const auto& file : files) out.module->sources.push_back(file.path);
         out.program = std::move(fresh);
         out.parts = std::move(parts);
@@ -253,6 +255,7 @@ ReloadResult LiveCode::prepare_single(std::string text, const Program& base, Can
         if (!changes.compatible) return {"interface", {}, {}};
         for (const auto& name : changes.changed_async) out.changed.emplace(0, name);
         out.module = std::make_unique<Module>(lower_single_revision(fresh));
+        if (out.module->inferred_results != current().code.inferred_results) return {"interface", {}, {}};
         out.files = {{path_, std::move(text), {}}};
         out.program = std::move(fresh);
         return {"ready", {}, {}};

@@ -45,6 +45,7 @@ class Layout(NamedTuple):
     hoisted_imports: int
     pieces: list  # (text, original offset), or a negative anchor for synthetic text
     module: Optional[str] = None
+    tail_offset: Optional[int] = None
 
 
 # 완전한 모듈·선언 조각·함수 본문을 각각 맞는 문법 시작점에 넣는다. 문서에 생략된 바깥 구조만 보충한다.
@@ -116,7 +117,7 @@ def snippet_layout(grammar, snippet):
             remaining.parse("expr", start)
             _file(grammar, function + [(body[:start], 0), ("Ok(", ~start),
                                        (body[start:], start), ("\n)\n}", ~end)])
-            return Layout("async-body", True, len(imports), module + [(body, 0)])
+            return Layout("async-body", True, len(imports), module + [(body, 0)], tail_offset=start)
         except Problem:
             continue
     _file(grammar, function + [(body, 0), ("\nOk(())\n}", ~end)])

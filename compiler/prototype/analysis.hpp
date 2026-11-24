@@ -23,6 +23,8 @@ struct CoordinateMarker {
     bool local = false;
 };
 
+using MarkerIdentities = std::map<std::string, std::shared_ptr<const CoordinateMarker>>;
+
 struct Frame {
     enum Builtin { Lps, Ras };
     Builtin builtin = Lps;
@@ -87,6 +89,7 @@ struct StructInfo : FieldLayout {
     std::string module;
     std::shared_ptr<const CoordinateMarker> coordinate_marker;
     std::optional<Frame::Builtin> standard_frame;
+    enum class ResultKind { None, Inferred, Concrete } result_kind = ResultKind::None;
     std::vector<VariantInfo> variants;
     std::unordered_map<std::string, std::size_t> variant_indices;
     std::vector<const Function*> destructors; // 자신의 소멸자와 도달 가능한 필드 소멸자다.
@@ -102,10 +105,19 @@ struct LocalMarker {
     StructInfo info;
 };
 
+struct BuiltinEnum {
+    Structure decl;
+    StructInfo info;
+
+    BuiltinEnum(std::string name, std::vector<std::pair<std::string, std::vector<Type>>> members,
+                StructInfo::ResultKind result_kind = StructInfo::ResultKind::None);
+};
+
 // 내장 Result는 일반 명목 열거형과 같은 레이아웃·소유권 규칙을 사용한다.
 Type checked_error_type();
 Type checked_result_type(bool has_byte);
 bool is_checked_result(const Type& type);
+bool is_unit_result(const Type& type);
 
 // SleepUntil(time::sleep_until(i32) => void)은 항상 Await의 피연산자다.
 // ClockNow(time::now() => i32)는 동기적 시계 읽기다.
@@ -147,6 +159,7 @@ struct ExprInfo {
     Method method = Method::None;     // Method 표현식의 해석된 메서드다.
     std::size_t field_index = 0;      // 필드 투영이다.
     std::vector<std::size_t> field_indices; // 소스 순서의 초기화자다.
+    bool unit_result_argument = false; // 값 없는 Ok 인자도 효과를 평가한다.
     std::optional<std::int64_t> i64_literal;
     std::optional<std::uint32_t> unsigned_literal;
     std::optional<std::int32_t> i32_literal; // 즉시 음수 리터럴의 부호를 포함한다.
@@ -182,6 +195,7 @@ struct ClosureInfo {
 // 검사 중 얻은 식·패턴·서명 정보를 AST 노드와 연결한다. 실행기와 MIR 변환기는 이 결정에서 같은 연산을 선택한다.
 struct Analysis {
     StructTable structures;
+    std::unordered_map<const Function*, BuiltinEnum> inferred_results;
     std::vector<std::unique_ptr<LocalMarker>> local_markers;
     std::vector<std::unique_ptr<ClosureInfo>> closures;
     std::map<std::string, const Function*> functions;
@@ -234,10 +248,12 @@ struct Effects {
     Callers callees;
     FunctionSet predicate_targets;
 };
-Analysis analyze(const Program& program, bool require_main = true, Callers* callers = nullptr, Effects* effects = nullptr);
+Analysis analyze(const Program& program, bool require_main = true, Callers* callers = nullptr, Effects* effects = nullptr,
+                 const MarkerIdentities* markers = nullptr);
 // Check a synchronous expression against already accepted module declarations and transitive effects.
 Analysis analyze_repl_cell(const Program& program, const Effects& effects, const Function& cell,
-                           CellBindings& staged, FunctionSet* required_pure = nullptr);
+                           CellBindings& staged, FunctionSet* required_pure = nullptr,
+                           const MarkerIdentities* markers = nullptr);
 void collect_diagnostics(const Program& program, bool require_main, std::size_t limit,
                          std::vector<Diagnostic>& diagnostics);
 // 선언 전체를 모으는 단계에서 분석을 중단했으면 false다. 본문 오류는 각 본문에서 복구한다.
@@ -247,5 +263,6 @@ std::optional<int> execute_checked(const Analysis& analysis, std::ostream& out, 
 
 // 진단이 검사된 타입에 쓰는 표기다. 예: f64[mg] 또는 Phi<str>.
 std::string type_spelling(const Type& type);
+std::string type_identity(const Type& type);
 
 } // namespace salus::detail

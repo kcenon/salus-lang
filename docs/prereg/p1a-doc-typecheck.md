@@ -185,3 +185,28 @@ python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k standa
 python3 -IB -m unittest discover -s tests/doc
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
+
+## 값을 반환하는 문서 본문
+
+문서 본문의 마지막 식은 원본 토큰을 유지한 채 `Result::Ok(…)`의 인자로 들어간다. 실제 `async fn … -> Result<_>`에서 시제품의 타입 검사기가 그 식의 성공 타입과 기본 `Error`를 사용한다. 문맥에 지정한 매개변수와 합성 모듈도 이 래퍼에 전달한다. 반환 위치의 `_`가 시제품의 추론 표기이며, 다른 타입 위치에는 기존 `Result<u8>`와 `Result<void>`의 명시 표기를 사용한다. [문서 검사 도구](../../tools/doccheck/README.md#시제품에서-타입-검사하기)
+
+먼저 검사한 명시적 `return Result::Ok(2)`의 성공 값에는 기본 리터럴 타입인 `f64`가 적용된다. 뒤의 꼬리식은 그 성공 타입에 맞아야 하므로 `Result<u8>`이면 `E_TYPE`이다. 함수 반환 문맥은 반환 식에 적용된다. 타입 주석 없는 `let value = Result::Ok(…)`에서는 생성자에 기대 타입이 필요하다는 `E_TYPE`이 발생한다.
+
+합성 센서의 `read_f64` 결과에 `mm[Hg]`를 붙인 마지막 식과 `u8::try_from(n)?` 마지막 식이 실제 타입 검사를 통과했다. 인용 블록의 한글 문자열 뒤에서 시작하는 마지막 식의 이름 오류와 그 식 안의 연산자 타입 오류는 각각 원본의 이름과 연산자 열에 대응했다. 실행 대조에서 AST·MIR·네이티브 모두 성공한 `f64[mg]` 값으로 `2.5 mg`를 출력했고 검사 변환 실패는 `Error::OutOfRange`로 반환했다. `void` 식을 감쌌을 때도 효과를 한 번 수행한 뒤 `Ok`를 반환했다. [문서 래퍼와 실행 회귀](../../tests/doc/test_compiler_examples.py)
+
+소유한 성공 값을 `?`로 꺼낸 뒤 반환하면 세 실행기에서 소멸자가 한 번 실행됐다. `if`와 `match`에서 구체적인 `Result`를 주는 분기가 다른 분기의 `Err`나 `Ok` 리터럴에 성공 타입을 제공하는 것도 두 분기 순서로 확인했다. AST·네이티브 REPL에서 성공 값의 타입을 확인했고 지역 좌표계의 점을 다음 셀에서 사용했다. 성공 타입이 달라지는 본문 교체는 디버거와 네이티브 REPL에서 거부됐다. 같은 타입의 본문으로 교체한 뒤에도 이전 셀의 점으로 거리를 계산했다. [추론된 반환 타입 회귀](../../tests/prototype/test_cli.py)
+
+원본 98건이 설계 문법을 통과했다. 타입 검사 결과는 일반 통과 57건, 지정 진단 일치 3건, 중단 31건, 유보 7건이다. 진단 표지 21개 중 3개가 일치했고 12개가 미관측, 6개가 유보다. 마지막 식이 있는 원본 블록 세 곳을 `async-result-inferred`로 검사했고, 세 곳 모두 기존 `E_SYNTAX` 위치에서 중단됐다.
+
+| 원본 블록 | 변경 전과 후의 원본 `E_SYNTAX` 위치 | 구문 범위 |
+| --- | --- | --- |
+| [§2.10](../02-syntax.md#210-비동기와-구조적-동시성), 281행 | 282행 1열·30열 | 본문의 `async fn`과 `&PacsClient` |
+| [§3.10](../03-safety.md#310-실패-모델-패닉에서-안전-상태로), 221행 | 221행 25열 | 이름 있는 인자의 `:` |
+| [REST 클라이언트](../05-network-hl7.md#rest-클라이언트), 197행 | 197행 66열, 200행 23열, 206행 5열 | 이름 있는 인자의 `:`, 메서드의 `::<…>`, `for await` |
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k inferred_result
+python3 -IB -m unittest discover -s tests/doc
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```
