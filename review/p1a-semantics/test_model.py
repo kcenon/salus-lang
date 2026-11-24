@@ -140,5 +140,48 @@ class Purity(unittest.TestCase):
                 self.assertEqual(analyze((("phi_map", expression),), functions=effectful), ("E_PHI", ()))
 
 
+class Compositions(unittest.TestCase):
+    def test_seeded_local_loan_releases_after_await_join_drop_or_panic(self):
+        rng = random.Random(8502)
+        for finish in ("join", "drop", "panic"):
+            for mode in ("shared", "exclusive"):
+                for sample in range(8):
+                    guards = tuple(f"guard_{index}" for index in range(rng.randint(1, 3)))
+                    await_owner = rng.choice(guards)
+                    body = tuple(("own", name) for name in guards) + (
+                        ("await_now", ((rng.choice(("shared", "exclusive")), await_owner),)),)
+                    if finish == "panic":
+                        body += (("panic",), ("use", await_owner))
+                    end = "join" if finish == "panic" else finish
+                    term = (("own", "ctx"), ("task", "local", ((mode, "ctx"),), body, end),
+                            ("move", "returned", "ctx"), ("use", "returned"))
+                    boundary = "panic:notify" if finish == "panic" else f"task:{end}"
+                    expected = ("task:local", "await", boundary,
+                                *(f"drop:{name}" for name in reversed(guards)),
+                                "use:returned", "drop:ctx")
+                    with self.subTest(finish=finish, mode=mode, sample=sample):
+                        self.assertEqual(analyze(term), ("E_BORROW", ()))
+                        self.assertEqual(analyze(term, phase=2), (None, expected))
+
+    def test_seeded_phi_dispatch_requires_all_call_chains_to_be_pure(self):
+        rng = random.Random(8503)
+        for effect in (None, "cell_write", "sink", "unresolved"):
+            for sample in range(8):
+                functions = {"pure": (("compute",),)}
+                if effect != "unresolved":
+                    functions["leaf"] = (("compute",) if effect is None else (effect,),)
+                target = "leaf"
+                for index in range(rng.randint(1, 3)):
+                    name = f"call_{index}"
+                    functions[name] = (("call", target),)
+                    target = name
+                choices = ["pure", target]
+                rng.shuffle(choices)
+                term = (("phi_map", (("dispatch", tuple(choices)),)),)
+                with self.subTest(effect=effect, sample=sample):
+                    self.assertEqual(analyze(term, functions=functions),
+                                     (None, ("phi",)) if effect is None else ("E_PHI", ()))
+
+
 if __name__ == "__main__":
     unittest.main()
