@@ -51,7 +51,7 @@ struct Object;
 using ObjectHandle = std::shared_ptr<Object>;
 
 using Value = std::variant<std::monostate, std::int32_t, double, bool, std::string, Protected,
-                           ArrayHandle, ObjectHandle, Point, Affine, I32Range, std::int32_t*, std::uint8_t, std::uint16_t>;
+                           ArrayHandle, ObjectHandle, Point, Affine, I32Range, std::int32_t*, std::uint8_t, std::uint16_t, std::uint32_t>;
 
 // 불변 복사 배열이다. 반복 배열은 논리적 길이와 관계없이 물리적 요소를
 // 최대 하나만 저장한다. 리터럴 배열은 모든 요소를 저장한다.
@@ -185,7 +185,7 @@ private:
         case Type::Phi:
         case Type::PatientId: return "<masked>";
         case Type::I32:
-        case Type::U8: case Type::U16:
+        case Type::U8: case Type::U16: case Type::U32:
         case Type::Range:
         case Type::Bool:
         case Type::F64:
@@ -476,16 +476,18 @@ private:
         throw std::logic_error("mir::run: unsupported unary operator " + inst.text);
     }
 
-    static std::int32_t integer_value(const Value& value) {
+    static std::int64_t integer_value(const Value& value) {
         if (const auto* small = std::get_if<std::uint8_t>(&value)) return *small;
         if (const auto* large = std::get_if<std::uint16_t>(&value)) return *large;
+        if (const auto* word = std::get_if<std::uint32_t>(&value)) return *word;
         return as<std::int32_t>(value);
     }
 
-    static Value integer_slot(Type type, std::int32_t value) {
+    static Value integer_slot(Type type, std::int64_t value) {
         if (type == Type::U8) return static_cast<std::uint8_t>(value);
         if (type == Type::U16) return static_cast<std::uint16_t>(value);
-        return value;
+        if (type == Type::U32) return static_cast<std::uint32_t>(value);
+        return static_cast<std::int32_t>(value);
     }
 
     template <typename T>
@@ -553,7 +555,7 @@ private:
     static void display(std::string& text, Type type, std::string_view unit, const Value& value) {
         if (!unit.empty() && type != Type::F64) throw std::logic_error("mir::run: unit suffix on non-f64 display");
         switch (type.kind) {
-        case Type::I32: case Type::U8: case Type::U16: text += std::to_string(integer_value(value)); return;
+        case Type::I32: case Type::U8: case Type::U16: case Type::U32: text += std::to_string(integer_value(value)); return;
         case Type::Range: text += as<I32Range>(value).text(); return;
         case Type::Bool: text += as<bool>(value) ? "true" : "false"; return;
         case Type::Text: text += as<std::string>(value); return;

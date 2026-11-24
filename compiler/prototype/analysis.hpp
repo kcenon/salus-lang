@@ -25,7 +25,7 @@ enum class Frame { Lps, Ras };
 // Atomic은 공유되는 순차 일관 i32 셀(AtomicI32)의 불투명한 Copy 핸들이다.
 // 복사본과 복제본은 같은 셀을 공유한다.
 enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId, Array, Struct,
-                  Channel, TaskScope, Atomic, Cell, CellRef, Closure, JobPriority, Range, Bytes, TcpListener, TcpStream, UInt8, UInt16 };
+                  Channel, TaskScope, Atomic, Cell, CellRef, Closure, JobPriority, Range, Bytes, TcpListener, TcpStream, UInt8, UInt16, UInt32 };
 
 struct StructInfo;
 struct ClosureInfo;
@@ -112,6 +112,7 @@ struct ExprInfo {
     Method method = Method::None;     // Method 표현식의 해석된 메서드다.
     std::size_t field_index = 0;      // 필드 투영이다.
     std::vector<std::size_t> field_indices; // 소스 순서의 초기화자다.
+    std::optional<std::uint32_t> unsigned_literal;
     std::optional<std::int32_t> i32_literal; // 즉시 음수 리터럴의 부호를 포함한다.
 };
 

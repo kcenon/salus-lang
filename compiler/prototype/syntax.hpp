@@ -155,6 +155,7 @@ struct Statement {
     std::vector<Expr> values; // LetElse: 대상, 그다음 선택적 실패 블록이다.
     std::vector<Pattern> patterns{}; // LetElse에만 해당하며, else 없는 let은 반박 불가능해야 한다.
     bool is_mutable = false; // 'var'로 작성한 Let 또는 LetElse이며, 바인딩하는 모든 이름이 가변이다.
+    bool is_const = false;   // 컴파일 타임에 평가하는 지역 선언이다.
 };
 
 struct Contract {

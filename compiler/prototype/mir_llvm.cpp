@@ -102,7 +102,7 @@ constexpr std::string_view kResultUnitShim = "@salus.result_unit";
 std::string llvm_type(Type type) {
     switch (type.kind) {
     case Type::Unit: return "void";
-    case Type::I32: return "i32";
+    case Type::I32: case Type::U32: return "i32";
     case Type::U8: return "i8";
     case Type::U16: return "i16";
     case Type::Range: return "[3 x i64]";
@@ -245,6 +245,7 @@ private:
 // 생성된 코드가 실제로 참조하는 외부 함수를 나타낸다.
 struct RuntimeUse {
     bool write_i32 = false;
+    bool write_u32 = false;
     bool write_range = false;
     bool write_f64 = false;
     bool write_quantity = false;
@@ -335,6 +336,7 @@ struct RuntimeUse {
     void emit(std::ostream& out) const {
         const std::pair<bool, std::string> declarations[] = {
             {write_i32, "declare void @salus_write_i32(i32)"},
+            {write_u32, "declare void @salus_write_u32(i32)"},
             {write_range, "declare void @salus_write_range(ptr)"},
             {write_f64, "declare void @salus_write_f64(double)"},
             {write_quantity, "declare void @salus_write_quantity(double, ptr, i64)"},
@@ -911,8 +913,8 @@ private:
 
     std::string extend_unsigned(Index src, Type target) {
         const Type source = slot_type(src);
-        if (!is_small_unsigned(source) ||
-            (target != Type::I32 && !(source == Type::U8 && target == Type::U16)))
+        if (!is_unsigned_integer(source) || source == Type::U32 ||
+            (target != Type::I32 && target != Type::U32 && !(source == Type::U8 && target == Type::U16)))
             invalid("expected lossless unsigned integer widening");
         const std::string value = load(src);
         const std::string result = temp();
@@ -980,7 +982,7 @@ private:
         case Op::ToFloat: {
             const Index src = arg(ins, 0);
             const Type source = slot_type(src);
-            if (source != Type::I32 && !is_small_unsigned(source))
+            if (source != Type::I32 && !is_unsigned_integer(source))
                 invalid("ToFloat operand must be an integer");
             const std::string value = load(src);
             const std::string result = temp();
@@ -1329,7 +1331,7 @@ private:
         const bool equality = op == "==" || op == "!=";
         const std::string result = temp();
         switch (type.kind) {
-        case Type::I32: case Type::U8: case Type::U16: {
+        case Type::I32: case Type::U8: case Type::U16: case Type::U32: {
             std::string pred = op == "==" ? "eq" : op == "!=" ? "ne" : op == "<" ? "slt"
                              : op == "<=" ? "sle" : op == ">" ? "sgt" : "sge";
             if (type != Type::I32 && !equality) pred.front() = 'u';
@@ -1857,6 +1859,10 @@ private:
             invalid("unit suffix on non-f64 print");
         }
         switch (type.kind) {
+        case Type::U32:
+            ctx_.runtime.write_u32 = true;
+            print_call("@salus_write_u32", "i32 " + load(src));
+            return;
         case Type::I32: case Type::U8: case Type::U16: {
             const std::string value = type == Type::I32 ? load(src) : extend_unsigned(src, Type::I32);
             ctx_.runtime.write_i32 = true;
@@ -1956,6 +1962,7 @@ private:
             case Type::I32: kind = FormatKind::I32; break;
             case Type::U8: kind = FormatKind::U8; break;
             case Type::U16: kind = FormatKind::U16; break;
+            case Type::U32: kind = FormatKind::U32; break;
             case Type::Range: kind = FormatKind::Range; break;
             case Type::F64: kind = FormatKind::F64; break;
             case Type::Bool: kind = FormatKind::Bool; break;

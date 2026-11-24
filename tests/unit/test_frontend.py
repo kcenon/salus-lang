@@ -56,6 +56,7 @@ EXPECTED_STDOUT = (
     "shared_cell: 12 passed\n"
     "move_closure: 12 passed\n"
     "unsigned_scalars: 10 passed\n"
+    "block_constants: 7 passed\n"
     "mir_guards: 7 passed\n"
     "mir_input: 5 passed\n"
     "mir_projections: 10 passed\n"

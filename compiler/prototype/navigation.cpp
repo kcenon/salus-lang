@@ -237,7 +237,8 @@ private:
             if (st.kind != Statement::Kind::Let) continue;
             const auto checked = analysis_.locals.find(&st);
             std::string type = checked == analysis_.locals.end() ? st.annotation.name : detail::type_spelling(checked->second);
-            local(scope, st.name, (st.is_mutable ? "var " : "let ") + st.name + (type.empty() ? "" : ": " + type), st.pos, parent);
+            const char* keyword = st.is_const ? "const " : st.is_mutable ? "var " : "let ";
+            local(scope, st.name, keyword + st.name + (type.empty() ? "" : ": " + type), st.pos, parent);
         }
     }
     int field(const std::string& structure, const std::string& name) const {

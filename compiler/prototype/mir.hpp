@@ -31,14 +31,14 @@ inline constexpr Index none = std::numeric_limits<Index>::max();
 
 struct Type {
     enum Kind { Unit, I32, F64, Bool, Text, Phi, PatientId, Array, Struct, Channel, TaskScope, Atomic,
-                PointLps, PointRas, AffineLpsRas, AffineRasLps, Range, CellRef, U8, U16 };
+                PointLps, PointRas, AffineLpsRas, AffineRasLps, Range, CellRef, U8, U16, U32 };
     Kind kind;
     Index shape; // 배열 또는 명목 구조체 레이아웃 인덱스이며, 스칼라는 none이다.
     constexpr Type(Kind k = Unit, Index s = none) : kind(k), shape(s) {}
     auto operator<=>(const Type&) const = default;
 };
 
-constexpr bool is_small_unsigned(Type type) { return type == Type::U8 || type == Type::U16; }
+constexpr bool is_unsigned_integer(Type type) { return type == Type::U8 || type == Type::U16 || type == Type::U32; }
 constexpr bool is_point(Type type) { return type == Type::PointLps || type == Type::PointRas; }
 constexpr bool is_affine(Type type) { return type == Type::AffineLpsRas || type == Type::AffineRasLps; }
 
@@ -111,7 +111,7 @@ struct Instruction {
     Index dst = none;
     std::vector<Index> args;
     std::string text;      // 문자열 바이트, 연산자, 출력 단위 접미사 또는 Guard 종류이다.
-    std::int32_t integer = 0; // 정수/불리언 상수이며, 열거형 생성과 투영에서는 활성 레이아웃이다.
+    std::int64_t integer = 0; // i32와 u32 범위를 담는 정수/불리언 상수이며, 열거형 생성과 투영에서는 활성 레이아웃이다.
     double number = 0;     // f64 리터럴 또는 Scale 변환 계수이다.
     // Scale 전용: 아핀(온도 지점) 변환의 덧셈 오프셋이다.
     // Scale은 number * x를 계산한 뒤 offset을 더하며, 이는 별도로 반올림되는 두 번의

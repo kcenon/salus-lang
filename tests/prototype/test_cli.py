@@ -1832,7 +1832,7 @@ int main() {
                    "    let m: f64[mg] = 1.0[mg];\n    let b: bool = true;\n}\n")
         self.assertEqual(invoke("check", self.source).returncode, 0)
         for body, column, text in [
-            ("let x: u32 = 1;", 12, "unsupported type 'u32'"),
+            ("let x: u64 = 1;", 12, "unsupported type 'u64'"),
             ("let x: self::Data = 1;", 12, "unsupported type 'self'"),
             ("let x: Phi::Data = 1;", 15, "expected '<' after Phi"),
             ("let x: i32::Data::More = 1;", 21, "a type path is written Type or module::Type"),
@@ -4638,6 +4638,17 @@ fn run(fails: bool) {
             rejected = self.repl(":help\n", "--engine", "native", self.source)
             self.assertEqual((rejected.returncode, rejected.stdout), (2, ""))
             self.assertIn(message, rejected.stderr)
+        for width in ("u8", "u16", "u32"):
+            for body, message in (
+                (f"fn f() -> {width} {{ 1 }}", "unsupported native REPL parameter or result type"),
+                (f"fn f() -> bool {{ const N: {width} = 1; N > 0 }}", "unsupported native REPL function value type"),
+            ):
+                with self.subTest(width=width, body=body):
+                    self.write("module sample; " + body)
+                    self.assertEqual(invoke("check", "--library", self.source).returncode, 0)
+                    result = self.repl("f()\n", "--engine", "native", self.source)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                     (2, "", f"salus repl: {message}\n"))
         for args in ((), ("--input", self.source)):
             rejected = self.repl("", "--engine", "native", *args)
             self.assertEqual((rejected.returncode, rejected.stdout, rejected.stderr),

@@ -30,6 +30,7 @@ bool same_pattern(const ast::Pattern& a, const ast::Pattern& b);
 
 bool same_statement(const ast::Statement& a, const ast::Statement& b) {
     return a.kind == b.kind
+        && a.is_const == b.is_const
         && a.name == b.name
         && same_type(a.annotation, b.annotation)
         && std::ranges::equal(a.patterns, b.patterns, same_pattern)

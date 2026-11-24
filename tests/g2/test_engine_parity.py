@@ -855,6 +855,34 @@ async fn main() {
 )
 
 
+
+CONST_RUNS = (
+    Run("block-const-and-u32-storage", "접힌 정수 상수·렉시컬 가림·32비트의 최댓값과 명시적 확장",
+        "docs/02-syntax.md#23-바인딩과-기본-타입",
+        r'''module limits;
+struct Packet { value: u32; }
+fn pack(raw: u32) -> Packet { Packet { value: raw } }
+fn expand(byte: u8, half: u16) -> [u32; 2] { [byte as u32, half as u32] }
+fn main() {
+    const MAX_BED: u32 = 600;
+    {
+        const MAX_BED: u32 = 40000 + 25536;
+        io::println(MAX_BED);
+    };
+    io::println(MAX_BED);
+    const WORD: u32 = 65536 * 65535 + 65535;
+    let values: [u32; 2] = [0, WORD];
+    let payload = pack(values[1]);
+    assert(payload.value > 2147483648);
+    assert(values[0] == 0);
+    let narrow = expand(255, 65535);
+    io::println(payload.value);
+    io::println(f"{narrow[0]} {narrow[1]} {payload.value} {(payload.value as f64) + 0.5}");
+}
+''', 0, lines("65536", "600", "4294967295", "255 65535 4294967295 4294967295.5")),
+)
+
+
 # ===== 표 등록부 ============================================================================================
 # 시험 메서드 이름 → 그 메서드가 실행하는 사례 표.
 #   test_case_tables_are_registered  모듈의 사례 표는 모두 정확히 한 번 여기에 있고, 여기의 이름은 모두 unittest가 수집하는
@@ -870,6 +898,7 @@ SUITES = {
     "test_cell_values_and_shared_loans": (CELL_RUNS,),
     "test_local_move_closures": (CLOSURE_RUNS,),
     "test_small_unsigned_in_every_engine": (UNSIGNED_RUNS,),
+    "test_block_constants_and_u32_in_every_engine": (CONST_RUNS,),
     "test_recursion_depth_boundaries": (DEPTH_RUNS,),
     "test_text_length_and_content_boundaries": (TEXT_RUNS,),
 }
@@ -1054,6 +1083,9 @@ class EngineParity(unittest.TestCase):
         self.check_runs()
 
     def test_small_unsigned_in_every_engine(self):
+        self.check_runs()
+
+    def test_block_constants_and_u32_in_every_engine(self):
         self.check_runs()
 
     def test_recursion_depth_boundaries(self):

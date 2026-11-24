@@ -220,13 +220,13 @@ Type array_type(Type element, std::int32_t length, Position pos) {
     return t;
 }
 
-bool is_small_unsigned(Kind kind) {
-    return kind == Kind::UInt8 || kind == Kind::UInt16;
+bool is_unsigned_integer(Kind kind) {
+    return kind == Kind::UInt8 || kind == Kind::UInt16 || kind == Kind::UInt32;
 }
 
 // 기대 타입을 배열 아니면 리터럴의 부호 없는 폭에 전달한다.
 const Type* literal_context(const Type& t) {
-    return t.kind == Kind::Array || is_small_unsigned(t.kind) ? &t : nullptr;
+    return t.kind == Kind::Array || is_unsigned_integer(t.kind) ? &t : nullptr;
 }
 
 bool same_type(const Type& a, const Type& b) {
@@ -285,6 +285,7 @@ std::string type_text(const Type& t) {
         return "i32";
     case Kind::UInt8: return "u8";
     case Kind::UInt16: return "u16";
+    case Kind::UInt32: return "u32";
     case Kind::Cell: return "Cell<i32>";
     case Kind::CellRef: return "&Cell<i32>";
     case Kind::Closure: return "move closure";
@@ -394,6 +395,7 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named, int 
     }
     if (s == "u8") return simple_type(Kind::UInt8);
     if (s == "u16") return simple_type(Kind::UInt16);
+    if (s == "u32") return simple_type(Kind::UInt32);
     if (s.starts_with("Cell<")) {
         if (s != "Cell<i32>") fail(pos, "E_TYPE", "only Cell<i32> is supported");
         return simple_type(Kind::Cell);
@@ -454,7 +456,7 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named, int 
     }
     fail(pos, "E_TYPE",
          "unsupported type `" + s +
-             "`; supported types are f64, f64[unit], i32 (without a unit), u8, u16, bool, str, &str, String, void, "
+             "`; supported types are f64, f64[unit], i32 (without a unit), u8, u16, u32, bool, str, &str, String, void, "
              "Point3<Lps>, Point3<Ras>, Affine<From,To>, Phi<str>, PatientId, Channel<i32>, AtomicI32, arrays [T;N] and declared structs or enums");
 }
 
@@ -880,7 +882,7 @@ private:
 
     void collect_structures() {
         static const std::unordered_set<std::string> builtin_names = {
-            "void", "f64", "i32", "u8", "u16", "bool", "str", "String", "PatientId", "Point3", "Affine", "Phi",
+            "void", "f64", "i32", "u8", "u16", "u32", "bool", "str", "String", "PatientId", "Point3", "Affine", "Phi",
             atomic_name, "Bytes", "TcpListener", "TcpStream"
         };
         for (const Structure& decl : program_.structures) {
@@ -1294,7 +1296,12 @@ private:
         require_new_binding(st.name, scope, st.pos);
         const Expr& value = st.values.front();
         Type bound;
-        if (value.kind == Expr::Kind::MoveClosure) {
+        if (st.is_const) {
+            bound = resolve_type(st.annotation);
+            if (!is_unsigned_integer(bound.kind))
+                fail(st.annotation.pos, "E_TYPE", "a block const requires u8, u16 or u32");
+            check_const_unsigned(value, bound);
+        } else if (value.kind == Expr::Kind::MoveClosure) {
             bound = check_move_closure(st, scope);
         } else if (cell_address(value) || cell_alias(value, scope) || is_shared_cell_reference(st.annotation.name)) {
             if (st.is_mutable || (!st.annotation.name.empty() && !is_shared_cell_reference(st.annotation.name)))
@@ -1491,7 +1498,7 @@ private:
     // `want_i32`는 정수 문맥이다. 설정되면 태그 없는 10진 정수
     // 리터럴(및 그것만으로 된 리터럴 산술)은 i32 타입이 된다. 그 밖의
     // 모든 식은 자기가 확정한 타입을 유지한다.
-    // `expect`는 배열이나 u8/u16 리터럴의 문맥이다. 이미 계산했거나
+    // `expect`는 배열이나 부호 없는 정수 리터럴의 문맥이다. 이미 계산했거나
     // 타입이 있는 값을 다른 폭으로 바꾸지 않는다.
     Type check_expr(const Expr& e, const Scope& scope, bool want_i32 = false,
                     const Type* expect = nullptr) {
@@ -1518,27 +1525,53 @@ private:
         return check_expr(e, scope, expected.kind == Kind::Int32, literal_context(expected));
     }
 
+    static std::uint32_t unsigned_max(Kind kind) {
+        if (kind == Kind::UInt8) return std::numeric_limits<std::uint8_t>::max();
+        if (kind == Kind::UInt16) return std::numeric_limits<std::uint16_t>::max();
+        return std::numeric_limits<std::uint32_t>::max();
+    }
+
     std::optional<Type> check_unsigned_literal(const Expr& e, const Type& expected) {
         const bool negative = e.kind == Expr::Kind::Unary && e.text == "-";
         const Expr& literal = negative ? e.args.front() : e;
         if (literal.kind != Expr::Kind::Number || !literal.unit.empty() || !is_decimal_integer(literal.text))
             return std::nullopt;
-        const auto max = expected.kind == Kind::UInt8 ? std::numeric_limits<std::uint8_t>::max()
-                                                     : std::numeric_limits<std::uint16_t>::max();
+        const auto max = unsigned_max(expected.kind);
         std::uint32_t value{};
         const auto* begin = literal.text.data();
         const auto end = begin + literal.text.size();
         const auto parsed = std::from_chars(begin, end, value);
-        if (parsed.ec != std::errc{} || value > static_cast<std::uint32_t>(max) || (negative && value != 0))
+        if (parsed.ec != std::errc{} || value > max || (negative && value != 0))
             fail(e.pos, "E_TYPE", type_text(expected) + " literal is out of range [0, " + std::to_string(max) + "]");
         ExprInfo info;
         info.type = expected;
-        info.i32_literal = static_cast<std::int32_t>(value);
+        info.unsigned_literal = value;
         return record(e, std::move(info));
     }
 
+    std::uint32_t check_const_unsigned(const Expr& e, const Type& expected) {
+        if (check_unsigned_literal(e, expected)) return *analysis_.exprs.at(&e).unsigned_literal;
+        if (e.kind != Expr::Kind::Binary || (e.text != "+" && e.text != "-" && e.text != "*"))
+            fail(e.pos, "E_TYPE", "const initializer requires a compile-time unsigned integer expression");
+        // 두 u32 이하 값의 곱까지 uint64_t 범위에 들어간다.
+        const std::uint64_t lhs = check_const_unsigned(e.args[0], expected);
+        const std::uint64_t rhs = check_const_unsigned(e.args[1], expected);
+        const auto max = unsigned_max(expected.kind);
+        if ((e.text == "-" && lhs < rhs) ||
+            (e.text == "+" && lhs + rhs > max) ||
+            (e.text == "*" && lhs * rhs > max))
+            fail(e.pos, "E_TYPE", type_text(expected) + " const expression is out of range [0, " +
+                                 std::to_string(max) + "]");
+        const auto result = e.text == "+" ? lhs + rhs : e.text == "-" ? lhs - rhs : lhs * rhs;
+        ExprInfo info;
+        info.type = expected;
+        info.unsigned_literal = static_cast<std::uint32_t>(result);
+        record(e, std::move(info));
+        return static_cast<std::uint32_t>(result);
+    }
+
     Type resolve_expr(const Expr& e, const Scope& scope, bool want_i32, const Type* expect) {
-        if (expect && is_small_unsigned(expect->kind)) {
+        if (expect && is_unsigned_integer(expect->kind)) {
             if (auto literal = check_unsigned_literal(e, *expect)) return *literal;
         }
         switch (e.kind) {
@@ -3217,10 +3250,10 @@ private:
         const bool comparison = is_comparison(op);
         const bool integer_context = want_i32 && !comparison;
         Type left = check_expr(lhs, scope, integer_context);
-        const Type right = comparison && is_small_unsigned(left.kind)
+        const Type right = comparison && is_unsigned_integer(left.kind)
             ? check_expected(rhs, scope, left)
             : check_expr(rhs, scope, integer_context || left.kind == Kind::Int32);
-        if (comparison && is_small_unsigned(right.kind) && left.kind == Kind::Number)
+        if (comparison && is_unsigned_integer(right.kind) && left.kind == Kind::Number)
             left = check_expected(lhs, scope, right);
         if (!integer_context && left.kind == Kind::Number && right.kind == Kind::Int32 &&
             is_integer_literal_tree(lhs)) {
@@ -3245,14 +3278,16 @@ private:
         if (comparison) {
             require_assignable(left, right, e.pos, "comparison `" + op + "`");
             const bool equality = op == "==" || op == "!=";
-            if (left.kind != Kind::Int32 && left.kind != Kind::Number && !is_small_unsigned(left.kind) &&
+            if (left.kind != Kind::Int32 && left.kind != Kind::Number && !is_unsigned_integer(left.kind) &&
                 !(equality && (left.kind == Kind::Bool || left.kind == Kind::Text || left.kind == Kind::JobPriority))) {
                 fail(e.pos, "E_TYPE", "comparison `" + op + "` is not defined for " + type_text(left));
             }
             return record(e, simple_type(Kind::Bool));
         }
 
-        if (is_small_unsigned(left.kind) || is_small_unsigned(right.kind))
+        if (left.kind == Kind::UInt32 || right.kind == Kind::UInt32)
+            fail(e.pos, "E_TYPE", "u32 arithmetic is not supported outside a const initializer");
+        if (is_unsigned_integer(left.kind) || is_unsigned_integer(right.kind))
             fail(e.pos, "E_TYPE", "u8/u16 arithmetic requires explicit widening, e.g. with `as i32`");
 
         if (left.kind == Kind::Int32 || right.kind == Kind::Int32) {
@@ -3525,13 +3560,14 @@ private:
             return record(e, std::move(info));
         }
 
-        if (is_small_unsigned(source.kind) || is_small_unsigned(target.kind)) {
-            const bool unsigned_source = is_small_unsigned(source.kind);
+        if (is_unsigned_integer(source.kind) || is_unsigned_integer(target.kind)) {
+            const bool unsigned_source = is_unsigned_integer(source.kind);
             if (source.kind == target.kind ||
                 (source.kind == Kind::UInt8 && target.kind == Kind::UInt16) ||
-                (unsigned_source && (target.kind == Kind::Int32 || target.kind == Kind::Number)))
+                (unsigned_source && (target.kind == Kind::UInt32 || target.kind == Kind::Number ||
+                                     (target.kind == Kind::Int32 && source.kind != Kind::UInt32))))
                 return record(e, std::move(info));
-            if (unsigned_source && !is_small_unsigned(target.kind))
+            if (unsigned_source && !is_unsigned_integer(target.kind) && target.kind != Kind::Int32)
                 fail(e.pos, "E_TYPE", "cannot cast " + type_text(source) + " to " + type_text(target));
             fail(e.pos, "E_TYPE", "cannot cast " + type_text(source) + " to " + type_text(target) +
                  " without losing values");
@@ -3635,6 +3671,7 @@ struct Value {
     std::int32_t integer = 0; // i32 값이며 절대 double을 거치지 않는다.
     std::uint8_t u8 = 0;
     std::uint16_t u16 = 0;
+    std::uint32_t u32 = 0;
     std::shared_ptr<std::vector<Value>> closure;
     std::int32_t* cell_ref = nullptr; // 어휘적 대여는 소유 셀의 저장 위치를 넘지 않는다.
     I32Range range{};
@@ -3672,8 +3709,18 @@ struct Owned {
     bool live() const { return object && object->owner == token && !object->released; }
 };
 
-std::uint16_t unsigned_value(const Value& value, Kind kind) {
-    return kind == Kind::UInt8 ? value.u8 : value.u16;
+std::uint32_t unsigned_value(const Value& value, Kind kind) {
+    if (kind == Kind::UInt8) return value.u8;
+    if (kind == Kind::UInt16) return value.u16;
+    return value.u32;
+}
+
+Value make_unsigned(std::uint32_t value, Kind kind) {
+    Value result;
+    if (kind == Kind::UInt8) result.u8 = static_cast<std::uint8_t>(value);
+    else if (kind == Kind::UInt16) result.u16 = static_cast<std::uint16_t>(value);
+    else result.u32 = value;
+    return result;
 }
 
 using coop::Halt;
@@ -3690,7 +3737,7 @@ std::string display(const Value& value, const Type& type) {
     }
     case Kind::Int32:
         return std::to_string(value.integer);
-    case Kind::UInt8: case Kind::UInt16:
+    case Kind::UInt8: case Kind::UInt16: case Kind::UInt32:
         return std::to_string(unsigned_value(value, type.kind));
     case Kind::Range:
         return value.range.text();
@@ -3710,7 +3757,7 @@ std::string display(const Value& value, const Type& type) {
 
 std::string console_value(const Value& value, const Type& type) {
     switch (type.kind) {
-    case Kind::UInt8: case Kind::UInt16:
+    case Kind::UInt8: case Kind::UInt16: case Kind::UInt32:
     case Kind::Number: case Kind::Int32: case Kind::Range: case Kind::Bool: case Kind::Point: case Kind::Affine:
         return display(value, type);
     case Kind::Void: return {};
@@ -4260,11 +4307,10 @@ private:
     coop::Routine<Value> eval(const Expr& e, Env& env) {
         const ExprInfo& meta = info(e);
         if (meta.variant) co_return co_await construct(e, meta, env);
+        if (meta.unsigned_literal) co_return make_unsigned(*meta.unsigned_literal, meta.type.kind);
         if (meta.i32_literal) {
             Value v;
-            if (meta.type.kind == Kind::UInt8) v.u8 = static_cast<std::uint8_t>(*meta.i32_literal);
-            else if (meta.type.kind == Kind::UInt16) v.u16 = static_cast<std::uint16_t>(*meta.i32_literal);
-            else v.integer = *meta.i32_literal;
+            v.integer = *meta.i32_literal;
             co_return v;
         }
         switch (e.kind) {
@@ -4401,10 +4447,10 @@ private:
         case Expr::Kind::Cast: {
             Value v = co_await eval(e.args[0], env);
             const Kind source = info(e.args[0]).type.kind;
-            if (is_small_unsigned(source)) {
+            if (is_unsigned_integer(source)) {
                 const auto value = unsigned_value(v, source);
-                if (meta.type.kind == Kind::UInt16) v.u16 = value;
-                if (meta.type.kind == Kind::Int32) v.integer = value;
+                if (is_unsigned_integer(meta.type.kind)) co_return make_unsigned(value, meta.type.kind);
+                if (meta.type.kind == Kind::Int32) v.integer = static_cast<std::int32_t>(value);
                 if (meta.type.kind == Kind::Number) v.number = value;
                 co_return v;
             }
@@ -4781,7 +4827,7 @@ private:
         if (result == Kind::Bool) {
             if (operand == Kind::Int32 || operand == Kind::JobPriority)
                 v.boolean = compare_numbers(op, left.integer, right.integer);
-            else if (is_small_unsigned(operand))
+            else if (is_unsigned_integer(operand))
                 v.boolean = compare_numbers(op, unsigned_value(left, operand), unsigned_value(right, operand));
             else if (operand == Kind::Number) v.boolean = compare_numbers(op, left.number, right.number);
             else {

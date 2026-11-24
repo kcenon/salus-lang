@@ -1637,6 +1637,56 @@ fn main() {
                 diagnostic("let value: u8 = 255; let next = value + value;"));
 }
 
+void test_block_constants() {
+    Table table("block_constants", "docs/02-syntax.md §2.3 컴파일 타임 상수");
+    const auto actual = attempt([] {
+        const auto program = salus::parse(R"sal(module limits;
+fn main() {
+    const MAX_BED: u32 = 600;
+    const MASK: u32 = (65536 * 65535) + 65535;
+    io::println(MAX_BED);
+    io::println(MASK);
+    io::println(MASK as f64);
+}
+)sal");
+        std::ostringstream ast_out, mir_out, audit;
+        salus::execute(program, ast_out, audit);
+        const auto mir = salus::mir::lower(program);
+        const auto& code = mir.functions.front().code;
+        const bool folded = std::none_of(code.begin(), code.end(), [](const auto& instruction) {
+            return instruction.op == salus::mir::Op::Binary;
+        });
+        salus::mir::run(mir, mir_out, audit, nullptr, {});
+        return yes(folded) + "\n" + ast_out.str() + mir_out.str();
+    });
+    table.check("block-const/u32-fold", "상수 초기식은 컴파일할 때 접히고 u32 최댓값을 보존한다",
+                "true\n600\n4294967295\n4294967295\n600\n4294967295\n4294967295\n", actual);
+    const auto diagnosis = [](std::string_view code, std::string_view expected) {
+        const auto result = attempt([&] {
+            salus::check(salus::parse("module limits;\nfn main() { " + std::string(code) + " }"));
+            return std::string("accepted");
+        });
+        return result.find(expected) == std::string::npos ? result : std::string("rejected");
+    };
+    table.check("block-const/runtime-init", "함수 호출을 상수 초기식으로 실행하지 않는다",
+                "rejected", diagnosis("const VALUE: u32 = io::println(7);",
+                                      "[E_TYPE] const initializer requires a compile-time unsigned integer expression"));
+    table.check("block-const/overflow", "중간 결과가 타입 범위를 벗어나면 검사에서 거부한다",
+                "rejected", diagnosis("const VALUE: u32 = (4294967295 + 1) - 1;",
+                                      "[E_TYPE] u32 const expression is out of range [0, 4294967295]"));
+    table.check("block-const/underflow", "부호 없는 상수의 뺄셈도 범위를 검사한다",
+                "rejected", diagnosis("const VALUE: u32 = 0 - 1;",
+                                      "[E_TYPE] u32 const expression is out of range [0, 4294967295]"));
+    table.check("block-const/immutable", "선언 뒤 상수 이름에 다시 쓸 수 없다",
+                "rejected", diagnosis("const VALUE: u32 = 1; VALUE = 2;", "[E_TYPE] cannot assign"));
+    table.check("block-const/literal-bound", "일반 u32 리터럴도 2의 32제곱을 허용하지 않는다",
+                "rejected", diagnosis("let value: u32 = 4294967296;",
+                                      "[E_TYPE] u32 literal is out of range [0, 4294967295]"));
+    table.check("block-const/non-widening-cast", "작은 값도 u32에서 i32로 as 변환할 수 없다",
+                "rejected", diagnosis("const VALUE: u32 = 42; let signed = VALUE as i32;",
+                                      "[E_TYPE] cannot cast u32 to i32 without losing values"));
+}
+
 struct MirGuardRow {
     const char* id;
     const char* statement;
@@ -1895,6 +1945,7 @@ int main() {
     test_shared_cell();
     test_move_closure();
     test_unsigned_scalars();
+    test_block_constants();
     test_mir_guards();
     test_mir_input();
     test_mir_projections();
