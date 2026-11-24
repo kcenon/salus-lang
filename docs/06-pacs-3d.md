@@ -49,13 +49,13 @@ struct CtSlice {
     #[tag(ImagePositionPatient)]    position: Point3<Lps>;     // 좌표계 타입으로 바로 받는다
     #[tag(ImageOrientationPatient)] orient:   [Vec3<Lps>; 2];
     #[tag(PixelSpacing)]            spacing:  PixelSpacing;    // { row, col }. 값의 순서는 행 간격, 열 간격이다
-    rescale: Rescale;     // Slope, Intercept, Rescale Type. 출력 단위는 Rescale Type이 정한다
+    rescale: Rescale;     // Slope, Intercept, Rescale Type과 IOD 규칙
     pixels:  PixelData;   // 저장값의 타입(i16/u16 등)은 Pixel Representation과 Bits Stored로 정한다
 }
 ```
 
 - **이름 있는 필드**: Pixel Spacing은 이름 없는 배열이 아니라 `{ row, col }` 구조체로 받는다. 픽셀이 정사각형이 아닐 때 두 축을 바꿔 쓰는 실수를 막기 위해서다.
-- **출력 단위**: CT라도 출력 값이 HU가 아닐 수 있다. 다중 에너지 CT는 Rescale Type(0028,1054)으로 `MGML`, `Z_EFF` 같은 단위를 알린다. 그래서 결과는 `RescaledValue`이고, 단위는 Rescale Type으로 정한다. Rescale Type이 없으면 IOD 규칙을 따른다.
+- **출력 단위**: classic CT에서 Image Type 첫째 값이 `ORIGINAL`이고 셋째 값이 `LOCALIZER` 이외이며 Multi-energy CT Acquisition이 없거나 `NO`이면 출력은 HU다. 출력이 HU 외의 값이거나 다중 에너지 획득이 `YES`이면 Rescale Type(0028,1054)이 필요하다. `RescaledValue`의 단위는 각 IOD 조건과 선언을 함께 확인한다. [DICOM PS3.3 C.8.2.1 표 C.8-3](https://dicom.nema.org/medical/dicom/current/output/chtml/part03/sect_C.8.2.html)
 - **저장값 타입**: CT Image 모듈은 Pixel Representation을 제한하지 않는다. 따라서 부호 없는 16비트 저장값을 `i16`으로 가정하면 넘친다.
 - **HU와 종류 꼬리표**: HU는 UCUM `[hnsf'U]`의 별칭이다. UCUM에서 `[hnsf'U]`는 값이 1인 무차원 단위여서, 차원만으로는 %나 다른 무차원 값과 구분되지 않는다. 그래서 HU, SUV, Z_EFF 같은 임상 무차원 양을 종류 꼬리표로 구분해 서로 섞이지 않게 하는 것이 목표다 [CL-14]. 종류 꼬리표는 연구 과제이고, 들어오기 전까지는 뉴타입(`Hu` 등)으로 감싼다([03](03-safety.md) 3.5).
 
@@ -206,7 +206,7 @@ let (vol, report) = Volume::from_series(&instances, VolumeOptions {
   - 갠트리 틸트(전단)
   - 다중 프레임(Enhanced CT/MR의 Functional Groups)
   - 4D(시간축) 시리즈 분리
-- **Modality LUT**: 저장값 × Rescale Slope + Rescale Intercept로 계산한다. 결과의 단위는 Rescale Type으로 정한다(CT의 기본값은 HU).
+- **Modality LUT**: 선형 경로는 저장값 × Rescale Slope + Rescale Intercept를 계산한다. Modality LUT Sequence를 쓰는 경우에는 표를 적용한다. CT의 단위 판정은 6.1 조건을 적용한다. [DICOM PS3.3 C.11.1](https://dicom.nema.org/medical/dicom/current/output/chtml/part03/sect_C.11.html) · [G3b CT HU 대조 제안](prereg/g3b-ct-hu.md)
 - **보간 금지**: 누락된 슬라이스를 **조용히 보간하지 않는다.** 보간은 호출자가 명시적으로 요청할 때만 한다. [CL-58]
 
 ## 6.8 뷰와 렌더링 기능
