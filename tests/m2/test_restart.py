@@ -578,6 +578,73 @@ class CrashRestart(unittest.TestCase):
         self.assertEqual(len(http.puts), 1)
 
 
+    def test_assigning_authority_and_processing_mode_preserve_identity_and_audit(self):
+        from rehearse import parse_ack
+
+        training = (MESSAGE.replace(b"TEST-001", b"BOUNDARY-A").replace(b"IN-A01-01", b"M3-TRAIN")
+                    .replace(b"|LAB-A|SYNTH|SALUS|SYNTH|", b"|LAB-A|SRC-M3|SALUS|DST-M3|"))
+        cases = (
+            (training.replace(b"M3-TRAIN", b"M3-FOREIGN-BEFORE").replace(b"^^^SYNTH^MR", b"^^^FOREIGN^MR"),
+             "M3-FOREIGN-BEFORE", "T", "AR", 0),
+            (training, "M3-TRAIN", "T", "AA", 1),
+            (training.replace(b"M3-TRAIN", b"M3-FOREIGN-AFTER").replace(b"^^^SYNTH^MR", b"^^^FOREIGN^MR"),
+             "M3-FOREIGN-AFTER", "T", "AR", 1),
+            (training.replace(b"M3-TRAIN", b"M3-PRODUCTION").replace(b"BOUNDARY-A", b"BOUNDARY-P")
+             .replace(b"|T|2.5.1", b"|P|2.5.1"), "M3-PRODUCTION", "P", "AR", 1),
+            (training.replace(b"M3-TRAIN", b"M3-READMIT").replace(b"|T|2.5.1", b"|D|2.5.1"),
+             "M3-READMIT", "D", "AA", 1),
+            (training.replace(b"M3-TRAIN", b"M3-SECOND").replace(b"BOUNDARY-A", b"BOUNDARY-B"),
+             "M3-SECOND", "T", "AA", 2),
+        )
+        for name, worker in WORKERS:
+            with self.subTest(worker=name):
+                http = self.fixture()
+                rx = self.start(self.state / name, http.base, worker)
+                address = rx.ready()
+                ack_ids = set()
+                for request, control, mode, code, writes in cases:
+                    frame = self.exchange(address, request)
+                    self.assertTrue(frame.endswith(END), control)
+                    observed = parse_ack(frame, request.decode("ascii"))
+                    self.assertEqual(len(http.puts), writes, control)
+                    ack_id = observed.pop("MSH-10")
+                    self.assertTrue(ack_id)
+                    ack_ids.add(ack_id)
+                    self.assertTrue(compare.is_utc(observed.pop("MSH-7")))
+                    self.assertEqual(observed, {"MSH-9": "ACK^A01^ACK", "MSH-11": mode,
+                                                "MSA-1": code, "MSA-2": control})
+                self.assertEqual(len(ack_ids), len(cases))
+                self.assertEqual(rx.finish(), 0, rx.diag())
+                stored = json.loads((rx.capture / "patients.json").read_bytes())
+                self.assertEqual(len(stored), 2)
+                by_identifier = {patient["identifier"][0]["value"]: patient for patient in stored}
+                self.assertEqual(set(by_identifier), {"BOUNDARY-A", "BOUNDARY-B"})
+                self.assertEqual(len(http.puts), 2)
+                self.assertEqual(set(http.rows), {patient["id"] for patient in stored})
+                for identifier, patient in by_identifier.items():
+                    rid = patient["id"]
+                    expected = {"resourceType": "Patient", "id": rid, "active": True,
+                                "identifier": [{"system": "urn:salus:example:patient", "value": identifier}],
+                                "meta": {"versionId": "1", "lastUpdated": "2026-11-19T01:00:00Z",
+                                         "tag": [{"system": "urn:salus:example:kind", "code": "synthetic"}]}}
+                    self.assertEqual(patient, expected)
+                    expected["meta"]["lastUpdated"] = "2026-11-19T10:00:00+09:00"
+                    self.assertEqual(http.rows[rid], expected)
+                    self.assertEqual(http.versions[rid], [expected])
+                audit = rx.audit()
+                self.assertEqual(len(audit), 3)
+                for event in audit:
+                    self.assertEqual(set(event), {"record_id", "recorded_at", "body"})
+                    self.assertTrue(compare.is_nonempty_str(event["record_id"]))
+                    self.assertTrue(compare.is_utc(event["recorded_at"]))
+                self.assertEqual(len({event["record_id"] for event in audit}), len(audit))
+                self.assertEqual([event["body"] for event in audit], [
+                    {"event": "patient-registered", "subject": {"reference": "Patient/" + by_identifier[key]["id"]},
+                     "outcome": "success"}
+                    for key in ("BOUNDARY-A", "BOUNDARY-A", "BOUNDARY-B")
+                ])
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, usage="%(prog)s [--fhir-base URL] [-v] [TEST ...]")
     parser.add_argument("--fhir-base", help="also verify the crash boundaries against this dedicated loopback HAPI R4 server")
