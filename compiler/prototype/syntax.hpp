@@ -298,6 +298,10 @@ inline bool is_live_handle_borrow(std::string_view name) {
     return name.starts_with("&mut ") && is_live_handle_name(name.substr(5));
 }
 
+inline bool is_shared_cell_reference(std::string_view name) {
+    return name.starts_with("&Cell<");
+}
+
 inline bool is_builtin_namespace(std::string_view qualifier) {
     if (qualifier == "bytes" || qualifier == "tcp" || qualifier == "file") return true;
     for (std::string_view name : {"io", "log", "trace", "channel", "time", "text", "task", "AtomicI32", "Cel",

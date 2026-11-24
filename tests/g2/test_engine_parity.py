@@ -770,6 +770,32 @@ fn main() {
     show(moved.get(), second.get());
 }
 ''', 0, lines("13 21", "35 3")),
+    Run("shared-cell", "공유 인자의 갱신과 같은 위치 읽기, 어휘적 대여 종료 뒤 소유자 이동",
+        "review/p1a-semantics/README.md#p1a-시제품의-셀과-공유-대여", r'''module cells;
+fn change(a: &Cell<i32>, b: &Cell<i32>, value: i32) -> i32 {
+    a.set(value);
+    b.get()
+}
+fn forward(a: &Cell<i32>, b: &Cell<i32>, value: i32) -> i32 {
+    change(a, b, value)
+}
+fn main() {
+    var owner = Cell::new(3);
+    {
+        let first: &Cell<i32> = &owner;
+        let alias = first;
+        io::println(forward(first, alias, 5));
+        { let owner = Cell::new(9); io::println(owner.get()); }
+        io::println(change(&owner, alias, 15));
+    }
+    let moved = owner;
+    io::println(moved.get());
+    owner = Cell::new(8);
+    io::println(change(&owner, &owner, 25));
+    owner = Cell::new(7);
+    io::println(owner.get());
+}
+''', 0, lines("5", "9", "15", "15", "25", "7")),
 )
 
 
@@ -785,7 +811,7 @@ SUITES = {
     "test_f64_shortest_round_trip_notation": (F64_ROWS,),
     "test_task_scenarios_under_every_schedule": (TASK_RUNS,),
     "test_drop_order_contracts_units_and_coordinates": (SCALAR_RUNS,),
-    "test_owned_cell_values": (CELL_RUNS,),
+    "test_cell_values_and_shared_loans": (CELL_RUNS,),
     "test_recursion_depth_boundaries": (DEPTH_RUNS,),
     "test_text_length_and_content_boundaries": (TEXT_RUNS,),
 }
@@ -963,7 +989,7 @@ class EngineParity(unittest.TestCase):
     def test_drop_order_contracts_units_and_coordinates(self):
         self.check_runs()
 
-    def test_owned_cell_values(self):
+    def test_cell_values_and_shared_loans(self):
         self.check_runs()
 
     def test_recursion_depth_boundaries(self):

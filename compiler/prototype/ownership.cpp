@@ -101,7 +101,7 @@ public:
         }
         visit_statement(statement);
         BindingMoves after;
-        for (const auto& [name, id] : scopes_.back()) after.emplace(name, std::move(state_.moved[id]));
+        for (const auto& [name, id] : scopes_.back().names) after.emplace(name, std::move(state_.moved[id]));
         return after;
     }
 
@@ -111,9 +111,14 @@ private:
         std::string_view name;
         bool borrowed;
         bool reassigned = false;
+        int loan_owner = -1; // 현재 함수의 어휘적 소유자 ID다. 참조 인자는 외부에 소유자가 있다.
     };
     std::vector<Binding> bindings_;
-    std::vector<std::unordered_map<std::string, int>> scopes_;
+    struct Scope {
+        std::unordered_map<std::string, int> names;
+        std::vector<int> loan_owners;
+    };
+    std::vector<Scope> scopes_;
     // 타임아웃은 본문을 건너뛰거나, 캡처된 값이 이동된 상태로 중단 지점에서 취소할 수 있다.
     struct TimedFlow {
         int first_local;
@@ -121,6 +126,7 @@ private:
     };
     std::vector<TimedFlow> timeouts_;
     std::vector<Place> call_borrows_;
+    std::vector<int> shared_call_loans_;
     std::vector<Place> indexed_; // 자신의 인덱스를 평가하는 동안 살아남아야 하는 소유 수신자들이다.
     struct LoopFlow {
         State exits{false, {}};
@@ -136,14 +142,14 @@ private:
     int declare(const std::string& name, bool borrowed_only) {
         int id = static_cast<int>(bindings_.size());
         bindings_.push_back({name, borrowed_only});
-        scopes_.back().emplace(name, id);
+        scopes_.back().names.emplace(name, id);
         return id;
     }
 
     int lookup(const std::string& name) const {
         for (auto scope = scopes_.rbegin(); scope != scopes_.rend(); ++scope) {
-            auto found = scope->find(name);
-            if (found != scope->end()) return found->second;
+            auto found = scope->names.find(name);
+            if (found != scope->names.end()) return found->second;
         }
         return -1;
     }
@@ -164,14 +170,17 @@ private:
             if (!state_.live) break; // 나머지는 도달할 수 없다.
             visit_statement(s);
         }
-        for (const auto& entry : scopes_.back()) state_.moved.erase(entry.second);
+        for (const auto& entry : scopes_.back().names) state_.moved.erase(entry.second);
         scopes_.pop_back();
     }
 
     void visit_statement(const Statement& s) {
         if (!s.values.empty()) expr(s.values[0], Mode::Move);
         if (s.kind == Statement::Kind::Let) {
-            declare(s.name, false); // 초기화식은 바깥 바인딩을 본다.
+            const Expr& value = s.values.front();
+            const int owner = facts_(value).shared_cell_reference ? cell_loan_owner(value) : -1;
+            bindings_[declare(s.name, false)].loan_owner = owner;
+            if (owner >= 0) scopes_.back().loan_owners.push_back(owner);
         } else if (s.kind == Statement::Kind::LetElse) {
             if (s.values.size() == 2 && !facts_(s.values.front()).pattern_exhaustive) {
                 State success = state_;
@@ -297,26 +306,17 @@ private:
                 borrowed_until_ = previous;
                 break;
             }
-            if (const auto* borrowed = facts_(e).borrowed_args; borrowed && !borrowed->empty()) {
-                const auto base = call_borrows_.size();
-                for (std::size_t i = 0; i < e.args.size(); ++i) {
-                    const Expr& argument = e.args[i];
-                    const bool borrow = borrowed->at(i);
-                    expr(argument, borrow ? Mode::Borrow : Mode::Move);
-                    if (borrow) {
-                        const Place place = *place_of(argument);
-                        for (const Place& held : call_borrows_)
-                            if (held.var == place.var && overlaps(held.path, place.path))
-                                fail(argument.pos, "cannot borrow '" + describe(place.root, place.path) +
-                                                   "' while it is already borrowed by this call");
-                        call_borrows_.push_back(place);
-                    }
-                }
-                call_borrows_.resize(base);
+            call(e);
+            break;
+        case K::Unary:
+            if (e.text == "&") {
+                const Expr& owner = e.args.front();
+                expr(owner, Mode::Borrow);
+                if (bindings_.at(lookup(owner.text)).borrowed)
+                    fail(owner.pos, "cannot take a shared Cell reference to '" + owner.text + "': it is only borrowed here");
                 break;
             }
             [[fallthrough]];
-        case K::Unary:
         case K::Cast:
         case K::Range:
         case K::Array:
@@ -326,6 +326,37 @@ private:
             break;
         }
         if (state_.live && facts_(e).diverges) state_.live = false;
+    }
+
+    int cell_loan_owner(const Expr& reference) const {
+        if (reference.kind == Expr::Kind::Unary) return lookup(reference.args.front().text);
+        return bindings_.at(lookup(reference.text)).loan_owner;
+    }
+
+    void call(const Expr& e) {
+        const auto exclusive_base = call_borrows_.size();
+        const auto shared_base = shared_call_loans_.size();
+        const auto* borrowed = facts_(e).borrowed_args;
+        for (std::size_t i = 0; i < e.args.size() && state_.live; ++i) {
+            const Expr& argument = e.args[i];
+            const bool exclusive = borrowed && !borrowed->empty() && borrowed->at(i);
+            expr(argument, exclusive ? Mode::Borrow : Mode::Move);
+            if (!state_.live) break;
+            if (exclusive) {
+                const Place place = *place_of(argument);
+                for (const Place& held : call_borrows_)
+                    if (held.var == place.var && overlaps(held.path, place.path))
+                        fail(argument.pos, "cannot borrow '" + describe(place.root, place.path) +
+                                           "' while it is already borrowed by this call");
+                call_borrows_.push_back(place);
+            }
+            if (facts_(argument).shared_cell_reference) {
+                const int owner = cell_loan_owner(argument);
+                if (owner >= 0) shared_call_loans_.push_back(owner);
+            }
+        }
+        call_borrows_.resize(exclusive_base);
+        shared_call_loans_.resize(shared_base);
     }
 
     void while_loop(const Expr& e) {
@@ -424,7 +455,7 @@ private:
         scopes_.emplace_back();
         declare_pattern(arm.patterns.front(), borrowed);
         expr(value, Mode::Move);
-        for (const auto& [name, id] : scopes_.back()) state_.moved.erase(id);
+        for (const auto& [name, id] : scopes_.back().names) state_.moved.erase(id);
         scopes_.pop_back();
     }
 
@@ -461,6 +492,14 @@ private:
     }
 
     void require_writable(const Place& place, Position pos) const {
+        const auto loan_error = [&] {
+            fail(pos, "cannot change '" + place.root + "' while a shared Cell reference is live");
+        };
+        for (const auto& scope : scopes_)
+            for (const int owner : scope.loan_owners)
+                if (owner == place.var) loan_error();
+        for (const int owner : shared_call_loans_)
+            if (owner == place.var) loan_error();
         for (const Place& held : call_borrows_)
             if (held.var == place.var && overlaps(held.path, place.path))
                 fail(pos, "cannot change '" + describe(place.root, place.path) +

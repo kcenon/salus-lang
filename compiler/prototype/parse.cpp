@@ -1634,6 +1634,12 @@ private:
                 if (cur_.kind != Tok::Ident || !is_live_handle_name(cur_.text))
                     unexpected("Bytes, TcpListener or TcpStream after '&mut'");
                 type.name = "&mut " + cur_.text;
+            } else if (is_word("Cell")) {
+                DepthGuard guard(*this, type.pos);
+                TypeRef referent = parse_type(in_cast);
+                if (!referent.name.starts_with("Cell<")) unexpected("a type argument after '&Cell'");
+                type.name = "&" + referent.name;
+                return type;
             } else {
                 if (!is_word("str")) unexpected("'str' after '&', or '&mut' for a binary I/O resource");
                 type.name = "&str";
@@ -2062,7 +2068,7 @@ private:
                        cur_.text == "while" || cur_.text == "for" || cur_.text == "break" ||
                        cur_.text == "continue";
             case Tok::Punct:
-                return is_punct("(") || is_punct("[") || is_punct("-") || is_punct("!") ||
+                return is_punct("(") || is_punct("[") || is_punct("-") || is_punct("!") || is_punct("&") ||
                        (is_punct("{") && allow_struct_literal_);
             case Tok::End:
                 return false;
@@ -2357,7 +2363,7 @@ private:
     }
 
     Expr parse_unary() {
-        if (is_punct("-") || is_punct("!")) {
+        if (is_punct("-") || is_punct("!") || is_punct("&")) {
             mark(formatting::Role::Prefix);
             DepthGuard guard(*this, cur_.pos);
             const Position pos = cur_.pos;

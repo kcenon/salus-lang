@@ -53,6 +53,7 @@ EXPECTED_STDOUT = (
     "syntax_helpers: 9 passed\n"
     "ownership: 5 passed\n"
     "owned_cell: 10 passed\n"
+    "shared_cell: 12 passed\n"
     "mir_guards: 7 passed\n"
     "mir_input: 5 passed\n"
     "mir_projections: 10 passed\n"

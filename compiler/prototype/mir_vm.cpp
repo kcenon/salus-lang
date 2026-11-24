@@ -51,7 +51,7 @@ struct Object;
 using ObjectHandle = std::shared_ptr<Object>;
 
 using Value = std::variant<std::monostate, std::int32_t, double, bool, std::string, Protected,
-                           ArrayHandle, ObjectHandle, Point, Affine, I32Range>;
+                           ArrayHandle, ObjectHandle, Point, Affine, I32Range, std::int32_t*>;
 
 // 불변 복사 배열이다. 반복 배열은 논리적 길이와 관계없이 물리적 요소를
 // 최대 하나만 저장한다. 리터럴 배열은 모든 요소를 저장한다.
@@ -883,6 +883,15 @@ void Machine::step() {
         break;
     case Op::SleepUntil:
         coop::StackTasks::sleep_until(as<std::int32_t>(arg(frame, inst, 0)), inst.pos);
+        break;
+    case Op::CellAddress:
+        store(frame, inst.dst, &std::get<std::int32_t>(frame.slots.at(inst.args.front())));
+        break;
+    case Op::CellRead:
+        store(frame, inst.dst, *as<std::int32_t*>(arg(frame, inst, 0)));
+        break;
+    case Op::CellWrite:
+        *as<std::int32_t*>(arg(frame, inst, 0)) = as<std::int32_t>(arg(frame, inst, 1));
         break;
     case Op::AtomicNew: {
         const std::int32_t initial = as<std::int32_t>(arg(frame, inst, 0));

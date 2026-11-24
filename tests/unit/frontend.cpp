@@ -1435,6 +1435,77 @@ fn main() {
                            "match cell { Wrapped::Value(bound) if { bound.set(1); true } => {}, _ => {} } }"));
 }
 
+void test_shared_cell() {
+    Table table("shared_cell", "P1a 지역 공유 대여");
+    const auto actual = attempt([] {
+        const auto program = salus::parse(R"sal(module shared_cells;
+fn update(first: &Cell<i32>, second: &Cell<i32>, next: i32) -> i32 {
+    first.set(next);
+    second.get()
+}
+fn main() {
+    let owner = Cell::new(10);
+    let alias = &owner;
+    let updated = update(&owner, alias, 20);
+    assert(updated == 20);
+    assert(alias.get() == 20);
+    owner.set(30);
+    io::println(alias.get());
+}
+)sal");
+        std::ostringstream ast_out, mir_out, audit;
+        salus::execute(program, ast_out, audit);
+        salus::mir::run(salus::mir::lower(program), mir_out, audit, nullptr, {});
+        return ast_out.str() + mir_out.str();
+    });
+    table.check("shared-cell/one-location", "공유 인자와 지역 별칭은 같은 소유 셀의 갱신을 읽는다",
+                "30\n30\n", actual);
+    const auto diagnostic = [](std::string_view source) {
+        return attempt([&] {
+            salus::check(salus::parse("module cells;\n" + std::string(source)));
+            return std::string("accepted");
+        });
+    };
+    table.check("shared-cell/live-owner-move", "별칭이 스코프에 있는 동안 소유자를 이동할 수 없다",
+                "2:59: [E_MOVE] cannot change 'c' while a shared Cell reference is live",
+                diagnostic("fn main() { let c = Cell::new(0); let p = &c; let moved = c; }"));
+    table.check("shared-cell/live-owner-rebind", "살아 있는 별칭이 가리키는 소유 바인딩을 교체할 수 없다",
+                "2:47: [E_MOVE] cannot change 'c' while a shared Cell reference is live",
+                diagnostic("fn main() { var c = Cell::new(0); let p = &c; c = Cell::new(1); }"));
+    table.check("shared-cell/direct-ref-then-move", "먼저 만든 호출 인자의 공유 대여도 호출 동안 유효하다",
+                "3:47: [E_MOVE] cannot change 'c' while a shared Cell reference is live",
+                diagnostic("fn consume(p: &Cell<i32>, owned: Cell<i32>) {}\n"
+                           "fn main() { let c = Cell::new(0); consume(&c, c); }"));
+    table.check("shared-cell/move-then-direct-ref", "이미 이동한 값은 공유 대여할 수 없다",
+                "3:47: [E_MOVE] use of moved value 'c'",
+                diagnostic("fn consume(owned: Cell<i32>, p: &Cell<i32>) {}\n"
+                           "fn main() { let c = Cell::new(0); consume(c, &c); }"));
+    table.check("shared-cell/return", "공유 참조를 반환 타입으로 쓰지 못한다",
+                "2:16: [E_TYPE] &Cell<i32> is only allowed as a local let binding or synchronous parameter",
+                diagnostic("fn escape() -> &Cell<i32> { let c = Cell::new(0); &c }\nfn main() {}"));
+    table.check("shared-cell/aggregate", "지역 별칭을 배열로 보관할 수 없다",
+                "2:57: [E_TYPE] a shared Cell reference cannot escape its local binding",
+                diagnostic("fn main() { let c = Cell::new(0); let p = &c; let xs = [p]; }"));
+    table.check("shared-cell/temporary", "임시값을 소유자 자리에서 대여할 수 없다",
+                "2:22: [E_TYPE] a shared Cell reference needs a named Cell<i32> owner",
+                diagnostic("fn main() { let p = &Cell::new(0); }"));
+    table.check("shared-cell/mutable-alias", "별칭 자체는 어휘적 대여 기간 동안 다시 가리킬 수 없다",
+                "2:35: [E_TYPE] a shared Cell reference requires an immutable let binding",
+                diagnostic("fn main() { let c = Cell::new(0); var p = &c; }"));
+    table.check("shared-cell/cpu-job", "CPU 잡에 공유 참조를 보낼 수 없다",
+                "3:87: [E_TYPE] a CPU job cannot capture a shared Cell reference",
+                diagnostic("fn read(p: &Cell<i32>) -> i32 { p.get() }\n"
+                           "async fn main() { let c = Cell::new(0); "
+                           "task::scope(async |s| { s.spawn_parallel(read(&c)); }).await; }"));
+    table.check("shared-cell/async-parameter", "공유 인자는 동기 함수에서만 받을 수 있다",
+                "2:18: [E_TYPE] a shared Cell parameter requires a synchronous function",
+                diagnostic("async fn read(p: &Cell<i32>) -> i32 { p.get() }\nfn main() {}"));
+    table.check("shared-cell/write-in-assert", "공유 셀을 간접 변경하는 호출은 술어에 넣을 수 없다",
+                "3:42: [E_TYPE] contract predicate calls `change`, which can modify a Cell",
+                diagnostic("fn change(p: &Cell<i32>) -> bool { p.set(1); true }\n"
+                           "fn main() { let c = Cell::new(0); assert(change(&c)); }"));
+}
+
 struct MirGuardRow {
     const char* id;
     const char* statement;
@@ -1690,6 +1761,7 @@ int main() {
     run_probes("syntax_helpers", kSyntaxFunctions);
     test_ownership();
     test_owned_cell();
+    test_shared_cell();
     test_mir_guards();
     test_mir_input();
     test_mir_projections();

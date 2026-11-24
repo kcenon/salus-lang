@@ -25,7 +25,7 @@ enum class Frame { Lps, Ras };
 // Atomic은 공유되는 순차 일관 i32 셀(AtomicI32)의 불투명한 Copy 핸들이다.
 // 복사본과 복제본은 같은 셀을 공유한다.
 enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId, Array, Struct,
-                  Channel, TaskScope, Atomic, Cell, JobPriority, Range, Bytes, TcpListener, TcpStream };
+                  Channel, TaskScope, Atomic, Cell, CellRef, JobPriority, Range, Bytes, TcpListener, TcpStream };
 
 struct StructInfo;
 

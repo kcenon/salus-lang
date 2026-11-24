@@ -31,7 +31,7 @@ inline constexpr Index none = std::numeric_limits<Index>::max();
 
 struct Type {
     enum Kind { Unit, I32, F64, Bool, Text, Phi, PatientId, Array, Struct, Channel, TaskScope, Atomic,
-                PointLps, PointRas, AffineLpsRas, AffineRasLps, Range };
+                PointLps, PointRas, AffineLpsRas, AffineRasLps, Range, CellRef };
     Kind kind;
     Index shape; // 배열 또는 명목 구조체 레이아웃 인덱스이며, 스칼라는 none이다.
     constexpr Type(Kind k = Unit, Index s = none) : kind(k), shape(s) {}
@@ -73,7 +73,7 @@ enum class Op {
     ClockNow, SleepUntil, AtomicNew, AtomicLoad, AtomicStore, JumpExpired, JumpCancelled, CancelReturn,
     Call, Print, Format, Audit, Guard, Branch, Jump, Return,
     LiveIo, ReadLine, TextField, TextFieldCount, TextByteLen, TextContainsOnly,
-    Site, Unreachable, MakeRange, RangeHasNext, RangeTake
+    Site, Unreachable, MakeRange, RangeHasNext, RangeTake, CellAddress, CellRead, CellWrite
 };
 
 // 각 피연산자는 타입이 있는 프레임 슬롯이다. Unit 결과는 슬롯이 없다. 분기는
@@ -89,6 +89,8 @@ enum class Op {
 // ScopeJoin은 자식을 기다린다. ScopeClose는 그룹을 떠나고, 일치하는 취소를 소비하며,
 // 만료된 그룹에 다시 합류하고, 완료 플래그를 낸다. JumpExpired(group)와
 // JumpCancelled는 참이면 target으로 분기하고, 아니면 소스 분기 적중 없이 다음으로 진행한다.
+// CellAddress는 활성 i32 소유 슬롯의 주소를 얻는다. CellRead와 CellWrite는
+// 그 주소를 통해 값을 읽거나 쓰며 스케줄러를 거치지 않는다.
 // CancelReturn은 일반 해제 뒤에 사후 조건을 건너뛰고 취소를 전파한다.
 // Drop은 비우고 파괴할 소유 슬롯을 실행 순서대로 나열한다.
 // Format은 이미 평가된 피연산자의 표시 텍스트를

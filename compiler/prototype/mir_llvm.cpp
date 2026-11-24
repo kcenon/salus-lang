@@ -109,6 +109,7 @@ std::string llvm_type(Type type) {
     case Type::Text:
     case Type::Phi:
     case Type::PatientId: return "ptr"; // 텍스트 헤더 핸들이다.
+    case Type::CellRef: return "ptr";
     case Type::Array: return "ptr";
     case Type::Struct: return "ptr";
     case Type::Channel:
@@ -1045,6 +1046,22 @@ private:
             ctx_.runtime.sleep_until = true;
             task_call(ins, "@salus_sleep_until", Type::Unit, {Type::I32});
             return;
+        case Op::CellAddress:
+            store(ins.dst, Type::CellRef, slot_name(ins.args.at(0)));
+            return;
+        case Op::CellRead: {
+            const std::string address = load(ins.args.at(0));
+            const std::string value = temp();
+            line(value + " = load i32, ptr " + address);
+            store(ins.dst, Type::I32, value);
+            return;
+        }
+        case Op::CellWrite: {
+            const std::string address = load(ins.args.at(0));
+            const std::string value = load(ins.args.at(1));
+            line("store i32 " + value + ", ptr " + address);
+            return;
+        }
         case Op::AtomicNew:
             ctx_.runtime.atomic_new = true;
             task_call(ins, "@salus_atomic_new", Type::Atomic, {Type::I32});
@@ -1329,6 +1346,7 @@ private:
         case Type::Array:
         case Type::Struct:
         case Type::Range:
+        case Type::CellRef:
             invalid("comparison of protected or aggregate values");
         case Type::Channel:
         case Type::TaskScope:
@@ -1863,6 +1881,8 @@ private:
             invalid("print of array value");
         case Type::Struct:
             invalid("print of struct value");
+        case Type::CellRef:
+            invalid("print of shared Cell reference");
         case Type::Channel:
         case Type::TaskScope:
         case Type::Atomic:

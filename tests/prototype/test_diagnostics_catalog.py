@@ -1294,6 +1294,11 @@ MIR_CASES = (
          "    let moved = cell;\n    moved.set(moved.get() + 3);\n    io::println(moved.get());\n}\n",
          (0, "5\n", ""), MIR,
          mir=(("type.kind", "Cell"), ("meta.method", "CellGet CellSet"), ("meta.builtin", "CellNew"))),
+    Case("OK-mir-shared-cell", "공유 셀 인자는 소유자의 저장 위치를 함께 읽고 변경한다",
+         "compiler/prototype/mir_lower.cpp (CellAddress/CellRead/CellWrite); review/p1a-semantics/README.md",
+         "module m;\nfn bump(r: &Cell<i32>) { r.set(r.get() + 3); }\n"
+         "fn main() { let cell = Cell::new(4); let alias = &cell; bump(alias); io::println(cell.get()); }\n",
+         (0, "7\n", ""), MIR, mir=(("type.kind", "CellRef"),)),
     Case("OK-mir-virtual-clock", "time::sleep_until·time::now와 기한이 지난 task::timeout_at(false)을 MIR이 낮춘다",
          f"{MIR_BASIS}; docs/usage.md#가상-시계로-타임아웃-재현하기",
          "module m;\nasync fn main() {\n    time::sleep_until(3).await;\n    io::println(time::now());\n"

@@ -37,6 +37,7 @@ public:
         case Kind::Void:
         case Kind::Never: return Type::Unit;
         case Kind::Int32: case Kind::JobPriority: case Kind::Cell: return Type::I32;
+        case Kind::CellRef: return Type::CellRef;
         case Kind::Range: return Type::Range;
         case Kind::Bytes:
         case Kind::TcpListener:
@@ -887,17 +888,29 @@ private:
         default: unsupported(e.pos, "this expression");
         }
 
-        // 소유 Cell은 별칭 없는 i32 슬롯으로 구현한다. get의 사본은 다음 인자의 set과 독립적이다.
         if (meta.builtin == B::CellNew) return expression(e.args.front(), scope);
+        if (e.kind == K::Unary && e.text == "&") {
+            const Index address = slot(Type::CellRef);
+            append(Op::CellAddress, e.pos, address, {*scope.find(e.args.front().text)});
+            return address;
+        }
+        // get의 정수 사본은 다음 인자의 set과 독립적이다.
         if (meta.method == detail::Method::CellGet) {
+            const Index receiver = *scope.find(e.args.front().text);
             const Index result = slot(Type::I32);
-            copy(result, *scope.find(e.args.front().text), e.pos);
+            if (fn_.slots.at(receiver) == Type::CellRef) append(Op::CellRead, e.pos, result, {receiver});
+            else copy(result, receiver, e.pos);
             return result;
         }
         if (meta.method == detail::Method::CellSet) {
             const Index receiver = *scope.find(e.args.front().text);
             const Index value = expression(e.args[1], scope);
-            if (live_) append(Op::Bind, e.pos, receiver, {value});
+            if (live_) {
+                if (fn_.slots.at(receiver) == Type::CellRef)
+                    append(Op::CellWrite, e.pos, none, {receiver, value});
+                else
+                    append(Op::Bind, e.pos, receiver, {value});
+            }
             return none;
         }
 

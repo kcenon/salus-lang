@@ -279,6 +279,7 @@ std::string type_text(const Type& t) {
     case Kind::Int32:
         return "i32";
     case Kind::Cell: return "Cell<i32>";
+    case Kind::CellRef: return "&Cell<i32>";
     case Kind::Bytes: return "Bytes";
     case Kind::TcpListener: return "TcpListener";
     case Kind::TcpStream: return "TcpStream";
@@ -368,6 +369,8 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named, int 
         return number_type(parse_unit(inner, pos), true);
     }
 
+    if (is_shared_cell_reference(raw))
+        fail(pos, "E_TYPE", "&Cell<i32> is only allowed as a local let binding or synchronous parameter");
     if (is_live_handle_borrow(raw))
         fail(pos, "E_TYPE", "a resource borrow is only allowed as a synchronous parameter");
     const std::string s = compact(raw);
@@ -606,7 +609,10 @@ public:
         }
         return MoveFacts{is_owned(t), t.kind == Kind::Struct && t.structure->decl->destructor.has_value(),
                          t.kind == Kind::Never, info.pattern_exhaustive, &info.borrowed_args,
-                         info.method == Method::CellSet, iterations};
+                         t.kind == Kind::CellRef,
+                         info.method == Method::CellSet &&
+                             analysis_.exprs.at(&expr.args.front()).type.kind == Kind::Cell,
+                         iterations};
     }
 
 private:
@@ -906,7 +912,13 @@ private:
                     if (fn.is_async) fail(type.pos, "E_TYPE", "a resource borrow requires a synchronous function");
                     type.name.erase(0, 5);
                 }
-                Type t = resolve_type(type);
+                Type t;
+                if (is_shared_cell_reference(type.name)) {
+                    if (fn.is_async) fail(type.pos, "E_TYPE", "a shared Cell parameter requires a synchronous function");
+                    t = cell_reference_type(type);
+                } else {
+                    t = resolve_type(type);
+                }
                 if (t.kind == Kind::Void) {
                     fail(param.type.pos, "E_TYPE",
                          "parameter `" + param.name + "` of `" + fn.name +
@@ -1111,9 +1123,45 @@ private:
         return bound.kind == Kind::Array || st.is_mutable ? join_types(bound, actual) : bound;
     }
 
+    static Type cell_reference_type(const TypeRef& ref) {
+        if (ref.name != "&Cell<i32>") fail(ref.pos, "E_TYPE", "only &Cell<i32> is supported");
+        return simple_type(Kind::CellRef);
+    }
+
+    static bool cell_address(const Expr& e) {
+        return e.kind == Expr::Kind::Unary && e.text == "&";
+    }
+
+    static bool cell_alias(const Expr& e, const Scope& scope) {
+        if (e.kind != Expr::Kind::Name) return false;
+        const auto* binding = scope.find(e.text);
+        return binding && binding->kind == Kind::CellRef;
+    }
+
+    Type check_cell_reference(const Expr& e, const Scope& scope) {
+        if (in_cell_) fail(e.pos, "E_TYPE", "shared Cell references are not supported at the prompt");
+        if (cell_alias(e, scope)) return check_name(e, scope);
+        if (!cell_address(e)) fail(e.pos, "E_TYPE", "expected &owner or the name of a shared Cell reference");
+        const Expr& owner = e.args.front();
+        if (owner.kind != Expr::Kind::Name || !scope.find(owner.text) ||
+            scope.find(owner.text)->kind != Kind::Cell)
+            fail(owner.pos, "E_TYPE", "a shared Cell reference needs a named Cell<i32> owner");
+        check_name(owner, scope);
+        return record(e, simple_type(Kind::CellRef));
+    }
+
     Type check_let(const Statement& st, Scope& scope) {
         require_new_binding(st.name, scope, st.pos);
-        Type bound = binding_type(st, scope, false);
+        const Expr& value = st.values.front();
+        Type bound;
+        if (cell_address(value) || cell_alias(value, scope) || is_shared_cell_reference(st.annotation.name)) {
+            if (st.is_mutable || (!st.annotation.name.empty() && !is_shared_cell_reference(st.annotation.name)))
+                fail(st.pos, "E_TYPE", "a shared Cell reference requires an immutable let binding");
+            if (!st.annotation.name.empty()) cell_reference_type(st.annotation);
+            bound = check_cell_reference(value, scope);
+        } else {
+            bound = binding_type(st, scope, false);
+        }
         analysis_.locals.insert_or_assign(&st, bound);
         scope.locals.emplace(st.name, BindingType(std::move(bound), st.is_mutable));
         return analysis_.exprs.at(&st.values.front()).type;
@@ -1374,6 +1422,7 @@ private:
         case Expr::Kind::String:
             return record(e, simple_type(Kind::Text));
         case Expr::Kind::Name:
+            if (cell_alias(e, scope)) fail(e.pos, "E_TYPE", "a shared Cell reference cannot escape its local binding");
             return check_name(e, scope);
         case Expr::Kind::Format:
             return check_format(e, scope);
@@ -2374,7 +2423,9 @@ private:
         }
         require_arity(e, path, sig.params.size(), e.args.size());
         for (std::size_t i = 0; i < e.args.size(); ++i) {
-            const Type t = check_expected(e.args[i], scope, sig.params[i]);
+            const Type t = sig.params[i].kind == Kind::CellRef
+                ? check_cell_reference(e.args[i], scope)
+                : check_expected(e.args[i], scope, sig.params[i]);
             require_signature_type(sig.params[i], t, e.args[i].pos,
                                "argument " + std::to_string(i + 1) + " (`" + fn.params[i].name +
                                    "`) of `" + path + "`");
@@ -2641,7 +2692,9 @@ private:
             const Type* bound = scope.find(e.args[0].text);
             if (bound != nullptr && bound->kind == Kind::TaskScope) return check_scope_method(e, scope, *bound);
         }
-        const Type receiver = check_expr(e.args[0], scope);
+        const Type receiver = cell_alias(e.args[0], scope)
+            ? check_cell_reference(e.args[0], scope)
+            : check_expr(e.args[0], scope);
         require_value(receiver, e.args[0].pos, "method `." + e.text + "()`");
         const std::string& name = e.text;
         if (receiver.kind == Kind::Channel && (name == "send" || name == "recv")) {
@@ -2650,8 +2703,11 @@ private:
         if (receiver.kind == Kind::Atomic && (name == "load" || name == "store")) {
             return check_atomic_method(e, scope);
         }
-        if (receiver.kind == Kind::Cell && (name == "get" || name == "set"))
-            return check_cell_method(e, scope);
+        if (receiver.kind == Kind::Cell || receiver.kind == Kind::CellRef) {
+            if (name == "get" || name == "set") return check_cell_method(e, scope);
+            if (receiver.kind == Kind::CellRef)
+                fail(e.pos, "E_TYPE", "a shared Cell reference supports only .get() and .set()");
+        }
         const std::vector<Type> args = check_args(e, 1, scope);
         ExprInfo info;
 
@@ -2880,6 +2936,8 @@ private:
         // 어떻게 도달하든 소유 구조체 및 소유 원소의 배열이다.
         for (std::size_t i = 0; i < task.args.size() && i < sig.params.size(); ++i) {
             const Kind leaf = leaf_type(sig.params[i]).kind;
+            if (job && leaf == Kind::CellRef)
+                fail(task.args[i].pos, "E_TYPE", "a CPU job cannot capture a shared Cell reference");
             if (job && inner.callee->params[i].type.name.find('&') != std::string::npos)
                 fail(task.args[i].pos, "E_TYPE", "a CPU job requires a value parameter; use str instead of &str");
             if (job && (leaf == Kind::Channel || leaf == Kind::Atomic))
@@ -2904,6 +2962,8 @@ private:
 
     Type check_unary(const Expr& e, const Scope& scope, bool want_i32) {
         const std::string op = compact(e.text);
+        if (op == "&")
+            fail(e.pos, "E_TYPE", "a shared Cell reference needs a local let binding or synchronous call argument");
         if (e.args.size() != 1) {
             fail(e.pos, "E_TYPE", "malformed unary expression");
         }
@@ -3373,6 +3433,7 @@ struct Object;
 struct Value {
     double number = 0.0;
     std::int32_t integer = 0; // i32 값이며 절대 double을 거치지 않는다.
+    std::int32_t* cell_ref = nullptr; // 어휘적 대여는 소유 셀의 저장 위치를 넘지 않는다.
     I32Range range{};
     bool boolean = false;
     std::string text; // 일반 텍스트 또는 보호된 데이터의 (절대 표시되지 않는) 내용이다.
@@ -4082,6 +4143,11 @@ private:
             co_return co_await eval_method(e, meta, env);
         }
         case Expr::Kind::Unary: {
+            if (e.text == "&") {
+                Value reference;
+                reference.cell_ref = &env.find(e.args.front().text)->value.integer;
+                co_return reference;
+            }
             Value v = co_await eval(e.args[0], env);
             if (e.text == "!") {
                 v.boolean = !v.boolean;
@@ -4418,10 +4484,14 @@ private:
             v.integer = co_await scheduler_.next_job(receiver.group, e.pos);
             co_return v;
         }
-        case Method::CellGet:
-            co_return receiver;
+        case Method::CellGet: {
+            Value result;
+            result.integer = receiver.cell_ref ? *receiver.cell_ref : receiver.integer;
+            co_return result;
+        }
         case Method::CellSet:
-            env.find(e.args.front().text)->value.integer = args.front().integer;
+            if (receiver.cell_ref) *receiver.cell_ref = args.front().integer;
+            else env.find(e.args.front().text)->value.integer = args.front().integer;
             co_return Value{};
         case Method::AtomicLoad: {
             Value v;
