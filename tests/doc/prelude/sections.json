@@ -1,0 +1,11 @@
+[
+  {
+    "path": "docs/03-safety.md",
+    "line": 98,
+    "snippet_sha256": "3773d71ce2219c19f82e4a1c7cd95662fe5b074fedd9ba4d655da31340a42008",
+    "project": "tests/doc/prelude/pressure.salproj",
+    "module": "med.units",
+    "source": "tests/doc/prelude/med/units.sal",
+    "parameters": "sensor: Sensor"
+  }
+]

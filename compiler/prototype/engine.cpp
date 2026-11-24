@@ -666,7 +666,7 @@ public:
                          info.builtin == Builtin::Assert, t.kind == Kind::CellRef,
                          info.method == Method::CellSet &&
                              analysis_.exprs.at(&expr.args.front()).type.kind == Kind::Cell,
-                         iterations};
+                         iterations, expr.kind == Expr::Kind::Method && info.callee != nullptr};
     }
 
 private:
@@ -2753,7 +2753,7 @@ private:
 
     // 인자와 결과는 같은 모듈 안의 호출과 같은 규칙으로 검사한다. path는 작성한 호출 경로이며 진단에 그대로 쓴다.
     Type check_user_call(const Expr& e, const Function& fn, const std::string& path, const Scope& scope,
-                         const ClosureInfo* closure = nullptr) {
+                         const ClosureInfo* closure = nullptr, const Type* checked_receiver = nullptr) {
         ExprInfo info;
         const std::size_t hidden = closure ? closure->captures.size() : 0;
         const Signature& sig = analysis_.signatures.at(&fn);
@@ -2765,9 +2765,9 @@ private:
         require_arity(e, path, sig.params.size() - hidden, e.args.size());
         for (std::size_t i = 0; i < e.args.size(); ++i) {
             const Type& expected = sig.params[i + hidden];
-            const Type t = expected.kind == Kind::CellRef
-                ? check_cell_reference(e.args[i], scope)
-                : check_expected(e.args[i], scope, expected);
+            const Type t = i == 0 && checked_receiver ? *checked_receiver :
+                expected.kind == Kind::CellRef ? check_cell_reference(e.args[i], scope)
+                                               : check_expected(e.args[i], scope, expected);
             require_signature_type(expected, t, e.args[i].pos,
                                "argument " + std::to_string(i + 1) + " (`" + fn.params[i + hidden].name +
                                    "`) of `" + path + "`");
@@ -3060,6 +3060,16 @@ private:
             if (name == "get" || name == "set") return check_cell_method(e, scope);
             if (receiver.kind == Kind::CellRef)
                 fail(e.pos, "E_TYPE", "a shared Cell reference supports only .get() and .set()");
+        }
+        // Only a nominal type and selected function from the same explicit documentation
+        // fixture participate. Ordinary methods and local types keep their existing lookup.
+        if (program_.doc_prelude && receiver.kind == Kind::Struct &&
+            receiver.structure->decl->pos.file == *program_.doc_prelude) {
+            const auto* selected = modules::selected_member(program_.modules, e.pos.file, name);
+            if (selected && selected->kind == LinkedExport::Kind::Function && selected->owner == *program_.doc_prelude) {
+                const auto* fn = module_callee(e, name, nullptr);
+                return check_user_call(e, *fn, "." + name, scope, nullptr, &receiver);
+            }
         }
         const std::vector<Type> args = check_args(e, 1, scope);
         ExprInfo info;

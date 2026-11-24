@@ -75,12 +75,36 @@ def documented_projects(root, projects):
     return mappings
 
 
-def compiler_pieces(layout):
+def documented_sections(root):
+    path = root / "tests/doc/prelude/sections.json"
+    if not path.is_file():
+        return {}
+    sections = {}
+    for section in json.loads(path.read_text(encoding="utf-8")):
+        key = (section["path"], section["line"])
+        if key in sections:
+            raise ValueError(f"duplicate document fixture: {key}")
+        for field in ("project", "source"):
+            asset = (root / section[field]).resolve()
+            if not asset.is_relative_to(path.parent) or not asset.is_file():
+                raise ValueError(f"missing or out-of-scope document fixture for {key}: {section[field]}")
+        sections[key] = section
+    return sections
+
+
+def section_for(snippet, sections):
+    section = sections.get((snippet.path, snippet.line)) if snippet.kind == "block" else None
+    if section and sha256("\n".join(snippet.lines).encode("utf-8")).hexdigest() != section["snippet_sha256"]:
+        raise ValueError(f"document fixture source has changed at {snippet.path}:{snippet.line}")
+    return section
+
+
+def compiler_pieces(layout, parameters=""):
     if layout.wrapper != "async-body":
         return layout.pieces
     *prefix, body = layout.pieces
     if not layout.value_tail:
-        return [*prefix, ("async fn __doc_example() -> Result<void> {\n", -1), body, ("\n}", -1)]
+        return [*prefix, (f"async fn __doc_example({parameters}) -> Result<void> {{\n", -1), body, ("\n}", -1)]
     # A value tail needs a Result with the inferred success type. The
     # fallback only checks the expression statement and remains body-only.
     return [*prefix, ("async fn __doc_example() {\n", -1), body, ("\n;\n}", -1)]
@@ -152,7 +176,7 @@ def classify(returncode, stdout, diagnostics, other, expectations):
     return state, observed, unmatched
 
 
-def check_snippet(root, salus, snippet, marker, grammar, projects, contexts):
+def check_snippet(root, salus, snippet, marker, grammar, projects, contexts, section=None):
     item = {key: marker[key] for key in ("path", "line", "kind", "mode", "detail")}
     expectations = marker["expectations"]
     if marker["mode"] in ("roadmap", "fragment"):
@@ -172,7 +196,9 @@ def check_snippet(root, salus, snippet, marker, grammar, projects, contexts):
             return dict(item, status="design-invalid",
                         preparation_error=dict(line=line, column=column, message=str(error)),
                         expectations=[dict(e, status="missing") for e in expectations])
-        pieces = compiler_pieces(layout)
+        if section and (layout.wrapper != "async-body" or layout.value_tail):
+            raise ValueError(f"document fixture needs a statement body at {snippet.path}:{snippet.line}")
+        pieces = compiler_pieces(layout, section["parameters"] if section else "")
         source = "".join(part for part, _ in pieces).encode("utf-8")
         wrapper = "async-result-void" if layout.wrapper == "async-body" and not layout.value_tail else layout.wrapper
         item.update(wrapper=wrapper, value_tail=layout.value_tail,
@@ -185,6 +211,12 @@ def check_snippet(root, salus, snippet, marker, grammar, projects, contexts):
                     raise RuntimeError(f"conflicting project contexts for {snippet.path} module {layout.module}")
                 project = configured
     args = ["check", "--library", "--max-errors", str(MAX_ERRORS)]
+    if section:
+        if project:
+            raise ValueError(f"conflicting project contexts for {snippet.path}:{snippet.line}")
+        project = root / section["project"]
+        item["doc_prelude"] = section["source"]
+        args.extend(("--doc-prelude", f'{section["module"]}={section["source"]}'))
     if project is not None:
         item["project"] = relative(root, project)
         args.extend(("--project", item["project"]))
@@ -206,16 +238,22 @@ def check(root, salus, snippets, marker_items):
     try:
         projects = project_manifests(salus, root)
         contexts = documented_projects(root, projects)
+        sections = documented_sections(root)
         grammar = DesignGrammar((root / "spec/grammar.ebnf").read_text(encoding="utf-8"))
         by_location = {(marker["path"], marker["line"], marker["kind"]): marker for marker in marker_items}
         items = sorted((check_snippet(root, salus, snippet,
-                                     by_location[(snippet.path, snippet.line, snippet.kind)], grammar, projects, contexts)
+                                     by_location[(snippet.path, snippet.line, snippet.kind)], grammar, projects, contexts,
+                                     section_for(snippet, sections))
                         for snippet in snippets),
                        key=lambda item: (item["path"], item["line"], item["kind"]))
         seen = Counter((item["path"], item.get("module")) for item in items)
         for document, module in contexts:
             if seen[document, module] != 1:
                 raise RuntimeError(f"expected one checked block in {document} for project module {module}")
+        seen_sections = Counter((item["path"], item["line"]) for item in items if "doc_prelude" in item)
+        for document, line in sections:
+            if seen_sections[document, line] != 1:
+                raise RuntimeError(f"expected one checked block at {document}:{line} for document fixture")
     except (ValueError, subprocess.TimeoutExpired) as error:
         raise RuntimeError(str(error)) from error
 

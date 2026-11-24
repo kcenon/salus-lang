@@ -127,3 +127,16 @@ python3 -IB tests/g2/test_engine_parity.py compiler/prototype/build/salus -k che
 python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k private_selected_imports
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
+
+## §3.5 단위 예제와 문서 전용 센서
+
+원본 98–107행을 그대로 검사했다. 본문 검사기는 지정한 합성 프로젝트에서 공개 `Sensor`와 `read_f64(Sensor) -> f64`를 가져오고, 실제 `async fn __doc_example(sensor: Sensor) -> Result<void>`로 감싼다. 수신자의 명목 타입과 선택한 함수가 모두 이 모듈에 있을 때만 메서드 표기를 실제 함수의 인자·반환·효과·이동 규칙으로 검사한다. 선언의 합성 본문은 주어진 `f64` 필드를 읽는다. 이 문맥에서 관측한 범위는 타입 검사다. [원본 §3.5](../03-safety.md#35-단위-타입ucum) · [문맥과 원본 SHA-256](../../tests/doc/prelude/sections.json) · [센서 선언](../../tests/doc/prelude/med/units.sal)
+
+원본의 유일한 진단은 **106행 27열의 `E_UNIT`**이다. 위치는 `dose / weight`의 `/`이며 메시지는 `f64[mg/kg]`와 `f64[mL/h]`의 차원이 다르다고 알려 준다. 106행만 빈 줄로 바꾼 별도 사본은 같은 문맥과 래퍼에서 진단 없이 통과했다. 센서 호출과 `mm[Hg]` 부착도 그 사본에서 검사했다. 문맥을 끄면 98행 8열에서 `E_MODULE_UNSUPPORTED`가 난다. 수신자 타입, 메서드 이름·인자 수, 함수 반환형이 다른 입력과 수신자를 이동한 뒤 다시 쓰는 입력도 각각 거부됐다. [회귀 시험](../../tests/doc/test_compiler_examples.py) · [압력 단위 환산의 별도 실행 증거](m1-unit-oracle.md#mmhg-압력-단위의-추가-대조)
+
+전체 원본 98건은 설계 문법을 통과했다. 실제 타입 검사에는 일반 통과 57건, 지정 진단 일치 2건, 진단으로 중단 32건, 장기 과제 유보 7건이 있다. 진단 표지 21개 중 2개가 일치했고 13개가 미관측, 6개가 유보다. 아래 전체 명령은 중단 항목 때문에 종료 코드 1을 반환한다.
+
+```sh
+python3 -IB tests/doc/test_compiler_examples.py CompilerExamples.test_actual_unit_example_and_blank_only_diagnostic_counterpart
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```

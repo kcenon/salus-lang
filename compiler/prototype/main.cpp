@@ -276,6 +276,7 @@ struct Command {
     std::optional<salus::replay::Fingerprint> expected;
     // check --project로 받은 모듈 뿌리다. 프로젝트의 checks 소스가 entry의 디렉터리에서 로컬 import를 찾게 한다.
     std::optional<std::string> module_root;
+    std::optional<salus::modules::DocPrelude> doc_prelude;
 };
 
 // 추측 실행은 사용자 터미널에 프로그램 출력이나 감사 텍스트를 반복하면 안 된다.
@@ -395,6 +396,8 @@ int compile(const std::string& path, const std::string& source, const Command& c
                         return salus::cli::revision_source(*sources_from, 1, index, playback->sources[index].digest, module);
                     };
                     salus::modules::link(program, root, files, read);
+                } else if (command.doc_prelude) {
+                    salus::modules::link_doc(program, root, files, *command.doc_prelude);
                 } else salus::modules::link(program, root, files);
             }
         } catch (const salus::Diagnostic& diagnostic) {
@@ -1024,6 +1027,15 @@ int main(int argc, char** argv) try {
                 if (!salus::project::is_manifest(manifest)) return usage_error("--project expects a .salproj file");
                 settings.module_root = salus::project::module_root(salus::project::load(manifest));
                 index += 2;
+            } else if (flag == "--doc-prelude" && !settings.doc_prelude && index + 2 < argc) {
+                const std::string_view spec = argv[index + 1];
+                const auto separator = spec.find('=');
+                if (separator == std::string_view::npos || !salus::is_library_import(spec.substr(0, separator)) ||
+                    !spec.substr(separator + 1).ends_with(".sal"))
+                    return usage_error("--doc-prelude expects a library module and source file as MODULE=FILE.sal");
+                settings.doc_prelude = salus::modules::DocPrelude{std::string(spec.substr(0, separator)),
+                                                                 std::string(spec.substr(separator + 1))};
+                index += 2;
             } else if (flag == "--max-errors" && !limit_set && index + 2 < argc) {
                 const std::string_view number = argv[index + 1];
                 const auto end = number.data() + number.size();
@@ -1041,6 +1053,8 @@ int main(int argc, char** argv) try {
         if (from_stdin) ++index;
         if (index != argc - 1)
             return usage_error("expected check [--library] [--max-errors N] [--project FILE.salproj] FILE or --stdin NAME");
+        if (settings.doc_prelude && settings.action != Action::CheckLibrary)
+            return usage_error("--doc-prelude requires check --library");
         if (!from_stdin) return compile_file(entry_file(argv[index]), settings, argv[0]);
         const auto source = salus::read_bytes(std::cin);
         if (!source) {

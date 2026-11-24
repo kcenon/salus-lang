@@ -47,8 +47,9 @@ fs::path relative_file(const std::string& name) {
 
 class Linker {
 public:
-    Linker(Program& entry, const std::optional<fs::path>& root, std::vector<File>& files, const Reader& read)
-        : entry_(entry), root_(root), files_(files), read_(read) {
+    Linker(Program& entry, const std::optional<fs::path>& root, std::vector<File>& files, const Reader& read,
+           const DocPrelude* prelude = nullptr)
+        : entry_(entry), root_(root), files_(files), read_(read), prelude_(prelude) {
         modules_.emplace_back();
         states_.push_back(State::New);
         // 시작 소스의 이름을 먼저 등록한다. 다른 모듈이 이 이름을 가져오면 항상 순환이다.
@@ -134,6 +135,9 @@ private:
             bind_member(source, link, target, Reexport{{pos, std::string(name)}, {}}, false);
     }
 
+    bool is_prelude(const std::string& name) const { return prelude_ && name == prelude_->module; }
+    bool is_unavailable_library(const std::string& name) const { return is_library_import(name) && !is_prelude(name); }
+
     void visit(std::uint32_t index) {
         states_[index] = State::Visiting;
         stack_.push_back(index);
@@ -145,17 +149,17 @@ private:
             const Program& source = program(index);
             const Import& imported = source.imports[i];
             const std::string& name = imported.name;
+            const bool library = is_unavailable_library(name);
             if (!imported.reexports.empty() || imported.selective()) {
-                if (is_library_import(name))
+                if (library)
                     fail(imported.pos, "E_MODULE_UNSUPPORTED", "selected imports are only supported for local modules; no member list for `" + name + "` is available");
-                require_root(imported);
+                if (!is_prelude(name)) require_root(imported);
                 const auto target = resolve(name, imported.pos);
                 for (const auto& item : imported.reexports) bind_member(source, link, target, item, true);
                 for (const auto& item : imported.selections) bind_member(source, link, target, item, false);
                 if (imported.wildcard) select_public(source, link, target, imported.pos);
                 continue;
             }
-            const bool library = is_library_import(name);
             const Position qualifier_pos = imported.alias.empty() ? imported.pos : imported.alias_pos;
             const std::string qualifier(imported.qualifier());
             if (!library && link.selections.contains(qualifier))
@@ -164,7 +168,7 @@ private:
             const auto prior = seen.find(qualifier);
             if (prior != seen.end()) {
                 const Import& earlier = source.imports[prior->second];
-                if (!(library && is_library_import(earlier.name)))
+                if (!(library && is_unavailable_library(earlier.name)))
                     fail(qualifier_pos, "E_MODULE_QUALIFIER",
                          import_text(imported) + " reuses the qualifier `" + qualifier + "` of " +
                              import_text(earlier) + " on line " + std::to_string(earlier.pos.line) +
@@ -182,7 +186,7 @@ private:
                      "the qualifier `" + qualifier + "` of " + import_text(imported) +
                          " is also a struct or enum declared in this file; choose another import alias with `as`");
             }
-            require_root(imported);
+            if (!is_prelude(name)) require_root(imported);
             link.imports.emplace(qualifier, resolve(name, imported.pos));
         }
         modules_[index] = std::move(link);
@@ -205,13 +209,14 @@ private:
             fail(at, "E_MODULE_UNSUPPORTED",
                  "a program can link at most " + std::to_string(kMaxModules) + " source files");
         }
-        const fs::path relative = relative_file(name);
-        const std::string path = (*root_ / relative).string();
+        const bool fixture = is_prelude(name);
+        const std::string path = fixture ? prelude_->path : (*root_ / relative_file(name)).string();
         auto text = read_(path);
         if (!text) {
             fail(at, "E_MODULE_NOT_FOUND",
                  "cannot read module `" + name + "` from `" + path +
-                     "`; local modules are found relative to the directory of the entry source");
+                     (fixture ? "`; check the path passed to --doc-prelude"
+                              : "`; local modules are found relative to the directory of the entry source"));
         }
         const auto index = static_cast<std::uint32_t>(files_.size());
         files_.push_back({path, std::move(*text), name});
@@ -225,6 +230,7 @@ private:
                      library.module_name + ";`");
         }
         by_name_.emplace(name, index);
+        if (fixture) entry_.doc_prelude = index;
         visit(index);
         return index;
     }
@@ -233,6 +239,7 @@ private:
     const std::optional<fs::path>& root_;
     std::vector<File>& files_;
     const Reader& read_;
+    const DocPrelude* prelude_;
     std::vector<std::unique_ptr<Program>> libraries_; // 번호 1부터의 모듈이다.
     std::vector<LinkedModule> modules_;
     std::vector<State> states_;
@@ -248,6 +255,12 @@ void link(Program& entry, const std::optional<fs::path>& root, std::vector<File>
 
 void link(Program& entry, const std::optional<fs::path>& root, std::vector<File>& files, const Reader& read) {
     Linker(entry, root, files, read).run();
+}
+
+void link_doc(Program& entry, const std::optional<fs::path>& root, std::vector<File>& files,
+              const DocPrelude& prelude) {
+    const Reader read = [](const std::string& path) { return cli::read_file(path); };
+    Linker(entry, root, files, read, &prelude).run();
 }
 
 Program load(const std::string& path, std::string text, const std::optional<std::string>& root,

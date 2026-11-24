@@ -289,6 +289,7 @@ struct Program {
     // 모듈 로더가 채운다. 비어 있으면 로컬 import를 따라가지 않은 단일 소스다. 채워져 있으면
     // functions와 structures에 시작 소스(0번)의 선언이 먼저 오고, 가져온 모듈의 선언이 번호 순서로 뒤따른다.
     std::vector<LinkedModule> modules;
+    std::optional<std::uint32_t> doc_prelude;
 };
 
 // std와 med로 시작하는 import는 내장·의료 라이브러리 이름이다. 시제품은 이 이름을 파일에서 찾지 않는다.

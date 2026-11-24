@@ -33,6 +33,14 @@ struct File {
 // root가 없으면(디렉터리 없는 이름으로 받은 표준 입력) 로컬 import를 E_MODULE_UNSUPPORTED로 거부한다.
 void link(Program& entry, const std::optional<std::filesystem::path>& root, std::vector<File>& files);
 
+// Explicit source for a library import during documentation-only type checking.
+struct DocPrelude {
+    std::string module;
+    std::string path;
+};
+void link_doc(Program& entry, const std::optional<std::filesystem::path>& root, std::vector<File>& files,
+              const DocPrelude& prelude);
+
 // 가져온 모듈의 원문을 경로로 얻는다. 없으면 nullopt(E_MODULE_NOT_FOUND)다. 위 link는 디스크에서 읽는다.
 // 핫 리로드는 이미 읽어 둔 후보 바이트만 내주는 함수를 넘겨, 디스크를 두 번 읽지 않고 같은 로더로 연결한다.
 using Reader = std::function<std::optional<std::string>(const std::string& path)>;

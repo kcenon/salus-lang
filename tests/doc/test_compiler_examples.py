@@ -148,6 +148,88 @@ class CompilerExamples(unittest.TestCase):
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"range\n", b""))
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_actual_doc_prelude_links_typed_receiver_only_for_library_check(self):
+        fixture = self.put("sensor.sal", """module med.units;
+export struct Sensor { raw: f64; }
+export fn read_f64(sensor: Sensor) -> f64 { sensor.raw }
+""")
+        source = self.put("proof.sal", """module proof;
+import med.units.*;
+async fn proof(sensor: Sensor) -> Result<void> {
+    let p = sensor.read_f64() as f64[mm[Hg]];
+}
+""")
+
+        def check(action, *flags):
+            return subprocess.run([SALUS, action, *flags, source], capture_output=True, timeout=10)
+
+        def rejected(result, code, reason):
+            self.assertEqual(result.returncode, 1, result)
+            self.assertIn(code, result.stderr)
+            self.assertIn(reason, result.stderr)
+
+        flags = ("--library", "--doc-prelude", f"med.units={fixture}")
+        accepted = check("check", *flags)
+        self.assertEqual((accepted.returncode, accepted.stdout, accepted.stderr), (0, b"", b""))
+        rejected(check("check", "--library"), b"E_MODULE_UNSUPPORTED", b"med.units")
+        for action, options in (("check", flags[1:]), ("run", flags[1:]), ("build", flags[1:])):
+            with self.subTest(action=action):
+                self.assertEqual(check(action, *options).returncode, 2)
+        original = source.read_text(encoding="utf-8")
+        for old, new, code, reason in (
+            ("sensor.read_f64()", "sensor.missing()", b"E_NAME", b"missing"),
+            ("sensor.read_f64()", "sensor.read_f64(1)", b"E_TYPE", b"argument"),
+            ("sensor: Sensor", "sensor: i32", b"E_NAME", b"read_f64"),
+            ("import med.units.*;", """import med.units.{Sensor as FixtureSensor, read_f64};
+struct Sensor { raw: f64; }""", b"E_NAME", b"read_f64"),
+            ("med.units.*", "med.other.*", b"E_MODULE_UNSUPPORTED", b"med.other"),
+            ("as f64[mm[Hg]];", "as f64[mm[Hg]]; let moved = sensor;", b"E_MOVE", b"sensor"),
+        ):
+            with self.subTest(new=new):
+                self.put("proof.sal", original.replace(old, new))
+                rejected(check("check", *flags), code, reason)
+        self.put("proof.sal", original)
+        self.put("sensor.sal", fixture.read_text(encoding="utf-8").replace("-> f64 { sensor.raw }",
+                                                                         "-> bool { true }"))
+        rejected(check("check", *flags), b"E_TYPE", b"bool")
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_actual_unit_example_and_blank_only_diagnostic_counterpart(self):
+        original = next(s for s in scan(ROOT)[1] if s.path == "docs/03-safety.md" and s.line == 98)
+        sections = audit.documented_sections(ROOT)
+        section = audit.section_for(original, sections)
+        wrong = 106 - original.line
+        self.assertIn("dose / weight;", original.lines[wrong])
+        operator = original.lines[wrong].index(" / ") + 2
+        self.assertIn("sensor.read_f64() as f64[mm[Hg]];", original.lines[wrong + 1])
+        marker = {"path": original.path, "kind": original.kind, "line": original.line,
+                  "mode": "normal", "detail": "normal",
+                  "expectations": [{"line": 106, "code": "E_UNIT"}]}
+        matched = audit.check_snippet(ROOT, SALUS, original, marker, self.grammar, [], {}, section)
+        self.assertEqual((matched["status"], matched["wrapper"], matched["expectations"]),
+                         ("expected-errors", "async-result-void",
+                          [{"line": 106, "code": "E_UNIT", "status": "matched"}]))
+        self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in matched["diagnostics"]],
+                         [(106, operator, "E_UNIT", "source")])
+        self.assertIn("the units measure different quantities", matched["diagnostics"][0]["message"])
+        self.assertEqual(matched["doc_prelude"], section["source"])
+        self.assertEqual(matched["project"], section["project"])
+
+        positive = original._replace(lines=original.lines[:wrong] + [""] + original.lines[wrong + 1:])
+        with self.assertRaisesRegex(ValueError, "document fixture source has changed"):
+            audit.section_for(positive, sections)
+        self.assertIsNone(audit.section_for(original._replace(line=99), sections))
+        accepted = audit.check_snippet(ROOT, SALUS, positive, dict(marker, expectations=[]),
+                                       self.grammar, [], {}, section)
+        self.assertEqual((accepted["status"], accepted["check_exit"], accepted["diagnostics"]),
+                         ("accepted", 0, []), accepted)
+
+        unbound = audit.check_snippet(ROOT, SALUS, original, marker, self.grammar, [], {})
+        self.assertEqual(unbound["status"], "blocked")
+        self.assertEqual([(d["line"], d["column"], d["code"]) for d in unbound["diagnostics"]],
+                         [(98, 8, "E_MODULE_UNSUPPORTED")])
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_actual_root_readme_uses_its_own_import_directory(self):
         self.put("tools/round.sal", "module tools.round; export fn value() -> i32 { 8 }\n")
         snippet = self.snippet("> ~~~salus\n> import tools.round;\n> let n = round::value();\n> ~~~\n")

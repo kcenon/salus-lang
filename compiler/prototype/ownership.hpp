@@ -27,6 +27,7 @@ struct MoveFacts {
     bool shared_cell_reference = false;
     bool holds_receiver = false; // 인자를 평가하는 동안 수신자를 이동하거나 재할당할 수 없다.
     std::optional<std::int64_t> iterations = std::nullopt; // 배열과 리터럴 i32 범위에 대해 알려져 있다.
+    bool doc_method = false; // 문서 전용 메서드는 일반 함수의 인자 이동 규칙을 따른다.
 };
 
 // 일반 함수나 소멸자 하나에 대한 흐름 민감 아핀 이동 분석이다.

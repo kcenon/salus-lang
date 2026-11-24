@@ -228,6 +228,10 @@ private:
             for (const Expr& a : e.args) expr(a, Mode::Borrow);
             break;
         case K::Method: {
+            if (facts_(e).doc_method) {
+                call(e);
+                break;
+            }
             expr(e.args[0], Mode::Borrow);
             const auto base = call_borrows_.size();
             if (facts_(e).holds_receiver) {
