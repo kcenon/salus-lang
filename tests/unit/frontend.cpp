@@ -1687,6 +1687,58 @@ fn main() {
                                       "[E_TYPE] cannot cast u32 to i32 without losing values"));
 }
 
+void test_i64_widening() {
+    Table table("i64_widening", "docs/02-syntax.md §2.3 무손실 into");
+    const auto actual = attempt([] {
+        const auto program = salus::parse(R"sal(module wide;
+fn via_into(x: i32) -> i64 { x.into() }
+fn echo(n: i64) -> i64 { n }
+fn main() {
+    let x: i32 = -17;
+    let z: i64 = x.into();
+    let lower: i64 = -9223372036854775808;
+    let upper: i64 = 9223372036854775807;
+    let bits: u32 = 4294967295;
+    assert(lower < upper);
+    io::println(z);
+    io::println(via_into(x));
+    io::println(echo(bits.into()));
+    io::println(lower);
+    io::println(upper);
+}
+)sal");
+        std::ostringstream ast_out, mir_out, audit;
+        salus::execute(program, ast_out, audit);
+        const auto mir = salus::mir::lower(program);
+        salus::mir::run(mir, mir_out, audit, nullptr, {});
+        return ast_out.str() + mir_out.str();
+    });
+    const std::string expected = "-17\n-17\n4294967295\n-9223372036854775808\n9223372036854775807\n";
+    table.check("i64-widening/evaluate", "대입·반환·인자 문맥과 64비트 경계값", expected + expected, actual);
+    const auto diagnosis = [](std::string_view code, std::string_view expected_diagnostic) {
+        const auto result = attempt([&] {
+            salus::check(salus::parse("module wide;\nfn main() { " + std::string(code) + " }"));
+            return std::string("accepted");
+        });
+        return result.find(expected_diagnostic) == std::string::npos ? result : std::string("rejected");
+    };
+    table.check("i64-widening/upper-bound", "2의 63제곱을 i64 리터럴로 저장할 수 없다", "rejected",
+                diagnosis("let value: i64 = 9223372036854775808;", "[E_TYPE] i64 literal is out of range"));
+    table.check("i64-widening/lower-bound", "i64 최솟값보다 작은 값은 거부한다", "rejected",
+                diagnosis("let value: i64 = -9223372036854775809;", "[E_TYPE] i64 literal is out of range"));
+    table.check("i64-widening/binary64-loss", "현재 값이 맞아도 i64 전체 범위는 f64에 들어가지 않는다", "rejected",
+                diagnosis("let value: i64 = 42; let result = value as f64;", "[E_TYPE] cannot cast i64 to f64 without losing values"));
+    table.check("i64-widening/integer-loss", "범위를 줄이는 i64 as 변환은 불가하다", "rejected",
+                diagnosis("let value: i64 = 42; let result = value as i32;", "[E_TYPE] cannot cast i64 to i32 without losing values"));
+    table.check("i64-widening/into-target", "into는 변환의 대상 타입을 문맥에서 알아야 한다", "rejected",
+                diagnosis("let value: i32 = 42; let result = value.into();", "[E_TYPE] .into() needs an expected i64 type"));
+    table.check("i64-widening/into-loss", "f64는 정수로 무손실 확장할 수 없다", "rejected",
+                diagnosis("let value: f64 = 42.0; let result: i64 = value.into();",
+                          "[E_TYPE] cannot convert f64 to i64 with .into() without losing values"));
+    table.check("i64-widening/implicit", "i64로의 확장도 묵시적으로 일어나지 않는다", "rejected",
+                diagnosis("let value: i32 = 42; let result: i64 = value;", "[E_TYPE] let result expects i64 but receives i32"));
+}
+
 struct MirGuardRow {
     const char* id;
     const char* statement;
@@ -1946,6 +1998,7 @@ int main() {
     test_move_closure();
     test_unsigned_scalars();
     test_block_constants();
+    test_i64_widening();
     test_mir_guards();
     test_mir_input();
     test_mir_projections();

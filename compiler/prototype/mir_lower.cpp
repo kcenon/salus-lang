@@ -41,6 +41,7 @@ public:
         case Kind::UInt8: return Type::U8;
         case Kind::UInt16: return Type::U16;
         case Kind::UInt32: return Type::U32;
+        case Kind::Int64: return Type::I64;
         case Kind::Range: return Type::Range;
         case Kind::Bytes:
         case Kind::TcpListener:
@@ -842,6 +843,11 @@ private:
             if (meta.variant) fn_.code[at].integer = meta.variant->tag;
             return dst;
         }
+        if (meta.i64_literal) {
+            const Index dst = slot(type);
+            fn_.code[append(Op::Integer, e.pos, dst)].integer = *meta.i64_literal;
+            return dst;
+        }
         if (meta.i32_literal || meta.unsigned_literal) {
             const Index dst = slot(type);
             const Index at = append(Op::Integer, e.pos, dst);
@@ -1005,11 +1011,19 @@ private:
                 if (type != Type::F64 || (meta.number == 1.0 && meta.offset == 0.0)) return args.front();
                 op = Op::Scale; // 따로 반올림되는 곱셈을 한 뒤 아핀 오프셋을 더한다.
             } else {
-                op = type == Type::F64 ? Op::ToFloat : Op::WidenUnsigned;
+                const Type source = fn_.slots.at(args.front());
+                op = type == Type::F64 ? Op::ToFloat :
+                    source == Type::I32 ? Op::WidenSigned : Op::WidenUnsigned;
             }
         } else if (e.kind == K::Method) {
             switch (meta.method) {
             case detail::Method::Clone: return args.front();
+            case detail::Method::Into: {
+                const Type source = fn_.slots.at(args.front());
+                if (source == type) return args.front();
+                op = source == Type::I32 ? Op::WidenSigned : Op::WidenUnsigned;
+                break;
+            }
             case detail::Method::ChannelSend: op = Op::Send; break;
             case detail::Method::ChannelRecv: op = Op::Receive; break;
             case detail::Method::NextJob: op = Op::NextJob; break;

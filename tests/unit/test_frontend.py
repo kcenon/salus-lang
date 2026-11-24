@@ -57,6 +57,7 @@ EXPECTED_STDOUT = (
     "move_closure: 12 passed\n"
     "unsigned_scalars: 10 passed\n"
     "block_constants: 7 passed\n"
+    "i64_widening: 8 passed\n"
     "mir_guards: 7 passed\n"
     "mir_input: 5 passed\n"
     "mir_projections: 10 passed\n"

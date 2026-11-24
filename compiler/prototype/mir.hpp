@@ -31,7 +31,7 @@ inline constexpr Index none = std::numeric_limits<Index>::max();
 
 struct Type {
     enum Kind { Unit, I32, F64, Bool, Text, Phi, PatientId, Array, Struct, Channel, TaskScope, Atomic,
-                PointLps, PointRas, AffineLpsRas, AffineRasLps, Range, CellRef, U8, U16, U32 };
+                PointLps, PointRas, AffineLpsRas, AffineRasLps, Range, CellRef, U8, U16, U32, I64 };
     Kind kind;
     Index shape; // 배열 또는 명목 구조체 레이아웃 인덱스이며, 스칼라는 none이다.
     constexpr Type(Kind k = Unit, Index s = none) : kind(k), shape(s) {}
@@ -74,7 +74,7 @@ enum class Op {
     ClockNow, SleepUntil, AtomicNew, AtomicLoad, AtomicStore, JumpExpired, JumpCancelled, CancelReturn,
     Call, Print, Format, Audit, Guard, Branch, Jump, Return,
     LiveIo, ReadLine, TextField, TextFieldCount, TextByteLen, TextContainsOnly,
-    Site, Unreachable, MakeRange, RangeHasNext, RangeTake, CellAddress, CellRead, CellWrite, WidenUnsigned
+    Site, Unreachable, MakeRange, RangeHasNext, RangeTake, CellAddress, CellRead, CellWrite, WidenUnsigned, WidenSigned
 };
 
 // 각 피연산자는 타입이 있는 프레임 슬롯이다. Unit 결과는 슬롯이 없다. 분기는
@@ -90,7 +90,7 @@ enum class Op {
 // ScopeJoin은 자식을 기다린다. ScopeClose는 그룹을 떠나고, 일치하는 취소를 소비하며,
 // 만료된 그룹에 다시 합류하고, 완료 플래그를 낸다. JumpExpired(group)와
 // JumpCancelled는 참이면 target으로 분기하고, 아니면 소스 분기 적중 없이 다음으로 진행한다.
-// WidenUnsigned는 좁은 부호 없는 정수의 모든 값을 보존하는 확장이다.
+// WidenUnsigned는 0 확장을, WidenSigned는 i32에서 i64로의 부호 확장을 수행한다.
 // CellAddress는 활성 i32 소유 슬롯의 주소를 얻는다. CellRead와 CellWrite는
 // 그 주소를 통해 값을 읽거나 쓰며 스케줄러를 거치지 않는다.
 // CancelReturn은 일반 해제 뒤에 사후 조건을 건너뛰고 취소를 전파한다.
@@ -111,7 +111,7 @@ struct Instruction {
     Index dst = none;
     std::vector<Index> args;
     std::string text;      // 문자열 바이트, 연산자, 출력 단위 접미사 또는 Guard 종류이다.
-    std::int64_t integer = 0; // i32와 u32 범위를 담는 정수/불리언 상수이며, 열거형 생성과 투영에서는 활성 레이아웃이다.
+    std::int64_t integer = 0; // 정수/불리언 상수이며, 열거형 생성과 투영에서는 활성 레이아웃이다.
     double number = 0;     // f64 리터럴 또는 Scale 변환 계수이다.
     // Scale 전용: 아핀(온도 지점) 변환의 덧셈 오프셋이다.
     // Scale은 number * x를 계산한 뒤 offset을 더하며, 이는 별도로 반올림되는 두 번의

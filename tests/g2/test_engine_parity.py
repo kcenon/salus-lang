@@ -883,6 +883,35 @@ fn main() {
 )
 
 
+I64_RUNS = (
+    Run("signed-i64-storage-and-into", "원문 into 문맥·수신자 한 번 평가·부호/0 확장과 전체 i64 경계",
+        "docs/02-syntax.md#23-바인딩과-기본-타입",
+        r'''module wide;
+struct Reading { sample: i64; }
+fn receive() -> i32 { trace::audit("receiver"); -2147483648 }
+fn pack(x: i64) -> Reading { Reading { sample: x } }
+fn widen(x: u32) -> i64 { x.into() }
+fn main() {
+    let x: i32 = receive();
+    let z: i64 = x.into();
+    assert(z == -2147483648);
+    let values: [i64; 3] = [-9223372036854775808, 9007199254740993, 9223372036854775807];
+    assert(values[0] < values[2]);
+    let reading = pack(receive().into());
+    assert(reading.sample == z);
+    let unsigned_value: u32 = 4294967295;
+    let signed: i64 = widen(unsigned_value);
+    let manual = x as i64;
+    io::println(z);
+    io::println(signed);
+    io::println(manual);
+    io::println(f"{values[0]} {values[1]} {values[2]}");
+}
+''', 0, lines("audit:receiver", "audit:receiver", "-2147483648", "4294967295", "-2147483648",
+               "-9223372036854775808 9007199254740993 9223372036854775807")),
+)
+
+
 # ===== 표 등록부 ============================================================================================
 # 시험 메서드 이름 → 그 메서드가 실행하는 사례 표.
 #   test_case_tables_are_registered  모듈의 사례 표는 모두 정확히 한 번 여기에 있고, 여기의 이름은 모두 unittest가 수집하는
@@ -899,6 +928,7 @@ SUITES = {
     "test_local_move_closures": (CLOSURE_RUNS,),
     "test_small_unsigned_in_every_engine": (UNSIGNED_RUNS,),
     "test_block_constants_and_u32_in_every_engine": (CONST_RUNS,),
+    "test_signed_i64_in_every_engine": (I64_RUNS,),
     "test_recursion_depth_boundaries": (DEPTH_RUNS,),
     "test_text_length_and_content_boundaries": (TEXT_RUNS,),
 }
@@ -1086,6 +1116,9 @@ class EngineParity(unittest.TestCase):
         self.check_runs()
 
     def test_block_constants_and_u32_in_every_engine(self):
+        self.check_runs()
+
+    def test_signed_i64_in_every_engine(self):
         self.check_runs()
 
     def test_recursion_depth_boundaries(self):

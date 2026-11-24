@@ -103,6 +103,7 @@ std::string llvm_type(Type type) {
     switch (type.kind) {
     case Type::Unit: return "void";
     case Type::I32: case Type::U32: return "i32";
+    case Type::I64: return "i64";
     case Type::U8: return "i8";
     case Type::U16: return "i16";
     case Type::Range: return "[3 x i64]";
@@ -246,6 +247,7 @@ private:
 struct RuntimeUse {
     bool write_i32 = false;
     bool write_u32 = false;
+    bool write_i64 = false;
     bool write_range = false;
     bool write_f64 = false;
     bool write_quantity = false;
@@ -337,6 +339,7 @@ struct RuntimeUse {
         const std::pair<bool, std::string> declarations[] = {
             {write_i32, "declare void @salus_write_i32(i32)"},
             {write_u32, "declare void @salus_write_u32(i32)"},
+            {write_i64, "declare void @salus_write_i64(i64)"},
             {write_range, "declare void @salus_write_range(ptr)"},
             {write_f64, "declare void @salus_write_f64(double)"},
             {write_quantity, "declare void @salus_write_quantity(double, ptr, i64)"},
@@ -913,8 +916,10 @@ private:
 
     std::string extend_unsigned(Index src, Type target) {
         const Type source = slot_type(src);
-        if (!is_unsigned_integer(source) || source == Type::U32 ||
-            (target != Type::I32 && target != Type::U32 && !(source == Type::U8 && target == Type::U16)))
+        const bool widens = target == Type::I64 ||
+            (source != Type::U32 && (target == Type::I32 || target == Type::U32)) ||
+            (source == Type::U8 && target == Type::U16);
+        if (!is_unsigned_integer(source) || !widens)
             invalid("expected lossless unsigned integer widening");
         const std::string value = load(src);
         const std::string result = temp();
@@ -989,6 +994,16 @@ private:
             line(result + (source == Type::I32 ? " = sitofp " : " = uitofp ") +
                  llvm_type(source) + ' ' + value + " to double");
             store(ins.dst, Type::F64, result);
+            return;
+        }
+        case Op::WidenSigned: {
+            const Index src = arg(ins, 0);
+            if (slot_type(src) != Type::I32 || slot_type(ins.dst) != Type::I64)
+                invalid("expected lossless signed integer widening");
+            const std::string value = load(src);
+            const std::string result = temp();
+            line(result + " = sext i32 " + value + " to i64");
+            store(ins.dst, Type::I64, result);
             return;
         }
         case Op::WidenUnsigned: {
@@ -1331,10 +1346,10 @@ private:
         const bool equality = op == "==" || op == "!=";
         const std::string result = temp();
         switch (type.kind) {
-        case Type::I32: case Type::U8: case Type::U16: case Type::U32: {
+        case Type::I32: case Type::I64: case Type::U8: case Type::U16: case Type::U32: {
             std::string pred = op == "==" ? "eq" : op == "!=" ? "ne" : op == "<" ? "slt"
                              : op == "<=" ? "sle" : op == ">" ? "sgt" : "sge";
-            if (type != Type::I32 && !equality) pred.front() = 'u';
+            if (is_unsigned_integer(type) && !equality) pred.front() = 'u';
             line(result + " = icmp " + pred + ' ' + llvm_type(type) + ' ' + a + ", " + b);
             break;
         }
@@ -1859,6 +1874,10 @@ private:
             invalid("unit suffix on non-f64 print");
         }
         switch (type.kind) {
+        case Type::I64:
+            ctx_.runtime.write_i64 = true;
+            print_call("@salus_write_i64", "i64 " + load(src));
+            return;
         case Type::U32:
             ctx_.runtime.write_u32 = true;
             print_call("@salus_write_u32", "i32 " + load(src));
@@ -1963,6 +1982,7 @@ private:
             case Type::U8: kind = FormatKind::U8; break;
             case Type::U16: kind = FormatKind::U16; break;
             case Type::U32: kind = FormatKind::U32; break;
+            case Type::I64: kind = FormatKind::I64; break;
             case Type::Range: kind = FormatKind::Range; break;
             case Type::F64: kind = FormatKind::F64; break;
             case Type::Bool: kind = FormatKind::Bool; break;

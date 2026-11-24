@@ -4638,10 +4638,11 @@ fn run(fails: bool) {
             rejected = self.repl(":help\n", "--engine", "native", self.source)
             self.assertEqual((rejected.returncode, rejected.stdout), (2, ""))
             self.assertIn(message, rejected.stderr)
-        for width in ("u8", "u16", "u32"):
+        for width in ("u8", "u16", "u32", "i64"):
+            binding = "let" if width == "i64" else "const"
             for body, message in (
                 (f"fn f() -> {width} {{ 1 }}", "unsupported native REPL parameter or result type"),
-                (f"fn f() -> bool {{ const N: {width} = 1; N > 0 }}", "unsupported native REPL function value type"),
+                (f"fn f() -> bool {{ {binding} N: {width} = 1; N > 0 }}", "unsupported native REPL function value type"),
             ):
                 with self.subTest(width=width, body=body):
                     self.write("module sample; " + body)
