@@ -201,17 +201,21 @@ class CompilerExamples(unittest.TestCase):
     def test_original_string_borrow_diagnostic_and_mixed_block_are_distinct(self):
         path = ROOT / "docs/03-safety.md"
         lines = path.read_text(encoding="utf-8").splitlines()
-        source = "module borrow_example;\n" + "\n" * 38 + "\n".join(lines[39:43]) + "\n"
-        result = subprocess.run([SALUS, "check", "--library", "--stdin", path], input=source,
-                                text=True, capture_output=True, timeout=10)
-        self.assertEqual((result.returncode, result.stdout), (1, ""), result)
-        self.assertIn(f"{path}:42:5: [E_LIFETIME] borrow of `s`", result.stderr)
+        original_function = "\n".join(lines[39:43]) + "\n"
+        for prefix, suffix in (("\n", ""), ("fn enclosing() {\n", "}\n")):
+            with self.subTest(prefix=prefix):
+                source = "module borrow_example;\n" + "\n" * 37 + prefix + original_function + suffix
+                result = subprocess.run([SALUS, "check", "--library", "--stdin", path], input=source,
+                                        text=True, capture_output=True, timeout=10)
+                self.assertEqual((result.returncode, result.stdout), (1, ""), result)
+                self.assertIn(f"{path}:42:5: [E_LIFETIME] borrow of `s`", result.stderr)
         snippet = next(s for s in scan(ROOT)[1] if s.path == "docs/03-safety.md" and s.line == 34)
         marker = {"path": snippet.path, "kind": snippet.kind, "line": snippet.line,
                   "mode": "normal", "detail": "normal", "expectations": [{"line": 42, "code": "E_LIFETIME"}]}
         item = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {})
         self.assertEqual(item["status"], "blocked", item)
         self.assertEqual(item["expectations"], [{"line": 42, "code": "E_LIFETIME", "status": "missing"}])
+        self.assertEqual([(d["line"], d["column"], d["code"]) for d in item["diagnostics"]], [(51, 25, "E_SYNTAX")])
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_actual_named_arguments_remove_the_original_colon_diagnostics(self):

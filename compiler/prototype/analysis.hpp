@@ -209,6 +209,7 @@ struct Analysis {
     std::unordered_map<const Function*, BuiltinEnum> inferred_results;
     std::vector<std::unique_ptr<LocalStructure>> local_structures;
     std::vector<std::unique_ptr<ClosureInfo>> closures;
+    std::vector<const Function*> local_functions;
     std::map<std::string, const Function*> functions;
     std::unordered_map<const Function*, Signature> signatures;
     std::unordered_map<const Expr*, ExprInfo> exprs;
@@ -216,6 +217,7 @@ struct Analysis {
     std::unordered_map<const Pattern*, PatternInfo> patterns;
     const Function* main = nullptr;
     bool live_io = false;
+    std::set<std::pair<std::uint32_t, std::string>> effectful_functions;
 };
 
 // The cell's expression tree and the defaults it actually selects.

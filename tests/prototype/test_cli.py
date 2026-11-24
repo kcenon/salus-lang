@@ -3012,6 +3012,205 @@ fn job() -> i32 { opaque_job() }
             with self.subTest(source=source):
                 self.reject("module sample;\n" + source + "\nfn main() {}", code)
 
+    def test_local_functions_use_lexical_static_names_in_every_engine(self):
+        self.source.with_name("helper.sal").write_text('''module helper;
+fn tax(n: i32) -> i32 { n + 1 }
+export fn work(n: i32) -> i32 {
+    fn prepare(x: i32) -> i32 { tax(x) }
+    fn choose(value: i32 = prepare(2)) -> i32 { prepare(value) }
+    choose() + choose(value: n)
+}
+''', encoding="utf-8")
+        self.write('''module sample;
+import helper;
+fn score(n: i32) -> i32 { n + 100 }
+fn main() {
+    io::println(score(1));
+    fn score(n: i32) -> i32 { if n == 0 { 1 } else { n * score(n - 1) } }
+    io::println(score(4));
+    {
+        fn score(n: i32) -> i32 { n + 200 }
+        io::println(score(1));
+    }
+    io::println(score(3));
+    io::println(helper::work(8));
+    struct Frame;
+    fn point() -> Point3<Frame> { Point3::<Frame>::new(1[mm], 2[mm], 3[mm]) }
+    io::println(point().distance(point()));
+}
+''')
+        self.assert_engines((0, "101\n24\n201\n6\n13\n0 mm\n", ""))
+
+    def test_local_functions_check_unused_bodies_and_do_not_capture_values(self):
+        cases = (
+            ('fn outer() { fn bad() -> &str { let name = String::from("x"); &name } }', "E_LIFETIME", "outlives"),
+            ('fn outer() { let n: i32 = 8; fn bad() -> i32 { n } }', "E_NAME", "unknown name `n`"),
+            ('fn outer(n: i32) { fn bad() -> i32 { n } }', "E_NAME", "unknown name `n`"),
+            ('fn outer() { let name = "x"; fn bad(value: str = name) {} }', "E_NAME", "unknown name `name`"),
+            ('fn outer() { { fn lost() {} } lost(); }', "E_NAME", "unknown function `lost`"),
+            ('fn outer() { later(); fn later() {} }', "E_NAME", "unknown function `later`"),
+            ('fn outer() { fn repeat() {} fn repeat() {} }', "E_NAME", "declared twice in this block"),
+            ('fn outer() { fn item() {} let value = item; }', "E_NAME", "is a function, not a value"),
+            ('fn outer() { fn noisy() -> bool { io::println(1); true } assert(noisy()); }', "E_TYPE", "write output"),
+        )
+        for program, code, message in cases:
+            with self.subTest(program=program):
+                self.assertIn(message, self.reject("module sample;\n" + program + "\nfn main() {}", code))
+
+    def test_local_async_functions_can_await_and_spawn_without_a_capture(self):
+        self.write('''module sample;
+async fn main() {
+    async fn echo(value: i32) -> i32 { value }
+    io::println(echo(3).await);
+    async fn send(value: i32, channel: Channel<i32>) { channel.send(value).await; }
+    fn square(value: i32) -> i32 { value * value }
+    let out = channel::bounded(1);
+    task::scope(async |scope| {
+        scope.spawn(send(7, out));
+        io::println(out.recv().await);
+        scope.spawn_parallel(square(4));
+        io::println(scope.join_next().await);
+    }).await;
+}
+''')
+        self.assert_engines((0, "3\n7\n16\n", ""))
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_local_functions_run_in_the_callers_revision_during_reload(self):
+        source = '''module sample;
+fn gate() { let marker = 0; }
+fn invoke() -> i32 {
+    fn score() -> i32 { 5 }
+    gate();
+    score()
+}
+fn main() { io::println(invoke()); io::println(invoke()); }
+'''
+        candidate = source.replace("{ 5 }", "{ 9 }")
+        self.write(source)
+        with self.live_debugger() as (child, prompt):
+            prompt("b 2")
+            self.assertIn("[breakpoint]", prompt("c"))
+            self.write(candidate)
+            self.assertIn("updated function bodies", prompt("reload"))
+            self.assertIn("[breakpoint]", prompt("c"))
+            out, err = child.communicate(b"c\n", timeout=12)
+        self.assertEqual((child.returncode, out), (0, b"5\n9\n"), err)
+        if sys.platform in ("darwin", "linux"):
+            self.write(source)
+            with self.live_native_repl(self.source) as (child, console, _, _):
+                self.native_pause(child, ":break gate\ninvoke()\n", "sample::gate", 2)
+                self.write(candidate)
+                self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+                self.native_repl_diagnostic(child, ":clear\n", b"Native breakpoint cleared.")
+                console(":continue\n", "5")
+                console("invoke()\n", "9")
+                out, err = child.communicate(timeout=12)
+            self.assertEqual((child.returncode, out, err), (0, b"", b""))
+
+    def test_local_functions_have_distinct_navigation_symbols(self):
+        self.write('''module sample;
+fn pick() -> i32 { 1 }
+fn main() {
+    io::println(pick());
+    fn pick() -> i32 { 2 }
+    io::println(pick());
+    { fn pick() -> i32 { 3 } io::println(pick()); }
+    io::println(pick());
+}
+''')
+        result = invoke("inspect", self.source)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        symbols = report["symbols"]
+        picks = {index: s["selectionRange"]["start"]["line"] for index, s in enumerate(symbols) if s["name"] == "pick"}
+        self.assertEqual(sorted(picks.values()), [1, 4, 6])
+        calls = [(entry["range"]["start"]["line"], picks[entry["symbol"]]) for entry in report["occurrences"]
+                 if entry.get("symbol") in picks and not entry.get("declaration")]
+        self.assertEqual(calls, [(3, 1), (5, 4), (6, 6), (7, 4)])
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_local_function_predicates_keep_their_dynamic_callees_pure_on_reload(self):
+        source = '''module sample;
+fn gate() { let marker = 0; }
+fn leaf() -> bool { true }
+fn helper() -> bool { gate(); leaf() }
+fn invoke() {
+    fn inspect() -> bool { helper() }
+    assert(inspect());
+}
+fn main() { invoke(); }
+'''
+        widened = (source.replace("{ true }", "{ io::println(77); true }")
+                   .replace("{ gate(); leaf() }", "{ true }").replace("assert(inspect());", "inspect();"))
+        self.write(source)
+        with self.live_debugger() as (child, prompt):
+            prompt("b 2")
+            self.assertIn("[breakpoint]", prompt("c"))
+            self.write(widened)
+            self.assertIn("type layout changed", prompt("reload"))
+            out, err = child.communicate(b"c\n", timeout=12)
+        self.assertEqual((child.returncode, out), (0, b""), err)
+        if sys.platform in ("darwin", "linux"):
+            self.write(source)
+            with self.live_native_repl(self.source) as (child, _, _, _):
+                self.native_pause(child, ":break gate\ninvoke()\n", "sample::gate", 4)
+                self.write(widened)
+                refused = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
+                self.assertIn(b"effects required by active local predicates", refused)
+                out, err = child.communicate(b":continue\n", timeout=12)
+            self.assertEqual((child.returncode, out, err), (0, b"", b""))
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_local_functions_and_module_functions_do_not_share_reload_effects(self):
+        source = '''module sample;
+fn gate() -> i32 { 2 }
+fn helper() -> bool { io::println(99); true }
+fn check_value() -> bool { fn helper() -> bool { true } helper() }
+fn independent() -> i32 { 5 }
+'''
+        self.write(source)
+        with self.live_native_repl(self.source) as (child, console, _, _):
+            self.native_pause(child, ":break gate\n{ let saved = gate(); assert(check_value()); saved }\n",
+                              "sample::gate", 1)
+            self.write(source.replace("{ 5 }", "{ 9 }"))
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+            console(":continue\n", "2")
+            console("independent()\n", "9")
+            out, err = child.communicate(timeout=12)
+        self.assertEqual((child.returncode, out, err), (0, b"", b""))
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_local_function_predicates_keep_implicit_destructors_pure_on_reload(self):
+        source = '''module sample;
+struct Token { ~Token() {} }
+fn gate() { let marker = 0; }
+fn invoke() {
+    fn inspect() -> bool { let tokens = [Token {}]; true }
+    gate();
+    assert(inspect());
+}
+fn main() { invoke(); }
+'''
+        widened = source.replace("~Token() {}", "~Token() { io::println(90); }").replace("assert(inspect());", "inspect();")
+        self.write(source)
+        with self.live_debugger() as (child, prompt):
+            prompt("b 3")
+            self.assertIn("[breakpoint]", prompt("c"))
+            self.write(widened)
+            self.assertIn("type layout changed", prompt("reload"))
+            out, err = child.communicate(b"c\n", timeout=12)
+        self.assertEqual((child.returncode, out), (0, b""), err)
+        if sys.platform in ("darwin", "linux"):
+            self.write(source)
+            with self.live_native_repl(self.source) as (child, _, _, _):
+                self.native_pause(child, ":break gate\ninvoke()\n", "sample::gate", 2)
+                self.write(widened)
+                refused = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
+                self.assertRegex(refused, rb"effects required by (active local|native) predicates")
+                out, err = child.communicate(b":continue\n", timeout=12)
+            self.assertEqual((child.returncode, out, err), (0, b"", b""))
+
     def test_string_borrows_substitute_actual_returned_parameters_across_imports(self):
         lib = self.source.with_name("labels.sal")
         lib.write_text('''module labels;
@@ -10592,6 +10791,18 @@ fn main() {
                     self.assertEqual(len(diagnostics), 3, diagnostics)
                     self.assertIn(f":3:{len(prefix) + 21}: [E_SYNTAX]", diagnostics[1])
                     self.assertIn(":4:21: [E_SYNTAX]", diagnostics[2])
+
+    def test_check_keeps_aligned_local_functions_in_a_closed_block(self):
+        self.write('module edits;\nfn outer() -> i32 {\n'
+                   'fn inner() -> i32 { 7 }\n'
+                   'async fn unused() { io::println(f"literal {{ {if true { 1 } else { 2 }} }}"); }\n'
+                   '/* } */ inner()\n}\n')
+        self.assertEqual(invoke("check", "--library", self.source).returncode, 0)
+        self.source.write_text(self.source.read_text().replace("fn inner()", "let bad = ;\nfn inner()")
+                               .replace("/* } */ inner()\n}", "let bad2 = ;\n/* } */ inner()\n}"))
+        errors = invoke("check", "--library", "--max-errors", "8", self.source).stderr.splitlines()
+        self.assertEqual([line.split(": [")[0] for line in errors],
+                         [f"{self.source}:3:11", f"{self.source}:6:12"])
 
     def test_check_keeps_prior_errors_when_lexing_cannot_continue(self):
         for tail, message in (('/* fn fake() { let z = ; }', "unterminated block comment"),

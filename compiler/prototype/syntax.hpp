@@ -59,6 +59,7 @@ struct TypeRef {
 };
 
 struct Statement;
+struct Function;
 
 struct FieldName {
     Position pos;
@@ -151,7 +152,7 @@ struct Expr {
 };
 
 struct Statement {
-    enum class Kind { Let, Expression, Return, Tail, LetElse, LocalStructure };
+    enum class Kind { Let, Expression, Return, Tail, LetElse, LocalStructure, LocalFunction };
     Kind kind;
     Position pos;
     std::string name;
@@ -161,6 +162,7 @@ struct Statement {
     bool is_mutable = false; // 'var'로 작성한 Let 또는 LetElse이며, 바인딩하는 모든 이름이 가변이다.
     bool is_const = false;   // 컴파일 타임에 평가하는 지역 선언이다.
     std::optional<Position> omitted_structure_body{};
+    std::shared_ptr<const Function> function{};
 };
 
 struct Contract {
@@ -186,6 +188,7 @@ struct Function {
     std::vector<std::shared_ptr<const Function>> defaults{};
     bool parameter_default = false;
     std::optional<Position> omitted_body{}; // 문서의 시그니처 검사 전용이다.
+    bool local = false;
 
     const Expr& default_expression() const { return body.front().values.front(); }
 };

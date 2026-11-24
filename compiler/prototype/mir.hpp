@@ -128,7 +128,7 @@ struct Instruction {
     // 또는 그 밖의 모든 피연산자에 대해서는 빈 문자열이다.
     std::vector<std::string> format_units;
     bool predicate_call = false;
-    bool local_closure_call = false; // 캡처 저장 위치와 같은 코드 판의 지역 함수만 실행한다.
+    bool local_closure_call = false; // 지역 함수와 클로저는 호출자의 코드 판에 고정한다.
     bool direct_repl_call = false; // The outermost program call of a native cell bypasses its breakpoint.
 };
 
@@ -145,16 +145,19 @@ struct Binding {
 
 using NamedParameters = std::map<std::pair<std::uint32_t, std::string>, std::map<std::size_t, std::string>>;
 using TextParameters = std::map<std::pair<std::uint32_t, std::string>, std::set<std::size_t>>;
+using FunctionNames = std::set<std::pair<std::uint32_t, std::string>>;
 
 struct CallRequirements {
     NamedParameters named;
     TextParameters excluded_text;
+    FunctionNames pure_targets;
 
-    bool empty() const { return named.empty() && excluded_text.empty(); }
+    bool empty() const { return named.empty() && excluded_text.empty() && pure_targets.empty(); }
 };
 
 bool accepts_named_parameters(const salus::Program& program, const NamedParameters& labels);
 bool preserves_text_exclusions(const TextParameters& returned, const TextParameters& excluded);
+bool preserves_pure_targets(const FunctionNames& effectful, const FunctionNames& required);
 
 struct Function {
     std::string name;
@@ -168,6 +171,7 @@ struct Function {
     std::vector<Binding> bindings; // 디버그 로워링 전용이다.
     std::vector<Index> debug_scopes; // 각 명령어의 렉시컬 스코프이며, 일반 로워링에서는 비어 있다.
     CallRequirements call_requirements{}; // 이 프레임과 고정된 클로저가 검사한 호출 전제다.
+    bool block_local = false;
 };
 
 // 인터프리터를 관찰하는 디버그 세션이다. 훅은 한 번에 하나의 협력적
@@ -262,6 +266,7 @@ struct Module {
     // The annotated underscore stays unchanged when reloading a function body.
     std::map<std::pair<std::uint32_t, std::string>, std::string> inferred_results{};
     TextParameters returned_text{};
+    FunctionNames effectful_functions{};
 
     std::string_view spatial_label(Type type) const {
         if (type.kind == Type::PointSpace) return point_spaces.at(type.shape);

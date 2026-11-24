@@ -192,7 +192,7 @@ using PureFunctions = std::set<std::pair<std::uint32_t, std::string>>;
 
 void add_pure_functions(PureFunctions& names, const detail::FunctionSet& functions) {
     for (const auto* fn : functions)
-        if (!fn->parameter_default) names.emplace(fn->pos.file, fn->name);
+        if (!fn->parameter_default && !fn->local) names.emplace(fn->pos.file, fn->name);
 }
 
 void discard_native_object(native::Object* ptr) noexcept {
@@ -245,7 +245,7 @@ struct ActiveNativeCell {
 bool changes_required_effects(const detail::Effects& effects, const PureFunctions& required) {
     for (const auto* functions : {&effects.output, &effects.input, &effects.tasks, &effects.live_io, &effects.cell_writes})
         for (const auto* fn : *functions)
-            if (required.contains({fn->pos.file, fn->name})) return true;
+            if (!fn->local && required.contains({fn->pos.file, fn->name})) return true;
     return false;
 }
 
@@ -386,7 +386,8 @@ struct NativeSession {
         add_predicate_destructors(predicate_destructors, effects);
         for (mir::Index i = 0; i < module.functions.size(); ++i) {
             const auto& function = module.functions[i];
-            functions.emplace(std::pair{function.pos.file, std::string_view(function.name)}, i);
+            if (!function.block_local)
+                functions.emplace(std::pair{function.pos.file, std::string_view(function.name)}, i);
         }
     }
 
@@ -681,12 +682,14 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
         auto code = mir::lower(declarations, analysis, false, true);
         if (previous && code.inferred_results != previous->module.inferred_results)
             throw std::runtime_error("inferred result type changed; use :load at the prompt");
-        const auto confirm_text = [&](const mir::CallRequirements& calls) {
+        const auto confirm_requirements = [&](const mir::CallRequirements& calls) {
             if (!mir::preserves_text_exclusions(code.returned_text, calls.excluded_text))
                 throw std::runtime_error("reload would change the borrowed result of a call in active native code");
+            if (!mir::preserves_pure_targets(code.effectful_functions, calls.pure_targets))
+                throw std::runtime_error("reload would change effects required by active local predicates");
         };
-        for (auto* active = callbacks.code; active; active = active->outer) confirm_text(active->calls);
-        if (callbacks.active) confirm_text(callbacks.active->calls);
+        for (auto* active = callbacks.code; active; active = active->outer) confirm_requirements(active->calls);
+        if (callbacks.active) confirm_requirements(callbacks.active->calls);
         if (files.size() > 1 || project_file)
             for (const auto& file : files) code.sources.push_back(file.path);
         auto candidate = std::make_shared<NativeSession>(

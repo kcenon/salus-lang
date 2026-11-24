@@ -133,7 +133,8 @@ using Scope = detail::Bindings<Index>;
 using FunctionIds = Types::FunctionIds;
 
 void remember_call_requirements(Function& caller, const Expr& expression, const detail::ExprInfo& checked) {
-    if (checked.closure || (checked.argument_slots.empty() && checked.excluded_text_sources.empty())) return;
+    if (checked.closure || checked.callee->local ||
+        (checked.argument_slots.empty() && checked.excluded_text_sources.empty())) return;
     const auto target = std::pair{checked.callee->pos.file, checked.callee->name};
     if (!checked.argument_slots.empty()) {
         auto& names = caller.call_requirements.named[target];
@@ -148,24 +149,87 @@ void remember_call_requirements(Function& caller, const Expr& expression, const 
     }
 }
 
-// Calls into local closures stay in the caller's generation even after a reload.
-void inherit_closure_requirements(Module& module) {
-    std::vector<bool> checked(module.functions.size());
-    const auto include = [&](const auto& visit, Index index) -> void {
-        if (checked[index]) return;
-        checked[index] = true;
-        auto& function = module.functions[index];
-        for (const auto& inst : function.code) {
-            if (!inst.local_closure_call) continue;
-            visit(visit, inst.target);
-            const auto& closure = module.functions[inst.target].call_requirements;
-            for (const auto& [target, slots] : closure.named)
-                function.call_requirements.named[target].insert(slots.begin(), slots.end());
-            for (const auto& [target, slots] : closure.excluded_text)
-                function.call_requirements.excluded_text[target].insert(slots.begin(), slots.end());
+// Calls to local code stay on the caller's revision, including recursive calls.
+void inherit_local_requirements(Module& module) {
+    const auto add_destructors = [&](const Function& function, std::vector<Index>& pending_calls,
+                                     FunctionNames& required) {
+        std::vector<Type> pending;
+        for (const Index owner : function.owners) pending.push_back(function.slots[owner]);
+        std::set<Type> seen;
+        while (!pending.empty()) {
+            const Type type = pending.back();
+            pending.pop_back();
+            if (!seen.insert(type).second) continue;
+            if (type.kind == Type::Array) {
+                const auto& array = module.arrays[type.shape];
+                if (array.length) pending.push_back(array.element);
+            } else if (type.kind == Type::Struct) {
+                const auto& shape = module.structures[type.shape];
+                if (shape.destructor != none) {
+                    const auto& destructor = module.functions[shape.destructor];
+                    required.emplace(destructor.pos.file, destructor.name);
+                    pending_calls.push_back(shape.destructor);
+                }
+                pending.insert(pending.end(), shape.fields.begin(), shape.fields.end());
+                for (const auto& variant : shape.variants)
+                    pending.insert(pending.end(), variant.begin(), variant.end());
+            }
         }
     };
-    for (Index i = 0; i < module.functions.size(); ++i) include(include, i);
+    const auto visit_local_code = [&](std::vector<Index> pending, auto visit) {
+        if (pending.empty()) return;
+        std::vector<bool> seen(module.functions.size());
+        while (!pending.empty()) {
+            const Index index = pending.back();
+            pending.pop_back();
+            if (seen[index]) continue;
+            seen[index] = true;
+            const auto& function = module.functions[index];
+            visit(index, function);
+            for (const auto& inst : function.code)
+                if (inst.local_closure_call && inst.op != Op::SpawnJob) pending.push_back(inst.target);
+        }
+    };
+    for (auto& function : module.functions) {
+        std::vector<Index> pending;
+        for (const auto& inst : function.code)
+            if (inst.local_closure_call && inst.predicate_call) pending.push_back(inst.target);
+        if (pending.empty()) continue;
+        std::vector<bool> seen(module.functions.size());
+        auto& required = function.call_requirements.pure_targets;
+        // An older callee may already be on the stack. Its old call graph still matters
+        // even if the candidate replaces that callee with a simpler, pure implementation.
+        while (!pending.empty()) {
+            const Index index = pending.back();
+            pending.pop_back();
+            if (seen[index]) continue;
+            seen[index] = true;
+            const auto& restricted = module.functions[index];
+            for (const auto& inst : restricted.code) {
+                if (inst.op != Op::Call) continue;
+                const auto& target = module.functions[inst.target];
+                if (!inst.local_closure_call) required.emplace(target.pos.file, target.name);
+                pending.push_back(inst.target);
+            }
+            add_destructors(restricted, pending, required);
+        }
+    }
+    for (Index index = 0; index < module.functions.size(); ++index) {
+        auto& function = module.functions[index];
+        std::vector<Index> pinned_calls;
+        for (const auto& inst : function.code)
+            if (inst.local_closure_call && inst.op != Op::SpawnJob) pinned_calls.push_back(inst.target);
+        auto& requirements = function.call_requirements;
+        visit_local_code(std::move(pinned_calls), [&](Index target, const Function& local) {
+            if (target == index) return;
+            const auto& inherited = local.call_requirements;
+            for (const auto& [callee, slots] : inherited.named)
+                requirements.named[callee].insert(slots.begin(), slots.end());
+            for (const auto& [callee, slots] : inherited.excluded_text)
+                requirements.excluded_text[callee].insert(slots.begin(), slots.end());
+            requirements.pure_targets.insert(inherited.pure_targets.begin(), inherited.pure_targets.end());
+        });
+    }
 }
 
 class Lowerer {
@@ -547,7 +611,7 @@ private:
         const Visible restore(visible_);
         Index tail = none;
         for (const Statement& st : stmts) {
-            if (st.kind != Statement::Kind::LocalStructure) site(st.pos);
+            if (st.kind != Statement::Kind::LocalStructure && st.kind != Statement::Kind::LocalFunction) site(st.pos);
             if (st.kind == Statement::Kind::LetElse) {
                 pattern_let(st, scope);
                 if (!live_) break;
@@ -585,6 +649,7 @@ private:
             case Statement::Kind::Tail: tail = v; break;
             case Statement::Kind::Expression: break;
             case Statement::Kind::LocalStructure: break;
+            case Statement::Kind::LocalFunction: break;
             case Statement::Kind::LetElse: break; // 위에서 자체 임시 스코프와 함께 이미 낮춰졌다.
             case Statement::Kind::Return:
                 exit(v, st.pos);
@@ -1137,6 +1202,7 @@ private:
             }
             const Index at = append(op, e.pos, none, std::move(args));
             fn_.code[at].target = ids_.at(checked.callee);
+            fn_.code[at].local_closure_call = checked.callee->local;
             remember_call_requirements(fn_, call, checked);
             check(e.pos);
             return none;
@@ -1247,7 +1313,7 @@ private:
             remember_call_requirements(fn_, e, meta);
             i.target = ids_.at(meta.callee);
             i.predicate_call = meta.predicate_call || default_predicate_;
-            i.local_closure_call = meta.closure != nullptr;
+            i.local_closure_call = meta.closure != nullptr || meta.callee->local;
             i.direct_repl_call = repl_root_ && repl_root_->kind == Statement::Kind::Tail &&
                                  &e == &repl_root_->values.front();
         }
@@ -1308,6 +1374,10 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
         ids.emplace(&f, declarations.size());
         declarations.push_back(&f);
     }
+    for (const auto* fn : analysis.local_functions) {
+        ids.emplace(fn, declarations.size());
+        declarations.push_back(fn);
+    }
     for (const auto& closure : analysis.closures) {
         ids.emplace(&closure->body, declarations.size());
         declarations.push_back(&closure->body);
@@ -1322,6 +1392,7 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
     }
     Types types(module, ids, declarations);
     module.live_io = analysis.live_io;
+    module.effectful_functions = analysis.effectful_functions;
     if (debug && module.live_io)
         throw Diagnostic{analysis.main ? analysis.main->pos : Position{}, "E_RUNTIME",
                          "binary I/O is unavailable in debugging"};
@@ -1338,11 +1409,13 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
         const auto& f = *declarations[n];
         if (f.is_async) module.tasks = true;
         const auto& sig = analysis.signatures.at(&f);
-        if (analysis.inferred_results.contains(&f))
+        if (!f.local && analysis.inferred_results.contains(&f))
             module.inferred_results.emplace(std::pair{f.pos.file, f.name}, detail::type_identity(sig.result));
-        for (const auto& loan : sig.returned_text)
-            module.returned_text[{f.pos.file, f.name}].insert(loan.index);
+        if (!f.local)
+            for (const auto& loan : sig.returned_text)
+                module.returned_text[{f.pos.file, f.name}].insert(loan.index);
         Function fn{f.name, f.pos, types.lower(sig.result, f.result.pos), f.params.size(), {}, {}, {}, none, {}, {}};
+        fn.block_local = f.local;
         for (Index i = 0; i < f.params.size(); ++i) {
             const Type type = types.lower(sig.params[i], f.params[i].type.pos);
             fn.slots.push_back(type);
@@ -1354,7 +1427,7 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
             module.tasks = std::ranges::any_of(fn.code, [](const Instruction& inst) { return inst.op == Op::ClockNow; });
         module.functions.push_back(std::move(fn));
     }
-    inherit_closure_requirements(module);
+    inherit_local_requirements(module);
     return module;
 }
 

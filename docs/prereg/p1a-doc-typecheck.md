@@ -329,3 +329,20 @@ python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k string
 python3 -IB -m unittest discover -s tests/doc
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
+
+## 비캡처 지역 함수
+
+문법 5절의 `stmt`에 속하는 함수 항목을 production 파서가 블록 안의 선언으로 보존한다. 시제품은 선언 위치부터 그 블록의 끝까지 동기 `fn`과 `async fn`을 이름으로 호출한다. 같은 블록에서 함수 이름이 중복되면 `E_NAME`이다. 다른 블록의 동명 함수와 모듈 함수는 각 선언 위치로 구분한다. 지역 함수는 자기 이름으로 재귀 호출할 수 있고 선언 시점에 보이는 다른 함수와 타입을 참조한다. 함수 몸체와 계약·기본식에 접근할 수 있는 값은 자신이 가진 바인딩과 매개변수다. 호출자나 바깥 함수의 지역값은 캡처하지 않는다. 호출 여부에 관계없이 선언과 몸체를 검사한다. [설계 문법 5절](../../spec/grammar.ebnf) · [CLI 회귀](../../tests/prototype/test_cli.py)
+
+정상 코드에서 이름 가림, 재귀, 다른 모듈의 지역 함수·기본식, 지역 비동기 함수의 `await`와 스코프 제출, 지역 CPU 잡의 결과를 AST·MIR·네이티브에서 대조했다. `inspect`의 동명 함수 정의와 참조는 실제 해석된 선언에 대응한다. 이전 프레임이 지역 함수를 호출하면 그 프레임의 판을 사용한다. 이후 프레임에는 새 몸체가 적용된다. 활성 지역 술어의 이전 코드가 동적으로 부르는 모듈 함수 및 암시적 소멸자의 효과가 넓어지는 리로드는 거부한다. 이름만 같은 지역 함수와 모듈 함수의 효과는 구별한다. [탐색과 리로드 대조](../../tests/prototype/test_cli.py)
+
+§3.2의 **40–43행** 함수 원문을 호출하지 않는 지역 함수로 감싸 원래 행을 맞췄다. 일반 검사기가 **42행 5열** `&s`에서 `E_LIFETIME`을 보고했다. 34행에서 시작하는 전체 블록의 처음 진단은 기존 **40행 1열** 지역 `fn`에서 **51행 25열** 일반 클로저 `|i|`로 바뀌었다. 46행 1열의 복구 진단도 사라졌다. 전체 블록에서 42행 기대 진단은 여전히 미관측이다. 해당 클로저, 외부 `Volume`·`RenderJob`·`series`와 기타 대여 문맥은 별도 범위다. [§3.2 원문](../03-safety.md#32-소유권과-대여) · [원문 위치 대조](../../tests/doc/test_compiler_examples.py)
+
+설계 문법은 원문 98건을 모두 통과했다. 타입 검사 집계는 일반 통과 57건, 지정 진단 일치 3건, 중단 28건, 지정 진단 불일치 3건, 유보 7건이다. 원문별 진단이 바뀐 다른 세 블록은 §2.4의 `constexpr`, §2.7의 `&PatientId`와 문자열 토큰, §2.10의 `&PacsClient`와 `for await`에서 중단한다. [원문 §2.4·§2.7·§2.10](../02-syntax.md)
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k local_function -k local_async_functions
+python3 -IB -m unittest discover -s tests/doc
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```

@@ -47,7 +47,8 @@ CodeRevision::CodeRevision(const Module& module, std::unique_ptr<Module> storage
     : owned(std::move(storage)), code(module), id(number), hash(std::move(digest)), rules(code) {
     for (const auto text : texts) columns.emplace_back(text);
     for (Index i = 0; i < code.functions.size(); ++i)
-        functions.emplace(std::pair{code.functions[i].pos.file, code.functions[i].name}, i);
+        if (!code.functions[i].block_local)
+            functions.emplace(std::pair{code.functions[i].pos.file, code.functions[i].name}, i);
     for (const auto& function : program.functions)
         if (function.is_async) asynchronous.emplace(function.pos.file, function.name);
 }
@@ -111,7 +112,8 @@ ReloadResult LiveCode::publish(std::unique_ptr<Module> module, const Program& pr
     for (const auto& entry : active_calls_) {
         const auto requirements = entry.second.lock();
         if (requirements && (!accepts_named_parameters(program, requirements->named) ||
-                             !preserves_text_exclusions(module->returned_text, requirements->excluded_text)))
+                             !preserves_text_exclusions(module->returned_text, requirements->excluded_text) ||
+                             !preserves_pure_targets(module->effectful_functions, requirements->pure_targets)))
             return {"interface", {}, {}};
     }
     for (const auto& key : changed_async) {

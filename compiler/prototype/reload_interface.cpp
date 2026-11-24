@@ -34,6 +34,8 @@ bool same_statement(const ast::Statement& a, const ast::Statement& b) {
         && a.is_const == b.is_const
         && a.name == b.name
         && same_type(a.annotation, b.annotation)
+        && static_cast<bool>(a.function) == static_cast<bool>(b.function)
+        && (!a.function || same_function_definition(*a.function, *b.function))
         && std::ranges::equal(a.patterns, b.patterns, same_pattern)
         && std::ranges::equal(a.values, b.values, same_expr);
 }
@@ -205,6 +207,10 @@ bool preserves_text_exclusions(const TextParameters& returned, const TextParamet
             })) return false;
     }
     return true;
+}
+
+bool preserves_pure_targets(const FunctionNames& effectful, const FunctionNames& required) {
+    return std::ranges::none_of(required, [&](const auto& function) { return effectful.contains(function); });
 }
 
 std::vector<Program> split_reload_interfaces(const std::vector<modules::File>& files) {

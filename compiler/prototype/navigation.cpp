@@ -243,7 +243,7 @@ private:
             occurrences.push_back({token(p, name.size()), id, false, std::move(description), definition});
     }
     void add_function(const Function& fn, int parent) {
-        const int id = add(fn.name, signature(fn), parent < 0 ? FunctionSymbol : Method, fn.pos, parent);
+        const int id = add(fn.name, signature(fn), parent < 0 || fn.local ? FunctionSymbol : Method, fn.pos, parent);
         symbols[id].test = fn.is_test;
         symbols[id].verifies = fn.trace.verifies;
         function_ids_.emplace(&fn, id);
@@ -270,6 +270,11 @@ private:
     }
     void statements(const std::vector<Statement>& list, Scope& scope, int parent) {
         for (const Statement& st : list) {
+            if (st.function) {
+                add_function(*st.function, parent);
+                body(*st.function);
+                continue;
+            }
             for (const Expr& e : st.values) expression(e, scope, parent);
             if (st.kind == Statement::Kind::LetElse) {
                 Scope matched{&scope, {}};
@@ -396,7 +401,9 @@ private:
                                    foreign_field(decl, info->field_index));
             }
         } else if (e.kind == K::Call || e.kind == K::Method) {
-            const int target = e.kind == K::Call ? lookup(functions_, e.text) : -1;
+            int target = e.kind == K::Call ? lookup(functions_, e.text) : -1;
+            if (info && info->callee && info->callee->local)
+                target = function_ids_.at(info->callee);
             std::optional<Span> definition;
             if (info && info->callee && info->callee->exported)
                 definition = foreign_definition(e.text, info->callee->pos, info->callee->name);

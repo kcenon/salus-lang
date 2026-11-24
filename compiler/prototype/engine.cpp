@@ -672,12 +672,21 @@ public:
             analysis_.live_io = std::ranges::any_of(reached, [](const Function* fn) { return !fn->parameter_default; });
         }
         // 함수 간 효과를 분석하려면 검사된 본문 전체 집합이 필요하다.
-        if (mode != ModuleCheck::Editor && (!diagnostics || diagnostics->empty()))
-            check_effects(nullptr);
-        if (effects) {
-            *effects = module_effects();
-            effects->predicate_targets = restricted_targets();
-            add_callees(effects->callees);
+        const bool check_module_effects = mode != ModuleCheck::Editor && (!diagnostics || diagnostics->empty());
+        if (check_module_effects || effects) {
+            auto checked = module_effects();
+            if (check_module_effects) {
+                check_effects(&checked);
+                for (const auto* category : {&checked.output, &checked.input, &checked.tasks, &checked.live_io, &checked.cell_writes})
+                    for (const Function* fn : *category)
+                        if (!fn->local && !fn->parameter_default)
+                            analysis_.effectful_functions.emplace(fn->pos.file, fn->name);
+            }
+            if (effects) {
+                *effects = std::move(checked);
+                effects->predicate_targets = restricted_targets();
+                add_callees(effects->callees);
+            }
         }
         if (callers) *callers = std::move(callers_);
     }
@@ -744,13 +753,15 @@ public:
 private:
     using Scope = Bindings<BindingType>;
     using LocalTypes = Bindings<const StructInfo*>;
+    using LocalFunctions = Bindings<const Function*>;
 
-    struct LocalTypeScope {
-        const LocalTypes*& active;
-        LocalTypes names;
+    template<class Names>
+    struct LocalDeclarations {
+        const Names*& active;
+        Names names;
 
-        explicit LocalTypeScope(const LocalTypes*& scope) : active(scope), names{scope, {}} { active = &names; }
-        ~LocalTypeScope() { active = names.parent; }
+        explicit LocalDeclarations(const Names*& scope) : active(scope), names{scope, {}} { active = &names; }
+        ~LocalDeclarations() { active = names.parent; }
     };
 
     struct FunctionBodyContext {
@@ -759,25 +770,31 @@ private:
         const Expr* immediate;
         const Scope* predicate;
         const LocalTypes* local_types;
+        const LocalFunctions* local_functions;
         bool* loop;
         int depth;
         bool contract;
         bool owns;
         bool closure;
         bool cell;
-        FunctionBodyContext(Checker& c, const Function& fn, bool is_closure = false)
+        FunctionBodyContext(Checker& c, const Function& fn, bool is_closure = false, bool local_default = false)
             : checker(c), function(std::exchange(c.current_function_, &fn)),
               immediate(std::exchange(c.immediate_, nullptr)), predicate(std::exchange(c.predicate_outer_, nullptr)),
-              local_types(c.local_types_), loop(std::exchange(c.loop_break_, nullptr)), depth(std::exchange(c.scope_depth_, 0)),
+              local_types(c.local_types_), local_functions(c.local_functions_),
+              loop(std::exchange(c.loop_break_, nullptr)), depth(std::exchange(c.scope_depth_, 0)),
               contract(std::exchange(c.in_contract_, false)), owns(std::exchange(c.uses_owned_, false)),
               closure(std::exchange(c.in_closure_, is_closure)), cell(std::exchange(c.in_cell_, false)) {
-            if (!is_closure) c.local_types_ = nullptr;
+            if (!is_closure && !fn.local && !local_default) {
+                c.local_types_ = nullptr;
+                c.local_functions_ = nullptr;
+            }
         }
         ~FunctionBodyContext() {
             checker.current_function_ = function;
             checker.immediate_ = immediate;
             checker.predicate_outer_ = predicate;
             checker.local_types_ = local_types;
+            checker.local_functions_ = local_functions;
             checker.loop_break_ = loop;
             checker.scope_depth_ = depth;
             checker.in_contract_ = contract;
@@ -1146,52 +1163,71 @@ private:
                          position_text(existing->second->pos) + "); rename or remove one of them");
             }
 
-            Signature sig;
-            std::map<std::string, Position> seen;
-            for (const Parameter& param : fn.params) {
-                const auto dup = seen.find(param.name);
-                if (dup != seen.end()) {
-                    fail(param.pos, "E_NAME",
-                         "parameter `" + param.name + "` of `" + fn.name +
-                             "` is declared twice (first at " + position_text(dup->second) +
-                             "); give each parameter a distinct name");
-                }
-                seen.emplace(param.name, param.pos);
-                if (is_blank(param.type.name)) {
-                    fail(param.pos, "E_TYPE",
-                         "parameter `" + param.name + "` of `" + fn.name + "` needs a type");
-                }
-                TypeRef type = param.type;
-                if (is_live_handle_borrow(type.name)) {
-                    if (fn.is_async) fail(type.pos, "E_TYPE", "a resource borrow requires a synchronous function");
-                    type.name.erase(0, 5);
-                }
-                Type t;
-                if (is_shared_cell_reference(type.name)) {
-                    if (fn.is_async) fail(type.pos, "E_TYPE", "a shared Cell parameter requires a synchronous function");
-                    t = cell_reference_type(type);
-                } else {
-                    t = resolve_type(type);
-                }
-                if (t.kind == Kind::Void) {
-                    fail(param.type.pos, "E_TYPE",
-                         "parameter `" + param.name + "` of `" + fn.name +
-                             "` cannot have type void; use a value type such as f64 or str");
-                }
-                sig.params.push_back(std::move(t));
-            }
-            if (compact(fn.result.name) == "Result<_>") {
-                std::vector<std::pair<std::string, std::vector<Type>>> variants{{"Ok", {}}, {"Err", {checked_error_type()}}};
-                auto result = analysis_.inferred_results.try_emplace(&fn, "Result<_>", std::move(variants),
-                                                                    StructInfo::ResultKind::Inferred).first;
-                sig.result = struct_type(result->second.info);
-            } else sig.result = resolve_type(fn.result);
-            if (fn.is_test && (!sig.params.empty() || (sig.result.kind != Kind::Void && sig.result.kind != Kind::Int32)))
-                fail(fn.pos, "E_TYPE", "#[test] functions must take no parameters and return void or i32");
-
+            collect_signature(fn);
             analysis_.functions.emplace(scoped_name(fn.pos.file, fn.name), &fn);
-            analysis_.signatures.emplace(&fn, std::move(sig));
         }
+    }
+
+    void collect_signature(const Function& fn) {
+        Signature sig;
+        std::map<std::string, Position> seen;
+        for (const Parameter& param : fn.params) {
+            const auto dup = seen.find(param.name);
+            if (dup != seen.end()) {
+                fail(param.pos, "E_NAME",
+                     "parameter `" + param.name + "` of `" + fn.name +
+                         "` is declared twice (first at " + position_text(dup->second) +
+                         "); give each parameter a distinct name");
+            }
+            seen.emplace(param.name, param.pos);
+            if (is_blank(param.type.name)) {
+                fail(param.pos, "E_TYPE",
+                     "parameter `" + param.name + "` of `" + fn.name + "` needs a type");
+            }
+            TypeRef type = param.type;
+            if (is_live_handle_borrow(type.name)) {
+                if (fn.is_async) fail(type.pos, "E_TYPE", "a resource borrow requires a synchronous function");
+                type.name.erase(0, 5);
+            }
+            Type t;
+            if (is_shared_cell_reference(type.name)) {
+                if (fn.is_async) fail(type.pos, "E_TYPE", "a shared Cell parameter requires a synchronous function");
+                t = cell_reference_type(type);
+            } else {
+                t = resolve_type(type);
+            }
+            if (t.kind == Kind::Void) {
+                fail(param.type.pos, "E_TYPE",
+                     "parameter `" + param.name + "` of `" + fn.name +
+                         "` cannot have type void; use a value type such as f64 or str");
+            }
+            sig.params.push_back(std::move(t));
+        }
+        if (compact(fn.result.name) == "Result<_>") {
+            std::vector<std::pair<std::string, std::vector<Type>>> variants{{"Ok", {}}, {"Err", {checked_error_type()}}};
+            auto result = analysis_.inferred_results.try_emplace(&fn, "Result<_>", std::move(variants),
+                                                                StructInfo::ResultKind::Inferred).first;
+            sig.result = struct_type(result->second.info);
+        } else sig.result = resolve_type(fn.result);
+        if (fn.is_test && (!sig.params.empty() || (sig.result.kind != Kind::Void && sig.result.kind != Kind::Int32)))
+            fail(fn.pos, "E_TYPE", "#[test] functions must take no parameters and return void or i32");
+        analysis_.signatures.emplace(&fn, std::move(sig));
+    }
+
+    void declare_local_function(const Function& fn, LocalFunctions& names) {
+        if (current_function_->parameter_default || in_cell_)
+            fail(fn.pos, "E_TYPE", "a local function declaration needs a function body");
+        if (fn.omitted_body && !doc_omissions_)
+            fail(*fn.omitted_body, "E_SYNTAX", "an omitted function body is only allowed during documentation checks");
+        if (fn.name == "assert") fail(fn.pos, "E_NAME", "`assert` is a built-in function; choose another name");
+        if (!names.locals.emplace(fn.name, &fn).second)
+            fail(fn.pos, "E_NAME", "function `" + fn.name + "` is declared twice in this block");
+        if (analysis_.signatures.contains(&fn)) return;
+        collect_signature(fn);
+        analysis_.local_functions.push_back(&fn);
+        check_parameter_defaults(fn);
+        if (analysis_.inferred_results.contains(&fn)) infer_result(fn, fn.result.pos);
+        else check_function_body(fn);
     }
 
     void check_main() {
@@ -1232,7 +1268,7 @@ private:
             fail(value.pos, "E_TYPE", "a borrowed parameter cannot have a default argument");
         analysis_.signatures.emplace(&value, Signature{{}, expected});
         checking_defaults_.insert(&value);
-        const FunctionBodyContext boundary(*this, value);
+        const FunctionBodyContext boundary(*this, value, false, owner.local);
         const Expr& expression = value.default_expression();
         const Type actual = check_expected(expression, Scope{}, expected);
         require_signature_type(expected, actual, expression.pos, value.name);
@@ -1429,9 +1465,12 @@ private:
         const auto checked = reuse ? Effects{} : module_effects(loaded_effects);
         const auto& effects = reuse ? *loaded_effects : checked;
         FunctionSet omitted_bodies;
-        if (doc_omissions_)
+        if (doc_omissions_) {
             for (const Function& fn : program_.functions)
                 if (fn.omitted_body) omitted_bodies.insert(&fn);
+            for (const Function* fn : analysis_.local_functions)
+                if (fn->omitted_body) omitted_bodies.insert(fn);
+        }
         const auto unknown_effects = reaching_callers(callers_, omitted_bodies);
         for (const auto& [pos, callee, context, name] : restricted_calls_) {
             const std::string target = std::string(context) + " calls `" + (name.empty() ? callee->name : name) + "`";
@@ -1456,7 +1495,8 @@ private:
     Type check_statements(const std::vector<Statement>& statements, Scope& scope,
                           bool want_i32, bool function_body = false,
                           const Type* expect = nullptr) {
-        LocalTypeScope type_scope(local_types_);
+        LocalDeclarations type_scope(local_types_);
+        LocalDeclarations function_scope(local_functions_);
         const Function& fn = *current_function_;
         const Signature& sig = analysis_.signatures.at(&fn);
         bool exits = false;
@@ -1466,6 +1506,9 @@ private:
             switch (st.kind) {
             case Statement::Kind::LocalStructure:
                 declare_local_structure(st, type_scope.names);
+                break;
+            case Statement::Kind::LocalFunction:
+                declare_local_function(*st.function, function_scope.names);
                 break;
             case Statement::Kind::Let:
                 value = check_let(st, scope);
@@ -2787,7 +2830,8 @@ private:
             info.mutable_binding = type->is_mutable;
             return record(e, std::move(info));
         }
-        if (analysis_.functions.count(scoped_name(e.pos.file, e.text)) != 0) {
+        if ((local_functions_ && local_functions_->find(e.text)) ||
+            analysis_.functions.count(scoped_name(e.pos.file, e.text)) != 0) {
             fail(e.pos, "E_NAME",
                  "`" + e.text + "` is a function, not a value; call it with `" + e.text + "(...)`");
         }
@@ -2940,6 +2984,9 @@ private:
         const std::string path = compact(e.text);
         if (const auto* local = scope.find(path); local && local->closure)
             return check_user_call(e, local->closure->body, path, scope, local->closure);
+        if (local_functions_)
+            if (const auto* local = local_functions_->find(path))
+                return check_user_call(e, **local, path, scope);
         const auto* owner = enum_owner(path, e.pos);
         if (owner && owner->variant_indices.contains(variant_name(path)))
             return check_variant(e, scope, *owner, VariantForm::Tuple);
@@ -4387,6 +4434,7 @@ private:
     const Expr* immediate_ = nullptr; // `.await` 또는 `.spawn(...)`이 소비하는 피연산자다.
     int scope_depth_ = 0;             // 현재 함수를 감싸는 task::scope 본문들이다.
     const LocalTypes* local_types_ = nullptr;
+    const LocalFunctions* local_functions_ = nullptr;
     std::unordered_map<const Statement*, const StructInfo*> local_declarations_;
     std::unordered_map<const Function*, Inference> inference_;
     std::unordered_map<const Function*, bool> text_bodies_;
@@ -4830,6 +4878,7 @@ private:
                 const std::size_t temps = owned_.size();
                 switch (st.kind) {
                 case Statement::Kind::LocalStructure:
+                case Statement::Kind::LocalFunction:
                     break;
                 case Statement::Kind::Let: {
                     Value v = co_await eval(st.values.front(), env);

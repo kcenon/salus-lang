@@ -113,7 +113,8 @@ public:
           before_input_(before_input), job_image_(std::move(job_image)) {}
 
     // 주어진 인수로 `function_index`를 새 태스크 루트로 실행한다.
-    Value run_task(Index function_index, std::vector<Value> arguments);
+    Value run_task(Index function_index, std::vector<Value> arguments,
+                   std::shared_ptr<const CodeRevision> local_image = {});
 
 private:
     const Module& module_;
@@ -158,10 +159,10 @@ private:
             if (!retained) {
                 retained = live.image();
                 lease = live.retain_async(declared.pos.file, declared.name);
+                // 다른 판의 모듈 함수는 새 인덱스로 다시 찾는다.
+                index = retained->functions.at({declared.pos.file, declared.name});
             }
             image = &retained->code;
-            // 가져온 여러 모듈이 같은 이름의 함수를 정의하므로 정의한 파일까지 맞춰 찾는다.
-            index = retained->functions.at({declared.pos.file, declared.name});
             revision = retained->id;
         }
         const Function& fn = image->functions.at(index);
@@ -763,11 +764,12 @@ private:
         Debugger* debugger = debugger_;
         const Index target = inst.target;
         auto body = [&module, &out, &audit, before_input = before_input_, hits, debugger, target, job,
+                     local = inst.local_closure_call,
                      retained = frame.retained,
                      lease = std::move(lease), arguments = std::move(captured)]() mutable {
             (void)lease; // 제출된 future는 완료되거나 취소될 때까지 살아 있다.
             Machine child(module, out, audit, hits, debugger, before_input, job ? retained : nullptr);
-            Value result = child.run_task(target, std::move(arguments));
+            Value result = child.run_task(target, std::move(arguments), local ? retained : nullptr);
             return job ? std::get<std::int32_t>(result) : 0;
         };
         if (job) {
@@ -1154,7 +1156,8 @@ void Machine::step() {
     frame.pc = next;
 }
 
-Value Machine::run_task(Index function_index, std::vector<Value> arguments) {
+Value Machine::run_task(Index function_index, std::vector<Value> arguments,
+                        std::shared_ptr<const CodeRevision> local_image) {
     // 디버그 중인 태스크는 반환, 패닉, 취소 중 어떤 방식으로 끝나든 종료를 보고한다.
     struct Finish {
         Debugger* debugger;
@@ -1170,7 +1173,7 @@ Value Machine::run_task(Index function_index, std::vector<Value> arguments) {
         });
     }
     const Finish finish{debugger_, task_};
-    push_frame(module_, function_index, none);
+    push_frame(module_, function_index, none, std::move(local_image));
     Frame& root = frames_.back();
     if (arguments.size() != root.function->parameters) {
         throw std::logic_error("mir::run: task arity mismatch for `" + root.function->name + "`");

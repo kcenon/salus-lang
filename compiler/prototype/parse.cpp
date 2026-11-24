@@ -28,6 +28,7 @@
 //                 (그 밖의 패턴이나 'else'가 있으면 LetElse가 된다. let-else
 //                  초기화식은 괄호로 감싸지 않은 '}'로 끝날 수 없다)
 //               | 'return' [ expr ] ';'
+//               | [ 'async' ] function     (블록의 지역 항목)
 //               | expr ';'
 //               | ifexpr [ ';' ]            (단독 'if'에는 ';'가 필요 없다)
 //               | whileexpr [ ';' ]         (단독 'while'에는 ';'가 필요 없다)
@@ -125,6 +126,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -665,6 +667,7 @@ public:
             concrete_item(formatting::SyntaxKind::Import, [&] { parse_import(program); });
         require_declaration(program);
         while (cur_.kind != Tok::End) {
+            item_column_ = cur_.pos.column;
             if (!locations_) {
                 concrete_item(formatting::SyntaxKind::Declaration, [&] { parse_item(program); });
                 continue;
@@ -706,6 +709,10 @@ public:
     }
 
 private:
+    // A token probe has no outputs and does not try to recover missing braces itself.
+    Parser(const Lexer& lexer, const Token& token)
+        : lexer_(lexer), locations_(nullptr), pieces_(nullptr), cur_(token), probe_(true) {}
+
     template <typename Parse>
     void concrete_item(formatting::SyntaxKind kind, Parse&& parse) {
         const auto begin = lexer_.token_begin();
@@ -979,8 +986,35 @@ private:
         } catch (const Diagnostic&) { return false; }
     }
 
+    // At an aligned `fn`, lexical braces decide whether the enclosing block can still
+    // close. Ignore braces in literals/comments, and share the results with nested blocks
+    // encountered by the same scan. Leave lexing failures for the ordinary parser.
+    bool block_can_close(Position opening) {
+        if (const auto found = block_closures_.find(opening); found != block_closures_.end())
+            return found->second;
+        Parser scan(lexer_, cur_);
+        std::vector<Position> pending{opening};
+        try {
+            while (scan.cur_.kind != Tok::End) {
+                if (scan.is_punct("{")) pending.push_back(scan.cur_.pos);
+                else if (scan.is_punct("}")) {
+                    block_closures_.emplace(pending.back(), true);
+                    pending.pop_back();
+                    if (pending.empty()) return true;
+                }
+                scan.skip_document_token();
+            }
+        } catch (const Diagnostic&) { return true; }
+        for (const Position pos : pending) block_closures_.emplace(pos, false);
+        return false;
+    }
+
+    bool at_block_item_boundary(Position opening) {
+        return at_item_boundary() && (!(is_word("fn") || is_word("async")) || !block_can_close(opening));
+    }
+
     // `inside`는 복구 중인 블록의 여는 중괄호 바로 뒤의 중첩 상태이다.
-    void recover_statement(const Diagnostic& d, Nesting inside) {
+    void recover_statement(const Diagnostic& d, Nesting inside, Position opening) {
         const bool at_token = d.pos == cur_.pos;
         report(d);
         // ';' 없이 줄바꿈에서 끝난 문장은 다음 문장을 그대로 남겨 둔다.
@@ -988,19 +1022,19 @@ private:
             cur_.pos != resumed_) {
             resumed_ = cur_.pos;
         } else {
-            sync_statement(d, inside);
+            sync_statement(d, inside, opening);
         }
-        if (at_item_boundary()) throw ItemBoundary{};
+        if (at_block_item_boundary(opening)) throw ItemBoundary{};
     }
 
     // 깨진 문장을 끝내는 ';'까지 건너뛰거나, 문장만 시작하는 단어, 블록의 '}' 또는
     // 다음 선언 직전까지 건너뛴다.  블록을 감싸는 그룹을 닫는 ')'나 ']'는
     // 블록에 '}'가 빠졌다는 신호이므로 바깥 문장의 복구 절차에 맡긴다.
-    void sync_statement(const Diagnostic& d, Nesting inside) {
+    void sync_statement(const Diagnostic& d, Nesting inside, Position opening) {
         bool condition = false;  // 'if'나 'while' 뒤의 'let'은 조건에 속한다
         for (;;) {
             if (cur_.kind == Tok::End) throw Stop{};
-            if (at_item_boundary()) break;
+            if (at_block_item_boundary(opening)) break;
             if (braces_ == inside.braces) {
                 const bool own = groups_.size() > inside.groups;
                 if (is_punct("}")) break;
@@ -1552,6 +1586,7 @@ private:
 
     Position parse_block(std::vector<Statement>& body, std::string_view what) {
         LiteralScope scope(*this, true);
+        const Position opening = cur_.pos;
         mark(formatting::Role::BlockOpen);
         expect_punct("{", "to open the " + std::string(what));
         const Nesting inside = nesting();
@@ -1560,6 +1595,8 @@ private:
                 if (cur_.kind == Tok::End) {
                     unexpected("'}' to close the " + std::string(what));
                 }
+                if (!probe_ && (is_word("fn") || is_word("async")) && at_block_item_boundary(opening))
+                    unexpected("'}' to close the " + std::string(what));
                 start_line(formatting::Before::Line);
                 if (is_punct(";")) {  // 빈 문장
                     advance();
@@ -1568,7 +1605,7 @@ private:
                 if (parse_statement(body)) break;  // 꼬리 식이 블록을 끝낸다
             } catch (const Diagnostic& d) {
                 if (!diagnostics_) throw;
-                recover_statement(d, inside);
+                recover_statement(d, inside, opening);
             }
         }
         const Position end = after_punctuation();
@@ -1584,6 +1621,20 @@ private:
     bool parse_statement(std::vector<Statement>& body, bool cell = false) {
         Statement stmt;
         stmt.pos = cur_.pos;
+
+        if (!cell && (is_word("fn") || local_async_function())) {
+            DepthGuard guard(*this, stmt.pos);
+            auto function = std::make_shared<Function>();
+            function->local = true;
+            function->is_async = is_word("async");
+            if (function->is_async) advance();
+            parse_function(stmt.pos, *function);
+            stmt.kind = Statement::Kind::LocalFunction;
+            stmt.pos = function->pos;
+            stmt.function = std::move(function);
+            body.push_back(std::move(stmt));
+            return false;
+        }
 
         if (is_word("struct") && !cell && block_structure_form()) {
             Structure structure = parse_structure(stmt.pos);
@@ -1708,6 +1759,13 @@ private:
         const Token suffix = probe.next();
         return suffix.kind == Tok::Punct &&
             (suffix.text == ";" || (doc_omissions_ && suffix.text == "{" && omission_after_open(probe)));
+    }
+
+    bool local_async_function() const {
+        if (!is_word("async")) return false;
+        Lexer probe = lexer_;
+        const Token token = probe.next();
+        return token.kind == Tok::Ident && token.text == "fn";
     }
 
     // ----- 타입 -----------------------------------------------------------
@@ -2952,12 +3010,14 @@ private:
     int depth_ = 0;
     bool allow_struct_literal_ = true;  // 괄호로 감싸지 않은 if/match/while 머리에서만 false다
     std::optional<Position>* head_literal_ = nullptr;
+    std::map<Position, bool> block_closures_;
+    bool probe_ = false;
+    int item_column_ = 1;      // 파싱 중인 선언의 열
     // 검사 모드 전용이다.
     std::vector<Diagnostic>* diagnostics_ = nullptr;
     std::size_t limit_ = 0;
     std::string groups_;       // 소비되었고 아직 열려 있는 '(', '['('#['에도 해당) 및 '{'
     std::size_t braces_ = 0;   // groups_ 안의 '{' 항목 수
-    int item_column_ = 1;      // 파싱 중인 선언의 열
     Position resumed_{0, 0};   // 건너뛰지 않고 줄 시작에서 취한 마지막 문장
     bool lost_ = false;        // 렉서가 서식 리터럴 안에 있는 채로 그 리터럴이 실패했다
     bool doc_omissions_ = false;
