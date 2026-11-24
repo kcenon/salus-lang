@@ -1573,6 +1573,70 @@ void test_move_closure() {
                            "let unused = move || { c.set(1); true }; true }\nfn main() { assert(pure()); }"));
 }
 
+void test_unsigned_scalars() {
+    Table table("unsigned_scalars", "docs/02-syntax.md §2.3 무손실 수치 변환");
+    const auto actual = attempt([] {
+        const auto program = salus::parse(R"sal(module widths;
+fn widen(small: u8, large: u16) -> i32 {
+    let widened: u16 = small as u16;
+    (widened as i32) + (large as i32)
+}
+fn main() {
+    let small: u8 = 255;
+    let large: u16 = 65535;
+    io::println(widen(small, large));
+}
+)sal");
+        std::ostringstream ast_out, mir_out, audit;
+        salus::execute(program, ast_out, audit);
+        const auto mir = salus::mir::lower(program);
+        const auto& widen = mir.functions.front();
+        const bool fixed_widths = widen.slots.at(0) == salus::mir::Type::U8 &&
+                                   widen.slots.at(1) == salus::mir::Type::U16 &&
+            std::any_of(widen.code.begin(), widen.code.end(), [](const auto& instruction) {
+                return instruction.op == salus::mir::Op::WidenUnsigned;
+            });
+        salus::mir::run(mir, mir_out, audit, nullptr, {});
+        return yes(fixed_widths) + "\n" + ast_out.str() + mir_out.str();
+    });
+    table.check("unsigned-scalar/widen", "8비트·16비트 값 전송과 부호 없는 폭 확장",
+                "true\n65790\n65790\n", actual);
+    const auto narrow = attempt([] {
+        salus::check(salus::parse("module widths;\n"
+                                  "fn main() {\n    let x: i32 = 300;\n    let y: u8 = x as u8;\n}\n"));
+        return std::string("accepted");
+    });
+    table.check("unsigned-scalar/narrow-as", "정수 타입 전체 범위를 담지 못하면 as를 거부한다",
+                "4:19: [E_TYPE] cannot cast i32 to u8 without losing values", narrow);
+    const auto diagnostic = [](std::string_view source) {
+        return attempt([&] {
+            salus::check(salus::parse("module widths;\nfn main() { " + std::string(source) + " }"));
+            return std::string("accepted");
+        });
+    };
+    table.check("unsigned-scalar/u8-literal-max", "u8에 256을 저장하지 않는다",
+                "2:29: [E_TYPE] u8 literal is out of range [0, 255]", diagnostic("let value: u8 = 256;"));
+    table.check("unsigned-scalar/u16-literal-max", "u16에 65536을 저장하지 않는다",
+                "2:30: [E_TYPE] u16 literal is out of range [0, 65535]", diagnostic("let value: u16 = 65536;"));
+    table.check("unsigned-scalar/negative-literal", "부호 없는 타입의 음수 리터럴을 거부한다",
+                "2:29: [E_TYPE] u8 literal is out of range [0, 255]", diagnostic("let value: u8 = -1;"));
+    table.check("unsigned-scalar/very-large-literal", "리터럴 변환 중 호스트 정수의 넘침도 거부한다",
+                "2:30: [E_TYPE] u16 literal is out of range [0, 65535]",
+                diagnostic("let value: u16 = 12345678901234567890;"));
+    table.check("unsigned-scalar/narrow-unsigned-as", "런타임 값이 맞아도 더 좁은 폭을 as로 택할 수 없다",
+                "2:58: [E_TYPE] cannot cast u16 to u8 without losing values",
+                diagnostic("let value: u16 = 255; let narrow: u8 = value as u8;"));
+    table.check("unsigned-scalar/implicit-narrow", "현재 i32 값이 맞아도 바인딩이 묵시적으로 자르지 않는다",
+                "2:51: [E_TYPE] let narrow expects u8 but receives i32",
+                diagnostic("let value: i32 = 42; let narrow: u8 = value;"));
+    table.check("unsigned-scalar/implicit-widen", "손실 없는 폭 확장도 명시해야 한다",
+                "2:49: [E_TYPE] let wide expects u16 but receives u8",
+                diagnostic("let value: u8 = 42; let wide: u16 = value;"));
+    table.check("unsigned-scalar/ordinary-arithmetic", "좁은 폭 계산에서 암시적 넘침이나 확장이 일어나지 않는다",
+                "2:51: [E_TYPE] u8/u16 arithmetic requires explicit widening, e.g. with `as i32`",
+                diagnostic("let value: u8 = 255; let next = value + value;"));
+}
+
 struct MirGuardRow {
     const char* id;
     const char* statement;
@@ -1830,6 +1894,7 @@ int main() {
     test_owned_cell();
     test_shared_cell();
     test_move_closure();
+    test_unsigned_scalars();
     test_mir_guards();
     test_mir_input();
     test_mir_projections();

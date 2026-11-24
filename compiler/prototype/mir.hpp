@@ -31,13 +31,14 @@ inline constexpr Index none = std::numeric_limits<Index>::max();
 
 struct Type {
     enum Kind { Unit, I32, F64, Bool, Text, Phi, PatientId, Array, Struct, Channel, TaskScope, Atomic,
-                PointLps, PointRas, AffineLpsRas, AffineRasLps, Range, CellRef };
+                PointLps, PointRas, AffineLpsRas, AffineRasLps, Range, CellRef, U8, U16 };
     Kind kind;
     Index shape; // 배열 또는 명목 구조체 레이아웃 인덱스이며, 스칼라는 none이다.
     constexpr Type(Kind k = Unit, Index s = none) : kind(k), shape(s) {}
     auto operator<=>(const Type&) const = default;
 };
 
+constexpr bool is_small_unsigned(Type type) { return type == Type::U8 || type == Type::U16; }
 constexpr bool is_point(Type type) { return type == Type::PointLps || type == Type::PointRas; }
 constexpr bool is_affine(Type type) { return type == Type::AffineLpsRas || type == Type::AffineRasLps; }
 
@@ -73,7 +74,7 @@ enum class Op {
     ClockNow, SleepUntil, AtomicNew, AtomicLoad, AtomicStore, JumpExpired, JumpCancelled, CancelReturn,
     Call, Print, Format, Audit, Guard, Branch, Jump, Return,
     LiveIo, ReadLine, TextField, TextFieldCount, TextByteLen, TextContainsOnly,
-    Site, Unreachable, MakeRange, RangeHasNext, RangeTake, CellAddress, CellRead, CellWrite
+    Site, Unreachable, MakeRange, RangeHasNext, RangeTake, CellAddress, CellRead, CellWrite, WidenUnsigned
 };
 
 // 각 피연산자는 타입이 있는 프레임 슬롯이다. Unit 결과는 슬롯이 없다. 분기는
@@ -89,6 +90,7 @@ enum class Op {
 // ScopeJoin은 자식을 기다린다. ScopeClose는 그룹을 떠나고, 일치하는 취소를 소비하며,
 // 만료된 그룹에 다시 합류하고, 완료 플래그를 낸다. JumpExpired(group)와
 // JumpCancelled는 참이면 target으로 분기하고, 아니면 소스 분기 적중 없이 다음으로 진행한다.
+// WidenUnsigned는 좁은 부호 없는 정수의 모든 값을 보존하는 확장이다.
 // CellAddress는 활성 i32 소유 슬롯의 주소를 얻는다. CellRead와 CellWrite는
 // 그 주소를 통해 값을 읽거나 쓰며 스케줄러를 거치지 않는다.
 // CancelReturn은 일반 해제 뒤에 사후 조건을 건너뛰고 취소를 전파한다.

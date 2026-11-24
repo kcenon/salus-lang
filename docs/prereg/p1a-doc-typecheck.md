@@ -20,7 +20,7 @@
 
 설계의 `Result<T>` 반환 래퍼와 문서별 API 시그니처 전제는 아직 적용하지 못했다. 임시 `async` 본문에서 원래 마지막 식은 세미콜론을 붙여 타입을 검사한다. 이 래퍼가 통과하거나 기대 진단을 냈으면 `body-only`로 기록한다. 98건 중 이 판정은 0건이었다. 별도 재현용 정상 본문과 `E_TYPE` 본문에서 `body-only`를 확인했고, 완전한 모듈은 지정 행의 `E_TYPE`과 일치했다. [대조 시험](../../tests/doc/test_compiler_examples.py)
 
-## 이어서 확인할 범위
+## 첫 대조의 후속 범위
 
 - 문서에 정의된 `Result`·옵셔널 및 API 시그니처 전제와 혼합 항목의 범위를 실제 타입 검사에 연결한다. 03의 UCUM 예제는 와일드카드 import에서, PHI 예제는 본문 구조체 선언에서, 06 공간 예제는 본문 마커 구조체 선언에서 먼저 거부됐다. 작은 동결 UI 사례의 `E_UNIT`·`E_PHI`·`E_SPACE` 재현은 별도 근거다. [03 안전](../03-safety.md) · [06 영상](../06-pacs-3d.md) · [동결 UI 사례](../../tests/ui/README.md)
 - 묶음 import와 비동기 호출자 문법이 큰 예제의 1차 대여 진단을 가린다. README와 06 게이트웨이 블록은 묶음 import에서, 02 대여 예제는 `async` 식에서, 독립 게이트웨이는 B등급 모듈 속성에서 멈췄다. 2차 대여 표지 일곱 행의 1차 진단은 해당 구문과 시그니처가 해석된 뒤 다시 대조한다. [README](../../README.md) · [02 동시성](../02-syntax.md#210-비동기와-구조적-동시성) · [게이트웨이 예제](../../examples/radiology_gateway.sal)
@@ -33,3 +33,21 @@ python3 -IB -m unittest discover -s tests/doc
 ```
 
 이 판의 대조 명령은 종료 코드 1을 반환한다. JSON의 `compiler.items`에서 소스 해시, 실제 진단, 표지 행의 상태를 확인한다. 이번 판정에 사용한 컴파일러 SHA-256은 `a74ec353cb1e085be260bf9b2fd6e4009ef20af3139ed7984390ef4c144dbc56`이다. [검사기 사용법](../../tools/doccheck/README.md#시제품에서-타입-검사하기)
+
+## u8·u16 구현 뒤 다시 확인한 결과
+
+Darwin arm64에서 원본 98건을 같은 명령으로 검사했다. 완전한 모듈 57건이 통과했고, 시제품 진단으로 막힌 사례는 34건, 장기 과제로 문법만 검사한 사례는 7건이다. 02의 원본 블록에서는 `u8` 구문 오류가 사라졌다. `const`(85행), `?`(89행), `i64`(90행)의 구문 오류 때문에 타입 검사에는 도달하지 못했다. 따라서 88행의 표지는 이전의 다른 코드 1건에서 미관측으로 바뀌었다. 기대 진단의 집계는 일치 0건, 미관측 15건, 유보 6건이다. 원본 블록의 SHA-256은 `df033173989baa0a4460c90469c870feb75262cc17938284a0477e4ce127c6b4`다. [원본 §2.3](../02-syntax.md#23-바인딩과-기본-타입)
+
+두 원문 행을 유효한 모듈에 넣은 별도 시험에서는 같은 88행 15열의 `as`에서 `[E_TYPE] cannot cast i32 to u8 without losing values`를 확인했다. 이 시험의 결과는 98건 대조에 더하지 않는다.
+
+```sh
+python3 - <<'PYTHON' | compiler/prototype/build/salus check --stdin narrow-proof.sal
+from pathlib import Path
+lines = Path("docs/02-syntax.md").read_text().splitlines()
+print("\n" * 84 + "module proof;\nfn main() {")
+print("\n".join(lines[86:88]))
+print("}")
+PYTHON
+```
+
+시제품은 기대 타입이 있는 10진 정수 리터럴에서 `u8`의 0–255와 `u16`의 0–65,535를 검사한다. 일반 실행·빌드에서는 비교, 출력·보간, 함수와 배열·구조체의 값 전달을 지원한다. `as`에는 항등 변환과 `u8 → u16`, `u8/u16 → i32/f64`를 지원한다. 이미 타입이 있는 값은 바인딩에서 암시적으로 변환하지 않는다. `f64 → u8/u16`과 정수 폭을 줄이는 `as`는 정적으로 거부한다. 산술은 `as i32` 같은 명시적 확장 뒤에 쓴다. 범위를 검사하는 `try_from`, `const`, 다른 정수 폭과 네이티브 REPL에서의 좁은 정수 입출력은 남아 있다. [필수 단위 시험](../../tests/unit/frontend.cpp) · [세 실행기 대조](../../tests/g2/test_engine_parity.py)

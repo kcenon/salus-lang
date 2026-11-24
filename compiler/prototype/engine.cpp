@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <clocale>
 #include <cmath>
 #include <cstdint>
@@ -219,9 +220,13 @@ Type array_type(Type element, std::int32_t length, Position pos) {
     return t;
 }
 
-// 배열 리터럴에 쓰이는 기대 타입 문맥이며, 다른 타입은 문맥을 주지 않는다.
-const Type* array_context(const Type& t) {
-    return t.kind == Kind::Array ? &t : nullptr;
+bool is_small_unsigned(Kind kind) {
+    return kind == Kind::UInt8 || kind == Kind::UInt16;
+}
+
+// 기대 타입을 배열 아니면 리터럴의 부호 없는 폭에 전달한다.
+const Type* literal_context(const Type& t) {
+    return t.kind == Kind::Array || is_small_unsigned(t.kind) ? &t : nullptr;
 }
 
 bool same_type(const Type& a, const Type& b) {
@@ -278,6 +283,8 @@ std::string type_text(const Type& t) {
         return "f64[" + unit_text(t.unit) + "]";
     case Kind::Int32:
         return "i32";
+    case Kind::UInt8: return "u8";
+    case Kind::UInt16: return "u16";
     case Kind::Cell: return "Cell<i32>";
     case Kind::CellRef: return "&Cell<i32>";
     case Kind::Closure: return "move closure";
@@ -385,6 +392,8 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named, int 
     if (s == "i32") {
         return simple_type(Kind::Int32);
     }
+    if (s == "u8") return simple_type(Kind::UInt8);
+    if (s == "u16") return simple_type(Kind::UInt16);
     if (s.starts_with("Cell<")) {
         if (s != "Cell<i32>") fail(pos, "E_TYPE", "only Cell<i32> is supported");
         return simple_type(Kind::Cell);
@@ -445,7 +454,7 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named, int 
     }
     fail(pos, "E_TYPE",
          "unsupported type `" + s +
-             "`; supported types are f64, f64[unit], i32 (without a unit), bool, str, &str, String, void, "
+             "`; supported types are f64, f64[unit], i32 (without a unit), u8, u16, bool, str, &str, String, void, "
              "Point3<Lps>, Point3<Ras>, Affine<From,To>, Phi<str>, PatientId, Channel<i32>, AtomicI32, arrays [T;N] and declared structs or enums");
 }
 
@@ -871,7 +880,7 @@ private:
 
     void collect_structures() {
         static const std::unordered_set<std::string> builtin_names = {
-            "void", "f64", "i32", "bool", "str", "String", "PatientId", "Point3", "Affine", "Phi",
+            "void", "f64", "i32", "u8", "u16", "bool", "str", "String", "PatientId", "Point3", "Affine", "Phi",
             atomic_name, "Bytes", "TcpListener", "TcpStream"
         };
         for (const Structure& decl : program_.structures) {
@@ -1015,7 +1024,7 @@ private:
             check_predicate(clause.predicate, predicate_scope);
         }
         const Type result = check_statements(fn.body, scope, sig.result.kind == Kind::Int32, true,
-                                             array_context(sig.result));
+                                             literal_context(sig.result));
         if (result.kind == Kind::Void && sig.result.kind != Kind::Void) {
             fail(fn.pos, "E_TYPE",
                  "`" + fn.name + "` must return " + type_text(sig.result) +
@@ -1482,9 +1491,8 @@ private:
     // `want_i32`는 정수 문맥이다. 설정되면 태그 없는 10진 정수
     // 리터럴(및 그것만으로 된 리터럴 산술)은 i32 타입이 된다. 그 밖의
     // 모든 식은 자기가 확정한 타입을 유지한다.
-    // `expect`는 값의 기대 배열 타입(타입 있는 let, 인자,
-    // 반환, 분기 또는 블록 끝, 둘러싼 배열)이며, 없으면 null이다.
-    // 이는 배열 리터럴과 그 안의 리터럴만 안내한다.
+    // `expect`는 배열이나 u8/u16 리터럴의 문맥이다. 이미 계산했거나
+    // 타입이 있는 값을 다른 폭으로 바꾸지 않는다.
     Type check_expr(const Expr& e, const Scope& scope, bool want_i32 = false,
                     const Type* expect = nullptr) {
         // 노드는 항상 같은 어휘적 바인딩을 가진다. 정수 문맥에서 분기를 다시 방문할 때는
@@ -1493,7 +1501,7 @@ private:
         const auto known = analysis_.exprs.find(&e);
         if (known != analysis_.exprs.end()) {
             const bool same_context = known->second.i32_context == want_i32 &&
-                                      expect == nullptr && !known->second.had_array_context;
+                                      expect == nullptr && !known->second.had_literal_context;
             // 루프의 결과는 주변 값 문맥과 무관하다.
             if (same_context || e.kind == Expr::Kind::While || e.kind == Expr::Kind::WhileLet ||
                 e.kind == Expr::Kind::For)
@@ -1502,15 +1510,37 @@ private:
         const Type result = resolve_expr(e, scope, want_i32, expect);
         ExprInfo& info = analysis_.exprs.at(&e);
         info.i32_context = want_i32;
-        info.had_array_context = expect != nullptr;
+        info.had_literal_context = expect != nullptr;
         return result;
     }
 
     Type check_expected(const Expr& e, const Scope& scope, const Type& expected) {
-        return check_expr(e, scope, expected.kind == Kind::Int32, array_context(expected));
+        return check_expr(e, scope, expected.kind == Kind::Int32, literal_context(expected));
+    }
+
+    std::optional<Type> check_unsigned_literal(const Expr& e, const Type& expected) {
+        const bool negative = e.kind == Expr::Kind::Unary && e.text == "-";
+        const Expr& literal = negative ? e.args.front() : e;
+        if (literal.kind != Expr::Kind::Number || !literal.unit.empty() || !is_decimal_integer(literal.text))
+            return std::nullopt;
+        const auto max = expected.kind == Kind::UInt8 ? std::numeric_limits<std::uint8_t>::max()
+                                                     : std::numeric_limits<std::uint16_t>::max();
+        std::uint32_t value{};
+        const auto* begin = literal.text.data();
+        const auto end = begin + literal.text.size();
+        const auto parsed = std::from_chars(begin, end, value);
+        if (parsed.ec != std::errc{} || value > static_cast<std::uint32_t>(max) || (negative && value != 0))
+            fail(e.pos, "E_TYPE", type_text(expected) + " literal is out of range [0, " + std::to_string(max) + "]");
+        ExprInfo info;
+        info.type = expected;
+        info.i32_literal = static_cast<std::int32_t>(value);
+        return record(e, std::move(info));
     }
 
     Type resolve_expr(const Expr& e, const Scope& scope, bool want_i32, const Type* expect) {
+        if (expect && is_small_unsigned(expect->kind)) {
+            if (auto literal = check_unsigned_literal(e, *expect)) return *literal;
+        }
         switch (e.kind) {
         case Expr::Kind::Number:
             return check_number(e, want_i32);
@@ -1597,7 +1627,7 @@ private:
             const Expr& else_arm = e.args[2];
             // 바깥 문맥이 없으면 배열 타입인 첫 분기가 둘째 분기를 안내한다.
             const Type second = check_expr(else_arm, scope, want_i32 || first.kind == Kind::Int32,
-                                           expect ? expect : array_context(first));
+                                           expect ? expect : literal_context(first));
             if (!want_i32 && first.kind == Kind::Number && second.kind == Kind::Int32 &&
                 is_integer_literal_tree(then_arm)) {
                 first = check_expr(then_arm, scope, true);
@@ -3187,7 +3217,11 @@ private:
         const bool comparison = is_comparison(op);
         const bool integer_context = want_i32 && !comparison;
         Type left = check_expr(lhs, scope, integer_context);
-        const Type right = check_expr(rhs, scope, integer_context || left.kind == Kind::Int32);
+        const Type right = comparison && is_small_unsigned(left.kind)
+            ? check_expected(rhs, scope, left)
+            : check_expr(rhs, scope, integer_context || left.kind == Kind::Int32);
+        if (comparison && is_small_unsigned(right.kind) && left.kind == Kind::Number)
+            left = check_expected(lhs, scope, right);
         if (!integer_context && left.kind == Kind::Number && right.kind == Kind::Int32 &&
             is_integer_literal_tree(lhs)) {
             // 리터럴로만 된 왼쪽 피연산자는 타입이 있는 오른쪽 피연산자에서 i32를 받는다.
@@ -3211,12 +3245,15 @@ private:
         if (comparison) {
             require_assignable(left, right, e.pos, "comparison `" + op + "`");
             const bool equality = op == "==" || op == "!=";
-            if (left.kind != Kind::Int32 && left.kind != Kind::Number &&
+            if (left.kind != Kind::Int32 && left.kind != Kind::Number && !is_small_unsigned(left.kind) &&
                 !(equality && (left.kind == Kind::Bool || left.kind == Kind::Text || left.kind == Kind::JobPriority))) {
                 fail(e.pos, "E_TYPE", "comparison `" + op + "` is not defined for " + type_text(left));
             }
             return record(e, simple_type(Kind::Bool));
         }
+
+        if (is_small_unsigned(left.kind) || is_small_unsigned(right.kind))
+            fail(e.pos, "E_TYPE", "u8/u16 arithmetic requires explicit widening, e.g. with `as i32`");
 
         if (left.kind == Kind::Int32 || right.kind == Kind::Int32) {
             if (left.kind != right.kind) {
@@ -3353,7 +3390,7 @@ private:
     }
 
     Type check_array(const Expr& e, const Scope& scope, const Type* expect) {
-        const Type* want = expect != nullptr ? expect->element.get() : nullptr;
+        const Type* want = expect && expect->kind == Kind::Array ? expect->element.get() : nullptr;
         if (e.args.size() > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
             fail(e.pos, "E_TYPE", "array literal has too many elements");
         }
@@ -3488,6 +3525,18 @@ private:
             return record(e, std::move(info));
         }
 
+        if (is_small_unsigned(source.kind) || is_small_unsigned(target.kind)) {
+            const bool unsigned_source = is_small_unsigned(source.kind);
+            if (source.kind == target.kind ||
+                (source.kind == Kind::UInt8 && target.kind == Kind::UInt16) ||
+                (unsigned_source && (target.kind == Kind::Int32 || target.kind == Kind::Number)))
+                return record(e, std::move(info));
+            if (unsigned_source && !is_small_unsigned(target.kind))
+                fail(e.pos, "E_TYPE", "cannot cast " + type_text(source) + " to " + type_text(target));
+            fail(e.pos, "E_TYPE", "cannot cast " + type_text(source) + " to " + type_text(target) +
+                 " without losing values");
+        }
+
         if (target.kind == Kind::Int32) {
             if (source.kind == Kind::Int32) {
                 return record(e, std::move(info)); // 항등 변환이다.
@@ -3584,6 +3633,8 @@ struct Object;
 struct Value {
     double number = 0.0;
     std::int32_t integer = 0; // i32 값이며 절대 double을 거치지 않는다.
+    std::uint8_t u8 = 0;
+    std::uint16_t u16 = 0;
     std::shared_ptr<std::vector<Value>> closure;
     std::int32_t* cell_ref = nullptr; // 어휘적 대여는 소유 셀의 저장 위치를 넘지 않는다.
     I32Range range{};
@@ -3621,6 +3672,10 @@ struct Owned {
     bool live() const { return object && object->owner == token && !object->released; }
 };
 
+std::uint16_t unsigned_value(const Value& value, Kind kind) {
+    return kind == Kind::UInt8 ? value.u8 : value.u16;
+}
+
 using coop::Halt;
 
 // 한 줄에 감사 이벤트 하나다. 백슬래시와 모든 제어 바이트를 이스케이프한다.
@@ -3635,6 +3690,8 @@ std::string display(const Value& value, const Type& type) {
     }
     case Kind::Int32:
         return std::to_string(value.integer);
+    case Kind::UInt8: case Kind::UInt16:
+        return std::to_string(unsigned_value(value, type.kind));
     case Kind::Range:
         return value.range.text();
     case Kind::Bool:
@@ -3653,6 +3710,7 @@ std::string display(const Value& value, const Type& type) {
 
 std::string console_value(const Value& value, const Type& type) {
     switch (type.kind) {
+    case Kind::UInt8: case Kind::UInt16:
     case Kind::Number: case Kind::Int32: case Kind::Range: case Kind::Bool: case Kind::Point: case Kind::Affine:
         return display(value, type);
     case Kind::Void: return {};
@@ -4204,7 +4262,9 @@ private:
         if (meta.variant) co_return co_await construct(e, meta, env);
         if (meta.i32_literal) {
             Value v;
-            v.integer = *meta.i32_literal;
+            if (meta.type.kind == Kind::UInt8) v.u8 = static_cast<std::uint8_t>(*meta.i32_literal);
+            else if (meta.type.kind == Kind::UInt16) v.u16 = static_cast<std::uint16_t>(*meta.i32_literal);
+            else v.integer = *meta.i32_literal;
             co_return v;
         }
         switch (e.kind) {
@@ -4340,7 +4400,15 @@ private:
         }
         case Expr::Kind::Cast: {
             Value v = co_await eval(e.args[0], env);
-            if (info(e.args[0]).type.kind == Kind::Int32) {
+            const Kind source = info(e.args[0]).type.kind;
+            if (is_small_unsigned(source)) {
+                const auto value = unsigned_value(v, source);
+                if (meta.type.kind == Kind::UInt16) v.u16 = value;
+                if (meta.type.kind == Kind::Int32) v.integer = value;
+                if (meta.type.kind == Kind::Number) v.number = value;
+                co_return v;
+            }
+            if (source == Kind::Int32) {
                 if (meta.type.kind == Kind::Number) {
                     v.number = static_cast<double>(v.integer); // 모든 i32에 대해 정확하다.
                 }
@@ -4713,6 +4781,8 @@ private:
         if (result == Kind::Bool) {
             if (operand == Kind::Int32 || operand == Kind::JobPriority)
                 v.boolean = compare_numbers(op, left.integer, right.integer);
+            else if (is_small_unsigned(operand))
+                v.boolean = compare_numbers(op, unsigned_value(left, operand), unsigned_value(right, operand));
             else if (operand == Kind::Number) v.boolean = compare_numbers(op, left.number, right.number);
             else {
                 const bool equal = operand == Kind::Bool ? left.boolean == right.boolean : left.text == right.text;

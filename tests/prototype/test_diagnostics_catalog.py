@@ -202,7 +202,7 @@ PARSER_CASES = (
     Case("E_SYNTAX-reserved-primitive-type", "예약된 기본 타입(i64)은 지원 타입 목록과 함께 거부한다",
          "spec/diagnostics.md (E_TYPE: 서로 다른 정수 폭은 기능 구현 뒤); compiler/prototype/parse.cpp:1665",
          "module m;\nfn f(x: i64) {}\nfn main() {}\n",
-         (1, "", "$SRC:2:9: [E_SYNTAX] unsupported type 'i64'; supported types are i32, f64, f64[unit], &str, str, "
+         (1, "", "$SRC:2:9: [E_SYNTAX] unsupported type 'i64'; supported types are i32, u8, u16, f64, f64[unit], &str, str, "
                  "String, void, bool, PatientId, Point3<Lps|Ras>, Affine<From,To>, Phi<str>, Channel<i32>, Range<i32>, "
                  "AtomicI32, [T; N] and struct names\n")),
     Case("E_SYNTAX-long-type-path", "타입 경로는 Type 또는 module::Type까지다",
@@ -304,6 +304,10 @@ PARSER_CASES = (
 # ----- E_TYPE ---------------------------------------------------------------------------------------
 
 TYPE_CASES = (
+    Case("E_TYPE-small-unsigned-from-float", "f64의 정수 값도 u8로 좁힐 수 없다",
+         "docs/02-syntax.md#23-바인딩과-기본-타입",
+         "module widths;\nfn main() { let value: f64 = 19.0; let narrow: u8 = value as u8; }\n",
+         (1, "", "$SRC:2:59: [E_TYPE] cannot cast f64 to u8 without losing values\n")),
     Case("E_TYPE-main-params", "main은 매개변수를 받지 않으며 선언 위치와 고칠 형태를 안내한다",
          "spec/diagnostics.md (E_TYPE); compiler/prototype/engine.cpp:862", "module m;\nfn main(x: i32) {}\n",
          (1, "", "$SRC:2:4: [E_TYPE] `main` must take no parameters but declares 1 argument; declare it as `fn main()`\n")),
@@ -317,7 +321,7 @@ TYPE_CASES = (
     Case("E_TYPE-unknown-type", "선언하지 않은 타입 이름은 지원 타입 목록과 함께 거부한다",
          "compiler/prototype/engine.cpp:423", "module m;\nfn f(x: Foo) {}\nfn main() {}\n",
          (1, "", "$SRC:2:9: [E_TYPE] unsupported type `Foo`; supported types are f64, f64[unit], i32 (without a "
-                 "unit), bool, str, &str, String, void, Point3<Lps>, Point3<Ras>, Affine<From,To>, Phi<str>, "
+                 "unit), u8, u16, bool, str, &str, String, void, Point3<Lps>, Point3<Ras>, Affine<From,To>, Phi<str>, "
                  "PatientId, Channel<i32>, AtomicI32, arrays [T;N] and declared structs or enums\n")),
     Case("E_TYPE-void-array-element", "배열 원소는 void일 수 없다",
          "compiler/prototype/engine.cpp:342", "module m;\nfn f(x: [void; 2]) {}\nfn main() {}\n",
@@ -1306,6 +1310,10 @@ MIR_CASES = (
          "    let advance = move |delta: i32| { cell.set(cell.get() + delta); cell.get() };\n"
          "    io::println(advance(3));\n    io::println(advance(7));\n}\n",
          (0, "5\n12\n", ""), MIR, mir=(("type.kind", "Closure"), ("e.kind", "MoveClosure"))),
+    Case("OK-mir-small-unsigned", "u8와 u16은 서로 다른 슬롯이며 부호 없는 확장이 값을 보존한다",
+         "docs/02-syntax.md#23-바인딩과-기본-타입",
+         "module m;\nfn main() { let small: u8 = 255; let wide = small as u16; io::println(wide); }\n",
+         (0, "255\n", ""), MIR, mir=(("type.kind", "UInt8 UInt16"),)),
     Case("OK-mir-virtual-clock", "time::sleep_until·time::now와 기한이 지난 task::timeout_at(false)을 MIR이 낮춘다",
          f"{MIR_BASIS}; docs/usage.md#가상-시계로-타임아웃-재현하기",
          "module m;\nasync fn main() {\n    time::sleep_until(3).await;\n    io::println(time::now());\n"

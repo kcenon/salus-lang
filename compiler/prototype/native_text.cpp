@@ -87,6 +87,12 @@ void salus_format_append(Text* output, std::int32_t kind, const void* source_slo
     case FormatKind::I32:
         result += std::to_string(read_slot<std::int32_t>(source_slot));
         break;
+    case FormatKind::U8:
+        result += std::to_string(read_slot<std::uint8_t>(source_slot));
+        break;
+    case FormatKind::U16:
+        result += std::to_string(read_slot<std::uint16_t>(source_slot));
+        break;
     case FormatKind::Range:
         result += read_slot<salus::I32Range>(source_slot).text();
         break;

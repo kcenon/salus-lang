@@ -208,7 +208,7 @@ bool is_reserved(std::string_view word) {
 // 프로토타입의 이후 단계를 위해 예약된 기본 타입 철자이다.
 bool is_unsupported_primitive(std::string_view word) {
     static constexpr std::string_view kNames[] = {
-        "i8", "i16", "i64", "i128", "isize", "u8", "u16", "u32",
+        "i8", "i16", "i64", "i128", "isize", "u32",
         "u64", "u128", "usize", "f32", "char",
     };
     for (std::string_view n : kNames) {
@@ -1673,11 +1673,11 @@ private:
             advance();
             type.name = "f64";
             if (is_punct("[")) type.name += "[" + parse_unit() + "]";
-        } else if (name == "i32" || name == "str" || name == "String" ||
+        } else if (name == "i32" || name == "u8" || name == "u16" || name == "str" || name == "String" ||
                    name == "void" || name == "PatientId" || name == "bool") {
             advance();
             type.name = name;
-            if ((name == "i32" || name == "bool") && is_punct("[")) {
+            if ((name == "i32" || name == "u8" || name == "u16" || name == "bool") && is_punct("[")) {
                 syntax_error(cur_.pos, "unit annotations in this prototype require f64[unit]");
             }
         } else if (name == "Point3") {
@@ -1727,7 +1727,7 @@ private:
                 type.name += "::" + expect_name("a type name after 'task::'");
             }
         } else if (is_reserved(name) || is_unsupported_primitive(name)) {
-            syntax_error(type.pos, "unsupported type '" + name + "'; supported types are i32, f64, "
+            syntax_error(type.pos, "unsupported type '" + name + "'; supported types are i32, u8, u16, f64, "
                                    "f64[unit], &str, str, String, void, bool, PatientId, "
                                    "Point3<Lps|Ras>, Affine<From,To>, Phi<str>, Channel<i32>, Range<i32>, AtomicI32, "
                                    "[T; N] and struct names");

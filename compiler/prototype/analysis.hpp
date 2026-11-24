@@ -25,7 +25,7 @@ enum class Frame { Lps, Ras };
 // Atomic은 공유되는 순차 일관 i32 셀(AtomicI32)의 불투명한 Copy 핸들이다.
 // 복사본과 복제본은 같은 셀을 공유한다.
 enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId, Array, Struct,
-                  Channel, TaskScope, Atomic, Cell, CellRef, Closure, JobPriority, Range, Bytes, TcpListener, TcpStream };
+                  Channel, TaskScope, Atomic, Cell, CellRef, Closure, JobPriority, Range, Bytes, TcpListener, TcpStream, UInt8, UInt16 };
 
 struct StructInfo;
 struct ClosureInfo;
@@ -99,7 +99,7 @@ struct ExprInfo {
     bool pattern_exhaustive = false;  // 반박 불가능한 조건부 패턴의 대상이다.
     bool mutable_binding = false;    // 이름이 재할당 가능한 지역 변수로 해석된다.
     bool i32_context = false;
-    bool had_array_context = false;
+    bool had_literal_context = false;
     double number = 1.0;              // 리터럴 값, 또는 숫자 캐스트 / FromAbsolute의 척도 계수다.
     double offset = 0.0;              // 숫자 캐스트 / FromAbsolute의 덧셈 오프셋이다(아핀 단위).
     Builtin builtin = Builtin::None;  // Call의 해석된 내장 함수다.

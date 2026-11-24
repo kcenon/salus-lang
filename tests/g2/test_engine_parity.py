@@ -829,6 +829,32 @@ fn main() {
 )
 
 
+UNSIGNED_RUNS = (
+    Run("small-unsigned-storage-and-casts", "부호 없는 폭의 최댓값·비교·배열·필드·실수 확장·잡 캡처",
+        "docs/02-syntax.md#23-바인딩과-기본-타입",
+        r'''module widths;
+struct Packet { flag: u8; sample: u16; }
+fn packet(flag: u8) -> Packet {
+    let samples: [u16; 3] = [0, 32768, 65535];
+    Packet { flag, sample: samples[2] }
+}
+fn to_signed(n: u16) -> i32 { n as i32 }
+fn zero() -> u8 { if true { 0 } else { 255 } }
+async fn main() {
+    let payload = packet(255);
+    assert(payload.sample > 32768);
+    assert(0 == zero());
+    io::println(payload.flag);
+    io::println(f"{payload.sample} {(payload.flag as f64) + 0.5} {(payload.sample as f64) + 0.5}");
+    task::scope(async |s| {
+        s.spawn_parallel(to_signed(payload.sample));
+        io::println(s.join_next().await);
+    }).await;
+}
+''', 0, lines("255", "65535 255.5 65535.5", "65535")),
+)
+
+
 # ===== 표 등록부 ============================================================================================
 # 시험 메서드 이름 → 그 메서드가 실행하는 사례 표.
 #   test_case_tables_are_registered  모듈의 사례 표는 모두 정확히 한 번 여기에 있고, 여기의 이름은 모두 unittest가 수집하는
@@ -843,6 +869,7 @@ SUITES = {
     "test_drop_order_contracts_units_and_coordinates": (SCALAR_RUNS,),
     "test_cell_values_and_shared_loans": (CELL_RUNS,),
     "test_local_move_closures": (CLOSURE_RUNS,),
+    "test_small_unsigned_in_every_engine": (UNSIGNED_RUNS,),
     "test_recursion_depth_boundaries": (DEPTH_RUNS,),
     "test_text_length_and_content_boundaries": (TEXT_RUNS,),
 }
@@ -1024,6 +1051,9 @@ class EngineParity(unittest.TestCase):
         self.check_runs()
 
     def test_local_move_closures(self):
+        self.check_runs()
+
+    def test_small_unsigned_in_every_engine(self):
         self.check_runs()
 
     def test_recursion_depth_boundaries(self):

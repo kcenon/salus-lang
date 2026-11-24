@@ -38,6 +38,8 @@ public:
         case Kind::Never: return Type::Unit;
         case Kind::Int32: case Kind::JobPriority: case Kind::Cell: return Type::I32;
         case Kind::CellRef: return Type::CellRef;
+        case Kind::UInt8: return Type::U8;
+        case Kind::UInt16: return Type::U16;
         case Kind::Range: return Type::Range;
         case Kind::Bytes:
         case Kind::TcpListener:
@@ -840,7 +842,7 @@ private:
             return dst;
         }
         if (meta.i32_literal) { // 단일 부호 리터럴 -2147483648을 포함한다.
-            const Index dst = slot(Type::I32);
+            const Index dst = slot(type);
             const Index at = append(Op::Integer, e.pos, dst);
             fn_.code[at].integer = *meta.i32_literal;
             return dst;
@@ -1001,7 +1003,7 @@ private:
                 if (type != Type::F64 || (meta.number == 1.0 && meta.offset == 0.0)) return args.front();
                 op = Op::Scale; // 따로 반올림되는 곱셈을 한 뒤 아핀 오프셋을 더한다.
             } else {
-                op = Op::ToFloat; // 단위를 붙이는 경우를 포함한 정확한 i32 -> f64 변환이다.
+                op = type == Type::F64 ? Op::ToFloat : Op::WidenUnsigned;
             }
         } else if (e.kind == K::Method) {
             switch (meta.method) {
