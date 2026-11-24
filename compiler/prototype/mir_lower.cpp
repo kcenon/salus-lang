@@ -1092,11 +1092,13 @@ private:
             args.push_back(expression(e.args.front(), scope, true));
             const Expr& call = e.args.at(1);
             const auto& checked = analysis_.exprs.at(&call);
-            args.resize(1 + call.args.size());
+            args.resize(1 + call.args.size() + checked.default_arguments.size());
             for (Index n = 0; n < call.args.size(); ++n) {
                 args[1 + checked.argument_slot(n)] = expression(call.args[n], scope);
                 if (!live_) return none;
             }
+            for (const auto& [slot, value] : checked.default_arguments)
+                args[1 + slot] = expression(*value, scope);
             const Op op = meta.method == detail::Method::SpawnJob ? Op::SpawnJob : Op::Spawn;
             if (op == Op::SpawnJob) {
                 Index priority;
@@ -1116,13 +1118,15 @@ private:
             return none;
         }
         const Index hidden = args.size();
-        args.resize(hidden + e.args.size());
+        args.resize(hidden + e.args.size() + meta.default_arguments.size());
         for (Index n = 0; n < e.args.size(); ++n) {
             const bool receiver = n == 0 && (e.kind == K::Field || e.kind == K::Index || e.kind == K::Method);
             const bool borrowed = n < meta.borrowed_args.size() && meta.borrowed_args[n];
             args[hidden + meta.argument_slot(n)] = expression(e.args[n], scope, receiver || borrowed);
             if (!live_) return none;
         }
+        for (const auto& [slot, value] : meta.default_arguments)
+            args[hidden + slot] = expression(*value, scope);
         Op op;
         if (e.kind == K::Format) {
             // 계산된 것을 포함해 단일 텍스트 부분은 이미 올바른 값을 가진다.

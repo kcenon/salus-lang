@@ -1438,6 +1438,14 @@ private:
                 expect_punct(":", "followed by the parameter type");
                 param.type = parse_type();
                 function.params.push_back(std::move(param));
+                if (is_punct("=")) {
+                    if (function.defaults.empty()) function.defaults.resize(function.params.size() - 1);
+                    advance();
+                    LiteralScope scope(*this, true);
+                    function.defaults.emplace_back(parse_expression());
+                } else if (!function.defaults.empty()) {
+                    function.defaults.emplace_back();
+                }
                 if (!is_punct(",")) break;
                 advance();
                 if (is_punct(")")) break;  // 선택적 후행 쉼표

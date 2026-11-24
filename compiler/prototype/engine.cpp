@@ -574,8 +574,9 @@ enum class ModuleCheck { Program, Library, Editor };
 
 class Checker {
 public:
-    Checker(const Program& program, Analysis& analysis, const MarkerIdentities* markers = nullptr)
-        : program_(program), analysis_(analysis), marker_identities_(markers) {}
+    Checker(const Program& program, Analysis& analysis, const MarkerIdentities* markers = nullptr,
+            const Analysis* compiled_cell = nullptr)
+        : program_(program), analysis_(analysis), marker_identities_(markers), compiled_cell_(compiled_cell) {}
 
     void collect_declarations() {
         if (program_.module_name == standard_geometry_module)
@@ -583,15 +584,17 @@ public:
         mm_ = parse_unit("mm", Position{});
         collect_structures();
         collect_signatures();
+        for (const Function& fn : program_.functions) check_parameter_defaults(fn);
     }
 
     void prepare_cell_signatures() {
         collect_declarations();
+        auto defaults = std::move(analysis_.exprs);
         for (const Function& fn : program_.functions)
             if (analysis_.inferred_results.contains(&fn)) infer_result(fn, fn.result.pos);
         // The cell compiles against the module's signature table. Its own expression
         // restrictions and lowering do not apply to the already loaded function bodies.
-        analysis_.exprs.clear();
+        analysis_.exprs = std::move(defaults);
     }
 
     void check_module(ModuleCheck mode, Callers* callers = nullptr,
@@ -1151,6 +1154,31 @@ private:
                      "; remove the `-> " + type_text(sig.result) + "` annotation or declare `-> i32`");
         }
         analysis_.main = &fn;
+    }
+
+    void check_parameter_defaults(const Function& fn) {
+        if (fn.defaults.empty()) return;
+        const FunctionBodyContext boundary(*this, fn);
+        const Signature& sig = analysis_.signatures.at(&fn);
+        const Scope empty;
+        for (std::size_t i = 0; i < fn.defaults.size(); ++i) {
+            if (!fn.defaults[i]) continue;
+            const Expr& value = *fn.defaults[i];
+            using K = Expr::Kind;
+            const bool signed_number = value.kind == K::Unary && value.text == "-" &&
+                value.args.front().kind == K::Number;
+            if (value.kind != K::Number && value.kind != K::Boolean && value.kind != K::String && !signed_number)
+                fail(value.pos, "E_TYPE", "parameter defaults currently require a number, bool or string literal");
+            const Type& expected = sig.params[i];
+            const Type actual = check_expected(value, empty, expected);
+            const std::string description = "default for parameter `" + fn.params[i].name + "` of `" + fn.name + "`";
+            require_signature_type(expected, actual, value.pos, description);
+            if (actual.kind == Kind::Number) {
+                const Expr& magnitude = signed_number ? value.args.front() : value;
+                if (!std::isfinite(analysis_.exprs.at(&magnitude).number))
+                    fail(value.pos, "E_TYPE", description + " must be a finite f64");
+            }
+        }
     }
 
     // -- 본문 -------------------------------------------------------------
@@ -2979,41 +3007,60 @@ private:
         return check_user_call(e, *it->second, path, scope);
     }
 
-    static std::vector<std::size_t> bind_arguments(const Expr& e, const Function& fn,
-                                                   const std::string& path, std::size_t hidden) {
+    void bind_arguments(const Expr& e, const Function& fn, const std::string& path,
+                        std::size_t hidden, ExprInfo& info) {
         const std::size_t count = fn.params.size() - hidden;
-        if (e.argument_labels.empty()) {
+        const bool named = !e.argument_labels.empty();
+        // Rechecking a suspended native cell for a reload must include the
+        // constants already compiled into that particular call.
+        const ExprInfo* frozen = nullptr;
+        if (in_cell_ && compiled_cell_) {
+            const auto old = compiled_cell_->exprs.find(&e);
+            if (old != compiled_cell_->exprs.end() && !old->second.default_arguments.empty()) frozen = &old->second;
+        }
+        if (!named && ((!frozen && fn.defaults.empty()) || e.args.size() >= count)) {
             require_arity(e, path, count, e.args.size());
-            return {};
+            return;
         }
         const auto first = fn.params.begin() + static_cast<std::ptrdiff_t>(hidden);
         std::vector<bool> supplied(count);
-        std::vector<std::size_t> slots;
-        slots.reserve(e.args.size());
+        if (named) info.argument_slots.reserve(e.args.size());
         for (std::size_t i = 0; i < e.args.size(); ++i) {
-            const FieldName& label = e.argument_labels[i];
+            const FieldName* label = named && !e.argument_labels[i].name.empty() ? &e.argument_labels[i] : nullptr;
             std::size_t slot = i;
-            if (!label.name.empty()) {
+            if (label) {
                 const auto parameter = std::find_if(first, fn.params.end(), [&](const Parameter& item) {
-                    return item.name == label.name;
+                    return item.name == label->name;
                 });
                 if (parameter == fn.params.end())
-                    fail(label.pos, "E_NAME", "`" + path + "` has no parameter named `" + label.name + "`");
+                    fail(label->pos, "E_NAME", "`" + path + "` has no parameter named `" + label->name + "`");
                 slot = static_cast<std::size_t>(parameter - first);
                 if (supplied[slot])
-                    fail(label.pos, "E_TYPE", "argument for parameter `" + label.name +
+                    fail(label->pos, "E_TYPE", "argument for parameter `" + label->name +
                          "` of `" + path + "` is supplied more than once");
             } else if (slot >= count) {
                 fail(e.args[i].pos, "E_TYPE", "`" + path + "` has no parameter for this positional argument");
             }
             supplied[slot] = true;
-            slots.push_back(slot);
+            if (named) info.argument_slots.push_back(slot);
         }
-        for (std::size_t i = 0; i < count; ++i)
-            if (!supplied[i])
+        for (std::size_t i = 0; i < count; ++i) {
+            if (supplied[i]) continue;
+            if (frozen) {
+                const auto old = std::ranges::find_if(frozen->default_arguments, [&](const auto& arg) { return arg.first == i; });
+                if (old != frozen->default_arguments.end()) {
+                    const Type& expected = analysis_.signatures.at(&fn).params[hidden + i];
+                    const Type actual = check_expected(*old->second, Scope{}, expected);
+                    require_signature_type(expected, actual, e.pos, "compiled default argument of `" + path + "`");
+                    info.default_arguments.push_back(*old);
+                    continue;
+                }
+            }
+            if (fn.defaults.empty() || !fn.defaults[hidden + i])
                 fail(e.pos, "E_TYPE", "missing argument for parameter `" + fn.params[hidden + i].name +
                      "` of `" + path + "`");
-        return slots;
+            info.default_arguments.emplace_back(i, &*fn.defaults[hidden + i]);
+        }
     }
 
     // 인자와 결과는 같은 모듈 안의 호출과 같은 규칙으로 검사한다. path는 작성한 호출 경로이며 진단에 그대로 쓴다.
@@ -3027,7 +3074,7 @@ private:
                  "`" + path + "` is an async function; await the call directly (`" + path +
                      "(...).await`) or spawn it in a task scope, futures are not values");
         }
-        info.argument_slots = bind_arguments(e, fn, path, hidden);
+        bind_arguments(e, fn, path, hidden, info);
         if (analysis_.inferred_results.contains(&fn)) {
             infer_result(fn, e.pos);
             if (fn.pos.file != e.pos.file) require_visible(sig.result, e.pos, "the result of `" + path + "`");
@@ -3577,23 +3624,24 @@ private:
                  "a spawned task must return void, but `" + inner.callee->name + "` returns " +
                      type_text(sig.result) + "; await it directly instead");
         }
-        // 어떻게 도달하든 소유 구조체 및 소유 원소의 배열이다.
-        for (std::size_t i = 0; i < task.args.size(); ++i) {
-            const std::size_t param = inner.argument_slot(i);
+        // 명시했거나 기본값으로 채운 슬롯에 같은 태스크 전달 규칙을 적용한다.
+        const auto check_argument = [&](std::size_t param, Position at) {
             const Kind leaf = leaf_type(sig.params[param]).kind;
             if (job && leaf == Kind::CellRef)
-                fail(task.args[i].pos, "E_TYPE", "a CPU job cannot capture a shared Cell reference");
+                fail(at, "E_TYPE", "a CPU job cannot capture a shared Cell reference");
             if (job && inner.callee->params[param].type.name.find('&') != std::string::npos)
-                fail(task.args[i].pos, "E_TYPE", "a CPU job requires a value parameter; use str instead of &str");
+                fail(at, "E_TYPE", "a CPU job requires a value parameter; use str instead of &str");
             if (job && (leaf == Kind::Channel || leaf == Kind::Atomic))
-                fail(task.args[i].pos, "E_TYPE", "a CPU job cannot capture a shared " + type_text(sig.params[param]));
+                fail(at, "E_TYPE", "a CPU job cannot capture a shared " + type_text(sig.params[param]));
             if (is_owned(sig.params[param])) {
-                fail(task.args[i].pos, "E_MOVE",
+                fail(at, "E_MOVE",
                      "cannot pass move-only " + type_text(sig.params[param]) +
                          (job ? " to a CPU job in the reference executor" :
                                 " to a spawned task; spawned tasks receive copies only"));
             }
-        }
+        };
+        for (std::size_t i = 0; i < task.args.size(); ++i) check_argument(inner.argument_slot(i), task.args[i].pos);
+        for (const auto& argument : inner.default_arguments) check_argument(argument.first, task.pos);
         ExprInfo info;
         if (job && e.args.size() == 3) {
             const auto priority = simple_type(Kind::JobPriority);
@@ -4108,6 +4156,7 @@ private:
     std::unordered_map<const Function*, Inference> inference_;
     Analysis& analysis_;
     const MarkerIdentities* marker_identities_;
+    const Analysis* compiled_cell_;
     bool in_cell_ = false;
     bool in_closure_ = false;
     Unit mm_;
@@ -5042,10 +5091,12 @@ private:
         const Value scope = co_await borrow(e.args[0], env);
         const Expr& call = e.args[1];
         const ExprInfo& checked = info(call);
-        std::vector<Value> args(call.args.size());
+        std::vector<Value> args(call.args.size() + checked.default_arguments.size());
         for (std::size_t i = 0; i < call.args.size(); ++i) {
             args[checked.argument_slot(i)] = co_await eval(call.args[i], env);
         }
+        for (const auto& [slot, value] : checked.default_arguments)
+            args[slot] = co_await eval(*value, env);
         auto child = task(analysis_, in_, out_, audit_, scheduler_, *checked.callee, std::move(args), call.pos,
                           mask_output_);
         if (info(e).method == Method::SpawnJob) {
@@ -5224,7 +5275,7 @@ private:
         if (meta.callee == nullptr) fail(e.pos, "E_RUNTIME", "missing checked callee");
         const auto captures = meta.closure ? env.find(e.text)->value.closure : nullptr;
         const std::size_t hidden = captures ? captures->size() : 0;
-        std::vector<Value> args(hidden + e.args.size());
+        std::vector<Value> args(hidden + e.args.size() + meta.default_arguments.size());
         for (std::size_t i = 0; i < hidden; ++i) {
             auto& captured = captures->at(i);
             if (meta.closure->captures[i].owned) {
@@ -5242,6 +5293,8 @@ private:
             else value = co_await eval(arg, env);
             args[hidden + meta.argument_slot(i)] = std::move(value);
         }
+        for (const auto& [slot, value] : meta.default_arguments)
+            args[hidden + slot] = co_await eval(*value, env);
         co_return co_await call(*meta.callee, std::move(args), e.pos);
     }
 
@@ -5589,9 +5642,10 @@ detail::Analysis detail::analyze(const Program& program, bool require_main, Call
 }
 
 detail::Analysis detail::analyze_repl_cell(const Program& program, const Effects& effects, const Function& cell,
-                                          CellBindings& staged, FunctionSet* required_pure, const MarkerIdentities* markers) {
+                                          CellBindings& staged, FunctionSet* required_pure, const MarkerIdentities* markers,
+                                          const Analysis* compiled_cell) {
     Analysis analysis;
-    Checker checker(program, analysis, markers);
+    Checker checker(program, analysis, markers, compiled_cell);
     checker.prepare_cell_signatures();
     auto& signature = analysis.signatures.emplace(&cell, Signature{{}, void_type()}).first->second;
     for (const auto& param : cell.params) signature.params.push_back(staged.types.locals.at(param.name));

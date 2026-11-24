@@ -174,7 +174,10 @@ bool compare_by_name(const std::vector<Decl>& running, const std::vector<Decl>& 
 } // namespace
 
 bool same_function_definition(const ast::Function& a, const ast::Function& b) {
-    return same_signature(a, b) && same_body(a, b);
+    return same_signature(a, b) && same_body(a, b)
+        && std::ranges::equal(a.defaults, b.defaults, [](const auto& x, const auto& y) {
+            return x.has_value() == y.has_value() && (!x || same_expr(*x, *y));
+        });
 }
 
 bool same_module_layout(const Program& a, const Program& b) {

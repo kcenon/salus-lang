@@ -234,6 +234,7 @@ struct NativePrompt {
 struct ActiveNativeCell {
     const Function& expression;
     const detail::CellBindings& prior_bindings;
+    const detail::Analysis& checked;
     const mir::NamedParameters& named_parameters;
     PureFunctions required_pure;
 };
@@ -429,18 +430,21 @@ struct NativeSession {
         const auto& checked = analysis.exprs.at(&call);
         const auto* callee = checked.callee;
         if (!callee || call.kind != Expr::Kind::Call) return std::nullopt;
-        for (const auto& arg : call.args) {
-            if (arg.kind != Expr::Kind::Boolean && arg.kind != Expr::Kind::String &&
-                !analysis.exprs.at(&arg).i32_literal) return std::nullopt;
-        }
+        const auto literal = [&](const Expr& arg) {
+            return arg.kind == Expr::Kind::Boolean || arg.kind == Expr::Kind::String ||
+                analysis.exprs.at(&arg).i32_literal.has_value();
+        };
+        for (const auto& arg : call.args)
+            if (!literal(arg)) return std::nullopt;
+        for (const auto& argument : checked.default_arguments)
+            if (!literal(*argument.second)) return std::nullopt;
         const auto index = functions.at({callee->pos.file, callee->name});
         const auto type = module.functions[index].result;
         if (type_only) return type;
         std::vector<OwnedText> text_args;
-        std::vector<mir::NativeReplValue> args(call.args.size());
-        for (std::size_t i = 0; i < call.args.size(); ++i) {
-            const auto& value = call.args[i];
-            auto& parameter = args[checked.argument_slot(i)];
+        std::vector<mir::NativeReplValue> args(call.args.size() + checked.default_arguments.size());
+        const auto supply = [&](const Expr& value, std::size_t slot) {
+            auto& parameter = args[slot];
             if (value.kind == Expr::Kind::Boolean) {
                 parameter.scalar = value.text == "true";
             } else if (value.kind == Expr::Kind::String) {
@@ -450,7 +454,11 @@ struct NativeSession {
             } else {
                 parameter.scalar = *analysis.exprs.at(&value).i32_literal;
             }
-        }
+        };
+        for (std::size_t i = 0; i < call.args.size(); ++i)
+            supply(call.args[i], checked.argument_slot(i));
+        for (const auto& [slot, value] : checked.default_arguments)
+            supply(*value, slot);
         const ActiveNativeCode invocation(callbacks.code, module.functions[index].named_parameters);
         library.call(index, 1, args.data(), &result);
         return type;
@@ -503,7 +511,7 @@ struct NativeSession {
                 const mir::NativeReplLibrary compiled(code, &callbacks, dispatch, write, read,
                     native_repl_panic, native_repl_check_call, native_repl_new_object, native_repl_drop_object,
                     sanitize_native, true);
-                ActiveNativeCell active{cell, prompt.bindings, code.functions.front().named_parameters, {}};
+                ActiveNativeCell active{cell, prompt.bindings, analysis, code.functions.front().named_parameters, {}};
                 add_pure_functions(active.required_pure, required_pure);
                 callbacks.active = &active;
                 const auto clear_cell = [](NativeCallbacks* context) { context->active = nullptr; };
@@ -657,7 +665,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
             try {
                 auto checked_bindings = active->prior_bindings;
                 (void)detail::analyze_repl_cell(declarations, effects, active->expression,
-                                                checked_bindings, &new_requirements, &markers);
+                                                checked_bindings, &new_requirements, &markers, &active->checked);
             } catch (const Diagnostic&) {
                 throw std::runtime_error("reload would change effects required by the active native cell");
             }

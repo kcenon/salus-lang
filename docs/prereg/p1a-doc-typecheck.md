@@ -235,3 +235,20 @@ python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k named_
 python3 -IB -m unittest discover -s tests/doc
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
+
+## 함수 매개변수의 리터럴 기본값
+
+§2.4와 설계 문법은 매개변수에 `= expr`을 허용한다. 이번 시제품은 숫자 리터럴, 앞에 `-`를 붙인 숫자, 단위가 있는 수량, `bool`과 일반 문자열을 함수 선언의 타입 문맥에서 검사한다. `f64`의 기본값은 유한해야 하며 범위를 넘는 기본 리터럴은 선언에서 `E_TYPE`을 낸다. 일반 `f64` 리터럴의 범위 초과는 평가할 때 `E_RUNTIME`으로 보고한다. 매개변수 참조와 호출 등 지원 문법으로 읽힌 비리터럴 기본식은 선언에서 `E_TYPE`이며 일반 식 기본값은 후속 범위다. 명시한 인자 식은 왼쪽부터 한 번씩 평가한다. 이름 있는 호출은 중간 슬롯을 생략할 수 있고, 생략한 슬롯에는 선언에서 검사한 기본값을 전달한다. 기본값 없는 슬롯은 인자를 요구한다. [설계 §2.4](../02-syntax.md#24-함수) · [인자 평가 모형](../../review/p1a-semantics/README.md)
+
+축소한 `connect(host: &str, port: u16 = 104, timeout: f64[s] = 30[s])`를 다른 모듈에서 `connect("primary", port: 11112)`로 불렀다. AST·MIR·네이티브 모두 명시한 포트 `11112`와 기본 타임아웃 `30 s`를 출력했다. 중간 슬롯 생략, 명시값 우선, 역순 이름 인자와 출력 순서, 비동기 호출·태스크·CPU 잡도 대조했다. 잘못된 선언의 `E_TYPE`과 `E_UNIT`은 호출 여부와 관계없이 기본식의 물리적 열에 대응한다. [CLI 회귀](../../tests/prototype/test_cli.py) · [문서 회귀](../../tests/doc/test_compiler_examples.py)
+
+호출자가 기본값을 정한다. 값만 바꾼 리로드에서 실행 중인 호출자는 전에 검사한 기본값을 쓰고 새 판의 호출자는 새 기본값을 썼다. 판별 원문을 보관한 MIR 기록을 재생해 같은 값을 확인했다. 기본값을 없애면서 새 판의 호출에 필요한 인자를 빠뜨린 후보는 `E_TYPE`으로 거부됐다. 새 판의 호출을 모두 명시적으로 고친 경우 잠시 정지한 네이티브 셀은 전에 검사한 기본값을 쓰고, 이후 셀에서 같은 인자를 생략하면 `E_TYPE`이 발생했다. CPU 잡은 생략 슬롯에도 값 매개변수를 요구하므로 기본값이 있는 `&str`을 넘기는 작업을 거부한다. Git 영향 분석에서 기본값만 바뀐 함수의 변경도 관측했다. [리로드와 영향 분석 회귀](../../tests/prototype/test_cli.py)
+
+원본 98건의 설계 문법이 통과했다. 매개변수 목록의 `=`에서 나온 구문 진단은 1건에서 0건으로 줄었다. §2.4의 **119행 34열**은 기본값 기호를 지나쳐 **119행 86열**의 `...` 자리에서 `E_SYNTAX`를 냈다. 114행의 본문 내 함수 항목과 130행의 `constexpr` 및 `...` 진단은 남아 있다. `connect` 선언을 모듈로 옮기고 자리표시자 본문만 채운 대조에서는 `Duration`에서 `E_TYPE`을 확인했다. `Duration`을 `f64[s]`로 바꾼 대조에서는 `Result<Conn>`에서 `E_TYPE`을 확인했다. 전체 집계는 통과 57건, 지정 진단 일치 3건, 중단 28건, 지정 진단 불일치 3건, 유보 7건이다. [§2.4 원문](../02-syntax.md#24-함수)
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k parameter_defaults
+python3 -IB -m unittest discover -s tests/doc
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```

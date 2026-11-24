@@ -152,6 +152,7 @@ struct ExprInfo {
     live_io::Op live_op = live_io::Op::BytesNew;
     std::vector<bool> borrowed_args;
     std::vector<std::size_t> argument_slots; // 소스 인자 인덱스에서 매개변수 슬롯으로. 숨은 캡처는 별도다.
+    std::vector<std::pair<std::size_t, const Expr*>> default_arguments; // 생략한 슬롯과 선언에서 검사한 값이다.
     std::size_t argument_slot(std::size_t source) const {
         return argument_slots.empty() ? source : argument_slots[source];
     }
@@ -257,7 +258,7 @@ Analysis analyze(const Program& program, bool require_main = true, Callers* call
 // Check a synchronous expression against already accepted module declarations and transitive effects.
 Analysis analyze_repl_cell(const Program& program, const Effects& effects, const Function& cell,
                            CellBindings& staged, FunctionSet* required_pure = nullptr,
-                           const MarkerIdentities* markers = nullptr);
+                           const MarkerIdentities* markers = nullptr, const Analysis* compiled_cell = nullptr);
 void collect_diagnostics(const Program& program, bool require_main, std::size_t limit,
                          std::vector<Diagnostic>& diagnostics);
 // 선언 전체를 모으는 단계에서 분석을 중단했으면 false다. 본문 오류는 각 본문에서 복구한다.

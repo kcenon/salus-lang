@@ -2746,6 +2746,181 @@ async fn later() { time::sleep_until(3).await; assert(true); }''')
     def repl(self, cells, *args):
         return subprocess.run(self.repl_command(*args), input=cells, text=True, capture_output=True, timeout=12)
 
+    def test_parameter_defaults_fill_only_omitted_slots_across_modules_and_engines(self):
+        self.source.with_name("codec.sal").write_text('''module codec;
+export fn connect(host: &str, port: u16 = 104, timeout: f64[s] = 30[s]) -> f64[s] {
+    io::println(host);
+    io::println(port);
+    timeout
+}
+''', encoding="utf-8")
+        self.write('''module proof;
+import codec as api;
+import codec.{connect as dial};
+fn trace(n: i32) -> i32 { io::println(n); n }
+fn encode(first: i32, middle: i32 = 2, last: i32) -> i32 { 100 * first + 10 * middle + last }
+fn report(signed: i32 = -2147483648, enabled: bool = false, label: str = "default") {
+    io::println(signed);
+    io::println(enabled);
+    io::println(label);
+}
+fn main() {
+    io::println(api::connect("primary", port: 11112));
+    io::println(dial(host: "backup"));
+    io::println(dial("test", timeout: 2[s]));
+    io::println(encode(last: trace(3), first: trace(1)));
+    io::println(encode(trace(4), trace(5), last: trace(6)));
+    report(label: "override");
+    report();
+}
+''')
+        self.assert_engines((0, "primary\n11112\n30 s\nbackup\n104\n30 s\ntest\n104\n2 s\n"
+                             "3\n1\n123\n4\n5\n6\n456\n-2147483648\nfalse\noverride\n"
+                             "-2147483648\nfalse\ndefault\n", ""))
+        formatted = self.fmt(b'module proof;fn score(a:i32=1,b:f64[s]=30[s],){}')
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, b""))
+        self.assertIn(b"fn score(a: i32 = 1, b: f64[s] = 30[s],)", formatted.stdout)
+        self.assertEqual(self.fmt(formatted.stdout).stdout, formatted.stdout)
+
+    def test_parameter_defaults_reject_bad_declarations_and_required_omissions(self):
+        for declaration, token, code, message in (
+            ("value: i32 = true", "true", "E_TYPE", "default for parameter `value`"),
+            ("value: f64[mg] = 30[s]", "30[s]", "E_UNIT", "default for parameter `value`"),
+            ("value: u8 = 256", "256", "E_TYPE", "u8"),
+            ("value: f64 = 1e309", "1e309", "E_TYPE", "must be a finite f64"),
+            ("value: f64[mg] = -1e309[mg]", "-1e309", "E_TYPE", "must be a finite f64"),
+            ("first: i32, value: i32 = first", "first)", "E_TYPE", "currently require"),
+            ("value: i32 = compute()", "compute", "E_TYPE", "currently require"),
+            ("value: i32 = 1 + 2", "+", "E_TYPE", "currently require"),
+        ):
+            with self.subTest(declaration=declaration):
+                line = f"fn choose({declaration}) {{}}"
+                source = f"module proof;\n{line}\nfn compute() -> i32 {{ 7 }}\nfn main() {{}}\n"
+                result = self.reject(source, code, 2)
+                self.assertIn(f":2:{line.index(token) + 1}: [{code}]", result)
+                self.assertIn(message, result)
+        source = "module proof;\nfn choose(value: i32 = 3, required: i32) {}\nfn main() { choose(); }"
+        self.assertIn("missing argument for parameter `required`", self.reject(source, "E_TYPE", 3))
+        source = "module proof;\nfn choose(value: i32) {}\nfn main() { choose(); }"
+        self.assertIn("expects 1 argument", self.reject(source, "E_TYPE", 3))
+        self.source.with_name("codec.sal").write_text(
+            'module codec;\nexport fn score(value: i32 = true) {}\n', encoding="utf-8")
+        self.write("module proof; import codec; fn main() { codec::score(3); }")
+        result = invoke("check", "--max-errors", "5", self.source)
+        self.assertEqual((result.returncode, result.stdout), (1, ""), result)
+        self.assertIn("codec.sal:2:30: [E_TYPE] default for parameter `value`", result.stderr)
+        self.write(program("let huge: f64 = 1e309;"))
+        checked = invoke("check", self.source)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        error = f"{self.source}:3:17: [E_RUNTIME] numeric overflow: the numeric literal is not a finite f64\n"
+        self.assert_engines((1, "", error))
+
+    def test_parameter_defaults_fill_async_and_cpu_job_arguments(self):
+        self.write('''module proof;
+fn rank(first: i32 = 3, last: i32 = 7) -> i32 { 10 * first + last }
+async fn send(queue: Channel<i32>, first: i32 = 3, last: i32 = 7) {
+    queue.send(rank(last: last, first: first)).await;
+}
+async fn main() {
+    let ch = channel::bounded(1);
+    task::scope(async |scope| {
+        scope.spawn(send(ch, last: 4));
+        io::println(ch.recv().await);
+        scope.spawn_parallel(rank(last: 5));
+        io::println(scope.join_next().await);
+    }).await;
+    awaitable().await;
+}
+async fn awaitable(n: i32 = 8) { io::println(n); }
+''')
+        self.assert_engines((0, "34\n35\n8\n", ""), (), ("--job-workers", "2"))
+        source = '''module proof;
+fn job(text: &str = "abc") -> i32 { text::byte_len(text) }
+async fn main() {
+    task::scope(async |scope| {
+        scope.spawn_parallel(CALL);
+        io::println(scope.join_next().await);
+    }).await;
+}
+'''
+        for call, token in (("job()", "job"), ('job("abc")', '"abc"')):
+            with self.subTest(call=call):
+                bad = source.replace("CALL", call)
+                column = bad.splitlines()[4].index(token) + 1
+                self.assertIn(f":5:{column}: [E_TYPE] a CPU job requires a value parameter",
+                              self.reject(bad, "E_TYPE", 5))
+        self.write(source.replace("CALL", "job()").replace("&str", "str"))
+        self.assert_engines((0, "3\n", ""), (), ("--job-workers", "2"))
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_parameter_defaults_are_bound_to_the_mir_caller_revision(self):
+        source = '''module proof;
+fn value(n: i32 = 1) -> i32 { n }
+fn next() -> i32 { value() }
+fn gate() { io::println(0); }
+fn main() {
+    gate();
+    io::println(value());
+    io::println(next());
+}
+'''
+        self.write(source)
+        state = self.key_state()
+        kept = self.source.with_name("revisions")
+        record = self.source.with_suffix(".salrec")
+        with self.live_debugger("--record", record, "--keep-sources", kept, state=state) as (child, prompt):
+            prompt("b 4")
+            self.assertIn("[breakpoint]", prompt("c"))
+            self.write(source.replace(" = 1", ""))
+            self.assertIn("E_TYPE", prompt("reload"))
+            self.write(source.replace(" = 1", " = 2"))
+            self.assertIn("updated function bodies", prompt("reload"))
+            out, err = child.communicate(b"c\n", timeout=12)
+        self.assertEqual((child.returncode, out), (0, b"0\n1\n2\n"), err)
+        replayed = self.replays(record, kept, state=state)
+        self.assertEqual((replayed.returncode, replayed.stdout), (0, b"0\n1\n2\n"), replayed.stderr)
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_parameter_defaults_keep_old_native_callers_and_update_new_calls(self):
+        source = '''module proof;
+fn value(n: i32 = 3) -> i32 { n }
+fn next() -> i32 { value() }
+fn gate() {}
+fn outer() -> i32 { gate(); value() * 10 + next() }
+fn timeout(n: f64[s] = 30[s]) -> f64[s] { n }
+'''
+        self.write(source)
+        with self.live_native_repl(self.source) as (child, console, _, _):
+            console("value()\n", "3")
+            console(":type timeout()\n", "f64[s]")
+            console("timeout()\n", "30 s")
+            self.native_pause(child, ":break gate\nouter()\n", "proof::gate", 2)
+            self.write(source.replace("n: i32 = 3", "n: i32 = 4"))
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+            console(":continue\n", "34")
+            console("value()\n", "4")
+            console("value(n: 6)\n", "6")
+            console("let held: i32 = 5;\n", "held : i32")
+            self.native_pause(child, "{ gate(); held } + value()\n", "proof::gate", 1)
+            self.write(source.replace("n: i32 = 3", "n: i32").replace("value()", "value(9)"))
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+            console(":continue\n", "9")
+            refused = self.native_repl_diagnostic(child, "value()\n", b"[E_TYPE]")
+            self.assertIn(b"cell:1:1: [E_TYPE]", refused)
+            console("value(n: 6)\n", "6")
+            out, err = child.communicate(timeout=12)
+        self.assertEqual((child.returncode, out, err), (0, b"", b""))
+
+    def test_parameter_defaults_are_detected_by_git_impact(self):
+        self.git("init", "-q")
+        source = "module proof; fn value(n: i32 = 1) -> i32 { n } fn main() { io::println(value()); }"
+        self.write(source)
+        base = self.revision()
+        self.write(source.replace("= 1", "= 2"))
+        changed = self.revision()
+        self.assertEqual([(c["kind"], c["after"]["name"]) for c in self.impact(base + ".." + changed)["changes"]],
+                         [("modified", "value")])
+
     def test_named_arguments_keep_source_order_and_call_imported_or_local_functions(self):
         self.source.with_name("codec.sal").write_text('''module codec;
 export fn score(first: i32, weight: f64[mg], last: i32) -> i32 pre(weight == 2[mg]) {

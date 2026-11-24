@@ -126,6 +126,23 @@ class CompilerExamples(unittest.TestCase):
                                      for d in result["diagnostics"]), result)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_actual_parameter_defaults_accept_the_declaration_and_map_its_type_error(self):
+        raw = "> fn connect(host: &str, port: u16 = 104, timeout: f64[s] = 30[s]) -> f64[s] { timeout }"
+        call = '> fn main() { let wait = connect("pacs.local", port: 11112); }'
+        for unit, status, expectations in (("s", "accepted", []),
+                                           ("mg", "expected-errors", [{"line": 3, "code": "E_UNIT"}])):
+            with self.subTest(unit=unit):
+                declaration = raw.replace("30[s]", f"30[{unit}]")
+                snippet = self.snippet("> ~~~salus\n> module proof;\n" + declaration + "\n" + call + "\n> ~~~\n")
+                marker = {"path": snippet.path, "kind": snippet.kind, "line": snippet.line, "mode": "normal",
+                          "detail": "normal", "expectations": expectations}
+                result = audit.check_snippet(self.root, SALUS, snippet, marker, self.grammar, [], {})
+                self.assertEqual(result["status"], status, result)
+                expected = [] if not expectations else [(3, declaration.index("30[") + 1, "E_UNIT", "source")]
+                self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in result["diagnostics"]],
+                                 expected)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_actual_value_tail_preserves_section_parameters_import_and_coordinates(self):
         project = self.put("fixture.salproj", 'entry "entry.sal";\n')
         self.put("entry.sal", "module fixture;\n")
