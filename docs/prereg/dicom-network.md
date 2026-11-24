@@ -76,3 +76,28 @@ SALUS_DICOM_PS36_XML="$dicom_work/part06.xml" python3 -IB -m unittest discover -
 2026-11-24에 `eaa18d6` 기준판 위에서 기대값을 먼저 적었다. 합성 원본의 다섯 시험이 빈 생성기에서 실패하고 구현 뒤 통과했다. 고정 원본으로 실행한 시험은 총 5,310행의 표별 건수를 확인하고, 기존 PACS 소스의 CT 데이터 요소 38개·파일 메타 요소 7개·참조 시퀀스 4개의 태그와 VR을 대조했다. 별도 Sol 검토에서는 다른 XML 파서로 5,310행의 출력 필드를 원문과 각각 대조했다. 출력 두 번의 SHA-256은 `29fdf21aaac8674746cb41be6fb8c7f19583bcce8e71ffb4cbb6d30fd29055d1`이다. 오프라인 기본 CI는 합성 XML을 쓰며 원본을 내려받지 않는다. [합성 및 원본 확인](../../tests/m1/test_dicom_dictionary.py) · [비교 대상 PACS 예제](../../examples/dicom/dicom/dataset.sal)
 
 NEMA의 DICOM 위원회 절차 §8.8은 변경 없는 발췌의 사용 및 공표에 출처·유지관리·책임 및 보증 조건을 둔다. 저장소에는 생성기와 합성 시험만 두며 원본 XML·생성 JSON은 로컬에서 이용한다. 배포하려면 실제 산출물에 적용되는 권한을 확인한다. 현재 생성기의 범위는 네 요소 표다. UID와 컨텍스트 목록, PS3.7 명령 필드, 사설 태그, 전송 파서, 실제 DICOM 적합성은 별도다. HL7 어휘 사전과 원시 말뭉치는 별도 경로에 있다. 나머지 M1 산출물은 별도로 확인한다. [HL7 어휘 사전](../../review/m1-hl7/README.md) · [NEMA DICOM 위원회 절차 §8.8](https://dicom.nema.org/dicom/geninfo/procedures.pdf)
+
+## M1 합성 Part 10 말뭉치
+
+기존 Salus `ct_fixture.sal`의 2×2 비압축 CT를 바탕으로 Explicit VR Little Endian과 Implicit VR Little Endian 각각에서 두 한국어 PN 인코딩을 교차해 파일 4개를 만들었다. 파일 메타는 모두 Explicit VR Little Endian이다. 생성기는 원본 데이터세트에 Specific Character Set을 삽입하고 Patient Name을 바꾼다. 문자셋별 SOP Instance UID를 File Meta와 데이터세트에 같은 길이로 맞춘다. Study·Series UID와 기하·Pixel Data는 원본 값을 사용한다. [기존 CT 생성 소스](../../examples/dicom/ct_fixture.sal) · [말뭉치 생성기](../../review/m1-dicom/make_corpus.py) · [PS3.10 §7](https://dicom.nema.org/medical/dicom/2026d/output/chtml/part10/chapter_7.html)
+
+| 원시 파일 이름 | (0008,0005) | (0010,0010) |
+|---|---|---|
+| `ct-utf8-{explicit,implicit}.dcm` | `ISO_IR 192` 단일 값 | `Han^CaseU=韓^漢字=한^힣`. 알파벳·표의·표음 그룹과 U+D7A3의 UTF-8을 핀으로 둔다. |
+| `ct-iso2022-{explicit,implicit}.dcm` | 첫 값이 빈 `\ISO 2022 IR 149` | `Han^CaseA=韓^漢字=한^가람`. 알파벳·표의·표음 그룹과 끝 SPACE 패딩을 핀으로 둔다. |
+
+ISO 2022 사례는 PS3.5 §6.1.2.5.3과 부속서 I.2를 따른다. 기본 ASCII가 적용되는 `^`·`=` 뒤의 한글·한자 성분마다 `ESC $ ) C`(`1B 24 29 43`)로 G1을 다시 지정한다. ASCII G0는 계속 사용하며, 레거시 성분에는 선택한 KS X 1001의 2바이트 매핑만 쓴다. UTF-8 사례에는 코드 확장 escape가 없으며 첫 그룹은 ASCII이고 한자와 한글은 각각 둘째와 셋째 그룹에 둔다. [PS3.5 §6.2.1.2](https://dicom.nema.org/medical/dicom/2026d/output/chtml/part05/sect_6.2.html#sect_6.2.1.2) · [PS3.5 §6.1.2.5.3](https://dicom.nema.org/medical/dicom/2026d/output/chtml/part05/chapter_6.html#sect_6.1.2.5.3) · [PS3.5 부속서 I.2](https://dicom.nema.org/medical/dicom/2026d/output/chtml/part05/sect_I.2.html)
+
+원시 검사는 preamble·`DICM`·메타 길이, UID의 File Meta/데이터세트 일치, 태그의 인코딩과 두 PN의 바이트를 정확히 비교한다. LPS 위치 `[10,20,30]`, 방향 `[1,0,0,0,1,0]`, 행·열 간격 각각 0.5 mm를 확인한다. 픽셀은 16비트 부호 없는 Little Endian `[0,127,128,65535]`의 8바이트다. 별도 오프라인 판독 경로에서 pydicom 3.0.2로 네 파일의 문자열·기하·픽셀을 확인했다. [원시 말뭉치와 해시](../../review/m1-dicom/corpus/) · [독립 판독 및 재생성 시험](../../tests/m1/test_dicom_corpus.py)
+
+```sh
+make -C compiler/prototype
+python3 -IB -m unittest discover -s tests/m1 -p test_dicom_corpus.py
+dicom_work=$(mktemp -d)
+python3 -IB review/m1-dicom/make_corpus.py --salus compiler/prototype/build/salus "$dicom_work/corpus"
+(cd "$dicom_work/corpus" && shasum -a 256 -c SHA256SUMS)
+```
+
+독립 판독은 `tests/dicom/requirements.txt`를 설치한 Python 환경에서 `SALUS_DICOM_CORPUS_DECODE=1`과 같은 unittest 명령으로 재현한다. CI는 기존 DICOM 가상환경을 사용한다. 기준판 `7796a4f`에서 파일·생성기를 추가하기 전 시험으로 목록 실패와 파일 누락을 확인한 뒤, 생성·원시·독립 판독 시험 4개가 모두 통과했다. 다시 생성한 네 파일의 바이트와 저장된 SHA-256은 일치했다.
+
+이 결과의 범위는 합성 파일의 Part 10 구조, 두 전송 구문의 지정 값과 PN 디코딩이다. Salus의 PN API 통과, CT IOD 전체 적합성, 임상 영상 처리와 네트워크 왕복은 별도다.

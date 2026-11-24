@@ -24,6 +24,11 @@ jobs:
           "$RUNNER_TEMP/dicom-venv/bin/python" -m pip install -r tests/dicom/requirements.txt
           "$RUNNER_TEMP/dicom-venv/bin/python" -IB -m unittest discover -s tests/dicom -v
 
+      - name: Decode M1 Part 10 fixtures offline
+        run: >-
+          SALUS_DICOM_CORPUS_DECODE=1 "$RUNNER_TEMP/dicom-venv/bin/python"
+          -IB -m unittest discover -s tests/m1 -p test_dicom_corpus.py
+
       - name: Test the VS Code extension with the Salus toolchain
         run: |
           npm --prefix editors/vscode ci
