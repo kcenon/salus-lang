@@ -150,7 +150,7 @@ struct Expr {
 };
 
 struct Statement {
-    enum class Kind { Let, Expression, Return, Tail, LetElse, Marker };
+    enum class Kind { Let, Expression, Return, Tail, LetElse, LocalStructure };
     Kind kind;
     Position pos;
     std::string name;
@@ -159,6 +159,7 @@ struct Statement {
     std::vector<Pattern> patterns{}; // LetElse에만 해당하며, else 없는 let은 반박 불가능해야 한다.
     bool is_mutable = false; // 'var'로 작성한 Let 또는 LetElse이며, 바인딩하는 모든 이름이 가변이다.
     bool is_const = false;   // 컴파일 타임에 평가하는 지역 선언이다.
+    std::optional<Position> omitted_structure_body{};
 };
 
 struct Contract {
@@ -203,6 +204,7 @@ struct Structure {
     // 열거형은 구조체와 같은 명목 집합체 이름 공간과 이동 의미론을 공유한다.
     std::optional<std::vector<EnumVariant>> variants;
     bool marker = false; // `struct Name;` is a nominal coordinate marker.
+    std::optional<Position> omitted_body{};
 };
 
 struct ReloadPoint {

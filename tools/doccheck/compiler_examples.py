@@ -233,6 +233,10 @@ def check_snippet(root, salus, snippet, marker, grammar, projects, contexts, sec
     stdout = result.stdout.decode("utf-8")
     diagnostics, other = read_diagnostics(root, snippet, pieces, result.stderr.decode("utf-8"))
     status, observed, unmatched = classify(result.returncode, stdout, diagnostics, other, expectations)
+    if snippet.kind == "block" and any(d["code"] == "E_DOC_FRAGMENT" and d["origin"] == "source" for d in diagnostics):
+        item["fragment_required"] = True
+        if status == "expected-errors":
+            status = "blocked"
     item.update(status=status, source_sha256=sha256(source).hexdigest(), check_exit=result.returncode,
                 diagnostics=diagnostics, expectations=observed, unexpected_diagnostics=unmatched)
     if stdout or other:

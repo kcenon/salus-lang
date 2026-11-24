@@ -147,6 +147,37 @@ class CompilerExamples(unittest.TestCase):
         self.assertEqual([(d["code"], d["origin"]) for d in item["diagnostics"]], [("E_SYNTAX", "source")])
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_omitted_structure_requires_a_fragment_marker_only_if_fields_are_needed(self):
+        header = "> ~~~salus\n> struct Sample { ... }\n"
+        field = "> /* 한글 */ let x = Sample {}.reading;"
+        for body, mode, state, expected in (
+            ("> let sample: Sample = Sample {};", "normal", "accepted", []),
+            (field, "normal", "blocked", [(3, field.index("reading") + 1, "E_DOC_FRAGMENT", "source")]),
+            (field, "fragment", "deferred", []),
+        ):
+            with self.subTest(body=body, mode=mode):
+                snippet = self.snippet(header + body + "\n> ~~~\n")
+                marker = {"path": snippet.path, "kind": snippet.kind, "line": snippet.line,
+                          "mode": mode, "detail": mode, "expectations": []}
+                item = audit.check_snippet(self.root, SALUS, snippet, marker, self.grammar, [], {})
+                self.assertEqual(item["status"], state, item)
+                self.assertEqual(item.get("fragment_required", False), bool(expected), item)
+                self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in item.get("diagnostics", [])],
+                                 expected)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_fragment_requirement_preserves_independent_type_diagnostics(self):
+        snippet = self.snippet("~~~salus\nstruct Sample { ... }\nfn get(x: Sample) -> i32 { x.reading }\n"
+                               "fn caller() { let n: i32 = false; }\n~~~\n")
+        marker = {"path": snippet.path, "kind": snippet.kind, "line": snippet.line, "mode": "normal",
+                  "detail": "normal", "expectations": [{"line": 4, "code": "E_TYPE"}]}
+        item = audit.check_snippet(self.root, SALUS, snippet, marker, self.grammar, [], {})
+        self.assertEqual((item["status"], item["fragment_required"]), ("blocked", True), item)
+        self.assertEqual(item["expectations"], [{"line": 4, "code": "E_TYPE", "status": "matched"}])
+        self.assertEqual(item["unexpected_diagnostics"], [0])
+        self.assertEqual([d["code"] for d in item["diagnostics"]], ["E_DOC_FRAGMENT", "E_TYPE"])
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_actual_named_arguments_remove_the_original_colon_diagnostics(self):
         original = {(s.path, s.line): s for s in scan(ROOT)[1]}
         for path, line in (("docs/03-safety.md", 221), ("docs/05-network-hl7.md", 197),

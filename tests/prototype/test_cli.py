@@ -2788,7 +2788,6 @@ fn main() { io::println(length()); let result = checked(); }
             ("fn f() -> i32 { ...; 4 }", "E_SYNTAX"),
             ("fn f() -> i32 { .. . }", "E_SYNTAX"),
             ("fn f() { while true { ... } }", "E_SYNTAX"),
-            ("struct Missing { ... }", "E_SYNTAX"),
         ):
             with self.subTest(body=body):
                 result = subprocess.run([BINARY, "check", "--library", "--doc-omissions",
@@ -2819,6 +2818,77 @@ fn consume(value: Bytes) { ... }
                 self.assertEqual((result.returncode, result.stdout), (1, ""), result)
                 self.assertRegex(result.stderr, rf":5:\d+: \[{code}\]")
                 self.assertIn(message, result.stderr)
+
+    def test_documentation_struct_omissions_are_empty_nominal_types(self):
+        cases = (
+            ("struct Sample { /* brief */ ... }\nfn accept(x: Sample) {}\nfn f() { accept(Sample {}); }", None),
+            ("fn f() { struct Sample { ... } let sample: Sample = Sample {}; }", None),
+            ("struct Sample { ... }\nfn f(x: Sample) -> i32 { x.field }", "E_DOC_FRAGMENT"),
+            ("fn f() { struct Sample { ... } let sample = Sample {}; let field = sample.field; }", "E_DOC_FRAGMENT"),
+            ("struct Sample { ... }\nfn f() { let value = Sample { field: 3 }; }", "E_DOC_FRAGMENT"),
+            ("struct Sample { ... }\nfn f() { let value = Sample {}; { struct Sample; let field = Sample {}.field; } }", "E_NAME"),
+            ("struct Sample { ... }\nfn f() { let value = Sample {}; { struct Sample { ... } let x: Sample = value; } }", "E_TYPE"),
+            ("fn f() { struct Sample { ... } let point = Point3::<Sample>::new(1[mm], 2[mm], 3[mm]); }", "E_TYPE"),
+            ("struct Sample { /* ... */ }\nfn f(x: Sample) -> i32 { x.field }", "E_NAME"),
+            ("struct Sample { actual: i32; ... }", "E_SYNTAX"),
+            ("struct Sample { { ... } }", "E_SYNTAX"),
+            ("struct Sample { \"...\" }", "E_SYNTAX"),
+            ("struct Sample { .. . }", "E_SYNTAX"),
+            ("fn f() { while true { ... } }", "E_SYNTAX"),
+        )
+        for program, code in cases:
+            with self.subTest(program=program):
+                result = subprocess.run([BINARY, "check", "--library", "--doc-omissions", "--stdin", self.source],
+                                        input="module sample;\n" + program, capture_output=True, text=True, timeout=10)
+                self.assertEqual((result.returncode, result.stdout), (1 if code else 0, ""), result)
+                if code:
+                    self.assertIn(f"[{code}]", result.stderr)
+                else:
+                    self.assertEqual(result.stderr, "")
+
+    def test_documentation_struct_omissions_respect_imports_and_execution_boundaries(self):
+        imported = self.source.with_name("known.sal")
+        imported.write_text("module known; export struct Sample { export count: i32; private: i32; }", encoding="utf-8")
+        source = "module sample; import known as model; struct Sample { ... }\n"
+        for body, code in (("fn f(x: model::Sample) -> i32 { x.absent }", "E_NAME"),
+                           ("fn f(x: model::Sample) -> i32 { x.private }", "E_MODULE_PRIVATE"),
+                           ("fn f(x: model::Sample) -> bool { x.count }", "E_TYPE"),
+                           ("fn f(x: Sample) -> i32 { x.count }", "E_DOC_FRAGMENT")):
+            with self.subTest(body=body):
+                result = subprocess.run([BINARY, "check", "--library", "--doc-omissions", "--stdin", self.source],
+                                        input=source + body, capture_output=True, text=True, timeout=10)
+                self.assertEqual((result.returncode, result.stdout), (1, ""), result)
+                self.assertIn(f"[{code}]", result.stderr)
+        self.write(source + "fn main() {}")
+        executable = self.source.with_suffix(".bin")
+        for args in (("check", "--library"), ("run",), ("run", "--engine", "mir"), ("build", "-o", executable)):
+            with self.subTest(args=args):
+                result = invoke(*args, self.source)
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertIn("[E_SYNTAX]", result.stderr)
+        self.assertFalse(executable.exists())
+        imported.write_text("module known; export struct Sample { ... }", encoding="utf-8")
+        linked = subprocess.run([BINARY, "check", "--library", "--doc-omissions", "--stdin", self.source],
+                                input="module sample; import known; fn checked(x: known::Sample) {}",
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual((linked.returncode, linked.stdout), (1, ""))
+        self.assertIn("known.sal:1:", linked.stderr)
+        self.assertIn("[E_SYNTAX]", linked.stderr)
+
+    def test_documentation_struct_omissions_check_the_effects_of_the_shown_layout(self):
+        body = "fn inspect(value: Sample) -> bool { true }\nfn caller() { assert(inspect(Sample {})); }"
+        for structure, code in (("struct Sample { ... }", None), ("struct Sample {}", None),
+                                ("struct Sample { ~Sample() { io::println(3); } }", "E_TYPE")):
+            with self.subTest(structure=structure):
+                result = subprocess.run([BINARY, "check", "--library", "--doc-omissions", "--stdin", self.source],
+                                        input=f"module sample;\n{structure}\n{body}", capture_output=True,
+                                        text=True, timeout=10)
+                self.assertEqual((result.returncode, result.stdout), (1 if code else 0, ""), result)
+                if code:
+                    self.assertIn(f"[{code}]", result.stderr)
+                    self.assertIn("can write output", result.stderr)
+                else:
+                    self.assertEqual(result.stderr, "")
 
     def test_documentation_omissions_require_known_effects_in_restricted_calls(self):
         source = '''module sample;

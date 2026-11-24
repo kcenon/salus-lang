@@ -100,7 +100,7 @@ struct StructInfo : FieldLayout {
 
 using StructTable = std::map<std::string, StructInfo>;
 
-struct LocalMarker {
+struct LocalStructure {
     Structure declaration;
     StructInfo info;
 };
@@ -202,7 +202,7 @@ struct ClosureInfo {
 struct Analysis {
     StructTable structures;
     std::unordered_map<const Function*, BuiltinEnum> inferred_results;
-    std::vector<std::unique_ptr<LocalMarker>> local_markers;
+    std::vector<std::unique_ptr<LocalStructure>> local_structures;
     std::vector<std::unique_ptr<ClosureInfo>> closures;
     std::map<std::string, const Function*> functions;
     std::unordered_map<const Function*, Signature> signatures;

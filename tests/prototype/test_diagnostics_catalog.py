@@ -1378,6 +1378,16 @@ MIR_CASES = (
          mir=(("type.kind", "Never"), ("e.kind", "Block"), ("meta.method", "None"))),
 )
 
+DOCUMENTATION_CASES = (
+    Case("E_DOC_FRAGMENT-omitted-field", "생략 구조체의 필드가 쓰인 위치와 fragment 표지 요구를 보고한다",
+         "docs/08-roadmap.md §8.6", None,
+         (1, "", "$SRC:3:31: [E_DOC_FRAGMENT] field `count` of struct `Sample` needs its omitted declaration. "
+          "Declare the field or mark the document example as a fragment\n"),
+         commands=("check --library --doc-omissions --stdin",),
+         stdin=b"module doc;\nstruct Sample { ... }\nfn f(sample: Sample) { sample.count; }\n"),
+)
+
+
 # ----- 표 등록부 ------------------------------------------------------------------------------------
 # 시험 메서드 이름 → 그 메서드가 실행하는 사례 표.
 #   test_case_tables_are_registered  모듈의 Case 표는 모두 정확히 한 번 여기에 있고, 여기의 이름은 모두 unittest가 수집하는
@@ -1395,6 +1405,7 @@ SUITES = {
     "test_project_manifest": (PROJECT_CASES,),
     "test_runtime": (RUNTIME_CASES,),
     "test_max_errors": (MAX_ERRORS_CASES,),
+    "test_documentation": (DOCUMENTATION_CASES,),
     "test_mir_lowers_every_enum_value": (MIR_CASES,),
 }
 
@@ -1651,6 +1662,9 @@ class DiagnosticsCatalog(unittest.TestCase):
         self.run_registered()
 
     def test_max_errors(self):
+        self.run_registered()
+
+    def test_documentation(self):
         self.run_registered()
 
     def test_mir_lowers_every_enum_value(self):

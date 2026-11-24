@@ -280,7 +280,7 @@ private:
                 }
                 continue;
             }
-            if (st.kind == Statement::Kind::Marker) {
+            if (st.kind == Statement::Kind::LocalStructure) {
                 const auto end = syntax_.local_type_ends.find(st.pos);
                 if (end != syntax_.local_type_ends.end()) {
                     const int id = add(st.name, "struct " + st.name, Struct, st.pos, parent);

@@ -537,7 +537,7 @@ private:
         const Visible restore(visible_);
         Index tail = none;
         for (const Statement& st : stmts) {
-            if (st.kind != Statement::Kind::Marker) site(st.pos);
+            if (st.kind != Statement::Kind::LocalStructure) site(st.pos);
             if (st.kind == Statement::Kind::LetElse) {
                 pattern_let(st, scope);
                 if (!live_) break;
@@ -574,7 +574,7 @@ private:
             }
             case Statement::Kind::Tail: tail = v; break;
             case Statement::Kind::Expression: break;
-            case Statement::Kind::Marker: break;
+            case Statement::Kind::LocalStructure: break;
             case Statement::Kind::LetElse: break; // 위에서 자체 임시 스코프와 함께 이미 낮춰졌다.
             case Statement::Kind::Return:
                 exit(v, st.pos);

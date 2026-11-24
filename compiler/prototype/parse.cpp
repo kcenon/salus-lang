@@ -1257,6 +1257,11 @@ private:
             syntax_error(cur_.pos, "tuple structs are not supported; declare named fields "
                                    "as 'struct " + structure.name + " { name: T; }'");
         }
+        if (const auto omitted = omitted_block()) {
+            structure.omitted_body = omitted;
+            extent(structure.pos, start, consume_omitted_block());
+            return structure;
+        }
         mark(formatting::Role::BlockOpen);
         expect_punct("{", "to open the struct body, or ';' for a marker struct");
 
@@ -1475,23 +1480,21 @@ private:
             function.contracts.push_back(parse_contract());
         }
 
-        if (const auto omitted = omitted_function_body()) {
+        if (const auto omitted = omitted_block()) {
             function.omitted_body = omitted;
-            advance(); // {
-            advance(); // ..
-            advance(); // .
-            const Position end = after_punctuation();
-            advance(); // }
-            extent(function.pos, start, end);
+            extent(function.pos, start, consume_omitted_block());
         } else {
             extent(function.pos, start, parse_block(function.body, "function body"));
         }
         if (function.is_test && locations_) locations_->incomplete_tests.erase(function.pos);
     }
 
-    std::optional<Position> omitted_function_body() const {
+    std::optional<Position> omitted_block() const {
         if (!doc_omissions_ || !is_punct("{")) return std::nullopt;
-        Lexer probe = lexer_;
+        return omission_after_open(lexer_);
+    }
+
+    static std::optional<Position> omission_after_open(Lexer probe) {
         try {
             const Token prefix = probe.next();
             if (prefix.kind != Tok::Punct || prefix.text != "..") return std::nullopt;
@@ -1503,6 +1506,15 @@ private:
             // The ordinary parser reports the lexer error and handles recovery.
         }
         return std::nullopt;
+    }
+
+    Position consume_omitted_block() {
+        advance(); // {
+        advance(); // ..
+        advance(); // .
+        const Position end = after_punctuation();
+        advance(); // }
+        return end;
     }
 
     // `pre(expr)`, `post(expr)` 또는 `post(name: expr)` 절 하나를 구문 분석한다.  현재
@@ -1562,7 +1574,7 @@ private:
         const Position end = after_punctuation();
         if (locations_)
             for (const Statement& st : body)
-                if (st.kind == Statement::Kind::Marker) locations_->local_type_ends.emplace(st.pos, cur_.pos);
+                if (st.kind == Statement::Kind::LocalStructure) locations_->local_type_ends.emplace(st.pos, cur_.pos);
         mark(formatting::Role::BlockClose);
         advance();  // '}'
         return end;
@@ -1573,11 +1585,12 @@ private:
         Statement stmt;
         stmt.pos = cur_.pos;
 
-        if (is_word("struct") && !cell && block_marker_form()) {
-            Structure marker = parse_structure(stmt.pos);
-            stmt.kind = Statement::Kind::Marker;
-            stmt.pos = marker.pos;
-            stmt.name = std::move(marker.name);
+        if (is_word("struct") && !cell && block_structure_form()) {
+            Structure structure = parse_structure(stmt.pos);
+            stmt.kind = Statement::Kind::LocalStructure;
+            stmt.pos = structure.pos;
+            stmt.name = std::move(structure.name);
+            stmt.omitted_structure_body = structure.omitted_body;
             body.push_back(std::move(stmt));
             return false;
         }
@@ -1689,11 +1702,12 @@ private:
         unexpected("';' after the expression, or '}' if it is the final value");
     }
 
-    bool block_marker_form() const {
+    bool block_structure_form() const {
         Lexer probe = lexer_;
         if (probe.next().kind != Tok::Ident) return false;
         const Token suffix = probe.next();
-        return suffix.kind == Tok::Punct && suffix.text == ";";
+        return suffix.kind == Tok::Punct &&
+            (suffix.text == ";" || (doc_omissions_ && suffix.text == "{" && omission_after_open(probe)));
     }
 
     // ----- 타입 -----------------------------------------------------------

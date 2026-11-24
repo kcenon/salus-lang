@@ -284,3 +284,18 @@ python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k docume
 python3 -IB -m unittest discover -s tests/doc
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
+
+## 구조체 본문 생략
+
+`check --library --doc-omissions --stdin NAME`에서 `struct Name { ... }`를 모듈과 블록 범위의 필드 없는 명목 타입으로 검사한다. `Name {}`를 만들고, 타입을 적고, 해당 값을 전달할 수 있다. 같은 이름의 두 선언은 별개의 타입이다. 생략 구조체의 필드 읽기와 이름 있는 초기화에서는 실제로 해석한 구조체 선언을 확인해 원본 필드 위치에서 `E_DOC_FRAGMENT`를 보고한다. 비공개 필드, 다른 구조체의 없는 필드, 일반 타입 오류와 다른 함수에서 나온 진단은 그대로 남는다. 생략한 구조체를 전달하는 `assert` 대조는 빈 구조체와 같은 결과를 냈다. 실제 출력하는 소멸자를 넣으면 같은 호출에서 `E_TYPE`을 보고한다. 생략 상태에서 얻은 타입·이동·효과 검사의 증거는 표시된 빈 레이아웃에 한한다. [CLI 회귀](../../tests/prototype/test_cli.py) · [진단 카탈로그](../../tests/prototype/test_diagnostics_catalog.py)
+
+표지가 없는 Markdown 블록은 `fragment_required`와 진단을 갖고 중단된다. 작성자가 `fragment` 표지에 사유와 검토자를 공급한 블록은 기존 20% 상한에 포함되고 설계 문법 검사를 계속 받는다. 일반 실행과 빌드, 독립 예제와 링크한 소스는 `{ ... }`를 거부한다. 문자열·주석 내용이나 중첩 블록은 구조체 생략 표시에 해당하지 않는다. [Markdown 위치와 표지 회귀](../../tests/doc/test_compiler_examples.py) · [작성 규칙](../../tools/doccheck/README.md#시제품에서-타입-검사하기)
+
+원문 98건의 설계 문법이 모두 통과했고 시제품의 개별 진단과 집계는 직전 판과 같다. §2.11 원문 블록은 312행 1열의 `#[`와 3열의 `derive` 진단에서 중단된다. 314행의 `struct CtSlice { ... }`를 그대로 둔 별도 모듈과 지역 선언 대조에서는 일반 검사에 `E_SYNTAX`, 문서 검사에 종료 코드 0을 관측했다. 지역 대조는 `CtSlice {}`를 실제 타입에 바인딩했다. 원문의 매크로와 어트리뷰트, 반복문 생략과 기대 진단 가운데 미충족 항목은 남아 있다. [§2.11 원문](../02-syntax.md#211-어트리뷰트와-매크로) · [로드맵 §8.6](../08-roadmap.md#실행되는-문서)
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k documentation
+python3 -IB -m unittest discover -s tests/doc
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```

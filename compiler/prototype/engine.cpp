@@ -598,10 +598,15 @@ public:
 
     void check_module(ModuleCheck mode, Callers* callers = nullptr,
                       std::vector<Diagnostic>* diagnostics = nullptr, std::size_t limit = 1, Effects* effects = nullptr) {
-        if (mode != ModuleCheck::DocLibrary)
+        doc_omissions_ = mode == ModuleCheck::DocLibrary;
+        if (!doc_omissions_) {
             for (const Function& fn : program_.functions)
                 if (fn.omitted_body)
                     fail(*fn.omitted_body, "E_SYNTAX", "an omitted function body is only allowed during documentation checks");
+            for (const Structure& structure : program_.structures)
+                if (structure.omitted_body)
+                    fail(*structure.omitted_body, "E_SYNTAX", "an omitted struct body is only allowed during documentation checks");
+        }
         if (mode != ModuleCheck::Editor && (program_.modules.empty() || program_.standard_geometry_only)) {
             for (const auto& imported : program_.imports) {
                 if (imported.name == standard_geometry_module && program_.standard_geometry) continue;
@@ -640,7 +645,7 @@ public:
         }
         // 함수 간 효과를 분석하려면 검사된 본문 전체 집합이 필요하다.
         if (mode != ModuleCheck::Editor && (!diagnostics || diagnostics->empty()))
-            check_effects(nullptr, mode == ModuleCheck::DocLibrary);
+            check_effects(nullptr);
         if (effects) {
             *effects = module_effects();
             effects->predicate_targets = restricted_targets();
@@ -665,7 +670,7 @@ public:
 
     Type check_cell(const Statement& st, Bindings<BindingType>& scope, const Function& console,
                     const Effects* loaded_effects = nullptr) {
-        marker_declarations_.clear();
+        local_declarations_.clear();
         current_function_ = &console;
         in_cell_ = true;
         in_contract_ = false;
@@ -706,14 +711,14 @@ public:
 
 private:
     using Scope = Bindings<BindingType>;
-    using Markers = Bindings<const StructInfo*>;
+    using LocalTypes = Bindings<const StructInfo*>;
 
-    struct MarkerScope {
-        const Markers*& active;
-        Markers names;
+    struct LocalTypeScope {
+        const LocalTypes*& active;
+        LocalTypes names;
 
-        explicit MarkerScope(const Markers*& scope) : active(scope), names{scope, {}} { active = &names; }
-        ~MarkerScope() { active = names.parent; }
+        explicit LocalTypeScope(const LocalTypes*& scope) : active(scope), names{scope, {}} { active = &names; }
+        ~LocalTypeScope() { active = names.parent; }
     };
 
     struct FunctionBodyContext {
@@ -721,7 +726,7 @@ private:
         const Function* function;
         const Expr* immediate;
         const Scope* predicate;
-        const Markers* markers;
+        const LocalTypes* local_types;
         bool* loop;
         int depth;
         bool contract;
@@ -731,16 +736,16 @@ private:
         FunctionBodyContext(Checker& c, const Function& fn, bool is_closure = false)
             : checker(c), function(std::exchange(c.current_function_, &fn)),
               immediate(std::exchange(c.immediate_, nullptr)), predicate(std::exchange(c.predicate_outer_, nullptr)),
-              markers(c.markers_), loop(std::exchange(c.loop_break_, nullptr)), depth(std::exchange(c.scope_depth_, 0)),
+              local_types(c.local_types_), loop(std::exchange(c.loop_break_, nullptr)), depth(std::exchange(c.scope_depth_, 0)),
               contract(std::exchange(c.in_contract_, false)), owns(std::exchange(c.uses_owned_, false)),
               closure(std::exchange(c.in_closure_, is_closure)), cell(std::exchange(c.in_cell_, false)) {
-            if (!is_closure) c.markers_ = nullptr;
+            if (!is_closure) c.local_types_ = nullptr;
         }
         ~FunctionBodyContext() {
             checker.current_function_ = function;
             checker.immediate_ = immediate;
             checker.predicate_outer_ = predicate;
-            checker.markers_ = markers;
+            checker.local_types_ = local_types;
             checker.loop_break_ = loop;
             checker.scope_depth_ = depth;
             checker.in_contract_ = contract;
@@ -854,13 +859,13 @@ private:
         if (path == "Result<u8>" || path == "Result<void>")
             return checked_result_type(path == "Result<u8>").structure;
         if ((path == "Result<u8,Error>" || path == "Result<void,Error>") &&
-            !(markers_ && markers_->find("Error")) &&
+            !(local_types_ && local_types_->find("Error")) &&
             !analysis_.structures.contains(scoped_name(pos.file, "Error")) && !selected_type("Error", pos))
             return checked_result_type(path == "Result<u8,Error>").structure;
         const auto sep = path.find("::");
         if (sep == std::string::npos) {
-            if (markers_)
-                if (const auto* local = markers_->find(path)) return *local;
+            if (local_types_)
+                if (const auto* local = local_types_->find(path)) return *local;
             const auto it = analysis_.structures.find(scoped_name(pos.file, path));
             if (it != analysis_.structures.end()) return &it->second;
             if (const auto* selected = selected_type(path, pos)) return selected;
@@ -1060,33 +1065,40 @@ private:
         }
     }
 
-    void declare_marker(const Statement& statement, Markers& scope) {
+    void declare_local_structure(const Statement& statement, LocalTypes& scope) {
+        const bool is_marker = !statement.omitted_structure_body;
+        if (!is_marker && !doc_omissions_)
+            fail(*statement.omitted_structure_body, "E_SYNTAX", "an omitted struct body is only allowed during documentation checks");
         require_user_structure_name(statement.name, statement.pos);
         if (scope.locals.contains(statement.name))
-            fail(statement.pos, "E_NAME", "marker `" + statement.name + "` is declared twice in this block");
-        const auto [definition, added] = marker_declarations_.try_emplace(&statement, nullptr);
+            fail(statement.pos, "E_NAME", std::string(is_marker ? "marker" : "struct") +
+                 " `" + statement.name + "` is declared twice in this block");
+        const auto [definition, added] = local_declarations_.try_emplace(&statement, nullptr);
         if (!added) {
             scope.locals.emplace(statement.name, definition->second);
             return;
         }
-        auto& marker = *analysis_.local_markers.emplace_back(std::make_unique<LocalMarker>());
+        auto& marker = *analysis_.local_structures.emplace_back(std::make_unique<LocalStructure>());
         marker.declaration.pos = statement.pos;
         marker.declaration.name = statement.name;
-        marker.declaration.marker = true;
+        marker.declaration.marker = is_marker;
+        marker.declaration.omitted_body = statement.omitted_structure_body;
         const std::string& module = statement.pos.file == 0 ? program_.module_name :
                                     program_.modules.at(statement.pos.file).name;
         marker.info.decl = &marker.declaration;
         marker.info.module = module;
         marker.info.state = StructInfo::State::Ready;
         marker.info.depth = 1;
-        const std::string identity = module + "::" + statement.name + "@" + position_text(statement.pos);
-        if (marker_identities_ && !in_cell_) {
-            const auto previous = marker_identities_->find(identity);
-            if (previous != marker_identities_->end()) marker.info.coordinate_marker = previous->second;
+        if (is_marker) {
+            const std::string identity = module + "::" + statement.name + "@" + position_text(statement.pos);
+            if (marker_identities_ && !in_cell_) {
+                const auto previous = marker_identities_->find(identity);
+                if (previous != marker_identities_->end()) marker.info.coordinate_marker = previous->second;
+            }
+            if (!marker.info.coordinate_marker)
+                marker.info.coordinate_marker = std::make_shared<CoordinateMarker>(CoordinateMarker{
+                    identity, statement.name, statement.pos.file, true});
         }
-        if (!marker.info.coordinate_marker)
-            marker.info.coordinate_marker = std::make_shared<CoordinateMarker>(CoordinateMarker{
-                identity, statement.name, statement.pos.file, true});
         definition->second = &marker.info;
         scope.locals.emplace(statement.name, &marker.info);
     }
@@ -1366,13 +1378,13 @@ private:
                 with_loaded(cell_writes_, &Effects::cell_writes), {}, {}};
     }
 
-    void check_effects(const Effects* loaded_effects, bool doc_omissions = false) {
+    void check_effects(const Effects* loaded_effects) {
         if (restricted_calls_.empty()) return;
         const bool reuse = loaded_effects && !uses_frozen_defaults_;
         const auto checked = reuse ? Effects{} : module_effects(loaded_effects);
         const auto& effects = reuse ? *loaded_effects : checked;
         FunctionSet omitted_bodies;
-        if (doc_omissions)
+        if (doc_omissions_)
             for (const Function& fn : program_.functions)
                 if (fn.omitted_body) omitted_bodies.insert(&fn);
         const auto unknown_effects = reaching_callers(callers_, omitted_bodies);
@@ -1399,7 +1411,7 @@ private:
     Type check_statements(const std::vector<Statement>& statements, Scope& scope,
                           bool want_i32, bool function_body = false,
                           const Type* expect = nullptr) {
-        MarkerScope marker_scope(markers_);
+        LocalTypeScope type_scope(local_types_);
         const Function& fn = *current_function_;
         const Signature& sig = analysis_.signatures.at(&fn);
         bool exits = false;
@@ -1407,8 +1419,8 @@ private:
         for (const Statement& st : statements) {
             Type value;
             switch (st.kind) {
-            case Statement::Kind::Marker:
-                declare_marker(st, marker_scope.names);
+            case Statement::Kind::LocalStructure:
+                declare_local_structure(st, type_scope.names);
                 break;
             case Statement::Kind::Let:
                 value = check_let(st, scope);
@@ -2596,7 +2608,7 @@ private:
         const auto last = path.rfind("::");
         if (sep == last) {
             const std::string name = path.substr(0, sep);
-            if (markers_ && markers_->find(name)) return nullptr;
+            if (local_types_ && local_types_->find(name)) return nullptr;
             const auto it = analysis_.structures.find(scoped_name(pos.file, name));
             if (it != analysis_.structures.end()) return it->second.decl->variants ? &it->second : nullptr;
             if (const auto* selected = selected_type(name, pos))
@@ -2707,6 +2719,8 @@ private:
         }
         ExprInfo info;
         info.type = struct_type(structure);
+        if (structure.decl->omitted_body && !e.fields.empty())
+            omitted_field(structure, e.fields.front().name, e.fields.front().pos);
         check_initializers(e, scope, structure, structure.decl->fields, info);
         note_drops(info.type, e.pos);
         return record(e, std::move(info));
@@ -2762,6 +2776,11 @@ private:
         }
     }
 
+    [[noreturn]] void omitted_field(const StructInfo& structure, const std::string& field, Position pos) const {
+        fail(pos, "E_DOC_FRAGMENT", "field `" + field + "` of struct `" + spelled(structure, pos.file) +
+             "` needs its omitted declaration. Declare the field or mark the document example as a fragment");
+    }
+
     Type check_field(const Expr& e, const Scope& scope) {
         const Type receiver = check_expr(e.args.front(), scope);
         if (receiver.kind == Kind::Never) return record(e, receiver);
@@ -2772,6 +2791,7 @@ private:
         const auto& structure = *receiver.structure;
         const auto found = structure.field_indices.find(e.text);
         if (found == structure.field_indices.end()) {
+            if (structure.decl->omitted_body) omitted_field(structure, e.text, e.pos);
             fail(e.pos, "E_NAME", "`" + spelled(structure, e.pos.file) + "` has no field `" + e.text + "`");
         }
         ExprInfo info;
@@ -4215,14 +4235,15 @@ private:
     std::vector<RestrictedCall> restricted_calls_;
     const Expr* immediate_ = nullptr; // `.await` 또는 `.spawn(...)`이 소비하는 피연산자다.
     int scope_depth_ = 0;             // 현재 함수를 감싸는 task::scope 본문들이다.
-    const Markers* markers_ = nullptr;
-    std::unordered_map<const Statement*, const StructInfo*> marker_declarations_;
+    const LocalTypes* local_types_ = nullptr;
+    std::unordered_map<const Statement*, const StructInfo*> local_declarations_;
     std::unordered_map<const Function*, Inference> inference_;
     Analysis& analysis_;
     const MarkerIdentities* marker_identities_;
     const Analysis* compiled_cell_;
     FunctionSet checking_defaults_;
     bool uses_frozen_defaults_ = false;
+    bool doc_omissions_ = false;
     bool in_cell_ = false;
     bool in_closure_ = false;
     Unit mm_;
@@ -4656,7 +4677,7 @@ private:
             for (const Statement& st : statements) {
                 const std::size_t temps = owned_.size();
                 switch (st.kind) {
-                case Statement::Kind::Marker:
+                case Statement::Kind::LocalStructure:
                     break;
                 case Statement::Kind::Let: {
                     Value v = co_await eval(st.values.front(), env);
@@ -5535,7 +5556,7 @@ struct CellMetadata {
     }
     ~CellMetadata() {
         erase(cell);
-        auto& markers = analysis.local_markers;
+        auto& markers = analysis.local_structures;
         const auto unused = std::remove_if(markers.begin() + module_markers, markers.end(), [&](const auto& marker) {
             return std::ranges::none_of(bindings.types.locals, [&](const auto& binding) {
                 const Type& type = leaf_type(binding.second);
@@ -5565,7 +5586,7 @@ struct ReplSession::Impl {
         : module(std::move(program)), checker(module, analysis), scheduler(RunOptions{}), audit(errors),
           interpreter(analysis, in, out, errors, scheduler, true) {
         checker.check_module(ModuleCheck::Library);
-        module_markers = analysis.local_markers.size();
+        module_markers = analysis.local_structures.size();
         console.name = "<repl>";
         console.is_async = true;
         analysis.signatures.emplace(&console, detail::Signature{{}, void_type()});
