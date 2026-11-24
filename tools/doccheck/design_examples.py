@@ -1,6 +1,7 @@
 """문서 스니펫을 감싸고 파서 오류를 물리적 소스 위치로 되돌려 매핑한다."""
 
 import bisect
+from typing import NamedTuple, Optional
 
 from design_lexer import Problem
 from design_syntax import DesignGrammar, Source
@@ -38,14 +39,22 @@ def _top_level(source):
         imports.append((begin, source.previous[pos]))  # 세미콜론 뒤의 주석은 제자리에 둔다
 
 
+class Layout(NamedTuple):
+    wrapper: str
+    value_tail: bool
+    hoisted_imports: int
+    pieces: list  # (text, original offset), or a negative anchor for synthetic text
+    module: Optional[str] = None
+
+
 # 완전한 모듈·선언 조각·함수 본문을 각각 맞는 문법 시작점에 넣는다. 문서에 생략된 바깥 구조만 보충한다.
-def parse_snippet(grammar, snippet):
+def snippet_layout(grammar, snippet):
     text = "\n".join(snippet.lines)
     doc = snippet.kind == "block"
     source = Source(grammar, text, doc=doc)
     if not doc:
         source.parse("file")
-        return "file", False, 0
+        return Layout("file", False, 0, [(text, 0)])
 
     module = [("module __doc;\n", ~0)]
     pos = source.lexer.skip(0)
@@ -54,9 +63,15 @@ def parse_snippet(grammar, snippet):
         while source.lexer.token(pos).text == "#![":
             pos = source.prefix_ends("inner_attr", pos)[-1]
         module = [(text[:pos], 0), ("\nmodule __doc;\n", ~pos)]
-    if source.lexer.token(pos).text == "module":
+    header = source.lexer.token(pos)
+    if header.text == "module":
         source.parse("file")
-        return "file", False, 0
+        name = []
+        token = source.lexer.token(source.lexer.skip(header.end))
+        while token.text != ";":
+            name.append(token.text)
+            token = source.lexer.token(source.lexer.skip(token.end))
+        return Layout("file", False, 0, [(text, 0)], "".join(name))
     if first.text == "#![":
         # 모듈 자체의 속성을 옮긴 뒤에도 모든 좌표를 보존한다.
         text = "".join("\n" if c == "\n" else " " for c in text[:pos]) + text[pos:]
@@ -64,7 +79,7 @@ def parse_snippet(grammar, snippet):
     # 유효한 모듈 조각은 큰 항목을 포함하더라도 재배치할 필요가 없다.
     try:
         _file(grammar, module + [(text, 0)])
-        return "module", False, 0
+        return Layout("module", False, 0, module + [(text, 0)])
     except Problem as error:
         module_error = error
 
@@ -79,7 +94,7 @@ def parse_snippet(grammar, snippet):
     if imports:
         try:
             _file(grammar, module + [(body, 0)])
-            return "module", False, len(imports)
+            return Layout("module", False, len(imports), module + [(body, 0)])
         except Problem as error:
             module_error = error
 
@@ -101,15 +116,20 @@ def parse_snippet(grammar, snippet):
             remaining.parse("expr", start)
             _file(grammar, function + [(body[:start], 0), ("Ok(", ~start),
                                        (body[start:], start), ("\n)\n}", ~end)])
-            return "async-body", True, len(imports)
+            return Layout("async-body", True, len(imports), module + [(body, 0)])
         except Problem:
             continue
     _file(grammar, function + [(body, 0), ("\nOk(())\n}", ~end)])
-    return "async-body", False, len(imports)
+    return Layout("async-body", False, len(imports), module + [(body, 0)])
+
+
+def parse_snippet(grammar, snippet):
+    layout = snippet_layout(grammar, snippet)
+    return layout.wrapper, layout.value_tail, layout.hoisted_imports
 
 
 # 감싼 예제의 파서 위치를 원본 Markdown의 물리 행·열로 돌려 편집자가 그대로 원인을 찾을 수 있게 한다.
-def _coordinates(snippet, offset):
+def coordinates(snippet, offset):
     starts = [0]
     for line in snippet.lines[:-1]:
         starts.append(starts[-1] + len(line) + 1)
@@ -134,7 +154,7 @@ def check(root, snippets):
             item.update(status="pass", wrapper=wrapper, value_tail=tail, hoisted_imports=imports)
             stats["passed"] += 1
         except Problem as error:
-            line, column = _coordinates(snippet, error.offset)
+            line, column = coordinates(snippet, error.offset)
             item["status"] = "fail"
             errors.append(dict(path=snippet.path, line=line, column=column,
                                code="design-syntax", message=str(error)))

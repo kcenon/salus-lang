@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Salus 설계 주장과 예제 표지, 그리고 선택적으로 설계 문법을 검사한다.
+"""Salus 설계 주장과 예제 표지, 그리고 선택적으로 설계 문법과 시제품의 타입을 검사한다.
 
-사용법: check.py [--root ROOT] [--syntax] [--json] [--candidates]
+사용법: check.py [--root ROOT] [--syntax] [--compiler SALUS] [--json] [--candidates]
 종료 상태: 0은 문제 없음, 1은 발견 사항 있음, 2는 사용법 오류 또는 복구 불가능한 I/O 오류다.
 """
 
@@ -34,7 +34,7 @@ def _jsonable(value):
 
 
 # 파일 탐색 결과를 주장·예제 표지 검사에 공유한다. 문법 검사를 요청했을 때 같은 소스 위치를 사용해 추가 진단을 합친다.
-def run(root: Path, syntax: bool = False) -> dict:
+def run(root: Path, syntax: bool = False, compiler=None) -> dict:
     lines, snippets, scan_issues = scan.scan(root)
     claim_stats, claim_issues = claims.check(root, lines)
     example_stats, example_issues = markers.check(root, snippets)
@@ -44,6 +44,11 @@ def run(root: Path, syntax: bool = False) -> dict:
         import design_examples
         result["syntax"], syntax_issues = design_examples.check(root, snippets)
         errors.extend(syntax_issues)
+    if compiler is not None:
+        import compiler_examples
+        result["compiler"], compiler_issues = compiler_examples.check(
+            root, compiler, snippets, example_stats["items"])
+        errors.extend(compiler_issues)
     result["errors"] = sorted(errors, key=_sort_key)
     return result
 
@@ -98,6 +103,9 @@ def print_text(result: dict, show_candidates: bool) -> None:
     if "syntax" in result:
         stats = result["syntax"]
         print(f"design syntax: {stats['passed']}/{stats['checked']} passed ({stats['grammar']})")
+    if "compiler" in result:
+        print(_summarize("compiler examples", result["compiler"]["statuses"]))
+        print(_summarize("compiler expectations", result["compiler"]["expectations"]))
     count = len(result["errors"])
     print(f"{count} finding(s)" if count else "OK: no findings")
 
@@ -110,6 +118,8 @@ def main(argv=None) -> int:
                         help="emit machine-readable JSON")
     parser.add_argument("--syntax", action="store_true",
                         help="also parse every Salus example with spec/grammar.ebnf")
+    parser.add_argument("--compiler", type=Path, metavar="SALUS",
+                        help="also audit actual type checking with this prototype executable")
     parser.add_argument("--candidates", action="store_true",
                         help="list prose candidates for manual review")
     args = parser.parse_args(argv)
@@ -119,7 +129,7 @@ def main(argv=None) -> int:
         print(f"check.py: root is not a directory: {root}", file=sys.stderr)
         return 2
     try:
-        result = run(root, syntax=args.syntax)
+        result = run(root, syntax=args.syntax, compiler=args.compiler.resolve() if args.compiler else None)
     except (OSError, UnicodeError) as exc:
         print(f"check.py: I/O error: {exc}", file=sys.stderr)
         return 2

@@ -1,0 +1,242 @@
+"""Check documentation with production Salus and map diagnostics to the source."""
+
+from collections import Counter
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+import subprocess
+
+from design_examples import coordinates, snippet_layout
+from design_lexer import Problem
+from design_syntax import DesignGrammar
+from scan import issue
+
+
+MAX_ERRORS = 64
+DIAGNOSTIC = re.compile(r"^(.*):(\d+):(\d+): \[(E_[A-Z0-9_]+)\] (.*)$")
+
+
+def relative(root, path):
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def run(salus, root, args, source=None):
+    return subprocess.run([salus, *args], cwd=root, input=source, capture_output=True,
+                          check=False, timeout=30)
+
+
+def project_manifests(salus, root):
+    projects = []
+    for manifest in sorted((root / "examples").rglob("*.salproj")):
+        result = run(salus, root, ("project", relative(root, manifest)))
+        if result.returncode or result.stderr:
+            raise RuntimeError(f"could not read {relative(root, manifest)}: "
+                               f"{result.stderr.decode('utf-8').strip()}")
+        info = json.loads(result.stdout)
+        projects.append((manifest, Path(info["entry"]).resolve(), Path(info["checks"]).resolve()))
+    return projects
+
+
+def project_for(path, projects):
+    # An explicit source match has priority over inclusion in a checks directory.
+    exact = [manifest for manifest, entry, checks in projects if path in (entry, checks)]
+    if exact:
+        choices = exact
+    else:
+        containing = [(len(checks.parts), manifest) for manifest, _, checks in projects
+                      if checks.is_dir() and checks in path.parents]
+        longest = max((depth for depth, _ in containing), default=0)
+        choices = [manifest for depth, manifest in containing if depth == longest]
+    if len(choices) > 1:
+        raise RuntimeError(f"ambiguous project context for {path}")
+    return choices[0] if choices else None
+
+
+def documented_projects(root, projects):
+    path = root / "tests/doc/prelude/projects.json"
+    if not path.is_file():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    known = {relative(root, manifest): manifest for manifest, _, _ in projects}
+    mappings = {}
+    if not isinstance(data, dict):
+        raise ValueError("tests/doc/prelude/projects.json must map documents to modules")
+    for document, modules in data.items():
+        if not document.endswith(".md") or not isinstance(modules, dict):
+            raise ValueError(f"invalid document project mapping: {document}")
+        for module, project in modules.items():
+            if not isinstance(project, str) or project not in known:
+                raise ValueError(f"unknown project for {document} module {module}: {project}")
+            mappings[(document, module)] = known[project]
+    return mappings
+
+
+def compiler_pieces(layout):
+    if layout.wrapper != "async-body":
+        return layout.pieces
+    *prefix, body = layout.pieces
+    # The prototype has no design Result<T> wrapper. Its ordinary expression
+    # statement still checks the complete tail expression without supplying a
+    # fabricated result type. The original code/markers are all preserved.
+    close = "\n;\n}" if layout.value_tail else "\n}"
+    return [*prefix, ("async fn __doc_example() {\n", -1), body, (close, -1)]
+
+
+def mapped_position(snippet, pieces, line, column):
+    text = "".join(part for part, _ in pieces)
+    rows = text.split("\n")
+    if not 1 <= line <= len(rows) or not 1 <= column <= len(rows[line - 1]) + 1:
+        return None
+    offset = sum(len(row) + 1 for row in rows[:line - 1]) + column - 1
+    for part, start in pieces:
+        if offset < len(part):
+            return None if start < 0 else coordinates(snippet, start + offset)
+        offset -= len(part)
+    if offset == 0 and pieces and pieces[-1][1] >= 0:
+        part, start = pieces[-1]
+        return coordinates(snippet, start + len(part))
+    return None  # EOF in a synthetic closing scaffold.
+
+
+def read_diagnostics(root, snippet, pieces, stderr):
+    diagnostics, other = [], []
+    for text in stderr.splitlines():
+        match = DIAGNOSTIC.fullmatch(text)
+        if match is None:
+            other.append(text)
+            continue
+        file, line, column, code, message = match.groups()
+        path = (root / file).resolve()
+        line, column = int(line), int(column)
+        origin = "linked"
+        if path == (root / snippet.path).resolve():
+            origin = "source"
+            if pieces is not None:
+                mapped = mapped_position(snippet, pieces, line, column)
+                if mapped is None:
+                    origin = "wrapper"
+                else:
+                    line, column = mapped
+        diagnostic = dict(path=relative(root, path), line=line, column=column, origin=origin,
+                          code=code, message=message.replace(str(root) + "/", ""))
+        diagnostics.append(diagnostic)
+    return diagnostics, other
+
+
+def classify(returncode, stdout, diagnostics, other, expectations):
+    observed, unmatched = [], list(range(len(diagnostics)))
+    for expected in expectations:
+        same_line = [i for i in unmatched if diagnostics[i]["origin"] == "source"
+                     and diagnostics[i]["line"] == expected["line"]]
+        match = next((i for i in same_line if diagnostics[i]["code"] == expected["code"]), None)
+        if match is not None:
+            unmatched.remove(match)
+            state = "matched"
+        else:
+            state = "wrong-code" if same_line else "missing"
+        observed.append(dict(expected, status=state))
+    if other or stdout or returncode not in (0, 1) or bool(diagnostics) != (returncode == 1):
+        state = "tool-error"
+    elif not diagnostics:
+        state = "diagnostic-mismatch" if expectations else "accepted"
+    elif expectations and all(marker["status"] == "matched" for marker in observed) and not unmatched:
+        state = "expected-errors"
+    elif any(marker["status"] == "wrong-code" for marker in observed):
+        state = "diagnostic-mismatch"
+    else:
+        state = "blocked"
+    return state, observed, unmatched
+
+
+def check_snippet(root, salus, snippet, marker, grammar, projects, contexts):
+    item = {key: marker[key] for key in ("path", "line", "kind", "mode", "detail")}
+    expectations = marker["expectations"]
+    if marker["mode"] in ("roadmap", "fragment"):
+        return dict(item, status="deferred", expectations=[dict(e, status="deferred") for e in expectations])
+
+    path = root / snippet.path
+    project = project_for(path, projects)
+    if snippet.kind == "file":
+        source = path.read_bytes()
+        pieces = None
+        item["wrapper"] = "file"
+    else:
+        try:
+            layout = snippet_layout(grammar, snippet)
+        except Problem as error:
+            line, column = coordinates(snippet, error.offset)
+            return dict(item, status="design-invalid",
+                        preparation_error=dict(line=line, column=column, message=str(error)),
+                        expectations=[dict(e, status="missing") for e in expectations])
+        pieces = compiler_pieces(layout)
+        source = "".join(part for part, _ in pieces).encode("utf-8")
+        item.update(wrapper=layout.wrapper, value_tail=layout.value_tail,
+                    hoisted_imports=layout.hoisted_imports)
+        if layout.module is not None:
+            item["module"] = layout.module
+            configured = contexts.get((snippet.path, layout.module))
+            if configured:
+                if project and configured != project:
+                    raise RuntimeError(f"conflicting project contexts for {snippet.path} module {layout.module}")
+                project = configured
+    args = ["check", "--library", "--max-errors", str(MAX_ERRORS)]
+    if project is not None:
+        item["project"] = relative(root, project)
+        args.extend(("--project", item["project"]))
+    result = run(salus, root, (*args, "--stdin", str(path)), source)
+    stdout = result.stdout.decode("utf-8")
+    diagnostics, other = read_diagnostics(root, snippet, pieces, result.stderr.decode("utf-8"))
+    status, observed, unmatched = classify(result.returncode, stdout, diagnostics, other, expectations)
+    if item["wrapper"] == "async-body" and status in ("accepted", "expected-errors"):
+        item["prototype_outcome"] = status
+        status = "body-only"
+    item.update(status=status, source_sha256=sha256(source).hexdigest(), check_exit=result.returncode,
+                diagnostics=diagnostics, expectations=observed, unexpected_diagnostics=unmatched)
+    if stdout or other:
+        item.update(stdout=stdout, other_stderr=other)
+    return item
+
+
+def check(root, salus, snippets, marker_items):
+    try:
+        projects = project_manifests(salus, root)
+        contexts = documented_projects(root, projects)
+        grammar = DesignGrammar((root / "spec/grammar.ebnf").read_text(encoding="utf-8"))
+        by_location = {(marker["path"], marker["line"], marker["kind"]): marker for marker in marker_items}
+        items = sorted((check_snippet(root, salus, snippet,
+                                     by_location[(snippet.path, snippet.line, snippet.kind)], grammar, projects, contexts)
+                        for snippet in snippets),
+                       key=lambda item: (item["path"], item["line"], item["kind"]))
+        seen = Counter((item["path"], item.get("module")) for item in items)
+        for document, module in contexts:
+            if seen[document, module] != 1:
+                raise RuntimeError(f"expected one checked block in {document} for project module {module}")
+    except (ValueError, subprocess.TimeoutExpired) as error:
+        raise RuntimeError(str(error)) from error
+
+    errors = []
+    statuses = Counter(dict.fromkeys(("accepted", "expected-errors", "body-only", "blocked",
+                                     "diagnostic-mismatch", "deferred", "design-invalid", "tool-error"), 0))
+    markers = Counter(dict.fromkeys(("matched", "wrong-code", "missing", "deferred"), 0))
+    for item in items:
+        status = item["status"]
+        statuses[status] += 1
+        markers.update(expected["status"] for expected in item["expectations"])
+        if status not in ("accepted", "expected-errors", "deferred"):
+            diagnostics = item.get("diagnostics", [])
+            first = diagnostics[0] if diagnostics else {}
+            source = first.get("origin") == "source"
+            finding = issue("compiler-" + status, item["path"],
+                            first["line"] if source else item["line"],
+                            (f"{first['code']}: {first['message']}" if first else status)
+                            + "; see the compiler item for all observations")
+            if source:
+                finding["column"] = first["column"]
+            errors.append(finding)
+    return dict(items=items, total=len(items), checked=sum("check_exit" in item for item in items),
+                statuses=dict(statuses), expectations=dict(markers), max_errors=MAX_ERRORS,
+                compiler_sha256=sha256(salus.read_bytes()).hexdigest()), errors

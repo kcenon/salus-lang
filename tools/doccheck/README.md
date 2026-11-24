@@ -75,7 +75,17 @@ GitHub Actions의 `design-docs` 작업 요약에서 오류 수를 확인하고, 
 python3 -IB -m unittest discover -s tests/doc -p 'test_*.py'
 ```
 
-시제품이 지원하는 파일은 `salus check`로 타입과 소유권 진단까지 확인할 수 있다. 전체 설계 예제의 외부 API 이름·타입을 해석하고 실제 진단을 `expect-error`와 대조하는 작업은 P1a에 진행한다. 보장 문장의 내용과 적용 범위는 시니어 검토 대상이다. [시제품 사용법](../../docs/usage.md) · [개발 로드맵](../../docs/08-roadmap.md)
+## 시제품에서 타입 검사하기
+
+```sh
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```
+
+`--compiler`는 실행 파일을 지정하는 선택 옵션이다. `salus check --library`에 원본 소스 전체를 보낸다. Markdown의 모듈·본문 배치와 import는 설계 문법의 구분을 재사용한다. 독립 예제는 실제 프로젝트의 진입점과 검사 경로를 쓰며, 문서에서 프로젝트를 가리키는 두 모듈은 별도 명시한 뿌리를 쓴다. `roadmap`과 `fragment`만 타입 검사에서 유보한다. `requires borrowck-2`는 현재 시제품으로 검사하고 1차 진단 표지를 대조한다. [프로젝트 대응](../../tests/doc/prelude/projects.json)
+
+`compiler.items`의 `diagnostics`는 물리적 원본 행·열, 감싸는 코드 또는 연결된 파일의 위치를 구별한다. `expectations`는 행과 ID가 일치했는지, 다른 코드가 나왔는지, 그 행의 진단을 관측하지 못했는지 적는다. 지정 진단과 별도로 나온 오류가 있으면 항목을 통과시키지 않는다. `body-only`는 임시 본문 검사에서 통과하거나 기대 진단이 관측된 경우다. 설계의 `Result<T>` 래퍼와 문서별 API 전제를 적용한 검사는 별도로 남아 있다.
+
+현재 원본에는 검사 미완료와 진단 불일치가 남아 있으므로 이 명령은 1을 반환한다. JSON에서 개별 진단과 기대값을 확인할 수 있다. `--compiler` 없이 실행하면 기존 문법·표지 검사만 수행한다. [실제 98건 대조와 다음 범위](../../docs/prereg/p1a-doc-typecheck.md)
 
 ## 프로젝트 선언이 있는 문서 검토하기
 
