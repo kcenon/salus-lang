@@ -79,7 +79,7 @@ Message ─ Segment(MSH, PID, PV1, ORC, OBR, OBX, …) ─ Field ─ Repetition(
   - 기관 정의: `\Z..\`
 - 문자셋은 MSH-18을 따르고(`UNICODE UTF-8`, `KS X 1001` 등), 내부 표현은 항상 UTF-8이다. 이때 다음 세 가지에 주의한다.
   - **MSH-18이 빈 메시지**: 표준에서는 ASCII로 본다. 하지만 국내에는 MSH-18 없이 CP949/EUC-KR을 보내는 시스템이 흔하다. 그래서 인터페이스마다 기본 문자셋을 설정으로 덮어쓸 수 있게 한다.
-  - **KS X 1001의 범위**: 완성형 한글이 2,350자뿐이라, 이 밖의 음절이 들어간 이름은 표현할 수 없다. 새 연동에는 `UNICODE UTF-8`을 권장한다.
+  - **KS X 1001의 범위**: 단일 2바이트로 대응하는 완성형 한글 음절은 2,350자다. 예를 들어 `힣`은 그 범위 밖이다. CPython의 `euc_kr`은 `힣`을 여덟 바이트 조합으로 인코딩할 수 있다. 상대 장비가 그 조합을 받아 같은 글자로 읽는지는 인터페이스별로 확인한다. 새 연동에는 `UNICODE UTF-8`을 권장한다. [합성 문자셋 사례](../review/m1-hl7/README.md#합성-원시-hl7-말뭉치) · [CPython EUC-KR 구현](https://github.com/python/cpython/blob/v3.13.0/Modules/cjkcodecs/_codecs_kr.c#L50-L140)
   - **디코딩 실패**: 대체 문자로 조용히 바꾸지 않는다. 그 값으로는 `Phi<PersonName>`을 만들지 않고 오류로 보고한다. [CL-50]
 
 ### 세 가지 접근 수준
