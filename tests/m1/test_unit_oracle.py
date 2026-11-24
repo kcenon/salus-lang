@@ -118,16 +118,25 @@ class PrototypeComparison(unittest.TestCase):
         self.assertTrue(BINARY.is_file(), "Run make -C compiler/prototype first")
         code, report = self.rehearse()
         self.assertEqual((code, report["status"], report["failures"]), (0, "pass", []))
-        self.assertEqual((report["total"], report["passed"]), (397, 397))
-        self.assertEqual(report["counts"], {"convert": 87, "dimension": 302, "precision": 3, "absolute-required": 5})
+        self.assertEqual((report["total"], report["passed"]), (398, 398))
+        self.assertEqual(report["counts"], {"convert": 88, "dimension": 302, "precision": 3, "absolute-required": 5})
         self.assertNotIn("engine_passed", report)
 
     def test_full_corpus_against_mir_and_real_native_programs(self):
         code, report = self.rehearse(both=True)
         self.assertEqual((code, report["failures"]), (0, []))
-        self.assertEqual((report["total"], report["passed"]), (397, 397))
-        self.assertEqual(report["engine_passed"], {"mir": 397, "native": 397})
-        self.assertEqual(report["counts"], {"convert": 87, "dimension": 302, "precision": 3, "absolute-required": 5})
+        self.assertEqual((report["total"], report["passed"]), (398, 398))
+        self.assertEqual(report["engine_passed"], {"mir": 398, "native": 398})
+        self.assertEqual(report["counts"], {"convert": 88, "dimension": 302, "precision": 3, "absolute-required": 5})
+
+    def test_fractional_rate_requires_runtime_rounding_not_one_round_of_exact_result(self):
+        binary = self.stub((0, "", ""), (0, "0.027777777777777776 mg/s\n", ""))
+        code, report = self.rehearse("mass-rate-fractional-rounding", binary)
+        self.assertEqual((code, report["total"], report["passed"]), (1, 1, 0))
+        failure, = report["failures"]
+        self.assertEqual(failure["reason"], "wrong numeric value")
+        self.assertEqual(failure["expected"]["value"], "1/36")
+        self.assertEqual(float(failure["expected"]["float"]).hex(), "0x1.c71c71c71c71dp-6")
 
     def compiler_override(self, body):
         wrapper = self.work / "test compiler"
