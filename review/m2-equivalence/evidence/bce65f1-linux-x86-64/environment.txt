@@ -1,0 +1,54 @@
+Execution date (KST): 2026-11-24
+Source revision: bce65f1166a91f1d33692e1d0e9dc553b24d6074
+Source archive SHA-256: cbf1645d0d2fb9ba9a90fc7f117c7af1470c64aa1c5cbbe341c3eb7274787200
+Compared: all 463 Git-tracked archive entries, tar --compare returned 0
+
+Host: macOS 27.2.1, Darwin arm64
+VM: Colima 0.10.3, Apple Virtualization, aarch64, 4 vCPUs, 4 GiB allocated
+VM kernel: Linux 6.8.0-117-generic aarch64
+Emulation: binfmt_misc qemu-x86_64 enabled, /usr/bin/qemu-x86_64 7.0.0, Rosetta disabled
+Container: Ubuntu 24.04.5 LTS, Ubuntu linux/amd64, uname Linux 6.8.0-117-generic x86_64, dpkg amd64
+Ubuntu manifest: sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
+Ubuntu amd64 image ID: sha256:9a04f13b3f80ef056361e30868593b1cfd2279fe19e4081cb93a90bf56819d6a
+
+Relevant Ubuntu packages (dpkg-query -W):
+clang-18       1:18.1.3-1ubuntu1
+file           1:5.45-3build1
+g++-13         13.3.0-6ubuntu2~24.04.1
+libc6:amd64    2.39-0ubuntu8.12
+make           4.3-4.1build2
+python3.12     3.12.3-1ubuntu0.17
+rustc          1.75.0+dfsg0ubuntu1-0ubuntu7.4 (host x86_64-unknown-linux-gnu, LLVM 17.0.6)
+
+Reproduction commands (repository root, explicit Docker context):
+  docker --context colima pull --platform linux/amd64 ubuntu@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
+  docker --context colima run --platform linux/amd64 --name salus-g0-ack-bce65f1 -d -w /work ubuntu@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b sleep infinity
+  git archive bce65f1166a91f1d33692e1d0e9dc553b24d6074 | docker --context colima exec -i salus-g0-ack-bce65f1 tar -x -C /work
+  docker --context colima exec salus-g0-ack-bce65f1 sh -lc 'apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=2 install -y --no-install-recommends make g++ clang python3 file rustc'
+  docker --context colima exec salus-g0-ack-bce65f1 make -C compiler/prototype -j2 CXX=g++ CXXFLAGS=-O1
+  docker --context colima cp review/m2-equivalence/evidence/bce65f1-linux-x86-64/measure-loopback.py salus-g0-ack-bce65f1:/tmp/measure-loopback.py
+  docker --context colima exec salus-g0-ack-bce65f1 python3 -IB /tmp/measure-loopback.py --repeats 10 > measure.jsonl
+The run used the ubuntu:24.04 local tag at that manifest. No repository files were mounted from the host.
+
+First setup build returned Make 2. Relevant original output:
+  g++ -std=c++20 -pthread -Wall -Wextra -Wpedantic -O1 -MMD -MP -c -o "build/repl.o" "repl.cpp"
+  Segmentation fault (core dumped)
+  make: *** [Makefile:50: build/repl.o] Error 139
+After Make finished waiting for its other job, removed build/repl.o and build/repl.d from the guest build tree and reran the same Make command. It returned 0. No OOM kills were reported by the container memory.events counters at inspection. ACK measurement ran after the retry and with no build jobs from that invocation remaining.
+
+Files and SHA-256:
+54e6f89a8045b759d360edb878a17b797d413f6ebb8a3ec634563a3d4568a857  review/m2-equivalence/rehearse.py
+4c1ba9ec102758893760d1880bf41e208b892882e3bbb308fba57fa61e74501e  review/m2-equivalence/examples/reference.json
+9d104d9b4e6181a8dfd71f4d5c5edb2f73f39fba178d0475ce3484804fbf3205  review/m2-equivalence/examples/retry-and-rejection.json
+10af25cbfeaaa34e20606eb3bf3e96515bd5528e0faab266e81d0693d7fea464  tests/m2/test_network.py
+4861049f370e0994128de46384e17bb0b0b02a5154a16d3519e8a0b2583e7286  measure-loopback.py
+a777af210c2ad1a3de494dfeff447781d840206d4f38e4d7b18d18219c3658da  measure.jsonl
+964460dbabbe13efcef9b7c18fd1b5bfd92586949c871a7acf0cbcf55ba24335  compiler/prototype/build/salus
+897353643d52586f17b0eaed52b50f61b0d5a037ce6c038947f9a2432e2f9c1a  compiler/prototype/build/libsalus_rt.a
+6d9efeb78afcddc6ce52eba9aba7955ebaab5e96c14cbd33faaa90a0cfe55b55  /tmp/ack-rust-probe
+b48769baf2e3e7885adac956ae838a6a2021d9657a07b1fc9d2fbd1a8843ee32  /tmp/ack-native-probe
+
+ELF verification: file reported ELF 64-bit LSB x86-64, readelf -h confirmed ELF64 and Advanced Micro Devices X86-64 for the Salus executable, the representative Rust worker and the representative native Salus worker. The worker probes were separate builds using the same sources and tools as the per-attempt ephemeral executables.
+  rustc --edition=2021 review/m2-equivalence/processor.rs -o /tmp/ack-rust-probe
+  compiler/prototype/build/salus build -o /tmp/ack-native-probe review/m2-equivalence/admission.sal
+  file compiler/prototype/build/salus /tmp/ack-rust-probe /tmp/ack-native-probe

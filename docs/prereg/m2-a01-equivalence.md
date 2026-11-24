@@ -122,7 +122,7 @@ python3 -IB review/m2-equivalence/rehearse.py --engine all --case retry-and-reje
 | Salus MIR | 90 | 4.919 | 5.663 | 13.996 |
 | Salus 네이티브 | 90 | 4.036 | 5.987 | 144.588 |
 
-2026-11-24 사용자 결정으로 **루프백 MLLP 시뮬레이터에서 요청마다 250 ms 이하**를 채택했다. 위 계측과 같은 송신 `drain` 직후부터 완전한 ACK의 상관·성공 또는 거부 응답 검증까지의 단조 시계 간격을 적용한다. 이 리허설에서 가장 늦은 응답 검증은 144.588 ms였다. 정식 Linux x86-64 루프백 재측정은 남아 있다. 실제 서버·네트워크·동시 부하 및 재시작·장애의 지연은 이 실측의 범위 밖이다. 제품의 응답시간 기준과 G0 착수 판정은 미확정이다.
+2026-11-24 사용자 결정으로 **루프백 MLLP 시뮬레이터에서 요청마다 250 ms 이하**를 채택했다. 위 계측과 같은 송신 `drain` 직후부터 완전한 ACK의 상관·성공 또는 거부 응답 검증까지의 단조 시계 간격을 적용한다. 이 리허설에서 가장 늦은 응답 검증은 144.588 ms였다. Linux x86-64 QEMU의 재측정은 아래에 기록했다. 실제 서버·네트워크·동시 부하 및 재시작·장애의 지연은 이 실측의 범위 밖이다. 제품의 응답시간 기준과 G0 착수 판정은 미확정이다.
 
 저장소 루트에서 `rustc`가 있는 `PATH`로 같은 반복을 재현한다. 출력 배열의 각 원소는 한 사례 보고서의 `ack_timing`에 반복 번호와 사례 이름을 붙인 값이다.
 
@@ -152,6 +152,36 @@ for repetition in range(1, 11):
             fixture.close()
 print(json.dumps(rows, indent=2))
 PY
+```
+
+### Linux x86-64 QEMU 재측정
+
+2026-11-24에 `bce65f1166a91f1d33692e1d0e9dc553b24d6074`의 Git 아카이브를 Ubuntu 24.04.5 LTS `linux/amd64` 컨테이너에 풀어 실행했다. 아카이브의 463개 추적 파일을 컨테이너와 대조했다. macOS 27.2.1 arm64의 Apple Virtualization 기반 Colima 0.10.3 VM은 Linux `6.8.0-117-generic` aarch64, 4 vCPU·4 GiB 메모리였다. 컨테이너의 x86-64 ELF는 QEMU 7.0.0 사용자 모드로 실행했다. Rosetta는 꺼져 있었다. Salus는 GCC 13.3.0 `-O1`과 `-j2`, 일반 런타임은 기본 `-O2`로 빌드했다. 네이티브 링크에 Clang 18.1.3을 사용했고 나머지 도구는 Rust 1.75.0, Python 3.12.3, GNU Make 4.3이었다. [도구·입력 해시와 ELF 확인](../../review/m2-equivalence/evidence/bce65f1-linux-x86-64/environment.txt)
+
+첫 빌드에서 `repl.cpp` 컴파일 명령이 상태 139를 내고 Make가 상태 2로 끝났다. 실패 대상의 생성물을 정리한 뒤 같은 설정으로 재실행하자 빌드가 성공했다. 이 준비 실패는 ACK 시도에 포함하지 않았다.
+
+macOS 리허설과 같은 `training-admission` 1요청과 `retry-and-rejection` 8요청을 그 순서로 각각 10회 실행했다. 호출마다 새 루프백 FHIR 시험 서버와 새 임시 저널을 사용했다. `--engine all --timeout 15 --ack-deadline-ms 250`으로 Rust·AST·MIR·네이티브를 차례대로 실행하고, 채택한 요청별 **250 ms 이하**를 적용했다. 시도 20건의 종료 상태와 원래 비교 보고서를 보관한다. [측정 수집기](../../review/m2-equivalence/evidence/bce65f1-linux-x86-64/measure-loopback.py) · [시도별 원자료](../../review/m2-equivalence/evidence/bce65f1-linux-x86-64/measure.jsonl) · SHA-256 `a777af210c2ad1a3de494dfeff447781d840206d4f38e4d7b18d18219c3658da`
+
+**19/20회 완료**, ACK 표본 **328건**이 모두 250 ms 이하였다. `training-admission`은 10/10, `retry-and-rejection`은 9/10이다. 5회차의 `retry-and-rejection`은 Rust의 `build_failed`로 전체 종료 상태 2였다. 해당 호출의 Salus 세 엔진은 고정 기대값과 일치했지만, 수집기는 전체 비교 불가 시 시간 표본을 발행하지 않는다. 이 호출을 교체하거나 추정 시간으로 채우지 않았다. 고정 20회에는 `ack_timeout` 보고가 없었다. `build_failed`는 빌드 단계의 보고이며 세부 컴파일 실패 원인은 이 보고에 없다.
+
+| 실행기 | ACK 표본 수 | 최솟값 ms | 중앙값 ms | 최댓값 ms |
+|---|---:|---:|---:|---:|
+| Rust | 82 | 24.927 | 27.711 | 81.920 |
+| Salus AST | 82 | 57.320 | 61.053 | 99.087 |
+| Salus MIR | 82 | 54.313 | 58.609 | 139.359 |
+| Salus 네이티브 | 82 | 26.428 | 28.977 | 73.189 |
+
+완료한 호출 중 가장 긴 ACK 간격은 8회차 단일 입원의 MIR에서 139.359 ms였다.
+
+**별도 독립 확인** · 고정 20회 이후 같은 컨테이너에서 두 사례를 각각 한 번씩 실행했다. `training-admission`은 네 실행기 모두 일치했다. `retry-and-rejection`은 Rust·AST·MIR이 고정 기대값과 일치했고, 네이티브가 `ack_timeout`으로 전체 종료 상태 2였다. 이 결과는 검토 콘솔의 요약이며 원자료 20회에 합산하지 않았다. 이 대조는 해당 환경에서 250 ms를 일관되게 충족했다고 판정할 수 없음을 보여준다.
+
+`ack_timeout`은 송신 `drain` 뒤 ACK 프레임 전체를 기다리거나 검증 완료 시 한도를 확인하는 경로에서 난다. 현재 실패 보고에는 어느 요청이었는지, ACK 읽기 대기와 검증 완료 검사 중 어느 쪽에서 발생했는지, 초과 시간이나 내부 단계별 소요가 없다. 원인을 확인할 때는 요청 순번과 읽기·검증 경계의 단조 시각을 실패 보고에도 남겨 대조할 수 있다. 이번 기록은 에뮬레이션과 시험 FHIR의 루프백 결과다. 제품의 응답시간 기준과 G0 착수 판정은 별도로 남아 있다.
+
+동일 환경을 준비한 `/work`에서 일반 빌드를 마친 뒤 수집기를 실행한다. 수집기는 원본 명령의 종료 상태가 실패여도 결과 한 줄을 보존한다. 행별 `exit_code`와 `report`로 성공·실패를 판독한다.
+
+```sh
+make -C compiler/prototype -j2 CXX=g++ CXXFLAGS=-O1
+python3 -IB /tmp/measure-loopback.py --repeats 10 > measure.jsonl
 ```
 
 ## 수신기 재시작과 재전송
