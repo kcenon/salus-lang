@@ -108,8 +108,8 @@ class Definitions:
             raise ValueError(f"unsupported UCUM special function for {code}")
         return Measure(reference.scale, reference.dimension, offset)
 
-    # Resolve a whole unit before considering prefixes. Among prefixes prefer the
-    # longest eligible match, and follow dependencies exactly as rational scales.
+    # 단위 전체의 정의를 먼저 찾고 그다음에 접두사를 본다. 적용할 수 있는 가장 긴 접두사를
+    # 택하고 단위의 의존 관계를 따라가며 척도를 정확한 유리수로 계산한다.
     def resolve(self, code, active=frozenset()):
         if code == "1":
             return Measure(Fraction(1), ZERO)

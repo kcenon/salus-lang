@@ -225,7 +225,7 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
     }
     // 원문 저장소는 목적지 검사 뒤에 한 번 연 디렉터리이며, 세션이 끝날 때까지 쥔다(replay::SourceStore).
     std::optional<replay::SourceStore> store;
-    // Ordinary debug reports a failed keep at exit. A resumed recording requires retention before accepting each reload.
+    // 일반 디버그는 종료할 때 원문 보존 실패를 보고한다. 이어 간 실행을 기록할 때에는 리로드마다 원문을 먼저 보존해야 한다.
     bool unkept = false;
     if (keep)
         revisions.keep = [&](std::string_view text) {

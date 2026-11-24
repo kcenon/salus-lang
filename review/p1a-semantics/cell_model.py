@@ -1,4 +1,4 @@
-"""Execute the small typed Cell terms without compiling their generated source."""
+"""생성한 소스를 컴파일하지 않고 타입이 있는 작은 Cell 항을 실행한다."""
 
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -8,11 +8,11 @@ from cases import BOOL, CELL, I32, REF, VOID, Function
 
 
 class Rejected(Exception):
-    """A rule in the typed term model rejected the program."""
+    """타입이 있는 항을 검사하는 모델의 규칙이 프로그램을 거부했다."""
 
 
 class GuardPanic(Exception):
-    """A well-typed predicate evaluated to false."""
+    """타입이 올바른 술어를 평가한 결과가 거짓이었다."""
 
 
 @dataclass(eq=False)
@@ -90,7 +90,7 @@ def expression_names(expr):
 
 
 def free_names(body, bound):
-    """For each statement, subtract bindings that are in scope before it."""
+    """각 문장에서 사용하는 이름 중 그 문장 전에 이미 스코프에 들어온 바인딩을 뺀다."""
     names = set()
     bound = set(bound)
     for operation, *args in body:
@@ -158,7 +158,7 @@ class Machine:
         environment = {}
         for name in sorted(free_names(body, (name for name, _ in params))):
             if self.binding(name) is None:
-                continue  # Named functions are resolved outside the local environment.
+                continue  # 이름이 있는 함수는 지역 환경 밖에서 찾는다.
             value = self.get(name)
             if isinstance(value, Reference):
                 raise Rejected("borrowed-capture")
@@ -169,8 +169,8 @@ class Machine:
             environment[name] = value
         fn = Function("<closure>", params, None, body)
         if self.checking:
-            # Type-check the definition using a fresh store. No captured cell
-            # should be updated by defining an uncalled closure.
+            # 새 저장소에서 정의의 타입을 검사한다. 호출하지 않은 클로저를 정의하는 것만으로
+            # 캡처한 Cell이 바뀌어서는 안 된다.
             copy = {name: CapturedCell(Cell(value.cell.integer)) if isinstance(value, CapturedCell) else value
                     for name, value in environment.items()}
             previous_guard = self.in_guard
@@ -298,7 +298,7 @@ class Machine:
 
 
 def evaluate(program):
-    """In this straight-line subset, type checking is independent of scalar values."""
+    """분기 없는 이 부분집합에서는 스칼라 값과 무관하게 타입을 검사할 수 있다."""
     checker = Machine(program.functions, checking=True)
     try:
         for fn in program.functions:

@@ -25,7 +25,7 @@ std::optional<std::string> read_candidate(const std::string& path) {
 
 Module lower_single_revision(const Program& program) {
     if (!modules::imports_standard_geometry(program)) return lower(program, true);
-    // Keep the physical declaration snapshot for interface comparison on the next revision.
+    // 다음 판과 인터페이스를 대조하기 위해 실제 파일별 선언의 스냅숏을 보존한다.
     Program linked = program;
     modules::link_standard(linked);
     return lower(linked, true);
@@ -94,7 +94,7 @@ std::shared_ptr<const CallRequirements> LiveCode::retain_call_requirements(const
 
 bool LiveCode::resume_live(bool allow_reload) {
     if (log_ && keep) {
-        // Retain the verified prefix from memory, even if the files on disk changed during replay.
+        // 재생 중 디스크 파일이 바뀌더라도 이미 검증한 앞부분은 메모리의 원문으로 보존한다.
         for (const auto& file : *first_) keep(file.text);
         for (const auto& revision : pending_)
             for (const auto& file : revision.files) keep(file.text);
@@ -167,7 +167,7 @@ ReloadResult LiveCode::reload(std::string_view expected_hash, const DebugSite* s
     if (kind_ == SessionKind::Playback) return {linked_ ? "replay-linked" : "replay", {}, {}};
     if (linked_ && !negotiated_) return {"linked", {}, {}};
     if (kind_ == SessionKind::Pinned) return {"replay", {}, {}};
-    // A waiting read uses the previous stop's sequence, so a reload here could not be replayed at that sequence.
+    // 입력 대기는 이전 정지의 순번을 쓰므로, 여기서 적용한 리로드는 그 순번으로 재생할 수 없다.
     if (site && site->instruction && site->instruction->op == Op::ReadLine) return {"input", {}, {}};
     if (linked_) return reload_linked(expected_hash, site);
     const auto source = read_candidate(path_);

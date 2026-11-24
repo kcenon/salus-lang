@@ -105,7 +105,7 @@ void link(const fs::path& ll, const fs::path& archive, const fs::path& output, b
     std::vector<std::string> words{configured && *configured ? configured : "clang++"};
     if (sanitize) {
         words.push_back("-O1");
-        // REPL IR has no debug information for Darwin's dsymutil to collect.
+        // REPL IR에는 Darwin의 dsymutil이 수집할 디버그 정보가 없다.
         if (!archive.empty()) words.push_back("-g");
         words.insert(words.end(), {"-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                                    "-fno-omit-frame-pointer"});
@@ -122,7 +122,7 @@ void link(const fs::path& ll, const fs::path& archive, const fs::path& output, b
     argv.push_back(nullptr);
     std::optional<FileActions> files;
     if (archive.empty()) {
-        // Clang diagnostics can quote generated IR containing protected prompt or module literals.
+        // Clang 진단이 보호 대상인 프롬프트·모듈 리터럴을 생성 IR에서 인용할 수 있다.
         files.emplace();
         for (const int fd : {STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO})
             check_spawn(posix_spawn_file_actions_addopen(&files->actions, fd, "/dev/null",
@@ -291,9 +291,9 @@ NativeReplLibrary::NativeReplLibrary(const Module& module, void* context, Dispat
         std::ofstream source;
         source.exceptions(std::ios::badbit | std::ios::failbit);
         source.open(companion);
-        // Dyld may skip the LLVM ASan pass's legacy module destructor section. A Clang C++
-        // destructor is registered with __cxa_atexit and runs on image unload. The ASan hook
-        // uses its own registration flag, making the normal and fallback hooks idempotent.
+        // Dyld가 LLVM ASan 패스의 이전 방식 모듈 소멸자 섹션을 건너뛸 수 있다. Clang C++
+        // 소멸자는 __cxa_atexit에 등록되어 이미지를 내릴 때 실행된다. ASan 훅은 자체 등록 플래그를
+        // 사용하므로 일반 훅과 폴백 훅이 모두 실행돼도 정리는 한 번만 한다.
         source << R"(#include <cstdint>
 extern "C" {
 __attribute__((visibility("hidden"))) extern std::uintptr_t ___asan_globals_registered;

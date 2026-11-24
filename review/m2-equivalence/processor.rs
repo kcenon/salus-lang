@@ -37,7 +37,7 @@ fn is_token(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
-/// FHIR id: [A-Za-z0-9\-\.]{1,64}
+/// FHIR 식별자: [A-Za-z0-9\-\.]{1,64}
 fn is_fhir_id(s: &str) -> bool {
     (1..=64).contains(&s.len())
         && s.bytes()

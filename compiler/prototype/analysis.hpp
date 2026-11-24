@@ -33,7 +33,7 @@ struct Frame {
     Frame(Builtin value) : builtin(value) {}
     explicit Frame(std::shared_ptr<const CoordinateMarker> declaration) : marker(std::move(declaration)) {}
     bool operator==(const Frame& other) const {
-        // Native REPL cells rebuild their checker independently and retain value types between cells.
+        // 네이티브 REPL 셀마다 검사기를 새로 만들지만, 값의 타입은 다음 셀로 이어진다.
         if (marker && other.marker) {
             if (marker->local || other.marker->local) return marker == other.marker;
             return marker->qualified_name == other.marker->qualified_name;
@@ -70,7 +70,7 @@ struct Type {
     const StructInfo* structure = nullptr;
     const ClosureInfo* closure = nullptr;
     bool owned_text = false;
-    bool text_view = false; // A written &str or an explicit shared String borrow.
+    bool text_view = false; // 명시한 &str 타입 또는 String의 명시적 공유 대여다.
     std::vector<TextLoan> text_loans{};
 };
 
@@ -157,7 +157,7 @@ struct ExprInfo {
     std::vector<bool> borrowed_args;
     std::vector<std::size_t> argument_slots; // 소스 인자 인덱스에서 매개변수 슬롯으로. 숨은 캡처는 별도다.
     std::vector<std::pair<std::size_t, const Function*>> default_arguments; // 생략한 슬롯과 선언에서 검사한 기본식이다.
-    std::vector<std::size_t> excluded_text_sources{}; // Borrowed slots excluded from the checked call result.
+    std::vector<std::size_t> excluded_text_sources{}; // 검사한 호출 결과의 대여 출처에서 제외한 인자 슬롯이다.
     std::size_t argument_slot(std::size_t source) const {
         return argument_slots.empty() ? source : argument_slots[source];
     }
@@ -182,14 +182,14 @@ struct PatternStep {
 
 struct PatternBinding {
     std::string name;
-    std::vector<PatternStep> path; // Empty for a binding of the whole subject.
+    std::vector<PatternStep> path; // 검사 대상 전체를 바인딩하면 비어 있다.
     Type type;
 };
 
 struct PatternInfo {
     const VariantInfo* variant = nullptr;
     std::vector<PatternBinding> bindings;
-    std::vector<std::size_t> fields; // Payload indices, in source order.
+    std::vector<std::size_t> fields; // 원문 순서로 나열한 페이로드 인덱스다.
 };
 
 struct Signature {
@@ -220,7 +220,7 @@ struct Analysis {
     std::set<std::pair<std::uint32_t, std::string>> effectful_functions;
 };
 
-// The cell's expression tree and the defaults it actually selects.
+// 셀의 식 트리와 실제로 선택된 기본식이다.
 std::vector<const Expr*> cell_expressions(const Statement& cell, const Analysis& analysis);
 
 // 함수는 새 스코프를 시작한다. 분기는 끝날 때까지 부모 스코프를 본다.
@@ -268,7 +268,7 @@ struct Effects {
 };
 Analysis analyze(const Program& program, bool require_main = true, Callers* callers = nullptr, Effects* effects = nullptr,
                  const MarkerIdentities* markers = nullptr);
-// Check a synchronous expression against already accepted module declarations and transitive effects.
+// 이미 승인한 모듈 선언과 간접 호출의 효과를 기준으로 동기 식을 검사한다.
 Analysis analyze_repl_cell(const Program& program, const Effects& effects, const Function& cell,
                            CellBindings& staged, FunctionSet* required_pure = nullptr,
                            const MarkerIdentities* markers = nullptr, const Analysis* compiled_cell = nullptr);

@@ -85,7 +85,7 @@ namespace salus::mir {
 
 namespace {
 
-constexpr std::string_view kTextHeader = "{ i64, ptr, i64 }"; // references, bytes, size
+constexpr std::string_view kTextHeader = "{ i64, ptr, i64 }"; // 참조 수, 바이트 포인터, 길이
 constexpr std::string_view kFormatSlot = "%fmt";
 constexpr std::string_view kPointType = "[3 x double]";
 constexpr std::string_view kHexDigits = "0123456789ABCDEF";
@@ -596,7 +596,7 @@ public:
             }
         }
         if (ctx_.repl) {
-            // Reuse one argument buffer per active function, including calls in loops.
+            // 활성 함수마다 인자 버퍼 하나를 둔다. 반복문 안의 호출도 이를 재사용한다.
             std::size_t arity = 0;
             for (const auto& ins : fn_.code)
                 if (ins.op == Op::Call) arity = std::max(arity, ins.args.size());
@@ -945,7 +945,7 @@ private:
             return;
         case Op::String:
             if (ctx_.repl) {
-                // Copy into host ownership before a result can outlive the DSO's literal bytes.
+                // 결과가 공유 라이브러리의 리터럴보다 오래 살 수 있으므로 호스트가 소유하는 값으로 복사한다.
                 const auto value = throwing_call("ptr", "@salus_repl_text_literal",
                     "ptr " + ctx_.pool.bytes(ins.text) + ", i64 " + std::to_string(ins.text.size()));
                 assign(ins.dst, Type::Text, value, true);
@@ -1156,7 +1156,7 @@ private:
             }
             ctx_.runtime.audit = true;
             if (ctx_.repl) {
-                // The label expression has already executed. Native prompt audit output is masked.
+                // 라벨 식은 이미 실행됐다. 네이티브 프롬프트의 감사 출력은 마스킹한다.
                 throwing_call("void", "@salus_write_audit", "");
             } else {
                 const auto [data, size] = text_parts(load(src));
@@ -2242,8 +2242,8 @@ private:
     }
 
     void export_repl_bindings() {
-        // The first output is reserved for the expression result. These writes happen only on
-        // successful return, before shared frame cleanup releases the value held by each slot.
+        // 첫 출력은 식의 결과 자리다. 이 슬롯들은 성공할 때에만 쓰며,
+        // 공통 프레임 정리가 각 슬롯의 기존 값을 놓기 전에 실행한다.
         for (Index i = 0; i < ctx_.module.repl_binding_outputs.size(); ++i) {
             const auto slot = ctx_.module.repl_binding_outputs[i];
             const auto type = slot_type(slot);
@@ -2747,7 +2747,7 @@ static void emit_repl_runtime_bridges(std::ostream& ir, std::string_view sanitiz
         std::string_view symbol, result, parameters;
         bool host_context = false;
     };
-    // In the same order as NativeReplLibrary's typed set_runtime call.
+    // NativeReplLibrary가 타입을 붙여 set_runtime을 부르는 순서와 같다.
     constexpr Bridge bridges[] = {
         {"salus_repl_text_literal", "ptr", "ptr %bytes, i64 %size"},
         {"salus_text_retain", "void", "ptr %text"},
@@ -2798,7 +2798,7 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     const std::vector<bool> ahead(module.functions.size());
     const std::string_view entry = cell ? "cell" :
         module.sources.empty() ? "module" : std::string_view(module.sources.front());
-    // Use the native text ownership and unwind paths even in generations with only text literals.
+    // 문자열 리터럴만 있는 판에서도 네이티브 문자열의 소유권과 언와인드 경로를 사용한다.
     const std::string_view sanitize = sanitize_native ? " sanitize_address" : "";
     const Context context{module, entry, false, true, true, pool, runtime, ahead,
                           sanitize_native ? " sanitize_address uwtable" : " uwtable", true};
@@ -2840,7 +2840,7 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
                  << (owned ? repl_owner_field : repl_value_field(module, type)) << '\n'
                  << "  %arg" << p << " = load " << repl_value_type(type) << ", ptr %addr" << p << '\n';
             if (owned) {
-                // A breakpoint or cancellation can prevent entry. Only the entered wrapper claims ownership.
+                // 중단점이나 취소로 진입하지 않을 수 있다. 호출 래퍼가 실제로 진입해야 소유권을 얻는다.
                 body << "  %object" << p << " = load ptr, ptr %arg" << p << '\n'
                      << "  store ptr null, ptr %arg" << p << '\n';
                 arguments += ", ptr %object" + std::to_string(p);
@@ -2879,11 +2879,11 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
 
     ir << "%salus.repl.value = type { i32, ptr, double, " << kPointType << ", ptr, ptr, ptr }\n\n";
 #if defined(__APPLE__)
-    // Keep ASan global metadata and redzones, but place pooled bytes in a data segment.
-    // On Darwin, the automatic __TEXT,__asan_cstring layout can break on dylib reload.
+    // ASan 전역 메타데이터와 보호 영역은 유지하되, 모아 둔 바이트는 데이터 세그먼트에 둔다.
+    // Darwin이 자동으로 만드는 __TEXT,__asan_cstring 배치는 dylib 리로드에 실패할 수 있다.
     pool.emit(ir, sanitize_native ? ", section \"__DATA_CONST,__salus_const\"" : "");
-    // A constant-only cell can otherwise have no globals after optimization. Keep its actual
-    // dispatch context so the ASan pass emits the shared image registration flag.
+    // 상수만 있는 셀은 최적화 뒤 전역 값이 없을 수 있다. 실제 디스패치 문맥을 유지해
+    // ASan 패스가 공유 이미지의 등록 플래그를 생성하게 한다.
     if (sanitize_native)
         ir << "@llvm.compiler.used = appending global [1 x ptr] [ptr @salus_repl_context], section \"llvm.metadata\"\n";
 #else

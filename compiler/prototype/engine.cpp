@@ -622,8 +622,8 @@ public:
         collect_declarations();
         for (const Function& fn : program_.functions)
             if (analysis_.inferred_results.contains(&fn)) infer_result(fn, fn.result.pos);
-        // The cell compiles against the module's signature table. Its own expression
-        // restrictions and lowering do not apply to the already loaded function bodies.
+        // 셀은 모듈의 서명 표를 기준으로 컴파일한다. 셀의 식 제한과 로워링은
+        // 이미 로드한 함수 본문에는 적용하지 않는다.
         std::erase_if(analysis_.exprs, [](const auto& entry) { return !entry.second.parameter_default; });
     }
 
@@ -1368,8 +1368,8 @@ private:
         return is_checked_result(type) && type.structure->result_kind == StructInfo::ResultKind::Inferred;
     }
 
-    // A concrete Result from a peer branch gives contextual constructors and
-    // their literals a type before either arm is compared.
+    // 다른 갈래에서 구체 Result 타입을 얻으면 두 갈래를 대조하기 전에 문맥을 쓰는
+    // 생성자와 그 리터럴의 타입을 정할 수 있다.
     static bool needs_result_context(const Expr& expression) {
         using K = Expr::Kind;
         if (expression.kind == K::Call) {
@@ -2336,7 +2336,7 @@ private:
     }
 
     struct PatternDomain {
-        using Row = std::vector<const Pattern*>; // nullptr matches any value in this field.
+        using Row = std::vector<const Pattern*>; // nullptr은 이 필드의 모든 값과 일치한다.
         static constexpr std::size_t coverage_budget = 100000;
         enum class Coverage { Covered, Missing, Unknown };
         struct PayloadCoverage {
@@ -2382,8 +2382,8 @@ private:
 
         const VariantInfo& variant(const Pattern* p) const { return *analysis.patterns.at(p).variant; }
 
-        // Keep constraints on sibling fields together while specializing one column.
-        // Treat a search that exceeds the work bound as possibly uncovered.
+        // 한 열을 구체화할 때 같은 행의 다른 필드에 걸린 제약을 함께 유지한다.
+        // 탐색 한도를 넘으면 누락된 경우가 있을 수 있다고 판단한다.
         Coverage uncovered(const Row& candidate, const std::vector<Row>& prior, const std::vector<const Type*>& types,
                            std::size_t& work, unsigned depth) const {
             if (prior.empty()) return Coverage::Missing;
@@ -2430,8 +2430,8 @@ private:
                 return Coverage::Covered;
             }
             if (subject.kind == Kind::Text) {
-                // For a wildcard only rows that also accept every other string can cover the open remainder.
-                // If those rows cover it, the same rows also cover every literal in this column.
+                // 와일드카드를 검사할 때 이 열의 모든 문자열을 허용하는 기존 행만 나머지 경우를 덮을 수 있다.
+                // 그 행들이 나머지 경우를 덮으면 이 열의 개별 리터럴도 모두 덮는다.
                 return specialize([&](const Pattern& p) { return chosen && p.literal == chosen->literal; });
             }
             const auto [lo, hi] = chosen ? std::pair{chosen->lo, chosen->hi} : scalar_bounds(subject.kind);
@@ -2442,7 +2442,7 @@ private:
                 if (lo < p->lo && p->lo <= hi) boundaries.push_back(p->lo);
                 if (lo <= p->hi && p->hi < hi) boundaries.push_back(p->hi + 1);
             }
-            // Membership in any interval stays constant between boundaries.
+            // 두 경계 사이에서는 각 구간의 포함 여부가 바뀌지 않는다.
             std::ranges::sort(boundaries);
             boundaries.erase(std::unique(boundaries.begin(), boundaries.end()), boundaries.end());
             for (const auto value : boundaries) {
@@ -3284,8 +3284,8 @@ private:
                         std::size_t hidden, ExprInfo& info) {
         const std::size_t count = fn.params.size() - hidden;
         const bool named = !e.argument_labels.empty();
-        // Rechecking a suspended native cell for a reload must include the
-        // constants already compiled into that particular call.
+        // 멈춘 네이티브 셀을 리로드에서 다시 검사할 때에는 해당 호출에 이미
+        // 컴파일된 상수도 포함해야 한다.
         const ExprInfo* frozen = nullptr;
         if (compiled_cell_) {
             const auto old = compiled_cell_->exprs.find(&e);
@@ -3674,8 +3674,8 @@ private:
             if (receiver.kind == Kind::CellRef)
                 fail(e.pos, "E_TYPE", "a shared Cell reference supports only .get() and .set()");
         }
-        // Only a nominal type and selected function from the same explicit documentation
-        // fixture participate. Ordinary methods and local types keep their existing lookup.
+        // 명시한 같은 문서용 픽스처에서 가져온 명목 타입과 선택한 함수만 대상이다.
+        // 일반 메서드와 지역 타입은 기존 경로로 해석한다.
         if (program_.doc_prelude && receiver.kind == Kind::Struct &&
             receiver.structure->decl->pos.file == *program_.doc_prelude) {
             const auto* selected = modules::selected_member(program_.modules, e.pos.file, name);

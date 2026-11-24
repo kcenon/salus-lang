@@ -129,7 +129,7 @@ struct Instruction {
     std::vector<std::string> format_units;
     bool predicate_call = false;
     bool local_closure_call = false; // 지역 함수와 클로저는 호출자의 코드 판에 고정한다.
-    bool direct_repl_call = false; // The outermost program call of a native cell bypasses its breakpoint.
+    bool direct_repl_call = false; // 네이티브 셀에서 프로그램으로 들어가는 최외곽 호출은 중단점을 건너뛴다.
 };
 
 // 디버그 하향 변환 전용: 이름 있는 소스 바인딩이다. 각각은 같은 지점에서 보이는
@@ -261,9 +261,9 @@ struct Module {
     // Position::file 번호별 진단 경로다. 네이티브 코드가 가져온 모듈의 실행 오류를 원래 파일로 보고할 때 쓴다.
     // 비어 있으면 emit_llvm·build_native에 넘긴 경로 하나를 모든 위치에 쓴다.
     std::vector<std::string> sources;
-    // Slots exported by a native REPL cell on successful return, in prompt binding order.
+    // 네이티브 REPL 셀이 성공할 때 내놓는 슬롯이다. 프롬프트 바인딩 순서를 따른다.
     std::vector<Index> repl_binding_outputs{};
-    // The annotated underscore stays unchanged when reloading a function body.
+    // 함수 본문을 리로드해도 타입 표기에 쓴 밑줄은 그대로다.
     std::map<std::pair<std::uint32_t, std::string>, std::string> inferred_results{};
     TextParameters returned_text{};
     FunctionNames effectful_functions{};
@@ -432,22 +432,22 @@ struct NativeReplPanic {
 
 enum class NativeReplOutput : std::int32_t { I32, Bool, Text, F64, Point, Audit };
 
-// Matches LLVM %salus.repl.value = type { i32, ptr, double, [3 x double], ptr, ptr, ptr }.
-// Frames/directions are checked statically. Copyable text and arrays borrow on entry. Move-only objects and arrays transfer at callee entry.
+// LLVM의 %salus.repl.value = type { i32, ptr, double, [3 x double], ptr, ptr, ptr }와 배치가 같다.
+// 좌표계와 변환 방향은 정적으로 검사한다. 복사 가능한 문자열·배열은 진입 때 빌리고 이동 전용 객체·배열의 소유권은 피호출자 진입 때 넘긴다.
 struct NativeReplValue {
     std::int32_t scalar = 0;
     native::Text* text = nullptr;
     double number = 0;
     std::array<double, 3> point{};
     native::Array* array = nullptr;
-    native::Object* object = nullptr;       // A returned move-only value.
-    native::Object** owner_slot = nullptr;  // The callee claims this argument only on entry.
+    native::Object* object = nullptr;       // 반환한 이동 전용 값이다.
+    native::Object** owner_slot = nullptr;  // 피호출자가 진입했을 때에만 이 인자의 소유권을 얻는다.
 };
 static_assert(std::is_standard_layout_v<NativeReplValue>);
 static_assert(sizeof(std::array<double, 3>) == 3 * sizeof(double) &&
               alignof(std::array<double, 3>) == alignof(double));
 
-// One development-only native generation. Calls use separate lib-private code and a uniform value ABI.
+// 개발용 네이티브 코드의 한 판이다. 호출은 라이브러리별 코드와 공통 값 ABI를 사용한다.
 class NativeReplLibrary {
 public:
     using Dispatch = void (*)(void*, std::uint32_t, const char*, std::int32_t, std::int32_t,

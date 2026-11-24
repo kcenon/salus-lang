@@ -37,7 +37,7 @@ struct Descriptor {
     ~Descriptor() { if (fd >= 0) close(fd); }
 };
 
-// Lock the open store itself so aliases share the lock and a process exit releases it.
+// 열린 저장소 자체를 잠가 별칭도 같은 잠금을 사용하게 한다. 프로세스가 끝나면 잠금이 풀린다.
 void lock_store(int directory, int mode) {
     while (flock(directory, mode | LOCK_NB) < 0) {
         if (errno == EINTR) continue;
@@ -356,7 +356,7 @@ bool empty_for_auth(int directory) {
         if (!item) break;
         const std::string_view name(item->d_name);
         if (name == "." || name == "..") continue;
-        // An interrupted initialization may leave its private temporary file behind.
+        // 초기화 도중 끊기면 전용 임시 파일이 남을 수 있다.
         if (name.starts_with(init_prefix) && name.size() == init_prefix.size() + 16 &&
             std::ranges::all_of(name.substr(init_prefix.size()), [](char c) {
                 return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
@@ -494,7 +494,7 @@ SourceReader::SourceReader(const fs::path& directory, bool required, const std::
     : path_(directory) {
     Descriptor held(open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
 #if defined(O_SEARCH) || defined(O_PATH)
-    // Replay only needs to look up names. Preserve stores whose directories permit lookup but not listing.
+    // 재생에는 이름으로 찾을 권한만 필요하다. 목록을 읽을 수 없어도 이름으로 파일을 찾을 수 있는 저장소는 허용한다.
 #ifdef O_SEARCH
     constexpr int search_only = O_SEARCH;
 #else

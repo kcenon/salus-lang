@@ -1,4 +1,4 @@
-"""Translate typed Cell terms into Salus without invoking the model."""
+"""모델을 호출하지 않고 타입이 있는 Cell 항을 Salus 소스로 변환한다."""
 
 from cases import VOID
 

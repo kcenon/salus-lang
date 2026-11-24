@@ -91,8 +91,8 @@ async def read_timed_ack(reader, message, expected_ack, limit_ms, *, request_ord
     elapsed_ns = time.monotonic_ns() - started
     # 이벤트 루프가 늦게 깨어나면 타이머 한도를 지난 읽기가 완료될 수 있다.
     limit_ns = limit_ms * 1_000_000
-    # Distinguish late receipt of a complete frame from late completion of ACK
-    # validation; the accepted timing always includes both.
+    # 완전한 프레임의 수신 지연과 ACK 검증 완료 지연을 구분한다.
+    # 한도를 판정하는 시간에는 두 단계가 모두 포함된다.
     if elapsed_ns > limit_ns:
         if frame_elapsed_ns > limit_ns:
             raise AckDeadlineExceeded(request_ordinal, "frame_wait", frame_elapsed_ns, limit_ms)

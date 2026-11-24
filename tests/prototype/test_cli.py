@@ -4031,7 +4031,7 @@ text::byte_len(io::read_line())
             self.native_repl_diagnostic(child, ":cancel\n", b"Native call cancelled.")
             console('state[0][0] == "heap-1"\n', "true")
 
-            # Changed disk bytes do not affect reset, which also keeps the old breakpoint.
+            # 디스크의 바이트가 바뀌어도 초기화에 영향을 주지 않으며 기존 중단점도 유지한다.
             self.write(original.replace("11", "22"))
             compilations = len(log.read_text().splitlines())
             self.native_repl_diagnostic(child, ":reset\n:own state\n", b"[E_NAME]")
@@ -4043,13 +4043,13 @@ text::byte_len(io::read_line())
             console(":continue\n", "22")
 
             console('let forgotten = [Phi::new("private"); 2];\n', "forgotten : [Phi<str>; 2]")
-            # Both sources have a local leaf, so an uncleared breakpoint would still fire here.
+            # 두 소스에 지역 leaf가 있으므로 중단점을 지우지 않았다면 여기서 또 멈춘다.
             console(f":load {project}\nrun()\n", "33")
             self.native_repl_diagnostic(child, ":own forgotten\n", b"[E_NAME]")
             worker.write_text(worker.read_text().replace("33", "44"))
             self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
             console("run()\n", "44")
-            # An explicit new load may accept a different entry that a normal reload rejects.
+            # 새로 불러오면 일반 리로드가 거부하는 다른 진입점도 받아들일 수 있다.
             next_entry = folder / "new entry.sal"
             next_entry.write_text("module other; fn run() -> i32 { 55 }")
             project.write_text(f'entry "{folder.name}/{next_entry.name}";\n')
@@ -4233,7 +4233,7 @@ fn secret() -> i32 { 9 }
             reject(east, original_east.replace("n + 10", "unknown"))
             reject(west, "module lib.west; export fn adjust(n: i32, extra: i32) -> i32 { n + extra }")
             reject(east, original_east.replace("export fn adjust", "fn adjust").replace("n + 10", "n + 50"))
-            # The runtime reader must neither wait on an unreadable FIFO nor publish a partial candidate.
+            # 런타임 판독기는 읽을 수 없는 FIFO에서 기다리거나 검사하지 못한 후보를 일부 적용해서는 안 된다.
             for blocked_path in (manifest, west):
                 original = blocked_path.read_bytes()
                 blocked_path.unlink()
@@ -4241,7 +4241,7 @@ fn secret() -> i32 { 9 }
                 console(":reload\nfront::revised(2)\n", "12")
                 blocked_path.unlink()
                 blocked_path.write_bytes(original)
-            # An editor can atomically replace the source inode without changing the file's logical identity.
+            # 편집기가 소스 파일을 원자적으로 교체하면 논리적 식별은 같아도 inode가 바뀔 수 있다.
             candidate = east.with_suffix(".tmp")
             candidate.write_text(original_east.replace("n + 10", "n * 10").replace("export fn checked", "\nexport fn checked"))
             candidate.replace(east)
@@ -4270,7 +4270,7 @@ fn secret() -> i32 { 9 }
         self.assertEqual(report.count("previous native module kept"), 14, report)
         self.assertEqual(len(log.read_text().splitlines()), 4)
 
-        # Direct .sal uses the entry's directory for the same graph, without a manifest.
+        # .sal 파일을 직접 주면 매니페스트 없이도 진입 소스 디렉터리를 기준으로 같은 모듈 그래프를 읽는다.
         direct = self.repl("front::revised(2)\nboth(2)\n", "--engine", "native", entry)
         self.assertEqual((direct.returncode, direct.stdout, direct.stderr), (0, "20\n122\n", ""))
         failed = self.repl("", "--engine", "native", manifest.with_name("missing.salproj"))
@@ -4387,7 +4387,7 @@ fn gate(value: bool) -> bool { value }
                 path.write_bytes(old)
             console(":continue\n", "2056")
 
-            # The old caller's first callee and local computation survive the swap. The pending call enters 2.
+            # 이전 호출자의 첫 피호출자와 지역 계산은 교체 뒤에도 이어진다. 대기 중인 호출은 판 2에 진입한다.
             pause("run(2)\n")
             pause(":continue\n")
             model.write_text(original.replace("n + 1", "n + 10").replace("n + 2", "n + 20"))
@@ -4399,12 +4399,12 @@ fn gate(value: bool) -> bool { value }
             pause(":continue\n")
             console(":reload\n:continue\n", "2074")
 
-            # A fresh caller now uses generation 2 for its locals and both calls.
+            # 새 호출자는 지역값과 두 호출 모두에 판 2를 쓴다.
             pause("run(2)\n")
             pause(":continue\n")
             console(":continue\n", "3164")
 
-            # Cancel unwinds the invocation but keeps an accepted reload. Direct calls do not stop.
+            # 취소는 실행 중인 호출을 되감되 이미 승인된 리로드는 유지한다. 직접 호출은 중단하지 않는다.
             pause("run(2)\n")
             model.write_text(original.replace("n + 1", "n + 100").replace("n + 2", "n + 200")
                              .replace("    if gate(first)", "    if n == 0 { 1 / n } else if gate(first)"))
@@ -4593,7 +4593,7 @@ fn run(boom: bool) -> i32 {
                 try:
                     child.stdin.write(b":break leaf\nrun()\n")
                     child.stdin.flush()
-                    # Leave the command pipe open so an accidental pause will not see EOF.
+                    # 명령 파이프를 열어 두어 뜻밖에 멈춰도 EOF를 받지 않게 한다.
                     self.assertEqual(child.wait(timeout=10), 1)
                     _, diagnostics = child.communicate(timeout=5)
                 finally:
@@ -4964,7 +4964,7 @@ add(number)
             self.assertNotIn(b"PRIVATE-DRIVER-CANARY", failure)
             mode.unlink()
 
-            # The draft assigns both existing slots and would declare another. Its I/O stays observable.
+            # 실행 중인 셀은 기존 슬롯 둘에 대입하고 새 슬롯을 하나 선언하려 한다. 입출력 효과는 관찰할 수 있다.
             error = self.native_repl_diagnostic(
                 child, "let unpublished = { count += 5; text = io::read_line(); "
                 "io::println(text::byte_len(text)); assert(count < 0); text };\n", b"[E_RUNTIME]")
@@ -4975,7 +4975,7 @@ add(number)
             console("count\n", "2")
             console('text == "old"\n', "true")
             console('text = io::read_line();\ntext == "second\\n"\n', "true")
-            # A successful write and a new declaration in one cell publish together.
+            # 성공한 대입과 새 선언은 셀 하나에서 함께 반영한다.
             console("let committed = { count += 4; text };\n", "committed : str")
             console("count\n", "6")
             console("committed == text\n", "true")
@@ -5254,7 +5254,7 @@ export fn shift(point: f64[Cel], enabled: bool, size: i32, label: str, delta: f6
             self.assertEqual(log.read_text(), before)
             pending = "let snapshot = { room += 1[K]; " + call + " };\n"
             self.native_pause(child, ":break adjustments::heat\n" + pending, "worker::shift", 2)
-            # A different quantity still occupies the same double ABI slot. It is an incompatible interface.
+            # 다른 수량도 ABI에서 같은 double 슬롯을 쓰지만, 인터페이스는 호환되지 않는다.
             worker.write_text(original.replace("-> f64[Cel]", "-> f64[[degF]]"))
             rejected = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
             self.assertIn(b"module interface changed", rejected)
@@ -5444,7 +5444,7 @@ fn private_value() -> i32 { 1 }
             self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
             mode.unlink()
             self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
-            # First left value and the pending work argument came from the old module. Right runs in the new one.
+            # 왼쪽 첫 값과 대기 중인 work의 인자는 이전 모듈에서 얻었다. 오른쪽은 새 모듈에서 실행한다.
             console(":continue\n", "527")
             self.native_pause(child, expression + "\n", "worker::work", 1)
             self.native_repl_diagnostic(child, ":cancel\n", b"Native call cancelled.")
@@ -5482,13 +5482,13 @@ fn unrelated() -> bool { false }
             console(":continue\ntext::byte_len(io::read_line())\n", "6")
 
             self.native_pause(child, ":clear predicate\n:break leaf\nassert(predicate())\n", "cells::leaf", 2)
-            # Old predicate still calls leaf even though the candidate predicate no longer does.
+            # 후보의 술어에서 leaf 호출을 뺐어도 이전 술어는 여전히 leaf를 부른다.
             self.write(original.replace("{ leaf() }", "{ true }").replace(
                 "fn leaf() -> bool { true }", "fn leaf() -> bool { noisy() }"))
             failed = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
             self.assertIn(b"reload would change effects required by the active native cell", failed)
 
-            # An unrelated function may gain effects without changing the active predicate.
+            # 관련 없는 함수에 효과가 추가돼도 실행 중인 술어에는 영향을 주지 않는다.
             self.write(original.replace("fn unrelated() -> bool { false }", "fn unrelated() -> bool { noisy() }"))
             self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
             console(":continue\ntext::byte_len(io::read_line())\n", "7")
@@ -5549,7 +5549,7 @@ fn failed(value: str) { let message = f"owned {value}"; assert(false); }
             self.write(version("B"))
             pause(":reload\n:continue\n")
             pause(":continue\n")
-            # The A caller holds B's literal and owned substring after B unloads. Pass the substring to C.
+            # B를 내린 뒤에도 A 호출자는 B의 리터럴과 소유 문자열 조각을 가진다. 그 조각을 C에 넘긴다.
             self.write(version("C"))
             mode.write_text("unloadable")
             self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept\n")
@@ -5561,7 +5561,7 @@ fn failed(value: str) { let message = f"owned {value}"; assert(false); }
 
             pause("run()\n")
             pause(":continue\n")
-            pause(":continue\n")  # The first read during this call consumed "consumed".
+            pause(":continue\n")  # 이번 호출의 첫 읽기에서 "consumed"를 소비했다.
             self.native_repl_diagnostic(child, ":cancel\n", b"Native call cancelled.\n")
             send("echo()\n")
             output("retained\n\n")
@@ -5571,7 +5571,7 @@ fn failed(value: str) { let message = f"owned {value}"; assert(false); }
             output("last\n\n")
 
             pause("run()\n")
-            pause(":continue\n")  # EOF during the pause unwinds the caller holding a literal.
+            pause(":continue\n")  # 멈춘 동안 EOF를 받으면 리터럴을 가진 호출자가 언와인드한다.
             end, err = child.communicate(timeout=10)
         self.assertEqual((child.returncode, end, err), (0, b"", b""))
         self.assertEqual(len(log.read_text().splitlines()), 4)
@@ -5717,7 +5717,7 @@ export fn combine(item: Packet, n: i32) -> i32 { n }
             console("kept\n", "9")
             console('api::label(api::seed("recovered")) == "recovered/keep-recovered"\n', "true")
             self.native_pause(child, ":break api::step\n" + cell, "worker::step", 2)
-            out, err = child.communicate(timeout=12)  # EOF unwinds a still-unclaimed move-only argument.
+            out, err = child.communicate(timeout=12)  # 아직 피호출자가 넘겨받지 않은 이동 전용 인자를 EOF 뒤 언와인드한다.
         self.assertEqual((child.returncode, out, err), (0, b"", b""))
 
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
@@ -16832,7 +16832,7 @@ async fn main() -> i32 {
             self.assertFalse(kept.exists())
             self.source.write_bytes(third)
             self.assertIn("[resumed]", prompt("resume"))
-            # Temporarily put invalid bytes at revision 3's content address.
+            # 판 3의 내용 주소에 잠시 잘못된 바이트를 둔다.
             poisoned = kept / hashlib.sha256(third).hexdigest()
             poisoned.write_bytes(b"bad retained bytes")
             self.assertIn("cannot keep the edited source", prompt("reload"))
@@ -17212,7 +17212,7 @@ async fn main() -> i32 {
         self.assertEqual(pruned["removed"], [extra_digest])
         self.assertEqual((marker_path.read_bytes(), object_path.read_bytes()), (marker, blob))
 
-        # A valid digest in the working tree cannot stand in for missing or unauthenticated retained bytes.
+        # 작업 트리에 유효한 해시의 소스가 있어도 보존한 원문이 없거나 인증되지 않았다면 대신 쓸 수 없다.
         self.source.write_bytes(original)
         for bad_blob in (original, blob[:8] + bytes([blob[8] ^ 1]) + blob[9:], blob[:-1] + b"?"):
             object_path.write_bytes(bad_blob)
@@ -17287,7 +17287,7 @@ async fn main() -> i32 {
         self.assertEqual(child.returncode, 2, (out, err))
         self.assertIn(b"source store object is missing", err)
         self.assertFalse(record.exists())
-        # A plaintext store is left untouched when authentication was requested.
+        # 인증을 요구했을 때 평문 저장소는 건드리지 않는다.
         legacy = self.source.with_name("legacy")
         legacy.mkdir()
         (legacy / "anything").touch()

@@ -43,7 +43,7 @@ class JournalError(Exception):
 
 
 class FinishWriteBusy(JournalError):
-    """The local finish transaction could not acquire its write reservation."""
+    """로컬 완료 트랜잭션이 쓰기 예약을 획득하지 못했다."""
 
 
 def _is_sqlite_busy(exc):
@@ -51,7 +51,7 @@ def _is_sqlite_busy(exc):
         return False
     if sys.version_info >= (3, 11):
         return getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_BUSY
-    # CPython 3.9/3.10 do not expose the SQLite result code on exceptions.
+    # CPython 3.9/3.10은 예외 객체에 SQLite 결과 코드를 제공하지 않는다.
     return exc.args == ("database is locked",)
 
 
@@ -225,8 +225,8 @@ class Journal:
             active = self.db.in_transaction
             if active:
                 self.db.execute("ROLLBACK")
-            # Only failure to acquire the finish reservation can become a correlated
-            # retry response. Failures inside the transaction are not evidence of that lock race.
+            # 완료용 쓰기 예약을 얻지 못한 경우에만 원본 요청과 연결된 재시도 응답을 보낼 수 있다.
+            # 트랜잭션 안에서 난 실패는 이 잠금 경합의 증거로 보지 않는다.
             if finishing and was_idle and not begun and not active and _is_sqlite_busy(exc):
                 raise FinishWriteBusy("journal_invalid") from exc
             if isinstance(exc, sqlite3.Error):

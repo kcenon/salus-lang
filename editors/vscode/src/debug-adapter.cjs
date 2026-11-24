@@ -36,7 +36,7 @@
 // 켜져 있어도 "resumable"을 붙이지 않는 처리계(이전 판)와는 이어 가기를 거부한다.
 // 재생 구성의 resumeRecordFile(resumeAfterEnd와 함께)은 처리계 인수 --record로 이어 간 세션 전체를 새 기록으로 남긴다
 // (recordings.cjs). 중지는 이어 갔는지와 상관없이 명령 채널만 닫아 처리계가 게시 여부를 정하게 한다.
-// `resumeload 1` opts into live reload after a positive resumed.hotReload response. Recording reloads also requires resumeKeepSources.
+// 리로드를 선택할 때는 `resumes 1` 뒤에 `resumeload 1`을 보낸다. 리로드까지 기록하려면 resumeKeepSources가 필요하며, 지원 여부는 resumed 응답의 hotReload로 확인한다.
 // 디스크는 readRegular로만 읽는다. 차단하지 않고 열어 정규 파일인지와 크기를 먼저 보므로 FIFO·장치에서 이벤트 루프가 멈추지
 // 않고 크기가 다른 파일을 통째로 읽지 않는다. 시작 파일이 그런 특수 파일이면 처리계를 띄우지 않고 시작을 끝낸다.
 const fs = require("node:fs");
@@ -295,7 +295,7 @@ function regularBytes(file, size) {
   }
 }
 
-// The compiler authenticates the store before launch. Verify the bytes read for display against its digest.
+// 시작 전에 컴파일러가 저장소를 인증한다. 화면에 표시할 원문은 해시를 대조해 확인한다.
 const sourceEnvelope = Buffer.from("SALSB001");
 const sourceEnvelopeSize = sourceEnvelope.length + 32;
 function storedBytes(file, hash, size, authenticated) {

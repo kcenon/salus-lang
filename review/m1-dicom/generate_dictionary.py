@@ -95,8 +95,8 @@ def entry(row):
     }
 
 
-# Keep PS3.6 registry provenance with each generated table. Sort by literal tag
-# pattern so XML row order does not affect the derived dictionary.
+# 생성한 표마다 PS3.6 레지스트리의 출처를 남긴다. 태그 패턴 자체를 기준으로 정렬해
+# XML의 행 순서가 달라져도 같은 사전을 만든다.
 def generate(data):
     if sha256(data).hexdigest() != SOURCE_SHA256:
         raise ValueError(f"PS3.6 XML SHA-256 does not match the pinned {EDITION} edition")

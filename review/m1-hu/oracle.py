@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare synthetic classic-CT inputs with fixed stored-value and HU results."""
+"""합성한 classic CT 입력을 고정된 저장값 및 HU 결과와 대조한다."""
 
 import json
 import math
@@ -19,7 +19,7 @@ def decimal_coefficient(raw):
     match = DS.fullmatch(raw.strip(" ")) if isinstance(raw, str) and len(raw) <= 16 else None
     if not match:
         raise Rejected("invalid", "rescale-ds")
-    # Bound integer construction even for a syntactically valid DS exponent.
+    # 구문상 유효한 DS 지수도 정수를 만들기 전에 범위를 제한한다.
     if abs(int(match[1] or 0)) > 400:
         raise Rejected("invalid", "rescale-range")
     exact = Fraction(match[0])
@@ -49,7 +49,7 @@ def padding_bounds(meta, signed, width):
 
 
 def convert(meta, pixel_hex, count):
-    """Use typed metadata and native 16-bit cells, without a DICOM file parser."""
+    """DICOM 파일을 파싱하는 대신 타입이 정해진 메타데이터와 16비트 저장 칸을 사용한다."""
     if meta["iod"] != "classic-ct" or meta["frames"] != 1:
         raise Rejected("outside-scope", "iod-or-frames")
     if meta["transfer"] not in ("implicit-le", "explicit-le"):
@@ -81,15 +81,15 @@ def convert(meta, pixel_hex, count):
     modulus = 1 << width
     samples = []
     for offset in range(0, len(pixels), 2):
-        # Sign extension uses Bits Stored, not the width of the 16-bit container.
+        # 부호 확장 기준은 16비트 저장 칸의 폭이 아니라 Bits Stored 값이다.
         stored = int.from_bytes(pixels[offset:offset + 2], "little") & (modulus - 1)
         if signed and stored & (modulus >> 1):
             stored -= modulus
         if padding and padding[0] <= stored <= padding[1]:
             samples.append([stored, None, None])
             continue
-        # Compare the target's two binary64 roundings separately from the exact
-        # rational value. A fused multiply-add would change the boundary cases.
+        # 정확한 유리수 값과 별도로 대상의 binary64 반올림 두 번을 대조한다.
+        # 곱셈과 덧셈을 한 번에 반올림하면 경계 사례의 결과가 달라진다.
         product = float(stored) * slope
         value = product + intercept
         if not math.isfinite(value):

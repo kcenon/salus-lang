@@ -1451,13 +1451,13 @@ Module lower_repl_cell(const salus::Function& cell, const detail::Analysis& anal
     }
     Types types(module, ids, declarations);
     for (Index index = 0; index < declarations.size(); ++index) {
-        const auto* decl = declarations[index]; // Lowering a nominal type can append its destructor.
+        const auto* decl = declarations[index]; // 명목 타입을 낮추는 과정에서 소멸자가 추가될 수 있다.
         const auto& signature = analysis.signatures.at(decl);
         Function fn{decl->name, decl->pos, types.lower(signature.result, decl->result.pos),
                     signature.params.size(), {}, {}, {}, none, {}, {}};
         for (Index i = 0; i < fn.parameters; ++i)
             fn.slots.push_back(types.lower(signature.params[i], decl->params[i].type.pos));
-        // Imported function bodies stay in the running generation. A cell needs only their signatures.
+        // 가져온 함수 본문은 현재 실행 중인 판에 남는다. 셀은 해당 함수의 서명만 사용한다.
         if (decl == &cell) {
             for (Index i = 0; i < fn.parameters; ++i) module.repl_binding_outputs.push_back(i);
             Lowerer(analysis, ids, types, fn, false, false, &cell.body.front(), &module.repl_binding_outputs).body(cell);

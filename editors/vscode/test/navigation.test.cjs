@@ -264,7 +264,7 @@ test("imported definitions preserve encoded file paths and avoid stale open targ
   fs.writeFileSync(target, changed);
   assert.deepEqual(await ask("definition", 2, "get"), location(openedUri, 1, declaration.indexOf("get"), 3));
 
-  // Windows and some macOS filesystems can open the same file under a different case.
+  // Windows와 일부 macOS 파일 시스템에서는 이름의 대소문자가 달라도 같은 파일을 열 수 있다.
   await ls.rpc.sendNotification("textDocument/didClose", { textDocument: { uri: openedUri } });
   const upper = path.join(path.dirname(target), "RATE.sal");
   let aliasesTarget = false;

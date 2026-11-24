@@ -44,7 +44,7 @@ std::string_view trim(std::string_view s) {
 
 enum class PromptLine { Single, Multiline };
 
-// A multiline cell is collected as source. Only its closing line is interpreted as a command.
+// 여러 줄 셀은 소스로 모은다. 닫는 줄만 명령으로 해석한다.
 std::optional<PromptLine> read_prompt_line(std::istream& commands, std::ostream& diagnostics, bool interactive,
                                      std::string& line) {
     const auto read = [&](std::string_view prompt) {
@@ -170,7 +170,7 @@ void check_native_cell_support(const Statement& cell, const detail::Analysis& an
         const auto kind = info.type.kind;
         const bool supported_type = is_native_value(info.type, true) ||
             kind == Kind::Void || kind == Kind::Never || kind == Kind::Range;
-        // Modules have already passed native checks. Only effects introduced by the cell need checking.
+        // 모듈은 이미 네이티브 검사를 통과했다. 셀이 새로 만드는 효과만 확인한다.
         const auto builtin = info.builtin;
         const bool supported_call = builtin == Builtin::None || builtin == Builtin::Println ||
             builtin == Builtin::Assert || builtin == Builtin::ReadLine ||
@@ -210,7 +210,7 @@ void release_native_value(mir::NativeReplValue& value) {
 }
 
 struct NativeBindingFrame {
-    // Slot zero is reserved for the expression result and is empty between cells.
+    // 0번 슬롯은 식 결과를 위해 비워 두며, 셀 사이에는 비어 있다.
     std::vector<mir::NativeReplValue> values{mir::NativeReplValue{}};
 
     NativeBindingFrame() = default;
@@ -353,7 +353,7 @@ extern "C" void native_repl_drop_object(void* context, native::Object* ptr, std:
         }
         drop_children(unwinding);
     } catch (const mir::NativeReplPanic&) {
-        // LLVM landing pads must resume the original exception. Save cleanup failures for the host.
+        // LLVM 랜딩 패드는 원래 예외를 다시 전파해야 한다. 정리 도중의 실패는 호스트에 전달할 수 있도록 보관한다.
         if (unwinding && !callbacks.double_panic) callbacks.cleanup_failure = std::current_exception();
         drop_children(1);
         if (!unwinding) throw;
@@ -430,7 +430,7 @@ struct NativeSession {
 
     using OwnedText = std::unique_ptr<native::Text, decltype(&salus_text_release)>;
 
-    // Preserve the direct console-call shortcut and its breakpoint semantics for literal arguments.
+    // 리터럴 인자가 있는 호출은 콘솔의 직접 호출 경로와 기존 중단점 동작을 유지한다.
     std::optional<mir::Type> direct_call(const Expr& call, const detail::Analysis& analysis, bool type_only,
                                          mir::NativeReplValue& result, NativeCallbacks& callbacks) const {
         const auto& checked = analysis.exprs.at(&call);
@@ -507,7 +507,7 @@ struct NativeSession {
             if (result_type == mir::Type::Range)
                 throw Diagnostic{cell.pos, "E_TYPE", "native cells cannot return ranges"};
             if (type_only) {
-                // Validate native restrictions entirely in memory. No compiler process, file, or effects.
+                // 네이티브 제약을 모두 메모리 안에서 검증한다. 컴파일러 프로세스를 시작하거나 파일을 쓰거나 효과를 일으키지 않는다.
                 std::ostringstream ir;
                 mir::emit_repl_llvm(code, ir, sanitize_native, true);
             } else {
@@ -522,7 +522,7 @@ struct NativeSession {
                 callbacks.active = &active;
                 const auto clear_cell = [](NativeCallbacks* context) { context->active = nullptr; };
                 const std::unique_ptr<NativeCallbacks, decltype(clear_cell)> active_scope(&callbacks, clear_cell);
-                // A cell starts at depth zero. Its first program call starts at one.
+                // 셀의 깊이는 0으로 시작한다. 첫 프로그램 호출의 깊이는 1이다.
                 compiled.call(0, 0, prompt.frame.values.data() + 1, returned.values.data());
             }
         }
@@ -668,7 +668,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
             required_pure = active->required_pure;
             if (changes_required_effects(effects, required_pure))
                 throw std::runtime_error("reload would change effects required by the active native cell");
-            // Check the new call graph too. An older frame can still use its original transitive callees.
+            // 새 호출 그래프도 확인한다. 이전 프레임은 기존 코드에서 간접적으로 호출한 함수에 여전히 도달할 수 있다.
             detail::FunctionSet new_requirements;
             try {
                 auto checked_bindings = active->prior_bindings;
@@ -682,7 +682,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
         for (auto* predicate = callbacks.predicate; predicate; predicate = predicate->outer)
             if (changes_required_effects(effects, predicate->required_pure))
                 throw std::runtime_error("reload would change effects required by an active native predicate");
-        // Active frames can still drop values whose last constructor was removed.
+        // 새 판에서 소멸자가 있는 타입의 마지막 생성 식을 없앴어도 활성 프레임은 기존 값을 해제할 수 있다.
         auto code = mir::lower(declarations, analysis, false, true);
         if (previous && code.inferred_results != previous->module.inferred_results)
             throw std::runtime_error("inferred result type changed; use :load at the prompt");
@@ -806,11 +806,11 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
             restricted.emplace(callbacks.predicate);
             restricted->required_pure.emplace(file, name);
         }
-        // A reload outside a predicate may have removed an assertion from a suspended caller.
-        // If that old caller later reaches its assertion, do not enter a now-impure callee.
+        // 술어 밖에서 리로드할 때 중단된 호출자의 단언문을 없앴을 수 있다.
+        // 이전 호출자가 나중에 그 단언문에 도달하더라도, 이제 효과가 있는 피호출자에는 진입하지 않는다.
         if (restricted && changes_required_effects(session->effects, restricted->required_pure))
             throw NativePredicateEffect{};
-        // Depth zero is the dispatch marker for the outer prompt call. The real function still starts at one.
+        // 깊이 0은 프롬프트의 최외곽 호출을 디스패치한다는 표시다. 실제 함수 깊이는 1부터 시작한다.
         const auto stopped = breakpoints.find(file);
         if (!callbacks.cleanup_depth && depth != 0 && stopped != breakpoints.end() && stopped->second.contains(name)) {
             if (!output.flush()) throw NativeCallInterrupted{true};
@@ -833,8 +833,8 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
                 else diagnostics << "invalid paused command; type :help for commands\n";
             }
         }
-        // Pin the generation after the pause so a pending call sees the newest code. On return or unwind the
-        // caller's own pin still protects its suspended native instructions and data.
+        // 멈춤이 끝난 뒤 호출할 판을 고정해 대기 중이던 호출에 최신 코드를 쓴다. 복귀하거나 언와인드할 때에도
+        // 호출자가 자신이 실행 중인 판을 보관하므로 중단됐던 네이티브 명령과 데이터가 살아 있다.
         const auto generation = session;
         const auto index = generation->functions.at({file, name});
         if (generation->module.functions[index].parameters != arity)
@@ -842,7 +842,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
         if (restricted) {
             restricted->generation = generation.get();
             if (!restricted->outer || restricted->outer->generation != generation.get()) {
-                // A new generation can introduce callees absent from the suspended frame's graph.
+                // 새 판에 중단된 프레임의 호출 그래프에는 없던 피호출자가 생길 수 있다.
                 const auto* fn = generation->declaration(file, name);
                 add_pure_functions(restricted->required_pure,
                                    detail::reaching_callers(generation->effects.callees, {fn}));

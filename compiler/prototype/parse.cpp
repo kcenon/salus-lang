@@ -1542,7 +1542,7 @@ private:
             const Token close = probe.next();
             if (close.kind == Tok::Punct && close.text == "}") return prefix.pos;
         } catch (const Diagnostic&) {
-            // The ordinary parser reports the lexer error and handles recovery.
+            // 실제 파서가 렉서 오류를 보고하고 복구를 처리한다.
         }
         return std::nullopt;
     }

@@ -1,4 +1,4 @@
-"""Check the positive M1 seed inventory against the original fixture bytes."""
+"""M1 정상 입력 목록을 원래 픽스처 바이트와 대조한다."""
 import csv
 import hashlib
 import unittest
@@ -11,7 +11,7 @@ from test_hl7_corpus import ACKS, REQUESTS
 
 ROOT = Path(__file__).resolve().parents[2]
 CATALOG = ROOT / "review/m1-seeds.tsv"
-# Use the fixed case definitions used by each reader, independent of the catalog.
+# 목록과 독립적으로 각 판독기에 사용한 고정 사례 정의를 확인한다.
 HL7_NORMAL = (REQUESTS.keys() - {"a01-missing-id"}) | {
     name for name, (_, _, _, status) in ACKS.items() if status in {"AA", "CA"}
 }

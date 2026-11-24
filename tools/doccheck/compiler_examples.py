@@ -1,4 +1,4 @@
-"""Check documentation with production Salus and map diagnostics to the source."""
+"""실제 Salus 컴파일러로 문서 예제를 검사하고 진단을 원문 위치에 대응시킨다."""
 
 from collections import Counter
 from hashlib import sha256
@@ -42,7 +42,7 @@ def project_manifests(salus, root):
 
 
 def project_for(path, projects):
-    # An explicit source match has priority over inclusion in a checks directory.
+    # 소스 경로가 직접 일치하는 경우를 checks 디렉터리 안에 있는 경우보다 먼저 선택한다.
     exact = [manifest for manifest, entry, checks in projects if path in (entry, checks)]
     if exact:
         choices = exact
@@ -131,7 +131,7 @@ def mapped_position(snippet, pieces, line, column):
     if offset == 0 and pieces and pieces[-1][1] >= 0:
         part, start = pieces[-1]
         return coordinates(snippet, start + len(part))
-    return None  # EOF in a synthetic closing scaffold.
+    return None  # 합성한 닫기 코드 내부에서 입력이 끝났다.
 
 
 def read_diagnostics(root, snippet, pieces, stderr):

@@ -72,7 +72,7 @@
 // 그 자리의 `resume`에는 {"event":"resumed"}로 답하고 go까지 명령을 더 받으며, 그 go부터 프로그램이 기록에 없는 실제 실행을
 // 한다(스케줄 테이프를 떼고 입력은 --input의 소비한 뒤 부분, 그 밖에는 EOF). 그 밖의 자리, 협상하지 않은 클라이언트,
 // 두 번째 `resume`은 무시한다. ready의 바이트는 바뀌지 않으므로 협상하지 않은 클라이언트에게 세션은 이전과 같다.
-// Send `resumeload 1` after `resumes 1` to opt into live reload. The resume reply adds "hotReload":true if available.
+// 실제 실행으로 이어 갈 때 리로드도 쓰려면 `resumes 1` 뒤에 `resumeload 1`을 보낸다. 가능하면 resume 응답에 "hotReload":true가 붙는다.
 // 기록하는 세션(debug --record --editor)도 명령과 이벤트가 같다. 승인한 목록을 모두 보낸 때가 세션의 성립이며, 그 전에
 // 채널이 닫히거나 승인 없이 go가 오면 기록하지 않는다. 성립한 뒤 go 전후에 채널이 닫히면 중단한 세션으로 기록한다.
 // 기록하는 연결 세션의 ready에는 linkedReload 대신 "recordReload":1을 붙인다. 직전 판 클라이언트는 이 필드를 모르므로
@@ -1479,7 +1479,7 @@ bool debug(const Module& module, const Program& program, const std::vector<modul
            bool playback, std::vector<ReloadPoint>* reloads, const std::function<void()>& settle,
            const std::function<void()>& establish, EditorInput* input, Revisions* revisions, Ending* ending) {
     if (ending && ending->expected && !playback) throw std::logic_error("mir::debug: a recorded end replays only in playback");
-    // A resumed session can supply a new reload log while starting in read-only Playback.
+    // 읽기 전용 Playback으로 시작한 세션도 실제 실행으로 이어 갈 때 새 리로드 로그를 쓸 수 있다.
     const SessionKind kind = playback ? SessionKind::Playback : options.choices ? SessionKind::Pinned
                            : reloads ? SessionKind::Recording : SessionKind::Live;
     LiveCode code(module, program, files, kind, reloads);

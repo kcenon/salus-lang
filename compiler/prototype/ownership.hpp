@@ -19,7 +19,7 @@ struct MoveCapture {
 struct TextLoan {
     enum class Origin { Local, Parameter };
     Origin origin;
-    std::size_t index; // Scope depth for a local, parameter slot otherwise.
+    std::size_t index; // 지역값이면 스코프 깊이, 매개변수이면 슬롯 번호다.
     Position position;
     std::string owner;
 

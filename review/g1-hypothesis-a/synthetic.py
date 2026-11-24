@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rehearse G1 score and interval arithmetic on invented participants only."""
+"""가상의 참가자 자료만 사용하여 G1 점수와 구간 계산을 리허설한다."""
 
 import math
 import random
@@ -28,8 +28,8 @@ def contrasts(rows):
             mean(s[2] for s, _ in rows))
 
 
-# Resample pairs within each order cell. A degenerate time interval is
-# inconclusive; a degenerate accuracy interval uses the conservative paired bound.
+# 순서가 같은 참가자 집단 안에서 두 관측값을 짝으로 묶어 다시 뽑는다. 시간 구간의 양 끝이 같으면
+# 판정 불가로 두고, 정답률 구간의 양 끝이 같으면 보수적인 짝 차이 한계를 적용한다.
 def bootstrap(cells, draws=10_000):
     generator = random.Random(SEED)
     time, accuracy = [], []

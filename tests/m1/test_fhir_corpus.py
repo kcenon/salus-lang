@@ -17,7 +17,7 @@ LOCAL_EXTENSION = "https://salus.example/fhir/StructureDefinition/synthetic-mark
 LOCAL_MODIFIER = "https://salus.example/fhir/StructureDefinition/synthetic-modifier"
 STUDY_IDENTIFIER = {"system": "urn:dicom:uid", "value": "urn:oid:2.25.321001"}
 STATUS_CODES = ("registered", "available", "cancelled", "entered-in-error", "unknown")
-# Negative structural outcomes are declared independently of the official schema implementation.
+# 구조 검사가 거부해야 할 결과는 공식 스키마 구현에 의존하지 않고 정한다.
 STUDIES = {
     "study-available": (None, "available"),
     "study-entered-in-error": (None, "entered-in-error"),

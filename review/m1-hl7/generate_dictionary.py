@@ -23,15 +23,15 @@ SOURCE_SHA256 = {
     "0357": "08bb45e95d8f6cc70c180b704ac0d2ef812d2ac00ab1eb0d6f44b96e9b577700",
 }
 SELECTION = {
-    "0003": ("A01", "A08", "A40", "O01", "O23"),  # MSH-9.2 trigger event
-    "0008": ("AA", "AE", "AR", "CA", "CE", "CR"),  # MSA-1 acknowledgment
-    "0076": ("ACK", "ADT", "OMI", "ORM"),  # MSH-9.1 message type
-    "0104": ("2.3.1", "2.4", "2.5.1"),  # MSH-12 wire version
-    "0119": ("CA", "DC", "NW", "XO"),  # ORC-1 order control
-    "0155": ("AL", "ER", "NE", "SU"),  # MSH-15/16 acknowledgment conditions
-    "0211": ("ASCII", "KS X 1001", "UNICODE UTF-8"),  # MSH-18 character sets
-    "0354": ("ACK", "ADT_A01", "ADT_A39", "OMI_O23", "ORM_O01"),  # MSH-9.3 structure
-    "0357": ("101",),  # ERR-3 error code
+    "0003": ("A01", "A08", "A40", "O01", "O23"),  # MSH-9.2 트리거 이벤트
+    "0008": ("AA", "AE", "AR", "CA", "CE", "CR"),  # MSA-1 확인 응답
+    "0076": ("ACK", "ADT", "OMI", "ORM"),  # MSH-9.1 메시지 유형
+    "0104": ("2.3.1", "2.4", "2.5.1"),  # MSH-12 전송 버전
+    "0119": ("CA", "DC", "NW", "XO"),  # ORC-1 오더 제어
+    "0155": ("AL", "ER", "NE", "SU"),  # MSH-15/16 확인 응답 조건
+    "0211": ("ASCII", "KS X 1001", "UNICODE UTF-8"),  # MSH-18 문자 집합
+    "0354": ("ACK", "ADT_A01", "ADT_A39", "OMI_O23", "ORM_O01"),  # MSH-9.3 메시지 구조
+    "0357": ("101",),  # ERR-3 오류 코드
 }
 PROPERTIES = {
     "status": ("status", "valueCode"),
@@ -91,8 +91,8 @@ def table_record(directory, number, selected):
     }
 
 
-# The reviewed selection is the output boundary. A pinned CodeSystem may contain
-# more concepts, but it must not silently enlarge the supported vocabulary.
+# 검토를 거쳐 선택한 항목만 출력한다. 버전을 고정한 CodeSystem에 개념이 더 있더라도
+# 지원 어휘를 자동으로 늘리지는 않는다.
 def generate(directory):
     return {
         "kind": "salus_m1_derived_vocabulary",

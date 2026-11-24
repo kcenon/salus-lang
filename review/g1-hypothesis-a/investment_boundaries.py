@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check synthetic time and comparison boundaries of the G1 investment proposal."""
+"""합성 자료로 G1 투자 제안의 일정 및 대안 비교 경계를 검사한다."""
 
 from calendar import monthrange
 from datetime import date, datetime, timedelta, timezone

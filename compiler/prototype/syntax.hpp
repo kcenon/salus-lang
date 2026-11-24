@@ -184,7 +184,7 @@ struct Function {
     bool exported = false;
     bool is_test = false;            // 최상위 #[test] 진입점이다.
     TraceLinks trace;
-    // Defaults have a private checking context and no callable source name.
+    // 기본식은 독립된 검사 문맥을 갖고 소스에서 함수처럼 부를 수 있는 이름은 없다.
     std::vector<std::shared_ptr<const Function>> defaults{};
     bool parameter_default = false;
     std::optional<Position> omitted_body{}; // 문서의 시그니처 검사 전용이다.
@@ -207,7 +207,7 @@ struct Structure {
     bool exported = false;
     // 열거형은 구조체와 같은 명목 집합체 이름 공간과 이동 의미론을 공유한다.
     std::optional<std::vector<EnumVariant>> variants;
-    bool marker = false; // `struct Name;` is a nominal coordinate marker.
+    bool marker = false; // `struct Name;`는 선언으로 식별하는 좌표계 마커다.
     std::optional<Position> omitted_body{};
 };
 
@@ -280,7 +280,7 @@ struct LinkedExport {
     FieldName imported;
     Position binding;
 
-    // Moving a declaration changes navigation positions without changing the linked interface.
+    // 선언을 옮기면 탐색 위치가 바뀌어도 연결 인터페이스는 그대로다.
     bool operator==(const LinkedExport& that) const {
         return kind == that.kind && owner == that.owner && member == that.member &&
                via == that.via && imported.name == that.imported.name;

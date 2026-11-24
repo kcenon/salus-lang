@@ -33,7 +33,7 @@ struct File {
 // root가 없으면(디렉터리 없는 이름으로 받은 표준 입력) 로컬 import를 E_MODULE_UNSUPPORTED로 거부한다.
 void link(Program& entry, const std::optional<std::filesystem::path>& root, std::vector<File>& files);
 
-// Explicit source for a library import during documentation-only type checking.
+// 문서 전용 타입 검사에서 라이브러리 import에 명시적으로 제공하는 소스다.
 struct DocPrelude {
     std::string module;
     std::string path;
@@ -55,18 +55,18 @@ Program load(const std::string& path, std::string text, const std::optional<std:
 // 시작 소스의 첫 로컬 import 위치다. 로컬 모듈을 아직 지원하지 않는 명령은 이 위치에서 거부한다.
 std::optional<Position> first_local_import(const Program& program);
 bool imports_standard_geometry(const Program& program);
-// Link built-in declarations in a context that already disallows filesystem imports.
+// 파일 시스템에서 import를 읽지 않는 문맥에서 내장 선언을 연결한다.
 void link_standard(Program& program);
 
 // 연결한 모든 소스의 내용을 식별한다. 소스가 하나면 replay::source_digest와 같다.
 std::string digest(const std::vector<File>& files);
 
-// Find a private import in the source that declared it.
+// 비공개 import는 그것을 선언한 소스에서 찾는다.
 const LinkedExport* selected_member(const std::vector<LinkedModule>& graph, std::uint32_t file,
                                     const std::string& name);
 
-// Resolve a member of an already-linked module through its named re-export, if present.
-// The caller still checks the originating declaration and its visibility.
+// 이미 연결한 모듈에서 이름을 지정해 재수출한 항목이 있으면 그 원래 멤버를 찾는다.
+// 원래 선언과 공개 범위는 호출자가 계속 검사한다.
 std::pair<std::uint32_t, std::string> member_origin(const std::vector<LinkedModule>& graph, std::uint32_t module,
                                                    const std::string& name, LinkedExport::Kind kind);
 

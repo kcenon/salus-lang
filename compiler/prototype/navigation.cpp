@@ -199,8 +199,8 @@ private:
         return separator != path.npos && path.find("::", separator + 2) == path.npos &&
             local_marker(at, path.substr(0, separator)) >= 0;
     }
-    // From another module, reveal at most a directly imported facade. If the original
-    // declaration is independently imported, the editor can validate its path directly.
+    // 다른 모듈에서는 직접 가져온 모듈의 재수출까지만 보여 준다. 원래 선언이 있는 모듈도
+    // 별도로 가져왔다면 편집기가 그 경로를 직접 검증할 수 있다.
     std::optional<Span> foreign_definition(const std::string& path, Position original, const std::string& name) const {
         if (program_.standard_geometry != original.file && direct_.contains(original.file))
             return token(original, name.size());
@@ -483,7 +483,7 @@ void inspect(std::string_view source, std::ostream& output, const std::optional<
     const auto link_standard = [&] {
         files.resize(1);
         try { modules::link_standard(program); }
-        catch (const Diagnostic&) { /* Preserve other parseable declarations while editing. */ }
+        catch (const Diagnostic&) { /* 편집 중에도 파싱할 수 있는 다른 선언은 보존한다. */ }
     };
     if (module_root && modules::first_local_import(program)) {
         // 방문이 모두 끝난 뒤에만 로더가 선언을 합친다. 실패하면 편집 버퍼의 부분 구문을 그대로 검사한다.

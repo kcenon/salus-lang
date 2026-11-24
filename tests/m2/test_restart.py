@@ -757,7 +757,7 @@ class CrashRestart(unittest.TestCase):
                     (staged_event,), = db.execute("SELECT row FROM intent_audit")
                 if fault == "finish_busy":
                     self.assertEqual(reply, START + planned_ack.replace(b"\rMSA|AA|", b"\rMSA|AR|") + END)
-                    # A busy startup has no sender to acknowledge; the intent remains pending.
+                    # 시작 경합 중에는 응답할 송신자가 없으며, 아직 완료하지 않은 작업 의도는 그대로 남는다.
                     startup_marker = self.root / (name + "-busy-startup")
                     startup = self.start(journal, http.base, worker, startup_marker, fault)
                     startup.ready()

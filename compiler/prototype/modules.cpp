@@ -140,7 +140,7 @@ private:
         auto& bindings = publish ? link.reexports : link.selections;
         const auto& name = item.member.name;
         if (skipped) {
-            // Explicit binding names are known without reading the referenced module.
+            // 이름을 직접 지정한 바인딩은 대상 모듈을 읽지 않고도 알 수 있다.
             bindings.emplace(binding.name, LinkedExport{LinkedExport::Kind::Type, target, name, target, item.member, binding.pos});
             return;
         }

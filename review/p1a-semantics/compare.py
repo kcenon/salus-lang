@@ -94,8 +94,8 @@ def compare(salus, term, path):
     return report
 
 
-# The model names the violated rule. This table projects it onto stable checks
-# of the current compiler's diagnostic category and explanatory message.
+# 모델은 위반한 규칙을 이름으로 보고한다. 이 표는 그 규칙을 현재 컴파일러의
+# 진단 코드와 설명에서 안정적으로 확인할 수 있는 조건에 연결한다.
 CELL_DIAGNOSTICS = {
     "loan-owner-move": ("E_MOVE", "while a shared Cell reference is live"),
     "owner-already-moved": ("E_MOVE", "use of moved value"),
@@ -122,8 +122,8 @@ def diagnostic_found(stderr, expected):
             and reason in lines[0])
 
 
-# Generate one source for the production checker and all three engines. The
-# independent model decides the expected diagnostic, output, and termination.
+# 실제 검사기와 세 실행기에 같은 소스를 사용한다. 기대 진단과 출력,
+# 종료 상태는 독립 모델에서 정한다.
 def compare_cell(salus, term, path):
     expected = evaluate(term)
     generated = cell_source(term).encode("utf-8")

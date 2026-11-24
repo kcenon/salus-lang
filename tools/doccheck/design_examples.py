@@ -43,7 +43,7 @@ class Layout(NamedTuple):
     wrapper: str
     value_tail: bool
     hoisted_imports: int
-    pieces: list  # (text, original offset), or a negative anchor for synthetic text
+    pieces: list  # (텍스트, 원문 오프셋). 합성 텍스트에는 음수로 기준 위치를 표시한다.
     module: Optional[str] = None
     tail_offset: Optional[int] = None
 

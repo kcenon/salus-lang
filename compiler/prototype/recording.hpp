@@ -62,7 +62,7 @@ struct Recording {
     std::uint32_t input_size = 0;
     std::optional<std::string> embedded_input;
     std::vector<InputBoundary> input_boundaries;
-    std::optional<std::string> source_store_id; // Raw 32-byte ID of an authenticated source store.
+    std::optional<std::string> source_store_id; // 인증 원문 저장소의 32바이트 원본 ID다.
     std::vector<coop::TapeEvent> events;
     // 실행이 성공하면 비어 있고, 그렇지 않으면 E_RUNTIME의 파일 번호, 줄과 열(유니코드 스칼라 값 단위, 진단과 같다)이다.
     // v1에서 file은 항상 0이다. v2는 같은 행·열에서 실패한 서로 다른 모듈을 file로 구별한다.
@@ -159,7 +159,7 @@ Recording load_recording(const std::filesystem::path& path, RecordingFiles* file
 // 디렉터리가 아니거나 쓸 수 없으면 RecordError다. 프로그램 효과와 키 준비보다 먼저 만든다. 세션 동안 그 디스크립터를
 // 쥐고 임시 파일 생성·게시·기존 항목 확인을 모두 그 디렉터리 기준(openat·linkat·unlinkat)으로 하므로, 세션 중 DIR 경로가
 // 다른 디렉터리나 링크로 바뀌어도 원문은 처음 연 디렉터리에 들어간다.
-// The writer holds a shared directory lock until the recording is published or abandoned.
+// 기록을 게시하거나 포기할 때까지 기록기가 디렉터리의 공유 잠금을 유지한다.
 struct SourceAuthentication;
 
 class SourceStore {
@@ -218,7 +218,7 @@ struct StoreEntry {
 // (O_DIRECTORY | O_NOFOLLOW) 그 디스크립터 기준으로만 읽고 지운다. 심볼릭 링크이거나 디렉터리가 아니면
 // RecordError("sources requires a directory that is not a symbolic link"), 열 수 없으면
 // RecordError("cannot open the source store directory")다.
-// Pruning holds an exclusive directory lock from before the scan through removal. Preview does not lock.
+// 정리는 검색 전부터 제거를 마칠 때까지 디렉터리를 배타 잠금한다. 미리 보기에서는 잠그지 않는다.
 class StoreDirectory {
 public:
     StoreDirectory(const std::filesystem::path& directory, std::vector<RecordingFiles> protected_files, bool prune,

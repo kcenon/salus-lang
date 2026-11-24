@@ -1,4 +1,4 @@
-"""Exercise the compiler audit separately from the design-grammar checks."""
+"""설계 문법 검사와 별도로 문서 예제의 실제 컴파일러 검사를 검증한다."""
 
 from pathlib import Path
 import subprocess
@@ -489,7 +489,7 @@ struct Sensor { raw: f64; }""", b"E_NAME", b"read_f64"),
                                        self.grammar, [], {}, section)
         self.assertEqual((accepted["status"], accepted["check_exit"], accepted["diagnostics"]), ("accepted", 0, []))
 
-        # Exercise the same corrected body with real values and an observation of its final distance.
+        # 같은 수정 본문을 실제 값으로 실행해 마지막 거리 결과를 관찰한다.
         fixture = (ROOT / section["source"]).read_text(encoding="utf-8")
         self.put("fixture/doc_coordinates.sal", fixture.replace("module med.doc_coordinates;",
                                                                "module fixture.doc_coordinates;"))

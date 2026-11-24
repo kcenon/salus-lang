@@ -123,7 +123,7 @@ std::optional<double> exact_ratio(PrimeScale scale, Rational residual = {1, 1}) 
 
 struct Atom {
     std::string_view symbol;
-    Dimension dim; // {mass, time, length, temperature}
+    Dimension dim; // {질량, 시간, 길이, 온도}
     PrimeScale scale;
     Rational origin{};               // kelvin 단위이며, 비율 단위는 0이다.
     std::string_view difference{};   // 점 단위일 때만 비어 있지 않다.

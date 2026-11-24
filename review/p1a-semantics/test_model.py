@@ -132,7 +132,7 @@ class ViewerSyntax(unittest.TestCase):
 
 class TypedCells(unittest.TestCase):
     def test_independent_value_and_error_expectations(self):
-        # Values and classifications are stated here independently of the emitter and CLI.
+        # 값과 판정은 소스 생성기 및 CLI와 독립적으로 여기서 정한다.
         expected = {
             "cell-owner-move": Result(None, "5\n"),
             "cell-shared-same-location": Result(None, "8\n8\n12\n"),
