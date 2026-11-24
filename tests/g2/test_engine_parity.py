@@ -799,6 +799,36 @@ fn main() {
 )
 
 
+CLOSURE_RUNS = (
+    Run("move-closure-viewer", "실제 뷰어 축소 소스의 두 단언을 통과한다",
+        "review/p1a-semantics/viewer_callback.sal",
+        (ROOT / "review/p1a-semantics/viewer_callback.sal").read_text(encoding="utf-8"), 0, lines()),
+    Run("move-closure-instances", "호출 사이의 셀 변경, 같은 선언의 새 인스턴스, 스칼라 스냅숏",
+        "review/p1a-semantics/README.md",
+        r'''module closures;
+fn read(value: &Cell<i32>) -> i32 { value.get() }
+fn session(initial: i32) -> i32 {
+    let owner = Cell::new(initial);
+    let advance = move |delta: i32| { owner.set(owner.get() + delta); read(&owner) };
+    let first = advance(2);
+    first * 100 + advance(3)
+}
+fn main() {
+    var factor: i32 = 2;
+    let take = move || { factor };
+    factor = 5;
+    assert(take() == 2);
+    let shadowed = Cell::new(8);
+    let shadow = move |shadowed: i32| { shadowed + 3 };
+    assert(shadow(3) == 6);
+    assert(shadowed.get() == 8);
+    io::println(session(10));
+    io::println(session(40));
+}
+''', 0, lines("1215", "4245")),
+)
+
+
 # ===== 표 등록부 ============================================================================================
 # 시험 메서드 이름 → 그 메서드가 실행하는 사례 표.
 #   test_case_tables_are_registered  모듈의 사례 표는 모두 정확히 한 번 여기에 있고, 여기의 이름은 모두 unittest가 수집하는
@@ -812,6 +842,7 @@ SUITES = {
     "test_task_scenarios_under_every_schedule": (TASK_RUNS,),
     "test_drop_order_contracts_units_and_coordinates": (SCALAR_RUNS,),
     "test_cell_values_and_shared_loans": (CELL_RUNS,),
+    "test_local_move_closures": (CLOSURE_RUNS,),
     "test_recursion_depth_boundaries": (DEPTH_RUNS,),
     "test_text_length_and_content_boundaries": (TEXT_RUNS,),
 }
@@ -990,6 +1021,9 @@ class EngineParity(unittest.TestCase):
         self.check_runs()
 
     def test_cell_values_and_shared_loans(self):
+        self.check_runs()
+
+    def test_local_move_closures(self):
         self.check_runs()
 
     def test_recursion_depth_boundaries(self):

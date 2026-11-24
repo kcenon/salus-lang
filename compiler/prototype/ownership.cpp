@@ -299,8 +299,15 @@ private:
             timeouts_.pop_back();
             break;
         }
+        case K::MoveClosure:
+            for (const auto& capture : *facts_(e).captures) {
+                const Place source{lookup(capture.name), capture.name, {}, {}};
+                if (capture.owned) move_place(source, e);
+                else use_place(source, e);
+            }
+            break;
         case K::Call:
-            if (e.text == "assert") {
+            if (facts_(e).assertion) {
                 const int previous = std::exchange(borrowed_until_, static_cast<int>(bindings_.size()));
                 expr(e.args.front(), Mode::Borrow);
                 borrowed_until_ = previous;

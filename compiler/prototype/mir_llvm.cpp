@@ -1748,13 +1748,14 @@ private:
             values.push_back(load(src));
         }
         hit("mir.call", ins.pos);
+        const bool repl_dispatch = ctx_.repl && !ins.local_closure_call;
         if (ctx_.owning) {
             ctx_.runtime.check_call = true;
             throwing_call("void", "@salus_check_call",
                           "i32 %depth, ptr " + ctx_.pool.c_string(callee.name) + ", ptr " +
                               ctx_.pool.c_string(ctx_.source_of(ins.pos)) + ", " + position_args(ins.pos));
-            // 실행 파일은 피호출자가 소유하는 인수만 옮긴다. REPL은 실제 진입을 확인한 뒤 디스패처에서 옮긴다.
-            if (!ctx_.repl) {
+            // 직접 호출은 피호출자가 소유하는 인수만 옮긴다. REPL 디스패치는 실제 진입을 확인한 뒤 옮긴다.
+            if (!repl_dispatch) {
                 for (std::size_t k = 0; k < ins.args.size(); ++k) {
                     if (owns_type(callee.slots[k]) &&
                         std::find(callee.owners.begin(), callee.owners.end(), k) != callee.owners.end()) {
@@ -1774,7 +1775,7 @@ private:
         if (callee.result == Type::Unit && ins.dst != none) {
             invalid("unit call with destination slot");
         }
-        if (ctx_.repl) {
+        if (repl_dispatch) {
             repl_call(ins, callee, values, depth);
             return;
         }

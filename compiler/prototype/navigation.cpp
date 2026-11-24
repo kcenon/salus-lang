@@ -294,15 +294,20 @@ private:
             expression(e.args.back(), nested, parent);
             return;
         }
-        if (e.kind == K::Block) {
+        const detail::ExprInfo* info = checked(e);
+        if (e.kind == K::Block || e.kind == K::MoveClosure) {
             Scope nested{&scope, {}};
-            statements(e.body, nested, parent);
+            for (const auto& param : e.params)
+                local(nested, param.name, param.name + ": " + param.type.name, param.pos, parent);
+            const auto& body = info && info->closure ? info->closure->body.body : e.body;
+            statements(body, nested, parent);
             return;
         }
         for (const Expr& arg : e.args) expression(arg, scope, parent);
-        const detail::ExprInfo* info = checked(e);
         const detail::Type* type = info ? &info->type : nullptr;
-        if ((e.kind == K::Name || e.kind == K::Call || e.kind == K::Construct) && variants_.contains(e.text)) {
+        if (e.kind == K::Call && info && info->closure) {
+            if (const int* id = scope.find(e.text)) use(name_pos(e.pos), e.text, *id);
+        } else if ((e.kind == K::Name || e.kind == K::Call || e.kind == K::Construct) && variants_.contains(e.text)) {
             use_variant(e.text, e.pos, name_pos(e.pos));
             for (const FieldName& f : e.fields) use(f.pos, f.name, field(e.text, f.name));
         } else if (e.kind == K::Name) {

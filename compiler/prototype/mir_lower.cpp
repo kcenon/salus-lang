@@ -486,6 +486,19 @@ private:
                 continue;
             }
             Index local = none;
+            if (st.kind == Statement::Kind::Let &&
+                analysis_.locals.at(&st).kind == detail::Kind::Closure) {
+                const auto* closure = analysis_.locals.at(&st).closure;
+                auto& storage = closure_slots_[closure];
+                storage.clear();
+                for (const auto& capture : closure->captures) {
+                    const Index source = *scope.find(capture.name);
+                    const Index captured = slot(fn_.slots.at(source));
+                    append(Op::Bind, st.pos, captured, {source});
+                    storage.push_back(captured);
+                }
+                continue;
+            }
             if (st.kind == Statement::Kind::Let) {
                 const auto& init = st.values.front();
                 local = slot(types_.lower(analysis_.locals.at(&st), init.pos));
@@ -890,8 +903,10 @@ private:
 
         if (meta.builtin == B::CellNew) return expression(e.args.front(), scope);
         if (e.kind == K::Unary && e.text == "&") {
+            const Index local = *scope.find(e.args.front().text);
+            if (fn_.slots.at(local) == Type::CellRef) return local; // 캡처한 Cell의 기존 저장 위치다.
             const Index address = slot(Type::CellRef);
-            append(Op::CellAddress, e.pos, address, {*scope.find(e.args.front().text)});
+            append(Op::CellAddress, e.pos, address, {local});
             return address;
         }
         // get의 정수 사본은 다음 인자의 set과 독립적이다.
@@ -917,6 +932,18 @@ private:
         // 다음 피연산자를 낮추기 전에 한 피연산자를 완료한다. 인자나 블록 식 안에
         // 중첩된 조기 반환도 포함한다.
         std::vector<Index> args;
+        if (meta.closure) {
+            const auto& storage = closure_slots_.at(meta.closure);
+            for (std::size_t i = 0; i < storage.size(); ++i) {
+                if (meta.closure->captures[i].owned) {
+                    const Index address = slot(Type::CellRef);
+                    append(Op::CellAddress, e.pos, address, {storage[i]});
+                    args.push_back(address);
+                } else {
+                    args.push_back(storage[i]);
+                }
+            }
+        }
         if (meta.method == detail::Method::Spawn || meta.method == detail::Method::SpawnJob) {
             args.push_back(expression(e.args.front(), scope, true));
             const Expr& call = e.args.at(1);
@@ -1032,6 +1059,7 @@ private:
         if (op == Op::Call) {
             i.target = ids_.at(meta.callee);
             i.predicate_call = meta.predicate_call;
+            i.local_closure_call = meta.closure != nullptr;
             i.direct_repl_call = repl_root_ && repl_root_->kind == Statement::Kind::Tail &&
                                  &e == &repl_root_->values.front();
         }
@@ -1062,6 +1090,7 @@ private:
     Function& fn_;
     std::vector<Index> active_; // 현재 어휘 스코프의 소유 지역 변수와 임시 값이다.
     LoopTargets* loop_ = nullptr;
+    std::unordered_map<const detail::ClosureInfo*, std::vector<Index>> closure_slots_;
     bool live_ = true;
     bool has_post_ = false;
     Index result_ = none;
@@ -1089,6 +1118,10 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
     for (const auto& f : program.functions) {
         ids.emplace(&f, declarations.size());
         declarations.push_back(&f);
+    }
+    for (const auto& closure : analysis.closures) {
+        ids.emplace(&closure->body, declarations.size());
+        declarations.push_back(&closure->body);
     }
     // 살아 있는 객체는 편집된 소스에서 그 타입의 마지막 생성보다 오래 남을 수 있다.
     if (debug || retain_destructors) {

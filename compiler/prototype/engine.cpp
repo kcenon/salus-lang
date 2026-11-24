@@ -175,7 +175,7 @@ bool is_live_handle(Kind kind) {
 
 bool is_owned(const Type& type) {
     const auto kind = leaf_type(type).kind;
-    return kind == Kind::Struct || kind == Kind::Cell || is_live_handle(kind);
+    return kind == Kind::Struct || kind == Kind::Cell || kind == Kind::Closure || is_live_handle(kind);
 }
 
 Type void_type() { return Type{}; }
@@ -280,6 +280,7 @@ std::string type_text(const Type& t) {
         return "i32";
     case Kind::Cell: return "Cell<i32>";
     case Kind::CellRef: return "&Cell<i32>";
+    case Kind::Closure: return "move closure";
     case Kind::Bytes: return "Bytes";
     case Kind::TcpListener: return "TcpListener";
     case Kind::TcpStream: return "TcpStream";
@@ -609,7 +610,8 @@ public:
         }
         return MoveFacts{is_owned(t), t.kind == Kind::Struct && t.structure->decl->destructor.has_value(),
                          t.kind == Kind::Never, info.pattern_exhaustive, &info.borrowed_args,
-                         t.kind == Kind::CellRef,
+                         expr.kind == Expr::Kind::MoveClosure ? &info.closure->captures : nullptr,
+                         info.builtin == Builtin::Assert, t.kind == Kind::CellRef,
                          info.method == Method::CellSet &&
                              analysis_.exprs.at(&expr.args.front()).type.kind == Kind::Cell,
                          iterations};
@@ -617,6 +619,34 @@ public:
 
 private:
     using Scope = Bindings<BindingType>;
+
+    struct ClosureBodyContext {
+        Checker& checker;
+        const Function* function;
+        const Expr* immediate;
+        const Scope* predicate;
+        bool* loop;
+        int depth;
+        bool contract;
+        bool owns;
+        ClosureBodyContext(Checker& c, const Function& fn)
+            : checker(c), function(std::exchange(c.current_function_, &fn)),
+              immediate(std::exchange(c.immediate_, nullptr)), predicate(std::exchange(c.predicate_outer_, nullptr)),
+              loop(std::exchange(c.loop_break_, nullptr)), depth(std::exchange(c.scope_depth_, 0)),
+              contract(std::exchange(c.in_contract_, false)), owns(std::exchange(c.uses_owned_, false)) {
+            c.in_closure_ = true;
+        }
+        ~ClosureBodyContext() {
+            checker.current_function_ = function;
+            checker.immediate_ = immediate;
+            checker.predicate_outer_ = predicate;
+            checker.loop_break_ = loop;
+            checker.scope_depth_ = depth;
+            checker.in_contract_ = contract;
+            checker.uses_owned_ = owns;
+            checker.in_closure_ = false;
+        }
+    };
 
     // 태스크 본문이나 술어는 새로운 제어 흐름 경계를 시작한다. 그 안의 루프는
     // 여전히 자신의 점프를 스스로 처리할 수 있다.
@@ -1006,11 +1036,11 @@ private:
         require_assignable(simple_type(Kind::Bool), type, predicate.pos, "contract predicate");
     }
 
-    void note_call(const Function& callee, Position at) {
-        if (in_cell_) restricted_calls_.push_back({at, &callee, "REPL call"});
+    void note_call(const Function& callee, Position at, std::string display_name = {}) {
+        if (in_cell_) restricted_calls_.push_back({at, &callee, "REPL call", display_name});
         // 콘솔 셀에는 호출자가 없다. 검사된 모듈의 효과 그래프를 셀 간에 유지한다.
         if (!in_cell_) callers_[&callee].push_back(current_function_);
-        if (in_contract_) restricted_calls_.push_back({at, &callee, "contract predicate"});
+        if (in_contract_) restricted_calls_.push_back({at, &callee, "contract predicate", std::move(display_name)});
     }
 
     void note_drops(const Type& type, Position at) {
@@ -1031,8 +1061,8 @@ private:
         if (restricted_calls_.empty()) return;
         const auto checked = loaded_effects ? Effects{} : module_effects();
         const auto& effects = loaded_effects ? *loaded_effects : checked;
-        for (const auto& [pos, callee, context] : restricted_calls_) {
-            const std::string who = std::string(context) + " calls `" + callee->name + "`, which can ";
+        for (const auto& [pos, callee, context, name] : restricted_calls_) {
+            const std::string who = std::string(context) + " calls `" + (name.empty() ? callee->name : name) + "`, which can ";
             if (effects.live_io.contains(callee)) fail(pos, "E_TYPE", who + "perform binary I/O");
             if (std::string_view(context) == "REPL call") continue;
             if (effects.output.contains(callee)) {
@@ -1069,6 +1099,7 @@ private:
                 break;
             case Statement::Kind::Return:
                 if (in_cell_) fail(st.pos, "E_TYPE", "return requires a function");
+                if (in_closure_) fail(st.pos, "E_TYPE", "use a tail expression to return a move closure result");
                 if (in_contract_) fail(st.pos, "E_TYPE", "a contract predicate cannot return from its enclosing function");
                 if (scope_depth_ > 0) {
                     fail(st.pos, "E_TYPE",
@@ -1135,7 +1166,7 @@ private:
     static bool cell_alias(const Expr& e, const Scope& scope) {
         if (e.kind != Expr::Kind::Name) return false;
         const auto* binding = scope.find(e.text);
-        return binding && binding->kind == Kind::CellRef;
+        return binding && binding->kind == Kind::CellRef && !binding->captured_cell;
     }
 
     Type check_cell_reference(const Expr& e, const Scope& scope) {
@@ -1143,18 +1174,120 @@ private:
         if (cell_alias(e, scope)) return check_name(e, scope);
         if (!cell_address(e)) fail(e.pos, "E_TYPE", "expected &owner or the name of a shared Cell reference");
         const Expr& owner = e.args.front();
-        if (owner.kind != Expr::Kind::Name || !scope.find(owner.text) ||
-            scope.find(owner.text)->kind != Kind::Cell)
+        const auto* binding = owner.kind == Expr::Kind::Name ? scope.find(owner.text) : nullptr;
+        if (!binding || (binding->kind != Kind::Cell && !binding->captured_cell))
             fail(owner.pos, "E_TYPE", "a shared Cell reference needs a named Cell<i32> owner");
         check_name(owner, scope);
         return record(e, simple_type(Kind::CellRef));
+    }
+
+    std::vector<FieldName> closure_free_names(const Expr& closure, const Scope& outer) {
+        std::vector<FieldName> names;
+        std::unordered_set<std::string> seen;
+        std::vector<std::unordered_set<std::string>> locals(1);
+        for (const auto& param : closure.params) locals.back().insert(param.name);
+        const auto bind_pattern = [&](const auto& self, const Pattern& pattern) -> void {
+            if (pattern.kind == Pattern::Kind::Binding) locals.back().insert(pattern.path);
+            for (const auto& field : pattern.fields) self(self, field.pattern);
+        };
+        std::function<void(const Expr&)> expression;
+        const auto statements = [&](const std::vector<Statement>& block) {
+            for (const auto& st : block) {
+                for (const auto& value : st.values) expression(value);
+                if (st.kind == Statement::Kind::Let) locals.back().insert(st.name);
+                if (st.kind == Statement::Kind::LetElse)
+                    bind_pattern(bind_pattern, st.patterns.front());
+            }
+        };
+        expression = [&](const Expr& e) {
+            if (e.kind == Expr::Kind::MoveClosure)
+                fail(e.pos, "E_TYPE", "a move closure cannot be nested inside another move closure");
+            if (const auto* captured = outer.find(e.text);
+                captured && (e.kind == Expr::Kind::Name ||
+                             (e.kind == Expr::Kind::Call && captured->kind == Kind::Closure)) &&
+                std::none_of(locals.begin(), locals.end(), [&](const auto& names) { return names.contains(e.text); }) &&
+                seen.insert(e.text).second)
+                names.push_back({e.pos, e.text});
+            for (std::size_t i = 0; i < e.args.size(); ++i) {
+                const auto arm = std::find_if(e.arms.begin(), e.arms.end(), [&](const MatchArm& arm) {
+                    return arm.value == i || arm.guard == i;
+                });
+                if (arm == e.arms.end()) {
+                    expression(e.args[i]);
+                } else {
+                    locals.emplace_back();
+                    bind_pattern(bind_pattern, arm->patterns.front());
+                    expression(e.args[i]);
+                    locals.pop_back();
+                }
+            }
+            if (!e.body.empty()) {
+                locals.emplace_back();
+                statements(e.body);
+                locals.pop_back();
+            }
+        };
+        statements(closure.body);
+        return names;
+    }
+
+    Type check_move_closure(const Statement& st, const Scope& outer) {
+        const Expr& e = st.values.front();
+        if (in_cell_ || st.is_mutable || !st.annotation.name.empty())
+            fail(st.pos, "E_TYPE", "a move closure requires an unannotated local let binding in a function");
+        auto& closure = *analysis_.closures.emplace_back(std::make_unique<ClosureInfo>());
+        auto& fn = closure.body;
+        fn.pos = e.pos;
+        fn.result = {e.pos, "void"}; // 실제 결과 타입은 마지막 식에서 구한다.
+        fn.name = "<move@" + std::to_string(e.pos.line) + ":" + std::to_string(e.pos.column) + ">";
+        fn.body = e.body;
+        Signature signature;
+        Scope scope;
+
+        for (const FieldName& use : closure_free_names(e, outer)) {
+            const Type& source = *outer.find(use.name);
+            const bool owned = source.kind == Kind::Cell;
+            if (!owned && source.kind != Kind::Int32 && source.kind != Kind::Bool)
+                fail(use.pos, "E_TYPE", "a move closure cannot capture " + type_text(source) +
+                     "; supported captures are owned Cell<i32>, i32 and bool");
+            const Type param = owned ? simple_type(Kind::CellRef) : source;
+            closure.captures.push_back({use.name, owned});
+            fn.params.push_back({use.pos, use.name, {use.pos, type_text(param)}});
+            signature.params.push_back(param);
+            scope.locals.emplace(use.name, param).first->second.captured_cell = owned;
+        }
+        for (const Parameter& p : e.params) {
+            Type param = is_shared_cell_reference(p.type.name) ? cell_reference_type(p.type) : resolve_type(p.type);
+            if (param.kind == Kind::Void)
+                fail(p.pos, "E_TYPE", "a closure parameter cannot have type void");
+            if (!scope.locals.emplace(p.name, param).second)
+                fail(p.pos, "E_NAME", "duplicate closure parameter `" + p.name + "`");
+            fn.params.push_back(p);
+            signature.params.push_back(std::move(param));
+        }
+        auto& checked_signature = analysis_.signatures.emplace(&fn, std::move(signature)).first->second;
+        {
+            ClosureBodyContext boundary(*this, fn);
+            for (std::size_t i = 0; i < fn.params.size(); ++i)
+                note_drops(checked_signature.params[i], fn.params[i].pos);
+            checked_signature.result = check_statements(fn.body, scope, false);
+            if (uses_owned_ || !analysis_.structures.empty())
+                check_moves(fn, [this](const Expr& expr) { return move_facts(expr); });
+        }
+        ExprInfo info;
+        info.type = simple_type(Kind::Closure);
+        info.type.closure = &closure;
+        info.closure = &closure;
+        return record(e, std::move(info));
     }
 
     Type check_let(const Statement& st, Scope& scope) {
         require_new_binding(st.name, scope, st.pos);
         const Expr& value = st.values.front();
         Type bound;
-        if (cell_address(value) || cell_alias(value, scope) || is_shared_cell_reference(st.annotation.name)) {
+        if (value.kind == Expr::Kind::MoveClosure) {
+            bound = check_move_closure(st, scope);
+        } else if (cell_address(value) || cell_alias(value, scope) || is_shared_cell_reference(st.annotation.name)) {
             if (st.is_mutable || (!st.annotation.name.empty() && !is_shared_cell_reference(st.annotation.name)))
                 fail(st.pos, "E_TYPE", "a shared Cell reference requires an immutable let binding");
             if (!st.annotation.name.empty()) cell_reference_type(st.annotation);
@@ -1421,7 +1554,11 @@ private:
             return check_field(e, scope);
         case Expr::Kind::String:
             return record(e, simple_type(Kind::Text));
+        case Expr::Kind::MoveClosure:
+            fail(e.pos, "E_TYPE", "bind a move closure to a local let before calling it");
         case Expr::Kind::Name:
+            if (const auto* bound = scope.find(e.text); bound && bound->captured_cell)
+                fail(e.pos, "E_MOVE", "cannot move captured Cell `" + e.text + "` out of a reusable closure");
             if (cell_alias(e, scope)) fail(e.pos, "E_TYPE", "a shared Cell reference cannot escape its local binding");
             return check_name(e, scope);
         case Expr::Kind::Format:
@@ -2052,6 +2189,8 @@ private:
         if (e.text.find("::") != std::string::npos)
             fail(e.pos, "E_SYNTAX", "qualified function path `" + e.text + "` requires an argument list");
         if (const auto* type = scope.find(e.text)) {
+            if (type->kind == Kind::Closure)
+                fail(e.pos, "E_TYPE", "a local move closure can only be called by name");
             if (type->kind == Kind::TaskScope) {
                 fail(e.pos, "E_TYPE",
                      "task scope `" + e.text + "` can only be used as the receiver of a scope method; "
@@ -2204,6 +2343,8 @@ private:
 
     Type check_call(const Expr& e, const Scope& scope) {
         const std::string path = compact(e.text);
+        if (const auto* local = scope.find(path); local && local->closure)
+            return check_user_call(e, local->closure->body, path, scope, local->closure);
         const auto* owner = enum_owner(path, e.pos);
         if (owner && owner->variant_indices.contains(variant_name(path)))
             return check_variant(e, scope, *owner, VariantForm::Tuple);
@@ -2413,33 +2554,37 @@ private:
     }
 
     // 인자와 결과는 같은 모듈 안의 호출과 같은 규칙으로 검사한다. path는 작성한 호출 경로이며 진단에 그대로 쓴다.
-    Type check_user_call(const Expr& e, const Function& fn, const std::string& path, const Scope& scope) {
+    Type check_user_call(const Expr& e, const Function& fn, const std::string& path, const Scope& scope,
+                         const ClosureInfo* closure = nullptr) {
         ExprInfo info;
+        const std::size_t hidden = closure ? closure->captures.size() : 0;
         const Signature& sig = analysis_.signatures.at(&fn);
         if (fn.is_async && immediate_ != &e) {
             fail(e.pos, "E_TYPE",
                  "`" + path + "` is an async function; await the call directly (`" + path +
                      "(...).await`) or spawn it in a task scope, futures are not values");
         }
-        require_arity(e, path, sig.params.size(), e.args.size());
+        require_arity(e, path, sig.params.size() - hidden, e.args.size());
         for (std::size_t i = 0; i < e.args.size(); ++i) {
-            const Type t = sig.params[i].kind == Kind::CellRef
+            const Type& expected = sig.params[i + hidden];
+            const Type t = expected.kind == Kind::CellRef
                 ? check_cell_reference(e.args[i], scope)
-                : check_expected(e.args[i], scope, sig.params[i]);
-            require_signature_type(sig.params[i], t, e.args[i].pos,
-                               "argument " + std::to_string(i + 1) + " (`" + fn.params[i].name +
+                : check_expected(e.args[i], scope, expected);
+            require_signature_type(expected, t, e.args[i].pos,
+                               "argument " + std::to_string(i + 1) + " (`" + fn.params[i + hidden].name +
                                    "`) of `" + path + "`");
         }
         for (std::size_t i = 0; i < e.args.size(); ++i) {
-            if (is_live_handle_borrow(fn.params[i].type.name)) {
+            if (is_live_handle_borrow(fn.params[i + hidden].type.name)) {
                 check_live_borrow(e.args[i]);
                 info.borrowed_args.resize(e.args.size());
                 info.borrowed_args[i] = true;
             }
         }
         info.callee = &fn;
+        info.closure = closure;
         info.predicate_call = in_contract_;
-        note_call(fn, e.pos);
+        note_call(fn, e.pos, closure ? path : std::string{});
         info.type = sig.result;
         return record(e, std::move(info));
     }
@@ -2688,13 +2833,12 @@ private:
             fail(e.pos, "E_TYPE", "malformed method call without a receiver");
         }
         // 스코프 메서드는 자신의 어휘적 바인더를 직접 빌린다.
-        if (e.args[0].kind == Expr::Kind::Name) {
-            const Type* bound = scope.find(e.args[0].text);
-            if (bound != nullptr && bound->kind == Kind::TaskScope) return check_scope_method(e, scope, *bound);
-        }
-        const Type receiver = cell_alias(e.args[0], scope)
-            ? check_cell_reference(e.args[0], scope)
-            : check_expr(e.args[0], scope);
+        const Expr& target = e.args[0];
+        const auto* bound = target.kind == Expr::Kind::Name ? scope.find(target.text) : nullptr;
+        if (bound && bound->kind == Kind::TaskScope) return check_scope_method(e, scope, *bound);
+        const Type receiver = bound && bound->kind == Kind::CellRef
+            ? check_name(target, scope)
+            : check_expr(target, scope);
         require_value(receiver, e.args[0].pos, "method `." + e.text + "()`");
         const std::string& name = e.text;
         if (receiver.kind == Kind::Channel && (name == "send" || name == "recv")) {
@@ -2919,6 +3063,7 @@ private:
         }
         check_operand(task, scope);
         const ExprInfo& inner = analysis_.exprs.at(&task);
+        if (inner.closure) fail(task.pos, "E_TYPE", "a local move closure cannot be submitted as a task");
         if (job) {
             if (!inner.callee || inner.callee->is_async || inner.type.kind != Kind::Int32)
                 fail(task.pos, "E_TYPE", "a CPU job needs a synchronous Salus function returning i32");
@@ -3414,13 +3559,19 @@ private:
     FunctionSet live_io_effects_;
     std::unordered_set<const Function*> reads_input_; // io::read_line을 직접 호출하는 함수다.
     std::unordered_set<const Function*> task_effects_; // 태스크, 채널, 원자 변수 또는 시계에 대한 관찰 가능한 연산이다.
-    struct RestrictedCall { Position pos; const Function* callee; const char* context; };
+    struct RestrictedCall {
+        Position pos;
+        const Function* callee;
+        const char* context;
+        std::string display_name{};
+    };
     std::unordered_set<const Function*> cell_writes_;
     std::vector<RestrictedCall> restricted_calls_;
     const Expr* immediate_ = nullptr; // `.await` 또는 `.spawn(...)`이 소비하는 피연산자다.
     int scope_depth_ = 0;             // 현재 함수를 감싸는 task::scope 본문들이다.
     Analysis& analysis_;
     bool in_cell_ = false;
+    bool in_closure_ = false;
     Unit mm_;
 };
 
@@ -3433,6 +3584,7 @@ struct Object;
 struct Value {
     double number = 0.0;
     std::int32_t integer = 0; // i32 값이며 절대 double을 거치지 않는다.
+    std::shared_ptr<std::vector<Value>> closure;
     std::int32_t* cell_ref = nullptr; // 어휘적 대여는 소유 셀의 저장 위치를 넘지 않는다.
     I32Range range{};
     bool boolean = false;
@@ -4056,6 +4208,14 @@ private:
             co_return v;
         }
         switch (e.kind) {
+        case Expr::Kind::MoveClosure: {
+            Value value;
+            value.closure = std::make_shared<std::vector<Value>>();
+            value.closure->reserve(meta.closure->captures.size());
+            for (const auto& capture : meta.closure->captures)
+                value.closure->push_back(env.find(capture.name)->value);
+            co_return value;
+        }
         case Expr::Kind::Boolean: {
             Value v;
             v.boolean = e.text == "true";
@@ -4145,7 +4305,8 @@ private:
         case Expr::Kind::Unary: {
             if (e.text == "&") {
                 Value reference;
-                reference.cell_ref = &env.find(e.args.front().text)->value.integer;
+                auto& owner = env.find(e.args.front().text)->value;
+                reference.cell_ref = owner.cell_ref ? owner.cell_ref : &owner.integer;
                 co_return reference;
             }
             Value v = co_await eval(e.args[0], env);
@@ -4432,7 +4593,19 @@ private:
         }
         if (meta.callee == nullptr) fail(e.pos, "E_RUNTIME", "missing checked callee");
         std::vector<Value> args;
-        args.reserve(e.args.size());
+        const auto captures = meta.closure ? env.find(e.text)->value.closure : nullptr;
+        const std::size_t hidden = captures ? captures->size() : 0;
+        args.reserve(hidden + e.args.size());
+        for (std::size_t i = 0; i < hidden; ++i) {
+            auto& captured = captures->at(i);
+            if (meta.closure->captures[i].owned) {
+                Value reference;
+                reference.cell_ref = &captured.integer;
+                args.push_back(std::move(reference));
+            } else {
+                args.push_back(captured);
+            }
+        }
         for (std::size_t i = 0; i < e.args.size(); ++i) {
             const Expr& arg = e.args[i];
             Value value;

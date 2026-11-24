@@ -13,7 +13,7 @@
 | `Boolean` | 간접 | — | `unwind-assert`의 리터럴 false에서 단언 실패. 비교 결과는 `Binary`가 낸다. |
 | `String` | 간접 | — | `argument-order`의 left·right 출력과 `drop-normal` 감사의 문자열 리터럴. 동적 문자열은 별도다. |
 | `Copy` | 없음 | — | 대입·피연산자 스냅숏·이동 경로의 복사를 따로 확인하지 않는다. `mir.bind`는 Bind에서만 난다. |
-| `Bind` | 직접 | `mir.bind` | `argument-order`의 결과 바인딩. 소유값·빌린 슬롯·재바인딩의 변형은 구별하지 않는다. |
+| `Bind` | 직접 | `mir.bind` | `argument-order`의 결과 바인딩. 소유값·빌린 슬롯·재바인딩의 변형은 구별하지 않는다. 클로저 캡처용 슬롯 초기화는 별도 회귀다. |
 | `Unary` | 간접 | — | `timeout-cancel`의 `!completed`와 timeout 출력. 정수 부호 반전 오버플로는 등록 사례에 없다. |
 | `Binary` | 직접 | `mir.arithmetic`, `panic.integer-div-zero`, `panic.integer-overflow` | f64 덧셈·곱셈, i32 0 나눗셈·덧셈 오버플로. 비교는 산술 적중을 내지 않는다. `ApplyAffine`·`Distance`도 산술 ID를 쓰며, 정수 오버플로 ID는 `Unary`와 공유한다. |
 | `ToFloat` | 없음 | — | i32에서 f64로 변환하는 캐스트에 대한 등록 지점이 없다. |
@@ -49,7 +49,7 @@
 | `JumpExpired` | 없음 | — | 3틱 기한은 열 때 아직 지나지 않았다. 이미 지난 기한에서 본문을 건너뛰는 간선은 등록되지 않았다. |
 | `JumpCancelled` | 간접 | — | `timeout-cancel`의 자식이 잠들기 뒤 정상 흐름을 건너뛰어 Guard를 해제한다. 스케줄러 취소 기록이 개별 분기를 표시하지 않는다. |
 | `CancelReturn` | 간접 | — | `timeout-cancel`에서 자식이 취소로 끝나고 합류한다. `mir.return`은 정상 Return에만 붙는다. |
-| `Call` | 직접 | `mir.call` | `argument-order`·`nested-call`의 동기 함수 호출. 비동기·계약·재귀 호출마다 하한을 충족했다는 근거는 없다. |
+| `Call` | 직접 | `mir.call` | `argument-order`·`nested-call`의 동기 함수 호출. 비동기·계약·재귀 호출마다 하한을 충족했다는 근거는 없다. 소유 캡처를 전달하는 지역 클로저 호출은 별도 회귀다. |
 | `Print` | 간접 | — | 등록 `stdout`의 내용·순서·중복을 대조한다. 로깅 형식과 단위 출력의 변형은 별도다. |
 | `Format` | 없음 | — | 문자열 보간은 등록 세트 밖이다. 분기 사례의 합성 진입점에는 원본 예제의 보간이 없다. |
 | `Audit` | 간접 | — | 등록 정리 사례에서 `trace::audit`의 내용·순서를 대조한다. |

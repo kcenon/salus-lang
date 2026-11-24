@@ -62,6 +62,9 @@ bool same_expr(const ast::Expr& a, const ast::Expr& b) {
                 std::ranges::equal(x.patterns, y.patterns, same_pattern);
         })
         && std::ranges::equal(a.fields, b.fields, same_field_name)
+        && std::ranges::equal(a.params, b.params, [](const ast::Parameter& x, const ast::Parameter& y) {
+            return x.name == y.name && same_type(x.type, y.type);
+        })
         && std::ranges::equal(a.args, b.args, same_expr)
         && same_statements(a.body, b.body);
 }

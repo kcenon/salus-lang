@@ -121,6 +121,7 @@ struct Instruction {
     // 또는 그 밖의 모든 피연산자에 대해서는 빈 문자열이다.
     std::vector<std::string> format_units;
     bool predicate_call = false;
+    bool local_closure_call = false; // 캡처 저장 위치와 같은 코드 판의 지역 함수만 실행한다.
     bool direct_repl_call = false; // The outermost program call of a native cell bypasses its breakpoint.
 };
 

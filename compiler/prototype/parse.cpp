@@ -2066,7 +2066,7 @@ private:
                 return !is_reserved(cur_.text) || cur_.text == "true" || cur_.text == "false" ||
                        cur_.text == "self" || cur_.text == "if" || cur_.text == "match" ||
                        cur_.text == "while" || cur_.text == "for" || cur_.text == "break" ||
-                       cur_.text == "continue";
+                       cur_.text == "continue" || cur_.text == "move";
             case Tok::Punct:
                 return is_punct("(") || is_punct("[") || is_punct("-") || is_punct("!") || is_punct("&") ||
                        (is_punct("{") && allow_struct_literal_);
@@ -2446,6 +2446,37 @@ private:
         expect_punct(")", "to close the argument list");
     }
 
+    Expr parse_move_closure() {
+        const Position pos = cur_.pos;
+        DepthGuard guard(*this, pos);
+        advance(); // move
+        Expr closure = make_node(Expr::Kind::MoveClosure, pos, {});
+        if (is_punct("||")) {
+            advance();
+        } else {
+            mark(formatting::Role::Prefix);
+            expect_punct("|", "after move to open the capture closure's parameters");
+            if (!is_punct("|")) {
+                for (;;) {
+                    Parameter param;
+                    param.pos = cur_.pos;
+                    param.name = expect_name("a closure parameter name");
+                    expect_punct(":", "followed by the closure parameter type");
+                    param.type = parse_type();
+                    closure.params.push_back(std::move(param));
+                    if (!is_punct(",")) break;
+                    advance();
+                    if (is_punct("|")) break;
+                }
+            }
+            mark(formatting::Role::BinderClose);
+            expect_punct("|", "to close the capture closure's parameters");
+        }
+        parse_block(closure.body, "move closure body");
+        seal(closure);
+        return closure;
+    }
+
     Expr parse_primary() {
         const Position pos = cur_.pos;
         switch (cur_.kind) {
@@ -2469,6 +2500,7 @@ private:
                     return boolean;
                 }
                 if (cur_.text == "if" || cur_.text == "while") return parse_conditional();
+                if (cur_.text == "move") return parse_move_closure();
                 if (cur_.text == "match") return parse_match();
                 if (cur_.text == "for") return parse_for();
                 if (cur_.text == "break" || cur_.text == "continue") return parse_jump();

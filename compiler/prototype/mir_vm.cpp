@@ -144,11 +144,12 @@ private:
                               "double panic while unwinding: " + secondary.message}};
     }
 
-    void push_frame(const Module& origin, Index index, Index result_slot) {
+    void push_frame(const Module& origin, Index index, Index result_slot,
+                    std::shared_ptr<const CodeRevision> local_closure_image = {}) {
         const Module* image = &origin;
         unsigned revision = 1;
         std::shared_ptr<int> lease;
-        auto retained = job_image_;
+        auto retained = local_closure_image ? std::move(local_closure_image) : job_image_;
         if (debugger_ && debugger_->live) {
             auto& live = *debugger_->live;
             const Function& declared = origin.functions.at(index);
@@ -949,7 +950,7 @@ void Machine::step() {
             arguments.push_back(transfer_owner ? transfer(frame, inst.args[i]) : slot(frame, inst.args[i]));
         }
         frame.pc = next;
-        push_frame(*frame.image, inst.target, inst.dst);
+        push_frame(*frame.image, inst.target, inst.dst, inst.local_closure_call ? frame.retained : nullptr);
         Frame& callee_frame = frames_.back();
         for (std::size_t i = 0; i < arguments.size(); ++i) {
             callee_frame.slots[i] = std::move(arguments[i]);

@@ -4344,6 +4344,19 @@ fn failed(value: str) { let message = f"owned {value}"; assert(false); }
                              dict.fromkeys(tests, "passed"))
 
     @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_repl_native_local_closure_consumes_argument_once(self):
+        self.write("""module closures;
+struct Token { id: i32; ~Token() { trace::audit("closed"); } }
+fn consume() -> i32 {
+    let action = move |token: Token| { token.id };
+    action(Token { id: 5 })
+}
+""")
+        result = self.repl("consume()\n", "--engine", "native", self.source)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, "5\n", "audit:<masked>\n"))
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
     def test_repl_native_nominal_cells_keep_privacy_and_move_checks(self):
         self.write("module sample; import left; import right; fn ready() -> bool { true }")
         module = """module NAME;

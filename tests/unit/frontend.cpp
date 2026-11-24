@@ -31,6 +31,8 @@
 #include <algorithm>
 #include <cstdio>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <set>
@@ -1083,6 +1085,9 @@ constexpr ReloadRow kReloads[] = {
      "module m;\nasync fn work(b: i32) -> i32 { b }\nfn main() {}\n", "compatible {work}", "매개변수 이름 변경은 본문 변경이다"},
     {"reload-sync-body", "module m;\nfn helper() -> i32 { 1 }\nfn main() {}\n",
      "module m;\nfn helper() -> i32 { 2 }\nfn main() {}\n", "compatible {}", "동기 함수 본문 변경은 목록에 넣지 않는다"},
+    {"reload-closure-parameters", "module m;\nasync fn work() { let call = move |x: i32| { true }; }\nfn main() {}\n",
+     "module m;\nasync fn work() { let call = move |x: bool| { true }; }\nfn main() {}\n",
+     "compatible {work}", "지역 클로저의 매개변수 변경은 활성 async 함수의 본문 변경으로 센다"},
     {"reload-signature", "module m;\nfn helper() -> i32 { 1 }\nfn main() {}\n",
      "module m;\nfn helper() -> f64 { 1.0 }\nfn main() {}\n", "incompatible", "결과 타입이 바뀌면 호환되지 않는다"},
     {"reload-struct-layout", "module m;\nstruct S { a: i32; }\nfn main() {}\n",
@@ -1506,6 +1511,68 @@ fn main() {
                            "fn main() { let c = Cell::new(0); assert(change(&c)); }"));
 }
 
+void test_move_closure() {
+    Table table("move_closure", "P1a 렌더러 없는 뷰어");
+    const auto actual = attempt([] {
+        const auto source = std::filesystem::path(__FILE__).parent_path() /
+                            "../../review/p1a-semantics/viewer_callback.sal";
+        std::ifstream input(source);
+        if (!input) return std::string("could not read viewer fixture");
+        std::ostringstream text, ast_out, mir_out, audit;
+        text << input.rdbuf();
+        const auto program = salus::parse(text.str());
+        salus::check(program);
+        salus::execute(program, ast_out, audit);
+        salus::mir::run(salus::mir::lower(program), mir_out, audit, nullptr, {});
+        return "executed\n" + ast_out.str() + mir_out.str() + audit.str();
+    });
+    table.check("move-closure/viewer", "실제 축소 소스의 두 단언이 통과한다", "executed\n", actual);
+    const auto diagnostic = [](std::string_view source) {
+        return attempt([&] {
+            salus::check(salus::parse("module cells;\n" + std::string(source)));
+            return std::string("accepted");
+        });
+    };
+    table.check("move-closure/capture-moves-owner", "캡처 이후 원래 소유 셀을 읽을 수 없다",
+                "2:67: [E_MOVE] use of moved value 'c'",
+                diagnostic("fn main() { let c = Cell::new(0); let read = move || { c.get() }; c.get(); }"));
+    table.check("move-closure/capture-shared-ref", "지역 대여를 소유 캡처에 보관할 수 없다",
+                "2:68: [E_TYPE] a move closure cannot capture &Cell<i32>; supported captures are owned Cell<i32>, i32 and bool",
+                diagnostic("fn main() { let c = Cell::new(0); let r = &c; let read = move || { r.get() }; }"));
+    table.check("move-closure/capture-borrowed-owner", "공유 대여 중인 소유 셀을 옮길 수 없다",
+                "2:58: [E_MOVE] cannot change 'c' while a shared Cell reference is live",
+                diagnostic("fn main() { let c = Cell::new(0); let r = &c; let read = move || { c.get() }; }"));
+    table.check("move-closure/callable-escape", "지역 호출자를 집합체에 저장할 수 없다",
+                "2:56: [E_TYPE] a local move closure can only be called by name",
+                diagnostic("fn main() { let read = move || { true }; let stored = [read]; }"));
+    table.check("move-closure/argument-type", "호출은 숨은 캡처 인자가 아닌 작성한 인자에 타입 진단을 붙인다",
+                "2:58: [E_TYPE] argument 1 (`v`) of `adjust` expects i32 but receives bool",
+                diagnostic("fn main() { let adjust = move |v: i32| { v + 1 }; adjust(true); }"));
+    table.check("move-closure/pure-context", "단언은 클로저와 별도 함수를 통한 셀의 간접 변경을 거부한다",
+                "3:83: [E_TYPE] contract predicate calls `change`, which can modify a Cell",
+                diagnostic("fn bump(r: &Cell<i32>) { r.set(1); }\n"
+                           "fn main() { let c = Cell::new(0); let change = move || { bump(&c); true }; assert(change()); }"));
+    table.check("move-closure/parallel", "인자가 없는 지역 클로저도 병렬 잡으로 제출할 수 없다",
+                "2:114: [E_TYPE] a local move closure cannot be submitted as a task",
+                diagnostic("async fn main() { let c = Cell::new(0); let read = move || { c.get() }; "
+                           "task::scope(async |s| { s.spawn_parallel(read()); }).await; }"));
+    table.check("move-closure/reusable-owner", "여러 번 호출하는 클로저에서 캡처한 소유 셀을 꺼낼 수 없다",
+                "3:66: [E_MOVE] cannot move captured Cell `c` out of a reusable closure",
+                diagnostic("fn consume(c: Cell<i32>) {}\n"
+                           "fn main() { let c = Cell::new(0); let action = move || { consume(c); }; action(); }"));
+    table.check("move-closure/bare-capture-alias", "캡처의 내부 참조가 암시적 별칭을 만들지 않는다",
+                "2:70: [E_MOVE] cannot move captured Cell `c` out of a reusable closure",
+                diagnostic("fn main() { let c = Cell::new(0); let action = move || { let alias = c; alias.get() }; action(); }"));
+    table.check("move-closure/needs-explicit-borrow", "공유 인자에 캡처를 넘기려면 &를 쓴다",
+                "3:63: [E_TYPE] expected &owner or the name of a shared Cell reference",
+                diagnostic("fn read(p: &Cell<i32>) -> i32 { p.get() }\n"
+                           "fn main() { let c = Cell::new(0); let action = move || { read(c) }; action(); }"));
+    table.check("move-closure/definition-only", "클로저를 정의만 하면 바디의 셀 변경이 실행되지 않는다",
+                "accepted",
+                diagnostic("fn pure() -> bool { let c = Cell::new(0); "
+                           "let unused = move || { c.set(1); true }; true }\nfn main() { assert(pure()); }"));
+}
+
 struct MirGuardRow {
     const char* id;
     const char* statement;
@@ -1762,6 +1829,7 @@ int main() {
     test_ownership();
     test_owned_cell();
     test_shared_cell();
+    test_move_closure();
     test_mir_guards();
     test_mir_input();
     test_mir_projections();

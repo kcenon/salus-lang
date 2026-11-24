@@ -94,6 +94,13 @@ struct MatchArm {
     std::size_t value;
 };
 
+struct Parameter {
+    Position pos;
+    std::string name;
+    TypeRef type;
+    bool exported = false; // 구조체 필드는 내보낼 수 있다.
+};
+
 struct Expr {
     enum class Kind {
         Number, String, Name, Format, Call, Method, Unary, Binary, Cast,
@@ -124,6 +131,7 @@ struct Expr {
         Range,     // lower..upper 또는 lower..=upper: args = lower, upper(둘 다 항상 존재한다)이고,
                    // text는 정확히 ".." 또는 "..="이며, pos는 연산자 위치다. 결합성이 없고
                    // '||'보다 우선순위가 낮다. 원소 타입(Range<i32>)은 검사기가 결정한다.
+        MoveClosure, // params와 body를 가진 지역 소유 캡처 클로저다.
     };
     Kind kind;
     Position pos;
@@ -134,6 +142,7 @@ struct Expr {
     std::vector<Statement> body; // 블록 문장이다(Kind::Block에만 해당).
     std::vector<FieldName> fields; // 이름 있는 초기화 식이다(Kind::Construct에만 해당).
     std::vector<MatchArm> arms; // Match, IfLet, WhileLet, For에 쓴다.
+    std::vector<Parameter> params{}; // MoveClosure에만 해당한다.
     bool implicit_else = false; // 실패 블록을 작성하지 않은 IfLet은 불일치 시 void를 낸다.
 };
 
@@ -146,13 +155,6 @@ struct Statement {
     std::vector<Expr> values; // LetElse: 대상, 그다음 선택적 실패 블록이다.
     std::vector<Pattern> patterns{}; // LetElse에만 해당하며, else 없는 let은 반박 불가능해야 한다.
     bool is_mutable = false; // 'var'로 작성한 Let 또는 LetElse이며, 바인딩하는 모든 이름이 가변이다.
-};
-
-struct Parameter {
-    Position pos;
-    std::string name;
-    TypeRef type;
-    bool exported = false; // 구조체 필드는 내보낼 수 있다.
 };
 
 struct Contract {

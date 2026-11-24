@@ -1228,7 +1228,8 @@ MAX_ERRORS_CASES = (
 # 작성할 때 switch 머리에 도달 기록을 넣은 저장소 밖 사본으로 확인했다(예외: Construct는 e.kind switch(mir_lower.cpp:776)
 # 앞의 구조체 분기(:753)가, Method::Spawn·SpawnJob은 메서드 switch(:894) 앞의 전용 분기(:835, :857에서 반환)가 맡아 각
 # switch에 닿지 않고, Method::None은 수신자에서 흐름이 끝나 switch에 닿지 않는다. Cell 생성·읽기·쓰기는 스칼라 슬롯용
-# 전용 경로에서 낮춘다). 이 표는 그 도달 여부를 다시 확인하지 않는다.
+# 전용 경로에서 낮춘다. MoveClosure와 Closure 타입은 지역 let의 캡처 슬롯 초기화에서 처리한다).
+# 이 표는 그 도달 여부를 다시 확인하지 않는다.
 MIR = ("run --engine mir",)
 MIR_BASIS = "compiler/prototype/mir_lower.cpp:13 (unsupported → E_MIR), :36·:834·:967·:982 (네 switch)"
 
@@ -1299,6 +1300,12 @@ MIR_CASES = (
          "module m;\nfn bump(r: &Cell<i32>) { r.set(r.get() + 3); }\n"
          "fn main() { let cell = Cell::new(4); let alias = &cell; bump(alias); io::println(cell.get()); }\n",
          (0, "7\n", ""), MIR, mir=(("type.kind", "CellRef"),)),
+    Case("OK-mir-move-closure", "이동 클로저 호출 사이에 자신의 Cell 변경을 보존한다",
+         "compiler/prototype/mir_lower.cpp (클로저 캡처 슬롯과 지역 호출); review/p1a-semantics/README.md",
+         "module m;\nfn main() {\n    let cell = Cell::new(2);\n"
+         "    let advance = move |delta: i32| { cell.set(cell.get() + delta); cell.get() };\n"
+         "    io::println(advance(3));\n    io::println(advance(7));\n}\n",
+         (0, "5\n12\n", ""), MIR, mir=(("type.kind", "Closure"), ("e.kind", "MoveClosure"))),
     Case("OK-mir-virtual-clock", "time::sleep_until·time::now와 기한이 지난 task::timeout_at(false)을 MIR이 낮춘다",
          f"{MIR_BASIS}; docs/usage.md#가상-시계로-타임아웃-재현하기",
          "module m;\nasync fn main() {\n    time::sleep_until(3).await;\n    io::println(time::now());\n"

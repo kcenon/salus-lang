@@ -25,9 +25,10 @@ enum class Frame { Lps, Ras };
 // Atomic은 공유되는 순차 일관 i32 셀(AtomicI32)의 불투명한 Copy 핸들이다.
 // 복사본과 복제본은 같은 셀을 공유한다.
 enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId, Array, Struct,
-                  Channel, TaskScope, Atomic, Cell, CellRef, JobPriority, Range, Bytes, TcpListener, TcpStream };
+                  Channel, TaskScope, Atomic, Cell, CellRef, Closure, JobPriority, Range, Bytes, TcpListener, TcpStream };
 
 struct StructInfo;
+struct ClosureInfo;
 
 // 같은 수치라도 단위·좌표계·배열 요소가 다르면 다른 타입이다. 분류값과 그에 딸린 정보를 함께 비교한다.
 struct Type {
@@ -43,6 +44,7 @@ struct Type {
     std::int32_t length = 0;             // Array 전용이다. 논리적 길이다.
     int rank = 0;                        // 별도의 let 바인딩에 걸쳐 추론된 배열 계층을 포함한다.
     const StructInfo* structure = nullptr;
+    const ClosureInfo* closure = nullptr;
 };
 
 struct FieldLayout {
@@ -104,6 +106,7 @@ struct ExprInfo {
     live_io::Op live_op = live_io::Op::BytesNew;
     std::vector<bool> borrowed_args;
     bool predicate_call = false;
+    const ClosureInfo* closure = nullptr; // 지역 클로저 생성이나 호출이다.
     const Function* callee = nullptr; // Call의 해석된 사용자 함수다.
     const VariantInfo* variant = nullptr; // 단위, 튜플 또는 이름 있는 열거형 생성자다.
     Method method = Method::None;     // Method 표현식의 해석된 메서드다.
@@ -134,9 +137,15 @@ struct Signature {
     Type result;
 };
 
+struct ClosureInfo {
+    Function body;
+    std::vector<MoveCapture> captures; // 숨은 매개변수는 첫 사용 순서다.
+};
+
 // 검사 중 얻은 식·패턴·서명 정보를 AST 노드와 연결한다. 실행기와 MIR 변환기는 이 결정에서 같은 연산을 선택한다.
 struct Analysis {
     StructTable structures;
+    std::vector<std::unique_ptr<ClosureInfo>> closures;
     std::map<std::string, const Function*> functions;
     std::unordered_map<const Function*, Signature> signatures;
     std::unordered_map<const Expr*, ExprInfo> exprs;
@@ -169,6 +178,7 @@ private:
 struct BindingType : Type {
     explicit BindingType(Type type, bool writable = false) : Type(std::move(type)), is_mutable(writable) {}
     bool is_mutable;
+    bool captured_cell = false; // 내부 매개변수는 참조지만 소스의 바인딩은 소유한 캡처다.
 };
 
 struct CellBindings {
