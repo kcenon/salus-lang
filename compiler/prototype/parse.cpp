@@ -126,6 +126,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -621,8 +622,9 @@ std::string describe(const Token& token) {
 class Parser {
 public:
     explicit Parser(std::string_view source, navigation::Syntax* locations = nullptr,
-                    formatting::Pieces* pieces = nullptr, std::uint32_t file = 0)
-        : lexer_(source, file), locations_(locations), pieces_(pieces) { advance(); }
+                    formatting::Pieces* pieces = nullptr, std::uint32_t file = 0,
+                    std::vector<formatting::SyntaxNode>* items = nullptr)
+        : lexer_(source, file), locations_(locations), pieces_(pieces), items_(items) { advance(); }
 
     // 검사 모드이다; check_program은 첫 토큰에서도 복구할 수 있도록 첫 토큰을 렉싱한다.
     Parser(std::string_view source, std::vector<Diagnostic>& diagnostics, std::size_t limit)
@@ -653,15 +655,19 @@ public:
             missing = first;
             return;
         }
-        parse_module(program);
+        concrete_item(formatting::SyntaxKind::Module, [&] { parse_module(program); });
         parse_after_module(program);
     }
 
     void parse_after_module(Program& program) {
-        while (begins_import()) parse_import(program);
+        while (begins_import())
+            concrete_item(formatting::SyntaxKind::Import, [&] { parse_import(program); });
         require_declaration(program);
         while (cur_.kind != Tok::End) {
-            if (!locations_) { parse_item(program); continue; }
+            if (!locations_) {
+                concrete_item(formatting::SyntaxKind::Declaration, [&] { parse_item(program); });
+                continue;
+            }
             const Lexer saved = lexer_;
             const Token first = cur_;
             const auto type_count = locations_->type_names.size();
@@ -699,6 +705,13 @@ public:
     }
 
 private:
+    template <typename Parse>
+    void concrete_item(formatting::SyntaxKind kind, Parse&& parse) {
+        const auto begin = lexer_.token_begin();
+        parse();
+        if (items_) items_->push_back({kind, begin, last_item_token_end_, std::nullopt});
+    }
+
     void parse_module(Program& program) {
         if (!is_word("module")) {
             syntax_error(cur_.pos, "a Salus source file must begin with 'module <name>;', "
@@ -1079,6 +1092,7 @@ private:
     void advance() {
         last_closed_brace_ = is_punct("}");
         last_end_ = lexer_.position();  // 소비 중인 토큰의 끝
+        if (items_) last_item_token_end_ = lexer_.offset();
         if (diagnostics_) {
             Token next = lexer_.next();  // 어휘 오류가 나면 소비한 토큰이 현재 토큰으로 남는다
             track_group();
@@ -2734,6 +2748,8 @@ private:
     Lexer lexer_;
     navigation::Syntax* locations_;
     formatting::Pieces* pieces_;
+    std::vector<formatting::SyntaxNode>* items_ = nullptr;
+    std::size_t last_item_token_end_ = 0;
     Token cur_;
     Position last_end_{};  // 가장 최근에 소비한 토큰의 배타적 끝
     bool last_closed_brace_ = false;  // 가장 최근에 소비한 토큰이 리터럴 '}'였다
@@ -2830,6 +2846,66 @@ formatting::Pieces formatting::parse_pieces(std::string_view source) {
     Pieces pieces;
     Parser(source, nullptr, &pieces).parse_program(program);
     return pieces;
+}
+
+formatting::ConcreteSyntax formatting::parse_concrete(std::string_view source) {
+    ConcreteSyntax result{std::string(source), {}, {{SyntaxKind::File, 0, source.size(), std::nullopt}}};
+    const std::string_view text = result.source;
+    Pieces pieces;
+    std::vector<SyntaxNode> items;
+    Program program;
+    Parser(text, nullptr, &pieces, 0, &items).parse_program(program);
+
+    // 토큰을 해석하는 파서의 역할 표지를 쓴다. < 비교, 인덱스,
+    // 블록과 레코드 중괄호 등을 문자 모양만으로 혼동하지 않는다.
+    struct Open {
+        std::size_t node;
+        std::string_view delimiter;
+    };
+    std::vector<Open> open;
+    std::size_t next_item = 0;
+    std::size_t item = 0;
+    std::size_t offset = 0;
+    if (result.source.starts_with("\xEF\xBB\xBF")) {
+        result.leaves.push_back({0, 3, Role::ByteOrderMark});
+        offset = 3;
+    }
+    result.leaves.reserve(pieces.size());
+    for (const Piece& piece : pieces) {
+        if (offset < piece.begin) result.leaves.push_back({offset, piece.begin, Role::Whitespace});
+        result.leaves.push_back(piece);
+        offset = piece.end;
+        if (next_item < items.size() && piece.begin == items[next_item].begin) {
+            item = result.nodes.size();
+            result.nodes.push_back(items[next_item++]);
+            result.nodes.back().parent = 0;
+        }
+        const auto raw = text.substr(piece.begin, piece.end - piece.begin);
+        if (raw == ")" || raw == "]" || raw == "}" || piece.role == Role::GenericClose) {
+            if (open.empty() || open.back().delimiter != raw)
+                throw std::logic_error("unbalanced concrete syntax");
+            result.nodes[open.back().node].end = piece.end;
+            open.pop_back();
+        }
+        const auto enter = [&](SyntaxKind kind, std::string_view delimiter) {
+            const auto parent = open.empty() ? item : open.back().node;
+            open.push_back({result.nodes.size(), delimiter});
+            result.nodes.push_back({kind, piece.begin, 0, parent});
+        };
+        if (raw == "(")
+            enter(piece.role == Role::GroupOpen ? SyntaxKind::Grouping : SyntaxKind::Parentheses, ")");
+        else if (raw == "[" || raw == "#[")
+            enter(raw == "#[" ? SyntaxKind::Attribute :
+                  piece.role == Role::IndexOpen ? SyntaxKind::Index : SyntaxKind::Brackets, "]");
+        else if (raw == "{")
+            enter(piece.role == Role::BlockOpen ? SyntaxKind::Block : SyntaxKind::Braces, "}");
+        else if (piece.role == Role::GenericOpen)
+            enter(SyntaxKind::Generic, ">");
+        if (piece.end == result.nodes[item].end) item = 0;
+    }
+    if (!open.empty() || next_item != items.size()) throw std::logic_error("unclosed concrete syntax");
+    if (offset < source.size()) result.leaves.push_back({offset, source.size(), Role::Whitespace});
+    return result;
 }
 
 Program navigation::parse_document(std::string_view source, Syntax& locations) {
