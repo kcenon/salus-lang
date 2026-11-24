@@ -111,6 +111,58 @@ python3 -IB review/m2-equivalence/rehearse.py --engine all --case retry-and-reje
   --fhir-base "$m2_base" --timeout 15 --ack-deadline-ms 250
 ```
 
+### ACK 기한 초과 진단
+
+요청별 기한을 넘기면 종료 코드 2, `incomparable`, `ack_timeout`을 유지하고 `ack_timeout` 객체에 네 필드만 덧붙인다. `request_ordinal`은 사례 전체에서 1부터 세는 요청 순서다. 수신기를 재시작해도 이어서 센다. `deadline_ms`는 지정한 한도이며 `elapsed_ns`는 송신 `drain` 직후부터 해당 경계까지의 단조 시계 관측이다. 메시지·ACK 원문, 환자 식별자, 제어 ID는 이 객체에 포함하지 않는다. `--engine all`에서는 기한을 넘긴 실행기의 `expected` 항목에 객체가 들어간다. 이 오류로 전체 결과가 비교 불가이면 성공 시간 표본과 관측 파일은 발행하지 않는다.
+
+- `frame_wait`는 완전한 프레임을 기다리던 타이머가 만료됐거나, 이벤트 루프에서 유효 프레임을 읽은 시각이 이미 한도를 넘은 경우다. 전자는 타이머가 발신자에게 보고된 시각, 후자는 완전한 프레임의 읽기 완료 시각을 기록한다.
+- `post_validation`은 프레임을 한도 내에 읽었으나 구조·상관·기대 응답 검증을 마친 시각이 한도를 넘은 경우다. 한도와 같은 검증 완료는 통과한다. 두 단계에는 발신자 이벤트 루프의 스케줄 대기도 포함되며, 이 구분만으로 원격 처리나 검증 코드에 지연 원인을 귀속할 수 없다.
+- 사례 전체의 `--timeout`은 `processor_timeout`으로 보고한다. 닫힌 연결과 잘못된 프레임·응답은 기존 오류 종류를 유지한다.
+
+로컬 시험 FHIR에서 첫 ACK 뒤에 수신기를 재시작하고 두 번째 PUT을 보류한다. 두 번째 요청은 동일 원문의 재전송이므로 보류된 PUT은 세 번째 요청의 것이다. 저장소 루트에서 `rustc`가 있는 `PATH`로 아래 명령을 실행하면 합성 입력의 실패 보고가 출력된다. 1,500 ms는 의도적인 지연 재현을 위한 시험 설정이다.
+
+```sh
+python3 -IB - <<'PY'
+import json
+import subprocess
+import sys
+
+sys.path.insert(0, 'tests/m2')
+from test_network import Fixture
+
+fixture = Fixture()
+try:
+    fixture.pause_put_number = 2
+    run = subprocess.run([sys.executable, '-IB', 'review/m2-equivalence/rehearse.py',
+                          '--case', 'retry-and-rejection', '--fhir-base', fixture.base,
+                          '--restart-after', '1', '--ack-deadline-ms', '1500'],
+                         capture_output=True, text=True, timeout=90)
+finally:
+    fixture.close()
+print(run.stdout.strip())
+report = json.loads(run.stdout)
+assert run.returncode == 2 and report['reason'] == 'ack_timeout'
+assert report['ack_timeout']['request_ordinal'] == 3 and report['ack_timeout']['phase'] == 'frame_wait'
+PY
+```
+
+출력 예시에서 `elapsed_ns`는 실행마다 달라진다.
+
+```json
+{
+  "status": "incomparable",
+  "reason": "ack_timeout",
+  "ack_timeout": {
+    "request_ordinal": 3,
+    "phase": "frame_wait",
+    "elapsed_ns": 1501141042,
+    "deadline_ms": 1500
+  }
+}
+```
+
+이 재현은 진단 형식과 요청 순서를 확인하는 제어된 실패다. 기존 Linux x86-64 QEMU 관측을 재실행하거나 이전 실패를 재분류하지 않았다. [단조 시계 경계 시험](../../tests/m2/test_rehearsal.py) · [TCP 재시작과 발행 금지 시험](../../tests/m2/test_network.py)
+
 ### 루프백 기술 리허설과 채택 기준
 
 `38f8a1d`를 기준으로 계측 변경을 적용한 macOS 27.2.1 arm64 호스트에서 실행했다. Python 3.9.6, Rust 1.90.0, Apple Clang 21.0.0과 일반 Salus 빌드를 사용했다. 고정 사례 `training-admission`과 `retry-and-rejection`을 각각 10회 순차 실행했다. 사례마다 시험 FHIR를 새로 띄우고 엔진마다 새 임시 저널을 썼다. 한 번의 호출에서 Rust·AST·MIR·네이티브가 각각 1건 또는 8건을 처리했다. 전체 360건의 ACK가 250 ms 안에 검증됐으며 20번 모두 고정 기대값과 Rust 대조를 통과했다. [원시 단조 시계 표본](../../review/m2-equivalence/evidence/g0-ack-250ms.json) · SHA-256 `cd07184a2721da5c002c6583a75cfee5d37b2f53c9784e71ed08a662a93b7f76`
@@ -175,7 +227,7 @@ macOS 리허설과 같은 `training-admission` 1요청과 `retry-and-rejection` 
 
 **별도 독립 확인** · 고정 20회 이후 같은 컨테이너에서 두 사례를 각각 한 번씩 실행했다. `training-admission`은 네 실행기 모두 일치했다. `retry-and-rejection`은 Rust·AST·MIR이 고정 기대값과 일치했고, 네이티브가 `ack_timeout`으로 전체 종료 상태 2였다. 이 결과는 검토 콘솔의 요약이며 원자료 20회에 합산하지 않았다. 이 대조는 해당 환경에서 250 ms를 일관되게 충족했다고 판정할 수 없음을 보여준다.
 
-`ack_timeout`은 송신 `drain` 뒤 ACK 프레임 전체를 기다리거나 검증 완료 시 한도를 확인하는 경로에서 난다. 현재 실패 보고에는 어느 요청이었는지, ACK 읽기 대기와 검증 완료 검사 중 어느 쪽에서 발생했는지, 초과 시간이나 내부 단계별 소요가 없다. 원인을 확인할 때는 요청 순번과 읽기·검증 경계의 단조 시각을 실패 보고에도 남겨 대조할 수 있다. 이번 기록은 에뮬레이션과 시험 FHIR의 루프백 결과다. 제품의 응답시간 기준과 G0 착수 판정은 별도로 남아 있다.
+`ack_timeout`은 송신 `drain` 뒤 ACK 프레임 전체를 기다리거나 검증 완료 시 한도를 확인하는 경로에서 난다. 당시 실패 보고에는 어느 요청이었는지, ACK 읽기 대기와 검증 완료 검사 중 어느 쪽에서 발생했는지, 초과 시간이나 내부 단계별 소요가 없었다. 후속 [기한 초과 진단](#ack-기한-초과-진단)은 새 실행에서 그 경계와 요청 순서를 기록한다. 이번 기록은 에뮬레이션과 시험 FHIR의 루프백 결과다. 제품의 응답시간 기준과 G0 착수 판정은 별도로 남아 있다.
 
 동일 환경을 준비한 `/work`에서 일반 빌드를 마친 뒤 수집기를 실행한다. 수집기는 원본 명령의 종료 상태가 실패여도 결과 한 줄을 보존한다. 행별 `exit_code`와 `report`로 성공·실패를 판독한다.
 

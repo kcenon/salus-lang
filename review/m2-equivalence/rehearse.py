@@ -66,13 +66,21 @@ TCP_FAILURE = {3: "fhir_unavailable", 4: "not_quiescent", 5: "journal_in_use",
                6: "journal_mismatch", 7: "journal_invalid", 8: "fhir_state_mismatch"}
 
 
-async def read_timed_ack(reader, message, expected_ack, limit_ms):
+class AckDeadlineExceeded(compare.Incomparable):
+    def __init__(self, request_ordinal, phase, elapsed_ns, deadline_ms):
+        super().__init__("ack_timeout")
+        self.details = {"request_ordinal": request_ordinal, "phase": phase,
+                        "elapsed_ns": elapsed_ns, "deadline_ms": deadline_ms}
+
+
+async def read_timed_ack(reader, message, expected_ack, limit_ms, *, request_ordinal):
     # 호출자가 송신 프레임 전체를 넘긴 뒤 이 시계를 시작한다.
     started = time.monotonic_ns()
     try:
         frame = await asyncio.wait_for(reader.readuntil(END), limit_ms / 1000)
     except asyncio.TimeoutError:
-        raise compare.Incomparable("ack_timeout") from None
+        raise AckDeadlineExceeded(request_ordinal, "frame_wait", time.monotonic_ns() - started, limit_ms) from None
+    frame_elapsed_ns = time.monotonic_ns() - started
     ack = parse_ack(frame, message)
     msh = message.partition("\r")[0].split("|")
     if len(msh) <= 9 or not msh[9] or ack["MSA-2"] != msh[9]:
@@ -82,12 +90,16 @@ async def read_timed_ack(reader, message, expected_ack, limit_ms):
         raise compare.Incomparable("invalid_ack")
     elapsed_ns = time.monotonic_ns() - started
     # 이벤트 루프가 늦게 깨어나면 타이머 한도를 지난 읽기가 완료될 수 있다.
-    if elapsed_ns > limit_ms * 1_000_000:
-        raise compare.Incomparable("ack_timeout")
+    limit_ns = limit_ms * 1_000_000
+    if elapsed_ns > limit_ns:
+        if frame_elapsed_ns > limit_ns:
+            raise AckDeadlineExceeded(request_ordinal, "frame_wait", frame_elapsed_ns, limit_ms)
+        raise AckDeadlineExceeded(request_ordinal, "post_validation", elapsed_ns, limit_ms)
     return ack, elapsed_ns
 
 
-async def exchange(command, directory, messages, expected_acks, *, tcp=False, crash=False, ack_deadline_ms=None):
+async def exchange(command, directory, messages, expected_acks, *, tcp=False, crash=False,
+                   ack_deadline_ms=None, request_offset=0):
     try:
         proc = await asyncio.create_subprocess_exec(
             *map(str, command), cwd=directory, stdin=asyncio.subprocess.PIPE,
@@ -113,7 +125,8 @@ async def exchange(command, directory, messages, expected_acks, *, tcp=False, cr
             if ack_deadline_ms is None:
                 acks.append(parse_ack(await reader.readuntil(END), message))
             else:
-                ack, duration = await read_timed_ack(reader, message, expected_acks[i], ack_deadline_ms)
+                ack, duration = await read_timed_ack(reader, message, expected_acks[i], ack_deadline_ms,
+                                                     request_ordinal=request_offset + i + 1)
                 acks.append(ack)
                 elapsed.append(duration)
         if crash:
@@ -250,7 +263,7 @@ async def exchange_scenario(command, sinks, messages, expected_acks, args):
     first, first_elapsed = await exchange(command, sinks, messages[:split], expected_acks[:split], tcp=True,
                                           crash=True, ack_deadline_ms=deadline_ms)
     last, last_elapsed = await exchange(command, sinks, messages[split:], expected_acks[split:], tcp=True,
-                                        ack_deadline_ms=deadline_ms)
+                                        ack_deadline_ms=deadline_ms, request_offset=split)
     return first + last, first_elapsed + last_elapsed
 
 
@@ -321,7 +334,10 @@ def rehearse(args):
             try:
                 results[engine] = observe(engine, args, root, expected, expected_path)
             except compare.Incomparable as exc:
-                results[engine] = 2, {"status": "incomparable", "reason": exc.reason}, []
+                error = {"status": "incomparable", "reason": exc.reason}
+                if isinstance(exc, AckDeadlineExceeded):
+                    error["ack_timeout"] = exc.details
+                results[engine] = 2, error, []
             except (OSError, RecursionError):
                 results[engine] = 2, {"status": "incomparable", "reason": "invalid_input"}, []
         code, report, _ = results[engines[0]]

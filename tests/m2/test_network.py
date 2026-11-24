@@ -31,6 +31,7 @@ class Fixture:
         self.puts = []
         self.reads = []
         self.action = None
+        self.pause_put_number = None
         self.entered = threading.Event()
         self.release = threading.Event()
         self.cached_ids = None
@@ -94,6 +95,9 @@ class Fixture:
                         or self.headers.get_content_type() != "application/fhir+json"):
                     return self.reply(400, {"resourceType": "OperationOutcome"})
                 action, store.action = store.action, None
+                if store.pause_put_number == len(store.puts) + 1:
+                    store.pause_put_number = None
+                    action = "pause"
                 if action == "pause":
                     store.entered.set()
                     if not store.release.wait(5):
@@ -220,6 +224,33 @@ class NetworkRehearsal(unittest.TestCase):
                     self.assertEqual(p["meta"]["lastUpdated"], "2026-11-19T01:00:00Z")
             self.assertEqual(set(self.http.reads), read_ids)
         self.assertEqual(self.http.rows["earlier"], existing)
+
+    def test_timed_ack_reports_scenario_ordinal_after_tcp_restart(self):
+        self.http.pause_put_number = 2
+        output = self.root / "incomplete"
+        try:
+            report = self.cli("--engine", "all", "--case", "retry-and-rejection",
+                              "--fhir-base", self.http.base, "--restart-after", "1",
+                              "--ack-deadline-ms", "1500", "--timeout", "30", "--output", output, code=2)
+        finally:
+            self.http.release.set()
+        self.assertTrue(self.http.entered.is_set())
+        self.assertEqual(set(report), {"status", "expected", "against_rust"})
+        self.assertEqual(report["status"], "incomparable")
+        rust = report["expected"]["rust"]
+        elapsed = rust["ack_timeout"]["elapsed_ns"]
+        self.assertIs(type(elapsed), int)
+        self.assertGreater(elapsed, 0)
+        # The second request is a cached replay; the paused second PUT belongs to the third request.
+        self.assertEqual(rust, {"status": "incomparable", "reason": "ack_timeout",
+                                "ack_timeout": {"request_ordinal": 3, "phase": "frame_wait",
+                                                "elapsed_ns": elapsed, "deadline_ms": 1500}})
+        for engine in ("ast", "mir", "native"):
+            self.assertEqual(report["expected"][engine]["status"], "equivalent")
+            self.assertEqual(report["against_rust"][engine],
+                             {"status": "incomparable", "reason": "capture_unavailable"})
+        self.assertNotIn("ack_timing", report)
+        self.assertFalse(output.exists())
 
     def test_ack_waits_for_put_and_reconnect_replays_after_lost_tcp_ack(self):
         self.http.action = "pause"

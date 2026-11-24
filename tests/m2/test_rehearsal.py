@@ -248,6 +248,7 @@ sys.stdin.buffer.read()
             ("sys.exit(0)\n", "missing_ack"),
             ("sys.stdout.buffer.write(reply[:-1]); sys.stdout.buffer.flush(); sys.exit(0)\n", "invalid_ack"),
             ("reply = reply[:-1]\n", "ack_timeout"),
+            ("reply = b''\n", "ack_timeout"),
             ("reply = reply[1:]\n", "invalid_ack"),
             ("reply = reply.replace(b'SALUS', b'OTHER')\n", "ack_route"),
             ("reply = reply.replace(b'MSA|AA|IN-A01-01', b'MSA|AA|PRIVATE-SENTINEL')\n", "ack_correlation"),
@@ -260,8 +261,19 @@ sys.stdin.buffer.read()
                 deadline = "50" if reason == "ack_timeout" else "5000"
                 report = self.verify(*case, "--processor", processor, "--ack-deadline-ms", deadline,
                                      "--output", output, code=2)
-                self.assertEqual(report, {"status": "incomparable", "reason": reason})
+                expected = {"status": "incomparable", "reason": reason}
+                if reason == "ack_timeout":
+                    elapsed = report["ack_timeout"]["elapsed_ns"]
+                    self.assertIs(type(elapsed), int)
+                    self.assertGreater(elapsed, 0)
+                    expected["ack_timeout"] = {"request_ordinal": 1, "phase": "frame_wait",
+                                               "elapsed_ns": elapsed, "deadline_ms": int(deadline)}
+                self.assertEqual(report, expected)
                 self.assertFalse(output.exists())
+
+        stalled = self.script("import sys\nsys.stdin.buffer.read()\n")
+        report = self.verify(*case, "--processor", stalled, "--ack-deadline-ms", "5000", "--timeout", "0.5", code=2)
+        self.assertEqual(report, {"status": "incomparable", "reason": "processor_timeout"})
 
         changed = self.altered_admission(after_eof="""
 p = sinks / 'patients.json'
@@ -272,21 +284,34 @@ p.write_text(json.dumps(rows))
         report = self.verify(*case, "--processor", changed, "--ack-deadline-ms", "5000", code=1)
         self.assertEqual(report, {"status": "different", "differences": ["patients"]})
 
-    def test_timed_ack_post_read_check_includes_equal_deadline_but_rejects_one_ns_past(self):
+    def test_timed_ack_distinguishes_late_frame_and_validation_at_exact_boundary(self):
         wire, _ = self.raw(frame(self.admission))
         expected, = load(SAMPLES / "reference.json")["acks"]
 
-        async def read(elapsed):
+        async def read(frame_ns, validation_ns, payload=wire.stdout):
             reader = asyncio.StreamReader()
-            reader.feed_data(wire.stdout)
-            with patch.object(rehearse.time, "monotonic_ns", side_effect=(100, 100 + elapsed)):
-                return await rehearse.read_timed_ack(reader, self.admission, expected, 20)
+            reader.feed_data(payload)
+            with patch.object(rehearse.time, "monotonic_ns", side_effect=(100, 100 + frame_ns, 100 + validation_ns)):
+                return await rehearse.read_timed_ack(reader, self.admission, expected, 20, request_ordinal=7)
 
-        ack, elapsed = asyncio.run(read(20_000_000))
-        self.assertEqual((ack["MSA-2"], elapsed), ("IN-A01-01", 20_000_000))
+        bound = 20_000_000
+        ack, elapsed = asyncio.run(read(bound, bound))
+        self.assertEqual((ack["MSA-2"], elapsed), ("IN-A01-01", bound))
+        for frame_ns, validation_ns, phase in ((bound, bound + 1, "post_validation"),
+                                               (bound + 1, bound + 2, "frame_wait")):
+            with self.subTest(phase=phase):
+                with self.assertRaises(rehearse.AckDeadlineExceeded) as raised:
+                    asyncio.run(read(frame_ns, validation_ns))
+                self.assertEqual(raised.exception.reason, "ack_timeout")
+                expected_elapsed = frame_ns if phase == "frame_wait" else validation_ns
+                self.assertEqual(raised.exception.details, {"request_ordinal": 7, "phase": phase,
+                                                           "elapsed_ns": expected_elapsed, "deadline_ms": 20})
+
+        mismatch = wire.stdout.replace(b"MSA|AA|IN-A01-01", b"MSA|AA|PRIVATE-SENTINEL")
         with self.assertRaises(rehearse.compare.Incomparable) as raised:
-            asyncio.run(read(20_000_001))
-        self.assertEqual(raised.exception.reason, "ack_timeout")
+            asyncio.run(read(bound + 1, bound + 2, mismatch))
+        self.assertEqual(raised.exception.reason, "ack_correlation")
+        self.assertNotIsInstance(raised.exception, rehearse.AckDeadlineExceeded)
 
     def test_new_capture_preserves_existing_file_and_reports_missing_executable(self):
         dest = self.work / "original.json"
