@@ -269,3 +269,18 @@ python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k genera
 python3 -IB -m unittest discover -s tests/doc
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
+
+## 함수 본문 생략
+
+시제품의 Markdown 검사에서 함수 본문 전체를 `{ ... }`로 쓸 수 있다. 파서가 원문의 토큰을 읽고 실제 함수 선언을 검사한다. 명시한 반환 타입이 있는 `i32`와 `Result<u8>` 선언을 확인했다. 매개변수 타입, 기본식, `pre`와 `post`의 오류는 Markdown 원문의 행·열에서 검출한다. 성공 타입을 추론하는 `Result<_>`에는 생략한 본문 대신 구체적인 반환 타입을 쓴다. 생략하지 않은 호출자에서 인자 타입, 생략 슬롯 기본식의 출력 효과, 소유 인자 중복 이동의 진단을 대조했다. 생략된 본문의 반환값·효과·소유권은 증거 범위에서 제외한다. 효과를 확인하지 못한 함수에 이르는 호출에는 일반 인자·반환 타입 검사를 적용하며, 효과가 제한된 계약·`assert`·CPU 잡에서는 호출 위치에서 `E_TYPE`을 낸다. [문서 위치 회귀](../../tests/doc/test_compiler_examples.py) · [CLI 회귀](../../tests/prototype/test_cli.py)
+
+이 경로는 `check --library --doc-omissions --stdin NAME`의 표준 입력에 적용된다. 독립 `.sal` 예제와 가져오는 파일은 일반 문법을 사용한다. 일반 `check`, AST·MIR 실행, LLVM 출력과 네이티브 빌드는 생략 표시에 `E_SYNTAX`를 반환한다. 문자열과 주석 속의 `...`는 일반 문법대로 처리한다. 중첩 블록, 다른 토큰이 섞인 함수 본문, 구조체와 반복문의 생략은 이 시제품 검사 경로에서 받아들이지 않는다. 후자의 비함수 생략은 설계 문법에서 인식한다. 생략한 구조체의 필드에 의존하는 블록은 기존 `fragment` 표지로 타입 검사를 유보한다. [문서 검사 경로](../../tools/doccheck/README.md#시제품에서-타입-검사하기)
+
+원문 98건에서 설계 문법은 모두 통과했다. §2.4의 **119행 86열** `connect` 생략 진단과 **130행 42열**의 복구 진단이 사라졌다. 114행 1열의 지역 함수, 복구 중 120행 1열의 `let`, 130행 1열의 `constexpr` 및 합성 래퍼의 닫는 중괄호 진단은 남아 있다. 해당 블록은 구문 오류 때문에 전체 선언의 타입 검사까지 도달하지 않았다. `connect` 한 줄을 그대로 모듈에 둔 대조에서는 `Duration`이 `E_TYPE`이었고, 이를 `f64[s]`로 바꾼 경우에는 `Result<Conn>`이 `E_TYPE`이었다. 두 타입을 `f64[s]`와 `Result<u8>`로 바꾼 대조는 생략 표시를 그대로 두고 통과했다. 다른 블록의 결과와 집계는 이전과 같다. 일반 통과 57건, 지정 진단 일치 3건, 중단 28건, 지정 진단 불일치 3건, 유보 7건이다. 지역 함수와 `constexpr`, 다른 위치의 생략 및 미충족 기대 진단이 남아 있어 §8.6의 전체 문서 타입 검사 완료 조건은 충족되지 않았다. [§2.4 원문](../02-syntax.md#24-함수) · [로드맵 §8.6](../08-roadmap.md#실행되는-문서)
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k documentation_omissions
+python3 -IB -m unittest discover -s tests/doc
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```

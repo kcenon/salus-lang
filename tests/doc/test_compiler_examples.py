@@ -96,7 +96,7 @@ class CompilerExamples(unittest.TestCase):
             ("let value: i32 = 8;\nvalue", None, "accepted", None),
             ("module demo;\nfn score(a: i32, b: i32, c: i32) -> i32 { a + b + c }\n"
              "fn main() { let n = score(1, c: 3, b: 2); }", None, "accepted", None),
-            ("fn broken() -> i32 { ... }", None, "blocked", None),
+            ("fn documented() -> i32 { ... }", None, "accepted", None),
         )
         for text, line, status, expected in inputs:
             with self.subTest(text=text):
@@ -111,6 +111,40 @@ class CompilerExamples(unittest.TestCase):
                     self.assertEqual(item["wrapper"], "async-result-inferred")
                 if expected:
                     self.assertEqual(item["expectations"], [{"line": line, "code": "E_TYPE", "status": expected}])
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_omitted_function_bodies_keep_declaration_diagnostics_on_the_original_columns(self):
+        prefix = "> /* 한글 */ fn documented("
+        for signature, token, expected in (
+            ("value: i32 = 3) -> i32 pre(value > 0) post(r: r > 0)", None, None),
+            ("value: Missing) -> i32", "Missing", "E_TYPE"),
+            ("value: i32 = true) -> i32", "true", "E_TYPE"),
+            ("value: i32) -> i32 pre(false + 1)", "+", "E_TYPE"),
+            ("value: i32) -> i32 post(r: r + 1)", "+", "E_TYPE"),
+            ("value: i32) -> Result<_>", "Result<_>", "E_TYPE"),
+        ):
+            with self.subTest(signature=signature):
+                raw = prefix + signature + " { /* near the omitted body */ ... }"
+                snippet = self.snippet("> ~~~salus\n" + raw + "\n> ~~~\n")
+                marker = {"path": snippet.path, "kind": snippet.kind, "line": snippet.line, "mode": "normal",
+                          "detail": "normal", "expectations": [] if not expected else [{"line": 2, "code": expected}]}
+                item = audit.check_snippet(self.root, SALUS, snippet, marker, self.grammar, [], {})
+                self.assertEqual(item["status"], "expected-errors" if expected else "accepted", item)
+                rows = [(d["line"], d["column"], d["code"], d["origin"]) for d in item["diagnostics"]]
+                if expected:
+                    self.assertEqual(rows, [(2, raw.index(token) + 1, expected, "source")])
+                else:
+                    self.assertEqual(rows, [])
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_standalone_document_example_does_not_enable_function_omissions(self):
+        path = self.put("examples/case.sal", "module real; fn value() -> i32 { ... }\n")
+        snippet = next(s for s in scan(self.root)[1] if s.path == path.relative_to(self.root).as_posix())
+        marker = {"path": snippet.path, "kind": snippet.kind, "line": snippet.line, "mode": "normal",
+                  "detail": "normal", "expectations": []}
+        item = audit.check_snippet(self.root, SALUS, snippet, marker, self.grammar, [], {})
+        self.assertEqual(item["status"], "blocked", item)
+        self.assertEqual([(d["code"], d["origin"]) for d in item["diagnostics"]], [("E_SYNTAX", "source")])
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_actual_named_arguments_remove_the_original_colon_diagnostics(self):

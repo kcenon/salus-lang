@@ -2746,6 +2746,100 @@ async fn later() { time::sleep_until(3).await; assert(true); }''')
     def repl(self, cells, *args):
         return subprocess.run(self.repl_command(*args), input=cells, text=True, capture_output=True, timeout=12)
 
+    def test_documentation_omissions_require_a_library_check_of_the_stdin_source(self):
+        source = '''module sample;
+export fn length(n: i32 = 3) -> i32 pre(n > 0) post(r: r > 0) { ... }
+fn checked() -> Result<u8> { ... }
+fn main() { io::println(length()); let result = checked(); }
+'''
+        self.write(source)
+        result = subprocess.run([BINARY, "check", "--library", "--doc-omissions", "--stdin", self.source],
+                                input=source, capture_output=True, text=True, timeout=10)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+        executable = self.source.with_suffix(".bin")
+        for args in (("check", "--library"), ("run",), ("run", "--engine", "mir"),
+                     ("build", "-o", executable), ("emit-llvm",)):
+            with self.subTest(args=args):
+                result = invoke(*args, self.source)
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertIn("[E_SYNTAX]", result.stderr)
+        self.assertFalse(executable.exists())
+        for args in (("check", "--library", "--doc-omissions"),
+                     ("check", "--doc-omissions", "--stdin"), ("run", "--doc-omissions")):
+            with self.subTest(args=args):
+                invalid = invoke(*args, self.source)
+                self.assertEqual((invalid.returncode, invalid.stdout), (2, ""))
+        imported = self.source.with_name("imported.sal")
+        imported.write_text("module imported; export fn length() -> i32 { ... }", encoding="utf-8")
+        linked = subprocess.run([BINARY, "check", "--library", "--doc-omissions", "--stdin", self.source],
+                                input="module sample; import imported; fn checked() -> i32 { imported::length() }",
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual((linked.returncode, linked.stdout), (1, ""))
+        self.assertIn("imported.sal:1:", linked.stderr)
+        self.assertIn("[E_SYNTAX]", linked.stderr)
+
+    def test_documentation_omissions_require_the_entire_function_body(self):
+        for body, code in (
+            ('fn f() -> str { "..." }', None),
+            ("fn f() -> i32 { /* ... */\n ... // documented omitted body\n }", None),
+            ('fn f() -> i32 { "..." }', "E_TYPE"),
+            ("fn f() -> i32 { // ...\n }", "E_TYPE"),
+            ("fn f() -> i32 { { ... } }", "E_SYNTAX"),
+            ("fn f() -> i32 { ...; 4 }", "E_SYNTAX"),
+            ("fn f() -> i32 { .. . }", "E_SYNTAX"),
+            ("fn f() { while true { ... } }", "E_SYNTAX"),
+            ("struct Missing { ... }", "E_SYNTAX"),
+        ):
+            with self.subTest(body=body):
+                result = subprocess.run([BINARY, "check", "--library", "--doc-omissions",
+                                         "--max-errors", "4", "--stdin", self.source],
+                                        input="module sample;\n" + body, capture_output=True, text=True, timeout=10)
+                self.assertEqual((result.returncode, result.stdout), (1 if code else 0, ""), result)
+                if code:
+                    self.assertIn(f"[{code}]", result.stderr)
+                else:
+                    self.assertEqual(result.stderr, "")
+
+    def test_documentation_omissions_preserve_checks_in_real_callers(self):
+        source = '''module sample;
+fn report() -> i32 { io::println(3); 3 }
+fn receive(n: i32 = report()) -> i32 { ... }
+fn consume(value: Bytes) { ... }
+'''
+        cases = (
+            ("fn caller() -> i32 { receive(false) }", "E_TYPE", "i32"),
+            ("fn caller() { assert(receive() == 3); }", "E_TYPE", "can write output"),
+            ("fn caller() { let owned = bytes::new(1); consume(owned); consume(owned); }",
+             "E_MOVE", "owned"),
+        )
+        for caller, code, message in cases:
+            with self.subTest(caller=caller):
+                result = subprocess.run([BINARY, "check", "--library", "--doc-omissions", "--stdin", self.source],
+                                        input=source + caller, capture_output=True, text=True, timeout=10)
+                self.assertEqual((result.returncode, result.stdout), (1, ""), result)
+                self.assertRegex(result.stderr, rf":5:\d+: \[{code}\]")
+                self.assertIn(message, result.stderr)
+
+    def test_documentation_omissions_require_known_effects_in_restricted_calls(self):
+        source = '''module sample;
+fn opaque() -> bool { ... }
+fn check_indirect() -> bool { opaque() }
+fn opaque_job() -> i32 { ... }
+fn job() -> i32 { opaque_job() }
+'''
+        cases = (
+            ("fn caller() { assert(opaque()); }", "opaque"),
+            ("fn caller() pre(check_indirect()) {}", "check_indirect"),
+            ("async fn caller() { task::scope(async |scope| { scope.spawn_parallel(job()); }).await; }", "job"),
+        )
+        for caller, callee in cases:
+            with self.subTest(caller=caller):
+                result = subprocess.run([BINARY, "check", "--library", "--doc-omissions", "--stdin", self.source],
+                                        input=source + caller, capture_output=True, text=True, timeout=10)
+                self.assertEqual((result.returncode, result.stdout), (1, ""), result)
+                self.assertRegex(result.stderr, r":6:\d+: \[E_TYPE\]")
+                self.assertIn(f"calls `{callee}`, whose effects cannot be verified", result.stderr)
+
     def test_general_parameter_defaults_use_the_declaration_module_and_run_only_when_omitted(self):
         self.source.with_name("codec.sal").write_text('''module codec;
 fn triple(value: i32) -> i32 { io::println(20); 3 * value }

@@ -218,6 +218,8 @@ def check_snippet(root, salus, snippet, marker, grammar, projects, contexts, sec
                     raise RuntimeError(f"conflicting project contexts for {snippet.path} module {layout.module}")
                 project = configured
     args = ["check", "--library", "--max-errors", str(MAX_ERRORS)]
+    if snippet.kind == "block":
+        args.append("--doc-omissions")
     if section:
         if project:
             raise ValueError(f"conflicting project contexts for {snippet.path}:{snippet.line}")

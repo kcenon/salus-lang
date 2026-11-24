@@ -277,6 +277,7 @@ struct Command {
     // check --project로 받은 모듈 뿌리다. 프로젝트의 checks 소스가 entry의 디렉터리에서 로컬 import를 찾게 한다.
     std::optional<std::string> module_root;
     std::optional<salus::modules::DocPrelude> doc_prelude;
+    bool doc_omissions = false;
 };
 
 // 추측 실행은 사용자 터미널에 프로그램 출력이나 감사 텍스트를 반복하면 안 된다.
@@ -378,8 +379,9 @@ int compile(const std::string& path, const std::string& source, const Command& c
         std::vector<salus::Diagnostic> diagnostics;
         salus::Program program;
         try {
-            program = command.max_errors > 1 ? salus::parse_for_check(source, diagnostics, command.max_errors)
-                                             : salus::parse(source);
+            program = command.max_errors > 1 || command.doc_omissions
+                ? salus::parse_for_check(source, diagnostics, command.max_errors, command.doc_omissions)
+                : salus::parse(source);
             if (diagnostics.empty()) {
                 std::optional<std::filesystem::path> root;
                 const std::filesystem::path named(path);
@@ -491,8 +493,9 @@ int compile(const std::string& path, const std::string& source, const Command& c
                     std::ranges::none_of(program.functions, [](const salus::Function& fn) {
                         return fn.is_test && fn.pos.file == 0;
                     });
-                if (command.max_errors == 1) salus::check(program, require_main);
-                else salus::detail::collect_diagnostics(program, require_main, command.max_errors, diagnostics);
+                if (command.max_errors == 1 && !command.doc_omissions) salus::check(program, require_main);
+                else salus::detail::collect_diagnostics(program, require_main, command.max_errors,
+                                                        diagnostics, command.doc_omissions);
             }
             for (const auto& diagnostic : diagnostics) report(salus::modules::path_of(files, diagnostic, path), diagnostic);
             return diagnostics.empty() ? exit_ok : exit_diagnosed;
@@ -1022,6 +1025,9 @@ int main(int argc, char** argv) try {
             if (flag == "--library" && settings.action != Action::CheckLibrary) {
                 settings.action = Action::CheckLibrary;
                 ++index;
+            } else if (flag == "--doc-omissions" && !settings.doc_omissions) {
+                settings.doc_omissions = true;
+                ++index;
             } else if (flag == "--project" && !settings.module_root && index + 2 < argc) {
                 const std::string manifest = argv[index + 1];
                 if (!salus::project::is_manifest(manifest)) return usage_error("--project expects a .salproj file");
@@ -1057,6 +1063,8 @@ int main(int argc, char** argv) try {
             return usage_error("expected check [--library] [--max-errors N] [--project FILE.salproj] FILE or --stdin NAME");
         if (settings.doc_prelude && settings.action != Action::CheckLibrary)
             return usage_error("--doc-prelude requires check --library");
+        if (settings.doc_omissions && (settings.action != Action::CheckLibrary || !from_stdin))
+            return usage_error("--doc-omissions requires check --library --stdin");
         if (!from_stdin) return compile_file(entry_file(argv[index]), settings, argv[0]);
         const auto source = salus::read_bytes(std::cin);
         if (!source) {

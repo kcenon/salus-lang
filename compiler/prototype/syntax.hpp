@@ -183,6 +183,7 @@ struct Function {
     // Defaults have a private checking context and no callable source name.
     std::vector<std::shared_ptr<const Function>> defaults{};
     bool parameter_default = false;
+    std::optional<Position> omitted_body{}; // 문서의 시그니처 검사 전용이다.
 
     const Expr& default_expression() const { return body.front().values.front(); }
 };
@@ -379,7 +380,8 @@ Program parse(std::string_view source, std::uint32_t file);
 // 편집기 검사: 유효한 소스에서는 parse()와 같은 Program을 반환한다. 그렇지 않으면 최대 `limit`개의
 // 진단을 소스 순서대로 덧붙이며, 첫 진단은 parse()가 던지는 것이고, 다음 문장·import·선언에서
 // 재개한다. 진단과 함께 반환된 Program은 분석하면 안 된다.
-Program parse_for_check(std::string_view source, std::vector<Diagnostic>& diagnostics, std::size_t limit);
+Program parse_for_check(std::string_view source, std::vector<Diagnostic>& diagnostics, std::size_t limit,
+                        bool doc_omissions = false);
 Expr parse_expression(std::string_view source); // 디버거 조건에서 쓰는 하나의 완전한 식이다.
 Statement parse_repl_cell(std::string_view source);
 void check(const Program& program, bool require_main = true);

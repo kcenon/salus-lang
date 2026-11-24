@@ -627,8 +627,9 @@ public:
         : lexer_(source, file), locations_(locations), pieces_(pieces), items_(items) { advance(); }
 
     // 검사 모드이다; check_program은 첫 토큰에서도 복구할 수 있도록 첫 토큰을 렉싱한다.
-    Parser(std::string_view source, std::vector<Diagnostic>& diagnostics, std::size_t limit)
-        : lexer_(source), locations_(nullptr), pieces_(nullptr), diagnostics_(&diagnostics), limit_(limit) {}
+    Parser(std::string_view source, std::vector<Diagnostic>& diagnostics, std::size_t limit, bool doc_omissions)
+        : lexer_(source), locations_(nullptr), pieces_(nullptr), diagnostics_(&diagnostics), limit_(limit),
+          doc_omissions_(doc_omissions) {}
 
     Expr single_expression() {
         Expr expr = parse_expression();
@@ -1474,8 +1475,34 @@ private:
             function.contracts.push_back(parse_contract());
         }
 
-        extent(function.pos, start, parse_block(function.body, "function body"));
+        if (const auto omitted = omitted_function_body()) {
+            function.omitted_body = omitted;
+            advance(); // {
+            advance(); // ..
+            advance(); // .
+            const Position end = after_punctuation();
+            advance(); // }
+            extent(function.pos, start, end);
+        } else {
+            extent(function.pos, start, parse_block(function.body, "function body"));
+        }
         if (function.is_test && locations_) locations_->incomplete_tests.erase(function.pos);
+    }
+
+    std::optional<Position> omitted_function_body() const {
+        if (!doc_omissions_ || !is_punct("{")) return std::nullopt;
+        Lexer probe = lexer_;
+        try {
+            const Token prefix = probe.next();
+            if (prefix.kind != Tok::Punct || prefix.text != "..") return std::nullopt;
+            const Token dot = probe.next();
+            if (dot.kind != Tok::Punct || dot.text != "." || dot.spaced) return std::nullopt;
+            const Token close = probe.next();
+            if (close.kind == Tok::Punct && close.text == "}") return prefix.pos;
+        } catch (const Diagnostic&) {
+            // The ordinary parser reports the lexer error and handles recovery.
+        }
+        return std::nullopt;
     }
 
     // `pre(expr)`, `post(expr)` 또는 `post(name: expr)` 절 하나를 구문 분석한다.  현재
@@ -2914,6 +2941,7 @@ private:
     int item_column_ = 1;      // 파싱 중인 선언의 열
     Position resumed_{0, 0};   // 건너뛰지 않고 줄 시작에서 취한 마지막 문장
     bool lost_ = false;        // 렉서가 서식 리터럴 안에 있는 채로 그 리터럴이 실패했다
+    bool doc_omissions_ = false;
 };
 
 // ---------------------------------------------------------------------------
@@ -2983,9 +3011,10 @@ Program parse(std::string_view source, std::uint32_t file) {
     return program;
 }
 
-Program parse_for_check(std::string_view source, std::vector<Diagnostic>& diagnostics, std::size_t limit) {
+Program parse_for_check(std::string_view source, std::vector<Diagnostic>& diagnostics, std::size_t limit,
+                        bool doc_omissions) {
     Program program;
-    Parser parser(source, diagnostics, limit);
+    Parser parser(source, diagnostics, limit, doc_omissions);
     try { parser.check_program(program); }
     catch (const Stop&) { /* 한도에 도달했거나 나머지를 건전하게 렉싱할 수 없다 */ }
     return program;

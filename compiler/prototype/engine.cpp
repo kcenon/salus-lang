@@ -570,7 +570,7 @@ bool is_integer_literal_tree(const Expr& e) {
 // 검사기
 // ---------------------------------------------------------------------------
 
-enum class ModuleCheck { Program, Library, Editor };
+enum class ModuleCheck { Program, Library, DocLibrary, Editor };
 
 class Checker {
 public:
@@ -598,6 +598,10 @@ public:
 
     void check_module(ModuleCheck mode, Callers* callers = nullptr,
                       std::vector<Diagnostic>* diagnostics = nullptr, std::size_t limit = 1, Effects* effects = nullptr) {
+        if (mode != ModuleCheck::DocLibrary)
+            for (const Function& fn : program_.functions)
+                if (fn.omitted_body)
+                    fail(*fn.omitted_body, "E_SYNTAX", "an omitted function body is only allowed during documentation checks");
         if (mode != ModuleCheck::Editor && (program_.modules.empty() || program_.standard_geometry_only)) {
             for (const auto& imported : program_.imports) {
                 if (imported.name == standard_geometry_module && program_.standard_geometry) continue;
@@ -616,7 +620,8 @@ public:
             }
         };
         const auto full = [&] { return diagnostics && diagnostics->size() >= limit; };
-        if (mode == ModuleCheck::Program || (mode == ModuleCheck::Library && analysis_.functions.contains("main")))
+        if (mode == ModuleCheck::Program ||
+            ((mode == ModuleCheck::Library || mode == ModuleCheck::DocLibrary) && analysis_.functions.contains("main")))
             independent([&] { check_main(); });
         for (const Function& fn : program_.functions) {
             if (full()) return;
@@ -634,7 +639,8 @@ public:
             analysis_.live_io = std::ranges::any_of(reached, [](const Function* fn) { return !fn->parameter_default; });
         }
         // 함수 간 효과를 분석하려면 검사된 본문 전체 집합이 필요하다.
-        if (mode != ModuleCheck::Editor && (!diagnostics || diagnostics->empty())) check_effects();
+        if (mode != ModuleCheck::Editor && (!diagnostics || diagnostics->empty()))
+            check_effects(nullptr, mode == ModuleCheck::DocLibrary);
         if (effects) {
             *effects = module_effects();
             effects->predicate_targets = restricted_targets();
@@ -1223,21 +1229,26 @@ private:
         };
         for (const Contract& clause : fn.contracts)
             if (!inferred || clause.kind == Contract::Kind::Pre) predicate(clause, scope);
-        std::optional<Scope> post_scope;
-        if (inferred && !fn.contracts.empty()) post_scope = scope;
-        const Type result = check_statements(fn.body, scope, sig.result.kind == Kind::Int32, true,
-                                             literal_context(sig.result));
-        if (inferred && result.kind == Kind::Void && unresolved_result(sig.result)) finish_result(void_type(), fn.result.pos);
-        if (unresolved_result(sig.result))
-            fail(fn.result.pos, "E_TYPE", "cannot infer the success type of `Result<_>`; return an Ok value or write an explicit result type");
-        if (result.kind == Kind::Void && sig.result.kind != Kind::Void &&
-            !is_unit_result(sig.result)) {
-            fail(fn.pos, "E_TYPE",
-                 "`" + fn.name + "` must return " + type_text(sig.result) +
-                     " but can reach the end without a value; add `return value;` or a final expression");
+        if (fn.omitted_body) {
+            if (inferred)
+                fail(fn.result.pos, "E_TYPE", "an omitted function body requires an explicit result type");
+        } else {
+            std::optional<Scope> post_scope;
+            if (inferred && !fn.contracts.empty()) post_scope = scope;
+            const Type result = check_statements(fn.body, scope, sig.result.kind == Kind::Int32, true,
+                                                 literal_context(sig.result));
+            if (inferred && result.kind == Kind::Void && unresolved_result(sig.result)) finish_result(void_type(), fn.result.pos);
+            if (unresolved_result(sig.result))
+                fail(fn.result.pos, "E_TYPE", "cannot infer the success type of `Result<_>`; return an Ok value or write an explicit result type");
+            if (result.kind == Kind::Void && sig.result.kind != Kind::Void &&
+                !is_unit_result(sig.result)) {
+                fail(fn.pos, "E_TYPE",
+                     "`" + fn.name + "` must return " + type_text(sig.result) +
+                         " but can reach the end without a value; add `return value;` or a final expression");
+            }
+            if (post_scope) for (const Contract& clause : fn.contracts)
+                if (clause.kind == Contract::Kind::Post) predicate(clause, *post_scope);
         }
-        if (post_scope) for (const Contract& clause : fn.contracts)
-            if (clause.kind == Contract::Kind::Post) predicate(clause, *post_scope);
         if (uses_owned_ || !analysis_.structures.empty()) {
             check_moves(fn, [this](const Expr& e) { return move_facts(e); });
         }
@@ -1355,13 +1366,19 @@ private:
                 with_loaded(cell_writes_, &Effects::cell_writes), {}, {}};
     }
 
-    void check_effects(const Effects* loaded_effects = nullptr) {
+    void check_effects(const Effects* loaded_effects, bool doc_omissions = false) {
         if (restricted_calls_.empty()) return;
         const bool reuse = loaded_effects && !uses_frozen_defaults_;
         const auto checked = reuse ? Effects{} : module_effects(loaded_effects);
         const auto& effects = reuse ? *loaded_effects : checked;
+        FunctionSet omitted_bodies;
+        if (doc_omissions)
+            for (const Function& fn : program_.functions)
+                if (fn.omitted_body) omitted_bodies.insert(&fn);
+        const auto unknown_effects = reaching_callers(callers_, omitted_bodies);
         for (const auto& [pos, callee, context, name] : restricted_calls_) {
-            const std::string who = std::string(context) + " calls `" + (name.empty() ? callee->name : name) + "`, which can ";
+            const std::string target = std::string(context) + " calls `" + (name.empty() ? callee->name : name) + "`";
+            const std::string who = target + ", which can ";
             if (effects.live_io.contains(callee)) fail(pos, "E_TYPE", who + "perform binary I/O");
             if (std::string_view(context) == "REPL call") continue;
             if (effects.output.contains(callee)) {
@@ -1374,6 +1391,8 @@ private:
             if (effects.tasks.contains(callee)) {
                 fail(pos, "E_TYPE", who + "run tasks, create channels, access atomics or read the clock");
             }
+            if (unknown_effects.contains(callee))
+                fail(pos, "E_TYPE", target + ", whose effects cannot be verified because a function body is omitted");
         }
     }
 
@@ -5729,11 +5748,12 @@ std::vector<const Expr*> detail::cell_expressions(const Statement& cell, const A
 }
 
 void detail::collect_diagnostics(const Program& program, bool require_main, std::size_t limit,
-                                 std::vector<Diagnostic>& diagnostics) {
+                                 std::vector<Diagnostic>& diagnostics, bool doc_omissions) {
     Analysis analysis;
     try {
-        Checker(program, analysis).check_module(require_main ? ModuleCheck::Program : ModuleCheck::Library,
-                                                nullptr, &diagnostics, limit);
+        const auto mode = doc_omissions ? ModuleCheck::DocLibrary :
+            require_main ? ModuleCheck::Program : ModuleCheck::Library;
+        Checker(program, analysis).check_module(mode, nullptr, &diagnostics, limit);
     } catch (const Diagnostic& diagnostic) {
         // 선언 또는 모듈 전체의 효과 검사는 본문별로 복구할 수 없다.
         diagnostics.push_back(diagnostic);

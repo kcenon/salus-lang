@@ -83,6 +83,8 @@ python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build
 
 `--compiler`는 실행 파일을 지정하는 선택 옵션이다. `salus check --library`에 원본 소스 전체를 보낸다. Markdown의 모듈·본문 배치와 import는 설계 문법의 구분을 재사용한다. 독립 예제는 실제 프로젝트의 진입점과 검사 경로를 쓰며, 문서에서 프로젝트를 가리키는 두 모듈은 별도 명시한 뿌리를 쓴다. `roadmap`과 `fragment`만 타입 검사에서 유보한다. `requires borrowck-2`는 현재 시제품으로 검사하고 1차 진단 표지를 대조한다. [프로젝트 대응](../../tests/doc/prelude/projects.json)
 
+Markdown 블록에만 `check --library --doc-omissions --stdin NAME`을 사용한다. 함수 본문의 유일한 토큰이 `...`이면 원본 위치에서 함수의 매개변수·반환 타입, 기본식, 계약과 호출을 검사한다. 생략 본문에서 추론할 수 없는 `Result<_>`는 명시한 타입이 필요하다. 생략한 함수의 효과와 소유권은 확인할 수 없으므로 계약·`assert`·CPU 잡처럼 효과를 제한하는 문맥에서 해당 함수에 이르는 호출은 `E_TYPE`이다. 독립 예제와 연결된 파일은 일반 프로그램 문법으로 검사한다. 구조체와 반복문 본문의 생략은 설계 문법 단계에서 인식하며 시제품의 타입 검사 지원은 남아 있다. 생략한 구조체의 필드가 필요한 블록은 작성자가 `fragment`로 표시한다.
+
 외부 값이나 아직 구현하지 않은 모듈이 필요한 본문에는 파일·시작 행·본문 SHA-256으로 시험 문맥을 지정한다. §3.5의 검사기는 래퍼에 `sensor: Sensor` 매개변수를 추가하고 `check --library --project … --doc-prelude med.units=…`로 합성 센서 선언을 연결한다. 수신자의 명목 타입과 선택한 함수가 모두 지정 모듈에 속할 때만 `sensor.read_f64()`를 일반 함수 시그니처로 검사한다. 이 함수의 합성 본문도 타입 검사한다. 이 옵션은 라이브러리 검사에서만 쓸 수 있다. 원본 블록의 위치나 내용이 달라지거나 지정한 문맥 파일이 없으면 검사기가 오류를 낸다. [섹션 문맥](../../tests/doc/prelude/sections.json) · [합성 센서 선언](../../tests/doc/prelude/med/units.sal)
 
 `import_prelude`를 지정한 §6.6에서는 래퍼가 합성 입력의 모듈도 가져와 `slice`와 `nifti`의 매개변수 타입을 해석한다. 표준 `med.geometry`는 원문과 합성 입력 모듈이 각각 평소의 로더로 가져온다. [좌표 입력 선언](../../tests/doc/prelude/med/doc_coordinates.sal)
