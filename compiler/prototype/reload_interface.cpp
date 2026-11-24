@@ -197,6 +197,16 @@ bool accepts_named_parameters(const Program& program, const NamedParameters& lab
     return true;
 }
 
+bool preserves_text_exclusions(const TextParameters& returned, const TextParameters& excluded) {
+    for (const auto& [function, slots] : excluded) {
+        const auto found = returned.find(function);
+        if (found != returned.end() && std::ranges::any_of(slots, [&](std::size_t slot) {
+                return found->second.contains(slot);
+            })) return false;
+    }
+    return true;
+}
+
 std::vector<Program> split_reload_interfaces(const std::vector<modules::File>& files) {
     std::vector<Program> parts;
     for (std::uint32_t i = 0; i < files.size(); ++i) parts.push_back(parse(files[i].text, i));

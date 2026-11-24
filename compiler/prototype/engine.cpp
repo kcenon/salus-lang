@@ -175,8 +175,9 @@ bool is_live_handle(Kind kind) {
 }
 
 bool is_owned(const Type& type) {
-    const auto kind = leaf_type(type).kind;
-    return kind == Kind::Struct || kind == Kind::Cell || kind == Kind::Closure || is_live_handle(kind);
+    const auto& leaf = leaf_type(type);
+    return leaf.owned_text || leaf.kind == Kind::Struct || leaf.kind == Kind::Cell || leaf.kind == Kind::Closure ||
+        is_live_handle(leaf.kind);
 }
 
 Type void_type() { return Type{}; }
@@ -193,6 +194,23 @@ Type simple_type(Kind kind) {
     Type t;
     t.kind = kind;
     return t;
+}
+
+Type owned_string_type() {
+    Type type = simple_type(Kind::Text);
+    type.owned_text = true;
+    return type;
+}
+
+Type string_view_type() {
+    Type type = simple_type(Kind::Text);
+    type.text_view = true;
+    return type;
+}
+
+void merge_text_loans(std::vector<TextLoan>& into, const std::vector<TextLoan>& from) {
+    for (const TextLoan& loan : from)
+        if (std::ranges::find(into, loan) == into.end()) into.push_back(loan);
 }
 
 Type point_type(Frame frame) {
@@ -251,7 +269,10 @@ bool same_type(const Type& a, const Type& b) {
         if (a.structure->result_kind != StructInfo::ResultKind::Concrete ||
             b.structure->result_kind != StructInfo::ResultKind::Concrete) return false;
         return std::ranges::equal(a.structure->variants.front().fields, b.structure->variants.front().fields,
-            [](const Type& x, const Type& y) { return same_type(x, y) && leaf_type(x).quantity == leaf_type(y).quantity; });
+            [](const Type& x, const Type& y) {
+                return same_type(x, y) && leaf_type(x).quantity == leaf_type(y).quantity &&
+                       leaf_type(x).owned_text == leaf_type(y).owned_text;
+            });
     default:
         return true;
     }
@@ -262,6 +283,11 @@ bool same_type(const Type& a, const Type& b) {
 Type join_types(Type a, const Type& b) {
     if (a.kind != b.kind) return a; // 다른 분기는 조기에 반환할 수 있다.
     if (a.kind == Kind::Number) a.quantity = a.quantity || b.quantity;
+    if (a.kind == Kind::Text) {
+        a.owned_text |= b.owned_text;
+        a.text_view |= b.text_view;
+        merge_text_loans(a.text_loans, b.text_loans);
+    }
     if (a.kind == Kind::Array && a.element != b.element) {
         a.element = std::make_shared<const Type>(join_types(*a.element, *b.element));
     }
@@ -445,7 +471,9 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named, int 
     if (s == "bool") {
         return simple_type(Kind::Bool);
     }
-    if (s == "&str" || s == "str" || s == "String") {
+    if (s == "String") return owned_string_type();
+    if (s == "&str") return string_view_type();
+    if (s == "str") {
         return simple_type(Kind::Text);
     }
     if (s == "PatientId") {
@@ -631,7 +659,7 @@ public:
         for (const Function& fn : program_.functions) {
             if (full()) return;
             independent([&] {
-                if (!analysis_.inferred_results.contains(&fn)) check_body(fn);
+                if (!analysis_.inferred_results.contains(&fn)) check_function_body(fn);
                 else if (!inference_.contains(&fn)) infer_result(fn, fn.result.pos);
             });
         }
@@ -706,7 +734,11 @@ public:
                          info.builtin == Builtin::Assert, t.kind == Kind::CellRef,
                          info.method == Method::CellSet &&
                              analysis_.exprs.at(&expr.args.front()).type.kind == Kind::Cell,
-                         iterations, expr.kind == Expr::Kind::Method && info.callee != nullptr};
+                         iterations, expr.kind == Expr::Kind::Method && info.callee != nullptr, &t.text_loans,
+                         info.builtin == Builtin::StringFrom || info.builtin == Builtin::TextField ||
+                         info.builtin == Builtin::TextFieldCount || info.builtin == Builtin::TextByteLen ||
+                         info.builtin == Builtin::TextContainsOnly || info.builtin == Builtin::Println ||
+                         info.builtin == Builtin::LogInfo || info.builtin == Builtin::TraceAudit};
     }
 
 private:
@@ -1224,13 +1256,26 @@ private:
         return st.values.front();
     }
 
+    void check_function_body(const Function& fn) {
+        if (analysis_.signatures.at(&fn).result.kind != Kind::Text) {
+            check_body(fn);
+            return;
+        }
+        if (!text_bodies_.try_emplace(&fn, false).second) return;
+        check_body(fn);
+        text_bodies_.at(&fn) = !fn.omitted_body;
+    }
+
     void check_body(const Function& fn) {
         const FunctionBodyContext boundary(*this, fn);
         const Signature& sig = analysis_.signatures.at(&fn);
         uses_owned_ = std::any_of(sig.params.begin(), sig.params.end(), is_owned);
         Scope scope;
         for (std::size_t i = 0; i < fn.params.size(); ++i) {
-            scope.locals.emplace(fn.params[i].name, sig.params[i]);
+            Type parameter = sig.params[i];
+            if (fn.params[i].type.name == "&str")
+                parameter.text_loans.push_back({TextLoan::Origin::Parameter, i, fn.params[i].pos, fn.params[i].name});
+            scope.locals.emplace(fn.params[i].name, BindingType(std::move(parameter), false, fn.params[i].pos));
             if (fn.params[i].name != "self") note_drops(sig.params[i], fn.params[i].pos);
         }
         const bool inferred = analysis_.inferred_results.contains(&fn);
@@ -1494,7 +1539,7 @@ private:
             fail(st.annotation.pos, "E_TYPE", "`" + label + "` cannot be annotated as void; use a value type");
         const Type actual = check_expected(value, scope, bound);
         require_assignable(bound, actual, value.pos, label);
-        return bound.kind == Kind::Array || st.is_mutable ? join_types(bound, actual) : bound;
+        return bound.kind == Kind::Array || bound.kind == Kind::Text || st.is_mutable ? join_types(bound, actual) : bound;
     }
 
     static Type cell_reference_type(const TypeRef& ref) {
@@ -1510,6 +1555,41 @@ private:
         if (e.kind != Expr::Kind::Name) return false;
         const auto* binding = scope.find(e.text);
         return binding && binding->kind == Kind::CellRef && !binding->captured_cell;
+    }
+
+    static bool cell_address(const Expr& e, const Scope& scope) {
+        if (!cell_address(e)) return false;
+        const Expr& owner = e.args.front();
+        const auto* binding = owner.kind == Expr::Kind::Name ? scope.find(owner.text) : nullptr;
+        return binding && (binding->kind == Kind::Cell || binding->captured_cell);
+    }
+
+    static std::size_t scope_level(const Scope& scope) {
+        std::size_t depth = 0;
+        for (const Scope* parent = scope.parent; parent; parent = parent->parent) ++depth;
+        return depth;
+    }
+
+    static void reject_local_text_escape(const Type& type, std::size_t minimum_level, Position pos) {
+        for (const auto& loan : type.text_loans) {
+            if (loan.origin == TextLoan::Origin::Local && loan.index >= minimum_level)
+                fail(pos, "E_LIFETIME", "borrow of `" + loan.owner +
+                     "` outlives its local String owner. Return an owned String or keep the borrow within its owner's scope");
+        }
+    }
+
+    static void require_storable_text(const Type& type, Position pos) {
+        if (!type.text_loans.empty())
+            fail(pos, "E_BORROW", "a borrowed string cannot be stored here. Use String::from to make an owned copy");
+    }
+
+    static void require_text_representation(const Type& expected, const Type& actual, Position pos) {
+        const Type& want = leaf_type(expected);
+        const Type& have = leaf_type(actual);
+        if (want.text_view && have.owned_text)
+            fail(pos, "E_TYPE", "an owned String needs an explicit borrow to use it as &str. Use &owner or keep the String type");
+        if (want.owned_text && !have.text_loans.empty())
+            fail(pos, "E_BORROW", "a borrowed string needs String::from to make an owned copy");
     }
 
     Type check_cell_reference(const Expr& e, const Scope& scope) {
@@ -1591,6 +1671,7 @@ private:
 
         for (const FieldName& use : closure_free_names(e, outer)) {
             const Type& source = *outer.find(use.name);
+            require_storable_text(source, use.pos);
             const bool owned = source.kind == Kind::Cell;
             if (!owned && source.kind != Kind::Int32 && source.kind != Kind::Bool)
                 fail(use.pos, "E_TYPE", "a move closure cannot capture " + type_text(source) +
@@ -1605,7 +1686,7 @@ private:
             Type param = is_shared_cell_reference(p.type.name) ? cell_reference_type(p.type) : resolve_type(p.type);
             if (param.kind == Kind::Void)
                 fail(p.pos, "E_TYPE", "a closure parameter cannot have type void");
-            if (!scope.locals.emplace(p.name, param).second)
+            if (!scope.locals.emplace(p.name, BindingType(param, false, p.pos)).second)
                 fail(p.pos, "E_NAME", "duplicate closure parameter `" + p.name + "`");
             fn.params.push_back(p);
             signature.params.push_back(std::move(param));
@@ -1616,6 +1697,7 @@ private:
             for (std::size_t i = 0; i < fn.params.size(); ++i)
                 note_drops(checked_signature.params[i], fn.params[i].pos);
             checked_signature.result = check_statements(fn.body, scope, false);
+            reject_local_text_escape(checked_signature.result, 0, e.pos);
             if (uses_owned_ || !analysis_.structures.empty())
                 check_moves(fn, [this](const Expr& expr) { return move_facts(expr); });
         }
@@ -1637,7 +1719,7 @@ private:
             check_const_unsigned(value, bound);
         } else if (value.kind == Expr::Kind::MoveClosure) {
             bound = check_move_closure(st, scope);
-        } else if (cell_address(value) || cell_alias(value, scope) || is_shared_cell_reference(st.annotation.name)) {
+        } else if (cell_address(value, scope) || cell_alias(value, scope) || is_shared_cell_reference(st.annotation.name)) {
             if (st.is_mutable || (!st.annotation.name.empty() && !is_shared_cell_reference(st.annotation.name)))
                 fail(st.pos, "E_TYPE", "a shared Cell reference requires an immutable let binding");
             if (!st.annotation.name.empty()) cell_reference_type(st.annotation);
@@ -1645,14 +1727,19 @@ private:
         } else {
             bound = binding_type(st, scope, false);
         }
+        if (!bound.text_loans.empty() && (st.is_mutable || in_cell_))
+            fail(value.pos, "E_BORROW", "a borrowed string requires an immutable local binding in a function");
+        if (!bound.text_loans.empty()) bound.owned_text = false;
         analysis_.locals.insert_or_assign(&st, bound);
-        scope.locals.emplace(st.name, BindingType(std::move(bound), st.is_mutable));
+        scope.locals.emplace(st.name, BindingType(std::move(bound), st.is_mutable, st.pos));
         return analysis_.exprs.at(&st.values.front()).type;
     }
 
     void require_function_result(const Function& fn, const Signature& sig, const Type& actual,
                                  Position pos) {
         if (actual.kind == Kind::Never) return;
+        reject_local_text_escape(actual, 0, pos);
+        merge_text_loans(analysis_.signatures.at(&fn).returned_text, actual.text_loans);
         infer_result_from(sig.result, actual, pos);
         if (sig.result.kind == Kind::Void) {
             if (actual.kind != Kind::Void) {
@@ -1694,6 +1781,7 @@ private:
     void require_assignable(const Type& expected, const Type& actual, Position pos,
                             const std::string& what) const {
         if (actual.kind == Kind::Never || same_type(expected, actual)) {
+            require_text_representation(expected, actual, pos);
             return;
         }
         if (actual.kind == Kind::Void) {
@@ -1755,6 +1843,9 @@ private:
     void require_signature_type(const Type& expected, const Type& actual, Position pos,
                                 const std::string& what) const {
         require_assignable(expected, actual, pos, what);
+        const Type& want_text = leaf_type(expected);
+        if (want_text.kind == Kind::Text && !want_text.owned_text && leaf_type(actual).owned_text)
+            fail(pos, "E_TYPE", what + " would erase String ownership. Use the String type at this boundary");
         if (expected.kind != Kind::Array || actual.kind != Kind::Array) return;
         // 별도로 검사되는 함수는 선언된 원소 타입만 본다.
         // f64[1]과 태그 없는 f64의 구분을 유지해야 한다.
@@ -1976,7 +2067,12 @@ private:
             if (e.omitted_block && !doc_omissions_)
                 fail(*e.omitted_block, "E_SYNTAX", "an omitted block is only allowed during documentation checks");
             Scope local{&scope, {}};
-            return record(e, check_statements(e.body, local, want_i32, false, expect));
+            Type type = check_statements(e.body, local, want_i32, false, expect);
+            if (!type.text_loans.empty()) {
+                const Position tail = e.body.empty() ? e.pos : single_value(e.body.back()).pos;
+                reject_local_text_escape(type, scope_level(local), tail);
+            }
+            return record(e, std::move(type));
         }
         case Expr::Kind::Array:
         case Expr::Kind::Repeat:
@@ -2138,7 +2234,7 @@ private:
             if (child.kind == Pattern::Kind::Wildcard) continue;
             if (child.kind == Pattern::Kind::Binding) {
                 if (foreign) require_visible(type, child.pos, "pattern binding `" + child.path + "`");
-                if (!names.locals.emplace(child.path, type).second)
+                if (!names.locals.emplace(child.path, BindingType(type, false, child.pos)).second)
                     fail(child.pos, "E_NAME", "duplicate pattern binding `" + child.path + "`");
                 info.bindings.push_back({child.path, {{&v, index}}, type});
             } else if (child.kind == Pattern::Kind::Variant) {
@@ -2397,7 +2493,7 @@ private:
             Scope names{&outer, {}};
             auto lo = domain.low, hi = domain.high;
             if (p.kind == Pattern::Kind::Binding) {
-                names.locals.emplace(p.path, domain.type);
+                names.locals.emplace(p.path, BindingType(domain.type, false, p.pos));
                 analysis_.patterns[&p] = {nullptr, {{p.path, {}, domain.type}}, {}};
             } else if (p.kind != Pattern::Kind::Wildcard) {
                 const Type& t = domain.type;
@@ -2502,7 +2598,7 @@ private:
         }
         for (const auto& [name, bound] : names.locals) {
             require_new_binding(name, scope, st.patterns.front().pos);
-            scope.locals.emplace(name, BindingType(bound, st.is_mutable));
+            scope.locals.emplace(name, BindingType(bound, st.is_mutable, bound.position));
         }
         return analysis_.exprs.at(&st.values.front()).type;
     }
@@ -2557,6 +2653,7 @@ private:
             }
             const Expr& expression = e.args[arm.value];
             const Type& value = values[i] = check_expr(expression, local, integer, context);
+            reject_local_text_escape(value, scope_level(local), expression.pos);
             if (expect && !e.implicit_else) infer_result_from(*expect, value, expression.pos);
             integer |= value.kind == Kind::Int32;
             if (!context && value.kind == Kind::Array) context = &analysis_.exprs.at(&expression).type;
@@ -2764,6 +2861,7 @@ private:
             initialized[index] = true;
             const Type& target = layout.fields[index];
             const Type value = check_expected(e.args[i], scope, target);
+            require_storable_text(value, e.args[i].pos);
             const std::string label = fields[index].name.empty() ? "payload " + std::to_string(index + 1)
                                                                  : "field `" + fields[index].name + "`";
             require_signature_type(target, value, e.args[i].pos, label);
@@ -2855,6 +2953,7 @@ private:
                 if (e.args.size() > 1) require_arity(e, path, 1, e.args.size());
                 const Position at = e.args.empty() ? e.pos : e.args.front().pos;
                 const Type payload = e.args.empty() ? void_type() : check_expr(e.args.front(), scope);
+                require_storable_text(payload, at);
                 if (payload.kind == Kind::Never) {
                     ExprInfo info;
                     info.type = payload;
@@ -3052,6 +3151,14 @@ private:
 
         if (const Function* imported = module_callee(e, path, owner)) return check_user_call(e, *imported, path, scope);
         const auto it = analysis_.functions.find(scoped_name(e.pos.file, path));
+        if (it == analysis_.functions.end() && !owner && path == "String::from") {
+            require_arity(e, path, 1, e.args.size());
+            const Type input = check_expr(e.args.front(), scope);
+            require_assignable(simple_type(Kind::Text), input, e.args.front().pos, "String::from argument");
+            info.builtin = Builtin::StringFrom;
+            info.type = input.kind == Kind::Never ? input : owned_string_type();
+            return record(e, std::move(info));
+        }
         if (it == analysis_.functions.end() && !owner && path == "Cell::new") {
             require_arity(e, path, 1, e.args.size());
             const Type i32 = simple_type(Kind::Int32);
@@ -3162,6 +3269,7 @@ private:
             infer_result(fn, e.pos);
             if (fn.pos.file != e.pos.file) require_visible(sig.result, e.pos, "the result of `" + path + "`");
         }
+        std::vector<std::pair<std::size_t, std::vector<TextLoan>>> borrowed_text;
         for (std::size_t i = 0; i < e.args.size(); ++i) {
             const std::size_t param = hidden + info.argument_slot(i);
             const Type& expected = sig.params[param];
@@ -3171,6 +3279,11 @@ private:
             require_signature_type(expected, t, e.args[i].pos,
                                "argument " + std::to_string(i + 1) + " (`" + fn.params[param].name +
                                    "`) of `" + path + "`");
+            if (!t.text_loans.empty()) {
+                if (fn.is_async || closure || fn.params[param].type.name != "&str")
+                    fail(e.args[i].pos, "E_BORROW", "a borrowed string can only be passed to a synchronous &str parameter");
+                borrowed_text.emplace_back(param, t.text_loans);
+            }
         }
         for (std::size_t i = 0; i < e.args.size(); ++i) {
             if (is_live_handle_borrow(fn.params[hidden + info.argument_slot(i)].type.name)) {
@@ -3185,6 +3298,19 @@ private:
         for (const auto& argument : info.default_arguments) note_call(*argument.second, e.pos);
         note_call(fn, e.pos, closure ? path : std::string{});
         info.type = sig.result;
+        if (info.type.kind == Kind::Text && !borrowed_text.empty()) {
+            check_function_body(fn);
+            for (const auto& [param, loans] : borrowed_text) {
+                if (!text_bodies_.at(&fn) || std::ranges::any_of(sig.returned_text, [&](const TextLoan& loan) {
+                    return loan.origin == TextLoan::Origin::Parameter && loan.index == param;
+                })) {
+                    merge_text_loans(info.type.text_loans, loans);
+                } else {
+                    info.excluded_text_sources.push_back(param);
+                }
+            }
+            if (!info.type.text_loans.empty()) info.type.owned_text = false;
+        }
         return record(e, std::move(info));
     }
 
@@ -3741,8 +3867,23 @@ private:
 
     Type check_unary(const Expr& e, const Scope& scope, bool want_i32) {
         const std::string op = compact(e.text);
-        if (op == "&")
-            fail(e.pos, "E_TYPE", "a shared Cell reference needs a local let binding or synchronous call argument");
+        if (op == "&") {
+            const Expr& operand = e.args.front();
+            const Type value = check_expr(operand, scope);
+            if (value.kind == Kind::Cell && operand.kind != Expr::Kind::Name)
+                fail(operand.pos, "E_TYPE", "a shared Cell reference needs a named Cell<i32> owner");
+            if (!value.owned_text)
+                fail(e.pos, "E_TYPE", "a shared Cell reference needs a local let binding or synchronous call argument");
+            if (in_cell_) fail(e.pos, "E_BORROW", "a shared string borrow requires a function scope");
+            if (operand.kind != Expr::Kind::Name)
+                fail(e.pos, "E_LIFETIME", "a shared string reference needs a named String owner. Bind the String with let first");
+            const Scope* owner = &scope;
+            while (!owner->locals.contains(operand.text)) owner = owner->parent;
+            Type reference = string_view_type();
+            reference.text_loans.push_back({TextLoan::Origin::Local, scope_level(*owner),
+                                            owner->locals.at(operand.text).position, operand.text});
+            return record(e, std::move(reference));
+        }
         if (e.args.size() != 1) {
             fail(e.pos, "E_TYPE", "malformed unary expression");
         }
@@ -3796,6 +3937,8 @@ private:
             fail(target.pos, "E_TYPE", "a contract or assert predicate cannot assign to an enclosing binding");
         const Type actual = e.text == "=" ? check_expected(e.args[1], scope, expected) :
             check_binary(e, scope, expected.kind == Kind::Int32, e.text.substr(0, 1));
+        if (!actual.text_loans.empty())
+            fail(e.args[1].pos, "E_BORROW", "assign a borrowed string to an immutable let binding");
         const std::string label = "assignment to `" + target.text + "`";
         require_signature_type(expected, actual, e.pos, label);
         if (actual.kind == Kind::Number && actual.quantity && !expected.quantity)
@@ -3998,6 +4141,7 @@ private:
     Type check_element(const Expr& arg, const Scope& scope, const Type* want) {
         const Type t = want ? check_expected(arg, scope, *want) : check_expr(arg, scope);
         require_value(t, arg.pos, "an array element");
+        require_storable_text(t, arg.pos);
         return t;
     }
 
@@ -4210,6 +4354,11 @@ private:
         }
 
         if (source.kind == target.kind) {
+            if (source.kind == Kind::Text) {
+                require_text_representation(target, source, e.pos);
+                info.type.text_loans = source.text_loans;
+                info.type.owned_text = info.type.text_loans.empty() && (source.owned_text || target.owned_text);
+            }
             return record(e, std::move(info)); // str as String처럼 내부 타입 종류가 같은 변환이다.
         }
 
@@ -4240,6 +4389,7 @@ private:
     const LocalTypes* local_types_ = nullptr;
     std::unordered_map<const Statement*, const StructInfo*> local_declarations_;
     std::unordered_map<const Function*, Inference> inference_;
+    std::unordered_map<const Function*, bool> text_bodies_;
     Analysis& analysis_;
     const MarkerIdentities* marker_identities_;
     const Analysis* compiled_cell_;
@@ -5056,6 +5206,7 @@ private:
         }
         case Expr::Kind::Unary: {
             if (e.text == "&") {
+                if (meta.type.kind == Kind::Text) co_return co_await eval(e.args.front(), env);
                 Value reference;
                 auto& owner = env.find(e.args.front().text)->value;
                 reference.cell_ref = owner.cell_ref ? owner.cell_ref : &owner.integer;
@@ -5221,6 +5372,8 @@ private:
 
     coop::Routine<Value> eval_call(const Expr& e, const ExprInfo& meta, Env& env) {
         switch (meta.builtin) {
+        case Builtin::StringFrom:
+            co_return co_await eval(e.args.front(), env);
         case Builtin::TryFromU8: {
             const Value input = co_await eval(e.args.front(), env);
             co_return checked_byte(input.integer, e.pos, meta.type.structure);
@@ -5807,6 +5960,7 @@ std::string detail::type_identity(const Type& type) {
     }
     if (type.kind == Kind::Point && type.frame.marker)
         return "Point3<" + type.frame.marker->qualified_name + ">";
+    if (type.owned_text) return "String";
     return type_text(type);
 }
 

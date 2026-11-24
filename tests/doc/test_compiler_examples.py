@@ -198,6 +198,22 @@ class CompilerExamples(unittest.TestCase):
                                  [] if token is None else [(2, raw.index(token) + 1, "E_TYPE", "source")])
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_string_borrow_diagnostic_and_mixed_block_are_distinct(self):
+        path = ROOT / "docs/03-safety.md"
+        lines = path.read_text(encoding="utf-8").splitlines()
+        source = "module borrow_example;\n" + "\n" * 38 + "\n".join(lines[39:43]) + "\n"
+        result = subprocess.run([SALUS, "check", "--library", "--stdin", path], input=source,
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual((result.returncode, result.stdout), (1, ""), result)
+        self.assertIn(f"{path}:42:5: [E_LIFETIME] borrow of `s`", result.stderr)
+        snippet = next(s for s in scan(ROOT)[1] if s.path == "docs/03-safety.md" and s.line == 34)
+        marker = {"path": snippet.path, "kind": snippet.kind, "line": snippet.line,
+                  "mode": "normal", "detail": "normal", "expectations": [{"line": 42, "code": "E_LIFETIME"}]}
+        item = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {})
+        self.assertEqual(item["status"], "blocked", item)
+        self.assertEqual(item["expectations"], [{"line": 42, "code": "E_LIFETIME", "status": "missing"}])
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_actual_named_arguments_remove_the_original_colon_diagnostics(self):
         original = {(s.path, s.line): s for s in scan(ROOT)[1]}
         for path, line in (("docs/03-safety.md", 221), ("docs/05-network-hl7.md", 197),

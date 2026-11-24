@@ -132,17 +132,24 @@ private:
 using Scope = detail::Bindings<Index>;
 using FunctionIds = Types::FunctionIds;
 
-void remember_named_parameters(Function& caller, const Expr& expression, const detail::ExprInfo& checked) {
-    if (checked.argument_slots.empty() || checked.closure) return;
-    auto& names = caller.named_parameters[{checked.callee->pos.file, checked.callee->name}];
-    for (Index i = 0; i < expression.argument_labels.size(); ++i) {
-        const auto& label = expression.argument_labels[i].name;
-        if (!label.empty()) names.emplace(checked.argument_slot(i), label);
+void remember_call_requirements(Function& caller, const Expr& expression, const detail::ExprInfo& checked) {
+    if (checked.closure || (checked.argument_slots.empty() && checked.excluded_text_sources.empty())) return;
+    const auto target = std::pair{checked.callee->pos.file, checked.callee->name};
+    if (!checked.argument_slots.empty()) {
+        auto& names = caller.call_requirements.named[target];
+        for (Index i = 0; i < expression.argument_labels.size(); ++i) {
+            const auto& label = expression.argument_labels[i].name;
+            if (!label.empty()) names.emplace(checked.argument_slot(i), label);
+        }
+    }
+    if (!checked.excluded_text_sources.empty()) {
+        auto& excluded = caller.call_requirements.excluded_text[target];
+        excluded.insert(checked.excluded_text_sources.begin(), checked.excluded_text_sources.end());
     }
 }
 
 // Calls into local closures stay in the caller's generation even after a reload.
-void inherit_closure_arguments(Module& module) {
+void inherit_closure_requirements(Module& module) {
     std::vector<bool> checked(module.functions.size());
     const auto include = [&](const auto& visit, Index index) -> void {
         if (checked[index]) return;
@@ -151,8 +158,11 @@ void inherit_closure_arguments(Module& module) {
         for (const auto& inst : function.code) {
             if (!inst.local_closure_call) continue;
             visit(visit, inst.target);
-            for (const auto& [target, slots] : module.functions[inst.target].named_parameters)
-                function.named_parameters[target].insert(slots.begin(), slots.end());
+            const auto& closure = module.functions[inst.target].call_requirements;
+            for (const auto& [target, slots] : closure.named)
+                function.call_requirements.named[target].insert(slots.begin(), slots.end());
+            for (const auto& [target, slots] : closure.excluded_text)
+                function.call_requirements.excluded_text[target].insert(slots.begin(), slots.end());
         }
     };
     for (Index i = 0; i < module.functions.size(); ++i) include(include, i);
@@ -1056,7 +1066,9 @@ private:
         }
 
         if (meta.builtin == B::CellNew) return expression(e.args.front(), scope);
+        if (meta.builtin == B::StringFrom) return expression(e.args.front(), scope, true);
         if (e.kind == K::Unary && e.text == "&") {
+            if (meta.type.kind == detail::Kind::Text) return expression(e.args.front(), scope, true);
             const Index local = *scope.find(e.args.front().text);
             if (fn_.slots.at(local) == Type::CellRef) return local; // 캡처한 Cell의 기존 저장 위치다.
             const Index address = slot(Type::CellRef);
@@ -1125,7 +1137,7 @@ private:
             }
             const Index at = append(op, e.pos, none, std::move(args));
             fn_.code[at].target = ids_.at(checked.callee);
-            remember_named_parameters(fn_, call, checked);
+            remember_call_requirements(fn_, call, checked);
             check(e.pos);
             return none;
         }
@@ -1232,7 +1244,7 @@ private:
         if (op == Op::Unary || op == Op::Binary) i.text = e.text;
         if (op == Op::MakeRange) i.integer = is_inclusive_range(e.text);
         if (op == Op::Call) {
-            remember_named_parameters(fn_, e, meta);
+            remember_call_requirements(fn_, e, meta);
             i.target = ids_.at(meta.callee);
             i.predicate_call = meta.predicate_call || default_predicate_;
             i.local_closure_call = meta.closure != nullptr;
@@ -1328,6 +1340,8 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
         const auto& sig = analysis.signatures.at(&f);
         if (analysis.inferred_results.contains(&f))
             module.inferred_results.emplace(std::pair{f.pos.file, f.name}, detail::type_identity(sig.result));
+        for (const auto& loan : sig.returned_text)
+            module.returned_text[{f.pos.file, f.name}].insert(loan.index);
         Function fn{f.name, f.pos, types.lower(sig.result, f.result.pos), f.params.size(), {}, {}, {}, none, {}, {}};
         for (Index i = 0; i < f.params.size(); ++i) {
             const Type type = types.lower(sig.params[i], f.params[i].type.pos);
@@ -1340,7 +1354,7 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
             module.tasks = std::ranges::any_of(fn.code, [](const Instruction& inst) { return inst.op == Op::ClockNow; });
         module.functions.push_back(std::move(fn));
     }
-    inherit_closure_arguments(module);
+    inherit_closure_requirements(module);
     return module;
 }
 

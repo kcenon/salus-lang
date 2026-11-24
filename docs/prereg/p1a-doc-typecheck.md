@@ -314,3 +314,18 @@ python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k docume
 python3 -IB -m unittest discover -s tests/doc
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
+
+## 지역 String의 대여 수명
+
+시제품은 `String::from`이 만드는 문자열을 소유 값으로 검사한다. 이름 있는 소유자에서 만든 `&owner`는 원래 소유자의 범위를 가진다. 별칭, 블록 꼬리, `if`·`match`의 갈래, 명시 `return`과 함수 꼬리에서 그 출처를 보존한다. 지역 참조가 소유자의 범위를 벗어나면 `E_LIFETIME`이다. 살아 있는 공유 대여 중 소유자 이동·재할당 및 대여의 집합체 보관·이동 클로저 캡처는 `E_BORROW`다. `&str`로 전달할 때는 `&owner`를 쓰고 `String::from(view)`로 소유 값을 만든다. 소유권을 넘기는 함수 서명과 집합체 필드에는 `String`을 명시한다. 기존 일반 `str`와 `&str` 호출, 정적 문자열 반환 및 소유 반환을 세 실행기에서 대조했다. 세 실행기는 기존 텍스트 값 표현을 사용한다. [CLI 회귀](../../tests/prototype/test_cli.py) · [진단 카탈로그](../../tests/prototype/test_diagnostics_catalog.py)
+
+동기 `&str` 매개변수를 통해 대여를 사용할 수 있다. 생산 검사기는 반환식에서 도달할 수 있는 형식 매개변수의 출처를 모으고 호출 시 실제 인자로 치환한다. 한 입력을 돌려주는 함수, 입력을 읽고 정적 문자열을 돌려주는 함수, 두 입력 중 하나를 반환하는 함수를 가져온 모듈에서 대조했다. 검사의 진행 중인 재귀 호출과 생략한 함수 본문의 문자열 반환은 전달된 대여 입력을 보수적으로 포함한다. 리로드는 활성 이전 코드가 쓰는 반환 출처의 전제를 확인한다. 이전 코드가 의존하는 대여 입력을 새 함수가 반환에 추가하면 거부하고, 실행 전이나 호출이 끝난 뒤에는 새 소스로 검사한 후보를 적용할 수 있다. 실행 전에 적용한 새 판을 저장하는 MIR 기록과 재생은 같은 결과를 냈다. 이 단계의 증거는 문자열의 지역 공유 대여와 동기 호출에 한한다. [P1a 모형](../../review/p1a-semantics/README.md) · [로드맵 §8.5](../08-roadmap.md#85-p1a의-핵심-난제-대여-검사기)
+
+§3.2 **40–43행**의 함수를 그대로 읽고 모듈 머리와 빈 줄로 원래 행을 보존했다. 이 입력은 앞선 판에서 41행 13열의 `String::from`에 `E_NAME`을 냈다. 현재 판은 **42행 5열** `&s`에서 `E_LIFETIME`을 낸다. 34행에서 시작하는 원문 전체 블록은 40행 1열의 지역 `fn`과 복구 중 46행 1열의 `for`에서 `E_SYNTAX`로 중단된다. 따라서 42행은 전체 원문 집계에서 여전히 미관측이다. `Volume`·`RenderJob`과 `series`의 외부 문맥 및 해당 대여·메서드 구문은 별도 범위다. [§3.2 원문](../03-safety.md#32-소유권과-대여) · [원문 위치 회귀](../../tests/doc/test_compiler_examples.py)
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k string_borrows
+python3 -IB -m unittest discover -s tests/doc
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```

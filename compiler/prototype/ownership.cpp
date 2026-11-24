@@ -66,7 +66,8 @@ public:
     void run(const Function& fn) {
         scopes_.push_back({});
         std::vector<int> params;
-        for (const Parameter& p : fn.params) params.push_back(declare(p.name, p.name == "self" || is_live_handle_borrow(p.type.name)));
+        for (const Parameter& p : fn.params)
+            params.push_back(declare(p.name, p.name == "self" || is_live_handle_borrow(p.type.name), p.pos));
         parameter_count_ = static_cast<int>(bindings_.size());
 
         const State initial = state_;
@@ -112,11 +113,13 @@ private:
         bool borrowed;
         bool reassigned = false;
         int loan_owner = -1; // 현재 함수의 어휘적 소유자 ID다. 참조 인자는 외부에 소유자가 있다.
+        Position declared{};
     };
     std::vector<Binding> bindings_;
     struct Scope {
         std::unordered_map<std::string, int> names;
         std::vector<int> loan_owners;
+        std::vector<int> text_loan_owners;
     };
     std::vector<Scope> scopes_;
     // 타임아웃은 본문을 건너뛰거나, 캡처된 값이 이동된 상태로 중단 지점에서 취소할 수 있다.
@@ -127,6 +130,7 @@ private:
     std::vector<TimedFlow> timeouts_;
     std::vector<Place> call_borrows_;
     std::vector<int> shared_call_loans_;
+    std::vector<int> text_call_loans_;
     std::vector<Place> indexed_; // 자신의 인덱스를 평가하는 동안 살아남아야 하는 소유 수신자들이다.
     struct LoopFlow {
         State exits{false, {}};
@@ -139,9 +143,9 @@ private:
     int parameter_count_ = 0;
     int borrowed_until_ = 0; // assert 술어 시작 시점에 이미 스코프에 있는 바인딩들이다.
 
-    int declare(const std::string& name, bool borrowed_only) {
+    int declare(const std::string& name, bool borrowed_only, Position declared = {}) {
         int id = static_cast<int>(bindings_.size());
-        bindings_.push_back({name, borrowed_only});
+        bindings_.push_back({.name = name, .borrowed = borrowed_only, .declared = declared});
         scopes_.back().names.emplace(name, id);
         return id;
     }
@@ -152,6 +156,20 @@ private:
             if (found != scope->names.end()) return found->second;
         }
         return -1;
+    }
+
+    void text_loan_owners(const MoveFacts& facts, std::vector<int>& owners) const {
+        if (!facts.text_loans) return;
+        for (const TextLoan& loan : *facts.text_loans) {
+            if (loan.origin != TextLoan::Origin::Local) continue;
+            for (auto scope = scopes_.rbegin(); scope != scopes_.rend(); ++scope) {
+                const auto i = scope->names.find(loan.owner);
+                if (i != scope->names.end() && bindings_.at(i->second).declared == loan.position) {
+                    owners.push_back(i->second);
+                    break;
+                }
+            }
+        }
     }
 
     void record_return() {
@@ -179,8 +197,9 @@ private:
         if (s.kind == Statement::Kind::Let) {
             const Expr& value = s.values.front();
             const int owner = facts_(value).shared_cell_reference ? cell_loan_owner(value) : -1;
-            bindings_[declare(s.name, false)].loan_owner = owner;
+            bindings_[declare(s.name, false, s.pos)].loan_owner = owner;
             if (owner >= 0) scopes_.back().loan_owners.push_back(owner);
+            text_loan_owners(facts_(value), scopes_.back().text_loan_owners);
         } else if (s.kind == Statement::Kind::LetElse) {
             if (s.values.size() == 2 && !facts_(s.values.front()).pattern_exhaustive) {
                 State success = state_;
@@ -188,6 +207,7 @@ private:
                 state_ = std::move(success);
             }
             declare_pattern(s.patterns.front(), false);
+            text_loan_owners(facts_(s.values.front()), scopes_.back().text_loan_owners);
         } else if (s.kind == Statement::Kind::Return) {
             record_return();
             state_.live = false;
@@ -225,7 +245,7 @@ private:
             break;
         }
         case K::Format:
-            for (const Expr& a : e.args) expr(a, Mode::Borrow);
+            text_operands(e, Mode::Borrow);
             break;
         case K::Method: {
             if (facts_(e).doc_method) {
@@ -249,7 +269,7 @@ private:
             if (is_short_circuit(e.text)) {
                 conditional(e); // 오른쪽의 이동이나 반환은 그 경로를 택한 경우에만 영향을 준다.
             } else {
-                for (const Expr& arg : e.args) expr(arg, is_comparison(e.text) ? Mode::Borrow : Mode::Move);
+                text_operands(e, is_comparison(e.text) ? Mode::Borrow : Mode::Move);
             }
             break;
         case K::Propagate:
@@ -278,10 +298,10 @@ private:
                 if (e.kind == K::IfLet && &arm == &e.arms.back() && facts_(e.args.front()).pattern_exhaustive) break;
                 State next = state_; // 패턴이 일치하지 않으면 가드와 본문을 모두 건너뛴다.
                 if (arm.guard) {
-                    arm_expression(arm, e.args[*arm.guard], true);
+                    arm_expression(arm, e.args[*arm.guard], true, &e.args.front());
                     next = merge(std::move(next), state_); // 거짓인 가드는 그 이동을 유지한다.
                 }
-                arm_expression(arm, e.args[arm.value], false);
+                arm_expression(arm, e.args[arm.value], false, &e.args.front());
                 completed = merge(std::move(completed), state_);
                 state_ = std::move(next);
             }
@@ -327,7 +347,7 @@ private:
             if (e.text == "&") {
                 const Expr& owner = e.args.front();
                 expr(owner, Mode::Borrow);
-                if (bindings_.at(lookup(owner.text)).borrowed)
+                if (facts_(e).shared_cell_reference && bindings_.at(lookup(owner.text)).borrowed)
                     fail(owner.pos, "cannot take a shared Cell reference to '" + owner.text + "': it is only borrowed here");
                 break;
             }
@@ -351,11 +371,13 @@ private:
     void call(const Expr& e) {
         const auto exclusive_base = call_borrows_.size();
         const auto shared_base = shared_call_loans_.size();
-        const auto* borrowed = facts_(e).borrowed_args;
+        const auto checked = facts_(e);
+        const auto* borrowed = checked.borrowed_args;
+        const auto text_base = text_call_loans_.size();
         for (std::size_t i = 0; i < e.args.size() && state_.live; ++i) {
             const Expr& argument = e.args[i];
             const bool exclusive = borrowed && !borrowed->empty() && borrowed->at(i);
-            expr(argument, exclusive ? Mode::Borrow : Mode::Move);
+            expr(argument, exclusive || checked.reads_text ? Mode::Borrow : Mode::Move);
             if (!state_.live) break;
             if (exclusive) {
                 const Place place = *place_of(argument);
@@ -369,9 +391,21 @@ private:
                 const int owner = cell_loan_owner(argument);
                 if (owner >= 0) shared_call_loans_.push_back(owner);
             }
+            text_loan_owners(facts_(argument), text_call_loans_);
         }
         call_borrows_.resize(exclusive_base);
         shared_call_loans_.resize(shared_base);
+        text_call_loans_.resize(text_base);
+    }
+
+    void text_operands(const Expr& e, Mode mode) {
+        const auto base = text_call_loans_.size();
+        for (const Expr& arg : e.args) {
+            expr(arg, mode);
+            if (!state_.live) break;
+            text_loan_owners(facts_(arg), text_call_loans_);
+        }
+        text_call_loans_.resize(base);
     }
 
     void while_loop(const Expr& e) {
@@ -383,7 +417,7 @@ private:
             expr(head, Mode::Move);
             if (!always && state_.live) flow.exits = state_;
             if (!constant || always) {
-                if (patterned) arm_expression(e.arms.front(), e.args.back(), false);
+                if (patterned) arm_expression(e.arms.front(), e.args.back(), false, &head);
                 else expr(e.args.back(), Mode::Move);
                 if (state_.live) flow.repeats = merge(std::move(flow.repeats), state_);
             }
@@ -462,12 +496,13 @@ private:
     }
 
     void declare_pattern(const Pattern& pattern, bool borrowed) {
-        if (pattern.kind == Pattern::Kind::Binding) declare(pattern.path, borrowed);
+        if (pattern.kind == Pattern::Kind::Binding) declare(pattern.path, borrowed, pattern.pos);
         for (const PatternField& f : pattern.fields) declare_pattern(f.pattern, borrowed);
     }
 
-    void arm_expression(const MatchArm& arm, const Expr& value, bool borrowed) {
+    void arm_expression(const MatchArm& arm, const Expr& value, bool borrowed, const Expr* subject = nullptr) {
         scopes_.emplace_back();
+        if (subject) text_loan_owners(facts_(*subject), scopes_.back().text_loan_owners);
         declare_pattern(arm.patterns.front(), borrowed);
         expr(value, Mode::Move);
         for (const auto& [name, id] : scopes_.back().names) state_.moved.erase(id);
@@ -507,6 +542,14 @@ private:
     }
 
     void require_writable(const Place& place, Position pos) const {
+        const auto holds_text = [&](const auto& owners) {
+            return std::ranges::find(owners, place.var) != owners.end();
+        };
+        if (holds_text(text_call_loans_) || std::ranges::any_of(scopes_, [&](const Scope& scope) {
+                return holds_text(scope.text_loan_owners);
+            })) {
+            throw Diagnostic{pos, "E_BORROW", "cannot change '" + place.root + "' while a shared string reference is live"};
+        }
         const auto loan_error = [&] {
             fail(pos, "cannot change '" + place.root + "' while a shared Cell reference is live");
         };

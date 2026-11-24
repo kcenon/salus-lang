@@ -78,12 +78,12 @@ std::shared_ptr<int> LiveCode::retain_async(std::uint32_t file, const std::strin
     return lease;
 }
 
-std::shared_ptr<const NamedParameters> LiveCode::retain_named_parameters(const NamedParameters& labels) {
-    if (labels.empty()) return {};
-    auto& weak = active_labels_[&labels];
+std::shared_ptr<const CallRequirements> LiveCode::retain_call_requirements(const CallRequirements& requirements) {
+    if (requirements.empty()) return {};
+    auto& weak = active_calls_[&requirements];
     auto lease = weak.lock();
     if (!lease) {
-        lease = std::make_shared<const NamedParameters>(labels);
+        lease = std::make_shared<const CallRequirements>(requirements);
         weak = lease;
     }
     return lease;
@@ -108,8 +108,10 @@ ReloadResult LiveCode::publish(std::unique_ptr<Module> module, const Program& pr
                                const std::set<std::pair<std::uint32_t, std::string>>& changed_async,
                                const DebugSite* site) {
     if (module->inferred_results != current().code.inferred_results) return {"interface", {}, {}};
-    for (const auto& entry : active_labels_) {
-        if (const auto labels = entry.second.lock(); labels && !accepts_named_parameters(program, *labels))
+    for (const auto& entry : active_calls_) {
+        const auto requirements = entry.second.lock();
+        if (requirements && (!accepts_named_parameters(program, requirements->named) ||
+                             !preserves_text_exclusions(module->returned_text, requirements->excluded_text)))
             return {"interface", {}, {}};
     }
     for (const auto& key : changed_async) {
@@ -140,7 +142,7 @@ ReloadResult LiveCode::publish(std::unique_ptr<Module> module, const Program& pr
     }
     // 실행 중인 디스패치 테이블을 교체하기 전에 예외를 던질 수 있는 모든 작업을 수행한다.
     std::erase_if(versions_, [](const auto& entry) { return entry.second.expired(); });
-    std::erase_if(active_labels_, [](const auto& entry) { return entry.second.expired(); });
+    std::erase_if(active_calls_, [](const auto& entry) { return entry.second.expired(); });
     versions_.insert_or_assign(next->id, next);
     if (log_ && kind_ != SessionKind::Playback) {
         // 정지 지점이 없는 리로드(첫 go 전)는 태스크·파일·행·열이 0이다. 게시한 판의 결합 식별값과 파일별 해시(단일 소스는

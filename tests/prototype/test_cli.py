@@ -2977,6 +2977,117 @@ fn job() -> i32 { opaque_job() }
                 self.assertRegex(result.stderr, r":6:\d+: \[E_TYPE\]")
                 self.assertIn(f"calls `{callee}`, whose effects cannot be verified", result.stderr)
 
+    def test_string_borrows_cannot_escape_their_owner(self):
+        owner = 'let owner = String::from("local"); '
+        cases = (
+            (f"fn f() -> &str {{ {owner}&owner }}", "E_LIFETIME"),
+            (f"fn f() -> &str {{ {owner}return &owner; }}", "E_LIFETIME"),
+            (f"fn f() -> &str {{ {owner}let first: &str = &owner; let second: str = first; second }}", "E_LIFETIME"),
+            (f"fn f() -> String {{ {owner}(&owner) as String }}", "E_BORROW"),
+            (f"fn f(flag: bool) -> &str {{ {owner}if flag {{ &owner }} else {{ \"static\" }} }}", "E_LIFETIME"),
+            (f"fn f(flag: bool) -> &str {{ {owner}match flag {{ false => {{ &owner }}, true => {{ \"static\" }} }} }}",
+             "E_LIFETIME"),
+            (f"fn f() {{ let late = {{ {owner}&owner }}; io::println(late); }}", "E_LIFETIME"),
+            ('fn f() { let view = if let holder = String::from("local") { &holder } else { "static" }; }',
+             "E_LIFETIME"),
+            ('fn some() -> Result<_> { Result::Ok(String::from("local")) } '
+             'fn f() { let view = match some() { Result::Ok(holder) => &holder, Result::Err(_) => "static" }; }',
+             "E_LIFETIME"),
+            ('fn f() { let late = &String::from("temporary"); }', "E_LIFETIME"),
+            (f"fn f() {{ {owner}let view = &owner; let moved = owner; io::println(view); }}", "E_BORROW"),
+            (f"fn f() {{ {owner}let views = [&owner]; }}", "E_BORROW"),
+            (f"struct Box {{ text: str; }} fn f() {{ {owner}let boxed = Box {{ text: &owner }}; }}", "E_BORROW"),
+            (f"fn f() {{ {owner}let view = &owner; let g = move |n: i32| {{ text::byte_len(view) + n }}; }}", "E_BORROW"),
+            (f"fn f() {{ {owner}let moved = owner; io::println(&owner); }}", "E_MOVE"),
+            (f"fn f() -> &str {{ {owner}let alias: str = owner; alias }}", "E_TYPE"),
+            ('fn f(arg: &str = String::from("default")) -> &str { arg }', "E_TYPE"),
+            (f"fn f() {{ {owner}let values: [&str; 1] = [owner]; }}", "E_TYPE"),
+            (f"struct Box {{ text: &str; }} fn f() {{ {owner}let boxed = Box {{ text: owner }}; }}", "E_TYPE"),
+            (f"struct Box {{ text: str; }} fn f() {{ {owner}let boxed = Box {{ text: owner }}; }}", "E_TYPE"),
+            ('fn f(arg: &str) -> String { arg }', "E_BORROW"),
+            (f"fn f() {{ {owner}let alias = &owner; let g = consume(alias, owner); }}\n"
+             "fn consume(s: &str, taken: String) -> i32 { text::byte_len(s) }", "E_BORROW"),
+        )
+        for source, code in cases:
+            with self.subTest(source=source):
+                self.reject("module sample;\n" + source + "\nfn main() {}", code)
+
+    def test_string_borrows_substitute_actual_returned_parameters_across_imports(self):
+        lib = self.source.with_name("labels.sal")
+        lib.write_text('''module labels;
+export fn choose(first: &str, second: &str) -> &str { first }
+export fn echo(label: &str) -> &str { label }
+export fn select(flag: bool, first: &str, second: &str) -> &str {
+    if flag { return first; } second
+}
+export fn constant(input: &str) -> &str { "static" }
+export fn size(text: &str) -> i32 { text::byte_len(text) }
+''', encoding="utf-8")
+        source = '''module sample; import labels as api;
+fn safe() -> &str { let owner = String::from("local"); api::choose(second: &owner, first: "first") }
+fn owned() -> String { let owner = String::from("own"); let view: &str = &owner; String::from(view) }
+fn show() {
+    var owner = String::from("before");
+    { let first = &owner; let alias = api::echo(first); io::println(alias); }
+    owner = String::from("after");
+    io::println(api::size(&owner));
+    io::println(api::constant(&owner));
+}
+fn main() { io::println(safe()); io::println(owned()); show(); }
+'''
+        self.write(source)
+        self.assert_engines((0, "first\nown\nbefore\n5\nstatic\n", ""))
+        for returned in ("api::echo(&owner)", 'api::choose(second: "static", first: &owner)',
+                         'api::select(false, "static", &owner)'):
+            with self.subTest(returned=returned):
+                self.reject(source.replace('api::choose(second: &owner, first: "first")', returned), "E_LIFETIME", 2)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_string_borrows_protect_active_callers_when_return_sources_change(self):
+        source = '''module proof;
+fn choose(label: &str) -> &str { "static" }
+fn gate() { let marker = 0; }
+fn take(value: String) {}
+fn wrapper() -> i32 {
+    let owner = String::from("alpha");
+    gate();
+    let value = choose(&owner);
+    take(owner);
+    text::byte_len(value)
+}
+fn main() { io::println(wrapper()); }
+'''
+        candidate = source.replace('{ "static" }', '{ label }').replace("    take(owner);\n", "")
+        self.write(source)
+        with self.live_debugger() as (child, prompt):
+            prompt("b 3")
+            self.assertIn("[breakpoint]", prompt("c"))
+            self.write(candidate)
+            self.assertIn("type layout changed", prompt("reload"))
+            out, err = child.communicate(b"c\n", timeout=12)
+        self.assertEqual((child.returncode, out), (0, b"6\n"), err)
+
+        self.write(source)
+        with self.live_debugger() as (child, prompt):
+            self.write(candidate)
+            self.assertIn("updated function bodies", prompt("reload"))
+            out, err = child.communicate(b"c\n", timeout=12)
+        self.assertEqual((child.returncode, out), (0, b"5\n"), err)
+
+        if sys.platform in ("darwin", "linux"):
+            self.write(source)
+            with self.live_native_repl(self.source) as (child, console, _, _):
+                self.native_pause(child, ":break gate\nwrapper()\n", "proof::gate", 2)
+                self.write(candidate)
+                refused = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
+                self.assertIn(b"borrowed result of a call in active native code", refused)
+                console(":continue\n", "6")
+                self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+                self.native_repl_diagnostic(child, ":clear\n", b"Native breakpoint cleared.")
+                console("wrapper()\n", "5")
+                out, err = child.communicate(timeout=12)
+            self.assertEqual((child.returncode, out, err), (0, b"", b""))
+
     def test_general_parameter_defaults_use_the_declaration_module_and_run_only_when_omitted(self):
         self.source.with_name("codec.sal").write_text('''module codec;
 fn triple(value: i32) -> i32 { io::println(20); 3 * value }

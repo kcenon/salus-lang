@@ -829,6 +829,13 @@ PHI_CASES = (
 )
 
 MOVE_CASES = (
+    Case("E_LIFETIME-local-string-return", "지역 String의 대여 반환을 원본 & 위치에서 거부한다",
+         "docs/03-safety.md §3.2", 'module m;\nfn label() -> &str {\n    let s = String::from("x");\n    &s\n}\nfn main() {}\n',
+         (1, "", "$SRC:4:5: [E_LIFETIME] borrow of `s` outlives its local String owner. "
+          "Return an owned String or keep the borrow within its owner's scope\n")),
+    Case("E_BORROW-live-string-loan", "공유 대여 중인 String의 이동을 거부한다", "spec/claims.md CL-31",
+         in_main('    let owner = String::from("x");\n    let view = &owner;\n    let moved = owner;\n    io::println(view);'),
+         (1, "", "$SRC:5:17: [E_BORROW] cannot change 'owner' while a shared string reference is live\n")),
     Case("E_MOVE-use-after-move", "이동한 값을 다시 쓰면 두 번째 사용을 가리킨다",
          "spec/diagnostics.md (E_MOVE); examples/guards.sal:15 주석; compiler/prototype/ownership.cpp:475",
          GUARD + "fn take(g: G) {}\nfn main() { let g = G { label: \"a\" }; take(g); take(g); }\n",
@@ -1352,12 +1359,13 @@ MIR_CASES = (
          "module m;\nfn main() {\n    trace::audit(\"start\");\n    assert(1 < 2);\n    io::println(\"checked\");\n}\n",
          (0, "checked\n", "audit:start\n"), MIR,
          mir=(("meta.builtin", "TraceAudit Assert"),)),
-    Case("OK-mir-read-line-text", "io::read_line과 text:: 연산 넷을 MIR이 낮춘다", f"{MIR_BASIS}; docs/usage.md#실행-중-표준-입력에서-읽기",
-         "module m;\nfn main() {\n    let line = io::read_line();\n    let row = text::field(line, \"\\n\", 0);\n"
-         "    io::println(text::field(row, \",\", 1));\n    io::println(text::field_count(row, \",\"));\n"
-         "    io::println(text::byte_len(row));\n    io::println(text::contains_only(row, \"ab,\"));\n}\n",
-         (0, "ba\n2\n5\ntrue\n", ""), MIR, stdin=b"ab,ba\n",
-         mir=(("meta.builtin", "ReadLine TextField TextFieldCount TextByteLen TextContainsOnly"),)),
+    Case("OK-mir-read-line-text", "io::read_line, String::from, 공유 String 대여와 text:: 연산을 MIR이 낮춘다",
+         f"{MIR_BASIS}; docs/usage.md#실행-중-표준-입력에서-읽기",
+         "module m;\nfn main() {\n    let line = io::read_line();\n    let row = String::from(text::field(line, \"\\n\", 0));\n"
+         "    let view = &row;\n    io::println(text::field(view, \",\", 1));\n    io::println(text::field_count(view, \",\"));\n"
+         "    io::println(text::byte_len(view));\n    io::println(text::contains_only(view, \"ab,\"));\n}\n",
+         (0, "ba\n2\n5\ntrue\n", ""), ("run", *MIR), stdin=b"ab,ba\n",
+         mir=(("meta.builtin", "ReadLine StringFrom TextField TextFieldCount TextByteLen TextContainsOnly"),)),
     Case("OK-mir-binary-io", "MIR이 바이트와 루프백 자원 타입, 대여 호출과 명시 해제를 낮춘다",
          f"{MIR_BASIS}; compiler/prototype/live_io.cpp",
          "module m;\nfn types(listener: &mut TcpListener, stream: &mut TcpStream) {}\n"
@@ -1430,8 +1438,6 @@ def substitute(text, places):
 # ----- 메타 시험의 예외 목록 ---------------------------------------------------------------------------
 
 PLANNED = {  # spec/diagnostics.md 표에 있으나 아직 구현하지 않았다. 구현되면 소스에 나타나 시험이 실패한다.
-    "E_LIFETIME": "P1a 예정(spec/diagnostics.md:16)",
-    "E_BORROW": "P1a 예정(spec/diagnostics.md:17)",
     "E_PROFILE": "A/B는 P5, Class C는 장기 로드맵(spec/diagnostics.md:18)",
 }
 NOT_CATALOGUED = {  # 소스에 있지만 이 카탈로그에서 출력으로 고정하지 않는 코드와 이유

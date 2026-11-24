@@ -176,6 +176,7 @@ void check_native_cell_support(const Statement& cell, const detail::Analysis& an
             builtin == Builtin::Assert || builtin == Builtin::ReadLine ||
             builtin == Builtin::TextField || builtin == Builtin::TextFieldCount ||
             builtin == Builtin::TextByteLen || builtin == Builtin::TextContainsOnly ||
+            builtin == Builtin::StringFrom ||
             builtin == Builtin::FromAbsolute || builtin == Builtin::PointNew || builtin == Builtin::AffineFlip ||
             builtin == Builtin::PhiNew || builtin == Builtin::LogInfo || builtin == Builtin::TraceAudit;
         if ((!supported_type || !supported_call) &&
@@ -237,7 +238,7 @@ struct ActiveNativeCell {
     const Function& expression;
     const detail::CellBindings& prior_bindings;
     const detail::Analysis& checked;
-    const mir::NamedParameters& named_parameters;
+    const mir::CallRequirements& calls;
     PureFunctions required_pure;
 };
 
@@ -253,10 +254,10 @@ struct NativeSession;
 struct ActiveNativeCode {
     ActiveNativeCode*& top;
     ActiveNativeCode* outer;
-    const mir::NamedParameters& named_parameters;
+    const mir::CallRequirements& calls;
 
-    ActiveNativeCode(ActiveNativeCode*& stack, const mir::NamedParameters& names)
-        : top(stack), outer(std::exchange(stack, this)), named_parameters(names) {}
+    ActiveNativeCode(ActiveNativeCode*& stack, const mir::CallRequirements& requirements)
+        : top(stack), outer(std::exchange(stack, this)), calls(requirements) {}
     ~ActiveNativeCode() { top = outer; }
 };
 
@@ -461,7 +462,7 @@ struct NativeSession {
             supply(call.args[i], checked.argument_slot(i));
         for (const auto& [slot, value] : checked.default_arguments)
             supply(value->default_expression(), slot);
-        const ActiveNativeCode invocation(callbacks.code, module.functions[index].named_parameters);
+        const ActiveNativeCode invocation(callbacks.code, module.functions[index].call_requirements);
         library.call(index, 1, args.data(), &result);
         return type;
     }
@@ -513,7 +514,7 @@ struct NativeSession {
                 const mir::NativeReplLibrary compiled(code, &callbacks, dispatch, write, read,
                     native_repl_panic, native_repl_check_call, native_repl_new_object, native_repl_drop_object,
                     sanitize_native, true);
-                ActiveNativeCell active{cell, prompt.bindings, analysis, code.functions.front().named_parameters, {}};
+                ActiveNativeCell active{cell, prompt.bindings, analysis, code.functions.front().call_requirements, {}};
                 add_pure_functions(active.required_pure, required_pure);
                 callbacks.active = &active;
                 const auto clear_cell = [](NativeCallbacks* context) { context->active = nullptr; };
@@ -643,8 +644,8 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
                     throw std::runtime_error("named argument parameters changed; use :load at the prompt");
             };
             for (auto* active = callbacks.code; active; active = active->outer)
-                confirm_labels(active->named_parameters);
-            if (callbacks.active) confirm_labels(callbacks.active->named_parameters);
+                confirm_labels(active->calls.named);
+            if (callbacks.active) confirm_labels(callbacks.active->calls.named);
         }
         detail::Effects effects;
         const auto analysis = detail::analyze(declarations, false, nullptr, &effects, previous ? &previous->markers : nullptr);
@@ -680,6 +681,12 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
         auto code = mir::lower(declarations, analysis, false, true);
         if (previous && code.inferred_results != previous->module.inferred_results)
             throw std::runtime_error("inferred result type changed; use :load at the prompt");
+        const auto confirm_text = [&](const mir::CallRequirements& calls) {
+            if (!mir::preserves_text_exclusions(code.returned_text, calls.excluded_text))
+                throw std::runtime_error("reload would change the borrowed result of a call in active native code");
+        };
+        for (auto* active = callbacks.code; active; active = active->outer) confirm_text(active->calls);
+        if (callbacks.active) confirm_text(callbacks.active->calls);
         if (files.size() > 1 || project_file)
             for (const auto& file : files) code.sources.push_back(file.path);
         auto candidate = std::make_shared<NativeSession>(
@@ -834,7 +841,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
                                    detail::reaching_callers(generation->effects.callees, {fn}));
             }
         }
-        const ActiveNativeCode invocation(callbacks.code, generation->module.functions[index].named_parameters);
+        const ActiveNativeCode invocation(callbacks.code, generation->module.functions[index].call_requirements);
         generation->library.call(index, std::max(depth, 1), args, result);
     };
     try { session = build(source_path, nullptr); }

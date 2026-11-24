@@ -69,6 +69,9 @@ struct Type {
     int rank = 0;                        // 별도의 let 바인딩에 걸쳐 추론된 배열 계층을 포함한다.
     const StructInfo* structure = nullptr;
     const ClosureInfo* closure = nullptr;
+    bool owned_text = false;
+    bool text_view = false; // A written &str or an explicit shared String borrow.
+    std::vector<TextLoan> text_loans{};
 };
 
 struct FieldLayout {
@@ -128,7 +131,7 @@ enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNe
                      // 보호되지 않은 텍스트에 대한 순수 연산이다: text::field(str, str, i32) => str,
                      // text::field_count(str, str) => i32, text::byte_len(str) => i32 및
                      // text::contains_only(str, str) => bool.
-                     TextField, TextFieldCount, TextByteLen, TextContainsOnly,
+                     TextField, TextFieldCount, TextByteLen, TextContainsOnly, StringFrom,
                      // Cel::from_absolute(T) / DegF::from_absolute(T): 보호되지 않은 비율 온도 양(예: K, [degR])을
                      // 아핀 점으로 바꾸는 유일한 변환이다. ExprInfo::number와 ::offset이
                      // 정확한 변환 값을 담는다.
@@ -154,6 +157,7 @@ struct ExprInfo {
     std::vector<bool> borrowed_args;
     std::vector<std::size_t> argument_slots; // 소스 인자 인덱스에서 매개변수 슬롯으로. 숨은 캡처는 별도다.
     std::vector<std::pair<std::size_t, const Function*>> default_arguments; // 생략한 슬롯과 선언에서 검사한 기본식이다.
+    std::vector<std::size_t> excluded_text_sources{}; // Borrowed slots excluded from the checked call result.
     std::size_t argument_slot(std::size_t source) const {
         return argument_slots.empty() ? source : argument_slots[source];
     }
@@ -191,6 +195,7 @@ struct PatternInfo {
 struct Signature {
     std::vector<Type> params;
     Type result;
+    std::vector<TextLoan> returned_text{};
 };
 
 struct ClosureInfo {
@@ -237,8 +242,10 @@ private:
 };
 
 struct BindingType : Type {
-    explicit BindingType(Type type, bool writable = false) : Type(std::move(type)), is_mutable(writable) {}
+    explicit BindingType(Type type, bool writable = false, Position declared = {})
+        : Type(std::move(type)), is_mutable(writable), position(declared) {}
     bool is_mutable;
+    Position position;
     bool captured_cell = false; // 내부 매개변수는 참조지만 소스의 바인딩은 소유한 캡처다.
 };
 
