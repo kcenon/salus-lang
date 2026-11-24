@@ -225,6 +225,24 @@ class CompilerExamples(unittest.TestCase):
         self.assertIn("retain(|i| !i.is_duplicate());", parsed.stdout)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_nominal_result_signatures_do_not_remove_the_original_duration_error(self):
+        path = ROOT / "docs/02-syntax.md"
+        connect = path.read_text(encoding="utf-8").splitlines()[118]
+        self.assertIn("-> Result<Conn> { ... }", connect)
+        args = [SALUS, "check", "--library", "--doc-omissions", "--stdin", path]
+        prefix = "module connection_example;\nstruct Conn;\n"
+        original = subprocess.run(args, input=prefix + "\n" * 116 + connect + "\n", text=True,
+                                  capture_output=True, timeout=10)
+        self.assertEqual((original.returncode, original.stdout), (1, ""))
+        self.assertIn(f"{path}:119:50: [E_TYPE] unsupported type `Duration`", original.stderr)
+
+        scoped = prefix + '''fn connect(host: &str, port: u16 = 104) -> Result<Conn> { ... }
+fn read() -> Result<Conn> { connect("pacs.local", port: 11112) }
+'''
+        accepted = subprocess.run(args, input=scoped, text=True, capture_output=True, timeout=10)
+        self.assertEqual((accepted.returncode, accepted.stdout, accepted.stderr), (0, "", ""))
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_actual_named_arguments_remove_the_original_colon_diagnostics(self):
         original = {(s.path, s.line): s for s in scan(ROOT)[1]}
         for path, line in (("docs/03-safety.md", 221), ("docs/05-network-hl7.md", 197),

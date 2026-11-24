@@ -369,11 +369,29 @@ python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build
 
 축소 실행 예제에서 명목 `Volume`의 소유권을 `RenderJob::new(Volume)`에 전달했다. AST·MIR·네이티브 실행에서 같은 ID를 읽고 원래 값의 소멸자가 한 번 실행됐다. 전달한 다음 원래 이름에서 필드를 읽는 반례는 `E_MOVE`다. 다른 명목 타입의 인자와 비공개 멤버·타입, 중복 선언, 미호출 함수의 잘못된 반환도 각 원본 위치에서 거부했다. `inspect`의 연관 함수 참조와 네이티브 REPL의 별칭 중단점은 실제 선언에 연결됐다. [CLI 대조](../../tests/prototype/test_cli.py)
 
-`ef7d8f6` 전후 원문 98건의 문법 결과, 컴파일러 진단 목록 및 기대 진단을 대조해 차이가 없음을 확인했다. §2.5 전체 블록은 **140행 14열**의 `Vec<PresentationContext>` 구문에서 중단된다. §3.2는 합성 API 선언과 명시 `Result<Volume>`, `&Series`의 공유 대여, `vol.dims()`의 관찰자 및 진단 순서가 남아 있다. 현재 검사기는 연관 함수라도 명시한 명목 성공 타입의 `Result<Volume>`를 거부한다. 전체 블록의 처음 진단은 여전히 **35행 11열** `Volume::load`의 `E_NAME`이다. 따라서 전체 블록의 37행 `E_MOVE`, 42행 `E_LIFETIME`, 48행 `E_BORROW`는 승격하지 않았다. [§3.2 원문](../03-safety.md#32-소유권과-대여)
+`ef7d8f6` 전후 원문 98건의 문법 결과, 컴파일러 진단 목록 및 기대 진단을 대조해 차이가 없음을 확인했다. §2.5 전체 블록은 **140행 14열**의 `Vec<PresentationContext>` 구문에서 중단된다. §3.2는 합성 API 선언과 명시 `Result<Volume>`, `&Series`의 공유 대여, `vol.dims()`의 관찰자 및 진단 순서가 남아 있다. 연관 함수 구현 직후의 검사기는 명시한 명목 성공 타입의 `Result<Volume>`를 거부했다. 전체 블록의 처음 진단은 여전히 **35행 11열** `Volume::load`의 `E_NAME`이다. 따라서 전체 블록의 37행 `E_MOVE`, 42행 `E_LIFETIME`, 48행 `E_BORROW`는 승격하지 않았다. [§3.2 원문](../03-safety.md#32-소유권과-대여)
 
 ```sh
 make -C compiler/prototype
 python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k associated_func
 python3 -IB tests/prototype/test_diagnostics_catalog.py compiler/prototype/build/salus -k p1a_ui_baseline
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```
+
+## 명시한 명목 Result 성공 타입
+
+기본 `Error`를 쓰는 `Result<T>`의 성공 타입으로 구조체·열거형을 명시할 수 있다. 함수·연관 함수의 서명, 값 바인딩과 집합체 필드에 같은 타입을 쓴다. 선언이 같으면 가져오기와 재수출 별칭을 사용해도 같은 성공 타입이다. 서로 다른 모듈의 동명 선언은 구별한다. `Result<_>`로 추론한 같은 성공값과 함께 쓸 수 있다. 사용자 정의 오류 타입은 후속 범위다. [구체 타입과 기존 추론 회귀](../../tests/prototype/test_cli.py)
+
+축소 예제의 `Volume::load`는 실제 `Result<Volume>`을 반환한다. 명목 열거형 결과를 반환하는 호출자가 `?`로 실패를 전파할 때 세 실행기에서 공통 오류의 값을 확인했다. 정상 분기의 소유값은 이동해 소멸자가 한 번 실행된다. 비공개 성공 타입을 드러내는 호출, 잘못된 성공값, 이동 후 재사용, 직접·간접 레이아웃 순환, 보호값 출력과 술어에서의 숨은 소멸 효과를 거부한다. MIR·네이티브 리로드에서 동명 필드를 가진 다른 명목 성공 타입으로 바꾸는 후보를 거부했고, 본문만 고치면 진행 중인 호출은 보유한 기존 값을, 새 호출은 새 값을 사용했다. AST REPL에서 지역 타입을 담은 결과를 다음 셀에서 분해했으며, 연결 파일의 깊이 한도 진단은 실제 사용 위치를 가리켰다. [세 실행기 및 리로드 대조](../../tests/prototype/test_cli.py)
+
+§2.4의 `Result<Conn>`과 본문 생략은 명목 `Conn`을 제공한 축소 시그니처에서 검사했다. 원문 **119행** 선언 전체에 같은 `Conn`을 제공하면 **119행 50열**의 `Duration` 타입에서 중단된다. §2.4 전체 블록의 첫 진단은 여전히 `constexpr` 구문이다. §3.2 전체는 여전히 **35행 11열** `Volume::load`에서 `E_NAME`이며, 실제 서명을 연결하려면 `&Series` 대여와 합성 API 문맥이 필요하다. 두 블록 모두 진단 일치로 승격하지 않았다. [§2.4 원문](../02-syntax.md#24-함수) · [§3.2 원문](../03-safety.md#32-소유권과-대여) · [원문 선언 위치 회귀](../../tests/doc/test_compiler_examples.py)
+
+`c875997` 전후 98건 모두 같은 설계 문법 결과와 타입 검사 분류를 유지했다. 기대 진단도 같았다. §7.3 **116행 39열**의 사용자 오류 타입 진단 문구만 지원 범위에 맞게 바뀌었으며 `E_TYPE`은 유지된다. [§7.3 원문](../07-regulatory.md#73-추적성) · [동결 UI 표본](../../tests/ui/p1a-baseline.json)
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k nominal_result -k inferred_result
+python3 -IB tests/prototype/test_diagnostics_catalog.py compiler/prototype/build/salus -k p1a_ui_baseline
+python3 -IB -m unittest discover -s tests/doc
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```

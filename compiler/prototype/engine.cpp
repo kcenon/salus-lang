@@ -468,7 +468,7 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named, int 
     if (s == "task::Priority") return simple_type(Kind::JobPriority);
     if (s == "Range<i32>") return simple_type(Kind::Range);
     if (s.starts_with("Result<"))
-        fail(pos, "E_TYPE", "supported Result types are Result<u8> and Result<void> with the built-in Error");
+        fail(pos, "E_TYPE", "supported Result types have a struct, enum, u8 or void success type and the built-in Error");
     if (s == "Range" || s.starts_with("Range<"))
         fail(pos, "E_TYPE", "unsupported range type `" + s + "`; write Range<i32>");
     if (s == "bool") {
@@ -910,6 +910,42 @@ private:
         return nullptr;
     }
 
+    // 같은 명목 성공 타입에는 같은 레이아웃을 쓴다. 필드를 모으는 동안 아직 검사하지 않은
+    // 타입도 참조할 수 있으므로 깊이·보호·소멸자 정보는 구조체의 레이아웃 검사에서 확정한다.
+    const StructInfo* nominal_result(std::string_view args, Position pos) const {
+        const auto comma = args.find(',');
+        if (comma != args.npos && (args.substr(comma + 1) != "Error" ||
+            (local_types_ && local_types_->find("Error")) ||
+            analysis_.structures.contains(scoped_name(pos.file, "Error")) || selected_type("Error", pos)))
+            return nullptr;
+        const std::string success_name(args.substr(0, comma));
+        const auto sep = success_name.find("::");
+        if (sep == success_name.npos ? !is_identifier(success_name) :
+            !is_identifier(success_name.substr(0, sep)) || !is_identifier(success_name.substr(sep + 2)))
+            return nullptr;
+        const auto* success = nominal(success_name, pos);
+        if (!success || success == checked_error_type().structure) return nullptr;
+        const Type payload = struct_type(*success);
+        auto [entry, added] = analysis_.nominal_results.try_emplace(success, "Result<" + type_text(payload) + ">",
+            std::vector<std::pair<std::string, std::vector<Type>>>{{"Ok", {payload}}, {"Err", {checked_error_type()}}},
+            StructInfo::ResultKind::Concrete);
+        auto& result = entry->second;
+        if (added) {
+            result.decl.pos = pos;
+            result.info.state = StructInfo::State::New;
+            result.decl.variants->front().fields.front().pos = pos;
+        }
+        if (success->state == StructInfo::State::Ready) {
+            try {
+                resolve_layout(result.info, 0);
+            } catch (...) {
+                if (added) analysis_.nominal_results.erase(entry);
+                throw;
+            }
+        }
+        return &result.info;
+    }
+
     // 타입 표기 `Name` 또는 `한정자::Name`을 path가 있는 위치(pos.file)에서 해석한다. 사용자 타입이 아니면 nullptr.
     const StructInfo* nominal(const std::string& path, Position pos, TypeLookup lookup = TypeLookup::Ordinary) const {
         if (path == "Result<u8>" || path == "Result<void>")
@@ -918,6 +954,8 @@ private:
             !(local_types_ && local_types_->find("Error")) &&
             !analysis_.structures.contains(scoped_name(pos.file, "Error")) && !selected_type("Error", pos))
             return checked_result_type(path == "Result<u8,Error>").structure;
+        if (path.starts_with("Result<") && path.ends_with('>'))
+            return nominal_result(std::string_view(path).substr(7, path.size() - 8), pos);
         const auto sep = path.find("::");
         if (sep == std::string::npos) {
             if (local_types_)
@@ -1025,7 +1063,7 @@ private:
         return t->kind == Kind::Struct ? &t->structure->destructors : nullptr;
     }
 
-    void resolve_layout(StructInfo& info, int nesting) {
+    void resolve_layout(StructInfo& info, int nesting) const {
         if (info.state == StructInfo::State::Ready) return;
         if (info.state == StructInfo::State::Resolving) {
             fail(info.decl->pos, "E_TYPE", "recursive by-value field in struct `" + info.decl->name + "`");
@@ -1037,11 +1075,19 @@ private:
         if (info.decl->destructor) info.destructors.push_back(&*info.decl->destructor);
         const auto include = [&](const Type& field) {
             const Type& leaf = leaf_type(field);
-            int levels = field.rank + 1;
+            // Result의 변형 페이로드 경계도 추론한 Result와 같이 깊이에 포함한다.
+            int levels = field.rank + 1 + (info.result_kind == StructInfo::ResultKind::Concrete);
             if (leaf.kind == Kind::Struct) {
-                const Structure& decl = *leaf.structure->decl;
-                auto& child = analysis_.structures.at(scoped_name(decl.pos.file, decl.name));
-                resolve_layout(child, nesting + 1);
+                const StructInfo& child = *leaf.structure;
+                if (child.state != StructInfo::State::Ready) {
+                    if (is_checked_result(leaf)) {
+                        const auto* payload = child.variants.front().fields.front().structure;
+                        resolve_layout(analysis_.nominal_results.at(payload).info, nesting + 1);
+                    } else {
+                        const Structure& decl = *child.decl;
+                        resolve_layout(analysis_.structures.at(scoped_name(decl.pos.file, decl.name)), nesting + 1);
+                    }
+                }
                 levels += child.depth;
             }
             if (levels > max_array_rank) fail(info.decl->pos, "E_TYPE", "struct fields are nested too deeply");
@@ -5897,14 +5943,23 @@ struct CellMetadata {
         for (const Pattern& pattern : st.patterns) analysis.patterns.erase(&pattern);
         for (const Expr& value : st.values) erase(value);
     }
+    static bool keeps_marker(const Type& type, const StructInfo* marker) {
+        const Type& leaf = leaf_type(type);
+        if (leaf.kind != Kind::Struct) return false;
+        if (leaf.structure == marker) return true;
+        if (!is_checked_result(leaf)) return false;
+        const auto& payload = leaf.structure->variants.front().fields;
+        return !payload.empty() && keeps_marker(payload.front(), marker);
+    }
     ~CellMetadata() {
         erase(cell);
         auto& markers = analysis.local_structures;
         const auto unused = std::remove_if(markers.begin() + module_markers, markers.end(), [&](const auto& marker) {
-            return std::ranges::none_of(bindings.types.locals, [&](const auto& binding) {
-                const Type& type = leaf_type(binding.second);
-                return type.kind == Kind::Struct && type.structure == &marker->info;
+            const bool bound = std::ranges::any_of(bindings.types.locals, [&](const auto& binding) {
+                return keeps_marker(binding.second, &marker->info);
             });
+            if (!bound) analysis.nominal_results.erase(&marker->info);
+            return !bound;
         });
         markers.erase(unused, markers.end());
     }

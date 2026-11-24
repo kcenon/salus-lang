@@ -206,6 +206,7 @@ struct ClosureInfo {
 // 검사 중 얻은 식·패턴·서명 정보를 AST 노드와 연결한다. 실행기와 MIR 변환기는 이 결정에서 같은 연산을 선택한다.
 struct Analysis {
     StructTable structures;
+    std::unordered_map<const StructInfo*, BuiltinEnum> nominal_results;
     std::unordered_map<const Function*, BuiltinEnum> inferred_results;
     std::vector<std::unique_ptr<LocalStructure>> local_structures;
     std::vector<std::unique_ptr<ClosureInfo>> closures;

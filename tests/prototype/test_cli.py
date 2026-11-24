@@ -3999,6 +3999,163 @@ fn wrapper(value: i32) -> i32 { gate(value); rank(last: 2, first: value) }
             out, err = child.communicate(timeout=12)
         self.assertEqual((child.returncode, out, err), (0, b"", b""))
 
+    def test_nominal_result_moves_payloads_and_propagates_errors_in_every_engine(self):
+        self.modules({
+            "assets.sal": '''module assets;
+export struct Volume {
+    export id: i32;
+    ~Volume() { io::println(self.id); }
+    export fn load(ok: bool) -> Result<Volume> {
+        if ok { Result::Ok(Volume { id: 7 }) } else { Result::Err(Error::OutOfRange(3, 0, 1)) }
+    }
+}
+export enum Outcome { Ready(i32) }
+export fn wrap(ok: bool) -> Result<Outcome, Error> {
+    let volume = Volume::load(ok)?;
+    Result::Ok(Outcome::Ready(volume.id))
+}
+export fn inferred() -> Result<_> { Result::Ok(Volume { id: 8 }) }
+''',
+            "bridge.sal": "module bridge; export import assets.{Volume as Picked, Outcome};\n",
+        })
+        self.write('''module sample;
+import assets as api;
+import bridge.{Picked, Outcome};
+struct Received { item: Result<Picked>; }
+fn read(value: Result<Picked, Error>) -> i32 {
+    let packet = Received { item: value };
+    match packet.item { Result::Ok(volume) => volume.id, Result::Err(_) => 0 }
+}
+fn report(value: Result<Outcome>) {
+    match value {
+        Result::Ok(Outcome::Ready(id)) => io::println(id),
+        Result::Err(Error::OutOfRange(actual, _, _)) => io::println(actual),
+    };
+}
+fn main() {
+    let _ : [Result<Picked>; 0] = [];
+    let sample: Result<api::Volume> = Picked::load(true);
+    io::println(read(sample));
+    io::println(read(api::inferred()));
+    report(api::wrap(false));
+    report(api::wrap(true));
+}
+''')
+        self.assert_engines((0, "7\n7\n8\n8\n3\n7\n7\n", ""))
+
+    def test_nominal_result_enforces_identity_privacy_ownership_and_layout(self):
+        self.modules({
+            "left.sal": "module left; export struct Volume { export id: i32; }\n",
+            "right.sal": "module right; export struct Volume { export id: i32; }\n",
+            "hidden.sal": '''module hidden;
+struct Volume { id: i32; }
+export fn load() -> Result<Volume> { Result::Ok(Volume { id: 9 }) }
+export fn accept(value: Result<Volume>) {}
+''',
+        })
+        imports = "import left as l; import right as r; import hidden;\n"
+        cases = (
+            ("fn local() -> Result<l::Volume> { Result::Ok(r::Volume { id: 1 }) }", "E_TYPE", "right::Volume"),
+            ("fn local(x: Result<l::Volume>) -> Result<r::Volume> { x }", "E_TYPE", "Result<left::Volume>"),
+            ("fn local() -> Result<hidden::Volume> { Result::Err(Error::OutOfRange(0, 0, 0)) }", "E_MODULE_PRIVATE", "private to module"),
+            ("fn local() { let _ = hidden::load(); }", "E_MODULE_PRIVATE", "the result of `hidden::load`"),
+            ("fn local() { hidden::accept(Result::Err(Error::OutOfRange(0, 0, 0))); }", "E_MODULE_PRIVATE", "parameter `value`"),
+            ("enum Error { Failure } fn local() -> Result<l::Volume, Error> {}", "E_TYPE", "built-in Error"),
+            ("struct Loop { value: Result<Loop>; }", "E_TYPE", "recursive by-value field"),
+            ("struct First { value: Result<Second>; } struct Second { back: First; }", "E_TYPE", "recursive by-value field"),
+            ("fn finish(v: Result<l::Volume>) {} fn local() { let r = Result::Ok(l::Volume { id: 1 }); finish(r); }",
+             "E_TYPE", "needs an expected Result type"),
+            ("fn finish(v: Result<l::Volume>) {} fn local() { let r: Result<l::Volume> = Result::Ok(l::Volume { id: 1 }); finish(r); finish(r); }",
+             "E_MOVE", "moved"),
+            ("struct Token { ~Token() { io::println(9); } } fn local() -> bool { let r: Result<Token> = Result::Ok(Token {}); true } fn main() { assert(local()); }",
+             "E_TYPE", "can write output"),
+            ("struct Protected { value: Phi<str>; } fn read() -> Result<Protected> { Result::Ok(Protected { value: Phi::new(\"synthetic\") }) } fn main() { io::println(read()); }",
+             "E_PHI", "would output protected Result<Protected>"),
+        )
+        for body, code, detail in cases:
+            with self.subTest(body=body):
+                source = "module sample;\n" + imports + body + "\n"
+                if "fn main()" not in body:
+                    source += "fn main() {}\n"
+                self.assertIn(detail, self.reject(source, code, 3))
+
+    def test_nominal_result_local_markers_survive_repl_cells_and_reset(self):
+        value = "{ struct Local; let result: Result<Local> = Result::Ok(Local {}); result }"
+        first = "match kept { Result::Ok(payload) => 7, Result::Err(_) => 0 }"
+        commands = [f":type {value}", f"let kept = {value};", ":type kept", first, ":reset",
+                    f"let wrapped = [{value}];", ":type wrapped", "wrapped.len()"]
+        run = self.repl("\n".join(commands) + "\n")
+        self.assertEqual((run.returncode, run.stderr), (0, ""), run)
+        output = run.stdout.splitlines()
+        self.assertTrue(output[0].startswith("Result<"), output)
+        self.assertEqual(output[1:4], [f"kept : {output[2]}", output[2], "7"], output)
+        self.assertTrue(output[2].startswith("Result<"), output)
+        self.assertTrue(output[-2].startswith("[Result<"), output)
+        self.assertEqual(output[-1], "1", output)
+
+    def test_nominal_result_layout_limits_name_the_first_linked_type_use(self):
+        self.write("module sample;\nimport layout;\nfn main() {}\n")
+        library = self.source.with_name("layout.sal")
+        declarations = ["module layout;", "struct Nest0 { child: i32; }"]
+        declarations += [f"struct Nest{i} {{ child: Nest{i - 1}; }}" for i in range(1, 256)]
+        for clause, rejected in (
+            ("fn identity(value: Result<Nest253>) -> Result<Nest253> { value }", False),
+            ("fn identity(value: Result<Nest254>) -> Result<Nest254> { value }", True),
+            ("fn identity(value: Result<Nest255>) -> Result<Nest255> { value }", True),
+            ("struct TooDeep { child: Result<Nest255>; }", True),
+        ):
+            with self.subTest(clause=clause):
+                library.write_text("\n".join([*declarations, clause]) + "\n", encoding="utf-8")
+                checked = invoke("check", self.source)
+                self.assertEqual((checked.returncode, checked.stdout), (int(rejected), ""), checked)
+                if rejected:
+                    self.assertIn(f"{library}:{len(declarations) + 1}:{clause.index('Result<') + 1}: [E_TYPE]", checked.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_nominal_result_reload_keeps_live_values_and_rejects_a_new_payload_type(self):
+        source = '''module proof;
+struct Volume { id: i32; }
+struct Other { id: i32; }
+fn load() -> Result<Volume> { Result::Ok(Volume { id: 7 }) }
+fn gate() { let marker = 0; }
+fn take(value: Result<Volume>) -> i32 {
+    match value { Result::Ok(volume) => volume.id, Result::Err(_) => 0 }
+}
+fn read() -> i32 { let saved = load(); gate(); take(saved) }
+fn main() { io::println(read()); io::println(read()); }
+'''
+        incompatible = source.replace("Result<Volume>", "Result<Other>").replace("Volume { id: 7 }", "Other { id: 7 }")
+        changed = source.replace("id: 7", "id: 9")
+        self.write(source)
+        prompt_result = self.repl("let stored: Result<Volume> = load();\ntake(stored)\n", self.source)
+        self.assertEqual((prompt_result.returncode, prompt_result.stdout, prompt_result.stderr),
+                         (0, "stored : Result<Volume>\n7\n", ""))
+        with self.live_debugger() as (child, prompt):
+            prompt("b 5")
+            self.assertIn("[breakpoint]", prompt("c"))
+            self.write(incompatible)
+            self.assertIn("type layout changed", prompt("reload"))
+            self.write(changed)
+            self.assertIn("updated function bodies", prompt("reload"))
+            self.assertIn("[breakpoint]", prompt("c"))
+            out, err = child.communicate(b"c\n", timeout=12)
+        self.assertEqual((child.returncode, out), (0, b"7\n9\n"), err)
+        if sys.platform in ("darwin", "linux"):
+            self.write(source)
+            with self.live_native_repl(self.source) as (child, console, _, _):
+                console(":type load()\n", "Result<Volume>")
+                self.native_pause(child, ":break gate\nread()\n", "proof::gate", 2)
+                self.write(incompatible)
+                refused = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
+                self.assertIn(b"interface", refused)
+                self.write(changed)
+                self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+                self.native_repl_diagnostic(child, ":clear\n", b"Native breakpoint cleared.")
+                console(":continue\n", "7")
+                console("read()\n", "9")
+                out, err = child.communicate(timeout=12)
+            self.assertEqual((child.returncode, out, err), (0, b"", b""))
+
     def test_inferred_result_moves_owned_success_and_checks_each_return(self):
         self.write('''module proof;
 struct Token { n: i32; ~Token() { io::println(self.n); } }
