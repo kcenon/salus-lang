@@ -199,6 +199,8 @@ bool accepts_named_parameters(const Program& program, const NamedParameters& lab
     return true;
 }
 
+// 호출자가 결과에 들어가지 않는다고 검사한 인자를 새 본문이 반환하면, 이전 코드는
+// 대여 중인 소유자를 이동시킬 수 있다. 출처가 줄거나 제외하지 않은 슬롯이 바뀌는 것은 허용한다.
 bool preserves_text_exclusions(const TextParameters& returned, const TextParameters& excluded) {
     for (const auto& [function, slots] : excluded) {
         const auto found = returned.find(function);
@@ -209,6 +211,8 @@ bool preserves_text_exclusions(const TextParameters& returned, const TextParamet
     return true;
 }
 
+// 이전 판의 술어에서 부를 수 있는 모듈 함수와 암시적 소멸자는 새 판에서도 순수해야 한다.
+// 이름이 같은 지역 함수는 이전 판에 고정되므로 이 비교에 넣지 않는다.
 bool preserves_pure_targets(const FunctionNames& effectful, const FunctionNames& required) {
     return std::ranges::none_of(required, [&](const auto& function) { return effectful.contains(function); });
 }

@@ -763,6 +763,8 @@ private:
         std::ostream* hits = hits_;
         Debugger* debugger = debugger_;
         const Index target = inst.target;
+        // 지역 태스크의 진입점은 제출하는 프레임의 판에 고정하고, 모듈 호출은 리로드를 따른다.
+        // CPU 잡은 진입점부터 하위 호출까지 제출하는 프레임의 이미지에서 실행한다.
         auto body = [&module, &out, &audit, before_input = before_input_, hits, debugger, target, job,
                      local = inst.local_closure_call,
                      retained = frame.retained,

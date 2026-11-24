@@ -251,6 +251,8 @@ bool changes_required_effects(const detail::Effects& effects, const PureFunction
 
 struct NativeSession;
 
+// 호출 중 중단점에서 리로드해도 아직 실행하지 않은 이전 코드가 남는다.
+// 활성 호출의 조건을 스택에 빌려 두고 복귀·언와인드가 끝나면 제거한다.
 struct ActiveNativeCode {
     ActiveNativeCode*& top;
     ActiveNativeCode* outer;

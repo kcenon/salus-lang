@@ -158,6 +158,8 @@ private:
         return -1;
     }
 
+    // 타입 검사는 선언 위치로 대여 출처를 보존한다. 여기서 위치까지 맞춰야
+    // 바깥 소유자를 가리는 안쪽의 동명 바인딩을 실제 소유자로 오인하지 않는다.
     void text_loan_owners(const MoveFacts& facts, std::vector<int>& owners) const {
         if (!facts.text_loans) return;
         for (const TextLoan& loan : *facts.text_loans) {
@@ -398,6 +400,8 @@ private:
         text_call_loans_.resize(text_base);
     }
 
+    // 먼저 평가한 피연산자의 참조는 연산이 소비할 때까지 살아 있다. 뒤 피연산자를
+    // 평가하는 동안 소유자의 이동을 막되, 중첩된 연산은 자기 대여만 정리한다.
     void text_operands(const Expr& e, Mode mode) {
         const auto base = text_call_loans_.size();
         for (const Expr& arg : e.args) {
@@ -500,6 +504,8 @@ private:
         for (const PatternField& f : pattern.fields) declare_pattern(f.pattern, borrowed);
     }
 
+    // 머리 식이 운반하는 대여는 패턴의 분기 스코프까지 유지한다. 예를 들어
+    // 패턴으로 꺼낸 문자열을 쓰는 몸체에서 그 원래 소유자를 이동할 수 없다.
     void arm_expression(const MatchArm& arm, const Expr& value, bool borrowed, const Expr* subject = nullptr) {
         scopes_.emplace_back();
         if (subject) text_loan_owners(facts_(*subject), scopes_.back().text_loan_owners);

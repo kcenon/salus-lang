@@ -79,6 +79,8 @@ std::shared_ptr<int> LiveCode::retain_async(std::uint32_t file, const std::strin
     return lease;
 }
 
+// 같은 함수 판의 활성 프레임은 조건 사본 하나를 공유한다. LiveCode는 약한 참조만
+// 두므로 마지막 프레임이 끝난 뒤에는 이 사본이 다음 리로드를 막지 않는다.
 std::shared_ptr<const CallRequirements> LiveCode::retain_call_requirements(const CallRequirements& requirements) {
     if (requirements.empty()) return {};
     auto& weak = active_calls_[&requirements];

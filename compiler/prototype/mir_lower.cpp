@@ -132,6 +132,8 @@ private:
 using Scope = detail::Bindings<Index>;
 using FunctionIds = Types::FunctionIds;
 
+// 리로드 뒤에도 이미 내린 명명 인자의 슬롯과 반환에서 제외한 대여 출처를 보존해야 한다.
+// 같은 판에 고정된 호출은 피호출자의 서명과 몸체도 함께 남으므로 대상 이름에 조건을 걸지 않는다.
 void remember_call_requirements(Function& caller, const Expr& expression, const detail::ExprInfo& checked) {
     if (checked.closure || checked.callee->local ||
         (checked.argument_slots.empty() && checked.excluded_text_sources.empty())) return;
@@ -149,8 +151,11 @@ void remember_call_requirements(Function& caller, const Expr& expression, const 
     }
 }
 
-// Calls to local code stay on the caller's revision, including recursive calls.
+// 지역 함수와 클로저의 코드는 호출자의 판에 고정되지만, 그 안에서 부르는 모듈 함수는 새 판으로
+// 바뀔 수 있다. 활성 프레임이 그 지역 코드를 나중에 실행하더라도 필요한 호출 조건을 미리 보존한다.
 void inherit_local_requirements(Module& module) {
+    // 암시적 drop은 Op::Call로 보이지 않는다. 소유 슬롯의 구조체·열거형·배열을 따라가며
+    // 실제 정리 때 부를 수 있는 소멸자를 술어의 호출 그래프에 더한다.
     const auto add_destructors = [&](const Function& function, std::vector<Index>& pending_calls,
                                      FunctionNames& required) {
         std::vector<Type> pending;
@@ -176,6 +181,7 @@ void inherit_local_requirements(Module& module) {
             }
         }
     };
+    // CPU 잡은 이미지 전체에 고정된다. 나머지 지역 호출의 순환은 함수 인덱스로 끊는다.
     const auto visit_local_code = [&](std::vector<Index> pending, auto visit) {
         if (pending.empty()) return;
         std::vector<bool> seen(module.functions.size());
@@ -197,8 +203,8 @@ void inherit_local_requirements(Module& module) {
         if (pending.empty()) continue;
         std::vector<bool> seen(module.functions.size());
         auto& required = function.call_requirements.pure_targets;
-        // An older callee may already be on the stack. Its old call graph still matters
-        // even if the candidate replaces that callee with a simpler, pure implementation.
+        // 이전 판의 모듈 함수가 이미 호출 스택에 있을 수 있다. 후보가 그 함수를 더 단순한
+        // 순수 구현으로 바꿔도, 이전 본문에서 이어질 호출의 효과 제약을 지켜야 한다.
         while (!pending.empty()) {
             const Index index = pending.back();
             pending.pop_back();
@@ -1374,6 +1380,8 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
         ids.emplace(&f, declarations.size());
         declarations.push_back(&f);
     }
+    // 동명 선언도 서로 다른 함수 인덱스를 받는다. 호출은 검사에서 해석한 AST 선언을
+    // 사용하므로 지역 함수의 이름을 모듈 수준의 리로드 대상에 등록할 필요가 없다.
     for (const auto* fn : analysis.local_functions) {
         ids.emplace(fn, declarations.size());
         declarations.push_back(fn);

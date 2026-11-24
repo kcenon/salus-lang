@@ -709,7 +709,7 @@ public:
     }
 
 private:
-    // A token probe has no outputs and does not try to recover missing braces itself.
+    // 중괄호를 미리 찾는 탐색은 진단·편집기 위치를 남기거나 구문 복구를 다시 시작하지 않는다.
     Parser(const Lexer& lexer, const Token& token)
         : lexer_(lexer), locations_(nullptr), pieces_(nullptr), cur_(token), probe_(true) {}
 
@@ -986,9 +986,9 @@ private:
         } catch (const Diagnostic&) { return false; }
     }
 
-    // At an aligned `fn`, lexical braces decide whether the enclosing block can still
-    // close. Ignore braces in literals/comments, and share the results with nested blocks
-    // encountered by the same scan. Leave lexing failures for the ordinary parser.
+    // 새 줄에서 바깥 선언과 같은 열이나 그 왼쪽에 fn이나 async fn이 나오면 현재 블록을
+    // 닫을 중괄호가 있는지 확인한다. 리터럴과 주석 안의 중괄호는 세지 않는다. 같은 탐색에서
+    // 만난 중첩 블록의 결과도 기록한다. 토큰을 건너뛰지 못하면 실제 파서가 진단하도록 맡긴다.
     bool block_can_close(Position opening) {
         if (const auto found = block_closures_.find(opening); found != block_closures_.end())
             return found->second;
@@ -1009,6 +1009,7 @@ private:
         return false;
     }
 
+    // 줄과 열은 복구 단서다. 닫는 중괄호가 있으면 이 위치의 지역 함수도 블록에 속한다.
     bool at_block_item_boundary(Position opening) {
         return at_item_boundary() && (!(is_word("fn") || is_word("async")) || !block_can_close(opening));
     }
@@ -1523,11 +1524,15 @@ private:
         if (function.is_test && locations_) locations_->incomplete_tests.erase(function.pos);
     }
 
+    // 문서 모드에서 허용한 본문 전체의 생략만 위치를 AST에 남겨 빈 본문과 구별한다.
+    // 다른 위치의 점 세 개는 일반 구문 분석 경로에서 처리한다.
     std::optional<Position> omitted_block() const {
         if (!doc_omissions_ || !is_punct("{")) return std::nullopt;
         return omission_after_open(lexer_);
     }
 
+    // 복사한 렉서에서 붙어 있는 '..'와 '.' 뒤에 바로 닫는 토큰이 있는지 확인한다.
+    // 미리 보기는 실제 파서의 위치나 오류 복구 상태에 영향을 주지 않는다.
     static std::optional<Position> omission_after_open(Lexer probe) {
         try {
             const Token prefix = probe.next();
@@ -1753,6 +1758,8 @@ private:
         unexpected("';' after the expression, or '}' if it is the final value");
     }
 
+    // 블록의 구조체 항목은 표지 타입과 문서의 생략된 본문만 지원한다. 다른 형태를
+    // 여기서 소비하면 실제 구문 오류의 위치가 구조체 파싱 경로로 옮겨 간다.
     bool block_structure_form() const {
         Lexer probe = lexer_;
         if (probe.next().kind != Tok::Ident) return false;

@@ -208,6 +208,7 @@ Type string_view_type() {
     return type;
 }
 
+// 분기마다 결과가 다른 소유자를 빌릴 수 있다. 뒤의 수명 검사는 가능한 출처를 모두 본다.
 void merge_text_loans(std::vector<TextLoan>& into, const std::vector<TextLoan>& from) {
     for (const TextLoan& loan : from)
         if (std::ranges::find(into, loan) == into.end()) into.push_back(loan);
@@ -755,6 +756,8 @@ private:
     using LocalTypes = Bindings<const StructInfo*>;
     using LocalFunctions = Bindings<const Function*>;
 
+    // 값 바인딩과 별도로, 블록에서 선언한 타입과 함수의 이름을 부모 이름 표 위에 쌓는다.
+    // 이름은 안쪽부터 찾으며, 검사가 오류로 끝나도 블록을 벗어나면 부모 표를 복원한다.
     template<class Names>
     struct LocalDeclarations {
         const Names*& active;
@@ -764,6 +767,8 @@ private:
         ~LocalDeclarations() { active = names.parent; }
     };
 
+    // 바깥 문맥의 루프·술어를 검사하는 중이어도 새 함수는 독립된 제어 흐름과 효과 검사 상태에서 시작한다.
+    // 지역 함수는 선언 위치의 타입과 함수 이름을 보며, 값 바인딩은 check_body가 새 스코프에서 검사한다.
     struct FunctionBodyContext {
         Checker& checker;
         const Function* function;
@@ -1114,6 +1119,8 @@ private:
         }
     }
 
+    // 같은 AST 선언을 다시 검사해도 같은 명목 타입이 되어야 한다. 재검사에서는 이미 만든
+    // 선언을 현재 이름 표에 넣고, 다른 선언의 같은 철자와는 합치지 않는다.
     void declare_local_structure(const Statement& statement, LocalTypes& scope) {
         const bool is_marker = !statement.omitted_structure_body;
         if (!is_marker && !doc_omissions_)
@@ -1168,6 +1175,8 @@ private:
         }
     }
 
+    // 서명은 호출 이름이 아니라 선언 주소에 연결한다. 블록마다 이름이 같거나 모듈 함수를
+    // 가리는 함수도 각 선언 위치에서 해석한 매개변수 타입과 Result 추론 상태를 유지한다.
     void collect_signature(const Function& fn) {
         Signature sig;
         std::map<std::string, Position> seen;
@@ -1214,6 +1223,8 @@ private:
         analysis_.signatures.emplace(&fn, std::move(sig));
     }
 
+    // 본문과 기본식을 검사하기 전에 이름을 넣어 자기 재귀를 허용한다. 뒤따르는 선언은
+    // 아직 이름 표에 없으며, 호출되지 않는 지역 함수도 선언에 도달하면 검사한다.
     void declare_local_function(const Function& fn, LocalFunctions& names) {
         if (current_function_->parameter_default || in_cell_)
             fail(fn.pos, "E_TYPE", "a local function declaration needs a function body");
@@ -1292,6 +1303,8 @@ private:
         return st.values.front();
     }
 
+    // 문자열을 반환하는 피호출자는 그 결과의 대여 출처가 필요할 때 먼저 검사할 수 있다.
+    // 검사 도중의 재귀 호출이나 문서에서 생략한 본문은 출처 미확인 상태로 남긴다.
     void check_function_body(const Function& fn) {
         if (analysis_.signatures.at(&fn).result.kind != Kind::Text) {
             check_body(fn);
@@ -1464,6 +1477,8 @@ private:
         const bool reuse = loaded_effects && !uses_frozen_defaults_;
         const auto checked = reuse ? Effects{} : module_effects(loaded_effects);
         const auto& effects = reuse ? *loaded_effects : checked;
+        // 문서에서 생략한 본문은 서명으로 호출을 검사할 수 있지만, 순수하다는 근거는 없다.
+        // 호출 그래프로 미확인 효과를 전파해 술어와 CPU 작업에서 간접 호출도 검사한다.
         FunctionSet omitted_bodies;
         if (doc_omissions_) {
             for (const Function& fn : program_.functions)
@@ -1613,6 +1628,8 @@ private:
         return depth;
     }
 
+    // minimum_level은 지금 벗어나는 스코프의 깊이다. 블록 결과는 바깥에 살아 있는
+    // 소유자를 계속 빌릴 수 있고, 함수 반환은 깊이 0부터 모든 지역 소유자를 확인한다.
     static void reject_local_text_escape(const Type& type, std::size_t minimum_level, Position pos) {
         for (const auto& loan : type.text_loans) {
             if (loan.origin == TextLoan::Origin::Local && loan.index >= minimum_level)
@@ -1621,11 +1638,15 @@ private:
         }
     }
 
+    // 필드·원소·캡처 등에 넣으면 개별 대여 출처를 저장한 값의 수명에 맞춰 추적하지 않는다.
+    // 대여한 값은 소유 복사가 필요하다. 리터럴이나 정적 문자열 뷰처럼 대여 출처가 없는 값은 허용한다.
     static void require_storable_text(const Type& type, Position pos) {
         if (!type.text_loans.empty())
             fail(pos, "E_BORROW", "a borrowed string cannot be stored here. Use String::from to make an owned copy");
     }
 
+    // String과 &str은 둘 다 Kind::Text다. 일반 대입 가능성만 확인하면 명시적인
+    // 대여나 소유 복사가 필요한 변환까지 통과하므로 텍스트 표현도 대조한다.
     static void require_text_representation(const Type& expected, const Type& actual, Position pos) {
         const Type& want = leaf_type(expected);
         const Type& have = leaf_type(actual);
@@ -2920,6 +2941,8 @@ private:
         }
     }
 
+    // 해석된 명목 선언의 본문이 생략됐을 때만 필드 사용 위치를 문서 조각으로 보고한다.
+    // 완전한 선언의 오타나 비공개 필드는 호출자가 일반 진단으로 처리한다.
     [[noreturn]] void omitted_field(const StructInfo& structure, const std::string& field, Position pos) const {
         fail(pos, "E_DOC_FRAGMENT", "field `" + field + "` of struct `" + spelled(structure, pos.file) +
              "` needs its omitted declaration. Declare the field or mark the document example as a fragment");
@@ -3345,6 +3368,8 @@ private:
         for (const auto& argument : info.default_arguments) note_call(*argument.second, e.pos);
         note_call(fn, e.pos, closure ? path : std::string{});
         info.type = sig.result;
+        // 반환한 형식 매개변수의 출처를 현재 호출의 실제 인자 출처로 바꾼다. 출처를
+        // 확정하지 못하면 모든 대여 인자를 남긴다. 제외한 슬롯은 리로드 검사에 기록한다.
         if (info.type.kind == Kind::Text && !borrowed_text.empty()) {
             check_function_body(fn);
             for (const auto& [param, loans] : borrowed_text) {
