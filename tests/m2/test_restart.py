@@ -37,12 +37,15 @@ EVENT_WAIT = 12.0
 JOURNAL_IN_USE, JOURNAL_MISMATCH = 5, 6
 ACCEPTED = b"\rMSA|AA|IN-A01-01\r"
 
-# 테스트 자식은 SQLite가 COMMIT을 실행하기 직전이나 finish()가 반환된 직후에
-# 멈춘다. 표지에는 실제 워커가 계획한 정확한 ACK가 들어 있다.
+AUDIT_FAILURE_SQL = ("CREATE TEMP TRIGGER stop_audit BEFORE INSERT ON audit "
+                     "BEGIN SELECT RAISE(ABORT, 'interrupted audit'); END")
+
+# 테스트 자식은 커밋 경계에서 멈추거나 실제 감사 INSERT를 실패시킨다.
 WRAPPER_SOURCE = r'''
 import os
 from pathlib import Path
 import runpy
+import sqlite3
 import sys
 import threading
 
@@ -65,7 +68,14 @@ def finish(self, intent):
         os._exit(70)
     if boundary == "during_commit":
         self.db.set_trace_callback(lambda sql: pause() if sql == "COMMIT" else None)
-    _original(self, intent)
+    if boundary == "audit_insert_failure":
+        self.db.execute(AUDIT_FAILURE_SQL)
+    try:
+        _original(self, intent)
+    except a01_journal.JournalError as exc:
+        if boundary == "audit_insert_failure" and isinstance(exc.__cause__, sqlite3.IntegrityError):
+            Path(marker).write_text(str(exc.__cause__), encoding="utf-8")
+        raise
     if boundary == "after_commit":
         pause()
 
@@ -97,7 +107,7 @@ def setUpModule():
     WORKERS[:] = [("rust", [RUST, "--worker"]), ("ast", [SALUS, "run", "--engine", "ast", source]),
                   ("mir", [SALUS, "run", "--engine", "mir", source]), ("native", [native])]
     WRAPPER = work / "finish_wrapper.py"
-    WRAPPER.write_text(WRAPPER_SOURCE, encoding="utf-8")
+    WRAPPER.write_text(f"AUDIT_FAILURE_SQL = {AUDIT_FAILURE_SQL!r}\n" + WRAPPER_SOURCE, encoding="utf-8")
     MESSAGE = json.loads((M2 / "examples/reference.json").read_bytes())["inputs"][0].encode()
 
 
@@ -510,8 +520,7 @@ class CrashRestart(unittest.TestCase):
         with Journal(path, "test-atomic") as journal:
             staged = journal.stage(MESSAGE, writes, {rid: patient}, rows, ack)
             journal.mark_attempt(rid)
-            journal.db.execute("CREATE TEMP TRIGGER stop_audit BEFORE INSERT ON audit "
-                               "BEGIN SELECT RAISE(ABORT, 'interrupted audit'); END")
+            journal.db.execute(AUDIT_FAILURE_SQL)
             with self.assertRaises(JournalError):
                 journal.finish(staged)
             self.assertEqual(journal.db.execute("SELECT count(*) FROM kv").fetchone()[0], 0)
@@ -643,6 +652,75 @@ class CrashRestart(unittest.TestCase):
                      "outcome": "success"}
                     for key in ("BOUNDARY-A", "BOUNDARY-A", "BOUNDARY-B")
                 ])
+
+
+    def test_audit_insert_failure_preserves_remote_version_and_recovers_once(self):
+        from http.client import HTTPConnection
+        from rehearse import parse_ack
+
+        def check_remote(http, rid, expected):
+            with closing(HTTPConnection("127.0.0.1", http.server.server_port, timeout=5)) as conn:
+                conn.request("GET", "/fhir/Patient/" + rid)
+                response = conn.getresponse()
+                self.assertEqual((response.status, json.loads(response.read())), (200, expected))
+                conn.request("GET", "/fhir/Patient/" + rid + "/_history")
+                response = conn.getresponse()
+                self.assertEqual(response.status, 200)
+                history = json.loads(response.read())
+                self.assertEqual((history["resourceType"], history["type"], history["total"]), ("Bundle", "history", 1))
+                self.assertEqual(history["entry"], [{"resource": expected}])
+
+        for name, worker in WORKERS:
+            with self.subTest(worker=name):
+                http = self.fixture()
+                journal = self.state / (name + "-audit.sqlite3")
+                marker = self.root / (name + "-audit-error")
+                first = self.start(journal, http.base, worker, marker, "audit_insert_failure")
+                self.assertEqual(self.exchange(first.ready(), MESSAGE), b"")
+                self.assertEqual(first.finish(), 7, first.diag())
+                self.assertEqual(marker.read_text(encoding="utf-8"), "interrupted audit")
+                self.assertEqual(list(first.capture.iterdir()), [])
+
+                rid, = http.puts
+                expected = json.loads((M2 / "examples/reference.json").read_bytes())["patients"]["case-a"]
+                expected["id"] = rid
+                expected["meta"].update(versionId="1", lastUpdated="2026-11-19T10:00:00+09:00")
+                self.assertEqual(http.rows, {rid: expected})
+                check_remote(http, rid, expected)
+                with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as db:
+                    (request, planned_ack, staged_id), = db.execute("SELECT request, ack, rid FROM intents")
+                    self.assertEqual((request, staged_id), (MESSAGE, rid))
+                    self.assertEqual(db.execute("SELECT rid, state FROM resources").fetchall(), [(rid, "attempted")])
+                    self.assertEqual(db.execute("SELECT * FROM kv").fetchall(), [])
+                    self.assertEqual(db.execute("SELECT * FROM audit").fetchall(), [])
+                    (staged_event,), = db.execute("SELECT row FROM intent_audit")
+
+                recovered = self.start(journal, http.base, worker)
+                address = recovered.ready()
+                with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as db:
+                    self.assertEqual(db.execute("SELECT * FROM intents").fetchall(), [])
+                    self.assertEqual(db.execute("SELECT row FROM audit").fetchall(), [(staged_event,)])
+                reply = self.exchange(address, MESSAGE, MESSAGE)
+                frame = START + planned_ack + END
+                self.assertEqual(reply, frame * 2)
+                parsed = parse_ack(reply[:len(frame)], MESSAGE.decode("ascii"))
+                self.assertEqual((parsed["MSA-1"], parsed["MSA-2"], parsed["MSH-11"]),
+                                 ("AA", "IN-A01-01", "T"))
+                self.assertEqual(recovered.finish(), 0, recovered.diag())
+                self.assertEqual(http.puts, [rid])
+                self.assertEqual(http.rows, {rid: expected})
+                check_remote(http, rid, expected)
+                expected["meta"]["lastUpdated"] = "2026-11-19T01:00:00Z"
+                self.assertEqual(json.loads((recovered.capture / "patients.json").read_bytes()), [expected])
+                event, = recovered.audit()
+                self.assertEqual(event["body"], {"event": "patient-registered",
+                                                 "subject": {"reference": "Patient/" + rid}, "outcome": "success"})
+                with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as db:
+                    self.assertEqual(db.execute("SELECT rid, state FROM resources").fetchall(), [(rid, "owned")])
+                    self.assertEqual(db.execute("SELECT * FROM intents").fetchall(), [])
+                    self.assertEqual(db.execute("SELECT value FROM kv WHERE request_hash IS NOT NULL").fetchall(),
+                                     [(MESSAGE + b"\t" + planned_ack,)])
+                    self.assertEqual([json.loads(row) for (row,) in db.execute("SELECT row FROM audit")], [event])
 
 
 if __name__ == "__main__":
