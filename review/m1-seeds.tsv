@@ -1,0 +1,18 @@
+kind	path	sha256	format	expected
+hl7	review/m1-hl7/corpus/a01-original.hl7	84a174a003802d7e23f04cba8513c6dfca812997cf41d6d2cbd5e36631a64adf	ER7 CR / HL7 2.5.1 / ASCII	ADT^A01^ADT_A01; TEST-001; original AA correlates IN-A01-01
+hl7	review/m1-hl7/corpus/a08-enhanced-utf8.hl7	c02c21e56d722b498d78004f899fa4fa772cc3406dd0ced7082d64144b8ecd19	ER7 CR / HL7 2.5.1 / UTF-8	ADT^A08^ADT_A01; PID-5 힣^漢字; AL/AL
+hl7	review/m1-hl7/corpus/a40-euc-kr.hl7	0cb7de79da3fdba4d3f5214c399875c21ba80b41f5feeb383438e11fb91eea82	ER7 CR / HL7 2.5.1 / EUC-KR	ADT^A40^ADT_A39; PID-5 한^漢字; surviving PID-3 differs from prior MRG-1
+hl7	review/m1-hl7/corpus/ack-a01-original-aa.hl7	132678f6f95b8cbe9971e92d7652d0200a1fa082f2066c700910c539c947281a	ER7 CR / HL7 2.5.1 / ASCII bytes	original application AA; MSA-2 IN-A01-01
+hl7	review/m1-hl7/corpus/ack-a08-app-aa.hl7	b569959443fc62181b020889381be1e4b2eae0a9a82df128bb710fb3698f8013	ER7 CR / HL7 2.5.1 / ASCII bytes	enhanced application AA; correlates A08, independent response ID
+hl7	review/m1-hl7/corpus/ack-a08-commit-ca.hl7	00c9ee5ae67f9f69047cc8e7be8d91371b701917b0214744090d310f055722e3	ER7 CR / HL7 2.5.1 / ASCII bytes	enhanced accept CA; correlates same A08, distinct from application AA
+hl7	review/m1-hl7/corpus/ack-omi-commit-ca.hl7	e5961e8e173781596e1584f499aa4e3b41859aa05012553874757eab5b3c5417	ER7 CR / HL7 2.5.1 / ASCII bytes	enhanced accept CA; correlates OMI
+hl7	review/m1-hl7/corpus/omi-o23-ascii.hl7	66382c7b1307b1e301e87f748a726a703491eb66aa0f04ec32bf5dc3d962a216	ER7 CR / HL7 2.5.1 / ASCII	OMI^O23^OMI_O23; NW; ORC/OBR/IPC; AL/NE
+hl7	review/m1-hl7/corpus/orm-o01-ascii.hl7	5a337e2474440e26b1db818a06c84ae2db781e15fb747a48c10286015eb8ab28	ER7 CR / HL7 2.3.1 / ASCII	legacy ORM^O01^ORM_O01; NW; OBR-18 accession
+fhir	review/m1-fhir/corpus/observation-decimal.json	beab96a6f7a32af97ee36787cf08e6350d68ac75fe5e07ca836fbd355d4c01cf	FHIR R4 4.0.1 JSON	Observation; schema accepts; valueQuantity.value number token 1.50
+fhir	review/m1-fhir/corpus/patient-primitive-extension.json	75812494ef541ab42f0ea3ded643fb180199a0ecad97efef54e252a0a4864128	FHIR R4 4.0.1 JSON	Patient; schema accepts; no birthDate; _birthDate has data-absent-reason=unknown; ordinary extension present
+fhir	review/m1-fhir/corpus/study-available.json	304f19d12ab8272a0f074b6617ca9ebb4de5d24515849615f0093494398fd7c0	FHIR R4 4.0.1 JSON	ImagingStudy; schema accepts; available; Patient/p-71
+fhir	review/m1-fhir/corpus/study-entered-in-error.json	2ae60f1d56db6913c781b8c1ff8982df1d9661a4e402cac5b546b8fe19b1bba5	FHIR R4 4.0.1 JSON	ImagingStudy; schema accepts; entered-in-error state; Patient/p-71
+dicom	review/m1-dicom/corpus/ct-iso2022-explicit.dcm	53f509da3d0b70896b5f7acbc7e28f7027e886f0df3604532ab3ac6bd635aaef	DICOM Part 10 / Explicit VR LE / ISO 2022 IR 149	CT SOP UID suffix 550; PN Han^CaseA=韓^漢字=한^가람; pixels 0,127,128,65535
+dicom	review/m1-dicom/corpus/ct-iso2022-implicit.dcm	d9c8336aa04dfc785ad1234d7137a0beac269d1edc9e474884df3aaec729dcad	DICOM Part 10 / Implicit VR LE / ISO 2022 IR 149	CT SOP UID suffix 550; PN Han^CaseA=韓^漢字=한^가람; pixels 0,127,128,65535
+dicom	review/m1-dicom/corpus/ct-utf8-explicit.dcm	f9b02b9d201b9e14df4c2269fa8a01c1f91d270d2b175e8d5e00674ff1cfc796	DICOM Part 10 / Explicit VR LE / ISO_IR 192	CT SOP UID suffix 560; PN Han^CaseU=韓^漢字=한^힣; pixels 0,127,128,65535
+dicom	review/m1-dicom/corpus/ct-utf8-implicit.dcm	02e6f7a741fe735c230ea566eab739af816da390bec07a5344527682a5178a09	DICOM Part 10 / Implicit VR LE / ISO_IR 192	CT SOP UID suffix 560; PN Han^CaseU=韓^漢字=한^힣; pixels 0,127,128,65535
