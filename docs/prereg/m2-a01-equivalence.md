@@ -1,6 +1,6 @@
 # M2 동등성 비교 초안 · ADT A01
 
-G0에서 검토할 첫 비교 사례는 같은 합성 입원 메시지(ADT A01)를 순서대로 처리한 두 실행이다. 각 실행에서 수집한 ACK, 최종 FHIR Patient, 감사를 비교한다. 수기 관측 파일로 비교 규칙을 시험하고, 로컬 Rust와 Salus의 세 실행기에 같은 입력을 보내 실제 관측을 사례별 기대값과 대조한다. G0에서 독립 검토자가 비교 규칙을 확정하고, M2와 Salus MVP가 준비되면 각 구현의 수집기가 같은 형식으로 관측을 내보낸다. [로드맵 8.6](../08-roadmap.md#86-검증-전략)
+G0에서 검토할 첫 비교 사례는 같은 합성 입원 메시지(ADT A01)를 순서대로 처리한 두 실행이다. 각 실행에서 수집한 ACK, 최종 FHIR Patient, 감사를 비교한다. 수기 관측 파일로 비교 규칙을 시험하고, 로컬 Rust와 Salus의 세 실행기에 같은 입력을 보내 실제 관측을 사례별 기대값과 대조한다. G0에서 `kcenon`이 별도 사전 검토를 거쳐 비교 규칙을 확정하고, M2와 Salus MVP가 준비되면 각 구현의 수집기가 같은 형식으로 관측을 내보낸다. [로드맵 8.6](../08-roadmap.md#86-검증-전략)
 
 ## 실행과 판독
 
@@ -89,7 +89,7 @@ python3 -IB review/m2-equivalence/rehearse.py --engine all --fhir-base "$m2_base
 
 수집기는 각 실행 전후의 Patient ID를 검색하고 모든 결과 페이지를 따라간다. 새 ID와 해당 저널에서 이전에 확정한 ID마다 `GET Patient/{id}`로 전체 리소스를 읽는다. 서버의 버전과 갱신 시각도 관측에 들어간다. 검색에는 `Cache-Control: no-cache`를 보내 방금 저장된 Patient가 검색 캐시에 가려지는 일을 막는다. 감사는 수신기가 전달한 순서대로 대조한다. TCP 모드에서 `--processor PATH`를 쓰려면 실행 파일이 `PATH --worker`로 한 건의 원문과 일련번호를 읽고 해당 건의 ACK와 저장 요청을 출력해야 한다. [HAPI 검색 캐시](https://hapifhir.io/hapi-fhir/docs/server_jpa/configuration.html) · [기준 처리기](../../review/m2-equivalence/processor.rs)
 
-`python3 -IB tests/m2/test_network.py`는 Docker 없이 로컬 시험 서버로 저장 지연, TCP 연결 중단, HTTP 503, 저장 직후 응답 유실과 재전송을 재현한다. 기본 TCP 리허설은 임시 저널을 사용한다. 수신기 복구 시험은 아래 절차로 재현할 수 있으며 독립 작성자의 M2 구현 비교는 후속 검증 범위다. [TCP 수신기](../../review/m2-equivalence/tcp_transport.py) · [장애 회귀 시험](../../tests/m2/test_network.py)
+`python3 -IB tests/m2/test_network.py`는 Docker 없이 로컬 시험 서버로 저장 지연, TCP 연결 중단, HTTP 503, 저장 직후 응답 유실과 재전송을 재현한다. 기본 TCP 리허설은 임시 저널을 사용한다. 수신기 복구 시험은 아래 절차로 재현할 수 있으며 공통 입력과 별도 기대값을 적용한 정식 M2 구현 비교는 후속 검증 범위다. [TCP 수신기](../../review/m2-equivalence/tcp_transport.py) · [장애 회귀 시험](../../tests/m2/test_network.py)
 
 ## 수신기 재시작과 재전송
 
@@ -148,7 +148,7 @@ docker stop "$m2_hapi"
 
 ## 2026-11-18 기술 리허설
 
-macOS에서 독립 명령줄 시험 17개가 통과했다. 두 실행이 같은 리소스 ID를 서로 다른 환자에게 배정한 사례에서도 감사 기록이 가리키는 실제 시험 환자를 대조했다. 예제의 ACK만 바꾼 경우에는 종료 코드 1과 `acks`, 미전달 감사 한 건이 남은 경우에는 종료 코드 2와 `not_quiescent`를 확인했다. 합성 파일을 사용했으며 실제 M2·Salus 출력의 대조와 G0의 독립 검토는 이후 단계에서 진행한다.
+macOS에서 독립 명령줄 시험 17개가 통과했다. 두 실행이 같은 리소스 ID를 서로 다른 환자에게 배정한 사례에서도 감사 기록이 가리키는 실제 시험 환자를 대조했다. 예제의 ACK만 바꾼 경우에는 종료 코드 1과 `acks`, 미전달 감사 한 건이 남은 경우에는 종료 코드 2와 `not_quiescent`를 확인했다. 당시에는 합성 파일을 사용했다. 실제 M2·Salus 출력 대조와 현재 G0의 검토 절차는 위에 기록했다.
 
 구현과 수정에 사용한 Claude Opus(`claude-opus-5-5`) 실행 2회의 기록은 입력 70,022토큰(일반 14, 캐시 쓰기 29,229, 캐시 읽기 40,779), 출력 19,557토큰이었다. Opus 실행 시간은 합계 2분 53초, 첫 실행 시작부터 검증을 거쳐 수정 실행이 끝날 때까지는 약 6분 41초였다.
 
