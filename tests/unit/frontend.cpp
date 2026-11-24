@@ -1370,6 +1370,71 @@ void test_ownership() {
     }
 }
 
+void test_owned_cell() {
+    const auto actual = attempt([] {
+        const auto program = salus::parse(R"sal(module cells;
+fn transfer(value: Cell<i32>) -> Cell<i32> { value }
+fn show(before: i32, after: i32) { io::println(f"{before} {after}"); }
+fn main() {
+    let left = Cell::new(10);
+    let right = Cell::new(5);
+    let before = left.get();
+    left.set(20);
+    let moved = transfer(left);
+    assert(right.get() == 5);
+    show(before, moved.get());
+    show(moved.get(), { moved.set(30); moved.get() });
+}
+)sal");
+        std::ostringstream ast_out, mir_out, audit;
+        salus::execute(program, ast_out, audit);
+        salus::mir::run(salus::mir::lower(program), mir_out, audit, nullptr, {});
+        return ast_out.str() + mir_out.str();
+    });
+    Table table("owned_cell", "P1a 소유 셀");
+    table.check("owned-cell/scalar-snapshots", "소유 셀의 읽기는 값의 사본을 만든다",
+                "10 20\n20 30\n10 20\n20 30\n", actual);
+    const auto diagnostic = [](std::string_view source) {
+        return attempt([&] {
+            salus::check(salus::parse("module cells;\n" + std::string(source)));
+            return std::string("accepted");
+        });
+    };
+    table.check("owned-cell/moved", "다른 바인딩으로 이동한 값은 다시 읽을 수 없다",
+                "2:56: [E_MOVE] use of moved value 'cell'",
+                diagnostic("fn main() { let cell = Cell::new(0); let moved = cell; cell.get(); }"));
+    table.check("owned-cell/held-during-set", "인자를 평가하는 동안 수신자를 이동할 수 없다",
+                "3:52: [E_MOVE] cannot change 'cell' while it is borrowed by this call",
+                diagnostic("fn take(cell: Cell<i32>) -> i32 { cell.get() }\n"
+                           "fn main() { let cell = Cell::new(0); cell.set(take(cell)); }"));
+    table.check("owned-cell/wrong-type", "셀의 타입 인자는 i32다",
+                "2:13: [E_TYPE] only Cell<i32> is supported",
+                diagnostic("fn wrong(c: Cell<f64>) {}\nfn main() {}"));
+    table.check("owned-cell/opaque", "정수와 같은 저장 표현을 쓰더라도 캐스트로 값을 꺼낼 수 없다",
+                "2:43: [E_TYPE] Cell cast expects i32 but receives Cell<i32>",
+                diagnostic("fn main() { let cell = Cell::new(0); cell as i32; }"));
+    table.check("owned-cell/transitive-write", "계약 술어는 함수를 거쳐 셀을 변경할 수 없다",
+                "3:20: [E_TYPE] contract predicate calls `change`, which can modify a Cell",
+                diagnostic("fn change() -> bool { let c = Cell::new(0); c.set(1); true }\n"
+                           "fn main() { assert(change()); }"));
+    table.check("owned-cell/noninteger-set", "셀에 저장하는 값은 i32다",
+                "2:47: [E_TYPE] value stored in Cell expects i32 but receives bool",
+                diagnostic("fn main() { let cell = Cell::new(0); cell.set(true); }"));
+    table.check("owned-cell/repeat", "반복 배열은 셀의 암시적 복사를 만들 수 없다",
+                "2:51: [E_MOVE] array repetition would copy move-only Cell<i32>",
+                diagnostic("fn main() { let cell = Cell::new(0); let copied = [cell; 2]; }"));
+    table.check("owned-cell/parallel", "참조 실행기의 CPU 잡에 소유 셀을 넘길 수 없다",
+                "3:88: [E_MOVE] cannot pass move-only Cell<i32> to a CPU job in the reference executor",
+                diagnostic("fn value(c: Cell<i32>) -> i32 { c.get() }\n"
+                           "async fn main() { let c = Cell::new(0); "
+                           "task::scope(async |s| { s.spawn_parallel(value(c)); }).await; }"));
+    table.check("owned-cell/borrowed-pattern", "패턴 가드에서 잠깐 빌린 값은 셀 변경에 쓸 수 없다",
+                "3:100: [E_MOVE] cannot change 'bound': it is only borrowed here",
+                diagnostic("enum Wrapped { Value(Cell<i32>), }\n"
+                           "fn main() { let cell = Wrapped::Value(Cell::new(0)); "
+                           "match cell { Wrapped::Value(bound) if { bound.set(1); true } => {}, _ => {} } }"));
+}
+
 struct MirGuardRow {
     const char* id;
     const char* statement;
@@ -1624,6 +1689,7 @@ int main() {
     run_probes("editor_and_hits", kEditorFunctions);
     run_probes("syntax_helpers", kSyntaxFunctions);
     test_ownership();
+    test_owned_cell();
     test_mir_guards();
     test_mir_input();
     test_mir_projections();

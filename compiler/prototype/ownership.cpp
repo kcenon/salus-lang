@@ -218,11 +218,20 @@ private:
         case K::Format:
             for (const Expr& a : e.args) expr(a, Mode::Borrow);
             break;
-        case K::Method:
+        case K::Method: {
             expr(e.args[0], Mode::Borrow);
+            const auto base = call_borrows_.size();
+            if (facts_(e).holds_receiver) {
+                const Place receiver = *place_of(e.args[0]);
+                if (bindings_.at(receiver.var).borrowed)
+                    fail(e.pos, "cannot change '" + receiver.root + "': it is only borrowed here");
+                call_borrows_.push_back(receiver);
+            }
             for (std::size_t i = 1; i < e.args.size(); ++i) expr(e.args[i], Mode::Move);
+            call_borrows_.resize(base);
             if (e.text == "spawn" || e.text == "spawn_parallel") suspension();
             break;
+        }
         case K::Binary:
             if (is_short_circuit(e.text)) {
                 conditional(e); // 오른쪽의 이동이나 반환은 그 경로를 택한 경우에만 영향을 준다.

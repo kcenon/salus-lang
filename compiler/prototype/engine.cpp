@@ -175,7 +175,7 @@ bool is_live_handle(Kind kind) {
 
 bool is_owned(const Type& type) {
     const auto kind = leaf_type(type).kind;
-    return kind == Kind::Struct || is_live_handle(kind);
+    return kind == Kind::Struct || kind == Kind::Cell || is_live_handle(kind);
 }
 
 Type void_type() { return Type{}; }
@@ -278,6 +278,7 @@ std::string type_text(const Type& t) {
         return "f64[" + unit_text(t.unit) + "]";
     case Kind::Int32:
         return "i32";
+    case Kind::Cell: return "Cell<i32>";
     case Kind::Bytes: return "Bytes";
     case Kind::TcpListener: return "TcpListener";
     case Kind::TcpStream: return "TcpStream";
@@ -379,6 +380,10 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named, int 
     }
     if (s == "i32") {
         return simple_type(Kind::Int32);
+    }
+    if (s.starts_with("Cell<")) {
+        if (s != "Cell<i32>") fail(pos, "E_TYPE", "only Cell<i32> is supported");
+        return simple_type(Kind::Cell);
     }
     if (s == "Bytes") return simple_type(Kind::Bytes);
     if (s == "TcpListener") return simple_type(Kind::TcpListener);
@@ -600,7 +605,8 @@ public:
             if (first && end) iterations = I32Range::bounded(*first, *end, is_inclusive_range(expr.text)).count();
         }
         return MoveFacts{is_owned(t), t.kind == Kind::Struct && t.structure->decl->destructor.has_value(),
-                         t.kind == Kind::Never, info.pattern_exhaustive, &info.borrowed_args, iterations};
+                         t.kind == Kind::Never, info.pattern_exhaustive, &info.borrowed_args,
+                         info.method == Method::CellSet, iterations};
     }
 
 private:
@@ -1005,7 +1011,8 @@ private:
     // 보조 함수, 암묵적 소멸자의 간접 효과도 찾는다.
     Effects module_effects() const {
         return {reaching_callers(callers_, writes_output_), reaching_callers(callers_, reads_input_),
-                reaching_callers(callers_, task_effects_), reaching_callers(callers_, live_io_effects_), {}, {}};
+                reaching_callers(callers_, task_effects_), reaching_callers(callers_, live_io_effects_),
+                reaching_callers(callers_, cell_writes_), {}, {}};
     }
 
     void check_effects(const Effects* loaded_effects = nullptr) {
@@ -1022,6 +1029,7 @@ private:
             if (effects.input.contains(callee)) {
                 fail(pos, "E_TYPE", who + "read input");
             }
+            if (effects.cell_writes.contains(callee)) fail(pos, "E_TYPE", who + "modify a Cell");
             if (effects.tasks.contains(callee)) {
                 fail(pos, "E_TYPE", who + "run tasks, create channels, access atomics or read the clock");
             }
@@ -1233,6 +1241,8 @@ private:
 
     static void require_displayable(const Type& t, Position pos, const std::string& what) {
         if (t.kind == Kind::Struct) fail(pos, "E_TYPE", what + " needs a displayable field of " + type_text(t));
+        if (t.kind == Kind::Cell)
+            fail(pos, "E_TYPE", what + " cannot display opaque Cell<i32>; display its value with `.get()`");
         if (t.kind == Kind::Atomic) {
             fail(pos, "E_TYPE",
                  what + " cannot display opaque " + type_text(t) + "; display its value with `.load()`");
@@ -2316,6 +2326,15 @@ private:
 
         if (const Function* imported = module_callee(e, path, owner)) return check_user_call(e, *imported, path, scope);
         const auto it = analysis_.functions.find(scoped_name(e.pos.file, path));
+        if (it == analysis_.functions.end() && !owner && path == "Cell::new") {
+            require_arity(e, path, 1, e.args.size());
+            const Type i32 = simple_type(Kind::Int32);
+            const Type t = check_expected(e.args[0], scope, i32);
+            require_assignable(i32, t, e.args[0].pos, "initial value of `Cell::new`");
+            info.builtin = Builtin::CellNew;
+            info.type = simple_type(Kind::Cell);
+            return record(e, std::move(info));
+        }
         if (it == analysis_.functions.end()) {
             if (owner) fail(e.pos, "E_NAME", "unknown enum variant `" + path + "`");
             if (const std::string hint = enum_path_hint(path, e.pos); !hint.empty())
@@ -2579,6 +2598,25 @@ private:
         return record(e, std::move(info));
     }
 
+    Type check_cell_method(const Expr& e, const Scope& scope) {
+        const Expr& receiver = e.args.front();
+        if (receiver.kind != Expr::Kind::Name || !scope.find(receiver.text))
+            fail(receiver.pos, "E_TYPE", "Cell methods require a named local or parameter");
+        const bool setter = e.text == "set";
+        require_arity(e, "." + e.text, setter ? 1 : 0, e.args.size() - 1);
+        const Type i32 = simple_type(Kind::Int32);
+        ExprInfo info;
+        info.method = setter ? Method::CellSet : Method::CellGet;
+        info.type = setter ? void_type() : i32;
+        if (setter) {
+            if (in_contract_) fail(e.pos, "E_TYPE", "a contract or assert predicate cannot modify a Cell");
+            cell_writes_.insert(current_function_);
+            const Type t = check_expected(e.args[1], scope, i32);
+            require_assignable(i32, t, e.args[1].pos, "value stored in Cell");
+        }
+        return record(e, std::move(info));
+    }
+
     void check_protect_constructor(const Expr& e, const std::string& path, const Scope& scope) {
         require_arity(e, path, 1, e.args.size());
         const Type t = check_expr(e.args[0], scope);
@@ -2612,6 +2650,8 @@ private:
         if (receiver.kind == Kind::Atomic && (name == "load" || name == "store")) {
             return check_atomic_method(e, scope);
         }
+        if (receiver.kind == Kind::Cell && (name == "get" || name == "set"))
+            return check_cell_method(e, scope);
         const std::vector<Type> args = check_args(e, 1, scope);
         ExprInfo info;
 
@@ -3231,6 +3271,10 @@ private:
                      "; AtomicI32 is opaque, use `AtomicI32::new(value)` and `.load()`");
         }
 
+        if (source.kind == Kind::Cell || target.kind == Kind::Cell) {
+            require_assignable(target, source, e.pos, "Cell cast");
+            return record(e, std::move(info));
+        }
         if (source.kind == Kind::Range || target.kind == Kind::Range ||
             source.kind == Kind::Array || target.kind == Kind::Array ||
             source.kind == Kind::Struct || target.kind == Kind::Struct) {
@@ -3311,6 +3355,7 @@ private:
     std::unordered_set<const Function*> reads_input_; // io::read_line을 직접 호출하는 함수다.
     std::unordered_set<const Function*> task_effects_; // 태스크, 채널, 원자 변수 또는 시계에 대한 관찰 가능한 연산이다.
     struct RestrictedCall { Position pos; const Function* callee; const char* context; };
+    std::unordered_set<const Function*> cell_writes_;
     std::vector<RestrictedCall> restricted_calls_;
     const Expr* immediate_ = nullptr; // `.await` 또는 `.spawn(...)`이 소비하는 피연산자다.
     int scope_depth_ = 0;             // 현재 함수를 감싸는 task::scope 본문들이다.
@@ -4266,6 +4311,8 @@ private:
             tick.integer = scheduler_.now();
             co_return tick;
         }
+        case Builtin::CellNew:
+            co_return co_await eval(e.args.front(), env);
         case Builtin::AtomicNew: {
             const Value initial = co_await eval(e.args.front(), env);
             Value v;
@@ -4371,6 +4418,11 @@ private:
             v.integer = co_await scheduler_.next_job(receiver.group, e.pos);
             co_return v;
         }
+        case Method::CellGet:
+            co_return receiver;
+        case Method::CellSet:
+            env.find(e.args.front().text)->value.integer = args.front().integer;
+            co_return Value{};
         case Method::AtomicLoad: {
             Value v;
             v.integer = co_await scheduler_.load(*receiver.atomic, e.pos);

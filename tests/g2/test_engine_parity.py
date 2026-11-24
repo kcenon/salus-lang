@@ -751,6 +751,28 @@ fn main() {
 ''', 0, lines("1048575", "1048576", "524288", "x", "true")),
 )
 
+CELL_RUNS = (
+    Run("owned-cell", "셀을 독립적으로 소유하고 읽은 값을 다음 인자의 변경에서 보존한다",
+        "docs/03-safety.md#39-동시성-안전", r'''module cells;
+fn rewrite(cell: Cell<i32>, replacement: i32) -> Cell<i32> {
+    cell.set(replacement);
+    cell
+}
+fn show(a: i32, b: i32) { io::println(f"{a} {b}"); }
+fn main() {
+    var value: i32 = 8;
+    let first = Cell::new(value);
+    value = 3;
+    let second = Cell::new(value);
+    let moved = rewrite(first, 13);
+    show(moved.get(), { moved.set(21); moved.get() });
+    moved.set({ moved.set(34); moved.get() + 1 });
+    show(moved.get(), second.get());
+}
+''', 0, lines("13 21", "35 3")),
+)
+
+
 # ===== 표 등록부 ============================================================================================
 # 시험 메서드 이름 → 그 메서드가 실행하는 사례 표.
 #   test_case_tables_are_registered  모듈의 사례 표는 모두 정확히 한 번 여기에 있고, 여기의 이름은 모두 unittest가 수집하는
@@ -763,6 +785,7 @@ SUITES = {
     "test_f64_shortest_round_trip_notation": (F64_ROWS,),
     "test_task_scenarios_under_every_schedule": (TASK_RUNS,),
     "test_drop_order_contracts_units_and_coordinates": (SCALAR_RUNS,),
+    "test_owned_cell_values": (CELL_RUNS,),
     "test_recursion_depth_boundaries": (DEPTH_RUNS,),
     "test_text_length_and_content_boundaries": (TEXT_RUNS,),
 }
@@ -938,6 +961,9 @@ class EngineParity(unittest.TestCase):
         self.check_runs()
 
     def test_drop_order_contracts_units_and_coordinates(self):
+        self.check_runs()
+
+    def test_owned_cell_values(self):
         self.check_runs()
 
     def test_recursion_depth_boundaries(self):

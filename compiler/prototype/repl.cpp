@@ -238,7 +238,7 @@ struct ActiveNativeCell {
 };
 
 bool changes_required_effects(const detail::Effects& effects, const PureFunctions& required) {
-    for (const auto* functions : {&effects.output, &effects.input, &effects.tasks, &effects.live_io})
+    for (const auto* functions : {&effects.output, &effects.input, &effects.tasks, &effects.live_io, &effects.cell_writes})
         for (const auto* fn : *functions)
             if (required.contains({fn->pos.file, fn->name})) return true;
     return false;

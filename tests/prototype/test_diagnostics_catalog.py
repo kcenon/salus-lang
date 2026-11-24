@@ -1227,9 +1227,10 @@ MAX_ERRORS_CASES = (
 # 한 행이 여러 값을 맡는 것은 같은 프로그램을 되풀이하지 않기 위해서다. 각 행의 값이 실제로 해당 switch에 닿는다는 것은
 # 작성할 때 switch 머리에 도달 기록을 넣은 저장소 밖 사본으로 확인했다(예외: Construct는 e.kind switch(mir_lower.cpp:776)
 # 앞의 구조체 분기(:753)가, Method::Spawn·SpawnJob은 메서드 switch(:894) 앞의 전용 분기(:835, :857에서 반환)가 맡아 각
-# switch에 닿지 않고, Method::None은 수신자에서 흐름이 끝나 switch에 닿지 않는다). 이 표는 그 도달 여부를 다시 확인하지 않는다.
+# switch에 닿지 않고, Method::None은 수신자에서 흐름이 끝나 switch에 닿지 않는다. Cell 생성·읽기·쓰기는 스칼라 슬롯용
+# 전용 경로에서 낮춘다). 이 표는 그 도달 여부를 다시 확인하지 않는다.
 MIR = ("run --engine mir",)
-MIR_BASIS = "compiler/prototype/mir_lower.cpp:13 (unsupported → E_MIR), :36·:776·:894·:909 (네 switch)"
+MIR_BASIS = "compiler/prototype/mir_lower.cpp:13 (unsupported → E_MIR), :36·:834·:967·:982 (네 switch)"
 
 MIR_CASES = (
     Case("OK-mir-scalars-and-branches", "스칼라 타입, 리터럴·이름·보간·사용자 함수 호출·단항·이항·변환·조건식·복합 대입, "
@@ -1287,6 +1288,12 @@ MIR_CASES = (
          "    io::println(cell.load());\n}\n",
          (0, "5\n", ""), MIR,
          mir=(("type.kind", "Atomic"), ("meta.method", "AtomicLoad AtomicStore"), ("meta.builtin", "AtomicNew"))),
+    Case("OK-mir-owned-cell", "Cell<i32> 생성·정수 읽기·쓰기와 소유 이동을 MIR의 스칼라 슬롯으로 낮춘다",
+         f"{MIR_BASIS}, :891 (소유 셀); review/p1a-semantics/README.md",
+         "module m;\nfn main() {\n    let cell: Cell<i32> = Cell::new(2);\n"
+         "    let moved = cell;\n    moved.set(moved.get() + 3);\n    io::println(moved.get());\n}\n",
+         (0, "5\n", ""), MIR,
+         mir=(("type.kind", "Cell"), ("meta.method", "CellGet CellSet"), ("meta.builtin", "CellNew"))),
     Case("OK-mir-virtual-clock", "time::sleep_until·time::now와 기한이 지난 task::timeout_at(false)을 MIR이 낮춘다",
          f"{MIR_BASIS}; docs/usage.md#가상-시계로-타임아웃-재현하기",
          "module m;\nasync fn main() {\n    time::sleep_until(3).await;\n    io::println(time::now());\n"

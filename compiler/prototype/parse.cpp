@@ -1612,9 +1612,9 @@ private:
 
     // ----- 타입 -----------------------------------------------------------
 
-    // 'as Range' 뒤의 '<'는 사용자 정의 타입 값을 비교할 수 있다.
+    // 단순한 이름에 대한 'as' 뒤의 '<'는 값 비교일 수도 있다.
     // 비교를 소비하지 않고 구분된 타입 인수를 인식한다.
-    bool range_cast_argument() const {
+    bool single_type_cast_argument() const {
         Lexer probe = lexer_;
         const Token first = probe.next();
         if (first.kind != Tok::Ident) return first.kind == Tok::Punct && first.text == "&";
@@ -1698,10 +1698,10 @@ private:
             skip_trailing_comma();
             expect_close_angle("to close the Affine frame arguments");
             type.name = "Affine<" + from + "," + to + ">";
-        } else if (name == "Channel" || name == "Range") {
+        } else if (name == "Channel" || name == "Range" || name == "Cell") {
             advance();
             type.name = name;
-            if (is_punct("<") && (name == "Channel" || !in_cast || range_cast_argument())) {
+            if (is_punct("<") && (name == "Channel" || !in_cast || single_type_cast_argument())) {
                 DepthGuard guard(*this, type.pos);
                 mark(formatting::Role::GenericOpen);
                 advance();  // '<'
@@ -1710,7 +1710,7 @@ private:
                 skip_trailing_comma();
                 expect_close_angle("to close the " + name + " element type");
                 type.name += "<" + element.name + ">";
-            } else if (name == "Range" && locations_) {
+            } else if (name != "Channel" && locations_) {
                 locations_->type_names.push_back(FieldName{type.pos, name});
             }
         } else if (name == "task") {

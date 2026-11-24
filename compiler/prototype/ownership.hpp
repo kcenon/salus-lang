@@ -17,6 +17,7 @@ struct MoveFacts {
     bool diverges;       // 표현식이 내부 never 타입을 가진다.
     bool pattern_exhaustive = false; // 가능한 모든 값이 연관된 조건부 패턴과 일치한다.
     const std::vector<bool>* borrowed_args = nullptr;
+    bool holds_receiver = false; // 인자를 평가하는 동안 수신자를 이동하거나 재할당할 수 없다.
     std::optional<std::int64_t> iterations = std::nullopt; // 배열과 리터럴 i32 범위에 대해 알려져 있다.
 };
 

@@ -36,7 +36,7 @@ public:
         switch (type.kind) {
         case Kind::Void:
         case Kind::Never: return Type::Unit;
-        case Kind::Int32: case Kind::JobPriority: return Type::I32;
+        case Kind::Int32: case Kind::JobPriority: case Kind::Cell: return Type::I32;
         case Kind::Range: return Type::Range;
         case Kind::Bytes:
         case Kind::TcpListener:
@@ -887,6 +887,20 @@ private:
         default: unsupported(e.pos, "this expression");
         }
 
+        // 소유 Cell은 별칭 없는 i32 슬롯으로 구현한다. get의 사본은 다음 인자의 set과 독립적이다.
+        if (meta.builtin == B::CellNew) return expression(e.args.front(), scope);
+        if (meta.method == detail::Method::CellGet) {
+            const Index result = slot(Type::I32);
+            copy(result, *scope.find(e.args.front().text), e.pos);
+            return result;
+        }
+        if (meta.method == detail::Method::CellSet) {
+            const Index receiver = *scope.find(e.args.front().text);
+            const Index value = expression(e.args[1], scope);
+            if (live_) append(Op::Bind, e.pos, receiver, {value});
+            return none;
+        }
+
         // 다음 피연산자를 낮추기 전에 한 피연산자를 완료한다. 인자나 블록 식 안에
         // 중첩된 조기 반환도 포함한다.
         std::vector<Index> args;
@@ -974,6 +988,7 @@ private:
             case B::SleepUntil: op = Op::SleepUntil; break;
             case B::ClockNow: op = Op::ClockNow; break;
             case B::AtomicNew: op = Op::AtomicNew; break;
+            case B::CellNew: unsupported(e.pos, "unexpected Cell constructor lowering");
             case B::PointNew: op = Op::MakePoint; break;
             case B::AffineFlip: op = Op::AffineFlip; break;
             case B::LiveIo: op = Op::LiveIo; break;

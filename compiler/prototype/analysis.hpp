@@ -25,7 +25,7 @@ enum class Frame { Lps, Ras };
 // Atomic은 공유되는 순차 일관 i32 셀(AtomicI32)의 불투명한 Copy 핸들이다.
 // 복사본과 복제본은 같은 셀을 공유한다.
 enum class Kind { Void, Never, Number, Int32, Bool, Text, Point, Affine, Phi, PatientId, Array, Struct,
-                  Channel, TaskScope, Atomic, JobPriority, Range, Bytes, TcpListener, TcpStream };
+                  Channel, TaskScope, Atomic, Cell, JobPriority, Range, Bytes, TcpListener, TcpStream };
 
 struct StructInfo;
 
@@ -74,7 +74,7 @@ using StructTable = std::map<std::string, StructInfo>;
 // SleepUntil(time::sleep_until(i32) => void)은 항상 Await의 피연산자다.
 // ClockNow(time::now() => i32)는 동기적 시계 읽기다.
 enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNew, AffineFlip,
-                     ChannelBounded, SleepUntil, ClockNow, AtomicNew,
+                     ChannelBounded, SleepUntil, ClockNow, AtomicNew, CellNew,
                      // io::read_line() => str: UTF-8 입력 한 줄을 읽는 비순수 블로킹 읽기다.
                      ReadLine,
                      // 보호되지 않은 텍스트에 대한 순수 연산이다: text::field(str, str, i32) => str,
@@ -90,7 +90,7 @@ enum class Builtin { None, Println, LogInfo, TraceAudit, Assert, PhiNew, PointNe
 // 인수는 비동기 피호출자를 ExprInfo에 담은 사용자 Call이다. AtomicLoad /
 // AtomicStore는 동기적인 순차 일관 연산이다.
 enum class Method { None, Clone, Distance, Len, ChannelSend, ChannelRecv, Spawn, SpawnJob, NextJob,
-                    AtomicLoad, AtomicStore };
+                    AtomicLoad, AtomicStore, CellGet, CellSet };
 
 struct ExprInfo {
     Type type;
@@ -182,7 +182,7 @@ using Callers = std::unordered_map<const Function*, std::vector<const Function*>
 using FunctionSet = std::unordered_set<const Function*>;
 FunctionSet reaching_callers(const Callers& callers, const FunctionSet& seeds);
 struct Effects {
-    FunctionSet output, input, tasks, live_io;
+    FunctionSet output, input, tasks, live_io, cell_writes;
     Callers callees;
     FunctionSet predicate_targets;
 };

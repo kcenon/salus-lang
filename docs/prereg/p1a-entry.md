@@ -9,7 +9,7 @@
 | 결정별 선행 연구와 UCUM | 02·03의 소유·대여, 비동기 프레임, 지역/병렬 태스크, 해제·취소, `Phi::map` 효과 제한을 지정 원문에 대조했다. §8.11의 UCUM은 M1이 사용하는 고정 2.2 원문과 확인했다. [의미론 결정별 근거](../../review/p1a-semantics/prior-work.md) · [UCUM 원문과 Salus 선택](m1-unit-oracle.md#p1a-전-ucum-원문-대조) |
 | 최소 진단 세트 | 단위·좌표계·PHI·소유권 네 위반과 수정 예를 실제 `salus check`로 다시 확인했다. 네 거부의 ID·시작 위치·stderr와 네 수정본 성공이 모두 일치했다. 아래의 매니페스트와 카탈로그 원본을 P1a 기준으로 동결한다. [시험과 수정 예](../../tests/ui/README.md) |
 
-`tests/ui/p1a-baseline.json`과 카탈로그의 마지막 변경판은 `ab6d94834abebaf11eb3e78dcdc78a9df151aef9`다. 실행 시점의 두 파일을 다음 SHA-256으로 고정한다.
+`tests/ui/p1a-baseline.json`과 동결한 카탈로그 원본의 판은 `ab6d94834abebaf11eb3e78dcdc78a9df151aef9`다. 실행 시점의 두 파일을 다음 SHA-256으로 고정한다.
 
 | 파일 | SHA-256 |
 |---|---|
@@ -26,5 +26,21 @@
 python3 -IB -m unittest discover -s review/p1a-semantics
 python3 -IB review/p1a-semantics/compare.py --salus compiler/prototype/build/salus
 python3 -IB tests/prototype/test_diagnostics_catalog.py DiagnosticsCatalog.test_p1a_ui_baseline
-shasum -a 256 tests/ui/p1a-baseline.json tests/prototype/test_diagnostics_catalog.py
+```
+
+동결 판의 파일을 별도로 꺼내 위의 두 해시를 확인하고 현재 컴파일러로 동일한 네 거부와 네 수정을 재현할 수 있다. 현재 카탈로그는 새 MIR 대표 사례도 검사한다.
+
+```sh
+(
+    set -e
+    freeze_dir=$(mktemp -d)
+    trap 'rm -r "$freeze_dir"' EXIT
+    git archive ab6d94834abebaf11eb3e78dcdc78a9df151aef9 \
+        tests/ui/p1a-baseline.json tests/prototype/test_diagnostics_catalog.py |
+        tar -x -C "$freeze_dir"
+    shasum -a 256 "$freeze_dir/tests/ui/p1a-baseline.json" \
+        "$freeze_dir/tests/prototype/test_diagnostics_catalog.py"
+    python3 -IB "$freeze_dir/tests/prototype/test_diagnostics_catalog.py" \
+        "$PWD/compiler/prototype/build/salus" DiagnosticsCatalog.test_p1a_ui_baseline
+)
 ```
