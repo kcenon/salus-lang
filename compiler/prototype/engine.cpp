@@ -226,7 +226,7 @@ Type simple_type(Kind kind) {
 Type point_type(Frame frame) {
     Type t;
     t.kind = Kind::Point;
-    t.frame = frame;
+    t.frame = std::move(frame);
     return t;
 }
 
@@ -298,8 +298,17 @@ bool is_protected(const Type& t) {
     return leaf.kind == Kind::Phi || leaf.kind == Kind::PatientId;
 }
 
-std::string frame_name(Frame frame) {
+std::string frame_name(const Frame& frame) {
+    if (frame.marker) return frame.marker->qualified_name;
     return frame == Frame::Lps ? "Lps" : "Ras";
+}
+
+std::string frame_change(const Frame& from, const Frame& to, std::string_view instruction, std::string_view before_example) {
+    std::string message(instruction);
+    if (!from.marker && !to.marker)
+        message += std::string(before_example) + "`Affine::<" + frame_name(from) + "," + frame_name(to) +
+            ">::flip_xy() * point`";
+    return message;
 }
 
 std::string type_text(const Type& t) {
@@ -357,7 +366,18 @@ std::string type_text(const Type& t) {
     return "?";
 }
 
-Frame parse_frame(const std::string& name, Position pos) {
+// 구조체·열거형 표기(`Name` 또는 `한정자::Name`)를 표기가 있는 위치에서 해석한다. 사용자 타입이 아니면
+// nullptr을 돌려주어 내장 타입 표기로 넘긴다. 다른 모듈의 비공개 타입처럼 잘못 쓴 이름은 직접 진단한다.
+enum class TypeLookup { Ordinary, CoordinateFrame };
+using NamedType = std::function<const StructInfo*(const std::string&, Position, TypeLookup)>;
+
+Frame parse_frame(const std::string& name, Position pos, const NamedType& named) {
+    if (const auto* declaration = named(name, pos, TypeLookup::CoordinateFrame)) {
+        if (!declaration->decl->marker)
+            fail(pos, "E_TYPE", "`" + name + "` is not a coordinate marker; declare it as `struct " +
+                 declaration->decl->name + ";`");
+        return Frame(declaration->coordinate_marker);
+    }
     if (name == "Lps") {
         return Frame::Lps;
     }
@@ -365,8 +385,12 @@ Frame parse_frame(const std::string& name, Position pos) {
         return Frame::Ras;
     }
     fail(pos, "E_TYPE",
-         "unsupported coordinate frame `" + name +
-             "`; this prototype supports only the frames Lps and Ras");
+         "unknown coordinate frame `" + name + "`; use Lps, Ras or a declared marker struct");
+}
+
+void require_builtin_affine(const Frame& from, const Frame& to, Position pos) {
+    if (from.marker || to.marker)
+        fail(pos, "E_SPACE", "affine transforms are currently supported only between the built-in Lps and Ras frames");
 }
 
 // 함수·구조체 표의 키다. 시작 소스(0번)는 단일 파일 프로그램과 같은 이름을 쓴다. 가져온 모듈의 선언은
@@ -374,10 +398,6 @@ Frame parse_frame(const std::string& name, Position pos) {
 std::string scoped_name(std::uint32_t file, std::string_view name) {
     return file == 0 ? std::string(name) : std::to_string(file) + ":" + std::string(name);
 }
-
-// 구조체·열거형 표기(`Name` 또는 `한정자::Name`)를 표기가 있는 위치에서 해석한다. 사용자 타입이 아니면
-// nullptr을 돌려주어 내장 타입 표기로 넘긴다. 다른 모듈의 비공개 타입처럼 잘못 쓴 이름은 직접 진단한다.
-using NamedType = std::function<const StructInfo*(const std::string&, Position)>;
 
 // 타입 표기를 파싱한다. `void`는 Kind::Void로 반환하며, 호출자가 자기 위치에서
 // void를 허용할지 결정한다. 구조체 이름은 표기가 있는 소스(pos.file)를 기준으로 named가 찾는다.
@@ -416,7 +436,7 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named, int 
     if (is_live_handle_borrow(raw))
         fail(pos, "E_TYPE", "a resource borrow is only allowed as a synchronous parameter");
     const std::string s = compact(raw);
-    if (const StructInfo* info = named(s, pos)) return struct_type(*info);
+    if (const StructInfo* info = named(s, pos, TypeLookup::Ordinary)) return struct_type(*info);
     if (s.empty() || s == "void") {
         return void_type();
     }
@@ -469,7 +489,7 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named, int 
     std::vector<std::string> params;
     if (split_generic(s, base, params, rest) && rest.empty()) {
         if (base == "Point3" && params.size() == 1) {
-            return point_type(parse_frame(params[0], pos));
+            return point_type(parse_frame(params[0], pos, named));
         }
         if (base == "Phi" && params.size() == 1) {
             if (params[0] == "str" || params[0] == "&str" || params[0] == "String") {
@@ -479,8 +499,9 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named, int 
                  "unsupported type `" + s + "`; protected data is only available as Phi<str>");
         }
         if (base == "Affine" && params.size() == 2) {
-            const Frame from = parse_frame(params[0], pos);
-            const Frame to = parse_frame(params[1], pos);
+            const Frame from = parse_frame(params[0], pos, named);
+            const Frame to = parse_frame(params[1], pos, named);
+            require_builtin_affine(from, to, pos);
             if (from == to) {
                 fail(pos, "E_SPACE",
                      "Affine<" + params[0] + "," + params[1] +
@@ -493,7 +514,7 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named, int 
     fail(pos, "E_TYPE",
          "unsupported type `" + s +
              "`; supported types are f64, f64[unit], i32 (without a unit), i64, u8, u16, u32, bool, str, &str, String, void, "
-             "Point3<Lps>, Point3<Ras>, Affine<From,To>, Phi<str>, PatientId, Channel<i32>, AtomicI32, arrays [T;N] and declared structs or enums");
+             "Point3<Frame>, Affine<From,To>, Phi<str>, PatientId, Channel<i32>, AtomicI32, arrays [T;N] and declared structs or enums");
 }
 
 // 숫자 리터럴 표기를 double로 파싱한다. 잘못된 표기에는 std::nullopt를 반환한다.
@@ -716,7 +737,7 @@ private:
     }
 
     NamedType named_type() const {
-        return [this](const std::string& path, Position pos) { return nominal(path, pos); };
+        return [this](const std::string& path, Position pos, TypeLookup lookup) { return nominal(path, pos, lookup); };
     }
 
     // -- 모듈 사이의 이름 ---------------------------------------------
@@ -799,7 +820,7 @@ private:
     }
 
     // 타입 표기 `Name` 또는 `한정자::Name`을 path가 있는 위치(pos.file)에서 해석한다. 사용자 타입이 아니면 nullptr.
-    const StructInfo* nominal(const std::string& path, Position pos) const {
+    const StructInfo* nominal(const std::string& path, Position pos, TypeLookup lookup = TypeLookup::Ordinary) const {
         if (path == "Result<u8>" || path == "Result<void>")
             return checked_result_type(path == "Result<u8>").structure;
         if ((path == "Result<u8,Error>" || path == "Result<void,Error>") &&
@@ -811,6 +832,7 @@ private:
             if (it != analysis_.structures.end()) return &it->second;
             if (const auto* selected = selected_type(path, pos)) return selected;
             if (path == "Error") return checked_error_type().structure;
+            if (lookup == TypeLookup::CoordinateFrame && (path == "Lps" || path == "Ras")) return nullptr;
             // 내장 타입 이름이 아닌데 직접 가져온 모듈이 같은 이름을 공개하면 한정한 표기를 알려 준다.
             static const std::unordered_set<std::string_view> builtin = {
                 "void", "f64", "i32", "bool", "str", "String", "PatientId", "Range", "Channel", atomic_name};
@@ -875,8 +897,13 @@ private:
     // 드러나는 지점(다른 모듈의 함수 서명, 필드 읽기, 변형의 생성과 분해)에서만 부른다.
     void require_visible(const Type& type, Position at, const std::string& what) const {
         const Type& leaf = leaf_type(type);
-        if (leaf.kind != Kind::Struct) return;
-        const Structure& decl = *leaf.structure->decl;
+        const auto* structure = leaf.kind == Kind::Struct ? leaf.structure : nullptr;
+        if (leaf.kind == Kind::Point && leaf.frame.marker) {
+            const CoordinateMarker& marker = *leaf.frame.marker;
+            structure = &analysis_.structures.at(scoped_name(marker.file, marker.name));
+        }
+        if (!structure) return;
+        const Structure& decl = *structure->decl;
         if (decl.exported || decl.pos.file == at.file) return;
         fail(at, "E_MODULE_PRIVATE",
              what + " exposes `" + type_text(type) + "`, whose " + (decl.variants ? "enum" : "struct") +
@@ -953,6 +980,11 @@ private:
             entry->second.decl = &decl;
             if (decl.pos.file != 0 && decl.pos.file < program_.modules.size())
                 entry->second.module = program_.modules[decl.pos.file].name;
+            if (decl.marker) {
+                const auto& owner = decl.pos.file == 0 ? program_.module_name : entry->second.module;
+                entry->second.coordinate_marker = std::make_shared<CoordinateMarker>(
+                    CoordinateMarker{owner + "::" + decl.name, decl.name, decl.pos.file});
+            }
         }
         for (const Structure& decl : program_.structures) {
             StructInfo& info = analysis_.structures.at(scoped_name(decl.pos.file, decl.name));
@@ -1449,9 +1481,8 @@ private:
             case Kind::Point:
                 fail(pos, "E_SPACE",
                      what + " expects " + type_text(expected) + " but receives " +
-                         type_text(actual) + "; transform it explicitly, e.g. `Affine::<" +
-                         frame_name(actual.frame) + "," + frame_name(expected.frame) +
-                         ">::flip_xy() * point`");
+                         type_text(actual) + frame_change(actual.frame, expected.frame,
+                             "; transform it explicitly", ", e.g. "));
             case Kind::Affine:
                 fail(pos, "E_SPACE",
                      what + " expects " + type_text(expected) + " but receives " +
@@ -2673,7 +2704,7 @@ private:
                 return record(e, std::move(info));
             }
             if (base == "Point3" && rest == "::new" && params.size() == 1) {
-                const Frame frame = parse_frame(params[0], e.pos);
+                const Frame frame = parse_frame(params[0], e.pos, named_type());
                 require_arity(e, path, 3, e.args.size());
                 const Type mm = number_type(mm_, true);
                 static const char* const axis[] = {"x", "y", "z"};
@@ -2687,8 +2718,9 @@ private:
                 return record(e, std::move(info));
             }
             if (base == "Affine" && rest == "::flip_xy" && params.size() == 2) {
-                const Frame from = parse_frame(params[0], e.pos);
-                const Frame to = parse_frame(params[1], e.pos);
+                const Frame from = parse_frame(params[0], e.pos, named_type());
+                const Frame to = parse_frame(params[1], e.pos, named_type());
+                require_builtin_affine(from, to, e.pos);
                 if (from == to) {
                     fail(e.pos, "E_SPACE",
                          "`" + path +
@@ -3097,9 +3129,8 @@ private:
             if (other.kind == Kind::Point && other.frame != receiver.frame) {
                 fail(e.args[1].pos, "E_SPACE",
                      "cannot measure distance between " + type_text(receiver) + " and " +
-                         type_text(other) + "; transform one point explicitly first, e.g. `Affine::<" +
-                         frame_name(other.frame) + "," + frame_name(receiver.frame) +
-                         ">::flip_xy() * point`");
+                         type_text(other) + frame_change(other.frame, receiver.frame,
+                             "; transform one point explicitly first", ", e.g. "));
             }
             require_assignable(receiver, other, e.args[1].pos, "argument of `.distance()`");
             info.method = Method::Distance;
@@ -3471,6 +3502,8 @@ private:
 
         if (left.kind == Kind::Affine) {
             if (op == "*" && right.kind == Kind::Point) {
+                if (right.frame.marker)
+                    fail(e.pos, "E_SPACE", type_text(left) + " cannot transform " + type_text(right));
                 if (right.frame != left.frame) {
                     fail(e.pos, "E_SPACE",
                          type_text(left) + " transforms points in " + frame_name(left.frame) +
@@ -3490,8 +3523,8 @@ private:
             if (left.kind == Kind::Point && right.kind == Kind::Point && left.frame != right.frame) {
                 fail(e.pos, "E_SPACE",
                      "operator `" + op + "` mixes " + type_text(left) + " and " + type_text(right) +
-                         "; points from different frames must be transformed explicitly, e.g. with "
-                         "Affine::<From,To>::flip_xy()");
+                         "; points from different frames must be transformed explicitly" +
+                         (left.frame.marker || right.frame.marker ? std::string{} : ", e.g. with Affine::<From,To>::flip_xy()"));
             }
             fail(e.pos, "E_TYPE",
                  "operator `" + op + "` is not defined for " + type_text(left) + " and " +
@@ -3771,8 +3804,7 @@ private:
             if (source.frame != target.frame) {
                 fail(e.pos, "E_SPACE",
                      "`as` cannot relabel " + type_text(source) + " as " + type_text(target) +
-                         "; transform it explicitly with `Affine::<" + frame_name(source.frame) + "," +
-                         frame_name(target.frame) + ">::flip_xy() * point`");
+                         frame_change(source.frame, target.frame, "; transform it explicitly", " with "));
             }
             return record(e, std::move(info));
         }

@@ -9879,6 +9879,126 @@ fn main() {
             with self.subTest(source=source):
                 self.reject(source, "E_SPACE")
 
+    def test_nominal_coordinate_markers_keep_identity_through_imports_and_engines(self):
+        self.modules({
+            "frames/scanner.sal": """module frames.scanner;
+export struct Space;
+export fn point() -> Point3<Space> { Point3::<Space>::new(3[mm], 4[mm], 0[mm]) }
+""",
+            "frames/viewer.sal": """module frames.viewer;
+export struct Space;
+export fn point() -> Point3<Space> { Point3::<Space>::new(3[mm], 4[mm], 0[mm]) }
+""",
+            "frames/bridge.sal": """module frames.bridge;
+export import frames.scanner.{Space as ScannerSpace};
+""",
+        })
+        body = """module geometry;
+import frames.scanner;
+import frames.viewer;
+import frames.bridge.{ScannerSpace as Acquisition};
+fn main() {
+    let p: Point3<Acquisition> = scanner::point();
+    let origin = Point3::<scanner::Space>::new(0[mm], 0[mm], 0[mm]);
+    let points = [p, origin];
+    io::println(points[0]);
+    io::println(f"{points[1]}: {p.distance(origin)}");
+}
+struct Local;
+fn local() -> Point3<Local> { Point3::<Local>::new(0[mm], 0[mm], 0[mm]) }
+"""
+        self.write(body)
+        check = invoke("check", self.source)
+        self.assertEqual((check.returncode, check.stdout, check.stderr), (0, "", ""))
+        indexed = invoke("inspect", self.source)
+        self.assertEqual((indexed.returncode, indexed.stderr), (0, ""), indexed)
+        index = json.loads(indexed.stdout)
+        rows = body.splitlines()
+
+        def occurrence(row, start, length):
+            span = {"start": {"line": row, "character": start}, "end": {"line": row, "character": start + length}}
+            [item] = [item for item in index["occurrences"] if item["range"] == span]
+            return item
+
+        for row, name in ((5, "Acquisition"), (6, "Space")):
+            item = occurrence(row, rows[row].index(name), len(name))
+            definition = item["definition"]
+            self.assertEqual(index["definitionSources"][str(definition["source"])]["path"], "frames/scanner.sal")
+            self.assertEqual(definition["range"], {"start": {"line": 1, "character": 14},
+                                                   "end": {"line": 1, "character": 19}})
+        local_decl = occurrence(11, rows[11].index("Local"), len("Local"))
+        for offset in (rows[12].index("Local"), rows[12].rindex("Local")):
+            self.assertEqual(occurrence(12, offset, len("Local"))["symbol"], local_decl["symbol"])
+
+        label = "Point3<frames.scanner::Space>"
+        expected = f"{label}(3 mm, 4 mm, 0 mm)\n{label}(0 mm, 0 mm, 0 mm): 5 mm\n"
+        for run in (invoke("run", "--engine", "ast", self.source),
+                    invoke("run", "--engine", "mir", self.source), self.native(self.source)):
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, ""), run)
+        debug = subprocess.run([BINARY, "debug", self.source], input="b 9\nc\nlocals\nq\n",
+                               capture_output=True, text=True, timeout=8)
+        self.assertEqual((debug.returncode, debug.stdout), (0, ""), debug)
+        self.assertIn(f"p: {label} = {label}(3 mm, 4 mm, 0 mm)", debug.stderr)
+
+        calls = "let p = {name}()\np\np.distance({name}())\n:quit\n"
+        prompt_output = f"p : {label}\n{label}(3 mm, 4 mm, 0 mm)\n0 mm\n"
+        ast = self.repl(calls.format(name="point"), self.source.parent / "frames/scanner.sal")
+        self.assertEqual((ast.returncode, ast.stdout, ast.stderr), (0, prompt_output, ""), ast)
+        if sys.platform in ("darwin", "linux"):
+            native = self.repl(calls.format(name="scanner::point"), "--engine", "native", self.source)
+            self.assertEqual((native.returncode, native.stdout, native.stderr), (0, prompt_output, ""), native)
+
+        for original, changed, line in (
+            ("scanner::point();", "viewer::point();", 6),
+            ("p.distance(origin)", "p.distance(viewer::point())", 10),
+            ("points[0]);", "points[0] as Point3<viewer::Space>);", 9),
+        ):
+            with self.subTest(changed=changed):
+                message = self.reject(body.replace(original, changed), "E_SPACE", line)
+                self.assertIn(label, message)
+                self.assertIn("Point3<frames.viewer::Space>", message)
+                self.assertNotIn("flip_xy", message)
+
+    def test_declared_coordinates_do_not_use_builtin_frames_or_expose_private_markers(self):
+        self.modules({
+            "frames/builtin.sal": """module frames.builtin;
+export fn point() -> Point3<Lps> { Point3::<Lps>::new(0[mm], 0[mm], 0[mm]) }
+""",
+            "frames/hidden.sal": """module frames.hidden;
+struct Secret;
+export fn point() -> [Point3<Secret>; 1] { [Point3::<Secret>::new(0[mm], 0[mm], 0[mm])] }
+""",
+            "frames/names.sal": "module frames.names; export struct Lps; export struct Ras;\n",
+        })
+        header = "module geometry; import frames.builtin; import frames.hidden; "
+        shifted = self.reject(header + "struct Lps; fn main() {\n"
+                              "let local: Point3<Lps> = builtin::point(); }", "E_SPACE", 2)
+        self.assertIn("Point3<geometry::Lps>", shifted)
+        self.assertIn("Point3<Lps>", shifted)
+        for declaration, body, code, reason in (
+            ("struct Lps { value: i32; }", "let _ = Point3::<Lps>::new(0[mm], 0[mm], 0[mm]);",
+             "E_TYPE", "not a coordinate marker"),
+            ("enum Ras { Value }", "let _ = Point3::<Ras>::new(0[mm], 0[mm], 0[mm]);",
+             "E_TYPE", "not a coordinate marker"),
+            ("struct Lps {}", "let _ = Point3::<Lps>::new(0[mm], 0[mm], 0[mm]);",
+             "E_TYPE", "not a coordinate marker"),
+            ("struct Ras;", "let _ = Affine::<Ras,Lps>::flip_xy();", "E_SPACE", "built-in Lps and Ras"),
+            ("struct Ras;", "let t: Affine<Ras,Lps> = if true { return; } else { return; };",
+             "E_SPACE", "built-in Lps and Ras"),
+            ("", "let _ = hidden::point();", "E_MODULE_PRIVATE", "private to its module"),
+            ("", "let _ = Point3::<hidden::Secret>::new(0[mm], 0[mm], 0[mm]);",
+             "E_MODULE_PRIVATE", "private to module"),
+        ):
+            with self.subTest(body=body):
+                self.assertIn(reason, self.reject(header + declaration + " fn main() {\n" + body + "\n}", code, 2))
+
+        imported = "module geometry; import frames.names;\n"
+        self.valid(imported + "fn main() { io::println(Point3::<Lps>::new(0[mm], 0[mm], 0[mm])); }",
+                   "Point3<Lps>(0 mm, 0 mm, 0 mm)\n")
+        for name in ("Lps", "Ras"):
+            miss = self.reject(imported + f"fn f(p: {name}) {{}}\nfn main() {{}}", "E_NAME", 2)
+            self.assertIn(f"names::{name}", miss)
+
     def test_protection_survives_alias_clone_and_function_return(self):
         header = 'module x; fn identity(p: Phi<str>) -> Phi<str> { p.clone() }\n'
         inner = 'let a = Phi::new("PRIVATE-SENTINEL"); let b = identity(a);\n'

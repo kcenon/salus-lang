@@ -507,7 +507,7 @@ struct NativeSession {
                      result_type == mir::Type::PatientId) output << "<masked>\n";
             else if (result_type.kind == mir::Type::Array || result_type.kind == mir::Type::Struct) output << '<' << detail::type_spelling(result_detail) << ">\n";
             else if (mir::is_point(result_type))
-                output << format_point(mir::spatial_label(result_type), result.point) << '\n';
+                output << format_point(detail::type_spelling(result_detail), result.point) << '\n';
             else if (mir::is_affine(result_type)) output << mir::spatial_label(result_type) << '\n';
         }
         if (!type_only && !direct) {

@@ -1178,12 +1178,7 @@ private:
     }
 
     std::string expect_frame() {
-        if (cur_.kind == Tok::Ident && (cur_.text == "Lps" || cur_.text == "Ras")) {
-            std::string frame = cur_.text;
-            advance();
-            return frame;
-        }
-        unexpected("coordinate frame 'Lps' or 'Ras'");
+        return expect_type_path("a coordinate frame name");
     }
 
     // 비어 있지 않은 제네릭 목록의 선택적 후행 ','를 소비한다; 그 뒤
@@ -1252,6 +1247,7 @@ private:
             syntax_error(cur_.pos, "generic structs are not supported in this prototype");
         }
         if (is_punct(";")) {  // 표지 구조체
+            structure.marker = true;
             extent(structure.pos, start, after_punctuation());
             advance();
             return structure;
@@ -1775,7 +1771,7 @@ private:
         } else if (is_reserved(name) || is_unsupported_primitive(name)) {
             syntax_error(type.pos, "unsupported type '" + name + "'; supported types are i32, i64, u8, u16, u32, f64, "
                                    "f64[unit], &str, str, String, void, bool, PatientId, "
-                                   "Point3<Lps|Ras>, Affine<From,To>, Phi<str>, Channel<i32>, Range<i32>, AtomicI32, "
+                                   "Point3<Frame>, Affine<From,To>, Phi<str>, Channel<i32>, Range<i32>, AtomicI32, "
                                    "[T; N] and struct names");
         } else {
             parse_named_type(type, in_cast);
@@ -1792,22 +1788,24 @@ private:
 
     // 사용자 정의 구조체 또는 열거형 이름이며, 검사기가 해석한다. `한정자::이름`은 이 파일이 직접
     // 가져온 모듈의 공개 타입이다. 편집기 탐색은 마지막 이름 토큰의 범위를 따로 수집한다.
-    void parse_named_type(TypeRef& type, bool in_cast) {
-        const std::string name = cur_.text;
-        advance();
-        type.name = name;
+    std::string expect_type_path(std::string_view context) {
+        Position name_pos = cur_.pos;
+        std::string path = expect_name(context);
         if (is_punct("::")) {
             advance();  // '::'
-            const Position member = cur_.pos;
-            type.name += "::" + expect_name("a type name after '" + name + "::'");
+            name_pos = cur_.pos;
+            path += "::" + expect_name("a type name after '" + path + "::'");
             if (is_punct("::")) {
                 syntax_error(cur_.pos, "a type path is written Type or module::Type; longer "
                                        "paths are not supported");
             }
-            if (locations_) locations_->type_names.push_back(FieldName{member, type.name});
-        } else if (locations_) {
-            locations_->type_names.push_back(FieldName{type.pos, name});
         }
+        if (locations_) locations_->type_names.push_back(FieldName{name_pos, path});
+        return path;
+    }
+
+    void parse_named_type(TypeRef& type, bool in_cast) {
+        type.name = expect_type_path("a type name");
         if (is_punct("[")) {
             syntax_error(cur_.pos, "unit annotations in this prototype require f64[unit]");
         }
@@ -2654,7 +2652,7 @@ private:
             if (is_punct("<")) {
                 if (generic_pending || (last_segment != "Point3" && last_segment != "Affine")) {
                     syntax_error(cur_.pos, "generic arguments are only supported as "
-                                           "Point3::<Lps|Ras> and Affine::<Ras,Lps>");
+                                           "Point3::<Frame> and Affine::<Ras,Lps>");
                 }
                 mark(formatting::Role::GenericOpen);
                 advance();

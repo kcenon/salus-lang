@@ -194,6 +194,7 @@ struct Structure {
     bool exported = false;
     // 열거형은 구조체와 같은 명목 집합체 이름 공간과 이동 의미론을 공유한다.
     std::optional<std::vector<EnumVariant>> variants;
+    bool marker = false; // `struct Name;` is a nominal coordinate marker.
 };
 
 struct ReloadPoint {

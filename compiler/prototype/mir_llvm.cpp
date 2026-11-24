@@ -119,7 +119,8 @@ std::string llvm_type(Type type) {
     case Type::TaskScope:
     case Type::Atomic: return "i32";
     case Type::PointLps:
-    case Type::PointRas: return std::string(kPointType);
+    case Type::PointRas:
+    case Type::PointSpace: return std::string(kPointType);
     case Type::AffineLpsRas:
     case Type::AffineRasLps: return "i1";       // 상태 없는 표지이며 항상 false다.
     }
@@ -1401,6 +1402,7 @@ private:
             invalid("comparison of task handles");
         case Type::PointLps:
         case Type::PointRas:
+        case Type::PointSpace:
         case Type::AffineLpsRas:
         case Type::AffineRasLps:
             invalid("comparison of spatial values");
@@ -1944,10 +1946,11 @@ private:
         case Type::Atomic:
             invalid("print of task handle");
         case Type::PointLps:
-        case Type::PointRas: {
+        case Type::PointRas:
+        case Type::PointSpace: {
             const std::string value = load(src);
             const auto [x, y, z] = point_parts(value);
-            const std::string label = spatial_label(type);
+            const std::string label(ctx_.module.spatial_label(type));
             ctx_.runtime.write_point = true;
             print_call("@salus_write_point", "double " + x + ", double " + y + ", double " + z + ", ptr " +
                        ctx_.pool.bytes(label) + ", i64 " + std::to_string(label.size()));
@@ -1996,9 +1999,9 @@ private:
             case Type::Range: kind = FormatKind::Range; break;
             case Type::F64: kind = FormatKind::F64; break;
             case Type::Bool: kind = FormatKind::Bool; break;
-            case Type::PointLps: case Type::PointRas:
+            case Type::PointLps: case Type::PointRas: case Type::PointSpace:
                 kind = FormatKind::Point;
-                label = spatial_label(type);
+                label = ctx_.module.spatial_label(type);
                 break;
             case Type::AffineLpsRas: case Type::AffineRasLps:
                 kind = FormatKind::Affine;

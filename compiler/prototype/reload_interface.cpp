@@ -95,7 +95,7 @@ bool same_structure_layout(const ast::Structure& a, const ast::Structure& b) {
     if (a.variants && !std::ranges::equal(*a.variants, *b.variants, [](const auto& x, const auto& y) {
             return x.name.name == y.name.name && x.form == y.form && std::ranges::equal(x.fields, y.fields, same_field);
         })) return false;
-    return a.exported == b.exported && std::ranges::equal(a.fields, b.fields, same_field)
+    return a.exported == b.exported && a.marker == b.marker && std::ranges::equal(a.fields, b.fields, same_field)
         && a.destructor.has_value() == b.destructor.has_value();
 }
 

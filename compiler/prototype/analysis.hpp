@@ -16,7 +16,25 @@
 
 namespace salus::detail {
 
-enum class Frame { Lps, Ras };
+struct CoordinateMarker {
+    std::string qualified_name;
+    std::string name;
+    std::uint32_t file;
+};
+
+struct Frame {
+    enum Builtin { Lps, Ras };
+    Builtin builtin = Lps;
+    std::shared_ptr<const CoordinateMarker> marker;
+
+    Frame(Builtin value) : builtin(value) {}
+    explicit Frame(std::shared_ptr<const CoordinateMarker> declaration) : marker(std::move(declaration)) {}
+    bool operator==(const Frame& other) const {
+        // Native REPL cells rebuild their checker independently and retain value types between cells.
+        if (marker && other.marker) return marker->qualified_name == other.marker->qualified_name;
+        return !marker && !other.marker && builtin == other.builtin;
+    }
+};
 
 // Int32는 단순한 부호 있는 32비트 정수다. 단위를 갖지 않으며 f64와의 사이에서
 // 암시적으로 변환되지 않는다.
@@ -63,6 +81,7 @@ struct StructInfo : FieldLayout {
     // 가져온 모듈(소스 번호가 0이 아닌 선언)의 모듈 이름이다. 진단이 정의 모듈을 구별해 쓰도록 남긴다.
     // 시작 소스의 선언은 비워 두며, 단일 파일 프로그램의 타입 표기는 예전과 같다.
     std::string module;
+    std::shared_ptr<const CoordinateMarker> coordinate_marker;
     std::vector<VariantInfo> variants;
     std::unordered_map<std::string, std::size_t> variant_indices;
     std::vector<const Function*> destructors; // 자신의 소멸자와 도달 가능한 필드 소멸자다.

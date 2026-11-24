@@ -128,6 +128,22 @@ python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k privat
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
 
+## 명목 좌표계의 선행 구현
+
+§6.6의 선행 단위로 `Point3`가 모듈 수준의 마커 구조체 선언을 해석한다. `struct Space;`를 선언한 모듈과 이름으로 좌표계를 식별한다. 서로 다른 모듈의 `Space`는 다른 좌표계다. 공개 선언을 한정자, 선택 가져오기나 재수출 별칭으로 참조하면 같은 타입이다. 거리 계산·인자 전달·타입 주석·`as`는 이 식별값을 대조한다. 비공개 마커는 `Point3` 또는 그 배열을 반환하는 공개 함수의 외부 호출에서도 `E_MODULE_PRIVATE`로 거부한다. [좌표계 사용법](../usage.md#ras와-lps를-맞춰-거리-계산하기)
+
+별도 CLI 시험은 공간이 같은 두 점을 배열에 보관하고 출력·보간해 AST·MIR·네이티브의 `5 mm` 거리 및 정의 모듈을 포함한 표시를 대조한다. AST·네이티브 REPL에서는 앞서 만든 점을 다음 셀에서 사용한다. 구조체 본문이나 열거형을 가진 이름은 마커 자리에 쓸 수 없다. `struct Lps;`와 `struct Ras;`는 각각 내장 좌표계와 별개이며, `flip_xy()`의 변환 범위는 내장 LPS와 RAS다. [실행과 정적 거부 시험](../../tests/prototype/test_cli.py)
+
+`inspect`에서 타입 주석과 점 생성자의 마커 토큰은 같은 선언으로 이동한다. 공개 마커의 한정 이름과 재수출 별칭은 원래 파일의 이름 범위를 가리킨다. 좌표 인자의 내장 LPS·RAS 폴백과 별개로, 모듈 한정이 빠진 일반 구조체 타입에는 기존의 `E_NAME`과 한정 이름 안내가 나온다. [탐색과 이름 해석 회귀](../../tests/prototype/test_cli.py)
+
+원본 §6.6은 본문 안의 첫 마커 선언인 174행 1열에서 `E_SYNTAX`가 나므로 182행의 `E_SPACE`는 아직 미관측이다. 원문을 검사하려면 본문의 명목 선언과 바깥의 `slice`·`nifti` 시그니처를 연결하고, 문서의 두 마커와 변환의 역할을 정해야 한다. 문서 원문과 기대 행은 유지한다. [원본 §6.6](../06-pacs-3d.md#66-3d-view-rendering-좌표계를-타입으로)
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k coordinate
+python3 -IB tests/prototype/test_diagnostics_catalog.py compiler/prototype/build/salus DiagnosticsCatalog.test_p1a_ui_baseline
+```
+
 ## §3.5 단위 예제와 문서 전용 센서
 
 원본 98–107행을 그대로 검사했다. 본문 검사기는 지정한 합성 프로젝트에서 공개 `Sensor`와 `read_f64(Sensor) -> f64`를 가져오고, 실제 `async fn __doc_example(sensor: Sensor) -> Result<void>`로 감싼다. 수신자의 명목 타입과 선택한 함수가 모두 이 모듈에 있을 때만 메서드 표기를 실제 함수의 인자·반환·효과·이동 규칙으로 검사한다. 선언의 합성 본문은 주어진 `f64` 필드를 읽는다. 이 문맥에서 관측한 범위는 타입 검사다. [원본 §3.5](../03-safety.md#35-단위-타입ucum) · [문맥과 원본 SHA-256](../../tests/doc/prelude/sections.json) · [센서 선언](../../tests/doc/prelude/med/units.sal)

@@ -31,15 +31,17 @@ inline constexpr Index none = std::numeric_limits<Index>::max();
 
 struct Type {
     enum Kind { Unit, I32, F64, Bool, Text, Phi, PatientId, Array, Struct, Channel, TaskScope, Atomic,
-                PointLps, PointRas, AffineLpsRas, AffineRasLps, Range, CellRef, U8, U16, U32, I64 };
+                PointLps, PointRas, AffineLpsRas, AffineRasLps, Range, CellRef, U8, U16, U32, I64, PointSpace };
     Kind kind;
-    Index shape; // 배열 또는 명목 구조체 레이아웃 인덱스이며, 스칼라는 none이다.
+    Index shape; // 배열, 명목 구조체 또는 선언된 점 좌표계의 모듈 내 인덱스다.
     constexpr Type(Kind k = Unit, Index s = none) : kind(k), shape(s) {}
     auto operator<=>(const Type&) const = default;
 };
 
 constexpr bool is_unsigned_integer(Type type) { return type == Type::U8 || type == Type::U16 || type == Type::U32; }
-constexpr bool is_point(Type type) { return type == Type::PointLps || type == Type::PointRas; }
+constexpr bool is_point(Type type) {
+    return type.kind == Type::PointLps || type.kind == Type::PointRas || type.kind == Type::PointSpace;
+}
 constexpr bool is_affine(Type type) { return type == Type::AffineLpsRas || type == Type::AffineRasLps; }
 
 constexpr const char* spatial_label(Type type) {
@@ -235,11 +237,17 @@ struct Module {
     bool tasks = false; // 진입점을 협력적 스케줄러를 통해 실행한다.
     std::vector<ArrayShape> arrays;
     std::vector<StructShape> structures;
+    std::vector<std::string> point_spaces{};
     // Position::file 번호별 진단 경로다. 네이티브 코드가 가져온 모듈의 실행 오류를 원래 파일로 보고할 때 쓴다.
     // 비어 있으면 emit_llvm·build_native에 넘긴 경로 하나를 모든 위치에 쓴다.
     std::vector<std::string> sources;
     // Slots exported by a native REPL cell on successful return, in prompt binding order.
     std::vector<Index> repl_binding_outputs{};
+
+    std::string_view spatial_label(Type type) const {
+        if (type.kind == Type::PointSpace) return point_spaces.at(type.shape);
+        return mir::spatial_label(type);
+    }
 
     bool owns(Type type) const {
         while (type.kind == Type::Array) type = arrays.at(type.shape).element;

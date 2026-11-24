@@ -192,10 +192,11 @@ private:
         case Type::F64:
         case Type::PointLps:
         case Type::PointRas:
+        case Type::PointSpace:
         case Type::AffineLpsRas:
         case Type::AffineRasLps: {
             std::string text;
-            display(text, type, binding.unit, value);
+            display(*frame.image, text, type, binding.unit, value);
             return text;
         }
         default: return "<opaque>";
@@ -555,7 +556,7 @@ private:
     // Print와 Format이 사용하는 단일 스칼라 표시이다. 검사된 슬롯
     // 타입이 렌더링 방식을 고른다. 보호 바이트, 집합체, 핸들,
     // unit 값은 절대 렌더링하지 않는다. 텍스트 바이트는 그대로 덧붙인다.
-    static void display(std::string& text, Type type, std::string_view unit, const Value& value) {
+    static void display(const Module& module, std::string& text, Type type, std::string_view unit, const Value& value) {
         if (!unit.empty() && type != Type::F64) throw std::logic_error("mir::run: unit suffix on non-f64 display");
         switch (type.kind) {
         case Type::I32: case Type::I64: case Type::U8: case Type::U16: case Type::U32: text += std::to_string(integer_value(value)); return;
@@ -571,7 +572,8 @@ private:
             return;
         case Type::PointRas:
         case Type::PointLps:
-            text += salus::format_point(spatial_label(type), as<Point>(value));
+        case Type::PointSpace:
+            text += salus::format_point(module.spatial_label(type), as<Point>(value));
             return;
         case Type::AffineRasLps:
         case Type::AffineLpsRas:
@@ -584,7 +586,7 @@ private:
 
     void print(const Frame& frame, const Instruction& inst, const Value& value) {
         std::string line;
-        display(line, frame.function->slots.at(inst.args.at(0)), inst.text, value);
+        display(*frame.image, line, frame.function->slots.at(inst.args.at(0)), inst.text, value);
         out_ << line << '\n';
     }
 
@@ -594,7 +596,7 @@ private:
         }
         std::string text;
         for (std::size_t i = 0; i < inst.args.size(); ++i) {
-            display(text, frame.function->slots.at(inst.args[i]), inst.format_units[i], arg(frame, inst, i));
+            display(*frame.image, text, frame.function->slots.at(inst.args[i]), inst.format_units[i], arg(frame, inst, i));
         }
         store(frame, inst.dst, std::move(text));
     }

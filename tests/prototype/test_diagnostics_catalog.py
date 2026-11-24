@@ -203,15 +203,15 @@ PARSER_CASES = (
          "spec/diagnostics.md (E_TYPE: 서로 다른 정수 폭은 기능 구현 뒤); compiler/prototype/parse.cpp:1665",
          "module m;\nfn f(x: i128) {}\nfn main() {}\n",
          (1, "", "$SRC:2:9: [E_SYNTAX] unsupported type 'i128'; supported types are i32, i64, u8, u16, u32, f64, f64[unit], &str, str, "
-                 "String, void, bool, PatientId, Point3<Lps|Ras>, Affine<From,To>, Phi<str>, Channel<i32>, Range<i32>, "
+                 "String, void, bool, PatientId, Point3<Frame>, Affine<From,To>, Phi<str>, Channel<i32>, Range<i32>, "
                  "AtomicI32, [T; N] and struct names\n")),
     Case("E_SYNTAX-long-type-path", "타입 경로는 Type 또는 module::Type까지다",
          "compiler/prototype/parse.cpp:1692", "module m;\nfn f(x: a::b::C) {}\nfn main() {}\n",
          (1, "", "$SRC:2:13: [E_SYNTAX] a type path is written Type or module::Type; longer paths are not supported\n")),
-    Case("E_SYNTAX-coordinate-frame", "좌표계 인자는 Lps 또는 Ras다",
+    Case("E_TYPE-coordinate-frame", "좌표계 인자는 내장 좌표계나 선언한 마커다",
          "spec/diagnostics.md (E_SPACE: LPS·RAS); compiler/prototype/parse.cpp:1131",
          "module m;\nfn f(p: Point3<Xyz>) {}\nfn main() {}\n",
-         (1, "", "$SRC:2:16: [E_SYNTAX] expected coordinate frame 'Lps' or 'Ras', found identifier 'Xyz'\n")),
+         (1, "", "$SRC:2:9: [E_TYPE] unknown coordinate frame `Xyz`; use Lps, Ras or a declared marker struct\n")),
     Case("E_SYNTAX-phi-element", "Phi<T>의 원소 타입은 str만 받는다(보호 타입 PatientId는 별도다)",
          "compiler/prototype/parse.cpp:1628", "module m;\nfn f(p: Phi<i32>) {}\nfn main() {}\n",
          (1, "", "$SRC:2:13: [E_SYNTAX] expected 'str' (only Phi<str> is supported), found identifier 'i32'\n")),
@@ -274,7 +274,7 @@ PARSER_CASES = (
          (1, "", "$SRC:2:41: [E_SYNTAX] the task::scope body must return void\n")),
     Case("E_SYNTAX-generic-call", "제네릭 인자는 Point3와 Affine에만 쓴다",
          "compiler/prototype/parse.cpp:2516", in_main("let x = f::<i32>(1);"),
-         (1, "", "$SRC:3:12: [E_SYNTAX] generic arguments are only supported as Point3::<Lps|Ras> and "
+         (1, "", "$SRC:3:12: [E_SYNTAX] generic arguments are only supported as Point3::<Frame> and "
                  "Affine::<Ras,Lps>\n")),
     Case("E_SYNTAX-missing-semicolon", "let 뒤 ';' 누락은 다음 줄의 토큰을 가리킨다",
          "compiler/prototype/parse.cpp:1100 (unexpected)", in_main("let x = 1\nlet y = 2;"),
@@ -321,7 +321,7 @@ TYPE_CASES = (
     Case("E_TYPE-unknown-type", "선언하지 않은 타입 이름은 지원 타입 목록과 함께 거부한다",
          "compiler/prototype/engine.cpp:423", "module m;\nfn f(x: Foo) {}\nfn main() {}\n",
          (1, "", "$SRC:2:9: [E_TYPE] unsupported type `Foo`; supported types are f64, f64[unit], i32 (without a "
-                 "unit), i64, u8, u16, u32, bool, str, &str, String, void, Point3<Lps>, Point3<Ras>, Affine<From,To>, Phi<str>, "
+                 "unit), i64, u8, u16, u32, bool, str, &str, String, void, Point3<Frame>, Affine<From,To>, Phi<str>, "
                  "PatientId, Channel<i32>, AtomicI32, arrays [T;N] and declared structs or enums\n")),
     Case("E_TYPE-void-array-element", "배열 원소는 void일 수 없다",
          "compiler/prototype/engine.cpp:342", "module m;\nfn f(x: [void; 2]) {}\nfn main() {}\n",

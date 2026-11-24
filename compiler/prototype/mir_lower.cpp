@@ -59,7 +59,13 @@ public:
         case Kind::TaskScope: return Type::TaskScope;
         case Kind::Atomic: module_.tasks = true; return Type::Atomic;
         // 공간 값은 단순한 Copy 스칼라이며, 프레임은 MIR 타입의 일부다.
-        case Kind::Point: return type.frame == detail::Frame::Lps ? Type::PointLps : Type::PointRas;
+        case Kind::Point: {
+            if (!type.frame.marker)
+                return type.frame == detail::Frame::Lps ? Type::PointLps : Type::PointRas;
+            const auto [space, added] = point_spaces_.try_emplace(type.frame.marker->qualified_name, module_.point_spaces.size());
+            if (added) module_.point_spaces.push_back(detail::type_spelling(type));
+            return {Type::PointSpace, space->second};
+        }
         case Kind::Affine:
             // 공통 검사기는 프레임에서 자기 자신으로 가는 변환을 거부한다.
             if (type.frame == type.target) unsupported(pos, "this affine transform type");
@@ -106,6 +112,7 @@ private:
     std::map<detail::Kind, Index> resources_;
     std::map<std::pair<Type, std::int32_t>, Index> shapes_;
     std::unordered_map<const detail::StructInfo*, Index> structs_;
+    std::unordered_map<std::string, Index> point_spaces_;
 };
 
 using Scope = detail::Bindings<Index>;
