@@ -67,7 +67,8 @@ public:
         scopes_.push_back({});
         std::vector<int> params;
         for (const Parameter& p : fn.params)
-            params.push_back(declare(p.name, p.name == "self" || is_live_handle_borrow(p.type.name), p.pos));
+            params.push_back(declare(p.name, p.name == "self" || is_live_handle_borrow(p.type.name) ||
+                                            is_shared_structure_parameter(p.type.name), p.pos));
         parameter_count_ = static_cast<int>(bindings_.size());
 
         const State initial = state_;
@@ -130,6 +131,7 @@ private:
     std::vector<TimedFlow> timeouts_;
     std::vector<Place> call_borrows_;
     std::vector<int> shared_call_loans_;
+    std::vector<int> structure_call_loans_;
     std::vector<int> text_call_loans_;
     std::vector<Place> indexed_; // 자신의 인덱스를 평가하는 동안 살아남아야 하는 소유 수신자들이다.
     struct LoopFlow {
@@ -264,7 +266,7 @@ private:
             }
             for (std::size_t i = 1; i < e.args.size(); ++i) expr(e.args[i], Mode::Move);
             call_borrows_.resize(base);
-            if (e.text == "spawn" || e.text == "spawn_parallel") suspension();
+            if (e.text == "spawn" || e.text == "spawn_parallel") suspension(e.pos);
             break;
         }
         case K::Binary:
@@ -315,7 +317,7 @@ private:
             break;
         case K::Await:
             expr(e.args[0], Mode::Move);
-            suspension();
+            suspension(e.pos);
             break;
         case K::Scope:
             scope_body(e);
@@ -375,13 +377,15 @@ private:
     void call(const Expr& e) {
         const auto exclusive_base = call_borrows_.size();
         const auto shared_base = shared_call_loans_.size();
+        const auto structure_base = structure_call_loans_.size();
         const auto checked = facts_(e);
         const auto* borrowed = checked.borrowed_args;
         const auto text_base = text_call_loans_.size();
         for (std::size_t i = 0; i < e.args.size() && state_.live; ++i) {
             const Expr& argument = e.args[i];
             const bool exclusive = borrowed && !borrowed->empty() && borrowed->at(i);
-            expr(argument, exclusive || checked.reads_text ? Mode::Borrow : Mode::Move);
+            const bool shared_structure = facts_(argument).shared_structure;
+            expr(argument, exclusive || shared_structure || checked.reads_text ? Mode::Borrow : Mode::Move);
             if (!state_.live) break;
             if (exclusive) {
                 const Place place = *place_of(argument);
@@ -395,10 +399,13 @@ private:
                 const int owner = cell_loan_owner(argument);
                 if (owner >= 0) shared_call_loans_.push_back(owner);
             }
+            if (shared_structure && argument.kind == Expr::Kind::Unary)
+                structure_call_loans_.push_back(lookup(argument.args.front().text));
             text_loan_owners(facts_(argument), text_call_loans_);
         }
         call_borrows_.resize(exclusive_base);
         shared_call_loans_.resize(shared_base);
+        structure_call_loans_.resize(structure_base);
         text_call_loans_.resize(text_base);
     }
 
@@ -480,8 +487,10 @@ private:
         }
     }
 
-    void suspension() {
+    void suspension(Position pos) {
         if (!state_.live) return;
+        if (!structure_call_loans_.empty())
+            throw Diagnostic{pos, "E_BORROW", "a shared structure call argument cannot live across a suspension"};
         for (auto& timeout : timeouts_) {
             for (const auto& [id, paths] : state_.moved) {
                 if (id >= timeout.first_local) break;
@@ -550,6 +559,8 @@ private:
     }
 
     void require_writable(const Place& place, Position pos) const {
+        if (std::ranges::find(structure_call_loans_, place.var) != structure_call_loans_.end())
+            fail(pos, "cannot move or change '" + place.root + "' while a shared structure reference is live");
         const auto holds_text = [&](const auto& owners) {
             return std::ranges::find(owners, place.var) != owners.end();
         };

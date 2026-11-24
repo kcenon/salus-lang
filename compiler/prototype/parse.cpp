@@ -625,8 +625,10 @@ class Parser {
 public:
     explicit Parser(std::string_view source, navigation::Syntax* locations = nullptr,
                     formatting::Pieces* pieces = nullptr, std::uint32_t file = 0,
-                    std::vector<formatting::SyntaxNode>* items = nullptr)
-        : lexer_(source, file), locations_(locations), pieces_(pieces), items_(items) { advance(); }
+                    std::vector<formatting::SyntaxNode>* items = nullptr, bool doc_omissions = false)
+        : lexer_(source, file), locations_(locations), pieces_(pieces), items_(items), doc_omissions_(doc_omissions) {
+        advance();
+    }
 
     // 검사 모드이다; check_program은 첫 토큰에서도 복구할 수 있도록 첫 토큰을 렉싱한다.
     Parser(std::string_view source, std::vector<Diagnostic>& diagnostics, std::size_t limit, bool doc_omissions)
@@ -1819,9 +1821,13 @@ private:
                 if (!referent.name.starts_with("Cell<")) unexpected("a type argument after '&Cell'");
                 type.name = "&" + referent.name;
                 return type;
-            } else {
-                if (!is_word("str")) unexpected("'str' after '&', or '&mut' for a binary I/O resource");
+            } else if (is_word("str")) {
                 type.name = "&str";
+            } else {
+                if (is_live_handle_name(cur_.text) && !next_is_path_separator())
+                    unexpected("'str' after '&', or '&mut' for a binary I/O resource");
+                type.name = "&" + expect_type_path("a structure name after '&'");
+                return type;
             }
             advance();
             return type;
@@ -3130,9 +3136,9 @@ Program parse(std::string_view source) {
     return program;
 }
 
-Program parse(std::string_view source, std::uint32_t file) {
+Program parse(std::string_view source, std::uint32_t file, bool doc_omissions) {
     Program program;
-    Parser(source, nullptr, nullptr, file).parse_program(program);
+    Parser(source, nullptr, nullptr, file, nullptr, doc_omissions).parse_program(program);
     return program;
 }
 

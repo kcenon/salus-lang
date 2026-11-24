@@ -219,10 +219,49 @@ class CompilerExamples(unittest.TestCase):
         self.assertEqual(item["expectations"], [dict(expected, status="missing") for expected in marker["expectations"]])
         self.assertEqual([(d["line"], d["column"], d["code"]) for d in item["diagnostics"]], [(35, 11, "E_NAME")])
         self.assertIn("Volume::load", item["diagnostics"][0]["message"])
+
+        section = audit.section_for(snippet, audit.documented_sections(ROOT))
+        configured = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {}, section)
+        self.assertEqual(configured["status"], "diagnostic-mismatch", configured)
+        self.assertEqual([e["status"] for e in configured["expectations"]], ["wrong-code", "missing", "missing"])
+        self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in configured["diagnostics"]],
+                         [(37, 5, "E_NAME", "source")])
+        self.assertIn("Volume has no method `.dims()`", configured["diagnostics"][0]["message"])
+
+        dim = 37 - snippet.line
+        without_dims = snippet._replace(lines=snippet.lines[:dim] + [""] + snippet.lines[dim + 1:])
+        without_dims_item = audit.check_snippet(ROOT, SALUS, without_dims, dict(marker, expectations=[]),
+                                               self.grammar, [], {}, section)
+        self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in without_dims_item["diagnostics"]],
+                         [(42, 5, "E_LIFETIME", "source")])
         source = "module closure_example;\nfn main() {\n" + lines[50] + "\n}\n"
         parsed = subprocess.run([SALUS, "fmt", "--stdin"], input=source, text=True, capture_output=True, timeout=10)
         self.assertEqual((parsed.returncode, parsed.stderr), (0, ""))
         self.assertIn("retain(|i| !i.is_duplicate());", parsed.stdout)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_omissions_are_limited_to_the_explicit_document_prelude(self):
+        fixture = ROOT / "tests/doc/prelude/med/doc_ownership.sal"
+        entry = self.root / "proof.sal"
+        options = [SALUS, "check", "--library", "--doc-prelude", f"med.doc_ownership={fixture}"]
+        options += ["--stdin", entry]
+        source = ("module proof; import med.doc_ownership.{Series, Volume};\n"
+                  "fn read(series: &Series) -> Result<Volume> { Volume::load(series) }\n")
+        # 생략은 일반 로딩에서 거부되고, 지정한 문서 전용 프렐류드만 옵션을 받는다.
+        normal = subprocess.run(options, input=source, text=True, capture_output=True, timeout=10)
+        self.assertEqual(normal.returncode, 1, normal)
+        self.assertIn(f"{fixture}:3:", normal.stderr)
+        self.assertIn("[E_SYNTAX]", normal.stderr)
+
+        options.insert(3, "--doc-omissions")
+        enabled = subprocess.run(options, input=source, text=True, capture_output=True, timeout=10)
+        self.assertEqual((enabled.returncode, enabled.stdout, enabled.stderr), (0, "", ""))
+        other = self.put("other.sal", "module other; export fn omitted() -> i32 { ... }\n")
+        linked = subprocess.run(options, input=source.replace("module proof;", "module proof; import other;"),
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual(linked.returncode, 1, linked)
+        self.assertIn(f"{other}:1:", linked.stderr)
+        self.assertIn("[E_SYNTAX]", linked.stderr)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_nominal_result_signatures_do_not_remove_the_original_duration_error(self):

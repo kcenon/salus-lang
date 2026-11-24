@@ -384,13 +384,31 @@ python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build
 
 축소 예제의 `Volume::load`는 실제 `Result<Volume>`을 반환한다. 명목 열거형 결과를 반환하는 호출자가 `?`로 실패를 전파할 때 세 실행기에서 공통 오류의 값을 확인했다. 정상 분기의 소유값은 이동해 소멸자가 한 번 실행된다. 비공개 성공 타입을 드러내는 호출, 잘못된 성공값, 이동 후 재사용, 직접·간접 레이아웃 순환, 보호값 출력과 술어에서의 숨은 소멸 효과를 거부한다. MIR·네이티브 리로드에서 동명 필드를 가진 다른 명목 성공 타입으로 바꾸는 후보를 거부했고, 본문만 고치면 진행 중인 호출은 보유한 기존 값을, 새 호출은 새 값을 사용했다. AST REPL에서 지역 타입을 담은 결과를 다음 셀에서 분해했으며, 연결 파일의 깊이 한도 진단은 실제 사용 위치를 가리켰다. [세 실행기 및 리로드 대조](../../tests/prototype/test_cli.py)
 
-§2.4의 `Result<Conn>`과 본문 생략은 명목 `Conn`을 제공한 축소 시그니처에서 검사했다. 원문 **119행** 선언 전체에 같은 `Conn`을 제공하면 **119행 50열**의 `Duration` 타입에서 중단된다. §2.4 전체 블록의 첫 진단은 여전히 `constexpr` 구문이다. §3.2 전체는 여전히 **35행 11열** `Volume::load`에서 `E_NAME`이며, 실제 서명을 연결하려면 `&Series` 대여와 합성 API 문맥이 필요하다. 두 블록 모두 진단 일치로 승격하지 않았다. [§2.4 원문](../02-syntax.md#24-함수) · [§3.2 원문](../03-safety.md#32-소유권과-대여) · [원문 선언 위치 회귀](../../tests/doc/test_compiler_examples.py)
+§2.4의 `Result<Conn>`과 본문 생략은 명목 `Conn`을 제공한 축소 시그니처에서 검사했다. 원문 **119행** 선언 전체에 같은 `Conn`을 제공하면 **119행 50열**의 `Duration` 타입에서 중단된다. §2.4 전체 블록의 첫 진단은 여전히 `constexpr` 구문이다. 명목 Result 구현 직후에는 §3.2 전체가 **35행 11열** `Volume::load`에서 `E_NAME`이었으며, 실제 서명을 연결하려면 `&Series` 대여와 합성 API 문맥이 필요하다. 두 블록 모두 진단 일치로 승격하지 않았다. [§2.4 원문](../02-syntax.md#24-함수) · [§3.2 원문](../03-safety.md#32-소유권과-대여) · [원문 선언 위치 회귀](../../tests/doc/test_compiler_examples.py)
 
 `c875997` 전후 98건 모두 같은 설계 문법 결과와 타입 검사 분류를 유지했다. 기대 진단도 같았다. §7.3 **116행 39열**의 사용자 오류 타입 진단 문구만 지원 범위에 맞게 바뀌었으며 `E_TYPE`은 유지된다. [§7.3 원문](../07-regulatory.md#73-추적성) · [동결 UI 표본](../../tests/ui/p1a-baseline.json)
 
 ```sh
 make -C compiler/prototype
 python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k nominal_result -k inferred_result
+python3 -IB tests/prototype/test_diagnostics_catalog.py compiler/prototype/build/salus -k p1a_ui_baseline
+python3 -IB -m unittest discover -s tests/doc
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```
+
+## 동기 함수의 구조체 공유 대여
+
+함수 및 연관 함수의 동기 매개변수에 `&Series`처럼 명목 구조체 공유 타입을 적는다. 이름 있는 소유자에 `&`를 붙여 인자로 보내고, 받은 참조는 같은 타입의 매개변수에 이름으로 전달한다. 읽는 동안 호출자에게 소유권이 남는다. 뒤따르는 인자에서 소유자 이동·재할당 또는 일시 중단을 일으키면 거부한다. 필드·배열의 복사 가능한 값을 읽을 수 있고, 소유 필드를 꺼내거나 참조를 반환·저장·캡처할 수 없다. 내부 공유 상태를 바꿀 수 있는 핸들의 추출과 자식 태스크 전달도 차단한다. [§8.5 1차 분석](../08-roadmap.md#85-p1a의-핵심-난제-대여-검사기) · [CLI 회귀](../../tests/prototype/test_cli.py)
+
+다른 모듈의 재수출 별칭으로 가져온 `Series`에 같은 참조를 여러 슬롯으로 전달했다. 중첩 필드, 고정 배열 및 소유 문자열을 관찰하고 `Volume::load`의 명목 결과를 받아, AST·MIR·네이티브에서 같은 값을 출력하고 원래 소멸자를 한 번 실행했다. 다른 명목 타입과 비공개 필드, 살아 있는 대여 도중의 이동·변경, 비동기 매개변수, 자식 전달은 진단으로 대조했다. [실행 및 진단 대조](../../tests/prototype/test_cli.py)
+
+§8.6의 서두는 `series: Series`와 `Volume::load(series: &Series) -> Result<Volume>`, `RenderJob::new(volume: Volume) -> RenderJob`의 선언을 제공한다. 본문 생략은 문서 검사에 명시한 프렐류드 파일 하나에서 허용한다. 원문 **35·36행**을 검사한 뒤 **37행 5열** `vol.dims()`에 `E_NAME`이 발생한다. 37행의 `E_MOVE` 표지는 다른 코드, 42행의 `E_LIFETIME`과 48행의 `E_BORROW`는 미관측이다. 37행만 빈 줄로 바꾼 대조에서 **42행 5열** `E_LIFETIME`을 관측했다. `.dims()`의 공유 수신자, `series.instances`의 대여 순회·변경 및 `retain`은 후속 범위다. [합성 서명](../../tests/doc/prelude/med/doc_ownership.sal) · [§3.2 원문](../03-safety.md#32-소유권과-대여) · [원문과 대조 시험](../../tests/doc/test_compiler_examples.py)
+
+`9322f43` 전후 설계 문법은 원문 98건 모두 통과했다. 컴파일러 분류는 일반 통과 57건, 지정 진단 일치 3건, 중단 27건, 지정 진단 불일치 4건, 유보 7건이다. 기대 진단은 일치 3개, 미관측 7개, 다른 코드 5개, 유보 6개다. §3.2 외 여섯 원문에서는 공유 명목 타입을 읽어 기존 `&` 진단을 지나갔거나 그 문구가 바뀌었다. 첫 구문 진단이 남은 원문에서는 역참조, 제네릭, 선택 타입, 구조체 갱신 같은 별도 문법에서 막힌다. 동결 UI 네 쌍의 실패와 수정 예제는 기존 기대대로였다. [동결 UI 표본](../../tests/ui/p1a-baseline.json)
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k shared_structure_parameters
 python3 -IB tests/prototype/test_diagnostics_catalog.py compiler/prototype/build/salus -k p1a_ui_baseline
 python3 -IB -m unittest discover -s tests/doc
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json

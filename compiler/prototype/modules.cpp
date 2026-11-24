@@ -296,7 +296,7 @@ private:
         }
         const auto index = static_cast<std::uint32_t>(files_.size());
         files_.push_back({path, std::move(*text), name});
-        libraries_.push_back(std::make_unique<Program>(parse(files_.back().text, index)));
+        libraries_.push_back(std::make_unique<Program>(parse(files_.back().text, index, fixture && prelude_->doc_omissions)));
         modules_.emplace_back();
         states_.push_back(State::New);
         const Program& library = *libraries_.back();

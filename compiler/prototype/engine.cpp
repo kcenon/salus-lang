@@ -266,6 +266,7 @@ bool same_type(const Type& a, const Type& b) {
     case Kind::Array:
         return a.length == b.length && same_type(*a.element, *b.element);
     case Kind::Struct:
+        if (a.shared_structure != b.shared_structure) return false;
         if (a.structure == b.structure) return true;
         if (a.structure->result_kind != StructInfo::ResultKind::Concrete ||
             b.structure->result_kind != StructInfo::ResultKind::Concrete) return false;
@@ -355,12 +356,14 @@ std::string type_text(const Type& t) {
         return "PatientId";
     case Kind::Array:
         return "[" + type_text(*t.element) + "; " + std::to_string(t.length) + "]";
-    case Kind::Struct:
+    case Kind::Struct: {
+        const std::string prefix = t.shared_structure ? "&" : "";
         if (t.structure->coordinate_marker && t.structure->coordinate_marker->local)
-            return t.structure->coordinate_marker->qualified_name;
+            return prefix + t.structure->coordinate_marker->qualified_name;
         // 가져온 모듈의 타입은 정의 모듈의 전체 이름을 붙인다. 이름이 같은 다른 선언과 진단에서 구별된다.
-        return t.structure->module.empty() ? t.structure->decl->name
-                                           : t.structure->module + "::" + t.structure->decl->name;
+        return prefix + (t.structure->module.empty() ? t.structure->decl->name
+                                                    : t.structure->module + "::" + t.structure->decl->name);
+    }
     case Kind::Channel:
         return "Channel<i32>";
     case Kind::TaskScope:
@@ -443,6 +446,8 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named, int 
         fail(pos, "E_TYPE", "&Cell<i32> is only allowed as a local let binding or synchronous parameter");
     if (is_live_handle_borrow(raw))
         fail(pos, "E_TYPE", "a resource borrow is only allowed as a synchronous parameter");
+    if (is_shared_structure_parameter(raw))
+        fail(pos, "E_TYPE", "a shared structure reference is only allowed as a synchronous parameter");
     const std::string s = compact(raw);
     if (const StructInfo* info = named(s, pos, TypeLookup::Ordinary)) return struct_type(*info);
     if (s.empty() || s == "void") {
@@ -750,7 +755,7 @@ public:
                          info.builtin == Builtin::StringFrom || info.builtin == Builtin::TextField ||
                          info.builtin == Builtin::TextFieldCount || info.builtin == Builtin::TextByteLen ||
                          info.builtin == Builtin::TextContainsOnly || info.builtin == Builtin::Println ||
-                         info.builtin == Builtin::LogInfo || info.builtin == Builtin::TraceAudit};
+                         info.builtin == Builtin::LogInfo || info.builtin == Builtin::TraceAudit, t.shared_structure};
     }
 
 private:
@@ -1250,6 +1255,13 @@ private:
             if (is_shared_cell_reference(type.name)) {
                 if (fn.is_async) fail(type.pos, "E_TYPE", "a shared Cell parameter requires a synchronous function");
                 t = cell_reference_type(type);
+            } else if (is_shared_structure_parameter(type.name)) {
+                if (fn.is_async) fail(type.pos, "E_BORROW", "a shared structure parameter requires a synchronous function");
+                type.name.erase(0, 1);
+                t = resolve_type(type);
+                if (t.kind != Kind::Struct || is_enum(t))
+                    fail(type.pos, "E_TYPE", "a shared structure parameter needs a named struct type");
+                t.shared_structure = true;
             } else {
                 t = resolve_type(type);
             }
@@ -1325,7 +1337,7 @@ private:
             fail(at, "E_TYPE", "cyclic evaluation of " + value.name + "; supply an explicit argument in the default expression");
         if (analysis_.signatures.contains(&value)) return;
         const Type expected = analysis_.signatures.at(&owner).params[slot];
-        if (expected.kind == Kind::CellRef || is_live_handle_borrow(owner.params[slot].type.name))
+        if (expected.kind == Kind::CellRef || expected.shared_structure || is_live_handle_borrow(owner.params[slot].type.name))
             fail(value.pos, "E_TYPE", "a borrowed parameter cannot have a default argument");
         analysis_.signatures.emplace(&value, Signature{{}, expected});
         checking_defaults_.insert(&value);
@@ -1375,7 +1387,7 @@ private:
             if (fn.params[i].type.name == "&str")
                 parameter.text_loans.push_back({TextLoan::Origin::Parameter, i, fn.params[i].pos, fn.params[i].name});
             scope.locals.emplace(fn.params[i].name, BindingType(std::move(parameter), false, fn.params[i].pos));
-            if (fn.params[i].name != "self") note_drops(sig.params[i], fn.params[i].pos);
+            if (fn.params[i].name != "self" && !sig.params[i].shared_structure) note_drops(sig.params[i], fn.params[i].pos);
         }
         const bool inferred = analysis_.inferred_results.contains(&fn);
         const auto predicate = [&](const Contract& clause, const Scope& parameters) {
@@ -1720,6 +1732,28 @@ private:
             fail(owner.pos, "E_TYPE", "a shared Cell reference needs a named Cell<i32> owner");
         check_name(owner, scope);
         return record(e, simple_type(Kind::CellRef));
+    }
+
+    Type check_shared_structure_argument(const Expr& e, const Scope& scope) {
+        if (e.kind == Expr::Kind::Name) return check_name(e, scope, true);
+        if (!cell_address(e) || e.args.front().kind != Expr::Kind::Name)
+            fail(e.pos, "E_BORROW", "a shared structure argument needs &owner or a shared parameter name");
+        const auto& owner = e.args.front();
+        Type type = check_name(owner, scope, true);
+        if (type.shared_structure)
+            fail(e.pos, "E_BORROW", "pass an already shared structure parameter by name");
+        if (type.kind != Kind::Struct || is_enum(type))
+            fail(owner.pos, "E_TYPE", "a shared structure reference needs a named struct owner");
+        type.shared_structure = true;
+        return record(e, type);
+    }
+
+    static bool shared_structure_place(const Expr& e, const Scope& scope) {
+        const Expr* root = &e;
+        while (root->kind == Expr::Kind::Field || root->kind == Expr::Kind::Index)
+            root = &root->args.front();
+        const auto* binding = root->kind == Expr::Kind::Name ? scope.find(root->text) : nullptr;
+        return binding && binding->shared_structure;
     }
 
     // 가려지지 않은 바깥 이름의 첫 사용 순서는 숨은 매개변수의 순서가 된다.
@@ -2965,7 +2999,7 @@ private:
         return hint.empty() ? hint : "; `" + head + "` is not a type of this file" + hint;
     }
 
-    Type check_name(const Expr& e, const Scope& scope) {
+    Type check_name(const Expr& e, const Scope& scope, bool shared_observation = false) {
         constexpr std::string_view prefix = "task::Priority::";
         if (e.text.starts_with(prefix)) {
             const auto level = job_priority_named(std::string_view(e.text).substr(prefix.size()));
@@ -2981,6 +3015,8 @@ private:
         if (e.text.find("::") != std::string::npos)
             fail(e.pos, "E_SYNTAX", "qualified function path `" + e.text + "` requires an argument list");
         if (const auto* type = scope.find(e.text)) {
+            if (type->shared_structure && !shared_observation)
+                fail(e.pos, "E_BORROW", "a shared structure parameter can only be read through its fields or passed to a shared parameter");
             if (type->kind == Kind::Closure)
                 fail(e.pos, "E_TYPE", type->closure->body.local
                     ? "a local closure can only be called by name"
@@ -3093,7 +3129,10 @@ private:
     }
 
     Type check_field(const Expr& e, const Scope& scope) {
-        const Type receiver = check_expr(e.args.front(), scope);
+        const auto& target = e.args.front();
+        const bool shared = shared_structure_place(target, scope);
+        const Type receiver = shared && target.kind == Expr::Kind::Name
+            ? check_name(target, scope, true) : check_expr(target, scope);
         if (receiver.kind == Kind::Never) return record(e, receiver);
         if (receiver.kind != Kind::Struct) {
             fail(e.pos, is_protected(receiver) ? "E_PHI" : "E_TYPE",
@@ -3118,6 +3157,9 @@ private:
             }
             require_visible(info.type, e.pos, what);
         }
+        const Kind leaf = leaf_type(info.type).kind;
+        if (shared && (leaf == Kind::Atomic || leaf == Kind::Channel))
+            fail(e.pos, "E_BORROW", "a shared structure parameter cannot expose a mutable shared handle");
         return record(e, std::move(info));
     }
 
@@ -3499,6 +3541,7 @@ private:
             const Type t = e.closure_invocation && e.params[i].type.name.empty()
                 ? analysis_.exprs.at(&e.args[i]).type
                 : i == 0 && checked_receiver ? *checked_receiver :
+                expected.shared_structure ? check_shared_structure_argument(e.args[i], scope) :
                 expected.kind == Kind::CellRef ? check_cell_reference(e.args[i], scope)
                                                : check_expected(e.args[i], scope, expected);
             require_signature_type(expected, t, e.args[i].pos,
@@ -4070,6 +4113,8 @@ private:
         // 명시했거나 기본값으로 채운 슬롯에 같은 태스크 전달 규칙을 적용한다.
         const auto check_argument = [&](std::size_t param, Position at) {
             const Kind leaf = leaf_type(sig.params[param]).kind;
+            if (sig.params[param].shared_structure)
+                fail(at, "E_BORROW", "a child task cannot capture a shared structure reference");
             if (job && leaf == Kind::CellRef)
                 fail(at, "E_TYPE", "a CPU job cannot capture a shared Cell reference");
             if (job && inner.callee->params[param].type.name.find('&') != std::string::npos)
@@ -4101,6 +4146,8 @@ private:
         if (op == "&") {
             const Expr& operand = e.args.front();
             const Type value = check_expr(operand, scope);
+            if (value.kind == Kind::Struct)
+                fail(e.pos, "E_BORROW", "a shared structure reference is only allowed as a synchronous call argument");
             if (value.kind == Kind::Cell && operand.kind != Expr::Kind::Name)
                 fail(operand.pos, "E_TYPE", "a shared Cell reference needs a named Cell<i32> owner");
             if (!value.owned_text)
@@ -4158,6 +4205,8 @@ private:
 
     Type check_assign(const Expr& e, const Scope& scope) {
         const Expr& target = e.args.front();
+        if (shared_structure_place(target, scope))
+            fail(target.pos, "E_BORROW", "cannot change a shared structure parameter");
         if (target.kind != Expr::Kind::Name || target.text.find("::") != std::string::npos)
             fail(target.pos, "E_TYPE", "assignment requires a named local declared with `var`");
         const Type expected = check_expr(target, scope);
@@ -4967,7 +5016,8 @@ private:
         const std::size_t frame = owned_.size();
         Env env;
         for (std::size_t i = 0; i < fn.params.size(); ++i) {
-            if (!is_live_handle_borrow(fn.params[i].type.name)) adopt(args[i]);
+            if (!is_live_handle_borrow(fn.params[i].type.name) && !is_shared_structure_parameter(fn.params[i].type.name))
+                adopt(args[i]);
             env.locals.emplace(fn.params[i].name, std::move(args[i]));
         }
         co_return co_await invoke(fn, env, frame);
@@ -5381,7 +5431,7 @@ private:
         }
         case Expr::Kind::Name: {
             Value v = co_await borrow(e, env);
-            adopt(v); // 소유 값은 바인딩에서 이동해 나간다.
+            if (!meta.type.shared_structure) adopt(v); // 소유 값만 바인딩에서 이동해 나간다.
             co_return v;
         }
         case Expr::Kind::Field: {
@@ -5441,6 +5491,7 @@ private:
         case Expr::Kind::Unary: {
             if (e.text == "&") {
                 if (meta.type.kind == Kind::Text) co_return co_await eval(e.args.front(), env);
+                if (meta.type.shared_structure) co_return co_await borrow(e.args.front(), env);
                 Value reference;
                 auto& owner = env.find(e.args.front().text)->value;
                 reference.cell_ref = owner.cell_ref ? owner.cell_ref : &owner.integer;

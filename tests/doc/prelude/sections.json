@@ -1,6 +1,16 @@
 [
   {
     "path": "docs/03-safety.md",
+    "line": 34,
+    "snippet_sha256": "8136851527a76435726ce0d719d6d3b6c5e63cd2ab893c65b6cb4e2900b8f0a5",
+    "project": "tests/doc/prelude/ownership.salproj",
+    "module": "med.doc_ownership",
+    "source": "tests/doc/prelude/med/doc_ownership.sal",
+    "parameters": "series: Series",
+    "prelude_members": ["Series", "Volume", "RenderJob"]
+  },
+  {
+    "path": "docs/03-safety.md",
     "line": 98,
     "snippet_sha256": "3773d71ce2219c19f82e4a1c7cd95662fe5b074fedd9ba4d655da31340a42008",
     "project": "tests/doc/prelude/pressure.salproj",

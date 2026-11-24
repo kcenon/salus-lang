@@ -399,7 +399,9 @@ int compile(const std::string& path, const std::string& source, const Command& c
                     };
                     salus::modules::link(program, root, files, read);
                 } else if (command.doc_prelude) {
-                    salus::modules::link_doc(program, root, files, *command.doc_prelude);
+                    auto prelude = *command.doc_prelude;
+                    prelude.doc_omissions = command.doc_omissions;
+                    salus::modules::link_doc(program, root, files, prelude);
                 } else salus::modules::link(program, root, files);
             }
         } catch (const salus::Diagnostic& diagnostic) {

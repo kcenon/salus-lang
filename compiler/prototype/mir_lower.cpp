@@ -1112,7 +1112,7 @@ private:
             const Index* local = scope.find(e.text);
             if (!local) throw std::logic_error("checked local missing during MIR lowering");
             // Copy var를 쓸 수 있는 이후 피연산자를 평가하기 전에 그 값을 포착한다.
-            if (types_.owns(type) ? !borrow : meta.mutable_binding) {
+            if (types_.owns(type) ? !borrow && !meta.type.shared_structure : meta.mutable_binding) {
                 const Index value = slot(type);
                 copy(value, *local, e.pos);
                 return value;
@@ -1139,7 +1139,8 @@ private:
         if (meta.builtin == B::CellNew) return expression(e.args.front(), scope);
         if (meta.builtin == B::StringFrom) return expression(e.args.front(), scope, true);
         if (e.kind == K::Unary && e.text == "&") {
-            if (meta.type.kind == detail::Kind::Text) return expression(e.args.front(), scope, true);
+            if (meta.type.kind == detail::Kind::Text || meta.type.shared_structure)
+                return expression(e.args.front(), scope, true);
             const Index local = *scope.find(e.args.front().text);
             if (fn_.slots.at(local) == Type::CellRef) return local; // 캡처한 Cell의 기존 저장 위치다.
             const Index address = slot(Type::CellRef);
@@ -1429,7 +1430,8 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
         for (Index i = 0; i < f.params.size(); ++i) {
             const Type type = types.lower(sig.params[i], f.params[i].type.pos);
             fn.slots.push_back(type);
-            if (types.owns(type) && !f.name.starts_with('~') && !is_live_handle_borrow(f.params[i].type.name))
+            if (types.owns(type) && !f.name.starts_with('~') && !sig.params[i].shared_structure &&
+                !is_live_handle_borrow(f.params[i].type.name))
                 fn.owners.push_back(i);
         }
         Lowerer(analysis, ids, types, fn, timed && f.is_async, debug).body(f);

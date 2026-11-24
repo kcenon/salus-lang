@@ -209,6 +209,8 @@ def check_snippet(root, salus, snippet, marker, grammar, projects, contexts, sec
         if section and layout.wrapper != "async-body":
             raise ValueError(f"document fixture needs a statement body at {snippet.path}:{snippet.line}")
         prelude_import = section["module"] if section and section.get("import_prelude") else ""
+        if section and section.get("prelude_members"):
+            prelude_import = section["module"] + ".{" + ", ".join(section["prelude_members"]) + "}"
         pieces = compiler_pieces(layout, section["parameters"] if section else "", prelude_import)
         source = "".join(part for part, _ in pieces).encode("utf-8")
         wrapper = layout.wrapper

@@ -37,6 +37,7 @@ void link(Program& entry, const std::optional<std::filesystem::path>& root, std:
 struct DocPrelude {
     std::string module;
     std::string path;
+    bool doc_omissions = false;
 };
 void link_doc(Program& entry, const std::optional<std::filesystem::path>& root, std::vector<File>& files,
               const DocPrelude& prelude);

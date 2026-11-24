@@ -3999,6 +3999,90 @@ fn wrapper(value: i32) -> i32 { gate(value); rank(last: 2, first: value) }
             out, err = child.communicate(timeout=12)
         self.assertEqual((child.returncode, out, err), (0, b"", b""))
 
+    def test_shared_structure_parameters_observe_without_moving_in_every_engine(self):
+        self.modules({"models.sal": '''module models;
+export struct Metadata { export id: i32; }
+export struct Series {
+    export label: String;
+    export meta: Metadata;
+    export values: [i32; 2];
+    ~Series() { io::println(self.meta.id); }
+}
+export struct Volume {
+    export dims: i32;
+    export fn load(series: &Series, add: i32 = 1) -> Result<Volume> {
+        Result::Ok(Volume { dims: observe(series, series) + add })
+    }
+}
+fn observe(left: &Series, right: &Series) -> i32 {
+    left.values[1] + right.meta.id + text::byte_len(left.label)
+}
+''', "facade.sal": "module facade; export import models.{Series as Sample};\n"})
+        self.write('''module work;
+import models as model;
+import facade.{Sample};
+fn positive(series: &Sample) -> bool { series.meta.id > 0 }
+fn render() -> Result<model::Volume> {
+    let series = Sample { label: String::from("ct"), meta: model::Metadata { id: 7 }, values: [2, 3] };
+    assert(positive(&series));
+    let vol = model::Volume::load(add: 4, series: &series)?;
+    io::println(series.values[0]);
+    Result::Ok(vol)
+}
+fn main() {
+    match render() { Result::Ok(v) => io::println(v.dims), Result::Err(_) => io::println("error") };
+}
+''')
+        self.assert_engines((0, "2\n7\n16\n", ""))
+
+    def test_shared_structure_parameters_reject_escape_and_movement_while_borrowed(self):
+        self.modules({"foreign.sal": '''module foreign;
+export struct Series { export id: i32; secret: i32; }
+struct Hidden {}
+export fn private_input(s: &Hidden) {}
+'''})
+        prefix = ("module sample;\nimport foreign as f;\n"
+                  "struct Series { id: i32; label: String; }\n"
+                  "fn make() -> Series { Series { id: 1, label: String::from(\"owned\") } }\n"
+                  "fn read(first: &Series, second: i32) -> i32 { first.id + second }\n"
+                  "fn consume(s: Series) -> i32 { s.id }\n")
+        cases = (
+            ("fn main() { let s = make(); let _ = read(&s, consume(s)); }", "E_MOVE", "s));", "shared structure reference is live"),
+            ("fn main() { let s = make(); let _ = read(second: consume(s), first: &s); }", "E_MOVE", "s);", "use of moved value"),
+            ("fn main() { var s = make(); let _ = read(&s, { s = make(); 0 }); }", "E_MOVE", "s = make(); 0", "shared structure reference is live"),
+            ("fn main() { let s = make(); let r = &s; }", "E_BORROW", "&s;", "only allowed as a synchronous call argument"),
+            ("fn invalid(s: &Series) -> Series { s } fn main() {}", "E_BORROW", "s }", "can only be read"),
+            ("fn invalid(s: &Series) -> String { s.label } fn main() {}", "E_MOVE", "label }", "only borrowed here"),
+            ("fn invalid(s: &Series) { s.id = 9; } fn main() {}", "E_BORROW", "id =", "cannot change"),
+            ("fn invalid() -> &Series { &make() } fn main() {}", "E_TYPE", "&Series", "only allowed as a synchronous parameter"),
+            ("struct Holder { view: &Series; } fn main() {}", "E_TYPE", "&Series", "only allowed as a synchronous parameter"),
+            ("async fn invalid(s: &Series) {} fn main() {}", "E_BORROW", "&Series", "requires a synchronous function"),
+            ("fn main() { let _ = read(&make(), 0); }", "E_BORROW", "&make()", "needs &owner"),
+            ("fn invalid(s: &f::Series) -> i32 { read(s, 2) } fn main() {}", "E_TYPE", "s, 2", "receives &foreign::Series"),
+            ("fn invalid(s: &f::Series) -> i32 { s.secret } fn main() {}", "E_MODULE_PRIVATE", "secret", "private to its module"),
+            ("fn invalid() { f::private_input(&make()); } fn main() {}", "E_MODULE_PRIVATE", "f::private_input", "private to its module"),
+        )
+        for body, code, token, message in cases:
+            with self.subTest(body=body):
+                error = self.reject(prefix + body + "\n", code, 7)
+                self.assertIn(f":7:{body.index(token) + 1}: [{code}]", error)
+                self.assertIn(message, error)
+
+    def test_shared_structure_parameters_reject_child_capture_and_suspension(self):
+        prefix = '''module sample;
+struct Series { id: i32; }
+fn read(s: &Series, following: i32) -> i32 { s.id + following }
+async fn later() -> i32 { 2 }
+'''
+        for call, message in (
+            ("group.spawn_parallel(read(&series, 0));", "child task cannot capture"),
+            ("let n = read(&series, later().await);", "cannot live across a suspension"),
+        ):
+            with self.subTest(call=call):
+                body = "task::scope(async |group| { " + call + " }).await;" if call.startswith("group") else call
+                source = prefix + "async fn main() { let series = Series { id: 7 }; " + body + " }\n"
+                self.assertIn(message, self.reject(source, "E_BORROW", 5))
+
     def test_nominal_result_moves_payloads_and_propagates_errors_in_every_engine(self):
         self.modules({
             "assets.sal": '''module assets;

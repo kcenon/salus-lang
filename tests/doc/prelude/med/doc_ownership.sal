@@ -1,0 +1,11 @@
+module med.doc_ownership;
+
+export struct Series { ... }
+
+export struct Volume {
+    export fn load(series: &Series) -> Result<Volume> { ... }
+}
+
+export struct RenderJob {
+    export fn new(volume: Volume) -> RenderJob { ... }
+}

@@ -335,6 +335,10 @@ inline bool is_shared_cell_reference(std::string_view name) {
     return name.starts_with("&Cell<");
 }
 
+inline bool is_shared_structure_parameter(std::string_view name) {
+    return name.starts_with('&') && name != "&str" && !is_shared_cell_reference(name) && !is_live_handle_borrow(name);
+}
+
 inline bool is_builtin_namespace(std::string_view qualifier) {
     if (qualifier == "bytes" || qualifier == "tcp" || qualifier == "file") return true;
     for (std::string_view name : {"io", "log", "trace", "channel", "time", "text", "task", "AtomicI32", "Cel",
@@ -386,7 +390,7 @@ inline bool select_schedule(std::string_view order, RunOptions& options) {
 
 Program parse(std::string_view source);
 // 연결할 모듈 소스를 파싱한다. 모든 위치에 소스 번호 file을 기록한다.
-Program parse(std::string_view source, std::uint32_t file);
+Program parse(std::string_view source, std::uint32_t file, bool doc_omissions = false);
 // 편집기 검사: 유효한 소스에서는 parse()와 같은 Program을 반환한다. 그렇지 않으면 최대 `limit`개의
 // 진단을 소스 순서대로 덧붙이며, 첫 진단은 parse()가 던지는 것이고, 다음 문장·import·선언에서
 // 재개한다. 진단과 함께 반환된 Program은 분석하면 안 된다.

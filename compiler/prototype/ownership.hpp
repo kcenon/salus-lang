@@ -40,6 +40,7 @@ struct MoveFacts {
     bool doc_method = false; // 문서 전용 메서드는 일반 함수의 인자 이동 규칙을 따른다.
     const std::vector<TextLoan>* text_loans = nullptr;
     bool reads_text = false;
+    bool shared_structure = false;
 };
 
 // 일반 함수나 소멸자 하나에 대한 흐름 민감 아핀 이동 분석이다.
