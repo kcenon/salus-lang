@@ -24,6 +24,11 @@ jobs:
           "$RUNNER_TEMP/dicom-venv/bin/python" -m pip install -r tests/dicom/requirements.txt
           "$RUNNER_TEMP/dicom-venv/bin/python" -IB -m unittest discover -s tests/dicom -v
 
+      - name: Decode M1 Part 10 fixtures offline
+        run: >-
+          SALUS_DICOM_CORPUS_DECODE=1 "$RUNNER_TEMP/dicom-venv/bin/python"
+          -IB -m unittest discover -s tests/m1 -p test_dicom_corpus.py
+
       - name: Test the VS Code extension with the Salus toolchain
         run: |
           npm --prefix editors/vscode ci
@@ -37,6 +42,11 @@ jobs:
       # 독립 유리수 오라클을 세 실행기의 결과와 대조해 엔진이 공통으로 내는 환산 오류도 검출한다.
       - name: Compare the unit oracle with AST, MIR and native execution
         run: python3 -IB -m unittest discover -s tests/m1 -p 'test_*.py' -v
+
+      - name: Compare the pre-P1a model with supported prototype programs
+        run: |
+          python3 -IB -m unittest discover -s review/p1a-semantics
+          python3 -IB review/p1a-semantics/compare.py --salus compiler/prototype/build/salus
 
       - name: Check G2 coverage rehearsal and prototype observations
         run: python3 -IB -m unittest discover -s tests/g2 -p 'test_*.py' -v

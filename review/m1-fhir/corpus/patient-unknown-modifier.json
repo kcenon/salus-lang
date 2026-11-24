@@ -1,0 +1,11 @@
+{
+  "resourceType": "Patient",
+  "id": "patient-modifier-m1",
+  "active": true,
+  "modifierExtension": [
+    {
+      "url": "https://salus.example/fhir/StructureDefinition/synthetic-modifier",
+      "valueBoolean": true
+    }
+  ]
+}

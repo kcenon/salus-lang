@@ -394,6 +394,9 @@ def main():
             valid_deadline = False
         if not valid_deadline:
             parser.error("--ack-deadline-ms must be a representable positive integer")
+    if sys.stderr.isatty():
+        print("Salus M2 A01 synthetic demo. For training and debugging only. Do not use in production.",
+              file=sys.stderr, flush=True)
     try:
         code, report = rehearse(args)
     except compare.Incomparable as exc:

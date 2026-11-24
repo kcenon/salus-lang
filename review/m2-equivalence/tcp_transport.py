@@ -17,7 +17,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import compare
-from a01_journal import Journal, JournalError
+from a01_journal import FinishWriteBusy, Journal, JournalError
 from fhir_http import FhirError, Patients, PreexistingPatient
 from salus_transport import END, START, Stores, frames, write_array
 
@@ -81,13 +81,13 @@ class NetworkStores(Stores):
         try:
             self.fhir.put_patient(intent.rid, intent.patient, self.journal.ownership(intent.rid),
                                   self.journal.mark_attempt)
-        except FhirError as exc:
+            self.journal.finish(intent)
+        except (FhirError, FinishWriteBusy) as exc:
             if isinstance(exc, PreexistingPatient):
                 self.journal.discard_unattempted(intent)
             if intent.ack.count(b"\rMSA|AA|") != 1:
                 raise ValueError("invalid acceptance")
             return intent.ack.replace(b"\rMSA|AA|", b"\rMSA|AR|")
-        self.journal.finish(intent)
         return intent.ack
 
 

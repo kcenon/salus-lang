@@ -322,5 +322,49 @@ p.write_text(json.dumps(rows))
         self.assertEqual(self.verify("--processor", self.work / "missing", code=2)["reason"], "processor_unavailable")
 
 
+    def test_terminal_startup_notice_precedes_processing(self):
+        from io import StringIO
+
+        notice = "Salus M2 A01 synthetic demo. For training and debugging only. Do not use in production.\n"
+        for terminal in (False, True):
+            stderr, stdout = StringIO(), StringIO()
+
+            def run(args):
+                self.assertEqual(args.case, "training-admission")
+                self.assertEqual(stderr.getvalue(), notice if terminal else "")
+                self.assertEqual(stdout.getvalue(), "")
+                return 0, {"status": "equivalent", "differences": []}
+
+            with self.subTest(terminal=terminal), patch.object(sys, "argv", ["rehearse.py", "--case", "training-admission"]), \
+                    patch.object(sys, "stderr", stderr), patch.object(stderr, "isatty", return_value=terminal), \
+                    patch.object(sys, "stdout", stdout), patch.object(rehearse, "rehearse", side_effect=run):
+                self.assertEqual(rehearse.main(), 0)
+                self.assertEqual(json.loads(stdout.getvalue()), {"status": "equivalent", "differences": []})
+                self.assertEqual(stderr.getvalue(), notice if terminal else "")
+
+    def test_terminal_stderr_notice_keeps_public_json_and_piped_run_quiet(self):
+        import os
+        import pty
+        import select
+
+        cmd = [sys.executable, "-IB", M2 / "rehearse.py", "--case", "training-admission",
+               "--processor", self.processor]
+        pipe = subprocess.run(cmd, cwd=self.work, capture_output=True, timeout=30)
+        self.assertEqual((pipe.returncode, pipe.stderr), (0, b""))
+        self.assertEqual(json.loads(pipe.stdout), {"status": "equivalent", "differences": []})
+
+        master, slave = pty.openpty()
+        try:
+            run = subprocess.run(cmd, cwd=self.work, stdout=subprocess.PIPE, stderr=slave, timeout=30)
+            self.assertEqual((run.returncode, run.stdout), (0, pipe.stdout))
+            self.assertTrue(select.select([master], [], [], 0)[0], "no operator startup notice")
+            self.assertEqual(os.read(master, 1024).replace(b"\r\n", b"\n"),
+                             b"Salus M2 A01 synthetic demo. For training and debugging only. Do not use in production.\n")
+            self.assertFalse(select.select([master], [], [], 0)[0])
+        finally:
+            os.close(slave)
+            os.close(master)
+
+
 if __name__ == "__main__":
     unittest.main()

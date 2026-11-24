@@ -1,6 +1,7 @@
 #include "format.hpp"
 
 #include <algorithm>
+#include <utility>
 
 namespace salus::formatting {
 namespace {
@@ -83,26 +84,38 @@ bool space(std::string_view source, const Pieces& pieces, std::size_t i) {
     return !(a == "{" && b == "}");
 }
 
+bool delimited(SyntaxKind kind) {
+    return kind != SyntaxKind::File && kind != SyntaxKind::Module &&
+           kind != SyntaxKind::Import && kind != SyntaxKind::Declaration;
+}
+
 struct Frame {
+    std::size_t end;
     bool block;    // 문장 블록은 즉시 한 단계를 추가한다.
     bool indents;  // 괄호/목록 표현식은 줄바꿈될 때만 한 단계를 추가한다.
 };
 
 } // namespace
 
-std::string format(std::string_view source, std::string_view indent) {
-    auto pieces = parse_pieces(source);
+std::string format(std::string_view input, std::string_view indent) {
+    auto syntax = parse_concrete(input);
+    const std::string_view source = syntax.source;
+    auto pieces = std::move(syntax.leaves);
+    std::erase_if(pieces, [](const Piece& p) {
+        return p.role == Role::Whitespace || p.role == Role::ByteOrderMark;
+    });
     attach_comments(source, pieces);
     const auto eol = line_ending(source, pieces);
     std::string out;
     out.reserve(source.size());
     if (source.starts_with("\xEF\xBB\xBF")) out += "\xEF\xBB\xBF";
     std::vector<Frame> groups;
+    auto node = syntax.nodes.begin();
     int depth = 0;
     for (std::size_t i = 0; i < pieces.size(); ++i) {
         const auto& p = pieces[i];
         const auto raw = spelling(source, p);
-        const bool close = raw == ")" || raw == "]" || raw == "}" || p.role == Role::GenericClose;
+        const bool close = !groups.empty() && groups.back().end == p.end;
         if (close) {
             if (groups.back().indents) --depth;
             groups.pop_back();
@@ -123,10 +136,12 @@ std::string format(std::string_view source, std::string_view indent) {
             } else if (space(source, pieces, i)) out += ' ';
         }
         out += raw;
-        if (raw == "(" || raw == "[" || raw == "#[" || raw == "{" || p.role == Role::GenericOpen) {
-            const bool block = p.role == Role::BlockOpen;
-            groups.push_back({block, block});
+        while (node != syntax.nodes.end() && !delimited(node->kind)) ++node;
+        if (node != syntax.nodes.end() && node->begin == p.begin) {
+            const bool block = node->kind == SyntaxKind::Block;
+            groups.push_back({node->end, block, block});
             if (block) ++depth;
+            ++node;
         }
     }
     newline(out, eol, source, pieces.back());

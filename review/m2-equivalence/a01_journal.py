@@ -14,6 +14,7 @@ from pathlib import Path
 import secrets
 import sqlite3
 import stat
+import sys
 
 import compare
 
@@ -39,6 +40,19 @@ class JournalError(Exception):
     def __init__(self, reason):
         super().__init__(reason)
         self.reason = reason
+
+
+class FinishWriteBusy(JournalError):
+    """The local finish transaction could not acquire its write reservation."""
+
+
+def _is_sqlite_busy(exc):
+    if not isinstance(exc, sqlite3.OperationalError):
+        return False
+    if sys.version_info >= (3, 11):
+        return getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_BUSY
+    # CPython 3.9/3.10 do not expose the SQLite result code on exceptions.
+    return exc.args == ("database is locked",)
 
 
 @dataclass(frozen=True)
@@ -197,16 +211,22 @@ class Journal:
         self.close()
 
     @contextmanager
-    def _tx(self):
+    def _tx(self, *, finishing=False):
         if self.db is None:
             raise JournalError("journal_invalid")
+        was_idle = not self.db.in_transaction
+        begun = False
         try:
             self.db.execute("BEGIN IMMEDIATE")
+            begun = True
             yield self.db
             self.db.execute("COMMIT")
         except BaseException as exc:
-            if self.db.in_transaction:
+            active = self.db.in_transaction
+            if active:
                 self.db.execute("ROLLBACK")
+            if finishing and was_idle and not begun and not active and _is_sqlite_busy(exc):
+                raise FinishWriteBusy("journal_invalid") from exc
             if isinstance(exc, sqlite3.Error):
                 raise JournalError("journal_invalid") from exc
             raise
@@ -326,7 +346,7 @@ class Journal:
 
     # 외부 처리가 확인된 작업의 로컬 결과를 한 트랜잭션에서 확정한다. 재전송으로 환자와 감사 기록이 중복되지 않게 한다.
     def finish(self, intent: Intent):
-        with self._tx() as db:
+        with self._tx(finishing=True) as db:
             row = db.execute("SELECT request, ack, rid, patient FROM intents WHERE id = ?", (intent.id,)).fetchone()
             if row is None:
                 if self.confirmed(intent.request, intent.ack):

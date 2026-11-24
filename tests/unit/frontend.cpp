@@ -26,12 +26,14 @@
 #include "units.hpp"
 // reload_interface.hpp의 Function 선언은 AST 형식을 가리킨다.
 #include "mir.hpp"
+#include "../fuzz/valid_programs.hpp"
 
 #include <algorithm>
 #include <cstdio>
 #include <exception>
 #include <iostream>
 #include <limits>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -1121,6 +1123,8 @@ const char* role_name(salus::formatting::Role role) {
         case R::BinderClose: return "BinderClose";
         case R::PatternOr: return "PatternOr";
         case R::Range: return "Range";
+        case R::Whitespace: return "Whitespace";
+        case R::ByteOrderMark: return "ByteOrderMark";
     }
     return "?";
 }
@@ -1164,6 +1168,142 @@ constexpr PiecesRow kPieces[] = {
      "}=BlockClose ^task |=BinderClose {=BlockOpen }=BlockClose }=BlockClose",
      "패턴의 |와 클로저 바인더를 닫는 |를 구별한다"},
 };
+
+void test_concrete_syntax() {
+    Table table("concrete_syntax", kFormatBasis);
+    constexpr auto source =
+        "\xEF\xBB\xBF" "module  ct;\r\n"
+        "// 픽셀\r\nfn f(){let s=\"x\\n\"; /* a /* b */ c */ let n=1[[degF]];} \t"sv;
+    using salus::formatting::Role;
+    using salus::formatting::SyntaxKind;
+    using salus::formatting::parse_concrete;
+    const auto syntax = parse_concrete(std::string(source));
+    std::string result;
+    for (const auto& piece : syntax.leaves) {
+        if (piece.begin != result.size() || piece.end <= piece.begin || piece.end > syntax.source.size()) {
+            result = "invalid byte partition";
+            break;
+        }
+        result += syntax.source.substr(piece.begin, piece.end - piece.begin);
+    }
+    table.check("source-partition", "입력 버퍼 해제 뒤에도 BOM·CRLF·주석·리터럴·마지막 공백을 잇는다", source, result);
+
+    std::string trivia;
+    for (const auto& piece : syntax.leaves) {
+        if (piece.role != Role::ByteOrderMark && piece.role != Role::Whitespace &&
+            piece.role != Role::LineComment && piece.role != Role::BlockComment) continue;
+        if (!trivia.empty()) trivia += '|';
+        trivia += role_name(piece.role);
+        trivia += ':';
+        trivia += show(syntax.source.substr(piece.begin, piece.end - piece.begin));
+    }
+    table.check("trivia", "BOM, LF 앞 CR, 중첩 주석, 끝 탭의 구간과 역할",
+                "ByteOrderMark:\"" "\xEF\xBB\xBF" "\"|Whitespace:\"  \"|Whitespace:\"\\r\\n\"|"
+                "LineComment:\"// 픽셀\"|Whitespace:\"\\r\\n\"|Whitespace:\" \"|Whitespace:\" \"|Whitespace:\" \"|"
+                "BlockComment:\"/* a /* b */ c */\"|Whitespace:\" \"|Whitespace:\" \"|Whitespace:\" \\t\"", trivia);
+
+    constexpr auto nested_source = "module c; import local.factor; fn f(x:Phi<str>){"
+                                   "let p:Phi<str>=x; let a=[1,2]; (a[0]) < 2} // keep"sv;
+    const auto nested = parse_concrete(nested_source);
+    struct ExpectedNode {
+        SyntaxKind kind;
+        std::string_view spelling;
+        std::optional<std::size_t> parent;
+    };
+    const std::vector<ExpectedNode> expected = {
+        {SyntaxKind::File, nested_source, std::nullopt},
+        {SyntaxKind::Module, "module c;", 0},
+        {SyntaxKind::Import, "import local.factor;", 0},
+        {SyntaxKind::Declaration, "fn f(x:Phi<str>){let p:Phi<str>=x; let a=[1,2]; (a[0]) < 2}", 0},
+        {SyntaxKind::Parentheses, "(x:Phi<str>)", 3},
+        {SyntaxKind::Generic, "<str>", 4},
+        {SyntaxKind::Block, "{let p:Phi<str>=x; let a=[1,2]; (a[0]) < 2}", 3},
+        {SyntaxKind::Generic, "<str>", 6},
+        {SyntaxKind::Brackets, "[1,2]", 6},
+        {SyntaxKind::Grouping, "(a[0])", 6},
+        {SyntaxKind::Index, "[0]", 9},
+    };
+    const bool group_match = expected.size() == nested.nodes.size() &&
+        std::equal(expected.begin(), expected.end(), nested.nodes.begin(),
+                   [&](const ExpectedNode& wanted, const auto& node) {
+            return node.kind == wanted.kind && node.parent == wanted.parent && node.end >= node.begin &&
+                   node.end <= nested.source.size() &&
+                   std::string_view(nested.source).substr(node.begin, node.end - node.begin) == wanted.spelling;
+        });
+    table.check("hierarchy", "선언·중첩 블록/괄호·제네릭의 부모, >= 분리, 식의 비교는 그룹 없음",
+                "true", yes(group_match));
+
+    auto caller = std::string(R"SAL(module m; fn f(){f"n={ (1 + 2) } {{x}}"; 4[[degF]]})SAL");
+    auto moved = parse_concrete(caller);
+    caller.assign(caller.size(), '?');
+    const auto owned = std::move(moved);
+    std::string literals;
+    for (const auto& piece : owned.leaves) {
+        if (piece.role == Role::String || piece.role == Role::Unit) {
+            literals += owned.source.substr(piece.begin, piece.end - piece.begin);
+            literals += '\n';
+        }
+    }
+    table.check("owned-literals", "이동 뒤에도 보간·이스케이프·UCUM이 각각 원문 잎으로 남는다",
+                "f\"n={ (1 + 2) } {{x}}\"\n[[degF]]\n", literals);
+    table.check("strict-error", "구체 구문도 선언 헤더를 생략한 입력을 기존 위치와 진단으로 거부한다",
+                "1:1: [E_SYNTAX] a Salus source file must begin with 'module <name>;', e.g. module clinic.dosing;",
+                attempt([&] {
+                    (void)parse_concrete("fn f() {}");
+                    return std::string("accepted");
+                }));
+}
+
+void test_generated_programs() {
+    Table table("generated_programs", "tests/fuzz/valid_programs.hpp의 고정 문법·배치·정수 조합");
+    const auto programs = salus::test::valid_programs();
+    std::set<std::string_view> distinct;
+    for (const auto& example : programs) distinct.insert(example.source);
+    table.check("grammar-corpus", "고정 48개와 조합식 24개의 원문이 서로 다르다", "72/72",
+                std::to_string(distinct.size()) + "/" + std::to_string(programs.size()));
+
+    const auto content = [](const salus::formatting::ConcreteSyntax& syntax) {
+        using salus::formatting::Role;
+        std::vector<std::pair<Role, std::string_view>> result;
+        const std::string_view source = syntax.source;
+        for (const auto& leaf : syntax.leaves) {
+            if (leaf.role != Role::Whitespace)
+                result.emplace_back(leaf.role, source.substr(leaf.begin, leaf.end - leaf.begin));
+        }
+        return result;
+    };
+    for (const auto& example : programs) {
+        table.check(example.id, "정상 AST·타입, CST 바이트 경계, 포맷의 철자 보존과 멱등성", "checked",
+                    attempt([&]() -> std::string {
+            const auto program = salus::parse(example.source);
+            salus::check(program);
+            if (program.module_name != example.module || program.functions.size() != 1 ||
+                program.functions.front().name != "main")
+                return "unexpected module or entry point";
+
+            const auto concrete = salus::formatting::parse_concrete(example.source);
+            if (concrete.source != example.source) return "source bytes changed";
+            std::size_t end = 0;
+            for (const auto& leaf : concrete.leaves) {
+                if (leaf.begin != end || leaf.end <= leaf.begin || leaf.end > example.source.size())
+                    return "invalid CST leaf at byte " + std::to_string(end);
+                end = leaf.end;
+            }
+            if (end != example.source.size()) return "incomplete CST byte range";
+
+            const auto formatted = salus::formatting::format(example.source, "    ");
+            const auto reparsed = salus::parse(formatted);
+            salus::check(reparsed);
+            const auto reformatted_tree = salus::formatting::parse_concrete(formatted);
+            if (content(concrete) != content(reformatted_tree))
+                return "formatting changed token or comment spelling";
+            if (reparsed.module_name != example.module ||
+                salus::formatting::format(formatted, "    ") != formatted)
+                return "formatting did not preserve the module or reach a fixed layout";
+            return "checked";
+        }));
+    }
+}
 
 void test_parsers() {
     {
@@ -1479,6 +1619,8 @@ int main() {
     test_schedule_path();
     run_probes("fingerprint", kFingerprints);
     test_parsers();
+    test_concrete_syntax();
+    test_generated_programs();
     run_probes("editor_and_hits", kEditorFunctions);
     run_probes("syntax_helpers", kSyntaxFunctions);
     test_ownership();

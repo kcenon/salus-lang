@@ -1,0 +1,144 @@
+"""§8.5 축소 입력의 기대 진단과 평가 관측을 고정한다."""
+
+from pathlib import Path
+import random
+import sys
+import unittest
+
+from cases import CASES
+from model import analyze
+
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools/doccheck'))
+from design_syntax import DesignGrammar, Source
+
+
+class Ownership(unittest.TestCase):
+    def test_moved_owner_drops_once(self):
+        term = CASES["move"]
+        self.assertEqual(analyze(term), (None, ("use:second", "drop:first")))
+
+    def test_move_then_use_is_static_error(self):
+        term = CASES["use-after-move"]
+        self.assertEqual(analyze(term), ("E_MOVE", ()))
+
+    def test_lexical_shared_and_exclusive_loans(self):
+        prefix = (("own", "a"), ("borrow", "shared", "a", "shared"))
+        self.assertEqual(analyze(prefix + (("borrow", "other", "a", "shared"), ("use", "other"))),
+                         (None, ("use:other", "drop:a")))
+        self.assertEqual(analyze(prefix + (("borrow", "exclusive", "a", "exclusive"),)),
+                         ("E_BORROW", ()))
+        self.assertEqual(analyze(prefix + (("move", "second", "a"),)), ("E_BORROW", ()))
+
+    def test_local_loan_does_not_escape_scope(self):
+        term = (("own", "a"), ("block", (("own", "b"), ("retain", "a", "b"))))
+        self.assertEqual(analyze(term, phase=2), ("E_LIFETIME", ()))
+
+    def test_nested_panic_notifies_before_reverse_destruction(self):
+        term = CASES["panic-scope"]
+        self.assertEqual(analyze(term), (None, ("panic:notify", "drop:last", "drop:first", "drop:outer")))
+
+    def test_nested_normal_destruction_keeps_caller_live(self):
+        self.assertEqual(analyze(CASES["normal-scope"]),
+                         (None, ("drop:last", "drop:first", "use:outer", "drop:outer")))
+
+    def test_argument_effects_are_left_to_right_before_call_result(self):
+        self.assertEqual(analyze(CASES["argument-order"]),
+                         (None, ("arg:left", "arg:right", "sum:10")))
+
+    def test_seeded_normal_scopes_match_explicit_lifetime_order(self):
+        rng = random.Random(8501)
+        for index in range(32):
+            names = tuple(f"guard_{i}" for i in range(rng.randint(1, 3)))
+            moved = rng.choice(names)
+            left, right = rng.randint(0, 7), rng.randint(0, 7)
+            body = tuple(("own", name) for name in names) + (
+                ("move", "last", moved), ("add", (("left", left), ("right", right))))
+            term = (("own", "outer"), ("block", body), ("use", "outer"))
+            others = tuple(f"drop:{name}" for name in reversed(names) if name != moved)
+            expected = ("arg:left", "arg:right", f"sum:{left + right}", f"drop:{moved}",
+                        *others, "use:outer", "drop:outer")
+            with self.subTest(index=index):
+                self.assertEqual(analyze(term), (None, expected))
+
+    def test_a_panic_does_not_hide_a_later_static_error(self):
+        term = (("own", "a"), ("move", "b", "a"), ("panic",), ("use", "a"))
+        self.assertEqual(analyze(term), ("E_MOVE", ()))
+
+
+class TasksAndCallbacks(unittest.TestCase):
+    def test_mvp_owns_future_and_awaits_borrowed_request_in_place(self):
+        term = (("own", "client"), ("task", "local", (("move", "client"),),
+                (("await_now", (("shared", "client"),)),), "join"))
+        self.assertEqual(analyze(term), (None, ("task:local", "await", "task:join", "drop:client")))
+
+    def test_borrowed_future_stored_only_in_phase_two(self):
+        term = (("own", "client"), ("future", "request", (("shared", "client"),)),
+                ("await", "request"))
+        self.assertEqual(analyze(term), ("E_BORROW", ()))
+        self.assertEqual(analyze(term, phase=2), (None, ("await", "drop:client")))
+
+    def test_gateway_local_borrow_and_drop_release_child_before_owner(self):
+        term = (("own", "ctx"), ("task", "local", (("shared", "ctx"),), (("own", "request"),), "drop"),
+                ("move", "returned", "ctx"))
+        self.assertEqual(analyze(term), ("E_BORROW", ()))
+        self.assertEqual(analyze(term, phase=2),
+                         (None, ("task:local", "task:drop", "drop:request", "drop:ctx")))
+
+    def test_parallel_borrow_rejects_both_parent_drop_and_leak(self):
+        for end in ("drop", "leak"):
+            with self.subTest(end=end):
+                term = (("own", "ctx"), ("task", "parallel", (("shared", "ctx"),), (), end))
+                self.assertEqual(analyze(term, phase=2), ("E_BORROW", ()))
+
+    def test_rc_leak_neither_polls_nor_drops_inaccessible_child(self):
+        term = (("own", "root"), ("task", "local", (), (("own", "child"),), "leak"),
+                ("use", "root"))
+        self.assertEqual(analyze(term, phase=2),
+                         (None, ("task:local", "task:leak", "use:root", "drop:root")))
+        self.assertEqual(analyze((("rc_leak", "ordinary"),)), (None, ("rc:leak",)))
+        for value in ("secret", "hardware"):
+            with self.subTest(value=value):
+                self.assertEqual(analyze((("rc_leak", value),)), ("E_LIFETIME", ()))
+                capture = (("own", "a", value), ("task", "local", (("move", "a"),), (), "leak"))
+                self.assertEqual(analyze(capture), ("E_LIFETIME", ()))
+
+    def test_viewer_reduction_and_original_borrowed_callback(self):
+        prefix = (("own", "app"), ("own", "cursor", "ui_cell"))
+        reduced = prefix + (("block", (("borrow", "view", "cursor", "shared"),
+                                        ("cell_write", "view"))),)
+        self.assertEqual(analyze(reduced), (None, ("cell:write", "drop:cursor", "drop:app")))
+        stored = prefix + (("retain", "cursor", "app"),)
+        self.assertEqual(analyze(stored), ("E_BORROW", ()))
+        self.assertEqual(analyze(stored, phase=2), (None, ("drop:cursor", "drop:app")))
+        with self.assertRaisesRegex(ValueError, "retained loan"):
+            analyze(stored + (("move", "new_cursor", "cursor"),), phase=2)
+        reversed_order = (("own", "cursor", "ui_cell"), ("own", "app"), ("retain", "cursor", "app"))
+        self.assertEqual(analyze(reversed_order, phase=2), ("E_LIFETIME", ()))
+
+
+class ViewerSyntax(unittest.TestCase):
+    def test_render_free_callback_is_a_complete_design_module(self):
+        grammar = DesignGrammar((ROOT / "spec/grammar.ebnf").read_text(encoding="utf-8"))
+        fixture = Path(__file__).with_name("viewer_callback.sal").read_text(encoding="utf-8")
+        Source(grammar, fixture).parse("file")
+        self.assertNotIn("doc:", fixture)
+        self.assertNotIn("med.render", fixture)
+
+
+class Purity(unittest.TestCase):
+    def test_phi_map_retains_protection_for_pure_calls(self):
+        term = (("phi_map", (("call", "predicate"),)),)
+        self.assertEqual(analyze(term, functions={"predicate": (("compute",),)}), (None, ("phi",)))
+
+    def test_phi_map_rejects_outer_cell_write_and_dynamic_sink(self):
+        effectful = {"safe": (("compute",),), "log": (("sink",),), "indirect": (("call", "log"),)}
+        for expression in ((("cell_write",),), (("dispatch", ("safe", "indirect")),),
+                           (("dispatch", ("missing",)),)):
+            with self.subTest(expression=expression):
+                self.assertEqual(analyze((("phi_map", expression),), functions=effectful), ("E_PHI", ()))
+
+
+if __name__ == "__main__":
+    unittest.main()

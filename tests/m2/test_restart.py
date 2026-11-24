@@ -37,12 +37,15 @@ EVENT_WAIT = 12.0
 JOURNAL_IN_USE, JOURNAL_MISMATCH = 5, 6
 ACCEPTED = b"\rMSA|AA|IN-A01-01\r"
 
-# 테스트 자식은 SQLite가 COMMIT을 실행하기 직전이나 finish()가 반환된 직후에
-# 멈춘다. 표지에는 실제 워커가 계획한 정확한 ACK가 들어 있다.
+AUDIT_FAILURE_SQL = ("CREATE TEMP TRIGGER stop_audit BEFORE INSERT ON audit "
+                     "BEGIN SELECT RAISE(ABORT, 'interrupted audit'); END")
+
+# 테스트 자식은 커밋 경계에서 멈추거나 실제 감사 INSERT를 실패시킨다.
 WRAPPER_SOURCE = r'''
 import os
 from pathlib import Path
 import runpy
+import sqlite3
 import sys
 import threading
 
@@ -54,6 +57,37 @@ _original = a01_journal.Journal.finish
 
 
 def finish(self, intent):
+    if boundary in ("finish_busy", "finish_commit_busy"):
+        path = self.db.execute("PRAGMA database_list").fetchone()[2]
+        blocker = sqlite3.connect(Path(path).as_uri() + "?mode=rw", uri=True,
+                                  isolation_level=None, timeout=0)
+        timeout = self.db.execute("PRAGMA busy_timeout").fetchone()[0]
+        phase = "begin"
+
+        def track(sql):
+            nonlocal phase
+            if sql == "COMMIT":
+                phase = "commit"
+
+        try:
+            if boundary == "finish_busy":
+                blocker.execute("BEGIN IMMEDIATE")
+            else:
+                blocker.execute("BEGIN")
+                blocker.execute("SELECT v FROM meta").fetchone()
+            self.db.execute("PRAGMA busy_timeout=0")
+            self.db.set_trace_callback(track)
+            try:
+                return _original(self, intent)
+            except a01_journal.JournalError as exc:
+                if isinstance(exc.__cause__, sqlite3.OperationalError):
+                    Path(marker).write_text(f"{phase}: {exc.__cause__}", encoding="utf-8")
+                raise
+        finally:
+            self.db.set_trace_callback(None)
+            blocker.close()
+            self.db.execute(f"PRAGMA busy_timeout={timeout}")
+
     def pause():
         partial = marker + ".partial"
         with open(partial, "wb") as handle:
@@ -65,7 +99,14 @@ def finish(self, intent):
         os._exit(70)
     if boundary == "during_commit":
         self.db.set_trace_callback(lambda sql: pause() if sql == "COMMIT" else None)
-    _original(self, intent)
+    if boundary == "audit_insert_failure":
+        self.db.execute(AUDIT_FAILURE_SQL)
+    try:
+        _original(self, intent)
+    except a01_journal.JournalError as exc:
+        if boundary == "audit_insert_failure" and isinstance(exc.__cause__, sqlite3.IntegrityError):
+            Path(marker).write_text(str(exc.__cause__), encoding="utf-8")
+        raise
     if boundary == "after_commit":
         pause()
 
@@ -97,7 +138,7 @@ def setUpModule():
     WORKERS[:] = [("rust", [RUST, "--worker"]), ("ast", [SALUS, "run", "--engine", "ast", source]),
                   ("mir", [SALUS, "run", "--engine", "mir", source]), ("native", [native])]
     WRAPPER = work / "finish_wrapper.py"
-    WRAPPER.write_text(WRAPPER_SOURCE, encoding="utf-8")
+    WRAPPER.write_text(f"AUDIT_FAILURE_SQL = {AUDIT_FAILURE_SQL!r}\n" + WRAPPER_SOURCE, encoding="utf-8")
     MESSAGE = json.loads((M2 / "examples/reference.json").read_bytes())["inputs"][0].encode()
 
 
@@ -510,8 +551,7 @@ class CrashRestart(unittest.TestCase):
         with Journal(path, "test-atomic") as journal:
             staged = journal.stage(MESSAGE, writes, {rid: patient}, rows, ack)
             journal.mark_attempt(rid)
-            journal.db.execute("CREATE TEMP TRIGGER stop_audit BEFORE INSERT ON audit "
-                               "BEGIN SELECT RAISE(ABORT, 'interrupted audit'); END")
+            journal.db.execute(AUDIT_FAILURE_SQL)
             with self.assertRaises(JournalError):
                 journal.finish(staged)
             self.assertEqual(journal.db.execute("SELECT count(*) FROM kv").fetchone()[0], 0)
@@ -576,6 +616,254 @@ class CrashRestart(unittest.TestCase):
         self.assertEqual(replay, ack)
         self.assertEqual(rx.finish(), 0, rx.diag())
         self.assertEqual(len(http.puts), 1)
+
+
+    def test_assigning_authority_and_processing_mode_preserve_identity_and_audit(self):
+        from rehearse import parse_ack
+
+        training = (MESSAGE.replace(b"TEST-001", b"BOUNDARY-A").replace(b"IN-A01-01", b"M3-TRAIN")
+                    .replace(b"|LAB-A|SYNTH|SALUS|SYNTH|", b"|LAB-A|SRC-M3|SALUS|DST-M3|"))
+        cases = (
+            (training.replace(b"M3-TRAIN", b"M3-FOREIGN-BEFORE").replace(b"^^^SYNTH^MR", b"^^^FOREIGN^MR"),
+             "M3-FOREIGN-BEFORE", "T", "AR", 0),
+            (training, "M3-TRAIN", "T", "AA", 1),
+            (training.replace(b"M3-TRAIN", b"M3-FOREIGN-AFTER").replace(b"^^^SYNTH^MR", b"^^^FOREIGN^MR"),
+             "M3-FOREIGN-AFTER", "T", "AR", 1),
+            (training.replace(b"M3-TRAIN", b"M3-PRODUCTION").replace(b"BOUNDARY-A", b"BOUNDARY-P")
+             .replace(b"|T|2.5.1", b"|P|2.5.1"), "M3-PRODUCTION", "P", "AR", 1),
+            (training.replace(b"M3-TRAIN", b"M3-READMIT").replace(b"|T|2.5.1", b"|D|2.5.1"),
+             "M3-READMIT", "D", "AA", 1),
+            (training.replace(b"M3-TRAIN", b"M3-SECOND").replace(b"BOUNDARY-A", b"BOUNDARY-B"),
+             "M3-SECOND", "T", "AA", 2),
+        )
+        for name, worker in WORKERS:
+            with self.subTest(worker=name):
+                http = self.fixture()
+                rx = self.start(self.state / name, http.base, worker)
+                address = rx.ready()
+                ack_ids = set()
+                for request, control, mode, code, writes in cases:
+                    frame = self.exchange(address, request)
+                    self.assertTrue(frame.endswith(END), control)
+                    observed = parse_ack(frame, request.decode("ascii"))
+                    self.assertEqual(len(http.puts), writes, control)
+                    ack_id = observed.pop("MSH-10")
+                    self.assertTrue(ack_id)
+                    ack_ids.add(ack_id)
+                    self.assertTrue(compare.is_utc(observed.pop("MSH-7")))
+                    self.assertEqual(observed, {"MSH-9": "ACK^A01^ACK", "MSH-11": mode,
+                                                "MSA-1": code, "MSA-2": control})
+                self.assertEqual(len(ack_ids), len(cases))
+                self.assertEqual(rx.finish(), 0, rx.diag())
+                stored = json.loads((rx.capture / "patients.json").read_bytes())
+                self.assertEqual(len(stored), 2)
+                by_identifier = {patient["identifier"][0]["value"]: patient for patient in stored}
+                self.assertEqual(set(by_identifier), {"BOUNDARY-A", "BOUNDARY-B"})
+                self.assertEqual(len(http.puts), 2)
+                self.assertEqual(set(http.rows), {patient["id"] for patient in stored})
+                for identifier, patient in by_identifier.items():
+                    rid = patient["id"]
+                    expected = {"resourceType": "Patient", "id": rid, "active": True,
+                                "identifier": [{"system": "urn:salus:example:patient", "value": identifier}],
+                                "meta": {"versionId": "1", "lastUpdated": "2026-11-19T01:00:00Z",
+                                         "tag": [{"system": "urn:salus:example:kind", "code": "synthetic"}]}}
+                    self.assertEqual(patient, expected)
+                    expected["meta"]["lastUpdated"] = "2026-11-19T10:00:00+09:00"
+                    self.assertEqual(http.rows[rid], expected)
+                    self.assertEqual(http.versions[rid], [expected])
+                audit = rx.audit()
+                self.assertEqual(len(audit), 3)
+                for event in audit:
+                    self.assertEqual(set(event), {"record_id", "recorded_at", "body"})
+                    self.assertTrue(compare.is_nonempty_str(event["record_id"]))
+                    self.assertTrue(compare.is_utc(event["recorded_at"]))
+                self.assertEqual(len({event["record_id"] for event in audit}), len(audit))
+                self.assertEqual([event["body"] for event in audit], [
+                    {"event": "patient-registered", "subject": {"reference": "Patient/" + by_identifier[key]["id"]},
+                     "outcome": "success"}
+                    for key in ("BOUNDARY-A", "BOUNDARY-A", "BOUNDARY-B")
+                ])
+
+
+    def test_audit_insert_failure_preserves_remote_version_and_recovers_once(self):
+        self.check_finish_recovery("audit_insert_failure", "interrupted audit", 7)
+
+    def test_finish_write_contention_returns_correlated_rejection_and_recovers_once(self):
+        self.check_finish_recovery("finish_busy", "begin: database is locked", 4)
+
+    def test_finish_commit_contention_fails_closed_and_recovers_once(self):
+        self.check_finish_recovery("finish_commit_busy", "commit: database is locked", 7)
+
+    def test_finish_busy_requires_specific_sqlite_evidence(self):
+        from a01_journal import _is_sqlite_busy
+
+        for exc in (sqlite3.OperationalError("database table is locked"),
+                    sqlite3.OperationalError("disk I/O error"),
+                    sqlite3.IntegrityError("database is locked")):
+            with self.subTest(exc=exc):
+                self.assertFalse(_is_sqlite_busy(exc))
+        without_code = sqlite3.OperationalError("database is locked")
+        self.assertEqual(_is_sqlite_busy(without_code), sys.version_info < (3, 11))
+        if sys.version_info >= (3, 11):
+            without_code.sqlite_errorcode = sqlite3.SQLITE_LOCKED
+            self.assertFalse(_is_sqlite_busy(without_code))
+
+    def check_finish_recovery(self, fault, expected_error, exit_code):
+        from http.client import HTTPConnection
+        from rehearse import parse_ack
+
+        def check_remote(http, rid, expected):
+            with closing(HTTPConnection("127.0.0.1", http.server.server_port, timeout=5)) as conn:
+                conn.request("GET", "/fhir/Patient/" + rid)
+                response = conn.getresponse()
+                self.assertEqual((response.status, json.loads(response.read())), (200, expected))
+                conn.request("GET", "/fhir/Patient/" + rid + "/_history")
+                response = conn.getresponse()
+                self.assertEqual(response.status, 200)
+                history = json.loads(response.read())
+                self.assertEqual((history["resourceType"], history["type"], history["total"]), ("Bundle", "history", 1))
+                self.assertEqual(history["entry"], [{"resource": expected}])
+
+        for name, worker in WORKERS:
+            with self.subTest(worker=name):
+                http = self.fixture()
+                journal = self.state / (name + "-audit.sqlite3")
+                marker = self.root / (name + "-audit-error")
+                first = self.start(journal, http.base, worker, marker, fault)
+                reply = self.exchange(first.ready(), MESSAGE)
+                if fault == "finish_busy":
+                    self.assertTrue(reply.startswith(START) and reply.endswith(END), reply)
+                    parsed = parse_ack(reply, MESSAGE.decode("ascii"))
+                    self.assertEqual((parsed["MSA-1"], parsed["MSA-2"], parsed["MSH-11"]),
+                                     ("AR", "IN-A01-01", "T"))
+                else:
+                    self.assertEqual(reply, b"")
+                self.assertEqual(first.finish(), exit_code, first.diag())
+                self.assertEqual(marker.read_text(encoding="utf-8"), expected_error)
+                self.assertEqual(list(first.capture.iterdir()), [])
+
+                rid, = http.puts
+                expected = json.loads((M2 / "examples/reference.json").read_bytes())["patients"]["case-a"]
+                expected["id"] = rid
+                expected["meta"].update(versionId="1", lastUpdated="2026-11-19T10:00:00+09:00")
+                self.assertEqual(http.rows, {rid: expected})
+                check_remote(http, rid, expected)
+                with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as db:
+                    (request, planned_ack, staged_id), = db.execute("SELECT request, ack, rid FROM intents")
+                    self.assertEqual((request, staged_id), (MESSAGE, rid))
+                    self.assertEqual(db.execute("SELECT rid, state FROM resources").fetchall(), [(rid, "attempted")])
+                    self.assertEqual(db.execute("SELECT * FROM kv").fetchall(), [])
+                    self.assertEqual(db.execute("SELECT * FROM audit").fetchall(), [])
+                    (staged_event,), = db.execute("SELECT row FROM intent_audit")
+                if fault == "finish_busy":
+                    self.assertEqual(reply, START + planned_ack.replace(b"\rMSA|AA|", b"\rMSA|AR|") + END)
+                    # A busy startup has no sender to acknowledge; the intent remains pending.
+                    startup_marker = self.root / (name + "-busy-startup")
+                    startup = self.start(journal, http.base, worker, startup_marker, fault)
+                    startup.ready()
+                    self.assertEqual(startup.finish(), 4, startup.diag())
+                    self.assertEqual(startup_marker.read_text(encoding="utf-8"), expected_error)
+                    self.assertEqual(list(startup.capture.iterdir()), [])
+                    with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as db:
+                        self.assertEqual(db.execute("SELECT ack FROM intents").fetchall(), [(planned_ack,)])
+                        self.assertEqual(db.execute("SELECT row FROM audit").fetchall(), [])
+
+                recovered = self.start(journal, http.base, worker)
+                address = recovered.ready()
+                with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as db:
+                    self.assertEqual(db.execute("SELECT * FROM intents").fetchall(), [])
+                    self.assertEqual(db.execute("SELECT row FROM audit").fetchall(), [(staged_event,)])
+                reply = self.exchange(address, MESSAGE, MESSAGE)
+                frame = START + planned_ack + END
+                self.assertEqual(reply, frame * 2)
+                parsed = parse_ack(reply[:len(frame)], MESSAGE.decode("ascii"))
+                self.assertEqual((parsed["MSA-1"], parsed["MSA-2"], parsed["MSH-11"]),
+                                 ("AA", "IN-A01-01", "T"))
+                self.assertEqual(recovered.finish(), 0, recovered.diag())
+                self.assertEqual(http.puts, [rid])
+                self.assertEqual(http.rows, {rid: expected})
+                check_remote(http, rid, expected)
+                expected["meta"]["lastUpdated"] = "2026-11-19T01:00:00Z"
+                self.assertEqual(json.loads((recovered.capture / "patients.json").read_bytes()), [expected])
+                event, = recovered.audit()
+                self.assertEqual(event["body"], {"event": "patient-registered",
+                                                 "subject": {"reference": "Patient/" + rid}, "outcome": "success"})
+                with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as db:
+                    self.assertEqual(db.execute("SELECT rid, state FROM resources").fetchall(), [(rid, "owned")])
+                    self.assertEqual(db.execute("SELECT * FROM intents").fetchall(), [])
+                    self.assertEqual(db.execute("SELECT value FROM kv WHERE request_hash IS NOT NULL").fetchall(),
+                                     [(MESSAGE + b"\t" + planned_ack,)])
+                    self.assertEqual([json.loads(row) for (row,) in db.execute("SELECT row FROM audit")], [event])
+
+
+    def test_charset_profile_rejects_undeclared_or_unsupported_names_without_effects(self):
+        from rehearse import parse_ack
+
+        original = (MESSAGE.replace(b"IN-A01-01", b"M3-CHARSET")
+                    .replace(b"TEST-001", b"CHARSET-A").replace(b"|LAB-A|SYNTH|SALUS|SYNTH|",
+                                                               b"|LAB-A|SRC-M3|SALUS|DST-M3|"))
+        utf8_name = bytes.fromhex("ed9ea35ee6bca2e5ad97")  # 힣^漢字
+        euc_kr_name = bytes.fromhex("c7d15ef9d3edae")       # 한^漢字
+        utf8_id = bytes.fromhex("ed9ea3")
+        declared_utf8 = original.replace(b"|2.5.1\r", b"|2.5.1||||||UNICODE UTF-8\r")
+        declared_ks = original.replace(b"|2.5.1\r", b"|2.5.1||||||KS X 1001\r")
+        declared_ascii = original.replace(b"|2.5.1\r", b"|2.5.1||||||ASCII\r")
+        rejected = (
+            (b"OMITTED-NAME", original.replace(b"SYNTH^ONE", utf8_name), "AR"),
+            (b"OMITTED-ID", original.replace(b"CHARSET-A", utf8_id), "AR"),
+            (b"DECLARED-UTF8", declared_utf8.replace(b"SYNTH^ONE", utf8_name), "AR"),
+            (b"DECLARED-KS", declared_ks, "AR"),
+            (b"DECLARED-ASCII", declared_ascii, "AR"),
+            (b"ENCODED-KS", declared_ks.replace(b"SYNTH^ONE", euc_kr_name), None),
+            (b"TRUNCATED-UTF8", declared_utf8.replace(b"SYNTH^ONE", utf8_name[:2]), None),
+            (b"", original, None),
+            (utf8_id, original, None),
+        )
+        for name, worker in WORKERS:
+            with self.subTest(worker=name):
+                http = self.fixture()
+                journal = self.state / (name + "-charset")
+                rx = self.start(journal, http.base, worker)
+                address = rx.ready()
+                for control, raw, status in rejected:
+                    with self.subTest(control=control):
+                        request = raw.replace(b"M3-CHARSET", control)
+                        response = self.exchange(address, request)
+                        if status:
+                            self.assertTrue(response.endswith(END), response)
+                            ack = parse_ack(response, request.decode("utf-8"))
+                            self.assertEqual((ack["MSA-1"], ack["MSA-2"], ack["MSH-9"], ack["MSH-11"]),
+                                             (status, control.decode("ascii"), "ACK^A01^ACK", "T"))
+                            self.assertNotIn("ERR-3", ack)
+                        else:
+                            self.assertEqual(response, b"")
+                        self.assertEqual(http.puts, [])
+                response = self.exchange(address, original)
+                self.assertTrue(response.endswith(END), response)
+                accepted = parse_ack(response, original.decode("ascii"))
+                self.assertEqual((accepted["MSA-1"], accepted["MSA-2"], accepted["MSH-9"], accepted["MSH-11"]),
+                                 ("AA", "M3-CHARSET", "ACK^A01^ACK", "T"))
+                self.assertNotIn("ERR-3", accepted)
+                self.assertEqual(self.exchange(address, original.replace(b"SYNTH^ONE", utf8_name)), b"")
+                self.assertEqual(self.exchange(address, original), response)
+                self.assertEqual(rx.finish(), 0, rx.diag())
+
+                rid, = http.puts
+                expected = json.loads((M2 / "examples/reference.json").read_bytes())["patients"]["case-a"]
+                expected["id"] = rid
+                expected["identifier"][0]["value"] = "CHARSET-A"
+                expected["meta"].update(versionId="1", lastUpdated="2026-11-19T10:00:00+09:00")
+                self.assertEqual(http.rows, {rid: expected})
+                self.assertEqual(http.versions[rid], [expected])
+                expected["meta"]["lastUpdated"] = "2026-11-19T01:00:00Z"
+                self.assertEqual(json.loads((rx.capture / "patients.json").read_bytes()), [expected])
+                event, = rx.audit()
+                self.assertEqual(event["body"], {"event": "patient-registered",
+                                                 "subject": {"reference": "Patient/" + rid}, "outcome": "success"})
+                with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as db:
+                    self.assertEqual(db.execute("SELECT value FROM kv WHERE request_hash IS NOT NULL").fetchall(),
+                                     [(original + b"\t" + response[len(START):-len(END)],)])
+                    self.assertEqual(db.execute("SELECT count(*) FROM intents").fetchone(), (0,))
 
 
 if __name__ == "__main__":
