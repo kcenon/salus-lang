@@ -1,6 +1,7 @@
 """독립적으로 관찰되는 HTTP 저장소에 대해 공개 TCP 리허설을 실행한다."""
 import contextlib
 import copy
+import http.client
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -29,6 +31,10 @@ class Fixture:
     def __init__(self):
         self.rows = {}
         self.puts = []
+        self.versions = {}
+        self.lock = threading.Lock()
+        self.held_put = None
+        self.held_result = None
         self.reads = []
         self.action = None
         self.pause_put_number = None
@@ -60,9 +66,10 @@ class Fixture:
                 if url.path == "/fhir/metadata":
                     return self.reply(200, {"resourceType": "CapabilityStatement", "fhirVersion": store.fhir_version})
                 if url.path in ("/fhir/Patient", "/fhir"):
-                    if self.headers.get("Cache-Control") == "no-cache" or store.cached_ids is None:
-                        store.cached_ids = sorted(store.rows)
-                    ids = store.cached_ids
+                    with store.lock:
+                        if self.headers.get("Cache-Control") == "no-cache" or store.cached_ids is None:
+                            store.cached_ids = sorted(store.rows)
+                        ids = store.cached_ids
                     offset = int(parse_qs(url.query).get("_offset", ["0"])[0])
                     page = {"resourceType": "Bundle", "type": "searchset", "total": len(ids),
                             "entry": [{"resource": {"resourceType": "Patient", "id": rid}}
@@ -72,15 +79,25 @@ class Fixture:
                                          "url": store.next_override or store.base + "?_offset=" + str(offset + 1)}]
                     return self.reply(200, page)
                 rid = url.path.removeprefix("/fhir/Patient/")
-                if store.action == "before_lookup":
-                    store.action = None
+                if rid.endswith("/_history"):
+                    with store.lock:
+                        versions = list(reversed(store.versions.get(rid.removesuffix("/_history"), ())))
+                    return self.reply(200, {"resourceType": "Bundle", "type": "history", "total": len(versions),
+                                            "entry": [{"resource": resource} for resource in versions]})
+                with store.lock:
+                    pause = store.action == "before_lookup"
+                    if pause:
+                        store.action = None
+                if pause:
                     store.entered.set()
                     if not store.release.wait(10):
                         return self.reply(503, None)
-                if rid not in store.rows:
+                with store.lock:
+                    obj = copy.deepcopy(store.rows.get(rid))
+                    if obj is not None:
+                        store.reads.append(rid)
+                if obj is None:
                     return self.reply(404, {"resourceType": "OperationOutcome"})
-                obj = copy.deepcopy(store.rows[rid])
-                store.reads.append(rid)
                 if store.mutate_read:
                     obj["active"] = False
                 self.reply(200, obj)
@@ -90,31 +107,46 @@ class Fixture:
                 resource = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 if resource.get("resourceType") != "Patient" or resource.get("id") != rid:
                     return self.reply(400, {"resourceType": "OperationOutcome"})
-                meta = resource.setdefault("meta", {})
+                meta = resource.get("meta", {})
                 if ("versionId" in meta or "lastUpdated" in meta
                         or self.headers.get_content_type() != "application/fhir+json"):
                     return self.reply(400, {"resourceType": "OperationOutcome"})
-                action, store.action = store.action, None
-                if store.pause_put_number == len(store.puts) + 1:
-                    store.pause_put_number = None
-                    action = "pause"
+                match = self.headers.get("If-Match")
+                none_match = self.headers.get("If-None-Match")
+                with store.lock:
+                    action, store.action = store.action, None
+                    if store.pause_put_number == len(store.puts) + 1:
+                        store.pause_put_number = None
+                        action = "pause"
+                    if action == "pause":
+                        store.held_put = (rid, match, none_match, copy.deepcopy(resource))
+                        store.held_result = None
                 if action == "pause":
                     store.entered.set()
                     if not store.release.wait(5):
                         return self.reply(503, None)
                 if action == "unavailable":
                     return self.reply(503, None)
-                prior = store.rows.get(rid)
-                if prior is None:
-                    version = 1
-                else:
-                    expected = prior["meta"]["versionId"]
-                    if self.headers.get("If-Match") != 'W/"' + expected + '"':
-                        return self.reply(412, None)
-                    version = int(expected) + 1
-                meta.update(versionId=str(version), lastUpdated="2026-11-19T10:00:00+09:00")
-                store.rows[rid] = resource
-                store.puts.append(rid)
+                # Evaluate the original condition only when the delayed request can commit.
+                with store.lock:
+                    prior = store.rows.get(rid)
+                    if prior is None:
+                        status = 201 if match is None else 412
+                        version = 1
+                    else:
+                        version = int(prior["meta"]["versionId"]) + 1
+                        etag = 'W/"' + prior["meta"]["versionId"] + '"'
+                        status = 200 if none_match != "*" and match == etag else 412
+                    if status != 412:
+                        meta.update(versionId=str(version), lastUpdated="2026-11-19T10:00:00+09:00")
+                        resource["meta"] = meta
+                        store.rows[rid] = resource
+                        store.versions.setdefault(rid, []).append(copy.deepcopy(resource))
+                        store.puts.append(rid)
+                    if action == "pause":
+                        store.held_result = status
+                if status == 412:
+                    return self.reply(status, None)
                 if action == "after_store":
                     store.entered.set()
                     if not store.release.wait(10):
@@ -124,7 +156,7 @@ class Fixture:
                     return
                 if action == "wrong_echo":
                     return self.reply(201, dict(resource, active=False))
-                self.reply(201 if prior is None else 200, None if action == "minimal" else resource)
+                self.reply(status, None if action == "minimal" else resource)
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.base = "http://127.0.0.1:%s/fhir" % self.server.server_port
@@ -164,7 +196,7 @@ class NetworkRehearsal(unittest.TestCase):
         return json.loads(run.stdout)
 
     @contextlib.contextmanager
-    def listener(self, worker=None):
+    def listener(self, worker=None, *, exit_code=0):
         directory = Path(tempfile.mkdtemp(dir=self.root))
         proc = subprocess.Popen([sys.executable, "-IB", M2 / "tcp_transport.py", directory, self.http.base, "5",
                                  *(worker or [self.rust, "--worker"])], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -176,7 +208,7 @@ class NetworkRehearsal(unittest.TestCase):
             yield ("127.0.0.1", int(ready.split()[1])), directory
             proc.stdin.close()
             proc.stdin = None
-            self.assertEqual(proc.wait(timeout=10), 0, proc.stderr.read() if proc.poll() is not None else "")
+            self.assertEqual(proc.wait(timeout=10), exit_code, proc.stderr.read() if proc.poll() is not None else "")
         finally:
             if proc.poll() is None:
                 os.killpg(proc.pid, signal.SIGKILL)
@@ -195,6 +227,43 @@ class NetworkRehearsal(unittest.TestCase):
         acks = raw[:-len(END)].split(END)
         self.assertEqual(len(acks), len(messages))
         return acks
+
+    def fhir_request(self, path, resource=None, **headers):
+        conn = http.client.HTTPConnection("127.0.0.1", self.http.server.server_port, timeout=3)
+        try:
+            if resource is None:
+                conn.request("GET", "/fhir" + path)
+            else:
+                conn.request("PUT", "/fhir" + path, json.dumps(resource).encode(),
+                             {"Content-Type": "application/fhir+json", **headers})
+            response = conn.getresponse()
+            raw = response.read()
+            return response.status, json.loads(raw) if raw and response.status < 400 else None
+        finally:
+            conn.close()
+
+    def history(self, rid):
+        status, bundle = self.fhir_request("/Patient/" + rid + "/_history")
+        self.assertEqual(status, 200)
+        self.assertEqual((bundle["resourceType"], bundle["type"]), ("Bundle", "history"))
+        entries = [entry["resource"] for entry in bundle["entry"]]
+        self.assertEqual(bundle["total"], len(entries))
+        return entries
+
+    @staticmethod
+    def a01_patient(rid):
+        expected = json.loads((M2 / "examples/reference.json").read_bytes())["patients"]["case-a"]
+        expected["id"] = rid
+        del expected["meta"]["versionId"]
+        del expected["meta"]["lastUpdated"]
+        return expected
+
+    @staticmethod
+    def version(resource, number):
+        expected = copy.deepcopy(resource)
+        expected.setdefault("meta", {}).update(versionId=str(number),
+                                               lastUpdated="2026-11-19T10:00:00+09:00")
+        return expected
 
     def test_registered_cases_four_engines_search_pages_and_readback(self):
         existing = {"resourceType": "Patient", "id": "earlier", "active": False}
@@ -263,7 +332,9 @@ class NetworkRehearsal(unittest.TestCase):
             acks = self.send(address, self.message, self.message)
             self.assertIn(b"\rMSA|AA|", acks[0])
             self.assertEqual(acks[0], acks[1])
-        self.assertEqual(len(self.http.puts), 1)
+        rid, = self.http.puts
+        self.assertEqual(self.http.held_result, 201)
+        self.assertEqual(self.history(rid), [self.version(self.a01_patient(rid), 1)])
         self.assertEqual(len(json.loads((directory / "audit.json").read_bytes())), 1)
 
     def test_transient_failure_retries_without_duplicate_patient_or_audit(self):
@@ -275,13 +346,97 @@ class NetworkRehearsal(unittest.TestCase):
                     first, = self.send(address, self.message)
                     self.assertIn(b"\rMSA|AR|IN-A01-01\r", first)
                     self.assertEqual(len(self.http.puts) - before, int(action != "unavailable"))
+                    if action == "lost_response":
+                        rid = self.http.puts[-1]
+                        expected = self.version(self.a01_patient(rid), 1)
+                        self.assertEqual(self.fhir_request("/Patient/" + rid), (200, expected))
+                        self.assertEqual(self.history(rid), [expected])
                     accepted = self.send(address, self.message, self.message)
                     self.assertIn(b"\rMSA|AA|IN-A01-01\r", accepted[0])
                     self.assertEqual(accepted[0], accepted[1])
                 self.assertEqual(len(self.http.puts) - before, 1)
-                self.assertEqual(len(json.loads((directory / "audit.json").read_bytes())), 1)
+                audit = json.loads((directory / "audit.json").read_bytes())
+                self.assertEqual(len(audit), 1)
                 patients = json.loads((directory / "patients.json").read_bytes())
                 self.assertEqual([p["meta"]["versionId"] for p in patients], ["1"])
+                if action == "lost_response":
+                    self.assertEqual(self.fhir_request("/Patient/" + rid), (200, expected))
+                    self.assertEqual(self.history(rid), [expected])
+                    capture = copy.deepcopy(expected)
+                    capture["meta"]["lastUpdated"] = "2026-11-19T01:00:00Z"
+                    self.assertEqual(patients, [capture])
+                    self.assertEqual(audit[0]["body"], {"event": "patient-registered",
+                                                       "subject": {"reference": "Patient/" + rid},
+                                                       "outcome": "success"})
+
+    def test_late_admission_cannot_overwrite_competing_patient(self):
+        for worker in ([self.rust, "--worker"], [SALUS, "run", "--engine", "mir", M2 / "admission.sal"]):
+            with self.subTest(worker=worker[0].name), self.listener(worker, exit_code=4) as (address, directory):
+                self.http.entered.clear()
+                self.http.release.clear()
+                self.http.action = "pause"
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    request = pool.submit(self.send, address, self.message)
+                    try:
+                        self.assertTrue(self.http.entered.wait(3))
+                        rid, match, none_match, resource = self.http.held_put
+                        self.assertEqual((match, none_match, resource), (None, "*", self.a01_patient(rid)))
+                        path = "/Patient/" + rid
+                        self.assertEqual(self.fhir_request(path), (404, None))
+                        self.assertEqual(self.history(rid), [])
+                        first = dict(resource, active=False)
+                        second = dict(first, gender="unknown")
+                        self.assertEqual(self.fhir_request(path, first, **{"If-None-Match": "*"}),
+                                         (201, self.version(first, 1)))
+                        self.assertEqual(self.fhir_request(path, second, **{"If-Match": 'W/"1"'}),
+                                         (200, self.version(second, 2)))
+                        self.assertEqual(self.history(rid), [self.version(second, 2), self.version(first, 1)])
+                        self.assertFalse(request.done())
+                    finally:
+                        self.http.release.set()
+                    ack, = request.result(timeout=6)
+                self.assertIn(b"\rMSA|AR|IN-A01-01\r", ack)
+                self.assertEqual(self.http.held_result, 412)
+                self.assertEqual(self.fhir_request(path), (200, self.version(second, 2)))
+                self.assertEqual(self.history(rid), [self.version(second, 2), self.version(first, 1)])
+            self.assertFalse((directory / "patients.json").exists())
+            self.assertFalse((directory / "audit.json").exists())
+
+    def test_held_version_update_uses_original_precondition_at_commit(self):
+        for compete in (False, True):
+            with self.subTest(compete=compete):
+                rid = "held-conflict" if compete else "held-control"
+                path = "/Patient/" + rid
+                original = {"resourceType": "Patient", "id": rid, "active": True}
+                proposed = dict(original, active=False)
+                competitor = dict(original, gender="unknown")
+                fhir = Patients(self.http.base, 8)
+                fhir.deliver({rid: json.dumps(original).encode()})
+                self.http.entered.clear()
+                self.http.release.clear()
+                self.http.action = "pause"
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    request = pool.submit(fhir.deliver, {rid: json.dumps(proposed).encode()})
+                    try:
+                        self.assertTrue(self.http.entered.wait(3))
+                        self.assertEqual(self.http.held_put, (rid, 'W/"1"', None, proposed))
+                        self.assertEqual(self.fhir_request(path), (200, self.version(original, 1)))
+                        self.assertEqual(self.history(rid), [self.version(original, 1)])
+                        if compete:
+                            self.assertEqual(self.fhir_request(path, competitor, **{"If-Match": 'W/"1"'}),
+                                             (200, self.version(competitor, 2)))
+                        self.assertFalse(request.done())
+                    finally:
+                        self.http.release.set()
+                    if compete:
+                        with self.assertRaisesRegex(FhirError, "^write_status$"):
+                            request.result(timeout=6)
+                    else:
+                        request.result(timeout=6)
+                final = self.version(competitor if compete else proposed, 2)
+                self.assertEqual(self.http.held_result, 412 if compete else 200)
+                self.assertEqual(self.fhir_request(path), (200, final))
+                self.assertEqual(self.history(rid), [final, self.version(original, 1)])
 
     def test_distinct_admission_after_uncertain_put_uses_same_patient(self):
         self.http.action = "lost_response"
