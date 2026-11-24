@@ -2784,10 +2784,9 @@ fn main() { io::println(length()); let result = checked(); }
             ("fn f() -> i32 { /* ... */\n ... // documented omitted body\n }", None),
             ('fn f() -> i32 { "..." }', "E_TYPE"),
             ("fn f() -> i32 { // ...\n }", "E_TYPE"),
-            ("fn f() -> i32 { { ... } }", "E_SYNTAX"),
+            ("fn f() -> i32 { { ... } }", "E_TYPE"),
             ("fn f() -> i32 { ...; 4 }", "E_SYNTAX"),
             ("fn f() -> i32 { .. . }", "E_SYNTAX"),
-            ("fn f() { while true { ... } }", "E_SYNTAX"),
         ):
             with self.subTest(body=body):
                 result = subprocess.run([BINARY, "check", "--library", "--doc-omissions",
@@ -2834,7 +2833,6 @@ fn consume(value: Bytes) { ... }
             ("struct Sample { { ... } }", "E_SYNTAX"),
             ("struct Sample { \"...\" }", "E_SYNTAX"),
             ("struct Sample { .. . }", "E_SYNTAX"),
-            ("fn f() { while true { ... } }", "E_SYNTAX"),
         )
         for program, code in cases:
             with self.subTest(program=program):
@@ -2889,6 +2887,75 @@ fn consume(value: Bytes) { ... }
                     self.assertIn("can write output", result.stderr)
                 else:
                     self.assertEqual(result.stderr, "")
+
+    def test_documentation_control_omissions_preserve_the_surrounding_checks(self):
+        cases = (
+            ("fn f(b: bool) { if b { ... } else if b { ... } else { ... } }", None, ""),
+            ("fn f(b: bool) { while b { /* brief */ ... } while let true = b { ... } }", None, ""),
+            ("fn f() { for n in 0..3 { ... } for n in [1, 2] { ... } }", None, ""),
+            ("fn f(b: bool) { if let flag = b { ... } else { ... } }", None, ""),
+            ("fn f(b: bool) { match b { true => { ... }, false => { ... } } }", None, ""),
+            ("fn f() -> i32 { { ... }; 3 }", None, ""),
+            ('fn f() -> str { if true { "..." } else { "{ ... }" } }', None, ""),
+            ("async fn f() { task::scope(async |s| { ... }).await; }", None, ""),
+            ("async fn f() { let done = task::timeout_at(3, async |s| { ... }).await; }", None, ""),
+            ("fn f() { if 1 { ... } }", "E_TYPE", "condition"),
+            ("fn f() { while 1 { ... } }", "E_TYPE", "condition"),
+            ("fn f() { for n in false { ... } }", "E_TYPE", "expects a fixed array"),
+            ("fn f() { for n in false..1 { ... } }", "E_TYPE", "range"),
+            ("fn f() { for true in [false] { ... } }", "E_MATCH", "refutable"),
+            ("fn f() { for n in 0..3 { ... } io::println(n); }", "E_NAME", "unknown name `n`"),
+            ("fn f(b: bool) { if let flag = b { ... } else { io::println(flag); } }", "E_NAME", "unknown name `flag`"),
+            ("fn f(b: bool) { match b { true => { ... } } }", "E_MATCH", "false"),
+            ("fn f(b: bool) -> i32 { if b { 4 } else { ... } }", "E_TYPE", "`else` branch"),
+            ("fn f(b: bool) { let true = b else { ... }; }", "E_MATCH", "must exit"),
+            ("fn f() { if true { { ... }; unknown; } }", "E_NAME", "unknown name `unknown`"),
+            ("fn f() { if true { /* ... */ false } }", "E_TYPE", "`if` without `else`"),
+            ("fn noisy() -> bool { io::println(4); true }\nfn f() { assert({ if noisy() { ... } true }); }",
+             "E_TYPE", "can write output"),
+        )
+        for program, code, message in cases:
+            with self.subTest(program=program):
+                result = subprocess.run([BINARY, "check", "--library", "--doc-omissions", "--stdin", self.source],
+                                        input="module sample;\n" + program, capture_output=True, text=True, timeout=10)
+                self.assertEqual((result.returncode, result.stdout), (1 if code else 0, ""), result)
+                if code:
+                    self.assertIn(f"[{code}]", result.stderr)
+                    self.assertIn(message, result.stderr)
+                else:
+                    self.assertEqual(result.stderr, "")
+
+    def test_documentation_control_omissions_require_a_complete_block_in_the_document(self):
+        for program in (
+            "fn f() { if true { ...; io::println(4); } }",
+            "fn f() { while true { .. . } }",
+            "fn f() { match true { ... } }",
+            "fn f() { for await n in [1, 2] { ... } }",
+            "fn f() { loop { ... } }",
+            "struct Guard { ~Guard() { ... } }",
+            "fn f() { let action = move |n: i32| { ... }; }",
+        ):
+            with self.subTest(program=program):
+                result = subprocess.run([BINARY, "check", "--library", "--doc-omissions", "--stdin", self.source],
+                                        input="module sample;\n" + program, capture_output=True, text=True, timeout=10)
+                self.assertEqual((result.returncode, result.stdout), (1, ""), result)
+                self.assertIn("[E_SYNTAX]", result.stderr)
+        self.write("module sample; fn main() { if true { ... } }")
+        executable = self.source.with_suffix(".bin")
+        for args in (("check", "--library"), ("run",), ("run", "--engine", "mir"),
+                     ("build", "-o", executable)):
+            with self.subTest(args=args):
+                result = invoke(*args, self.source)
+                self.assertEqual((result.returncode, result.stdout), (1, ""), result)
+                self.assertIn("[E_SYNTAX]", result.stderr)
+        self.assertFalse(executable.exists())
+        self.source.with_name("helper.sal").write_text("module helper; export fn f() { while false { ... } }", encoding="utf-8")
+        linked = subprocess.run([BINARY, "check", "--library", "--doc-omissions", "--stdin", self.source],
+                                input="module sample; import helper; fn f() { helper::f(); }",
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual((linked.returncode, linked.stdout), (1, ""), linked)
+        self.assertIn("helper.sal:1:", linked.stderr)
+        self.assertIn("[E_SYNTAX]", linked.stderr)
 
     def test_documentation_omissions_require_known_effects_in_restricted_calls(self):
         source = '''module sample;

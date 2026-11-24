@@ -274,7 +274,7 @@ python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build
 
 시제품의 Markdown 검사에서 함수 본문 전체를 `{ ... }`로 쓸 수 있다. 파서가 원문의 토큰을 읽고 실제 함수 선언을 검사한다. 명시한 반환 타입이 있는 `i32`와 `Result<u8>` 선언을 확인했다. 매개변수 타입, 기본식, `pre`와 `post`의 오류는 Markdown 원문의 행·열에서 검출한다. 성공 타입을 추론하는 `Result<_>`에는 생략한 본문 대신 구체적인 반환 타입을 쓴다. 생략하지 않은 호출자에서 인자 타입, 생략 슬롯 기본식의 출력 효과, 소유 인자 중복 이동의 진단을 대조했다. 생략된 본문의 반환값·효과·소유권은 증거 범위에서 제외한다. 효과를 확인하지 못한 함수에 이르는 호출에는 일반 인자·반환 타입 검사를 적용하며, 효과가 제한된 계약·`assert`·CPU 잡에서는 호출 위치에서 `E_TYPE`을 낸다. [문서 위치 회귀](../../tests/doc/test_compiler_examples.py) · [CLI 회귀](../../tests/prototype/test_cli.py)
 
-이 경로는 `check --library --doc-omissions --stdin NAME`의 표준 입력에 적용된다. 독립 `.sal` 예제와 가져오는 파일은 일반 문법을 사용한다. 일반 `check`, AST·MIR 실행, LLVM 출력과 네이티브 빌드는 생략 표시에 `E_SYNTAX`를 반환한다. 문자열과 주석 속의 `...`는 일반 문법대로 처리한다. 중첩 블록, 다른 토큰이 섞인 함수 본문, 구조체와 반복문의 생략은 이 시제품 검사 경로에서 받아들이지 않는다. 후자의 비함수 생략은 설계 문법에서 인식한다. 생략한 구조체의 필드에 의존하는 블록은 기존 `fragment` 표지로 타입 검사를 유보한다. [문서 검사 경로](../../tools/doccheck/README.md#시제품에서-타입-검사하기)
+이 경로는 `check --library --doc-omissions --stdin NAME`의 표준 입력에 적용된다. 독립 `.sal` 예제와 가져오는 파일은 일반 문법을 사용한다. 일반 `check`, AST·MIR 실행, LLVM 출력과 네이티브 빌드는 생략 표시에 `E_SYNTAX`를 반환한다. 다른 본문 토큰이 섞인 `...`는 함수 생략 문법에 어긋나며, 문자열과 주석 속의 `...`는 일반 문법대로 처리한다. 구조체와 제어 블록은 각 생략 규칙을 따른다. [문서 검사 경로](../../tools/doccheck/README.md#시제품에서-타입-검사하기)
 
 원문 98건에서 설계 문법은 모두 통과했다. §2.4의 **119행 86열** `connect` 생략 진단과 **130행 42열**의 복구 진단이 사라졌다. 114행 1열의 지역 함수, 복구 중 120행 1열의 `let`, 130행 1열의 `constexpr` 및 합성 래퍼의 닫는 중괄호 진단은 남아 있다. 해당 블록은 구문 오류 때문에 전체 선언의 타입 검사까지 도달하지 않았다. `connect` 한 줄을 그대로 모듈에 둔 대조에서는 `Duration`이 `E_TYPE`이었고, 이를 `f64[s]`로 바꾼 경우에는 `Result<Conn>`이 `E_TYPE`이었다. 두 타입을 `f64[s]`와 `Result<u8>`로 바꾼 대조는 생략 표시를 그대로 두고 통과했다. 다른 블록의 결과와 집계는 이전과 같다. 일반 통과 57건, 지정 진단 일치 3건, 중단 28건, 지정 진단 불일치 3건, 유보 7건이다. 지역 함수와 `constexpr`, 다른 위치의 생략 및 미충족 기대 진단이 남아 있어 §8.6의 전체 문서 타입 검사 완료 조건은 충족되지 않았다. [§2.4 원문](../02-syntax.md#24-함수) · [로드맵 §8.6](../08-roadmap.md#실행되는-문서)
 
@@ -291,7 +291,22 @@ python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build
 
 표지가 없는 Markdown 블록은 `fragment_required`와 진단을 갖고 중단된다. 작성자가 `fragment` 표지에 사유와 검토자를 공급한 블록은 기존 20% 상한에 포함되고 설계 문법 검사를 계속 받는다. 일반 실행과 빌드, 독립 예제와 링크한 소스는 `{ ... }`를 거부한다. 문자열·주석 내용이나 중첩 블록은 구조체 생략 표시에 해당하지 않는다. [Markdown 위치와 표지 회귀](../../tests/doc/test_compiler_examples.py) · [작성 규칙](../../tools/doccheck/README.md#시제품에서-타입-검사하기)
 
-원문 98건의 설계 문법이 모두 통과했고 시제품의 개별 진단과 집계는 직전 판과 같다. §2.11 원문 블록은 312행 1열의 `#[`와 3열의 `derive` 진단에서 중단된다. 314행의 `struct CtSlice { ... }`를 그대로 둔 별도 모듈과 지역 선언 대조에서는 일반 검사에 `E_SYNTAX`, 문서 검사에 종료 코드 0을 관측했다. 지역 대조는 `CtSlice {}`를 실제 타입에 바인딩했다. 원문의 매크로와 어트리뷰트, 반복문 생략과 기대 진단 가운데 미충족 항목은 남아 있다. [§2.11 원문](../02-syntax.md#211-어트리뷰트와-매크로) · [로드맵 §8.6](../08-roadmap.md#실행되는-문서)
+원문 98건의 설계 문법이 모두 통과했고 시제품의 개별 진단과 집계는 직전 판과 같다. §2.11 원문 블록은 312행 1열의 `#[`와 3열의 `derive` 진단에서 중단된다. 314행의 `struct CtSlice { ... }`를 그대로 둔 별도 모듈과 지역 선언 대조에서는 일반 검사에 `E_SYNTAX`, 문서 검사에 종료 코드 0을 관측했다. 지역 대조는 `CtSlice {}`를 실제 타입에 바인딩했다. 원문의 매크로와 어트리뷰트 및 기대 진단 가운데 미충족 항목은 남아 있다. [§2.11 원문](../02-syntax.md#211-어트리뷰트와-매크로) · [로드맵 §8.6](../08-roadmap.md#실행되는-문서)
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k documentation
+python3 -IB -m unittest discover -s tests/doc
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```
+
+## 제어 블록 생략
+
+시제품에서 Markdown의 `{ ... }`가 지원되는 블록 식 전체이면 빈 블록으로 타입 검사한다. `if`·`if let`·`else`, `while`·`while let`, 동기 `for`, 개별 `match` 분기, `let … else`와 태스크 스코프 본문이 이 경로를 쓴다. 조건과 반복 대상의 타입, 패턴의 전수성 및 바인딩 범위, 머리 식의 출력 효과를 일반 검사기로 대조했다. 생략 분기는 `void`이므로 값이 필요한 분기와 조합하면 `E_TYPE`이다. `let … else`의 빈 실패 블록은 탈출 요구를 만족하지 않아 `E_MATCH`가 나온다. 중첩한 빈 블록 바깥의 실제 문장은 계속 검사한다. [CLI 회귀](../../tests/prototype/test_cli.py)
+
+문서 전용 표준 입력 검사에서만 이 구문을 허용한다. 일반 `.sal`의 검사·실행·빌드와 가져오는 파일은 같은 코드에 `E_SYNTAX`를 보고한다. 소멸자와 이동 클로저의 직접 본문, `match` 분기 목록 전체, `for await`와 `loop`에는 빈 블록 변환을 적용하지 않는다. Markdown의 상태는 일반 타입 검사 결과를 따른다. 인용 블록에서 정상 `for`와 `if` 꼬리를 `Result<void>`로 검사했고, 잘못된 조건이나 반복 대상은 원본 행·열의 `E_TYPE`으로 대조했다. [Markdown 위치 회귀](../../tests/doc/test_compiler_examples.py)
+
+원문 98건이 설계 문법을 통과했고 시제품의 항목별 진단·판정·기대 진단 집계는 직전 판과 같다. §2.10 전체 블록은 282행의 지역 `async fn`과 `&PacsClient`에서 먼저 막힌다. 292행의 `for await msg in mllp_stream { ... }`를 별도로 검사하면 비동기 반복의 `await`에서 `E_SYNTAX`가 난다. 배열을 준비하고 `await`만 뺀 대조는 일반 검사에서 `...`의 `E_SYNTAX`, 문서 검사에서 종료 0을 냈다. 따라서 이 변경의 증거는 지원되는 문법에서 빈 몸체를 검사한 범위에 한한다. [§2.10 원문](../02-syntax.md#210-비동기와-구조적-동시성) · [로드맵 §8.6](../08-roadmap.md#실행되는-문서)
 
 ```sh
 make -C compiler/prototype

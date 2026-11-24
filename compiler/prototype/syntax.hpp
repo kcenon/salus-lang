@@ -147,6 +147,7 @@ struct Expr {
     std::vector<Parameter> params{}; // MoveClosure에만 해당한다.
     bool implicit_else = false; // 실패 블록을 작성하지 않은 IfLet은 불일치 시 void를 낸다.
     std::vector<FieldName> argument_labels{}; // Call/Method의 args와 대응한다. 위치 인자의 이름은 비어 있다.
+    std::optional<Position> omitted_block{}; // 문서에서만 빈 블록으로 검사한다.
 };
 
 struct Statement {
@@ -382,6 +383,7 @@ Program parse(std::string_view source, std::uint32_t file);
 // 편집기 검사: 유효한 소스에서는 parse()와 같은 Program을 반환한다. 그렇지 않으면 최대 `limit`개의
 // 진단을 소스 순서대로 덧붙이며, 첫 진단은 parse()가 던지는 것이고, 다음 문장·import·선언에서
 // 재개한다. 진단과 함께 반환된 Program은 분석하면 안 된다.
+// doc_omissions는 문서 라이브러리 검사에 사용할 Program에 생략 표시를 보존한다.
 Program parse_for_check(std::string_view source, std::vector<Diagnostic>& diagnostics, std::size_t limit,
                         bool doc_omissions = false);
 Expr parse_expression(std::string_view source); // 디버거 조건에서 쓰는 하나의 완전한 식이다.

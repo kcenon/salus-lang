@@ -1973,6 +1973,8 @@ private:
         case Expr::Kind::Match: case Expr::Kind::IfLet:
             return check_match(e, scope, want_i32, expect);
         case Expr::Kind::Block: {
+            if (e.omitted_block && !doc_omissions_)
+                fail(*e.omitted_block, "E_SYNTAX", "an omitted block is only allowed during documentation checks");
             Scope local{&scope, {}};
             return record(e, check_statements(e.body, local, want_i32, false, expect));
         }

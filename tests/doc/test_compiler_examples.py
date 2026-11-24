@@ -178,6 +178,26 @@ class CompilerExamples(unittest.TestCase):
         self.assertEqual([d["code"] for d in item["diagnostics"]], ["E_DOC_FRAGMENT", "E_TYPE"])
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_control_omissions_keep_original_head_diagnostics_and_void_tail(self):
+        prefix = "> /* 한글 */ "
+        for body, token in (("for n in 0..3 { ... }", None),
+                            ("if true { ... } else { ... }", None),
+                            ("for n in false { ... }", "false"),
+                            ("while 20 { ... }", "20"),
+                            ("if 20 { ... } else { ... }", "20")):
+            with self.subTest(body=body):
+                raw = prefix + body
+                snippet = self.snippet("> ~~~salus\n" + raw + "\n> ~~~\n")
+                expected = [] if token is None else [{"line": 2, "code": "E_TYPE"}]
+                marker = {"path": snippet.path, "kind": snippet.kind, "line": snippet.line,
+                          "mode": "normal", "detail": "normal", "expectations": expected}
+                item = audit.check_snippet(self.root, SALUS, snippet, marker, self.grammar, [], {})
+                self.assertEqual(item["wrapper"], "async-result-inferred", item)
+                self.assertEqual(item["status"], "accepted" if token is None else "expected-errors", item)
+                self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in item["diagnostics"]],
+                                 [] if token is None else [(2, raw.index(token) + 1, "E_TYPE", "source")])
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_actual_named_arguments_remove_the_original_colon_diagnostics(self):
         original = {(s.path, s.line): s for s in scan(ROOT)[1]}
         for path, line in (("docs/03-safety.md", 221), ("docs/05-network-hl7.md", 197),

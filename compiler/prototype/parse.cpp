@@ -2079,7 +2079,12 @@ private:
     Expr parse_block_expr(std::string_view what) {
         DepthGuard guard(*this, cur_.pos);
         Expr block = make_node(Expr::Kind::Block, cur_.pos, {});
-        parse_block(block.body, what);
+        if (const auto omitted = omitted_block()) {
+            block.omitted_block = omitted;
+            consume_omitted_block();
+        } else {
+            parse_block(block.body, what);
+        }
         seal(block);
         return block;
     }
