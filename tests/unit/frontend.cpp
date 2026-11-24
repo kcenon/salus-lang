@@ -26,12 +26,14 @@
 #include "units.hpp"
 // reload_interface.hpp의 Function 선언은 AST 형식을 가리킨다.
 #include "mir.hpp"
+#include "../fuzz/valid_programs.hpp"
 
 #include <algorithm>
 #include <cstdio>
 #include <exception>
 #include <iostream>
 #include <limits>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -1252,6 +1254,57 @@ void test_concrete_syntax() {
                 }));
 }
 
+void test_generated_programs() {
+    Table table("generated_programs", "tests/fuzz/valid_programs.hpp의 고정 문법·배치·정수 조합");
+    const auto programs = salus::test::valid_programs();
+    std::set<std::string_view> distinct;
+    for (const auto& example : programs) distinct.insert(example.source);
+    table.check("grammar-corpus", "고정 48개와 조합식 24개의 원문이 서로 다르다", "72/72",
+                std::to_string(distinct.size()) + "/" + std::to_string(programs.size()));
+
+    const auto content = [](const salus::formatting::ConcreteSyntax& syntax) {
+        using salus::formatting::Role;
+        std::vector<std::pair<Role, std::string_view>> result;
+        const std::string_view source = syntax.source;
+        for (const auto& leaf : syntax.leaves) {
+            if (leaf.role != Role::Whitespace)
+                result.emplace_back(leaf.role, source.substr(leaf.begin, leaf.end - leaf.begin));
+        }
+        return result;
+    };
+    for (const auto& example : programs) {
+        table.check(example.id, "정상 AST·타입, CST 바이트 경계, 포맷의 철자 보존과 멱등성", "checked",
+                    attempt([&]() -> std::string {
+            const auto program = salus::parse(example.source);
+            salus::check(program);
+            if (program.module_name != example.module || program.functions.size() != 1 ||
+                program.functions.front().name != "main")
+                return "unexpected module or entry point";
+
+            const auto concrete = salus::formatting::parse_concrete(example.source);
+            if (concrete.source != example.source) return "source bytes changed";
+            std::size_t end = 0;
+            for (const auto& leaf : concrete.leaves) {
+                if (leaf.begin != end || leaf.end <= leaf.begin || leaf.end > example.source.size())
+                    return "invalid CST leaf at byte " + std::to_string(end);
+                end = leaf.end;
+            }
+            if (end != example.source.size()) return "incomplete CST byte range";
+
+            const auto formatted = salus::formatting::format(example.source, "    ");
+            const auto reparsed = salus::parse(formatted);
+            salus::check(reparsed);
+            const auto reformatted_tree = salus::formatting::parse_concrete(formatted);
+            if (content(concrete) != content(reformatted_tree))
+                return "formatting changed token or comment spelling";
+            if (reparsed.module_name != example.module ||
+                salus::formatting::format(formatted, "    ") != formatted)
+                return "formatting did not preserve the module or reach a fixed layout";
+            return "checked";
+        }));
+    }
+}
+
 void test_parsers() {
     {
         Table table("project_manifest", kProjectBasis);
@@ -1567,6 +1620,7 @@ int main() {
     run_probes("fingerprint", kFingerprints);
     test_parsers();
     test_concrete_syntax();
+    test_generated_programs();
     run_probes("editor_and_hits", kEditorFunctions);
     run_probes("syntax_helpers", kSyntaxFunctions);
     test_ownership();

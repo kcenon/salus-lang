@@ -48,6 +48,7 @@ EXPECTED_STDOUT = (
     "format_pieces: 4 passed\n"
     "reload_interface: 8 passed\n"
     "concrete_syntax: 5 passed\n"
+    "generated_programs: 73 passed\n"
     "editor_and_hits: 15 passed\n"
     "syntax_helpers: 9 passed\n"
     "ownership: 5 passed\n"
