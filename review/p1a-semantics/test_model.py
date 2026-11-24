@@ -5,7 +5,10 @@ import random
 import sys
 import unittest
 
-from cases import CASES
+from cases import CASES, CELL_CASES
+from cell_model import Result, evaluate
+from cell_source import source as cell_source
+from compare import diagnostic_found
 from model import analyze
 
 
@@ -125,6 +128,50 @@ class ViewerSyntax(unittest.TestCase):
         Source(grammar, fixture).parse("file")
         self.assertNotIn("doc:", fixture)
         self.assertNotIn("med.render", fixture)
+
+
+class TypedCells(unittest.TestCase):
+    def test_independent_value_and_error_expectations(self):
+        # Values and classifications are stated here independently of the emitter and CLI.
+        expected = {
+            "cell-owner-move": Result(None, "5\n"),
+            "cell-shared-same-location": Result(None, "8\n8\n12\n"),
+            "cell-viewer-callback": Result(None, "20\n20\n"),
+            "cell-closure-instances": Result(None, "27\n87\n"),
+            "cell-closure-snapshot": Result(None, "2\n7\n"),
+            "cell-pure-guard": Result(None, "5\n"),
+            "cell-move-during-loan": Result("loan-owner-move"),
+            "cell-move-during-call": Result("loan-owner-move"),
+            "cell-use-after-capture": Result("owner-already-moved"),
+            "cell-capture-borrowed-alias": Result("borrowed-capture"),
+            "cell-move-out-of-capture": Result("captured-owner-move"),
+            "cell-capture-needs-explicit-borrow": Result("explicit-borrow"),
+            "cell-closure-argument-type": Result("argument-type"),
+            "cell-closure-value-escape": Result("closure-value"),
+            "cell-guard-panics": Result(None, "4\n", panicked=True),
+            "cell-guard-write": Result("guard-cell-write"),
+            "cell-guard-output": Result("guard-output"),
+            "cell-guard-indirect-write": Result("guard-cell-write"),
+        }
+        self.assertEqual(set(CELL_CASES), set(expected))
+        self.assertTrue(set(CASES).isdisjoint(CELL_CASES))
+        for name, term in CELL_CASES.items():
+            with self.subTest(name=name):
+                self.assertEqual(evaluate(term), expected[name])
+
+    def test_generated_cell_terms_are_complete_design_modules(self):
+        grammar = DesignGrammar((ROOT / "spec/grammar.ebnf").read_text(encoding="utf-8"))
+        for name, term in CELL_CASES.items():
+            with self.subTest(name=name):
+                Source(grammar, cell_source(term)).parse("file")
+
+    def test_diagnostic_matching_requires_reason_and_one_record(self):
+        expected = ("E_MOVE", "while a shared Cell reference is live")
+        good = "fixture.sal:5:15: [E_MOVE] cannot move while a shared Cell reference is live\n"
+        self.assertTrue(diagnostic_found(good, expected))
+        self.assertFalse(diagnostic_found("fixture.sal:5:15: [E_MOVE] use of moved value\n", expected))
+        self.assertFalse(diagnostic_found(good + good, expected))
+        self.assertFalse(diagnostic_found(good.replace("E_MOVE", "E_TYPE"), expected))
 
 
 class Purity(unittest.TestCase):
