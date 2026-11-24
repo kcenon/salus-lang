@@ -86,6 +86,7 @@ struct StructInfo : FieldLayout {
     // 시작 소스의 선언은 비워 두며, 단일 파일 프로그램의 타입 표기는 예전과 같다.
     std::string module;
     std::shared_ptr<const CoordinateMarker> coordinate_marker;
+    std::optional<Frame::Builtin> standard_frame;
     std::vector<VariantInfo> variants;
     std::unordered_map<std::string, std::size_t> variant_indices;
     std::vector<const Function*> destructors; // 자신의 소멸자와 도달 가능한 필드 소멸자다.

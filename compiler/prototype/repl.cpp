@@ -390,6 +390,8 @@ struct NativeSession {
             if (target == imports.end() || name.find(':') != std::string::npos)
                 throw Diagnostic{pos, "E_NAME", "unknown native function"};
             origin = modules::member_origin(program.modules, target->second, name, LinkedExport::Kind::Function);
+            if (origin.first >= interfaces.size())
+                throw Diagnostic{pos, "E_NAME", "unknown native function"};
             const auto& declarations_here = interfaces.at(origin.first).functions;
             const auto declared = std::ranges::find(declarations_here, origin.second, &Function::name);
             if (declared != declarations_here.end() && !declared->exported)
@@ -906,7 +908,9 @@ int run_repl(int argc, char** argv, std::istream& commands, std::ostream& output
     }
     bool trace = false;
     auto make_session = [&](const std::optional<std::string>& bytes) {
-        auto session = std::make_unique<ReplSession>(bytes ? parse(*bytes) : Program{}, input, output, diagnostics);
+        Program declarations = bytes ? parse(*bytes) : Program{};
+        modules::link_standard(declarations);
+        auto session = std::make_unique<ReplSession>(std::move(declarations), input, output, diagnostics);
         session->set_trace(trace);
         return session;
     };

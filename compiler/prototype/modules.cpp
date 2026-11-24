@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -17,6 +18,9 @@ namespace {
 namespace fs = std::filesystem;
 
 constexpr std::size_t kMaxModules = max_files;
+constexpr std::uint32_t pending_geometry = std::numeric_limits<std::uint32_t>::max();
+constexpr std::uint32_t pending_unlinked = pending_geometry - 1;
+constexpr std::string_view geometry_source = "module med.geometry;\nexport struct Lps;\nexport struct Ras;\n";
 
 [[noreturn]] void fail(Position pos, const char* code, std::string message) {
     throw Diagnostic{pos, code, std::move(message)};
@@ -48,8 +52,8 @@ fs::path relative_file(const std::string& name) {
 class Linker {
 public:
     Linker(Program& entry, const std::optional<fs::path>& root, std::vector<File>& files, const Reader& read,
-           const DocPrelude* prelude = nullptr)
-        : entry_(entry), root_(root), files_(files), read_(read), prelude_(prelude) {
+           const DocPrelude* prelude = nullptr, bool standard_only = false)
+        : entry_(entry), root_(root), files_(files), read_(read), prelude_(prelude), standard_only_(standard_only) {
         modules_.emplace_back();
         states_.push_back(State::New);
         // 시작 소스의 이름을 먼저 등록한다. 다른 모듈이 이 이름을 가져오면 항상 순환이다.
@@ -57,18 +61,56 @@ public:
     }
 
     void run() {
+        if (entry_.module_name == standard_geometry_module)
+            fail(entry_.module_pos, "E_MODULE_NAME", "`med.geometry` is reserved for the Salus standard library");
         visit(0);
-        entry_.modules = std::move(modules_);
         for (auto& library : libraries_) {
             std::ranges::move(library->functions, std::back_inserter(entry_.functions));
             std::ranges::move(library->structures, std::back_inserter(entry_.structures));
         }
+        if (uses_geometry_) append_geometry();
+        entry_.modules = std::move(modules_);
+        entry_.standard_geometry_only = standard_only_;
     }
 
 private:
     enum class State { New, Visiting, Done };
 
-    Program& program(std::uint32_t index) { return index == 0 ? entry_ : *libraries_.at(index - 1); }
+    const Program& program(std::uint32_t index) const {
+        if (index == pending_geometry) {
+            static const Program builtin = parse(geometry_source);
+            return builtin;
+        }
+        return index == 0 ? entry_ : *libraries_.at(index - 1);
+    }
+
+    const LinkedModule& module(std::uint32_t index) const {
+        if (index == pending_geometry) {
+            static const LinkedModule builtin{std::string(standard_geometry_module), {}};
+            return builtin;
+        }
+        return modules_.at(index);
+    }
+
+    void append_geometry() {
+        const auto index = static_cast<std::uint32_t>(modules_.size());
+        auto adjusted = [index](std::uint32_t& target) {
+            if (target == pending_geometry) target = index;
+        };
+        for (auto& linked : modules_) {
+            for (auto& [_, target] : linked.imports) adjusted(target);
+            for (auto* exports : {&linked.selections, &linked.reexports}) {
+                for (auto& [_, member] : *exports) {
+                    adjusted(member.owner);
+                    adjusted(member.via);
+                }
+            }
+        }
+        auto builtin = parse(geometry_source, index);
+        std::ranges::move(builtin.structures, std::back_inserter(entry_.structures));
+        modules_.push_back({std::move(builtin.module_name), {}});
+        entry_.standard_geometry = index;
+    }
 
     void require_root(const Import& imported) const {
         if (!root_)
@@ -82,17 +124,28 @@ private:
                      bool publish) {
         const auto& binding = item.binding();
         const std::string action = publish ? "re-export" : "selected import";
-        if (!publish && reserved_selection(binding.name))
+        const bool skipped = target == pending_unlinked;
+        if (!skipped && !publish && reserved_selection(binding.name))
             fail(binding.pos, "E_NAME", "selected import `" + binding.name + "` conflicts with a built-in name");
-        if (declares_type(source, binding.name) ||
-            std::ranges::any_of(source.functions, [&](const Function& fn) { return fn.name == binding.name; }) ||
-            link.reexports.contains(binding.name) || link.selections.contains(binding.name) ||
-            (!publish && link.imports.contains(binding.name)))
+        const auto occupied = [&](const auto& bindings) {
+            const auto found = bindings.find(binding.name);
+            return found != bindings.end() && (!skipped || found->second.owner != pending_unlinked);
+        };
+        const auto qualifier = link.imports.find(binding.name);
+        if ((!skipped && (declares_type(source, binding.name) ||
+                          std::ranges::any_of(source.functions, [&](const Function& fn) { return fn.name == binding.name; }))) ||
+            occupied(link.reexports) || occupied(link.selections) ||
+            (!publish && qualifier != link.imports.end() && (!skipped || qualifier->second != pending_unlinked)))
             fail(binding.pos, "E_NAME", action + " `" + binding.name + "` conflicts with another declaration in this module");
         auto& bindings = publish ? link.reexports : link.selections;
-        const auto& module = modules_[target];
         const auto& name = item.member.name;
-        if (const auto prior = module.reexports.find(name); prior != module.reexports.end()) {
+        if (skipped) {
+            // Explicit binding names are known without reading the referenced module.
+            bindings.emplace(binding.name, LinkedExport{LinkedExport::Kind::Type, target, name, target, item.member, binding.pos});
+            return;
+        }
+        const auto& linked_target = module(target);
+        if (const auto prior = linked_target.reexports.find(name); prior != linked_target.reexports.end()) {
             const auto& origin = prior->second;
             bindings.emplace(binding.name, LinkedExport{origin.kind, origin.owner, origin.member, target, item.member, binding.pos});
             return;
@@ -103,12 +156,12 @@ private:
         const bool exported_fn = fn != imported.functions.end() && fn->exported;
         const bool exported_type = type != imported.structures.end() && type->exported;
         if (exported_fn && exported_type)
-            fail(item.member.pos, "E_NAME", "module `" + module.name + "` exports both a function and a type named `" + name + "`");
+            fail(item.member.pos, "E_NAME", "module `" + linked_target.name + "` exports both a function and a type named `" + name + "`");
         if (!exported_fn && !exported_type) {
             if (fn != imported.functions.end() || type != imported.structures.end())
-                fail(item.member.pos, "E_MODULE_PRIVATE", "`" + name + "` is private to module `" + module.name +
+                fail(item.member.pos, "E_MODULE_PRIVATE", "`" + name + "` is private to module `" + linked_target.name +
                      (publish ? "` and cannot be re-exported" : "` and cannot be imported"));
-            fail(item.member.pos, "E_NAME", "module `" + module.name + "` has no member `" + name +
+            fail(item.member.pos, "E_NAME", "module `" + linked_target.name + "` has no member `" + name +
                  (publish ? "` to re-export" : "` to import"));
         }
         bindings.emplace(binding.name, LinkedExport{exported_fn ? LinkedExport::Kind::Function : LinkedExport::Kind::Type,
@@ -130,13 +183,15 @@ private:
             if (fn.exported) names.insert(fn.name);
         for (const auto& type : imported.structures)
             if (type.exported) names.insert(type.name);
-        for (const auto& [name, item] : modules_[target].reexports) names.insert(name);
+        for (const auto& [name, item] : module(target).reexports) names.insert(name);
         for (const auto name : names)
             bind_member(source, link, target, Reexport{{pos, std::string(name)}, {}}, false);
     }
 
     bool is_prelude(const std::string& name) const { return prelude_ && name == prelude_->module; }
-    bool is_unavailable_library(const std::string& name) const { return is_library_import(name) && !is_prelude(name); }
+    bool is_unavailable_library(const std::string& name) const {
+        return is_library_import(name) && name != standard_geometry_module && !is_prelude(name);
+    }
 
     void visit(std::uint32_t index) {
         states_[index] = State::Visiting;
@@ -149,26 +204,31 @@ private:
             const Program& source = program(index);
             const Import& imported = source.imports[i];
             const std::string& name = imported.name;
+            const bool skipped = standard_only_ && name != standard_geometry_module;
             const bool library = is_unavailable_library(name);
             if (!imported.reexports.empty() || imported.selective()) {
-                if (library)
+                if (library) {
+                    if (skipped) continue;
                     fail(imported.pos, "E_MODULE_UNSUPPORTED", "selected imports are only supported for local modules; no member list for `" + name + "` is available");
-                if (!is_prelude(name)) require_root(imported);
-                const auto target = resolve(name, imported.pos);
+                }
+                if (!skipped && !is_prelude(name) && name != standard_geometry_module) require_root(imported);
+                const auto target = skipped ? pending_unlinked : resolve(name, imported.pos);
                 for (const auto& item : imported.reexports) bind_member(source, link, target, item, true);
                 for (const auto& item : imported.selections) bind_member(source, link, target, item, false);
-                if (imported.wildcard) select_public(source, link, target, imported.pos);
+                if (imported.wildcard && !skipped) select_public(source, link, target, imported.pos);
                 continue;
             }
             const Position qualifier_pos = imported.alias.empty() ? imported.pos : imported.alias_pos;
             const std::string qualifier(imported.qualifier());
-            if (!library && link.selections.contains(qualifier))
+            const auto selection = link.selections.find(qualifier);
+            if (!library && selection != link.selections.end() && (!skipped || selection->second.owner != pending_unlinked))
                 fail(qualifier_pos, "E_MODULE_QUALIFIER", "module qualifier `" + qualifier + "` conflicts with a selected import");
             // 내장 라이브러리 import끼리는 시제품이 해석하지 않으므로 기존처럼 겹쳐도 된다.
             const auto prior = seen.find(qualifier);
             if (prior != seen.end()) {
                 const Import& earlier = source.imports[prior->second];
-                if (!(library && is_unavailable_library(earlier.name)))
+                if (!(skipped && earlier.name != standard_geometry_module) &&
+                    !(library && is_unavailable_library(earlier.name)))
                     fail(qualifier_pos, "E_MODULE_QUALIFIER",
                          import_text(imported) + " reuses the qualifier `" + qualifier + "` of " +
                              import_text(earlier) + " on line " + std::to_string(earlier.pos.line) +
@@ -176,6 +236,10 @@ private:
             }
             seen.emplace(qualifier, i);
             if (library) continue;
+            if (skipped) {
+                link.imports.emplace(qualifier, pending_unlinked);
+                continue;
+            }
             if (is_builtin_namespace(qualifier)) {
                 fail(qualifier_pos, "E_MODULE_QUALIFIER",
                      "the qualifier `" + qualifier + "` of local module `" + name +
@@ -186,8 +250,14 @@ private:
                      "the qualifier `" + qualifier + "` of " + import_text(imported) +
                          " is also a struct or enum declared in this file; choose another import alias with `as`");
             }
-            if (!is_prelude(name)) require_root(imported);
+            if (!is_prelude(name) && name != standard_geometry_module) require_root(imported);
             link.imports.emplace(qualifier, resolve(name, imported.pos));
+        }
+        if (standard_only_) {
+            std::erase_if(link.imports, [](const auto& entry) { return entry.second == pending_unlinked; });
+            const auto unlinked = [](const auto& entry) { return entry.second.owner == pending_unlinked; };
+            std::erase_if(link.selections, unlinked);
+            std::erase_if(link.reexports, unlinked);
         }
         modules_[index] = std::move(link);
         stack_.pop_back();
@@ -195,6 +265,10 @@ private:
     }
 
     std::uint32_t resolve(const std::string& name, Position at) {
+        if (name == standard_geometry_module) {
+            uses_geometry_ = true;
+            return pending_geometry;
+        }
         if (const auto known = by_name_.find(name); known != by_name_.end()) {
             if (states_[known->second] == State::Visiting) {
                 std::string cycle;
@@ -240,11 +314,13 @@ private:
     std::vector<File>& files_;
     const Reader& read_;
     const DocPrelude* prelude_;
+    const bool standard_only_;
     std::vector<std::unique_ptr<Program>> libraries_; // 번호 1부터의 모듈이다.
     std::vector<LinkedModule> modules_;
     std::vector<State> states_;
     std::vector<std::uint32_t> stack_;
     std::map<std::string, std::uint32_t> by_name_;
+    bool uses_geometry_ = false;
 };
 
 } // namespace
@@ -275,6 +351,17 @@ std::optional<Position> first_local_import(const Program& program) {
     for (const auto& imported : program.imports)
         if (!is_library_import(imported.name)) return imported.pos;
     return std::nullopt;
+}
+
+bool imports_standard_geometry(const Program& program) {
+    return std::ranges::any_of(program.imports, [](const Import& item) { return item.name == standard_geometry_module; });
+}
+
+void link_standard(Program& program) {
+    if (program.standard_geometry || !imports_standard_geometry(program)) return;
+    std::vector<File> files(1);
+    const Reader no_files = [](const std::string&) { return std::nullopt; };
+    Linker(program, std::nullopt, files, no_files, nullptr, true).run();
 }
 
 const LinkedExport* selected_member(const std::vector<LinkedModule>& graph, std::uint32_t file,

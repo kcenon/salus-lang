@@ -7,5 +7,15 @@
     "module": "med.units",
     "source": "tests/doc/prelude/med/units.sal",
     "parameters": "sensor: Sensor"
+  },
+  {
+    "path": "docs/06-pacs-3d.md",
+    "line": 173,
+    "snippet_sha256": "185532c051812f748bf761793434da9a2f447670e70cb204d8c9bb1d6d4eca5e",
+    "project": "tests/doc/prelude/coordinates.salproj",
+    "module": "med.doc_coordinates",
+    "source": "tests/doc/prelude/med/doc_coordinates.sal",
+    "parameters": "slice: doc_coordinates::Slice, nifti: doc_coordinates::Nifti",
+    "import_prelude": true
   }
 ]

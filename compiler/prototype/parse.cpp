@@ -747,7 +747,7 @@ private:
             imported.wildcard = true;
             advance();
         } else if (exporting || selected) {
-            if (exporting && is_library_import(imported.name))
+            if (exporting && is_library_import(imported.name) && imported.name != standard_geometry_module)
                 throw Diagnostic{imported.pos, "E_MODULE_UNSUPPORTED", "re-exports are only supported for local modules"};
             auto& members = exporting ? imported.reexports : imported.selections;
             advance(); // '{'
@@ -766,7 +766,7 @@ private:
             advance();
             imported.alias_pos = cur_.pos;
             imported.alias = expect_name("an import alias");
-            if (is_library_import(imported.name))
+            if (is_library_import(imported.name) && imported.name != standard_geometry_module)
                 throw Diagnostic{imported.alias_pos, "E_MODULE_UNSUPPORTED", "import aliases are only supported for local modules"};
         }
         program.imports.push_back(std::move(imported));

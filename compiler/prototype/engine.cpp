@@ -375,6 +375,7 @@ using NamedType = std::function<const StructInfo*(const std::string&, Position, 
 
 Frame parse_frame(const std::string& name, Position pos, const NamedType& named) {
     if (const auto* declaration = named(name, pos, TypeLookup::CoordinateFrame)) {
+        if (declaration->standard_frame) return *declaration->standard_frame;
         if (!declaration->decl->marker)
             fail(pos, "E_TYPE", "`" + name + "` is not a coordinate marker; declare it as `struct " +
                  declaration->decl->name + ";`");
@@ -600,6 +601,8 @@ public:
     Checker(const Program& program, Analysis& analysis) : program_(program), analysis_(analysis) {}
 
     void collect_declarations() {
+        if (program_.module_name == standard_geometry_module)
+            fail(program_.module_pos, "E_MODULE_NAME", "`med.geometry` is reserved for the Salus standard library");
         mm_ = parse_unit("mm", Position{});
         collect_structures();
         collect_signatures();
@@ -607,8 +610,9 @@ public:
 
     void check_module(ModuleCheck mode, Callers* callers = nullptr,
                       std::vector<Diagnostic>* diagnostics = nullptr, std::size_t limit = 1, Effects* effects = nullptr) {
-        if (mode != ModuleCheck::Editor && program_.modules.empty()) {
+        if (mode != ModuleCheck::Editor && (program_.modules.empty() || program_.standard_geometry_only)) {
             for (const auto& imported : program_.imports) {
+                if (imported.name == standard_geometry_module && program_.standard_geometry) continue;
                 if (!imported.reexports.empty())
                     fail(imported.pos, "E_MODULE_UNSUPPORTED", "this command does not load local module re-exports");
                 if (imported.selective())
@@ -763,20 +767,20 @@ private:
     // 해석하지 않고 거부한다.
     std::optional<std::uint32_t> imported_module(const std::string& qualifier, const std::string& path,
                                                  Position pos) const {
-        if (program_.modules.empty()) {
-            for (const Import& imported : program_.imports) {
-                if (imported.reexports.empty() && !imported.selective() && !is_library_import(imported.name) && imported.qualifier() == qualifier) {
-                    fail(pos, "E_MODULE_UNSUPPORTED",
-                         "`" + path + "` uses local module `" + imported.name +
-                             "`, which this command does not load; check, run, build or test the source file by its path");
-                }
-            }
-            return std::nullopt;
+        if (!program_.modules.empty()) {
+            const auto& imports = program_.modules.at(pos.file).imports;
+            const auto target = imports.find(qualifier);
+            if (target != imports.end()) return target->second;
+            if (!program_.standard_geometry_only) return std::nullopt;
         }
-        const auto& imports = program_.modules.at(pos.file).imports;
-        const auto target = imports.find(qualifier);
-        if (target == imports.end()) return std::nullopt;
-        return target->second;
+        for (const Import& imported : program_.imports) {
+            if (imported.reexports.empty() && !imported.selective() && !is_library_import(imported.name) && imported.qualifier() == qualifier) {
+                fail(pos, "E_MODULE_UNSUPPORTED",
+                     "`" + path + "` uses local module `" + imported.name +
+                         "`, which this command does not load; check, run, build or test the source file by its path");
+            }
+        }
+        return std::nullopt;
     }
 
     std::string direct_import_hint(const std::string& qualifier, Position pos) const {
@@ -789,10 +793,11 @@ private:
             aliases += binding;
             aliases += "`";
         };
-        if (program_.modules.empty()) {
+        if (program_.modules.empty() || program_.standard_geometry_only) {
             for (const Import& imported : program_.imports)
                 if (imported.reexports.empty() && !imported.selective() && !is_library_import(imported.name)) mention(imported.name, imported.qualifier());
-        } else {
+        }
+        if (!program_.modules.empty()) {
             for (const auto& [binding, target] : program_.modules.at(pos.file).imports)
                 mention(program_.modules.at(target).name, binding);
         }
@@ -999,7 +1004,9 @@ private:
             entry->second.decl = &decl;
             if (decl.pos.file != 0 && decl.pos.file < program_.modules.size())
                 entry->second.module = program_.modules[decl.pos.file].name;
-            if (decl.marker) {
+            if (program_.standard_geometry == decl.pos.file && (decl.name == "Lps" || decl.name == "Ras")) {
+                entry->second.standard_frame = decl.name == "Lps" ? Frame::Lps : Frame::Ras;
+            } else if (decl.marker) {
                 const auto& owner = decl.pos.file == 0 ? program_.module_name : entry->second.module;
                 entry->second.coordinate_marker = std::make_shared<CoordinateMarker>(
                     CoordinateMarker{owner + "::" + decl.name, decl.name, decl.pos.file});

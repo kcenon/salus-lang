@@ -5,7 +5,7 @@
 //   import a.b.c;   →   모듈 뿌리/a/b/c.sal   (그 파일은 `module a.b.c;`를 선언해야 한다)
 //
 // 모듈 뿌리는 시작 소스가 있는 디렉터리 하나다. .salproj에서는 entry 소스의 디렉터리다.
-// std·med로 시작하는 import는 내장 라이브러리 이름이므로 파일에서 찾지 않는다.
+// std·med로 시작하는 import는 파일에서 찾지 않는다. med.geometry는 처리계에 포함한 표준 선언을 연결한다.
 // 같은 이름의 모듈은 한 번만 읽고(다이아몬드 import), 순환은 순환을 닫는 import에서 보고한다.
 
 #include "syntax.hpp"
@@ -54,6 +54,9 @@ Program load(const std::string& path, std::string text, const std::optional<std:
 
 // 시작 소스의 첫 로컬 import 위치다. 로컬 모듈을 아직 지원하지 않는 명령은 이 위치에서 거부한다.
 std::optional<Position> first_local_import(const Program& program);
+bool imports_standard_geometry(const Program& program);
+// Link built-in declarations in a context that already disallows filesystem imports.
+void link_standard(Program& program);
 
 // 연결한 모든 소스의 내용을 식별한다. 소스가 하나면 replay::source_digest와 같다.
 std::string digest(const std::vector<File>& files);

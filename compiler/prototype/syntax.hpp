@@ -291,6 +291,8 @@ struct Program {
     // functions와 structures에 시작 소스(0번)의 선언이 먼저 오고, 가져온 모듈의 선언이 번호 순서로 뒤따른다.
     std::vector<LinkedModule> modules;
     std::optional<std::uint32_t> doc_prelude;
+    std::optional<std::uint32_t> standard_geometry; // 연결 표의 내장 선언이며 물리 소스 목록에는 없다.
+    bool standard_geometry_only = false;            // 파일 import는 원문에 남아 있으며 연결하지 않았다.
 };
 
 // std와 med로 시작하는 import는 내장·의료 라이브러리 이름이다. 시제품은 이 이름을 파일에서 찾지 않는다.
@@ -298,6 +300,8 @@ inline bool is_library_import(std::string_view name) {
     const auto root = name.substr(0, name.find('.'));
     return root == "std" || root == "med";
 }
+
+inline constexpr std::string_view standard_geometry_module = "med.geometry";
 
 // 내장 호출 경로의 첫 성분이다. 로컬 모듈의 한정자로 허용하면 `io::println` 같은 호출이
 // 내장 함수인지 모듈 함수인지 이름만으로 구별할 수 없다.

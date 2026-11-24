@@ -85,6 +85,8 @@ python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build
 
 외부 값이나 아직 구현하지 않은 모듈이 필요한 본문에는 파일·시작 행·본문 SHA-256으로 시험 문맥을 지정한다. §3.5의 검사기는 래퍼에 `sensor: Sensor` 매개변수를 추가하고 `check --library --project … --doc-prelude med.units=…`로 합성 센서 선언을 연결한다. 수신자의 명목 타입과 선택한 함수가 모두 지정 모듈에 속할 때만 `sensor.read_f64()`를 일반 함수 시그니처로 검사한다. 이 함수의 합성 본문도 타입 검사한다. 이 옵션은 라이브러리 검사에서만 쓸 수 있다. 원본 블록의 위치나 내용이 달라지거나 지정한 문맥 파일이 없으면 검사기가 오류를 낸다. [섹션 문맥](../../tests/doc/prelude/sections.json) · [합성 센서 선언](../../tests/doc/prelude/med/units.sal)
 
+`import_prelude`를 지정한 §6.6에서는 래퍼가 합성 입력의 모듈도 가져와 `slice`와 `nifti`의 매개변수 타입을 해석한다. 표준 `med.geometry`는 원문과 합성 입력 모듈이 각각 평소의 로더로 가져온다. [좌표 입력 선언](../../tests/doc/prelude/med/doc_coordinates.sal)
+
 `compiler.items`의 `diagnostics`는 물리적 원본 행·열, 감싸는 코드 또는 연결된 파일의 위치를 구별한다. `expectations`는 행과 ID가 일치했는지, 다른 코드가 나왔는지, 그 행의 진단을 관측하지 못했는지 적는다. 지정 진단과 별도로 나온 오류가 있으면 항목을 통과시키지 않는다. 반환할 마지막 식이 없는 본문은 실제 `async fn … -> Result<void>` 래퍼(`async-result-void`)에서 검사한다. 값이 있는 마지막 식은 임시 본문에서 검사하며, 통과나 기대 진단 관측은 `body-only`로 표시한다. 일반 `Result<T>` 래퍼와 문서별 API 전제는 남아 있다.
 
 현재 원본에는 검사 미완료와 미관측 기대 진단이 남아 있으므로 이 명령은 1을 반환한다. JSON에서 개별 진단과 기대값을 확인할 수 있다. `--compiler` 없이 실행하면 기존 문법·표지 검사만 수행한다. [실제 98건 대조와 다음 범위](../../docs/prereg/p1a-doc-typecheck.md)

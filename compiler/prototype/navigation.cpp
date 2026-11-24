@@ -125,10 +125,13 @@ public:
             }
             const auto import_occurrences = [&](const std::string& name, const LinkedExport& item) {
                 std::optional<Span> definition;
-                if (item.via == item.owner || direct_.contains(item.owner)) {
+                std::string detail;
+                const bool builtin = program.standard_geometry == item.owner;
+                if (item.via == item.owner || (!builtin && direct_.contains(item.owner))) {
                     if (item.kind == LinkedExport::Kind::Type) {
                         const auto origin = nominal_types.find({item.owner, item.member});
-                        if (origin != nominal_types.end()) definition = token(origin->second->decl->pos, item.member.size());
+                        if (builtin) detail = "struct med.geometry::" + item.member;
+                        else if (origin != nominal_types.end()) definition = token(origin->second->decl->pos, item.member.size());
                     } else {
                         const auto fn = std::ranges::find_if(program.functions, [&](const Function& f) {
                             return f.exported && f.pos.file == item.owner && f.name == item.member;
@@ -139,8 +142,8 @@ public:
                     const auto& next = program.modules.at(item.via).reexports.at(item.imported.name);
                     definition = token(next.binding, item.imported.name.size());
                 }
-                use(item.imported.pos, item.imported.name, -1, {}, definition);
-                if (item.binding != item.imported.pos) use(item.binding, name, -1, {}, definition);
+                use(item.imported.pos, item.imported.name, -1, detail, definition);
+                if (item.binding != item.imported.pos) use(item.binding, name, -1, detail, definition);
             };
             for (const auto& [name, item] : program.modules.front().reexports) import_occurrences(name, item);
             for (const auto& imported : program.imports)
@@ -199,12 +202,14 @@ private:
     // From another module, reveal at most a directly imported facade. If the original
     // declaration is independently imported, the editor can validate its path directly.
     std::optional<Span> foreign_definition(const std::string& path, Position original, const std::string& name) const {
-        if (direct_.contains(original.file)) return token(original, name.size());
+        if (program_.standard_geometry != original.file && direct_.contains(original.file))
+            return token(original, name.size());
         const auto sep = path.find("::");
         if (program_.modules.empty()) return std::nullopt;
         if (sep == path.npos) {
             const auto* selected = modules::selected_member(program_.modules, 0, path);
-            if (!selected || selected->owner != original.file || selected->member != name) return std::nullopt;
+            if (!selected || selected->via == original.file ||
+                selected->owner != original.file || selected->member != name) return std::nullopt;
             const auto& upstream = program_.modules.at(selected->via).reexports.at(selected->imported.name);
             return token(upstream.binding, selected->imported.name.size());
         }
@@ -218,7 +223,8 @@ private:
         return token(item->second.binding, member.size());
     }
     std::optional<Span> foreign_field(const Structure& structure, std::size_t index) const {
-        if (!direct_.contains(structure.pos.file) || index >= structure.fields.size()) return std::nullopt;
+        if (program_.standard_geometry == structure.pos.file || !direct_.contains(structure.pos.file) ||
+            index >= structure.fields.size()) return std::nullopt;
         const Parameter& member = structure.fields[index];
         return member.exported ? std::optional{token(member.pos, member.name.size())} : std::nullopt;
     }
@@ -465,11 +471,16 @@ void inspect(std::string_view source, std::ostream& output, const std::optional<
     Program program = parse_document(source, syntax);
     const auto local_functions = program.functions.size(), local_structures = program.structures.size();
     std::vector<modules::File> files(1);
+    const auto link_standard = [&] {
+        files.resize(1);
+        try { modules::link_standard(program); }
+        catch (const Diagnostic&) { /* Preserve other parseable declarations while editing. */ }
+    };
     if (module_root && modules::first_local_import(program)) {
         // 방문이 모두 끝난 뒤에만 로더가 선언을 합친다. 실패하면 편집 버퍼의 부분 구문을 그대로 검사한다.
         try { modules::link(program, module_root, files, module_source); }
-        catch (const Diagnostic&) { /* 편집 중 없거나 깨진 의존성이 있을 수 있다. */ }
-    }
+        catch (const Diagnostic&) { link_standard(); }
+    } else link_standard();
     detail::Analysis analysis;
     if (!detail::analyze_document(program, analysis) && !program.modules.empty()) {
         // 가져온 선언이 전체 분석을 막아도 현재 문서의 구문과 독립적으로 검사할 수 있는 본문은 보존한다.
@@ -477,6 +488,9 @@ void inspect(std::string_view source, std::ostream& output, const std::optional<
         program.functions.resize(local_functions);
         program.structures.resize(local_structures);
         program.modules.clear();
+        program.standard_geometry.reset();
+        program.standard_geometry_only = false;
+        link_standard();
         detail::analyze_document(program, analysis);
     }
     const Index index(program, syntax, analysis);

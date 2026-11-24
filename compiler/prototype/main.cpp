@@ -1030,6 +1030,8 @@ int main(int argc, char** argv) try {
             } else if (flag == "--doc-prelude" && !settings.doc_prelude && index + 2 < argc) {
                 const std::string_view spec = argv[index + 1];
                 const auto separator = spec.find('=');
+                if (spec.substr(0, separator) == salus::standard_geometry_module)
+                    return usage_error("--doc-prelude cannot replace the med.geometry standard module");
                 if (separator == std::string_view::npos || !salus::is_library_import(spec.substr(0, separator)) ||
                     !spec.substr(separator + 1).ends_with(".sal"))
                     return usage_error("--doc-prelude expects a library module and source file as MODULE=FILE.sal");

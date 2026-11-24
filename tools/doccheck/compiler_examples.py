@@ -99,11 +99,13 @@ def section_for(snippet, sections):
     return section
 
 
-def compiler_pieces(layout, parameters=""):
+def compiler_pieces(layout, parameters="", prelude_import=""):
     if layout.wrapper != "async-body":
         return layout.pieces
     *prefix, body = layout.pieces
     if not layout.value_tail:
+        if prelude_import:
+            prefix.append((f"import {prelude_import};\n", -1))
         return [*prefix, (f"async fn __doc_example({parameters}) -> Result<void> {{\n", -1), body, ("\n}", -1)]
     # A value tail needs a Result with the inferred success type. The
     # fallback only checks the expression statement and remains body-only.
@@ -198,7 +200,8 @@ def check_snippet(root, salus, snippet, marker, grammar, projects, contexts, sec
                         expectations=[dict(e, status="missing") for e in expectations])
         if section and (layout.wrapper != "async-body" or layout.value_tail):
             raise ValueError(f"document fixture needs a statement body at {snippet.path}:{snippet.line}")
-        pieces = compiler_pieces(layout, section["parameters"] if section else "")
+        prelude_import = section["module"] if section and section.get("import_prelude") else ""
+        pieces = compiler_pieces(layout, section["parameters"] if section else "", prelude_import)
         source = "".join(part for part, _ in pieces).encode("utf-8")
         wrapper = "async-result-void" if layout.wrapper == "async-body" and not layout.value_tail else layout.wrapper
         item.update(wrapper=wrapper, value_tail=layout.value_tail,

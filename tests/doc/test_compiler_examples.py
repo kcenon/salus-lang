@@ -240,20 +240,63 @@ struct Sensor { raw: f64; }""", b"E_NAME", b"read_f64"),
                          ("accepted", "async-result-void", []), item)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
-    def test_actual_coordinate_example_keeps_declarations_inside_statement_body(self):
+    def test_actual_coordinate_example_imports_standard_frames_and_accepts_blank_only_counterpart(self):
         original = next(s for s in scan(ROOT)[1] if s.path == "docs/06-pacs-3d.md" and s.line == 173)
-        pieces = audit.compiler_pieces(snippet_layout(self.grammar, original))
+        sections = audit.documented_sections(ROOT)
+        section = audit.section_for(original, sections)
+        layout = snippet_layout(self.grammar, original)
+        pieces = audit.compiler_pieces(layout, section["parameters"], section["module"])
         source = "".join(text for text, _ in pieces)
-        self.assertLess(source.index("async fn __doc_example"), source.index("struct Voxel;"))
+        wrapper = source.index("async fn __doc_example")
+        self.assertLess(source.index("import med.geometry.{Lps, Ras};"), wrapper)
+        self.assertLess(wrapper, source.index("struct Voxel;"))
         marker = {"path": original.path, "kind": original.kind, "line": original.line,
                   "mode": "normal", "detail": "normal",
                   "expectations": [{"line": 182, "code": "E_SPACE"}]}
-        item = audit.check_snippet(ROOT, SALUS, original, marker, self.grammar, [], {})
+        item = audit.check_snippet(ROOT, SALUS, original, marker, self.grammar, [], {}, section)
         self.assertEqual((item["status"], item["wrapper"], item["expectations"]),
-                         ("blocked", "async-result-void", [{"line": 182, "code": "E_SPACE", "status": "missing"}]))
+                         ("expected-errors", "async-result-void", [{"line": 182, "code": "E_SPACE", "status": "matched"}]))
         self.assertEqual([(d["path"], d["line"], d["column"], d["code"], d["origin"]) for d in item["diagnostics"]],
+                         [(original.path, 182, 20, "E_SPACE", "source")])
+        self.assertIn("Point3<Lps> and Point3<Ras>", item["diagnostics"][0]["message"])
+
+        wrong = 182 - original.line
+        self.assertIn("p.distance(q);", original.lines[wrong])
+        corrected = original._replace(lines=original.lines[:wrong] + [""] + original.lines[wrong + 1:])
+        with self.assertRaisesRegex(ValueError, "document fixture source has changed"):
+            audit.section_for(corrected, sections)
+        accepted = audit.check_snippet(ROOT, SALUS, corrected, dict(marker, expectations=[]),
+                                       self.grammar, [], {}, section)
+        self.assertEqual((accepted["status"], accepted["check_exit"], accepted["diagnostics"]), ("accepted", 0, []))
+
+        # Exercise the same corrected body with real values and an observation of its final distance.
+        fixture = (ROOT / section["source"]).read_text(encoding="utf-8")
+        self.put("fixture/doc_coordinates.sal", fixture.replace("module med.doc_coordinates;",
+                                                               "module fixture.doc_coordinates;"))
+        execution = audit.compiler_pieces(snippet_layout(self.grammar, corrected), section["parameters"],
+                                         "fixture.doc_coordinates")
+        body = "".join(text for text, _ in execution[:-1])
+        driver = """
+    io::println(d);
+}
+async fn main() {
+    let slice = doc_coordinates::Slice { position: Point3::<Lps>::new(1[mm], 2[mm], 3[mm]) };
+    let nifti = doc_coordinates::Nifti { origin: Point3::<Ras>::new(-1[mm], -2[mm], 3[mm]) };
+    let _ = __doc_example(slice, nifti).await;
+}
+"""
+        program = self.put("coordinates.sal", body + driver)
+        native = self.root / "coordinates"
+        build = subprocess.run([SALUS, "build", "-o", native, program], capture_output=True, timeout=30)
+        self.assertEqual((build.returncode, build.stdout, build.stderr), (0, b"", b""))
+        for command in ([SALUS, "run", program], [SALUS, "run", "--engine", "mir", program], [native]):
+            result = subprocess.run(command, capture_output=True, timeout=10)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"0 mm\n", b""), result)
+
+        unbound = audit.check_snippet(ROOT, SALUS, original, marker, self.grammar, [], {})
+        self.assertEqual([(d["path"], d["line"], d["column"], d["code"], d["origin"]) for d in unbound["diagnostics"]],
                          [(original.path, 180, 22, "E_NAME", "source")])
-        self.assertIn("unknown name `slice`", item["diagnostics"][0]["message"])
+        self.assertIn("unknown name `slice`", unbound["diagnostics"][0]["message"])
 
 
 if __name__ == "__main__":

@@ -23,6 +23,14 @@ std::optional<std::string> read_candidate(const std::string& path) {
 #endif
 }
 
+Module lower_single_revision(const Program& program) {
+    if (!modules::imports_standard_geometry(program)) return lower(program, true);
+    // Keep the physical declaration snapshot for interface comparison on the next revision.
+    Program linked = program;
+    modules::link_standard(linked);
+    return lower(linked, true);
+}
+
 // 현재 판의 파일 목록 경로에서 읽은 후보 바이트 전체의 식별값이다. 모두 읽었으면 modules::digest와 같다. 읽지 못한
 // 파일은 길이 대신 '!' 하나로 표시한다(길이 표기는 숫자로 시작하므로 겹치지 않는다). 편집기는 같은 규칙으로 계산한
 // 값을 reload에 실어 보내므로, 둘이 다르면 디버거가 읽은 바이트가 편집기가 확인한 바이트가 아니다(stale).
@@ -148,7 +156,7 @@ ReloadResult LiveCode::reload(std::string_view expected_hash, const DebugSite* s
         auto fresh = parse(*source);
         const auto changes = compare_reload(declarations_, fresh);
         if (!changes.compatible) return {"interface", {}, {}};
-        auto module = std::make_unique<Module>(lower(fresh, true));
+        auto module = std::make_unique<Module>(lower_single_revision(fresh));
         std::set<std::pair<std::uint32_t, std::string>> changed;
         for (const auto& name : changes.changed_async) changed.emplace(0, name);
         auto result = publish(std::move(module), fresh, {*source}, hash, changed, site);
@@ -244,7 +252,7 @@ ReloadResult LiveCode::prepare_single(std::string text, const Program& base, Can
         const auto changes = compare_reload(base, fresh);
         if (!changes.compatible) return {"interface", {}, {}};
         for (const auto& name : changes.changed_async) out.changed.emplace(0, name);
-        out.module = std::make_unique<Module>(lower(fresh, true));
+        out.module = std::make_unique<Module>(lower_single_revision(fresh));
         out.files = {{path_, std::move(text), {}}};
         out.program = std::move(fresh);
         return {"ready", {}, {}};

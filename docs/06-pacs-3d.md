@@ -170,10 +170,10 @@ let pseudo = ds.deidentify(
 ## 6.6 3D View Rendering: 좌표계를 타입으로
 
 ```salus
-// 공간(Space) 마커 타입
+import med.geometry.{Lps, Ras};
+// Lps는 DICOM의 Left-Posterior-Superior, Ras는 NIfTI·Slicer의 Right-Anterior-Superior 좌표계다(mm).
+// 예제에 필요한 다른 공간 마커는 지역에서 선언한다.
 struct Voxel;    // (i, j, k) 인덱스 공간
-struct Lps;      // DICOM 환자 좌표계(Left-Posterior-Superior, mm)
-struct Ras;      // NIfTI·Slicer 계열(Right-Anterior-Superior, mm)
 struct World;    // 렌더링 월드
 struct Screen;   // 화면 픽셀
 

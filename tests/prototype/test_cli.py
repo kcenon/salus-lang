@@ -2210,6 +2210,29 @@ fn plain() -> str { "OUTPUT-CANARY" }
         for args in (("--impact",), ("--impact", "--json"), ("--impact", "HEAD", "--requirements", "ids")):
             self.assertEqual(invoke("trace", *args).returncode, 2)
 
+    def test_impact_links_standard_coordinate_imports_of_historical_blobs_only(self):
+        self.git("init", "-q")
+        original = """module geometry_history;
+import med.geometry.{Lps as Standard};
+import ward.unused;
+fn point() -> Point3<Standard> { Point3::<Standard>::new(1[mm], 2[mm], 3[mm]) }
+"""
+        self.write(original)
+        base = self.revision()
+        self.write(original.replace("1[mm]", "2[mm]"))
+        head = self.revision()
+        self.write("broken working file")
+        report = self.impact(base + ".." + head, target=self.source)
+        self.assertEqual([(c["kind"], c["after"]["name"]) for c in report["changes"]], [("modified", "point")])
+        self.assertEqual(report["errors"], [])
+
+        self.modules({"ward/axes.sal": "module ward.axes; export fn coordinate() -> i32 { 3 }\n"})
+        self.write("module geometry_history; import med.geometry.{Lps}; import ward.axes; "
+                   "fn point() -> i32 { axes::coordinate() }")
+        local = self.revision()
+        report = self.impact(head + ".." + local, status=1, target=self.source)
+        self.assertEqual([(e["revision"], e["code"]) for e in report["errors"]], [(local, "E_MODULE_UNSUPPORTED")])
+
     def test_impact_attributes_each_retest_to_the_changed_function_that_reaches_it(self):
         self.git("init", "-q")
         source = '''module split;
@@ -9868,6 +9891,143 @@ fn main() {
                                    f"let b = Point3::<{after}>::new(-2[mm], 4[mm], 10[mm]);\n"
                                    f"let mapped = Affine::<{before}, {after}>::flip_xy() * a;\n"
                                    "io::println(mapped.distance(b));"), "3 mm\n")
+
+    def test_standard_coordinate_imports_resolve_canonical_frames_across_engines_and_repl(self):
+        modules = self.modules({
+            "med/geometry.sal": "a disk file cannot override standard coordinates\n",
+            "frames/axes.sal": "module frames.axes; export import med.geometry.{Lps as Patient, Ras as Image};\n",
+        })
+        source = """module geometry_example;
+import med.geometry as axes;
+import med.geometry.{Lps as Patient, Ras};
+fn legacy(p: Point3<Lps>) -> Point3<Lps> { p }
+fn example() -> f64[mm] {
+    let p: Point3<Patient> = legacy(Point3::<axes::Lps>::new(1[mm], 2[mm], 3[mm]));
+    let q: Point3<axes::Ras> = Point3::<Ras>::new(-1[mm], -2[mm], 3[mm]);
+    let flip: Affine<axes::Ras, Patient> = Affine::<Ras, axes::Lps>::flip_xy();
+    p.distance(flip * q)
+}
+fn main() { io::println(example()); }
+"""
+        self.write(source)
+        for run in (invoke("run", self.source), invoke("run", "--engine", "mir", self.source), self.native(self.source)):
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "0 mm\n", ""), run)
+
+        bare = subprocess.run([BINARY, "check", "--stdin", "geometry.sal"], input=source, text=True,
+                              capture_output=True, cwd=modules, timeout=10)
+        self.assertEqual((bare.returncode, bare.stdout, bare.stderr), (0, "", ""), bare)
+        index = json.loads(invoke("inspect", self.source).stdout)
+        self.assertNotIn("definitionSources", index)
+        self.assertIn("struct med.geometry::Lps", [item.get("detail") for item in index["occurrences"]])
+
+        modes = [()]
+        if sys.platform in ("darwin", "linux"):
+            modes.append(("--engine", "native"))
+        for flags in modes:
+            repl = self.repl("example()\n", *flags, self.source)
+            self.assertEqual((repl.returncode, repl.stdout, repl.stderr), (0, "0 mm\n", ""), repl)
+        if sys.platform in ("darwin", "linux"):
+            repl = self.repl(":break axes::Ras\n:clear axes::Ras\n:break axes::fake\nexample()\n",
+                             "--engine", "native", self.source)
+            self.assertEqual((repl.returncode, repl.stdout), (0, "0 mm\n"), repl)
+            self.assertEqual([line.split(": ", 1)[1] for line in repl.stderr.splitlines()],
+                             ["[E_NAME] unknown or duplicate name"] * 3)
+
+        facade = source.replace("import med.geometry.{Lps as Patient, Ras};", "import frames.axes.*;")
+        facade = facade.replace("Point3::<Ras>", "Point3::<Image>").replace("Affine::<Ras,", "Affine::<Image,")
+        self.write(facade)
+        actual = self.native(self.source)
+        self.assertEqual((actual.returncode, actual.stdout, actual.stderr), (0, "0 mm\n", ""), actual)
+        index = json.loads(invoke("inspect", self.source).stdout)
+        self.assertEqual({item["path"] for item in index["definitionSources"].values()}, {"frames/axes.sal"})
+
+        fake = """module example;
+import med.geometry as axes;
+struct Ras;
+fn main() {
+    let q = Point3::<Ras>::new(-1[mm], -2[mm], 3[mm]);
+    let _ = Affine::<axes::Ras, axes::Lps>::flip_xy() * q;
+}
+"""
+        self.assertIn("cannot transform Point3<example::Ras>", self.reject(fake, "E_SPACE", 6))
+        self.assertIn("has no member `Custom`", self.reject(
+            "module example; import med.geometry.{Custom}; fn main() {}", "E_NAME", 1))
+        self.assertIn("reserved for the Salus standard library", self.reject(
+            "module med.geometry; export struct Lps; fn main() {}", "E_MODULE_NAME", 1))
+        override = invoke("check", "--library", "--doc-prelude", f"med.geometry={modules / 'med/geometry.sal'}", self.source)
+        self.assertEqual(override.returncode, 2, override)
+        self.assertIn("cannot replace the med.geometry standard module", override.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_standard_coordinate_imports_rebuild_debug_revisions_and_stay_single_source(self):
+        before = """module geometry_example;
+import med.geometry.{Lps as Patient, Ras as Image};
+fn main() {
+    let a = Point3::<Patient>::new(1[mm], 2[mm], 3[mm]);
+    let b = Point3::<Image>::new(-1[mm], -2[mm], 3[mm]);
+    io::println(a.distance(Affine::<Image, Patient>::flip_xy() * b));
+}
+"""
+        self.write(before)
+        state = self.key_state()
+        record, store = self.source.with_suffix(".salrec"), self.source.with_name("kept")
+        with self.live_debugger("--record", record, "--keep-sources", store, state=state) as (child, prompt):
+            self.write(before.replace("new(1[mm]", "new(4[mm]"))
+            self.assertIn("(revision 2)", prompt("reload"))
+            out, err = child.communicate(b"c\n", timeout=10)
+        self.assertEqual((child.returncode, out), (0, b"3 mm\n"), err)
+        info = json.loads(self.recorded("replay", record, "--info", state=state).stdout)
+        self.assertEqual(info["version"], 1)
+        replay = self.recorded("replay", record, "--sources-from", store, state=state)
+        self.assertEqual((replay.returncode, replay.stdout, replay.stderr), (0, b"3 mm\n", b""), replay)
+
+    def test_standard_coordinate_imports_survive_unreadable_local_imports_in_partial_sessions(self):
+        source = """module geometry_example;
+import tools.helper;
+import med.geometry.{Ras as Frame};
+fn work() -> i32 { 7 }
+fn shape() { let point = Point3::<Frame>::new(1[mm], 2[mm], 3[mm]); }
+"""
+        self.write(source)
+        repl = self.repl("work()\n:type Point3::<Frame>::new(1[mm], 2[mm], 3[mm])\n", self.source)
+        self.assertEqual((repl.returncode, repl.stdout, repl.stderr), (0, "7\nPoint3<Ras>\n", ""), repl)
+
+        def check_inspection():
+            inspected = invoke("inspect", self.source)
+            self.assertEqual((inspected.returncode, inspected.stderr), (0, ""), inspected)
+            symbols = json.loads(inspected.stdout)["symbols"]
+            self.assertIn("let point: Point3<Ras>", [symbol["detail"] for symbol in symbols])
+
+        missing = invoke("check", "--library", self.source)
+        self.assertEqual(missing.returncode, 1, missing)
+        self.assertIn("[E_MODULE_NOT_FOUND]", missing.stderr)
+        check_inspection()
+        self.modules({"tools/helper.sal": "module tools.helper; export fn broken() -> Missing { 1 }\n"})
+        check_inspection()
+
+    def test_standard_coordinate_imports_preserve_known_names_in_partial_module_conflicts(self):
+        self.modules({"tools/helper.sal": "module tools.helper; export struct Raw;\n"})
+        cases = (
+            ("import tools.helper as g;", "import med.geometry as g;", ("E_MODULE_QUALIFIER", "E_MODULE_QUALIFIER")),
+            ("import tools.helper as Ras;", "import med.geometry.{Ras};", ("E_NAME", "E_MODULE_QUALIFIER")),
+            ("import tools.helper.{Raw as Ras};", "import med.geometry.*;", ("E_NAME", "E_NAME")),
+            ("export import tools.helper.{Raw as Lps};", "import med.geometry.{Lps};", ("E_NAME", "E_NAME")),
+            ("import tools.helper.{Raw as Shared};", "export import med.geometry.{Ras as Shared};", ("E_NAME", "E_NAME")),
+        )
+        for left, right, codes in cases:
+            for imports, code in zip(((left, right), (right, left)), codes):
+                with self.subTest(imports=imports):
+                    self.write("module geometry_example;\n" + "\n".join(imports) + "\nfn work() -> i32 { 7 }\n")
+                    checked = invoke("check", "--library", self.source)
+                    repl = self.repl("work()\n", self.source)
+                    for result in (checked, repl):
+                        self.assertEqual((result.returncode, result.stdout), (1, ""), result)
+                        self.assertIn(f"[{code}]", result.stderr)
+
+        self.write("module geometry_example; import tools.first as g; import tools.second as g; "
+                   "import med.geometry.{Ras}; fn work() -> i32 { 7 }")
+        repl = self.repl("work()\n", self.source)
+        self.assertEqual((repl.returncode, repl.stdout, repl.stderr), (0, "7\n", ""), repl)
 
     def test_block_coordinate_markers_shadow_lexically_across_engines(self):
         source = """module geometry;

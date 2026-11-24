@@ -170,3 +170,18 @@ python3 -IB -m unittest discover -s tests/doc
 python3 -IB tests/doc/test_compiler_examples.py CompilerExamples.test_actual_unit_example_and_blank_only_diagnostic_counterpart
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
+
+## 표준 좌표계 가져오기와 §6.6 원문 대조
+
+§6.6은 자체 `Lps`·`Ras` 마커를 `import med.geometry.{Lps, Ras};`로 바꿨다. 처리계에 포함된 `med.geometry`는 일반 파일 실행과 검사에서 두 표준 마커를 공개한다. 한정 이름·선택 별칭·재수출을 사용해도 이전 호출자가 쓰는 내장 LPS·RAS와 같은 정체성을 가진다. 동명의 사용자 마커로 만든 점에 표준 `flip_xy()`를 적용하면 `E_SPACE`가 나온다. 표준 선언은 실행의 물리 소스 목록에 추가하지 않아 단일 파일 기록과 본문 리로드도 해당 형식을 유지한다. [사용법](../usage.md#ras와-lps를-맞춰-거리-계산하기)
+
+합성 문맥의 `Slice.position`과 `Nifti.origin`은 각각 표준 `Point3<Lps>`와 `Point3<Ras>` 필드다. 본문 전체에서 표시한 직접 거리 호출은 **182행 20열 `E_SPACE`** 한 건을 냈다. 그 한 줄만 빈 줄로 바꾼 사본은 뒤의 `flip_xy()`와 같은 좌표계 거리 계산까지 진단 없이 검사했다. 같은 사본에 LPS `(1, 2, 3) mm`와 RAS `(-1, -2, 3) mm` 필드를 전달하고 마지막 거리 값을 관측하니 AST·MIR·네이티브에서 모두 `0 mm`였다. [§6.6 예제](../06-pacs-3d.md#66-3d-view-rendering-좌표계를-타입으로) · [합성 필드 선언](../../tests/doc/prelude/med/doc_coordinates.sal) · [실제 문서 회귀](../../tests/doc/test_compiler_examples.py)
+
+98건의 설계 문법이 통과했다. 타입 검사 결과는 일반 통과 57건, 지정 진단 일치 3건, 중단 31건, 유보 7건이다. 진단 표지 21개 중 3개가 일치했고 12개가 미관측, 6개가 유보다.
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k standard_coordinate
+python3 -IB -m unittest discover -s tests/doc
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```
