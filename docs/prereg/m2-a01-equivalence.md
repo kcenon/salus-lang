@@ -67,7 +67,7 @@ python3 -IB -m unittest discover -s tests/m2 -p 'test_*.py'
 
 보고서의 `expected`에는 네 실행과 고정 기대값의 대조 결과가, `against_rust`에는 Rust와 각 Salus 실행 사이의 대조 결과가 들어간다. 일곱 대조가 모두 일치하면 종료 코드는 0이다. 어느 한 대조에서 차이가 나면 1이고, 한 실행이라도 관측이 불완전하면 2다. 네 실행이 같은 잘못된 ACK를 반환하면 `against_rust`의 세 항목이 일치해도 `expected`에서 차이가 검출된다. `--output`은 단일 실행에서는 새 관측 파일, 전체 비교에서는 `rust.json`, `ast.json`, `mir.json`, `native.json`을 담을 새 디렉터리 경로다. [실행기별 검증 시험](../../tests/m2/test_salus.py)
 
-Salus는 세그먼트와 필드를 해석하고, 송신처·원본 ID로 재전송 여부를 판정하고, ACK 원문과 FHIR Patient·감사 JSON을 직접 만든다. Python 어댑터는 원문 한 건마다 같은 Salus 프로그램을 호출한다. 조회와 쓰기는 키·값으로 주고받고, 어댑터는 처리기가 마지막 ACK를 출력하고 정상 종료한 뒤 쓰기와 감사 전달을 함께 반영한다. 처리 중 실패하면 해당 ACK를 보내지 않는다. 기본 파이프 모드는 해당 프로세스의 최종 파일을 관측한다. [Salus 처리기](../../review/m2-equivalence/admission.sal) · [전송·저장 어댑터](../../review/m2-equivalence/salus_transport.py)
+Salus는 세그먼트와 필드를 해석하고, 송신처·원본 ID로 재전송 여부를 판정하고, ACK 원문과 FHIR Patient·감사 JSON을 직접 만든다. Python 어댑터는 원문 한 건마다 같은 Salus 프로그램을 호출한다. 조회와 쓰기는 키·값으로 주고받고, 어댑터는 처리기가 마지막 ACK를 출력하고 정상 종료한 뒤 쓰기와 감사 전달을 함께 반영한다. 처리 중 실패하면 해당 ACK를 보내지 않는다. 기본 파이프 모드는 해당 프로세스의 최종 파일을 관측한다. [Salus 처리기](../../review/m2-equivalence/admission.sal) · [전송·저장 어댑터](../../review/m2-equivalence/salus_transport.py) · [분류기 위해 통제 검증](m3-mvp-hazards.md#salus-a01-분류기-추적)
 
 ## TCP와 FHIR R4로 재현하기
 

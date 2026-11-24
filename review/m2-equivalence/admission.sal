@@ -64,6 +64,12 @@ fn find_pid(raw: str, first: i32, end: i32) -> str {
     "!"
 }
 
+#[req("REQ-M3-A01-01-ISSUER")]
+#[risk_control("RC-M3-A01-01-ISSUER", hazard = "HZ-M3-A01-01")]
+#[req("REQ-M3-A01-03-ASCII")]
+#[risk_control("RC-M3-A01-03-ASCII", hazard = "HZ-M3-A01-03")]
+#[req("REQ-M3-A01-06-MODE")]
+#[risk_control("RC-M3-A01-06-MODE", hazard = "HZ-M3-A01-06")]
 fn classify(raw: str, header: str, count: i32) -> Decision {
     // MSH-18 생략의 기본 ASCII에서 인쇄 가능한 바이트와 세그먼트 CR만 받는다.
     let printable = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\r";
@@ -160,4 +166,47 @@ fn main() { // 처리 결과의 ACK·환자·감사를 비교판과 대조할 �
         io::println(f"PUT\t{key}\t{raw}\t{ack}");
     }
     io::println(f"ACK\t{ack}");
+}
+
+fn profile_case(mode: str, header_tail: str, pid: str) -> Decision {
+    let header = f"MSH|^~\\&|LAB-A|SYNTH|SALUS|SYNTH|20261118080000+0000||ADT^A01^ADT_A01|CLASSIFY-CASE|{mode}|2.5.1{header_tail}";
+    let raw = f"{header}\rEVN|A01|20261118080000+0000\r{pid}\rPV1|1|I\r";
+    classify(raw, header, 4)
+}
+
+fn expect_profile(result: Decision, code: str, identifier: str) {
+    assert(result.code == code);
+    assert(result.identifier == identifier);
+}
+
+#[test]
+#[verifies("REQ-M3-A01-01-ISSUER", "RC-M3-A01-01-ISSUER")]
+fn classifies_only_the_supported_issuer_and_identifier_type() {
+    expect_profile(profile_case("T", "", "PID|1||CASE-1^^^SYNTH^MR||SYNTH^ONE"), "AA", "CASE-1");
+    expect_profile(profile_case("T", "", "PID|1||CASE-1^^^FOREIGN^MR||SYNTH^ONE"), "AR", "");
+    expect_profile(profile_case("T", "", "PID|1||CASE-1^^^^MR||SYNTH^ONE"), "AR", "");
+    expect_profile(profile_case("T", "", "PID|1||CASE-1^^^SYNTH^PI||SYNTH^ONE"), "AR", "");
+}
+
+#[test]
+#[verifies("REQ-M3-A01-03-ASCII", "RC-M3-A01-03-ASCII")]
+fn classifies_ascii_with_no_charset_declaration() {
+    let ascii = "PID|1||CASE-1^^^SYNTH^MR||SYNTH^ONE";
+    expect_profile(profile_case("T", "", ascii), "AA", "CASE-1");
+    expect_profile(profile_case("T", "||||||", ascii), "AA", "CASE-1");
+    expect_profile(profile_case("T", "", "PID|1||CASE-1^^^SYNTH^MR||힣^漢字"), "AR", "");
+    expect_profile(profile_case("T", "", "PID|1||힣^^^SYNTH^MR||SYNTH^ONE"), "AR", "");
+    expect_profile(profile_case("T", "||||||ASCII", ascii), "AR", "");
+    expect_profile(profile_case("T", "||||||UNICODE UTF-8", ascii), "AR", "");
+    expect_profile(profile_case("T", "||||||KS X 1001", ascii), "AR", "");
+}
+
+#[test]
+#[verifies("REQ-M3-A01-06-MODE", "RC-M3-A01-06-MODE")]
+fn classifies_training_and_debugging_but_rejects_production() {
+    let ascii = "PID|1||CASE-1^^^SYNTH^MR||SYNTH^ONE";
+    expect_profile(profile_case("T", "", ascii), "AA", "CASE-1");
+    expect_profile(profile_case("D", "", ascii), "AA", "CASE-1");
+    expect_profile(profile_case("P", "", ascii), "AR", "");
+    expect_profile(profile_case("X", "", ascii), "AR", "");
 }

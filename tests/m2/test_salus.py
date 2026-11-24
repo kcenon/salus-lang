@@ -198,6 +198,38 @@ fn main() {
                 self.assertNotEqual(run.returncode, 0)
                 self.assertEqual((run.stdout, files), (b"", {}))
 
+    def test_classifier_project_verifies_the_actual_worker_controls(self):
+        project = M2 / "admission.salproj"
+        controls = {
+            "01-ISSUER": ("HZ-M3-A01-01", "classifies_only_the_supported_issuer_and_identifier_type"),
+            "03-ASCII": ("HZ-M3-A01-03", "classifies_ascii_with_no_charset_declaration"),
+            "06-MODE": ("HZ-M3-A01-06", "classifies_training_and_debugging_but_rejects_production"),
+        }
+        expected = {f"{prefix}-M3-A01-{key}": values for key, values in controls.items()
+                    for prefix in ("REQ", "RC")}
+        trace = subprocess.run([SALUS, "trace", "--json", project], check=True, capture_output=True, timeout=30)
+        self.assertEqual(trace.stderr, b"")
+        report = json.loads(trace.stdout)
+        self.assertIs(report["allInputsChecked"], True)
+        self.assertEqual(report["errors"], [])
+        self.assertCountEqual([row["id"] for row in report["rows"]], expected)
+        for row in report["rows"]:
+            with self.subTest(control=row["id"]):
+                hazard, test_name = expected[row["id"]]
+                if row["id"].startswith("REQ-"):
+                    self.assertEqual(row["kind"], "requirement")
+                    self.assertEqual(Path(row["inventory"]["file"]), project.with_suffix(".requirements.txt"))
+                else:
+                    self.assertEqual((row["kind"], row["hazard"]), ("risk_control", hazard))
+                    self.assertNotIn("inventory", row)
+                implementation, = row["implementations"]
+                self.assertEqual((Path(implementation["file"]), implementation["name"]), (SOURCE, "classify"))
+                test, = row["tests"]
+                self.assertEqual((Path(test["file"]), test["name"]), (SOURCE, test_name))
+        result = subprocess.run([SALUS, "verify", project], check=True, capture_output=True, timeout=60)
+        self.assertEqual(result.stderr, b"")
+        self.assertIn(b"3 passed, 0 failed, 0 errors", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
