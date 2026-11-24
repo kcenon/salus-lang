@@ -584,10 +584,14 @@ public:
 
     void check_module(ModuleCheck mode, Callers* callers = nullptr,
                       std::vector<Diagnostic>* diagnostics = nullptr, std::size_t limit = 1, Effects* effects = nullptr) {
-        if (mode != ModuleCheck::Editor && program_.modules.empty())
-            for (const auto& imported : program_.imports)
+        if (mode != ModuleCheck::Editor && program_.modules.empty()) {
+            for (const auto& imported : program_.imports) {
                 if (!imported.reexports.empty())
                     fail(imported.pos, "E_MODULE_UNSUPPORTED", "this command does not load local module re-exports");
+                if (imported.selective())
+                    fail(imported.pos, "E_MODULE_UNSUPPORTED", "this command does not resolve selected imports");
+            }
+        }
         collect_declarations();
         const auto independent = [&](auto inspect) {
             try { inspect(); }
@@ -728,7 +732,7 @@ private:
                                                  Position pos) const {
         if (program_.modules.empty()) {
             for (const Import& imported : program_.imports) {
-                if (imported.reexports.empty() && !is_library_import(imported.name) && imported.qualifier() == qualifier) {
+                if (imported.reexports.empty() && !imported.selective() && !is_library_import(imported.name) && imported.qualifier() == qualifier) {
                     fail(pos, "E_MODULE_UNSUPPORTED",
                          "`" + path + "` uses local module `" + imported.name +
                              "`, which this command does not load; check, run, build or test the source file by its path");
@@ -754,7 +758,7 @@ private:
         };
         if (program_.modules.empty()) {
             for (const Import& imported : program_.imports)
-                if (imported.reexports.empty() && !is_library_import(imported.name)) mention(imported.name, imported.qualifier());
+                if (imported.reexports.empty() && !imported.selective() && !is_library_import(imported.name)) mention(imported.name, imported.qualifier());
         } else {
             for (const auto& [binding, target] : program_.modules.at(pos.file).imports)
                 mention(program_.modules.at(target).name, binding);
@@ -787,17 +791,25 @@ private:
         return &it->second;
     }
 
+    const StructInfo* selected_type(const std::string& name, Position pos) const {
+        const auto* selected = modules::selected_member(program_.modules, pos.file, name);
+        if (selected && selected->kind == LinkedExport::Kind::Type)
+            return &analysis_.structures.at(scoped_name(selected->owner, selected->member));
+        return nullptr;
+    }
+
     // 타입 표기 `Name` 또는 `한정자::Name`을 path가 있는 위치(pos.file)에서 해석한다. 사용자 타입이 아니면 nullptr.
     const StructInfo* nominal(const std::string& path, Position pos) const {
         if (path == "Result<u8>" || path == "Result<void>")
             return checked_result_type(path == "Result<u8>").structure;
         if ((path == "Result<u8,Error>" || path == "Result<void,Error>") &&
-            !analysis_.structures.contains(scoped_name(pos.file, "Error")))
+            !analysis_.structures.contains(scoped_name(pos.file, "Error")) && !selected_type("Error", pos))
             return checked_result_type(path == "Result<u8,Error>").structure;
         const auto sep = path.find("::");
         if (sep == std::string::npos) {
             const auto it = analysis_.structures.find(scoped_name(pos.file, path));
             if (it != analysis_.structures.end()) return &it->second;
+            if (const auto* selected = selected_type(path, pos)) return selected;
             if (path == "Error") return checked_error_type().structure;
             // 내장 타입 이름이 아닌데 직접 가져온 모듈이 같은 이름을 공개하면 한정한 표기를 알려 준다.
             static const std::unordered_set<std::string_view> builtin = {
@@ -840,6 +852,9 @@ private:
         const std::uint32_t owner = info.decl->pos.file;
         if (owner == file) return info.decl->name;
         if (!program_.modules.empty()) {
+            for (const auto& [name, item] : program_.modules.at(file).selections)
+                if (item.kind == LinkedExport::Kind::Type && item.owner == owner && item.member == info.decl->name)
+                    return name;
             for (const auto& [qualifier, target] : program_.modules.at(file).imports)
                 if (target == owner) return qualifier + "::" + info.decl->name;
             for (const auto& [qualifier, target] : program_.modules.at(file).imports)
@@ -2291,6 +2306,8 @@ private:
             const std::string name = path.substr(0, sep);
             const auto it = analysis_.structures.find(scoped_name(pos.file, name));
             if (it != analysis_.structures.end()) return it->second.decl->variants ? &it->second : nullptr;
+            if (const auto* selected = selected_type(name, pos))
+                return selected->decl->variants ? selected : nullptr;
             return name == "Error" && !imported_module(name, path, pos) ? checked_error_type().structure : nullptr;
         }
         if (path.find("::", sep + 2) != last) return nullptr;
@@ -2774,7 +2791,14 @@ private:
     // 아니면 nullptr을 돌려주어 내장 함수와 같은 일반 진단으로 넘긴다. 다른 소스가 가져온 모듈은 여기서 보이지 않는다.
     const Function* module_callee(const Expr& e, const std::string& path, const StructInfo* owner) const {
         const auto sep = path.find("::");
-        if (sep == std::string::npos || owner) return nullptr;
+        if (owner) return nullptr;
+        if (sep == std::string::npos) {
+            const auto* selected = modules::selected_member(program_.modules, e.pos.file, path);
+            if (!selected || selected->kind != LinkedExport::Kind::Function) return nullptr;
+            const Function& fn = *analysis_.functions.at(scoped_name(selected->owner, selected->member));
+            require_imported_signature(fn, e.pos, path);
+            return &fn;
+        }
         const std::string qualifier = path.substr(0, sep), member = path.substr(sep + 2);
         const auto target = imported_module(qualifier, path, e.pos);
         if (!target) return nullptr;
@@ -2791,11 +2815,15 @@ private:
         }
         // 공개 함수의 서명은 호출하는 쪽에 값의 타입을 드러낸다. 비공개 타입이 있는 공개 함수는 선언해도 되지만,
         // 다른 모듈에서 부를 수는 없다. 공개 타입의 값은 호출하는 쪽이 그 타입의 모듈을 가져오지 않아도 받는다.
-        const Signature& sig = analysis_.signatures.at(&fn);
-        require_visible(sig.result, e.pos, "the result of `" + path + "`");
-        for (std::size_t i = 0; i < sig.params.size(); ++i)
-            require_visible(sig.params[i], e.pos, "parameter `" + fn.params[i].name + "` of `" + path + "`");
+        require_imported_signature(fn, e.pos, path);
         return &fn;
+    }
+
+    void require_imported_signature(const Function& fn, Position pos, const std::string& path) const {
+        const Signature& sig = analysis_.signatures.at(&fn);
+        require_visible(sig.result, pos, "the result of `" + path + "`");
+        for (std::size_t i = 0; i < sig.params.size(); ++i)
+            require_visible(sig.params[i], pos, "parameter `" + fn.params[i].name + "` of `" + path + "`");
     }
 
     // 직접 가져온 모듈이 같은 이름의 함수를 공개하면 한정자를 붙인 호출을 알려 준다. 비공개 함수와

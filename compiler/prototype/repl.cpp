@@ -394,6 +394,9 @@ struct NativeSession {
             const auto declared = std::ranges::find(declarations_here, origin.second, &Function::name);
             if (declared != declarations_here.end() && !declared->exported)
                 throw Diagnostic{pos, "E_MODULE_PRIVATE", "native function is private to its defining module"};
+        } else if (const auto* selected = modules::selected_member(program.modules, 0, name);
+                   selected && selected->kind == LinkedExport::Kind::Function) {
+            origin = {selected->owner, selected->member};
         }
         if (origin.second.starts_with('~')) throw Diagnostic{pos, "E_NAME", "unknown native function"};
         const auto found = functions.find({origin.first, origin.second});

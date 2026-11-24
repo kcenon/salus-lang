@@ -244,6 +244,10 @@ struct Import {
     Position pos{};
     Position alias_pos{};
     std::vector<Reexport> reexports{};
+    std::vector<Reexport> selections{}; // 이 파일에서만 쓰는 이름이다.
+    bool wildcard = false;
+
+    bool selective() const { return wildcard || !selections.empty(); }
 
     std::string_view qualifier() const {
         if (!alias.empty()) return alias;
@@ -273,6 +277,7 @@ struct LinkedModule {
     std::string name;                              // 소스가 선언한 모듈 이름이다.
     std::map<std::string, std::uint32_t> imports;  // import 한정자 → 모듈 번호
     std::map<std::string, LinkedExport> reexports{};
+    std::map<std::string, LinkedExport> selections{};
 };
 
 struct Program {

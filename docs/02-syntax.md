@@ -354,16 +354,16 @@ export fn ml_per_hour(volume_ml: i32, minutes: i32) -> i32 {
 }
 ```
 
-- 다른 모듈의 함수는 `한정자::함수(...)`로 부른다. 기본 한정자는 그 파일이 직접 쓴 import 이름의 마지막 성분이다. `import dose.round as rounding;`으로 가져오면 이 파일에서는 `rounding::nearest(...)`로 부른다. 별칭은 모듈 경로와 선언을 바꾸지 않는다. 다른 파일의 일반 import는 그 파일 안에서만 보인다.
-- 함수는 모듈 비공개가 기본이다. 같은 모듈에서는 비공개 함수도 부를 수 있고, 다른 모듈에서는 `export fn`만 부를 수 있다. 한정자 없는 호출은 그 파일의 함수만 찾으므로 이름이 같은 함수가 여러 모듈에 있어도 섞이지 않는다.
+- 모듈을 통째로 가져오면 해당 함수는 `한정자::함수(...)`로 부른다. 기본 한정자는 그 파일이 직접 쓴 import 이름의 마지막 성분이다. `import dose.round as rounding;`으로 가져오면 이 파일에서는 `rounding::nearest(...)`로 부른다. 별칭은 모듈 경로와 선언을 바꾸지 않는다. 다른 파일의 일반 import는 그 파일 안에서만 보인다.
+- 함수는 모듈 비공개가 기본이다. 같은 모듈에서는 비공개 함수도 부를 수 있고, 다른 모듈에서는 `export fn`만 부를 수 있다. 한정자 없는 호출은 그 파일의 함수와 그 파일에서 이름을 선택해 가져온 공개 함수를 찾는다.
 - 로컬 모듈의 한정자가 같은 파일의 다른 import와 겹치거나, `io`·`text`·`time` 같은 내장 이름 공간 또는 그 파일의 구조체·열거형 이름과 같으면 오류다.
 - `std`·`med`로 시작하는 import는 내장·의료 라이브러리 이름이라 파일에서 찾지 않는다. 시제품의 내장 함수는 지금처럼 import 없이도 쓸 수 있다.
 - 진입점은 시작 소스의 `main`이다. 가져온 모듈에는 `main`이 없어도 되며, 있더라도 진입점이 되지 않는다. 순환 import는 순환을 닫는 import에서 보고한다.
-- 가져온 모듈도 `async fn`, `.await`, 태스크 스코프(`task::scope`·`task::timeout_at`), `spawn`·`spawn_parallel`·`join_next`, 채널, `AtomicI32`, 가상 시계(`time::now`·`time::sleep_until`)를 시작 소스와 같은 규칙으로 쓴다. 계약·단언·소멸자·동기 함수의 제한과 CPU 잡의 효과 검사는 다른 모듈을 거친 호출에도 적용되며, 실행 오류는 연산이 있는 파일의 위치로 보고한다. 일반 import의 묶음(`{…}`), 와일드카드(`*`)와 내장 라이브러리(`std`·`med`)의 별칭은 시제품에서 지원하지 않는다. [실행 예제](../examples/modules/app.sal) · [사용법과 제한](usage.md#여러-파일을-모듈로-나누어-호출하기) · [진단](../spec/diagnostics.md#로컬-모듈-진단)
+- 가져온 모듈도 `async fn`, `.await`, 태스크 스코프(`task::scope`·`task::timeout_at`), `spawn`·`spawn_parallel`·`join_next`, 채널, `AtomicI32`, 가상 시계(`time::now`·`time::sleep_until`)를 시작 소스와 같은 규칙으로 쓴다. 계약·단언·소멸자·동기 함수의 제한과 CPU 잡의 효과 검사는 다른 모듈을 거친 호출에도 적용되며, 실행 오류는 연산이 있는 파일의 위치로 보고한다. 로컬 모듈의 묶음(`.{…}`)과 와일드카드(`.*`) import는 선택한 공개 이름을 현재 파일에서 한정자 없이 쓴다. 로컬 모듈을 가져오는 파일은 선택된 이름을 자동으로 재수출하지 않는다. 내장 라이브러리(`std`·`med`)의 별칭과 이름 선택은 시제품에서 거부한다. [실행 예제](../examples/modules/app.sal) · [사용법과 제한](usage.md#여러-파일을-모듈로-나누어-호출하기) · [진단](../spec/diagnostics.md#로컬-모듈-진단)
 
 모듈 머리의 `export import dose.order.{Order, Verdict as Result};`는 공개 선언을 이름별로 재수출한다. 기재한 이름만 모듈의 공개 API에 들어가고 원래 선언의 타입과 가시성을 유지한다. [재수출 사용법](usage.md#로컬-모듈의-공개-이름-재수출하기)
 
-다른 모듈의 `export struct`·`export enum`은 함수와 같은 한정자로 쓴다. `import dose.order;` 뒤의 `order::Order`는 직접 가져온 `dose.order`가 선언한 공개 타입이고, 한정자 없는 `Order`는 그 파일의 선언만 가리킨다.
+모듈을 통째로 가져오면 `export struct`·`export enum`도 함수와 같은 한정자로 쓴다. `import dose.order;` 뒤의 `order::Order`는 직접 가져온 `dose.order`가 선언한 공개 타입이고, 한정자 없는 `Order`는 현재 파일의 선언이나 선택해서 가져온 공개 타입을 가리킨다.
 
 ```salus
 module dose.order;

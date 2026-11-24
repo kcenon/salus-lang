@@ -101,10 +101,16 @@ bool same_structure_layout(const ast::Structure& a, const ast::Structure& b) {
 
 bool same_module_header(const ast::Program& a, const ast::Program& b) {
     const auto bindings = [](const ast::Program& program) {
-        std::multiset<std::tuple<std::string_view, std::string_view, std::string_view>> names;
+        enum class ImportForm { Module, PublicMember, PrivateMember, Wildcard };
+        std::multiset<std::tuple<ImportForm, std::string_view, std::string_view, std::string_view>> names;
         for (const auto& imported : program.imports) {
-            if (imported.reexports.empty()) names.emplace(imported.name, "", imported.qualifier());
-            for (const auto& item : imported.reexports) names.emplace(imported.name, item.member.name, item.binding().name);
+            if (imported.reexports.empty() && !imported.selective())
+                names.emplace(ImportForm::Module, imported.name, "", imported.qualifier());
+            for (const auto& item : imported.reexports)
+                names.emplace(ImportForm::PublicMember, imported.name, item.member.name, item.binding().name);
+            for (const auto& item : imported.selections)
+                names.emplace(ImportForm::PrivateMember, imported.name, item.member.name, item.binding().name);
+            if (imported.wildcard) names.emplace(ImportForm::Wildcard, imported.name, "", "");
         }
         return names;
     };
@@ -181,7 +187,8 @@ std::vector<Program> split_reload_interfaces(const std::vector<modules::File>& f
 
 bool same_reload_graph(const std::vector<LinkedModule>& a, const std::vector<LinkedModule>& b) {
     return std::ranges::equal(a, b, [](const LinkedModule& x, const LinkedModule& y) {
-        return x.name == y.name && x.imports == y.imports && x.reexports == y.reexports;
+        return x.name == y.name && x.imports == y.imports && x.reexports == y.reexports &&
+            x.selections == y.selections;
     });
 }
 

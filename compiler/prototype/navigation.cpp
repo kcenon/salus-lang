@@ -101,6 +101,8 @@ public:
                 qualifiers.emplace(file, name);
                 direct_.insert(file);
             }
+            for (const auto& [name, item] : program.modules.front().selections)
+                direct_.insert(item.via);
             std::map<std::pair<std::uint32_t, std::string>, const detail::StructInfo*> nominal_types;
             for (const auto& [_, info] : analysis_.structures) {
                 if (!info.decl || !info.decl->exported) continue;
@@ -115,7 +117,13 @@ public:
                     const auto origin = nominal_types.find({item.owner, item.member});
                     if (origin != nominal_types.end()) imported_types.emplace(qualifier + "::" + name, origin->second);
                 }
-            for (const auto& [name, item] : program.modules.front().reexports) {
+            const auto& selections = program.modules.front().selections;
+            for (const auto& [name, item] : selections) {
+                if (item.kind != LinkedExport::Kind::Type) continue;
+                const auto origin = nominal_types.find({item.owner, item.member});
+                if (origin != nominal_types.end()) imported_types.emplace(name, origin->second);
+            }
+            const auto import_occurrences = [&](const std::string& name, const LinkedExport& item) {
                 std::optional<Span> definition;
                 if (item.via == item.owner || direct_.contains(item.owner)) {
                     if (item.kind == LinkedExport::Kind::Type) {
@@ -133,7 +141,14 @@ public:
                 }
                 use(item.imported.pos, item.imported.name, -1, {}, definition);
                 if (item.binding != item.imported.pos) use(item.binding, name, -1, {}, definition);
-            }
+            };
+            for (const auto& [name, item] : program.modules.front().reexports) import_occurrences(name, item);
+            for (const auto& imported : program.imports)
+                for (const auto& member : imported.selections) {
+                    const auto& name = member.binding().name;
+                    const auto linked = selections.find(name);
+                    if (linked != selections.end()) import_occurrences(name, linked->second);
+                }
         }
         for (const FieldName& type : syntax_.type_names) {
             const auto found = imported_types.find(type.name);
@@ -167,7 +182,13 @@ private:
     std::optional<Span> foreign_definition(const std::string& path, Position original, const std::string& name) const {
         if (direct_.contains(original.file)) return token(original, name.size());
         const auto sep = path.find("::");
-        if (sep == path.npos || program_.modules.empty()) return std::nullopt;
+        if (program_.modules.empty()) return std::nullopt;
+        if (sep == path.npos) {
+            const auto* selected = modules::selected_member(program_.modules, 0, path);
+            if (!selected || selected->owner != original.file || selected->member != name) return std::nullopt;
+            const auto& upstream = program_.modules.at(selected->via).reexports.at(selected->imported.name);
+            return token(upstream.binding, selected->imported.name.size());
+        }
         const auto& imports = program_.modules.front().imports;
         const auto module = imports.find(path.substr(0, sep));
         if (module == imports.end()) return std::nullopt;

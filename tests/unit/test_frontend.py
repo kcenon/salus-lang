@@ -46,7 +46,7 @@ EXPECTED_STDOUT = (
     "parse_for_check: 11 passed\n"
     "parse_expression: 11 passed\n"
     "format_pieces: 4 passed\n"
-    "reload_interface: 9 passed\n"
+    "reload_interface: 12 passed\n"
     "concrete_syntax: 5 passed\n"
     "generated_programs: 73 passed\n"
     "editor_and_hits: 15 passed\n"

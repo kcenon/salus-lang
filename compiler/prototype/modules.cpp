@@ -7,6 +7,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <set>
 #include <string_view>
 #include <utility>
 
@@ -76,17 +77,23 @@ private:
                  "path (`--stdin DIR/FILE.sal`) or check the file");
     }
 
-    void reexport(const Program& source, LinkedModule& link, std::uint32_t target, const Reexport& item) {
+    void bind_member(const Program& source, LinkedModule& link, std::uint32_t target, const Reexport& item,
+                     bool publish) {
         const auto& binding = item.binding();
+        const std::string action = publish ? "re-export" : "selected import";
+        if (!publish && reserved_selection(binding.name))
+            fail(binding.pos, "E_NAME", "selected import `" + binding.name + "` conflicts with a built-in name");
         if (declares_type(source, binding.name) ||
             std::ranges::any_of(source.functions, [&](const Function& fn) { return fn.name == binding.name; }) ||
-            link.reexports.contains(binding.name))
-            fail(binding.pos, "E_NAME", "re-export `" + binding.name + "` conflicts with another declaration in this module");
+            link.reexports.contains(binding.name) || link.selections.contains(binding.name) ||
+            (!publish && link.imports.contains(binding.name)))
+            fail(binding.pos, "E_NAME", action + " `" + binding.name + "` conflicts with another declaration in this module");
+        auto& bindings = publish ? link.reexports : link.selections;
         const auto& module = modules_[target];
         const auto& name = item.member.name;
         if (const auto prior = module.reexports.find(name); prior != module.reexports.end()) {
             const auto& origin = prior->second;
-            link.reexports.emplace(binding.name, LinkedExport{origin.kind, origin.owner, origin.member, target, item.member, binding.pos});
+            bindings.emplace(binding.name, LinkedExport{origin.kind, origin.owner, origin.member, target, item.member, binding.pos});
             return;
         }
         const Program& imported = program(target);
@@ -98,11 +105,33 @@ private:
             fail(item.member.pos, "E_NAME", "module `" + module.name + "` exports both a function and a type named `" + name + "`");
         if (!exported_fn && !exported_type) {
             if (fn != imported.functions.end() || type != imported.structures.end())
-                fail(item.member.pos, "E_MODULE_PRIVATE", "`" + name + "` is private to module `" + module.name + "` and cannot be re-exported");
-            fail(item.member.pos, "E_NAME", "module `" + module.name + "` has no member `" + name + "` to re-export");
+                fail(item.member.pos, "E_MODULE_PRIVATE", "`" + name + "` is private to module `" + module.name +
+                     (publish ? "` and cannot be re-exported" : "` and cannot be imported"));
+            fail(item.member.pos, "E_NAME", "module `" + module.name + "` has no member `" + name +
+                 (publish ? "` to re-export" : "` to import"));
         }
-        link.reexports.emplace(binding.name, LinkedExport{exported_fn ? LinkedExport::Kind::Function : LinkedExport::Kind::Type,
+        bindings.emplace(binding.name, LinkedExport{exported_fn ? LinkedExport::Kind::Function : LinkedExport::Kind::Type,
                                                           target, name, target, item.member, binding.pos});
+    }
+
+    static bool reserved_selection(std::string_view name) {
+        if (is_builtin_namespace(name) || is_live_handle_name(name)) return true;
+        for (const std::string_view reserved : {"void", "i32", "i64", "u8", "u16", "u32", "f64", "bool", "str",
+                                               "String", "PatientId", "assert"})
+            if (name == reserved) return true;
+        return false;
+    }
+
+    void select_public(const Program& source, LinkedModule& link, std::uint32_t target, Position pos) {
+        std::set<std::string_view> names;
+        const Program& imported = program(target);
+        for (const auto& fn : imported.functions)
+            if (fn.exported) names.insert(fn.name);
+        for (const auto& type : imported.structures)
+            if (type.exported) names.insert(type.name);
+        for (const auto& [name, item] : modules_[target].reexports) names.insert(name);
+        for (const auto name : names)
+            bind_member(source, link, target, Reexport{{pos, std::string(name)}, {}}, false);
     }
 
     void visit(std::uint32_t index) {
@@ -116,15 +145,21 @@ private:
             const Program& source = program(index);
             const Import& imported = source.imports[i];
             const std::string& name = imported.name;
-            if (!imported.reexports.empty()) {
+            if (!imported.reexports.empty() || imported.selective()) {
+                if (is_library_import(name))
+                    fail(imported.pos, "E_MODULE_UNSUPPORTED", "selected imports are only supported for local modules; no member list for `" + name + "` is available");
                 require_root(imported);
                 const auto target = resolve(name, imported.pos);
-                for (const auto& item : imported.reexports) reexport(source, link, target, item);
+                for (const auto& item : imported.reexports) bind_member(source, link, target, item, true);
+                for (const auto& item : imported.selections) bind_member(source, link, target, item, false);
+                if (imported.wildcard) select_public(source, link, target, imported.pos);
                 continue;
             }
             const bool library = is_library_import(name);
             const Position qualifier_pos = imported.alias.empty() ? imported.pos : imported.alias_pos;
             const std::string qualifier(imported.qualifier());
+            if (!library && link.selections.contains(qualifier))
+                fail(qualifier_pos, "E_MODULE_QUALIFIER", "module qualifier `" + qualifier + "` conflicts with a selected import");
             // 내장 라이브러리 import끼리는 시제품이 해석하지 않으므로 기존처럼 겹쳐도 된다.
             const auto prior = seen.find(qualifier);
             if (prior != seen.end()) {
@@ -227,6 +262,14 @@ std::optional<Position> first_local_import(const Program& program) {
     for (const auto& imported : program.imports)
         if (!is_library_import(imported.name)) return imported.pos;
     return std::nullopt;
+}
+
+const LinkedExport* selected_member(const std::vector<LinkedModule>& graph, std::uint32_t file,
+                                    const std::string& name) {
+    if (graph.empty()) return nullptr;
+    const auto& selections = graph.at(file).selections;
+    const auto found = selections.find(name);
+    return found == selections.end() ? nullptr : &found->second;
 }
 
 std::pair<std::uint32_t, std::string> member_origin(const std::vector<LinkedModule>& graph, std::uint32_t module,

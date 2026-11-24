@@ -741,22 +741,27 @@ private:
         advance();
         Import imported;
         imported.pos = cur_.pos;
-        imported.name = parse_dotted_name("import name", exporting);
-        if (exporting) {
-            if (is_library_import(imported.name))
+        bool selected = false;
+        imported.name = parse_dotted_name("import name", exporting, exporting ? nullptr : &selected);
+        if (selected && is_punct("*")) {
+            imported.wildcard = true;
+            advance();
+        } else if (exporting || selected) {
+            if (exporting && is_library_import(imported.name))
                 throw Diagnostic{imported.pos, "E_MODULE_UNSUPPORTED", "re-exports are only supported for local modules"};
+            auto& members = exporting ? imported.reexports : imported.selections;
             advance(); // '{'
             do {
-                Reexport item{FieldName{cur_.pos, expect_name("a name to re-export")}, {}};
+                Reexport item{FieldName{cur_.pos, expect_name(exporting ? "a name to re-export" : "a name to import")}, {}};
                 if (is_word("as")) {
                     advance();
-                    item.alias = {cur_.pos, expect_name("a re-export alias")};
+                    item.alias = {cur_.pos, expect_name(exporting ? "a re-export alias" : "an imported member alias")};
                 }
-                imported.reexports.push_back(std::move(item));
+                members.push_back(std::move(item));
                 if (!is_punct(",")) break;
                 advance();
             } while (!is_punct("}"));
-            expect_punct("}", "after the named re-exports");
+            expect_punct("}", exporting ? "after the named re-exports" : "after the selected imports");
         } else if (is_word("as")) {
             advance();
             imported.alias_pos = cur_.pos;
@@ -1215,11 +1220,15 @@ private:
         unexpected("'>' " + std::string(context));
     }
 
-    std::string parse_dotted_name(std::string_view what, bool reexport = false) {
+    std::string parse_dotted_name(std::string_view what, bool reexport = false, bool* selected = nullptr) {
         std::string name = expect_name(what);
         while (is_punct(".")) {
             advance();
             if (reexport && is_punct("{")) return name;
+            if (selected && (is_punct("{") || is_punct("*"))) {
+                *selected = true;
+                return name;
+            }
             name += "." + expect_name(what);
         }
         if (reexport) unexpected("'.{' followed by named re-exports");

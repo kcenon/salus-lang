@@ -854,6 +854,107 @@ fn main() {
                     self.assertTrue(run.stderr.startswith(f"{self.source}:2:{declaration.index(token) + 1}: "),
                                     run.stderr)
 
+    def test_private_selected_imports_link_real_unit_types_functions_and_public_aliases(self):
+        root = self.modules({
+            "lib/units.sal": """module lib.units;
+export struct Dose { export mass: f64[mg]; }
+export fn mass() -> f64[mg] { 5.0[mg] }
+export fn weight() -> f64[kg] { 70.0[kg] }
+fn internal() -> f64[kg] { 0.0[kg] }
+""",
+            "lib/facade.sal": """module lib.facade;
+export import lib.units.{mass as dose_mass};
+import lib.units.{weight as internal_weight};
+export fn check_weight() -> bool { internal_weight() == 70.0[kg] }
+""",
+        })
+        project = root / "projects" / "witness.salproj"
+        project.parent.mkdir()
+        project.write_text(f'entry "../{self.source.name}";\n', encoding="utf-8")
+        body = """module experiment;
+import lib.units.{Dose as Sample, weight as kg,};
+import lib.facade.*;
+fn measure(n: Sample) -> f64[mg] { n.mass }
+fn main() {
+    let sample = Sample { mass: dose_mass() };
+    assert(check_weight());
+    assert(kg() == 70.0[kg]);
+    let result: f64[mg] = measure(sample);
+    io::println(result);
+}
+"""
+        self.write(body)
+        checked = invoke("check", project)
+        self.assertEqual((checked.returncode, checked.stdout, checked.stderr), (0, "", ""))
+        for run in (invoke("run", "--engine", "ast", project), invoke("run", "--engine", "mir", project),
+                    self.native(project)):
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "5 mg\n", ""))
+        inspected = invoke("inspect", "--project", project, self.source)
+        self.assertEqual(inspected.returncode, 0, inspected.stderr)
+        data = json.loads(inspected.stdout)
+        for token, origin in (("Sample) ->", "lib/units.sal"), ("kg() ==", "lib/units.sal"),
+                              ("dose_mass()", "lib/units.sal"), ("check_weight()", "lib/facade.sal")):
+            row, column = next((i, line.index(token)) for i, line in enumerate(body.splitlines()) if token in line)
+            definition = next(o["definition"] for o in data["occurrences"]
+                              if o["range"]["start"] == {"line": row, "character": column} and "definition" in o)
+            self.assertEqual(data["definitionSources"][str(definition["source"])]["path"], origin)
+        formatted = self.fmt(body.replace(".{", " . { ").replace(".*", " . *").encode())
+        self.assertEqual(formatted.returncode, 0, formatted.stderr)
+        self.assertIn(b"import lib.facade.*;", formatted.stdout)
+        self.assertEqual(self.fmt(formatted.stdout).stdout, formatted.stdout)
+        prompt = self.repl("kg()\ndose_mass()\n:quit\n", "--engine", "native", project)
+        self.assertEqual((prompt.returncode, prompt.stdout, prompt.stderr), (0, "70 kg\n5 mg\n", ""))
+        wrong = body.replace("let result: f64[mg] = measure(sample);",
+                             "let result: f64[mL/h] = measure(sample) / kg();")
+        self.write(wrong)
+        run = invoke("check", project)
+        self.assertEqual((run.returncode, run.stdout), (1, ""))
+        rejection = wrong.splitlines()[8]
+        operator = rejection.index(" / ") + 2
+        self.assertIn(f"{self.source}:9:{operator}: [E_UNIT]", run.stderr)
+        self.assertIn("the units measure different quantities", run.stderr)
+
+    def test_private_selected_imports_reject_ambiguity_and_do_not_reexport(self):
+        self.modules({
+            "lib/source.sal": ("module lib.source; export fn value() {} fn hidden() {}\n"
+                               "struct Secret; export fn expose() -> Secret { Secret {} }\n"),
+            "lib/other.sal": "module lib.other; export fn value() {}\n",
+            "lib/bridge.sal": "module lib.bridge; import lib.source.{value as selected}; export fn call() { selected(); }\n",
+        })
+        self.modules({"lib/errors.sal": "module lib.errors; export enum Error { Failure }\n"})
+        self.write("module experiment; import lib.errors.{Error}; "
+                   "fn make() -> Result<void, Error> {} fn main() {}")
+        explicit = invoke("check", self.source)
+        self.assertEqual((explicit.returncode, explicit.stdout), (1, ""))
+        self.assertIn("[E_TYPE] supported Result types", explicit.stderr)
+        self.write("module experiment; import lib.errors.{Error}; "
+                   "fn make() -> Result<void> {} fn main() { let _ = make(); }")
+        self.assertEqual(invoke("check", self.source).returncode, 0)
+        for header, body, code, reason in (
+            ("import lib.source.{hidden};", "", "E_MODULE_PRIVATE", "private to module"),
+            ("import lib.source.{missing};", "", "E_NAME", "has no member `missing`"),
+            ("import lib.source.{value as main};", "", "E_NAME", "conflicts"),
+            ("import lib.source.*; import lib.other.*;", "", "E_NAME", "conflicts"),
+            ("import lib.source.{value as s}; import lib.other as s;", "", "E_MODULE_QUALIFIER", "selected import"),
+            ("import lib.other as s; import lib.source.{value as s};", "", "E_NAME", "conflicts"),
+            ("import lib.bridge;", "bridge::selected();", "E_NAME", "selected"),
+            ("import lib.bridge.*;", "selected();", "E_NAME", "selected"),
+            ("import lib.source.*;", "hidden();", "E_NAME", "hidden"),
+            ("import lib.source.*;", "source::value();", "E_NAME", "not a built-in namespace"),
+            ("import lib.source.{expose};", "let x = expose();", "E_MODULE_PRIVATE", "private to its module"),
+            ("import med.units.*;", "", "E_MODULE_UNSUPPORTED", "local modules"),
+            ("import lib.source {value};", "", "E_SYNTAX", "after the import"),
+            ("import lib.source*;", "", "E_SYNTAX", "after the import"),
+            ("import lib.source.{value as i32};", "", "E_NAME", "built-in name"),
+            ("import lib.source.*; import lib.source.{value};", "", "E_NAME", "conflicts"),
+        ):
+            with self.subTest(header=header, body=body):
+                self.entry(header, body)
+                result = invoke("run", self.source)
+                self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
+                self.assertIn(f"[{code}]", result.stderr)
+                self.assertIn(reason, result.stderr)
+
     def test_project_checks_resolve_from_the_entry_directory_and_link_a_diamond_once(self):
         root = self.modules({
             "lib/base.sal": "module lib.base;\nexport fn one() -> i32 { 1 }\n",

@@ -113,3 +113,17 @@ PYTHON
 python3 -IB tests/doc/test_compiler_examples.py CompilerExamples.test_actual_binding_example_uses_typed_result_wrapper
 python3 -IB tests/g2/test_engine_parity.py compiler/prototype/build/salus -k checked_results
 ```
+
+## 로컬 묶음·와일드카드 가져오기 뒤 다시 확인한 결과
+
+로컬 모듈의 `import p.{Type, f as alias};`와 `import p.*;`가 현재 파일에 공개 함수·타입을 가져온다. 와일드카드는 대상의 명시적인 재수출도 포함한다. 대상 내부의 비공개 가져오기와 비공개 선언은 밖으로 전달하지 않는다. 다른 가져오기나 선언과 이름이 충돌하면 진단한다. 실제 프로젝트의 상대 경로, 타입의 정의 위치, AST·MIR·네이티브와 네이티브 REPL에서 이 규칙을 확인했다. 그 프로젝트의 단위 계산은 세 엔진에서 `5 mg`를 출력했다. 같은 프로젝트에서 질량을 질량으로 나눈 식을 `f64[mL/h]`에 넣으면 나눗셈 위치인 9행 45열에서 `E_UNIT`이 났다. 이 프로젝트는 문서 원본과 별도의 대조다. [로컬 모듈 회귀](../../tests/prototype/test_cli.py) · [모듈 사용법](../usage.md#로컬-모듈의-공개-이름-재수출하기)
+
+98건의 원본 코드와 기대 진단 표지를 그대로 검사했다. 57건 일반 통과·1건 지정 진단 일치·33건 중단·7건 유보와 표지 1건 일치·14건 미관측·6건 유보가 유지됐다.
+
+- 03 단위 예제의 첫 진단은 원본 98행 18열의 `*` 구문 오류에서 98행 8열의 `E_MODULE_UNSUPPORTED`로 바뀌었다. `med.units`의 심볼 목록을 시제품에서 읽을 수 없다. 106행의 `E_UNIT`은 미관측이다. 외부 `sensor` 값도 원본에 선언돼 있지 않다. [03 단위 예제](../03-safety.md#35-단위-타입ucum)
+- 06 게이트웨이 예제에서는 81행 17열과 82행 23열의 가져오기 구문 오류가 사라졌다. 88행 34열의 이름 있는 인자 오류 때문에 이 블록은 모듈 연결로 넘어가지 않는다. 06 좌표 예제는 여전히 174행의 본문 안 마커 선언과 외부 좌표 값의 문맥이 필요하다. 03 PHI 예제에는 본문 구조체와 `Phi<PersonName>` 등 별도 타입 기능이 남아 있다. [06 영상 예제](../06-pacs-3d.md) · [03 PHI 예제](../03-safety.md#37-phi와-비밀-값)
+
+```sh
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k private_selected_imports
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```
