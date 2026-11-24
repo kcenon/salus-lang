@@ -145,6 +145,7 @@ struct Expr {
     std::vector<MatchArm> arms; // Match, IfLet, WhileLet, For에 쓴다.
     std::vector<Parameter> params{}; // MoveClosure에만 해당한다.
     bool implicit_else = false; // 실패 블록을 작성하지 않은 IfLet은 불일치 시 void를 낸다.
+    std::vector<FieldName> argument_labels{}; // Call/Method의 args와 대응한다. 위치 인자의 이름은 비어 있다.
 };
 
 struct Statement {

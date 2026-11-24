@@ -210,3 +210,28 @@ python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k inferr
 python3 -IB -m unittest discover -s tests/doc
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
+
+## 이름 있는 함수 인자
+
+§2.4와 설계 문법의 `call_args`에 따라 위치 인자를 먼저 쓰고 나머지 인자를 이름으로 지정할 수 있다. 주어진 식을 왼쪽부터 한 번씩 평가하고 이름이 가리키는 매개변수에 값을 전달한다. 이번 시제품 범위는 선언된 인자를 모두 전달하는 사용자 함수와 지역 소유 클로저다. 기본값과 내장 함수의 이름 있는 인자는 후속 범위다. [설계 예제](../02-syntax.md#24-함수) · [문법](../../spec/grammar.ebnf)
+
+가져온 `score(first: i32, weight: f64[mg], last: i32)`를 `score(trace(1), last: trace(3), weight: 2[mg])`로 호출했다. AST·MIR·네이티브는 인자 효과 `1`, `3`과 반환값 `13`을 같은 순서로 냈다. 계약의 `weight`와 호출 식의 물리적 위치도 검사했다. 역순 이름 호출에서 첫 식이 소유한 값을 만든 후 둘째 식이 패닉한 경우, 세 실행기 모두 생성 효과와 소멸 효과를 각각 한 번 기록했고 나머지 인자와 피호출자 본문을 건너뛰었다. 중복·알 수 없는 이름·누락·뒤늦은 위치 인자·타입 불일치·이동 및 대여 충돌을 검사했다. [CLI 회귀](../../tests/prototype/test_cli.py)
+
+한정·선택 import, 클로저, 비동기 태스크, 순차와 병렬 CPU 잡, REPL 호출에서 같은 매개변수 배치를 확인했다. 실행 중인 함수나 네이티브 셀이 계속 사용할 수 있는 이름 슬롯이 달라지면 리로드는 현재 판을 유지한다. 실행 전이나 빈 프롬프트에서는 선언과 이름 있는 호출을 함께 수정한 후보를 다시 검사해 적용한다. 위치 인자만 쓰는 호출은 매개변수 이름을 바꿔도 기존 리로드 동작을 따른다. [리로드와 영향 분석 회귀](../../tests/prototype/test_cli.py)
+
+문서·예제 98건의 설계 문법이 통과했다. 전체 실제 검사에서 인자 목록의 `:`에 대한 `E_SYNTAX`가 40건에서 0건으로 줄었다. §2.4 원문은 기본값 선언을 포함한 기존 구문에서 계속 중단됐다. 다음은 같은 원문을 전후로 비교한 사례다.
+
+| 원본 블록 | 변경 전 | 변경 후 |
+| --- | --- | --- |
+| [§3.10](../03-safety.md#310-실패-모델-패닉에서-안전-상태로), 221행 | 221행 25열의 이름 있는 인자에서 `E_SYNTAX` | 224행 35열의 클로저 `\|`에서 `E_SYNTAX` |
+| [REST 클라이언트](../05-network-hl7.md#rest-클라이언트), 197행 | 197행 66열 이름 있는 인자, 200행 23열의 `::<…>`, 206행 5열의 `for await`에서 `E_SYNTAX` | 200행 23열과 206행 5열의 `E_SYNTAX` |
+| [영상 문서](../06-pacs-3d.md), 129행 | 130행 81열의 이름 있는 인자에서 `E_SYNTAX` | 130행 11열 `dicomweb::Client::connect`에서 `E_NAME` |
+
+타입 검사 결과는 통과 57건, 지정 진단 일치 3건, 중단 28건, 지정 진단 불일치 3건, 유보 7건이다. 진단 표지 21개 중 일치 3개, 미관측 8개, 다른 코드 4개, 유보 6개다. 새로 관측된 코드 네 곳은 README 65행, 06 문서 92행과 독립 예제 `radiology_gateway.sal` 106·151행의 기존 `E_BORROW` 기대 행이다. [문서 회귀](../../tests/doc/test_compiler_examples.py)
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k named_arguments
+python3 -IB -m unittest discover -s tests/doc
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```

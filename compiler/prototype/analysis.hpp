@@ -151,6 +151,10 @@ struct ExprInfo {
     Builtin builtin = Builtin::None;  // Call의 해석된 내장 함수다.
     live_io::Op live_op = live_io::Op::BytesNew;
     std::vector<bool> borrowed_args;
+    std::vector<std::size_t> argument_slots; // 소스 인자 인덱스에서 매개변수 슬롯으로. 숨은 캡처는 별도다.
+    std::size_t argument_slot(std::size_t source) const {
+        return argument_slots.empty() ? source : argument_slots[source];
+    }
     bool predicate_call = false;
     const ClosureInfo* closure = nullptr; // 지역 클로저 생성이나 호출이다.
     const Function* callee = nullptr; // Call의 해석된 사용자 함수다.

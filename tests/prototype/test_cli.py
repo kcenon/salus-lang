@@ -2746,6 +2746,202 @@ async fn later() { time::sleep_until(3).await; assert(true); }''')
     def repl(self, cells, *args):
         return subprocess.run(self.repl_command(*args), input=cells, text=True, capture_output=True, timeout=12)
 
+    def test_named_arguments_keep_source_order_and_call_imported_or_local_functions(self):
+        self.source.with_name("codec.sal").write_text('''module codec;
+export fn score(first: i32, weight: f64[mg], last: i32) -> i32 pre(weight == 2[mg]) {
+    10 * first + last
+}
+''', encoding="utf-8")
+        self.write('''module proof;
+import codec as api;
+import codec.{score as ranked};
+fn trace(value: i32) -> i32 { io::println(value); value }
+fn main() {
+    io::println(api::score(trace(1), last: trace(3), weight: 2[mg],));
+    io::println(ranked(last: trace(4), weight: 2[mg], first: trace(5)));
+    let offset: i32 = 6;
+    let combine = move |left: i32, right: i32| { offset + 10 * left + right };
+    io::println(combine(right: trace(8), left: trace(7)));
+}
+''')
+        self.assert_engines((0, "1\n3\n13\n4\n5\n54\n8\n7\n84\n", ""))
+        formatted = self.fmt(b"module proof;fn main(){f(1,last : 3,weight:2[mg],);}")
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, b""))
+        self.assertIn(b"f(1, last: 3, weight: 2[mg],);", formatted.stdout)
+        self.assertEqual(self.fmt(formatted.stdout).stdout, formatted.stdout)
+
+    def test_named_arguments_route_spawned_tasks_and_cpu_jobs(self):
+        self.write('''module proof;
+fn trace(value: i32) -> i32 { io::println(value); value }
+fn rank(first: i32, last: i32) -> i32 { 10 * first + last }
+async fn send(first: i32, queue: Channel<i32>, last: i32) {
+    queue.send(rank(first, last)).await;
+}
+async fn main() {
+    let ch = channel::bounded(1);
+    task::scope(async |scope| {
+        scope.spawn(send(last: trace(2), first: trace(1), queue: ch));
+        let received = ch.recv().await;
+        io::println(received);
+        scope.spawn_parallel(rank(last: trace(4), first: trace(3)));
+        let joined = scope.join_next().await;
+        io::println(joined);
+    }).await;
+}
+''')
+        self.assert_engines((0, "2\n1\n12\n4\n3\n34\n", ""), (), ("--job-workers", "2"))
+        source = '''module proof;
+fn rank(value: i32, shared: AtomicI32) -> i32 { value }
+async fn main() {
+    let atomic = AtomicI32::new(0);
+    task::scope(async |scope| {
+        scope.spawn_parallel(rank(shared: atomic, value: 3));
+    }).await;
+}
+'''
+        result = self.reject(source, "E_TYPE", 6)
+        self.assertIn(":6:43: [E_TYPE] a CPU job cannot capture a shared AtomicI32", result)
+
+    def test_named_arguments_dispose_evaluated_values_after_failure_in_source_order(self):
+        self.write('''module proof;
+struct Token { n: i32; ~Token() { io::println(self.n + 100); } }
+fn make(n: i32) -> Token { io::println(n); Token { n } }
+fn take(first: Token, second: Token, third: Token) { io::println(999); }
+fn main() {
+    take(third: make(3), first: { assert(false); make(1) }, second: make(2));
+}
+''')
+        error = f"{self.source}:6:35: [E_RUNTIME] assertion failed\n"
+        self.assert_engines((1, "3\n103\n", error))
+
+    def test_named_arguments_point_to_bad_labels_values_and_source_order(self):
+        prefix = "module proof;\nfn combine(first: i32, last: i32) {}\nfn main() { "
+        for call, token, code, message in (
+            ("combine(first: 1, first: 2)", "first: 2", "E_TYPE", "supplied more than once"),
+            ("combine(1, first: 2)", "first: 2", "E_TYPE", "supplied more than once"),
+            ("combine(1, unknown: 2)", "unknown", "E_NAME", "has no parameter named"),
+            ("combine(last: 2)", "combine", "E_TYPE", "missing argument for parameter `first`"),
+            ("combine(last: 2, 1)", "1)", "E_SYNTAX", "positional arguments must precede"),
+            ("combine(last: true, first: 1)", "true", "E_TYPE", "argument 1 (`last`)"),
+            ("io::println(value: 1)", "value", "E_TYPE", "accepts only positional arguments"),
+        ):
+            with self.subTest(call=call):
+                result = self.reject(prefix + call + "; }\n", code, 3)
+                column = len("fn main() { ") + call.index(token) + 1
+                self.assertIn(f":3:{column}: [{code}]", result)
+                self.assertIn(message, result)
+        source = '''module proof;
+struct Token;
+fn take(first: Token, last: Token) {}
+fn main() { let held = Token {}; take(last: held, first: held); }
+'''
+        result = self.reject(source, "E_MOVE", 4)
+        column = source.splitlines()[3].rindex("held") + 1
+        self.assertIn(f":4:{column}: [E_MOVE]", result)
+        source = '''module proof;
+fn share(first: &mut Bytes, last: &mut Bytes) {}
+fn main() { let held = bytes::new(1); share(last: held, first: held); }
+'''
+        result = self.reject(source, "E_MOVE", 3)
+        column = source.splitlines()[2].rindex("held") + 1
+        self.assertIn(f":3:{column}: [E_MOVE]", result)
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_named_arguments_keep_native_direct_and_compiled_prompt_calls_consistent(self):
+        self.write("module proof; fn rank(first: i32, last: i32) -> i32 { first * 10 + last }")
+        cells = "rank(last: 2, first: 5)\nlet n: i32 = 6;\nrank(last: n, first: 5)\n"
+        for options in ((), ("--engine", "native")):
+            result = self.repl(cells, *options, self.source)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "52\nn : i32\n56\n", ""))
+
+    def test_named_arguments_affect_the_git_body_comparison(self):
+        self.git("init", "-q")
+        source = '''module proof;
+fn rank(first: i32, last: i32) -> i32 { first * 10 + last }
+fn main() { io::println(rank(last: 5, first: 2)); }
+'''
+        self.write(source)
+        base = self.revision()
+        self.write(source.replace("last: 5, first: 2", "first: 5, last: 2"))
+        changed = self.revision()
+        self.assertEqual([(c["kind"], c["after"]["name"]) for c in self.impact(base + ".." + changed)["changes"]],
+                         [("modified", "main")])
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_named_arguments_negotiate_parameter_labels_for_mir_reload(self):
+        source = '''module proof;
+fn rank(first: i32, last: i32) -> i32 { first * 10 + last }
+fn gate() { io::println(0); }
+fn unused() { rank(last: 2, first: 5); }
+fn main() {
+    let choose = move |n: i32| { rank(last: 2, first: n) };
+    gate();
+    io::println(choose(5));
+}
+'''
+        self.write(source)
+        with self.live_debugger() as (child, prompt):
+            renamed = source.replace("last", "end")
+            self.write(renamed)
+            self.assertIn("updated function bodies", prompt("reload"))
+            prompt("b 3")
+            self.assertIn("[breakpoint]", prompt("c"))
+            positional = (renamed.replace("rank(end: 2, first: 5)", "rank(5, 2)")
+                          .replace("rank(end: 2, first: n)", "rank(n, 2)"))
+            self.write(positional)
+            self.assertIn("updated function bodies", prompt("reload"))
+            self.write(positional.replace("end", "last"))
+            self.assertIn("type layout changed", prompt("reload"))
+            out, err = child.communicate(b"c\n", timeout=12)
+        self.assertEqual((child.returncode, out), (0, b"0\n52\n"), err)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_named_arguments_of_unreachable_spawn_allow_reload(self):
+        source = '''module proof;
+async fn worker(first: i32, last: i32) {}
+fn gate() { io::println(0); }
+async fn main() {
+    gate();
+    task::scope(async |scope| {
+        scope.spawn(worker(last: { assert(false); 2 }, first: 1));
+    }).await;
+}
+'''
+        self.write(source)
+        with self.live_debugger() as (child, prompt):
+            prompt("b 3")
+            self.assertIn("[breakpoint]", prompt("c"))
+            self.write(source.replace("first: i32, last: i32", "last: i32, first: i32"))
+            self.assertIn("updated function bodies", prompt("reload"))
+            out, err = child.communicate(b"q\n", timeout=12)
+        self.assertEqual((child.returncode, out), (0, b""), err)
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_named_arguments_protect_the_active_native_cell_during_reload(self):
+        source = '''module proof;
+fn rank(first: i32, last: i32) -> i32 { first * 10 + last }
+fn gate(value: i32) -> i32 { value }
+fn unused() { rank(last: 2, first: 5); }
+fn wrapper(value: i32) -> i32 { gate(value); rank(last: 2, first: value) }
+'''
+        self.write(source)
+        with self.live_native_repl(self.source) as (child, console, _, _):
+            console("let n: i32 = 2;\n", "n : i32")
+            self.native_pause(child, ":break gate\nrank(last: n, first: gate(5))\n", "proof::gate", 1)
+            self.write(source.replace("first: i32, last: i32", "last: i32, first: i32"))
+            refused = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
+            self.assertIn(b"named argument parameters changed", refused)
+            console(":continue\n", "52")
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+            console("rank(last: 2, first: 5)\n", "52")
+            self.native_pause(child, "wrapper(5)\n", "proof::gate", 2)
+            self.write(source)
+            refused = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
+            self.assertIn(b"named argument parameters changed", refused)
+            console(":continue\n", "52")
+            out, err = child.communicate(timeout=12)
+        self.assertEqual((child.returncode, out, err), (0, b"", b""))
+
     def test_inferred_result_moves_owned_success_and_checks_each_return(self):
         self.write('''module proof;
 struct Token { n: i32; ~Token() { io::println(self.n); } }

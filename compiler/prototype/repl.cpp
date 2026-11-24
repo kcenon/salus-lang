@@ -234,6 +234,7 @@ struct NativePrompt {
 struct ActiveNativeCell {
     const Function& expression;
     const detail::CellBindings& prior_bindings;
+    const mir::NamedParameters& named_parameters;
     PureFunctions required_pure;
 };
 
@@ -245,6 +246,16 @@ bool changes_required_effects(const detail::Effects& effects, const PureFunction
 }
 
 struct NativeSession;
+
+struct ActiveNativeCode {
+    ActiveNativeCode*& top;
+    ActiveNativeCode* outer;
+    const mir::NamedParameters& named_parameters;
+
+    ActiveNativeCode(ActiveNativeCode*& stack, const mir::NamedParameters& names)
+        : top(stack), outer(std::exchange(stack, this)), named_parameters(names) {}
+    ~ActiveNativeCode() { top = outer; }
+};
 
 struct ActiveNativePredicate {
     ActiveNativePredicate*& top;
@@ -281,6 +292,7 @@ struct NativeCallbacks {
     bool double_panic = false;
     bool skip_destructors = false;
     ActiveNativeCell* active = nullptr;
+    ActiveNativeCode* code = nullptr;
     ActiveNativePredicate* predicate = nullptr;
 };
 
@@ -413,8 +425,9 @@ struct NativeSession {
 
     // Preserve the direct console-call shortcut and its breakpoint semantics for literal arguments.
     std::optional<mir::Type> direct_call(const Expr& call, const detail::Analysis& analysis, bool type_only,
-                                         mir::NativeReplValue& result) const {
-        const auto* callee = analysis.exprs.at(&call).callee;
+                                         mir::NativeReplValue& result, NativeCallbacks& callbacks) const {
+        const auto& checked = analysis.exprs.at(&call);
+        const auto* callee = checked.callee;
         if (!callee || call.kind != Expr::Kind::Call) return std::nullopt;
         for (const auto& arg : call.args) {
             if (arg.kind != Expr::Kind::Boolean && arg.kind != Expr::Kind::String &&
@@ -427,16 +440,18 @@ struct NativeSession {
         std::vector<mir::NativeReplValue> args(call.args.size());
         for (std::size_t i = 0; i < call.args.size(); ++i) {
             const auto& value = call.args[i];
+            auto& parameter = args[checked.argument_slot(i)];
             if (value.kind == Expr::Kind::Boolean) {
-                args[i].scalar = value.text == "true";
+                parameter.scalar = value.text == "true";
             } else if (value.kind == Expr::Kind::String) {
                 OwnedText text(native::make_text(value.text), salus_text_release);
-                args[i].text = text.get();
+                parameter.text = text.get();
                 text_args.push_back(std::move(text));
             } else {
-                args[i].scalar = *analysis.exprs.at(&value).i32_literal;
+                parameter.scalar = *analysis.exprs.at(&value).i32_literal;
             }
         }
+        const ActiveNativeCode invocation(callbacks.code, module.functions[index].named_parameters);
         library.call(index, 1, args.data(), &result);
         return type;
     }
@@ -467,7 +482,7 @@ struct NativeSession {
             throw Diagnostic{cell.pos, "E_TYPE", "native prompt bindings require a supported copy type"};
         NativeBindingFrame returned;
         const auto direct = declaration ? std::nullopt :
-            direct_call(root.values.front(), analysis, type_only, returned.values.front());
+            direct_call(root.values.front(), analysis, type_only, returned.values.front(), callbacks);
         std::vector<std::string> staged_names;
         mir::Type result_type;
         if (direct) {
@@ -488,7 +503,7 @@ struct NativeSession {
                 const mir::NativeReplLibrary compiled(code, &callbacks, dispatch, write, read,
                     native_repl_panic, native_repl_check_call, native_repl_new_object, native_repl_drop_object,
                     sanitize_native, true);
-                ActiveNativeCell active{cell, prompt.bindings, {}};
+                ActiveNativeCell active{cell, prompt.bindings, code.functions.front().named_parameters, {}};
                 add_pure_functions(active.required_pure, required_pure);
                 callbacks.active = &active;
                 const auto clear_cell = [](NativeCallbacks* context) { context->active = nullptr; };
@@ -613,6 +628,13 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
                     throw std::runtime_error("module interface changed; use :load at the prompt" +
                         (files.size() > 1 ? " (" + files[i].path + ')' : std::string{}));
             }
+            const auto confirm_labels = [&](const mir::NamedParameters& names) {
+                if (!mir::accepts_named_parameters(declarations, names))
+                    throw std::runtime_error("named argument parameters changed; use :load at the prompt");
+            };
+            for (auto* active = callbacks.code; active; active = active->outer)
+                confirm_labels(active->named_parameters);
+            if (callbacks.active) confirm_labels(callbacks.active->named_parameters);
         }
         detail::Effects effects;
         const auto analysis = detail::analyze(declarations, false, nullptr, &effects, previous ? &previous->markers : nullptr);
@@ -802,6 +824,7 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
                                    detail::reaching_callers(generation->effects.callees, {fn}));
             }
         }
+        const ActiveNativeCode invocation(callbacks.code, generation->module.functions[index].named_parameters);
         generation->library.call(index, std::max(depth, 1), args, result);
     };
     try { session = build(source_path, nullptr); }

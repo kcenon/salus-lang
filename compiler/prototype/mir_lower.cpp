@@ -132,6 +132,32 @@ private:
 using Scope = detail::Bindings<Index>;
 using FunctionIds = Types::FunctionIds;
 
+void remember_named_parameters(Function& caller, const Expr& expression, const detail::ExprInfo& checked) {
+    if (checked.argument_slots.empty() || checked.closure) return;
+    auto& names = caller.named_parameters[{checked.callee->pos.file, checked.callee->name}];
+    for (Index i = 0; i < expression.argument_labels.size(); ++i) {
+        const auto& label = expression.argument_labels[i].name;
+        if (!label.empty()) names.emplace(checked.argument_slot(i), label);
+    }
+}
+
+// Calls into local closures stay in the caller's generation even after a reload.
+void inherit_closure_arguments(Module& module) {
+    std::vector<bool> checked(module.functions.size());
+    const auto include = [&](const auto& visit, Index index) -> void {
+        if (checked[index]) return;
+        checked[index] = true;
+        auto& function = module.functions[index];
+        for (const auto& inst : function.code) {
+            if (!inst.local_closure_call) continue;
+            visit(visit, inst.target);
+            for (const auto& [target, slots] : module.functions[inst.target].named_parameters)
+                function.named_parameters[target].insert(slots.begin(), slots.end());
+        }
+    };
+    for (Index i = 0; i < module.functions.size(); ++i) include(include, i);
+}
+
 class Lowerer {
 public:
     Lowerer(const detail::Analysis& analysis, const FunctionIds& ids, Types& types, Function& fn,
@@ -1065,8 +1091,10 @@ private:
         if (meta.method == detail::Method::Spawn || meta.method == detail::Method::SpawnJob) {
             args.push_back(expression(e.args.front(), scope, true));
             const Expr& call = e.args.at(1);
-            for (const auto& arg : call.args) {
-                args.push_back(expression(arg, scope));
+            const auto& checked = analysis_.exprs.at(&call);
+            args.resize(1 + call.args.size());
+            for (Index n = 0; n < call.args.size(); ++n) {
+                args[1 + checked.argument_slot(n)] = expression(call.args[n], scope);
                 if (!live_) return none;
             }
             const Op op = meta.method == detail::Method::SpawnJob ? Op::SpawnJob : Op::Spawn;
@@ -1082,14 +1110,17 @@ private:
                 args.push_back(priority);
             }
             const Index at = append(op, e.pos, none, std::move(args));
-            fn_.code[at].target = ids_.at(analysis_.exprs.at(&call).callee);
+            fn_.code[at].target = ids_.at(checked.callee);
+            remember_named_parameters(fn_, call, checked);
             check(e.pos);
             return none;
         }
+        const Index hidden = args.size();
+        args.resize(hidden + e.args.size());
         for (Index n = 0; n < e.args.size(); ++n) {
             const bool receiver = n == 0 && (e.kind == K::Field || e.kind == K::Index || e.kind == K::Method);
             const bool borrowed = n < meta.borrowed_args.size() && meta.borrowed_args[n];
-            args.push_back(expression(e.args[n], scope, receiver || borrowed));
+            args[hidden + meta.argument_slot(n)] = expression(e.args[n], scope, receiver || borrowed);
             if (!live_) return none;
         }
         Op op;
@@ -1183,6 +1214,7 @@ private:
         if (op == Op::Unary || op == Op::Binary) i.text = e.text;
         if (op == Op::MakeRange) i.integer = is_inclusive_range(e.text);
         if (op == Op::Call) {
+            remember_named_parameters(fn_, e, meta);
             i.target = ids_.at(meta.callee);
             i.predicate_call = meta.predicate_call;
             i.local_closure_call = meta.closure != nullptr;
@@ -1286,6 +1318,7 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
         Lowerer(analysis, ids, types, fn, timed && f.is_async, debug).body(f);
         module.functions.push_back(std::move(fn));
     }
+    inherit_closure_arguments(module);
     return module;
 }
 

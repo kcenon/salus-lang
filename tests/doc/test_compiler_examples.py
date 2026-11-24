@@ -94,6 +94,8 @@ class CompilerExamples(unittest.TestCase):
             ("let value: i32 = true;", 2, "expected-errors", "matched"),
             ("let n: i32 = 300;\nlet b: u8 = u8::try_from(n)?;", None, "accepted", None),
             ("let value: i32 = 8;\nvalue", None, "accepted", None),
+            ("module demo;\nfn score(a: i32, b: i32, c: i32) -> i32 { a + b + c }\n"
+             "fn main() { let n = score(1, c: 3, b: 2); }", None, "accepted", None),
             ("fn broken() -> i32 { ... }", None, "blocked", None),
         )
         for text, line, status, expected in inputs:
@@ -109,6 +111,19 @@ class CompilerExamples(unittest.TestCase):
                     self.assertEqual(item["wrapper"], "async-result-inferred")
                 if expected:
                     self.assertEqual(item["expectations"], [{"line": line, "code": "E_TYPE", "status": expected}])
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_actual_named_arguments_remove_the_original_colon_diagnostics(self):
+        original = {(s.path, s.line): s for s in scan(ROOT)[1]}
+        for path, line in (("docs/03-safety.md", 221), ("docs/05-network-hl7.md", 197),
+                           ("docs/06-pacs-3d.md", 129)):
+            with self.subTest(path=path, line=line):
+                snippet = original[path, line]
+                marker = {"path": path, "kind": snippet.kind, "line": line,
+                          "mode": "normal", "detail": "normal", "expectations": []}
+                result = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {})
+                self.assertFalse(any(d["code"] == "E_SYNTAX" and "argument list, found ':'" in d["message"]
+                                     for d in result["diagnostics"]), result)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_actual_value_tail_preserves_section_parameters_import_and_coordinates(self):

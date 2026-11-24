@@ -82,6 +82,7 @@ struct Frame {
     std::uint64_t debug_id = 0; // 디버거 아래에서 호출마다 고유하다.
     Index site = none;          // 이 프레임의 가장 최근 Site이다(디버그 lowering).
     Index debug_pc = none;      // 중단된 호출이나 채널 연산을 포함한 활성 명령이다.
+    std::shared_ptr<const NamedParameters> named_lease{};
 };
 
 // 이미 되감기 중에 발생한 패닉은 이후의 모든 정리를 건너뛰고,
@@ -166,6 +167,8 @@ private:
         const Function& fn = image->functions.at(index);
         frames_.push_back(Frame{image, &fn, revision, std::move(retained), std::move(lease), std::vector<Value>(fn.slots.size()),
                                 0, result_slot, debugger_ ? debugger_->frame_started() : 0, none});
+        if (debugger_ && debugger_->live && !job_image_)
+            frames_.back().named_lease = debugger_->live->retain_named_parameters(fn.named_parameters);
     }
 
     // -- 디버깅 -------------------------------------------------------------

@@ -12,6 +12,7 @@
 #include <functional>
 #include <iosfwd>
 #include <limits>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -141,6 +142,9 @@ struct Binding {
     std::string unit; // 수량의 표시 접미사이며, 그 외에는 비어 있다.
 };
 
+using NamedParameters = std::map<std::pair<std::uint32_t, std::string>, std::map<std::size_t, std::string>>;
+bool accepts_named_parameters(const salus::Program& program, const NamedParameters& labels);
+
 struct Function {
     std::string name;
     Position pos;
@@ -152,6 +156,7 @@ struct Function {
     Index protected_result = none; // 패닉 시 매개변수 다음에 보류 중인 결과를 해제한다.
     std::vector<Binding> bindings; // 디버그 로워링 전용이다.
     std::vector<Index> debug_scopes; // 각 명령어의 렉시컬 스코프이며, 일반 로워링에서는 비어 있다.
+    NamedParameters named_parameters{}; // 이 프레임과 이 프레임에 고정된 클로저의 이름 있는 호출이다.
 };
 
 // 인터프리터를 관찰하는 디버그 세션이다. 훅은 한 번에 하나의 협력적

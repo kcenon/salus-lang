@@ -1,4 +1,5 @@
 #include "reload_interface.hpp"
+#include "mir.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -20,7 +21,7 @@ bool same_type(const ast::TypeRef& a, const ast::TypeRef& b) {
     return a.name == b.name;
 }
 
-// 이름 있는 초기화 필드(Construct 전용).
+// 이름 있는 초기화 필드와 호출 인자 이름.
 bool same_field_name(const ast::FieldName& a, const ast::FieldName& b) {
     return a.name == b.name;
 }
@@ -63,6 +64,7 @@ bool same_expr(const ast::Expr& a, const ast::Expr& b) {
                 std::ranges::equal(x.patterns, y.patterns, same_pattern);
         })
         && std::ranges::equal(a.fields, b.fields, same_field_name)
+        && std::ranges::equal(a.argument_labels, b.argument_labels, same_field_name)
         && std::ranges::equal(a.params, b.params, [](const ast::Parameter& x, const ast::Parameter& y) {
             return x.name == y.name && same_type(x.type, y.type);
         })
@@ -127,7 +129,7 @@ bool same_signature(const ast::Function& a, const ast::Function& b) {
         && std::ranges::equal(a.contracts, b.contracts, same_contract);
 }
 
-// 매개변수 이름은 본문 안에서만 보이므로 이름 변경은 본문 편집으로 취급한다.
+// 매개변수 이름 변경은 본문 편집이다. 이름으로 연결된 슬롯은 별도로 검사한다.
 // 전제: same_signature 통과로 매개변수 개수가 같다.
 bool same_body(const ast::Function& a, const ast::Function& b) {
     return std::ranges::equal(a.params, b.params, same_parameter_name)
@@ -171,12 +173,24 @@ bool compare_by_name(const std::vector<Decl>& running, const std::vector<Decl>& 
 
 } // namespace
 
-bool same_function_definition(const Function& a, const Function& b) {
+bool same_function_definition(const ast::Function& a, const ast::Function& b) {
     return same_signature(a, b) && same_body(a, b);
 }
 
 bool same_module_layout(const Program& a, const Program& b) {
     return same_module_header(a, b) && compare_by_name(a.structures, b.structures, same_structure_layout);
+}
+
+bool accepts_named_parameters(const Program& program, const NamedParameters& labels) {
+    for (const auto& [key, slots] : labels) {
+        const auto fn = std::ranges::find_if(program.functions, [&](const ast::Function& function) {
+            return function.pos.file == key.first && function.name == key.second;
+        });
+        if (fn == program.functions.end()) return false;
+        for (const auto& [slot, name] : slots)
+            if (slot >= fn->params.size() || fn->params[slot].name != name) return false;
+    }
+    return true;
 }
 
 std::vector<Program> split_reload_interfaces(const std::vector<modules::File>& files) {

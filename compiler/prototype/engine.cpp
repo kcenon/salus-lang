@@ -1698,8 +1698,18 @@ private:
         }
     }
 
+    static void require_positional(const Expr& e, const std::string& name) {
+        if (!e.argument_labels.empty()) {
+            const auto label = std::ranges::find_if(e.argument_labels, [](const FieldName& field) {
+                return !field.name.empty();
+            });
+            fail(label->pos, "E_TYPE", "`" + name + "` accepts only positional arguments");
+        }
+    }
+
     static void require_arity(const Expr& e, const std::string& name, std::size_t expected,
                               std::size_t given) {
+        require_positional(e, name);
         if (expected != given) {
             fail(e.pos, "E_TYPE",
                  "`" + name + "` expects " + plural_arguments(expected) + " but " +
@@ -2727,6 +2737,7 @@ private:
             return check_variant(e, scope, *owner, VariantForm::Tuple);
         if (!owner && (path == "Result::Ok" || path == "Result::Err") &&
             !imported_module("Result", path, e.pos)) {
+            require_positional(e, path);
             if (!expect || !is_checked_result(*expect))
                 fail(e.pos, "E_TYPE", "Result construction needs an expected Result type");
             if (path == "Result::Ok" && (unresolved_result(*expect) ||
@@ -2968,6 +2979,43 @@ private:
         return check_user_call(e, *it->second, path, scope);
     }
 
+    static std::vector<std::size_t> bind_arguments(const Expr& e, const Function& fn,
+                                                   const std::string& path, std::size_t hidden) {
+        const std::size_t count = fn.params.size() - hidden;
+        if (e.argument_labels.empty()) {
+            require_arity(e, path, count, e.args.size());
+            return {};
+        }
+        const auto first = fn.params.begin() + static_cast<std::ptrdiff_t>(hidden);
+        std::vector<bool> supplied(count);
+        std::vector<std::size_t> slots;
+        slots.reserve(e.args.size());
+        for (std::size_t i = 0; i < e.args.size(); ++i) {
+            const FieldName& label = e.argument_labels[i];
+            std::size_t slot = i;
+            if (!label.name.empty()) {
+                const auto parameter = std::find_if(first, fn.params.end(), [&](const Parameter& item) {
+                    return item.name == label.name;
+                });
+                if (parameter == fn.params.end())
+                    fail(label.pos, "E_NAME", "`" + path + "` has no parameter named `" + label.name + "`");
+                slot = static_cast<std::size_t>(parameter - first);
+                if (supplied[slot])
+                    fail(label.pos, "E_TYPE", "argument for parameter `" + label.name +
+                         "` of `" + path + "` is supplied more than once");
+            } else if (slot >= count) {
+                fail(e.args[i].pos, "E_TYPE", "`" + path + "` has no parameter for this positional argument");
+            }
+            supplied[slot] = true;
+            slots.push_back(slot);
+        }
+        for (std::size_t i = 0; i < count; ++i)
+            if (!supplied[i])
+                fail(e.pos, "E_TYPE", "missing argument for parameter `" + fn.params[hidden + i].name +
+                     "` of `" + path + "`");
+        return slots;
+    }
+
     // 인자와 결과는 같은 모듈 안의 호출과 같은 규칙으로 검사한다. path는 작성한 호출 경로이며 진단에 그대로 쓴다.
     Type check_user_call(const Expr& e, const Function& fn, const std::string& path, const Scope& scope,
                          const ClosureInfo* closure = nullptr, const Type* checked_receiver = nullptr) {
@@ -2979,22 +3027,23 @@ private:
                  "`" + path + "` is an async function; await the call directly (`" + path +
                      "(...).await`) or spawn it in a task scope, futures are not values");
         }
-        require_arity(e, path, sig.params.size() - hidden, e.args.size());
+        info.argument_slots = bind_arguments(e, fn, path, hidden);
         if (analysis_.inferred_results.contains(&fn)) {
             infer_result(fn, e.pos);
             if (fn.pos.file != e.pos.file) require_visible(sig.result, e.pos, "the result of `" + path + "`");
         }
         for (std::size_t i = 0; i < e.args.size(); ++i) {
-            const Type& expected = sig.params[i + hidden];
+            const std::size_t param = hidden + info.argument_slot(i);
+            const Type& expected = sig.params[param];
             const Type t = i == 0 && checked_receiver ? *checked_receiver :
                 expected.kind == Kind::CellRef ? check_cell_reference(e.args[i], scope)
                                                : check_expected(e.args[i], scope, expected);
             require_signature_type(expected, t, e.args[i].pos,
-                               "argument " + std::to_string(i + 1) + " (`" + fn.params[i + hidden].name +
+                               "argument " + std::to_string(i + 1) + " (`" + fn.params[param].name +
                                    "`) of `" + path + "`");
         }
         for (std::size_t i = 0; i < e.args.size(); ++i) {
-            if (is_live_handle_borrow(fn.params[i + hidden].type.name)) {
+            if (is_live_handle_borrow(fn.params[hidden + info.argument_slot(i)].type.name)) {
                 check_live_borrow(e.args[i]);
                 info.borrowed_args.resize(e.args.size());
                 info.borrowed_args[i] = true;
@@ -3500,6 +3549,7 @@ private:
                      "()`; use `.spawn(...)`, `.spawn_parallel(...)` or `.join_next().await`");
         }
         require_task_context(e.pos, "`." + e.text + "(...)`");
+        require_positional(e, "." + e.text);
         if (job && e.args.size() > 3)
             fail(e.pos, "E_TYPE", "`.spawn_parallel` accepts a CPU job and one optional task::Priority");
         if (!job || e.args.size() != 3) require_arity(e, "." + e.text, 1, e.args.size() - 1);
@@ -3528,17 +3578,18 @@ private:
                      type_text(sig.result) + "; await it directly instead");
         }
         // 어떻게 도달하든 소유 구조체 및 소유 원소의 배열이다.
-        for (std::size_t i = 0; i < task.args.size() && i < sig.params.size(); ++i) {
-            const Kind leaf = leaf_type(sig.params[i]).kind;
+        for (std::size_t i = 0; i < task.args.size(); ++i) {
+            const std::size_t param = inner.argument_slot(i);
+            const Kind leaf = leaf_type(sig.params[param]).kind;
             if (job && leaf == Kind::CellRef)
                 fail(task.args[i].pos, "E_TYPE", "a CPU job cannot capture a shared Cell reference");
-            if (job && inner.callee->params[i].type.name.find('&') != std::string::npos)
+            if (job && inner.callee->params[param].type.name.find('&') != std::string::npos)
                 fail(task.args[i].pos, "E_TYPE", "a CPU job requires a value parameter; use str instead of &str");
             if (job && (leaf == Kind::Channel || leaf == Kind::Atomic))
-                fail(task.args[i].pos, "E_TYPE", "a CPU job cannot capture a shared " + type_text(sig.params[i]));
-            if (is_owned(sig.params[i])) {
+                fail(task.args[i].pos, "E_TYPE", "a CPU job cannot capture a shared " + type_text(sig.params[param]));
+            if (is_owned(sig.params[param])) {
                 fail(task.args[i].pos, "E_MOVE",
-                     "cannot pass move-only " + type_text(sig.params[i]) +
+                     "cannot pass move-only " + type_text(sig.params[param]) +
                          (job ? " to a CPU job in the reference executor" :
                                 " to a spawned task; spawned tasks receive copies only"));
             }
@@ -4990,12 +5041,12 @@ private:
     coop::Routine<Value> eval_spawn(const Expr& e, Env& env) {
         const Value scope = co_await borrow(e.args[0], env);
         const Expr& call = e.args[1];
-        std::vector<Value> args;
-        args.reserve(call.args.size());
-        for (const Expr& arg : call.args) {
-            args.push_back(co_await eval(arg, env));
+        const ExprInfo& checked = info(call);
+        std::vector<Value> args(call.args.size());
+        for (std::size_t i = 0; i < call.args.size(); ++i) {
+            args[checked.argument_slot(i)] = co_await eval(call.args[i], env);
         }
-        auto child = task(analysis_, in_, out_, audit_, scheduler_, *info(call).callee, std::move(args), call.pos,
+        auto child = task(analysis_, in_, out_, audit_, scheduler_, *checked.callee, std::move(args), call.pos,
                           mask_output_);
         if (info(e).method == Method::SpawnJob) {
             JobPriority priority = JobPriority::Normal;
@@ -5171,18 +5222,17 @@ private:
             break;
         }
         if (meta.callee == nullptr) fail(e.pos, "E_RUNTIME", "missing checked callee");
-        std::vector<Value> args;
         const auto captures = meta.closure ? env.find(e.text)->value.closure : nullptr;
         const std::size_t hidden = captures ? captures->size() : 0;
-        args.reserve(hidden + e.args.size());
+        std::vector<Value> args(hidden + e.args.size());
         for (std::size_t i = 0; i < hidden; ++i) {
             auto& captured = captures->at(i);
             if (meta.closure->captures[i].owned) {
                 Value reference;
                 reference.cell_ref = &captured.integer;
-                args.push_back(std::move(reference));
+                args[i] = std::move(reference);
             } else {
-                args.push_back(captured);
+                args[i] = captured;
             }
         }
         for (std::size_t i = 0; i < e.args.size(); ++i) {
@@ -5190,7 +5240,7 @@ private:
             Value value;
             if (i < meta.borrowed_args.size() && meta.borrowed_args[i]) value = co_await borrow(arg, env);
             else value = co_await eval(arg, env);
-            args.push_back(std::move(value));
+            args[hidden + meta.argument_slot(i)] = std::move(value);
         }
         co_return co_await call(*meta.callee, std::move(args), e.pos);
     }

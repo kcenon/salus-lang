@@ -2498,15 +2498,24 @@ private:
             }
             Expr call = make_node(Expr::Kind::Method, pos, std::move(member));
             call.args.push_back(std::move(receiver));
-            parse_arguments(call.args);
+            parse_arguments(call);
             seal(call);
             receiver = std::move(call);
         }
         return receiver;
     }
 
-    // `( [expr {, expr} [,]] )`를 구문 분석해 `args`에 덧붙인다.
-    void parse_arguments(std::vector<Expr>& args) {
+    bool argument_label() const {
+        if (cur_.kind != Tok::Ident || is_reserved(cur_.text)) return false;
+        Lexer lookahead = lexer_;
+        try {
+            const Token next = lookahead.next();
+            return next.kind == Tok::Punct && next.text == ":";
+        } catch (const Diagnostic&) { return false; }
+    }
+
+    // 소스 순서대로 식을 보관한다. 메서드 수신자는 첫 위치 인자다.
+    void parse_arguments(Expr& call) {
         LiteralScope scope(*this, true);
         expect_punct("(", "to open the argument list");
         if (is_punct(")")) {
@@ -2514,7 +2523,16 @@ private:
             return;
         }
         for (;;) {
-            args.push_back(parse_expression());
+            if (argument_label()) {
+                if (call.argument_labels.empty()) call.argument_labels.resize(call.args.size());
+                const Position at = cur_.pos;
+                auto label = expect_name("an argument name");
+                expect_punct(":", "after the argument name");
+                call.argument_labels.push_back({at, std::move(label)});
+            } else if (!call.argument_labels.empty()) {
+                syntax_error(cur_.pos, "positional arguments must precede named arguments");
+            }
+            call.args.push_back(parse_expression());
             if (!is_punct(",")) break;
             advance();
             if (is_punct(")")) break;  // 선택적 후행 쉼표
@@ -2700,7 +2718,7 @@ private:
             if (path == "task::scope" || path == "task::timeout_at") return parse_task_scope(pos, path);
             if (locations_ && qualified) locations_->names.emplace(pos, last_pos);
             Expr call = make_node(Expr::Kind::Call, pos, std::move(path));
-            parse_arguments(call.args);
+            parse_arguments(call);
             seal(call);
             return call;
         }

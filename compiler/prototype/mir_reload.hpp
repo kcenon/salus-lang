@@ -84,6 +84,7 @@ public:
     void accept_linked_reload() { negotiated_ = linked_; }
 
     std::shared_ptr<int> retain_async(std::uint32_t file, const std::string& name);
+    std::shared_ptr<const NamedParameters> retain_named_parameters(const NamedParameters& labels);
     ReloadResult reload(std::string_view expected_hash, const DebugSite* site);
     bool resume_live(bool allow_reload);
 
@@ -131,6 +132,7 @@ private:
     std::shared_ptr<CodeRevision> current_;
     std::map<unsigned, std::weak_ptr<CodeRevision>> versions_;
     std::map<std::pair<std::uint32_t, std::string>, std::weak_ptr<int>> active_;
+    std::map<const NamedParameters*, std::weak_ptr<const NamedParameters>> active_labels_;
     SessionKind kind_;
     bool linked_;
     bool negotiated_ = false;
