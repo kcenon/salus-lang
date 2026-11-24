@@ -79,11 +79,11 @@ def compiler_pieces(layout):
     if layout.wrapper != "async-body":
         return layout.pieces
     *prefix, body = layout.pieces
-    # The prototype has no design Result<T> wrapper. Its ordinary expression
-    # statement still checks the complete tail expression without supplying a
-    # fabricated result type. The original code/markers are all preserved.
-    close = "\n;\n}" if layout.value_tail else "\n}"
-    return [*prefix, ("async fn __doc_example() {\n", -1), body, (close, -1)]
+    if not layout.value_tail:
+        return [*prefix, ("async fn __doc_example() -> Result<void> {\n", -1), body, ("\n}", -1)]
+    # A value tail needs a Result with the inferred success type. The
+    # fallback only checks the expression statement and remains body-only.
+    return [*prefix, ("async fn __doc_example() {\n", -1), body, ("\n;\n}", -1)]
 
 
 def mapped_position(snippet, pieces, line, column):
@@ -174,7 +174,8 @@ def check_snippet(root, salus, snippet, marker, grammar, projects, contexts):
                         expectations=[dict(e, status="missing") for e in expectations])
         pieces = compiler_pieces(layout)
         source = "".join(part for part, _ in pieces).encode("utf-8")
-        item.update(wrapper=layout.wrapper, value_tail=layout.value_tail,
+        wrapper = "async-result-void" if layout.wrapper == "async-body" and not layout.value_tail else layout.wrapper
+        item.update(wrapper=wrapper, value_tail=layout.value_tail,
                     hoisted_imports=layout.hoisted_imports)
         if layout.module is not None:
             item["module"] = layout.module

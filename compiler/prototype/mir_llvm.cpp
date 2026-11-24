@@ -1011,6 +1011,16 @@ private:
             store(ins.dst, target, extend_unsigned(arg(ins, 0), target));
             return;
         }
+        case Op::NarrowI32U8: {
+            const Index src = arg(ins, 0);
+            if (slot_type(src) != Type::I32 || slot_type(ins.dst) != Type::U8)
+                invalid("expected i32-to-byte narrowing");
+            const std::string value = load(src);
+            const std::string result = temp();
+            line(result + " = trunc i32 " + value + " to i8");
+            store(ins.dst, Type::U8, result);
+            return;
+        }
         case Op::Scale:
             scale(ins);
             return;

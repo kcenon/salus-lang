@@ -1322,6 +1322,11 @@ MIR_CASES = (
          "docs/02-syntax.md#23-바인딩과-기본-타입",
          "module m;\nfn main() { let signed: i32 = -15; let widened: i64 = signed.into(); io::println(widened); }\n",
          (0, "-15\n", ""), MIR, mir=(("type.kind", "Int64"), ("meta.method", "Into"))),
+    Case("OK-mir-checked-result", "checked conversion and successful propagation produce a byte",
+         "docs/02-syntax.md#23-바인딩과-기본-타입",
+         "module m;\nfn f() -> Result<void> { let n = u8::try_from(255)?; io::println(n); }\n"
+         "fn main() { let _ = f(); }\n",
+         (0, "255\n", ""), MIR, mir=(("e.kind", "Propagate"), ("meta.builtin", "TryFromU8"))),
     Case("OK-mir-virtual-clock", "time::sleep_until·time::now와 기한이 지난 task::timeout_at(false)을 MIR이 낮춘다",
          f"{MIR_BASIS}; docs/usage.md#가상-시계로-타임아웃-재현하기",
          "module m;\nasync fn main() {\n    time::sleep_until(3).await;\n    io::println(time::now());\n"

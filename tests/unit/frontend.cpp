@@ -1739,6 +1739,89 @@ fn main() {
                 diagnosis("let value: i32 = 42; let result: i64 = value;", "[E_TYPE] let result expects i64 but receives i32"));
 }
 
+void test_checked_results() {
+    Table table("checked_results", "docs/02-syntax.md §2.3·2.7 범위 변환과 오류 전파");
+    const auto result = attempt([] {
+        const auto program = salus::parse(R"sal(module checked;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+fn convert(n: i32) -> Result<u8> {
+    let outer = Guard { label: "outer" };
+    let value = {
+        let inner = Guard { label: "inner" };
+        u8::try_from(n)?
+    };
+    trace::audit("converted");
+    Result::Ok(value)
+}
+fn consume(n: i32) -> Result<void> {
+    let caller = Guard { label: "caller" };
+    let value = convert(n)?;
+    io::println(value);
+}
+fn show(n: i32) {
+    match consume(n) {
+        Result::Ok => trace::audit("ok"),
+        Result::Err(Error::OutOfRange(_, line, column)) => {
+            assert(line == 7);
+            assert(column > 0);
+            trace::audit("err");
+        },
+    };
+}
+fn main() {
+    show(-1);
+    show(0);
+    show(255);
+    show(256);
+    show(300);
+}
+)sal");
+        std::ostringstream out, audit;
+        salus::execute(program, out, audit);
+        const auto mir = salus::mir::lower(program);
+        std::ostringstream vm_out, vm_audit;
+        salus::mir::run(mir, vm_out, vm_audit, nullptr, {});
+        return out.str() + audit.str() + vm_out.str() + vm_audit.str();
+    });
+    const std::string expected =
+        "0\n255\naudit:inner\naudit:outer\naudit:caller\naudit:err\n"
+        "audit:inner\naudit:converted\naudit:outer\naudit:caller\naudit:ok\n"
+        "audit:inner\naudit:converted\naudit:outer\naudit:caller\naudit:ok\n"
+        "audit:inner\naudit:outer\naudit:caller\naudit:err\n"
+        "audit:inner\naudit:outer\naudit:caller\naudit:err\n";
+    table.check("checked-result/propagate-and-drop", "경계를 구분해 Err를 반환하고 스코프를 한 번씩 해제한다",
+                expected + expected, result);
+    const auto diagnosis = [](std::string_view code, std::string_view expected_diagnostic) {
+        const auto actual = attempt([&] {
+            salus::check(salus::parse("module checked;\n" + std::string(code)));
+            return std::string("accepted");
+        });
+        return actual.find(expected_diagnostic) == std::string::npos ? actual : std::string("rejected");
+    };
+    table.check("checked-result/non-result-return", "Result를 반환하지 않는 함수에서 ?를 거부한다",
+                "rejected", diagnosis("fn main() { let n = u8::try_from(0)?; }",
+                                      "[E_TYPE] `?` requires a function returning Result"));
+    table.check("checked-result/non-result-operand", "Result 아닌 피연산자에 ?를 쓰지 않는다",
+                "rejected", diagnosis("fn f() -> Result<void> { let n: i32 = 0; n?; } fn main() {}",
+                                      "[E_TYPE] `?` expects a Result operand"));
+    table.check("checked-result/unused", "Result를 문장으로 버릴 수 없다",
+                "rejected", diagnosis("fn main() { u8::try_from(0); }",
+                                      "[E_TYPE] unused Result; handle it or bind it with `let _ =`"));
+    table.check("checked-result/explicit-ignore", "let _는 명시적 무시다", "accepted",
+                attempt([] { salus::check(salus::parse("module checked; fn main() { let _ = u8::try_from(-1); }"));
+                             return std::string("accepted"); }));
+    table.check("checked-result/predicate-return", "술어에서 ?로 둘러싼 함수를 끝낼 수 없다",
+                "rejected", diagnosis("fn f() -> Result<void> { assert(u8::try_from(0)? == 0); } fn main() {}",
+                                      "[E_TYPE] `?` cannot return from this context"));
+    table.check("checked-result/consumes-operand", "같은 Result를 두 번 전파하지 않는다",
+                "rejected", diagnosis("fn f() -> Result<void> { let r = u8::try_from(0); let n = r?; let again = r?; } fn main() {}",
+                                      "[E_MOVE]"));
+    table.check("checked-result/task-return", "인라인 태스크 본문에서 둘러싼 함수로 전파할 수 없다",
+                "rejected", diagnosis("async fn f() -> Result<void> { "
+                                      "task::scope(async |s| { let n = u8::try_from(0)?; }).await; } fn main() {}",
+                                      "[E_TYPE] `?` cannot return from this context"));
+}
+
 struct MirGuardRow {
     const char* id;
     const char* statement;
@@ -1999,6 +2082,7 @@ int main() {
     test_unsigned_scalars();
     test_block_constants();
     test_i64_widening();
+    test_checked_results();
     test_mir_guards();
     test_mir_input();
     test_mir_projections();

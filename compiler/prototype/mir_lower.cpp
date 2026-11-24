@@ -182,8 +182,15 @@ private:
             if (clause.kind == Contract::Kind::Pre) guard(clause, params, "pre");
         }
         Scope locals{&params, {}};
-        const Index tail = statements(decl.body, locals, fn_.result, decl.pos);
-        if (live_) exit(tail, decl.body.empty() ? decl.pos : decl.body.back().pos);
+        const bool implicit_ok = signature.result.structure == detail::checked_result_type(false).structure &&
+            (decl.body.empty() || decl.body.back().kind != Statement::Kind::Tail ||
+             analysis_.exprs.at(&decl.body.back().values.front()).type.kind == detail::Kind::Void);
+        Index tail = statements(decl.body, locals, implicit_ok ? Type::Unit : fn_.result, decl.pos);
+        if (live_) {
+            const Position pos = decl.body.empty() ? decl.pos : decl.body.back().pos;
+            if (implicit_ok) tail = make_variant(fn_.result, 0, {}, pos);
+            exit(tail, pos);
+        }
         if (!has_post_) return;
 
         // 모든 명시적 반환과 흘러내림은 같은 사후조건에 도달한다.
@@ -821,11 +828,84 @@ private:
         return unit_suffix(analysis_.exprs.at(&shown_expr).type);
     }
 
+    Index integer(Type type, std::int64_t value, Position pos) {
+        const Index dst = slot(type);
+        fn_.code[append(Op::Integer, pos, dst)].integer = value;
+        return dst;
+    }
+
+    Index make_variant(Type type, std::int32_t tag, std::vector<Index> payload, Position pos) {
+        payload.insert(payload.begin(), integer(Type::I32, tag, pos));
+        const Index dst = slot(type);
+        fn_.code[append(Op::MakeStruct, pos, dst, std::move(payload))].integer = tag;
+        return dst;
+    }
+
+    Index checked_byte(const Expr& e, Scope& scope, Type type) {
+        const Index input = expression(e.args.front(), scope);
+        if (!live_) return none;
+        const Index result = slot(type);
+        const Index zero = integer(Type::I32, 0, e.pos);
+        const Index low = compare_branch(input, zero, e.pos, ">=");
+        fn_.code[low].target = fn_.code.size();
+        const Index max = integer(Type::I32, 255, e.pos);
+        const Index high = compare_branch(input, max, e.pos, "<=");
+        fn_.code[high].target = fn_.code.size();
+        const Index mark = active_.size();
+        const Index byte = slot(Type::U8);
+        append(Op::NarrowI32U8, e.pos, byte, {input});
+        copy(result, make_variant(type, 0, {byte}, e.pos), e.pos);
+        close(mark, e.pos);
+        const Index end = append(Op::Jump, e.pos);
+
+        fn_.code[low].otherwise = fn_.code[high].otherwise = fn_.code.size();
+        const Type error = types_.lower(detail::checked_error_type(), e.pos);
+        const Index file = integer(Type::I64, e.pos.file, e.pos);
+        const Index line = integer(Type::I64, e.pos.line, e.pos);
+        const Index column = integer(Type::I64, e.pos.column, e.pos);
+        const Index problem = make_variant(error, 0, {file, line, column}, e.pos);
+        copy(result, make_variant(type, 1, {problem}, e.pos), e.pos);
+        close(mark, e.pos);
+        fn_.code[end].target = fn_.code.size();
+        return result;
+    }
+
+    Index propagate(const Expr& e, Scope& scope, Type type) {
+        const Expr& operand = e.args.front();
+        const Index value = expression(operand, scope);
+        if (!live_) return none;
+        const Index tag = pattern_tag(operand, value);
+        const Index ok = integer(Type::I32, 0, e.pos);
+        const Index test = compare_branch(tag, ok, e.pos, "==");
+
+        fn_.code[test].otherwise = fn_.code.size();
+        const Index mark = active_.size();
+        Index err = value;
+        if (fn_.slots.at(value) != fn_.result) {
+            const Index error = slot(types_.lower(detail::checked_error_type(), e.pos));
+            auto& field = fn_.code[append(Op::TakeField, e.pos, error, {value})];
+            field.target = 1;
+            field.integer = 1;
+            err = make_variant(fn_.result, 1, {error}, e.pos);
+        }
+        exit(err, e.pos);
+        active_.resize(mark);
+
+        fn_.code[test].target = fn_.code.size();
+        live_ = true;
+        if (type == Type::Unit) return none;
+        const Index success = slot(type);
+        fn_.code[append(Op::Field, e.pos, success, {value})].target = 1;
+        return success;
+    }
+
     Index expression(const Expr& e, Scope& scope, bool borrow = false) {
         using K = Expr::Kind;
         using B = detail::Builtin;
         const detail::ExprInfo& meta = analysis_.exprs.at(&e);
         const Type type = types_.lower(meta.type, e.pos);
+        if (e.kind == K::Propagate) return propagate(e, scope, type);
+        if (meta.builtin == B::TryFromU8) return checked_byte(e, scope, type);
         if (meta.variant || e.kind == K::Construct) {
             const Index header = meta.variant ? 1 : 0;
             std::vector<Index> fields(header + e.args.size());

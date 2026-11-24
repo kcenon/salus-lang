@@ -248,6 +248,10 @@ private:
                 for (const Expr& arg : e.args) expr(arg, is_comparison(e.text) ? Mode::Borrow : Mode::Move);
             }
             break;
+        case K::Propagate:
+            expr(e.args.front(), Mode::Move);
+            if (state_.live) record_return(); // Err 간선이고, Ok 간선에서는 실행이 이어진다.
+            break;
         case K::If:
             conditional(e);
             break;

@@ -160,6 +160,34 @@ Type struct_type(const StructInfo& structure) {
     return t;
 }
 
+struct BuiltinEnum {
+    Structure decl;
+    StructInfo info;
+
+    BuiltinEnum(std::string name, std::vector<std::pair<std::string, std::vector<Type>>> members) {
+        decl.name = std::move(name);
+        decl.exported = true;
+        auto& variants = decl.variants.emplace();
+        variants.reserve(members.size());
+        for (auto& [name, fields] : members) {
+            EnumVariant& variant = variants.emplace_back();
+            variant.name.name = name;
+            variant.form = fields.empty() ? VariantForm::Unit : VariantForm::Tuple;
+            variant.fields.resize(fields.size());
+            const auto tag = static_cast<std::int32_t>(info.variants.size());
+            info.variant_indices.emplace(name, tag);
+            VariantInfo& layout = info.variants.emplace_back();
+            layout.decl = &variant;
+            layout.tag = tag;
+            layout.fields = std::move(fields);
+            for (const auto& field : layout.fields)
+                if (field.structure) info.depth = std::max(info.depth, field.structure->depth + 1);
+        }
+        info.decl = &decl;
+        info.state = StructInfo::State::Ready;
+    }
+};
+
 bool is_enum(const Type& type) {
     return type.kind == Kind::Struct && type.structure->decl->variants.has_value();
 }
@@ -229,7 +257,8 @@ bool widens_to_i64(Kind kind) {
 }
 
 const Type* literal_context(const Type& t) {
-    return t.kind == Kind::Array || t.kind == Kind::Int64 || is_unsigned_integer(t.kind) ? &t : nullptr;
+    return t.kind == Kind::Array || t.kind == Kind::Int64 || is_unsigned_integer(t.kind) ||
+        is_checked_result(t) ? &t : nullptr;
 }
 
 bool same_type(const Type& a, const Type& b) {
@@ -410,6 +439,8 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named, int 
     if (s == "TcpStream") return simple_type(Kind::TcpStream);
     if (s == "task::Priority") return simple_type(Kind::JobPriority);
     if (s == "Range<i32>") return simple_type(Kind::Range);
+    if (s.starts_with("Result<"))
+        fail(pos, "E_TYPE", "supported Result types are Result<u8> and Result<void> with the built-in Error");
     if (s == "Range" || s.starts_with("Range<"))
         fail(pos, "E_TYPE", "unsupported range type `" + s + "`; write Range<i32>");
     if (s == "bool") {
@@ -605,6 +636,7 @@ public:
         if (st.kind == Statement::Kind::Return) fail(st.pos, "E_TYPE", "return requires a function");
         const Type result = st.kind == Statement::Kind::Let ? check_let(st, scope) :
                             st.kind == Statement::Kind::LetElse ? check_pattern_let(st, scope) :
+                            st.kind == Statement::Kind::Expression ? check_effect_statement(single_value(st), scope) :
                             check_expr(single_value(st), scope);
         check_effects(loaded_effects);
         return st.kind == Statement::Kind::Let ? scope.locals.at(st.name) : result;
@@ -757,10 +789,16 @@ private:
 
     // 타입 표기 `Name` 또는 `한정자::Name`을 path가 있는 위치(pos.file)에서 해석한다. 사용자 타입이 아니면 nullptr.
     const StructInfo* nominal(const std::string& path, Position pos) const {
+        if (path == "Result<u8>" || path == "Result<void>")
+            return checked_result_type(path == "Result<u8>").structure;
+        if ((path == "Result<u8,Error>" || path == "Result<void,Error>") &&
+            !analysis_.structures.contains(scoped_name(pos.file, "Error")))
+            return checked_result_type(path == "Result<u8,Error>").structure;
         const auto sep = path.find("::");
         if (sep == std::string::npos) {
             const auto it = analysis_.structures.find(scoped_name(pos.file, path));
             if (it != analysis_.structures.end()) return &it->second;
+            if (path == "Error") return checked_error_type().structure;
             // 내장 타입 이름이 아닌데 직접 가져온 모듈이 같은 이름을 공개하면 한정한 표기를 알려 준다.
             static const std::unordered_set<std::string_view> builtin = {
                 "void", "f64", "i32", "bool", "str", "String", "PatientId", "Range", "Channel", atomic_name};
@@ -1032,7 +1070,8 @@ private:
         }
         const Type result = check_statements(fn.body, scope, sig.result.kind == Kind::Int32, true,
                                              literal_context(sig.result));
-        if (result.kind == Kind::Void && sig.result.kind != Kind::Void) {
+        if (result.kind == Kind::Void && sig.result.kind != Kind::Void &&
+            sig.result.structure != checked_result_type(false).structure) {
             fail(fn.pos, "E_TYPE",
                  "`" + fn.name + "` must return " + type_text(sig.result) +
                      " but can reach the end without a value; add `return value;` or a final expression");
@@ -1111,7 +1150,7 @@ private:
                 value = check_pattern_let(st, scope);
                 break;
             case Statement::Kind::Expression:
-                value = check_expr(single_value(st), scope);
+                value = check_effect_statement(single_value(st), scope);
                 break;
             case Statement::Kind::Return:
                 if (in_cell_) fail(st.pos, "E_TYPE", "return requires a function");
@@ -1138,13 +1177,22 @@ private:
             case Statement::Kind::Tail: {
                 const Expr& expr = single_value(st);
                 tail = check_expr(expr, scope, want_i32, expect);
-                if (function_body) require_function_result(fn, sig, tail, expr.pos);
+                if (function_body &&
+                    !(tail.kind == Kind::Void && sig.result.structure == checked_result_type(false).structure))
+                    require_function_result(fn, sig, tail, expr.pos);
                 break;
             }
             }
             if (value.kind == Kind::Never) exits = true;
         }
         return exits ? simple_type(Kind::Never) : tail;
+    }
+
+    Type check_effect_statement(const Expr& e, const Scope& scope) {
+        const Type value = check_expr(e, scope);
+        if (is_checked_result(value))
+            fail(e.pos, "E_TYPE", "unused Result; handle it or bind it with `let _ =`");
+        return value;
     }
 
     void require_new_binding(const std::string& name, const Scope& scope, Position pos) const {
@@ -1658,7 +1706,9 @@ private:
         case Expr::Kind::Format:
             return check_format(e, scope);
         case Expr::Kind::Call:
-            return check_call(e, scope);
+            return check_call(e, scope, expect);
+        case Expr::Kind::Propagate:
+            return check_propagation(e, scope);
         case Expr::Kind::Method:
             return check_method(e, scope, expect);
         case Expr::Kind::Unary:
@@ -1677,6 +1727,23 @@ private:
             return check_timeout(e, scope);
         }
         fail(e.pos, "E_TYPE", "unsupported expression");
+    }
+
+    Type check_propagation(const Expr& e, const Scope& scope) {
+        if (in_cell_ || in_closure_ || in_contract_ || scope_depth_ > 0)
+            fail(e.pos, "E_TYPE", "`?` cannot return from this context");
+        const Type& returned = analysis_.signatures.at(current_function_).result;
+        if (!is_checked_result(returned))
+            fail(e.pos, "E_TYPE", "`?` requires a function returning Result");
+        const Type target = check_expr(e.args.front(), scope);
+        if (target.kind == Kind::Never) return record(e, target);
+        if (!is_checked_result(target))
+            fail(e.pos, "E_TYPE", "`?` expects a Result operand");
+        ExprInfo info;
+        const auto& fields = target.structure->variants.front().fields;
+        info.type = fields.empty() ? void_type() : fields.front();
+        info.propagation_result = returned.structure;
+        return record(e, std::move(info));
     }
 
     Type check_if(const Expr& e, const Scope& scope, bool want_i32, const Type* expect) {
@@ -1724,7 +1791,9 @@ private:
 
     // 이름 있는 변형은 필드 이름으로, 튜플 변형은 순서로 슬롯을 결정한다. 같은 필드를 두 번 바인딩하는 패턴도 검사한다.
     PatternInfo resolve_variant_pattern(const Pattern& p, const StructInfo& owner, Scope& names) {
-        if (const StructInfo* written = enum_owner(p.path, p.pos); written != &owner) {
+        const bool builtin_pattern = p.path.starts_with("Result::") && is_checked_result(struct_type(owner));
+        const auto* written = builtin_pattern ? &owner : enum_owner(p.path, p.pos);
+        if (written != &owner) {
             // 경로를 이 파일에서 열거형으로 해석하지 못했고 고칠 import·한정이 있으면 식의 변형 경로와 같은 이름
             // 진단이다. 기대한 타입은 이 파일에서 보이지 않는 모듈일 수 있으므로 메시지에 넣지 않는다.
             if (!written) {
@@ -2219,8 +2288,10 @@ private:
         if (sep == std::string::npos) return nullptr;
         const auto last = path.rfind("::");
         if (sep == last) {
-            const auto it = analysis_.structures.find(scoped_name(pos.file, path.substr(0, sep)));
-            return it != analysis_.structures.end() && it->second.decl->variants ? &it->second : nullptr;
+            const std::string name = path.substr(0, sep);
+            const auto it = analysis_.structures.find(scoped_name(pos.file, name));
+            if (it != analysis_.structures.end()) return it->second.decl->variants ? &it->second : nullptr;
+            return name == "Error" && !imported_module(name, path, pos) ? checked_error_type().structure : nullptr;
         }
         if (path.find("::", sep + 2) != last) return nullptr;
         const std::string qualifier = path.substr(0, sep), name = path.substr(sep + 2, last - sep - 2);
@@ -2435,14 +2506,30 @@ private:
         return types;
     }
 
-    Type check_call(const Expr& e, const Scope& scope) {
+    Type check_call(const Expr& e, const Scope& scope, const Type* expect) {
         const std::string path = compact(e.text);
         if (const auto* local = scope.find(path); local && local->closure)
             return check_user_call(e, local->closure->body, path, scope, local->closure);
         const auto* owner = enum_owner(path, e.pos);
         if (owner && owner->variant_indices.contains(variant_name(path)))
             return check_variant(e, scope, *owner, VariantForm::Tuple);
+        if (!owner && (path == "Result::Ok" || path == "Result::Err") &&
+            !imported_module("Result", path, e.pos)) {
+            if (!expect || !is_checked_result(*expect))
+                fail(e.pos, "E_TYPE", "Result construction needs an expected Result type");
+            const auto form = lookup_variant(*expect->structure, path, e.pos).decl->form;
+            return check_variant(e, scope, *expect->structure, form);
+        }
         ExprInfo info;
+
+        if (path == "u8::try_from" && !imported_module("u8", path, e.pos)) {
+            require_arity(e, path, 1, e.args.size());
+            const auto input = simple_type(Kind::Int32);
+            require_assignable(input, check_expected(e.args[0], scope, input), e.args[0].pos, path);
+            info.type = checked_result_type(true);
+            info.builtin = Builtin::TryFromU8;
+            return record(e, std::move(info));
+        }
 
         if (path == "assert") {
             require_arity(e, path, 1, e.args.size());
@@ -4083,6 +4170,9 @@ private:
             try {
                 Env body{&env, {}};
                 result = co_await eval_block(fn.body, body);
+                const Type& result_type = analysis_.signatures.at(&fn).result;
+                if (!result.object && result_type.structure == checked_result_type(false).structure)
+                    result = make_variant(result_type.structure, 0, {});
                 adopt_at(frame, result);
             } catch (FunctionReturn& returned) {
                 result = std::move(returned.value);
@@ -4153,8 +4243,7 @@ private:
                 case Statement::Kind::Return: {
                     Value v;
                     if (!st.values.empty()) v = co_await eval(st.values.front(), env);
-                    if (v.object) returns_.back() = Owned{v.object, claim(*v.object)};
-                    throw FunctionReturn{std::move(v)};
+                    return_value(std::move(v));
                 }
                 case Statement::Kind::Tail:
                     result = co_await eval(st.values.front(), env);
@@ -4203,6 +4292,28 @@ private:
         }
         }
         co_return Value{};
+    }
+
+    [[noreturn]] void return_value(Value value) {
+        if (value.object) returns_.back() = Owned{value.object, claim(*value.object)};
+        throw FunctionReturn{std::move(value)};
+    }
+
+    Value make_variant(const StructInfo* structure, std::int32_t tag, std::vector<Value> payload) {
+        Value discriminator;
+        discriminator.integer = tag;
+        payload.insert(payload.begin(), discriminator);
+        return own(structure, std::move(payload));
+    }
+
+    Value checked_byte(std::int32_t input, Position pos, const StructInfo* result) {
+        if (input >= 0 && input <= std::numeric_limits<std::uint8_t>::max())
+            return make_variant(result, 0, {make_unsigned(static_cast<std::uint8_t>(input), Kind::UInt8)});
+        Value file, line, column;
+        file.i64 = pos.file;
+        line.i64 = pos.line;
+        column.i64 = pos.column;
+        return make_variant(result, 1, {make_variant(checked_error_type().structure, 0, {file, line, column})});
     }
 
     coop::Routine<Value> construct(const Expr& e, const ExprInfo& meta, Env& env) {
@@ -4474,6 +4585,16 @@ private:
         case Expr::Kind::Method: {
             co_return co_await eval_method(e, meta, env);
         }
+        case Expr::Kind::Propagate: {
+            Value value = co_await eval(e.args.front(), env);
+            auto& object = *value.object;
+            if (object.slots.front().integer == 0) {
+                if (meta.type.kind == Kind::Void) co_return Value{};
+                co_return object.slots.at(1);
+            }
+            if (object.structure == meta.propagation_result) return_value(std::move(value));
+            return_value(make_variant(meta.propagation_result, 1, {object.slots.at(1)}));
+        }
         case Expr::Kind::Unary: {
             if (e.text == "&") {
                 Value reference;
@@ -4637,6 +4758,10 @@ private:
 
     coop::Routine<Value> eval_call(const Expr& e, const ExprInfo& meta, Env& env) {
         switch (meta.builtin) {
+        case Builtin::TryFromU8: {
+            const Value input = co_await eval(e.args.front(), env);
+            co_return checked_byte(input.integer, e.pos, meta.type.structure);
+        }
         case Builtin::LiveDrop: {
             const Value value = co_await eval(e.args[0], env);
             release(Owned{value.object, value.object->owner});
@@ -5072,6 +5197,23 @@ detail::FunctionSet detail::reaching_callers(const Callers& callers, const Funct
         }
     }
     return result;
+}
+
+detail::Type detail::checked_error_type() {
+    const Type coordinate = simple_type(Kind::Int64);
+    static const BuiltinEnum error("Error", {{"OutOfRange", {coordinate, coordinate, coordinate}}});
+    return struct_type(error.info);
+}
+
+detail::Type detail::checked_result_type(bool has_byte) {
+    static const BuiltinEnum unit("Result<void>", {{"Ok", {}}, {"Err", {checked_error_type()}}});
+    static const BuiltinEnum byte("Result<u8>", {{"Ok", {simple_type(Kind::UInt8)}}, {"Err", {checked_error_type()}}});
+    return struct_type(has_byte ? byte.info : unit.info);
+}
+
+bool detail::is_checked_result(const Type& type) {
+    return type.kind == Kind::Struct &&
+        (type.structure == checked_result_type(false).structure || type.structure == checked_result_type(true).structure);
 }
 
 detail::Analysis detail::analyze(const Program& program, bool require_main, Callers* callers, Effects* effects) {

@@ -340,7 +340,7 @@ public:
             bump();
             return token;
         }
-        static constexpr std::string_view kSingle = "(){}[]<>,;:.+-*/&^%=!~|";
+        static constexpr std::string_view kSingle = "(){}[]<>,;:.+-*/&^%=!~|?";
         if (kSingle.find(c) != std::string_view::npos) {
             token.text = std::string(1, c);
             bump();
@@ -1736,6 +1736,26 @@ private:
             } else if (name != "Channel" && locations_) {
                 locations_->type_names.push_back(FieldName{type.pos, name});
             }
+        } else if (name == "Result") {
+            advance();
+            type.name = name;
+            if (is_punct("<") && (!in_cast || single_type_cast_argument())) {
+                DepthGuard guard(*this, type.pos);
+                mark(formatting::Role::GenericOpen);
+                advance();
+                type.name += "<" + parse_type().name;
+                if (is_punct(",")) {
+                    advance();
+                    if (!is_punct(">") && !is_punct(">=")) {
+                        type.name += "," + parse_type().name;
+                        skip_trailing_comma();
+                    }
+                }
+                expect_close_angle("to close the Result type");
+                type.name += ">";
+            } else if (locations_) {
+                locations_->type_names.push_back(FieldName{type.pos, name});
+            }
         } else if (name == "task") {
             advance();
             type.name = name;
@@ -2375,6 +2395,7 @@ private:
             cast.args.push_back(std::move(value));
             seal(cast);
             value = std::move(cast);
+            if (is_punct("?")) value = parse_question(std::move(value));
         }
         return value;
     }
@@ -2395,6 +2416,14 @@ private:
         return parse_postfix();
     }
 
+    Expr parse_question(Expr result) {
+        Expr propagate = make_node(Expr::Kind::Propagate, cur_.pos, {});
+        advance();
+        propagate.args.push_back(std::move(result));
+        seal(propagate);
+        return propagate;
+    }
+
     Expr parse_postfix() {
         Expr receiver = parse_primary();
         for (;;) {
@@ -2412,6 +2441,10 @@ private:
                 }
                 seal(index);
                 receiver = std::move(index);
+                continue;
+            }
+            if (is_punct("?")) {
+                receiver = parse_question(std::move(receiver));
                 continue;
             }
             if (!is_punct(".")) break;

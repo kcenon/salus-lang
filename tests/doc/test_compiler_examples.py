@@ -1,6 +1,7 @@
 """Exercise the compiler audit separately from the design-grammar checks."""
 
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -90,7 +91,8 @@ class CompilerExamples(unittest.TestCase):
     def test_actual_complete_and_partial_markers(self):
         inputs = (
             ("module demo;\nfn f() { let value: i32 = true; }", 3, "expected-errors", "matched"),
-            ("let value: i32 = true;", 2, "body-only", "matched"),
+            ("let value: i32 = true;", 2, "expected-errors", "matched"),
+            ("let n: i32 = 300;\nlet b: u8 = u8::try_from(n)?;", None, "accepted", None),
             ("let value: i32 = 8;\nvalue", None, "body-only", None),
             ("fn broken() -> i32 { ... }", None, "blocked", None),
         )
@@ -108,14 +110,52 @@ class CompilerExamples(unittest.TestCase):
 
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_actual_binding_example_uses_typed_result_wrapper(self):
+        original = next(s for s in scan(ROOT)[1] if s.path == "docs/02-syntax.md" and s.line == 83)
+        wrong = 88 - original.line
+        self.assertIn("let y: u8 = x as u8;", original.lines[wrong])
+        self.assertIn("expect-error: E_TYPE", original.lines[wrong])
+        marker = {"path": original.path, "kind": original.kind, "line": original.line,
+                  "mode": "normal", "detail": "normal",
+                  "expectations": [{"line": 88, "code": "E_TYPE"}]}
+        negative = audit.check_snippet(ROOT, SALUS, original, marker, self.grammar, [], {})
+        self.assertEqual((negative["status"], negative["wrapper"], negative["expectations"]),
+                         ("expected-errors", "async-result-void",
+                          [{"line": 88, "code": "E_TYPE", "status": "matched"}]))
+        self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in negative["diagnostics"]],
+                         [(88, 15, "E_TYPE", "source")])
+
+        positive = original._replace(lines=original.lines[:wrong] + original.lines[wrong + 1:],
+                                     column_offsets=original.column_offsets[:wrong] + original.column_offsets[wrong + 1:])
+        accepted = audit.check_snippet(ROOT, SALUS, positive, dict(marker, expectations=[]),
+                                       self.grammar, [], {})
+        self.assertEqual((accepted["status"], accepted["wrapper"], accepted["diagnostics"]),
+                         ("accepted", "async-result-void", []))
+        pieces = audit.compiler_pieces(snippet_layout(self.grammar, positive))
+        body = "".join(text for text, _ in pieces)
+        driver = ('\nasync fn main() {\n'
+                  '    match __doc_example().await {\n'
+                  '        Result::Ok => io::println("ok"),\n'
+                  '        Result::Err(Error::OutOfRange(_, _, _)) => io::println("range"),\n'
+                  '    };\n'
+                  '}\n')
+        source = self.put("binding.sal", body + driver)
+        native = self.root / "binding"
+        build = subprocess.run([SALUS, "build", "-o", native, source], capture_output=True, timeout=30)
+        self.assertEqual((build.returncode, build.stdout, build.stderr), (0, b"", b""))
+        for command in ([SALUS, "run", source], [SALUS, "run", "--engine", "mir", source], [native]):
+            result = subprocess.run(command, capture_output=True, timeout=10)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"range\n", b""))
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_actual_root_readme_uses_its_own_import_directory(self):
         self.put("tools/round.sal", "module tools.round; export fn value() -> i32 { 8 }\n")
         snippet = self.snippet("> ~~~salus\n> import tools.round;\n> let n = round::value();\n> ~~~\n")
         marker = {"path": snippet.path, "kind": snippet.kind, "line": snippet.line,
                   "mode": "normal", "detail": "normal", "expectations": []}
         item = audit.check_snippet(self.root, SALUS, snippet, marker, self.grammar, [], {})
-        self.assertEqual((item["status"], item["prototype_outcome"], item["diagnostics"]),
-                         ("body-only", "accepted", []), item)
+        self.assertEqual((item["status"], item["wrapper"], item["diagnostics"]),
+                         ("accepted", "async-result-void", []), item)
 
 
 if __name__ == "__main__":

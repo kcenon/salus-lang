@@ -912,6 +912,63 @@ fn main() {
 )
 
 
+RESULT_RUNS = (
+    Run("range-checked-result-and-cleanup", "변환 경계와 Err 정리, 인자 한 번 평가, 성공·실패의 순서",
+        "docs/02-syntax.md#23-바인딩과-기본-타입",
+        r'''module checked;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+struct Pair { guard: Guard; byte: u8; }
+fn input(n: i32) -> i32 { trace::audit("input"); n }
+fn convert(n: i32) -> Result<u8> {
+    let outer = Guard { label: "outer" };
+    let pair = Pair { guard: Guard { label: "field" }, byte: u8::try_from(input(n))? };
+    trace::audit("converted");
+    Result::Ok(pair.byte)
+}
+fn consume(n: i32) -> Result<void, Error> {
+    let caller = Guard { label: "caller" };
+    let byte = convert(n)?;
+    io::println(byte);
+}
+fn observe(n: i32) {
+    match consume(n) {
+        Result::Ok => trace::audit("ok"),
+        Result::Err(Error::OutOfRange(file, line, column)) => {
+            assert(file == 0);
+            assert(line == 7);
+            assert(column == 62);
+            trace::audit("err");
+        },
+    };
+}
+fn main() {
+    observe(-1);
+    observe(0);
+    observe(255);
+    observe(256);
+    observe(300);
+}
+''', 0, lines(
+        "audit:input", "audit:field", "audit:outer", "audit:caller", "audit:err",
+        "audit:input", "audit:converted", "audit:field", "audit:outer", "0", "audit:caller", "audit:ok",
+        "audit:input", "audit:converted", "audit:field", "audit:outer", "255", "audit:caller", "audit:ok",
+        "audit:input", "audit:field", "audit:outer", "audit:caller", "audit:err",
+        "audit:input", "audit:field", "audit:outer", "audit:caller", "audit:err")),
+    Run("propagated-err-runs-postcondition", "Err 반환도 정리 후 보통 반환의 사후조건을 거친다",
+        "docs/02-syntax.md#23-바인딩과-기본-타입",
+        r'''module checked;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+fn bad() -> Result<u8> post(false) {
+    let guard = Guard { label: "drop" };
+    let byte = u8::try_from(256)?;
+    trace::audit("unexpected");
+    Result::Ok(byte)
+}
+fn main() { let _ = bad(); }
+''', 1, lines("audit:drop", "$SRC:3:24: [E_RUNTIME] postcondition failed in `bad`")),
+)
+
+
 # ===== 표 등록부 ============================================================================================
 # 시험 메서드 이름 → 그 메서드가 실행하는 사례 표.
 #   test_case_tables_are_registered  모듈의 사례 표는 모두 정확히 한 번 여기에 있고, 여기의 이름은 모두 unittest가 수집하는
@@ -929,6 +986,7 @@ SUITES = {
     "test_small_unsigned_in_every_engine": (UNSIGNED_RUNS,),
     "test_block_constants_and_u32_in_every_engine": (CONST_RUNS,),
     "test_signed_i64_in_every_engine": (I64_RUNS,),
+    "test_checked_results_in_every_engine": (RESULT_RUNS,),
     "test_recursion_depth_boundaries": (DEPTH_RUNS,),
     "test_text_length_and_content_boundaries": (TEXT_RUNS,),
 }
@@ -1119,6 +1177,9 @@ class EngineParity(unittest.TestCase):
         self.check_runs()
 
     def test_signed_i64_in_every_engine(self):
+        self.check_runs()
+
+    def test_checked_results_in_every_engine(self):
         self.check_runs()
 
     def test_recursion_depth_boundaries(self):

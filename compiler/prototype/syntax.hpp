@@ -132,6 +132,7 @@ struct Expr {
                    // text는 정확히 ".." 또는 "..="이며, pos는 연산자 위치다. 결합성이 없고
                    // '||'보다 우선순위가 낮다. 원소 타입(Range<i32>)은 검사기가 결정한다.
         MoveClosure, // params와 body를 가진 지역 소유 캡처 클로저다.
+        Propagate, // args[0]은 Result이며, Err이면 이 함수에서 반환한다.
     };
     Kind kind;
     Position pos;

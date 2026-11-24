@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <deque>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <ostream>
@@ -817,6 +818,13 @@ void Machine::step() {
     case Op::WidenUnsigned:
         store(frame, inst.dst, integer_slot(frame.function->slots.at(inst.dst), integer_value(arg(frame, inst, 0))));
         break;
+    case Op::NarrowI32U8: {
+        const auto value = as<std::int32_t>(arg(frame, inst, 0));
+        if (value < 0 || value > std::numeric_limits<std::uint8_t>::max())
+            throw std::logic_error("mir::run: unchecked byte narrowing");
+        store(frame, inst.dst, static_cast<std::uint8_t>(value));
+        break;
+    }
     case Op::Scale: {
         // AST 인터프리터와 같이 각각 반올림되는 곱셈 후 덧셈이다.
         const double r = convert_unit_value(as<double>(arg(frame, inst, 0)), inst.number, inst.offset);
