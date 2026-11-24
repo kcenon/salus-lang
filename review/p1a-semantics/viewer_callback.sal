@@ -1,0 +1,19 @@
+module p1a.viewer_callback;
+
+// 렌더러 없이 공유 조회와 내부 갱신이 겹치는 UI 스레드의 한 호출을 나타낸다.
+fn notify(cursor: &Cell<i32>, next: i32) -> i32 {
+    let status = Cell::new(0);
+    let observer = move |value: i32| {
+        status.set(value);
+        status.get()
+    };
+    cursor.set(next);
+    observer(cursor.get())
+}
+
+fn main() {
+    let cursor = Cell::new(10);
+    let displayed = &cursor;
+    assert(notify(&cursor, 20) == 20);
+    assert(displayed.get() == 20);
+}

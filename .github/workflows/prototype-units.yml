@@ -38,6 +38,11 @@ jobs:
       - name: Compare the unit oracle with AST, MIR and native execution
         run: python3 -IB -m unittest discover -s tests/m1 -p 'test_*.py' -v
 
+      - name: Compare the pre-P1a model with supported prototype programs
+        run: |
+          python3 -IB -m unittest discover -s review/p1a-semantics
+          python3 -IB review/p1a-semantics/compare.py --salus compiler/prototype/build/salus
+
       - name: Check G2 coverage rehearsal and prototype observations
         run: python3 -IB -m unittest discover -s tests/g2 -p 'test_*.py' -v
 
