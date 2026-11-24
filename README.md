@@ -318,7 +318,7 @@ G2 계획의 관측 지점별 사례 수는 `python3 -B review/g2-coverage/audit
 
 MIR 인터프리터와 네이티브 실행 파일에서 G2 사전 등록 16건을 모두 실행할 수 있다. `make -C compiler/prototype` 후 `python3 -IB review/g2-coverage/measure.py`를 실행하면 사례별 출력·반환값·패닉 위치와 24개 관측 지점의 커버리지 하한을 확인한다. 타임아웃 사례는 자식의 가드 해제부터 부모의 재개까지 대조한다. 원자적 읽기 두 사례는 같은 네이티브 실행 파일에 스케줄만 바꿔 각각 1과 0을 얻는다. [두 엔진 사용법](docs/usage.md#같은-소스를-mir과-네이티브로-실행하기) · [16건 실측 결과](docs/prereg/g2-coverage.md#가상-시간과-원자-연산까지-포함한-16건-실측)
 
-온도 환산과 거부 사례를 포함한 단위 시험 397건을 두 엔진에서 오라클과 대조하려면 `python3 -IB review/m1-units/rehearse.py --engines both`를 실행한다. G2의 네이티브 메모리 검사는 `make -C compiler/prototype all sanitized-runtime`으로 준비하고 `python3 -IB review/g2-coverage/measure.py --sanitize-native`로 실행한다. [재현 방법과 JSON 판독법](docs/usage.md#단위-환산과-네이티브-메모리-검사-재현하기)
+온도 환산과 정적 거부를 포함한 시제품 단위 시험 398건을 두 엔진 경로에서 오라클과 대조하려면 `python3 -IB review/m1-units/rehearse.py --engines both`를 실행한다. G2의 네이티브 메모리 검사는 `make -C compiler/prototype all sanitized-runtime`으로 준비하고 `python3 -IB review/g2-coverage/measure.py --sanitize-native`로 실행한다. [재현 방법과 JSON 판독법](docs/usage.md#단위-환산과-네이티브-메모리-검사-재현하기)
 
 ### 제품 툴체인 설계
 
