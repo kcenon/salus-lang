@@ -20,6 +20,7 @@ struct CoordinateMarker {
     std::string qualified_name;
     std::string name;
     std::uint32_t file;
+    bool local = false;
 };
 
 struct Frame {
@@ -31,7 +32,10 @@ struct Frame {
     explicit Frame(std::shared_ptr<const CoordinateMarker> declaration) : marker(std::move(declaration)) {}
     bool operator==(const Frame& other) const {
         // Native REPL cells rebuild their checker independently and retain value types between cells.
-        if (marker && other.marker) return marker->qualified_name == other.marker->qualified_name;
+        if (marker && other.marker) {
+            if (marker->local || other.marker->local) return marker == other.marker;
+            return marker->qualified_name == other.marker->qualified_name;
+        }
         return !marker && !other.marker && builtin == other.builtin;
     }
 };
@@ -91,6 +95,11 @@ struct StructInfo : FieldLayout {
 };
 
 using StructTable = std::map<std::string, StructInfo>;
+
+struct LocalMarker {
+    Structure declaration;
+    StructInfo info;
+};
 
 // 내장 Result는 일반 명목 열거형과 같은 레이아웃·소유권 규칙을 사용한다.
 Type checked_error_type();
@@ -172,6 +181,7 @@ struct ClosureInfo {
 // 검사 중 얻은 식·패턴·서명 정보를 AST 노드와 연결한다. 실행기와 MIR 변환기는 이 결정에서 같은 연산을 선택한다.
 struct Analysis {
     StructTable structures;
+    std::vector<std::unique_ptr<LocalMarker>> local_markers;
     std::vector<std::unique_ptr<ClosureInfo>> closures;
     std::map<std::string, const Function*> functions;
     std::unordered_map<const Function*, Signature> signatures;

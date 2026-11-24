@@ -1515,6 +1515,9 @@ private:
             }
         }
         const Position end = after_punctuation();
+        if (locations_)
+            for (const Statement& st : body)
+                if (st.kind == Statement::Kind::Marker) locations_->local_type_ends.emplace(st.pos, cur_.pos);
         mark(formatting::Role::BlockClose);
         advance();  // '}'
         return end;
@@ -1524,6 +1527,15 @@ private:
     bool parse_statement(std::vector<Statement>& body, bool cell = false) {
         Statement stmt;
         stmt.pos = cur_.pos;
+
+        if (is_word("struct") && !cell && block_marker_form()) {
+            Structure marker = parse_structure(stmt.pos);
+            stmt.kind = Statement::Kind::Marker;
+            stmt.pos = marker.pos;
+            stmt.name = std::move(marker.name);
+            body.push_back(std::move(stmt));
+            return false;
+        }
 
         if (is_word("const")) {
             if (cell) syntax_error(cur_.pos, "const requires a block");
@@ -1630,6 +1642,13 @@ private:
             return false;
         }
         unexpected("';' after the expression, or '}' if it is the final value");
+    }
+
+    bool block_marker_form() const {
+        Lexer probe = lexer_;
+        if (probe.next().kind != Tok::Ident) return false;
+        const Token suffix = probe.next();
+        return suffix.kind == Tok::Punct && suffix.text == ";";
     }
 
     // ----- 타입 -----------------------------------------------------------

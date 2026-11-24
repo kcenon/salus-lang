@@ -62,7 +62,11 @@ public:
         case Kind::Point: {
             if (!type.frame.marker)
                 return type.frame == detail::Frame::Lps ? Type::PointLps : Type::PointRas;
-            const auto [space, added] = point_spaces_.try_emplace(type.frame.marker->qualified_name, module_.point_spaces.size());
+            const auto& marker = type.frame.marker;
+            PointKey key;
+            if (marker->local) key.second = marker;
+            else key.first = marker->qualified_name;
+            const auto [space, added] = point_spaces_.try_emplace(key, module_.point_spaces.size());
             if (added) module_.point_spaces.push_back(detail::type_spelling(type));
             return {Type::PointSpace, space->second};
         }
@@ -106,13 +110,14 @@ public:
     }
 
 private:
+    using PointKey = std::pair<std::string, std::shared_ptr<const detail::CoordinateMarker>>;
     Module& module_;
     FunctionIds& ids_;
     std::vector<const salus::Function*>& declarations_;
     std::map<detail::Kind, Index> resources_;
     std::map<std::pair<Type, std::int32_t>, Index> shapes_;
     std::unordered_map<const detail::StructInfo*, Index> structs_;
-    std::unordered_map<std::string, Index> point_spaces_;
+    std::map<PointKey, Index> point_spaces_;
 };
 
 using Scope = detail::Bindings<Index>;
@@ -497,7 +502,7 @@ private:
         const Visible restore(visible_);
         Index tail = none;
         for (const Statement& st : stmts) {
-            site(st.pos);
+            if (st.kind != Statement::Kind::Marker) site(st.pos);
             if (st.kind == Statement::Kind::LetElse) {
                 pattern_let(st, scope);
                 if (!live_) break;
@@ -534,6 +539,7 @@ private:
             }
             case Statement::Kind::Tail: tail = v; break;
             case Statement::Kind::Expression: break;
+            case Statement::Kind::Marker: break;
             case Statement::Kind::LetElse: break; // 위에서 자체 임시 스코프와 함께 이미 낮춰졌다.
             case Statement::Kind::Return:
                 exit(v, st.pos);

@@ -9869,6 +9869,139 @@ fn main() {
                                    f"let mapped = Affine::<{before}, {after}>::flip_xy() * a;\n"
                                    "io::println(mapped.distance(b));"), "3 mm\n")
 
+    def test_block_coordinate_markers_shadow_lexically_across_engines(self):
+        source = """module geometry;
+struct Space;
+fn main() {
+    let global = Point3::<Space>::new(0[mm], 0[mm], 0[mm]);
+    {
+        struct Space;
+        let token: Space = Space {};
+        let local = Point3::<Space>::new(3[mm], 4[mm], 0[mm]);
+        { io::println(local.distance(Point3::<Space>::new(0[mm], 0[mm], 0[mm]))); }
+        io::println(local);
+    }
+    io::println(global.distance(Point3::<Space>::new(0[mm], 0[mm], 0[mm])));
+}
+"""
+        self.write(source)
+        expected = "5 mm\nPoint3<geometry::Space@6:16>(3 mm, 4 mm, 0 mm)\n0 mm\n"
+        for result in (invoke("run", "--engine", "ast", self.source),
+                       invoke("run", "--engine", "mir", self.source), self.native(self.source)):
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, ""), result)
+
+        spans = json.loads(invoke("inspect", self.source).stdout)["occurrences"]
+        rows = source.splitlines()
+
+        def symbol_at(row, token, *, last=False):
+            col = (rows[row].rindex if last else rows[row].index)(token)
+            [item] = [span for span in spans if span["range"]["start"] == {"line": row, "character": col}]
+            return item["symbol"]
+
+        outer = symbol_at(1, "Space")
+        inner = symbol_at(5, "Space")
+        self.assertNotEqual(inner, outer)
+        self.assertEqual([symbol_at(i, "Space") for i in (3, 11)], [outer, outer])
+        self.assertEqual([symbol_at(i, "Space") for i in (6, 7, 8)] + [symbol_at(6, "Space", last=True)], [inner] * 4)
+        formatted = self.fmt(source.encode())
+        self.assertEqual(formatted.returncode, 0, formatted.stderr)
+        self.write(formatted.stdout.decode())
+        self.assertEqual(invoke("check", self.source).returncode, 0)
+
+    def test_block_coordinate_markers_reject_distinct_definitions_and_out_of_scope_names(self):
+        for body, code, reason in (
+            ("let _ = Point3::<Late>::new(0[mm], 0[mm], 0[mm]); struct Late;", "E_TYPE", "unknown coordinate frame"),
+            ("{ struct Inside; } let _ = Point3::<Inside>::new(0[mm], 0[mm], 0[mm]);", "E_TYPE", "unknown coordinate frame"),
+            ("struct Space; struct Space;", "E_NAME", "declared twice in this block"),
+            ("struct PatientId;", "E_NAME", "conflicts with a built-in type"),
+            ("struct Ras; let _ = Affine::<Ras,Lps>::flip_xy();", "E_SPACE", "built-in Lps and Ras"),
+            ("let a = { struct Space; Point3::<Space>::new(0[mm], 0[mm], 0[mm]) }; "
+             "let b = { struct Space; Point3::<Space>::new(0[mm], 0[mm], 0[mm]) }; "
+             "io::println(a.distance(b));", "E_SPACE", "cannot measure distance"),
+        ):
+            with self.subTest(body=body):
+                self.assertIn(reason, self.reject(program(body), code, 3))
+
+    def test_block_coordinate_markers_retain_repl_values_and_reject_function_escape(self):
+        bad = ("module geometry; struct Space;\nfn leak() -> Point3<Space> { "
+               "struct Space; Point3::<Space>::new(0[mm], 0[mm], 0[mm]) }\nfn main() {}")
+        self.assertIn("geometry::Space@", self.reject(bad, "E_SPACE", 2))
+
+        self.write("module geometry; fn idle() {}")
+        point = "{ struct Space; Point3::<Space>::new(0[mm], 0[mm], 0[mm]) };\n"
+        result = self.repl("let a = " + point + "let b = " + point + "a.distance(a)\na.distance(b)\n"
+                           "let mark = { struct Tag; Tag {} };\n:own mark\nlet again = mark;\n:own again\n",
+                           self.source)
+        self.assertEqual(result.returncode, 0, result)
+        self.assertIn("\n0 mm\n", result.stdout)
+        self.assertIn("again : geometry::Tag@", result.stdout)
+        self.assertEqual(result.stdout.count(" (owned)\n"), 2, result)
+        self.assertEqual(result.stderr.count("[E_SPACE]"), 1, result)
+
+    def test_inspect_block_coordinate_markers_hide_enum_variant_definitions(self):
+        def occurrences_on(source, row, path):
+            self.write(source)
+            result = invoke("inspect", self.source)
+            self.assertEqual((result.returncode, result.stderr), (0, ""), result)
+            start = source.splitlines()[row].index(path)
+            return [item for item in json.loads(result.stdout)["occurrences"]
+                    if item["range"]["start"]["line"] == row and
+                    start <= item["range"]["start"]["character"] < start + len(path)]
+
+        result = """module geometry;
+enum Result { Ok(i32) }
+fn own() -> Result { Result::Ok(1) }
+fn inferred() -> Result<u8> { struct Result; Result::Ok(1) }
+fn main() { let _ = inferred(); }
+"""
+        self.write(result)
+        self.assertEqual(invoke("check", self.source).returncode, 0)
+        self.assertEqual(sum("symbol" in item for item in occurrences_on(result, 2, "Result::Ok")), 2)
+        self.assertFalse(any("symbol" in item or "definition" in item
+                             for item in occurrences_on(result, 3, "Result::Ok")))
+
+        pattern = """module geometry;
+enum En { Ok }
+fn choose(e: En) -> i32 { struct En; match e { En::Ok => 1 } }
+fn main() {}
+"""
+        self.reject(pattern, "E_TYPE", 3)
+        self.assertFalse(any("symbol" in item or "definition" in item
+                             for item in occurrences_on(pattern, 2, "En::Ok")))
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_block_coordinate_markers_keep_nominal_repl_bindings_across_reload(self):
+        before = """module geometry;
+struct Fixed;
+fn point() -> Point3<Fixed> { Point3::<Fixed>::new(0[mm], 0[mm], 0[mm]) }
+"""
+        self.write(before)
+        def binding(name):
+            return f"let {name} = {{ struct Space; Point3::<Space>::new(0[mm], 0[mm], 0[mm]) }};\n"
+
+        prefix = "Point3<geometry::Space@1:"
+        col = binding("a").index("Space") + 1
+        label = f"{prefix}{col}>"
+        with self.live_native_repl(self.source) as (child, console, _, _):
+            console(binding("a"), f"a : {label}")
+            self.write(before.replace("0[mm]", "1[mm]", 1))
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+            console("a.distance(a)\n", "0 mm")
+            console(binding("b"), f"b : {label}")
+            error = self.native_repl_diagnostic(child, "a.distance(b)\n", b"[E_SPACE] static check failed")
+            self.assertIn(b"[E_SPACE]", error)
+            rejected = self.native_repl_diagnostic(child, "let tag = { struct Tag; Tag {} };\n",
+                                                   b"[E_TYPE] static check failed")
+            self.assertIn(b"[E_TYPE]", rejected)
+
+            self.write(before.replace("{ Point3::<Fixed>", "{ struct Fixed; Point3::<Fixed>"))
+            rejected = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
+            self.assertIn(b"[E_SPACE]", rejected)
+            console("point()\n", "Point3<geometry::Fixed>(1 mm, 0 mm, 0 mm)")
+            console("a.distance(a)\n", "0 mm")
+            out, err = child.communicate(timeout=10)
+            self.assertEqual((child.returncode, out), (0, b""), err)
+
     def test_frame_errors_at_boundaries_and_wrong_transform_direction(self):
         point = "Point3::<Ras>::new(1[mm], 2[mm], 3[mm])"
         cases = [program(f"let a: Point3<Lps> = {point};"),

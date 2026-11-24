@@ -353,6 +353,8 @@ std::string type_text(const Type& t) {
     case Kind::Array:
         return "[" + type_text(*t.element) + "; " + std::to_string(t.length) + "]";
     case Kind::Struct:
+        if (t.structure->coordinate_marker && t.structure->coordinate_marker->local)
+            return t.structure->coordinate_marker->qualified_name;
         // 가져온 모듈의 타입은 정의 모듈의 전체 이름을 붙인다. 이름이 같은 다른 선언과 진단에서 구별된다.
         return t.structure->module.empty() ? t.structure->decl->name
                                            : t.structure->module + "::" + t.structure->decl->name;
@@ -652,6 +654,7 @@ public:
 
     Type check_cell(const Statement& st, Bindings<BindingType>& scope, const Function& console,
                     const Effects* loaded_effects = nullptr) {
+        marker_declarations_.clear();
         current_function_ = &console;
         in_cell_ = true;
         in_contract_ = false;
@@ -692,6 +695,15 @@ public:
 
 private:
     using Scope = Bindings<BindingType>;
+    using Markers = Bindings<const StructInfo*>;
+
+    struct MarkerScope {
+        const Markers*& active;
+        Markers names;
+
+        explicit MarkerScope(const Markers*& scope) : active(scope), names{scope, {}} { active = &names; }
+        ~MarkerScope() { active = names.parent; }
+    };
 
     struct ClosureBodyContext {
         Checker& checker;
@@ -824,10 +836,13 @@ private:
         if (path == "Result<u8>" || path == "Result<void>")
             return checked_result_type(path == "Result<u8>").structure;
         if ((path == "Result<u8,Error>" || path == "Result<void,Error>") &&
+            !(markers_ && markers_->find("Error")) &&
             !analysis_.structures.contains(scoped_name(pos.file, "Error")) && !selected_type("Error", pos))
             return checked_result_type(path == "Result<u8,Error>").structure;
         const auto sep = path.find("::");
         if (sep == std::string::npos) {
+            if (markers_)
+                if (const auto* local = markers_->find(path)) return *local;
             const auto it = analysis_.structures.find(scoped_name(pos.file, path));
             if (it != analysis_.structures.end()) return &it->second;
             if (const auto* selected = selected_type(path, pos)) return selected;
@@ -900,6 +915,7 @@ private:
         const auto* structure = leaf.kind == Kind::Struct ? leaf.structure : nullptr;
         if (leaf.kind == Kind::Point && leaf.frame.marker) {
             const CoordinateMarker& marker = *leaf.frame.marker;
+            if (marker.local) return;
             structure = &analysis_.structures.at(scoped_name(marker.file, marker.name));
         }
         if (!structure) return;
@@ -965,15 +981,18 @@ private:
         }
     }
 
-    void collect_structures() {
+    static void require_user_structure_name(const std::string& name, Position pos) {
         static const std::unordered_set<std::string> builtin_names = {
             "void", "f64", "i32", "i64", "u8", "u16", "u32", "bool", "str", "String", "PatientId", "Point3", "Affine", "Phi",
             atomic_name, "Bytes", "TcpListener", "TcpStream"
         };
+        if (builtin_names.contains(name))
+            fail(pos, "E_NAME", "type `" + name + "` conflicts with a built-in type");
+    }
+
+    void collect_structures() {
         for (const Structure& decl : program_.structures) {
-            if (builtin_names.contains(decl.name)) {
-                fail(decl.pos, "E_NAME", "type `" + decl.name + "` conflicts with a built-in type");
-            }
+            require_user_structure_name(decl.name, decl.pos);
             // 선언마다 표의 항목 하나가 타입 하나다. 다른 모듈은 `한정자::이름`으로 공개 타입만 가리킨다.
             auto [entry, inserted] = analysis_.structures.try_emplace(scoped_name(decl.pos.file, decl.name));
             if (!inserted) fail(decl.pos, "E_NAME", "type `" + decl.name + "` is declared twice");
@@ -1010,6 +1029,32 @@ private:
                                              Signature{{struct_type(info)}, void_type()});
             }
         }
+    }
+
+    void declare_marker(const Statement& statement, Markers& scope) {
+        require_user_structure_name(statement.name, statement.pos);
+        if (scope.locals.contains(statement.name))
+            fail(statement.pos, "E_NAME", "marker `" + statement.name + "` is declared twice in this block");
+        const auto [definition, added] = marker_declarations_.try_emplace(&statement, nullptr);
+        if (!added) {
+            scope.locals.emplace(statement.name, definition->second);
+            return;
+        }
+        auto& marker = *analysis_.local_markers.emplace_back(std::make_unique<LocalMarker>());
+        marker.declaration.pos = statement.pos;
+        marker.declaration.name = statement.name;
+        marker.declaration.marker = true;
+        const std::string& module = statement.pos.file == 0 ? program_.module_name :
+                                    program_.modules.at(statement.pos.file).name;
+        marker.info.decl = &marker.declaration;
+        marker.info.module = module;
+        marker.info.state = StructInfo::State::Ready;
+        marker.info.depth = 1;
+        marker.info.coordinate_marker = std::make_shared<CoordinateMarker>(CoordinateMarker{
+            module + "::" + statement.name + "@" + position_text(statement.pos), statement.name,
+            statement.pos.file, true});
+        definition->second = &marker.info;
+        scope.locals.emplace(statement.name, &marker.info);
     }
 
     void collect_signatures() {
@@ -1183,6 +1228,7 @@ private:
     Type check_statements(const std::vector<Statement>& statements, Scope& scope,
                           bool want_i32, bool function_body = false,
                           const Type* expect = nullptr) {
+        MarkerScope marker_scope(markers_);
         const Function& fn = *current_function_;
         const Signature& sig = analysis_.signatures.at(&fn);
         bool exits = false;
@@ -1190,6 +1236,9 @@ private:
         for (const Statement& st : statements) {
             Type value;
             switch (st.kind) {
+            case Statement::Kind::Marker:
+                declare_marker(st, marker_scope.names);
+                break;
             case Statement::Kind::Let:
                 value = check_let(st, scope);
                 break;
@@ -2335,6 +2384,7 @@ private:
         const auto last = path.rfind("::");
         if (sep == last) {
             const std::string name = path.substr(0, sep);
+            if (markers_ && markers_->find(name)) return nullptr;
             const auto it = analysis_.structures.find(scoped_name(pos.file, name));
             if (it != analysis_.structures.end()) return it->second.decl->variants ? &it->second : nullptr;
             if (const auto* selected = selected_type(name, pos))
@@ -3863,6 +3913,8 @@ private:
     std::vector<RestrictedCall> restricted_calls_;
     const Expr* immediate_ = nullptr; // `.await` 또는 `.spawn(...)`이 소비하는 피연산자다.
     int scope_depth_ = 0;             // 현재 함수를 감싸는 task::scope 본문들이다.
+    const Markers* markers_ = nullptr;
+    std::unordered_map<const Statement*, const StructInfo*> marker_declarations_;
     Analysis& analysis_;
     bool in_cell_ = false;
     bool in_closure_ = false;
@@ -4297,6 +4349,8 @@ private:
             for (const Statement& st : statements) {
                 const std::size_t temps = owned_.size();
                 switch (st.kind) {
+                case Statement::Kind::Marker:
+                    break;
                 case Statement::Kind::Let: {
                     Value v = co_await eval(st.values.front(), env);
                     bind(st, env, temps, std::move(v));
@@ -5145,6 +5199,8 @@ private:
 struct CellMetadata {
     Analysis& analysis;
     const Statement& cell;
+    const CellBindings& bindings;
+    std::size_t module_markers;
 
     void erase(const Expr& e) {
         analysis.exprs.erase(&e);
@@ -5158,7 +5214,17 @@ struct CellMetadata {
         for (const Pattern& pattern : st.patterns) analysis.patterns.erase(&pattern);
         for (const Expr& value : st.values) erase(value);
     }
-    ~CellMetadata() { erase(cell); }
+    ~CellMetadata() {
+        erase(cell);
+        auto& markers = analysis.local_markers;
+        const auto unused = std::remove_if(markers.begin() + module_markers, markers.end(), [&](const auto& marker) {
+            return std::ranges::none_of(bindings.types.locals, [&](const auto& binding) {
+                const Type& type = leaf_type(binding.second);
+                return type.kind == Kind::Struct && type.structure == &marker->info;
+            });
+        });
+        markers.erase(unused, markers.end());
+    }
 };
 
 } // namespace
@@ -5174,11 +5240,13 @@ struct ReplSession::Impl {
     Interpreter interpreter;
     detail::CellBindings bindings;
     Interpreter::Env values;
+    std::size_t module_markers = 0;
 
     Impl(Program program, std::istream& in, std::ostream& out, std::ostream& errors)
         : module(std::move(program)), checker(module, analysis), scheduler(RunOptions{}), audit(errors),
           interpreter(analysis, in, out, errors, scheduler, true) {
         checker.check_module(ModuleCheck::Library);
+        module_markers = analysis.local_markers.size();
         console.name = "<repl>";
         console.is_async = true;
         analysis.signatures.emplace(&console, detail::Signature{{}, void_type()});
@@ -5199,7 +5267,7 @@ std::string ReplSession::submit(std::string_view source, bool type_only) {
     const Statement cell = parse_repl_cell(source);
     if (type_only && cell.kind != Statement::Kind::Tail && cell.kind != Statement::Kind::Expression)
         fail(cell.pos, "E_TYPE", "expected an expression after :type");
-    CellMetadata metadata{s.analysis, cell};
+    CellMetadata metadata{s.analysis, cell, s.bindings, s.module_markers};
     auto types = s.bindings.types;
     const auto type = s.checker.check_cell(cell, types, s.console);
     auto moves = check_cell_moves(cell, s.bindings.moves, [&](const Expr& e) { return s.checker.move_facts(e); });

@@ -239,6 +239,22 @@ struct Sensor { raw: f64; }""", b"E_NAME", b"read_f64"),
         self.assertEqual((item["status"], item["wrapper"], item["diagnostics"]),
                          ("accepted", "async-result-void", []), item)
 
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_actual_coordinate_example_keeps_declarations_inside_statement_body(self):
+        original = next(s for s in scan(ROOT)[1] if s.path == "docs/06-pacs-3d.md" and s.line == 173)
+        pieces = audit.compiler_pieces(snippet_layout(self.grammar, original))
+        source = "".join(text for text, _ in pieces)
+        self.assertLess(source.index("async fn __doc_example"), source.index("struct Voxel;"))
+        marker = {"path": original.path, "kind": original.kind, "line": original.line,
+                  "mode": "normal", "detail": "normal",
+                  "expectations": [{"line": 182, "code": "E_SPACE"}]}
+        item = audit.check_snippet(ROOT, SALUS, original, marker, self.grammar, [], {})
+        self.assertEqual((item["status"], item["wrapper"], item["expectations"]),
+                         ("blocked", "async-result-void", [{"line": 182, "code": "E_SPACE", "status": "missing"}]))
+        self.assertEqual([(d["path"], d["line"], d["column"], d["code"], d["origin"]) for d in item["diagnostics"]],
+                         [(original.path, 180, 22, "E_NAME", "source")])
+        self.assertIn("unknown name `slice`", item["diagnostics"][0]["message"])
+
 
 if __name__ == "__main__":
     unittest.main()

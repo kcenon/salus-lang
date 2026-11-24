@@ -148,7 +148,7 @@ struct Expr {
 };
 
 struct Statement {
-    enum class Kind { Let, Expression, Return, Tail, LetElse };
+    enum class Kind { Let, Expression, Return, Tail, LetElse, Marker };
     Kind kind;
     Position pos;
     std::string name;

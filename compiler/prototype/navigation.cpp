@@ -150,17 +150,23 @@ public:
                     if (linked != selections.end()) import_occurrences(name, linked->second);
                 }
         }
-        for (const FieldName& type : syntax_.type_names) {
-            const auto found = imported_types.find(type.name);
-            if (found == imported_types.end()) use(type.pos, type.name, lookup(structures_, type.name));
-            else {
-                const auto& info = *found->second;
-                use(type.pos, last_name(type.name), -1, (info.decl->variants ? "enum " : "struct ") +
-                    info.module + "::" + info.decl->name, foreign_definition(type.name, info.decl->pos, info.decl->name));
+        const auto type_occurrences = [&] {
+            for (const FieldName& type : syntax_.type_names) {
+                const int local = local_marker(type.pos, type.name);
+                const auto found = imported_types.find(type.name);
+                if (local >= 0) use(type.pos, type.name, local);
+                else if (found == imported_types.end()) use(type.pos, type.name, lookup(structures_, type.name));
+                else {
+                    const auto& info = *found->second;
+                    use(type.pos, last_name(type.name), -1, (info.decl->variants ? "enum " : "struct ") +
+                        info.module + "::" + info.decl->name, foreign_definition(type.name, info.decl->pos, info.decl->name));
+                }
             }
-        }
+        };
+        if (syntax_.local_type_ends.empty()) type_occurrences();
         for (const Function& fn : program.functions) if (fn.pos.file == 0) body(fn);
         for (const Structure& s : program.structures) if (s.pos.file == 0 && s.destructor) body(*s.destructor);
+        if (!syntax_.local_type_ends.empty()) type_occurrences();
     }
 
     std::vector<Symbol> symbols;
@@ -176,6 +182,19 @@ private:
     const detail::ExprInfo* checked(const Expr& e) const {
         const auto it = analysis_.exprs.find(&e);
         return it == analysis_.exprs.end() ? nullptr : &it->second;
+    }
+    int local_marker(Position at, const std::string& name) const {
+        const auto found = marker_symbols_.find(name);
+        if (found == marker_symbols_.end()) return -1;
+        const auto& declarations = found->second;
+        for (auto it = declarations.rbegin(); it != declarations.rend(); ++it)
+            if (it->first.start <= at && at < it->first.end) return it->second;
+        return -1;
+    }
+    bool variant_shadowed(const std::string& path, Position at) const {
+        const auto separator = path.find("::");
+        return separator != path.npos && path.find("::", separator + 2) == path.npos &&
+            local_marker(at, path.substr(0, separator)) >= 0;
     }
     // From another module, reveal at most a directly imported facade. If the original
     // declaration is independently imported, the editor can validate its path directly.
@@ -255,6 +274,14 @@ private:
                 }
                 continue;
             }
+            if (st.kind == Statement::Kind::Marker) {
+                const auto end = syntax_.local_type_ends.find(st.pos);
+                if (end != syntax_.local_type_ends.end()) {
+                    const int id = add(st.name, "struct " + st.name, Struct, st.pos, parent);
+                    marker_symbols_[st.name].emplace_back(Span{symbols[id].range.end, end->second}, id);
+                }
+                continue;
+            }
             if (st.kind != Statement::Kind::Let) continue;
             const auto checked = analysis_.locals.find(&st);
             std::string type = checked == analysis_.locals.end() ? st.annotation.name : detail::type_spelling(checked->second);
@@ -284,10 +311,11 @@ private:
             const auto description = type ? p.path + ": " + detail::type_spelling(*type) : p.path;
             local(scope, p.path, writable ? "var " + description : description, p.pos, parent);
         }
-        if (p.kind == Pattern::Kind::Variant) use_variant(p.path, p.pos, p.variant_pos);
+        const bool shadowed = p.kind == Pattern::Kind::Variant && variant_shadowed(p.path, p.pos);
+        if (p.kind == Pattern::Kind::Variant && !shadowed) use_variant(p.path, p.pos, p.variant_pos);
         for (std::size_t i = 0; i < p.fields.size(); ++i) {
             const auto& f = p.fields[i];
-            if (!f.field.name.empty()) use(f.field.pos, f.field.name, field(p.path, f.field.name));
+            if (!shadowed && !f.field.name.empty()) use(f.field.pos, f.field.name, field(p.path, f.field.name));
             const detail::Type* child = checked == analysis_.patterns.end() ? nullptr :
                 &checked->second.variant->fields.at(checked->second.fields[i]);
             pattern_local(f.pattern, scope, parent, writable, child);
@@ -329,14 +357,18 @@ private:
         const detail::Type* type = info ? &info->type : nullptr;
         if (e.kind == K::Call && info && info->closure) {
             if (const int* id = scope.find(e.text)) use(name_pos(e.pos), e.text, *id);
-        } else if ((e.kind == K::Name || e.kind == K::Call || e.kind == K::Construct) && variants_.contains(e.text)) {
+        } else if ((e.kind == K::Name || e.kind == K::Call || e.kind == K::Construct) &&
+                   variants_.contains(e.text) && !variant_shadowed(e.text, e.pos)) {
             use_variant(e.text, e.pos, name_pos(e.pos));
             for (const FieldName& f : e.fields) use(f.pos, f.name, field(e.text, f.name));
         } else if (e.kind == K::Name) {
             if (const int* id = scope.find(e.text))
                 use(e.pos, e.text, *id, e.text == "self" && type ? "self: " + detail::type_spelling(*type) : "");
         } else if (e.kind == K::Construct) {
-            if (type && type->kind == detail::Kind::Struct && type->structure->decl->pos.file != 0) {
+            const int local = local_marker(e.pos, e.text);
+            if (local >= 0) {
+                use(e.pos, e.text, local);
+            } else if (type && type->kind == detail::Kind::Struct && type->structure->decl->pos.file != 0) {
                 const Structure& decl = *type->structure->decl;
                 const bool imported_struct = !info->variant && decl.exported;
                 use(name_pos(e.pos), last_name(e.text), -1, detail::type_spelling(*type),
@@ -375,6 +407,7 @@ private:
     Names functions_, structures_, variants_;
     std::set<std::uint32_t> direct_;
     std::map<std::string, Names> fields_;
+    std::map<std::string, std::vector<std::pair<Span, int>>> marker_symbols_;
     std::map<const Function*, int> function_ids_;
 };
 

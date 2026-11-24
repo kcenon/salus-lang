@@ -144,6 +144,20 @@ python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k coordi
 python3 -IB tests/prototype/test_diagnostics_catalog.py compiler/prototype/build/salus DiagnosticsCatalog.test_p1a_ui_baseline
 ```
 
+## 블록 지역 좌표계
+
+함수 본문과 중첩 블록의 `struct Name;`이 선언 위치부터 그 블록 끝까지 타입 이름을 도입한다. 같은 블록의 중복 선언은 `E_NAME`이고, 안쪽 선언은 바깥의 같은 이름을 가린다. 점을 생성하거나 타입을 적을 때는 보이는 선언을 사용한다. 블록이 돌려준 점도 원래 명목 타입을 유지하므로 이름이 같은 별도 선언의 점과 섞거나 함수의 다른 좌표계 반환 타입으로 넘기면 `E_SPACE`다. 편집기 정의 탐색은 생성자와 주석의 이름을 각각 해당 선언으로 연결한다. [좌표계 사용법](../usage.md#ras와-lps를-맞춰-거리-계산하기)
+
+회귀에서 같은 지역 좌표계의 거리는 AST·MIR·네이티브 모두 `5 mm`였다. AST REPL은 지역 마커 구조체와 점을 이후 셀에서 사용한다. 네이티브 REPL의 값 바인딩은 복사 가능한 점을 보존한다. 같은 위치에서 입력한 별도 셀의 지역 선언은 서로 다른 좌표계로 판정한다. 네이티브 본문을 성공적으로 다시 불러온 뒤 예전 점을 사용했고, 반환 좌표계가 어긋난 교체는 `E_SPACE`로 거부됐다. [세 실행기·REPL·탐색 회귀](../../tests/prototype/test_cli.py)
+
+문서 검사기는 §6.6의 다섯 선언을 원래대로 함수 본문에서 검사한다. 첫 진단은 외부 이름 `slice`가 선언되지 않은 **180행 22열 `E_NAME`**이다. 원문의 **182행 `E_SPACE`는 미관측**이다. 외부 입력의 명목 타입을 공급하는 문맥과 `flip_xy()` 변환 규칙이 남아 있다. [실제 문서 회귀](../../tests/doc/test_compiler_examples.py) · [원본 §6.6](../06-pacs-3d.md#66-3d-view-rendering-좌표계를-타입으로)
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k block_coordinate
+python3 -IB -m unittest discover -s tests/doc
+```
+
 ## §3.5 단위 예제와 문서 전용 센서
 
 원본 98–107행을 그대로 검사했다. 본문 검사기는 지정한 합성 프로젝트에서 공개 `Sensor`와 `read_f64(Sensor) -> f64`를 가져오고, 실제 `async fn __doc_example(sensor: Sensor) -> Result<void>`로 감싼다. 수신자의 명목 타입과 선택한 함수가 모두 이 모듈에 있을 때만 메서드 표기를 실제 함수의 인자·반환·효과·이동 규칙으로 검사한다. 선언의 합성 본문은 주어진 `f64` 필드를 읽는다. 이 문맥에서 관측한 범위는 타입 검사다. [원본 §3.5](../03-safety.md#35-단위-타입ucum) · [문맥과 원본 SHA-256](../../tests/doc/prelude/sections.json) · [센서 선언](../../tests/doc/prelude/med/units.sal)
