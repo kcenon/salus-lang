@@ -362,3 +362,18 @@ python3 -IB tests/prototype/test_diagnostics_catalog.py compiler/prototype/build
 python3 -IB -m unittest discover -s tests/doc
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
+
+## 구조체 연관 함수
+
+§2.5의 구조체 본문에 수신자 없는 함수를 선언하고 `Type::name(...)`으로 부를 수 있다. 함수 본문과 서명, 인자 평가와 이동은 일반 함수와 같은 경로로 검사한다. 이름의 기준은 실제 명목 구조체 선언이다. 연결된 모듈의 공개 타입과 공개 함수는 모듈 한정자·선택 가져오기·재수출 별칭을 통해 호출할 수 있다. 블록에서 같은 이름의 타입을 선언하면 바깥 타입의 연관 함수도 가려진다. 수신자 `self`를 선언하는 메서드와 일반 명목 공유 대여는 후속 범위다. [§2.5 설계](../02-syntax.md#25-구조체-소멸자-메서드) · [CLI 대조](../../tests/prototype/test_cli.py)
+
+축소 실행 예제에서 명목 `Volume`의 소유권을 `RenderJob::new(Volume)`에 전달했다. AST·MIR·네이티브 실행에서 같은 ID를 읽고 원래 값의 소멸자가 한 번 실행됐다. 전달한 다음 원래 이름에서 필드를 읽는 반례는 `E_MOVE`다. 다른 명목 타입의 인자와 비공개 멤버·타입, 중복 선언, 미호출 함수의 잘못된 반환도 각 원본 위치에서 거부했다. `inspect`의 연관 함수 참조와 네이티브 REPL의 별칭 중단점은 실제 선언에 연결됐다. [CLI 대조](../../tests/prototype/test_cli.py)
+
+`ef7d8f6` 전후 원문 98건의 문법 결과, 컴파일러 진단 목록 및 기대 진단을 대조해 차이가 없음을 확인했다. §2.5 전체 블록은 **140행 14열**의 `Vec<PresentationContext>` 구문에서 중단된다. §3.2는 합성 API 선언과 명시 `Result<Volume>`, `&Series`의 공유 대여, `vol.dims()`의 관찰자 및 진단 순서가 남아 있다. 현재 검사기는 연관 함수라도 명시한 명목 성공 타입의 `Result<Volume>`를 거부한다. 전체 블록의 처음 진단은 여전히 **35행 11열** `Volume::load`의 `E_NAME`이다. 따라서 전체 블록의 37행 `E_MOVE`, 42행 `E_LIFETIME`, 48행 `E_BORROW`는 승격하지 않았다. [§3.2 원문](../03-safety.md#32-소유권과-대여)
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k associated_func
+python3 -IB tests/prototype/test_diagnostics_catalog.py compiler/prototype/build/salus -k p1a_ui_baseline
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```

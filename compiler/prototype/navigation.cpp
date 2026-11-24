@@ -88,7 +88,8 @@ public:
             }
             if (s.destructor) add_function(*s.destructor, id);
         }
-        for (const Function& fn : program.functions) if (fn.pos.file == 0) add_function(fn, -1);
+        for (const Function& fn : program.functions)
+            if (fn.pos.file == 0) add_function(fn, lookup(structures_, fn.associated_type));
         for (const auto& [pos, test] : syntax.incomplete_tests) {
             auto& symbol = symbols[add(test.name, "#[test] fn " + test.name, FunctionSymbol, pos)];
             symbol.test = true;
@@ -243,7 +244,9 @@ private:
             occurrences.push_back({token(p, name.size()), id, false, std::move(description), definition});
     }
     void add_function(const Function& fn, int parent) {
-        const int id = add(fn.name, signature(fn), parent < 0 || fn.local ? FunctionSymbol : Method, fn.pos, parent);
+        const bool associated = !fn.associated_type.empty();
+        const int id = add(associated ? last_name(fn.name) : fn.name, signature(fn),
+                           parent < 0 || fn.local || associated ? FunctionSymbol : Method, fn.pos, parent);
         symbols[id].test = fn.is_test;
         symbols[id].verifies = fn.trace.verifies;
         function_ids_.emplace(&fn, id);
@@ -406,11 +409,19 @@ private:
             }
         } else if (e.kind == K::Call || e.kind == K::Method) {
             int target = e.kind == K::Call ? lookup(functions_, e.text) : -1;
-            if (info && info->callee && info->callee->local)
-                target = function_ids_.at(info->callee);
+            if (info && info->callee) {
+                const auto it = function_ids_.find(info->callee);
+                if (it != function_ids_.end()) target = it->second;
+            }
             std::optional<Span> definition;
-            if (info && info->callee && info->callee->exported)
-                definition = foreign_definition(e.text, info->callee->pos, info->callee->name);
+            if (info && info->callee && info->callee->exported) {
+                const Function& callee = *info->callee;
+                definition = foreign_definition(e.text, callee.pos, last_name(callee.name));
+                // 간접 공개된 연관 함수는 실제 모듈 대신 접근에 사용한 타입 재수출을 보여 준다.
+                if (!definition && !callee.associated_type.empty())
+                    definition = foreign_definition(e.text.substr(0, e.text.rfind("::")), callee.pos,
+                                                    callee.associated_type);
+            }
             use(name_pos(e.pos), last_name(e.text), target,
                 target < 0 && type ? e.text + " -> " + detail::type_spelling(*type) : "", definition);
         } else if (type && (e.kind == K::Number || e.kind == K::Boolean)) {

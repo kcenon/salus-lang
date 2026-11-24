@@ -401,7 +401,36 @@ struct NativeSession {
         return &*fn;
     }
 
+    std::optional<mir::Index> resolve_associated(std::string_view path, Position pos) const {
+        const auto first = path.find("::"), last = path.rfind("::");
+        if (first == path.npos) return {};
+        std::pair<std::uint32_t, std::string> type{0, std::string(path.substr(0, first))};
+        if (first == last) {
+            if (const auto* selected = modules::selected_member(program.modules, 0, type.second);
+                selected && selected->kind == LinkedExport::Kind::Type)
+                type = {selected->owner, selected->member};
+        } else {
+            const auto& imports = program.modules.front().imports;
+            const auto imported = imports.find(type.second);
+            if (imported == imports.end()) return {};
+            const std::string member(path.substr(first + 2, last - first - 2));
+            if (member.find(':') != member.npos) return {};
+            type = modules::member_origin(program.modules, imported->second, member, LinkedExport::Kind::Type);
+        }
+        const auto structure = std::ranges::find_if(program.structures, [&](const Structure& item) {
+            return item.pos.file == type.first && item.name == type.second;
+        });
+        if (structure == program.structures.end() || structure->variants) return {};
+        const std::string member = type.second + "::" + std::string(path.substr(last + 2));
+        const auto found = functions.find({type.first, member});
+        if (found == functions.end()) return {};
+        if (type.first && (!structure->exported || !declaration(type.first, member)->exported))
+            throw Diagnostic{pos, "E_MODULE_PRIVATE", "native function is private to its defining module"};
+        return found->second;
+    }
+
     mir::Index resolve(std::string_view path, Position pos) const {
+        if (const auto associated = resolve_associated(path, pos)) return *associated;
         const auto separator = path.find("::");
         const bool qualified = separator != std::string::npos;
         const std::string name(qualified ? path.substr(separator + 2) : path);

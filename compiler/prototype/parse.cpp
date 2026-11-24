@@ -862,8 +862,11 @@ private:
         } else if (annotated) {
             unexpected("a function declaration after the attribute");
         } else if (is_word("struct")) {
-            program.structures.push_back(parse_structure(start));
-            program.structures.back().exported = exported;
+            std::vector<Function> associated;
+            Structure structure = parse_structure(start, &associated);
+            structure.exported = exported;
+            program.structures.push_back(std::move(structure));
+            std::ranges::move(associated, std::back_inserter(program.functions));
         } else if (is_word("enum")) {
             program.structures.push_back(parse_enum(start));
             program.structures.back().exported = exported;
@@ -1270,7 +1273,7 @@ private:
 
     // `struct Name;` 또는 `struct Name { members }`를 파싱한다.  현재 토큰은
     // 'struct' 키워드이다(있다면 'export'는 이미 소비되었다).
-    Structure parse_structure(Position start) {
+    Structure parse_structure(Position start, std::vector<Function>* associated = nullptr) {
         advance();  // 'struct'
         Structure structure;
         structure.pos = cur_.pos;
@@ -1305,6 +1308,7 @@ private:
                 unexpected("'}' to close struct '" + structure.name + "'");
             }
             start_line(formatting::Before::Line);
+            const Position member_start = cur_.pos;
             const bool exported = is_word("export");
             if (exported) advance();
             if (is_punct("~")) {
@@ -1312,9 +1316,16 @@ private:
                 structure.destructor->exported = exported;
                 continue;
             }
-            if (is_word("fn")) {
-                syntax_error(cur_.pos, "methods inside a struct are not supported in this "
-                                       "prototype; declare a top-level function instead");
+            if (associated && (is_word("fn") || is_word("async"))) {
+                Function function;
+                function.exported = exported;
+                function.is_async = is_word("async");
+                function.associated_type = structure.name;
+                if (function.is_async) advance();
+                if (!is_word("fn")) unexpected("'fn' after 'async' in a struct");
+                parse_function(member_start, function);
+                associated->push_back(std::move(function));
+                continue;
             }
             Parameter field;
             field.exported = exported;
@@ -1469,12 +1480,15 @@ private:
         if (function.is_test && locations_ && cur_.kind == Tok::Ident && !is_reserved(cur_.text))
             locations_->incomplete_tests.emplace(cur_.pos, navigation::TestHeader{cur_.text, function.trace.verifies});
         function.name = expect_name("a function name");
+        if (!function.associated_type.empty()) function.name = function.associated_type + "::" + function.name;
 
         expect_punct("(", "to open the parameter list");
         if (!is_punct(")")) {
             for (;;) {
                 Parameter param;
                 param.pos = cur_.pos;
+                if (!function.associated_type.empty() && (is_word("self") || is_punct("&") || is_punct("&&")))
+                    syntax_error(cur_.pos, "methods with a self receiver are not supported in this prototype");
                 param.name = expect_name("a parameter name");
                 expect_punct(":", "followed by the parameter type");
                 param.type = parse_type();

@@ -2861,6 +2861,39 @@ private:
 
     static std::string variant_name(const std::string& path) { return path.substr(path.rfind("::") + 2); }
 
+    // 연관 함수의 키는 호출에 쓴 한정자나 별칭이 아니라 실제 구조체 선언의 이름과 파일이다.
+    const Function* associated_callee(const std::string& path, Position pos) const {
+        const auto first = path.find("::"), last = path.rfind("::");
+        if (first == path.npos) return nullptr;
+        const std::string member = path.substr(last + 2);
+        if (!is_identifier(member)) return nullptr;
+        const StructInfo* owner = nullptr;
+        if (first == last) {
+            const std::string name = path.substr(0, first);
+            if (!is_identifier(name) || (local_types_ && local_types_->find(name))) return nullptr;
+            const auto local = analysis_.structures.find(scoped_name(pos.file, name));
+            owner = local == analysis_.structures.end() ? selected_type(name, pos) : &local->second;
+        } else {
+            const std::string qualifier = path.substr(0, first), name = path.substr(first + 2, last - first - 2);
+            if (!is_identifier(qualifier) || !is_identifier(name)) return nullptr;
+            owner = foreign_type(qualifier, name, path, pos);
+        }
+        if (!owner || owner->decl->variants) return nullptr;
+        const auto& decl = *owner->decl;
+        const auto found = analysis_.functions.find(scoped_name(decl.pos.file, decl.name + "::" + member));
+        if (found == analysis_.functions.end()) {
+            if (first != last) fail(pos, "E_NAME", "unknown associated function `" + path + "`");
+            return nullptr;
+        }
+        const Function& fn = *found->second;
+        if (decl.pos.file != pos.file) {
+            if (!fn.exported)
+                fail(pos, "E_MODULE_PRIVATE", "associated function `" + path + "` is private to its defining module");
+            require_imported_signature(fn, pos, path);
+        }
+        return &fn;
+    }
+
     // 열거형으로 해석하지 못한 변형 경로를 설명한다. `Enum::Variant`의 Enum이 이 파일의 타입이 아니고 직접 가져온
     // 모듈의 공개 타입이면 한정한 표기를, `q::Enum::Variant`의 q가 이 파일의 import가 아니면 직접 import가
     // 필요하다는 것을 알린다. Enum이 이 파일의 import 한정자이면 모듈 경로이므로 알리지 않는다. 다른 소스가
@@ -3079,6 +3112,8 @@ private:
         if (local_functions_)
             if (const auto* local = local_functions_->find(path))
                 return check_user_call(e, **local, path, scope);
+        if (const Function* associated = associated_callee(path, e.pos))
+            return check_user_call(e, *associated, path, scope);
         const auto* owner = enum_owner(path, e.pos);
         if (owner && owner->variant_indices.contains(variant_name(path)))
             return check_variant(e, scope, *owner, VariantForm::Tuple);
@@ -3289,7 +3324,8 @@ private:
         }
 
         if (const Function* imported = module_callee(e, path, owner)) return check_user_call(e, *imported, path, scope);
-        const auto it = analysis_.functions.find(scoped_name(e.pos.file, path));
+        auto it = analysis_.functions.find(scoped_name(e.pos.file, path));
+        if (it != analysis_.functions.end() && !it->second->associated_type.empty()) it = analysis_.functions.end();
         if (it == analysis_.functions.end() && !owner && path == "String::from") {
             require_arity(e, path, 1, e.args.size());
             const Type input = check_expr(e.args.front(), scope);

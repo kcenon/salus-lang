@@ -192,6 +192,7 @@ struct Function {
     bool parameter_default = false;
     std::optional<Position> omitted_body{}; // 문서의 시그니처 검사 전용이다.
     bool local = false;
+    std::string associated_type{}; // 구조체 안에서 선언한 연관 함수의 명목 타입이다.
 
     const Expr& default_expression() const { return body.front().values.front(); }
 };

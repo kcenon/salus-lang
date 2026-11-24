@@ -182,7 +182,7 @@ private:
         std::set<std::string_view> names;
         const Program& imported = program(target);
         for (const auto& fn : imported.functions)
-            if (fn.exported) names.insert(fn.name);
+            if (fn.exported && fn.associated_type.empty()) names.insert(fn.name);
         for (const auto& type : imported.structures)
             if (type.exported) names.insert(type.name);
         for (const auto& [name, item] : module(target).reexports) names.insert(name);

@@ -174,10 +174,9 @@ PARSER_CASES = (
          "module m;\nstruct Dose(f64);\nfn main() {}\n",
          (1, "", "$SRC:2:12: [E_SYNTAX] tuple structs are not supported; declare named fields as "
                  "'struct Dose { name: T; }'\n")),
-    Case("E_SYNTAX-struct-method", "구조체 안 메서드는 거부하고 최상위 함수를 안내한다",
-         "compiler/prototype/parse.cpp:1218", "module m;\nstruct S { x: i32; fn get() -> i32 { 1 } }\nfn main() {}\n",
-         (1, "", "$SRC:2:20: [E_SYNTAX] methods inside a struct are not supported in this prototype; declare a "
-                 "top-level function instead\n")),
+    Case("E_SYNTAX-struct-method", "구조체 메서드의 self 수신자는 아직 지원하지 않는다",
+         "compiler/prototype/parse.cpp (연관 함수 매개변수)", "module m;\nstruct S { x: i32; fn get(&self) -> i32 { 1 } }\nfn main() {}\n",
+         (1, "", "$SRC:2:27: [E_SYNTAX] methods with a self receiver are not supported in this prototype\n")),
     Case("E_SYNTAX-field-default", "필드 기본값은 거부한다",
          "compiler/prototype/parse.cpp:1228", "module m;\nstruct S { x: i32 = 1; }\nfn main() {}\n",
          (1, "", "$SRC:2:19: [E_SYNTAX] default field values are not supported; initialise every field in the "

@@ -3012,6 +3012,126 @@ fn job() -> i32 { opaque_job() }
             with self.subTest(source=source):
                 self.reject("module sample;\n" + source + "\nfn main() {}", code)
 
+    def test_associated_functions_move_values_and_follow_the_nominal_type_in_every_engine(self):
+        self.source.with_name("volume.sal").write_text('''module volume;
+export struct Volume {
+    export id: i32;
+    export fn sample(id: i32) -> Volume { Volume { id: id } }
+    ~Volume() { io::println(self.id); }
+}
+export struct RenderJob {
+    volume: Volume;
+    fn wrap(volume: Volume) -> RenderJob { RenderJob { volume: volume } }
+    export fn new(volume: Volume) -> RenderJob { RenderJob::wrap(volume) }
+    export fn read(job: RenderJob) -> i32 { job.volume.id }
+}
+''', encoding="utf-8")
+        self.source.with_name("bridge.sal").write_text('''module bridge;
+export import volume.{RenderJob as Job};
+''', encoding="utf-8")
+        self.write('''module sample;
+import volume as original;
+import volume.*;
+import bridge.{Job as Selected};
+struct RenderJobFactory { fn new() -> i32 { 11 } }
+fn work() -> i32 {
+    let volume = original::Volume::sample(id: 7);
+    let job = Selected::new(volume);
+    RenderJob::read(job)
+}
+fn main() { let n = work(); io::println(n + RenderJobFactory::new()); }
+''')
+        self.assert_engines((0, "7\n18\n", ""))
+        formatted = invoke("fmt", self.source.with_name("volume.sal"))
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, ""))
+        self.source.with_name("volume.sal").write_text(formatted.stdout, encoding="utf-8")
+        self.assertEqual(invoke("fmt", "--check", self.source.with_name("volume.sal")).returncode, 0)
+        self.assert_engines((0, "7\n18\n", ""))
+
+    def test_associated_function_errors_keep_ownership_privacy_and_identity(self):
+        self.source.with_name("volume.sal").write_text('''module volume;
+export struct Volume { export id: i32; export fn sample() -> Volume { Volume { id: 1 } } }
+export struct RenderJob {
+    volume: Volume;
+    export fn new(volume: Volume) -> RenderJob { RenderJob { volume: volume } }
+    fn hidden() -> i32 { 2 }
+}
+struct Hidden { export fn run() -> i32 { 3 } }
+''', encoding="utf-8")
+        prefix = "module sample;\nimport volume as v;\nimport volume.{Volume, RenderJob as Job};\n"
+        cases = (
+            ("fn main() { let vol = Volume::sample(); let job = Job::new(vol); io::println(vol.id); }",
+             "E_MOVE", "vol.id"),
+            ("fn main() { io::println(Job::hidden()); }", "E_MODULE_PRIVATE", "Job::hidden"),
+            ("fn main() { io::println(v::Hidden::run()); }", "E_MODULE_PRIVATE", "v::Hidden"),
+            ("fn main() { io::println(v::RenderJob::unknown()); }", "E_NAME", "v::RenderJob::unknown"),
+            ("fn main() { let vol = Volume::sample(); struct Job; let job = Job::new(vol); }",
+             "E_NAME", "Job::new"),
+            ("struct Other { id: i32; } fn main() { let job = Job::new(Other { id: 1 }); }",
+             "E_TYPE", "Other {"),
+            ("struct Bad { fn unused() -> i32 { false } } fn main() {}", "E_TYPE", "false"),
+            ("struct Duplicate { fn make() {} fn make() {} } fn main() {}", "E_NAME", "make() {} }"),
+        )
+        for body, code, near in cases:
+            with self.subTest(body=body):
+                diagnostic = self.reject(prefix + body + "\n", code, 4)
+                self.assertIn(f":4:{body.rindex(near) + 1}: [{code}]", diagnostic)
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_associated_function_navigation_and_breakpoints_use_the_resolved_member(self):
+        library = self.source.with_name("helper.sal")
+        library.write_text('''module helper;
+export struct Stats {
+    export fn get() -> i32 { 7 }
+}
+''', encoding="utf-8")
+        self.write('''module sample;
+import helper as lib;
+import helper.{Stats as Selected};
+struct Local { fn get() -> i32 { 4 } }
+fn show() -> i32 { Selected::get() + Local::get() }
+''')
+        result = invoke("inspect", self.source)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        symbols = report["symbols"]
+        member = next(index for index, symbol in enumerate(symbols) if symbol["name"] == "get")
+        self.assertEqual(symbols[symbols[member]["parent"]]["name"], "Local")
+        calls = [item for item in report["occurrences"] if item.get("symbol") == member and not item.get("declaration")]
+        self.assertEqual([item["range"]["start"] for item in calls], [{"line": 4, "character": 44}])
+        with self.live_native_repl(self.source) as (child, console, _, _):
+            self.native_pause(child, ":break lib::Stats::get\nshow()\n", "helper::Stats::get", 2)
+            library.write_text(library.read_text().replace("{ 7 }", "{ 9 }"), encoding="utf-8")
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+            self.native_repl_diagnostic(child, ":clear Selected::get\n", b"Native breakpoint cleared: helper::Stats::get.")
+            console(":continue\n", "13")
+            console("show()\n", "13")
+            out, err = child.communicate(timeout=12)
+        self.assertEqual((child.returncode, out, err), (0, b"", b""))
+
+    def test_inspect_associated_function_reexports_point_to_the_visible_type_binding(self):
+        self.source.with_name("helper.sal").write_text('''module helper;
+export struct Stats { export fn get() -> i32 { 7 } }
+''', encoding="utf-8")
+        self.source.with_name("bridge.sal").write_text('''module bridge;
+export import helper.{Stats as PublicStats};
+''', encoding="utf-8")
+        for imports, call in (
+            ("import bridge as b;", "b::PublicStats::get"),
+            ("import bridge.{PublicStats as Picked};", "Picked::get"),
+            ("import bridge.*;", "PublicStats::get"),
+        ):
+            with self.subTest(call=call):
+                self.write(f"module sample;\n{imports}\nfn show() -> i32 {{ {call}() }}\n")
+                result = invoke("inspect", self.source)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = json.loads(result.stdout)
+                member = next(item for item in report["occurrences"] if item.get("detail") == f"{call} -> i32")
+                definition = member["definition"]
+                self.assertEqual(report["definitionSources"][str(definition["source"])]["path"], "bridge.sal")
+                self.assertEqual(definition["range"], {"start": {"line": 1, "character": 31},
+                                                       "end": {"line": 1, "character": 42}})
+
     def test_general_closures_use_annotations_and_call_argument_context_in_every_engine(self):
         self.write("""module proof;
 struct Item { duplicate: bool; }
