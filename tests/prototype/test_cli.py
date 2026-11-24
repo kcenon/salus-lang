@@ -3999,6 +3999,143 @@ fn wrapper(value: i32) -> i32 { gate(value); rank(last: 2, first: value) }
             out, err = child.communicate(timeout=12)
         self.assertEqual((child.returncode, out, err), (0, b"", b""))
 
+    def test_shared_methods_use_the_nominal_receiver_without_moving_in_every_engine(self):
+        asset = self.source.with_name("assets.sal")
+        asset.write_text('''module assets;
+export struct Volume {
+    dimensions: i32;
+    fn internal(&self) -> i32 { self.dimensions }
+    export fn dims(&self, add: i32 = 1) -> i32 { self.internal() + add }
+    export fn new(n: i32) -> Volume { Volume { dimensions: n } }
+    ~Volume() { io::println(self.dimensions + 100); }
+}
+''', encoding="utf-8")
+        self.write('''module work;
+import assets as asset;
+import assets.{Volume as Viewed};
+struct Other { fn dims(&self) -> i32 { 20 } }
+struct Wrap { values: [Viewed; 1]; }
+fn read(value: &Viewed) -> i32 { value.dims(add: 3) }
+fn main() {
+    let volume = asset::Volume::new(7);
+    assert(volume.dims() == 8);
+    let wrapper = Wrap { values: [asset::Volume::new(9)] };
+    io::println(wrapper.values[0].dims(add: read(&volume)));
+    let n = asset::Volume::new(5).dims(add: 0);
+    io::println(n + (Other {}).dims());
+}
+''')
+        self.assert_engines((0, "19\n105\n25\n109\n107\n", ""))
+        inspected = invoke("inspect", self.source)
+        self.assertEqual(inspected.returncode, 0, inspected.stderr)
+        index = json.loads(inspected.stdout)
+        method = next(symbol for symbol in index["symbols"] if symbol["name"] == "dims")
+        self.assertIn("(&self)", method["detail"])
+        start = method["selectionRange"]["start"]["character"]
+        self.assertEqual(method["selectionRange"]["end"]["character"], start + len("dims"))
+        definitions = [item["definition"] for item in index["occurrences"]
+                       if "definition" in item and item.get("detail") == "dims -> i32"]
+        self.assertEqual(len(definitions), 4)
+        self.assertEqual({index["definitionSources"][str(d["source"])]["path"] for d in definitions}, {"assets.sal"})
+        formatted = invoke("fmt", asset)
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, ""), formatted)
+        self.assertIn("fn dims(&self, add: i32 = 1)", formatted.stdout)
+        asset.write_text(formatted.stdout, encoding="utf-8")
+        self.assertEqual(invoke("fmt", "--check", asset).returncode, 0)
+
+    def test_shared_methods_check_receiver_privacy_and_effects_at_the_source(self):
+        self.modules({"assets.sal": '''module assets;
+export struct Volume {
+    export fn new() -> Volume { Volume {} }
+    fn hidden(&self) -> i32 { 1 }
+    export fn noisy(&self) -> bool { io::println(8); true }
+}
+'''})
+        prefix = '''module work;
+import assets;
+struct Volume { fn dims(&self, n: i32 = 0) -> i32 { n } }
+fn consume(value: Volume) -> i32 { 1 }
+'''
+        cases = (
+            ("fn main() { let vol = Volume {}; consume(vol); vol.dims(); }", "E_MOVE", "vol.dims", "use of moved value"),
+            ("fn main() { let vol = Volume {}; vol.dims(consume(vol)); }", "E_MOVE", "vol));", "shared structure reference is live"),
+            ("fn main() { let vol = assets::Volume::new(); vol.hidden(); }", "E_MODULE_PRIVATE", "hidden", "private to its defining module"),
+            ("fn main() { let vol = assets::Volume::new(); assert(vol.noisy()); }", "E_TYPE", "noisy", "can write output"),
+            ("fn main() { let vol = Volume {}; Volume::dims(&vol); }", "E_TYPE", "Volume::dims", "needs a receiver"),
+            ("fn main() { let vol = assets::Volume::new(); vol.new(); }", "E_NAME", "new(); }", "has no method"),
+            ("fn main() { struct Volume; let vol = Volume {}; vol.dims(); }", "E_NAME", "dims(); }", "has no method"),
+            ("struct Count { fn request(&self, extra: i32) {} } fn main() { let v = Count {}; v.request(); }",
+             "E_TYPE", "request(); }", "expects 1 argument but 0 were given"),
+            ("struct Count { fn request(&self, extra: i32) {} } fn main() { let v = Count {}; v.request(false); }",
+             "E_TYPE", "false", "argument 1 (`extra`)"),
+            ("struct Bad { fn invalid(&mut self) {} } fn main() {}", "E_SYNTAX", "&mut self", "only the shared &self"),
+            ("struct Bad { fn invalid(self) {} } fn main() {}", "E_SYNTAX", "self)", "only the shared &self"),
+        )
+        for body, code, token, message in cases:
+            with self.subTest(body=body):
+                error = self.reject(prefix + body + "\n", code, 5)
+                self.assertIn(f":5:{body.rindex(token) + 1}: [{code}]", error)
+                self.assertIn(message, error)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_shared_method_reload_preserves_the_receiver_interface(self):
+        source = '''module sample;
+struct Volume { value: i32; fn dims(&self) -> i32 { self.value + 1 } }
+fn inspect() -> i32 { let volume = Volume { value: 5 }; volume.dims() }
+fn main() { io::println(inspect()); }
+'''
+        static = (source.replace("dims(&self)", "dims(v: &Volume)").replace("self.value", "v.value")
+                  .replace("volume.dims()", "Volume::dims(&volume)"))
+        changed = source.replace("self.value + 1", "self.value + 4")
+        self.write(source)
+        with self.live_debugger() as (child, prompt):
+            self.write(static)
+            self.assertIn("type layout changed", prompt("reload"))
+            self.write(changed)
+            self.assertIn("updated function bodies", prompt("reload"))
+            out, err = child.communicate(b"c\n", timeout=12)
+        self.assertEqual((child.returncode, out), (0, b"9\n"), err)
+        if sys.platform in ("darwin", "linux"):
+            self.write(source)
+            with self.live_native_repl(self.source) as (child, console, _, _):
+                self.native_pause(child, ":break Volume::dims\ninspect()\n", "sample::Volume::dims", 2)
+                self.write(static)
+                rejected = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
+                self.assertIn(b"interface", rejected)
+                self.write(changed)
+                self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+                console(":continue\n", "9")
+                out, err = child.communicate(timeout=12)
+            self.assertEqual((child.returncode, out, err), (0, b"", b""))
+
+    def test_ownership_checks_only_the_complete_prefix_before_a_body_diagnostic(self):
+        source = '''module proof;
+struct Volume { fn dims(&self) -> i32 { 7 } }
+fn take(volume: Volume) {}
+fn main() {
+    let volume = Volume {};
+    take(volume);
+    volume.dims();
+    assert(1);
+}
+fn later() -> bool { 2 }
+'''
+        self.write(source)
+        for options, expected in (([], [(7, "E_MOVE")]),
+                                  (["--max-errors", "2"], [(7, "E_MOVE"), (8, "E_TYPE")]),
+                                  (["--max-errors", "3"], [(7, "E_MOVE"), (8, "E_TYPE"), (10, "E_TYPE")])):
+            with self.subTest(options=options):
+                checked = invoke("check", *options, self.source)
+                self.assertEqual((checked.returncode, checked.stdout), (1, ""), checked)
+                observed = re.findall(r":(\d+):\d+: \[(E_[A-Z_]+)\]", checked.stderr)
+                self.assertEqual([(int(line), code) for line, code in observed], expected)
+        partial = source.replace("volume.dims();\n    assert(1);", "volume.unknown();")
+        self.write(partial)
+        checked = invoke("check", "--max-errors", "2", self.source)
+        self.assertIn(":7:12: [E_NAME]", checked.stderr)
+        self.assertIn("[E_TYPE]", checked.stderr)
+        self.assertNotIn("[E_MOVE]", checked.stderr)
+
     def test_shared_structure_parameters_observe_without_moving_in_every_engine(self):
         self.modules({"models.sal": '''module models;
 export struct Metadata { export id: i32; }

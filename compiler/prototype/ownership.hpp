@@ -37,15 +37,17 @@ struct MoveFacts {
     bool shared_cell_reference = false;
     bool holds_receiver = false; // 인자를 평가하는 동안 수신자를 이동하거나 재할당할 수 없다.
     std::optional<std::int64_t> iterations = std::nullopt; // 배열과 리터럴 i32 범위에 대해 알려져 있다.
-    bool doc_method = false; // 문서 전용 메서드는 일반 함수의 인자 이동 규칙을 따른다.
+    bool user_method = false; // 사용자가 선언한 메서드와 문서용 메서드는 함수 호출로 해석한다.
     const std::vector<TextLoan>* text_loans = nullptr;
     bool reads_text = false;
     bool shared_structure = false;
+    bool shared_receiver = false;
 };
 
 // 일반 함수나 소멸자 하나에 대한 흐름 민감 아핀 이동 분석이다.
 // 첫 번째 정적 오용에서 Diagnostic{pos, "E_MOVE", ...}를 던진다.
-void check_moves(const Function& fn, const std::function<MoveFacts(const Expr&)>& facts);
+void check_moves(const Function& fn, const std::function<MoveFacts(const Expr&)>& facts,
+                 std::optional<std::size_t> checked_prefix = std::nullopt);
 
 // 보이는 모든 콘솔 바인딩과 거기서 이동된 필드 경로들이다. 집합 안의
 // 빈 경로는 바인딩 전체의 이동을 나타낸다.

@@ -1489,11 +1489,22 @@ private:
             for (;;) {
                 Parameter param;
                 param.pos = cur_.pos;
-                if (!function.associated_type.empty() && (is_word("self") || is_punct("&") || is_punct("&&")))
-                    syntax_error(cur_.pos, "methods with a self receiver are not supported in this prototype");
-                param.name = expect_name("a parameter name");
-                expect_punct(":", "followed by the parameter type");
-                param.type = parse_type();
+                if (!function.associated_type.empty() && (is_word("self") || is_punct("&") || is_punct("&&"))) {
+                    if (!function.params.empty()) syntax_error(param.pos, "a method receiver must be the first parameter");
+                    if (!is_punct("&")) syntax_error(param.pos, "only the shared &self method receiver is supported");
+                    mark(formatting::Role::Prefix);
+                    advance();
+                    if (!is_word("self")) syntax_error(param.pos, "only the shared &self method receiver is supported");
+                    name_at(param.pos);
+                    param.name = "self";
+                    param.type = {param.pos, "&" + function.associated_type};
+                    advance();
+                    if (is_punct("=")) syntax_error(cur_.pos, "a method receiver cannot have a default value");
+                } else {
+                    param.name = expect_name("a parameter name");
+                    expect_punct(":", "followed by the parameter type");
+                    param.type = parse_type();
+                }
                 function.params.push_back(std::move(param));
                 if (is_punct("=")) {
                     if (function.defaults.empty()) function.defaults.resize(function.params.size() - 1);

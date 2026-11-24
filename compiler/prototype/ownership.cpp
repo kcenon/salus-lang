@@ -3,6 +3,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -63,7 +64,7 @@ class MoveChecker {
 public:
     explicit MoveChecker(const std::function<MoveFacts(const Expr&)>& facts) : facts_(facts) {}
 
-    void run(const Function& fn) {
+    void run(const Function& fn, std::optional<std::size_t> checked_prefix) {
         scopes_.push_back({});
         std::vector<int> params;
         for (const Parameter& p : fn.params)
@@ -72,7 +73,9 @@ public:
         parameter_count_ = static_cast<int>(bindings_.size());
 
         const State initial = state_;
-        block(fn.body);
+        const std::span<const Statement> body(fn.body);
+        block(checked_prefix ? body.first(*checked_prefix) : body);
+        if (checked_prefix) return; // 완전한 반환 경로가 없으므로 계약은 판정하지 않는다.
         if (state_.live) record_return();
 
         // 계약은 함수의 자원을 관찰할 뿐이며 결코 이동시킬 수 없다.
@@ -186,7 +189,7 @@ private:
         }
     }
 
-    void block(const std::vector<Statement>& body) {
+    void block(std::span<const Statement> body) {
         scopes_.push_back({});
         for (const Statement& s : body) {
             if (!state_.live) break; // 나머지는 도달할 수 없다.
@@ -252,7 +255,7 @@ private:
             text_operands(e, Mode::Borrow);
             break;
         case K::Method: {
-            if (facts_(e).doc_method) {
+            if (facts_(e).user_method) {
                 call(e);
                 break;
             }
@@ -385,7 +388,8 @@ private:
             const Expr& argument = e.args[i];
             const bool exclusive = borrowed && !borrowed->empty() && borrowed->at(i);
             const bool shared_structure = facts_(argument).shared_structure;
-            expr(argument, exclusive || shared_structure || checked.reads_text ? Mode::Borrow : Mode::Move);
+            const bool shared_receiver = i == 0 && checked.shared_receiver;
+            expr(argument, exclusive || shared_structure || shared_receiver || checked.reads_text ? Mode::Borrow : Mode::Move);
             if (!state_.live) break;
             if (exclusive) {
                 const Place place = *place_of(argument);
@@ -399,8 +403,14 @@ private:
                 const int owner = cell_loan_owner(argument);
                 if (owner >= 0) shared_call_loans_.push_back(owner);
             }
-            if (shared_structure && argument.kind == Expr::Kind::Unary)
+            if (shared_receiver) {
+                const Expr* root = &argument;
+                while (root->kind == Expr::Kind::Field || root->kind == Expr::Kind::Index)
+                    root = &root->args.front();
+                structure_call_loans_.push_back(root->kind == Expr::Kind::Name ? lookup(root->text) : -1);
+            } else if (shared_structure && argument.kind == Expr::Kind::Unary) {
                 structure_call_loans_.push_back(lookup(argument.args.front().text));
+            }
             text_loan_owners(facts_(argument), text_call_loans_);
         }
         call_borrows_.resize(exclusive_base);
@@ -638,8 +648,9 @@ private:
 
 } // namespace
 
-void check_moves(const Function& fn, const std::function<MoveFacts(const Expr&)>& facts) {
-    MoveChecker(facts).run(fn);
+void check_moves(const Function& fn, const std::function<MoveFacts(const Expr&)>& facts,
+                 std::optional<std::size_t> checked_prefix) {
+    MoveChecker(facts).run(fn, checked_prefix);
 }
 
 // REPL은 셀마다 새 구문을 검사하지만 앞 셀의 이동 상태는 유지한다. 이미 소비한 바인딩이 다음 입력에서 다시 살아나면 안 된다.

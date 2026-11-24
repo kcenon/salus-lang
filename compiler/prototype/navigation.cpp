@@ -49,7 +49,7 @@ std::string signature(const Function& fn) {
     std::string s = std::string(fn.is_async ? "async fn " : "fn ") + fn.name + "(";
     for (std::size_t i = 0; i < fn.params.size(); ++i) {
         if (i) s += ", ";
-        s += fn.params[i].name + ": " + fn.params[i].type.name;
+        s += i == 0 && fn.shared_receiver() ? "&self" : fn.params[i].name + ": " + fn.params[i].type.name;
     }
     return s + ") -> " + fn.result.name;
 }
@@ -231,7 +231,7 @@ private:
     }
 
     int add(const std::string& name, std::string description, SymbolKind kind, Position key, int parent = -1) {
-        const Span selection = token(name_pos(key), name.size() - (kind == Method ? 1 : 0));
+        const Span selection = token(name_pos(key), name.size() - (kind == Method && name.starts_with('~') ? 1 : 0));
         const auto extent = syntax_.declarations.find(key);
         const int id = static_cast<int>(symbols.size());
         symbols.push_back({name, std::move(description), kind, selection,
@@ -245,8 +245,9 @@ private:
     }
     void add_function(const Function& fn, int parent) {
         const bool associated = !fn.associated_type.empty();
+        const bool method = fn.shared_receiver() || fn.name.starts_with('~');
         const int id = add(associated ? last_name(fn.name) : fn.name, signature(fn),
-                           parent < 0 || fn.local || associated ? FunctionSymbol : Method, fn.pos, parent);
+                           method ? Method : FunctionSymbol, fn.pos, parent);
         symbols[id].test = fn.is_test;
         symbols[id].verifies = fn.trace.verifies;
         function_ids_.emplace(&fn, id);

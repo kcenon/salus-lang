@@ -1259,7 +1259,7 @@ private:
                 op = type == Type::F64 ? Op::ToFloat :
                     source == Type::I32 ? Op::WidenSigned : Op::WidenUnsigned;
             }
-        } else if (e.kind == K::Method) {
+        } else if (e.kind == K::Method && !meta.callee) {
             switch (meta.method) {
             case detail::Method::Clone: return args.front();
             case detail::Method::Into: {

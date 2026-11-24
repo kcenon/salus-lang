@@ -654,10 +654,19 @@ public:
         }
         collect_declarations();
         const auto independent = [&](auto inspect) {
+            prefix_diagnostics_.clear();
             try { inspect(); }
             catch (const Diagnostic& diagnostic) {
-                if (diagnostics) diagnostics->push_back(diagnostic);
-                else if (mode != ModuleCheck::Editor) throw;
+                if (diagnostics) {
+                    for (const auto& earlier : prefix_diagnostics_) {
+                        if (diagnostics->size() == limit) break;
+                        diagnostics->push_back(earlier);
+                    }
+                    if (diagnostics->size() < limit) diagnostics->push_back(diagnostic);
+                } else if (mode != ModuleCheck::Editor) {
+                    if (!prefix_diagnostics_.empty()) throw prefix_diagnostics_.front();
+                    throw;
+                }
             }
         };
         const auto full = [&] { return diagnostics && diagnostics->size() >= limit; };
@@ -755,7 +764,8 @@ public:
                          info.builtin == Builtin::StringFrom || info.builtin == Builtin::TextField ||
                          info.builtin == Builtin::TextFieldCount || info.builtin == Builtin::TextByteLen ||
                          info.builtin == Builtin::TextContainsOnly || info.builtin == Builtin::Println ||
-                         info.builtin == Builtin::LogInfo || info.builtin == Builtin::TraceAudit, t.shared_structure};
+                         info.builtin == Builtin::LogInfo || info.builtin == Builtin::TraceAudit, t.shared_structure,
+                         info.callee && info.callee->shared_receiver()};
     }
 
 private:
@@ -1403,8 +1413,19 @@ private:
         } else {
             std::optional<Scope> post_scope;
             if (inferred && !fn.contracts.empty()) post_scope = scope;
-            const Type result = check_statements(fn.body, scope, sig.result.kind == Kind::Int32, true,
-                                                 literal_context(sig.result));
+            std::size_t checked_prefix = 0;
+            Type result;
+            try {
+                result = check_statements(fn.body, scope, sig.result.kind == Kind::Int32, true,
+                                          literal_context(sig.result), &checked_prefix);
+            } catch (const Diagnostic&) {
+                // 뒤 문장의 오류도 보존한다. 완전히 검사된 앞 문장에는 기존 이동 규칙을 적용한다.
+                if (checked_prefix && (uses_owned_ || !analysis_.structures.empty())) {
+                    try { check_moves(fn, [this](const Expr& e) { return move_facts(e); }, checked_prefix); }
+                    catch (const Diagnostic& earlier) { prefix_diagnostics_.insert(prefix_diagnostics_.begin(), earlier); }
+                }
+                throw;
+            }
             if (inferred && result.kind == Kind::Void && unresolved_result(sig.result)) finish_result(void_type(), fn.result.pos);
             if (unresolved_result(sig.result))
                 fail(fn.result.pos, "E_TYPE", "cannot infer the success type of `Result<_>`; return an Ok value or write an explicit result type");
@@ -1573,7 +1594,7 @@ private:
 
     Type check_statements(const std::vector<Statement>& statements, Scope& scope,
                           bool want_i32, bool function_body = false,
-                          const Type* expect = nullptr) {
+                          const Type* expect = nullptr, std::size_t* checked_prefix = nullptr) {
         LocalDeclarations type_scope(local_types_);
         LocalDeclarations function_scope(local_functions_);
         const Function& fn = *current_function_;
@@ -1632,6 +1653,7 @@ private:
             }
             }
             if (value.kind == Kind::Never) exits = true;
+            if (checked_prefix) ++*checked_prefix;
         }
         return exits ? simple_type(Kind::Never) : tail;
     }
@@ -2971,6 +2993,8 @@ private:
                 fail(pos, "E_MODULE_PRIVATE", "associated function `" + path + "` is private to its defining module");
             require_imported_signature(fn, pos, path);
         }
+        if (fn.shared_receiver())
+            fail(pos, "E_TYPE", "`" + path + "` needs a receiver; write value." + member + "(...)");
         return &fn;
     }
 
@@ -3473,7 +3497,8 @@ private:
             if (old != compiled_cell_->exprs.end() && !old->second.default_arguments.empty()) frozen = &old->second;
         }
         if (!named && ((!frozen && fn.defaults.empty()) || e.args.size() >= count)) {
-            require_arity(e, path, count, e.args.size());
+            const std::size_t receiver = fn.shared_receiver() ? 1 : 0;
+            require_arity(e, path, count - receiver, e.args.size() - receiver);
             return;
         }
         const auto first = fn.params.begin() + static_cast<std::ptrdiff_t>(hidden);
@@ -3544,9 +3569,10 @@ private:
                 expected.shared_structure ? check_shared_structure_argument(e.args[i], scope) :
                 expected.kind == Kind::CellRef ? check_cell_reference(e.args[i], scope)
                                                : check_expected(e.args[i], scope, expected);
-            require_signature_type(expected, t, e.args[i].pos,
-                               "argument " + std::to_string(i + 1) + " (`" + fn.params[param].name +
-                                   "`) of `" + path + "`");
+            const bool method = fn.shared_receiver();
+            const std::string argument = method && i == 0 ? "receiver" :
+                "argument " + std::to_string(i + 1 - (method ? 1 : 0)) + " (`" + fn.params[param].name + "`)";
+            require_signature_type(expected, t, e.args[i].pos, argument + " of `" + path + "`");
             if (!t.text_loans.empty()) {
                 if (closure && fn.local)
                     fail(e.args[i].pos, "E_BORROW", "a borrowed string cannot be passed to a closure");
@@ -3844,8 +3870,8 @@ private:
         const Expr& target = e.args[0];
         const auto* bound = target.kind == Expr::Kind::Name ? scope.find(target.text) : nullptr;
         if (bound && bound->kind == Kind::TaskScope) return check_scope_method(e, scope, *bound);
-        const Type receiver = bound && bound->kind == Kind::CellRef
-            ? check_name(target, scope)
+        const Type receiver = bound && (bound->kind == Kind::CellRef || bound->shared_structure)
+            ? check_name(target, scope, true)
             : check_expr(target, scope);
         require_value(receiver, e.args[0].pos, "method `." + e.text + "()`");
         const std::string& name = e.text;
@@ -3860,6 +3886,24 @@ private:
             if (receiver.kind == Kind::CellRef)
                 fail(e.pos, "E_TYPE", "a shared Cell reference supports only .get() and .set()");
         }
+        if (receiver.kind == Kind::Struct && !is_enum(receiver)) {
+            const auto& decl = *receiver.structure->decl;
+            const auto member = analysis_.functions.find(scoped_name(decl.pos.file, decl.name + "::" + name));
+            if (member != analysis_.functions.end() && member->second->shared_receiver() &&
+                analysis_.signatures.at(member->second).params.front().structure == receiver.structure) {
+                const Function& method = *member->second;
+                if (decl.pos.file != e.pos.file) {
+                    if (!decl.exported || !method.exported)
+                        fail(e.pos, "E_MODULE_PRIVATE", "method `." + name + "()` is private to its defining module");
+                    require_imported_signature(method, e.pos, "." + name);
+                }
+                Type reference = receiver;
+                reference.shared_structure = true;
+                return check_user_call(e, method, "." + name, scope, nullptr, &reference);
+            }
+        }
+        if (receiver.shared_structure)
+            fail(e.pos, "E_NAME", type_text(receiver) + " has no shared method `." + name + "()`");
         // 명시한 같은 문서용 픽스처에서 가져온 명목 타입과 선택한 함수만 대상이다.
         // 일반 메서드와 지역 타입은 기존 경로로 해석한다.
         if (program_.doc_prelude && receiver.kind == Kind::Struct &&
@@ -4664,6 +4708,7 @@ private:
     };
     std::unordered_set<const Function*> cell_writes_;
     std::vector<RestrictedCall> restricted_calls_;
+    std::vector<Diagnostic> prefix_diagnostics_;
     const Expr* immediate_ = nullptr; // `.await` 또는 `.spawn(...)`이 소비하는 피연산자다.
     int scope_depth_ = 0;             // 현재 함수를 감싸는 task::scope 본문들이다.
     const LocalTypes* local_types_ = nullptr;
@@ -5472,6 +5517,7 @@ private:
             co_return co_await eval_call(e, meta, env);
         }
         case Expr::Kind::Method: {
+            if (meta.callee) co_return co_await eval_call(e, meta, env);
             co_return co_await eval_method(e, meta, env);
         }
         case Expr::Kind::Propagate: {
@@ -5818,7 +5864,8 @@ private:
         for (std::size_t i = 0; i < e.args.size(); ++i) {
             const Expr& arg = e.args[i];
             Value value;
-            if (i < meta.borrowed_args.size() && meta.borrowed_args[i]) value = co_await borrow(arg, env);
+            if ((i == 0 && meta.callee->shared_receiver()) ||
+                (i < meta.borrowed_args.size() && meta.borrowed_args[i])) value = co_await borrow(arg, env);
             else value = co_await eval(arg, env);
             args[hidden + meta.argument_slot(i)] = std::move(value);
         }

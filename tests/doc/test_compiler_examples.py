@@ -222,11 +222,11 @@ class CompilerExamples(unittest.TestCase):
 
         section = audit.section_for(snippet, audit.documented_sections(ROOT))
         configured = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {}, section)
-        self.assertEqual(configured["status"], "diagnostic-mismatch", configured)
-        self.assertEqual([e["status"] for e in configured["expectations"]], ["wrong-code", "missing", "missing"])
+        self.assertEqual(configured["status"], "blocked", configured)
+        self.assertEqual([e["status"] for e in configured["expectations"]], ["matched", "matched", "missing"])
         self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in configured["diagnostics"]],
-                         [(37, 5, "E_NAME", "source")])
-        self.assertIn("Volume has no method `.dims()`", configured["diagnostics"][0]["message"])
+                         [(37, 1, "E_MOVE", "source"), (42, 5, "E_LIFETIME", "source")])
+        self.assertIn("use of moved value 'vol'", configured["diagnostics"][0]["message"])
 
         dim = 37 - snippet.line
         without_dims = snippet._replace(lines=snippet.lines[:dim] + [""] + snippet.lines[dim + 1:])

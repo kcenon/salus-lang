@@ -402,13 +402,31 @@ python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build
 
 다른 모듈의 재수출 별칭으로 가져온 `Series`에 같은 참조를 여러 슬롯으로 전달했다. 중첩 필드, 고정 배열 및 소유 문자열을 관찰하고 `Volume::load`의 명목 결과를 받아, AST·MIR·네이티브에서 같은 값을 출력하고 원래 소멸자를 한 번 실행했다. 다른 명목 타입과 비공개 필드, 살아 있는 대여 도중의 이동·변경, 비동기 매개변수, 자식 전달은 진단으로 대조했다. [실행 및 진단 대조](../../tests/prototype/test_cli.py)
 
-§8.6의 서두는 `series: Series`와 `Volume::load(series: &Series) -> Result<Volume>`, `RenderJob::new(volume: Volume) -> RenderJob`의 선언을 제공한다. 본문 생략은 문서 검사에 명시한 프렐류드 파일 하나에서 허용한다. 원문 **35·36행**을 검사한 뒤 **37행 5열** `vol.dims()`에 `E_NAME`이 발생한다. 37행의 `E_MOVE` 표지는 다른 코드, 42행의 `E_LIFETIME`과 48행의 `E_BORROW`는 미관측이다. 37행만 빈 줄로 바꾼 대조에서 **42행 5열** `E_LIFETIME`을 관측했다. `.dims()`의 공유 수신자, `series.instances`의 대여 순회·변경 및 `retain`은 후속 범위다. [합성 서명](../../tests/doc/prelude/med/doc_ownership.sal) · [§3.2 원문](../03-safety.md#32-소유권과-대여) · [원문과 대조 시험](../../tests/doc/test_compiler_examples.py)
+§8.6의 서두는 `series: Series`와 `Volume::load(series: &Series) -> Result<Volume>`, `RenderJob::new(volume: Volume) -> RenderJob`의 선언을 제공한다. 본문 생략은 문서 검사에 명시한 프렐류드 파일 하나에서 허용한다. 공유 매개변수 구현 직후에는 원문 **35·36행**을 검사한 뒤 **37행 5열** `vol.dims()`에 `E_NAME`이 발생한다. 37행의 `E_MOVE` 표지는 다른 코드, 42행의 `E_LIFETIME`과 48행의 `E_BORROW`는 미관측이다. 37행만 빈 줄로 바꾼 대조에서 **42행 5열** `E_LIFETIME`을 관측했다. `.dims()`의 공유 수신자, `series.instances`의 대여 순회·변경 및 `retain`은 후속 범위다. [합성 서명](../../tests/doc/prelude/med/doc_ownership.sal) · [§3.2 원문](../03-safety.md#32-소유권과-대여) · [원문과 대조 시험](../../tests/doc/test_compiler_examples.py)
 
 `9322f43` 전후 설계 문법은 원문 98건 모두 통과했다. 컴파일러 분류는 일반 통과 57건, 지정 진단 일치 3건, 중단 27건, 지정 진단 불일치 4건, 유보 7건이다. 기대 진단은 일치 3개, 미관측 7개, 다른 코드 5개, 유보 6개다. §3.2 외 여섯 원문에서는 공유 명목 타입을 읽어 기존 `&` 진단을 지나갔거나 그 문구가 바뀌었다. 첫 구문 진단이 남은 원문에서는 역참조, 제네릭, 선택 타입, 구조체 갱신 같은 별도 문법에서 막힌다. 동결 UI 네 쌍의 실패와 수정 예제는 기존 기대대로였다. [동결 UI 표본](../../tests/ui/p1a-baseline.json)
 
 ```sh
 make -C compiler/prototype
 python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k shared_structure_parameters
+python3 -IB tests/prototype/test_diagnostics_catalog.py compiler/prototype/build/salus -k p1a_ui_baseline
+python3 -IB -m unittest discover -s tests/doc
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```
+
+## 공유 수신자 메서드와 앞 문장의 이동 검사
+
+구조체의 동기 `fn name(&self, ...)`는 수신자의 실제 명목 타입에서 선택한다. 일반 함수와 같은 인자·결과·공개성·효과 검사를 적용하고, 공유 참조를 받는 함수에서도 메서드를 호출할 수 있다. 수신자를 먼저 평가하고 호출이 끝날 때까지 소유권은 호출자에게 둔다. 뒤 인자의 계산이 그 소유자를 옮기거나 바꾸려 하면 거부한다. `&mut self`와 값 수신자, 비동기 공유 메서드는 후속 범위다. AST·MIR·네이티브에서 필드·배열 원소·임시값 수신자의 실제 값과 소멸 순서를 대조했다. 편집기는 본문을 선언한 타입으로 연결하고, 리로드는 본문 교체를 허용하며 메서드가 수신자 없는 연관 함수로 바뀌면 거부한다. [§2.5 설계](../02-syntax.md#25-구조체-소멸자-메서드) · [CLI 대조](../../tests/prototype/test_cli.py)
+
+함수 본문을 검사하는 중 뒤 문장에서 진단이 나면, 그 전에 완전히 타입 검사한 문장까지만 기존 이동 분석에 전달한다. 앞 문장에 이동 오류가 있으면 먼저 보고하며, 진단 상한에 여유가 있으면 뒤 진단을 이어 보고한다. 부분 검사한 문장과 계약의 이동 판정에는 이 경로를 사용하지 않는다. [진단 순서와 상한 대조](../../tests/prototype/test_cli.py)
+
+§3.2 문서 프렐류드에 3축의 정수 크기를 돌려주는 `Volume.dims(&self)` 합성 서명을 더했다. **원문 전체**에서 **37행 1열** `vol`의 `E_MOVE`와 **42행 5열** `&s`의 `E_LIFETIME`을 관측했다. `series.instances`를 순회하며 변경하는 48행의 `E_BORROW`는 미관측이고, 해당 블록 전체의 분류는 중단이다. 37행만 비운 사본은 42행의 수명 진단을 별도로 재현한다. [§3.2 원문](../03-safety.md#32-소유권과-대여) · [합성 서명](../../tests/doc/prelude/med/doc_ownership.sal) · [원문 대조 회귀](../../tests/doc/test_compiler_examples.py)
+
+`1850196` 전후 설계 문법은 98건 모두 통과했다. 컴파일러 진단이 바뀐 원문은 §3.2 한 건이다. 현 분류는 일반 통과 57건, 지정 진단 일치 3건, 중단 28건, 불일치 3건, 유보 7건이다. 진단 표지는 일치 5개, 미관측 6개, 다른 코드 4개, 유보 6개다. 동결 UI 네 쌍을 대조했다. [동결 UI 표본](../../tests/ui/p1a-baseline.json)
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k shared_method -k complete_prefix
 python3 -IB tests/prototype/test_diagnostics_catalog.py compiler/prototype/build/salus -k p1a_ui_baseline
 python3 -IB -m unittest discover -s tests/doc
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
