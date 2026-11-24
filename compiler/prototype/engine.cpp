@@ -589,12 +589,11 @@ public:
 
     void prepare_cell_signatures() {
         collect_declarations();
-        auto defaults = std::move(analysis_.exprs);
         for (const Function& fn : program_.functions)
             if (analysis_.inferred_results.contains(&fn)) infer_result(fn, fn.result.pos);
         // The cell compiles against the module's signature table. Its own expression
         // restrictions and lowering do not apply to the already loaded function bodies.
-        analysis_.exprs = std::move(defaults);
+        std::erase_if(analysis_.exprs, [](const auto& entry) { return !entry.second.parameter_default; });
     }
 
     void check_module(ModuleCheck mode, Callers* callers = nullptr,
@@ -630,13 +629,16 @@ public:
             if (full()) return;
             if (structure.destructor) independent([&] { check_body(*structure.destructor); });
         }
+        if (!analysis_.live_io && !live_io_effects_.empty()) {
+            const auto reached = reaching_callers(callers_, live_io_effects_);
+            analysis_.live_io = std::ranges::any_of(reached, [](const Function* fn) { return !fn->parameter_default; });
+        }
         // 함수 간 효과를 분석하려면 검사된 본문 전체 집합이 필요하다.
         if (mode != ModuleCheck::Editor && (!diagnostics || diagnostics->empty())) check_effects();
         if (effects) {
             *effects = module_effects();
             effects->predicate_targets = restricted_targets();
-            for (const auto& [callee, sources] : callers_)
-                for (const auto* caller : sources) effects->callees[caller].push_back(callee);
+            add_callees(effects->callees);
         }
         if (callers) *callers = std::move(callers_);
     }
@@ -646,6 +648,13 @@ public:
         for (const auto& call : restricted_calls_)
             if (std::string_view(call.context) != "REPL call") targets.insert(call.callee);
         return targets;
+    }
+
+    FunctionSet required_pure(const Effects& loaded) const {
+        if (!uses_frozen_defaults_) return reaching_callers(loaded.callees, restricted_targets());
+        Callers callees = loaded.callees;
+        add_callees(callees);
+        return reaching_callers(callees, restricted_targets());
     }
 
     Type check_cell(const Statement& st, Bindings<BindingType>& scope, const Function& console,
@@ -1158,27 +1167,34 @@ private:
 
     void check_parameter_defaults(const Function& fn) {
         if (fn.defaults.empty()) return;
-        const FunctionBodyContext boundary(*this, fn);
-        const Signature& sig = analysis_.signatures.at(&fn);
-        const Scope empty;
         for (std::size_t i = 0; i < fn.defaults.size(); ++i) {
             if (!fn.defaults[i]) continue;
-            const Expr& value = *fn.defaults[i];
-            using K = Expr::Kind;
-            const bool signed_number = value.kind == K::Unary && value.text == "-" &&
-                value.args.front().kind == K::Number;
-            if (value.kind != K::Number && value.kind != K::Boolean && value.kind != K::String && !signed_number)
-                fail(value.pos, "E_TYPE", "parameter defaults currently require a number, bool or string literal");
-            const Type& expected = sig.params[i];
-            const Type actual = check_expected(value, empty, expected);
-            const std::string description = "default for parameter `" + fn.params[i].name + "` of `" + fn.name + "`";
-            require_signature_type(expected, actual, value.pos, description);
-            if (actual.kind == Kind::Number) {
-                const Expr& magnitude = signed_number ? value.args.front() : value;
-                if (!std::isfinite(analysis_.exprs.at(&magnitude).number))
-                    fail(value.pos, "E_TYPE", description + " must be a finite f64");
-            }
+            check_default(*fn.defaults[i], fn, i, fn.defaults[i]->pos);
         }
+    }
+
+    void check_default(const Function& value, const Function& owner, std::size_t slot, Position at) {
+        if (checking_defaults_.contains(&value))
+            fail(at, "E_TYPE", "cyclic evaluation of " + value.name + "; supply an explicit argument in the default expression");
+        if (analysis_.signatures.contains(&value)) return;
+        const Type expected = analysis_.signatures.at(&owner).params[slot];
+        if (expected.kind == Kind::CellRef || is_live_handle_borrow(owner.params[slot].type.name))
+            fail(value.pos, "E_TYPE", "a borrowed parameter cannot have a default argument");
+        analysis_.signatures.emplace(&value, Signature{{}, expected});
+        checking_defaults_.insert(&value);
+        const FunctionBodyContext boundary(*this, value);
+        const Expr& expression = value.default_expression();
+        const Type actual = check_expected(expression, Scope{}, expected);
+        require_signature_type(expected, actual, expression.pos, value.name);
+        if (actual.kind == Kind::Number) {
+            using K = Expr::Kind;
+            const Expr& magnitude = expression.kind == K::Unary && expression.text == "-" ? expression.args.front() : expression;
+            if (magnitude.kind == K::Number && !std::isfinite(analysis_.exprs.at(&magnitude).number))
+                fail(expression.pos, "E_TYPE", value.name + " must be a finite f64");
+        }
+        if (uses_owned_ || !analysis_.structures.empty())
+            check_moves(value, [this](const Expr& expr) { return move_facts(expr); });
+        checking_defaults_.erase(&value);
     }
 
     // -- 본문 -------------------------------------------------------------
@@ -1322,16 +1338,28 @@ private:
 
     // 관찰 가능한 연산에서 거꾸로 추적한다. 이렇게 하면 상호 재귀 보조 함수와 전방 선언된
     // 보조 함수, 암묵적 소멸자의 간접 효과도 찾는다.
-    Effects module_effects() const {
-        return {reaching_callers(callers_, writes_output_), reaching_callers(callers_, reads_input_),
-                reaching_callers(callers_, task_effects_), reaching_callers(callers_, live_io_effects_),
-                reaching_callers(callers_, cell_writes_), {}, {}};
+    void add_callees(Callers& callees) const {
+        for (const auto& [callee, sources] : callers_)
+            for (const auto* caller : sources) callees[caller].push_back(callee);
+    }
+
+    Effects module_effects(const Effects* loaded = nullptr) const {
+        const auto with_loaded = [&](const FunctionSet& direct, FunctionSet Effects::*category) {
+            if (!loaded) return reaching_callers(callers_, direct);
+            FunctionSet known = loaded->*category;
+            known.insert(direct.begin(), direct.end());
+            return reaching_callers(callers_, known);
+        };
+        return {with_loaded(writes_output_, &Effects::output), with_loaded(reads_input_, &Effects::input),
+                with_loaded(task_effects_, &Effects::tasks), with_loaded(live_io_effects_, &Effects::live_io),
+                with_loaded(cell_writes_, &Effects::cell_writes), {}, {}};
     }
 
     void check_effects(const Effects* loaded_effects = nullptr) {
         if (restricted_calls_.empty()) return;
-        const auto checked = loaded_effects ? Effects{} : module_effects();
-        const auto& effects = loaded_effects ? *loaded_effects : checked;
+        const bool reuse = loaded_effects && !uses_frozen_defaults_;
+        const auto checked = reuse ? Effects{} : module_effects(loaded_effects);
+        const auto& effects = reuse ? *loaded_effects : checked;
         for (const auto& [pos, callee, context, name] : restricted_calls_) {
             const std::string who = std::string(context) + " calls `" + (name.empty() ? callee->name : name) + "`, which can ";
             if (effects.live_io.contains(callee)) fail(pos, "E_TYPE", who + "perform binary I/O");
@@ -1373,6 +1401,7 @@ private:
                 value = check_effect_statement(single_value(st), scope);
                 break;
             case Statement::Kind::Return:
+                if (fn.parameter_default) fail(st.pos, "E_TYPE", "return cannot leave a parameter default expression");
                 if (in_cell_) fail(st.pos, "E_TYPE", "return requires a function");
                 if (in_closure_) fail(st.pos, "E_TYPE", "use a tail expression to return a move closure result");
                 if (in_contract_) fail(st.pos, "E_TYPE", "a contract predicate cannot return from its enclosing function");
@@ -1516,6 +1545,8 @@ private:
 
     Type check_move_closure(const Statement& st, const Scope& outer) {
         const Expr& e = st.values.front();
+        if (current_function_->parameter_default)
+            fail(e.pos, "E_TYPE", "a parameter default expression cannot define a move closure");
         if (in_cell_ || st.is_mutable || !st.annotation.name.empty())
             fail(st.pos, "E_TYPE", "a move closure requires an unannotated local let binding in a function");
         auto& closure = *analysis_.closures.emplace_back(std::make_unique<ClosureInfo>());
@@ -1748,6 +1779,7 @@ private:
     // -- 식 --------------------------------------------------------
 
     Type record(const Expr& e, ExprInfo info) {
+        info.parameter_default = current_function_->parameter_default;
         uses_owned_ = uses_owned_ || is_owned(info.type);
         // 이 구문들은 값을 만들기 전에 모든 인자의 평가를 끝내야 한다.
         if (e.kind == Expr::Kind::Call || e.kind == Expr::Kind::Method ||
@@ -1757,6 +1789,13 @@ private:
                     info.type = simple_type(Kind::Never);
                     break;
                 }
+            }
+        }
+        for (const auto& argument : info.default_arguments) {
+            const auto checked = analysis_.exprs.find(&argument.second->default_expression());
+            if (checked != analysis_.exprs.end() && checked->second.type.kind == Kind::Never) {
+                info.type = simple_type(Kind::Never);
+                break;
             }
         }
         Type t = info.type;
@@ -1959,6 +1998,8 @@ private:
     }
 
     Type check_propagation(const Expr& e, const Scope& scope) {
+        if (current_function_->parameter_default)
+            fail(e.pos, "E_TYPE", "`?` cannot leave a parameter default expression");
         if (in_cell_ || in_closure_ || in_contract_ || scope_depth_ > 0)
             fail(e.pos, "E_TYPE", "`?` cannot return from this context");
         const Type& returned = analysis_.signatures.at(current_function_).result;
@@ -3014,7 +3055,7 @@ private:
         // Rechecking a suspended native cell for a reload must include the
         // constants already compiled into that particular call.
         const ExprInfo* frozen = nullptr;
-        if (in_cell_ && compiled_cell_) {
+        if (compiled_cell_) {
             const auto old = compiled_cell_->exprs.find(&e);
             if (old != compiled_cell_->exprs.end() && !old->second.default_arguments.empty()) frozen = &old->second;
         }
@@ -3049,9 +3090,8 @@ private:
             if (frozen) {
                 const auto old = std::ranges::find_if(frozen->default_arguments, [&](const auto& arg) { return arg.first == i; });
                 if (old != frozen->default_arguments.end()) {
-                    const Type& expected = analysis_.signatures.at(&fn).params[hidden + i];
-                    const Type actual = check_expected(*old->second, Scope{}, expected);
-                    require_signature_type(expected, actual, e.pos, "compiled default argument of `" + path + "`");
+                    check_default(*old->second, fn, hidden + i, e.pos);
+                    uses_frozen_defaults_ = true;
                     info.default_arguments.push_back(*old);
                     continue;
                 }
@@ -3059,7 +3099,9 @@ private:
             if (fn.defaults.empty() || !fn.defaults[hidden + i])
                 fail(e.pos, "E_TYPE", "missing argument for parameter `" + fn.params[hidden + i].name +
                      "` of `" + path + "`");
-            info.default_arguments.emplace_back(i, &*fn.defaults[hidden + i]);
+            const auto& value = *fn.defaults[hidden + i];
+            if (current_function_->parameter_default) check_default(value, fn, hidden + i, e.pos);
+            info.default_arguments.emplace_back(i, &value);
         }
     }
 
@@ -3099,6 +3141,7 @@ private:
         info.callee = &fn;
         info.closure = closure;
         info.predicate_call = in_contract_;
+        for (const auto& argument : info.default_arguments) note_call(*argument.second, e.pos);
         note_call(fn, e.pos, closure ? path : std::string{});
         info.type = sig.result;
         return record(e, std::move(info));
@@ -3209,7 +3252,7 @@ private:
             info.borrowed_args.push_back(borrowed);
         }
         live_io_effects_.insert(current_function_);
-        analysis_.live_io = true;
+        if (!current_function_->parameter_default) analysis_.live_io = true;
         info.builtin = call->consumes ? Builtin::LiveDrop : Builtin::LiveIo;
         info.live_op = call->op;
         info.type = simple_type(call->result);
@@ -3450,6 +3493,8 @@ private:
             fail(pos, "E_TYPE", "a contract or assert predicate cannot use " + what);
         }
         const Function& fn = *current_function_;
+        if (fn.parameter_default)
+            fail(pos, "E_TYPE", "a parameter default expression cannot use " + what);
         if (!fn.name.empty() && fn.name.front() == '~') {
             fail(pos, "E_TYPE", "a destructor cannot use " + what);
         }
@@ -4157,6 +4202,8 @@ private:
     Analysis& analysis_;
     const MarkerIdentities* marker_identities_;
     const Analysis* compiled_cell_;
+    FunctionSet checking_defaults_;
+    bool uses_frozen_defaults_ = false;
     bool in_cell_ = false;
     bool in_closure_ = false;
     Unit mm_;
@@ -5095,8 +5142,10 @@ private:
         for (std::size_t i = 0; i < call.args.size(); ++i) {
             args[checked.argument_slot(i)] = co_await eval(call.args[i], env);
         }
-        for (const auto& [slot, value] : checked.default_arguments)
-            args[slot] = co_await eval(*value, env);
+        for (const auto& [slot, value] : checked.default_arguments) {
+            Env declared;
+            args[slot] = co_await eval(value->default_expression(), declared);
+        }
         auto child = task(analysis_, in_, out_, audit_, scheduler_, *checked.callee, std::move(args), call.pos,
                           mask_output_);
         if (info(e).method == Method::SpawnJob) {
@@ -5293,8 +5342,10 @@ private:
             else value = co_await eval(arg, env);
             args[hidden + meta.argument_slot(i)] = std::move(value);
         }
-        for (const auto& [slot, value] : meta.default_arguments)
-            args[hidden + slot] = co_await eval(*value, env);
+        for (const auto& [slot, value] : meta.default_arguments) {
+            Env declared;
+            args[hidden + slot] = co_await eval(value->default_expression(), declared);
+        }
         co_return co_await call(*meta.callee, std::move(args), e.pos);
     }
 
@@ -5653,8 +5704,28 @@ detail::Analysis detail::analyze_repl_cell(const Program& program, const Effects
     const Type result = checker.check_cell(statement, staged.types, cell, &effects);
     if (statement.kind != Statement::Kind::Let) signature.result = result;
     staged.moves = check_cell_moves(statement, staged.moves, [&](const Expr& expr) { return checker.move_facts(expr); });
-    if (required_pure) *required_pure = reaching_callers(effects.callees, checker.restricted_targets());
+    if (required_pure) *required_pure = checker.required_pure(effects);
     return analysis;
+}
+
+std::vector<const Expr*> detail::cell_expressions(const Statement& cell, const Analysis& analysis) {
+    std::vector<const Expr*> pending, result;
+    std::unordered_set<const Expr*> visited;
+    for (const Expr& value : cell.values) pending.push_back(&value);
+    while (!pending.empty()) {
+        const Expr* e = pending.back();
+        pending.pop_back();
+        if (!visited.insert(e).second) continue;
+        if (const auto checked = analysis.exprs.find(e); checked != analysis.exprs.end()) {
+            result.push_back(e);
+            for (const auto& argument : checked->second.default_arguments)
+                pending.push_back(&argument.second->default_expression());
+        }
+        for (const Expr& child : e->args) pending.push_back(&child);
+        for (const Statement& st : e->body)
+            for (const Expr& value : st.values) pending.push_back(&value);
+    }
+    return result;
 }
 
 void detail::collect_diagnostics(const Program& program, bool require_main, std::size_t limit,

@@ -1442,7 +1442,17 @@ private:
                     if (function.defaults.empty()) function.defaults.resize(function.params.size() - 1);
                     advance();
                     LiteralScope scope(*this, true);
-                    function.defaults.emplace_back(parse_expression());
+                    Expr value = parse_expression();
+                    auto context = std::make_shared<Function>();
+                    const Parameter& declared = function.params.back();
+                    context->name = "default for parameter `" + declared.name + "` of `" + function.name + "`";
+                    context->pos = value.pos;
+                    context->result = declared.type;
+                    context->parameter_default = true;
+                    Statement tail{Statement::Kind::Tail, value.pos, {}, {}, {}};
+                    tail.values.push_back(std::move(value));
+                    context->body.push_back(std::move(tail));
+                    function.defaults.push_back(std::move(context));
                 } else if (!function.defaults.empty()) {
                     function.defaults.emplace_back();
                 }

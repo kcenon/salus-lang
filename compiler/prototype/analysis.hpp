@@ -146,13 +146,14 @@ struct ExprInfo {
     bool mutable_binding = false;    // 이름이 재할당 가능한 지역 변수로 해석된다.
     bool i32_context = false;
     bool had_literal_context = false;
+    bool parameter_default = false;
     double number = 1.0;              // 리터럴 값, 또는 숫자 캐스트 / FromAbsolute의 척도 계수다.
     double offset = 0.0;              // 숫자 캐스트 / FromAbsolute의 덧셈 오프셋이다(아핀 단위).
     Builtin builtin = Builtin::None;  // Call의 해석된 내장 함수다.
     live_io::Op live_op = live_io::Op::BytesNew;
     std::vector<bool> borrowed_args;
     std::vector<std::size_t> argument_slots; // 소스 인자 인덱스에서 매개변수 슬롯으로. 숨은 캡처는 별도다.
-    std::vector<std::pair<std::size_t, const Expr*>> default_arguments; // 생략한 슬롯과 선언에서 검사한 값이다.
+    std::vector<std::pair<std::size_t, const Function*>> default_arguments; // 생략한 슬롯과 선언에서 검사한 기본식이다.
     std::size_t argument_slot(std::size_t source) const {
         return argument_slots.empty() ? source : argument_slots[source];
     }
@@ -211,6 +212,9 @@ struct Analysis {
     const Function* main = nullptr;
     bool live_io = false;
 };
+
+// The cell's expression tree and the defaults it actually selects.
+std::vector<const Expr*> cell_expressions(const Statement& cell, const Analysis& analysis);
 
 // 함수는 새 스코프를 시작한다. 분기는 끝날 때까지 부모 스코프를 본다.
 template<class T, bool writable = false>

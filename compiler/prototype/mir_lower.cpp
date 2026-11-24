@@ -949,6 +949,16 @@ private:
         return success;
     }
 
+    Index default_argument(const salus::Function& value, bool predicate) {
+        Scope declared;
+        const bool previous = std::exchange(default_predicate_, default_predicate_ || predicate);
+        const Index caller_scope = std::exchange(visible_, none);
+        const Index result = expression(value.default_expression(), declared);
+        visible_ = caller_scope;
+        default_predicate_ = previous;
+        return result;
+    }
+
     Index expression(const Expr& e, Scope& scope, bool borrow = false) {
         using K = Expr::Kind;
         using B = detail::Builtin;
@@ -1097,8 +1107,10 @@ private:
                 args[1 + checked.argument_slot(n)] = expression(call.args[n], scope);
                 if (!live_) return none;
             }
-            for (const auto& [slot, value] : checked.default_arguments)
-                args[1 + slot] = expression(*value, scope);
+            for (const auto& [slot, value] : checked.default_arguments) {
+                args[1 + slot] = default_argument(*value, checked.predicate_call);
+                if (!live_) return none;
+            }
             const Op op = meta.method == detail::Method::SpawnJob ? Op::SpawnJob : Op::Spawn;
             if (op == Op::SpawnJob) {
                 Index priority;
@@ -1125,8 +1137,10 @@ private:
             args[hidden + meta.argument_slot(n)] = expression(e.args[n], scope, receiver || borrowed);
             if (!live_) return none;
         }
-        for (const auto& [slot, value] : meta.default_arguments)
-            args[hidden + slot] = expression(*value, scope);
+        for (const auto& [slot, value] : meta.default_arguments) {
+            args[hidden + slot] = default_argument(*value, meta.predicate_call);
+            if (!live_) return none;
+        }
         Op op;
         if (e.kind == K::Format) {
             // 계산된 것을 포함해 단일 텍스트 부분은 이미 올바른 값을 가진다.
@@ -1220,7 +1234,7 @@ private:
         if (op == Op::Call) {
             remember_named_parameters(fn_, e, meta);
             i.target = ids_.at(meta.callee);
-            i.predicate_call = meta.predicate_call;
+            i.predicate_call = meta.predicate_call || default_predicate_;
             i.local_closure_call = meta.closure != nullptr;
             i.direct_repl_call = repl_root_ && repl_root_->kind == Statement::Kind::Tail &&
                                  &e == &repl_root_->values.front();
@@ -1254,6 +1268,7 @@ private:
     LoopTargets* loop_ = nullptr;
     std::unordered_map<const detail::ClosureInfo*, std::vector<Index>> closure_slots_;
     bool live_ = true;
+    bool default_predicate_ = false;
     bool has_post_ = false;
     Index result_ = none;
     std::vector<Index> exits_;
@@ -1300,6 +1315,7 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
                          "binary I/O is unavailable in debugging"};
     bool timed = false;
     for (const auto& [expr, info] : analysis.exprs) {
+        if (info.parameter_default) continue;
         if (expr->kind == Expr::Kind::Timeout) timed = true;
         if (info.builtin == detail::Builtin::ClockNow) module.tasks = true; // 동기 진입점에서도 유효하다.
     }
@@ -1320,6 +1336,8 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
                 fn.owners.push_back(i);
         }
         Lowerer(analysis, ids, types, fn, timed && f.is_async, debug).body(f);
+        if (!module.tasks)
+            module.tasks = std::ranges::any_of(fn.code, [](const Instruction& inst) { return inst.op == Op::ClockNow; });
         module.functions.push_back(std::move(fn));
     }
     inherit_closure_arguments(module);
@@ -1349,8 +1367,8 @@ Module lower_repl_cell(const salus::Function& cell, const detail::Analysis& anal
         }
         module.functions.push_back(std::move(fn));
     }
-    for (const auto& [expr, info] : analysis.exprs)
-        if (expr->kind == Expr::Kind::Timeout || info.builtin == detail::Builtin::ClockNow) module.tasks = true;
+    for (const Expr* expr : detail::cell_expressions(cell.body.front(), analysis))
+        if (expr->kind == Expr::Kind::Timeout || analysis.exprs.at(expr).builtin == detail::Builtin::ClockNow) module.tasks = true;
     return module;
 }
 

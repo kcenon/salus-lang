@@ -143,6 +143,21 @@ class CompilerExamples(unittest.TestCase):
                                  expected)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_general_parameter_default_maps_a_failed_declaration_name(self):
+        for helper, expected in (("compute", []), ("unknown", [{"line": 4, "code": "E_NAME"}])):
+            with self.subTest(helper=helper):
+                raw = f'> fn distance(x: i32 = {helper}(2)) -> i32 {{ x }}'
+                snippet = self.snippet("> ~~~salus\n> module proof;\n> fn compute(x: i32) -> i32 { 3 * x }\n"
+                                       + raw + "\n> fn main() { let result = distance(9); }\n> ~~~\n")
+                marker = {"path": snippet.path, "kind": snippet.kind, "line": snippet.line,
+                          "mode": "normal", "detail": "normal", "expectations": expected}
+                result = audit.check_snippet(self.root, SALUS, snippet, marker, self.grammar, [], {})
+                self.assertEqual(result["status"], "expected-errors" if expected else "accepted", result)
+                diagnostics = [(4, raw.index(helper) + 1, "E_NAME", "source")] if expected else []
+                self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in result["diagnostics"]],
+                                 diagnostics)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_actual_value_tail_preserves_section_parameters_import_and_coordinates(self):
         project = self.put("fixture.salproj", 'entry "entry.sal";\n')
         self.put("entry.sal", "module fixture;\n")

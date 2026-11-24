@@ -161,9 +161,10 @@ bool is_native_value(const detail::Type& type, bool allow_owned) {
            kind == Kind::Point || kind == Kind::Affine || kind == Kind::Phi || kind == Kind::PatientId;
 }
 
-void check_native_cell_support(const detail::Analysis& analysis) {
+void check_native_cell_support(const Statement& cell, const detail::Analysis& analysis) {
     const Expr* unsupported = nullptr;
-    for (const auto& [expr, info] : analysis.exprs) {
+    for (const Expr* expr : detail::cell_expressions(cell, analysis)) {
+        const auto& info = analysis.exprs.at(expr);
         using detail::Builtin;
         using detail::Kind;
         const auto kind = info.type.kind;
@@ -189,7 +190,8 @@ void check_native_cell_support(const detail::Analysis& analysis) {
 using PureFunctions = std::set<std::pair<std::uint32_t, std::string>>;
 
 void add_pure_functions(PureFunctions& names, const detail::FunctionSet& functions) {
-    for (const auto* fn : functions) names.emplace(fn->pos.file, fn->name);
+    for (const auto* fn : functions)
+        if (!fn->parameter_default) names.emplace(fn->pos.file, fn->name);
 }
 
 void discard_native_object(native::Object* ptr) noexcept {
@@ -437,7 +439,7 @@ struct NativeSession {
         for (const auto& arg : call.args)
             if (!literal(arg)) return std::nullopt;
         for (const auto& argument : checked.default_arguments)
-            if (!literal(*argument.second)) return std::nullopt;
+            if (!literal(argument.second->default_expression())) return std::nullopt;
         const auto index = functions.at({callee->pos.file, callee->name});
         const auto type = module.functions[index].result;
         if (type_only) return type;
@@ -458,7 +460,7 @@ struct NativeSession {
         for (std::size_t i = 0; i < call.args.size(); ++i)
             supply(call.args[i], checked.argument_slot(i));
         for (const auto& [slot, value] : checked.default_arguments)
-            supply(*value, slot);
+            supply(value->default_expression(), slot);
         const ActiveNativeCode invocation(callbacks.code, module.functions[index].named_parameters);
         library.call(index, 1, args.data(), &result);
         return type;
@@ -484,8 +486,8 @@ struct NativeSession {
         detail::FunctionSet required_pure;
         const auto analysis = detail::analyze_repl_cell(program, effects, cell, staged,
                                                        type_only ? nullptr : &required_pure, &markers);
-        check_native_cell_support(analysis);
         const auto& root = cell.body.front();
+        check_native_cell_support(root, analysis);
         if (declaration && !is_native_value(staged.types.locals.at(root.name), false))
             throw Diagnostic{cell.pos, "E_TYPE", "native prompt bindings require a supported copy type"};
         NativeBindingFrame returned;

@@ -2746,6 +2746,140 @@ async fn later() { time::sleep_until(3).await; assert(true); }''')
     def repl(self, cells, *args):
         return subprocess.run(self.repl_command(*args), input=cells, text=True, capture_output=True, timeout=12)
 
+    def test_general_parameter_defaults_use_the_declaration_module_and_run_only_when_omitted(self):
+        self.source.with_name("codec.sal").write_text('''module codec;
+fn triple(value: i32) -> i32 { io::println(20); 3 * value }
+fn panic_value() -> i32 { assert(false); 0 }
+export fn distance(x: i32 = triple(2)) -> i32 { x }
+export fn safe(x: i32 = panic_value()) -> i32 { x }
+export fn dose(weight: f64[mg] = 2[mg] + 4[mg]) -> f64[mg] { weight }
+''', encoding="utf-8")
+        self.write('''module proof;
+import codec as api;
+import codec.{distance as measure};
+fn triple(value: i32) -> i32 { io::println(99); value }
+fn main() {
+    io::println(api::distance());
+    io::println(measure(x: 12));
+    io::println(api::safe(8));
+    io::println(api::dose());
+}
+''')
+        self.assert_engines((0, "20\n6\n12\n8\n6 mg\n", ""))
+
+    def test_general_parameter_defaults_apply_effect_checks_only_when_omitted(self):
+        source = '''module proof;
+fn observe() -> i32 { io::println(30); 3 }
+fn choose_default(value: i32 = observe()) -> i32 { value }
+fn main() { assert(choose_default(3) == 3); }
+'''
+        self.write(source)
+        self.assert_engines((0, "", ""))
+        refused = self.reject(source.replace("choose_default(3)", "choose_default()"), "E_TYPE", 4)
+        self.assertIn("can write output", refused)
+
+    def test_general_parameter_defaults_preserve_ownership_and_private_parameter_types(self):
+        library = '''module codec;
+export struct Token { n: i32; ~Token() { io::println(self.n + 10); } }
+fn make() -> Token { io::println(1); Token { n: 6 } }
+export fn consume(token: Token = make()) -> i32 { token.n }
+'''
+        path = self.source.with_name("codec.sal")
+        path.write_text(library, encoding="utf-8")
+        source = "module proof; import codec; fn main() { io::println(codec::consume()); }"
+        self.write(source)
+        self.assert_engines((0, "1\n16\n6\n", ""))
+        path.write_text(library.replace("export struct", "struct"), encoding="utf-8")
+        refused = self.reject(source, "E_MODULE_PRIVATE", 1)
+        self.assertIn("parameter `token`", refused)
+        moved = library.replace("= make()", "= { let saved = make(); let moved = saved; saved }")
+        path.write_text(moved, encoding="utf-8")
+        checked = invoke("check", self.source)
+        self.assertEqual((checked.returncode, checked.stdout), (1, ""))
+        column = moved.splitlines()[3].rindex("saved") + 1
+        self.assertIn(f"codec.sal:4:{column}: [E_MOVE]", checked.stderr)
+
+    def test_general_parameter_defaults_reject_cycles_and_escaping_control_flow(self):
+        cases = (
+            ("fn loop_default(value: i32 = loop_default()) -> i32 { value }", "cyclic evaluation"),
+            ("fn f(value: i32 = g()) -> i32 { value }\nfn g(value: i32 = f()) -> i32 { value }", "cyclic evaluation"),
+            ("fn f(value: i32 = { return 1; }) -> i32 { value }", "return cannot leave"),
+            ("fn f(value: Result<u8> = u8::try_from(1)?) -> Result<u8> { value }", "`?` cannot leave"),
+            ("async fn g() -> i32 { 1 }\nasync fn f(value: i32 = g().await) -> i32 { value }",
+             "a parameter default expression cannot use `.await`"),
+        )
+        for declaration, message in cases:
+            with self.subTest(declaration=declaration):
+                source = f"module proof;\n{declaration}\nfn main() {{}}"
+                self.assertIn(message, self.reject(source, "E_TYPE"))
+
+    def test_general_parameter_default_dependencies_only_reach_omitting_callers(self):
+        self.git("init", "-q")
+        source = '''module proof;
+fn seed() -> i32 { 1 }
+fn choose_default(value: i32 = seed()) -> i32 { value }
+#[req("REQ_OMITTED")] fn omitted() -> i32 { choose_default() }
+#[req("REQ_SUPPLIED")] fn supplied() -> i32 { choose_default(7) }
+#[test] fn check_omitted() { let observed = omitted(); }
+#[test] fn check_supplied() { let observed = supplied(); }
+'''
+        self.write(source)
+        base = self.revision()
+        self.write(source.replace("{ 1 }", "{ 2 }"))
+        changed = self.revision()
+        report = self.impact(base + ".." + changed)
+        self.assertEqual([(c["kind"], c["after"]["name"]) for c in report["changes"]], [("modified", "seed")])
+        self.assertEqual([item["id"] for item in report["ids"]], ["REQ_OMITTED"])
+        self.assertEqual([item["name"] for item in report["retest"]], ["check_omitted"])
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_general_parameter_default_expressions_keep_caller_revisions_and_replay(self):
+        source = '''module proof;
+fn seed(n: i32) -> i32 { io::println(100 * n); n }
+fn value(n: i32 = seed(1)) -> i32 { n }
+fn next() -> i32 { value() }
+fn gate() { assert(true); }
+fn main() {
+    gate();
+    io::println(value());
+    io::println(next());
+}
+'''
+        self.write(source)
+        state = self.key_state()
+        kept = self.source.with_name("revisions")
+        record = self.source.with_suffix(".salrec")
+        with self.live_debugger("--record", record, "--keep-sources", kept, state=state) as (child, prompt):
+            prompt("b 5")
+            self.assertIn("[breakpoint]", prompt("c"))
+            self.write(source.replace("seed(1)", "seed(2)"))
+            self.assertIn("updated function bodies", prompt("reload"))
+            out, err = child.communicate(b"c\n", timeout=12)
+        self.assertEqual((child.returncode, out), (0, b"100\n1\n200\n2\n"), err)
+        replayed = self.replays(record, kept, state=state)
+        self.assertEqual((replayed.returncode, replayed.stdout), (0, b"100\n1\n200\n2\n"), replayed.stderr)
+
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "native REPL dynamic loading")
+    def test_general_parameter_default_expressions_survive_deletion_in_an_active_native_cell(self):
+        source = '''module proof;
+fn seed(n: i32 = 2) -> i32 { n }
+fn gate() {}
+fn value(n: i32 = seed()) -> i32 { n }
+fn next() -> i32 { value() }
+'''
+        self.write(source)
+        with self.live_native_repl(self.source) as (child, console, _, _):
+            console("let held: i32 = 5;\n", "held : i32")
+            self.native_pause(child, ":break gate\n{ gate(); held } + value()\n", "proof::gate", 1)
+            self.write(source.replace("n: i32 = 2", "n: i32").replace(" = seed()", " = seed(4)"))
+            self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+            console(":continue\n", "7")
+            refused = self.native_repl_diagnostic(child, "seed()\n", b"[E_TYPE]")
+            self.assertIn(b"cell:1:1: [E_TYPE]", refused)
+            console("next()\n", "4")
+            out, err = child.communicate(timeout=12)
+        self.assertEqual((child.returncode, out, err), (0, b"", b""))
+
     def test_parameter_defaults_fill_only_omitted_slots_across_modules_and_engines(self):
         self.source.with_name("codec.sal").write_text('''module codec;
 export fn connect(host: &str, port: u16 = 104, timeout: f64[s] = 30[s]) -> f64[s] {
@@ -2789,13 +2923,13 @@ fn main() {
             ("value: u8 = 256", "256", "E_TYPE", "u8"),
             ("value: f64 = 1e309", "1e309", "E_TYPE", "must be a finite f64"),
             ("value: f64[mg] = -1e309[mg]", "-1e309", "E_TYPE", "must be a finite f64"),
-            ("first: i32, value: i32 = first", "first)", "E_TYPE", "currently require"),
-            ("value: i32 = compute()", "compute", "E_TYPE", "currently require"),
-            ("value: i32 = 1 + 2", "+", "E_TYPE", "currently require"),
+            ("value: i32 = caller_local", "caller_local", "E_NAME", "unknown name"),
+            ("value: i32 = missing()", "missing", "E_NAME", "unknown function"),
+            ("value: i32 = compute_bool()", "compute_bool", "E_TYPE", "default for parameter `value`"),
         ):
             with self.subTest(declaration=declaration):
                 line = f"fn choose({declaration}) {{}}"
-                source = f"module proof;\n{line}\nfn compute() -> i32 {{ 7 }}\nfn main() {{}}\n"
+                source = f"module proof;\n{line}\nfn compute_bool() -> bool {{ true }}\nfn main() {{}}\n"
                 result = self.reject(source, code, 2)
                 self.assertIn(f":2:{line.index(token) + 1}: [{code}]", result)
                 self.assertIn(message, result)

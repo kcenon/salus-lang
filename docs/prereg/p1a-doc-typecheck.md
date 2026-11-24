@@ -252,3 +252,20 @@ python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k parame
 python3 -IB -m unittest discover -s tests/doc
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
+
+## 함수 매개변수의 동기 기본식
+
+함수 기본식에서 시제품의 동기 산술, 단위 연산과 함수 호출을 검사한다. 식은 선언 모듈의 이름과 가져오기를 사용하므로 그 모듈의 비공개 함수도 부를 수 있다. 선언에서는 사용할 이름과 매개변수 타입을 검사한다. 명시한 슬롯의 기본식은 평가 대상에서 빠지고, 생략한 슬롯의 기본식이 한 번 실행된다. 모듈 수준 상수와 상수 가져오기는 별도 구현 범위다. 직접 `await`, `?`, `return`이나 지역 이동 클로저 선언이 들어간 기본식과 배타·공유 자원 대여를 새로 만드는 기본 인자는 `E_TYPE`으로 진단한다.
+
+가져온 `distance(x: i32 = triple(2))`를 부르면 AST·MIR·네이티브가 모두 선언 모듈의 비공개 `triple`에서 `20`을 한 번 출력하고 `6`을 반환했다. 호출자 쪽 동명 함수는 영향을 주지 않았다. 명시값으로 덮은 패닉 기본식은 실행되지 않았고, `2[mg] + 4[mg]`를 생략해 호출한 경우 `6 mg`를 받았다. 인자를 생략한 호출만 기본식의 효과와 의존성을 갖는다. 계약의 명시 인자 호출은 검사에 통과하고 출력하는 기본식을 사용하는 호출은 `E_TYPE`이다. 공개 형식의 소유 객체와 소멸을 대조했고 비공개 매개변수 타입 및 기본식 내부의 이동 뒤 사용은 거부됐다. [실행·효과·소유 회귀](../../tests/prototype/test_cli.py)
+
+판별 원문을 보관한 MIR 리로드와 기록 재생에서 이전 호출자와 새 호출자가 각각 `seed(1)`과 `seed(2)`를 평가했다. 활성 네이티브 셀의 중첩 기본값을 새 판에서 제거한 경우 남아 있던 셀은 이전에 검사한 중첩 호출 값을 사용한다. 새 셀은 새 선언과 기본식으로 검사한다. [리로드와 기록 회귀](../../tests/prototype/test_cli.py)
+
+원문 98건이 설계 문법을 통과했고, 실제 타입 검사의 진단과 집계는 앞선 리터럴 기본값 대조와 같았다. 통과 57건, 지정 진단 일치 3건, 중단 28건, 지정 진단 불일치 3건, 유보 7건이다. §2.4는 본문 내 함수 항목, `...`, `constexpr` 등 기재한 원문 위치에서 계속 중단됐다. 선언의 함수 이름을 잘못 쓴 축소 예제에서는 값이 명시된 호출만 있어도 기본식 시작 열의 `E_NAME`을 관측했다. [문서 회귀](../../tests/doc/test_compiler_examples.py)
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k general_parameter_default
+python3 -IB -m unittest discover -s tests/doc
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```

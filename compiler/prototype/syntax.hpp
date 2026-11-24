@@ -9,6 +9,7 @@
 #include <functional>
 #include <iosfwd>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -179,7 +180,11 @@ struct Function {
     bool exported = false;
     bool is_test = false;            // 최상위 #[test] 진입점이다.
     TraceLinks trace;
-    std::vector<std::optional<Expr>> defaults{}; // 기본값을 선언한 함수만 params와 같은 길이로 보관한다.
+    // Defaults have a private checking context and no callable source name.
+    std::vector<std::shared_ptr<const Function>> defaults{};
+    bool parameter_default = false;
+
+    const Expr& default_expression() const { return body.front().values.front(); }
 };
 
 struct EnumVariant {
