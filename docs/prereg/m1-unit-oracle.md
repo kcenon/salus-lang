@@ -8,6 +8,26 @@ G2에서는 두 실행 엔진이 같은 환산 오류를 내는 경우까지 찾
 
 첫 리허설에서 허용한 원자 기호는 `1 % ug mg g kg ms s min h mm cm m mL L`이다. 곱셈 `.`과 나눗셈 `/`을 왼쪽부터 적용하고, 맨 앞의 `/`는 역수로 읽는다. 부피는 길이의 세제곱으로 계산한다. 집합 밖의 기호나 지원하지 않는 문법은 입력 오류로 처리한다.
 
+## UCUM 지원 단위 사전 생성
+
+M1의 별도 생성기는 고정 원본 XML의 SHA-256과 판을 확인한 뒤 대소문자를 구분하는 Salus 지원 표기 19개의 수치 사전을 JSON으로 낸다. 이 가운데 `1`은 무차원 항등원이다. 나머지는 XML에서 기본 단위, 파생 단위와 접두어를 구해 해석한다. 예를 들어 `mL`은 접두어 `m`과 `L → l → dm3`의 정의를, `%`는 `10*-2`를 읽어 계산한다. `Cel`과 `[degF]`의 배율은 XML의 함수 인수에서, 역함수 상수는 UCUM 본문 §§30·43에서 가져온다. 생성기는 오라클이나 처리계를 호출하지 않고, 어느 쪽도 이 생성물을 입력으로 쓰지 않는다. [생성기](../../review/m1-units/generate_dictionary.py) · [원문 대조](#p1a-전-ucum-원문-대조)
+
+스키마 1의 `source`는 버전·개정 날짜·커밋·XML SHA-256·출처·이용 조건 링크다. `dimension_order` 및 `base_units`는 질량·시간·길이·온도와 g·s·m·K의 순서를 정한다. 각 `units` 항목에 `code`, 네 정수 지수 `dimension`, 변환 `transform`이 있다. 기약분수는 JSON 정수 쌍 `[분자, 분모]`다. `linear`는 입력에 `scale`을 곱해 기준 단위로 바꾸고, `affine`은 그 뒤 `offset`을 더한다. 이 사전은 지원하는 표기와 해당 정의의 전개에 한한다. 아핀 함수는 고정판의 `cel(1 K)`와 `degf(5 K/9)`만 다룬다.
+
+공식 원본 XML을 확보한 뒤 네트워크 없이 생성할 수 있다. 표준 출력에는 사전만 쓰며 바이트·판이 다르면 종료 코드 2와 오류를 낸다. 오프라인 회귀는 다른 배율을 가진 자체 합성 XML로 19개 지수·배율, 두 온도점의 오프셋, 반복 출력과 입력 거부를 대조한다.
+
+```sh
+ucum_work=$(mktemp -d)
+curl -fsSL https://raw.githubusercontent.com/ucum-org/ucum/d060c6d3dfe3b0deb196c190b8024d95385e0b92/ucum-essence.xml \
+  -o "$ucum_work/ucum-essence.xml"
+python3 -IB review/m1-units/generate_dictionary.py "$ucum_work/ucum-essence.xml" > "$ucum_work/salus-units.json"
+python3 -IB -m unittest discover -s tests/m1 -p test_ucum_dictionary.py
+```
+
+2026-11-24 기준판 `ab6d948` 위에서 테스트를 먼저 작성했다. 빈 임시 생성기에서는 실패 3건과 빈 출력의 JSON 해석 오류 3건이 발생했고 구현 이후 6/6이 통과했다. 실제 고정 XML의 결과 19개를 별도로 계산한 기약분수·차원·변환 종류와 모두 대조했다. 두 번 생성한 JSON의 SHA-256은 `d2b27e1256b7aaa19e23cf46d6bf08d50fb135a9459b6e6bb97f2a224337d854`로 일치했다. [오프라인 회귀](../../tests/m1/test_ucum_dictionary.py)
+
+고정 릴리스의 이용 조건은 원본을 변경하거나 파생 저작물을 만드는 행위를 제한하고, 원문 전체를 재배포할 경우 저작권·이용 조건·보증 면책 고지를 요구한다. 이 절차는 변경 없는 원본을 로컬에서 읽고 Salus의 지원 범위와 계산값만 출력한다. 저장소에는 생성기와 합성 시험만 두며 원본 XML과 생성된 사전은 로컬 산출물로 관리한다. 배포에 포함하려면 포함할 자료와 권한을 별도로 확인한다. DICOM·HL7 사전 생성기와 나머지 M1 산출물은 별도다. [고정 릴리스 이용 조건 §§1.3·2·3·12.1](https://github.com/ucum-org/ucum/blob/d060c6d3dfe3b0deb196c190b8024d95385e0b92/LICENSE.md)
+
 ## 처음 사전 등록한 사례
 
 | 사례 | 건수 | 확인할 결과 |
