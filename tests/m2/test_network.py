@@ -199,10 +199,17 @@ class NetworkRehearsal(unittest.TestCase):
             path = self.root / case
             self.http.reads.clear()
             before = len(self.http.puts)
-            report = self.cli("--case", case, "--engine", "all", "--fhir-base", self.http.base, "--output", path)
+            report = self.cli("--case", case, "--engine", "all", "--fhir-base", self.http.base,
+                              "--ack-deadline-ms", "5000", "--output", path)
             self.assertEqual(report["status"], "equivalent")
             self.assertEqual(len(report["expected"]), 4)
             self.assertEqual(len(report["against_rust"]), 3)
+            timing = report["ack_timing"]
+            self.assertEqual((timing["transport"], timing["deadline_ms"]), ("tcp", 5000))
+            self.assertEqual(set(timing["elapsed_ns"]), {"rust", "ast", "mir", "native"})
+            for samples in timing["elapsed_ns"].values():
+                self.assertEqual(len(samples), 1 if case == "training-admission" else 8)
+                self.assertTrue(all(isinstance(ns, int) and 0 <= ns <= 5_000_000_000 for ns in samples))
             self.assertEqual(len(self.http.puts) - before, n * 4)
             read_ids = set()
             for capture in path.glob("*.json"):

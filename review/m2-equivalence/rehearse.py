@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -65,7 +66,28 @@ TCP_FAILURE = {3: "fhir_unavailable", 4: "not_quiescent", 5: "journal_in_use",
                6: "journal_mismatch", 7: "journal_invalid", 8: "fhir_state_mismatch"}
 
 
-async def exchange(command, directory, messages, tcp=False, crash=False):
+async def read_timed_ack(reader, message, expected_ack, limit_ms):
+    # 호출자가 송신 프레임 전체를 넘긴 뒤 이 시계를 시작한다.
+    started = time.monotonic_ns()
+    try:
+        frame = await asyncio.wait_for(reader.readuntil(END), limit_ms / 1000)
+    except asyncio.TimeoutError:
+        raise compare.Incomparable("ack_timeout") from None
+    ack = parse_ack(frame, message)
+    msh = message.partition("\r")[0].split("|")
+    if len(msh) <= 9 or not msh[9] or ack["MSA-2"] != msh[9]:
+        raise compare.Incomparable("ack_correlation")
+    if not ack["MSH-10"] or any(ack.get(key) != expected_ack.get(key)
+                                for key in ("MSH-9", "MSH-11", "MSA-1", "ERR-3")):
+        raise compare.Incomparable("invalid_ack")
+    elapsed_ns = time.monotonic_ns() - started
+    # 이벤트 루프가 늦게 깨어나면 타이머 한도를 지난 읽기가 완료될 수 있다.
+    if elapsed_ns > limit_ms * 1_000_000:
+        raise compare.Incomparable("ack_timeout")
+    return ack, elapsed_ns
+
+
+async def exchange(command, directory, messages, expected_acks, *, tcp=False, crash=False, ack_deadline_ms=None):
     try:
         proc = await asyncio.create_subprocess_exec(
             *map(str, command), cwd=directory, stdin=asyncio.subprocess.PIPE,
@@ -75,7 +97,7 @@ async def exchange(command, directory, messages, tcp=False, crash=False):
     finished = False
     tcp_writer = None
     try:
-        acks = []
+        acks, elapsed = [], []
         reader, writer = proc.stdout, proc.stdin
         if tcp:
             ready = await proc.stdout.readline()
@@ -85,11 +107,15 @@ async def exchange(command, directory, messages, tcp=False, crash=False):
                 raise compare.Incomparable("processor_failed")
             reader, tcp_writer = await asyncio.open_connection("127.0.0.1", int(ready.split()[1]), limit=1 << 20)
             writer = tcp_writer
-        for message in messages:
+        for i, message in enumerate(messages):
             writer.write(START + message.encode("utf-8") + END)
             await writer.drain()
-            frame = await reader.readuntil(END)
-            acks.append(parse_ack(frame, message))
+            if ack_deadline_ms is None:
+                acks.append(parse_ack(await reader.readuntil(END), message))
+            else:
+                ack, duration = await read_timed_ack(reader, message, expected_acks[i], ack_deadline_ms)
+                acks.append(ack)
+                elapsed.append(duration)
         if crash:
             # SIGKILL까지 TCP 연결과 제어 파이프를 열어 둔다.
             # 이 프로세스는 관측 결과를 게시하거나 종료 훅을 실행할 수 없다.
@@ -101,7 +127,7 @@ async def exchange(command, directory, messages, tcp=False, crash=False):
             if proc.returncode != -signal.SIGKILL:
                 raise compare.Incomparable("processor_failed")
             finished = True
-            return acks
+            return acks, elapsed
         writer.write_eof()
         if await reader.read(1):
             raise compare.Incomparable("extra_ack")
@@ -113,7 +139,7 @@ async def exchange(command, directory, messages, tcp=False, crash=False):
         if status:
             raise compare.Incomparable(TCP_FAILURE.get(status, "processor_failed") if tcp else "processor_failed")
         finished = True
-        return acks
+        return acks, elapsed
     except asyncio.IncompleteReadError as exc:
         raise compare.Incomparable("invalid_ack" if exc.partial else "missing_ack") from None
     except asyncio.LimitOverrunError:
@@ -215,12 +241,17 @@ def salus_worker(engine, compiler, work):
     return [compiler, "run", "--engine", engine, source]
 
 
-async def exchange_scenario(command, sinks, messages, args):
+async def exchange_scenario(command, sinks, messages, expected_acks, args):
+    deadline_ms = args.ack_deadline_ms
     if args.restart_after is None:
-        return await exchange(command, sinks, messages, args.fhir_base is not None)
+        return await exchange(command, sinks, messages, expected_acks, tcp=args.fhir_base is not None,
+                              ack_deadline_ms=deadline_ms)
     split = args.restart_after
-    first = await exchange(command, sinks, messages[:split], tcp=True, crash=True)
-    return first + await exchange(command, sinks, messages[split:], tcp=True)
+    first, first_elapsed = await exchange(command, sinks, messages[:split], expected_acks[:split], tcp=True,
+                                          crash=True, ack_deadline_ms=deadline_ms)
+    last, last_elapsed = await exchange(command, sinks, messages[split:], expected_acks[split:], tcp=True,
+                                        ack_deadline_ms=deadline_ms)
+    return first + last, first_elapsed + last_elapsed
 
 
 # 합성 입력을 처리기에 보내고 즉시 보이는 ACK와 마지막 환자 상태·감사를 같은 실행의 관측 묶음으로 모은다.
@@ -231,7 +262,8 @@ def observe(engine, args, root, expected, expected_path):
     command = processor_command(engine, args, work, sinks)
     messages = expected["inputs"]
     try:
-        acks = asyncio.run(asyncio.wait_for(exchange_scenario(command, sinks, messages, args), args.timeout))
+        scenario = exchange_scenario(command, sinks, messages, expected["acks"], args)
+        acks, elapsed = asyncio.run(asyncio.wait_for(scenario, args.timeout))
     except asyncio.TimeoutError:
         raise compare.Incomparable("processor_timeout") from None
     if not all((sinks / name).is_file() for name in ("patients.json", "audit.json")):
@@ -245,7 +277,8 @@ def observe(engine, args, root, expected, expected_path):
                "acks": acks, "patients": patients, "audit": audit}
     actual = root / (engine + ".json")
     actual.write_text(compare.exact_json(capture) + "\n", encoding="utf-8")
-    return compare.compare(expected_path, actual)
+    code, report = compare.compare(expected_path, actual)
+    return code, report, elapsed
 
 
 # 비교에 필요한 자료를 완성한 뒤 결과로 공개해 중간에 실패한 호출의 일부 출력이 다음 실행에 섞이지 않게 한다.
@@ -276,6 +309,8 @@ def rehearse(args):
     compare.analyze(expected)
     if expected["scenario"] != args.case:
         raise compare.Incomparable("scenario_mismatch")
+    if args.ack_deadline_ms is not None and len(expected["acks"]) != len(expected["inputs"]):
+        raise compare.Incomparable("invalid_input")
     if args.restart_after is not None and not 1 <= args.restart_after <= len(expected["inputs"]):
         raise compare.Incomparable("invalid_restart")
     engines = ENGINES if args.engine == "all" else (args.engine,)
@@ -286,10 +321,10 @@ def rehearse(args):
             try:
                 results[engine] = observe(engine, args, root, expected, expected_path)
             except compare.Incomparable as exc:
-                results[engine] = 2, {"status": "incomparable", "reason": exc.reason}
+                results[engine] = 2, {"status": "incomparable", "reason": exc.reason}, []
             except (OSError, RecursionError):
-                results[engine] = 2, {"status": "incomparable", "reason": "invalid_input"}
-        code, report = results[engines[0]]
+                results[engine] = 2, {"status": "incomparable", "reason": "invalid_input"}, []
+        code, report, _ = results[engines[0]]
         if args.engine == "all":
             code = max(result[0] for result in results.values())
             pairs = {}
@@ -302,6 +337,10 @@ def rehearse(args):
             report = {"status": ("equivalent", "different", "incomparable")[code],
                       "expected": {engine: result[1] for engine, result in results.items()},
                       "against_rust": pairs}
+        if args.ack_deadline_ms is not None and code == 0:
+            report["ack_timing"] = {"deadline_ms": args.ack_deadline_ms,
+                                    "transport": "tcp" if args.fhir_base is not None else "pipe",
+                                    "elapsed_ns": {engine: results[engine][2] for engine in engines}}
         if args.output and code != 2:
             publish(args.output, root, engines)
         return code, report
@@ -323,6 +362,8 @@ def main():
                         help="kill the TCP receiver after the Nth ACK, then resume its journal in a fresh process")
     parser.add_argument("--output", type=Path, help="new capture file, or a new directory of four captures with --engine all")
     parser.add_argument("--timeout", type=float, default=10, help="maximum seconds for the complete scenario, including EOF")
+    parser.add_argument("--ack-deadline-ms", type=int, metavar="MILLISECONDS",
+                        help="bound each ACK after handing off its full MLLP input; report monotonic elapsed ns")
     args = parser.parse_args()
     if args.processor and args.engine not in ("rust", "all"):
         parser.error("--processor selects the Rust/reference executable for --engine rust or all")
@@ -330,6 +371,13 @@ def main():
         parser.error("--state-dir and --restart-after use TCP and require --fhir-base")
     if not (math.isfinite(args.timeout) and args.timeout > 0):
         parser.error("--timeout must be a finite positive number")
+    if args.ack_deadline_ms is not None:
+        try:
+            valid_deadline = 0 < args.ack_deadline_ms / 1000 < math.inf
+        except OverflowError:
+            valid_deadline = False
+        if not valid_deadline:
+            parser.error("--ack-deadline-ms must be a representable positive integer")
     try:
         code, report = rehearse(args)
     except compare.Incomparable as exc:

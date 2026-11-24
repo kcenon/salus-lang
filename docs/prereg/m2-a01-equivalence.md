@@ -91,6 +91,69 @@ python3 -IB review/m2-equivalence/rehearse.py --engine all --fhir-base "$m2_base
 
 `python3 -IB tests/m2/test_network.py`는 Docker 없이 로컬 시험 서버로 저장 지연, TCP 연결 중단, HTTP 503, 저장 직후 응답 유실과 재전송을 재현한다. 기본 TCP 리허설은 임시 저널을 사용한다. 수신기 복구 시험은 아래 절차로 재현할 수 있으며 공통 입력과 별도 기대값을 적용한 정식 M2 구현 비교는 후속 검증 범위다. [TCP 수신기](../../review/m2-equivalence/tcp_transport.py) · [장애 회귀 시험](../../tests/m2/test_network.py)
 
+## ACK의 단조 시계 계측
+
+`--ack-deadline-ms N`은 같은 MLLP 송신기의 요청마다 양의 정수 밀리초 한도를 적용한다. 송신자가 프레임의 마지막 `1C 0D`까지 `write`하고 `drain`이 끝난 직후를 시작점으로 잡는다. 반환 프레임을 마지막 `1C 0D`까지 읽고, 구조·송수신처·원문 제어 ID(`MSH-10` ↔ `MSA-2`)와 사례에 기대한 응답(`AA`·`AE`·`AR`와 필요한 ERR)을 확인한 직후가 종료점이다. `time.monotonic_ns()`의 차를 구하며 한도와 같은 관측은 통과한다. 읽기가 늦게 완료된 경우도 검증 완료 시각을 다시 비교한다. 대기 종료부터 프레임 검사까지 걸린 호스트 시간은 포함된다. `drain`은 송신자 쪽 버퍼 경계다. 송신 대기는 사례 전체 한도에만 포함되고, 이미 버퍼에 있는 ACK는 곧바로 읽힐 수 있다. 이 계측은 실제 선로의 마지막 바이트 시각이나 상대의 수신 시각을 제공하지 않는다.
+
+`--timeout`은 연결, 송신, 마지막 EOF와 프로세서 종료까지 포함한 기존 사례 전체의 한도다. 계측 한도는 그와 별도로 각 요청에서 다시 시작한다. MLLP 파이프 모드와 루프백 TCP 모두 같은 검사 경로를 쓰며 결과의 `transport`가 어느 쪽인지 나타낸다. 명령 전체의 종료 코드가 0일 때만 `ack_timing`을 보고한다. `elapsed_ns`의 엔진별 배열은 해당 사례의 요청 순서다. ACK 오류·미완료 또는 최종 기대값 불일치의 경우에는 성공 표본을 발행하지 않는다. 기존 관측 JSON에는 시간을 넣지 않으므로 비교 형식과 기대값 파일은 그대로다.
+
+| 실측 실패 | 결과 |
+|---|---|
+| 응답 대기 또는 검증이 한도를 넘김 | `ack_timeout` |
+| 응답 없이 상대가 EOF | `missing_ack` |
+| 마지막 프레임이 잘린 EOF, 잘못된 프레임·응답 코드 또는 필요한 ERR 불일치 | `invalid_ack` |
+| 송수신처 불일치 또는 원문 제어 ID 불일치 | `ack_route` 또는 `ack_correlation` |
+
+전용 루프백 FHIR 상태에서 아래처럼 재현한다. 전체 응답은 기존 `--engine all`의 기대값 4건과 Rust 대조 3건도 충족해야 한다. [로컬 시험 FHIR와 테스트](../../tests/m2/test_network.py) · [지연·누락·정확한 한도 회귀](../../tests/m2/test_rehearsal.py)
+
+```sh
+python3 -IB review/m2-equivalence/rehearse.py --engine all --case retry-and-rejection \
+  --fhir-base "$m2_base" --timeout 15 --ack-deadline-ms 250
+```
+
+### 루프백 기술 리허설과 한도 제안
+
+`38f8a1d`를 기준으로 계측 변경을 적용한 macOS 27.2.1 arm64 호스트에서 실행했다. Python 3.9.6, Rust 1.90.0, Apple Clang 21.0.0과 일반 Salus 빌드를 사용했다. 고정 사례 `training-admission`과 `retry-and-rejection`을 각각 10회 순차 실행했다. 사례마다 시험 FHIR를 새로 띄우고 엔진마다 새 임시 저널을 썼다. 한 번의 호출에서 Rust·AST·MIR·네이티브가 각각 1건 또는 8건을 처리했다. 전체 360건의 ACK가 250 ms 안에 검증됐으며 20번 모두 고정 기대값과 Rust 대조를 통과했다. [원시 단조 시계 표본](../../review/m2-equivalence/evidence/g0-ack-250ms.json) · SHA-256 `cd07184a2721da5c002c6583a75cfee5d37b2f53c9784e71ed08a662a93b7f76`
+
+| 실행기 | ACK 수 | 최솟값 ms | 중앙값 ms | 최댓값 ms |
+|---|---:|---:|---:|---:|
+| Rust | 90 | 3.973 | 5.900 | 102.273 |
+| Salus AST | 90 | 5.083 | 6.690 | 14.304 |
+| Salus MIR | 90 | 4.919 | 5.663 | 13.996 |
+| Salus 네이티브 | 90 | 4.036 | 5.987 | 144.588 |
+
+루프백 시뮬레이터의 초기 재현 한도로 **250 ms**를 제안한다. 이 리허설에서 가장 늦은 응답 검증 144.588 ms보다 약 105 ms의 여유가 있었다. 일반 호스트의 공유 수신기와 로컬 시험 FHIR를 사용한 관측이다. 정식 Linux x86-64 환경, 실제 서버·네트워크·동시 부하, 재시작·장애의 지연 및 현장 처리 시간 한도는 이 표에 포함되지 않는다. G0에서 대상 환경과 허용 조건을 정하고 다시 검토한다.
+
+저장소 루트에서 `rustc`가 있는 `PATH`로 같은 반복을 재현한다. 출력 배열의 각 원소는 한 사례 보고서의 `ack_timing`에 반복 번호와 사례 이름을 붙인 값이다.
+
+```sh
+make -C compiler/prototype
+python3 -IB - <<'PY'
+import json
+import subprocess
+import sys
+
+sys.path.insert(0, 'tests/m2')
+from test_network import Fixture
+
+rows = []
+for repetition in range(1, 11):
+    for case in ('training-admission', 'retry-and-rejection'):
+        fixture = Fixture()
+        try:
+            command = [sys.executable, '-IB', 'review/m2-equivalence/rehearse.py',
+                       '--engine', 'all', '--case', case, '--fhir-base', fixture.base,
+                       '--timeout', '15', '--ack-deadline-ms', '250']
+            run = subprocess.run(command, capture_output=True, check=True, timeout=75)
+            report = json.loads(run.stdout)
+            assert report['status'] == 'equivalent'
+            rows.append({'repeat': repetition, 'case': case, **report['ack_timing']})
+        finally:
+            fixture.close()
+print(json.dumps(rows, indent=2))
+PY
+```
+
 ## 수신기 재시작과 재전송
 
 위에서 시작한 합성 데이터 전용 HAPI 서버에 재전송·거부 시나리오를 두 번 실행한다. `--restart-after 1`은 첫 ACK를 받은 직후 TCP 연결을 열어 둔 상태로 수신기에 `SIGKILL`을 보내고, 새 프로세스에서 두 번째 메시지부터 이어 간다. 지정할 수 있는 번호는 1부터 시나리오 메시지 수까지다. 마지막 ACK 뒤에서 종료하면 새 수신기가 입력 없이 최종 상태를 수집한다.

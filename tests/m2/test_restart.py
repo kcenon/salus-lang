@@ -381,7 +381,7 @@ class CrashRestart(unittest.TestCase):
         old = self.root / "first"
         new = self.root / "second"
         args = [sys.executable, "-IB", M2 / "rehearse.py", "--engine", "all", "--processor", RUST,
-                "--fhir-base", http.base, "--timeout", "35", "--state-dir", self.state]
+                "--fhir-base", http.base, "--timeout", "35", "--ack-deadline-ms", "5000", "--state-dir", self.state]
         for index, out in ((1, old), (8, new)):
             run = subprocess.run([*args, "--restart-after", str(index), "--output", out],
                                  capture_output=True, timeout=120)
@@ -390,6 +390,10 @@ class CrashRestart(unittest.TestCase):
             self.assertEqual(report["status"], "equivalent")
             self.assertEqual(len(report["expected"]), 4)
             self.assertEqual(len(report["against_rust"]), 3)
+            timing = report["ack_timing"]
+            self.assertEqual((timing["transport"], timing["deadline_ms"]), ("tcp", 5000))
+            self.assertEqual({name: len(samples) for name, samples in timing["elapsed_ns"].items()},
+                             {name: 8 for name in ("rust", "ast", "mir", "native")})
             self.assertEqual(len(http.puts), 12)
         for engine in ("rust", "ast", "mir", "native"):
             a, b = [json.loads((out / (engine + ".json")).read_bytes()) for out in (old, new)]

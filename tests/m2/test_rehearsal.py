@@ -1,4 +1,5 @@
 """공개 리허설 명령과 독립적인 와이어 인터페이스를 검사한다."""
+import asyncio
 from decimal import Decimal
 import json
 from pathlib import Path
@@ -8,11 +9,14 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
 M2 = ROOT / "review/m2-equivalence"
 SAMPLES = M2 / "examples"
+sys.path.insert(0, str(M2))
+import rehearse
 
 
 def load(path):
@@ -226,6 +230,63 @@ sys.stdin.buffer.read()
                              "--timeout", "1", code=2)
         self.assertEqual(report["reason"], "processor_timeout")
         self.assertFalse(dest.exists())
+
+    def test_timed_ack_accepts_only_complete_valid_correlated_expected_responses(self):
+        case = ("--case", "training-admission")
+        delayed = self.altered_admission(before_reply="import time; time.sleep(0.04)\n")
+        destination = self.work / "timed.json"
+        report = self.verify(*case, "--processor", delayed, "--ack-deadline-ms", "5000", "--output", destination)
+        timing = report["ack_timing"]
+        self.assertEqual((report["status"], timing["transport"], timing["deadline_ms"]), ("equivalent", "pipe", 5000))
+        elapsed, = timing["elapsed_ns"]["rust"]
+        self.assertGreaterEqual(elapsed, 30_000_000)
+        self.assertLessEqual(elapsed, 5_000_000_000)
+        self.assertNotIn("ack_timing", load(destination))
+
+        for change, reason in (
+            ("import time; time.sleep(1)\n", "ack_timeout"),
+            ("sys.exit(0)\n", "missing_ack"),
+            ("sys.stdout.buffer.write(reply[:-1]); sys.stdout.buffer.flush(); sys.exit(0)\n", "invalid_ack"),
+            ("reply = reply[:-1]\n", "ack_timeout"),
+            ("reply = reply[1:]\n", "invalid_ack"),
+            ("reply = reply.replace(b'SALUS', b'OTHER')\n", "ack_route"),
+            ("reply = reply.replace(b'MSA|AA|IN-A01-01', b'MSA|AA|PRIVATE-SENTINEL')\n", "ack_correlation"),
+            ("reply = reply.replace(b'MSA|AA|', b'MSA|AE|')\n", "invalid_ack"),
+        ):
+            with self.subTest(reason=reason, change=change):
+                processor = self.altered_admission(before_reply=change)
+                output = self.work / "failed.json"
+                # EOF and a complete nonmatching frame are given ample time to arrive.
+                deadline = "50" if reason == "ack_timeout" else "5000"
+                report = self.verify(*case, "--processor", processor, "--ack-deadline-ms", deadline,
+                                     "--output", output, code=2)
+                self.assertEqual(report, {"status": "incomparable", "reason": reason})
+                self.assertFalse(output.exists())
+
+        changed = self.altered_admission(after_eof="""
+p = sinks / 'patients.json'
+rows = json.loads(p.read_text())
+rows[0]['active'] = False
+p.write_text(json.dumps(rows))
+""")
+        report = self.verify(*case, "--processor", changed, "--ack-deadline-ms", "5000", code=1)
+        self.assertEqual(report, {"status": "different", "differences": ["patients"]})
+
+    def test_timed_ack_post_read_check_includes_equal_deadline_but_rejects_one_ns_past(self):
+        wire, _ = self.raw(frame(self.admission))
+        expected, = load(SAMPLES / "reference.json")["acks"]
+
+        async def read(elapsed):
+            reader = asyncio.StreamReader()
+            reader.feed_data(wire.stdout)
+            with patch.object(rehearse.time, "monotonic_ns", side_effect=(100, 100 + elapsed)):
+                return await rehearse.read_timed_ack(reader, self.admission, expected, 20)
+
+        ack, elapsed = asyncio.run(read(20_000_000))
+        self.assertEqual((ack["MSA-2"], elapsed), ("IN-A01-01", 20_000_000))
+        with self.assertRaises(rehearse.compare.Incomparable) as raised:
+            asyncio.run(read(20_000_001))
+        self.assertEqual(raised.exception.reason, "ack_timeout")
 
     def test_new_capture_preserves_existing_file_and_reports_missing_executable(self):
         dest = self.work / "original.json"
