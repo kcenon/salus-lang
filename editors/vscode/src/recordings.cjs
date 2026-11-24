@@ -220,6 +220,8 @@ function previewSources(compiler, args, cwd) {
   });
 }
 
+// 미리 보기의 삭제 목록을 그대로 적용하지 않는다. 같은 보존 기록을 처리계에 다시
+// 넘겨 정리 시점의 저장소와 원문 참조를 확인하게 한다.
 function pruneSources(compiler, args, cwd, output) {
   return new Promise((resolve, reject) => {
     const child = spawn(compiler, [...args, "--prune"], { cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });

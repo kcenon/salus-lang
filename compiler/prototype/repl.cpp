@@ -544,6 +544,8 @@ struct NativeSession {
                 output << format_point(detail::type_spelling(result_detail), result.point) << '\n';
             else if (mir::is_affine(result_type)) output << mir::spatial_label(result_type) << '\n';
         }
+        // 검사와 실행 중에는 기존 프롬프트 슬롯을 유지한다. 출력까지 성공한 뒤에만
+        // 타입·이름·값을 함께 바꾸며, 교체 전 프롬프트 슬롯은 returned가 정리한다.
         if (!type_only && !direct) {
             if (!output.flush()) throw NativeCallInterrupted{true};
             release_native_value(returned.values.front());

@@ -88,7 +88,7 @@ fn read_exact(stream: &mut TcpStream, output: &mut Bytes, count: i32) -> i32 {
     while received < count {
         let length = tcp::read(stream, output, count - received, timeout_ms());
         if length == 0 {
-            if received == 0 {
+            if received == 0 { // 첫 바이트 전의 EOF와 부분 프레임을 받은 뒤의 EOF를 구분한다.
                 return -1;
             }
             return -2;

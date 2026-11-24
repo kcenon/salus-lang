@@ -175,6 +175,8 @@ std::unique_ptr<Resource> connect(std::int32_t port, std::int32_t timeout) {
     return std::make_unique<Socket>(Kind::Stream, std::move(fd));
 }
 
+// 한 번의 성공한 recv만 뒤에 붙인다. EOF나 기한 초과에서 임시로 늘린 영역을 버려
+// 앞선 읽기의 바이트와 부분 프레임이 호출자 버퍼에 그대로 남게 한다.
 std::int32_t read(Socket& stream, Buffer& buffer, std::int32_t count, std::int32_t timeout) {
     const auto end = deadline(timeout);
     if (count <= 0) throw Error("TCP read count must be positive");
@@ -200,6 +202,8 @@ std::int32_t read(Socket& stream, Buffer& buffer, std::int32_t count, std::int32
     return result;
 }
 
+// 부분 전송 뒤 실패하면 상대가 이미 받은 접두부를 취소할 수 없다. 스트림을 실패로
+// 표시해 다음 호출이 같은 메시지를 처음부터 보내며 바이트 흐름을 손상하지 않게 한다.
 std::int32_t write(Socket& stream, const Buffer& buffer, std::int32_t timeout) {
     const auto end = deadline(timeout);
     if (stream.failed) return io_error;
@@ -287,6 +291,8 @@ std::int32_t compare_existing(int directory, const std::string& name, const Buff
     }
 }
 
+// 임시 파일의 내용을 동기화한 뒤 같은 디렉터리에 덮어쓰기 없이 게시한다. 목적지가
+// 이미 있으면 동일 바이트의 재전송과 이름 충돌을 구분하고 성공 전에 디렉터리도 동기화한다.
 std::int32_t publish_file(std::string_view path, const Buffer& bytes) {
     if (!valid_file_path(path)) return io_error;
     const auto slash = path.rfind('/');

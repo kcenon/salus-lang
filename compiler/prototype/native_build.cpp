@@ -262,6 +262,8 @@ NativeTestOutput run_native_test(const Module& module, const std::string& source
     return {status, read_all(out.fd), read_all(err.fd)};
 }
 
+// 새 판은 공유 라이브러리 하나로 연다. 필요한 호출·소멸자 진입점과 호스트 콜백이
+// 모두 연결되어야 핸들을 넘기므로, 로드에 실패하면 후보만 폐기할 수 있다.
 NativeReplLibrary::NativeReplLibrary(const Module& module, void* context, Dispatch dispatch, Write write,
                                      Read read, Panic panic, CheckCall check_call, NewObject new_object,
                                      DropObject drop_object, bool sanitize_native, bool cell) {

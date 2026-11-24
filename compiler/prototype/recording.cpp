@@ -180,6 +180,8 @@ void check_end(const Recording& r) {
     if (e.revision <= started || e.revision > limit) invalid();
 }
 
+// 경계는 중간 EOF를 본 바이트 위치와 그때까지의 읽기 횟수를 함께 고정한다.
+// 마지막 EOF는 일반 입력 끝으로 재현하므로 내용 끝의 경계를 따로 기록하지 않는다.
 static void check_input_boundaries(const Recording& r) {
     if (r.input_boundaries.empty()) return;
     if (!r.mir || r.input_boundaries.size() > max_input_boundaries) invalid();

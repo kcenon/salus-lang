@@ -913,6 +913,8 @@ class SalusDebugSession {
     for (const id of this.linked.pending) this.write("text " + id);
   }
 
+  // 요청한 소스의 다음 바이트 위치만 받고, 크기와 전체 해시를 확인한 뒤에만 공개한다.
+  // 모든 소스가 준비될 때까지 연결된 소스의 준비 단계를 완료하지 않는다.
   onText({ id, offset, data }) {
     const source = this.sources[id];
     if (!source || !this.linked.pending.has(id) || offset !== source.received) return this.broken();

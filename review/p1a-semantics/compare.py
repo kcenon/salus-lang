@@ -122,6 +122,8 @@ def diagnostic_found(stderr, expected):
             and reason in lines[0])
 
 
+# Generate one source for the production checker and all three engines. The
+# independent model decides the expected diagnostic, output, and termination.
 def compare_cell(salus, term, path):
     expected = evaluate(term)
     generated = cell_source(term).encode("utf-8")

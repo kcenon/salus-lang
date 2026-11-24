@@ -291,7 +291,7 @@ export fn synthetic_ct(output: &mut Bytes, explicit: bool, instance: str) {
 
 export fn publish(path: str, dataset: &mut Bytes, explicit: bool, instance: str) -> i32 {
     let size = bytes::len(dataset);
-    let meta = bytes::new(512);
+    let meta = bytes::new(512); // File Meta는 협상한 전송 구문과 관계없이 Explicit VR LE다.
     header(meta, true, 2, 1, "OB", 2);
     bytes::push(meta, 0);
     bytes::push(meta, 1);

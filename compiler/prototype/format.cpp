@@ -97,6 +97,8 @@ struct Frame {
 
 } // namespace
 
+// CST는 원문 전체를 덮지만 포매터는 공백 잎을 재배치한다. 원래 토큰 철자와 주석은
+// 범위에서 다시 쓰고, BOM과 줄바꿈은 각각의 원문 규칙을 적용한다.
 std::string format(std::string_view input, std::string_view indent) {
     auto syntax = parse_concrete(input);
     const std::string_view source = syntax.source;

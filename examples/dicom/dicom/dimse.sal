@@ -223,7 +223,7 @@ export fn send_fragments(stream: &mut TcpStream, data: &mut Bytes, context_id: i
         maximum = peer_maximum;
     }
     let payload = maximum - 6;
-    let chunk = payload - wire::remainder(payload, 2);
+    let chunk = payload - wire::remainder(payload, 2); // 마지막 조각까지 짝수일 것을 가정하지 않고 최대 크기만 짝수로 맞춘다.
     if chunk < 2 {
         return false;
     }

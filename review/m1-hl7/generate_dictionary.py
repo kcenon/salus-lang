@@ -91,6 +91,8 @@ def table_record(directory, number, selected):
     }
 
 
+# The reviewed selection is the output boundary. A pinned CodeSystem may contain
+# more concepts, but it must not silently enlarge the supported vocabulary.
 def generate(directory):
     return {
         "kind": "salus_m1_derived_vocabulary",

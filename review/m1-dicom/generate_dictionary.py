@@ -95,6 +95,8 @@ def entry(row):
     }
 
 
+# Keep PS3.6 registry provenance with each generated table. Sort by literal tag
+# pattern so XML row order does not affect the derived dictionary.
 def generate(data):
     if sha256(data).hexdigest() != SOURCE_SHA256:
         raise ValueError(f"PS3.6 XML SHA-256 does not match the pinned {EDITION} edition")

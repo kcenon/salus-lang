@@ -225,6 +225,8 @@ class Journal:
             active = self.db.in_transaction
             if active:
                 self.db.execute("ROLLBACK")
+            # Only failure to acquire the finish reservation can become a correlated
+            # retry response. Failures inside the transaction are not evidence of that lock race.
             if finishing and was_idle and not begun and not active and _is_sqlite_busy(exc):
                 raise FinishWriteBusy("journal_invalid") from exc
             if isinstance(exc, sqlite3.Error):

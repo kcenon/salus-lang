@@ -176,6 +176,8 @@ private:
         return false;
     }
 
+    // 공개 재수출도 와일드카드가 보는 이름에 포함한다. 정렬된 이름을 공통 바인딩 경로에
+    // 전달해 충돌 검사와 정의 모듈 식별을 이름을 직접 선택할 때와 같이 적용한다.
     void select_public(const Program& source, LinkedModule& link, std::uint32_t target, Position pos) {
         std::set<std::string_view> names;
         const Program& imported = program(target);
@@ -357,6 +359,8 @@ bool imports_standard_geometry(const Program& program) {
     return std::ranges::any_of(program.imports, [](const Import& item) { return item.name == standard_geometry_module; });
 }
 
+// 편집 버퍼·콘솔·과거 Git 소스는 로컬 모듈의 파일 집합을 갖지 않을 수 있다.
+// 내장 geometry만 연결하고 로컬 import의 일반 진단과 해석은 기존 경로에 맡긴다.
 void link_standard(Program& program) {
     if (program.standard_geometry || !imports_standard_geometry(program)) return;
     std::vector<File> files(1);

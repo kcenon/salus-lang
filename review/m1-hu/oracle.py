@@ -81,12 +81,15 @@ def convert(meta, pixel_hex, count):
     modulus = 1 << width
     samples = []
     for offset in range(0, len(pixels), 2):
+        # Sign extension uses Bits Stored, not the width of the 16-bit container.
         stored = int.from_bytes(pixels[offset:offset + 2], "little") & (modulus - 1)
         if signed and stored & (modulus >> 1):
             stored -= modulus
         if padding and padding[0] <= stored <= padding[1]:
             samples.append([stored, None, None])
             continue
+        # Compare the target's two binary64 roundings separately from the exact
+        # rational value. A fused multiply-add would change the boundary cases.
         product = float(stored) * slope
         value = product + intercept
         if not math.isfinite(value):

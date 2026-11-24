@@ -28,6 +28,8 @@ def contrasts(rows):
             mean(s[2] for s, _ in rows))
 
 
+# Resample pairs within each order cell. A degenerate time interval is
+# inconclusive; a degenerate accuracy interval uses the conservative paired bound.
 def bootstrap(cells, draws=10_000):
     generator = random.Random(SEED)
     time, accuracy = [], []

@@ -432,6 +432,8 @@ struct DefinitionSource {
     std::map<Position, Position> positions;
     std::string digest;
 
+    // 저장 원문의 파서 좌표를 LSP의 UTF-16 좌표로 옮긴다. 편집기와 나눌 해시도
+    // BOM과 줄바꿈 차이를 없앤 텍스트에서 만들되 요청한 위치를 모두 찾은 경우에만 보낸다.
     void locate(std::string_view saved, std::uint32_t file) {
         if (!valid_utf8(saved)) return;
         if (saved.starts_with("\xEF\xBB\xBF")) saved.remove_prefix(3);

@@ -200,7 +200,7 @@ export fn serve(stream: &mut TcpStream, directory: str) -> str {
                 }
                 wire::append_slice(image, pdu, part.start, length);
                 if part.final {
-                    let status = save(image, directory, instance, explicit);
+                    let status = save(image, directory, instance, explicit); // 게시했거나 동일한 보관본을 확인했을 때만 성공 상태다.
                     bytes::clear(command);
                     store_command(command, request_id, instance, status);
                     if !dimse::send_command(stream, command, context_id, handshake.maximum) {

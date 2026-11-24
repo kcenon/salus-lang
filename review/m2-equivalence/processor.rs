@@ -151,6 +151,7 @@ fn register(store: &mut dyn Backend, value: &str, seq: &Sequence) -> Result<(), 
 
 /// 원시 요청 하나를 처리하며, ACK 텍스트를 반환하거나 ACK 없이 실패한다.
 fn handle(raw: &[u8], store: &mut dyn Backend) -> Result<String, Fail> {
+    // ACK를 상관시킬 MSH 필드가 없으면 저장을 건드리기 전에 응답 없이 실패한다.
     let text = std::str::from_utf8(raw).map_err(|_| Fail)?;
     if !is_wire(text) {
         return Err(Fail);

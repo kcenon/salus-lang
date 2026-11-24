@@ -221,6 +221,8 @@ async function openDefinitionDocument(uri) {
   }
 }
 
+// 처리계가 가리킨 파일을 직접 import 경로의 허용 목록에 대조한다. 열린 탭의
+// 정규화한 원문도 검사 때의 해시와 일치해야 그때 계산한 UTF-16 범위로 이동할 수 있다.
 async function externalDefinition(data, context, origin, occurrence) {
   const link = occurrence.definition;
   if (!context || !Number.isSafeInteger(link?.source) || link.source <= 0 || !isRange(link.range) ||

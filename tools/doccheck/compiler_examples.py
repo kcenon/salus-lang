@@ -99,6 +99,8 @@ def section_for(snippet, sections):
     return section
 
 
+# 합성 코드에는 원문 위치를 배정하지 않는다. Markdown에서 꺼낸 꼬리 식의 텍스트는
+# 그대로 두고 Result::Ok로 감싸 실제 성공 타입을 검사한다.
 def compiler_pieces(layout, parameters="", prelude_import=""):
     if layout.wrapper != "async-body":
         return layout.pieces
@@ -114,6 +116,8 @@ def compiler_pieces(layout, parameters="", prelude_import=""):
             (body[tail:], offset + tail), ("\n)\n}", -1)]
 
 
+# 컴파일러가 보고한 합성 소스 좌표를 조각의 원문 오프셋에 투영한다.
+# 래퍼 안의 진단은 원문 기대 진단을 충족할 수 없다.
 def mapped_position(snippet, pieces, line, column):
     text = "".join(part for part, _ in pieces)
     rows = text.split("\n")
@@ -155,6 +159,8 @@ def read_diagnostics(root, snippet, pieces, stderr):
     return diagnostics, other
 
 
+# 원문 행과 코드가 같은 진단 하나를 기대 표지 하나에만 배정한다.
+# 표지가 모두 일치해도 래퍼·연결 파일을 포함하여 남은 진단이 있으면 수락하지 않는다.
 def classify(returncode, stdout, diagnostics, other, expectations):
     observed, unmatched = [], list(range(len(diagnostics)))
     for expected in expectations:

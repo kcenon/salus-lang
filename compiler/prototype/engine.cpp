@@ -376,6 +376,8 @@ std::string type_text(const Type& t) {
 enum class TypeLookup { Ordinary, CoordinateFrame };
 using NamedType = std::function<const StructInfo*(const std::string&, Position, TypeLookup)>;
 
+// 먼저 선언을 해석한다. 이름만 Lps/Ras인 사용자 타입은 내장 좌표계가 되지 않으며,
+// 표준 모듈의 선언만 이전의 내장 표기와 같은 좌표계로 합친다.
 Frame parse_frame(const std::string& name, Position pos, const NamedType& named) {
     if (const auto* declaration = named(name, pos, TypeLookup::CoordinateFrame)) {
         if (declaration->standard_frame) return *declaration->standard_frame;
@@ -1270,6 +1272,8 @@ private:
         }
     }
 
+    // 기본식은 선언의 이름 공간에서 인자 없는 합성 함수로 검사한다. 슬롯 타입을 먼저
+    // 고정하고 검사 중인 식을 별도로 표시해 생략 호출 사이의 순환을 이미 검사한 값과 구별한다.
     void check_default(const Function& value, const Function& owner, std::size_t slot, Position at) {
         if (checking_defaults_.contains(&value))
             fail(at, "E_TYPE", "cyclic evaluation of " + value.name + "; supply an explicit argument in the default expression");
@@ -1394,6 +1398,8 @@ private:
         }
     }
 
+    // 서명과 먼저 확인한 식이 같은 임시 Result를 가리킨다. 그 레이아웃을 제자리에서
+    // 확정해야 이전 Err의 타입과 새 Ok 페이로드·소멸자 정보가 함께 유지된다.
     void finish_result(const Type& success, Position pos) {
         auto& result = analysis_.inferred_results.at(current_function_);
         const auto& leaf = leaf_type(success);
@@ -1668,6 +1674,8 @@ private:
         return record(e, simple_type(Kind::CellRef));
     }
 
+    // 가려지지 않은 바깥 이름의 첫 사용 순서는 숨은 매개변수의 순서가 된다.
+    // let의 초기식은 새 이름을 등록하기 전에 검사하고, 매치와 조건의 패턴은 해당 갈래에만 적용한다.
     std::vector<FieldName> closure_free_names(const Expr& closure, const Scope& outer) {
         std::vector<FieldName> names;
         std::unordered_set<std::string> seen;
@@ -1718,6 +1726,8 @@ private:
         return names;
     }
 
+    // Cell의 소유권은 클로저 환경으로 한 번 이동한다. 각 동기 호출은 숨은 매개변수로
+    // 그 Cell을 빌리기만 하므로 호출을 마친 뒤에도 다음 호출이 같은 값을 쓸 수 있다.
     Type check_move_closure(const Statement& st, const Scope& outer) {
         const Expr& e = st.values.front();
         if (current_function_->parameter_default)
@@ -2190,6 +2200,8 @@ private:
         fail(e.pos, "E_TYPE", "unsupported expression");
     }
 
+    // 성공 값은 피연산자의 Ok에서 꺼낸다. Err일 때는 공통 Error 값을 현재 함수의
+    // 반환 레이아웃으로 다시 감싸므로 피연산자와 반환형의 성공 타입이 달라도 된다.
     Type check_propagation(const Expr& e, const Scope& scope) {
         if (current_function_->parameter_default)
             fail(e.pos, "E_TYPE", "`?` cannot leave a parameter default expression");
@@ -3266,6 +3278,8 @@ private:
         return check_user_call(e, *it->second, path, scope);
     }
 
+    // 인자 목록은 소스 순서 그대로 두고 슬롯 대응만 만든다. 생략된 슬롯에는 선언에서
+    // 검사한 기본식을 연결한다. 클로저 캡처의 숨은 슬롯은 이름 인자에서 접근할 수 없다.
     void bind_arguments(const Expr& e, const Function& fn, const std::string& path,
                         std::size_t hidden, ExprInfo& info) {
         const std::size_t count = fn.params.size() - hidden;
