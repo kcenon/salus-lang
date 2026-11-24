@@ -48,7 +48,7 @@ python3 -IB tests/m2/test_rehearsal.py
 
 종료 코드는 위 비교기와 같다. `different`이면 저장한 관측에서 해당 영역을 확인한다. `incomparable`의 `rustc_unavailable`은 빌드 도구 경로, `ack_route`는 응답 수신처와 송신처, `processor_timeout`은 입력 종료를 포함한 사례 전체의 제한 시간(기본 10초), `output_exists`는 결과 파일 경로를 가리킨다. `--timeout`으로 로컬 실행의 제한 시간을 조정할 수 있다.
 
-리허설은 합성 식별자 하나를 쓰는 순차 A01, 프로세스 안의 Patient 상태와 감사 전달을 다룬다. 재전송 키는 (송신 앱, 송신 시설, 원본 메시지 ID)다. 이미 승인한 키로 다른 원문을 받으면 실행을 종료하고 완결된 관측을 발행하지 않는다. TCP와 FHIR R4 서버를 쓰는 리허설 절차는 아래에 있다. [Rust 처리기](../../review/m2-equivalence/processor.rs) · [실행 수집기](../../review/m2-equivalence/rehearse.py)
+리허설은 MSH-18이 비어 있는 ASCII 원문에서 합성 식별자 하나를 쓰는 순차 A01, 프로세스 안의 Patient 상태와 감사 전달을 다룬다. 이름은 Patient에 매핑하지 않는다. 재전송 키는 (송신 앱, 송신 시설, 원본 메시지 ID)다. 이미 승인한 키로 다른 원문을 받으면 실행을 종료하고 완결된 관측을 발행하지 않는다. TCP와 FHIR R4 서버를 쓰는 리허설 절차는 아래에 있다. [Rust 처리기](../../review/m2-equivalence/processor.rs) · [실행 수집기](../../review/m2-equivalence/rehearse.py) · [문자셋과 상관 ACK의 시험 경계](m3-mvp-hazards.md#a01-문자셋-경계)
 
 ## Rust와 Salus의 실행 비교
 

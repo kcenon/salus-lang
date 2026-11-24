@@ -187,7 +187,12 @@ fn handle(raw: &[u8], store: &mut dyn Backend) -> Result<String, Fail> {
         };
     }
 
-    let verdict = validate(&msh, &segments.collect::<Vec<_>>());
+    // 이 좁은 프로파일은 MSH-18이 비어 있는 기본 ASCII 원문만 받는다.
+    let verdict = if text.is_ascii() {
+        validate(&msh, &segments.collect::<Vec<_>>())
+    } else {
+        Verdict::Reject
+    };
     let code = match verdict {
         Verdict::Accept(_) => "AA",
         Verdict::MissingId => "AE",

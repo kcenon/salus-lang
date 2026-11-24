@@ -65,6 +65,9 @@ fn find_pid(raw: str, first: i32, end: i32) -> str {
 }
 
 fn classify(raw: str, header: str, count: i32) -> Decision {
+    // MSH-18 생략의 기본 ASCII에서 인쇄 가능한 바이트와 세그먼트 CR만 받는다.
+    let printable = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\r";
+    if !text::contains_only(raw, printable) { return reject("AR"); }
     if msh(header, 9) != "ADT^A01^ADT_A01" { return reject("AR"); }
     let mode = msh(header, 11);
     if mode != "T" { if mode != "D" { return reject("AR"); } }

@@ -112,7 +112,7 @@ class SalusAdmission(unittest.TestCase):
                 self.assertEqual(audit["body"]["subject"]["reference"], "Patient/" + patient["id"])
 
     def test_new_admissions_share_patient_and_conflicting_replay_aborts(self):
-        msg = self.request.replace("TEST-001", "FRESH-129").replace("SYNTH^ONE", "가명^한")
+        msg = self.request.replace("TEST-001", "FRESH-129")
         another = msg.replace("IN-A01-01", "ANOTHER")
         for engine in ENGINES:
             with self.subTest(engine=engine):

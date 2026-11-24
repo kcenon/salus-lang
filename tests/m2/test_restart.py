@@ -796,6 +796,76 @@ class CrashRestart(unittest.TestCase):
                     self.assertEqual([json.loads(row) for (row,) in db.execute("SELECT row FROM audit")], [event])
 
 
+    def test_charset_profile_rejects_undeclared_or_unsupported_names_without_effects(self):
+        from rehearse import parse_ack
+
+        original = (MESSAGE.replace(b"IN-A01-01", b"M3-CHARSET")
+                    .replace(b"TEST-001", b"CHARSET-A").replace(b"|LAB-A|SYNTH|SALUS|SYNTH|",
+                                                               b"|LAB-A|SRC-M3|SALUS|DST-M3|"))
+        utf8_name = bytes.fromhex("ed9ea35ee6bca2e5ad97")  # 힣^漢字
+        euc_kr_name = bytes.fromhex("c7d15ef9d3edae")       # 한^漢字
+        utf8_id = bytes.fromhex("ed9ea3")
+        declared_utf8 = original.replace(b"|2.5.1\r", b"|2.5.1||||||UNICODE UTF-8\r")
+        declared_ks = original.replace(b"|2.5.1\r", b"|2.5.1||||||KS X 1001\r")
+        declared_ascii = original.replace(b"|2.5.1\r", b"|2.5.1||||||ASCII\r")
+        rejected = (
+            (b"OMITTED-NAME", original.replace(b"SYNTH^ONE", utf8_name), "AR"),
+            (b"OMITTED-ID", original.replace(b"CHARSET-A", utf8_id), "AR"),
+            (b"DECLARED-UTF8", declared_utf8.replace(b"SYNTH^ONE", utf8_name), "AR"),
+            (b"DECLARED-KS", declared_ks, "AR"),
+            (b"DECLARED-ASCII", declared_ascii, "AR"),
+            (b"ENCODED-KS", declared_ks.replace(b"SYNTH^ONE", euc_kr_name), None),
+            (b"TRUNCATED-UTF8", declared_utf8.replace(b"SYNTH^ONE", utf8_name[:2]), None),
+            (b"", original, None),
+            (utf8_id, original, None),
+        )
+        for name, worker in WORKERS:
+            with self.subTest(worker=name):
+                http = self.fixture()
+                journal = self.state / (name + "-charset")
+                rx = self.start(journal, http.base, worker)
+                address = rx.ready()
+                for control, raw, status in rejected:
+                    with self.subTest(control=control):
+                        request = raw.replace(b"M3-CHARSET", control)
+                        response = self.exchange(address, request)
+                        if status:
+                            self.assertTrue(response.endswith(END), response)
+                            ack = parse_ack(response, request.decode("utf-8"))
+                            self.assertEqual((ack["MSA-1"], ack["MSA-2"], ack["MSH-9"], ack["MSH-11"]),
+                                             (status, control.decode("ascii"), "ACK^A01^ACK", "T"))
+                            self.assertNotIn("ERR-3", ack)
+                        else:
+                            self.assertEqual(response, b"")
+                        self.assertEqual(http.puts, [])
+                response = self.exchange(address, original)
+                self.assertTrue(response.endswith(END), response)
+                accepted = parse_ack(response, original.decode("ascii"))
+                self.assertEqual((accepted["MSA-1"], accepted["MSA-2"], accepted["MSH-9"], accepted["MSH-11"]),
+                                 ("AA", "M3-CHARSET", "ACK^A01^ACK", "T"))
+                self.assertNotIn("ERR-3", accepted)
+                self.assertEqual(self.exchange(address, original.replace(b"SYNTH^ONE", utf8_name)), b"")
+                self.assertEqual(self.exchange(address, original), response)
+                self.assertEqual(rx.finish(), 0, rx.diag())
+
+                rid, = http.puts
+                expected = json.loads((M2 / "examples/reference.json").read_bytes())["patients"]["case-a"]
+                expected["id"] = rid
+                expected["identifier"][0]["value"] = "CHARSET-A"
+                expected["meta"].update(versionId="1", lastUpdated="2026-11-19T10:00:00+09:00")
+                self.assertEqual(http.rows, {rid: expected})
+                self.assertEqual(http.versions[rid], [expected])
+                expected["meta"]["lastUpdated"] = "2026-11-19T01:00:00Z"
+                self.assertEqual(json.loads((rx.capture / "patients.json").read_bytes()), [expected])
+                event, = rx.audit()
+                self.assertEqual(event["body"], {"event": "patient-registered",
+                                                 "subject": {"reference": "Patient/" + rid}, "outcome": "success"})
+                with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as db:
+                    self.assertEqual(db.execute("SELECT value FROM kv WHERE request_hash IS NOT NULL").fetchall(),
+                                     [(original + b"\t" + response[len(START):-len(END)],)])
+                    self.assertEqual(db.execute("SELECT count(*) FROM intents").fetchone(), (0,))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, usage="%(prog)s [--fhir-base URL] [-v] [TEST ...]")
     parser.add_argument("--fhir-base", help="also verify the crash boundaries against this dedicated loopback HAPI R4 server")
