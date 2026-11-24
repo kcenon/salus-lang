@@ -111,7 +111,7 @@ python3 -IB review/m2-equivalence/rehearse.py --engine all --case retry-and-reje
   --fhir-base "$m2_base" --timeout 15 --ack-deadline-ms 250
 ```
 
-### 루프백 기술 리허설과 한도 제안
+### 루프백 기술 리허설과 채택 기준
 
 `38f8a1d`를 기준으로 계측 변경을 적용한 macOS 27.2.1 arm64 호스트에서 실행했다. Python 3.9.6, Rust 1.90.0, Apple Clang 21.0.0과 일반 Salus 빌드를 사용했다. 고정 사례 `training-admission`과 `retry-and-rejection`을 각각 10회 순차 실행했다. 사례마다 시험 FHIR를 새로 띄우고 엔진마다 새 임시 저널을 썼다. 한 번의 호출에서 Rust·AST·MIR·네이티브가 각각 1건 또는 8건을 처리했다. 전체 360건의 ACK가 250 ms 안에 검증됐으며 20번 모두 고정 기대값과 Rust 대조를 통과했다. [원시 단조 시계 표본](../../review/m2-equivalence/evidence/g0-ack-250ms.json) · SHA-256 `cd07184a2721da5c002c6583a75cfee5d37b2f53c9784e71ed08a662a93b7f76`
 
@@ -122,7 +122,7 @@ python3 -IB review/m2-equivalence/rehearse.py --engine all --case retry-and-reje
 | Salus MIR | 90 | 4.919 | 5.663 | 13.996 |
 | Salus 네이티브 | 90 | 4.036 | 5.987 | 144.588 |
 
-루프백 시뮬레이터의 초기 재현 한도로 **250 ms**를 제안한다. 이 리허설에서 가장 늦은 응답 검증 144.588 ms보다 약 105 ms의 여유가 있었다. 일반 호스트의 공유 수신기와 로컬 시험 FHIR를 사용한 관측이다. 정식 Linux x86-64 환경, 실제 서버·네트워크·동시 부하, 재시작·장애의 지연 및 현장 처리 시간 한도는 이 표에 포함되지 않는다. G0에서 대상 환경과 허용 조건을 정하고 다시 검토한다.
+2026-11-24 사용자 결정으로 **루프백 MLLP 시뮬레이터에서 요청마다 250 ms 이하**를 채택했다. 위 계측과 같은 송신 `drain` 직후부터 완전한 ACK의 상관·성공 또는 거부 응답 검증까지의 단조 시계 간격을 적용한다. 이 리허설에서 가장 늦은 응답 검증은 144.588 ms였다. 정식 Linux x86-64 루프백 재측정은 남아 있다. 실제 서버·네트워크·동시 부하 및 재시작·장애의 지연은 이 실측의 범위 밖이다. 제품의 응답시간 기준과 G0 착수 판정은 미확정이다.
 
 저장소 루트에서 `rustc`가 있는 `PATH`로 같은 반복을 재현한다. 출력 배열의 각 원소는 한 사례 보고서의 `ack_timing`에 반복 번호와 사례 이름을 붙인 값이다.
 
