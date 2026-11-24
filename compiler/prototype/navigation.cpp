@@ -356,10 +356,14 @@ private:
             return;
         }
         const detail::ExprInfo* info = checked(e);
-        if (e.kind == K::Block || e.kind == K::MoveClosure) {
+        if (e.kind == K::Block || e.kind == K::Closure || e.kind == K::MoveClosure || e.closure_invocation) {
+            if (e.closure_invocation)
+                for (const Expr& arg : e.args) expression(arg, scope, parent);
             Scope nested{&scope, {}};
-            for (const auto& param : e.params)
-                local(nested, param.name, param.name + ": " + param.type.name, param.pos, parent);
+            const auto& params = info && info->closure && e.closure_invocation ? info->closure->body.params : e.params;
+            for (const auto& param : params)
+                local(nested, param.name, param.type.name.empty() ? param.name : param.name + ": " + param.type.name,
+                      param.pos, parent);
             const auto& body = info && info->closure ? info->closure->body.body : e.body;
             statements(body, nested, parent);
             return;

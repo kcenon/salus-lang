@@ -336,13 +336,29 @@ python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build
 
 정상 코드에서 이름 가림, 재귀, 다른 모듈의 지역 함수·기본식, 지역 비동기 함수의 `await`와 스코프 제출, 지역 CPU 잡의 결과를 AST·MIR·네이티브에서 대조했다. `inspect`의 동명 함수 정의와 참조는 실제 해석된 선언에 대응한다. 이전 프레임이 지역 함수를 호출하면 그 프레임의 판을 사용한다. 이후 프레임에는 새 몸체가 적용된다. 활성 지역 술어의 이전 코드가 동적으로 부르는 모듈 함수 및 암시적 소멸자의 효과가 넓어지는 리로드는 거부한다. 이름만 같은 지역 함수와 모듈 함수의 효과는 구별한다. [탐색과 리로드 대조](../../tests/prototype/test_cli.py)
 
-§3.2의 **40–43행** 함수 원문을 호출하지 않는 지역 함수로 감싸 원래 행을 맞췄다. 일반 검사기가 **42행 5열** `&s`에서 `E_LIFETIME`을 보고했다. 34행에서 시작하는 전체 블록의 처음 진단은 기존 **40행 1열** 지역 `fn`에서 **51행 25열** 일반 클로저 `|i|`로 바뀌었다. 46행 1열의 복구 진단도 사라졌다. 전체 블록에서 42행 기대 진단은 여전히 미관측이다. 해당 클로저, 외부 `Volume`·`RenderJob`·`series`와 기타 대여 문맥은 별도 범위다. [§3.2 원문](../03-safety.md#32-소유권과-대여) · [원문 위치 대조](../../tests/doc/test_compiler_examples.py)
+§3.2의 **40–43행** 함수 원문을 호출하지 않는 지역 함수로 감싸 원래 행을 맞췄다. 일반 검사기가 **42행 5열** `&s`에서 `E_LIFETIME`을 보고했다. 지역 함수 구현 직후, 34행에서 시작하는 전체 블록의 처음 진단은 기존 **40행 1열** 지역 `fn`에서 **51행 25열** 일반 클로저 `|i|`로 바뀌었다. 46행 1열의 복구 진단도 사라졌다. 전체 블록에서 42행 기대 진단은 여전히 미관측이다. 해당 클로저, 외부 `Volume`·`RenderJob`·`series`와 기타 대여 문맥은 별도 범위다. [§3.2 원문](../03-safety.md#32-소유권과-대여) · [원문 위치 대조](../../tests/doc/test_compiler_examples.py)
 
 설계 문법은 원문 98건을 모두 통과했다. 타입 검사 집계는 일반 통과 57건, 지정 진단 일치 3건, 중단 28건, 지정 진단 불일치 3건, 유보 7건이다. 원문별 진단이 바뀐 다른 세 블록은 §2.4의 `constexpr`, §2.7의 `&PatientId`와 문자열 토큰, §2.10의 `&PacsClient`와 `for await`에서 중단한다. [원문 §2.4·§2.7·§2.10](../02-syntax.md)
 
 ```sh
 make -C compiler/prototype
 python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k local_function -k local_async_functions
+python3 -IB -m unittest discover -s tests/doc
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```
+
+## 비캡처 일반 클로저
+
+일반 파서는 `|매개변수| 식`과 `|매개변수| { … }`, `||`와 블록 앞의 명시 결과 타입을 읽는다. 시제품은 매개변수 타입을 명시한 동기 클로저를 `let`에 바인딩하여 이름으로 호출한다. 즉시 호출하는 리터럴의 생략 타입은 해당 위치 인자의 실제 타입으로 정한다. 인자 식은 소스 순서대로 한 번씩 실행한다. 본문은 매개변수, 자신의 지역값, 선언 위치의 정적 함수와 타입을 참조한다. 매개변수·결과 타입과 술어의 효과를 검사하고 묵시 캡처는 `E_BORROW`로 보고한다. 호출 가능 값의 전달·중첩, 고차 API의 인자 문맥, 묵시 대여 캡처, 지역 `String`을 대여한 인자의 전달과 `async` 클로저는 후속 범위다. MIR 디버거와 네이티브 REPL의 리로드 대조에서는 활성 호출자가 기존 클로저 본문을, 새 호출자가 새 본문을 실행했다. 기존 `move` 클로저의 캡처·호출 규칙을 유지한다. [§2.9 설계](../02-syntax.md#29-클로저와-파이프라인) · [세 실행기 및 타입·효과 회귀](../../tests/prototype/test_cli.py)
+
+§3.2의 **51행 25열** `|i|`에서 나던 `E_SYNTAX`가 사라졌다. 검사기는 34행에서 시작하는 원문 전체 블록에서 **35행 11열** `Volume::load`에 `E_NAME`을 보고한다. 외부 `Volume`, `RenderJob`과 `series` 선언 및 `retain`의 고차 인자 문맥이 남아 있다. 37행 `E_MOVE`, 42행 `E_LIFETIME`, 48행 `E_BORROW`는 전체 블록에서 여전히 미관측이다. 원문의 40–43행 함수만 제자리에 둔 독립 대조에서는 **42행 5열** `E_LIFETIME`을 계속 보고한다. [§3.2 원문](../03-safety.md#32-소유권과-대여) · [원문 위치 대조](../../tests/doc/test_compiler_examples.py)
+
+`994a55c`와 비교한 동일 원문 98건의 설계 문법 및 타입 검사 결과 분류는 그대로다. 일반 통과 57건, 지정 진단 일치 3건, 중단 28건, 지정 진단 불일치 3건, 유보 7건이다. 중단·불일치 31건 중 첫 진단이 `E_SYNTAX`인 원문은 25건에서 21건으로 줄었다. §3.2 외에 §3.10의 `Supervisor::new`, §6.2의 `Association::connect`, §7.3의 `Result` 제약이 앞선 진단으로 드러났다. §2.9와 `examples/radiology_gateway.sal`에서 일반 클로저 위치의 진단이 사라졌으며 `move`의 식 본문과 파이프라인 같은 별도 구문은 여전히 막혀 있다. 원문 기대 진단은 일치 3개, 미관측 8개, 다른 코드 4개, 유보 6개다. 동결 UI의 단위·좌표계·PHI·소유권 실패와 수정 예제 네 쌍은 기존 기대와 일치했다. [동결 UI 표본](../../tests/ui/p1a-baseline.json)
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k closure
+python3 -IB tests/prototype/test_diagnostics_catalog.py compiler/prototype/build/salus -k p1a_ui_baseline
 python3 -IB -m unittest discover -s tests/doc
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```

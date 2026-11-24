@@ -211,11 +211,18 @@ class CompilerExamples(unittest.TestCase):
                 self.assertIn(f"{path}:42:5: [E_LIFETIME] borrow of `s`", result.stderr)
         snippet = next(s for s in scan(ROOT)[1] if s.path == "docs/03-safety.md" and s.line == 34)
         marker = {"path": snippet.path, "kind": snippet.kind, "line": snippet.line,
-                  "mode": "normal", "detail": "normal", "expectations": [{"line": 42, "code": "E_LIFETIME"}]}
+                  "mode": "normal", "detail": "normal", "expectations": [
+                      {"line": 37, "code": "E_MOVE"}, {"line": 42, "code": "E_LIFETIME"},
+                      {"line": 48, "code": "E_BORROW"}]}
         item = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {})
         self.assertEqual(item["status"], "blocked", item)
-        self.assertEqual(item["expectations"], [{"line": 42, "code": "E_LIFETIME", "status": "missing"}])
-        self.assertEqual([(d["line"], d["column"], d["code"]) for d in item["diagnostics"]], [(51, 25, "E_SYNTAX")])
+        self.assertEqual(item["expectations"], [dict(expected, status="missing") for expected in marker["expectations"]])
+        self.assertEqual([(d["line"], d["column"], d["code"]) for d in item["diagnostics"]], [(35, 11, "E_NAME")])
+        self.assertIn("Volume::load", item["diagnostics"][0]["message"])
+        source = "module closure_example;\nfn main() {\n" + lines[50] + "\n}\n"
+        parsed = subprocess.run([SALUS, "fmt", "--stdin"], input=source, text=True, capture_output=True, timeout=10)
+        self.assertEqual((parsed.returncode, parsed.stderr), (0, ""))
+        self.assertIn("retain(|i| !i.is_duplicate());", parsed.stdout)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_actual_named_arguments_remove_the_original_colon_diagnostics(self):

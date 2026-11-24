@@ -1239,7 +1239,7 @@ MAX_ERRORS_CASES = (
 # 작성할 때 switch 머리에 도달 기록을 넣은 저장소 밖 사본으로 확인했다(예외: Construct는 e.kind switch(mir_lower.cpp:776)
 # 앞의 구조체 분기(:753)가, Method::Spawn·SpawnJob은 메서드 switch(:894) 앞의 전용 분기(:835, :857에서 반환)가 맡아 각
 # switch에 닿지 않고, Method::None은 수신자에서 흐름이 끝나 switch에 닿지 않는다. Cell 생성·읽기·쓰기는 스칼라 슬롯용
-# 전용 경로에서 낮춘다. MoveClosure와 Closure 타입은 지역 let의 캡처 슬롯 초기화에서 처리한다).
+# 전용 경로에서 낮춘다. 클로저 식과 Closure 타입은 지역 let에서 처리한다).
 # 이 표는 그 도달 여부를 다시 확인하지 않는다.
 MIR = ("run --engine mir",)
 MIR_BASIS = "compiler/prototype/mir_lower.cpp:13 (unsupported → E_MIR), :36·:834·:967·:982 (네 switch)"
@@ -1317,6 +1317,11 @@ MIR_CASES = (
          "    let advance = move |delta: i32| { cell.set(cell.get() + delta); cell.get() };\n"
          "    io::println(advance(3));\n    io::println(advance(7));\n}\n",
          (0, "5\n12\n", ""), MIR, mir=(("type.kind", "Closure"), ("e.kind", "MoveClosure"))),
+    Case("OK-mir-closure", "비캡처 클로저를 지역 이름으로 호출하고 즉시 호출의 매개변수 타입을 추론한다",
+         "compiler/prototype/mir_lower.cpp (클로저 지역 바인딩과 호출); docs/02-syntax.md#29-클로저와-파이프라인",
+         "module m;\nfn main() {\n    let twice = |n: i32| n + n;\n"
+         "    let n: i32 = 3;\n    io::println(twice((|item| item)(n)));\n}\n",
+         (0, "6\n", ""), MIR, mir=(("e.kind", "Closure"),)),
     Case("OK-mir-small-unsigned", "u8와 u16은 서로 다른 슬롯이며 부호 없는 확장이 값을 보존한다",
          "docs/02-syntax.md#23-바인딩과-기본-타입",
          "module m;\nfn main() { let small: u8 = 255; let wide = small as u16; io::println(wide); }\n",

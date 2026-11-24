@@ -133,6 +133,7 @@ struct Expr {
         Range,     // lower..upper 또는 lower..=upper: args = lower, upper(둘 다 항상 존재한다)이고,
                    // text는 정확히 ".." 또는 "..="이며, pos는 연산자 위치다. 결합성이 없고
                    // '||'보다 우선순위가 낮다. 원소 타입(Range<i32>)은 검사기가 결정한다.
+        Closure,     // params와 body를 가진 일반 동기 클로저다.
         MoveClosure, // params와 body를 가진 지역 소유 캡처 클로저다.
         Propagate, // args[0]은 Result이며, Err이면 이 함수에서 반환한다.
     };
@@ -142,13 +143,15 @@ struct Expr {
     std::string unit; // 단위가 붙은 숫자이면 대괄호 안의 내용이다.
     std::vector<Expr> args; // 메서드 수신자가 먼저 온다. Format은 텍스트 조각과 구멍을 순서대로 담는다.
     int height = 1; // 트리 높이(잎 = 1)이며, 파서가 유지하고 한도를 둔다.
-    std::vector<Statement> body; // 블록 문장이다(Kind::Block에만 해당).
+    std::vector<Statement> body; // 블록이나 클로저의 문장이다.
     std::vector<FieldName> fields; // 이름 있는 초기화 식이다(Kind::Construct에만 해당).
     std::vector<MatchArm> arms; // Match, IfLet, WhileLet, For에 쓴다.
-    std::vector<Parameter> params{}; // MoveClosure에만 해당한다.
+    std::vector<Parameter> params{}; // 클로저의 매개변수다.
     bool implicit_else = false; // 실패 블록을 작성하지 않은 IfLet은 불일치 시 void를 낸다.
     std::vector<FieldName> argument_labels{}; // Call/Method의 args와 대응한다. 위치 인자의 이름은 비어 있다.
     std::optional<Position> omitted_block{}; // 문서에서만 빈 블록으로 검사한다.
+    TypeRef closure_result{}; // 일반 클로저에서 명시한 결과 타입이다.
+    bool closure_invocation = false; // 즉시 호출한 클로저는 Call의 params와 body에 남는다.
 };
 
 struct Statement {

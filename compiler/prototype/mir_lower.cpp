@@ -1169,7 +1169,7 @@ private:
         // 다음 피연산자를 낮추기 전에 한 피연산자를 완료한다. 인자나 블록 식 안에
         // 중첩된 조기 반환도 포함한다.
         std::vector<Index> args;
-        if (meta.closure) {
+        if (meta.closure && !meta.closure->captures.empty()) {
             const auto& storage = closure_slots_.at(meta.closure);
             for (std::size_t i = 0; i < storage.size(); ++i) {
                 if (meta.closure->captures[i].owned) {

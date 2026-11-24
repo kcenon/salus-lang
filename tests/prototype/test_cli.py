@@ -3012,6 +3012,93 @@ fn job() -> i32 { opaque_job() }
             with self.subTest(source=source):
                 self.reject("module sample;\n" + source + "\nfn main() {}", code)
 
+    def test_general_closures_use_annotations_and_call_argument_context_in_every_engine(self):
+        self.write("""module proof;
+struct Item { duplicate: bool; }
+fn observed(n: i32) -> i32 { io::println(n); n }
+fn main() {
+    fn inc(n: i32) -> i32 { n + 1 }
+    let n: i32 = 4;
+    let add = |input: i32| inc(input);
+    let twice = |input: i32| -> i32 { input + input };
+    let constant = || -> i32 { 7 };
+    let truth = || true;
+    let shadow = || { fn truth() -> i32 { 2 } truth() };
+    io::println(add(n));
+    io::println(twice(input: n));
+    io::println((|item| !item.duplicate)(Item { duplicate: false }));
+    io::println((|left, right: i32| { io::println(30); left + right })(observed(10), observed(20)));
+    io::println((|| 7)());
+    io::println(constant());
+    io::println((|| -> i32 { -9 })());
+    io::println(shadow());
+    assert(truth() || false);
+}
+""")
+        self.assert_engines((0, "5\n8\ntrue\n10\n20\n30\n30\n7\n7\n-9\n2\n", ""))
+        formatted = invoke("fmt", self.source)
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, ""))
+        self.assertIn("let truth = || true;", formatted.stdout)
+        self.write(formatted.stdout)
+        self.assertEqual(invoke("fmt", "--check", self.source).returncode, 0)
+
+    def test_general_closures_report_signature_body_and_capture_errors_at_the_source(self):
+        cases = (
+            ("let f = |item| item;", "item|", "E_TYPE", "needs a type annotation"),
+            ("let f = |item: void| item;", "item: void", "E_TYPE", "cannot have type void"),
+            ("let f = |item: i32, item: bool| item;", "item: bool", "E_NAME", "duplicate closure parameter"),
+            ("let f = |item: i32| !item;", "!item", "E_TYPE", "bool"),
+            ("let f = |item: bool| -> i32 { item };", "item };", "E_TYPE", "i32"),
+            ("let outer = 1; let f = || outer;", "outer;", "E_BORROW", "cannot capture"),
+            ("let show = || 1; let f = || { show(); fn show() -> i32 { 2 } };", "show();", "E_BORROW", "cannot capture"),
+            ("let f = |item: i32| item; let n = f(false);", "false", "E_TYPE", "i32"),
+            ("let n = (|item| item)(false, true);", "|item|", "E_TYPE", "argument"),
+            ("let n = (|n, b| if b { n } else { 0 })(b: true, n: 8);", "b: true", "E_TYPE", "only positional arguments"),
+            ("let s = String::from(\"name\"); let n = (|x| x)(&s);", "&s", "E_BORROW", "cannot be passed to a closure"),
+            ("let s = String::from(\"name\"); let n = (|x: &str| x)(&s);", "&s)", "E_BORROW", "cannot be passed to a closure"),
+            ("let n = (|item| item)(true); let value: i32 = n;", "n;", "E_TYPE", "i32"),
+            ("assert((|| { io::println(3); true })());", "||", "E_TYPE", "can write output"),
+        )
+        for body, token, code, message in cases:
+            with self.subTest(body=body):
+                source = "module proof;\nfn main() {\n" + body + "\n}\n"
+                diagnostic = self.reject(source, code, 3)
+                self.assertIn(f":3:{body.index(token) + 1}: [{code}]", diagnostic)
+                self.assertIn(message, diagnostic)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_general_closures_keep_the_callers_revision_during_reload(self):
+        source = '''module proof;
+fn gate() { let marker = 0; }
+fn score() -> i32 {
+    let callback = |value: i32| value + 4;
+    gate();
+    callback((|value: i32| value + 1)(0))
+}
+fn main() { io::println(score()); io::println(score()); }
+'''
+        candidate = source.replace("value + 4", "value + 7").replace("value + 1", "value + 2")
+        self.write(source)
+        with self.live_debugger() as (child, prompt):
+            prompt("b 2")
+            self.assertIn("[breakpoint]", prompt("c"))
+            self.write(candidate)
+            self.assertIn("updated function bodies", prompt("reload"))
+            self.assertIn("[breakpoint]", prompt("c"))
+            out, err = child.communicate(b"c\n", timeout=12)
+        self.assertEqual((child.returncode, out), (0, b"5\n9\n"), err)
+        if sys.platform in ("darwin", "linux"):
+            self.write(source)
+            with self.live_native_repl(self.source) as (child, console, _, _):
+                self.native_pause(child, ":break gate\nscore()\n", "proof::gate", 2)
+                self.write(candidate)
+                self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
+                self.native_repl_diagnostic(child, ":clear\n", b"Native breakpoint cleared.")
+                console(":continue\n", "5")
+                console("score()\n", "9")
+                out, err = child.communicate(timeout=12)
+            self.assertEqual((child.returncode, out, err), (0, b"", b""))
+
     def test_local_functions_use_lexical_static_names_in_every_engine(self):
         self.source.with_name("helper.sal").write_text('''module helper;
 fn tax(n: i32) -> i32 { n + 1 }

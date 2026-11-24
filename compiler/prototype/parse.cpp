@@ -2582,6 +2582,13 @@ private:
     Expr parse_postfix() {
         Expr receiver = parse_primary();
         for (;;) {
+            if (receiver.kind == Expr::Kind::Closure && is_punct("(")) {
+                receiver.kind = Expr::Kind::Call;
+                receiver.closure_invocation = true;
+                parse_arguments(receiver);
+                seal(receiver);
+                continue;
+            }
             if (is_punct("[")) {
                 const Position pos = cur_.pos;
                 mark(formatting::Role::IndexOpen);
@@ -2669,23 +2676,26 @@ private:
         expect_punct(")", "to close the argument list");
     }
 
-    Expr parse_move_closure() {
+    Expr parse_closure(bool moving) {
         const Position pos = cur_.pos;
         DepthGuard guard(*this, pos);
-        advance(); // move
-        Expr closure = make_node(Expr::Kind::MoveClosure, pos, {});
+        if (moving) advance();
+        Expr closure = make_node(moving ? Expr::Kind::MoveClosure : Expr::Kind::Closure, pos, {});
         if (is_punct("||")) {
             advance();
         } else {
             mark(formatting::Role::Prefix);
-            expect_punct("|", "after move to open the capture closure's parameters");
+            expect_punct("|", moving ? "after move to open the capture closure's parameters"
+                                     : "to open the closure's parameters");
             if (!is_punct("|")) {
                 for (;;) {
                     Parameter param;
                     param.pos = cur_.pos;
                     param.name = expect_name("a closure parameter name");
-                    expect_punct(":", "followed by the closure parameter type");
-                    param.type = parse_type();
+                    if (moving || is_punct(":")) {
+                        expect_punct(":", "followed by the closure parameter type");
+                        param.type = parse_type();
+                    }
                     closure.params.push_back(std::move(param));
                     if (!is_punct(",")) break;
                     advance();
@@ -2695,7 +2705,16 @@ private:
             mark(formatting::Role::BinderClose);
             expect_punct("|", "to close the capture closure's parameters");
         }
-        parse_block(closure.body, "move closure body");
+        if (!moving && is_punct("->")) {
+            advance();
+            closure.closure_result = parse_type();
+        }
+        if (moving || !closure.closure_result.name.empty() || is_punct("{")) {
+            parse_block(closure.body, moving ? "move closure body" : "closure body");
+        } else {
+            Expr tail = parse_expression();
+            closure.body.push_back({Statement::Kind::Tail, tail.pos, {}, {}, {std::move(tail)}});
+        }
         seal(closure);
         return closure;
     }
@@ -2723,7 +2742,7 @@ private:
                     return boolean;
                 }
                 if (cur_.text == "if" || cur_.text == "while") return parse_conditional();
-                if (cur_.text == "move") return parse_move_closure();
+                if (cur_.text == "move") return parse_closure(true);
                 if (cur_.text == "match") return parse_match();
                 if (cur_.text == "for") return parse_for();
                 if (cur_.text == "break" || cur_.text == "continue") return parse_jump();
@@ -2743,6 +2762,12 @@ private:
                 }
                 return parse_path();
             case Tok::Punct:
+                if (is_punct("||")) return parse_closure(false);
+                if (is_punct("|")) {
+                    // 파이프라인은 아직 지원하지 않는다. 복구 중 '|>'를 매개변수 시작으로 소비하지 않는다.
+                    Lexer lookahead = lexer_;
+                    if (!lookahead.take_char('>')) return parse_closure(false);
+                }
                 if (is_punct("(")) {
                     LiteralScope scope(*this, true);
                     mark(formatting::Role::GroupOpen);

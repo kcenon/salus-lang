@@ -333,7 +333,7 @@ std::string type_text(const Type& t) {
     case Kind::UInt32: return "u32";
     case Kind::Cell: return "Cell<i32>";
     case Kind::CellRef: return "&Cell<i32>";
-    case Kind::Closure: return "move closure";
+    case Kind::Closure: return t.closure && t.closure->body.local ? "closure" : "move closure";
     case Kind::Bytes: return "Bytes";
     case Kind::TcpListener: return "TcpListener";
     case Kind::TcpStream: return "TcpStream";
@@ -1543,7 +1543,9 @@ private:
             case Statement::Kind::Return:
                 if (fn.parameter_default) fail(st.pos, "E_TYPE", "return cannot leave a parameter default expression");
                 if (in_cell_) fail(st.pos, "E_TYPE", "return requires a function");
-                if (in_closure_) fail(st.pos, "E_TYPE", "use a tail expression to return a move closure result");
+                if (in_closure_) fail(st.pos, "E_TYPE", fn.local
+                    ? "use a tail expression to return a closure result"
+                    : "use a tail expression to return a move closure result");
                 if (in_contract_) fail(st.pos, "E_TYPE", "a contract predicate cannot return from its enclosing function");
                 if (scope_depth_ > 0) {
                     fail(st.pos, "E_TYPE",
@@ -1679,28 +1681,39 @@ private:
     std::vector<FieldName> closure_free_names(const Expr& closure, const Scope& outer) {
         std::vector<FieldName> names;
         std::unordered_set<std::string> seen;
-        std::vector<std::unordered_set<std::string>> locals(1);
-        for (const auto& param : closure.params) locals.back().insert(param.name);
+        struct LocalNames {
+            std::unordered_set<std::string> values;
+            std::unordered_set<std::string> functions;
+        };
+        std::vector<LocalNames> locals(1);
+        for (const auto& param : closure.params) locals.back().values.insert(param.name);
         const auto bind_pattern = [&](const auto& self, const Pattern& pattern) -> void {
-            if (pattern.kind == Pattern::Kind::Binding) locals.back().insert(pattern.path);
+            if (pattern.kind == Pattern::Kind::Binding) locals.back().values.insert(pattern.path);
             for (const auto& field : pattern.fields) self(self, field.pattern);
         };
         std::function<void(const Expr&)> expression;
         const auto statements = [&](const std::vector<Statement>& block) {
             for (const auto& st : block) {
                 for (const auto& value : st.values) expression(value);
-                if (st.kind == Statement::Kind::Let) locals.back().insert(st.name);
+                if (st.kind == Statement::Kind::Let) locals.back().values.insert(st.name);
                 if (st.kind == Statement::Kind::LetElse)
                     bind_pattern(bind_pattern, st.patterns.front());
+                if (st.kind == Statement::Kind::LocalFunction)
+                    locals.back().functions.insert(st.function->name);
             }
         };
         expression = [&](const Expr& e) {
-            if (e.kind == Expr::Kind::MoveClosure)
-                fail(e.pos, "E_TYPE", "a move closure cannot be nested inside another move closure");
+            if (e.kind == Expr::Kind::MoveClosure || e.kind == Expr::Kind::Closure || e.closure_invocation)
+                fail(e.pos, "E_TYPE", e.kind == Expr::Kind::MoveClosure && closure.kind == Expr::Kind::MoveClosure
+                     ? "a move closure cannot be nested inside another move closure"
+                     : "a closure cannot be nested inside another closure");
             if (const auto* captured = outer.find(e.text);
                 captured && (e.kind == Expr::Kind::Name ||
                              (e.kind == Expr::Kind::Call && captured->kind == Kind::Closure)) &&
-                std::none_of(locals.begin(), locals.end(), [&](const auto& names) { return names.contains(e.text); }) &&
+                std::none_of(locals.begin(), locals.end(), [&](const auto& names) {
+                    return names.values.contains(e.text) ||
+                           (e.kind == Expr::Kind::Call && names.functions.contains(e.text));
+                }) &&
                 seen.insert(e.text).second)
                 names.push_back({e.pos, e.text});
             for (std::size_t i = 0; i < e.args.size(); ++i) {
@@ -1726,24 +1739,31 @@ private:
         return names;
     }
 
-    // Cell의 소유권은 클로저 환경으로 한 번 이동한다. 각 동기 호출은 숨은 매개변수로
-    // 그 Cell을 빌리기만 하므로 호출을 마친 뒤에도 다음 호출이 같은 값을 쓸 수 있다.
-    Type check_move_closure(const Statement& st, const Scope& outer) {
-        const Expr& e = st.values.front();
+    // move 클로저가 받은 Cell은 호출마다 숨은 매개변수로 공유 대여한다. 일반 클로저는
+    // 캡처 없이 검사하며, 즉시 호출에서만 실제 인자의 타입으로 생략한 매개변수 타입을 채운다.
+    const ClosureInfo& check_closure(const Expr& e, const Scope& outer) {
+        const bool moving = e.kind == Expr::Kind::MoveClosure;
         if (current_function_->parameter_default)
-            fail(e.pos, "E_TYPE", "a parameter default expression cannot define a move closure");
-        if (in_cell_ || st.is_mutable || !st.annotation.name.empty())
-            fail(st.pos, "E_TYPE", "a move closure requires an unannotated local let binding in a function");
+            fail(e.pos, "E_TYPE", moving ? "a parameter default expression cannot define a move closure"
+                                        : "a parameter default expression cannot define a closure");
+        if (in_cell_) fail(e.pos, "E_TYPE", "a closure requires a function body");
+        if (e.closure_invocation)
+            require_arity(e, "closure", e.params.size(), e.args.size());
         auto& closure = *analysis_.closures.emplace_back(std::make_unique<ClosureInfo>());
         auto& fn = closure.body;
         fn.pos = e.pos;
-        fn.result = {e.pos, "void"}; // 실제 결과 타입은 마지막 식에서 구한다.
-        fn.name = "<move@" + std::to_string(e.pos.line) + ":" + std::to_string(e.pos.column) + ">";
+        fn.result = e.closure_result.name.empty() ? TypeRef{e.pos, "void"} : e.closure_result;
+        fn.name = std::string(moving ? "<move@" : "<closure@") +
+                  std::to_string(e.pos.line) + ":" + std::to_string(e.pos.column) + ">";
+        fn.local = !moving;
         fn.body = e.body;
         Signature signature;
         Scope scope;
 
         for (const FieldName& use : closure_free_names(e, outer)) {
+            if (!moving)
+                fail(use.pos, "E_BORROW", "a non-capturing closure cannot capture `" + use.name +
+                    "`; pass it as a parameter");
             const Type& source = *outer.find(use.name);
             require_storable_text(source, use.pos);
             const bool owned = source.kind == Kind::Cell;
@@ -1756,8 +1776,21 @@ private:
             signature.params.push_back(param);
             scope.locals.emplace(use.name, param).first->second.captured_cell = owned;
         }
-        for (const Parameter& p : e.params) {
-            Type param = is_shared_cell_reference(p.type.name) ? cell_reference_type(p.type) : resolve_type(p.type);
+        for (std::size_t i = 0; i < e.params.size(); ++i) {
+            Parameter p = e.params[i];
+            Type param;
+            if (p.type.name.empty()) {
+                if (!e.closure_invocation)
+                    fail(p.pos, "E_TYPE", "closure parameter `" + p.name + "` needs a type annotation");
+                param = check_expr(e.args[i], outer);
+                if (!param.text_loans.empty())
+                    fail(e.args[i].pos, "E_BORROW", "a borrowed string cannot be passed to a closure");
+                if (param.kind == Kind::Never)
+                    fail(p.pos, "E_TYPE", "cannot infer a closure parameter type from an argument that does not return");
+                p.type = {p.pos, type_text(param)};
+            } else {
+                param = is_shared_cell_reference(p.type.name) ? cell_reference_type(p.type) : resolve_type(p.type);
+            }
             if (param.kind == Kind::Void)
                 fail(p.pos, "E_TYPE", "a closure parameter cannot have type void");
             if (!scope.locals.emplace(p.name, BindingType(param, false, p.pos)).second)
@@ -1770,16 +1803,23 @@ private:
             FunctionBodyContext boundary(*this, fn, true);
             for (std::size_t i = 0; i < fn.params.size(); ++i)
                 note_drops(checked_signature.params[i], fn.params[i].pos);
-            checked_signature.result = check_statements(fn.body, scope, false);
-            reject_local_text_escape(checked_signature.result, 0, e.pos);
+            const bool annotated = !e.closure_result.name.empty();
+            if (annotated) checked_signature.result = resolve_type(e.closure_result);
+            const Type result = check_statements(fn.body, scope,
+                                                 annotated && checked_signature.result.kind == Kind::Int32, annotated,
+                                                 annotated ? literal_context(checked_signature.result) : nullptr);
+            if (annotated) {
+                if (result.kind == Kind::Void && checked_signature.result.kind != Kind::Void &&
+                    !is_unit_result(checked_signature.result))
+                    fail(e.closure_result.pos, "E_TYPE", "the closure can reach its end without a result");
+            } else {
+                checked_signature.result = result;
+                reject_local_text_escape(result, 0, e.pos);
+            }
             if (uses_owned_ || !analysis_.structures.empty())
                 check_moves(fn, [this](const Expr& expr) { return move_facts(expr); });
         }
-        ExprInfo info;
-        info.type = simple_type(Kind::Closure);
-        info.type.closure = &closure;
-        info.closure = &closure;
-        return record(e, std::move(info));
+        return closure;
     }
 
     Type check_let(const Statement& st, Scope& scope) {
@@ -1791,8 +1831,17 @@ private:
             if (!is_unsigned_integer(bound.kind))
                 fail(st.annotation.pos, "E_TYPE", "a block const requires u8, u16 or u32");
             check_const_unsigned(value, bound);
-        } else if (value.kind == Expr::Kind::MoveClosure) {
-            bound = check_move_closure(st, scope);
+        } else if (value.kind == Expr::Kind::MoveClosure || value.kind == Expr::Kind::Closure) {
+            if (st.is_mutable || in_cell_ || !st.annotation.name.empty())
+                fail(st.pos, "E_TYPE", value.kind == Expr::Kind::MoveClosure
+                     ? "a move closure requires an unannotated local let binding in a function"
+                     : "a closure requires an unannotated local let binding in a function");
+            const auto& closure = check_closure(value, scope);
+            ExprInfo info;
+            info.type = simple_type(Kind::Closure);
+            info.type.closure = &closure;
+            info.closure = &closure;
+            bound = record(value, std::move(info));
         } else if (cell_address(value, scope) || cell_alias(value, scope) || is_shared_cell_reference(st.annotation.name)) {
             if (st.is_mutable || (!st.annotation.name.empty() && !is_shared_cell_reference(st.annotation.name)))
                 fail(st.pos, "E_TYPE", "a shared Cell reference requires an immutable let binding");
@@ -2026,8 +2075,8 @@ private:
         if (known != analysis_.exprs.end()) {
             const bool same_context = known->second.i32_context == want_i32 &&
                                       expect == nullptr && !known->second.had_literal_context;
-            // 루프의 결과는 주변 값 문맥과 무관하다.
-            if (same_context || e.kind == Expr::Kind::While || e.kind == Expr::Kind::WhileLet ||
+            // 루프와 즉시 호출한 클로저의 결과는 주변 값 문맥과 무관하다.
+            if (same_context || e.closure_invocation || e.kind == Expr::Kind::While || e.kind == Expr::Kind::WhileLet ||
                 e.kind == Expr::Kind::For)
                 return known->second.type;
         }
@@ -2167,6 +2216,8 @@ private:
             return check_field(e, scope);
         case Expr::Kind::String:
             return record(e, simple_type(Kind::Text));
+        case Expr::Kind::Closure:
+            fail(e.pos, "E_TYPE", "call a closure directly or bind it to a local let before calling it");
         case Expr::Kind::MoveClosure:
             fail(e.pos, "E_TYPE", "bind a move closure to a local let before calling it");
         case Expr::Kind::Name:
@@ -2852,7 +2903,9 @@ private:
             fail(e.pos, "E_SYNTAX", "qualified function path `" + e.text + "` requires an argument list");
         if (const auto* type = scope.find(e.text)) {
             if (type->kind == Kind::Closure)
-                fail(e.pos, "E_TYPE", "a local move closure can only be called by name");
+                fail(e.pos, "E_TYPE", type->closure->body.local
+                    ? "a local closure can only be called by name"
+                    : "a local move closure can only be called by name");
             if (type->kind == Kind::TaskScope) {
                 fail(e.pos, "E_TYPE",
                      "task scope `" + e.text + "` can only be used as the receiver of a scope method; "
@@ -3016,6 +3069,10 @@ private:
     }
 
     Type check_call(const Expr& e, const Scope& scope, const Type* expect) {
+        if (e.closure_invocation) {
+            const auto& closure = check_closure(e, scope);
+            return check_user_call(e, closure.body, "closure", scope, &closure);
+        }
         const std::string path = compact(e.text);
         if (const auto* local = scope.find(path); local && local->closure)
             return check_user_call(e, local->closure->body, path, scope, local->closure);
@@ -3357,13 +3414,17 @@ private:
         for (std::size_t i = 0; i < e.args.size(); ++i) {
             const std::size_t param = hidden + info.argument_slot(i);
             const Type& expected = sig.params[param];
-            const Type t = i == 0 && checked_receiver ? *checked_receiver :
+            const Type t = e.closure_invocation && e.params[i].type.name.empty()
+                ? analysis_.exprs.at(&e.args[i]).type
+                : i == 0 && checked_receiver ? *checked_receiver :
                 expected.kind == Kind::CellRef ? check_cell_reference(e.args[i], scope)
                                                : check_expected(e.args[i], scope, expected);
             require_signature_type(expected, t, e.args[i].pos,
                                "argument " + std::to_string(i + 1) + " (`" + fn.params[param].name +
                                    "`) of `" + path + "`");
             if (!t.text_loans.empty()) {
+                if (closure && fn.local)
+                    fail(e.args[i].pos, "E_BORROW", "a borrowed string cannot be passed to a closure");
                 if (fn.is_async || closure || fn.params[param].type.name != "&str")
                     fail(e.args[i].pos, "E_BORROW", "a borrowed string can only be passed to a synchronous &str parameter");
                 borrowed_text.emplace_back(param, t.text_loans);
@@ -3907,7 +3968,9 @@ private:
         }
         check_operand(task, scope);
         const ExprInfo& inner = analysis_.exprs.at(&task);
-        if (inner.closure) fail(task.pos, "E_TYPE", "a local move closure cannot be submitted as a task");
+        if (inner.closure) fail(task.pos, "E_TYPE", inner.closure->body.local
+                               ? "a local closure cannot be submitted as a task"
+                               : "a local move closure cannot be submitted as a task");
         if (job) {
             if (!inner.callee || inner.callee->is_async || inner.type.kind != Kind::Int32)
                 fail(task.pos, "E_TYPE", "a CPU job needs a synchronous Salus function returning i32");
@@ -5184,6 +5247,7 @@ private:
             co_return v;
         }
         switch (e.kind) {
+        case Expr::Kind::Closure:
         case Expr::Kind::MoveClosure: {
             Value value;
             value.closure = std::make_shared<std::vector<Value>>();
@@ -5605,7 +5669,7 @@ private:
             break;
         }
         if (meta.callee == nullptr) fail(e.pos, "E_RUNTIME", "missing checked callee");
-        const auto captures = meta.closure ? env.find(e.text)->value.closure : nullptr;
+        const auto captures = meta.closure && !meta.closure->captures.empty() ? env.find(e.text)->value.closure : nullptr;
         const std::size_t hidden = captures ? captures->size() : 0;
         std::vector<Value> args(hidden + e.args.size() + meta.default_arguments.size());
         for (std::size_t i = 0; i < hidden; ++i) {

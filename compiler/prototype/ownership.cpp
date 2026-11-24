@@ -329,6 +329,8 @@ private:
             timeouts_.pop_back();
             break;
         }
+        case K::Closure:
+            break;
         case K::MoveClosure:
             for (const auto& capture : *facts_(e).captures) {
                 const Place source{lookup(capture.name), capture.name, {}, {}};

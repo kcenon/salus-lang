@@ -60,6 +60,8 @@ bool same_expr(const ast::Expr& a, const ast::Expr& b) {
     return a.kind == b.kind
         && a.text == b.text
         && a.unit == b.unit
+        && a.closure_invocation == b.closure_invocation
+        && same_type(a.closure_result, b.closure_result)
         && a.implicit_else == b.implicit_else
         && std::ranges::equal(a.arms, b.arms, [](const ast::MatchArm& x, const ast::MatchArm& y) {
             return x.guard == y.guard && x.value == y.value &&
