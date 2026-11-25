@@ -105,6 +105,33 @@ class StoreInterop(NetworkPrograms):
         self.assertEqual((result.returncode, result.stdout, result.stderr),
                          (0, f"status {status} id 51966 released\n".encode(), b""))
 
+    def receive_from_salus_scu(self, engine, path, peer_syntax):
+        accepted = []
+        released = threading.Event()
+
+        def store(event):
+            command = event.request
+            accepted.append((command.MessageID, command.AffectedSOPClassUID, command.AffectedSOPInstanceUID,
+                             event.context.transfer_syntax, event.dataset))
+            return 0
+
+        ae = self.ae("CSTORE_TARGET")
+        ae.add_supported_context(CTImageStorage, peer_syntax)
+        server = ae.start_server(("127.0.0.1", 0), block=False,
+                                 evt_handlers=[(evt.EVT_C_STORE, store),
+                                               (evt.EVT_RELEASED, lambda _: released.set())])
+        try:
+            self.run_scu(engine, server.server_address[1], "CSTORE_TARGET", path)
+            self.assertTrue(released.wait(2))
+            self.assertEqual(len(accepted), 1)
+            message_id, sop_class, instance, transfer, dataset = accepted[0]
+            self.assertEqual((message_id, sop_class, instance, transfer),
+                             (51966, CTImageStorage, dataset.SOPInstanceUID, peer_syntax))
+            return dataset
+        finally:
+            server.shutdown()
+            server.server_close()
+
     def test_salus_round_trip_and_independent_file_decode(self):
         for engine in ENGINES:
             for name, syntax in (("implicit", ImplicitVRLittleEndian), ("explicit", ExplicitVRLittleEndian)):
@@ -183,28 +210,29 @@ class StoreInterop(NetworkPrograms):
                 with self.subTest(engine=engine, source=source_syntax, peer=peer_syntax):
                     path = self.directory(f"out-{engine}-{source_syntax}-{peer_syntax}") / "user-input.dcm"
                     fixture(path, source_syntax)
-                    accepted = []
-                    released = threading.Event()
+                    dataset = self.receive_from_salus_scu(engine, path, peer_syntax)
+                    self.assert_dataset(dataset, EXTERNAL_INSTANCE)
 
-                    def store(event):
-                        accepted.append((event.request.MessageID, event.dataset, event.context.transfer_syntax))
-                        return 0
-
-                    ae = self.ae("CSTORE_TARGET")
-                    ae.add_supported_context(CTImageStorage, peer_syntax)
-                    server = ae.start_server(("127.0.0.1", 0), block=False,
-                                             evt_handlers=[(evt.EVT_C_STORE, store),
-                                                           (evt.EVT_RELEASED, lambda _: released.set())])
-                    try:
-                        self.run_scu(engine, server.server_address[1], "CSTORE_TARGET", path)
-                        self.assertTrue(released.wait(2))
-                        self.assertEqual(len(accepted), 1)
-                        msg_id, dataset, transfer = accepted[0]
-                        self.assertEqual((msg_id, transfer), (51966, peer_syntax))
-                        self.assert_dataset(dataset, EXTERNAL_INSTANCE)
-                    finally:
-                        server.shutdown()
-                        server.server_close()
+    def test_modality_scu_sends_the_committed_m1_ct_corpus(self):
+        corpus = ROOT / "review/m1-dicom/corpus"
+        transfer_syntaxes = {"explicit": ExplicitVRLittleEndian, "implicit": ImplicitVRLittleEndian}
+        for engine in ENGINES:
+            for charset in ("utf8", "iso2022"):
+                for name, syntax in transfer_syntaxes.items():
+                    path = corpus / f"ct-{charset}-{name}.dcm"
+                    with self.subTest(engine=engine, seed=path.name):
+                        source = dcmread(path)
+                        self.assertEqual(source.file_meta.TransferSyntaxUID, syntax)
+                        received = self.receive_from_salus_scu(engine, path, syntax)
+                        self.assert_dataset(received, source.SOPInstanceUID)
+                        self.assertEqual(received.SpecificCharacterSet, source.SpecificCharacterSet)
+                        self.assertEqual(received.PatientName.components, source.PatientName.components)
+                        self.assertEqual((received.StudyInstanceUID, received.SeriesInstanceUID),
+                                         (source.StudyInstanceUID, source.SeriesInstanceUID))
+                        self.assertEqual((received.Rows, received.Columns, received.SamplesPerPixel,
+                                          received.PhotometricInterpretation, received.BitsAllocated, received.BitsStored,
+                                          received.HighBit, received.PixelRepresentation),
+                                         (2, 2, 1, "MONOCHROME2", 16, 16, 15, 0))
 
     def test_split_command_and_dataset_in_same_pdu(self):
         for engine in ENGINES:
