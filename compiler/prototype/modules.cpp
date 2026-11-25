@@ -162,11 +162,12 @@ private:
     }
 
     void bind_member(const Program& source, LinkedModule& link, std::uint32_t target, const Reexport& item,
-                     bool publish) {
+                     bool publish, bool explicit_selection = true) {
         const auto& binding = item.binding();
         const std::string action = publish ? "re-export" : "selected import";
         const bool skipped = target == pending_unlinked;
-        if (!skipped && !publish && reserved_selection(binding.name))
+        if (!skipped && !publish && reserved_selection(binding.name) &&
+            !is_document_listener_selection(target, item, explicit_selection))
             fail(binding.pos, "E_NAME", "selected import `" + binding.name + "` conflicts with a built-in name");
         const auto occupied = [&](const auto& bindings) {
             const auto found = bindings.find(binding.name);
@@ -232,6 +233,14 @@ private:
         return false;
     }
 
+    bool is_document_listener_selection(std::uint32_t target, const Reexport& item, bool explicit_selection) const {
+        if (!explicit_selection || item.binding().name != "TcpListener" || item.member.name != "TcpListener") return false;
+        const auto& owner = module(target);
+        if (!owner.document_fixture || owner.name != "std.net") return false;
+        const auto* type = member_declarations(program(target), "TcpListener").type;
+        return type && type->exported && !type->variants && !type->type_parameter;
+    }
+
     // 공개 재수출도 와일드카드가 보는 이름에 포함한다. 정렬된 이름을 공통 바인딩 경로에
     // 전달해 충돌 검사와 정의 모듈 식별을 이름을 직접 선택할 때와 같이 적용한다.
     void select_public(const Program& source, LinkedModule& link, std::uint32_t target, Position pos) {
@@ -253,7 +262,7 @@ private:
             }
         }
         for (const auto& name : names)
-            bind_member(source, link, target, Reexport{{pos, name}, {}}, false);
+            bind_member(source, link, target, Reexport{{pos, name}, {}}, false, false);
     }
 
     bool is_prelude(const std::string& name) const { return prelude_ && name == prelude_->module; }
@@ -324,6 +333,7 @@ private:
         states_[index] = State::Visiting;
         stack_.push_back(index);
         LinkedModule link{program(index).module_name, {}};
+        link.document_fixture = index != 0 && doc_omissions_ && doc_module(link.name);
         std::map<std::string, std::size_t> seen; // 한정자 → 이 파일의 import 순번
         const std::size_t count = program(index).imports.size();
         for (std::size_t i = 0; i < count; ++i) {

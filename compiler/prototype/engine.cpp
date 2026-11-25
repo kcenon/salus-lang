@@ -187,6 +187,13 @@ bool is_live_handle(Kind kind) {
     return kind == Kind::Bytes || kind == Kind::TcpListener || kind == Kind::TcpStream;
 }
 
+std::optional<Kind> live_handle_type(std::string_view name) {
+    if (name == "Bytes") return Kind::Bytes;
+    if (name == "TcpListener") return Kind::TcpListener;
+    if (name == "TcpStream") return Kind::TcpStream;
+    return std::nullopt;
+}
+
 bool is_owned(const Type& type) {
     const auto& leaf = leaf_type(type);
     return leaf.owned_text || leaf.kind == Kind::Struct || leaf.kind == Kind::Cell || leaf.kind == Kind::Closure ||
@@ -524,9 +531,7 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
         if (s != "Cell<i32>") fail(pos, "E_TYPE", "only Cell<i32> is supported");
         return simple_type(Kind::Cell);
     }
-    if (s == "Bytes") return simple_type(Kind::Bytes);
-    if (s == "TcpListener") return simple_type(Kind::TcpListener);
-    if (s == "TcpStream") return simple_type(Kind::TcpStream);
+    if (const auto kind = live_handle_type(s)) return simple_type(*kind);
     if (s == "task::Priority") return simple_type(Kind::JobPriority);
     if (s == "Range<i32>") return simple_type(Kind::Range);
     if (s == "Range" || s.starts_with("Range<"))
@@ -1517,7 +1522,7 @@ private:
             // 내장 타입 이름이 아닌데 직접 가져온 모듈이 같은 이름을 공개하면 한정한 표기를 알려 준다.
             static const std::unordered_set<std::string_view> builtin = {
                 "void", "f64", "i32", "bool", "str", "String", "PatientId", "Range", "Channel", atomic_name};
-            if (is_identifier(path) && !builtin.contains(path)) {
+            if (is_identifier(path) && !builtin.contains(path) && !is_live_handle_name(path)) {
                 if (const std::string hint = imported_type_hint(pos.file, path); !hint.empty())
                     fail(pos, "E_NAME", "unknown type `" + path + "` in this file" + hint);
             }
@@ -1713,7 +1718,10 @@ private:
 
     void collect_structures() {
         for (const Structure& decl : program_.structures) {
-            require_user_structure_name(decl.name, decl.pos);
+            const bool document_listener = doc_omissions_ && decl.name == "TcpListener" && !decl.variants &&
+                !decl.type_parameter && !program_.modules.empty() && program_.modules.at(decl.pos.file).document_fixture &&
+                program_.modules.at(decl.pos.file).name == "std.net";
+            if (!document_listener) require_user_structure_name(decl.name, decl.pos);
             if (decl.type_parameter) {
                 static const std::unordered_set<std::string_view> generic_builtins = {
                     "Cell", "Channel", "Range", "Result", "Option", "Arc", "Vec"};
@@ -1866,16 +1874,15 @@ private:
                      "parameter `" + param.name + "` of `" + fn.name + "` needs a type");
             }
             TypeRef type = param.type;
-            if (is_live_handle_borrow(type.name)) {
-                if (fn.is_async) fail(type.pos, "E_TYPE", "a resource borrow requires a synchronous function");
-                type.name.erase(0, 5);
-            }
+            const bool receiver = param.name == "self" && fn.borrowed_receiver();
             Type t;
-            if (is_shared_cell_reference(type.name)) {
+            if (!receiver && is_live_handle_borrow(type.name)) {
+                if (fn.is_async) fail(type.pos, "E_TYPE", "a resource borrow requires a synchronous function");
+                t = simple_type(*live_handle_type(std::string_view(type.name).substr(5)));
+            } else if (is_shared_cell_reference(type.name)) {
                 if (fn.is_async) fail(type.pos, "E_TYPE", "a shared Cell parameter requires a synchronous function");
                 t = cell_reference_type(type);
-            } else if (is_shared_structure_parameter(type.name)) {
-                const bool receiver = param.name == "self" && fn.borrowed_receiver();
+            } else if (receiver || is_shared_structure_parameter(type.name)) {
                 const bool exclusive = receiver && fn.mutable_receiver();
                 if (fn.is_async && (!receiver || exclusive))
                     fail(type.pos, "E_BORROW", exclusive ? "a mutable method receiver requires a synchronous function" :
@@ -5212,7 +5219,8 @@ private:
             }
         }
         for (std::size_t i = 0; i < e.args.size(); ++i) {
-            if (is_live_handle_borrow(fn.params[hidden + info.argument_slot(i)].type.name)) {
+            const auto slot = hidden + info.argument_slot(i);
+            if (is_live_handle(sig.params[slot].kind) && is_live_handle_borrow(fn.params[slot].type.name)) {
                 check_live_borrow(e.args[i]);
                 info.borrowed_args.resize(e.args.size());
                 info.borrowed_args[i] = true;

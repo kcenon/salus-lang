@@ -100,6 +100,15 @@
   },
   {
     "path": "docs/05-network-hl7.md",
+    "line": 37,
+    "snippet_sha256": "9de8b42e3d8cf7280e99d9b4740d1a96bff74813d0656c76bdaa3e80d9597d3a",
+    "doc_modules": [
+      {"module": "std.net", "source": "tests/doc/prelude/std/doc_tls_listener.sal"},
+      {"module": "std.net.tls", "source": "tests/doc/prelude/std/net/tls.sal", "public": true}
+    ]
+  },
+  {
+    "path": "docs/05-network-hl7.md",
     "line": 121,
     "snippet_sha256": "a1049002f2a91e2d618c5351d326bba4f469b827f492ecfcf2ae5227243082b4",
     "doc_modules": [

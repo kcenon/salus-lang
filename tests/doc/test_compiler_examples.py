@@ -545,6 +545,109 @@ struct audit { fn recoveries() -> Feed { feed() } }
         self.assertEqual(first(section, wrong_parameter), (83, 11, "E_UNIT", "source"))
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_tls_listener_checks_its_builder_options_and_units(self):
+        path = "docs/05-network-hl7.md"
+        snippet = next(item for item in scan(ROOT)[1] if (item.path, item.line) == (path, 37))
+        marker = {"path": path, "line": 37, "kind": "block", "mode": "normal",
+                  "detail": "normal", "expectations": []}
+        section = audit.section_for(snippet, audit.documented_sections(ROOT))
+        modules = section["doc_modules"]
+        layout = snippet_layout(self.grammar, snippet)
+        self.assertEqual(layout.hoisted_imports, 1)
+        self.assertIn(("import std.net.{tls, TcpListener};", 0), layout.pieces)
+
+        def check(context):
+            return audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {}, context)
+
+        def reject(report, location, message):
+            self.assertEqual((report["status"], len(report["diagnostics"])), ("blocked", 1), report)
+            diagnostic = report["diagnostics"][0]
+            self.assertEqual(tuple(diagnostic[key] for key in ("line", "column", "code", "origin")),
+                             location, report)
+            self.assertIn(message, diagnostic["message"])
+
+        exact = check(section)
+        self.assertEqual((exact["status"], exact["diagnostics"]), ("accepted", []))
+        unregistered = check(None)
+        self.assertEqual(exact["source_sha256"], unregistered["source_sha256"])
+        reject(unregistered, (37, 8, "E_MODULE_UNSUPPORTED", "source"), "no member list for `std.net`")
+        private_child = dict(section, doc_modules=[modules[0], dict(modules[1], public=False)])
+        reject(check(private_child), (37, 17, "E_MODULE_PRIVATE", "source"), "`tls` is private")
+        reject(check(dict(section, doc_modules=modules[:1])), (2, 8, "E_MODULE_UNSUPPORTED", "linked"),
+               "no member list for `std.net.tls`")
+
+        for module, original, changed, location, message in (
+            (0, "tls: ServerConfig", "tls: TcpListener", (45, 55, "E_TYPE", "source"), "receives std.net.tls::ServerConfig"),
+            (0, "time: f64[s]", "time: f64[kg]", (46, 19, "E_UNIT", "source"), "different quantities"),
+            (0, "limit: i32", "limit: bool", (47, 22, "E_TYPE", "source"), "expects bool"),
+            (0, "-> Result<TcpListener>", "-> TcpListener", (45, 59, "E_TYPE", "source"), "`?` expects a Result"),
+            (1, "Required(ca: str)", "Required(ca: i32)", (42, 48, "E_TYPE", "source"), "`ca`) of"),
+            (1, "-> Result<Builder>", "-> Builder", (40, 33, "E_TYPE", "source"), "`?` expects a Result"),
+            (1, "-> Result<ServerConfig>", "-> ServerConfig", (43, 13, "E_TYPE", "source"), "`?` expects a Result"),
+        ):
+            with self.subTest(changed=changed):
+                config = [dict(item) for item in modules]
+                source = (ROOT / config[module]["source"]).read_text(encoding="utf-8")
+                config[module]["source"] = str(self.put("net.sal", source.replace(original, changed, 1)))
+                reject(check(dict(section, doc_modules=config)), location, message)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_document_tcp_listener_selection_preserves_the_builtin_live_handle(self):
+        section = audit.documented_sections(ROOT)["docs/05-network-hl7.md", 37]
+        modules = section["doc_modules"]
+
+        def check(lines, config=modules, document=True):
+            args = [SALUS, "check", "--library", *(["--doc-omissions"] if document else []),
+                    *self.doc_module_options(config), "--stdin", self.root / "entry.sal"]
+            return subprocess.run(args, input="module proof;\n" + lines + "\nfn witness() {}\n", text=True,
+                                  capture_output=True, timeout=10)
+
+        for imported, body in (
+            ("import std.net;", "fn native(item: TcpListener) -> i32 { tcp::port(item) }"),
+            ("import std.net;", "fn shared(item: &net::TcpListener) {}"),
+            ("import std.net; import std.net.{TcpListener};", "fn same(item: TcpListener) -> net::TcpListener { item }"),
+            ("import std.net; import std.net.TcpListener;", "fn same(item: net::TcpListener) -> TcpListener { item }"),
+            ("import std.net; import std.net.{TcpListener as Secure};", "fn same(item: net::TcpListener) -> Secure { item }"),
+            ("import std.net.{TcpListener};", "fn native(item: &mut TcpListener) -> i32 { tcp::port(item) }"),
+        ):
+            with self.subTest(imported=imported, body=body):
+                result = check(imported + "\n" + body)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""), result)
+
+        for declaration, message in (
+            ("fn cross(doc: net::TcpListener) { let native: TcpListener = doc; }",
+             "expects TcpListener but receives std.net::TcpListener"),
+            ("fn cross(native: TcpListener) { let doc: net::TcpListener = native; }",
+             "expects std.net::TcpListener but receives TcpListener"),
+        ):
+            result = check("import std.net;\n" + declaration)
+            self.assertEqual((result.returncode, result.stdout), (1, ""), result)
+            self.assertIn("[E_TYPE]", result.stderr)
+            self.assertIn(message, result.stderr)
+
+        callback = self.put("callback.sal", "module std.net; struct TcpListener; export fn TcpListener() {}\n")
+        nominal = self.put("nominal.sal", "module std.net; export struct TcpListener { export flag: i32; "
+                           "export fn mark(&mut self, flag: i32) { self.flag = flag; } }\n")
+        impostor = self.put("impostor.sal", "module med.fake; export struct TcpListener;\n")
+        config = [dict(modules[0], source=str(nominal))]
+        result = check("import std.net.{TcpListener}; fn adjust() { var item = TcpListener { flag: 0 }; item.mark(1); }",
+                       config)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""), result)
+        for lines, config, document, message in (
+            ("import std.net.*;", modules, True, "selected import `TcpListener` conflicts with a built-in name"),
+            ("import std.net.{TcpListener};", [dict(modules[0], source=str(callback))], True,
+             "selected import `TcpListener` conflicts with a built-in name"),
+            ("import med.fake;", [{"module": "med.fake", "source": str(impostor)}], True,
+             "type `TcpListener` conflicts with a built-in type"),
+            ("struct TcpListener;", modules, True, "type `TcpListener` conflicts with a built-in type"),
+            ("import std.net.{TcpListener};", config, False, "selected import `TcpListener` conflicts with a built-in name"),
+        ):
+            with self.subTest(lines=lines, config=config, document=document):
+                result = check(lines, config, document)
+                self.assertEqual((result.returncode, result.stdout), (1, ""), result)
+                self.assertIn(message, result.stderr)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_deidentify_yields_its_nominal_pseudonymized_dataset(self):
         path = "docs/06-pacs-3d.md"
         snippet = next(item for item in scan(ROOT)[1] if (item.path, item.line) == (path, 141))

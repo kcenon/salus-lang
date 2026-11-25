@@ -330,6 +330,7 @@ struct LinkedModule {
     std::map<std::string, std::uint32_t> imports;  // import 한정자 → 모듈 번호
     std::map<std::string, LinkedExport> reexports{};
     std::map<std::string, LinkedExport> selections{};
+    bool document_fixture = false;
 };
 
 struct Constant {

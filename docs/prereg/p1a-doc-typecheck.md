@@ -976,3 +976,13 @@ HZ-P0-08의 동결 원본 여섯 단언을 세 실행기에서 통과했다. 기
 원문 전체가 통과했다. 확장을 가져오지 않으면 **143:10**, `CleanPixelData` 선언을 빼면 **144:15**에 `E_NAME`이 난다. `with`의 옵션 타입을 바꾸면 **143:15**, `UidMap` 자리를 다른 대여 타입으로 바꾸면 **146:5**, `Result`를 빼거나 오류 타입을 바꾸면 **147:2**의 `?`에서 `E_TYPE`이 난다. 원문 뒤에 타입 주석을 붙인 별도 사본의 148행은 `Dataset<Pseudonymized>`만 수락했다. `Dataset<Original>`, `Dataset<Anonymized>`와 이름만 같은 지역 가명 상태는 `E_TYPE`으로 거부했다. 등록 없는 원문은 **141:14**의 `ds`에서 `E_NAME`을 유지한다. [원문 및 타입 대조](../../tests/doc/test_compiler_examples.py)
 
 `9c0e7cc`의 감사와 대조하면 129개 검사 레코드 중 §6.4 원문 한 건만 차단에서 수락으로 바뀌었다. 원문 98건 중 통과 61, 기대 진단 일치 4, 차단 26, 불일치 0, 유보 7이다. 원문 첫 진단이 `E_SYNTAX`인 14건은 유지됐으며, 안내서를 포함한 설계 문법은 129/129다. [문서 감사](../../tools/doccheck/README.md)
+
+## TLS 리스너의 문서 타입 검사
+
+§5.1의 37–47행은 원문 SHA-256 `9de8b42e3d8cf7280e99d9b4740d1a96bff74813d0656c76bdaa3e80d9597d3a`로 고정했다. 등록된 `std.net`과 공개 자식 `std.net.tls`가 설정 빌더, 이름 있는 `ca: str` 인자를 받는 `ClientAuth::Required`, `bind`의 `tls` 인자와 `Result` 반환을 설명한다. `read_timeout`의 `f64[s]`와 `max_connections`의 `i32`는 원문 호출을 검사하기 위해 정한 타입이다. 이 문맥에는 TLS 전송, 인증서 읽기, 지속 시간이나 연결 수의 제품 정책이 포함되지 않는다. [§5.1 원문](../05-network-hl7.md#51-network-보안이-기본값) · [등록 문맥](../../tests/doc/prelude/sections.json) · [리스너 선언](../../tests/doc/prelude/std/doc_tls_listener.sal) · [TLS 설정 선언](../../tests/doc/prelude/std/net/tls.sal)
+
+문서 모드에서만 등록된 `std.net`의 공개 구조체 `TcpListener`를 같은 이름으로 직접 선택할 수 있다. 명목 타입의 한정 경로와 가져오기 별칭은 같은 선언에 연결된다. 일반 모드의 이름 예약, 명시 선택이 없는 내장 `TcpListener`, `tcp::*`의 라이브 핸들은 기존 의미를 유지한다. 두 타입의 상호 대입은 `E_TYPE`이다. `&mut TcpListener`로 적는 라이브 자원 매개변수와 명목 타입의 `&mut self`도 따로 검사했다. [예약·대입 대조](../../tests/doc/test_compiler_examples.py)
+
+자식 모듈을 등록하고 공개 표지만 빼면 원문 **37:17**에 `E_MODULE_PRIVATE`가 난다. 자식의 등록을 빼면 상위 모듈의 import가 연결 위치 **2:8**에서 `E_MODULE_UNSUPPORTED`가 된다. 문서 서명 대조에서 `ca`는 **42:48**, `tls`는 **45:55**, 연결 수는 **47:22**에 `E_TYPE`을 냈다. 시간 대신 질량 단위를 요구하면 **46:19**에 `E_UNIT`이 난다. 빌더 또는 `bind`의 `Result`를 없애면 각 `?`에 `E_TYPE`이 난다. 미등록 원문의 첫 진단은 **37:8** `E_MODULE_UNSUPPORTED`다. [원문과 음성 대조](../../tests/doc/test_compiler_examples.py)
+
+`86017b3`의 감사와 대조하면 등록에 따라 원문 검사 입력의 바이트는 같고 §5.1 레코드 한 건만 차단에서 수락으로 바뀌었다. 원문 98건 중 통과 62, 기대 진단 일치 4, 차단 25, 불일치 0, 유보 7이다. 원문 첫 `E_SYNTAX`는 14건이며 안내서를 포함한 설계 문법은 129/129다. [문서 감사](../../tools/doccheck/README.md)

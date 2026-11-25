@@ -103,6 +103,8 @@ Salus 문서 블록에서 `doc_modules`로 외부 모듈 이름과 `.sal` 선언
 
 검사기는 `check --library --stdin`에만 `--doc-module MODULE=FILE.sal`과 `--doc-public MODULE`을 전달한다. JSON의 `doc_modules`에서 해당 블록의 목록을 확인할 수 있다. 미등록 외부 모듈은 접두사나 디스크의 위치로 찾아내지 않으며, `med.geometry`는 내장 선언을 유지한다. [블록별 모듈 등록](../../tests/doc/prelude/sections.json) · [원문 대조](../../docs/prereg/p1a-doc-typecheck.md#블록별-외부-모듈-문맥)
 
+§5.1의 등록된 `std.net`은 문서용 명목 `TcpListener`를 내보낸다. 문서 검사에서 이 공개 구조체를 직접 명시해 가져올 때 같은 이름의 로컬 타입 바인딩을 허용한다. 모듈 자체만 가져오면 `net::TcpListener`가 문서 타입이고 한정하지 않은 `TcpListener`는 내장 핸들이다. 와일드카드로는 내장 이름을 바꿀 수 없다. [TLS 리스너의 문서 타입 검사](../../docs/prereg/p1a-doc-typecheck.md#tls-리스너의-문서-타입-검사)
+
 `import std.net.Tls;`처럼 점 경로가 등록한 모듈의 공개 항목으로 끝나면 그 항목을 선택한다. 전체 경로가 별도 등록된 모듈이면 한정자로 연결하며, 양쪽에 같은 이름이 있으면 모호성을 보고한다. README와 §6.2는 원래 import 줄을 유지한 채 이 방법으로 `Tls`와 PACS 타입을 검사한다. [점 경로 원문 대조](../../docs/prereg/p1a-doc-typecheck.md#점-경로-하나로-가져오기)
 
 `compiler.items`의 `diagnostics`는 물리적 원본 행·열, 감싸는 코드 또는 연결된 파일의 위치를 구별한다. `expectations`는 행과 ID가 일치했는지, 다른 코드가 나왔는지, 그 행의 진단을 관측하지 못했는지 적는다. 지정 진단과 별도로 나온 오류가 있으면 항목을 통과시키지 않는다. 마지막 식이 없는 본문은 `async fn … -> Result<void>`(`async-result-void`)로 감싼다. 마지막 식이 있으면 그 식을 `Result::Ok(…)`의 인자로 두고 `async fn … -> Result<_>`(`async-result-inferred`)에서 검사한다. 시제품은 함수 반환 위치의 `Result<_>`에서 성공 타입을 추론하고 기본 `Error`를 사용한다. 문서별 매개변수와 합성 모듈은 두 래퍼에 적용된다.
