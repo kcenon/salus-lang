@@ -278,6 +278,8 @@ bool same_type(const Type& a, const Type& b) {
         return a.frame == b.frame && a.target == b.target;
     case Kind::Array:
         return a.length == b.length && same_type(*a.element, *b.element);
+    case Kind::PatientId:
+        return a.shared_structure == b.shared_structure;
     case Kind::Struct:
         if (a.shared_structure != b.shared_structure || a.exclusive_structure != b.exclusive_structure) return false;
         if (a.structure == b.structure) return true;
@@ -369,7 +371,7 @@ std::string type_text(const Type& t) {
     case Kind::Phi:
         return "Phi<str>";
     case Kind::PatientId:
-        return "PatientId";
+        return t.shared_structure ? "&PatientId" : "PatientId";
     case Kind::Array:
         return "[" + type_text(*t.element) + "; " + std::to_string(t.length) + "]";
     case Kind::Struct: {
@@ -1452,8 +1454,9 @@ private:
                          "a shared structure parameter requires a synchronous function");
                 type.name.erase(0, exclusive ? 5 : 1);
                 t = resolve_type(type);
-                if (t.kind != Kind::Struct || is_enum(t))
+                if (!(t.kind == Kind::PatientId && !receiver) && (t.kind != Kind::Struct || is_enum(t))) {
                     fail(type.pos, "E_TYPE", "a shared structure parameter needs a named struct type");
+                }
                 t.shared_structure = true;
                 t.exclusive_structure = exclusive;
             } else {
@@ -1592,7 +1595,9 @@ private:
     void check_body(const Function& fn) try {
         const FunctionBodyContext boundary(*this, fn);
         const Signature& sig = analysis_.signatures.at(&fn);
-        uses_owned_ = std::any_of(sig.params.begin(), sig.params.end(), is_owned);
+        uses_owned_ = std::ranges::any_of(sig.params, [](const Type& type) {
+            return is_owned(type) || type.shared_structure;
+        });
         Scope scope;
         for (std::size_t i = 0; i < fn.params.size(); ++i) {
             Type parameter = sig.params[i];
@@ -2053,7 +2058,7 @@ private:
         Type type = owner.kind == Expr::Kind::Name ? check_name(owner, scope, true) : check_expr(owner, scope);
         if (type.shared_structure && !type.exclusive_structure)
             fail(e.pos, "E_BORROW", "pass an already shared structure parameter by name");
-        if (type.kind != Kind::Struct || is_enum(type))
+        if (type.kind != Kind::PatientId && (type.kind != Kind::Struct || is_enum(type)))
             fail(owner.pos, "E_TYPE", "a shared structure reference needs a named struct owner");
         type.shared_structure = true;
         type.exclusive_structure = false;
@@ -2472,7 +2477,7 @@ private:
 
     Type record(const Expr& e, ExprInfo info) {
         info.parameter_default = current_function_->parameter_default;
-        uses_owned_ = uses_owned_ || is_owned(info.type);
+        uses_owned_ = uses_owned_ || is_owned(info.type) || info.type.shared_structure;
         // 이 구문들은 값을 만들기 전에 모든 인자의 평가를 끝내야 한다.
         if (e.kind == Expr::Kind::Call || e.kind == Expr::Kind::Method ||
             e.kind == Expr::Kind::Format || e.kind == Expr::Kind::Construct) {
@@ -3581,8 +3586,11 @@ private:
         if (e.text.find("::") != std::string::npos)
             fail(e.pos, "E_SYNTAX", "qualified function path `" + e.text + "` requires an argument list");
         if (const auto* type = scope.find(e.text)) {
-            if (type->shared_structure && !shared_observation)
+            if (type->shared_structure && !shared_observation) {
+                if (type->kind == Kind::PatientId)
+                    fail(e.pos, "E_BORROW", "a shared PatientId parameter can only be passed to a shared PatientId parameter");
                 fail(e.pos, "E_BORROW", "a shared structure parameter can only be read through its fields or passed to a shared parameter");
+            }
             if (type->kind == Kind::Closure)
                 fail(e.pos, "E_TYPE", type->closure->body.local
                     ? "a local closure can only be called by name"
@@ -4863,6 +4871,8 @@ private:
         if (op == "&") {
             const Expr& operand = e.args.front();
             const Type value = check_expr(operand, scope);
+            if (value.kind == Kind::PatientId)
+                fail(e.pos, "E_BORROW", "a shared PatientId reference is only allowed as a synchronous call argument");
             if (value.kind == Kind::Struct)
                 fail(e.pos, "E_BORROW", "a shared structure reference is only allowed as a synchronous call argument");
             if (value.kind == Kind::Cell && operand.kind != Expr::Kind::Name)

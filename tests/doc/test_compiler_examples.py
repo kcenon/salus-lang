@@ -1,8 +1,6 @@
 """설계 문법 검사와 별도로 문서 예제의 실제 컴파일러 검사를 검증한다."""
 
-import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -319,8 +317,6 @@ class CompilerExamples(unittest.TestCase):
             self.assertEqual(result["status"], "blocked", result)
             return result["diagnostics"][0]
 
-        optional = check(snippets["docs/02-syntax.md", 219])
-        self.assertEqual((optional["line"], optional["column"], optional["code"]), (219, 18, "E_TYPE"))
         rate = snippets["docs/07-regulatory.md", 114]
         raw = check(rate)
         self.assertEqual((raw["line"], raw["column"], raw["code"]), (116, 39, "E_TYPE"))
@@ -349,11 +345,10 @@ class CompilerExamples(unittest.TestCase):
         self.assertEqual((reduced.returncode, reduced.stdout, reduced.stderr), (0, "", ""))
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
-    def test_original_optional_examples_in_comparable_typed_contexts(self):
+    def test_original_order_example_in_comparable_typed_context(self):
         snippets = {(item.path, item.line): item for item in scan(ROOT)[1]}
         path = "docs/02-syntax.md"
         pattern = snippets[path, 176]
-        optional = snippets[path, 219]
         marker = {"path": path, "line": pattern.line, "kind": pattern.kind, "mode": "normal",
                   "detail": "normal", "expectations": []}
         original = audit.check_snippet(ROOT, SALUS, pattern, marker, self.grammar, [], {})
@@ -363,11 +358,9 @@ class CompilerExamples(unittest.TestCase):
 
         command = [SALUS, "check", "--library", "--stdin", path]
 
-        def render(rows):
-            return "\n".join([*(rows.get(i, "") for i in range(1, max(rows) + 1)), ""])
-
         def check(rows):
-            return subprocess.run(command, input=render(rows), text=True, capture_output=True, timeout=10)
+            source = "\n".join([*(rows.get(i, "") for i in range(1, max(rows) + 1)), ""])
+            return subprocess.run(command, input=source, text=True, capture_output=True, timeout=10)
 
         signature, take, copy, end = pattern.lines[192 - pattern.line:196 - pattern.line]
         signature_head, option_result = signature.split(" -> ", 1)
@@ -382,56 +375,47 @@ class CompilerExamples(unittest.TestCase):
         })
         self.assertEqual((order.returncode, order.stdout, order.stderr), (0, "", ""))
 
-        signature = optional.lines[0]
-        raw_signature = check({1: "module sample;", 219: signature, 220: "    Ok(None)", 222: "}"})
-        self.assertEqual((raw_signature.returncode, raw_signature.stdout), (1, ""))
-        self.assertIn(f"{path}:219:18: [E_TYPE] a shared structure parameter needs a named struct type",
-                      raw_signature.stderr)
-        signature = signature.replace("&PatientId", "i32".ljust(len("&PatientId")))
-        accepted = check({1: "module sample;", 219: signature,
-                          220: '    if id == 0 { Ok(None) } else { Ok(Some(String::from("ward"))) }', 222: "}"})
-        self.assertEqual((accepted.returncode, accepted.stdout, accepted.stderr), (0, "", ""))
-        rows = {
-            1: "module sample;",
-            2: "struct Ward { name: String; }",
-            3: "struct Admission { ward: Ward; }",
-            4: "struct Patient { admission: Admission?; }",
-            5: "struct Id { number: i32; }",
-            6: "fn find(id: &Id) -> Result<Patient?> {",
-            7: "    if id.number == 0 { Ok(None) }",
-            8: "    else if id.number == 1 { Ok(Some(Patient { admission: None })) }",
-            9: '    else if id.number == 2 { Ok(Some(Patient { admission: Some(Admission { ward: '
-               'Ward { name: String::from("ward") } }) })) }',
-            10: "    else { Err(Error::OutOfRange(0, 0, 0)) }",
-            11: "}",
-            219: optional.lines[0].replace("&PatientId", "&Id".ljust(len("&PatientId"))),
-            220: "    let p = find(id)?;",
-            221: optional.lines[221 - optional.line],
-            222: "}",
-            223: "fn lookup(id: Id) -> Result<String> {",
-            224: optional.lines[224 - optional.line],
-            225: "    Ok(name)",
-            226: "}",
-            227: "fn main() {",
-            228: '    for n in 0..4 { match lookup(Id { number: n }) { Ok(name) => io::println(name), '
-                 'Err(_) => io::println("failed") }; }',
-            229: "}",
-        }
-        supported = check(rows)
-        self.assertEqual((supported.returncode, supported.stdout, supported.stderr), (0, "", ""))
-        program = self.put("optional.sal", render(rows))
-        expected = (0, "미배정\n미배정\nward\nfailed\n", "")
-        for engine in ("ast", "mir"):
-            run = subprocess.run([SALUS, "run", "--engine", engine, program], text=True, capture_output=True, timeout=10)
-            self.assertEqual((run.returncode, run.stdout, run.stderr), expected, engine)
-        with self.subTest(engine="native"):
-            if not (os.environ.get("SALUS_CLANGXX") or shutil.which("clang++")):
-                self.skipTest("clang++ is not available: AST and MIR were compared")
-            native = self.root / "optional"
-            build = subprocess.run([SALUS, "build", "-o", native, program], text=True, capture_output=True, timeout=20)
-            self.assertEqual(build.returncode, 0, build.stderr)
-            run = subprocess.run([native], text=True, capture_output=True, timeout=10)
-            self.assertEqual((run.returncode, run.stdout, run.stderr), expected)
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_optional_block_uses_builtin_patient_id_and_linked_prelude(self):
+        original = next(s for s in scan(ROOT)[1] if s.path == "docs/02-syntax.md" and s.line == 219)
+        marker = {"path": original.path, "kind": original.kind, "line": original.line,
+                  "mode": "normal", "detail": "normal", "expectations": []}
+        unconfigured = audit.check_snippet(ROOT, SALUS, original, marker, self.grammar, [], {})
+        self.assertEqual(unconfigured["status"], "blocked", unconfigured)
+        first = unconfigured["diagnostics"][0]
+        self.assertEqual((first["line"], first["column"], first["code"], first["origin"]),
+                         (220, 13, "E_NAME", "source"))
+        self.assertIn("db::find_patient", first["message"])
+
+        sections = audit.documented_sections(ROOT)
+        section = audit.section_for(original, sections)
+        self.assertEqual((section["parameters"], section["module"], section["import_prelude"]),
+                         ("id: PatientId", "med.db", True))
+        layout = snippet_layout(self.grammar, original)
+        pieces = audit.compiler_pieces(layout, section["parameters"], section["module"])
+        rendered = "".join(text for text, _ in pieces)
+        self.assertIn("import med.db;\nasync fn __doc_example(id: PatientId) -> Result<void> {\n", rendered)
+        self.assertEqual("".join(text for text, pos in pieces if pos >= 0), "\n".join(original.lines))
+
+        configured = audit.check_snippet(ROOT, SALUS, original, marker, self.grammar, [], {}, section)
+        self.assertEqual((configured["status"], configured["check_exit"], configured["diagnostics"]),
+                         ("accepted", 0, []), configured)
+        self.assertEqual(configured["doc_prelude"], section["source"])
+        normal = subprocess.run([SALUS, "check", "--library",
+                                 "--project", ROOT / section["project"], "--stdin", ROOT / original.path],
+                                input=rendered, text=True, capture_output=True, timeout=10)
+        self.assertEqual((normal.returncode, normal.stdout), (1, ""))
+        self.assertIn("[E_NAME] unknown function `db::find_patient`", normal.stderr)
+        changed = original._replace(lines=[*original.lines[:-1], original.lines[-1] + " "])
+        with self.assertRaisesRegex(ValueError, "document fixture source has changed"):
+            audit.section_for(changed, sections)
+
+        without_id = audit.check_snippet(ROOT, SALUS, original, marker, self.grammar, [], {},
+                                         dict(section, parameters=""))
+        self.assertEqual(without_id["status"], "blocked", without_id)
+        self.assertEqual([(d["line"], d["code"], d["origin"]) for d in without_id["diagnostics"]],
+                         [(224, "E_NAME", "source")])
+        self.assertIn("unknown name `id`", without_id["diagnostics"][0]["message"])
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_gateway_result_patterns_in_comparable_typed_contexts(self):

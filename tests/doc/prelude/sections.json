@@ -1,5 +1,15 @@
 [
   {
+    "path": "docs/02-syntax.md",
+    "line": 219,
+    "snippet_sha256": "80ee33aaa169c272178cb6b0bedad25ddf043ce5d519ed6cf04e6e0ae10766d6",
+    "project": "tests/doc/prelude/db.salproj",
+    "module": "med.db",
+    "source": "tests/doc/prelude/med/db.sal",
+    "parameters": "id: PatientId",
+    "import_prelude": true
+  },
+  {
     "path": "docs/03-safety.md",
     "line": 34,
     "snippet_sha256": "8136851527a76435726ce0d719d6d3b6c5e63cd2ab893c65b6cb4e2900b8f0a5",

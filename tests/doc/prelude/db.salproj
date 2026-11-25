@@ -1,0 +1,2 @@
+entry "med/db.sal";
+checks "med/db.sal";

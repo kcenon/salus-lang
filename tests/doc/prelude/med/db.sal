@@ -1,0 +1,7 @@
+module med.db;
+
+export struct Ward { export name: String; }
+export struct Admission { export ward: Ward; }
+export struct Patient { export admission: Admission?; }
+
+export fn find_patient(id: &PatientId) -> Result<Patient?> { ... }

@@ -663,3 +663,21 @@ python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k test_o
 python3 -IB tests/doc/test_compiler_examples.py -k original_optional
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
+
+## 보호 환자 식별자의 공유 인자
+
+동기 함수의 `&PatientId`는 내장 보호 값의 공유 인자다. 이름 있는 `PatientId` 소유자와 그 필드는 `&id`나 `&record.id`로 빌려주고, 이미 공유 인자인 `id`는 다른 공유 인자로 그대로 전달한다. 빌린 값을 일반 값 인자로 전달하거나 반환·저장·캡처할 수 없다. 대여 인자를 만든 뒤 남은 인자를 평가하는 동안 그 장소를 바꾸거나 정지할 수 없다. 값 형식의 `PatientId`에 대한 출력·보간은 기존 `E_PHI`를 내며, 공유 인자를 이런 식의 값으로 쓰면 `E_BORROW`다. 실제 보호 타입의 모듈 간 호출, 명명 인자, 필드 대여와 재전달을 검사하고 MIR·네이티브에 내렸다. 시제품은 `PatientId`의 공개 생성자를 제공하지 않는다. [인자·빌림·PHI 대조](../../tests/prototype/test_cli.py)
+
+선택 체인과 기본값의 실행 대조에는 합성 조회 결과 `Result<Patient?>`를 바로 전달했다. 바깥 `None`, 중간 `None`, 값이 있는 경우, 오류의 네 결과를 세 실행기에서 비교했다. [조회 결과의 실행 대조](../../tests/prototype/test_cli.py)
+
+§2.8의 **219–224행** 전체에 [등록된 문맥](../../tests/doc/prelude/sections.json)을 연결했다. 문서 래퍼가 `id: PatientId`를 받고, 문서 전용 `med.db`가 `Patient`·`Admission`·`Ward`의 필드 타입과 `find_patient(id: &PatientId) -> Result<Patient?>` 서명을 제공한다. 이 파일의 생략 본문은 문서 검사에만 쓴다. 원문 조각의 바이트를 보존했으며 **219–224행 전체가 진단 없이 통과**했다. 문맥을 빼면 **220행 13열** `db::find_patient`의 `E_NAME`을 내고, 서명만 연결하고 래퍼의 `id`를 빼면 **224행**에서 `id`의 `E_NAME`을 낸다. [원문](../02-syntax.md#28-오류와-옵셔널) · [문서용 조회 서명](../../tests/doc/prelude/med/db.sal) · [원문 위치 대조](../../tests/doc/test_compiler_examples.py)
+
+원문 98건 중 §2.8 한 건이 차단에서 일반 통과로 바뀌었다. 현재 일반 통과 58건, 지정 진단 일치 4건, 차단 26건, 지정 진단 불일치 3건, 유보 7건이다. 차단·불일치 29건 중 최초 `E_SYNTAX`는 19건으로, `4fefa1d`와 같은 원문 위치에서 발생한다. 다른 원문의 진단과 분류는 직전과 일치하고, 안내서 31건을 포함한 설계 문법은 129/129다.
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k test_patient_id_shared_arguments -k test_optional_lookup_result
+python3 -IB tests/doc/test_compiler_examples.py -k original_optional
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+python3 -IB tools/verify.py --hazard HZ-P0-13 --json
+```

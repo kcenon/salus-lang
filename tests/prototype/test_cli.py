@@ -6172,6 +6172,111 @@ fn make() -> String { "demo".into() }
                                 *args, self.source)
                 self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "<masked>\n4\n6\n", ""))
 
+    def test_patient_id_shared_arguments_and_forwarding_lower_across_modules(self):
+        self.modules({"lookup.sal": '''module lookup;
+export fn read(id: &PatientId, number: i32) -> i32 { number }
+'''})
+        self.write('''module demo;
+import lookup;
+struct Packet { id: PatientId; }
+fn forward(id: &PatientId) -> i32 {
+    fn inner(value: &PatientId) -> i32 { lookup::read(number: 4, id: value) }
+    inner(id)
+}
+fn owned(id: PatientId) -> i32 {
+    let value = forward(&id);
+    value + lookup::read(&id, 5)
+}
+fn field(packet: &Packet) -> i32 { forward(&packet.id) }
+fn main() { io::println("ready"); }
+''')
+        checked = invoke("check", self.source)
+        self.assertEqual((checked.returncode, checked.stdout, checked.stderr), (0, "", ""))
+        compiled = invoke("emit-llvm", self.source)
+        self.assertEqual(compiled.returncode, 0, compiled.stderr)
+        self.assertRegex(compiled.stdout, r"call i32 @salus\.fn\.\d+\(i32 %t\d+, ptr %t\d+, i32 %t\d+\)")
+        self.assertIn("call ptr @salus_owned_cell", compiled.stdout)
+        self.assert_engines((0, "ready\n", ""))
+
+    def test_patient_id_shared_arguments_do_not_escape_or_weaken_phi(self):
+        prefix = '''module demo;
+fn observe(id: &PatientId, n: i32) -> i32 { n }
+fn by_value(id: PatientId) {}
+'''
+        for source, code, message in (
+                ("fn f(id: PatientId) { observe(id, 0); }", "E_TYPE", "expects &PatientId but receives PatientId"),
+                ("fn f(id: &PatientId) { by_value(id); }", "E_BORROW", "shared PatientId parameter"),
+                ("fn f(id: &PatientId) { observe(&id, 0); }", "E_BORROW", "already shared"),
+                ("fn f(id: &PatientId) -> PatientId { id }", "E_BORROW", "shared PatientId parameter"),
+                ("fn f(id: PatientId) -> &PatientId { &id }", "E_TYPE", "only allowed as a synchronous parameter"),
+                ("fn f(id: PatientId) { let alias = &id; }", "E_BORROW", "synchronous call argument"),
+                ("fn f(id: &PatientId) { let stored = [id]; }", "E_BORROW", "shared PatientId parameter"),
+                ("struct Packet { id: &PatientId; }", "E_TYPE", "only allowed as a synchronous parameter"),
+                ("fn f(id: &PatientId) { let c = move || { observe(id, 1) }; }",
+                 "E_TYPE", "move closure cannot capture &PatientId"),
+                ("fn f(id: &PatientId, replacement: PatientId) { id = replacement; }",
+                 "E_BORROW", "cannot change a shared structure parameter"),
+                ("fn f(id: PatientId, replacement: PatientId) { var value = id; "
+                 "observe(&value, { value = replacement; 0 }); }",
+                 "E_MOVE", "while a shared structure reference is live"),
+                ("fn f(id: &PatientId) { io::println(id); }", "E_BORROW", "shared PatientId parameter"),
+                ('fn f(id: &PatientId) { let text = f"{id}"; }', "E_BORROW", "shared PatientId parameter"),
+                ("fn f(id: PatientId) { io::println(id); }", "E_PHI", "protected"),
+                ('fn f(id: PatientId) { let text = f"{id}"; }', "E_PHI", "protected"),
+                ("async fn f(id: &PatientId) {}", "E_BORROW", "requires a synchronous function"),
+                ("fn f(id: PatientId) { observe(&id, 0); let _ = PatientId::new(\"synthetic\"); }",
+                 "E_NAME", "PatientId::new")):
+            with self.subTest(source=source):
+                self.assertIn(message, self.reject(prefix + source + "\nfn main() {}\n", code, 4))
+
+    def test_patient_id_shared_arguments_reject_suspension_without_a_user_struct(self):
+        prefix = '''module demo;
+fn observe(id: &PatientId, n: i32) -> i32 { n }
+async fn wait() -> i32 { time::sleep_until(1).await; 3 }
+'''
+        self.write(prefix + '''async fn caller(id: PatientId) -> i32 { observe(n: wait().await, id: &id) }
+fn main() {}
+''')
+        checked = invoke("check", self.source)
+        self.assertEqual((checked.returncode, checked.stdout, checked.stderr), (0, "", ""))
+        later = prefix + '''async fn caller(id: PatientId) -> i32 { observe(&id, wait().await) }
+fn main() {}
+'''
+        diagnostic = self.reject(later, "E_BORROW", 4)
+        self.assertIn("a shared structure call argument cannot live across a suspension", diagnostic)
+        child = prefix + '''async fn caller(id: PatientId) {
+    task::scope(async |s| { s.spawn_parallel(observe(&id, 0)); }).await;
+}
+fn main() {}
+'''
+        self.assertIn("a child task cannot capture a shared structure reference", self.reject(child, "E_BORROW", 5))
+
+    def test_optional_lookup_result_renders_both_absent_paths_present_and_error(self):
+        self.write('''module demo;
+struct Ward { name: String; }
+struct Admission { ward: Ward; }
+struct Patient { admission: Admission?; }
+fn name(found: Result<Patient?>) -> Result<String?> {
+    let p = found?;
+    Ok(p?.admission?.ward.name.clone())
+}
+fn render(found: Result<Patient?>) -> Result<String> {
+    let ward = name(found)? ?? "미배정".into();
+    Ok(ward)
+}
+fn show(found: Result<Patient?>) {
+    match render(found) { Ok(ward) => io::println(ward), Err(_) => io::println("failed") };
+}
+fn main() {
+    show(Ok(None));
+    show(Ok(Some(Patient { admission: None })));
+    let ward = Ward { name: String::from("ward") };
+    show(Ok(Some(Patient { admission: Some(Admission { ward }) })));
+    show(Err(Error::OutOfRange(0, 0, 0)));
+}
+''')
+        self.assert_engines((0, "미배정\n미배정\nward\nfailed\n", ""))
+
     def test_nominal_result_layout_limits_name_the_first_linked_type_use(self):
         self.write("module sample;\nimport layout;\nfn main() {}\n")
         library = self.source.with_name("layout.sal")

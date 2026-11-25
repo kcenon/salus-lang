@@ -342,7 +342,7 @@ salus new | run | repl | debug | replay | test [--engines=both] | build [--relea
 
 `packet?.payload.values[index()]`는 패킷이 없으면 첨자 인자까지 건너뛴다. `python3 -IB tools/verify.py --hazard HZ-P0-13`은 `None` 경로에서 첨자 단언을 건너뛰고 `Some` 경로에서 값 7을 읽는지 확인한다. [위해 통제와 시험](spec/p0-hazards.md)
 
-`String.clone()`과 기대 타입이 `String`인 `str.into()`는 원본을 읽어 별도 소유 값을 만든다. `python3 -IB tests/doc/test_compiler_examples.py -k original_optional`은 §2.8의 체인과 기본값을 원문 그대로 세 실행기에서 대조한다. [원문 비교와 남은 문맥](docs/prereg/p1a-doc-typecheck.md#소유-문자열-복제와-변환)
+`String.clone()`과 기대 타입이 `String`인 `str.into()`는 원본을 읽어 별도 소유 값을 만든다. `python3 -IB tests/doc/test_compiler_examples.py -k original_optional`은 실제 `&PatientId`와 문서용 조회 서명을 연결해 §2.8 전체 원문의 타입 검사를 확인한다. [보호 인자와 원문 대조](docs/prereg/p1a-doc-typecheck.md#보호-환자-식별자의-공유-인자)
 
 `Result<T, E>`는 선언한 구조체·열거형을 오류로 담고, `?`는 같은 오류 타입을 돌려주는 함수에 값을 넘긴다. `make -C compiler/prototype` 뒤 `python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k custom_result_error`로 기본 `Error`와 사용자 정의 오류, 오류의 이동·소멸을 AST·MIR·네이티브에서 확인할 수 있다. [실행 예제](docs/guide/safety.md#실패를-값으로-result와-)
 
