@@ -159,6 +159,7 @@ struct Expr {
     std::optional<Position> omitted_block{}; // 문서에서만 빈 블록으로 검사한다.
     TypeRef closure_result{}; // 일반 클로저에서 명시한 결과 타입이다.
     bool closure_invocation = false; // 즉시 호출한 클로저는 Call의 params와 body에 남는다.
+    bool closure_async = false;
 };
 
 struct Statement {

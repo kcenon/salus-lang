@@ -2083,11 +2083,48 @@ private:
         return binding && binding->shared_structure;
     }
 
+    const Function* receiver_method(const Type& type, const std::string& name) const {
+        if (type.kind != Kind::Struct || is_enum(type)) return nullptr;
+        const auto& decl = *type.structure->decl;
+        const auto member = analysis_.functions.find(scoped_name(decl.pos.file, decl.name + "::" + name));
+        if (member == analysis_.functions.end() || !member->second->has_receiver() ||
+            analysis_.signatures.at(member->second).params.front().structure != type.structure) return nullptr;
+        return member->second;
+    }
+
+    struct CaptureUse {
+        FieldName use;
+        bool borrows = false;
+    };
+
+    bool borrowed_async_capture(const BindingType& binding) const {
+        return binding.shared_structure || binding.text_view || !binding.text_loans.empty() ||
+            !is_owned(binding) || (is_live_handle(binding.kind) &&
+                std::ranges::any_of(current_function_->params, [&](const Parameter& parameter) {
+                    return parameter.pos == binding.position && is_live_handle_borrow(parameter.type.name);
+                }));
+    }
+
+    static bool text_observer(const std::string& path) {
+        return path == "text::field" || path == "text::field_count" || path == "text::byte_len" ||
+            path == "text::contains_only";
+    }
+
+    bool borrows_call_arguments(const Expr& call) const {
+        const std::string path = compact(call.text);
+        if (!(text_observer(path) || path == "io::println" || path == "log::info" ||
+              path == "trace::audit" || path == "String::from")) return false;
+        if (associated_callee(path, call.pos)) return false;
+        const auto* owner = enum_owner(path, call.pos);
+        if (owner && owner->variant_indices.contains(variant_name(path))) return false;
+        return path != "String::from" || (!owner && !imported_module("String", path, call.pos));
+    }
+
     // 가려지지 않은 바깥 이름의 첫 사용 순서는 숨은 매개변수의 순서가 된다.
     // let의 초기식은 새 이름을 등록하기 전에 검사하고, 매치와 조건의 패턴은 해당 갈래에만 적용한다.
-    std::vector<FieldName> closure_free_names(const Expr& closure, const Scope& outer) {
-        std::vector<FieldName> names;
-        std::unordered_set<std::string> seen;
+    std::vector<CaptureUse> closure_free_names(const Expr& closure, const Scope& outer) {
+        std::vector<CaptureUse> names;
+        std::unordered_map<std::string, std::size_t> seen;
         struct LocalNames {
             std::unordered_set<std::string> values;
             std::unordered_set<std::string> functions;
@@ -2098,10 +2135,20 @@ private:
             if (pattern.kind == Pattern::Kind::Binding) locals.back().values.insert(pattern.path);
             for (const auto& field : pattern.fields) self(self, field.pattern);
         };
-        std::function<void(const Expr&)> expression;
+        const auto place_type = [&](const auto& self, const Expr& e) -> const Type* {
+            if (e.kind == Expr::Kind::Name) return outer.find(e.text);
+            if (e.kind != Expr::Kind::Field && e.kind != Expr::Kind::Index) return nullptr;
+            const Type* base = self(self, e.args.front());
+            if (!base) return nullptr;
+            if (e.kind == Expr::Kind::Index) return base->element.get();
+            if (base->kind != Kind::Struct) return nullptr;
+            const auto field = base->structure->field_indices.find(e.text);
+            return field == base->structure->field_indices.end() ? nullptr : &base->structure->fields[field->second];
+        };
+        std::function<void(const Expr&, bool)> expression;
         const auto statements = [&](const std::vector<Statement>& block) {
             for (const auto& st : block) {
-                for (const auto& value : st.values) expression(value);
+                for (const auto& value : st.values) expression(value, false);
                 if (st.kind == Statement::Kind::Let) locals.back().values.insert(st.name);
                 if (st.kind == Statement::Kind::LetElse)
                     bind_pattern(bind_pattern, st.patterns.front());
@@ -2109,7 +2156,7 @@ private:
                     locals.back().functions.insert(st.function->name);
             }
         };
-        expression = [&](const Expr& e) {
+        expression = [&](const Expr& e, bool borrowed) {
             if (e.kind == Expr::Kind::MoveClosure || e.kind == Expr::Kind::Closure || e.closure_invocation)
                 fail(e.pos, "E_TYPE", e.kind == Expr::Kind::MoveClosure && closure.kind == Expr::Kind::MoveClosure
                      ? "a move closure cannot be nested inside another move closure"
@@ -2120,20 +2167,49 @@ private:
                 std::none_of(locals.begin(), locals.end(), [&](const auto& names) {
                     return names.values.contains(e.text) ||
                            (e.kind == Expr::Kind::Call && names.functions.contains(e.text));
-                }) &&
-                seen.insert(e.text).second)
-                names.push_back({e.pos, e.text});
+                })) {
+                const bool borrows = closure.closure_async && (borrowed || borrowed_async_capture(*captured));
+                const auto [entry, inserted] = seen.emplace(e.text, names.size());
+                if (inserted) names.push_back({{e.pos, e.text}, borrows});
+                else names[entry->second].borrows &= borrows;
+            }
             for (std::size_t i = 0; i < e.args.size(); ++i) {
+                bool borrow_arg = false;
+                if (closure.closure_async) {
+                    borrow_arg = e.kind == Expr::Kind::Format ||
+                        (e.kind == Expr::Kind::Binary && is_comparison(e.text)) ||
+                        (e.kind == Expr::Kind::Call && borrows_call_arguments(e));
+                }
+                if (closure.closure_async && i == 0) {
+                    borrow_arg |= (e.kind == Expr::Kind::Unary && e.text == "&") || e.kind == Expr::Kind::Assign;
+                    if (e.kind == Expr::Kind::Field || e.kind == Expr::Kind::Index) {
+                        const Type* selected = place_type(place_type, e);
+                        borrow_arg = borrowed || (selected && !is_owned(*selected));
+                    } else if (e.kind == Expr::Kind::Method) {
+                        if (const Type* receiver = place_type(place_type, e.args.front())) {
+                            const auto* method = receiver_method(*receiver, e.text);
+                            borrow_arg = method ? method->borrowed_receiver() :
+                                (receiver->kind == Kind::Text && e.text == "clone") ||
+                                (receiver->kind == Kind::Cell && (e.text == "get" || e.text == "set")) ||
+                                (receiver->kind == Kind::Array && e.text == "len") ||
+                                (receiver->kind == Kind::Struct && receiver->structure->vector_element &&
+                                 (e.text == "len" || e.text == "push" || e.text == "remove" || e.text == "retain"));
+                        }
+                    }
+                }
                 const auto arm = std::find_if(e.arms.begin(), e.arms.end(), [&](const MatchArm& arm) {
                     return arm.value == i || arm.guard == i;
                 });
-                if (arm == e.arms.end()) {
-                    expression(e.args[i]);
-                } else {
+                const bool task_binder = (e.kind == Expr::Kind::Scope || e.kind == Expr::Kind::Timeout) &&
+                    i + 1 == e.args.size();
+                if (task_binder || arm != e.arms.end()) {
                     locals.emplace_back();
-                    bind_pattern(bind_pattern, arm->patterns.front());
-                    expression(e.args[i]);
+                    if (task_binder) locals.back().values.insert(e.text);
+                    else bind_pattern(bind_pattern, arm->patterns.front());
+                    expression(e.args[i], borrow_arg);
                     locals.pop_back();
+                } else {
+                    expression(e.args[i], borrow_arg);
                 }
             }
             if (!e.body.empty()) {
@@ -2144,6 +2220,19 @@ private:
         };
         statements(closure.body);
         return names;
+    }
+
+    [[noreturn]] static void reject_async_capture(Position pos, const std::string& name, bool borrows) {
+        if (borrows)
+            fail(pos, "E_BORROW", "an async closure cannot capture a borrow of `" + name + "`");
+        fail(pos, "E_TYPE", "capturing owned value `" + name + "` in an async closure is not supported");
+    }
+
+    void check_async_captures(const Expr& closure, const Scope& outer) {
+        const auto captures = closure_free_names(closure, outer);
+        for (const auto& capture : captures)
+            if (capture.borrows) reject_async_capture(closure.pos, capture.use.name, true);
+        if (!captures.empty()) reject_async_capture(closure.pos, captures.front().use.name, false);
     }
 
     // move 클로저가 받은 Cell은 호출마다 숨은 매개변수로 공유 대여한다. 일반 클로저는
@@ -2173,6 +2262,8 @@ private:
         if (!closure_captures_ || e.text != "None" || scope.find(e.text)) return;
         const auto* outer = closure_captures_->outer.find(e.text);
         if (!outer || (e.kind != Expr::Kind::Name && !(e.kind == Expr::Kind::Call && outer->kind == Kind::Closure))) return;
+        if (current_function_->is_async)
+            reject_async_capture(current_function_->pos, e.text, borrowed_async_capture(*outer));
         add_closure_capture(*closure_captures_, analysis_.signatures.at(current_function_), {e.pos, e.text});
     }
 
@@ -2182,6 +2273,7 @@ private:
             fail(e.pos, "E_TYPE", moving ? "a parameter default expression cannot define a move closure"
                                         : "a parameter default expression cannot define a closure");
         if (in_cell_) fail(e.pos, "E_TYPE", "a closure requires a function body");
+        if (e.closure_async) check_async_captures(e, outer);
         if (e.closure_invocation)
             require_arity(e, "closure", e.params.size(), e.args.size());
         auto& closure = *analysis_.closures.emplace_back(std::make_unique<ClosureInfo>());
@@ -2189,15 +2281,17 @@ private:
         fn.pos = e.pos;
         fn.result = retain_element ? TypeRef{e.pos, "bool"} :
             e.closure_result.name.empty() ? TypeRef{e.pos, "void"} : e.closure_result;
-        fn.name = std::string(moving ? "<move@" : "<closure@") +
+        fn.name = std::string(moving ? "<move@" : e.closure_async ? "<async-closure@" : "<closure@") +
                   std::to_string(e.pos.line) + ":" + std::to_string(e.pos.column) + ">";
         fn.local = !moving;
+        fn.is_async = e.closure_async;
         fn.body = e.body;
         Signature signature;
         Scope scope;
         ClosureCaptureContext capture_context{closure, outer, scope, moving};
-        for (const FieldName& use : closure_free_names(e, outer))
-            add_closure_capture(capture_context, signature, use);
+        if (!e.closure_async)
+            for (const auto& use : closure_free_names(e, outer))
+                add_closure_capture(capture_context, signature, use.use);
         for (std::size_t i = 0; i < e.params.size(); ++i) {
             Parameter p = e.params[i];
             Type param;
@@ -2218,6 +2312,8 @@ private:
             } else if (p.type.name.empty()) {
                 if (!e.closure_invocation)
                     fail(p.pos, "E_TYPE", "closure parameter `" + p.name + "` needs a type annotation");
+                if (e.closure_async && (cell_address(e.args[i]) || cell_alias(e.args[i], outer)))
+                    fail(e.args[i].pos, "E_BORROW", "an async closure cannot take a borrowed parameter");
                 param = check_expr(e.args[i], outer);
                 if (!param.text_loans.empty())
                     fail(e.args[i].pos, "E_BORROW", "a borrowed string cannot be passed to a closure");
@@ -2225,8 +2321,12 @@ private:
                     fail(p.pos, "E_TYPE", "cannot infer a closure parameter type from an argument that does not return");
                 p.type = {p.pos, type_text(param)};
             } else {
+                if (e.closure_async && p.type.name.starts_with('&'))
+                    fail(p.type.pos, "E_BORROW", "an async closure cannot take a borrowed parameter");
                 param = is_shared_cell_reference(p.type.name) ? cell_reference_type(p.type) : resolve_type(p.type);
             }
+            if (e.closure_async && (param.kind == Kind::CellRef || param.shared_structure || param.text_view))
+                fail(p.type.pos, "E_BORROW", "an async closure cannot take a borrowed parameter");
             if (param.kind == Kind::Void)
                 fail(p.pos, "E_TYPE", "a closure parameter cannot have type void");
             if (!scope.locals.emplace(p.name, BindingType(param, false, p.pos)).second)
@@ -2675,6 +2775,7 @@ private:
         case Expr::Kind::String:
             return record(e, simple_type(Kind::Text));
         case Expr::Kind::Closure:
+            if (e.closure_async) check_async_captures(e, scope);
             fail(e.pos, "E_TYPE", "call a closure directly or bind it to a local let before calling it");
         case Expr::Kind::MoveClosure:
             fail(e.pos, "E_TYPE", "bind a move closure to a local let before calling it");
@@ -2721,7 +2822,7 @@ private:
     const Type& propagation_target(const Expr& e) const {
         if (current_function_->parameter_default)
             fail(e.pos, "E_TYPE", "`?` cannot leave a parameter default expression");
-        if (in_cell_ || in_closure_ || in_contract_ || scope_depth_ > 0)
+        if (in_cell_ || (in_closure_ && !current_function_->is_async) || in_contract_ || scope_depth_ > 0)
             fail(e.pos, "E_TYPE", "`?` cannot return from this context");
         const Type& returned = analysis_.signatures.at(current_function_).result;
         if (!is_checked_result(returned))
@@ -3933,8 +4034,7 @@ private:
         }
 
         if (auto live = check_live_call(e, path, scope)) return *live;
-        if (path == "text::field" || path == "text::field_count" || path == "text::byte_len" ||
-            path == "text::contains_only") {
+        if (text_observer(path)) {
             return check_text_call(e, path, scope);
         }
 
@@ -4137,8 +4237,8 @@ private:
         const Signature& sig = analysis_.signatures.at(&fn);
         if (fn.is_async && immediate_ != &e) {
             fail(e.pos, "E_TYPE",
-                 "`" + path + "` is an async function; await the call directly (`" + path +
-                     "(...).await`)" + (fn.has_receiver() ? "" : " or spawn it in a task scope") +
+                 "`" + path + "` is an async " + (closure ? "closure" : "function") + "; await the call directly (`" + path +
+                     "(...).await`)" + ((fn.has_receiver() || closure) ? "" : " or spawn it in a task scope") +
                      ", futures are not values");
         }
         bind_arguments(e, fn, path, hidden, info);
@@ -4484,32 +4584,28 @@ private:
             if (receiver.kind == Kind::CellRef)
                 fail(e.pos, "E_TYPE", "a shared Cell reference supports only .get() and .set()");
         }
-        if (receiver.kind == Kind::Struct && !is_enum(receiver)) {
+        if (const Function* selected = receiver_method(receiver, name)) {
             const auto& decl = *receiver.structure->decl;
-            const auto member = analysis_.functions.find(scoped_name(decl.pos.file, decl.name + "::" + name));
-            if (member != analysis_.functions.end() && member->second->has_receiver() &&
-                analysis_.signatures.at(member->second).params.front().structure == receiver.structure) {
-                const Function& method = *member->second;
-                if (decl.pos.file != e.pos.file) {
-                    if (!decl.exported || !method.exported)
-                        fail(e.pos, "E_MODULE_PRIVATE", "method `." + name + "()` is private to its defining module");
-                    require_imported_signature(method, e.pos, "." + name);
-                }
-                if (!method.borrowed_receiver())
-                    return check_user_call(e, method, "." + name, scope, nullptr, &receiver);
-                Type reference = receiver;
-                reference.shared_structure = true;
-                reference.exclusive_structure = method.mutable_receiver();
-                if (reference.exclusive_structure) {
-                    const Expr& root = field_root(target);
-                    const auto* owner = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
-                    if (!owner || !(owner->is_mutable || owner->exclusive_structure))
-                        fail(target.pos, "E_BORROW", "a mutable method receiver requires a named var or a mutable receiver field");
-                    if (in_contract_ && predicate_outer_->find(root.text) == owner)
-                        fail(target.pos, "E_TYPE", "a contract or assert predicate cannot call a mutable method on an enclosing binding");
-                }
-                return check_user_call(e, method, "." + name, scope, nullptr, &reference);
+            const Function& method = *selected;
+            if (decl.pos.file != e.pos.file) {
+                if (!decl.exported || !method.exported)
+                    fail(e.pos, "E_MODULE_PRIVATE", "method `." + name + "()` is private to its defining module");
+                require_imported_signature(method, e.pos, "." + name);
             }
+            if (!method.borrowed_receiver())
+                return check_user_call(e, method, "." + name, scope, nullptr, &receiver);
+            Type reference = receiver;
+            reference.shared_structure = true;
+            reference.exclusive_structure = method.mutable_receiver();
+            if (reference.exclusive_structure) {
+                const Expr& root = field_root(target);
+                const auto* owner = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
+                if (!owner || !(owner->is_mutable || owner->exclusive_structure))
+                    fail(target.pos, "E_BORROW", "a mutable method receiver requires a named var or a mutable receiver field");
+                if (in_contract_ && predicate_outer_->find(root.text) == owner)
+                    fail(target.pos, "E_TYPE", "a contract or assert predicate cannot call a mutable method on an enclosing binding");
+            }
+            return check_user_call(e, method, "." + name, scope, nullptr, &reference);
         }
         if (receiver.shared_structure)
             fail(e.pos, "E_NAME", type_text(receiver) + " has no shared method `." + name + "()`");
@@ -4617,7 +4713,7 @@ private:
         const auto& argument = e.args[1];
         note_drops(element, e.pos);
         if (e.text == "retain") {
-            if (argument.kind != Expr::Kind::Closure || argument.params.size() != 1)
+            if (argument.kind != Expr::Kind::Closure || argument.closure_async || argument.params.size() != 1)
                 fail(argument.pos, "E_TYPE", "Vec.retain requires a non-capturing closure with one parameter");
             const ClosureInfo& predicate = check_closure(argument, scope, &element);
             ExprInfo closure_info;

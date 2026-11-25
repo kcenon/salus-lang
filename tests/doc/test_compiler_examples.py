@@ -425,7 +425,7 @@ class CompilerExamples(unittest.TestCase):
                   "detail": "requires borrowck-2", "expectations": [{"line": 106, "code": "E_BORROW"},
                                                                   {"line": 151, "code": "E_BORROW"}]}
         original = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {})
-        self.assertEqual(original["status"], "diagnostic-mismatch", original)
+        self.assertEqual(original["status"], "blocked", original)
         diagnostics = {(item["line"], item["column"], item["code"]) for item in original["diagnostics"]}
         self.assertIn((29, 1, "E_SYNTAX"), diagnostics)
         self.assertIn((180, 9, "E_SYNTAX"), diagnostics)
@@ -472,6 +472,59 @@ class CompilerExamples(unittest.TestCase):
         rejected = check(rows)
         self.assertEqual((rejected.returncode, rejected.stdout), (1, ""))
         self.assertIn(f"{entry}:436:12: [E_TYPE] the unit payload pattern", rejected.stderr)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_documented_async_handler_borrows_at_original_columns_in_reduced_contexts(self):
+        snippets = scan(ROOT)[1]
+        prelude = {
+            1: "module proof;",
+            2: "struct Server; struct Query; struct StoreRequest; struct Message; struct Ctx { db: Store; }",
+            3: "struct Store { fn put(&self, item: &Query) {} fn search(&self, q: &Query) {} fn begin(&self) {} }",
+            4: "fn ingest(ctx: &Ctx, req: StoreRequest) {}",
+            5: "async fn demo() {",
+            6: "    let quarantine = Store {}; let archive = Store {}; let index = Store {}; let ctx = Ctx { db: Store {} };",
+        }
+        for path, start, capture_line, name, body in (
+            ("README.md", 65, 67, "quarantine", {66: "let inst = Query {};", 68: "});"}),
+            ("docs/06-pacs-3d.md", 92, 94, "archive", {93: "let inst = Query {};", 95: "});"}),
+            ("docs/06-pacs-3d.md", 97, 97, "index", {}),
+            ("examples/radiology_gateway.sal", 106, 121, "ctx", {122: "});"}),
+            ("examples/radiology_gateway.sal", 151, 151, "ctx", {}),
+        ):
+            with self.subTest(path=path, line=start):
+                snippet = next(block for block in snippets if block.path == path and
+                               block.line <= start < block.line + len(block.lines))
+                header = snippet.lines[start - snippet.line]
+                column = header.index("async") + 1
+                rows = dict(prelude)
+                rows.update(body)
+                rows[start - 1] = "    Server {}"
+                rows[start] = header
+                rows[capture_line] = snippet.lines[capture_line - snippet.line]
+                if not body:
+                    rows[start + 1] = ";"
+                rows[max(rows) + 1] = "}"
+                source = "\n".join(rows.get(line, "") for line in range(1, max(rows) + 1)) + "\n"
+                entry = self.root / Path(path).with_suffix(".sal").name
+                command = [SALUS, "check", "--library", "--stdin", entry]
+                result = subprocess.run(command, input=source, text=True, capture_output=True, timeout=10)
+                self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
+                self.assertIn(f"{entry}:{start}:{column}: [E_BORROW] an async closure cannot capture a borrow of `{name}`",
+                              result.stderr)
+
+                # Move the declaration inside the closure to turn the same use into a local observation.
+                declaration = {"ctx": "Ctx { db: Store {} }"}.get(name, "Store {}")
+                controlled = source
+                if start == capture_line:
+                    before, after = header.split("|", 2)[1:]
+                    controlled = controlled.replace(header, header.replace("|" + before + "|" + after,
+                        "|" + before + "| { let " + name + " = " + declaration + "; " +
+                        after.split(" //", 1)[0].rstrip().removesuffix(")") + " })"))
+                else:
+                    controlled = controlled.replace(header + "\n", header + "\nlet " + name + " = " + declaration + ";\n")
+                rejected_callback = subprocess.run(command, input=controlled, text=True, capture_output=True, timeout=10)
+                self.assertEqual((rejected_callback.returncode, rejected_callback.stdout), (1, ""), rejected_callback.stderr)
+                self.assertIn("[E_TYPE] call a closure directly or bind it", rejected_callback.stderr)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_fhir_await_line_in_a_minimal_shared_receiver_context(self):

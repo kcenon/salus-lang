@@ -3194,6 +3194,95 @@ fn main() {
                 self.assertIn(f":3:{body.index(token) + 1}: [{code}]", diagnostic)
                 self.assertIn(message, diagnostic)
 
+    def test_async_closures_await_typed_and_inferred_calls_without_capturing_in_every_engine(self):
+        self.write('''module proof;
+struct Item { value: i32; }
+async fn lookup(n: i32) -> Result<i32> { Ok(n + 1) }
+async fn print(value: i32) { io::println(value); }
+async fn main() {
+    let input: i32 = 4;
+    let s: i32 = 8;
+    let None: i32 = 9;
+    let plus = async |input: i32| -> Result<i32> Ok(lookup(input).await?);
+    let shadow = async || {
+        let input: i32 = 7;
+        task::scope(async |s| { s.spawn(print(input)); }).await;
+    };
+    let choose = async |item: i32?| match item { Some(None) => None, None => 0 };
+    let observed: i32 = (async |item| item.value)(Item { value: input }).await;
+    io::println(observed);
+    shadow().await;
+    if let Ok(n) = plus(input).await { io::println(n); }
+    io::println(choose(Some(11)).await);
+}
+''')
+        self.assert_engines((0, "4\n7\n5\n11\n", ""))
+        formatted = invoke("fmt", self.source)
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, ""))
+        self.assertIn("let shadow = async || {", formatted.stdout)
+        self.write(formatted.stdout)
+        self.assertEqual(invoke("fmt", "--check", self.source).returncode, 0)
+
+    def test_async_closures_reject_real_borrows_at_the_async_token(self):
+        prelude = '''module proof;
+struct Store {
+    value: i32;
+    fn read(&self, n: i32) -> i32 { self.value + n }
+}
+struct Server;
+fn main() {
+    let server = Server {};
+    let store = Store { value: 4 };
+    let label = String::from("value");
+    let view = &label;
+    let None = &label;
+'''
+        for statement, capture in (
+            ("server.on_store(async |request| store.read(request));", "store"),
+            ("let f = async || { let store = store.value; store };", "store"),
+            ("let f = async || view;", "view"),
+            ("let f = async || label.clone();", "label"),
+            ("let f = async || io::println(label);", "label"),
+            ("let f = async || text::byte_len(label);", "label"),
+            ("let f = async || String::from(label);", "label"),
+            ("let f = async || { if let None = (Option::None as Option<i32>) { io::println(None); } };", "None"),
+        ):
+            with self.subTest(statement=statement):
+                line = prelude.count("\n") + 1
+                diagnostic = self.reject(prelude + statement + "\n}\n", "E_BORROW", line)
+                self.assertIn(f":{line}:{statement.index('async') + 1}: [E_BORROW]", diagnostic)
+                self.assertIn(f"cannot capture a borrow of `{capture}`", diagnostic)
+
+    def test_async_closures_preserve_owned_capture_and_borrowed_parameter_boundaries(self):
+        for body, code, message in (
+            ("let owned = String::from(\"x\"); let handler = async || owned;", "E_TYPE", "capturing owned value"),
+            ("let owned = String::from(\"x\"); let handler = async || { io::println(owned); owned };", "E_TYPE",
+             "capturing owned value"),
+            ("let handler = async |c: &Cell<i32>| c.get();", "E_BORROW", "cannot take a borrowed parameter"),
+            ("let handler = async |s: &str| { io::println(s); };", "E_BORROW", "cannot take a borrowed parameter"),
+            ("let c = Cell::new(3); (async |item| item.get())(&c).await;", "E_BORROW", "cannot take a borrowed parameter"),
+            ("let handler = async || 4; handler();", "E_TYPE", "await the call directly"),
+            ("let handler = async || {}; task::scope(async |s| { s.spawn(handler()); }).await;", "E_TYPE",
+             "a local closure cannot be submitted as a task"),
+            ("var values = Vec::<i32>::new(); values.retain(async |n| n != 0);", "E_TYPE",
+             "Vec.retain requires a non-capturing closure"),
+        ):
+            with self.subTest(body=body):
+                source = f"module proof;\nasync fn main() {{\n{body}\n}}\n"
+                self.assertIn(message, self.reject(source, code, 3))
+
+    def test_async_closures_respect_nominal_functions_and_variants_that_shadow_observers(self):
+        for declaration, path in (
+            ("struct text { fn byte_len(value: String) -> i32 { 7 } }", "text::byte_len"),
+            ("enum io { println(String) }", "io::println"),
+        ):
+            with self.subTest(path=path):
+                head = f'module proof;\n{declaration}\nfn main() {{ let value = String::from("owned");\n'
+                moved = self.reject(head + f"let _ = {path}(value); let _ = value;\n}}", "E_MOVE", 4)
+                self.assertIn("use of moved value 'value'", moved)
+                diagnostic = self.reject(head + f"let _ = async || {path}(value);\n}}", "E_TYPE", 4)
+                self.assertIn(":4:9: [E_TYPE] capturing owned value `value`", diagnostic)
+
     @unittest.skipUnless(os.name == "posix", "interactive CLI")
     def test_general_closures_keep_the_callers_revision_during_reload(self):
         source = '''module proof;

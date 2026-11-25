@@ -2340,7 +2340,7 @@ private:
                 return !is_reserved(cur_.text) || cur_.text == "true" || cur_.text == "false" ||
                        cur_.text == "self" || cur_.text == "if" || cur_.text == "match" ||
                        cur_.text == "while" || cur_.text == "for" || cur_.text == "break" ||
-                       cur_.text == "continue" || cur_.text == "move";
+                       cur_.text == "continue" || cur_.text == "move" || async_closure_start();
             case Tok::Punct:
                 return is_punct("(") || is_punct("[") || is_punct("-") || is_punct("!") || is_punct("&") ||
                        (is_punct("{") && allow_struct_literal_);
@@ -2783,11 +2783,21 @@ private:
         expect_punct(")", "to close the argument list");
     }
 
-    Expr parse_closure(bool moving) {
+    bool async_closure_start() const {
+        if (!is_word("async")) return false;
+        Lexer probe = lexer_;
+        try {
+            const Token next = probe.next();
+            return next.kind == Tok::Punct && (next.text == "|" || next.text == "||");
+        } catch (const Diagnostic&) { return false; }
+    }
+
+    Expr parse_closure(bool moving, bool asynchronous = false) {
         const Position pos = cur_.pos;
         DepthGuard guard(*this, pos);
-        if (moving) advance();
+        if (moving || asynchronous) advance();
         Expr closure = make_node(moving ? Expr::Kind::MoveClosure : Expr::Kind::Closure, pos, {});
+        closure.closure_async = asynchronous;
         if (is_punct("||")) {
             advance();
         } else {
@@ -2816,7 +2826,7 @@ private:
             advance();
             closure.closure_result = parse_type();
         }
-        if (moving || !closure.closure_result.name.empty() || is_punct("{")) {
+        if (moving || (!asynchronous && !closure.closure_result.name.empty()) || is_punct("{")) {
             parse_block(closure.body, moving ? "move closure body" : "closure body");
         } else {
             Expr tail = parse_expression();
@@ -2850,6 +2860,7 @@ private:
                 }
                 if (cur_.text == "if" || cur_.text == "while") return parse_conditional();
                 if (cur_.text == "move") return parse_closure(true);
+                if (async_closure_start()) return parse_closure(false, true);
                 if (cur_.text == "match") return parse_match();
                 if (cur_.text == "for") return parse_for();
                 if (cur_.text == "break" || cur_.text == "continue") return parse_jump();

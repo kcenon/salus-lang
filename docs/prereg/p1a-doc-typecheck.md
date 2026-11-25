@@ -681,3 +681,22 @@ python3 -IB tests/doc/test_compiler_examples.py -k original_optional
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 python3 -IB tools/verify.py --hazard HZ-P0-13 --json
 ```
+
+## 비동기 핸들러의 대여 캡처
+
+일반 `async |…|`와 `async ||`의 식·블록 본문을 읽는다. 바깥 지역을 실제로 대여해야 하는 캡처는 클로저의 `async` 위치에서 `E_BORROW`다. 이미 빌린 값, 명시적인 공유 대여, 공유·배타 수신자의 호출 등에서 캡처를 찾는다. 매개변수·지역 선언·패턴·태스크 범위 바인더가 같은 이름을 가리는 경우 그 이름은 바깥 캡처가 아니다. 지원 경로는 비캡처 클로저의 지역 바인딩 및 즉시 호출이다. 호출 결과는 만든 자리에서 await하며, 즉시 호출의 생략한 매개변수 타입은 실제 인자가 정한다. AST·MIR·네이티브에서 같은 결과를 확인했다. 일반 콜백 등록, 소유 캡처와 독립 `async move`는 남아 있고 기존 `task::scope` 경로는 계속 동작한다. [§8.5 대여 규칙](../08-roadmap.md#85-p1a의-핵심-난제-대여-검사기) · [CLI 회귀](../../tests/prototype/test_cli.py)
+
+| 원문 | 진단을 확인한 축소 문맥 | 전체 원문의 검사 |
+|---|---|---|
+| README | 65행 19열 `E_BORROW` (`quarantine`) | 66행 17열의 튜플 `let`에서 `E_SYNTAX` |
+| §6.2 | 92행 19열 `E_BORROW` (`archive`), 97행 18열 `E_BORROW` (`index`) | 93행 17열의 튜플 `let`에서 `E_SYNTAX` |
+| 독립 게이트웨이 | 106행 21열과 151행 19열 `E_BORROW` (`ctx`) | 첫 오류는 29행 1열의 모듈 속성 `E_SYNTAX`. 107행 55열과 134행 21열의 구문 진단이 뒤따른다 |
+
+축소 문맥에서는 원문의 핸들러 헤더와 대표 대여 식을 원래 행에 두고 합성 수신자와 서명을 붙였다. 같은 이름의 선언을 클로저 안으로 옮기는 대조에서는 대여 진단 대신 지원 범위 밖의 콜백 인자를 보고한다. 전체 원문은 그대로 검사했다. `a7579f9`와 비교하면 지정 행 불일치 세 건이 차단으로 바뀌고, 해당 다섯 기대 행은 전체 검사에서 모두 미관측이다. 전체 원문 98건은 일반 통과 58건, 지정 진단 일치 4건, 차단 29건, 유보 7건이다. 기대 진단 21개는 일치 6개, 미관측 9개, 유보 6개다. 차단 29건 중 첫 진단이 구문 오류인 원문은 19건이다. 안내서 31건을 합친 설계 문법은 129/129다. [원문 위치와 가림 대조](../../tests/doc/test_compiler_examples.py) · [README 원문](../../README.md#2-맛보기) · [§6.2 원문](../06-pacs-3d.md#62-pacs-네트워크-서비스dimse) · [게이트웨이 원문](../../examples/radiology_gateway.sal)
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k test_async_closures
+python3 -IB tests/doc/test_compiler_examples.py -k async_handler
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```
