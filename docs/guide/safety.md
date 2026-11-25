@@ -297,20 +297,29 @@ audit:a
 
 ## 실패를 값으로: Result와 ?
 
-Salus에는 예외가 없다. 실패할 수 있는 함수는 `Result<T>`를 돌려주고, 호출자는 `match`로 나누거나 `?`로 위로 넘긴다.
+Salus에는 예외가 없다. 실패할 수 있는 함수는 `Result<T, E>`를 돌려주고, 호출자는 `match`로 나누거나 `?`로 위로 넘긴다. `Result<T>`는 기본 오류 타입 `Error`를 쓴다.
 
 ```salus
 module narrow;
 
-fn to_byte(value: i32) -> Result<u8> {
-    let small = u8::try_from(value)?;           // 실패면 여기서 같은 오류를 돌려주고 끝난다
-    Result::Ok(small)
+enum CountError { OutOfRange(i32) }
+
+fn to_byte(value: i32) -> Result<u8, CountError> {
+    match u8::try_from(value) {
+        Result::Ok(byte) => Result::Ok(byte),
+        Result::Err(_) => Result::Err(CountError::OutOfRange(value)),
+    }
+}
+
+fn print_byte(value: i32) -> Result<void, CountError> {
+    let byte = to_byte(value)?;                // 실패면 같은 CountError를 그대로 돌려준다
+    io::println(byte);
 }
 
 fn report(value: i32) {
-    match to_byte(value) {
-        Result::Ok(byte) => io::println(byte),
-        Result::Err(_) => io::println("out of range"),
+    match print_byte(value) {
+        Result::Ok => {},
+        Result::Err(CountError::OutOfRange(_)) => io::println("out of range"),
     }
 }
 
@@ -326,9 +335,9 @@ out of range
 ```
 
 - `Result`를 받고도 쓰지 않으면 `E_TYPE`(`unused Result`)이다. 일부러 버리려면 `let _ = …;`으로 적는다.
-- `?`는 `Result`를 돌려주는 함수 안에서만 쓸 수 있다.
-- 현재 오류 타입은 내장 `Error` 하나이고, 검사하는 변환은 `u8::try_from(i32)`다. 사용자 정의 오류 타입과 선택 타입 `T?`는 후속 범위다.
-- 성공 타입에는 구조체·열거형도 쓸 수 있다(`Result<Volume>`).
+- `?`는 오류 타입이 같은 `Result`를 돌려주는 함수 안에서 쓴다. 성공 타입은 달라도 된다. 다른 오류 타입으로 바꿀 때는 예제처럼 `match`로 변환한다.
+- 오류에는 선언한 구조체·열거형을 쓸 수 있다. `Result::Err(error)`에 소유 값을 넣으면 결과가 소유권을 받는다.
+- 성공에는 스칼라, 구조체, 열거형 등 값 타입을 쓸 수 있다. `Result<void, E>`가 정상적으로 끝나면 `Result::Ok`를 돌려준다. `Result<_>`는 기본 `Error`를 두고 성공 타입을 추론한다.
 
 ## 패닉: 계속할 수 없는 오류
 

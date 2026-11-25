@@ -84,8 +84,9 @@ public:
             const auto& info = *type.structure;
             const auto [id, added] = [&]() -> std::pair<Index, bool> {
                 if (detail::is_checked_result(type)) {
-                    const auto& payload = info.variants.front().fields;
-                    const Type shape = payload.empty() ? Type::Unit : lower(payload.front(), pos);
+                    const auto shape = std::pair{
+                        lower(detail::result_success_type(info), pos),
+                        lower(detail::result_error_type(info), pos)};
                     const auto [it, fresh] = results_.try_emplace(shape, module_.structures.size());
                     return {it->second, fresh};
                 }
@@ -126,7 +127,7 @@ private:
     std::map<detail::Kind, Index> resources_;
     std::map<std::pair<Type, std::int32_t>, Index> shapes_;
     std::unordered_map<const detail::StructInfo*, Index> structs_;
-    std::map<Type, Index> results_;
+    std::map<std::pair<Type, Type>, Index> results_;
     std::map<PointKey, Index> point_spaces_;
 };
 
@@ -1064,7 +1065,8 @@ private:
         const Index mark = active_.size();
         Index err = value;
         if (fn_.slots.at(value) != fn_.result) {
-            const Index error = slot(types_.lower(detail::checked_error_type(), e.pos));
+            const auto& result = *analysis_.exprs.at(&operand).type.structure;
+            const Index error = slot(types_.lower(detail::result_error_type(result), e.pos));
             auto& field = fn_.code[append(Op::TakeField, e.pos, error, {value})];
             field.target = 1;
             field.integer = 1;

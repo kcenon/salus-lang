@@ -272,6 +272,7 @@ bool same_type(const Type& a, const Type& b) {
         if (a.structure == b.structure) return true;
         if (a.structure->result_kind != StructInfo::ResultKind::Concrete ||
             b.structure->result_kind != StructInfo::ResultKind::Concrete) return false;
+        if (!same_type(result_error_type(*a.structure), result_error_type(*b.structure))) return false;
         return std::ranges::equal(a.structure->variants.front().fields, b.structure->variants.front().fields,
             [](const Type& x, const Type& y) {
                 return same_type(x, y) && leaf_type(x).quantity == leaf_type(y).quantity &&
@@ -451,7 +452,8 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named, int 
     if (is_shared_structure_parameter(raw))
         fail(pos, "E_TYPE", "a shared structure reference is only allowed as a synchronous parameter");
     const std::string s = compact(raw);
-    if (const StructInfo* info = named(s, pos, TypeLookup::Ordinary)) return struct_type(*info);
+    const std::string name = raw.starts_with("Result<") ? std::string(raw) : s;
+    if (const StructInfo* info = named(name, pos, TypeLookup::Ordinary)) return struct_type(*info);
     if (s.empty() || s == "void") {
         return void_type();
     }
@@ -474,8 +476,6 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named, int 
     if (s == "TcpStream") return simple_type(Kind::TcpStream);
     if (s == "task::Priority") return simple_type(Kind::JobPriority);
     if (s == "Range<i32>") return simple_type(Kind::Range);
-    if (s.starts_with("Result<"))
-        fail(pos, "E_TYPE", "supported Result types have a struct, enum, u8 or void success type and the built-in Error");
     if (s == "Range" || s.starts_with("Range<"))
         fail(pos, "E_TYPE", "unsupported range type `" + s + "`; write Range<i32>");
     if (s == "bool") {
@@ -964,36 +964,56 @@ private:
         return nullptr;
     }
 
-    // 같은 명목 성공 타입에는 같은 레이아웃을 쓴다. 필드를 모으는 동안 아직 검사하지 않은
-    // 타입도 참조할 수 있으므로 깊이·보호·소멸자 정보는 구조체의 레이아웃 검사에서 확정한다.
-    const StructInfo* nominal_result(std::string_view args, Position pos) const {
-        const auto comma = args.find(',');
-        if (comma != args.npos && (args.substr(comma + 1) != "Error" ||
-            (local_types_ && local_types_->find("Error")) ||
-            analysis_.structures.contains(scoped_name(pos.file, "Error")) || selected_type("Error", pos)))
-            return nullptr;
-        const std::string success_name(args.substr(0, comma));
-        const auto sep = success_name.find("::");
-        if (sep == success_name.npos ? !is_identifier(success_name) :
-            !is_identifier(success_name.substr(0, sep)) || !is_identifier(success_name.substr(sep + 2)))
-            return nullptr;
-        const auto* success = nominal(success_name, pos);
-        if (!success || success == checked_error_type().structure) return nullptr;
-        const Type payload = struct_type(*success);
-        auto [entry, added] = analysis_.nominal_results.try_emplace(success, "Result<" + type_text(payload) + ">",
-            std::vector<std::pair<std::string, std::vector<Type>>>{{"Ok", {payload}}, {"Err", {checked_error_type()}}},
-            StructInfo::ResultKind::Concrete);
-        auto& result = entry->second;
-        if (added) {
-            result.decl.pos = pos;
-            result.info.state = StructInfo::State::New;
-            result.decl.variants->front().fields.front().pos = pos;
+    static ExplicitResultKey result_key(const Type& success, const Type& error) {
+        const auto& leaf = leaf_type(success);
+        // 셀마다 위치가 다시 시작한다. 지역 명목 타입이나 좌표 표지는 같은 철자와
+        // 행·열이더라도 선언의 식별자를 공유하지 않는다. 중첩 Result는 이미 intern한 타입을 참조한다.
+        return {type_identity(success), leaf.structure, leaf.frame.marker.get(), leaf.target.marker.get(), error.structure};
+    }
+
+    // Result의 바깥 구분자만 찾는다. 안쪽 타입 인자와 단위의 표기를 보존한다.
+    const StructInfo* explicit_result(std::string_view args, Position pos) const {
+        std::size_t comma = args.npos;
+        int depth = 0;
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            const char ch = args[i];
+            if (ch == ',' && depth == 0) { comma = i; break; }
+            if (ch == '<' || ch == '[') ++depth;
+            if (ch == '>' || ch == ']') --depth;
         }
-        if (success->state == StructInfo::State::Ready) {
+        const Type success = parse_type(args.substr(0, comma), pos, named_type());
+        const Type error = comma == args.npos ? checked_error_type() :
+            parse_type(args.substr(comma + 1), pos, named_type());
+        if (error.kind != Kind::Struct || is_checked_result(error) || error.structure->vector_element)
+            fail(pos, "E_TYPE", "a Result error type must be a named struct or enum");
+        const auto& leaf = leaf_type(success);
+        if (leaf.text_view || leaf.kind == Kind::CellRef || leaf.kind == Kind::Closure || leaf.kind == Kind::TaskScope)
+            fail(pos, "E_TYPE", "a Result success type must be a storable value or void");
+        const bool builtin = error.structure == checked_error_type().structure;
+        if (builtin && (success.kind == Kind::Void || success.kind == Kind::UInt8))
+            return checked_result_type(success.kind == Kind::UInt8).structure;
+
+        // 양쪽 페이로드 타입이 완성돼야 깊이·보호·소멸자 정보를 확정할 수 있다.
+        const auto key = result_key(success, error);
+        if (const auto existing = analysis_.explicit_results.find(key); existing != analysis_.explicit_results.end())
+            return &existing->second.info;
+        const std::string shown = (success.owned_text ? "String" : type_text(success));
+        const std::string name = "Result<" + shown + (builtin ? "" : ", " + type_text(error)) + ">";
+        std::vector<std::pair<std::string, std::vector<Type>>> variants{
+            {"Ok", success.kind == Kind::Void ? std::vector<Type>{} : std::vector<Type>{success}}, {"Err", {error}}};
+        auto entry = analysis_.explicit_results.try_emplace(key, name, std::move(variants),
+                                                             StructInfo::ResultKind::Concrete).first;
+        auto& result = entry->second;
+        result.decl.pos = pos;
+        result.info.state = StructInfo::State::New;
+        for (auto& variant : *result.decl.variants)
+            for (Parameter& field : variant.fields) field.pos = pos;
+        if ((!leaf.structure || leaf.structure->state == StructInfo::State::Ready) &&
+            error.structure->state == StructInfo::State::Ready) {
             try {
                 resolve_layout(result.info, 0);
             } catch (...) {
-                if (added) analysis_.nominal_results.erase(entry);
+                analysis_.explicit_results.erase(entry);
                 throw;
             }
         }
@@ -1032,14 +1052,8 @@ private:
 
     // 타입 표기 `Name` 또는 `한정자::Name`을 path가 있는 위치(pos.file)에서 해석한다. 사용자 타입이 아니면 nullptr.
     const StructInfo* nominal(const std::string& path, Position pos, TypeLookup lookup = TypeLookup::Ordinary) const {
-        if (path == "Result<u8>" || path == "Result<void>")
-            return checked_result_type(path == "Result<u8>").structure;
-        if ((path == "Result<u8,Error>" || path == "Result<void,Error>") &&
-            !(local_types_ && local_types_->find("Error")) &&
-            !analysis_.structures.contains(scoped_name(pos.file, "Error")) && !selected_type("Error", pos))
-            return checked_result_type(path == "Result<u8,Error>").structure;
         if (path.starts_with("Result<") && path.ends_with('>'))
-            return nominal_result(std::string_view(path).substr(7, path.size() - 8), pos);
+            return explicit_result(std::string_view(path).substr(7, path.size() - 8), pos);
         if (path.starts_with("Vec<") && path.ends_with('>'))
             return vector_type(std::string_view(path).substr(4, path.size() - 5), pos);
         const auto sep = path.find("::");
@@ -1116,8 +1130,8 @@ private:
     void require_visible(const Type& type, Position at, const std::string& what) const {
         const Type& leaf = leaf_type(type);
         if (is_checked_result(leaf)) {
-            const auto& payload = leaf.structure->variants.front().fields;
-            if (!payload.empty()) require_visible(payload.front(), at, what);
+            require_visible(result_success_type(*leaf.structure), at, what);
+            require_visible(result_error_type(*leaf.structure), at, what);
             return;
         }
         const auto* structure = leaf.kind == Kind::Struct ? leaf.structure : nullptr;
@@ -1173,8 +1187,8 @@ private:
                     if (child.vector_element) {
                         resolve_layout(analysis_.vectors.at(detail::type_identity(*child.vector_element)).info, nesting + 1);
                     } else if (is_checked_result(leaf)) {
-                        const auto* payload = child.variants.front().fields.front().structure;
-                        resolve_layout(analysis_.nominal_results.at(payload).info, nesting + 1);
+                        const auto key = result_key(result_success_type(child), result_error_type(child));
+                        resolve_layout(analysis_.explicit_results.at(key).info, nesting + 1);
                     } else {
                         const Structure& decl = *child.decl;
                         resolve_layout(analysis_.structures.at(scoped_name(decl.pos.file, decl.name)), nesting + 1);
@@ -1580,10 +1594,10 @@ private:
     }
 
     void infer_result_from(const Type& expected, const Type& actual, Position at) {
-        if (unresolved_result(expected) && is_checked_result(actual) && !unresolved_result(actual)) {
-            const auto& payload = actual.structure->variants.front().fields;
-            finish_result(payload.empty() ? void_type() : payload.front(), at);
-        }
+        if (!unresolved_result(expected) || !is_checked_result(actual) || unresolved_result(actual)) return;
+        require_signature_type(result_error_type(*expected.structure), result_error_type(*actual.structure), at,
+                               "inferred Result error type");
+        finish_result(result_success_type(*actual.structure), at);
     }
 
     // 서명과 먼저 확인한 식이 같은 임시 Result를 가리킨다. 그 레이아웃을 제자리에서
@@ -2526,7 +2540,7 @@ private:
         fail(e.pos, "E_TYPE", "unsupported expression");
     }
 
-    // 성공 값은 피연산자의 Ok에서 꺼낸다. Err일 때는 공통 Error 값을 현재 함수의
+    // 성공 값은 피연산자의 Ok에서 꺼낸다. Err일 때는 같은 오류 값을 현재 함수의
     // 반환 레이아웃으로 다시 감싸므로 피연산자와 반환형의 성공 타입이 달라도 된다.
     Type check_propagation(const Expr& e, const Scope& scope) {
         if (current_function_->parameter_default)
@@ -2540,9 +2554,10 @@ private:
         if (target.kind == Kind::Never) return record(e, target);
         if (!is_checked_result(target))
             fail(e.pos, "E_TYPE", "`?` expects a Result operand");
+        require_signature_type(result_error_type(*returned.structure), result_error_type(*target.structure), e.pos,
+                               "`?` error type");
         ExprInfo info;
-        const auto& fields = target.structure->variants.front().fields;
-        info.type = fields.empty() ? void_type() : fields.front();
+        info.type = result_success_type(*target.structure);
         info.propagation_result = returned.structure;
         return record(e, std::move(info));
     }
@@ -5843,7 +5858,8 @@ private:
                 co_return moved;
             }
             if (object.structure == meta.propagation_result) return_value(std::move(value));
-            return_value(make_variant(meta.propagation_result, 1, {object.slots.at(1)}));
+            Value error = std::exchange(object.slots.at(1), Value{});
+            return_value(make_variant(meta.propagation_result, 1, {std::move(error)}));
         }
         case Expr::Kind::Unary: {
             if (e.text == "&") {
@@ -6410,23 +6426,38 @@ struct CellMetadata {
     }
     static bool keeps_marker(const Type& type, const StructInfo* marker) {
         const Type& leaf = leaf_type(type);
+        if (marker->coordinate_marker && (leaf.frame.marker == marker->coordinate_marker ||
+                                          leaf.target.marker == marker->coordinate_marker))
+            return true;
         if (leaf.kind != Kind::Struct) return false;
         if (leaf.structure == marker) return true;
         if (!is_checked_result(leaf)) return false;
-        const auto& payload = leaf.structure->variants.front().fields;
-        return !payload.empty() && keeps_marker(payload.front(), marker);
+        return keeps_marker(result_success_type(*leaf.structure), marker) ||
+               keeps_marker(result_error_type(*leaf.structure), marker);
     }
     ~CellMetadata() {
         erase(cell);
         auto& markers = analysis.local_structures;
-        const auto unused = std::remove_if(markers.begin() + module_markers, markers.end(), [&](const auto& marker) {
+        std::unordered_set<const StructInfo*> unused;
+        for (auto marker = markers.begin() + module_markers; marker != markers.end(); ++marker) {
+            const auto* info = &(*marker)->info;
             const bool bound = std::ranges::any_of(bindings.types.locals, [&](const auto& binding) {
-                return keeps_marker(binding.second, &marker->info);
+                return keeps_marker(binding.second, info);
             });
-            if (!bound) analysis.nominal_results.erase(&marker->info);
-            return !bound;
+            if (!bound) unused.insert(info);
+        }
+        // 중첩 Result가 다른 Result를 가리킬 수 있어 삭제 대상을 먼저 모두 모은다.
+        std::unordered_set<const StructInfo*> expired;
+        for (const auto& [key, result] : analysis.explicit_results) {
+            if (std::ranges::any_of(unused, [&](const StructInfo* marker) {
+                    return keeps_marker(struct_type(result.info), marker);
+                }))
+                expired.insert(&result.info);
+        }
+        std::erase_if(analysis.explicit_results, [&](const auto& entry) { return expired.contains(&entry.second.info); });
+        std::erase_if(markers, [&](const auto& marker) {
+            return unused.contains(&marker->info);
         });
-        markers.erase(unused, markers.end());
     }
 };
 
@@ -6587,6 +6618,24 @@ bool detail::is_unit_result(const Type& type) {
         type.structure->variants.front().fields.empty();
 }
 
+const detail::Type& detail::result_success_type(const StructInfo& result) {
+    static const Type unit;
+    const auto& fields = result.variants.front().fields;
+    return fields.empty() ? unit : fields.front();
+}
+
+const detail::Type& detail::result_error_type(const StructInfo& result) {
+    return result.variants.at(1).fields.front();
+}
+
+std::size_t detail::ExplicitResultHash::operator()(const ExplicitResultKey& key) const {
+    std::size_t hash = std::hash<std::string>{}(key.success_type);
+    for (const void* identity : std::array<const void*, 4>{key.success_nominal, key.success_frame,
+                                                            key.success_target, key.error_nominal})
+        hash = hash * 31 + std::hash<const void*>{}(identity);
+    return hash;
+}
+
 detail::Analysis detail::analyze(const Program& program, bool require_main, Callers* callers, Effects* effects,
                                  const MarkerIdentities* markers) {
     Analysis analysis;
@@ -6656,13 +6705,14 @@ std::string detail::type_spelling(const Type& type) {
 
 std::string detail::type_identity(const Type& type) {
     if (is_checked_result(type)) {
-        const auto& fields = type.structure->variants.front().fields;
-        return "Result<" + (fields.empty() ? "void" : type_identity(fields.front())) + ">";
+        return "Result<" + type_identity(result_success_type(*type.structure)) + "," +
+               type_identity(result_error_type(*type.structure)) + ">";
     }
     if (type.kind == Kind::Array)
         return "[" + type_identity(*type.element) + ";" + std::to_string(type.length) + "]";
     if (type.kind == Kind::Struct) {
         const StructInfo& structure = *type.structure;
+        if (&structure == checked_error_type().structure) return "builtin:Error";
         if (structure.vector_element) return "Vec<" + type_identity(*structure.vector_element) + ">";
         if (structure.coordinate_marker) return "struct:" + structure.coordinate_marker->qualified_name;
         return "nominal:" + scoped_name(structure.decl->pos.file, structure.decl->name);

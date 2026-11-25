@@ -528,3 +528,25 @@ python3 -IB tests/doc/test_compiler_examples.py
 python3 -IB tests/doc/test_guide_examples.py
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
+
+## Result의 명목 오류 타입
+
+`Result<T, E>`에서 `E`는 선언한 구조체·열거형이고, `T`에는 수량 같은 스칼라와 저장할 수 있는 집합체 또는 `void`를 쓴다. 별칭이 같은 선언을 가리키면 타입이 같고, 서로 다른 모듈이나 블록의 동명 선언은 구별한다. `Result<T>`와 `Result<_>`는 기본 제공 `Error`를 쓴다. 같은 이름의 사용자 오류는 명시한 `Result<T, Error>`에서 일반 이름 해석으로 고른다. 기본 타입을 쓰는 기존 `u8::try_from`의 변환과 호출 위치는 유지된다.
+
+`Result::Ok`와 `Result::Err`는 기대한 타입에서 페이로드를 검사한다. `match`는 오류의 변형을 분해할 수 있다. `?`에서 성공 타입이 달라져도 원래 오류를 옮기며, 오류 타입이 다르면 검사 단계에서 거부한다. 두 변형의 비공개 타입, 레이아웃 순환, 보호 필드, 소멸자 효과를 함께 검사한다. AST·MIR·네이티브에서 같은 타입의 반환과 다른 성공 타입으로 재구성하는 실패를 대조했다. 사후조건이 패닉을 내면 보유한 오류와 지역 값을 한 번씩 소멸시킨다. AST REPL은 셀 사이에 소유 결과를 보존하고, 서로 다른 셀의 같은 행·열에 선언한 명목 성공·오류 타입과 좌표 표지를 나누어 유지한다. 네이티브 REPL에서는 한 셀 안에서 결과를 분해할 수 있고 셀 사이의 저장은 기존 복사 타입 범위다. [실행·분해·REPL 회귀](../../tests/prototype/test_cli.py)
+
+- **§2.8** · 원문 `Result<String?>`의 선택 타입은 **219행 46열**에서 `E_SYNTAX`다. 이 블록은 DB 서명, 선택 타입·체이닝과 `??`를 함께 쓴다. `Ok(…)`·`Err(…)`의 비한정 표기도 별도 후속 문법이며, 이번 구현은 `Result::Ok`·`Result::Err`로 같은 오류 값을 처리한다. [§2.8 원문](../02-syntax.md#28-오류와-옵셔널)
+- **§3.4** · 전체 원문은 독립 함수의 수신자가 나오는 **82행 13열**에서 `E_SYNTAX`다. 합성 `Pump`에 원문을 그대로 두면 `PumpError` 선언이 없어 **82행 41열**에서 `E_TYPE`이다. 합성 오류 열거형을 추가하면 원문 서명은 통과하고 전체 메서드의 계약은 **84행 23열** `MAX_RATE`의 `E_NAME`까지 진행한다. [§3.4 원문](../03-safety.md#34-계약)
+- **§7.3** · 전체 원문은 `RateError` 선언이 없어 **116행 39열**에서 `E_TYPE`이다. 원문에 이름이 나오는 두 변형으로 합성 열거형을 만들면 원문 `Result<f64[mL/h], RateError>` 서명은 통과한다. 전체 블록의 다음 진단은 **117행 32열** `map_or`에 넘기는 클로저의 `E_TYPE`이다. 진단 상한을 높인 대조에서 **132행 40열**의 비한정 `Err`와 **139행 23열**의 `f64::NAN`도 각각 `E_NAME`, `E_SYNTAX`로 남는다. [§7.3 원문](../07-regulatory.md#73-추적성) · [세 원문 대조 시험](../../tests/doc/test_compiler_examples.py)
+
+설계 문법 129건은 모두 통과했다. 원문 98건의 컴파일러 결과는 일반 통과 57건, 지정 진단 일치 4건, 차단 27건, 지정 진단 불일치 3건, 유보 7건이다. 차단·불일치의 최초 `E_SYNTAX`는 20건이다.
+
+네이티브 REPL의 기본 인자 리로드 회귀가 표준 오류의 줄바꿈을 별도 읽기로 받았을 때 종료 후 남은 바이트를 보고했다. 시험의 진단 읽기가 찾은 줄의 끝까지 기다리도록 수정했다. 코드 표시, 본문, 줄바꿈을 나눈 모의 읽기와 여러 줄 표시로 검증했으며, 기본 인자 회귀는 전체 진단과 종료 뒤 빈 표준 오류를 모두 확인한다. [REPL 회귀](../../tests/prototype/test_cli.py)
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k custom_result -k nominal_result -k inferred_result
+python3 -IB tests/doc/test_compiler_examples.py
+python3 -IB tests/doc/test_guide_examples.py
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```

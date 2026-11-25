@@ -285,8 +285,9 @@ class CompilerExamples(unittest.TestCase):
         self.assertEqual(location, (82, 13, "E_SYNTAX", "source"))
         self.assertIn("expected a parameter name", diagnostic)
 
-        def check_method(path, line, owner, rows):
-            source = "\n".join(["module receiver;", *([""] * (line - 3)), owner, *rows, "}", ""])
+        def check_method(path, line, owner, rows, declarations=()):
+            source = "\n".join(["module receiver;", *declarations, *([""] * (line - 3 - len(declarations))),
+                                owner, *rows, "}", ""])
             return subprocess.run([SALUS, "check", "--library", "--doc-omissions", "--stdin", path],
                                   input=source, text=True, capture_output=True, timeout=10)
 
@@ -297,7 +298,42 @@ class CompilerExamples(unittest.TestCase):
         rate = check_method(pump.path, 82, "struct Pump { rate: f64[mL/h];", pump.lines)
         self.assertEqual((rate.returncode, rate.stdout), (1, ""))
         self.assertIn(f"{pump.path}:82:41: [E_TYPE]", rate.stderr)
-        self.assertIn("built-in Error", rate.stderr)
+        self.assertIn("unsupported type `PumpError`", rate.stderr)
+        declarations = ["enum PumpError { Unavailable }"]
+        context = check_method(pump.path, 82, "struct Pump { rate: f64[mL/h];", pump.lines, declarations)
+        self.assertEqual((context.returncode, context.stdout), (1, ""))
+        self.assertIn(f"{pump.path}:84:23: [E_NAME] unknown name `MAX_RATE`", context.stderr)
+        signature = check_method(pump.path, 82, "struct Pump { rate: f64[mL/h];",
+                                 [pump.lines[0] + " { ... }"], declarations)
+        self.assertEqual((signature.returncode, signature.stdout, signature.stderr), (0, "", ""))
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_result_examples_distinguish_error_types_from_other_missing_context(self):
+        snippets = {(item.path, item.line): item for item in scan(ROOT)[1]}
+        def check(snippet):
+            marker = {"path": snippet.path, "line": snippet.line, "kind": snippet.kind,
+                      "mode": "normal", "detail": "normal", "expectations": []}
+            result = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {})
+            self.assertEqual(result["status"], "blocked", result)
+            return result["diagnostics"][0]
+
+        optional = check(snippets["docs/02-syntax.md", 219])
+        self.assertEqual((optional["line"], optional["column"], optional["code"]), (219, 46, "E_SYNTAX"))
+        rate = snippets["docs/07-regulatory.md", 114]
+        raw = check(rate)
+        self.assertEqual((raw["line"], raw["column"], raw["code"]), (116, 39, "E_TYPE"))
+        self.assertIn("unsupported type `RateError`", raw["message"])
+
+        prefix = ["module rates;", "enum RateError { Invalid, AboveLimit }"]
+        command = [SALUS, "check", "--library", "--doc-omissions", "--stdin", rate.path]
+        declaration = ["", "", rate.lines[116 - rate.line] + " { ... }"]
+        source = "\n".join([*prefix, *([""] * (rate.line - len(prefix) - 1)), *rate.lines, ""])
+        restored = subprocess.run(command, input=source, text=True, capture_output=True, timeout=10)
+        self.assertEqual((restored.returncode, restored.stdout), (1, ""))
+        self.assertIn(f"{rate.path}:117:32: [E_TYPE] call a closure", restored.stderr)
+        signature = "\n".join([*prefix, *([""] * (rate.line - len(prefix) - 1)), *declaration, ""])
+        accepted = subprocess.run(command, input=signature, text=True, capture_output=True, timeout=10)
+        self.assertEqual((accepted.returncode, accepted.stdout, accepted.stderr), (0, "", ""))
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_fhir_await_line_in_a_minimal_shared_receiver_context(self):

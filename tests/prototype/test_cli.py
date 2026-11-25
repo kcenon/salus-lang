@@ -922,14 +922,22 @@ fn main() {
             "lib/bridge.sal": "module lib.bridge; import lib.source.{value as selected}; export fn call() { selected(); }\n",
         })
         self.modules({"lib/errors.sal": "module lib.errors; export enum Error { Failure }\n"})
-        self.write("module experiment; import lib.errors.{Error}; "
-                   "fn make() -> Result<void, Error> {} fn main() {}")
-        explicit = invoke("check", self.source)
-        self.assertEqual((explicit.returncode, explicit.stdout), (1, ""))
-        self.assertIn("[E_TYPE] supported Result types", explicit.stderr)
-        self.write("module experiment; import lib.errors.{Error}; "
-                   "fn make() -> Result<void> {} fn main() { let _ = make(); }")
-        self.assertEqual(invoke("check", self.source).returncode, 0)
+        selected_error = '''module experiment; import lib.errors.{Error};
+fn selected() -> Result<void, Error> { Result::Err(Error::Failure) }
+fn builtin() -> Result<void> { let _ = u8::try_from(256)?; }
+'''
+        self.write(selected_error + '''fn main() {
+    match selected() { Result::Ok => {}, Result::Err(Error::Failure) => io::println(1) };
+    match builtin() { Result::Ok => {}, Result::Err(_) => io::println(2) };
+}
+''')
+        self.assert_engines((0, "1\n2\n", ""))
+        for signature, call in (("Result<void>", "selected()"), ("Result<void, Error>", "builtin()")):
+            with self.subTest(signature=signature):
+                error = self.reject(selected_error + f"fn incompatible() -> {signature} {{ {call}?; }}\nfn main() {{}}\n",
+                                    "E_TYPE", 4)
+                self.assertIn("`?` error type", error)
+                self.assertIn("lib.errors::Error", error)
         for header, body, code, reason in (
             ("import lib.source.{hidden};", "", "E_MODULE_PRIVATE", "private to module"),
             ("import lib.source.{missing};", "", "E_NAME", "has no member `missing`"),
@@ -5201,7 +5209,7 @@ export fn accept(value: Result<Volume>) {}
             ("fn local() -> Result<hidden::Volume> { Result::Err(Error::OutOfRange(0, 0, 0)) }", "E_MODULE_PRIVATE", "private to module"),
             ("fn local() { let _ = hidden::load(); }", "E_MODULE_PRIVATE", "the result of `hidden::load`"),
             ("fn local() { hidden::accept(Result::Err(Error::OutOfRange(0, 0, 0))); }", "E_MODULE_PRIVATE", "parameter `value`"),
-            ("enum Error { Failure } fn local() -> Result<l::Volume, Error> {}", "E_TYPE", "built-in Error"),
+            ("fn local() -> Result<l::Volume, i32> {}", "E_TYPE", "must be a named struct or enum"),
             ("struct Loop { value: Result<Loop>; }", "E_TYPE", "recursive by-value field"),
             ("struct First { value: Result<Second>; } struct Second { back: First; }", "E_TYPE", "recursive by-value field"),
             ("fn finish(v: Result<l::Volume>) {} fn local() { let r = Result::Ok(l::Volume { id: 1 }); finish(r); }",
@@ -5219,6 +5227,144 @@ export fn accept(value: Result<Volume>) {}
                 if "fn main()" not in body:
                     source += "fn main() {}\n"
                 self.assertIn(detail, self.reject(source, code, 3))
+
+    def test_custom_result_error_propagates_owned_payload_and_preserves_default_error(self):
+        self.modules({"faults.sal": '''module faults;
+export struct Detail {
+    export code: i32;
+    ~Detail() { trace::audit("detail"); }
+}
+export enum Problem { Refused(Detail), Empty }
+export fn read(ok: bool) -> Result<u8, Problem> {
+    if ok { Result::Ok(7) } else { Result::Err(Problem::Refused(Detail { code: 22 })) }
+}
+''', "bridge.sal": "module bridge; export import faults.{Problem as Issue};\n"})
+        self.write('''module sample;
+import faults;
+import bridge.{Issue};
+struct Local { ~Local() { trace::audit("caller"); } }
+enum Error { LocalError(i32) }
+fn pass(ok: bool) -> Result<u8, Issue> {
+    let value = faults::read(ok)?;
+    Result::Ok(value)
+}
+fn rate(ok: bool) -> Result<f64[mL/h], Issue> {
+    let guard = Local {};
+    let _ = pass(ok)?;
+    Result::Ok(2.0[mL/h])
+}
+fn custom() -> Result<void, Error> { Result::Err(Error::LocalError(33)) }
+fn builtin() -> Result<void> { let _ = u8::try_from(256)?; }
+fn main() {
+    match rate(true) { Result::Ok(value) => io::println(value), Result::Err(_) => assert(false) };
+    match rate(false) {
+        Result::Ok(_) => assert(false),
+        Result::Err(Issue::Refused(detail)) => io::println(detail.code),
+        Result::Err(Issue::Empty) => assert(false),
+    };
+    match custom() { Result::Ok => assert(false), Result::Err(Error::LocalError(n)) => io::println(n) };
+    match builtin() { Result::Ok => assert(false), Result::Err(_) => io::println(44) };
+}
+''')
+        self.assert_engines((0, "2 mL/h\n22\n33\n44\n", "audit:caller\naudit:caller\naudit:detail\n"))
+
+    def test_custom_result_error_enforces_identity_visibility_and_layout(self):
+        self.modules({
+            "left.sal": '''module left;
+export enum Fault { Bad(i32) }
+enum Private { Hidden }
+export fn hidden() -> Result<void, Private> { Result::Err(Private::Hidden) }
+export fn accept(value: Result<void, Private>) {}
+export fn failed() -> Result<u8, Fault> { Result::Err(Fault::Bad(1)) }
+''',
+            "right.sal": "module right; export enum Fault { Bad(i32) }\n",
+        })
+        prefix = "module sample;\nimport left; import right;\n"
+        for body, code, message in (
+                ("fn check() -> Result<void, left::Fault> { Result::Err(right::Fault::Bad(2)) }", "E_TYPE", "right::Fault"),
+                ("fn check(x: Result<void, left::Fault>) -> Result<void, right::Fault> { x }", "E_TYPE", "Result<void, left::Fault>"),
+                ("fn check() -> Result<void, right::Fault> { let _ = left::failed()?; }", "E_TYPE", "`?` error type"),
+                ("fn check() -> Result<_> { left::failed() }", "E_TYPE", "inferred Result error type"),
+                ("fn check() -> Result<void, left::Fault> { let _ = u8::try_from(300)?; }", "E_TYPE", "`?` error type"),
+                ("fn check() { let _ = left::hidden(); }", "E_MODULE_PRIVATE", "the result of `left::hidden`"),
+                ("fn check() { left::accept(Result::Ok()); }", "E_MODULE_PRIVATE", "parameter `value`"),
+                ("fn check() -> Result<u8, left::Private> { Result::Ok(1) }", "E_MODULE_PRIVATE", "private to module"),
+                ("fn check(x: Result<u8, left::Fault>) { match x { Result::Ok(_) => {}, Result::Err(right::Fault::Bad(_)) => {} }; }",
+                 "E_TYPE", "expected a variant of `left::Fault`"),
+                ("struct Node { error: Result<void, Node>; }", "E_TYPE", "recursive by-value field"),
+                ("struct A { error: Result<void, B>; } struct B { back: A; }", "E_TYPE", "recursive by-value field"),
+                ("fn check() -> Result<f64[m L], left::Fault> { Result::Ok(2.0[mL]) }", "E_UNIT", "unit"),
+                ("fn check() -> Result<&str, left::Fault> { Result::Err(left::Fault::Bad(2)) }", "E_TYPE", "storable value"),
+                ("struct Protected { id: Phi<str>; } fn check() { let issue: Result<void, Protected> = Result::Ok(); io::println(issue); }",
+                 "E_PHI", "would output protected Result<void, Protected>"),
+                ("fn check() { left::failed(); }", "E_TYPE", "unused Result")):
+            with self.subTest(body=body):
+                self.assertIn(message, self.reject(prefix + body + "\nfn main() {}\n", code, 3))
+
+    def test_custom_result_error_drop_effect_and_postcondition_cleanup(self):
+        effect = '''module proof;
+struct Failure { ~Failure() { io::println(1); } }
+fn ordinary() -> bool { let _ : Result<void, Failure> = Result::Ok(); true }
+fn main() { assert(ordinary()); }
+'''
+        self.assertIn("can write output", self.reject(effect, "E_TYPE", 4))
+        source = '''module proof;
+struct Failure { ~Failure() { trace::audit("failure"); } }
+struct Guard { ~Guard() { trace::audit("guard"); } }
+fn rejected() -> Result<u8, Failure> { Result::Err(Failure {}) }
+fn retry() -> Result<void, Failure> post(false) {
+    let guard = Guard {};
+    let _ = rejected()?;
+}
+fn main() { let _ = retry(); }
+'''
+        self.write(source)
+        column = source.splitlines()[4].index("post") + 1
+        self.assert_engines((1, "", f"audit:guard\naudit:failure\n{self.source}:5:{column}: [E_RUNTIME] postcondition failed in `retry`\n"))
+
+    def test_custom_result_errors_survive_repl_cells_and_keep_nested_local_types(self):
+        self.write('''module proof;
+struct Failure { code: i32; }
+struct Other { code: i32; }
+fn first() -> Result<i32, Failure> { Result::Err(Failure { code: 3 }) }
+fn second() -> Result<i32, Other> { Result::Err(Other { code: 7 }) }
+''')
+        session = ("let left = first()\nlet right = second()\n"
+                   "match left { Result::Ok(v) => v, Result::Err(e) => e.code }\n"
+                   "match right { Result::Ok(v) => v, Result::Err(e) => e.code }\n")
+        result = self.repl(session, self.source)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, "left : Result<i32, Failure>\nright : Result<i32, Other>\n3\n7\n", ""))
+        if sys.platform in ("darwin", "linux"):
+            # 네이티브 프롬프트는 소유 값을 셀 안에서 쓰되 셀 사이에는 복사 타입만 보관한다.
+            native = self.repl(":type first()\nmatch first() { Result::Ok(v) => v, Result::Err(e) => e.code }\n"
+                               "match second() { Result::Ok(v) => v, Result::Err(e) => e.code }\n",
+                               "--engine", "native", self.source)
+            self.assertEqual((native.returncode, native.stdout, native.stderr),
+                             (0, "Result<i32, Failure>\n3\n7\n", ""))
+        result = self.repl("let kept = { struct Local; let inner: Result<i32, Local> = Result::Err(Local {}); "
+                           "let nested: Result<Result<i32, Local>, Local> = Result::Ok(inner); nested }\n"
+                           "match kept { Result::Ok(Result::Err(_)) => 5, _ => 0 }\n:reset\n2\n")
+        self.assertEqual((result.returncode, result.stderr), (0, ""), result)
+        self.assertEqual(result.stdout.splitlines()[-2:], ["5", "2"])
+
+    def test_custom_result_repl_same_position_local_types_stay_distinct(self):
+        for result_type, expression, pattern in (
+                ("Result<i32, Mark>", "Result::Err(Mark {})", "Result::Err(_)"),
+                ("Result<Mark>", "Result::Ok(Mark {})", "Result::Ok(_)"),
+                ("Result<Point3<Mark>>", "Result::Ok(Point3::<Mark>::new(1[mm], 2[mm], 3[mm]))", "Result::Ok(_)")):
+            with self.subTest(result_type=result_type):
+                value = f"{{ struct Mark; let result: {result_type} = {expression}; result }}"
+                result = self.repl(f"let left = {value}\nlet peer = {value}\n"
+                                   f"match left {{ {pattern} => 1, _ => 0 }}\n"
+                                   f"match peer {{ {pattern} => 2, _ => 0 }}\n")
+                self.assertEqual((result.returncode, result.stderr), (0, ""), result)
+                left, peer, first, second = result.stdout.splitlines()
+                self.assertTrue(left.startswith("left : Result<"), left)
+                self.assertEqual(peer, left.replace("left : ", "peer : ", 1))
+                self.assertEqual((first, second), ("1", "2"))
+                mixed = self.repl(f"let left = {value}\nlet peer = {value}\nif true {{ left }} else {{ peer }}\n")
+                self.assertEqual((mixed.returncode, mixed.stderr), (0, "cell:1:23: [E_TYPE] static check failed\n"))
 
     def test_nominal_result_local_markers_survive_repl_cells_and_reset(self):
         value = "{ struct Local; let result: Result<Local> = Result::Ok(Local {}); result }"

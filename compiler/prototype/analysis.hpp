@@ -124,6 +124,8 @@ Type checked_error_type();
 Type checked_result_type(bool has_byte);
 bool is_checked_result(const Type& type);
 bool is_unit_result(const Type& type);
+const Type& result_success_type(const StructInfo& result);
+const Type& result_error_type(const StructInfo& result);
 
 // SleepUntil(time::sleep_until(i32) => void)은 항상 Await의 피연산자다.
 // ClockNow(time::now() => i32)는 동기적 시계 읽기다.
@@ -206,10 +208,23 @@ struct ClosureInfo {
     std::vector<MoveCapture> captures; // 숨은 매개변수는 첫 사용 순서다.
 };
 
+struct ExplicitResultKey {
+    std::string success_type;
+    const StructInfo* success_nominal;
+    const CoordinateMarker* success_frame;
+    const CoordinateMarker* success_target;
+    const StructInfo* error_nominal;
+    bool operator==(const ExplicitResultKey&) const = default;
+};
+
+struct ExplicitResultHash {
+    std::size_t operator()(const ExplicitResultKey& key) const;
+};
+
 // 검사 중 얻은 식·패턴·서명 정보를 AST 노드와 연결한다. 실행기와 MIR 변환기는 이 결정에서 같은 연산을 선택한다.
 struct Analysis {
     StructTable structures;
-    std::unordered_map<const StructInfo*, BuiltinEnum> nominal_results;
+    std::unordered_map<ExplicitResultKey, BuiltinEnum, ExplicitResultHash> explicit_results;
     std::unordered_map<const Function*, BuiltinEnum> inferred_results;
     std::vector<std::unique_ptr<SyntheticStructure>> local_structures;
     std::map<std::string, SyntheticStructure> vectors;
