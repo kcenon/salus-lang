@@ -15219,6 +15219,140 @@ fn main() {
                   + line + '\n    io::println("after");\n}\n')
         self.runtime_error(source, "left\nright\n", 5, line.index("+") + 1, "i32 overflow in `+`")
 
+    def test_f64_nan_min_max_compare_observe_and_evaluate_operands_once(self):
+        source = """module proof;
+const INVALID: f64 = f64::NAN;
+fn value(label: str, input: f64) -> f64 { io::println(label); input }
+fn main() {
+    let n = value("left", INVALID).min(value("right", 7.0));
+    assert(n.is_nan());
+    assert(n != n);
+    assert(!(n == n));
+    assert(!(n > 0.0));
+    assert(!(n <= 0.0));
+    assert(!(0.0 >= n));
+    assert(!(0.0 < n));
+    assert(n.max(f64::NAN).is_nan());
+    assert(!2.0.is_nan());
+    assert((-0.0).min(0.0) == 0.0);
+    assert(0.0.max(-0.0) == 0.0);
+    io::println((-4.0).min(2.0));
+    io::println((-4.0).max(2.0));
+    io::println(2.0[mg] as f64[mg]);
+}
+"""
+        self.write(source)
+        self.assert_engines((0, "left\nright\n-4\n2\n2 mg\n", ""))
+        formatted = invoke("fmt", self.source)
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, ""), formatted)
+        self.assertIn("const INVALID: f64 = f64::NAN;", formatted.stdout)
+        self.assertIn("assert(!2.0.is_nan());", formatted.stdout)
+        ir = invoke("emit-llvm", self.source)
+        self.assertEqual((ir.returncode, ir.stderr), (0, ""), ir)
+        self.assertIn("call double @llvm.minimum.f64", ir.stdout)
+        self.assertIn("call double @llvm.maximum.f64", ir.stdout)
+        self.assertIn("fcmp uno double", ir.stdout)
+        self.assertNotRegex(ir.stdout, r"\b(?:fcmp|call) (?:fast|nnan|nsz)\b")
+
+    def test_f64_nan_min_max_preserve_type_and_finite_check_boundaries(self):
+        for statement, code, message in (
+            ('let _ = 1.0.min("right");', "E_TYPE", "expects f64 but receives str"),
+            ("let _ = 1.0.min(3.0, 4.0);", "E_TYPE", "expects 1 argument"),
+            ("let _ = 1.0.is_nan(3.0);", "E_TYPE", "expects 0 arguments"),
+            ("let _ = 1.0.max(value: 2.0);", "E_TYPE", "accepts only positional arguments"),
+            ("let value: i32 = 1; let _ = value.max(2);", "E_NAME", "has no method"),
+            ("let _ = 1.0[mg].min(2.0[mg]);", "E_UNIT", "requires a receiver of f64 without a unit"),
+            ("let _ = 1.0.max(2.0[1]);", "E_UNIT", "requires an argument of f64 without a unit"),
+            ("let _ = 1.0[Cel].is_nan();", "E_UNIT", "requires a receiver of f64 without a unit"),
+            ("let _ = 1.0.min_num(2.0);", "E_NAME", "has no method"),
+        ):
+            with self.subTest(statement=statement):
+                self.assertIn(message, self.reject(program(statement), code))
+        for initializer, message in (
+            ("1.0 / 0.0", "division by zero in const initializer"),
+            ("1e309", "non-finite value in const initializer"),
+            ("f64::NAN + 1.0", "non-finite value in const initializer"),
+        ):
+            with self.subTest(initializer=initializer):
+                self.assertIn(message, self.reject(f"module proof; const INVALID: f64 = {initializer}; fn main() {{}}",
+                                                  "E_TYPE"))
+        for expression, message in (
+            ("1e309", "the numeric literal is not a finite f64"),
+            ("1e308 * 2.0", "the result of `*` is not a finite f64"),
+            ("f64::NAN + 1.0", "the result of `+` is not a finite f64"),
+            ("f64::NAN as f64", "the unit conversion result is not a finite f64"),
+            ("f64::NAN as f64[mg]", "the unit conversion result is not a finite f64"),
+            ("1e308[g] as f64[mg]", "the unit conversion result is not a finite f64"),
+        ):
+            with self.subTest(expression=expression):
+                self.write(program(f"let _ = {expression};"))
+                ast = invoke("run", self.source)
+                self.assertEqual((ast.returncode, ast.stdout), (1, ""))
+                self.assertIn(f"[E_RUNTIME] numeric overflow: {message}\n", ast.stderr)
+                self.assert_engines((1, "", ast.stderr))
+
+    def test_f64_nan_keeps_finite_identity_casts_available_without_the_runtime(self):
+        root = self.modules({"numbers.sal": """module numbers;
+export fn keep(value: f64) -> f64 { value as f64 }
+export fn attach(value: f64) -> f64[mm] { value as f64[mm] }
+"""})
+        entry = root / "entry.sal"
+        finite = """module proof;
+import numbers;
+fn main() -> i32 {
+    let plain = -0.0;
+    let same = plain as f64;
+    let measured = same as f64[mm];
+    if measured == 0.0[mm] { 0 } else { 1 }
+}
+"""
+        nan = """module proof;
+fn main() -> i32 { if f64::NAN.min(2.0).is_nan() { 0 } else { 1 } }
+"""
+        clang = os.environ.get("SALUS_CLANGXX") or "clang++"
+        for name, text in (("finite-single", finite.replace("import numbers;\n", "")),
+                           ("finite-linked", finite), ("nan-selection", nan)):
+            with self.subTest(name=name):
+                entry.write_text(text, encoding="utf-8")
+                ir = invoke("emit-llvm", "--no-salus-runtime", entry)
+                self.assertEqual((ir.returncode, ir.stderr), (0, ""), ir)
+                self.assertNotIn("@salus_fail", ir.stdout)
+                self.assertNotIn("@salus_raise", ir.stdout)
+                ll = root / (name + ".ll")
+                ll.write_text(ir.stdout, encoding="utf-8")
+                output = root / name
+                built = subprocess.run([clang, "-Wno-override-module", ll, "-o", output],
+                                       capture_output=True, text=True, timeout=30)
+                self.assertEqual(built.returncode, 0, built.stderr)
+                run = subprocess.run([output], capture_output=True, text=True, timeout=10)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "", ""))
+
+        for text in (
+            "module proof; fn main() { let _ = f64::NAN as f64; }",
+            "module proof; fn main() { let _ = 1e309 as f64; }",
+            "module proof; fn main() { let _ = 1.0[g] as f64[mg]; }",
+            "module proof; import numbers; fn main() { let _ = numbers::keep(2.0); }",
+        ):
+            with self.subTest(text=text):
+                entry.write_text(text, encoding="utf-8")
+                ir = invoke("emit-llvm", "--no-salus-runtime", entry)
+                self.assertEqual((ir.returncode, ir.stdout), (2, ""))
+                self.assertIn("this program calls the Salus runtime", ir.stderr)
+
+    def test_f64_nan_min_max_evaluate_the_other_argument_even_for_nan(self):
+        self.write("""module proof;
+struct Guard { ~Guard() { trace::audit("right"); } }
+fn failing() -> f64 {
+    let live = Guard {};
+    assert(false);
+}
+fn main() {
+    let _ = f64::NAN.min(failing());
+    io::println("unreachable");
+}
+""")
+        self.assert_engines((1, "", "audit:right\n" + f"{self.source}:5:5: [E_RUNTIME] assertion failed\n"))
+
     def test_unit_conversions_against_known_scales(self):
         # 독립 표는 mg, 초, mm, mL을 기본 단위로 사용한다.
         groups = [{"ug": .001, "mg": 1, "g": 1000, "kg": 1000000},

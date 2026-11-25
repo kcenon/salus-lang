@@ -1244,6 +1244,9 @@ MIR = ("run --engine mir",)
 MIR_BASIS = "compiler/prototype/mir_lower.cpp:13 (unsupported → E_MIR), :36·:834·:967·:982 (네 switch)"
 
 MIR_CASES = (
+    Case("OK-mir-float-bounds", "명시 NaN, min/max와 is_nan을 MIR이 낮춘다", MIR_BASIS,
+         in_main("assert(f64::NAN.min(4.0).is_nan()); io::println(2.0.max(4.0));"),
+         (0, "4\n", ""), MIR, mir=(("meta.method", "FloatMin FloatMax FloatIsNan"),)),
     Case("OK-mir-return-expression", "match의 반환 식은 가장 안쪽 함수를 끝낸다", MIR_BASIS,
          "module m;\nfn pick(flag: bool) -> i32 { match flag { true => return 7, false => 9 } }\n"
          "fn main() { io::println(pick(true)); io::println(pick(false)); }\n",

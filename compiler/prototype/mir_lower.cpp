@@ -1342,6 +1342,11 @@ private:
                 ? static_cast<std::int64_t>(*meta.unsigned_literal) : *meta.i32_literal;
             return dst;
         }
+        if (meta.explicit_nan) {
+            const Index dst = slot(type);
+            append(Op::QuietNaN, e.pos, dst);
+            return dst;
+        }
         if (meta.constant) {
             const Index dst = slot(type);
             if (const auto* number = std::get_if<double>(&meta.constant_scalar))
@@ -1567,7 +1572,7 @@ private:
             op = e.kind == K::Unary ? Op::Unary : Op::Binary;
         } else if (e.kind == K::Cast) {
             if (fn_.slots.at(args.front()) == type) {
-                if (type != Type::F64 || (meta.number == 1.0 && meta.offset == 0.0)) return args.front();
+                if (type != Type::F64) return args.front();
                 op = Op::Scale; // 따로 반올림되는 곱셈을 한 뒤 아핀 오프셋을 더한다.
             } else {
                 const Type source = fn_.slots.at(args.front());
@@ -1590,6 +1595,9 @@ private:
             case detail::Method::AtomicLoad: op = Op::AtomicLoad; break;
             case detail::Method::AtomicStore: op = Op::AtomicStore; break;
             case detail::Method::Distance: op = Op::Distance; break;
+            case detail::Method::FloatMin: op = Op::FloatMin; break;
+            case detail::Method::FloatMax: op = Op::FloatMax; break;
+            case detail::Method::FloatIsNan: op = Op::FloatIsNan; break;
             case detail::Method::Len:
                 op = Op::Integer; // 수신자와 그 효과는 이미 평가되었다.
                 args.clear();

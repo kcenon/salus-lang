@@ -12,6 +12,7 @@
 #include "cli_file.hpp"
 #include "editor_text.hpp"
 #include "format.hpp"
+#include "float_bounds.hpp"
 #include "i32.hpp"
 #include "modules.hpp"
 #include "pattern_coverage.hpp"
@@ -30,6 +31,8 @@
 #include "../fuzz/valid_programs.hpp"
 
 #include <algorithm>
+#include <bit>
+#include <cstdint>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
@@ -229,6 +232,40 @@ void test_format_number() {
     table.check("num-point", "좌표 셋을 각각 format_number로 쓰고 mm를 붙인다(음의 0 포함)",
                 "Point3<Ras>(1.5 mm, 0 mm, 1e+20 mm)",
                 salus::format_point("Point3<Ras>", {1.5, -0.0, 1e20}));
+}
+
+struct FloatBoundRow {
+    const char* id;
+    double left, right;
+    bool minimum;
+    std::uint64_t expected;
+    const char* pins;
+};
+
+constexpr auto positive_zero_bits = std::uint64_t{0};
+constexpr auto negative_zero_bits = std::uint64_t{1} << 63;
+constexpr auto quiet_nan_bits = std::uint64_t{0x7ff8000000000000};
+constexpr FloatBoundRow kFloatBounds[] = {
+    {"min-positive-zero", 0.0, 0.0, true, positive_zero_bits, "두 양의 0은 양의 0이다"},
+    {"min-left-negative-zero", -0.0, 0.0, true, negative_zero_bits, "왼쪽 음의 0을 선택한다"},
+    {"min-right-negative-zero", 0.0, -0.0, true, negative_zero_bits, "오른쪽 음의 0을 선택한다"},
+    {"min-negative-zero", -0.0, -0.0, true, negative_zero_bits, "두 음의 0은 음의 0이다"},
+    {"max-positive-zero", 0.0, 0.0, false, positive_zero_bits, "두 양의 0은 양의 0이다"},
+    {"max-left-negative-zero", -0.0, 0.0, false, positive_zero_bits, "오른쪽 양의 0을 선택한다"},
+    {"max-right-negative-zero", 0.0, -0.0, false, positive_zero_bits, "왼쪽 양의 0을 선택한다"},
+    {"max-negative-zero", -0.0, -0.0, false, negative_zero_bits, "두 음의 0은 음의 0이다"},
+    {"min-left-nan", -salus::quiet_nan, 4.0, true, quiet_nan_bits, "왼쪽 NaN을 정규화한다"},
+    {"min-right-nan", 4.0, salus::quiet_nan, true, quiet_nan_bits, "오른쪽 NaN을 정규화한다"},
+    {"max-left-nan", salus::quiet_nan, 4.0, false, quiet_nan_bits, "왼쪽 NaN을 정규화한다"},
+    {"max-right-nan", 4.0, -salus::quiet_nan, false, quiet_nan_bits, "오른쪽 NaN을 정규화한다"},
+};
+
+void test_float_bounds() {
+    Table table("float_bounds", "docs/03-safety.md §3.3, compiler/prototype/float_bounds.hpp");
+    for (const FloatBoundRow& row : kFloatBounds) {
+        const double actual = salus::float_bound(row.left, row.right, row.minimum);
+        table.check(row.id, row.pins, std::to_string(row.expected), std::to_string(std::bit_cast<std::uint64_t>(actual)));
+    }
 }
 
 // ── i32 ─────────────────────────────────────────────────────────────────────
@@ -2130,6 +2167,7 @@ void test_mir_projections() {
 
 int main() {
     test_format_number();
+    test_float_bounds();
     test_i32();
     test_scalar_text();
     run_probes("text_functions", kTextFunctions);

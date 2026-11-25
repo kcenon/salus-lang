@@ -4,6 +4,7 @@
 #include "mir_reload.hpp"
 
 #include "i32.hpp"
+#include "float_bounds.hpp"
 #include "mir_breakpoints.hpp"
 #include "scalar_io.hpp"
 #include "units.hpp"
@@ -808,6 +809,17 @@ void Machine::step() {
             fail("overflow", inst.pos, "numeric overflow: the numeric literal is not a finite f64");
         }
         store(frame, inst.dst, inst.number);
+        break;
+    case Op::QuietNaN:
+        store(frame, inst.dst, quiet_nan);
+        break;
+    case Op::FloatMin:
+    case Op::FloatMax:
+        store(frame, inst.dst, float_bound(as<double>(arg(frame, inst, 0)), as<double>(arg(frame, inst, 1)),
+                                           inst.op == Op::FloatMin));
+        break;
+    case Op::FloatIsNan:
+        store(frame, inst.dst, std::isnan(as<double>(arg(frame, inst, 0))));
         break;
     case Op::Boolean:
         store(frame, inst.dst, inst.integer != 0);

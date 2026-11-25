@@ -250,7 +250,7 @@ python3 -IB tools/verify.py --hazard HZ-P0-06
 python3 -IB tools/verify.py --hazard HZ-P0-08 --json
 ```
 
-첫 명령은 정상 종료와 패닉의 자원 해제 사례 3개를 실행한다. 작업 함수에서 패닉을 일으킨 사례는 `begin`, `audit:worker`, `audit:caller` 다음에 오류 위치를 출력해야 통과한다. 둘째 명령은 NaN 시험 소스의 설계 문법을 확인하고 `design_only`를 반환한다. 이 동작의 실행 검증과 위해 통제에 대한 사람 검토는 남아 있다.
+첫 명령은 정상 종료와 패닉의 자원 해제 사례 3개를 실행한다. 작업 함수에서 패닉을 일으킨 사례는 `begin`, `audit:worker`, `audit:caller` 다음에 오류 위치를 출력해야 통과한다. 둘째 명령은 NaN이 양쪽 위치에서 전파되는지와 유한한 값의 경계를 확인한다. 여섯 단언을 모두 통과하면 `passed`다. 위해 통제에 대한 사람 검토 상태는 따로 표시한다.
 
 ### 잡만 구성하는 CPU 병렬 처리
 

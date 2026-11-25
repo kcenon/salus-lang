@@ -11,7 +11,7 @@
 | HZ-P0-05 | `match`의 전수 분기 | 빠진 정수 구간, 열거형 변형이나 문자열을 기존 분기가 모두 처리한다고 여긴다. | 보류해야 할 상태를 처리하거나 후속 작업을 누락한다. | 가드와 기본 분기를 고려해 미처리 값을 진단한다. 완전한 분기의 실행 결과도 대조한다. | `CL-19`, `case:match-gap`, `case:enum-gap`, `case:string-pattern-gap`, `case:match-queue` |
 | HZ-P0-06 | 패닉과 소멸 | 실패한 호출에서 가드가 남거나 호출자 자원이 먼저 해제된다고 가정한다. | 후속 처리가 잠금을 기다리거나 자원을 두 번 반납한다. | 중첩된 가드를 역순으로 한 번씩 해제한다. 피호출 함수 패닉 뒤에는 호출자의 다음 문장을 건너뛴다. | `tests/run/p0-panic-cleanup.sal`, `case:drop-normal`, `case:unwind-assert`, `case:panic-cleanup` |
 | HZ-P0-07 | 배열 첨자 | 길이와 같은 첨자를 마지막 원소로 사용한다. | 다른 샘플을 읽거나 범위 밖의 값을 후속 단계에 넘긴다. | 유효한 양 끝 원소를 읽고, 범위 밖 접근은 그 지점에서 중단한다. | `CL-05`, `case:array-read`, `case:out-of-bounds` |
-| HZ-P0-08 | 실수 `min`·`max` | NaN을 한계값으로 잘라 정상 수치로 쓴다. | 유효하지 않은 입력이 상한이나 하한으로 표시된다. | 어느 피연산자가 NaN이든 NaN을 전파한다. 유한한 두 값도 함께 비교한다. | `tests/run/p0-nan-min-max.sal` |
+| HZ-P0-08 | 실수 `min`·`max` | NaN을 한계값으로 잘라 정상 수치로 쓴다. | 유효하지 않은 입력이 상한이나 하한으로 표시된다. | 어느 피연산자가 NaN이든 NaN을 전파한다. 유한한 두 값도 함께 비교한다. | `case:nan-min-max`, `tests/run/p0-nan-min-max.sal` |
 | HZ-P0-09 | `Result`와 퓨처 | 함수 호출문만 쓰면 반환된 오류나 미완료 작업도 처리된다고 생각한다. | 실패가 처리된 것처럼 다음 단계가 진행된다. | 사용하지 않은 결과를 정적으로 거부하고 의도적인 버림에는 명시적 표기를 요구한다. | `CL-08`, `case:explicit-discard`, `case:unused-result`, `case:unused-owned-future`, `case:unused-async-call`, `tests/run/p0-explicit-discard.sal`, `tests/ui/p0-unused-result.sal`, `tests/ui/p0-unused-owned-future.sal`, `tests/ui/p0-unused-async-call.sal` |
 | HZ-P0-10 | 단위 별칭 | 임의의 약어를 정규 단위와 바꿔 쓸 수 있다고 생각한다. | 입력 의도와 다른 단위의 양이 저장된다. | 허용한 `mcg`는 `ug`와 같은 값으로 읽고, 금지한 부피 약어 `cc`는 거부하며 `mL`를 제시한다. | `case:unit-alias`, `case:forbidden-unit`, `tests/run/p0-unit-alias.sal`, `tests/ui/p0-forbidden-unit.sal` |
 | HZ-P0-11 | 범위 타입 | 기본 숫자 타입에 들어가는 값이면 도메인의 경계 밖에서도 생성될 것으로 예상한다. | 허용 범위 밖의 값이 유효한 값으로 전달된다. | 범위 타입 생성 시 선언한 경계로 값을 검사한다. 열린 경계와 닫힌 경계의 안팎을 P1a에서 대조한다. | `CL-12` |
@@ -51,7 +51,9 @@
 
 HZ-P0-10은 금지 약어에 대한 교정과 허용 별칭의 성공을 함께 요구한다. 0.27.0 시제품은 `cc`를 알 수 없는 단위로 처리하고 `mcg`도 거부해 당시 이 통제는 설계 연결 상태였다. 현재 `python3 -IB tools/verify.py --hazard HZ-P0-10`은 `mcg` 값의 정규 단위 대조와 **5:18** `cc`의 `E_UNIT` 및 `mL` 안내를 원래 두 시험에서 확인한다. 이 통제를 등록했을 때 기본 검수 45/45와 위해 소스 문법 6/6을 통과했다. 당시 통제 23건 중 9건이 실행 검수를 통과했고 14건은 `design_only`였다. [허용 별칭 시험](../tests/run/p0-unit-alias.sal) · [금지 약어 시험](../tests/ui/p0-forbidden-unit.sal)
 
-HZ-P0-09의 `python3 -IB tools/verify.py --hazard HZ-P0-09`는 명시 폐기 한 건과 암묵 폐기 거부 세 건을 확인한다. 명시 폐기에서는 동기 `Result` 호출이 실행되고 대여 없는 비동기 호출과 소유 퓨처는 본문을 실행하지 않은 채 소유값을 정리한다. 현재 기본 검수 49/49와 위해 소스 문법 10/10을 통과했다. 통제 23건 중 10건이 실행 검수를 통과했고 13건은 `design_only`다. [명시 폐기 사례](../tests/run/p0-explicit-discard.sal) · [범위와 실행 순서](../docs/prereg/p1a-doc-typecheck.md#result와-퓨처의-명시-폐기)
+HZ-P0-09의 `python3 -IB tools/verify.py --hazard HZ-P0-09`는 명시 폐기 한 건과 암묵 폐기 거부 세 건을 확인한다. 명시 폐기에서는 동기 `Result` 호출이 실행되고 대여 없는 비동기 호출과 소유 퓨처는 본문을 실행하지 않은 채 소유값을 정리한다. 이 통제를 등록했을 때 기본 검수 49/49와 위해 소스 문법 10/10을 통과했다. 당시 통제 23건 중 10건이 실행 검수를 통과했고 13건은 `design_only`였다. [명시 폐기 사례](../tests/run/p0-explicit-discard.sal) · [범위와 실행 순서](../docs/prereg/p1a-doc-typecheck.md#result와-퓨처의-명시-폐기)
+
+HZ-P0-08은 동결된 원본을 변경하지 않고 실행한다. 두 피연산자 위치의 NaN 전파 네 경우와 유한값 선택 두 경우를 AST·MIR·네이티브에서 대조했다. `python3 -IB tools/verify.py --hazard HZ-P0-08`은 연결 사례를 통과했다. 현재 기본 검수 50/50와 위해 소스 문법 10/10이다. 통제 23건 중 11건이 실행 검수를 통과했고 12건은 `design_only`다. [동결 시험](../tests/run/p0-nan-min-max.sal) · [실행 범위](../docs/prereg/p1a-doc-typecheck.md#f64의-nan과-경계-선택)
 
 HZ-P0-16의 대상은 설계된 `std.net` API다. 시제품 태스크 타이머의 취소 관찰은 해당 API의 기한 검증과 별도로 기록한다.
 

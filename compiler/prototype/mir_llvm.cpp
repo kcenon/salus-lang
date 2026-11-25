@@ -60,6 +60,7 @@
 // 실패 시 null을 반환하고 호출 지점이 런타임 패닉을 일으킨다.
 
 #include "mir.hpp"
+#include "float_bounds.hpp"
 #include "schedule_path.hpp"
 #include "replay_fingerprint.hpp"
 #include "native_cell.hpp"
@@ -266,6 +267,8 @@ struct RuntimeUse {
     bool result_unit = false;
     bool result_i32 = false;
     bool fabs = false;
+    bool minimum = false;
+    bool maximum = false;
     bool array_new = false;
     bool array_at = false;
     bool array_retain = false;
@@ -363,6 +366,8 @@ struct RuntimeUse {
             {result_i32, "declare void @salus_result_i32(i32)"},
             {result_checked, "declare void @salus_result_checked(i32, i32)"},
             {fabs, "declare double @llvm.fabs.f64(double)"},
+            {minimum, "declare double @llvm.minimum.f64(double, double)"},
+            {maximum, "declare double @llvm.maximum.f64(double, double)"},
             {array_new, "declare ptr @salus_array_new(i32, i32)"},
             {array_at, "declare ptr @salus_array_at(ptr, i32)"},
             {array_retain, "declare void @salus_array_retain(ptr)"},
@@ -462,6 +467,7 @@ struct Context {
     // LLVM 함수 속성은 선택적 personality 절보다 앞에 온다.
     std::string_view attributes;
     bool repl = false;
+    bool skip_identity_finite_check = false;
 
     // 실행 오류를 보고할 파일 경로다. 가져온 모듈의 위치는 그 모듈의 경로로 보고한다.
     std::string_view source_of(Position pos) const {
@@ -960,6 +966,20 @@ private:
             }
             store(ins.dst, Type::F64, double_bits(ins.number));
             return;
+        case Op::QuietNaN:
+            store(ins.dst, Type::F64, double_bits(quiet_nan));
+            return;
+        case Op::FloatMin:
+        case Op::FloatMax:
+            float_bound(ins);
+            return;
+        case Op::FloatIsNan: {
+            const auto value = load(arg(ins, 0));
+            const auto result = temp();
+            line(result + " = fcmp uno double " + value + ", " + value);
+            store(ins.dst, Type::Bool, result);
+            return;
+        }
         case Op::Boolean:
             store(ins.dst, Type::Bool, ins.integer != 0 ? "true" : "false");
             return;
@@ -1345,6 +1365,23 @@ private:
         store(ins.dst, Type::I32, result);
     }
 
+    void float_bound(const Instruction& ins) {
+        const bool minimum = ins.op == Op::FloatMin;
+        if (minimum) ctx_.runtime.minimum = true;
+        else ctx_.runtime.maximum = true;
+        const auto a = load(arg(ins, 0));
+        const auto b = load(arg(ins, 1));
+        const auto selected = temp();
+        const auto unordered = temp();
+        const auto result = temp();
+        // minimum/maximum은 부호 있는 0을 구분한다. NaN의 출력 표현은 세 실행기에서 통일한다.
+        line(selected + " = call double @llvm." + (minimum ? "minimum" : "maximum") +
+             ".f64(double " + a + ", double " + b + ")");
+        line(unordered + " = fcmp uno double " + a + ", " + b);
+        line(result + " = select i1 " + unordered + ", double " + double_bits(quiet_nan) + ", double " + selected);
+        store(ins.dst, Type::F64, result);
+    }
+
     void f64_arithmetic(const Instruction& ins, const std::string& a, const std::string& b) {
         std::string opcode;
         if (ins.text == "/") {
@@ -1397,7 +1434,8 @@ private:
             line(sum + " = fadd double " + result + ", " + double_bits(ins.offset));
             result = sum;
         }
-        require_finite(result, ins.pos, "numeric overflow: the unit conversion result is not a finite f64");
+        if (!ctx_.skip_identity_finite_check || ins.number != 1.0 || ins.offset != 0.0)
+            require_finite(result, ins.pos, "numeric overflow: the unit conversion result is not a finite f64");
         store(ins.dst, Type::F64, result);
     }
 
@@ -2846,10 +2884,12 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     RuntimeUse runtime;
     runtime.located = !module.sources.empty();
     bool dynamic_text = false;
+    bool explicit_nan = false;
     std::set<Index> spawn_targets;
     std::vector<Index> job_targets;
     for (const Function& function : module.functions) {
         for (const Instruction& ins : function.code) {
+            if (ins.op == Op::QuietNaN) explicit_nan = true;
             if (ins.op == Op::Spawn || ins.op == Op::SpawnJob) spawn_targets.insert(ins.target);
             if (ins.op == Op::SpawnJob) job_targets.push_back(ins.target);
             // 소유된 동적 텍스트를 생성하는 모든 생산자는 계수 텍스트 슬롯을 활성화한다.
@@ -2860,8 +2900,11 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     }
     const bool owning = module.live_io || !module.structures.empty() || module.tasks || dynamic_text;
     const auto ahead = ahead_kernels(module, std::move(job_targets));
+    const bool self_contained = recording && recording->self_contained;
+    // 무런타임 실행 파일은 외부에서 f64 값을 받고 들어오는 경로가 없다. 명시
+    // NaN도 없으면 항등 변환은 실패하지 않으므로 종전처럼 진단 호출을 생성하지 않는다.
     const Context context{module, source, hits, owning, dynamic_text, pool, runtime, ahead,
-                          sanitize_native ? " sanitize_address" : ""};
+                          sanitize_native ? " sanitize_address" : "", false, self_contained && !explicit_nan};
 
     std::ostringstream body;
     for (Index index = 0; index < module.functions.size(); ++index) {
@@ -2877,7 +2920,7 @@ void emit_llvm(const Module& module, const std::string& source, std::ostream& ir
     for (Index target : spawn_targets) {
         emit_task_callback(context, target, body);
     }
-    if (recording && recording->self_contained) {
+    if (self_contained) {
         // 아무것도 쓰기 전에 거부하므로 표준 출력에는 일부 IR도 남지 않는다.
         if (module.tasks || options.result_trace || runtime.needs_runtime())
             throw NoSalusRuntime("--no-salus-runtime: this program calls the Salus runtime; link the ordinary "

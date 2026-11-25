@@ -521,7 +521,7 @@ struct audit { fn recoveries() -> Feed { feed() } }
         self.assertEqual((restored.returncode, restored.stdout), (1, ""))
         self.assertIn(f"{rate.path}:117:32: [E_TYPE] call a closure", restored.stderr)
         self.assertIn(f"{rate.path}:132:40: [E_TYPE] Result construction needs an expected Result type", restored.stderr)
-        self.assertIn(f"{rate.path}:139:23: [E_SYNTAX] qualified function path `f64::NAN`", restored.stderr)
+        self.assertIn(f"{rate.path}:139:46: [E_NAME] Result<f64[mL/h], RateError> has no method `.is_err()`", restored.stderr)
 
         def line(number):
             return rate.lines[number - rate.line]

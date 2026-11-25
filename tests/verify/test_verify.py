@@ -106,10 +106,12 @@ class VerificationCLI(unittest.TestCase):
                     "channel-suspend", "timeout-cancel", "scoped-cpu-jobs", "windowed-cpu-jobs", "atomic-before", "atomic-after",
                     "local-modules", "literal-range", "div-zero", "overflow-add",
                     "unit", "unit-alias", "forbidden-unit", "frame", "phi", "unit-fixed", "frame-fixed", "phi-fixed",
-                    "explicit-discard", "unused-result", "unused-owned-future", "unused-async-call"}
+                    "explicit-discard", "unused-result", "unused-owned-future", "unused-async-call", "nan-min-max"}
         self.assertEqual((set(cases), len(result["cases"])), (expected, len(expected)))
         rows = {row["id"]: row for row in result["hazards"]}
         self.assertEqual(set(rows), {f"HZ-P0-{i:02d}" for i in range(1, 24)})
+        self.assertEqual(rows["HZ-P0-08"]["cases"], ["nan-min-max"])
+        self.assertEqual(rows["HZ-P0-08"]["planned_fixtures"], [])
         self.assertEqual(set(rows["HZ-P0-09"]["cases"]),
                          {"explicit-discard", "unused-result", "unused-owned-future", "unused-async-call"})
         self.assertEqual(rows["HZ-P0-09"]["planned_fixtures"], [])
@@ -223,13 +225,13 @@ class VerificationCLI(unittest.TestCase):
 
     def test_design_only_hazard_and_failed_build_never_claim_an_observation(self):
         (self.compiler / "Makefile").write_text("all:\n\t@false\n", encoding="utf-8")
-        for selected, count in (("HZ-P0-08", 1), ("HZ-P0-11", 0)):
+        for selected, count in (("HZ-P0-12", 1), ("HZ-P0-11", 0)):
             rep = self.report("--hazard", selected, status="design_only")
             self.assertEqual((rep["cases"], rep["stages"], rep["hazards"][0]["status"]), ([], [], "design_only"))
             self.assertEqual(rep["hazard_syntax"]["passed"], count)
         rep = self.report("--hazard", "HZ-P0-06", code=2)
         self.assertEqual((rep["cases"], rep["hazards"][0]["status"]), ([], "not_run"))
-        self.assertEqual(self.report("--full", "--hazard", "HZ-P0-08", code=2)["stages"][0]["id"], "build")
+        self.assertEqual(self.report("--full", "--hazard", "HZ-P0-12", code=2)["stages"][0]["id"], "build")
         for selected in ("HZ-P0-999", ""):
             self.assertEqual(self.report("--hazard", selected, code=2)["stages"][0]["id"], "hazard-links")
 
@@ -284,11 +286,11 @@ class VerificationCLI(unittest.TestCase):
         self.assertIn(fixture.name, self.report(code=2)["stages"][0]["detail"])
 
     def test_passing_another_case_cannot_mark_a_planned_fixture_as_executed(self):
-        self.replace("spec/p0-hazards.md", "`tests/run/p0-nan-min-max.sal`",
-                     "`tests/run/p0-nan-min-max.sal`, `case:integer-context`")
-        rep = self.report("--hazard", "HZ-P0-08", status="partial")
+        self.replace("spec/p0-hazards.md", "`tests/ui/p0-integer-unit.sal`",
+                     "`tests/ui/p0-integer-unit.sal`, `case:integer-context`")
+        rep = self.report("--hazard", "HZ-P0-12", status="partial")
         row, = rep["hazards"]
-        self.assertEqual(row["planned_fixtures"], ["tests/run/p0-nan-min-max.sal"])
+        self.assertEqual(row["planned_fixtures"], ["tests/ui/p0-integer-unit.sal"])
         self.assertEqual((row["status"], rep["cases"][0]["status"]), ("partial", "passed"))
 
     def test_order_and_protected_output_are_checked(self):

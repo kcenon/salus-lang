@@ -383,6 +383,8 @@ RUNS = (
         "spec/p0-hazards.md (HZ-P0-13); tools/verify.py (optional-chain)", "tests/run/p0-optional-chain.sal", (0, "", "")),
     Run("p0-unit-alias", "mcg의 값과 단위는 ug로 읽은 값과 같다",
         "spec/p0-hazards.md (HZ-P0-10); tools/verify.py (unit-alias)", "tests/run/p0-unit-alias.sal", (0, "", "")),
+    Run("p0-nan-min-max", "min/max가 양쪽 NaN을 전파하고 유한한 두 값의 경계를 선택한다",
+        "spec/p0-hazards.md (HZ-P0-08); tools/verify.py (nan-min-max)", "tests/run/p0-nan-min-max.sal", (0, "", "")),
     Run("p0-explicit-discard", "동기 Result 호출은 이루어지고, 퓨처는 본문 실행 없이 준비한 소유자를 정리한다",
         "spec/p0-hazards.md (HZ-P0-09); tools/verify.py (explicit-discard)", "tests/run/p0-explicit-discard.sal",
         (0, "result\nfunction argument\nfuture capture\nreceiver\nmethod argument\nclosure argument\ndone\n",
@@ -430,10 +432,6 @@ REJECTS = (
     Reject("design-viewer-4panel", "설계 전용: 첫 속성(15:1)에서 거부한다. 구현되면 실패해 검토 신호가 된다",
            "docs/usage.md:1579", "examples/viewer_4panel.sal",
            syntax_hash("examples/viewer_4panel.sal", 15), STATIC + ("fmt --check",)),
-    Reject("p0-nan-min-max", "HZ-P0-08 미구현: f64::NAN 상수를 함수 경로로 읽어 구문 오류다. 구현되면 실패해 검토 신호가 된다",
-           "spec/p0-hazards.md (HZ-P0-08); docs/usage.md:54 (status design_only)", "tests/run/p0-nan-min-max.sal",
-           (1, "", "tests/run/p0-nan-min-max.sal:4:19: [E_SYNTAX] qualified function path `f64::NAN` requires an "
-                   "argument list\n")),
     Reject("p0-forbidden-unit", "cc를 원래 위치에서 E_UNIT으로 거부하고 mL을 제시한다",
            "spec/p0-hazards.md (HZ-P0-10); tools/verify.py (forbidden-unit)", "tests/ui/p0-forbidden-unit.sal",
            (1, "", "tests/ui/p0-forbidden-unit.sal:5:18: [E_UNIT] forbidden unit abbreviation 'cc' "

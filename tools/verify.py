@@ -135,6 +135,7 @@ CASES = (
          check=(0, "", None), run=(1, "begin\n", (10, 5, "E_RUNTIME", "assertion failed")),
          effects=("stdout:begin", "audit:worker", "audit:caller")),
     Case("optional-chain", "tests/run/p0-optional-chain.sal", check=(0, "", None), run=(0, "", None)),
+    Case("nan-min-max", "tests/run/p0-nan-min-max.sal", check=(0, "", None), run=(0, "", None)),
     Case("explicit-discard", "tests/run/p0-explicit-discard.sal", merge=True, check=(0, "", None),
          run=(0, "result\nfunction argument\nfuture capture\nreceiver\nmethod argument\nclosure argument\ndone\n", None),
          effects=("stdout:result", "audit:sync body", "audit:result", "stdout:function argument", "audit:function argument",

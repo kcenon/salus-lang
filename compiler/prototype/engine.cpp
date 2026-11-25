@@ -16,6 +16,7 @@
 
 #include "analysis.hpp"
 #include "arc_storage.hpp"
+#include "float_bounds.hpp"
 #include "i32.hpp"
 #include "modules.hpp"
 #include "ownership.hpp"
@@ -1164,9 +1165,14 @@ private:
         return constant_values_.emplace(&constant, std::move(value)).first->second;
     }
 
+    bool builtin_nan(const Expr& e) const {
+        return e.text == "f64::NAN" && !imported_module("f64", e.text, e.pos);
+    }
+
     void require_constant_expression(const Expr& e) const {
         using K = Expr::Kind;
         if (e.kind == K::Name) {
+            if (builtin_nan(e)) return;
             const auto* constant = named_constant(e);
             if (!constant) fail(e.pos, "E_NAME", "unknown constant `" + e.text + "`");
             if (!constant->initializer) fail(e.pos, "E_TYPE", "an opaque documentation constant has no compile-time value");
@@ -1189,7 +1195,7 @@ private:
                 fail(e.pos, "E_TYPE", "an opaque documentation constant has no compile-time value");
             return info;
         }
-        if (info.i32_literal || info.i64_literal) return info;
+        if (info.i32_literal || info.i64_literal || info.explicit_nan) return info;
         if (e.kind == K::String) info.constant_scalar = e.text;
         else if (e.kind == K::Boolean) info.constant_scalar = e.text == "true";
         else if (e.kind == K::Number) info.constant_scalar = info.number;
@@ -4419,6 +4425,13 @@ private:
                 if (constant->pos.file != e.pos.file) require_visible(value.type, e.pos, "constant `" + e.text + "`");
                 return record(e, value);
             }
+        if (builtin_nan(e)) {
+            ExprInfo info;
+            info.type = number_type(Unit{}, false);
+            info.explicit_nan = true;
+            info.constant_scalar = quiet_nan;
+            return record(e, std::move(info));
+        }
         if (e.text == "Option::None" && !imported_module("Option", e.text, e.pos) && !associated_callee(e.text, e.pos))
             return check_none(e, scope, expect);
         if (const std::string hint = enum_path_hint(e.text, e.pos); !hint.empty())
@@ -5386,6 +5399,25 @@ private:
         return record(e, std::move(info));
     }
 
+    Type check_float_method(const Expr& e, const Scope& scope, const Type& receiver) {
+        const std::string path = "." + e.text + "()";
+        const bool observe = e.text == "is_nan";
+        require_arity(e, path, observe ? 0 : 1, e.args.size() - 1);
+        if (receiver.quantity)
+            fail(e.args.front().pos, "E_UNIT", path + " requires a receiver of f64 without a unit");
+        if (!observe) {
+            const Expr& argument = e.args[1];
+            const Type actual = check_expected(argument, scope, receiver);
+            if (actual.quantity)
+                fail(argument.pos, "E_UNIT", path + " requires an argument of f64 without a unit");
+            require_signature_type(receiver, actual, argument.pos, "argument of `" + path + "`");
+        }
+        ExprInfo info;
+        info.type = observe ? simple_type(Kind::Bool) : receiver;
+        info.method = observe ? Method::FloatIsNan : e.text == "min" ? Method::FloatMin : Method::FloatMax;
+        return record(e, std::move(info));
+    }
+
     Type check_method(const Expr& e, const Scope& scope, const Type* expect) {
         if (e.args.empty()) {
             fail(e.pos, "E_TYPE", "malformed method call without a receiver");
@@ -5416,6 +5448,8 @@ private:
         const Function* selected = receiver_method(target_type, name);
         if (e.method_type_argument && !selected)
             fail(e.pos, "E_NAME", type_text(receiver) + " has no generic method `." + name + "()`");
+        if (receiver.kind == Kind::Number && (name == "min" || name == "max" || name == "is_nan"))
+            return check_float_method(e, scope, receiver);
         if (receiver.kind == Kind::Struct && receiver.structure->vector_element &&
             (name == "len" || name == "push" || name == "remove" || name == "retain"))
             return check_vector_method(e, scope, receiver);
@@ -6885,7 +6919,7 @@ private:
     // 소유권을 가져가지 않고 수신자를 평가한다. 바인딩, 필드,
     // 원소는 제자리에서 대여하고, 다른 표현식은 임시값을 낸다.
     coop::Routine<Value> borrow(const Expr& e, Env& env) {
-        if (info(e).variant || info(e).constant) co_return co_await eval(e, env);
+        if (info(e).variant || info(e).constant || info(e).explicit_nan) co_return co_await eval(e, env);
         switch (e.kind) {
         case Expr::Kind::Name:
             if (const Local* local = env.find(e.text)) {
@@ -7174,7 +7208,7 @@ private:
             v.integer = *meta.i32_literal;
             co_return v;
         }
-        if (meta.constant) {
+        if (meta.constant || meta.explicit_nan) {
             Value v;
             if (const auto* number = std::get_if<double>(&meta.constant_scalar)) v.number = *number;
             else if (const auto* boolean = std::get_if<bool>(&meta.constant_scalar)) v.boolean = *boolean;
@@ -7733,6 +7767,17 @@ private:
             args.push_back(std::move(value));
         }
         switch (meta.method) {
+        case Method::FloatMin:
+        case Method::FloatMax: {
+            Value value;
+            value.number = float_bound(receiver.number, args.front().number, meta.method == Method::FloatMin);
+            co_return value;
+        }
+        case Method::FloatIsNan: {
+            Value value;
+            value.boolean = std::isnan(receiver.number);
+            co_return value;
+        }
         case Method::VecLen: {
             receiver.object->retain_gap.finish(receiver.object->slots);
             Value length;

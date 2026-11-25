@@ -51,7 +51,7 @@ python3 -IB tools/verify.py --hazard HZ-P0-08 --json
 
 HZ-P0-06에는 세 사례가 있다. `panic-cleanup`에서 작업 함수의 단언이 실패하면, `combined` 출력에는 `begin`, `audit:worker`, `audit:caller`와 10행 5열의 `E_RUNTIME`이 차례로 나온다. 뒤의 `after`가 나오거나 해제 순서가 바뀌면 이 통제의 결과가 `failed`가 된다. [패닉을 일으키는 소스](../tests/run/p0-panic-cleanup.sal)
 
-HZ-P0-08의 JSON에서 `hazard_syntax.passed`는 1, `cases`는 빈 목록, `status`는 `design_only`다. NaN이 어느 쪽 피연산자여도 전파되는지 검사할 소스가 설계 문법을 통과했다는 뜻이다. 이 모드의 종료 코드 0은 설계 연결 확인을 나타낸다. [NaN 실행 시험의 입력과 기대값](../tests/run/p0-nan-min-max.sal)
+HZ-P0-08의 JSON에서 `hazard_syntax.passed`는 1이고 `cases`에는 `nan-min-max`가 있다. 어느 쪽 피연산자가 NaN이든 전파되는지와 유한값 선택을 확인하는 여섯 단언이 모두 성공하면 `status`는 `passed`다. [NaN 실행 시험의 입력과 기대값](../tests/run/p0-nan-min-max.sal)
 
 전체 JSON의 `hazards`에는 각 통제의 근거 주장, 시험 파일, 실행 사례 ID와 결과가 있다. 연결된 사례가 통과해도 직접 실행할 사례가 없는 시험 파일이 남으면 `partial`로 표시하고 해당 경로를 `planned_fixtures`에 담는다. 빌드 실패로 사례를 실행하지 못하면 `not_run`, 실행 중 검증 환경 문제가 생기면 `error`다. 등록되지 않은 ID, 끊어진 연결, 시험 소스의 문법 오류는 종료 코드 2와 함께 `stages`의 `hazard-links`에서 확인한다. `--full --hazard ID`는 전체 사례와 회귀 단계를 실행하고 선택한 통제의 결과를 보여 준다. 사람 검토 상태는 `human_review`에 따로 기록한다.
 
