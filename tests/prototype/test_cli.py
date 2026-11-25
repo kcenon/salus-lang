@@ -3788,7 +3788,7 @@ fn timeout(n: f64[s] = 30[s]) -> f64[s] { n }
             self.native_repl_diagnostic(child, ":reload\n", b"Native module reloaded.")
             console(":continue\n", "9")
             refused = self.native_repl_diagnostic(child, "value()\n", b"[E_TYPE]")
-            self.assertIn(b"cell:1:1: [E_TYPE]", refused)
+            self.assertIn(b"cell:1:1: [E_TYPE] static check failed\n", refused)
             console("value(n: 6)\n", "6")
             out, err = child.communicate(timeout=12)
         self.assertEqual((child.returncode, out, err), (0, b"", b""))
@@ -5782,18 +5782,42 @@ fn secret() -> i32 { 9 }
         self.assertEqual(failed.returncode, 2)
         self.assertIn("[E_PROJECT_IO]", failed.stderr)
 
+    def test_native_repl_diagnostic_waits_for_a_complete_line(self):
+        from io import BytesIO
+        from unittest.mock import Mock, patch
+
+        for marker, fragments in (
+                (b"[E_TYPE]", (b"cell:1:1: [E_TYPE]", b" static check failed", b"\n")),
+                (b"Native module reloaded.", (b"Native module reloaded.", b"\n")),
+                (b"Paused before native call: proof::gate (depth 2).\n",
+                 (b"Paused before native call: proof::gate", b" (depth 2).\n")),
+                (b"Native breakpoints:\n  first::value\n",
+                 (b"Native breakpoints:\n", b"  first::value\n"))):
+            with self.subTest(marker=marker):
+                child = Mock()
+                child.stdin = BytesIO()
+                with patch("select.select", return_value=([child.stderr], [], [])), \
+                        patch("os.read", side_effect=fragments) as read:
+                    diagnostic = self.native_repl_diagnostic(child, "command\n", marker)
+                self.assertEqual(diagnostic, b"".join(fragments))
+                self.assertEqual(read.call_count, len(fragments))
+                self.assertEqual(child.stdin.getvalue(), b"command\n")
+
     def native_repl_diagnostic(self, child, commands, marker):
         import select
 
         child.stdin.write(commands.encode())
         child.stdin.flush()
-        seen = b""
-        while marker not in seen:
+        seen = bytearray()
+        while True:
+            found = seen.find(marker)
+            # read() can return the marker and its line terminator separately.
+            if found != -1 and (marker.endswith(b"\n") or seen.find(b"\n", found + len(marker)) != -1):
+                return bytes(seen)
             self.assertTrue(select.select([child.stderr], [], [], 10)[0], commands)
             chunk = os.read(child.stderr.fileno(), 4096)
             self.assertTrue(chunk, seen)
-            seen += chunk
-        return seen
+            seen.extend(chunk)
 
     def native_pause(self, child, commands, target, depth):
         marker = f"Paused before native call: {target} (depth {depth}).\n".encode()
