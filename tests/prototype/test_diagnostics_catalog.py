@@ -174,9 +174,9 @@ PARSER_CASES = (
          "module m;\nstruct Dose(f64);\nfn main() {}\n",
          (1, "", "$SRC:2:12: [E_SYNTAX] tuple structs are not supported; declare named fields as "
                  "'struct Dose { name: T; }'\n")),
-    Case("E_SYNTAX-struct-method", "값 수신자는 시제품 범위 밖이다",
-         "compiler/prototype/parse.cpp (연관 함수 매개변수)", "module m;\nstruct S { x: i32; fn get(self) -> i32 { 1 } }\nfn main() {}\n",
-         (1, "", "$SRC:2:27: [E_SYNTAX] a method receiver must be &self or &mut self\n")),
+    Case("E_SYNTAX-struct-method", "지원하는 수신자 문법을 검사한다",
+         "compiler/prototype/parse.cpp (연관 함수 매개변수)", "module m;\nstruct S { x: i32; fn get(&&self) -> i32 { 1 } }\nfn main() {}\n",
+         (1, "", "$SRC:2:27: [E_SYNTAX] a method receiver must be self, &self or &mut self\n")),
     Case("E_SYNTAX-field-default", "필드 기본값은 거부한다",
          "compiler/prototype/parse.cpp:1228", "module m;\nstruct S { x: i32 = 1; }\nfn main() {}\n",
          (1, "", "$SRC:2:19: [E_SYNTAX] default field values are not supported; initialise every field in the "
@@ -442,7 +442,7 @@ TYPE_CASES = (
                  "in a task scope, futures are not values\n")),
     Case("E_TYPE-await-sync-call", "동기 함수 호출에는 .await를 쓸 수 없다",
          "compiler/prototype/engine.cpp:2387", "module m;\nfn f() {}\nasync fn main() { f().await; }\n",
-         (1, "", "$SRC:3:23: [E_TYPE] `.await` applies only to a call of an async function, a channel `.send(value)` "
+         (1, "", "$SRC:3:23: [E_TYPE] `.await` applies only to a call of an async function or method, a channel `.send(value)` "
                  "or `.recv()`, a scope's `.join_next()`, `time::sleep_until(deadline)`, `task::scope(...)` or "
                  "`task::timeout_at(...)`\n")),
     Case("E_TYPE-await-outside-async", ".await는 async 함수 안에서만 쓴다",

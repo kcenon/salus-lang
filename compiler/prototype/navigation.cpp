@@ -49,7 +49,8 @@ std::string signature(const Function& fn) {
     std::string s = std::string(fn.is_async ? "async fn " : "fn ") + fn.name + "(";
     for (std::size_t i = 0; i < fn.params.size(); ++i) {
         if (i) s += ", ";
-        s += i == 0 && fn.has_receiver() ? (fn.mutable_receiver() ? "&mut self" : "&self") :
+        s += i == 0 && fn.has_receiver() ?
+            (fn.mutable_receiver() ? "&mut self" : fn.borrowed_receiver() ? "&self" : "self") :
             fn.params[i].name + ": " + fn.params[i].type.name;
     }
     return s + ") -> " + fn.result.name;

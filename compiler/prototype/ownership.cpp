@@ -68,7 +68,8 @@ public:
         scopes_.push_back({});
         std::vector<int> params;
         for (const Parameter& p : fn.params)
-            params.push_back(declare(p.name, p.name == "self" || is_live_handle_borrow(p.type.name) ||
+            params.push_back(declare(p.name, (p.name == "self" && fn.name.starts_with('~')) ||
+                                            is_live_handle_borrow(p.type.name) ||
                                             is_shared_structure_parameter(p.type.name), p.pos,
                                             p.name == "self" && fn.mutable_receiver()));
         parameter_count_ = static_cast<int>(bindings_.size());
@@ -397,7 +398,7 @@ private:
             const Expr& argument = e.args[i];
             const bool exclusive = borrowed && !borrowed->empty() && borrowed->at(i);
             const bool shared_structure = facts_(argument).shared_structure;
-            const bool receiver = i == 0 && checked.method_receiver;
+            const bool receiver = i == 0 && checked.borrowed_receiver;
             expr(argument, exclusive || shared_structure || receiver || checked.reads_text ? Mode::Borrow : Mode::Move);
             if (!state_.live) break;
             if (receiver && checked.exclusive_receiver) {

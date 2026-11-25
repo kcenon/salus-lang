@@ -1279,8 +1279,11 @@ private:
         // 명령에 담는 순서는 매개변수 슬롯 순서다. 인자 식은 그와 별개로 소스 순서로
         // 낮추고, 탈출한 식 뒤에 있는 인자나 호출 명령을 만들지 않는다.
         args.resize(hidden + e.args.size() + meta.default_arguments.size());
+        const bool projection = e.kind == K::Field || e.kind == K::Index;
+        const bool borrowed_method = e.kind == K::Method &&
+            (!meta.callee || !meta.callee->has_receiver() || meta.callee->borrowed_receiver());
         for (Index n = 0; n < e.args.size(); ++n) {
-            const bool receiver = n == 0 && (e.kind == K::Field || e.kind == K::Index || e.kind == K::Method);
+            const bool receiver = n == 0 && (projection || borrowed_method);
             const bool borrowed = n < meta.borrowed_args.size() && meta.borrowed_args[n];
             args[hidden + meta.argument_slot(n)] = expression(e.args[n], scope, receiver || borrowed);
             if (!live_) return none;

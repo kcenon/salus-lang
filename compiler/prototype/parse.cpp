@@ -1491,15 +1491,20 @@ private:
                 param.pos = cur_.pos;
                 if (!function.associated_type.empty() && (is_word("self") || is_punct("&") || is_punct("&&"))) {
                     if (!function.params.empty()) syntax_error(param.pos, "a method receiver must be the first parameter");
-                    if (!is_punct("&")) syntax_error(param.pos, "a method receiver must be &self or &mut self");
-                    mark(formatting::Role::Prefix);
-                    advance();
-                    const bool exclusive = is_word("mut");
-                    if (exclusive) advance();
-                    if (!is_word("self")) syntax_error(param.pos, "a method receiver must be &self or &mut self");
+                    std::string prefix;
+                    if (is_punct("&")) {
+                        mark(formatting::Role::Prefix);
+                        advance();
+                        prefix = "&";
+                        if (is_word("mut")) {
+                            prefix = "&mut ";
+                            advance();
+                        }
+                    }
+                    if (!is_word("self")) syntax_error(param.pos, "a method receiver must be self, &self or &mut self");
                     name_at(param.pos);
                     param.name = "self";
-                    param.type = {param.pos, (exclusive ? "&mut " : "&") + function.associated_type};
+                    param.type = {param.pos, prefix + function.associated_type};
                     advance();
                     if (is_punct("=")) syntax_error(cur_.pos, "a method receiver cannot have a default value");
                 } else {

@@ -201,6 +201,7 @@ struct Function {
     }
 
     bool mutable_receiver() const { return has_receiver() && params.front().type.name.starts_with("&mut "); }
+    bool borrowed_receiver() const { return has_receiver() && params.front().type.name.starts_with('&'); }
 
     const Expr& default_expression() const { return body.front().values.front(); }
 };

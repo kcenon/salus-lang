@@ -41,7 +41,7 @@ struct MoveFacts {
     const std::vector<TextLoan>* text_loans = nullptr;
     bool reads_text = false;
     bool shared_structure = false;
-    bool method_receiver = false;
+    bool borrowed_receiver = false;
     bool writes_owned_receiver = false;
     bool exclusive_receiver = false;
 };

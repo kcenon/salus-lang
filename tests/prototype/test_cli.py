@@ -4469,7 +4469,7 @@ fn consume(value: Volume) -> i32 { 1 }
             ("struct Count { fn request(&self, extra: i32) {} } fn main() { let v = Count {}; v.request(false); }",
              "E_TYPE", "false", "argument 1 (`extra`)"),
             ("struct Bad { async fn invalid(&mut self) {} } fn main() {}", "E_BORROW", "&mut self", "requires a synchronous function"),
-            ("struct Bad { fn invalid(self) {} } fn main() {}", "E_SYNTAX", "self)", "must be &self or &mut self"),
+            ("struct Bad { fn invalid(&&self) {} } fn main() {}", "E_SYNTAX", "&&self)", "must be self, &self or &mut self"),
         )
         for body, code, token, message in cases:
             with self.subTest(body=body):
@@ -4616,6 +4616,178 @@ fn amount() -> i32 {
                                    *args, self.source)
                 self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "14\n22\n", ""))
 
+    def test_owned_receiver_transfers_a_binding_temporary_and_owned_field(self):
+        self.modules({"tokens.sal": '''module tokens;
+export struct Token {
+    export value: i32;
+    export fn new(value: i32) -> Token { Token { value: value } }
+    export fn take(self, add: i32 = 1) -> i32 {
+        if add == 0 { return self.value; }
+        self.value + add
+    }
+    export fn pass(self) -> Token { self }
+    ~Token() { io::println(self.value + 100); }
+}
+'''})
+        self.write('''module sample;
+import tokens.{Token};
+struct Pair { token: Token; other: Token; }
+fn main() {
+    let item = Token::new(1);
+    io::println(item.pass().take());
+    io::println(Token::new(5).take(add: 0));
+    let pair = Pair { token: Token::new(7), other: Token::new(9) };
+    io::println(pair.token.take(add: 3));
+    io::println(pair.other.value);
+}
+''')
+        self.assert_engines((0, "101\n2\n105\n5\n107\n10\n9\n109\n", ""))
+        asset = self.source.with_name("tokens.sal")
+        inspected = invoke("inspect", asset)
+        self.assertEqual(inspected.returncode, 0, inspected.stderr)
+        method = next(symbol for symbol in json.loads(inspected.stdout)["symbols"] if symbol["name"] == "take")
+        self.assertIn("(self, add: i32)", method["detail"])
+        inspected = invoke("inspect", self.source)
+        self.assertEqual(inspected.returncode, 0, inspected.stderr)
+        methods = [item for item in json.loads(inspected.stdout)["occurrences"] if item.get("detail") == "take -> i32"]
+        self.assertEqual(len(methods), 3)
+        self.assertTrue(all("definition" in item for item in methods), methods)
+        formatted = invoke("fmt", asset)
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, ""))
+        self.assertIn("fn take(self, add: i32 = 1)", formatted.stdout)
+
+    def test_owned_receiver_rejects_reuse_borrowed_inputs_and_async_boundaries(self):
+        declarations = '''module sample;
+struct Token {
+    value: i32;
+    fn take(self, n: i32 = 0) -> i32 { self.value + n }
+    async fn finish(self) {}
+    fn consume_self(&self) { self.take(); }
+}
+'''
+        error = self.reject(declarations + "fn main() {}\n", "E_TYPE", 6)
+        self.assertIn(":6:30: [E_TYPE] receiver of", error)
+        declarations = declarations.replace("    fn consume_self(&self) { self.take(); }\n", "")
+        for body, code, token, message in (
+                ("fn main() { let token = Token { value: 1 }; token.take(); token.take(); }",
+                 "E_MOVE", "token.take", "use of moved value"),
+                ("fn main() { let token = Token { value: 1 }; token.take(token.value); }",
+                 "E_MOVE", "token.value", "use of moved value"),
+                ("fn main() { let token = Token { value: 1 }; Token::take(token); }",
+                 "E_TYPE", "Token::take", "needs a receiver"),
+                ("async fn main() { let token = Token { value: 1 }; token.finish(); }",
+                 "E_TYPE", "finish()", "await the call directly"),
+                ("async fn main() { let token = Token { value: 1 }; task::scope(async |s| { s.spawn(token.finish()); }).await; }",
+                 "E_TYPE", "finish()", "needs a direct call"),
+                ("fn main() { let token = Token { value: 1 }; assert(token.take() == 1); }",
+                 "E_MOVE", "token.take", "borrowed"),
+                ("struct Box { token: Token; ~Box() {} } fn main() { let box = Box { token: Token { value: 1 } }; box.token.take(); }",
+                 "E_MOVE", "token.take", "destructor")):
+            with self.subTest(body=body):
+                error = self.reject(declarations + body + "\n", code, 7)
+                self.assertIn(f":7:{body.rindex(token) + 1}: [{code}]", error)
+                self.assertIn(message, error)
+
+    def test_owned_receiver_is_cleaned_when_a_later_argument_panics_or_returns(self):
+        declarations = '''module sample;
+struct Token {
+    label: str;
+    fn take(self, n: i32) { io::println(n); }
+    ~Token() { trace::audit(self.label); }
+}
+'''
+        source = declarations + '''fn bad(n: i32) -> i32 { 8 / n }
+fn main() { (Token { label: "receiver" }).take(bad(0)); }
+'''
+        self.write(source)
+        column = source.splitlines()[6].index("/") + 1
+        self.assert_engines((1, "", f"audit:receiver\n{self.source}:7:{column}: [E_RUNTIME] i32 division by zero\n"))
+        source = declarations + '''fn leave(early: bool) {
+    let token = Token { label: "receiver" };
+    token.take(if early { return; } else { 7 });
+}
+fn main() { leave(true); leave(false); }
+'''
+        self.write(source)
+        self.assert_engines((0, "7\n", "audit:receiver\naudit:receiver\n"))
+
+    def test_async_owned_receiver_survives_suspension_and_cleans_up_on_cancellation(self):
+        self.write('''module sample;
+struct Token {
+    label: str;
+    async fn pass(self) -> Token {
+        time::sleep_until(1).await;
+        return self;
+    }
+    async fn close(self) -> Result<void> {
+        io::println(self.label);
+        time::sleep_until(10).await;
+    }
+    async fn unused(self, n: i32) { io::println(n); }
+    ~Token() { trace::audit(self.label); }
+}
+struct Pair { token: Token; sibling: i32; }
+async fn argument() -> i32 { time::sleep_until(10).await; 7 }
+async fn main() {
+    let original = Token { label: "returned" };
+    let returned = original.pass().await;
+    io::println(returned.label);
+    let pair = Pair { token: Token { label: "method body" }, sibling: 8 };
+    let body_done = task::timeout_at(2, async |s| { let _ = pair.token.close().await; }).await;
+    io::println(body_done);
+    io::println(pair.sibling);
+    let pending = Token { label: "pending receiver" };
+    let arg_done = task::timeout_at(3, async |s| { pending.unused(argument().await).await; }).await;
+    io::println(arg_done);
+    let _ = (Token { label: "completed" }).close().await;
+}
+''')
+        self.assert_engines((0, "returned\nmethod body\nfalse\n8\nfalse\ncompleted\n",
+                             "audit:method body\naudit:pending receiver\naudit:completed\naudit:returned\n"),
+                            schedule=("--schedule", "deadline-first"))
+
+    def test_async_owned_receiver_is_cleaned_when_the_method_panics_after_await(self):
+        source = '''module sample;
+struct Token {
+    label: str;
+    async fn close(self) {
+        time::sleep_until(1).await;
+        assert(false);
+    }
+    ~Token() { trace::audit(self.label); }
+}
+async fn main() {
+    let outer = Token { label: "caller" };
+    (Token { label: "receiver" }).close().await;
+}
+'''
+        self.write(source)
+        self.assert_engines((1, "", f"audit:receiver\naudit:caller\n{self.source}:6:9: [E_RUNTIME] assertion failed\n"))
+
+    def test_owned_receiver_in_loaded_repl_functions(self):
+        self.write('''module sample;
+struct Token {
+    n: i32;
+    fn take(self) -> i32 { self.n }
+}
+fn direct() -> i32 { (Token { n: 2 }).take() }
+''')
+        modes = [()]
+        if sys.platform in ("darwin", "linux"):
+            modes.append(("--engine", "native"))
+        for args in modes:
+            with self.subTest(args=args):
+                result = self.repl("direct()\n{ let token = Token { n: 3 }; token.take() }\n", *args, self.source)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "2\n3\n", ""))
+        self.write('''module sample;
+struct Token {
+    n: i32;
+    async fn take(self) -> i32 { time::sleep_until(1).await; self.n }
+}
+''')
+        result = self.repl("(Token { n: 5 }).take().await\n", self.source)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "5\n", ""))
+
     @unittest.skipUnless(os.name == "posix", "interactive CLI")
     def test_shared_method_reload_preserves_the_receiver_interface(self):
         source = '''module sample;
@@ -4626,12 +4798,15 @@ fn main() { io::println(inspect()); }
         static = (source.replace("dims(&self)", "dims(v: &Volume)").replace("self.value", "v.value")
                   .replace("volume.dims()", "Volume::dims(&volume)"))
         exclusive = source.replace("dims(&self)", "dims(&mut self)")
+        owned = source.replace("dims(&self)", "dims(self)")
         changed = source.replace("self.value + 1", "self.value + 4")
         self.write(source)
         with self.live_debugger() as (child, prompt):
             self.write(static)
             self.assertIn("type layout changed", prompt("reload"))
             self.write(exclusive)
+            self.assertIn("type layout changed", prompt("reload"))
+            self.write(owned)
             self.assertIn("type layout changed", prompt("reload"))
             self.write(changed)
             self.assertIn("updated function bodies", prompt("reload"))
@@ -4645,6 +4820,9 @@ fn main() { io::println(inspect()); }
                 rejected = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
                 self.assertIn(b"interface", rejected)
                 self.write(exclusive)
+                rejected = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
+                self.assertIn(b"interface", rejected)
+                self.write(owned)
                 rejected = self.native_repl_diagnostic(child, ":reload\n", b"previous native module kept")
                 self.assertIn(b"interface", rejected)
                 self.write(changed)

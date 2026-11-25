@@ -493,3 +493,20 @@ python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k mutabl
 python3 -IB tests/doc/test_compiler_examples.py
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
+
+## 동기와 비동기 메서드의 값 수신자
+
+`self`는 첫 번째 소유 매개변수다. 호출은 다른 인자보다 먼저 이름·임시값·필드의 수신자를 이동한다. 나중 인자에서 수신자를 다시 사용하거나 대여한 값과 소멸자가 있는 상위 구조체의 소유 필드를 이동하면 거부한다. 메서드는 `self`를 반환해 소유권을 다시 넘길 수도 있다. 값 수신자에는 일반 소멸 규칙이 적용되며, §2.5 설계의 소멸자를 생략하는 `into_parts` 분해는 구현 범위 밖이다.
+
+비동기 값 수신자는 직접 `.await`한다. 호출 본문과 뒤 인자의 대기 중에 각각 타임아웃을 발생시켰으며, 이동한 수신자는 두 경우 모두 한 번씩 소멸했다. 뒤 인자의 조기 반환과 패닉, 대기 뒤 메서드 본문의 패닉도 AST·MIR·네이티브에서 대조했다. AST REPL은 동기·비동기 메서드를, 동기 모듈을 받는 네이티브 REPL은 동기 메서드를 실행한다. 편집기는 값 수신자를 `self`로 표시하고 호출을 메서드 정의에 연결한다. 공유 수신자를 값 수신자로 바꾸면 리로드에서 거부한다. 비동기 대여 수신자와 소유 값을 별도 자식 태스크에 전달하는 기능은 후속 범위다. [실행·편집기·리로드 회귀](../../tests/prototype/test_cli.py)
+
+§2.5의 **146행** `echo(&mut self)`와 **148행** `async fn close(self) -> Result<void>`를 각각 최소 `Association`에 원문 그대로 두고 문서용 본문 생략을 허용하면 서명 검사를 통과한다. 전체 원문은 **139행 11열**에서 지원되지 않는 `TlsStream` 때문에 `E_TYPE`으로 중단된다. 따라서 실제 TLS 연결이나 A-RELEASE 왕복의 타입과 동작은 이 검사에서 관측하지 않았다. [§2.5 원문](../02-syntax.md#25-구조체-소멸자-메서드) · [원문 대조 시험](../../tests/doc/test_compiler_examples.py)
+
+설계 원문 98건과 사용자 안내서 31건은 모두 설계 문법을 통과했다. 원문 단독 컴파일러 집계는 일반 통과 57건, 지정 진단 일치 4건, 차단 27건, 지정 진단 불일치 3건, 유보 7건이다. 차단·불일치의 첫 진단 중 `E_SYNTAX`는 21건에서 20건으로 줄었다. 원문의 진단 표지 21개는 일치 6개, 미관측 5개, 다른 코드 4개, 유보 6개다.
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k owned_receiver -k shared_method_reload
+python3 -IB tests/doc/test_compiler_examples.py
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```

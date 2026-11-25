@@ -782,7 +782,7 @@ public:
                          info.builtin == Builtin::TextFieldCount || info.builtin == Builtin::TextByteLen ||
                          info.builtin == Builtin::TextContainsOnly || info.builtin == Builtin::Println ||
                          info.builtin == Builtin::LogInfo || info.builtin == Builtin::TraceAudit, t.shared_structure,
-                         info.callee && info.callee->has_receiver(), writes_vector,
+                         info.callee && info.callee->borrowed_receiver(), writes_vector,
                          info.callee && info.callee->mutable_receiver()};
     }
 
@@ -1494,7 +1494,8 @@ private:
             if (fn.params[i].type.name == "&str")
                 parameter.text_loans.push_back({TextLoan::Origin::Parameter, i, fn.params[i].pos, fn.params[i].name});
             scope.locals.emplace(fn.params[i].name, BindingType(std::move(parameter), false, fn.params[i].pos));
-            if (fn.params[i].name != "self" && !sig.params[i].shared_structure) note_drops(sig.params[i], fn.params[i].pos);
+            if (!fn.name.starts_with('~') && !sig.params[i].shared_structure)
+                note_drops(sig.params[i], fn.params[i].pos);
         }
         const bool inferred = analysis_.inferred_results.contains(&fn);
         const auto predicate = [&](const Contract& clause, const Scope& parameters) {
@@ -3763,7 +3764,8 @@ private:
         if (fn.is_async && immediate_ != &e) {
             fail(e.pos, "E_TYPE",
                  "`" + path + "` is an async function; await the call directly (`" + path +
-                     "(...).await`) or spawn it in a task scope, futures are not values");
+                     "(...).await`)" + (fn.has_receiver() ? "" : " or spawn it in a task scope") +
+                     ", futures are not values");
         }
         bind_arguments(e, fn, path, hidden, info);
         if (analysis_.inferred_results.contains(&fn)) {
@@ -4111,6 +4113,8 @@ private:
                         fail(e.pos, "E_MODULE_PRIVATE", "method `." + name + "()` is private to its defining module");
                     require_imported_signature(method, e.pos, "." + name);
                 }
+                if (!method.borrowed_receiver())
+                    return check_user_call(e, method, "." + name, scope, nullptr, &receiver);
                 Type reference = receiver;
                 reference.shared_structure = true;
                 reference.exclusive_structure = method.mutable_receiver();
@@ -4291,7 +4295,8 @@ private:
         if (t.kind != Kind::Never) {
             const ExprInfo& inner = analysis_.exprs.at(&operand);
             const bool awaitable =
-                (operand.kind == Expr::Kind::Call && inner.callee != nullptr && inner.callee->is_async) ||
+                ((operand.kind == Expr::Kind::Call || operand.kind == Expr::Kind::Method) &&
+                 inner.callee != nullptr && inner.callee->is_async) ||
                 (operand.kind == Expr::Kind::Call && inner.builtin == Builtin::SleepUntil) ||
                 (operand.kind == Expr::Kind::Method &&
                  (inner.method == Method::ChannelSend || inner.method == Method::ChannelRecv ||
@@ -4303,7 +4308,7 @@ private:
             }
             if (!awaitable) {
                 fail(e.pos, "E_TYPE",
-                     "`.await` applies only to a call of an async function, a channel `.send(value)` or "
+                     "`.await` applies only to a call of an async function or method, a channel `.send(value)` or "
                      "`.recv()`, a scope's `.join_next()`, `time::sleep_until(deadline)`, `task::scope(...)` or "
                      "`task::timeout_at(...)`");
             }
@@ -6176,7 +6181,7 @@ private:
         for (std::size_t i = 0; i < e.args.size(); ++i) {
             const Expr& arg = e.args[i];
             Value value;
-            if ((i == 0 && meta.callee->has_receiver()) ||
+            if ((i == 0 && meta.callee->borrowed_receiver()) ||
                 (i < meta.borrowed_args.size() && meta.borrowed_args[i])) value = co_await borrow(arg, env);
             else value = co_await eval(arg, env);
             args[hidden + meta.argument_slot(i)] = std::move(value);

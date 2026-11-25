@@ -334,6 +334,8 @@ salus new | run | repl | debug | replay | test [--engines=both] | build [--relea
 
 개발 작업을 하나 마칠 때마다 같은 커밋에서 루트 `README.md`를 갱신한다. 달라진 동작과 직접 확인할 명령이나 예제, 기대 결과를 해당 절에 적는다.
 
+동기와 비동기 메서드는 값 수신자 `self`로 구조체를 넘겨받는다. 비동기 메서드는 `item.close().await`처럼 부른다. `make -C compiler/prototype` 뒤 `python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k owned_receiver`를 실행하면 세 실행기의 수신자 이동과 타임아웃 뒤 소멸이 일치하는지 확인할 수 있다. [구조체 예제](docs/guide/language.md#구조체)
+
 동기 `&mut self` 메서드는 `var`로 선언한 구조체와 그 필드에서 부른다. 인자를 계산하는 동안 수신자와 겹치는 경로를 사용하면 `E_BORROW`다. `make -C compiler/prototype` 뒤 `python3 -IB tests/doc/test_guide_examples.py`로 `Order.expedite()`가 주문 8의 표시를 `urgent`로 바꾸는지 세 실행기에서 확인할 수 있다. [구조체 예제](docs/guide/language.md#구조체)
 
 `for sample in &samples`는 `Vec` 원소를 앞에서부터 읽고 컬렉션에 소유권을 남긴다. `remove(index)`는 그 위치의 원소를 꺼내고, `retain(|sample| …)`은 조건을 만족하는 원소만 기존 순서대로 남긴다. 공유 순회 중 같은 컬렉션을 변경하면 `E_BORROW`다. `make -C compiler/prototype` 뒤 `python3 -IB tests/doc/test_guide_examples.py`로 원소 `a`, `b`, `c`를 읽은 뒤 `audit:b`, `audit:c`, 길이 `1`, `audit:a`가 같은 순서로 나오는지 세 실행기에서 확인한다. [공유 순회와 삭제 예제](docs/guide/safety.md#소유하는-컬렉션-vec)
