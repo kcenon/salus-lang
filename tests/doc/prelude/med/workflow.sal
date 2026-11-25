@@ -1,0 +1,7 @@
+module med.workflow;
+
+// README의 단일 연결 인자를 받는 작업 저널 열기다.
+export struct WorkflowDb {
+    export fn open(connection: str) -> Result<WorkflowDb> { ... }
+}
+export struct MatchKeys;

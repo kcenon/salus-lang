@@ -438,10 +438,12 @@ printf 'RUN\nFAST\n' | salus run examples/bag_timer/main.sal
 |---|---|
 | `import dose.rate;` | `rate::ml_per_hour(…)` |
 | `import dose.rate as r;` | `r::ml_per_hour(…)` |
+| `import dose.rate.ml_per_hour as dose_per_hour;` | `dose_per_hour(…)` |
 | `import dose.rate.{ml_per_hour};` | `ml_per_hour(…)` |
 | `import dose.rate.*;` | 공개 이름을 모두 바로 쓴다 |
 | `export import dose.order.{Order};` | 가져온 이름을 이 모듈의 공개 이름으로 다시 내보낸다 |
 
+- 점 경로 끝이 모듈이면 모듈 한정자를 만들고, 모듈이 없으면 바로 앞 모듈의 공개 이름을 고른다. 두 가지가 모두 가능하면 `E_NAME`이다. `.{이름}`으로 항목을 명시할 수 있다.
 - 다른 모듈의 `export`하지 않은 이름과 비공개 필드는 `E_MODULE_PRIVATE`로 막는다.
 - 이름이 같은 구조체라도 정의한 모듈이 다르면 다른 타입이다.
 - 가져온 모듈 안에서 난 오류는 그 모듈 파일의 행·열로 보고한다.

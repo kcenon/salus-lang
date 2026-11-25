@@ -223,8 +223,13 @@ ReloadResult LiveCode::prepare(const std::vector<std::optional<std::string>>& te
             if (it == listed.end() || it->second == 0) throw Unlisted{};
             return texts[it->second];
         };
+        const modules::Prober probe = [&](const std::string&, const std::string& path, bool declarations) -> modules::Probe {
+            const auto it = listed.find(path);
+            if (it == listed.end()) return {};
+            return {true, declarations ? texts[it->second] : std::nullopt};
+        };
         Program fresh = parse(files.front().text);
-        modules::link(fresh, root_, files, read);
+        modules::link(fresh, root_, files, read, probe);
         // 파일 번호·경로·논리 이름이 그대로여야 이전 판의 위치·중단점·스택이 같은 파일을 가리킨다.
         const bool same_files = files.size() == sources_.size() &&
             std::ranges::equal(files, sources_, [](const modules::File& file, const auto& source) {

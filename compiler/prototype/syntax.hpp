@@ -281,6 +281,7 @@ struct Import {
     std::vector<Reexport> reexports{};
     std::vector<Reexport> selections{}; // 이 파일에서만 쓰는 이름이다.
     bool wildcard = false;
+    Position member_pos{}; // 점 경로의 마지막 이름이다.
 
     bool selective() const { return wildcard || !selections.empty(); }
 

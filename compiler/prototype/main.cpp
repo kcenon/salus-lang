@@ -417,7 +417,15 @@ int compile(const std::string& path, const std::string& source, const Command& c
                             throw salus::replay::RecordError(salus::mir::rebuild_failure(1, "files"));
                         return salus::cli::revision_source(*sources_from, 1, index, playback->sources[index].digest, module);
                     };
-                    salus::modules::link(program, root, files, read);
+                    const salus::modules::Prober probe = [&](const std::string& name, const std::string& module, bool declarations)
+                            -> salus::modules::Probe {
+                        const auto& sources = playback->sources;
+                        const auto found = std::ranges::find(sources, name, &salus::replay::Recording::Source::module);
+                        if (found == sources.end()) return {};
+                        if (!declarations) return {true};
+                        return {true, salus::cli::revision_source(*sources_from, 1, found - sources.begin(), found->digest, module)};
+                    };
+                    salus::modules::link(program, root, files, read, probe);
                 } else if (command.doc_prelude || doc_modules) {
                     salus::modules::link_doc(program, root, files, command.doc_prelude,
                                             command.doc_modules, command.doc_omissions);

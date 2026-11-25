@@ -735,3 +735,23 @@ make -C compiler/prototype
 python3 -IB tests/doc/test_compiler_examples.py -k external_module
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
+
+## 점 경로 하나로 가져오기
+
+`import a.b.C as Name;`의 전체 경로가 소스 모듈이면 그 모듈을 한정자로 연결한다. 없으면 직접 부모의 공개 타입·함수·재수출 중에서 `C`를 선택한다. 열거형을 가져온 이름에서 `Name::Variant`로 그 변형을 쓴다. 실제 모듈과 공개 항목이 모두 있으면 마지막 이름에 `E_NAME`을 보고한다. 파일은 있으나 문법·선언 이름·읽기에 문제가 있으면 그 모듈의 진단을 낸다. 기존 공개성, 이름 충돌, 연결된 명목 타입과 정의 이동 규칙을 적용한다. 로컬 세 실행기로 선택한 타입·함수와 별도 자식 모듈을 대조했고, 본문 리로드 뒤 저장된 원문만으로 점 경로의 함수 호출을 재생했다. [설계 문법](../../spec/grammar.ebnf) · [CLI 회귀](../../tests/prototype/test_cli.py)
+
+두 블록의 원문 import 줄은 그대로 두었다. `std.net`은 §5.1의 `Tls`와 `from_env()`를, `med.pacs.store`와 `med.workflow`는 실제 호출을 바탕으로 단일 텍스트 인자의 `open`을 선언한다. `med.pacs`는 두 문서의 `Scp::bind` 인자와 `Tls` 타입을 대조한다. 본문은 문서 검사에만 쓰는 생략 표시다. 입력 형식이 드러나지 않은 `MatchKeys::of`와 `Event::InstanceReceived`의 페이로드는 확정하지 않고 명목 타입 이름만 연결했다. SOP 상수 값·배열 길이와 핸들러 콜백은 이 문맥에 없다. [등록 선언](../../tests/doc/prelude/sections.json) · [TLS 원문](../05-network-hl7.md#51-network-보안이-기본값) · [연결된 서명 회귀](../../tests/doc/test_compiler_examples.py)
+
+| 원문 | 전체 검사에서 관측한 첫 진단 | 같은 검사에서 뒤따른 진단 |
+|---|---|---|
+| README | 59행 27열 `E_TYPE`. 시제품의 `main`은 `Result<void>`를 반환할 수 없다. | 60행 39열의 미등록 `env::get`에서 `E_NAME` |
+| §6.2 | 84행 27열의 같은 `main` 반환형 `E_TYPE` | 89행 17열의 구현되지 않은 `sop::STORAGE_ALL` 값 경로에서 `E_SYNTAX` |
+
+축소 문맥에서는 이 두 블록의 원래 import 줄과 선언된 호출을 검사해 진단 없이 통과했다. 같은 블록에서 별칭과 부모 한정자로 쓴 `Tls`의 타입도 일치했다. 등록 없이 같은 외부 별칭을 쓰면 기존 `E_MODULE_UNSUPPORTED`다. `579df5e`와 비교해 진단이 바뀐 곳은 원문 해시가 유지된 두 블록이다. 98건의 분류는 일반 통과 58건, 기대 진단 일치 4건, 차단 29건, 불일치 0건, 유보 7건이다. 최초 구문 오류 18건과 안내서를 합친 설계 문법 129/129는 그대로다. [원문 대조](../../tests/doc/test_compiler_examples.py)
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k dotted_single_import
+python3 -IB tests/doc/test_compiler_examples.py -k external_module
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```

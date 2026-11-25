@@ -761,7 +761,7 @@ private:
         Import imported;
         imported.pos = cur_.pos;
         bool selected = false;
-        imported.name = parse_dotted_name("import name", exporting, exporting ? nullptr : &selected);
+        imported.name = parse_dotted_name("import name", exporting, exporting ? nullptr : &selected, &imported.member_pos);
         if (selected && is_punct("*")) {
             imported.wildcard = true;
             advance();
@@ -785,8 +785,11 @@ private:
             advance();
             imported.alias_pos = cur_.pos;
             imported.alias = expect_name("an import alias");
+            const auto dot = imported.name.rfind('.');
+            const auto parent = std::string_view(imported.name).substr(0, dot);
             if (is_library_import(imported.name) && imported.name != standard_geometry_module &&
-                (!doc_modules_ || !doc_modules_->contains(imported.name)))
+                parent != standard_geometry_module &&
+                (!doc_modules_ || (!doc_modules_->contains(imported.name) && !doc_modules_->contains(parent))))
                 throw Diagnostic{imported.alias_pos, "E_MODULE_UNSUPPORTED", "import aliases are only supported for local modules"};
         }
         program.imports.push_back(std::move(imported));
@@ -1266,7 +1269,9 @@ private:
         unexpected("'>' " + std::string(context));
     }
 
-    std::string parse_dotted_name(std::string_view what, bool reexport = false, bool* selected = nullptr) {
+    std::string parse_dotted_name(std::string_view what, bool reexport = false, bool* selected = nullptr,
+                                  Position* member = nullptr) {
+        if (member) *member = cur_.pos;
         std::string name = expect_name(what);
         while (is_punct(".")) {
             advance();
@@ -1275,6 +1280,7 @@ private:
                 *selected = true;
                 return name;
             }
+            if (member) *member = cur_.pos;
             name += "." + expect_name(what);
         }
         if (reexport) unexpected("'.{' followed by named re-exports");

@@ -654,11 +654,18 @@ int run_native_repl(const std::string& path, std::istream& commands, std::istrea
         if (!bytes) throw NativeModuleReadError(project_file ? "cannot read module file: " + entry : "cannot read module file");
         files.push_back({entry, std::move(*bytes), {}});
         auto declarations = parse(files.front().text);
-        modules::link(declarations, std::filesystem::path(entry).parent_path(), files, [&](const std::string& imported) {
+        const modules::Reader read = [&](const std::string& imported) {
             if (previous && std::ranges::find(previous->files, imported, &modules::File::path) == previous->files.end())
                 throw std::runtime_error(changed_graph);
             return replay::regular_file(imported);
-        });
+        };
+        modules::Prober probe;
+        if (previous) probe = [&](const std::string&, const std::string& path, bool declarations) -> modules::Probe {
+            const auto found = std::ranges::find(previous->files, path, &modules::File::path);
+            if (found == previous->files.end()) return {};
+            return {true, declarations ? read(path) : std::nullopt};
+        };
+        modules::link(declarations, std::filesystem::path(entry).parent_path(), files, read, probe);
         if (previous) {
             if (!std::ranges::equal(files, previous->files, [](const auto& a, const auto& b) {
                     return a.path == b.path && a.module == b.module;

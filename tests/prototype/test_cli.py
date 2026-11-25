@@ -914,6 +914,131 @@ fn main() {
         self.assertIn(f"{self.source}:9:{operator}: [E_UNIT]", run.stderr)
         self.assertIn("the units measure different quantities", run.stderr)
 
+    def test_dotted_single_import_links_types_functions_enum_variants_and_modules(self):
+        self.modules({
+            "lib/api.sal": "module lib.api; export struct Ticket; export enum State { Ready(i32) } "
+                           "export fn value() -> i32 { 7 } fn child() {}\n",
+            "lib/api/child.sal": "module lib.api.child; export fn number() -> i32 { 11 }\n",
+            "lib/facade.sal": "module lib.facade; export import lib.api.{value as outbound};\n",
+        })
+        source = '''module experiment;
+import lib.api.Ticket as LocalTicket;
+import lib.api.State;
+import lib.api.value;
+import lib.facade.outbound as second;
+import lib.api.child as namespace_child;
+import lib.api as api;
+fn recover(t: LocalTicket) -> api::Ticket { t }
+fn main() {
+    let _ = recover(LocalTicket {});
+    match State::Ready(value()) { State::Ready(n) => io::println(n) }
+    io::println(second());
+    io::println(namespace_child::number());
+}
+'''
+        self.write(source)
+        self.assert_engines((0, "7\n7\n11\n", ""))
+        indexed = invoke("inspect", self.source)
+        self.assertEqual(indexed.returncode, 0, indexed.stderr)
+        report = json.loads(indexed.stdout)
+        for row, token in ((1, "Ticket"), (1, "LocalTicket"), (2, "State"), (3, "value"), (4, "second")):
+            line = source.splitlines()[row]
+            where = {"line": row, "character": line.index(token)}
+            self.assertTrue(any(o["range"]["start"] == where and "definition" in o for o in report["occurrences"]), where)
+        formatted = invoke("fmt", self.source)
+        self.assertEqual(formatted.returncode, 0, formatted.stderr)
+        self.write(formatted.stdout)
+        self.assertEqual(invoke("fmt", "--check", self.source).returncode, 0)
+
+    def test_dotted_single_import_preserves_module_errors_and_reports_ambiguity(self):
+        root = self.modules({
+            "lib/api.sal": "module lib.api; export struct Ticket; struct Secret;\n",
+            "lib/origin.sal": "module lib.origin; export fn exported() {} export fn alternate() {} fn hidden() {} "
+                              "export struct Dual; export fn Dual() {}\n",
+            "lib/glob.sal": "module lib.glob; export fn Ticket() {}\n",
+            "lib/cycle.sal": "module lib.cycle; import lib.api; export fn member() {}\n",
+        })
+        for imported, code, message in (
+            ("lib.api.Secret", "E_MODULE_PRIVATE", "private to module"),
+            ("lib.api.Missing", "E_NAME", "has no member"),
+            ("lib.api.Ticket as assert", "E_NAME", "conflicts with a built-in name"),
+        ):
+            with self.subTest(imported=imported):
+                self.assertIn(message, self.reject(f"module experiment;\nimport {imported};\nfn main() {{}}", code, 2))
+
+        actual = root / "lib/api/Ticket.sal"
+        actual.parent.mkdir()
+        self.write("module experiment;\nimport lib.api.Ticket;\nfn main() {}\n")
+        for text, code, target in (
+            ("module lib.api.Ticket; export struct Exact;\n", "E_NAME", self.source),
+            ("module lib.api.Ticket; fn broken( {}\n", "E_SYNTAX", actual),
+            ("module lib.api.Other; export struct Exact;\n", "E_MODULE_NAME", actual),
+        ):
+            with self.subTest(code=code):
+                actual.write_text(text, encoding="utf-8")
+                rejected = invoke("check", self.source)
+                self.assertEqual(rejected.returncode, 1, rejected.stderr)
+                self.assertIn(f"{target}:", rejected.stderr)
+                self.assertIn(f"[{code}]", rejected.stderr)
+                if target == self.source:
+                    self.assertIn(":2:16: [E_NAME]", rejected.stderr)
+                    self.assertIn("both a member and a submodule named `Ticket`", rejected.stderr)
+        actual.unlink()
+        actual.mkdir()
+        unreadable = invoke("check", self.source)
+        self.assertEqual(unreadable.returncode, 1, unreadable.stderr)
+        self.assertIn("[E_MODULE_NOT_FOUND] cannot read module `lib.api.Ticket`", unreadable.stderr)
+        actual.rmdir()
+        actual.write_text("module lib.api.Ticket; export struct Exact;\n", encoding="utf-8")
+        parent = root / "lib/api.sal"
+        for member, code in (("exported", 1), ("hidden", 0), ("Dual", 0)):
+            parent.write_text(f"module lib.api; export import lib.origin.{{{member} as Ticket}};\n", encoding="utf-8")
+            selected = invoke("check", self.source)
+            self.assertEqual(selected.returncode, code, selected.stderr)
+            if code:
+                self.assertIn("both a member and a submodule", selected.stderr)
+
+        for declarations, expected in (
+            ("export import lib.origin.{exported as Ticket, alternate as Ticket};", "[E_NAME] re-export `Ticket`"),
+            ("export import lib.origin.{exported as Ticket}; struct Ticket;", "[E_NAME] re-export `Ticket`"),
+            ("import lib.origin.{alternate as Ticket}; export import lib.origin.{exported as Ticket};", "[E_NAME] re-export `Ticket`"),
+            ("import lib.origin.alternate as Ticket; export import lib.origin.{exported as Ticket};", "[E_NAME] re-export `Ticket`"),
+            ("export import lib.origin.{exported as Ticket}; import lib.origin.alternate as Ticket;", "[E_NAME] selected import `Ticket`"),
+            ("import lib.glob.*; export import lib.origin.{exported as Ticket};", "[E_NAME] re-export `Ticket`"),
+            ("import lib.cycle; export import lib.origin.{exported as Ticket};", "[E_MODULE_CYCLE]"),
+            ("import lib.api.Ticket as Child; export struct Ticket;", "both a member and a submodule named `Ticket`"),
+            ("import lib.api.Ticket as Child; export import lib.origin.{exported as Ticket};", "both a member and a submodule named `Ticket`"),
+        ):
+            with self.subTest(declarations=declarations):
+                parent.write_text(f"module lib.api; {declarations}\n", encoding="utf-8")
+                self.write("module experiment;\nimport lib.api.Ticket;\nfn main() { let _ = Ticket::Exact {}; }\n")
+                exact = invoke("check", self.source)
+                self.assertEqual((exact.returncode, exact.stdout, exact.stderr), (0, "", ""))
+                self.write("module experiment;\nimport lib.api.{Ticket};\nfn main() {}\n")
+                ambiguous_binding = invoke("check", self.source)
+                self.assertEqual(ambiguous_binding.returncode, 1, ambiguous_binding)
+                self.assertIn(expected, ambiguous_binding.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "interactive CLI")
+    def test_dotted_single_import_replay_uses_only_recorded_modules(self):
+        body = "module lib.api;\nexport fn value() -> i32 {\n    let n: i32 = 7;\n    n\n}\n"
+        root = self.modules({"lib/api.sal": body})
+        self.write("module experiment;\nimport lib.api.value;\nfn main() { io::println(value()); io::println(value()); }\n")
+        record, store = root / "witness.salrec", root / "recorded-sources"
+        state = self.key_state()
+        with self.live_debugger("--record", record, "--keep-sources", store, state=state) as (child, prompt):
+            prompt("b 1:3")
+            self.assertIn("[breakpoint] lib.api::value", prompt("c"))
+            (root / "lib/api.sal").write_text(body.replace("= 7", "= 8"), encoding="utf-8")
+            self.assertIn("(revision 2)", prompt("reload"))
+            prompt("d 1:3")
+            out, diagnostics = child.communicate(b"c\n", timeout=10)
+        self.assertEqual((child.returncode, out), (0, b"7\n8\n"), diagnostics)
+        (root / "lib/api.sal").unlink()
+        self.modules({"lib/api/value.sal": "module lib.api.value; export fn marker() {}\n"})
+        result = self.recorded("replay", record, "--sources-from", store, state=state)
+        self.assertEqual((result.returncode, result.stdout), (0, b"7\n8\n"), result.stderr)
+
     def test_private_selected_imports_reject_ambiguity_and_do_not_reexport(self):
         self.modules({
             "lib/source.sal": ("module lib.source; export fn value() {} fn hidden() {}\n"

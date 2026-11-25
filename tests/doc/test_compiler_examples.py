@@ -575,8 +575,8 @@ class CompilerExamples(unittest.TestCase):
         sections = audit.documented_sections(ROOT)
         snippets = scan(ROOT)[1]
         for path, line, before, after in (
-            ("README.md", 47, (52, 8, "E_MODULE_UNSUPPORTED"), (55, 8, "E_MODULE_UNSUPPORTED")),
-            ("docs/06-pacs-3d.md", 77, (81, 8, "E_MODULE_UNSUPPORTED"), (82, 8, "E_MODULE_UNSUPPORTED")),
+            ("README.md", 47, (52, 8, "E_MODULE_UNSUPPORTED"), (59, 27, "E_TYPE")),
+            ("docs/06-pacs-3d.md", 77, (81, 8, "E_MODULE_UNSUPPORTED"), (84, 27, "E_TYPE")),
             ("docs/05-network-hl7.md", 121, (127, 27, "E_MODULE_UNSUPPORTED"), (138, 13, "E_SYNTAX")),
         ):
             with self.subTest(path=path):
@@ -621,7 +621,7 @@ class CompilerExamples(unittest.TestCase):
                 others = {"README.md": "import med.pacs.sop as direct;",
                           "docs/05-network-hl7.md": "fn accept(value: &v251::AdtA01) {}"}.get(path, "")
                 body = "\n".join(["module proof;", *([""] * (import_line - 2)), original_import, others, witness]) + "\n"
-                command = [SALUS, "check", "--library", *module_args, "--stdin", entry]
+                command = [SALUS, "check", "--library", "--doc-omissions", *module_args, "--stdin", entry]
                 valid = subprocess.run(command, input=body, text=True, capture_output=True, timeout=10)
                 self.assertEqual((valid.returncode, valid.stdout, valid.stderr), (0, "", ""), valid)
                 control = body.replace(others, "", 1) if path == "README.md" else body
@@ -630,6 +630,49 @@ class CompilerExamples(unittest.TestCase):
                 self.assertEqual((unsupported.returncode, unsupported.stdout), (1, ""), unsupported)
                 self.assertIn(f"{entry}:{import_line}:", unsupported.stderr)
                 self.assertIn("[E_MODULE_UNSUPPORTED]", unsupported.stderr)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_external_module_original_pacs_imports_resolve_documented_signatures_without_values(self):
+        sections = audit.documented_sections(ROOT)
+        snippets = scan(ROOT)[1]
+        cases = (
+            ("README.md", 47, 50, 55,
+             "fn observe(keys: MatchKeys, event: Event) -> Result<void> {\n"
+             "    let quarantine: Quarantine = Quarantine::open(\"/data/quarantine\")?;\n"
+             "    let workflow: WorkflowDb = WorkflowDb::open(\"test\")?;\n"
+             "    let scp: Scp = Scp::bind(\"0.0.0.0:11112\", ae: \"SALUS_GW\", tls: Tls::from_env()?)?;\n"
+             "    Ok()\n}\n"),
+            ("docs/06-pacs-3d.md", 77, 80, 82,
+             "fn observe(query: Query, storage: sop::SopClass, syntax: ts::TransferSyntax) -> Result<void> {\n"
+             "    let archive: Archive = Archive::open(\"/data/dicom\")?;\n"
+             "    let index: Index = Index::open(\"postgres://pacs@localhost/pacs\")?;\n"
+             "    let scp: Scp = Scp::bind(\"0.0.0.0:11112\", ae: \"MINI_PACS\", tls: Tls::from_env()?)?;\n"
+             "    Ok()\n}\n"),
+        )
+        for path, line, start, end, witness in cases:
+            with self.subTest(path=path):
+                snippet = next(block for block in snippets if (block.path, block.line) == (path, line))
+                modules = sections[(path, line)]["doc_modules"]
+                args = [SALUS, "check", "--library", "--doc-omissions"]
+                for module in modules:
+                    args.extend(("--doc-module", f'{module["module"]}={ROOT / module["source"]}'))
+                    if module.get("public"):
+                        args.extend(("--doc-public", module["module"]))
+                imports = snippet.lines[start - line:end - line + 1]
+                source = "\n".join(["module proof;", *([""] * (start - 2)), *imports, witness])
+                result = subprocess.run([*args, "--stdin", "projection.sal"], input=source, text=True,
+                                        capture_output=True, timeout=10)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""), result)
+                same = source.replace("import std.net.Tls;", "import std.net.Tls as Alias;\nimport std.net;")
+                same += "fn use_same(value: Alias) -> net::Tls { value }\n"
+                same = same.replace("Tls::from_env()", "Alias::from_env()")
+                matched = subprocess.run([*args, "--stdin", "projection.sal"], input=same, text=True,
+                                         capture_output=True, timeout=10)
+                self.assertEqual((matched.returncode, matched.stdout, matched.stderr), (0, "", ""), matched)
+                unregistered = subprocess.run([SALUS, "check", "--library", "--stdin", "projection.sal"], input=same,
+                                              text=True, capture_output=True, timeout=10)
+                self.assertEqual(unregistered.returncode, 1, unregistered)
+                self.assertIn("[E_MODULE_UNSUPPORTED] import aliases", unregistered.stderr)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_external_module_registration_preserves_privacy_conflicts_and_command_isolation(self):
@@ -649,7 +692,7 @@ class CompilerExamples(unittest.TestCase):
 
         valid = check("import med.demo.*; fn probe(a: Public, b: part::Marker) {}")
         self.assertEqual((valid.returncode, valid.stderr), (0, ""), valid)
-        ignored = check("import med.demo.unregistered;")
+        ignored = check("import med.unconfigured.unregistered;")
         self.assertEqual((ignored.returncode, ignored.stderr), (0, ""), ignored)
         equiv = check("import med.demo.{part as left}; import med.demo.part as right; "
                       "fn pass(a: left::Marker) -> right::Marker { left::preserve(a) }")
@@ -668,7 +711,8 @@ class CompilerExamples(unittest.TestCase):
             ("import med.demo.{part}; import med.demo.other as part;", "[E_MODULE_QUALIFIER] module qualifier `part`"),
             ("import med.demo.other as part; import med.demo.{part};", "[E_NAME] selected import `part` conflicts"),
             ("import med.demo.{part}; struct part;", "[E_NAME] selected import `part` conflicts"),
-            ("import med.demo.unregistered as nope;", "[E_MODULE_UNSUPPORTED] import aliases"),
+            ("import med.demo.unregistered as nope;", "[E_NAME] module `med.demo` has no member `unregistered`"),
+            ("import med.unconfigured.unregistered as nope;", "[E_MODULE_UNSUPPORTED] import aliases"),
             ("import med.unregistered.{X};", "[E_MODULE_UNSUPPORTED] selected imports"),
         ):
             with self.subTest(code=code):

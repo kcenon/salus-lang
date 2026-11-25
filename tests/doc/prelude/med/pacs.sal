@@ -1,5 +1,8 @@
 module med.pacs;
+import std.net.Tls;
 
 // §6.2의 문서용 이름과 명목 타입이다.
-export struct Scp;
+export struct Scp {
+    export fn bind(address: str, ae: str, tls: Tls) -> Result<Scp> { ... }
+}
 export struct Query;

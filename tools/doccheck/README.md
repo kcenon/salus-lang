@@ -99,6 +99,8 @@ Markdown 블록에만 `check --library --doc-omissions --stdin NAME`을 사용�
 
 검사기는 `check --library --stdin`에만 `--doc-module MODULE=FILE.sal`과 `--doc-public MODULE`을 전달한다. JSON의 `doc_modules`에서 해당 블록의 목록을 확인할 수 있다. 미등록 외부 모듈은 접두사나 디스크의 위치로 찾아내지 않으며, `med.geometry`는 내장 선언을 유지한다. [블록별 모듈 등록](../../tests/doc/prelude/sections.json) · [원문 대조](../../docs/prereg/p1a-doc-typecheck.md#블록별-외부-모듈-문맥)
 
+`import std.net.Tls;`처럼 점 경로가 등록한 모듈의 공개 항목으로 끝나면 그 항목을 선택한다. 전체 경로가 별도 등록된 모듈이면 한정자로 연결하며, 양쪽에 같은 이름이 있으면 모호성을 보고한다. README와 §6.2는 원래 import 줄을 유지한 채 이 방법으로 `Tls`와 PACS 타입을 검사한다. [점 경로 원문 대조](../../docs/prereg/p1a-doc-typecheck.md#점-경로-하나로-가져오기)
+
 `compiler.items`의 `diagnostics`는 물리적 원본 행·열, 감싸는 코드 또는 연결된 파일의 위치를 구별한다. `expectations`는 행과 ID가 일치했는지, 다른 코드가 나왔는지, 그 행의 진단을 관측하지 못했는지 적는다. 지정 진단과 별도로 나온 오류가 있으면 항목을 통과시키지 않는다. 마지막 식이 없는 본문은 `async fn … -> Result<void>`(`async-result-void`)로 감싼다. 마지막 식이 있으면 그 식을 `Result::Ok(…)`의 인자로 두고 `async fn … -> Result<_>`(`async-result-inferred`)에서 검사한다. 시제품은 함수 반환 위치의 `Result<_>`에서 성공 타입을 추론하고 기본 `Error`를 사용한다. 문서별 매개변수와 합성 모듈은 두 래퍼에 적용된다.
 
 현재 원본에는 검사 미완료와 미관측 기대 진단이 남아 있으므로 이 명령은 1을 반환한다. JSON에서 개별 진단과 기대값을 확인할 수 있다. `--compiler` 없이 실행하면 기존 문법·표지 검사만 수행한다. [실제 98건 대조와 다음 범위](../../docs/prereg/p1a-doc-typecheck.md)

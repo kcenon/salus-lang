@@ -44,8 +44,12 @@
     "line": 47,
     "snippet_sha256": "efb7e238a261df92bd24bbf48842b3843fb1b61a01aa7ce697c6ee0a29482cb3",
     "doc_modules": [
+      {"module": "std.net", "source": "tests/doc/prelude/std/net.sal"},
       {"module": "med.pacs", "source": "tests/doc/prelude/med/pacs.sal"},
-      {"module": "med.pacs.sop", "source": "tests/doc/prelude/med/pacs/sop.sal", "public": true}
+      {"module": "med.pacs.sop", "source": "tests/doc/prelude/med/pacs/sop.sal", "public": true},
+      {"module": "med.pacs.store", "source": "tests/doc/prelude/med/pacs/store.sal"},
+      {"module": "med.audit", "source": "tests/doc/prelude/med/audit.sal"},
+      {"module": "med.workflow", "source": "tests/doc/prelude/med/workflow.sal"}
     ]
   },
   {
@@ -53,9 +57,11 @@
     "line": 77,
     "snippet_sha256": "1723b793f337a5bafa33354d7647f47bc75916256062acb5715947364ceea6c8",
     "doc_modules": [
+      {"module": "std.net", "source": "tests/doc/prelude/std/net.sal"},
       {"module": "med.pacs", "source": "tests/doc/prelude/med/pacs.sal"},
       {"module": "med.pacs.sop", "source": "tests/doc/prelude/med/pacs/sop.sal", "public": true},
-      {"module": "med.pacs.ts", "source": "tests/doc/prelude/med/pacs/ts.sal", "public": true}
+      {"module": "med.pacs.ts", "source": "tests/doc/prelude/med/pacs/ts.sal", "public": true},
+      {"module": "med.pacs.store", "source": "tests/doc/prelude/med/pacs/store.sal"}
     ]
   },
   {

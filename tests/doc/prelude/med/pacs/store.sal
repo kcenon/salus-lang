@@ -1,0 +1,12 @@
+module med.pacs.store;
+
+// README와 §6.2의 단일 텍스트 인자 호출을 검사하는 문서 문맥이다.
+export struct Quarantine {
+    export fn open(path: str) -> Result<Quarantine> { ... }
+}
+export struct Archive {
+    export fn open(path: str) -> Result<Archive> { ... }
+}
+export struct Index {
+    export fn open(connection: str) -> Result<Index> { ... }
+}

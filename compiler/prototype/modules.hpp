@@ -44,8 +44,15 @@ void link_doc(Program& entry, const std::optional<std::filesystem::path>& root, 
 // 가져온 모듈의 원문을 경로로 얻는다. 없으면 nullopt(E_MODULE_NOT_FOUND)다. 위 link는 디스크에서 읽는다.
 // 핫 리로드는 이미 읽어 둔 후보 바이트만 내주는 함수를 넘겨, 디스크를 두 번 읽지 않고 같은 로더로 연결한다.
 using Reader = std::function<std::optional<std::string>(const std::string& path)>;
+// 후보 경로가 존재하는지 확인하고, 필요할 때만 현재 소스 집합에서 그 선언을 미리 읽는다.
+// 접근할 수 없는 기존 경로와 없는 경로는 다르게 처리한다.
+struct Probe {
+    bool present = false;
+    std::optional<std::string> text{};
+};
+using Prober = std::function<Probe(const std::string& module, const std::string& path, bool declarations)>;
 void link(Program& entry, const std::optional<std::filesystem::path>& root, std::vector<File>& files,
-          const Reader& read);
+          const Reader& read, const Prober& probe = {});
 
 // 파일에서 읽은 text를 시작 소스로 파싱하고 연결한다. root를 생략하면 path가 있는 디렉터리가 모듈 뿌리다.
 // test·trace가 디렉터리의 각 소스를 독립 프로그램으로 다룰 때 쓴다. files는 위 link와 같이 채운다.

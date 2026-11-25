@@ -149,12 +149,18 @@ public:
                 if (item.binding != item.imported.pos) use(item.binding, name, -1, detail, definition);
             };
             for (const auto& [name, item] : program.modules.front().reexports) import_occurrences(name, item);
-            for (const auto& imported : program.imports)
+            for (const auto& imported : program.imports) {
+                if (!imported.selective() && imported.reexports.empty()) {
+                    const auto linked = selections.find(std::string(imported.qualifier()));
+                    if (linked != selections.end() && linked->second.imported.pos == imported.member_pos)
+                        import_occurrences(linked->first, linked->second);
+                }
                 for (const auto& member : imported.selections) {
                     const auto& name = member.binding().name;
                     const auto linked = selections.find(name);
                     if (linked != selections.end()) import_occurrences(name, linked->second);
                 }
+            }
         }
         const auto type_occurrences = [&] {
             for (const FieldName& type : syntax_.type_names) {

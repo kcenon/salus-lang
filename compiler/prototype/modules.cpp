@@ -1,6 +1,7 @@
 #include "modules.hpp"
 
 #include "cli_file.hpp"
+#include "recording.hpp"
 #include "replay_fingerprint.hpp"
 
 #include <algorithm>
@@ -49,13 +50,46 @@ fs::path relative_file(const std::string& name) {
     return relative;
 }
 
+std::string parent_of(const std::string& name) {
+    const auto dot = name.rfind('.');
+    return dot == name.npos ? std::string() : name.substr(0, dot);
+}
+
+Probe probe_file(const std::string&, const std::string& path, bool declarations) {
+    std::error_code error;
+    const auto status = fs::symlink_status(path, error);
+    if (status.type() == fs::file_type::not_found || error == std::errc::no_such_file_or_directory ||
+        error == std::errc::not_a_directory) return {};
+    if (!declarations || error) return {true};
+    const auto real = fs::canonical(path, error);
+    return {true, error ? std::nullopt : replay::regular_file(real)};
+}
+
+struct MemberDeclarations {
+    const Function* function;
+    const Structure* type;
+
+    bool exists() const { return function || type; }
+    bool public_function() const { return function && function->exported; }
+    bool public_type() const { return type && type->exported; }
+    unsigned public_count() const { return public_function() + public_type(); }
+};
+
+MemberDeclarations member_declarations(const Program& source, const std::string& name) {
+    const auto fn = std::ranges::find(source.functions, name, &Function::name);
+    const auto type = std::ranges::find(source.structures, name, &Structure::name);
+    return {fn == source.functions.end() ? nullptr : &*fn, type == source.structures.end() ? nullptr : &*type};
+}
+
 class Linker {
 public:
     Linker(Program& entry, const std::optional<fs::path>& root, std::vector<File>& files, const Reader& read,
            const DocPrelude* prelude = nullptr, bool standard_only = false,
-           const DocModules* doc_modules = nullptr, bool doc_omissions = false)
+           const DocModules* doc_modules = nullptr, bool doc_omissions = false, const Prober& probe = {},
+           std::set<std::string> probing_parents = {})
         : entry_(entry), root_(root), files_(files), read_(read), prelude_(prelude), standard_only_(standard_only),
-          doc_modules_(doc_modules), doc_omissions_(doc_omissions) {
+          doc_modules_(doc_modules), doc_omissions_(doc_omissions), probe_(probe ? probe : Prober(probe_file)),
+          probing_parents_(std::move(probing_parents)) {
         modules_.emplace_back();
         states_.push_back(State::New);
         // 시작 소스의 이름을 먼저 등록한다. 다른 모듈이 이 이름을 가져오면 항상 순환이다.
@@ -134,8 +168,7 @@ private:
             return found != bindings.end() && (!skipped || found->second.owner != pending_unlinked);
         };
         const auto qualifier = link.imports.find(binding.name);
-        if ((!skipped && (declares_type(source, binding.name) ||
-                          std::ranges::any_of(source.functions, [&](const Function& fn) { return fn.name == binding.name; }))) ||
+        if ((!skipped && member_declarations(source, binding.name).exists()) ||
             occupied(link.reexports) || occupied(link.selections) ||
             (!publish && qualifier != link.imports.end() && (!skipped || qualifier->second != pending_unlinked)))
             fail(binding.pos, "E_NAME", action + " `" + binding.name + "` conflicts with another declaration in this module");
@@ -156,11 +189,9 @@ private:
             bindings.emplace(binding.name, LinkedExport{origin.kind, origin.owner, origin.member, target, item.member, binding.pos});
             return;
         }
-        const Program& imported = program(target);
-        const auto fn = std::ranges::find(imported.functions, name, &Function::name);
-        const auto type = std::ranges::find(imported.structures, name, &Structure::name);
-        const bool exported_fn = fn != imported.functions.end() && fn->exported;
-        const bool exported_type = type != imported.structures.end() && type->exported;
+        const auto declarations = member_declarations(program(target), name);
+        const bool exported_fn = declarations.public_function();
+        const bool exported_type = declarations.public_type();
         if (child && child->public_child) {
             if (exported_fn || exported_type) child_conflict(item.member, linked_target.name);
             const auto owner = resolve(child_name, item.member.pos);
@@ -171,7 +202,7 @@ private:
         if (exported_fn && exported_type)
             fail(item.member.pos, "E_NAME", "module `" + linked_target.name + "` exports both a function and a type named `" + name + "`");
         if (!exported_fn && !exported_type) {
-            if (child || fn != imported.functions.end() || type != imported.structures.end())
+            if (child || declarations.exists())
                 fail(item.member.pos, "E_MODULE_PRIVATE", "`" + name + "` is private to module `" + linked_target.name +
                      (publish ? "` and cannot be re-exported" : "` and cannot be imported"));
             fail(item.member.pos, "E_NAME", "module `" + linked_target.name + "` has no member `" + name +
@@ -226,6 +257,58 @@ private:
         return is_library_import(name) && name != standard_geometry_module && !is_provided(name);
     }
 
+    bool has_module(const std::string& name) const {
+        if (name.empty()) return false;
+        if (name == standard_geometry_module || is_provided(name) || by_name_.contains(name)) return true;
+        return !is_library_import(name) && root_ && probe_(name, (*root_ / relative_file(name)).string(), false).present;
+    }
+
+    bool has_public_item(const std::string& parent, const std::string& name) const {
+        if (parent == standard_geometry_module)
+            return member_declarations(program(pending_geometry), name).public_count() != 0;
+        if (const auto known = by_name_.find(parent); known != by_name_.end())
+            return module(known->second).reexports.contains(name) || member_declarations(program(known->second), name).public_count();
+        auto parents = probing_parents_;
+        if (parents.size() >= kMaxModules || !parents.insert(parent).second) return false;
+        try {
+            Program declarations;
+            File candidate;
+            candidate.path = source_path(parent);
+            auto peeked = probe_(parent, candidate.path, true);
+            if (!peeked.text) return false;
+            candidate.text = std::move(*peeked.text);
+            declarations = parse(candidate.text, 0, is_provided(parent) && doc_omissions_, doc_modules_);
+            if (declarations.module_name != parent) return false;
+            if (!member_declarations(declarations, name).public_count() &&
+                std::ranges::none_of(declarations.imports, [&](const Import& imported) {
+                    return std::ranges::any_of(imported.reexports, [&](const Reexport& item) { return item.binding().name == name; });
+                })) return false;
+            // 선택 후보의 import도 같은 규칙으로 연결한다. 파일 번호와 진단은 이 후보에만 속한다.
+            std::vector<File> files{std::move(candidate)};
+            Linker trial(declarations, root_, files, read_, prelude_, false, doc_modules_, doc_omissions_, probe_, std::move(parents));
+            trial.visit(0);
+            return trial.module(0).reexports.contains(name) || member_declarations(declarations, name).public_count();
+        } catch (const Diagnostic&) {
+            // 실제로 가져오지 않은 부모의 진단을 전체 모듈 import에 붙이지 않는다.
+            return false;
+        }
+    }
+
+    void check_child_ambiguity(const std::string& parent, FieldName member) {
+        if (const auto known = by_name_.find(parent); known != by_name_.end() && states_[known->second] == State::Visiting) {
+            // 부모의 이름을 모두 바인딩한 뒤 검사한다. 연결 중인 부모를 다시 열지 않는다.
+            pending_ambiguities_[known->second].push_back(std::move(member));
+        } else if (has_public_item(parent, member.name)) {
+            child_conflict(member, parent);
+        }
+    }
+
+    std::string source_path(const std::string& name) const {
+        if (is_prelude(name)) return prelude_->path;
+        if (const auto* fixture = doc_module(name)) return fixture->path;
+        return (*root_ / relative_file(name)).string();
+    }
+
     void visit(std::uint32_t index) {
         states_[index] = State::Visiting;
         stack_.push_back(index);
@@ -237,7 +320,9 @@ private:
             const Program& source = program(index);
             const Import& imported = source.imports[i];
             const std::string& name = imported.name;
-            const bool skipped = standard_only_ && name != standard_geometry_module;
+            const std::string parent = parent_of(name);
+            const bool geometry_item = parent == standard_geometry_module && !imported.selective() && imported.reexports.empty();
+            const bool skipped = standard_only_ && name != standard_geometry_module && !geometry_item;
             const bool library = is_unavailable_library(name);
             if (!imported.reexports.empty() || imported.selective()) {
                 if (library) {
@@ -249,6 +334,13 @@ private:
                 for (const auto& item : imported.reexports) bind_member(source, link, target, item, true);
                 for (const auto& item : imported.selections) bind_member(source, link, target, item, false);
                 if (imported.wildcard && !skipped) select_public(source, link, target, imported.pos);
+                continue;
+            }
+            const bool parent_exists = !skipped && has_module(parent);
+            const std::string member(name.substr(parent.size() + (parent.empty() ? 0 : 1)));
+            if (parent_exists && !has_module(name)) {
+                const auto target = resolve(parent, imported.pos);
+                bind_member(source, link, target, {{imported.member_pos, member}, {imported.alias_pos, imported.alias}}, false);
                 continue;
             }
             const Position qualifier_pos = imported.alias.empty() ? imported.pos : imported.alias_pos;
@@ -284,13 +376,21 @@ private:
                          " is also a struct or enum declared in this file; choose another import alias with `as`");
             }
             if (!is_provided(name) && name != standard_geometry_module) require_root(imported);
-            link.imports.emplace(qualifier, resolve(name, imported.pos));
+            const auto target = resolve(name, imported.pos);
+            if (parent_exists) check_child_ambiguity(parent, {imported.member_pos, member});
+            link.imports.emplace(qualifier, target);
         }
         if (standard_only_) {
             std::erase_if(link.imports, [](const auto& entry) { return entry.second == pending_unlinked; });
             const auto unlinked = [](const auto& entry) { return entry.second.owner == pending_unlinked; };
             std::erase_if(link.selections, unlinked);
             std::erase_if(link.reexports, unlinked);
+        }
+        if (auto checks = pending_ambiguities_.extract(index); checks) {
+            for (const auto& member : checks.mapped()) {
+                if (link.reexports.contains(member.name) || member_declarations(program(index), member.name).public_count())
+                    child_conflict(member, link.name);
+            }
         }
         modules_[index] = std::move(link);
         stack_.pop_back();
@@ -318,8 +418,8 @@ private:
         }
         const bool prelude = is_prelude(name);
         const auto* fixture = doc_module(name);
-        const std::string path = prelude ? prelude_->path : fixture ? fixture->path : (*root_ / relative_file(name)).string();
-        auto text = read_(path);
+        const std::string path = source_path(name);
+        auto text = probing_parents_.empty() ? read_(path) : probe_(name, path, true).text;
         if (!text) {
             fail(at, "E_MODULE_NOT_FOUND",
                  "cannot read module `" + name + "` from `" + path +
@@ -353,6 +453,9 @@ private:
     const bool standard_only_;
     const DocModules* doc_modules_;
     bool doc_omissions_;
+    Prober probe_;
+    std::set<std::string> probing_parents_;
+    std::map<std::uint32_t, std::vector<FieldName>> pending_ambiguities_;
     std::vector<std::unique_ptr<Program>> libraries_; // 번호 1부터의 모듈이다.
     std::vector<LinkedModule> modules_;
     std::vector<State> states_;
@@ -367,8 +470,9 @@ void link(Program& entry, const std::optional<fs::path>& root, std::vector<File>
     link(entry, root, files, [](const std::string& path) { return cli::read_file(path); });
 }
 
-void link(Program& entry, const std::optional<fs::path>& root, std::vector<File>& files, const Reader& read) {
-    Linker(entry, root, files, read).run();
+void link(Program& entry, const std::optional<fs::path>& root, std::vector<File>& files, const Reader& read,
+          const Prober& probe) {
+    Linker(entry, root, files, read, nullptr, false, nullptr, false, probe).run();
 }
 
 void link_doc(Program& entry, const std::optional<fs::path>& root, std::vector<File>& files,
@@ -392,7 +496,10 @@ std::optional<Position> first_local_import(const Program& program) {
 }
 
 bool imports_standard_geometry(const Program& program) {
-    return std::ranges::any_of(program.imports, [](const Import& item) { return item.name == standard_geometry_module; });
+    return std::ranges::any_of(program.imports, [](const Import& item) {
+        return item.name == standard_geometry_module || (!item.selective() && item.reexports.empty() &&
+                                                         parent_of(item.name) == standard_geometry_module);
+    });
 }
 
 // 편집 버퍼·콘솔·과거 Git 소스는 로컬 모듈의 파일 집합을 갖지 않을 수 있다.
