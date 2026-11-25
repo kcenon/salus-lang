@@ -271,7 +271,12 @@ constexpr LiteralRow kLiterals[] = {
     {"lit-huge", "99999999999999999999", false, "4:9: [E_TYPE] i32 literal is out of range [-2147483648, 2147483647]",
      "64비트도 넘는 자릿수에서 호스트 넘침 없이 범위 오류다"},
     {"lit-leading-zeros", "00012", false, "12", "앞의 0은 값에 영향이 없다"},
-    {"lit-empty", "", false, "4:9: [E_TYPE] i32 literal must consist of one or more decimal digits", "빈 자릿수는 E_TYPE이다"},
+    {"lit-decimal-separators", "21__47_483_647_", false, "2147483647", "십진 리터럴의 구분자를 건너뛴다"},
+    {"lit-hex-min", "0x8000_0000_", true, "-2147483648", "같은 부호 있는 범위를 16진수에 적용한다"},
+    {"lit-bin-digits", "0b10__0101_", false, "37", "2진수의 연속·말미 구분자를 건너뛴다"},
+    {"lit-hex-over-max", "0xffff_ffff", false, "4:9: [E_TYPE] i32 literal is out of range [-2147483648, 2147483647]",
+     "부호 있는 타입에서도 16진 철자를 비트 패턴으로 재해석하지 않는다"},
+    {"lit-empty", "", false, "4:9: [E_TYPE] i32 literal must be an integer written in decimal, hexadecimal or binary", "빈 자릿수는 E_TYPE이다"},
 };
 
 struct ArithmeticRow {
@@ -889,7 +894,7 @@ constexpr RecoveryRow kRecovery[] = {
      "한 함수 안에서도 다음 문장에서 다시 시작한다"},
     {"recover-lexical-faults", "module m;\nimport ;\nfn main() { let a = 12abc; let b = \xc3\xa9; let c = 1.2.3; }\n", 10,
      "2:8: [E_SYNTAX] expected import name, found ';' | 3:23: [E_SYNTAX] malformed numeric literal: unexpected character "
-     "after the number (digit separators, suffixes and hex literals are not supported; attach units as 5.0[mg]) | "
+     "after the number (numeric suffixes and exponent separators are not supported; attach units as 5.0[mg]) | "
      "3:36: [E_SYNTAX] non-ASCII character outside a string literal or comment; only ASCII identifiers and operators "
      "are allowed | 3:50: [E_SYNTAX] malformed numeric literal: a number may contain only one decimal point",
      "import, 숫자 나머지, UTF-8 시퀀스 전체를 건너뛰고 이어 간다(é는 한 열)"},

@@ -119,8 +119,8 @@ LEXER_CASES = (
          (1, "", "$SRC:3:11: [E_SYNTAX] malformed numeric literal: the exponent needs digits, e.g. 1.5e3 or 2E-4\n")),
     Case("E_SYNTAX-number-suffix", "수 뒤에 붙은 접미사를 거부하고 단위 표기를 안내한다",
          "compiler/prototype/parse.cpp:512", in_main("let x = 12abc;"),
-         (1, "", "$SRC:3:11: [E_SYNTAX] malformed numeric literal: unexpected character after the number (digit "
-                 "separators, suffixes and hex literals are not supported; attach units as 5.0[mg])\n")),
+         (1, "", "$SRC:3:11: [E_SYNTAX] malformed numeric literal: unexpected character after the number (numeric "
+                 "suffixes and exponent separators are not supported; attach units as 5.0[mg])\n")),
     Case("E_SYNTAX-number-two-points", "소수점이 두 개인 수는 두 번째 점을 가리킨다",
          "compiler/prototype/parse.cpp:517", in_main("let x = 1.2.3;"),
          (1, "", "$SRC:3:12: [E_SYNTAX] malformed numeric literal: a number may contain only one decimal point\n")),
@@ -1210,8 +1210,8 @@ MAX_ERRORS_CASES = (
          "compiler/prototype/parse.cpp:264 (resume)",
          'module m;\nfn a() { let x = 1 @ 2; }\nfn b() { let y = 12abc; }\nfn main() { let s = "\\q"; }\n',
          (1, "", "$SRC:2:20: [E_SYNTAX] unexpected character '@'; it is not part of the supported Salus syntax\n"
-                 "$SRC:3:20: [E_SYNTAX] malformed numeric literal: unexpected character after the number (digit "
-                 "separators, suffixes and hex literals are not supported; attach units as 5.0[mg])\n"
+                 "$SRC:3:20: [E_SYNTAX] malformed numeric literal: unexpected character after the number (numeric "
+                 "suffixes and exponent separators are not supported; attach units as 5.0[mg])\n"
                  r"$SRC:4:22: [E_SYNTAX] unknown escape sequence; supported escapes are \n \t \r \0 \\ \" \' and "
                  r"\u{XXXX}" + "\n"), ("check --max-errors 5",)),
     Case("E_TYPE-max-errors-per-function", "타입 진단은 함수마다 첫 오류 하나이며 선언 순서(b, a)로 나온다",

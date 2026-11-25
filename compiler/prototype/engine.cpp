@@ -31,7 +31,6 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
-#include <charconv>
 #include <clocale>
 #include <cmath>
 #include <cstdint>
@@ -579,10 +578,37 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
              "Point3<Frame>, Affine<From,To>, Phi<str>, PatientId, Channel<i32>, AtomicI32, arrays [T;N] and declared structs or enums");
 }
 
+// 진법 정수의 모든 자릿수를 한 번에 반올림한다. 2진수도 정확한 16진
+// 철자로 옮긴 뒤 지수 0을 붙이며, 로캘에 의존하는 소수점은 쓰지 않는다.
+double parse_radix_number(std::string_view digits, int base) {
+    std::string spelling = "0x";
+    if (base == 16) {
+        for (char c : digits) if (c != '_') spelling += c;
+    } else {
+        std::size_t bits = std::ranges::count_if(digits, [](char c) { return c != '_'; });
+        unsigned nibble = 0;
+        for (char c : digits) {
+            if (c == '_') continue;
+            nibble = (nibble << 1) | static_cast<unsigned>(c - '0');
+            if (--bits % 4 == 0) {
+                spelling += "0123456789abcdef"[nibble];
+                nibble = 0;
+            }
+        }
+    }
+    spelling += "p0";
+    return std::strtod(spelling.c_str(), nullptr);
+}
+
 // 숫자 리터럴 표기를 double로 파싱한다. 잘못된 표기에는 std::nullopt를 반환한다.
 // 범위를 벗어난 리터럴은 무한대가 되며, 이는 리터럴을 평가할 때
 // 런타임 오류로 보고된다.
 std::optional<double> parse_number(std::string_view spelling) {
+    const int base = integer_base(spelling);
+    if (base != 10) {
+        if (!is_integer_literal(spelling)) return std::nullopt;
+        return parse_radix_number(spelling.substr(2), base);
+    }
     std::string digits;
     for (char c : spelling) {
         if (c == '_') {
@@ -623,7 +649,7 @@ std::optional<double> parse_number(std::string_view spelling) {
 
 // 태그가 없고 숫자로만 된 숫자 리터럴이다.
 bool is_bare_integer(const Expr& e) {
-    return e.kind == Expr::Kind::Number && e.unit.empty() && is_decimal_integer(e.text);
+    return e.kind == Expr::Kind::Number && e.unit.empty() && is_integer_literal(e.text);
 }
 
 // 리터럴 결과는 상대 피연산자의 정수 문맥에서 다시 검사할 수 있다.
@@ -3210,7 +3236,7 @@ private:
         return record(e, std::move(info));
     }
 
-    // `want_i32`는 정수 문맥이다. 설정되면 태그 없는 10진 정수
+    // `want_i32`는 정수 문맥이다. 설정되면 태그 없는 정수
     // 리터럴(및 그것만으로 된 리터럴 산술)은 i32 타입이 된다. 그 밖의
     // 모든 식은 자기가 확정한 타입을 유지한다.
     // 결합 식과 분기는 전체 기대 타입을 자식 문맥으로 전한다. 다른 식에는 리터럴에
@@ -3254,18 +3280,14 @@ private:
     std::optional<Type> check_unsigned_literal(const Expr& e, const Type& expected) {
         const bool negative = e.kind == Expr::Kind::Unary && e.text == "-";
         const Expr& literal = negative ? e.args.front() : e;
-        if (literal.kind != Expr::Kind::Number || !literal.unit.empty() || !is_decimal_integer(literal.text))
-            return std::nullopt;
+        if (!is_bare_integer(literal)) return std::nullopt;
         const auto max = unsigned_max(expected.kind);
-        std::uint32_t value{};
-        const auto* begin = literal.text.data();
-        const auto end = begin + literal.text.size();
-        const auto parsed = std::from_chars(begin, end, value);
-        if (parsed.ec != std::errc{} || value > max || (negative && value != 0))
+        const auto value = parse_integer_magnitude(literal.text);
+        if (!value || *value > max || (negative && *value != 0))
             fail(e.pos, "E_TYPE", type_text(expected) + " literal is out of range [0, " + std::to_string(max) + "]");
         ExprInfo info;
         info.type = expected;
-        info.unsigned_literal = value;
+        info.unsigned_literal = static_cast<std::uint32_t>(*value);
         return record(e, std::move(info));
     }
 
@@ -3308,17 +3330,15 @@ private:
 
         constexpr auto max = std::numeric_limits<std::int64_t>::max();
         constexpr auto min = std::numeric_limits<std::int64_t>::min();
-        std::uint64_t magnitude{};
-        const auto* begin = literal.text.data();
-        const auto parsed = std::from_chars(begin, begin + literal.text.size(), magnitude);
-        if (parsed.ec != std::errc{} || magnitude > static_cast<std::uint64_t>(max) + negative)
+        const auto magnitude = parse_integer_magnitude(literal.text);
+        if (!magnitude || *magnitude > static_cast<std::uint64_t>(max) + negative)
             fail(e.pos, "E_TYPE", "i64 literal is out of range [" + std::to_string(min) + ", " +
                                  std::to_string(max) + "]");
         ExprInfo info;
         info.type = expected;
-        if (magnitude > static_cast<std::uint64_t>(max)) info.i64_literal = min;
+        if (*magnitude > static_cast<std::uint64_t>(max)) info.i64_literal = min;
         else {
-            const auto value = static_cast<std::int64_t>(magnitude);
+            const auto value = static_cast<std::int64_t>(*magnitude);
             info.i64_literal = negative ? -value : value;
         }
         return record(e, std::move(info));
@@ -4572,7 +4592,7 @@ private:
                  "field `" + e.text + "` is not available on " + type_text(receiver));
         }
         const auto& structure = *receiver.structure;
-        const bool numbered = !e.text.empty() && is_decimal_integer(e.text);
+        const bool numbered = !e.text.empty() && is_integer_literal(e.text);
         if (numbered && !structure.tuple)
             fail(e.pos, "E_TYPE", "a numbered field needs a tuple, got " + type_text(receiver));
         const auto found = structure.field_indices.find(field_key(e.text));

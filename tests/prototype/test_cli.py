@@ -15005,6 +15005,79 @@ fn invalid() -> Result<_> { missing; }
                    "-2147483648 to 2147483647\n-2147483648\n2147483647 mg\n2147483647\n1 g\n0\n-2147483648\n")
 
     # 호스트 Python의 정수로 기대값을 구하되 나눗셈은 Salus의 0 방향 절삭 규칙으로 계산한다. i32 범위를 넘은 정답은 오버플로로 기대한다.
+    def test_radix_literals_keep_value_context_pattern_unit_and_source_spelling(self):
+        source = """module proof;
+const GROUP: u16 = 0x00_29_;
+const WIDE: i64 = -0x8000_0000_0000_0000;
+fn pair(group: u16, offset: u8) -> (u16, u8) { (group, offset) }
+fn min_i32() -> i32 { -0b10000000_00000000_00000000_00000000 }
+fn main() {
+    const OFFSET: u8 = 0b1_0000;
+    let holder = ((pair(GROUP, OFFSET), [0x25, 0b10]), false);
+    io::println(holder.0.0.0);
+    io::println(holder.0.0.1);
+    io::println(holder.0.1[0b1]);
+    io::println(min_i32());
+    io::println(WIDE);
+    let max: u32 = 0xFFFF_FFFF;
+    io::println(max);
+    let largest: i64 = 0x7FFF_FFFF_FFFF_FFFF;
+    io::println(largest);
+    io::println(match min_i32() { -0x8000_0000..=-0x7fff_ffff => 0b1, _ => 0x0 });
+    io::println(0x29[mg]);
+    io::println(0b101___ + 0x3);
+    io::println(1__2_.5_0e+1);
+    io::println(0x2..=0b100);
+    io::println(f"{0xF_F__}");
+}
+"""
+        expected = (0, "41\n16\n2\n-2147483648\n-9223372036854775808\n4294967295\n9223372036854775807\n"
+                    "1\n41 mg\n8\n125\n2..=4\n255\n", "")
+        self.write(source)
+        self.assert_engines(expected)
+        formatted = invoke("fmt", self.source)
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, ""), formatted)
+        for spelling in ("0x00_29_", "0b101___", "holder.0.0.0", "holder.0.1[0b1]", "1__2_.5_0e+1"):
+            self.assertIn(spelling, formatted.stdout)
+        self.write(formatted.stdout)
+        self.assertEqual(invoke("fmt", "--check", self.source).returncode, 0)
+        self.assert_engines(expected)
+
+    def test_radix_literals_reject_invalid_digits_prefixes_and_ranges_at_source(self):
+        for literal, token_offset, message in (
+            ("0x", 2, "hexadecimal digit after the prefix"),
+            ("0x_1", 2, "hexadecimal digit after the prefix"),
+            ("0b2", 2, "binary digit after the prefix"),
+            ("0b102", 4, "invalid digit or suffix"),
+            ("0xAS", 3, "invalid digit or suffix"),
+            ("0x1.2", 3, "has no fractional part"),
+            ("0b10.01", 4, "has no fractional part"),
+            ("0b10e2", 4, "invalid digit or suffix"),
+            ("0x11p0", 4, "invalid digit or suffix"),
+            ("0Xf", 1, "numeric suffixes"),
+            ("0B1", 1, "numeric suffixes"),
+            ("1e1_0", 3, "exponent separators"),
+        ):
+            with self.subTest(literal=literal):
+                prefix = '    /* 한글 */ let n = '
+                syntax = "module proof;\nfn main() {\n" + prefix + literal + ";\n}\n"
+                diagnostic = self.reject(syntax, "E_SYNTAX")
+                self.assertIn(f":3:{len(prefix) + token_offset + 1}: [E_SYNTAX]", diagnostic)
+                self.assertIn(message, diagnostic)
+        for target, literal in (
+            ("u8", "0x100"), ("u8", "-0b1"), ("u16", "0b1" + "0" * 16), ("u32", "0x1_0000_0000"),
+            ("i32", "0x8000_0000"), ("i32", "-0x8000_0001"),
+            ("i64", "0x8000_0000_0000_0000"), ("i64", "-0x8000_0000_0000_0001"),
+            ("i64", "0b1" + "0" * 128),
+        ):
+            with self.subTest(target=target, literal=literal):
+                diagnostic = self.reject(program(f"let x: {target} = {literal};"), "E_TYPE")
+                self.assertIn(f"{target} literal is out of range", diagnostic)
+        self.assertIn("i32 literal is out of range", self.reject(
+            program("let n: i32 = 0; match n { 0x8000_0000 => {}, _ => {} }"), "E_TYPE"))
+        self.assertIn("nonnegative decimal length", self.reject(program("let a = [true; 0x2];"), "E_SYNTAX"))
+        self.reject(program("let pair = (3, 8); io::println(pair.0x1);"), "E_SYNTAX")
+
     def test_i32_binary_operations_against_unbounded_integer_oracle(self):
         values = (-2147483648, -46341, -1, 0, 1, 46341, 2147483647)
 

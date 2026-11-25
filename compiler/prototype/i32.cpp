@@ -13,29 +13,67 @@ using Limits = std::numeric_limits<std::int32_t>;
 constexpr std::int64_t kMin = Limits::min();
 constexpr std::int64_t kMax = Limits::max();
 
+int digit_value(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+std::string_view integer_digits(std::string_view spelling, int base) {
+    return base == 10 ? spelling : spelling.substr(2);
+}
+
 } // namespace
 
 bool is_decimal_integer(std::string_view text) {
     return !text.empty() && text.find_first_not_of("0123456789") == std::string_view::npos;
 }
 
+int integer_base(std::string_view spelling) {
+    if (spelling.starts_with("0x")) return 16;
+    if (spelling.starts_with("0b")) return 2;
+    return 10;
+}
+
+bool is_integer_literal(std::string_view spelling) {
+    const int base = integer_base(spelling);
+    const auto digits = integer_digits(spelling, base);
+    if (digits.empty()) return false;
+    const int first = digit_value(digits.front());
+    if (first < 0 || first >= base) return false;
+    for (char c : digits.substr(1)) {
+        if (c == '_') continue;
+        const int value = digit_value(c);
+        if (value < 0 || value >= base) return false;
+    }
+    return true;
+}
+
+std::optional<std::uint64_t> parse_integer_magnitude(std::string_view spelling) {
+    if (!is_integer_literal(spelling)) return std::nullopt;
+    const auto base = static_cast<unsigned>(integer_base(spelling));
+    std::uint64_t magnitude = 0;
+    for (char c : integer_digits(spelling, base)) {
+        if (c == '_') continue;
+        const auto digit = static_cast<unsigned>(digit_value(c));
+        if (magnitude > (std::numeric_limits<std::uint64_t>::max() - digit) / base)
+            return std::nullopt;
+        magnitude = magnitude * base + digit;
+    }
+    return magnitude;
+}
+
 // 부호를 별도로 받아 양수 최댓값보다 절댓값이 하나 큰 INT32_MIN 리터럴도 정확히 읽는다.
-std::int32_t parse_i32_literal(std::string_view digits, bool negative, Position pos) {
-    if (!is_decimal_integer(digits)) {
-        throw Diagnostic{pos, "E_TYPE", "i32 literal must consist of one or more decimal digits"};
-    }
-    // 크기 한계: 음수 리터럴은 2147483648, 그 밖에는 2147483647이다.
-    const std::int64_t limit = negative ? -kMin : kMax;
-    std::int64_t magnitude = 0;
-    for (char c : digits) {
-        const std::int64_t digit = c - '0';
-        if (magnitude > (limit - digit) / 10) {
-            throw Diagnostic{pos, "E_TYPE", "i32 literal is out of range [-2147483648, 2147483647]"};
-        }
-        magnitude = magnitude * 10 + digit;
-    }
-    // 값이 [kMin, kMax] 안에 있으므로 축소 변환은 정확하다.
-    return static_cast<std::int32_t>(negative ? -magnitude : magnitude);
+std::int32_t parse_i32_literal(std::string_view spelling, bool negative, Position pos) {
+    if (!is_integer_literal(spelling))
+        throw Diagnostic{pos, "E_TYPE", "i32 literal must be an integer written in decimal, hexadecimal or binary"};
+    const auto magnitude = parse_integer_magnitude(spelling);
+    const auto limit = static_cast<std::uint64_t>(negative ? -kMin : kMax);
+    if (!magnitude || *magnitude > limit)
+        throw Diagnostic{pos, "E_TYPE", "i32 literal is out of range [-2147483648, 2147483647]"};
+    const auto value = static_cast<std::int64_t>(*magnitude);
+    return static_cast<std::int32_t>(negative ? -value : value);
 }
 
 // 나눗셈의 0과 최솟값을 −1로 나누는 경우를 검사한다. 호스트 정수 오버플로 대신 Salus의 위치 있는 진단을 돌려준다.

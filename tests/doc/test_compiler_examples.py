@@ -208,6 +208,45 @@ class CompilerExamples(unittest.TestCase):
                                  [] if token is None else [(2, raw.index(token) + 1, "E_TYPE", "source")])
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_dicom_private_tag_line_with_contextual_radix_literals(self):
+        path = "docs/06-pacs-3d.md"
+        snippet = next(item for item in scan(ROOT)[1] if (item.path, item.line) == (path, 14))
+        line = 21
+        original = snippet.lines[line - snippet.line]
+        prefix = """module witness;
+struct Dataset {
+    fn get_private(&self, creator: str, group: u16, element: u8) -> Result<(u16, u8)> {
+        Ok((group, element))
+    }
+}
+fn main() -> Result<void> {
+    let ds = Dataset {};
+""".splitlines()
+        suffix = ["    io::println(csa.0);", "    io::println(csa.1);", "}", ""]
+        source = "\n".join([*prefix, *([""] * (line - len(prefix) - 1)), original, *suffix])
+        self.assertEqual(source.splitlines()[line - 1], original)
+        entry = self.put("private-tag.sal", source)
+        expected = (0, "41\n16\n", "")
+        for engine in ("ast", "mir"):
+            run = subprocess.run([SALUS, "run", "--engine", engine, entry],
+                                 text=True, capture_output=True, timeout=10)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), expected, engine)
+        binary = self.root / "private-tag"
+        build = subprocess.run([SALUS, "build", "-o", binary, entry],
+                               text=True, capture_output=True, timeout=30)
+        self.assertEqual((build.returncode, build.stdout, build.stderr), (0, "", ""))
+        native = subprocess.run([binary], text=True, capture_output=True, timeout=10)
+        self.assertEqual((native.returncode, native.stdout, native.stderr), expected)
+
+        marker = {"path": path, "line": snippet.line, "kind": snippet.kind, "mode": "normal",
+                  "detail": "normal", "expectations": []}
+        raw = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {})
+        self.assertEqual(raw["status"], "blocked", raw)
+        self.assertEqual([(d["line"], d["column"], d["code"]) for d in raw["diagnostics"]],
+                         [(14, 8, "E_MODULE_UNSUPPORTED")])
+        self.assertIn("med.dicom", raw["diagnostics"][0]["message"])
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_for_await_heads_in_separate_contexts(self):
         feed = '''module witness;
 struct Feed {

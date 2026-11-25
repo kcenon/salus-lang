@@ -486,15 +486,34 @@ private:
         return skipped;
     }
 
-    // digits [ '.' digits ] [ ('e'|'E') ['+'|'-'] digits ]
+    std::string lex_radix_integer(std::size_t start) {
+        const bool hex = peek(1) == 'x';
+        const auto digit = [hex](char c) { return hex ? is_hex_digit(c) : c == '0' || c == '1'; };
+        const std::string_view radix = hex ? "hexadecimal" : "binary";
+        bump();
+        bump();
+        if (!digit(peek()))
+            syntax_error(pos_, "malformed " + std::string(radix) + " literal: expected a " +
+                               std::string(radix) + " digit after the prefix");
+        do bump(); while (digit(peek()) || peek() == '_');
+        if (is_ident_char(peek()))
+            syntax_error(pos_, "malformed " + std::string(radix) + " literal: invalid digit or suffix");
+        if (peek() == '.' && is_digit(peek(1)))
+            syntax_error(pos_, "malformed " + std::string(radix) + " literal: a radix-prefixed integer has no fractional part");
+        return std::string(src_.substr(start, index_ - start));
+    }
+
+    // DIGITS [ '.' DIGITS ] [ ('e'|'E') ['+'|'-'] DIGIT { DIGIT } ]
     std::string lex_number() {
         const std::size_t start = index_;
-        while (!at_end() && is_digit(peek())) bump();
+        if (peek() == '0' && (peek(1) == 'x' || peek(1) == 'b'))
+            return lex_radix_integer(start);
+        do bump(); while (is_digit(peek()) || peek() == '_');
 
         if (peek() == '.' && !at_end(1)) {
             if (is_digit(peek(1))) {
                 bump();
-                while (!at_end() && is_digit(peek())) bump();
+                do bump(); while (is_digit(peek()) || peek() == '_');
             } else if (peek(1) != '.' && !is_ident_start(peek(1))) {
                 bump();
                 syntax_error(pos_, "malformed numeric literal: expected digits after the "
@@ -519,7 +538,7 @@ private:
 
         if (!at_end() && is_ident_char(peek())) {
             syntax_error(pos_, "malformed numeric literal: unexpected character after the "
-                               "number (digit separators, suffixes and hex literals are not "
+                               "number (numeric suffixes and exponent separators are not "
                                "supported; attach units as 5.0[mg])");
         }
         if (peek() == '.' && is_digit(peek(1))) {
@@ -2465,7 +2484,7 @@ private:
         const Position pos = cur_.pos;
         const bool negative = is_punct("-");
         if (negative) { mark(formatting::Role::Prefix); advance(); }
-        if (cur_.kind != Tok::Number || !is_decimal_integer(cur_.text))
+        if (cur_.kind != Tok::Number || !is_integer_literal(cur_.text))
             unexpected("an i32 integer literal in the match pattern");
         const auto value = parse_i32_literal(cur_.text, negative, pos);
         advance();
