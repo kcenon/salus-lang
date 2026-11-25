@@ -2172,6 +2172,36 @@ private:
         }
     }
 
+    void check_return(Position pos, const std::vector<Expr>& values, const Scope& scope) {
+        const Function& fn = *current_function_;
+        const Signature& sig = analysis_.signatures.at(&fn);
+        if (fn.parameter_default) fail(pos, "E_TYPE", "return cannot leave a parameter default expression");
+        if (in_cell_) fail(pos, "E_TYPE", "return requires a function");
+        if (in_closure_ && !fn.owned_future_body) fail(pos, "E_TYPE", fn.local
+            ? "use a tail expression to return a closure result"
+            : "use a tail expression to return a move closure result");
+        if (in_contract_) fail(pos, "E_TYPE", "a contract predicate cannot return from its enclosing function");
+        if (scope_depth_ > 0) {
+            fail(pos, "E_TYPE",
+                 "`return` inside a `task::scope` or `task::timeout_at` body is not supported; "
+                 "let the body finish and return after the awaited scope");
+        }
+        if (values.empty()) {
+            if (fn.owned_future_body && sig.result.kind == Kind::Never) {
+                analysis_.signatures.at(&fn).result = void_type();
+            } else if (sig.result.kind != Kind::Void) {
+                fail(pos, "E_TYPE", "bare `return;` in `" + fn.name + "`, which must return " +
+                     type_text(sig.result) + "; return a value of that type");
+            }
+        } else if (fn.owned_future_body) {
+            check_future_return(values.front(), scope, false);
+        } else {
+            const Expr& expr = values.front();
+            const Type returned = check_expected(expr, scope, sig.result);
+            require_function_result(fn, sig, returned, expr.pos);
+        }
+    }
+
     Type check_statements(const std::vector<Statement>& statements, Scope& scope,
                           bool want_i32, bool function_body = false,
                           const Type* expect = nullptr, std::size_t* checked_prefix = nullptr) {
@@ -2200,33 +2230,8 @@ private:
                 value = check_effect_statement(single_value(st), scope);
                 break;
             case Statement::Kind::Return:
-                if (fn.parameter_default) fail(st.pos, "E_TYPE", "return cannot leave a parameter default expression");
-                if (in_cell_) fail(st.pos, "E_TYPE", "return requires a function");
-                if (in_closure_ && !fn.owned_future_body) fail(st.pos, "E_TYPE", fn.local
-                    ? "use a tail expression to return a closure result"
-                    : "use a tail expression to return a move closure result");
-                if (in_contract_) fail(st.pos, "E_TYPE", "a contract predicate cannot return from its enclosing function");
-                if (scope_depth_ > 0) {
-                    fail(st.pos, "E_TYPE",
-                         "`return` inside a `task::scope` or `task::timeout_at` body is not supported; "
-                         "let the body finish and return after the awaited scope");
-                }
-                if (fn.owned_future_body && !st.values.empty()) {
-                    check_future_return(single_value(st), scope, false);
-                } else if (fn.owned_future_body && st.values.empty() && sig.result.kind == Kind::Never) {
-                    analysis_.signatures.at(&fn).result = void_type();
-                } else if (st.values.empty()) {
-                    if (sig.result.kind != Kind::Void) {
-                        fail(st.pos, "E_TYPE",
-                             "bare `return;` in `" + fn.name + "`, which must return " +
-                                 type_text(sig.result) + "; return a value of that type");
-                    }
-                } else {
-                    const Expr& expr = single_value(st);
-                    const Type returned = check_expected(expr, scope, sig.result);
-                    require_function_result(fn, sig, returned, expr.pos);
-                }
-                exits = true;
+                check_return(st.pos, st.values, scope);
+                value = simple_type(Kind::Never);
                 break;
             case Statement::Kind::Tail: {
                 const Expr& expr = single_value(st);
@@ -3346,6 +3351,9 @@ private:
             if (stop) *loop_break_ = true;
             return record(e, simple_type(Kind::Never));
         }
+        case Expr::Kind::Return:
+            check_return(e.pos, e.args, scope);
+            return record(e, simple_type(Kind::Never));
         case Expr::Kind::Match: case Expr::Kind::IfLet:
             return check_match(e, scope, want_i32, expect);
         case Expr::Kind::Block: {
@@ -6774,11 +6782,9 @@ private:
                     drain(temps);
                     break;
                 }
-                case Statement::Kind::Return: {
-                    Value v;
-                    if (!st.values.empty()) v = co_await eval(st.values.front(), env);
-                    return_value(std::move(v));
-                }
+                case Statement::Kind::Return:
+                    co_await eval_return(st.values, env);
+                    break;
                 case Statement::Kind::Tail:
                     result = co_await eval(st.values.front(), env);
                     break;
@@ -6831,6 +6837,12 @@ private:
     [[noreturn]] void return_value(Value value) {
         if (value.object) returns_.back() = Owned{value.object, claim(*value.object)};
         throw FunctionReturn{std::move(value)};
+    }
+
+    coop::Routine<Value> eval_return(const std::vector<Expr>& values, Env& env) {
+        Value value;
+        if (!values.empty()) value = co_await eval(values.front(), env);
+        return_value(std::move(value));
     }
 
     Value make_variant(const StructInfo* structure, std::int32_t tag, std::vector<Value> payload) {
@@ -7114,6 +7126,7 @@ private:
             co_return result;
         }
         case Expr::Kind::Break: throw LoopJump::Break;
+        case Expr::Kind::Return: co_return co_await eval_return(e.args, env);
         case Expr::Kind::Continue: throw LoopJump::Continue;
         case Expr::Kind::Block: {
             Env local{&env, {}};

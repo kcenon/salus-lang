@@ -325,6 +325,11 @@ private:
             state_.live = false;
             return;
         }
+        case K::Return:
+            if (!e.args.empty()) expr(e.args.front(), Mode::Move);
+            record_return();
+            state_.live = false;
+            return;
         case K::Match: case K::IfLet: {
             const bool shared = facts_(e.args.front()).shared_structure;
             expr(e.args.front(), shared ? Mode::Borrow : Mode::Move);

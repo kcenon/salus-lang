@@ -1806,9 +1806,9 @@ private:
 
         if (is_word("return")) {
             stmt.kind = Statement::Kind::Return;
-            advance();
-            if (!is_punct(";")) stmt.values.push_back(parse_expression());
-            expect_punct(";", "after the return statement");
+            stmt.values = parse_return().args;
+            if (!is_punct("}") && !(cell && cur_.kind == Tok::End))
+                expect_punct(";", "after the return statement");
             body.push_back(std::move(stmt));
             return false;
         }
@@ -2402,6 +2402,16 @@ private:
         return node;
     }
 
+    Expr parse_return() {
+        Expr node = make_node(Expr::Kind::Return, cur_.pos, {});
+        DepthGuard guard(*this, cur_.pos);
+        advance();
+        if (begins_operand() || is_range_op() || is_punct("|") || is_punct("||"))
+            node.args.push_back(parse_expression());
+        seal(node);
+        return node;
+    }
+
     // 'break' 뒤의 값은 지원하지 않는다.  범위 연산자도 포함되므로,
     // `break ..5`는 break를 하한으로 하는 범위로 읽히지 않는다.
     bool begins_break_value() const { return begins_operand() || is_range_op(); }
@@ -2421,7 +2431,8 @@ private:
                 return !is_reserved(cur_.text) || cur_.text == "true" || cur_.text == "false" ||
                        cur_.text == "self" || cur_.text == "if" || cur_.text == "match" ||
                        cur_.text == "while" || cur_.text == "for" || cur_.text == "break" ||
-                       cur_.text == "continue" || cur_.text == "move" || async_closure_start() || async_move_start();
+                       cur_.text == "continue" || cur_.text == "return" || cur_.text == "move" ||
+                       async_closure_start() || async_move_start();
             case Tok::Punct:
                 return is_punct("(") || is_punct("[") || is_punct("-") || is_punct("!") || is_punct("&") ||
                        (is_punct("{") && allow_struct_literal_);
@@ -2991,6 +3002,7 @@ private:
                 if (async_closure_start()) return parse_closure(false, true);
                 if (cur_.text == "match") return parse_match();
                 if (cur_.text == "for") return parse_for();
+                if (cur_.text == "return") return parse_return();
                 if (cur_.text == "break" || cur_.text == "continue") return parse_jump();
                 if (cur_.text == "self") {
                     // 'self'가 어디서 유효 범위에 있는지는 검사기가 정한다.

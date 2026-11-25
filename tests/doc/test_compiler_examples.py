@@ -953,19 +953,39 @@ fn decide(msg: Message, message: v251::Message) -> Result<Ack> {
 
         head = '''module proof;
 struct Envelope;
-struct Ack { fn reject(msg: &Envelope, reason: str) -> Ack { Ack {} } }
+struct Ack { reason: str; fn reject(msg: &Envelope, reason: str) -> Ack { Ack { reason } } }
 fn decide(msg: Envelope, code: i32) -> Result<Ack> {
     match code {
+        0 => Ok(Ack { reason: "accepted" }),
 '''.splitlines()
         original = gateway.lines[134 - gateway.line]
-        source = "\n".join([*head, *([""] * (133 - len(head))), original, "    }", "}", ""])
+        source = "\n".join([*head, *([""] * (133 - len(head))), original, "    }", "}", '''
+fn main() -> Result<void> {
+    let rejected = decide(Envelope {}, 7)?;
+    io::println(rejected.reason);
+    let accepted = decide(Envelope {}, 0)?;
+    io::println(accepted.reason);
+    Ok(())
+}
+'''])
+        self.assertEqual(source.splitlines()[133], original)
         command = [SALUS, "check", "--library", "--stdin", gateway.path]
-        missing_block = subprocess.run(command, input=source, text=True, capture_output=True, timeout=10)
-        self.assertEqual((missing_block.returncode, missing_block.stdout), (1, ""), missing_block)
-        self.assertIn(f"{gateway.path}:134:{original.index('return') + 1}: [E_SYNTAX]", missing_block.stderr)
         wrapped = source.replace("=> return ", "=> { return ").replace('")),   //', '")); },   //')
-        accepted = subprocess.run(command, input=wrapped, text=True, capture_output=True, timeout=10)
-        self.assertEqual((accepted.returncode, accepted.stdout, accepted.stderr), (0, "", ""))
+        for key, witness in (("unbraced", source), ("braced", wrapped)):
+            with self.subTest(form=key):
+                accepted = subprocess.run(command, input=witness, text=True, capture_output=True, timeout=10)
+                self.assertEqual((accepted.returncode, accepted.stdout, accepted.stderr), (0, "", ""))
+                entry = self.put(key + ".sal", witness)
+                expected = (0, "지원하지 않는 ORC-1 7\naccepted\n", "")
+                for engine in ("ast", "mir"):
+                    run = subprocess.run([SALUS, "run", "--engine", engine, entry],
+                                         text=True, capture_output=True, timeout=10)
+                    self.assertEqual((run.returncode, run.stdout, run.stderr), expected, engine)
+                native = self.root / key
+                build = subprocess.run([SALUS, "build", "-o", native, entry], text=True, capture_output=True, timeout=30)
+                self.assertEqual((build.returncode, build.stdout, build.stderr), (0, "", ""))
+                run = subprocess.run([native], text=True, capture_output=True, timeout=10)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), expected)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_hl7_and_fhir_explicit_method_calls_with_nominal_context(self):

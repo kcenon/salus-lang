@@ -1324,6 +1324,11 @@ private:
         case K::While: case K::WhileLet: return while_loop(e, scope);
         case K::For: return for_loop(e, scope);
         case K::Break: case K::Continue: return loop_jump(e);
+        case K::Return: {
+            const Index value = e.args.empty() ? none : expression(e.args.front(), scope);
+            if (live_) exit(value, e.pos);
+            return none;
+        }
         case K::Match: case K::IfLet: return match(e, scope, type);
         case K::Await: return expression(e.args.front(), scope);
         case K::Scope: case K::Timeout: return task_scope(e, scope);

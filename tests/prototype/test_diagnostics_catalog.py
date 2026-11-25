@@ -1244,6 +1244,10 @@ MIR = ("run --engine mir",)
 MIR_BASIS = "compiler/prototype/mir_lower.cpp:13 (unsupported → E_MIR), :36·:834·:967·:982 (네 switch)"
 
 MIR_CASES = (
+    Case("OK-mir-return-expression", "match의 반환 식은 가장 안쪽 함수를 끝낸다", MIR_BASIS,
+         "module m;\nfn pick(flag: bool) -> i32 { match flag { true => return 7, false => 9 } }\n"
+         "fn main() { io::println(pick(true)); io::println(pick(false)); }\n",
+         (0, "7\n9\n", ""), MIR, mir=(("e.kind", "Return"),)),
     Case("OK-mir-async-move", "소유 퓨처의 생성과 저장, await에서 본문 실행", MIR_BASIS,
          "module m;\nasync fn main() { let value: i32 = 7; let pending = async move { value }; io::println(pending.await); }\n",
          (0, "7\n", ""), MIR, mir=(("e.kind", "AsyncMove"),)),

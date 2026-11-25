@@ -13566,6 +13566,89 @@ fn main() { io::println(f(7)); }''', "3\n")
                 diagnostic = self.reject(program(f"match {subject} {{ {arms} }};"), "E_MATCH", 3)
                 self.assertIn(reason, diagnostic)
 
+    def test_return_expression_in_branches_and_arguments_skips_effects_and_drops_owned_temps(self):
+        source = '''module proof;
+struct Held { label: str; ~Held() { trace::audit(self.label); } }
+fn keep(label: str) -> Held { Held { label } }
+fn finish(a: Held, b: i32, c: Held) -> Held { c }
+fn early(flag: bool) -> Result<Held> {
+    let local = keep("local");
+    let k: i32 = match flag {
+        true => return Ok(keep("early")),
+        false => 12,
+    };
+    io::println(k);
+    Ok(keep("tail"))
+}
+fn argument() -> Held post(result: result.label == "kept") {
+    let outer = keep("outer");
+    finish(keep("first"), return keep("kept"), keep("skipped"))
+}
+fn void_return() {
+    match true { true => return, false => io::println("unselected") };
+    io::println("skipped");
+}
+fn main() -> Result<void> {
+    let first = early(true)?;
+    let second = early(false)?;
+    let third = argument();
+    void_return();
+    io::println("finished");
+    Ok(())
+}
+'''
+        self.write(source)
+        self.assert_engines((0, "12\nfinished\n", "audit:local\naudit:local\naudit:first\naudit:outer\n"
+                             "audit:kept\naudit:tail\naudit:early\n"))
+        formatted = invoke("fmt", self.source)
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, ""))
+        self.assertIn('true => return Ok(keep("early")),', formatted.stdout)
+        self.write(formatted.stdout)
+        self.assertEqual(invoke("fmt", "--check", self.source).returncode, 0)
+
+    def test_return_expression_exits_only_local_function_or_owned_future(self):
+        self.write('''module proof;
+fn local_call() -> i32 {
+    fn local(n: i32) -> i32 { match n { 0 if return 7 => 4, other => other } }
+    local(0) + local(5)
+}
+fn final_return() -> i32 { return 9 }
+async fn value() -> i32 { time::sleep_until(1).await; 3 }
+async fn main() {
+    let output = async move {
+        match true { true => return value().await, false => (4 as i32) }
+    };
+    io::println(output.await);
+    io::println(local_call());
+    io::println(final_return());
+}
+''')
+        self.assert_engines((0, "3\n12\n9\n", ""))
+        self.write("module proof; fn read(n: i32) -> i32 { match n { 0 => return 8, other => other } }\n")
+        modes = [()]
+        if sys.platform in ("darwin", "linux"):
+            modes.append(("--engine", "native"))
+        for flags in modes:
+            with self.subTest(flags=flags):
+                repl = self.repl("read(0)\nread(3)\n(return 2)\n:quit\n", *flags, self.source)
+                self.assertEqual((repl.returncode, repl.stdout), (0, "8\n3\n"), repl.stderr)
+                self.assertIn("cell:1:2: [E_TYPE]", repl.stderr)
+
+    def test_return_expression_preserves_type_and_control_context_diagnostics(self):
+        for source, message in (
+            ("fn choose() -> i32 { match true { _ => return false } }", "expects i32"),
+            ("fn choose() -> i32 { match true { _ => return } }", "bare `return;`"),
+            ("fn choose() { match true { _ => return true } }", "returns void"),
+            ("fn f(n: i32 = (return 1)) -> i32 { n }", "return cannot leave a parameter default"),
+            ("fn f() pre((return)) {}", "a contract predicate cannot return"),
+            ("fn f() { let p = || { match true { _ => return } }; p(); }", "use a tail expression"),
+            ("fn f() { let p = move || { match true { _ => return } }; p(); }", "a move closure result"),
+            ("async fn f() { task::scope(async |scope| { match true { _ => return } }).await; }",
+             "inside a `task::scope`"),
+        ):
+            with self.subTest(source=source):
+                self.assertIn(message, self.reject("module proof; " + source + " fn main() {}", "E_TYPE"))
+
     def test_match_whole_binding_guards_preserve_single_evaluation_and_ownership(self):
         self.write('''module proof;
 struct Token { id: i32; label: str; ~Token() { trace::audit(self.label); } }

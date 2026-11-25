@@ -884,3 +884,11 @@ python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build
 §5.2의 **136행** 콜백 식과 **137행** `fhir.clone()`을 기존 문서용 `Message`와 `Arc<Client>`를 받는 합성 동기 `Adapter.repeat`에 연결했다. 메서드는 메시지 두 개를 각각 넘기고 핸들러가 만든 소유 퓨처 두 개를 돌려준다. 핸들러가 `Message` 대신 `Client`를 받도록 바꾸면 `E_TYPE`이다. 축소 검사는 호출 중의 타입과 수명만 확인한다. 원래 `.on_message`는 서버가 장기간 저장하고 반복·동시 호출하는 핸들러이므로 이 대조로 등록 시그니처나 스레드 조건을 확정하지 않는다. 등록 문맥의 전체 원문은 여전히 **136행 21열** 인라인 `move` 인자의 `E_TYPE`에서 멈춘다. [§5.2 원문](../05-network-hl7.md#mllp-서버와-자동-ack) · [축소 타입 대조](../../tests/doc/test_compiler_examples.py)
 
 `f6cbf92`와 원문 98건의 해시·분류·진단이 같았다. 통과 58, 기대 진단 일치 4, 차단 29, 불일치 0, 유보 7이며 최초 구문 오류는 16건이다. 안내서를 포함한 설계 문법은 129/129다. [감사 명령](../../tools/doccheck/README.md)
+
+## 식 위치의 return
+
+`match`의 `other => return value`를 포함해 식 자리에서 `return`을 쓸 수 있다. 반환할 식은 가장 안쪽 함수나 소유 `async move` 퓨처의 결과 타입을 따르고, `return` 자체는 `Never`로 취급한다. `void`에서는 값을 생략할 수 있다. 기존 `return value;` 문장과 블록의 마지막 반환, 기존 사후조건 검사와 조기 반환 정리 경로를 공유한다. 선택하지 않은 분기와 반환 뒤의 인자는 실행하지 않는다. 소유 임시값을 역순으로 정리하면서 반환값을 보존하는 경로를 AST·MIR·네이티브로 대조했다. 일반 클로저, 인라인 태스크 본문, 계약, 기본식, REPL의 반환 제한은 유지한다. [설계 문법](../../spec/grammar.ebnf#L203) · [CLI 회귀](../../tests/prototype/test_cli.py)
+
+영상 게이트웨이 **134행**을 같은 위치에 두고 합성 `Envelope`, `Ack`, `i32` 조건의 함수에서 선택 분기와 대체 분기를 실행했다. 원문의 `other => return Ok(…)`와 중괄호 안의 `return Ok(…);` 대조는 세 실행기에서 각각 `지원하지 않는 ORC-1 7`과 `accepted`를 같은 순서로 출력했다. 전체 원문에서는 **134행 30열**의 후속 `E_SYNTAX` 한 건이 없어졌다. 최초 진단은 **29행 1열** 모듈 속성의 `E_SYNTAX`로 유지된다. [게이트웨이 원문](../../examples/radiology_gateway.sal#L134) · [원문 위치 대조 시험](../../tests/doc/test_compiler_examples.py)
+
+`696047b`와 원문 98건의 해시·분류가 같다. 통과 58, 기대 진단 일치 4, 차단 29, 불일치 0, 유보 7이고 첫 구문 오류는 16건이다. 설계 문법은 안내서 포함 129/129다. [문서 감사](../../tools/doccheck/README.md)
