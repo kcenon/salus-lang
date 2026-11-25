@@ -2363,18 +2363,16 @@ private:
 
     // `for pattern in iterable { ... }`를 구문 분석한다.  패턴은
     // let / while-let 규칙(단순 바인더, '_', 대안, 가드 없음)을 따른다.
-    // iterable은 조건 머리이므로 그 '{'가 본문을 연다.  패턴이 반박 불가능한지,
-    // iterable이 고정 배열인지는 검사기의
-    // 소관이다.  'for await'는 문법상 허용되지만 실행 중인 프로토타입 범위 밖이다.
+    // iterable은 조건 머리이므로 그 '{'가 본문을 연다. 반복 계약은 검사기의 소관이다.
     Expr parse_for() {
         const Position pos = cur_.pos;
         DepthGuard guard(*this, pos);
         advance();  // 'for'
-        if (is_word("await")) {
-            syntax_error(cur_.pos, "'for await' (asynchronous iteration) is not supported in this "
-                                   "prototype; iterate a fixed array with 'for pattern in array'");
-        }
         Expr node = make_node(Expr::Kind::For, pos, {});
+        if (is_word("await")) {
+            node.for_await = cur_.pos;
+            advance();
+        }
         auto patterns = parse_alternatives();
         reject_pattern_guard("a for loop");
         if (!is_word("in")) unexpected("'in' after the for pattern");

@@ -135,7 +135,7 @@ fn main() {
 1
 ```
 
-`for`는 고정 길이 배열, 정수 범위(`a..b`, `a..=b`), 공유 대여한 `Vec`를 순회한다. `Vec`는 `for value in &values`로 빌린다. 설계 문서에 나오는 `loop`와 `for await`는 아직 구현하지 않았다.
+`for`는 고정 길이 배열, 정수 범위(`a..b`, `a..=b`), 공유 대여한 `Vec`를 순회한다. `Vec`는 `for value in &values`로 빌린다. `for await item in producer { … }`는 비동기 함수에서 소유 생산자 식을 한 번 평가한다. 생산자의 `async fn next(&self) -> Option<T>`를 차례로 직접 기다려 `Some`의 항목으로 본문을 실행하고 `None`에서 끝난다. 항목이 `Result`면 본문에서 `?`나 패턴으로 처리한다.
 
 ## 배열
 
@@ -469,7 +469,7 @@ printf 'RUN\nFAST\n' | salus run examples/bag_timer/main.sal
 
 - 제네릭 독립 함수·구조체·비동기 메서드, `concept`, `constexpr`
 - 일반 구조체 `&mut` 참조, 비동기 `&mut self`와 일반 비동기 구조체 대여 매개변수, 참조를 구조체에 보관하기
-- `loop`, `for await`, 파이프라인 연산자, 독립 함수의 클로저 매개변수, `FnMut`·`FnOnce` 제약 및 비동기 `async move |…|` 클로저
+- `loop`, 파이프라인 연산자, 독립 함수의 클로저 매개변수, `FnMut`·`FnOnce` 제약 및 비동기 `async move |…|` 클로저
 - 범위 타입(`type HeartRate = u16 in 0..=350;`), `Code<Loinc>` 같은 코드 체계 타입
 - `std.net`·`med.hl7`·`med.pacs` 같은 표준·의료 라이브러리(일부 실험용 모듈만 있다)
 - 안전 등급 프로파일(`#![safety_class(B)]`)

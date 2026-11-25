@@ -208,6 +208,66 @@ class CompilerExamples(unittest.TestCase):
                                  [] if token is None else [(2, raw.index(token) + 1, "E_TYPE", "source")])
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_for_await_heads_in_separate_contexts(self):
+        feed = '''module witness;
+struct Feed {
+    start: i32;
+    async fn next(&self) -> Result<i32>? {
+        let now = time::now();
+        time::sleep_until(now + 1).await;
+        if now == self.start { Some(Ok(7)) } else { None }
+    }
+}
+fn feed() -> Feed { Feed { start: time::now() } }
+struct Db {
+    fn pending(&self) -> Feed { feed() }
+    fn ready_studies(&self) -> Feed { feed() }
+}
+struct Ctx { db: Db; }
+struct audit { fn recoveries() -> Feed { feed() } }
+'''
+        cases = (
+            ("docs/02-syntax.md", 292, "let mllp_stream = feed();", "", None),
+            ("docs/05-network-hl7.md", 206, "let labs = feed();", "    let obs = obs?;", "obs"),
+            ("examples/radiology_gateway.sal", 180, "let ctx = Ctx { db: Db {} };", "", "job?"),
+            ("examples/radiology_gateway.sal", 366, "let ctx = Ctx { db: Db {} };", "", "study?"),
+            ("examples/radiology_gateway.sal", 425, "", "", "time::now()"),
+        )
+        for path, line, setup, follow, output in cases:
+            with self.subTest(path=path, line=line):
+                all_rows = (ROOT / path).read_text(encoding="utf-8").splitlines()
+                head = all_rows[line - 1]
+                prefix = feed.splitlines() + ["async fn main() -> Result<void> {", setup]
+                body = [] if output is None else [follow, f"    io::println({output});", "}"]
+                rows = [*prefix, *([""] * (line - len(prefix) - 1)), head, *body, "}", ""]
+                source = "\n".join(rows)
+                self.assertEqual(source.splitlines()[line - 1], head)
+                flags = ["--doc-omissions"] if output is None else []
+                command = [SALUS, "check", "--library", *flags, "--stdin", path]
+                checked = subprocess.run(command, input=source, text=True, capture_output=True, timeout=10)
+                self.assertEqual((checked.returncode, checked.stdout, checked.stderr), (0, "", ""))
+                if output is None:
+                    raw = subprocess.run([SALUS, "check", "--library", "--stdin", path], input=source,
+                                         text=True, capture_output=True, timeout=10)
+                    self.assertEqual((raw.returncode, raw.stdout), (1, ""))
+                    self.assertIn(f"{path}:{line}:{head.index('...') + 1}: [E_SYNTAX]", raw.stderr)
+                    continue
+                if follow:
+                    self.assertEqual(all_rows[line], follow)
+                entry = self.put(f"for-await-{line}.sal", source)
+                expected = (0, "1\n" if line == 425 else "7\n", "")
+                for engine in ("ast", "mir"):
+                    run = subprocess.run([SALUS, "run", "--engine", engine, entry],
+                                         text=True, capture_output=True, timeout=10)
+                    self.assertEqual((run.returncode, run.stdout, run.stderr), expected, engine)
+                native = self.root / f"for-await-{line}"
+                build = subprocess.run([SALUS, "build", "-o", native, entry],
+                                       text=True, capture_output=True, timeout=30)
+                self.assertEqual((build.returncode, build.stdout, build.stderr), (0, "", ""))
+                run = subprocess.run([native], text=True, capture_output=True, timeout=10)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), expected, "native")
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_string_borrow_diagnostic_and_mixed_block_are_distinct(self):
         path = ROOT / "docs/03-safety.md"
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -438,8 +498,8 @@ class CompilerExamples(unittest.TestCase):
         self.assertEqual(original["status"], "blocked", original)
         diagnostics = {(item["line"], item["column"], item["code"]) for item in original["diagnostics"]}
         self.assertIn((29, 1, "E_SYNTAX"), diagnostics)
-        self.assertIn((180, 9, "E_SYNTAX"), diagnostics)
-        self.assertIn((366, 9, "E_SYNTAX"), diagnostics)
+        for line in (180, 366, 425):
+            self.assertNotIn((line, 9, "E_SYNTAX"), diagnostics)
         self.assertFalse({197, 216, 254, 383, 436} & {line for line, _, _ in diagnostics}, original)
 
         self.put("alert.sal", "module alert; export struct Alert; "
@@ -1054,7 +1114,7 @@ fn check(fhir: &Client) -> Result<void> {
         original = audit.check_snippet(ROOT, SALUS, rest, marker, self.grammar, [], {})
         self.assertEqual(original["status"], "blocked", original)
         self.assertEqual([(d["line"], d["column"], d["code"]) for d in original["diagnostics"]],
-                         [(202, 25, "E_SYNTAX"), (206, 5, "E_SYNTAX")])
+                         [(202, 25, "E_SYNTAX")])
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_external_module_constants_keep_original_pacs_lines_and_opaque_types(self):

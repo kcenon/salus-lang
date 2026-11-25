@@ -3143,7 +3143,6 @@ fn consume(value: Bytes) { ... }
             "fn f() { while true { .. . } }",
             "fn f(b: bool) { if b { ...; io::println(4); } }",
             "fn f() { match true { ... } }",
-            "fn f() { for await n in [1, 2] { ... } }",
             "fn f() { loop { ... } }",
             "struct Guard { ~Guard() { ... } }",
             "fn f() { let action = move |n: i32| { ... }; }",
@@ -13912,6 +13911,150 @@ fn main() {
         self.assertIn("ratio: f64[1] = 0.25", debug.stderr)
         self.assertEqual(debug.stdout, "50 %\n")
 
+    def test_for_await_polls_sequentially_and_drops_like_while_let(self):
+        source = '''module proof;
+struct Item {
+    n: i32;
+    ~Item() { trace::audit(f"drop item {self.n}"); }
+}
+struct Feed {
+    start: i32;
+    limit: i32;
+    async fn next(&self) -> Option<(Item, i32)> {
+        let now = time::now();
+        let n = now - self.start;
+        time::sleep_until(now + 1).await;
+        trace::audit(f"poll {n}");
+        if n == self.limit { None } else { Some((Item { n }, n)) }
+    }
+    ~Feed() { trace::audit("drop feed"); }
+}
+fn source(limit: i32) -> Feed {
+    trace::audit("source");
+    Feed { start: time::now(), limit }
+}
+async fn main() {
+    for await (item, n) in source(3) {
+        io::println(item.n);
+        if n == 1 { continue; }
+    }
+    io::println(time::now());
+}
+'''
+        expected = (0, "0\n1\n2\n4\n", "audit:source\naudit:poll 0\naudit:drop item 0\n"
+                    "audit:poll 1\naudit:drop item 1\naudit:poll 2\naudit:drop item 2\n"
+                    "audit:poll 3\naudit:drop feed\n")
+        self.write(source)
+        self.assert_engines(expected)
+        formatted = invoke("fmt", self.source)
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, ""), formatted)
+        self.assertIn("for await (item, n) in source(3)", formatted.stdout)
+        self.write(formatted.stdout)
+        self.assertEqual(invoke("fmt", "--check", self.source).returncode, 0)
+        report = self.inspect(source)
+        item = next(i for i, symbol in enumerate(report["symbols"]) if symbol["detail"] == "item: Item")
+        self.assertEqual(sum(hit.get("symbol") == item for hit in report["occurrences"]), 2)
+
+        explicit = source.replace("    for await (item, n) in source(3) {",
+                                  "    { let feed = source(3); while let Some((item, n)) = feed.next().await {")
+        self.write(explicit.replace("    io::println(time::now());", "    } io::println(time::now());"))
+        self.assert_engines(expected)
+
+    def test_for_await_unwinds_result_break_return_and_cancellation(self):
+        source = '''module proof;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+struct Item {
+    n: i32;
+    ~Item() { trace::audit(f"drop item {self.n}"); }
+}
+enum Fault { Stopped }
+struct Feed {
+    start: i32;
+    mode: i32;
+    async fn next(&self) -> Option<Result<Item, Fault>> {
+        let pending = Guard { label: "drop poll" };
+        let now = time::now();
+        let n = now - self.start;
+        trace::audit(f"poll {n}");
+        time::sleep_until(now + 2).await;
+        if n == 0 { Some(Ok(Item { n })) }
+        else if self.mode == 0 { Some(Err(Fault::Stopped)) }
+        else { None }
+    }
+    ~Feed() { trace::audit("drop feed"); }
+}
+fn feed(mode: i32) -> Feed { Feed { start: time::now(), mode } }
+async fn route(mode: i32) -> Result<i32, Fault> {
+    for await reading in feed(mode) {
+        let item = reading?;
+        if mode == 1 { break; }
+        if mode == 2 { return Ok(item.n + 7); }
+    }
+    Ok(9)
+}
+async fn main() {
+    io::println(match route(0).await { Ok(n) => n, Err(Fault::Stopped) => -1 });
+    io::println(match route(1).await { Ok(n) => n, Err(Fault::Stopped) => -1 });
+    io::println(match route(2).await { Ok(n) => n, Err(Fault::Stopped) => -1 });
+    let done = task::timeout_at(time::now() + 1, async |scope| {
+        for await _ in feed(3) { io::println("unreachable"); }
+    }).await;
+    io::println(done);
+}
+'''
+        self.write(source)
+        poll = "audit:poll 0\naudit:drop poll\naudit:drop item 0\n"
+        self.assert_engines((0, "-1\n9\n7\nfalse\n", poll + "audit:poll 2\naudit:drop poll\naudit:drop feed\n"
+                             + (poll + "audit:drop feed\n") * 2 + "audit:poll 0\naudit:drop poll\naudit:drop feed\n"))
+
+        self.write(source[:source.index("async fn route")] + '''async fn main() {
+    for await _ in feed(3) { }
+}
+''')
+        clean = "audit:poll 0\naudit:drop poll\naudit:drop item 0\naudit:poll 2\naudit:drop poll\naudit:drop feed\n"
+        self.assert_engines((0, "", clean))
+
+        fixture = source[:source.index("async fn route")]
+        for place, expected in (
+            ("next", "audit:poll 0\naudit:drop poll\naudit:drop feed\n"),
+            ("body", poll + "audit:drop feed\n"),
+        ):
+            with self.subTest(place=place):
+                if place == "next":
+                    failing = fixture.replace("        if n == 0", "        assert(false);\n        if n == 0")
+                    failing += "async fn main() { for await _ in feed(3) {} }\n"
+                else:
+                    failing = fixture + "async fn main() { for await _ in feed(3) { assert(false); } }\n"
+                self.write(failing)
+                line, column = next((i, row.index("assert(") + 1) for i, row in enumerate(failing.splitlines(), 1)
+                                    if "assert(" in row)
+                self.assert_engines((1, "", f"{expected}{self.source}:{line}:{column}: [E_RUNTIME] assertion failed\n"))
+
+    def test_for_await_keeps_existing_signature_pattern_and_borrow_boundaries(self):
+        definition = "struct Feed { async fn next(&self) -> bool? { Some(false) } }"
+        for decl, body, code, text in (
+            (definition, "fn main() { for await _ in (Feed {}) {} }", "E_TYPE", "only available in an async function"),
+            ("struct Feed;", "async fn main() { for await _ in (Feed {}) {} }", "E_TYPE", "async fn next(&self)"),
+            ("struct Feed { fn next(&self) -> bool? { None } }",
+             "async fn main() { for await _ in (Feed {}) {} }", "E_TYPE", "async fn next(&self)"),
+            ("struct Feed { async fn next(self) -> bool? { None } }",
+             "async fn main() { for await _ in (Feed {}) {} }", "E_TYPE", "async fn next(&self)"),
+            ("struct Feed { async fn next(&self, n: i32 = 0) -> bool? { None } }",
+             "async fn main() { for await _ in (Feed {}) {} }", "E_TYPE", "async fn next(&self)"),
+            ("struct Feed { async fn next(&self) -> i32 { 1 } }",
+             "async fn main() { for await _ in (Feed {}) {} }", "E_TYPE", "to return Option<T>"),
+            (definition, "async fn main() { for await true in (Feed {}) {} }", "E_MATCH", "refutable for pattern"),
+            (definition, "async fn main() { let feed = Feed {}; for await _ in feed { } feed.next().await; }",
+             "E_MOVE", "use of moved value"),
+            (definition, "async fn main() { for await _ in (Arc::new(Feed {})) {} }", "E_TYPE", "async fn next(&self)"),
+            (definition, "struct Box { field: Feed; async fn consume(&self) { for await _ in self.field {} } } fn main() {}",
+             "E_BORROW", "needs an owned producer"),
+            (definition, "async fn main() { let xs = Vec::<i32>::new(); for _ in &xs { for await _ in (Feed {}) {} } }",
+             "E_BORROW", "shared Vec iteration cannot live across a suspension"),
+        ):
+            with self.subTest(body=body, decl=decl):
+                self.assertIn(text, self.reject(f"module proof; {decl} {body}", code))
+
     # for의 바인딩은 모든 원소를 받을 수 있어야 한다. 반복 본문이 바깥 소유 값을 매회 소비하는 경우는 이동 진단으로 구별한다.
     def test_array_for_checks_patterns_types_and_ownership(self):
         for body, code in (
@@ -13924,7 +14067,7 @@ fn main() {
             ("for x in [true] {} io::println(x);", "E_NAME"),
             ('for x in ["a"] { task::scope(async |s| { break; }).await; }', "E_TYPE"),
             ("for _ in { break; [true] } {}", "E_TYPE"),
-            ("for await x in [true] {}", "E_SYNTAX"),
+            ("for await x in [true] {}", "E_TYPE"),
             ("for x if true in [true] {}", "E_SYNTAX"),
         ):
             with self.subTest(body=body):

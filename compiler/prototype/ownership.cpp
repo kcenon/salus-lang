@@ -523,6 +523,7 @@ private:
         // 동적 범위는 이동된 바인딩을 복원하는 본문을 건너뛸 수 있다.
         const State skipped = length ? State{false, {}} : state_;
         analyze_loop(e, !length || *length > 1, [&](LoopFlow& flow) {
+            if (e.for_await) suspension(*e.for_await);
             arm_expression(e.arms.front(), e.args.back(), shared);
             flow.repeats = merge(std::move(flow.repeats), state_);
             // 모든 정상 간선이나 continue 간선은 마지막 반복의 끝이 될 수 있다.

@@ -87,7 +87,7 @@ Markdown 블록에만 `check --library --doc-omissions --stdin NAME`을 사용�
 
 `struct Name { ... }`는 선언한 범위에서 필드가 없는 명목 구조체로 검사한다. 필드를 읽거나 초기화하려면 실제 선언이 필요하다. 없는 필드가 생략 구조체에 속한 경우 `E_DOC_FRAGMENT`를 해당 필드의 원본 위치에서 보고하고 JSON에 `fragment_required`를 기록한다. 작성자는 실제 필드를 선언하거나 사유와 검토자를 포함한 `fragment` 표지를 붙인다. 표지를 붙이기 전에는 블록이 막힌 것으로 집계하며, 같은 이름의 다른 구조체와 독립적인 타입 오류는 일반 진단을 유지한다.
 
-독립 블록 식, `if`·`else`, 각 `match` 분기, `while`·동기 `for`, `let … else`의 실패 블록과 `task::scope`·`task::timeout_at`의 스코프 본문에서 `{ ... }`를 `{}`처럼 검사한다. 머리 식과 패턴, 중첩 블록 밖의 문장은 그대로 검사한다. 빈 분기의 결과는 `void`이고, 반드시 탈출해야 하는 `let … else`의 실패 블록에는 `return` 같은 탈출문이 필요하다. `for await`와 `loop`의 시제품 지원은 남아 있으며, 전체 `match` 분기 목록과 소멸자·이동 클로저 본문의 생략은 거부한다.
+독립 블록 식, `if`·`else`, 각 `match` 분기, `while`·`for`·`for await`, `let … else`의 실패 블록과 `task::scope`·`task::timeout_at`의 스코프 본문에서 `{ ... }`를 `{}`처럼 검사한다. 머리 식과 패턴, 중첩 블록 밖의 문장은 그대로 검사한다. 빈 분기의 결과는 `void`이고, 반드시 탈출해야 하는 `let … else`의 실패 블록에는 `return` 같은 탈출문이 필요하다. 시제품에서 `loop` 지원은 남아 있다. 전체 `match` 분기 목록과 소멸자·이동 클로저 본문의 생략은 거부한다.
 
 외부 값이나 아직 구현하지 않은 모듈이 필요한 본문에는 파일·시작 행·본문 SHA-256으로 시험 문맥을 지정한다. §3.5의 검사기는 래퍼에 `sensor: Sensor` 매개변수를 추가하고 `check --library --project … --doc-prelude med.units=…`로 합성 센서 선언을 연결한다. 수신자의 명목 타입과 선택한 함수가 모두 지정 모듈에 속할 때만 `sensor.read_f64()`를 일반 함수 시그니처로 검사한다. 이 함수의 합성 본문도 타입 검사한다. 이 옵션은 라이브러리 검사에서만 쓸 수 있다. 원본 블록의 위치나 내용이 달라지거나 지정한 문맥 파일이 없으면 검사기가 오류를 낸다. [섹션 문맥](../../tests/doc/prelude/sections.json) · [합성 센서 선언](../../tests/doc/prelude/med/units.sal)
 

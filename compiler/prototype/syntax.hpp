@@ -129,7 +129,7 @@ struct Expr {
         WhileLet,  // args = 대상, Block이며, 갈래는 하나(작성된 패턴, 가드 없음, 값 1)이고,
                    // pos는 'while' 위치다.
         For,       // for pattern in iterable block: args = iterable, Block이며, 갈래는 하나(작성된
-                   // 패턴, 가드 없음, 값 1)이고, pos는 'for' 위치다. 동기 방식만 지원한다.
+                   // 패턴, 가드 없음, 값 1)이고, pos는 'for' 위치다.
         Break,     // args와 text가 없고, pos는 'break' 위치다. 루프 안에서의 적법성은 나중에 검사한다.
         Continue,  // args와 text가 없고, pos는 'continue' 위치다. 루프 안에서의 적법성은 나중에 검사한다.
         Return,    // args는 생략하거나 반환할 식 하나를 담고, pos는 'return' 위치다.
@@ -163,6 +163,7 @@ struct Expr {
     TypeRef closure_result{}; // 일반 클로저에서 명시한 결과 타입이다.
     bool closure_invocation = false; // 즉시 호출한 클로저는 Call의 params와 body에 남는다.
     bool closure_async = false;
+    std::optional<Position> for_await{}; // For의 암묵적 중단 지점이다.
     std::optional<Position> update_base{}; // Construct의 '..' 위치이며, 기반 식은 args의 마지막이다.
     std::optional<TypeRef> method_type_argument{};
 };

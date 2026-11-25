@@ -4011,11 +4011,35 @@ private:
         return record(e, !has_break && (always || subject.kind == Kind::Never) ? simple_type(Kind::Never) : void_type());
     }
 
+    const Function& check_async_producer(const Type& producer, const Expr& source, const Scope& scope) {
+        if (producer.shared_structure || shared_structure_place(source, scope))
+            fail(source.pos, "E_BORROW", "`for await` needs an owned producer; it cannot iterate a borrowed value");
+        const Function* next = receiver_method(producer, "next");
+        if (!next || !next->is_async || !next->borrowed_receiver() || next->mutable_receiver() ||
+            next->type_parameter || next->params.size() != 1) {
+            fail(source.pos, is_protected(producer) ? "E_PHI" : "E_TYPE",
+                 "`for await` needs a producer with `async fn next(&self) -> Option<T>`, found " + type_text(producer));
+        }
+        if (next->pos.file != source.pos.file) {
+            if (!producer.structure->decl->exported || !next->exported)
+                fail(source.pos, "E_MODULE_PRIVATE", "method `.next()` is private to its defining module");
+            require_imported_signature(*next, source.pos, ".next");
+        }
+        const Type& result = analysis_.signatures.at(next).result;
+        if (!is_option(result))
+            fail(source.pos, "E_TYPE", "`for await` needs `.next()` to return Option<T>, found " + type_text(result));
+        note_call(*next, source.pos);
+        note_drops(result, source.pos);
+        note_drops(producer, source.pos);
+        return *next;
+    }
+
     Type check_for(const Expr& e, const Scope& scope) {
         const Expr& iterable = e.args.front();
         Type sequence;
         std::optional<VectorLoan> loan;
-        if (cell_address(iterable)) {
+        if (e.for_await) require_task_context(*e.for_await, "`for await`");
+        if (!e.for_await && cell_address(iterable)) {
             const Expr& owner = iterable.args.front();
             const Type source = owner.kind == Expr::Kind::Name ? check_name(owner, scope, true) : check_expr(owner, scope);
             if (source.kind == Kind::Struct && source.structure->vector_element) {
@@ -4033,7 +4057,12 @@ private:
         }
         const auto& patterns = e.arms.front().patterns;
         Type element;
-        if (loan) {
+        ExprInfo info;
+        if (e.for_await && sequence.kind != Kind::Never) {
+            info.callee = &check_async_producer(sequence, iterable, scope);
+            const Type& result = analysis_.signatures.at(info.callee).result;
+            element = option_payload(*result.structure);
+        } else if (loan) {
             element = *sequence.structure->vector_element;
         } else if (sequence.kind == Kind::Array) {
             element = *sequence.element;
@@ -4064,7 +4093,8 @@ private:
         catch (...) { vector_loan_ = outer; throw; }
         vector_loan_ = outer;
         require_assignable(void_type(), result, block.pos, "loop body");
-        return record(e, sequence.kind == Kind::Never ? sequence : void_type());
+        info.type = sequence.kind == Kind::Never ? sequence : void_type();
+        return record(e, std::move(info));
     }
 
     Type check_pattern_let(const Statement& st, Scope& scope) {
@@ -6984,6 +7014,35 @@ private:
         co_return Value{};
     }
 
+    coop::Routine<Value> eval_for_await(const Expr& e, Env& env) {
+        const std::size_t base = owned_.size();
+        Value producer = co_await eval(e.args.front(), env);
+        adopt_at(base, producer);
+        const std::size_t iteration = base + (producer.object ? 1 : 0);
+        drain(iteration);
+        const auto& patterns = e.arms.front().patterns;
+        for (;;) {
+            std::vector<Value> args{producer};
+            Value carrier = co_await call(*info(e).callee, std::move(args), *e.for_await);
+            if (carrier.object->slots.front().integer != 0) break;
+            Value item = take_first_payload(carrier);
+            const Pattern* pattern = selected(patterns, item);
+            if (!pattern) throw std::logic_error("checked for pattern did not match");
+            Env local{&env, {}};
+            drain(project(*pattern, item, local, iteration, false));
+            try {
+                co_await eval(e.args.back(), local);
+            } catch (LoopJump jump) {
+                drain(iteration);
+                if (jump == LoopJump::Break) break;
+                continue;
+            }
+            drain(iteration);
+        }
+        drain(base);
+        co_return Value{};
+    }
+
     coop::Routine<Value> eval_for(const Expr& e, Env& env) {
         const std::size_t base = owned_.size();
         const Expr& iterable = e.args.front();
@@ -7117,7 +7176,9 @@ private:
         }
         case Expr::Kind::Match: case Expr::Kind::IfLet: co_return co_await eval_match(e, env);
         case Expr::Kind::While: case Expr::Kind::WhileLet: co_return co_await eval_while(e, env);
-        case Expr::Kind::For: co_return co_await eval_for(e, env);
+        case Expr::Kind::For:
+            if (e.for_await) co_return co_await eval_for_await(e, env);
+            co_return co_await eval_for(e, env);
         case Expr::Kind::Range: {
             const Value first = co_await eval(e.args[0], env);
             const Value end = co_await eval(e.args[1], env);

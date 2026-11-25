@@ -521,7 +521,67 @@ private:
         return none;
     }
 
+    Index for_await_loop(const Expr& e, Scope& scope) {
+        loop_site(e.pos);
+        const Expr& source = e.args.front();
+        const auto& producer = analysis_.exprs.at(&source).type;
+        if (producer.kind == detail::Kind::Never) return expression(source, scope);
+
+        const Index base = active_.size();
+        const Index snapshot = slot(types_.lower(producer, source.pos));
+        const Index iteration = active_.size();
+        const Index original = expression(source, scope);
+        if (!live_) { active_.resize(base); return none; }
+        copy(snapshot, original, source.pos);
+        close(iteration, source.pos);
+
+        const Position await = *e.for_await;
+        const Index enter = debug_ ? append(Op::Jump, e.pos) : none;
+        const Index head = loop_site(e.pos);
+        if (enter != none) fn_.code[enter].target = fn_.code.size();
+        const auto* method = analysis_.exprs.at(&e).callee;
+        const auto& result = analysis_.signatures.at(method).result;
+        const auto& element = detail::option_payload(*result.structure);
+        const Index carrier = slot(types_.lower(result, await));
+        fn_.code[append(Op::Call, await, carrier, {snapshot})].target = ids_.at(method);
+        check(await);
+        const Index tag = pattern_tag(result, carrier, await);
+        const Index some = integer(Type::I32, 0, await);
+        const Index test = compare_branch(tag, some, await, "==");
+        fn_.code[test].target = fn_.code.size();
+
+        LoopTargets targets{iteration, head, {}};
+        LoopTargets* outer = std::exchange(loop_, &targets);
+        {
+            const Visible restore(visible_);
+            Scope body{&scope, {}};
+            const auto& patterns = e.arms.front().patterns;
+            const auto slots = binding_slots(patterns.front());
+            const Index temps = active_.size();
+            const Index item = take_first_payload(carrier, types_.lower(element, await), await);
+            project(patterns, slots, item, pattern_tag(element, item, await), false);
+            close(temps, await);
+            // None과 Some 양쪽에서 컨테이너를 정리한다. 항목은 이미 바인딩으로 이동했다.
+            if (types_.owns(fn_.slots.at(carrier))) append(Op::Drop, await, none, {carrier});
+            publish_bindings(patterns.front(), slots, body);
+            expression(e.args.back(), body);
+            if (live_) {
+                drop_from(iteration, e.pos);
+                fn_.code[append(Op::Jump, e.pos)].target = head;
+            }
+        }
+        loop_ = outer;
+        fn_.code[test].otherwise = fn_.code.size();
+        live_ = true;
+        drop_from(iteration, await);
+        for (Index jump : targets.exits) fn_.code[jump].target = fn_.code.size();
+        active_.resize(iteration);
+        close(base, e.pos);
+        return none;
+    }
+
     Index for_loop(const Expr& e, Scope& scope) {
+        if (e.for_await) return for_await_loop(e, scope);
         loop_site(e.pos);
         const Expr& iterable = e.args.front();
         const auto& sequence = analysis_.exprs.at(&iterable).type;

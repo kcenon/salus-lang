@@ -228,10 +228,10 @@ PARSER_CASES = (
     Case("E_SYNTAX-chained-comparison", "비교 연산자는 연쇄할 수 없다",
          "compiler/prototype/parse.cpp:1883", in_main("let b = 1 < 2 < 3;"),
          (1, "", "$SRC:3:15: [E_SYNTAX] comparison operators cannot be chained; add parentheses, e.g. (a < b) == c\n")),
-    Case("E_SYNTAX-for-await", "비동기 반복 'for await'는 지원하지 않는다",
-         "compiler/prototype/parse.cpp:1951", "module m;\nasync fn main() { for await x in 0..3 {} }\n",
-         (1, "", "$SRC:2:23: [E_SYNTAX] 'for await' (asynchronous iteration) is not supported in this prototype; "
-                 "iterate a fixed array with 'for pattern in array'\n")),
+    Case("E_TYPE-for-await-producer", "비동기 반복은 공유 async next 메서드가 있는 소유 생산자를 요구한다",
+         "compiler/prototype/engine.cpp", "module m;\nasync fn main() { for await x in 0..3 {} }\n",
+         (1, "", "$SRC:2:35: [E_TYPE] `for await` needs a producer with `async fn next(&self) -> Option<T>`, "
+                 "found Range<i32>\n")),
     Case("E_SYNTAX-break-value", "루프의 break는 값을 받지 않는다",
          "compiler/prototype/parse.cpp:1977", in_main("while true { break 1; }"),
          (1, "", "$SRC:3:20: [E_SYNTAX] a loop takes a bare 'break' without a value\n")),
