@@ -286,7 +286,7 @@ public:
     }
 
     // 공백·주석을 건너뛴 뒤에도 앞 토큰과 붙어 있었는지 기록한다. 단위 표기와 서식 지정에서 이 경계가 필요하다.
-    Token next(formatting::Pieces* pieces = nullptr, bool member = false) {
+    Token next(formatting::Pieces* pieces = nullptr, bool split_digits = false) {
         Token token;
         fault_ = Fault::Fatal;  // 여기서는 종료되지 않은 블록 주석만 실패한다
         token.spaced = skip_trivia(pieces);
@@ -313,7 +313,7 @@ public:
         }
         if (is_digit(c)) {
             token.kind = Tok::Number;
-            if (member) {
+            if (split_digits) {
                 do bump(); while (is_digit(peek()));
                 token.text = std::string(src_.substr(token_begin_, index_ - token_begin_));
                 return token;
@@ -1189,24 +1189,24 @@ private:
 
     // ----- 토큰 도우미 ---------------------------------------------------
 
-    void advance(bool member = false) {
+    void advance(bool split_digits = false) {
         last_closed_brace_ = is_punct("}");
         last_end_ = lexer_.position();  // 소비 중인 토큰의 끝
         if (items_) last_item_token_end_ = lexer_.offset();
         if (diagnostics_) {
-            Token next = lexer_.next(nullptr, member);  // 어휘 오류가 나면 소비한 토큰이 현재 토큰으로 남는다
+            Token next = lexer_.next(nullptr, split_digits);  // 어휘 오류가 나면 소비한 토큰이 현재 토큰으로 남는다
             track_group();
             cur_ = std::move(next);
             return;
         }
         if (!locations_) {
-            cur_ = lexer_.next(pieces_, member);
+            cur_ = lexer_.next(pieces_, split_digits);
             if (pieces_ && cur_.kind != Tok::End)
                 pieces_->push_back({lexer_.token_begin(), lexer_.offset(),
                     cur_.kind == Tok::String ? formatting::Role::String : formatting::Role::Ordinary});
             return;
         }
-        try { cur_ = lexer_.next(nullptr, member); }
+        try { cur_ = lexer_.next(nullptr, split_digits); }
         catch (const Diagnostic& d) {
             // 미리 보기가 미완성 입력에 도달하면 완전한 선언을 보존한다.
             cur_ = Token{Tok::End, d.pos, {}, false};
@@ -1921,7 +1921,7 @@ private:
         if ((first.text == "f64" || first.text == "i32") && after.kind == Tok::Punct && after.text == "[") {
             int brackets = 1;
             while (brackets && after.kind != Tok::End) {
-                after = probe.next();
+                after = probe.next(nullptr, true);
                 if (after.kind == Tok::Punct && after.text == "[") ++brackets;
                 if (after.kind == Tok::Punct && after.text == "]") --brackets;
             }
@@ -2174,7 +2174,7 @@ private:
     std::string parse_unit() {
         const auto count = pieces_ ? pieces_->size() : 0;
         const Position open = cur_.pos;
-        advance();  // '['
+        advance(true); // 단위 안의 점은 소수점이 아니라 인자 구분자다.
         std::string text;
         bool previous_was_word = false;
         bool any = false;
@@ -2197,7 +2197,7 @@ private:
                 // 정확히 '[' name ']'이며 안쪽 어디에도 공백이나 주석이 없어야 하므로,
                 // `[ degF]`나 `[deg F]`가 [degF]로 읽히는 일은 없다.
                 if (previous_was_word && cur_.spaced) text += ' ';
-                advance();  // 안쪽 '['
+                advance(true);  // 안쪽 '['
                 if (cur_.kind == Tok::End) {
                     syntax_error(open, "unterminated unit; close it with ']'");
                 }
@@ -2211,7 +2211,7 @@ private:
                 }
                 const std::string full_name = cur_.text;
                 const std::string name = full_name.substr(0, 24);  // 메시지용
-                advance();  // 이름
+                advance(true);  // 이름
                 if (cur_.kind == Tok::End) {
                     syntax_error(open, "unterminated unit; close it with ']'");
                 }
@@ -2232,17 +2232,19 @@ private:
                 // 아래의 공통 전진이 안쪽 ']'를 소비한다.
             } else if (cur_.kind == Tok::Punct &&
                        (cur_.text == "/" || cur_.text == "*" || cur_.text == "^" ||
-                        cur_.text == "-" || cur_.text == "(" || cur_.text == ")" ||
+                        cur_.text == "-" || cur_.text == "+" || cur_.text == "(" || cur_.text == ")" ||
                         cur_.text == "." || cur_.text == "%")) {
+                const bool sign = cur_.text == "+" || cur_.text == "-";
+                if (sign && previous_was_word && cur_.spaced) text += ' ';
                 text += cur_.text;
-                previous_was_word = false;
+                previous_was_word = sign || cur_.text == "%"; // 지수 부호와 숫자 사이의 틈을 보존한다.
             } else if (cur_.kind == Tok::End) {
                 syntax_error(open, "unterminated unit; close it with ']'");
             } else {
                 unexpected("a unit symbol, operator or ']'");
             }
             any = true;
-            advance();
+            advance(true);
         }
     }
 

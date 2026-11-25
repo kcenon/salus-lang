@@ -15749,6 +15749,7 @@ fn main() {
     let ratio: f64[1] = 3000[mcg/ug];
     assert(ratio == 3000[1]);
     assert(2[ug] + 3[mcg] == 5[ug]);
+    assert(1[mcg1] == 1[ug]);
     io::println(MASS);
     io::println(MASS as f64[mg]);
     io::println(density(2[mcg/mL]));
@@ -15772,7 +15773,7 @@ fn main() {
             with self.subTest(body=body):
                 self.assertIn(f"forbidden unit abbreviation 'cc' at {position}; use 'mL' instead",
                               self.reject(program(body), "E_UNIT"))
-        for symbol in ("MCG", "mcG", "mcg1", "ccm", "CC", "[mcg]", "[cc]"):
+        for symbol in ("MCG", "mcG", "mcg1x", "ccm", "CC", "[mcg]", "[cc]"):
             with self.subTest(symbol=symbol):
                 self.assertIn(f"unknown unit symbol '{symbol}'",
                               self.reject(program(f"let n = 1[{symbol}];"), "E_UNIT"))
@@ -15783,6 +15784,69 @@ fn main() {
             with self.subTest(body=body):
                 self.reject(program(body), "E_UNIT")
         self.valid(program("let x: f64[mg / h] = 10[mg / h]; io::println(x);"), "10 mg/h\n")
+
+    def test_unit_exponents_keep_canonical_output_and_exact_integer_area_conversion(self):
+        self.write('''module powers;
+fn in_square_mm(value: i32[cm2]) -> i32[mm2] { value as i32[mm2] }
+fn main() {
+    let density: f64[kg/m2] = 2[kg/m/m];
+    let elapsed: f64[s.s] = 3[/s-2];
+    let square: f64[m2] = 4[m +2];
+    let also_square: f64[m2] = 4[m 2];
+    assert(square == also_square);
+    io::println(f"{density} {elapsed} {square}");
+    io::println(5[mcg2]);
+    io::println(6[mm[Hg]-2]);
+    io::println(7[[degR]2]);
+    io::println(8[m+0]);
+    io::println(9[Cel+1] as f64[K]);
+    io::println(10[1/m64]);
+    io::println(11[m64.s64]);
+    io::println(12[mm[Hg]64]);
+    io::println(13[s-2.1.1]);
+    io::println(in_square_mm(3[cm2]));
+    io::println(in_square_mm(-3[cm2]));
+}
+''')
+        expected = (0, "2 kg/m/m 3 s.s 4 m.m\n5 ug.ug\n6 1/mm[Hg]/mm[Hg]\n7 [degR].[degR]\n8\n"
+                    "282.15 K\n10 1/m64\n11 m64.s64\n12 mm[Hg]64\n13 1/s/s\n300 mm.mm\n-300 mm.mm\n", "")
+        self.assert_engines(expected)
+        rendered = invoke("fmt", self.source)
+        self.assertEqual((rendered.returncode, rendered.stderr), (0, ""))
+        self.assertIn("4[m +2]", rendered.stdout)
+        self.assertIn("6[mm[Hg]-2]", rendered.stdout)
+        self.write(rendered.stdout)
+        self.assertEqual(invoke("fmt", self.source).stdout, rendered.stdout)
+        self.assert_engines(expected)
+
+    def test_unit_exponents_reject_bad_spelling_and_preserve_error_locations(self):
+        for unit, message in (
+            ("m - 2", "sign must be followed by decimal digits at character 3"),
+            ("m + 2", "sign must be followed by decimal digits at character 3"),
+            ("m2kg", "unknown unit symbol 'm2kg'"),
+            ("m2_0", "unknown unit symbol 'm2_0'"),
+            ("m^2", "caret exponents are not supported at character 2"),
+            ("m64.m", "would reach 65"),
+            ("m-65", "exceeds the supported range of +/-64 at character 2"),
+            ("m99999999999999999999999", "exceeds the supported range of +/-64 at character 2"),
+            ("m2[Hg]", "missing operator at character 3"),
+            ("cc2", "forbidden unit abbreviation 'cc' at character 1"),
+            ("m/cc-2", "forbidden unit abbreviation 'cc' at character 3"),
+            ("Cel0", "requires exponent 1 at character 4"),
+            ("/Cel-1", "requires exponent 1 at character 5"),
+            ("[degF]1/h", "cannot be part of the compound unit"),
+            ("mL 2 h", "missing operator at character 6"),
+        ):
+            with self.subTest(unit=unit):
+                self.write(f"module powers;\nfn main() {{ let bad = 1[{unit}]; }}\n")
+                result = invoke("check", self.source)
+                self.assertEqual((result.returncode, result.stdout), (1, ""), result)
+                self.assertIn(":2:23: [E_UNIT]", result.stderr)
+                self.assertIn(message, result.stderr)
+        self.assertIn("could lose a remainder", self.reject(program("let area = 100[mm2] as i32[cm2];"), "E_UNIT"))
+        self.valid(program("io::println(1[m64" + ".1" * 63 + "]);"),
+                   "1 " + ".".join(["m"] * 64) + "\n")
+        self.assertIn("more than 64 factors", self.reject(program("let area = 1[m64" + ".1" * 64 + "];"), "E_UNIT"))
 
     def test_coordinate_transform_both_directions(self):
         for before, after in (("Lps", "Ras"), ("Ras", "Lps")):

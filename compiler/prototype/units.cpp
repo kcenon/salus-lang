@@ -21,7 +21,8 @@
 //
 // 대괄호 안에서 연산자 주변의 공백을 허용한다. 두 기호를 곱할 때는
 // 아래 문법처럼 점을 명시한다. 공백만 두면 구문 오류가 난다.
-//   unit   := [ '/' ] symbol { ( '.' | '/' ) symbol }
+//   unit   := [ '/' ] factor { ( '.' | '/' ) factor }
+//   factor := symbol [ [ '+' | '-' ] digit { digit } ]
 //   symbol := atom | '[' name ']' | 'mm[Hg]' ([degF] 같은 UCUM 기호의
 //                                             대괄호 안에는 공백을 쓸 수 없다)
 // 연산자는 엄격히 왼쪽에서 오른쪽으로 적용되므로 "mg/kg/h" == mg * kg^-1 * h^-1이다.
@@ -33,9 +34,8 @@
 // 점 원자는 항상 지수 1로 단독으로만 나타난다.
 //
 // unit_text는 분자 원자를 '.'으로 이어 쓰고(없으면 "1"), 이어서 음의 거듭제곱마다
-// "/sym"을 하나씩 쓰며, 순서는 %, 질량, 길이/부피, 압력, 온도, 시간이다:
-// "mg/kg/h", "ug/mL", "mL/h", "1/h", "[degR]/h". 결과는 parse_unit을 거쳐
-// 원래대로 왕복 변환된다.
+// "/sym"을 하나씩 쓴다. 반복 출력이 입력 한도를 넘으면 지수를 붙인다.
+// 순서는 %, 질량, 길이/부피, 압력, 온도, 시간이며 결과는 parse_unit과 왕복한다.
 //
 // 모든 원자 스케일은 (g, s, m, K)에 대해 아래 소인수들의 거듭제곱 곱이다.
 // 변환 스케일과 두 UCUM 온도 원점에서 유도한 오프셋은 정확한 유리수다.
@@ -273,8 +273,7 @@ public:
                                std::to_string(kMaxTerms) +
                                " factors; simplify the unit");
             }
-            skip_blanks();
-            apply_symbol(unit, symbol, divide, start, terms);
+            apply_factor(unit, symbol, divide, start, terms);
             if (at_end()) return unit;
             const char c = peek();
             if (c == '.' || c == '/') {
@@ -300,6 +299,8 @@ private:
         while (!at_end() && (peek() == ' ' || peek() == '\t')) ++index_;
     }
 
+    static bool is_digit(char c) { return c >= '0' && c <= '9'; }
+
     // "µg" 같은 철자 오류가 알 수 없는 기호 힌트에 도달하도록
     // 비ASCII 바이트도 기호로 읽는다.
     static bool is_symbol_char(char c) {
@@ -321,8 +322,16 @@ private:
         while (!at_end() && is_symbol_char(peek())) ++index_;
         // mm[Hg]에서 안쪽 대괄호는 같은 원자의 일부다. 떨어진 '['는
         // 별도 기호이며 인접 단위를 자동으로 곱하지 않는다.
-        if (!at_end() && peek() == '[' && text_.substr(start, index_ - start) == "mm")
+        if (!at_end() && peek() == '[' && text_.substr(start, index_ - start) == "mm") {
             read_bracketed(index_);
+            return text_.substr(start, index_ - start);
+        }
+        // 접미사가 등록된 원자에만 붙도록 한다. 다른 철자와 숫자 인자는
+        // 예전처럼 기호 전체를 진단한다. `cc`의 금지 진단에도 같은 규칙을 쓴다.
+        std::size_t suffix = index_;
+        while (suffix > start && is_digit(text_[suffix - 1])) --suffix;
+        const auto prefix = text_.substr(start, suffix - start);
+        if (suffix < index_ && (find_atom(prefix) || prefix == "mcg" || prefix == "cc")) index_ = suffix;
         return text_.substr(start, index_ - start);
     }
 
@@ -364,8 +373,8 @@ private:
     std::string describe_unexpected(std::size_t offset) const {
         const char c = text_[offset];
         if (c == '^') {
-            return "exponents are not supported " + location(offset) +
-                   "; write repeated factors instead, e.g. m.m for m^2";
+            return "caret exponents are not supported " + location(offset) +
+                   "; write a trailing exponent or repeated factors, e.g. m2 or m.m";
         }
         if (c == '(' || c == ')') {
             return "parentheses are not supported " + location(offset) +
@@ -390,9 +399,7 @@ private:
                        "differences, rates and products (e.g. [degR]/h)");
     }
 
-    void apply_symbol(Unit& unit, std::string_view symbol, bool divide,
-                      std::size_t offset, std::size_t terms) {
-        if (symbol == "1") return;
+    const Atom& require_atom(std::string_view symbol, std::size_t offset) const {
         if (symbol == "cc") {
             fail(pos_, "forbidden unit abbreviation 'cc' " + location(offset) + "; use 'mL' instead");
         }
@@ -407,10 +414,43 @@ private:
             fail(pos_, "unknown unit symbol '" + display(symbol) + "' " +
                            location(offset) + suggestion_for(symbol));
         }
-        if (!atom->difference.empty() && (terms != 1 || divide || !at_end())) {
+        return *atom;
+    }
+
+    int read_exponent() {
+        if (at_end() || (!is_digit(peek()) && peek() != '+' && peek() != '-')) return 1;
+        const auto start = index_;
+        const bool negative = peek() == '-';
+        if (peek() == '+' || peek() == '-') ++index_;
+        if (at_end() || !is_digit(peek()))
+            fail(pos_, "a unit exponent sign must be followed by decimal digits " + location(start));
+        int power = 0;
+        while (!at_end() && is_digit(peek())) {
+            power = power * 10 + (peek() - '0'); // 이전 반복에서 이미 ±kMaxExponent 이하다.
+            if (power > kMaxExponent)
+                fail(pos_, "unit exponent exceeds the supported range of +/-" + std::to_string(kMaxExponent) +
+                           " " + location(start));
+            ++index_;
+        }
+        return negative ? -power : power;
+    }
+
+    void apply_factor(Unit& unit, std::string_view symbol, bool divide, std::size_t offset, std::size_t terms) {
+        if (symbol == "1") {
+            skip_blanks();
+            return;
+        }
+        const auto& atom = require_atom(symbol, offset);
+        skip_blanks();
+        const auto power_start = index_;
+        const int power = read_exponent();
+        skip_blanks();
+        if (!atom.difference.empty() && power != 1)
+            fail(pos_, "temperature point '" + display(symbol) + "' requires exponent 1 " + location(power_start));
+        if (!atom.difference.empty() && (terms != 1 || divide || !at_end())) {
             fail_point_compound(symbol);
         }
-        add_exponent(unit.symbols, std::string(atom->symbol), divide ? -1 : 1, pos_);
+        add_exponent(unit.symbols, std::string(atom.symbol), divide ? -power : power, pos_);
     }
 
     std::string_view text_;
@@ -577,22 +617,31 @@ double convert_unit_value(double value, double scale, double offset) {
 }
 
 // 분자가 없으면 1로 쓰고, 음수 지수는 기호마다 /를 붙여 뒤에 잇는다.
-std::string unit_text(const Unit& unit) {
+static std::pair<std::string, std::size_t> render_unit(const Unit& unit, bool compact) {
     std::string numerator;
     std::string denominator;
+    std::size_t factors = 0;
     for (const Atom& atom : kAtoms) { // kAtoms는 출력 순서대로 나열되어 있다
         const auto it = unit.symbols.find(std::string(atom.symbol));
         if (it == unit.symbols.end()) continue;
-        for (int i = 0; i < it->second; ++i) {
-            if (!numerator.empty()) numerator += '.';
-            numerator += atom.symbol;
+        const int power = std::abs(it->second);
+        std::string& side = it->second > 0 ? numerator : denominator;
+        for (int i = 0; i < (compact ? 1 : power); ++i) {
+            if (it->second < 0) side += '/';
+            else if (!side.empty()) side += '.';
+            side += atom.symbol;
+            ++factors;
         }
-        for (int i = 0; i < -it->second; ++i) {
-            denominator += '/';
-            denominator += atom.symbol;
-        }
+        if (compact && power > 1) side += std::to_string(power);
     }
-    return (numerator.empty() ? "1" : numerator) + denominator;
+    if (numerator.empty()) ++factors;
+    return {(numerator.empty() ? "1" : numerator) + denominator, factors};
+}
+
+std::string unit_text(const Unit& unit) {
+    auto [expanded, factors] = render_unit(unit, false);
+    if (expanded.size() <= kMaxUnitTextLength && factors <= kMaxTerms) return expanded;
+    return render_unit(unit, true).first;
 }
 
 } // namespace salus

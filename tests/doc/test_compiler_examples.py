@@ -787,6 +787,29 @@ struct audit { fn recoveries() -> Feed { feed() } }
         self.assertEqual((reduced.returncode, reduced.stdout, reduced.stderr), (0, "", ""))
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_bmi_function_runs_with_its_unit_exponent(self):
+        path = "docs/02-syntax.md"
+        snippet = next(item for item in scan(ROOT)[1] if (item.path, item.line) == (path, 114))
+        marker = {"path": path, "line": 114, "kind": "block", "mode": "normal",
+                  "detail": "normal", "expectations": []}
+        original = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {})
+        self.assertEqual(original["status"], "blocked", original)
+        self.assertEqual([(d["line"], d["column"], d["code"]) for d in original["diagnostics"]],
+                         [(130, 11, "E_SYNTAX")])
+        bmi = "\n".join(snippet.lines[:3])
+        self.assertEqual(sha256(bmi.encode()).hexdigest(), "f7e8763811e808afd57b0c06f2f1321fa1a764ecdf0e6a3b7c998efcc8077c19")
+        source = self.put("bmi.sal", "module bmi_witness;\n" + "\n" * 112 + bmi +
+                          "\nfn main() { io::println(bmi(80[kg], 2[m])); }\n")
+        checked = subprocess.run([SALUS, "check", source], capture_output=True, text=True, timeout=10)
+        self.assertEqual((checked.returncode, checked.stdout, checked.stderr), (0, "", ""), checked)
+        output = self.root / "bmi"
+        built = subprocess.run([SALUS, "build", "-o", output, source], capture_output=True, text=True, timeout=10)
+        self.assertEqual((built.returncode, built.stdout, built.stderr), (0, "", ""), built)
+        for command in ([SALUS, "run", "--engine", "ast", source], [SALUS, "run", "--engine", "mir", source], [output]):
+            result = subprocess.run(command, capture_output=True, text=True, timeout=10)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "20 kg/m/m\n", ""), result)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_order_example_in_comparable_typed_context(self):
         snippets = {(item.path, item.line): item for item in scan(ROOT)[1]}
         path = "docs/02-syntax.md"
