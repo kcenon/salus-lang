@@ -1,0 +1,188 @@
+# 동시성
+
+Salus의 동시성은 **스코프에 묶인 태스크**를 기본으로 한다. 태스크는 자기를 만든 스코프보다 오래 살 수 없고, 스코프는 안에서 시작한 일이 모두 끝나야 끝난다. 시제품은 이 실행을 **결정적**으로 만든다. 같은 소스·입력·스케줄이면 언제나 같은 순서로 실행되므로, 순서에 따라 달라지는 버그를 찾고 그대로 재현할 수 있다.
+
+| 하려는 일 | 쓰는 것 |
+|---|---|
+| 기다림이 있는 일(채널, 시간)을 동시에 진행 | `s.spawn(비동기 함수 호출)` |
+| 독립적인 계산을 여러 CPU에서 실행 | `s.spawn_parallel(함수 호출, 우선순위)` |
+| 태스크끼리 값을 주고받기 | `Channel<i32>` |
+| 기한을 넘기면 취소 | `task::timeout_at(틱, …)` |
+| 여러 태스크가 함께 보는 정수 | `AtomicI32` |
+
+## 태스크와 채널
+
+```salus
+module relay;
+
+async fn produce(ch: Channel<i32>, value: i32) {
+    ch.send(value).await;               // 버퍼가 가득 차면 여기서 기다린다
+}
+
+async fn main() {
+    let ch = channel::bounded(1);       // 한 칸짜리 버퍼
+    task::scope(async |s| {
+        s.spawn(produce(ch, 7));
+        let received = ch.recv().await; // 값이 올 때까지 기다린다
+        io::println(received);
+    }).await;                           // 스코프 안의 태스크가 모두 끝나야 지나간다
+}
+```
+
+```text
+7
+```
+
+- 기다릴 수 있는 함수는 `async fn`으로 선언하고, 기다리는 자리에 `.await`를 쓴다. 어디서 실행이 다른 태스크로 넘어갈 수 있는지 호출부에서 보인다.
+- `task::scope(async |s| { … }).await` 안에서 `s.spawn(…)`으로 태스크를 시작한다.
+- 채널은 현재 `i32` 값을 나른다(`Channel<i32>`). 다른 타입을 보내면 `E_TYPE`이다.
+- 기다리는 태스크를 깨울 실행이 하나도 남지 않으면(교착) 실행 중 `E_RUNTIME`으로 알린다.
+
+## CPU 잡
+
+채널이나 시간을 기다리지 않는 순수한 계산은 CPU 잡으로 제출한다. 네이티브 실행 파일에서는 실제 워커 스레드에서 동시에 돈다.
+
+```salus
+module tiles;
+
+fn tile_total(tile: [i32; 4]) -> i32 {
+    var total: i32 = 0;
+    for value in tile {
+        total += value;
+    }
+    total
+}
+
+async fn main() {
+    task::scope(async |s| {
+        s.spawn_parallel(tile_total([1, 2, 3, 4]), task::Priority::Low);
+        s.spawn_parallel(tile_total([10, 20, 30, 40]), task::Priority::High);
+        let first = s.join_next().await;    // 먼저 제출한 잡의 결과
+        let second = s.join_next().await;
+        io::println(f"{first}, {second}");
+    }).await;
+}
+```
+
+```text
+10, 100
+```
+
+- 우선순위는 `task::Priority::Low`, `Normal`, `High`다. 생략하면 `Normal`이다. 우선순위는 **시작 순서**에 영향을 준다.
+- `s.join_next().await`는 끝난 순서가 아니라 **제출한 순서**로 결과를 돌려준다. 그래서 워커 수가 달라져도 출력이 같다.
+- 잡 함수는 출력·입력 같은 외부 효과를 쓸 수 없다. 쓰면 제출 위치에 `E_TYPE`이 난다.
+
+빌드한 실행 파일은 실행할 때 워커 수를 고를 수 있다.
+
+```sh
+salus build -o tiles tiles.sal
+./tiles                       # 첫 잡에서 워커를 최대 4개까지 자동으로 시작한다
+./tiles --job-workers 0       # 워커 없이 순차로 실행한다(참조 실행)
+./tiles --job-workers 8       # 고정 크기 풀(1~64)
+./tiles --job-stats           # 워커별 처리 건수를 표준 오류에 쓴다
+```
+
+잡을 너무 잘게 나누면 순차 실행보다 느려진다. Apple M1 실측에서 4096×1024 영상 집계는 256행씩 묶은 4워커가 순차보다 약 2.7배 빨랐지만, 512×256 영상을 4행씩 128개 잡으로 나누면 오히려 느렸다. 입력 길이를 모르는 스트림에서 미회수 잡 수를 제한하는 방법은 [`examples/windowed_jobs.sal`](../../examples/windowed_jobs.sal)에, 측정 조건은 [CPU 잡 검토 기록](../prereg/thread-pool-jobs.md)에 있다.
+
+## 가상 시계와 타임아웃
+
+시제품의 시간은 실제 시계가 아니라 **가상 틱**이다. 실행할 수 있는 태스크가 모두 기다릴 때만 시계가 다음 기한으로 넘어간다. 그래서 타임아웃 시험이 실제로 기다리지 않고 즉시, 항상 같은 결과로 끝난다.
+
+```salus
+module deadline;
+
+struct Guard {
+    ~Guard() { trace::audit("drop-child"); }    // 취소되어도 소멸자는 실행된다
+}
+
+async fn delayed() {
+    let guard = Guard {};
+    time::sleep_until(5).await;                 // 틱 5까지 잔다
+    io::println("late");
+}
+
+async fn main() {
+    let completed = task::timeout_at(3, async |s| {
+        s.spawn(delayed());
+    }).await;                                   // 틱 3에 기한이 지나 자식을 취소한다
+    if !completed {
+        io::println("timeout");
+    }
+}
+```
+
+```text
+audit:drop-child
+timeout
+```
+
+`task::timeout_at(틱, …)`은 스코프가 기한 안에 끝나면 `true`, 기한이 지나 안의 태스크를 취소했으면 `false`를 돌려준다. 취소된 태스크가 가진 값도 소멸자를 거쳐 정리된다. 위 예제에서 `late`는 출력되지 않는다.
+
+## 함께 보는 값과 실행 순서
+
+`AtomicI32`는 여러 태스크가 함께 읽고 쓰는 정수다. 읽기와 쓰기 하나하나는 원자적이지만, **읽고 나서 쓰는 사이**에 다른 태스크가 끼어들 수 있다.
+
+```salus
+module counter;
+
+fn increment(cell: AtomicI32) {
+    let previous = cell.load();
+    cell.store(previous + 1);       // 읽기와 쓰기 사이에 다른 태스크가 들어올 수 있다
+}
+
+async fn update(cell: AtomicI32) {
+    increment(cell);
+}
+
+async fn main() -> i32 {
+    let cell = AtomicI32::new(0);
+    task::scope(async |s| {
+        s.spawn(update(cell));
+        s.spawn(update(cell));
+    }).await;
+    let count = cell.load();
+    assert(count == 2);
+    count
+}
+```
+
+기본 스케줄로 실행하면 이 프로그램은 아무 문제 없이 2를 돌려준다(`salus run --trace-result`로 보면 `result i32:2`). 하지만 두 태스크가 모두 0을 읽은 뒤에 쓰는 순서가 있고, 그때는 단언이 실패한다.
+
+### 가능한 순서를 모두 찾아보기
+
+`--explore-schedules`는 태스크가 선택될 수 있는 순서를 바꿔 가며 프로그램을 여러 번 실행한다. 저장소에 같은 예제가 있다.
+
+```sh
+salus run --engine mir --explore-schedules examples/lost_update.sal
+```
+
+실패하는 순서를 찾으면 종료 코드 1로 끝나고, 표준 출력의 JSON 보고서에 그 순서를 가리키는 경로(`failure.schedulePath`)가 들어 있다.
+
+| 보고서의 `status` | 종료 코드 | 뜻 |
+|---|---|---|
+| `complete` | 0 | 이 입력에서 가능한 순서를 모두 실행했고 실패가 없었다 |
+| `panic` | 1 | 실패하는 순서를 찾았다. `failure`에 위치와 재현 경로가 있다 |
+| `limited` | 3 | 한도에 걸려 다 보지 못했다. `--max-schedules N`(기본 256), `--schedule-depth N`(기본 8)으로 늘린다 |
+
+### 찾은 순서를 그대로 재현하기
+
+보고서의 경로를 `--schedule-path`에 주면 그 순서로만 실행한다. 디버거에서도 같은 순서로 멈춰 볼 수 있다.
+
+```sh
+path='v1.0/2.0/3.0/3.1/2.1/2.2/2.2/2'
+salus run --engine mir --schedule-path "$path" examples/lost_update.sal     # 같은 실패를 재현한다
+salus debug --schedule-path "$path" examples/lost_update.sal                # 디버거에서 panic on, c, locals
+```
+
+경로는 소스·입력이 같을 때만 같은 실행을 가리킨다. 탐색에 `--fingerprint`를 더하고 재현에 `--expect-replay 식별값`을 주면 소스나 입력이 달라졌을 때 실행 전에 거부한다. VS Code에서는 **태스크 스케줄 탐색** 명령이 같은 일을 하고, 고른 결과를 바로 디버거로 연다. [확장 설명서](../../editors/vscode/README.md#태스크-실행-순서에-따라-달라지는-오류-찾기)
+
+미리 정의된 순서 몇 가지는 이름으로 고를 수 있다: `--schedule receiver-first`(기본), `sender-first`, `deadline-first`, `store-first`, `load-first`. `--trace-tasks`를 주면 태스크의 생성·대기·재개가 표준 오류에 나온다.
+
+## 지금의 한계
+
+- 채널이 나르는 값은 `i32`뿐이다.
+- 시간은 가상 틱이다. 실제 시계, 네트워크, 파일 입출력과 연결한 비동기는 아직 없다.
+- 태스크에 참조(`&`)를 넘길 수 없다. 값이나 채널·`AtomicI32` 같은 공유 핸들을 넘긴다.
+- 스케줄 탐색은 협력 태스크의 선택 지점을 다룬다. 네이티브 워커 스레드의 실제 타이밍을 모두 탐색하는 것은 아니다. CPU 잡은 외부 효과를 금지하고 결과를 제출 순서로 돌려주는 규칙으로 결과가 워커 수에 따라 달라지지 않게 한다.
+
+자세한 실행 예와 추적 출력은 [사용법](../usage.md#채널의-수신-순서-확인하기)의 채널·CPU 잡·가상 시계·원자 연산 절에 있다.

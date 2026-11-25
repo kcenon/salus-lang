@@ -7,7 +7,7 @@ Salus는 의료 시스템(Network, PACS, 3D View Rendering, HL7)을 1차 대상�
 
 언어 설계 초안은 v0.1.6이고, VS Code 설치용 확장은 **0.33.0**이다. 로컬 프로젝트는 `.salproj`에 진입 소스와 검증 범위를 적어 실행한다. 이 문서의 제품 요구사항과 보장 대장에는 후속 구현도 포함된다. [현재 구현과 인계](docs/08-roadmap.md#다음-세션에서-이어갈-위치)
 
-[시제품으로 첫 프로그램 실행하기](docs/usage.md) · [VS Code에서 Salus 실행·디버깅·빌드하기](editors/vscode/README.md) · [REPL에서 함수 시험하기](docs/usage.md#대화형-인터프리터에서-함수-시험하기) · [문서 예제와 주장 검사하기](tools/doccheck/README.md)
+[사용자 안내서](docs/guide/README.md) · [현재 상태와 로드맵 요약](docs/guide/status.md) · [시제품으로 첫 프로그램 실행하기](docs/usage.md) · [VS Code에서 Salus 실행·디버깅·빌드하기](editors/vscode/README.md) · [REPL에서 함수 시험하기](docs/usage.md#대화형-인터프리터에서-함수-시험하기) · [문서 예제와 주장 검사하기](tools/doccheck/README.md)
 
 - **실행 모델**은 C++의 값 의미론과 수명에 따른 자원 해제(RAII)를 따른다. 시제품은 정상 반환과 패닉에서 자원 해제 순서를 검증한다. 제로 비용 추상화와 템플릿·컨셉은 제품 설계 목표다.
 - **작성 문법**은 C++ 개발자가 AI와 함께 쓰고 검수할 수 있는 짧은 표기를 택한다. 함수 경계에 타입을 쓰고 지역에서는 추론을 활용한다. 배열은 `for value in tile`, 인덱스는 `for i in 0..jobs`로 순회한다. 커밋 `15be51c`에서 측정한 영상 타일 예제는 수동 카운터 네 개를 없애 기본 서식 기준 1,803바이트에서 1,661바이트가 됐다. 잡 등급과 결과를 기다리는 `.await`는 호출부에서 읽을 수 있다. [작성 기준](docs/02-syntax.md#c-개발자에게-익숙한-문법인가) · [범위 사용법](docs/usage.md#정수-범위로-작업-나누기)
@@ -97,6 +97,7 @@ $ salus build --release
 
 | 문서 | 내용 |
 |---|---|
+| [사용자 안내서](docs/guide/README.md) | 지금 동작하는 기능의 입문서: 시작하기, 언어 둘러보기, 안전 타입, 동시성, 도구, 디버깅, 진단 해결, 현재 상태 |
 | [01-concept](docs/01-concept.md) | 왜 만드는가, 설계 원칙과 우선순위, 책에서 가져온 것 |
 | [02-syntax](docs/02-syntax.md) | 문법 투어, C++/Rust 대응표 |
 | [03-safety](docs/03-safety.md) | 소유권, UB 제거, 계약, 단위·범위·PHI 타입, 실패 모델 |

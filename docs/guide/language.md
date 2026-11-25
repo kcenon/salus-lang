@@ -1,0 +1,441 @@
+# 언어 둘러보기
+
+현재 시제품에서 실행되는 문법을 차례로 소개한다. 이 문서의 예제는 모두 세 실행기(AST·MIR·네이티브)에서 실행해 같은 출력을 확인했다. 설계 문서 [02-syntax](../02-syntax.md)에는 아직 구현하지 않은 문법도 있으므로, 지금 쓸 수 있는 범위는 이 문서와 [현재 상태](status.md)를 기준으로 삼는다.
+
+단위·소유권·보호 값·`Result`는 [안전을 위한 타입](safety.md)에서, 태스크와 채널은 [동시성](concurrency.md)에서 다룬다.
+
+## 프로그램의 모양
+
+```salus
+module clinic.queue;
+
+fn waiting(total: i32, served: i32) -> i32 {
+    total - served
+}
+
+fn main() {
+    io::println(waiting(12, 5));
+}
+```
+
+```text
+7
+```
+
+- 첫 선언은 `module 이름;`이다. 이름은 점으로 구분할 수 있다.
+- 함수는 `fn 이름(매개변수: 타입) -> 반환타입 { 본문 }`으로 쓴다. 반환 타입을 생략하면 값을 돌려주지 않는다.
+- 블록의 마지막 식에 세미콜론이 없으면 그 값이 블록의 결과다. 함수 본문도 블록이므로 `return` 없이 값을 돌려준다. 중간에서 빠져나갈 때는 `return 값;`을 쓴다.
+- 주석은 `//`로 시작한다.
+- `io::println`, `text::field` 같은 내장 이름은 `import` 없이 쓸 수 있다.
+
+## 값과 변수
+
+```salus
+module bindings;
+
+fn main() {
+    let limit: i32 = 8;         // 다시 대입할 수 없다
+    var used: i32 = 0;          // var는 다시 대입할 수 있다
+    used += 3;
+    used = used + 1;
+    let free: i32 = limit - used;
+    let label = if free > 0 { "open" } else { "full" };
+    io::println(f"{label}: {free} of {limit}");
+}
+```
+
+```text
+open: 4 of 8
+```
+
+- `let`은 불변, `var`는 가변이다. `let`으로 만든 이름에 대입하면 `E_TYPE`(`declare it with var`)이다.
+- 타입은 `이름: 타입`으로 적고, 지역에서는 대부분 생략해도 추론한다. 다만 타입을 적지 않은 숫자 리터럴은 `f64`가 되므로, 정수로 쓸 값에는 `: i32`를 적는다(아래 [정수와 실수](#정수와-실수)).
+- `if`는 값을 내는 식이다. 두 갈래의 타입이 같아야 한다.
+
+### 기본 타입
+
+| 타입 | 값 | 비고 |
+|---|---|---|
+| `i32` | 부호 있는 32비트 정수 | 정수 계산의 기본. 오버플로와 0 나눗셈은 실행 중 `E_RUNTIME`으로 멈춘다 |
+| `i64`, `u8`, `u16`, `u32` | 다른 폭의 정수 | 리터럴 범위를 검사한다. 넓히는 변환은 `.into()`, 좁히는 변환은 `u8::try_from(값)` |
+| `f64` | 배정밀도 실수 | 단위를 붙일 수 있다(`f64[mg]`) |
+| `bool` | `true`, `false` | `&&`, `\|\|`는 단락 평가한다 |
+| `str` | 문자열 값 | 리터럴은 `"..."`, 보간은 `f"..."` |
+| `String` | 소유하는 문자열 | `String::from("...")`으로 만들고 `&이름`으로 빌려준다 |
+
+### 정수와 실수
+
+타입을 적지 않은 숫자식은 `f64`로 계산한다. 정수 나눗셈이 필요하면 `i32` 문맥을 만든다.
+
+```salus
+module numbers;
+
+fn half(n: i32) -> i32 { n / 2 }
+
+fn main() {
+    io::println(half(-7));      // i32 나눗셈은 0을 향해 버린다
+    io::println(-7 / 2);        // 문맥이 없으면 f64다
+    let n: i32 = 10;
+    io::println((7 / 2) + n);   // 오른쪽의 i32가 왼쪽 항에도 적용된다
+    let wide: i64 = 3000000000;
+    io::println(wide);
+}
+```
+
+```text
+-3
+-3.5
+13
+3000000000
+```
+
+`let n: i32 = 2147483648;`처럼 범위를 벗어난 리터럴은 `check`가 `E_TYPE`으로 거부한다. 실행 중에 범위를 넘는 계산(`2147483647 + 1`)은 그 연산자 위치에서 `E_RUNTIME`으로 멈춘다. 조용히 넘쳐 돌아가는 일은 없다.
+
+## 제어 흐름
+
+```salus
+module loops;
+
+fn main() {
+    var total: i32 = 0;
+    for i in 1..=4 {            // 1, 2, 3, 4. 끝을 빼려면 1..4
+        total += i;
+    }
+    io::println(total);
+
+    let samples: [i32; 3] = [120, 250, 90];
+    var slow: i32 = 0;
+    for value in samples {      // 고정 길이 배열을 순회한다
+        if value >= 200 {
+            slow += 1;
+        }
+    }
+    io::println(slow);
+
+    var countdown: i32 = 3;
+    while countdown > 0 {
+        countdown -= 1;
+        if countdown == 1 {
+            break;              // continue도 쓸 수 있다
+        }
+    }
+    io::println(countdown);
+}
+```
+
+```text
+10
+1
+1
+```
+
+`for`는 고정 길이 배열과 정수 범위(`a..b`, `a..=b`)를 순회한다. 설계 문서에 나오는 `loop`와 `for await`는 아직 구현하지 않았다.
+
+## 배열
+
+고정 길이 배열의 타입은 `[원소타입; 길이]`다. 첨자는 `i32`이고, 범위 밖 첨자는 실행 중 `E_RUNTIME`으로 멈춘다.
+
+```salus
+module arrays;
+
+fn last(samples: [i32; 3]) -> i32 {
+    samples[samples.len() - 1]
+}
+
+fn main() {
+    let samples: [i32; 3] = [5, 9, 12];
+    let zeros: [i32; 3] = [0; 3];   // 같은 값을 세 번 반복한다
+    io::println(last(samples));
+    io::println(last(zeros));
+}
+```
+
+```text
+12
+0
+```
+
+길이가 실행 중에 정해지는 컬렉션은 `Vec<T>`다. `Vec::<T>::new()`, `push`, `len()`까지 구현했다. 원소 읽기와 순회, 삭제는 아직 없다. 예제는 [안전을 위한 타입](safety.md#소유하는-컬렉션-vec)에 있다.
+
+## 구조체
+
+```salus
+module order;
+
+struct Order {
+    id: i32;
+    urgent: bool;
+
+    fn routine(id: i32) -> Order {          // 수신자가 없는 연관 함수. Order::routine(…)으로 부른다
+        Order { id: id, urgent: false }
+    }
+
+    fn label(&self) -> str {                // &self를 받는 메서드. order.label()로 부른다
+        if self.urgent { "urgent" } else { "routine" }
+    }
+}
+
+fn main() {
+    let first = Order::routine(7);
+    let second = Order { id: 8, urgent: true };
+    io::println(f"{first.id} {first.label()}");
+    io::println(f"{second.id} {second.label()}");
+}
+```
+
+```text
+7 routine
+8 urgent
+```
+
+- 필드는 `이름: 타입;`으로 선언하고 `타입 { 필드: 값 }`으로 만든다.
+- 메서드의 수신자는 현재 `&self`(읽기 전용)만 지원한다. 값을 바꾸는 `&mut self`는 아직 구현하지 않았다.
+- 소멸자 `~타입() { … }`는 [안전을 위한 타입](safety.md#소유권과-이동)에서 다룬다.
+
+## 열거형과 match
+
+열거형의 변형은 값이 없는 형태, 위치 필드 형태, 이름 있는 필드 형태를 쓸 수 있다. `match`는 모든 경우를 처리해야 하며, 빠뜨리면 `E_MATCH`가 누락된 값을 알려 준다.
+
+```salus
+module triage;
+
+enum Job {
+    Idle,
+    Queued(i32),
+    Held { count: i32, retry: bool },
+}
+
+fn describe(job: Job) -> str {
+    match job {
+        Job::Idle => "idle",
+        Job::Queued(count) | Job::Held { count, .. } if count < 0 => "invalid",
+        Job::Queued(count) => f"queued {count}",
+        Job::Held { retry: again, .. } if again => "retry",
+        Job::Held { count, .. } => f"held {count}",
+    }
+}
+
+fn level(score: i32) -> str {
+    match score {
+        0 => "none",
+        1..=3 => "low",
+        4 | 5 => "mid",
+        _ => "high",
+    }
+}
+
+fn main() {
+    io::println(describe(Job::Queued(3)));
+    io::println(describe(Job::Held { count: 7, retry: true }));
+    io::println(describe(Job::Held { count: 7, retry: false }));
+    io::println(level(2));
+    io::println(level(9));
+}
+```
+
+```text
+queued 3
+retry
+held 7
+low
+high
+```
+
+- 분기는 위에서 아래로 처음 맞는 것을 고른다. `if 조건`(가드)이 거짓이면 다음 분기를 본다.
+- `|`로 대안을 묶고, `..`으로 나머지 필드를 무시하고, `_`로 나머지 값을 받는다.
+- 정수는 리터럴과 범위(`1..=3`), 문자열은 리터럴로 맞춘다.
+- 변형은 `Job::Queued`처럼 열거형 이름을 붙여 쓴다.
+
+### 패턴으로 값 꺼내기
+
+`if let`, `while let`, `let … else`는 패턴이 맞을 때만 값을 꺼낸다. `let … else`의 `else` 블록은 반드시 `return`·`break`·`continue`로 빠져나가야 한다.
+
+```salus
+module records;
+
+enum Record {
+    End,
+    Line(str),
+}
+
+fn code_of(record: Record) -> str {
+    let Record::Line(line) = record else {
+        return "end";
+    };
+    let "REPLY" = text::field(line, "|", 0) else {
+        return "skipped";
+    };
+    let code = text::field(line, "|", 1);
+    if let "" = code {
+        return "empty";
+    }
+    code
+}
+
+fn main() {
+    io::println(code_of(Record::Line("REPLY|ACK")));
+    io::println(code_of(Record::Line("EVENT|ACK")));
+    io::println(code_of(Record::Line("REPLY|")));
+    io::println(code_of(Record::End));
+}
+```
+
+```text
+ACK
+skipped
+empty
+end
+```
+
+## 함수 더 보기
+
+```salus
+module calls;
+
+fn scale(value: i32, factor: i32 = 2, offset: i32 = 0) -> i32 {
+    value * factor + offset
+}
+
+fn main() {
+    io::println(scale(3));                      // 기본값을 쓴다
+    io::println(scale(3, offset: 1));           // 중간 인자를 건너뛰고 이름으로 준다
+    io::println(scale(3, offset: 1, factor: 10));
+
+    fn twice(n: i32) -> i32 { n * 2 }           // 블록 안의 지역 함수
+    let add = |x: i32, y: i32| x + y;           // 클로저
+    io::println(add(twice(2), 1));
+}
+```
+
+```text
+6
+7
+31
+5
+```
+
+- 위치 인자를 먼저 쓰고 나머지를 `이름: 값`으로 줄 수 있다. 인자 식은 적은 순서대로 한 번씩 평가한다.
+- 매개변수에 `= 식`으로 기본값을 둔다.
+- 지역 함수와 클로저는 바깥의 지역 변수를 쓸 수 없다(캡처하지 않는다). 클로저가 바깥 값을 쓰면 `E_BORROW`다. 클로저를 다른 함수에 인자로 넘기는 것은 아직 구현하지 않았다.
+
+### 계약
+
+함수의 전제와 결과를 `pre`, `post`로 적는다. 실행 중에 검사하고, 어기면 그 계약의 위치에서 `E_RUNTIME`으로 멈춘다.
+
+```salus
+module contracts;
+
+fn difference(upper: i32, lower: i32) -> i32
+    pre(upper >= lower)
+    post(result: result >= 0)
+{
+    upper - lower
+}
+
+fn main() {
+    let gap = difference(7, 3);
+    assert(gap == 4);
+    io::println(gap);
+}
+```
+
+```text
+4
+```
+
+`difference(3, 7)`을 부르면 `pre` 줄에서 `precondition failed in difference`로 멈춘다. 계약 조건은 `bool`이어야 하고, 조건식 안에서 출력하거나 입력을 읽을 수 없다(`E_TYPE`).
+
+## 문자열과 입출력
+
+| 함수 | 하는 일 |
+|---|---|
+| `io::println(값)` | 값을 한 줄로 출력한다. 단위가 있으면 함께 출력한다 |
+| `io::read_line()` | 표준 입력에서 한 줄을 줄 끝 문자와 함께 읽는다. EOF에서는 빈 문자열을 돌려준다 |
+| `text::field(문자열, 구분자, 번호)` | 구분자로 나눈 필드 하나를 돌려준다. 번호는 0부터, 없는 필드는 빈 문자열이다 |
+| `text::field_count(문자열, 구분자)` | 필드 수를 돌려준다 |
+| `text::byte_len(문자열)` | UTF-8 바이트 수를 돌려준다 |
+| `log::info(문자열)` | 일반 로그를 한 줄 남긴다. 보호 값은 넣을 수 없다 |
+| `trace::audit(문자열)` | 감사 스트림(표준 오류)에 `audit:` 접두사와 함께 남긴다 |
+
+```salus
+module echo;
+// stdin: ACK\n\nBUSY\nSTOP\nOK\n
+
+fn main() {
+    var seen: i32 = 0;
+    while true {
+        let raw = io::read_line();
+        if raw == "" {                                  // EOF
+            break;
+        }
+        let line = text::field(text::field(raw, "\r\n", 0), "\n", 0);  // 줄 끝을 뗀다
+        if line == "" {
+            continue;                                   // 빈 줄은 건너뛴다
+        }
+        if line == "STOP" {
+            break;
+        }
+        seen += 1;
+        io::println(match line {
+            "OK" | "ACK" => "accepted",
+            "BUSY" => "retry",
+            _ => "unknown",
+        });
+    }
+    io::println(f"{seen} replies");
+}
+```
+
+```text
+accepted
+retry
+2 replies
+```
+
+위 출력은 `printf 'ACK\n\nBUSY\nSTOP\nOK\n' | salus run echo.sal`의 결과다. 입력 파일은 `salus run --input 파일 echo.sal`로도 줄 수 있다.
+
+## 여러 파일로 나누기
+
+`import a.b;`는 시작 소스가 있는 디렉터리(모듈 뿌리)의 `a/b.sal`을 읽는다. 그 파일은 `module a.b;`를 선언해야 한다. 다른 모듈에서는 `export`를 붙인 함수·구조체·열거형만 쓸 수 있고, 마지막 이름 성분을 붙여 부른다.
+
+```text
+bag_timer/
+├── main.sal            module bag_timer;     import pump.settings; import pump.bag;
+└── pump/
+    ├── settings.sal    module pump.settings; export fn rate(state: str) -> i32 { … }
+    └── bag.sal         module pump.bag;      export fn minutes_left(…) -> i32 { … }
+```
+
+`main.sal`에서는 `settings::rate("RUN")`, `bag::minutes_left(400, 100)`처럼 부른다. 이 구조는 [`examples/bag_timer/`](../../examples/bag_timer/)에 그대로 있다.
+
+```sh
+printf 'RUN\nFAST\n' | salus run examples/bag_timer/main.sal
+```
+
+| import 형태 | 쓰는 법 |
+|---|---|
+| `import dose.rate;` | `rate::ml_per_hour(…)` |
+| `import dose.rate as r;` | `r::ml_per_hour(…)` |
+| `import dose.rate.{ml_per_hour};` | `ml_per_hour(…)` |
+| `import dose.rate.*;` | 공개 이름을 모두 바로 쓴다 |
+| `export import dose.order.{Order};` | 가져온 이름을 이 모듈의 공개 이름으로 다시 내보낸다 |
+
+- 다른 모듈의 `export`하지 않은 이름과 비공개 필드는 `E_MODULE_PRIVATE`로 막는다.
+- 이름이 같은 구조체라도 정의한 모듈이 다르면 다른 타입이다.
+- 가져온 모듈 안에서 난 오류는 그 모듈 파일의 행·열로 보고한다.
+
+더 큰 예제는 [`examples/modules/`](../../examples/modules/)에, 전체 규칙은 [사용법의 모듈 절](../usage.md#여러-파일을-모듈로-나누어-호출하기)에 있다.
+
+## 아직 쓸 수 없는 문법
+
+설계 문서에는 있지만 시제품이 아직 받지 못하는 것들이다. 쓰면 대개 `E_SYNTAX`나 `E_NAME`, `E_TYPE`이 난다.
+
+- 제네릭 함수·구조체, `concept`, `constexpr`
+- 선택 타입 `T?`와 `?.` 체이닝, 사용자 정의 오류 타입
+- `&mut` 대여와 `&mut self` 메서드, 참조를 구조체에 보관하기
+- `loop`, `for await`, 파이프라인 연산자, 클로저를 인자로 받는 함수
+- 범위 타입(`type HeartRate = u16 in 0..=350;`), `Code<Loinc>` 같은 코드 체계 타입
+- `std.net`·`med.hl7`·`med.pacs` 같은 표준·의료 라이브러리(일부 실험용 모듈만 있다)
+- 안전 등급 프로파일(`#![safety_class(B)]`)
+
+무엇이 어느 단계에 계획되어 있는지는 [현재 상태](status.md)에서 볼 수 있다.

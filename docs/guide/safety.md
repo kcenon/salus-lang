@@ -1,0 +1,338 @@
+# 안전을 위한 타입
+
+Salus가 다른 언어와 가장 다른 부분이다. 단위가 다른 값을 섞거나, 좌표계를 혼동하거나, 환자 식별자를 로그에 쓰거나, 이미 넘겨준 자원을 다시 쓰는 실수를 **실행하기 전에** `check`가 거부한다. 이 문서는 시제품이 지금 실제로 검사하는 범위만 다룬다. 설계 전체는 [03-safety](../03-safety.md)에 있다.
+
+이 문서에서 오류가 나는 예제는 해당 줄에 `// expect-error: 코드`를 달았다. 그 줄에서 그 진단이 나는 것을 시제품으로 확인했다.
+
+## 단위가 있는 수량
+
+숫자 뒤에 `[단위]`를 붙이면 수량이 된다. 타입은 `f64[mg]`처럼 쓴다.
+
+```salus
+module infusion;
+
+fn rate(volume: f64[mL], duration: f64[h]) -> f64[mL/h] {
+    volume / duration
+}
+
+fn main() {
+    let hourly = rate(500[mL], 4[h]);
+    io::println(hourly);
+    io::println(hourly as f64[mL/min]);          // 같은 차원 안의 환산은 as로 명시한다
+    let total = 250.0[mg] + (0.75[g] as f64[mg]);
+    io::println(total);
+    io::println(1500[ms] as f64[s]);
+}
+```
+
+```text
+125 mL/h
+2.0833333333333335 mL/min
+1000 mg
+1.5 s
+```
+
+규칙은 세 가지다.
+
+1. **차원이 다르면 더하거나 비교하거나 대입할 수 없다.** `5[mg] + 2[mL]`은 `E_UNIT`이다.
+2. **차원이 같아도 배율이 다르면 자동으로 환산하지 않는다.** `250[mg] + 0.75[g]`도 `E_UNIT`이다. 어느 쪽을 환산할지 `as f64[mg]`로 직접 적는다.
+3. **곱셈과 나눗셈은 단위를 조합한다.** `500[mL] / 4[h]`의 타입은 `f64[mL/h]`다.
+
+```salus
+module mixed;
+
+fn main() {
+    let dose = 5[mg];
+    let volume = 2[mL];
+    io::println(dose + volume); // expect-error: E_UNIT
+}
+```
+
+지원하는 단위는 다음과 같다(UCUM 표기).
+
+| 종류 | 단위 |
+|---|---|
+| 질량 | `ug`, `mg`, `g`, `kg` |
+| 길이·부피 | `mm`, `cm`, `m`, `mL`, `L` |
+| 시간 | `ms`, `s`, `min`, `h` |
+| 압력 | `mm[Hg]` |
+| 온도 | `K`, `Cel`, `[degF]`, `[degR]` |
+| 비율 | `%` |
+
+### 온도: 점과 차이
+
+섭씨·화씨는 눈금 위의 **점**이고, 켈빈은 여기서 **차이**를 나타낸다. 점과 점을 더할 수 없고, 점에서 점을 빼면 차이가 나온다.
+
+```salus
+module fridge;
+
+fn main() {
+    let start = 4[Cel];
+    let end = start + 3[K];                     // 점 + 차이 = 점
+    let change: f64[K] = end - start;           // 점 - 점 = 차이
+    io::println(end);
+    io::println(end as f64[[degF]]);            // 화씨의 안쪽 대괄호는 UCUM 기호의 일부다
+    io::println(change);
+    io::println(Cel::from_absolute(273.15[K])); // 절대 온도를 점으로 바꿀 때는 명시한다
+}
+```
+
+```text
+7 Cel
+44.6 [degF]
+3 K
+0 Cel
+```
+
+`start + start`처럼 두 온도점을 더하면 `E_UNIT`이다.
+
+## 좌표계
+
+`Point3<Lps>`와 `Point3<Ras>`는 다른 타입이다. 좌표계가 다른 두 점의 거리를 재려면 먼저 변환을 적어야 한다. 영상에서 좌우가 뒤집히는 사고를 막기 위한 것이다.
+
+```salus
+module frames;
+
+fn main() {
+    let lps = Point3::<Lps>::new(1.0[mm], 2.0[mm], 3.0[mm]);
+    let ras = Point3::<Ras>::new(-1.0[mm], -2.0[mm], 3.0[mm]);  // 같은 위치를 RAS로 적었다
+    let aligned = Affine::<Ras, Lps>::flip_xy() * ras;          // RAS → LPS
+    io::println(lps.distance(aligned));
+}
+```
+
+```text
+0 mm
+```
+
+변환을 빼고 `lps.distance(ras)`라고 쓰면 `E_SPACE`가 난다. 이 검사는 코드에서 좌표계를 섞는 실수를 막는다. 영상 헤더의 값이 틀렸거나 화면 표시 단계에서 뒤집히는 경우는 막지 못한다.
+
+## 보호 값(PHI)
+
+`Phi::new(값)`으로 감싼 값은 출력·로그·문자열 보간에 넣을 수 없다.
+
+```salus
+module audit;
+
+fn main() {
+    let id = Phi::new("SYNTHETIC-ID");
+    log::info("accepted");          // 보호 값이 없는 메시지는 괜찮다
+    log::info(f"patient {id}"); // expect-error: E_PHI
+}
+```
+
+- `io::println(id)`, `log::info(f"… {id}")`, 보호 값을 일반 문자열 함수에 넘기기, 문자열 패턴과 맞춰 보기는 모두 `E_PHI`다.
+- 디버거와 REPL은 문자열과 보호 값을 `<masked>`로 가려 보여 준다.
+- 설계의 `reveal`(열람하면 감사 기록이 남는 통로)은 아직 구현하지 않았다. 지금은 보호 값을 만들고 흐름을 막는 것까지다.
+- 막는 대상은 실수로 인한 명시적 흐름이다. 의도적인 유출을 막는 보안 장치는 아니다.
+
+## 소유권과 이동
+
+구조체 값은 한 번에 한 이름만 소유한다. 다른 함수에 넘기거나 다른 이름에 대입하면 소유권이 **이동**하고, 원래 이름은 더 쓸 수 없다. 소유자가 범위를 벗어나면 소멸자 `~타입()`이 한 번 실행된다.
+
+```salus
+module guards;
+
+struct Guard {
+    label: str;
+    ~Guard() { trace::audit(self.label); }      // 소유자의 수명이 끝날 때 실행된다
+}
+
+fn hand_off(guard: Guard) -> Guard { guard }    // 받은 소유권을 그대로 돌려준다
+
+fn main() {
+    let first = Guard { label: "first" };
+    {
+        let second = Guard { label: "second" };
+        let owner = hand_off(first);            // first에서 owner로 이동한다
+        io::println(owner.label);
+    }                                           // 만든 역순으로 owner, second를 해제한다
+    io::println("done");
+}
+```
+
+```text
+first
+audit:first
+audit:second
+done
+```
+
+이동한 뒤에 원래 이름을 쓰면 `E_MOVE`다.
+
+```salus
+module moved;
+
+struct Guard {
+    label: str;
+    ~Guard() { trace::audit(self.label); }
+}
+
+fn consume(guard: Guard) {
+    io::println(guard.label);
+}
+
+fn main() {
+    let guard = Guard { label: "line" };
+    consume(guard);
+    io::println(guard.label); // expect-error: E_MOVE
+}
+```
+
+- 숫자, `bool`, 단위 수량, `str` 같은 값은 복사되므로 이동 규칙이 없다.
+- 반복문 안에서 같은 값을 매번 넘기면 `loop may move … more than once`로 거부한다.
+- 패닉으로 중단될 때도 살아 있는 값의 소멸자를 역순으로 실행한다. 소멸자 안에서 다시 패닉이 나면(이중 패닉) 프로세스는 그 자리에서 멈추므로, 소멸자에는 실패할 수 있는 연산을 두지 않는다. [예제](../../examples/cleanup_panic.sal)
+
+## 빌려주기
+
+소유권을 넘기지 않고 읽기만 허락하려면 `&`로 빌려준다.
+
+```salus
+module borrow;
+
+struct Series {
+    id: i32;
+    slices: i32;
+
+    fn is_empty(&self) -> bool { self.slices == 0 }
+}
+
+fn describe(series: &Series) -> str {           // 읽기만 하므로 소유권은 호출자에게 남는다
+    if series.is_empty() { "empty" } else { "ready" }
+}
+
+fn shout(text: &str) -> i32 { text::byte_len(text) }
+
+fn main() {
+    let series = Series { id: 7, slices: 12 };
+    io::println(describe(&series));
+    io::println(series.id);                     // 빌려준 뒤에도 계속 쓸 수 있다
+
+    let name = String::from("체온");            // 소유하는 문자열
+    io::println(shout(&name));
+}
+```
+
+```text
+ready
+7
+6
+```
+
+빌린 참조가 소유자보다 오래 남으면 `E_LIFETIME`, 빌려준 동안 소유자를 옮기거나 바꾸면 `E_BORROW`다.
+
+```salus
+module dangling;
+
+fn pick() -> &str {
+    let local = String::from("temp");
+    &local // expect-error: E_LIFETIME
+}
+
+fn main() {
+    io::println(pick());
+}
+```
+
+```salus
+module busy;
+
+fn main() {
+    let owner = String::from("abc");
+    let view = &owner;
+    let moved = owner; // expect-error: E_BORROW
+    io::println(view);
+}
+```
+
+현재 대여 검사는 1차 범위다. 읽기 전용 대여(`&`)를 동기 함수에 넘기는 것과 지역 `String`의 대여를 다룬다. 값을 바꾸는 대여(`&mut`), 참조를 구조체에 보관하기, 태스크에 참조 넘기기는 아직 지원하지 않으며 쓰면 진단으로 막는다.
+
+## 소유하는 컬렉션 Vec
+
+```salus
+module batch;
+
+struct Sample {
+    label: str;
+    ~Sample() { trace::audit(self.label); }
+}
+
+fn main() {
+    var samples = Vec::<Sample>::new();
+    samples.push(Sample { label: "a" });
+    samples.push(Sample { label: "b" });
+    io::println(samples.len());
+}
+```
+
+```text
+2
+audit:b
+audit:a
+```
+
+`push`는 `var`로 선언한 컬렉션에만 쓸 수 있고, 넣은 값의 소유권은 컬렉션으로 이동한다. 컬렉션이 해제될 때 원소는 넣은 역순으로 소멸한다. 지금은 생성·추가·길이까지만 있다. 원소 읽기, 순회, `remove`는 후속 범위다.
+
+## 실패를 값으로: Result와 ?
+
+Salus에는 예외가 없다. 실패할 수 있는 함수는 `Result<T>`를 돌려주고, 호출자는 `match`로 나누거나 `?`로 위로 넘긴다.
+
+```salus
+module narrow;
+
+fn to_byte(value: i32) -> Result<u8> {
+    let small = u8::try_from(value)?;           // 실패면 여기서 같은 오류를 돌려주고 끝난다
+    Result::Ok(small)
+}
+
+fn report(value: i32) {
+    match to_byte(value) {
+        Result::Ok(byte) => io::println(byte),
+        Result::Err(_) => io::println("out of range"),
+    }
+}
+
+fn main() {
+    report(200);
+    report(300);
+}
+```
+
+```text
+200
+out of range
+```
+
+- `Result`를 받고도 쓰지 않으면 `E_TYPE`(`unused Result`)이다. 일부러 버리려면 `let _ = …;`으로 적는다.
+- `?`는 `Result`를 돌려주는 함수 안에서만 쓸 수 있다.
+- 현재 오류 타입은 내장 `Error` 하나이고, 검사하는 변환은 `u8::try_from(i32)`다. 사용자 정의 오류 타입과 선택 타입 `T?`는 후속 범위다.
+- 성공 타입에는 구조체·열거형도 쓸 수 있다(`Result<Volume>`).
+
+## 패닉: 계속할 수 없는 오류
+
+프로그램의 버그로 볼 수 있는 상황은 값으로 돌려주지 않고 **패닉**으로 멈춘다. 종료 코드는 1이고 진단은 `E_RUNTIME`이다.
+
+| 상황 | 진단 위치 |
+|---|---|
+| `i32` 오버플로, 0으로 나누기 | 그 연산자 |
+| 배열 첨자가 범위 밖 | 여는 대괄호 |
+| `assert(조건)`이 거짓 | `assert` |
+| `pre`/`post` 계약 위반 | 그 계약 줄 |
+
+패닉이 나면 살아 있는 값의 소멸자를 역순으로 실행한 뒤 종료한다. 세 실행기가 같은 위치와 같은 정리 순서를 내는지는 `salus test --engines=both`로 확인할 수 있다.
+
+## 정리: 무엇을 언제 잡나
+
+| 실수 | 잡는 시점 | 진단 |
+|---|---|---|
+| 단위·차원 불일치, 암묵 환산 | `check` | `E_UNIT` |
+| 좌표계 혼용 | `check` | `E_SPACE` |
+| 보호 값의 출력·로그 | `check` | `E_PHI` |
+| 이동한 값 다시 쓰기 | `check` | `E_MOVE` |
+| 소유자보다 오래 남는 참조 | `check` | `E_LIFETIME` |
+| 빌려준 동안의 이동·변경 | `check` | `E_BORROW` |
+| 처리하지 않은 `match` 경우 | `check` | `E_MATCH` |
+| 버린 `Result`, 타입 불일치, 범위 밖 리터럴 | `check` | `E_TYPE` |
+| 오버플로, 0 나눗셈, 범위 밖 첨자, 계약 위반 | 실행 중 | `E_RUNTIME` |
+
+이 표는 시제품이 구현한 범위에서의 동작이다. 언어 전체에 대한 보장(예: "safe 코드에는 정의되지 않은 동작이 없다")은 아직 **설계 목표**이며, 항목별 조건과 검증 상태는 [주장 대장](../../spec/claims.md)에 있다.
