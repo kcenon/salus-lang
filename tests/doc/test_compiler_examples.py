@@ -1,6 +1,7 @@
 """설계 문법 검사와 별도로 문서 예제의 실제 컴파일러 검사를 검증한다."""
 
 from pathlib import Path
+import json
 import subprocess
 import sys
 import tempfile
@@ -568,6 +569,157 @@ class CompilerExamples(unittest.TestCase):
                 self.assertEqual(build.returncode, 0, build.stderr)
                 result = subprocess.run([executable], text=True, capture_output=True, timeout=10)
                 self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "3\n28\n7\n", ""))
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_registered_external_modules_preserve_source_and_reveal_the_next_real_diagnostic(self):
+        sections = audit.documented_sections(ROOT)
+        snippets = scan(ROOT)[1]
+        for path, line, before, after in (
+            ("README.md", 47, (52, 8, "E_MODULE_UNSUPPORTED"), (55, 8, "E_MODULE_UNSUPPORTED")),
+            ("docs/06-pacs-3d.md", 77, (81, 8, "E_MODULE_UNSUPPORTED"), (82, 8, "E_MODULE_UNSUPPORTED")),
+            ("docs/05-network-hl7.md", 121, (127, 27, "E_MODULE_UNSUPPORTED"), (138, 13, "E_SYNTAX")),
+        ):
+            with self.subTest(path=path):
+                snippet = next(block for block in snippets if (block.path, block.line) == (path, line))
+                section = audit.section_for(snippet, sections)
+                changed = snippet._replace(lines=[*snippet.lines[:-1], snippet.lines[-1] + " "])
+                with self.assertRaisesRegex(ValueError, "document fixture source has changed"):
+                    audit.section_for(changed, sections)
+                layout = snippet_layout(self.grammar, snippet)
+                self.assertEqual("".join(part for part, _ in audit.compiler_pieces(layout)), "\n".join(snippet.lines))
+                marker = {"path": path, "line": line, "kind": snippet.kind, "mode": "normal",
+                          "detail": "normal", "expectations": []}
+                plain = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {})
+                linked = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {}, section)
+                self.assertEqual(plain["source_sha256"], linked["source_sha256"])
+                self.assertEqual(linked["doc_modules"], section["doc_modules"])
+                for item, expected in ((plain, before), (linked, after)):
+                    self.assertEqual(item["status"], "blocked", item)
+                    first = item["diagnostics"][0]
+                    self.assertEqual((first["line"], first["column"], first["code"]), expected, first)
+                    self.assertEqual(first["origin"], "source")
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_external_module_graph_resolves_original_pacs_and_hl7_imports(self):
+        sections = audit.documented_sections(ROOT)
+        snippets = scan(ROOT)[1]
+        entry = self.root / "projection.sal"
+        for path, line, import_line, witness in (
+            ("README.md", 47, 52, "fn check(scp: Scp, value: sop::SopClass) -> direct::SopClass { value }"),
+            ("docs/06-pacs-3d.md", 77, 81, "fn check(q: Query, scp: Scp, value: sop::SopClass, t: ts::TransferSyntax) {}"),
+            ("docs/05-network-hl7.md", 121, 127,
+             "fn check(msg: v251::Message) { match msg { v251::Message::AdtA01(adt) => accept(&adt) } }"),
+        ):
+            with self.subTest(path=path):
+                snippet = next(block for block in snippets if (block.path, block.line) == (path, line))
+                module_args = []
+                for module in sections[(path, line)]["doc_modules"]:
+                    module_args.extend(("--doc-module", f'{module["module"]}={ROOT / module["source"]}'))
+                    if module.get("public"):
+                        module_args.extend(("--doc-public", module["module"]))
+                original_import = snippet.lines[import_line - snippet.line]
+                others = {"README.md": "import med.pacs.sop as direct;",
+                          "docs/05-network-hl7.md": "fn accept(value: &v251::AdtA01) {}"}.get(path, "")
+                body = "\n".join(["module proof;", *([""] * (import_line - 2)), original_import, others, witness]) + "\n"
+                command = [SALUS, "check", "--library", *module_args, "--stdin", entry]
+                valid = subprocess.run(command, input=body, text=True, capture_output=True, timeout=10)
+                self.assertEqual((valid.returncode, valid.stdout, valid.stderr), (0, "", ""), valid)
+                control = body.replace(others, "", 1) if path == "README.md" else body
+                unsupported = subprocess.run([SALUS, "check", "--library", "--stdin", entry], input=control,
+                                             text=True, capture_output=True, timeout=10)
+                self.assertEqual((unsupported.returncode, unsupported.stdout), (1, ""), unsupported)
+                self.assertIn(f"{entry}:{import_line}:", unsupported.stderr)
+                self.assertIn("[E_MODULE_UNSUPPORTED]", unsupported.stderr)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_external_module_registration_preserves_privacy_conflicts_and_command_isolation(self):
+        base = self.put("med/demo.sal", "module med.demo; export struct Public; struct Private;\n")
+        child = self.put("med/demo/part.sal", "module med.demo.part; export struct Marker; "
+                         "export fn preserve(value: Marker) -> Marker { value }\n")
+        other = self.put("med/demo/other.sal", "module med.demo.other; export struct Marker;\n")
+        self.put("med/demo/unregistered.sal", "module med.demo.unregistered; export struct Marker;\n")
+        entry = self.root / "proof.sal"
+        options = ["--doc-module", f"med.demo={base}", "--doc-module", f"med.demo.part={child}",
+                   "--doc-module", f"med.demo.other={other}", "--doc-public", "med.demo.part"]
+
+        def check(code, opts=options):
+            source = "module proof;\n" + code + "\nfn main() {}\n"
+            return subprocess.run([SALUS, "check", "--library", *opts, "--stdin", entry],
+                                  input=source, text=True, capture_output=True, timeout=10)
+
+        valid = check("import med.demo.*; fn probe(a: Public, b: part::Marker) {}")
+        self.assertEqual((valid.returncode, valid.stderr), (0, ""), valid)
+        ignored = check("import med.demo.unregistered;")
+        self.assertEqual((ignored.returncode, ignored.stderr), (0, ""), ignored)
+        equiv = check("import med.demo.{part as left}; import med.demo.part as right; "
+                      "fn pass(a: left::Marker) -> right::Marker { left::preserve(a) }")
+        self.assertEqual((equiv.returncode, equiv.stderr), (0, ""), equiv)
+        diff = check("import med.demo.{part as left}; import med.demo.other as right; "
+                     "fn wrong(a: left::Marker) -> right::Marker { a }")
+        self.assertEqual(diff.returncode, 1, diff)
+        self.assertIn("[E_TYPE]", diff.stderr)
+        for code, expected in (
+            ("import med.demo.{Private};", "[E_MODULE_PRIVATE] `Private`"),
+            ("import med.demo.{other};", "[E_MODULE_PRIVATE] `other`"),
+            ("import med.demo.{unknown};", "[E_NAME] module `med.demo` has no member `unknown`"),
+            ("import med.demo.{unregistered};", "[E_NAME] module `med.demo` has no member `unregistered`"),
+            ("import med.demo.{part as io};", "[E_NAME] selected import `io` conflicts with a built-in name"),
+            ("import med.demo.{part, part};", "[E_NAME] selected import `part` conflicts"),
+            ("import med.demo.{part}; import med.demo.other as part;", "[E_MODULE_QUALIFIER] module qualifier `part`"),
+            ("import med.demo.other as part; import med.demo.{part};", "[E_NAME] selected import `part` conflicts"),
+            ("import med.demo.{part}; struct part;", "[E_NAME] selected import `part` conflicts"),
+            ("import med.demo.unregistered as nope;", "[E_MODULE_UNSUPPORTED] import aliases"),
+            ("import med.unregistered.{X};", "[E_MODULE_UNSUPPORTED] selected imports"),
+        ):
+            with self.subTest(code=code):
+                rejected = check(code)
+                self.assertEqual((rejected.returncode, rejected.stdout), (1, ""), rejected)
+                self.assertIn(expected, rejected.stderr)
+
+        base.write_text("module med.demo; export fn part() {}\n", encoding="utf-8")
+        conflict = check("import med.demo.{part};")
+        self.assertEqual(conflict.returncode, 1, conflict)
+        self.assertIn("[E_NAME] module `med.demo` exports both a member and a submodule named `part`", conflict.stderr)
+        child.write_text("module med.demo.other; export struct Marker;\n", encoding="utf-8")
+        wrong_name = check("import med.demo.part as part;")
+        self.assertEqual(wrong_name.returncode, 1, wrong_name)
+        self.assertIn(f"{child}:1:8: [E_MODULE_NAME]", wrong_name.stderr)
+        for opts, reason in (
+            ([*options, "--doc-module", f"med.demo={base}"], "duplicate --doc-module"),
+            ([*options, "--doc-prelude", f"med.demo={base}"], "duplicate documentation module"),
+            (["--doc-module", f"med.demo.part={child}", "--doc-public", "med.demo.part"], "immediate parent"),
+            (["--doc-module", f"med.geometry={base}"], "cannot replace the med.geometry standard module"),
+            (["--doc-module", f"med..demo={base}"], "expects a library module"),
+        ):
+            with self.subTest(reason=reason):
+                invalid = check("", opts)
+                self.assertEqual(invalid.returncode, 2, invalid)
+                self.assertIn(reason, invalid.stderr)
+
+        entry.write_text("module proof; import med.demo.{part}; fn main() {}\n", encoding="utf-8")
+        for action in (["check"], ["run"], ["build", "-o", self.root / "executable"]):
+            rejected = subprocess.run([SALUS, *action, entry], text=True, capture_output=True, timeout=10)
+            self.assertEqual(rejected.returncode, 1, rejected)
+            self.assertIn("[E_MODULE_UNSUPPORTED] selected imports", rejected.stderr)
+        file_check = subprocess.run([SALUS, "check", "--library", *options, entry], text=True,
+                                    capture_output=True, timeout=10)
+        self.assertEqual(file_check.returncode, 2, file_check)
+        self.assertIn("require check --library --stdin", file_check.stderr)
+
+    def test_external_module_manifest_validates_public_parents_and_fixture_paths(self):
+        self.put("tests/doc/prelude/tiny.sal", "module med.tiny; export struct Witness;\n")
+        config = self.put("tests/doc/prelude/sections.json", "[]")
+        tiny = {"module": "med.tiny", "source": "tests/doc/prelude/tiny.sal"}
+        for modules, message in (
+            ([tiny, tiny], "duplicate external module fixture"),
+            ([dict(tiny, public=True)], "needs its immediate parent"),
+            ([dict(tiny, source="README.md")], "out-of-scope document fixture"),
+            ([dict(tiny, module="med.geometry")], "invalid external module name"),
+        ):
+            with self.subTest(message=message):
+                config.write_text(json.dumps([{"path": "README.md", "line": 1, "doc_modules": modules}]), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, message):
+                    audit.documented_sections(self.root)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_fhir_await_line_in_a_minimal_shared_receiver_context(self):

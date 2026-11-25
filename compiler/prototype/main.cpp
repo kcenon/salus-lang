@@ -55,6 +55,24 @@ constexpr int exit_diagnosed = 1;
 constexpr int exit_usage = 2;
 constexpr int exit_limited = 3;
 
+bool valid_doc_module_name(std::string_view name) {
+    if (!salus::is_library_import(name)) return false;
+    auto dot = name.find('.');
+    if (dot == name.npos) return false;
+    const auto first = [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+    };
+    do {
+        name.remove_prefix(dot + 1);
+        dot = name.find('.');
+        const auto part = name.substr(0, dot);
+        if (part.empty() || !first(part.front()) || !std::ranges::all_of(part, [&](char c) {
+                return first(c) || (c >= '0' && c <= '9');
+            })) return false;
+    } while (dot != name.npos);
+    return true;
+}
+
 constexpr std::string_view usage_text =
     "usage: salus check [--library] [--max-errors N] [--project FILE.salproj] FILE\n"
     "       salus check [--library] [--max-errors N] [--project FILE.salproj] --stdin NAME\n"
@@ -277,6 +295,7 @@ struct Command {
     // check --project로 받은 모듈 뿌리다. 프로젝트의 checks 소스가 entry의 디렉터리에서 로컬 import를 찾게 한다.
     std::optional<std::string> module_root;
     std::optional<salus::modules::DocPrelude> doc_prelude;
+    salus::DocModules doc_modules;
     bool doc_omissions = false;
 };
 
@@ -379,9 +398,10 @@ int compile(const std::string& path, const std::string& source, const Command& c
         std::vector<salus::Diagnostic> diagnostics;
         salus::Program program;
         try {
+            const auto* doc_modules = command.doc_modules.empty() ? nullptr : &command.doc_modules;
             program = command.max_errors > 1 || command.doc_omissions
-                ? salus::parse_for_check(source, diagnostics, command.max_errors, command.doc_omissions)
-                : salus::parse(source);
+                ? salus::parse_for_check(source, diagnostics, command.max_errors, command.doc_omissions, doc_modules)
+                : salus::parse(source, 0, false, doc_modules);
             if (diagnostics.empty()) {
                 std::optional<std::filesystem::path> root;
                 const std::filesystem::path named(path);
@@ -398,10 +418,9 @@ int compile(const std::string& path, const std::string& source, const Command& c
                         return salus::cli::revision_source(*sources_from, 1, index, playback->sources[index].digest, module);
                     };
                     salus::modules::link(program, root, files, read);
-                } else if (command.doc_prelude) {
-                    auto prelude = *command.doc_prelude;
-                    prelude.doc_omissions = command.doc_omissions;
-                    salus::modules::link_doc(program, root, files, prelude);
+                } else if (command.doc_prelude || doc_modules) {
+                    salus::modules::link_doc(program, root, files, command.doc_prelude,
+                                            command.doc_modules, command.doc_omissions);
                 } else salus::modules::link(program, root, files);
             }
         } catch (const salus::Diagnostic& diagnostic) {
@@ -1022,6 +1041,7 @@ int main(int argc, char** argv) try {
         Command settings;
         int index = 2;
         bool limit_set = false;
+        std::set<std::string> public_doc_modules;
         while (index + 1 < argc) {
             const std::string_view flag = argv[index];
             if (flag == "--library" && settings.action != Action::CheckLibrary) {
@@ -1046,6 +1066,22 @@ int main(int argc, char** argv) try {
                 settings.doc_prelude = salus::modules::DocPrelude{std::string(spec.substr(0, separator)),
                                                                  std::string(spec.substr(separator + 1))};
                 index += 2;
+            } else if (flag == "--doc-module" && index + 2 < argc) {
+                const std::string_view spec = argv[index + 1];
+                const auto separator = spec.find('=');
+                const auto module = spec.substr(0, separator);
+                if (module == salus::standard_geometry_module)
+                    return usage_error("--doc-module cannot replace the med.geometry standard module");
+                if (separator == spec.npos || !valid_doc_module_name(module) ||
+                    !spec.substr(separator + 1).ends_with(".sal"))
+                    return usage_error("--doc-module expects a library module and source file as MODULE=FILE.sal");
+                if (!settings.doc_modules.try_emplace(std::string(module), salus::DocModule{std::string(spec.substr(separator + 1))}).second)
+                    return usage_error("duplicate --doc-module for `" + std::string(module) + "`");
+                index += 2;
+            } else if (flag == "--doc-public" && index + 2 < argc) {
+                if (!public_doc_modules.emplace(argv[index + 1]).second)
+                    return usage_error("duplicate --doc-public for `" + std::string(argv[index + 1]) + "`");
+                index += 2;
             } else if (flag == "--max-errors" && !limit_set && index + 2 < argc) {
                 const std::string_view number = argv[index + 1];
                 const auto end = number.data() + number.size();
@@ -1065,6 +1101,19 @@ int main(int argc, char** argv) try {
             return usage_error("expected check [--library] [--max-errors N] [--project FILE.salproj] FILE or --stdin NAME");
         if (settings.doc_prelude && settings.action != Action::CheckLibrary)
             return usage_error("--doc-prelude requires check --library");
+        if ((!settings.doc_modules.empty() || !public_doc_modules.empty()) &&
+            (settings.action != Action::CheckLibrary || !from_stdin))
+            return usage_error("--doc-module and --doc-public require check --library --stdin");
+        if (settings.doc_prelude && settings.doc_modules.contains(settings.doc_prelude->module))
+            return usage_error("duplicate documentation module `" + settings.doc_prelude->module + "`");
+        for (const auto& module : public_doc_modules) {
+            const auto child = settings.doc_modules.find(module);
+            const auto parent = module.rfind('.');
+            if (child == settings.doc_modules.end() || parent == module.npos ||
+                !settings.doc_modules.contains(std::string_view(module).substr(0, parent)))
+                return usage_error("--doc-public requires --doc-module for `" + module + "` and its immediate parent");
+            child->second.public_child = true;
+        }
         if (settings.doc_omissions && (settings.action != Action::CheckLibrary || !from_stdin))
             return usage_error("--doc-omissions requires check --library --stdin");
         if (!from_stdin) return compile_file(entry_file(argv[index]), settings, argv[0]);

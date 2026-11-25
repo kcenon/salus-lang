@@ -1,0 +1,5 @@
+module med.pacs;
+
+// §6.2의 문서용 이름과 명목 타입이다.
+export struct Scp;
+export struct Query;

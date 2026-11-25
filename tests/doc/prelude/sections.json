@@ -38,5 +38,32 @@
     "source": "tests/doc/prelude/med/doc_coordinates.sal",
     "parameters": "slice: doc_coordinates::Slice, nifti: doc_coordinates::Nifti",
     "import_prelude": true
+  },
+  {
+    "path": "README.md",
+    "line": 47,
+    "snippet_sha256": "efb7e238a261df92bd24bbf48842b3843fb1b61a01aa7ce697c6ee0a29482cb3",
+    "doc_modules": [
+      {"module": "med.pacs", "source": "tests/doc/prelude/med/pacs.sal"},
+      {"module": "med.pacs.sop", "source": "tests/doc/prelude/med/pacs/sop.sal", "public": true}
+    ]
+  },
+  {
+    "path": "docs/06-pacs-3d.md",
+    "line": 77,
+    "snippet_sha256": "1723b793f337a5bafa33354d7647f47bc75916256062acb5715947364ceea6c8",
+    "doc_modules": [
+      {"module": "med.pacs", "source": "tests/doc/prelude/med/pacs.sal"},
+      {"module": "med.pacs.sop", "source": "tests/doc/prelude/med/pacs/sop.sal", "public": true},
+      {"module": "med.pacs.ts", "source": "tests/doc/prelude/med/pacs/ts.sal", "public": true}
+    ]
+  },
+  {
+    "path": "docs/05-network-hl7.md",
+    "line": 121,
+    "snippet_sha256": "a1049002f2a91e2d618c5351d326bba4f469b827f492ecfcf2ae5227243082b4",
+    "doc_modules": [
+      {"module": "med.hl7.v2.v251", "source": "tests/doc/prelude/med/hl7/v2/v251.sal"}
+    ]
   }
 ]

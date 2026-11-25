@@ -291,8 +291,14 @@ struct Import {
     }
 };
 
+struct DocModule {
+    std::string path;
+    bool public_child = false;
+};
+using DocModules = std::map<std::string, DocModule, std::less<>>;
+
 struct LinkedExport {
-    enum class Kind { Function, Type };
+    enum class Kind { Function, Type, Module };
     Kind kind;
     std::uint32_t owner;
     std::string member;
@@ -412,13 +418,14 @@ inline bool select_schedule(std::string_view order, RunOptions& options) {
 
 Program parse(std::string_view source);
 // 연결할 모듈 소스를 파싱한다. 모든 위치에 소스 번호 file을 기록한다.
-Program parse(std::string_view source, std::uint32_t file, bool doc_omissions = false);
+Program parse(std::string_view source, std::uint32_t file, bool doc_omissions = false,
+              const DocModules* doc_modules = nullptr);
 // 편집기 검사: 유효한 소스에서는 parse()와 같은 Program을 반환한다. 그렇지 않으면 최대 `limit`개의
 // 진단을 소스 순서대로 덧붙이며, 첫 진단은 parse()가 던지는 것이고, 다음 문장·import·선언에서
 // 재개한다. 진단과 함께 반환된 Program은 분석하면 안 된다.
 // doc_omissions는 문서 라이브러리 검사에 사용할 Program에 생략 표시를 보존한다.
 Program parse_for_check(std::string_view source, std::vector<Diagnostic>& diagnostics, std::size_t limit,
-                        bool doc_omissions = false);
+                        bool doc_omissions = false, const DocModules* doc_modules = nullptr);
 Expr parse_expression(std::string_view source); // 디버거 조건에서 쓰는 하나의 완전한 식이다.
 Statement parse_repl_cell(std::string_view source);
 void check(const Program& program, bool require_main = true);

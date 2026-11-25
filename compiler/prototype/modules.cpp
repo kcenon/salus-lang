@@ -52,8 +52,10 @@ fs::path relative_file(const std::string& name) {
 class Linker {
 public:
     Linker(Program& entry, const std::optional<fs::path>& root, std::vector<File>& files, const Reader& read,
-           const DocPrelude* prelude = nullptr, bool standard_only = false)
-        : entry_(entry), root_(root), files_(files), read_(read), prelude_(prelude), standard_only_(standard_only) {
+           const DocPrelude* prelude = nullptr, bool standard_only = false,
+           const DocModules* doc_modules = nullptr, bool doc_omissions = false)
+        : entry_(entry), root_(root), files_(files), read_(read), prelude_(prelude), standard_only_(standard_only),
+          doc_modules_(doc_modules), doc_omissions_(doc_omissions) {
         modules_.emplace_back();
         states_.push_back(State::New);
         // 시작 소스의 이름을 먼저 등록한다. 다른 모듈이 이 이름을 가져오면 항상 순환이다.
@@ -145,7 +147,11 @@ private:
             return;
         }
         const auto& linked_target = module(target);
-        if (const auto prior = linked_target.reexports.find(name); prior != linked_target.reexports.end()) {
+        const std::string child_name = linked_target.name + "." + name;
+        const auto* child = publish ? nullptr : doc_module(child_name);
+        const auto prior = linked_target.reexports.find(name);
+        if (prior != linked_target.reexports.end()) {
+            if (child && child->public_child) child_conflict(item.member, linked_target.name);
             const auto& origin = prior->second;
             bindings.emplace(binding.name, LinkedExport{origin.kind, origin.owner, origin.member, target, item.member, binding.pos});
             return;
@@ -155,10 +161,17 @@ private:
         const auto type = std::ranges::find(imported.structures, name, &Structure::name);
         const bool exported_fn = fn != imported.functions.end() && fn->exported;
         const bool exported_type = type != imported.structures.end() && type->exported;
+        if (child && child->public_child) {
+            if (exported_fn || exported_type) child_conflict(item.member, linked_target.name);
+            const auto owner = resolve(child_name, item.member.pos);
+            link.imports.emplace(binding.name, owner);
+            bindings.emplace(binding.name, LinkedExport{LinkedExport::Kind::Module, owner, name, target, item.member, binding.pos});
+            return;
+        }
         if (exported_fn && exported_type)
             fail(item.member.pos, "E_NAME", "module `" + linked_target.name + "` exports both a function and a type named `" + name + "`");
         if (!exported_fn && !exported_type) {
-            if (fn != imported.functions.end() || type != imported.structures.end())
+            if (child || fn != imported.functions.end() || type != imported.structures.end())
                 fail(item.member.pos, "E_MODULE_PRIVATE", "`" + name + "` is private to module `" + linked_target.name +
                      (publish ? "` and cannot be re-exported" : "` and cannot be imported"));
             fail(item.member.pos, "E_NAME", "module `" + linked_target.name + "` has no member `" + name +
@@ -166,6 +179,10 @@ private:
         }
         bindings.emplace(binding.name, LinkedExport{exported_fn ? LinkedExport::Kind::Function : LinkedExport::Kind::Type,
                                                           target, name, target, item.member, binding.pos});
+    }
+
+    [[noreturn]] static void child_conflict(const FieldName& member, const std::string& parent) {
+        fail(member.pos, "E_NAME", "module `" + parent + "` exports both a member and a submodule named `" + member.name + "`");
     }
 
     static bool reserved_selection(std::string_view name) {
@@ -179,20 +196,34 @@ private:
     // 공개 재수출도 와일드카드가 보는 이름에 포함한다. 정렬된 이름을 공통 바인딩 경로에
     // 전달해 충돌 검사와 정의 모듈 식별을 이름을 직접 선택할 때와 같이 적용한다.
     void select_public(const Program& source, LinkedModule& link, std::uint32_t target, Position pos) {
-        std::set<std::string_view> names;
+        std::set<std::string> names;
         const Program& imported = program(target);
         for (const auto& fn : imported.functions)
             if (fn.exported && fn.associated_type.empty()) names.insert(fn.name);
         for (const auto& type : imported.structures)
             if (type.exported) names.insert(type.name);
         for (const auto& [name, item] : module(target).reexports) names.insert(name);
-        for (const auto name : names)
-            bind_member(source, link, target, Reexport{{pos, std::string(name)}, {}}, false);
+        if (doc_modules_) {
+            const std::string prefix = imported.module_name + ".";
+            for (const auto& [name, child] : *doc_modules_) {
+                if (!child.public_child || !name.starts_with(prefix)) continue;
+                const auto leaf = std::string_view(name).substr(prefix.size());
+                if (leaf.find('.') == leaf.npos) names.emplace(leaf);
+            }
+        }
+        for (const auto& name : names)
+            bind_member(source, link, target, Reexport{{pos, name}, {}}, false);
     }
 
     bool is_prelude(const std::string& name) const { return prelude_ && name == prelude_->module; }
+    const DocModule* doc_module(std::string_view name) const {
+        if (!doc_modules_) return nullptr;
+        const auto found = doc_modules_->find(name);
+        return found == doc_modules_->end() ? nullptr : &found->second;
+    }
+    bool is_provided(const std::string& name) const { return is_prelude(name) || doc_module(name); }
     bool is_unavailable_library(const std::string& name) const {
-        return is_library_import(name) && name != standard_geometry_module && !is_prelude(name);
+        return is_library_import(name) && name != standard_geometry_module && !is_provided(name);
     }
 
     void visit(std::uint32_t index) {
@@ -213,7 +244,7 @@ private:
                     if (skipped) continue;
                     fail(imported.pos, "E_MODULE_UNSUPPORTED", "selected imports are only supported for local modules; no member list for `" + name + "` is available");
                 }
-                if (!skipped && !is_prelude(name) && name != standard_geometry_module) require_root(imported);
+                if (!skipped && !is_provided(name) && name != standard_geometry_module) require_root(imported);
                 const auto target = skipped ? pending_unlinked : resolve(name, imported.pos);
                 for (const auto& item : imported.reexports) bind_member(source, link, target, item, true);
                 for (const auto& item : imported.selections) bind_member(source, link, target, item, false);
@@ -252,7 +283,7 @@ private:
                      "the qualifier `" + qualifier + "` of " + import_text(imported) +
                          " is also a struct or enum declared in this file; choose another import alias with `as`");
             }
-            if (!is_prelude(name) && name != standard_geometry_module) require_root(imported);
+            if (!is_provided(name) && name != standard_geometry_module) require_root(imported);
             link.imports.emplace(qualifier, resolve(name, imported.pos));
         }
         if (standard_only_) {
@@ -285,18 +316,21 @@ private:
             fail(at, "E_MODULE_UNSUPPORTED",
                  "a program can link at most " + std::to_string(kMaxModules) + " source files");
         }
-        const bool fixture = is_prelude(name);
-        const std::string path = fixture ? prelude_->path : (*root_ / relative_file(name)).string();
+        const bool prelude = is_prelude(name);
+        const auto* fixture = doc_module(name);
+        const std::string path = prelude ? prelude_->path : fixture ? fixture->path : (*root_ / relative_file(name)).string();
         auto text = read_(path);
         if (!text) {
             fail(at, "E_MODULE_NOT_FOUND",
                  "cannot read module `" + name + "` from `" + path +
-                     (fixture ? "`; check the path passed to --doc-prelude"
-                              : "`; local modules are found relative to the directory of the entry source"));
+                     (prelude ? "`; check the path passed to --doc-prelude"
+                              : fixture ? "`; check the path passed to --doc-module"
+                                        : "`; local modules are found relative to the directory of the entry source"));
         }
         const auto index = static_cast<std::uint32_t>(files_.size());
         files_.push_back({path, std::move(*text), name});
-        libraries_.push_back(std::make_unique<Program>(parse(files_.back().text, index, fixture && prelude_->doc_omissions)));
+        libraries_.push_back(std::make_unique<Program>(parse(files_.back().text, index,
+                                                              (prelude || fixture) && doc_omissions_, doc_modules_)));
         modules_.emplace_back();
         states_.push_back(State::New);
         const Program& library = *libraries_.back();
@@ -306,7 +340,7 @@ private:
                      library.module_name + ";`");
         }
         by_name_.emplace(name, index);
-        if (fixture) entry_.doc_prelude = index;
+        if (prelude) entry_.doc_prelude = index;
         visit(index);
         return index;
     }
@@ -317,6 +351,8 @@ private:
     const Reader& read_;
     const DocPrelude* prelude_;
     const bool standard_only_;
+    const DocModules* doc_modules_;
+    bool doc_omissions_;
     std::vector<std::unique_ptr<Program>> libraries_; // 번호 1부터의 모듈이다.
     std::vector<LinkedModule> modules_;
     std::vector<State> states_;
@@ -336,9 +372,9 @@ void link(Program& entry, const std::optional<fs::path>& root, std::vector<File>
 }
 
 void link_doc(Program& entry, const std::optional<fs::path>& root, std::vector<File>& files,
-              const DocPrelude& prelude) {
+              const std::optional<DocPrelude>& prelude, const DocModules& doc_modules, bool doc_omissions) {
     const Reader read = [](const std::string& path) { return cli::read_file(path); };
-    Linker(entry, root, files, read, &prelude).run();
+    Linker(entry, root, files, read, prelude ? &*prelude : nullptr, false, &doc_modules, doc_omissions).run();
 }
 
 Program load(const std::string& path, std::string text, const std::optional<std::string>& root,

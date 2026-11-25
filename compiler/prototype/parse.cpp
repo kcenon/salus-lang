@@ -631,15 +631,18 @@ class Parser {
 public:
     explicit Parser(std::string_view source, navigation::Syntax* locations = nullptr,
                     formatting::Pieces* pieces = nullptr, std::uint32_t file = 0,
-                    std::vector<formatting::SyntaxNode>* items = nullptr, bool doc_omissions = false)
-        : lexer_(source, file), locations_(locations), pieces_(pieces), items_(items), doc_omissions_(doc_omissions) {
+                    std::vector<formatting::SyntaxNode>* items = nullptr, bool doc_omissions = false,
+                    const DocModules* doc_modules = nullptr)
+        : lexer_(source, file), locations_(locations), pieces_(pieces), items_(items), doc_omissions_(doc_omissions),
+          doc_modules_(doc_modules) {
         advance();
     }
 
     // 검사 모드이다; check_program은 첫 토큰에서도 복구할 수 있도록 첫 토큰을 렉싱한다.
-    Parser(std::string_view source, std::vector<Diagnostic>& diagnostics, std::size_t limit, bool doc_omissions)
+    Parser(std::string_view source, std::vector<Diagnostic>& diagnostics, std::size_t limit, bool doc_omissions,
+           const DocModules* doc_modules)
         : lexer_(source), locations_(nullptr), pieces_(nullptr), diagnostics_(&diagnostics), limit_(limit),
-          doc_omissions_(doc_omissions) {}
+          doc_omissions_(doc_omissions), doc_modules_(doc_modules) {}
 
     Expr single_expression() {
         Expr expr = parse_expression();
@@ -782,7 +785,8 @@ private:
             advance();
             imported.alias_pos = cur_.pos;
             imported.alias = expect_name("an import alias");
-            if (is_library_import(imported.name) && imported.name != standard_geometry_module)
+            if (is_library_import(imported.name) && imported.name != standard_geometry_module &&
+                (!doc_modules_ || !doc_modules_->contains(imported.name)))
                 throw Diagnostic{imported.alias_pos, "E_MODULE_UNSUPPORTED", "import aliases are only supported for local modules"};
         }
         program.imports.push_back(std::move(imported));
@@ -3240,6 +3244,7 @@ private:
     Position resumed_{0, 0};   // 건너뛰지 않고 줄 시작에서 취한 마지막 문장
     bool lost_ = false;        // 렉서가 서식 리터럴 안에 있는 채로 그 리터럴이 실패했다
     bool doc_omissions_ = false;
+    const DocModules* doc_modules_ = nullptr;
 };
 
 // ---------------------------------------------------------------------------
@@ -3303,16 +3308,16 @@ Program parse(std::string_view source) {
     return program;
 }
 
-Program parse(std::string_view source, std::uint32_t file, bool doc_omissions) {
+Program parse(std::string_view source, std::uint32_t file, bool doc_omissions, const DocModules* doc_modules) {
     Program program;
-    Parser(source, nullptr, nullptr, file, nullptr, doc_omissions).parse_program(program);
+    Parser(source, nullptr, nullptr, file, nullptr, doc_omissions, doc_modules).parse_program(program);
     return program;
 }
 
 Program parse_for_check(std::string_view source, std::vector<Diagnostic>& diagnostics, std::size_t limit,
-                        bool doc_omissions) {
+                        bool doc_omissions, const DocModules* doc_modules) {
     Program program;
-    Parser parser(source, diagnostics, limit, doc_omissions);
+    Parser parser(source, diagnostics, limit, doc_omissions, doc_modules);
     try { parser.check_program(program); }
     catch (const Stop&) { /* 한도에 도달했거나 나머지를 건전하게 렉싱할 수 없다 */ }
     return program;

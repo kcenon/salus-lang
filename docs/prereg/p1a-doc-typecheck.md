@@ -717,3 +717,21 @@ python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k anonym
 python3 -IB tests/doc/test_compiler_examples.py -k tuple_bindings
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
+
+## 블록별 외부 모듈 문맥
+
+파일·시작 행·원문 SHA-256에 묶인 문맥에 외부 모듈 이름과 소스 파일을 등록했다. 부모에서 선택할 하위 모듈은 같은 문맥의 목록에서 공개를 지정한다. 문서 검사기는 원문을 변경하지 않고 연결 옵션으로 목록을 전달한다. 로더는 등록한 파일에서 실제 `module`, 공개 타입·함수와 자식 파일의 선언 이름을 검사한다. 따라서 선택한 자식의 별칭과 전체 경로의 별칭으로 같은 명목 타입을 가리킬 수 있다. 이름이 같은 다른 모듈의 타입은 구분한다. 미등록 모듈을 선택하거나 별칭으로 가져오면 기존 진단을 내며, 일반 `check`·`run`·`build`에는 이 문맥을 적용하지 않는다. 기존 단일 프렐류드와 표준 `med.geometry`는 기존 연결 경로를 쓴다. [모듈 등록](../../tests/doc/prelude/sections.json) · [검사기 사용법](../../tools/doccheck/README.md)
+
+| 원문 | 등록한 선언의 축소 타입 대조 | 전체 원문의 첫 진단 |
+|---|---|---|
+| README 52행 | `Scp`는 명목 타입이며 `sop`를 선택한 한정자에서 자식 모듈의 문서용 `SopClass` 타입을 읽는다. 같은 자식을 전체 경로로 가져온 별칭의 타입과 일치한다. | 55행 8열 `med.workflow` 선택 import의 `E_MODULE_UNSUPPORTED` |
+| §6.2 81행 | `Scp`·`Query`는 타입이고, `sop`·`ts`는 각각 문서용 타입 선언을 담은 별개의 하위 모듈이다. | 82행 8열 `med.pacs.store` 선택 import의 `E_MODULE_UNSUPPORTED` |
+| §5.2 127행 | `med.hl7.v2.v251 as v251`로 실제 `Message` 열거형을 선택하고 `Message::AdtA01(adt)`의 페이로드를 `&v251::AdtA01` 인자로 보낸다. | 138행 13열 독립 `async move`의 `E_SYNTAX` |
+
+축소 타입 대조에는 등록한 소스와 원래 import 행을 썼다. 이 선언은 모듈 해석의 근거이며, SOP 상수·서버나 HL7 처리 API 본문의 동작은 시험하지 않는다. 세 전체 원문의 소스 해시는 `6a26b88` 때와 같다. 전체 §5.2는 파싱 진단이 먼저 발생하므로 전체 모듈 그래프가 연결되기 전에 중단된다. 전체 결과 분류는 일반 통과 58건, 지정 진단 일치 4건, 차단 29건, 지정 진단 불일치 0건, 유보 7건이다. §5.2의 별칭 진단이 사라지면서 첫 진단이 구문 오류인 원문은 17건에서 18건으로 바뀌었다. 설계 문법은 안내서를 포함해 129/129다. [실제 원문과 타입 대조](../../tests/doc/test_compiler_examples.py)
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/doc/test_compiler_examples.py -k external_module
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```

@@ -80,14 +80,53 @@ def documented_sections(root):
     if not path.is_file():
         return {}
     sections = {}
-    for section in json.loads(path.read_text(encoding="utf-8")):
+
+    def fixture_asset(asset, key):
+        if not isinstance(asset, str):
+            raise ValueError(f"invalid document fixture path for {key}: {asset}")
+        resolved = (root / asset).resolve()
+        if not resolved.is_relative_to(path.parent) or not resolved.is_file():
+            raise ValueError(f"missing or out-of-scope document fixture for {key}: {asset}")
+
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, list):
+        raise ValueError("tests/doc/prelude/sections.json must list document fixtures")
+    for section in data:
+        if not isinstance(section, dict) or not isinstance(section.get("path"), str) or type(section.get("line")) is not int:
+            raise ValueError(f"invalid document fixture location: {section}")
         key = (section["path"], section["line"])
         if key in sections:
             raise ValueError(f"duplicate document fixture: {key}")
-        for field in ("project", "source"):
-            asset = (root / section[field]).resolve()
-            if not asset.is_relative_to(path.parent) or not asset.is_file():
-                raise ValueError(f"missing or out-of-scope document fixture for {key}: {section[field]}")
+        legacy = "module" in section or "source" in section
+        if legacy or "project" in section:
+            fixture_asset(section.get("project"), key)
+        if legacy:
+            fixture_asset(section.get("source"), key)
+            if not section.get("module"):
+                raise ValueError(f"missing document prelude module for {key}")
+        if "doc_modules" in section:
+            modules = section["doc_modules"]
+            if not isinstance(modules, list) or not modules:
+                raise ValueError(f"doc_modules must list external modules for {key}")
+            names = set()
+            for module in modules:
+                if not isinstance(module, dict) or set(module) - {"module", "source", "public"}:
+                    raise ValueError(f"invalid external module fixture for {key}: {module}")
+                name = module.get("module")
+                if (not isinstance(name, str) or not re.fullmatch(r"(?:med|std)(?:\.[A-Za-z_][A-Za-z_0-9]*)+", name)
+                        or name == "med.geometry" or not isinstance(module.get("public", False), bool)):
+                    raise ValueError(f"invalid external module name or visibility for {key}: {module}")
+                if name in names or name == section.get("module"):
+                    raise ValueError(f"duplicate external module fixture for {key}: {name}")
+                names.add(name)
+                fixture_asset(module.get("source"), key)
+                if not module["source"].endswith(".sal"):
+                    raise ValueError(f"an external module fixture must use a .sal source for {key}: {name}")
+            for module in modules:
+                if module.get("public", False) and module["module"].rsplit(".", 1)[0] not in names:
+                    raise ValueError(f"a public external submodule needs its immediate parent for {key}: {module['module']}")
+        elif not legacy:
+            raise ValueError(f"missing document fixture context for {key}")
         sections[key] = section
     return sections
 
@@ -208,12 +247,14 @@ def check_snippet(root, salus, snippet, marker, grammar, projects, contexts, sec
             return dict(item, status="design-invalid",
                         preparation_error=dict(line=line, column=column, message=str(error)),
                         expectations=[dict(e, status="missing") for e in expectations])
-        if section and layout.wrapper != "async-body":
+        wrapper_context = section and any(key in section for key in (
+            "module", "source", "parameters", "import_prelude", "prelude_members", "body_prelude"))
+        if wrapper_context and layout.wrapper != "async-body":
             raise ValueError(f"document fixture needs a statement body at {snippet.path}:{snippet.line}")
         prelude_import = section["module"] if section and section.get("import_prelude") else ""
         if section and section.get("prelude_members"):
             prelude_import = section["module"] + ".{" + ", ".join(section["prelude_members"]) + "}"
-        pieces = compiler_pieces(layout, section["parameters"] if section else "", prelude_import,
+        pieces = compiler_pieces(layout, section.get("parameters", "") if section else "", prelude_import,
                                  section.get("body_prelude", "") if section else "")
         source = "".join(part for part, _ in pieces).encode("utf-8")
         wrapper = layout.wrapper
@@ -232,11 +273,19 @@ def check_snippet(root, salus, snippet, marker, grammar, projects, contexts, sec
     if snippet.kind == "block":
         args.append("--doc-omissions")
     if section:
-        if project:
-            raise ValueError(f"conflicting project contexts for {snippet.path}:{snippet.line}")
-        project = root / section["project"]
-        item["doc_prelude"] = section["source"]
-        args.extend(("--doc-prelude", f'{section["module"]}={section["source"]}'))
+        if "project" in section:
+            if project:
+                raise ValueError(f"conflicting project contexts for {snippet.path}:{snippet.line}")
+            project = root / section["project"]
+        if "source" in section:
+            item["doc_prelude"] = section["source"]
+            args.extend(("--doc-prelude", f'{section["module"]}={section["source"]}'))
+        if "doc_modules" in section:
+            item["doc_modules"] = section["doc_modules"]
+            for module in section["doc_modules"]:
+                args.extend(("--doc-module", f'{module["module"]}={module["source"]}'))
+                if module.get("public", False):
+                    args.extend(("--doc-public", module["module"]))
     if project is not None:
         item["project"] = relative(root, project)
         args.extend(("--project", item["project"]))
@@ -271,7 +320,8 @@ def check(root, salus, snippets, marker_items):
         for document, module in contexts:
             if seen[document, module] != 1:
                 raise RuntimeError(f"expected one checked block in {document} for project module {module}")
-        seen_sections = Counter((item["path"], item["line"]) for item in items if "doc_prelude" in item)
+        seen_sections = Counter((item["path"], item["line"]) for item in items
+                                if "doc_prelude" in item or "doc_modules" in item)
         for document, line in sections:
             if seen_sections[document, line] != 1:
                 raise RuntimeError(f"expected one checked block at {document}:{line} for document fixture")
