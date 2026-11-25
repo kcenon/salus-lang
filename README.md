@@ -334,6 +334,8 @@ salus new | run | repl | debug | replay | test [--engines=both] | build [--relea
 
 개발 작업을 하나 마칠 때마다 같은 커밋에서 루트 `README.md`를 갱신한다. 달라진 동작과 직접 확인할 명령이나 예제, 기대 결과를 해당 절에 적는다.
 
+`Ok(value)`와 `Err(error)`는 반환식이나 인자의 기대 타입이 `Result`일 때 바로 쓸 수 있다. 같은 이름의 사용자 함수가 있으면 그 함수를 호출한다. `make -C compiler/prototype` 뒤 `python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k bare_result_constructors`로 세 실행기의 문맥 추론과 이름 해석을 대조한다. [사용 예제](docs/guide/safety.md#실패를-값으로-result와-)
+
 `Result<T, E>`는 선언한 구조체·열거형을 오류로 담고, `?`는 같은 오류 타입을 돌려주는 함수에 값을 넘긴다. `make -C compiler/prototype` 뒤 `python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k custom_result_error`로 기본 `Error`와 사용자 정의 오류, 오류의 이동·소멸을 AST·MIR·네이티브에서 확인할 수 있다. [실행 예제](docs/guide/safety.md#실패를-값으로-result와-)
 
 M1의 말뭉치, 정상 시드, 사전 생성기, 시뮬레이터와 독립 오라클을 고정 입력으로 재현했다. `python3 -IB review/m1-hu/oracle.py`는 합성 입력 42개를 고정 기대값과 대조한다. CT 전송 시험에서는 세 Salus 실행기의 모달리티 SCU가 합성 Part 10 파일 네 개를 독립 Storage SCP로 보냈고 12회 모두 이름 문자셋·픽셀과 성공 응답이 일치했다. [M1 산출물과 재현 명령](docs/prereg/m1-readiness.md#2026-11-25-g1-전-산출물-재현)

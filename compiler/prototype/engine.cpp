@@ -890,24 +890,33 @@ private:
     // 가져온 모듈의 `export struct`·`export enum`이다. 타입의 식별은 선언 하나(StructInfo)이므로, 다른 모듈을
     // 거쳐 받은 값도 정의 모듈의 타입을 유지하고, 다이아몬드로 두 번 보이는 모듈도 같은 선언을 가리킨다.
 
+    std::optional<std::uint32_t> linked_import(const std::string& qualifier, Position pos) const {
+        if (program_.modules.empty()) return std::nullopt;
+        const auto& imports = program_.modules.at(pos.file).imports;
+        const auto target = imports.find(qualifier);
+        return target == imports.end() ? std::nullopt : std::optional{target->second};
+    }
+
+    const Import* unloaded_import(const std::string& qualifier) const {
+        if (!program_.modules.empty() && !program_.standard_geometry_only) return nullptr;
+        for (const Import& imported : program_.imports) {
+            if (imported.reexports.empty() && !imported.selective() && !is_library_import(imported.name) &&
+                imported.qualifier() == qualifier)
+                return &imported;
+        }
+        return nullptr;
+    }
+
     // 한정자가 file이 직접 가져온 로컬 모듈이면 그 모듈 번호다. 다른 소스가 가져온 모듈은 보이지 않는다.
     // 로더를 거치지 않은 소스(REPL, 영향 분석, 편집기 탐색)에서 로컬 import의 한정자를 쓰면 다른 이름으로
     // 해석하지 않고 거부한다.
     std::optional<std::uint32_t> imported_module(const std::string& qualifier, const std::string& path,
                                                  Position pos) const {
-        if (!program_.modules.empty()) {
-            const auto& imports = program_.modules.at(pos.file).imports;
-            const auto target = imports.find(qualifier);
-            if (target != imports.end()) return target->second;
-            if (!program_.standard_geometry_only) return std::nullopt;
-        }
-        for (const Import& imported : program_.imports) {
-            if (imported.reexports.empty() && !imported.selective() && !is_library_import(imported.name) && imported.qualifier() == qualifier) {
-                fail(pos, "E_MODULE_UNSUPPORTED",
-                     "`" + path + "` uses local module `" + imported.name +
-                         "`, which this command does not load; check, run, build or test the source file by its path");
-            }
-        }
+        if (const auto target = linked_import(qualifier, pos)) return target;
+        if (const auto* imported = unloaded_import(qualifier))
+            fail(pos, "E_MODULE_UNSUPPORTED",
+                 "`" + path + "` uses local module `" + imported->name +
+                     "`, which this command does not load; check, run, build or test the source file by its path");
         return std::nullopt;
     }
 
@@ -1570,25 +1579,79 @@ private:
         return is_checked_result(type) && type.structure->result_kind == StructInfo::ResultKind::Inferred;
     }
 
-    // 다른 갈래에서 구체 Result 타입을 얻으면 두 갈래를 대조하기 전에 문맥을 쓰는
-    // 생성자와 그 리터럴의 타입을 정할 수 있다.
-    static bool needs_result_context(const Expr& expression) {
+    static bool bare_result_variant(std::string_view name) { return name == "Ok" || name == "Err"; }
+
+    struct ResultShadowing {
+        bool ok;
+        bool err;
+        bool qualified_module;
+        bool qualified_ok;
+        bool qualified_err;
+
+        void bind(std::string_view name) {
+            if (name == "Ok") ok = true;
+            if (name == "Err") err = true;
+        }
+        void bind(const Pattern& pattern) {
+            if (pattern.kind == Pattern::Kind::Binding) bind(pattern.path);
+            for (const PatternField& field : pattern.fields) bind(field.pattern);
+        }
+        bool hides(std::string_view name) const { return name == "Ok" ? ok : err; }
+        bool hides_qualified(std::string_view name) const {
+            return qualified_module || (name == "Result::Ok" ? qualified_ok : qualified_err);
+        }
+    };
+
+    ResultShadowing result_shadowing(const Scope& scope, Position at) const {
+        const auto visible = [&](const std::string& name) {
+            const auto* selected = modules::selected_member(program_.modules, at.file, name);
+            return scope.find(name) || (local_functions_ && local_functions_->find(name)) ||
+                (selected && selected->kind == LinkedExport::Kind::Function) ||
+                analysis_.functions.contains(scoped_name(at.file, name));
+        };
+        const bool qualified_module = linked_import("Result", at).has_value() || unloaded_import("Result");
+        const StructInfo* owner = nullptr;
+        if (!local_types_ || !local_types_->find("Result")) {
+            const auto local = analysis_.structures.find(scoped_name(at.file, "Result"));
+            owner = local == analysis_.structures.end() ? selected_type("Result", at) : &local->second;
+        }
+        const auto qualified = [&](const std::string& name) {
+            return owner && (owner->decl->variants ||
+                analysis_.functions.contains(scoped_name(owner->decl->pos.file, owner->decl->name + "::" + name)));
+        };
+        return {visible("Ok"), visible("Err"), qualified_module, qualified("Ok"), qualified("Err")};
+    }
+
+    // 다른 갈래의 구체 Result를 먼저 읽어야 생성자 페이로드에 타입을 줄 수 있다.
+    // 분기 안에서 같은 이름을 선언하면 일반 호출을 생성자로 분류하지 않는다.
+    static bool needs_result_context(const Expr& expression, ResultShadowing shadowing) {
         using K = Expr::Kind;
         if (expression.kind == K::Call) {
+            if (expression.closure_invocation) return false;
             const std::string name = compact(expression.text);
-            return name == "Result::Ok" || name == "Result::Err";
+            return ((name == "Result::Ok" || name == "Result::Err") && !shadowing.hides_qualified(name)) ||
+                (bare_result_variant(name) && !shadowing.hides(name));
         }
         if (expression.kind == K::Block) {
             if (expression.body.empty() || expression.body.back().kind != Statement::Kind::Tail) return false;
-            return needs_result_context(single_value(expression.body.back()));
+            for (const Statement& statement : expression.body) {
+                if (statement.kind == Statement::Kind::Let) shadowing.bind(statement.name);
+                if (statement.kind == Statement::Kind::LocalFunction) shadowing.bind(statement.function->name);
+                if (statement.kind == Statement::Kind::LetElse) shadowing.bind(statement.patterns.front());
+                if (statement.kind == Statement::Kind::LocalStructure && statement.name == "Result")
+                    shadowing.qualified_ok = shadowing.qualified_err = false;
+            }
+            return needs_result_context(single_value(expression.body.back()), shadowing);
         }
         if (expression.kind == K::If)
-            return expression.args.size() == 3 && needs_result_context(expression.args[1]) &&
-                needs_result_context(expression.args[2]);
+            return expression.args.size() == 3 && needs_result_context(expression.args[1], shadowing) &&
+                needs_result_context(expression.args[2], shadowing);
         if (expression.kind == K::Match || expression.kind == K::IfLet)
             return !expression.implicit_else && !expression.arms.empty() &&
                 std::ranges::all_of(expression.arms, [&](const MatchArm& arm) {
-                    return needs_result_context(expression.args[arm.value]);
+                    ResultShadowing inside = shadowing;
+                    inside.bind(arm.patterns.front());
+                    return needs_result_context(expression.args[arm.value], inside);
                 });
         return false;
     }
@@ -2576,8 +2639,10 @@ private:
                 if (expect) infer_result_from(*expect, type, arm.pos);
                 return type;
             };
+            const auto shadows = expect && unresolved_result(*expect) ?
+                result_shadowing(scope, e.pos) : ResultShadowing{};
             const bool else_first = expect && unresolved_result(*expect) &&
-                needs_result_context(then_arm) && !needs_result_context(else_arm);
+                needs_result_context(then_arm, shadows) && !needs_result_context(else_arm, shadows);
             Type second;
             if (else_first) second = check_arm(else_arm, want_i32, expect);
             Type first = check_arm(then_arm, want_i32, expect);
@@ -3092,7 +3157,7 @@ private:
         for (std::size_t i = 0; i < e.arms.size(); ++i) order.push_back(i);
         if (expect && unresolved_result(*expect) && !e.implicit_else) {
             std::stable_partition(order.begin(), order.end(), [&](std::size_t i) {
-                return !needs_result_context(e.args[e.arms[i].value]);
+                return !needs_result_context(e.args[e.arms[i].value], result_shadowing(scopes[i], e.pos));
             });
         }
         const Type* context = expect;
@@ -3185,7 +3250,10 @@ private:
         return owner.variants[it->second];
     }
 
-    static std::string variant_name(const std::string& path) { return path.substr(path.rfind("::") + 2); }
+    static std::string variant_name(const std::string& path) {
+        const auto sep = path.rfind("::");
+        return sep == path.npos ? path : path.substr(sep + 2);
+    }
 
     // 연관 함수의 키는 호출에 쓴 한정자나 별칭이 아니라 실제 구조체 선언의 이름과 파일이다.
     const Function* associated_callee(const std::string& path, Position pos) const {
@@ -3437,6 +3505,37 @@ private:
         return types;
     }
 
+    Type check_result_constructor(const Expr& e, const Scope& scope, const Type* expect, const std::string& path) {
+        require_positional(e, path);
+        if (!expect || !is_checked_result(*expect))
+            fail(e.pos, "E_TYPE", "Result construction needs an expected Result type");
+        const bool success = path == "Ok" || path == "Result::Ok";
+        if (success && (unresolved_result(*expect) ||
+            (is_unit_result(*expect) && e.args.size() == 1 && analysis_.inferred_results.contains(current_function_)))) {
+            if (e.args.size() > 1) require_arity(e, path, 1, e.args.size());
+            const Position at = e.args.empty() ? e.pos : e.args.front().pos;
+            const Type payload = e.args.empty() ? void_type() : check_expr(e.args.front(), scope);
+            require_storable_text(payload, at);
+            if (payload.kind == Kind::Never) {
+                ExprInfo info;
+                info.type = payload;
+                info.unit_result_argument = true;
+                return record(e, std::move(info));
+            }
+            if (unresolved_result(*expect)) finish_result(payload, at);
+            else require_signature_type(void_type(), payload, at, "Result success value");
+            ExprInfo info;
+            info.type = *expect;
+            info.variant = &expect->structure->variants.front();
+            info.unit_result_argument = payload.kind == Kind::Void && !e.args.empty();
+            if (payload.kind != Kind::Void) info.field_indices.push_back(0);
+            note_drops(info.type, e.pos);
+            return record(e, std::move(info));
+        }
+        const auto form = lookup_variant(*expect->structure, path, e.pos).decl->form;
+        return check_variant(e, scope, *expect->structure, form);
+    }
+
     Type check_call(const Expr& e, const Scope& scope, const Type* expect) {
         if (e.closure_invocation) {
             const auto& closure = check_closure(e, scope);
@@ -3454,35 +3553,8 @@ private:
         if (owner && owner->variant_indices.contains(variant_name(path)))
             return check_variant(e, scope, *owner, VariantForm::Tuple);
         if (!owner && (path == "Result::Ok" || path == "Result::Err") &&
-            !imported_module("Result", path, e.pos)) {
-            require_positional(e, path);
-            if (!expect || !is_checked_result(*expect))
-                fail(e.pos, "E_TYPE", "Result construction needs an expected Result type");
-            if (path == "Result::Ok" && (unresolved_result(*expect) ||
-                (is_unit_result(*expect) && e.args.size() == 1 && analysis_.inferred_results.contains(current_function_)))) {
-                if (e.args.size() > 1) require_arity(e, path, 1, e.args.size());
-                const Position at = e.args.empty() ? e.pos : e.args.front().pos;
-                const Type payload = e.args.empty() ? void_type() : check_expr(e.args.front(), scope);
-                require_storable_text(payload, at);
-                if (payload.kind == Kind::Never) {
-                    ExprInfo info;
-                    info.type = payload;
-                    info.unit_result_argument = true;
-                    return record(e, std::move(info));
-                }
-                if (unresolved_result(*expect)) finish_result(payload, at);
-                else require_signature_type(void_type(), payload, at, "Result success value");
-                ExprInfo info;
-                info.type = *expect;
-                info.variant = &expect->structure->variants.front();
-                info.unit_result_argument = payload.kind == Kind::Void && !e.args.empty();
-                if (payload.kind != Kind::Void) info.field_indices.push_back(0);
-                note_drops(info.type, e.pos);
-                return record(e, std::move(info));
-            }
-            const auto form = lookup_variant(*expect->structure, path, e.pos).decl->form;
-            return check_variant(e, scope, *expect->structure, form);
-        }
+            !imported_module("Result", path, e.pos))
+            return check_result_constructor(e, scope, expect, path);
         ExprInfo info;
 
         if (path == "u8::try_from" && !imported_module("u8", path, e.pos)) {
@@ -3688,6 +3760,11 @@ private:
         }
         if (it == analysis_.functions.end()) {
             if (owner) fail(e.pos, "E_NAME", "unknown enum variant `" + path + "`");
+            if (bare_result_variant(path)) {
+                if (const auto* local = scope.find(path))
+                    fail(e.pos, "E_TYPE", "binding `" + path + "` of type " + type_text(*local) + " is not callable");
+                return check_result_constructor(e, scope, expect, path);
+            }
             if (const std::string hint = enum_path_hint(path, e.pos); !hint.empty())
                 fail(e.pos, "E_NAME", "unknown enum variant `" + path + "`" + hint);
             if (const auto sep = path.find("::"); sep != std::string::npos) {

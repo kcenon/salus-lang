@@ -325,15 +325,26 @@ class CompilerExamples(unittest.TestCase):
         self.assertIn("unsupported type `RateError`", raw["message"])
 
         prefix = ["module rates;", "enum RateError { Invalid, AboveLimit }"]
-        command = [SALUS, "check", "--library", "--doc-omissions", "--stdin", rate.path]
-        declaration = ["", "", rate.lines[116 - rate.line] + " { ... }"]
-        source = "\n".join([*prefix, *([""] * (rate.line - len(prefix) - 1)), *rate.lines, ""])
+        command = [SALUS, "check", "--library", "--doc-omissions", "--max-errors", "64", "--stdin", rate.path]
+        preamble = [*prefix, *([""] * (rate.line - len(prefix) - 1))]
+        source = "\n".join([*preamble, *rate.lines, ""])
         restored = subprocess.run(command, input=source, text=True, capture_output=True, timeout=10)
         self.assertEqual((restored.returncode, restored.stdout), (1, ""))
         self.assertIn(f"{rate.path}:117:32: [E_TYPE] call a closure", restored.stderr)
-        signature = "\n".join([*prefix, *([""] * (rate.line - len(prefix) - 1)), *declaration, ""])
+        self.assertIn(f"{rate.path}:132:40: [E_TYPE] Result construction needs an expected Result type", restored.stderr)
+        self.assertIn(f"{rate.path}:139:23: [E_SYNTAX] qualified function path `f64::NAN`", restored.stderr)
+
+        def line(number):
+            return rate.lines[number - rate.line]
+
+        signature = "\n".join([*preamble, "", "", line(116) + " { ... }", ""])
         accepted = subprocess.run(command, input=signature, text=True, capture_output=True, timeout=10)
         self.assertEqual((accepted.returncode, accepted.stdout, accepted.stderr), (0, "", ""))
+        minimal_body = ["", "", line(116), "{", "", "", "    if r < 0.0[mL/h] {",
+                        line(121), "    }", "    if r > 5.0[mL/h] {", line(124), "    }", line(126), "}"]
+        reduced = subprocess.run(command, input="\n".join([*preamble, *minimal_body, ""]),
+                                 text=True, capture_output=True, timeout=10)
+        self.assertEqual((reduced.returncode, reduced.stdout, reduced.stderr), (0, "", ""))
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_fhir_await_line_in_a_minimal_shared_receiver_context(self):

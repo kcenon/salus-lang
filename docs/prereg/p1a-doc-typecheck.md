@@ -550,3 +550,22 @@ python3 -IB tests/doc/test_compiler_examples.py
 python3 -IB tests/doc/test_guide_examples.py
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
+
+## 한정자 없는 Result 생성자
+
+기대 타입이 `Result`인 반환식, 주석이 붙은 바인딩, 함수 인자와 기본 인자, 구조체 필드와 배열 원소에서 `Ok(…)`·`Err(…)`로 값을 만든다. 기존 함수·지역 함수·클로저·선택 가져오기를 먼저 해석한다. 그 호출의 인자나 타입이 맞지 않아도 기존 선언에 대한 진단을 내며 생성자로 다시 해석하지 않는다. `Result<_>`의 한 분기가 구체 `Result`를 반환하면 그 성공 타입을 생성자 분기에 전한다. 분기에서 이름을 가린 경우, `Result`가 모듈 한정자 또는 연관 함수가 있는 타입인 경우도 대조했다. 단독 생성자에서 기대 타입이 없거나 `Err`만으로 성공 타입을 정해야 할 때는 `E_TYPE`이다. [이름 해석·추론 및 세 실행기 회귀](../../tests/prototype/test_cli.py)
+
+`Result<void, E>`는 인자 없는 `Ok()`로 만들 수 있다. 단위 값 식 `()`와 이를 쓰는 `Ok(())`는 후속 범위다. 실제 설계 EBNF의 패턴은 인자가 있으면 한정자가 없는 경로를 허용하지만, 현재 파서는 변형 패턴에 `Result::Ok`, `Result::Ok(value)`, `Result::Err(error)` 같은 한정자를 요구한다. 일반 식별자 바인딩을 받는 `if let` 등에서 이름만 적는 동작은 그대로다. REPL에서 지원하는 타입은 두 표기로 모두 실행하며 편집기는 기본 생성자의 결과 타입, 일반 호출의 선언 위치를 각각 보여 준다. [설계 EBNF](../../spec/grammar.ebnf) · [REPL·편집기 회귀](../../tests/prototype/test_cli.py)
+
+- **§2.8** · 원문 **219행 46열**의 `String?`에서 계속 `E_SYNTAX`가 난다. 이 블록에는 선택 체이닝과 `??`, DB 문맥도 필요하다. [§2.8 원문](../02-syntax.md#28-오류와-옵셔널)
+- **§7.3** · 합성 오류 열거형과 범위 조건을 쓴 축소 문맥에서 **121행**과 **124행**의 `return Err(…)`, **126행**의 `Ok(r)`를 원문 텍스트와 위치 그대로 확인했다. 전체 원문은 **116행 39열**의 미선언 `RateError`에서 중단된다. 오류 선언을 채우면 **117행 32열**의 `map_or` 클로저 인자에서 `E_TYPE`이 난다. 상한을 높인 대조에서 **132행 40열**의 `Err`는 기대 `Result` 타입이 필요하다는 `E_TYPE`을 낸다. 비교 연산에 `Result` 동등성을 추가하는 작업은 별도다. **139행 23열**의 `f64::NAN`은 계속 `E_SYNTAX`다. [§7.3 원문](../07-regulatory.md#73-추적성) · [원문 대조 시험](../../tests/doc/test_compiler_examples.py)
+
+설계 문법 129건은 모두 통과했고, 원문 98건의 컴파일러 분류와 진단 표지 집계는 직전 기록과 같다.
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k bare_result_constructors -k inferred_result
+python3 -IB tests/doc/test_compiler_examples.py
+python3 -IB tests/doc/test_guide_examples.py
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```

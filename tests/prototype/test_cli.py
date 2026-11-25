@@ -5366,6 +5366,187 @@ fn second() -> Result<i32, Other> { Result::Err(Other { code: 7 }) }
                 mixed = self.repl(f"let left = {value}\nlet peer = {value}\nif true {{ left }} else {{ peer }}\n")
                 self.assertEqual((mixed.returncode, mixed.stderr), (0, "cell:1:23: [E_TYPE] static check failed\n"))
 
+    def test_bare_result_constructors_use_return_binding_and_argument_context(self):
+        self.write('''module sample;
+enum Issue { Bad(i32) }
+struct Sample { value: Result<u8, Issue>; }
+fn value(ok: bool) -> Result<u8, Issue> {
+    if ok { return Ok(7); }
+    Err(Issue::Bad(11))
+}
+fn print_value(result: Result<u8, Issue> = Ok(8)) {
+    match result {
+        Result::Ok(byte) => io::println(byte),
+        Result::Err(Issue::Bad(n)) => io::println(n),
+    };
+}
+fn skip() -> Result<void, Issue> { Ok() }
+fn main() {
+    print_value(value(true));
+    print_value(value(false));
+    print_value();
+    print_value(result: Ok(9));
+    let bad: Result<u8, Issue> = Err(Issue::Bad(12));
+    print_value(bad);
+    let item = Sample { value: Ok(6) };
+    print_value(item.value);
+    let batch: [Result<u8, Issue>; 2] = [Ok(4), Err(Issue::Bad(13))];
+    for row in batch { print_value(row); }
+    match skip() { Result::Ok => io::println(14), Result::Err(_) => assert(false) };
+}
+''')
+        self.assert_engines((0, "7\n11\n8\n9\n12\n6\n4\n13\n14\n", ""))
+        inspected = invoke("inspect", self.source)
+        self.assertEqual(inspected.returncode, 0, inspected.stderr)
+        occurrences = json.loads(inspected.stdout)["occurrences"]
+        variants = [item for item in occurrences if item.get("detail") in
+                    ("Ok -> Result<u8, Issue>", "Err -> Result<u8, Issue>")]
+        self.assertEqual(len(variants), 7)
+        self.assertTrue(all("definition" not in item for item in variants), variants)
+        self.assertIn("Ok -> Result<void, Issue>", [item.get("detail") for item in occurrences])
+        formatted = invoke("fmt", self.source)
+        self.assertEqual(formatted.returncode, 0, formatted.stderr)
+        self.assertIn("return Ok(7);", formatted.stdout)
+        self.assertIn("Err(Issue::Bad(11))", formatted.stdout)
+
+    def test_bare_result_constructors_preserve_named_functions_closures_and_imports(self):
+        self.modules({"ops.sal": '''module ops;
+export fn make(n: u8) -> Result<u8> { Result::Ok(n) }
+'''})
+        self.write('''module sample;
+import ops.{make as Err};
+fn Ok(n: i32) -> i32 { n + 10 }
+fn report(value: Result<u8>) {
+    match value { Result::Ok(n) => io::println(n), Result::Err(_) => assert(false) };
+}
+fn callable() -> Result<u8> {
+    let Ok = |n: u8| -> Result<u8> { Result::Ok(n) };
+    Ok(4)
+}
+fn scoped() -> Result<u8> {
+    fn Ok(n: u8) -> Result<u8> { Result::Ok(n) }
+    Ok(5)
+}
+fn main() {
+    io::println(Ok(n: 2));
+    report(Err(n: 3));
+    report(callable());
+    report(scoped());
+    report(Result::Ok(6));
+}
+''')
+        self.assert_engines((0, "12\n3\n4\n5\n6\n", ""))
+        inspected = invoke("inspect", self.source)
+        self.assertEqual(inspected.returncode, 0, inspected.stderr)
+        occurrences = json.loads(inspected.stdout)["occurrences"]
+        imported = next(item for item in occurrences if item.get("detail") == "Err -> Result<u8>")
+        self.assertIn("definition", imported)
+
+    def test_bare_result_constructors_infer_success_without_misclassifying_shadowed_arms(self):
+        self.write('''module sample;
+fn one() -> Result<u8> { Ok(1) }
+fn choose(flag: bool) -> Result<_> {
+    if flag { Ok(2) } else { one() }
+}
+fn scoped(flag: bool) -> Result<_> {
+    if flag { Ok(3) } else {
+        fn Ok(n: u8) -> Result<u8> { Result::Ok(n) }
+        Ok(4)
+    }
+}
+fn callable(flag: bool) -> Result<_> {
+    match flag {
+        true => Ok(5),
+        false => {
+            let Err = |n: u8| -> Result<u8> { Result::Ok(n) };
+            Err(6)
+        },
+    }
+}
+fn err_first(flag: bool) -> Result<_> {
+    let value: u8 = 7;
+    if flag { Err(Error::OutOfRange(0, 0, 0)) } else { Ok(value) }
+}
+fn report(value: Result<u8>) {
+    match value { Result::Ok(n) => io::println(n), Result::Err(_) => io::println("error") };
+}
+fn main() {
+    report(choose(false));
+    report(choose(true));
+    report(scoped(true));
+    report(scoped(false));
+    report(callable(true));
+    report(callable(false));
+    report(err_first(false));
+    report(err_first(true));
+}
+''')
+        self.assert_engines((0, "1\n2\n3\n4\n5\n6\n7\nerror\n", ""))
+
+    def test_bare_result_constructors_infer_from_ordinary_qualified_result_calls(self):
+        self.modules({"actors.sal": '''module actors;
+export fn Ok(n: u8) -> Result<u8> { Result::Ok(n) }
+'''})
+        for declaration in ("import actors as Result;",
+                            "struct Result { fn Ok(n: u8) -> Result<u8> { Ok(n) } }"):
+            with self.subTest(declaration=declaration):
+                self.write("module sample;\n" + declaration + '''
+fn choose(flag: bool) -> Result<_> {
+    if flag { Ok(9) } else { Result::Ok(10) }
+}
+fn select(flag: bool) -> Result<_> {
+    match flag { true => Ok(11), false => Result::Ok(12) }
+}
+fn report(value: Result<u8>) {
+    match value { Result::Ok(n) => io::println(n), Result::Err(_) => assert(false) };
+}
+fn main() {
+    report(choose(true));
+    report(choose(false));
+    report(select(true));
+    report(select(false));
+}
+''')
+                self.assert_engines((0, "9\n10\n11\n12\n", ""))
+
+    def test_bare_result_constructors_require_context_and_keep_qualified_patterns(self):
+        prefix = "module sample; enum Issue { Failed }\n"
+        for body, code, message in (
+                ("fn main() { let value = Ok(1); }", "E_TYPE", "needs an expected Result type"),
+                ("fn main() { let failed = Err(Issue::Failed); }", "E_TYPE", "needs an expected Result type"),
+                ("fn make() -> Result<_> { Err(Error::OutOfRange(0, 0, 0)) } fn main() {}",
+                 "E_TYPE", "cannot infer the success type"),
+                ("fn make() -> Result<u8, Issue> { Ok() } fn main() {}", "E_TYPE", "expects 1 argument"),
+                ("fn make() -> Result<void, Issue> { Ok(1) } fn main() {}", "E_TYPE", "expects 0 arguments"),
+                ("fn make() -> Result<void, Issue> { Err(error: Issue::Failed) } fn main() {}",
+                 "E_TYPE", "accepts only positional arguments"),
+                ("fn make() -> Result<void, Issue> { let Ok = 1; Ok() } fn main() {}", "E_TYPE", "is not callable"),
+                ("fn Ok() -> i32 { 1 } fn make() -> Result<u8, Issue> { Ok(1) } fn main() {}",
+                 "E_TYPE", "`Ok` expects 0 arguments"),
+                ("fn make() -> Result<void, Issue> { Ok(()) } fn main() {}", "E_SYNTAX", "expression"),
+                ("fn make() -> Result<void, Issue> { Ok() } fn main() { match make() { Err(_) => {}, _ => {} }; }",
+                 "E_SYNTAX", "expected a qualified variant pattern"),
+                ("fn make() -> Result<void, Issue> { Ok() } fn main() { let _ = make() == make(); }",
+                 "E_TYPE", "comparison `==` is not defined")):
+            with self.subTest(body=body):
+                self.assertIn(message, self.reject(prefix + body + "\n", code, 2))
+
+    def test_bare_result_constructors_run_in_ast_and_native_repl_contexts(self):
+        self.write('''module sample;
+enum Issue { Failed(i32) }
+fn code(result: Result<i32, Issue>) -> i32 {
+    match result { Result::Ok(n) => n, Result::Err(Issue::Failed(n)) => n }
+}
+''')
+        commands = "code(Ok(12))\ncode(Err(Issue::Failed(34)))\n"
+        modes = [()]
+        if sys.platform in ("darwin", "linux"):
+            modes.append(("--engine", "native"))
+        for args in modes:
+            with self.subTest(args=args):
+                run = self.repl(commands, *args, self.source)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "12\n34\n", ""))
+
     def test_nominal_result_local_markers_survive_repl_cells_and_reset(self):
         value = "{ struct Local; let result: Result<Local> = Result::Ok(Local {}); result }"
         first = "match kept { Result::Ok(payload) => 7, Result::Err(_) => 0 }"
