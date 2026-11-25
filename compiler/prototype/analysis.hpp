@@ -96,6 +96,7 @@ struct StructInfo : FieldLayout {
     std::optional<Frame::Builtin> standard_frame;
     enum class ResultKind { None, Inferred, Concrete } result_kind = ResultKind::None;
     bool optional = false;
+    bool tuple = false;
     std::optional<Type> vector_element; // 내장 Vec<T>는 동적 원소를 가진 소유 집합체다.
     std::vector<VariantInfo> variants;
     std::unordered_map<std::string, std::size_t> variant_indices;
@@ -188,6 +189,10 @@ struct ExprInfo {
 struct PatternStep {
     const VariantInfo* variant;
     std::size_t field;
+    const StructInfo* tuple = nullptr;
+
+    std::size_t slot() const { return field + (variant ? 1 : 0); }
+    const Type& type() const { return variant ? variant->fields[field] : tuple->fields[field]; }
 };
 
 struct PatternBinding {
@@ -201,6 +206,7 @@ struct PatternInfo {
     std::vector<PatternBinding> bindings;
     std::vector<std::size_t> fields; // 원문 순서로 나열한 페이로드 인덱스다.
     std::string_view builtin_owner{};
+    const StructInfo* tuple = nullptr;
 };
 
 struct Signature {
@@ -227,11 +233,16 @@ struct GenericEnumHash {
     std::size_t operator()(const GenericEnumKey& key) const;
 };
 
+struct TupleHash {
+    std::size_t operator()(const std::vector<GenericEnumKey>& key) const;
+};
+
 // 검사 중 얻은 식·패턴·서명 정보를 AST 노드와 연결한다. 실행기와 MIR 변환기는 이 결정에서 같은 연산을 선택한다.
 struct Analysis {
     StructTable structures;
     std::unordered_map<GenericEnumKey, BuiltinEnum, GenericEnumHash> explicit_results;
     std::unordered_map<GenericEnumKey, BuiltinEnum, GenericEnumHash> options;
+    std::unordered_map<std::vector<GenericEnumKey>, SyntheticStructure, TupleHash> tuples;
     std::unordered_map<const Function*, BuiltinEnum> inferred_results;
     std::vector<std::unique_ptr<SyntheticStructure>> local_structures;
     std::map<std::string, SyntheticStructure> vectors;

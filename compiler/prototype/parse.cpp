@@ -286,7 +286,7 @@ public:
     }
 
     // 공백·주석을 건너뛴 뒤에도 앞 토큰과 붙어 있었는지 기록한다. 단위 표기와 서식 지정에서 이 경계가 필요하다.
-    Token next(formatting::Pieces* pieces = nullptr) {
+    Token next(formatting::Pieces* pieces = nullptr, bool member = false) {
         Token token;
         fault_ = Fault::Fatal;  // 여기서는 종료되지 않은 블록 주석만 실패한다
         token.spaced = skip_trivia(pieces);
@@ -313,6 +313,11 @@ public:
         }
         if (is_digit(c)) {
             token.kind = Tok::Number;
+            if (member) {
+                do bump(); while (is_digit(peek()));
+                token.text = std::string(src_.substr(token_begin_, index_ - token_begin_));
+                return token;
+            }
             fault_ = Fault::Number;
             token.text = lex_number();
             fault_ = Fault::None;
@@ -1136,24 +1141,24 @@ private:
 
     // ----- 토큰 도우미 ---------------------------------------------------
 
-    void advance() {
+    void advance(bool member = false) {
         last_closed_brace_ = is_punct("}");
         last_end_ = lexer_.position();  // 소비 중인 토큰의 끝
         if (items_) last_item_token_end_ = lexer_.offset();
         if (diagnostics_) {
-            Token next = lexer_.next();  // 어휘 오류가 나면 소비한 토큰이 현재 토큰으로 남는다
+            Token next = lexer_.next(nullptr, member);  // 어휘 오류가 나면 소비한 토큰이 현재 토큰으로 남는다
             track_group();
             cur_ = std::move(next);
             return;
         }
         if (!locations_) {
-            cur_ = lexer_.next(pieces_);
+            cur_ = lexer_.next(pieces_, member);
             if (pieces_ && cur_.kind != Tok::End)
                 pieces_->push_back({lexer_.token_begin(), lexer_.offset(),
                     cur_.kind == Tok::String ? formatting::Role::String : formatting::Role::Ordinary});
             return;
         }
-        try { cur_ = lexer_.next(); }
+        try { cur_ = lexer_.next(nullptr, member); }
         catch (const Diagnostic& d) {
             // 미리 보기가 미완성 입력에 도달하면 완전한 선언을 보존한다.
             cur_ = Token{Tok::End, d.pos, {}, false};
@@ -1817,7 +1822,8 @@ private:
     bool single_type_cast_argument() const {
         Lexer probe = lexer_;
         const Token first = probe.next();
-        if (first.kind != Tok::Ident) return first.kind == Tok::Punct && (first.text == "&" || first.text == "[");
+        if (first.kind != Tok::Ident) return first.kind == Tok::Punct &&
+            (first.text == "&" || first.text == "[" || first.text == "(");
         Token after = probe.next();
         while (after.kind == Tok::Punct && after.text == "::") {
             if (probe.next().kind != Tok::Ident) return false;
@@ -1840,8 +1846,8 @@ private:
         if (!is_punct("?") && !is_punct("??")) return type;
         int nesting = 0, max_nesting = 0;
         for (const char ch : type.name) {
-            if (ch == '<' || ch == '[') max_nesting = std::max(max_nesting, ++nesting);
-            if (ch == '>' || ch == ']') --nesting;
+            if (ch == '<' || ch == '[' || ch == '(') max_nesting = std::max(max_nesting, ++nesting);
+            if (ch == '>' || ch == ']' || ch == ')') --nesting;
         }
         while (is_punct("?") || is_punct("??")) {
             for (std::size_t i = 0; i < cur_.text.size(); ++i) {
@@ -1857,6 +1863,28 @@ private:
     TypeRef parse_type_atom(bool in_cast) {
         TypeRef type;
         type.pos = cur_.pos;
+
+        if (is_punct("(")) {
+            DepthGuard guard(*this, type.pos);
+            mark(formatting::Role::GroupOpen);
+            advance();
+            if (is_punct(")")) {
+                advance();
+                type.name = "void";
+                return type;
+            }
+            type.name = "(" + parse_type().name;
+            std::size_t fields = 1;
+            while (is_punct(",")) {
+                advance();
+                if (is_punct(")")) break;
+                type.name += "," + parse_type().name;
+                ++fields;
+            }
+            expect_punct(")", "to close the tuple type");
+            type.name += fields == 1 ? ",)" : ")";
+            return type;
+        }
 
         if (is_punct("&")) {
             advance();
@@ -2385,6 +2413,22 @@ private:
 
     Pattern parse_pattern(bool conditional = false, int depth = 0) {
         const Position pos = cur_.pos;
+        if (is_punct("(")) {
+            DepthGuard guard(*this, pos);
+            Pattern tuple{.kind = Pattern::Kind::Tuple, .pos = pos, .fields = {}};
+            mark(formatting::Role::GroupOpen);
+            advance();
+            if (is_punct(")")) unexpected("a name, '_' or nested tuple in the tuple pattern");
+            for (;;) {
+                auto child = payload_pattern(depth + 1);
+                tuple.fields.push_back({{}, std::move(child)});
+                if (!is_punct(",")) break;
+                advance();
+                if (is_punct(")")) unexpected("a pattern after ','");
+            }
+            expect_punct(")", "to close the tuple pattern");
+            return tuple;
+        }
         if (is_word("_")) {
             advance();
             return {.kind = Pattern::Kind::Wildcard, .pos = pos, .fields = {}};
@@ -2492,7 +2536,8 @@ private:
         if (is_punct("(")) {
             pattern.form = VariantForm::Tuple;
             advance();  // '('
-            if (is_punct("(")) {
+            Lexer probe = lexer_;
+            if (is_punct("(") && probe.next().text == ")") {
                 pattern.unit_payload = cur_.pos;
                 mark(formatting::Role::GroupOpen);
                 advance();
@@ -2718,19 +2763,26 @@ private:
                 Expr chain = make_node(Expr::Kind::OptionalChain, pos, {});
                 advance();
                 chain.args.push_back(std::move(receiver));
-                chain.args.push_back(parse_postfix_tail(parse_member(make_node(Expr::Kind::ChainValue, pos, {}))));
+                chain.args.push_back(parse_postfix_tail(parse_member(make_node(Expr::Kind::ChainValue, pos, {}), false)));
                 seal(chain);
                 return chain;
             }
             if (!is_punct(".")) break;
-            advance();
+            advance(true);
             receiver = parse_member(std::move(receiver));
         }
         return receiver;
     }
 
-    Expr parse_member(Expr receiver) {
+    Expr parse_member(Expr receiver, bool allow_tuple_index = true) {
         const Position pos = cur_.pos;
+        if (allow_tuple_index && cur_.kind == Tok::Number) {
+            Expr access = make_node(Expr::Kind::Field, pos, cur_.text);
+            advance();
+            access.args.push_back(std::move(receiver));
+            seal(access);
+            return access;
+        }
         if (is_word("await")) {
             advance();
             if (is_punct("("))
@@ -2895,6 +2947,18 @@ private:
                         return make_node(Expr::Kind::Unit, pos, {});
                     }
                     Expr inner = parse_expression();
+                    if (is_punct(",")) {
+                        Expr tuple = make_node(Expr::Kind::Tuple, pos, {});
+                        tuple.args.push_back(std::move(inner));
+                        while (is_punct(",")) {
+                            advance();
+                            if (is_punct(")")) break;
+                            tuple.args.push_back(parse_expression());
+                        }
+                        expect_punct(")", "to close the tuple expression");
+                        seal(tuple);
+                        return tuple;
+                    }
                     expect_punct(")", "to close the parenthesised expression");
                     return inner;
                 }

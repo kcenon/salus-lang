@@ -700,3 +700,20 @@ python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k test_a
 python3 -IB tests/doc/test_compiler_examples.py -k async_handler
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
+
+## 익명 튜플과 분해
+
+익명 튜플 타입은 순서·길이·원소 타입으로 구분한다. 별칭을 통해 같은 명목 원소를 지정해도 같은 튜플이고, 이름이나 레이아웃이 우연히 같은 별개 명목 원소는 구분한다. 함수의 결과와 `Result<(Instance, Issues)>` 성공 값으로 튜플을 넘긴 뒤 `?`로 오류를 전파할 수 있다. 원소를 왼쪽부터 한 번씩 평가하고, 뒤의 식에서 오류를 전파하거나 패닉이 나면 먼저 만든 원소를 역순으로 해제한다. `let (inst, _issues)`의 두 이름은 각 원소를 소유한다. `_`로 남기지 않은 원소는 초기화식 정리 때 해제한다. 위치 접근 `.0.1`은 일반 후위 필드 두 개이며, 이름으로 시작하는 기존 선택 체인 뒤에도 붙일 수 있다. 원소를 이동해도 형제는 남고 이미 이동한 원소를 다시 쓸 수 없다. 보호 원소의 출력·보간은 기존 진단으로 거부한다. [설계 문법](../../spec/grammar.ebnf) · [세 실행기와 소유권 회귀](../../tests/prototype/test_cli.py)
+
+한 원소 값의 철자는 `(value,)`, 패턴은 `(name)`이며, `(value)` 식과 `()`의 기존 의미를 보존한다. 구현된 튜플 패턴은 이름·`_`·중첩 튜플의 분해다. AST 프롬프트에서는 튜플을 바인딩하고 분해할 수 있다. 네이티브 프롬프트에서는 임시 튜플의 원소 접근이나 블록 안의 분해를 쓸 수 있으며, 지속 프롬프트 바인딩의 기존 복사 타입 제한이 적용된다. [언어 둘러보기](../guide/language.md#튜플)
+
+README **66행**과 §6.2 **93행**의 원문을 각각 합성 `Request`, `Dataset`, `Instance`, `Issues` 문맥에 같은 줄로 배치했다. 정상 경로는 질의 결과로 `3`, `28`을 출력하고 오류 경로는 `?`가 전파한 오류에서 `7`을 출력한다. AST·MIR·네이티브의 출력이 일치했다. 전체 원문은 수정하지 않았다. README의 첫 진단은 **52행 8열**, §6.2는 **81행 8열**의 `med.pacs` 선택 import에서 `E_MODULE_UNSUPPORTED`다. 게이트웨이 전체 검사의 첫 진단은 **29행 1열**의 모듈 속성 `E_SYNTAX`로 유지되며, 160행 9열과 669행 9열의 튜플 바인딩 구문 진단은 사라졌다. 이 세 원문만 진단이 바뀌었다. [원문 줄 실행 대조](../../tests/doc/test_compiler_examples.py) · [README 원문](../../README.md#2-맛보기) · [§6.2 원문](../06-pacs-3d.md#62-pacs-네트워크-서비스dimse) · [게이트웨이 원문](../../examples/radiology_gateway.sal)
+
+원문 98건은 일반 통과 58건, 지정 진단 일치 4건, 차단 29건, 유보 7건으로 분류가 같다. 지정 진단 불일치는 0건이다. 최초 구문 오류는 19건에서 17건으로 줄었고, 안내서 31건을 합친 설계 문법은 129/129다.
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k anonymous_tupl
+python3 -IB tests/doc/test_compiler_examples.py -k tuple_bindings
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```

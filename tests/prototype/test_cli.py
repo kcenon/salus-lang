@@ -3140,6 +3140,121 @@ export import helper.{Stats as PublicStats};
                 self.assertEqual(definition["range"], {"start": {"line": 1, "character": 31},
                                                        "end": {"line": 1, "character": 42}})
 
+    def test_anonymous_tuples_context_patterns_projection_and_tools(self):
+        source = '''module proof;
+enum Failure { Missing }
+enum Packet { Payload((i32, bool)) }
+fn payload(n: i32) -> Result<(i32, (bool, [i32; 2]), (u8,)), Failure> {
+    Ok((n, (true, [n, n + 1]), (7,)))
+}
+fn print_packet(n: i32) -> Result<(), Failure> {
+    let pair = payload(n)?;
+    io::println(pair.1.1[1]);
+    let (first, (enabled, _), (small)) = pair;
+    io::println(first);
+    if let Packet::Payload((value, true_flag)) = Packet::Payload((11, enabled)) {
+        io::println(value);
+        io::println(true_flag);
+    }
+    match (small, false) { (code, flag) if flag => io::println(flag), (code, _) => io::println(code) }
+    Ok(())
+}
+fn main() {
+    let _ = print_packet((5));
+    let one: (i32) = (3,);
+    let (value) = one;
+    io::println(value);
+}
+'''
+        self.write(source)
+        self.assert_engines((0, "6\n5\n11\ntrue\n7\n3\n", ""))
+        inspected = invoke("inspect", self.source)
+        self.assertEqual(inspected.returncode, 0, inspected.stderr)
+        symbols = json.loads(inspected.stdout)["symbols"]
+        self.assertTrue(any(item.get("detail") == "enabled: bool" for item in symbols), inspected.stdout)
+        formatted = invoke("fmt", self.source)
+        self.assertEqual(formatted.returncode, 0, formatted.stderr)
+        self.assertIn("pair.1.1[1]", formatted.stdout)
+        self.write(formatted.stdout)
+        self.assertEqual(invoke("fmt", "--check", self.source).returncode, 0)
+
+    def test_anonymous_tuple_order_and_ownership_during_success_error_and_panic(self):
+        prelude = '''module proof;
+struct Token { label: str; ~Token() { trace::audit(self.label); } }
+fn token(label: str) -> Token { io::println(label); Token { label: label } }
+fn failed() -> Result<Token> { Err(Error::OutOfRange(3, 0, 1)) }
+fn early() -> Result<(Token, Token, Token)> { Ok((token("before Err"), failed()?, token("skipped"))) }
+'''
+        self.write(prelude + '''fn main() {
+    let _ = early();
+    let (first, _, _last) = (token("first"), token("discarded"), token("last"));
+    io::println(first.label);
+}
+''')
+        self.assert_engines((0, "before Err\nfirst\ndiscarded\nlast\nfirst\n",
+                             "audit:before Err\naudit:discarded\naudit:last\naudit:first\n"))
+        self.write(prelude + '''fn main() {
+    let outer = token("outer");
+    let _ = (token("first"), token("second"), assert(false), token("skipped"));
+}
+''')
+        self.assert_engines((1, "outer\nfirst\nsecond\n",
+                             f"audit:second\naudit:first\naudit:outer\n{self.source}:8:47: [E_RUNTIME] assertion failed\n"))
+
+    def test_anonymous_tuple_arity_types_partial_move_and_phi_diagnostics(self):
+        prefix = "module proof;\nstruct Token { code: i32; }\nfn verify(id: PatientId) {\n"
+        # The protected-value control uses a parameter instead of an external PatientId constructor.
+        for body, token, code, message in (
+            ("let (a, b) = (true,);", "(a, b)", "E_TYPE", "tuple pattern has 2 slots"),
+            ("let (a, a) = (true, false);", "a) =", "E_NAME", "duplicate pattern binding"),
+            ("let (a, b) = true;", "(a, b)", "E_TYPE", "needs a tuple value"),
+            ("let t: (i32, bool) = (false, true);", "false", "E_TYPE", "tuple element 0"),
+            ("let t = (true, false); io::println(t.2);", "2);", "E_NAME", "has no field `2`"),
+            ("let t = Token { code: 0 }; io::println(t.0);", "0);", "E_TYPE", "needs a tuple"),
+            ("let t = (Token { code: 1 }, true); let held = t.0; let lost = t.00;", "00;", "E_MOVE", "moved"),
+            ("let t = Some((true, false)); let value = t?.0;", "0;", "E_SYNTAX", "field or method name"),
+            ("let t = (id, true); io::println(t);", "t);", "E_PHI", "would output protected"),
+            ("let (patient, _) = (id, true); io::println(patient);", "patient);", "E_PHI", "would output protected"),
+            ("let label = String::from(\"text\"); let t = (&label, 1);", "&label", "E_BORROW", "cannot be stored"),
+        ):
+            with self.subTest(body=body):
+                source = prefix + body + "\n}\nfn main() {}\n"
+                line = prefix.count("\n") + 1
+                diagnostic = self.reject(source, code, line)
+                self.assertIn(f":{line}:{body.index(token) + 1}: [{code}]", diagnostic)
+                self.assertIn(message, diagnostic)
+
+    def test_anonymous_tuple_structural_identity_across_modules_and_repl_cells(self):
+        library = self.modules({"vendor/maker.sal": '''module vendor.maker;
+export struct Token { export code: i32; }
+export fn pair(value: i32) -> (Token, bool) { (Token { code: value }, true) }
+'''}) / "vendor/maker.sal"
+        self.write('''module proof;
+import vendor.maker as maker;
+import vendor.maker.{Token as PublicToken};
+fn report(value: (PublicToken, bool)) {
+    let (token, flag) = value;
+    io::println(token.code);
+    io::println(flag);
+}
+fn main() { report(maker::pair(5)); }
+''')
+        self.assert_engines((0, "5\ntrue\n", ""))
+        self.write("module proof;\nimport vendor.maker as maker;\nfn main() { let pair = maker::pair(5); }\n")
+        library.write_text(library.read_text(encoding="utf-8").replace("export struct", "struct"), encoding="utf-8")
+        rejected = invoke("check", self.source)
+        self.assertEqual(rejected.returncode, 1, rejected.stderr)
+        self.assertIn("[E_MODULE_PRIVATE] the result of `maker::pair`", rejected.stderr)
+
+        commands = ("let left = { struct Temp; (Temp {}, true) }\n"
+                    "let peer = { struct Temp; (Temp {}, false) }\n"
+                    "var selected = left\nselected = peer\nselected.1\n"
+                    "let (_, flag) = selected\nflag\n:quit\n")
+        repl = invoke("repl", stdin=commands)
+        self.assertEqual(repl.returncode, 0, repl.stderr)
+        self.assertIn("[E_TYPE]", repl.stderr)
+        self.assertTrue(repl.stdout.endswith("true\nflag : bool\ntrue\n"), repl.stdout)
+
     def test_general_closures_use_annotations_and_call_argument_context_in_every_engine(self):
         self.write("""module proof;
 struct Item { duplicate: bool; }

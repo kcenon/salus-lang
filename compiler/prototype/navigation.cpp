@@ -340,8 +340,12 @@ private:
         for (std::size_t i = 0; i < p.fields.size(); ++i) {
             const auto& f = p.fields[i];
             if (!shadowed && !f.field.name.empty()) use(f.field.pos, f.field.name, field(p.path, f.field.name));
-            const detail::Type* child = checked == analysis_.patterns.end() ? nullptr :
-                &checked->second.variant->fields.at(checked->second.fields[i]);
+            const detail::Type* child = nullptr;
+            if (checked != analysis_.patterns.end()) {
+                const auto& info = checked->second;
+                if (info.tuple) child = &info.tuple->fields.at(i);
+                if (info.variant) child = &info.variant->fields.at(info.fields[i]);
+            }
             pattern_local(f.pattern, scope, parent, writable, child);
         }
     }
@@ -416,7 +420,8 @@ private:
             const auto* receiver = checked(e.args.front());
             if (receiver && receiver->type.kind == detail::Kind::Struct) {
                 const Structure& decl = *receiver->type.structure->decl;
-                if (decl.pos.file == 0) use(e.pos, e.text, field(decl.name, e.text));
+                if (receiver->type.structure->tuple && type) use(e.pos, e.text, -1, e.text + ": " + detail::type_spelling(*type));
+                else if (decl.pos.file == 0) use(e.pos, e.text, field(decl.name, e.text));
                 else if (type) use(e.pos, e.text, -1, e.text + ": " + detail::type_spelling(*type),
                                    foreign_field(decl, info->field_index));
             }

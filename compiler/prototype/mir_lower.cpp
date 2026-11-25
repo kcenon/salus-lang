@@ -95,6 +95,12 @@ public:
                     const auto [it, fresh] = results_.try_emplace(shape, module_.structures.size());
                     return {it->second, fresh};
                 }
+                if (info.tuple) {
+                    std::vector<Type> fields;
+                    for (const auto& field : info.fields) fields.push_back(lower(field, pos));
+                    const auto [it, fresh] = tuples_.try_emplace(std::move(fields), module_.structures.size());
+                    return {it->second, fresh};
+                }
                 const auto [it, fresh] = structs_.try_emplace(&info, module_.structures.size());
                 return {it->second, fresh};
             }();
@@ -134,6 +140,7 @@ private:
     std::unordered_map<const detail::StructInfo*, Index> structs_;
     std::map<std::pair<Type, Type>, Index> results_;
     std::map<Type, Index> options_;
+    std::map<std::vector<Type>, Index> tuples_;
     std::map<PointKey, Index> point_spaces_;
 };
 
@@ -778,10 +785,10 @@ private:
     }
 
     Index borrowed_payload(Index subject, detail::PatternStep step, Position pos) {
-        const Index dst = slot(types_.lower(step.variant->fields[step.field], pos), true);
+        const Index dst = slot(types_.lower(step.type(), pos), true);
         auto& load = fn_.code[append(Op::Field, pos, dst, {subject})];
-        load.target = 1 + step.field;
-        load.integer = step.variant->tag;
+        load.target = step.slot();
+        if (step.variant) load.integer = step.variant->tag;
         return dst;
     }
 
@@ -861,7 +868,7 @@ private:
         std::vector<Index> slots;
         const auto entry = analysis_.patterns.find(&p);
         if (entry != analysis_.patterns.end()) for (const auto& b : entry->second.bindings) {
-            slots.push_back(guard && !entry->second.variant ? subject : slot(types_.lower(b.type, p.pos), guard));
+            slots.push_back(guard && b.path.empty() ? subject : slot(types_.lower(b.type, p.pos), guard));
         }
         return slots;
     }
@@ -880,12 +887,12 @@ private:
         std::vector<Index> exits;
         for (const Pattern& p : patterns) {
             const auto& info = analysis_.patterns.at(&p);
-            if (!info.variant) {
+            if (p.kind == Pattern::Kind::Binding) {
                 if (slots.front() != subject) copy(slots.front(), subject, p.pos);
                 break;
             }
             std::vector<Index> misses;
-            if (&p != &patterns.back()) test_variant(subject, tag, p, misses);
+            if (info.variant && &p != &patterns.back()) test_variant(subject, tag, p, misses);
             for (Index i = 0; i < slots.size(); ++i) {
                 const Index dst = slots[i];
                 const bool move = !guard && types_.owns(fn_.slots.at(dst));
@@ -895,13 +902,14 @@ private:
                     parent = borrowed_payload(parent, path[depth], p.pos);
                 const auto& leaf = path.back();
                 auto& load = fn_.code[append(move ? Op::TakeField : Op::Field, p.pos, dst, {parent})];
-                load.target = 1 + leaf.field;
-                load.integer = leaf.variant->tag;
+                load.target = leaf.slot();
+                if (leaf.variant) load.integer = leaf.variant->tag;
             }
             if (!misses.empty()) {
                 exits.push_back(append(Op::Jump, p.pos));
                 patch_misses(misses);
             }
+            if (!info.variant) break;
         }
         for (Index at : exits) fn_.code[at].target = fn_.code.size();
     }
@@ -1208,7 +1216,7 @@ private:
             const Index value = expression(e.args.front(), scope);
             return live_ && meta.variant ? make_variant(type, meta.variant->tag, {}, e.pos) : value;
         }
-        if (meta.variant || e.kind == K::Construct) {
+        if (meta.variant || e.kind == K::Construct || e.kind == K::Tuple) {
             const Index header = meta.variant ? 1 : 0;
             std::vector<Index> fields(header + e.args.size());
             if (meta.variant) {
@@ -1297,7 +1305,8 @@ private:
             if (is_short_circuit(e.text)) return logical(e, scope);
             break;
         case K::Unary: case K::Cast: case K::Call: case K::Method:
-        case K::Array: case K::Repeat: case K::Index: case K::Range: case K::Construct: case K::Field: case K::Format: break;
+        case K::Array: case K::Repeat: case K::Index: case K::Range: case K::Construct: case K::Tuple:
+        case K::Field: case K::Format: break;
         default: unsupported(e.pos, "this expression");
         }
 

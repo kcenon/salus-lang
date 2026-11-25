@@ -393,6 +393,7 @@ private:
         case K::Array:
         case K::Repeat:
         case K::Construct:
+        case K::Tuple:
             for (const Expr& a : e.args) expr(a, Mode::Move);
             break;
         }
@@ -613,7 +614,7 @@ private:
         auto p = place_of(e.args[0]);
         if (!p) return std::nullopt;
         p->receivers.push_back(&e.args[0]);
-        p->path.push_back(e.text);
+        p->path.push_back(field_key(e.text));
         return p;
     }
 

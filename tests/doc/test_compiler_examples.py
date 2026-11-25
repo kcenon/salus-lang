@@ -527,6 +527,49 @@ class CompilerExamples(unittest.TestCase):
                 self.assertIn("[E_TYPE] call a closure directly or bind it", rejected_callback.stderr)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_documented_tuple_bindings_execute_the_original_lines_in_reduced_contexts(self):
+        snippets = scan(ROOT)[1]
+        for path, line, issues, first in (("README.md", 66, "_issues", 52),
+                                          ("docs/06-pacs-3d.md", 93, "issues", 81)):
+            with self.subTest(path=path):
+                snippet = next(block for block in snippets if block.path == path and
+                               block.line <= line < block.line + len(block.lines))
+                marker = {"path": path, "line": snippet.line, "kind": snippet.kind, "mode": "requires",
+                          "detail": "requires borrowck-2", "expectations": [
+                              {"line": n, "code": "E_BORROW"} for n in ([65] if line == 66 else [92, 97]) ]}
+                original = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {})
+                self.assertEqual(original["status"], "blocked", original)
+                diagnostic = original["diagnostics"][0]
+                self.assertEqual((diagnostic["line"], diagnostic["column"], diagnostic["code"]),
+                                 (first, 8, "E_MODULE_UNSUPPORTED"), original)
+                self.assertIn("med.pacs", diagnostic["message"])
+
+                rows = {1: "module proof;", 2: "struct Instance { value: i32; }",
+                        3: "struct Issues { diagnostic: i32; }", 4: "struct Request { ok: bool;",
+                        5: "    fn dataset(self) -> Dataset { Dataset { ok: self.ok } } }",
+                        6: "struct Dataset { ok: bool;", 7: "    fn parse_lenient(self) -> Result<(Instance, Issues)> {",
+                        8: "        if self.ok { Ok((Instance { value: 28 }, Issues { diagnostic: 3 })) }",
+                        9: "        else { Err(Error::OutOfRange(7, 0, 1)) } } }",
+                        line - 1: "fn receive(req: Request) -> Result<i32> {",
+                        line: snippet.lines[line - snippet.line],
+                        line + 1: f"    io::println({issues}.diagnostic);",
+                        line + 2: "    Ok(inst.value) }",
+                        line + 3: "fn main() {",
+                        line + 4: "    if let Ok(value) = receive(Request { ok: true }) { io::println(value); }",
+                        line + 5: "    if let Err(Error::OutOfRange(value, _, _)) = receive(Request { ok: false }) { io::println(value); }",
+                        line + 6: "}"}
+                entry = self.put("tuple_source.sal", "\n".join(rows.get(i, "") for i in range(1, max(rows) + 1)) + "\n")
+                for engine in ("ast", "mir"):
+                    result = subprocess.run([SALUS, "run", "--engine", engine, entry], text=True,
+                                            capture_output=True, timeout=10)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "3\n28\n7\n", ""), engine)
+                executable = self.root / "tuple_control"
+                build = subprocess.run([SALUS, "build", "-o", executable, entry], text=True, capture_output=True, timeout=10)
+                self.assertEqual(build.returncode, 0, build.stderr)
+                result = subprocess.run([executable], text=True, capture_output=True, timeout=10)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "3\n28\n7\n", ""))
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_fhir_await_line_in_a_minimal_shared_receiver_context(self):
         snippet = next(item for item in scan(ROOT)[1] if item.path == "docs/05-network-hl7.md" and item.line == 121)
         marker = {"path": snippet.path, "line": snippet.line, "kind": snippet.kind,

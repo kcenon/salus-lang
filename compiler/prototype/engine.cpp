@@ -262,7 +262,8 @@ bool widens_to_i64(Kind kind) {
 
 const Type* literal_context(const Type& t) {
     return t.kind == Kind::Array || t.kind == Kind::Int64 || is_unsigned_integer(t.kind) ||
-        (t.kind == Kind::Text && t.owned_text) || is_checked_result(t) || is_option(t) ? &t : nullptr;
+        (t.kind == Kind::Text && t.owned_text) || is_checked_result(t) || is_option(t) ||
+        (t.kind == Kind::Struct && t.structure->tuple) ? &t : nullptr;
 }
 
 bool same_type(const Type& a, const Type& b) {
@@ -283,6 +284,13 @@ bool same_type(const Type& a, const Type& b) {
     case Kind::Struct:
         if (a.shared_structure != b.shared_structure || a.exclusive_structure != b.exclusive_structure) return false;
         if (a.structure == b.structure) return true;
+        if (a.structure->tuple || b.structure->tuple) {
+            return a.structure->tuple && b.structure->tuple &&
+                std::ranges::equal(a.structure->fields, b.structure->fields, [](const Type& x, const Type& y) {
+                    return same_type(x, y) && leaf_type(x).quantity == leaf_type(y).quantity &&
+                        leaf_type(x).owned_text == leaf_type(y).owned_text;
+                });
+        }
         if (!(is_option(a) && is_option(b))) {
             if (a.structure->result_kind != StructInfo::ResultKind::Concrete ||
                 b.structure->result_kind != StructInfo::ResultKind::Concrete) return false;
@@ -473,7 +481,7 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named, int 
     if (is_shared_structure_parameter(raw))
         fail(pos, "E_TYPE", "a shared structure reference is only allowed as a synchronous parameter");
     const std::string s = compact(raw);
-    const std::string name = raw.starts_with("Result<") || raw.starts_with("Option<")
+    const std::string name = raw.starts_with("Result<") || raw.starts_with("Option<") || raw.starts_with('(')
         ? std::string(raw) : s;
     if (const StructInfo* info = named(name, pos, TypeLookup::Ordinary)) return struct_type(*info);
     if (s.empty() || s == "void") {
@@ -843,7 +851,7 @@ private:
         VectorLoan place{nullptr, {}, vector_loan_};
         const Expr* root = &e;
         while (root->kind == Expr::Kind::Field) {
-            place.fields.push_back(root->text);
+            place.fields.push_back(field_key(root->text));
             root = &root->args.front();
         }
         if (root->kind == Expr::Kind::Name) place.root = scope.find(root->text);
@@ -1021,20 +1029,75 @@ private:
         return {type_identity(payload), leaf.structure, leaf.frame.marker.get(), leaf.target.marker.get(), error};
     }
 
-    // Result의 바깥 구분자만 찾는다. 안쪽 타입 인자와 단위의 표기를 보존한다.
-    const StructInfo* explicit_result(std::string_view args, Position pos) const {
-        std::size_t comma = args.npos;
+    static std::vector<GenericEnumKey> tuple_key(const std::vector<Type>& fields) {
+        std::vector<GenericEnumKey> key;
+        key.reserve(fields.size());
+        for (const Type& field : fields) key.push_back(generic_enum_key(field));
+        return key;
+    }
+
+    const StructInfo& tuple_type(std::vector<Type> fields, Position pos) const {
+        const auto [entry, added] = analysis_.tuples.try_emplace(tuple_key(fields));
+        auto& tuple = entry->second;
+        if (!added) return tuple.info;
+        tuple.declaration.pos = pos;
+        tuple.declaration.name = "(";
+        tuple.declaration.exported = true;
+        tuple.info.decl = &tuple.declaration;
+        tuple.info.tuple = true;
+        tuple.info.fields = std::move(fields);
+        bool ready = true;
+        for (std::size_t i = 0; i < tuple.info.fields.size(); ++i) {
+            const Type& field = tuple.info.fields[i];
+            const std::string name = std::to_string(i);
+            if (i) tuple.declaration.name += ", ";
+            tuple.declaration.name += payload_spelling(field);
+            tuple.declaration.fields.push_back({pos, name, {pos, payload_spelling(field)}, true});
+            tuple.info.field_indices.emplace(name, i);
+            const auto* structure = leaf_type(field).structure;
+            ready &= !structure || structure->state == StructInfo::State::Ready;
+        }
+        tuple.declaration.name += tuple.info.fields.size() == 1 ? ",)" : ")";
+        if (ready) {
+            try { resolve_layout(tuple.info, 0); }
+            catch (...) { analysis_.tuples.erase(entry); throw; }
+        }
+        return tuple.info;
+    }
+
+    static std::size_t type_comma(std::string_view args) {
         int depth = 0;
         for (std::size_t i = 0; i < args.size(); ++i) {
             const char ch = args[i];
-            if (ch == ',' && depth == 0) { comma = i; break; }
-            if (ch == '<' || ch == '[') ++depth;
-            if (ch == '>' || ch == ']') --depth;
+            if (ch == ',' && depth == 0) return i;
+            if (ch == '<' || ch == '[' || ch == '(') ++depth;
+            if (ch == '>' || ch == ']' || ch == ')') --depth;
         }
+        return args.npos;
+    }
+
+    const StructInfo* explicit_tuple(std::string_view args, Position pos) const {
+        std::vector<Type> fields;
+        while (!args.empty()) {
+            const auto comma = type_comma(args);
+            const Type field = parse_type(args.substr(0, comma), pos, named_type());
+            if (!storable_option_payload(field))
+                fail(pos, "E_TYPE", "a tuple element must be a storable value type");
+            fields.push_back(field);
+            if (comma == args.npos) break;
+            args.remove_prefix(comma + 1);
+        }
+        return &tuple_type(std::move(fields), pos);
+    }
+
+    // Result의 바깥 구분자만 찾는다. 안쪽 타입 인자와 단위의 표기를 보존한다.
+    const StructInfo* explicit_result(std::string_view args, Position pos) const {
+        const auto comma = type_comma(args);
         const Type success = parse_type(args.substr(0, comma), pos, named_type());
         const Type error = comma == args.npos ? checked_error_type() :
             parse_type(args.substr(comma + 1), pos, named_type());
-        if (error.kind != Kind::Struct || is_checked_result(error) || is_option(error) || error.structure->vector_element)
+        if (error.kind != Kind::Struct || is_checked_result(error) || is_option(error) || error.structure->vector_element ||
+            error.structure->tuple)
             fail(pos, "E_TYPE", "a Result error type must be a named struct or enum");
         const auto& leaf = leaf_type(success);
         if (leaf.text_view || leaf.kind == Kind::CellRef || leaf.kind == Kind::Closure || leaf.kind == Kind::TaskScope)
@@ -1105,7 +1168,7 @@ private:
         const Type element = parse_type(spelling, pos, named_type());
         const bool scalar = element.kind == Kind::Number || element.kind == Kind::Bool ||
             widens_to_i64(element.kind) || (element.kind == Kind::Text && !element.text_view);
-        const bool nominal_element = element.kind == Kind::Struct && !element.structure->vector_element &&
+        const bool nominal_element = element.kind == Kind::Struct && !element.structure->vector_element && !element.structure->tuple &&
             !is_checked_result(element) && !is_option(element) && element.structure != checked_error_type().structure &&
             !(element.structure->coordinate_marker && element.structure->coordinate_marker->local);
         if (!scalar && !nominal_element)
@@ -1133,6 +1196,8 @@ private:
 
     // 타입 표기 `Name` 또는 `한정자::Name`을 path가 있는 위치(pos.file)에서 해석한다. 사용자 타입이 아니면 nullptr.
     const StructInfo* nominal(const std::string& path, Position pos, TypeLookup lookup = TypeLookup::Ordinary) const {
+        if (path.starts_with('(') && path.ends_with(')'))
+            return explicit_tuple(std::string_view(path).substr(1, path.size() - 2), pos);
         if (path.starts_with("Result<") && path.ends_with('>'))
             return explicit_result(std::string_view(path).substr(7, path.size() - 8), pos);
         if (path.starts_with("Option<") && path.ends_with('>'))
@@ -1222,6 +1287,10 @@ private:
             return;
         }
         const auto* structure = leaf.kind == Kind::Struct ? leaf.structure : nullptr;
+        if (structure && structure->tuple) {
+            for (const Type& field : structure->fields) require_visible(field, at, what);
+            return;
+        }
         if (structure && structure->vector_element) {
             require_visible(*structure->vector_element, at, what);
             return;
@@ -1271,7 +1340,9 @@ private:
             if (leaf.kind == Kind::Struct) {
                 const StructInfo& child = *leaf.structure;
                 if (child.state != StructInfo::State::Ready) {
-                    if (child.vector_element) {
+                    if (child.tuple) {
+                        resolve_layout(analysis_.tuples.at(tuple_key(child.fields)).info, nesting + 1);
+                    } else if (child.vector_element) {
                         resolve_layout(analysis_.vectors.at(detail::type_identity(*child.vector_element)).info, nesting + 1);
                     } else if (is_checked_result(leaf)) {
                         const auto key = generic_enum_key(result_success_type(child), result_error_type(child).structure);
@@ -2142,7 +2213,7 @@ private:
             if (!base) return nullptr;
             if (e.kind == Expr::Kind::Index) return base->element.get();
             if (base->kind != Kind::Struct) return nullptr;
-            const auto field = base->structure->field_indices.find(e.text);
+            const auto field = base->structure->field_indices.find(field_key(e.text));
             return field == base->structure->field_indices.end() ? nullptr : &base->structure->fields[field->second];
         };
         std::function<void(const Expr&, bool)> expression;
@@ -2770,6 +2841,8 @@ private:
             return check_index(e, scope);
         case Expr::Kind::Construct:
             return check_construct(e, scope);
+        case Expr::Kind::Tuple:
+            return check_tuple(e, scope, expect);
         case Expr::Kind::Field:
             return check_field(e, scope);
         case Expr::Kind::String:
@@ -3029,6 +3102,15 @@ private:
                 if (!names.locals.emplace(child.path, BindingType(type, false, child.pos)).second)
                     fail(child.pos, "E_NAME", "duplicate pattern binding `" + child.path + "`");
                 info.bindings.push_back({child.path, {{&v, index}}, type});
+            } else if (child.kind == Pattern::Kind::Tuple) {
+                if (foreign) require_visible(type, child.pos, "nested pattern");
+                auto nested = resolve_tuple_pattern(child, type, names);
+                for (auto& binding : nested.bindings) {
+                    binding.path.insert(binding.path.begin(), PatternStep{&v, index});
+                    info.bindings.push_back(std::move(binding));
+                }
+                nested.bindings.clear();
+                analysis_.patterns[&child] = std::move(nested);
             } else if (child.kind == Pattern::Kind::Variant || none_variant) {
                 if (foreign) require_visible(type, child.pos, "nested pattern");
                 if (!is_protected(type)) {
@@ -3052,6 +3134,39 @@ private:
         }
         if (!p.rest && p.fields.size() != v.fields.size())
             fail(p.pos, "E_TYPE", "missing payload in pattern `" + p.path + "`; bind or discard each field");
+        return info;
+    }
+
+    PatternInfo resolve_tuple_pattern(const Pattern& pattern, const Type& subject, Scope& names) {
+        if (subject.kind != Kind::Struct || !subject.structure->tuple)
+            fail(pattern.pos, "E_TYPE", "a tuple pattern needs a tuple value, got " + type_text(subject));
+        const auto& tuple = *subject.structure;
+        if (pattern.fields.size() != tuple.fields.size())
+            fail(pattern.pos, "E_TYPE", "tuple pattern has " + std::to_string(pattern.fields.size()) +
+                 " slots but its value has " + std::to_string(tuple.fields.size()) + " elements");
+        PatternInfo info;
+        info.tuple = &tuple;
+        for (std::size_t i = 0; i < pattern.fields.size(); ++i) {
+            const auto& child = pattern.fields[i].pattern;
+            const auto& type = tuple.fields[i];
+            const PatternStep step{nullptr, i, &tuple};
+            if (child.kind == Pattern::Kind::Wildcard) continue;
+            if (child.kind == Pattern::Kind::Tuple) {
+                auto nested = resolve_tuple_pattern(child, type, names);
+                for (auto& binding : nested.bindings) {
+                    binding.path.insert(binding.path.begin(), step);
+                    info.bindings.push_back(std::move(binding));
+                }
+                nested.bindings.clear();
+                analysis_.patterns[&child] = std::move(nested);
+                continue;
+            }
+            if (child.kind != Pattern::Kind::Binding || (child.contextual_none && is_option(type)))
+                fail(child.pos, "E_TYPE", "tuple patterns currently require a name, `_` or another tuple in each slot");
+            if (!names.locals.emplace(child.path, BindingType(type, false, child.pos)).second)
+                fail(child.pos, "E_NAME", "duplicate pattern binding `" + child.path + "`");
+            info.bindings.push_back({child.path, {step}, type});
+        }
         return info;
     }
 
@@ -3293,6 +3408,8 @@ private:
             if (p.kind == Pattern::Kind::Binding && !none_variant) {
                 names.locals.emplace(p.path, BindingType(domain.type, false, p.pos));
                 analysis_.patterns[&p] = {nullptr, {{p.path, {}, domain.type}}, {}};
+            } else if (p.kind == Pattern::Kind::Tuple) {
+                analysis_.patterns[&p] = resolve_tuple_pattern(p, t, names);
             } else if (p.kind != Pattern::Kind::Wildcard) {
                 if (is_enum(t) && (p.kind == Pattern::Kind::Variant || none_variant)) {
                     PatternInfo info = resolve_variant_pattern(p, *t.structure, names);
@@ -3439,10 +3556,11 @@ private:
         const bool shared = bound && bound->shared_structure && is_enum(*bound);
         const Type subject = shared ? check_name(input, scope, true) :
             check_expr(input, scope, !conditional || integer_patterns(e.arms.front().patterns));
-        if (!conditional && is_protected(subject) && !is_enum(subject))
+        const bool tuple = subject.kind == Kind::Struct && subject.structure->tuple;
+        if (!conditional && is_protected(subject) && !is_enum(subject) && !tuple)
             fail(e.args.front().pos, "E_PHI", "match cannot inspect a protected subject");
         if (!conditional && subject.kind != Kind::Bool && subject.kind != Kind::Int32 && subject.kind != Kind::Text &&
-            subject.kind != Kind::Never && subject.kind != Kind::JobPriority && !is_enum(subject))
+            subject.kind != Kind::Never && subject.kind != Kind::JobPriority && !is_enum(subject) && !tuple)
             fail(e.args.front().pos, "E_TYPE", "match subject must be bool, i32, str or an enum, got " + type_text(subject));
         if (subject.kind == Kind::Void) fail(e.args.front().pos, "E_TYPE", "a pattern requires a value");
         Type type = subject;
@@ -3745,6 +3863,40 @@ private:
         return record(e, std::move(info));
     }
 
+    Type check_tuple(const Expr& e, const Scope& scope, const Type* expect) {
+        const auto* expected = expect && expect->kind == Kind::Struct && expect->structure->tuple
+            ? expect->structure : nullptr;
+        if (expected && e.args.size() != expected->fields.size())
+            fail(e.pos, "E_TYPE", "tuple expects " + std::to_string(expected->fields.size()) +
+                 " elements but receives " + std::to_string(e.args.size()));
+        ExprInfo info;
+        std::vector<Type> fields;
+        bool exits = false;
+        for (std::size_t i = 0; i < e.args.size(); ++i) {
+            const Expr& arg = e.args[i];
+            Type value = expected ? check_expected(arg, scope, expected->fields.at(i)) : check_expr(arg, scope);
+            info.field_indices.push_back(i);
+            if (value.kind == Kind::Never) { exits = true; continue; }
+            require_storable_text(value, arg.pos);
+            if (!storable_option_payload(value))
+                fail(arg.pos, "E_TYPE", "a tuple element must be a storable value type");
+            if (expected) {
+                const Type& want = expected->fields[i];
+                require_signature_type(want, value, arg.pos, "tuple element " + std::to_string(i));
+                if (leaf_type(value).quantity && !leaf_type(want).quantity)
+                    fail(arg.pos, "E_UNIT", "declare the tuple element as f64[1] to retain its unit");
+            }
+            fields.push_back(std::move(value));
+        }
+        if (exits) {
+            info.type = simple_type(Kind::Never);
+            return record(e, std::move(info));
+        }
+        info.type = struct_type(expected ? *expected : tuple_type(std::move(fields), e.pos));
+        note_drops(info.type, e.pos);
+        return record(e, std::move(info));
+    }
+
     Type check_variant(const Expr& e, const Scope& scope, const StructInfo& owner, VariantForm form) {
         const VariantInfo& variant = lookup_variant(owner, e.text, e.pos);
         if (variant.decl->form != form) fail(e.pos, "E_TYPE", "constructor form does not match variant `" + e.text + "`");
@@ -3814,7 +3966,10 @@ private:
                  "field `" + e.text + "` is not available on " + type_text(receiver));
         }
         const auto& structure = *receiver.structure;
-        const auto found = structure.field_indices.find(e.text);
+        const bool numbered = !e.text.empty() && is_decimal_integer(e.text);
+        if (numbered && !structure.tuple)
+            fail(e.pos, "E_TYPE", "a numbered field needs a tuple, got " + type_text(receiver));
+        const auto found = structure.field_indices.find(field_key(e.text));
         if (found == structure.field_indices.end()) {
             if (structure.decl->omitted_body) omitted_field(structure, e.text, e.pos);
             fail(e.pos, "E_NAME", "`" + spelled(structure, e.pos.file) + "` has no field `" + e.text + "`");
@@ -6077,6 +6232,7 @@ private:
 
     bool matches(const Pattern& p, const Value& subject) const {
         switch (p.kind) {
+        case Pattern::Kind::Tuple:
         case Pattern::Kind::Wildcard: return true;
         case Pattern::Kind::String: return subject.text == p.literal;
         case Pattern::Kind::Binding:
@@ -6110,7 +6266,7 @@ private:
         if (entry == analysis_.patterns.end()) return keep;
         for (const auto& b : entry->second.bindings) {
             Value* field = &subject;
-            for (const auto& step : b.path) field = &field->object->slots.at(1 + step.field);
+            for (const auto& step : b.path) field = &field->object->slots.at(step.slot());
             env.locals.emplace(b.name, Local(*field, keep));
             if (!borrow && field->object) {
                 adopt_at(keep++, *field);
@@ -6324,6 +6480,7 @@ private:
             co_return co_await eval_scope(e, env);
         }
         case Expr::Kind::Construct: co_return co_await construct(e, meta, env);
+        case Expr::Kind::Tuple: co_return co_await construct(e, meta, env);
         case Expr::Kind::Format: {
             Value v;
             for (const Expr& part : e.args) {
@@ -6972,6 +7129,8 @@ struct CellMetadata {
             return true;
         if (leaf.kind != Kind::Struct) return false;
         if (leaf.structure == marker) return true;
+        if (leaf.structure->tuple)
+            return std::ranges::any_of(leaf.structure->fields, [&](const Type& field) { return keeps_marker(field, marker); });
         if (is_option(leaf)) return keeps_marker(option_payload(*leaf.structure), marker);
         if (!is_checked_result(leaf)) return false;
         return keeps_marker(result_success_type(*leaf.structure), marker) ||
@@ -7001,9 +7160,11 @@ struct CellMetadata {
         };
         collect_expired(analysis.explicit_results);
         collect_expired(analysis.options);
+        collect_expired(analysis.tuples);
         const auto is_expired = [&](const auto& entry) { return expired.contains(&entry.second.info); };
         std::erase_if(analysis.explicit_results, is_expired);
         std::erase_if(analysis.options, is_expired);
+        std::erase_if(analysis.tuples, is_expired);
         std::erase_if(markers, [&](const auto& marker) {
             return unused.contains(&marker->info);
         });
@@ -7193,6 +7354,12 @@ std::size_t detail::GenericEnumHash::operator()(const GenericEnumKey& key) const
     return hash;
 }
 
+std::size_t detail::TupleHash::operator()(const std::vector<GenericEnumKey>& key) const {
+    std::size_t hash = key.size();
+    for (const auto& field : key) hash = hash * 31 + GenericEnumHash{}(field);
+    return hash;
+}
+
 detail::Analysis detail::analyze(const Program& program, bool require_main, Callers* callers, Effects* effects,
                                  const MarkerIdentities* markers) {
     Analysis analysis;
@@ -7271,6 +7438,11 @@ std::string detail::type_identity(const Type& type) {
     if (type.kind == Kind::Struct) {
         const StructInfo& structure = *type.structure;
         if (&structure == checked_error_type().structure) return "builtin:Error";
+        if (structure.tuple) {
+            std::string identity = "(";
+            for (const auto& field : structure.fields) identity += type_identity(field) + ",";
+            return identity + ")";
+        }
         if (structure.vector_element) return "Vec<" + type_identity(*structure.vector_element) + ">";
         if (structure.coordinate_marker) return "struct:" + structure.coordinate_marker->qualified_name;
         return "nominal:" + scoped_name(structure.decl->pos.file, structure.decl->name);

@@ -73,7 +73,7 @@ enum class VariantForm { Unit, Tuple, Record };
 struct PatternField;
 
 struct Pattern {
-    enum class Kind { Wildcard, Boolean, Integer, Variant, Binding, String, JobPriority };
+    enum class Kind { Wildcard, Boolean, Integer, Variant, Binding, String, JobPriority, Tuple };
     Kind kind;
     Position pos;
     std::int32_t lo = 0, hi = 0; // 양 끝을 포함하는 범위이며, false와 true는 0과 1이다.
@@ -86,7 +86,7 @@ struct Pattern {
     std::optional<Position> unit_payload{}; // 명시한 `()`이며, 런타임 슬롯은 없다.
     bool contextual_none = false; // 조건·페이로드의 맨이름 None은 Option에서만 변형이다.
 
-    bool tests_value() const { return kind != Kind::Wildcard && kind != Kind::Binding; }
+    bool tests_value() const { return kind != Kind::Wildcard && kind != Kind::Binding && kind != Kind::Tuple; }
 };
 
 struct PatternField {
@@ -119,6 +119,7 @@ struct Expr {
         Repeat,  // [value; N]; args = 초기화 식, text = 리터럴 길이 숫자이며, pos는 '[' 위치다.
         Index,   // receiver[index]; args = receiver, index이며, pos는 여는 '[' 위치다.
         Construct, // text는 구조체 이름이고, 필드와 초기화 인자는 소스 순서를 따른다.
+        Tuple,     // 익명 레코드의 원소는 args에 소스 순서대로 있다.
         Field,     // text는 필드 이름이고, args[0]은 수신자다.
         Await,     // operand.await; args[0]은 피연산자이고, pos는 'await' 위치다.
         Scope,     // task::scope(async |text| block); args[0]은 Block이고, pos는 'task' 위치다.
@@ -364,6 +365,12 @@ inline bool is_builtin_namespace(std::string_view qualifier) {
 
 inline bool is_comparison(std::string_view op) {
     return op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">=";
+}
+
+inline std::string field_key(const std::string& name) {
+    if (!name.starts_with('0')) return name;
+    const auto first = name.find_first_not_of('0');
+    return first == std::string::npos ? "0" : name.substr(first);
 }
 
 inline bool is_short_circuit(std::string_view op) {

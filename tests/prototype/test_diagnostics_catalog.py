@@ -1235,7 +1235,7 @@ MAX_ERRORS_CASES = (
 # MIR_SWITCHES의 네 열거형 값마다 그 값을 담은 프로그램을 `run --engine mir`로 실행해 E_MIR 없이 정해진 출력이 나오는지
 # 고정한다. mir는 (switch 대상, "열거값 …")이며 열거값마다 맡은 행이 정확히 하나다(test_mir_cases_cover_each_value_once).
 # 한 행이 여러 값을 맡는 것은 같은 프로그램을 되풀이하지 않기 위해서다. 각 행의 값이 실제로 해당 switch에 닿는다는 것은
-# 작성할 때 switch 머리에 도달 기록을 넣은 저장소 밖 사본으로 확인했다(예외: Construct는 e.kind switch(mir_lower.cpp:776)
+# 작성할 때 switch 머리에 도달 기록을 넣은 저장소 밖 사본으로 확인했다(예외: Construct·Tuple은 e.kind switch(mir_lower.cpp:776)
 # 앞의 구조체 분기(:753)가, Method::Spawn·SpawnJob은 메서드 switch(:894) 앞의 전용 분기(:835, :857에서 반환)가 맡아 각
 # switch에 닿지 않고, Method::None은 수신자에서 흐름이 끝나 switch에 닿지 않는다. Cell 생성·읽기·쓰기는 스칼라 슬롯용
 # 전용 경로에서 낮춘다. 클로저 식과 Closure 타입은 지역 let에서 처리한다).
@@ -1263,7 +1263,7 @@ MIR_CASES = (
          "    while let Next::More(v) = step(k) { io::println(v + 10); k += 1; }\n}\n",
          (0, "1\n3\n0\n1\n10\n11\n", ""), MIR,
          mir=(("type.kind", "Range"), ("e.kind", "While WhileLet For Break Continue Range"))),
-    Case("OK-mir-structs-and-patterns", "구조체·열거형 생성(식 switch 앞의 구조체 분기), 필드 읽기, .clone(), 가드 있는 match와 "
+    Case("OK-mir-structs-and-patterns", "구조체·열거형·튜플 생성(식 switch 앞의 구조체 분기), 필드 읽기, .clone(), 가드 있는 match와 "
          "if let을 MIR이 낮춘다", f"{MIR_BASIS}, :752 (구조체·변형 생성); examples/enum.sal",
          "module m;\nstruct Dose { mg: i32; label: str; }\nenum Kind { Bolus(i32), Drip }\nfn main() {\n"
          "    let d = Dose { mg: 5, label: \"a\" };\n    let copy = d.label.clone();\n    io::println(f\"{d.mg} {copy}\");\n"
@@ -1271,9 +1271,9 @@ MIR_CASES = (
          "    let text = match k { Kind::Bolus(n) if n > 3 => \"big\", Kind::Bolus(n) => \"small\", Kind::Drip => \"drip\" };\n"
          "    io::println(text);\n    if let Kind::Drip = Kind::Drip { io::println(\"drip\"); }\n"
          "    let maybe: Dose? = Some(Dose { mg: 5, label: \"a\" });\n"
-         "    if let Some(5) = maybe?.mg {}\n}\n",
-         (0, "5 a\nbig\ndrip\n", ""), MIR,
-         mir=(("type.kind", "Struct"), ("e.kind", "Match IfLet Construct Field OptionalChain ChainValue"),
+         "    if let Some(5) = maybe?.mg {}\n    let (number, _) = (7, true); io::println(number);\n}\n",
+         (0, "5 a\nbig\ndrip\n7\n", ""), MIR,
+         mir=(("type.kind", "Struct"), ("e.kind", "Match IfLet Construct Field OptionalChain ChainValue Tuple"),
               ("meta.method", "Clone"))),
     Case("OK-mir-arrays", "배열 리터럴·반복 배열·첨자와 .len() 메서드 식을 MIR이 낮춘다",
          f"{MIR_BASIS}; docs/usage.md#고정-길이-배열에서-원소-읽기",
