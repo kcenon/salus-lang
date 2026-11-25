@@ -1573,6 +1573,8 @@ private:
         } else if (e.kind == K::Cast) {
             if (meta.i32_scale != 1) {
                 op = Op::ScaleI32;
+            } else if (meta.i64_scale != 1) {
+                op = Op::ScaleI64;
             } else if (fn_.slots.at(args.front()) == type) {
                 if (type != Type::F64) return args.front();
                 op = Op::Scale; // 따로 반올림되는 곱셈을 한 뒤 아핀 오프셋을 더한다.
@@ -1672,6 +1674,7 @@ private:
             i.offset = meta.offset;
         }
         if (op == Op::ScaleI32) i.integer = meta.i32_scale;
+        if (op == Op::ScaleI64) i.i64_scale = meta.i64_scale;
         if (op == Op::Integer) i.integer = analysis_.exprs.at(&e.args.front()).type.length;
         if (op == Op::Print) i.text = display_unit(e.args.front());
         if (op == Op::Format) {

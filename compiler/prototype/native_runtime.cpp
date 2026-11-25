@@ -17,6 +17,10 @@ void salus_write_i32_quantity(std::int32_t n, const char* unit, std::int64_t siz
 }
 void salus_write_u32(std::uint32_t n) { std::cout << std::to_string(n) << '\n'; }
 void salus_write_i64(std::int64_t n) { std::cout << std::to_string(n) << '\n'; }
+void salus_write_i64_quantity(std::int64_t n, const char* unit, std::int64_t size) {
+    std::cout << std::to_string(n) << ' ';
+    std::cout.write(unit, size).put('\n');
+}
 void salus_write_f64(double n) { std::cout << salus::format_number(n) << '\n'; }
 void salus_write_quantity(double n, const char* unit, std::int64_t size) {
     std::cout << salus::format_number(n) << ' ';

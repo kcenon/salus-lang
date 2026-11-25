@@ -134,7 +134,7 @@ struct Atom {
 // unit_text 출력 순서대로 나열한다: %, 질량, 길이/부피, 압력, 온도, 시간.
 // Dimension은 {mass, time, length, temperature}이다.
 // 100 = 2^2 5^2, 1000 = 2^3 5^3, 60 = 2^2 3 5, 3600 = 2^4 3^2 5^2, 5/9 = 3^-2 5.
-constexpr std::array<Atom, 19> kAtoms{{
+constexpr std::array<Atom, 20> kAtoms{{
     {"%", {0, 0, 0, 0}, {-2, 0, -2}},
     {"ug", {1, 0, 0, 0}, {-6, 0, -6}},
     {"mg", {1, 0, 0, 0}, {-3, 0, -3}},
@@ -151,6 +151,7 @@ constexpr std::array<Atom, 19> kAtoms{{
     {"[degR]", {0, 0, 0, 1}, {0, -2, 1}},
     {"Cel", {0, 0, 0, 1}, {0, 0, 0}, {27315, 100}, "K", "Cel::from_absolute"},
     {"[degF]", {0, 0, 0, 1}, {0, -2, 1}, {45967, 180}, "[degR]", "DegF::from_absolute"},
+    {"ns", {0, 1, 0, 0}, {-9, 0, -9}},
     {"ms", {0, 1, 0, 0}, {-3, 0, -3}},
     {"s", {0, 1, 0, 0}, {0, 0, 0}},
     {"min", {0, 1, 0, 0}, {2, 1, 1}},
@@ -158,7 +159,7 @@ constexpr std::array<Atom, 19> kAtoms{{
 }};
 
 constexpr const char* kSupportedList =
-    "1, %, ug, mg, g, kg, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg]";
+    "1, %, ug, mg, g, kg, ns, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg]";
 
 const Atom* find_atom(std::string_view symbol) {
     for (const Atom& atom : kAtoms) {
@@ -583,9 +584,10 @@ UnitConversion unit_conversion(const Unit& from, const Unit& to, Position pos,
     return UnitConversion{*scale, *shift};
 }
 
-std::int64_t i32_unit_scale(const Unit& from, const Unit& to, Position pos) {
-    const auto typed_i32 = [](const Unit& unit) { return "i32[" + unit_text(unit) + "]"; };
-    const auto prefix = "cannot convert " + typed_i32(from) + " to " + typed_i32(to) + " with `as`: ";
+static std::uint64_t integer_unit_scale(const Unit& from, const Unit& to, Position pos,
+                                        std::uint64_t limit, std::string_view type) {
+    const auto typed = [&](const Unit& unit) { return std::string(type) + "[" + unit_text(unit) + "]"; };
+    const auto prefix = "cannot convert " + typed(from) + " to " + typed(to) + " with `as`: ";
     const Analysis source = analyse(from), target = analyse(to);
     if (!(source.dim == target.dim)) fail(pos, prefix + "the units measure different quantities");
     const Atom* from_point = point_atom(from);
@@ -597,15 +599,23 @@ std::int64_t i32_unit_scale(const Unit& from, const Unit& to, Position pos) {
     const PrimeScale scale = source.scale - target.scale;
     for (const auto exponent : scale)
         if (exponent < 0) fail(pos, prefix + "integer unit conversion would divide and could lose a remainder");
-    std::int64_t factor = 1;
+    std::uint64_t factor = 1;
     for (std::size_t i = 0; i < scale.size(); ++i) {
-        const auto prime = static_cast<std::int64_t>(kScalePrimes[i]);
+        const auto prime = static_cast<std::uint64_t>(kScalePrimes[i]);
         for (auto remaining = scale[i]; remaining > 0; --remaining) {
-            if (factor > i32_unit_scale_limit / prime) return i32_unit_scale_limit;
+            if (factor > limit / prime) return limit;
             factor *= prime;
         }
     }
     return factor;
+}
+
+std::int64_t i32_unit_scale(const Unit& from, const Unit& to, Position pos) {
+    return static_cast<std::int64_t>(integer_unit_scale(from, to, pos, i32_unit_scale_limit, "i32"));
+}
+
+std::uint64_t i64_unit_scale(const Unit& from, const Unit& to, Position pos) {
+    return integer_unit_scale(from, to, pos, i64_unit_scale_limit, "i64");
 }
 
 double convert_unit_value(double value, double scale, double offset) {

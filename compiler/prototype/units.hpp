@@ -47,6 +47,8 @@ UnitConversion unit_conversion(const Unit& from, const Unit& to, Position pos,
 // 배율이 이 값 이상이면 0만 i32 범위에 들어간다. 2^31은 -1에 곱할 수 있다.
 inline constexpr std::int64_t i32_unit_scale_limit = (std::int64_t{1} << 31) + 1;
 std::int64_t i32_unit_scale(const Unit& from, const Unit& to, Position pos);
+inline constexpr std::uint64_t i64_unit_scale_limit = (std::uint64_t{1} << 63) + 1;
+std::uint64_t i64_unit_scale(const Unit& from, const Unit& to, Position pos);
 
 double convert_unit_value(double value, double scale, double offset);
 std::string unit_text(const Unit& unit);

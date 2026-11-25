@@ -116,4 +116,20 @@ std::int32_t eval_i32_scale(std::int32_t value, std::int64_t factor, Position po
     return static_cast<std::int32_t>(result);
 }
 
+std::int64_t eval_i64_scale(std::int64_t value, std::uint64_t factor, Position pos) {
+    if (factor == 0 || factor > i64_unit_scale_limit)
+        throw std::logic_error("eval_i64_scale: invalid scale factor");
+    constexpr auto max = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+    constexpr auto min_magnitude = max + 1;
+    const bool negative = value < 0;
+    // INT64_MIN의 양의 크기는 u64에서 계산한다. 검사 전에는 부호 있는 곱셈을 하지 않는다.
+    const auto magnitude = negative ? std::uint64_t{0} - static_cast<std::uint64_t>(value) : static_cast<std::uint64_t>(value);
+    if (magnitude > (negative ? min_magnitude : max) / factor)
+        throw Diagnostic{pos, "E_RUNTIME", "i64 unit conversion overflow"};
+    const auto product = magnitude * factor;
+    if (product == min_magnitude) return std::numeric_limits<std::int64_t>::min();
+    const auto converted = static_cast<std::int64_t>(product);
+    return negative ? -converted : converted;
+}
+
 } // namespace salus

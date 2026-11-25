@@ -282,6 +282,10 @@ bool is_i32_quantity(const Type& type) {
     return type.kind == Kind::Int32 && type.quantity;
 }
 
+bool is_i64_quantity(const Type& type) {
+    return type.kind == Kind::Int64 && type.quantity;
+}
+
 const Type* literal_context(const Type& t) {
     return t.kind == Kind::Array || t.kind == Kind::Int64 || is_unsigned_integer(t.kind) || is_i32_quantity(t) ||
         (t.kind == Kind::Text && t.owned_text) || is_checked_result(t) || is_option(t) || is_arc(t) ||
@@ -295,7 +299,7 @@ bool same_type(const Type& a, const Type& b) {
     switch (a.kind) {
     case Kind::Number:
         return a.unit == b.unit;
-    case Kind::Int32:
+    case Kind::Int32: case Kind::Int64:
         return a.quantity == b.quantity && a.unit == b.unit;
     case Kind::Point:
         return a.frame == b.frame;
@@ -382,7 +386,7 @@ std::string type_text(const Type& t) {
         return "f64[" + unit_text(t.unit) + "]";
     case Kind::Int32:
         return t.quantity ? "i32[" + unit_text(t.unit) + "]" : "i32";
-    case Kind::Int64: return "i64";
+    case Kind::Int64: return t.quantity ? "i64[" + unit_text(t.unit) + "]" : "i64";
     case Kind::UInt8: return "u8";
     case Kind::UInt16: return "u16";
     case Kind::UInt32: return "u32";
@@ -493,12 +497,12 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
         return array_type(std::move(element), length, pos);
     }
 
-    // f64[unit]/i32[unit]: 대괄호 내용은 변경 없이 parse_unit에 전달하므로, 두 원자를 구분하는
+    // 수량 타입(f64/i32/i64): 대괄호 내용은 변경 없이 parse_unit에 전달하므로, 두 원자를 구분하는
     // 공백(예: `m L`)은 합쳐지지 않고 진단된다.
     const std::size_t open = raw.find('[');
     const std::size_t close = raw.rfind(']');
     const auto quantity_kind = compact(raw.substr(0, open));
-    if (close != std::string_view::npos && open < close && (quantity_kind == "f64" || quantity_kind == "i32") &&
+    if (close != std::string_view::npos && open < close && (quantity_kind == "f64" || quantity_kind == "i32" || quantity_kind == "i64") &&
         is_blank(raw.substr(close + 1))) {
         const std::string_view inner = raw.substr(open + 1, close - open - 1);
         if (is_blank(inner)) {
@@ -506,6 +510,7 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
         }
         Type type = number_type(parse_unit(inner, pos), true);
         if (quantity_kind == "i32") type.kind = Kind::Int32;
+        else if (quantity_kind == "i64") type.kind = Kind::Int64;
         return type;
     }
 
@@ -1220,7 +1225,7 @@ private:
     }
 
     static bool constexpr_cast(const Expr& e) {
-        return e.kind == Expr::Kind::Cast && e.text.starts_with("i32[");
+        return e.kind == Expr::Kind::Cast && (e.text.starts_with("i32[") || e.text.starts_with("i64["));
     }
 
     void require_constant_expression(const Expr& e, const Scope* locals = nullptr) const {
@@ -1284,7 +1289,7 @@ private:
             fail(e.pos, "E_TYPE", "unsupported binary operator in constexpr fn");
         case K::Cast:
             if (constexpr_cast(e)) break;
-            fail(e.pos, "E_TYPE", "constexpr fn supports only i32 unit casts");
+            fail(e.pos, "E_TYPE", "constexpr fn supports only integer unit casts");
         default:
             fail(e.pos, "E_TYPE", "constexpr fn requires a pure scalar expression");
         }
@@ -1440,7 +1445,10 @@ private:
         } else if (constexpr_cast(e)) {
             const auto input = fold_constant(e.args.front(), scope, remaining);
             try {
-                info.i32_literal = eval_i32_scale(*input.i32_literal, info.i32_scale, e.pos);
+                if (info.type.kind == Kind::Int64)
+                    info.i64_literal = eval_i64_scale(*input.i64_literal, info.i64_scale, e.pos);
+                else
+                    info.i32_literal = eval_i32_scale(*input.i32_literal, info.i32_scale, e.pos);
             } catch (const Diagnostic& diagnostic) {
                 fail(diagnostic.pos, "E_TYPE", diagnostic.message + " in constant expression");
             }
@@ -3455,7 +3463,7 @@ private:
         }
         if (expected.kind == actual.kind) {
             switch (expected.kind) {
-            case Kind::Int32: {
+            case Kind::Int32: case Kind::Int64: {
                 const char* advice = !expected.quantity ? "; integer quantities cannot implicitly lose their units" :
                     !actual.quantity ? "; use a unit literal or attach the unit with `as`" :
                     "; conversion between integer units must be explicit";
@@ -3610,7 +3618,7 @@ private:
         return record(e, std::move(info));
     }
 
-    static const Expr* i32_quantity_literal(const Expr& e) {
+    static const Expr* integer_quantity_literal(const Expr& e) {
         const auto& candidate = e.kind == Expr::Kind::Unary && (e.text == "-" || e.text == "+") ? e.args.front() : e;
         return candidate.kind == Expr::Kind::Number && !candidate.unit.empty() && is_integer_literal(candidate.text)
             ? &candidate : nullptr;
@@ -3722,16 +3730,21 @@ private:
     std::optional<Type> check_i64_literal(const Expr& e, const Type& expected) {
         const bool negative = e.kind == Expr::Kind::Unary && e.text == "-";
         const Expr& literal = negative ? e.args.front() : e;
-        if (!is_bare_integer(literal)) return std::nullopt;
+        const Expr* quantity = expected.quantity ? integer_quantity_literal(e) : nullptr;
+        if (!quantity && !is_bare_integer(literal)) return std::nullopt;
 
         constexpr auto max = std::numeric_limits<std::int64_t>::max();
         constexpr auto min = std::numeric_limits<std::int64_t>::min();
-        const auto magnitude = parse_integer_magnitude(literal.text);
+        const auto magnitude = parse_integer_magnitude(quantity ? quantity->text : literal.text);
         if (!magnitude || *magnitude > static_cast<std::uint64_t>(max) + negative)
             fail(e.pos, "E_TYPE", "i64 literal is out of range [" + std::to_string(min) + ", " +
                                  std::to_string(max) + "]");
         ExprInfo info;
-        info.type = expected;
+        info.type = simple_type(Kind::Int64);
+        if (quantity) {
+            info.type.unit = parse_unit(quantity->unit, quantity->pos);
+            info.type.quantity = true;
+        }
         if (*magnitude > static_cast<std::uint64_t>(max)) info.i64_literal = min;
         else {
             const auto value = static_cast<std::int64_t>(*magnitude);
@@ -3742,7 +3755,7 @@ private:
 
     Type resolve_expr(const Expr& e, const Scope& scope, bool want_i32, const Type* expect) {
         if (expect && is_i32_quantity(*expect)) {
-            if (const auto* literal = i32_quantity_literal(e)) {
+            if (const auto* literal = integer_quantity_literal(e)) {
                 Type type = *expect;
                 if (is_blank(literal->unit)) fail_empty_unit(literal->pos);
                 type.unit = parse_unit(literal->unit, literal->pos);
@@ -4791,7 +4804,7 @@ private:
                 return 0;
         } else return 0;
         const Expr& payload = e.args.front();
-        if (payload.kind == Expr::Kind::String || is_integer_literal_tree(payload) || i32_quantity_literal(payload)) return 1;
+        if (payload.kind == Expr::Kind::String || is_integer_literal_tree(payload) || integer_quantity_literal(payload)) return 1;
         return option_literal_context(payload, scope);
     }
 
@@ -5978,7 +5991,7 @@ private:
                     fail(e.pos, "E_TYPE", ".into() on str needs an expected String type");
                 return check_owned_text_copy(e, receiver);
             }
-            if (!expect || expect->kind != Kind::Int64)
+            if (!expect || expect->kind != Kind::Int64 || expect->quantity)
                 fail(e.pos, "E_TYPE", ".into() needs an expected i64 type");
             if (!widens_to_i64(receiver.kind) || receiver.quantity)
                 fail(e.pos, "E_TYPE", "cannot convert " + type_text(receiver) + " to i64 with .into() without losing values");
@@ -6407,7 +6420,7 @@ private:
                     (left.kind == Kind::Int64 || is_unsigned_integer(left.kind) || (equality && is_option(left))))
                 ? check_expected(rhs, scope, left)
                 : check_expr(rhs, scope, integer_context || left.kind == Kind::Int32, quantity_context);
-        if (is_i32_quantity(right) && left.kind == Kind::Number && i32_quantity_literal(lhs))
+        if (is_i32_quantity(right) && left.kind == Kind::Number && integer_quantity_literal(lhs))
             left = check_expected(lhs, scope, right);
         if (comparison && (right.kind == Kind::Int64 || is_unsigned_integer(right.kind)) &&
             left.kind == Kind::Number)
@@ -6682,7 +6695,8 @@ private:
         // `as i32`는 리터럴 산술에 정수 문맥을 제공하고,
         // 배열 대상은 배열 리터럴의 기대 타입 문맥이 된다.
         const Type target = scoped_type(e.text, e.pos);
-        const Type source = check_expected(e.args[0], scope, target);
+        const Expr& operand = e.args.front();
+        const Type source = check_expected(operand, scope, target);
         if (target.kind == Kind::Void) {
             fail(e.pos, "E_TYPE", "cannot cast to void");
         }
@@ -6709,6 +6723,23 @@ private:
             fail(e.pos, "E_TYPE",
                  "a cast cannot create protected data from " + type_text(source) +
                      "; construct it with `Phi::new(...)`");
+        }
+        if (is_i64_quantity(source) || is_i64_quantity(target)) {
+            if (!target.quantity)
+                fail(e.pos, "E_UNIT", "cannot cast " + type_text(source) + " to " + type_text(target) +
+                     "; an integer quantity cannot drop its unit");
+            if (target.kind != Kind::Int64)
+                fail(e.pos, "E_TYPE", "cannot cast " + type_text(source) + " to " + type_text(target) +
+                     " without losing values");
+            if (source.kind != Kind::Int64)
+                fail(e.pos, "E_TYPE", "cannot cast " + type_text(source) + " to " + type_text(target) +
+                     "; making an i64 quantity requires an i64 value or a unit-tagged integer literal");
+            if (source.quantity) info.i64_scale = i64_unit_scale(source.unit, target.unit, e.pos);
+            if (const auto literal = analysis_.exprs.at(&operand).i64_literal) {
+                try { info.i64_literal = eval_i64_scale(*literal, info.i64_scale, e.pos); }
+                catch (const Diagnostic& error) { fail(error.pos, "E_TYPE", error.message + " in constant expression"); }
+            }
+            return record(e, std::move(info));
         }
         if (is_i32_quantity(source) || is_i32_quantity(target)) {
             if (is_i32_quantity(source) && target.kind == Kind::Number && target.quantity && source.unit == target.unit)
@@ -6975,7 +7006,7 @@ std::string display(const Value& value, const Type& type) {
     case Kind::Int32:
         return std::to_string(value.integer) + (type.unit.symbols.empty() ? "" : " " + unit_text(type.unit));
     case Kind::Int64:
-        return std::to_string(value.i64);
+        return std::to_string(value.i64) + (type.unit.symbols.empty() ? "" : " " + unit_text(type.unit));
     case Kind::UInt8: case Kind::UInt16: case Kind::UInt32:
         return std::to_string(unsigned_value(value, type.kind));
     case Kind::Range:
@@ -7862,7 +7893,7 @@ private:
                 co_return v;
             }
             if (meta.type.kind == Kind::Int64) {
-                v.i64 = to_i64(v, source);
+                v.i64 = eval_i64_scale(to_i64(v, source), meta.i64_scale, e.pos);
                 co_return v;
             }
             if (is_unsigned_integer(source)) {

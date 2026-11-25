@@ -99,6 +99,7 @@ void salus_format_append(Text* output, std::int32_t kind, const void* source_slo
         break;
     case FormatKind::I64:
         result += std::to_string(read_slot<std::int64_t>(source_slot));
+        if (!name.empty()) { result += ' '; result += name; }
         break;
     case FormatKind::Range:
         result += read_slot<salus::I32Range>(source_slot).text();

@@ -1929,7 +1929,7 @@ private:
             if (probe.next().kind != Tok::Ident) return false;
             after = probe.next();
         }
-        if ((first.text == "f64" || first.text == "i32") && after.kind == Tok::Punct && after.text == "[") {
+        if ((first.text == "f64" || first.text == "i32" || first.text == "i64") && after.kind == Tok::Punct && after.text == "[") {
             int brackets = 1;
             while (brackets && after.kind != Tok::End) {
                 after = probe.next(nullptr, true);
@@ -2039,16 +2039,16 @@ private:
         // 내장 타입 철자여도 되므로, 예약어와 내장 이름공간(`task::Priority` 등)이 아니면 모듈 경로다.
         if (next_is_path_separator() && !is_reserved(name) && !is_builtin_namespace(name)) {
             parse_named_type(type, in_cast);
-        } else if (name == "f64" || name == "i32") {
+        } else if (name == "f64" || name == "i32" || name == "i64") {
             advance();
             type.name = name;
             if (is_punct("[")) type.name += "[" + parse_unit() + "]";
-        } else if (name == "i64" || name == "u8" || name == "u16" || name == "u32" || name == "str" || name == "String" ||
+        } else if (name == "u8" || name == "u16" || name == "u32" || name == "str" || name == "String" ||
                    name == "void" || name == "PatientId" || name == "bool") {
             advance();
             type.name = name;
-            if ((name == "i64" || name == "u8" || name == "u16" || name == "u32" || name == "bool") && is_punct("[")) {
-                syntax_error(cur_.pos, "unit annotations in this prototype require f64[unit] or i32[unit]");
+            if ((name == "u8" || name == "u16" || name == "u32" || name == "bool") && is_punct("[")) {
+                syntax_error(cur_.pos, "unit annotations in this prototype require f64[unit], i32[unit] or i64[unit]");
             }
         } else if (name == "Point3") {
             advance();
@@ -2155,7 +2155,7 @@ private:
     void parse_named_type(TypeRef& type, bool in_cast, std::string_view context = "a type name") {
         type.name = expect_type_path(context);
         if (is_punct("[")) {
-            syntax_error(cur_.pos, "unit annotations in this prototype require f64[unit] or i32[unit]");
+            syntax_error(cur_.pos, "unit annotations in this prototype require f64[unit], i32[unit] or i64[unit]");
         }
         if (is_punct("<") && (!in_cast || single_type_cast_argument())) {
             DepthGuard guard(*this, type.pos);

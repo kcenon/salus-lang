@@ -568,14 +568,14 @@ private:
     // 타입이 렌더링 방식을 고른다. 보호 바이트, 집합체, 핸들,
     // unit 값은 절대 렌더링하지 않는다. 텍스트 바이트는 그대로 덧붙인다.
     static void display(const Module& module, std::string& text, Type type, std::string_view unit, const Value& value) {
-        if (!unit.empty() && type != Type::F64 && type != Type::I32)
+        if (!unit.empty() && type != Type::F64 && type != Type::I32 && type != Type::I64)
             throw std::logic_error("mir::run: unit suffix on a non-quantity display");
         switch (type.kind) {
-        case Type::I32:
+        case Type::I32: case Type::I64:
             text += std::to_string(integer_value(value));
             if (!unit.empty()) { text += ' '; text += unit; }
             return;
-        case Type::I64: case Type::U8: case Type::U16: case Type::U32: text += std::to_string(integer_value(value)); return;
+        case Type::U8: case Type::U16: case Type::U32: text += std::to_string(integer_value(value)); return;
         case Type::Range: text += as<I32Range>(value).text(); return;
         case Type::Bool: text += as<bool>(value) ? "true" : "false"; return;
         case Type::Text: text += as<std::string>(value); return;
@@ -868,6 +868,13 @@ void Machine::step() {
     }
     case Op::ScaleI32:
         try { store(frame, inst.dst, eval_i32_scale(as<std::int32_t>(arg(frame, inst, 0)), inst.integer, inst.pos)); }
+        catch (const Diagnostic& error) {
+            hit("panic.integer-overflow", inst.pos);
+            fail("overflow", inst.pos, error.message);
+        }
+        break;
+    case Op::ScaleI64:
+        try { store(frame, inst.dst, eval_i64_scale(as<std::int64_t>(arg(frame, inst, 0)), inst.i64_scale, inst.pos)); }
         catch (const Diagnostic& error) {
             hit("panic.integer-overflow", inst.pos);
             fail("overflow", inst.pos, error.message);

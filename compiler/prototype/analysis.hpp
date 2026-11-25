@@ -58,8 +58,8 @@ struct ClosureInfo;
 // 같은 수치라도 단위·좌표계·배열 요소가 다르면 다른 타입이다. 분류값과 그에 딸린 정보를 함께 비교한다.
 struct Type {
     Kind kind = Kind::Void;
-    Unit unit;                  // Number와 Int32에 쓰며 비어 있으면 무차원이다.
-    // Number와 Int32에서 양(quantity)이면 참이다. 즉 단위와 함께 작성되었거나(f64[1]과 0.25[1]
+    Unit unit;                  // Number와 부호 있는 정수에 쓰며 비어 있으면 무차원이다.
+    // Number와 부호 있는 정수에서 양(quantity)이면 참이다. 즉 단위와 함께 작성되었거나(f64[1]과 0.25[1]
     // 포함) 그러한 값에서 유도된 경우다. 태그가 없는 순수 f64이면 거짓이며, 이 값의
     // 크기에는 척도가 없고 `as`로 어떤 단위든 그대로 붙일 수 있다.
     bool quantity = false;
@@ -167,6 +167,7 @@ struct ExprInfo {
     bool parameter_default = false;
     double number = 1.0;              // 리터럴 값, 또는 숫자 캐스트 / FromAbsolute의 척도 계수다.
     double offset = 0.0;              // 숫자 캐스트 / FromAbsolute의 덧셈 오프셋이다(아핀 단위).
+    std::uint64_t i64_scale = 1;       // i64 수량의 정확한 척도 계수 또는 범위 상한이다.
     std::int64_t i32_scale = 1;        // 정수 수량 캐스트의 정확한 척도 계수 또는 범위 상한이다.
     Builtin builtin = Builtin::None;  // Call의 해석된 내장 함수다.
     live_io::Op live_op = live_io::Op::BytesNew;

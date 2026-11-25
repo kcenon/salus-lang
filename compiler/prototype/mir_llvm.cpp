@@ -252,6 +252,7 @@ struct RuntimeUse {
     bool write_i32_quantity = false;
     bool write_u32 = false;
     bool write_i64 = false;
+    bool write_i64_quantity = false;
     bool write_range = false;
     bool write_f64 = false;
     bool write_quantity = false;
@@ -355,6 +356,7 @@ struct RuntimeUse {
             {write_i32_quantity, "declare void @salus_write_i32_quantity(i32, ptr, i64)"},
             {write_u32, "declare void @salus_write_u32(i32)"},
             {write_i64, "declare void @salus_write_i64(i64)"},
+            {write_i64_quantity, "declare void @salus_write_i64_quantity(i64, ptr, i64)"},
             {write_range, "declare void @salus_write_range(ptr)"},
             {write_f64, "declare void @salus_write_f64(double)"},
             {write_quantity, "declare void @salus_write_quantity(double, ptr, i64)"},
@@ -1078,6 +1080,25 @@ private:
             line(wide + " = sext i32 " + value + " to i64");
             line(product + " = mul nsw i64 " + wide + ", " + std::to_string(ins.integer));
             store(ins.dst, Type::I32, checked_i32(product, ins.pos, "i32 unit conversion overflow"));
+            return;
+        }
+        case Op::ScaleI64: {
+            const Index src = arg(ins, 0);
+            if (slot_type(src) != Type::I64 || slot_type(ins.dst) != Type::I64 ||
+                ins.i64_scale == 0 || ins.i64_scale > i64_unit_scale_limit) invalid("invalid i64 unit scale");
+            const std::string value = load(src);
+            const std::string wide = temp();
+            const std::string product = temp();
+            const std::string result = temp();
+            const std::string back = temp();
+            const std::string ok = temp();
+            line(wide + " = sext i64 " + value + " to i128");
+            line(product + " = mul nsw i128 " + wide + ", " + std::to_string(ins.i64_scale));
+            line(result + " = trunc i128 " + product + " to i64");
+            line(back + " = sext i64 " + result + " to i128");
+            line(ok + " = icmp eq i128 " + back + ", " + product);
+            check(ok, ins.pos, "panic.integer-overflow", "i64 unit conversion overflow");
+            store(ins.dst, Type::I64, result);
             return;
         }
         case Op::Protect: {
@@ -2089,14 +2110,23 @@ private:
     void print(const Instruction& ins) {
         const Index src = arg(ins, 0);
         const Type type = slot_type(src);
-        if (!ins.text.empty() && type != Type::F64 && type != Type::I32) {
+        if (!ins.text.empty() && type != Type::F64 && type != Type::I32 && type != Type::I64) {
             invalid("unit suffix on a non-quantity print");
         }
         switch (type.kind) {
-        case Type::I64:
-            ctx_.runtime.write_i64 = true;
-            print_call("@salus_write_i64", "i64 " + load(src));
+        case Type::I64: {
+            const std::string value = load(src);
+            if (ins.text.empty()) {
+                ctx_.runtime.write_i64 = true;
+                print_call("@salus_write_i64", "i64 " + value);
+            } else {
+                ctx_.runtime.write_i64_quantity = true;
+                const std::string unit = ctx_.pool.bytes(ins.text);
+                print_call("@salus_write_i64_quantity", "i64 " + value + ", ptr " + unit + ", i64 " +
+                           std::to_string(ins.text.size()));
+            }
             return;
+        }
         case Type::U32:
             ctx_.runtime.write_u32 = true;
             print_call("@salus_write_u32", "i32 " + load(src));
@@ -2201,7 +2231,7 @@ private:
             const Index slot = arg(ins, i);
             const Type type = slot_type(slot);
             std::string label = ins.format_units[i];
-            if (!label.empty() && type != Type::F64 && type != Type::I32) invalid("format unit on a non-quantity operand");
+            if (!label.empty() && type != Type::F64 && type != Type::I32 && type != Type::I64) invalid("format unit on a non-quantity operand");
             FormatKind kind;
             switch (type.kind) {
             case Type::Text: kind = FormatKind::Text; break;

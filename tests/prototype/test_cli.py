@@ -15915,6 +15915,77 @@ fn main() {
                 self.reject(program(body), "E_UNIT")
         self.valid(program("let x: f64[mg / h] = 10[mg / h]; io::println(x);"), "10 mg/h\n")
 
+    def test_i64_quantity_uses_full_width_at_compile_time_and_runtime(self):
+        source = """module proof;
+const EXACT: i64[ns] = 9007199254740993[ns];
+const SECONDS: i64[s] = -9223372036[s];
+const NANOS: i64[ns] = SECONDS as i64[ns];
+const MILLIS: i64[ns] = convert(500[ms]);
+constexpr fn convert(x: i64[ms]) -> i64[ns] { x as i64[ns] }
+fn seconds(x: i64[s]) -> i64[ns] { x as i64[ns] }
+fn edge(x: i64[ug31.mg.[degR]63.h63]) -> i64[g32.K63.s63] { x as i64[g32.K63.s63] }
+fn huge(x: i64[kg64]) -> i64[mg64] { x as i64[mg64] }
+fn main() {
+    let a: [i64[ns]; 2] = [EXACT, 9223372036854775807[ns]];
+    let wrapped: Option<i64[ns]> = Some(-9223372036854775808[ns]);
+    let extra = 9007199254740993 as i64[ns];
+    io::println(extra == a[0]);
+    io::println(extra > 9007199254740992[ns]);
+    io::println(f"{extra} {a[1]}");
+    io::println(NANOS);
+    io::println(MILLIS);
+    io::println(seconds(9223372036[s]));
+    io::println(edge(-1[ug31.mg.[degR]63.h63]));
+    io::println(huge(0[kg64]) == 0[mg64]);
+    if let Some(low) = wrapped { io::println(low); }
+}
+"""
+        expected = (0, "true\ntrue\n9007199254740993 ns 9223372036854775807 ns\n"
+                    "-9223372036000000000 ns\n500000000 ns\n9223372036000000000 ns\n"
+                    "-9223372036854775808 g32.K63.s63\ntrue\n-9223372036854775808 ns\n", "")
+        self.write(source)
+        self.assert_engines(expected)
+        formatted = self.fmt(source.encode())
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, b""))
+        self.assertEqual(self.fmt(formatted.stdout).stdout, formatted.stdout)
+        self.write(formatted.stdout.decode())
+        self.assert_engines(expected)
+        ir = invoke("emit-llvm", self.source)
+        self.assertEqual((ir.returncode, ir.stderr), (0, ""))
+        self.assertRegex(ir.stdout, r"mul nsw i128 .*?, 9223372036854775808")
+        self.assertIn("trunc i128", ir.stdout)
+
+    def test_i64_quantity_distinguishes_compile_and_runtime_overflow_and_unit_errors(self):
+        for declarations, code, hint in (
+            ("fn test(a: i64[ns]) -> i64[s] { a as i64[s] }", "E_UNIT", "could lose a remainder"),
+            ("fn test(a: i64[ns]) -> i64[m] { a as i64[m] }", "E_UNIT", "different quantities"),
+            ("fn test(a: i64[Cel]) -> i64[K] { a as i64[K] }", "E_UNIT", "cannot change the origin"),
+            ("fn test(a: i64[kg/min]) -> i64[mg/s] { a as i64[mg/s] }", "E_UNIT", "could lose a remainder"),
+            ("fn test(a: i64[ns]) -> i64 { a }", "E_UNIT", "cannot implicitly lose"),
+            ("fn test(a: i64[ns]) -> i64 { a as i64 }", "E_UNIT", "cannot drop"),
+            ("fn test(a: i64[ns]) -> f64[ns] { a as f64[ns] }", "E_TYPE", "without losing values"),
+            ("const N: i64[ns] = 5;", "E_UNIT", "but receives i64"),
+            ("fn test(a: i32[s]) -> i64[s] { a as i64[s] }", "E_TYPE", "requires an i64 value"),
+            ("fn test(a: i64[s]) -> i64[ns] { a }", "E_UNIT", "must be explicit"),
+            ("fn test(a: i64) -> i64[ns] { a.into() }", "E_TYPE", "needs an expected i64 type"),
+            ("const N: i64[s] = 9223372036854775808[s];", "E_TYPE", "i64 literal is out of range"),
+            ("const N: i64[s] = -9223372036854775809[s];", "E_TYPE", "i64 literal is out of range"),
+            ("const N: i64[s] = 0.5[s];", "E_TYPE", "expects i64[s]"),
+            ("const N: i64[ns] = 9223372037[s] as i64[ns];", "E_TYPE", "overflow in constant expression"),
+            ("const S: i64[s] = -9223372037[s]; const N: i64[ns] = S as i64[ns];",
+             "E_TYPE", "overflow in constant expression"),
+        ):
+            with self.subTest(declarations=declarations):
+                source = f"module proof;\n{declarations}\nfn main() {{}}\n"
+                self.assertIn(hint, self.reject(source, code, 2))
+        for call in ("seconds(9223372037[s])", "seconds(-9223372037[s])"):
+            with self.subTest(call=call):
+                self.write("module proof;\nfn seconds(s: i64[s]) -> i64[ns] { s as i64[ns] }\n"
+                           f"fn main() {{ io::println(\"before\"); io::println({call}); }}\n")
+                failed = invoke("run", "--engine", "ast", self.source)
+                self.assertIn(f"{self.source}:2:38: [E_RUNTIME] i64 unit conversion overflow", failed.stderr)
+                self.assert_engines((1, "before\n", failed.stderr))
+
     def test_unit_exponents_keep_canonical_output_and_exact_integer_area_conversion(self):
         self.write('''module powers;
 fn in_square_mm(value: i32[cm2]) -> i32[mm2] { value as i32[mm2] }

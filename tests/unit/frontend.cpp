@@ -561,14 +561,14 @@ constexpr UnitRow kUnits[] = {
      "지수 접미사는 금지 약어 확인을 건너뛰지 않는다"},
     {"unit-parentheses", "mg/(kg.h)",
      "3:7: [E_UNIT] parentheses are not supported at character 4 of unit 'mg/(kg.h)'; units are read left to right, "
-     "e.g. mg/kg/h; expected a unit symbol (1, %, ug, mg, g, kg, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg])",
+     "e.g. mg/kg/h; expected a unit symbol (1, %, ug, mg, g, kg, ns, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg])",
      "괄호는 받지 않는다(기호 자리에서 만난 경우)"},
     {"unit-hint-ml", "ml", "3:7: [E_UNIT] unknown unit symbol 'ml' at character 1 of unit 'ml'; did you mean 'mL'?",
      "흔한 대소문자 혼동은 바른 기호를 제안한다"},
     {"unit-hint-micro", "\xc2\xb5g", "3:7: [E_UNIT] unknown unit symbol '??g' at character 1 of unit '??g'; did you mean 'ug'?",
      "비ASCII 철자도 제안을 받고, 메시지 안의 비ASCII 바이트는 '?'로 바꾼다"},
     {"unit-unknown", "x",
-     "3:7: [E_UNIT] unknown unit symbol 'x' at character 1 of unit 'x'; supported symbols are 1, %, ug, mg, g, kg, ms, "
+     "3:7: [E_UNIT] unknown unit symbol 'x' at character 1 of unit 'x'; supported symbols are 1, %, ug, mg, g, kg, ns, ms, "
      "s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg]",
      "제안이 없으면 지원 기호 목록을 보인다"},
     {"unit-numeric-factor", "12",
