@@ -577,7 +577,7 @@ class CompilerExamples(unittest.TestCase):
         for path, line, before, after in (
             ("README.md", 47, (52, 8, "E_MODULE_UNSUPPORTED"), (64, 10, "E_NAME")),
             ("docs/06-pacs-3d.md", 77, (81, 8, "E_MODULE_UNSUPPORTED"), (89, 10, "E_NAME")),
-            ("docs/05-network-hl7.md", 121, (127, 27, "E_MODULE_UNSUPPORTED"), (138, 13, "E_SYNTAX")),
+            ("docs/05-network-hl7.md", 121, (127, 27, "E_MODULE_UNSUPPORTED"), (139, 32, "E_SYNTAX")),
         ):
             with self.subTest(path=path):
                 snippet = next(block for block in snippets if (block.path, block.line) == (path, line))
@@ -773,7 +773,7 @@ class CompilerExamples(unittest.TestCase):
         original = audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {})
         self.assertEqual(original["status"], "blocked", original)
         self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in original["diagnostics"]],
-                         [(127, 27, "E_MODULE_UNSUPPORTED", "source"), (138, 13, "E_SYNTAX", "source")])
+                         [(127, 27, "E_MODULE_UNSUPPORTED", "source"), (139, 32, "E_SYNTAX", "source")])
 
         prefix = '''module interface.adt;
 struct AdtA01 { n: i32; }
@@ -929,6 +929,34 @@ async fn handle() -> Result<void> {
         self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in result["diagnostics"]],
                          [(167, 24, "E_NAME", "source")])
         self.assertIn("unknown type `v251::AdtA01`", result["diagnostics"][0]["message"])
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_owned_async_move_executes_original_mllp_handler_opening_in_a_witness(self):
+        snippet = next(s for s in scan(ROOT)[1] if (s.path, s.line) == ("docs/05-network-hl7.md", 121))
+        exact = snippet.lines[137 - snippet.line:139 - snippet.line]
+        prefix = ["module witness;", "struct Message { label: str; value: i32; }",
+                  "async fn main() {", "    let handler = move |msg: Message| {",
+                  "        let fhir = String::from(msg.label);", "        {"]
+        tail = ["            time::sleep_until(1).await;", "            let byte = u8::try_from(msg.value)?;",
+                "            io::println(fhir);", "            Ok(byte)", "        }", "        }", "    };",
+                '    let first = handler(Message { label: "first", value: -1 });',
+                '    let second = handler(Message { label: "second", value: 7 });',
+                '    io::println("created");',
+                '    match second.await { Ok(v) => io::println(v), Err(_) => io::println("unexpected") };',
+                '    match first.await { Ok(_) => io::println("unexpected"), Err(_) => io::println("failed") };', "}"]
+        source = "\n".join([*prefix, *([""] * (136 - len(prefix))), *exact, *tail, ""])
+        self.assertEqual(source.splitlines()[136:138], exact)
+        entry = self.root / "mllp_witness.sal"
+        entry.write_text(source)
+        expected = (0, "created\nsecond\n7\nfailed\n", "")
+        for engine in ("ast", "mir"):
+            run = subprocess.run([SALUS, "run", "--engine", engine, entry], text=True, capture_output=True, timeout=10)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), expected)
+        binary = self.root / "native"
+        build = subprocess.run([SALUS, "build", "-o", binary, entry], text=True, capture_output=True, timeout=30)
+        self.assertEqual((build.returncode, build.stdout, build.stderr), (0, "", ""))
+        run = subprocess.run([binary], text=True, capture_output=True, timeout=10)
+        self.assertEqual((run.returncode, run.stdout, run.stderr), expected)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_omissions_are_limited_to_the_explicit_document_prelude(self):

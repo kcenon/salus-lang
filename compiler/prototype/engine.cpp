@@ -821,7 +821,8 @@ public:
                                    info.method == Method::VecRetain;
         return MoveFacts{is_owned(t), t.kind == Kind::Struct && t.structure->decl->destructor.has_value(),
                          t.kind == Kind::Never, info.pattern_exhaustive, &info.borrowed_args,
-                         expr.kind == Expr::Kind::MoveClosure ? &info.closure->captures : nullptr,
+                         expr.kind == Expr::Kind::MoveClosure || expr.kind == Expr::Kind::AsyncMove
+                             ? &info.closure->captures : nullptr,
                          info.builtin == Builtin::Assert, t.kind == Kind::CellRef,
                          writes_vector || (info.method == Method::CellSet &&
                              analysis_.exprs.at(&expr.args.front()).type.kind == Kind::Cell),
@@ -848,6 +849,8 @@ private:
         const Scope& outer;
         Scope& locals;
         bool moving;
+        const Function* future_parent = nullptr;
+        ClosureCaptureContext* enclosing = nullptr;
     };
 
     struct VectorLoan {
@@ -1969,15 +1972,18 @@ private:
             const int depth = success.rank + 2 + (leaf.kind == Kind::Struct ? leaf.structure->depth : 0);
             if (depth > max_array_rank) fail(pos, "E_TYPE", "Result success value is nested too deeply");
             result.info.depth = std::max(result.info.depth, depth);
-            result.info.protected_fields = is_protected(success);
-            if (const auto* drops = destructors_of(success)) result.info.destructors = *drops;
+            result.info.protected_fields |= is_protected(success);
+            if (const auto* drops = destructors_of(success))
+                result.info.destructors.insert(result.info.destructors.end(), drops->begin(), drops->end());
             auto& ok = result.decl.variants->front();
             ok.form = VariantForm::Tuple;
             ok.fields.resize(1);
             ok.fields.front().pos = pos;
             result.info.variants.front().fields.push_back(success);
         }
-        result.decl.name = "Result<" + type_text(success) + ">";
+        const Type& error = result.info.variants.back().fields.front();
+        result.decl.name = "Result<" + type_text(success) +
+            (error.structure == checked_error_type().structure ? "" : ", " + type_text(error)) + ">";
         result.info.result_kind = StructInfo::ResultKind::Concrete;
     }
 
@@ -2106,7 +2112,7 @@ private:
             case Statement::Kind::Return:
                 if (fn.parameter_default) fail(st.pos, "E_TYPE", "return cannot leave a parameter default expression");
                 if (in_cell_) fail(st.pos, "E_TYPE", "return requires a function");
-                if (in_closure_) fail(st.pos, "E_TYPE", fn.local
+                if (in_closure_ && !fn.owned_future_body) fail(st.pos, "E_TYPE", fn.local
                     ? "use a tail expression to return a closure result"
                     : "use a tail expression to return a move closure result");
                 if (in_contract_) fail(st.pos, "E_TYPE", "a contract predicate cannot return from its enclosing function");
@@ -2115,7 +2121,11 @@ private:
                          "`return` inside a `task::scope` or `task::timeout_at` body is not supported; "
                          "let the body finish and return after the awaited scope");
                 }
-                if (st.values.empty()) {
+                if (fn.owned_future_body && !st.values.empty()) {
+                    check_future_return(single_value(st), scope, false);
+                } else if (fn.owned_future_body && st.values.empty() && sig.result.kind == Kind::Never) {
+                    analysis_.signatures.at(&fn).result = void_type();
+                } else if (st.values.empty()) {
                     if (sig.result.kind != Kind::Void) {
                         fail(st.pos, "E_TYPE",
                              "bare `return;` in `" + fn.name + "`, which must return " +
@@ -2130,6 +2140,10 @@ private:
                 break;
             case Statement::Kind::Tail: {
                 const Expr& expr = single_value(st);
+                if (function_body && fn.owned_future_body) {
+                    tail = check_future_return(expr, scope, true);
+                    break;
+                }
                 tail = check_expr(expr, scope, want_i32, expect);
                 if (function_body && !(tail.kind == Kind::Void && (is_unit_result(sig.result) || unresolved_result(sig.result))))
                     require_function_result(fn, sig, tail, expr.pos);
@@ -2146,6 +2160,8 @@ private:
         const Type value = check_expr(e, scope);
         if (is_checked_result(value))
             fail(e.pos, "E_TYPE", "unused Result; handle it or bind it with `let _ =`");
+        if (value.kind == Kind::Struct && value.structure->owned_future)
+            fail(e.pos, "E_TYPE", "unused owned future; await it or bind it with `let _ =`");
         return value;
     }
 
@@ -2309,12 +2325,15 @@ private:
         bool borrows = false;
     };
 
+    static bool borrowed_live_capture(const BindingType& binding, const Function& function) {
+        return is_live_handle(binding.kind) && std::ranges::any_of(function.params, [&](const Parameter& parameter) {
+            return parameter.pos == binding.position && is_live_handle_borrow(parameter.type.name);
+        });
+    }
+
     bool borrowed_async_capture(const BindingType& binding) const {
         return binding.shared_structure || binding.text_view || !binding.text_loans.empty() ||
-            !is_owned(binding) || (is_live_handle(binding.kind) &&
-                std::ranges::any_of(current_function_->params, [&](const Parameter& parameter) {
-                    return parameter.pos == binding.position && is_live_handle_borrow(parameter.type.name);
-                }));
+            !is_owned(binding) || borrowed_live_capture(binding, *current_function_);
     }
 
     static bool text_observer(const std::string& path) {
@@ -2358,6 +2377,7 @@ private:
             return field == base->structure->field_indices.end() ? nullptr : &base->structure->fields[field->second];
         };
         std::function<void(const Expr&, bool)> expression;
+        bool inside_future = closure.kind == Expr::Kind::AsyncMove;
         const auto statements = [&](const std::vector<Statement>& block) {
             for (const auto& st : block) {
                 for (const auto& value : st.values) expression(value, false);
@@ -2369,10 +2389,18 @@ private:
             }
         };
         expression = [&](const Expr& e, bool borrowed) {
-            if (e.kind == Expr::Kind::MoveClosure || e.kind == Expr::Kind::Closure || e.closure_invocation)
-                fail(e.pos, "E_TYPE", e.kind == Expr::Kind::MoveClosure && closure.kind == Expr::Kind::MoveClosure
-                     ? "a move closure cannot be nested inside another move closure"
-                     : "a closure cannot be nested inside another closure");
+            if (e.kind == Expr::Kind::MoveClosure || e.kind == Expr::Kind::Closure || e.closure_invocation) {
+                if (!inside_future)
+                    fail(e.pos, "E_TYPE", e.kind == Expr::Kind::MoveClosure && closure.kind == Expr::Kind::MoveClosure
+                         ? "a move closure cannot be nested inside another move closure"
+                         : "a closure cannot be nested inside another closure");
+                for (const auto& arg : e.args) expression(arg, false);
+                locals.emplace_back();
+                for (const auto& param : e.params) locals.back().values.insert(param.name);
+                statements(e.body);
+                locals.pop_back();
+                return;
+            }
             if (const auto* captured = outer.find(e.text);
                 captured && (e.kind == Expr::Kind::Name ||
                              (e.kind == Expr::Kind::Call && captured->kind == Kind::Closure)) &&
@@ -2439,7 +2467,9 @@ private:
             }
             if (!e.body.empty()) {
                 locals.emplace_back();
+                const bool previous = std::exchange(inside_future, inside_future || e.kind == Expr::Kind::AsyncMove);
                 statements(e.body);
+                inside_future = previous;
                 locals.pop_back();
             }
         };
@@ -2466,30 +2496,137 @@ private:
         if (!context.moving)
             fail(use.pos, "E_BORROW", "a non-capturing closure cannot capture `" + use.name +
                 "`; pass it as a parameter");
-        const Type& source = *context.outer.find(use.name);
+        const auto& source = *context.outer.find(use.name);
+        const bool future = context.future_parent != nullptr;
+        if (future && (!source.text_loans.empty() || source.text_view ||
+                       source.shared_structure || source.exclusive_structure || source.kind == Kind::CellRef ||
+                       source.kind == Kind::TaskScope || borrowed_live_capture(source, *context.future_parent)))
+            fail(context.closure.body.pos, "E_BORROW", "an async move block cannot capture a borrow of `" + use.name + "`");
         require_storable_text(source, use.pos);
-        const bool owned = source.kind == Kind::Cell;
-        if (!owned && source.kind != Kind::Int32 && source.kind != Kind::Bool)
+        const bool owned = future ? is_owned(source) : source.kind == Kind::Cell;
+        if (future && !storable_option_payload(source))
+            fail(context.closure.body.pos, "E_TYPE", "an async move block cannot capture " + type_text(source));
+        if (!future && !owned && source.kind != Kind::Int32 && source.kind != Kind::Bool)
             fail(use.pos, "E_TYPE", "a move closure cannot capture " + type_text(source) +
                  "; supported captures are owned Cell<i32>, i32 and bool");
-        const Type param = owned ? simple_type(Kind::CellRef) : source;
+        const bool borrowed_cell = owned && !future;
+        const Type param = borrowed_cell ? simple_type(Kind::CellRef) : static_cast<const Type&>(source);
         auto& closure = context.closure;
         const auto insertion = closure.captures.size();
         closure.captures.push_back({use.name, owned});
         closure.body.params.insert(closure.body.params.begin() + insertion, {use.pos, use.name, {use.pos, type_text(param)}});
         signature.params.insert(signature.params.begin() + insertion, param);
-        context.locals.locals.emplace(use.name, param).first->second.captured_cell = owned;
+        context.locals.locals.emplace(use.name, param).first->second.captured_cell = borrowed_cell;
     }
 
     // None이 실제 변형이면 구문상의 바인딩은 사라진다. 바깥 값을 정말로 읽는
     // 지점에서만 캡처를 추가하며, 일반 바인딩이면 기존 어휘 스코프가 우선한다.
     void capture_contextual_none(const Expr& e, const Scope& scope) {
         if (!closure_captures_ || e.text != "None" || scope.find(e.text)) return;
-        const auto* outer = closure_captures_->outer.find(e.text);
-        if (!outer || (e.kind != Expr::Kind::Name && !(e.kind == Expr::Kind::Call && outer->kind == Kind::Closure))) return;
-        if (current_function_->is_async)
-            reject_async_capture(current_function_->pos, e.text, borrowed_async_capture(*outer));
-        add_closure_capture(*closure_captures_, analysis_.signatures.at(current_function_), {e.pos, e.text});
+        if (e.kind == Expr::Kind::Name) capture_contextual_none(*closure_captures_, {e.pos, e.text});
+        else if (e.kind == Expr::Kind::Call) {
+            const auto* outer = closure_captures_->outer.find(e.text);
+            if (outer && outer->kind == Kind::Closure) capture_contextual_none(*closure_captures_, {e.pos, e.text});
+        }
+    }
+
+    void capture_contextual_none(ClosureCaptureContext& context, const FieldName& use) {
+        if (!context.outer.find(use.name) && context.enclosing) capture_contextual_none(*context.enclosing, use);
+        const auto* outer = context.outer.find(use.name);
+        if (!outer || context.locals.find(use.name)) return;
+        const auto& function = context.closure.body;
+        if (function.is_async && !context.future_parent) {
+            const bool borrows = outer->shared_structure || outer->text_view || !outer->text_loans.empty() ||
+                !is_owned(*outer) || borrowed_live_capture(*outer, function);
+            reject_async_capture(function.pos, use.name, borrows);
+        }
+        add_closure_capture(context, analysis_.signatures.at(&function), use);
+    }
+
+    void start_future_result(const Type& error, Position at) {
+        const Function& fn = *current_function_;
+        auto& signature = analysis_.signatures.at(&fn);
+        if (!fn.owned_future_body || signature.result.kind != Kind::Never) return;
+        auto& result = analysis_.inferred_results.try_emplace(&fn, "Result<_>",
+            std::vector<std::pair<std::string, std::vector<Type>>>{{"Ok", {}}, {"Err", {error}}},
+            StructInfo::ResultKind::Inferred).first->second;
+        result.decl.pos = at;
+        result.info.protected_fields = is_protected(error);
+        if (const auto* drops = destructors_of(error)) result.info.destructors = *drops;
+        signature.result = struct_type(result.info);
+    }
+
+    Type check_future_return(const Expr& e, const Scope& scope, bool tail) {
+        const Function& fn = *current_function_;
+        auto& signature = analysis_.signatures.at(&fn);
+        if (signature.result.kind == Kind::Never && needs_result_context(e, result_shadowing(scope, e.pos)))
+            start_future_result(checked_error_type(), e.pos);
+        const Type returned = signature.result.kind == Kind::Never
+            ? check_expr(e, scope) : check_expected(e, scope, signature.result);
+        if (returned.kind == Kind::Never) return returned;
+        if (signature.result.kind == Kind::Never) {
+            reject_local_text_escape(returned, 0, e.pos);
+            signature.result = returned;
+        } else if (!(tail && returned.kind == Kind::Void &&
+                     (is_unit_result(signature.result) || unresolved_result(signature.result)))) {
+            require_function_result(fn, signature, returned, e.pos);
+        }
+        return returned;
+    }
+
+    Type check_async_move(const Expr& e, const Scope& outer) {
+        if (current_function_->parameter_default || in_cell_)
+            fail(e.pos, "E_TYPE", "an async move block requires a function body");
+        auto& closure = *analysis_.closures.emplace_back(std::make_unique<ClosureInfo>());
+        auto& fn = closure.body;
+        fn.pos = e.pos;
+        fn.name = "<async-move@" + position_text(e.pos) + ">";
+        fn.result = {e.pos, "void"};
+        fn.is_async = fn.local = fn.owned_future_body = true;
+        fn.body = e.body;
+        Signature signature;
+        signature.result = simple_type(Kind::Never); // 아직 반환형을 결정하지 않았다.
+        Scope captured;
+        Scope locals{&captured, {}};
+        ClosureCaptureContext captures{closure, outer, captured, true, current_function_, closure_captures_};
+        for (const auto& use : closure_free_names(e, outer))
+            add_closure_capture(captures, signature, use.use);
+        auto& checked = analysis_.signatures.emplace(&fn, std::move(signature)).first->second;
+        {
+            FunctionBodyContext boundary(*this, fn, true);
+            closure_captures_ = &captures;
+            const Type body = check_statements(fn.body, locals, false, true);
+            if (checked.result.kind == Kind::Never) checked.result = void_type();
+            if (unresolved_result(checked.result)) finish_result(void_type(), e.pos);
+            if (body.kind == Kind::Void && checked.result.kind != Kind::Void && !is_unit_result(checked.result))
+                fail(e.pos, "E_TYPE", "the async move block can reach its end without a result");
+            for (const auto& param : checked.params) note_drops(param, fn.pos);
+            check_moves(fn, move_queries());
+        }
+        auto& storage = closure.future.emplace();
+        closure.future_result = checked.result;
+        storage.declaration.pos = e.pos;
+        storage.declaration.name = fn.name;
+        storage.declaration.fields = fn.params;
+        storage.info.decl = &storage.declaration;
+        storage.info.state = StructInfo::State::Ready;
+        storage.info.owned_future = &closure;
+        storage.info.fields = checked.params;
+        for (const auto& param : checked.params) {
+            storage.info.protected_fields |= is_protected(param);
+            const auto& leaf = leaf_type(param);
+            storage.info.depth = std::max(storage.info.depth, param.rank + 1 +
+                (leaf.kind == Kind::Struct ? leaf.structure->depth : 0));
+            if (const auto* drops = destructors_of(param))
+                storage.info.destructors.insert(storage.info.destructors.end(), drops->begin(), drops->end());
+        }
+        if (storage.info.depth > max_array_rank)
+            fail(e.pos, "E_TYPE", "async move capture storage is nested too deeply");
+        note_drops(struct_type(storage.info), e.pos);
+        ExprInfo info;
+        info.type = struct_type(storage.info);
+        info.closure = &closure;
+        return record(e, std::move(info));
     }
 
     const ClosureInfo& check_closure(const Expr& e, const Scope& outer, const Type* retain_element = nullptr) {
@@ -2512,8 +2649,9 @@ private:
         fn.is_async = e.closure_async;
         fn.body = e.body;
         Signature signature;
-        Scope scope;
-        ClosureCaptureContext capture_context{closure, outer, scope, moving};
+        Scope captured;
+        Scope scope{&captured, {}};
+        ClosureCaptureContext capture_context{closure, outer, captured, moving};
         if (!e.closure_async)
             for (const auto& use : closure_free_names(e, outer))
                 add_closure_capture(capture_context, signature, use.use);
@@ -2554,7 +2692,7 @@ private:
                 fail(p.type.pos, "E_BORROW", "an async closure cannot take a borrowed parameter");
             if (param.kind == Kind::Void)
                 fail(p.pos, "E_TYPE", "a closure parameter cannot have type void");
-            if (!scope.locals.emplace(p.name, BindingType(param, false, p.pos)).second)
+            if (captured.locals.contains(p.name) || !scope.locals.emplace(p.name, BindingType(param, false, p.pos)).second)
                 fail(p.pos, "E_NAME", "duplicate closure parameter `" + p.name + "`");
             fn.params.push_back(p);
             signature.params.push_back(std::move(param));
@@ -2857,7 +2995,8 @@ private:
             const bool same_context = known->second.i32_context == want_i32 &&
                                       expect == nullptr && !known->second.had_literal_context;
             // 루프와 즉시 호출한 클로저의 결과는 주변 값 문맥과 무관하다.
-            if (same_context || e.closure_invocation || e.kind == Expr::Kind::While || e.kind == Expr::Kind::WhileLet ||
+            if (same_context || e.closure_invocation || e.kind == Expr::Kind::AsyncMove ||
+                e.kind == Expr::Kind::While || e.kind == Expr::Kind::WhileLet ||
                 e.kind == Expr::Kind::For)
                 return known->second.type;
         }
@@ -3017,6 +3156,8 @@ private:
             fail(e.pos, "E_TYPE", "call a closure directly or bind it to a local let before calling it");
         case Expr::Kind::MoveClosure:
             fail(e.pos, "E_TYPE", "bind a move closure to a local let before calling it");
+        case Expr::Kind::AsyncMove:
+            return check_async_move(e, scope);
         case Expr::Kind::Name:
             capture_contextual_none(e, scope);
             if (const auto* bound = scope.find(e.text); bound && bound->captured_cell)
@@ -3069,8 +3210,11 @@ private:
     }
 
     Type check_propagation(const Expr& e, const Scope& scope) {
-        const Type& returned = propagation_target(e);
+        const bool future = current_function_->owned_future_body;
+        const Type* expected = future ? nullptr : &propagation_target(e);
         const Type target = check_expr(e.args.front(), scope);
+        if (future && is_checked_result(target)) start_future_result(result_error_type(*target.structure), e.pos);
+        const Type& returned = expected ? *expected : propagation_target(e);
         if (target.kind == Kind::Never) return record(e, target);
         if (!is_checked_result(target))
             fail(e.pos, "E_TYPE", "`?` expects a Result operand");
@@ -3091,6 +3235,7 @@ private:
         if (!optional) {
             if (!is_checked_result(input))
                 fail(e.pos, "E_TYPE", "`?.` expects an Option or Result receiver, got " + type_text(input));
+            start_future_result(result_error_type(*input.structure), e.pos);
             const Type& returned = propagation_target(e);
             require_signature_type(result_error_type(*returned.structure), result_error_type(*input.structure), e.pos,
                                    "`?.` error type");
@@ -4588,7 +4733,7 @@ private:
             fail(e.pos, "E_TYPE",
                  "`" + path + "` is an async " + (closure ? "closure" : "function") + "; await the call directly (`" + path +
                      "(...).await`)" + ((fn.has_receiver() || closure) ? "" : " or spawn it in a task scope") +
-                     ", futures are not values");
+                     ", this call does not produce a storable future");
         }
         bind_arguments(e, fn, path, hidden, info);
         if (analysis_.inferred_results.contains(&fn)) {
@@ -5126,6 +5271,14 @@ private:
         require_task_context(e.pos, "`.await`");
         const Expr& operand = e.args[0];
         const Type t = check_operand(operand, scope);
+        if (t.kind == Kind::Struct && t.structure->owned_future) {
+            ExprInfo awaited;
+            awaited.closure = t.structure->owned_future;
+            awaited.callee = &awaited.closure->body;
+            awaited.type = analysis_.signatures.at(awaited.callee).result;
+            note_call(*awaited.callee, e.pos, "awaited async move block");
+            return record(e, std::move(awaited));
+        }
         if (t.kind != Kind::Never) {
             const ExprInfo& inner = analysis_.exprs.at(&operand);
             const bool awaitable =
@@ -5142,7 +5295,7 @@ private:
             }
             if (!awaitable) {
                 fail(e.pos, "E_TYPE",
-                     "`.await` applies only to a call of an async function or method, a channel `.send(value)` or "
+                     "`.await` applies only to an owned future, a call of an async function or method, a channel `.send(value)` or "
                      "`.recv()`, a scope's `.join_next()`, `time::sleep_until(deadline)`, `task::scope(...)` or "
                      "`task::timeout_at(...)`");
             }
@@ -6627,6 +6780,15 @@ private:
                 value.closure->push_back(env.find(capture.name)->value);
             co_return value;
         }
+        case Expr::Kind::AsyncMove: {
+            std::vector<Value> captures;
+            captures.reserve(meta.closure->captures.size());
+            for (const auto& capture : meta.closure->captures) {
+                Value& current = env.find(capture.name)->value;
+                captures.push_back(capture.owned ? take_field(current) : current);
+            }
+            co_return own(meta.type.structure, std::move(captures));
+        }
         case Expr::Kind::Unit:
             co_return Value{};
         case Expr::Kind::Boolean: {
@@ -6680,6 +6842,13 @@ private:
             co_return take_field(receiver.object->slots.at(meta.field_index));
         }
         case Expr::Kind::Await: {
+            if (meta.closure) {
+                Value future = co_await eval(e.args[0], env);
+                std::vector<Value> owned;
+                owned.reserve(future.object->slots.size());
+                for (Value& capture : future.object->slots) owned.push_back(take_field(capture));
+                co_return co_await call(*meta.callee, std::move(owned), e.pos);
+            }
             // 검사된 async 호출이나 메서드는 일반 평가 경로에서 실행된다.
             // 이를 await하는 것은 위임한 뒤 그 결과로 재개할 뿐이다.
             co_return co_await eval(e.args.at(0), env);
@@ -7651,6 +7820,13 @@ std::string detail::type_identity(const Type& type) {
     if (type.kind == Kind::Struct) {
         const StructInfo& structure = *type.structure;
         if (&structure == checked_error_type().structure) return "builtin:Error";
+        if (structure.owned_future) {
+            const auto& closure = *structure.owned_future;
+            std::string identity = "future:" + scoped_name(structure.decl->pos.file, structure.decl->name) + "(";
+            for (std::size_t i = 0; i < structure.fields.size(); ++i)
+                identity += closure.captures[i].name + ":" + type_identity(structure.fields[i]) + ",";
+            return identity + ")->" + type_identity(closure.future_result);
+        }
         if (structure.tuple) {
             std::string identity = "(";
             for (const auto& field : structure.fields) identity += type_identity(field) + ",";

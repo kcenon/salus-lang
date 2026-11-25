@@ -2,7 +2,7 @@
 
 현재 시제품에서 실행되는 문법을 차례로 소개한다. 이 문서의 예제는 모두 세 실행기(AST·MIR·네이티브)에서 실행해 같은 출력을 확인했다. 설계 문서 [02-syntax](../02-syntax.md)에는 아직 구현하지 않은 문법도 있으므로, 지금 쓸 수 있는 범위는 이 문서와 [현재 상태](status.md)를 기준으로 삼는다.
 
-단위·소유권·보호 값·`Result`는 [안전을 위한 타입](safety.md)에서, 태스크와 채널은 [동시성](concurrency.md)에서 다룬다.
+단위·소유권·보호 값·`Result`는 [안전을 위한 타입](safety.md)에서 다룬다. [동시성](concurrency.md)은 태스크와 채널, [`async move { … }` 소유 퓨처](concurrency.md#소유-퓨처)를 소개한다.
 
 ## 프로그램의 모양
 
@@ -464,7 +464,7 @@ printf 'RUN\nFAST\n' | salus run examples/bag_timer/main.sal
 
 - 제네릭 함수·구조체, `concept`, `constexpr`
 - 일반 구조체 `&mut` 참조, 비동기 `&mut self`와 일반 비동기 구조체 대여 매개변수, 참조를 구조체에 보관하기
-- `loop`, `for await`, 파이프라인 연산자, 클로저를 인자로 받는 함수, 일반 `async move` 캡처
+- `loop`, `for await`, 파이프라인 연산자, 클로저를 인자로 받는 함수, `async move |…|` 형태의 비동기 클로저
 - 범위 타입(`type HeartRate = u16 in 0..=350;`), `Code<Loinc>` 같은 코드 체계 타입
 - `std.net`·`med.hl7`·`med.pacs` 같은 표준·의료 라이브러리(일부 실험용 모듈만 있다)
 - 안전 등급 프로파일(`#![safety_class(B)]`)

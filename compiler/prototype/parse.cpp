@@ -1801,6 +1801,7 @@ private:
         const bool starts_with_while = is_word("while");
         const bool starts_with_for = is_word("for");
         const bool starts_with_brace = is_punct("{");
+        const bool starts_with_future = async_move_start();
         stmt.values.push_back(parse_expression());
         if (is_punct(";")) {
             advance();
@@ -1822,7 +1823,8 @@ private:
             (starts_with_while && (stmt.values.front().kind == Expr::Kind::While ||
                                    stmt.values.front().kind == Expr::Kind::WhileLet)) ||
             (starts_with_for && stmt.values.front().kind == Expr::Kind::For) ||
-            (starts_with_brace && stmt.values.front().kind == Expr::Kind::Block)) {
+            (starts_with_brace && stmt.values.front().kind == Expr::Kind::Block) ||
+            (starts_with_future && stmt.values.front().kind == Expr::Kind::AsyncMove)) {
             stmt.kind = Statement::Kind::Expression;
             body.push_back(std::move(stmt));
             return false;
@@ -2400,7 +2402,7 @@ private:
                 return !is_reserved(cur_.text) || cur_.text == "true" || cur_.text == "false" ||
                        cur_.text == "self" || cur_.text == "if" || cur_.text == "match" ||
                        cur_.text == "while" || cur_.text == "for" || cur_.text == "break" ||
-                       cur_.text == "continue" || cur_.text == "move" || async_closure_start();
+                       cur_.text == "continue" || cur_.text == "move" || async_closure_start() || async_move_start();
             case Tok::Punct:
                 return is_punct("(") || is_punct("[") || is_punct("-") || is_punct("!") || is_punct("&") ||
                        (is_punct("{") && allow_struct_literal_);
@@ -2876,6 +2878,26 @@ private:
         } catch (const Diagnostic&) { return false; }
     }
 
+    bool async_move_start() const {
+        if (!is_word("async")) return false;
+        Lexer probe = lexer_;
+        try {
+            const Token moving = probe.next();
+            const Token opening = probe.next();
+            return moving.kind == Tok::Ident && moving.text == "move" &&
+                opening.kind == Tok::Punct && opening.text == "{";
+        } catch (const Diagnostic&) { return false; }
+    }
+
+    Expr parse_async_move() {
+        Expr future = make_node(Expr::Kind::AsyncMove, cur_.pos, {});
+        advance(); // async
+        advance(); // move
+        parse_block(future.body, "async move body");
+        seal(future);
+        return future;
+    }
+
     Expr parse_closure(bool moving, bool asynchronous = false) {
         const Position pos = cur_.pos;
         DepthGuard guard(*this, pos);
@@ -2944,6 +2966,7 @@ private:
                 }
                 if (cur_.text == "if" || cur_.text == "while") return parse_conditional();
                 if (cur_.text == "move") return parse_closure(true);
+                if (async_move_start()) return parse_async_move();
                 if (async_closure_start()) return parse_closure(false, true);
                 if (cur_.text == "match") return parse_match();
                 if (cur_.text == "for") return parse_for();

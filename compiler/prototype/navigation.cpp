@@ -394,7 +394,8 @@ private:
             return;
         }
         const detail::ExprInfo* info = checked(e);
-        if (e.kind == K::Block || e.kind == K::Closure || e.kind == K::MoveClosure || e.closure_invocation) {
+        if (e.kind == K::Block || e.kind == K::Closure || e.kind == K::MoveClosure || e.kind == K::AsyncMove ||
+            e.closure_invocation) {
             if (e.closure_invocation)
                 for (const Expr& arg : e.args) expression(arg, scope, parent);
             Scope nested{&scope, {}};

@@ -144,6 +144,7 @@ struct Expr {
         Coalesce,  // args[0]은 Option이며, None이면 args[1]을 평가한다.
         OptionalChain, // args[0]의 페이로드로 args[1]의 연속 후위를 평가한다.
         ChainValue, // 체인에서 꺼낸 임시 수신자다.
+        AsyncMove, // body를 실행할 때 쓸 소유 퓨처를 만든다.
     };
     Kind kind;
     Position pos;
@@ -202,6 +203,7 @@ struct Function {
     bool parameter_default = false;
     std::optional<Position> omitted_body{}; // 문서의 시그니처 검사 전용이다.
     bool local = false;
+    bool owned_future_body = false;
     std::string associated_type{}; // 구조체 안에서 선언한 연관 함수의 명목 타입이다.
 
     bool has_receiver() const {

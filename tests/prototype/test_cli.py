@@ -3346,6 +3346,127 @@ export import helper.{Stats as PublicStats};
                 self.assertEqual(definition["range"], {"start": {"line": 1, "character": 31},
                                                        "end": {"line": 1, "character": 42}})
 
+    def test_async_move_owns_delayed_reusable_handler_results(self):
+        source = '''module async_move_test;
+struct Token { label: str; ~Token() { trace::audit(self.label); } }
+fn token(label: str) -> Token { Token { label } }
+fn checked(n: i32) -> Result<u8> { u8::try_from(n) }
+async fn main() {
+    var seed: i32 = 7;
+    let spared = token("not captured");
+    let make = move |msg: Token, n: i32| {
+        let seed = seed + 1;
+        async move {
+            let seed = seed + 1;
+            io::println(msg.label);
+            time::sleep_until(1).await;
+            let byte = checked(n)?;
+            io::println(seed);
+            Ok(byte)
+        }
+    };
+    seed = 80;
+    let first = make(token("first"), -1);
+    let second = make(token("second"), 3);
+    let unused = make(token("unused"), 7);
+    let _ = unused;
+    trace::audit("created");
+    io::println("created");
+    let forwarded = (|packet| packet)(second);
+    match first.await { Ok(_) => io::println("unexpected"), Err(_) => io::println("failed") };
+    match forwarded.await { Ok(n) => io::println(n), Err(_) => io::println("unexpected") };
+    io::println(spared.label);
+    io::println(seed);
+}
+'''
+        self.write(source)
+        self.assert_engines((0, "created\nfirst\nfailed\nsecond\n9\n3\nnot captured\n80\n",
+                             "audit:unused\naudit:created\naudit:first\naudit:second\naudit:not captured\n"))
+        formatted = invoke("fmt", self.source)
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, ""))
+        self.assertIn("async move {", formatted.stdout)
+        self.write(formatted.stdout)
+        self.assertEqual(invoke("fmt", "--check", self.source).returncode, 0)
+        parsed = self.inspect(formatted.stdout)
+        self.assertTrue(any(item["name"] == "byte" for item in parsed["symbols"]))
+
+    def test_async_move_cleanup_nested_capture_result_and_timeout(self):
+        source = '''module async_move_test;
+struct Token { label: str; ~Token() { trace::audit(self.label); } }
+struct Failure { value: Token; }
+fn token(label: str) -> Token { Token { label } }
+fn checked() -> Result<i32, Failure> { Err(Failure { value: token("custom error") }) }
+async fn main() {
+    let None: i32 = 12;
+    let work = async move {
+        let nested = async move { let choice: i32? = Option::None; match choice { Some(n) => n, None => None } };
+        return nested.await;
+    };
+    io::println(work.await);
+    let failed = async move { let value = checked()?; Ok(value) };
+    match failed.await { Ok(_) => {}, Err(error) => io::println(error.value.label) };
+    let captured = token("captured");
+    let pending = async move {
+        let running = token("running");
+        io::println(captured.label);
+        time::sleep_until(9).await;
+        io::println(running.label);
+    };
+    let done = task::timeout_at(3, async |s| { pending.await; }).await;
+    io::println(done);
+}
+'''
+        self.write(source)
+        self.assert_engines((0, "12\ncustom error\ncaptured\nfalse\n",
+                             "audit:custom error\naudit:running\naudit:captured\n"))
+        self.write('''module async_move_test;
+struct Token { label: str; ~Token() { trace::audit(self.label); } }
+async fn main() {
+    let outer = Token { label: "outer" };
+    let captured = Token { label: "captured" };
+    let pending = async move {
+        let running = Token { label: "running" };
+        io::println(captured.label);
+        assert(false);
+    };
+    pending.await;
+}
+''')
+        self.assert_engines((1, "captured\n", "audit:running\naudit:captured\naudit:outer\n"
+                             f"{self.source}:9:9: [E_RUNTIME] assertion failed\n"))
+        self.write('''module async_move_test;
+fn main() {
+    let unused = async move { assert(false); };
+    let _ = unused;
+    io::println("discarded");
+}
+''')
+        self.assert_engines((0, "discarded\n", ""))
+
+    def test_async_move_rejects_borrow_escape_duplicate_await_and_unused_values(self):
+        for body, code, message in (
+            ('async fn main() { let p = async move {}; p.await; p.await; }', "E_MOVE", "moved value"),
+            ('fn main() { async move {}; }', "E_TYPE", "unused owned future"),
+            ('fn main() { async move {} io::println(1); }', "E_TYPE", "unused owned future"),
+            ('fn main() { let value = String::from("owned"); let r = &value; '
+             'let _ = async move { text::byte_len(r) }; }', "E_BORROW", "capture a borrow of `r`"),
+            ('struct T { x: i32; } fn f(value: &T) { let _ = async move { value.x }; } fn main() {}',
+             "E_BORROW", "capture a borrow of `value`"),
+            ('struct T { x: i32; fn f(&mut self) { let _ = async move { self.x }; } } fn main() {}',
+             "E_BORROW", "capture a borrow of `self`"),
+            ('fn f(data: &mut Bytes) { let _ = async move { bytes::len(data) }; } fn main() {}',
+             "E_BORROW", "capture a borrow of `data`"),
+            ('fn main() { let value: i32 = 3; let pending = async move { value }; io::println(pending.value); }',
+             "E_NAME", "has no field"),
+            ('fn main() { let pending = if true { async move {} } else { async move {} }; }',
+             "E_TYPE", "expects"),
+            ('async fn f() {} fn main() { let pending = f(); }',
+             "E_TYPE", "does not produce a storable future"),
+        ):
+            with self.subTest(body=body):
+                message_text = self.reject("module async_move_test;\n" + body, code, 2)
+                self.assertIn(message, message_text)
+
     def test_struct_update_keeps_named_replacements_and_moves_only_inherited_fields(self):
         source = '''module update_test;
 struct Token { label: str; ~Token() { trace::audit(self.label); } }
@@ -5398,9 +5519,9 @@ async fn next() -> i32 { 1 }
                 ("async fn main() { let meter = Meter { value: 1 }; meter.sync_read(next().await); }",
                  "E_BORROW", "await", "shared structure call argument cannot live across a suspension"),
                 ("async fn main() { let meter = Meter { value: 1 }; let future = meter.read(); future.await; }",
-                 "E_TYPE", "read()", "futures are not values"),
+                 "E_TYPE", "read()", "does not produce a storable future"),
                 ("async fn escaped(meter: Meter) -> i32 { return meter.read(); } fn main() {}",
-                 "E_TYPE", "read()", "futures are not values"),
+                 "E_TYPE", "read()", "does not produce a storable future"),
                 ("async fn main() { let meter = Meter { value: 1 }; task::scope(async |s| { s.spawn(meter.read()); }).await; }",
                  "E_TYPE", "read()", "needs a direct call"),
                 ("async fn invalid(meter: &Meter) {} fn main() {}",

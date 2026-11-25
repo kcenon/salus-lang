@@ -438,10 +438,11 @@ TYPE_CASES = (
     Case("E_TYPE-async-call-value", "async 함수 호출은 await하거나 spawn한다",
          "compiler/prototype/engine.cpp:2102", "module m;\nasync fn f() {}\nasync fn main() { f(); }\n",
          (1, "", "$SRC:3:19: [E_TYPE] `f` is an async function; await the call directly (`f(...).await`) or spawn it "
-                 "in a task scope, futures are not values\n")),
+                 "in a task scope, this call does not produce a storable future\n")),
     Case("E_TYPE-await-sync-call", "동기 함수 호출에는 .await를 쓸 수 없다",
          "compiler/prototype/engine.cpp:2387", "module m;\nfn f() {}\nasync fn main() { f().await; }\n",
-         (1, "", "$SRC:3:23: [E_TYPE] `.await` applies only to a call of an async function or method, a channel `.send(value)` "
+         (1, "", "$SRC:3:23: [E_TYPE] `.await` applies only to an owned future, a call of an async function or method, "
+                 "a channel `.send(value)` "
                  "or `.recv()`, a scope's `.join_next()`, `time::sleep_until(deadline)`, `task::scope(...)` or "
                  "`task::timeout_at(...)`\n")),
     Case("E_TYPE-await-outside-async", ".await는 async 함수 안에서만 쓴다",
@@ -1243,6 +1244,9 @@ MIR = ("run --engine mir",)
 MIR_BASIS = "compiler/prototype/mir_lower.cpp:13 (unsupported → E_MIR), :36·:834·:967·:982 (네 switch)"
 
 MIR_CASES = (
+    Case("OK-mir-async-move", "소유 퓨처의 생성과 저장, await에서 본문 실행", MIR_BASIS,
+         "module m;\nasync fn main() { let value: i32 = 7; let pending = async move { value }; io::println(pending.await); }\n",
+         (0, "7\n", ""), MIR, mir=(("e.kind", "AsyncMove"),)),
     Case("OK-mir-scalars-and-branches", "스칼라 타입, 리터럴·이름·보간·사용자 함수 호출·단항·이항·변환·조건식·복합 대입, "
          "io::println을 MIR이 낮춘다", f"{MIR_BASIS}; docs/usage.md#부호-있는-32비트-정수로-계산하기",
          "module m;\nfn twice(n: i32) -> i32 { n * 2 }\nfn main() {\n    var total: i32 = 0;\n    total += twice(3);\n"

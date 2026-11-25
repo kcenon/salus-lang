@@ -817,3 +817,20 @@ python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k struct
 python3 -IB tests/doc/test_compiler_examples.py -k struct_update
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
+
+## 소유 `async move` 퓨처
+
+함수 본문에서 `async move { … }`는 사용한 바깥 바인딩을 한 번 옮기거나 복사하고, 본문 실행은 `.await`까지 미룬다. 내부 선언은 바깥 이름을 가릴 수 있으며, `let value = value + 1`의 초기식에는 기존 바인딩이 보인다. `.await`는 퓨처를 소비한다. `return`과 `?`는 블록의 결과를 반환하고, `?`는 블록에서 사용하는 `Result` 오류 타입을 검사한다. 미실행 퓨처를 `let _ = …`으로 버리는 경우에는 캡처를 해제한다. 완료·오류·패닉·기한 취소에서 값의 해제 순서를 세 실행기로 대조했다. [동시성 안내](../guide/concurrency.md#소유-퓨처) · [CLI 회귀](../../tests/prototype/test_cli.py)
+
+퓨처는 블록마다 고유한 추론 타입이다. 지역 저장, 값 전달을 위한 즉시 호출 클로저의 인자 추론, 재사용하는 동기 `move` 클로저의 결과를 검사했다. 시제품에는 퓨처 공통 표기 타입과 퓨처 직접 `spawn`이 없다. 기존 `async fn` 호출과 대여를 가진 호출의 직접 대기 규칙은 유지한다. 작성한 모듈 함수는 AST 프롬프트에서 기다릴 수 있다. 프롬프트에서 직접 블록을 만드는 기능과 비동기 모듈의 네이티브 REPL은 이 단계의 지원 범위 밖이다. 퓨처 본문은 정의한 판의 코드에 고정하고, 추론 반환형을 통해 퓨처를 전달할 수 있는 생산자의 본문 변경은 디버거 리로드에서 거부한다.
+
+§5.2의 **137행** `let fhir = fhir.clone();`과 **138행** `async move {`의 원문을 각각 같은 행에 유지한 축소 실행에서, 합성 `Message`를 받는 동기 핸들러를 두 번 호출했다. 합성 핸들러는 지역 `String`을 복제하고 각 호출에서 소유 퓨처를 돌려준다. 두 퓨처를 만든 뒤 두 번째부터 기다리면 세 실행기 모두 `created`, `second`, `7`, `failed` 순으로 출력했다. `Arc`, 원래의 MLLP/FHIR 메서드 및 프로토콜 효과는 별도의 전제다. [수정하지 않은 원문](../05-network-hl7.md#mllp-서버와-자동-ack) · [축소 실행](../../tests/doc/test_compiler_examples.py)
+
+전체 원문과 등록 문맥은 변경하지 않았다. `c4938fb`에서 **138행 13열** `async move`에서 나던 구문 오류는 없어졌다. 현재 등록 문맥의 첫 오류는 **139행 32열** `msg.typed::<v251::Message>()`의 `::`에서 나는 `E_SYNTAX`다. 모듈 등록을 끄면 **127행 27열**의 외부 모듈 별칭 `E_MODULE_UNSUPPORTED`가 먼저 관측된다. 두 감사에서 바뀐 원문 진단은 이 블록 한 건이다. 원문 98건의 통과 58, 기대 진단 일치 4, 차단 29, 불일치 0, 유보 7과 최초 구문 오류 17건이 유지된다. 설계 문법은 안내서와 함께 129/129다. [문서 감사](../../tools/doccheck/README.md)
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k test_async_move_
+python3 -IB tests/doc/test_compiler_examples.py -k owned_async_move -k registered_external_modules
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```

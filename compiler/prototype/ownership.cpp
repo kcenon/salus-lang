@@ -365,6 +365,7 @@ private:
         case K::Closure:
             break;
         case K::MoveClosure:
+        case K::AsyncMove:
             for (const auto& capture : *facts_(e).captures) {
                 const Place source{lookup(capture.name), capture.name, {}, {}};
                 if (capture.owned) move_place(source, e);

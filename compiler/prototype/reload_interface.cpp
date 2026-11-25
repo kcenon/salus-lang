@@ -145,11 +145,31 @@ bool same_body(const ast::Function& a, const ast::Function& b) {
         && same_statements(a.body, b.body);
 }
 
+bool contains_future(const ast::Expr& expr);
+
+bool contains_future(const std::vector<ast::Statement>& body) {
+    return std::ranges::any_of(body, [](const ast::Statement& st) {
+        return (st.function && contains_future(st.function->body)) ||
+            std::ranges::any_of(st.values, [](const ast::Expr& e) { return contains_future(e); });
+    });
+}
+
+bool contains_future(const ast::Expr& expr) {
+    return expr.kind == ast::Expr::Kind::AsyncMove || contains_future(expr.body) ||
+        std::ranges::any_of(expr.args, [](const ast::Expr& e) { return contains_future(e); });
+}
+
 // 서명이 다르면 false. 호환되는 async 함수의 본문이 바뀌었으면 이름을 기록한다.
 // 소멸자의 이름은 AST에 저장된 그대로 사용한다.
 bool compare_function(const ast::Function& running, const ast::Function& fresh,
                       std::set<std::string>& changed) {
     if (!same_signature(running, fresh)) {
+        return false;
+    }
+    if (fresh.result.name == "Result<_>" && (contains_future(running.body) || contains_future(fresh.body)) &&
+        !same_body(running, fresh)) {
+        // 추론 결과를 통해 이름 없는 퓨처가 이전 판의 호출자에게 전달될 수 있다.
+        // 그 호출자는 자신이 로워링한 퓨처 본문을 쓰므로 생산자의 코드를 고정한다.
         return false;
     }
     if (fresh.is_async && !same_body(running, fresh)) {

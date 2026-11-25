@@ -98,6 +98,7 @@ struct StructInfo : FieldLayout {
     enum class ResultKind { None, Inferred, Concrete } result_kind = ResultKind::None;
     bool optional = false;
     bool tuple = false;
+    const ClosureInfo* owned_future = nullptr;
     std::optional<Type> vector_element; // 내장 Vec<T>는 동적 원소를 가진 소유 집합체다.
     std::vector<VariantInfo> variants;
     std::unordered_map<std::string, std::size_t> variant_indices;
@@ -223,6 +224,8 @@ struct Signature {
 struct ClosureInfo {
     Function body;
     std::vector<MoveCapture> captures; // 숨은 매개변수는 첫 사용 순서다.
+    std::optional<SyntheticStructure> future;
+    Type future_result;
 };
 
 struct GenericEnumKey {

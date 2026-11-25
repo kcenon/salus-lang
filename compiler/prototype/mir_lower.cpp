@@ -1200,6 +1200,26 @@ private:
         return result;
     }
 
+    Index await_future(const Expr& e, Scope& scope, Type result, const detail::ClosureInfo& closure) {
+        const Index source = expression(e.args.front(), scope);
+        if (!live_) return none;
+        const auto& captures = closure.future->info.fields;
+        std::vector<Index> arguments;
+        for (std::size_t i = 0; i < captures.size(); ++i) {
+            const Type type = types_.lower(captures[i], e.pos);
+            const Index argument = slot(type);
+            const Op op = types_.owns(type) ? Op::TakeField : Op::Field;
+            fn_.code[append(op, e.pos, argument, {source})].target = i;
+            arguments.push_back(argument);
+        }
+        const Index dst = slot(result);
+        auto& call = fn_.code[append(Op::Call, e.pos, dst, std::move(arguments))];
+        call.target = ids_.at(&closure.body);
+        call.local_closure_call = true;
+        check(e.pos);
+        return dst;
+    }
+
     Index expression(const Expr& e, Scope& scope, bool borrow = false) {
         using K = Expr::Kind;
         using B = detail::Builtin;
@@ -1209,6 +1229,14 @@ private:
         if (e.kind == K::Coalesce) return coalesce(e, scope, type);
         if (e.kind == K::OptionalChain) return optional_chain(e, scope, type);
         if (e.kind == K::ChainValue) return *scope.find(e.text);
+        if (e.kind == K::AsyncMove) {
+            std::vector<Index> captures;
+            for (const auto& capture : meta.closure->captures) captures.push_back(*scope.find(capture.name));
+            const Index value = slot(type);
+            append(Op::MakeStruct, e.pos, value, std::move(captures));
+            return value;
+        }
+        if (e.kind == K::Await && meta.closure) return await_future(e, scope, type, *meta.closure);
         if (e.kind == K::Binary && is_comparison(e.text) && detail::is_option(analysis_.exprs.at(&e.args.front()).type))
             return option_comparison(e, scope);
         if (meta.builtin == B::TryFromU8) return checked_byte(e, scope, type);
