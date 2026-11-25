@@ -207,6 +207,7 @@ struct Function {
     bool owned_future_body = false;
     std::string associated_type{}; // 구조체 안에서 선언한 연관 함수의 명목 타입이다.
     std::optional<FieldName> type_parameter{};
+    std::optional<FieldName> type_bound{};
 
     bool has_receiver() const {
         return !associated_type.empty() && !params.empty() && params.front().name == "self";

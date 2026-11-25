@@ -12,6 +12,7 @@
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 
@@ -227,6 +228,7 @@ struct Signature {
 struct ClosureInfo {
     Function body;
     std::vector<MoveCapture> captures; // 숨은 매개변수는 첫 사용 순서다.
+    SyntheticStructure environment; // 동기 호출과 콜백 인자가 공유하는 캡처 저장소다.
     std::optional<SyntheticStructure> future;
     Type future_result;
 };
@@ -273,6 +275,7 @@ struct Analysis {
     std::vector<std::unique_ptr<SyntheticStructure>> local_structures;
     std::map<std::string, SyntheticStructure> vectors;
     std::vector<std::unique_ptr<ClosureInfo>> closures;
+    std::unordered_set<const ClosureInfo*> passed_callbacks;
     std::vector<const Function*> local_functions;
     std::vector<std::unique_ptr<MethodInstance>> method_instances;
     std::unordered_map<const Function*, const MethodTypeBinding*> method_bindings;

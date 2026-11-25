@@ -103,7 +103,7 @@ enum class Op {
 // JumpCancelled는 참이면 target으로 분기하고, 아니면 소스 분기 적중 없이 다음으로 진행한다.
 // WidenUnsigned는 0 확장을, WidenSigned는 i32에서 i64로의 부호 확장을 수행한다.
 // NarrowI32U8는 검사한 0..255 경로에서만 실행한다.
-// CellAddress는 활성 i32 소유 슬롯의 주소를 얻는다. CellRead와 CellWrite는
+// CellAddress는 소유 i32 슬롯 또는 target이 가리키는 캡처 필드의 주소를 얻는다. CellRead와 CellWrite는
 // 그 주소를 통해 값을 읽거나 쓰며 스케줄러를 거치지 않는다.
 // CancelReturn은 일반 해제 뒤에 사후 조건을 건너뛰고 취소를 전파한다.
 // Drop은 비우고 파괴할 소유 슬롯을 실행 순서대로 나열한다.

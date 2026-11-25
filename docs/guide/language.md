@@ -218,6 +218,7 @@ async fn main() {
 - 공유 대여나 배열 첨자의 값, 소멸자가 있는 구조체에서 소유 필드를 이동할 수 없다. 다른 모듈의 구조체를 갱신할 때는 기반에서 가져오는 필드까지 모두 공개여야 한다. [동작과 원문 대조](../prereg/p1a-doc-typecheck.md#구조체-갱신-리터럴)
 - 동기 메서드는 `&self`로 읽거나 `&mut self`로 필드를 바꾼다. `&mut self` 메서드는 `var`로 만든 이름이나 그 필드에서 부른다. 메서드 안에서 다시 `self`나 그 필드를 수신자로 쓸 수 있다.
 - 동기 수신자 메서드는 `fn echo<T>(&self, value: T) -> T { value }`처럼 타입 매개변수 하나를 선언할 수 있다. `order.echo::<i32>(7)`처럼 호출에서 구체 타입을 지정한다. 본문은 지정된 타입마다 검사하며, 별칭은 원래 선언과 같은 타입을 가리킨다. 수신자와 인자의 이동·대여 규칙은 일반 메서드와 같다. [특수화와 지원 범위](../prereg/p1a-doc-typecheck.md#명시적-타입-인자를-받는-동기-메서드)
+- `fn apply<F: Fn>(&self, callback: F, value: i32) -> i32 { callback(value) }`는 동기 클로저의 타입을 인자에서 얻는다. `apply(|n: i32| n + 1, 7)`처럼 직접 넘기거나 지역 이름으로 전달한다. 메서드는 호출 중에 콜백을 빌려 여러 번 부를 수 있다. [콜백 범위와 소유 퓨처](../prereg/p1a-doc-typecheck.md#동기-메서드의-fn-콜백)
 - 비동기 `&self` 메서드는 `first.label_after_wait().await`처럼 부른 자리에서 직접 기다린다. 대기 중에도 `first`는 호출자가 소유하며 그 뒤에 다시 쓸 수 있다.
 - `self`는 수신자를 메서드에 옮긴다. 예제의 `second.finish()`가 끝난 뒤에는 `second`를 쓸 수 없다. 비동기 값 수신자 메서드는 `item.close().await`처럼 직접 기다린다.
 - 소멸자 `~타입() { … }`는 [안전을 위한 타입](safety.md#소유권과-이동)에서 다룬다.
@@ -467,7 +468,7 @@ printf 'RUN\nFAST\n' | salus run examples/bag_timer/main.sal
 
 - 제네릭 독립 함수·구조체·비동기 메서드, `concept`, `constexpr`
 - 일반 구조체 `&mut` 참조, 비동기 `&mut self`와 일반 비동기 구조체 대여 매개변수, 참조를 구조체에 보관하기
-- `loop`, `for await`, 파이프라인 연산자, 클로저를 인자로 받는 함수, `async move |…|` 형태의 비동기 클로저
+- `loop`, `for await`, 파이프라인 연산자, 독립 함수의 클로저 매개변수, `FnMut`·`FnOnce` 제약 및 비동기 `async move |…|` 클로저
 - 범위 타입(`type HeartRate = u16 in 0..=350;`), `Code<Loinc>` 같은 코드 체계 타입
 - `std.net`·`med.hl7`·`med.pacs` 같은 표준·의료 라이브러리(일부 실험용 모듈만 있다)
 - 안전 등급 프로파일(`#![safety_class(B)]`)

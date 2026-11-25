@@ -80,7 +80,7 @@ public:
             if (added) module_.arrays.push_back({element, type.length});
             return {Type::Array, it->second};
         }
-        case Kind::Struct: {
+        case Kind::Closure: case Kind::Struct: {
             const auto& info = *type.structure;
             const auto [id, added] = [&]() -> std::pair<Index, bool> {
                 if (detail::is_option(type)) {
@@ -684,18 +684,19 @@ private:
                 continue;
             }
             Index local = none;
-            if (st.kind == Statement::Kind::Let &&
-                analysis_.locals.at(&st).kind == detail::Kind::Closure) {
+            if (st.kind == Statement::Kind::Let && analysis_.locals.at(&st).kind == detail::Kind::Closure) {
                 const auto* closure = analysis_.locals.at(&st).closure;
-                auto& storage = closure_slots_[closure];
-                storage.clear();
-                for (const auto& capture : closure->captures) {
-                    const Index source = *scope.find(capture.name);
-                    const Index captured = slot(fn_.slots.at(source));
-                    append(Op::Bind, st.pos, captured, {source});
-                    storage.push_back(captured);
+                if (!analysis_.passed_callbacks.contains(closure)) {
+                    auto& storage = closure_slots_[closure];
+                    storage.clear();
+                    for (const auto& capture : closure->captures) {
+                        const Index source = *scope.find(capture.name);
+                        const Index captured = slot(fn_.slots.at(source));
+                        append(Op::Bind, st.pos, captured, {source});
+                        storage.push_back(captured);
+                    }
+                    continue;
                 }
-                continue;
             }
             if (st.kind == Statement::Kind::Let) {
                 const auto& init = st.values.front();
@@ -1223,7 +1224,7 @@ private:
         if (e.kind == K::Coalesce) return coalesce(e, scope, type);
         if (e.kind == K::OptionalChain) return optional_chain(e, scope, type);
         if (e.kind == K::ChainValue) return *scope.find(e.text);
-        if (e.kind == K::AsyncMove) {
+        if (e.kind == K::AsyncMove || e.kind == K::MoveClosure || e.kind == K::Closure) {
             std::vector<Index> captures;
             for (const auto& capture : meta.closure->captures) captures.push_back(*scope.find(capture.name));
             const Index value = slot(type);
@@ -1398,14 +1399,21 @@ private:
         // 중첩된 조기 반환도 포함한다.
         std::vector<Index> args;
         if (meta.closure && !meta.closure->captures.empty()) {
-            const auto& storage = closure_slots_.at(meta.closure);
-            for (std::size_t i = 0; i < storage.size(); ++i) {
-                if (analysis_.signatures.at(meta.callee).params[i].kind == detail::Kind::CellRef) {
+            const bool boxed = analysis_.passed_callbacks.contains(meta.closure);
+            const Index environment = boxed ? *scope.find(e.text) : none;
+            const auto* storage = boxed ? nullptr : &closure_slots_.at(meta.closure);
+            const auto& signatures = analysis_.signatures.at(meta.callee).params;
+            for (std::size_t i = 0; i < meta.closure->captures.size(); ++i) {
+                if (signatures[i].kind == detail::Kind::CellRef) {
                     const Index address = slot(Type::CellRef);
-                    append(Op::CellAddress, e.pos, address, {storage[i]});
+                    fn_.code[append(Op::CellAddress, e.pos, address, {boxed ? environment : (*storage)[i]})].target = boxed ? i : none;
                     args.push_back(address);
+                } else if (boxed) {
+                    const Index value = slot(types_.lower(signatures[i], e.pos), true);
+                    fn_.code[append(Op::Field, e.pos, value, {environment})].target = i;
+                    args.push_back(value);
                 } else {
-                    args.push_back(storage[i]);
+                    args.push_back((*storage)[i]);
                 }
             }
         }

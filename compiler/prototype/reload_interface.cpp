@@ -135,6 +135,8 @@ bool same_signature(const ast::Function& a, const ast::Function& b) {
     return a.name == b.name
         && a.type_parameter.has_value() == b.type_parameter.has_value()
         && (!a.type_parameter || same_field_name(*a.type_parameter, *b.type_parameter))
+        && a.type_bound.has_value() == b.type_bound.has_value()
+        && (!a.type_bound || same_field_name(*a.type_bound, *b.type_bound))
         && a.has_receiver() == b.has_receiver() && a.mutable_receiver() == b.mutable_receiver()
         && a.exported == b.exported && a.is_async == b.is_async && a.is_test == b.is_test && a.trace == b.trace
         && std::ranges::equal(a.params, b.params, same_parameter_type)

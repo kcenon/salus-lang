@@ -48,7 +48,11 @@ Span token(Position p, std::size_t length) {
 std::string signature(const Function& fn) {
     if (fn.name.starts_with('~')) return fn.name + "()";
     std::string s = std::string(fn.is_async ? "async fn " : "fn ") + fn.name;
-    if (fn.type_parameter) s += "<" + fn.type_parameter->name + ">";
+    if (fn.type_parameter) {
+        s += "<" + fn.type_parameter->name;
+        if (fn.type_bound) s += ": " + fn.type_bound->name;
+        s += ">";
+    }
     s += "(";
     for (std::size_t i = 0; i < fn.params.size(); ++i) {
         if (i) s += ", ";
@@ -288,7 +292,11 @@ private:
         Scope scope;
         for (const Parameter& p : fn.params) {
             if (p.name == "self") scope.locals.emplace(p.name, symbols[parent].parent); // 암시적 소멸자 수신자다.
-            else local(scope, p.name, p.name + ": " + p.type.name, p.pos, parent);
+            else {
+                local(scope, p.name, p.name + ": " + p.type.name, p.pos, parent);
+                if (fn.type_bound && fn.type_parameter && p.type.name == fn.type_parameter->name)
+                    callback_parameters_.insert(*scope.find(p.name));
+            }
         }
         for (const Contract& c : fn.contracts) {
             Scope predicate{&scope, {}};
@@ -458,6 +466,9 @@ private:
             }
         } else if (e.kind == K::Call || e.kind == K::Method) {
             int target = e.kind == K::Call ? lookup(functions_, e.text) : -1;
+            if (e.kind == K::Call && !e.closure_invocation)
+                if (const int* local = scope.find(e.text); local &&
+                    ((info && info->closure) || callback_parameters_.contains(*local))) target = *local;
             const Function* source = info ? (info->method_template ? info->method_template : info->callee) : nullptr;
             if (source) {
                 const auto it = function_ids_.find(source);
@@ -493,6 +504,7 @@ private:
     std::map<std::string, Names> fields_;
     std::map<std::string, std::vector<std::pair<Span, int>>> marker_symbols_;
     std::map<const Function*, int> function_ids_;
+    std::set<int> callback_parameters_;
 };
 
 std::string json_position(Position p) {

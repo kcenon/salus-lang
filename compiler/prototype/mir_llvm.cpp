@@ -1142,7 +1142,8 @@ private:
             task_call(ins, "@salus_sleep_until", Type::Unit, {Type::I32});
             return;
         case Op::CellAddress:
-            store(ins.dst, Type::CellRef, slot_name(ins.args.at(0)));
+            store(ins.dst, Type::CellRef, ins.target == none ? slot_name(ins.args.at(0)) :
+                owned_cell(load(ins.args.at(0)), std::to_string(ins.target)));
             return;
         case Op::CellRead: {
             const std::string address = load(ins.args.at(0));

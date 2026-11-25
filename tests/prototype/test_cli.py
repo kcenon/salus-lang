@@ -3346,6 +3346,123 @@ export import helper.{Stats as PublicStats};
                 self.assertEqual(definition["range"], {"start": {"line": 1, "character": 31},
                                                        "end": {"line": 1, "character": 42}})
 
+    def test_fn_method_runs_inline_arc_callback_twice_with_independent_owned_futures(self):
+        self.write('''module proof;
+struct Payload {
+    name: str;
+    ~Payload() { trace::audit(self.name); }
+    async fn read(&self, n: i32) -> i32 { time::sleep_until(1).await; n + 1 }
+}
+struct Message {
+    tag: str;
+    number: i32;
+    ~Message() { trace::audit(self.tag); }
+}
+fn handler(msg: Message) -> i32 { 0 }
+struct Runner {
+    fn repeat<F: Fn>(&self, handler: F) -> Result<_> {
+        let first = handler(Message { tag: "first", number: 8 });
+        let second = handler(Message { tag: "second", number: 16 });
+        Ok((first, second))
+    }
+}
+async fn main() -> Result<void> {
+    let state = Arc::new(Payload { name: "sender" });
+    let runner = Runner {};
+    let (first, second) = runner.repeat(move |msg: Message| {
+        let state = state.clone();
+        async move { state.read(msg.number).await }
+    })?;
+    io::println(second.await);
+    io::println(first.await);
+    Ok(())
+}
+''')
+        self.assert_engines((0, "17\n9\n", "audit:second\naudit:first\naudit:sender\n"))
+        text = self.source.read_text(encoding="utf-8")
+        report = self.inspect(text)
+        method = next(i for i, symbol in enumerate(report["symbols"]) if symbol["name"] == "repeat")
+        parameter = next(i for i, symbol in enumerate(report["symbols"]) if symbol["name"] == "handler"
+                         and symbol.get("detail") == "handler: F")
+        self.assertEqual(sum(occurrence.get("symbol") == method for occurrence in report["occurrences"]), 2)
+        self.assertEqual(sum(occurrence.get("symbol") == parameter for occurrence in report["occurrences"]), 3)
+        formatted = invoke("fmt", self.source)
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, ""))
+        self.assertIn("fn repeat<F: Fn>(", formatted.stdout)
+        self.write(formatted.stdout)
+        self.assertEqual(invoke("fmt", "--check", self.source).returncode, 0)
+
+    def test_fn_methods_forward_named_callbacks_and_reuse_their_cell_environment(self):
+        self.modules({"lib/runner.sal": '''module lib.runner;
+export struct Runner {
+    export fn invoke<F: Fn>(&self, n: i32, callback: F) -> i32 { callback(n) }
+    export fn twice<F: Fn>(&self, callback: F) -> i32 {
+        self.invoke(callback: callback, n: 2) + self.invoke(3, callback)
+    }
+}
+'''})
+        source = '''module proof;
+import lib.runner.Runner;
+fn exercise() -> i32 {
+    let count = Cell::new(1);
+    let runner = Runner {};
+    let next = move |n: i32| { count.set(count.get() + n); count.get() };
+    let first = runner.twice(next);
+    let second = { let next = |n: i32| n * 10; runner.invoke(1, next) };
+    first * 100 + second * 10 + runner.invoke(1, next)
+}
+'''
+        self.write(source + "fn main() { io::println(exercise()); }\n")
+        self.assert_engines((0, "1007\n", ""))
+        self.write('''module proof;
+struct Runner {
+    fn twice<F: Fn>(&self, callback: F) -> i32 { callback(2) + callback(3) }
+}
+fn exercise() -> i32 {
+    let increment = true;
+    let next = move |n: i32| { if increment { n + 1 } else { n } };
+    Runner {}.twice(next)
+}
+''')
+        modes = [()]
+        if sys.platform in ("darwin", "linux"):
+            modes.append(("--engine", "native"))
+        for flags in modes:
+            with self.subTest(flags=flags):
+                repl = self.repl("exercise()\n:quit\n", *flags, self.source)
+                self.assertEqual((repl.returncode, repl.stdout, repl.stderr), (0, "7\n", ""))
+        self.write("module proof; fn main() -> i32 { let identity = |value: bool| value; 7 }\n")
+        standalone = invoke("emit-llvm", "--no-salus-runtime", self.source)
+        self.assertEqual((standalone.returncode, standalone.stderr), (0, ""))
+        self.assertNotIn("salus_owned_new", standalone.stdout)
+
+    def test_fn_methods_reject_unsupported_bounds_mismatched_calls_and_escape(self):
+        for bound in ("FnMut", "FnOnce"):
+            with self.subTest(bound=bound):
+                self.assertIn("only the reusable Fn callback bound", self.reject(
+                    f"module proof; struct Runner {{ fn call<F: {bound}>(&self, f: F) {{}} }} fn main() {{}}", "E_TYPE"))
+        for signature, body, call, code, message in (
+            ("-> i32", "f(1)", "r.call(4)", "E_TYPE", "a Fn argument"),
+            ("-> i32", "f(1)", "r.call(|flag: bool| 4)", "E_TYPE", "expects bool"),
+            ("-> i32", "f(1)", "r.call(|n: i32| true)", "E_TYPE", "expects i32"),
+            ("-> i32", "f(1)", "r.call::<i32>(|n: i32| n)", "E_TYPE", "infers the callback type"),
+            ("-> i32", "f(1)", "r.call(async |n: i32| n)", "E_TYPE", "reusable synchronous closure"),
+            ("-> F", "f", "r.call(|n: i32| n)", "E_TYPE", "cannot be returned"),
+            ("", "let other = f;", "r.call(|n: i32| n)", "E_BORROW", "can only be called"),
+            ("", "let other = |item: F| {};", "r.call(|n: i32| n)", "E_TYPE", "direct parameter"),
+            ("", "let other = |item: i32| -> F { assert(false) };", "r.call(|n: i32| n)",
+             "E_TYPE", "cannot be returned from a closure"),
+            ("", "let future = async move { f(1) }; let _ = future;", "r.call(|n: i32| n)",
+             "E_BORROW", "cannot capture a borrow"),
+            ("-> bool", "f(1)", "assert(r.call(|n: i32| { io::println(n); true }))", "E_TYPE", "write output"),
+        ):
+            with self.subTest(body=body, call=call):
+                source = ("module proof; struct Runner { fn call<F: Fn>(&self, f:F) " + signature +
+                          " { " + body + " } } fn main() { let r = Runner {}; " + call + "; }")
+                self.assertIn(message, self.reject(source, code))
+        default = "module proof; struct Runner { fn call<F: Fn>(&self, f: F = 4) {} } fn main() {}"
+        self.assertIn("cannot have a default argument", self.reject(default, "E_TYPE"))
+
     def test_arc_handles_share_one_payload_and_release_it_at_last_owner(self):
         self.write('''module shared;
 import std.sync.Arc;

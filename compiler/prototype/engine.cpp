@@ -292,6 +292,8 @@ bool same_type(const Type& a, const Type& b) {
         return a.length == b.length && same_type(*a.element, *b.element);
     case Kind::PatientId:
         return a.shared_structure == b.shared_structure;
+    case Kind::Closure:
+        return a.closure == b.closure && a.shared_structure == b.shared_structure;
     case Kind::Struct:
         if (a.shared_structure != b.shared_structure || a.exclusive_structure != b.exclusive_structure) return false;
         if (a.structure == b.structure) return true;
@@ -1697,6 +1699,18 @@ private:
                     "Vec", "Arc", "Result", "Option", "Error"};
                 if (reserved.contains(fn.type_parameter->name) || is_live_handle_name(fn.type_parameter->name))
                     fail(fn.type_parameter->pos, "E_NAME", "choose a method type parameter distinct from built-in types");
+                if (fn.type_bound) {
+                    if (fn.type_bound->name != "Fn")
+                        fail(fn.type_bound->pos, "E_TYPE", "only the reusable Fn callback bound is supported");
+                    if (std::ranges::count_if(fn.params, [&](const Parameter& parameter) {
+                            return parameter.type.name == fn.type_parameter->name;
+                        }) != 1)
+                        fail(fn.type_bound->pos, "E_TYPE", "a Fn method requires exactly one callback parameter of type `" +
+                             fn.type_parameter->name + "`");
+                    for (std::size_t i = 0; i < fn.defaults.size(); ++i)
+                        if (fn.defaults[i] && fn.params[i].type.name == fn.type_parameter->name)
+                            fail(fn.defaults[i]->pos, "E_TYPE", "a Fn callback parameter cannot have a default argument");
+                }
             }
             analysis_.functions.emplace(scoped_name(fn.pos.file, fn.name), &fn);
         }
@@ -1745,6 +1759,11 @@ private:
             } else {
                 t = resolve_type(type);
             }
+            if (leaf_type(t).kind == Kind::Closure) {
+                if (!fn.type_bound || type.name != fn.type_parameter->name || t.kind != Kind::Closure)
+                    fail(type.pos, "E_TYPE", "a Fn callback may only be a direct parameter of a bounded method");
+                t.shared_structure = true;
+            }
             if (t.kind == Kind::Void) {
                 fail(param.type.pos, "E_TYPE",
                      "parameter `" + param.name + "` of `" + fn.name +
@@ -1757,7 +1776,11 @@ private:
             auto result = analysis_.inferred_results.try_emplace(&fn, "Result<_>", std::move(variants),
                                                                 StructInfo::ResultKind::Inferred).first;
             sig.result = struct_type(result->second.info);
-        } else sig.result = resolve_type(fn.result);
+        } else {
+            sig.result = resolve_type(fn.result);
+            if (leaf_type(sig.result).kind == Kind::Closure)
+                fail(fn.result.pos, "E_TYPE", "a Fn callback cannot be returned from a method");
+        }
         if (fn.is_test && (!sig.params.empty() || (sig.result.kind != Kind::Void && sig.result.kind != Kind::Int32)))
             fail(fn.pos, "E_TYPE", "#[test] functions must take no parameters and return void or i32");
         analysis_.signatures.emplace(&fn, std::move(sig));
@@ -2419,10 +2442,7 @@ private:
         }
     }
 
-    const Function& specialize_method(const Function& declaration, const TypeRef& syntax, Position call) {
-        const Type argument = resolve_type(syntax); // 호출 모듈과 바깥 매개변수 범위에서 해석한다.
-        if (argument.kind != Kind::Void && !storable_option_payload(argument))
-            fail(syntax.pos, "E_TYPE", "a method type argument must be a storable value type or void");
+    const Function& specialize_method(const Function& declaration, Type argument, Position call) {
         const auto key = generic_enum_key(argument);
         const MethodInstance* same = nullptr;
         for (const auto& existing : analysis_.method_instances) {
@@ -2457,6 +2477,13 @@ private:
         }
         instance.checking = false;
         return fn;
+    }
+
+    const Function& specialize_explicit_method(const Function& declaration, const TypeRef& syntax, Position call) {
+        Type argument = resolve_type(syntax); // 호출 모듈에서 해석한 타입으로 특수화한다.
+        if (argument.kind != Kind::Void && !storable_option_payload(argument))
+            fail(syntax.pos, "E_TYPE", "a method type argument must be a storable value type or void");
+        return specialize_method(declaration, std::move(argument), call);
     }
 
     struct CaptureUse {
@@ -2661,6 +2688,10 @@ private:
         closure.captures.push_back({use.name, owned});
         closure.body.params.insert(closure.body.params.begin() + insertion, {use.pos, use.name, {use.pos, type_text(param)}});
         signature.params.insert(signature.params.begin() + insertion, param);
+        if (!future) {
+            closure.environment.info.fields.push_back(source);
+            closure.environment.declaration.fields.push_back({use.pos, use.name, {use.pos, type_text(source)}});
+        }
         context.locals.locals.emplace(use.name, param).first->second.captured_cell = borrowed_cell;
     }
 
@@ -2790,6 +2821,10 @@ private:
             e.closure_result.name.empty() ? TypeRef{e.pos, "void"} : e.closure_result;
         fn.name = std::string(moving ? "<move@" : e.closure_async ? "<async-closure@" : "<closure@") +
                   std::to_string(e.pos.line) + ":" + std::to_string(e.pos.column) + ">";
+        closure.environment.declaration.pos = e.pos;
+        closure.environment.declaration.name = fn.name;
+        closure.environment.info.decl = &closure.environment.declaration;
+        closure.environment.info.state = StructInfo::State::Ready;
         fn.local = !moving;
         fn.is_async = e.closure_async;
         fn.body = e.body;
@@ -2835,6 +2870,8 @@ private:
             }
             if (e.closure_async && (param.kind == Kind::CellRef || param.shared_structure || param.text_view))
                 fail(p.type.pos, "E_BORROW", "an async closure cannot take a borrowed parameter");
+            if (leaf_type(param).kind == Kind::Closure)
+                fail(p.type.pos, "E_TYPE", "a Fn callback may only be a direct parameter of a bounded method");
             if (param.kind == Kind::Void)
                 fail(p.pos, "E_TYPE", "a closure parameter cannot have type void");
             if (captured.locals.contains(p.name) || !scope.locals.emplace(p.name, BindingType(param, false, p.pos)).second)
@@ -2857,6 +2894,8 @@ private:
                                            e.closure_result.pos, "Vec.retain predicate result");
             } else if (annotated) {
                 checked_signature.result = resolve_type(e.closure_result);
+                if (leaf_type(checked_signature.result).kind == Kind::Closure)
+                    fail(e.closure_result.pos, "E_TYPE", "a Fn callback cannot be returned from a closure");
             }
             const Type result = check_statements(fn.body, scope,
                                                  annotated && checked_signature.result.kind == Kind::Int32, annotated,
@@ -2876,6 +2915,53 @@ private:
         return closure;
     }
 
+    Type record_closure(const Expr& e, const ClosureInfo& closure) {
+        ExprInfo info;
+        info.type = simple_type(Kind::Closure);
+        info.type.closure = info.closure = &closure;
+        info.type.structure = &closure.environment.info;
+        return record(e, std::move(info));
+    }
+
+    Type check_callback_argument(const Expr& e, const Scope& scope) {
+        if (e.kind == Expr::Kind::Name) {
+            capture_contextual_none(e, scope);
+            if (const auto* bound = scope.find(e.text); bound && bound->kind == Kind::Closure && !bound->closure->body.is_async) {
+                Type borrowed = *bound;
+                borrowed.shared_structure = true;
+                analysis_.passed_callbacks.insert(borrowed.closure);
+                return record(e, borrowed);
+            }
+        }
+        if ((e.kind == Expr::Kind::Closure || e.kind == Expr::Kind::MoveClosure) && !e.closure_async) {
+            const auto previous = analysis_.exprs.find(&e);
+            const bool fresh = previous == analysis_.exprs.end();
+            Type type = fresh
+                ? record_closure(e, check_closure(e, scope)) : previous->second.type;
+            type.shared_structure = true;
+            analysis_.passed_callbacks.insert(type.closure);
+            if (fresh) {
+                for (const auto& capture : type.closure->captures)
+                    if (capture.owned) note_drops(*scope.find(capture.name), e.pos);
+            }
+            return type;
+        }
+        fail(e.pos, "E_TYPE", "a Fn argument must be a reusable synchronous closure by name or literal");
+    }
+
+    const Function& specialize_callback_method(const Function& declaration, const Expr& call, const Scope& scope) {
+        ExprInfo layout;
+        bind_arguments(call, declaration, "." + call.text, 0, layout, false);
+        const auto callback = std::ranges::find(declaration.params, declaration.type_parameter->name,
+            [](const Parameter& parameter) -> const std::string& { return parameter.type.name; });
+        const auto slot = static_cast<std::size_t>(callback - declaration.params.begin());
+        for (std::size_t i = 1; i < call.args.size(); ++i) {
+            if (layout.argument_slot(i) != slot) continue;
+            return specialize_method(declaration, check_callback_argument(call.args[i], scope), call.pos);
+        }
+        fail(call.pos, "E_TYPE", "a Fn callback argument must be supplied explicitly");
+    }
+
     Type check_let(const Statement& st, Scope& scope) {
         require_new_binding(st.name, scope, st.pos);
         const Expr& value = st.values.front();
@@ -2893,11 +2979,7 @@ private:
             const auto& closure = check_closure(value, scope);
             for (const auto& capture : closure.captures)
                 if (capture.owned) note_drops(*scope.find(capture.name), value.pos);
-            ExprInfo info;
-            info.type = simple_type(Kind::Closure);
-            info.type.closure = &closure;
-            info.closure = &closure;
-            bound = record(value, std::move(info));
+            bound = record_closure(value, closure);
         } else if (cell_address(value, scope) || cell_alias(value, scope) || is_shared_cell_reference(st.annotation.name)) {
             if (st.is_mutable || (!st.annotation.name.empty() && !is_shared_cell_reference(st.annotation.name)))
                 fail(st.pos, "E_TYPE", "a shared Cell reference requires an immutable let binding");
@@ -4268,6 +4350,8 @@ private:
         if (e.text.find("::") != std::string::npos)
             fail(e.pos, "E_SYNTAX", "qualified function path `" + e.text + "` requires an argument list");
         if (const auto* type = scope.find(e.text)) {
+            if (type->kind == Kind::Closure && type->shared_structure)
+                fail(e.pos, "E_BORROW", "a Fn callback can only be called or passed to a scoped Fn parameter");
             if (type->shared_structure && !shared_observation) {
                 if (type->kind == Kind::PatientId)
                     fail(e.pos, "E_BORROW", "a shared PatientId parameter can only be passed to a shared PatientId parameter");
@@ -4836,13 +4920,13 @@ private:
     // 인자 목록은 소스 순서 그대로 두고 슬롯 대응만 만든다. 생략된 슬롯에는 선언에서
     // 검사한 기본식을 연결한다. 클로저 캡처의 숨은 슬롯은 이름 인자에서 접근할 수 없다.
     void bind_arguments(const Expr& e, const Function& fn, const std::string& path,
-                        std::size_t hidden, ExprInfo& info) {
+                        std::size_t hidden, ExprInfo& info, bool resolve_defaults = true) {
         const std::size_t count = fn.params.size() - hidden;
         const bool named = !e.argument_labels.empty();
         // 멈춘 네이티브 셀을 리로드에서 다시 검사할 때에는 해당 호출에 이미
         // 컴파일된 상수도 포함해야 한다.
         const ExprInfo* frozen = nullptr;
-        if (compiled_cell_) {
+        if (resolve_defaults && compiled_cell_) {
             const auto old = compiled_cell_->exprs.find(&e);
             if (old != compiled_cell_->exprs.end() && !old->second.default_arguments.empty()) frozen = &old->second;
         }
@@ -4888,7 +4972,7 @@ private:
                 fail(e.pos, "E_TYPE", "missing argument for parameter `" + fn.params[hidden + i].name +
                      "` of `" + path + "`");
             const auto& value = *fn.defaults[hidden + i];
-            if (current_function_->parameter_default) check_default(value, fn, hidden + i, e.pos);
+            if (resolve_defaults && current_function_->parameter_default) check_default(value, fn, hidden + i, e.pos);
             info.default_arguments.emplace_back(i, &value);
         }
     }
@@ -4917,6 +5001,7 @@ private:
             const Type t = e.closure_invocation && e.params[i].type.name.empty()
                 ? analysis_.exprs.at(&e.args[i]).type
                 : i == 0 && checked_receiver ? *checked_receiver :
+                expected.kind == Kind::Closure ? check_callback_argument(e.args[i], scope) :
                 expected.shared_structure ? check_shared_structure_argument(e.args[i], scope) :
                 expected.kind == Kind::CellRef ? check_cell_reference(e.args[i], scope)
                                                : check_expected(e.args[i], scope, expected);
@@ -5270,14 +5355,16 @@ private:
                 if (!decl.exported || !selected->exported)
                     fail(e.pos, "E_MODULE_PRIVATE", "method `." + name + "()` is private to its defining module");
             }
-            if (selected->type_parameter && !e.method_type_argument)
+            if (selected->type_bound && e.method_type_argument)
+                fail(e.method_type_argument->pos, "E_TYPE", "a Fn method infers the callback type from its argument");
+            if (selected->type_parameter && !selected->type_bound && !e.method_type_argument)
                 fail(e.pos, "E_TYPE", "generic method `." + name + "` requires an explicit type argument");
             if (!selected->type_parameter && e.method_type_argument)
                 fail(e.method_type_argument->pos, "E_TYPE", "method `." + name + "()` does not take a type argument");
-            if (e.method_type_argument && in_cell_)
-                fail(e.pos, "E_TYPE", "call an explicit generic method from a function in the loaded module");
-            const Function& method = e.method_type_argument
-                ? specialize_method(*selected, *e.method_type_argument, e.pos) : *selected;
+            if (selected->type_parameter && in_cell_)
+                fail(e.pos, "E_TYPE", "call a generic method from a function in the loaded module");
+            const Function& method = selected->type_bound ? specialize_callback_method(*selected, e, scope) :
+                e.method_type_argument ? specialize_explicit_method(*selected, *e.method_type_argument, e.pos) : *selected;
             if (decl.pos.file != e.pos.file)
                 require_imported_signature(method, e.pos, "." + name);
             if (shared_owner && (!method.borrowed_receiver() || method.mutable_receiver()))
@@ -5286,7 +5373,7 @@ private:
                 const Type result = check_user_call(e, method, "." + name, scope, nullptr, &value);
                 auto& checked = analysis_.exprs.at(&e);
                 checked.arc_receiver = shared_owner;
-                if (e.method_type_argument) checked.method_template = selected;
+                if (selected->type_parameter) checked.method_template = selected;
                 if (shared_owner && (result.text_view || result.shared_structure || !result.text_loans.empty()))
                     fail(e.pos, "E_BORROW", "a borrow may not escape an Arc receiver method");
                 return result;
@@ -6574,8 +6661,9 @@ private:
         const Depth depth(depth_, fn, pos, cleanup_calls_ ? call_limit + cleanup_call_reserve : call_limit);
         const std::size_t frame = owned_.size();
         Env env;
+        const auto& parameters = analysis_.signatures.at(&fn).params;
         for (std::size_t i = 0; i < fn.params.size(); ++i) {
-            if (!is_live_handle_borrow(fn.params[i].type.name) && !is_shared_structure_parameter(fn.params[i].type.name))
+            if (!is_live_handle_borrow(fn.params[i].type.name) && !parameters[i].shared_structure)
                 adopt(args[i]);
             env.locals.emplace(fn.params[i].name, std::move(args[i]));
         }
@@ -6987,8 +7075,7 @@ private:
                 Value& current = env.find(capture.name)->value;
                 captures.push_back(capture.owned ? take_field(current) : current);
             }
-            if (captures.empty()) co_return Value{};
-            co_return own(nullptr, std::move(captures));
+            co_return own(meta.type.structure, std::move(captures));
         }
         case Expr::Kind::AsyncMove: {
             std::vector<Value> captures;
@@ -7470,7 +7557,8 @@ private:
         for (std::size_t i = 0; i < e.args.size(); ++i) {
             const Expr& arg = e.args[i];
             Value value;
-            if ((i == 0 && meta.callee->borrowed_receiver()) ||
+            const Type& type = info(arg).type;
+            if ((i == 0 && meta.callee->borrowed_receiver()) || (type.kind == Kind::Closure && type.shared_structure) ||
                 (i < meta.borrowed_args.size() && meta.borrowed_args[i])) value = co_await borrow(arg, env);
             else value = co_await eval(arg, env);
             if (i == 0 && meta.arc_receiver) {
@@ -8046,6 +8134,10 @@ std::string detail::type_spelling(const Type& type) {
 }
 
 std::string detail::type_identity(const Type& type) {
+    if (type.kind == Kind::Closure) {
+        const auto& fn = type.closure->body;
+        return std::to_string(fn.pos.file) + ":" + fn.name;
+    }
     if (is_option(type)) return "Option<" + type_identity(option_payload(*type.structure)) + ">";
     if (is_checked_result(type)) {
         return "Result<" + type_identity(result_success_type(*type.structure)) + "," +

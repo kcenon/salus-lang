@@ -730,6 +730,35 @@ fn client(ctx: &Ctx) -> Arc<Client> { ctx.fhir.clone() }
         self.assertIn("expects Arc<med.workflow::WorkflowDb> but receives Arc<med.fhir::Client>", wrong.stderr)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_mllp_inline_callback_in_a_scoped_fn_adapter(self):
+        path = "docs/05-network-hl7.md"
+        fragment = next(block for block in scan(ROOT)[1] if (block.path, block.line) == (path, 121))
+        modules = audit.documented_sections(ROOT)[(path, 121)]["doc_modules"]
+        header = '''module proof;
+import med.hl7.v2.Message;
+import med.fhir.Client;
+struct Adapter {
+    fn repeat<F: Fn>(&self, first: Message, second: Message, callback: F) -> Result<_> {
+        Ok((callback(first), callback(second)))
+    }
+}
+fn prepare(first: Message, second: Message, fhir: Arc<Client>) -> Result<_> {
+    let adapter = Adapter {};
+'''.splitlines()
+        literal = fragment.lines[136 - fragment.line].split("(", 1)[1]
+        clone = fragment.lines[137 - fragment.line]
+        source = "\n".join([*header, *([""] * (135 - len(header))),
+                            "    adapter.repeat(first, second, " + literal, clone,
+                            "        async move { (fhir, msg) }", "    })", "}", ""])
+        args = [SALUS, "check", "--library", "--doc-omissions", *self.doc_module_options(modules), "--stdin", path]
+        positive = subprocess.run(args, input=source, text=True, capture_output=True, timeout=10)
+        self.assertEqual((positive.returncode, positive.stdout, positive.stderr), (0, "", ""))
+        invalid = subprocess.run(args, input=source.replace("|msg: Message|", "|msg: Client|"),
+                                 text=True, capture_output=True, timeout=10)
+        self.assertEqual((invalid.returncode, invalid.stdout), (1, ""), invalid)
+        self.assertIn("expects med.fhir::Client but receives med.hl7.v2::Message", invalid.stderr)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_external_module_original_pacs_imports_resolve_documented_signatures_without_values(self):
         sections = audit.documented_sections(ROOT)
         snippets = scan(ROOT)[1]

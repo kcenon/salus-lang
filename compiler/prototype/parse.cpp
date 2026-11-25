@@ -1526,6 +1526,11 @@ private:
             expect_punct("<", "to open the method type parameter");
             const Position parameter = cur_.pos;
             function.type_parameter = FieldName{parameter, expect_name("a method type parameter")};
+            if (is_punct(":")) {
+                advance();
+                const Position bound = cur_.pos;
+                function.type_bound = FieldName{bound, expect_name("a method type bound")};
+            }
             skip_trailing_comma();
             expect_close_angle("after the single method type parameter");
             if (function.type_parameter->name == function.associated_type)

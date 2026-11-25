@@ -1008,9 +1008,12 @@ void Machine::step() {
     case Op::SleepUntil:
         coop::StackTasks::sleep_until(as<std::int32_t>(arg(frame, inst, 0)), inst.pos);
         break;
-    case Op::CellAddress:
-        store(frame, inst.dst, &std::get<std::int32_t>(frame.slots.at(inst.args.front())));
+    case Op::CellAddress: {
+        auto& source = frame.slots.at(inst.args.front());
+        auto& cell = inst.target == none ? source : std::get<ObjectHandle>(source)->children.at(inst.target);
+        store(frame, inst.dst, &std::get<std::int32_t>(cell));
         break;
+    }
     case Op::CellRead:
         store(frame, inst.dst, *as<std::int32_t*>(arg(frame, inst, 0)));
         break;
