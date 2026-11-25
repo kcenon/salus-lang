@@ -4033,6 +4033,90 @@ fn main() {
 ''')
         self.assert_engines((0, "0\n2\n1\n1\n3\n102\n101\n", ""))
 
+    def test_vector_shared_iteration_preserves_elements_and_releases_the_loan(self):
+        self.write('''module work;
+struct Token {
+    value: i32;
+    fn read(&self) -> i32 { self.value }
+    ~Token() { io::println(self.value + 100); }
+}
+enum Entry { Saved(Token), Queued(Token) }
+struct Bucket { entries: Vec<Entry>; other: Vec<i32>; }
+fn read(token: &Token) -> i32 { token.read() }
+fn first(bucket: &Bucket) -> i32 {
+    for Entry::Saved(token) | Entry::Queued(token) in &bucket.entries { return read(token); }
+    0
+}
+fn label_view(label: &str) -> &str { label }
+fn main() {
+    var bucket = Bucket { entries: Vec::<Entry>::new(), other: Vec::<i32>::new() };
+    io::println(first(&bucket));
+    bucket.entries.push(Entry::Saved(Token { value: 1 }));
+    bucket.entries.push(Entry::Queued(Token { value: 2 }));
+    io::println(first(&bucket));
+    for Entry::Saved(token) | Entry::Queued(token) in &bucket.entries {
+        bucket.other.push(token.read());
+        for _ in &bucket.entries { break; }
+        if token.value == 1 { continue; }
+        io::println(token.value);
+        break;
+    }
+    bucket.entries.push(Entry::Saved(Token { value: 3 }));
+    for value in &bucket.other { io::println(value); }
+    var labels = Vec::<String>::new();
+    labels.push(String::from("label"));
+    for label in &labels { io::println(label_view(label)); }
+}
+''')
+        self.assert_engines((0, "0\n1\n2\n1\n2\nlabel\n103\n102\n101\n", ""))
+
+    def test_vector_shared_iteration_rejects_mutation_moves_and_escape(self):
+        cases = (
+            ("fn visit(values: Vec<i32>) { for n in &values { values.push(n); } }",
+             "values.push", "E_BORROW", "borrowed for iteration"),
+            ("struct Bucket { values: Vec<i32>; } "
+             "fn visit(bucket: Bucket) { for n in &bucket.values { let taken = bucket; } }",
+             "bucket;", "E_BORROW", "borrowed for iteration"),
+            ("fn visit() { var values = Vec::<i32>::new(); "
+             "for n in &values { values = Vec::<i32>::new(); } }",
+             "values = Vec::<i32>::new(); }", "E_BORROW", "borrowed for iteration"),
+            ("struct Token { value: i32; } fn visit(values: Vec<Token>) { "
+             "for token in &values { let taken = token; } }",
+             "token;", "E_BORROW", "shared structure"),
+            ("fn visit(values: Vec<String>) -> &str { for label in &values { return label; } \"\" }",
+             "label;", "E_LIFETIME", "borrow"),
+            ("async fn visit(values: Vec<i32>) { for n in &values { time::sleep_until(1).await; } }",
+             "await", "E_BORROW", "live across a suspension"),
+            ("fn visit() { for n in &Vec::<i32>::new() {} }",
+             "Vec::<", "E_BORROW", "requires a named Vec"),
+        )
+        for body, token, code, message in cases:
+            with self.subTest(body=body):
+                self.write("module work;\n" + body + "\nfn main() {}\n")
+                checked = invoke("check", self.source)
+                self.assertEqual((checked.returncode, checked.stdout), (1, ""), checked)
+                self.assertIn(f":2:{body.index(token) + 1}: [{code}]", checked.stderr)
+                self.assertIn(message, checked.stderr)
+
+    def test_vector_shared_iteration_in_loaded_repl_functions(self):
+        self.write('''module work;
+fn sum() -> i32 {
+    var values = Vec::<i32>::new();
+    values.push(5);
+    values.push(8);
+    var result: i32 = 0;
+    for value in &values { result += value; }
+    result
+}
+''')
+        modes = [()]
+        if sys.platform in ("darwin", "linux"):
+            modes.append(("--engine", "native"))
+        for args in modes:
+            with self.subTest(args=args):
+                result = self.repl("sum()\n", *args, self.source)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "13\n", ""))
+
     def test_vector_push_argument_failure_cleans_up_once(self):
         self.write('''module work;
 struct Token {

@@ -137,6 +137,7 @@ private:
     std::vector<int> structure_call_loans_;
     std::vector<int> text_call_loans_;
     std::vector<Place> indexed_; // 자신의 인덱스를 평가하는 동안 살아남아야 하는 소유 수신자들이다.
+    std::vector<Place> iterated_vectors_;
     struct LoopFlow {
         State exits{false, {}};
         State repeats{false, {}};
@@ -451,17 +452,20 @@ private:
     // 반복문은 한 번도 실행되지 않을 수 있다. 가능한 종료 경로의 이동 상태를 합쳐 이후에 안전하게 쓸 수 있는 값만 남긴다.
     void for_loop(const Expr& e) {
         const Expr& iterable = e.args.front();
+        const bool shared = facts_(iterable).shared_structure;
         expr(iterable, Mode::Move);
         const auto length = facts_(iterable).iterations;
         if (!state_.live || length == 0) return;
+        if (shared) iterated_vectors_.push_back(*place_of(iterable.args.front()));
         // 동적 범위는 이동된 바인딩을 복원하는 본문을 건너뛸 수 있다.
         const State skipped = length ? State{false, {}} : state_;
         analyze_loop(e, !length || *length > 1, [&](LoopFlow& flow) {
-            arm_expression(e.arms.front(), e.args.back(), false);
+            arm_expression(e.arms.front(), e.args.back(), shared);
             flow.repeats = merge(std::move(flow.repeats), state_);
             // 모든 정상 간선이나 continue 간선은 마지막 반복의 끝이 될 수 있다.
             flow.exits = merge(std::move(flow.exits), flow.repeats);
         });
+        if (shared) iterated_vectors_.pop_back();
         state_ = merge(std::move(state_), skipped);
     }
 
@@ -500,6 +504,8 @@ private:
 
     void suspension(Position pos) {
         if (!state_.live) return;
+        if (!iterated_vectors_.empty())
+            throw Diagnostic{pos, "E_BORROW", "a shared Vec iteration cannot live across a suspension"};
         if (!structure_call_loans_.empty())
             throw Diagnostic{pos, "E_BORROW", "a shared structure call argument cannot live across a suspension"};
         for (auto& timeout : timeouts_) {
@@ -570,6 +576,10 @@ private:
     }
 
     void require_writable(const Place& place, Position pos) const {
+        for (const Place& held : iterated_vectors_)
+            if (held.var == place.var && overlaps(held.path, place.path))
+                throw Diagnostic{pos, "E_BORROW", "cannot move or change '" + describe(place.root, place.path) +
+                                    "' while its Vec is borrowed for iteration"};
         if (std::ranges::find(structure_call_loans_, place.var) != structure_call_loans_.end())
             fail(pos, "cannot move or change '" + place.root + "' while a shared structure reference is live");
         const auto holds_text = [&](const auto& owners) {

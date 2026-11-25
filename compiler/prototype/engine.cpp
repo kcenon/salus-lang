@@ -773,6 +773,25 @@ private:
     using LocalTypes = Bindings<const StructInfo*>;
     using LocalFunctions = Bindings<const Function*>;
 
+    struct VectorLoan {
+        const BindingType* root;
+        std::vector<std::string> fields;
+        const VectorLoan* outer;
+    };
+
+    const VectorLoan* vector_loan_ = nullptr;
+
+    VectorLoan vector_place(const Expr& e, const Scope& scope) const {
+        VectorLoan place{nullptr, {}, vector_loan_};
+        const Expr* root = &e;
+        while (root->kind == Expr::Kind::Field) {
+            place.fields.push_back(root->text);
+            root = &root->args.front();
+        }
+        if (root->kind == Expr::Kind::Name) place.root = scope.find(root->text);
+        return place;
+    }
+
     // 값 바인딩과 별도로, 블록에서 선언한 타입과 함수의 이름을 부모 이름 표 위에 쌓는다.
     // 이름은 안쪽부터 찾으며, 검사가 오류로 끝나도 블록을 벗어나면 부모 표를 복원한다.
     template<class Names>
@@ -2761,7 +2780,7 @@ private:
     }
 
     Scope check_alternatives(const std::vector<Pattern>& patterns, PatternDomain& domain,
-                             const Scope& outer, bool guarded, bool& reachable) {
+                             const Scope& outer, bool guarded, bool& reachable, bool shared_iteration = false) {
         Scope common{&outer, {}};
         for (const Pattern& p : patterns) {
             Scope names{&outer, {}};
@@ -2779,6 +2798,22 @@ private:
                     check_scalar_pattern(p, t);
                     lo = p.lo;
                     hi = p.hi;
+                }
+            }
+            if (shared_iteration && !names.locals.empty()) {
+                for (auto& binding : analysis_.patterns.at(&p).bindings) {
+                    auto& local = names.locals.at(binding.name);
+                    const Kind leaf = leaf_type(local).kind;
+                    if (leaf == Kind::Channel || leaf == Kind::Atomic)
+                        fail(local.position, "E_BORROW", "shared Vec iteration cannot expose a mutable shared handle");
+                    if (local.owned_text) {
+                        local.owned_text = false;
+                        local.text_view = true;
+                        local.text_loans.push_back({TextLoan::Origin::Local, scope_level(names), local.position, binding.name});
+                    } else if (is_owned(local)) {
+                        local.shared_structure = true;
+                    }
+                    binding.type = local;
                 }
             }
             if (&p == &patterns.front()) common.locals = std::move(names.locals);
@@ -2819,10 +2854,29 @@ private:
 
     Type check_for(const Expr& e, const Scope& scope) {
         const Expr& iterable = e.args.front();
-        const Type sequence = check_expr(iterable, scope);
+        Type sequence;
+        std::optional<VectorLoan> loan;
+        if (cell_address(iterable)) {
+            const Expr& owner = iterable.args.front();
+            const Type source = owner.kind == Expr::Kind::Name ? check_name(owner, scope, true) : check_expr(owner, scope);
+            if (source.kind == Kind::Struct && source.structure->vector_element) {
+                loan = vector_place(owner, scope);
+                if (!loan->root)
+                    fail(owner.pos, "E_BORROW", "shared Vec iteration requires a named Vec or a field of a named value");
+                sequence = source;
+                sequence.shared_structure = true;
+                record(iterable, sequence);
+            } else {
+                sequence = check_expr(iterable, scope);
+            }
+        } else {
+            sequence = check_expr(iterable, scope);
+        }
         const auto& patterns = e.arms.front().patterns;
         Type element;
-        if (sequence.kind == Kind::Array) {
+        if (loan) {
+            element = *sequence.structure->vector_element;
+        } else if (sequence.kind == Kind::Array) {
             element = *sequence.element;
         } else if (sequence.kind == Kind::Range) {
             element = simple_type(Kind::Int32);
@@ -2831,11 +2885,11 @@ private:
             infer_pattern_type(element, patterns);
         } else {
             fail(iterable.pos, is_protected(sequence) ? "E_PHI" : "E_TYPE",
-                 "`for` expects a fixed array [T; N] or Range<i32>, found " + type_text(sequence));
+                 "`for` expects a fixed array [T; N], Range<i32> or shared Vec (`&values`), found " + type_text(sequence));
         }
         PatternDomain domain = domain_for(element, iterable.pos);
         bool reachable = false;
-        const Scope body = check_alternatives(patterns, domain, scope, false, reachable);
+        const Scope body = check_alternatives(patterns, domain, scope, false, reachable, loan.has_value());
         if (const auto missing = domain.missing()) {
             fail(patterns.front().pos, "E_MATCH", (missing->uncertain ? "cannot prove for pattern covers " :
                  "refutable for pattern: missing ") + domain.witness(*missing) +
@@ -2844,7 +2898,13 @@ private:
         bool has_break = false;
         const LoopTarget target(loop_break_, &has_break);
         const Expr& block = e.args.back();
-        require_assignable(void_type(), check_expr(block, body), block.pos, "loop body");
+        const auto* outer = vector_loan_;
+        if (loan) vector_loan_ = &*loan;
+        Type result;
+        try { result = check_expr(block, body); }
+        catch (...) { vector_loan_ = outer; throw; }
+        vector_loan_ = outer;
+        require_assignable(void_type(), result, block.pos, "loop body");
         return record(e, sequence.kind == Kind::Never ? sequence : void_type());
     }
 
@@ -4034,6 +4094,13 @@ private:
         const Expr* root = &target;
         while (root->kind == Expr::Kind::Field) root = &root->args.front();
         const auto* binding = root->kind == Expr::Kind::Name ? scope.find(root->text) : nullptr;
+        if (vector_loan_) {
+            const VectorLoan place = vector_place(target, scope);
+            for (auto* loan = vector_loan_; loan; loan = loan->outer) {
+                if (place.root == loan->root && place.fields == loan->fields)
+                    fail(target.pos, "E_BORROW", "cannot change a Vec while it is borrowed for iteration");
+            }
+        }
         if (shared_structure_place(target, scope))
             fail(target.pos, "E_BORROW", "cannot push into a Vec through a shared structure parameter");
         if (!binding || !binding->is_mutable)
@@ -5430,18 +5497,22 @@ private:
     coop::Routine<Value> eval_for(const Expr& e, Env& env) {
         const std::size_t base = owned_.size();
         const Expr& iterable = e.args.front();
+        const Type& type = info(iterable).type;
+        const bool shared = type.shared_structure;
         Value sequence = co_await eval(iterable, env);
-        adopt_at(base, sequence);
-        const std::size_t iteration = base + (sequence.object ? 1 : 0);
+        if (!shared) adopt_at(base, sequence);
+        const std::size_t iteration = base + (sequence.object && !shared ? 1 : 0);
         drain(iteration);
         const auto& patterns = e.arms.front().patterns;
-        const Type& type = info(iterable).type;
         const bool range = type.kind == Kind::Range;
-        const std::int64_t past = range ? sequence.range.past : type.length;
+        const std::int64_t past = range ? sequence.range.past : shared ?
+            static_cast<std::int64_t>(sequence.object->slots.size()) : type.length;
         for (std::int64_t i = range ? sequence.range.first : 0; i < past; ++i) {
             Value item;
             if (range) {
                 item.integer = static_cast<std::int32_t>(i);
+            } else if (shared) {
+                item = sequence.object->slots.at(i);
             } else if (sequence.object) {
                 item = std::exchange(sequence.object->slots.at(i), Value{});
                 adopt(item); // 패턴 투영이 끝날 때까지 버려진 필드도 소유한다.
@@ -5451,7 +5522,7 @@ private:
             Env local{&env, {}};
             const Pattern* pattern = selected(patterns, item);
             if (!pattern) throw std::logic_error("checked for pattern did not match");
-            drain(project(*pattern, item, local, iteration, false));
+            drain(project(*pattern, item, local, iteration, shared));
             try {
                 co_await eval(e.args.back(), local);
             } catch (LoopJump jump) {

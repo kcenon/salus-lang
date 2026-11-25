@@ -873,6 +873,12 @@ void Machine::step() {
     case Op::VecLen:
         store(frame, inst.dst, static_cast<std::int32_t>(as<ObjectHandle>(arg(frame, inst, 0))->children.size()));
         break;
+    case Op::VecElement: {
+        const auto& entries = as<ObjectHandle>(arg(frame, inst, 0))->children;
+        const auto index = as<std::int32_t>(arg(frame, inst, 1));
+        store(frame, inst.dst, entries.at(static_cast<std::size_t>(index)));
+        break;
+    }
     case Op::VecPush: {
         auto& entries = as<ObjectHandle>(arg(frame, inst, 0))->children;
         const auto growth_failed = [&] {

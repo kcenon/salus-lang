@@ -1052,6 +1052,7 @@ private:
             return;
         case Op::VecLen:
         case Op::VecPush:
+        case Op::VecElement:
             vector_operation(ins);
             return;
         case Op::Field:
@@ -1647,6 +1648,15 @@ private:
         }
         const Type element = *shape.vector_element;
         const Index src = arg(ins, 1);
+        if (ins.op == Op::VecElement) {
+            if (slot_type(src) != Type::I32 || slot_type(ins.dst) != element)
+                invalid("vector iteration index or element type mismatch");
+            const std::string cell = owned_cell(object, load(src));
+            const std::string value = temp();
+            line(value + " = load " + llvm_type(element) + ", ptr " + cell);
+            assign(ins.dst, element, value, false);
+            return;
+        }
         if (slot_type(src) != element) invalid("vector element type mismatch");
         using salus::native::OwnedChild;
         OwnedChild kind = OwnedChild::Scalar;

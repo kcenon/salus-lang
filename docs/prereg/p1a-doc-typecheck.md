@@ -441,3 +441,16 @@ python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build
 §3.2의 합성 `Series`가 `Vec<Instance>` 필드를 갖게 했다. **원문 전체**는 이전과 같은 37행 1열 `E_MOVE`, 42행 5열 `E_LIFETIME` 두 진단을 낸다. 앞의 두 결함만 비운 사본은 46행 13열 `&series.instances`에서 `E_BORROW`를 낸다. 현재 공유 구조체 참조는 동기 호출로만 전달할 수 있어 이 진단은 공유 순회가 시작되기 전에 발생한다. 48행의 목표 변경 충돌은 미관측이다. [§3.2 원문](../03-safety.md#32-소유권과-대여) · [합성 컬렉션 선언](../../tests/doc/prelude/med/doc_ownership.sal) · [원문 대조](../../tests/doc/test_compiler_examples.py)
 
 `473938b` 전후의 원문 98건은 설계 문법을 모두 통과했다. §2.5는 `Vec` 타입 구문 대신 146행의 가변 수신자에서 멈추고, §2.10은 282행의 `Vec` 구문 진단 없이 292행의 `for await` 진단을 유지한다. `examples/radiology_gateway.sal`에서는 `Vec` 타입 구문 진단 두 개가 사라졌다. 다른 항목의 진단과 전체 분류·표지 집계는 동일하다. [동결 UI 표본](../../tests/ui/p1a-baseline.json)
+
+## 공유 Vec 순회
+
+`for value in &values`는 이름 있는 `Vec` 또는 그 필드를 한 번 평가하고 앞에서부터 순회한다. 스칼라는 복사한다. 소유 구조체와 열거형 페이로드는 이동하지 않고 빌린다. `String` 원소는 반복 본문에 묶인 `&str`로 읽는다. 같은 컬렉션을 바꾸거나 소유자를 옮기는 작업과 대여를 품은 정지는 `E_BORROW`다. 별개 필드의 컬렉션은 바꿀 수 있다. `break`·`continue`·`return`, 빈 컬렉션, 반복 뒤 추가와 원소의 역순 소멸을 AST·MIR·네이티브에서 확인했다. [회귀 시험](../../tests/prototype/test_cli.py) · [안내서 예제](../guide/safety.md#소유하는-컬렉션-vec)
+
+§3.2 원문 전체는 앞과 같은 37행 1열 `E_MOVE`와 42행 5열 `E_LIFETIME`을 낸다. 이 두 결함을 비운 사본에서는 46행의 공유 순회와 47행의 관찰자 호출을 검사한 뒤 **48행 26열**에서 `remove`가 없다는 `E_NAME`을 관측했다. 목표 `E_BORROW`는 `remove` 구현 뒤 검사한다. [원문 대조](../../tests/doc/test_compiler_examples.py)
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k vector
+python3 -IB tests/doc/test_compiler_examples.py
+python3 -IB tests/doc/test_guide_examples.py
+```

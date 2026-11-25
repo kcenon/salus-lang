@@ -519,13 +519,15 @@ private:
         const auto& sequence = analysis_.exprs.at(&iterable).type;
         if (sequence.kind == detail::Kind::Never) return expression(iterable, scope);
         const bool range = sequence.kind == detail::Kind::Range;
+        const bool shared = sequence.shared_structure;
 
         const Index base = active_.size();
-        const Index snapshot = slot(types_.lower(sequence, iterable.pos));
+        Index snapshot = shared ? none : slot(types_.lower(sequence, iterable.pos));
         const Index iteration = active_.size();
         const Index value = expression(iterable, scope);
         if (!live_) { active_.resize(base); return none; }
-        copy(snapshot, value, iterable.pos);
+        if (shared) snapshot = value;
+        else copy(snapshot, value, iterable.pos);
         close(iteration, iterable.pos); // 반복 가능 식보다 오래 사는 것은 스냅숏뿐이다.
 
         Index index = none, end = none, one = none;
@@ -534,7 +536,8 @@ private:
             end = slot(Type::I32);
             one = slot(Type::I32);
             fn_.code[append(Op::Integer, e.pos, index)].integer = 0;
-            fn_.code[append(Op::Integer, e.pos, end)].integer = sequence.length;
+            if (shared) append(Op::VecLen, e.pos, end, {snapshot});
+            else fn_.code[append(Op::Integer, e.pos, end)].integer = sequence.length;
             fn_.code[append(Op::Integer, e.pos, one)].integer = 1;
         }
         // 문장 지점은 반복 가능 식의 평가보다 앞선다. 역방향 간선에서는 반복 가능 식을
@@ -555,18 +558,22 @@ private:
             const Visible restore(visible_);
             Scope body{&scope, {}};
             const auto& patterns = e.arms.front().patterns;
-            const auto slots = binding_slots(patterns.front());
+            const detail::Type* element = shared ? &*sequence.structure->vector_element : sequence.element.get();
+            const Type element_type = range ? Type(Type::I32) : types_.lower(*element, e.pos);
+            // 소유 반복에서는 바인딩 슬롯이 임시 원소보다 오래 살아야 한다.
+            const auto owned_slots = shared ? std::vector<Index>{} : binding_slots(patterns.front());
             const Index temps = active_.size();
-            const Type element_type = range ? Type(Type::I32) : types_.lower(*sequence.element, e.pos);
-            const Index item = slot(element_type);
+            const Index item = slot(element_type, shared);
             if (range) {
                 append(Op::RangeTake, e.pos, item, {snapshot});
             } else {
-                append(types_.owns(element_type) ? Op::TakeElement : Op::IndexArray, e.pos, item, {snapshot, index});
+                const Op get = shared ? Op::VecElement : types_.owns(element_type) ? Op::TakeElement : Op::IndexArray;
+                append(get, e.pos, item, {snapshot, index});
                 fn_.code[append(Op::Binary, e.pos, index, {index, one})].text = "+";
             }
-            const Index tag = range ? item : pattern_tag(*sequence.element, item, e.pos);
-            project(patterns, slots, item, tag, false);
+            const auto slots = shared ? binding_slots(patterns.front(), true, item) : owned_slots;
+            const Index tag = range ? item : pattern_tag(*element, item, e.pos);
+            project(patterns, slots, item, tag, shared);
             close(temps, e.pos);
             publish_bindings(patterns.front(), slots, body);
             expression(e.args.back(), body);
