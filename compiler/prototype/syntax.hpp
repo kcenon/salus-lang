@@ -237,6 +237,7 @@ struct Structure {
     std::optional<std::vector<EnumVariant>> variants;
     bool marker = false; // `struct Name;`는 선언으로 식별하는 좌표계 마커다.
     std::optional<Position> omitted_body{};
+    std::optional<FieldName> type_parameter{};
 };
 
 struct ReloadPoint {

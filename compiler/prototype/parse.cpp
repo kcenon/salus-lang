@@ -1342,7 +1342,13 @@ private:
         }
         structure.name = expect_name("a struct name");
         if (is_punct("<")) {
-            syntax_error(cur_.pos, "generic structs are not supported in this prototype");
+            if (!associated) syntax_error(cur_.pos, "a generic struct must be declared at module scope");
+            mark(formatting::Role::GenericOpen);
+            advance();
+            const Position parameter = cur_.pos;
+            structure.type_parameter = FieldName{parameter, expect_name("a struct type parameter")};
+            skip_trailing_comma();
+            expect_close_angle("to close the single struct type parameter");
         }
         if (is_punct(";")) {  // 표지 구조체
             structure.marker = true;
@@ -1371,11 +1377,15 @@ private:
             const bool exported = is_word("export");
             if (exported) advance();
             if (is_punct("~")) {
+                if (structure.type_parameter)
+                    syntax_error(cur_.pos, "a generic struct cannot declare a destructor in this prototype");
                 parse_destructor(structure);
                 structure.destructor->exported = exported;
                 continue;
             }
             if (associated && (is_word("fn") || is_word("async"))) {
+                if (structure.type_parameter)
+                    syntax_error(cur_.pos, "a generic struct cannot declare methods in this prototype");
                 Function function;
                 function.exported = exported;
                 function.is_async = is_word("async");
@@ -1976,7 +1986,8 @@ private:
             } else {
                 if (is_live_handle_name(cur_.text) && !next_is_path_separator())
                     unexpected("'str' after '&', or '&mut' for a binary I/O resource");
-                type.name = "&" + expect_type_path("a structure name after '&'");
+                parse_named_type(type, in_cast, "a structure name after '&'");
+                type.name.insert(type.name.begin(), '&');
                 return type;
             }
             advance();
@@ -2117,15 +2128,19 @@ private:
         return path;
     }
 
-    void parse_named_type(TypeRef& type, bool in_cast) {
-        type.name = expect_type_path("a type name");
+    void parse_named_type(TypeRef& type, bool in_cast, std::string_view context = "a type name") {
+        type.name = expect_type_path(context);
         if (is_punct("[")) {
             syntax_error(cur_.pos, "unit annotations in this prototype require f64[unit]");
         }
-        // 'as' 뒤의 '<'는 제네릭 목록이 아니라 비교 연산자다.
-        if (!in_cast && is_punct("<")) {
-            syntax_error(cur_.pos, "generic type arguments are not supported on struct "
-                                   "type '" + type.name + "'");
+        if (is_punct("<") && (!in_cast || single_type_cast_argument())) {
+            DepthGuard guard(*this, type.pos);
+            mark(formatting::Role::GenericOpen);
+            advance();
+            type.name += "<" + parse_type().name;
+            skip_trailing_comma();
+            expect_close_angle("to close the single struct type argument");
+            type.name += ">";
         }
     }
 
@@ -3133,20 +3148,29 @@ private:
             advance();
             if (is_punct("<")) {
                 const bool element_type = path == "Vec" || path == "Arc";
-                if (generic_pending || (!element_type && last_segment != "Point3" && last_segment != "Affine")) {
-                    syntax_error(cur_.pos, "generic arguments are only supported as "
-                                           "Vec::<T>, Arc::<T>, Point3::<Frame> and Affine::<Ras,Lps>");
-                }
+                const bool spatial = last_segment == "Point3" || last_segment == "Affine";
+                const bool structure_literal = !element_type && !spatial;
+                const Position argument_pos = cur_.pos;
+                const auto invalid = [&] {
+                    syntax_error(argument_pos, "generic arguments are only supported as "
+                                                "Vec::<T>, Arc::<T>, Point3::<Frame> and Affine::<Ras,Lps>");
+                };
+                if (generic_pending) invalid();
+                const DepthGuard guard(*this, argument_pos);
                 mark(formatting::Role::GenericOpen);
                 advance();
-                std::string generics = element_type ? parse_type().name : expect_frame();
-                if (last_segment == "Affine") {
+                std::string generics = spatial ? expect_frame() : parse_type().name;
+                if (spatial && last_segment == "Affine") {
                     expect_punct(",", "between the Affine frame arguments");
                     generics += "," + expect_frame();
                 }
                 skip_trailing_comma();
                 expect_close_angle("to close the generic arguments");
                 path += "::<" + generics + ">";
+                if (structure_literal) {
+                    if (!is_punct("{")) invalid();
+                    break;
+                }
                 generic = true;
                 generic_pending = true;
             } else {

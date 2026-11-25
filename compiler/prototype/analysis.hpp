@@ -102,6 +102,7 @@ struct StructInfo : FieldLayout {
     bool arc = false; // 감춘 fields[0]은 공유 상자의 페이로드다.
     const ClosureInfo* owned_future = nullptr;
     std::optional<Type> vector_element; // 내장 Vec<T>는 동적 원소를 가진 소유 집합체다.
+    std::optional<Type> type_argument; // 사용자 제네릭 구조체의 구체 타입 인자다.
     std::vector<VariantInfo> variants;
     std::unordered_map<std::string, std::size_t> variant_indices;
     std::vector<const Function*> destructors; // 자신의 소멸자와 도달 가능한 필드 소멸자다.
@@ -273,10 +274,12 @@ struct Analysis {
     std::unordered_map<GenericEnumKey, BuiltinEnum, GenericEnumHash> explicit_results;
     std::unordered_map<GenericEnumKey, BuiltinEnum, GenericEnumHash> options;
     std::unordered_map<GenericEnumKey, SyntheticStructure, GenericEnumHash> arcs;
+    std::unordered_map<const Structure*, std::unordered_map<GenericEnumKey, StructInfo, GenericEnumHash>>
+        structure_instances;
     std::unordered_map<std::vector<GenericEnumKey>, SyntheticStructure, TupleHash> tuples;
     std::unordered_map<const Function*, BuiltinEnum> inferred_results;
     std::vector<std::unique_ptr<SyntheticStructure>> local_structures;
-    std::map<std::string, SyntheticStructure> vectors;
+    std::unordered_map<GenericEnumKey, SyntheticStructure, GenericEnumHash> vectors;
     std::vector<std::unique_ptr<ClosureInfo>> closures;
     std::unordered_set<const ClosureInfo*> passed_callbacks;
     std::vector<const Function*> local_functions;

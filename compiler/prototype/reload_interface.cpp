@@ -104,6 +104,8 @@ bool same_field(const ast::Parameter& a, const ast::Parameter& b) {
 }
 
 bool same_structure_layout(const ast::Structure& a, const ast::Structure& b) {
+    if (a.type_parameter.has_value() != b.type_parameter.has_value() ||
+        (a.type_parameter && a.type_parameter->name != b.type_parameter->name)) return false;
     if (a.variants.has_value() != b.variants.has_value()) return false;
     if (a.variants && !std::ranges::equal(*a.variants, *b.variants, [](const auto& x, const auto& y) {
             return x.name.name == y.name.name && x.form == y.form && std::ranges::equal(x.fields, y.fields, same_field);

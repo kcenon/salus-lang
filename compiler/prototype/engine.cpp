@@ -354,6 +354,8 @@ std::string frame_change(const Frame& from, const Frame& to, std::string_view in
     return message;
 }
 
+std::string payload_spelling(const Type& type);
+
 std::string type_text(const Type& t) {
     switch (t.kind) {
     case Kind::Void:
@@ -400,8 +402,11 @@ std::string type_text(const Type& t) {
         if (t.structure->coordinate_marker && t.structure->coordinate_marker->local)
             return prefix + t.structure->coordinate_marker->qualified_name;
         // 가져온 모듈의 타입은 정의 모듈의 전체 이름을 붙인다. 이름이 같은 다른 선언과 진단에서 구별된다.
-        return prefix + (t.structure->module.empty() ? t.structure->decl->name
-                                                    : t.structure->module + "::" + t.structure->decl->name);
+        const auto& structure = *t.structure;
+        std::string spelling = prefix + (structure.module.empty() ? structure.decl->name
+                                       : structure.module + "::" + structure.decl->name);
+        if (structure.type_argument) spelling += "<" + payload_spelling(*structure.type_argument) + ">";
+        return spelling;
     }
     case Kind::Channel:
         return "Channel<i32>";
@@ -429,7 +434,7 @@ using NamedType = std::function<const StructInfo*(const std::string&, Position, 
 Frame parse_frame(const std::string& name, Position pos, const NamedType& named) {
     if (const auto* declaration = named(name, pos, TypeLookup::CoordinateFrame)) {
         if (declaration->standard_frame) return *declaration->standard_frame;
-        if (!declaration->decl->marker)
+        if (!declaration->coordinate_marker)
             fail(pos, "E_TYPE", "`" + name + "` is not a coordinate marker; declare it as `struct " +
                  declaration->decl->name + ";`");
         return Frame(declaration->coordinate_marker);
@@ -496,9 +501,12 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
         fail(pos, "E_TYPE", "a shared structure reference is only allowed as a synchronous parameter");
     const std::string s = compact(raw);
     if (binding && s == binding->parameter) return binding->argument;
-    const std::string name = raw.starts_with("Result<") || raw.starts_with("Option<") || raw.starts_with("Arc<") || raw.starts_with('(')
-        ? std::string(raw) : s;
-    if (const StructInfo* info = named(name, pos, TypeLookup::Ordinary)) return struct_type(*info);
+    const std::string name = raw.find('<') != raw.npos || raw.starts_with('(') ? std::string(raw) : s;
+    if (const StructInfo* info = named(name, pos, TypeLookup::Ordinary)) {
+        if (info->decl->type_parameter && !info->type_argument)
+            fail(pos, "E_TYPE", "generic struct `" + name + "` requires one type argument");
+        return struct_type(*info);
+    }
     if (s.empty() || s == "void") {
         return void_type();
     }
@@ -1006,6 +1014,20 @@ private:
         return scoped_type(ref.name, ref.pos);
     }
 
+    struct StructureFieldContext {
+        const Checker& checker;
+        const LocalTypes* previous_locals;
+        const MethodTypeBinding* previous_binding;
+
+        StructureFieldContext(const Checker& c, const MethodTypeBinding& binding)
+            : checker(c), previous_locals(std::exchange(c.local_types_, nullptr)),
+              previous_binding(std::exchange(c.type_binding_, &binding)) {}
+        ~StructureFieldContext() {
+            checker.type_binding_ = previous_binding;
+            checker.local_types_ = previous_locals;
+        }
+    };
+
     NamedType named_type() const {
         return [this](const std::string& path, Position pos, TypeLookup lookup) { return nominal(path, pos, lookup); };
     }
@@ -1389,7 +1411,7 @@ private:
             fail(pos, "E_TYPE", "Vec requires a scalar or a module-declared struct or enum element type");
         // 같은 타입을 가리키는 모듈 경로·별칭은 하나의 Vec를 공유한다. 원소가
         // 같은 철자의 다른 명목 선언이면 서로 다른 컨테이너가 된다.
-        auto [entry, added] = analysis_.vectors.try_emplace(detail::type_identity(element));
+        auto [entry, added] = analysis_.vectors.try_emplace(generic_enum_key(element));
         auto& vector = entry->second;
         if (added) {
             vector.declaration.pos = pos;
@@ -1427,6 +1449,39 @@ private:
         return arc.info;
     }
 
+    const StructInfo& structure_instance(const StructInfo& origin, Type argument, Position pos) const {
+        if (!storable_option_payload(argument))
+            fail(pos, "E_TYPE", "a struct type argument must be a storable value type");
+        const Structure& decl = *origin.decl;
+        auto& instances = analysis_.structure_instances[&decl];
+        auto key = generic_enum_key(argument);
+        if (auto found = instances.find(key); found != instances.end()) {
+            if (structures_collected_ && active_structure_instances_.empty()) resolve_layout(found->second, 0);
+            return found->second;
+        }
+        if (active_structure_instances_.contains(&decl))
+            fail(pos, "E_TYPE", "recursive generic struct fields in `" + decl.name + "`");
+        if (active_structure_instances_.size() >= max_array_rank)
+            fail(pos, "E_TYPE", "struct fields are nested too deeply");
+        StructInfo info;
+        info.decl = &decl;
+        info.module = origin.module;
+        info.type_argument = argument;
+        active_structure_instances_.insert(&decl);
+        try {
+            const MethodTypeBinding binding{decl.type_parameter->name, std::move(argument)};
+            const StructureFieldContext fields(*this, binding);
+            collect_fields(info, decl.fields, decl.name);
+        } catch (...) {
+            active_structure_instances_.erase(&decl);
+            throw;
+        }
+        active_structure_instances_.erase(&decl);
+        auto& instance = instances.emplace(std::move(key), std::move(info)).first->second;
+        if (structures_collected_ && active_structure_instances_.empty()) resolve_layout(instance, 0);
+        return instance;
+    }
+
     // 타입 표기 `Name` 또는 `한정자::Name`을 path가 있는 위치(pos.file)에서 해석한다. 사용자 타입이 아니면 nullptr.
     const StructInfo* nominal(const std::string& path, Position pos, TypeLookup lookup = TypeLookup::Ordinary) const {
         if (path.starts_with('(') && path.ends_with(')'))
@@ -1439,6 +1494,17 @@ private:
             return vector_type(std::string_view(path).substr(4, path.size() - 5), pos);
         if (path.starts_with("Arc<") && path.ends_with('>'))
             return &arc_type(scoped_type(std::string_view(path).substr(4, path.size() - 5), pos), pos);
+        if (const auto open = path.find('<'); open != path.npos && path.ends_with('>')) {
+            auto base = path.substr(0, open);
+            if (base.ends_with("::")) base.resize(base.size() - 2);
+            if (base == "Point3" || base == "Affine" || base == "Phi" || base == "Channel" ||
+                base == "Range" || base == "Cell") return nullptr;
+            const auto* origin = nominal(base, pos, lookup);
+            if (!origin) return nullptr;
+            if (!origin->decl->type_parameter)
+                fail(pos, "E_TYPE", "type `" + base + "` does not take a type argument");
+            return &structure_instance(*origin, scoped_type(std::string_view(path).substr(open + 1, path.size() - open - 2), pos), pos);
+        }
         const auto sep = path.find("::");
         if (sep == std::string::npos) {
             if (local_types_)
@@ -1534,6 +1600,7 @@ private:
             require_visible(structure->fields.front(), at, what);
             return;
         }
+        if (structure && structure->type_argument) require_visible(*structure->type_argument, at, what);
         if (leaf.kind == Kind::Point && leaf.frame.marker) {
             const CoordinateMarker& marker = *leaf.frame.marker;
             if (marker.local) {
@@ -1569,6 +1636,16 @@ private:
         }
         if (nesting >= max_array_rank) fail(info.decl->pos, "E_TYPE", "struct fields are nested too deeply");
         info.state = StructInfo::State::Resolving;
+        struct LayoutAttempt {
+            StructInfo& info;
+            ~LayoutAttempt() {
+                if (info.state == StructInfo::State::Ready) return;
+                info.state = StructInfo::State::New;
+                info.depth = 0;
+                info.destructors.clear();
+                info.protected_fields = false;
+            }
+        } attempt{info};
         info.depth = 1;
         std::unordered_set<const Function*> seen;
         if (info.decl->destructor) info.destructors.push_back(&*info.decl->destructor);
@@ -1584,12 +1661,14 @@ private:
                     } else if (child.arc) {
                         resolve_layout(analysis_.arcs.at(generic_enum_key(child.fields.front())).info, nesting + 1);
                     } else if (child.vector_element) {
-                        resolve_layout(analysis_.vectors.at(detail::type_identity(*child.vector_element)).info, nesting + 1);
+                        resolve_layout(analysis_.vectors.at(generic_enum_key(*child.vector_element)).info, nesting + 1);
                     } else if (is_checked_result(leaf)) {
                         const auto key = generic_enum_key(result_success_type(child), result_error_type(child).structure);
                         resolve_layout(analysis_.explicit_results.at(key).info, nesting + 1);
                     } else if (is_option(leaf)) {
                         resolve_layout(analysis_.options.at(generic_enum_key(option_payload(child))).info, nesting + 1);
+                    } else if (child.type_argument) {
+                        resolve_layout(analysis_.structure_instances.at(child.decl).at(generic_enum_key(*child.type_argument)), nesting + 1);
                     } else {
                         const Structure& decl = *child.decl;
                         resolve_layout(analysis_.structures.at(scoped_name(decl.pos.file, decl.name)), nesting + 1);
@@ -1613,7 +1692,7 @@ private:
         info.state = StructInfo::State::Ready;
     }
 
-    void collect_fields(FieldLayout& layout, const std::vector<Parameter>& fields, const std::string& name) {
+    void collect_fields(FieldLayout& layout, const std::vector<Parameter>& fields, const std::string& name) const {
         for (const Parameter& field : fields) {
             if (!field.name.empty() && !layout.field_indices.emplace(field.name, layout.fields.size()).second)
                 fail(field.pos, "E_NAME", "duplicate field `" + field.name + "` in `" + name + "`");
@@ -1635,6 +1714,12 @@ private:
     void collect_structures() {
         for (const Structure& decl : program_.structures) {
             require_user_structure_name(decl.name, decl.pos);
+            if (decl.type_parameter) {
+                static const std::unordered_set<std::string_view> generic_builtins = {
+                    "Cell", "Channel", "Range", "Result", "Option", "Arc", "Vec"};
+                if (generic_builtins.contains(decl.name))
+                    fail(decl.pos, "E_NAME", "generic struct `" + decl.name + "` conflicts with a built-in type");
+            }
             // 선언마다 표의 항목 하나가 타입 하나다. 다른 모듈은 `한정자::이름`으로 공개 타입만 가리킨다.
             auto [entry, inserted] = analysis_.structures.try_emplace(scoped_name(decl.pos.file, decl.name));
             if (!inserted) fail(decl.pos, "E_NAME", "type `" + decl.name + "` is declared twice");
@@ -1643,7 +1728,7 @@ private:
                 entry->second.module = program_.modules[decl.pos.file].name;
             if (program_.standard_geometry == decl.pos.file && (decl.name == "Lps" || decl.name == "Ras")) {
                 entry->second.standard_frame = decl.name == "Lps" ? Frame::Lps : Frame::Ras;
-            } else if (decl.marker) {
+            } else if (decl.marker && !decl.type_parameter) {
                 const auto& owner = decl.pos.file == 0 ? program_.module_name : entry->second.module;
                 entry->second.coordinate_marker = std::make_shared<CoordinateMarker>(
                     CoordinateMarker{owner + "::" + decl.name, decl.name, decl.pos.file});
@@ -1651,6 +1736,14 @@ private:
         }
         for (const Structure& decl : program_.structures) {
             StructInfo& info = analysis_.structures.at(scoped_name(decl.pos.file, decl.name));
+            if (decl.type_parameter) {
+                require_user_structure_name(decl.type_parameter->name, decl.type_parameter->pos);
+                static const std::unordered_set<std::string_view> reserved = {
+                    "_", "Cell", "Channel", "Range", "Result", "Option", "Arc", "Vec", "Error"};
+                if (reserved.contains(decl.type_parameter->name))
+                    fail(decl.type_parameter->pos, "E_NAME", "choose a struct type parameter distinct from built-in types");
+                continue;
+            }
             collect_fields(info, decl.fields, decl.name);
             if (!decl.variants) continue;
             for (const EnumVariant& variant : *decl.variants) {
@@ -1665,8 +1758,10 @@ private:
                 collect_fields(layout, variant.fields, decl.name + "::" + variant.name.name);
             }
         }
+        structures_collected_ = true;
         for (auto& entry : analysis_.structures) {
             auto& info = entry.second;
+            if (info.decl->type_parameter) continue;
             resolve_layout(info, 0);
             if (info.decl->destructor) {
                 analysis_.signatures.emplace(&*info.decl->destructor,
@@ -3138,6 +3233,8 @@ private:
     // 같은 이름의 다른 선언이다. 레이아웃이 같아도 섞지 않으며, 두 정의 위치를 알려 준다.
     std::string distinct_note(const StructInfo& expected, const StructInfo& actual) const {
         if (&expected == &actual || expected.decl->name != actual.decl->name) return {};
+        if (expected.decl == actual.decl && expected.type_argument && actual.type_argument)
+            return "; the struct type arguments must match";
         if (expected.vector_element && actual.vector_element) {
             const Type& want = *expected.vector_element;
             const Type& have = *actual.vector_element;
@@ -4470,12 +4567,16 @@ private:
     }
 
     Type check_construct(const Expr& e, const Scope& scope) {
-        if (const auto* owner = enum_owner(e.text, e.pos)) return check_variant(e, scope, *owner, VariantForm::Record);
-        if (const std::string hint = enum_path_hint(e.text, e.pos); !hint.empty())
-            fail(e.pos, "E_NAME", "unknown enum variant `" + e.text + "`" + hint);
+        if (!e.text.ends_with('>')) {
+            if (const auto* owner = enum_owner(e.text, e.pos)) return check_variant(e, scope, *owner, VariantForm::Record);
+            if (const std::string hint = enum_path_hint(e.text, e.pos); !hint.empty())
+                fail(e.pos, "E_NAME", "unknown enum variant `" + e.text + "`" + hint);
+        }
         const StructInfo* found = nominal(e.text, e.pos);
         if (!found) fail(e.pos, "E_NAME", "unknown struct `" + e.text + "`");
         const StructInfo& structure = *found;
+        if (structure.decl->type_parameter && !structure.type_argument)
+            fail(e.pos, "E_TYPE", "generic struct `" + e.text + "` requires one type argument");
         if (structure.decl->variants) fail(e.pos, "E_TYPE", "construct an enum through one of its named variants");
         if (structure.decl->pos.file != e.pos.file) {
             // 다른 모듈의 구조체 리터럴은 모든 필드가 공개일 때만 쓸 수 있다. 비공개 필드가 있으면 그 모듈의 공개
@@ -6394,7 +6495,9 @@ private:
     }
 
     const Program& program_;
-    const MethodTypeBinding* type_binding_ = nullptr;
+    mutable const MethodTypeBinding* type_binding_ = nullptr;
+    bool structures_collected_ = false;
+    mutable std::unordered_set<const Structure*> active_structure_instances_;
     std::map<std::string, const Constant*> constants_;
     std::map<const Constant*, ExprInfo> constant_values_;
     std::set<const Constant*> pending_constants_;
@@ -6424,7 +6527,7 @@ private:
     const Expr* immediate_ = nullptr; // `.await` 또는 `.spawn(...)`이 소비하는 피연산자다.
     const Expr* discarded_call_ = nullptr; // `let _ =`가 바로 폐기하는 초기화 식이다.
     int scope_depth_ = 0;             // 현재 함수를 감싸는 task::scope 본문들이다.
-    const LocalTypes* local_types_ = nullptr;
+    mutable const LocalTypes* local_types_ = nullptr;
     const LocalFunctions* local_functions_ = nullptr;
     std::unordered_map<const Statement*, const StructInfo*> local_declarations_;
     std::unordered_map<const Function*, Inference> inference_;
@@ -7992,6 +8095,8 @@ struct CellMetadata {
             return true;
         if (leaf.kind != Kind::Struct) return false;
         if (leaf.structure == marker) return true;
+        if (leaf.structure->type_argument) return keeps_marker(*leaf.structure->type_argument, marker);
+        if (leaf.structure->vector_element) return keeps_marker(*leaf.structure->vector_element, marker);
         if (leaf.structure->tuple)
             return std::ranges::any_of(leaf.structure->fields, [&](const Type& field) { return keeps_marker(field, marker); });
         if (leaf.structure->arc) return keeps_marker(leaf.structure->fields.front(), marker);
@@ -8026,11 +8131,23 @@ struct CellMetadata {
         collect_expired(analysis.options);
         collect_expired(analysis.arcs);
         collect_expired(analysis.tuples);
+        collect_expired(analysis.vectors);
+        for (const auto& [_, instances] : analysis.structure_instances)
+            for (const auto& entry : instances) {
+                const StructInfo& info = entry.second;
+                if (std::ranges::any_of(unused, [&](const StructInfo* marker) {
+                        return keeps_marker(struct_type(info), marker);
+                    }))
+                    expired.insert(&info);
+            }
         const auto is_expired = [&](const auto& entry) { return expired.contains(&entry.second.info); };
         std::erase_if(analysis.explicit_results, is_expired);
         std::erase_if(analysis.options, is_expired);
         std::erase_if(analysis.arcs, is_expired);
         std::erase_if(analysis.tuples, is_expired);
+        std::erase_if(analysis.vectors, is_expired);
+        for (auto& [_, instances] : analysis.structure_instances)
+            std::erase_if(instances, [&](const auto& entry) { return expired.contains(&entry.second); });
         std::erase_if(markers, [&](const auto& marker) {
             return unused.contains(&marker->info);
         });
@@ -8327,7 +8444,8 @@ std::string detail::type_identity(const Type& type) {
         if (structure.vector_element) return "Vec<" + type_identity(*structure.vector_element) + ">";
         if (structure.arc) return "Arc<" + type_identity(structure.fields.front()) + ">";
         if (structure.coordinate_marker) return "struct:" + structure.coordinate_marker->qualified_name;
-        return "nominal:" + scoped_name(structure.decl->pos.file, structure.decl->name);
+        const auto nominal = "nominal:" + scoped_name(structure.decl->pos.file, structure.decl->name);
+        return structure.type_argument ? nominal + "<" + type_identity(*structure.type_argument) + ">" : nominal;
     }
     if (type.kind == Kind::Point && type.frame.marker)
         return "Point3<" + type.frame.marker->qualified_name + ">";

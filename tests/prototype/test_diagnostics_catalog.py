@@ -166,9 +166,9 @@ PARSER_CASES = (
          "compiler/prototype/parse.cpp:1186", "module m;\nstruct i64 { x: i32; }\nfn main() {}\n",
          (1, "", "$SRC:2:8: [E_SYNTAX] 'i64' names a primitive type and cannot be used as a struct name; "
                  "choose another name\n")),
-    Case("E_SYNTAX-generic-struct", "제네릭 구조체는 시제품 범위 밖이다",
-         "compiler/prototype/parse.cpp:1191", "module m;\nstruct Box<T> { x: T; }\nfn main() {}\n",
-         (1, "", "$SRC:2:11: [E_SYNTAX] generic structs are not supported in this prototype\n")),
+    Case("E_SYNTAX-generic-struct", "제네릭 구조체는 타입 매개변수 하나를 받는다",
+         "compiler/prototype/parse.cpp:1351", "module m;\nstruct Box<T,U> { x: T; }\nfn main() {}\n",
+         (1, "", "$SRC:2:14: [E_SYNTAX] expected '>' to close the single struct type parameter, found identifier 'U'\n")),
     Case("E_SYNTAX-tuple-struct", "튜플 구조체는 문법 초안에 있지만 시제품은 이름 있는 필드를 요구한다",
          "spec/grammar.ebnf (struct_decl 튜플 구조체); compiler/prototype/parse.cpp:1199",
          "module m;\nstruct Dose(f64);\nfn main() {}\n",

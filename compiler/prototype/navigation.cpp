@@ -14,7 +14,7 @@ namespace {
 
 // LSP SymbolKind 값이다. ID는 이 단일 소스 스냅샷에만 한정된다.
 enum SymbolKind { Method = 6, Field = 8, Enum = 10, FunctionSymbol = 12, Variable = 13, ConstantSymbol = 14,
-                  EnumMember = 22, Struct = 23 };
+                  EnumMember = 22, Struct = 23, TypeParameter = 26 };
 struct Symbol {
     std::string name, detail;
     SymbolKind kind;
@@ -89,8 +89,15 @@ public:
         }
         for (const Structure& s : program.structures) {
             if (s.pos.file != 0) continue;
-            const int id = add(s.name, (s.variants ? "enum " : "struct ") + s.name, s.variants ? Enum : Struct, s.pos);
+            const auto parameter = s.type_parameter ? "<" + s.type_parameter->name + ">" : "";
+            const int id = add(s.name, (s.variants ? "enum " : "struct ") + s.name + parameter,
+                               s.variants ? Enum : Struct, s.pos);
             declare(structures_, s.name, id);
+            if (s.type_parameter) {
+                const auto& binder = *s.type_parameter;
+                const int symbol = add(binder.name, "type parameter " + binder.name, TypeParameter, binder.pos, id);
+                marker_symbols_[binder.name].emplace_back(Span{symbols[symbol].selection.end, symbols[id].range.end}, symbol);
+            }
             if (s.variants) for (const EnumVariant& v : *s.variants) {
                 const std::string path = s.name + "::" + v.name.name;
                 const int member = add(v.name.name, path, EnumMember, v.name.pos, id);
@@ -439,21 +446,23 @@ private:
             } else if (const int* id = scope.find(e.text))
                 use(e.pos, e.text, *id, e.text == "self" && type ? "self: " + detail::type_spelling(*type) : "");
         } else if (e.kind == K::Construct) {
-            const int local = local_marker(e.pos, e.text);
+            const std::string path = e.text.substr(0, e.text.find("::<"));
+            const int local = local_marker(e.pos, path);
             if (local >= 0) {
-                use(e.pos, e.text, local);
+                use(e.pos, path, local);
             } else if (type && type->kind == detail::Kind::Struct && type->structure->decl->pos.file != 0) {
                 const Structure& decl = *type->structure->decl;
                 const bool imported_struct = !info->variant && decl.exported;
-                use(name_pos(e.pos), last_name(e.text), -1, detail::type_spelling(*type),
-                    imported_struct ? foreign_definition(e.text, decl.pos, decl.name) : std::nullopt);
+                use(name_pos(e.pos), last_name(path), -1, detail::type_spelling(*type),
+                    imported_struct ? foreign_definition(path, decl.pos, decl.name) : std::nullopt);
                 if (imported_struct) for (std::size_t i = 0; i < e.fields.size(); ++i) {
                     const auto& f = e.fields[i];
                     use(f.pos, f.name, -1, {}, foreign_field(decl, info->field_indices.at(i)));
                 }
             } else {
-                use(e.pos, e.text, lookup(structures_, e.text));
-                for (const FieldName& f : e.fields) use(f.pos, f.name, field(e.text, f.name));
+                const bool specialized = type && type->kind == detail::Kind::Struct && type->structure->type_argument;
+                use(e.pos, path, lookup(structures_, path), specialized ? detail::type_spelling(*type) : "");
+                for (const FieldName& f : e.fields) use(f.pos, f.name, field(path, f.name));
             }
         } else if (e.kind == K::Field) {
             const auto* receiver = checked(e.args.front());

@@ -289,7 +289,7 @@ fn main() -> Result<void> {
         self.assertIn("[E_MODULE_PRIVATE]", hidden.stderr)
         generic = check(source.replace("value: Tag", "value: Tag<PN>"))
         self.assertEqual((generic.returncode, generic.stdout), (1, ""))
-        self.assertIn("[E_SYNTAX] generic type arguments are not supported on struct", generic.stderr)
+        self.assertIn("[E_TYPE] type `Tag` does not take a type argument", generic.stderr)
 
         parent_source = (ROOT / parent["source"]).read_text(encoding="utf-8")
         private_read = self.put("private-read.sal", parent_source.replace("export fn read_file", "fn read_file"))
@@ -636,7 +636,7 @@ struct audit { fn recoveries() -> Feed { feed() } }
         original = audit.check_snippet(ROOT, SALUS, pattern, marker, self.grammar, [], {})
         self.assertEqual(original["status"], "blocked", original)
         self.assertEqual([(d["line"], d["column"], d["code"]) for d in original["diagnostics"]],
-                         [(185, 48, "E_SYNTAX"), (192, 25, "E_SYNTAX")])
+                         [(185, 48, "E_SYNTAX"), (192, 39, "E_SYNTAX")])
 
         command = [SALUS, "check", "--library", "--stdin", path]
 

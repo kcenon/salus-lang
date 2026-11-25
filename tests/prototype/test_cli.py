@@ -2146,7 +2146,6 @@ int main() {
             ("let x: self::Data = 1;", 12, "unsupported type 'self'"),
             ("let x: Phi::Data = 1;", 15, "expected '<' after Phi"),
             ("let x: i32::Data::More = 1;", 21, "a type path is written Type or module::Type"),
-            ("let x: i32::Data<i32> = 1;", 21, "generic type arguments are not supported on struct type 'i32::Data'"),
             ("let x: i32::Data[mg] = 1;", 21, "unit annotations in this prototype require f64[unit]"),
         ]:
             with self.subTest(body=body):
@@ -2157,6 +2156,9 @@ int main() {
         # 가져오지 않은 한정자는 이름 진단이며 내장 타입으로 읽지 않는다.
         self.write("module experiment;\nfn main() {\n    let x: u32::Data = 1;\n}\n")
         self.assertIn(":3:12: [E_NAME] unknown type `u32::Data`; `u32` is not the qualifier",
+                      invoke("check", self.source).stderr)
+        self.write("module experiment;\nfn main() {\n    let x: i32::Data<i32> = 1;\n}\n")
+        self.assertIn(":3:12: [E_NAME] unknown type `i32::Data`; `i32` is not the qualifier",
                       invoke("check", self.source).stderr)
         # 한 파일의 `Type::Variant` 패턴 불일치는 타입 진단 그대로이고, 가져오지 않은 한정자는 식과 같은 이름 진단이다.
         for pattern, code, text in [
@@ -3584,6 +3586,154 @@ async fn child(payload: Arc<Record>) {}
                 diagnostic = self.reject(library + "async fn main() { var original = Arc::new(Record { code: 3 }); " +
                                          fragment + " }\n", code)
                 self.assertIn(message, diagnostic)
+
+    def test_generic_structs_specialize_owned_fields_and_preserve_phantom_identity(self):
+        self.modules({
+            "lib/box.sal": '''module lib.box;
+export struct Box<T> { export value: T; }
+export struct State<T>;
+export struct Public;
+export struct Scoped<T> { export input: T; export stamp: Public; }
+export fn echo(t: Box<String>) -> Result<Box<String>> { Ok(t) }
+export fn read(t: &Box<i32>) -> i32 { t.value }
+''',
+            "lib/bridge.sal": "module lib.bridge; export import lib.box.{Box as Crate, State, Public};\n",
+            "lib/other.sal": "module lib.other; export struct Public; export struct State<T>;\n",
+        })
+        self.write('''module proof;
+import lib.box;
+import lib.bridge.{Crate, State, Public as Stamp};
+import lib.other;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+struct Held { owned: Crate<Guard>; }
+fn demo() -> Result<void> {
+    let value: Crate<i32> = box::Box::<i32> { value: 19 };
+    io::println(box::read(&value));
+    let owned = box::echo(Crate::<String> { value: "owned" })?;
+    io::println(owned.value);
+    let both = Held { owned: Crate::<Guard> { value: Guard { label: "first" } } };
+    let nested: Crate<Crate<i32>> = Crate::<Crate<i32>> { value: Crate::<i32> { value: 7 } };
+    let updated = Crate::<Crate<i32>> { ..nested };
+    io::println(updated.value.value);
+    let same: box::State<Stamp> = State::<box::Public> {};
+    let different: State<other::Public> = State::<other::Public> {};
+    let other_decl: other::State<Stamp> = other::State::<Stamp> {};
+    let typed: box::Scoped<other::Public> = box::Scoped::<other::Public> {
+        input: other::Public {}, stamp: Stamp {},
+    };
+    let vector = Vec::<Crate<Guard>>::new();
+    let panic_cleanup = Crate::<Guard> { value: Guard { label: "last" } };
+    Ok(())
+}
+fn main() -> Result<void> { demo() }
+''')
+        self.assert_engines((0, "19\nowned\n7\n", "audit:last\naudit:first\n"))
+        formatted = invoke("fmt", self.source)
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, ""))
+        self.write(formatted.stdout)
+        self.assertEqual(invoke("fmt", self.source).stdout, formatted.stdout)
+        self.assert_engines((0, "19\nowned\n7\n", "audit:last\naudit:first\n"))
+        inspected = invoke("inspect", self.source)
+        self.assertEqual((inspected.returncode, inspected.stderr), (0, ""))
+        self.assertIn("lib.box::Box<i32>", inspected.stdout)
+
+    def test_generic_structs_reject_changed_arguments_privacy_and_invalid_layouts(self):
+        self.modules({"lib/hidden.sal": '''module lib.hidden;
+struct Unseen;
+export struct Public<T>;
+export fn reveal() -> Public<Unseen> { Public::<Unseen> {} }
+export struct Secret<T> { payload: T; }
+'''})
+        prefix = '''module proof;
+import lib.hidden;
+struct Box<T> { value: T; }
+struct State<T>;
+struct Raw;
+struct Anonymized;
+'''
+        for fragment, code, message in (
+            ("fn main() { let x: State<Raw> = State::<Anonymized> {}; }", "E_TYPE", "expects State<Raw>"),
+            ('fn main() { let x: Box<str> = Box::<String> { value: "owned" }; }',
+             "E_TYPE", "expects Box<str> but receives Box<String>; the struct type arguments must match"),
+            ("fn main() { let x = State::<Anonymized> {} as State<Raw>; }", "E_TYPE", "aggregate cast expects State<Raw>"),
+            ("fn main() { let x = Box { value: 1 }; }", "E_TYPE", "requires one type argument"),
+            ("fn main() { let x: Box = Box::<i32> { value: 1 }; }", "E_TYPE", "requires one type argument"),
+            ("fn main() { let x = Raw::<i32> {}; }", "E_TYPE", "does not take a type argument"),
+            ("struct Option<T>; fn main() {}", "E_NAME", "conflicts with a built-in type"),
+            ("fn main() { let x = State::<void> {}; }", "E_TYPE", "must be a storable value type"),
+            ("fn main() { let x = Box::<i32> { value: true }; }", "E_TYPE", "expects i32"),
+            ("fn main() { let x = hidden::reveal(); }", "E_MODULE_PRIVATE", "whose struct is private"),
+            ("fn main() { let x = hidden::Secret::<i32> { payload: 1 }; }", "E_MODULE_PRIVATE", "private field"),
+            ('fn main() { let x = Box::<Phi<str>> { value: Phi::new("PRIVATE-SENTINEL") }; io::println(x); }',
+             "E_PHI", "protected"),
+            ("struct Bad<T> { next: Bad<T>; } fn main() { let x = Bad::<i32> {}; }", "E_TYPE", "recursive generic"),
+            ("struct Bad<T> { next: Bad<T?>; } fn main() { let x = Bad::<i32> {}; }", "E_TYPE", "recursive generic"),
+            ("struct A { x: Option<Bad<i32>>; } struct Bad<T> { parent: A; } fn main() {}",
+             "E_TYPE", "recursive by-value"),
+        ):
+            with self.subTest(fragment=fragment):
+                self.assertIn(message, self.reject(prefix + fragment + "\n", code))
+
+    def test_generic_structs_release_owned_fields_on_propagation_and_panic(self):
+        prefix = '''module proof;
+struct Box<T> { first: T; second: i32; }
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+enum Failure { Halt }
+fn denied() -> Result<i32, Failure> { Err(Failure::Halt) }
+fn cancel() -> Result<Box<Guard>, Failure> {
+    let outer = Guard { label: "outer" };
+    Ok(Box::<Guard> { first: Guard { label: "field" }, second: denied()? })
+}
+'''
+        self.write(prefix + '''fn main() {
+    match cancel() { Ok(_) => io::println("ok"), Err(_) => io::println("err") }
+}
+''')
+        self.assert_engines((0, "err\n", "audit:field\naudit:outer\n"))
+        self.write(prefix + '''fn finish(n: i32) {
+    let outer = Guard { label: "outer" };
+    let value = Box::<Guard> { first: Guard { label: "field" }, second: 1 / n };
+}
+fn main() { finish(0); }
+''')
+        self.assert_engines((1, "", f"audit:field\naudit:outer\n{self.source}:12:75: [E_RUNTIME] i32 division by zero\n"))
+
+    def test_generic_structs_repeat_a_layout_failure_without_a_stale_cycle(self):
+        rows = ["module proof;", "struct Deep<T> { item: T; }", "struct Level0;"]
+        rows.extend(f"struct Level{i} {{ item: Level{i - 1}; }}" for i in range(1, 256))
+        rows.extend(f"fn {name}() {{ let invalid: Deep<Level255> = Deep::<Level255> {{}}; }}"
+                    for name in ("first", "second"))
+        rows.append("fn main() { let valid = Deep::<i32> { item: 7 }; }")
+        self.write("\n".join(rows) + "\n")
+        result = invoke("check", "--max-errors", "8", self.source)
+        self.assertEqual((result.returncode, result.stdout), (1, ""), result)
+        self.assertEqual(result.stderr.count("[E_TYPE] struct fields are nested too deeply"), 2, result.stderr)
+        self.assertNotIn("recursive", result.stderr)
+
+    def test_generic_structs_keep_repl_nominal_arguments_and_loaded_wrappers(self):
+        self.write('''module proof;
+struct Box<T> { value:T; }
+struct State<T>;
+fn view(n: &Box<i32>) -> i32 { n.value }
+fn demo(n: i32) -> i32 { let value = Box::<i32> { value: n }; view(&value) }
+fn main() {}
+''')
+        prompt = "demo(5)\n{ let t = Box::<i32> { value: 7 }; view(&t) }\n:quit\n"
+        engines = [()]
+        if sys.platform in ("darwin", "linux"):
+            engines.append(("--engine", "native"))
+        for args in engines:
+            with self.subTest(args=args):
+                result = self.repl(prompt, *args, self.source)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "5\n7\n", ""))
+        local = ("let left = { struct Key; State::<Key> {} };\n"
+                 "let peer = { struct Key; State::<Key> {} };\n"
+                 "let joined = if true { left } else { peer };\n:quit\n")
+        result = self.repl(local, self.source)
+        self.assertEqual(result.returncode, 0, result)
+        self.assertIn("left : State<", result.stdout)
+        self.assertIn("peer : State<", result.stdout)
+        self.assertIn("[E_TYPE]", result.stderr)
 
     def test_explicit_generic_methods_preserve_nominal_types_and_ownership(self):
         self.modules({
