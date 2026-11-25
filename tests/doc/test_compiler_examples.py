@@ -1,5 +1,6 @@
 """설계 문법 검사와 별도로 문서 예제의 실제 컴파일러 검사를 검증한다."""
 
+from hashlib import sha256
 from pathlib import Path
 import json
 import subprocess
@@ -497,6 +498,51 @@ struct audit { fn recoveries() -> Feed { feed() } }
         signature = check_method(pump.path, 82, "struct Pump { rate: f64[mL/h];",
                                  [pump.lines[0] + " { ... }"], declarations)
         self.assertEqual((signature.returncode, signature.stdout, signature.stderr), (0, "", ""))
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_pump_contracts_with_registered_receiver(self):
+        path = "docs/03-safety.md"
+        pump = next(snippet for snippet in scan(ROOT)[1] if (snippet.path, snippet.line) == (path, 82))
+        raw = "\n".join(pump.lines)
+        sections = audit.documented_sections(ROOT)
+        section = audit.section_for(pump, sections)
+        fixture = section["doc_modules"][0]
+        receiver = section["receiver"]
+        layout = snippet_layout(self.grammar, pump)
+        pieces = audit.compiler_pieces(layout, receiver=receiver)
+        self.assertEqual([piece for piece in pieces if piece[1] >= 0], [(raw, 0)])
+
+        def check(context, snippet=pump):
+            marker = {"path": path, "line": 82, "kind": "block", "mode": "normal",
+                      "detail": "normal", "expectations": []}
+            return audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {}, context)
+
+        observed = check(section)
+        self.assertEqual((observed["status"], observed["diagnostics"], observed["wrapper"]),
+                         ("accepted", [], "struct-methods"))
+        self.assertEqual(observed["snippet_sha256"], sha256(raw.encode()).hexdigest())
+        self.assertNotEqual(observed["snippet_sha256"], observed["source_sha256"])
+
+        def first(context, snippet=pump):
+            result = check(context, snippet)
+            self.assertEqual(result["status"], "blocked", result)
+            return tuple(result["diagnostics"][0][key] for key in ("line", "column", "code", "origin"))
+
+        wrong_rate = dict(section, receiver=dict(receiver, fields={"rate": "f64[kg]"}))
+        self.assertEqual(first(wrong_rate), (84, 20, "E_UNIT", "source"))
+        invalid_field = dict(section, receiver=dict(receiver, fields={"rate": "Missing"}))
+        self.assertEqual(first(invalid_field), (4, 11, "E_TYPE", "wrapper"))
+
+        module = (ROOT / fixture["source"]).read_text(encoding="utf-8")
+        broken = self.put("pump.sal", module.replace("f64[mL/h]", "Missing"))
+        self.assertEqual(first(dict(section, doc_modules=[dict(fixture, source=str(broken))])),
+                         (4, 24, "E_TYPE", "linked"))
+
+        wrong_parameter = pump._replace(lines=[pump.lines[0].replace("f64[mL/h]", "f64[kg]"), *pump.lines[1:]])
+        with self.assertRaisesRegex(ValueError, "document fixture source has changed"):
+            audit.section_for(wrong_parameter, sections)
+        # 차원 대조에서는 변경된 사본만 직접 검사기에 넘긴다.
+        self.assertEqual(first(section, wrong_parameter), (83, 11, "E_UNIT", "source"))
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_result_examples_distinguish_error_types_from_other_missing_context(self):
@@ -1071,6 +1117,21 @@ fn prepare(first: Message, second: Message, fhir: Arc<Client>) -> Result<_> {
             with self.subTest(message=message):
                 config.write_text(json.dumps([{"path": "README.md", "line": 1, "doc_modules": modules}]), encoding="utf-8")
                 with self.assertRaisesRegex(ValueError, message):
+                    audit.documented_sections(self.root)
+
+    def test_receiver_manifest_requires_struct_fields_and_registered_imports(self):
+        self.put("tests/doc/prelude/tiny.sal", "module med.tiny; export struct Witness;\n")
+        config = self.put("tests/doc/prelude/sections.json", "[]")
+        base = {"path": "README.md", "line": 1, "doc_modules": [
+            {"module": "med.tiny", "source": "tests/doc/prelude/tiny.sal"}]}
+        receiver = {"name": "Probe", "fields": {"entry": "Witness"},
+                    "module": "med.tiny", "members": ["Witness"]}
+        for changes in ({"name": "v::Probe"}, {"fields": {}}, {"fields": {"entry": "Witness; fn other() {}"}},
+                        {"module": []}, {"module": "med.other"}, {"members": ["Witness", "Witness"]}):
+            with self.subTest(changes=changes):
+                section = dict(base, receiver=dict(receiver, **changes))
+                config.write_text(json.dumps([section]), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "invalid document receiver fixture"):
                     audit.documented_sections(self.root)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")

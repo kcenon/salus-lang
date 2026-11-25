@@ -22,6 +22,20 @@
   },
   {
     "path": "docs/03-safety.md",
+    "line": 82,
+    "snippet_sha256": "a6cab52590d44e5828a886222ec77ffd4e2137d5d950714dca98b343cb61e95a",
+    "doc_modules": [
+      {"module": "med.doc_pump", "source": "tests/doc/prelude/med/doc_pump.sal"}
+    ],
+    "receiver": {
+      "name": "Pump",
+      "fields": {"rate": "f64[mL/h]"},
+      "module": "med.doc_pump",
+      "members": ["PumpError", "MAX_RATE"]
+    }
+  },
+  {
+    "path": "docs/03-safety.md",
     "line": 98,
     "snippet_sha256": "3773d71ce2219c19f82e4a1c7cd95662fe5b074fedd9ba4d655da31340a42008",
     "project": "tests/doc/prelude/pressure.salproj",

@@ -1,0 +1,4 @@
+module med.doc_pump;
+
+export struct PumpError;
+export const MAX_RATE: f64[mL/h] = ...;
