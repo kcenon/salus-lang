@@ -4117,6 +4117,102 @@ fn sum() -> i32 {
                 result = self.repl("sum()\n", *args, self.source)
                 self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "13\n", ""))
 
+    def test_vector_remove_transfers_ownership_and_preserves_remaining_order(self):
+        self.write('''module work;
+struct Token {
+    value: i32;
+    ~Token() { io::println(self.value + 100); }
+}
+struct Bucket { values: Vec<Token>; }
+fn index() -> i32 { io::println(88); 1 }
+fn main() {
+    var bucket = Bucket { values: Vec::<Token>::new() };
+    for n in 1..=4 { bucket.values.push(Token { value: n }); }
+    let removed = bucket.values.remove(index());
+    io::println(removed.value);
+    for token in &bucket.values { io::println(token.value); }
+    bucket.values.remove(0);
+    io::println(bucket.values.len());
+
+    var words = Vec::<String>::new();
+    var n: i32 = 7;
+    words.push(String::from(f"word {n}"));
+    let word = words.remove(0);
+    io::println(word);
+    io::println(words.len());
+}
+''')
+        self.assert_engines((0, "88\n2\n1\n3\n4\n101\n2\nword 7\n0\n102\n104\n103\n", ""))
+
+    def test_vector_remove_bounds_unwind_without_removing_elements(self):
+        for index in ("-1", "2"):
+            with self.subTest(index=index):
+                removal = f"    items.remove({index});"
+                self.write(f'''module work;
+struct Token {{ value: i32; ~Token() {{ io::println(self.value); }} }}
+fn main() {{
+    var items = Vec::<Token>::new();
+    items.push(Token {{ value: 1 }});
+    items.push(Token {{ value: 2 }});
+{removal}
+}}
+''')
+                self.assert_engines((1, "2\n1\n",
+                                     f"{self.source}:7:{removal.index('remove') + 1}: [E_RUNTIME] Vec index out of bounds\n"))
+
+    def test_vector_remove_before_argument_panic_cleans_up_once(self):
+        self.write('''module work;
+struct Token { value: i32; ~Token() { io::println(self.value); } }
+fn accept(token: Token, stop: i32) {}
+fn stop() -> i32 { let zero: i32 = 0; 1 / zero }
+fn main() {
+    var items = Vec::<Token>::new();
+    items.push(Token { value: 1 });
+    items.push(Token { value: 2 });
+    accept(items.remove(0), stop());
+}
+''')
+        self.assert_engines((1, "1\n2\n", f"{self.source}:4:41: [E_RUNTIME] i32 division by zero\n"))
+
+    def test_vector_remove_rejects_borrowed_receivers_and_invalid_indices(self):
+        cases = (
+            ("fn visit(values: Vec<i32>) { for n in &values { values.remove(n); } }",
+             "values.remove", "E_BORROW", "borrowed for iteration"),
+            ("struct Bucket { values: Vec<i32>; } fn visit(bucket: &Bucket) { bucket.values.remove(0); }",
+             "values.remove", "E_BORROW", "shared structure"),
+            ("fn visit(values: Vec<i32>) { values.remove(0); }",
+             "values.remove", "E_TYPE", "requires a named var"),
+            ("fn visit() { var values = Vec::<i32>::new(); values.remove(1.5); }",
+             "1.5", "E_TYPE", "Vec.remove index"),
+            ("fn take(values: Vec<i32>) -> i32 { values.len() } "
+             "fn visit() { var values = Vec::<i32>::new(); values.remove(take(values)); }",
+             "values));", "E_MOVE", "borrowed by this call"),
+        )
+        for body, token, code, message in cases:
+            with self.subTest(body=body):
+                self.write("module work;\n" + body + "\nfn main() {}\n")
+                checked = invoke("check", self.source)
+                self.assertEqual((checked.returncode, checked.stdout), (1, ""), checked)
+                self.assertIn(f":2:{body.index(token) + 1}: [{code}]", checked.stderr)
+                self.assertIn(message, checked.stderr)
+
+    def test_vector_remove_in_loaded_repl_functions(self):
+        self.write('''module work;
+fn take() -> i32 {
+    var values = Vec::<i32>::new();
+    values.push(5);
+    values.push(8);
+    values.remove(0) * 10 + values.len()
+}
+''')
+        modes = [()]
+        if sys.platform in ("darwin", "linux"):
+            modes.append(("--engine", "native"))
+        for args in modes:
+            with self.subTest(args=args):
+                result = self.repl("take()\n", *args, self.source)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "51\n", ""))
+
     def test_vector_push_argument_failure_cleans_up_once(self):
         self.write('''module work;
 struct Token {

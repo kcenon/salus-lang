@@ -1289,6 +1289,7 @@ private:
                 break;
             case detail::Method::VecLen: op = Op::VecLen; break;
             case detail::Method::VecPush: op = Op::VecPush; break;
+            case detail::Method::VecRemove: op = Op::VecRemove; break;
             default: unsupported(e.pos, "this method");
             }
         } else {

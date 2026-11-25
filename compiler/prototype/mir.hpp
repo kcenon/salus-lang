@@ -80,7 +80,7 @@ enum class Op {
     Call, Print, Format, Audit, Guard, Branch, Jump, Return,
     LiveIo, ReadLine, TextField, TextFieldCount, TextByteLen, TextContainsOnly,
     Site, Unreachable, MakeRange, RangeHasNext, RangeTake, CellAddress, CellRead, CellWrite, WidenUnsigned, WidenSigned, NarrowI32U8,
-    VecLen, VecPush, VecElement
+    VecLen, VecPush, VecElement, VecRemove
 };
 
 // 각 피연산자는 타입이 있는 프레임 슬롯이다. Unit 결과는 슬롯이 없다. 분기는
@@ -88,7 +88,7 @@ enum class Op {
 // Copy와 Bind는 이동 전용 값을 옮기고 원본을 비운다. MakeStruct는
 // 필드 표현식이 실행된 뒤 선언 순서대로 필드를 받는다.
 // Field와 IndexArray는 소유된 자식을 빌리고, TakeField와 TakeElement는 그것을 밖으로 이동한다.
-// VecElement는 순회에서 검사한 인덱스의 원소를 빌린다.
+// VecElement는 순회에서 검사한 인덱스의 원소를 빌리고, VecRemove는 범위를 검사하고 원소를 꺼낸다.
 // MakeRange는 i32 경계와 integer의 포함 플래그를 받는다. RangeTake는
 // 비공개 범위 스냅숏을 전진시키고 RangeHasNext 뒤에 i32를 반환한다.
 // Spawn과 SpawnJob은 스코프 뒤에 캡처된 인수를 받는다. SpawnJob에는

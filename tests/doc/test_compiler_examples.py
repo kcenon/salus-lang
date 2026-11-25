@@ -240,8 +240,8 @@ class CompilerExamples(unittest.TestCase):
         iteration_item = audit.check_snippet(ROOT, SALUS, iteration, dict(marker, expectations=[]),
                                              self.grammar, [], {}, section)
         self.assertEqual([(d["line"], d["column"], d["code"], d["origin"]) for d in iteration_item["diagnostics"]],
-                         [(48, 26, "E_NAME", "source")])
-        self.assertIn("has no method `.remove()`", iteration_item["diagnostics"][0]["message"])
+                         [(48, 16, "E_BORROW", "source")])
+        self.assertIn("cannot change a Vec while it is borrowed for iteration", iteration_item["diagnostics"][0]["message"])
         source = "module closure_example;\nfn main() {\n" + lines[50] + "\n}\n"
         parsed = subprocess.run([SALUS, "fmt", "--stdin"], input=source, text=True, capture_output=True, timeout=10)
         self.assertEqual((parsed.returncode, parsed.stderr), (0, ""))

@@ -331,7 +331,8 @@ __attribute__((destructor)) static void unregister_globals() {
                                 decltype(&salus_array_new), decltype(&salus_array_at),
                                 decltype(&salus_array_retain), decltype(&salus_array_release),
                                 NewObject, decltype(&salus_owned_cell), decltype(&salus_owned_tag),
-                                DropObject, CheckCall, decltype(&salus_vector_len), decltype(&salus_vector_append));
+                                DropObject, CheckCall, decltype(&salus_vector_len), decltype(&salus_vector_append),
+                                decltype(&salus_vector_erase));
     const auto set_runtime = reinterpret_cast<SetRuntime>(dlsym(candidate.get(), "salus_repl_set_runtime"));
     if (!set_runtime) throw std::runtime_error("native REPL module is missing its runtime entry point");
     const Index count = cell ? 1 : module.functions.size();
@@ -357,7 +358,7 @@ __attribute__((destructor)) static void unregister_globals() {
                 repl_text_equal, read, salus_text_field, salus_text_field_count, salus_text_byte_len,
                 salus_text_contains_only, salus_hypot3, salus_array_new, salus_array_at,
                 salus_array_retain, salus_array_release, new_object, salus_owned_cell, salus_owned_tag,
-                drop_object, check_call, salus_vector_len, salus_vector_append);
+                drop_object, check_call, salus_vector_len, salus_vector_append, salus_vector_erase);
     handle_ = candidate.release();
 #else
     (void)module;

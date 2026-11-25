@@ -754,18 +754,19 @@ public:
             const auto end = analysis_.exprs.at(&expr.args[1]).i32_literal;
             if (first && end) iterations = I32Range::bounded(*first, *end, is_inclusive_range(expr.text)).count();
         }
+        const bool writes_vector = info.method == Method::VecPush || info.method == Method::VecRemove;
         return MoveFacts{is_owned(t), t.kind == Kind::Struct && t.structure->decl->destructor.has_value(),
                          t.kind == Kind::Never, info.pattern_exhaustive, &info.borrowed_args,
                          expr.kind == Expr::Kind::MoveClosure ? &info.closure->captures : nullptr,
                          info.builtin == Builtin::Assert, t.kind == Kind::CellRef,
-                         info.method == Method::VecPush || (info.method == Method::CellSet &&
+                         writes_vector || (info.method == Method::CellSet &&
                              analysis_.exprs.at(&expr.args.front()).type.kind == Kind::Cell),
                          iterations, expr.kind == Expr::Kind::Method && info.callee != nullptr, &t.text_loans,
                          info.builtin == Builtin::StringFrom || info.builtin == Builtin::TextField ||
                          info.builtin == Builtin::TextFieldCount || info.builtin == Builtin::TextByteLen ||
                          info.builtin == Builtin::TextContainsOnly || info.builtin == Builtin::Println ||
                          info.builtin == Builtin::LogInfo || info.builtin == Builtin::TraceAudit, t.shared_structure,
-                         info.callee && info.callee->shared_receiver(), info.method == Method::VecPush};
+                         info.callee && info.callee->shared_receiver(), writes_vector};
     }
 
 private:
@@ -3987,7 +3988,8 @@ private:
             : check_expr(target, scope);
         require_value(receiver, e.args[0].pos, "method `." + e.text + "()`");
         const std::string& name = e.text;
-        if (receiver.kind == Kind::Struct && receiver.structure->vector_element && (name == "len" || name == "push"))
+        if (receiver.kind == Kind::Struct && receiver.structure->vector_element &&
+            (name == "len" || name == "push" || name == "remove"))
             return check_vector_method(e, scope, receiver);
         if (receiver.kind == Kind::Channel && (name == "send" || name == "recv")) {
             return check_channel_method(e, scope);
@@ -4089,7 +4091,8 @@ private:
             info.type = simple_type(Kind::Int32);
             return record(e, std::move(info));
         }
-        require_arity(e, ".push", 1, e.args.size() - 1);
+        const bool remove = e.text == "remove";
+        require_arity(e, "." + e.text, 1, e.args.size() - 1);
         const Expr& target = e.args.front();
         const Expr* root = &target;
         while (root->kind == Expr::Kind::Field) root = &root->args.front();
@@ -4102,20 +4105,28 @@ private:
             }
         }
         if (shared_structure_place(target, scope))
-            fail(target.pos, "E_BORROW", "cannot push into a Vec through a shared structure parameter");
+            fail(target.pos, "E_BORROW", remove ? "cannot remove from a Vec through a shared structure reference" :
+                 "cannot push into a Vec through a shared structure parameter");
         if (!binding || !binding->is_mutable)
-            fail(target.pos, "E_TYPE", "Vec.push requires a named var or a field of a named var");
+            fail(target.pos, "E_TYPE", "Vec." + e.text + " requires a named var or a field of a named var");
         if (in_contract_ && predicate_outer_->find(root->text) == binding)
             fail(target.pos, "E_TYPE", "a contract or assert predicate cannot change an enclosing Vec");
         const Type& element = *vector.structure->vector_element;
         const auto& argument = e.args[1];
+        note_drops(element, e.pos);
+        if (remove) {
+            const Type index = simple_type(Kind::Int32);
+            require_signature_type(index, check_expected(argument, scope, index), argument.pos, "Vec.remove index");
+            info.method = Method::VecRemove;
+            info.type = element;
+            return record(e, std::move(info));
+        }
         const Type value = check_expected(argument, scope, element);
         require_storable_text(value, argument.pos);
         require_signature_type(element, value, argument.pos, "argument of `.push()`");
         if (element.kind == Kind::Number && value.quantity && !element.quantity)
             fail(argument.pos, "E_UNIT", "Vec element type must retain its dimensionless unit; declare Vec<f64[1]>");
         info.method = Method::VecPush;
-        note_drops(element, e.pos);
         return record(e, std::move(info));
     }
 
@@ -6059,6 +6070,16 @@ private:
             catch (const std::bad_alloc&) { fail(e.pos, "E_RUNTIME", std::string(vector_growth_error)); }
             if (entries.back().object) entries.back().object->owner = receiver.object->children;
             co_return Value{};
+        }
+        case Method::VecRemove: {
+            auto& entries = receiver.object->slots;
+            const auto index = static_cast<std::size_t>(args.front().integer);
+            if (index >= entries.size()) fail(e.pos, "E_RUNTIME", std::string(vector_index_error));
+            const auto entry = entries.begin() + static_cast<std::ptrdiff_t>(index);
+            Value value = std::move(*entry);
+            entries.erase(entry);
+            adopt(value);
+            co_return value;
         }
         case Method::Into:
             receiver.i64 = to_i64(receiver, info(e.args[0]).type.kind);

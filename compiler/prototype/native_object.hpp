@@ -53,3 +53,4 @@ extern "C" void* salus_owned_cell(salus::native::Object* object, std::int32_t i)
 extern "C" void salus_owned_tag(salus::native::Object* object, std::int32_t i, std::int32_t kind);
 extern "C" std::int32_t salus_vector_len(const salus::native::Object* object);
 extern "C" void* salus_vector_append(salus::native::Object* object, std::int32_t kind);
+extern "C" void salus_vector_erase(salus::native::Object* object, std::int32_t index);

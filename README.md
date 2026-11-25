@@ -332,7 +332,7 @@ salus new | run | repl | debug | replay | test [--engines=both] | build [--relea
 
 개발 작업을 하나 마칠 때마다 같은 커밋에서 루트 `README.md`를 갱신한다. 달라진 동작과 직접 확인할 명령이나 예제, 기대 결과를 해당 절에 적는다.
 
-`for sample in &samples`는 `Vec` 원소를 앞에서부터 읽고 컬렉션에 소유권을 남긴다. 순회 중 같은 컬렉션에 `push`하면 `E_BORROW`다. `make -C compiler/prototype` 뒤 `python3 -IB tests/doc/test_guide_examples.py`로 예제가 원소 `a`, `b`를 읽고 `b`, `a` 순서로 해제하는 결과를 세 실행기에서 대조할 수 있다. [공유 순회 예제](docs/guide/safety.md#소유하는-컬렉션-vec)
+`for sample in &samples`는 `Vec` 원소를 앞에서부터 읽고 컬렉션에 소유권을 남긴다. `remove(index)`는 그 위치의 원소를 꺼내며, 순회 중 같은 컬렉션에 `push`나 `remove`를 호출하면 `E_BORROW`다. `make -C compiler/prototype` 뒤 `python3 -IB tests/doc/test_guide_examples.py`로 원소 `a`, `b`를 읽고 `b`를 꺼내 `audit:b`, 길이 `1`, `audit:a`를 차례로 출력하는 결과를 세 실행기에서 대조할 수 있다. [공유 순회와 삭제 예제](docs/guide/safety.md#소유하는-컬렉션-vec)
 
 2026-11-20 기능 기준 커밋은 `55d3840`이다. CLI와 확장에서 예제 프로젝트를 실행하고, 요구사항·위험 통제의 연결과 세 엔진의 테스트를 대조했다. macOS arm64 설치본은 폴더와 단일 파일 창에서 시험했고, Linux x86-64 VSIX에 담긴 `salus`는 QEMU에서 실행했다. [프로젝트 예제](examples/traceability.salproj) · [전체 검수 방법](docs/usage.md#한-번에-검증하기)
 

@@ -892,6 +892,19 @@ void Machine::step() {
         if (frame.image->owns(frame.function->slots.at(inst.args[1]))) take(frame, inst.args[1]);
         break;
     }
+    case Op::VecRemove: {
+        auto& entries = as<ObjectHandle>(arg(frame, inst, 0))->children;
+        const auto index = static_cast<std::size_t>(as<std::int32_t>(arg(frame, inst, 1)));
+        if (index >= entries.size()) {
+            hit("panic.index", inst.pos);
+            fail("index", inst.pos, std::string(vector_index_error));
+        }
+        const auto entry = entries.begin() + static_cast<std::ptrdiff_t>(index);
+        Value value = std::move(*entry);
+        entries.erase(entry);
+        store(frame, inst.dst, std::move(value));
+        break;
+    }
     case Op::Field:
         field(frame, inst);
         break;

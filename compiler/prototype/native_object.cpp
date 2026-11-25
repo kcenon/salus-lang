@@ -35,4 +35,9 @@ void* salus_vector_append(Object* object, std::int32_t kind) {
     return &entry.cell;
 }
 
+// 호출자가 범위를 검사하고 셀의 값을 가져간 뒤에만 호출한다.
+void salus_vector_erase(Object* object, std::int32_t index) {
+    object->members.erase(object->members.begin() + index);
+}
+
 } // extern "C"
