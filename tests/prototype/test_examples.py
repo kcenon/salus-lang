@@ -436,10 +436,10 @@ REJECTS = (
            "spec/p0-hazards.md (HZ-P0-10); tools/verify.py (forbidden-unit)", "tests/ui/p0-forbidden-unit.sal",
            (1, "", "tests/ui/p0-forbidden-unit.sal:5:18: [E_UNIT] forbidden unit abbreviation 'cc' "
                    "at character 1 of unit 'cc'; use 'mL' instead\n")),
-    Reject("p0-integer-unit", "HZ-P0-12 미구현: 정수 단위 i32[ms]를 구문 단계에서 거부한다(설계는 큰 단위로의 정수 as를 거부). "
-                              "구현되면 실패해 검토 신호가 된다",
-           "spec/p0-hazards.md (HZ-P0-12)", "tests/ui/p0-integer-unit.sal",
-           (1, "", "tests/ui/p0-integer-unit.sal:3:30: [E_SYNTAX] unit annotations in this prototype require f64[unit]\n")),
+    Reject("p0-integer-unit", "HZ-P0-12: i32 정수 단위를 읽고 나머지가 손실될 환산을 거부한다",
+           "spec/p0-hazards.md (HZ-P0-12); tools/verify.py (integer-unit-loss)", "tests/ui/p0-integer-unit.sal",
+           (1, "", "tests/ui/p0-integer-unit.sal:5:13: [E_UNIT] cannot convert i32[ms] to i32[s] with `as`: "
+                   "integer unit conversion would divide and could lose a remainder\n")),
 )
 
 # ----- 가져오는 모듈 ----------------------------------------------------------------------------------

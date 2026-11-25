@@ -16,7 +16,7 @@ namespace {
 
 // 값의 정적 표시 접미사: 수량이면 그 단위, 아니면 빈 값이다.
 std::string unit_suffix(const detail::Type& type) {
-    if (type.kind == detail::Kind::Number && !type.unit.symbols.empty()) return unit_text(type.unit);
+    if (!type.unit.symbols.empty()) return unit_text(type.unit);
     return {};
 }
 
@@ -1571,7 +1571,9 @@ private:
         } else if (e.kind == K::Unary || e.kind == K::Binary) {
             op = e.kind == K::Unary ? Op::Unary : Op::Binary;
         } else if (e.kind == K::Cast) {
-            if (fn_.slots.at(args.front()) == type) {
+            if (meta.i32_scale != 1) {
+                op = Op::ScaleI32;
+            } else if (fn_.slots.at(args.front()) == type) {
                 if (type != Type::F64) return args.front();
                 op = Op::Scale; // 따로 반올림되는 곱셈을 한 뒤 아핀 오프셋을 더한다.
             } else {
@@ -1669,6 +1671,7 @@ private:
             i.number = meta.number;
             i.offset = meta.offset;
         }
+        if (op == Op::ScaleI32) i.integer = meta.i32_scale;
         if (op == Op::Integer) i.integer = analysis_.exprs.at(&e.args.front()).type.length;
         if (op == Op::Print) i.text = display_unit(e.args.front());
         if (op == Op::Format) {

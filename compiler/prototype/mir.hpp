@@ -73,7 +73,7 @@ struct StructShape {
 
 enum class Op {
     Integer, Float, QuietNaN, FloatMin, FloatMax, FloatIsNan, Boolean, String, Copy, Bind, Unary, Binary, ToFloat,
-    Scale, Protect, MakePoint, AffineFlip, ApplyAffine, Distance,
+    Scale, ScaleI32, Protect, MakePoint, AffineFlip, ApplyAffine, Distance,
     MakeArray, RepeatArray, IndexArray, TakeElement, MakeStruct, Field, TakeField, StoreField, Drop,
     ArcWrap, ArcClone, ArcBorrow,
     ChannelNew, Send, Receive, ScopeOpen, TimedOpen, ScopeJoin, ScopeClose, Spawn, SpawnJob, NextJob,
@@ -123,7 +123,7 @@ struct Instruction {
     Index dst = none;
     std::vector<Index> args;
     std::string text;      // 문자열 바이트, 연산자, 출력 단위 접미사 또는 Guard 종류이다.
-    std::int64_t integer = 0; // 정수/불리언 상수이며, 열거형 생성과 투영에서는 활성 레이아웃이다.
+    std::int64_t integer = 0; // 정수/불리언 상수, ScaleI32 척도, 또는 열거형의 활성 레이아웃이다.
     double number = 0;     // f64 리터럴 또는 Scale 변환 계수이다.
     // Scale 전용: 아핀(온도 지점) 변환의 덧셈 오프셋이다.
     // Scale은 number * x를 계산한 뒤 offset을 더하며, 이는 별도로 반올림되는 두 번의

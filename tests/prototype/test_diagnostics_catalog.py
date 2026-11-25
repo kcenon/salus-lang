@@ -195,13 +195,13 @@ PARSER_CASES = (
          "compiler/prototype/parse.cpp:1591", "module m;\nfn f(x: [i32]) {}\nfn main() {}\n",
          (1, "", "$SRC:2:13: [E_SYNTAX] slice types are not supported in this prototype; write a fixed array type "
                  "such as [i32; 3]\n")),
-    Case("E_SYNTAX-unit-on-i32", "단위 표기는 f64에만 붙는다",
-         "compiler/prototype/parse.cpp:1616", "module m;\nfn f(x: i32[mg]) {}\nfn main() {}\n",
-         (1, "", "$SRC:2:12: [E_SYNTAX] unit annotations in this prototype require f64[unit]\n")),
+    Case("E_SYNTAX-unit-on-i64", "단위 표기는 f64와 i32에 붙는다",
+         "compiler/prototype/parse.cpp:2036", "module m;\nfn f(x: i64[mg]) {}\nfn main() {}\n",
+         (1, "", "$SRC:2:12: [E_SYNTAX] unit annotations in this prototype require f64[unit] or i32[unit]\n")),
     Case("E_SYNTAX-reserved-primitive-type", "예약된 기본 타입(i128)은 지원 타입 목록과 함께 거부한다",
          "spec/diagnostics.md (E_TYPE: 서로 다른 정수 폭은 기능 구현 뒤); compiler/prototype/parse.cpp:1665",
          "module m;\nfn f(x: i128) {}\nfn main() {}\n",
-         (1, "", "$SRC:2:9: [E_SYNTAX] unsupported type 'i128'; supported types are i32, i64, u8, u16, u32, f64, f64[unit], &str, str, "
+         (1, "", "$SRC:2:9: [E_SYNTAX] unsupported type 'i128'; supported types are i32, i32[unit], i64, u8, u16, u32, f64, f64[unit], &str, str, "
                  "String, void, bool, PatientId, Point3<Frame>, Affine<From,To>, Phi<str>, Channel<i32>, Range<i32>, "
                  "AtomicI32, [T; N] and struct names\n")),
     Case("E_SYNTAX-long-type-path", "타입 경로는 Type 또는 module::Type까지다",
@@ -318,8 +318,8 @@ TYPE_CASES = (
          (1, "", "$SRC:3:4: [E_TYPE] #[test] functions must take no parameters and return void or i32\n")),
     Case("E_TYPE-unknown-type", "선언하지 않은 타입 이름은 지원 타입 목록과 함께 거부한다",
          "compiler/prototype/engine.cpp:423", "module m;\nfn f(x: Foo) {}\nfn main() {}\n",
-         (1, "", "$SRC:2:9: [E_TYPE] unsupported type `Foo`; supported types are f64, f64[unit], i32 (without a "
-                 "unit), i64, u8, u16, u32, bool, str, &str, String, void, Point3<Frame>, Affine<From,To>, Phi<str>, "
+         (1, "", "$SRC:2:9: [E_TYPE] unsupported type `Foo`; supported types are f64, f64[unit], i32, i32[unit], "
+                 "i64, u8, u16, u32, bool, str, &str, String, void, Point3<Frame>, Affine<From,To>, Phi<str>, "
                  "PatientId, Channel<i32>, AtomicI32, arrays [T;N] and declared structs or enums\n")),
     Case("E_TYPE-void-array-element", "배열 원소는 void일 수 없다",
          "compiler/prototype/engine.cpp:342", "module m;\nfn f(x: [void; 2]) {}\nfn main() {}\n",

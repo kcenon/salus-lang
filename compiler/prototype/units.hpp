@@ -1,6 +1,7 @@
 #pragma once
 
 #include "syntax.hpp"
+#include <cstdint>
 #include <map>
 
 namespace salus {
@@ -42,6 +43,10 @@ Unit difference_unit(const Unit& unit);
 // from_absolute == true이면 원본은 비율 단위, 대상은 점 단위여야 한다.
 UnitConversion unit_conversion(const Unit& from, const Unit& to, Position pos,
                                bool from_absolute = false);
+
+// 배율이 이 값 이상이면 0만 i32 범위에 들어간다. 2^31은 -1에 곱할 수 있다.
+inline constexpr std::int64_t i32_unit_scale_limit = (std::int64_t{1} << 31) + 1;
+std::int64_t i32_unit_scale(const Unit& from, const Unit& to, Position pos);
 
 double convert_unit_value(double value, double scale, double offset);
 std::string unit_text(const Unit& unit);

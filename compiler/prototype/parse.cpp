@@ -1918,9 +1918,13 @@ private:
             if (probe.next().kind != Tok::Ident) return false;
             after = probe.next();
         }
-        if (first.text == "f64" && after.kind == Tok::Punct && after.text == "[") {
-            do { after = probe.next(); }
-            while (after.kind != Tok::End && !(after.kind == Tok::Punct && after.text == "]"));
+        if ((first.text == "f64" || first.text == "i32") && after.kind == Tok::Punct && after.text == "[") {
+            int brackets = 1;
+            while (brackets && after.kind != Tok::End) {
+                after = probe.next();
+                if (after.kind == Tok::Punct && after.text == "[") ++brackets;
+                if (after.kind == Tok::Punct && after.text == "]") --brackets;
+            }
             if (after.kind == Tok::End) return false;
             after = probe.next();
         }
@@ -2024,16 +2028,16 @@ private:
         // 내장 타입 철자여도 되므로, 예약어와 내장 이름공간(`task::Priority` 등)이 아니면 모듈 경로다.
         if (next_is_path_separator() && !is_reserved(name) && !is_builtin_namespace(name)) {
             parse_named_type(type, in_cast);
-        } else if (name == "f64") {
+        } else if (name == "f64" || name == "i32") {
             advance();
-            type.name = "f64";
+            type.name = name;
             if (is_punct("[")) type.name += "[" + parse_unit() + "]";
-        } else if (name == "i32" || name == "i64" || name == "u8" || name == "u16" || name == "u32" || name == "str" || name == "String" ||
+        } else if (name == "i64" || name == "u8" || name == "u16" || name == "u32" || name == "str" || name == "String" ||
                    name == "void" || name == "PatientId" || name == "bool") {
             advance();
             type.name = name;
-            if ((name == "i32" || name == "i64" || name == "u8" || name == "u16" || name == "u32" || name == "bool") && is_punct("[")) {
-                syntax_error(cur_.pos, "unit annotations in this prototype require f64[unit]");
+            if ((name == "i64" || name == "u8" || name == "u16" || name == "u32" || name == "bool") && is_punct("[")) {
+                syntax_error(cur_.pos, "unit annotations in this prototype require f64[unit] or i32[unit]");
             }
         } else if (name == "Point3") {
             advance();
@@ -2102,7 +2106,7 @@ private:
                 type.name += "::" + expect_name("a type name after 'task::'");
             }
         } else if (is_reserved(name) || is_unsupported_primitive(name)) {
-            syntax_error(type.pos, "unsupported type '" + name + "'; supported types are i32, i64, u8, u16, u32, f64, "
+            syntax_error(type.pos, "unsupported type '" + name + "'; supported types are i32, i32[unit], i64, u8, u16, u32, f64, "
                                    "f64[unit], &str, str, String, void, bool, PatientId, "
                                    "Point3<Frame>, Affine<From,To>, Phi<str>, Channel<i32>, Range<i32>, AtomicI32, "
                                    "[T; N] and struct names");
@@ -2140,7 +2144,7 @@ private:
     void parse_named_type(TypeRef& type, bool in_cast, std::string_view context = "a type name") {
         type.name = expect_type_path(context);
         if (is_punct("[")) {
-            syntax_error(cur_.pos, "unit annotations in this prototype require f64[unit]");
+            syntax_error(cur_.pos, "unit annotations in this prototype require f64[unit] or i32[unit]");
         }
         if (is_punct("<") && (!in_cast || single_type_cast_argument())) {
             DepthGuard guard(*this, type.pos);

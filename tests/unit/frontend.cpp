@@ -649,6 +649,19 @@ void test_units() {
                         return "scale " + salus::format_number(c.scale) + " offset " + salus::format_number(c.offset) +
                                " value " + salus::format_number(salus::convert_unit_value(row.value, c.scale, c.offset));
                     }), kConversionBasis);
+    const salus::Unit from{{{"h", 31}, {"mm", 31}, {"[degR]", 31}}};
+    const salus::Unit to{{{"s", 31}, {"m", 31}, {"K", 31}}};
+    const auto power = salus::i32_unit_scale(from, to, {});
+    table.check("integer-scale-min", "정확한 2^31은 -1에서 i32 최솟값을 만든다",
+                "2147483648 -2147483648", std::to_string(power) + " " +
+                    std::to_string(salus::eval_i32_scale(-1, power, {})));
+    table.check("integer-scale-overflow", "같은 배율의 양수 결과는 넘친다",
+                "9:4: [E_RUNTIME] i32 unit conversion overflow", attempt([&] {
+                    return std::to_string(salus::eval_i32_scale(1, power, {9, 4, 0}));
+                }));
+    const auto large = salus::i32_unit_scale(salus::parse_unit("kg.kg", {}), salus::parse_unit("ug.ug", {}), {});
+    table.check("integer-scale-zero", "상한을 넘는 정수 배율에서도 0은 표현된다", "2147483649 0",
+                std::to_string(large) + " " + std::to_string(salus::eval_i32_scale(0, large, {})));
     const auto combine = [](const char* left, const char* right, bool divide) {
         return attempt([&] {
             return salus::unit_text(salus::combine_units(salus::parse_unit(left, {}), salus::parse_unit(right, {}), divide,

@@ -15,7 +15,7 @@
 | HZ-P0-09 | `Result`와 퓨처 | 함수 호출문만 쓰면 반환된 오류나 미완료 작업도 처리된다고 생각한다. | 실패가 처리된 것처럼 다음 단계가 진행된다. | 사용하지 않은 결과를 정적으로 거부하고 의도적인 버림에는 명시적 표기를 요구한다. | `CL-08`, `case:explicit-discard`, `case:unused-result`, `case:unused-owned-future`, `case:unused-async-call`, `tests/run/p0-explicit-discard.sal`, `tests/ui/p0-unused-result.sal`, `tests/ui/p0-unused-owned-future.sal`, `tests/ui/p0-unused-async-call.sal` |
 | HZ-P0-10 | 단위 별칭 | 임의의 약어를 정규 단위와 바꿔 쓸 수 있다고 생각한다. | 입력 의도와 다른 단위의 양이 저장된다. | 허용한 `mcg`는 `ug`와 같은 값으로 읽고, 금지한 부피 약어 `cc`는 거부하며 `mL`를 제시한다. | `case:unit-alias`, `case:forbidden-unit`, `tests/run/p0-unit-alias.sal`, `tests/ui/p0-forbidden-unit.sal` |
 | HZ-P0-11 | 범위 타입 | 기본 숫자 타입에 들어가는 값이면 도메인의 경계 밖에서도 생성될 것으로 예상한다. | 허용 범위 밖의 값이 유효한 값으로 전달된다. | 범위 타입 생성 시 선언한 경계로 값을 검사한다. 열린 경계와 닫힌 경계의 안팎을 P1a에서 대조한다. | `CL-12` |
-| HZ-P0-12 | 정수 단위 환산 | 1500 ms를 정수 초로 바꿀 때 나머지가 그대로 보존된다고 생각한다. | 정수 나눗셈이 시간을 조용히 줄인다. | 큰 단위로 나누는 정수 `as`를 거부한다. 호출자가 검사 환산이나 반올림 방식을 선택한다. | `tests/ui/p0-integer-unit.sal` |
+| HZ-P0-12 | 정수 단위 환산 | 1500 ms를 정수 초로 바꿀 때 나머지가 그대로 보존된다고 생각한다. | 정수 나눗셈이 시간을 조용히 줄인다. | 큰 단위로 나누는 정수 `as`를 거부한다. 호출자가 검사 환산이나 반올림 방식을 선택한다. | `case:integer-unit-loss`, `tests/ui/p0-integer-unit.sal` |
 | HZ-P0-13 | 옵셔널 체인 `?.` | 중간 값이 없어도 뒤에 붙은 첨자의 인자는 평가될 것으로 생각한다. | 건너뛰어야 할 부작용이 실행되거나 필요한 처리가 생략된다. | `None`에서는 이어지는 후위 연산 전체를 건너뛴다. `Some`에서는 같은 경로에서 실제 값을 읽는다. | `tests/run/p0-optional-chain.sal`, `case:optional-chain` |
 | HZ-P0-14 | 단위 표시와 입력 | 단위 없는 숫자나 자릿수가 달라진 표시를 그대로 받아들인다. | 사용자가 값의 크기나 측정 정밀도를 다르게 읽는다. | 표시·입력 API의 단위·정밀도 정책과 입력 거부를 검증한다. 실제 화면은 사용적합성 검토에서 확인한다. | `CL-23` |
 | HZ-P0-15 | `reveal`과 감사 | 감사 쓰기 실패를 일반 처리 성공으로 보거나 모든 수신을 버린다. | 미기록 열람·조치가 일어나거나 영상 원본이 사라진다. | 일반 열람과 환자 연결 변경을 차단한다. 이때 영상은 격리에 보존하고 보류 감사와 경보를 남긴다. 응급 경로는 제품이 켠 경우에 한해 별도의 역할·사유·보류 감사·시간 제한을 적용한다. | `CL-10`, `CL-28`, `CL-55` |
@@ -53,7 +53,9 @@ HZ-P0-10은 금지 약어에 대한 교정과 허용 별칭의 성공을 함께 
 
 HZ-P0-09의 `python3 -IB tools/verify.py --hazard HZ-P0-09`는 명시 폐기 한 건과 암묵 폐기 거부 세 건을 확인한다. 명시 폐기에서는 동기 `Result` 호출이 실행되고 대여 없는 비동기 호출과 소유 퓨처는 본문을 실행하지 않은 채 소유값을 정리한다. 이 통제를 등록했을 때 기본 검수 49/49와 위해 소스 문법 10/10을 통과했다. 당시 통제 23건 중 10건이 실행 검수를 통과했고 13건은 `design_only`였다. [명시 폐기 사례](../tests/run/p0-explicit-discard.sal) · [범위와 실행 순서](../docs/prereg/p1a-doc-typecheck.md#result와-퓨처의-명시-폐기)
 
-HZ-P0-08은 동결된 원본을 변경하지 않고 실행한다. 두 피연산자 위치의 NaN 전파 네 경우와 유한값 선택 두 경우를 AST·MIR·네이티브에서 대조했다. `python3 -IB tools/verify.py --hazard HZ-P0-08`은 연결 사례를 통과했다. 현재 기본 검수 50/50와 위해 소스 문법 10/10이다. 통제 23건 중 11건이 실행 검수를 통과했고 12건은 `design_only`다. [동결 시험](../tests/run/p0-nan-min-max.sal) · [실행 범위](../docs/prereg/p1a-doc-typecheck.md#f64의-nan과-경계-선택)
+HZ-P0-08은 동결된 원본을 변경하지 않고 실행한다. 두 피연산자 위치의 NaN 전파 네 경우와 유한값 선택 두 경우를 AST·MIR·네이티브에서 대조했다. `python3 -IB tools/verify.py --hazard HZ-P0-08`은 연결 사례를 통과했다. 이 통제를 등록했을 때 기본 검수 50/50와 위해 소스 문법 10/10을 통과했다. 당시 통제 23건 중 11건이 실행 검수를 통과했고 12건은 `design_only`였다. [동결 시험](../tests/run/p0-nan-min-max.sal) · [실행 범위](../docs/prereg/p1a-doc-typecheck.md#f64의-nan과-경계-선택)
+
+HZ-P0-12는 `python3 -IB tools/verify.py --hazard HZ-P0-12`에서 동결 원본의 **5:13** `E_UNIT`과 나머지 손실 가능 진단을 확인한다. 같은 차원과 원점의 정수 배율과 오버플로는 세 실행기에서 별도로 대조했다. 기본 검수는 51/51, 위해 소스 문법은 10/10이다. 통제 23건 중 12건이 실행 검수를 통과했고 11건은 `design_only`다. [동결 원본](../tests/ui/p0-integer-unit.sal) · [정수 환산 근거](../docs/prereg/p1a-doc-typecheck.md#손실-없는-i32-단위-환산)
 
 HZ-P0-16의 대상은 설계된 `std.net` API다. 시제품 태스크 타이머의 취소 관찰은 해당 API의 기한 검증과 별도로 기록한다.
 

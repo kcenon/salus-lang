@@ -64,6 +64,7 @@
 #include "schedule_path.hpp"
 #include "replay_fingerprint.hpp"
 #include "native_cell.hpp"
+#include "units.hpp"
 
 #include <algorithm>
 #include <array>
@@ -248,6 +249,7 @@ private:
 // 생성된 코드가 실제로 참조하는 외부 함수를 나타낸다.
 struct RuntimeUse {
     bool write_i32 = false;
+    bool write_i32_quantity = false;
     bool write_u32 = false;
     bool write_i64 = false;
     bool write_range = false;
@@ -350,6 +352,7 @@ struct RuntimeUse {
     void emit(std::ostream& out) const {
         const std::pair<bool, std::string> declarations[] = {
             {write_i32, "declare void @salus_write_i32(i32)"},
+            {write_i32_quantity, "declare void @salus_write_i32_quantity(i32, ptr, i64)"},
             {write_u32, "declare void @salus_write_u32(i32)"},
             {write_i64, "declare void @salus_write_i64(i64)"},
             {write_range, "declare void @salus_write_range(ptr)"},
@@ -1065,6 +1068,18 @@ private:
         case Op::Scale:
             scale(ins);
             return;
+        case Op::ScaleI32: {
+            const Index src = arg(ins, 0);
+            if (slot_type(src) != Type::I32 || slot_type(ins.dst) != Type::I32 ||
+                ins.integer <= 0 || ins.integer > i32_unit_scale_limit) invalid("invalid i32 unit scale");
+            const std::string value = load(src);
+            const std::string wide = temp();
+            const std::string product = temp();
+            line(wide + " = sext i32 " + value + " to i64");
+            line(product + " = mul nsw i64 " + wide + ", " + std::to_string(ins.integer));
+            store(ins.dst, Type::I32, checked_i32(product, ins.pos, "i32 unit conversion overflow"));
+            return;
+        }
         case Op::Protect: {
             const Index src = arg(ins, 0);
             if (slot_type(src) != Type::Text) {
@@ -1327,6 +1342,17 @@ private:
         }
     }
 
+    std::string checked_i32(const std::string& wide, Position pos, std::string_view overflow) {
+        const std::string result = temp();
+        const std::string back = temp();
+        const std::string ok = temp();
+        line(result + " = trunc i64 " + wide + " to i32");
+        line(back + " = sext i32 " + result + " to i64");
+        line(ok + " = icmp eq i64 " + back + ", " + wide);
+        check(ok, pos, "panic.integer-overflow", overflow);
+        return result;
+    }
+
     // LLVM의 부호 있는 나눗셈을 내보내기 전에 0인 분모와 최솟값 ÷ −1을 검사한다. 각각 Salus의 다른 패닉으로 보고할 수 있다.
     void i32_arithmetic(const Instruction& ins, const std::string& a, const std::string& b) {
         const std::string overflow = "i32 overflow in `" + ins.text + "`";
@@ -1354,13 +1380,7 @@ private:
             line(wide_a + " = sext i32 " + a + " to i64");
             line(wide_b + " = sext i32 " + b + " to i64");
             line(wide + " = " + opcode + " nsw i64 " + wide_a + ", " + wide_b);
-            result = temp();
-            const std::string back = temp();
-            const std::string ok = temp();
-            line(result + " = trunc i64 " + wide + " to i32");
-            line(back + " = sext i32 " + result + " to i64");
-            line(ok + " = icmp eq i64 " + back + ", " + wide);
-            check(ok, ins.pos, "panic.integer-overflow", overflow);
+            result = checked_i32(wide, ins.pos, overflow);
         }
         store(ins.dst, Type::I32, result);
     }
@@ -2069,8 +2089,8 @@ private:
     void print(const Instruction& ins) {
         const Index src = arg(ins, 0);
         const Type type = slot_type(src);
-        if (!ins.text.empty() && type != Type::F64) {
-            invalid("unit suffix on non-f64 print");
+        if (!ins.text.empty() && type != Type::F64 && type != Type::I32) {
+            invalid("unit suffix on a non-quantity print");
         }
         switch (type.kind) {
         case Type::I64:
@@ -2083,8 +2103,15 @@ private:
             return;
         case Type::I32: case Type::U8: case Type::U16: {
             const std::string value = type == Type::I32 ? load(src) : extend_unsigned(src, Type::I32);
-            ctx_.runtime.write_i32 = true;
-            print_call("@salus_write_i32", "i32 " + value);
+            if (ins.text.empty()) {
+                ctx_.runtime.write_i32 = true;
+                print_call("@salus_write_i32", "i32 " + value);
+            } else {
+                ctx_.runtime.write_i32_quantity = true;
+                const std::string unit = ctx_.pool.bytes(ins.text);
+                print_call("@salus_write_i32_quantity", "i32 " + value + ", ptr " + unit + ", i64 " +
+                           std::to_string(ins.text.size()));
+            }
             return;
         }
         case Type::Range:
@@ -2174,7 +2201,7 @@ private:
             const Index slot = arg(ins, i);
             const Type type = slot_type(slot);
             std::string label = ins.format_units[i];
-            if (!label.empty() && type != Type::F64) invalid("format unit on a non-f64 operand");
+            if (!label.empty() && type != Type::F64 && type != Type::I32) invalid("format unit on a non-quantity operand");
             FormatKind kind;
             switch (type.kind) {
             case Type::Text: kind = FormatKind::Text; break;
@@ -3071,6 +3098,7 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
     }
     const bool needs_panic = std::exchange(runtime.fail, false);
     const bool write_i32 = std::exchange(runtime.write_i32, false);
+    const bool write_i32_quantity = std::exchange(runtime.write_i32_quantity, false);
     const bool write_f64 = std::exchange(runtime.write_f64, false);
     const bool write_quantity = std::exchange(runtime.write_quantity, false);
     const bool write_bool = std::exchange(runtime.write_bool, false);
@@ -3126,6 +3154,9 @@ void emit_repl_llvm(const Module& module, std::ostream& ir, bool sanitize_native
               "  ret void\n}\n\n";
     };
     if (write_i32) writer("i32(i32 %value)", NativeReplOutput::I32, "i32 %value, ptr null, i64 0, double 0.0, double 0.0, double 0.0");
+    if (write_i32_quantity)
+        writer("i32_quantity(i32 %value, ptr %unit, i64 %size)", NativeReplOutput::I32,
+               "i32 %value, ptr %unit, i64 %size, double 0.0, double 0.0, double 0.0");
     if (write_f64) writer("f64(double %value)", NativeReplOutput::F64, "i32 0, ptr null, i64 0, double %value, double 0.0, double 0.0");
     if (write_quantity)
         writer("quantity(double %value, ptr %unit, i64 %size)", NativeReplOutput::F64,

@@ -31,5 +31,6 @@ bool is_integer_literal(std::string_view spelling);
 std::optional<std::uint64_t> parse_integer_magnitude(std::string_view spelling);
 std::int32_t parse_i32_literal(std::string_view spelling, bool negative, Position pos);
 std::int32_t eval_i32(char op, std::int32_t left, std::int32_t right, Position pos);
+std::int32_t eval_i32_scale(std::int32_t value, std::int64_t factor, Position pos);
 
 } // namespace salus

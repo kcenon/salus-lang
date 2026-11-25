@@ -543,6 +543,31 @@ UnitConversion unit_conversion(const Unit& from, const Unit& to, Position pos,
     return UnitConversion{*scale, *shift};
 }
 
+std::int64_t i32_unit_scale(const Unit& from, const Unit& to, Position pos) {
+    const auto typed_i32 = [](const Unit& unit) { return "i32[" + unit_text(unit) + "]"; };
+    const auto prefix = "cannot convert " + typed_i32(from) + " to " + typed_i32(to) + " with `as`: ";
+    const Analysis source = analyse(from), target = analyse(to);
+    if (!(source.dim == target.dim)) fail(pos, prefix + "the units measure different quantities");
+    const Atom* from_point = point_atom(from);
+    const Atom* to_point = point_atom(to);
+    const Rational from_origin = from_point ? from_point->origin : Rational{};
+    const Rational to_origin = to_point ? to_point->origin : Rational{};
+    if ((from_origin - to_origin).num != 0)
+        fail(pos, prefix + "integer unit conversion cannot change the origin");
+    const PrimeScale scale = source.scale - target.scale;
+    for (const auto exponent : scale)
+        if (exponent < 0) fail(pos, prefix + "integer unit conversion would divide and could lose a remainder");
+    std::int64_t factor = 1;
+    for (std::size_t i = 0; i < scale.size(); ++i) {
+        const auto prime = static_cast<std::int64_t>(kScalePrimes[i]);
+        for (auto remaining = scale[i]; remaining > 0; --remaining) {
+            if (factor > i32_unit_scale_limit / prime) return i32_unit_scale_limit;
+            factor *= prime;
+        }
+    }
+    return factor;
+}
+
 double convert_unit_value(double value, double scale, double offset) {
     if (offset == 0.0) return value * scale;
     if (scale == 1.0) return value + offset;

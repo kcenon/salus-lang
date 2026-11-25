@@ -15444,8 +15444,8 @@ fn main() {
                 self.reject(program(body), "E_TYPE")
         self.reject(program('io::println("early");') + 'fn unused() -> i32 { 1.0 }\n', "E_TYPE")
         self.reject(program('let n:i32=1; let mass=(n as f64[1]) as f64[kg];'), "E_UNIT")
-        message = self.reject(program("let mass: i32[mg] = 1;"), "E_SYNTAX")
-        self.assertIn("f64[unit]", message)
+        message = self.reject(program("let mass: i32[mg] = 1;"), "E_UNIT")
+        self.assertIn("expects i32[mg] but receives i32", message)
         self.reject(program('let n:i32=1; let secret=Phi::new("PRIVATE-SENTINEL"); let sum=n+secret;'),
                     "E_PHI")
 
@@ -15464,6 +15464,86 @@ fn main() {
                   'fn right() -> i32 { io::println("right"); 1 }\nfn main() {\n'
                   + line + '\n    io::println("after");\n}\n')
         self.runtime_error(source, "left\nright\n", 5, line.index("+") + 1, "i32 overflow in `+`")
+
+    def test_i32_unit_conversion_preserves_exact_integer_results_and_units(self):
+        self.write('''module exact_units;
+const BASE: i32[s] = -2[s];
+const NORMALIZED: i32[ms] = BASE as i32[ms];
+fn millis(x: i32[s]) -> i32[ms] { x as i32[ms] }
+fn twice(x: i32[h.ms.[degR]]) -> i32[s.s.K] { x as i32[s.s.K] }
+fn enormous(x: i32[kg.kg]) -> i32[ug.ug] { x as i32[ug.ug] }
+fn identity(x: i32[ms]) -> i32[ms] { x as i32[ms] }
+fn main() {
+    const local: i32[s] = 7[s] + 3[s];
+    const local_ms: i32[ms] = local as i32[ms];
+    let window: [i32[ms]; 2] = [identity(-2147483648[ms]), identity(2147483647[ms])];
+    var duration: i32[ms] = 1[ms];
+    duration += 2[ms];
+    assert(3[ms] == duration);
+    io::println(f"{NORMALIZED} {local_ms} {duration}");
+    io::println(f"{window[0]} {window[1]}");
+    io::println(millis(2147483[s]));
+    io::println(millis(-2147483[s]));
+    io::println(twice(-1073741824[h.ms.[degR]]));
+    io::println(twice(1073741823[h.ms.[degR]]));
+    io::println(enormous(0[kg.kg]));
+    io::println(0[kg.kg] as i32[ug.ug]);
+    io::println((0xA as i32[ms]) as f64[ms]);
+}
+''')
+        expected = (0, "-2000 ms 10000 ms 3 ms\n-2147483648 ms 2147483647 ms\n2147483000 ms\n"
+                    "-2147483000 ms\n-2147483648 K.s.s\n2147483646 K.s.s\n0 ug.ug\n0 ug.ug\n10 ms\n", "")
+        self.assert_engines(expected)
+        formatted = invoke("fmt", self.source)
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, ""))
+        self.write(formatted.stdout)
+        self.assertEqual(invoke("fmt", self.source).stdout, formatted.stdout)
+        self.assert_engines(expected)
+        inspected = invoke("inspect", self.source)
+        self.assertEqual((inspected.returncode, inspected.stderr), (0, ""))
+        self.assertIn("i32[ms]", inspected.stdout)
+
+    def test_i32_unit_conversion_reports_static_and_dynamic_overflow(self):
+        for source in (
+            "fn main() { let x = 2147484[s] as i32[ms]; }",
+            "fn main() { let x = -2147484[s] as i32[ms]; }",
+            "fn main() { let x = (2147483[s] + 1[s]) as i32[ms]; }",
+            "fn main() { const a: i32[s] = 2147484[s]; const b: i32[ms] = a as i32[ms]; }",
+            "const BASE: i32[s] = 2147484[s]; const MS: i32[ms] = BASE as i32[ms]; fn main() {}",
+        ):
+            with self.subTest(source=source):
+                self.assertIn("i32 unit conversion overflow in constant expression",
+                              self.reject("module exact_units;\n" + source + "\n", "E_TYPE"))
+        for value, source_unit, target in (("2147484", "s", "ms"), ("-2147484", "s", "ms"),
+                                            ("-1", "kg.kg", "ug.ug")):
+            with self.subTest(value=value, unit=source_unit):
+                self.write("module exact_units;\n"
+                           f"fn scale(x: i32[{source_unit}]) -> i32[{target}] {{\n"
+                           f"    x as i32[{target}]\n}}\n"
+                           f"fn main() {{ io::println(\"before\"); io::println(scale({value}[{source_unit}])); }}\n")
+                self.assert_engines((1, "before\n", f"{self.source}:3:7: [E_RUNTIME] i32 unit conversion overflow\n"))
+
+    def test_i32_unit_conversion_rejects_fractional_dimensions_and_scalar_escapes(self):
+        for line, code, text in (
+            ("let t = 1000[ms] as i32[s];", "E_UNIT", "could lose a remainder"),
+            ("let t = 3[kg/min] as i32[mg/s];", "E_UNIT", "could lose a remainder"),
+            ("let t = 1[ms] as i32[kg];", "E_UNIT", "measure different quantities"),
+            ("let t = 0[Cel] as i32[K];", "E_UNIT", "cannot change the origin"),
+            ("let t = 1[K] as i32[Cel];", "E_UNIT", "cannot change the origin"),
+            ("let t: i32[ms] = 1.0[ms];", "E_TYPE", "expects i32[ms]"),
+            ("let t: i32[ms] = 1;", "E_UNIT", "expects i32[ms] but receives i32"),
+            ("let t: i32[s] = 1[ms];", "E_UNIT", "expects i32[s] but receives i32[ms]"),
+            ("let t: i32 = duration;", "E_UNIT", "expects i32 but receives i32[ms]"),
+            ("let t = duration as i32;", "E_UNIT", "cannot drop or change its unit"),
+            ("let t: i64 = duration.into();", "E_TYPE", "cannot convert i32[ms] to i64"),
+            ("let t = duration / 2;", "E_UNIT", "integer quantities support addition and subtraction"),
+            ("let a = [1, 2]; let t = a[duration];", "E_UNIT", "array index"),
+            ("let t = duration..2;", "E_UNIT", "range"),
+            ("let t = match duration { 1 => true, _ => false };", "E_TYPE", "integer quantity patterns"),
+        ):
+            with self.subTest(line=line):
+                self.assertIn(text, self.reject("module exact_units;\nfn main() { let duration: i32[ms] = 1[ms]; " +
+                                                line + " }\n", code))
 
     def test_f64_nan_min_max_compare_observe_and_evaluate_operands_once(self):
         source = """module proof;

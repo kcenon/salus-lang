@@ -1,4 +1,5 @@
 #include "i32.hpp"
+#include "units.hpp"
 
 #include <limits>
 #include <stdexcept>
@@ -103,6 +104,15 @@ std::int32_t eval_i32(char op, std::int32_t left, std::int32_t right, Position p
     if (result < kMin || result > kMax) {
         throw Diagnostic{pos, "E_RUNTIME", std::string("i32 overflow in `") + op + "`"};
     }
+    return static_cast<std::int32_t>(result);
+}
+
+std::int32_t eval_i32_scale(std::int32_t value, std::int64_t factor, Position pos) {
+    if (factor <= 0 || factor > i32_unit_scale_limit)
+        throw std::logic_error("eval_i32_scale: invalid scale factor");
+    const auto result = value * factor; // 정적 환산기의 배율 상한으로 곱은 int64에 들어간다.
+    if (result < kMin || result > kMax)
+        throw Diagnostic{pos, "E_RUNTIME", "i32 unit conversion overflow"};
     return static_cast<std::int32_t>(result);
 }
 

@@ -582,7 +582,11 @@ struct NativeSession {
         if (type_only) output << (result_type == mir::Type::Unit ? "unit" : detail::type_spelling(result_detail)) << '\n';
         else if (declaration) output << root.name << " : " << detail::type_spelling(staged.types.locals.at(root.name)) << '\n';
         else if (show_result) {
-            if (result_type == mir::Type::I32) output << result.scalar << '\n';
+            if (result_type == mir::Type::I32) {
+                output << result.scalar;
+                if (!result_detail.unit.symbols.empty()) output << ' ' << unit_text(result_detail.unit);
+                output << '\n';
+            }
             else if (result_type == mir::Type::Bool) output << (result.scalar ? "true\n" : "false\n");
             else if (result_type == mir::Type::F64)
                 print_native_number(output, result.number,
@@ -625,7 +629,11 @@ extern "C" void write_native_output(void* context, std::int32_t kind, std::int32
     auto& callbacks = *static_cast<NativeCallbacks*>(context);
     auto& out = callbacks.output;
     switch (static_cast<mir::NativeReplOutput>(kind)) {
-    case mir::NativeReplOutput::I32: out << std::to_string(value) << '\n'; break;
+    case mir::NativeReplOutput::I32:
+        out << std::to_string(value);
+        if (size) out.put(' ').write(data, static_cast<std::streamsize>(size));
+        out.put('\n');
+        break;
     case mir::NativeReplOutput::F64:
         print_native_number(out, x, size ? std::string_view(data, size) : std::string_view{});
         break;

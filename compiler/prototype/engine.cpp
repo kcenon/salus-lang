@@ -278,8 +278,12 @@ bool widens_to_i64(Kind kind) {
     return kind == Kind::Int32 || kind == Kind::Int64 || is_unsigned_integer(kind);
 }
 
+bool is_i32_quantity(const Type& type) {
+    return type.kind == Kind::Int32 && type.quantity;
+}
+
 const Type* literal_context(const Type& t) {
-    return t.kind == Kind::Array || t.kind == Kind::Int64 || is_unsigned_integer(t.kind) ||
+    return t.kind == Kind::Array || t.kind == Kind::Int64 || is_unsigned_integer(t.kind) || is_i32_quantity(t) ||
         (t.kind == Kind::Text && t.owned_text) || is_checked_result(t) || is_option(t) || is_arc(t) ||
         (t.kind == Kind::Struct && t.structure->tuple) ? &t : nullptr;
 }
@@ -291,6 +295,8 @@ bool same_type(const Type& a, const Type& b) {
     switch (a.kind) {
     case Kind::Number:
         return a.unit == b.unit;
+    case Kind::Int32:
+        return a.quantity == b.quantity && a.unit == b.unit;
     case Kind::Point:
         return a.frame == b.frame;
     case Kind::Affine:
@@ -375,7 +381,7 @@ std::string type_text(const Type& t) {
         }
         return "f64[" + unit_text(t.unit) + "]";
     case Kind::Int32:
-        return "i32";
+        return t.quantity ? "i32[" + unit_text(t.unit) + "]" : "i32";
     case Kind::Int64: return "i64";
     case Kind::UInt8: return "u8";
     case Kind::UInt16: return "u16";
@@ -487,17 +493,20 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
         return array_type(std::move(element), length, pos);
     }
 
-    // f64[unit]: 대괄호 내용은 변경 없이 parse_unit에 전달하므로, 두 원자를 구분하는
+    // f64[unit]/i32[unit]: 대괄호 내용은 변경 없이 parse_unit에 전달하므로, 두 원자를 구분하는
     // 공백(예: `m L`)은 합쳐지지 않고 진단된다.
     const std::size_t open = raw.find('[');
     const std::size_t close = raw.rfind(']');
-    if (open != std::string_view::npos && close != std::string_view::npos && open < close &&
-        compact(raw.substr(0, open)) == "f64" && is_blank(raw.substr(close + 1))) {
+    const auto quantity_kind = compact(raw.substr(0, open));
+    if (close != std::string_view::npos && open < close && (quantity_kind == "f64" || quantity_kind == "i32") &&
+        is_blank(raw.substr(close + 1))) {
         const std::string_view inner = raw.substr(open + 1, close - open - 1);
         if (is_blank(inner)) {
             fail_empty_unit(pos);
         }
-        return number_type(parse_unit(inner, pos), true);
+        Type type = number_type(parse_unit(inner, pos), true);
+        if (quantity_kind == "i32") type.kind = Kind::Int32;
+        return type;
     }
 
     if (is_shared_cell_reference(raw))
@@ -588,7 +597,7 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named,
     }
     fail(pos, "E_TYPE",
          "unsupported type `" + s +
-             "`; supported types are f64, f64[unit], i32 (without a unit), i64, u8, u16, u32, bool, str, &str, String, void, "
+         "`; supported types are f64, f64[unit], i32, i32[unit], i64, u8, u16, u32, bool, str, &str, String, void, "
              "Point3<Frame>, Affine<From,To>, Phi<str>, PatientId, Channel<i32>, AtomicI32, arrays [T;N] and declared structs or enums");
 }
 
@@ -1196,9 +1205,13 @@ private:
         return e.text == "f64::NAN" && !imported_module("f64", e.text, e.pos);
     }
 
-    void require_constant_expression(const Expr& e) const {
+    void require_constant_expression(const Expr& e, const Scope* locals = nullptr) const {
         using K = Expr::Kind;
         if (e.kind == K::Name) {
+            if (const auto* local = locals ? locals->find(e.text) : nullptr) {
+                if (local->constant_i32) return;
+                fail(e.pos, "E_TYPE", "const initializer requires a compile-time scalar expression");
+            }
             if (builtin_nan(e)) return;
             const auto* constant = named_constant(e);
             if (!constant) fail(e.pos, "E_NAME", "unknown constant `" + e.text + "`");
@@ -1209,9 +1222,18 @@ private:
         const bool unary = e.kind == K::Unary && (e.text == "+" || e.text == "-" || e.text == "!");
         const bool binary = e.kind == K::Binary &&
             (e.text == "+" || e.text == "-" || e.text == "*" || e.text == "/" || is_short_circuit(e.text));
-        if (!unary && !binary)
+        const bool quantity_cast = e.kind == K::Cast && e.text.starts_with("i32[");
+        if (!unary && !binary && !quantity_cast)
             fail(e.pos, "E_TYPE", "const initializer requires a compile-time scalar expression");
-        for (const Expr& arg : e.args) require_constant_expression(arg);
+        for (const Expr& arg : e.args) require_constant_expression(arg, locals);
+    }
+
+    bool i32_constant_tree(const Expr& e) const {
+        const auto& info = analysis_.exprs.at(&e);
+        if (info.type.kind != Kind::Int32) return false;
+        if (info.i32_literal) return true;
+        return (e.kind == Expr::Kind::Unary || e.kind == Expr::Kind::Binary) &&
+            std::ranges::all_of(e.args, [&](const Expr& arg) { return i32_constant_tree(arg); });
     }
 
     ExprInfo fold_constant(const Expr& e) const {
@@ -1919,7 +1941,8 @@ private:
             if (leaf_type(sig.result).kind == Kind::Closure)
                 fail(fn.result.pos, "E_TYPE", "a Fn callback cannot be returned from a method");
         }
-        if (fn.is_test && (!sig.params.empty() || (sig.result.kind != Kind::Void && sig.result.kind != Kind::Int32)))
+        if (fn.is_test && (!sig.params.empty() || is_i32_quantity(sig.result) ||
+                           (sig.result.kind != Kind::Void && sig.result.kind != Kind::Int32)))
             fail(fn.pos, "E_TYPE", "#[test] functions must take no parameters and return void or i32");
         analysis_.signatures.emplace(&fn, std::move(sig));
     }
@@ -1970,7 +1993,8 @@ private:
                  "`main` must take no parameters but declares " + plural_arguments(fn.params.size()) +
                      "; declare it as `fn main()`");
         }
-        if (sig.result.kind != Kind::Void && sig.result.kind != Kind::Int32 && !is_main_result(sig.result)) {
+        if (is_i32_quantity(sig.result) ||
+            (sig.result.kind != Kind::Void && sig.result.kind != Kind::Int32 && !is_main_result(sig.result))) {
             fail(fn.result.pos, "E_TYPE",
                  "`main` must return void, i32 or Result<void> with the built-in Error type, got " + type_text(sig.result));
         }
@@ -3119,11 +3143,18 @@ private:
         require_new_binding(st.name, scope, st.pos);
         const Expr& value = st.values.front();
         Type bound;
+        std::optional<std::int32_t> constant_i32;
         if (st.is_const) {
             bound = resolve_type(st.annotation);
-            if (!is_unsigned_integer(bound.kind))
-                fail(st.annotation.pos, "E_TYPE", "a block const requires u8, u16 or u32");
-            check_const_unsigned(value, bound);
+            if (is_i32_quantity(bound)) {
+                require_constant_expression(value, &scope);
+                require_signature_type(bound, check_expected(value, scope, bound), value.pos, "const initializer");
+                auto folded = fold_constant(value);
+                constant_i32 = folded.i32_literal;
+                analysis_.exprs.at(&value) = std::move(folded);
+            } else if (!is_unsigned_integer(bound.kind)) {
+                fail(st.annotation.pos, "E_TYPE", "a block const requires u8, u16, u32 or i32[unit]");
+            } else check_const_unsigned(value, bound);
         } else if (value.kind == Expr::Kind::MoveClosure || value.kind == Expr::Kind::Closure) {
             if (st.is_mutable || in_cell_ || !st.annotation.name.empty())
                 fail(st.pos, "E_TYPE", value.kind == Expr::Kind::MoveClosure
@@ -3145,7 +3176,7 @@ private:
             fail(value.pos, "E_BORROW", "a borrowed string requires an immutable local binding in a function");
         if (!bound.text_loans.empty()) bound.owned_text = false;
         analysis_.locals.insert_or_assign(&st, bound);
-        scope.locals.emplace(st.name, BindingType(std::move(bound), st.is_mutable, st.pos));
+        scope.locals.emplace(st.name, BindingType(std::move(bound), st.is_mutable, st.pos)).first->second.constant_i32 = constant_i32;
         return analysis_.exprs.at(&st.values.front()).type;
     }
 
@@ -3211,6 +3242,12 @@ private:
         }
         if (expected.kind == actual.kind) {
             switch (expected.kind) {
+            case Kind::Int32: {
+                const char* advice = !expected.quantity ? "; integer quantities cannot implicitly lose their units" :
+                    !actual.quantity ? "; use a unit literal or attach the unit with `as`" :
+                    "; conversion between integer units must be explicit";
+                fail(pos, "E_UNIT", what + " expects " + type_text(expected) + " but receives " + type_text(actual) + advice);
+            }
             case Kind::Number:
                 fail(pos, "E_UNIT",
                      what + " expects " + type_text(expected) + " but receives " +
@@ -3353,11 +3390,17 @@ private:
         return record(e, std::move(info));
     }
 
-    Type record_i32_literal(const Expr& e, std::string_view digits, bool negative) {
+    Type record_i32_literal(const Expr& e, std::string_view digits, bool negative, Type type = simple_type(Kind::Int32)) {
         ExprInfo info;
-        info.type = simple_type(Kind::Int32);
+        info.type = std::move(type);
         info.i32_literal = parse_i32_literal(digits, negative, e.pos);
         return record(e, std::move(info));
+    }
+
+    static const Expr* i32_quantity_literal(const Expr& e) {
+        const auto& candidate = e.kind == Expr::Kind::Unary && (e.text == "-" || e.text == "+") ? e.args.front() : e;
+        return candidate.kind == Expr::Kind::Number && !candidate.unit.empty() && is_integer_literal(candidate.text)
+            ? &candidate : nullptr;
     }
 
     // `want_i32`는 정수 문맥이다. 설정되면 태그 없는 정수
@@ -3469,6 +3512,14 @@ private:
     }
 
     Type resolve_expr(const Expr& e, const Scope& scope, bool want_i32, const Type* expect) {
+        if (expect && is_i32_quantity(*expect)) {
+            if (const auto* literal = i32_quantity_literal(e)) {
+                Type type = *expect;
+                if (is_blank(literal->unit)) fail_empty_unit(literal->pos);
+                type.unit = parse_unit(literal->unit, literal->pos);
+                return record_i32_literal(e, literal->text, e.kind == Expr::Kind::Unary && e.text == "-", std::move(type));
+            }
+        }
         if (expect && expect->kind == Kind::Int64) {
             if (auto literal = check_i64_literal(e, *expect)) return *literal;
         }
@@ -3560,9 +3611,9 @@ private:
         case Expr::Kind::Method:
             return check_method(e, scope, expect);
         case Expr::Kind::Unary:
-            return check_unary(e, scope, want_i32);
+            return check_unary(e, scope, want_i32, expect);
         case Expr::Kind::Binary:
-            return check_binary(e, scope, want_i32, e.text);
+            return check_binary(e, scope, want_i32, e.text, expect);
         case Expr::Kind::Assign:
             return check_assign(e, scope);
         case Expr::Kind::Cast:
@@ -3730,7 +3781,7 @@ private:
     void check_scalar_pattern(const Pattern& p, const Type& t) {
         if ((t.kind == Kind::Bool && p.kind == Pattern::Kind::Boolean) ||
             (t.kind == Kind::JobPriority && p.kind == Pattern::Kind::JobPriority) ||
-            (t.kind == Kind::Int32 && p.kind == Pattern::Kind::Integer) ||
+            (t.kind == Kind::Int32 && !t.quantity && p.kind == Pattern::Kind::Integer) ||
             (t.kind == Kind::Text && p.kind == Pattern::Kind::String)) return;
         if (is_protected(t) && !is_enum(t))
             fail(p.pos, "E_PHI", "a pattern cannot inspect a protected value");
@@ -3738,6 +3789,7 @@ private:
         require_option_pattern(p, t);
         fail(p.pos, "E_TYPE", is_enum(t) ? "expected a variant of `" + type_text(t) + "` or `_`" :
              t.kind == Kind::Bool ? "expected a bool pattern" :
+             is_i32_quantity(t) ? "integer quantity patterns require a binding or wildcard" :
              t.kind == Kind::Int32 ? "expected an i32 pattern" :
              t.kind == Kind::Text ? "expected a string literal or `_`" : "cannot inspect " + type_text(t) + " with this pattern");
     }
@@ -4510,7 +4562,7 @@ private:
                 return 0;
         } else return 0;
         const Expr& payload = e.args.front();
-        if (payload.kind == Expr::Kind::String || is_integer_literal_tree(payload)) return 1;
+        if (payload.kind == Expr::Kind::String || is_integer_literal_tree(payload) || i32_quantity_literal(payload)) return 1;
         return option_literal_context(payload, scope);
     }
 
@@ -4565,6 +4617,7 @@ private:
             ExprInfo info;
             info.type = *type;
             info.mutable_binding = type->is_mutable;
+            info.i32_literal = type->constant_i32;
             return record(e, std::move(info));
         }
         if (function_name(e)) {
@@ -5686,7 +5739,7 @@ private:
             }
             if (!expect || expect->kind != Kind::Int64)
                 fail(e.pos, "E_TYPE", ".into() needs an expected i64 type");
-            if (!widens_to_i64(receiver.kind))
+            if (!widens_to_i64(receiver.kind) || receiver.quantity)
                 fail(e.pos, "E_TYPE", "cannot convert " + type_text(receiver) + " to i64 with .into() without losing values");
             info.type = *expect;
             info.method = Method::Into;
@@ -5942,7 +5995,7 @@ private:
                                ? "a local closure cannot be submitted as a task"
                                : "a local move closure cannot be submitted as a task");
         if (job) {
-            if (!inner.callee || inner.callee->is_async || inner.type.kind != Kind::Int32)
+            if (!inner.callee || inner.callee->is_async || inner.type.kind != Kind::Int32 || inner.type.quantity)
                 fail(task.pos, "E_TYPE", "a CPU job needs a synchronous Salus function returning i32");
             restricted_calls_.push_back({task.pos, inner.callee, "CPU job submission"});
         } else if (inner.callee == nullptr || !inner.callee->is_async) {
@@ -5986,7 +6039,7 @@ private:
         return record(e, std::move(info));
     }
 
-    Type check_unary(const Expr& e, const Scope& scope, bool want_i32) {
+    Type check_unary(const Expr& e, const Scope& scope, bool want_i32, const Type* expect = nullptr) {
         const std::string op = compact(e.text);
         if (op == "&") {
             const Expr& operand = e.args.front();
@@ -6019,7 +6072,7 @@ private:
             // INT32_MIN의 부호 없는 크기 자체는 i32 값이 아니다.
             return record_i32_literal(e, operand.text, true);
         }
-        const Type t = check_expr(operand, scope, negate && want_i32);
+        const Type t = check_expr(operand, scope, negate && want_i32, (negate || op == "+") ? expect : nullptr);
         if (t.kind == Kind::Never) return record(e, t);
         if (op == "!") {
             require_assignable(simple_type(Kind::Bool), t, e.pos, "unary `!`");
@@ -6047,6 +6100,8 @@ private:
                      "or subtract points to get a " + type_text(number_type(difference_unit(t.unit), true)) +
                      " difference and negate that");
         }
+        if (negate && is_i32_quantity(t) && is_affine_unit(t.unit))
+            fail(e.pos, "E_UNIT", "cannot negate a computed integer temperature point");
         return record(e, t);
     }
 
@@ -6070,7 +6125,7 @@ private:
         if (in_contract_ && predicate_outer_->find(root.text) == binding)
             fail(target.pos, "E_TYPE", "a contract or assert predicate cannot assign to an enclosing binding");
         const Type actual = e.text == "=" ? check_expected(e.args[1], scope, expected) :
-            check_binary(e, scope, expected.kind == Kind::Int32, e.text.substr(0, 1));
+            check_binary(e, scope, expected.kind == Kind::Int32, e.text.substr(0, 1), &expected);
         if (!actual.text_loans.empty())
             fail(e.args[1].pos, "E_BORROW", "assign a borrowed string to an immutable let binding");
         const std::string label = "assignment to `" + target.text + "`";
@@ -6081,7 +6136,8 @@ private:
         return record(e, actual.kind == Kind::Never ? actual : void_type());
     }
 
-    Type check_binary(const Expr& e, const Scope& scope, bool want_i32, const std::string& op) {
+    Type check_binary(const Expr& e, const Scope& scope, bool want_i32, const std::string& op,
+                      const Type* expect = nullptr) {
         if (e.args.size() != 2) {
             fail(e.pos, "E_TYPE", "malformed binary expression");
         }
@@ -6102,16 +6158,20 @@ private:
         const bool right_first = equality && option_literal_context(lhs, scope) > option_literal_context(rhs, scope);
         Type right;
         if (right_first) right = check_expr(rhs, scope);
+        const Type* quantity_context = expect && is_i32_quantity(*expect) ? expect : nullptr;
         Type left = right_first && is_option(right) ? check_expected(lhs, scope, right) :
-            check_expr(lhs, scope, integer_context);
+            check_expr(lhs, scope, integer_context, quantity_context);
         if (!right_first)
-            right = comparison && (left.kind == Kind::Int64 || is_unsigned_integer(left.kind) || (equality && is_option(left)))
+            right = is_i32_quantity(left) || (comparison &&
+                    (left.kind == Kind::Int64 || is_unsigned_integer(left.kind) || (equality && is_option(left))))
                 ? check_expected(rhs, scope, left)
-                : check_expr(rhs, scope, integer_context || left.kind == Kind::Int32);
+                : check_expr(rhs, scope, integer_context || left.kind == Kind::Int32, quantity_context);
+        if (is_i32_quantity(right) && left.kind == Kind::Number && i32_quantity_literal(lhs))
+            left = check_expected(lhs, scope, right);
         if (comparison && (right.kind == Kind::Int64 || is_unsigned_integer(right.kind)) &&
             left.kind == Kind::Number)
             left = check_expected(lhs, scope, right);
-        if (!integer_context && left.kind == Kind::Number && right.kind == Kind::Int32 &&
+        if (!integer_context && left.kind == Kind::Number && right.kind == Kind::Int32 && !right.quantity &&
             is_integer_literal_tree(lhs)) {
             // 리터럴로만 된 왼쪽 피연산자는 타입이 있는 오른쪽 피연산자에서 i32를 받는다.
             // 이를 문맥 안에서 다시 검사하는 것은 선형이며 연쇄적으로 번지지 않는다.
@@ -6157,7 +6217,14 @@ private:
                      "operator `" + op + "` needs two i32 operands for integer arithmetic, got " +
                          type_text(left) + " and " + type_text(right));
             }
-            return record(e, simple_type(Kind::Int32));
+            if (left.quantity || right.quantity) {
+                if (op != "+" && op != "-")
+                    fail(e.pos, "E_UNIT", "integer quantities support addition and subtraction, not `" + op + "`");
+                require_assignable(left, right, e.pos, "operator `" + op + "`");
+                if (is_affine_unit(left.unit))
+                    fail(e.pos, "E_UNIT", "arithmetic on integer temperature points is not supported");
+            }
+            return record(e, left);
         }
 
         if (left.kind == Kind::Affine) {
@@ -6318,7 +6385,7 @@ private:
             if (element.kind == Kind::Never) {
                 element = t;
             } else if (!want && earlier_integer_literals &&
-                       element.kind == Kind::Number && t.kind == Kind::Int32) {
+                       element.kind == Kind::Number && t.kind == Kind::Int32 && !t.quantity) {
                 // 뒤에 오는 i32는 앞선 i32 동료와 같은 문맥을 제공한다.
                 for (std::size_t j = 0; j < i; ++j) {
                     if (analysis_.exprs.at(&e.args[j]).type.kind == Kind::Number) {
@@ -6401,6 +6468,23 @@ private:
             fail(e.pos, "E_TYPE",
                  "a cast cannot create protected data from " + type_text(source) +
                      "; construct it with `Phi::new(...)`");
+        }
+        if (is_i32_quantity(source) || is_i32_quantity(target)) {
+            if (is_i32_quantity(source) && target.kind == Kind::Number && target.quantity && source.unit == target.unit)
+                return record(e, std::move(info)); // i32의 모든 값이 같은 단위의 f64에 정확히 들어간다.
+            if (!is_i32_quantity(target))
+                fail(e.pos, "E_UNIT", "cannot cast " + type_text(source) + " to " + type_text(target) +
+                     "; an integer quantity cannot drop or change its unit this way");
+            if (source.kind != Kind::Int32)
+                fail(e.pos, "E_TYPE", "cannot cast " + type_text(source) + " to " + type_text(target) +
+                     "; making an integer quantity requires an i32 value");
+            if (source.quantity) info.i32_scale = i32_unit_scale(source.unit, target.unit, e.pos);
+            if (i32_constant_tree(e.args.front())) {
+                const auto input = fold_constant(e.args.front()).i32_literal;
+                try { info.i32_literal = eval_i32_scale(*input, info.i32_scale, e.pos); }
+                catch (const Diagnostic& error) { fail(error.pos, "E_TYPE", error.message + " in constant expression"); }
+            }
+            return record(e, std::move(info));
         }
         if (source.kind == Kind::JobPriority || target.kind == Kind::JobPriority) {
             require_assignable(target, source, e.pos, "job priority cast");
@@ -6641,7 +6725,7 @@ std::string display(const Value& value, const Type& type) {
         return s;
     }
     case Kind::Int32:
-        return std::to_string(value.integer);
+        return std::to_string(value.integer) + (type.unit.symbols.empty() ? "" : " " + unit_text(type.unit));
     case Kind::Int64:
         return std::to_string(value.i64);
     case Kind::UInt8: case Kind::UInt16: case Kind::UInt32:
@@ -7525,6 +7609,10 @@ private:
         case Expr::Kind::Cast: {
             Value v = co_await eval(e.args[0], env);
             const Kind source = info(e.args[0]).type.kind;
+            if (meta.i32_scale != 1) {
+                v.integer = eval_i32_scale(v.integer, meta.i32_scale, e.pos);
+                co_return v;
+            }
             if (meta.type.kind == Kind::Int64) {
                 v.i64 = to_i64(v, source);
                 co_return v;
