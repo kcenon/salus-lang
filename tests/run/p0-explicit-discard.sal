@@ -1,0 +1,47 @@
+module p0.explicit_discard;
+
+struct Guard {
+    label: str;
+    ~Guard() { trace::audit(self.label); }
+}
+
+enum Fault { Failed(Guard) }
+
+fn sync_result(value: Guard) -> Result<void, Fault> {
+    trace::audit("sync body");
+    Err(Fault::Failed(value))
+}
+
+async fn pending(value: Guard) {
+    trace::audit("async function body");
+}
+
+struct Worker {
+    guard: Guard;
+    async fn close(self, extra: Guard) {
+        trace::audit("async method body");
+    }
+}
+
+fn make(label: str) -> Guard {
+    io::println(label);
+    Guard { label }
+}
+
+fn main() {
+    let _ = sync_result(make("result"));
+    let _ = pending(make("function argument"));
+    let captured = make("future capture");
+    let _ = async move {
+        trace::audit("async block body");
+        io::println(captured.label);
+    };
+    let worker = Worker { guard: make("receiver") };
+    let _ = worker.close(make("method argument"));
+    let handler = async |value: Guard| {
+        trace::audit("async closure body");
+        io::println(value.label);
+    };
+    let _ = handler(make("closure argument"));
+    io::println("done");
+}

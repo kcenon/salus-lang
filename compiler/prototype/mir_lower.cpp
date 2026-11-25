@@ -1542,6 +1542,7 @@ private:
             args[hidden + slot] = default_argument(*value, meta.predicate_call);
             if (!live_) return none;
         }
+        if (meta.discarded_async_call) return none;
         Op op;
         if (e.kind == K::Format) {
             // 계산된 것을 포함해 단일 텍스트 부분은 이미 올바른 값을 가진다.

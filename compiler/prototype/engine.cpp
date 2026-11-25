@@ -818,6 +818,7 @@ public:
         in_cell_ = true;
         in_contract_ = false;
         immediate_ = nullptr;
+        discarded_call_ = nullptr;
         scope_depth_ = 0;
         restricted_calls_.clear();
         if (st.kind == Statement::Kind::Return) fail(st.pos, "E_TYPE", "return requires a function");
@@ -932,6 +933,7 @@ private:
         Checker& checker;
         const Function* function;
         const Expr* immediate;
+        const Expr* discarded_call;
         const Scope* predicate;
         const LocalTypes* local_types;
         const LocalFunctions* local_functions;
@@ -945,7 +947,8 @@ private:
         bool cell;
         FunctionBodyContext(Checker& c, const Function& fn, bool is_closure = false, bool local_default = false)
             : checker(c), function(std::exchange(c.current_function_, &fn)),
-              immediate(std::exchange(c.immediate_, nullptr)), predicate(std::exchange(c.predicate_outer_, nullptr)),
+              immediate(std::exchange(c.immediate_, nullptr)), discarded_call(std::exchange(c.discarded_call_, nullptr)),
+              predicate(std::exchange(c.predicate_outer_, nullptr)),
               local_types(c.local_types_), local_functions(c.local_functions_),
               type_binding(std::exchange(c.type_binding_, c.body_type_binding(fn, is_closure || local_default))),
               captures(std::exchange(c.closure_captures_, nullptr)),
@@ -960,6 +963,7 @@ private:
         ~FunctionBodyContext() {
             checker.current_function_ = function;
             checker.immediate_ = immediate;
+            checker.discarded_call_ = discarded_call;
             checker.predicate_outer_ = predicate;
             checker.local_types_ = local_types;
             checker.local_functions_ = local_functions;
@@ -2296,8 +2300,15 @@ private:
         const Expr& value = st.values.front();
         const std::string label = std::string(st.is_mutable ? "var " : "let ") + (st.name.empty() ? "pattern" : st.name);
         if (st.annotation.name.empty()) {
-            const Type type = check_expr(value, scope, want_i32);
-            if (type.kind == Kind::Void)
+            const bool explicit_discard = !st.is_mutable && st.values.size() == 1 && st.patterns.size() == 1 &&
+                                          st.patterns.front().kind == Pattern::Kind::Wildcard &&
+                                          (value.kind == Expr::Kind::Call || value.kind == Expr::Kind::Method);
+            const Expr* previous = std::exchange(discarded_call_, explicit_discard ? &value : nullptr);
+            Type type;
+            try { type = check_expr(value, scope, want_i32); }
+            catch (...) { discarded_call_ = previous; throw; }
+            discarded_call_ = previous;
+            if (type.kind == Kind::Void && !analysis_.exprs.at(&value).discarded_async_call)
                 fail(value.pos, "E_TYPE", "`" + label + "` cannot bind a void value; the expression produces no result");
             return type;
         }
@@ -4119,6 +4130,13 @@ private:
 
     Type check_pattern_let(const Statement& st, Scope& scope) {
         Type type = binding_type(st, scope, integer_patterns(st.patterns));
+        auto& initializer = analysis_.exprs.at(&st.values.front());
+        if (initializer.discarded_async_call) {
+            // 합성 퓨처 값을 만들지 않는다. 단일 와일드카드에 전달할 바인딩도 없다.
+            analysis_.patterns.try_emplace(&st.patterns.front());
+            initializer.pattern_exhaustive = true;
+            return type;
+        }
         if (type.kind == Kind::Never) {
             type = simple_type(Kind::Int32);
             infer_pattern_type(type, st.patterns);
@@ -5041,7 +5059,8 @@ private:
         ExprInfo info;
         const std::size_t hidden = closure ? closure->captures.size() : 0;
         const Signature& sig = analysis_.signatures.at(&fn);
-        if (fn.is_async && immediate_ != &e) {
+        info.discarded_async_call = fn.is_async && discarded_call_ == &e && !fn.borrowed_receiver() && hidden == 0;
+        if (fn.is_async && immediate_ != &e && !info.discarded_async_call) {
             fail(e.pos, "E_TYPE",
                  "`" + path + "` is an async " + (closure ? "closure" : "function") + "; await the call directly (`" + path +
                      "(...).await`)" + ((fn.has_receiver() || closure) ? "" : " or spawn it in a task scope") +
@@ -5086,6 +5105,10 @@ private:
         info.closure = closure;
         info.predicate_call = in_contract_;
         for (const auto& argument : info.default_arguments) note_call(*argument.second, e.pos);
+        if (info.discarded_async_call) {
+            for (const auto& param : sig.params) note_drops(param, e.pos);
+            return record(e, std::move(info)); // 호출 프레임 없이 인자 임시값을 문장이 정리한다.
+        }
         note_call(fn, e.pos, closure ? path : std::string{});
         info.type = sig.result;
         // 반환한 형식 매개변수의 출처를 현재 호출의 실제 인자 출처로 바꾼다. 출처를
@@ -6365,6 +6388,7 @@ private:
     bool recovered_local_body_ = false;
     const Function* diagnostic_origin_ = nullptr; // 실패한 가장 안쪽의 선언 또는 본문이다.
     const Expr* immediate_ = nullptr; // `.await` 또는 `.spawn(...)`이 소비하는 피연산자다.
+    const Expr* discarded_call_ = nullptr; // `let _ =`가 바로 폐기하는 초기화 식이다.
     int scope_depth_ = 0;             // 현재 함수를 감싸는 task::scope 본문들이다.
     const LocalTypes* local_types_ = nullptr;
     const LocalFunctions* local_functions_ = nullptr;
@@ -7667,6 +7691,7 @@ private:
             Env declared;
             args[hidden + slot] = co_await eval(value->default_expression(), declared);
         }
+        if (meta.discarded_async_call) co_return Value{};
         co_return co_await call(*meta.callee, std::move(args), e.pos);
     }
 

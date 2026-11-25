@@ -176,6 +176,7 @@ struct ExprInfo {
         return argument_slots.empty() ? source : argument_slots[source];
     }
     bool predicate_call = false;
+    bool discarded_async_call = false; // 인자만 준비하고 async 본문은 실행하지 않는다.
     const ClosureInfo* closure = nullptr; // 지역 클로저 생성이나 호출이다.
     const Function* callee = nullptr; // Call의 해석된 사용자 함수다.
     const Function* method_template = nullptr; // 특수화의 소스 선언이다.

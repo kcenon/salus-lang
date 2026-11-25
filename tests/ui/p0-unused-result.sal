@@ -1,0 +1,7 @@
+module p0.unused_result;
+
+fn result() -> Result<void> { Ok(()) }
+
+fn main() {
+    result(); // expect-error: E_TYPE
+}

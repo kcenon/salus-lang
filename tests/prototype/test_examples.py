@@ -383,6 +383,14 @@ RUNS = (
         "spec/p0-hazards.md (HZ-P0-13); tools/verify.py (optional-chain)", "tests/run/p0-optional-chain.sal", (0, "", "")),
     Run("p0-unit-alias", "mcg의 값과 단위는 ug로 읽은 값과 같다",
         "spec/p0-hazards.md (HZ-P0-10); tools/verify.py (unit-alias)", "tests/run/p0-unit-alias.sal", (0, "", "")),
+    Run("p0-explicit-discard", "동기 Result 호출은 이루어지고, 퓨처는 본문 실행 없이 준비한 소유자를 정리한다",
+        "spec/p0-hazards.md (HZ-P0-09); tools/verify.py (explicit-discard)", "tests/run/p0-explicit-discard.sal",
+        (0, "result\nfunction argument\nfuture capture\nreceiver\nmethod argument\nclosure argument\ndone\n",
+         "audit:sync body\naudit:result\naudit:function argument\naudit:future capture\naudit:method argument\n"
+         "audit:receiver\naudit:closure argument\n"),
+        merged="result\naudit:sync body\naudit:result\nfunction argument\naudit:function argument\n"
+               "future capture\naudit:future capture\nreceiver\nmethod argument\naudit:method argument\n"
+               "audit:receiver\nclosure argument\naudit:closure argument\ndone\n"),
 )
 
 # ----- 정적 진단으로 거부되는 소스 ----------------------------------------------------------------------
@@ -403,6 +411,16 @@ def syntax_hash(path, line):
 
 
 REJECTS = (
+    Reject("p0-unused-result", "동기 Result를 쓰지 않고 버리면 정적으로 거부한다",
+           "spec/p0-hazards.md (HZ-P0-09)", "tests/ui/p0-unused-result.sal",
+           (1, "", "tests/ui/p0-unused-result.sal:6:5: [E_TYPE] unused Result; handle it or bind it with `let _ =`\n")),
+    Reject("p0-unused-owned-future", "소유 퓨처를 쓰지 않고 버리면 정적으로 거부한다",
+           "spec/p0-hazards.md (HZ-P0-09)", "tests/ui/p0-unused-owned-future.sal",
+           (1, "", "tests/ui/p0-unused-owned-future.sal:4:5: [E_TYPE] unused owned future; await it or bind it with `let _ =`\n")),
+    Reject("p0-unused-async-call", "직접 비동기 호출을 명시 없이 버리면 정적으로 거부한다",
+           "spec/p0-hazards.md (HZ-P0-09)", "tests/ui/p0-unused-async-call.sal",
+           (1, "", "tests/ui/p0-unused-async-call.sal:6:5: [E_TYPE] `pending` is an async function; await the call directly "
+                   "(`pending(...).await`) or spawn it in a task scope, this call does not produce a storable future\n")),
     Reject("design-infusion-rate", "설계 전용: 시제품은 첫 속성 `#[...]`(9:1)에서 구문 오류로 거부한다. 구현되면 실패해 검토 신호가 된다",
            "docs/usage.md:1579 (설계를 살펴볼 때 사용한다)", "examples/infusion_rate.sal",
            syntax_hash("examples/infusion_rate.sal", 9), STATIC + ("fmt --check",)),

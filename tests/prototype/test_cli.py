@@ -3822,6 +3822,86 @@ fn main() {
                 message_text = self.reject("module async_move_test;\n" + body, code, 2)
                 self.assertIn(message, message_text)
 
+    def test_explicit_async_call_discard_evaluates_arguments_defaults_and_cleanup(self):
+        self.write("""module proof;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+fn make(label: str) -> Guard { io::println(label); Guard { label } }
+async fn cold(first: Guard, second: Guard, last: Guard = make("default")) pre(false) {
+    io::println("body");
+    time::sleep_until(20).await;
+}
+fn main() {
+    let _ = cold(second: make("second"), first: make("first"));
+    io::println(time::now());
+}
+""")
+        self.assert_engines((0, "second\nfirst\ndefault\n0\n", "audit:default\naudit:first\naudit:second\n"))
+        source = self.source.read_text(encoding="utf-8")
+        formatted = invoke("fmt", self.source)
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, ""), formatted)
+        self.assertIn('let _ = cold(second: make("second"), first: make("first"));', formatted.stdout)
+        report = self.inspect(source)
+        cold = next(i for i, symbol in enumerate(report["symbols"]) if symbol["name"] == "cold")
+        self.assertGreaterEqual(sum(hit.get("symbol") == cold for hit in report["occurrences"]), 2)
+
+    def test_explicit_async_call_discard_uses_normal_panic_and_propagation_before_start(self):
+        first = """module proof;
+struct Guard { label: str; ~Guard() { trace::audit(self.label); } }
+fn make(label: str) -> Guard { io::println(label); Guard { label } }
+fn panic_arg() -> Guard {
+    let guard = make("failing");
+    assert(false);
+}
+async fn skip(a: Guard, b: Guard, c: Guard) { io::println("body"); }
+"""
+        source = first + """fn main() {
+    let outer = make("outer");
+    let _ = skip(make("first"), panic_arg(), make("late"));
+}
+"""
+        self.write(source)
+        self.assert_engines((1, "outer\nfirst\nfailing\n", "audit:failing\naudit:first\naudit:outer\n"
+                             f"{self.source}:6:5: [E_RUNTIME] assertion failed\n"))
+        source = first + """enum Fault { Down }
+fn fail() -> Result<Guard, Fault> { Err(Fault::Down) }
+fn route() -> Result<void, Fault> {
+    let _ = skip(make("before error"), fail()?, make("late"));
+}
+fn main() { io::println(match route() { Err(Fault::Down) => "propagated", Ok(()) => "wrong" }); }
+"""
+        self.write(source)
+        self.assert_engines((0, "before error\npropagated\n", "audit:before error\n"))
+
+    def test_explicit_async_call_discard_preserves_move_borrow_effect_and_binding_limits(self):
+        for declarations, body, code, detail in (
+            ("async fn f() {}", "let pending = f();", "E_TYPE", "does not produce a storable future"),
+            ("async fn f() {}", "let _: i32 = f();", "E_TYPE", "does not produce a storable future"),
+            ("async fn f() {}", "var _ = f();", "E_TYPE", "does not produce a storable future"),
+            ("async fn f() {}", "let _ = f() else { return; };", "E_TYPE", "does not produce a storable future"),
+            ("async fn f() {}", "let _ = { f() };", "E_TYPE", "does not produce a storable future"),
+            ("fn f() {}", "let _ = f();", "E_TYPE", "cannot bind a void value"),
+            ("struct G { async fn f(&self) {} }", "let g = G {}; let _ = g.f();",
+             "E_TYPE", "await the call directly"),
+            ("struct G { async fn f(self) {} }", "let g = G {}; let _ = g.f(); let _ = g;",
+             "E_MOVE", "moved value"),
+            ("struct G; async fn f(g: G) {}", "let g = G {}; let _ = f(g); let _ = g;",
+             "E_MOVE", "moved value"),
+            ("async fn f(t: str) {}", 'let s = String::from("s"); let _ = f(&s);',
+             "E_BORROW", "a borrowed string can only be passed to a synchronous &str parameter"),
+            ("async fn f(n: i32) {}", 'fn noisy() -> i32 { io::println(1); 1 } '
+             'assert({ let _ = f(noisy()); true });', "E_TYPE", "can write output"),
+        ):
+            with self.subTest(body=body):
+                self.assertIn(detail, self.reject(f"module proof; {declarations} fn main() {{ {body} }}", code))
+        self.write("""module proof;
+async fn noisy(n: i32) { time::sleep_until(n).await; io::println(n); }
+fn main() {
+    assert({ let _ = noisy(3); true });
+    io::println("done");
+}
+""")
+        self.assert_engines((0, "done\n", ""))
+
     def test_struct_update_keeps_named_replacements_and_moves_only_inherited_fields(self):
         source = '''module update_test;
 struct Token { label: str; ~Token() { trace::audit(self.label); } }

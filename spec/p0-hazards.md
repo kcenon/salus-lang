@@ -12,7 +12,7 @@
 | HZ-P0-06 | 패닉과 소멸 | 실패한 호출에서 가드가 남거나 호출자 자원이 먼저 해제된다고 가정한다. | 후속 처리가 잠금을 기다리거나 자원을 두 번 반납한다. | 중첩된 가드를 역순으로 한 번씩 해제한다. 피호출 함수 패닉 뒤에는 호출자의 다음 문장을 건너뛴다. | `tests/run/p0-panic-cleanup.sal`, `case:drop-normal`, `case:unwind-assert`, `case:panic-cleanup` |
 | HZ-P0-07 | 배열 첨자 | 길이와 같은 첨자를 마지막 원소로 사용한다. | 다른 샘플을 읽거나 범위 밖의 값을 후속 단계에 넘긴다. | 유효한 양 끝 원소를 읽고, 범위 밖 접근은 그 지점에서 중단한다. | `CL-05`, `case:array-read`, `case:out-of-bounds` |
 | HZ-P0-08 | 실수 `min`·`max` | NaN을 한계값으로 잘라 정상 수치로 쓴다. | 유효하지 않은 입력이 상한이나 하한으로 표시된다. | 어느 피연산자가 NaN이든 NaN을 전파한다. 유한한 두 값도 함께 비교한다. | `tests/run/p0-nan-min-max.sal` |
-| HZ-P0-09 | `Result`와 퓨처 | 함수 호출문만 쓰면 반환된 오류나 미완료 작업도 처리된다고 생각한다. | 실패가 처리된 것처럼 다음 단계가 진행된다. | 사용하지 않은 결과를 정적으로 거부하고 의도적인 버림에는 명시적 표기를 요구한다. | `CL-08` |
+| HZ-P0-09 | `Result`와 퓨처 | 함수 호출문만 쓰면 반환된 오류나 미완료 작업도 처리된다고 생각한다. | 실패가 처리된 것처럼 다음 단계가 진행된다. | 사용하지 않은 결과를 정적으로 거부하고 의도적인 버림에는 명시적 표기를 요구한다. | `CL-08`, `case:explicit-discard`, `case:unused-result`, `case:unused-owned-future`, `case:unused-async-call`, `tests/run/p0-explicit-discard.sal`, `tests/ui/p0-unused-result.sal`, `tests/ui/p0-unused-owned-future.sal`, `tests/ui/p0-unused-async-call.sal` |
 | HZ-P0-10 | 단위 별칭 | 임의의 약어를 정규 단위와 바꿔 쓸 수 있다고 생각한다. | 입력 의도와 다른 단위의 양이 저장된다. | 허용한 `mcg`는 `ug`와 같은 값으로 읽고, 금지한 부피 약어 `cc`는 거부하며 `mL`를 제시한다. | `case:unit-alias`, `case:forbidden-unit`, `tests/run/p0-unit-alias.sal`, `tests/ui/p0-forbidden-unit.sal` |
 | HZ-P0-11 | 범위 타입 | 기본 숫자 타입에 들어가는 값이면 도메인의 경계 밖에서도 생성될 것으로 예상한다. | 허용 범위 밖의 값이 유효한 값으로 전달된다. | 범위 타입 생성 시 선언한 경계로 값을 검사한다. 열린 경계와 닫힌 경계의 안팎을 P1a에서 대조한다. | `CL-12` |
 | HZ-P0-12 | 정수 단위 환산 | 1500 ms를 정수 초로 바꿀 때 나머지가 그대로 보존된다고 생각한다. | 정수 나눗셈이 시간을 조용히 줄인다. | 큰 단위로 나누는 정수 `as`를 거부한다. 호출자가 검사 환산이나 반올림 방식을 선택한다. | `tests/ui/p0-integer-unit.sal` |
@@ -49,7 +49,9 @@
 
 `case:` 뒤의 이름은 기본 검증 스크립트가 실제로 실행하는 사례다. `CL-`로 시작하는 ID는 설계의 적용 조건과 한계가 있는 주장 대장을 가리킨다. `tests/run` 파일은 실행할 동작, `tests/ui` 파일은 컴파일러가 거부할 소스를 담는다. 연결된 실행 사례가 없는 행은 보고서에 `design_only`로 남는다. [주장 대장](claims.md) · [숫자·단위 설계](../docs/03-safety.md) · [옵셔널 체인과 정수 환산 규칙](../docs/02-syntax.md)
 
-HZ-P0-10은 금지 약어에 대한 교정과 허용 별칭의 성공을 함께 요구한다. 0.27.0 시제품은 `cc`를 알 수 없는 단위로 처리하고 `mcg`도 거부해 당시 이 통제는 설계 연결 상태였다. 현재 `python3 -IB tools/verify.py --hazard HZ-P0-10`은 `mcg` 값의 정규 단위 대조와 **5:18** `cc`의 `E_UNIT` 및 `mL` 안내를 원래 두 시험에서 확인한다. 현재 기본 검수 45/45와 위해 소스 문법 6/6을 통과했다. 통제 23건 중 9건이 실행 검수를 통과했고 14건은 `design_only`다. [허용 별칭 시험](../tests/run/p0-unit-alias.sal) · [금지 약어 시험](../tests/ui/p0-forbidden-unit.sal)
+HZ-P0-10은 금지 약어에 대한 교정과 허용 별칭의 성공을 함께 요구한다. 0.27.0 시제품은 `cc`를 알 수 없는 단위로 처리하고 `mcg`도 거부해 당시 이 통제는 설계 연결 상태였다. 현재 `python3 -IB tools/verify.py --hazard HZ-P0-10`은 `mcg` 값의 정규 단위 대조와 **5:18** `cc`의 `E_UNIT` 및 `mL` 안내를 원래 두 시험에서 확인한다. 이 통제를 등록했을 때 기본 검수 45/45와 위해 소스 문법 6/6을 통과했다. 당시 통제 23건 중 9건이 실행 검수를 통과했고 14건은 `design_only`였다. [허용 별칭 시험](../tests/run/p0-unit-alias.sal) · [금지 약어 시험](../tests/ui/p0-forbidden-unit.sal)
+
+HZ-P0-09의 `python3 -IB tools/verify.py --hazard HZ-P0-09`는 명시 폐기 한 건과 암묵 폐기 거부 세 건을 확인한다. 명시 폐기에서는 동기 `Result` 호출이 실행되고 대여 없는 비동기 호출과 소유 퓨처는 본문을 실행하지 않은 채 소유값을 정리한다. 현재 기본 검수 49/49와 위해 소스 문법 10/10을 통과했다. 통제 23건 중 10건이 실행 검수를 통과했고 13건은 `design_only`다. [명시 폐기 사례](../tests/run/p0-explicit-discard.sal) · [범위와 실행 순서](../docs/prereg/p1a-doc-typecheck.md#result와-퓨처의-명시-폐기)
 
 HZ-P0-16의 대상은 설계된 `std.net` API다. 시제품 태스크 타이머의 취소 관찰은 해당 API의 기한 검증과 별도로 기록한다.
 
