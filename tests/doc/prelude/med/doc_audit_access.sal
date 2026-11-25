@@ -1,0 +1,31 @@
+module med.audit;
+
+export struct UserId;
+export struct PeerAddress;
+
+export struct User {
+    export fn id(&self) -> UserId { ... }
+}
+
+export struct Session {
+    export fn peer_addr(&self) -> PeerAddress { ... }
+}
+
+export struct Patient {
+    export id: PatientId;
+}
+
+export enum Action { Read }
+export enum Purpose { Treatment }
+
+export enum Event {
+    PatientRecordAccess {
+        who: UserId,
+        from: PeerAddress,
+        patient: PatientId,
+        action: Action,
+        purpose: Purpose,
+    }
+}
+
+export fn record(event: Event) -> Result<void> { ... }

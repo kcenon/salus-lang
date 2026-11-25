@@ -545,6 +545,51 @@ struct audit { fn recoveries() -> Feed { feed() } }
         self.assertEqual(first(section, wrong_parameter), (83, 11, "E_UNIT", "source"))
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_patient_audit_event_checks_fields_and_propagates_errors(self):
+        path = "docs/05-network-hl7.md"
+        snippet = next(item for item in scan(ROOT)[1] if (item.path, item.line) == (path, 238))
+        marker = {"path": path, "line": 238, "kind": "block", "mode": "normal",
+                  "detail": "normal", "expectations": []}
+        section = audit.section_for(snippet, audit.documented_sections(ROOT))
+        layout = snippet_layout(self.grammar, snippet)
+        pieces = audit.compiler_pieces(layout, section["parameters"], doc_imports=section["doc_imports"])
+        raw = "\n".join(snippet.lines)
+        self.assertEqual([piece for piece in pieces if piece[1] >= 0], [(raw, 0)])
+
+        def check(context):
+            return audit.check_snippet(ROOT, SALUS, snippet, marker, self.grammar, [], {}, context)
+
+        observed = check(section)
+        self.assertEqual((observed["status"], observed["diagnostics"]), ("accepted", []))
+        self.assertEqual(observed["snippet_sha256"], sha256(raw.encode()).hexdigest())
+        self.assertNotEqual(observed["snippet_sha256"], observed["source_sha256"])
+
+        def reject(result, line, column, code, message):
+            self.assertEqual(result["status"], "blocked", result)
+            self.assertEqual(len(result["diagnostics"]), 1, result)
+            report = result["diagnostics"][0]
+            self.assertEqual((report["line"], report["column"], report["code"], report["origin"]),
+                             (line, column, code, "source"), result)
+            self.assertIn(message, report["message"])
+
+        reject(check(None), 238, 1, "E_NAME", "unknown function `audit::record`")
+        fixture = section["doc_modules"][0]
+        source = (ROOT / fixture["source"]).read_text(encoding="utf-8")
+        for original, changed, line, column, code, message in (
+            ("who: UserId", "who: PatientId", 239, 19, "E_TYPE", "expects PatientId"),
+            ("from: PeerAddress", "from: UserId", 240, 22, "E_TYPE", "receives med.audit::PeerAddress"),
+            ("patient: PatientId", "patient: UserId", 241, 19, "E_PHI", "receives protected PatientId"),
+            ("action: Action", "action: Purpose", 242, 14, "E_TYPE", "field `action` expects med.audit::Purpose"),
+            ("purpose: Purpose", "purpose: Action", 243, 14, "E_TYPE", "field `purpose` expects med.audit::Action"),
+            ("-> Result<void>", "-> void", 244, 3, "E_TYPE", "`?` expects a Result operand"),
+            ("-> Result<void>", "-> Result<void, UserId>", 244, 3, "E_TYPE", "`?` error type expects Error"),
+        ):
+            with self.subTest(changed=changed):
+                alternate = self.put("audit.sal", source.replace(original, changed))
+                reject(check(dict(section, doc_modules=[dict(fixture, source=str(alternate))])),
+                       line, column, code, message)
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_result_examples_distinguish_error_types_from_other_missing_context(self):
         snippets = {(item.path, item.line): item for item in scan(ROOT)[1]}
         def check(snippet):
@@ -1132,6 +1177,18 @@ fn prepare(first: Message, second: Message, fhir: Arc<Client>) -> Result<_> {
                 section = dict(base, receiver=dict(receiver, **changes))
                 config.write_text(json.dumps([section]), encoding="utf-8")
                 with self.assertRaisesRegex(ValueError, "invalid document receiver fixture"):
+                    audit.documented_sections(self.root)
+
+    def test_document_imports_require_registered_modules_and_unique_identifiers(self):
+        self.put("tests/doc/prelude/tiny.sal", "module med.tiny; export struct Witness;\n")
+        config = self.put("tests/doc/prelude/sections.json", "[]")
+        base = {"path": "README.md", "line": 1, "doc_modules": [
+            {"module": "med.tiny", "source": "tests/doc/prelude/tiny.sal"}]}
+        for imports in ([], {}, {"med.other": ["Witness"]}, {"med.tiny": []},
+                        {"med.tiny": ["Witness", "Witness"]}, {"med.tiny": ["Witness as V"]}):
+            with self.subTest(imports=imports):
+                config.write_text(json.dumps([dict(base, doc_imports=imports)]), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "invalid document imports"):
                     audit.documented_sections(self.root)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")

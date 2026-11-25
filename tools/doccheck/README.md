@@ -99,6 +99,8 @@ Markdown 블록에만 `check --library --doc-omissions --stdin NAME`을 사용�
 
 Salus 문서 블록에서 `doc_modules`로 외부 모듈 이름과 `.sal` 선언 파일을 각각 지정할 수 있다. 문서 래퍼가 필요한 블록은 import를 모듈 수준에 배치하며 원문의 import와 본문 텍스트를 유지한다. 자식 항목에 `"public": true`를 지정하면 같은 목록에 직접 부모가 있어야 한다. 부모에서 그 이름을 선택하면 자식 모듈이 한정자로 연결된다. 타입·함수는 기존 선택 가져오기로 해석하며, 공개 자식과 공개 멤버가 같은 이름을 쓰면 충돌 진단을 낸다. 전체 경로의 모듈 별칭은 그 모듈 자체가 등록되어 있어야 한다.
 
+§5.6처럼 본문이 모듈 한정 경로와 비한정 타입 이름을 함께 쓰면 `doc_imports`에 등록 모듈과 선택할 이름 목록을 지정한다. 검사기는 래퍼에 해당 모듈의 일반 import와 선택 import를 추가하고 `parameters`로 본문 입력을 받는다. 합성 import와 매개변수 진단은 `wrapper` 위치로 보고된다. [감사 로그 대조](../../docs/prereg/p1a-doc-typecheck.md#환자-기록-열람-감사의-문서-타입-검사)
+
 검사기는 `check --library --stdin`에만 `--doc-module MODULE=FILE.sal`과 `--doc-public MODULE`을 전달한다. JSON의 `doc_modules`에서 해당 블록의 목록을 확인할 수 있다. 미등록 외부 모듈은 접두사나 디스크의 위치로 찾아내지 않으며, `med.geometry`는 내장 선언을 유지한다. [블록별 모듈 등록](../../tests/doc/prelude/sections.json) · [원문 대조](../../docs/prereg/p1a-doc-typecheck.md#블록별-외부-모듈-문맥)
 
 `import std.net.Tls;`처럼 점 경로가 등록한 모듈의 공개 항목으로 끝나면 그 항목을 선택한다. 전체 경로가 별도 등록된 모듈이면 한정자로 연결하며, 양쪽에 같은 이름이 있으면 모호성을 보고한다. README와 §6.2는 원래 import 줄을 유지한 채 이 방법으로 `Tls`와 PACS 타입을 검사한다. [점 경로 원문 대조](../../docs/prereg/p1a-doc-typecheck.md#점-경로-하나로-가져오기)

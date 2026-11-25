@@ -100,5 +100,15 @@
       {"module": "med.hl7.v2.v251", "source": "tests/doc/prelude/med/hl7/v2/v251.sal"},
       {"module": "med.fhir", "source": "tests/doc/prelude/med/fhir.sal"}
     ]
+  },
+  {
+    "path": "docs/05-network-hl7.md",
+    "line": 238,
+    "snippet_sha256": "2d1165620970b262c49ae930a3bd31771eb9a2fb186c0829549e61e03a78333a",
+    "parameters": "user: audit::User, session: audit::Session, p: audit::Patient",
+    "doc_modules": [
+      {"module": "med.audit", "source": "tests/doc/prelude/med/doc_audit_access.sal"}
+    ],
+    "doc_imports": {"med.audit": ["Event", "Action", "Purpose"]}
   }
 ]

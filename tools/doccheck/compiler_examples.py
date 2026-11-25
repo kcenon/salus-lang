@@ -92,6 +92,10 @@ def documented_sections(root):
     def identifier(value):
         return isinstance(value, str) and IDENTIFIER.fullmatch(value)
 
+    def selected_members(value):
+        return (isinstance(value, list) and value and all(map(identifier, value))
+                and len(set(value)) == len(value))
+
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, list):
         raise ValueError("tests/doc/prelude/sections.json must list document fixtures")
@@ -131,6 +135,12 @@ def documented_sections(root):
                     raise ValueError(f"a public external submodule needs its immediate parent for {key}: {module['module']}")
         elif not legacy:
             raise ValueError(f"missing document fixture context for {key}")
+        if "doc_imports" in section:
+            imports = section["doc_imports"]
+            if (legacy or "receiver" in section or any(field in section for field in ("import_prelude", "prelude_members"))
+                    or not isinstance(imports, dict) or not imports
+                    or any(module not in names or not selected_members(members) for module, members in imports.items())):
+                raise ValueError(f"invalid document imports for {key}: {imports}")
         if "receiver" in section:
             receiver = section["receiver"]
             if (legacy or any(field in section for field in ("project", "parameters", "body_prelude",
@@ -141,9 +151,7 @@ def documented_sections(root):
                     or any(not identifier(name) or not isinstance(value, str) or not value.strip()
                            or any(char in value for char in "\r\n;{}") for name, value in receiver["fields"].items())
                     or not isinstance(receiver["module"], str) or receiver["module"] not in names
-                    or not isinstance(receiver["members"], list) or not receiver["members"]
-                    or not all(map(identifier, receiver["members"]))
-                    or len(set(receiver["members"])) != len(receiver["members"])):
+                    or not selected_members(receiver["members"])):
                 raise ValueError(f"invalid document receiver fixture for {key}: {receiver}")
         sections[key] = section
     return sections
@@ -158,7 +166,7 @@ def section_for(snippet, sections):
 
 # 합성 코드에는 원문 위치를 배정하지 않는다. Markdown에서 꺼낸 꼬리 식의 텍스트는
 # 그대로 두고 Result::Ok로 감싸 실제 성공 타입을 검사한다.
-def compiler_pieces(layout, parameters="", prelude_import="", body_prelude="", receiver=None):
+def compiler_pieces(layout, parameters="", prelude_import="", body_prelude="", receiver=None, doc_imports=None):
     if receiver is not None:
         *prefix, methods = layout.pieces
         members = ", ".join(receiver["members"])
@@ -170,6 +178,8 @@ def compiler_pieces(layout, parameters="", prelude_import="", body_prelude="", r
     *prefix, (body, offset) = layout.pieces
     if prelude_import:
         prefix.append((f"import {prelude_import};\n", -1))
+    for module, members in (doc_imports or {}).items():
+        prefix.append((f"import {module};\nimport {module}.{{{', '.join(members)}}};\n", -1))
     result = "_" if layout.value_tail else "void"
     prefix.append((f"async fn __doc_example({parameters}) -> Result<{result}> {{\n", -1))
     if body_prelude:
@@ -272,18 +282,19 @@ def check_snippet(root, salus, snippet, marker, grammar, projects, contexts, sec
                         preparation_error=dict(line=line, column=column, message=str(error)),
                         expectations=[dict(e, status="missing") for e in expectations])
         wrapper_context = section and any(key in section for key in (
-            "module", "source", "parameters", "import_prelude", "prelude_members", "body_prelude"))
+            "module", "source", "parameters", "import_prelude", "prelude_members", "body_prelude", "doc_imports"))
         if wrapper_context and layout.wrapper != "async-body":
             raise ValueError(f"document fixture needs a statement body at {snippet.path}:{snippet.line}")
         prelude_import = section["module"] if section and section.get("import_prelude") else ""
         if section and section.get("prelude_members"):
             prelude_import = section["module"] + ".{" + ", ".join(section["prelude_members"]) + "}"
         receiver = section.get("receiver") if section else None
+        doc_imports = section.get("doc_imports") if section else None
         if receiver is not None and (layout.wrapper != "module" or layout.hoisted_imports
                                      or layout.pieces[-1] != ("\n".join(snippet.lines), 0)):
             raise ValueError(f"document fixture needs a standalone method block at {snippet.path}:{snippet.line}")
         pieces = compiler_pieces(layout, section.get("parameters", "") if section else "", prelude_import,
-                                 section.get("body_prelude", "") if section else "", receiver)
+                                 section.get("body_prelude", "") if section else "", receiver, doc_imports)
         source = "".join(part for part, _ in pieces).encode("utf-8")
         wrapper = layout.wrapper
         if receiver is not None:
@@ -291,6 +302,9 @@ def check_snippet(root, salus, snippet, marker, grammar, projects, contexts, sec
             item["snippet_sha256"] = sha256(layout.pieces[-1][0].encode("utf-8")).hexdigest()
         elif wrapper == "async-body":
             wrapper = "async-result-inferred" if layout.value_tail else "async-result-void"
+        if doc_imports is not None:
+            item["doc_imports"] = doc_imports
+            item["snippet_sha256"] = sha256("\n".join(snippet.lines).encode("utf-8")).hexdigest()
         item.update(wrapper=wrapper, value_tail=layout.value_tail,
                     hoisted_imports=layout.hoisted_imports)
         if layout.module is not None:
