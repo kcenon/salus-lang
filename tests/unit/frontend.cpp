@@ -8,6 +8,7 @@
 //
 // 문자열 기대값에서 진단은 CLI의 "행:열: [코드] 설명" 형식(경로 없음)으로 쓴다.
 
+#include "analysis.hpp"
 #include "cli_file.hpp"
 #include "editor_text.hpp"
 #include "format.hpp"
@@ -97,6 +98,17 @@ std::string attempt(F&& body) {
 }
 
 std::string yes(bool value) { return value ? "true" : "false"; }
+
+std::string describe_return(salus::EntryOutcome outcome) {
+    switch (outcome.kind) {
+        case salus::EntryKind::Unit: return "return unit";
+        case salus::EntryKind::I32: return "return " + std::to_string(outcome.value);
+        case salus::EntryKind::Checked:
+            return "return Result<void>:" + std::string(outcome.value == 0 ? "ok" : "err") +
+                   " status=" + std::to_string(outcome.status());
+    }
+    return "unknown return kind";
+}
 
 int g_failures = 0;
 
@@ -1849,6 +1861,23 @@ fn main() {
                 "rejected", diagnosis("async fn f() -> Result<void> { "
                                       "task::scope(async |s| { let n = u8::try_from(0)?; }).await; } fn main() {}",
                                       "[E_TYPE] `?` cannot return from this context"));
+
+    const auto entry = [](std::string_view body) {
+        const auto program = salus::parse("module checked; async fn main() -> Result<void> { "
+                                          "time::sleep_until(1).await; " + std::string(body) + " }");
+        const auto analysis = salus::detail::analyze(program);
+        std::ostringstream out, ast_audit, mir_audit;
+        const auto ast = salus::detail::execute_checked(analysis, out, ast_audit, {});
+        const auto mir = salus::mir::run(salus::mir::lower(program), out, mir_audit, nullptr, {});
+        return describe_return(ast) + '\n' + ast_audit.str() + describe_return(mir) + '\n' + mir_audit.str();
+    };
+    table.check("checked-result/entry-ok", "AST·MIR 진입점은 암묵적 Ok와 종료 코드 0을 반환한다",
+                "return Result<void>:ok status=0\nreturn Result<void>:ok status=0\n",
+                attempt([&] { return entry("let value = u8::try_from(0)?;"); }));
+    table.check("checked-result/entry-err", "AST·MIR 진입점은 전파한 Err와 종료 코드 1을 반환한다",
+                "return Result<void>:err status=1\nsalus: [E_MAIN_ERR] main returned Err\n"
+                "return Result<void>:err status=1\nsalus: [E_MAIN_ERR] main returned Err\n",
+                attempt([&] { return entry("let value = u8::try_from(-1)?;"); }));
 }
 
 struct MirGuardRow {
@@ -1891,8 +1920,7 @@ std::string observe_mir(const MirGuardRow& row) {
     salus::RunOptions options;
     options.result_trace = &result_trace;
     const auto ending = attempt([&] {
-        const auto result = salus::mir::run(module, out, audit, &hits, options);
-        return result ? "return " + std::to_string(*result) : "return unit";
+        return describe_return(salus::mir::run(module, out, audit, &hits, options));
     });
     std::string observation = ending + "\nstdout:\n" + out.str() + "audit:\n" + audit.str() +
                               "result:\n" + result_trace.str();
@@ -1956,8 +1984,7 @@ void test_mir_input() {
         salus::RunOptions options;
         options.input = &input;
         const auto ending = attempt([&] {
-            const auto result = salus::mir::run(module, out, audit, nullptr, options);
-            return result ? "return " + std::to_string(*result) : "return unit";
+            return describe_return(salus::mir::run(module, out, audit, nullptr, options));
         });
         table.check(row.id, row.pins, row.expected, ending + "\nstdout:\n" + out.str() + "audit:\n" + audit.str());
     }
@@ -2081,8 +2108,7 @@ void test_mir_projections() {
             const auto module = lower_projections(row.call);
             std::ostringstream effects;
             const auto ending = attempt([&] {
-                const auto result = salus::mir::run(module, effects, effects, nullptr, {});
-                return result ? "return " + std::to_string(*result) : "return unit";
+                return describe_return(salus::mir::run(module, effects, effects, nullptr, {}));
             });
             return ending + '\n' + effects.str();
         }));

@@ -1,4 +1,6 @@
 #include "trace_hit.hpp"
+#include "scalar_io.hpp"
+#include "syntax.hpp"
 
 #include <cstdint>
 #include <iostream>
@@ -25,6 +27,11 @@ void salus_result_i32(std::int32_t n) {
 void salus_result_unit() {
     std::cout.flush();
     std::cerr << "result unit\n";
+}
+
+void salus_result_checked(std::int32_t value, std::int32_t trace) {
+    std::cout.flush();
+    salus::report_entry_outcome({salus::EntryKind::Checked, value}, std::cerr, trace ? &std::cerr : nullptr);
 }
 
 } // extern "C"

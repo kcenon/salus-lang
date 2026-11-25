@@ -575,8 +575,8 @@ class CompilerExamples(unittest.TestCase):
         sections = audit.documented_sections(ROOT)
         snippets = scan(ROOT)[1]
         for path, line, before, after in (
-            ("README.md", 47, (52, 8, "E_MODULE_UNSUPPORTED"), (59, 27, "E_TYPE")),
-            ("docs/06-pacs-3d.md", 77, (81, 8, "E_MODULE_UNSUPPORTED"), (84, 27, "E_TYPE")),
+            ("README.md", 47, (52, 8, "E_MODULE_UNSUPPORTED"), (60, 39, "E_NAME")),
+            ("docs/06-pacs-3d.md", 77, (81, 8, "E_MODULE_UNSUPPORTED"), (89, 17, "E_SYNTAX")),
             ("docs/05-network-hl7.md", 121, (127, 27, "E_MODULE_UNSUPPORTED"), (138, 13, "E_SYNTAX")),
         ):
             with self.subTest(path=path):

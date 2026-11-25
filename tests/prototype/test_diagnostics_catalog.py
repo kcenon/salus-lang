@@ -310,10 +310,9 @@ TYPE_CASES = (
     Case("E_TYPE-main-params", "main은 매개변수를 받지 않으며 선언 위치와 고칠 형태를 안내한다",
          "spec/diagnostics.md (E_TYPE); compiler/prototype/engine.cpp:862", "module m;\nfn main(x: i32) {}\n",
          (1, "", "$SRC:2:4: [E_TYPE] `main` must take no parameters but declares 1 argument; declare it as `fn main()`\n")),
-    Case("E_TYPE-main-result", "main의 결과는 void 또는 i32다",
+    Case("E_TYPE-main-result", "main의 결과는 void, i32 또는 내장 Error를 사용하는 Result<void>다",
          "compiler/prototype/engine.cpp:867", "module m;\nfn main() -> f64 { 1.0 }\n",
-         (1, "", "$SRC:2:14: [E_TYPE] `main` must return void or i32 but is declared to return f64; remove the "
-                 "`-> f64` annotation or declare `-> i32`\n")),
+         (1, "", "$SRC:2:14: [E_TYPE] `main` must return void, i32 or Result<void> with the built-in Error type, got f64\n")),
     Case("E_TYPE-test-signature", "#[test] 함수는 매개변수가 없다",
          "compiler/prototype/engine.cpp:846", "module m;\n#[test]\nfn t(x: i32) {}\nfn main() {}\n",
          (1, "", "$SRC:3:4: [E_TYPE] #[test] functions must take no parameters and return void or i32\n")),

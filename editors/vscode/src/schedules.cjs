@@ -3,7 +3,7 @@ const path = require("node:path");
 const vscode = require("vscode");
 const { projectEntry } = require("./compiler.cjs");
 const { readConfigPath, validFingerprint, validPath, reportFileName, exploreReport, makeProfile, saveRecord, removeRecord,
-  profiles } = require("./replay-profiles.cjs");
+  profiles, resultLabel } = require("./replay-profiles.cjs");
 
 // 경로 토큰과 입력 지문을 한 인수 묶음으로 복원한다. 입력을 명시적으로 비운 경우도 기본값과 구별한다.
 function scheduleArgs({schedulePath, scheduleInput, scheduleFingerprint} = {}) {
@@ -58,7 +58,8 @@ async function exploreSchedules(target, directory, save = false, replay = undefi
   if (!explored) return;
   const {report} = explored;
   const items = report.outcomes.map(o => ({
-    label: "반환값 " + (o.result ?? "()"), description: o.runs + "회", detail: o.schedulePath, panic: false, result: o.result
+    label: "반환값 " + resultLabel(o), description: o.runs + "회", detail: o.schedulePath, panic: false, result: o.result,
+    ...(o.resultKind !== undefined ? {resultKind: o.resultKind} : {})
   }));
   const failed = report.status === "panic";
   const linked = report.linked !== undefined;
@@ -95,6 +96,7 @@ async function exploreSchedules(target, directory, save = false, replay = undefi
   // 연결한 프로그램의 패닉 기록은 실패한 모듈 파일을 이름에 보여 주려고 보고서의 표기 그대로 담는다.
   const record = {uri: target.uri.toString(), program: target.source, input, pathToken: chosen.detail,
     fingerprint: report.fingerprint, panic: chosen.panic, line: chosen.line, result: chosen.result,
+    ...(chosen.resultKind !== undefined ? {resultKind: chosen.resultKind} : {}),
     ...(chosen.file !== undefined ? {file: chosen.file} : {}), ...(chosen.fileEncoding ? {fileEncoding: chosen.fileEncoding} : {})};
   if (save) {
     await saveRecord(directory, record);

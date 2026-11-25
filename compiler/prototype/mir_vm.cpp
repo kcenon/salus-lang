@@ -117,6 +117,7 @@ public:
     // 주어진 인수로 `function_index`를 새 태스크 루트로 실행한다.
     Value run_task(Index function_index, std::vector<Value> arguments,
                    std::shared_ptr<const CodeRevision> local_image = {});
+    int run_entry();
 
 private:
     const Module& module_;
@@ -1251,16 +1252,25 @@ Value Machine::run_task(Index function_index, std::vector<Value> arguments,
 
 } // namespace
 
-std::optional<int> run(const Module& module, std::ostream& out, std::ostream& audit,
+int Machine::run_entry() {
+    Value value = run_task(module_.entry, {});
+    if (coop::StackTasks::cancelled()) return 0;
+    if (module_.result_main) {
+        const auto tag = std::get<std::int32_t>(std::get<ObjectHandle>(value)->children.front());
+        drop_value(std::move(value));
+        return tag;
+    }
+    return module_.entry_kind() == EntryKind::I32 ? std::get<std::int32_t>(value) : 0;
+}
+
+EntryOutcome run(const Module& module, std::ostream& out, std::ostream& audit,
          std::ostream* hits, const RunOptions& options, Debugger* debugger) {
     const auto& entry = module.functions.at(module.entry);
     if (module.live_io && (options.tape || options.choices || debugger))
         throw Diagnostic{entry.pos, "E_RUNTIME", "binary I/O is unavailable in recording, replay, debugging or schedule exploration"};
     auto main = [&] {
         Machine machine(module, out, audit, hits, debugger, options.before_input ? &options.before_input : nullptr);
-        Value value = machine.run_task(module.entry, {});
-        if (entry.result != Type::I32 || coop::StackTasks::cancelled()) return 0;
-        return std::get<std::int32_t>(value);
+        return machine.run_entry();
     };
     int value;
     try {
@@ -1276,12 +1286,9 @@ std::optional<int> run(const Module& module, std::ostream& out, std::ostream& au
         throw halted.diagnostic;
     }
     out.flush();
-    if (options.result_trace) {
-        if (entry.result == Type::I32) *options.result_trace << "result i32:" << value << '\n';
-        else *options.result_trace << "result unit\n";
-        options.result_trace->flush();
-    }
-    return entry.result == Type::I32 ? std::optional{value} : std::nullopt;
+    const EntryOutcome outcome{module.entry_kind(), value};
+    report_entry_outcome(outcome, audit, options.result_trace);
+    return outcome;
 }
 
 } // namespace salus::mir

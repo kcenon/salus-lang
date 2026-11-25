@@ -261,6 +261,7 @@ struct Module {
     Index entry = none;
     bool live_io = false;
     bool tasks = false; // 진입점을 협력적 스케줄러를 통해 실행한다.
+    bool result_main = false; // `main -> Result<void>`는 호스트 끝에서 태그만 관찰한다.
     std::vector<ArrayShape> arrays;
     std::vector<StructShape> structures;
     std::vector<std::string> point_spaces{};
@@ -273,6 +274,10 @@ struct Module {
     std::map<std::pair<std::uint32_t, std::string>, std::string> inferred_results{};
     TextParameters returned_text{};
     FunctionNames effectful_functions{};
+
+    EntryKind entry_kind() const {
+        return result_main ? EntryKind::Checked : functions.at(entry).result == Type::I32 ? EntryKind::I32 : EntryKind::Unit;
+    }
 
     std::string_view spatial_label(Type type) const {
         if (type.kind == Type::PointSpace) return point_spaces.at(type.shape);
@@ -291,7 +296,7 @@ Module lower(const salus::Program& program, bool debug = false);
 Module lower(const salus::Program& program, const detail::Analysis& analysis, bool debug = false,
              bool retain_destructors = false);
 Module lower_repl_cell(const salus::Function& cell, const detail::Analysis& analysis);
-std::optional<int> run(const Module& module, std::ostream& out, std::ostream& audit,
+EntryOutcome run(const Module& module, std::ostream& out, std::ostream& audit,
          std::ostream* hits, const RunOptions& options, Debugger* debugger = nullptr);
 
 // 디버그 로워링된 모듈을 소스 디버거 아래에서 실행한다. 터미널에서 실행하거나
@@ -373,7 +378,7 @@ struct Ending {
 };
 bool debug(const Module& module, const salus::Program& program, const std::vector<modules::File>& files, bool editor,
            std::ostream& out, std::ostream& audit, std::ostream* hits, const RunOptions& options,
-           std::optional<int>* result = nullptr, bool playback = false, std::vector<ReloadPoint>* reloads = nullptr,
+           EntryOutcome* result = nullptr, bool playback = false, std::vector<ReloadPoint>* reloads = nullptr,
            const std::function<void()>& settle = {}, const std::function<void()>& establish = {},
            EditorInput* input = nullptr, Revisions* revisions = nullptr, Ending* ending = nullptr);
 

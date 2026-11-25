@@ -92,6 +92,19 @@ struct Recording {
     bool revision_replayable() const { return sequenced && !reloads.empty() && (!interrupted || end.has_value()); }
     std::optional<Failure> failure;
     std::optional<std::int32_t> result; // unit과 패닉에서는 비어 있다.
+    std::optional<bool> main_result;   // Result<void>가 돌아오면 Ok가 true, Err가 false다.
+
+    EntryOutcome entry_outcome() const {
+        if (main_result) return {EntryKind::Checked, *main_result ? 0 : 1};
+        if (result) return {EntryKind::I32, *result};
+        return {};
+    }
+    void set_entry_outcome(EntryOutcome outcome) {
+        result.reset();
+        main_result.reset();
+        if (outcome.kind == EntryKind::I32) result = outcome.value;
+        if (outcome.kind == EntryKind::Checked) main_result = outcome.value == 0;
+    }
 };
 
 class RecordError : public std::runtime_error {
@@ -128,9 +141,9 @@ Recording decode_recording(std::string_view payload, unsigned version = 1);
 // 컴파일러나 소스가 없어도 된다. 머리(SALNAT01)·판(1 또는 2)·결과 종류 뒤에 encode_recording 페이로드가 온다.
 struct NativeTemplate {
     Recording recording; // native만 참이고 입력·사건·결과가 없다.
-    bool returns_i32 = false;
+    EntryKind entry_kind = EntryKind::Unit;
 };
-std::string encode_native_template(const Recording& recording, bool returns_i32);
+std::string encode_native_template(const Recording& recording, EntryKind entry_kind);
 // 형식에 맞지 않으면 RecordError("invalid native recording template")다.
 NativeTemplate decode_native_template(std::string_view bytes);
 // 새 기록의 목적지가 아직 없고(심볼릭 링크도 아님) 그 디렉터리에 쓸 수 있는지만 본다. 키는 만들지 않는다.

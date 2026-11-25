@@ -177,7 +177,7 @@ std::string revision_source(const replay::SourceReader& store, unsigned revision
     return std::move(*kept);
 }
 
-std::string native_template(const std::vector<modules::File>& files, const RunOptions& options, bool returns_i32) {
+std::string native_template(const std::vector<modules::File>& files, const RunOptions& options, EntryKind kind) {
     replay::Recording r;
     r.source_path = std::filesystem::absolute(files.front().path).string();
     r.identity.source = modules::digest(files);
@@ -187,11 +187,11 @@ std::string native_template(const std::vector<modules::File>& files, const RunOp
     r.child_first = options.child_first;
     r.newest_first = options.newest_first;
     r.native = true;
-    return replay::encode_native_template(r, returns_i32);
+    return replay::encode_native_template(r, kind);
 }
 
 // 소스와 실행 중 소비한 입력, 태스크 선택을 같은 실행의 증거로 묶는다. 재생 경로도 여기서 같은 입력 조건을 거친다.
-void recorded_run(const Program& program, const std::vector<modules::File>& files,
+int recorded_run(const Program& program, const std::vector<modules::File>& files,
                   const std::optional<std::string>& destination, replay::Recording* playback,
                   const std::optional<std::string>& input_file, bool embed, bool mir,
                   bool debug, bool editor, std::ostream* hits, RunOptions options,
@@ -343,7 +343,7 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
     options.input = &observed;
     if (boundaries) options.before_input = [&] { boundaries->before_read(observed); };
     options.tape = &tape;
-    std::optional<int> result;
+    EntryOutcome result;
     std::optional<replay::Recording::Failure> failure;
     std::exception_ptr panic;
     // 재생이 자연히 끝나면(정상 반환 또는 E_RUNTIME 패닉) 남은 스케줄 사건, 실제로 소비한 입력과 결과(반환값 또는
@@ -355,7 +355,7 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
         tape.finish();
         if ((boundaries && !boundaries->finished()) ||
             replay::input_digest(r.identity.source, capture.bytes()) != r.identity.input || failure != r.failure ||
-            result != r.result)
+            result != r.entry_outcome())
             throw replay::RecordError(playback_mismatch);
     };
     const auto establish = [&] {
@@ -450,7 +450,7 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
             next.end = interruption.observed;
         } else {
             next.failure = failure;
-            next.result = result;
+            next.set_entry_outcome(result);
         }
         save(next, authenticated_input);
     };
@@ -488,18 +488,18 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
                         // 새 기록을 남기면 이어 간 뒤에 처음 끝난 자리를 담은 중단 기록이다(debug --record의 중단과 같다).
                         if (interruption.resumed) {
                             if (chained) save_chained(true);
-                            return;
+                            return 0;
                         }
-                        if (!interruption.reached) return;
+                        if (!interruption.reached) return 0;
                         tape.finish();
                         if (!interruption.message.empty()) std::cerr << "salus: " << interruption.message << '\n';
-                        return;
+                        return 0;
                     }
                     if (!established) {
                         // 프로그램을 시작하지 않았으므로 효과·입력이 없다. 이전 디버그 세션의 종료와 같이 0으로 끝낸다.
                         std::cerr << "salus: no recording was saved: the editor closed the debug session before "
                                      "accepting linked source table 1\n";
-                        return;
+                        return 0;
                     }
                     // 끝나기 전에 멈춘 세션이다. 관찰한 사건과 소비한 입력의 앞부분만 남기고 결과는 쓰지 않는다.
                     // 끝난 자리를 담아 그 자리까지 재생한다(연결한 프로그램 v2와 단일 소스 v1).
@@ -531,7 +531,7 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
         if (embed) r.embedded_input = bytes;
         r.events = std::move(tape).take_events();
         r.failure = failure;
-        r.result = result;
+        r.set_entry_outcome(result);
         // 이 판의 여러 판 기록은 늘 교체 지점마다 정지의 실행 순번과 게시한 판의 해시를 담는다(표지 128, v1·v2).
         r.sequenced = !r.reloads.empty();
         save(r);
@@ -543,6 +543,7 @@ void recorded_run(const Program& program, const std::vector<modules::File>& file
         }
     }
     if (panic) std::rethrow_exception(panic);
+    return result.status();
 }
 
 } // namespace salus::cli

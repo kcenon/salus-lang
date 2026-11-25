@@ -141,7 +141,7 @@ constexpr std::string_view usage_text =
     "         deadline-first keeps the parent running at spawn and expires deadlines on ties\n"
     "         store-first queues children in order, load-first queues the newest child first\n"
     "         --trace-tasks writes scheduler events to standard error\n"
-    "         --trace-result writes the successful return value of main to standard error\n"
+    "         --trace-result writes the return outcome of main to standard error\n"
     "  replay  checks the source and input, then reproduces the recorded dispatches, clock and outcome\n"
     "         --info prints the engine, input mode and event count as JSON without running the program\n"
     "         a recording saved by a built executable reports \"engine\":\"native\" and replays with MIR by default\n"
@@ -167,8 +167,8 @@ constexpr std::string_view usage_text =
     "         --source FILE reads a moved entry (its directory is the module root); a .salproj selects its entry\n"
     "         --trace-mir writes MIR hits when the replay engine is MIR\n"
     "         --debug replays read-only under the MIR debugger, with every linked file of a version 2 recording;\n"
-    "         after a run to the end it exits 0 when the outcome matches, 1 for the recorded panic and 2 when the\n"
-    "         replay diverges; q or the end of debugger commands also exits 0 without checking the rest\n"
+    "         after a matching run it exits 1 for a recorded Err or panic and 0 for other outcomes; it exits 2 when\n"
+    "         the replay diverges; q or the end of debugger commands also exits 0 without checking the rest\n"
     "         --record NEW.salrec (with --debug, for an interrupted recording that records where it ended) saves the\n"
     "         session as a new recording once it resumes past that end: the replayed part and what ran after it, up\n"
     "         to a run to the end or a new interruption; a session that does not resume saves nothing\n"
@@ -317,7 +317,7 @@ int explore_schedules(const std::vector<salus::modules::File>& files, const Comm
     Discard discard;
     std::ostream sink(&discard);
     struct Outcome { unsigned count = 0; std::string path; };
-    std::map<std::optional<int>, Outcome> outcomes;
+    std::map<salus::EntryOutcome, Outcome> outcomes;
     std::optional<SchedulePath> path{std::in_place};
     std::optional<salus::Diagnostic> failure;
     bool depth_limited = false;
@@ -350,7 +350,9 @@ int explore_schedules(const std::vector<salus::modules::File>& files, const Comm
     for (const auto& [result, outcome] : outcomes) {
         if (comma) std::cout << ',';
         comma = true;
-        std::cout << "{\"result\":" << (result ? std::to_string(*result) : "null") << ",\"runs\":" << outcome.count
+        std::cout << "{\"result\":" << (result.kind == salus::EntryKind::Unit ? "null" : std::to_string(result.value));
+        if (result.kind == salus::EntryKind::Checked) std::cout << ",\"resultKind\":\"Result<void>\"";
+        std::cout << ",\"runs\":" << outcome.count
                   << ",\"schedulePath\":\"" << outcome.path << "\"}";
     }
     std::cout << ']';
@@ -458,11 +460,10 @@ int compile(const std::string& path, const std::string& source, const Command& c
         if (command.record || playback) {
             std::optional<std::filesystem::path> keep;
             if (command.keep_sources) keep = *command.keep_sources;
-            salus::cli::recorded_run(program, files, command.record, playback, command.input_file,
+            return salus::cli::recorded_run(program, files, command.record, playback, command.input_file,
                                      command.embed_input, command.action != Action::RunAst, command.action == Action::Debug,
                                      command.editor, command.hits ? &std::cerr : nullptr, options, keep, sources_from,
                                      command.resumed_notice, command.authenticate_sources);
-            return exit_ok;
         }
         if (command.expected) options.fingerprint = &*command.expected;
         std::optional<salus::coop::ScheduleRun> choices;
@@ -495,8 +496,7 @@ int compile(const std::string& path, const std::string& source, const Command& c
         // emit-llvm 출력을 libsalus_rt.a와 직접 링크한 실행 파일도 기록한다. emit-llvm --no-salus-runtime만 틀 없이
         // Salus 런타임을 부르지 않는 진입점을 낸다(런타임이 필요한 프로그램은 거부한다).
         auto recording = [&](const salus::mir::Module& module) {
-            const bool returns_i32 = module.functions.at(module.entry).result == salus::mir::Type::I32;
-            return salus::mir::NativeRecording{salus::cli::native_template(files, options, returns_i32),
+            return salus::mir::NativeRecording{salus::cli::native_template(files, options, module.entry_kind()),
                                                command.no_runtime};
         };
         if (command.explore) {
@@ -513,6 +513,7 @@ int compile(const std::string& path, const std::string& source, const Command& c
                 return salus::mir::run(module, sink, sink, command.hits ? &std::cerr : nullptr, opts);
             });
         }
+        salus::EntryOutcome outcome;
         switch (command.action) {
         case Action::Check:
         case Action::CheckLibrary: {
@@ -530,16 +531,16 @@ int compile(const std::string& path, const std::string& source, const Command& c
             return diagnostics.empty() ? exit_ok : exit_diagnosed;
         }
         case Action::RunAst:
-            salus::execute(program, std::cout, std::cerr, options);
+            outcome = salus::detail::execute_checked(salus::detail::analyze(program), std::cout, std::cerr, options);
             break;
         case Action::RunMir:
-            salus::mir::run(lower(false), std::cout, std::cerr,
-                            command.hits ? &std::cerr : nullptr, options);
+            outcome = salus::mir::run(lower(false), std::cout, std::cerr,
+                                      command.hits ? &std::cerr : nullptr, options);
             break;
         case Action::Debug:
             // 로더가 읽고 검사한 파일 묶음 그대로 디버깅한다. 시작 소스만 다시 파싱하지 않는다.
             salus::mir::debug(lower(true), program, files, command.editor, std::cout, std::cerr,
-                              command.hits ? &std::cerr : nullptr, options);
+                              command.hits ? &std::cerr : nullptr, options, &outcome);
             break;
         case Action::EmitLlvm: {
             const auto module = lower(false);
@@ -567,7 +568,7 @@ int compile(const std::string& path, const std::string& source, const Command& c
         }
         }
         std::cout.flush();
-        return exit_ok;
+        return outcome.status();
     } catch (const salus::replay::RecordError& error) {
         std::cerr << "salus: " << error.what() << '\n';
         return exit_usage;
@@ -759,6 +760,7 @@ int replay_body(int argc, char** argv, salus::cli::ResumedRecordNotice& notice) 
             }
             if (!r.input_boundaries.empty()) std::cout << ",\"inputBoundaries\":" << r.input_boundaries.size();
             if (r.source_store_id) std::cout << ",\"authenticatedSources\":true";
+            if (r.main_result) std::cout << ",\"mainResult\":\"" << (*r.main_result ? "ok" : "err") << '"';
             std::cout << "}\n";
             return exit_ok;
         }

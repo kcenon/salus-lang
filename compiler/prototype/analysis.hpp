@@ -128,6 +128,7 @@ bool is_checked_result(const Type& type);
 bool is_option(const Type& type);
 const Type& option_payload(const StructInfo& option);
 bool is_unit_result(const Type& type);
+bool is_main_result(const Type& type);
 const Type& result_success_type(const StructInfo& result);
 const Type& result_error_type(const StructInfo& result);
 
@@ -321,8 +322,8 @@ void collect_diagnostics(const Program& program, bool require_main, std::size_t 
                          std::vector<Diagnostic>& diagnostics, bool doc_omissions = false);
 // 선언 전체를 모으는 단계에서 분석을 중단했으면 false다. 본문 오류는 각 본문에서 복구한다.
 bool analyze_document(const Program& program, Analysis& analysis);
-std::optional<int> execute_checked(const Analysis& analysis, std::ostream& out, std::ostream& audit,
-                                   const RunOptions& options);
+EntryOutcome execute_checked(const Analysis& analysis, std::ostream& out, std::ostream& audit,
+                             const RunOptions& options);
 
 // 진단이 검사된 타입에 쓰는 표기다. 예: f64[mg] 또는 Phi<str>.
 std::string type_spelling(const Type& type);

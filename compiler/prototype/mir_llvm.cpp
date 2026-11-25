@@ -303,6 +303,9 @@ struct RuntimeUse {
     // 기록 틀을 넣은 모듈의 진입 래퍼다(태스크 모듈, 태스크 없는 모듈).
     bool tasks_main_native = false;
     bool native_main = false;
+    bool tasks_main_native_result = false;
+    bool native_main_result = false;
+    bool result_checked = false;
     // 다중 파일 모듈의 태스크 연산은 위치에 파일 번호를 더한 `_at` 진입점을 쓴다. 단일 파일 모듈은 이전과 같다.
     bool located = false;
     bool timed_open = false;
@@ -357,6 +360,7 @@ struct RuntimeUse {
             {hit_at, "declare void @salus_hit_at(ptr, ptr, i32, i32, i32)"},
             {result_unit, "declare void @salus_result_unit()"},
             {result_i32, "declare void @salus_result_i32(i32)"},
+            {result_checked, "declare void @salus_result_checked(i32, i32)"},
             {fabs, "declare double @llvm.fabs.f64(double)"},
             {array_new, "declare ptr @salus_array_new(i32, i32)"},
             {array_at, "declare ptr @salus_array_at(ptr, i32)"},
@@ -396,6 +400,8 @@ struct RuntimeUse {
             {tasks_main_located, "declare i32 @salus_tasks_main_located(i32, ptr, ptr, ptr, i32, i32, i32, i32, i32, ptr, ptr, ptr, ptr)"},
             {tasks_main_native, "declare i32 @salus_tasks_main_native(i32, ptr, ptr, ptr, i32, i32, i32, i32, i32, ptr, ptr, ptr, ptr, ptr, ptr, i64)"},
             {native_main, "declare i32 @salus_native_main(i32, ptr, ptr, ptr, i32, i32, ptr, i64)"},
+            {tasks_main_native_result, "declare i32 @salus_tasks_main_native_result(i32, ptr, ptr, ptr, i32, i32, i32, i32, i32, ptr, ptr, ptr, ptr, ptr, ptr, i64)"},
+            {native_main_result, "declare i32 @salus_native_main_result(i32, ptr, ptr, ptr, i32, i32, ptr, i64)"},
             {timed_open, task("declare i32 @salus_timed_open(i32, i32, i32)")},
             {scope_close, task("declare i32 @salus_scope_close(i32, i32, i32)")},
             {scope_expired, "declare i32 @salus_scope_expired(i32)"},
@@ -2535,6 +2541,43 @@ void emit_trace(const Function& entry, bool result, RuntimeUse& runtime, std::os
     out << "  call void @salus_result_i32(i32 %result)\n";
 }
 
+std::string emit_entry_call(const Context& ctx, std::ostream& out) {
+    const auto& module = ctx.module;
+    auto& runtime = ctx.runtime;
+    const auto result = module.functions[module.entry].result;
+    const std::string invocation = "call " + llvm_type(result) + ' ' + function_symbol(module.entry) + "(i32 1)";
+    if (result == Type::Unit) {
+        out << "  " << invocation << '\n';
+        return "0";
+    }
+    out << "  %result = " << invocation << '\n';
+    if (module.result_main) {
+        runtime.owned_cell = true;
+        out << "  %main.tag = call ptr @salus_owned_cell(ptr %result, i32 0)\n"
+               "  %main.status = load i32, ptr %main.tag\n";
+    }
+    if (module.owns(result)) {
+        runtime.owned_drop = true;
+        out << "  call void @salus_owned_drop(ptr %result, i32 0)\n";
+    } else if (is_array(result)) {
+        runtime.array_release = true;
+        out << "  call void @salus_array_release(ptr %result)\n";
+    } else if (ctx.dynamic_text && is_text_like(result)) {
+        runtime.text_release = true;
+        out << "  call void @salus_text_release(ptr %result)\n";
+    }
+    return module.result_main ? "%main.status" : result == Type::I32 ? "%result" : "0";
+}
+
+void emit_entry_report(const Context& ctx, bool trace, const std::string& status, std::ostream& out) {
+    if (ctx.module.result_main) {
+        ctx.runtime.result_checked = true;
+        out << "  call void @salus_result_checked(i32 " << status << ", i32 " << trace << ")\n";
+    } else {
+        emit_trace(ctx.module.functions[ctx.module.entry], trace, ctx.runtime, out);
+    }
+}
+
 // 기록 가능한 진입 래퍼가 받는 경로 상수 표다. 연결 순서(0번이 시작 소스)이고, 패닉 호출이 넘기는 경로와 같은
 // 상수를 가리키므로 런타임이 실패한 파일을 포인터로 찾는다. 다중 파일 태스크 모듈이 쓰던 @salus.sources와 같다.
 std::string emit_source_table(const Context& ctx, std::ostream& out) {
@@ -2552,36 +2595,21 @@ std::string template_args(const Context& ctx, const std::string& recording) {
 
 int schedule_order(const RunOptions& options) { return options.child_first ? 1 : options.newest_first ? 2 : 0; }
 
-// 기록 틀을 넣은 태스크 없는 모듈의 진입점이다. 썽크는 진입 함수를 실행해 i32 결과(그 밖의 결과는 0)를 돌려주고,
+// 기록 틀을 넣은 태스크 없는 모듈의 진입점이다. 썽크는 진입 함수의 i32, Result 상태 또는 void의 0을 돌려주고,
 // 런타임 래퍼가 인수(--record ...)를 읽은 뒤 되감기 모듈의 패닉을 잡는다. 기록 옵션이 없으면 인수를 읽지 않는다.
 void emit_recordable_main(const Context& ctx, bool result, const RunOptions& options, const std::string& recording,
                           std::ostream& out) {
     const Module& module = ctx.module;
     RuntimeUse& runtime = ctx.runtime;
-    const Function& entry = module.functions[module.entry];
     out << "define internal i32 " << kEntryThunk << "()" << ctx.attributes << " {\nentry:\n";
-    const std::string invocation = "call " + llvm_type(entry.result) + ' ' + function_symbol(module.entry) + "(i32 1)";
-    if (entry.result == Type::Unit) {
-        out << "  " << invocation << '\n';
-    } else {
-        out << "  %result = " << invocation << '\n';
-        if (module.owns(entry.result)) {
-            runtime.owned_drop = true;
-            out << "  call void @salus_owned_drop(ptr %result, i32 0)\n";
-        } else if (is_array(entry.result)) {
-            runtime.array_release = true;
-            out << "  call void @salus_array_release(ptr %result)\n";
-        } else if (ctx.dynamic_text && is_text_like(entry.result)) {
-            runtime.text_release = true;
-            out << "  call void @salus_text_release(ptr %result)\n";
-        }
-    }
-    emit_trace(entry, result, runtime, out);
-    out << "  ret i32 " << (entry.result == Type::I32 ? "%result" : "0") << "\n}\n\n";
+    const auto status = emit_entry_call(ctx, out);
+    emit_entry_report(ctx, result, status, out);
+    out << "  ret i32 " << status << "\n}\n\n";
     const std::string table = emit_source_table(ctx, out);
-    runtime.native_main = true;
+    (module.result_main ? runtime.native_main_result : runtime.native_main) = true;
     out << "define i32 @main(i32 %argc, ptr %argv)" << ctx.attributes << " {\nentry:\n";
-    out << "  %status = call i32 @salus_native_main(i32 %argc, ptr %argv, ptr " << kEntryThunk << ", " << table
+    out << "  %status = call i32 @salus_native_main" << (module.result_main ? "_result" : "")
+        << "(i32 %argc, ptr %argv, ptr " << kEntryThunk << ", " << table
         << ", i32 " << schedule_order(options) << ", " << template_args(ctx, recording) << ")\n";
     out << "  ret i32 %status\n}\n";
 }
@@ -2613,31 +2641,15 @@ void emit_self_contained_main(const Context& ctx, std::ostream& out) {
 void emit_main(const Context& ctx, bool result, std::ostream& out) {
     const Module& module = ctx.module;
     RuntimeUse& runtime = ctx.runtime;
-    const Function& entry = module.functions[module.entry];
     // 예외 기반 모듈(구조체나 동적 텍스트)은 프레임이 풀리고 해제된 뒤
     // salus_try_main에서 Salus 패닉을 잡는다.
     const bool guarded = ctx.owning;
     if (guarded) out << "define internal i32 " << kEntryThunk;
     else out << "define i32 @main";
     out << "()" << ctx.attributes << " {\nentry:\n";
-    const std::string invocation = "call " + llvm_type(entry.result) + ' ' + function_symbol(module.entry) + "(i32 1)";
-    if (entry.result == Type::Unit) {
-        out << "  " << invocation << '\n';
-    } else {
-        out << "  %result = " << invocation << '\n';
-        if (module.owns(entry.result)) {
-            runtime.owned_drop = true;
-            out << "  call void @salus_owned_drop(ptr %result, i32 0)\n";
-        } else if (is_array(entry.result)) {
-            runtime.array_release = true;
-            out << "  call void @salus_array_release(ptr %result)\n";
-        } else if (ctx.dynamic_text && is_text_like(entry.result)) {
-            runtime.text_release = true;
-            out << "  call void @salus_text_release(ptr %result)\n";
-        }
-    }
-    emit_trace(entry, result, runtime, out);
-    out << "  ret i32 0\n}\n\n";
+    const auto status = emit_entry_call(ctx, out);
+    emit_entry_report(ctx, result, status, out);
+    out << "  ret i32 " << (module.result_main ? status : "0") << "\n}\n\n";
     if (!guarded) return;
     runtime.try_main = true;
     out << "define i32 @main()" << ctx.attributes << " {\nentry:\n";
@@ -2683,7 +2695,9 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, const std::s
     RuntimeUse& runtime = ctx.runtime;
 
     std::string result_hook = "null";
-    if (options.result_trace != nullptr) {
+    if (module.result_main) {
+        result_hook = "@salus.result.checked";
+    } else if (options.result_trace != nullptr) {
         if (entry.result == Type::Unit) {
             runtime.result_unit = true;
             result_hook = std::string(kResultUnitShim);
@@ -2696,17 +2710,14 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, const std::s
     }
 
     out << "define internal i32 " << kEntryThunk << "()" << ctx.attributes << " {\nentry:\n";
-    const std::string invocation = "call " + llvm_type(entry.result) + ' ' + function_symbol(module.entry) + "(i32 1)";
-    if (entry.result == Type::Unit) {
-        out << "  " << invocation << '\n';
-        out << "  ret i32 0\n";
-    } else if (entry.result == Type::I32) {
-        out << "  %result = " << invocation << '\n';
-        out << "  ret i32 %result\n";
-    } else {
-        invalid("a task entry must return unit or i32");
+    const auto status = emit_entry_call(ctx, out);
+    out << "  ret i32 " << status << "\n}\n\n";
+
+    if (module.result_main) {
+        out << "define internal void " << result_hook << "(i32 %status)" << ctx.attributes << " {\nentry:\n";
+        emit_entry_report(ctx, options.result_trace != nullptr, "%status", out);
+        out << "  ret void\n}\n\n";
     }
-    out << "}\n\n";
 
     if (options.result_trace != nullptr && entry.result == Type::Unit) {
         out << "define internal void " << kResultUnitShim << "(i32 %ignored)" << ctx.attributes << " {\nentry:\n";
@@ -2715,7 +2726,7 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, const std::s
     }
 
     // 기록 틀을 넣은 모듈은 파일 수와 상관없이 경로 표와 두 적중 훅 자리를 받는 래퍼 하나를 쓴다.
-    if (recording) {
+    if (recording || module.result_main) {
         const std::string table = emit_source_table(ctx, out);
         if (ctx.hits) {
             if (ctx.located()) runtime.hit_at = true;
@@ -2727,12 +2738,14 @@ void emit_tasks_main(const Context& ctx, const RunOptions& options, const std::s
             ? "ptr " + ctx.pool.c_string(coop::format_schedule_path(options.choices->prefix())) : "ptr null";
         const std::string fingerprint = options.choices && options.fingerprint
             ? "ptr " + ctx.pool.c_string(options.fingerprint->encode()) : "ptr null";
-        runtime.tasks_main_native = true;
+        (module.result_main ? runtime.tasks_main_native_result : runtime.tasks_main_native) = true;
         out << "define i32 @main(i32 %argc, ptr %argv)" << ctx.attributes << " {\nentry:\n";
-        out << "  %status = call i32 @salus_tasks_main_native(i32 %argc, ptr %argv, ptr " << kEntryThunk << ", "
+        out << "  %status = call i32 @salus_tasks_main_native" << (module.result_main ? "_result" : "")
+            << "(i32 %argc, ptr %argv, ptr " << kEntryThunk << ", "
             << table << ", " << position_args(entry.pos) << ", i32 " << schedule_order(options) << ", i32 "
             << (options.task_trace != nullptr ? 1 : 0) << ", ptr " << legacy << ", ptr " << located << ", ptr "
-            << result_hook << ", " << path << ", " << fingerprint << ", " << template_args(ctx, *recording) << ")\n";
+            << result_hook << ", " << path << ", " << fingerprint << ", "
+            << template_args(ctx, recording ? *recording : std::string{}) << ")\n";
         out << "  ret i32 %status\n}\n";
         return;
     }

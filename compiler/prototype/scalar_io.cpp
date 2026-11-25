@@ -1,4 +1,5 @@
 #include "scalar_io.hpp"
+#include "syntax.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -9,6 +10,20 @@
 #include <sstream>
 
 namespace salus {
+
+void report_entry_outcome(EntryOutcome result, std::ostream& audit, std::ostream* trace) {
+    if (result.status() != 0) {
+        audit << "salus: [E_MAIN_ERR] main returned Err\n";
+        audit.flush();
+    }
+    if (!trace) return;
+    switch (result.kind) {
+    case EntryKind::Unit: *trace << "result unit\n"; break;
+    case EntryKind::I32: *trace << "result i32:" << result.value << '\n'; break;
+    case EntryKind::Checked: *trace << "result Result<void>:" << (result.value == 0 ? "ok\n" : "err\n"); break;
+    }
+    trace->flush();
+}
 
 // 크기를 서식화한다. 정확한 정수는 소수부 없이, 그 밖에는 왕복 변환이 보장되는
 // 가장 짧은 일반형 표현으로 나타낸다. 로캘과 무관하다.

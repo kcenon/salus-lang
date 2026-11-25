@@ -755,3 +755,23 @@ python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k dotted
 python3 -IB tests/doc/test_compiler_examples.py -k external_module
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
+
+## `Result<void>` 진입점
+
+무인자 동기·비동기 `main() -> Result<void>`에서 명시적 `Ok(())`와 본문 끝의 암묵적 `Ok()`를 실행했다. 내장 `Error`의 직접 반환과 실제 `await` 다음의 `?` 오류 전파에서 AST·MIR·네이티브 모두 정리를 마친 뒤 고정 진단과 종료 코드 1을 냈다. 기존 `void`와 `i32`의 성공 종료 코드는 0이다. 결과 추적·기록·재생·스케줄 탐색은 `Ok`·`Err`·패닉을 구별한다. 사용자 오류 타입, 값 있는 성공 타입과 매개변수가 있는 진입점은 거부한다. [실행 정책](../usage.md#진입점의-결과) · [회귀 시험](../../tests/prototype/test_cli.py)
+
+같은 원문 해시와 외부 모듈 목록에서 `b050841`과 달라진 원문은 아래 두 건이다. 모듈 등록을 끈 대조는 각각 52행 8열, 81행 8열의 `E_MODULE_UNSUPPORTED`로 유지된다.
+
+| 원문 | 이전의 첫 진단 | 지금의 첫 진단 |
+|---|---|---|
+| README | 59행 27열의 `main` 반환형 `E_TYPE` | 60행 39열의 `env::get`에서 `E_NAME`. 현재 문맥은 그 호출을 연결하지 않는다. |
+| §6.2 | 84행 27열의 `main` 반환형 `E_TYPE` | 89행 17열의 `sop::STORAGE_ALL`에서 `E_SYNTAX`. 한정된 함수 경로로 읽혀 인자 목록을 요구한다. |
+
+§5.2의 138행 13열 `async move` 진단은 그대로다. 설계 문법은 안내서를 포함해 129/129다. 원문 98건의 시제품 분류는 일반 통과 58건, 기대 진단 일치 4건, 차단 29건, 불일치 0건, 유보 7건이다. §6.2의 두 번째 진단이 처음으로 올라와 첫 진단이 `E_SYNTAX`인 원문은 18건에서 19건이 됐다. [원문 대조](../../tests/doc/test_compiler_examples.py)
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k test_checked_main
+python3 -IB tests/doc/test_compiler_examples.py -k external_module
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```

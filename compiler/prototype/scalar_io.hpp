@@ -15,6 +15,9 @@ std::string format_number(double value);
 std::string format_point(std::string_view type_name, const std::array<double, 3>& mm);
 std::string audit_line(std::string_view label);
 
+struct EntryOutcome;
+void report_entry_outcome(EntryOutcome result, std::ostream& audit, std::ostream* trace);
+
 // 줄 읽기와 UTF-8 검사를 공유해 엔진별로 EOF나 잘못된 입력을 다르게 다루는 일을 막는다.
 bool read_text_line(std::istream& input, std::string& line);
 bool valid_utf8(std::string_view value);

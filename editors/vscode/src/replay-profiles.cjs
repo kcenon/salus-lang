@@ -93,7 +93,8 @@ function parseExploreReport({error, stdout, stderr}, level) {
     if (!status || report?.status !== status || !Number.isSafeInteger(report.runs) || report.runs < 1 ||
         (level !== "plain" && !validFingerprint(report.fingerprint)) ||
         !Array.isArray(report.outcomes) || !report.outcomes.every(o => o && validPath(o.schedulePath) &&
-          (o.result === null || Number.isInteger(o.result)) && Number.isSafeInteger(o.runs) && o.runs > 0) ||
+          (o.result === null || Number.isInteger(o.result)) && validResultKind(o) &&
+          Number.isSafeInteger(o.runs) && o.runs > 0) ||
         !validLinked(report.linked, level === "negotiated") ||
         (status === "panic" && (!validPath(report.failure?.schedulePath) || !Number.isSafeInteger(report.failure.line) ||
           !validFailureFile(report.failure, report.linked)))) {
@@ -257,6 +258,8 @@ function listedPoints(reloads, sources) {
 
 // 세 질의에 공통인 판별이다. points는 교체 지점의 {count, valid}이고 필드가 없으면 undefined, 모양이 틀리면 null이다.
 function classify(info, negotiated, points) {
+  if (info?.mainResult !== undefined &&
+      (!["ok", "err"].includes(info.mainResult) || info.interrupted === true)) return undefined;
   const mode = classifyLegacy(info, negotiated, points);
   if (info?.authenticatedSources === undefined) return mode;
   if (info.authenticatedSources !== true || info.engine !== "mir") return undefined;
@@ -659,6 +662,11 @@ function reportFileName(value, encoding) {
 // 이름에 넣는 파일 이름이 VS Code의 변수 치환 단계를 거치지 않게 한다(프로그램 이름과 같은 규칙).
 const literalName = name => name.replace(/\$\{/g, "%24{");
 
+const validResultKind = outcome => outcome.resultKind === undefined ||
+  (outcome.resultKind === "Result<void>" && !outcome.panic && (outcome.result === 0 || outcome.result === 1));
+const resultLabel = outcome => outcome.resultKind === "Result<void>"
+  ? (outcome.result === 0 ? "Ok()" : "Err") : outcome.result ?? "()";
+
 // 로컬 모듈을 연결한 프로그램의 패닉 기록은 탐색 보고서의 failure.file(과 "hex"이면 fileEncoding)을 그대로 담는다.
 // 행 번호가 어느 파일의 것인지 이름에 보여 주기 위한 값이며, 실행 인수에는 쓰지 않는다. 단일 소스 기록에는 없다.
 const validRecordFile = record => record.file === undefined ? record.fileEncoding === undefined
@@ -667,7 +675,7 @@ const validRecordFile = record => record.file === undefined ? record.fileEncodin
 // 선택한 스케줄과 그 입력·지문을 한 프로필에 둔다. 경로 문자열만 복사해 다른 소스나 입력으로 실행하는 실수를 줄인다.
 function makeProfile(record, folder) {
   const where = record.panic && record.file !== undefined ? literalName(reportFileName(record.file, record.fileEncoding)) + " " : "";
-  const outcome = record.panic ? `패닉 ${where}${record.line}행` : `반환 ${record.result ?? "()"}`;
+  const outcome = record.panic ? `패닉 ${where}${record.line}행` : `반환 ${resultLabel(record)}`;
   return {
     type: "salus", request: "launch", name: `Salus 재현 · ${literalName(path.basename(record.program))} · ${outcome}`,
     program: configPath(record.program, folder),
@@ -683,6 +691,7 @@ function recordKey(record) {
   const fields = [record.uri, record.input ?? null, record.pathToken, record.fingerprint,
     record.panic, record.panic ? record.line : record.result];
   if (record.file !== undefined) fields.push(record.file, record.fileEncoding ?? null);
+  if (record.resultKind !== undefined) fields.push(record.resultKind);
   return digest(JSON.stringify(fields));
 }
 
@@ -720,6 +729,7 @@ async function profiles(directory, include, folder) {
     try { record = JSON.parse(await fs.readFile(path.join(directory, name), "utf8")); }
     catch (error) { if (error.code === "ENOENT" || error instanceof SyntaxError) continue; throw error; }
     if (!record || typeof record.uri !== "string" || typeof record.program !== "string" || !validRecordFile(record) ||
+        !validResultKind(record) ||
         recordKey(record) !== key || !include(record.uri)) continue;
     const config = makeProfile(record, folder);
     const shortName = config.name + " · " + key.slice(-12);
@@ -734,5 +744,5 @@ async function profiles(directory, include, folder) {
   return entries;
 }
 
-module.exports = { configPath, readConfigPath, validReportPath, validFingerprint, validPath, recordingMode, summaryMode,
+module.exports = { configPath, readConfigPath, validReportPath, validFingerprint, validPath, recordingMode, summaryMode, resultLabel,
   readRecordingInfo, INFO_MAX_BYTES, SUMMARY_MAX_BYTES, KILL_GRACE_MS, reportFileName, exploreReport, makeProfile, saveRecord, removeRecord, profiles };

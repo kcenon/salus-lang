@@ -160,7 +160,7 @@ void check_end(const Recording& r) {
     if (!r.end) return;
     using Kind = SessionEnd::Kind;
     const auto& e = *r.end;
-    if (!r.interrupted || !r.mir || r.failure || r.result || (!r.reloads.empty() && !r.sequenced) ||
+    if (!r.interrupted || !r.mir || r.failure || r.result || r.main_result || (!r.reloads.empty() && !r.sequenced) ||
         static_cast<unsigned>(e.kind) > static_cast<unsigned>(Kind::Input)) invalid();
     const auto started = static_cast<std::size_t>(
         std::ranges::count_if(r.reloads, [](const ReloadPoint& m) { return m.task == 0; }));
@@ -206,6 +206,7 @@ std::string encode_recording(const Recording& r) {
     // 다른 파일의 실패 위치와 교체 지점의 판 해시는 v1에 없다.
     // 순번 표지는 리로드를 적용한 MIR 디버그 세션의 기록에만 쓴다(연결한 프로그램 v2와 단일 소스 v1).
     if (r.sequenced && (r.reloads.empty() || !r.mir)) invalid();
+    if (r.main_result && (r.failure || r.result || r.interrupted)) invalid();
     if (linked) {
         check_sources(r.sources);
         if ((!r.reloads.empty() && !r.mir) || (r.interrupted && (!r.mir || r.failure || r.result)) ||
@@ -246,7 +247,7 @@ std::string encode_recording(const Recording& r) {
     if (r.embedded_input) out.append(*r.embedded_input);
     // 끝난 자리를 담은 중단 기록(v2)의 결과 바이트는 3이다. 종류(1)·순번(8)·태스크(8)·프레임 리비전(4)·파일 번호(4)·행(4)·열(4)·
     // 끝난 때까지 관찰한 사건 수(4)가 뒤따른다.
-    number(out, r.end ? 3 : r.failure ? 2 : r.result ? 1 : 0, 1);
+    number(out, r.end ? 3 : r.failure ? 2 : r.result ? 1 : r.main_result ? (*r.main_result ? 4 : 5) : 0, 1);
     if (r.end) {
         const auto& e = *r.end;
         number(out, static_cast<unsigned>(e.kind), 1);
@@ -366,6 +367,9 @@ Recording decode_recording(std::string_view payload, unsigned version) {
                                              column > std::numeric_limits<int>::max()))) invalid();
         r.failure = Recording::Failure{static_cast<std::uint32_t>(file), static_cast<std::uint32_t>(line),
                                        static_cast<std::uint32_t>(column)};
+    } else if (outcome == 4 || outcome == 5) {
+        if (r.interrupted) invalid();
+        r.main_result = outcome == 4;
     } else if (outcome != 0) invalid();
     const auto count = in.number();
     if (count > coop::ScheduleTape::kMaxEvents || count > in.rest.size() / 17) invalid();
@@ -429,11 +433,12 @@ constexpr std::string_view native_template_header = "SALNAT01";
 } // namespace
 
 // 빌드 틀은 기록과 같은 직렬화(encode_recording)를 쓴다. 실행할 때 같은 판독기로 검사하므로 두 형식이 어긋나지 않는다.
-std::string encode_native_template(const Recording& r, bool returns_i32) {
-    if (!r.native || r.input_size || r.embedded_input || !r.events.empty() || r.failure || r.result) invalid_template();
+std::string encode_native_template(const Recording& r, EntryKind entry_kind) {
+    if (!r.native || r.input_size || r.embedded_input || !r.events.empty() || r.failure || r.result || r.main_result)
+        invalid_template();
     std::string out(native_template_header);
     out.push_back(static_cast<char>(r.version()));
-    out.push_back(returns_i32 ? 1 : 0);
+    out.push_back(static_cast<char>(entry_kind));
     return out + encode_recording(r);
 }
 
@@ -442,7 +447,7 @@ NativeTemplate decode_native_template(std::string_view bytes) {
         invalid_template();
     const auto version = static_cast<unsigned char>(bytes[native_template_header.size()]);
     const auto kind = static_cast<unsigned char>(bytes[native_template_header.size() + 1]);
-    if ((version != 1 && version != 2) || kind > 1) invalid_template();
+    if ((version != 1 && version != 2) || kind > static_cast<unsigned>(EntryKind::Checked)) invalid_template();
     NativeTemplate t;
     try {
         t.recording = decode_recording(bytes.substr(native_template_header.size() + 2), version);
@@ -450,8 +455,9 @@ NativeTemplate decode_native_template(std::string_view bytes) {
         invalid_template();
     }
     const auto& r = t.recording;
-    if (!r.native || r.input_size || r.embedded_input || !r.events.empty() || r.failure || r.result) invalid_template();
-    t.returns_i32 = kind == 1;
+    if (!r.native || r.input_size || r.embedded_input || !r.events.empty() || r.failure || r.result || r.main_result)
+        invalid_template();
+    t.entry_kind = static_cast<EntryKind>(kind);
     return t;
 }
 

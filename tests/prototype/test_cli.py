@@ -12221,6 +12221,121 @@ async fn main() {
                 old = self.old(baseline, "replay", record, *query, state=state)
                 self.assertEqual((old.returncode, old.stdout, old.stderr), (2, b"", b"salus: invalid or unsupported recording\n"))
 
+    def test_checked_main_runs_and_cleans_up_on_all_engines(self):
+        guard = 'struct Guard { name: str; ~Guard() { trace::audit(self.name); } }\n'
+        fail = 'Err(Error::OutOfRange(739, 0, 1))'
+        checked_error = "salus: [E_MAIN_ERR] main returned Err\n"
+        for declaration, status, audit, kind in (
+            ('fn main() -> Result<void> { let g = Guard { name: "main" }; return Ok(()); }', 0, "audit:main\n", "ok"),
+            ('async fn main() -> Result<(), Error> { time::sleep_until(2).await; }', 0, "", "ok"),
+            ('fn main() -> Result<void> { let g = Guard { name: "main" }; ' + fail + ' }', 1, "audit:main\n", "err"),
+            ('async fn step() -> Result<void> { let g = Guard { name: "step" }; time::sleep_until(2).await; ' + fail +
+             ' }\nasync fn main() -> Result<void> { let g = Guard { name: "main" }; '
+             'step().await?; io::println("unreachable"); }', 1, "audit:step\naudit:main\n", "err"),
+            ('fn main() -> Result<void> { let g = Guard { name: "main" };\n    assert(false);\n}',
+             1, "audit:main\n", None),
+        ):
+            with self.subTest(declaration=declaration):
+                self.write("module main_test;\n" + guard + declaration + "\n")
+                stderr = audit
+                if kind is None:
+                    stderr += f"{self.source}:4:5: [E_RUNTIME] assertion failed\n"
+                else:
+                    if status: stderr += checked_error
+                    stderr += f"result Result<void>:{kind}\n"
+                for engine in ("ast", "mir"):
+                    ran = invoke("run", "--engine", engine, "--trace-result", self.source)
+                    self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (status, "", stderr))
+                executable = self.source.with_name("checked-main")
+                built = invoke("build", "--trace-result", "-o", executable, self.source)
+                self.assertEqual((built.returncode, built.stdout, built.stderr), (0, "", ""))
+                ran = self.run_native(executable)
+                self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (status, b"", stderr.encode()))
+
+    def test_checked_main_requires_builtin_error_void_and_no_parameters(self):
+        for text, message in (
+            ("fn main(x: i32) -> Result<void> { Ok() }", "must take no parameters"),
+            ("fn main() -> Result<i32> { Ok(1) }", "got Result<i32>"),
+            ("fn main() -> Result<_> { Ok(1) }", "got Result<_>"),
+            ("enum Problem { Failed } fn main() -> Result<void, Problem> { Err(Problem::Failed) }",
+             "with the built-in Error type"),
+            ("enum Error { Failed } async fn main() -> Result<void, Error> { Err(Error::Failed) }",
+             "with the built-in Error type"),
+        ):
+            with self.subTest(text=text):
+                self.write("module main_test;\n" + text + "\n")
+                run = invoke("check", self.source)
+                self.assertEqual((run.returncode, run.stdout), (1, ""))
+                self.assertIn("[E_TYPE]", run.stderr)
+                self.assertIn(message, run.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "recording is supported on macOS and Linux")
+    def test_checked_main_recording_preserves_outcome_across_engines(self):
+        state = self.key_state()
+        executable = self.source.with_name("checked-main")
+        for name, declared, body, status, trace in (
+            ("ok", "Result<void>", "time::sleep_until(1).await;", 0, b"result Result<void>:ok\n"),
+            ("err", "Result<void>", "time::sleep_until(1).await; Err(Error::OutOfRange(739, 0, 1))",
+             1, b"salus: [E_MAIN_ERR] main returned Err\nresult Result<void>:err\n"),
+            ("i32", "i32", "time::sleep_until(1).await; 1", 0, b"result i32:1\n"),
+            ("panic", "Result<void>", "time::sleep_until(1).await; assert(false);", 1, None),
+        ):
+            source = f"module main_test;\nasync fn main() -> {declared} {{ {body} }}\n"
+            self.write(source)
+            if trace is None:
+                column = source.splitlines()[1].index("assert") + 1
+                trace = f"{self.source}:2:{column}: [E_RUNTIME] assertion failed\n".encode()
+            built = invoke("build", "--trace-result", "-o", executable, self.source)
+            self.assertEqual((built.returncode, built.stderr), (0, ""))
+            for engine in ("ast", "mir", "native"):
+                with self.subTest(name=name, engine=engine):
+                    record = self.source.with_name(f"{name}-{engine}.salrec")
+                    if engine == "native":
+                        first = self.run_native(executable, "--record", record, state=state)
+                    else:
+                        first = self.recorded("run", "--engine", engine, "--record", record, "--trace-result",
+                                              self.source, state=state)
+                    self.assertEqual((first.returncode, first.stdout, first.stderr), (status, b"", trace))
+                    info = self.recorded("replay", record, "--info", "--debug-sources", "1", "--summary", state=state)
+                    self.assertEqual((info.returncode, info.stderr), (0, b""))
+                    self.assertEqual(json.loads(info.stdout).get("mainResult"), name if name in ("ok", "err") else None)
+                    for replay in ("ast", "mir"):
+                        again = self.recorded("replay", record, "--engine", replay, "--trace-result", state=state)
+                        self.assertEqual((again.returncode, again.stdout, again.stderr), (status, b"", trace))
+                    if name == "err":
+                        debug = self.recorded("replay", record, "--debug", "--trace-result",
+                                              stdin=b"continue\n", state=state)
+                        self.assertEqual((debug.returncode, debug.stdout), (1, b""))
+                        self.assertIn(trace + b"[program finished]\n", debug.stderr)
+
+    def test_checked_main_exploration_distinguishes_both_variants_and_panic(self):
+        source = ("module main_test;\n"
+                  "async fn set(cell: AtomicI32) { cell.store(1); }\n"
+                  "async fn main() -> Result<void> {\n"
+                  "    let cell = AtomicI32::new(0);\n"
+                  "    var seen: i32 = 0;\n"
+                  "    task::scope(async |s| { s.spawn(set(cell)); seen = cell.load(); }).await;\n"
+                  "    if seen == 0 { Ok() } else { ACTION Err(Error::OutOfRange(739, 0, 1)) }\n"
+                  "}\n")
+        for suffix, status in (("", "complete"), ("assert(false);", "panic")):
+            self.write(source.replace("ACTION", suffix))
+            for engine in ("ast", "mir"):
+                with self.subTest(engine=engine, status=status):
+                    run = invoke("run", "--engine", engine, "--explore-schedules", self.source)
+                    report = json.loads(run.stdout)
+                    self.assertEqual((run.returncode, report["status"]), (int(status == "panic"), status))
+                    if status == "panic":
+                        self.assertIn("[E_RUNTIME] assertion failed", run.stderr)
+                        self.assertEqual(report["failure"]["code"], "E_RUNTIME")
+                    else:
+                        self.assertEqual(run.stderr, "")
+                        self.assertEqual({(item["resultKind"], item["result"]) for item in report["outcomes"]},
+                                         {("Result<void>", 0), ("Result<void>", 1)})
+                        for item in report["outcomes"]:
+                            replay = invoke("run", "--engine", engine, "--schedule-path", item["schedulePath"], self.source)
+                            self.assertEqual((replay.returncode, replay.stdout, replay.stderr),
+                                             (item["result"], "", "salus: [E_MAIN_ERR] main returned Err\n" if item["result"] else ""))
+
     def test_exploration_finds_a_lost_update_and_replays_it_on_all_three_engines(self):
         source = ROOT / "examples/lost_update.sal"
         for order in ("receiver-first", "sender-first", "deadline-first", "store-first", "load-first"):

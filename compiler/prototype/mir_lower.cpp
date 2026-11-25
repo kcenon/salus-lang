@@ -1602,6 +1602,7 @@ Module lower(const salus::Program& program, const detail::Analysis& analysis, bo
         if (info.builtin == detail::Builtin::ClockNow) module.tasks = true; // 동기 진입점에서도 유효하다.
     }
     module.entry = analysis.main ? ids.at(analysis.main) : none;
+    module.result_main = analysis.main && detail::is_main_result(analysis.signatures.at(analysis.main).result);
     // 명목 타입을 낮추면 필드를 통해 도달하는 것을 포함해 그 소멸자가 대기열에 들어간다.
     // 사용되지 않는 struct 선언에는 생성 코드가 필요 없다.
     for (Index n = 0; n < declarations.size(); ++n) {

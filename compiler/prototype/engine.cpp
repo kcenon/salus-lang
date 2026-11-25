@@ -1597,10 +1597,9 @@ private:
                  "`main` must take no parameters but declares " + plural_arguments(fn.params.size()) +
                      "; declare it as `fn main()`");
         }
-        if (sig.result.kind != Kind::Void && sig.result.kind != Kind::Int32) {
+        if (sig.result.kind != Kind::Void && sig.result.kind != Kind::Int32 && !is_main_result(sig.result)) {
             fail(fn.result.pos, "E_TYPE",
-                 "`main` must return void or i32 but is declared to return " + type_text(sig.result) +
-                     "; remove the `-> " + type_text(sig.result) + "` annotation or declare `-> i32`");
+                 "`main` must return void, i32 or Result<void> with the built-in Error type, got " + type_text(sig.result));
         }
         analysis_.main = &fn;
     }
@@ -5816,9 +5815,10 @@ public:
                                    std::vector<Value> args, Position pos, bool mask_output = false) {
         Interpreter interpreter(analysis, in, out, audit, scheduler, mask_output);
         const Value result = co_await interpreter.call(fn, std::move(args), pos);
+        const auto& type = analysis.signatures.at(&fn).result;
+        const int value = is_main_result(type) ? result.object->slots.front().integer : result.integer;
         interpreter.drain(0);
-        // i32 결과는 그대로 반환하고, void(생성된 자식 포함)는 0을 낸다.
-        co_return result.integer;
+        co_return value;
     }
 
     coop::Routine<int> run_cell(const Statement& st, Env& env, std::string& result) {
@@ -7336,6 +7336,10 @@ bool detail::is_unit_result(const Type& type) {
         type.structure->variants.front().fields.empty();
 }
 
+bool detail::is_main_result(const Type& type) {
+    return type.kind == Kind::Struct && type.structure == checked_result_type(false).structure;
+}
+
 const detail::Type& detail::result_success_type(const StructInfo& result) {
     static const Type unit;
     const auto& fields = result.variants.front().fields;
@@ -7464,21 +7468,20 @@ void execute(const Program& checked_program, std::ostream& out, std::ostream& au
     detail::execute_checked(detail::analyze(checked_program), out, audit, options);
 }
 
-std::optional<int> detail::execute_checked(const Analysis& analysis, std::ostream& out, std::ostream& audit,
-                                           const RunOptions& options) {
+EntryOutcome detail::execute_checked(const Analysis& analysis, std::ostream& out, std::ostream& audit,
+                                     const RunOptions& options) {
     if (analysis.live_io && (options.tape || options.choices))
         fail(analysis.main->pos, "E_RUNTIME", "binary I/O is unavailable in recording, replay or schedule exploration");
     coop::Scheduler scheduler(options);
     const Function& main = *analysis.main;
     auto& in = options.input ? *options.input : std::cin;
     const int result = scheduler.run(Interpreter::task(analysis, in, out, audit, scheduler, main, {}, main.pos), main.pos);
-    const bool returns_i32 = analysis.signatures.at(&main).result.kind == Kind::Int32;
-    if (options.result_trace != nullptr) {
-        out.flush(); // 프로그램 출력이 먼저 온다.
-        *options.result_trace << (returns_i32 ? "result i32:" + std::to_string(result) + "\n" : "result unit\n");
-        options.result_trace->flush();
-    }
-    return returns_i32 ? std::optional{result} : std::nullopt;
+    const auto& type = analysis.signatures.at(&main).result;
+    const EntryOutcome outcome{is_main_result(type) ? EntryKind::Checked :
+        type.kind == Kind::Int32 ? EntryKind::I32 : EntryKind::Unit, result};
+    if (options.result_trace || outcome.status()) out.flush();
+    report_entry_outcome(outcome, audit, options.result_trace);
+    return outcome;
 }
 
 void execute(const Program& checked_program, std::ostream& out, std::ostream& audit) {

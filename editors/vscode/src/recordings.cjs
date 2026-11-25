@@ -191,7 +191,9 @@ async function replayRecording(target, supplied) {
     if (!input) return;
   }
   const config = {
-    name: "Salus 기록 재생 · " + path.basename(replayFile), type: "salus", request: "launch",
+    name: "Salus 기록 재생 · " + path.basename(replayFile) +
+      (info.mainResult === undefined ? "" : info.mainResult === "ok" ? " · Ok()" : " · Err"),
+    type: "salus", request: "launch",
     program: target.source, replayFile, ...(input ? { replayInput: sessionPath(input) } : {}),
     ...(stored ? { sourcesFrom: sessionPath(sourcesFrom) } : {}),
     ...(info.authenticatedSources ? { requireSourceAuth: true } : {})

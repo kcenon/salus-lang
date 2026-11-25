@@ -1475,7 +1475,7 @@ bool editor_channels_open() {
 // 스케줄 경로를 따르는 실행과 재생은 고정한 소스로 디버깅한다(본문 교체 없음). 일반 세션과 기록하는 세션은 본문을
 // 교체하며, 기록하는 세션은 적용한 판마다 교체 지점을 reloads에 남긴다.
 bool debug(const Module& module, const Program& program, const std::vector<modules::File>& files, bool editor,
-           std::ostream& out, std::ostream& audit, std::ostream* hits, const RunOptions& options, std::optional<int>* result,
+           std::ostream& out, std::ostream& audit, std::ostream* hits, const RunOptions& options, EntryOutcome* result,
            bool playback, std::vector<ReloadPoint>* reloads, const std::function<void()>& settle,
            const std::function<void()>& establish, EditorInput* input, Revisions* revisions, Ending* ending) {
     if (ending && ending->expected && !playback) throw std::logic_error("mir::debug: a recorded end replays only in playback");

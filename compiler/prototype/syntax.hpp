@@ -393,12 +393,21 @@ inline bool is_inclusive_range(std::string_view op) {
     return op == "..=";
 }
 
+enum class EntryKind : std::uint8_t { Unit, I32, Checked };
+
+struct EntryOutcome {
+    EntryKind kind = EntryKind::Unit;
+    int value = 0; // i32 반환값 또는 Checked의 0(Ok)/1(Err).
+    int status() const { return kind == EntryKind::Checked ? value : 0; }
+    auto operator<=>(const EntryOutcome&) const = default;
+};
+
 // 협력형 태스크 런타임의 스케줄링 옵션이며, 드라이버가 소유한다.
 struct RunOptions {
     bool child_first = false;            // 생성된 자식을 부모를 재개하기 전에 실행한다.
     std::ostream* task_trace = nullptr;  // 선택적인 스케줄러 추적 싱크다.
     bool newest_first = false;           // 새로 생성된 자식을 더 오래된 준비 태스크보다 앞에 넣는다.
-    std::ostream* result_trace = nullptr; // 선택적인 진입점 성공 결과다.
+    std::ostream* result_trace = nullptr; // 패닉 없이 돌아온 진입점의 선택적 결과 추적이다.
     coop::ScheduleRun* choices = nullptr; // 협력형 스케줄링 지점에서 선택적으로 탐색하거나 재생한다.
     coop::ScheduleTape* tape = nullptr;    // 실제 디스패치와 시계 점프를 관찰하거나 재생한다.
     std::istream* input = nullptr;        // 이번 실행의 고정 입력이다. 없으면 프로그램 stdin을 사용한다.
