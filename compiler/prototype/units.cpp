@@ -8,6 +8,7 @@
 //   압력          : mm[Hg]                   (UCUM 2.2: 133322 g/(m·s²))
 //   온도          : K, [degR]                비율 단위 ([degR] = 5/9 K)
 //                   Cel, [degF]              오프셋 눈금의 점 단위
+//   별칭          : mcg는 ug로 정규화한다.
 //
 // 온도 환산은 켈빈을 기준으로 UCUM이 정한 배율과 오프셋을 적용한다.
 //   T[K] = 1   * T[Cel]  + 27315/100
@@ -25,7 +26,7 @@
 //                                             대괄호 안에는 공백을 쓸 수 없다)
 // 연산자는 엄격히 왼쪽에서 오른쪽으로 적용되므로 "mg/kg/h" == mg * kg^-1 * h^-1이다.
 //
-// Unit::symbols는 원자의 철자(대괄호 원자는 대괄호를 유지한다)를
+// Unit::symbols는 원자의 정규 철자(대괄호 원자는 대괄호를 유지한다)를
 // 0이 아닌 지수에 대응시킨다. 같은 철자만 상쇄되며(mg/g는 mg/g로 남는다),
 // "1"은 아무것도 기여하지 않는다. parse_unit과 combine_units만 값을 생성하므로
 // 저장된 모든 기호는 지수가 +/-kMaxExponent 범위 안에 있는 알려진 원자이고,
@@ -197,7 +198,7 @@ std::string suggestion_for(std::string_view symbol) {
     };
     static constexpr Hint kHints[] = {
         {"ml", "mL"},         {"ML", "mL"},         {"l", "L"},
-        {"mcg", "ug"},        {"µg", "ug"},         {"μg", "ug"},
+        {"µg", "ug"},         {"μg", "ug"},
         {"G", "g"},           {"KG", "kg"},         {"Kg", "kg"},
         {"hr", "h"},          {"hrs", "h"},         {"sec", "s"},
         {"mins", "min"},      {"MG", "mg"},         {"Mg", "mg"},
@@ -392,7 +393,10 @@ private:
     void apply_symbol(Unit& unit, std::string_view symbol, bool divide,
                       std::size_t offset, std::size_t terms) {
         if (symbol == "1") return;
-        const Atom* atom = find_atom(symbol);
+        if (symbol == "cc") {
+            fail(pos_, "forbidden unit abbreviation 'cc' " + location(offset) + "; use 'mL' instead");
+        }
+        const Atom* atom = find_atom(symbol == "mcg" ? "ug" : symbol);
         if (atom == nullptr) {
             if (symbol.find_first_not_of("0123456789") == std::string_view::npos) {
                 fail(pos_, "numeric factor '" + display(symbol) + "' " +
@@ -406,7 +410,7 @@ private:
         if (!atom->difference.empty() && (terms != 1 || divide || !at_end())) {
             fail_point_compound(symbol);
         }
-        add_exponent(unit.symbols, std::string(symbol), divide ? -1 : 1, pos_);
+        add_exponent(unit.symbols, std::string(atom->symbol), divide ? -1 : 1, pos_);
     }
 
     std::string_view text_;

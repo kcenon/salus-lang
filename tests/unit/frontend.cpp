@@ -458,6 +458,12 @@ struct UnitRow {
 constexpr UnitRow kUnits[] = {
     {"unit-empty", "", "1", "빈 단위는 무차원 1이다"},
     {"unit-mass", "mg", "mg", "단일 기호"},
+    {"unit-mcg", "mcg", "ug", "단위 표지에 정규 기호만 보관한다"},
+    {"unit-mcg-compound", "mcg/mL", "ug/mL", "복합 단위에서도 원자 하나를 정규화한다"},
+    {"unit-mcg-cancel", "mcg/ug", "1", "별칭과 정규 표기는 정확히 상쇄된다"},
+    {"unit-cc-compound", "ug/cc",
+     "3:7: [E_UNIT] forbidden unit abbreviation 'cc' at character 4 of unit 'ug/cc'; use 'mL' instead",
+     "복합 단위 안의 원래 위치를 유지하면서 금지 약어의 대체 기호를 알린다"},
     {"unit-left-to-right", "mg/kg/h", "mg/kg/h", "연산은 왼쪽에서 오른쪽이며 mg/kg/h = mg·kg⁻¹·h⁻¹이다"},
     {"unit-leading-slash", "/h", "1/h", "앞의 '/'는 역수이고 분자가 없으면 1로 쓴다"},
     {"unit-canonical-order", "s.ms/h", "ms.s/h", "unit_text는 %, 질량, 길이·부피, 온도, 시간 순서이며 같은 차원은 표 순서다"},

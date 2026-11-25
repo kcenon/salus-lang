@@ -381,6 +381,8 @@ RUNS = (
         merged="begin\naudit:worker\naudit:caller\ntests/run/p0-panic-cleanup.sal:10:5: [E_RUNTIME] assertion failed\n"),
     Run("p0-optional-chain", "None에서 첨자 인자의 단언을 건너뛰고 Some에서 원래 배열 값 7을 읽는다",
         "spec/p0-hazards.md (HZ-P0-13); tools/verify.py (optional-chain)", "tests/run/p0-optional-chain.sal", (0, "", "")),
+    Run("p0-unit-alias", "mcg의 값과 단위는 ug로 읽은 값과 같다",
+        "spec/p0-hazards.md (HZ-P0-10); tools/verify.py (unit-alias)", "tests/run/p0-unit-alias.sal", (0, "", "")),
 )
 
 # ----- 정적 진단으로 거부되는 소스 ----------------------------------------------------------------------
@@ -414,16 +416,10 @@ REJECTS = (
            "spec/p0-hazards.md (HZ-P0-08); docs/usage.md:54 (status design_only)", "tests/run/p0-nan-min-max.sal",
            (1, "", "tests/run/p0-nan-min-max.sal:4:19: [E_SYNTAX] qualified function path `f64::NAN` requires an "
                    "argument list\n")),
-    Reject("p0-unit-alias", "HZ-P0-10 미구현: 허용 별칭 mcg를 알 수 없는 단위로 거부하고 ug를 제안한다. 구현되면 실패해 검토 신호가 된다",
-           "spec/p0-hazards.md:16,33 (0.27.0 시제품은 mcg도 거부한다)", "tests/run/p0-unit-alias.sal",
-           (1, "", "tests/run/p0-unit-alias.sal:4:30: [E_UNIT] unknown unit symbol 'mcg' at character 1 of unit 'mcg'; "
-                   "did you mean 'ug'?\n")),
-    Reject("p0-forbidden-unit", "HZ-P0-10 미구현: cc를 E_UNIT으로 거부하지만 설계가 요구하는 mL 제안 대신 지원 기호 목록을 보인다. "
-                                "구현되면 실패해 검토 신호가 된다",
-           "spec/p0-hazards.md:16,33 (cc는 거부하며 mL을 제시한다; 시제품은 알 수 없는 단위로 처리)",
-           "tests/ui/p0-forbidden-unit.sal",
-           (1, "", "tests/ui/p0-forbidden-unit.sal:5:18: [E_UNIT] unknown unit symbol 'cc' at character 1 of unit 'cc'; "
-                   "supported symbols are 1, %, ug, mg, g, kg, ms, s, min, h, mm, cm, m, mL, L, K, Cel, [degF], [degR], mm[Hg]\n")),
+    Reject("p0-forbidden-unit", "cc를 원래 위치에서 E_UNIT으로 거부하고 mL을 제시한다",
+           "spec/p0-hazards.md (HZ-P0-10); tools/verify.py (forbidden-unit)", "tests/ui/p0-forbidden-unit.sal",
+           (1, "", "tests/ui/p0-forbidden-unit.sal:5:18: [E_UNIT] forbidden unit abbreviation 'cc' "
+                   "at character 1 of unit 'cc'; use 'mL' instead\n")),
     Reject("p0-integer-unit", "HZ-P0-12 미구현: 정수 단위 i32[ms]를 구문 단계에서 거부한다(설계는 큰 단위로의 정수 as를 거부). "
                               "구현되면 실패해 검토 신호가 된다",
            "spec/p0-hazards.md (HZ-P0-12)", "tests/ui/p0-integer-unit.sal",

@@ -105,10 +105,12 @@ class VerificationCLI(unittest.TestCase):
                     "array-read", "out-of-bounds", "drop-normal", "unwind-assert", "panic-cleanup", "optional-chain", "channel-ready",
                     "channel-suspend", "timeout-cancel", "scoped-cpu-jobs", "windowed-cpu-jobs", "atomic-before", "atomic-after",
                     "local-modules", "literal-range", "div-zero", "overflow-add",
-                    "unit", "frame", "phi", "unit-fixed", "frame-fixed", "phi-fixed"}
+                    "unit", "unit-alias", "forbidden-unit", "frame", "phi", "unit-fixed", "frame-fixed", "phi-fixed"}
         self.assertEqual((set(cases), len(result["cases"])), (expected, len(expected)))
         rows = {row["id"]: row for row in result["hazards"]}
-        self.assertTrue({f"HZ-P0-{i:02d}" for i in range(1, 20)}.issubset(rows))
+        self.assertEqual(set(rows), {f"HZ-P0-{i:02d}" for i in range(1, 24)})
+        self.assertEqual(set(rows["HZ-P0-10"]["cases"]), {"unit-alias", "forbidden-unit"})
+        self.assertEqual(rows["HZ-P0-10"]["planned_fixtures"], [])
         self.assertTrue(all(row["status"] == ("passed" if row["cases"] else "design_only") for row in rows.values()))
         fixtures = {path for row in rows.values() for path in row["fixtures"]}
         self.assertEqual({item["path"] for item in result["hazard_syntax"]["items"]}, fixtures)
@@ -148,7 +150,10 @@ class VerificationCLI(unittest.TestCase):
                                    ("string-pattern-gap", ":11:5: [E_MATCH] non-exhaustive match: missing other strings"),
                                    ("while-repeated-move", ":19:5: [E_MOVE] loop may move 'record' more than once"),
                                    ("let-else-exit", ":10:68: [E_MATCH] the `else` block of a pattern binding must exit"),
-                                   ("unit", ":5:22: [E_UNIT]"), ("frame", ":5:33: [E_SPACE]"),
+                                   ("unit", ":5:22: [E_UNIT]"),
+                                   ("forbidden-unit", ":5:18: [E_UNIT] forbidden unit abbreviation 'cc' "
+                                                      "at character 1 of unit 'cc'; use 'mL' instead"),
+                                   ("frame", ":5:33: [E_SPACE]"),
                                    ("phi", ":4:26: [E_PHI]"), ("literal-range", ":3:22: [E_TYPE]")):
             for obs in cases[case_id]["observations"]:
                 self.assertEqual((obs["returncode"], obs["stdout"]), (1, ""))

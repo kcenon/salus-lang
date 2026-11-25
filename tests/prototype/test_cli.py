@@ -15201,6 +15201,42 @@ fn main() {
                    "io::println((50[%] as f64[1]) as f64[%]); }", "25 %\n100 %\n0.25 %\n50 %\n")
         self.reject(program("let quantity = 0.25[1] as f64[kg];"), "E_UNIT")
 
+    def test_unit_alias_uses_the_canonical_type_scale_and_display(self):
+        source = """module proof;
+const MASS: f64[mcg] = 1000[ug];
+fn density(n: f64[mcg/mL]) -> f64[ug/mL] { n }
+fn main() {
+    let ratio: f64[1] = 3000[mcg/ug];
+    assert(ratio == 3000[1]);
+    assert(2[ug] + 3[mcg] == 5[ug]);
+    io::println(MASS);
+    io::println(MASS as f64[mg]);
+    io::println(density(2[mcg/mL]));
+    io::println((1[mg/mL] as f64[mcg/mL]) * 2[mL]);
+}
+"""
+        self.write(source)
+        self.assert_engines((0, "1000 ug\n1 mg\n2 ug/mL\n2000 ug\n", ""))
+        formatted = invoke("fmt", self.source)
+        self.assertEqual((formatted.returncode, formatted.stderr), (0, ""), formatted)
+        self.assertIn("f64[mcg/mL]", formatted.stdout)
+        self.assertIn("3000[mcg/ug]", formatted.stdout)
+
+    def test_forbidden_unit_reports_original_atom_and_similar_spellings_remain_unknown(self):
+        for body, position in (
+            ("let n = 1[cc];", "character 1 of unit 'cc'"),
+            ("let n = 1[ug/cc];", "character 4 of unit 'ug/cc'"),
+            ("let n: f64[cc] = 1[mL];", "character 1 of unit 'cc'"),
+            ("let n = 1[mL] as f64[cc];", "character 1 of unit 'cc'"),
+        ):
+            with self.subTest(body=body):
+                self.assertIn(f"forbidden unit abbreviation 'cc' at {position}; use 'mL' instead",
+                              self.reject(program(body), "E_UNIT"))
+        for symbol in ("MCG", "mcG", "mcg1", "ccm", "CC", "[mcg]", "[cc]"):
+            with self.subTest(symbol=symbol):
+                self.assertIn(f"unknown unit symbol '{symbol}'",
+                              self.reject(program(f"let n = 1[{symbol}];"), "E_UNIT"))
+
     def test_unit_token_boundaries(self):
         for body in ["io::println(1[m L]);", "let x: f64[m g] = 1[mg];",
                      "io::println(1[g] as f64[k g]);", "let x = 1[mg*s];"]:

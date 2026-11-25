@@ -18,6 +18,8 @@ shasum -a 256 tests/ui/p1a-baseline.json
 
 macOS arm64에서 위 명령으로 원본 네 개의 `salus check` 종료 코드 1, 빈 stdout과 정확한 stderr 및 수정본 네 개의 무출력 종료 0을 대조했다. 기본 시제품 시험도 같은 메서드를 실행한다. 비교기는 임시 파일만 쓰고 스냅샷을 다시 생성하지 않는다. 별도 임시 복사본에서 입력 숫자와 기대 설명을 각각 바꿨을 때 두 해시 불일치를 모두 검출했다. 매니페스트 SHA-256은 `bc265908d82ee29052ffd058882a3bef1c3ceb938d5a3beb1514d0fc0333242d`다.
 
-`E_BORROW`·`E_LIFETIME`, `Phi::map`의 효과, Voxel 좌표계와 문서의 2차 대여 예제는 별도 단계의 기대값이다. 기존 `p0-forbidden-unit.sal`은 `cc`를 `E_UNIT`으로 거부하지만 `mL`을 제안하지 않고, `p0-integer-unit.sal`은 `i32[ms]`에서 구문 오류를 낸다. 변환 방향이 어긋났을 때 자기 좌표계 변환을 잘못 제안하는 별도 카탈로그 사례도 있다. 이 관측들을 위 네 통제의 충족으로 집계하지 않는다. [문서 진단 표지](../../tools/doccheck/README.md) · [소형 의미론 모델의 범위](../../review/p1a-semantics/README.md) · [시제품 범위와 기술 이상](../../spec/p0-hazards.md#검증-id-읽기)
+`E_BORROW`·`E_LIFETIME`, `Phi::map`의 효과, Voxel 좌표계와 문서의 2차 대여 예제는 별도 단계의 기대값이다. `p0-integer-unit.sal`은 `i32[ms]`에서 구문 오류를 낸다. 변환 방향이 어긋났을 때 자기 좌표계 변환을 잘못 제안하는 별도 카탈로그 사례도 있다. 이 관측들을 위 네 통제의 충족으로 집계하지 않는다. [문서 진단 표지](../../tools/doccheck/README.md) · [소형 의미론 모델의 범위](../../review/p1a-semantics/README.md) · [시제품 범위와 기술 이상](../../spec/p0-hazards.md#검증-id-읽기)
 
 `kcenon`은 별도 사전 검토에서 각 기대 규칙, 위치와 수정안을 대조한 뒤 P1a 전 최소 묶음의 판과 해시를 승인 기록에 남긴다. 이후 입력이나 스냅샷을 바꿀 때는 차이와 근거를 확인하고 같은 절차로 새 판을 기록한다. 2026-11-24 위임 판정에서 이 매니페스트와 카탈로그의 판·해시를 동결하고 P1a 착수를 승인했다. [동결과 P1a 착수 판정](../../docs/prereg/p1a-entry.md)
+
+`p0-forbidden-unit.sal`은 HZ-P0-10 실행 검수에 등록되어 있다. **5행 18열**의 `cc`를 `E_UNIT`으로 거부하고 `mL`을 제안한다. 경로와 행·열, 안내를 그대로 대조한다. [위해 통제 시험](../../spec/p0-hazards.md#검증-id-읽기)
