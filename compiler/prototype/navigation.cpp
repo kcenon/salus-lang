@@ -319,7 +319,7 @@ private:
     }
     void pattern_local(const Pattern& p, Scope& scope, int parent, bool writable, const detail::Type* type = nullptr) {
         const auto checked = analysis_.patterns.find(&p);
-        if (p.kind == Pattern::Kind::Binding) {
+        if (p.kind == Pattern::Kind::Binding && !analysis_.pattern_variant(p)) {
             if (const auto known = scope.locals.find(p.path); known != scope.locals.end()) {
                 use(p.pos, p.path, known->second);
                 return;
@@ -329,10 +329,11 @@ private:
             local(scope, p.path, writable ? "var " + description : description, p.pos, parent);
         }
         const bool shadowed = p.kind == Pattern::Kind::Variant && variant_shadowed(p.path, p.pos);
-        if (checked != analysis_.patterns.end() && checked->second.builtin_result) {
-            if (p.path.starts_with("Result::")) use(p.pos, "Result", -1, "Result");
+        if (checked != analysis_.patterns.end() && !checked->second.builtin_owner.empty()) {
+            const std::string owner(checked->second.builtin_owner);
+            if (p.path.starts_with(owner + "::")) use(p.pos, owner, -1, owner);
             const auto& name = checked->second.variant->decl->name.name;
-            use(p.variant_pos, name, -1, "Result::" + name);
+            use(p.variant_pos, name, -1, owner + "::" + name);
         } else if (p.kind == Pattern::Kind::Variant && !shadowed && p.path.find("::") != p.path.npos) {
             use_variant(p.path, p.pos, p.variant_pos);
         }
@@ -384,6 +385,9 @@ private:
         const detail::Type* type = info ? &info->type : nullptr;
         if (e.kind == K::Call && info && info->closure) {
             if (const int* id = scope.find(e.text)) use(name_pos(e.pos), e.text, *id);
+        } else if (info && info->variant && detail::is_option(info->type)) {
+            if (e.text.starts_with("Option::")) use(e.pos, "Option", -1, "Option");
+            use(name_pos(e.pos), info->variant->decl->name.name, -1, e.text + " -> " + detail::type_spelling(info->type));
         } else if ((e.kind == K::Name || e.kind == K::Call || e.kind == K::Construct) &&
                    variants_.contains(e.text) && !variant_shadowed(e.text, e.pos)) {
             use_variant(e.text, e.pos, name_pos(e.pos));

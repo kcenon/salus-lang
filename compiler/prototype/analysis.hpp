@@ -95,6 +95,7 @@ struct StructInfo : FieldLayout {
     std::shared_ptr<const CoordinateMarker> coordinate_marker;
     std::optional<Frame::Builtin> standard_frame;
     enum class ResultKind { None, Inferred, Concrete } result_kind = ResultKind::None;
+    bool optional = false;
     std::optional<Type> vector_element; // 내장 Vec<T>는 동적 원소를 가진 소유 집합체다.
     std::vector<VariantInfo> variants;
     std::unordered_map<std::string, std::size_t> variant_indices;
@@ -123,6 +124,8 @@ struct BuiltinEnum {
 Type checked_error_type();
 Type checked_result_type(bool has_byte);
 bool is_checked_result(const Type& type);
+bool is_option(const Type& type);
+const Type& option_payload(const StructInfo& option);
 bool is_unit_result(const Type& type);
 const Type& result_success_type(const StructInfo& result);
 const Type& result_error_type(const StructInfo& result);
@@ -195,7 +198,7 @@ struct PatternInfo {
     const VariantInfo* variant = nullptr;
     std::vector<PatternBinding> bindings;
     std::vector<std::size_t> fields; // 원문 순서로 나열한 페이로드 인덱스다.
-    bool builtin_result = false;
+    std::string_view builtin_owner{};
 };
 
 struct Signature {
@@ -209,23 +212,24 @@ struct ClosureInfo {
     std::vector<MoveCapture> captures; // 숨은 매개변수는 첫 사용 순서다.
 };
 
-struct ExplicitResultKey {
-    std::string success_type;
-    const StructInfo* success_nominal;
-    const CoordinateMarker* success_frame;
-    const CoordinateMarker* success_target;
+struct GenericEnumKey {
+    std::string payload_type;
+    const StructInfo* payload_nominal;
+    const CoordinateMarker* payload_frame;
+    const CoordinateMarker* payload_target;
     const StructInfo* error_nominal;
-    bool operator==(const ExplicitResultKey&) const = default;
+    bool operator==(const GenericEnumKey&) const = default;
 };
 
-struct ExplicitResultHash {
-    std::size_t operator()(const ExplicitResultKey& key) const;
+struct GenericEnumHash {
+    std::size_t operator()(const GenericEnumKey& key) const;
 };
 
 // 검사 중 얻은 식·패턴·서명 정보를 AST 노드와 연결한다. 실행기와 MIR 변환기는 이 결정에서 같은 연산을 선택한다.
 struct Analysis {
     StructTable structures;
-    std::unordered_map<ExplicitResultKey, BuiltinEnum, ExplicitResultHash> explicit_results;
+    std::unordered_map<GenericEnumKey, BuiltinEnum, GenericEnumHash> explicit_results;
+    std::unordered_map<GenericEnumKey, BuiltinEnum, GenericEnumHash> options;
     std::unordered_map<const Function*, BuiltinEnum> inferred_results;
     std::vector<std::unique_ptr<SyntheticStructure>> local_structures;
     std::map<std::string, SyntheticStructure> vectors;
@@ -236,6 +240,13 @@ struct Analysis {
     std::unordered_map<const Expr*, ExprInfo> exprs;
     std::unordered_map<const Statement*, Type> locals; // 주석(annotation)을 적용한 뒤의 바인딩 타입이다.
     std::unordered_map<const Pattern*, PatternInfo> patterns;
+    const VariantInfo* pattern_variant(const Pattern& pattern) const {
+        const auto found = patterns.find(&pattern);
+        return found == patterns.end() ? nullptr : found->second.variant;
+    }
+    bool tests_pattern_value(const Pattern& pattern) const {
+        return pattern.tests_value() || (pattern.contextual_none && pattern_variant(pattern));
+    }
     const Function* main = nullptr;
     bool live_io = false;
     std::set<std::pair<std::uint32_t, std::string>> effectful_functions;

@@ -1816,13 +1816,41 @@ private:
     bool single_type_cast_argument() const {
         Lexer probe = lexer_;
         const Token first = probe.next();
-        if (first.kind != Tok::Ident) return first.kind == Tok::Punct && first.text == "&";
+        if (first.kind != Tok::Ident) return first.kind == Tok::Punct && (first.text == "&" || first.text == "[");
         Token after = probe.next();
+        while (after.kind == Tok::Punct && after.text == "::") {
+            if (probe.next().kind != Tok::Ident) return false;
+            after = probe.next();
+        }
+        if (first.text == "f64" && after.kind == Tok::Punct && after.text == "[") {
+            do { after = probe.next(); }
+            while (after.kind != Tok::End && !(after.kind == Tok::Punct && after.text == "]"));
+            if (after.kind == Tok::End) return false;
+            after = probe.next();
+        }
+        while (after.kind == Tok::Punct && after.text == "?") after = probe.next();
         if (after.kind == Tok::Punct && after.text == ",") after = probe.next();
         return after.kind == Tok::Punct && (after.text == ">" || after.text == ">=" || after.text == "<");
     }
 
     TypeRef parse_type(bool in_cast = false) {
+        TypeRef type = parse_type_atom(in_cast);
+        if (in_cast) return type; // 'x as T?' means '(x as T)?'.
+        if (!is_punct("?")) return type;
+        int nesting = 0, max_nesting = 0;
+        for (const char ch : type.name) {
+            if (ch == '<' || ch == '[') max_nesting = std::max(max_nesting, ++nesting);
+            if (ch == '>' || ch == ']') --nesting;
+        }
+        while (is_punct("?")) {
+            if (++max_nesting > kMaxNesting) syntax_error(cur_.pos, "optional type nesting is too deep");
+            advance();
+            type.name = "Option<" + type.name + ">";
+        }
+        return type;
+    }
+
+    TypeRef parse_type_atom(bool in_cast) {
         TypeRef type;
         type.pos = cur_.pos;
 
@@ -1835,7 +1863,7 @@ private:
                 type.name = "&mut " + cur_.text;
             } else if (is_word("Cell")) {
                 DepthGuard guard(*this, type.pos);
-                TypeRef referent = parse_type(in_cast);
+                TypeRef referent = parse_type_atom(in_cast);
                 if (!referent.name.starts_with("Cell<")) unexpected("a type argument after '&Cell'");
                 type.name = "&" + referent.name;
                 return type;
@@ -1907,7 +1935,7 @@ private:
             skip_trailing_comma();
             expect_close_angle("to close the Affine frame arguments");
             type.name = "Affine<" + from + "," + to + ">";
-        } else if (name == "Channel" || name == "Range" || name == "Cell" || name == "Vec") {
+        } else if (name == "Channel" || name == "Range" || name == "Cell" || name == "Vec" || name == "Option") {
             advance();
             type.name = name;
             if (is_punct("<") && (name == "Channel" || !in_cast || single_type_cast_argument())) {
@@ -2390,8 +2418,9 @@ private:
             syntax_error(cur_.pos, "generic arguments are not supported in variant patterns");
         }
         const bool qualified = is_punct("::");
-        const bool bare_result = (type == "Ok" || type == "Err") && is_punct("(");
-        if (!qualified && !bare_result && conditional) {
+        const bool bare_tuple = (type == "Ok" || type == "Err" || type == "Some") && is_punct("(");
+        const bool bare_none = type == "None" && !is_punct("(") && !is_punct("{");
+        if (!qualified && !bare_tuple && conditional) {
             if (is_punct("(") || is_punct("{")) {
                 syntax_error(pattern.pos, "a variant pattern must be qualified with its enum "
                                           "type, as in Type::Variant; a bare name binds the "
@@ -2399,9 +2428,11 @@ private:
             }
             pattern.kind = Pattern::Kind::Binding;  // 값 전체 바인딩, 식별자 위치
             pattern.path = type;
+            pattern.contextual_none = bare_none;
+            pattern.variant_pos = pattern.pos;
             return pattern;
         }
-        if (!qualified && !bare_result) {
+        if (!qualified && !bare_tuple && !bare_none) {
             syntax_error(pattern.pos, "expected a qualified variant pattern such as '" + type +
                                           "::Variant'; bare name patterns are not supported "
                                           "(use '_' to match any value)");

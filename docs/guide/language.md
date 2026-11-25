@@ -448,7 +448,7 @@ printf 'RUN\nFAST\n' | salus run examples/bag_timer/main.sal
 설계 문서에는 있지만 시제품이 아직 받지 못하는 것들이다. 쓰면 대개 `E_SYNTAX`나 `E_NAME`, `E_TYPE`이 난다.
 
 - 제네릭 함수·구조체, `concept`, `constexpr`
-- 선택 타입 `T?`와 `?.` 체이닝
+- 선택 값의 `??` 병합과 `?.` 체이닝
 - 일반 구조체 `&mut` 참조, 비동기 `&mut self`와 일반 비동기 구조체 대여 매개변수, 참조를 구조체에 보관하기
 - `loop`, `for await`, 파이프라인 연산자, 클로저를 인자로 받는 함수
 - 범위 타입(`type HeartRate = u16 in 0..=350;`), `Code<Loinc>` 같은 코드 체계 타입

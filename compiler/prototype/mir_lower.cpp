@@ -83,6 +83,11 @@ public:
         case Kind::Struct: {
             const auto& info = *type.structure;
             const auto [id, added] = [&]() -> std::pair<Index, bool> {
+                if (detail::is_option(type)) {
+                    const Type payload = lower(detail::option_payload(info), pos);
+                    const auto [it, fresh] = options_.try_emplace(payload, module_.structures.size());
+                    return {it->second, fresh};
+                }
                 if (detail::is_checked_result(type)) {
                     const auto shape = std::pair{
                         lower(detail::result_success_type(info), pos),
@@ -128,6 +133,7 @@ private:
     std::map<std::pair<Type, std::int32_t>, Index> shapes_;
     std::unordered_map<const detail::StructInfo*, Index> structs_;
     std::map<std::pair<Type, Type>, Index> results_;
+    std::map<Type, Index> options_;
     std::map<PointKey, Index> point_spaces_;
 };
 
@@ -765,9 +771,9 @@ private:
         branches.clear();
     }
 
-    static bool nested_pattern(const Pattern& pattern) {
-        return std::ranges::any_of(pattern.fields, [](const PatternField& field) {
-            return field.pattern.tests_value();
+    bool nested_pattern(const Pattern& pattern) const {
+        return std::ranges::any_of(pattern.fields, [&](const PatternField& field) {
+            return analysis_.tests_pattern_value(field.pattern);
         });
     }
 
@@ -800,10 +806,10 @@ private:
         misses.push_back(test);
         for (std::size_t i = 0; i < p.fields.size(); ++i) {
             const Pattern& child = p.fields[i].pattern;
-            if (!child.tests_value()) continue;
+            if (!analysis_.tests_pattern_value(child)) continue;
             const std::size_t field = info.fields[i];
             const Index value = borrowed_payload(subject, {info.variant, field}, child.pos);
-            if (child.kind == Pattern::Kind::Variant) {
+            if (analysis_.pattern_variant(child)) {
                 test_variant(value, pattern_tag(info.variant->fields[field], value, child.pos), child, misses);
             } else {
                 const Index last = test_scalar(value, child, misses);
@@ -820,16 +826,15 @@ private:
         std::vector<Index> jumps;
         for (const Pattern& p : patterns) {
             patch_misses(misses);
-            if (p.kind == Pattern::Kind::Wildcard || p.kind == Pattern::Kind::Binding) break;
+            if (!analysis_.tests_pattern_value(p)) break;
             if (nested_pattern(p)) {
                 test_variant(value, subject, p, misses);
                 jumps.push_back(append(Op::Jump, p.pos));
                 continue;
             }
             Index hit;
-            if (p.kind == Pattern::Kind::Variant) {
-                const auto tag = analysis_.patterns.at(&p).variant->tag;
-                hit = pattern_branch(subject, p, tag, "==");
+            if (const auto* variant = analysis_.pattern_variant(p)) {
+                hit = pattern_branch(subject, p, variant->tag, "==");
             } else {
                 hit = test_scalar(subject, p, misses);
             }

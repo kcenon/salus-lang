@@ -84,6 +84,7 @@ struct Pattern {
     bool rest = false; // 레코드 패턴 안의 '..'이다.
     std::string literal{}; // 문자열 패턴을 디코딩한 바이트이며, 내장된 NUL도 포함한다.
     std::optional<Position> unit_payload{}; // 명시한 `()`이며, 런타임 슬롯은 없다.
+    bool contextual_none = false; // 조건·페이로드의 맨이름 None은 Option에서만 변형이다.
 
     bool tests_value() const { return kind != Kind::Wildcard && kind != Kind::Binding; }
 };

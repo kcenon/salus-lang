@@ -590,3 +590,23 @@ python3 -IB tests/doc/test_compiler_examples.py
 python3 -IB tests/doc/test_guide_examples.py
 python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
 ```
+
+## 선택 타입과 옵셔널 패턴
+
+`Option<T>`와 `T?`는 동일한 내장 열거형 타입이다. `T??`와 `Option<Option<T>>`도 같은 중첩을 뜻한다. `Some(payload)`는 문맥에서 페이로드 타입을 받거나 값에서 추론한다. `None`은 반환·인자·주석처럼 기대 타입을 주는 문맥에서 생성한다. 같은 이름의 지역 바인딩과 함수·가져온 함수는 식에서 일반 우선순위를 따른다. 패턴은 확인한 대상이 `Option`이면 내장 변형을 선택한다. 일반 바인딩을 허용하는 자리의 `None`은 다른 타입에서 계속 이름을 바인딩한다.
+
+숫자·단위·배열·소유 `String`·명목 구조체와 열거형 등을 담을 수 있다. `Some`이 소유 값을 받으면 값을 옮기고, 활성 페이로드만 해제한다. `void`와 대여는 페이로드 제약을 따른다. 중첩 `Result<String?>`에서는 `Err`와 두 `Ok`를 구별한다. 식 후위의 `?`는 계속 `Result`만 전파한다. `x as T?`는 형 변환 후 전파이며, 꺾쇠 안에서는 `Option<T?>`처럼 중첩 타입을 쓴다. `Vec`의 원소 타입 제약과 네이티브 REPL의 셀 간 보존 제약은 기존과 같다. [세 실행기와 REPL 회귀](../../tests/prototype/test_cli.py)
+
+- **§2.6** · 원문은 **185행 48열**의 역참조와 **192행 25열**의 `Map` 제네릭 대여에서 `E_SYNTAX`다. 합성 `Lookup`과 `Order`로 **192행**의 `Order?` 열, **193–194행**의 `let Some(order) … return None`과 `Some(order.clone())`를 그대로 검사했다. [원문](../02-syntax.md#26-열거형과-패턴-매칭)
+- **§2.8** · 원문 `Result<String?>`의 **219행 46열** `E_SYNTAX`가 사라졌다. DB 문맥을 대신하는 합성 매개변수로 같은 열의 반환 타입과 `Ok(None)`·`Ok(Some(String …))`를 검사했다. 원문 매개변수 `&PatientId`만 복원한 대조는 **219행 18열**에서 `E_TYPE`이다. 합성 `Patient?`에서 원문 **221행** 체인을 검사하면 **9열**에서 `?`에 `Result` 피연산자가 필요하다는 `E_TYPE`이다. 전체 원문의 최초 진단은 **224행 31열**의 `??` 처리 중 `E_SYNTAX`다. `??` 병합과 선택 체이닝 `?.`은 별도 구현이 필요하다. [원문](../02-syntax.md#28-오류와-옵셔널) · [원문 위치 대조](../../tests/doc/test_compiler_examples.py)
+- **영상 게이트웨이** · 원문에서 `Some` 패턴 문법 진단 일곱 건이 사라졌다. 위치는 **299:12**, **309:9**, **313:9**, **316:9**, **321:9**, **336:13**, **339:13**이다. 진단은 21건에서 14건으로 줄었고, 최초 진단은 계속 **29행 1열**의 파일 분류 속성에 있다. [원문](../../examples/radiology_gateway.sal)
+
+설계 문법 129건은 모두 통과했다. 컴파일러의 원문 98건 및 안내서 31건 분류는 직전 기록과 같다.
+
+```sh
+make -C compiler/prototype
+python3 -IB tests/prototype/test_cli.py compiler/prototype/build/salus -k test_option_
+python3 -IB tests/doc/test_compiler_examples.py
+python3 -IB tests/doc/test_guide_examples.py
+python3 -IB tools/doccheck/check.py --syntax --compiler compiler/prototype/build/salus --json
+```

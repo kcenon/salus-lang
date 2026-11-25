@@ -45,17 +45,23 @@ struct MoveFacts {
     bool writes_owned_receiver = false;
     bool exclusive_receiver = false;
     bool awaited_shared_receiver = false;
+    bool constructs_variant = false;
+};
+
+struct MoveQueries {
+    std::function<MoveFacts(const Expr&)> expression;
+    std::function<bool(const Pattern&)> variant_pattern;
 };
 
 // 일반 함수나 소멸자 하나에 대한 흐름 민감 아핀 이동 분석이다.
 // 첫 번째 정적 오용에서 Diagnostic{pos, "E_MOVE", ...}를 던진다.
-void check_moves(const Function& fn, const std::function<MoveFacts(const Expr&)>& facts,
+void check_moves(const Function& fn, const MoveQueries& queries,
                  std::optional<std::size_t> checked_prefix = std::nullopt);
 
 // 보이는 모든 콘솔 바인딩과 거기서 이동된 필드 경로들이다. 집합 안의
 // 빈 경로는 바인딩 전체의 이동을 나타낸다.
 using BindingMoves = std::map<std::string, std::set<std::vector<std::string>>>;
 BindingMoves check_cell_moves(const Statement& cell, const BindingMoves& before,
-                              const std::function<MoveFacts(const Expr&)>& facts);
+                              const MoveQueries& queries);
 
 } // namespace salus

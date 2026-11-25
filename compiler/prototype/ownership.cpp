@@ -62,7 +62,7 @@ std::string describe(std::string_view root, const Path& path) {
 
 class MoveChecker {
 public:
-    explicit MoveChecker(const std::function<MoveFacts(const Expr&)>& facts) : facts_(facts) {}
+    explicit MoveChecker(const MoveQueries& queries) : queries_(queries), facts_(queries.expression) {}
 
     void run(const Function& fn, std::optional<std::size_t> checked_prefix) {
         scopes_.push_back({});
@@ -113,6 +113,7 @@ public:
     }
 
 private:
+    const MoveQueries& queries_;
     const std::function<MoveFacts(const Expr&)>& facts_;
     struct Binding {
         std::string_view name;
@@ -240,7 +241,7 @@ private:
         case K::Boolean:
             return; // 일반 리터럴: 소유권도 사실 정보도 필요 없다.
         case K::Name:
-            if (e.text.find("::") != std::string::npos) break; // 검사된 단위 변형은 새 값을 생성한다.
+            if (e.text.find("::") != std::string::npos || (e.text == "None" && facts_(e).constructs_variant)) break;
             [[fallthrough]];
         case K::Field:
             projection(e, mode);
@@ -552,7 +553,9 @@ private:
     }
 
     void declare_pattern(const Pattern& pattern, bool borrowed) {
-        if (pattern.kind == Pattern::Kind::Binding) declare(pattern.path, borrowed, pattern.pos);
+        if (pattern.kind == Pattern::Kind::Binding &&
+            !(pattern.contextual_none && queries_.variant_pattern(pattern)))
+            declare(pattern.path, borrowed, pattern.pos);
         for (const PatternField& f : pattern.fields) declare_pattern(f.pattern, borrowed);
     }
 
@@ -694,15 +697,15 @@ private:
 
 } // namespace
 
-void check_moves(const Function& fn, const std::function<MoveFacts(const Expr&)>& facts,
+void check_moves(const Function& fn, const MoveQueries& queries,
                  std::optional<std::size_t> checked_prefix) {
-    MoveChecker(facts).run(fn, checked_prefix);
+    MoveChecker(queries).run(fn, checked_prefix);
 }
 
 // REPL은 셀마다 새 구문을 검사하지만 앞 셀의 이동 상태는 유지한다. 이미 소비한 바인딩이 다음 입력에서 다시 살아나면 안 된다.
 BindingMoves check_cell_moves(const Statement& cell, const BindingMoves& before,
-                              const std::function<MoveFacts(const Expr&)>& facts) {
-    return MoveChecker(facts).cell(cell, before);
+                              const MoveQueries& queries) {
+    return MoveChecker(queries).cell(cell, before);
 }
 
 } // namespace salus

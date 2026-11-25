@@ -251,7 +251,7 @@ bool widens_to_i64(Kind kind) {
 
 const Type* literal_context(const Type& t) {
     return t.kind == Kind::Array || t.kind == Kind::Int64 || is_unsigned_integer(t.kind) ||
-        is_checked_result(t) ? &t : nullptr;
+        is_checked_result(t) || is_option(t) ? &t : nullptr;
 }
 
 bool same_type(const Type& a, const Type& b) {
@@ -270,9 +270,11 @@ bool same_type(const Type& a, const Type& b) {
     case Kind::Struct:
         if (a.shared_structure != b.shared_structure || a.exclusive_structure != b.exclusive_structure) return false;
         if (a.structure == b.structure) return true;
-        if (a.structure->result_kind != StructInfo::ResultKind::Concrete ||
-            b.structure->result_kind != StructInfo::ResultKind::Concrete) return false;
-        if (!same_type(result_error_type(*a.structure), result_error_type(*b.structure))) return false;
+        if (!(is_option(a) && is_option(b))) {
+            if (a.structure->result_kind != StructInfo::ResultKind::Concrete ||
+                b.structure->result_kind != StructInfo::ResultKind::Concrete) return false;
+            if (!same_type(result_error_type(*a.structure), result_error_type(*b.structure))) return false;
+        }
         return std::ranges::equal(a.structure->variants.front().fields, b.structure->variants.front().fields,
             [](const Type& x, const Type& y) {
                 return same_type(x, y) && leaf_type(x).quantity == leaf_type(y).quantity &&
@@ -377,6 +379,12 @@ std::string type_text(const Type& t) {
     return "?";
 }
 
+std::string payload_spelling(const Type& type) {
+    if (type.kind == Kind::Array)
+        return "[" + payload_spelling(*type.element) + "; " + std::to_string(type.length) + "]";
+    return type.owned_text ? "String" : type_text(type);
+}
+
 // 구조체·열거형 표기(`Name` 또는 `한정자::Name`)를 표기가 있는 위치에서 해석한다. 사용자 타입이 아니면
 // nullptr을 돌려주어 내장 타입 표기로 넘긴다. 다른 모듈의 비공개 타입처럼 잘못 쓴 이름은 직접 진단한다.
 enum class TypeLookup { Ordinary, CoordinateFrame };
@@ -452,7 +460,8 @@ Type parse_type(std::string_view raw, Position pos, const NamedType& named, int 
     if (is_shared_structure_parameter(raw))
         fail(pos, "E_TYPE", "a shared structure reference is only allowed as a synchronous parameter");
     const std::string s = compact(raw);
-    const std::string name = raw.starts_with("Result<") ? std::string(raw) : s;
+    const std::string name = raw.starts_with("Result<") || raw.starts_with("Option<")
+        ? std::string(raw) : s;
     if (const StructInfo* info = named(name, pos, TypeLookup::Ordinary)) return struct_type(*info);
     if (s.empty() || s == "void") {
         return void_type();
@@ -755,6 +764,13 @@ public:
         return st.kind == Statement::Kind::Let ? scope.locals.at(st.name) : result;
     }
 
+    MoveQueries move_queries() const {
+        return {
+            [this](const Expr& expr) { return move_facts(expr); },
+            [this](const Pattern& pattern) { return analysis_.pattern_variant(pattern) != nullptr; },
+        };
+    }
+
     MoveFacts move_facts(const Expr& expr) const {
         if (expr.kind == Expr::Kind::Number) {
             const auto it = analysis_.exprs.find(&expr);
@@ -785,13 +801,20 @@ public:
                          info.callee && info.callee->borrowed_receiver(), writes_vector,
                          info.callee && info.callee->mutable_receiver(),
                          info.callee && info.callee->is_async && info.callee->borrowed_receiver() &&
-                             !info.callee->mutable_receiver()};
+                             !info.callee->mutable_receiver(), info.variant != nullptr};
     }
 
 private:
     using Scope = Bindings<BindingType>;
     using LocalTypes = Bindings<const StructInfo*>;
     using LocalFunctions = Bindings<const Function*>;
+
+    struct ClosureCaptureContext {
+        ClosureInfo& closure;
+        const Scope& outer;
+        Scope& locals;
+        bool moving;
+    };
 
     struct VectorLoan {
         const BindingType* root;
@@ -832,6 +855,7 @@ private:
         const Scope* predicate;
         const LocalTypes* local_types;
         const LocalFunctions* local_functions;
+        ClosureCaptureContext* captures;
         bool* loop;
         int depth;
         bool contract;
@@ -842,6 +866,7 @@ private:
             : checker(c), function(std::exchange(c.current_function_, &fn)),
               immediate(std::exchange(c.immediate_, nullptr)), predicate(std::exchange(c.predicate_outer_, nullptr)),
               local_types(c.local_types_), local_functions(c.local_functions_),
+              captures(std::exchange(c.closure_captures_, nullptr)),
               loop(std::exchange(c.loop_break_, nullptr)), depth(std::exchange(c.scope_depth_, 0)),
               contract(std::exchange(c.in_contract_, false)), owns(std::exchange(c.uses_owned_, false)),
               closure(std::exchange(c.in_closure_, is_closure)), cell(std::exchange(c.in_cell_, false)) {
@@ -856,6 +881,7 @@ private:
             checker.predicate_outer_ = predicate;
             checker.local_types_ = local_types;
             checker.local_functions_ = local_functions;
+            checker.closure_captures_ = captures;
             checker.loop_break_ = loop;
             checker.scope_depth_ = depth;
             checker.in_contract_ = contract;
@@ -973,11 +999,11 @@ private:
         return nullptr;
     }
 
-    static ExplicitResultKey result_key(const Type& success, const Type& error) {
-        const auto& leaf = leaf_type(success);
+    static GenericEnumKey generic_enum_key(const Type& payload, const StructInfo* error = nullptr) {
+        const auto& leaf = leaf_type(payload);
         // 셀마다 위치가 다시 시작한다. 지역 명목 타입이나 좌표 표지는 같은 철자와
         // 행·열이더라도 선언의 식별자를 공유하지 않는다. 중첩 Result는 이미 intern한 타입을 참조한다.
-        return {type_identity(success), leaf.structure, leaf.frame.marker.get(), leaf.target.marker.get(), error.structure};
+        return {type_identity(payload), leaf.structure, leaf.frame.marker.get(), leaf.target.marker.get(), error};
     }
 
     // Result의 바깥 구분자만 찾는다. 안쪽 타입 인자와 단위의 표기를 보존한다.
@@ -993,7 +1019,7 @@ private:
         const Type success = parse_type(args.substr(0, comma), pos, named_type());
         const Type error = comma == args.npos ? checked_error_type() :
             parse_type(args.substr(comma + 1), pos, named_type());
-        if (error.kind != Kind::Struct || is_checked_result(error) || error.structure->vector_element)
+        if (error.kind != Kind::Struct || is_checked_result(error) || is_option(error) || error.structure->vector_element)
             fail(pos, "E_TYPE", "a Result error type must be a named struct or enum");
         const auto& leaf = leaf_type(success);
         if (leaf.text_view || leaf.kind == Kind::CellRef || leaf.kind == Kind::Closure || leaf.kind == Kind::TaskScope)
@@ -1003,7 +1029,7 @@ private:
             return checked_result_type(success.kind == Kind::UInt8).structure;
 
         // 양쪽 페이로드 타입이 완성돼야 깊이·보호·소멸자 정보를 확정할 수 있다.
-        const auto key = result_key(success, error);
+        const auto key = generic_enum_key(success, error.structure);
         if (const auto existing = analysis_.explicit_results.find(key); existing != analysis_.explicit_results.end())
             return &existing->second.info;
         const std::string shown = (success.owned_text ? "String" : type_text(success));
@@ -1029,12 +1055,38 @@ private:
         return &result.info;
     }
 
+    const StructInfo& option_type(const Type& payload, Position pos) const {
+        const Type& leaf = leaf_type(payload);
+        if (leaf.kind == Kind::Void || leaf.kind == Kind::Never || leaf.kind == Kind::CellRef ||
+            leaf.kind == Kind::Closure || leaf.kind == Kind::TaskScope || leaf.text_view ||
+            leaf.shared_structure || leaf.exclusive_structure)
+            fail(pos, "E_TYPE", "an Option payload must be a storable value type");
+        const auto key = generic_enum_key(payload);
+        if (const auto existing = analysis_.options.find(key); existing != analysis_.options.end())
+            return existing->second.info;
+        std::vector<std::pair<std::string, std::vector<Type>>> variants{{"Some", {payload}}, {"None", {}}};
+        auto entry = analysis_.options.try_emplace(key, "Option<" + payload_spelling(payload) + ">", std::move(variants)).first;
+        auto& option = entry->second;
+        option.decl.pos = pos;
+        option.decl.variants->front().fields.front().pos = pos;
+        option.info.optional = true;
+        option.info.state = StructInfo::State::New;
+        if (!leaf.structure || leaf.structure->state == StructInfo::State::Ready) {
+            try { resolve_layout(option.info, 0); }
+            catch (...) {
+                analysis_.options.erase(entry);
+                throw;
+            }
+        }
+        return option.info;
+    }
+
     const StructInfo* vector_type(std::string_view spelling, Position pos) const {
         const Type element = parse_type(spelling, pos, named_type());
         const bool scalar = element.kind == Kind::Number || element.kind == Kind::Bool ||
             widens_to_i64(element.kind) || (element.kind == Kind::Text && !element.text_view);
         const bool nominal_element = element.kind == Kind::Struct && !element.structure->vector_element &&
-            !is_checked_result(element) && element.structure != checked_error_type().structure &&
+            !is_checked_result(element) && !is_option(element) && element.structure != checked_error_type().structure &&
             !(element.structure->coordinate_marker && element.structure->coordinate_marker->local);
         if (!scalar && !nominal_element)
             fail(pos, "E_TYPE", "Vec requires a scalar or a module-declared struct or enum element type");
@@ -1063,6 +1115,8 @@ private:
     const StructInfo* nominal(const std::string& path, Position pos, TypeLookup lookup = TypeLookup::Ordinary) const {
         if (path.starts_with("Result<") && path.ends_with('>'))
             return explicit_result(std::string_view(path).substr(7, path.size() - 8), pos);
+        if (path.starts_with("Option<") && path.ends_with('>'))
+            return &option_type(parse_type(std::string_view(path).substr(7, path.size() - 8), pos, named_type()), pos);
         if (path.starts_with("Vec<") && path.ends_with('>'))
             return vector_type(std::string_view(path).substr(4, path.size() - 5), pos);
         const auto sep = path.find("::");
@@ -1143,6 +1197,10 @@ private:
             require_visible(result_error_type(*leaf.structure), at, what);
             return;
         }
+        if (is_option(leaf)) {
+            require_visible(option_payload(*leaf.structure), at, what);
+            return;
+        }
         const auto* structure = leaf.kind == Kind::Struct ? leaf.structure : nullptr;
         if (structure && structure->vector_element) {
             require_visible(*structure->vector_element, at, what);
@@ -1189,15 +1247,17 @@ private:
         const auto include = [&](const Type& field) {
             const Type& leaf = leaf_type(field);
             // Result의 변형 페이로드 경계도 추론한 Result와 같이 깊이에 포함한다.
-            int levels = field.rank + 1 + (info.result_kind == StructInfo::ResultKind::Concrete);
+            int levels = field.rank + 1 + (info.result_kind == StructInfo::ResultKind::Concrete || info.optional);
             if (leaf.kind == Kind::Struct) {
                 const StructInfo& child = *leaf.structure;
                 if (child.state != StructInfo::State::Ready) {
                     if (child.vector_element) {
                         resolve_layout(analysis_.vectors.at(detail::type_identity(*child.vector_element)).info, nesting + 1);
                     } else if (is_checked_result(leaf)) {
-                        const auto key = result_key(result_success_type(child), result_error_type(child));
+                        const auto key = generic_enum_key(result_success_type(child), result_error_type(child).structure);
                         resolve_layout(analysis_.explicit_results.at(key).info, nesting + 1);
+                    } else if (is_option(leaf)) {
+                        resolve_layout(analysis_.options.at(generic_enum_key(option_payload(child))).info, nesting + 1);
                     } else {
                         const Structure& decl = *child.decl;
                         resolve_layout(analysis_.structures.at(scoped_name(decl.pos.file, decl.name)), nesting + 1);
@@ -1483,7 +1543,7 @@ private:
                 fail(expression.pos, "E_TYPE", value.name + " must be a finite f64");
         }
         if (uses_owned_ || !analysis_.structures.empty())
-            check_moves(value, [this](const Expr& expr) { return move_facts(expr); });
+            check_moves(value, move_queries());
         checking_defaults_.erase(&value);
     } catch (const Diagnostic&) {
         remember_diagnostic_origin(value);
@@ -1546,7 +1606,7 @@ private:
             } catch (const Diagnostic&) {
                 // 뒤 문장의 오류도 보존한다. 완전히 검사된 앞 문장에는 기존 이동 규칙을 적용한다.
                 if (checked_prefix && (uses_owned_ || !analysis_.structures.empty())) {
-                    try { check_moves(fn, [this](const Expr& e) { return move_facts(e); }, checked_prefix); }
+                    try { check_moves(fn, move_queries(), checked_prefix); }
                     catch (const Diagnostic& earlier) { prefix_diagnostics_.insert(prefix_diagnostics_.begin(), earlier); }
                 }
                 throw;
@@ -1564,7 +1624,7 @@ private:
                 if (clause.kind == Contract::Kind::Post) predicate(clause, *post_scope);
         }
         if (uses_owned_ || !analysis_.structures.empty()) {
-            check_moves(fn, [this](const Expr& e) { return move_facts(e); });
+            check_moves(fn, move_queries());
         }
     } catch (const Diagnostic&) {
         remember_diagnostic_origin(fn);
@@ -1892,9 +1952,10 @@ private:
         return binding && binding->kind == Kind::CellRef && !binding->captured_cell;
     }
 
-    static bool cell_address(const Expr& e, const Scope& scope) {
+    bool cell_address(const Expr& e, const Scope& scope) {
         if (!cell_address(e)) return false;
         const Expr& owner = e.args.front();
+        if (owner.kind == Expr::Kind::Name) capture_contextual_none(owner, scope);
         const auto* binding = owner.kind == Expr::Kind::Name ? scope.find(owner.text) : nullptr;
         return binding && (binding->kind == Kind::Cell || binding->captured_cell);
     }
@@ -1951,6 +2012,7 @@ private:
         if (cell_alias(e, scope)) return check_name(e, scope);
         if (!cell_address(e)) fail(e.pos, "E_TYPE", "expected &owner or the name of a shared Cell reference");
         const Expr& owner = e.args.front();
+        if (owner.kind == Expr::Kind::Name) capture_contextual_none(owner, scope);
         const auto* binding = owner.kind == Expr::Kind::Name ? scope.find(owner.text) : nullptr;
         if (!binding || (binding->kind != Kind::Cell && !binding->captured_cell))
             fail(owner.pos, "E_TYPE", "a shared Cell reference needs a named Cell<i32> owner");
@@ -2063,6 +2125,34 @@ private:
 
     // move 클로저가 받은 Cell은 호출마다 숨은 매개변수로 공유 대여한다. 일반 클로저는
     // 캡처 없이 검사하며, 즉시 호출에서만 실제 인자의 타입으로 생략한 매개변수 타입을 채운다.
+    void add_closure_capture(ClosureCaptureContext& context, Signature& signature, const FieldName& use) {
+        if (!context.moving)
+            fail(use.pos, "E_BORROW", "a non-capturing closure cannot capture `" + use.name +
+                "`; pass it as a parameter");
+        const Type& source = *context.outer.find(use.name);
+        require_storable_text(source, use.pos);
+        const bool owned = source.kind == Kind::Cell;
+        if (!owned && source.kind != Kind::Int32 && source.kind != Kind::Bool)
+            fail(use.pos, "E_TYPE", "a move closure cannot capture " + type_text(source) +
+                 "; supported captures are owned Cell<i32>, i32 and bool");
+        const Type param = owned ? simple_type(Kind::CellRef) : source;
+        auto& closure = context.closure;
+        const auto insertion = closure.captures.size();
+        closure.captures.push_back({use.name, owned});
+        closure.body.params.insert(closure.body.params.begin() + insertion, {use.pos, use.name, {use.pos, type_text(param)}});
+        signature.params.insert(signature.params.begin() + insertion, param);
+        context.locals.locals.emplace(use.name, param).first->second.captured_cell = owned;
+    }
+
+    // None이 실제 변형이면 구문상의 바인딩은 사라진다. 바깥 값을 정말로 읽는
+    // 지점에서만 캡처를 추가하며, 일반 바인딩이면 기존 어휘 스코프가 우선한다.
+    void capture_contextual_none(const Expr& e, const Scope& scope) {
+        if (!closure_captures_ || e.text != "None" || scope.find(e.text)) return;
+        const auto* outer = closure_captures_->outer.find(e.text);
+        if (!outer || (e.kind != Expr::Kind::Name && !(e.kind == Expr::Kind::Call && outer->kind == Kind::Closure))) return;
+        add_closure_capture(*closure_captures_, analysis_.signatures.at(current_function_), {e.pos, e.text});
+    }
+
     const ClosureInfo& check_closure(const Expr& e, const Scope& outer, const Type* retain_element = nullptr) {
         const bool moving = e.kind == Expr::Kind::MoveClosure;
         if (current_function_->parameter_default)
@@ -2082,23 +2172,9 @@ private:
         fn.body = e.body;
         Signature signature;
         Scope scope;
-
-        for (const FieldName& use : closure_free_names(e, outer)) {
-            if (!moving)
-                fail(use.pos, "E_BORROW", "a non-capturing closure cannot capture `" + use.name +
-                    "`; pass it as a parameter");
-            const Type& source = *outer.find(use.name);
-            require_storable_text(source, use.pos);
-            const bool owned = source.kind == Kind::Cell;
-            if (!owned && source.kind != Kind::Int32 && source.kind != Kind::Bool)
-                fail(use.pos, "E_TYPE", "a move closure cannot capture " + type_text(source) +
-                     "; supported captures are owned Cell<i32>, i32 and bool");
-            const Type param = owned ? simple_type(Kind::CellRef) : source;
-            closure.captures.push_back({use.name, owned});
-            fn.params.push_back({use.pos, use.name, {use.pos, type_text(param)}});
-            signature.params.push_back(param);
-            scope.locals.emplace(use.name, param).first->second.captured_cell = owned;
-        }
+        ClosureCaptureContext capture_context{closure, outer, scope, moving};
+        for (const FieldName& use : closure_free_names(e, outer))
+            add_closure_capture(capture_context, signature, use);
         for (std::size_t i = 0; i < e.params.size(); ++i) {
             Parameter p = e.params[i];
             Type param;
@@ -2138,6 +2214,7 @@ private:
         auto& checked_signature = analysis_.signatures.emplace(&fn, std::move(signature)).first->second;
         {
             FunctionBodyContext boundary(*this, fn, true);
+            closure_captures_ = &capture_context;
             for (std::size_t i = 0; i < fn.params.size(); ++i)
                 if (!checked_signature.params[i].shared_structure)
                     note_drops(checked_signature.params[i], fn.params[i].pos);
@@ -2163,7 +2240,7 @@ private:
                 reject_local_text_escape(result, 0, e.pos);
             }
             if (uses_owned_ || !analysis_.structures.empty())
-                check_moves(fn, [this](const Expr& expr) { return move_facts(expr); });
+                check_moves(fn, move_queries());
         }
         return closure;
     }
@@ -2575,10 +2652,11 @@ private:
         case Expr::Kind::MoveClosure:
             fail(e.pos, "E_TYPE", "bind a move closure to a local let before calling it");
         case Expr::Kind::Name:
+            capture_contextual_none(e, scope);
             if (const auto* bound = scope.find(e.text); bound && bound->captured_cell)
                 fail(e.pos, "E_MOVE", "cannot move captured Cell `" + e.text + "` out of a reusable closure");
             if (cell_alias(e, scope)) fail(e.pos, "E_TYPE", "a shared Cell reference cannot escape its local binding");
-            return check_name(e, scope);
+            return check_name(e, scope, false, expect);
         case Expr::Kind::Format:
             return check_format(e, scope);
         case Expr::Kind::Call:
@@ -2673,6 +2751,13 @@ private:
             fail(p.pos, "E_TYPE", "pattern `" + p.path + "` requires a Result subject or payload, got " + type_text(type));
     }
 
+    static bool bare_option_variant(std::string_view name) { return name == "Some" || name == "None"; }
+
+    static void require_option_pattern(const Pattern& p, const Type& type) {
+        if (p.kind == Pattern::Kind::Variant && bare_option_variant(p.path) && !is_option(type))
+            fail(p.pos, "E_TYPE", "pattern `" + p.path + "` requires an Option subject or payload, got " + type_text(type));
+    }
+
     void check_scalar_pattern(const Pattern& p, const Type& t) {
         if ((t.kind == Kind::Bool && p.kind == Pattern::Kind::Boolean) ||
             (t.kind == Kind::JobPriority && p.kind == Pattern::Kind::JobPriority) ||
@@ -2681,6 +2766,7 @@ private:
         if (is_protected(t) && !is_enum(t))
             fail(p.pos, "E_PHI", "a pattern cannot inspect a protected value");
         require_result_pattern(p, t);
+        require_option_pattern(p, t);
         fail(p.pos, "E_TYPE", is_enum(t) ? "expected a variant of `" + type_text(t) + "` or `_`" :
              t.kind == Kind::Bool ? "expected a bool pattern" :
              t.kind == Kind::Int32 ? "expected an i32 pattern" :
@@ -2691,9 +2777,12 @@ private:
     PatternInfo resolve_variant_pattern(const Pattern& p, const StructInfo& owner, Scope& names) {
         const Type owner_type = struct_type(owner);
         require_result_pattern(p, owner_type);
+        require_option_pattern(p, owner_type);
         const bool builtin_pattern = is_checked_result(owner_type) &&
             (bare_result_variant(p.path) || p.path.starts_with("Result::"));
-        const auto* written = builtin_pattern ? &owner : enum_owner(p.path, p.pos);
+        const bool option_pattern = is_option(owner_type) &&
+            (bare_option_variant(p.path) || p.path == "Option::Some" || p.path == "Option::None");
+        const auto* written = builtin_pattern || option_pattern ? &owner : enum_owner(p.path, p.pos);
         if (written != &owner) {
             // 경로를 이 파일에서 열거형으로 해석하지 못했고 고칠 import·한정이 있으면 식의 변형 경로와 같은 이름
             // 진단이다. 기대한 타입은 이 파일에서 보이지 않는 모듈일 수 있으므로 메시지에 넣지 않는다.
@@ -2711,7 +2800,7 @@ private:
             fail(*p.unit_payload, "E_TYPE", "the unit payload pattern `()` requires the Ok variant of Result<void>");
         if (p.form != v.decl->form && !(unit_success && p.form == VariantForm::Tuple && p.fields.empty()))
             fail(p.pos, "E_TYPE", "pattern form does not match variant `" + p.path + "`");
-        PatternInfo info{&v, {}, {}, builtin_pattern};
+        PatternInfo info{&v, {}, {}, builtin_pattern ? "Result" : option_pattern ? "Option" : ""};
         if (p.fields.size() > v.fields.size() && p.form == VariantForm::Tuple)
             fail(p.pos, "E_TYPE", "too many slots in tuple pattern `" + p.path + "`");
         std::vector<bool> seen(v.fields.size());
@@ -2728,15 +2817,19 @@ private:
             info.fields.push_back(index);
             const Pattern& child = f.pattern;
             const Type& type = v.fields[index];
+            const bool none_variant = child.contextual_none && is_option(type);
             if (child.kind == Pattern::Kind::Wildcard) continue;
-            if (child.kind == Pattern::Kind::Binding) {
+            if (child.kind == Pattern::Kind::Binding && !none_variant) {
                 if (foreign) require_visible(type, child.pos, "pattern binding `" + child.path + "`");
                 if (!names.locals.emplace(child.path, BindingType(type, false, child.pos)).second)
                     fail(child.pos, "E_NAME", "duplicate pattern binding `" + child.path + "`");
                 info.bindings.push_back({child.path, {{&v, index}}, type});
-            } else if (child.kind == Pattern::Kind::Variant) {
+            } else if (child.kind == Pattern::Kind::Variant || none_variant) {
                 if (foreign) require_visible(type, child.pos, "nested pattern");
-                if (!is_protected(type)) require_result_pattern(child, type);
+                if (!is_protected(type)) {
+                    require_result_pattern(child, type);
+                    require_option_pattern(child, type);
+                }
                 if (!is_enum(type))
                     fail(child.pos, is_protected(type) ? "E_PHI" : "E_TYPE",
                          "a nested variant pattern needs an enum payload, got " + type_text(type));
@@ -2797,7 +2890,7 @@ private:
             if (p) {
                 const auto& info = analysis.patterns.at(p);
                 for (std::size_t i = 0; i < p->fields.size(); ++i)
-                    if (p->fields[i].pattern.tests_value()) cells[info.fields[i]] = &p->fields[i].pattern;
+                    if (analysis.tests_pattern_value(p->fields[i].pattern)) cells[info.fields[i]] = &p->fields[i].pattern;
             }
             return cells;
         }
@@ -2889,9 +2982,9 @@ private:
             if (pattern.kind == Pattern::Kind::String)
                 return guarded ? !strings.contains(pattern.literal) : strings.insert(pattern.literal).second;
             if (is_enum(type)) {
-                if (pattern.kind == Pattern::Kind::Variant) {
-                    const bool nested = std::ranges::any_of(pattern.fields, [](const PatternField& f) {
-                        return f.pattern.tests_value();
+                if (analysis.pattern_variant(pattern)) {
+                    const bool nested = std::ranges::any_of(pattern.fields, [&](const PatternField& f) {
+                        return analysis.tests_pattern_value(f.pattern);
                     });
                     if (const auto prior = payloads.find(lo); prior != payloads.end()) {
                         const auto& v = variant(&pattern);
@@ -2990,12 +3083,13 @@ private:
         for (const Pattern& p : patterns) {
             Scope names{&outer, {}};
             auto lo = domain.low, hi = domain.high;
-            if (p.kind == Pattern::Kind::Binding) {
+            const Type& t = domain.type;
+            const bool none_variant = p.contextual_none && is_option(t);
+            if (p.kind == Pattern::Kind::Binding && !none_variant) {
                 names.locals.emplace(p.path, BindingType(domain.type, false, p.pos));
                 analysis_.patterns[&p] = {nullptr, {{p.path, {}, domain.type}}, {}};
             } else if (p.kind != Pattern::Kind::Wildcard) {
-                const Type& t = domain.type;
-                if (is_enum(t) && p.kind == Pattern::Kind::Variant) {
+                if (is_enum(t) && (p.kind == Pattern::Kind::Variant || none_variant)) {
                     PatternInfo info = resolve_variant_pattern(p, *t.structure, names);
                     lo = hi = info.variant->tag;
                     analysis_.patterns[&p] = std::move(info);
@@ -3331,7 +3425,14 @@ private:
         return hint.empty() ? hint : "; `" + head + "` is not a type of this file" + hint;
     }
 
-    Type check_name(const Expr& e, const Scope& scope, bool shared_observation = false) {
+    Type check_none(const Expr& e, const Scope& scope, const Type* expect) {
+        if (!expect || !is_option(*expect))
+            fail(e.pos, "E_TYPE", "`" + e.text + "` needs an expected Option type");
+        return check_variant(e, scope, *expect->structure, VariantForm::Unit);
+    }
+
+    Type check_name(const Expr& e, const Scope& scope, bool shared_observation = false, const Type* expect = nullptr) {
+        capture_contextual_none(e, scope);
         constexpr std::string_view prefix = "task::Priority::";
         if (e.text.starts_with(prefix)) {
             const auto level = job_priority_named(std::string_view(e.text).substr(prefix.size()));
@@ -3342,6 +3443,8 @@ private:
             return record(e, std::move(info));
         }
         if (const auto* owner = enum_owner(e.text, e.pos)) return check_variant(e, scope, *owner, VariantForm::Unit);
+        if (e.text == "Option::None" && !imported_module("Option", e.text, e.pos) && !associated_callee(e.text, e.pos))
+            return check_none(e, scope, expect);
         if (const std::string hint = enum_path_hint(e.text, e.pos); !hint.empty())
             fail(e.pos, "E_NAME", "unknown enum variant `" + e.text + "`" + hint);
         if (e.text.find("::") != std::string::npos)
@@ -3363,11 +3466,14 @@ private:
             info.mutable_binding = type->is_mutable;
             return record(e, std::move(info));
         }
+        const auto* selected = e.text == "None" ? modules::selected_member(program_.modules, e.pos.file, e.text) : nullptr;
         if ((local_functions_ && local_functions_->find(e.text)) ||
-            analysis_.functions.count(scoped_name(e.pos.file, e.text)) != 0) {
+            analysis_.functions.contains(scoped_name(e.pos.file, e.text)) ||
+            (selected && selected->kind == LinkedExport::Kind::Function)) {
             fail(e.pos, "E_NAME",
                  "`" + e.text + "` is a function, not a value; call it with `" + e.text + "(...)`");
         }
+        if (e.text == "None") return check_none(e, scope, expect);
         fail(e.pos, "E_NAME",
              "unknown name `" + e.text + "`; declare it with `let` or as a parameter before use");
     }
@@ -3553,12 +3659,30 @@ private:
         return check_variant(e, scope, *expect->structure, form);
     }
 
+    Type check_some(const Expr& e, const Scope& scope, const Type* expect, const std::string& path) {
+        require_positional(e, path);
+        require_arity(e, path, 1, e.args.size());
+        if (expect && is_option(*expect))
+            return check_variant(e, scope, *expect->structure, VariantForm::Tuple);
+        const Expr& arg = e.args.front();
+        const Type payload = check_expr(arg, scope);
+        require_storable_text(payload, arg.pos);
+        const StructInfo& owner = option_type(payload, arg.pos);
+        ExprInfo info;
+        info.type = struct_type(owner);
+        info.variant = &owner.variants.front();
+        info.field_indices.push_back(0);
+        note_drops(info.type, e.pos);
+        return record(e, std::move(info));
+    }
+
     Type check_call(const Expr& e, const Scope& scope, const Type* expect) {
         if (e.closure_invocation) {
             const auto& closure = check_closure(e, scope);
             return check_user_call(e, closure.body, "closure", scope, &closure);
         }
         const std::string path = compact(e.text);
+        capture_contextual_none(e, scope);
         if (const auto* local = scope.find(path); local && local->closure)
             return check_user_call(e, local->closure->body, path, scope, local->closure);
         if (local_functions_)
@@ -3572,6 +3696,8 @@ private:
         if (!owner && (path == "Result::Ok" || path == "Result::Err") &&
             !imported_module("Result", path, e.pos))
             return check_result_constructor(e, scope, expect, path);
+        if (!owner && path == "Option::Some" && !imported_module("Option", path, e.pos))
+            return check_some(e, scope, expect, path);
         ExprInfo info;
 
         if (path == "u8::try_from" && !imported_module("u8", path, e.pos)) {
@@ -3777,10 +3903,11 @@ private:
         }
         if (it == analysis_.functions.end()) {
             if (owner) fail(e.pos, "E_NAME", "unknown enum variant `" + path + "`");
-            if (bare_result_variant(path)) {
+            if (bare_result_variant(path) || path == "Some") {
                 if (const auto* local = scope.find(path))
                     fail(e.pos, "E_TYPE", "binding `" + path + "` of type " + type_text(*local) + " is not callable");
-                return check_result_constructor(e, scope, expect, path);
+                return path == "Some" ? check_some(e, scope, expect, path) :
+                    check_result_constructor(e, scope, expect, path);
             }
             if (const std::string hint = enum_path_hint(path, e.pos); !hint.empty())
                 fail(e.pos, "E_NAME", "unknown enum variant `" + path + "`" + hint);
@@ -4194,6 +4321,7 @@ private:
         }
         // 스코프 메서드는 자신의 어휘적 바인더를 직접 빌린다.
         const Expr& target = e.args[0];
+        if (target.kind == Expr::Kind::Name) capture_contextual_none(target, scope);
         const auto* bound = target.kind == Expr::Kind::Name ? scope.find(target.text) : nullptr;
         if (bound && bound->kind == Kind::TaskScope) return check_scope_method(e, scope, *bound);
         const Type receiver = bound && (bound->kind == Kind::CellRef || bound->shared_structure)
@@ -4656,6 +4784,7 @@ private:
         const Expr& target = e.args.front();
         const bool field = target.kind == Expr::Kind::Field;
         const Expr& root = field_root(target);
+        if (root.kind == Expr::Kind::Name) capture_contextual_none(root, scope);
         const auto* binding = root.kind == Expr::Kind::Name ? scope.find(root.text) : nullptr;
         if (shared_structure_place(target, scope) && !(field && binding && binding->exclusive_structure))
             fail(target.pos, "E_BORROW", "cannot change a shared structure parameter");
@@ -5101,6 +5230,7 @@ private:
 
     const Program& program_;
     const Function* current_function_ = nullptr;
+    ClosureCaptureContext* closure_captures_ = nullptr;
     bool in_contract_ = false;
     const Scope* predicate_outer_ = nullptr; // 실행 중인 술어가 관찰만 할 수 있는 바인딩이다.
     bool* loop_break_ = nullptr;     // break가 현재 루프를 대상으로 할 때 설정된다.
@@ -5679,8 +5809,11 @@ private:
 
     bool matches(const Pattern& p, const Value& subject) const {
         switch (p.kind) {
-        case Pattern::Kind::Wildcard: case Pattern::Kind::Binding: return true;
+        case Pattern::Kind::Wildcard: return true;
         case Pattern::Kind::String: return subject.text == p.literal;
+        case Pattern::Kind::Binding:
+            if (!p.contextual_none || !analysis_.pattern_variant(p)) return true;
+            [[fallthrough]];
         case Pattern::Kind::Variant: {
             const auto& info = analysis_.patterns.at(&p);
             const auto& slots = subject.object->slots;
@@ -6508,16 +6641,20 @@ struct CellMetadata {
     const CellBindings& bindings;
     std::size_t module_markers;
 
+    void erase(const Pattern& pattern) {
+        analysis.patterns.erase(&pattern);
+        for (const PatternField& field : pattern.fields) erase(field.pattern);
+    }
     void erase(const Expr& e) {
         analysis.exprs.erase(&e);
         for (const MatchArm& arm : e.arms)
-            for (const Pattern& pattern : arm.patterns) analysis.patterns.erase(&pattern);
+            for (const Pattern& pattern : arm.patterns) erase(pattern);
         for (const Expr& arg : e.args) erase(arg);
         for (const Statement& st : e.body) erase(st);
     }
     void erase(const Statement& st) {
         analysis.locals.erase(&st);
-        for (const Pattern& pattern : st.patterns) analysis.patterns.erase(&pattern);
+        for (const Pattern& pattern : st.patterns) erase(pattern);
         for (const Expr& value : st.values) erase(value);
     }
     static bool keeps_marker(const Type& type, const StructInfo* marker) {
@@ -6527,6 +6664,7 @@ struct CellMetadata {
             return true;
         if (leaf.kind != Kind::Struct) return false;
         if (leaf.structure == marker) return true;
+        if (is_option(leaf)) return keeps_marker(option_payload(*leaf.structure), marker);
         if (!is_checked_result(leaf)) return false;
         return keeps_marker(result_success_type(*leaf.structure), marker) ||
                keeps_marker(result_error_type(*leaf.structure), marker);
@@ -6544,13 +6682,20 @@ struct CellMetadata {
         }
         // 중첩 Result가 다른 Result를 가리킬 수 있어 삭제 대상을 먼저 모두 모은다.
         std::unordered_set<const StructInfo*> expired;
-        for (const auto& [key, result] : analysis.explicit_results) {
-            if (std::ranges::any_of(unused, [&](const StructInfo* marker) {
-                    return keeps_marker(struct_type(result.info), marker);
-                }))
-                expired.insert(&result.info);
-        }
-        std::erase_if(analysis.explicit_results, [&](const auto& entry) { return expired.contains(&entry.second.info); });
+        auto collect_expired = [&](const auto& table) {
+            for (const auto& entry : table) {
+                const StructInfo& info = entry.second.info;
+                if (std::ranges::any_of(unused, [&](const StructInfo* marker) {
+                        return keeps_marker(struct_type(info), marker);
+                    }))
+                    expired.insert(&info);
+            }
+        };
+        collect_expired(analysis.explicit_results);
+        collect_expired(analysis.options);
+        const auto is_expired = [&](const auto& entry) { return expired.contains(&entry.second.info); };
+        std::erase_if(analysis.explicit_results, is_expired);
+        std::erase_if(analysis.options, is_expired);
         std::erase_if(markers, [&](const auto& marker) {
             return unused.contains(&marker->info);
         });
@@ -6600,7 +6745,7 @@ std::string ReplSession::submit(std::string_view source, bool type_only) {
     CellMetadata metadata{s.analysis, cell, s.bindings, s.module_markers};
     auto types = s.bindings.types;
     const auto type = s.checker.check_cell(cell, types, s.console);
-    auto moves = check_cell_moves(cell, s.bindings.moves, [&](const Expr& e) { return s.checker.move_facts(e); });
+    auto moves = check_cell_moves(cell, s.bindings.moves, s.checker.move_queries());
     if (type_only) return type_text(type);
 
     std::string result;
@@ -6709,6 +6854,14 @@ bool detail::is_checked_result(const Type& type) {
     return type.kind == Kind::Struct && type.structure->result_kind != StructInfo::ResultKind::None;
 }
 
+bool detail::is_option(const Type& type) {
+    return type.kind == Kind::Struct && type.structure->optional;
+}
+
+const detail::Type& detail::option_payload(const StructInfo& option) {
+    return option.variants.front().fields.front();
+}
+
 bool detail::is_unit_result(const Type& type) {
     return is_checked_result(type) && type.structure->result_kind == StructInfo::ResultKind::Concrete &&
         type.structure->variants.front().fields.empty();
@@ -6724,10 +6877,10 @@ const detail::Type& detail::result_error_type(const StructInfo& result) {
     return result.variants.at(1).fields.front();
 }
 
-std::size_t detail::ExplicitResultHash::operator()(const ExplicitResultKey& key) const {
-    std::size_t hash = std::hash<std::string>{}(key.success_type);
-    for (const void* identity : std::array<const void*, 4>{key.success_nominal, key.success_frame,
-                                                            key.success_target, key.error_nominal})
+std::size_t detail::GenericEnumHash::operator()(const GenericEnumKey& key) const {
+    std::size_t hash = std::hash<std::string>{}(key.payload_type);
+    for (const void* identity : std::array<const void*, 4>{key.payload_nominal, key.payload_frame,
+                                                            key.payload_target, key.error_nominal})
         hash = hash * 31 + std::hash<const void*>{}(identity);
     return hash;
 }
@@ -6751,7 +6904,7 @@ detail::Analysis detail::analyze_repl_cell(const Program& program, const Effects
     const auto& statement = cell.body.front();
     const Type result = checker.check_cell(statement, staged.types, cell, &effects);
     if (statement.kind != Statement::Kind::Let) signature.result = result;
-    staged.moves = check_cell_moves(statement, staged.moves, [&](const Expr& expr) { return checker.move_facts(expr); });
+    staged.moves = check_cell_moves(statement, staged.moves, checker.move_queries());
     if (required_pure) *required_pure = checker.required_pure(effects);
     return analysis;
 }
@@ -6800,6 +6953,7 @@ std::string detail::type_spelling(const Type& type) {
 }
 
 std::string detail::type_identity(const Type& type) {
+    if (is_option(type)) return "Option<" + type_identity(option_payload(*type.structure)) + ">";
     if (is_checked_result(type)) {
         return "Result<" + type_identity(result_success_type(*type.structure)) + "," +
                type_identity(result_error_type(*type.structure)) + ">";

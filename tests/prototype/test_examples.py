@@ -412,9 +412,10 @@ REJECTS = (
            "spec/p0-hazards.md (HZ-P0-08); docs/usage.md:54 (status design_only)", "tests/run/p0-nan-min-max.sal",
            (1, "", "tests/run/p0-nan-min-max.sal:4:19: [E_SYNTAX] qualified function path `f64::NAN` requires an "
                    "argument list\n")),
-    Reject("p0-optional-chain", "HZ-P0-13 미구현: 매개변수의 옵셔널 타입 `Packet?`를 거부한다. 구현되면 실패해 검토 신호가 된다",
+    Reject("p0-optional-chain", "HZ-P0-13의 옵셔널 체인은 미구현이다. `Packet?`를 읽고 `packet?.payload`의 `?`를 "
+                                "Result 전파로 검사한다. 진단이 바뀌면 이 제한을 다시 검토한다",
            "spec/p0-hazards.md (HZ-P0-13)", "tests/run/p0-optional-chain.sal",
-           (1, "", "tests/run/p0-optional-chain.sal:11:23: [E_SYNTAX] expected ')' to close the parameter list, found '?'\n")),
+           (1, "", "tests/run/p0-optional-chain.sal:12:11: [E_TYPE] `?` requires a function returning Result\n")),
     Reject("p0-unit-alias", "HZ-P0-10 미구현: 허용 별칭 mcg를 알 수 없는 단위로 거부하고 ug를 제안한다. 구현되면 실패해 검토 신호가 된다",
            "spec/p0-hazards.md:16,33 (0.27.0 시제품은 mcg도 거부한다)", "tests/run/p0-unit-alias.sal",
            (1, "", "tests/run/p0-unit-alias.sal:4:30: [E_UNIT] unknown unit symbol 'mcg' at character 1 of unit 'mcg'; "

@@ -318,7 +318,7 @@ class CompilerExamples(unittest.TestCase):
             return result["diagnostics"][0]
 
         optional = check(snippets["docs/02-syntax.md", 219])
-        self.assertEqual((optional["line"], optional["column"], optional["code"]), (219, 46, "E_SYNTAX"))
+        self.assertEqual((optional["line"], optional["column"], optional["code"]), (224, 31, "E_SYNTAX"))
         rate = snippets["docs/07-regulatory.md", 114]
         raw = check(rate)
         self.assertEqual((raw["line"], raw["column"], raw["code"]), (116, 39, "E_TYPE"))
@@ -345,6 +345,57 @@ class CompilerExamples(unittest.TestCase):
         reduced = subprocess.run(command, input="\n".join([*preamble, *minimal_body, ""]),
                                  text=True, capture_output=True, timeout=10)
         self.assertEqual((reduced.returncode, reduced.stdout, reduced.stderr), (0, "", ""))
+
+    @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
+    def test_original_optional_examples_in_comparable_typed_contexts(self):
+        snippets = {(item.path, item.line): item for item in scan(ROOT)[1]}
+        path = "docs/02-syntax.md"
+        pattern = snippets[path, 176]
+        optional = snippets[path, 219]
+        marker = {"path": path, "line": pattern.line, "kind": pattern.kind, "mode": "normal",
+                  "detail": "normal", "expectations": []}
+        original = audit.check_snippet(ROOT, SALUS, pattern, marker, self.grammar, [], {})
+        self.assertEqual(original["status"], "blocked", original)
+        self.assertEqual([(d["line"], d["column"], d["code"]) for d in original["diagnostics"]],
+                         [(185, 48, "E_SYNTAX"), (192, 25, "E_SYNTAX")])
+
+        command = [SALUS, "check", "--library", "--stdin", path]
+
+        def check(rows):
+            source = "\n".join([*(rows.get(i, "") for i in range(1, max(rows) + 1)), ""])
+            return subprocess.run(command, input=source, text=True, capture_output=True, timeout=10)
+
+        signature, take, copy, end = pattern.lines[192 - pattern.line:196 - pattern.line]
+        signature_head, option_result = signature.split(" -> ", 1)
+        reduced_head = "fn order_of(orders: &Lookup, acc: &AccessionNo)"
+        order = check({
+            1: "module sample;",
+            2: "struct AccessionNo { code: i32; }",
+            3: "struct Order { n: i32; fn clone(&self) -> Order { Order { n: self.n } } }",
+            4: "struct Lookup { fn get(&self, acc: &AccessionNo) -> Order? { Some(Order { n: acc.code }) } }",
+            192: reduced_head.ljust(len(signature_head)) + " -> " + option_result,
+            193: take, 194: copy, 195: end,
+        })
+        self.assertEqual((order.returncode, order.stdout, order.stderr), (0, "", ""))
+
+        signature = optional.lines[0]
+        raw_signature = check({1: "module sample;", 219: signature, 220: "    Ok(None)", 222: "}"})
+        self.assertEqual((raw_signature.returncode, raw_signature.stdout), (1, ""))
+        self.assertIn(f"{path}:219:18: [E_TYPE] a shared structure parameter needs a named struct type",
+                      raw_signature.stderr)
+        signature = signature.replace("&PatientId", "i32".ljust(len("&PatientId")))
+        accepted = check({1: "module sample;", 219: signature,
+                          220: '    if id == 0 { Ok(None) } else { Ok(Some(String::from("ward"))) }', 222: "}"})
+        self.assertEqual((accepted.returncode, accepted.stdout, accepted.stderr), (0, "", ""))
+        chain = check({
+            1: "module sample;",
+            2: "struct Ward { name: String; }",
+            3: "struct Admission { ward: Ward; }",
+            4: "struct Patient { admission: Admission?; }",
+            219: signature, 220: "    let p: Patient? = None;", 221: optional.lines[2], 222: "}",
+        })
+        self.assertEqual((chain.returncode, chain.stdout), (1, ""))
+        self.assertIn(f"{path}:221:9: [E_TYPE] `?` expects a Result operand", chain.stderr)
 
     @unittest.skipUnless(SALUS.is_file(), "production prototype has not been built")
     def test_original_gateway_result_patterns_in_comparable_typed_contexts(self):

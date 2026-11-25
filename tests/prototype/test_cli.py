@@ -5688,6 +5688,140 @@ fn code(result: Result<i32, Issue>) -> i32 {
         self.assertTrue(output[-2].startswith("[Result<"), output)
         self.assertEqual(output[-1], "1", output)
 
+    def test_option_nesting_and_result_propagation_in_all_engines(self):
+        self.write('''module sample;
+struct Token { id: i32; ~Token() { io::println(self.id + 20); } }
+struct Fault { id: i32; ~Fault() { io::println(self.id + 30); } }
+fn lookup(id: i32) -> Result<String??, Fault> {
+    if id == 0 { Ok(None) }
+    else if id == 1 { Ok(Some(None)) }
+    else if id == 2 { Ok(Some(Some(String::from("ward")))) }
+    else { Err(Fault { id }) }
+}
+fn report(id: i32) -> Result<void, Fault> {
+    let Some(inner) = lookup(id)? else { io::println("absent"); return Ok(()); };
+    match inner {
+        Some(text) if text::byte_len(text) == 4 => io::println(text),
+        Some(_) => assert(false),
+        None => io::println("missing"),
+    };
+    Ok(())
+}
+fn token(id: i32) -> Token? { if id < 2 { Some(Token { id }) } else { None } }
+fn main() {
+    for id in 0..4 {
+        match report(id) { Ok(()) => {}, Err(fault) => io::println(fault.id) };
+    }
+    var i: i32 = 0;
+    while let Some(item) = token(i) { io::println(item.id); i += 1; }
+    if let None = token(i) { io::println(i); }
+    let inferred = Some(false);
+    match inferred { Some(true) => assert(false), Some(false) => io::println("ok"), None => assert(false) };
+}
+''')
+        self.assert_engines((0, "absent\nmissing\nward\n3\n33\n0\n20\n1\n21\n2\nok\n", ""))
+
+    def test_option_patterns_and_values_preserve_their_distinct_name_lookup(self):
+        self.modules({"helpers.sal": '''module helpers;
+export fn Some(n: i32) -> i32 { n + 3 }
+'''})
+        source = '''module sample;
+import helpers.{Some};
+enum Option { Some(i32), None }
+fn none() -> i32? { None }
+fn nominal() -> Option { Option::Some(1) }
+fn cells() {
+    let None = Cell::new(8);
+    let local = move |input: i32| { if let None = input { None } else { 0 } };
+    io::println(local(9));
+    let captured = move |input: i32?| {
+        if let None = input { let alias = &None; alias.get() } else { 0 }
+    };
+    io::println(captured(none()));
+}
+fn main() {
+    let None: i32 = 6;
+    let choose = move |input: i32?| { if let None = input { None } else { 0 } };
+    io::println(choose(none()));
+    let local = |input: i32| -> i32 { if let None = input { None } else { 0 } };
+    io::println(local(7));
+    match nominal() { Option::Some(n) => io::println(Some(n)), Option::None => assert(false) };
+    cells();
+}
+'''
+        self.write(source)
+        self.assert_engines((0, "6\n7\n4\n9\n8\n", ""))
+        checked = invoke("inspect", self.source)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        entries = [entry for entry in json.loads(checked.stdout)["occurrences"] if entry.get("detail") == "Option::None"]
+        lines = source.splitlines()
+        self.assertEqual(len(entries), 2, entries)
+        row = next(i for i, line in enumerate(lines) if "let choose" in line)
+        chosen = next(entry for entry in entries if entry["range"]["start"]["line"] == row)
+        self.assertEqual(chosen["range"]["start"], {"line": row, "character": lines[row].index("None")})
+        self.assertNotIn("symbol", chosen)
+
+    def test_option_cast_types_preserve_postfix_expression_propagation(self):
+        self.modules({"model.sal": "module model; export struct Public { export id: i32; }\n"})
+        self.write('''module sample;
+import model as alias;
+fn from_void() -> Result<void> {
+    (Ok(()) as Result<void>)?;
+    Ok(())
+}
+fn main() {
+    let array = Some([1, 2]) as Option<[i32; 2]>;
+    if let Some(values) = array { io::println(values[1]); }
+    let scalar = Some(1.5[mg]) as Option<f64[mg]>;
+    if let Some(n) = scalar { io::println(n); }
+    let nested = Some(Some(alias::Public { id: 4 })) as Option<alias::Public?>;
+    if let Some(Some(value)) = nested { io::println(value.id); }
+    match from_void() { Ok(()) => {}, Err(_) => assert(false) };
+}
+''')
+        self.assert_engines((0, "2\n1.5 mg\n4\n", ""))
+        source = "module sample;\nfn main() { let _ = 3 as i32?; }\n"
+        self.assertIn(":2:29: [E_TYPE] `?` requires a function returning Result", self.reject(source, "E_TYPE", 2))
+
+    def test_option_diagnostics_keep_payload_identity_and_checks(self):
+        for body, code, message in (
+                ("let n = None;", "E_TYPE", "needs an expected Option type"),
+                ("let n: void? = None;", "E_TYPE", "Option payload must be a storable value"),
+                ("let n: &Cell<i32>? = None;", "E_TYPE", "only allowed as a local let binding or synchronous parameter"),
+                ("let x: i32? = Some(true);", "E_TYPE", "payload 1 expects i32"),
+                ("let x: i32? = Some(value: 1);", "E_TYPE", "only positional arguments"),
+                ("let y: i32? = Some(1); match y { Some(_) => {} };", "E_MATCH", "Option<i32>::None"),
+                ("let y: i32? = Some(1); match y { None => {}, None => {}, Some(_) => {} };",
+                 "E_MATCH", "unreachable"),
+                ("let None = String::from(\"owned\"); let y: i32? = Option::None; "
+                 "if let None = y { let moved = None; } io::println(None);", "E_MOVE", "None"),
+                ("let owner = String::from(\"text\"); let alias = &owner; let y = Some(alias);",
+                 "E_BORROW", "a borrowed string cannot be stored"),
+                ("let None: i32 = 2; let capture = |value: i32?| -> i32 { if let None = value { None } else { 0 } };",
+                 "E_BORROW", "a non-capturing closure cannot capture `None`")):
+            with self.subTest(body=body):
+                source = "module sample;\nfn main() { " + body + " }\n"
+                self.assertIn(message, self.reject(source, code, 2))
+        option_operand = "module sample;\nfn bad(value: i32?) -> Result<i32> { Ok(value?) }\nfn main() {}\n"
+        self.assertIn("expects a Result", self.reject(option_operand, "E_TYPE", 2))
+
+    def test_option_in_repl_preserves_nominal_declarations_and_checked_nested_patterns(self):
+        value = "{ struct Mark; let value: Mark?? = Some(None); value }"
+        commands = (f"let left = {value}\nlet peer = {value}\n"
+                    "match left { Some(None) => 4, Some(Some(_)) => 0, None => 0 }\n"
+                    "match peer { Some(None) => 5, Some(Some(_)) => 0, None => 0 }\n")
+        run = self.repl(commands)
+        self.assertEqual((run.returncode, run.stderr), (0, ""), run)
+        self.assertEqual(run.stdout.splitlines()[-2:], ["4", "5"])
+        failed = self.repl(f"let left = {value}\nlet peer = {value}\nif true {{ left }} else {{ peer }}\n")
+        self.assertEqual((failed.returncode, failed.stderr), (0, "cell:1:23: [E_TYPE] static check failed\n"))
+        self.write('''module sample;
+fn code(x: i32?) -> i32 { match x { Some(n) => n, None => 0 } }
+''')
+        if sys.platform in ("darwin", "linux"):
+            native = self.repl("code(Some(8))\ncode(None)\n", "--engine", "native", self.source)
+            self.assertEqual((native.returncode, native.stdout, native.stderr), (0, "8\n0\n", ""))
+
     def test_nominal_result_layout_limits_name_the_first_linked_type_use(self):
         self.write("module sample;\nimport layout;\nfn main() {}\n")
         library = self.source.with_name("layout.sal")
